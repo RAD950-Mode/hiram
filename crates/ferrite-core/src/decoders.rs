@@ -5,7 +5,6 @@
 
 use crate::msg::DecoderKind;
 use core::mem::ManuallyDrop;
-use udsc::Receiver as Dsc;
 use uafsk::Demodulator as Afsk;
 use urad950::Receiver as Rad950;
 use urad950::CompactReceiver60 as Rad950_60;
@@ -291,7 +290,6 @@ struct CwSlot {
 union DecoderInner {
     off: (),
     afsk: ManuallyDrop<Afsk>,
-    dsc: ManuallyDrop<Dsc>,
     rad950: ManuallyDrop<Rad950>,
     rad950_60: ManuallyDrop<Rad950_60>,
     wwv: ManuallyDrop<WwvReceiver>,
@@ -363,11 +361,6 @@ impl Decoder {
     }
 
     #[inline(never)]
-    unsafe fn init_dsc(dst: *mut ManuallyDrop<Dsc>) {
-        dst.write(ManuallyDrop::new(Dsc::new(uafsk::fsk::Config::new(RATE_HZ))));
-    }
-
-    #[inline(never)]
     unsafe fn init_acars(dst: *mut ManuallyDrop<crate::acarsrx::Demod>) {
         dst.write(ManuallyDrop::new(crate::acarsrx::Demod::new(RATE_HZ)));
     }
@@ -384,12 +377,7 @@ impl Decoder {
                 }
                 self.kind = DecoderKind::Afsk;
             }
-            DecoderKind::Dsc => {
-                unsafe {
-                    Self::init_dsc(core::ptr::addr_of_mut!(self.inner.dsc));
-                }
-                self.kind = DecoderKind::Dsc;
-            }
+            DecoderKind::Dsc => {}
             DecoderKind::Rad950 => {
                 unsafe {
                     Rad950::init_in_place(core::ptr::addr_of_mut!(self.inner.rad950) as *mut Rad950);
@@ -550,7 +538,7 @@ impl Decoder {
         match self.kind {
             DecoderKind::Off => {}
             DecoderKind::Afsk => push_afsk(unsafe { &mut *self.inner.afsk }, block, &mut found),
-            DecoderKind::Dsc => push_dsc(unsafe { &mut *self.inner.dsc }, block, &mut found),
+            DecoderKind::Dsc => {}
             DecoderKind::Rad950 => unsafe { (*self.inner.rad950).push_samples(block) },
             DecoderKind::Rad950_60 => unsafe { (*self.inner.rad950_60).push_samples(block) },
             DecoderKind::Wwv => {
@@ -609,11 +597,6 @@ fn push_afsk<F: FnMut(Found)>(d: &mut Afsk, block: &[i16], found: &mut F) {
     if let Some(m) = d.take_miss() {
         found(Found::Miss(&m)); // a miss's window (32 bits) is longer than a block: one at most
     }
-}
-
-#[inline(never)]
-fn push_dsc<F: FnMut(Found)>(d: &mut Dsc, block: &[i16], found: &mut F) {
-    block.iter().for_each(|&x| d.push(x, |c| found(Found::Call(c))));
 }
 
 #[inline(never)]

@@ -97,13 +97,7 @@ impl Radio {
         self.vox_poll();
         #[cfg(feature = "tx")]
         self.dial_step(); // DTMF-1: the dialled sequence's next step
-        #[cfg(feature = "tx")]
-        let xb = self.xb.is_some();
-        #[cfg(not(feature = "tx"))]
-        let xb = false;
-        if self.hf.is_some() || self.sat.is_some() || self.acars.is_some() || self.rad950.is_some() || self.rtcw.is_some() || xb || self.scope.is_some() || self.counter.is_some() || self.tsearch.is_some() {
-            self.pager_park(); // DEC-23.1: the modem off while another mode has the chips
-        }
+        // POCSAG pager stripped on sol950
         if self.rad950.is_some() {
             #[cfg(feature = "tx")]
             if self.path.keyed().is_some() {
@@ -354,7 +348,7 @@ impl Radio {
         }
         // SAME on a weather channel's chip (DEC-19), then DTMF on the others (DEC-6).
         self.same_tick(now);
-        self.pager_tick(now); // DEC-23
+        // POCSAG pager stripped on sol950
         self.dtmf_tick(now, &sq);
         // 2. Scans step while their slot has a chip, on the answer from that chip. Before the watch turn, so the
         // turn gives a step to the other band that band's chip in this tick (decision 166): after it, as until Oct

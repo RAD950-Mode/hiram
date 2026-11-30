@@ -1074,7 +1074,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             if house || aprs.due() {
                 aprs.poll(&mut app, store, &live, &dev, now_ms());
             }
-            if house || !super::dsp::PAGES.is_empty() {
+            if house {
                 decode.poll(&mut app, store, &live);
             }
             // ACARS-11: every turn while it decodes, or a frame waits

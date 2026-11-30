@@ -87,7 +87,6 @@ mod tune;
 pub(crate) mod shadow;
 mod tick;
 mod same;
-mod pager;
 mod dtmf;
 mod bcast;
 mod hf;
@@ -377,8 +376,6 @@ struct Radio {
     dtmf_on: bool,
     dtmf: [ferrite_core::dtmfrx::Track; SLOTS],
     same: SameRx,
-    /// DEC-23: POCSAG on slot C's chip.
-    pager: pager::PagerState,
     /// TX-49.2 (decision 492): who has each chip's tone register, modem and mode now.
     own: Owners,
     /// TERM-42 (decision 305): `bk rxaf`'s REG_2B bits 10:8, written after every FM tune; None off. RAM only.
@@ -912,7 +909,6 @@ pub async fn task() {
         dtmf_on: false,
         dtmf: [ferrite_core::dtmfrx::Track::NEW; SLOTS],
         same: SameRx { chip: None, at: None, asm: Assembler::new(), repeats: Repeats::new() },
-        pager: pager::PagerState::new(),
         own: Owners::new(),
         #[cfg(feature = "bench")]
         rxaf: None,

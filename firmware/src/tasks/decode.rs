@@ -9,7 +9,6 @@
 //!   (DEC-18: APRS's AFSK keeps the slot first); each page it decodes goes through the capcode filter into the
 //!   event log, the inbox and, with popups on, a toast (DEC-4, DEC-7).
 
-use super::dsp::PAGES;
 use crate::chan::RADIO;
 use crate::store::Store;
 use ferrite_app::data::{Event, Src};
@@ -20,18 +19,17 @@ use ferrite_ui::text::Buf;
 pub struct Decode {
     /// What the Radio task and the DSP task were last told (None: not yet).
     same: Option<bool>,
-    pager: Option<u16>,
     dtmf: Option<bool>,
 }
 
 impl Decode {
     pub const fn new() -> Self {
-        Decode { same: None, pager: None, dtmf: None }
+        Decode { same: None, dtmf: None }
     }
 
     /// One turn of the UI task's loop.
     #[inline(never)]
-    pub fn poll(&mut self, app: &mut App, store: &Store, live: &LiveAll) {
+    pub fn poll(&mut self, app: &mut App, _store: &Store, _live: &LiveAll) {
         let same = app.same_wanted(); // PWR-24: off in Low Power Mode
         if self.same != Some(same) && RADIO.try_send(RadioCmd::Same(same)).is_ok() {
             self.same = Some(same);
@@ -39,16 +37,6 @@ impl Decode {
         let dtmf = app.dtmf_wanted(); // DEC-6
         if self.dtmf != Some(dtmf) && RADIO.try_send(RadioCmd::DtmfRx(dtmf)).is_ok() {
             self.dtmf = Some(dtmf);
-        }
-        // DEC-23: the pager is the Radio task's now, on slot C's chip modem, at 0 4 2 5's speed
-        let pager = if app.pager_wanted(live) { app.pager_baud() } else { 0 };
-        if self.pager != Some(pager) && RADIO.try_send(RadioCmd::Pager(pager)).is_ok() {
-            self.pager = Some(pager);
-        }
-        while let Ok(p) = PAGES.try_receive() {
-            if let Some(e) = app.pager_hit(&p, live) {
-                store.log(&e);
-            }
         }
     }
 

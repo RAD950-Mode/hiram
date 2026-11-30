@@ -24,7 +24,7 @@ use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use ferrite_app::aprs_live::FRAME_MAX;
 use ferrite_core::audio::{afsk_tx_at, to_dac, tx_bits, uafsk, Decim, TxBits, BLOCK_DAC, BLOCK_IN, BLOCK_OUT};
-use ferrite_core::decoders::{Claim, Decoder, Found, Page};
+use ferrite_core::decoders::{Claim, Decoder, Found};
 use ferrite_core::msg::{DecoderKind, DspCmd};
 
 /// An AX.25 frame without its FCS, as the demodulator gives it and the modulator takes it.
@@ -76,8 +76,6 @@ pub struct AcarsFrame {
 
 /// ACARS-11: frames heard, to the UI task: two deep (476 B; bursts come a few seconds apart at the most).
 pub static ACARS_RX: Channel<M, AcarsFrame, 2> = Channel::new();
-/// Pages heard, to the UI task (DEC-7): two deep, 144 B.
-pub static PAGES: Channel<M, Page, 2> = Channel::new();
 /// LINK-13.4: blocks made; dropped (the queue below full: the cable's ring had no room for 128 ms); and the times
 /// a block waited (the ring full, or a thread-mode writer mid-frame). The readback's `audio` line.
 pub static AUDIO_MADE: AtomicU32 = AtomicU32::new(0);
