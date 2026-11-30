@@ -107,6 +107,8 @@ struct SharedSnapshot {
     gps_ready: bool,
     gps_epochs: u32,
     elements_xy: Vec<(f64, f64)>,
+    beacon_xy: Option<(f64, f64)>,
+    static_cal_active: bool,
     sig_az: Option<SignalAzimuth>,
     ref_locked: bool,
     ref_snr_db: f64,
@@ -136,11 +138,14 @@ enum WorkerCmd {
     SetRef { track: bool, offset_hz: f64 },
     SetCat(CatConfig),
     SetBeacon(BeaconConfig),
+    SetBeaconPos { xy: Option<(f64, f64)>, lat_lon: Option<(f64, f64)> },
+    CalibrateBearing(f64),
+    ClearBearingCal,
     SetNoiseSense { idx: usize, on: bool },
     ResetGps,
 }
 
-fn compute_enu(sum_lat: &[f64], sum_lon: &[f64], cnt: &[u32]) -> Option<(Vec<(f64, f64)>, u32)> {
+fn compute_enu(sum_lat: &[f64], sum_lon: &[f64], cnt: &[u32]) -> Option<(Vec<(f64, f64)>, u32, (f64, f64))> {
     let n = cnt.len();
     if n < 2 || cnt.iter().any(|&c| c == 0) {
         return None;
@@ -155,7 +160,7 @@ fn compute_enu(sum_lat: &[f64], sum_lon: &[f64], cnt: &[u32]) -> Option<(Vec<(f6
         .map(|k| ((lons[k] - mlon) * m_per_lon, (lats[k] - mlat) * m_per_lat))
         .collect();
     let min_ep = cnt.iter().copied().min().unwrap_or(0);
-    Some((xy, min_ep))
+    Some((xy, min_ep, (mlat, mlon)))
 }
 
 fn spawn_worker(
@@ -194,6 +199,8 @@ fn spawn_worker(
         let mut gps_sum_lat = vec![0.0f64; init_n];
         let mut gps_sum_lon = vec![0.0f64; init_n];
         let mut gps_cnt = vec![0u32; init_n];
+        let mut array_center_ll: Option<(f64, f64)> = None;
+        let mut beacon_ll: Option<(f64, f64)> = None;
 
         let connect_live = |ports: &[String],
                             freq_hz: u32,
@@ -397,6 +404,33 @@ fn spawn_worker(
                             st.beacon_status = beacon.status.clone();
                         }
                     }
+                    WorkerCmd::SetBeaconPos { xy, lat_lon } => {
+                        beacon_ll = lat_lon;
+                        if let Some((blat, blon)) = lat_lon {
+                            if let Some((mlat, mlon)) = array_center_ll {
+                                let m_per_lat = 111_132.0;
+                                let m_per_lon = 111_320.0 * mlat.to_radians().cos();
+                                dsp.beacon_xy = Some(((blon - mlon) * m_per_lon, (blat - mlat) * m_per_lat));
+                            }
+                        } else {
+                            dsp.beacon_xy = xy;
+                        }
+                        if let Ok(mut st) = shared.lock() {
+                            st.beacon_xy = dsp.beacon_xy;
+                        }
+                    }
+                    WorkerCmd::CalibrateBearing(known_az) => {
+                        dsp.calibrate_known_azimuth(known_az);
+                        if let Ok(mut st) = shared.lock() {
+                            st.static_cal_active = dsp.has_static_cal();
+                        }
+                    }
+                    WorkerCmd::ClearBearingCal => {
+                        dsp.clear_static_cal();
+                        if let Ok(mut st) = shared.lock() {
+                            st.static_cal_active = false;
+                        }
+                    }
                     WorkerCmd::SetNoiseSense { idx, on } => {
                         dsp.set_noise_sense(idx, on);
                         if let Ok(mut st) = shared.lock() {
@@ -483,11 +517,18 @@ fn spawn_worker(
                         gps_sum_lon[k] += base_lon + rx / m_per_lon;
                         gps_cnt[k] += 1;
                     }
-                    if let Some((xy, ep)) = compute_enu(&gps_sum_lat, &gps_sum_lon, &gps_cnt) {
+                    if let Some((xy, ep, center_ll)) = compute_enu(&gps_sum_lat, &gps_sum_lon, &gps_cnt) {
                         dsp.gps_xy = Some(xy);
+                        array_center_ll = Some(center_ll);
+                        if let Some((blat, blon)) = beacon_ll {
+                            let m_per_lat = 111_132.0;
+                            let m_per_lon = 111_320.0 * center_ll.0.to_radians().cos();
+                            dsp.beacon_xy = Some(((blon - center_ll.1) * m_per_lon, (blat - center_ll.0) * m_per_lat));
+                        }
                         if let Ok(mut st) = shared.lock() {
                             st.gps_ready = true;
                             st.gps_epochs = ep;
+                            st.beacon_xy = dsp.beacon_xy;
                         }
                     }
                 }
@@ -520,11 +561,18 @@ fn spawn_worker(
                             gps_sum_lat[idx] += gf.lat_deg;
                             gps_sum_lon[idx] += gf.lon_deg;
                             gps_cnt[idx] += 1;
-                            if let Some((xy, ep)) = compute_enu(&gps_sum_lat, &gps_sum_lon, &gps_cnt) {
+                            if let Some((xy, ep, center_ll)) = compute_enu(&gps_sum_lat, &gps_sum_lon, &gps_cnt) {
                                 dsp.gps_xy = Some(xy);
+                                array_center_ll = Some(center_ll);
+                                if let Some((blat, blon)) = beacon_ll {
+                                    let m_per_lat = 111_132.0;
+                                    let m_per_lon = 111_320.0 * center_ll.0.to_radians().cos();
+                                    dsp.beacon_xy = Some(((blon - center_ll.1) * m_per_lon, (blat - center_ll.0) * m_per_lat));
+                                }
                                 if let Ok(mut st) = shared.lock() {
                                     st.gps_ready = true;
                                     st.gps_epochs = ep;
+                                    st.beacon_xy = dsp.beacon_xy;
                                 }
                             }
                         }
@@ -654,6 +702,11 @@ struct HiramPhasedApp {
     applied_cat_cfg: CatConfig,
     beacon_cfg: BeaconConfig,
     applied_beacon_cfg: BeaconConfig,
+    beacon_east_edit: String,
+    beacon_north_edit: String,
+    beacon_lat_edit: String,
+    beacon_lon_edit: String,
+    cal_known_az_deg: f64,
     freq_khz_edit: String,
     last_synced_freq: u32,
     phase_deg: f64,
@@ -702,6 +755,11 @@ impl HiramPhasedApp {
             applied_cat_cfg: CatConfig::default(),
             beacon_cfg: BeaconConfig::default(),
             applied_beacon_cfg: BeaconConfig::default(),
+            beacon_east_edit: String::new(),
+            beacon_north_edit: String::new(),
+            beacon_lat_edit: String::new(),
+            beacon_lon_edit: String::new(),
+            cal_known_az_deg: 0.0,
             freq_khz_edit: format!("{:.1}", cli.freq as f64 / 1000.0),
             last_synced_freq: cli.freq,
             phase_deg: 0.0,
@@ -906,11 +964,14 @@ impl HiramPhasedApp {
         p.line_segment([egui::pos2(rect.left(), c.y), egui::pos2(rect.right(), c.y)], egui::Stroke::new(1.0_f32, grid_col));
         p.line_segment([egui::pos2(c.x, rect.top()), egui::pos2(c.x, rect.bottom())], egui::Stroke::new(1.0_f32, grid_col));
 
-        let max_coord = snap
+        let mut max_coord = snap
             .elements_xy
             .iter()
             .map(|(x, y)| x.abs().max(y.abs()))
             .fold(10.0f64, f64::max);
+        if let Some((bx, by)) = snap.beacon_xy {
+            max_coord = max_coord.max(bx.abs()).max(by.abs());
+        }
         let scale = ((rect.width().min(rect.height()) * 0.34) as f64) / max_coord;
 
         let colors = [
@@ -950,6 +1011,18 @@ impl HiramPhasedApp {
                 format!("R{}", elem_idx + 1),
                 egui::FontId::monospace(10.0),
                 egui::Color32::WHITE,
+            );
+        }
+        if let Some((bx, by)) = snap.beacon_xy {
+            let bpt = egui::pos2(c.x + (bx * scale) as f32, c.y - (by * scale) as f32);
+            let bcol = egui::Color32::from_rgb(245, 158, 11);
+            p.circle_stroke(bpt, 4.5, egui::Stroke::new(1.5_f32, bcol));
+            p.text(
+                egui::pos2(bpt.x, bpt.y + 10.0),
+                egui::Align2::CENTER_CENTER,
+                "TX",
+                egui::FontId::monospace(9.0),
+                bcol,
             );
         }
         let lambda = 299_792_458.0 / (snap.freq_hz.max(100_000) as f64);
@@ -1765,6 +1838,67 @@ impl HiramPhasedApp {
                     }
                     cols[1].small(&snap.beacon_status);
 
+                    cols[1].add_space(10.0);
+                    cols[1].strong("Off-Center Beacon Geometry Correction");
+                    cols[1].small("Enter beacon position relative to array center (m) OR GPS lat/lon to remove off-center propagation phase.");
+                    cols[1].horizontal(|ui| {
+                        ui.label("E(m):");
+                        ui.add(egui::TextEdit::singleline(&mut self.beacon_east_edit).desired_width(54.0));
+                        ui.label("N(m):");
+                        ui.add(egui::TextEdit::singleline(&mut self.beacon_north_edit).desired_width(54.0));
+                        if ui.small_button("Set XY").clicked() {
+                            if let (Ok(e), Ok(n)) = (self.beacon_east_edit.trim().parse::<f64>(), self.beacon_north_edit.trim().parse::<f64>()) {
+                                let _ = self.tx.send(WorkerCmd::SetBeaconPos { xy: Some((e, n)), lat_lon: None });
+                            }
+                        }
+                    });
+                    cols[1].horizontal(|ui| {
+                        ui.label("Lat:");
+                        ui.add(egui::TextEdit::singleline(&mut self.beacon_lat_edit).desired_width(74.0));
+                        ui.label("Lon:");
+                        ui.add(egui::TextEdit::singleline(&mut self.beacon_lon_edit).desired_width(74.0));
+                        if ui.small_button("Set GPS").clicked() {
+                            if let (Ok(lat), Ok(lon)) = (self.beacon_lat_edit.trim().parse::<f64>(), self.beacon_lon_edit.trim().parse::<f64>()) {
+                                let _ = self.tx.send(WorkerCmd::SetBeaconPos { xy: None, lat_lon: Some((lat, lon)) });
+                            }
+                        }
+                    });
+                    cols[1].horizontal(|ui| {
+                        let lbl = match snap.beacon_xy {
+                            Some((bx, by)) => format!("Beacon offset: E {:+.1}m, N {:+.1}m", bx, by),
+                            None => "Beacon offset: Centered (0, 0)".to_string(),
+                        };
+                        ui.small(lbl);
+                        if snap.beacon_xy.is_some() && ui.small_button("Clear").clicked() {
+                            self.beacon_east_edit.clear();
+                            self.beacon_north_edit.clear();
+                            self.beacon_lat_edit.clear();
+                            self.beacon_lon_edit.clear();
+                            let _ = self.tx.send(WorkerCmd::SetBeaconPos { xy: None, lat_lon: None });
+                        }
+                    });
+
+                    cols[1].add_space(10.0);
+                    cols[1].strong("1-Click Field Bearing Calibration");
+                    cols[1].small("Put your KX2 / test signal under the cyan CW Hz cursor at a known bearing, then click Calibrate.");
+                    cols[1].horizontal(|ui| {
+                        ui.label("Known Az (°):");
+                        ui.add(egui::DragValue::new(&mut self.cal_known_az_deg).range(0.0..=359.0).speed(1.0));
+                        if ui
+                            .button("Calibrate to Cursor")
+                            .on_hover_text("Aligns array phase offsets so the signal under the CW Hz cursor reads this exact compass bearing.")
+                            .clicked()
+                        {
+                            let _ = self.tx.send(WorkerCmd::CalibrateBearing(self.cal_known_az_deg));
+                        }
+                        if snap.static_cal_active && ui.small_button("Reset").clicked() {
+                            let _ = self.tx.send(WorkerCmd::ClearBearingCal);
+                        }
+                    });
+                    if snap.static_cal_active {
+                        cols[1].colored_label(egui::Color32::from_rgb(16, 185, 129), "● Bearing calibration active");
+                    }
+
                     // Column 3: Audio Devices
                     cols[2].heading("3. Stereo Audio Devices");
                     egui::ComboBox::from_label("Radio Audio Input")
@@ -1859,6 +1993,8 @@ fn main() -> eframe::Result<()> {
         gps_ready: false,
         gps_epochs: 0,
         elements_xy: init_dsp.elements_xy(),
+        beacon_xy: None,
+        static_cal_active: false,
         sig_az: None,
         ref_locked: false,
         ref_snr_db: 0.0,

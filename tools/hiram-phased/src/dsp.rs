@@ -264,6 +264,10 @@ pub struct PhasedDsp {
     pub null_az_deg: f64,
     pub spacing_m: f64,
     pub gps_xy: Option<Vec<(f64, f64)>>,
+    /// Optional off-center reference beacon position `(east_m, north_m)` relative to array center.
+    pub beacon_xy: Option<(f64, f64)>,
+    /// Per-element static phase calibration (radians) from 1-click known-azimuth field calibration.
+    pub static_cal_rad: Vec<f64>,
     pub freq_hz: f64,
     pub cw_offset_hz: f64,
     pub cw_pitch_hz: f64,
@@ -306,6 +310,8 @@ impl PhasedDsp {
             null_az_deg: 155.0,
             spacing_m: 40.0,
             gps_xy: None,
+            beacon_xy: None,
+            static_cal_rad: vec![0.0; n],
             freq_hz: 1_825_000.0,
             cw_offset_hz: 35.0,
             cw_pitch_hz: 700.0,
@@ -338,6 +344,7 @@ impl PhasedDsp {
             self.noise_sense = vec![false; n];
             self.cal_df_hz = vec![0.0; n];
             self.cal_phase_rad = vec![0.0; n];
+            self.static_cal_rad = vec![0.0; n];
             self.nb_lpf = vec![C64::default(); n];
             self.nb_r0k = vec![C64::new(1.0, 0.0); n];
             self.gps_xy = None;
@@ -351,6 +358,38 @@ impl PhasedDsp {
         if idx < self.noise_sense.len() && idx > 0 {
             self.noise_sense[idx] = on;
         }
+    }
+
+    /// 1-click field bearing calibration: aligns the measured narrowband phase of the signal
+    /// under `cw_offset_hz` (e.g. a KX2 at a known GPS bearing) to the theoretical steering vector
+    /// at `known_az_deg`, removing both off-center beacon geometry and near-field house/wall shifts.
+    pub fn calibrate_known_azimuth(&mut self, known_az_deg: f64) {
+        let a_exp = self.steering_vec(known_az_deg);
+        for k in 1..self.n_ant.min(a_exp.len()).min(self.nb_r0k.len()) {
+            if self.noise_sense.get(k).copied().unwrap_or(false) {
+                continue;
+            }
+            let meas = self.nb_r0k[k].conj().arg();
+            let exp = a_exp[k].arg();
+            let mut diff = self.static_cal_rad[k] + (meas - exp);
+            while diff > PI {
+                diff -= 2.0 * PI;
+            }
+            while diff < -PI {
+                diff += 2.0 * PI;
+            }
+            self.static_cal_rad[k] = diff;
+        }
+    }
+
+    pub fn clear_static_cal(&mut self) {
+        for v in &mut self.static_cal_rad {
+            *v = 0.0;
+        }
+    }
+
+    pub fn has_static_cal(&self) -> bool {
+        self.static_cal_rad.iter().any(|&v| v.abs() > 1e-4)
     }
 
     pub fn active_array_indices(&self) -> Vec<usize> {
@@ -561,12 +600,23 @@ impl PhasedDsp {
             } else if self.cal_snr_db < 4.5 {
                 self.ref_locked = false;
             }
+            let xy = self.elements_xy();
+            let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
             for k in 1..m {
                 if self.ref_locked {
                     let ph_err = sum_ref[k].mul(sum_ref[0].conj()).arg();
-                    self.cal_phase_rad[k] = ph_err;
+                    // Subtract known propagation phase difference if beacon is off-center!
+                    let geo_phi = if let Some((bx, by)) = self.beacon_xy {
+                        let d0 = (xy[0].0 - bx).hypot(xy[0].1 - by);
+                        let dk = (xy[k].0 - bx).hypot(xy[k].1 - by);
+                        -2.0 * PI * (dk - d0) / lambda
+                    } else {
+                        0.0
+                    };
+                    self.cal_phase_rad[k] = ph_err - geo_phi;
                 }
-                let corr = C64::from_polar(1.0, -self.cal_phase_rad[k]);
+                let total_corr = self.cal_phase_rad[k] + self.static_cal_rad.get(k).copied().unwrap_or(0.0);
+                let corr = C64::from_polar(1.0, -total_corr);
                 for &s in &x_raw[k][..n] {
                     x[k].push(s.mul(corr));
                 }
@@ -575,7 +625,15 @@ impl PhasedDsp {
             self.ref_locked = false;
             self.cal_snr_db = 0.0;
             for k in 1..m {
-                x[k].extend_from_slice(&x_raw[k][..n]);
+                let sc = self.static_cal_rad.get(k).copied().unwrap_or(0.0);
+                if sc.abs() > 1e-4 {
+                    let corr = C64::from_polar(1.0, -sc);
+                    for &s in &x_raw[k][..n] {
+                        x[k].push(s.mul(corr));
+                    }
+                } else {
+                    x[k].extend_from_slice(&x_raw[k][..n]);
+                }
             }
         }
 
