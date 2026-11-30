@@ -450,10 +450,17 @@
       <div class="card-hdr">
         <span class="card-title">Connected RT-950 Pro Elements &amp; GPS Array Map</span>
         <div class="btn-group">
+          <button id="scanBtn" onclick="scanPorts()">🔍 Scan USB / BLE</button>
           <button onclick="ctrl({action:'poll_gps'})">🛰 Poll GPS</button>
           <button onclick="ctrl({action:'reset_gps'})">Reset Avg</button>
         </div>
       </div>
+      <div class="inline-row" style="gap:6px;">
+        <input id="portsInput" type="text" placeholder="/dev/ttyUSB0, ble:XX:XX:XX:XX:XX:XX, tcp:IP:7300" style="flex:1;min-width:180px;font-family:var(--mono);font-size:11px;background:#070b10;color:var(--text);border:1px solid var(--border);border-radius:4px;padding:5px 8px;" />
+        <button class="primary" onclick="connectPorts()">Connect</button>
+        <button onclick="ctrl({ports:['sim']})" title="Switch to built-in 4-radio 160m CW simulator">Sim</button>
+      </div>
+      <div id="scanResults" class="inline-row" style="gap:5px;font-family:var(--mono);font-size:11px;color:var(--muted);"></div>
       <div style="display:grid;grid-template-columns:220px 1fr;gap:10px;align-items:start;">
         <canvas id="mapCanvas" width="220" height="190" style="width:220px;height:190px;"></canvas>
         <div id="radioList" class="radio-list"></div>
@@ -595,6 +602,49 @@ function toggleBeacon() {
   ctrl({beacon_on: !state.beacon_on});
 }
 
+async function scanPorts() {
+  const btn = document.getElementById('scanBtn');
+  const box = document.getElementById('scanResults');
+  btn.textContent = '🔍 Scanning (4s)...';
+  btn.disabled = true;
+  box.textContent = 'Scanning USB & Bluetooth BLE...';
+  try {
+    const r = await fetch('/api/scan_ports');
+    const res = await r.json();
+    const items = [];
+    for (const u of (res.usb || [])) {
+      items.push(`<button onclick="togglePortInBox('${u}')">USB: ${u}</button>`);
+    }
+    for (const b of (res.ble || [])) {
+      items.push(`<button class="primary" onclick="togglePortInBox('${b.port}')">BLE: ${b.port.slice(4)} (${b.rssi} dBm)</button>`);
+    }
+    if (!items.length) {
+      box.textContent = res.bleak_ok ? 'No USB or BLE RT-950 Pro radios found.' : `No USB found (bleak missing: ${res.ble_err})`;
+    } else {
+      box.innerHTML = '<span style="color:var(--muted);">Click to add/remove:</span> ' + items.join(' ');
+    }
+  } catch (e) {
+    box.textContent = `Scan error: ${e}`;
+  } finally {
+    btn.textContent = '🔍 Scan USB / BLE';
+    btn.disabled = false;
+  }
+}
+
+function togglePortInBox(port) {
+  const inp = document.getElementById('portsInput');
+  const cur = inp.value.split(',').map(s => s.trim()).filter(Boolean);
+  const idx = cur.indexOf(port);
+  if (idx >= 0) cur.splice(idx, 1); else cur.push(port);
+  inp.value = cur.join(', ');
+}
+
+function connectPorts() {
+  const raw = document.getElementById('portsInput').value;
+  const list = raw.split(',').map(s => s.trim()).filter(Boolean);
+  if (list.length) ctrl({ports: list});
+}
+
 function onAzSlider(v) {
   document.getElementById('azVal').textContent = `${v}°`;
   const m = state.mode === 'mvdr_steer' ? 'mvdr_steer' : 'manual';
@@ -634,6 +684,9 @@ function syncControls() {
   if (document.activeElement.id !== 'refOffInput') document.getElementById('refOffInput').value = Math.round(state.ref_offset_hz);
   if (document.activeElement.id !== 'beaconAzInput') document.getElementById('beaconAzInput').value = Math.round(state.beacon_az_deg || 90);
   if (document.activeElement.id !== 'beaconVgaInput') document.getElementById('beaconVgaInput').value = Math.round(state.beacon_vga || 0);
+  if (document.activeElement.id !== 'portsInput' && state.ports && !document.getElementById('portsInput').value) {
+    document.getElementById('portsInput').value = state.ports.join(', ');
+  }
   document.getElementById('audioBtn').textContent = state.audio_enabled ? '🔊 Audio ON' : '🔊 Audio OFF';
   document.getElementById('audioBtn').className = state.audio_enabled ? 'primary' : '';
   document.getElementById('bypassBtn').className = state.mode === 'bypass' ? 'warn' : '';

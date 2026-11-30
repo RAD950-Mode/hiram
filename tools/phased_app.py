@@ -20,7 +20,9 @@ Usage:
 """
 
 import argparse
+import asyncio
 import base64
+import glob
 import json
 import math
 import os
@@ -233,6 +235,7 @@ class PhasedEngine:
         self.gps_request = True
         self.tune_request: Optional[float] = None
         self.restart_stream = False
+        self.switch_ports_req: Optional[List[str]] = None
 
         self.beacon = HackRfBeacon()
 
@@ -343,6 +346,7 @@ class PhasedEngine:
                 "rdf_enabled": self.rdf_enabled,
                 "audio_enabled": self.audio_enabled,
                 "cal_status": self.cal_status,
+                "ports": list(self.ports),
                 "radios": self.radio_stats,
             }
 
@@ -418,6 +422,12 @@ class PhasedEngine:
                         self.cal_request = True
             if "rdf_enabled" in data:
                 self.rdf_enabled = bool(data["rdf_enabled"])
+            if "ports" in data and isinstance(data["ports"], list):
+                cleaned = [str(p).strip() for p in data["ports"] if str(p).strip()]
+                if cleaned:
+                    self.switch_ports_req = cleaned
+                    if any(p.startswith("ble:") for p in cleaned) and self.rate_hz > 250:
+                        self.rate_hz = 250
             if "audio_enabled" in data:
                 self.audio_enabled = bool(data["audio_enabled"])
             if data.get("action") == "calibrate":
@@ -866,6 +876,50 @@ class PhasedEngine:
                     b_vga = self.beacon_vga
                     b_freq = int(round(self.freq_hz + self.center_hz + self.ref_offset_hz))
                     want_rdf = self.rdf_enabled
+                    sw_ports = self.switch_ports_req
+                    self.switch_ports_req = None
+
+                if sw_ports is not None:
+                    self._close_live_radios()
+                    is_sim = len(sw_ports) == 1 and sw_ports[0].lower() == "sim"
+                    new_ports = ["sim:RT950-1", "sim:RT950-2", "sim:RT950-3", "sim:RT950-4"] if is_sim else sw_ports
+                    n_new = max(2, len(new_ports)) if is_sim else len(new_ports)
+                    with self.lock:
+                        self.ports = new_ports
+                        self.sim = is_sim
+                        self.n_ant = max(1, n_new)
+                        self.cal_df_hz = np.zeros(self.n_ant, dtype=np.float64)
+                        self.cal_phase_rad = np.zeros(self.n_ant, dtype=np.float64)
+                        self.cal_gain = np.ones(self.n_ant, dtype=np.float64)
+                        self.auto_weights = np.ones(self.n_ant, dtype=np.complex128) / self.n_ant
+                        self._lo_phase = np.zeros(self.n_ant, dtype=np.float64)
+                        self._gps_sum_lat = np.zeros(self.n_ant, dtype=np.float64)
+                        self._gps_sum_lon = np.zeros(self.n_ant, dtype=np.float64)
+                        self._gps_cnt = np.zeros(self.n_ant, dtype=np.int32)
+                        self._gps_xy = None
+                        self.cal_status = "Connecting..." if not is_sim else "Switched to 160m CW Simulator"
+                        self.radio_stats = [
+                            {
+                                "port": p, "connected": is_sim, "packets": 0, "drops": 0,
+                                "rate_hz": float(self.rate_hz), "rms": 0.0, "df_hz": 0.0,
+                                "phase_deg": 0.0, "gps_fix": "NO FIX", "lat": None, "lon": None,
+                                "gps_age_s": None, "gps_avg": 0,
+                            }
+                            for p in self.ports
+                        ]
+                    X_hist_raw = np.zeros((self.n_ant, hist_len), dtype=np.complex128)
+                    X_hist_cal = np.zeros((self.n_ant, hist_len), dtype=np.complex128)
+                    live_bufs = [[] for _ in range(self.n_ant)]
+                    prev_seq = [None] * self.n_ant
+                    if not is_sim:
+                        try:
+                            self._open_live_radios()
+                            with self.lock:
+                                self.cal_status = f"Connected ({', '.join(self.ports)})"
+                        except Exception as e:
+                            with self.lock:
+                                self.cal_status = f"Connect error: {e}"
+                    do_gps = True
 
                 if do_gps:
                     self._poll_gps()
@@ -1046,6 +1100,48 @@ class PhasedEngine:
             self._close_live_radios()
 
 
+def scan_available_ports() -> dict:
+    """Discover local USB serial ports and nearby RT-950 Pro BLE radios (service FFE0 / walkie-talkie)."""
+    usb = sorted(
+        set(
+            glob.glob("/dev/ttyUSB*")
+            + glob.glob("/dev/cu.usbserial*")
+            + glob.glob("/dev/cu.usbmodem*")
+        )
+    )
+    ble = []
+    bleak_ok = False
+    ble_err = ""
+    try:
+        import bleak
+
+        bleak_ok = True
+
+        async def _discover():
+            devs = await bleak.BleakScanner.discover(timeout=4.0, return_adv=True)
+            found = []
+            for addr, (dev, adv) in sorted(devs.items(), key=lambda kv: kv[1][1].rssi or -120, reverse=True):
+                name = dev.name or adv.local_name or ""
+                uuids = adv.service_uuids or []
+                if (
+                    "walkie" in name.lower()
+                    or "rt950" in name.lower()
+                    or "ferrite" in name.lower()
+                    or any("ffe0" in u.lower() for u in uuids)
+                ):
+                    found.append({
+                        "port": f"ble:{addr}",
+                        "name": name or "RT-950 Pro",
+                        "rssi": adv.rssi,
+                    })
+            return found
+
+        ble = asyncio.run(_discover())
+    except Exception as e:
+        ble_err = str(e)
+    return {"usb": usb, "ble": ble, "bleak_ok": bleak_ok, "ble_err": ble_err}
+
+
 def make_handler(engine: PhasedEngine, html_path: str):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, fmt, *args):
@@ -1070,6 +1166,8 @@ def make_handler(engine: PhasedEngine, html_path: str):
                 self.wfile.write(body)
             elif self.path == "/api/state":
                 self._send_json(engine.get_state())
+            elif self.path == "/api/scan_ports":
+                self._send_json(scan_available_ports())
             elif self.path == "/events":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
