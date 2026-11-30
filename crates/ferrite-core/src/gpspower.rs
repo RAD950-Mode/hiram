@@ -64,6 +64,8 @@ pub struct GpsDemand {
     pub beacon_at: Option<u32>,
     /// A screen that shows satellites (GPS position or satellites page) is open: GSV and GSA every fix (GPS-34).
     pub sky: bool,
+    /// Stationary phased-array node active: use CASIC Stationary Kalman model (`$PCAS11,1`) instead of Portable (`3`).
+    pub stationary: bool,
 }
 
 /// What the module is doing, as the manager sees it.
@@ -642,7 +644,7 @@ mod tests {
         assert_eq!(cmd(12, 65535).len(), 16);
     }
 
-    const ON: GpsDemand = GpsDemand { on: true, watch: false, track: false, beacon_at: None, sky: false };
+    const ON: GpsDemand = GpsDemand { on: true, watch: false, track: false, beacon_at: None, sky: false, stationary: false };
 
     /// A fake ATGM336H for the tests: sentences every second while awake (GGA, which GPS-34's set keeps every fix), a fix `fix_s` seconds into each wake
     /// (None: indoors), standby by CAS12 with its own wake, a wake byte that works or not.

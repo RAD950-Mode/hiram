@@ -116,8 +116,10 @@ pub enum Dest {
     Rad950,
     /// RTCW ("Radtel CW") HF CW transceiver mode (MENU 0 3 10).
     Rtcw,
-    /// HF/VHF RFI Hunter mode (MENU 0 3 11).
+    /// HF/VHF RFI Hunter mode (MENU 0 3 10).
     RfiHunter,
+    /// Phased-Array Receiver Node mode (MENU 0 3 11).
+    Phased,
     /// B15: frequency counter (MENU 0 3 2).
     Counter,
     /// B17: an alert (SAME, DSC distress).
@@ -245,6 +247,7 @@ impl Dest {
             Rad950 => ("RAD950", "20b", "B27"),
             Rtcw => ("RTCW", "20c", "B28"),
             RfiHunter => ("RFI hunter", "20e", "B29"),
+            Phased => ("Phased node", "20f", "B30"),
             Counter => ("Frequency counter", "22", "B15"),
             Alert => ("Alert", "23", "B17"),
             Crossband => ("Crossband repeater", "19", "B18"),
@@ -339,7 +342,7 @@ pub const ALL: [Dest; 72] = {
 
 /// MENU 0 paths that open a screen or a third-level list (manual Appendix A). Every other path
 /// is a plain value, edited in its group's list.
-pub const MENU0: [(&[u8], Dest); 59] = [
+pub const MENU0: [(&[u8], Dest); 60] = [
     (&[1, 6], Dest::Sub(1, 6)),
     (&[1, 4], Dest::RangePresets),
     (&[1, 5], Dest::SkipList),
@@ -358,6 +361,7 @@ pub const MENU0: [(&[u8], Dest); 59] = [
     (&[3, 8], Dest::Rad950),
     (&[3, 9], Dest::Rtcw),
     (&[3, 10], Dest::RfiHunter),
+    (&[3, 11], Dest::Phased),
     (&[4, 1], Dest::EventLog),
     (&[4, 2], Dest::Sub(4, 2)),
     (&[4, 2, 1], Dest::Pages), // DEC-22
@@ -499,6 +503,7 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::Rad950 => rad950::open(app),
         Dest::Rtcw => rtcw::open(app),
         Dest::RfiHunter => rfi::open(app),
+        Dest::Phased => phased::open(app),
         Dest::Alert => Screen::Alert(super::alert::Alert { silenced: false }),
         // Every destination has its own screen now; a new one shows the placeholder until it is built.
         #[allow(unreachable_patterns)]

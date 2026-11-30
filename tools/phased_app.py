@@ -475,8 +475,9 @@ class PhasedEngine:
             self._radios.append((port, r))
             with self.lock:
                 self.radio_stats[idx]["connected"] = True
-        self._tune_live_radios(self.freq_hz)
+        # Atomic subcmd 2 in _start_live_streams() tunes + opens Phased Node + starts DSP in one shot.
         self._start_live_streams()
+        time.sleep(0.35)
 
     def _close_live_radios(self) -> None:
         for _port, r in self._radios:
@@ -492,39 +493,50 @@ class PhasedEngine:
 
     def _start_live_streams(self) -> None:
         with self.lock:
+            f_hz = int(round(self.freq_hz))
             c_hz, r_hz = self.center_hz, self.rate_hz
-        pl = struct.pack("<BHH", 1, c_hz, r_hz)
+        # Subcommand 2: atomic binary Phased Node tune + Fixed 1 AGC + speaker mute + open B2/B3 screen!
+        pl = struct.pack("<BIHHBB", 2, f_hz, c_hz, r_hz, 1, 1)
         for _port, r in self._radios:
             r.link.events.clear()
             r._ok(MSG_PHASED_IQ, pl)
 
     def _tune_live_radios(self, freq_hz: float) -> None:
-        """Ensure all connected RT-950 Pro radios are in HF USB mode at `freq_hz`."""
-        khz = int(round(freq_hz / 1000.0))
-        digits = " ".join(list(str(khz)))
+        """Atomically tune all connected Hiram radios into Phased Node USB mode at `freq_hz` (< 50 ms)."""
+        with self.lock:
+            c_hz, r_hz = self.center_hz, self.rate_hz
+        pl = struct.pack("<BIHHBB", 2, int(round(freq_hz)), c_hz, r_hz, 1, 1)
         for _port, r in self._radios:
             try:
-                r._ok(MSG_PHASED_IQ, bytes([0]))
+                r._ok(MSG_PHASED_IQ, pl)
             except Exception:
                 pass
-            txt = r.ui_text()
-            if "screen Hf " not in txt:
-                r.keys("exit exit menu 0 3 3")
-                time.sleep(0.8)
-            r.keys(f"{digits} menu")
-            time.sleep(0.4)
-            # Ensure USB mode (preferred for CW/phased IQ on SI4732)
-            for _ in range(4):
-                txt = r.ui_text()
-                if 'mode="USB"' in txt:
-                    break
-                r.keys("side2")
-                time.sleep(0.6)
-            # Wait briefly if SSB patch is loading
-            for _ in range(10):
-                if "loading=" not in r.ui_text():
-                    break
-                time.sleep(0.3)
+        # Wait briefly if SI4732 SSB patch is loading on first entry
+        time.sleep(0.35)
+
+    def _push_node_status(self) -> None:
+        """Push Ref-Beacon lock state, LO offset (0.1 Hz), SNR, and BLE RSSI to each radio's B2/B3 screen."""
+        if self.sim or not self._radios:
+            return
+        with self.lock:
+            ref_track = self.ref_track or self.beacon_on
+            locked = ref_track and ("Locked" in self.cal_status)
+            flags = (1 if locked else 0) | (2 if (ref_track and not locked) else 0)
+            dfs = self.cal_df_hz.copy()
+            # Parse SNR from cal_status if present
+            snr = 0
+            if "SNR " in self.cal_status:
+                try:
+                    snr = max(0, min(99, int(round(float(self.cal_status.split("SNR ")[1].split()[0])))))
+                except Exception:
+                    snr = 0
+        for idx, (_port, r) in enumerate(self._radios):
+            df_01 = max(-32000, min(32000, int(round(float(dfs[idx]) * 10.0)))) if idx < len(dfs) else 0
+            pl = struct.pack("<BBhBB", 3, flags, df_01, snr, 0)
+            try:
+                r._ok(MSG_PHASED_IQ, pl)
+            except Exception:
+                pass
 
     def _poll_gps(self) -> None:
         """Read LINK-66 radio_record (lat/lon/fix/age) from each radio and update averaged local ENU (x, y) meters."""
@@ -923,6 +935,7 @@ class PhasedEngine:
 
                 if do_gps:
                     self._poll_gps()
+                    self._push_node_status()
 
                 if b_dirty:
                     if self.sim:
@@ -934,7 +947,8 @@ class PhasedEngine:
 
                 if not self.sim and tune_req is not None:
                     self._tune_live_radios(tune_req)
-                    self._start_live_streams()
+                    for _port, r in self._radios:
+                        r.link.events.clear()
                     live_bufs = [[] for _ in range(self.n_ant)]
                     prev_seq = [None] * self.n_ant
                     with self.lock:

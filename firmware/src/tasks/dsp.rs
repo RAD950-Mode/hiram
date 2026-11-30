@@ -77,7 +77,11 @@ pub struct AcarsFrame {
 /// ACARS-11: frames heard, to the UI task: two deep (476 B; bursts come a few seconds apart at the most).
 pub static ACARS_RX: Channel<M, AcarsFrame, 2> = Channel::new();
 /// Multi-radio phased-array narrowband complex I/Q packets (74 B each, 2 deep = 152 B).
-pub static PHASED_IQ: Channel<M, [u8; ferrite_core::phased::PACKET_BYTES], 2> = Channel::new();
+pub static PHASED_IQ: Channel<M, [u8; ferrite_core::phased::PACKET_BYTES], 6> = Channel::new();
+/// Live peak I/Q amplitude (0..=127) for the Phased Node screen's I/Q level bar.
+pub static PHASED_RMS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+/// Count of dropped `PHASED_IQ` packets when the channel was full.
+pub static PHASED_DROPS: AtomicU32 = AtomicU32::new(0);
 /// LINK-13.4: blocks made; dropped (the queue below full: the cable's ring had no room for 128 ms); and the times
 /// a block waited (the ring full, or a thread-mode writer mid-frame). The readback's `audio` line.
 pub static AUDIO_MADE: AtomicU32 = AtomicU32::new(0);
@@ -415,12 +419,18 @@ fn process_half(
     if slot.claim() == Claim::Phased {
         let t0_us = embassy_time::Instant::now().as_micros() as u32;
         slot.push_phased(&out[..n], t0_us, |pkt| {
+            let mut pk = 0u8;
+            for &(i, q) in &pkt.iq {
+                pk = pk.max(i.unsigned_abs()).max(q.unsigned_abs());
+            }
+            PHASED_RMS.store(pk, Relaxed);
             let mut wire = [0u8; ferrite_core::phased::PACKET_BYTES];
             pkt.encode(&mut wire);
             if PHASED_IQ.try_send(wire).is_ok() {
                 crate::chan::TERM_WAKE.signal(());
             } else {
                 DROPPED.fetch_add(1, Relaxed);
+                PHASED_DROPS.fetch_add(1, Relaxed);
             }
         });
     }

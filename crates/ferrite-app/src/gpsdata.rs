@@ -84,7 +84,7 @@ pub fn needs(app: &crate::App, alarm: bool) -> Needs {
     let rad950 = app.rad950_open();
     Needs {
         aprs: app.aprs_positions() && (c.mode() != 0 || c.after_voice) && !set.fixed_on,
-        screen: matches!(app.screen(), crate::Screen::Gps(_)),
+        screen: matches!(app.screen(), crate::Screen::Gps(_) | crate::Screen::Phased(_)),
         alarm,
         clock: set.clock_gps,
         rad950_time: rad950,
@@ -150,7 +150,8 @@ pub fn auto_step(app: &mut crate::App, data: &dyn Data, alarm: bool, now: u32) {
 /// satellites page is open, the two that show satellites in view (from GSV and GSA).
 pub fn demand(app: &crate::App, data: &dyn Data, alarm: bool, now_ms: u32) -> GpsDemand {
     use crate::screens::gps::Page;
-    let watch = alarm || matches!(app.screen(), crate::Screen::Gps(_)) || app.rad950_open();
+    let phased = matches!(app.screen(), crate::Screen::Phased(_));
+    let watch = alarm || matches!(app.screen(), crate::Screen::Gps(_)) || phased || app.rad950_open();
     let sky = matches!(app.screen(), crate::Screen::Gps(g) if matches!(g.page, Page::Position | Page::Satellites));
     let (mut track, mut beacon_at) = (false, None);
     if app.aprs_positions() {
@@ -159,7 +160,7 @@ pub fn demand(app: &crate::App, data: &dyn Data, alarm: bool, now_ms: u32) -> Gp
         // Due now or overdue (waiting for a fix, the relay or a callsign) holds nothing: the minute wakes bring the fix.
         beacon_at = data.beacon().next_s.filter(|&s| s > 0).map(|s| now_ms.wrapping_add(s.saturating_mul(1000)));
     }
-    GpsDemand { on: app.gps_cfg().on, watch, track, beacon_at, sky }
+    GpsDemand { on: app.gps_cfg().on, watch, track, beacon_at, sky, stationary: phased }
 }
 
 /// The arrival alarm's radius in metres, 0 when off (0 6 7, GPS-12).
@@ -610,7 +611,7 @@ mod tests {
         app.settings_mut().gps = crate::settings::GPS_ON; // Auto by default (GPS-1.4)
         let timed = D(crate::aprs::AprsCfg { beacon: 2 + 3, ..crate::aprs::AprsCfg::DEFAULT }, Some(400)); // 10 minutes
         let d = demand(&app, &timed, false, 1000);
-        assert_eq!(d, GpsDemand { on: true, watch: false, track: false, beacon_at: None, sky: false }, "APRS mode off: no beacon");
+        assert_eq!(d, GpsDemand { on: true, watch: false, track: false, beacon_at: None, sky: false, stationary: false }, "APRS mode off: no beacon");
         app.set_aprs_mode(true);
         assert_eq!(demand(&app, &timed, false, 1000).beacon_at, Some(401_000));
         assert!(demand(&app, &timed, true, 1000).watch, "the arrival alarm");

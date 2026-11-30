@@ -514,6 +514,8 @@ pub struct App {
     pub rtcw: rtcw::RtcwHost,
     /// HF/VHF RFI Hunter runtime state (platform-owned static host, 0 B stack).
     pub(crate) rfid: Option<&'static mut rfi::RfiHost>,
+    /// Phased-array receiver node screen telemetry (`MENU 0 3 11` / `PHASED_IQ`).
+    pub phased: screens::phased::PhasedState,
     /// SSTV (chapter 27a): the screen's state and a picture coming in or going out.
     pub sstv: sstv::SstvState,
 }
@@ -637,6 +639,7 @@ impl App {
             rad950d: None,
             rtcw: rtcw::RtcwHost::new(),
             rfid: None,
+            phased: screens::phased::PhasedState::default(),
             sstv: sstv::SstvState::default(),
         };
         app.region_steps(); // VFO-18: the region's step on 2 m and 1.25 m (saved slots bring their own)
@@ -766,6 +769,7 @@ impl App {
             addr_of_mut!((*dst).rad950d).write(None);
             addr_of_mut!((*dst).rtcw).write(rtcw::RtcwHost::new());
             addr_of_mut!((*dst).rfid).write(None);
+            addr_of_mut!((*dst).phased).write(screens::phased::PhasedState::default());
             addr_of_mut!((*dst).sstv).write(sstv::SstvState::default());
             let app = &mut *dst;
             app.region_steps();
@@ -1343,7 +1347,7 @@ impl App {
         let i = match self.screen {
             Screen::Scope(_) => 0,
             Screen::Counter(_) => 1,
-            Screen::Hf(_) => 2,
+            Screen::Hf(_) | Screen::Phased(_) => 2,
             Screen::Crossband(_) => 3,
             Screen::ToneSearch(_) => 4,
             Screen::Sat(_) => 5,
@@ -1352,6 +1356,29 @@ impl App {
             _ => return 0,
         };
         i + 1
+    }
+
+    /// Atomic Phased-Array Node start/retune from Ferrite Link `PHASED_IQ` (`0x67` subcommand 2):
+    /// configures SI4732 HF USB frequency + fixed AGC, opens `Screen::Phased`, and updates node telemetry.
+    pub fn phased_atomic_tune(&mut self, freq_hz: u32, center_hz: u16, rate_hz: u16, agc: u8, muted: bool, over_bt: bool) {
+        let f10 = (freq_hz / 10).clamp(15_000, 3_000_000);
+        self.set.hf.freq = f10;
+        self.set.hf.mode = screens::hf::USB;
+        self.set.hf.agc = agc.min(26);
+        self.set.hf.bw = 0; // 3 kHz SSB filter
+        self.phased.streaming = true;
+        self.phased.over_bt = over_bt;
+        self.phased.center_hz = center_hz;
+        self.phased.rate_hz = rate_hz;
+        self.phased.pkts = 0;
+        self.phased.drops = 0;
+        self.phased.muted = muted;
+        if !matches!(self.screen(), Screen::Phased(_)) {
+            self.open(screens::nav::Dest::Phased);
+        }
+        self.out.push(RadioCmd::Hf { freq: f10, mode: screens::hf::USB, on: true });
+        self.send_si_opts();
+        self.redraw_all();
     }
 
     // ---- events the firmware (and the simulator) report: each opens its screen ----

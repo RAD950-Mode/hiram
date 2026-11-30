@@ -833,6 +833,12 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         }
         Screen::Sstv(s) => sstv_lines(app, cx, &s, d),
         Screen::Acars(a) => acars_lines(app, cx, &a, d),
+        Screen::Phased(_) => {
+            if let Some(l) = d.ln() {
+                let p = &app.phased;
+                let _ = ufmt::uwrite!(l, "phased on={} bt={} rate={} pkts={} ref={} rms={}", p.streaming as u8, p.over_bt as u8, p.rate_hz, p.pkts, p.ref_state, p.iq_rms);
+            }
+        }
         Screen::Pin(p) => {
             // PIN-2, PIN-3: the heading, a star per digit typed (never the digits), the wait or attempts left
             if let Some(l) = d.ln() {
@@ -1720,6 +1726,7 @@ pub fn id(s: Screen) -> &'static str {
         Screen::Rad950(s) => screens::rad950::page_id(&s),
         Screen::Rtcw(_) => "rtcw",
         Screen::Rfi(_) => "rfi",
+        Screen::Phased(_) => "Phased",
     }
 }
 

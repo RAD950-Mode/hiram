@@ -295,8 +295,8 @@ impl App {
                 Screen::Scope(_) => Mode::Scope,
                 Screen::ToneSearch(_) => Mode::Tone,
                 Screen::Counter(_) => Mode::Counter,
-                Screen::Hf(_) | Screen::Crossband(_) | Screen::Sat(_) | Screen::Rad950(_) | Screen::Rtcw(_) | Screen::Rfi(_) if self.low_power() => continue, // PWR-24.4 (ferrite#133)
-                Screen::Hf(_) => Mode::Hf,
+                Screen::Hf(_) | Screen::Phased(_) | Screen::Crossband(_) | Screen::Sat(_) | Screen::Rad950(_) | Screen::Rtcw(_) | Screen::Rfi(_) if self.low_power() => continue, // PWR-24.4 (ferrite#133)
+                Screen::Hf(_) | Screen::Phased(_) => Mode::Hf,
                 Screen::Sat(_) => Mode::Sat,
                 Screen::Rad950(_) => Mode::Rad950,
                 Screen::Rtcw(_) => Mode::Rtcw,

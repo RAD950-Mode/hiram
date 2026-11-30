@@ -91,6 +91,7 @@ pub mod rad950;
 pub mod rtcw;
 pub mod acars;
 pub mod rfi;
+pub mod phased;
 pub mod scan;
 pub mod scanlists;
 pub mod scope;
@@ -193,8 +194,10 @@ pub enum Screen {
     Rad950(rad950::Rad950Scr),
     /// RTCW ("Radtel CW") HF CW transceiver mode (MENU 0 3 10).
     Rtcw(rtcw::RtcwScr),
-    /// HF/VHF RFI Hunter mode (MENU 0 3 11).
+    /// HF/VHF RFI Hunter mode (MENU 0 3 10).
     Rfi(rfi::RfiScr),
+    /// Phased-Array Receiver Node mode (MENU 0 3 11).
+    Phased(phased::PhasedScr),
 }
 
 /// Runs `$e` with `$s` bound to the screen's state: the one place that lists every variant.
@@ -261,6 +264,7 @@ macro_rules! each {
             Screen::Rad950($s) => $e,
             Screen::Rtcw($s) => $e,
             Screen::Rfi($s) => $e,
+            Screen::Phased($s) => $e,
         }
     };
 }
