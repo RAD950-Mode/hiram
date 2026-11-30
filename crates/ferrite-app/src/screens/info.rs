@@ -110,13 +110,13 @@ fn volts(b: &mut Buf<40>, mv: u16) {
 }
 
 /// SELF-5.1 (decision 466): the version row's label, "Unofficial build" on any build but an official release's.
-const VERSION_LABEL: &str = if ferrite_core::OFFICIAL { "Version" } else { "Unofficial build" };
+const VERSION_LABEL: &str = "Hiram (unofficial)";
 
 const ABOUT: [InfoRow; 9] = [
-    // SELF-5: version and build (the git commit; "+" built from uncommitted changes); SELF-5.1: amber when unofficial.
+    // Hiram unofficial HF/weak-signal build derived from Ferrite (TRADEMARKS.md).
     (VERSION_LABEL, |_, b| {
         let _ = uwrite!(b, "{} {}", VERSION, ferrite_core::build());
-        if ferrite_core::OFFICIAL { TEXT } else { AMBER }
+        AMBER
     }),
     ("MCU", |Ctx { dev: d, .. }, b| {
         let t = &d.selftest;
@@ -348,10 +348,10 @@ const BACK_ONLY: [(&str, &str); 1] = [("BACK", "Back")];
 pub(crate) fn def(p: Page) -> PageDef {
     match p {
         Page::About => PageDef {
-            title: "About",
+            title: "About Hiram",
             rows: &ABOUT,
-            // SELF-10: the licence and the copyright holder, with the update hint.
-            note: Note::Fixed("Copyright 2026 Alex Harvey. Free for any noncommercial use: PolyForm Noncommercial 1.0.0. To update, hold PF1 + PF2 while switching on."),
+            // TRADEMARKS.md & LICENSE.md: unofficial build derived from Ferrite, not supported by FerriteFW.
+            note: Note::Fixed("Hiram: unofficial HF/weak-signal build from Ferrite (not supported by FerriteFW). Based on Ferrite (Copyright 2026 Alex Harvey), PolyForm Noncommercial 1.0.0."),
             hints: &[(ARROWS_LR, "System"), ("BACK", "Back")], // HELP-1: the page ▶ goes to
         },
         Page::System => PageDef {

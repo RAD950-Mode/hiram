@@ -1,4 +1,5 @@
-//! The boot screen: logo, wordmark, version and callsign, nothing else while the start-up is quick (BOOT-9,
+#![allow(dead_code)]
+//! The boot screen: Hiram wordmark, version and callsign (Ferrite logo omitted per TRADEMARKS.md).
 //! decision 215: no progress bar, no "Self-test n of m"); a step that takes long gets one line naming it ([`BootInfo::note`]).
 //! A failed check shows on the same screen, in red, naming the check; the radio then waits for a key (BOOT-10).
 //! With the boot screen set to the owner card (MENU 0 7 3 3, SETUP-11), the card fills the screen instead and
@@ -11,10 +12,9 @@
 //! in, [`frame`] only the logo and the wordmark (the version, the line and the status are never redrawn by it);
 //! from [`ANIM_MS`] on both are the still screen's pixels. The owner card doesn't animate.
 use crate::assets::*;
-use crate::bootanim::{self, Logo, Name, WINDINGS};
-use crate::gfx::{blend, text4_ink, text4_width, Align, Gfx, BG, BLUE, LINE, RED, SUB, TEXT};
+use crate::bootanim::WINDINGS;
+use crate::gfx::{Align, Gfx, BG, BLUE, LINE, RED, SUB, TEXT};
 use crate::panel::Panel;
-use crate::theme::{ink_on, map, map_bg};
 use crate::text::Buf;
 use crate::v;
 use crate::widgets::{fit, hint_bar};
@@ -147,63 +147,22 @@ fn flash(t: u32) -> u32 {
     FLASH.get(((t - FLASH_AT) / 10) as usize).map_or(0, |&f| f as u32)
 }
 
-/// One frame: the logo and the wordmark as they are `t` ms in. Worked out here once a frame; the pixels are
-/// `bootanim`'s.
+/// Draws the Hiram boot wordmark (Ferrite logo omitted per TRADEMARKS.md).
 #[inline(never)]
-fn anim(lcd: &mut dyn Panel, t: u32) {
-    let t = t.min(ANIM_MS);
-    let bg = map_bg(BG);
-    let (ring, wind, hi) = (ink_on(map(SUB), bg), ink_on(map(BLUE), bg), ink_on(map(TEXT), bg));
-    let f = flash(t);
-    let flashed = t >= FLASH_AT;
-    let mut halo = [0u16; 16];
-    for (a, c) in halo.iter_mut().enumerate() {
-        *c = blend(bg, wind, a as u8);
-    }
-    // The ring: up to a third while the windings fill, then full in 120 ms from the flash.
-    let ring_a = if flashed { 82 + 174 * ease(t - FLASH_AT, 120) / 256 } else { 82 * ease(t, 200) / 256 };
-    let ring = match level(ring_a) {
-        15 => ring,
-        a => blend(bg, ring, a),
-    };
-    // Each winding: dim (0.37) in 90 ms from its turn; from the flash full, tinted toward white by the flash.
-    let tint = blend(wind, hi, level(230 * f / 255));
-    let wind: [(u16, u8); WINDINGS] = core::array::from_fn(|i| {
-        let at = FILL_AT + i as u32 * FILL_MS;
-        if flashed {
-            (tint, 15)
-        } else {
-            (wind, level(95 * ease(t.saturating_sub(at), FILL_RISE) * (t >= at) as u32 / 256))
-        }
-    });
-    let peak = |k: u32| ((k * f + 127) / 255) as u8;
-    if crate::logo::present() {
-        // UPD-23: no logo part, the wordmark alone
-        bootanim::logo(lcd, 64, 28, &Logo { bg, ring, wind, halo, peak: peak(LOGO_HALO) });
-    }
-    if !flashed {
-        return; // the wordmark's line stays as drawn: empty
-    }
-    // The wordmark in 90 ms from the flash, as the still screen places it (text4_aligned, centred on its ink).
-    let s = b"FERRITE";
-    let w = text4_width(s, &WORD_40);
-    let (l, r) = text4_ink(s, &WORD_40).unwrap_or((0, w));
-    let x = 120 - (l + r) / 2;
-    let core = (x + l + NAME_IN, x + r - NAME_IN, NAME_CORE_Y.0, NAME_CORE_Y.1);
-    let area = (x.min(x + l - NAME_REACH), (x + w).max(x + r + NAME_REACH), NAME_Y.0, NAME_Y.1);
-    let name = Name { bg, fg: hi, alpha: level(ease(t - FLASH_AT, 90)), halo, peak: peak(NAME_HALO), core, reach: NAME_REACH };
-    bootanim::name(lcd, s, &WORD_40, x, 188, area, &name);
+fn hiram_splash(lcd: &mut impl Panel) {
+    lcd.text4_aligned(120, 128, Align::Center, b"HIRAM", &NAME_26, TEXT, BG);
+    lcd.text4_aligned(120, 156, Align::Center, b"HF / WEAK-SIGNAL", &UI_15B, BLUE, BG);
+    lcd.fill(44, 172, 152, 1, LINE);
 }
 
-/// The still logo (the animation's last frame: the ring and the windings at full), when the logo part is there
-/// (UPD-23); the wordmark alone otherwise.
+#[allow(dead_code)]
+fn anim(lcd: &mut impl Panel, _t: u32) {
+    hiram_splash(lcd);
+}
+
 #[inline(never)]
-fn still_logo(lcd: &mut dyn Panel) {
-    if crate::logo::present() {
-        let bg = map_bg(BG);
-        let (ring, wind) = (ink_on(map(SUB), bg), ink_on(map(BLUE), bg));
-        bootanim::logo(lcd, 64, 28, &Logo { bg, ring, wind: [(wind, 15); WINDINGS], halo: [bg; 16], peak: 0 });
-    }
+fn still_logo(lcd: &mut impl Panel) {
+    hiram_splash(lcd);
 }
 
 fn paint(lcd: &mut impl Panel, b: &BootInfo, full: bool) {
@@ -223,7 +182,6 @@ fn paint_at(lcd: &mut impl Panel, b: &BootInfo, full: bool, t: Option<u32>) {
             anim(lcd, t);
         } else {
             still_logo(lcd);
-            lcd.text4_aligned(120, 188, Align::Center, b"FERRITE", &WORD_40, TEXT, BG);
         }
         lcd.text4_aligned(120, 209, Align::Center, b.version.as_bytes(), &UI_12, SUB, BG);
         if let Some(l) = b.line {
@@ -251,7 +209,7 @@ fn card(lcd: &mut impl Panel, b: &BootInfo, o: &Owner, done: i32, n: i32, full: 
         card_static(lcd, b, o);
     }
     // The bottom line: wordmark and version, the self-test on the right (the version gives way); the bar.
-    let x = 12 + crate::gfx::text4_width(b"FERRITE", &UI_12B);
+    let x = 12 + crate::gfx::text4_width(b"HIRAM", &UI_12B);
     // A slow step's note on the right (the version gives way); nothing while the start-up is quick (decision 215).
     let _ = (done, n);
     let status: &[u8] = b.note.unwrap_or(b"");
@@ -279,7 +237,7 @@ fn card_static(lcd: &mut impl Panel, b: &BootInfo, o: &Owner) {
             y += 17;
         }
     }
-    lcd.text4(12, 277, b"FERRITE", &UI_12B, TEXT, BG);
+    lcd.text4(12, 277, b"HIRAM", &UI_12B, TEXT, BG);
     hint_bar(lcd, &[("Any key", "skip"), ("", "Set in Console")]);
 }
 
