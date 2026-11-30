@@ -1,0 +1,285 @@
+//! Native Ferrite / Hiram Link v1 client (`COBS + CRC-16/CCITT-FALSE`) for `hiram-phased`.
+//!
+//! Connects to RT-950 Pro Hiram nodes over:
+//! - USB serial cable (`serialport`, e.g. `/dev/cu.usbserial-*`, `/dev/ttyUSB0`, `COM3`)
+//! - TCP serial bridge (`tcp:host:port`, e.g. `tcp:192.168.0.55:9500`)
+//!
+//! Uses `ferrite_core::phased::IqPacket` directly so the 76-byte wire format and inline
+//! 16-bit telemetry flags (`PNT`, `AGC`, `CLIP`, `TX_BLANK`, `BATT`) are guaranteed to
+//! match the radio firmware byte-for-byte.
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::time::{Duration, Instant};
+
+use ferrite_core::phased::{IqPacket, PACKET_BYTES};
+use serialport::SerialPort;
+
+const FRAME_HELLO: u8 = 0x01;
+const FRAME_RADIO_RECORD: u8 = 0x66;
+const FRAME_PHASED_IQ: u8 = 0x67;
+const HELLO_PAYLOAD: &[u8] = &[1, 0, 0, 0, 0, 0, 0, 0, 0, b'h', b'i', b'r', b'a', b'm'];
+
+pub fn list_serial_ports() -> Vec<String> {
+    let Ok(ports) = serialport::available_ports() else {
+        return Vec::new();
+    };
+    ports
+        .into_iter()
+        .map(|p| p.port_name)
+        .collect()
+}
+
+enum Transport {
+    Serial(Box<dyn SerialPort>),
+    Tcp(TcpStream),
+}
+
+impl Transport {
+    fn write_all(&mut self, data: &[u8]) -> std::io::Result<()> {
+        match self {
+            Self::Serial(s) => s.write_all(data),
+            Self::Tcp(t) => t.write_all(data),
+        }
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            Self::Serial(s) => s.read(buf),
+            Self::Tcp(t) => t.read(buf),
+        }
+    }
+}
+
+pub struct HiramNodeLink {
+    pub port_spec: String,
+    io: Transport,
+    seq: u8,
+    rx_raw: Vec<u8>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NodeGpsFix {
+    pub kind: u8,
+    pub lat_deg: f64,
+    pub lon_deg: f64,
+    pub age_s: u16,
+}
+
+impl HiramNodeLink {
+    pub fn connect(port_spec: &str) -> Result<Self, String> {
+        let io = if let Some(addr) = port_spec.strip_prefix("tcp:") {
+            let s = TcpStream::connect_timeout(
+                &addr.parse().map_err(|_| format!("Invalid tcp addr: {addr}"))?,
+                Duration::from_secs(2),
+            )
+            .map_err(|e| format!("TCP {addr}: {e}"))?;
+            let _ = s.set_nonblocking(true);
+            Transport::Tcp(s)
+        } else {
+            let s = serialport::new(port_spec, 115_200)
+                .timeout(Duration::from_millis(15))
+                .open()
+                .map_err(|e| format!("Serial {port_spec}: {e}"))?;
+            Transport::Serial(s)
+        };
+        let mut node = Self {
+            port_spec: port_spec.to_string(),
+            io,
+            seq: 1,
+            rx_raw: Vec::with_capacity(4096),
+        };
+        node.send_frame(FRAME_HELLO, HELLO_PAYLOAD)?;
+        std::thread::sleep(Duration::from_millis(80));
+        let _ = node.drain_packets();
+        Ok(node)
+    }
+
+    /// Atomic binary Phased Node tune (`subcmd 2`): tunes HF USB, locks Fixed AGC, mutes speaker,
+    /// opens `Screen::Phased`, and starts complex I/Q streaming in `< 50 ms`.
+    pub fn atomic_tune_start(
+        &mut self,
+        freq_hz: u32,
+        center_hz: u16,
+        rate_hz: u16,
+        agc: u8,
+        mute: bool,
+    ) -> Result<(), String> {
+        let mut pl = [0u8; 11];
+        pl[0] = 2;
+        pl[1..5].copy_from_slice(&freq_hz.to_le_bytes());
+        pl[5..7].copy_from_slice(&center_hz.to_le_bytes());
+        pl[7..9].copy_from_slice(&rate_hz.to_le_bytes());
+        pl[9] = agc;
+        pl[10] = u8::from(mute);
+        self.send_frame(FRAME_PHASED_IQ, &pl)
+    }
+
+    /// Stop `PHASED_IQ` streaming cleanly (`subcmd 0`).
+    pub fn stop_stream(&mut self) {
+        let _ = self.send_frame(FRAME_PHASED_IQ, &[0]);
+    }
+
+    /// Push host reference-beacon lock telemetry (`subcmd 3`) down to the radio's Phased Node UI.
+    pub fn push_status(&mut self, locked: bool, searching: bool, df_01hz: i16, snr_db: u8) {
+        let flags = (u8::from(locked)) | (u8::from(searching) << 1);
+        let mut pl = [0u8; 6];
+        pl[0] = 3;
+        pl[1] = flags;
+        pl[2..4].copy_from_slice(&df_01hz.to_le_bytes());
+        pl[4] = snr_db.min(99);
+        pl[5] = 0;
+        let _ = self.send_frame(FRAME_PHASED_IQ, &pl);
+    }
+
+    /// Request `LINK-66` GPS fix record (answered asynchronously in `drain_packets`).
+    pub fn request_gps(&mut self) {
+        let _ = self.send_frame(FRAME_RADIO_RECORD, &[]);
+    }
+
+    /// Non-blocking drain of all waiting `IqPacket` events (and optional `LINK-66` GPS fixes).
+    pub fn drain_packets(&mut self) -> (Vec<IqPacket>, Option<NodeGpsFix>) {
+        let mut buf = [0u8; 2048];
+        let deadline = Instant::now() + Duration::from_millis(6);
+        while Instant::now() < deadline {
+            match self.io.read(&mut buf) {
+                Ok(n) if n > 0 => self.rx_raw.extend_from_slice(&buf[..n]),
+                _ => break,
+            }
+        }
+
+        let mut packets = Vec::new();
+        let mut gps = None;
+        while let Some(zero_pos) = self.rx_raw.iter().position(|&b| b == 0) {
+            let encoded: Vec<u8> = self.rx_raw.drain(..=zero_pos).collect();
+            let raw = &encoded[..encoded.len().saturating_sub(1)];
+            if raw.is_empty() {
+                continue;
+            }
+            if let Some(frame) = cobs_decode(raw) {
+                if frame.len() < 4 {
+                    continue;
+                }
+                let body = &frame[..frame.len() - 2];
+                let crc_got = u16::from_le_bytes([frame[frame.len() - 2], frame[frame.len() - 1]]);
+                if crc16_ccitt(body) != crc_got || body.len() < 2 {
+                    continue;
+                }
+                // Event frames have seq == 0, kind == body[1], payload == body[2..].
+                // Reply frames have seq != 0, status == body[1] (0=OK), payload == body[2..].
+                let seq = body[0];
+                if seq == 0 && body.len() >= 2 + PACKET_BYTES && body[1] == FRAME_PHASED_IQ {
+                    if let Some(pkt) = IqPacket::decode(&body[2..2 + PACKET_BYTES]) {
+                        packets.push(pkt);
+                    }
+                } else if seq != 0 && body[1] == 0 && body.len() >= 2 + 12 {
+                    // Check if this is a LINK-66 radio_record reply (kind/lat/lon/age at end)
+                    // Only accept plausible GPS coordinates.
+                    let pl = &body[2..];
+                    if pl.len() >= 15 {
+                        let kind = pl[0];
+                        if kind == 2 || kind == 3 {
+                            let lat_i = i32::from_le_bytes([pl[1], pl[2], pl[3], pl[4]]);
+                            let lon_i = i32::from_le_bytes([pl[5], pl[6], pl[7], pl[8]]);
+                            let age_s = u16::from_le_bytes([pl[9], pl[10]]);
+                            let lat = lat_i as f64 * 1e-7;
+                            let lon = lon_i as f64 * 1e-7;
+                            if (-90.0..=90.0).contains(&lat)
+                                && (-180.0..=180.0).contains(&lon)
+                                && (lat != 0.0 || lon != 0.0)
+                            {
+                                gps = Some(NodeGpsFix {
+                                    kind,
+                                    lat_deg: lat,
+                                    lon_deg: lon,
+                                    age_s,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        (packets, gps)
+    }
+
+    fn send_frame(&mut self, msg: u8, payload: &[u8]) -> Result<(), String> {
+        let seq = self.seq;
+        self.seq = if self.seq == 255 { 1 } else { self.seq + 1 };
+        let mut body = Vec::with_capacity(2 + payload.len() + 2);
+        body.push(seq);
+        body.push(msg);
+        body.extend_from_slice(payload);
+        let crc = crc16_ccitt(&body);
+        body.extend_from_slice(&crc.to_le_bytes());
+        let mut wire = cobs_encode(&body);
+        wire.push(0);
+        self.io
+            .write_all(&wire)
+            .map_err(|e| format!("write {}: {e}", self.port_spec))
+    }
+}
+
+fn crc16_ccitt(data: &[u8]) -> u16 {
+    let mut crc = 0xFFFFu16;
+    for &b in data {
+        crc ^= (b as u16) << 8;
+        for _ in 0..8 {
+            if (crc & 0x8000) != 0 {
+                crc = (crc << 1) ^ 0x1021;
+            } else {
+                crc <<= 1;
+            }
+        }
+    }
+    crc
+}
+
+fn cobs_encode(src: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(src.len() + src.len() / 254 + 2);
+    let mut code_idx = 0usize;
+    out.push(0);
+    let mut code = 1u8;
+    for &b in src {
+        if b == 0 {
+            out[code_idx] = code;
+            code_idx = out.len();
+            out.push(0);
+            code = 1;
+        } else {
+            out.push(b);
+            code += 1;
+            if code == 0xFF {
+                out[code_idx] = code;
+                code_idx = out.len();
+                out.push(0);
+                code = 1;
+            }
+        }
+    }
+    out[code_idx] = code;
+    out
+}
+
+fn cobs_decode(src: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(src.len());
+    let mut i = 0usize;
+    while i < src.len() {
+        let code = src[i] as usize;
+        if code == 0 || i + code > src.len() + 1 {
+            return None;
+        }
+        i += 1;
+        for _ in 1..code {
+            if i >= src.len() {
+                return None;
+            }
+            out.push(src[i]);
+            i += 1;
+        }
+        if code < 0xFF && i < src.len() {
+            out.push(0);
+        }
+    }
+    Some(out)
+}

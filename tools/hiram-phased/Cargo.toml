@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "hiram-phased"
+version = "0.1.0"
+edition = "2021"
+description = "Cross-platform Hiram Multi-Radio HF Phased-Array Receiver with CAT VFO tracking and stereo radio/array audio mixer"
+
+[dependencies]
+ferrite-core = { path = "../../crates/ferrite-core" }
+eframe = "0.31"
+egui = "0.31"
+cpal = "0.15"
+serialport = { version = "4", default-features = false }
+clap = { version = "4", features = ["derive"] }
+tungstenite = { version = "0.26", default-features = false, features = ["handshake"] }
