@@ -17,11 +17,11 @@ const fn khz(k: u32) -> Freq10 {
 }
 
 /// Maximum number of ranked RFI culprits retained from a scan.
-pub const MAX_CULPRITS: usize = 16;
+pub const MAX_CULPRITS: usize = 8;
 /// Maximum frequency points in a single scan sweep.
-pub const MAX_SCAN_PTS: usize = 170;
+pub const MAX_SCAN_PTS: usize = 100;
 /// Length of the live scrolling RSSI sparkline in Zero-In view.
-pub const HIST_LEN: usize = 48;
+pub const HIST_LEN: usize = 32;
 /// Maximum harmonic frequency supported by the HF/BK4829 receiver path (64 MHz).
 pub const MAX_HARM_FREQ: Freq10 = mhz(64);
 /// Minimum settle time (ms) per scan step once `ModeLive::Hf` echoes the target freq
@@ -564,6 +564,7 @@ impl App {
     }
 
     /// Periodic UI-task tick (~20 Hz): advances scan steps and updates the live Zero-In meter.
+    #[inline(never)]
     pub fn rfi_tick(&mut self, live: &LiveAll) {
         if !matches!(self.screen, crate::screens::Screen::Rfi(_)) {
             return;

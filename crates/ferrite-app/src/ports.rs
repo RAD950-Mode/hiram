@@ -230,6 +230,7 @@ impl Ports {
 
     /// A routed byte to the terminal or a link session (call the App's `pop_write` after each: a channel edit
     /// writes one channel per key).
+    #[inline(never)]
     pub fn feed<S: ChannelStore>(&mut self, app: &mut App, store: &S, dev: &Device, live: &LiveAll, to: To, b: u8, now: u32) {
         match to {
             To::Term => self.term.feed(app, b, now, store, dev, live),
@@ -246,6 +247,7 @@ impl Ports {
     /// The terminal redrawn into its port's output and each session's waiting frame answered into its own. Ends a
     /// Bluetooth connection gone quiet; a Bluetooth terminal asks for the PIN while the PIN lock is on (LINK-30).
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub fn poll<S: ChannelStore>(&mut self, app: &mut App, store: &S, dev: &Device, live: &LiveAll, now: u32, cable: &mut impl Sink, bt: &mut impl Sink) {
         self.now = now;
         if self.bt_seen && (now.wrapping_sub(self.bt_last) >= BT_IDLE_MS || !app.set.bt) {

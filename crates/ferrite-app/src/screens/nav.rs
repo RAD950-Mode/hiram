@@ -339,7 +339,7 @@ pub const ALL: [Dest; 72] = {
 
 /// MENU 0 paths that open a screen or a third-level list (manual Appendix A). Every other path
 /// is a plain value, edited in its group's list.
-pub const MENU0: [(&[u8], Dest); 60] = [
+pub const MENU0: [(&[u8], Dest); 59] = [
     (&[1, 6], Dest::Sub(1, 6)),
     (&[1, 4], Dest::RangePresets),
     (&[1, 5], Dest::SkipList),
@@ -354,11 +354,10 @@ pub const MENU0: [(&[u8], Dest); 60] = [
     (&[3, 4], Dest::Crossband),
     (&[3, 5], Dest::ToneSearch),
     (&[3, 6], Dest::Satellites), // SAT-1
-    (&[3, 7], Dest::Sstv), // SSTV-1
-    (&[3, 8], Dest::Acars), // ACARS-1
-    (&[3, 9], Dest::Rad950),
-    (&[3, 10], Dest::Rtcw),
-    (&[3, 11], Dest::RfiHunter),
+    (&[3, 7], Dest::Acars), // ACARS-1
+    (&[3, 8], Dest::Rad950),
+    (&[3, 9], Dest::Rtcw),
+    (&[3, 10], Dest::RfiHunter),
     (&[4, 1], Dest::EventLog),
     (&[4, 2], Dest::Sub(4, 2)),
     (&[4, 2, 1], Dest::Pages), // DEC-22
@@ -495,7 +494,7 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::WriteProgress => Screen::Link(Link::new(LinkPage::Progress)),
         Dest::HfMode => hf::open(app),
         Dest::Satellites => sat::open(app),
-        Dest::Sstv => super::sstv::open(app),
+        Dest::Sstv => Screen::Home,
         Dest::Acars => super::acars::open(app),
         Dest::Rad950 => rad950::open(app),
         Dest::Rtcw => rtcw::open(app),

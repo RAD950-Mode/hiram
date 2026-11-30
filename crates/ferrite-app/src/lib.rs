@@ -650,6 +650,136 @@ impl App {
         app
     }
 
+    /// Initialize an `App` directly in static storage without constructing a 3 KB temporary on the stack.
+    ///
+    /// # Safety
+    /// `dst` must point to valid, aligned, uninitialized storage for `App` that outlives `'static`.
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self, set: &'static mut Settings, alert: &'static mut AlertInfo) -> &'static mut Self {
+        use core::ptr::addr_of_mut;
+        let mute = ((set.aprs_mode && set.aprs_mute) as u8) << aprs::APRS_SLOT;
+        unsafe {
+            addr_of_mut!((*dst).screen).write(Screen::Home);
+            addr_of_mut!((*dst).slots).write([Slot::new(mhz(146) + 52_000), Slot::new(mhz(443) + 47_500), Slot::new(mhz(118) + 95_000)]);
+            addr_of_mut!((*dst).active).write(0);
+            addr_of_mut!((*dst).ptt_slot).write(0);
+            addr_of_mut!((*dst).qmenu).write(None);
+            addr_of_mut!((*dst).ptt_block).write(0);
+            addr_of_mut!((*dst).day_theme).write(0);
+            addr_of_mut!((*dst).watch).write(1);
+            addr_of_mut!((*dst).watch_on).write(1);
+            addr_of_mut!((*dst).bsave).write(1);
+            addr_of_mut!((*dst).lock).write(None);
+            addr_of_mut!((*dst).lock_ask).write(0);
+            addr_of_mut!((*dst).group_rows).write([0; screens::groups::MEMO_BYTES]);
+            addr_of_mut!((*dst).inbox).write(0);
+            addr_of_mut!((*dst).pages_unread).write(0);
+            addr_of_mut!((*dst).pages_boot).write(0);
+            addr_of_mut!((*dst).last_page).write((0, 0));
+            addr_of_mut!((*dst).page_seen).write(([0; crate::pager::SEEN], [0; crate::pager::SEEN]));
+            addr_of_mut!((*dst).pages_hidden).write(0);
+            addr_of_mut!((*dst).log_unread).write(0);
+            addr_of_mut!((*dst).alert).write(0);
+            addr_of_mut!((*dst).vox_on).write(false);
+            addr_of_mut!((*dst).dry_tx).write(false);
+            addr_of_mut!((*dst).resume_due).write(0);
+            addr_of_mut!((*dst).lpm).write(0);
+            addr_of_mut!((*dst).batt).write(lpm::BATT_UNKNOWN);
+            addr_of_mut!((*dst).lpm_at).write(0);
+            addr_of_mut!((*dst).gps_auto).write(gpsdata::GpsAuto::new());
+            addr_of_mut!((*dst).vox_bits).write(0);
+            addr_of_mut!((*dst).remote).write(None);
+            addr_of_mut!((*dst).remote_ended).write(None);
+            addr_of_mut!((*dst).tx_cut).write(false);
+            addr_of_mut!((*dst).stuck_shown).write(false);
+            addr_of_mut!((*dst).virtual_ptt).write(false);
+            addr_of_mut!((*dst).cal_changed).write(false);
+            addr_of_mut!((*dst).rkeys).write(remote::RemoteKeys::default());
+            addr_of_mut!((*dst).remote_in).write(false);
+            addr_of_mut!((*dst).refusal_beeps).write(0);
+            addr_of_mut!((*dst).timeout_beep).write(0);
+            addr_of_mut!((*dst).cw_sent).write(0);
+            addr_of_mut!((*dst).cmd_by).write(remote::BY_TERM);
+            addr_of_mut!((*dst).frames).write(0);
+            addr_of_mut!((*dst).drawn_at).write(0);
+            addr_of_mut!((*dst).local_ptt).write(0);
+            addr_of_mut!((*dst).ptt_cut).write(0);
+            addr_of_mut!((*dst).alert_beep).write(0);
+            addr_of_mut!((*dst).toast).write(None);
+            addr_of_mut!((*dst).undo).write(None);
+            addr_of_mut!((*dst).set_undo).write(None);
+            addr_of_mut!((*dst).recent).write([None; 3]);
+            addr_of_mut!((*dst).keys).write(KeyTracker::new());
+            addr_of_mut!((*dst).now).write(0);
+            addr_of_mut!((*dst).pin_wait_at).write(0);
+            addr_of_mut!((*dst).last_input).write(0);
+            addr_of_mut!((*dst).knob_at).write(None);
+            addr_of_mut!((*dst).paused_until).write(None);
+            addr_of_mut!((*dst).tx_pause).write(false);
+            addr_of_mut!((*dst).seen).write(0);
+            addr_of_mut!((*dst).awake).write(0);
+            addr_of_mut!((*dst).pressed).write(0);
+            addr_of_mut!((*dst).xfer).write(0);
+            addr_of_mut!((*dst).update_part).write((0, 0));
+            addr_of_mut!((*dst).update_checking).write(false);
+            addr_of_mut!((*dst).lit).write(0);
+            addr_of_mut!((*dst).aprs).write(aprs::AprsCfg::DEFAULT);
+            addr_of_mut!((*dst).aprs_st).write(0);
+            addr_of_mut!((*dst).tracker_was).write(None);
+            addr_of_mut!((*dst).pager_was).write(None);
+            addr_of_mut!((*dst).strip_paused).write(false);
+            addr_of_mut!((*dst).want_reset).write(false);
+            addr_of_mut!((*dst).clock_set).write(None);
+            addr_of_mut!((*dst).rx_mask).write(0);
+            addr_of_mut!((*dst).scan_mask).write(0);
+            addr_of_mut!((*dst).update_told).write(false);
+            addr_of_mut!((*dst).last_hit).write([0; SLOTS]);
+            addr_of_mut!((*dst).range_feed).write(None);
+            addr_of_mut!((*dst).range_scan).write(None);
+            addr_of_mut!((*dst).relay_mask).write(0);
+            addr_of_mut!((*dst).scan_hit).write([0; SLOTS]);
+            addr_of_mut!((*dst).heard).write([0; SLOTS]);
+            addr_of_mut!((*dst).last_rx).write((0xFF, 0, 0, i16::MIN));
+            addr_of_mut!((*dst).monitor).write(0);
+            addr_of_mut!((*dst).mon_held).write(0);
+            addr_of_mut!((*dst).mute).write(mute);
+            addr_of_mut!((*dst).off).write(0);
+            addr_of_mut!((*dst).star_at).write(0);
+            addr_of_mut!((*dst).out).write(Outbox { q: ferrite_core::cmdq::CmdRing::new(), sync: 0, cur: NO_SLOT, step: 0 });
+            addr_of_mut!((*dst).write).write(None);
+            addr_of_mut!((*dst).text).write(Buf::new());
+            addr_of_mut!((*dst).contact_call).write(Buf::new());
+            addr_of_mut!((*dst).back).write([None; BACK_DEPTH]);
+            addr_of_mut!((*dst).near).write(screens::zones::NearCache::NONE);
+            addr_of_mut!((*dst).meter_peak).write(screens::home::MeterPeak::NONE);
+            addr_of_mut!((*dst).near_list).write(screens::zones::NearList::NONE);
+            addr_of_mut!((*dst).view_count).write((0, 0));
+            addr_of_mut!((*dst).band_counts).write((0, [0; 5]));
+            addr_of_mut!((*dst).local).write(local::Local::OFF);
+            addr_of_mut!((*dst).drawn).write(Drawn { screen: None, sbar: None, hash: [0; REGIONS], meter: [None; SLOTS], card: [0; SLOTS], cue: ferrite_ui::widgets::Cue { y: 0, h: 0, ty: 0, th: 0 }, popup_gone: false, qmenu_gone: false, table_end: 0, popup: 0 });
+            addr_of_mut!((*dst).radio).write(screens::activity::RadioUi::new());
+            addr_of_mut!((*dst).set).write(set);
+            addr_of_mut!((*dst).alert_info).write(alert);
+            addr_of_mut!((*dst).link_answer).write(None);
+            addr_of_mut!((*dst).satd).write(None);
+            addr_of_mut!((*dst).sat).write(sat::SatUi::new());
+            addr_of_mut!((*dst).rad950d).write(None);
+            addr_of_mut!((*dst).rtcw).write(rtcw::RtcwHost::new());
+            addr_of_mut!((*dst).rfid).write(None);
+            addr_of_mut!((*dst).sstv).write(sstv::SstvState::default());
+            let app = &mut *dst;
+            app.region_steps();
+            for s in 0..SLOTS as u8 {
+                app.send_slot(s);
+            }
+            app.out.push(RadioCmd::Active(0));
+            app.out.push(RadioCmd::Watch(app.watch_mask()));
+            app.send_radio_settings();
+            app.out.push(RadioCmd::BatterySave(level(app.bsave)));
+            app
+        }
+    }
+
     pub fn screen(&self) -> Screen {
         self.screen
     }
