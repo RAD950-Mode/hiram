@@ -791,12 +791,16 @@ impl HiramPhasedApp {
         let size = 268.0;
         let steerable = Self::is_polar_steerable(snap.mode, snap.polar_mode, snap.mrc_target);
         let interactive = steerable || self.cal_mode;
-        let sense = if interactive {
-            egui::Sense::click_and_drag()
-        } else {
-            egui::Sense::hover()
-        };
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), sense);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
+        let resp = ui.interact(
+            rect,
+            ui.id().with("polar_radar"),
+            if interactive {
+                egui::Sense::click_and_drag()
+            } else {
+                egui::Sense::hover()
+            },
+        );
         let p = ui.painter_at(rect);
         let c = rect.center();
         let rad = size * 0.41;
@@ -816,8 +820,8 @@ impl HiramPhasedApp {
             egui::StrokeKind::Inside,
         );
 
-        if interactive && (resp.clicked() || resp.dragged()) {
-            if let Some(pos) = resp.interact_pointer_pos() {
+        if interactive && (resp.clicked() || resp.dragged() || resp.is_pointer_button_down_on()) {
+            if let Some(pos) = resp.interact_pointer_pos().or_else(|| ui.ctx().pointer_interact_pos()) {
                 let dx = pos.x - c.x;
                 let dy = pos.y - c.y;
                 let mut az = dx.atan2(-dy).to_degrees() as f64;
@@ -1258,7 +1262,7 @@ impl HiramPhasedApp {
     fn draw_operate_tab(&mut self, ctx: &egui::Context, snap: &SharedSnapshot) {
         // Right Panel: 360° Polar Pattern & RDF + Operating Modes + 2D Array Map
         egui::SidePanel::right("operate_right").exact_width(300.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::vertical().drag_to_scroll(false).show(ui, |ui| {
                 ui.heading("Polar Pattern & Capon RDF");
                 self.draw_polar_radar(ui, snap);
 
