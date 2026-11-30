@@ -2301,7 +2301,9 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     app.rtcw.btn_dit = !crate::board::KEY_DIRECT0.read();
     app.rtcw.btn_dah = !crate::board::KEY_DIRECT1.read();
     let k1_dit = !crate::board::KEY_SIDE2.read();
-    let k1_dah = if app.rtcw.paddle_src == PaddleSource::K1Jack {
+    let k1_dah = if app.rtcw.paddle_src == PaddleSource::K1Jack
+        && app.rtcw.cat_port != ferrite_app::rtcw::CatPort::Usb
+    {
         !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 11).read()
     } else {
         false

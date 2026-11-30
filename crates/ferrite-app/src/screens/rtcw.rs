@@ -435,7 +435,15 @@ impl RtcwScr {
                         app.rtcw.tx_power = (app.rtcw.tx_power as i32 + dir).clamp(0, 2) as u8;
                     }
                     8 => {
-                        app.rtcw.usb_cat = !app.rtcw.usb_cat;
+                        use crate::rtcw::CatPort;
+                        app.rtcw.cat_port = match (app.rtcw.cat_port, dir > 0) {
+                            (CatPort::Off, true) => CatPort::Usb,
+                            (CatPort::Usb, true) => CatPort::Bt,
+                            (CatPort::Bt, true) => CatPort::Off,
+                            (CatPort::Off, false) => CatPort::Bt,
+                            (CatPort::Bt, false) => CatPort::Usb,
+                            (CatPort::Usb, false) => CatPort::Off,
+                        };
                     }
                     _ => {
                         if key != Key::Left {
@@ -1097,9 +1105,9 @@ impl RtcwScr {
 
     #[inline(never)]
     fn draw_settings(self, app: &mut App, lcd: &mut impl Panel) {
-        let (band, pitch_hz, sidetone_vol, agc, nr, kmode, psrc, pwr, usb_cat) = {
+        let (band, pitch_hz, sidetone_vol, agc, nr, kmode, psrc, pwr, cat_port) = {
             let r = &app.rtcw;
-            (r.vfo.band(), r.pitch_hz, r.sidetone_vol, r.agc, r.nr, r.keyer.cfg.mode, r.paddle_src, r.tx_power, r.usb_cat)
+            (r.vfo.band(), r.pitch_hz, r.sidetone_vol, r.agc, r.nr, r.keyer.cfg.mode, r.paddle_src, r.tx_power, r.cat_port)
         };
         let h = Mix::new()
             .n(self.sel as u32)
@@ -1111,7 +1119,7 @@ impl RtcwScr {
             .n(kmode as u32)
             .n(psrc as u32)
             .n(pwr as u32)
-            .n(usb_cat as u32)
+            .n(cat_port as u32)
             .get();
         if !app.dirty(R_HDR, h) {
             return;
@@ -1191,8 +1199,13 @@ impl RtcwScr {
                         b"TX Power"
                     }
                     8 => {
-                        let _ = uwrite!(vb, "{}", if usb_cat { "TS-480" } else { "OFF" });
-                        b"USB CAT"
+                        let cat_s = match cat_port {
+                            crate::rtcw::CatPort::Off => "OFF",
+                            crate::rtcw::CatPort::Usb => "USB TS480",
+                            crate::rtcw::CatPort::Bt => "BT TS480",
+                        };
+                        let _ = uwrite!(vb, "{}", cat_s);
+                        b"CAT Port"
                     }
                     _ => {
                         let _ = uwrite!(vb, "1-9 >");

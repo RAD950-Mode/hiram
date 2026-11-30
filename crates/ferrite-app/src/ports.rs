@@ -213,7 +213,12 @@ impl Ports {
         match link::route(mode, self.links[port.i()].active(now), b) {
             Route::Link => To::Link(port),
             Route::Term => {
-                if port == Port::Cable && app.rtcw.usb_cat {
+                let cat_match = match app.rtcw.cat_port {
+                    crate::rtcw::CatPort::Off => false,
+                    crate::rtcw::CatPort::Usb => port == Port::Cable,
+                    crate::rtcw::CatPort::Bt => port == Port::Bt,
+                };
+                if cat_match {
                     return To::Cat;
                 }
                 if port != self.owner {
@@ -262,7 +267,10 @@ impl Ports {
             Port::Cable => self.term.poll(app, store, dev, live, now, cable),
             Port::Bt => self.term.poll(app, store, dev, live, now, bt),
         }
-        self.cat.drain(cable);
+        match app.rtcw.cat_port {
+            crate::rtcw::CatPort::Bt => self.cat.drain(bt),
+            _ => self.cat.drain(cable),
+        }
         // LINK-28: writes one port at a time; each session hears whether the other is mid-write.
         let writing = [self.links[0].writing(), self.links[1].writing()];
         self.links[0].set_other_writing(writing[1]);
