@@ -13,10 +13,54 @@
 pub const IN_RATE_HZ: u32 = 24_000;
 /// Number of complex `(I, Q)` samples per wire packet.
 pub const BLOCK_SAMPLES: usize = 32;
-/// Wire packet header size in bytes (`seq:u16`, `t_us:u32`, `center_hz:u16`, `rate_hz:u16`).
-pub const HEADER_BYTES: usize = 10;
-/// Total wire packet size in bytes (`10 + 32 * 2 = 74 B`).
+/// Wire packet header size in bytes (`seq:u16`, `t_us:u32`, `center_hz:u16`, `rate_hz:u16`, `flags:u16`).
+pub const HEADER_BYTES: usize = 12;
+/// Total wire packet size in bytes (`12 + 32 * 2 = 76 B`).
 pub const PACKET_BYTES: usize = HEADER_BYTES + BLOCK_SAMPLES * 2;
+
+/// Inline per-packet node telemetry flags (`IqPacket::flags`):
+/// - Bits `0..2`: GNSS PNT fix kind (`0` = off/no fix, `1` = searching, `2` = 2D, `3` = 3D)
+/// - Bits `2..6`: GNSS satellites used (`0..=15`)
+/// - Bit `6`: AGC locked to Fixed (`1..=26`), `0` = Auto AGC
+/// - Bit `7`: RF/ADC clip detected in this 32-sample block (`|I| >= 126` or `|Q| >= 126`)
+/// - Bit `8`: Speaker muted
+/// - Bit `9`: Host Reference Beacon lock bit echoed back by node
+/// - Bit `10`: Radio TX-keyed / blanked
+/// - Bit `11`: GNSS Stationary Kalman model active
+/// - Bits `12..16`: Battery level (`0..=15`, ~6.7% per step)
+pub const FLAG_AGC_FIXED: u16 = 1 << 6;
+pub const FLAG_CLIPPED: u16 = 1 << 7;
+pub const FLAG_MUTED: u16 = 1 << 8;
+pub const FLAG_REF_LOCK: u16 = 1 << 9;
+pub const FLAG_TX_BLANK: u16 = 1 << 10;
+pub const FLAG_GPS_STAT: u16 = 1 << 11;
+
+/// Pack node telemetry into the 16-bit inline `IqPacket::flags` word.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+pub const fn pack_flags(
+    pnt_fix: u8,
+    sats: u8,
+    agc_fixed: bool,
+    clipped: bool,
+    muted: bool,
+    ref_lock: bool,
+    tx_blank: bool,
+    gps_stat: bool,
+    batt_pct: u8,
+) -> u16 {
+    let f = (pnt_fix & 0x03) as u16;
+    let s = ((if sats > 15 { 15 } else { sats }) as u16) << 2;
+    let b = (((batt_pct as u16) * 15 / 100) & 0x0F) << 12;
+    f | s
+        | if agc_fixed { FLAG_AGC_FIXED } else { 0 }
+        | if clipped { FLAG_CLIPPED } else { 0 }
+        | if muted { FLAG_MUTED } else { 0 }
+        | if ref_lock { FLAG_REF_LOCK } else { 0 }
+        | if tx_blank { FLAG_TX_BLANK } else { 0 }
+        | if gps_stat { FLAG_GPS_STAT } else { 0 }
+        | b
+}
 
 /// Quarter-wave sine table (65 entries, Q15: `sin(i * pi / 128) * 32767`).
 const SIN_Q15: [i16; 65] = [
@@ -59,26 +103,29 @@ pub struct IqPacket {
     pub t_us: u32,
     /// Audio passband center frequency mixed to DC (Hz).
     pub center_hz: u16,
-    /// Output complex sample rate (Hz; 500 for BLE, 1000 for USB).
+    /// Output complex sample rate (Hz; 250/500 for BLE, 1000 for USB).
     pub rate_hz: u16,
+    /// Inline node telemetry bitfield (PNT fix/sats, AGC fixed, RF clip, mute, ref lock, TX blank, battery).
+    pub flags: u16,
     /// Interleaved `(I, Q)` 8-bit signed baseband samples.
     pub iq: [(i8, i8); BLOCK_SAMPLES],
 }
 
 impl IqPacket {
-    /// Serialize into a 74-byte little-endian wire buffer.
+    /// Serialize into a 76-byte little-endian wire buffer.
     pub fn encode(&self, out: &mut [u8; PACKET_BYTES]) {
         out[0..2].copy_from_slice(&self.seq.to_le_bytes());
         out[2..6].copy_from_slice(&self.t_us.to_le_bytes());
         out[6..8].copy_from_slice(&self.center_hz.to_le_bytes());
         out[8..10].copy_from_slice(&self.rate_hz.to_le_bytes());
+        out[10..12].copy_from_slice(&self.flags.to_le_bytes());
         for (k, &(i, q)) in self.iq.iter().enumerate() {
             out[HEADER_BYTES + 2 * k] = i as u8;
             out[HEADER_BYTES + 2 * k + 1] = q as u8;
         }
     }
 
-    /// Deserialize from a 74-byte little-endian wire buffer.
+    /// Deserialize from a 76-byte little-endian wire buffer.
     pub fn decode(src: &[u8]) -> Option<Self> {
         if src.len() < PACKET_BYTES {
             return None;
@@ -87,11 +134,12 @@ impl IqPacket {
         let t_us = u32::from_le_bytes([src[2], src[3], src[4], src[5]]);
         let center_hz = u16::from_le_bytes([src[6], src[7]]);
         let rate_hz = u16::from_le_bytes([src[8], src[9]]);
+        let flags = u16::from_le_bytes([src[10], src[11]]);
         let mut iq = [(0i8, 0i8); BLOCK_SAMPLES];
         for (k, slot) in iq.iter_mut().enumerate() {
             *slot = (src[HEADER_BYTES + 2 * k] as i8, src[HEADER_BYTES + 2 * k + 1] as i8);
         }
-        Some(Self { seq, t_us, center_hz, rate_hz, iq })
+        Some(Self { seq, t_us, center_hz, rate_hz, flags, iq })
     }
 }
 
@@ -218,11 +266,19 @@ impl PhasedDdc {
                 self.buf[self.buf_n as usize] = (oi, oq);
                 self.buf_n += 1;
                 if self.buf_n as usize == BLOCK_SAMPLES {
+                    let mut clipped = false;
+                    for &(bi, bq) in &self.buf {
+                        if bi.saturating_abs() >= 126 || bq.saturating_abs() >= 126 {
+                            clipped = true;
+                            break;
+                        }
+                    }
                     let pkt = IqPacket {
                         seq: self.seq,
                         t_us: self.block_t_us,
                         center_hz: self.center_hz,
                         rate_hz: self.rate_hz,
+                        flags: if clipped { FLAG_CLIPPED } else { 0 },
                         iq: self.buf,
                     };
                     self.seq = self.seq.wrapping_add(1);
@@ -240,16 +296,21 @@ mod tests {
 
     #[test]
     fn packet_round_trip_and_size() {
-        assert_eq!(PACKET_BYTES, 74);
+        assert_eq!(PACKET_BYTES, 76);
         let mut iq = [(0i8, 0i8); BLOCK_SAMPLES];
         for (k, slot) in iq.iter_mut().enumerate() {
             *slot = ((k as i8) * 3 - 40, 50 - (k as i8) * 2);
         }
-        let pkt = IqPacket { seq: 1234, t_us: 987_654_321, center_hz: 1200, rate_hz: 500, iq };
+        let flags = pack_flags(3, 11, true, true, true, true, false, true, 85);
+        let pkt = IqPacket { seq: 1234, t_us: 987_654_321, center_hz: 1200, rate_hz: 500, flags, iq };
         let mut wire = [0u8; PACKET_BYTES];
         pkt.encode(&mut wire);
         let dec = IqPacket::decode(&wire).expect("decode");
         assert_eq!(dec, pkt);
+        assert_eq!(dec.flags & 0x03, 3);
+        assert_eq!((dec.flags >> 2) & 0x0F, 11);
+        assert_ne!(dec.flags & FLAG_CLIPPED, 0);
+        assert_ne!(dec.flags & FLAG_AGC_FIXED, 0);
     }
 
     #[test]

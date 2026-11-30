@@ -80,6 +80,8 @@ pub static ACARS_RX: Channel<M, AcarsFrame, 2> = Channel::new();
 pub static PHASED_IQ: Channel<M, [u8; ferrite_core::phased::PACKET_BYTES], 6> = Channel::new();
 /// Live peak I/Q amplitude (0..=127) for the Phased Node screen's I/Q level bar.
 pub static PHASED_RMS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+/// Inline per-packet node telemetry bitfield stamped onto every outgoing `PHASED_IQ` packet.
+pub static PHASED_META: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
 /// Count of dropped `PHASED_IQ` packets when the channel was full.
 pub static PHASED_DROPS: AtomicU32 = AtomicU32::new(0);
 /// LINK-13.4: blocks made; dropped (the queue below full: the cable's ring had no room for 128 ms); and the times
@@ -424,8 +426,10 @@ fn process_half(
                 pk = pk.max(i.unsigned_abs()).max(q.unsigned_abs());
             }
             PHASED_RMS.store(pk, Relaxed);
+            let mut pkt_out = *pkt;
+            pkt_out.flags |= PHASED_META.load(Relaxed);
             let mut wire = [0u8; ferrite_core::phased::PACKET_BYTES];
-            pkt.encode(&mut wire);
+            pkt_out.encode(&mut wire);
             if PHASED_IQ.try_send(wire).is_ok() {
                 crate::chan::TERM_WAKE.signal(());
             } else {
