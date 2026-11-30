@@ -1085,16 +1085,19 @@ impl HiramPhasedApp {
                     ui.separator();
                     let (ref_lbl, ref_col) = if self.ref_track && snap.ref_locked {
                         (
-                            format!("● REF LOCK ({:.0} dB)", snap.ref_snr_db),
+                            format!("● REF LOCK {:2.0}dB", snap.ref_snr_db),
                             egui::Color32::from_rgb(16, 185, 129),
                         )
                     } else if self.ref_track {
-                        ("● REF SEARCH".to_string(), egui::Color32::from_rgb(245, 158, 11))
+                        ("● REF SEARCH   ".to_string(), egui::Color32::from_rgb(245, 158, 11))
                     } else {
-                        ("○ REF OFF".to_string(), egui::Color32::from_rgb(100, 116, 139))
+                        ("○ REF OFF      ".to_string(), egui::Color32::from_rgb(100, 116, 139))
                     };
                     if ui
-                        .add(egui::Button::new(egui::RichText::new(ref_lbl).monospace().size(11.0).color(ref_col)).frame(false))
+                        .add_sized(
+                            [124.0, 20.0],
+                            egui::Button::new(egui::RichText::new(ref_lbl).monospace().size(11.0).color(ref_col)).frame(false),
+                        )
                         .on_hover_text("Click to toggle Reference Beacon phase-lock tracking (adjust Ref Offset Hz in Settings).")
                         .clicked()
                     {
