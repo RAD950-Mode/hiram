@@ -349,24 +349,34 @@
   <!-- Right: Polar Null Steering & NCC-2 Manual Phasing -->
   <section class="card">
     <div class="card-hdr">
-      <span class="card-title">Polar Null / Beam Steering</span>
+      <span class="card-title">Polar Steering &amp; RDF</span>
+      <span id="rdfBadge" class="badge" style="color:var(--green);">RDF: ---°</span>
       <div class="btn-group" id="polarModeBtns">
-        <button data-pm="null" onclick="ctrl({polar_mode:'null'})">Null</button>
         <button data-pm="beam" onclick="ctrl({polar_mode:'beam'})">Beam</button>
+        <button data-pm="null" onclick="ctrl({polar_mode:'null'})">Null</button>
       </div>
     </div>
     <canvas id="polarCanvas" width="260" height="260"></canvas>
 
+    <div class="btn-group" style="justify-content:center;" title="DX Target Azimuths from Chicago (switches to Steer+Null MVDR)">
+      <button onclick="steerDx(45)">EU 45°</button>
+      <button onclick="steerDx(78)">AF 78°</button>
+      <button onclick="steerDx(165)">SA 165°</button>
+      <button onclick="steerDx(248)">VK 248°</button>
+      <button onclick="steerDx(325)">JA 325°</button>
+    </div>
+
     <div class="btn-group" id="algoBtns" style="justify-content:center;">
-      <button data-mode="manual" onclick="ctrl({mode:'manual'})">Manual (NCC-2)</button>
-      <button data-mode="auto_null" onclick="ctrl({mode:'auto_null'})">Auto-Null QRM</button>
+      <button data-mode="mvdr_steer" onclick="ctrl({mode:'mvdr_steer', polar_mode:'beam'})">Steer+Null</button>
+      <button data-mode="auto_null" onclick="ctrl({mode:'auto_null'})">Auto-Null</button>
+      <button data-mode="manual" onclick="ctrl({mode:'manual'})">Manual</button>
       <button data-mode="mrc" onclick="ctrl({mode:'mrc'})">MRC</button>
     </div>
 
     <div class="slider-row">
       <label for="azSlider">Azimuth</label>
-      <input id="azSlider" type="range" min="0" max="359" step="1" value="145" oninput="onAzSlider(+this.value)" />
-      <span id="azVal" class="slider-val">145°</span>
+      <input id="azSlider" type="range" min="0" max="359" step="1" value="45" oninput="onAzSlider(+this.value)" />
+      <span id="azVal" class="slider-val">45°</span>
     </div>
     <div class="slider-row">
       <label for="phaseSlider">Phase Δφ</label>
@@ -379,8 +389,14 @@
       <span id="gainVal" class="slider-val">0.0 dB</span>
     </div>
     <div class="slider-row">
-      <label for="spaceInput">Spacing (m)</label>
-      <input id="spaceInput" type="number" value="40" step="1" min="1" max="500" onchange="ctrl({spacing_m:+this.value})" />
+      <label for="spaceInput">Spacing / Lay</label>
+      <div class="inline-row" style="gap:4px;">
+        <input id="spaceInput" type="number" value="40" step="1" min="1" max="500" style="width:58px;" onchange="ctrl({spacing_m:+this.value})" />
+        <div class="btn-group" id="layoutBtns">
+          <button data-lay="line" onclick="ctrl({layout:'line'})">Line</button>
+          <button data-lay="square" onclick="ctrl({layout:'square'})">2×2</button>
+        </div>
+      </div>
       <span id="lamVal" class="slider-val">0.24 λ</span>
     </div>
   </section>
@@ -389,20 +405,26 @@
   <section class="bottom-grid">
     <div class="card">
       <div class="card-hdr">
-        <span class="card-title">LO Crystal &amp; Phase Calibration</span>
+        <span class="card-title">LO Calibration &amp; HackRF GPSDO Ref Beacon</span>
         <div class="btn-group">
-          <button class="primary" onclick="ctrl({action:'calibrate'})">⚡ Calibrate LO &amp; Phase</button>
+          <button id="beaconBtn" onclick="toggleBeacon()">📡 HackRF Beacon OFF</button>
+          <button class="primary" onclick="ctrl({action:'calibrate'})">⚡ Calibrate</button>
           <button onclick="ctrl({action:'reset_cal'})">Reset</button>
         </div>
       </div>
       <div id="calStatus" class="status-line">Uncalibrated</div>
+      <div id="beaconStatus" class="status-line" style="color:var(--amber);">HackRF Beacon: OFF</div>
       <div class="inline-row">
         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
           <input id="refTrackChk" type="checkbox" onchange="ctrl({ref_track:this.checked})" />
-          Continuous Ref-Beacon Lock
+          Ref-Beacon Lock
         </label>
-        <span style="color:var(--muted);font-size:12px;">Ref Offset (Hz):</span>
-        <input id="refOffInput" type="number" value="-180" step="5" min="-450" max="450" onchange="ctrl({ref_offset_hz:+this.value})" />
+        <span style="color:var(--muted);font-size:12px;">Ref (Hz):</span>
+        <input id="refOffInput" type="number" value="-250" step="5" min="-450" max="450" onchange="ctrl({ref_offset_hz:+this.value})" />
+        <span style="color:var(--muted);font-size:12px;">Beacon Az°:</span>
+        <input id="beaconAzInput" type="number" value="90" step="5" min="0" max="359" style="width:58px;" onchange="ctrl({beacon_az_deg:+this.value})" />
+        <span style="color:var(--muted);font-size:12px;">VGA dB:</span>
+        <input id="beaconVgaInput" type="number" value="0" step="2" min="0" max="47" style="width:52px;" onchange="ctrl({beacon_vga:+this.value})" />
       </div>
     </div>
 
@@ -510,9 +532,18 @@ function toggleBypass() {
   }
 }
 
+function steerDx(az) {
+  ctrl({mode: 'mvdr_steer', polar_mode: 'beam', null_az_deg: az});
+}
+
+function toggleBeacon() {
+  ctrl({beacon_on: !state.beacon_on});
+}
+
 function onAzSlider(v) {
   document.getElementById('azVal').textContent = `${v}°`;
-  ctrl({mode: 'manual', null_az_deg: v});
+  const m = state.mode === 'mvdr_steer' ? 'mvdr_steer' : 'manual';
+  ctrl({mode: m, null_az_deg: v});
 }
 function onPhaseSlider(v) {
   document.getElementById('phaseVal').textContent = `${v}°`;
@@ -540,13 +571,21 @@ function syncControls() {
   document.getElementById('lamVal').textContent = `${(state.spacing_m / lam).toFixed(2)} λ`;
 
   document.getElementById('calStatus').textContent = state.cal_status;
+  document.getElementById('beaconStatus').textContent = `HackRF Beacon: ${state.beacon_status || 'OFF'}`;
+  const bbtn = document.getElementById('beaconBtn');
+  bbtn.textContent = state.beacon_on ? '📡 HackRF Beacon ON' : '📡 HackRF Beacon OFF';
+  bbtn.className = state.beacon_on ? 'warn' : '';
   document.getElementById('refTrackChk').checked = !!state.ref_track;
+  if (document.activeElement.id !== 'refOffInput') document.getElementById('refOffInput').value = Math.round(state.ref_offset_hz);
+  if (document.activeElement.id !== 'beaconAzInput') document.getElementById('beaconAzInput').value = Math.round(state.beacon_az_deg || 90);
+  if (document.activeElement.id !== 'beaconVgaInput') document.getElementById('beaconVgaInput').value = Math.round(state.beacon_vga || 0);
   document.getElementById('audioBtn').textContent = state.audio_enabled ? '🔊 Audio ON' : '🔊 Audio OFF';
   document.getElementById('audioBtn').className = state.audio_enabled ? 'primary' : '';
   document.getElementById('bypassBtn').className = state.mode === 'bypass' ? 'warn' : '';
 
   document.querySelectorAll('#algoBtns button').forEach(b => b.classList.toggle('active', b.dataset.mode === state.mode));
   document.querySelectorAll('#polarModeBtns button').forEach(b => b.classList.toggle('active', b.dataset.pm === state.polar_mode));
+  document.querySelectorAll('#layoutBtns button').forEach(b => b.classList.toggle('active', b.dataset.lay === state.layout));
   document.querySelectorAll('#bwBtns button').forEach(b => b.classList.toggle('active', +b.dataset.bw === Math.round(state.cw_bw_hz)));
   document.querySelectorAll('#rateBtns button').forEach(b => b.classList.toggle('active', +b.dataset.rate === Math.round(state.rate_hz)));
 
@@ -665,7 +704,7 @@ function drawSpectrumAndWaterfall(frame) {
   wfCtx.putImageData(row, 0, 0);
 }
 
-function drawPolar(pattern) {
+function drawPolar(pattern, doa) {
   const W = polC.width, H = polC.height, cx = W / 2, cy = H / 2, R = W * 0.42;
   polCtx.fillStyle = '#070b10';
   polCtx.fillRect(0, 0, W, H);
@@ -688,7 +727,25 @@ function drawPolar(pattern) {
   polCtx.fillText('E', cx + R + 6, cy + 4);
   polCtx.fillText('W', cx - R - 14, cy + 4);
 
-  // Array factor curve
+  // Live 360-deg RDF / DOA spectrum (dashed emerald)
+  if (doa && doa.length) {
+    polCtx.strokeStyle = 'rgba(16, 185, 129, 0.85)';
+    polCtx.lineWidth = 1.6;
+    polCtx.setLineDash([4, 3]);
+    polCtx.beginPath();
+    for (let i = 0; i < doa.length; i++) {
+      const az = (i * 5) * Math.PI / 180;
+      const r = R * Math.max(0.05, (doa[i] + 35) / 35);
+      const x = cx + r * Math.sin(az);
+      const y = cy - r * Math.cos(az);
+      if (i === 0) polCtx.moveTo(x, y); else polCtx.lineTo(x, y);
+    }
+    polCtx.closePath();
+    polCtx.stroke();
+    polCtx.setLineDash([]);
+  }
+
+  // Array factor curve (cyan)
   if (pattern && pattern.length) {
     polCtx.strokeStyle = '#22d3ee';
     polCtx.fillStyle = 'rgba(34, 211, 238, 0.15)';
@@ -710,7 +767,7 @@ function drawPolar(pattern) {
   const azRad = state.null_az_deg * Math.PI / 180;
   const nx = cx + R * Math.sin(azRad);
   const ny = cy - R * Math.cos(azRad);
-  polCtx.strokeStyle = state.polar_mode === 'null' ? '#f43f5e' : '#10b981';
+  polCtx.strokeStyle = (state.polar_mode === 'null' && state.mode === 'manual') ? '#f43f5e' : '#10b981';
   polCtx.lineWidth = 2.5;
   polCtx.beginPath(); polCtx.moveTo(cx, cy); polCtx.lineTo(nx, ny); polCtx.stroke();
   polCtx.fillStyle = polCtx.strokeStyle;
@@ -752,9 +809,12 @@ es.onmessage = ev => {
   const db = document.getElementById('deltaBadge');
   db.textContent = `Δ ${frame.delta_db >= 0 ? '+' : ''}${frame.delta_db.toFixed(1)} dB`;
   db.style.color = frame.delta_db <= -3 ? 'var(--green)' : 'var(--cyan)';
+  if (frame.rdf_peak_deg !== undefined) {
+    document.getElementById('rdfBadge').textContent = `RDF: ${Math.round(frame.rdf_peak_deg)}°`;
+  }
   syncControls();
   drawSpectrumAndWaterfall(frame);
-  drawPolar(frame.pattern);
+  drawPolar(frame.pattern, frame.doa);
   if (frame.audio_b64) playAudioB64(frame.audio_b64);
 };
 es.onerror = () => {

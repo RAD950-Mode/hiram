@@ -25,7 +25,9 @@ import json
 import math
 import os
 import queue
+import shutil
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -81,6 +83,93 @@ def make_cw_envelope(text: str, rate_hz: float, wpm: float = 18.0) -> np.ndarray
     return env
 
 
+class HackRfBeacon:
+    """Flea-power GPSDO-ready HackRF One CW reference beacon for continuous LO/phase lock."""
+
+    IQ_PATH = "/tmp/phased_beacon_cw.iq8"
+
+    def __init__(self) -> None:
+        self.proc: Optional[subprocess.Popen] = None
+        self.freq_hz: int = 0
+        self.vga_db: int = 0
+        self.available: bool = shutil.which("hackrf_transfer") is not None
+        self.status: str = "OFF (ready)" if self.available else "hackrf_transfer not found"
+
+    def _ensure_iq_file(self) -> None:
+        if not os.path.exists(self.IQ_PATH):
+            # Constant DC complex carrier (I=+90, Q=0) -> pure CW at -f with zero loop glitch
+            n = 262_144
+            buf = np.empty(2 * n, dtype=np.int8)
+            buf[0::2] = 90
+            buf[1::2] = 0
+            buf.tofile(self.IQ_PATH)
+
+    def start(self, freq_hz: int, vga_db: int = 0) -> None:
+        self.stop()
+        if not self.available:
+            self.status = "hackrf_transfer not installed"
+            return
+        self._ensure_iq_file()
+        vga = max(0, min(47, int(vga_db)))
+        f_int = max(100_000, int(freq_hz))
+        try:
+            self.proc = subprocess.Popen(
+                [
+                    "hackrf_transfer",
+                    "-t", self.IQ_PATH,
+                    "-f", str(f_int),
+                    "-s", "2000000",
+                    "-x", str(vga),
+                    "-R",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            self.freq_hz = f_int
+            self.vga_db = vga
+            self.status = f"TX {f_int/1e6:.6f} MHz (VGA {vga} dB)"
+        except Exception as e:
+            self.proc = None
+            self.status = f"TX error: {e}"
+
+    def stop(self) -> None:
+        if self.proc is not None:
+            try:
+                self.proc.terminate()
+                self.proc.wait(timeout=1.5)
+            except Exception:
+                try:
+                    self.proc.kill()
+                except Exception:
+                    pass
+            self.proc = None
+        self.status = "OFF (ready)" if self.available else "hackrf_transfer not found"
+
+    @property
+    def active(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+
+def array_positions(n_ant: int, spacing_m: float, layout: str) -> np.ndarray:
+    """Return `(N, 2)` antenna (x=East, y=North) coordinates in meters."""
+    pos = np.zeros((n_ant, 2), dtype=np.float64)
+    if layout == "square" and n_ant >= 4:
+        if n_ant == 4:
+            pos[0] = [0.0, 0.0]
+            pos[1] = [spacing_m, 0.0]
+            pos[2] = [spacing_m, spacing_m]
+            pos[3] = [0.0, spacing_m]
+        else:
+            r = spacing_m / (2.0 * math.sin(math.pi / n_ant))
+            for k in range(n_ant):
+                ang = 2.0 * math.pi * k / n_ant
+                pos[k] = [r * math.cos(ang), r * math.sin(ang)]
+    else:
+        for k in range(n_ant):
+            pos[k, 0] = k * spacing_m
+    return pos
+
+
 class PhasedEngine:
     """Real-time multi-radio DSP & phasing engine (live Ferrite Link or 160m CW sim)."""
 
@@ -92,8 +181,16 @@ class PhasedEngine:
         center_hz: int = 1200,
         rate_hz: int = 1000,
         spacing_m: float = 40.0,
+        layout: str = "line",
+        sim_n: int = 2,
     ):
-        self.ports = ports if ports else (["sim:RT950-1 (East)", "sim:RT950-2 (West)"] if sim else [])
+        if ports:
+            self.ports = ports
+        elif sim:
+            n_s = max(2, min(8, sim_n))
+            self.ports = [f"sim:RT950-{i+1}" for i in range(n_s)]
+        else:
+            self.ports = []
         self.sim = sim or not ports
         self.n_ant = max(2, len(self.ports))
 
@@ -106,20 +203,28 @@ class PhasedEngine:
         self.center_hz = int(center_hz)
         self.rate_hz = int(rate_hz)
         self.spacing_m = float(spacing_m)
-        self.mode = "manual"  # "manual" | "auto_null" | "mrc" | "bypass"
-        self.null_az_deg = 145.0  # Polar null / beam azimuth
-        self.polar_mode = "null"  # "null" | "beam"
+        self.layout = layout if layout in ("line", "square") else "line"
+        self.mode = "manual"  # "manual" | "auto_null" | "mvdr_steer" | "mrc" | "bypass"
+        self.null_az_deg = 45.0   # Polar target / null azimuth (45° NE = Europe from Chicago)
+        self.polar_mode = "beam"  # "null" | "beam"
         self.manual_phase_deg = 0.0  # NCC-2 phase knob (-180..+180)
         self.manual_gain_db = 0.0    # NCC-2 gain balance (-20..+20 dB)
         self.cw_offset_hz = 0.0      # Selected CW signal offset in passband (Hz)
         self.cw_pitch_hz = 700.0     # Audio sidetone pitch (Hz)
         self.cw_bw_hz = 250.0        # CW filter bandwidth (100, 250, 500, 1000)
         self.ref_track = False       # Continuous reference-beacon phase tracking
-        self.ref_offset_hz = -180.0  # Reference carrier offset in passband (Hz)
+        self.ref_offset_hz = -250.0  # Reference carrier offset in passband (Hz, well outside CW filter)
+        self.beacon_az_deg = 90.0    # Known compass bearing to HackRF reference beacon
+        self.beacon_on = False       # Flea-power HackRF reference beacon TX
+        self.beacon_vga = 0          # HackRF TX VGA gain (0..47 dB; 0 = flea power)
+        self.beacon_dirty = False
+        self.rdf_enabled = True      # Live 360-deg RDF / DOA overlay
         self.audio_enabled = False
         self.cal_request = False
         self.tune_request: Optional[float] = None
         self.restart_stream = False
+
+        self.beacon = HackRfBeacon()
 
         # Calibration state (per radio relative to radio 0)
         self.cal_df_hz = np.zeros(self.n_ant, dtype=np.float64)
@@ -191,6 +296,7 @@ class PhasedEngine:
                 "center_hz": self.center_hz,
                 "rate_hz": self.rate_hz,
                 "spacing_m": self.spacing_m,
+                "layout": self.layout,
                 "mode": self.mode,
                 "polar_mode": self.polar_mode,
                 "null_az_deg": self.null_az_deg,
@@ -201,6 +307,12 @@ class PhasedEngine:
                 "cw_bw_hz": self.cw_bw_hz,
                 "ref_track": self.ref_track,
                 "ref_offset_hz": self.ref_offset_hz,
+                "beacon_az_deg": self.beacon_az_deg,
+                "beacon_on": self.beacon_on,
+                "beacon_vga": self.beacon_vga,
+                "beacon_status": self.beacon.status,
+                "beacon_available": self.beacon.available,
+                "rdf_enabled": self.rdf_enabled,
                 "audio_enabled": self.audio_enabled,
                 "cal_status": self.cal_status,
                 "radios": self.radio_stats,
@@ -213,11 +325,15 @@ class PhasedEngine:
                 if abs(f - self.freq_hz) > 0.5:
                     self.freq_hz = f
                     self.tune_request = f
+                    if self.beacon_on:
+                        self.beacon_dirty = True
             if "center_hz" in data:
                 c = max(400, min(2800, int(data["center_hz"])))
                 if c != self.center_hz:
                     self.center_hz = c
                     self.restart_stream = True
+                    if self.beacon_on:
+                        self.beacon_dirty = True
             if "rate_hz" in data:
                 r = 1000 if int(data["rate_hz"]) >= 1000 else 500
                 if r != self.rate_hz:
@@ -226,7 +342,9 @@ class PhasedEngine:
                     self.restart_stream = True
             if "spacing_m" in data:
                 self.spacing_m = max(1.0, min(500.0, float(data["spacing_m"])))
-            if "mode" in data and data["mode"] in ("manual", "auto_null", "mrc", "bypass"):
+            if "layout" in data and data["layout"] in ("line", "square"):
+                self.layout = data["layout"]
+            if "mode" in data and data["mode"] in ("manual", "auto_null", "mvdr_steer", "mrc", "bypass"):
                 self.mode = data["mode"]
             if "polar_mode" in data and data["polar_mode"] in ("null", "beam"):
                 self.polar_mode = data["polar_mode"]
@@ -253,6 +371,24 @@ class PhasedEngine:
                 self.ref_track = bool(data["ref_track"])
             if "ref_offset_hz" in data:
                 self.ref_offset_hz = max(-450.0, min(450.0, float(data["ref_offset_hz"])))
+                if self.beacon_on:
+                    self.beacon_dirty = True
+            if "beacon_az_deg" in data:
+                self.beacon_az_deg = float(data["beacon_az_deg"]) % 360.0
+            if "beacon_vga" in data:
+                self.beacon_vga = max(0, min(47, int(data["beacon_vga"])))
+                if self.beacon_on:
+                    self.beacon_dirty = True
+            if "beacon_on" in data:
+                want = bool(data["beacon_on"])
+                if want != self.beacon_on:
+                    self.beacon_on = want
+                    self.beacon_dirty = True
+                    if want:
+                        self.ref_track = True
+                        self.cal_request = True
+            if "rdf_enabled" in data:
+                self.rdf_enabled = bool(data["rdf_enabled"])
             if "audio_enabled" in data:
                 self.audio_enabled = bool(data["audio_enabled"])
             if data.get("action") == "calibrate":
@@ -274,6 +410,7 @@ class PhasedEngine:
 
     def stop(self) -> None:
         self.running = False
+        self.beacon.stop()
         if self.thread:
             self.thread.join(timeout=2.0)
 
@@ -352,14 +489,15 @@ class PhasedEngine:
         t = self._sim_t + np.arange(n_samp, dtype=np.float64) / fs
         self._sim_t += n_samp / fs
 
-        # 2-element (or N-element) East-West line array
-        pos = np.zeros((self.n_ant, 2), dtype=np.float64)
-        for k in range(self.n_ant):
-            pos[k, 0] = k * d
+        # Array geometry (line or 2x2 square)
+        with self.lock:
+            layout = self.layout
+            b_az = self.beacon_az_deg
+        pos = array_positions(self.n_ant, d, layout)
 
-        a_cw = pr.steering_vector(pos, f_rf, az_deg=25.0)
-        a_qrm = pr.steering_vector(pos, f_rf, az_deg=145.0)
-        a_ref = pr.steering_vector(pos, f_rf, az_deg=90.0)
+        a_cw = pr.steering_vector(pos, f_rf, az_deg=45.0)   # Europe (45° NE from Chicago!)
+        a_qrm = pr.steering_vector(pos, f_rf, az_deg=145.0) # Strong local SMPS QRM @ 145° SSE
+        a_ref = pr.steering_vector(pos, f_rf, az_deg=b_az)  # Local HackRF GPSDO beacon
 
         # Wrap CW Morse envelope
         env = np.empty(n_samp, dtype=np.float64)
@@ -450,7 +588,10 @@ class PhasedEngine:
             cw_off = self.cw_offset_hz
             f_rf = self.freq_hz
             d = self.spacing_m
+            layout = self.layout
             az = self.null_az_deg
+
+        pos = array_positions(n_ant, d, layout)
 
         if mode == "bypass":
             w = np.zeros(n_ant, dtype=np.complex128)
@@ -466,13 +607,8 @@ class PhasedEngine:
                 # Note: y = conj(w) @ X -> w[1] = g * exp(-j*phi) gives R0 + g*exp(+j*phi)*R1
                 w[1] = g * np.exp(-1j * phi)
             else:
-                # N-element uniform line array steering
-                pos = np.zeros((n_ant, 2), dtype=np.float64)
-                for k in range(n_ant):
-                    pos[k, 0] = k * d
                 a = pr.steering_vector(pos, f_rf, az)
                 if polar_mode == "null":
-                    # Project onto nullspace of a(az)
                     P = np.eye(n_ant) - np.outer(a, a.conj()) / n_ant
                     w = P @ np.ones(n_ant, dtype=np.complex128)
                 else:
@@ -484,16 +620,31 @@ class PhasedEngine:
             _, w = pr.combine_mrc(X_cal)
             return w, 0.0
 
-        # mode == "auto_null" (Adaptive MVDR / minimum-variance nuller)
-        # Use a short 128-sample window so residual sub-Hz crystal drift is tracked smoothly.
+        # Adaptive MVDR: either "mvdr_steer" (simultaneous Beam toward `az` + Auto-Null QRM!)
+        # or "auto_null" (minimum-variance QRM nuller anchored on element 0).
         X_win = X_cal[:, -128:]
-        R = (X_win @ X_win.conj().T) / max(1, X_win.shape[1])
+        # Notch out the local reference beacon before estimating QRM covariance so MVDR nulls QRM, not the beacon!
+        with self.lock:
+            ref_on = self.ref_track or self.beacon_on
+            ref_off = self.ref_offset_hz
+        if ref_on and X_win.shape[1] >= 32:
+            n_w = X_win.shape[1]
+            freqs = np.fft.fftfreq(n_w, d=1.0 / fs)
+            keep = np.abs(freqs - ref_off) > 25.0
+            X_cov = np.fft.ifft(np.fft.fft(X_win, axis=1) * keep[None, :], axis=1)
+        else:
+            X_cov = X_win
+
+        R = (X_cov @ X_cov.conj().T) / max(1, X_cov.shape[1])
         tr = float(np.real(np.trace(R)))
         R_reg = R + (5e-4 * tr / n_ant + 1e-9) * np.eye(n_ant)
         R_inv = np.linalg.inv(R_reg)
-        e0 = np.zeros(n_ant, dtype=np.complex128)
-        e0[0] = 1.0
-        w = (R_inv @ e0) / (np.real(e0.conj() @ R_inv @ e0) + 1e-12)
+        if mode == "mvdr_steer":
+            c_vec = pr.steering_vector(pos, f_rf, az)
+        else:
+            c_vec = np.zeros(n_ant, dtype=np.complex128)
+            c_vec[0] = 1.0
+        w = (R_inv @ c_vec) / (np.real(c_vec.conj() @ R_inv @ c_vec) + 1e-12)
         w /= (np.linalg.norm(w) + 1e-12)
         self.auto_weights = 0.5 * self.auto_weights + 0.5 * w
         self.auto_weights /= (np.linalg.norm(self.auto_weights) + 1e-12)
@@ -538,14 +689,12 @@ class PhasedEngine:
         return base64.b64encode(pcm.tobytes()).decode("ascii")
 
     def _compute_pattern(self, w: np.ndarray) -> List[float]:
-        """Compute 72-point (5-deg step) polar array factor in dB (-30..0 dB)."""
+        """Compute 72-point (5-deg step) polar array factor in dB (-35..0 dB)."""
         with self.lock:
             f_rf = self.freq_hz
             d = self.spacing_m
-        n_ant = len(w)
-        pos = np.zeros((n_ant, 2), dtype=np.float64)
-        for k in range(n_ant):
-            pos[k, 0] = k * d
+            layout = self.layout
+        pos = array_positions(len(w), d, layout)
         vals = []
         for deg in range(0, 360, 5):
             a = pr.steering_vector(pos, f_rf, float(deg))
@@ -553,6 +702,31 @@ class PhasedEngine:
             vals.append(g)
         mx = max(vals) + 1e-12
         return [round(max(-35.0, 20.0 * math.log10(v / mx + 1e-12)), 1) for v in vals]
+
+    def _compute_doa(self, X_cal: np.ndarray, fs: float) -> Tuple[List[float], float]:
+        """Compute 72-point (5-deg step) Capon MVDR RDF/DOA spectrum (excluding ref beacon)."""
+        with self.lock:
+            f_rf = self.freq_hz
+            d = self.spacing_m
+            layout = self.layout
+            ref_on = self.ref_track or self.beacon_on
+            ref_off = self.ref_offset_hz
+            cw_off = self.cw_offset_hz
+            cw_bw = self.cw_bw_hz
+        X_win = X_cal[:, -256:]
+        n_w = X_win.shape[1]
+        if n_w < 32:
+            return [-35.0] * 72, 0.0
+        # Filter to the CW passband (or full passband minus ref beacon) for clean RDF on target signal
+        freqs = np.fft.fftfreq(n_w, d=1.0 / fs)
+        mask = np.abs(freqs - cw_off) <= max(60.0, cw_bw * 0.5)
+        if ref_on:
+            mask &= np.abs(freqs - ref_off) > 25.0
+        X_f = np.fft.ifft(np.fft.fft(X_win, axis=1) * mask[None, :], axis=1)
+        pos = array_positions(X_f.shape[0], d, layout)
+        angles, p_db = pr.doa_spectrum(X_f, pos, f_rf, step_deg=5.0)
+        peak_az = float(angles[int(np.argmax(p_db))])
+        return [round(max(-35.0, float(v)), 1) for v in p_db], round(peak_az, 1)
 
     def _loop(self) -> None:
         if not self.sim:
@@ -584,6 +758,20 @@ class PhasedEngine:
                     do_cal = self.cal_request
                     self.cal_request = False
                     want_audio = self.audio_enabled
+                    b_dirty = self.beacon_dirty
+                    self.beacon_dirty = False
+                    b_on = self.beacon_on
+                    b_vga = self.beacon_vga
+                    b_freq = int(round(self.freq_hz + self.center_hz + self.ref_offset_hz))
+                    want_rdf = self.rdf_enabled
+
+                if b_dirty:
+                    if self.sim:
+                        self.beacon.status = f"SIM TX {b_freq/1e6:.6f} MHz (VGA {b_vga} dB)" if b_on else "OFF (sim)"
+                    elif b_on:
+                        self.beacon.start(b_freq, b_vga)
+                    else:
+                        self.beacon.stop()
 
                 if not self.sim and tune_req is not None:
                     self._tune_live_radios(tune_req)
@@ -690,6 +878,16 @@ class PhasedEngine:
                         with self.lock:
                             self.cal_phase_rad[k] = float((self.cal_phase_rad[k] + 0.15 * err + math.pi) % (2 * math.pi) - math.pi)
                             self.radio_stats[k]["phase_deg"] = round(math.degrees(self.cal_phase_rad[k]), 1)
+                    # Restore true compass geometry by re-applying the beacon's known arrival phase a(beacon_az_deg)
+                    with self.lock:
+                        b_az = self.beacon_az_deg
+                        f_rf = self.freq_hz
+                        d_sp = self.spacing_m
+                        lay = self.layout
+                    pos = array_positions(self.n_ant, d_sp, lay)
+                    a_ref = pr.steering_vector(pos, f_rf, b_az)
+                    for k in range(1, self.n_ant):
+                        X_cal[k] *= a_ref[k] / a_ref[0]
 
                 X_hist_cal = np.roll(X_hist_cal, -blk_n, axis=1)
                 X_hist_cal[:, -blk_n:] = X_cal
@@ -717,8 +915,9 @@ class PhasedEngine:
                 py_tot = float(np.mean(np.abs(Y_hist[-256:]) ** 2)) + 1e-12
                 delta_db = round(10.0 * math.log10(py_tot / p0_tot), 1)
 
-                # Polar pattern
+                # Polar pattern & live 360-deg RDF/DOA spectrum
                 pattern = self._compute_pattern(w)
+                doa, rdf_peak = self._compute_doa(X_hist_cal, fs) if want_rdf else ([], 0.0)
 
                 # CW audio block (only encode if client requested audio)
                 audio_b64 = self._demod_cw_audio(y_blk, X_cal[0], fs) if want_audio else ""
@@ -730,11 +929,14 @@ class PhasedEngine:
                     "specy": specy,
                     "delta_db": delta_db,
                     "pattern": pattern,
+                    "doa": doa,
+                    "rdf_peak_deg": rdf_peak,
                     "audio_b64": audio_b64,
                     "state": self.get_state(),
                 }
                 self._broadcast(msg)
         finally:
+            self.beacon.stop()
             self._close_live_radios()
 
 
@@ -808,6 +1010,8 @@ def main() -> int:
     ap.add_argument("--center", type=int, default=1200, help="DDC audio center frequency in Hz (default 1200)")
     ap.add_argument("--rate", type=int, choices=[500, 1000], default=1000, help="Complex I/Q rate (500 BLE / 1000 USB)")
     ap.add_argument("--spacing", type=float, default=40.0, help="Antenna element spacing in meters (default 40 m)")
+    ap.add_argument("--layout", choices=["line", "square"], default="line", help="Array layout: line (2+) or square (4+)")
+    ap.add_argument("--sim-n", type=int, default=4, help="Number of simulated radios when --sim is used (default 4)")
     ap.add_argument("--host", default="0.0.0.0", help="Listen host (default 0.0.0.0 for local + LAN)")
     ap.add_argument("--port", type=int, default=8770, help="HTTP port (default 8770)")
     ap.add_argument("--open", action="store_true", help="Open the desktop UI in default browser")
@@ -824,6 +1028,8 @@ def main() -> int:
         center_hz=args.center,
         rate_hz=args.rate,
         spacing_m=args.spacing,
+        layout=args.layout,
+        sim_n=args.sim_n,
     )
     engine.start()
 
