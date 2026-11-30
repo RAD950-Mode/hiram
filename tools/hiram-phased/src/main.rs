@@ -139,7 +139,7 @@ enum WorkerCmd {
     SetCat(CatConfig),
     SetBeacon(BeaconConfig),
     SetBeaconPos { xy: Option<(f64, f64)>, lat_lon: Option<(f64, f64)> },
-    CalibrateBearing(f64),
+    CalibrateXY(f64, f64),
     ClearBearingCal,
     SetNoiseSense { idx: usize, on: bool },
     ResetGps,
@@ -419,8 +419,8 @@ fn spawn_worker(
                             st.beacon_xy = dsp.beacon_xy;
                         }
                     }
-                    WorkerCmd::CalibrateBearing(known_az) => {
-                        dsp.calibrate_known_azimuth(known_az);
+                    WorkerCmd::CalibrateXY(cx, cy) => {
+                        dsp.calibrate_known_xy(cx, cy);
                         if let Ok(mut st) = shared.lock() {
                             st.static_cal_active = dsp.has_static_cal();
                         }
@@ -706,7 +706,7 @@ struct HiramPhasedApp {
     beacon_north_edit: String,
     beacon_lat_edit: String,
     beacon_lon_edit: String,
-    cal_known_az_deg: f64,
+    cal_xy: (f64, f64),
     cal_mode: bool,
     freq_khz_edit: String,
     last_synced_freq: u32,
@@ -760,7 +760,7 @@ impl HiramPhasedApp {
             beacon_north_edit: String::new(),
             beacon_lat_edit: String::new(),
             beacon_lon_edit: String::new(),
-            cal_known_az_deg: 0.0,
+            cal_xy: (0.0, 45.0),
             cal_mode: false,
             freq_khz_edit: format!("{:.1}", cli.freq as f64 / 1000.0),
             last_synced_freq: cli.freq,
@@ -790,12 +790,11 @@ impl HiramPhasedApp {
     fn draw_polar_radar(&mut self, ui: &mut egui::Ui, snap: &SharedSnapshot) {
         let size = 268.0;
         let steerable = Self::is_polar_steerable(snap.mode, snap.polar_mode, snap.mrc_target);
-        let interactive = steerable || self.cal_mode;
         let (rect, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
         let resp = ui.interact(
             rect,
             ui.id().with("polar_radar"),
-            if interactive {
+            if steerable {
                 egui::Sense::click_and_drag()
             } else {
                 egui::Sense::hover()
@@ -809,18 +808,11 @@ impl HiramPhasedApp {
         p.rect_stroke(
             rect,
             8.0,
-            egui::Stroke::new(
-                if self.cal_mode { 1.6_f32 } else { 1.0_f32 },
-                if self.cal_mode {
-                    egui::Color32::from_rgb(250, 204, 21)
-                } else {
-                    egui::Color32::from_rgb(30, 42, 64)
-                },
-            ),
+            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(30, 42, 64)),
             egui::StrokeKind::Inside,
         );
 
-        if interactive && (resp.clicked() || resp.dragged() || resp.is_pointer_button_down_on()) {
+        if steerable && (resp.clicked() || resp.dragged() || resp.is_pointer_button_down_on()) {
             if let Some(pos) = resp.interact_pointer_pos().or_else(|| ui.ctx().pointer_interact_pos()) {
                 let dx = pos.x - c.x;
                 let dy = pos.y - c.y;
@@ -828,20 +820,16 @@ impl HiramPhasedApp {
                 if az < 0.0 {
                     az += 360.0;
                 }
-                if self.cal_mode {
-                    self.cal_known_az_deg = az.round() % 360.0;
+                if snap.mode == CombineMode::SteerNull || snap.mode == CombineMode::Mrc {
+                    self.steer_az_deg = az;
                 } else {
-                    if snap.mode == CombineMode::SteerNull || snap.mode == CombineMode::Mrc {
-                        self.steer_az_deg = az;
-                    } else {
-                        self.null_az_deg = az;
-                    }
-                    let _ = self.tx.send(WorkerCmd::SetAzimuth {
-                        steer_az_deg: self.steer_az_deg,
-                        null_az_deg: self.null_az_deg,
-                        spacing_m: self.spacing_m,
-                    });
+                    self.null_az_deg = az;
                 }
+                let _ = self.tx.send(WorkerCmd::SetAzimuth {
+                    steer_az_deg: self.steer_az_deg,
+                    null_az_deg: self.null_az_deg,
+                    spacing_m: self.spacing_m,
+                });
             }
         }
 
@@ -933,22 +921,8 @@ impl HiramPhasedApp {
             }
         }
 
-        // 4. Draggable Gold Calibration Dot when `cal_mode` is active; otherwise Beam/Null handle
-        if self.cal_mode {
-            let az_deg = self.cal_known_az_deg as f32;
-            let cal_col = egui::Color32::from_rgb(250, 204, 21);
-            let a = az_deg.to_radians();
-            let tip = egui::pos2(c.x + rad * a.sin(), c.y - rad * a.cos());
-            p.line_segment([c, tip], egui::Stroke::new(2.2_f32, cal_col));
-            p.circle_filled(tip, 6.0, cal_col);
-            p.text(
-                egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
-                egui::Align2::LEFT_TOP,
-                format!("CAL {:03.0}° (DRAG)", az_deg),
-                egui::FontId::monospace(11.0),
-                cal_col,
-            );
-        } else if steerable {
+        // 4. Active Beam (emerald) / Null (red) azimuth handle — ONLY when steerable!
+        if steerable {
             let (az_deg, vec_col, tag) = if snap.mode == CombineMode::SteerNull || snap.mode == CombineMode::Mrc {
                 (self.steer_az_deg as f32, egui::Color32::from_rgb(16, 185, 129), "BEAM")
             } else {
@@ -990,26 +964,58 @@ impl HiramPhasedApp {
         );
     }
 
-    fn draw_array_map(&self, ui: &mut egui::Ui, snap: &SharedSnapshot) {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(268.0, 122.0), egui::Sense::hover());
+    fn draw_array_map(&mut self, ui: &mut egui::Ui, snap: &SharedSnapshot) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(268.0, 156.0), egui::Sense::hover());
+        let resp = ui.interact(
+            rect,
+            ui.id().with("array_map"),
+            if self.cal_mode {
+                egui::Sense::click_and_drag()
+            } else {
+                egui::Sense::hover()
+            },
+        );
         let p = ui.painter_at(rect);
-        let c = rect.center();
+        let c = egui::pos2(rect.center().x, rect.center().y + 4.0);
         p.rect_filled(rect, 6.0, egui::Color32::from_rgb(8, 12, 20));
-        p.rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(30, 42, 64)), egui::StrokeKind::Inside);
+        p.rect_stroke(
+            rect,
+            6.0,
+            egui::Stroke::new(
+                if self.cal_mode { 1.6_f32 } else { 1.0_f32 },
+                if self.cal_mode {
+                    egui::Color32::from_rgb(250, 204, 21)
+                } else {
+                    egui::Color32::from_rgb(30, 42, 64)
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
 
         let grid_col = egui::Color32::from_rgb(25, 38, 58);
         p.line_segment([egui::pos2(rect.left(), c.y), egui::pos2(rect.right(), c.y)], egui::Stroke::new(1.0_f32, grid_col));
         p.line_segment([egui::pos2(c.x, rect.top()), egui::pos2(c.x, rect.bottom())], egui::Stroke::new(1.0_f32, grid_col));
 
+        // Leave generous room around the array so R1/R2 never touch the header and CAL dot can be dragged around it
         let mut max_coord = snap
             .elements_xy
             .iter()
             .map(|(x, y)| x.abs().max(y.abs()))
-            .fold(10.0f64, f64::max);
+            .fold(10.0f64, f64::max)
+            * 1.8;
         if let Some((bx, by)) = snap.beacon_xy {
-            max_coord = max_coord.max(bx.abs()).max(by.abs());
+            max_coord = max_coord.max(bx.abs() * 1.2).max(by.abs() * 1.2);
         }
-        let scale = ((rect.width().min(rect.height()) * 0.34) as f64) / max_coord;
+        let scale = ((rect.width().min(rect.height()) * 0.42) as f64) / max_coord;
+
+        // Drag the gold CAL dot directly on the 2D Array Map!
+        if self.cal_mode && (resp.clicked() || resp.dragged() || resp.is_pointer_button_down_on()) {
+            if let Some(pos) = resp.interact_pointer_pos().or_else(|| ui.ctx().pointer_interact_pos()) {
+                let clamped_x = pos.x.clamp(rect.left() + 10.0, rect.right() - 10.0);
+                let clamped_y = pos.y.clamp(rect.top() + 18.0, rect.bottom() - 14.0);
+                self.cal_xy = (((clamped_x - c.x) as f64) / scale, ((c.y - clamped_y) as f64) / scale);
+            }
+        }
 
         let colors = [
             egui::Color32::from_rgb(56, 189, 248),
@@ -1060,6 +1066,22 @@ impl HiramPhasedApp {
                 "TX",
                 egui::FontId::monospace(9.0),
                 bcol,
+            );
+        }
+        if self.cal_mode {
+            let cal_col = egui::Color32::from_rgb(250, 204, 21);
+            let cpt = egui::pos2(
+                (c.x + (self.cal_xy.0 * scale) as f32).clamp(rect.left() + 8.0, rect.right() - 8.0),
+                (c.y - (self.cal_xy.1 * scale) as f32).clamp(rect.top() + 18.0, rect.bottom() - 12.0),
+            );
+            p.line_segment([c, cpt], egui::Stroke::new(1.4_f32, cal_col));
+            p.circle_filled(cpt, 6.0, cal_col);
+            p.text(
+                egui::pos2(cpt.x, cpt.y - 11.0),
+                egui::Align2::CENTER_CENTER,
+                "CAL",
+                egui::FontId::monospace(9.5),
+                cal_col,
             );
         }
         let lambda = 299_792_458.0 / (snap.freq_hz.max(100_000) as f64);
@@ -1385,21 +1407,25 @@ impl HiramPhasedApp {
                 ui.separator();
                 self.draw_array_map(ui, snap);
 
-                // Interactive 1-click Field Bearing Calibration (drag gold CAL dot on Polar Radar, then Apply!)
+                // Interactive 1-click Field Calibration (drag gold CAL dot on the 2D Array Map!)
                 ui.add_space(4.0);
                 if self.cal_mode {
                     let sig_ok = snap.sig_az.is_some();
+                    let mut az = self.cal_xy.0.atan2(self.cal_xy.1).to_degrees();
+                    if az < 0.0 {
+                        az += 360.0;
+                    }
                     ui.horizontal(|ui| {
                         ui.colored_label(
                             egui::Color32::from_rgb(250, 204, 21),
-                            format!("CAL {:03.0}°", self.cal_known_az_deg),
+                            format!("E{:+.0}m N{:+.0}m ({:03.0}°)", self.cal_xy.0, self.cal_xy.1, az),
                         );
                         if ui
                             .add_enabled(sig_ok, egui::Button::new("Apply Cal").small())
-                            .on_hover_text("Aligns array phase offsets to the signal within ±45 Hz of the cyan CW cursor.")
+                            .on_hover_text("Aligns array phases to a test transmitter at the gold CAL dot position on the array map (±45 Hz cursor capture).")
                             .clicked()
                         {
-                            let _ = self.tx.send(WorkerCmd::CalibrateBearing(self.cal_known_az_deg));
+                            let _ = self.tx.send(WorkerCmd::CalibrateXY(self.cal_xy.0, self.cal_xy.1));
                             self.cal_mode = false;
                         }
                         if ui.small_button("Cancel").clicked() {
@@ -1415,8 +1441,8 @@ impl HiramPhasedApp {
                 } else {
                     ui.horizontal(|ui| {
                         if ui
-                            .small_button("Calibrate Bearing...")
-                            .on_hover_text("Place a draggable gold CAL dot on the polar compass to align array phases to a known test carrier.")
+                            .small_button("Calibrate TX Pos...")
+                            .on_hover_text("Place a draggable gold CAL dot on the 2D Array Map where your KX2 / test transmitter is standing, then click Apply Cal.")
                             .clicked()
                         {
                             self.cal_mode = true;

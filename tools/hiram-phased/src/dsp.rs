@@ -360,18 +360,25 @@ impl PhasedDsp {
         }
     }
 
-    /// 1-click field bearing calibration: aligns the measured narrowband phase of the signal
-    /// under `cw_offset_hz` (e.g. a KX2 at a known GPS bearing) to the theoretical steering vector
-    /// at `known_az_deg`, removing both off-center beacon geometry and near-field house/wall shifts.
-    pub fn calibrate_known_azimuth(&mut self, known_az_deg: f64) {
-        let a_exp = self.steering_vec(known_az_deg);
-        for k in 1..self.n_ant.min(a_exp.len()).min(self.nb_r0k.len()) {
-            if self.noise_sense.get(k).copied().unwrap_or(false) {
+    /// 1-click field calibration from a known transmitter position `(cal_x, cal_y)` in meters
+    /// relative to the array center (works accurately in both near-field backyard and far-field!).
+    pub fn calibrate_known_xy(&mut self, cal_x: f64, cal_y: f64) {
+        let xy = self.elements_xy();
+        let active = self.active_array_indices();
+        if active.len() < 2 {
+            return;
+        }
+        let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
+        let (x0, y0) = xy[active[0]];
+        let d0 = (x0 - cal_x).hypot(y0 - cal_y);
+        for &k in active.iter().skip(1) {
+            if k >= self.nb_r0k.len() || k >= self.static_cal_rad.len() {
                 continue;
             }
+            let dk = (xy[k].0 - cal_x).hypot(xy[k].1 - cal_y);
+            let exp_phi = -2.0 * PI * (dk - d0) / lambda;
             let meas = self.nb_r0k[k].conj().arg();
-            let exp = a_exp[k].arg();
-            let mut diff = self.static_cal_rad[k] + (meas - exp);
+            let mut diff = self.static_cal_rad[k] + (meas - exp_phi);
             while diff > PI {
                 diff -= 2.0 * PI;
             }
