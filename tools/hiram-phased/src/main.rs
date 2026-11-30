@@ -6,6 +6,7 @@
 //! - Right: Interactive 360° Polar Pattern & Capon RDF Radar, Unambiguous Signal Azimuth (3+ radios), Operating Modes, 2D Array Map
 
 mod audio;
+mod beacon;
 mod cat;
 mod dsp;
 mod link;
@@ -17,6 +18,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use audio::{AudioEngine, AudioRouting};
+use beacon::{BeaconConfig, BeaconController, BeaconKind};
 use cat::{CatBackendKind, CatConfig, CatReading, CatTracker};
 use clap::Parser;
 use dsp::{power_spectrum_db, ArrayLayout, CombineMode, MrcTarget, PhasedDsp, PolarMode, SignalAzimuth, C64};
@@ -116,6 +118,7 @@ struct SharedSnapshot {
     spec_out: Vec<f32>,
     waterfall: VecDeque<Vec<f32>>,
     cat: CatReading,
+    beacon_status: String,
 }
 
 enum WorkerCmd {
@@ -132,6 +135,7 @@ enum WorkerCmd {
     SetCw { offset_hz: f64, pitch_hz: f64 },
     SetRef { track: bool, offset_hz: f64 },
     SetCat(CatConfig),
+    SetBeacon(BeaconConfig),
     SetNoiseSense { idx: usize, on: bool },
     ResetGps,
 }
@@ -181,6 +185,8 @@ fn spawn_worker(
         let mut hist_out: VecDeque<C64> = VecDeque::with_capacity(512);
         let mut cat_cfg = CatConfig::default();
         let mut cat = CatTracker::new(cat_cfg.clone());
+        let mut beacon = BeaconController::new();
+        let mut main_tx_active = false;
         let mut last_cat_poll = Instant::now() - Duration::from_secs(1);
         let mut last_cat_freq: Option<u64> = None;
         let mut last_status_push = Instant::now();
@@ -384,6 +390,13 @@ fn spawn_worker(
                         cat.reconfigure(cfg);
                         last_cat_freq = None;
                     }
+                    WorkerCmd::SetBeacon(bcfg) => {
+                        let b_hz = ((freq_hz as i64) + (center_hz as i64) + (dsp.ref_offset_hz.round() as i64)).max(100_000) as u64;
+                        beacon.reconfigure(bcfg, b_hz, main_tx_active);
+                        if let Ok(mut st) = shared.lock() {
+                            st.beacon_status = beacon.status.clone();
+                        }
+                    }
                     WorkerCmd::SetNoiseSense { idx, on } => {
                         dsp.set_noise_sense(idx, on);
                         if let Ok(mut st) = shared.lock() {
@@ -412,6 +425,7 @@ fn spawn_worker(
             if last_cat_poll.elapsed() >= Duration::from_millis(250) {
                 last_cat_poll = Instant::now();
                 let reading = cat.poll();
+                main_tx_active = reading.tx_active;
                 mixer.tx_muted.store(
                     cat_cfg.mute_on_tx && reading.tx_active,
                     std::sync::atomic::Ordering::Relaxed,
@@ -437,6 +451,11 @@ fn spawn_worker(
                 }
                 if let Ok(mut st) = shared.lock() {
                     st.cat = reading;
+                }
+                let b_hz = ((freq_hz as i64) + (center_hz as i64) + (dsp.ref_offset_hz.round() as i64)).max(100_000) as u64;
+                beacon.sync(b_hz, main_tx_active);
+                if let Ok(mut st) = shared.lock() {
+                    st.beacon_status = beacon.status.clone();
                 }
             }
 
@@ -632,6 +651,7 @@ struct HiramPhasedApp {
     selected_input: String,
     selected_output: String,
     cat_cfg: CatConfig,
+    beacon_cfg: BeaconConfig,
     freq_khz_edit: String,
     last_synced_freq: u32,
     phase_deg: f64,
@@ -677,6 +697,7 @@ impl HiramPhasedApp {
             selected_input: "(None)".to_string(),
             selected_output: "(Default)".to_string(),
             cat_cfg: CatConfig::default(),
+            beacon_cfg: BeaconConfig::default(),
             freq_khz_edit: format!("{:.1}", cli.freq as f64 / 1000.0),
             last_synced_freq: cli.freq,
             phase_deg: 0.0,
@@ -1669,6 +1690,58 @@ impl HiramPhasedApp {
                     };
                     cols[1].colored_label(cat_col, &snap.cat.status);
 
+                    cols[1].add_space(12.0);
+                    cols[1].separator();
+                    cols[1].heading("Reference Beacon Transmitter");
+                    let mut b_chg = false;
+                    egui::ComboBox::from_label("Beacon TX")
+                        .selected_text(self.beacon_cfg.kind.label())
+                        .show_ui(&mut cols[1], |ui| {
+                            for k in BeaconKind::ALL {
+                                if ui.selectable_value(&mut self.beacon_cfg.kind, k, k.label()).changed() {
+                                    b_chg = true;
+                                }
+                            }
+                        });
+                    match self.beacon_cfg.kind {
+                        BeaconKind::External => {
+                            cols[1].small("Uses an external oscillator or on-air carrier (WWV/CHU/AM). No local TX.");
+                        }
+                        BeaconKind::HackRf => {
+                            cols[1].add(egui::Slider::new(&mut self.beacon_cfg.hackrf_vga_db, 0..=47).text("TX VGA dB"));
+                            cols[1].small("Flea-power CW carrier via hackrf_transfer (-a 0). Auto-QSYs with array & pauses on CAT TX.");
+                        }
+                        BeaconKind::HamlibRigctld => {
+                            cols[1].horizontal(|ui| {
+                                ui.label("Beacon rigctld:");
+                                ui.text_edit_singleline(&mut self.beacon_cfg.hamlib_addr);
+                            });
+                            cols[1].small("Tunes & keys a second QRP rig / QMX via Hamlib rigctld (into dummy load / leak).");
+                        }
+                        BeaconKind::DirectSerialTs480 => {
+                            cols[1].horizontal(|ui| {
+                                ui.label("Beacon Port:");
+                                ui.text_edit_singleline(&mut self.beacon_cfg.serial_port);
+                            });
+                            cols[1].horizontal(|ui| {
+                                ui.label("Baud:");
+                                ui.add(egui::DragValue::new(&mut self.beacon_cfg.serial_baud).range(4800..=230400));
+                            });
+                        }
+                    }
+                    if self.beacon_cfg.kind != BeaconKind::External {
+                        if cols[1].checkbox(&mut self.beacon_cfg.enabled, "Enable Beacon TX").changed() {
+                            b_chg = true;
+                        }
+                        if cols[1].button("Apply Beacon").clicked() || b_chg {
+                            let _ = self.tx.send(WorkerCmd::SetBeacon(self.beacon_cfg.clone()));
+                        }
+                    } else if b_chg {
+                        self.beacon_cfg.enabled = false;
+                        let _ = self.tx.send(WorkerCmd::SetBeacon(self.beacon_cfg.clone()));
+                    }
+                    cols[1].small(&snap.beacon_status);
+
                     // Column 3: Audio Devices
                     cols[2].heading("3. Stereo Audio Devices");
                     egui::ComboBox::from_label("Radio Audio Input")
@@ -1774,6 +1847,7 @@ fn main() -> eframe::Result<()> {
         spec_out: Vec::new(),
         waterfall: VecDeque::new(),
         cat: CatReading::default(),
+        beacon_status: "Beacon: External / Off".to_string(),
     }));
 
     let audio = AudioEngine::new();
