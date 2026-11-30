@@ -1,0 +1,740 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>RT-950 Pro Phased-Array Receiver</title>
+<style>
+  :root {
+    --bg: #0b0f15;
+    --panel: #121822;
+    --panel-alt: #17202e;
+    --border: #243044;
+    --text: #e6edf7;
+    --muted: #8b9bb4;
+    --cyan: #22d3ee;
+    --amber: #f59e0b;
+    --green: #10b981;
+    --rose: #f43f5e;
+    --accent: #38bdf8;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 13px;
+    line-height: 1.35;
+    overflow-x: hidden;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 10px 16px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .brand h1 {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 700;
+    letter-spacing: 0.03em;
+  }
+  .badge {
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 2px 7px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--panel-alt);
+    color: var(--cyan);
+  }
+  .badge.sim { color: var(--amber); border-color: rgba(245,158,11,0.4); }
+  .badge.live { color: var(--green); border-color: rgba(16,185,129,0.45); }
+
+  .vfo-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .vfo-readout {
+    font-family: var(--mono);
+    font-size: 24px;
+    font-weight: 700;
+    color: var(--cyan);
+    background: #070b10;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 4px 12px;
+    letter-spacing: 0.04em;
+    min-width: 195px;
+    text-align: right;
+  }
+  .vfo-input {
+    width: 96px;
+    font-family: var(--mono);
+    font-size: 13px;
+    background: #070b10;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 6px 8px;
+  }
+  button {
+    font-family: var(--sans);
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 6px 10px;
+    cursor: pointer;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  button:hover { background: #1f2b3d; border-color: #3b4f6e; }
+  button.active {
+    background: rgba(34, 211, 238, 0.16);
+    border-color: var(--cyan);
+    color: var(--cyan);
+  }
+  button.primary {
+    background: rgba(16, 185, 129, 0.18);
+    border-color: var(--green);
+    color: #6ee7b7;
+  }
+  button.primary:hover { background: rgba(16, 185, 129, 0.28); }
+  button.warn {
+    background: rgba(244, 63, 94, 0.16);
+    border-color: var(--rose);
+    color: #fda4af;
+  }
+  .btn-group {
+    display: inline-flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+
+  main {
+    display: grid;
+    grid-template-columns: minmax(0, 1.7fr) 340px;
+    gap: 12px;
+    padding: 12px 16px 16px;
+  }
+  @media (max-width: 980px) {
+    main { grid-template-columns: 1fr; }
+  }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .card-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .card-title {
+    font-size: 12px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--muted);
+  }
+  .legend {
+    display: flex;
+    gap: 12px;
+    font-size: 11px;
+    color: var(--muted);
+    font-family: var(--mono);
+  }
+  .dot {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    margin-right: 4px;
+  }
+  canvas {
+    display: block;
+    width: 100%;
+    background: #070b10;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  #specCanvas { height: 210px; cursor: crosshair; }
+  #wfCanvas { height: 220px; cursor: crosshair; }
+  #polarCanvas {
+    width: 260px;
+    height: 260px;
+    margin: 0 auto;
+    border-radius: 50%;
+    cursor: grab;
+  }
+  #polarCanvas:active { cursor: grabbing; }
+
+  .slider-row {
+    display: grid;
+    grid-template-columns: 95px 1fr 64px;
+    align-items: center;
+    gap: 8px;
+  }
+  .slider-row label { color: var(--muted); font-size: 12px; }
+  .slider-row input[type="range"] { width: 100%; accent-color: var(--cyan); }
+  .slider-val {
+    font-family: var(--mono);
+    font-size: 12px;
+    text-align: right;
+    color: var(--text);
+  }
+
+  .bottom-grid {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 1.1fr 1.2fr;
+    gap: 12px;
+  }
+  @media (max-width: 980px) {
+    .bottom-grid { grid-template-columns: 1fr; }
+  }
+  .radio-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: 8px;
+  }
+  .radio-pill {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 8px 10px;
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+  .radio-pill .r-name {
+    font-weight: 700;
+    color: var(--text);
+    margin-bottom: 4px;
+    display: flex;
+    justify-content: space-between;
+  }
+  .radio-pill .r-meta { color: var(--muted); }
+  .status-line {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--cyan);
+    background: #070b10;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    padding: 6px 8px;
+  }
+  .inline-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  input[type="number"] {
+    width: 72px;
+    font-family: var(--mono);
+    font-size: 12px;
+    background: #070b10;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 4px 6px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <h1>RT-950 Pro Phased-Array</h1>
+    <span id="modeBadge" class="badge">CONNECTING</span>
+    <span id="deltaBadge" class="badge">Δ 0.0 dB</span>
+  </div>
+
+  <div class="vfo-bar">
+    <div id="vfoReadout" class="vfo-readout">1.825.00 MHz</div>
+    <div class="btn-group">
+      <button onclick="stepFreq(-1000)">-1k</button>
+      <button onclick="stepFreq(-100)">-100</button>
+      <button onclick="stepFreq(100)">+100</button>
+      <button onclick="stepFreq(1000)">+1k</button>
+    </div>
+    <input id="khzInput" class="vfo-input" type="number" step="0.1" placeholder="kHz" title="Frequency in kHz" />
+    <button onclick="applyKhz()">Tune</button>
+  </div>
+
+  <div class="btn-group">
+    <button onclick="setBand(474200, 120)">630m</button>
+    <button onclick="setBand(1825000, 40)">160m CW</button>
+    <button onclick="setBand(3525000, 20)">80m CW</button>
+    <button onclick="setBand(7030000, 10.6)">40m CW</button>
+    <button onclick="setBand(14100000, 5.3)">20m</button>
+    <button id="audioBtn" class="primary" onclick="toggleAudio()">🔊 Audio OFF</button>
+    <button id="bypassBtn" onclick="toggleBypass()">A/B Bypass</button>
+  </div>
+</header>
+
+<main>
+  <!-- Left: Spectrum + Waterfall -->
+  <section class="card">
+    <div class="card-hdr">
+      <span class="card-title">Passband Spectrum &amp; CW Waterfall (Click to Tune CW Filter)</span>
+      <div class="legend">
+        <span><i class="dot" style="background:var(--amber)"></i>Single Radio (R0)</span>
+        <span><i class="dot" style="background:var(--cyan)"></i>Phased Output</span>
+        <span><i class="dot" style="background:var(--green)"></i>CW Filter</span>
+      </div>
+    </div>
+    <canvas id="specCanvas" width="900" height="210"></canvas>
+    <canvas id="wfCanvas" width="900" height="220"></canvas>
+
+    <div class="inline-row" style="justify-content:space-between;">
+      <div class="inline-row">
+        <span style="color:var(--muted);font-size:12px;">CW Filter:</span>
+        <div class="btn-group" id="bwBtns">
+          <button data-bw="100" onclick="setBw(100)">100 Hz</button>
+          <button data-bw="250" onclick="setBw(250)">250 Hz</button>
+          <button data-bw="500" onclick="setBw(500)">500 Hz</button>
+          <button data-bw="1000" onclick="setBw(1000)">Wide</button>
+        </div>
+      </div>
+      <div class="inline-row">
+        <span style="color:var(--muted);font-size:12px;">Pitch:</span>
+        <input id="pitchInput" type="number" value="700" step="50" min="400" max="1100" onchange="ctrl({cw_pitch_hz:+this.value})" />
+        <span style="color:var(--muted);font-size:12px;">DDC:</span>
+        <input id="centerInput" type="number" value="1200" step="100" min="500" max="2400" onchange="ctrl({center_hz:+this.value})" />
+        <span style="color:var(--muted);font-size:12px;">Rate:</span>
+        <div class="btn-group" id="rateBtns">
+          <button data-rate="500" onclick="ctrl({rate_hz:500})">500 (BLE)</button>
+          <button data-rate="1000" onclick="ctrl({rate_hz:1000})">1000 (USB)</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Right: Polar Null Steering & NCC-2 Manual Phasing -->
+  <section class="card">
+    <div class="card-hdr">
+      <span class="card-title">Polar Null / Beam Steering</span>
+      <div class="btn-group" id="polarModeBtns">
+        <button data-pm="null" onclick="ctrl({polar_mode:'null'})">Null</button>
+        <button data-pm="beam" onclick="ctrl({polar_mode:'beam'})">Beam</button>
+      </div>
+    </div>
+    <canvas id="polarCanvas" width="260" height="260"></canvas>
+
+    <div class="btn-group" id="algoBtns" style="justify-content:center;">
+      <button data-mode="manual" onclick="ctrl({mode:'manual'})">Manual (NCC-2)</button>
+      <button data-mode="auto_null" onclick="ctrl({mode:'auto_null'})">Auto-Null QRM</button>
+      <button data-mode="mrc" onclick="ctrl({mode:'mrc'})">MRC</button>
+    </div>
+
+    <div class="slider-row">
+      <label for="azSlider">Azimuth</label>
+      <input id="azSlider" type="range" min="0" max="359" step="1" value="145" oninput="onAzSlider(+this.value)" />
+      <span id="azVal" class="slider-val">145°</span>
+    </div>
+    <div class="slider-row">
+      <label for="phaseSlider">Phase Δφ</label>
+      <input id="phaseSlider" type="range" min="-180" max="180" step="1" value="0" oninput="onPhaseSlider(+this.value)" />
+      <span id="phaseVal" class="slider-val">0°</span>
+    </div>
+    <div class="slider-row">
+      <label for="gainSlider">Gain ΔG</label>
+      <input id="gainSlider" type="range" min="-20" max="20" step="0.5" value="0" oninput="onGainSlider(+this.value)" />
+      <span id="gainVal" class="slider-val">0.0 dB</span>
+    </div>
+    <div class="slider-row">
+      <label for="spaceInput">Spacing (m)</label>
+      <input id="spaceInput" type="number" value="40" step="1" min="1" max="500" onchange="ctrl({spacing_m:+this.value})" />
+      <span id="lamVal" class="slider-val">0.24 λ</span>
+    </div>
+  </section>
+
+  <!-- Bottom: Calibration & Per-Radio Telemetry -->
+  <section class="bottom-grid">
+    <div class="card">
+      <div class="card-hdr">
+        <span class="card-title">LO Crystal &amp; Phase Calibration</span>
+        <div class="btn-group">
+          <button class="primary" onclick="ctrl({action:'calibrate'})">⚡ Calibrate LO &amp; Phase</button>
+          <button onclick="ctrl({action:'reset_cal'})">Reset</button>
+        </div>
+      </div>
+      <div id="calStatus" class="status-line">Uncalibrated</div>
+      <div class="inline-row">
+        <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+          <input id="refTrackChk" type="checkbox" onchange="ctrl({ref_track:this.checked})" />
+          Continuous Ref-Beacon Lock
+        </label>
+        <span style="color:var(--muted);font-size:12px;">Ref Offset (Hz):</span>
+        <input id="refOffInput" type="number" value="-180" step="5" min="-450" max="450" onchange="ctrl({ref_offset_hz:+this.value})" />
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-hdr">
+        <span class="card-title">Connected RT-950 Pro Elements</span>
+      </div>
+      <div id="radioList" class="radio-list"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const C_MPS = 299792458.0;
+let state = {
+  freq_hz: 1825000, rate_hz: 1000, spacing_m: 40, mode: 'manual', polar_mode: 'null',
+  null_az_deg: 145, manual_phase_deg: 0, manual_gain_db: 0, cw_offset_hz: 0,
+  cw_pitch_hz: 700, cw_bw_hz: 250, ref_track: false, ref_offset_hz: -180,
+  audio_enabled: false, sim: true, cal_status: 'Connecting...', radios: []
+};
+let prevModeBeforeBypass = 'manual';
+let lastFrame = null;
+
+// Web Audio continuous ring scheduler
+let audioCtx = null;
+let nextAudioTime = 0;
+
+function playAudioB64(b64) {
+  if (!b64 || !audioCtx || audioCtx.state !== 'running') return;
+  const bin = atob(b64);
+  const n = bin.length >> 1;
+  const buf = audioCtx.createBuffer(1, n, 8000);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) {
+    let v = bin.charCodeAt(i * 2) | (bin.charCodeAt(i * 2 + 1) << 8);
+    if (v >= 32768) v -= 65536;
+    ch[i] = v / 32768.0;
+  }
+  const src = audioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(audioCtx.destination);
+  const now = audioCtx.currentTime;
+  if (nextAudioTime < now + 0.02 || nextAudioTime > now + 0.45) {
+    nextAudioTime = now + 0.06;
+  }
+  src.start(nextAudioTime);
+  nextAudioTime += buf.duration;
+}
+
+async function ctrl(patch) {
+  try {
+    const r = await fetch('/api/control', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(patch)
+    });
+    if (r.ok) {
+      state = await r.json();
+      syncControls();
+    }
+  } catch (e) { console.error(e); }
+}
+
+function fmtFreq(hz) {
+  const mhz = Math.floor(hz / 1e6);
+  const khz = Math.floor((hz % 1e6) / 1e3);
+  const rem = Math.round((hz % 1e3) / 10);
+  return `${mhz}.${String(khz).padStart(3,'0')}.${String(rem).padStart(2,'0')} MHz`;
+}
+
+function stepFreq(dhz) { ctrl({freq_hz: state.freq_hz + dhz}); }
+function applyKhz() {
+  const v = parseFloat(document.getElementById('khzInput').value);
+  if (!isNaN(v) && v > 100) ctrl({freq_hz: Math.round(v * 1000)});
+}
+function setBand(f, sp) { ctrl({freq_hz: f, spacing_m: sp}); }
+function setBw(bw) { ctrl({cw_bw_hz: bw}); }
+
+function toggleAudio() {
+  const on = !state.audio_enabled;
+  if (on) {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)({sampleRate: 8000});
+    audioCtx.resume();
+    nextAudioTime = 0;
+  }
+  ctrl({audio_enabled: on});
+}
+
+function toggleBypass() {
+  if (state.mode === 'bypass') {
+    ctrl({mode: prevModeBeforeBypass});
+  } else {
+    prevModeBeforeBypass = state.mode;
+    ctrl({mode: 'bypass'});
+  }
+}
+
+function onAzSlider(v) {
+  document.getElementById('azVal').textContent = `${v}°`;
+  ctrl({mode: 'manual', null_az_deg: v});
+}
+function onPhaseSlider(v) {
+  document.getElementById('phaseVal').textContent = `${v}°`;
+  ctrl({mode: 'manual', manual_phase_deg: v});
+}
+function onGainSlider(v) {
+  document.getElementById('gainVal').textContent = `${v.toFixed(1)} dB`;
+  ctrl({mode: 'manual', manual_gain_db: v});
+}
+
+function syncControls() {
+  document.getElementById('vfoReadout').textContent = fmtFreq(state.freq_hz);
+  const badge = document.getElementById('modeBadge');
+  badge.textContent = state.sim ? '160m CW SIM' : 'LIVE ARRAY';
+  badge.className = 'badge ' + (state.sim ? 'sim' : 'live');
+
+  document.getElementById('azSlider').value = Math.round(state.null_az_deg);
+  document.getElementById('azVal').textContent = `${Math.round(state.null_az_deg)}°`;
+  document.getElementById('phaseSlider').value = Math.round(state.manual_phase_deg);
+  document.getElementById('phaseVal').textContent = `${Math.round(state.manual_phase_deg)}°`;
+  document.getElementById('gainSlider').value = state.manual_gain_db;
+  document.getElementById('gainVal').textContent = `${Number(state.manual_gain_db).toFixed(1)} dB`;
+  document.getElementById('spaceInput').value = state.spacing_m;
+  const lam = C_MPS / Math.max(state.freq_hz, 1);
+  document.getElementById('lamVal').textContent = `${(state.spacing_m / lam).toFixed(2)} λ`;
+
+  document.getElementById('calStatus').textContent = state.cal_status;
+  document.getElementById('refTrackChk').checked = !!state.ref_track;
+  document.getElementById('audioBtn').textContent = state.audio_enabled ? '🔊 Audio ON' : '🔊 Audio OFF';
+  document.getElementById('audioBtn').className = state.audio_enabled ? 'primary' : '';
+  document.getElementById('bypassBtn').className = state.mode === 'bypass' ? 'warn' : '';
+
+  document.querySelectorAll('#algoBtns button').forEach(b => b.classList.toggle('active', b.dataset.mode === state.mode));
+  document.querySelectorAll('#polarModeBtns button').forEach(b => b.classList.toggle('active', b.dataset.pm === state.polar_mode));
+  document.querySelectorAll('#bwBtns button').forEach(b => b.classList.toggle('active', +b.dataset.bw === Math.round(state.cw_bw_hz)));
+  document.querySelectorAll('#rateBtns button').forEach(b => b.classList.toggle('active', +b.dataset.rate === Math.round(state.rate_hz)));
+
+  const rl = document.getElementById('radioList');
+  rl.innerHTML = (state.radios || []).map((r, i) => `
+    <div class="radio-pill">
+      <div class="r-name">
+        <span>R${i}: ${r.port}</span>
+        <span style="color:${r.connected ? 'var(--green)' : 'var(--rose)'}">${r.connected ? 'ONLINE' : 'OFFLINE'}</span>
+      </div>
+      <div class="r-meta">Δf: ${r.df_hz >= 0 ? '+' : ''}${r.df_hz} Hz | φ: ${r.phase_deg}°</div>
+      <div class="r-meta">RMS: ${r.rms.toFixed(4)} | Pkts: ${r.packets} | Drops: ${r.drops}</div>
+    </div>
+  `).join('');
+}
+
+// Canvas rendering: Spectrum + Waterfall + Polar Pattern
+const specC = document.getElementById('specCanvas');
+const specCtx = specC.getContext('2d');
+const wfC = document.getElementById('wfCanvas');
+const wfCtx = wfC.getContext('2d');
+const polC = document.getElementById('polarCanvas');
+const polCtx = polC.getContext('2d');
+
+function dbToColor(db) {
+  // Map -90..-15 dB to dark blue -> cyan -> yellow -> white
+  const t = Math.max(0, Math.min(1, (db + 88) / 70));
+  if (t < 0.35) {
+    const k = t / 0.35;
+    return [6, Math.round(18 + 55 * k), Math.round(36 + 130 * k)];
+  } else if (t < 0.72) {
+    const k = (t - 0.35) / 0.37;
+    return [Math.round(6 + 240 * k), Math.round(73 + 165 * k), Math.round(166 + 40 * (1 - k))];
+  } else {
+    const k = (t - 0.72) / 0.28;
+    return [255, Math.round(238 + 17 * k), Math.round(80 + 175 * k)];
+  }
+}
+
+function drawSpectrumAndWaterfall(frame) {
+  const { spec0, specy, rate_hz } = frame;
+  const W = specC.width, H = specC.height;
+  specCtx.fillStyle = '#070b10';
+  specCtx.fillRect(0, 0, W, H);
+
+  // Grid lines
+  specCtx.strokeStyle = 'rgba(255,255,255,0.07)';
+  specCtx.lineWidth = 1;
+  for (let db = -80; db <= -20; db += 15) {
+    const y = H * (1 - (db + 90) / 80);
+    specCtx.beginPath(); specCtx.moveTo(0, y); specCtx.lineTo(W, y); specCtx.stroke();
+    specCtx.fillStyle = '#64748b';
+    specCtx.font = '10px monospace';
+    specCtx.fillText(`${db} dB`, 6, y - 3);
+  }
+
+  // CW Filter passband highlight
+  const fMin = -rate_hz / 2, fMax = rate_hz / 2;
+  const xOf = f => ((f - fMin) / (fMax - fMin)) * W;
+  const xLo = xOf(state.cw_offset_hz - state.cw_bw_hz / 2);
+  const xHi = xOf(state.cw_offset_hz + state.cw_bw_hz / 2);
+  specCtx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+  specCtx.fillRect(xLo, 0, Math.max(2, xHi - xLo), H);
+  specCtx.strokeStyle = 'rgba(16, 185, 129, 0.7)';
+  specCtx.beginPath();
+  const xCw = xOf(state.cw_offset_hz);
+  specCtx.moveTo(xCw, 0); specCtx.lineTo(xCw, H); specCtx.stroke();
+
+  // Reference beacon marker if enabled
+  if (state.ref_track) {
+    const xRef = xOf(state.ref_offset_hz);
+    specCtx.strokeStyle = 'rgba(244, 63, 94, 0.65)';
+    specCtx.setLineDash([4, 4]);
+    specCtx.beginPath(); specCtx.moveTo(xRef, 0); specCtx.lineTo(xRef, H); specCtx.stroke();
+    specCtx.setLineDash([]);
+  }
+
+  // Draw trace helper
+  function trace(arr, color, width) {
+    specCtx.strokeStyle = color;
+    specCtx.lineWidth = width;
+    specCtx.beginPath();
+    const n = arr.length;
+    for (let i = 0; i < n; i++) {
+      const x = (i / (n - 1)) * W;
+      const y = H * (1 - Math.max(0, Math.min(1, (arr[i] + 90) / 80)));
+      if (i === 0) specCtx.moveTo(x, y); else specCtx.lineTo(x, y);
+    }
+    specCtx.stroke();
+  }
+  trace(spec0, 'rgba(245, 158, 11, 0.65)', 1.4);
+  trace(specy, '#22d3ee', 2.0);
+
+  // Frequency ticks
+  specCtx.fillStyle = '#94a3b8';
+  specCtx.font = '10px monospace';
+  const step = rate_hz >= 1000 ? 100 : 50;
+  for (let f = fMin + step; f < fMax; f += step) {
+    const x = xOf(f);
+    specCtx.fillText(`${f >= 0 ? '+' : ''}${f}`, x - 14, H - 5);
+  }
+
+  // Scroll waterfall down by 2 px and paint top row from phased output
+  const wW = wfC.width, wH = wfC.height;
+  wfCtx.drawImage(wfC, 0, 0, wW, wH - 2, 0, 2, wW, wH - 2);
+  const row = wfCtx.createImageData(wW, 2);
+  const n = specy.length;
+  for (let x = 0; x < wW; x++) {
+    const bi = Math.min(n - 1, Math.floor((x / wW) * n));
+    const [r, g, b] = dbToColor(specy[bi]);
+    for (let dy = 0; dy < 2; dy++) {
+      const idx = (dy * wW + x) * 4;
+      row.data[idx] = r; row.data[idx + 1] = g; row.data[idx + 2] = b; row.data[idx + 3] = 255;
+    }
+  }
+  wfCtx.putImageData(row, 0, 0);
+}
+
+function drawPolar(pattern) {
+  const W = polC.width, H = polC.height, cx = W / 2, cy = H / 2, R = W * 0.42;
+  polCtx.fillStyle = '#070b10';
+  polCtx.fillRect(0, 0, W, H);
+
+  // Concentric dB rings
+  polCtx.strokeStyle = 'rgba(255,255,255,0.1)';
+  polCtx.lineWidth = 1;
+  [0.33, 0.66, 1.0].forEach(k => {
+    polCtx.beginPath(); polCtx.arc(cx, cy, R * k, 0, Math.PI * 2); polCtx.stroke();
+  });
+  // N/E/S/W crosshairs
+  polCtx.beginPath();
+  polCtx.moveTo(cx, cy - R); polCtx.lineTo(cx, cy + R);
+  polCtx.moveTo(cx - R, cy); polCtx.lineTo(cx + R, cy);
+  polCtx.stroke();
+  polCtx.fillStyle = '#94a3b8';
+  polCtx.font = '11px monospace';
+  polCtx.fillText('N', cx - 4, cy - R - 6);
+  polCtx.fillText('S', cx - 4, cy + R + 14);
+  polCtx.fillText('E', cx + R + 6, cy + 4);
+  polCtx.fillText('W', cx - R - 14, cy + 4);
+
+  // Array factor curve
+  if (pattern && pattern.length) {
+    polCtx.strokeStyle = '#22d3ee';
+    polCtx.fillStyle = 'rgba(34, 211, 238, 0.15)';
+    polCtx.lineWidth = 2;
+    polCtx.beginPath();
+    for (let i = 0; i < pattern.length; i++) {
+      const az = (i * 5) * Math.PI / 180;
+      const r = R * Math.max(0.05, (pattern[i] + 35) / 35);
+      const x = cx + r * Math.sin(az);
+      const y = cy - r * Math.cos(az);
+      if (i === 0) polCtx.moveTo(x, y); else polCtx.lineTo(x, y);
+    }
+    polCtx.closePath();
+    polCtx.fill();
+    polCtx.stroke();
+  }
+
+  // Interactive steering needle
+  const azRad = state.null_az_deg * Math.PI / 180;
+  const nx = cx + R * Math.sin(azRad);
+  const ny = cy - R * Math.cos(azRad);
+  polCtx.strokeStyle = state.polar_mode === 'null' ? '#f43f5e' : '#10b981';
+  polCtx.lineWidth = 2.5;
+  polCtx.beginPath(); polCtx.moveTo(cx, cy); polCtx.lineTo(nx, ny); polCtx.stroke();
+  polCtx.fillStyle = polCtx.strokeStyle;
+  polCtx.beginPath(); polCtx.arc(nx, ny, 5, 0, Math.PI * 2); polCtx.fill();
+}
+
+// Click-to-tune CW filter on spectrum or waterfall
+function handlePassbandClick(ev, canvas) {
+  const rect = canvas.getBoundingClientRect();
+  const frac = (ev.clientX - rect.left) / rect.width;
+  const off = Math.round((frac - 0.5) * state.rate_hz);
+  ctrl({cw_offset_hz: off});
+}
+specC.addEventListener('click', e => handlePassbandClick(e, specC));
+wfC.addEventListener('click', e => handlePassbandClick(e, wfC));
+
+// Drag polar compass to steer null / beam
+let draggingPolar = false;
+function updatePolarFromEvent(ev) {
+  const rect = polC.getBoundingClientRect();
+  const dx = (ev.clientX - rect.left) - rect.width / 2;
+  const dy = (ev.clientY - rect.top) - rect.height / 2;
+  const deg = (Math.round(Math.atan2(dx, -dy) * 180 / Math.PI) + 360) % 360;
+  state.null_az_deg = deg;
+  document.getElementById('azSlider').value = deg;
+  document.getElementById('azVal').textContent = `${deg}°`;
+  ctrl({mode: 'manual', null_az_deg: deg});
+}
+polC.addEventListener('pointerdown', e => { draggingPolar = true; polC.setPointerCapture(e.pointerId); updatePolarFromEvent(e); });
+polC.addEventListener('pointermove', e => { if (draggingPolar) updatePolarFromEvent(e); });
+polC.addEventListener('pointerup', () => { draggingPolar = false; });
+
+// Connect SSE stream
+const es = new EventSource('/events');
+es.onmessage = ev => {
+  const frame = JSON.parse(ev.data);
+  lastFrame = frame;
+  state = frame.state;
+  const db = document.getElementById('deltaBadge');
+  db.textContent = `Δ ${frame.delta_db >= 0 ? '+' : ''}${frame.delta_db.toFixed(1)} dB`;
+  db.style.color = frame.delta_db <= -3 ? 'var(--green)' : 'var(--cyan)';
+  syncControls();
+  drawSpectrumAndWaterfall(frame);
+  drawPolar(frame.pattern);
+  if (frame.audio_b64) playAudioB64(frame.audio_b64);
+};
+es.onerror = () => {
+  document.getElementById('modeBadge').textContent = 'RECONNECTING...';
+};
+</script>
+</body>
+</html>
