@@ -2083,6 +2083,7 @@ fn main() -> eframe::Result<()> {
         "Hiram Phased RX",
         native_opts,
         Box::new(move |cc| {
+            cc.egui_ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::Dark);
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
             Ok(Box::new(HiramPhasedApp::new(&cli, tx, shared, audio)))
         }),
