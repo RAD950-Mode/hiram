@@ -78,6 +78,9 @@ struct SharedSnapshot {
     steer_az_deg: f64,
     null_az_deg: f64,
     spacing_m: f64,
+    effective_spacing_m: f64,
+    gps_ready: bool,
+    gps_epochs: u32,
     elements_xy: [(f64, f64); 2],
     ref_locked: bool,
     ref_snr_db: f64,
@@ -103,6 +106,7 @@ enum WorkerCmd {
     SetCw { offset_hz: f64, pitch_hz: f64 },
     SetRef { track: bool, offset_hz: f64 },
     SetCat(CatConfig),
+    ResetGps,
 }
 
 fn spawn_worker(
@@ -133,6 +137,10 @@ fn spawn_worker(
         let mut last_cat_poll = Instant::now() - Duration::from_secs(1);
         let mut last_cat_freq: Option<u64> = None;
         let mut last_status_push = Instant::now();
+        let mut last_gps_poll = Instant::now() - Duration::from_secs(5);
+        let mut gps_sum_lat = [0.0f64; 2];
+        let mut gps_sum_lon = [0.0f64; 2];
+        let mut gps_cnt = [0u32; 2];
 
         let connect_live = |ports: &[String],
                             freq_hz: u32,
@@ -301,6 +309,18 @@ fn spawn_worker(
                         cat.reconfigure(cfg);
                         last_cat_freq = None;
                     }
+                    WorkerCmd::ResetGps => {
+                        gps_sum_lat = [0.0; 2];
+                        gps_sum_lon = [0.0; 2];
+                        gps_cnt = [0; 2];
+                        dsp.gps_xy = None;
+                        if let Ok(mut st) = shared.lock() {
+                            st.gps_ready = false;
+                            st.gps_epochs = 0;
+                            st.elements_xy = dsp.elements_xy();
+                            st.effective_spacing_m = dsp.effective_spacing_m();
+                        }
+                    }
                 }
             }
 
@@ -342,6 +362,36 @@ fn spawn_worker(
 
             let (x0, x1) = if sim {
                 let t0 = Instant::now();
+                if last_gps_poll.elapsed() >= Duration::from_secs(2) {
+                    last_gps_poll = Instant::now();
+                    // Simulated 2-radio GPS survey (~38.4 m baseline oriented ~18 deg NE-SW)
+                    let base_lat = 41.79618f64;
+                    let base_lon = -87.59527f64;
+                    let d_lat = 12.0 / 111_132.0;
+                    let d_lon = 36.5 / (111_320.0 * base_lat.to_radians().cos());
+                    let coords = [(base_lat, base_lon), (base_lat + d_lat, base_lon + d_lon)];
+                    for k in 0..2 {
+                        gps_sum_lat[k] += coords[k].0;
+                        gps_sum_lon[k] += coords[k].1;
+                        gps_cnt[k] += 1;
+                    }
+                    let lat0 = gps_sum_lat[0] / gps_cnt[0] as f64;
+                    let lon0 = gps_sum_lon[0] / gps_cnt[0] as f64;
+                    let lat1 = gps_sum_lat[1] / gps_cnt[1] as f64;
+                    let lon1 = gps_sum_lon[1] / gps_cnt[1] as f64;
+                    let mlat = 0.5 * (lat0 + lat1);
+                    let mlon = 0.5 * (lon0 + lon1);
+                    let m_per_lat = 111_132.0;
+                    let m_per_lon = 111_320.0 * mlat.to_radians().cos();
+                    dsp.gps_xy = Some([
+                        ((lon0 - mlon) * m_per_lon, (lat0 - mlat) * m_per_lat),
+                        ((lon1 - mlon) * m_per_lon, (lat1 - mlat) * m_per_lat),
+                    ]);
+                    if let Ok(mut st) = shared.lock() {
+                        st.gps_ready = true;
+                        st.gps_epochs = gps_cnt[0].min(gps_cnt[1]);
+                    }
+                }
                 let pair = dsp.gen_sim_block(blk_n, fs);
                 if let Ok(mut st) = shared.lock() {
                     for n_st in st.nodes.iter_mut() {
@@ -358,8 +408,39 @@ fn spawn_worker(
                 thread::sleep(Duration::from_millis(50));
                 continue;
             } else {
+                if last_gps_poll.elapsed() >= Duration::from_secs(3) {
+                    last_gps_poll = Instant::now();
+                    for nl in nodes.iter_mut() {
+                        nl.request_gps();
+                    }
+                }
                 for (idx, nl) in nodes.iter_mut().enumerate() {
-                    let (pkts, _gps) = nl.drain_packets();
+                    let (pkts, gps_fix) = nl.drain_packets();
+                    if let Some(gf) = gps_fix {
+                        if idx < 2 && (gf.kind == 2 || gf.kind == 3) {
+                            gps_sum_lat[idx] += gf.lat_deg;
+                            gps_sum_lon[idx] += gf.lon_deg;
+                            gps_cnt[idx] += 1;
+                            if gps_cnt[0] > 0 && gps_cnt[1] > 0 {
+                                let lat0 = gps_sum_lat[0] / gps_cnt[0] as f64;
+                                let lon0 = gps_sum_lon[0] / gps_cnt[0] as f64;
+                                let lat1 = gps_sum_lat[1] / gps_cnt[1] as f64;
+                                let lon1 = gps_sum_lon[1] / gps_cnt[1] as f64;
+                                let mlat = 0.5 * (lat0 + lat1);
+                                let mlon = 0.5 * (lon0 + lon1);
+                                let m_per_lat = 111_132.0;
+                                let m_per_lon = 111_320.0 * mlat.to_radians().cos();
+                                dsp.gps_xy = Some([
+                                    ((lon0 - mlon) * m_per_lon, (lat0 - mlat) * m_per_lat),
+                                    ((lon1 - mlon) * m_per_lon, (lat1 - mlat) * m_per_lat),
+                                ]);
+                                if let Ok(mut st) = shared.lock() {
+                                    st.gps_ready = true;
+                                    st.gps_epochs = gps_cnt[0].min(gps_cnt[1]);
+                                }
+                            }
+                        }
+                    }
                     for pkt in pkts {
                         for &(i_s, q_s) in &pkt.iq {
                             bufs[idx].push(C64::new(i_s as f64 / 127.0, q_s as f64 / 127.0));
@@ -454,6 +535,7 @@ fn spawn_worker(
                     st.pattern_db = dsp.pattern_db;
                     st.rdf_norm = dsp.rdf_norm;
                     st.elements_xy = dsp.elements_xy();
+                    st.effective_spacing_m = dsp.effective_spacing_m();
                 }
             }
         }
@@ -523,9 +605,23 @@ impl HiramPhasedApp {
         }
     }
 
+    fn is_polar_steerable(mode: CombineMode, polar_mode: PolarMode) -> bool {
+        match mode {
+            CombineMode::SteerNull => true,
+            CombineMode::Manual => polar_mode == PolarMode::Null,
+            _ => false,
+        }
+    }
+
     fn draw_polar_radar(&mut self, ui: &mut egui::Ui, snap: &SharedSnapshot) {
         let size = 268.0;
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click_and_drag());
+        let steerable = Self::is_polar_steerable(snap.mode, snap.polar_mode);
+        let sense = if steerable {
+            egui::Sense::click_and_drag()
+        } else {
+            egui::Sense::hover()
+        };
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), sense);
         let p = ui.painter_at(rect);
         let c = rect.center();
         let rad = size * 0.41;
@@ -533,8 +629,8 @@ impl HiramPhasedApp {
         p.rect_filled(rect, 8.0, egui::Color32::from_rgb(8, 12, 20));
         p.rect_stroke(rect, 8.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(30, 42, 64)), egui::StrokeKind::Inside);
 
-        // Click or drag to steer Beam or Null azimuth!
-        if resp.clicked() || resp.dragged() {
+        // Only allow clicking/dragging the handle when the active operating mode is steerable!
+        if steerable && (resp.clicked() || resp.dragged()) {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let dx = pos.x - c.x;
                 let dy = pos.y - c.y;
@@ -542,7 +638,7 @@ impl HiramPhasedApp {
                 if az < 0.0 {
                     az += 360.0;
                 }
-                if snap.polar_mode == PolarMode::Beam {
+                if snap.mode == CombineMode::SteerNull {
                     self.steer_az_deg = az;
                 } else {
                     self.null_az_deg = az;
@@ -614,24 +710,39 @@ impl HiramPhasedApp {
             egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(56, 189, 248)),
         ));
 
-        // 3. Active Beam (emerald) / Null (red-amber) azimuth vector
-        let (az_deg, vec_col, tag) = if snap.polar_mode == PolarMode::Beam {
-            (self.steer_az_deg as f32, egui::Color32::from_rgb(16, 185, 129), "BEAM")
+        // 3. Active Beam (emerald) / Null (red) azimuth vector — ONLY shown when mode is steerable!
+        if steerable {
+            let (az_deg, vec_col, tag) = if snap.mode == CombineMode::SteerNull {
+                (self.steer_az_deg as f32, egui::Color32::from_rgb(16, 185, 129), "BEAM")
+            } else {
+                (self.null_az_deg as f32, egui::Color32::from_rgb(248, 113, 113), "NULL")
+            };
+            let a = az_deg.to_radians();
+            let tip = egui::pos2(c.x + rad * a.sin(), c.y - rad * a.cos());
+            p.line_segment([c, tip], egui::Stroke::new(2.2_f32, vec_col));
+            p.circle_filled(tip, 5.0, vec_col);
+            p.text(
+                egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
+                egui::Align2::LEFT_TOP,
+                format!("{tag} {:03.0}°", az_deg),
+                egui::FontId::monospace(11.0),
+                vec_col,
+            );
         } else {
-            (self.null_az_deg as f32, egui::Color32::from_rgb(248, 113, 113), "NULL")
-        };
-        let a = az_deg.to_radians();
-        let tip = egui::pos2(c.x + rad * a.sin(), c.y - rad * a.cos());
-        p.line_segment([c, tip], egui::Stroke::new(2.2_f32, vec_col));
-        p.circle_filled(tip, 4.5, vec_col);
-
-        p.text(
-            egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
-            egui::Align2::LEFT_TOP,
-            format!("{tag} {:03.0}°", az_deg),
-            egui::FontId::monospace(11.0),
-            vec_col,
-        );
+            let tag = match snap.mode {
+                CombineMode::AutoNull | CombineMode::Mrc => "AUTO (NON-STEER)",
+                CombineMode::Manual => "PHASE / GAIN",
+                CombineMode::RadioA | CombineMode::RadioB => "BYPASS",
+                CombineMode::SteerNull => "BEAM",
+            };
+            p.text(
+                egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
+                egui::Align2::LEFT_TOP,
+                tag,
+                egui::FontId::monospace(10.0),
+                egui::Color32::from_rgb(148, 163, 184),
+            );
+        }
         p.text(
             egui::pos2(rect.right() - 8.0, rect.top() + 8.0),
             egui::Align2::RIGHT_TOP,
@@ -684,7 +795,7 @@ impl HiramPhasedApp {
         p.text(
             egui::pos2(rect.left() + 8.0, rect.top() + 6.0),
             egui::Align2::LEFT_TOP,
-            format!("ARRAY MAP (N↑)  d={:.1}m ({:.2}λ)", snap.spacing_m, snap.spacing_m / lambda),
+            format!("ARRAY MAP (N↑)  d={:.1}m ({:.2}λ)", snap.effective_spacing_m, snap.effective_spacing_m / lambda),
             egui::FontId::monospace(10.0),
             egui::Color32::from_rgb(148, 163, 184),
         );
@@ -921,40 +1032,60 @@ impl eframe::App for HiramPhasedApp {
                 ui.heading("Polar Pattern & Capon RDF");
                 self.draw_polar_radar(ui, &snap);
 
-                // Beam / Null toggle + DX Heading Presets right under Polar Plot
-                ui.horizontal(|ui| {
-                    if ui.selectable_label(snap.polar_mode == PolarMode::Beam, "Beam Steer").clicked() {
-                        let _ = self.tx.send(WorkerCmd::SetPolarMode(PolarMode::Beam));
-                    }
-                    if ui.selectable_label(snap.polar_mode == PolarMode::Null, "Null Steer").clicked() {
-                        let _ = self.tx.send(WorkerCmd::SetPolarMode(PolarMode::Null));
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    for (lbl, az) in [("EU 45°", 45.0), ("AF 78°", 78.0), ("SA 165°", 165.0), ("VK 248°", 248.0), ("JA 325°", 325.0)] {
-                        if ui.small_button(lbl).clicked() {
-                            if snap.polar_mode == PolarMode::Beam {
-                                self.steer_az_deg = az;
-                            } else {
-                                self.null_az_deg = az;
-                            }
-                            let _ = self.tx.send(WorkerCmd::SetAzimuth {
-                                steer_az_deg: self.steer_az_deg,
-                                null_az_deg: self.null_az_deg,
-                                spacing_m: self.spacing_m,
-                            });
+                // Beam / Null toggle + DX Heading Presets (enabled only when mode is steerable)
+                let steerable = Self::is_polar_steerable(snap.mode, snap.polar_mode);
+                ui.add_enabled_ui(snap.mode == CombineMode::Manual, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui
+                            .selectable_label(snap.polar_mode == PolarMode::Beam, "Phase/Gain")
+                            .on_hover_text("Adjust Manual NCC-2 phase and gain sliders directly.")
+                            .clicked()
+                        {
+                            let _ = self.tx.send(WorkerCmd::SetPolarMode(PolarMode::Beam));
                         }
-                    }
+                        if ui
+                            .selectable_label(snap.polar_mode == PolarMode::Null, "Null Steer")
+                            .on_hover_text("Steer a manual cardioid null by dragging the red handle on the polar compass.")
+                            .clicked()
+                        {
+                            let _ = self.tx.send(WorkerCmd::SetPolarMode(PolarMode::Null));
+                        }
+                    });
+                });
+                ui.add_enabled_ui(steerable, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        for (lbl, az) in [("EU 45°", 45.0), ("AF 78°", 78.0), ("SA 165°", 165.0), ("VK 248°", 248.0), ("JA 325°", 325.0)] {
+                            if ui.small_button(lbl).on_hover_text("Jump azimuth handle to DX heading").clicked() {
+                                if snap.mode == CombineMode::SteerNull {
+                                    self.steer_az_deg = az;
+                                } else {
+                                    self.null_az_deg = az;
+                                }
+                                let _ = self.tx.send(WorkerCmd::SetAzimuth {
+                                    steer_az_deg: self.steer_az_deg,
+                                    null_az_deg: self.null_az_deg,
+                                    spacing_m: self.spacing_m,
+                                });
+                            }
+                        }
+                    });
                 });
 
                 ui.separator();
 
-                // Operating Modes right under the Polar Pattern!
+                // Operating Modes right under the Polar Pattern (with hover tooltips!)
                 ui.strong("Operating Mode");
                 egui::Grid::new("modes_grid").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
                     for (idx, m) in CombineMode::ALL.iter().enumerate() {
-                        if ui.selectable_label(snap.mode == *m, m.label()).clicked() {
+                        if ui
+                            .selectable_label(snap.mode == *m, m.label())
+                            .on_hover_text(m.tooltip())
+                            .clicked()
+                        {
                             let _ = self.tx.send(WorkerCmd::SetMode(*m));
+                            if *m == CombineMode::SteerNull {
+                                let _ = self.tx.send(WorkerCmd::SetPolarMode(PolarMode::Beam));
+                            }
                         }
                         if idx % 2 == 1 {
                             ui.end_row();
@@ -962,19 +1093,24 @@ impl eframe::App for HiramPhasedApp {
                     }
                 });
 
-                let mut m_chg = false;
-                m_chg |= ui.add(egui::Slider::new(&mut self.phase_deg, -180.0..=180.0).text("Phase °")).changed();
-                m_chg |= ui.add(egui::Slider::new(&mut self.gain_db, -12.0..=12.0).text("Gain dB")).changed();
-                if m_chg {
-                    let _ = self.tx.send(WorkerCmd::SetManual {
-                        phase_deg: self.phase_deg,
-                        gain_db: self.gain_db,
-                    });
-                }
+                ui.add_enabled_ui(snap.mode == CombineMode::Manual, |ui| {
+                    let mut m_chg = false;
+                    m_chg |= ui.add(egui::Slider::new(&mut self.phase_deg, -180.0..=180.0).text("Phase °")).changed();
+                    m_chg |= ui.add(egui::Slider::new(&mut self.gain_db, -12.0..=12.0).text("Gain dB")).changed();
+                    if m_chg {
+                        let _ = self.tx.send(WorkerCmd::SetManual {
+                            phase_deg: self.phase_deg,
+                            gain_db: self.gain_db,
+                        });
+                    }
+                });
 
                 let mut r_chg = false;
                 ui.horizontal(|ui| {
-                    r_chg |= ui.checkbox(&mut self.ref_track, "Ref Beacon Lock").changed();
+                    r_chg |= ui
+                        .checkbox(&mut self.ref_track, "Ref Beacon Lock")
+                        .on_hover_text("Track a shared carrier in the passband (e.g. HackRF GPSDO beacon) to cancel crystal drift between radios.")
+                        .changed();
                     if self.ref_track {
                         let col = if snap.ref_locked {
                             egui::Color32::from_rgb(16, 185, 129)
@@ -992,7 +1128,10 @@ impl eframe::App for HiramPhasedApp {
                     }
                 });
                 if self.ref_track {
-                    r_chg |= ui.add(egui::Slider::new(&mut self.ref_offset_hz, -400.0..=400.0).text("Ref Hz")).changed();
+                    r_chg |= ui
+                        .add(egui::Slider::new(&mut self.ref_offset_hz, -400.0..=400.0).text("Ref Offset Hz"))
+                        .on_hover_text("Passband offset (Hz) where your reference beacon carrier sits (amber marker on the spectrum).")
+                        .changed();
                 }
                 if r_chg {
                     let _ = self.tx.send(WorkerCmd::SetRef {
@@ -1012,7 +1151,26 @@ impl eframe::App for HiramPhasedApp {
                         }
                     }
                 });
-                if ui.add(egui::Slider::new(&mut self.spacing_m, 2.0..=120.0).text("Spacing m")).changed() {
+                if snap.layout == ArrayLayout::Gps {
+                    ui.horizontal(|ui| {
+                        let col = if snap.gps_ready {
+                            egui::Color32::from_rgb(16, 185, 129)
+                        } else {
+                            egui::Color32::from_rgb(245, 158, 11)
+                        };
+                        ui.colored_label(
+                            col,
+                            if snap.gps_ready {
+                                format!("Survey: {:.1} m ({} epochs)", snap.effective_spacing_m, snap.gps_epochs)
+                            } else {
+                                "Waiting for 2x GPS fix...".into()
+                            },
+                        );
+                        if ui.small_button("Reset").clicked() {
+                            let _ = self.tx.send(WorkerCmd::ResetGps);
+                        }
+                    });
+                } else if ui.add(egui::Slider::new(&mut self.spacing_m, 2.0..=120.0).text("Spacing m")).changed() {
                     let _ = self.tx.send(WorkerCmd::SetAzimuth {
                         steer_az_deg: self.steer_az_deg,
                         null_az_deg: self.null_az_deg,
@@ -1169,6 +1327,9 @@ fn main() -> eframe::Result<()> {
         steer_az_deg: 45.0,
         null_az_deg: 155.0,
         spacing_m: 40.0,
+        effective_spacing_m: 40.0,
+        gps_ready: false,
+        gps_epochs: 0,
         elements_xy: [(-20.0, 0.0), (20.0, 0.0)],
         ref_locked: false,
         ref_snr_db: 0.0,
