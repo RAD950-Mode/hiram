@@ -613,7 +613,14 @@ fn spawn_worker(
     tx
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AppTab {
+    Operate,
+    Settings,
+}
+
 struct HiramPhasedApp {
+    tab: AppTab,
     tx: std::sync::mpsc::Sender<WorkerCmd>,
     shared: Arc<Mutex<SharedSnapshot>>,
     audio: AudioEngine,
@@ -625,6 +632,8 @@ struct HiramPhasedApp {
     selected_input: String,
     selected_output: String,
     cat_cfg: CatConfig,
+    freq_khz_edit: String,
+    last_synced_freq: u32,
     phase_deg: f64,
     gain_db: f64,
     steer_az_deg: f64,
@@ -656,6 +665,7 @@ impl HiramPhasedApp {
             cli.ports.get(3).cloned().unwrap_or_default(),
         ];
         Self {
+            tab: AppTab::Operate,
             tx,
             shared,
             audio,
@@ -667,6 +677,8 @@ impl HiramPhasedApp {
             selected_input: "(None)".to_string(),
             selected_output: "(Default)".to_string(),
             cat_cfg: CatConfig::default(),
+            freq_khz_edit: format!("{:.1}", cli.freq as f64 / 1000.0),
+            last_synced_freq: cli.freq,
             phase_deg: 0.0,
             gain_db: 0.0,
             steer_az_deg: 45.0,
@@ -931,287 +943,120 @@ impl HiramPhasedApp {
     }
 }
 
-impl eframe::App for HiramPhasedApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        ctx.request_repaint_after(Duration::from_millis(50));
-        let snap = self.shared.lock().unwrap().clone();
+impl HiramPhasedApp {
+    fn tune_manual(&mut self, hz: u32) {
+        let clamped = hz.clamp(100_000, 30_000_000);
+        let _ = self.tx.send(WorkerCmd::Tune(clamped));
+        self.freq_khz_edit = format!("{:.1}", clamped as f64 / 1000.0);
+        self.last_synced_freq = clamped;
+    }
 
-        // Check if an async USB Hiram node scan finished
-        if let Some(rx) = &self.scan_rx {
-            if let Ok(found) = rx.try_recv() {
-                self.scan_rx = None;
-                for slot in &mut self.port_inputs {
-                    slot.clear();
-                }
-                for (i, p) in found.iter().take(4).enumerate() {
-                    self.port_inputs[i] = p.clone();
-                }
-                if found.is_empty() {
-                    self.scan_status = "No Hiram nodes found on USB".into();
-                } else {
-                    self.scan_status = format!("Found {} Hiram node(s) — connecting...", found.len());
-                    let _ = self.tx.send(WorkerCmd::ConnectLive(found));
-                }
-            }
+    fn draw_top_bar(&mut self, ctx: &egui::Context, snap: &SharedSnapshot) {
+        if snap.freq_hz != self.last_synced_freq {
+            self.freq_khz_edit = format!("{:.1}", snap.freq_hz as f64 / 1000.0);
+            self.last_synced_freq = snap.freq_hz;
         }
-
-        // Top Bar
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong(egui::RichText::new("HIRAM PHASED RX").color(egui::Color32::from_rgb(56, 189, 248)).size(16.0));
+                ui.strong(
+                    egui::RichText::new("HIRAM PHASED RX")
+                        .color(egui::Color32::from_rgb(56, 189, 248))
+                        .size(16.0),
+                );
                 ui.separator();
+
+                // Main Screen / Settings Tab Switcher
+                if ui.selectable_label(self.tab == AppTab::Operate, "Operate").clicked() {
+                    self.tab = AppTab::Operate;
+                }
+                if ui.selectable_label(self.tab == AppTab::Settings, "Settings").clicked() {
+                    self.tab = AppTab::Settings;
+                }
+                ui.separator();
+
+                // Current Frequency + Subtle CAT Sync Indicator (or direct manual tuning when CAT is inactive)
                 ui.label(
                     egui::RichText::new(format!("{:.6} MHz", snap.freq_hz as f64 / 1e6))
                         .monospace()
                         .strong()
-                        .size(18.0)
+                        .size(19.0)
                         .color(egui::Color32::WHITE),
                 );
-                for (lbl, hz) in [
-                    ("630m", 474_200u32),
-                    ("160m", 1_825_000),
-                    ("80m", 3_525_000),
-                    ("40m", 7_030_000),
-                    ("20m", 14_030_000),
-                    ("WWV", 10_000_000),
-                ] {
-                    if ui.small_button(lbl).clicked() {
-                        let _ = self.tx.send(WorkerCmd::Tune(hz));
-                    }
-                }
-                ui.separator();
-                let delta_col = if snap.floor_delta_db < -1.5 {
-                    egui::Color32::from_rgb(16, 185, 129)
+
+                if snap.cat.connected {
+                    let (badge, col) = if snap.cat.tx_active {
+                        ("CAT TX", egui::Color32::from_rgb(245, 158, 11))
+                    } else {
+                        ("CAT SYNC", egui::Color32::from_rgb(16, 185, 129))
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("● {badge}"))
+                            .monospace()
+                            .size(11.0)
+                            .color(col),
+                    )
+                    .on_hover_text(&snap.cat.status);
                 } else {
-                    egui::Color32::from_rgb(148, 163, 184)
-                };
-                ui.label(
-                    egui::RichText::new(format!("Floor Δ {:+.1} dB", snap.floor_delta_db))
-                        .monospace()
-                        .strong()
-                        .color(delta_col),
-                );
-                ui.separator();
-                let cat_col = if snap.cat.tx_active {
-                    egui::Color32::from_rgb(245, 158, 11)
-                } else if snap.cat.connected {
-                    egui::Color32::from_rgb(16, 185, 129)
-                } else {
-                    egui::Color32::GRAY
-                };
-                ui.label(egui::RichText::new(&snap.cat.status).monospace().color(cat_col));
-            });
-        });
-
-        // Left Panel: Nodes (2/3/4+) + CAT VFO Tracking + Stereo Audio Mixer
-        egui::SidePanel::left("left_panel").exact_width(296.0).show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading(format!("1. Phased Nodes ({}-el)", snap.n_ant));
-                ui.horizontal_wrapped(|ui| {
-                    let scanning = self.scan_rx.is_some();
-                    if ui
-                        .add_enabled(!scanning, egui::Button::new(if scanning { "Scanning..." } else { "Auto-Scan USB" }).small())
-                        .on_hover_text("Probes USB serial ports with a Hiram HELLO handshake (skipping your Rig CAT port) and auto-connects all discovered RT-950 Pro nodes.")
-                        .clicked()
-                    {
-                        let (stx, srx) = std::sync::mpsc::channel();
-                        let skip = if self.cat_cfg.serial_port.trim().is_empty() {
-                            None
-                        } else {
-                            Some(self.cat_cfg.serial_port.clone())
-                        };
-                        self.scan_rx = Some(srx);
-                        self.scan_status = "Probing USB ports for Hiram nodes...".into();
-                        thread::spawn(move || {
-                            let found = link::discover_hiram_nodes(skip.as_deref());
-                            let _ = stx.send(found);
-                        });
-                    }
-                    if ui.small_button("Connect Live").clicked() {
-                        let ports: Vec<String> = self
-                            .port_inputs
-                            .iter()
-                            .map(|s| s.trim())
-                            .filter(|s| !s.is_empty())
-                            .map(String::from)
-                            .collect();
-                        let _ = self.tx.send(WorkerCmd::ConnectLive(ports));
-                    }
-                    for n_sim in [2usize, 3, 4] {
-                        if ui.small_button(format!("Sim {n_sim}")).clicked() {
-                            let _ = self.tx.send(WorkerCmd::SetSim(n_sim));
+                    // Manual frequency entry & quick steps when CAT is not active
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut self.freq_khz_edit)
+                            .desired_width(72.0)
+                            .hint_text("kHz"),
+                    );
+                    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        if let Ok(khz) = self.freq_khz_edit.trim().parse::<f64>() {
+                            let hz = if khz < 100.0 { (khz * 1_000_000.0) as u32 } else { (khz * 1000.0) as u32 };
+                            self.tune_manual(hz);
                         }
                     }
-                });
-                if !self.scan_status.is_empty() {
-                    ui.small(&self.scan_status);
-                }
-                for i in 0..4 {
-                    ui.horizontal(|ui| {
-                        ui.label(format!("R{}:", i + 1));
-                        ui.text_edit_singleline(&mut self.port_inputs[i]);
-                    });
-                }
-                ui.horizontal(|ui| {
-                    ui.label("Rate:");
-                    for r in [250u16, 500, 1000] {
-                        if ui.selectable_label(snap.rate_hz == r, format!("{r}")).clicked() {
-                            let _ = self.tx.send(WorkerCmd::SetRate(r));
+                    if ui.small_button("−1k").clicked() {
+                        self.tune_manual(snap.freq_hz.saturating_sub(1_000));
+                    }
+                    if ui.small_button("+1k").clicked() {
+                        self.tune_manual(snap.freq_hz.saturating_add(1_000));
+                    }
+                    for (lbl, hz) in [
+                        ("630m", 474_200u32),
+                        ("160m", 1_825_000),
+                        ("80m", 3_525_000),
+                        ("40m", 7_030_000),
+                        ("20m", 14_030_000),
+                        ("WWV", 10_000_000),
+                    ] {
+                        if ui.small_button(lbl).clicked() {
+                            self.tune_manual(hz);
                         }
                     }
-                });
-                for (i, n) in snap.nodes.iter().enumerate() {
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.strong(format!("R{} {}", i + 1, n.port));
-                            let pnt_col = if n.pnt_fix >= 2 {
-                                egui::Color32::from_rgb(16, 185, 129)
-                            } else {
-                                egui::Color32::from_rgb(245, 158, 11)
-                            };
-                            ui.colored_label(pnt_col, format!("PNT:{}({})", n.pnt_label(), n.pnt_sats));
-                            ui.colored_label(
-                                if n.agc_fixed { egui::Color32::from_rgb(16, 185, 129) } else { egui::Color32::from_rgb(245, 158, 11) },
-                                if n.agc_fixed { "FIX" } else { "AGC!" },
-                            );
-                            if n.clipped {
-                                ui.colored_label(egui::Color32::RED, format!("CLIP({})", n.clip_count));
-                            }
-                            if n.tx_blank {
-                                ui.colored_label(egui::Color32::from_rgb(245, 158, 11), "TX");
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.small(format!(
-                                "pkts:{} drp:{} rms:{:.2} batt:{}%",
-                                n.packets, n.drops, n.rms, n.batt_pct
-                            ));
-                            if i > 0 {
-                                let mut is_aux = snap.noise_sense.get(i).copied().unwrap_or(false);
-                                if ui
-                                    .checkbox(&mut is_aux, "Noise Sense")
-                                    .on_hover_text("Use this node strictly as a local Noise Sense (AUX) antenna: sets steering weight a_k=0 so MVDR subtracts house QRM without affecting beam steering or DOA.")
-                                    .changed()
-                                {
-                                    let _ = self.tx.send(WorkerCmd::SetNoiseSense { idx: i, on: is_aux });
-                                }
-                            }
-                        });
-                    });
                 }
 
-                ui.separator();
-
-                ui.heading("2. Rig CAT VFO Tracking");
-                let mut cat_changed = false;
-                egui::ComboBox::from_label("Interface")
-                    .selected_text(self.cat_cfg.kind.label())
-                    .show_ui(ui, |ui| {
-                        for k in CatBackendKind::ALL {
-                            if ui.selectable_value(&mut self.cat_cfg.kind, k, k.label()).changed() {
-                                cat_changed = true;
-                            }
-                        }
-                    });
-                match self.cat_cfg.kind {
-                    CatBackendKind::Off => {}
-                    CatBackendKind::HamlibRigctld => {
-                        ui.horizontal(|ui| {
-                            ui.label("Addr:");
-                            ui.text_edit_singleline(&mut self.cat_cfg.addr);
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Model:");
-                            ui.text_edit_singleline(&mut self.cat_cfg.rig_model);
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Port:");
-                            ui.text_edit_singleline(&mut self.cat_cfg.serial_port);
-                        });
-                    }
-                    CatBackendKind::DirectSerialTs480 => {
-                        ui.horizontal(|ui| {
-                            ui.label("Port:");
-                            ui.text_edit_singleline(&mut self.cat_cfg.serial_port);
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("Baud:");
-                            ui.add(egui::DragValue::new(&mut self.cat_cfg.serial_baud).range(4800..=230400));
-                        });
-                    }
-                    CatBackendKind::TciWebSocket => {
-                        ui.horizontal(|ui| {
-                            ui.label("URL:");
-                            ui.text_edit_singleline(&mut self.cat_cfg.addr);
-                        });
-                    }
-                }
-                ui.checkbox(&mut self.cat_cfg.mute_on_tx, "Mute audio on CAT TX");
-                if ui.button("Apply CAT").clicked() || cat_changed {
-                    let _ = self.tx.send(WorkerCmd::SetCat(self.cat_cfg.clone()));
-                }
-
-                ui.separator();
-
-                ui.heading("3. Stereo Audio Mixer");
-                egui::ComboBox::from_label("Radio In")
-                    .selected_text(&self.selected_input)
-                    .show_ui(ui, |ui| {
-                        for d in &self.input_devices {
-                            ui.selectable_value(&mut self.selected_input, d.clone(), d);
-                        }
-                    });
-                egui::ComboBox::from_label("Audio Out")
-                    .selected_text(&self.selected_output)
-                    .show_ui(ui, |ui| {
-                        for d in &self.output_devices {
-                            ui.selectable_value(&mut self.selected_output, d.clone(), d);
-                        }
-                    });
-                ui.horizontal(|ui| {
-                    if self.audio.is_running() {
-                        if ui.button("Stop Audio").clicked() {
-                            self.audio.stop();
-                        }
-                    } else if ui.button("Start Audio").clicked() {
-                        if let Err(e) = self.audio.start(Some(&self.selected_input), Some(&self.selected_output)) {
-                            self.audio.status = e;
-                        }
-                    }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let mut muted = self.audio.shared.muted.load(std::sync::atomic::Ordering::Relaxed);
-                    if ui.checkbox(&mut muted, "Mute").changed() {
+                    let mute_lbl = if muted { "MUTED" } else { "Audio On" };
+                    if ui.toggle_value(&mut muted, mute_lbl).changed() {
                         self.audio.shared.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
                     }
-                });
-                let cur_route = self.audio.shared.routing();
-                for r in AudioRouting::ALL {
-                    if ui.selectable_label(cur_route == r, r.label()).clicked() {
-                        self.audio.shared.set_routing(r);
-                    }
-                }
-                let mut g_rig = self.audio.shared.rig_gain();
-                if ui.add(egui::Slider::new(&mut g_rig, 0.0..=2.5).text("Rig Gain")).changed() {
-                    self.audio.shared.set_rig_gain(g_rig);
-                }
-                let mut g_arr = self.audio.shared.array_gain();
-                if ui.add(egui::Slider::new(&mut g_arr, 0.0..=2.5).text("Array Gain")).changed() {
-                    self.audio.shared.set_array_gain(g_arr);
-                }
-                let (pl, pr) = self.audio.shared.peaks();
-                ui.horizontal(|ui| {
-                    ui.label("L");
-                    ui.add(egui::ProgressBar::new(pl.clamp(0.0, 1.0)).desired_width(96.0));
-                    ui.label("R");
-                    ui.add(egui::ProgressBar::new(pr.clamp(0.0, 1.0)).desired_width(96.0));
+                    let delta_col = if snap.floor_delta_db < -1.5 {
+                        egui::Color32::from_rgb(16, 185, 129)
+                    } else {
+                        egui::Color32::from_rgb(148, 163, 184)
+                    };
+                    ui.label(
+                        egui::RichText::new(format!("Floor Δ {:+.1} dB", snap.floor_delta_db))
+                            .monospace()
+                            .strong()
+                            .color(delta_col),
+                    );
                 });
             });
         });
+    }
 
-        // Right Panel: 360° Polar Pattern & RDF + Modes Under Pattern + 2D Array Map
-        egui::SidePanel::right("right_panel").exact_width(296.0).show(ctx, |ui| {
+    fn draw_operate_tab(&mut self, ctx: &egui::Context, snap: &SharedSnapshot) {
+        // Right Panel: 360° Polar Pattern & RDF + Operating Modes + 2D Array Map
+        egui::SidePanel::right("operate_right").exact_width(300.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("Polar Pattern & Capon RDF");
-                self.draw_polar_radar(ui, &snap);
+                self.draw_polar_radar(ui, snap);
 
                 let steerable = Self::is_polar_steerable(snap.mode, snap.polar_mode, snap.mrc_target);
                 if snap.mode == CombineMode::Mrc {
@@ -1292,7 +1137,8 @@ impl eframe::App for HiramPhasedApp {
                 ui.separator();
 
                 ui.strong("Operating Mode");
-                let mrc_gain_db = 10.0 * (snap.n_ant.max(1) as f32).log10();
+                let active_n = snap.noise_sense.iter().filter(|&&b| !b).count().max(1);
+                let mrc_gain_db = 10.0 * (active_n as f32).log10();
                 egui::Grid::new("modes_grid").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
                     for (idx, m) in CombineMode::ALL.iter().enumerate() {
                         let lbl = if *m == CombineMode::Mrc {
@@ -1316,7 +1162,7 @@ impl eframe::App for HiramPhasedApp {
                     }
                 });
 
-                ui.add_enabled_ui(snap.mode == CombineMode::Manual, |ui| {
+                if snap.mode == CombineMode::Manual {
                     let mut m_chg = false;
                     m_chg |= ui.add(egui::Slider::new(&mut self.phase_deg, -180.0..=180.0).text("Phase °")).changed();
                     m_chg |= ui.add(egui::Slider::new(&mut self.gain_db, -12.0..=12.0).text("Gain dB")).changed();
@@ -1326,84 +1172,87 @@ impl eframe::App for HiramPhasedApp {
                             gain_db: self.gain_db,
                         });
                     }
-                });
-
-                let mut r_chg = false;
-                ui.horizontal(|ui| {
-                    r_chg |= ui
-                        .checkbox(&mut self.ref_track, "Ref Beacon Lock")
-                        .on_hover_text("Track a shared carrier in the passband (e.g. HackRF GPSDO beacon) to cancel crystal drift between radios.")
-                        .changed();
-                    if self.ref_track {
-                        let col = if snap.ref_locked {
-                            egui::Color32::from_rgb(16, 185, 129)
-                        } else {
-                            egui::Color32::from_rgb(245, 158, 11)
-                        };
-                        ui.colored_label(
-                            col,
-                            if snap.ref_locked {
-                                format!("LOCK {:.0}dB", snap.ref_snr_db)
-                            } else {
-                                "SRCH".into()
-                            },
-                        );
-                    }
-                });
-                if self.ref_track {
-                    r_chg |= ui
-                        .add(egui::Slider::new(&mut self.ref_offset_hz, -400.0..=400.0).text("Ref Offset Hz"))
-                        .on_hover_text("Passband offset (Hz) where your reference beacon carrier sits (amber marker on the spectrum).")
-                        .changed();
-                }
-                if r_chg {
-                    let _ = self.tx.send(WorkerCmd::SetRef {
-                        track: self.ref_track,
-                        offset_hz: self.ref_offset_hz,
-                    });
                 }
 
                 ui.separator();
-
-                ui.horizontal(|ui| {
-                    ui.strong("Array:");
-                    for lay in ArrayLayout::ALL {
-                        if ui.selectable_label(snap.layout == lay, lay.label()).clicked() {
-                            let _ = self.tx.send(WorkerCmd::SetLayout(lay));
-                        }
-                    }
-                });
-                if snap.layout == ArrayLayout::Gps {
-                    ui.horizontal(|ui| {
-                        let col = if snap.gps_ready {
-                            egui::Color32::from_rgb(16, 185, 129)
-                        } else {
-                            egui::Color32::from_rgb(245, 158, 11)
-                        };
-                        ui.colored_label(
-                            col,
-                            if snap.gps_ready {
-                                format!("Survey: {:.1} m ({} epochs)", snap.effective_spacing_m, snap.gps_epochs)
-                            } else {
-                                format!("Waiting for {}x GPS fix...", snap.n_ant)
-                            },
-                        );
-                        if ui.small_button("Reset").clicked() {
-                            let _ = self.tx.send(WorkerCmd::ResetGps);
-                        }
-                    });
-                } else if ui.add(egui::Slider::new(&mut self.spacing_m, 2.0..=120.0).text("Spacing m")).changed() {
-                    let _ = self.tx.send(WorkerCmd::SetAzimuth {
-                        steer_az_deg: self.steer_az_deg,
-                        null_az_deg: self.null_az_deg,
-                        spacing_m: self.spacing_m,
-                    });
-                }
-                self.draw_array_map(ui, &snap);
+                self.draw_array_map(ui, snap);
             });
         });
 
-        // Center Panel: Panafall Controls + Click-to-Tune Dual-Trace Spectrum + Waterfall
+        // Bottom Compact Operating Bar: Stereo Audio Routing + Live Node Health Chips
+        egui::TopBottomPanel::bottom("operate_bottom").show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if self.audio.is_running() {
+                    if ui.small_button("Stop Audio").clicked() {
+                        self.audio.stop();
+                    }
+                } else if ui.small_button("Start Audio").clicked() {
+                    if let Err(e) = self.audio.start(Some(&self.selected_input), Some(&self.selected_output)) {
+                        self.audio.status = e;
+                    }
+                }
+                let cur_route = self.audio.shared.routing();
+                for r in AudioRouting::ALL {
+                    if ui.selectable_label(cur_route == r, r.label()).clicked() {
+                        self.audio.shared.set_routing(r);
+                    }
+                }
+                ui.separator();
+                let mut g_rig = self.audio.shared.rig_gain();
+                if ui.add(egui::Slider::new(&mut g_rig, 0.0..=2.5).text("Rig")).changed() {
+                    self.audio.shared.set_rig_gain(g_rig);
+                }
+                let mut g_arr = self.audio.shared.array_gain();
+                if ui.add(egui::Slider::new(&mut g_arr, 0.0..=2.5).text("Array")).changed() {
+                    self.audio.shared.set_array_gain(g_arr);
+                }
+                let (pl, pr) = self.audio.shared.peaks();
+                ui.label("L");
+                ui.add(egui::ProgressBar::new(pl.clamp(0.0, 1.0)).desired_width(54.0));
+                ui.label("R");
+                ui.add(egui::ProgressBar::new(pr.clamp(0.0, 1.0)).desired_width(54.0));
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.small("Nodes:");
+                for (i, n) in snap.nodes.iter().enumerate() {
+                    let is_aux = snap.noise_sense.get(i).copied().unwrap_or(false);
+                    let tag = if is_aux { format!("R{}[AUX]", i + 1) } else { format!("R{}", i + 1) };
+                    let pnt_col = if n.pnt_fix >= 2 {
+                        egui::Color32::from_rgb(16, 185, 129)
+                    } else {
+                        egui::Color32::from_rgb(245, 158, 11)
+                    };
+                    ui.colored_label(pnt_col, format!("{tag} {}", n.pnt_label()));
+                    if !n.agc_fixed {
+                        ui.colored_label(egui::Color32::from_rgb(245, 158, 11), "AGC!");
+                    }
+                    if n.clipped {
+                        ui.colored_label(egui::Color32::RED, "CLIP!");
+                    }
+                    if n.drops > 0 {
+                        ui.colored_label(egui::Color32::from_rgb(245, 158, 11), format!("drp:{}", n.drops));
+                    }
+                    ui.separator();
+                }
+                if self.ref_track {
+                    let col = if snap.ref_locked {
+                        egui::Color32::from_rgb(16, 185, 129)
+                    } else {
+                        egui::Color32::from_rgb(245, 158, 11)
+                    };
+                    ui.colored_label(
+                        col,
+                        if snap.ref_locked {
+                            format!("REF LOCK ({:.0} dB)", snap.ref_snr_db)
+                        } else {
+                            "REF SEARCH...".into()
+                        },
+                    );
+                }
+            });
+        });
+
+        // Center Stage: Panafall Controls + Click-to-Tune Dual-Trace Spectrum + Waterfall
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.add(egui::Slider::new(&mut self.wf_floor_db, -110.0..=-30.0).text("Floor dB"));
@@ -1531,6 +1380,286 @@ impl eframe::App for HiramPhasedApp {
                 }
             }
         });
+    }
+
+    fn draw_settings_tab(&mut self, ctx: &egui::Context, snap: &SharedSnapshot) {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.columns(3, |cols| {
+                    // Column 1: Phased Array Nodes, Geometry & Reference Beacon
+                    cols[0].heading(format!("1. Phased Nodes ({}-el)", snap.n_ant));
+                    cols[0].horizontal_wrapped(|ui| {
+                        let scanning = self.scan_rx.is_some();
+                        if ui
+                            .add_enabled(!scanning, egui::Button::new(if scanning { "Scanning..." } else { "Auto-Scan USB" }))
+                            .on_hover_text("Probes USB serial ports with a Hiram HELLO handshake (skipping your Rig CAT port) and auto-connects all discovered RT-950 Pro nodes.")
+                            .clicked()
+                        {
+                            let (stx, srx) = std::sync::mpsc::channel();
+                            let skip = if self.cat_cfg.serial_port.trim().is_empty() {
+                                None
+                            } else {
+                                Some(self.cat_cfg.serial_port.clone())
+                            };
+                            self.scan_rx = Some(srx);
+                            self.scan_status = "Probing USB ports for Hiram nodes...".into();
+                            thread::spawn(move || {
+                                let found = link::discover_hiram_nodes(skip.as_deref());
+                                let _ = stx.send(found);
+                            });
+                        }
+                        if ui.button("Connect Live").clicked() {
+                            let ports: Vec<String> = self
+                                .port_inputs
+                                .iter()
+                                .map(|s| s.trim())
+                                .filter(|s| !s.is_empty())
+                                .map(String::from)
+                                .collect();
+                            let _ = self.tx.send(WorkerCmd::ConnectLive(ports));
+                        }
+                    });
+                    cols[0].horizontal(|ui| {
+                        ui.label("Simulator:");
+                        for n_sim in [2usize, 3, 4] {
+                            if ui.small_button(format!("Sim {n_sim}")).clicked() {
+                                let _ = self.tx.send(WorkerCmd::SetSim(n_sim));
+                            }
+                        }
+                    });
+                    if !self.scan_status.is_empty() {
+                        cols[0].small(&self.scan_status);
+                    }
+                    for i in 0..4 {
+                        cols[0].horizontal(|ui| {
+                            ui.label(format!("R{}:", i + 1));
+                            ui.text_edit_singleline(&mut self.port_inputs[i]);
+                        });
+                    }
+                    cols[0].horizontal(|ui| {
+                        ui.label("Sample Rate:");
+                        for r in [250u16, 500, 1000] {
+                            if ui.selectable_label(snap.rate_hz == r, format!("{r} sps")).clicked() {
+                                let _ = self.tx.send(WorkerCmd::SetRate(r));
+                            }
+                        }
+                    });
+
+                    for (i, n) in snap.nodes.iter().enumerate() {
+                        egui::Frame::group(cols[0].style()).show(&mut cols[0], |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.strong(format!("R{} {}", i + 1, n.port));
+                                let pnt_col = if n.pnt_fix >= 2 {
+                                    egui::Color32::from_rgb(16, 185, 129)
+                                } else {
+                                    egui::Color32::from_rgb(245, 158, 11)
+                                };
+                                ui.colored_label(pnt_col, format!("PNT:{}({})", n.pnt_label(), n.pnt_sats));
+                                ui.colored_label(
+                                    if n.agc_fixed { egui::Color32::from_rgb(16, 185, 129) } else { egui::Color32::from_rgb(245, 158, 11) },
+                                    if n.agc_fixed { "FIX" } else { "AGC!" },
+                                );
+                                if n.clipped {
+                                    ui.colored_label(egui::Color32::RED, format!("CLIP({})", n.clip_count));
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                ui.small(format!(
+                                    "pkts:{} drp:{} rms:{:.2} batt:{}%",
+                                    n.packets, n.drops, n.rms, n.batt_pct
+                                ));
+                                if i > 0 {
+                                    let mut is_aux = snap.noise_sense.get(i).copied().unwrap_or(false);
+                                    if ui
+                                        .checkbox(&mut is_aux, "Noise Sense (AUX)")
+                                        .on_hover_text("Use this node strictly as a local Noise Sense antenna (a_k=0) so MVDR subtracts house QRM without affecting beam steering or DOA.")
+                                        .changed()
+                                    {
+                                        let _ = self.tx.send(WorkerCmd::SetNoiseSense { idx: i, on: is_aux });
+                                    }
+                                }
+                            });
+                        });
+                    }
+
+                    cols[0].separator();
+                    cols[0].strong("Array Geometry & Ref Beacon");
+                    cols[0].horizontal(|ui| {
+                        for lay in ArrayLayout::ALL {
+                            if ui.selectable_label(snap.layout == lay, lay.label()).clicked() {
+                                let _ = self.tx.send(WorkerCmd::SetLayout(lay));
+                            }
+                        }
+                    });
+                    if snap.layout == ArrayLayout::Gps {
+                        cols[0].horizontal(|ui| {
+                            let col = if snap.gps_ready {
+                                egui::Color32::from_rgb(16, 185, 129)
+                            } else {
+                                egui::Color32::from_rgb(245, 158, 11)
+                            };
+                            ui.colored_label(
+                                col,
+                                if snap.gps_ready {
+                                    format!("Survey: {:.1} m ({} epochs)", snap.effective_spacing_m, snap.gps_epochs)
+                                } else {
+                                    format!("Waiting for {}x GPS fix...", snap.n_ant)
+                                },
+                            );
+                            if ui.small_button("Reset Survey").clicked() {
+                                let _ = self.tx.send(WorkerCmd::ResetGps);
+                            }
+                        });
+                    } else if cols[0].add(egui::Slider::new(&mut self.spacing_m, 2.0..=120.0).text("Spacing m")).changed() {
+                        let _ = self.tx.send(WorkerCmd::SetAzimuth {
+                            steer_az_deg: self.steer_az_deg,
+                            null_az_deg: self.null_az_deg,
+                            spacing_m: self.spacing_m,
+                        });
+                    }
+
+                    let mut r_chg = false;
+                    r_chg |= cols[0]
+                        .checkbox(&mut self.ref_track, "Ref Beacon Lock")
+                        .on_hover_text("Track a shared carrier in the passband (e.g. HackRF GPSDO beacon) to cancel crystal drift between radios.")
+                        .changed();
+                    if self.ref_track {
+                        r_chg |= cols[0]
+                            .add(egui::Slider::new(&mut self.ref_offset_hz, -400.0..=400.0).text("Ref Offset Hz"))
+                            .on_hover_text("Passband offset (Hz) where your reference beacon carrier sits (amber marker on the spectrum).")
+                            .changed();
+                    }
+                    if r_chg {
+                        let _ = self.tx.send(WorkerCmd::SetRef {
+                            track: self.ref_track,
+                            offset_hz: self.ref_offset_hz,
+                        });
+                    }
+
+                    // Column 2: Rig CAT VFO Tracking
+                    cols[1].heading("2. Rig CAT VFO Tracking");
+                    let mut cat_changed = false;
+                    egui::ComboBox::from_label("CAT Interface")
+                        .selected_text(self.cat_cfg.kind.label())
+                        .show_ui(&mut cols[1], |ui| {
+                            for k in CatBackendKind::ALL {
+                                if ui.selectable_value(&mut self.cat_cfg.kind, k, k.label()).changed() {
+                                    cat_changed = true;
+                                }
+                            }
+                        });
+                    match self.cat_cfg.kind {
+                        CatBackendKind::Off => {
+                            cols[1].small("CAT is off — tune frequency directly from the top bar on the Operate screen.");
+                        }
+                        CatBackendKind::HamlibRigctld => {
+                            cols[1].horizontal(|ui| {
+                                ui.label("rigctld addr:");
+                                ui.text_edit_singleline(&mut self.cat_cfg.addr);
+                            });
+                            cols[1].horizontal(|ui| {
+                                ui.label("Spawn model:");
+                                ui.text_edit_singleline(&mut self.cat_cfg.rig_model);
+                            });
+                            cols[1].horizontal(|ui| {
+                                ui.label("Serial port:");
+                                ui.text_edit_singleline(&mut self.cat_cfg.serial_port);
+                            });
+                        }
+                        CatBackendKind::DirectSerialTs480 => {
+                            cols[1].horizontal(|ui| {
+                                ui.label("CAT Port:");
+                                ui.text_edit_singleline(&mut self.cat_cfg.serial_port);
+                            });
+                            cols[1].horizontal(|ui| {
+                                ui.label("Baud:");
+                                ui.add(egui::DragValue::new(&mut self.cat_cfg.serial_baud).range(4800..=230400));
+                            });
+                        }
+                        CatBackendKind::TciWebSocket => {
+                            cols[1].horizontal(|ui| {
+                                ui.label("TCI URL:");
+                                ui.text_edit_singleline(&mut self.cat_cfg.addr);
+                            });
+                        }
+                    }
+                    cols[1].checkbox(&mut self.cat_cfg.mute_on_tx, "Auto-mute audio on CAT TX");
+                    if cols[1].button("Apply CAT Settings").clicked() || cat_changed {
+                        let _ = self.tx.send(WorkerCmd::SetCat(self.cat_cfg.clone()));
+                    }
+                    let cat_col = if snap.cat.tx_active {
+                        egui::Color32::from_rgb(245, 158, 11)
+                    } else if snap.cat.connected {
+                        egui::Color32::from_rgb(16, 185, 129)
+                    } else {
+                        egui::Color32::GRAY
+                    };
+                    cols[1].colored_label(cat_col, &snap.cat.status);
+
+                    // Column 3: Audio Devices
+                    cols[2].heading("3. Stereo Audio Devices");
+                    egui::ComboBox::from_label("Radio Audio Input")
+                        .selected_text(&self.selected_input)
+                        .show_ui(&mut cols[2], |ui| {
+                            for d in &self.input_devices {
+                                ui.selectable_value(&mut self.selected_input, d.clone(), d);
+                            }
+                        });
+                    egui::ComboBox::from_label("Audio Output")
+                        .selected_text(&self.selected_output)
+                        .show_ui(&mut cols[2], |ui| {
+                            for d in &self.output_devices {
+                                ui.selectable_value(&mut self.selected_output, d.clone(), d);
+                            }
+                        });
+                    cols[2].horizontal(|ui| {
+                        if self.audio.is_running() {
+                            if ui.button("Stop Audio").clicked() {
+                                self.audio.stop();
+                            }
+                        } else if ui.button("Start Audio Mixer").clicked() {
+                            if let Err(e) = self.audio.start(Some(&self.selected_input), Some(&self.selected_output)) {
+                                self.audio.status = e;
+                            }
+                        }
+                    });
+                    cols[2].small(&self.audio.status);
+                    cols[2].add_space(12.0);
+                    cols[2].small("Tip: Ear routing (Split L/R, Mix, Array Only, Rig Only) and gain sliders stay accessible right on the bottom bar of the Operate screen.");
+                });
+            });
+        });
+    }
+}
+
+impl eframe::App for HiramPhasedApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_millis(50));
+        let snap = self.shared.lock().unwrap().clone();
+
+        if let Some(rx) = &self.scan_rx {
+            if let Ok(found) = rx.try_recv() {
+                self.scan_rx = None;
+                for slot in &mut self.port_inputs {
+                    slot.clear();
+                }
+                for (i, p) in found.iter().take(4).enumerate() {
+                    self.port_inputs[i] = p.clone();
+                }
+                if found.is_empty() {
+                    self.scan_status = "No Hiram nodes found on USB".into();
+                } else {
+                    self.scan_status = format!("Found {} Hiram node(s) — connecting...", found.len());
+                    let _ = self.tx.send(WorkerCmd::ConnectLive(found));
+                }
+            }
+        }
+
+        self.draw_top_bar(ctx, &snap);
+        match self.tab {
+            AppTab::Operate => self.draw_operate_tab(ctx, &snap),
+            AppTab::Settings => self.draw_settings_tab(ctx, &snap),
+        }
     }
 }
 
