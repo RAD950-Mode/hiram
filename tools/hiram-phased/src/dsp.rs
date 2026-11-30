@@ -525,39 +525,55 @@ impl PhasedDsp {
             return (Vec::new(), Vec::new());
         }
 
-        // 1. Optional Reference-Beacon cross-correlation phase lock (element k -> element 0)
+        // 1. Optional Reference-Beacon narrowband DC coherent lock (element k -> element 0)
         let mut x: Vec<Vec<C64>> = vec![Vec::with_capacity(n); m];
         x[0].extend_from_slice(&x_raw[0][..n]);
         if self.ref_track && m >= 2 {
-            let mut min_coh = 1.0f64;
+            // Coherently integrate at `ref_offset_hz` (sinc narrowband filter ~fs/n Hz wide)
+            // so strong off-frequency QRM does NOT corrupt the reference beacon lock!
+            let mut sum_ref = vec![C64::default(); m];
+            let mut p_total = vec![0.0f64; m];
+            for i in 0..n {
+                let mix = C64::from_polar(1.0, -2.0 * PI * self.ref_offset_hz * (i as f64) / fs);
+                for k in 0..m {
+                    let s = x_raw[k][i].mul(mix);
+                    sum_ref[k] = sum_ref[k].add(s);
+                    p_total[k] += s.norm2();
+                }
+            }
+            let inv_n = 1.0 / (n as f64);
+            let mut min_snr_db = 45.0f64;
+            for k in 0..m {
+                let mean_ref = sum_ref[k].scale(inv_n);
+                let ref_pwr = mean_ref.norm2();
+                let rem_pwr = (p_total[k] * inv_n - ref_pwr).max(1e-9);
+                // Narrowband SNR (includes N-sample coherent processing gain)
+                let snr_lin = (ref_pwr * (n as f64)) / rem_pwr;
+                let snr_db = (10.0 * (snr_lin + 1e-6).log10()).clamp(0.0, 45.0);
+                if snr_db < min_snr_db {
+                    min_snr_db = snr_db;
+                }
+            }
+            self.cal_snr_db = 0.8 * self.cal_snr_db + 0.2 * min_snr_db;
+            // Hysteresis prevents lock/search flicker
+            if self.cal_snr_db >= 8.0 {
+                self.ref_locked = true;
+            } else if self.cal_snr_db < 4.5 {
+                self.ref_locked = false;
+            }
             for k in 1..m {
-                let mut acc = C64::default();
-                let mut p0 = 0.0;
-                let mut pk = 0.0;
-                for i in 0..n {
-                    let mix = C64::from_polar(1.0, -2.0 * PI * self.ref_offset_hz * (i as f64) / fs);
-                    let r0 = x_raw[0][i].mul(mix);
-                    let rk = x_raw[k][i].mul(mix);
-                    acc = acc.add(rk.mul(r0.conj()));
-                    p0 += r0.norm2();
-                    pk += rk.norm2();
-                }
-                let coh = acc.abs() / (p0 * pk + 1e-12).sqrt();
-                if coh < min_coh {
-                    min_coh = coh;
-                }
-                if coh > 0.35 {
-                    self.cal_phase_rad[k] = acc.arg();
+                if self.ref_locked {
+                    let ph_err = sum_ref[k].mul(sum_ref[0].conj()).arg();
+                    self.cal_phase_rad[k] = ph_err;
                 }
                 let corr = C64::from_polar(1.0, -self.cal_phase_rad[k]);
                 for &s in &x_raw[k][..n] {
                     x[k].push(s.mul(corr));
                 }
             }
-            self.cal_snr_db = (20.0 * (min_coh / (1.0 - min_coh.min(0.999) + 1e-4)).log10()).clamp(0.0, 45.0);
-            self.ref_locked = min_coh > 0.35;
         } else {
             self.ref_locked = false;
+            self.cal_snr_db = 0.0;
             for k in 1..m {
                 x[k].extend_from_slice(&x_raw[k][..n]);
             }
