@@ -315,6 +315,7 @@
     <div class="card-hdr">
       <span class="card-title">Passband Spectrum &amp; CW Waterfall (Click to Tune CW Filter)</span>
       <div class="legend">
+        <span id="floorReadout" style="color:var(--green);">Floor: --</span>
         <span><i class="dot" style="background:var(--amber)"></i>Single Radio (R0)</span>
         <span><i class="dot" style="background:var(--cyan)"></i>Phased Output</span>
         <span><i class="dot" style="background:var(--green)"></i>CW Filter</span>
@@ -322,6 +323,20 @@
     </div>
     <canvas id="specCanvas" width="900" height="210"></canvas>
     <canvas id="wfCanvas" width="900" height="220"></canvas>
+
+    <div class="inline-row" style="justify-content:space-between;background:#0e141d;border:1px solid var(--border);border-radius:5px;padding:5px 8px;">
+      <div class="inline-row" style="gap:8px;">
+        <span style="color:var(--muted);font-size:11px;font-weight:700;text-transform:uppercase;">Panafall</span>
+        <span style="color:var(--muted);font-size:11px;">Floor:</span>
+        <input id="wfFloorSlider" type="range" min="-95" max="-15" step="1" value="-85" style="width:95px;accent-color:var(--cyan);" oninput="onWfRange()" />
+        <span id="wfFloorVal" style="font-family:var(--mono);font-size:11px;min-width:44px;">-85 dB</span>
+        <span style="color:var(--muted);font-size:11px;">Range:</span>
+        <input id="wfSpanSlider" type="range" min="15" max="90" step="5" value="70" style="width:95px;accent-color:var(--cyan);" oninput="onWfRange()" />
+        <span id="wfSpanVal" style="font-family:var(--mono);font-size:11px;min-width:38px;">70 dB</span>
+        <button onclick="autoPanafall()" title="Tightly fit floor & range around current live noise floor + peak">Auto Fit</button>
+        <button onclick="resetPanafall()">Reset</button>
+      </div>
+    </div>
 
     <div class="inline-row" style="justify-content:space-between;">
       <div class="inline-row">
@@ -457,6 +472,36 @@ let state = {
 };
 let prevModeBeforeBypass = 'manual';
 let lastFrame = null;
+let wfFloorDb = -85;
+let wfSpanDb = 70;
+
+function onWfRange() {
+  wfFloorDb = +document.getElementById('wfFloorSlider').value;
+  wfSpanDb = +document.getElementById('wfSpanSlider').value;
+  document.getElementById('wfFloorVal').textContent = `${wfFloorDb} dB`;
+  document.getElementById('wfSpanVal').textContent = `${wfSpanDb} dB`;
+  if (lastFrame) drawSpectrumAndWaterfall(lastFrame, false);
+}
+
+function autoPanafall() {
+  if (!lastFrame || !lastFrame.specy || !lastFrame.specy.length) return;
+  const sorted = [...lastFrame.specy].sort((a, b) => a - b);
+  const med = sorted[Math.floor(sorted.length * 0.5)];
+  const pk = sorted[sorted.length - 1];
+  wfFloorDb = Math.max(-95, Math.min(-15, Math.round(med - 4)));
+  wfSpanDb = Math.max(15, Math.min(90, Math.round((pk - wfFloorDb) / 5) * 5 + 5));
+  document.getElementById('wfFloorSlider').value = wfFloorDb;
+  document.getElementById('wfSpanSlider').value = wfSpanDb;
+  onWfRange();
+}
+
+function resetPanafall() {
+  wfFloorDb = -85;
+  wfSpanDb = 70;
+  document.getElementById('wfFloorSlider').value = wfFloorDb;
+  document.getElementById('wfSpanSlider').value = wfSpanDb;
+  onWfRange();
+}
 
 // Web Audio continuous ring scheduler
 let audioCtx = null;
@@ -696,8 +741,8 @@ function drawArrayMap(st) {
 }
 
 function dbToColor(db) {
-  // Map -90..-15 dB to dark blue -> cyan -> yellow -> white
-  const t = Math.max(0, Math.min(1, (db + 88) / 70));
+  // Map [wfFloorDb .. wfFloorDb + wfSpanDb] to dark blue -> cyan -> yellow -> white
+  const t = Math.max(0, Math.min(1, (db - wfFloorDb) / Math.max(10, wfSpanDb)));
   if (t < 0.35) {
     const k = t / 0.35;
     return [6, Math.round(18 + 55 * k), Math.round(36 + 130 * k)];
@@ -710,17 +755,29 @@ function dbToColor(db) {
   }
 }
 
-function drawSpectrumAndWaterfall(frame) {
+function drawSpectrumAndWaterfall(frame, scrollWf = true) {
   const { spec0, specy, rate_hz } = frame;
   const W = specC.width, H = specC.height;
   specCtx.fillStyle = '#070b10';
   specCtx.fillRect(0, 0, W, H);
 
-  // Grid lines
+  // Live noise-floor readout (median bin power)
+  const s0s = [...spec0].sort((a, b) => a - b);
+  const sys = [...specy].sort((a, b) => a - b);
+  const fl0 = s0s[Math.floor(s0s.length / 2)];
+  const fly = sys[Math.floor(sys.length / 2)];
+  const dfFl = fly - fl0;
+  document.getElementById('floorReadout').textContent =
+    `Floor: ${fl0.toFixed(1)} → ${fly.toFixed(1)} dB (${dfFl >= 0 ? '+' : ''}${dfFl.toFixed(1)} dB)`;
+
+  // Dynamic dB grid lines matching [wfFloorDb .. wfFloorDb + wfSpanDb]
   specCtx.strokeStyle = 'rgba(255,255,255,0.07)';
   specCtx.lineWidth = 1;
-  for (let db = -80; db <= -20; db += 15) {
-    const y = H * (1 - (db + 90) / 80);
+  const topDb = wfFloorDb + wfSpanDb;
+  const dbStep = wfSpanDb <= 25 ? 5 : (wfSpanDb <= 50 ? 10 : 15);
+  const firstDb = Math.ceil(wfFloorDb / dbStep) * dbStep;
+  for (let db = firstDb; db <= topDb; db += dbStep) {
+    const y = H * (1 - (db - wfFloorDb) / Math.max(10, wfSpanDb));
     specCtx.beginPath(); specCtx.moveTo(0, y); specCtx.lineTo(W, y); specCtx.stroke();
     specCtx.fillStyle = '#64748b';
     specCtx.font = '10px monospace';
@@ -756,7 +813,7 @@ function drawSpectrumAndWaterfall(frame) {
     const n = arr.length;
     for (let i = 0; i < n; i++) {
       const x = (i / (n - 1)) * W;
-      const y = H * (1 - Math.max(0, Math.min(1, (arr[i] + 90) / 80)));
+      const y = H * (1 - Math.max(0, Math.min(1, (arr[i] - wfFloorDb) / Math.max(10, wfSpanDb))));
       if (i === 0) specCtx.moveTo(x, y); else specCtx.lineTo(x, y);
     }
     specCtx.stroke();
@@ -773,6 +830,7 @@ function drawSpectrumAndWaterfall(frame) {
     specCtx.fillText(`${f >= 0 ? '+' : ''}${f}`, x - 14, H - 5);
   }
 
+  if (!scrollWf) return;
   // Scroll waterfall down by 2 px and paint top row from phased output
   const wW = wfC.width, wH = wfC.height;
   wfCtx.drawImage(wfC, 0, 0, wW, wH - 2, 0, 2, wW, wH - 2);
