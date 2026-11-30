@@ -91,6 +91,7 @@ fn make_sim_nodes(n: usize) -> Vec<NodeTelemetry> {
 #[derive(Clone)]
 struct SharedSnapshot {
     n_ant: usize,
+    noise_sense: Vec<bool>,
     freq_hz: u32,
     rate_hz: u16,
     mode: CombineMode,
@@ -131,6 +132,7 @@ enum WorkerCmd {
     SetCw { offset_hz: f64, pitch_hz: f64 },
     SetRef { track: bool, offset_hz: f64 },
     SetCat(CatConfig),
+    SetNoiseSense { idx: usize, on: bool },
     ResetGps,
 }
 
@@ -230,6 +232,7 @@ fn spawn_worker(
             *gps_cnt = vec![0; n];
             if let Ok(mut st) = shared.lock() {
                 st.n_ant = n;
+                st.noise_sense = dsp.noise_sense.clone();
                 st.layout = dsp.layout;
                 st.nodes = tels;
                 st.gps_ready = false;
@@ -292,6 +295,7 @@ fn spawn_worker(
                         last_gps_poll = Instant::now() - Duration::from_secs(5);
                         if let Ok(mut st) = shared.lock() {
                             st.n_ant = n;
+                            st.noise_sense = dsp.noise_sense.clone();
                             st.layout = dsp.layout;
                             st.nodes = make_sim_nodes(n);
                             st.gps_ready = false;
@@ -379,6 +383,14 @@ fn spawn_worker(
                         cat_cfg = cfg.clone();
                         cat.reconfigure(cfg);
                         last_cat_freq = None;
+                    }
+                    WorkerCmd::SetNoiseSense { idx, on } => {
+                        dsp.set_noise_sense(idx, on);
+                        if let Ok(mut st) = shared.lock() {
+                            st.noise_sense = dsp.noise_sense.clone();
+                            st.elements_xy = dsp.elements_xy();
+                            st.effective_spacing_m = dsp.effective_spacing_m();
+                        }
                     }
                     WorkerCmd::ResetGps => {
                         let n = dsp.n_ant;
@@ -870,11 +882,18 @@ impl HiramPhasedApp {
             egui::Color32::from_rgb(168, 85, 247),
             egui::Color32::from_rgb(245, 158, 11),
         ];
-        let mut pts = Vec::with_capacity(snap.elements_xy.len());
-        for &(x, y) in &snap.elements_xy {
+        let mut pts = Vec::new();
+        let mut active_ids = Vec::new();
+        let mut aux_count = 0usize;
+        for (idx, &(x, y)) in snap.elements_xy.iter().enumerate() {
+            if snap.noise_sense.get(idx).copied().unwrap_or(false) {
+                aux_count += 1;
+                continue;
+            }
             pts.push(egui::pos2(c.x + (x * scale) as f32, c.y - (y * scale) as f32));
+            active_ids.push(idx);
         }
-        // Draw connecting polygon/baseline
+        // Draw connecting polygon/baseline for outdoor array nodes only
         if pts.len() >= 2 {
             let line_col = egui::Color32::from_rgb(71, 85, 105);
             for i in 0..pts.len() {
@@ -885,22 +904,27 @@ impl HiramPhasedApp {
                 p.line_segment([pts[i], pts[next]], egui::Stroke::new(1.2_f32, line_col));
             }
         }
-        for (idx, &pt) in pts.iter().enumerate() {
-            let col = colors[idx % colors.len()];
+        for (&pt, &elem_idx) in pts.iter().zip(active_ids.iter()) {
+            let col = colors[elem_idx % colors.len()];
             p.circle_filled(pt, 5.2, col);
             p.text(
                 egui::pos2(pt.x, pt.y - 11.0),
                 egui::Align2::CENTER_CENTER,
-                format!("R{}", idx + 1),
+                format!("R{}", elem_idx + 1),
                 egui::FontId::monospace(10.0),
                 egui::Color32::WHITE,
             );
         }
         let lambda = 299_792_458.0 / (snap.freq_hz.max(100_000) as f64);
+        let hdr = if aux_count > 0 {
+            format!("{}-EL + {} AUX  span={:.1}m ({:.2}λ)", active_ids.len(), aux_count, snap.effective_spacing_m, snap.effective_spacing_m / lambda)
+        } else {
+            format!("{}-EL MAP (N↑)  span={:.1}m ({:.2}λ)", active_ids.len(), snap.effective_spacing_m, snap.effective_spacing_m / lambda)
+        };
         p.text(
             egui::pos2(rect.left() + 8.0, rect.top() + 5.0),
             egui::Align2::LEFT_TOP,
-            format!("{}-EL MAP (N↑)  span={:.1}m ({:.2}λ)", snap.n_ant, snap.effective_spacing_m, snap.effective_spacing_m / lambda),
+            hdr,
             egui::FontId::monospace(10.0),
             egui::Color32::from_rgb(148, 163, 184),
         );
@@ -1057,10 +1081,22 @@ impl eframe::App for HiramPhasedApp {
                                 ui.colored_label(egui::Color32::from_rgb(245, 158, 11), "TX");
                             }
                         });
-                        ui.small(format!(
-                            "pkts:{} drp:{} rms:{:.2} batt:{}%",
-                            n.packets, n.drops, n.rms, n.batt_pct
-                        ));
+                        ui.horizontal(|ui| {
+                            ui.small(format!(
+                                "pkts:{} drp:{} rms:{:.2} batt:{}%",
+                                n.packets, n.drops, n.rms, n.batt_pct
+                            ));
+                            if i > 0 {
+                                let mut is_aux = snap.noise_sense.get(i).copied().unwrap_or(false);
+                                if ui
+                                    .checkbox(&mut is_aux, "Noise Sense")
+                                    .on_hover_text("Use this node strictly as a local Noise Sense (AUX) antenna: sets steering weight a_k=0 so MVDR subtracts house QRM without affecting beam steering or DOA.")
+                                    .changed()
+                                {
+                                    let _ = self.tx.send(WorkerCmd::SetNoiseSense { idx: i, on: is_aux });
+                                }
+                            }
+                        });
                     });
                 }
 
@@ -1511,6 +1547,7 @@ fn main() -> eframe::Result<()> {
     let init_dsp = PhasedDsp::new(init_n);
     let shared = Arc::new(Mutex::new(SharedSnapshot {
         n_ant: init_n,
+        noise_sense: vec![false; init_n],
         freq_hz: cli.freq,
         rate_hz: cli.rate,
         mode: CombineMode::Manual,
