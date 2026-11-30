@@ -60,6 +60,30 @@ impl C64 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrayLayout {
+    Line,
+    Square2x2,
+    Gps,
+}
+
+impl ArrayLayout {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Line => "Line (E-W)",
+            Self::Square2x2 => "2x2 Square",
+            Self::Gps => "GPS Survey",
+        }
+    }
+    pub const ALL: [Self; 3] = [Self::Line, Self::Square2x2, Self::Gps];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolarMode {
+    Beam,
+    Null,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CombineMode {
     Manual,
     AutoNull,
@@ -148,9 +172,12 @@ pub fn power_spectrum_db(samples: &[C64], n_fft: usize) -> Vec<f32> {
 /// 2-element phased-array combiner, ref-beacon tracker, and CW audio demodulator.
 pub struct PhasedDsp {
     pub mode: CombineMode,
+    pub polar_mode: PolarMode,
+    pub layout: ArrayLayout,
     pub manual_phase_deg: f64,
     pub manual_gain_db: f64,
     pub steer_az_deg: f64,
+    pub null_az_deg: f64,
     pub spacing_m: f64,
     pub freq_hz: f64,
     pub cw_offset_hz: f64,
@@ -158,11 +185,14 @@ pub struct PhasedDsp {
     pub ref_track: bool,
     pub ref_offset_hz: f64,
 
-    // Running state
+    // Running state & live polar/RDF outputs (72 bins = every 5 degrees, 0..355 deg)
     pub cal_df_hz: f64,
     pub cal_phase_rad: f64,
     pub cal_snr_db: f64,
     pub ref_locked: bool,
+    pub pattern_db: [f32; 72],
+    pub rdf_norm: [f32; 72],
+    pub floor_delta_db: f32,
     lo_phase: f64,
     cw_phase: f64,
     cw_lpf_re: f64,
@@ -176,9 +206,12 @@ impl PhasedDsp {
     pub fn new() -> Self {
         Self {
             mode: CombineMode::Manual,
+            polar_mode: PolarMode::Beam,
+            layout: ArrayLayout::Line,
             manual_phase_deg: 0.0,
             manual_gain_db: 0.0,
             steer_az_deg: 45.0,
+            null_az_deg: 155.0,
             spacing_m: 40.0,
             freq_hz: 1_825_000.0,
             cw_offset_hz: 0.0,
@@ -189,6 +222,9 @@ impl PhasedDsp {
             cal_phase_rad: 0.0,
             cal_snr_db: 0.0,
             ref_locked: false,
+            pattern_db: [0.0; 72],
+            rdf_norm: [0.0; 72],
+            floor_delta_db: 0.0,
             lo_phase: 0.0,
             cw_phase: 0.0,
             cw_lpf_re: 0.0,
@@ -197,6 +233,25 @@ impl PhasedDsp {
             sim_t: 0.0,
             sim_rng: 0x1234_5678_9ABC_DEF0,
         }
+    }
+
+    pub fn elements_xy(&self) -> [(f64, f64); 2] {
+        let half = self.spacing_m * 0.5;
+        match self.layout {
+            ArrayLayout::Line | ArrayLayout::Gps => [(-half, 0.0), (half, 0.0)],
+            ArrayLayout::Square2x2 => [(-half, -half * 0.5), (half, half * 0.5)],
+        }
+    }
+
+    /// Steering vector phase difference `phi` (rad) for element 1 relative to element 0 at azimuth `az_deg` (0=N, 90=E).
+    fn steering_phi(&self, az_deg: f64) -> f64 {
+        let [(x0, y0), (x1, y1)] = self.elements_xy();
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
+        let az = az_deg.to_radians();
+        let proj = dx * az.sin() + dy * az.cos();
+        2.0 * PI * proj / lambda
     }
 
     /// Generate a realistic 2-radio 160m CW + strong QRM block for offline simulator mode.
@@ -291,46 +346,43 @@ impl PhasedDsp {
             x1.extend_from_slice(&x1_raw[..n]);
         }
 
-        // 2. Compute 2-element combining weights (w0, w1)
+        // 2. Compute 2x2 Hermitian covariance R (used for MVDR + live 360-deg Capon RDF!)
+        let mut r00 = 1e-4;
+        let mut r11 = 1e-4;
+        let mut r01 = C64::default();
+        for i in 0..n {
+            r00 += x0[i].norm2();
+            r11 += x1[i].norm2();
+            r01 = r01.add(x0[i].mul(x1[i].conj()));
+        }
+        let inv_n = 1.0 / (n as f64);
+        r00 *= inv_n;
+        r11 *= inv_n;
+        r01 = r01.scale(inv_n);
+        let det = (r00 * r11 - r01.norm2()).max(1e-9);
+
+        // Compute 2-element combining weights (w0, w1)
         let (w0, w1) = match self.mode {
             CombineMode::RadioA => (C64::new(1.0, 0.0), C64::new(0.0, 0.0)),
             CombineMode::RadioB => (C64::new(0.0, 0.0), C64::new(1.0, 0.0)),
             CombineMode::Manual => {
                 let g = 10.0f64.powf(self.manual_gain_db / 20.0);
-                let ph = self.manual_phase_deg.to_radians();
+                let ph = if self.polar_mode == PolarMode::Null {
+                    self.steering_phi(self.null_az_deg) + PI + self.manual_phase_deg.to_radians()
+                } else {
+                    self.manual_phase_deg.to_radians()
+                };
                 (C64::new(0.707, 0.0), C64::from_polar(0.707 * g, ph))
             }
             CombineMode::Mrc => {
-                // Coherent sum aligning channel 1 to channel 0
-                let mut r10 = C64::default();
-                for i in 0..n {
-                    r10 = r10.add(x0[i].mul(x1[i].conj()));
-                }
-                let ph = r10.arg();
+                let ph = r01.arg();
                 (C64::new(0.707, 0.0), C64::from_polar(0.707, ph))
             }
             CombineMode::AutoNull | CombineMode::SteerNull => {
-                // 2x2 Hermitian covariance R + diagonal loading
-                let mut r00 = 1e-4;
-                let mut r11 = 1e-4;
-                let mut r01 = C64::default();
-                for i in 0..n {
-                    r00 += x0[i].norm2();
-                    r11 += x1[i].norm2();
-                    r01 = r01.add(x0[i].mul(x1[i].conj()));
-                }
-                let inv_n = 1.0 / (n as f64);
-                r00 *= inv_n;
-                r11 *= inv_n;
-                r01 = r01.scale(inv_n);
-                let det = (r00 * r11 - r01.norm2()).max(1e-9);
-                // R^-1 = (1/det) * [[r11, -r01], [-r01*, r00]]
                 let (s0, s1) = if self.mode == CombineMode::SteerNull {
-                    let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
-                    let phi = 2.0 * PI * self.spacing_m * self.steer_az_deg.to_radians().sin() / lambda;
+                    let phi = self.steering_phi(self.steer_az_deg);
                     (C64::new(1.0, 0.0), C64::from_polar(1.0, phi))
                 } else {
-                    // Auto-Null: minimize total power subject to w0 = 1
                     (C64::new(1.0, 0.0), C64::new(0.0, 0.0))
                 };
                 let mut w0 = C64::new(r11, 0.0).mul(s0).sub(r01.mul(s1)).scale(1.0 / det);
@@ -342,12 +394,52 @@ impl PhasedDsp {
             }
         };
 
+        // Update 360-deg Array Factor Pattern & Capon RDF spatial spectrum (72 bins, 5 deg/bin)
+        let mut pat_raw = [0.0f64; 72];
+        let mut pat_max = 1e-6f64;
+        let mut rdf_raw = [0.0f64; 72];
+        let mut rdf_min = f64::INFINITY;
+        let mut rdf_max = 1e-9f64;
+        for k in 0..72 {
+            let az = (k as f64) * 5.0;
+            let phi = self.steering_phi(az);
+            let a1 = C64::from_polar(1.0, phi);
+            // Array gain |w0*1 + w1*a1|
+            let resp = w0.add(w1.mul(a1)).abs();
+            pat_raw[k] = resp;
+            if resp > pat_max {
+                pat_max = resp;
+            }
+            // Capon RDF: 1 / (a^H R^-1 a)
+            let inv_a0 = C64::new(r11, 0.0).sub(r01.mul(a1)).scale(1.0 / det);
+            let inv_a1 = r01.conj().scale(-1.0).add(C64::new(r00, 0.0).mul(a1)).scale(1.0 / det);
+            let denom = (inv_a0.re + a1.conj().mul(inv_a1).re).max(1e-9);
+            let p_capon = (1.0 / denom).log10();
+            rdf_raw[k] = p_capon;
+            if p_capon < rdf_min {
+                rdf_min = p_capon;
+            }
+            if p_capon > rdf_max {
+                rdf_max = p_capon;
+            }
+        }
+        let rdf_span = (rdf_max - rdf_min).max(0.2);
+        for k in 0..72 {
+            self.pattern_db[k] = (20.0 * ((pat_raw[k] / pat_max) + 1e-4).log10()).clamp(-30.0, 0.0) as f32;
+            self.rdf_norm[k] = ((rdf_raw[k] - rdf_min) / rdf_span).clamp(0.0, 1.0) as f32;
+        }
+
         let mut y = Vec::with_capacity(n);
         let mut p0_sum = 0.0;
+        let mut py_sum = 0.0;
         for i in 0..n {
             p0_sum += x0[i].norm2();
-            y.push(x0[i].mul(w0).add(x1[i].mul(w1)));
+            let yi = x0[i].mul(w0).add(x1[i].mul(w1));
+            py_sum += yi.norm2();
+            y.push(yi);
         }
+        let delta_db = 10.0 * ((py_sum + 1e-12) / (p0_sum + 1e-12)).log10();
+        self.floor_delta_db = 0.8 * self.floor_delta_db + 0.2 * (delta_db as f32);
         // Slow AGC locked to Radio 0 RMS so deep phased nulls remain audibly deep!
         let blk_rms = (p0_sum / (n as f64)).sqrt().max(1e-4);
         self.agc_rms = 0.92 * self.agc_rms + 0.08 * blk_rms;
