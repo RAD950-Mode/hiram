@@ -105,6 +105,17 @@ impl CombineMode {
         }
     }
 
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Self::Manual => "Manual phase & gain combiner (NCC-2 style). Drag the Null handle in Null Steer mode, or adjust Phase/Gain directly.",
+            Self::AutoNull => "Blind adaptive MVDR nuller. Automatically minimizes total QRM/noise power with no steering required.",
+            Self::SteerNull => "Adaptive MVDR beamformer. Holds gain toward your Beam Steer heading while automatically nulling off-axis QRM.",
+            Self::Mrc => "Maximal Ratio Combining. Automatically aligns phases to maximize SNR on the strongest signal (+3 dB for 2 radios).",
+            Self::RadioA => "Single-radio bypass (Node A only) for instant A/B comparison.",
+            Self::RadioB => "Single-radio bypass (Node B only) for instant A/B comparison.",
+        }
+    }
+
     pub const ALL: [Self; 6] = [
         Self::Manual,
         Self::AutoNull,
@@ -179,6 +190,7 @@ pub struct PhasedDsp {
     pub steer_az_deg: f64,
     pub null_az_deg: f64,
     pub spacing_m: f64,
+    pub gps_xy: Option<[(f64, f64); 2]>,
     pub freq_hz: f64,
     pub cw_offset_hz: f64,
     pub cw_pitch_hz: f64,
@@ -213,6 +225,7 @@ impl PhasedDsp {
             steer_az_deg: 45.0,
             null_az_deg: 155.0,
             spacing_m: 40.0,
+            gps_xy: None,
             freq_hz: 1_825_000.0,
             cw_offset_hz: 0.0,
             cw_pitch_hz: 700.0,
@@ -238,9 +251,15 @@ impl PhasedDsp {
     pub fn elements_xy(&self) -> [(f64, f64); 2] {
         let half = self.spacing_m * 0.5;
         match self.layout {
-            ArrayLayout::Line | ArrayLayout::Gps => [(-half, 0.0), (half, 0.0)],
+            ArrayLayout::Gps => self.gps_xy.unwrap_or([(-half, 0.0), (half, 0.0)]),
+            ArrayLayout::Line => [(-half, 0.0), (half, 0.0)],
             ArrayLayout::Square2x2 => [(-half, -half * 0.5), (half, half * 0.5)],
         }
+    }
+
+    pub fn effective_spacing_m(&self) -> f64 {
+        let [(x0, y0), (x1, y1)] = self.elements_xy();
+        (x1 - x0).hypot(y1 - y0)
     }
 
     /// Steering vector phase difference `phi` (rad) for element 1 relative to element 0 at azimuth `az_deg` (0=N, 90=E).
