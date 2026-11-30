@@ -1729,11 +1729,16 @@ impl HiramPhasedApp {
                             });
                         }
                     }
+                    const BEACON_TIP: &str = "Flea-power best practice: transmit into a 50 ohm dummy load (or 20-30 dB attenuator + short stub) at the minimum level needed for ~15-20 dB REF LOCK SNR. US FCC Part 15 (§ 15.209) limits unlicensed 1.705-30 MHz radiation to 30 uV/m at 30 m (~microwatts); never radiate an unidentified continuous carrier above Part 15 limits.";
                     if self.beacon_cfg.kind != BeaconKind::External {
-                        if cols[1].checkbox(&mut self.beacon_cfg.enabled, "Enable Beacon TX").changed() {
+                        if cols[1]
+                            .checkbox(&mut self.beacon_cfg.enabled, "Enable Beacon TX")
+                            .on_hover_text(BEACON_TIP)
+                            .changed()
+                        {
                             b_chg = true;
                         }
-                        if cols[1].button("Apply Beacon").clicked() || b_chg {
+                        if cols[1].button("Apply Beacon").on_hover_text(BEACON_TIP).clicked() || b_chg {
                             let _ = self.tx.send(WorkerCmd::SetBeacon(self.beacon_cfg.clone()));
                         }
                     } else if b_chg {
