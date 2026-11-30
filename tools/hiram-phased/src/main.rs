@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use audio::{AudioEngine, AudioRouting};
 use cat::{CatBackendKind, CatConfig, CatReading, CatTracker};
 use clap::Parser;
-use dsp::{power_spectrum_db, ArrayLayout, CombineMode, PhasedDsp, PolarMode, C64};
+use dsp::{power_spectrum_db, ArrayLayout, CombineMode, MrcTarget, PhasedDsp, PolarMode, C64};
 use eframe::egui;
 use ferrite_core::phased::{FLAG_AGC_FIXED, FLAG_CLIPPED, FLAG_GPS_STAT, FLAG_TX_BLANK};
 use link::HiramNodeLink;
@@ -74,6 +74,7 @@ struct SharedSnapshot {
     rate_hz: u16,
     mode: CombineMode,
     polar_mode: PolarMode,
+    mrc_target: MrcTarget,
     layout: ArrayLayout,
     steer_az_deg: f64,
     null_az_deg: f64,
@@ -82,6 +83,7 @@ struct SharedSnapshot {
     gps_ready: bool,
     gps_epochs: u32,
     elements_xy: [(f64, f64); 2],
+    sig_az_deg: Option<(f32, f32)>,
     ref_locked: bool,
     ref_snr_db: f64,
     floor_delta_db: f32,
@@ -100,6 +102,7 @@ enum WorkerCmd {
     SetRate(u16),
     SetMode(CombineMode),
     SetPolarMode(PolarMode),
+    SetMrcTarget(MrcTarget),
     SetLayout(ArrayLayout),
     SetManual { phase_deg: f64, gain_db: f64 },
     SetAzimuth { steer_az_deg: f64, null_az_deg: f64, spacing_m: f64 },
@@ -272,6 +275,12 @@ fn spawn_worker(
                         dsp.polar_mode = pm;
                         if let Ok(mut st) = shared.lock() {
                             st.polar_mode = pm;
+                        }
+                    }
+                    WorkerCmd::SetMrcTarget(mt) => {
+                        dsp.mrc_target = mt;
+                        if let Ok(mut st) = shared.lock() {
+                            st.mrc_target = mt;
                         }
                     }
                     WorkerCmd::SetLayout(lay) => {
@@ -536,6 +545,7 @@ fn spawn_worker(
                     st.rdf_norm = dsp.rdf_norm;
                     st.elements_xy = dsp.elements_xy();
                     st.effective_spacing_m = dsp.effective_spacing_m();
+                    st.sig_az_deg = dsp.sig_az_deg;
                 }
             }
         }
@@ -605,9 +615,10 @@ impl HiramPhasedApp {
         }
     }
 
-    fn is_polar_steerable(mode: CombineMode, polar_mode: PolarMode) -> bool {
+    fn is_polar_steerable(mode: CombineMode, polar_mode: PolarMode, mrc_target: MrcTarget) -> bool {
         match mode {
             CombineMode::SteerNull => true,
+            CombineMode::Mrc => mrc_target == MrcTarget::Azimuth,
             CombineMode::Manual => polar_mode == PolarMode::Null,
             _ => false,
         }
@@ -615,7 +626,7 @@ impl HiramPhasedApp {
 
     fn draw_polar_radar(&mut self, ui: &mut egui::Ui, snap: &SharedSnapshot) {
         let size = 268.0;
-        let steerable = Self::is_polar_steerable(snap.mode, snap.polar_mode);
+        let steerable = Self::is_polar_steerable(snap.mode, snap.polar_mode, snap.mrc_target);
         let sense = if steerable {
             egui::Sense::click_and_drag()
         } else {
@@ -638,7 +649,7 @@ impl HiramPhasedApp {
                 if az < 0.0 {
                     az += 360.0;
                 }
-                if snap.mode == CombineMode::SteerNull {
+                if snap.mode == CombineMode::SteerNull || snap.mode == CombineMode::Mrc {
                     self.steer_az_deg = az;
                 } else {
                     self.null_az_deg = az;
@@ -710,9 +721,28 @@ impl HiramPhasedApp {
             egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(56, 189, 248)),
         ));
 
-        // 3. Active Beam (emerald) / Null (red) azimuth vector — ONLY shown when mode is steerable!
+        // 3. Estimated arrival azimuth(s) of the signal under the CW Hz cursor (magenta markers + 2-element mirror)
+        if let Some((az1, az2)) = snap.sig_az_deg {
+            let sig_col = egui::Color32::from_rgb(232, 121, 249);
+            for (idx, az) in [az1, az2].iter().enumerate() {
+                let a = az.to_radians();
+                let pt = egui::pos2(c.x + rad * a.sin(), c.y - rad * a.cos());
+                let stroke = egui::Stroke::new(if idx == 0 { 1.6_f32 } else { 1.0_f32 }, sig_col);
+                p.line_segment([c, pt], stroke);
+                p.circle_stroke(pt, 4.5, stroke);
+            }
+            p.text(
+                egui::pos2(rect.left() + 8.0, rect.bottom() - 6.0),
+                egui::Align2::LEFT_BOTTOM,
+                format!("SIG AZ: {:03.0}° / {:03.0}° (2-el)", az1, az2),
+                egui::FontId::monospace(10.0),
+                sig_col,
+            );
+        }
+
+        // 4. Active Beam (emerald) / Null (red) azimuth vector — ONLY shown when mode is steerable!
         if steerable {
-            let (az_deg, vec_col, tag) = if snap.mode == CombineMode::SteerNull {
+            let (az_deg, vec_col, tag) = if snap.mode == CombineMode::SteerNull || snap.mode == CombineMode::Mrc {
                 (self.steer_az_deg as f32, egui::Color32::from_rgb(16, 185, 129), "BEAM")
             } else {
                 (self.null_az_deg as f32, egui::Color32::from_rgb(248, 113, 113), "NULL")
@@ -730,7 +760,8 @@ impl HiramPhasedApp {
             );
         } else {
             let tag = match snap.mode {
-                CombineMode::AutoNull | CombineMode::Mrc => "AUTO (NON-STEER)",
+                CombineMode::AutoNull => "AUTO (NON-STEER)",
+                CombineMode::Mrc => "MRC CURSOR LOCK",
                 CombineMode::Manual => "PHASE / GAIN",
                 CombineMode::RadioA | CombineMode::RadioB => "BYPASS",
                 CombineMode::SteerNull => "BEAM",
@@ -1032,31 +1063,65 @@ impl eframe::App for HiramPhasedApp {
                 ui.heading("Polar Pattern & Capon RDF");
                 self.draw_polar_radar(ui, &snap);
 
-                // Beam / Null toggle + DX Heading Presets (enabled only when mode is steerable)
-                let steerable = Self::is_polar_steerable(snap.mode, snap.polar_mode);
-                ui.add_enabled_ui(snap.mode == CombineMode::Manual, |ui| {
+                // Mode-specific steering sub-controls + DX Heading Presets
+                let steerable = Self::is_polar_steerable(snap.mode, snap.polar_mode, snap.mrc_target);
+                if snap.mode == CombineMode::Mrc {
                     ui.horizontal(|ui| {
                         if ui
-                            .selectable_label(snap.polar_mode == PolarMode::Beam, "Phase/Gain")
-                            .on_hover_text("Adjust Manual NCC-2 phase and gain sliders directly.")
+                            .selectable_label(snap.mrc_target == MrcTarget::Cursor, "Cursor Lock")
+                            .on_hover_text("Automatically align MRC phases onto the weak signal under your cyan CW Hz spectrum cursor.")
                             .clicked()
                         {
-                            let _ = self.tx.send(WorkerCmd::SetPolarMode(PolarMode::Beam));
+                            let _ = self.tx.send(WorkerCmd::SetMrcTarget(MrcTarget::Cursor));
                         }
                         if ui
-                            .selectable_label(snap.polar_mode == PolarMode::Null, "Null Steer")
-                            .on_hover_text("Steer a manual cardioid null by dragging the red handle on the polar compass.")
+                            .selectable_label(snap.mrc_target == MrcTarget::Azimuth, "Azimuth Lock")
+                            .on_hover_text("Point MRC (+3 dB coherent sum) at a fixed compass azimuth using the draggable green handle.")
                             .clicked()
                         {
-                            let _ = self.tx.send(WorkerCmd::SetPolarMode(PolarMode::Null));
+                            let _ = self.tx.send(WorkerCmd::SetMrcTarget(MrcTarget::Azimuth));
+                        }
+                        if let Some((az1, _)) = snap.sig_az_deg {
+                            if ui
+                                .small_button("→ Sig Az")
+                                .on_hover_text("Lock MRC Azimuth onto the detected bearing of the signal under your CW Hz cursor.")
+                                .clicked()
+                            {
+                                self.steer_az_deg = az1 as f64;
+                                let _ = self.tx.send(WorkerCmd::SetMrcTarget(MrcTarget::Azimuth));
+                                let _ = self.tx.send(WorkerCmd::SetAzimuth {
+                                    steer_az_deg: self.steer_az_deg,
+                                    null_az_deg: self.null_az_deg,
+                                    spacing_m: self.spacing_m,
+                                });
+                            }
                         }
                     });
-                });
+                } else {
+                    ui.add_enabled_ui(snap.mode == CombineMode::Manual, |ui| {
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(snap.polar_mode == PolarMode::Beam, "Phase/Gain")
+                                .on_hover_text("Adjust Manual NCC-2 phase and gain sliders directly.")
+                                .clicked()
+                            {
+                                let _ = self.tx.send(WorkerCmd::SetPolarMode(PolarMode::Beam));
+                            }
+                            if ui
+                                .selectable_label(snap.polar_mode == PolarMode::Null, "Null Steer")
+                                .on_hover_text("Steer a manual cardioid null by dragging the red handle on the polar compass.")
+                                .clicked()
+                            {
+                                let _ = self.tx.send(WorkerCmd::SetPolarMode(PolarMode::Null));
+                            }
+                        });
+                    });
+                }
                 ui.add_enabled_ui(steerable, |ui| {
                     ui.horizontal_wrapped(|ui| {
                         for (lbl, az) in [("EU 45°", 45.0), ("AF 78°", 78.0), ("SA 165°", 165.0), ("VK 248°", 248.0), ("JA 325°", 325.0)] {
                             if ui.small_button(lbl).on_hover_text("Jump azimuth handle to DX heading").clicked() {
-                                if snap.mode == CombineMode::SteerNull {
+                                if snap.mode == CombineMode::SteerNull || snap.mode == CombineMode::Mrc {
                                     self.steer_az_deg = az;
                                 } else {
                                     self.null_az_deg = az;
@@ -1323,6 +1388,7 @@ fn main() -> eframe::Result<()> {
         rate_hz: cli.rate,
         mode: CombineMode::Manual,
         polar_mode: PolarMode::Beam,
+        mrc_target: MrcTarget::Cursor,
         layout: ArrayLayout::Line,
         steer_az_deg: 45.0,
         null_az_deg: 155.0,
@@ -1331,6 +1397,7 @@ fn main() -> eframe::Result<()> {
         gps_ready: false,
         gps_epochs: 0,
         elements_xy: [(-20.0, 0.0), (20.0, 0.0)],
+        sig_az_deg: None,
         ref_locked: false,
         ref_snr_db: 0.0,
         floor_delta_db: 0.0,
