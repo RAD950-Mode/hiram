@@ -408,15 +408,13 @@
       <div class="card-hdr">
         <span class="card-title">LO Calibration &amp; HackRF GPSDO Ref Beacon</span>
         <div class="btn-group">
+          <button id="beaconBtn" class="primary" onclick="toggleBeacon()">📡 Start HackRF Beacon</button>
           <button class="primary" onclick="ctrl({action:'calibrate'})">⚡ Calibrate</button>
           <button onclick="ctrl({action:'reset_cal'})">Reset</button>
         </div>
       </div>
       <div id="calStatus" class="status-line">Uncalibrated</div>
-      <div class="inline-row" style="justify-content:space-between;background:#070b10;border:1px solid var(--border);border-radius:5px;padding:6px 8px;">
-        <span id="beaconStatus" style="font-family:var(--mono);font-size:11px;color:var(--amber);">HackRF Beacon: OFF</span>
-        <button id="beaconBtn" class="primary" onclick="toggleBeacon()">📡 Start HackRF Beacon</button>
-      </div>
+      <div id="beaconStatus" class="status-line" style="color:var(--amber);">HackRF Beacon: OFF</div>
       <div class="inline-row">
         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
           <input id="refTrackChk" type="checkbox" onchange="ctrl({ref_track:this.checked})" />
