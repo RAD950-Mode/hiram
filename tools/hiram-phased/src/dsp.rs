@@ -1,9 +1,10 @@
-//! Pure-Rust Phased-Array DSP Engine (no external BLAS/FFT deps required):
+//! Pure-Rust N-Element (`2..=8`) Phased-Array DSP Engine (no external BLAS/FFT deps):
 //! - Radix-2 Hann-windowed FFT for dual-trace spectrum + scrolling waterfall
-//! - Reference-beacon crystal offset & phase tracker
-//! - Combining modes: Manual NCC-2, Auto-Null (MVDR), Steer+Null (MVDR), MRC, A/B Bypass
-//! - CW/baseband audio demodulator outputting `f32` samples at the audio device rate (`48 kHz`)
-//! - Built-in 2-element 160m CW + QRM simulator for offline testing
+//! - General `N x N` Hermitian covariance & Gauss-Jordan matrix inversion for MVDR & Capon RDF
+//! - True unambiguous 360° signal azimuth estimation for `N >= 3` non-collinear arrays
+//! - Cursor-selective narrowband MRC & Azimuth-targeted MRC (Delay-and-Sum)
+//! - Reference-beacon crystal phase-lock tracker per element
+//! - Built-in N-element (`2 / 3 / 4`) 160m CW + dual-QRM simulator
 
 use std::f64::consts::PI;
 
@@ -54,6 +55,11 @@ impl C64 {
         Self::new(self.re * o.re - self.im * o.im, self.re * o.im + self.im * o.re)
     }
     #[inline]
+    pub fn div(self, o: Self) -> Self {
+        let d = o.norm2().max(1e-18);
+        self.mul(o.conj()).scale(1.0 / d)
+    }
+    #[inline]
     pub fn scale(self, s: f64) -> Self {
         Self::new(self.re * s, self.im * s)
     }
@@ -62,7 +68,7 @@ impl C64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ArrayLayout {
     Line,
-    Square2x2,
+    Polygon,
     Gps,
 }
 
@@ -70,11 +76,11 @@ impl ArrayLayout {
     pub fn label(self) -> &'static str {
         match self {
             Self::Line => "Line (E-W)",
-            Self::Square2x2 => "2x2 Square",
+            Self::Polygon => "2x2 / Tri",
             Self::Gps => "GPS Survey",
         }
     }
-    pub const ALL: [Self; 3] = [Self::Line, Self::Square2x2, Self::Gps];
+    pub const ALL: [Self; 3] = [Self::Line, Self::Polygon, Self::Gps];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,7 +113,7 @@ impl CombineMode {
             Self::Manual => "Manual NCC-2",
             Self::AutoNull => "Auto-Null (MVDR)",
             Self::SteerNull => "Steer+Null (MVDR)",
-            Self::Mrc => "MRC (+3 dB)",
+            Self::Mrc => "MRC",
             Self::RadioA => "Radio A",
             Self::RadioB => "Radio B",
         }
@@ -116,9 +122,9 @@ impl CombineMode {
     pub fn tooltip(self) -> &'static str {
         match self {
             Self::Manual => "Manual phase & gain combiner (NCC-2 style). Drag the Null handle in Null Steer mode, or adjust Phase/Gain directly.",
-            Self::AutoNull => "Blind adaptive MVDR nuller. Automatically minimizes total QRM/noise power with no steering required.",
-            Self::SteerNull => "Adaptive MVDR beamformer. Holds gain toward your Beam Steer heading while automatically nulling off-axis QRM.",
-            Self::Mrc => "Maximal Ratio Combining (+3 dB). Choose 'Cursor Lock' to lock onto the weak signal under your CW Hz cursor, or 'Azimuth Lock' to point MRC at a specific compass bearing.",
+            Self::AutoNull => "Blind adaptive MVDR nuller. Automatically minimizes total QRM/noise power across all N elements with no steering required.",
+            Self::SteerNull => "Adaptive MVDR beamformer. Holds gain toward your Beam Steer heading while automatically placing up to N-1 deep nulls on off-axis QRM.",
+            Self::Mrc => "Maximal Ratio Combining (+3 dB for 2, +4.8 dB for 3, +6 dB for 4 radios). Choose 'Cursor Lock' for the signal under your CW Hz cursor, or 'Azimuth Lock' for a fixed bearing.",
             Self::RadioA => "Single-radio bypass (Node A only) for instant A/B comparison.",
             Self::RadioB => "Single-radio bypass (Node B only) for instant A/B comparison.",
         }
@@ -132,6 +138,55 @@ impl CombineMode {
         Self::RadioA,
         Self::RadioB,
     ];
+}
+
+/// Invert a small `N x N` complex matrix using Gauss-Jordan elimination with partial pivoting.
+fn invert_complex_matrix(mat: &[Vec<C64>]) -> Vec<Vec<C64>> {
+    let n = mat.len();
+    let mut a = mat.to_vec();
+    let mut inv = vec![vec![C64::default(); n]; n];
+    for i in 0..n {
+        inv[i][i] = C64::new(1.0, 0.0);
+    }
+
+    for col in 0..n {
+        // Partial pivot
+        let mut piv = col;
+        let mut best = a[col][col].norm2();
+        for row in (col + 1)..n {
+            let v = a[row][col].norm2();
+            if v > best {
+                best = v;
+                piv = row;
+            }
+        }
+        if piv != col {
+            a.swap(col, piv);
+            inv.swap(col, piv);
+        }
+        let diag = a[col][col];
+        if diag.norm2() < 1e-18 {
+            continue;
+        }
+        for j in 0..n {
+            a[col][j] = a[col][j].div(diag);
+            inv[col][j] = inv[col][j].div(diag);
+        }
+        for row in 0..n {
+            if row == col {
+                continue;
+            }
+            let factor = a[row][col];
+            if factor.norm2() < 1e-24 {
+                continue;
+            }
+            for j in 0..n {
+                a[row][j] = a[row][j].sub(factor.mul(a[col][j]));
+                inv[row][j] = inv[row][j].sub(factor.mul(inv[col][j]));
+            }
+        }
+    }
+    inv
 }
 
 /// In-place iterative radix-2 Cooley-Tukey FFT (`buf.len()` must be a power of two).
@@ -188,8 +243,16 @@ pub fn power_spectrum_db(samples: &[C64], n_fft: usize) -> Vec<f32> {
     out
 }
 
-/// 2-element phased-array combiner, ref-beacon tracker, and CW audio demodulator.
+/// Signal arrival azimuth estimate: either unambiguous (3+ non-collinear elements) or 2-element mirror pair.
+#[derive(Clone, Copy, Debug)]
+pub enum SignalAzimuth {
+    Unambiguous(f32),
+    MirrorPair(f32, f32),
+}
+
+/// General N-element phased-array combiner, ref-beacon tracker, and CW audio demodulator.
 pub struct PhasedDsp {
+    pub n_ant: usize,
     pub mode: CombineMode,
     pub polar_mode: PolarMode,
     pub mrc_target: MrcTarget,
@@ -199,7 +262,7 @@ pub struct PhasedDsp {
     pub steer_az_deg: f64,
     pub null_az_deg: f64,
     pub spacing_m: f64,
-    pub gps_xy: Option<[(f64, f64); 2]>,
+    pub gps_xy: Option<Vec<(f64, f64)>>,
     pub freq_hz: f64,
     pub cw_offset_hz: f64,
     pub cw_pitch_hz: f64,
@@ -207,20 +270,17 @@ pub struct PhasedDsp {
     pub ref_offset_hz: f64,
 
     // Running state & live polar/RDF outputs (72 bins = every 5 degrees, 0..355 deg)
-    pub cal_df_hz: f64,
-    pub cal_phase_rad: f64,
+    pub cal_df_hz: Vec<f64>,
+    pub cal_phase_rad: Vec<f64>,
     pub cal_snr_db: f64,
     pub ref_locked: bool,
     pub pattern_db: [f32; 72],
     pub rdf_norm: [f32; 72],
     pub floor_delta_db: f32,
-    /// Estimated arrival azimuth(s) (primary, 2-element mirror) of the signal under `cw_offset_hz`.
-    pub sig_az_deg: Option<(f32, f32)>,
+    pub sig_az: Option<SignalAzimuth>,
     nb_phase: f64,
-    nb0_lpf: C64,
-    nb1_lpf: C64,
-    nb_r01: C64,
-    lo_phase: f64,
+    nb_lpf: Vec<C64>,
+    nb_r0k: Vec<C64>,
     cw_phase: f64,
     cw_lpf_re: f64,
     cw_lpf_im: f64,
@@ -230,12 +290,14 @@ pub struct PhasedDsp {
 }
 
 impl PhasedDsp {
-    pub fn new() -> Self {
+    pub fn new(n_ant: usize) -> Self {
+        let n = n_ant.clamp(1, 8);
         Self {
+            n_ant: n,
             mode: CombineMode::Manual,
             polar_mode: PolarMode::Beam,
             mrc_target: MrcTarget::Cursor,
-            layout: ArrayLayout::Line,
+            layout: if n >= 3 { ArrayLayout::Polygon } else { ArrayLayout::Line },
             manual_phase_deg: 0.0,
             manual_gain_db: 0.0,
             steer_az_deg: 45.0,
@@ -247,19 +309,17 @@ impl PhasedDsp {
             cw_pitch_hz: 700.0,
             ref_track: false,
             ref_offset_hz: -250.0,
-            cal_df_hz: 0.0,
-            cal_phase_rad: 0.0,
+            cal_df_hz: vec![0.0; n],
+            cal_phase_rad: vec![0.0; n],
             cal_snr_db: 0.0,
             ref_locked: false,
             pattern_db: [0.0; 72],
             rdf_norm: [0.0; 72],
             floor_delta_db: 0.0,
-            sig_az_deg: None,
+            sig_az: None,
             nb_phase: 0.0,
-            nb0_lpf: C64::default(),
-            nb1_lpf: C64::default(),
-            nb_r01: C64::default(),
-            lo_phase: 0.0,
+            nb_lpf: vec![C64::default(); n],
+            nb_r0k: vec![C64::new(1.0, 0.0); n],
             cw_phase: 0.0,
             cw_lpf_re: 0.0,
             cw_lpf_im: 0.0,
@@ -269,74 +329,135 @@ impl PhasedDsp {
         }
     }
 
-    pub fn elements_xy(&self) -> [(f64, f64); 2] {
-        let half = self.spacing_m * 0.5;
+    pub fn set_n_ant(&mut self, n_ant: usize) {
+        let n = n_ant.clamp(1, 8);
+        if self.n_ant != n {
+            self.n_ant = n;
+            self.cal_df_hz = vec![0.0; n];
+            self.cal_phase_rad = vec![0.0; n];
+            self.nb_lpf = vec![C64::default(); n];
+            self.nb_r0k = vec![C64::new(1.0, 0.0); n];
+            self.gps_xy = None;
+            if n >= 3 && self.layout == ArrayLayout::Line {
+                self.layout = ArrayLayout::Polygon;
+            }
+        }
+    }
+
+    pub fn elements_xy(&self) -> Vec<(f64, f64)> {
+        let n = self.n_ant.max(1);
+        if self.layout == ArrayLayout::Gps {
+            if let Some(ref g) = self.gps_xy {
+                if g.len() == n {
+                    return g.clone();
+                }
+            }
+        }
+        let d = self.spacing_m;
         match self.layout {
-            ArrayLayout::Gps => self.gps_xy.unwrap_or([(-half, 0.0), (half, 0.0)]),
-            ArrayLayout::Line => [(-half, 0.0), (half, 0.0)],
-            ArrayLayout::Square2x2 => [(-half, -half * 0.5), (half, half * 0.5)],
+            ArrayLayout::Line | ArrayLayout::Gps => {
+                let half = (n as f64 - 1.0) * 0.5;
+                (0..n).map(|k| (((k as f64) - half) * d, 0.0)).collect()
+            }
+            ArrayLayout::Polygon => match n {
+                1 => vec![(0.0, 0.0)],
+                2 => vec![(-d * 0.5, 0.0), (d * 0.5, 0.0)],
+                3 => {
+                    // Equilateral triangle with side length d (zero front/back ambiguity!)
+                    let r = d / 3.0f64.sqrt();
+                    (0..3)
+                        .map(|k| {
+                            let ang = (k as f64) * 2.0 * PI / 3.0;
+                            (r * ang.sin(), r * ang.cos())
+                        })
+                        .collect()
+                }
+                4 => {
+                    // Classic 4-Square HF array (side length d, centered at origin)
+                    let h = d * 0.5;
+                    vec![(-h, h), (h, h), (h, -h), (-h, -h)]
+                }
+                _ => {
+                    let r = d * 0.5;
+                    (0..n)
+                        .map(|k| {
+                            let ang = (k as f64) * 2.0 * PI / (n as f64);
+                            (r * ang.sin(), r * ang.cos())
+                        })
+                        .collect()
+                }
+            },
         }
     }
 
     pub fn effective_spacing_m(&self) -> f64 {
-        let [(x0, y0), (x1, y1)] = self.elements_xy();
-        (x1 - x0).hypot(y1 - y0)
+        let xy = self.elements_xy();
+        if xy.len() < 2 {
+            return 0.0;
+        }
+        let mut max_d = 0.0f64;
+        for i in 0..xy.len() {
+            for j in (i + 1)..xy.len() {
+                let d = (xy[j].0 - xy[i].0).hypot(xy[j].1 - xy[i].1);
+                if d > max_d {
+                    max_d = d;
+                }
+            }
+        }
+        max_d
     }
 
-    /// Steering vector phase difference `phi` (rad) for element 1 relative to element 0 at azimuth `az_deg` (0=N, 90=E).
-    fn steering_phi(&self, az_deg: f64) -> f64 {
-        let [(x0, y0), (x1, y1)] = self.elements_xy();
-        let dx = x1 - x0;
-        let dy = y1 - y0;
+    /// Steering vector `a_k(az)` for all `N` elements at azimuth `az_deg` (0=N, 90=E).
+    pub fn steering_vec(&self, az_deg: f64) -> Vec<C64> {
+        let xy = self.elements_xy();
         let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
         let az = az_deg.to_radians();
-        let proj = dx * az.sin() + dy * az.cos();
-        2.0 * PI * proj / lambda
+        let (sa, ca) = (az.sin(), az.cos());
+        let (x0, y0) = xy[0];
+        xy.iter()
+            .map(|&(x, y)| {
+                let proj = (x - x0) * sa + (y - y0) * ca;
+                C64::from_polar(1.0, 2.0 * PI * proj / lambda)
+            })
+            .collect()
     }
 
-    /// Generate a realistic 2-radio 160m CW + strong QRM block for offline simulator mode.
-    pub fn gen_sim_block(&mut self, n: usize, fs: f64) -> (Vec<C64>, Vec<C64>) {
-        let mut a = Vec::with_capacity(n);
-        let mut b = Vec::with_capacity(n);
-        let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
-        // DX CW signal at 45 deg, strong local QRM at 155 deg
-        let phi_dx = 2.0 * PI * self.spacing_m * (45.0f64.to_radians()).sin() / lambda;
-        let phi_qrm = 2.0 * PI * self.spacing_m * (155.0f64.to_radians()).sin() / lambda;
+    /// Generate a realistic N-element 160m CW (`45°`) + TWO independent QRM interferers (`155°` & `290°`).
+    pub fn gen_sim_block(&mut self, n_samples: usize, fs: f64) -> Vec<Vec<C64>> {
+        let n_ant = self.n_ant.max(1);
+        let a_dx = self.steering_vec(45.0);
+        let a_qrm1 = self.steering_vec(155.0);
+        let a_qrm2 = self.steering_vec(290.0);
+        let mut out = vec![Vec::with_capacity(n_samples); n_ant];
         let dt = 1.0 / fs;
 
-        for _ in 0..n {
+        for _ in 0..n_samples {
             let t = self.sim_t;
             self.sim_t += dt;
-            // Simple CW keying envelope ("CQ")
             let slot = ((t * 7.0) as u64) % 24;
             let key = matches!(slot, 0..=2 | 4 | 6..=8 | 10 | 14..=16 | 18..=20 | 22);
-            let dx_amp = if key { 0.14 } else { 0.0 };
-            let dx = C64::from_polar(dx_amp, 2.0 * PI * 35.0 * t);
-
-            // Strong wideband/harmonic local QRM at -110 Hz and +15 Hz
-            let qrm = C64::from_polar(0.38, 2.0 * PI * -110.0 * t)
-                .add(C64::from_polar(0.24, 2.0 * PI * 15.0 * t));
-
-            // Optional reference beacon at `ref_offset_hz`
+            let dx = C64::from_polar(if key { 0.14 } else { 0.0 }, 2.0 * PI * 35.0 * t);
+            let qrm1 = C64::from_polar(0.36, 2.0 * PI * -110.0 * t);
+            let qrm2 = C64::from_polar(0.26, 2.0 * PI * 140.0 * t);
             let ref_sig = if self.ref_track {
                 C64::from_polar(0.22, 2.0 * PI * self.ref_offset_hz * t)
             } else {
                 C64::default()
             };
 
-            let n1 = self.next_noise(0.03);
-            let n2 = self.next_noise(0.03);
-
-            let s0 = dx.add(qrm).add(ref_sig).add(n1);
-            let s1 = dx
-                .mul(C64::from_polar(1.0, phi_dx))
-                .add(qrm.mul(C64::from_polar(1.0, phi_qrm)))
-                .add(ref_sig.mul(C64::from_polar(1.0, 0.42)))
-                .add(n2);
-            a.push(s0);
-            b.push(s1);
+            for k in 0..n_ant {
+                let ref_ph = C64::from_polar(1.0, 0.37 * (k as f64));
+                let noise = self.next_noise(0.03);
+                let s = dx
+                    .mul(a_dx[k])
+                    .add(qrm1.mul(a_qrm1[k]))
+                    .add(qrm2.mul(a_qrm2[k]))
+                    .add(ref_sig.mul(ref_ph))
+                    .add(noise);
+                out[k].push(s);
+            }
         }
-        (a, b)
+        out
     }
 
     fn next_noise(&mut self, sigma: f64) -> C64 {
@@ -347,145 +468,214 @@ impl PhasedDsp {
         C64::new(u() * sigma, u() * sigma)
     }
 
-    /// Combine two aligned complex baseband blocks `(x0, x1)` and return:
-    /// `(combined_iq, demod_audio_at_out_rate)`.
-    pub fn process_block(&mut self, x0: &[C64], x1_raw: &[C64], fs: f64, out_rate: u32) -> (Vec<C64>, Vec<f32>) {
-        let n = x0.len().min(x1_raw.len());
+    /// Combine N aligned complex baseband channels and return `(combined_iq, demod_audio_at_out_rate)`.
+    pub fn process_block(&mut self, x_raw: &[Vec<C64>], fs: f64, out_rate: u32) -> (Vec<C64>, Vec<f32>) {
+        let m = x_raw.len();
+        if m == 0 {
+            return (Vec::new(), Vec::new());
+        }
+        if m != self.n_ant {
+            self.set_n_ant(m);
+        }
+        let n = x_raw.iter().map(|v| v.len()).min().unwrap_or(0);
         if n == 0 {
             return (Vec::new(), Vec::new());
         }
 
-        // 1. Optional Reference-Beacon cross-correlation phase/freq lock
-        let mut x1 = Vec::with_capacity(n);
-        if self.ref_track {
-            // Mix both channels by -ref_offset_hz and correlate
-            let mut acc = C64::default();
-            let mut p0 = 0.0;
-            let mut p1 = 0.0;
-            for i in 0..n {
-                let mix = C64::from_polar(1.0, -2.0 * PI * self.ref_offset_hz * (i as f64) / fs);
-                let r0 = x0[i].mul(mix);
-                let r1 = x1_raw[i].mul(mix);
-                acc = acc.add(r1.mul(r0.conj()));
-                p0 += r0.norm2();
-                p1 += r1.norm2();
+        // 1. Optional Reference-Beacon cross-correlation phase lock (element k -> element 0)
+        let mut x: Vec<Vec<C64>> = vec![Vec::with_capacity(n); m];
+        x[0].extend_from_slice(&x_raw[0][..n]);
+        if self.ref_track && m >= 2 {
+            let mut min_coh = 1.0f64;
+            for k in 1..m {
+                let mut acc = C64::default();
+                let mut p0 = 0.0;
+                let mut pk = 0.0;
+                for i in 0..n {
+                    let mix = C64::from_polar(1.0, -2.0 * PI * self.ref_offset_hz * (i as f64) / fs);
+                    let r0 = x_raw[0][i].mul(mix);
+                    let rk = x_raw[k][i].mul(mix);
+                    acc = acc.add(rk.mul(r0.conj()));
+                    p0 += r0.norm2();
+                    pk += rk.norm2();
+                }
+                let coh = acc.abs() / (p0 * pk + 1e-12).sqrt();
+                if coh < min_coh {
+                    min_coh = coh;
+                }
+                if coh > 0.35 {
+                    self.cal_phase_rad[k] = acc.arg();
+                }
+                let corr = C64::from_polar(1.0, -self.cal_phase_rad[k]);
+                for &s in &x_raw[k][..n] {
+                    x[k].push(s.mul(corr));
+                }
             }
-            let coh = acc.abs() / (p0 * p1 + 1e-12).sqrt();
-            self.cal_snr_db = (20.0 * (coh / (1.0 - coh.min(0.999) + 1e-4)).log10()).clamp(0.0, 45.0);
-            self.ref_locked = coh > 0.35;
-            if self.ref_locked {
-                self.cal_phase_rad = acc.arg();
-            }
-            let corr = C64::from_polar(1.0, -self.cal_phase_rad);
-            for &s in &x1_raw[..n] {
-                self.lo_phase = (self.lo_phase + 2.0 * PI * self.cal_df_hz / fs) % (2.0 * PI);
-                x1.push(s.mul(corr));
-            }
+            self.cal_snr_db = (20.0 * (min_coh / (1.0 - min_coh.min(0.999) + 1e-4)).log10()).clamp(0.0, 45.0);
+            self.ref_locked = min_coh > 0.35;
         } else {
             self.ref_locked = false;
-            x1.extend_from_slice(&x1_raw[..n]);
+            for k in 1..m {
+                x[k].extend_from_slice(&x_raw[k][..n]);
+            }
         }
 
-        // 2. Narrowband (~45 Hz) cursor cross-correlation around `cw_offset_hz` ->
-        //    drives both Cursor-Selective MRC and live arrival-azimuth estimation!
+        // 2. Narrowband (~45 Hz) cursor cross-correlation around `cw_offset_hz`
         let nb_alpha = (2.0 * PI * 45.0 / fs).clamp(0.02, 0.5);
         let dphi_nb = -2.0 * PI * self.cw_offset_hz / fs;
-        let mut r01_nb = C64::default();
-        let mut p0_nb = 0.0;
-        let mut p1_nb = 0.0;
+        let mut r0k_blk = vec![C64::default(); m];
+        let mut pk_nb = vec![0.0f64; m];
         for i in 0..n {
             self.nb_phase = (self.nb_phase + dphi_nb) % (2.0 * PI);
             let mix = C64::from_polar(1.0, self.nb_phase);
-            let s0 = x0[i].mul(mix);
-            let s1 = x1[i].mul(mix);
-            self.nb0_lpf = self.nb0_lpf.add(s0.sub(self.nb0_lpf).scale(nb_alpha));
-            self.nb1_lpf = self.nb1_lpf.add(s1.sub(self.nb1_lpf).scale(nb_alpha));
-            r01_nb = r01_nb.add(self.nb0_lpf.mul(self.nb1_lpf.conj()));
-            p0_nb += self.nb0_lpf.norm2();
-            p1_nb += self.nb1_lpf.norm2();
+            for k in 0..m {
+                let sk = x[k][i].mul(mix);
+                self.nb_lpf[k] = self.nb_lpf[k].add(sk.sub(self.nb_lpf[k]).scale(nb_alpha));
+                pk_nb[k] += self.nb_lpf[k].norm2();
+            }
+            let c0 = self.nb_lpf[0];
+            for k in 0..m {
+                r0k_blk[k] = r0k_blk[k].add(c0.mul(self.nb_lpf[k].conj()));
+            }
         }
-        self.nb_r01 = self.nb_r01.scale(0.75).add(r01_nb.scale(0.25));
-        let nb_coh = r01_nb.abs() / (p0_nb * p1_nb + 1e-12).sqrt();
-        // Estimate arrival azimuth(s) (primary + 2-element baseline mirror) from narrowband phase Δφ = arg(x1 * x0*)
-        self.sig_az_deg = if nb_coh > 0.25 {
-            let dphi_10 = self.nb_r01.conj().arg(); // phase of element 1 relative to element 0
-            let [(ex0, ey0), (ex1, ey1)] = self.elements_xy();
-            let dx = ex1 - ex0;
-            let dy = ey1 - ey0;
-            let d = dx.hypot(dy);
-            let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
-            let k_d = 2.0 * PI * d / lambda;
-            if k_d > 1e-3 {
-                let u = (dphi_10 / k_d).clamp(-1.0, 1.0);
-                let alpha = dx.atan2(dy); // baseline orientation (0=N, 90=E)
-                let delta = u.acos();
-                let norm_deg = |rad: f64| {
-                    let mut deg = rad.to_degrees() % 360.0;
-                    if deg < 0.0 {
-                        deg += 360.0;
+        for k in 0..m {
+            self.nb_r0k[k] = self.nb_r0k[k].scale(0.75).add(r0k_blk[k].scale(0.25));
+        }
+
+        // Estimate signal arrival azimuth from narrowband steering vector `v_nb[k] = conj(nb_r0k[k])`
+        let nb_coh = if m >= 2 {
+            r0k_blk[1].abs() / (pk_nb[0] * pk_nb[1] + 1e-12).sqrt()
+        } else {
+            0.0
+        };
+        self.sig_az = if m >= 2 && nb_coh > 0.25 {
+            if m >= 3 && self.layout != ArrayLayout::Line {
+                // 3+ non-collinear elements: true UNAMBIGUOUS 360-deg Bartlett spatial peak!
+                let mut v_nb: Vec<C64> = self.nb_r0k.iter().map(|c| {
+                    let a = c.abs().max(1e-12);
+                    c.conj().scale(1.0 / a)
+                }).collect();
+                v_nb[0] = C64::new(1.0, 0.0);
+                let mut best_az = 0.0f32;
+                let mut best_score = -1.0f64;
+                for deg in 0..360 {
+                    let a = self.steering_vec(deg as f64);
+                    let mut ip = C64::default();
+                    for k in 0..m {
+                        ip = ip.add(a[k].conj().mul(v_nb[k]));
                     }
-                    deg as f32
-                };
-                Some((norm_deg(alpha - delta), norm_deg(alpha + delta)))
+                    let sc = ip.norm2();
+                    if sc > best_score {
+                        best_score = sc;
+                        best_az = deg as f32;
+                    }
+                }
+                Some(SignalAzimuth::Unambiguous(best_az))
             } else {
-                None
+                // 2-element (or collinear) exact mirror pair
+                let dphi_10 = self.nb_r0k[1].conj().arg();
+                let xy = self.elements_xy();
+                let dx = xy[1].0 - xy[0].0;
+                let dy = xy[1].1 - xy[0].1;
+                let d = dx.hypot(dy);
+                let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
+                let k_d = 2.0 * PI * d / lambda;
+                if k_d > 1e-3 {
+                    let u = (dphi_10 / k_d).clamp(-1.0, 1.0);
+                    let alpha = dx.atan2(dy);
+                    let delta = u.acos();
+                    let norm_deg = |rad: f64| {
+                        let mut deg = rad.to_degrees() % 360.0;
+                        if deg < 0.0 {
+                            deg += 360.0;
+                        }
+                        deg as f32
+                    };
+                    Some(SignalAzimuth::MirrorPair(norm_deg(alpha - delta), norm_deg(alpha + delta)))
+                } else {
+                    None
+                }
             }
         } else {
             None
         };
 
-        // Compute 2x2 Hermitian covariance R (used for MVDR + live 360-deg Capon RDF!)
-        let mut r00 = 1e-4;
-        let mut r11 = 1e-4;
-        let mut r01 = C64::default();
-        for i in 0..n {
-            r00 += x0[i].norm2();
-            r11 += x1[i].norm2();
-            r01 = r01.add(x0[i].mul(x1[i].conj()));
-        }
+        // 3. Build N x N Hermitian covariance R + diagonal loading, and invert R^-1
+        let mut r_mat = vec![vec![C64::default(); m]; m];
         let inv_n = 1.0 / (n as f64);
-        r00 *= inv_n;
-        r11 *= inv_n;
-        r01 = r01.scale(inv_n);
-        let det = (r00 * r11 - r01.norm2()).max(1e-9);
+        for i in 0..m {
+            for j in 0..m {
+                let mut acc = C64::default();
+                for t in 0..n {
+                    acc = acc.add(x[i][t].mul(x[j][t].conj()));
+                }
+                r_mat[i][j] = acc.scale(inv_n);
+            }
+            r_mat[i][i].re += 1e-4;
+        }
+        let r_inv = invert_complex_matrix(&r_mat);
 
-        // Compute 2-element combining weights (w0, w1)
-        let (w0, w1) = match self.mode {
-            CombineMode::RadioA => (C64::new(1.0, 0.0), C64::new(0.0, 0.0)),
-            CombineMode::RadioB => (C64::new(0.0, 0.0), C64::new(1.0, 0.0)),
+        // 4. Compute N-element combining weights `w`
+        let mut w = vec![C64::default(); m];
+        match self.mode {
+            CombineMode::RadioA => {
+                w[0] = C64::new(1.0, 0.0);
+            }
+            CombineMode::RadioB => {
+                w[1.min(m - 1)] = C64::new(1.0, 0.0);
+            }
             CombineMode::Manual => {
                 let g = 10.0f64.powf(self.manual_gain_db / 20.0);
-                let ph = if self.polar_mode == PolarMode::Null {
-                    self.steering_phi(self.null_az_deg) + PI + self.manual_phase_deg.to_radians()
-                } else {
-                    self.manual_phase_deg.to_radians()
-                };
-                (C64::new(0.707, 0.0), C64::from_polar(0.707 * g, ph))
+                let a_null = self.steering_vec(self.null_az_deg);
+                w[0] = C64::new(1.0, 0.0);
+                for k in 1..m {
+                    let ph = if self.polar_mode == PolarMode::Null {
+                        -a_null[k].arg() + PI + self.manual_phase_deg.to_radians()
+                    } else {
+                        self.manual_phase_deg.to_radians() * (k as f64)
+                    };
+                    w[k] = C64::from_polar(g, ph);
+                }
             }
             CombineMode::Mrc => {
-                let ph = match self.mrc_target {
-                    MrcTarget::Cursor => self.nb_r01.arg(),
-                    MrcTarget::Azimuth => -self.steering_phi(self.steer_az_deg),
-                };
-                (C64::new(0.707, 0.0), C64::from_polar(0.707, ph))
+                match self.mrc_target {
+                    MrcTarget::Cursor => {
+                        for k in 0..m {
+                            w[k] = C64::from_polar(1.0, self.nb_r0k[k].arg());
+                        }
+                    }
+                    MrcTarget::Azimuth => {
+                        let a = self.steering_vec(self.steer_az_deg);
+                        for k in 0..m {
+                            w[k] = a[k].conj();
+                        }
+                    }
+                }
             }
             CombineMode::AutoNull | CombineMode::SteerNull => {
-                let (s0, s1) = if self.mode == CombineMode::SteerNull {
-                    let phi = self.steering_phi(self.steer_az_deg);
-                    (C64::new(1.0, 0.0), C64::from_polar(1.0, phi))
+                let s = if self.mode == CombineMode::SteerNull {
+                    self.steering_vec(self.steer_az_deg)
                 } else {
-                    (C64::new(1.0, 0.0), C64::new(0.0, 0.0))
+                    let mut e0 = vec![C64::default(); m];
+                    e0[0] = C64::new(1.0, 0.0);
+                    e0
                 };
-                let mut w0 = C64::new(r11, 0.0).mul(s0).sub(r01.mul(s1)).scale(1.0 / det);
-                let mut w1 = r01.conj().scale(-1.0).mul(s0).add(C64::new(r00, 0.0).mul(s1)).scale(1.0 / det);
-                let norm = (w0.norm2() + w1.norm2()).sqrt().max(1e-6);
-                w0 = w0.scale(1.0 / norm);
-                w1 = w1.scale(1.0 / norm);
-                (w0, w1)
+                // w_mvdr = R^-1 * s (with conjugate convention y = sum w_k * x_k -> w = (R^-1 s)^*)
+                for i in 0..m {
+                    let mut sum = C64::default();
+                    for j in 0..m {
+                        sum = sum.add(r_inv[i][j].mul(s[j]));
+                    }
+                    w[i] = sum.conj();
+                }
             }
-        };
+        }
+        let w_norm = w.iter().map(|c| c.norm2()).sum::<f64>().sqrt().max(1e-6);
+        for wk in &mut w {
+            *wk = wk.scale(1.0 / w_norm);
+        }
 
-        // Update 360-deg Array Factor Pattern & Capon RDF spatial spectrum (72 bins, 5 deg/bin)
+        // 5. Update 360-deg Array Factor Pattern & Capon RDF spatial spectrum (72 bins, 5 deg/bin)
         let mut pat_raw = [0.0f64; 72];
         let mut pat_max = 1e-6f64;
         let mut rdf_raw = [0.0f64; 72];
@@ -493,19 +683,26 @@ impl PhasedDsp {
         let mut rdf_max = 1e-9f64;
         for k in 0..72 {
             let az = (k as f64) * 5.0;
-            let phi = self.steering_phi(az);
-            let a1 = C64::from_polar(1.0, phi);
-            // Array gain |w0*1 + w1*a1|
-            let resp = w0.add(w1.mul(a1)).abs();
-            pat_raw[k] = resp;
-            if resp > pat_max {
-                pat_max = resp;
+            let a = self.steering_vec(az);
+            let mut resp = C64::default();
+            for i in 0..m {
+                resp = resp.add(w[i].mul(a[i]));
             }
-            // Capon RDF: 1 / (a^H R^-1 a)
-            let inv_a0 = C64::new(r11, 0.0).sub(r01.mul(a1)).scale(1.0 / det);
-            let inv_a1 = r01.conj().scale(-1.0).add(C64::new(r00, 0.0).mul(a1)).scale(1.0 / det);
-            let denom = (inv_a0.re + a1.conj().mul(inv_a1).re).max(1e-9);
-            let p_capon = (1.0 / denom).log10();
+            let r_abs = resp.abs();
+            pat_raw[k] = r_abs;
+            if r_abs > pat_max {
+                pat_max = r_abs;
+            }
+            // Capon RDF: 1 / Re(a^H * R^-1 * a)
+            let mut denom = 0.0f64;
+            for i in 0..m {
+                let mut row_s = C64::default();
+                for j in 0..m {
+                    row_s = row_s.add(r_inv[i][j].mul(a[j]));
+                }
+                denom += a[i].conj().mul(row_s).re;
+            }
+            let p_capon = (1.0 / denom.max(1e-9)).log10();
             rdf_raw[k] = p_capon;
             if p_capon < rdf_min {
                 rdf_min = p_capon;
@@ -520,23 +717,26 @@ impl PhasedDsp {
             self.rdf_norm[k] = ((rdf_raw[k] - rdf_min) / rdf_span).clamp(0.0, 1.0) as f32;
         }
 
+        // 6. Combine channels & demodulate CW audio
         let mut y = Vec::with_capacity(n);
         let mut p0_sum = 0.0;
         let mut py_sum = 0.0;
-        for i in 0..n {
-            p0_sum += x0[i].norm2();
-            let yi = x0[i].mul(w0).add(x1[i].mul(w1));
-            py_sum += yi.norm2();
-            y.push(yi);
+        for t in 0..n {
+            p0_sum += x[0][t].norm2();
+            let mut yt = C64::default();
+            for k in 0..m {
+                yt = yt.add(w[k].mul(x[k][t]));
+            }
+            py_sum += yt.norm2();
+            y.push(yt);
         }
         let delta_db = 10.0 * ((py_sum + 1e-12) / (p0_sum + 1e-12)).log10();
         self.floor_delta_db = 0.8 * self.floor_delta_db + 0.2 * (delta_db as f32);
-        // Slow AGC locked to Radio 0 RMS so deep phased nulls remain audibly deep!
+
         let blk_rms = (p0_sum / (n as f64)).sqrt().max(1e-4);
         self.agc_rms = 0.92 * self.agc_rms + 0.08 * blk_rms;
         let audio_gain = (0.18 / self.agc_rms).clamp(0.1, 12.0);
 
-        // 3. Demodulate complex baseband `y` -> real audio at `out_rate` Hz (CW pitch shifted)
         let out_n = ((n as f64) * (out_rate as f64) / fs).round() as usize;
         let mut audio = Vec::with_capacity(out_n);
         let alpha = (2.0 * PI * 180.0 / fs).clamp(0.05, 0.8);

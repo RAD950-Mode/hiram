@@ -1,9 +1,9 @@
 //! Hiram Phased RX — Cross-Platform Native Rust Desktop App (`eframe` / `egui` + `cpal` + CAT).
 //!
-//! 3-column RF-instrument console with full visual & operational parity with the web UI:
-//! - Left: Phased Nodes + inline `PNT / AGC / CLIP! / BATT` telemetry, Rig CAT VFO Tracking, Stereo Audio Mixer
+//! General N-element (`2..=8`) RF-instrument console:
+//! - Left: Phased Nodes (`R1..R4+` or `Sim 2 / Sim 3 / Sim 4`) + inline `PNT / AGC / CLIP! / BATT`, CAT VFO Tracking, Stereo Audio Mixer
 //! - Center: Panafall Floor/Range/Auto-Fit + Floor Δ dB, click-to-tune Dual-Trace Spectrum, Scrolling Waterfall
-//! - Right: Interactive 360° Polar Pattern & Capon RDF Radar, Beam/Null & DX presets, Operating Modes, 2D Array Map
+//! - Right: Interactive 360° Polar Pattern & Capon RDF Radar, Unambiguous Signal Azimuth (3+ radios), Operating Modes, 2D Array Map
 
 mod audio;
 mod cat;
@@ -19,13 +19,13 @@ use std::time::{Duration, Instant};
 use audio::{AudioEngine, AudioRouting};
 use cat::{CatBackendKind, CatConfig, CatReading, CatTracker};
 use clap::Parser;
-use dsp::{power_spectrum_db, ArrayLayout, CombineMode, MrcTarget, PhasedDsp, PolarMode, C64};
+use dsp::{power_spectrum_db, ArrayLayout, CombineMode, MrcTarget, PhasedDsp, PolarMode, SignalAzimuth, C64};
 use eframe::egui;
 use ferrite_core::phased::{FLAG_AGC_FIXED, FLAG_CLIPPED, FLAG_GPS_STAT, FLAG_TX_BLANK};
 use link::HiramNodeLink;
 
 #[derive(Parser, Debug)]
-#[command(name = "hiram-phased", about = "Cross-platform Hiram Phased-Array HF Receiver")]
+#[command(name = "hiram-phased", about = "Cross-platform Hiram N-Element Phased-Array HF Receiver")]
 struct Cli {
     /// Serial or tcp:host:port targets for Hiram RT-950 Pro nodes (empty = Simulator)
     #[arg(long, num_args = 0..)]
@@ -39,6 +39,9 @@ struct Cli {
     /// I/Q sample rate (250, 500, or 1000 sps)
     #[arg(long, default_value_t = 1000)]
     rate: u16,
+    /// Number of simulated radios when no --ports are given (2, 3, or 4)
+    #[arg(long, default_value_t = 4)]
+    sim_radios: usize,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -68,8 +71,23 @@ impl NodeTelemetry {
     }
 }
 
+fn make_sim_nodes(n: usize) -> Vec<NodeTelemetry> {
+    (0..n)
+        .map(|k| NodeTelemetry {
+            port: format!("SIM-R{}", k + 1),
+            pnt_fix: 3,
+            pnt_sats: (11 - (k as u8 % 3)),
+            agc_fixed: true,
+            gps_stat: true,
+            batt_pct: 96u8.saturating_sub(k as u8 * 4),
+            ..Default::default()
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 struct SharedSnapshot {
+    n_ant: usize,
     freq_hz: u32,
     rate_hz: u16,
     mode: CombineMode,
@@ -82,8 +100,8 @@ struct SharedSnapshot {
     effective_spacing_m: f64,
     gps_ready: bool,
     gps_epochs: u32,
-    elements_xy: [(f64, f64); 2],
-    sig_az_deg: Option<(f32, f32)>,
+    elements_xy: Vec<(f64, f64)>,
+    sig_az: Option<SignalAzimuth>,
     ref_locked: bool,
     ref_snr_db: f64,
     floor_delta_db: f32,
@@ -97,7 +115,8 @@ struct SharedSnapshot {
 }
 
 enum WorkerCmd {
-    Connect { ports: Vec<String>, sim: bool },
+    ConnectLive(Vec<String>),
+    SetSim(usize),
     Tune(u32),
     SetRate(u16),
     SetMode(CombineMode),
@@ -112,6 +131,24 @@ enum WorkerCmd {
     ResetGps,
 }
 
+fn compute_enu(sum_lat: &[f64], sum_lon: &[f64], cnt: &[u32]) -> Option<(Vec<(f64, f64)>, u32)> {
+    let n = cnt.len();
+    if n < 2 || cnt.iter().any(|&c| c == 0) {
+        return None;
+    }
+    let lats: Vec<f64> = (0..n).map(|k| sum_lat[k] / cnt[k] as f64).collect();
+    let lons: Vec<f64> = (0..n).map(|k| sum_lon[k] / cnt[k] as f64).collect();
+    let mlat = lats.iter().sum::<f64>() / n as f64;
+    let mlon = lons.iter().sum::<f64>() / n as f64;
+    let m_per_lat = 111_132.0;
+    let m_per_lon = 111_320.0 * mlat.to_radians().cos();
+    let xy = (0..n)
+        .map(|k| ((lons[k] - mlon) * m_per_lon, (lats[k] - mlat) * m_per_lat))
+        .collect();
+    let min_ep = cnt.iter().copied().min().unwrap_or(0);
+    Some((xy, min_ep))
+}
+
 fn spawn_worker(
     cli: &Cli,
     shared: Arc<Mutex<SharedSnapshot>>,
@@ -122,17 +159,19 @@ fn spawn_worker(
     let init_freq = cli.freq;
     let init_center = cli.center;
     let init_rate = cli.rate;
+    let init_sim_n = cli.sim_radios.clamp(2, 4);
 
     thread::spawn(move || {
-        let mut dsp = PhasedDsp::new();
-        dsp.freq_hz = init_freq as f64;
         let mut sim = init_ports.is_empty();
+        let init_n = if sim { init_sim_n } else { init_ports.len().clamp(1, 8) };
+        let mut dsp = PhasedDsp::new(init_n);
+        dsp.freq_hz = init_freq as f64;
         let center_hz = init_center;
         let mut rate_hz = init_rate;
         let mut freq_hz = init_freq;
         let mut nodes: Vec<HiramNodeLink> = Vec::new();
         let mut prev_seq: Vec<Option<u16>> = Vec::new();
-        let mut bufs: Vec<Vec<C64>> = vec![Vec::new(), Vec::new()];
+        let mut bufs: Vec<Vec<C64>> = vec![Vec::new(); init_n];
         let mut hist_raw: VecDeque<C64> = VecDeque::with_capacity(512);
         let mut hist_out: VecDeque<C64> = VecDeque::with_capacity(512);
         let mut cat_cfg = CatConfig::default();
@@ -141,17 +180,21 @@ fn spawn_worker(
         let mut last_cat_freq: Option<u64> = None;
         let mut last_status_push = Instant::now();
         let mut last_gps_poll = Instant::now() - Duration::from_secs(5);
-        let mut gps_sum_lat = [0.0f64; 2];
-        let mut gps_sum_lon = [0.0f64; 2];
-        let mut gps_cnt = [0u32; 2];
+        let mut gps_sum_lat = vec![0.0f64; init_n];
+        let mut gps_sum_lon = vec![0.0f64; init_n];
+        let mut gps_cnt = vec![0u32; init_n];
 
         let connect_live = |ports: &[String],
                             freq_hz: u32,
                             center_hz: u16,
                             rate_hz: u16,
+                            dsp: &mut PhasedDsp,
                             nodes: &mut Vec<HiramNodeLink>,
                             prev_seq: &mut Vec<Option<u16>>,
                             bufs: &mut Vec<Vec<C64>>,
+                            gps_sum_lat: &mut Vec<f64>,
+                            gps_sum_lon: &mut Vec<f64>,
+                            gps_cnt: &mut Vec<u32>,
                             shared: &Arc<Mutex<SharedSnapshot>>| {
             for n in nodes.iter_mut() {
                 n.stop_stream();
@@ -177,8 +220,19 @@ fn spawn_worker(
                     });
                 }
             }
+            let n = nodes.len().max(1);
+            dsp.set_n_ant(n);
+            *gps_sum_lat = vec![0.0; n];
+            *gps_sum_lon = vec![0.0; n];
+            *gps_cnt = vec![0; n];
             if let Ok(mut st) = shared.lock() {
+                st.n_ant = n;
+                st.layout = dsp.layout;
                 st.nodes = tels;
+                st.gps_ready = false;
+                st.gps_epochs = 0;
+                st.elements_xy = dsp.elements_xy();
+                st.effective_spacing_m = dsp.effective_spacing_m();
             }
         };
 
@@ -188,9 +242,13 @@ fn spawn_worker(
                 freq_hz,
                 center_hz,
                 rate_hz,
+                &mut dsp,
                 &mut nodes,
                 &mut prev_seq,
                 &mut bufs,
+                &mut gps_sum_lat,
+                &mut gps_sum_lon,
+                &mut gps_cnt,
                 &shared,
             );
         }
@@ -198,46 +256,45 @@ fn spawn_worker(
         loop {
             while let Ok(cmd) = rx.try_recv() {
                 match cmd {
-                    WorkerCmd::Connect { ports, sim: want_sim } => {
-                        sim = want_sim || ports.is_empty();
-                        if sim {
-                            for n in nodes.iter_mut() {
-                                n.stop_stream();
-                            }
-                            nodes.clear();
-                            if let Ok(mut st) = shared.lock() {
-                                st.nodes = vec![
-                                    NodeTelemetry {
-                                        port: "SIM-R1".into(),
-                                        pnt_fix: 3,
-                                        pnt_sats: 11,
-                                        agc_fixed: true,
-                                        gps_stat: true,
-                                        batt_pct: 96,
-                                        ..Default::default()
-                                    },
-                                    NodeTelemetry {
-                                        port: "SIM-R2".into(),
-                                        pnt_fix: 3,
-                                        pnt_sats: 10,
-                                        agc_fixed: true,
-                                        gps_stat: true,
-                                        batt_pct: 91,
-                                        ..Default::default()
-                                    },
-                                ];
-                            }
-                        } else {
+                    WorkerCmd::ConnectLive(ports) => {
+                        if !ports.is_empty() {
+                            sim = false;
                             connect_live(
                                 &ports,
                                 freq_hz,
                                 center_hz,
                                 rate_hz,
+                                &mut dsp,
                                 &mut nodes,
                                 &mut prev_seq,
                                 &mut bufs,
+                                &mut gps_sum_lat,
+                                &mut gps_sum_lon,
+                                &mut gps_cnt,
                                 &shared,
                             );
+                        }
+                    }
+                    WorkerCmd::SetSim(n_sim) => {
+                        sim = true;
+                        let n = n_sim.clamp(2, 8);
+                        for node in nodes.iter_mut() {
+                            node.stop_stream();
+                        }
+                        nodes.clear();
+                        dsp.set_n_ant(n);
+                        gps_sum_lat = vec![0.0; n];
+                        gps_sum_lon = vec![0.0; n];
+                        gps_cnt = vec![0; n];
+                        last_gps_poll = Instant::now() - Duration::from_secs(5);
+                        if let Ok(mut st) = shared.lock() {
+                            st.n_ant = n;
+                            st.layout = dsp.layout;
+                            st.nodes = make_sim_nodes(n);
+                            st.gps_ready = false;
+                            st.gps_epochs = 0;
+                            st.elements_xy = dsp.elements_xy();
+                            st.effective_spacing_m = dsp.effective_spacing_m();
                         }
                     }
                     WorkerCmd::Tune(f) => {
@@ -288,6 +345,7 @@ fn spawn_worker(
                         if let Ok(mut st) = shared.lock() {
                             st.layout = lay;
                             st.elements_xy = dsp.elements_xy();
+                            st.effective_spacing_m = dsp.effective_spacing_m();
                         }
                     }
                     WorkerCmd::SetManual { phase_deg, gain_db } => {
@@ -303,6 +361,7 @@ fn spawn_worker(
                             st.null_az_deg = null_az_deg;
                             st.spacing_m = spacing_m;
                             st.elements_xy = dsp.elements_xy();
+                            st.effective_spacing_m = dsp.effective_spacing_m();
                         }
                     }
                     WorkerCmd::SetCw { offset_hz, pitch_hz } => {
@@ -319,9 +378,10 @@ fn spawn_worker(
                         last_cat_freq = None;
                     }
                     WorkerCmd::ResetGps => {
-                        gps_sum_lat = [0.0; 2];
-                        gps_sum_lon = [0.0; 2];
-                        gps_cnt = [0; 2];
+                        let n = dsp.n_ant;
+                        gps_sum_lat = vec![0.0; n];
+                        gps_sum_lon = vec![0.0; n];
+                        gps_cnt = vec![0; n];
                         dsp.gps_xy = None;
                         if let Ok(mut st) = shared.lock() {
                             st.gps_ready = false;
@@ -333,7 +393,7 @@ fn spawn_worker(
                 }
             }
 
-            // Poll Main Transceiver CAT VFO (~4 Hz) and auto-QSY array nodes
+            // Poll Main Transceiver CAT VFO (~4 Hz) and auto-QSY all array nodes
             if last_cat_poll.elapsed() >= Duration::from_millis(250) {
                 last_cat_poll = Instant::now();
                 let reading = cat.poll();
@@ -369,50 +429,46 @@ fn spawn_worker(
             let blk_n = if rate_hz >= 1000 { 64 } else { 32 };
             let out_rate = mixer.out_rate.load(std::sync::atomic::Ordering::Relaxed);
 
-            let (x0, x1) = if sim {
+            let x_blk: Vec<Vec<C64>> = if sim {
                 let t0 = Instant::now();
                 if last_gps_poll.elapsed() >= Duration::from_secs(2) {
                     last_gps_poll = Instant::now();
-                    // Simulated 2-radio GPS survey (~38.4 m baseline oriented ~18 deg NE-SW)
+                    // Simulated N-radio GPS survey (rotated slightly off cardinal axes)
                     let base_lat = 41.79618f64;
                     let base_lon = -87.59527f64;
-                    let d_lat = 12.0 / 111_132.0;
-                    let d_lon = 36.5 / (111_320.0 * base_lat.to_radians().cos());
-                    let coords = [(base_lat, base_lon), (base_lat + d_lat, base_lon + d_lon)];
-                    for k in 0..2 {
-                        gps_sum_lat[k] += coords[k].0;
-                        gps_sum_lon[k] += coords[k].1;
+                    let m_per_lat = 111_132.0;
+                    let m_per_lon = 111_320.0 * base_lat.to_radians().cos();
+                    let nom_xy = dsp.elements_xy();
+                    let rot = 14.0f64.to_radians();
+                    let (sr, cr) = (rot.sin(), rot.cos());
+                    for k in 0..dsp.n_ant.min(gps_cnt.len()) {
+                        let (nx, ny) = nom_xy[k];
+                        let rx = nx * cr - ny * sr;
+                        let ry = nx * sr + ny * cr;
+                        gps_sum_lat[k] += base_lat + ry / m_per_lat;
+                        gps_sum_lon[k] += base_lon + rx / m_per_lon;
                         gps_cnt[k] += 1;
                     }
-                    let lat0 = gps_sum_lat[0] / gps_cnt[0] as f64;
-                    let lon0 = gps_sum_lon[0] / gps_cnt[0] as f64;
-                    let lat1 = gps_sum_lat[1] / gps_cnt[1] as f64;
-                    let lon1 = gps_sum_lon[1] / gps_cnt[1] as f64;
-                    let mlat = 0.5 * (lat0 + lat1);
-                    let mlon = 0.5 * (lon0 + lon1);
-                    let m_per_lat = 111_132.0;
-                    let m_per_lon = 111_320.0 * mlat.to_radians().cos();
-                    dsp.gps_xy = Some([
-                        ((lon0 - mlon) * m_per_lon, (lat0 - mlat) * m_per_lat),
-                        ((lon1 - mlon) * m_per_lon, (lat1 - mlat) * m_per_lat),
-                    ]);
-                    if let Ok(mut st) = shared.lock() {
-                        st.gps_ready = true;
-                        st.gps_epochs = gps_cnt[0].min(gps_cnt[1]);
+                    if let Some((xy, ep)) = compute_enu(&gps_sum_lat, &gps_sum_lon, &gps_cnt) {
+                        dsp.gps_xy = Some(xy);
+                        if let Ok(mut st) = shared.lock() {
+                            st.gps_ready = true;
+                            st.gps_epochs = ep;
+                        }
                     }
                 }
-                let pair = dsp.gen_sim_block(blk_n, fs);
+                let blk = dsp.gen_sim_block(blk_n, fs);
                 if let Ok(mut st) = shared.lock() {
                     for n_st in st.nodes.iter_mut() {
                         n_st.packets += (blk_n / 32).max(1) as u64;
-                        n_st.rms = 0.42;
+                        n_st.rms = 0.44;
                     }
                 }
                 let target = Duration::from_secs_f64(blk_n as f64 / fs);
                 if let Some(rem) = target.checked_sub(t0.elapsed()) {
                     thread::sleep(rem);
                 }
-                pair
+                blk
             } else if nodes.is_empty() {
                 thread::sleep(Duration::from_millis(50));
                 continue;
@@ -426,26 +482,15 @@ fn spawn_worker(
                 for (idx, nl) in nodes.iter_mut().enumerate() {
                     let (pkts, gps_fix) = nl.drain_packets();
                     if let Some(gf) = gps_fix {
-                        if idx < 2 && (gf.kind == 2 || gf.kind == 3) {
+                        if idx < gps_cnt.len() && (gf.kind == 2 || gf.kind == 3) {
                             gps_sum_lat[idx] += gf.lat_deg;
                             gps_sum_lon[idx] += gf.lon_deg;
                             gps_cnt[idx] += 1;
-                            if gps_cnt[0] > 0 && gps_cnt[1] > 0 {
-                                let lat0 = gps_sum_lat[0] / gps_cnt[0] as f64;
-                                let lon0 = gps_sum_lon[0] / gps_cnt[0] as f64;
-                                let lat1 = gps_sum_lat[1] / gps_cnt[1] as f64;
-                                let lon1 = gps_sum_lon[1] / gps_cnt[1] as f64;
-                                let mlat = 0.5 * (lat0 + lat1);
-                                let mlon = 0.5 * (lon0 + lon1);
-                                let m_per_lat = 111_132.0;
-                                let m_per_lon = 111_320.0 * mlat.to_radians().cos();
-                                dsp.gps_xy = Some([
-                                    ((lon0 - mlon) * m_per_lon, (lat0 - mlat) * m_per_lat),
-                                    ((lon1 - mlon) * m_per_lon, (lat1 - mlat) * m_per_lat),
-                                ]);
+                            if let Some((xy, ep)) = compute_enu(&gps_sum_lat, &gps_sum_lon, &gps_cnt) {
+                                dsp.gps_xy = Some(xy);
                                 if let Ok(mut st) = shared.lock() {
                                     st.gps_ready = true;
-                                    st.gps_epochs = gps_cnt[0].min(gps_cnt[1]);
+                                    st.gps_epochs = ep;
                                 }
                             }
                         }
@@ -480,11 +525,12 @@ fn spawn_worker(
                 }
                 if last_status_push.elapsed() >= Duration::from_secs(1) {
                     last_status_push = Instant::now();
-                    for nl in nodes.iter_mut() {
+                    for (idx, nl) in nodes.iter_mut().enumerate() {
+                        let df = dsp.cal_df_hz.get(idx).copied().unwrap_or(0.0);
                         nl.push_status(
                             dsp.ref_locked,
                             dsp.ref_track && !dsp.ref_locked,
-                            (dsp.cal_df_hz * 10.0) as i16,
+                            (df * 10.0) as i16,
                             dsp.cal_snr_db as u8,
                         );
                     }
@@ -493,31 +539,30 @@ fn spawn_worker(
                     thread::sleep(Duration::from_millis(4));
                     continue;
                 }
-                let a: Vec<C64> = bufs[0].drain(..blk_n).collect();
-                let b: Vec<C64> = if bufs.len() >= 2 {
-                    bufs[1].drain(..blk_n).collect()
-                } else {
-                    a.clone()
-                };
-                for (idx, v) in [&a, &b].iter().enumerate() {
+                let mut chs = Vec::with_capacity(bufs.len());
+                for (idx, b) in bufs.iter_mut().enumerate() {
+                    let v: Vec<C64> = b.drain(..blk_n).collect();
                     let rms = (v.iter().map(|c| c.norm2()).sum::<f64>() / v.len().max(1) as f64).sqrt() as f32;
                     if let Ok(mut st) = shared.lock() {
                         if let Some(nt) = st.nodes.get_mut(idx) {
                             nt.rms = rms;
                         }
                     }
+                    chs.push(v);
                 }
-                (a, b)
+                chs
             };
 
-            let (y, audio_samples) = dsp.process_block(&x0, &x1, fs, out_rate);
+            let (y, audio_samples) = dsp.process_block(&x_blk, fs, out_rate);
             mixer.push_array_samples(&audio_samples);
 
-            for &s in &x0 {
-                if hist_raw.len() >= 256 {
-                    hist_raw.pop_front();
+            if let Some(ch0) = x_blk.first() {
+                for &s in ch0 {
+                    if hist_raw.len() >= 256 {
+                        hist_raw.pop_front();
+                    }
+                    hist_raw.push_back(s);
                 }
-                hist_raw.push_back(s);
             }
             for &s in &y {
                 if hist_out.len() >= 256 {
@@ -545,7 +590,7 @@ fn spawn_worker(
                     st.rdf_norm = dsp.rdf_norm;
                     st.elements_xy = dsp.elements_xy();
                     st.effective_spacing_m = dsp.effective_spacing_m();
-                    st.sig_az_deg = dsp.sig_az_deg;
+                    st.sig_az = dsp.sig_az;
                 }
             }
         }
@@ -557,8 +602,7 @@ struct HiramPhasedApp {
     tx: std::sync::mpsc::Sender<WorkerCmd>,
     shared: Arc<Mutex<SharedSnapshot>>,
     audio: AudioEngine,
-    port_a: String,
-    port_b: String,
+    port_inputs: [String; 4],
     serial_ports: Vec<String>,
     input_devices: Vec<String>,
     output_devices: Vec<String>,
@@ -589,12 +633,17 @@ impl HiramPhasedApp {
         input_devices.extend(audio::list_input_devices());
         let mut output_devices = vec!["(Default)".to_string()];
         output_devices.extend(audio::list_output_devices());
+        let port_inputs = [
+            cli.ports.first().cloned().unwrap_or_default(),
+            cli.ports.get(1).cloned().unwrap_or_default(),
+            cli.ports.get(2).cloned().unwrap_or_default(),
+            cli.ports.get(3).cloned().unwrap_or_default(),
+        ];
         Self {
             tx,
             shared,
             audio,
-            port_a: cli.ports.first().cloned().unwrap_or_default(),
-            port_b: cli.ports.get(1).cloned().unwrap_or_default(),
+            port_inputs,
             serial_ports: link::list_serial_ports(),
             input_devices,
             output_devices,
@@ -640,7 +689,6 @@ impl HiramPhasedApp {
         p.rect_filled(rect, 8.0, egui::Color32::from_rgb(8, 12, 20));
         p.rect_stroke(rect, 8.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(30, 42, 64)), egui::StrokeKind::Inside);
 
-        // Only allow clicking/dragging the handle when the active operating mode is steerable!
         if steerable && (resp.clicked() || resp.dragged()) {
             if let Some(pos) = resp.interact_pointer_pos() {
                 let dx = pos.x - c.x;
@@ -662,7 +710,6 @@ impl HiramPhasedApp {
             }
         }
 
-        // Concentric dB rings (-10, -20, -30 dB) & crosshairs
         let grid_col = egui::Color32::from_rgb(30, 45, 68);
         for frac in [0.33f32, 0.66, 1.0] {
             p.circle_stroke(c, rad * frac, egui::Stroke::new(1.0_f32, grid_col));
@@ -672,7 +719,6 @@ impl HiramPhasedApp {
             let end = egui::pos2(c.x + rad * a.sin(), c.y - rad * a.cos());
             p.line_segment([c, end], egui::Stroke::new(1.0_f32, grid_col));
         }
-        // Compass labels
         for (lbl, deg) in [("N", 0.0f32), ("E", 90.0), ("S", 180.0), ("W", 270.0)] {
             let a = deg.to_radians();
             let pos = egui::pos2(c.x + (rad + 12.0) * a.sin(), c.y - (rad + 12.0) * a.cos());
@@ -700,19 +746,14 @@ impl HiramPhasedApp {
             egui::Stroke::new(1.6_f32, egui::Color32::from_rgba_unmultiplied(245, 158, 11, 180)),
         ));
 
-        // 2. Active Array Factor Pattern polygon (cyan)
-        let mut pat_pts = Vec::with_capacity(72);
+        // 2. Active Array Factor Pattern (cyan)
+        let mut pat_pts = Vec::with_capacity(73);
         for k in 0..72 {
             let a = (k as f32 * 5.0).to_radians();
             let norm = ((snap.pattern_db[k] + 30.0) / 30.0).clamp(0.02, 1.0);
             let r = rad * norm;
             pat_pts.push(egui::pos2(c.x + r * a.sin(), c.y - r * a.cos()));
         }
-        p.add(egui::Shape::convex_polygon(
-            pat_pts.clone(),
-            egui::Color32::from_rgba_unmultiplied(56, 189, 248, 36),
-            egui::Stroke::NONE,
-        ));
         if let Some(&first) = pat_pts.first() {
             pat_pts.push(first);
         }
@@ -721,26 +762,43 @@ impl HiramPhasedApp {
             egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(56, 189, 248)),
         ));
 
-        // 3. Estimated arrival azimuth(s) of the signal under the CW Hz cursor (magenta markers + 2-element mirror)
-        if let Some((az1, az2)) = snap.sig_az_deg {
+        // 3. Estimated arrival azimuth of the signal under CW Hz cursor (magenta)
+        if let Some(sig) = snap.sig_az {
             let sig_col = egui::Color32::from_rgb(232, 121, 249);
-            for (idx, az) in [az1, az2].iter().enumerate() {
-                let a = az.to_radians();
-                let pt = egui::pos2(c.x + rad * a.sin(), c.y - rad * a.cos());
-                let stroke = egui::Stroke::new(if idx == 0 { 1.6_f32 } else { 1.0_f32 }, sig_col);
-                p.line_segment([c, pt], stroke);
-                p.circle_stroke(pt, 4.5, stroke);
+            match sig {
+                SignalAzimuth::Unambiguous(az) => {
+                    let a = az.to_radians();
+                    let pt = egui::pos2(c.x + rad * a.sin(), c.y - rad * a.cos());
+                    p.line_segment([c, pt], egui::Stroke::new(2.0_f32, sig_col));
+                    p.circle_filled(pt, 4.5, sig_col);
+                    p.text(
+                        egui::pos2(rect.left() + 8.0, rect.bottom() - 6.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        format!("SIG AZ: {:03.0}° ({}-el TRUE)", az, snap.n_ant),
+                        egui::FontId::monospace(10.0),
+                        sig_col,
+                    );
+                }
+                SignalAzimuth::MirrorPair(az1, az2) => {
+                    for (idx, az) in [az1, az2].iter().enumerate() {
+                        let a = az.to_radians();
+                        let pt = egui::pos2(c.x + rad * a.sin(), c.y - rad * a.cos());
+                        let stroke = egui::Stroke::new(if idx == 0 { 1.6_f32 } else { 1.0_f32 }, sig_col);
+                        p.line_segment([c, pt], stroke);
+                        p.circle_stroke(pt, 4.5, stroke);
+                    }
+                    p.text(
+                        egui::pos2(rect.left() + 8.0, rect.bottom() - 6.0),
+                        egui::Align2::LEFT_BOTTOM,
+                        format!("SIG AZ: {:03.0}° / {:03.0}° (mirror)", az1, az2),
+                        egui::FontId::monospace(10.0),
+                        sig_col,
+                    );
+                }
             }
-            p.text(
-                egui::pos2(rect.left() + 8.0, rect.bottom() - 6.0),
-                egui::Align2::LEFT_BOTTOM,
-                format!("SIG AZ: {:03.0}° / {:03.0}° (2-el)", az1, az2),
-                egui::FontId::monospace(10.0),
-                sig_col,
-            );
         }
 
-        // 4. Active Beam (emerald) / Null (red) azimuth vector — ONLY shown when mode is steerable!
+        // 4. Active Beam (emerald) / Null (red) azimuth handle — ONLY when steerable!
         if steerable {
             let (az_deg, vec_col, tag) = if snap.mode == CombineMode::SteerNull || snap.mode == CombineMode::Mrc {
                 (self.steer_az_deg as f32, egui::Color32::from_rgb(16, 185, 129), "BEAM")
@@ -784,7 +842,7 @@ impl HiramPhasedApp {
     }
 
     fn draw_array_map(&self, ui: &mut egui::Ui, snap: &SharedSnapshot) {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(268.0, 118.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(268.0, 122.0), egui::Sense::hover());
         let p = ui.painter_at(rect);
         let c = rect.center();
         p.rect_filled(rect, 6.0, egui::Color32::from_rgb(8, 12, 20));
@@ -799,34 +857,45 @@ impl HiramPhasedApp {
             .iter()
             .map(|(x, y)| x.abs().max(y.abs()))
             .fold(10.0f64, f64::max);
-        let scale = ((rect.width().min(rect.height()) * 0.36) as f64) / max_coord;
+        let scale = ((rect.width().min(rect.height()) * 0.34) as f64) / max_coord;
 
-        let mut pts = Vec::new();
-        for (idx, &(x, y)) in snap.elements_xy.iter().enumerate() {
-            let pt = egui::pos2(c.x + (x * scale) as f32, c.y - (y * scale) as f32);
-            pts.push(pt);
-            let col = if idx == 0 {
-                egui::Color32::from_rgb(56, 189, 248)
-            } else {
-                egui::Color32::from_rgb(20, 184, 166)
-            };
-            p.circle_filled(pt, 5.5, col);
+        let colors = [
+            egui::Color32::from_rgb(56, 189, 248),
+            egui::Color32::from_rgb(20, 184, 166),
+            egui::Color32::from_rgb(168, 85, 247),
+            egui::Color32::from_rgb(245, 158, 11),
+        ];
+        let mut pts = Vec::with_capacity(snap.elements_xy.len());
+        for &(x, y) in &snap.elements_xy {
+            pts.push(egui::pos2(c.x + (x * scale) as f32, c.y - (y * scale) as f32));
+        }
+        // Draw connecting polygon/baseline
+        if pts.len() >= 2 {
+            let line_col = egui::Color32::from_rgb(71, 85, 105);
+            for i in 0..pts.len() {
+                let next = (i + 1) % pts.len();
+                if pts.len() == 2 && i == 1 {
+                    break;
+                }
+                p.line_segment([pts[i], pts[next]], egui::Stroke::new(1.2_f32, line_col));
+            }
+        }
+        for (idx, &pt) in pts.iter().enumerate() {
+            let col = colors[idx % colors.len()];
+            p.circle_filled(pt, 5.2, col);
             p.text(
-                egui::pos2(pt.x, pt.y - 12.0),
+                egui::pos2(pt.x, pt.y - 11.0),
                 egui::Align2::CENTER_CENTER,
                 format!("R{}", idx + 1),
                 egui::FontId::monospace(10.0),
                 egui::Color32::WHITE,
             );
         }
-        if pts.len() == 2 {
-            p.line_segment([pts[0], pts[1]], egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(71, 85, 105)));
-        }
         let lambda = 299_792_458.0 / (snap.freq_hz.max(100_000) as f64);
         p.text(
-            egui::pos2(rect.left() + 8.0, rect.top() + 6.0),
+            egui::pos2(rect.left() + 8.0, rect.top() + 5.0),
             egui::Align2::LEFT_TOP,
-            format!("ARRAY MAP (N↑)  d={:.1}m ({:.2}λ)", snap.effective_spacing_m, snap.effective_spacing_m / lambda),
+            format!("{}-EL MAP (N↑)  span={:.1}m ({:.2}λ)", snap.n_ant, snap.effective_spacing_m, snap.effective_spacing_m / lambda),
             egui::FontId::monospace(10.0),
             egui::Color32::from_rgb(148, 163, 184),
         );
@@ -886,34 +955,36 @@ impl eframe::App for HiramPhasedApp {
             });
         });
 
-        // Left Panel: Nodes + CAT VFO Tracking + Stereo Audio Mixer
-        egui::SidePanel::left("left_panel").exact_width(292.0).show(ctx, |ui| {
+        // Left Panel: Nodes (2/3/4+) + CAT VFO Tracking + Stereo Audio Mixer
+        egui::SidePanel::left("left_panel").exact_width(296.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading("1. Phased Array Nodes");
-                ui.horizontal(|ui| {
-                    if ui.button("Scan").clicked() {
+                ui.heading(format!("1. Phased Nodes ({}-el)", snap.n_ant));
+                ui.horizontal_wrapped(|ui| {
+                    if ui.small_button("Scan").clicked() {
                         self.serial_ports = link::list_serial_ports();
                     }
-                    if ui.button("Connect Live").clicked() {
-                        let ports: Vec<String> = [self.port_a.trim(), self.port_b.trim()]
-                            .into_iter()
+                    if ui.small_button("Connect Live").clicked() {
+                        let ports: Vec<String> = self
+                            .port_inputs
+                            .iter()
+                            .map(|s| s.trim())
                             .filter(|s| !s.is_empty())
                             .map(String::from)
                             .collect();
-                        let _ = self.tx.send(WorkerCmd::Connect { ports, sim: false });
+                        let _ = self.tx.send(WorkerCmd::ConnectLive(ports));
                     }
-                    if ui.button("Simulator").clicked() {
-                        let _ = self.tx.send(WorkerCmd::Connect { ports: vec![], sim: true });
+                    for n_sim in [2usize, 3, 4] {
+                        if ui.small_button(format!("Sim {n_sim}")).clicked() {
+                            let _ = self.tx.send(WorkerCmd::SetSim(n_sim));
+                        }
                     }
                 });
-                ui.horizontal(|ui| {
-                    ui.label("A:");
-                    ui.text_edit_singleline(&mut self.port_a);
-                });
-                ui.horizontal(|ui| {
-                    ui.label("B:");
-                    ui.text_edit_singleline(&mut self.port_b);
-                });
+                for i in 0..4 {
+                    ui.horizontal(|ui| {
+                        ui.label(format!("R{}:", i + 1));
+                        ui.text_edit_singleline(&mut self.port_inputs[i]);
+                    });
+                }
                 ui.horizontal(|ui| {
                     ui.label("Rate:");
                     for r in [250u16, 500, 1000] {
@@ -1058,12 +1129,11 @@ impl eframe::App for HiramPhasedApp {
         });
 
         // Right Panel: 360° Polar Pattern & RDF + Modes Under Pattern + 2D Array Map
-        egui::SidePanel::right("right_panel").exact_width(292.0).show(ctx, |ui| {
+        egui::SidePanel::right("right_panel").exact_width(296.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading("Polar Pattern & Capon RDF");
                 self.draw_polar_radar(ui, &snap);
 
-                // Mode-specific steering sub-controls + DX Heading Presets
                 let steerable = Self::is_polar_steerable(snap.mode, snap.polar_mode, snap.mrc_target);
                 if snap.mode == CombineMode::Mrc {
                     ui.horizontal(|ui| {
@@ -1076,18 +1146,22 @@ impl eframe::App for HiramPhasedApp {
                         }
                         if ui
                             .selectable_label(snap.mrc_target == MrcTarget::Azimuth, "Azimuth Lock")
-                            .on_hover_text("Point MRC (+3 dB coherent sum) at a fixed compass azimuth using the draggable green handle.")
+                            .on_hover_text("Point MRC coherent sum at a fixed compass azimuth using the draggable green handle.")
                             .clicked()
                         {
                             let _ = self.tx.send(WorkerCmd::SetMrcTarget(MrcTarget::Azimuth));
                         }
-                        if let Some((az1, _)) = snap.sig_az_deg {
+                        if let Some(sig) = snap.sig_az {
+                            let az = match sig {
+                                SignalAzimuth::Unambiguous(a) => a,
+                                SignalAzimuth::MirrorPair(a, _) => a,
+                            };
                             if ui
                                 .small_button("→ Sig Az")
                                 .on_hover_text("Lock MRC Azimuth onto the detected bearing of the signal under your CW Hz cursor.")
                                 .clicked()
                             {
-                                self.steer_az_deg = az1 as f64;
+                                self.steer_az_deg = az as f64;
                                 let _ = self.tx.send(WorkerCmd::SetMrcTarget(MrcTarget::Azimuth));
                                 let _ = self.tx.send(WorkerCmd::SetAzimuth {
                                     steer_az_deg: self.steer_az_deg,
@@ -1138,12 +1212,17 @@ impl eframe::App for HiramPhasedApp {
 
                 ui.separator();
 
-                // Operating Modes right under the Polar Pattern (with hover tooltips!)
                 ui.strong("Operating Mode");
+                let mrc_gain_db = 10.0 * (snap.n_ant.max(1) as f32).log10();
                 egui::Grid::new("modes_grid").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
                     for (idx, m) in CombineMode::ALL.iter().enumerate() {
+                        let lbl = if *m == CombineMode::Mrc {
+                            format!("MRC (+{:.1} dB)", mrc_gain_db)
+                        } else {
+                            m.label().to_string()
+                        };
                         if ui
-                            .selectable_label(snap.mode == *m, m.label())
+                            .selectable_label(snap.mode == *m, lbl)
                             .on_hover_text(m.tooltip())
                             .clicked()
                         {
@@ -1207,7 +1286,6 @@ impl eframe::App for HiramPhasedApp {
 
                 ui.separator();
 
-                // 2D Top-Down Array Map
                 ui.horizontal(|ui| {
                     ui.strong("Array:");
                     for lay in ArrayLayout::ALL {
@@ -1228,7 +1306,7 @@ impl eframe::App for HiramPhasedApp {
                             if snap.gps_ready {
                                 format!("Survey: {:.1} m ({} epochs)", snap.effective_spacing_m, snap.gps_epochs)
                             } else {
-                                "Waiting for 2x GPS fix...".into()
+                                format!("Waiting for {}x GPS fix...", snap.n_ant)
                             },
                         );
                         if ui.small_button("Reset").clicked() {
@@ -1278,7 +1356,6 @@ impl eframe::App for HiramPhasedApp {
             painter.rect_filled(rect, 6.0, egui::Color32::from_rgb(8, 12, 20));
             painter.rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(30, 42, 64)), egui::StrokeKind::Inside);
 
-            // Click on spectrum to tune CW offset!
             let half_fs = (snap.rate_hz as f64) * 0.5;
             if s_resp.clicked() || s_resp.dragged() {
                 if let Some(pos) = s_resp.interact_pointer_pos() {
@@ -1291,7 +1368,6 @@ impl eframe::App for HiramPhasedApp {
                 }
             }
 
-            // Horizontal dB grid lines
             for step in 1..4 {
                 let y = rect.top() + rect.height() * (step as f32 / 4.0);
                 painter.line_segment(
@@ -1300,7 +1376,6 @@ impl eframe::App for HiramPhasedApp {
                 );
             }
 
-            // CW Offset & Ref Beacon vertical markers
             let x_for_hz = |hz: f64| {
                 let frac = ((hz / half_fs.max(1.0)) * 0.5 + 0.5).clamp(0.0, 1.0) as f32;
                 rect.left() + frac * rect.width()
@@ -1347,7 +1422,6 @@ impl eframe::App for HiramPhasedApp {
 
             ui.add_space(6.0);
 
-            // Scrolling Waterfall
             let wf_h = ui.available_height().max(140.0);
             let (wf_rect, _) = ui.allocate_exact_size(egui::vec2(avail.x, wf_h), egui::Sense::hover());
             let wf_p = ui.painter_at(wf_rect);
@@ -1383,46 +1457,34 @@ impl eframe::App for HiramPhasedApp {
 
 fn main() -> eframe::Result<()> {
     let cli = Cli::parse();
+    let init_n = if cli.ports.is_empty() {
+        cli.sim_radios.clamp(2, 4)
+    } else {
+        cli.ports.len().clamp(1, 8)
+    };
+    let init_dsp = PhasedDsp::new(init_n);
     let shared = Arc::new(Mutex::new(SharedSnapshot {
+        n_ant: init_n,
         freq_hz: cli.freq,
         rate_hz: cli.rate,
         mode: CombineMode::Manual,
         polar_mode: PolarMode::Beam,
         mrc_target: MrcTarget::Cursor,
-        layout: ArrayLayout::Line,
+        layout: init_dsp.layout,
         steer_az_deg: 45.0,
         null_az_deg: 155.0,
         spacing_m: 40.0,
-        effective_spacing_m: 40.0,
+        effective_spacing_m: init_dsp.effective_spacing_m(),
         gps_ready: false,
         gps_epochs: 0,
-        elements_xy: [(-20.0, 0.0), (20.0, 0.0)],
-        sig_az_deg: None,
+        elements_xy: init_dsp.elements_xy(),
+        sig_az: None,
         ref_locked: false,
         ref_snr_db: 0.0,
         floor_delta_db: 0.0,
         pattern_db: [0.0; 72],
         rdf_norm: [0.0; 72],
-        nodes: vec![
-            NodeTelemetry {
-                port: "SIM-R1".into(),
-                pnt_fix: 3,
-                pnt_sats: 11,
-                agc_fixed: true,
-                gps_stat: true,
-                batt_pct: 96,
-                ..Default::default()
-            },
-            NodeTelemetry {
-                port: "SIM-R2".into(),
-                pnt_fix: 3,
-                pnt_sats: 10,
-                agc_fixed: true,
-                gps_stat: true,
-                batt_pct: 91,
-                ..Default::default()
-            },
-        ],
+        nodes: make_sim_nodes(init_n),
         spec_raw: Vec::new(),
         spec_out: Vec::new(),
         waterfall: VecDeque::new(),
@@ -1434,8 +1496,8 @@ fn main() -> eframe::Result<()> {
 
     let native_opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Hiram Phased RX — Multi-Radio HF Array, CAT & Stereo Mixer")
-            .with_inner_size([1340.0, 820.0]),
+            .with_title("Hiram Phased RX — N-Element HF Array, CAT & Stereo Mixer")
+            .with_inner_size([1360.0, 840.0]),
         ..Default::default()
     };
     eframe::run_native(
