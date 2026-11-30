@@ -378,6 +378,49 @@ impl Ports {
         self.links[0].take_restore()
     }
 
+    /// Pending phased-array I/Q stream request from either port (cable or Bluetooth).
+    pub fn take_phased(&mut self) -> Option<(Port, bool, u16, u16)> {
+        if let Some((on, c, r)) = self.links[0].take_phased() {
+            return Some((Port::Cable, on, c, r));
+        }
+        self.links[1].take_phased().map(|(on, c, r)| (Port::Bt, on, c, r))
+    }
+
+    /// Push one 74-byte phased-array `IqPacket` as a Ferrite Link `EVENT` frame (`[0x67, ...74 B]`)
+    /// on `port` (honoring LZ compression if active on that port).
+    #[inline(never)]
+    pub fn push_phased(&mut self, port: Port, pkt: &[u8; ferrite_core::phased::PACKET_BYTES], cable: &mut impl Sink, bt: &mut impl Sink) {
+        use ferrite_core::link::{build, msg, MAX_WIRE};
+        let mut payload = [0u8; 1 + ferrite_core::phased::PACKET_BYTES];
+        payload[0] = msg::PHASED_IQ;
+        payload[1..].copy_from_slice(pkt);
+        let mut w = [0u8; MAX_WIRE];
+        let Some(k) = build(msg::EVENT, 0, &payload, &mut w) else { return };
+        let z = &mut self.z;
+        match port {
+            Port::Cable => {
+                if z.owner == Some(0) {
+                    let mut zo = link::z::ZOut { z, inner: cable };
+                    if zo.room() >= k {
+                        zo.put(&w[..k]);
+                    }
+                } else if cable.room() >= k {
+                    cable.put(&w[..k]);
+                }
+            }
+            Port::Bt => {
+                if z.owner == Some(1) {
+                    let mut zo = link::z::ZOut { z, inner: bt };
+                    if zo.room() >= k {
+                        zo.put(&w[..k]);
+                    }
+                } else if bt.room() >= k {
+                    bt.put(&w[..k]);
+                }
+            }
+        }
+    }
+
     /// The cable session's `HELLO`s (LINK-11: a new rate stays once one arrives at it).
     pub fn hellos(&self) -> u16 {
         self.links[0].hellos()

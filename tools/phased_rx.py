@@ -42,6 +42,7 @@ PACKET_FMT = "<HIHH"
 HEADER_BYTES = 10
 BLOCK_SAMPLES = 32
 PACKET_BYTES = HEADER_BYTES + BLOCK_SAMPLES * 2
+MSG_PHASED_IQ = 0x67
 C_MPS = 299_792_458.0
 
 
@@ -92,24 +93,41 @@ def phase_lock_to_reference(
     rate_hz: float,
     ref_offset_hz: float,
     block_len: int = 128,
+    coarse_search_hz: float = 0.0,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
     Track a shared reference beacon at `ref_offset_hz` in each radio's baseband stream
     and cancel per-radio independent SI4732 LO frequency & phase drift relative to radio 0.
 
+    When `coarse_search_hz > 0`, first runs a coarse FFT acquisition within `+/- coarse_search_hz`
+    to cancel large uncalibrated crystal offsets (e.g. 50-150 Hz between two SI4732s on 20m),
+    then tracks residual sub-Hz drift & carrier phase continuously per block.
+
     Returns `(X_locked, freq_err_hz)` where `X_locked` has shape `(N, M)`.
     """
     n_ant, n_samp = X.shape
     t = np.arange(n_samp, dtype=np.float64) / rate_hz
+    X_work = X.copy()
+    coarse_df = np.zeros(n_ant, dtype=np.float64)
+
+    f_ref0 = ref_offset_hz
+    if coarse_search_hz > 0.0:
+        f_ref0, _ = _peak_tone(X_work[0], rate_hz, ref_offset_hz - coarse_search_hz, ref_offset_hz + coarse_search_hz)
+        for k in range(1, n_ant):
+            fk, _ = _peak_tone(X_work[k], rate_hz, f_ref0 - coarse_search_hz, f_ref0 + coarse_search_hz)
+            df = fk - f_ref0
+            coarse_df[k] = df
+            X_work[k] *= np.exp(-2j * np.pi * df * t)
+
     # Mix reference tone to DC and low-pass smooth per block
-    lo = np.exp(-2j * np.pi * ref_offset_hz * t)
-    X_ref = X * lo[None, :]
+    lo = np.exp(-2j * np.pi * f_ref0 * t)
+    X_ref = X_work * lo[None, :]
 
     # Sliding-window phase & frequency estimate (handles drifting crystals cleanly)
     n_blk = max(1, n_samp // block_len)
     blk_t = (np.arange(n_blk) + 0.5) * block_len / rate_hz
     phi_rel = np.zeros((n_ant, n_blk), dtype=np.float64)
-    freq_err_hz = np.zeros(n_ant, dtype=np.float64)
+    freq_err_hz = coarse_df.copy()
 
     ref0 = np.array([
         np.mean(X_ref[0, b * block_len : (b + 1) * block_len]) for b in range(n_blk)
@@ -124,10 +142,10 @@ def phase_lock_to_reference(
         phi_rel[k] = unwrapped
         if n_blk >= 2:
             slope, _ = np.polyfit(blk_t, unwrapped, 1)
-            freq_err_hz[k] = slope / (2.0 * np.pi)
+            freq_err_hz[k] += slope / (2.0 * np.pi)
 
     # Interpolate unwrapped relative phase to every sample and de-rotate radio k
-    X_locked = X.copy()
+    X_locked = X_work.copy()
     for k in range(1, n_ant):
         phi_t = np.interp(t, blk_t, phi_rel[k])
         X_locked[k] *= np.exp(-1j * phi_t)
@@ -311,21 +329,242 @@ def run_simulation() -> int:
     return 0
 
 
+def _peak_tone(iq: np.ndarray, rate_hz: float, f_lo: Optional[float] = None, f_hi: Optional[float] = None) -> Tuple[float, float]:
+    """Return (freq_hz, snr_db) of the strongest tone in iq (with Hann window, DC removed)."""
+    n = len(iq)
+    if n < 16:
+        return 0.0, -99.0
+    iq = iq - np.mean(iq)
+    win = np.hanning(n)
+    spec = np.fft.fftshift(np.fft.fft(iq * win))
+    freqs = np.fft.fftshift(np.fft.fftfreq(n, d=1.0 / rate_hz))
+    pwr = np.abs(spec) ** 2 + 1e-18
+    mask = np.abs(freqs) >= 3.0  # exclude residual DC bin
+    if f_lo is not None:
+        mask &= freqs >= f_lo
+    if f_hi is not None:
+        mask &= freqs <= f_hi
+    if not np.any(mask):
+        return 0.0, -99.0
+    sub_idx = np.where(mask)[0]
+    k = sub_idx[int(np.argmax(pwr[sub_idx]))]
+    # Parabolic interpolation around peak bin for sub-Hz accuracy
+    f_peak = float(freqs[k])
+    if 0 < k < n - 1:
+        a, b, c = math.log(pwr[k - 1]), math.log(pwr[k]), math.log(pwr[k + 1])
+        denom = a - 2.0 * b + c
+        if abs(denom) > 1e-12:
+            delta = 0.5 * (a - c) / denom
+            f_peak += delta * (rate_hz / n)
+    # Noise floor from median power excluding +/- 5 bins around peak
+    nf_mask = mask.copy()
+    nf_mask[max(0, k - 5):min(n, k + 6)] = False
+    noise_med = float(np.median(pwr[nf_mask])) if np.any(nf_mask) else float(np.median(pwr))
+    snr_db = 10.0 * math.log10(float(pwr[k]) / max(noise_med, 1e-18))
+    return f_peak, snr_db
+
+
+def capture_live(
+    ports: List[str],
+    center_hz: int = 1200,
+    rate_hz: int = 500,
+    seconds: float = 5.0,
+) -> Tuple[List[Tuple[np.ndarray, np.ndarray]], List[dict]]:
+    """
+    Open N RT-950 Pro radios via Ferrite Link (USB or BLE), start `PHASED_IQ` (0x67)
+    narrowband complex I/Q streaming on all radios simultaneously, collect for `seconds`,
+    stop cleanly, and return host-aligned `(t_us, iq)` streams plus per-radio stats.
+    """
+    import os
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import ferrite_link
+
+    radios = []
+    try:
+        for p in ports:
+            r = ferrite_link.Radio(p)
+            r.link.answers()
+            r.link.events.clear()
+            radios.append((p, r))
+
+        start_pl = struct.pack("<BHH", 1, int(center_hz), int(rate_hz))
+        t_start = time.monotonic()
+        for p, r in radios:
+            r._ok(MSG_PHASED_IQ, start_pl)
+
+        # Collect pushed EVENT frames where payload[0] == MSG_PHASED_IQ (0x67)
+        raw_pkts: List[List[Tuple[float, IqPacket]]] = [[] for _ in radios]
+        t_end = time.monotonic() + seconds
+        while time.monotonic() < t_end:
+            any_rx = False
+            for idx, (p, r) in enumerate(radios):
+                r.link.answers()
+                if r.link.events:
+                    t_now = time.monotonic()
+                    evs = r.link.events[:]
+                    r.link.events.clear()
+                    for _cnt, pl in evs:
+                        if len(pl) >= 1 + PACKET_BYTES and pl[0] == MSG_PHASED_IQ:
+                            pkt = IqPacket.decode(pl[1 : 1 + PACKET_BYTES])
+                            raw_pkts[idx].append((t_now, pkt))
+                            any_rx = True
+            if not any_rx:
+                time.sleep(0.002)
+    finally:
+        for p, r in radios:
+            try:
+                r._ok(MSG_PHASED_IQ, bytes([0]))
+            except Exception:
+                pass
+            try:
+                r.close()
+            except Exception:
+                pass
+
+    streams: List[Tuple[np.ndarray, np.ndarray]] = []
+    stats: List[dict] = []
+    dt_samp_us = 1e6 / float(rate_hz)
+
+    for idx, (p, _r) in enumerate(radios):
+        pkts = raw_pkts[idx]
+        if not pkts:
+            raise RuntimeError(f"No PHASED_IQ packets received from {p}")
+        # Unwrap 32-bit microsecond timestamps and align to host arrival epoch
+        t_local_us = []
+        acc_us = 0.0
+        prev_u32 = pkts[0][1].t_us
+        drops = 0
+        prev_seq = pkts[0][1].seq
+        for j, (t_host, pkt) in enumerate(pkts):
+            if j > 0:
+                du = (pkt.t_us - prev_u32) & 0xFFFFFFFF
+                acc_us += float(du)
+                dseq = (pkt.seq - prev_seq) & 0xFFFF
+                if dseq > 1:
+                    drops += dseq - 1
+            prev_u32 = pkt.t_us
+            prev_seq = pkt.seq
+            t_local_us.append(acc_us)
+
+        t_local_us_arr = np.array(t_local_us, dtype=np.float64)
+        t_host_us_arr = np.array([(th - t_start) * 1e6 for th, _ in pkts], dtype=np.float64)
+        # Coarse host-clock epoch alignment (median arrival offset removes USB/BLE burst jitter)
+        epoch_us = float(np.median(t_host_us_arr - t_local_us_arr))
+
+        # Expand 32 samples per packet
+        n_pkts = len(pkts)
+        iq_all = np.concatenate([pkt.iq for _, pkt in pkts])
+        t_all_us = np.empty(n_pkts * BLOCK_SAMPLES, dtype=np.float64)
+        offs = np.arange(BLOCK_SAMPLES, dtype=np.float64) * dt_samp_us
+        for j in range(n_pkts):
+            t_all_us[j * BLOCK_SAMPLES : (j + 1) * BLOCK_SAMPLES] = epoch_us + t_local_us_arr[j] + offs
+
+        dur_s = (t_all_us[-1] - t_all_us[0]) * 1e-6 if len(t_all_us) > 1 else 0.0
+        eff_rate = (len(iq_all) - 1) / dur_s if dur_s > 0 else 0.0
+        f_pk, snr_pk = _peak_tone(iq_all, float(rate_hz))
+        stats.append({
+            "port": p,
+            "packets": n_pkts,
+            "samples": len(iq_all),
+            "drops": drops,
+            "dur_s": dur_s,
+            "eff_rate_hz": eff_rate,
+            "rms": float(np.sqrt(np.mean(np.abs(iq_all) ** 2))),
+            "peak_hz": f_pk,
+            "peak_snr_db": snr_pk,
+        })
+        streams.append((t_all_us, iq_all))
+
+    return streams, stats
+
+
+def run_live(args: argparse.Namespace) -> int:
+    print(f"=== RT-950 Pro Live Phased-Array Capture ({len(args.ports)} radios) ===")
+    print(f"Ports  : {args.ports}")
+    print(f"RF     : {args.freq/1e6:.6f} MHz | DDC center={args.center} Hz | rate={args.rate} sps | dur={args.seconds:.1f} s")
+    streams, stats = capture_live(args.ports, center_hz=args.center, rate_hz=args.rate, seconds=args.seconds)
+    for k, st in enumerate(stats):
+        print(
+            f"  Radio {k} ({st['port']}): {st['packets']} pkts ({st['samples']} samp, drops={st['drops']}), "
+            f"rate={st['eff_rate_hz']:.1f} sps, rms={st['rms']:.4f}, "
+            f"peak={st['peak_hz']:+.2f} Hz (audio {args.center + st['peak_hz']:.1f} Hz, SNR {st['peak_snr_db']:.1f} dB)"
+        )
+
+    if len(streams) < 2:
+        print("Need >= 2 radios for phased-array combining.")
+        return 0
+
+    t_grid, X_raw = align_streams(streams, float(args.rate))
+    print(f"Aligned grid: {X_raw.shape[1]} complex samples ({X_raw.shape[1]/args.rate:.2f} s overlap)")
+
+    # Reference beacon offset: user-specified or auto-detected from Radio 0's strongest tone
+    ref_off = args.ref_offset if args.ref_offset is not None else stats[0]["peak_hz"]
+    X_lock, est_drift = phase_lock_to_reference(
+        X_raw, float(args.rate), ref_offset_hz=ref_off, block_len=64, coarse_search_hz=args.coarse_search
+    )
+    print(f"Ref lock @ {ref_off:+.2f} Hz -> tracked SI4732 LO offset: {[round(float(d), 3) for d in est_drift]} Hz")
+
+    # Normalize each radio to unit noise floor (whitening) so gain differences don't hurt SNR
+    X_white = X_lock.copy()
+    for k in range(len(streams)):
+        z = X_white[k] - np.mean(X_white[k])
+        spec = np.fft.fft(z * np.hanning(len(z)))
+        nf = math.sqrt(float(np.median(np.abs(spec) ** 2)) + 1e-18)
+        X_white[k] = z / nf
+
+    # Measure coherent combining & cardioid nulling on the target signal (either --sig-offset or ref)
+    sig_off = args.sig_offset if args.sig_offset is not None else ref_off
+    f_lo, f_hi = sig_off - 20.0, sig_off + 20.0
+    per_radio_snr = [_peak_tone(X_white[k], float(args.rate), f_lo, f_hi)[1] for k in range(len(streams))]
+    # SNR-weighted MRC & equal-weight coherent sum across phase-locked radios
+    y_mrc, _w_mrc = combine_mrc(X_white)
+    y_sum = np.mean(X_white, axis=0)
+    _, snr_sum = _peak_tone(y_sum, float(args.rate), f_lo, f_hi)
+    _, snr_mrc = _peak_tone(y_mrc, float(args.rate), f_lo, f_hi)
+    # Narrowband-matched nulling check on target tone (Radio 0 - g * Radio 1 after phase lock)
+    lo_sig = np.exp(-2j * np.pi * sig_off * t_grid)
+    b0 = np.mean(X_white[0] * lo_sig)
+    b1 = np.mean(X_white[1] * lo_sig)
+    g01 = b0 / (b1 + 1e-18)
+    y_null = X_white[0] - g01 * X_white[1]
+    _, snr_null = _peak_tone(y_null, float(args.rate), f_lo, f_hi)
+    null_depth = max(per_radio_snr) - snr_null
+
+    print(f"Target tone ({sig_off:+.1f} Hz) per-radio SNR : {[round(s, 1) for s in per_radio_snr]} dB")
+    print(f"Coherent sum SNR : {snr_sum:.1f} dB (gain {snr_sum - max(per_radio_snr):+.2f} dB vs best radio)")
+    print(f"Blind MRC SNR    : {snr_mrc:.1f} dB (gain {snr_mrc - max(per_radio_snr):+.2f} dB vs best radio)")
+    print(f"Cardioid null SNR: {snr_null:.1f} dB (null depth {null_depth:.1f} dB)")
+
+    if args.wav:
+        out_iq = y_mrc if args.mode == "mrc" else y_sum
+        write_wav(args.wav, np.real(out_iq), int(args.rate))
+        print(f"Wrote combined audio to {args.wav}")
+    if args.save_npz:
+        np.savez(args.save_npz, t_grid=t_grid, X_raw=X_raw, X_lock=X_lock, est_drift=est_drift, rate_hz=args.rate, center_hz=args.center)
+        print(f"Saved I/Q capture to {args.save_npz}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="RT-950 Pro Multi-Radio HF/630m Phased-Array Receiver")
     ap.add_argument("--sim", action="store_true", help="Run 4-radio synthetic phased-array verification")
     ap.add_argument("--ports", nargs="+", help="Radio ports (e.g. ble:walkie-talkie /dev/ttyUSB0)")
-    ap.add_argument("--freq", type=float, default=7.074e6, help="RF frequency in Hz (default 7.074 MHz)")
+    ap.add_argument("--freq", type=float, default=14.100e6, help="RF frequency in Hz (default 14.100 MHz)")
+    ap.add_argument("--center", type=int, default=1200, help="DDC audio center frequency in Hz (default 1200)")
+    ap.add_argument("--rate", type=int, choices=[500, 1000], default=500, help="Complex I/Q rate in sps (500 BLE / 1000 USB)")
+    ap.add_argument("--seconds", type=float, default=5.0, help="Live capture duration in seconds (default 5.0)")
+    ap.add_argument("--ref-offset", type=float, default=None, help="Reference beacon offset from DDC center in Hz (auto if omitted)")
+    ap.add_argument("--sig-offset", type=float, default=None, help="Target signal offset from DDC center in Hz (default: ref)")
+    ap.add_argument("--coarse-search", type=float, default=80.0, help="Coarse crystal-offset search window in Hz (default 80)")
     ap.add_argument("--spacing", type=float, default=10.6, help="Element spacing in meters")
     ap.add_argument("--mode", choices=["ref", "mrc", "mvdr"], default="mvdr", help="Combining mode")
     ap.add_argument("--steer", type=float, default=0.0, help="Target azimuth in degrees (0=N, 90=E)")
     ap.add_argument("--wav", help="Optional output WAV path")
+    ap.add_argument("--save-npz", help="Optional path to save raw/locked complex I/Q arrays (.npz)")
     args = ap.parse_args()
     if args.sim or not args.ports:
         return run_simulation()
-    print(f"Live capture configured for {len(args.ports)} radios ({args.ports}) @ {args.freq/1e6:.3f} MHz, mode={args.mode}")
-    print("Ready to receive 74-byte IqPacket frames over Ferrite Link (BLE/USB).")
-    return 0
+    return run_live(args)
 
 
 if __name__ == "__main__":

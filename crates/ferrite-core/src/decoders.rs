@@ -295,6 +295,7 @@ union DecoderInner {
     wwv: ManuallyDrop<WwvReceiver>,
     cw: ManuallyDrop<CwSlot>,
     acars: ManuallyDrop<crate::acarsrx::Demod>,
+    phased: ManuallyDrop<crate::phased::PhasedDdc>,
 }
 
 /// Shared decoder slot: holds one active decoder at a time inside a single union,
@@ -310,6 +311,7 @@ pub enum Claim {
     None,
     Sstv,
     Acars,
+    Phased,
 }
 
 /// What a decoder found, handed to the event bus.
@@ -412,6 +414,37 @@ impl Decoder {
                 }
                 self.kind = DecoderKind::Acars;
             }
+            DecoderKind::Phased => {
+                unsafe {
+                    core::ptr::addr_of_mut!(self.inner.phased)
+                        .write(ManuallyDrop::new(crate::phased::PhasedDdc::new(1200, 500)));
+                }
+                self.kind = DecoderKind::Phased;
+            }
+        }
+    }
+
+    /// Initialize the shared decoder slot as a phased-array narrowband DDC at `(center_hz, rate_hz)`.
+    #[inline(never)]
+    pub fn set_phased(&mut self, center_hz: u16, rate_hz: u16) {
+        self.kind = DecoderKind::Off;
+        unsafe {
+            core::ptr::addr_of_mut!(self.inner.phased)
+                .write(ManuallyDrop::new(crate::phased::PhasedDdc::new(center_hz, rate_hz)));
+        }
+        self.kind = DecoderKind::Phased;
+    }
+
+    /// Feed a 24 kHz audio block to the active phased-array DDC with microsecond timestamp `t0_us`.
+    #[inline(never)]
+    pub fn push_phased(
+        &mut self,
+        block: &[i16],
+        t0_us: u32,
+        on_packet: impl FnMut(&crate::phased::IqPacket),
+    ) {
+        if self.kind == DecoderKind::Phased {
+            unsafe { (*self.inner.phased).push(block, t0_us, on_packet) };
         }
     }
 
@@ -509,6 +542,7 @@ impl Decoder {
         match self.kind {
             DecoderKind::Sstv => Claim::Sstv,
             DecoderKind::Acars => Claim::Acars,
+            DecoderKind::Phased => Claim::Phased,
             _ => Claim::None,
         }
     }
@@ -519,6 +553,7 @@ impl Decoder {
         let target = match claim {
             Claim::Sstv => DecoderKind::Sstv,
             Claim::Acars => DecoderKind::Acars,
+            Claim::Phased => DecoderKind::Phased,
             Claim::None => kind,
         };
         self.switch(target);
@@ -550,6 +585,7 @@ impl Decoder {
             DecoderKind::Cw => push_cw(unsafe { &mut *self.inner.cw }, block, &mut found),
             DecoderKind::Sstv => {}
             DecoderKind::Acars => push_acars(unsafe { &mut *self.inner.acars }, block, &mut found),
+            DecoderKind::Phased => {}
         }
     }
 }

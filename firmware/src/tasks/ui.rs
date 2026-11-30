@@ -692,6 +692,8 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     let mut predict_at: Option<(u32, u64)> = None;
     // LINK-13.4: the DSP task codes receive audio for the PC (the cable's session listens).
     let mut listening = 0u8;
+    // Phased-array I/Q stream target port (Cable or Bluetooth) while active.
+    let mut phased_port: Option<Port> = None;
     loop {
         #[cfg(feature = "bench")]
         let pass_c0 = crate::hal::time::cycles();
@@ -919,6 +921,18 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                 #[cfg(feature = "bench")]
                 {
                     dev.decode = [FRAMES.load(Relaxed), MISSED.load(Relaxed), NOISE.load(Relaxed), FX25_FAILED.load(Relaxed), DROPPED.load(Relaxed), CAPTURE_MS.load(Relaxed), CAPTURE_MAX_MS.load(Relaxed), CAPTURES.load(Relaxed), HEARD.load(Relaxed), crate::hal::audio::ADC_LATE.load(Relaxed), WAKE_MAX_US.load(Relaxed), WORK_MAX_US.load(Relaxed), crate::RADIO_RUN_MAX_US.load(Relaxed), crate::INPUT_RUN_MAX_US.load(Relaxed), crate::LONG_RUNS.load(Relaxed), SQ_LAG_MS.load(Relaxed), TICK_PERIOD_MS.load(Relaxed), FIRST_DATA_MS.load(Relaxed)]; // APRS-56, PWR-26.9.1, APRS-56.4
+                }
+            }
+            if let Some((port, on, center_hz, rate_hz)) = ports.take_phased() {
+                let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz, rate_hz, on });
+                phased_port = on.then_some(port);
+            }
+            if let Some(pp) = phased_port {
+                while let Ok(pkt) = super::dsp::PHASED_IQ.try_receive() {
+                    ports.push_phased(pp, &pkt, &mut Out(&TERM_OUT, cable_free), &mut Out(&BT_OUT, true));
+                    if pp == Port::Cable && cable_free {
+                        crate::hal::uart::tx_ring(crate::report::UART_CPS, &TERM_OUT);
+                    }
                 }
             }
             if let Some(r) = ports.take_baud() {
@@ -1237,7 +1251,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         if ports.live(&app, now) {
             why |= ferrite_core::clocktree::why::LINK;
         }
-        if audio || rad950_on || crate::hal::clock::AUDIO_WAITING.load(Relaxed) != 0 {
+        if audio || rad950_on || phased_port.is_some() || crate::hal::clock::AUDIO_WAITING.load(Relaxed) != 0 {
             why |= ferrite_core::clocktree::why::AUDIO;
         }
         // PWR-26.1: the panel just woke (a key, or a signal with 0 7 4 4's wake on receive): its whole redraw at full

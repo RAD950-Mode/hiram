@@ -341,6 +341,8 @@ pub enum DspCmd {
     /// ACARS-11: the ACARS screen is open and the Radio task tuned for it: the decoder slot is the ACARS
     /// receiver's, the capture runs (the other decoders wait).
     Acars(bool),
+    /// Multi-radio phased-array narrowband complex I/Q DDC stream (`500` sps BLE / `1000` sps USB).
+    Phased { center_hz: u16, rate_hz: u16, on: bool },
 }
 
 /// PWR-26.9: how long the AFSK capture runs on after the APRS slot's squelch closes (the frame's last flags).
@@ -360,6 +362,7 @@ pub enum DecoderKind {
     Cw,
     Sstv,
     Acars,
+    Phased,
 }
 
 /// Who announced it.

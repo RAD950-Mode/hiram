@@ -76,6 +76,8 @@ pub struct AcarsFrame {
 
 /// ACARS-11: frames heard, to the UI task: two deep (476 B; bursts come a few seconds apart at the most).
 pub static ACARS_RX: Channel<M, AcarsFrame, 2> = Channel::new();
+/// Multi-radio phased-array narrowband complex I/Q packets (74 B each, 2 deep = 152 B).
+pub static PHASED_IQ: Channel<M, [u8; ferrite_core::phased::PACKET_BYTES], 2> = Channel::new();
 /// LINK-13.4: blocks made; dropped (the queue below full: the cable's ring had no room for 128 ms); and the times
 /// a block waited (the ring full, or a thread-mode writer mid-frame). The readback's `audio` line.
 pub static AUDIO_MADE: AtomicU32 = AtomicU32::new(0);
@@ -410,6 +412,18 @@ fn process_half(
     #[cfg(feature = "bench")]
     let late_in0 = crate::hal::audio::ADC_LATE.load(Relaxed);
     feed(slot, &out[..n], lvl.0.max(lvl.1), heard, since_cap);
+    if slot.claim() == Claim::Phased {
+        let t0_us = embassy_time::Instant::now().as_micros() as u32;
+        slot.push_phased(&out[..n], t0_us, |pkt| {
+            let mut wire = [0u8; ferrite_core::phased::PACKET_BYTES];
+            pkt.encode(&mut wire);
+            if PHASED_IQ.try_send(wire).is_ok() {
+                crate::chan::TERM_WAKE.signal(());
+            } else {
+                DROPPED.fetch_add(1, Relaxed);
+            }
+        });
+    }
     if let Some(wf_col) = slot.rad950_take_wf() {
         crate::chan::RAD950_WF.signal(wf_col);
     }
@@ -590,6 +604,8 @@ pub async fn task() {
     let (mut aprs, mut running) = (DecoderKind::Off, DecoderKind::Off);
     // ACARS-11: the ACARS screen has the slot while it's open (SSTV disabled on sol950)
     let mut acars = false;
+    // Phased-array narrowband I/Q DDC stream: (on, center_hz, rate_hz)
+    let mut phased: Option<(u16, u16)> = None;
     // LINK-13.4: receive audio for the PC, coded from the same samples the decoder gets (the `AUDIO` mode: 0 none, 1
     // µ-law, 2 or 3 the bench's raw stream, LINK-13.9). LINK-13.8: the listening stream's gain is its own, ahead of its
     // coder only (the decoders take the samples as they are).
@@ -616,10 +632,13 @@ pub async fn task() {
         let test = core::future::pending::<Option<core::convert::Infallible>>();
         match select4(DSP.receive(), audio::ADC_HALF.wait(), AFSK_TX.wait(), test).await {
             Either4::First(DspCmd::SstvForce(_)) => {}
-            Either4::First(cmd @ (DspCmd::Decoder(_) | DspCmd::Audio(_) | DspCmd::Meter(_) | DspCmd::Squelch(_) | DspCmd::Sstv(_) | DspCmd::Acars(_))) => {
+            Either4::First(cmd @ (DspCmd::Decoder(_) | DspCmd::Audio(_) | DspCmd::Meter(_) | DspCmd::Squelch(_) | DspCmd::Sstv(_) | DspCmd::Acars(_) | DspCmd::Phased { .. })) => {
                 match cmd {
                     DspCmd::Sstv(_) => {}
                     DspCmd::Acars(on) => acars = on,
+                    DspCmd::Phased { center_hz, rate_hz, on } => {
+                        phased = if on { Some((center_hz, rate_hz)) } else { None };
+                    }
                     DspCmd::Decoder(k) => aprs = k,
                     DspCmd::Audio(mode) => {
                         if mode != listen {
@@ -647,8 +666,13 @@ pub async fn task() {
                     _ => {}
                 }
                 let kind = aprs; // DEC-18: AFSK or nothing (DEC-23: the pager is the Radio task's, on the chip's modem)
-                let claim = if acars { Claim::Acars } else { Claim::None };
-                if claim != slot.claim() {
+                let claim = if phased.is_some() { Claim::Phased } else if acars { Claim::Acars } else { Claim::None };
+                if let Some((c_hz, r_hz)) = phased {
+                    if slot.claim() != Claim::Phased {
+                        slot.set_phased(c_hz, r_hz);
+                        running = DecoderKind::Off;
+                    }
+                } else if claim != slot.claim() {
                     slot.set(claim, DecoderKind::Off);
                     running = DecoderKind::Off;
                 }

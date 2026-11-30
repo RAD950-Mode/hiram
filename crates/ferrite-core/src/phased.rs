@@ -128,11 +128,11 @@ impl PhasedDdc {
         let decim = (IN_RATE_HZ / rate as u32) as u16; // 48 @ 500 Hz, 24 @ 1000 Hz
         // phase_inc = round(center_hz * 2^32 / 24_000)
         let phase_inc = (((center_hz as u64) << 32) / IN_RATE_HZ as u64) as u32;
-        // 2nd-order CIC DC gain = decim^2 (2304 @ 500 Hz, 576 @ 1000 Hz), mixed by Q15 (~32768/2),
-        // input peak ~32768 -> scale into i8 (-127..127).
-        // @ decim=48: 32768 * 16384 * 2304 ≈ 1.24e12 -> >> 33 ≈ 144 (fits i8 cleanly with 10 dB headroom at >> 34)
-        // @ decim=24: 32768 * 16384 * 576  ≈ 3.09e11 -> >> 32 ≈ 72
-        let shift = if decim >= 48 { 33 } else { 31 };
+        // 2nd-order CIC DC gain = decim^2 (2304 @ 500 Hz, 576 @ 1000 Hz), mixed by Q15 (~32768/2).
+        // RT-950 Pro 12-bit ADC audio sits around +/- 400..2000 (not full-scale +/-32768), so
+        // >> 29 (@ 500 Hz) and >> 27 (@ 1000 Hz) map typical HF audio to +/- 20..60 LSB in i8
+        // with >12 dB headroom before clipping.
+        let shift = if decim >= 48 { 29 } else { 27 };
         Self {
             center_hz,
             rate_hz: rate,
@@ -250,7 +250,7 @@ mod tests {
         for start in (0..n).step_by(192) {
             for (j, s) in pcm.iter_mut().enumerate() {
                 let t = (start + j) as f64 / IN_RATE_HZ as f64;
-                *s = ((2.0 * core::f64::consts::PI * 1250.0 * t).sin() * 24000.0) as i16;
+                *s = ((2.0 * core::f64::consts::PI * 1250.0 * t).sin() * 1500.0) as i16;
             }
             let t0_us = (start as u64 * 1_000_000 / IN_RATE_HZ as u64) as u32;
             ddc.push(&pcm, t0_us, |pkt| {
@@ -277,7 +277,7 @@ mod tests {
         for start in (0..n).step_by(192) {
             for (j, s) in pcm.iter_mut().enumerate() {
                 let t = (start + j) as f64 / IN_RATE_HZ as f64;
-                *s = ((2.0 * core::f64::consts::PI * 2200.0 * t).sin() * 24000.0) as i16;
+                *s = ((2.0 * core::f64::consts::PI * 2200.0 * t).sin() * 1500.0) as i16;
             }
             ddc_oob.push(&pcm, 0, |pkt| {
                 oob_iq.extend_from_slice(&pkt.iq);

@@ -235,6 +235,10 @@ pub mod msg {
     /// Immediate RAD950 4-FSK transmit over the cable: `rf_freq_10hz (u32 LE)` + `power (u8: 0..=2, 0xFF = radio default)`
     /// + 28 bytes of packed 2-bit tones (110 symbols, LSB-first). Requires RAD950 mode open and TX build.
     pub const RAD950_TX: u8 = 0x66;
+    /// Narrowband complex I/Q phased-array streaming control (works over Bluetooth BLE or USB cable):
+    /// `[1, center_lo, center_hi, rate_lo, rate_hi]` starts streaming 74-byte `IqPacket`s as `EVENT` frames
+    /// (`[0x67, ...74 B]`); `[0]` stops streaming.
+    pub const PHASED_IQ: u8 = 0x67;
 }
 
 /// `DATA_READ` and `DATA_WRITE` (LINK-59 – LINK-62, decision 333): their ops and limits. Both refuse calibration

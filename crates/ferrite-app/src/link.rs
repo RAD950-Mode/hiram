@@ -96,6 +96,8 @@ pub struct Session {
     audio_seq: u16,
     /// LINK-73: the SSB patch this session began writing (`SSB_WRITE` `BEGIN`): its length and hash, until `FINISH`.
     ssb: Option<ferrite_core::ssb::Patch>,
+    /// Multi-radio phased-array narrowband I/Q stream request: `Some((on, center_hz, rate_hz))`.
+    phased: Option<(bool, u16, u16)>,
 }
 
 /// A `WRITE_MANY` under way (LINK-41): its records wait in `asm` (what's after the `what` byte), applied one a
@@ -167,6 +169,7 @@ impl Session {
             audio: 0,
             audio_seq: 0,
             ssb: None,
+            phased: None,
         }
     }
 
@@ -284,6 +287,11 @@ impl Session {
     /// `REBOOT` was accepted, once: save, quiet the radio and reset after this answer has gone (LINK-24).
     pub fn take_reboot(&mut self) -> bool {
         core::mem::take(&mut self.reboot)
+    }
+
+    /// `PHASED_IQ` start/stop request, once.
+    pub fn take_phased(&mut self) -> Option<(bool, u16, u16)> {
+        self.phased.take()
     }
 
     /// `STOCK_RESTORE`'s `START` accepted, once, with its seq: the caller stops the radio, answers it and serves the
@@ -549,6 +557,19 @@ impl Session {
             msg::COOP_RX => coop_rx(app, p, &mut o),
             msg::RAD950_TX if self.by != crate::remote::BY_CABLE => Status::Refused,
             msg::RAD950_TX => rad950_tx_link(app, p),
+            msg::PHASED_IQ => match p {
+                [0] => {
+                    self.phased = Some((false, 0, 0));
+                    Status::Ok
+                }
+                [1, c0, c1, r0, r1] => {
+                    let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
+                    let rate = u16::from_le_bytes([*r0, *r1]);
+                    self.phased = Some((true, center, if rate >= 1000 { 1000 } else { 500 }));
+                    Status::Ok
+                }
+                _ => Status::BadArg,
+            },
             // LINK-60: raw writes from the cable only, not while the other port writes
             msg::DATA_WRITE if self.by != crate::remote::BY_CABLE => Status::Refused,
             msg::DATA_WRITE if self.other_writing => Status::Busy,
