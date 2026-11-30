@@ -927,6 +927,10 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                 let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz, rate_hz, on });
                 phased_port = on.then_some(port);
             }
+            if phased_port == Some(Port::Bt) && !ports.bt_connected(&app, now_ms()) {
+                let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz: 0, rate_hz: 0, on: false });
+                phased_port = None;
+            }
             if let Some(pp) = phased_port {
                 while let Ok(pkt) = super::dsp::PHASED_IQ.try_receive() {
                     ports.push_phased(pp, &pkt, &mut Out(&TERM_OUT, cable_free), &mut Out(&BT_OUT, true));

@@ -512,6 +512,7 @@ impl Session {
                 // cut (no keepalive wait, no 400 ms hold), and the keys it holds are let go.
                 app.remote_session_closed(self.by, now, st);
                 self.unsubscribe(); // LINK-46
+                self.phased = Some((false, 0, 0));
                 self.hello(app, st, dev, p, &mut o)
             }
             msg::AUTH => self.auth(app, p),
@@ -565,7 +566,8 @@ impl Session {
                 [1, c0, c1, r0, r1] => {
                     let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
                     let rate = u16::from_le_bytes([*r0, *r1]);
-                    self.phased = Some((true, center, if rate >= 1000 { 1000 } else { 500 }));
+                    let r = if rate >= 1000 { 1000 } else if rate >= 500 { 500 } else { 250 };
+                    self.phased = Some((true, center, r));
                     Status::Ok
                 }
                 _ => Status::BadArg,

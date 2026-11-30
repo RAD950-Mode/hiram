@@ -335,7 +335,8 @@ class PhasedEngine:
                     if self.beacon_on:
                         self.beacon_dirty = True
             if "rate_hz" in data:
-                r = 1000 if int(data["rate_hz"]) >= 1000 else 500
+                rv = int(data["rate_hz"])
+                r = 1000 if rv >= 1000 else (500 if rv >= 500 else 250)
                 if r != self.rate_hz:
                     self.rate_hz = r
                     self._sim_cw_env = make_cw_envelope("CQ CQ DE W9XYZ W9XYZ K   ", float(r), wpm=18.0)
@@ -789,8 +790,8 @@ class PhasedEngine:
                         for st in self.radio_stats:
                             st["drops"] = 0
 
-                # Block size ~ 128 samples (~128 ms @ 1000 sps -> ~8 fps smooth updates)
-                blk_n = 128 if fs >= 1000 else 64
+                # Block size ~ 128 ms (128 @ 1000 sps, 64 @ 500 sps, 32 @ 250 sps -> ~8 fps)
+                blk_n = 128 if fs >= 1000 else (64 if fs >= 500 else 32)
 
                 if self.sim:
                     t0 = time.monotonic()
@@ -1008,7 +1009,7 @@ def main() -> int:
     ap.add_argument("--sim", action="store_true", help="Run built-in 160m CW + SMPS QRM simulator")
     ap.add_argument("--freq", type=float, default=1.825e6, help="Initial RF frequency in Hz (default 1.825 MHz / 160m CW)")
     ap.add_argument("--center", type=int, default=1200, help="DDC audio center frequency in Hz (default 1200)")
-    ap.add_argument("--rate", type=int, choices=[500, 1000], default=1000, help="Complex I/Q rate (500 BLE / 1000 USB)")
+    ap.add_argument("--rate", type=int, choices=[250, 500, 1000], default=1000, help="Complex I/Q rate (250 zero-drop BLE / 500 / 1000 USB)")
     ap.add_argument("--spacing", type=float, default=40.0, help="Antenna element spacing in meters (default 40 m)")
     ap.add_argument("--layout", choices=["line", "square"], default="line", help="Array layout: line (2+) or square (4+)")
     ap.add_argument("--sim-n", type=int, default=4, help="Number of simulated radios when --sim is used (default 4)")

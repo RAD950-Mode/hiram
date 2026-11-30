@@ -122,17 +122,29 @@ pub struct PhasedDdc {
 }
 
 impl PhasedDdc {
-    /// Create a new DDC at `center_hz` (Hz) and `rate_hz` (`500` for BLE, `1000` for USB).
+    /// Create a new DDC at `center_hz` (Hz) and `rate_hz` (`250` zero-drop BLE, `500` BLE/USB, `1000` USB).
     pub const fn new(center_hz: u16, rate_hz: u16) -> Self {
-        let rate = if rate_hz >= 1000 { 1000 } else { 500 };
-        let decim = (IN_RATE_HZ / rate as u32) as u16; // 48 @ 500 Hz, 24 @ 1000 Hz
+        let rate = if rate_hz >= 1000 {
+            1000
+        } else if rate_hz >= 500 {
+            500
+        } else {
+            250
+        };
+        let decim = (IN_RATE_HZ / rate as u32) as u16; // 96 @ 250 Hz, 48 @ 500 Hz, 24 @ 1000 Hz
         // phase_inc = round(center_hz * 2^32 / 24_000)
         let phase_inc = (((center_hz as u64) << 32) / IN_RATE_HZ as u64) as u32;
-        // 2nd-order CIC DC gain = decim^2 (2304 @ 500 Hz, 576 @ 1000 Hz), mixed by Q15 (~32768/2).
+        // 2nd-order CIC DC gain = decim^2 (9216 @ 250 Hz, 2304 @ 500 Hz, 576 @ 1000 Hz), mixed by Q15 (~32768/2).
         // RT-950 Pro 12-bit ADC audio sits around +/- 400..2000 (not full-scale +/-32768), so
-        // >> 29 (@ 500 Hz) and >> 27 (@ 1000 Hz) map typical HF audio to +/- 20..60 LSB in i8
+        // >> 31 (@ 250 Hz), >> 29 (@ 500 Hz), and >> 27 (@ 1000 Hz) map typical HF audio to +/- 20..60 LSB in i8
         // with >12 dB headroom before clipping.
-        let shift = if decim >= 48 { 29 } else { 27 };
+        let shift = if decim >= 96 {
+            31
+        } else if decim >= 48 {
+            29
+        } else {
+            27
+        };
         Self {
             center_hz,
             rate_hz: rate,

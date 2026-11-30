@@ -551,7 +551,7 @@ def main() -> int:
     ap.add_argument("--ports", nargs="+", help="Radio ports (e.g. ble:walkie-talkie /dev/ttyUSB0)")
     ap.add_argument("--freq", type=float, default=14.100e6, help="RF frequency in Hz (default 14.100 MHz)")
     ap.add_argument("--center", type=int, default=1200, help="DDC audio center frequency in Hz (default 1200)")
-    ap.add_argument("--rate", type=int, choices=[500, 1000], default=500, help="Complex I/Q rate in sps (500 BLE / 1000 USB)")
+    ap.add_argument("--rate", type=int, choices=[250, 500, 1000], default=500, help="Complex I/Q rate in sps (250 zero-drop BLE / 500 / 1000 USB)")
     ap.add_argument("--seconds", type=float, default=5.0, help="Live capture duration in seconds (default 5.0)")
     ap.add_argument("--ref-offset", type=float, default=None, help="Reference beacon offset from DDC center in Hz (auto if omitted)")
     ap.add_argument("--sig-offset", type=float, default=None, help="Target signal offset from DDC center in Hz (default: ref)")

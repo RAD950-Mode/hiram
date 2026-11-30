@@ -340,7 +340,8 @@
         <input id="centerInput" type="number" value="1200" step="100" min="500" max="2400" onchange="ctrl({center_hz:+this.value})" />
         <span style="color:var(--muted);font-size:12px;">Rate:</span>
         <div class="btn-group" id="rateBtns">
-          <button data-rate="500" onclick="ctrl({rate_hz:500})">500 (BLE)</button>
+          <button data-rate="250" onclick="ctrl({rate_hz:250})">250 (BLE)</button>
+          <button data-rate="500" onclick="ctrl({rate_hz:500})">500</button>
           <button data-rate="1000" onclick="ctrl({rate_hz:1000})">1000 (USB)</button>
         </div>
       </div>
