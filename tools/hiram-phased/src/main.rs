@@ -1,10 +1,9 @@
 //! Hiram Phased RX — Cross-Platform Native Rust Desktop App (`eframe` / `egui` + `cpal` + CAT).
 //!
-//! Features:
-//! - Multi-radio Hiram RT-950 Pro `PHASED_IQ` (`0x67`) over USB serial, TCP bridge, or built-in Simulator
-//! - Inline 16-bit per-packet node telemetry (`PNT 3D/sats`, `AGC FIX`, `CLIP!` overload alert, `TX`, `BATT`)
-//! - Main transceiver VFO CAT tracking via Hamlib (`rigctld`), Direct Serial (`TS-480/Elecraft`), or TCI
-//! - Stereo Radio + Phased-Array Audio Mixer (`L: Rig | R: Array`, `L: Array | R: Rig`, `Mix`, `Array`, `Rig`)
+//! 3-column RF-instrument console with full visual & operational parity with the web UI:
+//! - Left: Phased Nodes + inline `PNT / AGC / CLIP! / BATT` telemetry, Rig CAT VFO Tracking, Stereo Audio Mixer
+//! - Center: Panafall Floor/Range/Auto-Fit + Floor Δ dB, click-to-tune Dual-Trace Spectrum, Scrolling Waterfall
+//! - Right: Interactive 360° Polar Pattern & Capon RDF Radar, Beam/Null & DX presets, Operating Modes, 2D Array Map
 
 mod audio;
 mod cat;
@@ -12,6 +11,7 @@ mod dsp;
 mod link;
 
 use std::collections::VecDeque;
+use std::f32::consts::PI as PI32;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use audio::{AudioEngine, AudioRouting};
 use cat::{CatBackendKind, CatConfig, CatReading, CatTracker};
 use clap::Parser;
-use dsp::{power_spectrum_db, CombineMode, PhasedDsp, C64};
+use dsp::{power_spectrum_db, ArrayLayout, CombineMode, PhasedDsp, PolarMode, C64};
 use eframe::egui;
 use ferrite_core::phased::{FLAG_AGC_FIXED, FLAG_CLIPPED, FLAG_GPS_STAT, FLAG_TX_BLANK};
 use link::HiramNodeLink;
@@ -44,7 +44,6 @@ struct Cli {
 #[derive(Clone, Debug, Default)]
 struct NodeTelemetry {
     port: String,
-    connected: bool,
     packets: u64,
     drops: u64,
     rms: f32,
@@ -71,27 +70,25 @@ impl NodeTelemetry {
 
 #[derive(Clone)]
 struct SharedSnapshot {
-    sim: bool,
     freq_hz: u32,
     rate_hz: u16,
-    center_hz: u16,
     mode: CombineMode,
-    manual_phase_deg: f64,
-    manual_gain_db: f64,
+    polar_mode: PolarMode,
+    layout: ArrayLayout,
     steer_az_deg: f64,
+    null_az_deg: f64,
     spacing_m: f64,
-    cw_offset_hz: f64,
-    cw_pitch_hz: f64,
-    ref_track: bool,
-    ref_offset_hz: f64,
+    elements_xy: [(f64, f64); 2],
     ref_locked: bool,
     ref_snr_db: f64,
+    floor_delta_db: f32,
+    pattern_db: [f32; 72],
+    rdf_norm: [f32; 72],
     nodes: Vec<NodeTelemetry>,
     spec_raw: Vec<f32>,
     spec_out: Vec<f32>,
     waterfall: VecDeque<Vec<f32>>,
     cat: CatReading,
-    status_msg: String,
 }
 
 enum WorkerCmd {
@@ -99,8 +96,10 @@ enum WorkerCmd {
     Tune(u32),
     SetRate(u16),
     SetMode(CombineMode),
+    SetPolarMode(PolarMode),
+    SetLayout(ArrayLayout),
     SetManual { phase_deg: f64, gain_db: f64 },
-    SetSteer { az_deg: f64, spacing_m: f64 },
+    SetAzimuth { steer_az_deg: f64, null_az_deg: f64, spacing_m: f64 },
     SetCw { offset_hz: f64, pitch_hz: f64 },
     SetRef { track: bool, offset_hz: f64 },
     SetCat(CatConfig),
@@ -150,37 +149,25 @@ fn spawn_worker(
             prev_seq.clear();
             bufs.clear();
             let mut tels = Vec::new();
-            let mut errs = Vec::new();
             for p in ports {
-                match HiramNodeLink::connect(p) {
-                    Ok(mut nl) => {
-                        let _ = nl.atomic_tune_start(freq_hz, center_hz, rate_hz, 1, true);
-                        nodes.push(nl);
-                        prev_seq.push(None);
-                        bufs.push(Vec::new());
-                        tels.push(NodeTelemetry {
-                            port: p.clone(),
-                            connected: true,
-                            ..Default::default()
-                        });
-                    }
-                    Err(e) => {
-                        errs.push(e);
-                        tels.push(NodeTelemetry {
-                            port: p.clone(),
-                            connected: false,
-                            ..Default::default()
-                        });
-                    }
+                if let Ok(mut nl) = HiramNodeLink::connect(p) {
+                    let _ = nl.atomic_tune_start(freq_hz, center_hz, rate_hz, 1, true);
+                    nodes.push(nl);
+                    prev_seq.push(None);
+                    bufs.push(Vec::new());
+                    tels.push(NodeTelemetry {
+                        port: p.clone(),
+                        ..Default::default()
+                    });
+                } else {
+                    tels.push(NodeTelemetry {
+                        port: format!("{p} (err)"),
+                        ..Default::default()
+                    });
                 }
             }
             if let Ok(mut st) = shared.lock() {
                 st.nodes = tels;
-                st.status_msg = if errs.is_empty() {
-                    format!("Connected {} live node(s)", nodes.len())
-                } else {
-                    errs.join(" | ")
-                };
             }
         };
 
@@ -198,7 +185,6 @@ fn spawn_worker(
         }
 
         loop {
-            // 1. Drain GUI commands
             while let Ok(cmd) = rx.try_recv() {
                 match cmd {
                     WorkerCmd::Connect { ports, sim: want_sim } => {
@@ -209,11 +195,9 @@ fn spawn_worker(
                             }
                             nodes.clear();
                             if let Ok(mut st) = shared.lock() {
-                                st.sim = true;
                                 st.nodes = vec![
                                     NodeTelemetry {
                                         port: "SIM-R1".into(),
-                                        connected: true,
                                         pnt_fix: 3,
                                         pnt_sats: 11,
                                         agc_fixed: true,
@@ -223,7 +207,6 @@ fn spawn_worker(
                                     },
                                     NodeTelemetry {
                                         port: "SIM-R2".into(),
-                                        connected: true,
                                         pnt_fix: 3,
                                         pnt_sats: 10,
                                         agc_fixed: true,
@@ -232,12 +215,8 @@ fn spawn_worker(
                                         ..Default::default()
                                     },
                                 ];
-                                st.status_msg = "Simulator active (160m CW + QRM)".into();
                             }
                         } else {
-                            if let Ok(mut st) = shared.lock() {
-                                st.sim = false;
-                            }
                             connect_live(
                                 &ports,
                                 freq_hz,
@@ -281,13 +260,33 @@ fn spawn_worker(
                             st.mode = m;
                         }
                     }
+                    WorkerCmd::SetPolarMode(pm) => {
+                        dsp.polar_mode = pm;
+                        if let Ok(mut st) = shared.lock() {
+                            st.polar_mode = pm;
+                        }
+                    }
+                    WorkerCmd::SetLayout(lay) => {
+                        dsp.layout = lay;
+                        if let Ok(mut st) = shared.lock() {
+                            st.layout = lay;
+                            st.elements_xy = dsp.elements_xy();
+                        }
+                    }
                     WorkerCmd::SetManual { phase_deg, gain_db } => {
                         dsp.manual_phase_deg = phase_deg;
                         dsp.manual_gain_db = gain_db;
                     }
-                    WorkerCmd::SetSteer { az_deg, spacing_m } => {
-                        dsp.steer_az_deg = az_deg;
+                    WorkerCmd::SetAzimuth { steer_az_deg, null_az_deg, spacing_m } => {
+                        dsp.steer_az_deg = steer_az_deg;
+                        dsp.null_az_deg = null_az_deg;
                         dsp.spacing_m = spacing_m;
+                        if let Ok(mut st) = shared.lock() {
+                            st.steer_az_deg = steer_az_deg;
+                            st.null_az_deg = null_az_deg;
+                            st.spacing_m = spacing_m;
+                            st.elements_xy = dsp.elements_xy();
+                        }
                     }
                     WorkerCmd::SetCw { offset_hz, pitch_hz } => {
                         dsp.cw_offset_hz = offset_hz;
@@ -305,7 +304,7 @@ fn spawn_worker(
                 }
             }
 
-            // 2. Poll Main Transceiver CAT VFO (~4 Hz) and auto-QSY array nodes!
+            // Poll Main Transceiver CAT VFO (~4 Hz) and auto-QSY array nodes
             if last_cat_poll.elapsed() >= Duration::from_millis(250) {
                 last_cat_poll = Instant::now();
                 let reading = cat.poll();
@@ -315,9 +314,7 @@ fn spawn_worker(
                 );
                 if let Some(cf) = reading.freq_hz {
                     if (100_000..=30_000_000).contains(&cf) {
-                        let moved = last_cat_freq
-                            .map(|prev| prev.abs_diff(cf) >= 100)
-                            .unwrap_or(true);
+                        let moved = last_cat_freq.map(|prev| prev.abs_diff(cf) >= 100).unwrap_or(true);
                         if moved {
                             last_cat_freq = Some(cf);
                             freq_hz = cf as u32;
@@ -339,15 +336,8 @@ fn spawn_worker(
                 }
             }
 
-            // 3. Acquire next baseband block (either Simulator or Live Hiram Nodes)
             let fs = rate_hz as f64;
-            let blk_n = if rate_hz >= 1000 {
-                64
-            } else if rate_hz >= 500 {
-                32
-            } else {
-                32
-            };
+            let blk_n = if rate_hz >= 1000 { 64 } else { 32 };
             let out_rate = mixer.out_rate.load(std::sync::atomic::Ordering::Relaxed);
 
             let (x0, x1) = if sim {
@@ -398,7 +388,6 @@ fn spawn_worker(
                         }
                     }
                 }
-                // Push Ref-Beacon status heartbeat down to radios at ~1 Hz
                 if last_status_push.elapsed() >= Duration::from_secs(1) {
                     last_status_push = Instant::now();
                     for nl in nodes.iter_mut() {
@@ -431,7 +420,6 @@ fn spawn_worker(
                 (a, b)
             };
 
-            // 4. Run phased combining + push demodulated audio to Stereo Mixer
             let (y, audio_samples) = dsp.process_block(&x0, &x1, fs, out_rate);
             mixer.push_array_samples(&audio_samples);
 
@@ -462,9 +450,12 @@ fn spawn_worker(
                     st.waterfall.push_front(spec_out);
                     st.ref_locked = dsp.ref_locked;
                     st.ref_snr_db = dsp.cal_snr_db;
+                    st.floor_delta_db = dsp.floor_delta_db;
+                    st.pattern_db = dsp.pattern_db;
+                    st.rdf_norm = dsp.rdf_norm;
+                    st.elements_xy = dsp.elements_xy();
                 }
             }
-            let _ = center_hz;
         }
     });
     tx
@@ -474,7 +465,6 @@ struct HiramPhasedApp {
     tx: std::sync::mpsc::Sender<WorkerCmd>,
     shared: Arc<Mutex<SharedSnapshot>>,
     audio: AudioEngine,
-    // Editable UI state
     port_a: String,
     port_b: String,
     serial_ports: Vec<String>,
@@ -483,15 +473,17 @@ struct HiramPhasedApp {
     selected_input: String,
     selected_output: String,
     cat_cfg: CatConfig,
-    freq_input_khz: String,
     phase_deg: f64,
     gain_db: f64,
     steer_az_deg: f64,
+    null_az_deg: f64,
     spacing_m: f64,
     cw_offset_hz: f64,
     cw_pitch_hz: f64,
     ref_track: bool,
     ref_offset_hz: f64,
+    wf_floor_db: f32,
+    wf_range_db: f32,
 }
 
 impl HiramPhasedApp {
@@ -517,16 +509,185 @@ impl HiramPhasedApp {
             selected_input: "(None)".to_string(),
             selected_output: "(Default)".to_string(),
             cat_cfg: CatConfig::default(),
-            freq_input_khz: format!("{:.1}", cli.freq as f64 / 1000.0),
             phase_deg: 0.0,
             gain_db: 0.0,
             steer_az_deg: 45.0,
+            null_az_deg: 155.0,
             spacing_m: 40.0,
-            cw_offset_hz: 0.0,
+            cw_offset_hz: 35.0,
             cw_pitch_hz: 700.0,
             ref_track: false,
             ref_offset_hz: -250.0,
+            wf_floor_db: -82.0,
+            wf_range_db: 68.0,
         }
+    }
+
+    fn draw_polar_radar(&mut self, ui: &mut egui::Ui, snap: &SharedSnapshot) {
+        let size = 268.0;
+        let (rect, resp) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click_and_drag());
+        let p = ui.painter_at(rect);
+        let c = rect.center();
+        let rad = size * 0.41;
+
+        p.rect_filled(rect, 8.0, egui::Color32::from_rgb(8, 12, 20));
+        p.rect_stroke(rect, 8.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(30, 42, 64)), egui::StrokeKind::Inside);
+
+        // Click or drag to steer Beam or Null azimuth!
+        if resp.clicked() || resp.dragged() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let dx = pos.x - c.x;
+                let dy = pos.y - c.y;
+                let mut az = dx.atan2(-dy).to_degrees() as f64;
+                if az < 0.0 {
+                    az += 360.0;
+                }
+                if snap.polar_mode == PolarMode::Beam {
+                    self.steer_az_deg = az;
+                } else {
+                    self.null_az_deg = az;
+                }
+                let _ = self.tx.send(WorkerCmd::SetAzimuth {
+                    steer_az_deg: self.steer_az_deg,
+                    null_az_deg: self.null_az_deg,
+                    spacing_m: self.spacing_m,
+                });
+            }
+        }
+
+        // Concentric dB rings (-10, -20, -30 dB) & crosshairs
+        let grid_col = egui::Color32::from_rgb(30, 45, 68);
+        for frac in [0.33f32, 0.66, 1.0] {
+            p.circle_stroke(c, rad * frac, egui::Stroke::new(1.0_f32, grid_col));
+        }
+        for deg in (0..360).step_by(45) {
+            let a = (deg as f32).to_radians();
+            let end = egui::pos2(c.x + rad * a.sin(), c.y - rad * a.cos());
+            p.line_segment([c, end], egui::Stroke::new(1.0_f32, grid_col));
+        }
+        // Compass labels
+        for (lbl, deg) in [("N", 0.0f32), ("E", 90.0), ("S", 180.0), ("W", 270.0)] {
+            let a = deg.to_radians();
+            let pos = egui::pos2(c.x + (rad + 12.0) * a.sin(), c.y - (rad + 12.0) * a.cos());
+            p.text(
+                pos,
+                egui::Align2::CENTER_CENTER,
+                lbl,
+                egui::FontId::monospace(11.0),
+                egui::Color32::from_rgb(148, 163, 184),
+            );
+        }
+
+        // 1. Capon RDF live energy ring (amber)
+        let mut rdf_pts = Vec::with_capacity(73);
+        for k in 0..72 {
+            let a = (k as f32 * 5.0).to_radians();
+            let r = rad * (0.18 + 0.80 * snap.rdf_norm[k]);
+            rdf_pts.push(egui::pos2(c.x + r * a.sin(), c.y - r * a.cos()));
+        }
+        if let Some(&first) = rdf_pts.first() {
+            rdf_pts.push(first);
+        }
+        p.add(egui::Shape::line(
+            rdf_pts,
+            egui::Stroke::new(1.6_f32, egui::Color32::from_rgba_unmultiplied(245, 158, 11, 180)),
+        ));
+
+        // 2. Active Array Factor Pattern polygon (cyan)
+        let mut pat_pts = Vec::with_capacity(72);
+        for k in 0..72 {
+            let a = (k as f32 * 5.0).to_radians();
+            let norm = ((snap.pattern_db[k] + 30.0) / 30.0).clamp(0.02, 1.0);
+            let r = rad * norm;
+            pat_pts.push(egui::pos2(c.x + r * a.sin(), c.y - r * a.cos()));
+        }
+        p.add(egui::Shape::convex_polygon(
+            pat_pts.clone(),
+            egui::Color32::from_rgba_unmultiplied(56, 189, 248, 36),
+            egui::Stroke::NONE,
+        ));
+        if let Some(&first) = pat_pts.first() {
+            pat_pts.push(first);
+        }
+        p.add(egui::Shape::line(
+            pat_pts,
+            egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(56, 189, 248)),
+        ));
+
+        // 3. Active Beam (emerald) / Null (red-amber) azimuth vector
+        let (az_deg, vec_col, tag) = if snap.polar_mode == PolarMode::Beam {
+            (self.steer_az_deg as f32, egui::Color32::from_rgb(16, 185, 129), "BEAM")
+        } else {
+            (self.null_az_deg as f32, egui::Color32::from_rgb(248, 113, 113), "NULL")
+        };
+        let a = az_deg.to_radians();
+        let tip = egui::pos2(c.x + rad * a.sin(), c.y - rad * a.cos());
+        p.line_segment([c, tip], egui::Stroke::new(2.2_f32, vec_col));
+        p.circle_filled(tip, 4.5, vec_col);
+
+        p.text(
+            egui::pos2(rect.left() + 8.0, rect.top() + 8.0),
+            egui::Align2::LEFT_TOP,
+            format!("{tag} {:03.0}°", az_deg),
+            egui::FontId::monospace(11.0),
+            vec_col,
+        );
+        p.text(
+            egui::pos2(rect.right() - 8.0, rect.top() + 8.0),
+            egui::Align2::RIGHT_TOP,
+            "RDF: AMBER",
+            egui::FontId::monospace(10.0),
+            egui::Color32::from_rgb(245, 158, 11),
+        );
+    }
+
+    fn draw_array_map(&self, ui: &mut egui::Ui, snap: &SharedSnapshot) {
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(268.0, 118.0), egui::Sense::hover());
+        let p = ui.painter_at(rect);
+        let c = rect.center();
+        p.rect_filled(rect, 6.0, egui::Color32::from_rgb(8, 12, 20));
+        p.rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(30, 42, 64)), egui::StrokeKind::Inside);
+
+        let grid_col = egui::Color32::from_rgb(25, 38, 58);
+        p.line_segment([egui::pos2(rect.left(), c.y), egui::pos2(rect.right(), c.y)], egui::Stroke::new(1.0_f32, grid_col));
+        p.line_segment([egui::pos2(c.x, rect.top()), egui::pos2(c.x, rect.bottom())], egui::Stroke::new(1.0_f32, grid_col));
+
+        let max_coord = snap
+            .elements_xy
+            .iter()
+            .map(|(x, y)| x.abs().max(y.abs()))
+            .fold(10.0f64, f64::max);
+        let scale = ((rect.width().min(rect.height()) * 0.36) as f64) / max_coord;
+
+        let mut pts = Vec::new();
+        for (idx, &(x, y)) in snap.elements_xy.iter().enumerate() {
+            let pt = egui::pos2(c.x + (x * scale) as f32, c.y - (y * scale) as f32);
+            pts.push(pt);
+            let col = if idx == 0 {
+                egui::Color32::from_rgb(56, 189, 248)
+            } else {
+                egui::Color32::from_rgb(20, 184, 166)
+            };
+            p.circle_filled(pt, 5.5, col);
+            p.text(
+                egui::pos2(pt.x, pt.y - 12.0),
+                egui::Align2::CENTER_CENTER,
+                format!("R{}", idx + 1),
+                egui::FontId::monospace(10.0),
+                egui::Color32::WHITE,
+            );
+        }
+        if pts.len() == 2 {
+            p.line_segment([pts[0], pts[1]], egui::Stroke::new(1.2_f32, egui::Color32::from_rgb(71, 85, 105)));
+        }
+        let lambda = 299_792_458.0 / (snap.freq_hz.max(100_000) as f64);
+        p.text(
+            egui::pos2(rect.left() + 8.0, rect.top() + 6.0),
+            egui::Align2::LEFT_TOP,
+            format!("ARRAY MAP (N↑)  d={:.1}m ({:.2}λ)", snap.spacing_m, snap.spacing_m / lambda),
+            egui::FontId::monospace(10.0),
+            egui::Color32::from_rgb(148, 163, 184),
+        );
     }
 }
 
@@ -535,7 +696,7 @@ impl eframe::App for HiramPhasedApp {
         ctx.request_repaint_after(Duration::from_millis(50));
         let snap = self.shared.lock().unwrap().clone();
 
-        // Top Bar: Branding, Frequency, Band Presets, CAT Status
+        // Top Bar
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(egui::RichText::new("HIRAM PHASED RX").color(egui::Color32::from_rgb(56, 189, 248)).size(16.0));
@@ -557,9 +718,20 @@ impl eframe::App for HiramPhasedApp {
                 ] {
                     if ui.small_button(lbl).clicked() {
                         let _ = self.tx.send(WorkerCmd::Tune(hz));
-                        self.freq_input_khz = format!("{:.1}", hz as f64 / 1000.0);
                     }
                 }
+                ui.separator();
+                let delta_col = if snap.floor_delta_db < -1.5 {
+                    egui::Color32::from_rgb(16, 185, 129)
+                } else {
+                    egui::Color32::from_rgb(148, 163, 184)
+                };
+                ui.label(
+                    egui::RichText::new(format!("Floor Δ {:+.1} dB", snap.floor_delta_db))
+                        .monospace()
+                        .strong()
+                        .color(delta_col),
+                );
                 ui.separator();
                 let cat_col = if snap.cat.tx_active {
                     egui::Color32::from_rgb(245, 158, 11)
@@ -572,13 +744,12 @@ impl eframe::App for HiramPhasedApp {
             });
         });
 
-        // Left Panel: Nodes + CAT VFO Tracker + Stereo Audio Mixer
-        egui::SidePanel::left("left_panel").min_width(310.0).show(ctx, |ui| {
+        // Left Panel: Nodes + CAT VFO Tracking + Stereo Audio Mixer
+        egui::SidePanel::left("left_panel").exact_width(292.0).show(ctx, |ui| {
             egui::ScrollArea::vertical().show(ui, |ui| {
-                // 1. Hiram Phased Nodes
                 ui.heading("1. Phased Array Nodes");
                 ui.horizontal(|ui| {
-                    if ui.button("Scan Serial").clicked() {
+                    if ui.button("Scan").clicked() {
                         self.serial_ports = link::list_serial_ports();
                     }
                     if ui.button("Connect Live").clicked() {
@@ -594,26 +765,21 @@ impl eframe::App for HiramPhasedApp {
                     }
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Node A:");
+                    ui.label("A:");
                     ui.text_edit_singleline(&mut self.port_a);
                 });
                 ui.horizontal(|ui| {
-                    ui.label("Node B:");
+                    ui.label("B:");
                     ui.text_edit_singleline(&mut self.port_b);
                 });
-                if !self.serial_ports.is_empty() {
-                    ui.small(format!("Detected: {}", self.serial_ports.join(", ")));
-                }
                 ui.horizontal(|ui| {
                     ui.label("Rate:");
                     for r in [250u16, 500, 1000] {
-                        if ui.selectable_label(snap.rate_hz == r, format!("{r} sps")).clicked() {
+                        if ui.selectable_label(snap.rate_hz == r, format!("{r}")).clicked() {
                             let _ = self.tx.send(WorkerCmd::SetRate(r));
                         }
                     }
                 });
-
-                // Per-node live inline telemetry cards!
                 for (i, n) in snap.nodes.iter().enumerate() {
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.horizontal_wrapped(|ui| {
@@ -623,22 +789,20 @@ impl eframe::App for HiramPhasedApp {
                             } else {
                                 egui::Color32::from_rgb(245, 158, 11)
                             };
-                            ui.colored_label(pnt_col, format!("PNT:{} ({})", n.pnt_label(), n.pnt_sats));
-                            let agc_col = if n.agc_fixed {
-                                egui::Color32::from_rgb(16, 185, 129)
-                            } else {
-                                egui::Color32::from_rgb(245, 158, 11)
-                            };
-                            ui.colored_label(agc_col, if n.agc_fixed { "AGC:FIX" } else { "AGC:AUTO" });
+                            ui.colored_label(pnt_col, format!("PNT:{}({})", n.pnt_label(), n.pnt_sats));
+                            ui.colored_label(
+                                if n.agc_fixed { egui::Color32::from_rgb(16, 185, 129) } else { egui::Color32::from_rgb(245, 158, 11) },
+                                if n.agc_fixed { "FIX" } else { "AGC!" },
+                            );
                             if n.clipped {
-                                ui.colored_label(egui::Color32::RED, format!("CLIP! ({})", n.clip_count));
+                                ui.colored_label(egui::Color32::RED, format!("CLIP({})", n.clip_count));
                             }
                             if n.tx_blank {
-                                ui.colored_label(egui::Color32::from_rgb(245, 158, 11), "TX-BLK");
+                                ui.colored_label(egui::Color32::from_rgb(245, 158, 11), "TX");
                             }
                         });
                         ui.small(format!(
-                            "pkts: {} | drops: {} | rms: {:.2} | batt: {}%",
+                            "pkts:{} drp:{} rms:{:.2} batt:{}%",
                             n.packets, n.drops, n.rms, n.batt_pct
                         ));
                     });
@@ -646,10 +810,9 @@ impl eframe::App for HiramPhasedApp {
 
                 ui.separator();
 
-                // 2. Main Transceiver CAT VFO Tracking
                 ui.heading("2. Rig CAT VFO Tracking");
                 let mut cat_changed = false;
-                egui::ComboBox::from_label("CAT Interface")
+                egui::ComboBox::from_label("Interface")
                     .selected_text(self.cat_cfg.kind.label())
                     .show_ui(ui, |ui| {
                         for k in CatBackendKind::ALL {
@@ -662,21 +825,21 @@ impl eframe::App for HiramPhasedApp {
                     CatBackendKind::Off => {}
                     CatBackendKind::HamlibRigctld => {
                         ui.horizontal(|ui| {
-                            ui.label("rigctld addr:");
+                            ui.label("Addr:");
                             ui.text_edit_singleline(&mut self.cat_cfg.addr);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Spawn model:");
+                            ui.label("Model:");
                             ui.text_edit_singleline(&mut self.cat_cfg.rig_model);
                         });
                         ui.horizontal(|ui| {
-                            ui.label("Serial port:");
+                            ui.label("Port:");
                             ui.text_edit_singleline(&mut self.cat_cfg.serial_port);
                         });
                     }
                     CatBackendKind::DirectSerialTs480 => {
                         ui.horizontal(|ui| {
-                            ui.label("CAT Port:");
+                            ui.label("Port:");
                             ui.text_edit_singleline(&mut self.cat_cfg.serial_port);
                         });
                         ui.horizontal(|ui| {
@@ -686,28 +849,27 @@ impl eframe::App for HiramPhasedApp {
                     }
                     CatBackendKind::TciWebSocket => {
                         ui.horizontal(|ui| {
-                            ui.label("TCI URL:");
+                            ui.label("URL:");
                             ui.text_edit_singleline(&mut self.cat_cfg.addr);
                         });
                     }
                 }
-                ui.checkbox(&mut self.cat_cfg.mute_on_tx, "Auto-mute audio on CAT TX");
-                if ui.button("Apply CAT Settings").clicked() || cat_changed {
+                ui.checkbox(&mut self.cat_cfg.mute_on_tx, "Mute audio on CAT TX");
+                if ui.button("Apply CAT").clicked() || cat_changed {
                     let _ = self.tx.send(WorkerCmd::SetCat(self.cat_cfg.clone()));
                 }
 
                 ui.separator();
 
-                // 3. Stereo Radio + Array Audio Mixer
                 ui.heading("3. Stereo Audio Mixer");
-                egui::ComboBox::from_label("Radio Audio Input")
+                egui::ComboBox::from_label("Radio In")
                     .selected_text(&self.selected_input)
                     .show_ui(ui, |ui| {
                         for d in &self.input_devices {
                             ui.selectable_value(&mut self.selected_input, d.clone(), d);
                         }
                     });
-                egui::ComboBox::from_label("Audio Output")
+                egui::ComboBox::from_label("Audio Out")
                     .selected_text(&self.selected_output)
                     .show_ui(ui, |ui| {
                         for d in &self.output_devices {
@@ -719,7 +881,7 @@ impl eframe::App for HiramPhasedApp {
                         if ui.button("Stop Audio").clicked() {
                             self.audio.stop();
                         }
-                    } else if ui.button("Start Audio Mixer").clicked() {
+                    } else if ui.button("Start Audio").clicked() {
                         if let Err(e) = self.audio.start(Some(&self.selected_input), Some(&self.selected_output)) {
                             self.audio.status = e;
                         }
@@ -729,46 +891,77 @@ impl eframe::App for HiramPhasedApp {
                         self.audio.shared.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
                     }
                 });
-                ui.small(&self.audio.status);
-
-                // 5 instant ear-routing modes
                 let cur_route = self.audio.shared.routing();
                 for r in AudioRouting::ALL {
                     if ui.selectable_label(cur_route == r, r.label()).clicked() {
                         self.audio.shared.set_routing(r);
                     }
                 }
-
                 let mut g_rig = self.audio.shared.rig_gain();
-                if ui.add(egui::Slider::new(&mut g_rig, 0.0..=2.5).text("Main Rig Gain")).changed() {
+                if ui.add(egui::Slider::new(&mut g_rig, 0.0..=2.5).text("Rig Gain")).changed() {
                     self.audio.shared.set_rig_gain(g_rig);
                 }
                 let mut g_arr = self.audio.shared.array_gain();
-                if ui.add(egui::Slider::new(&mut g_arr, 0.0..=2.5).text("Phased Array Gain")).changed() {
+                if ui.add(egui::Slider::new(&mut g_arr, 0.0..=2.5).text("Array Gain")).changed() {
                     self.audio.shared.set_array_gain(g_arr);
                 }
                 let (pl, pr) = self.audio.shared.peaks();
                 ui.horizontal(|ui| {
-                    ui.label("L:");
-                    ui.add(egui::ProgressBar::new(pl.clamp(0.0, 1.0)).desired_width(105.0));
-                    ui.label("R:");
-                    ui.add(egui::ProgressBar::new(pr.clamp(0.0, 1.0)).desired_width(105.0));
+                    ui.label("L");
+                    ui.add(egui::ProgressBar::new(pl.clamp(0.0, 1.0)).desired_width(96.0));
+                    ui.label("R");
+                    ui.add(egui::ProgressBar::new(pr.clamp(0.0, 1.0)).desired_width(96.0));
                 });
             });
         });
 
-        // Central Panel: Combining Controls + Live Spectrum + Waterfall
-        egui::CentralPanel::default().show(ctx, |ui| {
-            // Combining mode bar
-            ui.horizontal_wrapped(|ui| {
-                ui.strong("Combining:");
-                for m in CombineMode::ALL {
-                    if ui.selectable_label(snap.mode == m, m.label()).clicked() {
-                        let _ = self.tx.send(WorkerCmd::SetMode(m));
+        // Right Panel: 360° Polar Pattern & RDF + Modes Under Pattern + 2D Array Map
+        egui::SidePanel::right("right_panel").exact_width(292.0).show(ctx, |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.heading("Polar Pattern & Capon RDF");
+                self.draw_polar_radar(ui, &snap);
+
+                // Beam / Null toggle + DX Heading Presets right under Polar Plot
+                ui.horizontal(|ui| {
+                    if ui.selectable_label(snap.polar_mode == PolarMode::Beam, "Beam Steer").clicked() {
+                        let _ = self.tx.send(WorkerCmd::SetPolarMode(PolarMode::Beam));
                     }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
+                    if ui.selectable_label(snap.polar_mode == PolarMode::Null, "Null Steer").clicked() {
+                        let _ = self.tx.send(WorkerCmd::SetPolarMode(PolarMode::Null));
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    for (lbl, az) in [("EU 45°", 45.0), ("AF 78°", 78.0), ("SA 165°", 165.0), ("VK 248°", 248.0), ("JA 325°", 325.0)] {
+                        if ui.small_button(lbl).clicked() {
+                            if snap.polar_mode == PolarMode::Beam {
+                                self.steer_az_deg = az;
+                            } else {
+                                self.null_az_deg = az;
+                            }
+                            let _ = self.tx.send(WorkerCmd::SetAzimuth {
+                                steer_az_deg: self.steer_az_deg,
+                                null_az_deg: self.null_az_deg,
+                                spacing_m: self.spacing_m,
+                            });
+                        }
+                    }
+                });
+
+                ui.separator();
+
+                // Operating Modes right under the Polar Pattern!
+                ui.strong("Operating Mode");
+                egui::Grid::new("modes_grid").num_columns(2).spacing([6.0, 4.0]).show(ui, |ui| {
+                    for (idx, m) in CombineMode::ALL.iter().enumerate() {
+                        if ui.selectable_label(snap.mode == *m, m.label()).clicked() {
+                            let _ = self.tx.send(WorkerCmd::SetMode(*m));
+                        }
+                        if idx % 2 == 1 {
+                            ui.end_row();
+                        }
+                    }
+                });
+
                 let mut m_chg = false;
                 m_chg |= ui.add(egui::Slider::new(&mut self.phase_deg, -180.0..=180.0).text("Phase °")).changed();
                 m_chg |= ui.add(egui::Slider::new(&mut self.gain_db, -12.0..=12.0).text("Gain dB")).changed();
@@ -778,44 +971,73 @@ impl eframe::App for HiramPhasedApp {
                         gain_db: self.gain_db,
                     });
                 }
-                let mut s_chg = false;
-                s_chg |= ui.add(egui::Slider::new(&mut self.steer_az_deg, 0.0..=360.0).text("Steer °")).changed();
-                s_chg |= ui.add(egui::Slider::new(&mut self.spacing_m, 2.0..=120.0).text("Spacing m")).changed();
-                if s_chg {
-                    let _ = self.tx.send(WorkerCmd::SetSteer {
-                        az_deg: self.steer_az_deg,
-                        spacing_m: self.spacing_m,
-                    });
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
+
                 let mut r_chg = false;
-                r_chg |= ui.checkbox(&mut self.ref_track, "Ref Beacon Lock").changed();
-                r_chg |= ui.add(egui::Slider::new(&mut self.ref_offset_hz, -400.0..=400.0).text("Ref Hz")).changed();
+                ui.horizontal(|ui| {
+                    r_chg |= ui.checkbox(&mut self.ref_track, "Ref Beacon Lock").changed();
+                    if self.ref_track {
+                        let col = if snap.ref_locked {
+                            egui::Color32::from_rgb(16, 185, 129)
+                        } else {
+                            egui::Color32::from_rgb(245, 158, 11)
+                        };
+                        ui.colored_label(
+                            col,
+                            if snap.ref_locked {
+                                format!("LOCK {:.0}dB", snap.ref_snr_db)
+                            } else {
+                                "SRCH".into()
+                            },
+                        );
+                    }
+                });
+                if self.ref_track {
+                    r_chg |= ui.add(egui::Slider::new(&mut self.ref_offset_hz, -400.0..=400.0).text("Ref Hz")).changed();
+                }
                 if r_chg {
                     let _ = self.tx.send(WorkerCmd::SetRef {
                         track: self.ref_track,
                         offset_hz: self.ref_offset_hz,
                     });
                 }
-                if self.ref_track {
-                    let col = if snap.ref_locked {
-                        egui::Color32::from_rgb(16, 185, 129)
-                    } else {
-                        egui::Color32::from_rgb(245, 158, 11)
-                    };
-                    ui.colored_label(
-                        col,
-                        if snap.ref_locked {
-                            format!("REF LOCK ({:.1} dB)", snap.ref_snr_db)
-                        } else {
-                            "REF SEARCH...".into()
-                        },
-                    );
+
+                ui.separator();
+
+                // 2D Top-Down Array Map
+                ui.horizontal(|ui| {
+                    ui.strong("Array:");
+                    for lay in ArrayLayout::ALL {
+                        if ui.selectable_label(snap.layout == lay, lay.label()).clicked() {
+                            let _ = self.tx.send(WorkerCmd::SetLayout(lay));
+                        }
+                    }
+                });
+                if ui.add(egui::Slider::new(&mut self.spacing_m, 2.0..=120.0).text("Spacing m")).changed() {
+                    let _ = self.tx.send(WorkerCmd::SetAzimuth {
+                        steer_az_deg: self.steer_az_deg,
+                        null_az_deg: self.null_az_deg,
+                        spacing_m: self.spacing_m,
+                    });
+                }
+                self.draw_array_map(ui, &snap);
+            });
+        });
+
+        // Center Panel: Panafall Controls + Click-to-Tune Dual-Trace Spectrum + Waterfall
+        egui::CentralPanel::default().show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::Slider::new(&mut self.wf_floor_db, -110.0..=-30.0).text("Floor dB"));
+                ui.add(egui::Slider::new(&mut self.wf_range_db, 20.0..=90.0).text("Range dB"));
+                if ui.button("Auto-Fit").clicked() && !snap.spec_out.is_empty() {
+                    let mut sorted = snap.spec_out.clone();
+                    sorted.sort_by(|a, b| a.total_cmp(b));
+                    let p15 = sorted[sorted.len() * 15 / 100];
+                    self.wf_floor_db = (p15 - 6.0).clamp(-105.0, -35.0);
+                    self.wf_range_db = 65.0;
                 }
                 let mut cw_chg = false;
-                cw_chg |= ui.add(egui::Slider::new(&mut self.cw_offset_hz, -400.0..=400.0).text("CW Offset Hz")).changed();
-                cw_chg |= ui.add(egui::Slider::new(&mut self.cw_pitch_hz, 400.0..=900.0).text("Pitch Hz")).changed();
+                cw_chg |= ui.add(egui::Slider::new(&mut self.cw_offset_hz, -400.0..=400.0).text("CW Hz")).changed();
+                cw_chg |= ui.add(egui::Slider::new(&mut self.cw_pitch_hz, 400.0..=900.0).text("Pitch")).changed();
                 if cw_chg {
                     let _ = self.tx.send(WorkerCmd::SetCw {
                         offset_hz: self.cw_offset_hz,
@@ -826,13 +1048,52 @@ impl eframe::App for HiramPhasedApp {
 
             ui.separator();
 
-            // Dual-trace Spectrum plot (Radio A = dim gray, Combined Array = vivid cyan)
             let avail = ui.available_size();
-            let spec_h = (avail.y * 0.42).max(160.0);
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(avail.x, spec_h), egui::Sense::hover());
+            let spec_h = (avail.y * 0.44).max(170.0);
+            let (rect, s_resp) = ui.allocate_exact_size(egui::vec2(avail.x, spec_h), egui::Sense::click_and_drag());
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 6.0, egui::Color32::from_rgb(8, 12, 20));
             painter.rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(30, 42, 64)), egui::StrokeKind::Inside);
+
+            // Click on spectrum to tune CW offset!
+            let half_fs = (snap.rate_hz as f64) * 0.5;
+            if s_resp.clicked() || s_resp.dragged() {
+                if let Some(pos) = s_resp.interact_pointer_pos() {
+                    let frac = ((pos.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64;
+                    self.cw_offset_hz = (frac - 0.5) * (snap.rate_hz as f64);
+                    let _ = self.tx.send(WorkerCmd::SetCw {
+                        offset_hz: self.cw_offset_hz,
+                        pitch_hz: self.cw_pitch_hz,
+                    });
+                }
+            }
+
+            // Horizontal dB grid lines
+            for step in 1..4 {
+                let y = rect.top() + rect.height() * (step as f32 / 4.0);
+                painter.line_segment(
+                    [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+                    egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(20, 30, 48)),
+                );
+            }
+
+            // CW Offset & Ref Beacon vertical markers
+            let x_for_hz = |hz: f64| {
+                let frac = ((hz / half_fs.max(1.0)) * 0.5 + 0.5).clamp(0.0, 1.0) as f32;
+                rect.left() + frac * rect.width()
+            };
+            let cw_x = x_for_hz(self.cw_offset_hz);
+            painter.line_segment(
+                [egui::pos2(cw_x, rect.top()), egui::pos2(cw_x, rect.bottom())],
+                egui::Stroke::new(1.2_f32, egui::Color32::from_rgba_unmultiplied(56, 189, 248, 160)),
+            );
+            if self.ref_track {
+                let rx = x_for_hz(self.ref_offset_hz);
+                painter.line_segment(
+                    [egui::pos2(rx, rect.top()), egui::pos2(rx, rect.bottom())],
+                    egui::Stroke::new(1.2_f32, egui::Color32::from_rgba_unmultiplied(245, 158, 11, 180)),
+                );
+            }
 
             let draw_trace = |bins: &[f32], color: egui::Color32, width: f32| {
                 if bins.len() < 2 {
@@ -843,38 +1104,46 @@ impl eframe::App for HiramPhasedApp {
                     .enumerate()
                     .map(|(i, &db)| {
                         let x = rect.left() + (i as f32 / (bins.len() - 1) as f32) * rect.width();
-                        let norm = ((db + 90.0) / 80.0).clamp(0.0, 1.0);
+                        let norm = ((db - self.wf_floor_db) / self.wf_range_db.max(10.0)).clamp(0.0, 1.0);
                         let y = rect.bottom() - norm * rect.height();
                         egui::pos2(x, y)
                     })
                     .collect();
                 painter.add(egui::Shape::line(pts, egui::Stroke::new(width, color)));
             };
-            draw_trace(&snap.spec_raw, egui::Color32::from_rgb(100, 116, 139), 1.2);
-            draw_trace(&snap.spec_out, egui::Color32::from_rgb(56, 189, 248), 2.0);
+            draw_trace(&snap.spec_raw, egui::Color32::from_rgb(100, 116, 139), 1.3);
+            draw_trace(&snap.spec_out, egui::Color32::from_rgb(56, 189, 248), 2.1);
+
+            painter.text(
+                egui::pos2(rect.left() + 8.0, rect.top() + 6.0),
+                egui::Align2::LEFT_TOP,
+                "GRAY: Radio A   CYAN: Phased Array   (Click to tune CW)",
+                egui::FontId::monospace(10.0),
+                egui::Color32::from_rgb(148, 163, 184),
+            );
 
             ui.add_space(6.0);
 
             // Scrolling Waterfall
-            let wf_h = ui.available_height().max(120.0);
+            let wf_h = ui.available_height().max(140.0);
             let (wf_rect, _) = ui.allocate_exact_size(egui::vec2(avail.x, wf_h), egui::Sense::hover());
             let wf_p = ui.painter_at(wf_rect);
             wf_p.rect_filled(wf_rect, 6.0, egui::Color32::from_rgb(6, 9, 16));
-            let rows = snap.waterfall.len().min(90);
+            let rows = snap.waterfall.len().min(100);
             if rows > 0 {
                 let row_h = (wf_rect.height() / rows as f32).max(1.5);
                 for (r_idx, row) in snap.waterfall.iter().take(rows).enumerate() {
                     let y0 = wf_rect.top() + r_idx as f32 * row_h;
-                    let step = (row.len() / 128).max(1);
+                    let step = (row.len() / 160).max(1);
                     let cols = row.len() / step;
                     let col_w = wf_rect.width() / cols.max(1) as f32;
                     for c in 0..cols {
                         let db = row[c * step];
-                        let t = ((db + 85.0) / 65.0).clamp(0.0, 1.0);
+                        let t = ((db - self.wf_floor_db) / self.wf_range_db.max(10.0)).clamp(0.0, 1.0);
                         let color = egui::Color32::from_rgb(
-                            (t * t * 240.0) as u8,
-                            (t * 210.0) as u8,
-                            ((0.15 + t * 0.85) * 255.0) as u8,
+                            (t * t * 248.0) as u8,
+                            ((t * 0.85 + 0.06) * 230.0) as u8,
+                            (((0.12 + t * 0.88).sin() * (PI32 * 0.5)).min(1.0) * 245.0) as u8,
                         );
                         let x0 = wf_rect.left() + c as f32 * col_w;
                         wf_p.rect_filled(
@@ -892,25 +1161,23 @@ impl eframe::App for HiramPhasedApp {
 fn main() -> eframe::Result<()> {
     let cli = Cli::parse();
     let shared = Arc::new(Mutex::new(SharedSnapshot {
-        sim: cli.ports.is_empty(),
         freq_hz: cli.freq,
         rate_hz: cli.rate,
-        center_hz: cli.center,
         mode: CombineMode::Manual,
-        manual_phase_deg: 0.0,
-        manual_gain_db: 0.0,
+        polar_mode: PolarMode::Beam,
+        layout: ArrayLayout::Line,
         steer_az_deg: 45.0,
+        null_az_deg: 155.0,
         spacing_m: 40.0,
-        cw_offset_hz: 0.0,
-        cw_pitch_hz: 700.0,
-        ref_track: false,
-        ref_offset_hz: -250.0,
+        elements_xy: [(-20.0, 0.0), (20.0, 0.0)],
         ref_locked: false,
         ref_snr_db: 0.0,
+        floor_delta_db: 0.0,
+        pattern_db: [0.0; 72],
+        rdf_norm: [0.0; 72],
         nodes: vec![
             NodeTelemetry {
                 port: "SIM-R1".into(),
-                connected: true,
                 pnt_fix: 3,
                 pnt_sats: 11,
                 agc_fixed: true,
@@ -920,7 +1187,6 @@ fn main() -> eframe::Result<()> {
             },
             NodeTelemetry {
                 port: "SIM-R2".into(),
-                connected: true,
                 pnt_fix: 3,
                 pnt_sats: 10,
                 agc_fixed: true,
@@ -933,7 +1199,6 @@ fn main() -> eframe::Result<()> {
         spec_out: Vec::new(),
         waterfall: VecDeque::new(),
         cat: CatReading::default(),
-        status_msg: "Ready".into(),
     }));
 
     let audio = AudioEngine::new();
@@ -941,8 +1206,8 @@ fn main() -> eframe::Result<()> {
 
     let native_opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Hiram Phased RX — Multi-Radio HF Array & Stereo Mixer")
-            .with_inner_size([1180.0, 760.0]),
+            .with_title("Hiram Phased RX — Multi-Radio HF Array, CAT & Stereo Mixer")
+            .with_inner_size([1340.0, 820.0]),
         ..Default::default()
     };
     eframe::run_native(
