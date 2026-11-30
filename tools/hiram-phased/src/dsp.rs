@@ -253,6 +253,7 @@ pub enum SignalAzimuth {
 /// General N-element phased-array combiner, ref-beacon tracker, and CW audio demodulator.
 pub struct PhasedDsp {
     pub n_ant: usize,
+    pub noise_sense: Vec<bool>,
     pub mode: CombineMode,
     pub polar_mode: PolarMode,
     pub mrc_target: MrcTarget,
@@ -294,6 +295,7 @@ impl PhasedDsp {
         let n = n_ant.clamp(1, 8);
         Self {
             n_ant: n,
+            noise_sense: vec![false; n],
             mode: CombineMode::Manual,
             polar_mode: PolarMode::Beam,
             mrc_target: MrcTarget::Cursor,
@@ -333,6 +335,7 @@ impl PhasedDsp {
         let n = n_ant.clamp(1, 8);
         if self.n_ant != n {
             self.n_ant = n;
+            self.noise_sense = vec![false; n];
             self.cal_df_hz = vec![0.0; n];
             self.cal_phase_rad = vec![0.0; n];
             self.nb_lpf = vec![C64::default(); n];
@@ -344,6 +347,22 @@ impl PhasedDsp {
         }
     }
 
+    pub fn set_noise_sense(&mut self, idx: usize, on: bool) {
+        if idx < self.noise_sense.len() && idx > 0 {
+            self.noise_sense[idx] = on;
+        }
+    }
+
+    pub fn active_array_indices(&self) -> Vec<usize> {
+        let mut idx: Vec<usize> = (0..self.n_ant)
+            .filter(|&k| !self.noise_sense.get(k).copied().unwrap_or(false))
+            .collect();
+        if idx.is_empty() {
+            idx.push(0);
+        }
+        idx
+    }
+
     pub fn elements_xy(&self) -> Vec<(f64, f64)> {
         let n = self.n_ant.max(1);
         if self.layout == ArrayLayout::Gps {
@@ -353,17 +372,18 @@ impl PhasedDsp {
                 }
             }
         }
+        let active = self.active_array_indices();
+        let m = active.len().max(1);
         let d = self.spacing_m;
-        match self.layout {
+        let active_coords: Vec<(f64, f64)> = match self.layout {
             ArrayLayout::Line | ArrayLayout::Gps => {
-                let half = (n as f64 - 1.0) * 0.5;
-                (0..n).map(|k| (((k as f64) - half) * d, 0.0)).collect()
+                let half = (m as f64 - 1.0) * 0.5;
+                (0..m).map(|k| (((k as f64) - half) * d, 0.0)).collect()
             }
-            ArrayLayout::Polygon => match n {
+            ArrayLayout::Polygon => match m {
                 1 => vec![(0.0, 0.0)],
                 2 => vec![(-d * 0.5, 0.0), (d * 0.5, 0.0)],
                 3 => {
-                    // Equilateral triangle with side length d (zero front/back ambiguity!)
                     let r = d / 3.0f64.sqrt();
                     (0..3)
                         .map(|k| {
@@ -373,32 +393,39 @@ impl PhasedDsp {
                         .collect()
                 }
                 4 => {
-                    // Classic 4-Square HF array (side length d, centered at origin)
                     let h = d * 0.5;
                     vec![(-h, h), (h, h), (h, -h), (-h, -h)]
                 }
                 _ => {
                     let r = d * 0.5;
-                    (0..n)
+                    (0..m)
                         .map(|k| {
-                            let ang = (k as f64) * 2.0 * PI / (n as f64);
+                            let ang = (k as f64) * 2.0 * PI / (m as f64);
                             (r * ang.sin(), r * ang.cos())
                         })
                         .collect()
                 }
             },
+        };
+        let mut out = vec![(0.0, 0.0); n];
+        for (pos, &elem_idx) in active.iter().enumerate() {
+            out[elem_idx] = active_coords[pos];
         }
+        out
     }
 
     pub fn effective_spacing_m(&self) -> f64 {
         let xy = self.elements_xy();
-        if xy.len() < 2 {
+        let active = self.active_array_indices();
+        if active.len() < 2 {
             return 0.0;
         }
         let mut max_d = 0.0f64;
-        for i in 0..xy.len() {
-            for j in (i + 1)..xy.len() {
-                let d = (xy[j].0 - xy[i].0).hypot(xy[j].1 - xy[i].1);
+        for i in 0..active.len() {
+            for j in (i + 1)..active.len() {
+                let a = xy[active[i]];
+                let b = xy[active[j]];
+                let d = (b.0 - a.0).hypot(b.1 - a.1);
                 if d > max_d {
                     max_d = d;
                 }
@@ -408,16 +435,23 @@ impl PhasedDsp {
     }
 
     /// Steering vector `a_k(az)` for all `N` elements at azimuth `az_deg` (0=N, 90=E).
+    /// Noise Sense (`AUX`) nodes get `a_k = 0` so MVDR uses them strictly for local QRM cancellation!
     pub fn steering_vec(&self, az_deg: f64) -> Vec<C64> {
         let xy = self.elements_xy();
+        let active = self.active_array_indices();
+        let (x0, y0) = xy[active[0]];
         let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
         let az = az_deg.to_radians();
         let (sa, ca) = (az.sin(), az.cos());
-        let (x0, y0) = xy[0];
         xy.iter()
-            .map(|&(x, y)| {
-                let proj = (x - x0) * sa + (y - y0) * ca;
-                C64::from_polar(1.0, 2.0 * PI * proj / lambda)
+            .enumerate()
+            .map(|(k, &(x, y))| {
+                if self.noise_sense.get(k).copied().unwrap_or(false) {
+                    C64::default()
+                } else {
+                    let proj = (x - x0) * sa + (y - y0) * ca;
+                    C64::from_polar(1.0, 2.0 * PI * proj / lambda)
+                }
             })
             .collect()
     }
@@ -448,12 +482,21 @@ impl PhasedDsp {
             for k in 0..n_ant {
                 let ref_ph = C64::from_polar(1.0, 0.37 * (k as f64));
                 let noise = self.next_noise(0.03);
-                let s = dx
-                    .mul(a_dx[k])
-                    .add(qrm1.mul(a_qrm1[k]))
-                    .add(qrm2.mul(a_qrm2[k]))
-                    .add(ref_sig.mul(ref_ph))
-                    .add(noise);
+                let is_aux = self.noise_sense.get(k).copied().unwrap_or(false);
+                let s = if is_aux {
+                    // Indoor/house-side Noise Sense node: strong local QRM, minimal DX!
+                    dx.scale(0.05)
+                        .add(qrm1.scale(2.2))
+                        .add(qrm2.scale(1.8))
+                        .add(ref_sig.mul(ref_ph))
+                        .add(noise)
+                } else {
+                    dx.mul(a_dx[k])
+                        .add(qrm1.mul(a_qrm1[k]))
+                        .add(qrm2.mul(a_qrm2[k]))
+                        .add(ref_sig.mul(ref_ph))
+                        .add(noise)
+                };
                 out[k].push(s);
             }
         }
@@ -542,15 +585,17 @@ impl PhasedDsp {
             self.nb_r0k[k] = self.nb_r0k[k].scale(0.75).add(r0k_blk[k].scale(0.25));
         }
 
-        // Estimate signal arrival azimuth from narrowband steering vector `v_nb[k] = conj(nb_r0k[k])`
-        let nb_coh = if m >= 2 {
-            r0k_blk[1].abs() / (pk_nb[0] * pk_nb[1] + 1e-12).sqrt()
+        // Estimate signal arrival azimuth using ONLY active outdoor array nodes (`!noise_sense`)
+        let active = self.active_array_indices();
+        let active_m = active.len();
+        let nb_coh = if active_m >= 2 {
+            let k1 = active[1];
+            r0k_blk[k1].abs() / (pk_nb[0] * pk_nb[k1] + 1e-12).sqrt()
         } else {
             0.0
         };
-        self.sig_az = if m >= 2 && nb_coh > 0.25 {
-            if m >= 3 && self.layout != ArrayLayout::Line {
-                // 3+ non-collinear elements: true UNAMBIGUOUS 360-deg Bartlett spatial peak!
+        self.sig_az = if active_m >= 2 && nb_coh > 0.25 {
+            if active_m >= 3 && self.layout != ArrayLayout::Line {
                 let mut v_nb: Vec<C64> = self.nb_r0k.iter().map(|c| {
                     let a = c.abs().max(1e-12);
                     c.conj().scale(1.0 / a)
@@ -561,7 +606,7 @@ impl PhasedDsp {
                 for deg in 0..360 {
                     let a = self.steering_vec(deg as f64);
                     let mut ip = C64::default();
-                    for k in 0..m {
+                    for &k in &active {
                         ip = ip.add(a[k].conj().mul(v_nb[k]));
                     }
                     let sc = ip.norm2();
@@ -572,11 +617,11 @@ impl PhasedDsp {
                 }
                 Some(SignalAzimuth::Unambiguous(best_az))
             } else {
-                // 2-element (or collinear) exact mirror pair
-                let dphi_10 = self.nb_r0k[1].conj().arg();
+                let k1 = active[1];
+                let dphi_10 = self.nb_r0k[k1].conj().arg();
                 let xy = self.elements_xy();
-                let dx = xy[1].0 - xy[0].0;
-                let dy = xy[1].1 - xy[0].1;
+                let dx = xy[k1].0 - xy[active[0]].0;
+                let dy = xy[k1].1 - xy[active[0]].1;
                 let d = dx.hypot(dy);
                 let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
                 let k_d = 2.0 * PI * d / lambda;
@@ -641,7 +686,11 @@ impl PhasedDsp {
                 match self.mrc_target {
                     MrcTarget::Cursor => {
                         for k in 0..m {
-                            w[k] = C64::from_polar(1.0, self.nb_r0k[k].arg());
+                            if self.noise_sense.get(k).copied().unwrap_or(false) {
+                                w[k] = C64::default();
+                            } else {
+                                w[k] = C64::from_polar(1.0, self.nb_r0k[k].arg());
+                            }
                         }
                     }
                     MrcTarget::Azimuth => {
