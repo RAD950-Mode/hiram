@@ -147,6 +147,7 @@
   }
   .card-hdr {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
@@ -407,13 +408,15 @@
       <div class="card-hdr">
         <span class="card-title">LO Calibration &amp; HackRF GPSDO Ref Beacon</span>
         <div class="btn-group">
-          <button id="beaconBtn" onclick="toggleBeacon()">📡 HackRF Beacon OFF</button>
           <button class="primary" onclick="ctrl({action:'calibrate'})">⚡ Calibrate</button>
           <button onclick="ctrl({action:'reset_cal'})">Reset</button>
         </div>
       </div>
       <div id="calStatus" class="status-line">Uncalibrated</div>
-      <div id="beaconStatus" class="status-line" style="color:var(--amber);">HackRF Beacon: OFF</div>
+      <div class="inline-row" style="justify-content:space-between;background:#070b10;border:1px solid var(--border);border-radius:5px;padding:6px 8px;">
+        <span id="beaconStatus" style="font-family:var(--mono);font-size:11px;color:var(--amber);">HackRF Beacon: OFF</span>
+        <button id="beaconBtn" class="primary" onclick="toggleBeacon()">📡 Start HackRF Beacon</button>
+      </div>
       <div class="inline-row">
         <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
           <input id="refTrackChk" type="checkbox" onchange="ctrl({ref_track:this.checked})" />
@@ -573,8 +576,8 @@ function syncControls() {
   document.getElementById('calStatus').textContent = state.cal_status;
   document.getElementById('beaconStatus').textContent = `HackRF Beacon: ${state.beacon_status || 'OFF'}`;
   const bbtn = document.getElementById('beaconBtn');
-  bbtn.textContent = state.beacon_on ? '📡 HackRF Beacon ON' : '📡 HackRF Beacon OFF';
-  bbtn.className = state.beacon_on ? 'warn' : '';
+  bbtn.textContent = state.beacon_on ? '⏹ Stop HackRF Beacon' : '📡 Start HackRF Beacon';
+  bbtn.className = state.beacon_on ? 'warn' : 'primary';
   document.getElementById('refTrackChk').checked = !!state.ref_track;
   if (document.activeElement.id !== 'refOffInput') document.getElementById('refOffInput').value = Math.round(state.ref_offset_hz);
   if (document.activeElement.id !== 'beaconAzInput') document.getElementById('beaconAzInput').value = Math.round(state.beacon_az_deg || 90);
