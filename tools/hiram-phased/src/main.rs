@@ -10,6 +10,7 @@ mod beacon;
 mod cat;
 mod dsp;
 mod link;
+mod walk;
 
 use std::collections::VecDeque;
 use std::f32::consts::PI as PI32;
@@ -47,6 +48,9 @@ struct Cli {
     /// Auto-discover connected Hiram RT-950 Pro nodes over USB on startup
     #[arg(long, default_value_t = false)]
     auto: bool,
+    /// HTTP port for the mobile `/walk` range-test logger page (iPhone/Android GPS + CSV)
+    #[arg(long, default_value_t = 8775)]
+    walk_port: u16,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -167,6 +171,7 @@ fn spawn_worker(
     cli: &Cli,
     shared: Arc<Mutex<SharedSnapshot>>,
     mixer: Arc<audio::MixerShared>,
+    walk_store: Arc<Mutex<walk::WalkStore>>,
 ) -> std::sync::mpsc::Sender<WorkerCmd> {
     let (tx, rx) = std::sync::mpsc::channel::<WorkerCmd>();
     let init_ports = cli.ports.clone();
@@ -674,6 +679,18 @@ fn spawn_worker(
                     st.effective_spacing_m = dsp.effective_spacing_m();
                     st.sig_az = dsp.sig_az;
                 }
+                if let Ok(mut ws) = walk_store.lock() {
+                    ws.live.freq_hz = freq_hz;
+                    ws.live.n_ant = dsp.n_ant;
+                    ws.live.array_center_ll = array_center_ll;
+                    ws.live.meas_az_deg = dsp.sig_az.map(|s| match s {
+                        SignalAzimuth::Unambiguous(a) => a,
+                        SignalAzimuth::MirrorPair(a, _) => a,
+                    });
+                    ws.live.floor_delta_db = dsp.floor_delta_db;
+                    ws.live.ref_locked = dsp.ref_locked;
+                    ws.live.ref_snr_db = dsp.cal_snr_db as f32;
+                }
             }
         }
     });
@@ -690,6 +707,8 @@ struct HiramPhasedApp {
     tab: AppTab,
     tx: std::sync::mpsc::Sender<WorkerCmd>,
     shared: Arc<Mutex<SharedSnapshot>>,
+    walk_store: Arc<Mutex<walk::WalkStore>>,
+    walk_port: u16,
     audio: AudioEngine,
     port_inputs: [String; 4],
     scan_rx: Option<std::sync::mpsc::Receiver<Vec<String>>>,
@@ -728,6 +747,7 @@ impl HiramPhasedApp {
         cli: &Cli,
         tx: std::sync::mpsc::Sender<WorkerCmd>,
         shared: Arc<Mutex<SharedSnapshot>>,
+        walk_store: Arc<Mutex<walk::WalkStore>>,
         audio: AudioEngine,
     ) -> Self {
         let mut input_devices = vec!["(None)".to_string(), "(Default)".to_string()];
@@ -744,6 +764,8 @@ impl HiramPhasedApp {
             tab: AppTab::Operate,
             tx,
             shared,
+            walk_store,
+            walk_port: cli.walk_port,
             audio,
             port_inputs,
             scan_rx: None,
@@ -918,6 +940,21 @@ impl HiramPhasedApp {
                         sig_col,
                     );
                 }
+            }
+        }
+
+        // 3b. Logged mobile walk-test points (lime dots around perimeter at true GPS bearing)
+        if let Ok(ws) = self.walk_store.try_lock() {
+            for pt in &ws.points {
+                let a = pt.true_az_deg.to_radians();
+                let r = rad * 0.94;
+                let dot = egui::pos2(c.x + r * a.sin(), c.y - r * a.cos());
+                let col = match pt.err_deg.map(f32::abs) {
+                    Some(e) if e <= 10.0 => egui::Color32::from_rgb(74, 222, 128),
+                    Some(e) if e <= 25.0 => egui::Color32::from_rgb(250, 204, 21),
+                    _ => egui::Color32::from_rgb(248, 113, 113),
+                };
+                p.circle_filled(dot, 3.5, col);
             }
         }
 
@@ -2044,6 +2081,24 @@ impl HiramPhasedApp {
                     cols[2].small(&self.audio.status);
                     cols[2].add_space(12.0);
                     cols[2].small("Tip: Ear routing (Split L/R, Mix, Array Only, Rig Only) and gain sliders stay accessible right on the bottom bar of the Operate screen.");
+
+                    cols[2].add_space(14.0);
+                    cols[2].separator();
+                    cols[2].heading("4. Mobile Walk-Test Logger");
+                    cols[2].small(format!(
+                        "Open http://<this-host>:{}/walk on your iPhone/Android (use Tailscale HTTPS for iOS GPS) to log KX2 / HackRF range points with GPS truth.",
+                        self.walk_port
+                    ));
+                    if let Ok(mut ws) = self.walk_store.try_lock() {
+                        cols[2].horizontal(|ui| {
+                            ui.strong(format!("Logged points: {}", ws.points.len()));
+                            if !ws.points.is_empty() && ui.small_button("Clear Walk Log").clicked() {
+                                ws.points.clear();
+                                let _ = std::fs::write(&ws.csv_path, ws.to_csv());
+                            }
+                        });
+                        cols[2].small(format!("Auto-saved CSV: {}", ws.csv_path));
+                    }
                 });
             });
         });
@@ -2125,7 +2180,9 @@ fn main() -> eframe::Result<()> {
     }));
 
     let audio = AudioEngine::new();
-    let tx = spawn_worker(&cli, shared.clone(), audio.shared.clone());
+    let walk_store = walk::WalkStore::new("hiram_walk_log.csv".to_string());
+    walk::spawn_walk_server(cli.walk_port, walk_store.clone());
+    let tx = spawn_worker(&cli, shared.clone(), audio.shared.clone(), walk_store.clone());
 
     let native_opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -2139,7 +2196,7 @@ fn main() -> eframe::Result<()> {
         Box::new(move |cc| {
             cc.egui_ctx.options_mut(|o| o.theme_preference = egui::ThemePreference::Dark);
             cc.egui_ctx.set_visuals(egui::Visuals::dark());
-            Ok(Box::new(HiramPhasedApp::new(&cli, tx, shared, audio)))
+            Ok(Box::new(HiramPhasedApp::new(&cli, tx, shared, walk_store, audio)))
         }),
     )
 }
