@@ -884,14 +884,18 @@ function drawSpectrumAndWaterfall(frame, scrollWf = true) {
   }
 
   if (!scrollWf) return;
-  // Scroll waterfall down by 2 px and paint top row from phased output
+  // Scroll waterfall down by 2 px and paint top row with smooth linear bin interpolation
   const wW = wfC.width, wH = wfC.height;
   wfCtx.drawImage(wfC, 0, 0, wW, wH - 2, 0, 2, wW, wH - 2);
   const row = wfCtx.createImageData(wW, 2);
   const n = specy.length;
   for (let x = 0; x < wW; x++) {
-    const bi = Math.min(n - 1, Math.floor((x / wW) * n));
-    const [r, g, b] = dbToColor(specy[bi]);
+    const pos = (x / (wW - 1)) * (n - 1);
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(n - 1, i0 + 1);
+    const frac = pos - i0;
+    const db = specy[i0] * (1 - frac) + specy[i1] * frac;
+    const [r, g, b] = dbToColor(db);
     for (let dy = 0; dy < 2; dy++) {
       const idx = (dy * wW + x) * 4;
       row.data[idx] = r; row.data[idx + 1] = g; row.data[idx + 2] = b; row.data[idx + 3] = 255;

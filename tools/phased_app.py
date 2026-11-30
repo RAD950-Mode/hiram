@@ -1059,16 +1059,16 @@ class PhasedEngine:
                 Y_hist = np.roll(Y_hist, -blk_n)
                 Y_hist[-blk_n:] = y_blk
 
-                # Compute 256-bin spectrum for UI (Single Radio 0 vs Phased Output)
+                # Compute crisp 512-bin spectrum for UI (rate-adaptive ~0.4-0.5 s window so 250 sps isn't blurred!)
+                win_n = 512 if fs >= 1000 else (256 if fs >= 500 else 128)
                 n_fft = 512
-                win = np.hanning(n_fft)
-                s0 = np.fft.fftshift(np.fft.fft(X_hist_cal[0, -n_fft:] * win))
-                sy = np.fft.fftshift(np.fft.fft(Y_hist[-n_fft:] * win))
-                p0_db = 20.0 * np.log10(np.abs(s0) / n_fft + 1e-6)
-                py_db = 20.0 * np.log10(np.abs(sy) / n_fft + 1e-6)
-                # Downsample to 256 bins (take max of pairs so narrow CW peaks stay crisp)
-                spec0 = [round(float(max(p0_db[i], p0_db[i + 1])), 1) for i in range(0, n_fft, 2)]
-                specy = [round(float(max(py_db[i], py_db[i + 1])), 1) for i in range(0, n_fft, 2)]
+                win = np.hanning(win_n)
+                s0 = np.fft.fftshift(np.fft.fft(X_hist_cal[0, -win_n:] * win, n=n_fft))
+                sy = np.fft.fftshift(np.fft.fft(Y_hist[-win_n:] * win, n=n_fft))
+                p0_db = 20.0 * np.log10(np.abs(s0) / win_n + 1e-6)
+                py_db = 20.0 * np.log10(np.abs(sy) / win_n + 1e-6)
+                spec0 = [round(float(v), 1) for v in p0_db]
+                specy = [round(float(v), 1) for v in py_db]
 
                 # Measure live QRM suppression (peak power drop vs Radio 0)
                 p0_tot = float(np.mean(np.abs(X_hist_cal[0, -256:]) ** 2)) + 1e-12
