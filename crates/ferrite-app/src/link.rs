@@ -560,14 +560,40 @@ impl Session {
             msg::RAD950_TX => rad950_tx_link(app, p),
             msg::PHASED_IQ => match p {
                 [0] => {
+                    app.phased.streaming = false;
                     self.phased = Some((false, 0, 0));
+                    app.redraw_all();
                     Status::Ok
                 }
                 [1, c0, c1, r0, r1] => {
                     let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
                     let rate = u16::from_le_bytes([*r0, *r1]);
                     let r = if rate >= 1000 { 1000 } else if rate >= 500 { 500 } else { 250 };
+                    app.phased.streaming = true;
+                    app.phased.over_bt = self.by != crate::remote::BY_CABLE;
+                    app.phased.center_hz = center;
+                    app.phased.rate_hz = r;
+                    app.phased.pkts = 0;
+                    app.phased.drops = 0;
                     self.phased = Some((true, center, r));
+                    app.redraw_all();
+                    Status::Ok
+                }
+                [2, f0, f1, f2, f3, c0, c1, r0, r1, agc, flags] => {
+                    let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]).clamp(150_000, 30_000_000);
+                    let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
+                    let rate = u16::from_le_bytes([*r0, *r1]);
+                    let r = if rate >= 1000 { 1000 } else if rate >= 500 { 500 } else { 250 };
+                    app.phased_atomic_tune(freq_hz, center, r, *agc, (*flags & 1) != 0, self.by != crate::remote::BY_CABLE);
+                    self.phased = Some((true, center, r));
+                    Status::Ok
+                }
+                [3, flags, d0, d1, snr, ble_rssi] => {
+                    app.phased.ref_state = if (*flags & 1) != 0 { 2 } else if (*flags & 2) != 0 { 1 } else { 0 };
+                    app.phased.ref_df_01hz = i16::from_le_bytes([*d0, *d1]);
+                    app.phased.ref_snr_db = *snr;
+                    app.phased.ble_rssi_neg = *ble_rssi;
+                    app.redraw_all();
                     Status::Ok
                 }
                 _ => Status::BadArg,

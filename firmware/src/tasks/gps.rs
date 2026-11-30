@@ -242,6 +242,7 @@ pub async fn task() {
     let (mut mgr, mut demand) = (GpsManager::new(), GpsDemand::default());
     let mut phase = GpsPhase::Off;
     let mut set = NmeaSet::new();
+    let mut nav_stationary: Option<bool> = None;
     let (mut fix_at, mut sky_at) = (0u32, 0u32);
     let mut last_state = (false, 0u8);
     #[cfg(feature = "bench")]
@@ -320,6 +321,7 @@ pub async fn task() {
                     bench.off();
                 }
                 nmea.reset();
+                nav_stationary = None;
                 // GPS on but powered off for a while (GPS-4, the power cycle): the last fix stays, with its age.
                 tx.send(GpsFix { on: cfg.on, at_ms: now, ..GpsFix::default() });
                 sky.send(GpsSky::default());
@@ -354,6 +356,13 @@ pub async fn task() {
         if powered && !held {
             if let Some(sky) = set.step(now, demand.sky, mgr.awake(), keyed) {
                 send_casic(CAS_NMEA, 1 + sky as u16);
+                // Hiram PNT: enable tri-constellation (GPS+BeiDou+GLONASS) and Stationary/Portable Kalman dynamics.
+                send_casic(4, 7);
+                send_casic(11, if demand.stationary { 1 } else { 3 });
+                nav_stationary = Some(demand.stationary);
+            } else if mgr.awake() && !keyed && nav_stationary != Some(demand.stationary) {
+                send_casic(11, if demand.stationary { 1 } else { 3 });
+                nav_stationary = Some(demand.stationary);
             }
         }
         let mut fresh = false;

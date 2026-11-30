@@ -694,6 +694,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     let mut listening = 0u8;
     // Phased-array I/Q stream target port (Cable or Bluetooth) while active.
     let mut phased_port: Option<Port> = None;
+    let mut phased_draw_at: u32 = 0;
     loop {
         #[cfg(feature = "bench")]
         let pass_c0 = crate::hal::time::cycles();
@@ -926,17 +927,36 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             if let Some((port, on, center_hz, rate_hz)) = ports.take_phased() {
                 let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz, rate_hz, on });
                 phased_port = on.then_some(port);
+                if on {
+                    super::dsp::PHASED_DROPS.store(0, Relaxed);
+                }
+            }
+            if phased_port.is_some() && !app.phased.streaming {
+                // User pressed BACK on Phased Node screen -> stop DSP cleanly
+                let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz: 0, rate_hz: 0, on: false });
+                phased_port = None;
             }
             if phased_port == Some(Port::Bt) && !ports.bt_connected(&app, now_ms()) {
                 let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz: 0, rate_hz: 0, on: false });
+                app.phased.streaming = false;
                 phased_port = None;
             }
             if let Some(pp) = phased_port {
                 while let Ok(pkt) = super::dsp::PHASED_IQ.try_receive() {
                     ports.push_phased(pp, &pkt, &mut Out(&TERM_OUT, cable_free), &mut Out(&BT_OUT, true));
+                    app.phased.pkts = app.phased.pkts.wrapping_add(1);
                     if pp == Port::Cable && cable_free {
                         crate::hal::uart::tx_ring(crate::report::UART_CPS, &TERM_OUT);
                     }
+                }
+                app.phased.iq_rms = super::dsp::PHASED_RMS.load(Relaxed);
+                app.phased.drops = super::dsp::PHASED_DROPS.load(Relaxed).min(u16::MAX as u32) as u16;
+                let now = now_ms();
+                if matches!(app.screen(), ferrite_app::Screen::Phased(_))
+                    && now.wrapping_sub(phased_draw_at) >= 1_000
+                {
+                    phased_draw_at = now;
+                    app.redraw_all();
                 }
             }
             if let Some(r) = ports.take_baud() {
