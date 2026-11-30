@@ -38,12 +38,20 @@ try:
 except ImportError:
     sys.exit("phased_rx.py requires numpy (pip install numpy)")
 
-PACKET_FMT = "<HIHH"
-HEADER_BYTES = 10
+PACKET_FMT = "<HIHHH"
+HEADER_BYTES = 12
 BLOCK_SAMPLES = 32
 PACKET_BYTES = HEADER_BYTES + BLOCK_SAMPLES * 2
 MSG_PHASED_IQ = 0x67
 C_MPS = 299_792_458.0
+
+FLAG_AGC_FIXED = 1 << 6
+FLAG_CLIPPED = 1 << 7
+FLAG_MUTED = 1 << 8
+FLAG_REF_LOCK = 1 << 9
+FLAG_TX_BLANK = 1 << 10
+FLAG_GPS_STAT = 1 << 11
+PNT_FIX_NAMES = {0: "OFF", 1: "SEARCH", 2: "2D", 3: "3D"}
 
 
 @dataclass
@@ -53,15 +61,52 @@ class IqPacket:
     center_hz: int
     rate_hz: int
     iq: np.ndarray  # complex64, shape (32,)
+    flags: int = 0
+
+    @property
+    def pnt_fix(self) -> int:
+        return self.flags & 0x03
+
+    @property
+    def pnt_sats(self) -> int:
+        return (self.flags >> 2) & 0x0F
+
+    @property
+    def agc_fixed(self) -> bool:
+        return bool(self.flags & FLAG_AGC_FIXED)
+
+    @property
+    def clipped(self) -> bool:
+        return bool(self.flags & FLAG_CLIPPED)
+
+    @property
+    def muted(self) -> bool:
+        return bool(self.flags & FLAG_MUTED)
+
+    @property
+    def ref_lock(self) -> bool:
+        return bool(self.flags & FLAG_REF_LOCK)
+
+    @property
+    def tx_blank(self) -> bool:
+        return bool(self.flags & FLAG_TX_BLANK)
+
+    @property
+    def gps_stat(self) -> bool:
+        return bool(self.flags & FLAG_GPS_STAT)
+
+    @property
+    def batt_pct(self) -> int:
+        return int(round(((self.flags >> 12) & 0x0F) * 100 / 15))
 
     @classmethod
     def decode(cls, buf: bytes) -> "IqPacket":
         if len(buf) < PACKET_BYTES:
             raise ValueError(f"short IqPacket: {len(buf)} < {PACKET_BYTES}")
-        seq, t_us, center_hz, rate_hz = struct.unpack_from(PACKET_FMT, buf, 0)
+        seq, t_us, center_hz, rate_hz, flags = struct.unpack_from(PACKET_FMT, buf, 0)
         raw = np.frombuffer(buf, dtype=np.int8, count=BLOCK_SAMPLES * 2, offset=HEADER_BYTES)
         iq = (raw[0::2].astype(np.float32) + 1j * raw[1::2].astype(np.float32)) / 127.0
-        return cls(seq=seq, t_us=t_us, center_hz=center_hz, rate_hz=rate_hz, iq=iq)
+        return cls(seq=seq, t_us=t_us, center_hz=center_hz, rate_hz=rate_hz, iq=iq, flags=flags)
 
 
 def align_streams(

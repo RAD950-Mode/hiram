@@ -269,6 +269,15 @@ class PhasedEngine:
                 "lon": None,
                 "gps_age_s": None,
                 "gps_avg": 0,
+                "pnt_fix": "OFF",
+                "pnt_sats": 0,
+                "agc_fixed": True,
+                "clipped": False,
+                "clip_count": 0,
+                "tx_blank": False,
+                "gps_stat": False,
+                "batt_pct": 0,
+                "flags": 0,
             }
             for p in self.ports
         ]
@@ -991,11 +1000,22 @@ class PhasedEngine:
                                         pkt = pr.IqPacket.decode(pl[1 : 1 + pr.PACKET_BYTES])
                                         live_bufs[idx].append(pkt.iq)
                                         with self.lock:
-                                            self.radio_stats[idx]["packets"] += 1
+                                            st = self.radio_stats[idx]
+                                            st["packets"] += 1
+                                            st["flags"] = pkt.flags
+                                            st["pnt_fix"] = pr.PNT_FIX_NAMES.get(pkt.pnt_fix, "OFF")
+                                            st["pnt_sats"] = pkt.pnt_sats
+                                            st["agc_fixed"] = pkt.agc_fixed
+                                            st["clipped"] = pkt.clipped
+                                            if pkt.clipped:
+                                                st["clip_count"] = st.get("clip_count", 0) + 1
+                                            st["tx_blank"] = pkt.tx_blank
+                                            st["gps_stat"] = pkt.gps_stat
+                                            st["batt_pct"] = pkt.batt_pct
                                             if prev_seq[idx] is not None:
                                                 dseq = (pkt.seq - prev_seq[idx]) & 0xFFFF
                                                 if dseq > 1:
-                                                    self.radio_stats[idx]["drops"] += dseq - 1
+                                                    st["drops"] += dseq - 1
                                             prev_seq[idx] = pkt.seq
                         if all(sum(len(a) for a in b) >= blk_n for b in live_bufs):
                             break

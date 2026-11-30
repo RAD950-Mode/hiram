@@ -942,6 +942,23 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                 phased_port = None;
             }
             if let Some(pp) = phased_port {
+                let (pnt_fix, pnt_sats) = match store.extra.gps.onboard_fix() {
+                    Some(g) if g.fix >= 2 => (g.fix.min(3), g.used),
+                    Some(g) if g.on => (1, g.used),
+                    _ => (if app.gps_cfg().on { 1 } else { 0 }, 0),
+                };
+                let meta = ferrite_core::phased::pack_flags(
+                    pnt_fix,
+                    pnt_sats,
+                    app.settings().hf.agc > 0,
+                    false,
+                    app.phased.muted,
+                    app.phased.ref_state == 2,
+                    live.tx.keyed,
+                    matches!(app.screen(), ferrite_app::Screen::Phased(_)),
+                    dev.battery_pct,
+                );
+                super::dsp::PHASED_META.store(meta, Relaxed);
                 while let Ok(pkt) = super::dsp::PHASED_IQ.try_receive() {
                     ports.push_phased(pp, &pkt, &mut Out(&TERM_OUT, cable_free), &mut Out(&BT_OUT, true));
                     app.phased.pkts = app.phased.pkts.wrapping_add(1);
