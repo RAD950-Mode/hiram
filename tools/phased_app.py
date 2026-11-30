@@ -45,7 +45,9 @@ sys.path.insert(0, THIS_DIR)
 import phased_rx as pr  # noqa: E402
 
 MSG_PHASED_IQ = 0x67
+WHAT_RADIO = 14
 C_MPS = 299_792_458.0
+GPS_FIX_NAMES = {0: "NO FIX", 2: "2D", 3: "3D", 4: "PHONE"}
 
 # Morse code table for the built-in 160m CW + QRM simulator
 MORSE = {
@@ -150,8 +152,15 @@ class HackRfBeacon:
         return self.proc is not None and self.proc.poll() is None
 
 
-def array_positions(n_ant: int, spacing_m: float, layout: str) -> np.ndarray:
+def array_positions(
+    n_ant: int,
+    spacing_m: float,
+    layout: str,
+    gps_xy: Optional[np.ndarray] = None,
+) -> np.ndarray:
     """Return `(N, 2)` antenna (x=East, y=North) coordinates in meters."""
+    if layout == "gps" and gps_xy is not None and gps_xy.shape == (n_ant, 2):
+        return gps_xy.copy()
     pos = np.zeros((n_ant, 2), dtype=np.float64)
     if layout == "square" and n_ant >= 4:
         if n_ant == 4:
@@ -203,7 +212,7 @@ class PhasedEngine:
         self.center_hz = int(center_hz)
         self.rate_hz = int(rate_hz)
         self.spacing_m = float(spacing_m)
-        self.layout = layout if layout in ("line", "square") else "line"
+        self.layout = layout if layout in ("line", "square", "gps") else "line"
         self.mode = "manual"  # "manual" | "auto_null" | "mvdr_steer" | "mrc" | "bypass"
         self.null_az_deg = 45.0   # Polar target / null azimuth (45° NE = Europe from Chicago)
         self.polar_mode = "beam"  # "null" | "beam"
@@ -221,10 +230,18 @@ class PhasedEngine:
         self.rdf_enabled = True      # Live 360-deg RDF / DOA overlay
         self.audio_enabled = False
         self.cal_request = False
+        self.gps_request = True
         self.tune_request: Optional[float] = None
         self.restart_stream = False
 
         self.beacon = HackRfBeacon()
+
+        # GPS PNT survey state (running average of lat/lon per radio)
+        self._gps_sum_lat = np.zeros(self.n_ant, dtype=np.float64)
+        self._gps_sum_lon = np.zeros(self.n_ant, dtype=np.float64)
+        self._gps_cnt = np.zeros(self.n_ant, dtype=np.int32)
+        self._gps_xy: Optional[np.ndarray] = None
+        self._last_gps_poll = 0.0
 
         # Calibration state (per radio relative to radio 0)
         self.cal_df_hz = np.zeros(self.n_ant, dtype=np.float64)
@@ -244,6 +261,11 @@ class PhasedEngine:
                 "rms": 0.0,
                 "df_hz": 0.0,
                 "phase_deg": 0.0,
+                "gps_fix": "NO FIX",
+                "lat": None,
+                "lon": None,
+                "gps_age_s": None,
+                "gps_avg": 0,
             }
             for p in self.ports
         ]
@@ -290,6 +312,10 @@ class PhasedEngine:
 
     def get_state(self) -> dict:
         with self.lock:
+            pos = array_positions(self.n_ant, self.spacing_m, self.layout, self._gps_xy)
+            # Center coordinates around centroid for clean diagram rendering
+            c = np.mean(pos, axis=0)
+            rel = pos - c[None, :]
             return {
                 "sim": self.sim,
                 "freq_hz": self.freq_hz,
@@ -297,6 +323,8 @@ class PhasedEngine:
                 "rate_hz": self.rate_hz,
                 "spacing_m": self.spacing_m,
                 "layout": self.layout,
+                "gps_ready": self._gps_xy is not None,
+                "elements_xy": [[round(float(x), 2), round(float(y), 2)] for x, y in rel],
                 "mode": self.mode,
                 "polar_mode": self.polar_mode,
                 "null_az_deg": self.null_az_deg,
@@ -343,7 +371,7 @@ class PhasedEngine:
                     self.restart_stream = True
             if "spacing_m" in data:
                 self.spacing_m = max(1.0, min(500.0, float(data["spacing_m"])))
-            if "layout" in data and data["layout"] in ("line", "square"):
+            if "layout" in data and data["layout"] in ("line", "square", "gps"):
                 self.layout = data["layout"]
             if "mode" in data and data["mode"] in ("manual", "auto_null", "mvdr_steer", "mrc", "bypass"):
                 self.mode = data["mode"]
@@ -394,6 +422,16 @@ class PhasedEngine:
                 self.audio_enabled = bool(data["audio_enabled"])
             if data.get("action") == "calibrate":
                 self.cal_request = True
+            if data.get("action") == "poll_gps":
+                self.gps_request = True
+            if data.get("action") == "reset_gps":
+                self._gps_sum_lat[:] = 0.0
+                self._gps_sum_lon[:] = 0.0
+                self._gps_cnt[:] = 0
+                self._gps_xy = None
+                for st in self.radio_stats:
+                    st["gps_avg"] = 0
+                self.gps_request = True
             if data.get("action") == "reset_cal":
                 self.cal_df_hz[:] = 0.0
                 self.cal_phase_rad[:] = 0.0
@@ -477,6 +515,64 @@ class PhasedEngine:
                 if "loading=" not in r.ui_text():
                     break
                 time.sleep(0.3)
+
+    def _poll_gps(self) -> None:
+        """Read LINK-66 radio_record (lat/lon/fix/age) from each radio and update averaged local ENU (x, y) meters."""
+        self._last_gps_poll = time.monotonic()
+        if self.sim:
+            # Synthesize Hyde Park, Chicago GPS fixes matching the simulated array + ~0.8 m jitter
+            lat0, lon0 = 41.7940, -87.5910
+            m_per_lat = 111_132.95
+            m_per_lon = 111_319.49 * math.cos(math.radians(lat0))
+            with self.lock:
+                lay = "square" if self.n_ant >= 4 and self.layout != "line" else "line"
+                true_pos = array_positions(self.n_ant, self.spacing_m, lay)
+            rng = np.random.default_rng()
+            for k in range(self.n_ant):
+                jx, jy = rng.normal(0.0, 0.8, 2)
+                lat = lat0 + (true_pos[k, 1] + jy) / m_per_lat
+                lon = lon0 + (true_pos[k, 0] + jx) / m_per_lon
+                self._record_gps(k, 3, lat, lon, 1)
+            return
+
+        for idx, (_port, r) in enumerate(self._radios):
+            try:
+                rec = r.link.read(WHAT_RADIO, 0)
+                if len(rec) >= 14:
+                    _w, _bs, kind, _snd, lat_i, lon_i, age_s = struct.unpack_from("<BBBBiiH", rec, 0)
+                    if lat_i != 0 or lon_i != 0:
+                        self._record_gps(idx, kind, lat_i * 1e-7, lon_i * 1e-7, age_s)
+                    else:
+                        with self.lock:
+                            self.radio_stats[idx]["gps_fix"] = GPS_FIX_NAMES.get(kind, "NO FIX")
+                            self.radio_stats[idx]["gps_age_s"] = None if age_s == 0xFFFF else int(age_s)
+            except Exception:
+                pass
+
+    def _record_gps(self, idx: int, kind: int, lat: float, lon: float, age_s: int) -> None:
+        with self.lock:
+            self.radio_stats[idx]["gps_fix"] = GPS_FIX_NAMES.get(kind, str(kind))
+            self.radio_stats[idx]["gps_age_s"] = None if age_s == 0xFFFF else int(age_s)
+            if kind in (2, 3, 4) or (lat != 0.0 or lon != 0.0):
+                self._gps_sum_lat[idx] += lat
+                self._gps_sum_lon[idx] += lon
+                self._gps_cnt[idx] += 1
+                avg_lat = float(self._gps_sum_lat[idx] / self._gps_cnt[idx])
+                avg_lon = float(self._gps_sum_lon[idx] / self._gps_cnt[idx])
+                self.radio_stats[idx]["lat"] = round(avg_lat, 7)
+                self.radio_stats[idx]["lon"] = round(avg_lon, 7)
+                self.radio_stats[idx]["gps_avg"] = int(self._gps_cnt[idx])
+                if np.all(self._gps_cnt > 0):
+                    lats = self._gps_sum_lat / self._gps_cnt
+                    lons = self._gps_sum_lon / self._gps_cnt
+                    lat0, lon0 = float(lats[0]), float(lons[0])
+                    m_per_lat = 111_132.95
+                    m_per_lon = 111_319.49 * math.cos(math.radians(lat0))
+                    xy = np.zeros((self.n_ant, 2), dtype=np.float64)
+                    for k in range(self.n_ant):
+                        xy[k, 0] = (lons[k] - lon0) * m_per_lon
+                        xy[k, 1] = (lats[k] - lat0) * m_per_lat
+                    self._gps_xy = xy
 
     def _gen_sim_block(self, n_samp: int) -> np.ndarray:
         """Synthesize realistic 160m CW + strong directional SMPS QRM + drifting SI4732 crystals."""
@@ -591,8 +687,9 @@ class PhasedEngine:
             d = self.spacing_m
             layout = self.layout
             az = self.null_az_deg
+            gxy = self._gps_xy
 
-        pos = array_positions(n_ant, d, layout)
+        pos = array_positions(n_ant, d, layout, gxy)
 
         if mode == "bypass":
             w = np.zeros(n_ant, dtype=np.complex128)
@@ -695,7 +792,8 @@ class PhasedEngine:
             f_rf = self.freq_hz
             d = self.spacing_m
             layout = self.layout
-        pos = array_positions(len(w), d, layout)
+            gxy = self._gps_xy
+        pos = array_positions(len(w), d, layout, gxy)
         vals = []
         for deg in range(0, 360, 5):
             a = pr.steering_vector(pos, f_rf, float(deg))
@@ -714,6 +812,7 @@ class PhasedEngine:
             ref_off = self.ref_offset_hz
             cw_off = self.cw_offset_hz
             cw_bw = self.cw_bw_hz
+            gxy = self._gps_xy
         X_win = X_cal[:, -256:]
         n_w = X_win.shape[1]
         if n_w < 32:
@@ -724,7 +823,7 @@ class PhasedEngine:
         if ref_on:
             mask &= np.abs(freqs - ref_off) > 25.0
         X_f = np.fft.ifft(np.fft.fft(X_win, axis=1) * mask[None, :], axis=1)
-        pos = array_positions(X_f.shape[0], d, layout)
+        pos = array_positions(X_f.shape[0], d, layout, gxy)
         angles, p_db = pr.doa_spectrum(X_f, pos, f_rf, step_deg=5.0)
         peak_az = float(angles[int(np.argmax(p_db))])
         return [round(max(-35.0, float(v)), 1) for v in p_db], round(peak_az, 1)
@@ -758,6 +857,8 @@ class PhasedEngine:
                     self.restart_stream = False
                     do_cal = self.cal_request
                     self.cal_request = False
+                    do_gps = self.gps_request or (time.monotonic() - self._last_gps_poll > 6.0)
+                    self.gps_request = False
                     want_audio = self.audio_enabled
                     b_dirty = self.beacon_dirty
                     self.beacon_dirty = False
@@ -765,6 +866,9 @@ class PhasedEngine:
                     b_vga = self.beacon_vga
                     b_freq = int(round(self.freq_hz + self.center_hz + self.ref_offset_hz))
                     want_rdf = self.rdf_enabled
+
+                if do_gps:
+                    self._poll_gps()
 
                 if b_dirty:
                     if self.sim:
@@ -885,7 +989,8 @@ class PhasedEngine:
                         f_rf = self.freq_hz
                         d_sp = self.spacing_m
                         lay = self.layout
-                    pos = array_positions(self.n_ant, d_sp, lay)
+                        gxy = self._gps_xy
+                    pos = array_positions(self.n_ant, d_sp, lay, gxy)
                     a_ref = pr.steering_vector(pos, f_rf, b_az)
                     for k in range(1, self.n_ant):
                         X_cal[k] *= a_ref[k] / a_ref[0]

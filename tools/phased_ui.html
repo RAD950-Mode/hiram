@@ -397,6 +397,7 @@
         <div class="btn-group" id="layoutBtns">
           <button data-lay="line" onclick="ctrl({layout:'line'})">Line</button>
           <button data-lay="square" onclick="ctrl({layout:'square'})">2×2</button>
+          <button data-lay="gps" onclick="ctrl({layout:'gps'})" title="Use averaged live GPS element positions">GPS</button>
         </div>
       </div>
       <span id="lamVal" class="slider-val">0.24 λ</span>
@@ -432,9 +433,16 @@
 
     <div class="card">
       <div class="card-hdr">
-        <span class="card-title">Connected RT-950 Pro Elements</span>
+        <span class="card-title">Connected RT-950 Pro Elements &amp; GPS Array Map</span>
+        <div class="btn-group">
+          <button onclick="ctrl({action:'poll_gps'})">🛰 Poll GPS</button>
+          <button onclick="ctrl({action:'reset_gps'})">Reset Avg</button>
+        </div>
       </div>
-      <div id="radioList" class="radio-list"></div>
+      <div style="display:grid;grid-template-columns:220px 1fr;gap:10px;align-items:start;">
+        <canvas id="mapCanvas" width="220" height="190" style="width:220px;height:190px;"></canvas>
+        <div id="radioList" class="radio-list"></div>
+      </div>
     </div>
   </section>
 </main>
@@ -600,17 +608,92 @@ function syncControls() {
       </div>
       <div class="r-meta">Δf: ${r.df_hz >= 0 ? '+' : ''}${r.df_hz} Hz | φ: ${r.phase_deg}°</div>
       <div class="r-meta">RMS: ${r.rms.toFixed(4)} | Pkts: ${r.packets} | Drops: ${r.drops}</div>
+      <div class="r-meta" style="color:${r.lat != null ? 'var(--cyan)' : 'var(--muted)'}">GPS: ${r.gps_fix || 'NO FIX'}${r.lat != null ? ` (${r.lat.toFixed(5)}, ${r.lon.toFixed(5)} · n=${r.gps_avg})` : ''}</div>
     </div>
   `).join('');
 }
 
-// Canvas rendering: Spectrum + Waterfall + Polar Pattern
+// Canvas rendering: Spectrum + Waterfall + Polar Pattern + 2D GPS Array Map
 const specC = document.getElementById('specCanvas');
 const specCtx = specC.getContext('2d');
 const wfC = document.getElementById('wfCanvas');
 const wfCtx = wfC.getContext('2d');
 const polC = document.getElementById('polarCanvas');
 const polCtx = polC.getContext('2d');
+const mapC = document.getElementById('mapCanvas');
+const mapCtx = mapC.getContext('2d');
+
+function drawArrayMap(st) {
+  const W = mapC.width, H = mapC.height, cx = W / 2, cy = H / 2;
+  mapCtx.fillStyle = '#070b10';
+  mapCtx.fillRect(0, 0, W, H);
+
+  const pts = st.elements_xy || [];
+  if (!pts.length) return;
+  let maxR = 5.0;
+  for (const [x, y] of pts) maxR = Math.max(maxR, Math.hypot(x, y));
+  const scale = (Math.min(W, H) * 0.36) / maxR;
+
+  // Grid crosshairs + North indicator
+  mapCtx.strokeStyle = 'rgba(255,255,255,0.09)';
+  mapCtx.lineWidth = 1;
+  mapCtx.beginPath();
+  mapCtx.moveTo(cx, 12); mapCtx.lineTo(cx, H - 12);
+  mapCtx.moveTo(12, cy); mapCtx.lineTo(W - 12, cy);
+  mapCtx.stroke();
+  mapCtx.fillStyle = '#94a3b8';
+  mapCtx.font = '10px monospace';
+  mapCtx.fillText('N', cx - 3, 10);
+  mapCtx.fillText(st.layout === 'gps' && st.gps_ready ? 'GPS SURVEY' : st.layout.toUpperCase(), 6, 12);
+
+  // Target DX azimuth arrow (emerald) & HackRF beacon azimuth arrow (amber dashed)
+  const tgtRad = (st.null_az_deg || 0) * Math.PI / 180;
+  mapCtx.strokeStyle = 'rgba(16, 185, 129, 0.55)';
+  mapCtx.lineWidth = 1.5;
+  mapCtx.beginPath();
+  mapCtx.moveTo(cx, cy);
+  mapCtx.lineTo(cx + Math.sin(tgtRad) * 72, cy - Math.cos(tgtRad) * 72);
+  mapCtx.stroke();
+
+  if (st.beacon_on || st.ref_track) {
+    const bRad = (st.beacon_az_deg || 90) * Math.PI / 180;
+    mapCtx.strokeStyle = 'rgba(245, 158, 11, 0.7)';
+    mapCtx.setLineDash([3, 3]);
+    mapCtx.beginPath();
+    mapCtx.moveTo(cx, cy);
+    mapCtx.lineTo(cx + Math.sin(bRad) * 65, cy - Math.cos(bRad) * 65);
+    mapCtx.stroke();
+    mapCtx.setLineDash([]);
+  }
+
+  // Inter-element baseline lines + distance labels
+  const lam = C_MPS / Math.max(st.freq_hz || 1.825e6, 1);
+  mapCtx.strokeStyle = 'rgba(34, 211, 238, 0.35)';
+  mapCtx.lineWidth = 1.2;
+  for (let i = 0; i < pts.length; i++) {
+    for (let j = i + 1; j < pts.length; j++) {
+      const x1 = cx + pts[i][0] * scale, y1 = cy - pts[i][1] * scale;
+      const x2 = cx + pts[j][0] * scale, y2 = cy - pts[j][1] * scale;
+      mapCtx.beginPath(); mapCtx.moveTo(x1, y1); mapCtx.lineTo(x2, y2); mapCtx.stroke();
+      if (i === 0 && j === 1) {
+        const dist = Math.hypot(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1]);
+        mapCtx.fillStyle = '#94a3b8';
+        mapCtx.fillText(`${dist.toFixed(1)}m (${(dist / lam).toFixed(2)}λ)`, 6, H - 6);
+      }
+    }
+  }
+
+  // Element nodes (R0, R1, ...)
+  for (let i = 0; i < pts.length; i++) {
+    const x = cx + pts[i][0] * scale;
+    const y = cy - pts[i][1] * scale;
+    mapCtx.fillStyle = i === 0 ? '#f59e0b' : '#22d3ee';
+    mapCtx.beginPath(); mapCtx.arc(x, y, 5, 0, Math.PI * 2); mapCtx.fill();
+    mapCtx.fillStyle = '#e6edf7';
+    mapCtx.font = 'bold 10px monospace';
+    mapCtx.fillText(`R${i}`, x + 7, y + 3);
+  }
+}
 
 function dbToColor(db) {
   // Map -90..-15 dB to dark blue -> cyan -> yellow -> white
@@ -817,6 +900,7 @@ es.onmessage = ev => {
   syncControls();
   drawSpectrumAndWaterfall(frame);
   drawPolar(frame.pattern, frame.doa);
+  drawArrayMap(state);
   if (frame.audio_b64) playAudioB64(frame.audio_b64);
 };
 es.onerror = () => {
