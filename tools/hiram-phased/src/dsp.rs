@@ -84,6 +84,14 @@ pub enum PolarMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MrcTarget {
+    /// Lock MRC phases to the narrowband signal under the cyan `CW Hz` spectrum cursor.
+    Cursor,
+    /// Lock MRC phases to the chosen polar compass azimuth (coherent Delay-and-Sum).
+    Azimuth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CombineMode {
     Manual,
     AutoNull,
@@ -110,7 +118,7 @@ impl CombineMode {
             Self::Manual => "Manual phase & gain combiner (NCC-2 style). Drag the Null handle in Null Steer mode, or adjust Phase/Gain directly.",
             Self::AutoNull => "Blind adaptive MVDR nuller. Automatically minimizes total QRM/noise power with no steering required.",
             Self::SteerNull => "Adaptive MVDR beamformer. Holds gain toward your Beam Steer heading while automatically nulling off-axis QRM.",
-            Self::Mrc => "Maximal Ratio Combining. Automatically aligns phases to maximize SNR on the strongest signal (+3 dB for 2 radios).",
+            Self::Mrc => "Maximal Ratio Combining (+3 dB). Choose 'Cursor Lock' to lock onto the weak signal under your CW Hz cursor, or 'Azimuth Lock' to point MRC at a specific compass bearing.",
             Self::RadioA => "Single-radio bypass (Node A only) for instant A/B comparison.",
             Self::RadioB => "Single-radio bypass (Node B only) for instant A/B comparison.",
         }
@@ -184,6 +192,7 @@ pub fn power_spectrum_db(samples: &[C64], n_fft: usize) -> Vec<f32> {
 pub struct PhasedDsp {
     pub mode: CombineMode,
     pub polar_mode: PolarMode,
+    pub mrc_target: MrcTarget,
     pub layout: ArrayLayout,
     pub manual_phase_deg: f64,
     pub manual_gain_db: f64,
@@ -205,6 +214,12 @@ pub struct PhasedDsp {
     pub pattern_db: [f32; 72],
     pub rdf_norm: [f32; 72],
     pub floor_delta_db: f32,
+    /// Estimated arrival azimuth(s) (primary, 2-element mirror) of the signal under `cw_offset_hz`.
+    pub sig_az_deg: Option<(f32, f32)>,
+    nb_phase: f64,
+    nb0_lpf: C64,
+    nb1_lpf: C64,
+    nb_r01: C64,
     lo_phase: f64,
     cw_phase: f64,
     cw_lpf_re: f64,
@@ -219,6 +234,7 @@ impl PhasedDsp {
         Self {
             mode: CombineMode::Manual,
             polar_mode: PolarMode::Beam,
+            mrc_target: MrcTarget::Cursor,
             layout: ArrayLayout::Line,
             manual_phase_deg: 0.0,
             manual_gain_db: 0.0,
@@ -227,7 +243,7 @@ impl PhasedDsp {
             spacing_m: 40.0,
             gps_xy: None,
             freq_hz: 1_825_000.0,
-            cw_offset_hz: 0.0,
+            cw_offset_hz: 35.0,
             cw_pitch_hz: 700.0,
             ref_track: false,
             ref_offset_hz: -250.0,
@@ -238,6 +254,11 @@ impl PhasedDsp {
             pattern_db: [0.0; 72],
             rdf_norm: [0.0; 72],
             floor_delta_db: 0.0,
+            sig_az_deg: None,
+            nb_phase: 0.0,
+            nb0_lpf: C64::default(),
+            nb1_lpf: C64::default(),
+            nb_r01: C64::default(),
             lo_phase: 0.0,
             cw_phase: 0.0,
             cw_lpf_re: 0.0,
@@ -365,7 +386,55 @@ impl PhasedDsp {
             x1.extend_from_slice(&x1_raw[..n]);
         }
 
-        // 2. Compute 2x2 Hermitian covariance R (used for MVDR + live 360-deg Capon RDF!)
+        // 2. Narrowband (~45 Hz) cursor cross-correlation around `cw_offset_hz` ->
+        //    drives both Cursor-Selective MRC and live arrival-azimuth estimation!
+        let nb_alpha = (2.0 * PI * 45.0 / fs).clamp(0.02, 0.5);
+        let dphi_nb = -2.0 * PI * self.cw_offset_hz / fs;
+        let mut r01_nb = C64::default();
+        let mut p0_nb = 0.0;
+        let mut p1_nb = 0.0;
+        for i in 0..n {
+            self.nb_phase = (self.nb_phase + dphi_nb) % (2.0 * PI);
+            let mix = C64::from_polar(1.0, self.nb_phase);
+            let s0 = x0[i].mul(mix);
+            let s1 = x1[i].mul(mix);
+            self.nb0_lpf = self.nb0_lpf.add(s0.sub(self.nb0_lpf).scale(nb_alpha));
+            self.nb1_lpf = self.nb1_lpf.add(s1.sub(self.nb1_lpf).scale(nb_alpha));
+            r01_nb = r01_nb.add(self.nb0_lpf.mul(self.nb1_lpf.conj()));
+            p0_nb += self.nb0_lpf.norm2();
+            p1_nb += self.nb1_lpf.norm2();
+        }
+        self.nb_r01 = self.nb_r01.scale(0.75).add(r01_nb.scale(0.25));
+        let nb_coh = r01_nb.abs() / (p0_nb * p1_nb + 1e-12).sqrt();
+        // Estimate arrival azimuth(s) (primary + 2-element baseline mirror) from narrowband phase Δφ = arg(x1 * x0*)
+        self.sig_az_deg = if nb_coh > 0.25 {
+            let dphi_10 = self.nb_r01.conj().arg(); // phase of element 1 relative to element 0
+            let [(ex0, ey0), (ex1, ey1)] = self.elements_xy();
+            let dx = ex1 - ex0;
+            let dy = ey1 - ey0;
+            let d = dx.hypot(dy);
+            let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
+            let k_d = 2.0 * PI * d / lambda;
+            if k_d > 1e-3 {
+                let u = (dphi_10 / k_d).clamp(-1.0, 1.0);
+                let alpha = dx.atan2(dy); // baseline orientation (0=N, 90=E)
+                let delta = u.acos();
+                let norm_deg = |rad: f64| {
+                    let mut deg = rad.to_degrees() % 360.0;
+                    if deg < 0.0 {
+                        deg += 360.0;
+                    }
+                    deg as f32
+                };
+                Some((norm_deg(alpha - delta), norm_deg(alpha + delta)))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        // Compute 2x2 Hermitian covariance R (used for MVDR + live 360-deg Capon RDF!)
         let mut r00 = 1e-4;
         let mut r11 = 1e-4;
         let mut r01 = C64::default();
@@ -394,7 +463,10 @@ impl PhasedDsp {
                 (C64::new(0.707, 0.0), C64::from_polar(0.707 * g, ph))
             }
             CombineMode::Mrc => {
-                let ph = r01.arg();
+                let ph = match self.mrc_target {
+                    MrcTarget::Cursor => self.nb_r01.arg(),
+                    MrcTarget::Azimuth => -self.steering_phi(self.steer_az_deg),
+                };
                 (C64::new(0.707, 0.0), C64::from_polar(0.707, ph))
             }
             CombineMode::AutoNull | CombineMode::SteerNull => {
