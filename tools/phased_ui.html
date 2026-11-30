@@ -293,6 +293,20 @@
   </div>
 </header>
 
+<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:7px 16px;background:#0e141d;border-bottom:1px solid var(--border);font-size:11px;">
+  <span style="color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:0.06em;margin-right:4px;">Test Beacons (Chicago Azimuths):</span>
+  <button onclick="qsyBeacon('WIND 560 kHz', 560, 149)" title="5 kW, Gary/SSE">WIND 560 · 149° SSE</button>
+  <button onclick="qsyBeacon('WLS 890 kHz', 890, 220)" title="50 kW, Tinley Park/SW">WLS 890 · 220° SW</button>
+  <button onclick="qsyBeacon('WMVP 1000 kHz', 1000, 274)" title="50 kW, Downers Grove/W">WMVP 1000 · 274° W</button>
+  <button onclick="qsyBeacon('WVON 1690 kHz', 1690, 288)" title="10 kW, Berwyn/WNW (edge of 160m)">WVON 1690 · 288° WNW</button>
+  <button onclick="qsyBeacon('WGN 720 kHz', 720, 305)" title="50 kW, Elk Grove/NW">WGN 720 · 305° NW</button>
+  <button onclick="qsyBeacon('WBBM 780 kHz', 780, 300)" title="50 kW, Itasca/WNW">WBBM 780 · 300° WNW</button>
+  <button onclick="qsyBeacon('CHU 3.33 MHz', 3330, 62)" title="Ottawa, ON / ENE">CHU 3.33M · 62° ENE</button>
+  <button onclick="qsyBeacon('WWV 5 MHz', 5000, 271)" title="Fort Collins, CO / W">WWV 5M · 271° W</button>
+  <button onclick="qsyBeacon('WWV 10 MHz', 10000, 271)" title="Fort Collins, CO / W">WWV 10M · 271° W</button>
+  <span id="beaconInfo" style="margin-left:auto;font-family:var(--mono);color:var(--amber);"></span>
+</div>
+
 <main>
   <!-- Left: Spectrum + Waterfall -->
   <section class="card">
@@ -463,7 +477,17 @@ function applyKhz() {
   const v = parseFloat(document.getElementById('khzInput').value);
   if (!isNaN(v) && v > 100) ctrl({freq_hz: Math.round(v * 1000)});
 }
-function setBand(f, sp) { ctrl({freq_hz: f, spacing_m: sp}); }
+function setBand(f, sp) {
+  document.getElementById('beaconInfo').textContent = '';
+  ctrl({freq_hz: f, spacing_m: sp});
+}
+function qsyBeacon(name, carrierKhz, azDeg) {
+  // Tune USB 1 kHz below carrier -> AM carrier lands dead-center at 1000 Hz audio (0 Hz in 1000 Hz DDC)
+  const dialHz = (carrierKhz - 1) * 1000;
+  document.getElementById('beaconInfo').textContent = `${name} (${azDeg}°) · USB dial ${carrierKhz - 1} kHz → carrier @ 1000 Hz`;
+  document.getElementById('centerInput').value = 1000;
+  ctrl({freq_hz: dialHz, center_hz: 1000, cw_offset_hz: 0, null_az_deg: azDeg});
+}
 function setBw(bw) { ctrl({cw_bw_hz: bw}); }
 
 function toggleAudio() {
