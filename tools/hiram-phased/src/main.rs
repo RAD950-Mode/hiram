@@ -1271,10 +1271,50 @@ impl HiramPhasedApp {
                 }
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let mut muted = self.audio.shared.muted.load(std::sync::atomic::Ordering::Relaxed);
-                    let mute_lbl = if muted { "MUTED" } else { "Audio On" };
-                    if ui.toggle_value(&mut muted, mute_lbl).changed() {
-                        self.audio.shared.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
+                    let running = self.audio.is_running();
+                    let muted = self.audio.shared.muted.load(std::sync::atomic::Ordering::Relaxed);
+                    let tx_muted = self.audio.shared.tx_muted.load(std::sync::atomic::Ordering::Relaxed);
+                    let (audio_lbl, audio_col, audio_tip) = if !running {
+                        (
+                            "○ Audio Off",
+                            egui::Color32::from_rgb(148, 163, 184),
+                            "Audio engine stopped — click to start playback (change devices in Settings).",
+                        )
+                    } else if tx_muted {
+                        (
+                            "● TX MUTE",
+                            egui::Color32::from_rgb(245, 158, 11),
+                            "Auto-muted while main transceiver is transmitting (CAT TX).",
+                        )
+                    } else if muted {
+                        (
+                            "● MUTED",
+                            egui::Color32::from_rgb(245, 158, 11),
+                            "Audio muted — click to unmute (to stop/change audio devices, use Settings).",
+                        )
+                    } else {
+                        (
+                            "● Audio On",
+                            egui::Color32::from_rgb(16, 185, 129),
+                            "Audio live — click to mute (to stop/change audio devices, use Settings).",
+                        )
+                    };
+                    if ui
+                        .add_sized(
+                            egui::vec2(88.0, 22.0),
+                            egui::Button::new(egui::RichText::new(audio_lbl).monospace().size(11.5).color(audio_col)),
+                        )
+                        .on_hover_text(audio_tip)
+                        .clicked()
+                    {
+                        if !running {
+                            self.audio.shared.muted.store(false, std::sync::atomic::Ordering::Relaxed);
+                            if let Err(e) = self.audio.start(Some(&self.selected_input), Some(&self.selected_output)) {
+                                self.audio.status = e;
+                            }
+                        } else {
+                            self.audio.shared.muted.store(!muted, std::sync::atomic::Ordering::Relaxed);
+                        }
                     }
                     ui.separator();
                     let (ref_lbl, ref_col) = if self.ref_track && snap.ref_locked {
@@ -1498,15 +1538,6 @@ impl HiramPhasedApp {
         // Bottom Compact Operating Bar: Stereo Audio Routing + Live Node Health Chips
         egui::TopBottomPanel::bottom("operate_bottom").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                if self.audio.is_running() {
-                    if ui.small_button("Stop Audio").clicked() {
-                        self.audio.stop();
-                    }
-                } else if ui.small_button("Start Audio").clicked() {
-                    if let Err(e) = self.audio.start(Some(&self.selected_input), Some(&self.selected_output)) {
-                        self.audio.status = e;
-                    }
-                }
                 let cur_route = self.audio.shared.routing();
                 for r in AudioRouting::ALL {
                     if ui.selectable_label(cur_route == r, r.label()).clicked() {
@@ -2165,10 +2196,16 @@ impl HiramPhasedApp {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 if self.audio.is_running() {
-                                    if ui.button("Stop Audio").clicked() {
+                                    if ui.button("Apply / Restart").clicked() {
+                                        if let Err(e) = self.audio.start(Some(&self.selected_input), Some(&self.selected_output)) {
+                                            self.audio.status = e;
+                                        }
+                                    }
+                                    if ui.button("Release Device").clicked() {
                                         self.audio.stop();
                                     }
-                                } else if ui.button("Start Audio Mixer").clicked() {
+                                } else if ui.button("Start Audio Engine").clicked() {
+                                    self.audio.shared.muted.store(false, std::sync::atomic::Ordering::Relaxed);
                                     if let Err(e) = self.audio.start(Some(&self.selected_input), Some(&self.selected_output)) {
                                         self.audio.status = e;
                                     }
