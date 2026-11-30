@@ -931,7 +931,7 @@ impl HiramPhasedApp {
         let hdr = if aux_count > 0 {
             format!("{}-EL + {} AUX  span={:.1}m ({:.2}λ)", active_ids.len(), aux_count, snap.effective_spacing_m, snap.effective_spacing_m / lambda)
         } else {
-            format!("{}-EL MAP (N↑)  span={:.1}m ({:.2}λ)", active_ids.len(), snap.effective_spacing_m, snap.effective_spacing_m / lambda)
+            format!("{}-EL ARRAY  span={:.1}m ({:.2}λ)", active_ids.len(), snap.effective_spacing_m, snap.effective_spacing_m / lambda)
         };
         p.text(
             egui::pos2(rect.left() + 8.0, rect.top() + 5.0),
@@ -940,6 +940,53 @@ impl HiramPhasedApp {
             egui::FontId::monospace(10.0),
             egui::Color32::from_rgb(148, 163, 184),
         );
+
+        // Geometry source badge (FIXED vs GPS) in bottom-left
+        let (src_lbl, src_col) = match snap.layout {
+            ArrayLayout::Gps if snap.gps_ready => (
+                format!("● GPS ({} ep)", snap.gps_epochs),
+                egui::Color32::from_rgb(16, 185, 129),
+            ),
+            ArrayLayout::Gps => (
+                "● GPS WAIT".to_string(),
+                egui::Color32::from_rgb(245, 158, 11),
+            ),
+            ArrayLayout::Line | ArrayLayout::Polygon => (
+                "FIXED GEOM".to_string(),
+                egui::Color32::from_rgb(100, 116, 139),
+            ),
+        };
+        p.text(
+            egui::pos2(rect.left() + 8.0, rect.bottom() - 5.0),
+            egui::Align2::LEFT_BOTTOM,
+            src_lbl,
+            egui::FontId::monospace(10.0),
+            src_col,
+        );
+
+        // Mini Compass Rose in bottom-right corner
+        let rc = egui::pos2(rect.right() - 24.0, rect.bottom() - 24.0);
+        let rr = 12.0f32;
+        let rose_col = egui::Color32::from_rgb(100, 116, 139);
+        let north_col = egui::Color32::from_rgb(56, 189, 248);
+        p.circle_stroke(rc, rr, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(35, 50, 74)));
+        p.line_segment([egui::pos2(rc.x - rr, rc.y), egui::pos2(rc.x + rr, rc.y)], egui::Stroke::new(1.0_f32, rose_col));
+        p.line_segment([egui::pos2(rc.x, rc.y), egui::pos2(rc.x, rc.y + rr)], egui::Stroke::new(1.0_f32, rose_col));
+        // Highlighted North pointer
+        p.line_segment([rc, egui::pos2(rc.x, rc.y - rr)], egui::Stroke::new(1.8_f32, north_col));
+        p.add(egui::Shape::convex_polygon(
+            vec![
+                egui::pos2(rc.x, rc.y - rr - 2.0),
+                egui::pos2(rc.x - 3.0, rc.y - rr + 4.0),
+                egui::pos2(rc.x + 3.0, rc.y - rr + 4.0),
+            ],
+            north_col,
+            egui::Stroke::NONE,
+        ));
+        p.text(egui::pos2(rc.x, rc.y - rr - 8.0), egui::Align2::CENTER_CENTER, "N", egui::FontId::monospace(8.5), north_col);
+        p.text(egui::pos2(rc.x + rr + 6.0, rc.y), egui::Align2::CENTER_CENTER, "E", egui::FontId::monospace(8.0), rose_col);
+        p.text(egui::pos2(rc.x, rc.y + rr + 6.0), egui::Align2::CENTER_CENTER, "S", egui::FontId::monospace(8.0), rose_col);
+        p.text(egui::pos2(rc.x - rr - 6.0, rc.y), egui::Align2::CENTER_CENTER, "W", egui::FontId::monospace(8.0), rose_col);
     }
 }
 
@@ -1035,6 +1082,29 @@ impl HiramPhasedApp {
                     if ui.toggle_value(&mut muted, mute_lbl).changed() {
                         self.audio.shared.muted.store(muted, std::sync::atomic::Ordering::Relaxed);
                     }
+                    ui.separator();
+                    let (ref_lbl, ref_col) = if self.ref_track && snap.ref_locked {
+                        (
+                            format!("● REF LOCK ({:.0} dB)", snap.ref_snr_db),
+                            egui::Color32::from_rgb(16, 185, 129),
+                        )
+                    } else if self.ref_track {
+                        ("● REF SEARCH".to_string(), egui::Color32::from_rgb(245, 158, 11))
+                    } else {
+                        ("○ REF OFF".to_string(), egui::Color32::from_rgb(100, 116, 139))
+                    };
+                    if ui
+                        .add(egui::Button::new(egui::RichText::new(ref_lbl).monospace().size(11.0).color(ref_col)).frame(false))
+                        .on_hover_text("Click to toggle Reference Beacon phase-lock tracking (adjust Ref Offset Hz in Settings).")
+                        .clicked()
+                    {
+                        self.ref_track = !self.ref_track;
+                        let _ = self.tx.send(WorkerCmd::SetRef {
+                            track: self.ref_track,
+                            offset_hz: self.ref_offset_hz,
+                        });
+                    }
+                    ui.separator();
                     let delta_col = if snap.floor_delta_db < -1.5 {
                         egui::Color32::from_rgb(16, 185, 129)
                     } else {
