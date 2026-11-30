@@ -1460,10 +1460,38 @@ impl HiramPhasedApp {
                     self.audio.shared.set_array_gain(g_arr);
                 }
                 let (pl, pr) = self.audio.shared.peaks();
+                let draw_vu = |ui: &mut egui::Ui, peak: f32| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(72.0, 11.0), egui::Sense::hover());
+                    let p = ui.painter_at(rect);
+                    p.rect_filled(rect, 2.0, egui::Color32::from_rgb(10, 15, 24));
+                    let segs = 12usize;
+                    let gap = 1.5f32;
+                    let sw = (rect.width() - gap * (segs as f32 + 1.0)) / segs as f32;
+                    let lit = (peak.clamp(0.0, 1.0) * segs as f32).ceil() as usize;
+                    for s in 0..segs {
+                        let x0 = rect.left() + gap + (s as f32) * (sw + gap);
+                        let sr = egui::Rect::from_min_size(
+                            egui::pos2(x0, rect.top() + 1.5),
+                            egui::vec2(sw, rect.height() - 3.0),
+                        );
+                        let col = if s < lit {
+                            if s >= 10 {
+                                egui::Color32::from_rgb(239, 68, 68)
+                            } else if s >= 7 {
+                                egui::Color32::from_rgb(245, 158, 11)
+                            } else {
+                                egui::Color32::from_rgb(16, 185, 129)
+                            }
+                        } else {
+                            egui::Color32::from_rgb(24, 34, 52)
+                        };
+                        p.rect_filled(sr, 1.0, col);
+                    }
+                };
                 ui.label("L");
-                ui.add(egui::ProgressBar::new(pl.clamp(0.0, 1.0)).desired_width(54.0));
+                draw_vu(ui, pl);
                 ui.label("R");
-                ui.add(egui::ProgressBar::new(pr.clamp(0.0, 1.0)).desired_width(54.0));
+                draw_vu(ui, pr);
             });
             ui.horizontal_wrapped(|ui| {
                 ui.small("Nodes:");
