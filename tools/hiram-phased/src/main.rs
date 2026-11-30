@@ -1347,6 +1347,26 @@ impl HiramPhasedApp {
 
                 ui.separator();
                 self.draw_array_map(ui, snap);
+
+                // Compact 1-click Field Bearing Calibration right here where the spectrum cursor & polar radar are visible!
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.small("Cal Az:");
+                    ui.add(egui::DragValue::new(&mut self.cal_known_az_deg).range(0.0..=359.0).speed(1.0).suffix("°"));
+                    if ui
+                        .small_button("Cal to Cursor")
+                        .on_hover_text("Click your KX2 / known signal on the spectrum, set its true compass bearing, and click here to align array phases.")
+                        .clicked()
+                    {
+                        let _ = self.tx.send(WorkerCmd::CalibrateBearing(self.cal_known_az_deg));
+                    }
+                    if snap.static_cal_active {
+                        if ui.small_button("Reset").clicked() {
+                            let _ = self.tx.send(WorkerCmd::ClearBearingCal);
+                        }
+                        ui.colored_label(egui::Color32::from_rgb(16, 185, 129), "●");
+                    }
+                });
             });
         });
 
@@ -1877,27 +1897,6 @@ impl HiramPhasedApp {
                             let _ = self.tx.send(WorkerCmd::SetBeaconPos { xy: None, lat_lon: None });
                         }
                     });
-
-                    cols[1].add_space(10.0);
-                    cols[1].strong("1-Click Field Bearing Calibration");
-                    cols[1].small("Put your KX2 / test signal under the cyan CW Hz cursor at a known bearing, then click Calibrate.");
-                    cols[1].horizontal(|ui| {
-                        ui.label("Known Az (°):");
-                        ui.add(egui::DragValue::new(&mut self.cal_known_az_deg).range(0.0..=359.0).speed(1.0));
-                        if ui
-                            .button("Calibrate to Cursor")
-                            .on_hover_text("Aligns array phase offsets so the signal under the CW Hz cursor reads this exact compass bearing.")
-                            .clicked()
-                        {
-                            let _ = self.tx.send(WorkerCmd::CalibrateBearing(self.cal_known_az_deg));
-                        }
-                        if snap.static_cal_active && ui.small_button("Reset").clicked() {
-                            let _ = self.tx.send(WorkerCmd::ClearBearingCal);
-                        }
-                    });
-                    if snap.static_cal_active {
-                        cols[1].colored_label(egui::Color32::from_rgb(16, 185, 129), "● Bearing calibration active");
-                    }
 
                     // Column 3: Audio Devices
                     cols[2].heading("3. Stereo Audio Devices");
