@@ -120,6 +120,16 @@ pub const MEM_PRESETS: [[&[u8]; 3]; 9] = [
     [b"$C 73 DE $M",          b"73 GL DE $M *",         b"B4 TU 73"],
 ];
 
+/// Kenwood TS-480 (`ID020;`) ASCII CAT port selection in RTCW.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CatPort {
+    Off,
+    /// USB serial over the K1 programming cable (shares K1 with K1-jack paddles).
+    Usb,
+    /// Bluetooth serial (BT513), leaving the K1 jack free for simultaneous iambic paddles.
+    Bt,
+}
+
 pub struct RtcwHost {
     pub vfo: CwVfo,
     pub keyer: IambicKeyer,
@@ -140,8 +150,8 @@ pub struct RtcwHost {
     pub nr: CwNr,
     /// Keypad layer toggled by `V/M`: `false` = FUNC (1:Band 2:AGC 3:WPM 4:NR 5:Pitch 6:Pwr), `true` = CW Memories (`1..=9`).
     pub mem_keypad: bool,
-    /// Optional Kenwood TS-480 (`ID020;`) ASCII CAT interface on the USB programming cable (for N1MM+, Hamlib, etc.).
-    pub usb_cat: bool,
+    /// Optional Kenwood TS-480 (`ID020;`) ASCII CAT interface (`Off`, `Usb`, or `Bt` for simultaneous K1 paddles).
+    pub cat_port: CatPort,
     /// When true, show the 24-bin waterfall-aligned CW Skimmer below the panafall (`7` in FUNC mode toggles).
     pub skim_on: bool,
     /// 3 newest decoded CW characters per `125 Hz` panafall bin (`[0]` = newest, directly under waterfall).
@@ -206,7 +216,7 @@ impl RtcwHost {
             agc: CwAgc::Fast,
             nr: CwNr::Off,
             mem_keypad: false,
-            usb_cat: false,
+            cat_port: CatPort::Off,
             skim_on: true,
             skim: [[0; 3]; RTCW_WF_BINS],
             skim_seq: 0,
