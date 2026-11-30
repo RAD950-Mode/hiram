@@ -147,8 +147,9 @@ class PhasedEngine:
         self.clients: List[queue.Queue] = []
         self.clients_lock = threading.Lock()
 
-        # Audio phase accumulator for continuous glitch-free CW output (8 kHz)
+        # Audio phase accumulator & slow Radio-0 reference RMS for honest A/B null loudness
         self._audio_phase = 0.0
+        self._ref_audio_rms = 0.15
         self._sim_t = 0.0
         self._sim_cw_env = make_cw_envelope("CQ CQ DE W9XYZ W9XYZ K   ", float(self.rate_hz), wpm=18.0)
         self._sim_cw_idx = 0
@@ -426,6 +427,10 @@ class PhasedEngine:
             self.cal_phase_rad = new_phi
             self.cal_gain = np.clip(new_gain, 0.1, 10.0)
             self._lo_phase[:] = 0.0
+            # Auto-enable continuous carrier phase tracking at the locked carrier f0
+            # so Manual (NCC-2) nulls stay rock-solid even with residual SI4732 thermal drift.
+            self.ref_offset_hz = round(float(f0), 1)
+            self.ref_track = True
             self.cal_status = (
                 f"Locked @ {f0:+.1f} Hz (SNR {snr0:.1f} dB) | "
                 f"Δf={[round(float(x), 2) for x in new_df[1:]]} Hz"
@@ -480,24 +485,23 @@ class PhasedEngine:
             return w, 0.0
 
         # mode == "auto_null" (Adaptive MVDR / minimum-variance nuller)
-        # Estimate covariance of the full passband (dominated by QRM) and find minimum-variance
-        # weight vector constrained to keep unity gain on Radio 0 (or desired CW direction).
-        R = (X_cal @ X_cal.conj().T) / max(1, X_cal.shape[1])
+        # Use a short 128-sample window so residual sub-Hz crystal drift is tracked smoothly.
+        X_win = X_cal[:, -128:]
+        R = (X_win @ X_win.conj().T) / max(1, X_win.shape[1])
         tr = float(np.real(np.trace(R)))
-        R_reg = R + (1e-3 * tr / n_ant + 1e-9) * np.eye(n_ant)
+        R_reg = R + (5e-4 * tr / n_ant + 1e-9) * np.eye(n_ant)
         R_inv = np.linalg.inv(R_reg)
-        # Constraint vector: steer away from null_az_deg (or protect CW tone if distinct)
         e0 = np.zeros(n_ant, dtype=np.complex128)
         e0[0] = 1.0
         w = (R_inv @ e0) / (np.real(e0.conj() @ R_inv @ e0) + 1e-12)
         w /= (np.linalg.norm(w) + 1e-12)
-        # Smooth adaptive weights slightly to prevent audio pumping
-        self.auto_weights = 0.7 * self.auto_weights + 0.3 * w
+        self.auto_weights = 0.5 * self.auto_weights + 0.5 * w
         self.auto_weights /= (np.linalg.norm(self.auto_weights) + 1e-12)
         return self.auto_weights, 0.0
 
-    def _demod_cw_audio(self, y_iq: np.ndarray, fs: float) -> str:
-        """Filter around `cw_offset_hz`, mix to `cw_pitch_hz`, upsample to 8 kHz Int16 base64."""
+    def _demod_cw_audio(self, y_iq: np.ndarray, r0_iq: np.ndarray, fs: float) -> str:
+        """Filter around `cw_offset_hz`, mix to `cw_pitch_hz`, upsample to 8 kHz Int16 base64.
+        Uses Radio-0's slow-averaged RMS as gain reference so phased nulls are genuinely audible!"""
         with self.lock:
             cw_off = self.cw_offset_hz
             pitch = self.cw_pitch_hz
@@ -505,11 +509,12 @@ class PhasedEngine:
 
         n = len(y_iq)
         # Frequency-domain brick-wall CW filter centered at cw_off
-        spec = np.fft.fft(y_iq)
         freqs = np.fft.fftfreq(n, d=1.0 / fs)
-        # Shift cw_off to DC in freq domain
         mask = np.abs(freqs - cw_off) <= (bw * 0.5)
-        filt = np.fft.ifft(spec * mask)
+        filt = np.fft.ifft(np.fft.fft(y_iq) * mask)
+        r0_filt = np.fft.ifft(np.fft.fft(r0_iq) * mask)
+        r0_rms = float(np.sqrt(np.mean(np.abs(r0_filt) ** 2)) + 1e-6)
+        self._ref_audio_rms = 0.90 * self._ref_audio_rms + 0.10 * r0_rms
 
         # Upsample to 8,000 Hz audio
         out_fs = 8000.0
@@ -527,9 +532,8 @@ class PhasedEngine:
         self._audio_phase = float((self._audio_phase + dphi * n_out) % (2.0 * math.pi))
 
         audio = np.real(z_up * np.exp(1j * phases))
-        # Soft AGC so weak CW is audible without clipping
-        rms = float(np.sqrt(np.mean(audio ** 2)) + 1e-6)
-        gain = min(4.0, 0.22 / rms)
+        # Reference-locked gain (based on Radio 0, NOT y_iq) so nulls drop volume honestly!
+        gain = min(8.0, 0.25 / max(self._ref_audio_rms, 1e-5))
         pcm = np.clip(np.round(audio * gain * 32767.0), -32767, 32767).astype("<i2")
         return base64.b64encode(pcm.tobytes()).decode("ascii")
 
@@ -585,9 +589,17 @@ class PhasedEngine:
                     self._tune_live_radios(tune_req)
                     self._start_live_streams()
                     live_bufs = [[] for _ in range(self.n_ant)]
+                    prev_seq = [None] * self.n_ant
+                    with self.lock:
+                        for st in self.radio_stats:
+                            st["drops"] = 0
                 elif not self.sim and restart:
                     self._start_live_streams()
                     live_bufs = [[] for _ in range(self.n_ant)]
+                    prev_seq = [None] * self.n_ant
+                    with self.lock:
+                        for st in self.radio_stats:
+                            st["drops"] = 0
 
                 # Block size ~ 128 samples (~128 ms @ 1000 sps -> ~8 fps smooth updates)
                 blk_n = 128 if fs >= 1000 else 64
@@ -634,6 +646,9 @@ class PhasedEngine:
                     X_blk = np.zeros((self.n_ant, blk_n), dtype=np.complex128)
                     for idx in range(self.n_ant):
                         cat = np.concatenate(live_bufs[idx])
+                        # Keep all radios aligned to the freshest samples (prevent QSY startup lag)
+                        if len(cat) > blk_n * 2:
+                            cat = cat[-blk_n:]
                         X_blk[idx] = cat[:blk_n]
                         rem = cat[blk_n:]
                         live_bufs[idx] = [rem] if len(rem) else []
@@ -706,7 +721,7 @@ class PhasedEngine:
                 pattern = self._compute_pattern(w)
 
                 # CW audio block (only encode if client requested audio)
-                audio_b64 = self._demod_cw_audio(y_blk, fs) if want_audio else ""
+                audio_b64 = self._demod_cw_audio(y_blk, X_cal[0], fs) if want_audio else ""
 
                 msg = {
                     "t": round(time.time(), 3),
