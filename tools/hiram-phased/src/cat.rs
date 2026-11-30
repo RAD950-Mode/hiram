@@ -45,7 +45,7 @@ impl CatBackendKind {
     ];
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatConfig {
     pub kind: CatBackendKind,
     /// `host:port` for `rigctld` (default `127.0.0.1:4532`) or TCI URL (`ws://127.0.0.1:50001`).
