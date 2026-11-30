@@ -42,7 +42,7 @@ impl BeaconKind {
     ];
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BeaconConfig {
     pub kind: BeaconKind,
     pub enabled: bool,

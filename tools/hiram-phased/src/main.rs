@@ -651,7 +651,9 @@ struct HiramPhasedApp {
     selected_input: String,
     selected_output: String,
     cat_cfg: CatConfig,
+    applied_cat_cfg: CatConfig,
     beacon_cfg: BeaconConfig,
+    applied_beacon_cfg: BeaconConfig,
     freq_khz_edit: String,
     last_synced_freq: u32,
     phase_deg: f64,
@@ -697,7 +699,9 @@ impl HiramPhasedApp {
             selected_input: "(None)".to_string(),
             selected_output: "(Default)".to_string(),
             cat_cfg: CatConfig::default(),
+            applied_cat_cfg: CatConfig::default(),
             beacon_cfg: BeaconConfig::default(),
+            applied_beacon_cfg: BeaconConfig::default(),
             freq_khz_edit: format!("{:.1}", cli.freq as f64 / 1000.0),
             last_synced_freq: cli.freq,
             phase_deg: 0.0,
@@ -1678,7 +1682,13 @@ impl HiramPhasedApp {
                         }
                     }
                     cols[1].checkbox(&mut self.cat_cfg.mute_on_tx, "Auto-mute audio on CAT TX");
-                    if cols[1].button("Apply CAT Settings").clicked() || cat_changed {
+                    let cat_dirty = self.cat_cfg != self.applied_cat_cfg;
+                    if cols[1]
+                        .add_enabled(cat_dirty, egui::Button::new("Apply CAT Settings"))
+                        .clicked()
+                        || cat_changed
+                    {
+                        self.applied_cat_cfg = self.cat_cfg.clone();
                         let _ = self.tx.send(WorkerCmd::SetCat(self.cat_cfg.clone()));
                     }
                     let cat_col = if snap.cat.tx_active {
@@ -1738,11 +1748,19 @@ impl HiramPhasedApp {
                         {
                             b_chg = true;
                         }
-                        if cols[1].button("Apply Beacon").on_hover_text(BEACON_TIP).clicked() || b_chg {
+                        let beacon_dirty = self.beacon_cfg != self.applied_beacon_cfg;
+                        if cols[1]
+                            .add_enabled(beacon_dirty, egui::Button::new("Apply Beacon"))
+                            .on_hover_text(BEACON_TIP)
+                            .clicked()
+                            || b_chg
+                        {
+                            self.applied_beacon_cfg = self.beacon_cfg.clone();
                             let _ = self.tx.send(WorkerCmd::SetBeacon(self.beacon_cfg.clone()));
                         }
                     } else if b_chg {
                         self.beacon_cfg.enabled = false;
+                        self.applied_beacon_cfg = self.beacon_cfg.clone();
                         let _ = self.tx.send(WorkerCmd::SetBeacon(self.beacon_cfg.clone()));
                     }
                     cols[1].small(&snap.beacon_status);
