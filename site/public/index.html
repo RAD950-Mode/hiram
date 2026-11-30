@@ -34,11 +34,12 @@
             <span class="dot-live" aria-hidden="true"></span>
             RADTEL RT-950 PRO &middot; OPEN-SOURCE FIRMWARE
           </div>
-          <h1>HF &amp; Weak-Signal Firmware for the RT-950 Pro.</h1>
+          <h1>Serious HF &amp; Weak-Signal DSP on a Pocket Handheld.</h1>
           <p class="hero-lead">
-            <strong>Hiram</strong> is an HF-focused firmware derivative of Ferrite built for amateur radio weak-signal operating.
-            It brings three dedicated operating modes directly to the handheld — <strong>RAD-950 / RAD-950-60</strong>,
-            <strong>RTCW</strong>, and <strong>Phased RX</strong> — plus an onboard <strong>RFI Hunter</strong> utility.
+            <strong>Hiram</strong> is an open-source HF &amp; weak-signal firmware derivative of Ferrite for the Radtel RT-950 Pro.
+            It brings FT8-inspired standalone weak-signal digital QSOs (<strong>RAD-950 / RAD-950-60</strong>),
+            TS-480 CAT &amp; iambic-keyed CW (<strong>RTCW</strong>), and multi-radio coherent beamforming (<strong>Phased RX</strong>)
+            to an affordable handheld transceiver — plus an onboard <strong>RFI Hunter</strong> utility.
           </p>
           <div class="hero-actions">
             <a class="btn btn-primary" href="https://github.com/RAD950-Mode/hiram" rel="noopener noreferrer">Source &amp; Releases on GitHub</a>
@@ -136,12 +137,12 @@
                   <g font-family="ui-monospace, monospace" font-size="13" fill="#e2e8f0">
                     <text x="16" y="182">CQ CQ DE W1AW</text>
                     <text x="16" y="206">W1AW K</text>
-                    <text x="16" y="236" fill="#34d399">RST 599 IL</text>
-                    <text x="16" y="260" fill="#94a3b8" font-size="10">PITCH 700 Hz · AUTO WPM</text>
+                    <text x="16" y="236" fill="#34d399">IAMBIC B · K1</text>
+                    <text x="16" y="260" fill="#38bdf8" font-size="10">USB CAT: TS-480 · NR MED</text>
                   </g>
 
                   <rect x="0" y="300" width="240" height="20" fill="#060910"/>
-                  <text x="8" y="314" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="9">WPM  PITCH  TRAIN  CLR</text>
+                  <text x="8" y="314" fill="#94a3b8" font-family="ui-monospace, monospace" font-size="9">WPM  KEYER  MEM  CAT</text>
                 </svg>
               </div>
 
@@ -227,14 +228,14 @@
               <span class="mode-menu">MENU 0 3 8</span>
             </div>
             <p>
-              Standalone ultra-weak-signal digital QSO mode running directly on the RT-950 Pro's MCU — no laptop,
-              phone, or external soundcard required.
+              A standalone weak-signal HF digital mode modeled after FT8 and other weak-signal protocols,
+              adapted from the ground up to run natively on the low-cost RT-950 Pro hardware with no laptop or soundcard required.
             </p>
             <ul class="bullet-list">
               <li>15-second (<code>RAD-950</code>) and 60-second (<code>RAD-950-60</code>) LDPC weak-signal frames</li>
-              <li>Automatic over-the-air and GNSS UTC slot discipline</li>
-              <li>On-radio QSO workflow, chat, rendezvous, grid overview, and persistent flash log</li>
-              <li>Full desktop &amp; HackRF interop via <code>urad950</code></li>
+              <li>Automatic over-the-air and GNSS UTC slot synchronization</li>
+              <li>Complete on-radio QSO workflow, chat, rendezvous, grid overview, and persistent flash QSO log</li>
+              <li>Desktop &amp; HackRF interop via <code>urad950</code></li>
             </ul>
           </article>
 
@@ -244,12 +245,14 @@
               <span class="mode-menu">MENU 0 3 9</span>
             </div>
             <p>
-              Real-time CW operating and training mode built for portable HF Morse code right from the handheld.
+              Full-featured HF CW operating mode bringing tabletop transceiver ergonomics, computer CAT control,
+              and direct iambic paddle keying to a pocket handheld.
             </p>
             <ul class="bullet-list">
-              <li>Live on-radio CW decode and tone monitoring</li>
-              <li>Adjustable WPM, sidetone pitch, and practice / training workflows</li>
-              <li>Designed for quick portable HF operation without extra gear</li>
+              <li><strong>Kenwood TS-480 CAT control</strong> over USB serial via the standard programming cable</li>
+              <li><strong>Direct iambic paddle input</strong> (Iambic A/B, Ultimatic, Bug) via the K1 jack, <code>PF1/PF2</code> side buttons, or USB</li>
+              <li>Live 3 kHz passband waterfall, selectable CW filters, and DSP noise reduction</li>
+              <li>9 programmable CW message memories with adjustable WPM and sidetone pitch</li>
             </ul>
           </article>
 
@@ -259,13 +262,13 @@
               <span class="mode-menu">MENU 0 3 11</span>
             </div>
             <p>
-              Link two or more RT-950 Pros into a coherent HF phased array for 360&deg; beam steering,
-              deep RFI nulling (up to 18.9 dB measured), and Capon direction finding.
+              Combine two or more unmodified RT-950 Pros into a coherent HF phased array for 360&deg; beam steering,
+              deep local RFI nulling, and real-time direction finding.
             </p>
             <ul class="bullet-list">
-              <li>On-radio complex DDC streams <code>250 sps</code> (zero-drop BLE) to <code>1000 sps</code> (USB) I/Q</li>
-              <li>Dedicated Phased Node screen with atomic QSY, Fixed AGC lock, and <code>PNT | LINK | AGC | REF</code> status</li>
-              <li>Paired with the Hiram Phased Console (panafall, MVDR Steer+Null, HackRF reference beacon lock)</li>
+              <li>Up to <strong>18.9 dB measured cardioid nulling</strong> and simultaneous <strong>MVDR Steer+Null</strong> beamforming</li>
+              <li>On-radio complex DDC streams zero-drop I/Q at <code>250 sps</code> over Bluetooth LE or <code>1000 sps</code> over USB</li>
+              <li>Live 360&deg; Capon RDF, panafall, and continuous crystal phase lock via a flea-power HackRF reference beacon</li>
               <li>Auto-configures tri-constellation GNSS (<code>GPS + BeiDou + GLONASS</code>) in Stationary Kalman mode for array baseline surveys</li>
             </ul>
           </article>
