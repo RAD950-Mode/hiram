@@ -30,6 +30,79 @@ pub fn list_serial_ports() -> Vec<String> {
         .collect()
 }
 
+/// Actively probe USB serial ports with a fast Ferrite/Hiram Link `HELLO` (`0x01`) handshake
+/// to auto-discover every connected Hiram RT-950 Pro node (skipping `skip_port`, e.g. Rig CAT).
+pub fn discover_hiram_nodes(skip_port: Option<&str>) -> Vec<String> {
+    let Ok(ports) = serialport::available_ports() else {
+        return Vec::new();
+    };
+    let skip = skip_port.map(str::trim).filter(|s| !s.is_empty());
+    let mut found = Vec::new();
+    for p in ports {
+        // Only probe USB serial adapters (never touch Bluetooth/debug TTYs)
+        if !matches!(p.port_type, serialport::SerialPortType::UsbPort(_)) {
+            continue;
+        }
+        // On macOS, prefer `/dev/cu.*` over `/dev/tty.*` to avoid double-probing the same cable
+        #[cfg(target_os = "macos")]
+        if p.port_name.starts_with("/dev/tty.") {
+            continue;
+        }
+        if skip == Some(p.port_name.as_str()) {
+            continue;
+        }
+        if probe_hiram_port(&p.port_name) {
+            found.push(p.port_name);
+        }
+    }
+    found
+}
+
+fn probe_hiram_port(port_name: &str) -> bool {
+    let Ok(mut sp) = serialport::new(port_name, 115_200)
+        .timeout(Duration::from_millis(40))
+        .open()
+    else {
+        return false;
+    };
+    let mut body = Vec::with_capacity(2 + HELLO_PAYLOAD.len() + 2);
+    body.push(1u8); // seq = 1
+    body.push(FRAME_HELLO);
+    body.extend_from_slice(HELLO_PAYLOAD);
+    let crc = crc16_ccitt(&body);
+    body.extend_from_slice(&crc.to_le_bytes());
+    let mut wire = cobs_encode(&body);
+    wire.push(0);
+    if sp.write_all(&wire).is_err() {
+        return false;
+    }
+    let mut rx = Vec::with_capacity(256);
+    let mut buf = [0u8; 128];
+    let deadline = Instant::now() + Duration::from_millis(160);
+    while Instant::now() < deadline {
+        match sp.read(&mut buf) {
+            Ok(n) if n > 0 => {
+                rx.extend_from_slice(&buf[..n]);
+                while let Some(z) = rx.iter().position(|&b| b == 0) {
+                    let enc: Vec<u8> = rx.drain(..=z).collect();
+                    let raw = &enc[..enc.len().saturating_sub(1)];
+                    if let Some(frame) = cobs_decode(raw) {
+                        if frame.len() >= 4 {
+                            let fbody = &frame[..frame.len() - 2];
+                            let crc_got = u16::from_le_bytes([frame[frame.len() - 2], frame[frame.len() - 1]]);
+                            if crc16_ccitt(fbody) == crc_got && fbody.len() >= 2 && fbody[0] == 1 && fbody[1] == 0 {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 enum Transport {
     Serial(Box<dyn SerialPort>),
     Tcp(TcpStream),

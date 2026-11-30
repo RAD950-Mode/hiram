@@ -42,6 +42,9 @@ struct Cli {
     /// Number of simulated radios when no --ports are given (2, 3, or 4)
     #[arg(long, default_value_t = 4)]
     sim_radios: usize,
+    /// Auto-discover connected Hiram RT-950 Pro nodes over USB on startup
+    #[arg(long, default_value_t = false)]
+    auto: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -603,7 +606,8 @@ struct HiramPhasedApp {
     shared: Arc<Mutex<SharedSnapshot>>,
     audio: AudioEngine,
     port_inputs: [String; 4],
-    serial_ports: Vec<String>,
+    scan_rx: Option<std::sync::mpsc::Receiver<Vec<String>>>,
+    scan_status: String,
     input_devices: Vec<String>,
     output_devices: Vec<String>,
     selected_input: String,
@@ -644,7 +648,8 @@ impl HiramPhasedApp {
             shared,
             audio,
             port_inputs,
-            serial_ports: link::list_serial_ports(),
+            scan_rx: None,
+            scan_status: String::new(),
             input_devices,
             output_devices,
             selected_input: "(None)".to_string(),
@@ -907,6 +912,25 @@ impl eframe::App for HiramPhasedApp {
         ctx.request_repaint_after(Duration::from_millis(50));
         let snap = self.shared.lock().unwrap().clone();
 
+        // Check if an async USB Hiram node scan finished
+        if let Some(rx) = &self.scan_rx {
+            if let Ok(found) = rx.try_recv() {
+                self.scan_rx = None;
+                for slot in &mut self.port_inputs {
+                    slot.clear();
+                }
+                for (i, p) in found.iter().take(4).enumerate() {
+                    self.port_inputs[i] = p.clone();
+                }
+                if found.is_empty() {
+                    self.scan_status = "No Hiram nodes found on USB".into();
+                } else {
+                    self.scan_status = format!("Found {} Hiram node(s) — connecting...", found.len());
+                    let _ = self.tx.send(WorkerCmd::ConnectLive(found));
+                }
+            }
+        }
+
         // Top Bar
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
@@ -960,8 +984,24 @@ impl eframe::App for HiramPhasedApp {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading(format!("1. Phased Nodes ({}-el)", snap.n_ant));
                 ui.horizontal_wrapped(|ui| {
-                    if ui.small_button("Scan").clicked() {
-                        self.serial_ports = link::list_serial_ports();
+                    let scanning = self.scan_rx.is_some();
+                    if ui
+                        .add_enabled(!scanning, egui::Button::new(if scanning { "Scanning..." } else { "Auto-Scan USB" }).small())
+                        .on_hover_text("Probes USB serial ports with a Hiram HELLO handshake (skipping your Rig CAT port) and auto-connects all discovered RT-950 Pro nodes.")
+                        .clicked()
+                    {
+                        let (stx, srx) = std::sync::mpsc::channel();
+                        let skip = if self.cat_cfg.serial_port.trim().is_empty() {
+                            None
+                        } else {
+                            Some(self.cat_cfg.serial_port.clone())
+                        };
+                        self.scan_rx = Some(srx);
+                        self.scan_status = "Probing USB ports for Hiram nodes...".into();
+                        thread::spawn(move || {
+                            let found = link::discover_hiram_nodes(skip.as_deref());
+                            let _ = stx.send(found);
+                        });
                     }
                     if ui.small_button("Connect Live").clicked() {
                         let ports: Vec<String> = self
@@ -979,6 +1019,9 @@ impl eframe::App for HiramPhasedApp {
                         }
                     }
                 });
+                if !self.scan_status.is_empty() {
+                    ui.small(&self.scan_status);
+                }
                 for i in 0..4 {
                     ui.horizontal(|ui| {
                         ui.label(format!("R{}:", i + 1));
@@ -1456,7 +1499,10 @@ impl eframe::App for HiramPhasedApp {
 }
 
 fn main() -> eframe::Result<()> {
-    let cli = Cli::parse();
+    let mut cli = Cli::parse();
+    if cli.auto && cli.ports.is_empty() {
+        cli.ports = link::discover_hiram_nodes(None);
+    }
     let init_n = if cli.ports.is_empty() {
         cli.sim_radios.clamp(2, 4)
     } else {
