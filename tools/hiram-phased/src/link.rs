@@ -16,6 +16,7 @@ use ferrite_core::phased::{IqPacket, PACKET_BYTES};
 use serialport::SerialPort;
 
 const FRAME_HELLO: u8 = 0x01;
+const FRAME_EVENT: u8 = 0x51;
 const FRAME_RADIO_RECORD: u8 = 0x66;
 const FRAME_PHASED_IQ: u8 = 0x67;
 const HELLO_PAYLOAD: &[u8] = &[1, 0, 0, 0, 0, 0, 0, 0, 0, b'h', b'i', b'r', b'a', b'm'];
@@ -55,6 +56,7 @@ pub fn discover_hiram_nodes(skip_port: Option<&str>) -> Vec<String> {
             found.push(p.port_name);
         }
     }
+    found.sort();
     found
 }
 
@@ -66,19 +68,21 @@ fn probe_hiram_port(port_name: &str) -> bool {
         return false;
     };
     let mut body = Vec::with_capacity(2 + HELLO_PAYLOAD.len() + 2);
-    body.push(1u8); // seq = 1
     body.push(FRAME_HELLO);
+    body.push(1u8); // seq = 1
     body.extend_from_slice(HELLO_PAYLOAD);
     let crc = crc16_ccitt(&body);
     body.extend_from_slice(&crc.to_le_bytes());
-    let mut wire = cobs_encode(&body);
+    let mut wire = Vec::with_capacity(body.len() + 4);
+    wire.push(0); // leading sync 0x00 flushes any partial line
+    wire.extend_from_slice(&cobs_encode(&body));
     wire.push(0);
     if sp.write_all(&wire).is_err() {
         return false;
     }
     let mut rx = Vec::with_capacity(256);
     let mut buf = [0u8; 128];
-    let deadline = Instant::now() + Duration::from_millis(160);
+    let deadline = Instant::now() + Duration::from_millis(220);
     while Instant::now() < deadline {
         match sp.read(&mut buf) {
             Ok(n) if n > 0 => {
@@ -87,10 +91,15 @@ fn probe_hiram_port(port_name: &str) -> bool {
                     let enc: Vec<u8> = rx.drain(..=z).collect();
                     let raw = &enc[..enc.len().saturating_sub(1)];
                     if let Some(frame) = cobs_decode(raw) {
-                        if frame.len() >= 4 {
+                        if frame.len() >= 5 {
                             let fbody = &frame[..frame.len() - 2];
                             let crc_got = u16::from_le_bytes([frame[frame.len() - 2], frame[frame.len() - 1]]);
-                            if crc16_ccitt(fbody) == crc_got && fbody.len() >= 2 && fbody[0] == 1 && fbody[1] == 0 {
+                            if crc16_ccitt(fbody) == crc_got
+                                && fbody.len() >= 3
+                                && fbody[0] == (FRAME_HELLO | 0x80)
+                                && fbody[1] == 1
+                                && fbody[2] == 0
+                            {
                                 return true;
                             }
                         }
@@ -238,36 +247,31 @@ impl HiramNodeLink {
                 if crc16_ccitt(body) != crc_got || body.len() < 2 {
                     continue;
                 }
-                // Event frames have seq == 0, kind == body[1], payload == body[2..].
-                // Reply frames have seq != 0, status == body[1] (0=OK), payload == body[2..].
-                let seq = body[0];
-                if seq == 0 && body.len() >= 2 + PACKET_BYTES && body[1] == FRAME_PHASED_IQ {
-                    if let Some(pkt) = IqPacket::decode(&body[2..2 + PACKET_BYTES]) {
+                // Event frames: body[0] == FRAME_EVENT (0x51), body[1] == ev_cnt, body[2] == 0x67, body[3..] == IqPacket.
+                // Reply frames: body[0] == ty | 0x80, body[1] == seq, body[2] == status (0=OK), body[3..] == payload.
+                if body[0] == FRAME_EVENT && body.len() >= 3 + PACKET_BYTES && body[2] == FRAME_PHASED_IQ {
+                    if let Some(pkt) = IqPacket::decode(&body[3..3 + PACKET_BYTES]) {
                         packets.push(pkt);
                     }
-                } else if seq != 0 && body[1] == 0 && body.len() >= 2 + 12 {
-                    // Check if this is a LINK-66 radio_record reply (kind/lat/lon/age at end)
-                    // Only accept plausible GPS coordinates.
-                    let pl = &body[2..];
-                    if pl.len() >= 15 {
-                        let kind = pl[0];
-                        if kind == 2 || kind == 3 {
-                            let lat_i = i32::from_le_bytes([pl[1], pl[2], pl[3], pl[4]]);
-                            let lon_i = i32::from_le_bytes([pl[5], pl[6], pl[7], pl[8]]);
-                            let age_s = u16::from_le_bytes([pl[9], pl[10]]);
-                            let lat = lat_i as f64 * 1e-7;
-                            let lon = lon_i as f64 * 1e-7;
-                            if (-90.0..=90.0).contains(&lat)
-                                && (-180.0..=180.0).contains(&lon)
-                                && (lat != 0.0 || lon != 0.0)
-                            {
-                                gps = Some(NodeGpsFix {
-                                    kind,
-                                    lat_deg: lat,
-                                    lon_deg: lon,
-                                    age_s,
-                                });
-                            }
+                } else if body[0] == (FRAME_RADIO_RECORD | 0x80) && body.len() >= 3 + 11 && body[2] == 0 {
+                    let pl = &body[3..];
+                    let kind = pl[0];
+                    if kind == 2 || kind == 3 {
+                        let lat_i = i32::from_le_bytes([pl[1], pl[2], pl[3], pl[4]]);
+                        let lon_i = i32::from_le_bytes([pl[5], pl[6], pl[7], pl[8]]);
+                        let age_s = u16::from_le_bytes([pl[9], pl[10]]);
+                        let lat = lat_i as f64 * 1e-7;
+                        let lon = lon_i as f64 * 1e-7;
+                        if (-90.0..=90.0).contains(&lat)
+                            && (-180.0..=180.0).contains(&lon)
+                            && (lat != 0.0 || lon != 0.0)
+                        {
+                            gps = Some(NodeGpsFix {
+                                kind,
+                                lat_deg: lat,
+                                lon_deg: lon,
+                                age_s,
+                            });
                         }
                     }
                 }
@@ -280,12 +284,14 @@ impl HiramNodeLink {
         let seq = self.seq;
         self.seq = if self.seq == 255 { 1 } else { self.seq + 1 };
         let mut body = Vec::with_capacity(2 + payload.len() + 2);
-        body.push(seq);
         body.push(msg);
+        body.push(seq);
         body.extend_from_slice(payload);
         let crc = crc16_ccitt(&body);
         body.extend_from_slice(&crc.to_le_bytes());
-        let mut wire = cobs_encode(&body);
+        let mut wire = Vec::with_capacity(body.len() + 4);
+        wire.push(0);
+        wire.extend_from_slice(&cobs_encode(&body));
         wire.push(0);
         self.io
             .write_all(&wire)
