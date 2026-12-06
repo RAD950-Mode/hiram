@@ -644,6 +644,12 @@ pub trait Data {
     fn fix(&self) -> Option<Fix> {
         None
     }
+    /// Full-resolution MSL altitude in decimeters (0.1 m) for the current 3D fix (`None` if 2D/no fix).
+    fn fix_alt_dm(&self) -> Option<i32> {
+        self.fix()
+            .filter(|f| f.three_d && f.age_s != crate::gpsdata::FIXED_AGE)
+            .map(|f| f.alt_m.saturating_mul(10))
+    }
     /// GPS-3.1 (LINK-72): the phone's position, as the link's `POSITION` gives it: used while fresh when the radio
     /// has no fix of its own (never beaconed). A store without GPS data ignores it.
     fn phone_position(&self, _p: PhonePos) {}

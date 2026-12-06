@@ -596,6 +596,7 @@ impl Session {
                     app.redraw_all();
                     Status::Ok
                 }
+                [4] => phased_pnt(app, st.data().fix(), st.data().fix_alt_dm(), &mut o),
                 _ => Status::BadArg,
             },
             // LINK-60: raw writes from the cable only, not while the other port writes
@@ -1589,6 +1590,36 @@ fn settings_record(app: &App, w: &mut Window) -> usize {
     let m = Settings { pin: 0, pin_misses: 0, pin_wait: 0, ..*app.set };
     m.save(w);
     w.n
+}
+
+/// `PHASED_IQ` (`0x67`) subcommand `[4]` (`GET_PNT`): 18-byte 3D PNT fix with decimeter altitude and HDOP.
+fn phased_pnt(app: &App, fix: Option<crate::data::Fix>, alt_dm: Option<i32>, o: &mut Out) -> Status {
+    let (kind, sats_used, hdop_x10, pos, alt, age) = match fix {
+        Some(f) if f.phone => (4u8, f.used, f.hdop_x10, f.pos, alt_dm.unwrap_or(i32::MIN), f.age_s),
+        Some(f) if f.age_s != crate::gpsdata::FIXED_AGE => (
+            if f.three_d { 3u8 } else { 2u8 },
+            f.used,
+            f.hdop_x10,
+            f.pos,
+            if f.three_d { alt_dm.unwrap_or(f.alt_m.saturating_mul(10)) } else { i32::MIN },
+            f.age_s,
+        ),
+        _ => (
+            0u8,
+            0u8,
+            0u16,
+            if app.set.fixed_on { app.set.fixed } else { crate::data::Pos { lat: 0, lon: 0 } },
+            i32::MIN,
+            0xFFFFu16,
+        ),
+    };
+    o.put(&[kind, sats_used]);
+    o.put(&hdop_x10.to_le_bytes());
+    o.put(&pos.lat.to_le_bytes());
+    o.put(&pos.lon.to_le_bytes());
+    o.put(&alt.to_le_bytes());
+    o.put(&age.to_le_bytes());
+    Status::Ok
 }
 
 /// The radio record (LINK-66): Watch, Battery Save, then the position the radio would use (GPS-3) and its fix.

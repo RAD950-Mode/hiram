@@ -260,7 +260,7 @@ impl BeaconController {
         let path = std::env::temp_dir().join("hiram_beacon_const_iq.bin");
         // 64 KB constant (I=64, Q=0) signed 8-bit baseband -> clean unmodulated CW carrier
         let mut buf = vec![0u8; 65_536];
-        for chunk in buf.chunks_exact_mut(2) {
+        for chunk in buf.as_chunks_mut::<2>().0 {
             chunk[0] = 64u8;
             chunk[1] = 0u8;
         }

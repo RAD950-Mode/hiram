@@ -65,14 +65,40 @@ fn band_name(f10: Freq10) -> &'static str {
     }
 }
 
-fn push_padded(b: &mut Buf<16>, v: u32, digits: usize) {
-    let mut tmp = [b'0'; 4];
+fn push_padded<const N: usize>(b: &mut Buf<N>, v: u32, digits: usize) {
+    let mut tmp = [b'0'; 6];
     let mut x = v;
-    for i in (0..digits).rev() {
+    let d = digits.min(tmp.len());
+    for i in (0..d).rev() {
         tmp[i] = b'0' + (x % 10) as u8;
         x /= 10;
     }
-    b.push(&tmp[..digits]);
+    b.push(&tmp[..d]);
+}
+
+/// Format signed `1e-7`-degree coordinate rounded to 5 decimal places (`~1.1 m` resolution).
+fn push_deg5<const N: usize>(b: &mut Buf<N>, e7: i32) {
+    let mag5 = (e7.unsigned_abs() + 50) / 100;
+    if e7 < 0 && mag5 > 0 {
+        b.push(b"-");
+    }
+    let _ = uwrite!(b, "{}.", mag5 / 100_000);
+    push_padded(b, mag5 % 100_000, 5);
+}
+
+/// Format altitude from decimeters (`0.1 m` metric, or rounded whole `ft` when `imperial`).
+fn push_alt<const N: usize>(b: &mut Buf<N>, alt_dm: i32, imperial: bool) {
+    if imperial {
+        let half = if alt_dm >= 0 { 5_000 } else { -5_000 };
+        let ft = (alt_dm as i64 * 3_281 + half) / 10_000;
+        let _ = uwrite!(b, "{}ft", ft as i32);
+    } else {
+        if alt_dm < 0 {
+            b.push(b"-");
+        }
+        let mag = alt_dm.unsigned_abs();
+        let _ = uwrite!(b, "{}.{}m", mag / 10, mag % 10);
+    }
 }
 
 fn draw_box(lcd: &mut impl Panel, x: i32, y: i32, w_: i32, h: i32, fill: u16, border: u16) {
@@ -160,8 +186,13 @@ impl View for PhasedScr {
         lcd.text4_aligned(120, 115, Align::Center, sb.as_bytes(), &UI_12B, AMBER, BG);
 
         // 3. 4-Tile Go/No-Go Strip: PNT | BLE/USB | AGC | REF (y = 124..170)
-        let fix_ok = cx.store.data().fix().is_some_and(|f| f.age_s < 30);
-        let (pnt_sym, pnt_col): (&[u8], u16) = if fix_ok { (b"OK", GREEN) } else { (b"..", AMBER) };
+        let fix = cx.store.data().fix().filter(|f| f.age_s < 30);
+        let alt_dm = cx.store.data().fix_alt_dm();
+        let (pnt_sym, pnt_col): (&[u8], u16) = match fix {
+            Some(f) if f.three_d => (b"3D", GREEN),
+            Some(_) => (b"2D", AMBER),
+            None => (b"..", AMBER),
+        };
         let link_lbl: &[u8] = if p.over_bt { b"BLE" } else { b"USB" };
         let (link_sym, link_col): (&[u8], u16) = if !p.streaming {
             (b"--", DIM)
@@ -197,8 +228,8 @@ impl View for PhasedScr {
             lcd.fill(12, 192, fill_w, 10, if clip { RED } else { BLUE });
         }
 
-        // 5. Compact 4-line Telemetry Card (y = 208..292)
-        draw_box(lcd, 10, 208, 220, 84, SURFACE, LINE);
+        // 5. Compact 5-line Telemetry Card (y = 206..296)
+        draw_box(lcd, 10, 206, 220, 90, SURFACE, LINE);
 
         let mut l1 = Buf::<36>::new();
         match p.ref_state {
@@ -215,7 +246,7 @@ impl View for PhasedScr {
                 let _ = uwrite!(l1, "Ref  Off (free-run)");
             }
         }
-        lcd.text4(18, 226, l1.as_bytes(), &UI_12, if p.ref_state == 1 { AMBER } else { TEXT }, SURFACE);
+        lcd.text4(18, 221, l1.as_bytes(), &UI_12, if p.ref_state == 1 { AMBER } else { TEXT }, SURFACE);
 
         let mut l2 = Buf::<36>::new();
         if p.ble_rssi_neg > 0 {
@@ -223,20 +254,75 @@ impl View for PhasedScr {
         } else {
             let _ = uwrite!(l2, "Link {} sps / {} drops", p.rate_hz, p.drops);
         }
-        lcd.text4(18, 245, l2.as_bytes(), &UI_12, if p.ble_rssi_neg >= 76 || p.drops > 0 { AMBER } else { TEXT }, SURFACE);
+        lcd.text4(18, 237, l2.as_bytes(), &UI_12, if p.ble_rssi_neg >= 76 || p.drops > 0 { AMBER } else { TEXT }, SURFACE);
 
-        let mut l3 = Buf::<36>::new();
-        let gps_s = match cx.store.data().fix() {
-            Some(f) if f.age_s < 30 => if f.three_d { "3D" } else { "2D" },
-            _ => "Search",
-        };
         let spk_s = if p.muted { "SPK Off" } else { "SPK On" };
-        let _ = uwrite!(l3, "GPS  {} / {}", gps_s, spk_s);
-        lcd.text4(18, 264, l3.as_bytes(), &UI_12, TEXT, SURFACE);
+        let mut l3 = Buf::<36>::new();
+        match fix {
+            Some(f) if f.three_d => {
+                l3.push(b"GPS  3D ");
+                push_alt(&mut l3, alt_dm.unwrap_or_else(|| f.alt_m.saturating_mul(10)), app.set.units == 1);
+                let _ = uwrite!(l3, " / {}", spk_s);
+            }
+            Some(_) => {
+                let _ = uwrite!(l3, "GPS  2D / {}", spk_s);
+            }
+            None => {
+                let _ = uwrite!(l3, "GPS  Search / {}", spk_s);
+            }
+        }
+        lcd.text4(18, 253, l3.as_bytes(), &UI_12, TEXT, SURFACE);
 
         let mut l4 = Buf::<36>::new();
+        if let Some(f) = fix {
+            l4.push(b"Pos  ");
+            push_deg5(&mut l4, f.pos.lat);
+            l4.push(b", ");
+            push_deg5(&mut l4, f.pos.lon);
+        } else {
+            l4.push(b"Pos  --");
+        }
+        lcd.text4(18, 269, l4.as_bytes(), &UI_12, if fix.is_some() { TEXT } else { DIM }, SURFACE);
+
+        let mut l5 = Buf::<36>::new();
         let mv = cx.dev.battery_mv;
-        let _ = uwrite!(l4, "Pkts {} / {}% ({}.{}V)", p.pkts, cx.dev.battery_pct, mv / 1000, (mv % 1000) / 100);
-        lcd.text4(18, 283, l4.as_bytes(), &UI_12, SUB, SURFACE);
+        let _ = uwrite!(l5, "Pkts {} / {}% ({}.{}V)", p.pkts, cx.dev.battery_pct, mv / 1000, (mv % 1000) / 100);
+        lcd.text4(18, 285, l5.as_bytes(), &UI_12, SUB, SURFACE);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_coords_and_altitude() {
+        let mut b = Buf::<36>::new();
+        push_deg5(&mut b, 417_961_800);
+        assert_eq!(b.as_bytes(), b"41.79618");
+
+        b.clear();
+        push_deg5(&mut b, -875_952_700);
+        assert_eq!(b.as_bytes(), b"-87.59527");
+
+        b.clear();
+        push_deg5(&mut b, -5_000);
+        assert_eq!(b.as_bytes(), b"-0.00050");
+
+        b.clear();
+        push_alt(&mut b, 1835, false);
+        assert_eq!(b.as_bytes(), b"183.5m");
+
+        b.clear();
+        push_alt(&mut b, -123, false);
+        assert_eq!(b.as_bytes(), b"-12.3m");
+
+        b.clear();
+        push_alt(&mut b, 1835, true);
+        assert_eq!(b.as_bytes(), b"602ft");
+
+        b.clear();
+        push_alt(&mut b, -123, true);
+        assert_eq!(b.as_bytes(), b"-40ft");
     }
 }

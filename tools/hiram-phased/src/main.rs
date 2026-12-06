@@ -61,6 +61,9 @@ struct NodeTelemetry {
     rms: f32,
     pnt_fix: u8,
     pnt_sats: u8,
+    hdop_x10: u16,
+    gps_alt_m: Option<f64>,
+    z_m: f64,
     agc_fixed: bool,
     clipped: bool,
     clip_count: u64,
@@ -104,14 +107,19 @@ struct SharedSnapshot {
     polar_mode: PolarMode,
     mrc_target: MrcTarget,
     layout: ArrayLayout,
+    mode_3d: bool,
     steer_az_deg: f64,
+    steer_el_deg: f64,
     null_az_deg: f64,
+    null_el_deg: f64,
     spacing_m: f64,
     effective_spacing_m: f64,
+    effective_dz_m: f64,
     gps_ready: bool,
     gps_epochs: u32,
-    elements_xy: Vec<(f64, f64)>,
-    beacon_xy: Option<(f64, f64)>,
+    elements_xyz: Vec<(f64, f64, f64)>,
+    z_override_m: Vec<Option<f64>>,
+    beacon_xyz: Option<(f64, f64, f64)>,
     static_cal_active: bool,
     sig_az: Option<SignalAzimuth>,
     ref_locked: bool,
@@ -119,6 +127,8 @@ struct SharedSnapshot {
     floor_delta_db: f32,
     pattern_db: [f32; 72],
     rdf_norm: [f32; 72],
+    el_pattern_db: [f32; 19],
+    el_rdf_norm: [f32; 19],
     nodes: Vec<NodeTelemetry>,
     spec_raw: Vec<f32>,
     spec_out: Vec<f32>,
@@ -136,35 +146,118 @@ enum WorkerCmd {
     SetPolarMode(PolarMode),
     SetMrcTarget(MrcTarget),
     SetLayout(ArrayLayout),
+    SetMode3d(bool),
     SetManual { phase_deg: f64, gain_db: f64 },
     SetAzimuth { steer_az_deg: f64, null_az_deg: f64, spacing_m: f64 },
+    SetElevation { steer_el_deg: f64, null_el_deg: f64 },
+    SetNodeZ { idx: usize, z_m: Option<f64> },
     SetCw { offset_hz: f64, pitch_hz: f64 },
     SetRef { track: bool, offset_hz: f64 },
     SetCat(CatConfig),
     SetBeacon(BeaconConfig),
-    SetBeaconPos { xy: Option<(f64, f64)>, lat_lon: Option<(f64, f64)> },
-    CalibrateXY(f64, f64),
+    SetBeaconPos { xyz: Option<(f64, f64, f64)>, lat_lon_alt: Option<(f64, f64, Option<f64>)> },
+    CalibrateXYZ(f64, f64, f64),
     ClearBearingCal,
     SetNoiseSense { idx: usize, on: bool },
     ResetGps,
 }
 
-fn compute_enu(sum_lat: &[f64], sum_lon: &[f64], cnt: &[u32]) -> Option<(Vec<(f64, f64)>, u32, (f64, f64))> {
-    let n = cnt.len();
-    if n < 2 || cnt.iter().any(|&c| c == 0) {
-        return None;
+type Enu3dResult = (Vec<(f64, f64, f64)>, u32, (f64, f64), Option<f64>);
+
+struct GpsSurvey {
+    wsum_lat: Vec<f64>,
+    wsum_lon: Vec<f64>,
+    w_xy: Vec<f64>,
+    wsum_alt: Vec<f64>,
+    w_z: Vec<f64>,
+    cnt: Vec<u32>,
+    center_ll: Option<(f64, f64)>,
+    base_alt_m: Option<f64>,
+}
+
+impl GpsSurvey {
+    fn new(n: usize) -> Self {
+        Self {
+            wsum_lat: vec![0.0; n],
+            wsum_lon: vec![0.0; n],
+            w_xy: vec![0.0; n],
+            wsum_alt: vec![0.0; n],
+            w_z: vec![0.0; n],
+            cnt: vec![0; n],
+            center_ll: None,
+            base_alt_m: None,
+        }
     }
-    let lats: Vec<f64> = (0..n).map(|k| sum_lat[k] / cnt[k] as f64).collect();
-    let lons: Vec<f64> = (0..n).map(|k| sum_lon[k] / cnt[k] as f64).collect();
-    let mlat = lats.iter().sum::<f64>() / n as f64;
-    let mlon = lons.iter().sum::<f64>() / n as f64;
-    let m_per_lat = 111_132.0;
-    let m_per_lon = 111_320.0 * mlat.to_radians().cos();
-    let xy = (0..n)
-        .map(|k| ((lons[k] - mlon) * m_per_lon, (lats[k] - mlat) * m_per_lat))
-        .collect();
-    let min_ep = cnt.iter().copied().min().unwrap_or(0);
-    Some((xy, min_ep, (mlat, mlon)))
+
+    fn record_xy(&mut self, idx: usize, lat_deg: f64, lon_deg: f64, hdop_x10: u16) {
+        if idx >= self.cnt.len() {
+            return;
+        }
+        let hdop = if hdop_x10 == 0 { 1.0 } else { (hdop_x10 as f64 * 0.1).clamp(0.8, 10.0) };
+        let w = 1.0 / (hdop * hdop);
+        self.wsum_lat[idx] += lat_deg * w;
+        self.wsum_lon[idx] += lon_deg * w;
+        self.w_xy[idx] += w;
+        self.cnt[idx] += 1;
+    }
+
+    fn record_z(&mut self, idx: usize, alt_m: f64, kind: u8, sats_used: u8, hdop_x10: u16) {
+        if idx >= self.cnt.len() || kind != 3 {
+            return;
+        }
+        if (sats_used != 0 && sats_used < 5) || (hdop_x10 != 0 && hdop_x10 > 35) {
+            return;
+        }
+        let hdop = if hdop_x10 == 0 { 1.2 } else { (hdop_x10 as f64 * 0.1).clamp(0.8, 3.5) };
+        let w = 1.0 / (hdop * hdop);
+        self.wsum_alt[idx] += alt_m * w;
+        self.w_z[idx] += w;
+    }
+
+    fn node_alt_m(&self, idx: usize) -> Option<f64> {
+        let wz = self.w_z.get(idx).copied().unwrap_or(0.0);
+        (wz > 0.0).then(|| self.wsum_alt[idx] / wz)
+    }
+
+    /// Compute 3D ENU coordinates `(east_m, north_m, up_m)` relative to array mean `(lat, lon)` and lowest surveyed altitude.
+    fn compute_enu_3d(&self) -> Option<Enu3dResult> {
+        let n = self.cnt.len();
+        if n < 2 || self.w_xy.iter().any(|&w| w <= 0.0) {
+            return None;
+        }
+        let lats: Vec<f64> = (0..n).map(|k| self.wsum_lat[k] / self.w_xy[k]).collect();
+        let lons: Vec<f64> = (0..n).map(|k| self.wsum_lon[k] / self.w_xy[k]).collect();
+        let mlat = lats.iter().sum::<f64>() / n as f64;
+        let mlon = lons.iter().sum::<f64>() / n as f64;
+        let m_per_lat = 111_132.0;
+        let m_per_lon = 111_320.0 * mlat.to_radians().cos();
+
+        let alts: Vec<Option<f64>> = (0..n).map(|k| self.node_alt_m(k)).collect();
+        let min_alt = alts.iter().filter_map(|&a| a).reduce(f64::min);
+        let xyz = (0..n)
+            .map(|k| {
+                let z = match (alts[k], min_alt) {
+                    (Some(a), Some(base)) => a - base,
+                    _ => 0.0,
+                };
+                ((lons[k] - mlon) * m_per_lon, (lats[k] - mlat) * m_per_lat, z)
+            })
+            .collect();
+        let min_ep = self.cnt.iter().copied().min().unwrap_or(0);
+        Some((xyz, min_ep, (mlat, mlon), min_alt))
+    }
+}
+
+fn sync_geom_snapshot(st: &mut SharedSnapshot, dsp: &PhasedDsp) {
+    st.elements_xyz = dsp.elements_xyz();
+    st.z_override_m = dsp.z_override_m.clone();
+    st.effective_spacing_m = dsp.effective_spacing_m();
+    st.effective_dz_m = dsp.effective_dz_m();
+    for (idx, nt) in st.nodes.iter_mut().enumerate() {
+        if let Some(&(_, _, z)) = st.elements_xyz.get(idx) {
+            nt.z_m = z;
+        }
+    }
 }
 
 fn spawn_worker(
@@ -201,11 +294,43 @@ fn spawn_worker(
         let mut last_cat_freq: Option<u64> = None;
         let mut last_status_push = Instant::now();
         let mut last_gps_poll = Instant::now() - Duration::from_secs(5);
-        let mut gps_sum_lat = vec![0.0f64; init_n];
-        let mut gps_sum_lon = vec![0.0f64; init_n];
-        let mut gps_cnt = vec![0u32; init_n];
-        let mut array_center_ll: Option<(f64, f64)> = None;
-        let mut beacon_ll: Option<(f64, f64)> = None;
+        let mut gps = GpsSurvey::new(init_n);
+        let mut beacon_lla: Option<(f64, f64, Option<f64>)> = None;
+
+        let apply_beacon_lla = |dsp: &mut PhasedDsp, gps: &GpsSurvey, b: (f64, f64, Option<f64>)| {
+            if let Some((mlat, mlon)) = gps.center_ll {
+                let m_per_lat = 111_132.0;
+                let m_per_lon = 111_320.0 * mlat.to_radians().cos();
+                let bz = match (b.2, gps.base_alt_m) {
+                    (Some(alt), Some(base)) => alt - base,
+                    _ => 0.0,
+                };
+                dsp.beacon_xyz = Some(((b.1 - mlon) * m_per_lon, (b.0 - mlat) * m_per_lat, bz));
+            }
+        };
+
+        let apply_survey_update = |gps: &mut GpsSurvey,
+                                   dsp: &mut PhasedDsp,
+                                   beacon_lla: Option<(f64, f64, Option<f64>)>,
+                                   shared: &Arc<Mutex<SharedSnapshot>>| {
+            if let Some((xyz, ep, center_ll, base_alt)) = gps.compute_enu_3d() {
+                dsp.gps_xyz = Some(xyz);
+                gps.center_ll = Some(center_ll);
+                gps.base_alt_m = base_alt;
+                if let Some(lla) = beacon_lla {
+                    apply_beacon_lla(dsp, gps, lla);
+                }
+                if let Ok(mut st) = shared.lock() {
+                    st.gps_ready = true;
+                    st.gps_epochs = ep;
+                    st.beacon_xyz = dsp.beacon_xyz;
+                    for (k, nt) in st.nodes.iter_mut().enumerate() {
+                        nt.gps_alt_m = gps.node_alt_m(k);
+                    }
+                    sync_geom_snapshot(&mut st, dsp);
+                }
+            }
+        };
 
         let connect_live = |ports: &[String],
                             freq_hz: u32,
@@ -215,9 +340,7 @@ fn spawn_worker(
                             nodes: &mut Vec<HiramNodeLink>,
                             prev_seq: &mut Vec<Option<u16>>,
                             bufs: &mut Vec<Vec<C64>>,
-                            gps_sum_lat: &mut Vec<f64>,
-                            gps_sum_lon: &mut Vec<f64>,
-                            gps_cnt: &mut Vec<u32>,
+                            gps: &mut GpsSurvey,
                             shared: &Arc<Mutex<SharedSnapshot>>| {
             for n in nodes.iter_mut() {
                 n.stop_stream();
@@ -245,9 +368,7 @@ fn spawn_worker(
             }
             let n = nodes.len().max(1);
             dsp.set_n_ant(n);
-            *gps_sum_lat = vec![0.0; n];
-            *gps_sum_lon = vec![0.0; n];
-            *gps_cnt = vec![0; n];
+            *gps = GpsSurvey::new(n);
             if let Ok(mut st) = shared.lock() {
                 st.n_ant = n;
                 st.noise_sense = dsp.noise_sense.clone();
@@ -255,8 +376,7 @@ fn spawn_worker(
                 st.nodes = tels;
                 st.gps_ready = false;
                 st.gps_epochs = 0;
-                st.elements_xy = dsp.elements_xy();
-                st.effective_spacing_m = dsp.effective_spacing_m();
+                sync_geom_snapshot(&mut st, dsp);
             }
         };
 
@@ -270,9 +390,7 @@ fn spawn_worker(
                 &mut nodes,
                 &mut prev_seq,
                 &mut bufs,
-                &mut gps_sum_lat,
-                &mut gps_sum_lon,
-                &mut gps_cnt,
+                &mut gps,
                 &shared,
             );
         }
@@ -292,9 +410,7 @@ fn spawn_worker(
                                 &mut nodes,
                                 &mut prev_seq,
                                 &mut bufs,
-                                &mut gps_sum_lat,
-                                &mut gps_sum_lon,
-                                &mut gps_cnt,
+                                &mut gps,
                                 &shared,
                             );
                         }
@@ -307,9 +423,7 @@ fn spawn_worker(
                         }
                         nodes.clear();
                         dsp.set_n_ant(n);
-                        gps_sum_lat = vec![0.0; n];
-                        gps_sum_lon = vec![0.0; n];
-                        gps_cnt = vec![0; n];
+                        gps = GpsSurvey::new(n);
                         last_gps_poll = Instant::now() - Duration::from_secs(5);
                         if let Ok(mut st) = shared.lock() {
                             st.n_ant = n;
@@ -318,8 +432,7 @@ fn spawn_worker(
                             st.nodes = make_sim_nodes(n);
                             st.gps_ready = false;
                             st.gps_epochs = 0;
-                            st.elements_xy = dsp.elements_xy();
-                            st.effective_spacing_m = dsp.effective_spacing_m();
+                            sync_geom_snapshot(&mut st, &dsp);
                         }
                     }
                     WorkerCmd::Tune(f) => {
@@ -369,8 +482,14 @@ fn spawn_worker(
                         dsp.layout = lay;
                         if let Ok(mut st) = shared.lock() {
                             st.layout = lay;
-                            st.elements_xy = dsp.elements_xy();
-                            st.effective_spacing_m = dsp.effective_spacing_m();
+                            sync_geom_snapshot(&mut st, &dsp);
+                        }
+                    }
+                    WorkerCmd::SetMode3d(on) => {
+                        dsp.mode_3d = on;
+                        if let Ok(mut st) = shared.lock() {
+                            st.mode_3d = on;
+                            sync_geom_snapshot(&mut st, &dsp);
                         }
                     }
                     WorkerCmd::SetManual { phase_deg, gain_db } => {
@@ -385,8 +504,23 @@ fn spawn_worker(
                             st.steer_az_deg = steer_az_deg;
                             st.null_az_deg = null_az_deg;
                             st.spacing_m = spacing_m;
-                            st.elements_xy = dsp.elements_xy();
-                            st.effective_spacing_m = dsp.effective_spacing_m();
+                            sync_geom_snapshot(&mut st, &dsp);
+                        }
+                    }
+                    WorkerCmd::SetElevation { steer_el_deg, null_el_deg } => {
+                        dsp.steer_el_deg = steer_el_deg.clamp(0.0, 90.0);
+                        dsp.null_el_deg = null_el_deg.clamp(0.0, 90.0);
+                        if let Ok(mut st) = shared.lock() {
+                            st.steer_el_deg = dsp.steer_el_deg;
+                            st.null_el_deg = dsp.null_el_deg;
+                        }
+                    }
+                    WorkerCmd::SetNodeZ { idx, z_m } => {
+                        if idx < dsp.z_override_m.len() {
+                            dsp.z_override_m[idx] = z_m;
+                            if let Ok(mut st) = shared.lock() {
+                                sync_geom_snapshot(&mut st, &dsp);
+                            }
                         }
                     }
                     WorkerCmd::SetCw { offset_hz, pitch_hz } => {
@@ -409,23 +543,19 @@ fn spawn_worker(
                             st.beacon_status = beacon.status.clone();
                         }
                     }
-                    WorkerCmd::SetBeaconPos { xy, lat_lon } => {
-                        beacon_ll = lat_lon;
-                        if let Some((blat, blon)) = lat_lon {
-                            if let Some((mlat, mlon)) = array_center_ll {
-                                let m_per_lat = 111_132.0;
-                                let m_per_lon = 111_320.0 * mlat.to_radians().cos();
-                                dsp.beacon_xy = Some(((blon - mlon) * m_per_lon, (blat - mlat) * m_per_lat));
-                            }
+                    WorkerCmd::SetBeaconPos { xyz, lat_lon_alt } => {
+                        beacon_lla = lat_lon_alt;
+                        if let Some(lla) = lat_lon_alt {
+                            apply_beacon_lla(&mut dsp, &gps, lla);
                         } else {
-                            dsp.beacon_xy = xy;
+                            dsp.beacon_xyz = xyz;
                         }
                         if let Ok(mut st) = shared.lock() {
-                            st.beacon_xy = dsp.beacon_xy;
+                            st.beacon_xyz = dsp.beacon_xyz;
                         }
                     }
-                    WorkerCmd::CalibrateXY(cx, cy) => {
-                        dsp.calibrate_known_xy(cx, cy);
+                    WorkerCmd::CalibrateXYZ(cx, cy, cz) => {
+                        dsp.calibrate_known_xyz(cx, cy, cz);
                         if let Ok(mut st) = shared.lock() {
                             st.static_cal_active = dsp.has_static_cal();
                         }
@@ -440,21 +570,20 @@ fn spawn_worker(
                         dsp.set_noise_sense(idx, on);
                         if let Ok(mut st) = shared.lock() {
                             st.noise_sense = dsp.noise_sense.clone();
-                            st.elements_xy = dsp.elements_xy();
-                            st.effective_spacing_m = dsp.effective_spacing_m();
+                            sync_geom_snapshot(&mut st, &dsp);
                         }
                     }
                     WorkerCmd::ResetGps => {
-                        let n = dsp.n_ant;
-                        gps_sum_lat = vec![0.0; n];
-                        gps_sum_lon = vec![0.0; n];
-                        gps_cnt = vec![0; n];
-                        dsp.gps_xy = None;
+                        gps = GpsSurvey::new(dsp.n_ant);
+                        dsp.gps_xyz = None;
                         if let Ok(mut st) = shared.lock() {
                             st.gps_ready = false;
                             st.gps_epochs = 0;
-                            st.elements_xy = dsp.elements_xy();
-                            st.effective_spacing_m = dsp.effective_spacing_m();
+                            for nt in st.nodes.iter_mut() {
+                                nt.gps_alt_m = None;
+                                nt.hdop_x10 = 0;
+                            }
+                            sync_geom_snapshot(&mut st, &dsp);
                         }
                     }
                 }
@@ -506,36 +635,23 @@ fn spawn_worker(
                 let t0 = Instant::now();
                 if last_gps_poll.elapsed() >= Duration::from_secs(2) {
                     last_gps_poll = Instant::now();
-                    // Simulated N-radio GPS survey (rotated slightly off cardinal axes)
+                    // Simulated N-radio 3D GPS survey (odd nodes on 60' / 18.3m roof, even nodes on ground)
                     let base_lat = 41.79618f64;
                     let base_lon = -87.59527f64;
+                    let base_alt_m = 180.0f64;
                     let m_per_lat = 111_132.0;
                     let m_per_lon = 111_320.0 * base_lat.to_radians().cos();
                     let nom_xy = dsp.elements_xy();
                     let rot = 14.0f64.to_radians();
                     let (sr, cr) = (rot.sin(), rot.cos());
-                    for k in 0..dsp.n_ant.min(gps_cnt.len()) {
-                        let (nx, ny) = nom_xy[k];
+                    for (k, &(nx, ny)) in nom_xy.iter().enumerate().take(dsp.n_ant.min(gps.cnt.len())) {
                         let rx = nx * cr - ny * sr;
                         let ry = nx * sr + ny * cr;
-                        gps_sum_lat[k] += base_lat + ry / m_per_lat;
-                        gps_sum_lon[k] += base_lon + rx / m_per_lon;
-                        gps_cnt[k] += 1;
+                        let alt = base_alt_m + if k % 2 == 1 { 18.3 } else { 0.0 };
+                        gps.record_xy(k, base_lat + ry / m_per_lat, base_lon + rx / m_per_lon, 10);
+                        gps.record_z(k, alt, 3, 10, 10);
                     }
-                    if let Some((xy, ep, center_ll)) = compute_enu(&gps_sum_lat, &gps_sum_lon, &gps_cnt) {
-                        dsp.gps_xy = Some(xy);
-                        array_center_ll = Some(center_ll);
-                        if let Some((blat, blon)) = beacon_ll {
-                            let m_per_lat = 111_132.0;
-                            let m_per_lon = 111_320.0 * center_ll.0.to_radians().cos();
-                            dsp.beacon_xy = Some(((blon - center_ll.1) * m_per_lon, (blat - center_ll.0) * m_per_lat));
-                        }
-                        if let Ok(mut st) = shared.lock() {
-                            st.gps_ready = true;
-                            st.gps_epochs = ep;
-                            st.beacon_xy = dsp.beacon_xy;
-                        }
-                    }
+                    apply_survey_update(&mut gps, &mut dsp, beacon_lla, &shared);
                 }
                 let blk = dsp.gen_sim_block(blk_n, fs);
                 if let Ok(mut st) = shared.lock() {
@@ -562,24 +678,18 @@ fn spawn_worker(
                 for (idx, nl) in nodes.iter_mut().enumerate() {
                     let (pkts, gps_fix) = nl.drain_packets();
                     if let Some(gf) = gps_fix {
-                        if idx < gps_cnt.len() && (gf.kind == 2 || gf.kind == 3) {
-                            gps_sum_lat[idx] += gf.lat_deg;
-                            gps_sum_lon[idx] += gf.lon_deg;
-                            gps_cnt[idx] += 1;
-                            if let Some((xy, ep, center_ll)) = compute_enu(&gps_sum_lat, &gps_sum_lon, &gps_cnt) {
-                                dsp.gps_xy = Some(xy);
-                                array_center_ll = Some(center_ll);
-                                if let Some((blat, blon)) = beacon_ll {
-                                    let m_per_lat = 111_132.0;
-                                    let m_per_lon = 111_320.0 * center_ll.0.to_radians().cos();
-                                    dsp.beacon_xy = Some(((blon - center_ll.1) * m_per_lon, (blat - center_ll.0) * m_per_lat));
-                                }
-                                if let Ok(mut st) = shared.lock() {
-                                    st.gps_ready = true;
-                                    st.gps_epochs = ep;
-                                    st.beacon_xy = dsp.beacon_xy;
+                        if idx < gps.cnt.len() && matches!(gf.kind, 2..=4) {
+                            gps.record_xy(idx, gf.lat_deg, gf.lon_deg, gf.hdop_x10);
+                            if let Some(alt_m) = gf.alt_m {
+                                gps.record_z(idx, alt_m, gf.kind, gf.sats_used, gf.hdop_x10);
+                            }
+                            if let Ok(mut st) = shared.lock() {
+                                if let Some(nt) = st.nodes.get_mut(idx) {
+                                    nt.hdop_x10 = gf.hdop_x10;
+                                    nt.gps_alt_m = gps.node_alt_m(idx);
                                 }
                             }
+                            apply_survey_update(&mut gps, &mut dsp, beacon_lla, &shared);
                         }
                     }
                     for pkt in pkts {
@@ -675,14 +785,15 @@ fn spawn_worker(
                     st.floor_delta_db = dsp.floor_delta_db;
                     st.pattern_db = dsp.pattern_db;
                     st.rdf_norm = dsp.rdf_norm;
-                    st.elements_xy = dsp.elements_xy();
-                    st.effective_spacing_m = dsp.effective_spacing_m();
+                    st.el_pattern_db = dsp.el_pattern_db;
+                    st.el_rdf_norm = dsp.el_rdf_norm;
+                    sync_geom_snapshot(&mut st, &dsp);
                     st.sig_az = dsp.sig_az;
                 }
                 if let Ok(mut ws) = walk_store.lock() {
                     ws.live.freq_hz = freq_hz;
                     ws.live.n_ant = dsp.n_ant;
-                    ws.live.array_center_ll = array_center_ll;
+                    ws.live.array_center_ll = gps.center_ll;
                     ws.live.meas_az_deg = dsp.sig_az.map(|s| match s {
                         SignalAzimuth::Unambiguous(a) => a,
                         SignalAzimuth::MirrorPair(a, _) => a,
@@ -723,16 +834,23 @@ struct HiramPhasedApp {
     applied_beacon_cfg: BeaconConfig,
     beacon_east_edit: String,
     beacon_north_edit: String,
+    beacon_up_edit: String,
     beacon_lat_edit: String,
     beacon_lon_edit: String,
+    beacon_alt_edit: String,
+    node_z_edits: Vec<String>,
     cal_xy: (f64, f64),
+    cal_z_m: f64,
     cal_mode: bool,
     freq_khz_edit: String,
     last_synced_freq: u32,
     phase_deg: f64,
     gain_db: f64,
+    mode_3d: bool,
     steer_az_deg: f64,
+    steer_el_deg: f64,
     null_az_deg: f64,
+    null_el_deg: f64,
     spacing_m: f64,
     cw_offset_hz: f64,
     cw_pitch_hz: f64,
@@ -780,16 +898,23 @@ impl HiramPhasedApp {
             applied_beacon_cfg: BeaconConfig::default(),
             beacon_east_edit: String::new(),
             beacon_north_edit: String::new(),
+            beacon_up_edit: String::new(),
             beacon_lat_edit: String::new(),
             beacon_lon_edit: String::new(),
+            beacon_alt_edit: String::new(),
+            node_z_edits: vec![String::new(); 8],
             cal_xy: (0.0, 45.0),
+            cal_z_m: 0.0,
             cal_mode: false,
             freq_khz_edit: format!("{:.1}", cli.freq as f64 / 1000.0),
             last_synced_freq: cli.freq,
             phase_deg: 0.0,
             gain_db: 0.0,
+            mode_3d: false,
             steer_az_deg: 45.0,
+            steer_el_deg: 15.0,
             null_az_deg: 155.0,
+            null_el_deg: 0.0,
             spacing_m: 40.0,
             cw_offset_hz: 35.0,
             cw_pitch_hz: 700.0,
@@ -878,9 +1003,9 @@ impl HiramPhasedApp {
 
         // 1. Capon RDF live energy ring (amber)
         let mut rdf_pts = Vec::with_capacity(73);
-        for k in 0..72 {
+        for (k, &val) in snap.rdf_norm.iter().enumerate() {
             let a = (k as f32 * 5.0).to_radians();
-            let r = rad * (0.18 + 0.80 * snap.rdf_norm[k]);
+            let r = rad * (0.18 + 0.80 * val);
             rdf_pts.push(egui::pos2(c.x + r * a.sin(), c.y - r * a.cos()));
         }
         if let Some(&first) = rdf_pts.first() {
@@ -893,9 +1018,9 @@ impl HiramPhasedApp {
 
         // 2. Active Array Factor Pattern (cyan)
         let mut pat_pts = Vec::with_capacity(73);
-        for k in 0..72 {
+        for (k, &db) in snap.pattern_db.iter().enumerate() {
             let a = (k as f32 * 5.0).to_radians();
-            let norm = ((snap.pattern_db[k] + 30.0) / 30.0).clamp(0.02, 1.0);
+            let norm = ((db + 30.0) / 30.0).clamp(0.02, 1.0);
             let r = rad * norm;
             pat_pts.push(egui::pos2(c.x + r * a.sin(), c.y - r * a.cos()));
         }
@@ -1001,6 +1126,87 @@ impl HiramPhasedApp {
         );
     }
 
+    fn draw_elevation_cut(&mut self, ui: &mut egui::Ui, snap: &SharedSnapshot) {
+        let steerable = Self::is_polar_steerable(snap.mode, snap.polar_mode, snap.mrc_target);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(268.0, 148.0), egui::Sense::hover());
+        let resp = ui.interact(
+            rect,
+            ui.id().with("elev_cut"),
+            if steerable { egui::Sense::click_and_drag() } else { egui::Sense::hover() },
+        );
+        let p = ui.painter_at(rect);
+        let origin = egui::pos2(rect.left() + 34.0, rect.bottom() - 22.0);
+        let rad = 108.0f32;
+
+        p.rect_filled(rect, 6.0, egui::Color32::from_rgb(8, 12, 20));
+        p.rect_stroke(rect, 6.0, egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(30, 42, 64)), egui::StrokeKind::Inside);
+
+        if steerable && (resp.clicked() || resp.dragged() || resp.is_pointer_button_down_on()) {
+            if let Some(pos) = resp.interact_pointer_pos().or_else(|| ui.ctx().pointer_interact_pos()) {
+                let dx = (pos.x - origin.x).max(0.0);
+                let dy = (origin.y - pos.y).max(0.0);
+                let el = (dy.atan2(dx).to_degrees() as f64).clamp(0.0, 90.0);
+                if snap.mode == CombineMode::SteerNull || snap.mode == CombineMode::Mrc {
+                    self.steer_el_deg = el;
+                } else {
+                    self.null_el_deg = el;
+                }
+                let _ = self.tx.send(WorkerCmd::SetElevation {
+                    steer_el_deg: self.steer_el_deg,
+                    null_el_deg: self.null_el_deg,
+                });
+            }
+        }
+
+        let grid_col = egui::Color32::from_rgb(30, 45, 68);
+        for frac in [0.33f32, 0.66, 1.0] {
+            let mut arc = Vec::with_capacity(19);
+            for k in 0..=18 {
+                let a = (k as f32 * 5.0).to_radians();
+                arc.push(egui::pos2(origin.x + rad * frac * a.cos(), origin.y - rad * frac * a.sin()));
+            }
+            p.add(egui::Shape::line(arc, egui::Stroke::new(1.0_f32, grid_col)));
+        }
+        for deg in [0.0f32, 15.0, 30.0, 45.0, 60.0, 90.0] {
+            let a = deg.to_radians();
+            p.line_segment([origin, egui::pos2(origin.x + rad * a.cos(), origin.y - rad * a.sin())], egui::Stroke::new(1.0_f32, grid_col));
+        }
+        p.text(egui::pos2(origin.x + rad + 4.0, origin.y), egui::Align2::LEFT_CENTER, "0°", egui::FontId::monospace(9.5), egui::Color32::from_rgb(148, 163, 184));
+        p.text(egui::pos2(origin.x, origin.y - rad - 8.0), egui::Align2::CENTER_CENTER, "90°", egui::FontId::monospace(9.5), egui::Color32::from_rgb(148, 163, 184));
+
+        // Elevation RDF (amber) + Array pattern (cyan)
+        let mut rdf_pts = Vec::with_capacity(19);
+        let mut pat_pts = Vec::with_capacity(19);
+        for k in 0..19 {
+            let a = (k as f32 * 5.0).to_radians();
+            let r_rdf = rad * (0.18 + 0.80 * snap.el_rdf_norm[k]);
+            rdf_pts.push(egui::pos2(origin.x + r_rdf * a.cos(), origin.y - r_rdf * a.sin()));
+            let norm = ((snap.el_pattern_db[k] + 30.0) / 30.0).clamp(0.02, 1.0);
+            pat_pts.push(egui::pos2(origin.x + rad * norm * a.cos(), origin.y - rad * norm * a.sin()));
+        }
+        p.add(egui::Shape::line(rdf_pts, egui::Stroke::new(1.5_f32, egui::Color32::from_rgba_unmultiplied(245, 158, 11, 180))));
+        p.add(egui::Shape::line(pat_pts, egui::Stroke::new(2.0_f32, egui::Color32::from_rgb(56, 189, 248))));
+
+        let (el_deg, vec_col, tag) = if snap.mode == CombineMode::SteerNull || snap.mode == CombineMode::Mrc {
+            (self.steer_el_deg as f32, egui::Color32::from_rgb(16, 185, 129), "EL BEAM")
+        } else {
+            (self.null_el_deg as f32, egui::Color32::from_rgb(248, 113, 113), "EL NULL")
+        };
+        if steerable {
+            let a = el_deg.to_radians();
+            let tip = egui::pos2(origin.x + rad * a.cos(), origin.y - rad * a.sin());
+            p.line_segment([origin, tip], egui::Stroke::new(2.0_f32, vec_col));
+            p.circle_filled(tip, 4.5, vec_col);
+        }
+        p.text(
+            egui::pos2(rect.right() - 8.0, rect.top() + 8.0),
+            egui::Align2::RIGHT_TOP,
+            format!("{tag} {:02.0}° @ AZ {:03.0}°", el_deg, self.steer_az_deg),
+            egui::FontId::monospace(9.5),
+            if steerable { vec_col } else { egui::Color32::from_rgb(148, 163, 184) },
+        );
+    }
+
     fn draw_array_map(&mut self, ui: &mut egui::Ui, snap: &SharedSnapshot) {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(268.0, 156.0), egui::Sense::hover());
         let resp = ui.interact(
@@ -1035,12 +1241,12 @@ impl HiramPhasedApp {
 
         // Leave generous room around the array so R1/R2 never touch the header and CAL dot can be dragged around it
         let mut max_coord = snap
-            .elements_xy
+            .elements_xyz
             .iter()
-            .map(|(x, y)| x.abs().max(y.abs()))
+            .map(|(x, y, _)| x.abs().max(y.abs()))
             .fold(10.0f64, f64::max)
             * 1.8;
-        if let Some((bx, by)) = snap.beacon_xy {
+        if let Some((bx, by, _)) = snap.beacon_xyz {
             max_coord = max_coord.max(bx.abs() * 1.2).max(by.abs() * 1.2);
         }
         let scale = ((rect.width().min(rect.height()) * 0.42) as f64) / max_coord;
@@ -1063,7 +1269,7 @@ impl HiramPhasedApp {
         let mut pts = Vec::new();
         let mut active_ids = Vec::new();
         let mut aux_count = 0usize;
-        for (idx, &(x, y)) in snap.elements_xy.iter().enumerate() {
+        for (idx, &(x, y, _)) in snap.elements_xyz.iter().enumerate() {
             if snap.noise_sense.get(idx).copied().unwrap_or(false) {
                 aux_count += 1;
                 continue;
@@ -1084,23 +1290,32 @@ impl HiramPhasedApp {
         }
         for (&pt, &elem_idx) in pts.iter().zip(active_ids.iter()) {
             let col = colors[elem_idx % colors.len()];
+            let z = snap.elements_xyz.get(elem_idx).map(|e| e.2).unwrap_or(0.0);
+            if snap.mode_3d && z.abs() > 0.5 {
+                p.circle_stroke(pt, 7.6, egui::Stroke::new(1.4_f32, egui::Color32::from_rgb(56, 189, 248)));
+            }
             p.circle_filled(pt, 5.2, col);
+            let lbl = if snap.mode_3d && z.abs() > 0.5 {
+                format!("R{} {:+.0}m", elem_idx + 1, z)
+            } else {
+                format!("R{}", elem_idx + 1)
+            };
             p.text(
                 egui::pos2(pt.x, pt.y - 11.0),
                 egui::Align2::CENTER_CENTER,
-                format!("R{}", elem_idx + 1),
+                lbl,
                 egui::FontId::monospace(10.0),
                 egui::Color32::WHITE,
             );
         }
-        if let Some((bx, by)) = snap.beacon_xy {
+        if let Some((bx, by, bz)) = snap.beacon_xyz {
             let bpt = egui::pos2(c.x + (bx * scale) as f32, c.y - (by * scale) as f32);
             let bcol = egui::Color32::from_rgb(245, 158, 11);
             p.circle_stroke(bpt, 4.5, egui::Stroke::new(1.5_f32, bcol));
             p.text(
                 egui::pos2(bpt.x, bpt.y + 10.0),
                 egui::Align2::CENTER_CENTER,
-                "TX",
+                if snap.mode_3d && bz.abs() > 0.5 { format!("TX {:+.0}m", bz) } else { "TX".to_string() },
                 egui::FontId::monospace(9.0),
                 bcol,
             );
@@ -1122,10 +1337,15 @@ impl HiramPhasedApp {
             );
         }
         let lambda = 299_792_458.0 / (snap.freq_hz.max(100_000) as f64);
-        let hdr = if aux_count > 0 {
-            format!("{}-EL + {} AUX  span={:.1}m ({:.2}λ)", active_ids.len(), aux_count, snap.effective_spacing_m, snap.effective_spacing_m / lambda)
+        let dz_tag = if snap.mode_3d {
+            format!(" dZ={:.1}m ({:.2}λ)", snap.effective_dz_m, snap.effective_dz_m / lambda)
         } else {
-            format!("{}-EL ARRAY  span={:.1}m ({:.2}λ)", active_ids.len(), snap.effective_spacing_m, snap.effective_spacing_m / lambda)
+            String::new()
+        };
+        let hdr = if aux_count > 0 {
+            format!("{}-EL + {} AUX  span={:.1}m ({:.2}λ){}", active_ids.len(), aux_count, snap.effective_spacing_m, snap.effective_spacing_m / lambda, dz_tag)
+        } else {
+            format!("{}-EL ARRAY  span={:.1}m ({:.2}λ){}", active_ids.len(), snap.effective_spacing_m, snap.effective_spacing_m / lambda, dz_tag)
         };
         p.text(
             egui::pos2(rect.left() + 8.0, rect.top() + 5.0),
@@ -1439,7 +1659,38 @@ impl HiramPhasedApp {
                             }
                         }
                     });
+                    if snap.mode_3d {
+                        ui.add_space(4.0);
+                        let is_steer = snap.mode == CombineMode::SteerNull || snap.mode == CombineMode::Mrc;
+                        let mut el_val = if is_steer { self.steer_el_deg } else { self.null_el_deg };
+                        let mut el_chg = ui.add(egui::Slider::new(&mut el_val, 0.0..=90.0).text("EL °")).changed();
+                        ui.horizontal_wrapped(|ui| {
+                            for (lbl, el) in [("0° Hor", 0.0), ("15° DX", 15.0), ("30° Mid", 30.0), ("75° NVIS", 75.0)] {
+                                if ui.small_button(lbl).on_hover_text("Jump elevation angle").clicked() {
+                                    el_val = el;
+                                    el_chg = true;
+                                }
+                            }
+                        });
+                        if el_chg {
+                            if is_steer {
+                                self.steer_el_deg = el_val;
+                            } else {
+                                self.null_el_deg = el_val;
+                            }
+                            let _ = self.tx.send(WorkerCmd::SetElevation {
+                                steer_el_deg: self.steer_el_deg,
+                                null_el_deg: self.null_el_deg,
+                            });
+                        }
+                    }
                 });
+
+                if snap.mode_3d {
+                    ui.add_space(4.0);
+                    ui.strong("Elevation Cut (0°–90°)");
+                    self.draw_elevation_cut(ui, snap);
+                }
 
                 ui.separator();
 
@@ -1492,17 +1743,22 @@ impl HiramPhasedApp {
                     if az < 0.0 {
                         az += 360.0;
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.colored_label(
                             egui::Color32::from_rgb(250, 204, 21),
                             format!("E{:+.0}m N{:+.0}m ({:03.0}°)", self.cal_xy.0, self.cal_xy.1, az),
                         );
+                        if snap.mode_3d {
+                            ui.label("Z:");
+                            ui.add(egui::DragValue::new(&mut self.cal_z_m).speed(0.2).range(-50.0..=200.0).suffix("m"));
+                        }
                         if ui
                             .add_enabled(sig_ok, egui::Button::new("Apply Cal").small())
                             .on_hover_text("Aligns array phases to a test transmitter at the gold CAL dot position on the array map (±45 Hz cursor capture).")
                             .clicked()
                         {
-                            let _ = self.tx.send(WorkerCmd::CalibrateXY(self.cal_xy.0, self.cal_xy.1));
+                            let cz = if snap.mode_3d { self.cal_z_m } else { 0.0 };
+                            let _ = self.tx.send(WorkerCmd::CalibrateXYZ(self.cal_xy.0, self.cal_xy.1, cz));
                             self.cal_mode = false;
                         }
                         if ui.small_button("Cancel").clicked() {
@@ -1852,11 +2108,11 @@ impl HiramPhasedApp {
                                 .num_columns(2)
                                 .spacing([8.0, 6.0])
                                 .show(ui, |ui| {
-                                    for i in 0..4 {
+                                    for (i, port) in self.port_inputs.iter_mut().enumerate() {
                                         ui.horizontal(|ui| {
                                             ui.label(egui::RichText::new(format!("R{}", i + 1)).monospace().strong());
                                             ui.add(
-                                                egui::TextEdit::singleline(&mut self.port_inputs[i])
+                                                egui::TextEdit::singleline(port)
                                                     .desired_width(126.0)
                                                     .hint_text("/dev/ttyUSB* or tcp:"),
                                             );
@@ -1946,7 +2202,9 @@ impl HiramPhasedApp {
                                     };
                                     ui.colored_label(
                                         col,
-                                        if snap.gps_ready {
+                                        if snap.gps_ready && snap.mode_3d {
+                                            format!("Surveyed span: {:.1} m, dZ: {:.1} m ({} epochs)", snap.effective_spacing_m, snap.effective_dz_m, snap.gps_epochs)
+                                        } else if snap.gps_ready {
                                             format!("Surveyed span: {:.1} m ({} epochs)", snap.effective_spacing_m, snap.gps_epochs)
                                         } else {
                                             format!("Waiting for {}x GPS fix...", snap.n_ant)
@@ -1962,6 +2220,68 @@ impl HiramPhasedApp {
                                     null_az_deg: self.null_az_deg,
                                     spacing_m: self.spacing_m,
                                 });
+                            }
+
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+
+                            if ui
+                                .checkbox(&mut self.mode_3d, "Enable 3D Mode (Z-Axis / Elevation)")
+                                .on_hover_text("Off by default for pure 2D testing & calibration. Enable to use Z heights (GPS altitude or manual overrides) and elevation steering/nulling.")
+                                .changed()
+                            {
+                                let _ = self.tx.send(WorkerCmd::SetMode3d(self.mode_3d));
+                            }
+
+                            if self.mode_3d {
+                                ui.add_space(4.0);
+                                ui.horizontal(|ui| {
+                                    ui.strong("Node Heights (Z)");
+                                    if ui
+                                        .small_button("Demo 60' Roof")
+                                        .on_hover_text("Set even nodes to 0.0 m (ground) and odd nodes to 18.3 m (60 ft roof) for elevation testing.")
+                                        .clicked()
+                                    {
+                                        for k in 0..snap.n_ant {
+                                            let z = if k % 2 == 1 { 18.3 } else { 0.0 };
+                                            if k < self.node_z_edits.len() {
+                                                self.node_z_edits[k] = format!("{:.1}", z);
+                                            }
+                                            let _ = self.tx.send(WorkerCmd::SetNodeZ { idx: k, z_m: Some(z) });
+                                        }
+                                    }
+                                    if ui.small_button("All Auto").clicked() {
+                                        for k in 0..snap.n_ant {
+                                            if k < self.node_z_edits.len() {
+                                                self.node_z_edits[k].clear();
+                                            }
+                                            let _ = self.tx.send(WorkerCmd::SetNodeZ { idx: k, z_m: None });
+                                        }
+                                    }
+                                });
+                                if self.node_z_edits.len() < snap.n_ant {
+                                    self.node_z_edits.resize(snap.n_ant, String::new());
+                                }
+                                for (k, n) in snap.nodes.iter().enumerate() {
+                                    let ovr = snap.z_override_m.get(k).copied().flatten();
+                                    let hdop_str = if n.hdop_x10 > 0 { format!("{:.1}", n.hdop_x10 as f32 * 0.1) } else { "-".to_string() };
+                                    let alt_str = n.gps_alt_m.map(|a| format!("{:.1}m", a)).unwrap_or_else(|| "-".to_string());
+                                    ui.horizontal(|ui| {
+                                        ui.monospace(format!("R{} z={:+.1}m", k + 1, n.z_m));
+                                        ui.small(egui::RichText::new(format!("(GPS alt {alt_str}, HDOP {hdop_str})")).color(egui::Color32::from_rgb(148, 163, 184)));
+                                        ui.add(egui::TextEdit::singleline(&mut self.node_z_edits[k]).hint_text("m").desired_width(48.0));
+                                        if ui.small_button("Set").clicked() {
+                                            if let Ok(z) = self.node_z_edits[k].trim().parse::<f64>() {
+                                                let _ = self.tx.send(WorkerCmd::SetNodeZ { idx: k, z_m: Some(z) });
+                                            }
+                                        }
+                                        if ovr.is_some() && ui.small_button("Auto").clicked() {
+                                            self.node_z_edits[k].clear();
+                                            let _ = self.tx.send(WorkerCmd::SetNodeZ { idx: k, z_m: None });
+                                        }
+                                    });
+                                }
                             }
                         });
 
@@ -2068,38 +2388,51 @@ impl HiramPhasedApp {
                             );
                             ui.horizontal(|ui| {
                                 ui.label("E(m):");
-                                ui.add(egui::TextEdit::singleline(&mut self.beacon_east_edit).desired_width(58.0));
+                                ui.add(egui::TextEdit::singleline(&mut self.beacon_east_edit).desired_width(48.0));
                                 ui.label("N(m):");
-                                ui.add(egui::TextEdit::singleline(&mut self.beacon_north_edit).desired_width(58.0));
+                                ui.add(egui::TextEdit::singleline(&mut self.beacon_north_edit).desired_width(48.0));
+                                if snap.mode_3d {
+                                    ui.label("Z(m):");
+                                    ui.add(egui::TextEdit::singleline(&mut self.beacon_up_edit).desired_width(42.0));
+                                }
                                 if ui.small_button("Set XY").clicked() {
                                     if let (Ok(e), Ok(n)) = (self.beacon_east_edit.trim().parse::<f64>(), self.beacon_north_edit.trim().parse::<f64>()) {
-                                        let _ = self.tx.send(WorkerCmd::SetBeaconPos { xy: Some((e, n)), lat_lon: None });
+                                        let u = if snap.mode_3d { self.beacon_up_edit.trim().parse::<f64>().unwrap_or(0.0) } else { 0.0 };
+                                        let _ = self.tx.send(WorkerCmd::SetBeaconPos { xyz: Some((e, n, u)), lat_lon_alt: None });
                                     }
                                 }
                             });
                             ui.horizontal(|ui| {
                                 ui.label("Lat: ");
-                                ui.add(egui::TextEdit::singleline(&mut self.beacon_lat_edit).desired_width(78.0));
+                                ui.add(egui::TextEdit::singleline(&mut self.beacon_lat_edit).desired_width(68.0));
                                 ui.label("Lon:");
-                                ui.add(egui::TextEdit::singleline(&mut self.beacon_lon_edit).desired_width(78.0));
+                                ui.add(egui::TextEdit::singleline(&mut self.beacon_lon_edit).desired_width(68.0));
+                                if snap.mode_3d {
+                                    ui.label("Alt:");
+                                    ui.add(egui::TextEdit::singleline(&mut self.beacon_alt_edit).desired_width(46.0));
+                                }
                                 if ui.small_button("Set GPS").clicked() {
                                     if let (Ok(lat), Ok(lon)) = (self.beacon_lat_edit.trim().parse::<f64>(), self.beacon_lon_edit.trim().parse::<f64>()) {
-                                        let _ = self.tx.send(WorkerCmd::SetBeaconPos { xy: None, lat_lon: Some((lat, lon)) });
+                                        let alt = if snap.mode_3d { self.beacon_alt_edit.trim().parse::<f64>().ok() } else { None };
+                                        let _ = self.tx.send(WorkerCmd::SetBeaconPos { xyz: None, lat_lon_alt: Some((lat, lon, alt)) });
                                     }
                                 }
                             });
                             ui.horizontal(|ui| {
-                                let lbl = match snap.beacon_xy {
-                                    Some((bx, by)) => format!("Offset: E {:+.1}m, N {:+.1}m", bx, by),
+                                let lbl = match snap.beacon_xyz {
+                                    Some((bx, by, bz)) if snap.mode_3d => format!("Offset: E {:+.1}m, N {:+.1}m, Z {:+.1}m", bx, by, bz),
+                                    Some((bx, by, _)) => format!("Offset: E {:+.1}m, N {:+.1}m", bx, by),
                                     None => "Offset: Centered (0, 0)".to_string(),
                                 };
                                 ui.small(egui::RichText::new(lbl).color(egui::Color32::from_rgb(148, 163, 184)));
-                                if snap.beacon_xy.is_some() && ui.small_button("Clear").clicked() {
+                                if snap.beacon_xyz.is_some() && ui.small_button("Clear").clicked() {
                                     self.beacon_east_edit.clear();
                                     self.beacon_north_edit.clear();
+                                    self.beacon_up_edit.clear();
                                     self.beacon_lat_edit.clear();
                                     self.beacon_lon_edit.clear();
-                                    let _ = self.tx.send(WorkerCmd::SetBeaconPos { xy: None, lat_lon: None });
+                                    self.beacon_alt_edit.clear();
+                                    let _ = self.tx.send(WorkerCmd::SetBeaconPos { xyz: None, lat_lon_alt: None });
                                 }
                             });
                         });
@@ -2310,14 +2643,19 @@ fn main() -> eframe::Result<()> {
         polar_mode: PolarMode::Beam,
         mrc_target: MrcTarget::Cursor,
         layout: init_dsp.layout,
+        mode_3d: false,
         steer_az_deg: 45.0,
+        steer_el_deg: 15.0,
         null_az_deg: 155.0,
+        null_el_deg: 0.0,
         spacing_m: 40.0,
         effective_spacing_m: init_dsp.effective_spacing_m(),
+        effective_dz_m: 0.0,
         gps_ready: false,
         gps_epochs: 0,
-        elements_xy: init_dsp.elements_xy(),
-        beacon_xy: None,
+        elements_xyz: init_dsp.elements_xyz(),
+        z_override_m: init_dsp.z_override_m.clone(),
+        beacon_xyz: None,
         static_cal_active: false,
         sig_az: None,
         ref_locked: false,
@@ -2325,6 +2663,8 @@ fn main() -> eframe::Result<()> {
         floor_delta_db: 0.0,
         pattern_db: [0.0; 72],
         rdf_norm: [0.0; 72],
+        el_pattern_db: [0.0; 19],
+        el_rdf_norm: [0.0; 19],
         nodes: make_sim_nodes(init_n),
         spec_raw: Vec::new(),
         spec_out: Vec::new(),

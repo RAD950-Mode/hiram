@@ -145,16 +145,16 @@ fn invert_complex_matrix(mat: &[Vec<C64>]) -> Vec<Vec<C64>> {
     let n = mat.len();
     let mut a = mat.to_vec();
     let mut inv = vec![vec![C64::default(); n]; n];
-    for i in 0..n {
-        inv[i][i] = C64::new(1.0, 0.0);
+    for (i, row) in inv.iter_mut().enumerate().take(n) {
+        row[i] = C64::new(1.0, 0.0);
     }
 
     for col in 0..n {
         // Partial pivot
         let mut piv = col;
         let mut best = a[col][col].norm2();
-        for row in (col + 1)..n {
-            let v = a[row][col].norm2();
+        for (row, a_row) in a.iter().enumerate().take(n).skip(col + 1) {
+            let v = a_row[col].norm2();
             if v > best {
                 best = v;
                 piv = row;
@@ -235,10 +235,10 @@ pub fn power_spectrum_db(samples: &[C64], n_fft: usize) -> Vec<f32> {
     let mut out = vec![-120.0f32; n_fft];
     let norm = (take.max(1) as f64) * 0.5;
     let half = n_fft / 2;
-    for k in 0..n_fft {
+    for (k, slot) in out.iter_mut().enumerate().take(n_fft) {
         let src = (k + half) % n_fft;
         let mag = buf[src].abs() / norm;
-        out[k] = (20.0 * (mag + 1e-7).log10()) as f32;
+        *slot = (20.0 * (mag + 1e-7).log10()) as f32;
     }
     out
 }
@@ -261,12 +261,16 @@ pub struct PhasedDsp {
     pub manual_phase_deg: f64,
     pub manual_gain_db: f64,
     pub steer_az_deg: f64,
+    pub steer_el_deg: f64,
     pub null_az_deg: f64,
+    pub null_el_deg: f64,
     pub spacing_m: f64,
-    pub gps_xy: Option<Vec<(f64, f64)>>,
-    /// Optional off-center reference beacon position `(east_m, north_m)` relative to array center.
-    pub beacon_xy: Option<(f64, f64)>,
-    /// Per-element static phase calibration (radians) from 1-click known-azimuth field calibration.
+    pub mode_3d: bool,
+    pub gps_xyz: Option<Vec<(f64, f64, f64)>>,
+    pub z_override_m: Vec<Option<f64>>,
+    /// Optional off-center reference beacon position `(east_m, north_m, up_m)` relative to array center.
+    pub beacon_xyz: Option<(f64, f64, f64)>,
+    /// Per-element static phase calibration (radians) from 1-click known-position field calibration.
     pub static_cal_rad: Vec<f64>,
     pub freq_hz: f64,
     pub cw_offset_hz: f64,
@@ -274,13 +278,15 @@ pub struct PhasedDsp {
     pub ref_track: bool,
     pub ref_offset_hz: f64,
 
-    // Running state & live polar/RDF outputs (72 bins = every 5 degrees, 0..355 deg)
+    // Running state & live polar/RDF outputs (72 az bins @ 5 deg; 19 el bins @ 5 deg, 0..90 deg)
     pub cal_df_hz: Vec<f64>,
     pub cal_phase_rad: Vec<f64>,
     pub cal_snr_db: f64,
     pub ref_locked: bool,
     pub pattern_db: [f32; 72],
     pub rdf_norm: [f32; 72],
+    pub el_pattern_db: [f32; 19],
+    pub el_rdf_norm: [f32; 19],
     pub floor_delta_db: f32,
     pub sig_az: Option<SignalAzimuth>,
     nb_phase: f64,
@@ -307,10 +313,14 @@ impl PhasedDsp {
             manual_phase_deg: 0.0,
             manual_gain_db: 0.0,
             steer_az_deg: 45.0,
+            steer_el_deg: 15.0,
             null_az_deg: 155.0,
+            null_el_deg: 0.0,
             spacing_m: 40.0,
-            gps_xy: None,
-            beacon_xy: None,
+            mode_3d: false,
+            gps_xyz: None,
+            z_override_m: vec![None; n],
+            beacon_xyz: None,
             static_cal_rad: vec![0.0; n],
             freq_hz: 1_825_000.0,
             cw_offset_hz: 35.0,
@@ -323,6 +333,8 @@ impl PhasedDsp {
             ref_locked: false,
             pattern_db: [0.0; 72],
             rdf_norm: [0.0; 72],
+            el_pattern_db: [0.0; 19],
+            el_rdf_norm: [0.0; 19],
             floor_delta_db: 0.0,
             sig_az: None,
             nb_phase: 0.0,
@@ -347,7 +359,8 @@ impl PhasedDsp {
             self.static_cal_rad = vec![0.0; n];
             self.nb_lpf = vec![C64::default(); n];
             self.nb_r0k = vec![C64::new(1.0, 0.0); n];
-            self.gps_xy = None;
+            self.z_override_m = vec![None; n];
+            self.gps_xyz = None;
             if n >= 3 && self.layout == ArrayLayout::Line {
                 self.layout = ArrayLayout::Polygon;
             }
@@ -360,22 +373,27 @@ impl PhasedDsp {
         }
     }
 
-    /// 1-click field calibration from a known transmitter position `(cal_x, cal_y)` in meters
-    /// relative to the array center (works accurately in both near-field backyard and far-field!).
-    pub fn calibrate_known_xy(&mut self, cal_x: f64, cal_y: f64) {
-        let xy = self.elements_xy();
+    fn slant_dist(a: (f64, f64, f64), b: (f64, f64, f64)) -> f64 {
+        ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2) + (a.2 - b.2).powi(2)).sqrt()
+    }
+
+    /// 1-click field calibration from a known transmitter position `(cal_x, cal_y, cal_z)` in meters
+    /// relative to the array center (3D slant-range accurate in both near-field and far-field!).
+    pub fn calibrate_known_xyz(&mut self, cal_x: f64, cal_y: f64, cal_z: f64) {
+        let xyz = self.elements_xyz();
         let active = self.active_array_indices();
         if active.len() < 2 {
             return;
         }
         let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
-        let (x0, y0) = xy[active[0]];
-        let d0 = (x0 - cal_x).hypot(y0 - cal_y);
+        let cz = if self.mode_3d { cal_z } else { 0.0 };
+        let cal_pos = (cal_x, cal_y, cz);
+        let d0 = Self::slant_dist(xyz[active[0]], cal_pos);
         for &k in active.iter().skip(1) {
             if k >= self.nb_r0k.len() || k >= self.static_cal_rad.len() {
                 continue;
             }
-            let dk = (xy[k].0 - cal_x).hypot(xy[k].1 - cal_y);
+            let dk = Self::slant_dist(xyz[k], cal_pos);
             let exp_phi = -2.0 * PI * (dk - d0) / lambda;
             let meas = self.nb_r0k[k].conj().arg();
             let mut diff = self.static_cal_rad[k] + (meas - exp_phi);
@@ -390,9 +408,7 @@ impl PhasedDsp {
     }
 
     pub fn clear_static_cal(&mut self) {
-        for v in &mut self.static_cal_rad {
-            *v = 0.0;
-        }
+        self.static_cal_rad.fill(0.0);
     }
 
     pub fn has_static_cal(&self) -> bool {
@@ -409,15 +425,42 @@ impl PhasedDsp {
         idx
     }
 
-    pub fn elements_xy(&self) -> Vec<(f64, f64)> {
+    pub fn elements_xyz(&self) -> Vec<(f64, f64, f64)> {
         let n = self.n_ant.max(1);
-        if self.layout == ArrayLayout::Gps {
-            if let Some(ref g) = self.gps_xy {
+        let xy: Vec<(f64, f64)> = if self.layout == ArrayLayout::Gps {
+            if let Some(ref g) = self.gps_xyz {
                 if g.len() == n {
-                    return g.clone();
+                    g.iter().map(|&(x, y, _)| (x, y)).collect()
+                } else {
+                    self.nominal_xy(n)
                 }
+            } else {
+                self.nominal_xy(n)
             }
-        }
+        } else {
+            self.nominal_xy(n)
+        };
+        (0..n)
+            .map(|k| {
+                let z = if !self.mode_3d {
+                    0.0
+                } else if let Some(z_ovr) = self.z_override_m.get(k).copied().flatten() {
+                    z_ovr
+                } else if self.layout == ArrayLayout::Gps {
+                    self.gps_xyz.as_ref().and_then(|g| g.get(k)).map(|p| p.2).unwrap_or(0.0)
+                } else {
+                    0.0
+                };
+                (xy[k].0, xy[k].1, z)
+            })
+            .collect()
+    }
+
+    pub fn elements_xy(&self) -> Vec<(f64, f64)> {
+        self.elements_xyz().into_iter().map(|(x, y, _)| (x, y)).collect()
+    }
+
+    fn nominal_xy(&self, n: usize) -> Vec<(f64, f64)> {
         let active = self.active_array_indices();
         let m = active.len().max(1);
         let d = self.spacing_m;
@@ -460,6 +503,25 @@ impl PhasedDsp {
         out
     }
 
+    pub fn effective_dz_m(&self) -> f64 {
+        if !self.mode_3d {
+            return 0.0;
+        }
+        let xyz = self.elements_xyz();
+        let active = self.active_array_indices();
+        if active.len() < 2 {
+            return 0.0;
+        }
+        let mut min_z = f64::INFINITY;
+        let mut max_z = f64::NEG_INFINITY;
+        for &idx in &active {
+            let z = xyz[idx].2;
+            min_z = min_z.min(z);
+            max_z = max_z.max(z);
+        }
+        (max_z - min_z).max(0.0)
+    }
+
     pub fn effective_spacing_m(&self) -> f64 {
         let xy = self.elements_xy();
         let active = self.active_array_indices();
@@ -480,34 +542,51 @@ impl PhasedDsp {
         max_d
     }
 
-    /// Steering vector `a_k(az)` for all `N` elements at azimuth `az_deg` (0=N, 90=E).
+    /// 3D steering vector `a_k(az, el)` in ENU coordinates (`az`: 0=N, 90=E; `el`: 0=horizon, 90=zenith).
+    /// When `mode_3d == false`, collapses identically to 2D horizontal steering (`z=0, el=0`).
     /// Noise Sense (`AUX`) nodes get `a_k = 0` so MVDR uses them strictly for local QRM cancellation!
-    pub fn steering_vec(&self, az_deg: f64) -> Vec<C64> {
-        let xy = self.elements_xy();
+    pub fn steering_vec(&self, az_deg: f64, el_deg: f64) -> Vec<C64> {
+        let xyz = self.elements_xyz();
         let active = self.active_array_indices();
-        let (x0, y0) = xy[active[0]];
+        let (x0, y0, z0) = xyz[active[0]];
         let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
         let az = az_deg.to_radians();
+        let el = if self.mode_3d {
+            el_deg.clamp(0.0, 90.0).to_radians()
+        } else {
+            0.0
+        };
         let (sa, ca) = (az.sin(), az.cos());
-        xy.iter()
+        let (se, ce) = (el.sin(), el.cos());
+        xyz.iter()
             .enumerate()
-            .map(|(k, &(x, y))| {
+            .map(|(k, &(x, y, z))| {
                 if self.noise_sense.get(k).copied().unwrap_or(false) {
                     C64::default()
                 } else {
-                    let proj = (x - x0) * sa + (y - y0) * ca;
+                    let proj = ((x - x0) * sa + (y - y0) * ca) * ce + (z - z0) * se;
                     C64::from_polar(1.0, 2.0 * PI * proj / lambda)
                 }
             })
             .collect()
     }
 
-    /// Generate a realistic N-element 160m CW (`45°`) + TWO independent QRM interferers (`155°` & `290°`).
+    /// Generate a realistic N-element CW DX + QRM scenario (3D includes same-azimuth 0° groundwave + 70° NVIS QRM).
     pub fn gen_sim_block(&mut self, n_samples: usize, fs: f64) -> Vec<Vec<C64>> {
         let n_ant = self.n_ant.max(1);
-        let a_dx = self.steering_vec(45.0);
-        let a_qrm1 = self.steering_vec(155.0);
-        let a_qrm2 = self.steering_vec(290.0);
+        let (a_dx, a_qrm1, a_qrm2) = if self.mode_3d {
+            (
+                self.steering_vec(45.0, 15.0),
+                self.steering_vec(45.0, 0.0),
+                self.steering_vec(290.0, 70.0),
+            )
+        } else {
+            (
+                self.steering_vec(45.0, 0.0),
+                self.steering_vec(155.0, 0.0),
+                self.steering_vec(290.0, 0.0),
+            )
+        };
         let mut out = vec![Vec::with_capacity(n_samples); n_ant];
         let dt = 1.0 / fs;
 
@@ -579,10 +658,10 @@ impl PhasedDsp {
             // so strong off-frequency QRM does NOT corrupt the reference beacon lock!
             let mut sum_ref = vec![C64::default(); m];
             let mut p_total = vec![0.0f64; m];
-            for i in 0..n {
+            for (i, &s_ref) in x_raw[0].iter().enumerate().take(n) {
                 let mix = C64::from_polar(1.0, -2.0 * PI * self.ref_offset_hz * (i as f64) / fs);
                 for k in 0..m {
-                    let s = x_raw[k][i].mul(mix);
+                    let s = if k == 0 { s_ref } else { x_raw[k][i] }.mul(mix);
                     sum_ref[k] = sum_ref[k].add(s);
                     p_total[k] += s.norm2();
                 }
@@ -607,15 +686,16 @@ impl PhasedDsp {
             } else if self.cal_snr_db < 4.5 {
                 self.ref_locked = false;
             }
-            let xy = self.elements_xy();
+            let xyz = self.elements_xyz();
             let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
             for k in 1..m {
                 if self.ref_locked {
                     let ph_err = sum_ref[k].mul(sum_ref[0].conj()).arg();
-                    // Subtract known propagation phase difference if beacon is off-center!
-                    let geo_phi = if let Some((bx, by)) = self.beacon_xy {
-                        let d0 = (xy[0].0 - bx).hypot(xy[0].1 - by);
-                        let dk = (xy[k].0 - bx).hypot(xy[k].1 - by);
+                    // Subtract known propagation phase difference if beacon is off-center (3D slant range)!
+                    let geo_phi = if let Some((bx, by, bz)) = self.beacon_xyz {
+                        let b_pos = (bx, by, if self.mode_3d { bz } else { 0.0 });
+                        let d0 = Self::slant_dist(xyz[0], b_pos);
+                        let dk = Self::slant_dist(xyz[k], b_pos);
                         -2.0 * PI * (dk - d0) / lambda
                     } else {
                         0.0
@@ -652,8 +732,8 @@ impl PhasedDsp {
         for i in 0..n {
             self.nb_phase = (self.nb_phase + dphi_nb) % (2.0 * PI);
             let mix = C64::from_polar(1.0, self.nb_phase);
-            for k in 0..m {
-                let sk = x[k][i].mul(mix);
+            for (k, xk) in x.iter().enumerate().take(m) {
+                let sk = xk[i].mul(mix);
                 self.nb_lpf[k] = self.nb_lpf[k].add(sk.sub(self.nb_lpf[k]).scale(nb_alpha));
                 pk_nb[k] += self.nb_lpf[k].norm2();
             }
@@ -685,7 +765,7 @@ impl PhasedDsp {
                 let mut best_az = 0.0f32;
                 let mut best_score = -1.0f64;
                 for deg in 0..360 {
-                    let a = self.steering_vec(deg as f64);
+                    let a = self.steering_vec(deg as f64, self.steer_el_deg);
                     let mut ip = C64::default();
                     for &k in &active {
                         ip = ip.add(a[k].conj().mul(v_nb[k]));
@@ -752,7 +832,7 @@ impl PhasedDsp {
             }
             CombineMode::Manual => {
                 let g = 10.0f64.powf(self.manual_gain_db / 20.0);
-                let a_null = self.steering_vec(self.null_az_deg);
+                let a_null = self.steering_vec(self.null_az_deg, self.null_el_deg);
                 w[0] = C64::new(1.0, 0.0);
                 for k in 1..m {
                     let ph = if self.polar_mode == PolarMode::Null {
@@ -775,7 +855,7 @@ impl PhasedDsp {
                         }
                     }
                     MrcTarget::Azimuth => {
-                        let a = self.steering_vec(self.steer_az_deg);
+                        let a = self.steering_vec(self.steer_az_deg, self.steer_el_deg);
                         for k in 0..m {
                             w[k] = a[k].conj();
                         }
@@ -784,7 +864,7 @@ impl PhasedDsp {
             }
             CombineMode::AutoNull | CombineMode::SteerNull => {
                 let s = if self.mode == CombineMode::SteerNull {
-                    self.steering_vec(self.steer_az_deg)
+                    self.steering_vec(self.steer_az_deg, self.steer_el_deg)
                 } else {
                     let mut e0 = vec![C64::default(); m];
                     e0[0] = C64::new(1.0, 0.0);
@@ -805,25 +885,13 @@ impl PhasedDsp {
             *wk = wk.scale(1.0 / w_norm);
         }
 
-        // 5. Update 360-deg Array Factor Pattern & Capon RDF spatial spectrum (72 bins, 5 deg/bin)
-        let mut pat_raw = [0.0f64; 72];
-        let mut pat_max = 1e-6f64;
-        let mut rdf_raw = [0.0f64; 72];
-        let mut rdf_min = f64::INFINITY;
-        let mut rdf_max = 1e-9f64;
-        for k in 0..72 {
-            let az = (k as f64) * 5.0;
-            let a = self.steering_vec(az);
+        // 5. Update 360-deg Azimuth pattern + optional 0..90 deg Elevation cut pattern
+        fn eval_dir(w: &[C64], r_inv: &[Vec<C64>], a: &[C64]) -> (f64, f64) {
+            let m = w.len();
             let mut resp = C64::default();
             for i in 0..m {
                 resp = resp.add(w[i].mul(a[i]));
             }
-            let r_abs = resp.abs();
-            pat_raw[k] = r_abs;
-            if r_abs > pat_max {
-                pat_max = r_abs;
-            }
-            // Capon RDF: 1 / Re(a^H * R^-1 * a)
             let mut denom = 0.0f64;
             for i in 0..m {
                 let mut row_s = C64::default();
@@ -832,19 +900,52 @@ impl PhasedDsp {
                 }
                 denom += a[i].conj().mul(row_s).re;
             }
-            let p_capon = (1.0 / denom.max(1e-9)).log10();
+            (resp.abs(), (1.0 / denom.max(1e-9)).log10())
+        }
+
+        let mut pat_raw = [0.0f64; 72];
+        let mut pat_max = 1e-6f64;
+        let mut rdf_raw = [0.0f64; 72];
+        let mut rdf_min = f64::INFINITY;
+        let mut rdf_max = f64::NEG_INFINITY;
+        for k in 0..72 {
+            let a = self.steering_vec((k as f64) * 5.0, self.steer_el_deg);
+            let (r_abs, p_capon) = eval_dir(&w, &r_inv, &a);
+            pat_raw[k] = r_abs;
+            pat_max = pat_max.max(r_abs);
             rdf_raw[k] = p_capon;
-            if p_capon < rdf_min {
-                rdf_min = p_capon;
-            }
-            if p_capon > rdf_max {
-                rdf_max = p_capon;
-            }
+            rdf_min = rdf_min.min(p_capon);
+            rdf_max = rdf_max.max(p_capon);
         }
         let rdf_span = (rdf_max - rdf_min).max(0.2);
         for k in 0..72 {
             self.pattern_db[k] = (20.0 * ((pat_raw[k] / pat_max) + 1e-4).log10()).clamp(-30.0, 0.0) as f32;
             self.rdf_norm[k] = ((rdf_raw[k] - rdf_min) / rdf_span).clamp(0.0, 1.0) as f32;
+        }
+
+        if self.mode_3d {
+            let mut el_pat = [0.0f64; 19];
+            let mut el_pmax = 1e-6f64;
+            let mut el_rdf = [0.0f64; 19];
+            let mut el_rmin = f64::INFINITY;
+            let mut el_rmax = f64::NEG_INFINITY;
+            for k in 0..19 {
+                let a = self.steering_vec(self.steer_az_deg, (k as f64) * 5.0);
+                let (r_abs, p_capon) = eval_dir(&w, &r_inv, &a);
+                el_pat[k] = r_abs;
+                el_pmax = el_pmax.max(r_abs);
+                el_rdf[k] = p_capon;
+                el_rmin = el_rmin.min(p_capon);
+                el_rmax = el_rmax.max(p_capon);
+            }
+            let el_rspan = (el_rmax - el_rmin).max(0.2);
+            for k in 0..19 {
+                self.el_pattern_db[k] = (20.0 * ((el_pat[k] / el_pmax) + 1e-4).log10()).clamp(-30.0, 0.0) as f32;
+                self.el_rdf_norm[k] = ((el_rdf[k] - el_rmin) / el_rspan).clamp(0.0, 1.0) as f32;
+            }
+        } else {
+            self.el_pattern_db = [0.0; 19];
+            self.el_rdf_norm = [0.0; 19];
         }
 
         // 6. Combine channels & demodulate CW audio
@@ -890,5 +991,67 @@ impl PhasedDsp {
         }
 
         (y, audio)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_3d_off_preserves_2d_parity() {
+        let mut dsp = PhasedDsp::new(4);
+        dsp.freq_hz = 7_050_000.0;
+        dsp.z_override_m = vec![Some(0.0), Some(18.3), Some(0.0), Some(18.3)];
+        dsp.mode_3d = false;
+        let a0 = dsp.steering_vec(45.0, 0.0);
+        let a35 = dsp.steering_vec(45.0, 35.0);
+        for k in 0..4 {
+            assert!((a0[k].re - a35[k].re).abs() < 1e-12 && (a0[k].im - a35[k].im).abs() < 1e-12);
+        }
+        assert_eq!(dsp.effective_dz_m(), 0.0);
+    }
+
+    #[test]
+    fn mode_3d_mvdr_rejects_same_azimuth_groundwave_and_slant_cal_converges() {
+        let mut dsp = PhasedDsp::new(4);
+        dsp.freq_hz = 7_050_000.0;
+        dsp.spacing_m = 20.0;
+        dsp.mode_3d = true;
+        dsp.mode = CombineMode::SteerNull;
+        dsp.steer_az_deg = 45.0;
+        dsp.steer_el_deg = 15.0;
+        dsp.z_override_m = vec![Some(0.0), Some(18.3), Some(0.0), Some(18.3)];
+
+        let a_dx = dsp.steering_vec(45.0, 15.0);
+        let a_gnd = dsp.steering_vec(45.0, 0.0);
+        let ph_diff = (a_dx[1].mul(a_gnd[1].conj())).arg().abs();
+        assert!(ph_diff > 0.5, "roof node must separate 15° DX from 0° groundwave (diff={ph_diff})");
+
+        for _ in 0..6 {
+            let blk = dsp.gen_sim_block(128, 1000.0);
+            let _ = dsp.process_block(&blk, 1000.0, 24_000);
+        }
+        // Check that elevation cut has deeper response at 15° (bin 3) than at 0° (bin 0) on the same azimuth!
+        assert!(
+            dsp.el_pattern_db[3] - dsp.el_pattern_db[0] > 12.0,
+            "expected >12 dB rejection between 15° DX ({:.1} dB) and 0° QRM ({:.1} dB)",
+            dsp.el_pattern_db[3],
+            dsp.el_pattern_db[0]
+        );
+
+        // 3D slant-range calibration check against a beacon at (15, 0, 0)
+        dsp.clear_static_cal();
+        let xyz = dsp.elements_xyz();
+        let cal_pt = (15.0, 0.0, 0.0);
+        let lambda = 299_792_458.0 / dsp.freq_hz;
+        let d0 = PhasedDsp::slant_dist(xyz[0], cal_pt);
+        for k in 0..4 {
+            let dk = PhasedDsp::slant_dist(xyz[k], cal_pt);
+            // Simulate measured cross-correlation conj matching propagation phase from cal_pt
+            dsp.nb_r0k[k] = C64::from_polar(1.0, 2.0 * PI * (dk - d0) / lambda);
+        }
+        dsp.calibrate_known_xyz(cal_pt.0, cal_pt.1, cal_pt.2);
+        assert!(dsp.static_cal_rad[1].abs() < 1e-6, "slant-aligned phase should produce ~0 residual error");
     }
 }

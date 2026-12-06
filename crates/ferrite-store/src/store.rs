@@ -2610,6 +2610,9 @@ impl<N: Nor, D: Data> Data for FlashStore<N, D> {
     fn fix(&self) -> Option<Fix> {
         self.extra.fix()
     }
+    fn fix_alt_dm(&self) -> Option<i32> {
+        self.extra.fix_alt_dm()
+    }
     fn phone_position(&self, p: ferrite_app::data::PhonePos) {
         self.extra.phone_position(p);
     }

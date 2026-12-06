@@ -172,6 +172,10 @@ impl Data for RadioData {
         self.gps.fix()
     }
 
+    fn fix_alt_dm(&self) -> Option<i32> {
+        self.gps.fix_alt_dm()
+    }
+
     fn phone_position(&self, p: crate::data::PhonePos) {
         self.gps.set_phone(p);
     }

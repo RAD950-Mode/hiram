@@ -2412,3 +2412,48 @@ fn radio_record_reads_and_writes() {
     assert_eq!((i32::from_le_bytes(buf[4..8].try_into().unwrap()), i32::from_le_bytes(buf[8..12].try_into().unwrap())), (491_234_567, -1_231_234_567));
     assert_eq!(&buf[12..14], &[0xFF, 0xFF]);
 }
+
+#[test]
+fn phased_pnt_reports_3d_2d_and_nofix() {
+    let mut pc = Pc::new(true);
+    let (s, a) = pc.ask(msg::PHASED_IQ, &[4]);
+    assert_eq!(s, 0);
+    assert_eq!(a.len(), 18);
+    assert_eq!((a[0], a[1]), (3, 9), "sample 3D fix with 9 sats used");
+    assert_eq!(u16::from_le_bytes(a[2..4].try_into().unwrap()), 9);
+    assert_eq!(i32::from_le_bytes(a[12..16].try_into().unwrap()), 740, "alt_dm preserved in decimeters");
+    assert_eq!(u16::from_le_bytes(a[16..18].try_into().unwrap()), 1);
+
+    // 2D fix omits altitude (`i32::MIN`).
+    let mut buf = [0u8; MAX_PAYLOAD];
+    let mut o = super::Out { a: &mut buf, n: 0 };
+    let fix_2d = crate::data::Fix {
+        pos: crate::data::Pos { lat: 417_961_800, lon: -875_952_700 },
+        three_d: false,
+        alt_m: 180,
+        speed_kmh: 0,
+        heading: 0,
+        hdop_x10: 14,
+        used: 5,
+        age_s: 2,
+        utc_s: 0,
+        phone: false,
+    };
+    let s2 = super::phased_pnt(&pc.app, Some(fix_2d), None, &mut o);
+    assert_eq!(s2 as u8, 0);
+    assert_eq!(o.n, 18);
+    assert_eq!((buf[0], buf[1]), (2, 5));
+    assert_eq!(i32::from_le_bytes(buf[12..16].try_into().unwrap()), i32::MIN);
+
+    // No live fix falls back to fixed position with `kind == 0`, `alt_dm == i32::MIN`, `age_s == 0xFFFF`.
+    pc.app.set.fixed_on = true;
+    pc.app.set.fixed = crate::data::Pos { lat: 491_234_567, lon: -1_231_234_567 };
+    let mut o0 = super::Out { a: &mut buf, n: 0 };
+    let s0 = super::phased_pnt(&pc.app, None, None, &mut o0);
+    assert_eq!(s0 as u8, 0);
+    assert_eq!(buf[0], 0);
+    assert_eq!(i32::from_le_bytes(buf[4..8].try_into().unwrap()), 491_234_567);
+    assert_eq!(i32::from_le_bytes(buf[8..12].try_into().unwrap()), -1_231_234_567);
+    assert_eq!(i32::from_le_bytes(buf[12..16].try_into().unwrap()), i32::MIN);
+    assert_eq!(u16::from_le_bytes(buf[16..18].try_into().unwrap()), 0xFFFF);
+}

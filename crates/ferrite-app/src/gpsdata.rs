@@ -442,6 +442,13 @@ impl Data for GpsData {
         self.fixed.get().map(|pos| Fix { pos, three_d: false, alt_m: 0, speed_kmh: 0, heading: 0, hdop_x10: 0, used: 0, age_s: FIXED_AGE, utc_s: 0, phone: false })
     }
 
+    fn fix_alt_dm(&self) -> Option<i32> {
+        if let Some(f) = self.recent() {
+            return (f.fix >= 3).then_some(f.alt_dm);
+        }
+        self.phone_fresh().and_then(|(p, _)| p.alt_m.map(|m| m as i32 * 10))
+    }
+
     fn sats(&self) -> u8 {
         if self.fix.get().on { self.sky.get().n } else { 0 }
     }

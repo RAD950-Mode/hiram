@@ -17,10 +17,10 @@ use serialport::SerialPort;
 
 const FRAME_HELLO: u8 = 0x01;
 const FRAME_EVENT: u8 = 0x51;
-const FRAME_RADIO_RECORD: u8 = 0x66;
 const FRAME_PHASED_IQ: u8 = 0x67;
 const HELLO_PAYLOAD: &[u8] = &[1, 0, 0, 0, 0, 0, 0, 0, 0, b'h', b'i', b'r', b'a', b'm'];
 
+#[allow(dead_code)]
 pub fn list_serial_ports() -> Vec<String> {
     let Ok(ports) = serialport::available_ports() else {
         return Vec::new();
@@ -143,9 +143,44 @@ pub struct HiramNodeLink {
 #[derive(Clone, Copy, Debug)]
 pub struct NodeGpsFix {
     pub kind: u8,
+    pub sats_used: u8,
+    pub hdop_x10: u16,
     pub lat_deg: f64,
     pub lon_deg: f64,
+    pub alt_m: Option<f64>,
+    #[allow(dead_code)]
     pub age_s: u16,
+}
+
+pub fn decode_phased_pnt_reply(pl: &[u8]) -> Option<NodeGpsFix> {
+    if pl.len() < 18 {
+        return None;
+    }
+    let kind = pl[0];
+    if !matches!(kind, 2..=4) {
+        return None;
+    }
+    let sats_used = pl[1];
+    let hdop_x10 = u16::from_le_bytes([pl[2], pl[3]]);
+    let lat_i = i32::from_le_bytes([pl[4], pl[5], pl[6], pl[7]]);
+    let lon_i = i32::from_le_bytes([pl[8], pl[9], pl[10], pl[11]]);
+    let alt_dm = i32::from_le_bytes([pl[12], pl[13], pl[14], pl[15]]);
+    let age_s = u16::from_le_bytes([pl[16], pl[17]]);
+    let lat = lat_i as f64 * 1e-7;
+    let lon = lon_i as f64 * 1e-7;
+    if (-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon) && (lat != 0.0 || lon != 0.0) {
+        Some(NodeGpsFix {
+            kind,
+            sats_used,
+            hdop_x10,
+            lat_deg: lat,
+            lon_deg: lon,
+            alt_m: (alt_dm != i32::MIN).then_some(alt_dm as f64 * 0.1),
+            age_s,
+        })
+    } else {
+        None
+    }
 }
 
 impl HiramNodeLink {
@@ -214,12 +249,12 @@ impl HiramNodeLink {
         let _ = self.send_frame(FRAME_PHASED_IQ, &pl);
     }
 
-    /// Request `LINK-66` GPS fix record (answered asynchronously in `drain_packets`).
+    /// Request 3D PNT fix via `PHASED_IQ` subcommand `4` (answered asynchronously in `drain_packets`).
     pub fn request_gps(&mut self) {
-        let _ = self.send_frame(FRAME_RADIO_RECORD, &[]);
+        let _ = self.send_frame(FRAME_PHASED_IQ, &[4]);
     }
 
-    /// Non-blocking drain of all waiting `IqPacket` events (and optional `LINK-66` GPS fixes).
+    /// Non-blocking drain of all waiting `IqPacket` events (and optional `PHASED_IQ [4]` PNT fixes).
     pub fn drain_packets(&mut self) -> (Vec<IqPacket>, Option<NodeGpsFix>) {
         let mut buf = [0u8; 2048];
         let deadline = Instant::now() + Duration::from_millis(6);
@@ -253,26 +288,9 @@ impl HiramNodeLink {
                     if let Some(pkt) = IqPacket::decode(&body[3..3 + PACKET_BYTES]) {
                         packets.push(pkt);
                     }
-                } else if body[0] == (FRAME_RADIO_RECORD | 0x80) && body.len() >= 3 + 11 && body[2] == 0 {
-                    let pl = &body[3..];
-                    let kind = pl[0];
-                    if kind == 2 || kind == 3 {
-                        let lat_i = i32::from_le_bytes([pl[1], pl[2], pl[3], pl[4]]);
-                        let lon_i = i32::from_le_bytes([pl[5], pl[6], pl[7], pl[8]]);
-                        let age_s = u16::from_le_bytes([pl[9], pl[10]]);
-                        let lat = lat_i as f64 * 1e-7;
-                        let lon = lon_i as f64 * 1e-7;
-                        if (-90.0..=90.0).contains(&lat)
-                            && (-180.0..=180.0).contains(&lon)
-                            && (lat != 0.0 || lon != 0.0)
-                        {
-                            gps = Some(NodeGpsFix {
-                                kind,
-                                lat_deg: lat,
-                                lon_deg: lon,
-                                age_s,
-                            });
-                        }
+                } else if body[0] == (FRAME_PHASED_IQ | 0x80) && body.len() >= 3 + 18 && body[2] == 0 {
+                    if let Some(fix) = decode_phased_pnt_reply(&body[3..]) {
+                        gps = Some(fix);
                     }
                 }
             }
@@ -361,4 +379,41 @@ fn cobs_decode(src: &[u8]) -> Option<Vec<u8>> {
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_pnt_payload(kind: u8, sats: u8, hdop_x10: u16, lat_e7: i32, lon_e7: i32, alt_dm: i32, age_s: u16) -> [u8; 18] {
+        let mut p = [0u8; 18];
+        p[0] = kind;
+        p[1] = sats;
+        p[2..4].copy_from_slice(&hdop_x10.to_le_bytes());
+        p[4..8].copy_from_slice(&lat_e7.to_le_bytes());
+        p[8..12].copy_from_slice(&lon_e7.to_le_bytes());
+        p[12..16].copy_from_slice(&alt_dm.to_le_bytes());
+        p[16..18].copy_from_slice(&age_s.to_le_bytes());
+        p
+    }
+
+    #[test]
+    fn decodes_3d_2d_and_nofix_pnt() {
+        let p3 = mk_pnt_payload(3, 9, 11, 417_961_800, -875_952_700, 1835, 1);
+        let f3 = decode_phased_pnt_reply(&p3).expect("3D fix should decode");
+        assert_eq!(f3.kind, 3);
+        assert_eq!(f3.sats_used, 9);
+        assert_eq!(f3.hdop_x10, 11);
+        assert!((f3.lat_deg - 41.79618).abs() < 1e-6);
+        assert!((f3.lon_deg + 87.59527).abs() < 1e-6);
+        assert!((f3.alt_m.unwrap() - 183.5).abs() < 1e-6);
+
+        let p2 = mk_pnt_payload(2, 5, 18, 417_961_800, -875_952_700, i32::MIN, 3);
+        let f2 = decode_phased_pnt_reply(&p2).expect("2D fix should decode");
+        assert_eq!(f2.kind, 2);
+        assert!(f2.alt_m.is_none());
+
+        let p0 = mk_pnt_payload(0, 0, 0, 417_961_800, -875_952_700, i32::MIN, 0xFFFF);
+        assert!(decode_phased_pnt_reply(&p0).is_none());
+    }
 }
