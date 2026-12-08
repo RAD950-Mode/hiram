@@ -1,0 +1,9 @@
+[workspace]
+
+[package]
+name = "hiram-ble"
+version = "0.1.0"
+edition = "2021"
+description = "Zero-BlueZ Linux HCI_CHANNEL_USER BLE Central and BT513 RF/link-layer lab probe for Hiram RT-950 Pro arrays"
+
+[dependencies]
