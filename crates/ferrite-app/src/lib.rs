@@ -1364,7 +1364,7 @@ impl App {
         let f10 = (freq_hz / 10).clamp(15_000, 3_000_000);
         self.set.hf.freq = f10;
         self.set.hf.mode = screens::hf::USB;
-        self.set.hf.agc = agc.min(26);
+        self.set.hf.agc = agc.min(10);
         self.set.hf.bw = 0; // 3 kHz SSB filter
         self.phased.streaming = true;
         self.phased.over_bt = over_bt;

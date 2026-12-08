@@ -1155,6 +1155,8 @@ pub struct Rad950Host {
     pub freq_offset_warn: bool,
     /// Consecutive TX bursts completed without a reply (reset on RX or QSO completion).
     pub unacked_tx_count: u8,
+    /// True when the operator toggled speaker monitor ON (PF1 / SIDE1) to listen to the HF USB passband.
+    pub spk_monitor: bool,
 }
 
 impl Default for Rad950Host {
@@ -1236,6 +1238,7 @@ impl Rad950Host {
             pending_chime: 0,
             freq_offset_warn: false,
             unacked_tx_count: 0,
+            spk_monitor: false,
         }
     }
 
@@ -1760,6 +1763,9 @@ impl App {
 
     /// Called by `activity::start_cmds(Mode::Rad950)`.
     pub(crate) fn rad950_start(&mut self) {
+        if let Some(h) = self.rad950d.as_deref_mut() {
+            h.spk_monitor = false;
+        }
         let (dial, rx_corr_hz) = self
             .rad950d
             .as_ref()
@@ -1776,8 +1782,21 @@ impl App {
             h.engine.stop_session();
             h.pending_tx = None;
             h.tx_in_flight = false;
+            h.spk_monitor = false;
         }
         self.out.push(RadioCmd::Rad950Rx { dial: 0, rx_corr_hz: 0, on: false });
+    }
+
+    /// Toggle RAD950 RX passband speaker monitor (`PF1` / `SIDE1`). Returns the new monitor state.
+    pub fn rad950_toggle_monitor(&mut self) -> bool {
+        let on = if let Some(h) = self.rad950d.as_deref_mut() {
+            h.spk_monitor = !h.spk_monitor;
+            h.spk_monitor
+        } else {
+            false
+        };
+        self.out.push(RadioCmd::Rad950Monitor(on));
+        on
     }
 
     /// Retune the SI4732 USB receiver (for Setup dial change, Chat QSY on Accept, or return on End).

@@ -130,6 +130,42 @@ pub enum CatPort {
     Bt,
 }
 
+/// Framed wireless BLE CW keyer parser (`0xAA 0x55 0xC7 <cmd> ... <xor_chk>`).
+/// Requiring a 3-byte magic header plus XOR checksum prevents stray Bluetooth / COBS / AT traffic
+/// from ever keying CW accidentally.
+#[derive(Clone, Copy)]
+pub struct BtKeyerParser {
+    state: u8,
+    cmd: u8,
+    expect_len: u8,
+    len: u8,
+    xor: u8,
+    buf: [u8; 48],
+}
+
+impl BtKeyerParser {
+    pub const MAGIC: [u8; 3] = [0xAA, 0x55, 0xC7];
+
+    pub const fn new() -> Self {
+        Self {
+            state: 0,
+            cmd: 0,
+            expect_len: 0,
+            len: 0,
+            xor: 0,
+            buf: [0; 48],
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.state = 0;
+        self.cmd = 0;
+        self.expect_len = 0;
+        self.len = 0;
+        self.xor = 0;
+    }
+}
+
 pub struct RtcwHost {
     pub vfo: CwVfo,
     pub keyer: IambicKeyer,
@@ -183,10 +219,11 @@ pub struct RtcwHost {
     /// Live paddle state from hardware K1 jack (`PE6` / `PC11`) or serial paddle.
     pub ext_dit: bool,
     pub ext_dah: bool,
-    /// Live paddle state from wireless Bluetooth touch paddle (`0xE0..=0xE3` over BT513 `0xFFE1`), with 1.5 s deadman timeout.
+    /// Live paddle state from framed wireless Bluetooth touch paddle (`0xAA 0x55 0xC7 ...`), with 1.5 s deadman timeout.
     pub bt_dit: bool,
     pub bt_dah: bool,
     pub bt_at_ms: u32,
+    pub bt_parser: BtKeyerParser,
     /// Current semi-break-in TX hold state sent to the Radio task.
     pub tx_hold: bool,
     /// Current RF carrier key-down state (for UI indicator).
@@ -245,6 +282,7 @@ impl RtcwHost {
             bt_dit: false,
             bt_dah: false,
             bt_at_ms: 0,
+            bt_parser: BtKeyerParser::new(),
             tx_hold: false,
             rf_key_down: false,
             sidetone_on: false,
@@ -511,6 +549,155 @@ impl RtcwHost {
             self.keyer.send_text(&msg[..n]);
         }
     }
+
+    /// Feed one byte from `BT_IN` into the framed wireless BLE CW keyer parser:
+    /// - `0xAA 0x55 0xC7 <0xE0..=0xE3> <0xC7 ^ cmd>`: real-time paddle state (bit 0 = Dit, bit 1 = Dah)
+    /// - `0xAA 0x55 0xC7 0xE4 <0xC7 ^ 0xE4>`: release paddles and abort active macro
+    /// - `0xAA 0x55 0xC7 0xE5 <len:1..=48> <ascii[len]> <xor>`: send printable ASCII via onboard keyer
+    /// - `0xAA 0x55 0xC7 0xE6 <wpm> <0xC7 ^ 0xE6 ^ wpm>`: set keyer speed (`5..=45` WPM)
+    ///
+    /// Returns `true` only once the 3-byte magic header has matched and the byte belongs to a framed
+    /// BLE keyer packet, so Link/CAT/terminal bytes are never hijacked or miskeyed.
+    pub fn feed_bt_byte(&mut self, b: u8, now: u32) -> bool {
+        const M0: u8 = BtKeyerParser::MAGIC[0];
+        const M1: u8 = BtKeyerParser::MAGIC[1];
+        const M2: u8 = BtKeyerParser::MAGIC[2];
+
+        // If user locked paddles to physical-only sources, ignore BLE keying completely.
+        if matches!(self.paddle_src, PaddleSource::SideButtons | PaddleSource::K1Jack) {
+            self.bt_parser.reset();
+            self.bt_dit = false;
+            self.bt_dah = false;
+            return false;
+        }
+
+        match self.bt_parser.state {
+            // Waiting for magic byte 0 (`0xAA`); do not consume so Link handshakes pass untouched.
+            0 => {
+                if b == M0 {
+                    self.bt_parser.state = 1;
+                }
+                false
+            }
+            // Waiting for magic byte 1 (`0x55`).
+            1 => {
+                if b == M1 {
+                    self.bt_parser.state = 2;
+                } else {
+                    self.bt_parser.state = u8::from(b == M0);
+                }
+                false
+            }
+            // Waiting for magic byte 2 (`0xC7`).
+            2 => {
+                if b == M2 {
+                    self.bt_parser.state = 3;
+                    self.bt_parser.xor = M2;
+                    true
+                } else {
+                    self.bt_parser.state = u8::from(b == M0);
+                    false
+                }
+            }
+            // Command byte (`0xE0..=0xE6`).
+            3 => {
+                if (0xE0..=0xE6).contains(&b) {
+                    self.bt_parser.cmd = b;
+                    self.bt_parser.xor ^= b;
+                    self.bt_parser.len = 0;
+                    self.bt_parser.state = match b {
+                        0xE0..=0xE4 => 4, // expect checksum next
+                        0xE5 => 5,        // expect text length next
+                        0xE6 => 7,        // expect WPM byte next
+                        _ => 0,
+                    };
+                    true
+                } else {
+                    self.bt_parser.reset();
+                    false
+                }
+            }
+            // Checksum for 0xE0..=0xE4.
+            4 => {
+                let cmd = self.bt_parser.cmd;
+                let ok = b == self.bt_parser.xor;
+                self.bt_parser.reset();
+                if ok {
+                    match cmd {
+                        0xE0..=0xE3 => {
+                            let mask = cmd & 0x03;
+                            self.bt_dit = (mask & 1) != 0;
+                            self.bt_dah = (mask & 2) != 0;
+                            self.bt_at_ms = now;
+                        }
+                        0xE4 => {
+                            self.bt_dit = false;
+                            self.bt_dah = false;
+                            self.keyer.abort_macro();
+                        }
+                        _ => {}
+                    }
+                }
+                true
+            }
+            // Text length (`1..=48`) for 0xE5.
+            5 => {
+                if (1..=48).contains(&b) {
+                    self.bt_parser.expect_len = b;
+                    self.bt_parser.len = 0;
+                    self.bt_parser.xor ^= b;
+                    self.bt_parser.state = 6;
+                } else {
+                    self.bt_parser.reset();
+                }
+                true
+            }
+            // Text payload bytes + final XOR checksum for 0xE5.
+            6 => {
+                let cur = self.bt_parser.len as usize;
+                let exp = self.bt_parser.expect_len as usize;
+                if cur < exp {
+                    if !(0x20..=0x7E).contains(&b) {
+                        self.bt_parser.reset();
+                        return true;
+                    }
+                    self.bt_parser.buf[cur] = b;
+                    self.bt_parser.len = (cur + 1) as u8;
+                    self.bt_parser.xor ^= b;
+                    true
+                } else {
+                    let ok = b == self.bt_parser.xor;
+                    let text = self.bt_parser.buf;
+                    self.bt_parser.reset();
+                    if ok && exp > 0 {
+                        self.keyer.send_text(&text[..exp]);
+                    }
+                    true
+                }
+            }
+            // WPM byte for 0xE6.
+            7 => {
+                self.bt_parser.buf[0] = b;
+                self.bt_parser.xor ^= b;
+                self.bt_parser.state = 8;
+                true
+            }
+            // Checksum for 0xE6.
+            8 => {
+                let wpm = self.bt_parser.buf[0];
+                let ok = b == self.bt_parser.xor;
+                self.bt_parser.reset();
+                if ok {
+                    self.keyer.cfg.wpm = wpm.clamp(5, 45);
+                }
+                true
+            }
+            _ => {
+                self.bt_parser.reset();
+                false
+            }
+        }
+    }
 }
 
 impl App {
@@ -531,6 +718,7 @@ impl App {
         self.rtcw.ext_dah = false;
         self.rtcw.bt_dit = false;
         self.rtcw.bt_dah = false;
+        self.rtcw.bt_parser.reset();
         self.rtcw.tx_hold = false;
         self.rtcw.keyer.abort_macro();
         let dial = self.rtcw.rx_dial10();
@@ -548,6 +736,7 @@ impl App {
         self.rtcw.ext_dah = false;
         self.rtcw.bt_dit = false;
         self.rtcw.bt_dah = false;
+        self.rtcw.bt_parser.reset();
         if self.rtcw.tx_hold {
             self.rtcw.tx_hold = false;
             self.out.push(RadioCmd::RtcwTx { freq: 0, power: 0, on: false });
@@ -627,5 +816,59 @@ mod tests {
         assert!(!h.bin_in_passband(16)); // ~2062 Hz in stopband for 500 Hz BW
         h.bw_idx = 4; // 3.0 kHz
         assert!(h.bin_in_passband(16));
+    }
+
+    #[test]
+    fn bt_keyer_rejects_unframed_and_random_traffic() {
+        let mut h = RtcwHost::new();
+        // Old single-byte commands and COBS/ASCII/random bytes must NEVER key or send CW.
+        let noise: &[u8] = &[
+            0xE1, 0xE2, 0xE3, 0xE5, b'C', b'Q', b'\n', 0x00, 0x05, 0xE1, 0xAA, 0x55, 0x00, 0xAA, 0x55, 0xC7,
+            0xE1, 0x00, // bad checksum
+            0xAA, 0x55, 0xC7, 0xE5, 2, b'H', b'I', 0xFF, // bad checksum
+        ];
+        for &b in noise {
+            let _ = h.feed_bt_byte(b, 100);
+            assert!(!h.bt_dit && !h.bt_dah, "unframed byte {b:#04x} must not key paddles");
+            assert!(!h.keyer.macro_active(), "unframed byte {b:#04x} must not start text macro");
+        }
+    }
+
+    #[test]
+    fn bt_keyer_accepts_framed_packets_with_checksum() {
+        let mut h = RtcwHost::new();
+        // Framed dit press: AA 55 C7 E1 (C7 ^ E1)
+        for &b in &[0xAA, 0x55, 0xC7, 0xE1, 0xC7 ^ 0xE1] {
+            let _ = h.feed_bt_byte(b, 250);
+        }
+        assert!(h.bt_dit && !h.bt_dah);
+        assert_eq!(h.bt_at_ms, 250);
+
+        // Framed WPM set to 24
+        for &b in &[0xAA, 0x55, 0xC7, 0xE6, 24, 0xC7 ^ 0xE6 ^ 24] {
+            let _ = h.feed_bt_byte(b, 260);
+        }
+        assert_eq!(h.keyer.cfg.wpm, 24);
+
+        // Framed text send "CQ"
+        let chk = 0xC7 ^ 0xE5 ^ 2 ^ b'C' ^ b'Q';
+        for &b in &[0xAA, 0x55, 0xC7, 0xE5, 2, b'C', b'Q', chk] {
+            let _ = h.feed_bt_byte(b, 270);
+        }
+        assert!(h.keyer.macro_active());
+
+        // Framed abort
+        for &b in &[0xAA, 0x55, 0xC7, 0xE4, 0xC7 ^ 0xE4] {
+            let _ = h.feed_bt_byte(b, 280);
+        }
+        assert!(!h.bt_dit && !h.bt_dah);
+        assert!(!h.keyer.macro_active());
+
+        // Locked to physical side buttons -> framed BLE packet ignored
+        h.paddle_src = PaddleSource::SideButtons;
+        for &b in &[0xAA, 0x55, 0xC7, 0xE3, 0xC7 ^ 0xE3] {
+            assert!(!h.feed_bt_byte(b, 300));
+        }
+        assert!(!h.bt_dit && !h.bt_dah);
     }
 }

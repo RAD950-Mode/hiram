@@ -72,3 +72,70 @@ fn rad950_screens_log_stats_and_worked_grids() {
     assert!(t.app.rad950_host().unwrap().log_grid_filter.is_some());
     t.render(&mut fb);
 }
+
+#[test]
+fn rad950_side1_toggles_speaker_monitor() {
+    use ferrite_core::msg::RadioCmd;
+    let mut t = T::new();
+    let host: &'static mut Rad950Host = std::boxed::Box::leak(std::boxed::Box::new(Rad950Host::new()));
+    t.app.rad950_attach(host);
+    t.open(crate::screens::nav::Dest::Rad950);
+    let _ = t.cmds();
+
+    assert!(!t.app.rad950_host().unwrap().spk_monitor);
+    t.tap(Key::Side(1));
+    assert!(t.app.rad950_host().unwrap().spk_monitor);
+    assert!(t.cmds().contains(&RadioCmd::Rad950Monitor(true)));
+
+    t.tap(Key::Side(1));
+    assert!(!t.app.rad950_host().unwrap().spk_monitor);
+    assert!(t.cmds().contains(&RadioCmd::Rad950Monitor(false)));
+}
+
+#[test]
+fn phased_and_rtcw_incremental_redraws_avoid_full_screen_repaints() {
+    use ferrite_core::msg::ModeLive;
+
+    // 1. Phased RX: idle re-render draws 0 px; level update repaints only the small level strip with 0 flicker.
+    let mut t = T::new();
+    t.open(crate::screens::nav::Dest::Phased);
+    let mut fb = ferrite_ui::fb::FrameBuffer::new();
+    t.render(&mut fb);
+
+    fb.begin_pass();
+    t.render(&mut fb);
+    let idle = fb.end_pass(true);
+    assert_eq!(idle.writes, 0, "idle Phased RX render must write 0 pixels");
+    assert_eq!(idle.flicker, 0);
+
+    t.app.phased.streaming = true;
+    t.app.phased.iq_rms = 42;
+    t.render(&mut fb);
+
+    t.app.phased.iq_rms = 64;
+    fb.begin_pass();
+    t.render(&mut fb);
+    let step = fb.end_pass(true);
+    assert!(step.writes > 0 && step.writes < 6_000, "Phased RX level update wrote {} px", step.writes);
+    assert_eq!(step.flicker, 0, "Phased RX level update must not flicker");
+
+    // 2. RTCW: idle re-render draws 0 px (R_HDR must not collide with R_HINT); RSSI update repaints only RSSI box.
+    let mut t = T::new();
+    t.open(crate::screens::nav::Dest::Rtcw);
+    t.live.mode = ModeLive::Rtcw { rx_ready: true, tx_active: false, rssi: -95, loading: 255 };
+    let mut fb = ferrite_ui::fb::FrameBuffer::new();
+    t.render(&mut fb);
+
+    fb.begin_pass();
+    t.render(&mut fb);
+    let idle = fb.end_pass(true);
+    assert_eq!(idle.writes, 0, "idle RTCW render must write 0 pixels (no R_HDR/R_HINT collision)");
+    assert_eq!(idle.flicker, 0);
+
+    t.live.mode = ModeLive::Rtcw { rx_ready: true, tx_active: false, rssi: -94, loading: 255 };
+    fb.begin_pass();
+    t.render(&mut fb);
+    let rssi = fb.end_pass(true);
+    assert!(rssi.writes > 0 && rssi.writes <= 64 * 22, "RTCW RSSI update wrote {} px", rssi.writes);
+    assert_eq!(rssi.flicker, 0, "RTCW RSSI update must not flicker");
+}

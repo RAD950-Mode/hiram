@@ -183,15 +183,15 @@ impl PhasedDdc {
         // phase_inc = round(center_hz * 2^32 / 24_000)
         let phase_inc = (((center_hz as u64) << 32) / IN_RATE_HZ as u64) as u32;
         // 2nd-order CIC DC gain = decim^2 (9216 @ 250 Hz, 2304 @ 500 Hz, 576 @ 1000 Hz), mixed by Q15 (~32768/2).
-        // RT-950 Pro 12-bit ADC audio sits around +/- 400..2000 (not full-scale +/-32768), so
-        // >> 31 (@ 250 Hz), >> 29 (@ 500 Hz), and >> 27 (@ 1000 Hz) map typical HF audio to +/- 20..60 LSB in i8
-        // with >12 dB headroom before clipping.
+        // Bench-measured on RT-950 Pro SI4732 SSB (AVC ON): >> 31/29/27 saturated band noise at rms ~0.85 and clipped
+        // >85% of packets on strong local carriers. Shifting +2 bits (-12 dB: >> 33/31/29) puts band noise cleanly at
+        // rms ~0.21 and strong carriers at ~0.35..0.65 with zero clipping and linear phase/amplitude for MVDR/Ref Lock.
         let shift = if decim >= 96 {
-            31
+            33
         } else if decim >= 48 {
-            29
+            31
         } else {
-            27
+            29
         };
         Self {
             center_hz,

@@ -165,6 +165,11 @@ fn draw_tx_flag(lcd: &mut impl Panel, x: i32, y: i32) {
     lcd.text4(x + 6, y + 12, b"TX", &UI_12B, WHITE, RED);
 }
 
+fn draw_mon_flag(lcd: &mut impl Panel, x: i32, y: i32) {
+    lcd.fill(x, y, 36, 16, GREEN);
+    lcd.text4(x + 4, y + 12, b"MON", &UI_12B, BG, GREEN);
+}
+
 /// Crisp 16x16 status icon for a call-list row:
 /// - Worked station: green checkmark badge (with amber/cyan corner pip if it earned a New Grid / New Band Grid)
 /// - Unworked New Grid (all-time): gold 4-point star
@@ -316,7 +321,18 @@ impl View for Rad950Scr {
         true
     }
 
+    fn own_side1(self) -> bool {
+        true
+    }
+
     fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
+        if e.key == Key::Side(1) {
+            if e.press == Press::Short {
+                let on = app.rad950_toggle_monitor();
+                app.show_toast(b"RAD950 Monitor", if on { b"Speaker ON" } else { b"Speaker OFF" }, false);
+            }
+            return;
+        }
         if !matches!(e.press, Press::Short | Press::Repeat) {
             return;
         }
@@ -854,6 +870,7 @@ impl Rad950Scr {
         let mut n_rows = 0usize;
         let mut rx_distress = None;
         let mut tx_now = tx_active;
+        let mut spk_monitor = false;
         if let Some(h) = app.rad950_host() {
             id_len = h.profile.format_identity(&mut id_buf);
             (grid_bytes, grid_src) = h.profile.effective_grid(h.gps_grid);
@@ -865,6 +882,7 @@ impl Rad950Scr {
             coop_rx = h.profile.coop_rx;
             coop_link = h.profile.coop_link;
             tx_now |= h.tx_in_flight;
+            spk_monitor = h.spk_monitor;
             mode_tag = match h.engine.mode() {
                 OpMode::Monitor => 0,
                 OpMode::AutoCq { parity } => 1 + parity as u32,
@@ -885,6 +903,7 @@ impl Rad950Scr {
             .n(auto_answer as u32)
             .n(rx_ready as u32)
             .n(tx_now as u32)
+            .n(spk_monitor as u32)
             .n(rssi as u32)
             .n(loading as u32)
             .n(mode_tag)
@@ -939,6 +958,8 @@ impl Rad950Scr {
                     lcd.text4(8, y0 + 16, line1.as_bytes(), &UI_14, TEXT, BG);
                     if tx_now {
                         draw_tx_flag(lcd, W - 36, y0 + 3);
+                    } else if spk_monitor {
+                        draw_mon_flag(lcd, W - 44, y0 + 3);
                     }
 
                     let mut line2 = Buf::<36>::new();
@@ -1280,22 +1301,23 @@ impl Rad950Scr {
     fn draw_active(self, app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
         let mut tx_active = matches!(live.mode, ModeLive::Rad950 { tx_active: true, .. });
         let mut rows = [empty_row(); MAX_PEERS];
-        let (mode, active_row, saved_ack, notice_len) = if let Some(h) = app.rad950_host() {
+        let (mode, active_row, saved_ack, notice_len, spk_monitor) = if let Some(h) = app.rad950_host() {
             tx_active |= h.tx_in_flight;
             let n = h.engine.activity_rows(&mut rows);
             let matched = h
                 .target_peer
                 .and_then(|tp| rows[..n].iter().copied().find(|r| r.peer == tp))
                 .or_else(|| rows[..n].iter().copied().find(|r| r.owed_reply.is_some()));
-            (h.engine.mode(), matched, h.saved_ack, h.notice_len)
+            (h.engine.mode(), matched, h.saved_ack, h.notice_len, h.spk_monitor)
         } else {
-            (OpMode::Monitor, None, false, 0)
+            (OpMode::Monitor, None, false, 0, false)
         };
         let owed = active_row.and_then(|r| r.owed_reply);
         let logged = active_row.is_some_and(|r| r.logged);
         let action = plain_qso_action(mode, owed, logged, tx_active, saved_ack);
         let h = Mix::new()
             .n(tx_active as u32)
+            .n(spk_monitor as u32)
             .n(matches!(mode, OpMode::AutoCq { .. }) as u32)
             .n(owed.map_or(0, |b| 1 + b as u32))
             .n(logged as u32)
@@ -1323,6 +1345,8 @@ impl Rad950Scr {
                 lcd.text4(10, y0 + 28, peer_line.as_bytes(), &UI_15B, TEXT, BG);
                 if tx_active {
                     draw_tx_flag(lcd, W - 36, y0 + 13);
+                } else if spk_monitor {
+                    draw_mon_flag(lcd, W - 44, y0 + 13);
                 }
 
                 let act_col = if tx_active { RED } else if saved_ack { GREEN } else { BLUE };

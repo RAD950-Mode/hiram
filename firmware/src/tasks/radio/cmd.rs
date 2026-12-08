@@ -185,6 +185,7 @@ impl Radio {
             #[cfg(not(feature = "tx"))]
             RadioCmd::Rad950Tx { .. } => {}
             RadioCmd::Rad950Abort => self.rad950_abort().await,
+            RadioCmd::Rad950Monitor(on) => self.rad950_monitor(on),
             RadioCmd::RtcwRx { dial, rx_corr_hz, bw_on } => {
                 if bw_on == 0 {
                     self.rtcw_rx(dial, rx_corr_hz, 0, 0, 0, false).await

@@ -1,5 +1,6 @@
 //! Phased-Array Receiver Node screen (Concept B2/B3, MENU 0 3 11 or auto-opened by `PHASED_IQ` atomic tune).
 
+use super::shared::Mix;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
 use crate::keys::{KeyEvent, Press};
@@ -12,6 +13,22 @@ use ferrite_ui::gfx::*;
 use ferrite_ui::panel::Panel;
 use ferrite_ui::text::Buf;
 use ufmt::uwrite;
+
+// Dirty regions (never use 0: shared::R_HINT = 0).
+const R_BANNER: usize = 1;
+const R_PFREQ: usize = 2;
+const R_TILE0: usize = 3;
+const R_TILE1: usize = 4;
+const R_TILE2: usize = 5;
+const R_TILE3: usize = 6;
+const R_LVL_TXT: usize = 7;
+const R_LVL_BAR: usize = 8;
+const R_CARD: usize = 9;
+const R_L1: usize = 10;
+const R_L2: usize = 11;
+const R_L3: usize = 12;
+const R_L4: usize = 13;
+const R_L5: usize = 14;
 
 /// Runtime telemetry for the Phased Node screen (~36 B stored on `App`).
 #[derive(Clone, Copy, Default)]
@@ -124,6 +141,10 @@ impl View for PhasedScr {
         b.set(b"NODE");
     }
 
+    fn own_side1(self) -> bool {
+        true
+    }
+
     fn key(self, app: &mut App, e: KeyEvent, _store: &impl ChannelStore) {
         use Press::*;
         match (e.key, e.press) {
@@ -133,11 +154,9 @@ impl View for PhasedScr {
             }
             (Key::Menu, Short) => {
                 app.phased.muted = !app.phased.muted;
-                app.redraw_all();
             }
-            (Key::Side(0), Short) => {
+            (Key::Side(1), Short) => {
                 app.phased.dim_req = !app.phased.dim_req;
-                app.redraw_all();
             }
             _ => {}
         }
@@ -148,11 +167,10 @@ impl View for PhasedScr {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let p = &app.phased;
+        let p = app.phased;
         let f10 = app.set.hf.freq;
         let agc = app.set.hf.agc;
-
-        lcd.fill(0, 20, 240, 280, BG);
+        let units = app.set.units;
 
         // 1. Top Go/No-Go Banner (y = 26..58)
         let (banner_col, banner_txt): (u16, &[u8]) = if !p.streaming {
@@ -166,24 +184,34 @@ impl View for PhasedScr {
         } else {
             (GREEN, b"STREAMING - USB")
         };
-        draw_box(lcd, 12, 26, 216, 32, SURFACE, banner_col);
-        lcd.text4_aligned(120, 47, Align::Center, banner_txt, &UI_15B, banner_col, SURFACE);
-
-        // 2. Large Frequency & Band Subline (y = 64..120)
-        let mut fb = Buf::<16>::new();
-        let _ = uwrite!(fb, "{}.", f10 / 100_000);
-        push_padded(&mut fb, (f10 / 100) % 1000, 3);
-        fb.push(b".");
-        push_padded(&mut fb, f10 % 100, 2);
-        lcd.text4_aligned(120, 96, Align::Center, fb.as_bytes(), &DIG_28, BLUE, BG);
-
-        let mut sb = Buf::<32>::new();
-        if agc == 0 {
-            let _ = uwrite!(sb, "{} / USB / AGC Auto", band_name(f10));
-        } else {
-            let _ = uwrite!(sb, "{} / USB / Fixed {}", band_name(f10), agc);
+        let banner_h = Mix::new().n(banner_col as u32).b(banner_txt).get();
+        if app.dirty(R_BANNER, banner_h) {
+            redraw_box!(true, lcd, (12, 26, 216, 32, SURFACE), {
+                draw_box(lcd, 12, 26, 216, 32, SURFACE, banner_col);
+                lcd.text4_aligned(120, 47, Align::Center, banner_txt, &UI_15B, banner_col, SURFACE);
+            });
         }
-        lcd.text4_aligned(120, 115, Align::Center, sb.as_bytes(), &UI_12B, AMBER, BG);
+
+        // 2. Large Frequency & Band Subline (y = 62..120)
+        let freq_h = Mix::new().n(f10).n(agc as u32).get();
+        if app.dirty(R_PFREQ, freq_h) {
+            redraw_box!(true, lcd, (0, 62, 240, 58, BG), {
+                let mut fb = Buf::<16>::new();
+                let _ = uwrite!(fb, "{}.", f10 / 100_000);
+                push_padded(&mut fb, (f10 / 100) % 1000, 3);
+                fb.push(b".");
+                push_padded(&mut fb, f10 % 100, 2);
+                lcd.text4_aligned(120, 96, Align::Center, fb.as_bytes(), &DIG_28, BLUE, BG);
+
+                let mut sb = Buf::<32>::new();
+                if agc == 0 {
+                    let _ = uwrite!(sb, "{} / USB / AGC Auto", band_name(f10));
+                } else {
+                    let _ = uwrite!(sb, "{} / USB / Fixed {}", band_name(f10), agc);
+                }
+                lcd.text4_aligned(120, 115, Align::Center, sb.as_bytes(), &UI_12B, AMBER, BG);
+            });
+        }
 
         // 3. 4-Tile Go/No-Go Strip: PNT | BLE/USB | AGC | REF (y = 124..170)
         let fix = cx.store.data().fix().filter(|f| f.age_s < 30);
@@ -207,87 +235,145 @@ impl View for PhasedScr {
             1 => (b"..", AMBER),
             _ => (b"--", DIM),
         };
-        draw_tile(lcd, 10, 124, pnt_sym, b"PNT", pnt_col);
-        draw_tile(lcd, 66, 124, link_sym, link_lbl, link_col);
-        draw_tile(lcd, 122, 124, agc_sym, b"AGC", agc_col);
-        draw_tile(lcd, 178, 124, ref_sym, b"REF", ref_col);
+        let tiles: [(usize, i32, &[u8], &[u8], u16); 4] = [
+            (R_TILE0, 10, pnt_sym, b"PNT", pnt_col),
+            (R_TILE1, 66, link_sym, link_lbl, link_col),
+            (R_TILE2, 122, agc_sym, b"AGC", agc_col),
+            (R_TILE3, 178, ref_sym, b"REF", ref_col),
+        ];
+        for (reg, tx, sym, lbl, col) in tiles {
+            let th = Mix::new().b(sym).b(lbl).n(col as u32).get();
+            if app.dirty(reg, th) {
+                redraw_box!(true, lcd, (tx, 124, 51, 46, SURFACE), {
+                    draw_tile(lcd, tx, 124, sym, lbl, col);
+                });
+            }
+        }
 
-        // 4. Live I/Q Level Bar (y = 178..204)
+        // 4. Live I/Q Level Bar (y = 174..202)
         let rssi = match cx.live.mode {
             ModeLive::Hf { rssi, .. } => rssi,
             _ => -120,
         };
-        let mut lb = Buf::<32>::new();
-        let _ = uwrite!(lb, "I/Q LVL ({} dBm / {})", rssi, p.iq_rms);
-        lcd.text4(12, 187, lb.as_bytes(), &UI_12, SUB, BG);
         let clip = p.iq_rms >= 115;
-        lcd.text4_aligned(228, 187, Align::Right, if clip { b"CLIP" } else { b"OK" }, &UI_12B, if clip { RED } else { GREEN }, BG);
-        lcd.fill(12, 192, 216, 10, SURFACE);
+        let lvl_txt_h = Mix::new().n(rssi as u32).n(p.iq_rms as u32).n(clip as u32).get();
+        if app.dirty(R_LVL_TXT, lvl_txt_h) {
+            redraw_box!(true, lcd, (12, 174, 216, 16, BG), {
+                let mut lb = Buf::<32>::new();
+                let _ = uwrite!(lb, "I/Q LVL ({} dBm / {})", rssi, p.iq_rms);
+                lcd.text4(12, 187, lb.as_bytes(), &UI_12, SUB, BG);
+                lcd.text4_aligned(228, 187, Align::Right, if clip { b"CLIP" } else { b"OK" }, &UI_12B, if clip { RED } else { GREEN }, BG);
+            });
+        }
         let fill_w = ((p.iq_rms as i32) * 216 / 127).clamp(0, 216);
-        if fill_w > 0 {
-            lcd.fill(12, 192, fill_w, 10, if clip { RED } else { BLUE });
-        }
-
-        // 5. Compact 5-line Telemetry Card (y = 206..296)
-        draw_box(lcd, 10, 206, 220, 90, SURFACE, LINE);
-
-        let mut l1 = Buf::<36>::new();
-        match p.ref_state {
-            2 => {
-                let df = p.ref_df_01hz;
-                let sign = if df < 0 { "-" } else { "+" };
-                let a = df.unsigned_abs();
-                let _ = uwrite!(l1, "Ref  {}{}.{} Hz / {} dB", sign, a / 10, a % 10, p.ref_snr_db);
+        let bar_col = if clip { RED } else { BLUE };
+        let bar_h = Mix::new().n(fill_w as u32).n(bar_col as u32).get();
+        if app.dirty(R_LVL_BAR, bar_h) {
+            if fill_w > 0 {
+                lcd.fill(12, 192, fill_w, 10, bar_col);
             }
-            1 => {
-                let _ = uwrite!(l1, "Ref  Searching...");
-            }
-            _ => {
-                let _ = uwrite!(l1, "Ref  Off (free-run)");
+            if fill_w < 216 {
+                lcd.fill(12 + fill_w, 192, 216 - fill_w, 10, SURFACE);
             }
         }
-        lcd.text4(18, 221, l1.as_bytes(), &UI_12, if p.ref_state == 1 { AMBER } else { TEXT }, SURFACE);
 
-        let mut l2 = Buf::<36>::new();
-        if p.ble_rssi_neg > 0 {
-            let _ = uwrite!(l2, "Link {} sps / {} drp / -{}", p.rate_hz, p.drops, p.ble_rssi_neg);
-        } else {
-            let _ = uwrite!(l2, "Link {} sps / {} drops", p.rate_hz, p.drops);
+        // 5. Compact 5-line Telemetry Card (y = 206..294) — frame drawn once, each line dirty-tracked independently
+        if app.dirty(R_CARD, 1) {
+            draw_box(lcd, 10, 206, 220, 88, SURFACE, LINE);
         }
-        lcd.text4(18, 237, l2.as_bytes(), &UI_12, if p.ble_rssi_neg >= 76 || p.drops > 0 { AMBER } else { TEXT }, SURFACE);
 
-        let spk_s = if p.muted { "SPK Off" } else { "SPK On" };
-        let mut l3 = Buf::<36>::new();
-        match fix {
-            Some(f) if f.three_d => {
-                l3.push(b"GPS  3D ");
-                push_alt(&mut l3, alt_dm.unwrap_or_else(|| f.alt_m.saturating_mul(10)), app.set.units == 1);
-                let _ = uwrite!(l3, " / {}", spk_s);
+        let l1_h = Mix::new().n(p.ref_state as u32).n(p.ref_df_01hz as u32).n(p.ref_snr_db as u32).get();
+        if app.dirty(R_L1, l1_h) {
+            let mut l1 = Buf::<36>::new();
+            match p.ref_state {
+                2 => {
+                    let df = p.ref_df_01hz;
+                    let sign = if df < 0 { "-" } else { "+" };
+                    let a = df.unsigned_abs();
+                    let _ = uwrite!(l1, "Ref  {}{}.{} Hz / {} dB", sign, a / 10, a % 10, p.ref_snr_db);
+                }
+                1 => {
+                    let _ = uwrite!(l1, "Ref  Searching...");
+                }
+                _ => {
+                    let _ = uwrite!(l1, "Ref  Off (free-run)");
+                }
             }
-            Some(_) => {
-                let _ = uwrite!(l3, "GPS  2D / {}", spk_s);
-            }
-            None => {
-                let _ = uwrite!(l3, "GPS  Search / {}", spk_s);
-            }
+            let col = if p.ref_state == 1 { AMBER } else { TEXT };
+            redraw_box!(true, lcd, (14, 209, 212, 16, SURFACE), {
+                lcd.text4(18, 221, l1.as_bytes(), &UI_12, col, SURFACE);
+            });
         }
-        lcd.text4(18, 253, l3.as_bytes(), &UI_12, TEXT, SURFACE);
 
-        let mut l4 = Buf::<36>::new();
-        if let Some(f) = fix {
-            l4.push(b"Pos  ");
-            push_deg5(&mut l4, f.pos.lat);
-            l4.push(b", ");
-            push_deg5(&mut l4, f.pos.lon);
-        } else {
-            l4.push(b"Pos  --");
+        let l2_h = Mix::new().n(p.rate_hz as u32).n(p.drops as u32).n(p.ble_rssi_neg as u32).get();
+        if app.dirty(R_L2, l2_h) {
+            let mut l2 = Buf::<36>::new();
+            if p.ble_rssi_neg > 0 {
+                let _ = uwrite!(l2, "Link {} sps / {} drp / -{}", p.rate_hz, p.drops, p.ble_rssi_neg);
+            } else {
+                let _ = uwrite!(l2, "Link {} sps / {} drops", p.rate_hz, p.drops);
+            }
+            let col = if p.ble_rssi_neg >= 76 || p.drops > 0 { AMBER } else { TEXT };
+            redraw_box!(true, lcd, (14, 225, 212, 16, SURFACE), {
+                lcd.text4(18, 237, l2.as_bytes(), &UI_12, col, SURFACE);
+            });
         }
-        lcd.text4(18, 269, l4.as_bytes(), &UI_12, if fix.is_some() { TEXT } else { DIM }, SURFACE);
 
-        let mut l5 = Buf::<36>::new();
+        let fix_kind: u32 = match fix {
+            Some(f) if f.three_d => 2,
+            Some(_) => 1,
+            None => 0,
+        };
+        let eff_alt_dm = fix.map_or(0, |f| alt_dm.unwrap_or_else(|| f.alt_m.saturating_mul(10)));
+        let l3_h = Mix::new().n(fix_kind).n(eff_alt_dm as u32).n(units as u32).n(p.muted as u32).get();
+        if app.dirty(R_L3, l3_h) {
+            let spk_s = if p.muted { "SPK Off" } else { "SPK On" };
+            let mut l3 = Buf::<36>::new();
+            match fix {
+                Some(f) if f.three_d => {
+                    l3.push(b"GPS  3D ");
+                    push_alt(&mut l3, eff_alt_dm, units == 1);
+                    let _ = uwrite!(l3, " / {}", spk_s);
+                }
+                Some(_) => {
+                    let _ = uwrite!(l3, "GPS  2D / {}", spk_s);
+                }
+                None => {
+                    let _ = uwrite!(l3, "GPS  Search / {}", spk_s);
+                }
+            }
+            redraw_box!(true, lcd, (14, 241, 212, 16, SURFACE), {
+                lcd.text4(18, 253, l3.as_bytes(), &UI_12, TEXT, SURFACE);
+            });
+        }
+
+        let (lat, lon) = fix.map_or((0, 0), |f| (f.pos.lat, f.pos.lon));
+        let l4_h = Mix::new().n(fix.is_some() as u32).n(lat as u32).n(lon as u32).get();
+        if app.dirty(R_L4, l4_h) {
+            let mut l4 = Buf::<36>::new();
+            if let Some(f) = fix {
+                l4.push(b"Pos  ");
+                push_deg5(&mut l4, f.pos.lat);
+                l4.push(b", ");
+                push_deg5(&mut l4, f.pos.lon);
+            } else {
+                l4.push(b"Pos  --");
+            }
+            let col = if fix.is_some() { TEXT } else { DIM };
+            redraw_box!(true, lcd, (14, 257, 212, 16, SURFACE), {
+                lcd.text4(18, 269, l4.as_bytes(), &UI_12, col, SURFACE);
+            });
+        }
+
         let mv = cx.dev.battery_mv;
-        let _ = uwrite!(l5, "Pkts {} / {}% ({}.{}V)", p.pkts, cx.dev.battery_pct, mv / 1000, (mv % 1000) / 100);
-        lcd.text4(18, 285, l5.as_bytes(), &UI_12, SUB, SURFACE);
+        let l5_h = Mix::new().n(p.pkts).n(cx.dev.battery_pct as u32).n((mv / 100) as u32).get();
+        if app.dirty(R_L5, l5_h) {
+            let mut l5 = Buf::<36>::new();
+            let _ = uwrite!(l5, "Pkts {} / {}% ({}.{}V)", p.pkts, cx.dev.battery_pct, mv / 1000, (mv % 1000) / 100);
+            redraw_box!(true, lcd, (14, 273, 212, 16, SURFACE), {
+                lcd.text4(18, 285, l5.as_bytes(), &UI_12, SUB, SURFACE);
+            });
+        }
     }
 }
 

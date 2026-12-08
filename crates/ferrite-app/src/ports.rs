@@ -161,6 +161,11 @@ impl Ports {
         self.links[1].fast = fast;
     }
 
+    /// True while a Ferrite Link session is active on the Bluetooth port.
+    pub fn bt_link_active(&self, now: u32) -> bool {
+        self.links[Port::Bt.i()].active(now)
+    }
+
     /// The fastest cable rate the caller's UART runs within 2 % (LINK-11).
     pub fn set_cable_max_baud(&mut self, b: u32) {
         self.links[0].set_max_baud(b);

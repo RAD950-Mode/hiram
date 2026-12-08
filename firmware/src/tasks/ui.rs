@@ -694,7 +694,6 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     let mut listening = 0u8;
     // Phased-array I/Q stream target port (Cable or Bluetooth) while active.
     let mut phased_port: Option<Port> = None;
-    let mut phased_draw_at: u32 = 0;
     loop {
         #[cfg(feature = "bench")]
         let pass_c0 = crate::hal::time::cycles();
@@ -751,7 +750,11 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             while !held && ports.ready_for(port) {
                 let Some(b) = ring.get() else { break };
                 fed = true;
-                if port == Port::Bt && app.rtcw_open() && rtcw_bt_byte(&mut app, b, now_ms()) {
+                if port == Port::Bt
+                    && app.rtcw_open()
+                    && !ports.bt_link_active(now_ms())
+                    && app.rtcw.feed_bt_byte(b, now_ms())
+                {
                     continue;
                 }
                 match ports.route(&app, port, b, now_ms()) {
@@ -968,13 +971,6 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                 }
                 app.phased.iq_rms = super::dsp::PHASED_RMS.load(Relaxed);
                 app.phased.drops = super::dsp::PHASED_DROPS.load(Relaxed).min(u16::MAX as u32) as u16;
-                let now = now_ms();
-                if matches!(app.screen(), ferrite_app::Screen::Phased(_))
-                    && now.wrapping_sub(phased_draw_at) >= 1_000
-                {
-                    phased_draw_at = now;
-                    app.redraw_all();
-                }
             }
             if let Some(r) = ports.take_baud() {
                 LINK_BAUD.signal(r); // the Link task switches once this answer has gone (LINK-11)
@@ -1278,10 +1274,9 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         let now = now_ms();
         lpm_since = if app.low_power() { Some(lpm_since.unwrap_or(now)) } else { None };
         let since_input = now.wrapping_sub(app.last_input());
-        // RAD950's 512-pt FFT + 8-track receiver requires full MCU speed; never throttle to 24 MHz while open,
-        // or the higher-priority DSP task starves thread-mode `ui::task` and trips the watchdog.
-        let rad950_on = app.rad950_open();
-        let lpm_wait = if rad950_on {
+        // RAD950 and RTCW run real-time HF DSP + waterfalls; never throttle to 24 MHz while open.
+        let hf_dsp_on = app.rad950_open() || app.rtcw_open();
+        let lpm_wait = if hf_dsp_on {
             None
         } else {
             lpm_since.map(|t| ferrite_core::clocktree::lpm_low_in(now.wrapping_sub(t), since_input, panel_asleep, LPM_CLOCK_MS, LPM_BOOST_MS))
@@ -1292,7 +1287,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         if ports.live(&app, now) {
             why |= ferrite_core::clocktree::why::LINK;
         }
-        if audio || rad950_on || phased_port.is_some() || crate::hal::clock::AUDIO_WAITING.load(Relaxed) != 0 {
+        if audio || hf_dsp_on || phased_port.is_some() || crate::hal::clock::AUDIO_WAITING.load(Relaxed) != 0 {
             why |= ferrite_core::clocktree::why::AUDIO;
         }
         // PWR-26.1: the panel just woke (a key, or a signal with 0 7 4 4's wake on receive): its whole redraw at full
@@ -2264,6 +2259,9 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
             LAST_MS.store(Instant::now().as_millis() as u32, Relaxed);
         } else {
             crate::chan::RTCW_KEY_DOWN.store(false, Relaxed);
+            app.rtcw.bt_dit = false;
+            app.rtcw.bt_dah = false;
+            app.rtcw.bt_parser.reset();
             if SIDETONE_ON.swap(false, Relaxed) {
                 crate::hal::tone::stop();
             }
@@ -2364,77 +2362,4 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     // Semi-break-in TX hold transitions (latch/release BK4829 & band relay via ordered `app.out` queue).
     #[cfg(feature = "tx")]
     app.rtcw_set_tx_hold(out.tx_hold);
-}
-
-/// Wireless BLE touch paddle & CW keyboard protocol over BT513 (`0xFFE1` -> `BT_IN`) while RTCW is open:
-/// - `0xE0..=0xE3`: 1-byte real-time paddle state (bit 0 = Dit, bit 1 = Dah, `0xE3` = iambic squeeze)
-/// - `0xE4`: abort active CW macro
-/// - `0xE5 <ASCII text> \n`: send text via onboard MCU keyer (jitter-free CW keyboard / macros)
-/// - `0xE6 <wpm>`: set keyer speed (`5..=45` WPM)
-/// Returns `true` if the byte was consumed by RTCW BLE keying (leaving Link/terminal unaffected).
-fn rtcw_bt_byte(app: &mut App, b: u8, now: u32) -> bool {
-    use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
-    static MODE: AtomicU8 = AtomicU8::new(0); // 0 = idle, 1 = collecting 0xE5 text, 2 = expecting 0xE6 wpm
-    static LEN: AtomicU8 = AtomicU8::new(0);
-    // SAFETY: UI task is the sole thread-mode caller of `rtcw_bt_byte`.
-    static mut BUF: [u8; 48] = [0; 48];
-
-    match MODE.load(Relaxed) {
-        2 => {
-            MODE.store(0, Relaxed);
-            app.rtcw.keyer.cfg.wpm = b.clamp(5, 45);
-            return true;
-        }
-        1 => {
-            if b == b'\n' || b == b'\r' || b == 0 {
-                let n = (LEN.swap(0, Relaxed) as usize).min(48);
-                MODE.store(0, Relaxed);
-                if n > 0 {
-                    let slice = unsafe { &BUF[..n] };
-                    app.rtcw.keyer.send_text(slice);
-                }
-                return true;
-            }
-            if (0x20..=0x7E).contains(&b) {
-                let n = LEN.load(Relaxed) as usize;
-                if n < 48 {
-                    unsafe {
-                        BUF[n] = b;
-                    }
-                    LEN.store((n + 1) as u8, Relaxed);
-                }
-                return true;
-            }
-            // Control byte while collecting text: fall through after resetting mode
-            MODE.store(0, Relaxed);
-            LEN.store(0, Relaxed);
-        }
-        _ => {}
-    }
-
-    match b {
-        0xE0..=0xE3 => {
-            let mask = b & 0x03;
-            app.rtcw.bt_dit = (mask & 1) != 0;
-            app.rtcw.bt_dah = (mask & 2) != 0;
-            app.rtcw.bt_at_ms = now;
-            true
-        }
-        0xE4 => {
-            app.rtcw.bt_dit = false;
-            app.rtcw.bt_dah = false;
-            app.rtcw.keyer.abort_macro();
-            true
-        }
-        0xE5 => {
-            MODE.store(1, Relaxed);
-            LEN.store(0, Relaxed);
-            true
-        }
-        0xE6 => {
-            MODE.store(2, Relaxed);
-            true
-        }
-        _ => false,
-    }
 }

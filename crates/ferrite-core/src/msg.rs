@@ -173,6 +173,8 @@ pub enum RadioCmd {
     Rad950Tx { freq: Freq10, power: u8 },
     /// Abort any active RAD950 transmission cleanly and return to SI4732 RX.
     Rad950Abort,
+    /// RAD950 passband speaker monitor toggle (`true` = unmute speaker during RX; always muted while TX).
+    Rad950Monitor(bool),
     /// RTCW (Radtel CW) receive mode: enter/retune SI4732 USB at `dial` with signed BFO offset `rx_corr_hz`
     /// and `bw_on` (`0` = off, `1..=6` = on with `bw_idx = bw_on - 1`).
     RtcwRx { dial: Freq10, rx_corr_hz: i16, bw_on: u8 },
