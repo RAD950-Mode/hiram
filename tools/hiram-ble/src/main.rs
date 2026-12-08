@@ -1,4 +1,5 @@
 mod att;
+mod bridge;
 mod ferrite;
 mod hci;
 mod hci_sock;
@@ -625,13 +626,37 @@ impl HciCentral {
         let mut ffe1_cccd = None;
         let mut ff31_val = None;
         for ch in &chars {
+            let mut val_preview = String::new();
+            if ch.props & 0x02 != 0 && matches!(
+                ch.uuid.as_str(),
+                "0x2A00" | "0x2A04" | "0x2A24" | "0x2A25" | "0x2A26" | "0x2A27" | "0x2A28" | "0x2A29" | "0xFFE2"
+            ) {
+                if let Ok(rsp) = self.att_request(handle, &att_read_req(ch.value_handle), Duration::from_secs(1)) {
+                    if rsp.first() == Some(&ATT_READ_RSP) {
+                        let v = &rsp[1..];
+                        if ch.uuid == "0x2A04" && v.len() == 8 {
+                            let cmin = u16::from_le_bytes([v[0], v[1]]) as f64 * 1.25;
+                            let cmax = u16::from_le_bytes([v[2], v[3]]) as f64 * 1.25;
+                            let lat = u16::from_le_bytes([v[4], v[5]]);
+                            let sup = u16::from_le_bytes([v[6], v[7]]) * 10;
+                            val_preview = format!("  => PPCP: CI={cmin:.2}..{cmax:.2}ms lat={lat} sup={sup}ms");
+                        } else if v.iter().all(|&b| b == 0 || (0x20..0x7F).contains(&b)) && !v.is_empty() {
+                            let s = String::from_utf8_lossy(v).trim_end_matches('\0').to_string();
+                            val_preview = format!("  => \"{s}\"");
+                        } else {
+                            val_preview = format!("  => {v:02X?}");
+                        }
+                    }
+                }
+            }
             println!(
-                "  CHAR decl=0x{:04X} val=0x{:04X} cccd={:<6} [{}] {}",
+                "  CHAR decl=0x{:04X} val=0x{:04X} cccd={:<6} [{}] {}{}",
                 ch.decl_handle,
                 ch.value_handle,
                 ch.cccd_handle.map(|h| format!("0x{h:04X}")).unwrap_or_else(|| "-".into()),
                 format_props(ch.props),
-                ch.uuid
+                ch.uuid,
+                val_preview
             );
             if ch.uuid == "0xFFE1" {
                 ffe1_val = Some(ch.value_handle);
@@ -720,14 +745,18 @@ impl HciCentral {
         let mut acc = FrameAccumulator::default();
         let mut seq = 1u8;
 
-        // 1. HELLO at current baud (usually 9600)
-        let mut pace_ms = 25u64;
+        // 1. HELLO at current baud (try fast pace first in case radio is still at 115200, then 9600 pace)
+        let mut pace_ms = 10u64;
         let mut hello_ok = false;
-        for _ in 0..3 {
-            if let Some((0, _)) = self.ask_ferrite(handle, ffe1, &mut acc, FRAME_HELLO, &mut seq, HELLO_PAYLOAD, pace_ms, Duration::from_secs(2))? {
+        for attempt in 0..4 {
+            if attempt >= 2 {
+                pace_ms = 25;
+            }
+            if let Some((0, _)) = self.ask_ferrite(handle, ffe1, &mut acc, FRAME_HELLO, &mut seq, HELLO_PAYLOAD, pace_ms, Duration::from_secs(1))? {
                 hello_ok = true;
                 break;
             }
+            std::thread::sleep(Duration::from_millis(180));
         }
         if !hello_ok {
             println!("  Ferrite HELLO did not answer (radio may be locked with PIN or already at another baud).");
@@ -869,12 +898,15 @@ impl HciCentral {
 
 fn usage() {
     eprintln!(
-        "hiram-ble — Zero-BlueZ Linux HCI_CHANNEL_USER BLE Central & BT513 Capability Probe\n\n\
+        "hiram-ble — Zero-BlueZ Linux HCI_CHANNEL_USER BLE Central, Probe & Multi-Radio Bridge\n\n\
          Usage:\n\
-           hiram-ble info  [--dev 1] [--afh-map HEX10]\n\
-           hiram-ble scan  [--dev 1] [--secs 5] [--all]\n\
-           hiram-ble probe <MAC> [--dev 1] [--addr-type public|random] [--ci-ms 7.5] \\\n\
-                                 [--afh-map HEX10] [--bench-secs 5] [--baud 115200] [--rate 250]\n"
+           hiram-ble info   [--dev 1] [--afh-map HEX10]\n\
+           hiram-ble scan   [--dev 1] [--secs 5] [--all]\n\
+           hiram-ble probe  <MAC> [--dev 1] [--addr-type public|random] [--ci-ms 7.5] \\\n\
+                                  [--afh-map HEX10] [--bench-secs 5] [--baud 115200] [--rate 250]\n\
+           hiram-ble bridge [--devs 1 | 0,1] [--macs MAC1,MAC2,... | --secs 4] \\\n\
+                            [--base-port 7401] [--ci-ms 7.5] [--afh-map HEX10] \\\n\
+                            [--baud 115200] [--bt-pace B,G]\n"
     );
 }
 
@@ -886,6 +918,9 @@ fn main() {
     }
     let cmd = args[1].as_str();
     let mut dev: u16 = 1;
+    let mut devs: Vec<u16> = Vec::new();
+    let mut macs: Vec<[u8; 6]> = Vec::new();
+    let mut base_port: u16 = 7401;
     let mut secs: f64 = 5.0;
     let mut show_all = false;
     let mut addr_type: u8 = 0;
@@ -894,6 +929,7 @@ fn main() {
     let mut baud: u32 = 115_200;
     let mut rate_hz: u16 = 250;
     let mut afh_map: Option<[u8; 5]> = None;
+    let mut bt_pace: Option<(u8, u16)> = None;
     let mut positional: Vec<String> = Vec::new();
 
     let mut i = 2;
@@ -901,6 +937,35 @@ fn main() {
         match args[i].as_str() {
             "--dev" if i + 1 < args.len() => {
                 dev = args[i + 1].parse().expect("invalid --dev");
+                i += 2;
+            }
+            "--devs" if i + 1 < args.len() => {
+                devs = args[i + 1]
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.trim().parse().expect("invalid --devs entry"))
+                    .collect();
+                i += 2;
+            }
+            "--macs" if i + 1 < args.len() => {
+                macs = args[i + 1]
+                    .split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(|s| parse_mac(s).expect("invalid MAC in --macs"))
+                    .collect();
+                i += 2;
+            }
+            "--base-port" if i + 1 < args.len() => {
+                base_port = args[i + 1].parse().expect("invalid --base-port");
+                i += 2;
+            }
+            "--bt-pace" if i + 1 < args.len() => {
+                let parts: Vec<&str> = args[i + 1].split(',').collect();
+                if parts.len() != 2 {
+                    eprintln!("--bt-pace expects BURST,GAP_MS (e.g. 160,20)");
+                    std::process::exit(1);
+                }
+                bt_pace = Some((parts[0].parse().expect("burst"), parts[1].parse().expect("gap_ms")));
                 i += 2;
             }
             "--secs" if i + 1 < args.len() => {
@@ -944,6 +1009,59 @@ fn main() {
                 i += 1;
             }
         }
+    }
+
+    if cmd == "bridge" {
+        let dev_list = if devs.is_empty() { vec![dev] } else { devs };
+        let targets: Vec<bridge::BridgeTarget> = if macs.is_empty() {
+            // Auto-scan on the first HCI dongle to discover all advertising RT-950 Pros
+            let mut scanner = match HciCentral::open(dev_list[0], afh_map) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("ERROR opening hci{} for scan: {e}", dev_list[0]);
+                    std::process::exit(1);
+                }
+            };
+            let found = match scanner.scan(secs, false) {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("ERROR scanning: {e}");
+                    std::process::exit(1);
+                }
+            };
+            drop(scanner);
+            std::thread::sleep(Duration::from_millis(80));
+            found
+                .into_iter()
+                .enumerate()
+                .map(|(idx, (mac, atype, _, _))| bridge::BridgeTarget {
+                    mac,
+                    addr_type: atype,
+                    tcp_port: base_port + idx as u16,
+                })
+                .collect()
+        } else {
+            macs.into_iter()
+                .enumerate()
+                .map(|(idx, mac)| bridge::BridgeTarget {
+                    mac,
+                    addr_type,
+                    tcp_port: base_port + idx as u16,
+                })
+                .collect()
+        };
+        if let Err(e) = bridge::run_bridge(bridge::BridgeConfig {
+            devs: dev_list,
+            targets,
+            ci_ms,
+            afh_map,
+            baud,
+            bt_pace,
+        }) {
+            eprintln!("BRIDGE ERROR: {e}");
+            std::process::exit(1);
+        }
+        return;
     }
 
     let mut central = match HciCentral::open(dev, afh_map) {

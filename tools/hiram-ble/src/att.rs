@@ -10,6 +10,8 @@ pub const ATT_FIND_INFO_REQ: u8 = 0x04;
 pub const ATT_FIND_INFO_RSP: u8 = 0x05;
 pub const ATT_READ_BY_TYPE_REQ: u8 = 0x08;
 pub const ATT_READ_BY_TYPE_RSP: u8 = 0x09;
+pub const ATT_READ_REQ: u8 = 0x0A;
+pub const ATT_READ_RSP: u8 = 0x0B;
 pub const ATT_READ_BY_GROUP_TYPE_REQ: u8 = 0x10;
 pub const ATT_READ_BY_GROUP_TYPE_RSP: u8 = 0x11;
 pub const ATT_WRITE_REQ: u8 = 0x12;
@@ -106,6 +108,12 @@ pub fn att_find_info_req(start: u16, end: u16) -> Vec<u8> {
     let mut p = vec![ATT_FIND_INFO_REQ];
     p.extend_from_slice(&start.to_le_bytes());
     p.extend_from_slice(&end.to_le_bytes());
+    p
+}
+
+pub fn att_read_req(handle: u16) -> Vec<u8> {
+    let mut p = vec![ATT_READ_REQ];
+    p.extend_from_slice(&handle.to_le_bytes());
     p
 }
 
