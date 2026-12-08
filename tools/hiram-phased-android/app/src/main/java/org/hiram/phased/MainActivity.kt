@@ -1200,11 +1200,16 @@ class MainActivity : AppCompatActivity() {
                 })
             }
             card.addView(top)
+            val fwStr = if (n.fwBuild.isNotEmpty()) {
+                val mismatch = s.expectedFwBuild.isNotEmpty() && n.fwBuild != s.expectedFwBuild
+                "  fw:${n.fwBuild}${if (mismatch) "!" else ""}"
+            } else ""
             card.addView(TextView(this).apply {
-                text = "pkts:${n.packets}  drp:${n.drops}  rms:${"%.2f".format(n.rms)}  batt:${n.battPct}%  [${n.status}]"
+                text = "pkts:${n.packets}  drp:${n.drops}  rms:${"%.2f".format(n.rms)}  batt:${n.battPct}%$fwStr  [${n.status}]"
                 textSize = 11f
                 typeface = Typeface.MONOSPACE
-                setTextColor(Color.rgb(148, 163, 184))
+                val mismatch = n.fwBuild.isNotEmpty() && s.expectedFwBuild.isNotEmpty() && n.fwBuild != s.expectedFwBuild
+                setTextColor(if (mismatch) Color.rgb(250, 204, 21) else Color.rgb(148, 163, 184))
             })
             liveNodesList.addView(card)
         }
@@ -1474,6 +1479,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateFlashPkgUi() {
         val pkg = loadedFfw
+        engine.expectedFwBuild = pkg?.build.orEmpty()
         if (pkg == null) {
             flashPkgStatus.text = "No .ffw package loaded."
             flashPkgStatus.setTextColor(Color.rgb(245, 158, 11))

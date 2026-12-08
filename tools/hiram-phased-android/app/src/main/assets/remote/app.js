@@ -548,6 +548,10 @@
         return td;
       };
 
+      const expFw = s.expectedFwBuild || "";
+      const fw = n.fwBuild || "";
+      const fwMismatch = Boolean(fw && expFw && fw !== expFw);
+      addTd(fw ? (fwMismatch ? `${fw}!` : fw) : "—", fwMismatch ? "cell-clip" : fw ? "cell-ok" : "");
       addTd(n.health || "—", n.health === "ONLINE" ? "cell-ok" : "");
       addTd(n.rssiDbm !== null && n.rssiDbm !== undefined ? `${n.rssiDbm} dBm` : "—");
       addTd(`${n.packets} / ${n.drops}`);

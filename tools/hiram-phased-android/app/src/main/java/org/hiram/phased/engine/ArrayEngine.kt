@@ -18,6 +18,7 @@ enum class LinkHealth {
 data class NodeTelemetry(
     val label: String,
     val radioId: String = "",
+    val fwBuild: String = "",
     val status: String = "Sim",
     val health: LinkHealth = LinkHealth.ONLINE,
     val rssiDbm: Int? = null,
@@ -95,6 +96,7 @@ data class ArraySnapshot(
     val beaconHunting: Boolean,
     val huntStatus: String,
     val audioMuted: Boolean,
+    val expectedFwBuild: String = "",
     val remoteUrls: List<String>,
 )
 
@@ -120,6 +122,7 @@ class ArrayEngine(
         private set
     @Volatile var onBeaconPpmSaved: ((Double) -> Unit)? = null
     @Volatile var remoteUrlsProvider: (() -> List<String>)? = null
+    @Volatile var expectedFwBuild: String = ""
     private var huntThread: Thread? = null
 
     private val eventLock = Any()
@@ -385,7 +388,15 @@ class ArrayEngine(
             val n = links.size.coerceIn(1, 8)
             dsp.setNAnt(n)
             gpsSurvey.reset(n)
-            nodeTels = links.map { NodeTelemetry(it.label, radioId = it.radioId.orEmpty(), status = it.statusText, rssiDbm = it.rssiDbm) }.toMutableList()
+            nodeTels = links.map {
+                NodeTelemetry(
+                    it.label,
+                    radioId = it.radioId.orEmpty(),
+                    fwBuild = it.fwBuild.orEmpty(),
+                    status = it.statusText,
+                    rssiDbm = it.rssiDbm,
+                )
+            }.toMutableList()
             resetBuffers(n)
         }
         retuneAllLive()
@@ -620,6 +631,7 @@ class ArrayEngine(
                         }
                         var nt = nodeTels[idx].copy(
                             radioId = l.radioId ?: nodeTels[idx].radioId,
+                            fwBuild = l.fwBuild ?: nodeTels[idx].fwBuild,
                             status = l.statusText,
                             health = health,
                             rssiDbm = l.rssiDbm,
@@ -763,6 +775,7 @@ class ArrayEngine(
             beaconHunting = beaconHunting,
             huntStatus = huntStatus,
             audioMuted = audio.muted,
+            expectedFwBuild = expectedFwBuild,
             remoteUrls = remoteUrlsProvider?.invoke() ?: emptyList(),
         )
     }

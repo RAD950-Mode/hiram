@@ -171,6 +171,7 @@ class RemoteControlServer(
             sb.append(",\"hasStaticCal\":").append(s.hasStaticCal)
             sb.append(",\"floorDeltaDb\":").append(num(s.floorDeltaDb.toDouble(), 2))
             sb.append(",\"audioMuted\":").append(s.audioMuted)
+            sb.append(",\"expectedFwBuild\":").append(esc(s.expectedFwBuild))
 
             sb.append(",\"sigAz\":")
             when (val sa = s.sigAz) {
@@ -204,6 +205,7 @@ class RemoteControlServer(
                 sb.append("\"idx\":").append(i)
                 sb.append(",\"label\":").append(esc(n.label))
                 sb.append(",\"radioId\":").append(esc(n.radioId))
+                sb.append(",\"fwBuild\":").append(esc(n.fwBuild))
                 sb.append(",\"status\":").append(esc(n.status))
                 sb.append(",\"health\":").append(esc(n.health.name))
                 sb.append(",\"rssiDbm\":").append(n.rssiDbm?.toString() ?: "null")

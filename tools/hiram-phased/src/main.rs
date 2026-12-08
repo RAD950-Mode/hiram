@@ -57,6 +57,7 @@ struct Cli {
 struct NodeTelemetry {
     port: String,
     radio_id: Option<String>,
+    fw_build: Option<String>,
     packets: u64,
     drops: u64,
     rms: f32,
@@ -353,6 +354,7 @@ fn spawn_worker(
             for p in ports {
                 if let Ok(mut nl) = HiramNodeLink::connect(p) {
                     let radio_id = nl.radio_id.clone();
+                    let fw_build = nl.fw_build.clone();
                     let _ = nl.atomic_tune_start(freq_hz, center_hz, rate_hz, 1, true);
                     nodes.push(nl);
                     prev_seq.push(None);
@@ -360,6 +362,7 @@ fn spawn_worker(
                     tels.push(NodeTelemetry {
                         port: p.clone(),
                         radio_id,
+                        fw_build,
                         ..Default::default()
                     });
                 } else {
@@ -680,11 +683,14 @@ fn spawn_worker(
                 }
                 for (idx, nl) in nodes.iter_mut().enumerate() {
                     let (pkts, gps_fix) = nl.drain_packets();
-                    if let Some(ref id) = nl.radio_id {
+                    if nl.radio_id.is_some() || nl.fw_build.is_some() {
                         if let Ok(mut st) = shared.lock() {
                             if let Some(nt) = st.nodes.get_mut(idx) {
-                                if nt.radio_id.is_none() {
-                                    nt.radio_id = Some(id.clone());
+                                if nt.radio_id.is_none() && nl.radio_id.is_some() {
+                                    nt.radio_id = nl.radio_id.clone();
+                                }
+                                if nt.fw_build.is_none() && nl.fw_build.is_some() {
+                                    nt.fw_build = nl.fw_build.clone();
                                 }
                             }
                         }
@@ -2164,6 +2170,16 @@ impl HiramPhasedApp {
                                                 None => format!("R{} {}", i + 1, n.port),
                                             };
                                             ui.strong(title);
+                                            if let Some(ref fw) = n.fw_build {
+                                                let expected = ferrite_core::build();
+                                                let ok = expected == "unknown" || fw == expected;
+                                                let col = if ok {
+                                                    egui::Color32::from_rgb(16, 185, 129)
+                                                } else {
+                                                    egui::Color32::from_rgb(245, 158, 11)
+                                                };
+                                                ui.colored_label(col, format!("fw:{fw}{}", if ok { "" } else { "!" }));
+                                            }
                                             let pnt_col = if n.pnt_fix >= 2 {
                                                 egui::Color32::from_rgb(16, 185, 129)
                                             } else {

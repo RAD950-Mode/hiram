@@ -17,6 +17,7 @@ use serialport::SerialPort;
 
 const FRAME_HELLO: u8 = 0x01;
 const FRAME_INFO: u8 = 0x02;
+const FRAME_UI: u8 = 0x33;
 const FRAME_EVENT: u8 = 0x51;
 const FRAME_PHASED_IQ: u8 = 0x67;
 const HELLO_PAYLOAD: &[u8] = &[1, 0, 0, 0, 0, 0, 0, 0, 0, b'h', b'i', b'r', b'a', b'm'];
@@ -137,9 +138,22 @@ impl Transport {
 pub struct HiramNodeLink {
     pub port_spec: String,
     pub radio_id: Option<String>,
+    pub fw_build: Option<String>,
     io: Transport,
     seq: u8,
     rx_raw: Vec<u8>,
+}
+
+/// Extract the firmware git build ID (e.g. `8b154ff`) from a Ferrite Link `UI` (0x33, what=4)
+/// reply payload (after status byte: byte 0 is `more` flag, followed by `firmware version=... build=8b154ff ...`).
+pub fn decode_fw_build_from_ui_radio(pl: &[u8]) -> Option<String> {
+    if pl.len() < 12 {
+        return None;
+    }
+    let text = core::str::from_utf8(&pl[1..]).ok()?;
+    let rest = text.split("build=").nth(1)?;
+    let tok = rest.split_whitespace().next()?;
+    (!tok.is_empty()).then(|| tok.to_string())
 }
 
 /// Extract the 5-char Crockford Base32 short radio ID (first group of the radio's About ID, e.g. `5MMQA`)
@@ -224,6 +238,7 @@ impl HiramNodeLink {
         let mut node = Self {
             port_spec: port_spec.to_string(),
             radio_id: None,
+            fw_build: None,
             io,
             seq: 1,
             rx_raw: Vec::with_capacity(4096),
@@ -232,8 +247,9 @@ impl HiramNodeLink {
         std::thread::sleep(Duration::from_millis(80));
         let _ = node.drain_packets();
         let _ = node.send_frame(FRAME_INFO, &[]);
-        let id_deadline = Instant::now() + Duration::from_millis(250);
-        while node.radio_id.is_none() && Instant::now() < id_deadline {
+        let _ = node.send_frame(FRAME_UI, &[4]);
+        let id_deadline = Instant::now() + Duration::from_millis(300);
+        while (node.radio_id.is_none() || node.fw_build.is_none()) && Instant::now() < id_deadline {
             std::thread::sleep(Duration::from_millis(15));
             let _ = node.drain_packets();
         }
@@ -323,6 +339,10 @@ impl HiramNodeLink {
                 } else if body[0] == (FRAME_INFO | 0x80) && body.len() >= 3 + 14 && body[2] == 0 {
                     if let Some(id) = decode_short_radio_id_from_info(&body[3..]) {
                         self.radio_id = Some(id);
+                    }
+                } else if body[0] == (FRAME_UI | 0x80) && body.len() >= 3 + 12 && body[2] == 0 {
+                    if let Some(fw) = decode_fw_build_from_ui_radio(&body[3..]) {
+                        self.fw_build = Some(fw);
                     }
                 }
             }
@@ -447,5 +467,24 @@ mod tests {
 
         let p0 = mk_pnt_payload(0, 0, 0, 417_961_800, -875_952_700, i32::MIN, 0xFFFF);
         assert!(decode_phased_pnt_reply(&p0).is_none());
+    }
+
+    #[test]
+    fn decodes_fw_build_from_ui_radio_reply() {
+        // Body after status byte: [more_flag, ascii...]
+        let mut payload = vec![0u8];
+        payload.extend_from_slice(b"firmware version=v0.9.8 build=8b154ff official=0 tx=1 bench=0 dry=0\nradio uid=0YGMJ");
+        assert_eq!(decode_fw_build_from_ui_radio(&payload).as_deref(), Some("8b154ff"));
+
+        // more_flag=1 also decodes cleanly
+        let mut more = vec![1u8];
+        more.extend_from_slice(b"firmware version=v0.9.8 build=57bbb00");
+        assert_eq!(decode_fw_build_from_ui_radio(&more).as_deref(), Some("57bbb00"));
+
+        // Missing build= token or short payload returns None
+        let mut no_build = vec![0u8];
+        no_build.extend_from_slice(b"radio uid=0YGMJ");
+        assert_eq!(decode_fw_build_from_ui_radio(&no_build), None);
+        assert_eq!(decode_fw_build_from_ui_radio(&[0, b'h', b'i']), None);
     }
 }

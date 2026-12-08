@@ -11,6 +11,7 @@ object HiramProtocol {
     const val FRAME_HELLO: Byte = 0x01
     const val FRAME_INFO: Byte = 0x02
     const val FRAME_BAUD: Byte = 0x20
+    const val FRAME_UI: Byte = 0x33
     const val FRAME_EVENT: Byte = 0x51
     const val FRAME_PHASED_IQ: Byte = 0x67
 
@@ -101,6 +102,23 @@ object HiramProtocol {
     fun buildHelloFrame(seq: Int): ByteArray = buildWireFrame(FRAME_HELLO, seq, HELLO_PAYLOAD)
 
     fun buildInfoFrame(seq: Int): ByteArray = buildWireFrame(FRAME_INFO, seq, ByteArray(0))
+
+    fun buildUiRadioFrame(seq: Int): ByteArray = buildWireFrame(FRAME_UI, seq, byteArrayOf(4))
+
+    /**
+     * Extract the firmware git build ID (e.g. `8b154ff`) from a Ferrite Link `UI` (0x33, what=4)
+     * reply body (after status byte: byte 0 is `more` flag, followed by ASCII `firmware version=... build=8b154ff ...`).
+     */
+    fun decodeFwBuildFromUiRadio(uiBody: ByteArray, offset: Int = 0): String? {
+        if (uiBody.size - offset < 12) return null
+        val text = String(uiBody, offset + 1, uiBody.size - offset - 1, Charsets.ISO_8859_1)
+        val idx = text.indexOf("build=")
+        if (idx < 0) return null
+        val start = idx + 6
+        var end = start
+        while (end < text.length && !text[end].isWhitespace()) end++
+        return text.substring(start, end).takeIf { it.isNotEmpty() }
+    }
 
     private const val CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 

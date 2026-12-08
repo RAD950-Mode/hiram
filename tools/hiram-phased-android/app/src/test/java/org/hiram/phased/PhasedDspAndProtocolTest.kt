@@ -207,8 +207,8 @@ class PhasedDspAndProtocolTest {
             effectiveSpacingM = 14.0,
             effectiveDzM = 0.0,
             nodes = listOf(
-                org.hiram.phased.engine.NodeTelemetry("ble:6B:08:E8", status = "Streaming", rssiDbm = -72, packets = 100, rms = 0.35f),
-                org.hiram.phased.engine.NodeTelemetry("ble:11:22:33", status = "Streaming", rssiDbm = -68, packets = 99, rms = 0.31f),
+                org.hiram.phased.engine.NodeTelemetry("ble:6B:08:E8", radioId = "0YGMJ", fwBuild = "8b154ff", status = "Streaming", rssiDbm = -72, packets = 100, rms = 0.35f),
+                org.hiram.phased.engine.NodeTelemetry("ble:11:22:33", radioId = "5MMQA", fwBuild = "e8bc3a9", status = "Streaming", rssiDbm = -68, packets = 99, rms = 0.31f),
             ),
             beaconStatus = "HackRF TX 14.031812 MHz (VGA 8 dB)",
             beaconHealth = org.hiram.phased.engine.LinkHealth.ONLINE,
@@ -221,12 +221,16 @@ class PhasedDspAndProtocolTest {
             beaconHunting = false,
             huntStatus = "LOCKED!",
             audioMuted = true,
+            expectedFwBuild = "8b154ff",
             remoteUrls = listOf("http://192.168.0.167:8765"),
         )
         val fullJson = org.hiram.phased.remote.RemoteControlServer.snapshotToJson(snap, compact = false)
         assertTrue(fullJson.contains("\"calPhaseDeg\":34.5"))
         assertTrue(fullJson.contains("\"calDfHz\":11.00"))
         assertTrue(fullJson.contains("\"specCombDb\":["))
+        assertTrue(fullJson.contains("\"expectedFwBuild\":\"8b154ff\""))
+        assertTrue(fullJson.contains("\"fwBuild\":\"8b154ff\""))
+        assertTrue(fullJson.contains("\"fwBuild\":\"e8bc3a9\""))
         assertTrue(fullJson.contains("\"http://192.168.0.167:8765\""))
 
         val compactJson = org.hiram.phased.remote.RemoteControlServer.snapshotToJson(snap, compact = true)
@@ -249,5 +253,33 @@ class PhasedDspAndProtocolTest {
         System.arraycopy(uid12, 0, infoBody, infoBody.size - 14, 12)
         assertEquals("R28JM", HiramProtocol.decodeShortRadioIdFromInfo(infoBody))
         assertNull(HiramProtocol.decodeShortRadioIdFromInfo(ByteArray(20)))
+    }
+
+    @Test
+    fun decodesFwBuildFromUiRadioReply() {
+        val text = "firmware version=v0.9.8 build=8b154ff official=0 tx=1 bench=0 dry=0\nradio uid=0YGMJ"
+        // Body after status byte: [more_flag, ascii...]
+        val body = byteArrayOf(0) + text.toByteArray(Charsets.US_ASCII)
+        assertEquals("8b154ff", HiramProtocol.decodeFwBuildFromUiRadio(body))
+
+        // With more_flag=1 and status byte prefix (offset=1, as in TcpRadioNode)
+        val fullReply = byteArrayOf(0, 1) + text.toByteArray(Charsets.US_ASCII)
+        assertEquals("8b154ff", HiramProtocol.decodeFwBuildFromUiRadio(fullReply, offset = 1))
+
+        // Missing build= token or truncated body returns null
+        val noBuild = byteArrayOf(0) + "radio uid=0YGMJ".toByteArray(Charsets.US_ASCII)
+        assertNull(HiramProtocol.decodeFwBuildFromUiRadio(noBuild))
+        assertNull(HiramProtocol.decodeFwBuildFromUiRadio(byteArrayOf(0, 1, 2)))
+
+        // Frame builder round-trip
+        val wire = HiramProtocol.buildUiRadioFrame(seq = 3)
+        val acc = FrameAccumulator()
+        var got: FrameAccumulator.DecodedFrame? = null
+        acc.feed(wire) { got = it }
+        assertNotNull(got)
+        assertEquals(HiramProtocol.FRAME_UI, got!!.msg)
+        assertEquals(3, got!!.seq)
+        assertEquals(1, got!!.payload.size)
+        assertEquals(4.toByte(), got!!.payload[0])
     }
 }

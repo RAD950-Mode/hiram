@@ -43,6 +43,7 @@ data class ScannedBleRadio(
 interface RadioNodeLink {
     val label: String
     val radioId: String?
+    val fwBuild: String?
     val address: String?
     val isReady: Boolean
     val statusText: String
@@ -74,6 +75,8 @@ class BleRadioNode(
 
     override val label: String = "ble:${device.address.takeLast(8)}"
     @Volatile override var radioId: String? = null
+        private set
+    @Volatile override var fwBuild: String? = null
         private set
     override val address: String = device.address
     @Volatile override var isReady: Boolean = false
@@ -213,6 +216,13 @@ class BleRadioNode(
             val infoRes = askHandshakeFrame(HiramProtocol.FRAME_INFO, ByteArray(0), 2500)
             if (infoRes != null && infoRes.first == 0) {
                 HiramProtocol.decodeShortRadioIdFromInfo(infoRes.second)?.let { radioId = it }
+            }
+        }
+        // Query UI(4) (0x33 [4]) once for the exact running firmware git build ID (e.g. 8b154ff)
+        if (fwBuild == null) {
+            val uiRes = askHandshakeFrame(HiramProtocol.FRAME_UI, byteArrayOf(4), 2500)
+            if (uiRes != null && uiRes.first == 0) {
+                HiramProtocol.decodeFwBuildFromUiRadio(uiRes.second)?.let { fwBuild = it }
             }
         }
 
@@ -483,6 +493,8 @@ class TcpRadioNode(private val spec: String) : RadioNodeLink {
     override val label: String = spec
     @Volatile override var radioId: String? = null
         private set
+    @Volatile override var fwBuild: String? = null
+        private set
     override val address: String? = null
     @Volatile override var isReady: Boolean = false
         private set
@@ -530,6 +542,7 @@ class TcpRadioNode(private val spec: String) : RadioNodeLink {
             statusText = "TCP Connected"
             sendRaw(HiramProtocol.buildHelloFrame(nextSeq()))
             sendRaw(HiramProtocol.buildInfoFrame(nextSeq()))
+            sendRaw(HiramProtocol.buildUiRadioFrame(nextSeq()))
             readerThread = Thread({
                 val buf = ByteArray(2048)
                 while (!closed.get()) {
@@ -554,6 +567,10 @@ class TcpRadioNode(private val spec: String) : RadioNodeLink {
                                     frame.payload.size >= 15 && frame.payload[0] == 0.toByte()
                                 ) {
                                     HiramProtocol.decodeShortRadioIdFromInfo(frame.payload, 1)?.let { radioId = it }
+                                } else if (frame.msg == (HiramProtocol.FRAME_UI.toInt() or 0x80).toByte() &&
+                                    frame.payload.size >= 13 && frame.payload[0] == 0.toByte()
+                                ) {
+                                    HiramProtocol.decodeFwBuildFromUiRadio(frame.payload, 1)?.let { fwBuild = it }
                                 }
                             }
                         }
