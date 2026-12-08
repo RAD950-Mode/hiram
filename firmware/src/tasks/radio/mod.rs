@@ -347,6 +347,8 @@ struct Radio {
     /// The DAC beep's level (1-11, `hal::tone`), from the beep volume (SND-3: Low, Mid, High -> 5, 7, 9).
     beep_level: u8,
     hf: Option<HfOn>,
+    /// Phased-Node speaker mute (`RadioCmd::HfSpeaker(false)`): keeps SI4732 unmuted into ADC while silencing PA.
+    hf_spk_muted: bool,
     /// HF-23.1 (ferrite#130): a key-up ended while HF mode runs: its receive route, tune and speaker go back on the
     /// next tick (the unkey leaves the BK path and the speaker off, and the UI doesn't send HF mode again).
     hf_resume: bool,
@@ -898,6 +900,7 @@ fn init_radio(bus: I2c) -> &'static mut Radio {
         beep_gain: tonegen::beep_gain(3), // Mid
         beep_level: 7,
         hf: None,
+        hf_spk_muted: false,
         hf_resume: false,
         sat: None,
         rad950: None,

@@ -166,6 +166,8 @@ pub enum RadioCmd {
     /// HF mode: the SI4732's own seek, up or down from the frequency it is on (AM, below 30 MHz; HF-31). The
     /// frequency it stops on comes back in [`ModeLive::Hf`].
     HfSeek { up: bool },
+    /// HF / Phased-Node speaker amplifier gate (`false` = silence speaker PA while keeping SI4732 audio into ADC).
+    HfSpeaker(bool),
     /// RAD950 10 m receive mode: enter/retune SI4732 USB at `dial` with `AVC ON` (`0x9012`) and signed BFO
     /// offset `rx_corr_hz`, or leave (`on = false`) and restore prior radio state.
     Rad950Rx { dial: Freq10, rx_corr_hz: i16, on: bool },

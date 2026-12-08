@@ -93,6 +93,31 @@ fn rad950_side1_toggles_speaker_monitor() {
 }
 
 #[test]
+fn phased_starts_muted_and_star_toggles_speaker() {
+    use ferrite_core::msg::RadioCmd;
+    let mut t = T::new();
+    t.open(crate::screens::nav::Dest::Phased);
+    assert!(t.app.phased.muted, "Phased node should mute speaker by default");
+    let open_cmds = t.cmds();
+    assert!(open_cmds.contains(&RadioCmd::HfSpeaker(false)), "{open_cmds:?}");
+
+    // Pressing * unmutes the hardware speaker
+    t.tap(Key::Star);
+    assert!(!t.app.phased.muted);
+    assert!(t.cmds().contains(&RadioCmd::HfSpeaker(true)));
+
+    // Pressing * again mutes it back
+    t.tap(Key::Star);
+    assert!(t.app.phased.muted);
+    assert!(t.cmds().contains(&RadioCmd::HfSpeaker(false)));
+
+    // OK / Menu also toggles
+    t.tap(Key::Menu);
+    assert!(!t.app.phased.muted);
+    assert!(t.cmds().contains(&RadioCmd::HfSpeaker(true)));
+}
+
+#[test]
 fn phased_and_rtcw_incremental_redraws_avoid_full_screen_repaints() {
     use ferrite_core::msg::ModeLive;
 

@@ -34,6 +34,7 @@ impl Radio {
     pub(super) async fn hf(&mut self, freq: Freq10, mode: u8, on: bool) {
         self.seek_cancel(); // HF-31: a retune or off ends a seek
         if !on {
+            self.hf_spk_muted = false;
             if self.hf.take().is_some_and(|h| h.si) {
                 let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
             }
@@ -61,7 +62,7 @@ impl Radio {
             _ => radio_chip::SiUp::Other,
         };
         let want_ssb = matches!(mode, MODE_USB | MODE_LSB | MODE_CW);
-        if !radio_chip::hf_keeps_speaker(si, was.is_some_and(|h| h.si), up, want_ssb) {
+        if self.hf_spk_muted || !radio_chip::hf_keeps_speaker(si, was.is_some_and(|h| h.si), up, want_ssb) {
             speaker(false);
         }
         let mut s = Steps::default();
@@ -72,20 +73,20 @@ impl Radio {
             // HF-19: SSB and CW with the patch (the UI offers them only with one stored, HF-20)
             let ok = self.si_ssb(freq, mode).await;
             log(if ok.is_ok() { b"hf si ssb ok, khz " } else { b"hf si ssb FAILED, khz " }, freq / 100);
-            speaker(ok.is_ok() && !self.muted);
+            speaker(ok.is_ok() && !self.muted && !self.hf_spk_muted);
         } else if si {
             self.ssb_at = None;
             let khz = (freq / 100) as u16;
             let ok = broadcast(&mut self.si, BroadcastCmd::Am(khz), self.si_opts).await.is_ok();
             log(if ok { b"hf si am ok, khz " } else { b"hf si FAILED, khz " }, khz as u32);
-            speaker(ok && !self.muted);
+            speaker(ok && !self.muted && !self.hf_spk_muted);
         } else {
             if was.is_some_and(|h| h.si) {
                 let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
             }
             self.tune_chip(1, Some((HF_SLOT, freq))).await;
             self.chip(1).af_out(AfOut::Normal);
-            speaker(!self.muted);
+            speaker(!self.muted && !self.hf_spk_muted);
         }
         log(b"hf khz ", freq / 100);
         self.hf_poll();

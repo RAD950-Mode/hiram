@@ -1372,10 +1372,11 @@ impl App {
         self.phased.rate_hz = rate_hz;
         self.phased.pkts = 0;
         self.phased.drops = 0;
-        self.phased.muted = muted;
         if !matches!(self.screen(), Screen::Phased(_)) {
             self.open(screens::nav::Dest::Phased);
         }
+        self.phased.muted = muted;
+        self.out.push(RadioCmd::HfSpeaker(!muted));
         self.out.push(RadioCmd::Hf { freq: f10, mode: screens::hf::USB, on: true });
         self.send_si_opts();
         self.redraw_all();

@@ -179,6 +179,12 @@ impl Radio {
             RadioCmd::BcastSlot(s) => self.bcast_slot = s,
             RadioCmd::Hf { freq, mode, on } => self.hf(freq, mode, on).await,
             RadioCmd::HfSeek { up } => self.hf_seek(up),
+            RadioCmd::HfSpeaker(on) => {
+                self.hf_spk_muted = !on;
+                if self.hf.is_some() {
+                    speaker(on && !self.muted);
+                }
+            }
             RadioCmd::Rad950Rx { dial, rx_corr_hz, on } => self.rad950_rx(dial, rx_corr_hz, on).await,
             #[cfg(feature = "tx")]
             RadioCmd::Rad950Tx { freq, power } => self.rad950_tx(freq, power).await,

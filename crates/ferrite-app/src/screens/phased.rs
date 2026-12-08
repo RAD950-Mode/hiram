@@ -7,7 +7,7 @@ use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
 use ferrite_core::freq::Freq10;
 use ferrite_core::keys::Key;
-use ferrite_core::msg::ModeLive;
+use ferrite_core::msg::{ModeLive, RadioCmd};
 use ferrite_ui::assets::*;
 use ferrite_ui::gfx::*;
 use ferrite_ui::panel::Panel;
@@ -61,6 +61,8 @@ pub fn open(app: &mut App) -> Screen {
     if app.set.hf.agc == 0 {
         app.set.hf.agc = 1;
     }
+    app.phased.muted = true;
+    app.out.push(RadioCmd::HfSpeaker(false));
     Screen::Phased(PhasedScr)
 }
 
@@ -152,8 +154,9 @@ impl View for PhasedScr {
                 app.phased.streaming = false;
                 app.back();
             }
-            (Key::Menu, Short) => {
+            (Key::Star | Key::Menu, Short) => {
                 app.phased.muted = !app.phased.muted;
+                app.out.push(RadioCmd::HfSpeaker(!app.phased.muted));
             }
             (Key::Side(1), Short) => {
                 app.phased.dim_req = !app.phased.dim_req;
@@ -162,8 +165,8 @@ impl View for PhasedScr {
         }
     }
 
-    fn hints(self, _app: &App) -> Hints {
-        Hints::new(&[("BACK", "Exit"), ("SIDE1", "Dim"), ("OK", "Mute")])
+    fn hints(self, app: &App) -> Hints {
+        Hints::new(&[("BACK", "Exit"), ("SIDE1", "Dim"), ("*", if app.phased.muted { "Unmute" } else { "Mute" })])
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {

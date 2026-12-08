@@ -498,6 +498,9 @@ fn seek(app: &mut App, up: bool) {
 
 pub(crate) fn send(app: &mut App) {
     (app.radio.hf_tuned_at, app.radio.hf_counted) = (app.now, false);
+    if matches!(app.screen(), Screen::Phased(_)) {
+        app.out.push(RadioCmd::HfSpeaker(!app.phased.muted));
+    }
     let h = &app.set.hf;
     app.out.push(RadioCmd::Hf { freq: h.freq, mode: h.mode, on: true });
 }
