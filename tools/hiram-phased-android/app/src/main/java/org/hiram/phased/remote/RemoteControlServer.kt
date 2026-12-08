@@ -43,36 +43,66 @@ class RemoteControlServer(
     private val onTcpConnect: (List<String>) -> Unit = {},
     private val onFirmwareUploaded: (FfwPackage) -> Unit = {},
 ) {
+    data class RemoteEndpoint(
+        val tag: String,
+        val url: String,
+        val scope: String,
+        val priority: Int,
+    )
+
     companion object {
         const val DEFAULT_PORT = 8765
 
-        fun enumerateLocalUrls(port: Int): List<String> {
-            val urls = ArrayList<Pair<Int, String>>()
+        private fun isTailscaleCgnat(addr: Inet4Address): Boolean {
+            val b = addr.address
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            return b0 == 100 && b1 in 64..127
+        }
+
+        fun enumerateEndpoints(port: Int): List<RemoteEndpoint> {
+            val out = ArrayList<RemoteEndpoint>()
             try {
                 val ifaces = NetworkInterface.getNetworkInterfaces() ?: return emptyList()
                 while (ifaces.hasMoreElements()) {
                     val nif = ifaces.nextElement()
                     if (!nif.isUp || nif.isLoopback) continue
+                    val ifName = (nif.name ?: "").lowercase(Locale.US)
                     val addrs = nif.inetAddresses
                     while (addrs.hasMoreElements()) {
                         val addr = addrs.nextElement()
                         if (addr is Inet4Address && !addr.isLoopbackAddress) {
                             val ip = addr.hostAddress ?: continue
-                            val prio = when {
-                                ip.startsWith("192.168.") -> 0
-                                ip.startsWith("100.") -> 1 // Tailscale CGNAT
-                                ip.startsWith("10.") -> 2
-                                ip.startsWith("172.") -> 3
-                                else -> 4
+                            val url = "http://$ip:$port"
+                            val ep = when {
+                                isTailscaleCgnat(addr) && (ifName.startsWith("tun") || ifName.startsWith("tailscale") || ifName.startsWith("wg")) ->
+                                    RemoteEndpoint("Tailscale", url, "tailnet", 0)
+                                ifName.startsWith("rndis") || ifName.startsWith("usb") ->
+                                    RemoteEndpoint("USB Tether", url, "tethered PC", 2)
+                                ifName.startsWith("ap") || ifName.startsWith("swlan") ->
+                                    RemoteEndpoint("Hotspot AP", url, "hotspot clients", 2)
+                                ifName.startsWith("rmnet") || ifName.startsWith("ccmni") || ifName.startsWith("pdp") ->
+                                    RemoteEndpoint("Cellular", url, "carrier NAT", 4)
+                                ifName.startsWith("wlan") || ifName.startsWith("eth") -> {
+                                    val isHotspotSubnet = ip.startsWith("172.20.10.") || ip.startsWith("192.168.43.") || ip.startsWith("192.168.49.")
+                                    if (isHotspotSubnet) RemoteEndpoint("Hotspot", url, "same hotspot", 1)
+                                    else RemoteEndpoint("Wi-Fi", url, "same LAN", 1)
+                                }
+                                isTailscaleCgnat(addr) ->
+                                    RemoteEndpoint("Tailscale", url, "tailnet", 0)
+                                else ->
+                                    RemoteEndpoint(ifName.ifEmpty { "LAN" }, url, "local", 3)
                             }
-                            urls.add(prio to "http://$ip:$port")
+                            out.add(ep)
                         }
                     }
                 }
             } catch (_: Exception) {
             }
-            return urls.sortedWith(compareBy({ it.first }, { it.second })).map { it.second }.distinct()
+            return out.sortedWith(compareBy({ it.priority }, { it.url })).distinctBy { it.url }
         }
+
+        fun enumerateLocalUrls(port: Int): List<String> = enumerateEndpoints(port).map { it.url }
 
         private fun esc(s: String): String {
             val sb = StringBuilder(s.length + 4)
@@ -240,6 +270,8 @@ class RemoteControlServer(
         private set
 
     fun getLocalUrls(): List<String> = if (isRunning) enumerateLocalUrls(port) else emptyList()
+
+    fun getEndpoints(): List<RemoteEndpoint> = if (isRunning) enumerateEndpoints(port) else emptyList()
 
     @Synchronized
     fun start(): Boolean {

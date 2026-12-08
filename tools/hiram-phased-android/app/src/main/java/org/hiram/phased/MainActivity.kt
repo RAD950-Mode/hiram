@@ -1043,11 +1043,19 @@ class MainActivity : AppCompatActivity() {
             rateBtns.forEach { (r, btn) -> styleChip(btn, s.rateHz == r, Color.rgb(2, 132, 199)) }
             agcLabel.text = "SI4732 RF Attenuation: ${s.agcLevel}/10 (raise if CLIP)"
             if (remoteSwitch.isChecked != remoteServer.isRunning) remoteSwitch.isChecked = remoteServer.isRunning
-            val urls = s.remoteUrls
+            val endpoints = remoteServer.getEndpoints()
             remoteUrlLabel.text = when {
                 !remoteServer.isRunning -> "Remote Control Head: OFF"
-                urls.isEmpty() -> "Listening on :${remoteServer.port} (waiting for Wi-Fi / tether / Tailscale IP)"
-                else -> urls.joinToString("\n") { "UI: $it   (API: $it/api/state)" }
+                endpoints.isEmpty() -> "Listening on :${remoteServer.port} (waiting for Wi-Fi / hotspot / Tailscale)"
+                else -> buildString {
+                    endpoints.forEachIndexed { idx, ep ->
+                        if (idx > 0) append("\n")
+                        append("[${ep.tag} · ${ep.scope}] ${ep.url}")
+                    }
+                    if (endpoints.none { it.tag == "Tailscale" }) {
+                        append("\n(No Tailscale VPN detected — LAN/hotspot only)")
+                    }
+                }
             }
             renderNodeCards(s)
         }
