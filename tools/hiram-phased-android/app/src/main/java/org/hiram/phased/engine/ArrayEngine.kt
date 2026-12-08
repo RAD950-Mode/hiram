@@ -67,6 +67,9 @@ data class ArraySnapshot(
     val refLocked: Boolean,
     val calSnrDb: Double,
     val calDfHz0: Double,
+    val calDfHz: DoubleArray,
+    val calPhaseDeg: DoubleArray,
+    val calSnrPerNode: DoubleArray,
     val hasStaticCal: Boolean,
     val floorDeltaDb: Float,
     val sigAz: SignalAzimuth?,
@@ -83,6 +86,7 @@ data class ArraySnapshot(
     val beaconStatus: String,
     val beaconHealth: LinkHealth,
     val beaconEnabled: Boolean,
+    val beaconFreqHz: Long,
     val beaconVgaDb: Int,
     val beaconTxMbps: Float,
     val beaconTrimHz: Long,
@@ -90,6 +94,7 @@ data class ArraySnapshot(
     val beaconHunting: Boolean,
     val huntStatus: String,
     val audioMuted: Boolean,
+    val remoteUrls: List<String>,
 )
 
 /** Background phased-array engine driving Simulator or Live BLE/TCP nodes + HackRF Beacon + CW Audio. */
@@ -113,7 +118,25 @@ class ArrayEngine(
     @Volatile var huntStatus: String = ""
         private set
     @Volatile var onBeaconPpmSaved: ((Double) -> Unit)? = null
+    @Volatile var remoteUrlsProvider: (() -> List<String>)? = null
     private var huntThread: Thread? = null
+
+    private val eventLock = Any()
+    private val eventLog = ArrayDeque<Pair<Long, String>>(128)
+    private var prevRefLocked = false
+
+    fun recordEvent(msg: String) {
+        val now = System.currentTimeMillis()
+        synchronized(eventLock) {
+            if (eventLog.size >= 120) eventLog.removeFirst()
+            eventLog.addLast(now to msg)
+        }
+        Log.i("HiramPhased", msg)
+    }
+
+    fun getEventsSnapshot(): List<Pair<Long, String>> = synchronized(eventLock) {
+        eventLog.toList()
+    }
 
     private val liveLinks = CopyOnWriteArrayList<RadioNodeLink>()
     private var nodeTels = MutableList(5) { NodeTelemetry("Sim R${it + 1}") }
@@ -314,7 +337,7 @@ class ArrayEngine(
                             beaconPpm = ppm
                             onBeaconPpmSaved?.invoke(ppm)
                             huntStatus = "LOCKED! trim ${"%+d".format(centeredTrim)} Hz (${"%+.1f".format(ppm)} ppm)"
-                            Log.i("HiramPhased", "Beacon LOCKED centeredTrim=$centeredTrim Hz (${"%.1f".format(ppm)} ppm)")
+                            recordEvent("Beacon LOCKED centeredTrim=$centeredTrim Hz (${"%.1f".format(ppm)} ppm)")
                             found = true
                             break
                         }
@@ -523,7 +546,7 @@ class ArrayEngine(
                     beaconPpm = ppm
                     onBeaconPpmSaved?.invoke(ppm)
                     synchronized(dspLock) { dsp.resetRefHistory() }
-                    Log.i("HiramPhased", "Beacon AFC nudge=${-adj} Hz -> trim=${beacon.txTrimHz} Hz (${"%.1f".format(ppm)} ppm)")
+                    recordEvent("Beacon AFC nudge=${-adj} Hz -> trim=${beacon.txTrimHz} Hz (${"%.1f".format(ppm)} ppm)")
                 }
             }
 
@@ -702,6 +725,9 @@ class ArrayEngine(
             refLocked = dsp.refLocked,
             calSnrDb = dsp.calSnrDb,
             calDfHz0 = dsp.calDfHz.getOrElse(0) { 0.0 },
+            calDfHz = dsp.calDfHz.copyOf(),
+            calPhaseDeg = DoubleArray(dsp.calPhaseRad.size) { Math.toDegrees(dsp.calPhaseRad[it]) },
+            calSnrPerNode = dsp.calSnrPerNode.copyOf(),
             hasStaticCal = dsp.hasStaticCal(),
             floorDeltaDb = dsp.floorDeltaDb,
             sigAz = dsp.sigAz,
@@ -723,6 +749,7 @@ class ArrayEngine(
                 else -> LinkHealth.OFFLINE
             },
             beaconEnabled = beacon.enabled,
+            beaconFreqHz = beacon.currentFreqHz,
             beaconVgaDb = beacon.vgaDb,
             beaconTxMbps = beacon.txMbps,
             beaconTrimHz = beacon.txTrimHz,
@@ -730,11 +757,20 @@ class ArrayEngine(
             beaconHunting = beaconHunting,
             huntStatus = huntStatus,
             audioMuted = audio.muted,
+            remoteUrls = remoteUrlsProvider?.invoke() ?: emptyList(),
         )
     }
 
     private fun publishSnapshot() {
         val snap = buildSnapshot()
+        if (snap.refLocked != prevRefLocked) {
+            prevRefLocked = snap.refLocked
+            if (snap.refLocked) {
+                recordEvent("Ref Lock ACQUIRED (${"%.1f".format(snap.calSnrDb)} dB, df0=${"%+.1f".format(snap.calDfHz0)} Hz)")
+            } else if (snap.refTrack) {
+                recordEvent("Ref Lock lost (${"%.1f".format(snap.calSnrDb)} dB)")
+            }
+        }
         snapshot = snap
         onSnapshot?.invoke(snap)
     }

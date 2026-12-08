@@ -161,5 +161,76 @@ class PhasedDspAndProtocolTest {
         assertTrue("divergent crystals must still lock (snr=${dsp2.calSnrDb})", dsp2.refLocked)
         assertTrue("df0 ~-20 Hz (${dsp2.calDfHz[0]})", abs(dsp2.calDfHz[0] - (-20.0)) < 1.5)
         assertTrue("df1 ~+20 Hz (${dsp2.calDfHz[1]})", abs(dsp2.calDfHz[1] - 20.0) < 1.5)
+        assertTrue("per-node SNR populated for both nodes", dsp2.calSnrPerNode[0] > 10.0 && dsp2.calSnrPerNode[1] > 10.0)
+    }
+
+    @Test
+    fun remoteSnapshotSerializesPerNodeTelemetryAndCompactMode() {
+        val snap = org.hiram.phased.engine.ArraySnapshot(
+            isLive = true,
+            freqHz = 14_030_000,
+            centerHz = 1200,
+            rateHz = 250,
+            agcLevel = 10,
+            mode = CombineMode.SteerNull,
+            polarMode = PolarMode.Beam,
+            mrcTarget = MrcTarget.Cursor,
+            layout = ArrayLayout.Polygon,
+            mode3d = false,
+            steerAzDeg = 45.0,
+            steerElDeg = 15.0,
+            nullAzDeg = 155.0,
+            nullElDeg = 0.0,
+            manualPhaseDeg = 0.0,
+            manualGainDb = 0.0,
+            spacingM = 14.0,
+            cwOffsetHz = 35.0,
+            cwPitchHz = 700.0,
+            refTrack = true,
+            refOffsetHz = -60.0,
+            refLocked = true,
+            calSnrDb = 23.4,
+            calDfHz0 = -2.5,
+            calDfHz = doubleArrayOf(-2.5, 11.0),
+            calPhaseDeg = doubleArrayOf(0.0, 34.5),
+            calSnrPerNode = doubleArrayOf(24.1, 23.4),
+            hasStaticCal = false,
+            floorDeltaDb = -4.2f,
+            sigAz = SignalAzimuth.Unambiguous(120f),
+            patternDb = FloatArray(72) { -3f },
+            rdfNorm = FloatArray(72) { 0.5f },
+            elPatternDb = FloatArray(19) { -2f },
+            elRdfNorm = FloatArray(19) { 0.4f },
+            specRefDb = FloatArray(256) { -50f },
+            specCombDb = FloatArray(256) { -54f },
+            elementsXyz = listOf(Vec3(0.0, 0.0, 0.0), Vec3(14.0, 0.0, 0.0)),
+            effectiveSpacingM = 14.0,
+            effectiveDzM = 0.0,
+            nodes = listOf(
+                org.hiram.phased.engine.NodeTelemetry("ble:6B:08:E8", status = "Streaming", rssiDbm = -72, packets = 100, rms = 0.35f),
+                org.hiram.phased.engine.NodeTelemetry("ble:11:22:33", status = "Streaming", rssiDbm = -68, packets = 99, rms = 0.31f),
+            ),
+            beaconStatus = "HackRF TX 14.031812 MHz (VGA 8 dB)",
+            beaconHealth = org.hiram.phased.engine.LinkHealth.ONLINE,
+            beaconEnabled = true,
+            beaconFreqHz = 14_031_812L,
+            beaconVgaDb = 8,
+            beaconTxMbps = 4.01f,
+            beaconTrimHz = 672L,
+            beaconPpm = 47.9,
+            beaconHunting = false,
+            huntStatus = "LOCKED!",
+            audioMuted = true,
+            remoteUrls = listOf("http://192.168.0.167:8765"),
+        )
+        val fullJson = org.hiram.phased.remote.RemoteControlServer.snapshotToJson(snap, compact = false)
+        assertTrue(fullJson.contains("\"calPhaseDeg\":34.5"))
+        assertTrue(fullJson.contains("\"calDfHz\":11.00"))
+        assertTrue(fullJson.contains("\"specCombDb\":["))
+        assertTrue(fullJson.contains("\"http://192.168.0.167:8765\""))
+
+        val compactJson = org.hiram.phased.remote.RemoteControlServer.snapshotToJson(snap, compact = true)
+        assertTrue(compactJson.contains("\"refLocked\":true"))
+        assertFalse(compactJson.contains("\"specCombDb\""))
     }
 }

@@ -33,6 +33,7 @@ import org.hiram.phased.engine.ArrayEngine
 import org.hiram.phased.engine.ArraySnapshot
 import org.hiram.phased.engine.LinkHealth
 import org.hiram.phased.link.*
+import org.hiram.phased.remote.RemoteControlServer
 import org.hiram.phased.ui.*
 
 class MainActivity : AppCompatActivity() {
@@ -41,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var audio: CwAudioPlayer
     private lateinit var engine: ArrayEngine
     private lateinit var bleScanner: BleScannerHelper
+    private lateinit var remoteServer: RemoteControlServer
 
     private var activeTab = 0
     private var scannedBle: List<ScannedBleRadio> = emptyList()
@@ -80,6 +82,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var agcLabel: TextView
     private lateinit var agcSeek: SeekBar
     private lateinit var rateBtns: Map<Int, Button>
+    private lateinit var remoteSwitch: Switch
+    private lateinit var remoteUrlLabel: TextView
 
     // Beacon & Geometry tab views
     private lateinit var hackrfStatus: TextView
@@ -119,6 +123,29 @@ class MainActivity : AppCompatActivity() {
         restoreSessionSettings(prefs)
         engine.onBeaconPpmSaved = { ppm ->
             prefs.edit().putFloat("beacon_ppm", ppm.toFloat()).apply()
+        }
+        remoteServer = RemoteControlServer(
+            context = applicationContext,
+            engine = engine,
+            onRemoteStateChanged = {
+                runOnUiThread {
+                    syncControlsFromState()
+                    renderSnapshot(engine.snapshot)
+                }
+            },
+            onBleScan = { runOnUiThread { startBleScan() } },
+            onBleConnectAll = { runOnUiThread { connectScannedBle() } },
+            onBleDisconnect = {
+                runOnUiThread {
+                    getSharedPreferences("hiram_phased", Context.MODE_PRIVATE).edit().remove("saved_ble_macs").apply()
+                    bleScanStatus.text = "Live session stopped (saved radios cleared)."
+                    engine.setSimMode(5)
+                }
+            },
+        )
+        engine.remoteUrlsProvider = { remoteServer.getLocalUrls() }
+        if (prefs.getBoolean("remote_server_enabled", true)) {
+            remoteServer.start()
         }
 
         setContentView(buildRootUi())
@@ -261,6 +288,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         bleScanner.stopScan()
+        remoteServer.stop()
         try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
         engine.stop()
     }
@@ -574,6 +602,36 @@ class MainActivity : AppCompatActivity() {
         box.addView(bleScanStatus)
         bleScannedList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(bleScannedList)
+
+        // Remote Web Control Head (self-hosted HTTP + JSON + SSE on port 8765)
+        box.addView(makeSectionTitle("REMOTE WEB CONTROL HEAD (HTTP / SSE)"))
+        val remRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        remRow.addView(TextView(this).apply {
+            text = "Host Web UI & JSON/SSE API (:8765)"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+        })
+        remoteSwitch = Switch(this).apply {
+            isChecked = remoteServer.isRunning
+            setOnCheckedChangeListener { _, checked ->
+                getSharedPreferences("hiram_phased", Context.MODE_PRIVATE)
+                    .edit().putBoolean("remote_server_enabled", checked).apply()
+                if (checked) remoteServer.start() else remoteServer.stop()
+                renderSnapshot(engine.snapshot)
+            }
+        }
+        remRow.addView(remoteSwitch)
+        box.addView(remRow)
+        remoteUrlLabel = makeLabel("Open in browser or curl /api/state: (checking interfaces...)").apply {
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.rgb(125, 211, 252))
+            setTextIsSelectable(true)
+        }
+        box.addView(remoteUrlLabel)
 
         // Optional TCP (Wi-Fi HaLow / Remote Bridge)
         box.addView(makeSectionTitle("TCP BRIDGES (WI-FI HALOW / MINI1 / RONALD)"))
@@ -929,6 +987,13 @@ class MainActivity : AppCompatActivity() {
         if (activeTab == 1) {
             rateBtns.forEach { (r, btn) -> styleChip(btn, s.rateHz == r, Color.rgb(2, 132, 199)) }
             agcLabel.text = "SI4732 RF Attenuation: ${s.agcLevel}/10 (raise if CLIP)"
+            if (remoteSwitch.isChecked != remoteServer.isRunning) remoteSwitch.isChecked = remoteServer.isRunning
+            val urls = s.remoteUrls
+            remoteUrlLabel.text = when {
+                !remoteServer.isRunning -> "Remote Control Head: OFF"
+                urls.isEmpty() -> "Listening on :${remoteServer.port} (waiting for Wi-Fi / tether / Tailscale IP)"
+                else -> urls.joinToString("\n") { "UI: $it   (API: $it/api/state)" }
+            }
             renderNodeCards(s)
         }
 
@@ -960,6 +1025,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderLinkStrip(s: ArraySnapshot) {
         val sb = StringBuilder()
         sb.append(s.isLive).append('|').append(s.beaconHealth.ordinal).append('|').append(s.beaconHunting)
+            .append('|').append(remoteServer.isRunning).append('|').append(s.remoteUrls.size)
         if (s.isLive) {
             for (n in s.nodes) sb.append('|').append(n.health.ordinal).append(n.clipped)
         } else {
@@ -1024,6 +1090,15 @@ class MainActivity : AppCompatActivity() {
             else -> "HRF OFF"
         }
         addDotPill(bTxt, bCol, bCol) { selectTab(2) }
+
+        val webCol = when {
+            !remoteServer.isRunning -> Color.rgb(100, 116, 139)
+            s.remoteUrls.isNotEmpty() -> Color.rgb(56, 189, 248)
+            else -> Color.rgb(245, 158, 11)
+        }
+        addDotPill(if (remoteServer.isRunning) "WEB :${remoteServer.port}" else "WEB OFF", webCol, webCol) {
+            selectTab(1)
+        }
     }
 
     private fun renderNodeCards(s: ArraySnapshot) {

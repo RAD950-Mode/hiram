@@ -263,6 +263,7 @@ class PhasedDsp(nAntInit: Int = 5) {
     // Live outputs
     var calDfHz: DoubleArray = DoubleArray(nAnt)
     var calPhaseRad: DoubleArray = DoubleArray(nAnt)
+    var calSnrPerNode: DoubleArray = DoubleArray(nAnt)
     var calSnrDb: Double = 0.0
     var refLocked: Boolean = false
     /** When true (during Auto-Find Beacon sweep), scan the entire Nyquist passband; otherwise ±35 Hz around refOffsetHz. */
@@ -292,6 +293,7 @@ class PhasedDsp(nAntInit: Int = 5) {
             noiseSense = BooleanArray(n)
             calDfHz = DoubleArray(n)
             calPhaseRad = DoubleArray(n)
+            calSnrPerNode = DoubleArray(n)
             staticCalRad = DoubleArray(n)
             nbLpf = Array(n) { C64.ZERO }
             nbR0k = Array(n) { C64.ONE }
@@ -592,6 +594,7 @@ class PhasedDsp(nAntInit: Int = 5) {
 
                 lockFreqs[k] = bestFreq
                 calDfHz[k] = bestFreq - refOffsetHz
+                calSnrPerNode[k] = bestSnr
                 sumRef[k] = bestSum
                 if (bestSnr < minSnr) minSnr = bestSnr
             }
@@ -623,6 +626,7 @@ class PhasedDsp(nAntInit: Int = 5) {
         } else {
             refLocked = false
             calSnrDb = 0.0
+            calSnrPerNode.fill(0.0)
             resetRefHistory()
             for (k in 1 until m) {
                 val sc = staticCalRad.getOrElse(k) { 0.0 }
