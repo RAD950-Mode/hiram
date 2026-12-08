@@ -821,7 +821,7 @@ struct HiramPhasedApp {
     walk_store: Arc<Mutex<walk::WalkStore>>,
     walk_port: u16,
     audio: AudioEngine,
-    port_inputs: [String; 4],
+    port_inputs: [String; 8],
     scan_rx: Option<std::sync::mpsc::Receiver<Vec<String>>>,
     scan_status: String,
     input_devices: Vec<String>,
@@ -872,12 +872,7 @@ impl HiramPhasedApp {
         input_devices.extend(audio::list_input_devices());
         let mut output_devices = vec!["(Default)".to_string()];
         output_devices.extend(audio::list_output_devices());
-        let port_inputs = [
-            cli.ports.first().cloned().unwrap_or_default(),
-            cli.ports.get(1).cloned().unwrap_or_default(),
-            cli.ports.get(2).cloned().unwrap_or_default(),
-            cli.ports.get(3).cloned().unwrap_or_default(),
-        ];
+        let port_inputs = std::array::from_fn(|i| cli.ports.get(i).cloned().unwrap_or_default());
         Self {
             tab: AppTab::Operate,
             tx,
@@ -2093,7 +2088,7 @@ impl HiramPhasedApp {
                             });
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new("Simulator:").color(egui::Color32::from_rgb(148, 163, 184)));
-                                for n_sim in [2usize, 3, 4] {
+                                for n_sim in [2usize, 3, 4, 5, 8] {
                                     if ui.small_button(format!("Sim {n_sim}")).clicked() {
                                         let _ = self.tx.send(WorkerCmd::SetSim(n_sim));
                                     }
@@ -2104,24 +2099,26 @@ impl HiramPhasedApp {
                             }
 
                             ui.add_space(4.0);
-                            egui::Grid::new("node_ports_grid")
-                                .num_columns(2)
-                                .spacing([8.0, 6.0])
-                                .show(ui, |ui| {
-                                    for (i, port) in self.port_inputs.iter_mut().enumerate() {
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(format!("R{}", i + 1)).monospace().strong());
-                                            ui.add(
-                                                egui::TextEdit::singleline(port)
-                                                    .desired_width(126.0)
-                                                    .hint_text("/dev/ttyUSB* or tcp:"),
-                                            );
-                                        });
-                                        if i % 2 == 1 {
-                                            ui.end_row();
-                                        }
-                                    }
+                            let col_w = ((ui.available_width() - 62.0) * 0.5).clamp(110.0, 220.0);
+                            for row in 0..4 {
+                                let i0 = row * 2;
+                                let i1 = i0 + 1;
+                                ui.horizontal(|ui| {
+                                    ui.label(egui::RichText::new(format!("R{}", i0 + 1)).monospace().strong());
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.port_inputs[i0])
+                                            .desired_width(col_w)
+                                            .hint_text("/dev/ttyUSB* or tcp:"),
+                                    );
+                                    ui.add_space(6.0);
+                                    ui.label(egui::RichText::new(format!("R{}", i1 + 1)).monospace().strong());
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut self.port_inputs[i1])
+                                            .desired_width(col_w)
+                                            .hint_text("/dev/ttyUSB* or tcp:"),
+                                    );
                                 });
+                            }
 
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
@@ -2603,7 +2600,7 @@ impl eframe::App for HiramPhasedApp {
                 for slot in &mut self.port_inputs {
                     slot.clear();
                 }
-                for (i, p) in found.iter().take(4).enumerate() {
+                for (i, p) in found.iter().take(8).enumerate() {
                     self.port_inputs[i] = p.clone();
                 }
                 if found.is_empty() {
