@@ -183,7 +183,7 @@ class UsbSerialPort private constructor(
                 throw IOException("Failed to configure ${chip.displayName} at $baudRate baud: ${e.message}", e)
             }
 
-            val pktIn = epIn.maxPacketSize.coerceIn(64, 512)
+            val pktIn = epIn.maxPacketSize.coerceIn(32, 512)
             return UsbSerialPort(conn, dataIface, epIn, epOut, chip, pktIn)
         }
 
@@ -217,6 +217,7 @@ class UsbSerialPort private constructor(
             if (r1 < 0 || r2 < 0) throw IOException("CH340 baud setup failed ($r1, $r2)")
             // Modem control: DTR/RTS inactive (active-low bits 5 & 6)
             conn.controlTransfer(reqOut, 0xA4, 0x00FF, 0, null, 0, 500)
+            try { Thread.sleep(20) } catch (_: InterruptedException) {}
         }
 
         private fun configureCp210x(conn: UsbDeviceConnection, iface: Int, baudRate: Int) {
@@ -289,15 +290,23 @@ class UsbSerialPort private constructor(
         }
     }
 
-    private val rxScratch = ByteArray(maxPacketIn.coerceAtLeast(256))
+    private val rxScratch = ByteArray(maxPacketIn.coerceAtLeast(64))
 
     override fun write(data: ByteArray, timeoutMs: Int) {
+        val maxOut = epOut.maxPacketSize.coerceIn(16, 512)
         var off = 0
+        var zeroTries = 0
         while (off < data.size) {
-            val chunkLen = (data.size - off).coerceAtMost(epOut.maxPacketSize.coerceAtLeast(64))
+            val chunkLen = (data.size - off).coerceAtMost(maxOut)
             val chunk = if (off == 0 && chunkLen == data.size) data else data.copyOfRange(off, off + chunkLen)
             val n = conn.bulkTransfer(epOut, chunk, chunk.size, timeoutMs)
             if (n < 0) throw IOException("USB serial write failed at offset $off/${data.size}")
+            if (n == 0) {
+                if (++zeroTries > 5) throw IOException("USB serial write stalled at offset $off/${data.size}")
+                try { Thread.sleep(5) } catch (_: InterruptedException) {}
+                continue
+            }
+            zeroTries = 0
             off += n
         }
     }

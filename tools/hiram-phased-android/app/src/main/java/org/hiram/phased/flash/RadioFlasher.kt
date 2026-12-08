@@ -150,20 +150,16 @@ class RadioFlasher(
             val chunk = port.readAvailable(rem)
             if (chunk.isNotEmpty()) {
                 buf.write(chunk)
-                var arr = buf.toByteArray()
+                val arr = buf.toByteArray()
                 var pos = 0
                 while (arr.size - pos >= 9) {
                     val aa = indexOfByte(arr, 0xAA.toByte(), pos)
                     if (aa < 0) {
-                        buf.reset()
+                        pos = arr.size
                         break
                     }
                     pos = aa
-                    if (arr.size - pos < 9) {
-                        buf.reset()
-                        buf.write(arr, pos, arr.size - pos)
-                        break
-                    }
+                    if (arr.size - pos < 9) break
                     if (arr[pos + 8] == 0x55.toByte()) {
                         val gotCrc = ((arr[pos + 6].toInt() and 0xFF) shl 8) or (arr[pos + 7].toInt() and 0xFF)
                         val expCrc = crc16Xmodem(arr, pos + 1, 5)
@@ -172,6 +168,10 @@ class RadioFlasher(
                         }
                     }
                     pos++
+                }
+                buf.reset()
+                if (pos < arr.size) {
+                    buf.write(arr, pos, arr.size - pos)
                 }
             }
         }
@@ -184,14 +184,15 @@ class RadioFlasher(
         seq: Int = 0,
         data: ByteArray = ByteArray(0),
         timeoutMs: Long = 2000L,
-        tries: Int = 3,
+        tries: Int = 4,
     ): Int? {
         val pkt = buildBootFrame(cmd, seq, data)
-        repeat(tries) {
+        repeat(tries) { attempt ->
+            if (attempt > 0) sleepMs(40)
             port.resetInputBuffer()
             port.write(pkt)
             val r = readBootReply(port, timeoutMs)
-            if (r != null && r.second != 0xE1) {
+            if (r != null && r.first == cmd && r.second != 0xE1) {
                 return r.second
             }
         }
@@ -332,47 +333,55 @@ class RadioFlasher(
             lastSendMs = nowMs()
         }
 
-        fun ask(ty: Byte, payload: ByteArray = ByteArray(0), timeoutMs: Long = 4000L): Pair<Int, ByteArray> {
-            seq = (seq + 1) and 0xFF
-            val mySeq = seq
-            val wire = HiramProtocol.buildWireFrame(ty, mySeq, payload)
-            // If quiet >= 5s, leading 0x00 re-claims the cable (buildWireFrame already starts with 0x00!)
-            port.write(wire)
-            lastSendMs = nowMs()
-
+        fun ask(ty: Byte, payload: ByteArray = ByteArray(0), timeoutMs: Long = 4000L, tries: Int = 3): Pair<Int, ByteArray> {
             val wantType = (ty.toInt() and 0xFF) or 0x80
-            val deadline = nowMs() + timeoutMs
-            while (nowMs() < deadline) {
-                val rem = (deadline - nowMs()).coerceIn(1L, 30L).toInt()
-                val chunk = port.readAvailable(rem)
-                if (chunk.isNotEmpty()) {
-                    rxBuf.write(chunk)
-                    while (true) {
-                        val arr = rxBuf.toByteArray()
-                        val zeroIdx = indexOfByte(arr, 0, 0)
-                        if (zeroIdx < 0) break
-                        val rawFrame = arr.copyOfRange(0, zeroIdx)
-                        rxBuf.reset()
-                        if (zeroIdx + 1 < arr.size) {
-                            rxBuf.write(arr, zeroIdx + 1, arr.size - (zeroIdx + 1))
-                        }
-                        if (rawFrame.isEmpty()) continue
-                        val dec = HiramProtocol.cobsDecode(rawFrame) ?: continue
-                        if (dec.size < 5) continue
-                        val bodyLen = dec.size - 2
-                        val gotCrc = (dec[bodyLen].toInt() and 0xFF) or ((dec[bodyLen + 1].toInt() and 0xFF) shl 8)
-                        if (gotCrc != HiramProtocol.crc16Ccitt(dec, 0, bodyLen)) continue
-                        val rxTy = dec[0].toInt() and 0xFF
-                        val rxSeq = dec[1].toInt() and 0xFF
-                        if (rxTy == wantType && rxSeq == mySeq) {
-                            val status = dec[2].toInt() and 0xFF
-                            val rest = if (bodyLen > 3) dec.copyOfRange(3, bodyLen) else ByteArray(0)
-                            return status to rest
+            var lastErr: IOException? = null
+            repeat(tries.coerceAtLeast(1)) { attempt ->
+                if (attempt > 0) {
+                    sleepMs(50)
+                    port.resetInputBuffer()
+                    rxBuf.reset()
+                }
+                seq = (seq + 1) and 0xFF
+                val mySeq = seq
+                val wire = HiramProtocol.buildWireFrame(ty, mySeq, payload)
+                port.write(wire)
+                lastSendMs = nowMs()
+
+                val deadline = nowMs() + timeoutMs
+                while (nowMs() < deadline) {
+                    val rem = (deadline - nowMs()).coerceIn(1L, 30L).toInt()
+                    val chunk = port.readAvailable(rem)
+                    if (chunk.isNotEmpty()) {
+                        rxBuf.write(chunk)
+                        while (true) {
+                            val arr = rxBuf.toByteArray()
+                            val zeroIdx = indexOfByte(arr, 0, 0)
+                            if (zeroIdx < 0) break
+                            val rawFrame = arr.copyOfRange(0, zeroIdx)
+                            rxBuf.reset()
+                            if (zeroIdx + 1 < arr.size) {
+                                rxBuf.write(arr, zeroIdx + 1, arr.size - (zeroIdx + 1))
+                            }
+                            if (rawFrame.isEmpty()) continue
+                            val dec = HiramProtocol.cobsDecode(rawFrame) ?: continue
+                            if (dec.size < 5) continue
+                            val bodyLen = dec.size - 2
+                            val gotCrc = (dec[bodyLen].toInt() and 0xFF) or ((dec[bodyLen + 1].toInt() and 0xFF) shl 8)
+                            if (gotCrc != HiramProtocol.crc16Ccitt(dec, 0, bodyLen)) continue
+                            val rxTy = dec[0].toInt() and 0xFF
+                            val rxSeq = dec[1].toInt() and 0xFF
+                            if (rxTy == wantType && rxSeq == mySeq) {
+                                val status = dec[2].toInt() and 0xFF
+                                val rest = if (bodyLen > 3) dec.copyOfRange(3, bodyLen) else ByteArray(0)
+                                return status to rest
+                            }
                         }
                     }
                 }
+                lastErr = IOException("Timeout waiting for Ferrite Link reply to 0x%02X".format(Locale.US, ty.toInt() and 0xFF))
             }
-            throw IOException("Timeout waiting for Ferrite Link reply to 0x%02X".format(Locale.US, ty.toInt() and 0xFF))
+            throw lastErr ?: IOException("Ferrite Link request failed")
         }
     }
 
@@ -394,6 +403,9 @@ class RadioFlasher(
         val basePct = if (partsOnly) 5 else 80
         onProgress(FlashProgress("Waiting for Radio", basePct, "Waiting for Ferrite Link after reboot..."))
         onLog("Waiting for Ferrite to start over USB cable to write ${pkg.spiParts.size} SPI parts...")
+        if (!partsOnly) {
+            sleepMs(1500)
+        }
 
         val link = SerialLinkClient(port)
         val helloPayload = byteArrayOf(
@@ -408,7 +420,7 @@ class RadioFlasher(
             if (cancelled.get()) throw IOException("Cancelled while waiting for radio reboot")
             try {
                 link.claimCable()
-                val (st, rest) = link.ask(LINK_HELLO, helloPayload, timeoutMs = 2000L)
+                val (st, rest) = link.ask(LINK_HELLO, helloPayload, timeoutMs = 2000L, tries = 1)
                 if (st == LINK_STATUS_OK && rest.size >= 4) {
                     val proto = rest[0].toInt() and 0xFF
                     if (proto != 1) {
