@@ -146,7 +146,7 @@ class RadioFlasher(
         val buf = ByteArrayOutputStream()
         val end = nowMs() + timeoutMs
         while (nowMs() < end) {
-            val rem = (end - nowMs()).coerceIn(1L, 25L).toInt()
+            val rem = (end - nowMs()).coerceIn(1L, 50L).toInt()
             val chunk = port.readAvailable(rem)
             if (chunk.isNotEmpty()) {
                 buf.write(chunk)
@@ -185,16 +185,36 @@ class RadioFlasher(
         data: ByteArray = ByteArray(0),
         timeoutMs: Long = 2000L,
         tries: Int = 4,
+        onLog: ((String) -> Unit)? = null,
     ): Int? {
         val pkt = buildBootFrame(cmd, seq, data)
+        var prevTimedOut = false
         repeat(tries) { attempt ->
             if (attempt > 0) sleepMs(40)
             port.resetInputBuffer()
             port.write(pkt)
             val r = readBootReply(port, timeoutMs)
-            if (r != null && r.first == cmd && r.second != 0xE1) {
+            if (r == null) {
+                prevTimedOut = true
+                onLog?.invoke("Bootloader timeout on cmd 0x%02X seq=$seq (attempt ${attempt + 1}/$tries)".format(Locale.US, cmd))
+                return@repeat
+            }
+            if (r.first == cmd) {
+                if (r.second == 0xE1) {
+                    prevTimedOut = false
+                    onLog?.invoke("Bootloader CRC/frame retry on cmd 0x%02X seq=$seq (attempt ${attempt + 1}/$tries)".format(Locale.US, cmd))
+                    return@repeat
+                }
+                // If attempt 0 timed out because the 9-byte ACK was lost on USB-serial, the bootloader
+                // already wrote block `seq` and advanced expected_seq to `seq + 1`, so resending `seq`
+                // returns 0xE2 ("block out of order"). Continuing to `seq + 1` immediately verifies sync!
+                if (cmd == CMD_DATA && attempt > 0 && prevTimedOut && r.second == 0xE2) {
+                    onLog?.invoke("MCU block $seq ACK was lost (radio already advanced to ${seq + 1}) — continuing")
+                    return ACK
+                }
                 return r.second
             }
+            prevTimedOut = false
         }
         return null
     }
@@ -293,7 +313,7 @@ class RadioFlasher(
             val copyLen = (data.size - start).coerceAtMost(FfwPackage.BLOCK)
             System.arraycopy(data, start, blk, 0, copyLen)
 
-            val r = bootCommand(port, CMD_DATA, seq, blk, timeoutMs = 3000L, tries = 3)
+            val r = bootCommand(port, CMD_DATA, seq, blk, timeoutMs = 3000L, tries = 3, onLog = onLog)
             if (r != ACK) {
                 val reason = r?.let { BOOT_RESULTS[it] ?: "0x%02X".format(Locale.US, it) } ?: "no reply"
                 throw IOException("MCU block $seq/$blockCount failed ($reason); radio stays in bootloader — run Flash again")

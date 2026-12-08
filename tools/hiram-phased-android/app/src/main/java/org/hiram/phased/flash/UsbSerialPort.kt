@@ -10,8 +10,10 @@ import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
 import android.os.Build
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Abstraction over a byte-oriented serial port so [RadioFlasher] can run identically on
@@ -183,7 +185,7 @@ class UsbSerialPort private constructor(
                 throw IOException("Failed to configure ${chip.displayName} at $baudRate baud: ${e.message}", e)
             }
 
-            val pktIn = epIn.maxPacketSize.coerceIn(32, 512)
+            val pktIn = epIn.maxPacketSize.coerceIn(16, 512)
             return UsbSerialPort(conn, dataIface, epIn, epOut, chip, pktIn)
         }
 
@@ -290,7 +292,48 @@ class UsbSerialPort private constructor(
         }
     }
 
-    private val rxScratch = ByteArray(maxPacketIn.coerceAtLeast(64))
+    private val closed = AtomicBoolean(false)
+    private val rxLock = Object()
+    private val rxQueue = ByteArrayOutputStream(1024)
+    private val rxThread: Thread = Thread({
+        // Dedicated continuous bulk-IN reader using exact wMaxPacketSize (32 B on CH340).
+        // Avoids short-timeout bulkTransfer URB cancellations that drop in-flight 9-byte ACKs on Android xHCI.
+        val raw = ByteArray(maxPacketIn.coerceIn(16, 512))
+        while (!closed.get()) {
+            val n = try {
+                conn.bulkTransfer(epIn, raw, raw.size, 250)
+            } catch (_: Exception) {
+                if (closed.get()) break
+                -1
+            }
+            if (n > 0) {
+                synchronized(rxLock) {
+                    if (chip != UsbSerialChip.FTDI) {
+                        rxQueue.write(raw, 0, n)
+                    } else {
+                        // FTDI prepends 2 modem-status bytes to every maxPacketIn-sized USB packet
+                        var pos = 0
+                        val pkt = maxPacketIn.coerceAtLeast(64)
+                        while (pos < n) {
+                            val end = (pos + pkt).coerceAtMost(n)
+                            if (end - pos > 2) rxQueue.write(raw, pos + 2, end - pos - 2)
+                            pos = end
+                        }
+                    }
+                    // Cap unbounded growth if caller stops reading
+                    if (rxQueue.size() > 65536) {
+                        val cur = rxQueue.toByteArray()
+                        rxQueue.reset()
+                        rxQueue.write(cur, cur.size - 16384, 16384)
+                    }
+                    rxLock.notifyAll()
+                }
+            }
+        }
+    }, "HiramUsbSerialRx").apply {
+        isDaemon = true
+        start()
+    }
 
     override fun write(data: ByteArray, timeoutMs: Int) {
         val maxOut = epOut.maxPacketSize.coerceIn(16, 512)
@@ -312,39 +355,38 @@ class UsbSerialPort private constructor(
     }
 
     override fun readAvailable(timeoutMs: Int): ByteArray {
-        val n = conn.bulkTransfer(epIn, rxScratch, rxScratch.size, timeoutMs.coerceAtLeast(1))
-        if (n <= 0) return ByteArray(0)
-        if (chip != UsbSerialChip.FTDI) {
-            return rxScratch.copyOf(n)
-        }
-        // FTDI prepends 2 modem-status bytes to every maxPacketIn-sized USB packet
-        val out = ArrayList<Byte>(n)
-        var pos = 0
-        val pkt = maxPacketIn.coerceAtLeast(64)
-        while (pos < n) {
-            val end = (pos + pkt).coerceAtMost(n)
-            if (end - pos > 2) {
-                for (i in (pos + 2) until end) out.add(rxScratch[i])
+        val deadline = System.currentTimeMillis() + timeoutMs.coerceAtLeast(1)
+        synchronized(rxLock) {
+            while (rxQueue.size() == 0 && !closed.get()) {
+                val rem = deadline - System.currentTimeMillis()
+                if (rem <= 0L) break
+                try {
+                    rxLock.wait(rem)
+                } catch (_: InterruptedException) {
+                    break
+                }
             }
-            pos = end
+            if (rxQueue.size() == 0) return ByteArray(0)
+            val out = rxQueue.toByteArray()
+            rxQueue.reset()
+            return out
         }
-        return out.toByteArray()
     }
 
     override fun resetInputBuffer() {
         if (chip == UsbSerialChip.FTDI) {
             conn.controlTransfer(0x40, 0x00, 0x0001, iface.id + 1, null, 0, 200)
         }
-        // Drain any already-buffered USB packets quickly
-        for (i in 0 until 8) {
-            val n = conn.bulkTransfer(epIn, rxScratch, rxScratch.size, 2)
-            if (n <= 0) break
-            if (chip == UsbSerialChip.FTDI && n <= 2) break
+        synchronized(rxLock) {
+            rxQueue.reset()
         }
     }
 
     override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        synchronized(rxLock) { rxLock.notifyAll() }
         try { conn.releaseInterface(iface) } catch (_: Exception) {}
         try { conn.close() } catch (_: Exception) {}
+        try { rxThread.join(350) } catch (_: InterruptedException) {}
     }
 }

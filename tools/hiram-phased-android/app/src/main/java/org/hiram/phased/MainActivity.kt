@@ -1516,6 +1516,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun appendFlashLog(line: String) {
+        android.util.Log.i("RadioFlasher", line)
         val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         synchronized(flashLogLines) {
             flashLogLines.addLast("[$ts] $line")

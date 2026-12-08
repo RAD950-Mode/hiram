@@ -165,8 +165,8 @@ class FlashProtocolTest {
         }
 
         // Mock RT-950 bootloader + Ferrite Link v1 radio
-        val mock = MockRt950Transport(expectedPartAddr = 0x090000, expectedPartLen = part.size)
         var time = 0L
+        val mock = MockRt950Transport(expectedPartAddr = 0x090000, expectedPartLen = part.size) { time += it }
         val flasher = RadioFlasher(sleepMs = { time += it }, nowMs = { time })
         flasher.flash(mock, pkg)
 
@@ -180,10 +180,13 @@ class FlashProtocolTest {
     private class MockRt950Transport(
         private val expectedPartAddr: Int,
         private val expectedPartLen: Int,
+        private val advanceTime: (Long) -> Unit = {},
     ) : SerialTransport {
         private val rxQueue = ArrayDeque<ByteArray>()
         private var inLinkMode = false
         private var retriedBlock1 = false
+        private var droppedAckBlock2 = false
+        private var nextExpectedSeq = 0
         val flashedBlocks = LinkedHashMap<Int, ByteArray>()
         var endSeen = false
         val erasedSectors = HashSet<Int>()
@@ -220,10 +223,19 @@ class FlashProtocolTest {
                         RadioFlasher.CMD_DATA -> {
                             if (seq == 1 && !retriedBlock1) {
                                 retriedBlock1 = true
-                                rxQueue.addLast(bootReply(cmd, 0xE1)) // force retry!
+                                rxQueue.addLast(bootReply(cmd, 0xE1)) // force CRC retry!
+                            } else if (seq != nextExpectedSeq) {
+                                rxQueue.addLast(bootReply(cmd, 0xE2)) // exact RT-950 bootloader behavior!
                             } else {
                                 flashedBlocks[seq] = data.copyOfRange(6, 6 + len)
-                                rxQueue.addLast(bootReply(cmd, RadioFlasher.ACK))
+                                nextExpectedSeq = seq + 1
+                                if (seq == 2 && !droppedAckBlock2) {
+                                    // Simulate lost 9-byte ACK on USB: radio wrote block 2 & advanced to 3,
+                                    // so retry of block 2 receives 0xE2 and must recover cleanly!
+                                    droppedAckBlock2 = true
+                                } else {
+                                    rxQueue.addLast(bootReply(cmd, RadioFlasher.ACK))
+                                }
                             }
                         }
                         RadioFlasher.CMD_END -> {
@@ -304,8 +316,13 @@ class FlashProtocolTest {
             }
         }
 
-        override fun readAvailable(timeoutMs: Int): ByteArray =
-            if (rxQueue.isEmpty()) ByteArray(0) else rxQueue.removeFirst()
+        override fun readAvailable(timeoutMs: Int): ByteArray {
+            if (rxQueue.isEmpty()) {
+                advanceTime(timeoutMs.coerceAtLeast(1).toLong())
+                return ByteArray(0)
+            }
+            return rxQueue.removeFirst()
+        }
 
         override fun resetInputBuffer() {
             rxQueue.clear()
