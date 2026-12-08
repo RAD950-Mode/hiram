@@ -219,8 +219,11 @@ impl DongleWorker {
         if r.first().copied() != Some(0) {
             return Err(io::Error::new(io::ErrorKind::Other, format!("hci{} reset failed: {r:02X?}", self.dev_id)));
         }
-        let _ = self.cmd_sync(OP_SET_EVENT_MASK, &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F], Duration::from_secs(1))?;
-        let _ = self.cmd_sync(OP_LE_SET_EVENT_MASK, &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], Duration::from_secs(1))?;
+        // Let USB controller firmware finish clearing prior links/events after HCI_Reset
+        std::thread::sleep(Duration::from_millis(120));
+        while let Ok(Some(_)) = self.sock.read_packet(Duration::from_millis(5)) {}
+        let _ = self.cmd_sync(OP_SET_EVENT_MASK, &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F], Duration::from_secs(2))?;
+        let _ = self.cmd_sync(OP_LE_SET_EVENT_MASK, &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF], Duration::from_secs(2))?;
         if let Ok(b) = self.cmd_sync(OP_LE_READ_BUFFER_SIZE, &[], Duration::from_secs(1)) {
             if b.len() >= 4 && b[0] == 0 {
                 let l = u16::from_le_bytes([b[1], b[2]]) as usize;
@@ -586,12 +589,16 @@ impl DongleWorker {
 
             // 3. Advance connection / CCCD / handshake state machine
             if self.connecting_idx.is_none() {
+                let any_active = !self.handle_to_idx.is_empty();
                 for idx in 0..self.peers.len() {
                     if self.peers[idx].stage == PeerStage::Disconnected && now >= self.peers[idx].next_retry_at {
                         let t = self.peers[idx].target.clone();
                         let ce_min = 4u16;
                         let ce_max = if self.peers.len() <= 2 { 8 } else { 4 };
-                        let pkt = cmd_le_create_conn(t.mac, t.addr_type, self.ci_125, self.ci_125, 0, 200, ce_min, ce_max);
+                        // Use low-duty (15%) initiator scan while other radios are already streaming so
+                        // reconnect attempts never starve active TDMA connections!
+                        let (scan_int, scan_win) = if any_active { (0x00A0, 0x0018) } else { (0x0060, 0x0060) };
+                        let pkt = cmd_le_create_conn_ext(t.mac, t.addr_type, scan_int, scan_win, self.ci_125, self.ci_125, 0, 400, ce_min, ce_max);
                         if self.sock.write_packet(&pkt).is_ok() {
                             self.connecting_idx = Some(idx);
                             self.peers[idx].stage = PeerStage::Connecting;

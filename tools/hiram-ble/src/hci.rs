@@ -86,10 +86,13 @@ pub fn cmd_le_set_scan_enable(enable: bool, filter_dups: bool) -> Vec<u8> {
     build_cmd(OP_LE_SET_SCAN_ENABLE, &[u8::from(enable), u8::from(filter_dups)])
 }
 
-/// Build `HCI_LE_Create_Connection` with explicit CI (`units of 1.25 ms`) and CE length (`units of 0.625 ms`).
-pub fn cmd_le_create_conn(
+/// Build `HCI_LE_Create_Connection` with explicit scan duty, CI (`units of 1.25 ms`), and CE length (`units of 0.625 ms`).
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_le_create_conn_ext(
     peer_addr_le: [u8; 6],
     peer_addr_type: u8,
+    scan_interval_0625: u16,
+    scan_window_0625: u16,
     ci_min_125: u16,
     ci_max_125: u16,
     latency: u16,
@@ -98,8 +101,8 @@ pub fn cmd_le_create_conn(
     ce_max_0625: u16,
 ) -> Vec<u8> {
     let mut p = Vec::with_capacity(25);
-    p.extend_from_slice(&0x0060u16.to_le_bytes()); // scan interval 60 ms
-    p.extend_from_slice(&0x0060u16.to_le_bytes()); // scan window 60 ms (100% duty for fast connect)
+    p.extend_from_slice(&scan_interval_0625.to_le_bytes());
+    p.extend_from_slice(&scan_window_0625.to_le_bytes());
     p.push(0x00); // Initiator filter policy: use peer address
     p.push(peer_addr_type);
     p.extend_from_slice(&peer_addr_le);
@@ -111,6 +114,32 @@ pub fn cmd_le_create_conn(
     p.extend_from_slice(&ce_min_0625.to_le_bytes());
     p.extend_from_slice(&ce_max_0625.to_le_bytes());
     build_cmd(OP_LE_CREATE_CONN, &p)
+}
+
+/// Build `HCI_LE_Create_Connection` with 100% initiator scan duty (fastest when idle).
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_le_create_conn(
+    peer_addr_le: [u8; 6],
+    peer_addr_type: u8,
+    ci_min_125: u16,
+    ci_max_125: u16,
+    latency: u16,
+    supervision_10ms: u16,
+    ce_min_0625: u16,
+    ce_max_0625: u16,
+) -> Vec<u8> {
+    cmd_le_create_conn_ext(
+        peer_addr_le,
+        peer_addr_type,
+        0x0060,
+        0x0060,
+        ci_min_125,
+        ci_max_125,
+        latency,
+        supervision_10ms,
+        ce_min_0625,
+        ce_max_0625,
+    )
 }
 
 pub fn cmd_le_conn_update(
