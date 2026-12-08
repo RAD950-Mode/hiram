@@ -14,6 +14,8 @@
   const elPanafall = $("panafall-canvas");
   const elPanafallMeta = $("panafall-meta");
   const elPolar = $("polar-canvas");
+  const elGeom = $("geom-canvas");
+  const elElCut = $("elcut-canvas");
   const elSigAz = $("sig-az-label");
   const elPolarMode = $("btn-polar-mode");
   const elChkRef = $("chk-ref-track");
@@ -319,6 +321,182 @@
     ctx.fill();
   }
 
+  function drawGeometry(s) {
+    const ctx = elGeom.getContext("2d");
+    const w = elGeom.width;
+    const h = elGeom.height;
+    const cx = w * 0.5;
+    const cy = h * 0.52;
+
+    ctx.fillStyle = "#090e18";
+    ctx.fillRect(0, 0, w, h);
+
+    // Crosshairs & N/E labels
+    ctx.strokeStyle = "#1e293b";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, cy);
+    ctx.lineTo(w, cy);
+    ctx.moveTo(cx, 0);
+    ctx.lineTo(cx, h);
+    ctx.stroke();
+
+    const nodes = s.nodes || [];
+    if (!nodes.length) return;
+
+    let maxCoord = 5;
+    for (const n of nodes) {
+      maxCoord = Math.max(maxCoord, Math.abs(n.xM || 0), Math.abs(n.yM || 0));
+    }
+    const maxAbs = maxCoord * 1.35;
+    const scale = (Math.min(w, h) * 0.40) / maxAbs;
+
+    // Reference radius ring
+    const ringM = Math.max(2, Math.round(maxCoord));
+    ctx.strokeStyle = "#22314a";
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, ringM * scale, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Beam / Null direction vectors from center
+    const drawDir = (deg, color) => {
+      const a = (deg * Math.PI) / 180;
+      const len = Math.min(w, h) * 0.43;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + len * Math.sin(a), cy - len * Math.cos(a));
+      ctx.stroke();
+      ctx.setLineDash([]);
+    };
+    drawDir(s.steerAzDeg || 0, "rgba(56, 189, 248, 0.55)");
+    drawDir(s.nullAzDeg || 0, "rgba(239, 68, 68, 0.45)");
+
+    // Array polygon / line outline
+    ctx.strokeStyle = "rgba(56, 189, 248, 0.55)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    nodes.forEach((n, idx) => {
+      const x = cx + (n.xM || 0) * scale;
+      const y = cy - (n.yM || 0) * scale;
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    if (nodes.length >= 3 && s.layout !== "Line") ctx.closePath();
+    ctx.stroke();
+
+    // Center HackRF beacon / chair marker
+    ctx.fillStyle = "#e879f9";
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Element dots & labels
+    ctx.font = "11px ui-monospace, monospace";
+    ctx.textAlign = "left";
+    nodes.forEach((n, idx) => {
+      const x = cx + (n.xM || 0) * scale;
+      const y = cy - (n.yM || 0) * scale;
+      const z = Number(n.zM || 0);
+      ctx.fillStyle = n.noiseSense
+        ? "#f59e0b"
+        : s.mode3d && Math.abs(z) > 1
+        ? "#10b981"
+        : "#38bdf8";
+      ctx.beginPath();
+      ctx.arc(x, y, 6.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "#090e18";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      ctx.fillStyle = "#e2e8f0";
+      const lbl = s.mode3d ? `R${idx + 1}(${z >= 0 ? "+" : ""}${z.toFixed(0)}m)` : `R${idx + 1}`;
+      ctx.fillText(lbl, x + 9, y + 4);
+    });
+
+    // Axis & span annotations
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "11px ui-monospace, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("N", cx, 13);
+    ctx.textAlign = "right";
+    ctx.fillText("E", w - 6, cy - 4);
+    ctx.textAlign = "left";
+    const spanTxt = `Span: ${Number(s.effectiveSpacingM || 0).toFixed(1)}m${s.mode3d ? ` · ΔZ: ${Number(s.effectiveDzM || 0).toFixed(1)}m` : " (2D)"} · R=${ringM}m`;
+    ctx.fillText(spanTxt, 8, h - 7);
+  }
+
+  function drawElCut(s) {
+    if (!s.mode3d) return;
+    const ctx = elElCut.getContext("2d");
+    const w = elElCut.width;
+    const h = elElCut.height;
+    ctx.fillStyle = "#090e18";
+    ctx.fillRect(0, 0, w, h);
+
+    // 0..90 deg vertical grid (30°, 60°)
+    ctx.strokeStyle = "#1e293b";
+    ctx.lineWidth = 1;
+    for (const deg of [30, 60]) {
+      const x = (deg / 90) * w;
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
+      ctx.stroke();
+    }
+
+    const pat = s.elPatternDb || [];
+    if (pat.length >= 2) {
+      ctx.strokeStyle = "#10b981";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      for (let i = 0; i < pat.length; i++) {
+        const x = (i / (pat.length - 1)) * w;
+        const norm = Math.max(0, Math.min(1, (pat[i] + 30) / 30));
+        const y = (h - 14) * (1 - norm) + 4;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    const rdf = s.elRdfNorm || [];
+    if (rdf.length >= 2) {
+      ctx.strokeStyle = "rgba(251, 146, 60, 0.85)";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      for (let i = 0; i < rdf.length; i++) {
+        const x = (i / (rdf.length - 1)) * w;
+        const y = (h - 14) * (1 - Math.max(0, Math.min(1, rdf[i]))) + 4;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    }
+
+    const elX = ((s.polarMode === "Null" ? s.nullElDeg : s.steerElDeg) / 90) * w;
+    ctx.strokeStyle = s.polarMode === "Null" ? "#ef4444" : "#38bdf8";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(elX, 0);
+    ctx.lineTo(elX, h - 12);
+    ctx.stroke();
+
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "10px ui-monospace, monospace";
+    ctx.textAlign = "left";
+    ctx.fillText("0° (horz)", 4, h - 3);
+    ctx.textAlign = "center";
+    ctx.fillText("45°", w * 0.5, h - 3);
+    ctx.textAlign = "right";
+    ctx.fillText("90° (zenith)", w - 4, h - 3);
+  }
+
   function renderLinkDots(s) {
     elLinkDots.replaceChildren();
     (s.nodes || []).forEach((n, idx) => {
@@ -426,6 +604,8 @@
     renderLinkDots(s);
     drawPanafall(s);
     drawPolar(s);
+    drawGeometry(s);
+    drawElCut(s);
     renderNodesTable(s);
 
     // Active buttons

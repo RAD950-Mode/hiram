@@ -142,6 +142,7 @@
         <div class="slider-inline" id="el-row">
           <label for="el-range" id="el-label">Beam EL: 15°</label>
           <input id="el-range" type="range" min="0" max="90" step="1" value="15">
+          <canvas id="elcut-canvas" width="320" height="120"></canvas>
         </div>
       </div>
 
@@ -191,6 +192,7 @@
           <button type="button" class="btn btn-sm" data-layout="Polygon">POLYGON</button>
           <button type="button" class="btn btn-sm" data-layout="Gps">GPS</button>
         </div>
+        <canvas id="geom-canvas" width="320" height="240"></canvas>
         <div class="slider-inline">
           <label for="spacing-range" id="spacing-label">Spacing: 14.0 m</label>
           <input id="spacing-range" type="range" min="1" max="60" step="1" value="14">

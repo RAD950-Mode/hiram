@@ -365,6 +365,28 @@ body {
   touch-action: none;
 }
 
+#geom-canvas {
+  width: 100%;
+  max-width: 320px;
+  aspect-ratio: 4 / 3;
+  display: block;
+  margin: 8px auto 4px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #090e18;
+}
+
+#elcut-canvas {
+  width: 100%;
+  max-width: 320px;
+  height: 110px;
+  display: block;
+  margin: 6px auto 0;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: #090e18;
+}
+
 .mode-row {
   margin-top: 10px;
 }
