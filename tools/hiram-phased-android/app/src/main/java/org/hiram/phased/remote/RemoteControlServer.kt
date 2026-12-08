@@ -40,6 +40,7 @@ class RemoteControlServer(
     private val onBleScan: () -> Unit = {},
     private val onBleConnectAll: () -> Unit = {},
     private val onBleDisconnect: () -> Unit = {},
+    private val onTcpConnect: (List<String>) -> Unit = {},
     private val onFirmwareUploaded: (FfwPackage) -> Unit = {},
 ) {
     companion object {
@@ -517,6 +518,52 @@ class RemoteControlServer(
                 val half = engine.rateHz * 0.48
                 engine.updateDsp { cwOffsetHz = hz.coerceIn(-half, half) }
                 msg = "cwOffset ${"%.1f".format(Locale.US, engine.dsp.cwOffsetHz)} Hz"
+            }
+            "cw_pitch" -> {
+                val hz = obj.optDouble("hz", 700.0).coerceIn(300.0, 1200.0)
+                engine.updateDsp { cwPitchHz = hz }
+                msg = "cwPitch ${"%.0f".format(Locale.US, engine.dsp.cwPitchHz)} Hz"
+            }
+            "mrc_target" -> {
+                val name = obj.optString("target", "")
+                val mt = MrcTarget.values().firstOrNull { it.name.equals(name, ignoreCase = true) }
+                    ?: return "{\"ok\":false,\"error\":\"unknown mrc_target (Cursor|Azimuth)\"}"
+                engine.updateDsp { mrcTarget = mt }
+                msg = "mrcTarget ${mt.label}"
+                engine.recordEvent("Remote: $msg")
+            }
+            "manual" -> {
+                val ph = obj.optDouble("phase_deg", Double.NaN)
+                val gd = obj.optDouble("gain_db", Double.NaN)
+                engine.updateDsp {
+                    if (!ph.isNaN()) manualPhaseDeg = ph.coerceIn(-180.0, 180.0)
+                    if (!gd.isNaN()) manualGainDb = gd.coerceIn(-20.0, 20.0)
+                }
+                msg = "manual phase=${"%.0f".format(Locale.US, engine.dsp.manualPhaseDeg)}° gain=${"%.1f".format(Locale.US, engine.dsp.manualGainDb)} dB"
+            }
+            "node_z" -> {
+                val idx = obj.optInt("index", -1)
+                if (idx !in 0..7) return "{\"ok\":false,\"error\":\"index must be 0..7\"}"
+                val zVal = if (obj.isNull("z_m") || !obj.has("z_m")) null else obj.optDouble("z_m", Double.NaN).takeIf { !it.isNaN() }
+                engine.setNodeZOverride(idx, zVal)
+                msg = if (zVal == null) "R${idx + 1} Z -> GPS" else "R${idx + 1} Z -> ${"%.1f".format(Locale.US, zVal)} m"
+                engine.recordEvent("Remote: $msg")
+            }
+            "tcp_connect" -> {
+                val arr = obj.optJSONArray("specs")
+                val specs = ArrayList<String>()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        arr.optString(i, "").trim().takeIf { it.isNotEmpty() }?.let { specs.add(it) }
+                    }
+                } else {
+                    val raw = obj.optString("spec", "").trim()
+                    if (raw.isNotEmpty()) specs.addAll(raw.split(Regex("[\\s,]+")).filter { it.isNotEmpty() })
+                }
+                if (specs.isEmpty()) return "{\"ok\":false,\"error\":\"missing specs\"}"
+                onTcpConnect(specs)
+                msg = "connecting ${specs.size} TCP node(s)"
+                engine.recordEvent("Remote: $msg")
             }
             "ref_track" -> {
                 val on = obj.optBoolean("enabled", true)

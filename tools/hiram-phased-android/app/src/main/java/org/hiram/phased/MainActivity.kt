@@ -177,6 +177,9 @@ class MainActivity : AppCompatActivity() {
                     engine.setSimMode(5)
                 }
             },
+            onTcpConnect = { specs ->
+                runOnUiThread { connectTcpSpecs(specs) }
+            },
             onFirmwareUploaded = { pkg ->
                 runOnUiThread {
                     loadedFfw = pkg
@@ -974,9 +977,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun connectTcpSpecs() {
-        val specs = tcpInput.text.toString().trim().split(Regex("[\\s,]+")).filter { it.isNotEmpty() }
+    private fun connectTcpSpecs(specsOverride: List<String>? = null) {
+        val specs = specsOverride ?: tcpInput.text.toString().trim().split(Regex("[\\s,]+")).filter { it.isNotEmpty() }
         if (specs.isEmpty()) return
+        if (specsOverride != null) tcpInput.setText(specs.joinToString(" "))
         bleScanStatus.text = "Connecting ${specs.size} TCP node(s)..."
         Thread {
             val okNodes = specs.mapNotNull { spec ->

@@ -38,6 +38,20 @@
   const elEventCount = $("event-count");
   const elBtnAudio = $("btn-audio");
   const elBtnRec = $("btn-record");
+  const elTcpInput = $("tcp-input");
+  const elTrimInput = $("trim-input");
+  const elZNodeSel = $("z-node-sel");
+  const elZValInput = $("z-val-input");
+  const elCwPitch = $("cwpitch-range");
+  const elCwPitchLabel = $("cwpitch-label");
+  const elCwOff = $("cwoff-range");
+  const elCwOffLabel = $("cwoff-label");
+  const elManPhase = $("manphase-range");
+  const elManPhaseLabel = $("manphase-label");
+  const elManGain = $("mangain-range");
+  const elManGainLabel = $("mangain-label");
+  const elFfwFile = $("ffw-file");
+  const elFfwStatus = $("ffw-upload-status");
 
   let lastSnap = null;
   let recording = false;
@@ -424,6 +438,9 @@
     document.querySelectorAll("[data-layout]").forEach((b) => {
       b.classList.toggle("btn-active", b.dataset.layout === s.layout);
     });
+    document.querySelectorAll("[data-mrc]").forEach((b) => {
+      b.classList.toggle("btn-active", b.dataset.mrc === s.mrcTarget);
+    });
 
     const isBeam = s.polarMode !== "Null";
     elPolarMode.textContent = isBeam ? "BEAM STEER" : "NULL STEER";
@@ -457,6 +474,20 @@
       elChk3d.checked = Boolean(s.mode3d);
       elSpacing.value = String(Math.round(s.spacingM));
       elSpacingLabel.textContent = `Spacing: ${Number(s.spacingM).toFixed(1)} m (eff ${Number(s.effectiveSpacingM).toFixed(1)} m)`;
+      if (document.activeElement !== elTrimInput) {
+        elTrimInput.value = String(b.trimHz || 0);
+      }
+      elCwPitch.value = String(Math.round(s.cwPitchHz || 700));
+      elCwPitchLabel.textContent = `CW Audio Pitch: ${Math.round(s.cwPitchHz || 700)} Hz`;
+      const halfCw = Math.round(s.rateHz * 0.48);
+      elCwOff.min = String(-halfCw);
+      elCwOff.max = String(halfCw);
+      elCwOff.value = String(Math.round(s.cwOffsetHz || 0));
+      elCwOffLabel.textContent = `CW Offset: ${s.cwOffsetHz >= 0 ? "+" : ""}${Math.round(s.cwOffsetHz || 0)} Hz`;
+      elManPhase.value = String(Math.round(s.manualPhaseDeg || 0));
+      elManPhaseLabel.textContent = `Manual NCC-2 Phase: ${Math.round(s.manualPhaseDeg || 0)}°`;
+      elManGain.value = String(Number(s.manualGainDb || 0).toFixed(1));
+      elManGainLabel.textContent = `Manual NCC-2 Gain: ${Number(s.manualGainDb || 0).toFixed(1)} dB`;
     }
 
     const b = s.beacon || {};
@@ -564,7 +595,63 @@
 
   $("btn-ble-scan").addEventListener("click", () => sendCmd({ cmd: "ble_scan" }));
   $("btn-ble-conn").addEventListener("click", () => sendCmd({ cmd: "ble_connect_all" }));
-  $("btn-sim5").addEventListener("click", () => sendCmd({ cmd: "sim", n: 5 }));
+  $("btn-ble-disc").addEventListener("click", () => sendCmd({ cmd: "ble_disconnect" }));
+  document.querySelectorAll("[data-sim]").forEach((btn) => {
+    btn.addEventListener("click", () => sendCmd({ cmd: "sim", n: Number(btn.dataset.sim) }));
+  });
+  $("btn-tcp-conn").addEventListener("click", () => {
+    const spec = elTcpInput.value.trim();
+    if (spec) sendCmd({ cmd: "tcp_connect", spec });
+  });
+  $("btn-set-trim").addEventListener("click", () => {
+    const t = parseInt(elTrimInput.value, 10);
+    if (Number.isFinite(t)) sendCmd({ cmd: "beacon", trim_hz: t });
+  });
+  $("btn-set-z").addEventListener("click", () => {
+    const idx = Number(elZNodeSel.value);
+    const v = parseFloat(elZValInput.value);
+    if (Number.isFinite(v)) sendCmd({ cmd: "node_z", index: idx, z_m: v });
+  });
+  $("btn-clr-z").addEventListener("click", () => {
+    const idx = Number(elZNodeSel.value);
+    elZValInput.value = "";
+    sendCmd({ cmd: "node_z", index: idx, z_m: null });
+  });
+  document.querySelectorAll("[data-mrc]").forEach((btn) => {
+    btn.addEventListener("click", () => sendCmd({ cmd: "mrc_target", target: btn.dataset.mrc }));
+  });
+  wireRange(elCwPitch, (v) => sendCmd({ cmd: "cw_pitch", hz: v }), (v) => {
+    elCwPitchLabel.textContent = `CW Audio Pitch: ${Math.round(v)} Hz`;
+  });
+  wireRange(elCwOff, (v) => sendCmd({ cmd: "cw_offset", hz: v }), (v) => {
+    elCwOffLabel.textContent = `CW Offset: ${v >= 0 ? "+" : ""}${Math.round(v)} Hz`;
+  });
+  wireRange(elManPhase, (v) => sendCmd({ cmd: "manual", phase_deg: v }), (v) => {
+    elManPhaseLabel.textContent = `Manual NCC-2 Phase: ${Math.round(v)}°`;
+  });
+  wireRange(elManGain, (v) => sendCmd({ cmd: "manual", gain_db: v }), (v) => {
+    elManGainLabel.textContent = `Manual NCC-2 Gain: ${v.toFixed(1)} dB`;
+  });
+  $("btn-upload-ffw").addEventListener("click", async () => {
+    const file = elFfwFile.files && elFfwFile.files[0];
+    if (!file) {
+      elFfwStatus.textContent = "Pick a .ffw file first.";
+      return;
+    }
+    elFfwStatus.textContent = `Uploading ${file.name} (${Math.round(file.size / 1024)} KB)...`;
+    try {
+      const resp = await fetch("/api/firmware", { method: "POST", body: file });
+      const data = await resp.json();
+      if (data.ok) {
+        elFfwStatus.textContent = `Loaded on Moto: ${data.summary}`;
+        showToast(`Uploaded ${data.build}`);
+      } else {
+        elFfwStatus.textContent = `REFUSED: ${data.error || "invalid .ffw"}`;
+      }
+    } catch (err) {
+      elFfwStatus.textContent = `Upload error: ${err.message}`;
+    }
+  });
 
   elBtnAudio.addEventListener("click", () => {
     const nextMuted = lastSnap ? !lastSnap.audioMuted : false;
