@@ -526,15 +526,7 @@ class TcpRadioNode(private val spec: String) : RadioNodeLink {
             socket = s
             out = s.getOutputStream()
             val inp: InputStream = s.getInputStream()
-            // Query INFO (0x02) once for the radio's 5-char Crockford hardware ID (matches Phased screen & About)
-        if (radioId == null) {
-            val infoRes = askHandshakeFrame(HiramProtocol.FRAME_INFO, ByteArray(0), 2500)
-            if (infoRes != null && infoRes.first == 0) {
-                HiramProtocol.decodeShortRadioIdFromInfo(infoRes.second)?.let { radioId = it }
-            }
-        }
-
-        isReady = true
+            isReady = true
             statusText = "TCP Connected"
             sendRaw(HiramProtocol.buildHelloFrame(nextSeq()))
             sendRaw(HiramProtocol.buildInfoFrame(nextSeq()))
