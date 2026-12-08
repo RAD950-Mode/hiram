@@ -221,9 +221,12 @@ impl Term {
     #[inline(never)]
     fn run<S: ChannelStore>(&mut self, entry: usize, arg: i32, cx: &mut Cx<S>) {
         let mut seg = self.pg.v[V_PAGE];
+        let mut code = tpl::Code::BLANK;
         for _ in 0..2 {
             self.pg.v[V_CHAIN] = -1;
-            let Some(mut code) = tpl::Code::open(seg) else { return };
+            if !code.open_into(seg) {
+                return;
+            }
             self.vm(&mut code, entry, arg, cx, &mut W::new(&mut Null, self.cols));
             seg = self.pg.v[V_CHAIN];
             if seg < 0 {
@@ -262,6 +265,7 @@ impl Term {
 
     /// Each row whose text changed, while the sink has room: the program draws it once into a hash, and again
     /// into the sink when the hash isn't what was sent.
+    #[inline(never)]
     pub(super) fn draw<S: ChannelStore>(&mut self, app: &mut App, store: &S, dev: &Device, live: &LiveAll, out: &mut impl Sink) {
         if self.dirty == 0 {
             return;
@@ -269,7 +273,10 @@ impl Term {
         // the lib and the page through their windows, once a redraw (about once a second, and per key)
         // while the help shows, the page's help segment instead of the page
         let seg = self.pg.v[V_PAGE] + if self.pg.v[V_HELP] != 0 { NPAGES } else { 0 };
-        let Some(mut code) = tpl::Code::open(seg) else { return };
+        let mut code = tpl::Code::BLANK;
+        if !code.open_into(seg) {
+            return;
+        }
         let cx = &mut Cx { app, store, dev, live };
         self.vm(&mut code, tpl::E_PREP, 0, cx, &mut W::new(&mut Null, self.cols));
         for r in 0..self.rows {
@@ -387,7 +394,8 @@ impl Term {
                 self.0.extend_from_slice(b);
             }
         }
-        let mut code = tpl::Code::open(self.pg.v[V_PAGE]).unwrap();
+        let mut code = tpl::Code::BLANK;
+        assert!(code.open_into(self.pg.v[V_PAGE]));
         let mut v = V(std::vec::Vec::new());
         self.vm(&mut code, word, arg, &mut Cx { app, store, dev, live }, &mut W::new(&mut v, self.cols));
         v.0

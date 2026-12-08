@@ -1009,8 +1009,16 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         if self.deferred.get() {
             self.push(j)
         } else {
-            block(self.run(j))
+            self.run_blocking(j)
         }
+    }
+
+    /// Synchronous fallback used only before `storage::task` enables deferred execution (boot / host tests).
+    /// Kept cold and out-of-line so `submit()` never reserves `run()`'s ~5 KB future on the live UI stack.
+    #[cold]
+    #[inline(never)]
+    fn run_blocking(&self, j: Job) -> bool {
+        block(self.run(j))
     }
 
     // ---- settings and slots ----

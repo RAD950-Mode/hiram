@@ -414,8 +414,14 @@ impl Screen {
         each!(self, s => s.tick(app, live))
     }
 
+    #[inline(never)]
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        each!(self, s => s.render(app, lcd, cx))
+        // Keep each screen's render out-of-line so Screen::render never sums multiple variants' stack frames.
+        #[inline(never)]
+        fn call<V: View, P: Panel, S: ChannelStore>(s: V, app: &mut App, lcd: &mut P, cx: &Cx<S>) {
+            s.render(app, lcd, cx);
+        }
+        each!(self, s => call(s, app, lcd, cx))
     }
 
     pub(crate) fn hints(self, app: &App) -> Hints {

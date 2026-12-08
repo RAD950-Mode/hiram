@@ -55,6 +55,7 @@ const HEARD_BASE: i32 = 284;
 const BOX: (i32, i32, i32, i32) = (8, 74, 224, 96);
 
 /// Low Power Mode's home, on the panel.
+#[inline(never)]
 pub(crate) fn render(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let live = cx.live;
     let a = app.active;

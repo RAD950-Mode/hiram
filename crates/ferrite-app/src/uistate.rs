@@ -547,7 +547,11 @@ fn describe<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         }
     }
     if !d.bare {
-        body(app, cx, d);
+        if app.screen == screens::Screen::Home {
+            body_home(app, cx, d);
+        } else {
+            body(app, cx, d);
+        }
     }
     if let Some(l) = d.ln() {
         l.push(b"hints");
@@ -596,18 +600,22 @@ fn table<S: ChannelStore>(app: &App, cx: &Cx<S>, t: &screens::table::Table<()>, 
     }
 }
 
+#[inline(never)]
+fn body_home<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
+    for s in 0..SLOTS as u8 {
+        card(app, cx, s, d);
+        bcast_line(app, cx, s, d);
+    }
+    aprs_card_line(app, cx, d);
+    aprs_sq_line(app, cx, d);
+}
+
 /// What each screen adds: the same values its `render` draws.
+#[inline(never)]
 fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
     use screens::*;
     match app.screen {
-        Screen::Home => {
-            for s in 0..SLOTS as u8 {
-                card(app, cx, s, d);
-                bcast_line(app, cx, s, d);
-            }
-            aprs_card_line(app, cx, d);
-            aprs_sq_line(app, cx, d);
-        }
+        Screen::Home => {}
         Screen::Quick(qk) => {
             if quick::fm_rows(app) {
                 // BCR-28, BCR-31: FM's own rows, then the saved stations and More
@@ -1494,6 +1502,7 @@ fn slot_word(l: &mut Line, s: u8) {
 /// with `priority=` (beside the state while C shares the VHF chip, APRS-21), `r1=` – `r3=` (the station rows as
 /// "call|age|distance"), `unread=` and `from=` (APRS-17.2.4), `fate=` (APRS-17.2.3), `bottom=` (the beacon row),
 /// `nofix=1` (APRS-17.2.5). The card line is near its room.
+#[inline(never)]
 fn aprs_card_line<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
     let Some(k) = app.aprs_card(cx.store.data()) else { return };
     let Some(l) = d.ln() else { return };
@@ -1521,6 +1530,7 @@ fn aprs_card_line<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
 
 /// SQL-19.4: `aprs_sq opens=N short=N spikes=N settle=N`, the APRS squelch's counts since power-on, on its own
 /// line (the card C line is near Live View's room), while C is the APRS slot.
+#[inline(never)]
 fn aprs_sq_line<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
     if app.aprs_holder().is_none() {
         return;
@@ -1534,6 +1544,7 @@ fn aprs_sq_line<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
     kn(l, "settle", q.settle as u32);
 }
 
+#[inline(never)]
 fn card<S: ChannelStore>(app: &App, cx: &Cx<S>, s: u8, d: &mut Desc) {
     let Some(l) = d.ln() else { return };
     let lv = cx.live.slots[s as usize];
@@ -1653,6 +1664,7 @@ fn card<S: ChannelStore>(app: &App, cx: &Cx<S>, s: u8, d: &mut Desc) {
 
 /// A broadcast card's report after its `card` line (BCR-26): `bcast A "RDS text" stereo=1 dbuv=48 snr=24` (the
 /// text empty: "No RDS"; while another slot plays it, where it plays).
+#[inline(never)]
 fn bcast_line<S: ChannelStore>(app: &App, cx: &Cx<S>, s: u8, d: &mut Desc) {
     if screens::home::card_kind(app, s) != 2 {
         return;

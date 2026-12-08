@@ -813,14 +813,18 @@ fn start_chips(r: &mut Radio) {
     }
 }
 
-#[embassy_executor::task]
-pub async fn task() {
-    for p in AMP_EN {
-        p.output(false, Mode::OutPp);
-    }
-    let bus = I2c { scl: SI_SCL, sda: SI_SDA, half_us: 5 }; // about 50 kHz
-    bus.init();
-    let mut r = Radio {
+/// Static backing store for the Radio task's state so constructing `Radio` (~1.8 KB) never bloats
+/// `radio::task::poll`'s interrupt stack frame on every preemption (SAFE-8.3).
+#[inline(never)]
+fn init_radio(bus: I2c) -> &'static mut Radio {
+    use core::mem::MaybeUninit;
+    use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    static TAKEN: AtomicBool = AtomicBool::new(false);
+    static mut MEM: MaybeUninit<Radio> = MaybeUninit::uninit();
+    assert!(!TAKEN.swap(true, Relaxed));
+    // SAFETY: called once at startup by the sole Radio task before entering its loop.
+    unsafe {
+        (*core::ptr::addr_of_mut!(MEM)).write(Radio {
         si: Si4732::new(SiBus(bus), SI4732_ADDR),
         wire: ThreeWire::new(Out(BK_SCK), Io(BK_SDA), BusyDelay),
         cs: [Out(BK_CS[0]), Out(BK_CS[1])],
@@ -969,12 +973,23 @@ pub async fn task() {
         },
         #[cfg(feature = "tx")]
         xb: None,
-    };
+        })
+    }
+}
+
+#[embassy_executor::task]
+pub async fn task() {
+    for p in AMP_EN {
+        p.output(false, Mode::OutPp);
+    }
+    let bus = I2c { scl: SI_SCL, sda: SI_SDA, half_us: 5 }; // about 50 kHz
+    bus.init();
+    let r = init_radio(bus);
     // Start from the safe state: every path low, the relay released (board start-up set them low already).
     let mut s = Steps::default();
     r.path.safe(now_ms() as u32, &mut s);
     r.run(&s).await;
-    start_chips(&mut r);
+    start_chips(r);
     r.live.chips = r.chips;
     for (i, sl) in r.live.slots.iter_mut().enumerate() {
         (sl.freq, sl.rssi) = (r.slots[i].freq, -121);

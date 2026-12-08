@@ -167,23 +167,35 @@ std::thread_local! { static TOUCH: core::cell::RefCell<[u64; 32]> = const { core
 std::thread_local! { pub(super) static FILLS: core::cell::Cell<u32> = const { core::cell::Cell::new(0) }; }
 
 impl Code {
-    /// The lib and segment `pg` of the part; None when the part isn't there or is bad.
+    pub(super) const BLANK: Code = Code {
+        lib: (0, 0),
+        seg: (0, 0),
+        tag: [EMPTY; LINES],
+        used: [0; LINES],
+        buf: [[0; LINE]; LINES],
+        last: 0,
+        clock: 0,
+    };
+
+    /// Open the lib and segment `pg` of the part into `self`; false when the part isn't there or is bad.
+    /// Initialized in-place so callers never hold two copies of `Code` (~1.2 KB each) on the stack.
     #[inline(never)]
-    pub(super) fn open(pg: i16) -> Option<Code> {
+    pub(super) fn open_into(&mut self, pg: i16) -> bool {
         let mut h = [0u8; 8];
         if !read(0, &mut h) || h[..4] != *b"FVT\x02" || pg as u32 >= h[4] as u32 {
-            return None;
+            return false;
         }
         let mut e = [0u8; 4];
-        read(LIB_AT + 4 * pg as usize, &mut e).then(|| Code {
-            lib: (u16_at(&h, 6), LIB_AT + 4 * h[4] as usize),
-            seg: (u16_at(&e, 0), u16_at(&e, 2)),
-            tag: [EMPTY; LINES],
-            used: [0; LINES],
-            buf: [[0; LINE]; LINES],
-            last: 0,
-            clock: 0,
-        })
+        if !read(LIB_AT + 4 * pg as usize, &mut e) {
+            return false;
+        }
+        self.lib = (u16_at(&h, 6), LIB_AT + 4 * h[4] as usize);
+        self.seg = (u16_at(&e, 0), u16_at(&e, 2));
+        self.tag.fill(EMPTY);
+        self.used.fill(0);
+        self.last = 0;
+        self.clock = 0;
+        true
     }
 
     /// The bytes from address `a` to the end of its line (at least one).

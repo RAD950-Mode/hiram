@@ -563,23 +563,39 @@ pub static WORK_MAX_US: AtomicU32 = AtomicU32::new(0);
 
 
 #[inline(never)]
+fn signal_rad950_soft(sc: &ferrite_core::rad950::urad950::SoftCandidate) {
+    crate::chan::RAD950_SOFT.signal(*sc);
+}
+
+#[inline(never)]
+fn signal_rad950_coop(rep: &ferrite_core::rad950::CoopRxReport) {
+    crate::chan::RAD950_COOP.signal(*rep);
+}
+
+#[inline(never)]
 fn rad950_finish_sync(slot: &mut Decoder, utc_slot: u32, dial_hz: u32, coop_capture: bool, captured: bool) {
-    use ferrite_core::rad950::urad950::{Decoded, SoftCandidate, MAX_DECODED};
+    use ferrite_core::rad950::CoopRxReport;
+    // SAFETY: `rad950_finish_sync` is called only from the single-threaded `dsp::task` executor;
+    // keeping the scratch report static avoids holding `CoopRxReport` + signal temporaries on the DSP
+    // interrupt stack simultaneously with `finish_minute_with_stats`.
+    static mut RAD950_FIN_REP: CoopRxReport = CoopRxReport::EMPTY;
     let (d_syms, d_trk, _d_acq) = slot.rad950_diag();
-    let mut out = [Decoded::EMPTY; MAX_DECODED];
-    let mut soft: Option<SoftCandidate> = None;
-    let (n, fin_stats) = slot.rad950_finish_with_stats(&mut out, Some(&mut soft));
-    if let Some(sc) = soft {
-        crate::chan::RAD950_SOFT.signal(sc);
+    // SAFETY: single-threaded access from `dsp::task`; reference does not escape this function.
+    let rep = unsafe { &mut *core::ptr::addr_of_mut!(RAD950_FIN_REP) };
+    rep.utc_slot = utc_slot;
+    rep.dial_hz = dial_hz;
+    rep.decoded_len = 0;
+    rep.soft = None;
+    for d in &mut rep.decoded {
+        *d = ferrite_core::rad950::urad950::Decoded::EMPTY;
+    }
+    let (n, fin_stats) = slot.rad950_finish_with_stats(&mut rep.decoded, Some(&mut rep.soft));
+    rep.decoded_len = n as u8;
+    if let Some(ref sc) = rep.soft {
+        signal_rad950_soft(sc);
     }
     if coop_capture && captured {
-        crate::chan::RAD950_COOP.signal(ferrite_core::rad950::CoopRxReport {
-            utc_slot,
-            dial_hz,
-            decoded: out,
-            decoded_len: n as u8,
-            soft,
-        });
+        signal_rad950_coop(rep);
     }
     RAD950_DIAG[0].fetch_add(1, Relaxed);
     RAD950_DIAG[1].store(d_syms as u32, Relaxed);
@@ -598,7 +614,7 @@ fn rad950_finish_sync(slot: &mut Decoder, utc_slot: u32, dial_hz: u32, coop_capt
     }
     #[cfg(not(feature = "bench"))]
     let _ = fin_stats;
-    for d in &out[..n] {
+    for d in &rep.decoded[..n] {
         if crate::chan::RAD950_RX.try_send(*d).is_err() {
             DROPPED.fetch_add(1, Relaxed);
         }

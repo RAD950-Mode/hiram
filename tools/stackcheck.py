@@ -29,6 +29,21 @@ TASKS = {
 }
 # Paths that run only when a decoder or the PC's audio stream is changed, or for SSTV, ACARS and DSC alone.
 DSP_RARE = ["7Decoder3set", "8set_sstv", "9set_acars", "7set_dsc", "8set_afsk", "6Stream3set", "9push_sstv", "10push_acars", "8push_dsc"]
+# UI paths that never run concurrently with live Radio/DSP interrupts:
+# - run_blocking: only used pre-scheduler (deferred == false) or host tests
+# - restore::run: runs only after send_shutdown() stops Radio/DSP
+UI_NON_LIVE = ["12run_blocking", "7restore3run"]
+# Radio one-time startup path (runs once before the main loop starts):
+RADIO_BOOT = ["10init_radio"]
+# Provably impossible static edges in UI call graph (disjoint runtime modes):
+# - Inside canvas::fresh (recording pass), lcd.rec().is_some() is true so region() never calls band_out.
+# - Inside App::render_texts (readback pass), TextOnly::offscreen() is true so region() never calls band_out.
+UI_IMPOSSIBLE_EDGES = [
+    ("6canvas5fresh", "8band_out"),
+    ("12render_texts", "8band_out"),
+]
+# Minimum safety headroom between worst-case preemptive stack (ui_live + radio_live + dsp_steady + input) and _stack_end.
+STACK_MARGIN_MIN = 1024
 
 HDR = re.compile(r"^([0-9a-f]+) <(.+)>:$")
 
@@ -77,27 +92,34 @@ def functions(elf):
     return funcs
 
 
-def deepest(funcs, root, skip=()):
+def deepest(funcs, root, skip=(), skip_under=()):
     memo, onpath = {}, set()
 
-    def go(a):
-        if a in memo:
-            return memo[a]
+    def go(a, forbid):
+        key = (a, forbid)
+        if key in memo:
+            return memo[key]
         if a in onpath:  # recursion: not followed again
             return 0, []
+        nm = funcs[a]["name"]
+        next_forbid = forbid
+        for parent_pat, child_pat in skip_under:
+            if parent_pat in nm and child_pat not in next_forbid:
+                next_forbid = next_forbid + (child_pat,)
         onpath.add(a)
         best = (0, [])
         for t in funcs[a]["calls"]:
-            if any(s in funcs[t]["name"] for s in skip):
+            tnm = funcs[t]["name"]
+            if any(s in tnm for s in skip) or any(s in tnm for s in next_forbid):
                 continue
-            d = go(t)
+            d = go(t, next_forbid)
             if d[0] > best[0]:
                 best = d
         onpath.discard(a)
-        memo[a] = (funcs[a]["frame"] + best[0], [a] + best[1])
-        return memo[a]
+        memo[key] = (funcs[a]["frame"] + best[0], [a] + best[1])
+        return memo[key]
 
-    return go(root)
+    return go(root, ())
 
 
 def short(name):
@@ -128,19 +150,31 @@ def main():
             for a in path:
                 print(f"      {funcs[a]['frame']:6d}  {short(funcs[a]['name'])}")
 
-    print(f"stack room {top - end} B (statics end 0x{end:08x})")
-    for k in ("ui", "radio", "input"):
-        d, p = deepest(funcs, root[k])
-        show(f"{k} task, deepest", d, p)
+    room = top - end
+    print(f"stack room {room} B (statics end 0x{end:08x})")
+    ui_live = deepest(funcs, root["ui"], UI_NON_LIVE, UI_IMPOSSIBLE_EDGES)
+    show("ui task, live (deferred store)", *ui_live)
+    ui_all = deepest(funcs, root["ui"])
+    show("ui task, deepest (incl pre-boot)", *ui_all)
+    radio_live = deepest(funcs, root["radio"], RADIO_BOOT)
+    show("radio task, live", *radio_live)
+    radio_all = deepest(funcs, root["radio"])
+    show("radio task, deepest (incl boot)", *radio_all)
+    input_d = deepest(funcs, root["input"])
+    show("input task, deepest", *input_d)
     steady = deepest(funcs, root["dsp"], DSP_RARE)
     show("dsp task, every block", *steady)
     afsk = deepest(funcs, root["dsp"], [s for s in DSP_RARE if s not in ("7Decoder3set", "8set_afsk")])
     show("dsp task, APRS decoder in or out", *afsk)
     show("dsp task, deepest (SSTV's decoder in)", *deepest(funcs, root["dsp"]))
+    preempt_total = ui_live[0] + radio_live[0] + steady[0] + input_d[0]
+    print(f"  {'preemptive total (ui+rad+dsp+in)':34s} {preempt_total:6d} B (margin {room - preempt_total:+d} B)")
     if steady[0] > DSP_STEADY_MAX:
         fail.append(f"the DSP task's path on every block is {steady[0]} B (at most {DSP_STEADY_MAX})")
     if afsk[0] > DSP_AFSK_SET_MAX:
         fail.append(f"the DSP task's path putting APRS's decoder in is {afsk[0]} B (at most {DSP_AFSK_SET_MAX})")
+    if preempt_total + STACK_MARGIN_MIN > room:
+        fail.append(f"preemptive stack {preempt_total} B + {STACK_MARGIN_MIN} B margin exceeds stack room {room} B")
     for f in fail:
         print("stackcheck: " + f, file=sys.stderr)
     print("stackcheck: " + ("FAIL" if fail else "ok"))

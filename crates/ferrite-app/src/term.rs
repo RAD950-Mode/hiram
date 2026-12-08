@@ -629,7 +629,7 @@ impl Term {
             }
             out.put(b"\x1b[0m\x1b[2J\x1b[H");
             out.put("Ferrite terminal closed. Press Enter to open it again.\r\n".as_bytes());
-            *self = Term { cols: self.cols, rows: self.rows, ..Term::new() };
+            self.reset_after_bye();
             return;
         }
         #[cfg(feature = "vt100")]
@@ -666,7 +666,18 @@ impl Term {
         }
     }
 
+    /// Reset terminal state after closing without reserving a ~1.5 KB temporary in `Term::poll`'s frame.
+    #[cold]
+    #[inline(never)]
+    fn reset_after_bye(&mut self) {
+        let (cols, rows) = (self.cols, self.rows);
+        *self = Term::new();
+        self.cols = cols;
+        self.rows = rows;
+    }
+
     /// Runs the line in the buffer: a typed command, or a load's next line (its result and the count go out).
+    #[inline(never)]
     fn exec<S: ChannelStore>(&mut self, app: &mut App, store: &S, dev: &Device, out: &mut impl Sink) {
         let n = self.clen as usize;
         self.clen = if self.con == Con::Off { self.clen } else { 0 };

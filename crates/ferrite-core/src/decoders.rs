@@ -489,20 +489,38 @@ impl Decoder {
         self.rad950_finish_with_stats(out, soft).0
     }
 
+    #[inline(never)]
+    fn rad950_finish_15s(
+        &mut self,
+        out: &mut [urad950::Decoded; urad950::MAX_DECODED],
+        soft: Option<&mut Option<urad950::SoftCandidate>>,
+    ) -> usize {
+        let d = unsafe { &mut *self.inner.rad950 };
+        let n = d.finish_slot_with_soft(out, soft);
+        d.reset();
+        n
+    }
+
+    #[inline(never)]
+    fn rad950_finish_60s(
+        &mut self,
+        out: &mut [urad950::Decoded; urad950::MAX_DECODED],
+    ) -> urad950::FinishStats {
+        let d = unsafe { &mut *self.inner.rad950_60 };
+        let stats = d.finish_minute_with_stats(out);
+        d.reset();
+        stats
+    }
+
     pub fn rad950_finish_with_stats(
         &mut self,
         out: &mut [urad950::Decoded; urad950::MAX_DECODED],
         soft: Option<&mut Option<urad950::SoftCandidate>>,
     ) -> (usize, Option<urad950::FinishStats>) {
         if self.kind == DecoderKind::Rad950 {
-            let d = unsafe { &mut *self.inner.rad950 };
-            let n = d.finish_slot_with_soft(out, soft);
-            d.reset();
-            (n, None)
+            (self.rad950_finish_15s(out, soft), None)
         } else if self.kind == DecoderKind::Rad950_60 {
-            let d = unsafe { &mut *self.inner.rad950_60 };
-            let stats = d.finish_minute_with_stats(out);
-            d.reset();
+            let stats = self.rad950_finish_60s(out);
             (stats.total_decoded as usize, Some(stats))
         } else {
             (0, None)

@@ -8,6 +8,7 @@ use ferrite_core::sat::data::SatData;
 use ferrite_store::sats::StoreSats;
 
 /// The App's satellite data, once at start-up, on the store (a singleton: the store is only read through it).
+#[inline(never)]
 #[allow(clippy::mut_from_ref)]
 pub fn data(store: &'static Store) -> &'static mut dyn SatData {
     let sats = StoreSats(store);

@@ -136,91 +136,9 @@ impl Aprs {
         // another 49.7 days for the clock to come round (found by fuzz_aprs_clock).
         let now_s = embassy_time::Instant::now().as_secs() as u32;
         // Frames heard (APRS-3, APRS-6), and FX.25 blocks corrected here (APRS-44: 3 to 13 ms of this task's
-        // time, not the DSP task's).
+        // time, not the DSP task's). Out-of-line so `Fx25Block` and `log_event` don't inflate `poll`'s stack on idle ticks.
         while let Ok(h) = APRS_RX.try_receive() {
-            let mut block;
-            let (f, fx) = match h {
-                Heard::Frame(ref f) => (f.bytes(), None),
-                // APRS-56: heard, not decoded; logged only with 0 5 9 8 on, read (no badge: a diagnosis, not news)
-                Heard::Miss(m, peak) => {
-                    if app.settings().decode_log && ferrite_app::aprs_live::miss_logged(&m) {
-                        let mut e = log_event(app.aprs_freq(), b"", b"");
-                        ferrite_app::aprs_live::miss_text(&m, peak, &mut e.name, &mut e.text);
-                        e.unread = false;
-                        store.log(&e);
-                    }
-                    continue;
-                }
-                Heard::Fx25(b) => {
-                    block = b;
-                    let Some(d) = block.decode() else {
-                        super::dsp::FX25_FAILED.fetch_add(1, core::sync::atomic::Ordering::Relaxed); // APRS-56
-                        if app.settings().decode_log {
-                            let mut e = log_event(app.aprs_freq(), b"?", b"Not decoded: FX.25 block, too many errors");
-                            e.unread = false;
-                            store.log(&e);
-                        }
-                        continue;
-                    };
-                    if d.duplicate {
-                        extra.aprs.note_fx25(d.frame, d.corrected); // heard plain already
-                        continue;
-                    }
-                    (d.frame, Some(d.corrected))
-                }
-            };
-            if kiss_on {
-                extra.kiss_heard(); // APRS-17.2: the KISS card's count
-                let out = if kiss_cable { &crate::chan::TERM_OUT } else { &crate::chan::BT_OUT };
-                // decision 290: held against the DSP task's audio frames, as every thread-mode writer of TERM_OUT
-                crate::chan::term_out_locked(|| {
-                    kiss::encode(0, f, |b| {
-                        out.put(b); // KISS-4; a full ring drops the rest of the frame
-                    })
-                });
-                if kiss_cable {
-                    crate::hal::uart::tx_ring(crate::report::UART_CPS, &crate::chan::TERM_OUT);
-                }
-                crate::chan::TERM_WAKE.signal(());
-            }
-            let rx = extra.aprs.receive(f, now_s, me.as_bytes(), &extra.cfg());
-            if let Some(n) = fx {
-                extra.aprs.note_fx25(f, n);
-            }
-            // APRS-4: the station's row, when its rule says one is due (the front of the heard list); through the
-            // store, so details RAM no longer holds come from its last row (APRS-4.5).
-            if let Some(s) = ferrite_app::data::Data::station(store, 0).filter(|_| rx.row) {
-                store.heard_row(&s);
-            }
-            // APRS-32: a retry heard again after a power cycle is in the store already (acked all the same).
-            if let Some((from, text)) = rx.inbound.filter(|(f, t)| !store.message_heard(f.as_bytes(), rx.inbound_id.as_bytes(), t.as_bytes())) {
-                app.notify_message(from.as_bytes(), text.as_bytes()); // INBOX-3.1
-                store.message_to_us(from.as_bytes(), text.as_bytes(), rx.inbound_id.as_bytes(), rx.inbound_to.as_bytes());
-                store.log(&log_event(app.aprs_freq(), from.as_bytes(), text.as_bytes())); // INBOX-6
-            }
-            // APRS-6.4: a message to everyone: a quiet toast, and the event log ("To CQ: ...")
-            if let Some((from, to, text)) = rx.notice {
-                app.notify_notice(from.as_bytes(), to.as_bytes(), text.as_bytes());
-                let mut t = ferrite_ui::text::Buf::<80>::new();
-                t.push(b"To ");
-                t.push(to.as_bytes());
-                t.push(b": ");
-                t.push(text.as_bytes());
-                store.log(&log_event(app.aprs_freq(), from.as_bytes(), t.as_bytes()));
-            }
-            if let Some((peer, text, st)) = rx.state {
-                store.message_state(peer.as_bytes(), text.as_bytes(), st);
-                if st == MsgState::Rejected {
-                    msgs::rejected(app, peer.as_bytes()); // APRS-34
-                }
-            }
-            if let Some(by) = rx.echo {
-                msgs::digipeated(app, by.as_bytes()); // APRS-36
-                store.log(&log_event(app.aprs_freq(), by.as_bytes(), b"digipeated our frame")); // APRS-36.1: findable later
-            }
-            if rx.changed || rx.state.is_some() {
-                extra.changed();
-            }
+            Self::on_heard(h, app, store, kiss_on, kiss_cable, now_s, me.as_bytes());
         }
         // APRS-57: the auto reply, once its delay is up: one of our messages, stored and tried as any (APRS-13);
         // none without room for it (APRS-13.3) or a callsign to send as (APRS-8).
@@ -318,34 +236,131 @@ impl Aprs {
             }
             Tx::Idle if now_s != self.last_s => {
                 self.last_s = now_s;
-                let relay_ok = txplan::relay_ok(app.tuned_freq(app.active()), app.aprs_freq());
-                let cfg = extra.cfg();
-                let mut out = [0u8; FRAME_MAX];
-                let t = extra.aprs.tick(now_s, send, relay_ok, me.as_bytes(), app.beacon_fix(extra.fix()), &cfg, &mut out);
-                for (peer, text, st) in t.states.into_iter().flatten() {
-                    store.message_state(peer.as_bytes(), text.as_bytes(), st);
-                }
-                if t.changed {
-                    extra.changed();
-                }
-                if t.len > 0 {
-                    // APRS-45: our own frames as FX.25 when 0 5 9 5 says so (a digipeat goes out plain).
-                    // APRS-48, APRS-49: 0 5 9 3's delay and 0 5 9 4's level for our own frames (KISS's frames keep the host's)
-                    self.frame = Frame { len: t.len as u16, txdelay_10ms: cfg.txdelay_10ms(), fx25: cfg.fx25_for(t.what), level: cfg.tx_level.min(2), b: [0; FRAME_MAX] };
-                    self.frame.b[..t.len].copy_from_slice(&out[..t.len]);
-                    self.clear.start(now_ms);
-                    self.tx = Tx::Clearing { what: t.what };
-                } else if let Some(why) = match t.what {
-                    "Beacon: no position" => Some(&b"no position"[..]),
-                    "Beacon: old fix" => Some(&b"fix too old"[..]),
-                    _ => None,
-                } {
-                    // GPS-33: a beacon not sent is said and logged (one waiting for a fresh fix says nothing yet).
-                    transmit::not_sent(app, b"Beacon", why);
-                    store.log(&log_event(app.aprs_freq(), b"Beacon not sent", why));
-                }
+                self.tick_idle(app, store, send, now_s, now_ms, me.as_bytes());
             }
             Tx::Idle => {}
+        }
+    }
+
+    #[inline(never)]
+    fn on_heard(h: Heard, app: &mut App, store: &Store, kiss_on: bool, kiss_cable: bool, now_s: u32, me: &[u8]) {
+        let extra = &store.extra;
+        let mut block;
+        let (f, fx) = match h {
+            Heard::Frame(ref f) => (f.bytes(), None),
+            // APRS-56: heard, not decoded; logged only with 0 5 9 8 on, read (no badge: a diagnosis, not news)
+            Heard::Miss(m, peak) => {
+                if app.settings().decode_log && ferrite_app::aprs_live::miss_logged(&m) {
+                    let mut e = log_event(app.aprs_freq(), b"", b"");
+                    ferrite_app::aprs_live::miss_text(&m, peak, &mut e.name, &mut e.text);
+                    e.unread = false;
+                    store.log(&e);
+                }
+                return;
+            }
+            Heard::Fx25(b) => {
+                block = b;
+                let Some(d) = block.decode() else {
+                    super::dsp::FX25_FAILED.fetch_add(1, core::sync::atomic::Ordering::Relaxed); // APRS-56
+                    if app.settings().decode_log {
+                        let mut e = log_event(app.aprs_freq(), b"?", b"Not decoded: FX.25 block, too many errors");
+                        e.unread = false;
+                        store.log(&e);
+                    }
+                    return;
+                };
+                if d.duplicate {
+                    extra.aprs.note_fx25(d.frame, d.corrected); // heard plain already
+                    return;
+                }
+                (d.frame, Some(d.corrected))
+            }
+        };
+        if kiss_on {
+            extra.kiss_heard(); // APRS-17.2: the KISS card's count
+            let out = if kiss_cable { &crate::chan::TERM_OUT } else { &crate::chan::BT_OUT };
+            // decision 290: held against the DSP task's audio frames, as every thread-mode writer of TERM_OUT
+            crate::chan::term_out_locked(|| {
+                kiss::encode(0, f, |b| {
+                    out.put(b); // KISS-4; a full ring drops the rest of the frame
+                })
+            });
+            if kiss_cable {
+                crate::hal::uart::tx_ring(crate::report::UART_CPS, &crate::chan::TERM_OUT);
+            }
+            crate::chan::TERM_WAKE.signal(());
+        }
+        let rx = extra.aprs.receive(f, now_s, me, &extra.cfg());
+        if let Some(n) = fx {
+            extra.aprs.note_fx25(f, n);
+        }
+        // APRS-4: the station's row, when its rule says one is due (the front of the heard list); through the
+        // store, so details RAM no longer holds come from its last row (APRS-4.5).
+        if let Some(s) = ferrite_app::data::Data::station(store, 0).filter(|_| rx.row) {
+            store.heard_row(&s);
+        }
+        // APRS-32: a retry heard again after a power cycle is in the store already (acked all the same).
+        if let Some((from, text)) = rx.inbound.filter(|(f, t)| !store.message_heard(f.as_bytes(), rx.inbound_id.as_bytes(), t.as_bytes())) {
+            app.notify_message(from.as_bytes(), text.as_bytes()); // INBOX-3.1
+            store.message_to_us(from.as_bytes(), text.as_bytes(), rx.inbound_id.as_bytes(), rx.inbound_to.as_bytes());
+            store.log(&log_event(app.aprs_freq(), from.as_bytes(), text.as_bytes())); // INBOX-6
+        }
+        // APRS-6.4: a message to everyone: a quiet toast, and the event log ("To CQ: ...")
+        if let Some((from, to, text)) = rx.notice {
+            app.notify_notice(from.as_bytes(), to.as_bytes(), text.as_bytes());
+            let mut t = ferrite_ui::text::Buf::<80>::new();
+            t.push(b"To ");
+            t.push(to.as_bytes());
+            t.push(b": ");
+            t.push(text.as_bytes());
+            store.log(&log_event(app.aprs_freq(), from.as_bytes(), t.as_bytes()));
+        }
+        if let Some((peer, text, st)) = rx.state {
+            store.message_state(peer.as_bytes(), text.as_bytes(), st);
+            if st == MsgState::Rejected {
+                msgs::rejected(app, peer.as_bytes()); // APRS-34
+            }
+        }
+        if let Some(by) = rx.echo {
+            msgs::digipeated(app, by.as_bytes()); // APRS-36
+            store.log(&log_event(app.aprs_freq(), by.as_bytes(), b"digipeated our frame")); // APRS-36.1: findable later
+        }
+        if rx.changed || rx.state.is_some() {
+            extra.changed();
+        }
+    }
+
+    #[inline(never)]
+    fn tick_idle(&mut self, app: &mut App, store: &Store, send: ferrite_app::aprs_live::Sending, now_s: u32, now_ms: u32, me: &[u8]) {
+        let extra = &store.extra;
+        let relay_ok = txplan::relay_ok(app.tuned_freq(app.active()), app.aprs_freq());
+        let cfg = extra.cfg();
+        let mut out = [0u8; FRAME_MAX];
+        let t = extra.aprs.tick(now_s, send, relay_ok, me, app.beacon_fix(extra.fix()), &cfg, &mut out);
+        for (peer, text, st) in t.states.into_iter().flatten() {
+            store.message_state(peer.as_bytes(), text.as_bytes(), st);
+        }
+        if t.changed {
+            extra.changed();
+        }
+        if t.len > 0 {
+            // APRS-45: our own frames as FX.25 when 0 5 9 5 says so (a digipeat goes out plain).
+            // APRS-48, APRS-49: 0 5 9 3's delay and 0 5 9 4's level for our own frames (KISS's frames keep the host's)
+            self.frame.len = t.len as u16;
+            self.frame.txdelay_10ms = cfg.txdelay_10ms();
+            self.frame.fx25 = cfg.fx25_for(t.what);
+            self.frame.level = cfg.tx_level.min(2);
+            self.frame.b[..t.len].copy_from_slice(&out[..t.len]);
+            self.clear.start(now_ms);
+            self.tx = Tx::Clearing { what: t.what };
+        } else if let Some(why) = match t.what {
+            "Beacon: no position" => Some(&b"no position"[..]),
+            "Beacon: old fix" => Some(&b"fix too old"[..]),
+            _ => None,
+        } {
+            // GPS-33: a beacon not sent is said and logged (one waiting for a fresh fix says nothing yet).
+            transmit::not_sent(app, b"Beacon", why);
+            store.log(&log_event(app.aprs_freq(), b"Beacon not sent", why));
         }
     }
 }

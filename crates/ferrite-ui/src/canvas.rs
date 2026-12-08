@@ -427,11 +427,9 @@ impl<'a> Rd<'a> {
     }
 }
 
-/// Draw a recording ([`Rec`]) into `p`. Into a band (each primitive clips to its rows) a nested region is its
-/// background and drawing, as [`banded`] draws inside a canvas; onto the panel (`bands`) it goes in bands.
-fn replay(rec: &[u8], p: &mut dyn Panel, bands: bool, at: &mut RleCache) {
-    // Each band replays the whole recording: anything outside its rows is skipped here, before any work (a text's
-    // width, a fill's theming). Most of a SLOT redraw's 35 ms of replay went on that (Oct 23, 2026).
+/// Draw a recording ([`Rec`]) into an active band (never spawns nested `band_rec` buffers on the stack).
+#[inline(never)]
+fn replay_flat(rec: &[u8], p: &mut dyn Panel, at: &mut RleCache) {
     let (r0, r1) = p.rows();
     let out = |a: i32, b: i32| b <= r0 || a >= r1;
     let mut r = Rd(rec);
@@ -471,11 +469,59 @@ fn replay(rec: &[u8], p: &mut dyn Panel, bands: bool, at: &mut RleCache) {
                 }
             },
             Op::Mask(x, y, m1, c1, m2, bg) => p.mask4(x, y, m1, c1, m2, bg),
-            Op::Band(x, y, w, h, bg, inner) if bands => band_rec(p, x, y, w, h, bg, inner),
             Op::Band(x, y, w, h, bg, inner) => {
                 p.fill(x, y, w, h, bg);
-                replay(inner, p, false, at);
+                replay_flat(inner, p, at);
             }
+        }
+    }
+}
+
+/// Draw a recording ([`Rec`]) onto the panel (`fresh`), where nested [`Op::Band`] regions draw in bands of their own.
+fn replay(rec: &[u8], p: &mut dyn Panel, bands: bool, at: &mut RleCache) {
+    if !bands {
+        return replay_flat(rec, p, at);
+    }
+    let (r0, r1) = p.rows();
+    let out = |a: i32, b: i32| b <= r0 || a >= r1;
+    let mut r = Rd(rec);
+    while let Some(op) = r.op() {
+        let skip = match op {
+            Op::Fill(_, y, _, h, _) | Op::Rounded(_, _, y, _, h, _, _) | Op::Band(_, y, _, h, _, _) => out(y, y + h),
+            Op::Text(_, baseline, _, f, _, _, y0, y1) => {
+                let top = baseline - f.ascent as i32;
+                out(y0.max(top), y1.min(top + f.line_h as i32))
+            }
+            Op::Mask(_, y, m1, ..) => out(y, y + m1.h as i32),
+        };
+        if skip {
+            continue;
+        }
+        match op {
+            Op::Fill(x, y, w, h, c) => {
+                let t0 = crate::prof::now();
+                p.fill(x, y, w, h, c);
+                crate::prof::add(crate::prof::FILL, t0);
+            }
+            Op::Rounded(frame, x, y, w, h, rad, c) => {
+                let t0 = crate::prof::now();
+                if frame {
+                    p.frame_r(x, y, w, h, rad, c);
+                } else {
+                    p.fill_r(x, y, w, h, rad, c);
+                }
+                crate::prof::add(crate::prof::FILL, t0);
+            }
+            Op::Text(x, baseline, s, f, fg, bg, y0, y1) => match at.get(f, s) {
+                Some(at) => {
+                    p.text4_rows_at(x, baseline, s, f, fg, bg, y0, y1, at);
+                }
+                None => {
+                    p.text4_rows(x, baseline, s, f, fg, bg, y0, y1);
+                }
+            },
+            Op::Mask(x, y, m1, c1, m2, bg) => p.mask4(x, y, m1, c1, m2, bg),
+            Op::Band(x, y, w, h, bg, inner) => band_rec(p, x, y, w, h, bg, inner),
         }
     }
 }
@@ -626,7 +672,7 @@ fn bands(lcd: &mut dyn Panel, px: &mut [u16], x: i32, y: i32, w: i32, h: i32, bg
         {
             let mut band = Band { buf: &mut px[..n], x, y: by, w, h: bh, win: (0, 0, 0, 0), cur: (0, 0), fwd: None, thru: false, mask: None };
             match &mut src {
-                Src::Rec(r) => replay(r, &mut band, false, &mut at),
+                Src::Rec(r) => replay_flat(r, &mut band, &mut at),
                 Src::Draw(d) => {
                     ran();
                     d(&mut band)
@@ -645,7 +691,7 @@ fn bands(lcd: &mut dyn Panel, px: &mut [u16], x: i32, y: i32, w: i32, h: i32, bg
         // the text hints: windows and hints to the panel, pixels nowhere
         let mut band = Band { buf: &mut [], x, y, w, h, win: (0, 0, 0, 0), cur: (0, 0), fwd: Some(lcd), thru: false, mask: None };
         match &mut src {
-            Src::Rec(r) => replay(r, &mut band, false, &mut RleCache::default()),
+            Src::Rec(r) => replay_flat(r, &mut band, &mut RleCache::default()),
             Src::Draw(d) => d(&mut band),
         }
     }

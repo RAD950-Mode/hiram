@@ -31,6 +31,7 @@ pub(crate) fn send_strip(app: &mut App, f: ferrite_core::freq::Freq10) {
 }
 
 /// Single + scope (HomeB).
+#[inline(never)]
 pub fn single(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let live = cx.live;
     let a = app.active;
@@ -253,6 +254,7 @@ pub fn single(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
 }
 
 /// Watch + activity (HomeC): three equal cards, each with its last minute.
+#[inline(never)]
 pub fn activity(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let live: &LiveAll = cx.live;
     for s in 0..SLOTS as u8 {
