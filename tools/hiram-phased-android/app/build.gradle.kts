@@ -30,6 +30,21 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+}
+
+val bundleLatestFfw by tasks.registering(Copy::class) {
+    val src = file("../../../target/ferrite-tx.ffw")
+    onlyIf { src.isFile }
+    from(src)
+    into(file("src/main/assets/firmware"))
+}
+
+tasks.named("preBuild") {
+    dependsOn(bundleLatestFfw)
 }
 
 dependencies {

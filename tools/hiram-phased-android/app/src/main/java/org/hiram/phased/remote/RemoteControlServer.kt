@@ -5,9 +5,11 @@ import android.util.Log
 import org.hiram.phased.dsp.*
 import org.hiram.phased.engine.ArrayEngine
 import org.hiram.phased.engine.ArraySnapshot
+import org.hiram.phased.flash.FfwPackage
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -38,6 +40,7 @@ class RemoteControlServer(
     private val onBleScan: () -> Unit = {},
     private val onBleConnectAll: () -> Unit = {},
     private val onBleDisconnect: () -> Unit = {},
+    private val onFirmwareUploaded: (FfwPackage) -> Unit = {},
 ) {
     companion object {
         const val DEFAULT_PORT = 8765
@@ -296,6 +299,7 @@ class RemoteControlServer(
             val path = if (qIdx >= 0) fullTarget.substring(0, qIdx) else fullTarget
             val query = if (qIdx >= 0) fullTarget.substring(qIdx + 1) else ""
 
+            val maxBody = if (method == "POST" && path == "/api/firmware") 4 * 1024 * 1024 else 65536
             var contentLength = 0
             while (true) {
                 val hdr = readLineAscii(inp) ?: break
@@ -305,7 +309,7 @@ class RemoteControlServer(
                     val k = hdr.substring(0, colon).trim().lowercase(Locale.US)
                     val v = hdr.substring(colon + 1).trim()
                     if (k == "content-length") {
-                        contentLength = v.toIntOrNull()?.coerceIn(0, 65536) ?: 0
+                        contentLength = v.toIntOrNull()?.coerceIn(0, maxBody) ?: 0
                     }
                 }
             }
@@ -364,6 +368,10 @@ class RemoteControlServer(
                     val resp = handleCommand(bodyStr)
                     sendText(out, 200, "OK", "application/json; charset=utf-8", resp)
                 }
+                method == "POST" && path == "/api/firmware" -> {
+                    val (code, status, resp) = handleFirmwareUpload(bodyBytes)
+                    sendText(out, code, status, "application/json; charset=utf-8", resp)
+                }
                 else -> {
                     sendText(out, 404, "Not Found", "application/json; charset=utf-8", "{\"ok\":false,\"error\":\"not found\"}")
                 }
@@ -395,6 +403,28 @@ class RemoteControlServer(
             out.write(payload.toByteArray(StandardCharsets.UTF_8))
             out.flush()
             Thread.sleep(250)
+        }
+    }
+
+    private fun handleFirmwareUpload(raw: ByteArray): Triple<Int, String, String> {
+        if (raw.isEmpty()) {
+            return Triple(400, "Bad Request", "{\"ok\":false,\"error\":\"empty .ffw body\"}")
+        }
+        return try {
+            val pkg = FfwPackage.parseAndValidate(raw, "uploaded.ffw")
+            val dir = File(context.filesDir, "firmware").apply { mkdirs() }
+            File(dir, "uploaded.ffw").writeBytes(raw)
+            engine.recordEvent("Firmware uploaded: ${pkg.summaryLine}")
+            onFirmwareUploaded(pkg)
+            Triple(
+                200,
+                "OK",
+                "{\"ok\":true,\"version\":${esc(pkg.version)},\"build\":${esc(pkg.build)},\"kind\":${esc(pkg.kind)},\"blocks\":${pkg.mcuBlocks},\"parts\":${pkg.spiParts.size},\"summary\":${esc(pkg.summaryLine)}}",
+            )
+        } catch (e: FfwPackage.Companion.ValidationException) {
+            Triple(400, "Bad Request", "{\"ok\":false,\"error\":${esc(e.message ?: "invalid .ffw")}}")
+        } catch (e: Exception) {
+            Triple(500, "Internal Server Error", "{\"ok\":false,\"error\":${esc(e.message ?: "upload error")}}")
         }
     }
 

@@ -2,4 +2,10 @@
 <resources>
     <!-- Great Scott Gadgets HackRF One (VID 0x1D50 = 7504, PID 0x6089 = 24713) -->
     <usb-device vendor-id="7504" product-id="24713" />
+    <!-- RT-950 Pro USB programming cables: CH340/CH341 (0x1A86 = 6790), CP210x (0x10C4 = 4292),
+         FTDI (0x0403 = 1027), Prolific PL2303 (0x067B = 1659) -->
+    <usb-device vendor-id="6790" />
+    <usb-device vendor-id="4292" />
+    <usb-device vendor-id="1027" />
+    <usb-device vendor-id="1659" />
 </resources>

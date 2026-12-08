@@ -20,6 +20,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.widget.*
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -32,9 +33,15 @@ import org.hiram.phased.dsp.*
 import org.hiram.phased.engine.ArrayEngine
 import org.hiram.phased.engine.ArraySnapshot
 import org.hiram.phased.engine.LinkHealth
+import org.hiram.phased.flash.*
 import org.hiram.phased.link.*
 import org.hiram.phased.remote.RemoteControlServer
 import org.hiram.phased.ui.*
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
@@ -58,6 +65,29 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tabOperate: ScrollView
     private lateinit var tabNodes: ScrollView
     private lateinit var tabBeacon: ScrollView
+    private lateinit var tabFlash: ScrollView
+
+    // Flash tab state & views
+    private var loadedFfw: FfwPackage? = null
+    private var detectedSerials: List<DetectedSerialDevice> = emptyList()
+    private val flashRunning = AtomicBoolean(false)
+    private val flashCancelled = AtomicBoolean(false)
+    private val flashLogLines = ArrayDeque<String>(200)
+    private lateinit var flashUsbStatus: TextView
+    private lateinit var flashGrantBtn: Button
+    private lateinit var flashPkgStatus: TextView
+    private lateinit var flashBackupCheck: CheckBox
+    private lateinit var flashPinEdit: EditText
+    private lateinit var flashFullBtn: Button
+    private lateinit var flashPartsBtn: Button
+    private lateinit var flashCancelBtn: Button
+    private lateinit var flashProgressBar: ProgressBar
+    private lateinit var flashStageLabel: TextView
+    private lateinit var flashLogView: TextView
+
+    private val pickFfwLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) loadFfwFromUri(uri)
+    }
 
     // Operate tab views
     private lateinit var panafallView: PanafallView
@@ -101,12 +131,17 @@ class MainActivity : AppCompatActivity() {
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == HackRfBeacon.ACTION_USB_PERMISSION ||
-                intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED ||
-                intent?.action == UsbManager.ACTION_USB_DEVICE_DETACHED
+            val act = intent?.action
+            if (act == HackRfBeacon.ACTION_USB_PERMISSION ||
+                act == UsbSerialPort.ACTION_USB_PERMISSION ||
+                act == UsbManager.ACTION_USB_DEVICE_ATTACHED ||
+                act == UsbManager.ACTION_USB_DEVICE_DETACHED
             ) {
                 engine.syncBeacon()
-                runOnUiThread { renderSnapshot(engine.snapshot) }
+                runOnUiThread {
+                    renderSnapshot(engine.snapshot)
+                    refreshFlashUsbStatus()
+                }
             }
         }
     }
@@ -142,6 +177,13 @@ class MainActivity : AppCompatActivity() {
                     engine.setSimMode(5)
                 }
             },
+            onFirmwareUploaded = { pkg ->
+                runOnUiThread {
+                    loadedFfw = pkg
+                    updateFlashPkgUi()
+                    appendFlashLog("Received .ffw via Web API: ${pkg.summaryLine}")
+                }
+            },
         )
         engine.remoteUrlsProvider = { remoteServer.getLocalUrls() }
         if (prefs.getBoolean("remote_server_enabled", true)) {
@@ -162,6 +204,7 @@ class MainActivity : AppCompatActivity() {
         }
         engine.start()
         engine.syncBeacon()
+        initFlasherState(prefs)
         autoReconnectSavedBle(prefs)
     }
 
@@ -171,7 +214,10 @@ class MainActivity : AppCompatActivity() {
         // With launchMode="singleTask", USB_DEVICE_ATTACHED delivers here without recreating Activity or losing session!
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             engine.syncBeacon()
-            runOnUiThread { renderSnapshot(engine.snapshot) }
+            runOnUiThread {
+                renderSnapshot(engine.snapshot)
+                refreshFlashUsbStatus()
+            }
         }
     }
 
@@ -297,6 +343,7 @@ class MainActivity : AppCompatActivity() {
     private fun registerUsbReceiver() {
         val filter = IntentFilter().apply {
             addAction(HackRfBeacon.ACTION_USB_PERMISSION)
+            addAction(UsbSerialPort.ACTION_USB_PERMISSION)
             addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
             addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
         }
@@ -392,12 +439,12 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.rgb(10, 15, 25))
             setPadding(dp(6), dp(4), dp(6), dp(4))
         }
-        tabBtns = listOf("OPERATE", "NODES & BLE", "BEACON & 3D").mapIndexed { idx, title ->
+        tabBtns = listOf("OPERATE", "NODES", "BEACON", "FLASH").mapIndexed { idx, title ->
             Button(this).apply {
                 text = title
-                textSize = 12f
+                textSize = 11f
                 typeface = Typeface.MONOSPACE
-                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { setMargins(dp(2), 0, dp(2), 0) }
                 setOnClickListener { selectTab(idx) }
             }.also { tabBar.addView(it) }
         }
@@ -407,11 +454,13 @@ class MainActivity : AppCompatActivity() {
         tabOperate = buildOperateTab()
         tabNodes = buildNodesTab()
         tabBeacon = buildBeaconTab()
+        tabFlash = buildFlashTab()
         val stack = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
             addView(tabOperate)
             addView(tabNodes)
             addView(tabBeacon)
+            addView(tabFlash)
         }
         root.addView(stack)
         selectTab(0)
@@ -423,6 +472,8 @@ class MainActivity : AppCompatActivity() {
         tabOperate.visibility = if (idx == 0) View.VISIBLE else View.GONE
         tabNodes.visibility = if (idx == 1) View.VISIBLE else View.GONE
         tabBeacon.visibility = if (idx == 2) View.VISIBLE else View.GONE
+        tabFlash.visibility = if (idx == 3) View.VISIBLE else View.GONE
+        if (idx == 3) refreshFlashUsbStatus()
         tabBtns.forEachIndexed { i, b ->
             styleChip(b, i == idx, Color.rgb(14, 116, 144))
         }
@@ -1167,6 +1218,354 @@ class MainActivity : AppCompatActivity() {
             })
             zOverrideContainer.addView(row)
         }
+    }
+
+    private fun buildFlashTab(): ScrollView {
+        val scroll = ScrollView(this)
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(8), dp(12), dp(24))
+        }
+
+        col.addView(makeSectionTitle("RT-950 PRO USB-OTG FIRMWARE FLASHER"))
+        col.addView(makeLabel("Connect the RT-950 Pro programming cable via USB-C OTG (CH340, CP210x, FTDI, PL2303, or CDC-ACM). Calibration (0xF000) & MCU option bytes are never written."))
+
+        // USB Cable Card
+        col.addView(makeSectionTitle("1. USB PROGRAMMING CABLE"))
+        flashUsbStatus = TextView(this).apply {
+            text = "Scanning USB-OTG..."
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.rgb(245, 158, 11))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(15, 23, 42))
+                setStroke(2, Color.rgb(30, 41, 59))
+                cornerRadius = dp(6).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(2), 0, dp(6)) }
+        }
+        col.addView(flashUsbStatus)
+
+        val usbBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        usbBtnRow.addView(makePillButton("REFRESH USB", Color.rgb(30, 64, 175)) { refreshFlashUsbStatus() })
+        flashGrantBtn = makePillButton("GRANT USB PERMISSION", Color.rgb(217, 119, 6)) {
+            val dev = detectedSerials.firstOrNull()?.device
+            if (dev != null) {
+                UsbSerialPort.requestPermission(this, dev)
+                appendFlashLog("Requested Android USB permission for ${dev.deviceName}")
+            } else {
+                appendFlashLog("No USB serial cable detected. Plug in OTG cable first.")
+            }
+        }
+        usbBtnRow.addView(flashGrantBtn)
+        col.addView(usbBtnRow)
+
+        // Firmware Package Card
+        col.addView(makeSectionTitle("2. FIRMWARE PACKAGE (.FFW)"))
+        flashPkgStatus = TextView(this).apply {
+            text = "Loading bundled firmware..."
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.rgb(226, 232, 240))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(15, 23, 42))
+                setStroke(2, Color.rgb(30, 41, 59))
+                cornerRadius = dp(6).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(2), 0, dp(6)) }
+        }
+        col.addView(flashPkgStatus)
+
+        val pkgBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        pkgBtnRow.addView(makePillButton("USE BUNDLED", Color.rgb(14, 116, 144)) { loadBundledFfw() })
+        pkgBtnRow.addView(makePillButton("PICK .FFW FILE", Color.rgb(51, 65, 85)) {
+            pickFfwLauncher.launch(arrayOf("*/*"))
+        })
+        col.addView(pkgBtnRow)
+        col.addView(makeLabel("Tip: you can also push a new .ffw from your laptop over Wi-Fi/tether: curl --data-binary @ferrite-tx.ffw http://<phone>:8765/api/firmware"))
+
+        // Safety + Controls
+        col.addView(makeSectionTitle("3. FLASH RADIO"))
+        flashBackupCheck = CheckBox(this).apply {
+            text = "I have a whole-chip SPI backup (.fbin) saved for this radio"
+            setTextColor(Color.rgb(250, 204, 21))
+            textSize = 12f
+            setOnCheckedChangeListener { _, checked ->
+                getSharedPreferences("hiram_phased", Context.MODE_PRIVATE).edit()
+                    .putBoolean("flash_backup_ack", checked)
+                    .apply()
+                updateFlashButtons()
+            }
+        }
+        col.addView(flashBackupCheck)
+
+        val pinRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        pinRow.addView(makeLabel("Radio PIN (if locked): "))
+        flashPinEdit = EditText(this).apply {
+            hint = "none"
+            setHintTextColor(Color.rgb(100, 116, 139))
+            inputType = InputType.TYPE_CLASS_NUMBER
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(17, 24, 39))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            layoutParams = LinearLayout.LayoutParams(dp(100), WRAP_CONTENT)
+        }
+        pinRow.addView(flashPinEdit)
+        col.addView(pinRow)
+
+        val actRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, dp(6))
+        }
+        flashFullBtn = makePillButton("FLASH FULL (.FFW)", Color.rgb(5, 150, 105)) { startFlash(partsOnly = false) }
+        flashPartsBtn = makePillButton("SPI PARTS ONLY", Color.rgb(2, 132, 199)) { startFlash(partsOnly = true) }
+        flashCancelBtn = makePillButton("CANCEL", Color.rgb(185, 28, 28)) {
+            flashCancelled.set(true)
+            appendFlashLog("Cancel requested...")
+        }.apply { isEnabled = false; alpha = 0.45f }
+        actRow.addView(flashFullBtn)
+        actRow.addView(flashPartsBtn)
+        actRow.addView(flashCancelBtn)
+        col.addView(actRow)
+
+        flashStageLabel = TextView(this).apply {
+            text = "Idle — ready to flash"
+            textSize = 12f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(0, dp(4), 0, dp(4))
+        }
+        col.addView(flashStageLabel)
+
+        flashProgressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(16)).apply { setMargins(0, 0, 0, dp(8)) }
+        }
+        col.addView(flashProgressBar)
+
+        col.addView(makeSectionTitle("FLASH LOG"))
+        flashLogView = TextView(this).apply {
+            text = "(no flash activity yet)"
+            textSize = 10.5f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(9, 14, 26))
+                setStroke(2, Color.rgb(30, 41, 59))
+                cornerRadius = dp(6).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        }
+        col.addView(flashLogView)
+
+        scroll.addView(col)
+        return scroll
+    }
+
+    private fun initFlasherState(prefs: android.content.SharedPreferences) {
+        flashBackupCheck.isChecked = prefs.getBoolean("flash_backup_ack", false)
+        refreshFlashUsbStatus()
+        // Prefer most recently uploaded/picked .ffw in app storage if present; else bundled asset
+        val uploaded = File(filesDir, "firmware/uploaded.ffw")
+        if (uploaded.isFile) {
+            Thread {
+                try {
+                    val pkg = FfwPackage.parseAndValidate(uploaded.readBytes(), "uploaded.ffw")
+                    runOnUiThread {
+                        loadedFfw = pkg
+                        updateFlashPkgUi()
+                        appendFlashLog("Loaded saved .ffw: ${pkg.summaryLine}")
+                    }
+                    return@Thread
+                } catch (_: Exception) {}
+                runOnUiThread { loadBundledFfw() }
+            }.start()
+        } else {
+            loadBundledFfw()
+        }
+    }
+
+    private fun loadBundledFfw() {
+        Thread {
+            try {
+                val raw = assets.open("firmware/ferrite-tx.ffw").use { it.readBytes() }
+                val pkg = FfwPackage.parseAndValidate(raw, "bundled ferrite-tx.ffw")
+                runOnUiThread {
+                    loadedFfw = pkg
+                    updateFlashPkgUi()
+                    appendFlashLog("Loaded bundled .ffw: ${pkg.summaryLine}")
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    loadedFfw = null
+                    flashPkgStatus.text = "No bundled .ffw found (${e.message}). Use PICK .FFW FILE or upload via HTTP."
+                    flashPkgStatus.setTextColor(Color.rgb(245, 158, 11))
+                    updateFlashButtons()
+                }
+            }
+        }.start()
+    }
+
+    private fun loadFfwFromUri(uri: android.net.Uri) {
+        appendFlashLog("Reading .ffw from $uri...")
+        Thread {
+            try {
+                val raw = contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                    ?: throw IllegalStateException("Cannot open selected file")
+                val name = uri.lastPathSegment?.substringAfterLast('/') ?: "picked.ffw"
+                val pkg = FfwPackage.parseAndValidate(raw, name)
+                val dir = File(filesDir, "firmware").apply { mkdirs() }
+                File(dir, "uploaded.ffw").writeBytes(raw)
+                runOnUiThread {
+                    loadedFfw = pkg
+                    updateFlashPkgUi()
+                    appendFlashLog("Verified & loaded: ${pkg.summaryLine}")
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    appendFlashLog("REFUSED .ffw: ${e.message}")
+                    flashPkgStatus.text = "INVALID .FFW:\n${e.message}"
+                    flashPkgStatus.setTextColor(Color.rgb(248, 113, 113))
+                }
+            }
+        }.start()
+    }
+
+    private fun refreshFlashUsbStatus() {
+        detectedSerials = UsbSerialPort.findDevices(this)
+        val first = detectedSerials.firstOrNull()
+        if (first == null) {
+            flashUsbStatus.text = "No USB-serial programming cable detected.\nPlug RT-950 Pro cable into USB-C OTG."
+            flashUsbStatus.setTextColor(Color.rgb(245, 158, 11))
+            flashGrantBtn.isEnabled = false
+            flashGrantBtn.alpha = 0.45f
+        } else if (!first.hasPermission) {
+            flashUsbStatus.text = "FOUND: ${first.label}\nUSB permission required — tap GRANT USB PERMISSION."
+            flashUsbStatus.setTextColor(Color.rgb(250, 204, 21))
+            flashGrantBtn.isEnabled = true
+            flashGrantBtn.alpha = 1f
+        } else {
+            val extra = if (detectedSerials.size > 1) "\n(+${detectedSerials.size - 1} other USB serial device)" else ""
+            flashUsbStatus.text = "READY: ${first.label}\nUSB permission granted (115200 8N1)$extra"
+            flashUsbStatus.setTextColor(Color.rgb(52, 211, 153))
+            flashGrantBtn.isEnabled = false
+            flashGrantBtn.alpha = 0.45f
+        }
+        updateFlashButtons()
+    }
+
+    private fun updateFlashPkgUi() {
+        val pkg = loadedFfw
+        if (pkg == null) {
+            flashPkgStatus.text = "No .ffw package loaded."
+            flashPkgStatus.setTextColor(Color.rgb(245, 158, 11))
+        } else {
+            val partsTxt = pkg.spiParts.joinToString("\n") {
+                "  • ${it.name} (${it.data.size} B @ 0x%06X)".format(Locale.US, it.addr)
+            }
+            flashPkgStatus.text = buildString {
+                append("VERIFIED [${pkg.sourceLabel}]\n")
+                append(pkg.summaryLine)
+                if (partsTxt.isNotEmpty()) {
+                    append("\nSPI parts (UPD-24 checked):\n")
+                    append(partsTxt)
+                }
+            }
+            flashPkgStatus.setTextColor(Color.rgb(52, 211, 153))
+        }
+        updateFlashButtons()
+    }
+
+    private fun updateFlashButtons() {
+        val busy = flashRunning.get()
+        val usbReady = detectedSerials.firstOrNull()?.hasPermission == true
+        val pkgReady = loadedFfw != null
+        val acked = flashBackupCheck.isChecked
+        val canFull = !busy && usbReady && pkgReady && acked
+        val canParts = !busy && usbReady && pkgReady && (loadedFfw?.spiParts?.isNotEmpty() == true)
+        flashFullBtn.isEnabled = canFull
+        flashFullBtn.alpha = if (canFull) 1f else 0.45f
+        flashPartsBtn.isEnabled = canParts
+        flashPartsBtn.alpha = if (canParts) 1f else 0.45f
+        flashCancelBtn.isEnabled = busy
+        flashCancelBtn.alpha = if (busy) 1f else 0.45f
+    }
+
+    private fun appendFlashLog(line: String) {
+        val ts = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        synchronized(flashLogLines) {
+            flashLogLines.addLast("[$ts] $line")
+            while (flashLogLines.size > 80) flashLogLines.removeFirst()
+        }
+        val text = synchronized(flashLogLines) { flashLogLines.joinToString("\n") }
+        runOnUiThread { flashLogView.text = text }
+    }
+
+    private fun startFlash(partsOnly: Boolean) {
+        val pkg = loadedFfw ?: return
+        val dev = detectedSerials.firstOrNull() ?: return
+        if (!dev.hasPermission) {
+            UsbSerialPort.requestPermission(this, dev.device)
+            appendFlashLog("Please grant USB permission first, then tap Flash again.")
+            return
+        }
+        if (!flashRunning.compareAndSet(false, true)) return
+        flashCancelled.set(false)
+        val pin = flashPinEdit.text.toString().trim().takeIf { it.isNotEmpty() }
+        runOnUiThread {
+            flashProgressBar.progress = 0
+            flashStageLabel.text = if (partsOnly) "Starting SPI parts write..." else "Starting full flash..."
+            flashStageLabel.setTextColor(Color.rgb(56, 189, 248))
+            updateFlashButtons()
+        }
+        appendFlashLog("=== Starting ${if (partsOnly) "SPI PARTS ONLY" else "FULL FLASH"} on ${dev.label} ===")
+        Thread {
+            var ok = false
+            try {
+                UsbSerialPort.open(applicationContext, dev.device, 115_200).use { port ->
+                    val flasher = RadioFlasher()
+                    flasher.flash(
+                        port = port,
+                        pkg = pkg,
+                        partsOnly = partsOnly,
+                        pin = pin,
+                        cancelled = flashCancelled,
+                        onLog = { msg -> appendFlashLog(msg) },
+                        onProgress = { p ->
+                            runOnUiThread {
+                                flashProgressBar.progress = p.percent.coerceIn(0, 100)
+                                flashStageLabel.text = "${p.stage}: ${p.detail}"
+                                if (p.success == true) {
+                                    flashStageLabel.setTextColor(Color.rgb(52, 211, 153))
+                                }
+                            }
+                        },
+                    )
+                }
+                ok = true
+                engine.recordEvent("Flashed RT-950 Pro (${pkg.build}${if (partsOnly) " parts-only" else ""})")
+            } catch (e: Exception) {
+                val msg = e.message ?: e.javaClass.simpleName
+                appendFlashLog("ERROR: $msg")
+                runOnUiThread {
+                    flashStageLabel.text = "FAILED: $msg"
+                    flashStageLabel.setTextColor(Color.rgb(248, 113, 113))
+                }
+            } finally {
+                flashRunning.set(false)
+                runOnUiThread {
+                    if (ok) {
+                        flashProgressBar.progress = 100
+                    }
+                    refreshFlashUsbStatus()
+                    updateFlashButtons()
+                }
+            }
+        }.start()
     }
 
     private fun makeSectionTitle(text: String) = TextView(this).apply {
