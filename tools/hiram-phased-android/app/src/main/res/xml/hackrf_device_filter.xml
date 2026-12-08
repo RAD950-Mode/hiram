@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Great Scott Gadgets HackRF One (VID 0x1D50 = 7504, PID 0x6089 = 24713) -->
+    <usb-device vendor-id="7504" product-id="24713" />
+</resources>

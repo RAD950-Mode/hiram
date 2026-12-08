@@ -1,0 +1,1147 @@
+package org.hiram.phased
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.hardware.usb.UsbManager
+import android.os.Build
+import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+import android.view.WindowManager
+import android.widget.*
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import org.hiram.phased.audio.CwAudioPlayer
+import org.hiram.phased.beacon.HackRfBeacon
+import org.hiram.phased.dsp.*
+import org.hiram.phased.engine.ArrayEngine
+import org.hiram.phased.engine.ArraySnapshot
+import org.hiram.phased.engine.LinkHealth
+import org.hiram.phased.link.*
+import org.hiram.phased.ui.*
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var beacon: HackRfBeacon
+    private lateinit var audio: CwAudioPlayer
+    private lateinit var engine: ArrayEngine
+    private lateinit var bleScanner: BleScannerHelper
+
+    private var activeTab = 0
+    private var scannedBle: List<ScannedBleRadio> = emptyList()
+
+    // Top bar & tab containers
+    private lateinit var statusLine: TextView
+    private lateinit var refLockPill: TextView
+    private lateinit var muteBtn: Button
+    private lateinit var linkStrip: LinearLayout
+    private var lastLinkStripSig: String = ""
+    private var lastSavedPrefsSig: String = ""
+    private lateinit var tabBtns: List<Button>
+    private lateinit var tabOperate: ScrollView
+    private lateinit var tabNodes: ScrollView
+    private lateinit var tabBeacon: ScrollView
+
+    // Operate tab views
+    private lateinit var panafallView: PanafallView
+    private lateinit var polarView: PolarRadarView
+    private lateinit var elCutView: ElevationCutView
+    private lateinit var elSection: LinearLayout
+    private lateinit var freqEdit: EditText
+    private lateinit var azLabel: TextView
+    private lateinit var azSeek: SeekBar
+    private lateinit var elLabel: TextView
+    private lateinit var elSeek: SeekBar
+    private lateinit var polarModeBtn: Button
+    private lateinit var refTrackCheck: CheckBox
+    private lateinit var calBtn: Button
+    private lateinit var modeBtns: Map<CombineMode, Button>
+
+    // Nodes & BLE tab views
+    private lateinit var bleScanStatus: TextView
+    private lateinit var bleScannedList: LinearLayout
+    private lateinit var liveNodesList: LinearLayout
+    private lateinit var tcpInput: EditText
+    private lateinit var agcLabel: TextView
+    private lateinit var agcSeek: SeekBar
+    private lateinit var rateBtns: Map<Int, Button>
+
+    // Beacon & Geometry tab views
+    private lateinit var hackrfStatus: TextView
+    private lateinit var hackrfEnableSwitch: Switch
+    private lateinit var hackrfVgaLabel: TextView
+    private lateinit var hackrfVgaSeek: SeekBar
+    private lateinit var refOffsetLabel: TextView
+    private lateinit var refOffsetSeek: SeekBar
+    private lateinit var mode3dSwitch: Switch
+    private lateinit var spacingLabel: TextView
+    private lateinit var spacingSeek: SeekBar
+    private lateinit var layoutBtns: Map<ArrayLayout, Button>
+    private lateinit var zOverrideContainer: LinearLayout
+    private lateinit var arrayMapView: ArrayMapView
+
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == HackRfBeacon.ACTION_USB_PERMISSION ||
+                intent?.action == UsbManager.ACTION_USB_DEVICE_ATTACHED ||
+                intent?.action == UsbManager.ACTION_USB_DEVICE_DETACHED
+            ) {
+                engine.syncBeacon()
+                runOnUiThread { renderSnapshot(engine.snapshot) }
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        beacon = HackRfBeacon(this)
+        audio = CwAudioPlayer(24_000)
+        engine = ArrayEngine(beacon, audio)
+        bleScanner = BleScannerHelper(this)
+
+        val prefs = getSharedPreferences("hiram_phased", Context.MODE_PRIVATE)
+        restoreSessionSettings(prefs)
+        engine.onBeaconPpmSaved = { ppm ->
+            prefs.edit().putFloat("beacon_ppm", ppm.toFloat()).apply()
+        }
+
+        setContentView(buildRootUi())
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        syncControlsFromState()
+        WindowInsetsControllerCompat(window, window.decorView).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
+        registerUsbReceiver()
+
+        engine.onSnapshot = { snap ->
+            runOnUiThread { renderSnapshot(snap) }
+        }
+        engine.start()
+        engine.syncBeacon()
+        autoReconnectSavedBle(prefs)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        // With launchMode="singleTask", USB_DEVICE_ATTACHED delivers here without recreating Activity or losing session!
+        if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
+            engine.syncBeacon()
+            runOnUiThread { renderSnapshot(engine.snapshot) }
+        }
+    }
+
+    private fun restoreSessionSettings(prefs: android.content.SharedPreferences) {
+        val savedFreq = prefs.getInt("freq_hz", 14_030_000)
+        val savedRate = prefs.getInt("rate_hz", 250)
+        val savedAgc = prefs.getInt("agc_level", 10).coerceIn(1, 10)
+        var savedRefOff = prefs.getFloat("ref_offset_hz", -60f).toDouble()
+        val savedRefTrack = prefs.getBoolean("ref_track", false)
+        var savedVga = prefs.getInt("beacon_vga_db", 8).coerceIn(0, 47)
+        if (!prefs.getBoolean("ref_tuning_v2", false)) {
+            if (savedRate == 250 && kotlin.math.abs(savedRefOff - (-95.0)) < 1.0) savedRefOff = -60.0
+            if (savedVga == 0) savedVga = 8
+            prefs.edit()
+                .putBoolean("ref_tuning_v2", true)
+                .putFloat("ref_offset_hz", savedRefOff.toFloat())
+                .putInt("beacon_vga_db", savedVga)
+                .apply()
+        }
+        val savedBeaconOn = prefs.getBoolean("beacon_enabled", false)
+        val savedPpm = prefs.getFloat("beacon_ppm", 0f).toDouble()
+        val savedModeIdx = prefs.getInt("combine_mode", CombineMode.SteerNull.ordinal)
+        val savedLayoutIdx = prefs.getInt("layout", ArrayLayout.Polygon.ordinal)
+        val savedSpacing = prefs.getFloat("spacing_m", 14f).toDouble()
+        val saved3d = prefs.getBoolean("mode_3d", false)
+
+        engine.freqHz = savedFreq
+        engine.rateHz = savedRate
+        engine.agcLevel = savedAgc
+        beacon.vgaDb = savedVga
+        beacon.enabled = savedBeaconOn
+        engine.updateDsp {
+            freqHz = savedFreq.toDouble()
+            refOffsetHz = savedRefOff
+            refTrack = savedRefTrack
+            mode = CombineMode.values().getOrElse(savedModeIdx) { CombineMode.SteerNull }
+            layout = ArrayLayout.values().getOrElse(savedLayoutIdx) { ArrayLayout.Polygon }
+            spacingM = savedSpacing
+            mode3d = saved3d
+        }
+        if (savedPpm != 0.0) {
+            engine.applySavedBeaconPpm(savedPpm)
+        }
+    }
+
+    private fun syncControlsFromState() {
+        freqEdit.setText("%.1f".format(engine.freqHz / 1000.0))
+        agcSeek.progress = (engine.agcLevel - 1).coerceIn(0, 9)
+        hackrfVgaSeek.progress = beacon.vgaDb.coerceIn(0, 47)
+        hackrfEnableSwitch.isChecked = beacon.enabled
+        refTrackCheck.isChecked = engine.dsp.refTrack
+        mode3dSwitch.isChecked = engine.dsp.mode3d
+        spacingSeek.progress = engine.dsp.spacingM.toInt().coerceIn(1, 60)
+        val half = (engine.rateHz * 0.44).coerceAtLeast(100.0)
+        val p = (((engine.dsp.refOffsetHz + half) / (2.0 * half)) * 220.0).toInt().coerceIn(0, 220)
+        refOffsetSeek.progress = p
+    }
+
+    private fun persistSnapshotIfChanged(s: ArraySnapshot) {
+        val sig = "${s.freqHz}|${s.rateHz}|${s.agcLevel}|${s.refOffsetHz.toInt()}|${s.refTrack}|${s.beaconEnabled}|${s.beaconVgaDb}|${s.mode.ordinal}|${s.layout.ordinal}|${s.spacingM.toInt()}|${s.mode3d}"
+        if (sig == lastSavedPrefsSig) return
+        lastSavedPrefsSig = sig
+        getSharedPreferences("hiram_phased", Context.MODE_PRIVATE).edit()
+            .putInt("freq_hz", s.freqHz)
+            .putInt("rate_hz", s.rateHz)
+            .putInt("agc_level", s.agcLevel)
+            .putFloat("ref_offset_hz", s.refOffsetHz.toFloat())
+            .putBoolean("ref_track", s.refTrack)
+            .putBoolean("beacon_enabled", s.beaconEnabled)
+            .putInt("beacon_vga_db", s.beaconVgaDb)
+            .putInt("combine_mode", s.mode.ordinal)
+            .putInt("layout", s.layout.ordinal)
+            .putFloat("spacing_m", s.spacingM.toFloat())
+            .putBoolean("mode_3d", s.mode3d)
+            .apply()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun autoReconnectSavedBle(prefs: android.content.SharedPreferences) {
+        val raw = prefs.getString("saved_ble_macs", "")?.trim() ?: ""
+        if (raw.isEmpty()) return
+        val macs = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.take(8)
+        if (macs.isEmpty()) return
+        val hasPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+        } else true
+        if (!hasPerm) return
+        val btMgr = getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager ?: return
+        val adapter = btMgr.adapter ?: return
+        if (!adapter.isEnabled) return
+
+        bleScanStatus.text = "Restoring ${macs.size} session radio(s)..."
+        bleScanner.serialBleExec.submit {
+            val nodes = ArrayList<RadioNodeLink>()
+            for (mac in macs) {
+                try {
+                    val dev = adapter.getRemoteDevice(mac)
+                    val node = BleRadioNode(applicationContext, dev, -70, bleScanner.serialBleExec)
+                    node.connectBlocking(isReconnect = true)
+                    // Keep attached even if initial connect fails: watchdog will keep retrying!
+                    nodes.add(node)
+                } catch (_: Exception) {}
+                Thread.sleep(200)
+            }
+            if (nodes.isNotEmpty()) {
+                runOnUiThread {
+                    bleScanStatus.text = "Maintaining ${nodes.size} session BLE radio(s)"
+                    engine.attachLiveNodes(nodes)
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        bleScanner.stopScan()
+        try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
+        engine.stop()
+    }
+
+    @SuppressLint("UnspecifiedRegisterReceiverFlag")
+    private fun registerUsbReceiver() {
+        val filter = IntentFilter().apply {
+            addAction(HackRfBeacon.ACTION_USB_PERMISSION)
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(usbReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(usbReceiver, filter)
+        }
+    }
+
+    private fun buildRootUi(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(7, 11, 20))
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            v.setPadding(bars.left, bars.top + dp(4), bars.right, bars.bottom)
+            insets
+        }
+
+        // Top Header Bar
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.rgb(12, 19, 34))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+        }
+        titleCol.addView(TextView(this).apply {
+            text = "HIRAM PHASED ARRAY"
+            setTextColor(Color.rgb(56, 189, 248))
+            textSize = 15f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        })
+        statusLine = TextView(this).apply {
+            text = "SIM (5-el) · 14.030 MHz · 250 sps"
+            setTextColor(Color.rgb(148, 163, 184))
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+        }
+        titleCol.addView(statusLine)
+        header.addView(titleCol)
+
+        refLockPill = TextView(this).apply {
+            text = "REF OFF"
+            textSize = 11f
+            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            setTextColor(Color.rgb(148, 163, 184))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(Color.rgb(30, 41, 59))
+                cornerRadius = dp(6).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(34)).apply { setMargins(dp(4), 0, dp(4), 0) }
+            setOnClickListener {
+                engine.updateDsp { refTrack = !refTrack }
+                refTrackCheck.isChecked = engine.snapshot.refTrack
+            }
+        }
+        header.addView(refLockPill)
+
+        muteBtn = makePillButton("AUDIO OFF", Color.rgb(51, 65, 85)) {
+            audio.muted = !audio.muted
+            renderSnapshot(engine.snapshot)
+        }
+        header.addView(muteBtn)
+        root.addView(header)
+
+        // Compact Always-Visible Link Status Strip (one dot per radio + HackRF beacon)
+        val linkScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setBackgroundColor(Color.rgb(9, 14, 26))
+        }
+        linkStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+        }
+        linkScroll.addView(linkStrip)
+        root.addView(linkScroll)
+
+        // Tab Bar
+        val tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.rgb(10, 15, 25))
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+        }
+        tabBtns = listOf("OPERATE", "NODES & BLE", "BEACON & 3D").mapIndexed { idx, title ->
+            Button(this).apply {
+                text = title
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { setMargins(dp(3), 0, dp(3), 0) }
+                setOnClickListener { selectTab(idx) }
+            }.also { tabBar.addView(it) }
+        }
+        root.addView(tabBar)
+
+        // Tab Contents
+        tabOperate = buildOperateTab()
+        tabNodes = buildNodesTab()
+        tabBeacon = buildBeaconTab()
+        val stack = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
+            addView(tabOperate)
+            addView(tabNodes)
+            addView(tabBeacon)
+        }
+        root.addView(stack)
+        selectTab(0)
+        return root
+    }
+
+    private fun selectTab(idx: Int) {
+        activeTab = idx
+        tabOperate.visibility = if (idx == 0) View.VISIBLE else View.GONE
+        tabNodes.visibility = if (idx == 1) View.VISIBLE else View.GONE
+        tabBeacon.visibility = if (idx == 2) View.VISIBLE else View.GONE
+        tabBtns.forEachIndexed { i, b ->
+            styleChip(b, i == idx, Color.rgb(14, 116, 144))
+        }
+    }
+
+    private fun buildOperateTab(): ScrollView {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(16))
+        }
+
+        // Band presets + direct kHz VFO
+        val bandsRow = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val bandsInner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val bands = listOf(
+            "160m" to 1_825_000, "80m" to 3_530_000, "40m" to 7_030_000,
+            "WWV" to 10_000_000, "20m" to 14_030_000, "15m" to 21_030_000, "10m" to 28_030_000,
+        )
+        for ((lbl, fHz) in bands) {
+            bandsInner.addView(makePillButton(lbl, Color.rgb(30, 41, 59)) {
+                engine.setFrequency(fHz)
+                freqEdit.setText("%.1f".format(fHz / 1000.0))
+            })
+        }
+        bandsRow.addView(bandsInner)
+        box.addView(bandsRow)
+
+        // VFO kHz bar
+        val vfoRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, dp(4))
+        }
+        vfoRow.addView(makeLabel("VFO (kHz): "))
+        freqEdit = EditText(this).apply {
+            setText("%.1f".format(engine.freqHz / 1000.0))
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(17, 24, 39))
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            typeface = Typeface.MONOSPACE
+            layoutParams = LinearLayout.LayoutParams(dp(110), WRAP_CONTENT)
+        }
+        vfoRow.addView(freqEdit)
+        vfoRow.addView(makePillButton("TUNE", Color.rgb(2, 132, 199)) {
+            val khz = freqEdit.text.toString().toDoubleOrNull() ?: return@makePillButton
+            engine.setFrequency((khz * 1000.0).toInt())
+        })
+        vfoRow.addView(makePillButton("-1k", Color.rgb(30, 41, 59)) {
+            engine.setFrequency(engine.freqHz - 1000)
+            freqEdit.setText("%.1f".format(engine.freqHz / 1000.0))
+        })
+        vfoRow.addView(makePillButton("+1k", Color.rgb(30, 41, 59)) {
+            engine.setFrequency(engine.freqHz + 1000)
+            freqEdit.setText("%.1f".format(engine.freqHz / 1000.0))
+        })
+        box.addView(vfoRow)
+
+        // Panafall
+        panafallView = PanafallView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(195)).apply { setMargins(0, dp(4), 0, dp(6)) }
+            onCwOffsetDrag = { hz -> engine.updateDsp { cwOffsetHz = hz } }
+        }
+        box.addView(panafallView)
+
+        // Combine Mode Chips
+        val modeScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val mMap = mutableMapOf<CombineMode, Button>()
+        for (m in CombineMode.values()) {
+            val btn = makePillButton(m.shortLabel, Color.rgb(30, 41, 59)) {
+                engine.updateDsp { mode = m }
+            }
+            mMap[m] = btn
+            modeRow.addView(btn)
+        }
+        modeBtns = mMap
+        modeScroll.addView(modeRow)
+        box.addView(modeScroll)
+
+        // Polar Radar + Optional 3D Elevation Cut
+        val polarRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(235)).apply { setMargins(0, dp(6), 0, dp(4)) }
+        }
+        polarView = PolarRadarView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, MATCH_PARENT, 1f)
+            onAngleDrag = { deg ->
+                engine.updateDsp {
+                    if (polarMode == PolarMode.Null) nullAzDeg = deg else steerAzDeg = deg
+                }
+            }
+        }
+        polarRow.addView(polarView)
+
+        elCutView = ElevationCutView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, MATCH_PARENT, 0.85f)
+            visibility = View.GONE
+            onElDrag = { el -> engine.updateDsp { steerElDeg = el } }
+        }
+        polarRow.addView(elCutView)
+        box.addView(polarRow)
+
+        // Steering Controls
+        val ctrlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        polarModeBtn = makePillButton("BEAM STEER", Color.rgb(2, 132, 199)) {
+            engine.updateDsp {
+                polarMode = if (polarMode == PolarMode.Beam) PolarMode.Null else PolarMode.Beam
+            }
+        }
+        ctrlRow.addView(polarModeBtn)
+        refTrackCheck = CheckBox(this).apply {
+            text = "Ref Lock"
+            setTextColor(Color.rgb(232, 121, 249))
+            setOnCheckedChangeListener { _, checked -> engine.updateDsp { refTrack = checked } }
+        }
+        ctrlRow.addView(refTrackCheck)
+        calBtn = makePillButton("CAL", Color.rgb(16, 185, 129)) { engine.calibrateCenter() }
+        ctrlRow.addView(calBtn)
+        ctrlRow.addView(makePillButton("CLR", Color.rgb(71, 85, 105)) { engine.clearCal() })
+        box.addView(ctrlRow)
+
+        // AZ slider
+        azLabel = makeLabel("Beam AZ: 45°")
+        box.addView(azLabel)
+        azSeek = SeekBar(this).apply {
+            max = 359
+            progress = 45
+            setOnSeekBarChangeListener(simpleSeek { p ->
+                engine.updateDsp {
+                    if (polarMode == PolarMode.Null) nullAzDeg = p.toDouble() else steerAzDeg = p.toDouble()
+                }
+            })
+        }
+        box.addView(azSeek)
+
+        // 3D EL slider (hidden when 3D Mode is OFF!)
+        elSection = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        elLabel = makeLabel("Elevation EL: 15°")
+        elSection.addView(elLabel)
+        elSeek = SeekBar(this).apply {
+            max = 90
+            progress = 15
+            setOnSeekBarChangeListener(simpleSeek { p -> engine.updateDsp { steerElDeg = p.toDouble() } })
+        }
+        elSection.addView(elSeek)
+        box.addView(elSection)
+
+        return ScrollView(this).apply { addView(box) }
+    }
+
+    private fun buildNodesTab(): ScrollView {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(20))
+        }
+
+        // BLE Controls Card
+        box.addView(makeSectionTitle("DIRECT BLUETOOTH LE (RT-950 PRO)"))
+        val bleBtns = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        bleBtns.addView(makePillButton("SCAN BLE (6s)", Color.rgb(2, 132, 199)) { startBleScan() })
+        bleBtns.addView(makePillButton("CONNECT ALL BLE", Color.rgb(16, 185, 129)) { connectScannedBle() })
+        bleBtns.addView(makePillButton("STOP / FORGET", Color.rgb(190, 18, 60)) {
+            getSharedPreferences("hiram_phased", Context.MODE_PRIVATE).edit().remove("saved_ble_macs").apply()
+            bleScanStatus.text = "Live session stopped (saved radios cleared)."
+            engine.setSimMode(5)
+        })
+        box.addView(bleBtns)
+
+        bleScanStatus = makeLabel("Tap SCAN BLE to discover nearby RT-950 Pros (walkie-talkie / FFE0).")
+        box.addView(bleScanStatus)
+        bleScannedList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(bleScannedList)
+
+        // Optional TCP (Wi-Fi HaLow / Remote Bridge)
+        box.addView(makeSectionTitle("TCP BRIDGES (WI-FI HALOW / MINI1 / RONALD)"))
+        val tcpRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        tcpInput = EditText(this).apply {
+            hint = "tcp:192.168.0.58:9500 tcp:192.168.0.58:9501"
+            setHintTextColor(Color.rgb(100, 116, 139))
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.rgb(17, 24, 39))
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            textSize = 12f
+            typeface = Typeface.MONOSPACE
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+        }
+        tcpRow.addView(tcpInput)
+        tcpRow.addView(makePillButton("CONNECT TCP", Color.rgb(14, 116, 144)) { connectTcpSpecs() })
+        box.addView(tcpRow)
+
+        // Sample Rate & AGC
+        box.addView(makeSectionTitle("STREAM RATE & FIXED AGC"))
+        val rateRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val rMap = mutableMapOf<Int, Button>()
+        for (r in listOf(250, 500, 1000)) {
+            val b = makePillButton("$r sps", Color.rgb(30, 41, 59)) { engine.setSampleRate(r) }
+            rMap[r] = b
+            rateRow.addView(b)
+        }
+        rateBtns = rMap
+        box.addView(rateRow)
+
+        agcLabel = makeLabel("SI4732 RF Attenuation: 10/10 (raise if CLIP)")
+        box.addView(agcLabel)
+        agcSeek = SeekBar(this).apply {
+            max = 9 // 1..10 (1 = max gain, 10 = max attenuation)
+            progress = 9
+            setOnSeekBarChangeListener(simpleSeek { p -> engine.setAgc(p + 1) })
+        }
+        box.addView(agcSeek)
+
+        // Simulator presets
+        box.addView(makeSectionTitle("BUILT-IN SIMULATOR"))
+        val simRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        for (n in listOf(2, 3, 4, 5, 8)) {
+            simRow.addView(makePillButton("Sim $n", Color.rgb(51, 65, 85)) { engine.setSimMode(n) })
+        }
+        box.addView(simRow)
+
+        // Active Node Telemetry Cards
+        box.addView(makeSectionTitle("ACTIVE ARRAY NODES"))
+        liveNodesList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(liveNodesList)
+
+        return ScrollView(this).apply { addView(box) }
+    }
+
+    private fun buildBeaconTab(): ScrollView {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(20))
+        }
+
+        // HackRF One USB-C OTG Beacon Card
+        box.addView(makeSectionTitle("HACKRF ONE USB-C OTG REFERENCE BEACON"))
+        hackrfStatus = makeLabel("HackRF: Checking USB...")
+        box.addView(hackrfStatus)
+
+        val hrfRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        hrfRow.addView(makePillButton("GRANT USB", Color.rgb(2, 132, 199)) {
+            beacon.requestPermission()
+            renderSnapshot(engine.snapshot)
+        })
+        hackrfEnableSwitch = Switch(this).apply {
+            text = "Enable Flea-Power CW TX (-a 0)"
+            setTextColor(Color.WHITE)
+            setPadding(dp(10), 0, 0, 0)
+            setOnCheckedChangeListener { _, checked ->
+                beacon.enabled = checked
+                if (checked) {
+                    // Auto-enable Ref Track when beacon is switched ON; auto-hunt if live & unlocked
+                    engine.updateDsp { refTrack = true }
+                    if (engine.isLive && !engine.snapshot.refLocked) {
+                        engine.startBeaconAutoFind()
+                    }
+                } else {
+                    engine.syncBeacon()
+                }
+                renderSnapshot(engine.snapshot)
+            }
+        }
+        hrfRow.addView(hackrfEnableSwitch)
+        box.addView(hrfRow)
+
+        val trimRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(4), 0, dp(2))
+        }
+        trimRow.addView(makePillButton("AUTO-FIND BEACON", Color.rgb(5, 150, 105)) {
+            engine.startBeaconAutoFind()
+        })
+        trimRow.addView(makePillButton("CENTER", Color.rgb(2, 132, 199)) {
+            val s = engine.snapshot
+            if (s.refTrack) {
+                beacon.txTrimHz -= kotlin.math.round(s.calDfHz0).toLong()
+                val ppm = beacon.txTrimHz.toDouble() * 1e6 / s.freqHz.toDouble()
+                engine.applySavedBeaconPpm(ppm)
+                engine.onBeaconPpmSaved?.invoke(ppm)
+            }
+        })
+        trimRow.addView(makePillButton("RESET", Color.rgb(51, 65, 85)) {
+            engine.applySavedBeaconPpm(0.0)
+            engine.onBeaconPpmSaved?.invoke(0.0)
+        })
+        box.addView(trimRow)
+
+        hackrfVgaLabel = makeLabel("HackRF TX VGA Gain: 0 dB (-a 0 flea-power)")
+        box.addView(hackrfVgaLabel)
+        hackrfVgaSeek = SeekBar(this).apply {
+            max = 47
+            progress = 0
+            setOnSeekBarChangeListener(simpleSeek { p ->
+                beacon.vgaDb = p
+                if (beacon.enabled) engine.syncBeacon()
+                renderSnapshot(engine.snapshot)
+            })
+        }
+        box.addView(hackrfVgaSeek)
+
+        refOffsetLabel = makeLabel("Ref Beacon Offset: -95 Hz (inside ±125 Hz @ 250 sps)")
+        box.addView(refOffsetLabel)
+        refOffsetSeek = SeekBar(this).apply {
+            max = 220 // maps to -110..+110 at 250 sps (scaled dynamically by rateHz)
+            progress = 15
+            setOnSeekBarChangeListener(simpleSeek { p ->
+                val half = (engine.rateHz * 0.44).toInt().coerceAtLeast(100)
+                val hz = (p.toDouble() / 220.0) * (2.0 * half) - half
+                engine.updateDsp { refOffsetHz = hz }
+            })
+        }
+        box.addView(refOffsetSeek)
+
+        // Geometry & 3D Mode
+        box.addView(makeSectionTitle("ARRAY GEOMETRY & 3D Z-AXIS"))
+        val layRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val lMap = mutableMapOf<ArrayLayout, Button>()
+        for (lay in ArrayLayout.values()) {
+            val b = makePillButton(lay.label, Color.rgb(30, 41, 59)) {
+                engine.updateDsp { layout = lay }
+            }
+            lMap[lay] = b
+            layRow.addView(b)
+        }
+        layoutBtns = lMap
+        box.addView(layRow)
+
+        spacingLabel = makeLabel("Nominal Diameter / Spacing: 14.0 m")
+        box.addView(spacingLabel)
+        spacingSeek = SeekBar(this).apply {
+            max = 60
+            progress = 14
+            setOnSeekBarChangeListener(simpleSeek { p ->
+                engine.updateDsp { spacingM = maxOf(1, p).toDouble() }
+            })
+        }
+        box.addView(spacingSeek)
+
+        mode3dSwitch = Switch(this).apply {
+            text = "Enable 3D Mode (Z-Axis / Elevation)"
+            setTextColor(Color.rgb(16, 185, 129))
+            isChecked = false
+            setOnCheckedChangeListener { _, checked ->
+                engine.updateDsp { mode3d = checked }
+            }
+        }
+        box.addView(mode3dSwitch)
+
+        zOverrideContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        box.addView(zOverrideContainer)
+
+        // Array Map
+        box.addView(makeSectionTitle("TOP-DOWN ENU ARRAY MAP"))
+        arrayMapView = ArrayMapView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(230)).apply { setMargins(0, dp(4), 0, dp(8)) }
+        }
+        box.addView(arrayMapView)
+
+        return ScrollView(this).apply { addView(box) }
+    }
+
+    private fun ensureBlePermissions(): Boolean {
+        val needed = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        val missing = needed.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) {
+            ActivityCompat.requestPermissions(this, missing.toTypedArray(), 101)
+            return false
+        }
+        return true
+    }
+
+    private fun startBleScan() {
+        if (!ensureBlePermissions()) {
+            bleScanStatus.text = "Grant Bluetooth permissions and tap SCAN BLE again."
+            return
+        }
+        bleScanStatus.text = "Scanning for RT-950 Pro BLE radios (6s)..."
+        bleScannedList.removeAllViews()
+        val ok = bleScanner.startScan { list ->
+            scannedBle = list
+            runOnUiThread { renderScannedBleList(list) }
+        }
+        if (!ok) {
+            bleScanStatus.text = "Bluetooth adapter off or unavailable."
+            return
+        }
+        bleScanStatus.postDelayed({
+            bleScanner.stopScan()
+            bleScanStatus.text = "Scan done: found ${scannedBle.size} RT-950 Pro radio(s)."
+        }, 6000)
+    }
+
+    private fun renderScannedBleList(list: List<ScannedBleRadio>) {
+        bleScannedList.removeAllViews()
+        for ((idx, r) in list.withIndex()) {
+            val tv = TextView(this).apply {
+                text = "  #${idx + 1}  ${r.address}  RSSI=${r.rssi} dBm [${r.quality}] (${r.name})"
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                setTextColor(
+                    when (r.quality) {
+                        "GREAT" -> Color.rgb(52, 211, 153)
+                        "OK" -> Color.rgb(251, 191, 36)
+                        else -> Color.rgb(248, 113, 113)
+                    }
+                )
+            }
+            bleScannedList.addView(tv)
+        }
+    }
+
+    private fun connectScannedBle() {
+        if (!ensureBlePermissions()) return
+        bleScanner.stopScan()
+        val targets = scannedBle.take(8)
+        if (targets.isEmpty()) {
+            bleScanStatus.text = "No radios scanned yet — tap SCAN BLE first."
+            return
+        }
+        bleScanStatus.text = "Connecting ${targets.size} radio(s) sequentially & unlocking 115200 baud..."
+        bleScanner.serialBleExec.submit {
+            val connected = ArrayList<RadioNodeLink>()
+            for ((i, s) in targets.withIndex()) {
+                runOnUiThread { bleScanStatus.text = "Connecting #${i + 1}/${targets.size} (${s.address})..." }
+                val node = BleRadioNode(applicationContext, s.device, s.rssi, bleScanner.serialBleExec)
+                var ok = false
+                for (attempt in 1..2) {
+                    if (node.connectBlocking(isReconnect = false)) {
+                        ok = true
+                        break
+                    }
+                    Thread.sleep(800)
+                }
+                if (ok) connected.add(node) else node.close()
+                Thread.sleep(250)
+            }
+            runOnUiThread {
+                if (connected.isNotEmpty()) {
+                    val macs = connected.mapNotNull { it.address }.joinToString(",")
+                    if (macs.isNotEmpty()) {
+                        getSharedPreferences("hiram_phased", Context.MODE_PRIVATE).edit()
+                            .putString("saved_ble_macs", macs)
+                            .apply()
+                    }
+                    bleScanStatus.text = "Connected ${connected.size}/${targets.size} BLE radio(s) live (auto-maintained)!"
+                    engine.attachLiveNodes(connected)
+                } else {
+                    bleScanStatus.text = "Failed to connect to BLE radios. Check range & orientation."
+                }
+            }
+        }
+    }
+
+    private fun connectTcpSpecs() {
+        val specs = tcpInput.text.toString().trim().split(Regex("[\\s,]+")).filter { it.isNotEmpty() }
+        if (specs.isEmpty()) return
+        bleScanStatus.text = "Connecting ${specs.size} TCP node(s)..."
+        Thread {
+            val okNodes = specs.mapNotNull { spec ->
+                val full = if (spec.startsWith("tcp:")) spec else "tcp:$spec"
+                val node = TcpRadioNode(full)
+                if (node.connectBlocking()) node else { node.close(); null }
+            }
+            runOnUiThread {
+                if (okNodes.isNotEmpty()) {
+                    bleScanStatus.text = "Connected ${okNodes.size}/${specs.size} TCP node(s)!"
+                    engine.attachLiveNodes(okNodes)
+                } else {
+                    bleScanStatus.text = "TCP connect failed."
+                }
+            }
+        }.start()
+    }
+
+    private fun renderSnapshot(s: ArraySnapshot) {
+        persistSnapshotIfChanged(s)
+        val tag = if (s.isLive) "LIVE (${s.nodes.size}-el)" else "SIM (${s.nodes.size}-el)"
+        statusLine.text = "$tag · ${"%.4f".format(s.freqHz / 1e6)} MHz · ${s.rateHz}sps · Δ${"%+.1f".format(s.floorDeltaDb)}dB"
+        renderLinkStrip(s)
+
+        // High-contrast sunlight-readable REF LOCK pill in the top header (with live SNR & Δf Hz)
+        val dfTxt = "%+.0fHz".format(s.calDfHz0)
+        val (pillTxt, pillBg, pillFg) = when {
+            s.beaconHunting -> Triple("HUNTING...", Color.rgb(2, 132, 199), Color.WHITE)
+            s.refLocked -> Triple("LOCK ${"%.0f".format(s.calSnrDb)}dB $dfTxt", Color.rgb(5, 150, 105), Color.WHITE)
+            s.refTrack -> Triple("SRCH ${"%.0f".format(s.calSnrDb)}dB", Color.rgb(217, 119, 6), Color.WHITE)
+            else -> Triple("REF OFF", Color.rgb(30, 41, 59), Color.rgb(148, 163, 184))
+        }
+        refLockPill.text = pillTxt
+        refLockPill.setTextColor(pillFg)
+        refLockPill.background = GradientDrawable().apply { setColor(pillBg); cornerRadius = dp(6).toFloat() }
+        if (refTrackCheck.isChecked != s.refTrack) refTrackCheck.isChecked = s.refTrack
+
+        muteBtn.text = if (s.audioMuted) "AUDIO OFF" else "AUDIO ON"
+        styleChip(muteBtn, !s.audioMuted, Color.rgb(16, 185, 129))
+
+        // Operate tab updates
+        if (activeTab == 0) {
+            panafallView.update(s)
+            polarView.update(s)
+            elCutView.visibility = if (s.mode3d) View.VISIBLE else View.GONE
+            elSection.visibility = if (s.mode3d) View.VISIBLE else View.GONE
+            if (s.mode3d) elCutView.update(s)
+
+            polarModeBtn.text = if (s.polarMode == PolarMode.Null) "NULL STEER" else "BEAM STEER"
+            styleChip(polarModeBtn, true, if (s.polarMode == PolarMode.Null) Color.rgb(225, 29, 72) else Color.rgb(2, 132, 199))
+            val curAz = if (s.polarMode == PolarMode.Null) s.nullAzDeg else s.steerAzDeg
+            azLabel.text = "${if (s.polarMode == PolarMode.Null) "Null" else "Beam"} AZ: ${"%.0f".format(curAz)}°"
+            elLabel.text = "Elevation EL: ${"%.0f".format(s.steerElDeg)}°"
+            calBtn.text = if (s.hasStaticCal) "CAL ✓" else "CAL"
+            modeBtns.forEach { (m, btn) -> styleChip(btn, s.mode == m, Color.rgb(2, 132, 199)) }
+        }
+
+        // Nodes tab updates
+        if (activeTab == 1) {
+            rateBtns.forEach { (r, btn) -> styleChip(btn, s.rateHz == r, Color.rgb(2, 132, 199)) }
+            agcLabel.text = "SI4732 RF Attenuation: ${s.agcLevel}/10 (raise if CLIP)"
+            renderNodeCards(s)
+        }
+
+        // Beacon & 3D tab updates
+        if (activeTab == 2) {
+            val huntExtra = if (s.huntStatus.isNotEmpty()) "\n${s.huntStatus}" else ""
+            val mbpsStr = if (s.beaconEnabled) " · ${"%.1f".format(s.beaconTxMbps)} MB/s" else ""
+            hackrfStatus.text = "${s.beaconStatus}$mbpsStr\nCal: trim ${"%+d".format(s.beaconTrimHz)} Hz (${"%+.1f".format(s.beaconPpm)} ppm) · Δf ${"%+.1f".format(s.calDfHz0)} Hz$huntExtra"
+            hackrfVgaLabel.text = "HackRF TX VGA Gain: ${s.beaconVgaDb} dB"
+            val targetMhz = (s.freqHz.toLong() + s.centerHz.toLong() + s.refOffsetHz.toLong() + s.beaconTrimHz) / 1e6
+            refOffsetLabel.text = "Ref Offset: ${"%+.0f".format(s.refOffsetHz)} Hz (±${s.rateHz / 2} Hz BW · TX ${"%.6f".format(targetMhz)} MHz)"
+            layoutBtns.forEach { (lay, btn) -> styleChip(btn, s.layout == lay, Color.rgb(2, 132, 199)) }
+            spacingLabel.text = "Nominal Diameter / Spacing: ${"%.1f".format(s.spacingM)} m"
+            zOverrideContainer.visibility = if (s.mode3d) View.VISIBLE else View.GONE
+            if (s.mode3d && zOverrideContainer.childCount != s.nodes.size) {
+                rebuildZOverrideRows(s.nodes.size)
+            }
+            arrayMapView.update(s)
+        }
+    }
+
+    private fun healthColor(h: LinkHealth): Int = when (h) {
+        LinkHealth.ONLINE -> Color.rgb(16, 185, 129)     // Emerald green
+        LinkHealth.RECOVERING -> Color.rgb(245, 158, 11) // Amber
+        LinkHealth.OFFLINE -> Color.rgb(239, 68, 68)     // Red
+        LinkHealth.STANDBY -> Color.rgb(100, 116, 139)   // Slate gray
+    }
+
+    private fun renderLinkStrip(s: ArraySnapshot) {
+        val sb = StringBuilder()
+        sb.append(s.isLive).append('|').append(s.beaconHealth.ordinal).append('|').append(s.beaconHunting)
+        if (s.isLive) {
+            for (n in s.nodes) sb.append('|').append(n.health.ordinal).append(n.clipped)
+        } else {
+            sb.append("|sim").append(s.nodes.size)
+        }
+        val sig = sb.toString()
+        if (sig == lastLinkStripSig) return
+        lastLinkStripSig = sig
+
+        linkStrip.removeAllViews()
+
+        fun addDotPill(text: String, dotCol: Int, borderCol: Int, onClick: () -> Unit) {
+            val pill = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(7), dp(3), dp(8), dp(3))
+                background = GradientDrawable().apply {
+                    setColor(Color.rgb(17, 24, 39))
+                    setStroke(2, borderCol)
+                    cornerRadius = dp(10).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                    setMargins(0, 0, dp(6), 0)
+                }
+                setOnClickListener { onClick() }
+            }
+            val dot = View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(dotCol)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { setMargins(0, 0, dp(5), 0) }
+            }
+            val lbl = TextView(this).apply {
+                this.text = text
+                textSize = 10.5f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(Color.rgb(226, 232, 240))
+            }
+            pill.addView(dot)
+            pill.addView(lbl)
+            linkStrip.addView(pill)
+        }
+
+        if (s.isLive) {
+            s.nodes.forEachIndexed { idx, n ->
+                val col = healthColor(n.health)
+                val border = if (n.clipped) Color.rgb(239, 68, 68) else col
+                val suffix = if (n.clipped) "!" else ""
+                addDotPill("R${idx + 1}$suffix", col, border) { selectTab(1) }
+            }
+        } else {
+            addDotPill("SIM×${s.nodes.size}", Color.rgb(100, 116, 139), Color.rgb(51, 65, 85)) { selectTab(1) }
+        }
+
+        val bCol = if (s.beaconHunting) Color.rgb(56, 189, 248) else healthColor(s.beaconHealth)
+        val bTxt = when {
+            s.beaconHunting -> "HRF HUNT"
+            s.beaconHealth == LinkHealth.ONLINE -> "HRF TX"
+            s.beaconHealth == LinkHealth.RECOVERING -> "HRF WAIT"
+            s.beaconHealth == LinkHealth.OFFLINE -> "HRF ERR"
+            else -> "HRF OFF"
+        }
+        addDotPill(bTxt, bCol, bCol) { selectTab(2) }
+    }
+
+    private fun renderNodeCards(s: ArraySnapshot) {
+        liveNodesList.removeAllViews()
+        s.nodes.forEachIndexed { idx, n ->
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+                background = GradientDrawable().apply {
+                    setColor(Color.rgb(12, 19, 34))
+                    setStroke(2, Color.rgb(30, 41, 59))
+                    cornerRadius = dp(6).toFloat()
+                }
+                layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { setMargins(0, dp(4), 0, dp(4)) }
+            }
+            val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            val rssiStr = n.rssiDbm?.let { " ${it}dBm" } ?: ""
+            val clipStr = if (n.clipCount > 0) " CLIP(${n.clipCount})" else ""
+            val agcStr = if (n.agcFixed) " FIX" else " AGC!"
+            top.addView(TextView(this).apply {
+                text = "R${idx + 1} ${n.label}$rssiStr  PNT:${n.pntLabel()}$agcStr$clipStr"
+                textSize = 12f
+                typeface = Typeface.MONOSPACE
+                setTextColor(if (n.clipped) Color.rgb(248, 113, 113) else Color.rgb(226, 232, 240))
+                layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+            })
+            if (idx > 0) {
+                top.addView(CheckBox(this).apply {
+                    text = "AUX"
+                    isChecked = n.noiseSense
+                    setTextColor(Color.rgb(245, 158, 11))
+                    textSize = 11f
+                    setOnClickListener { engine.toggleNoiseSense(idx) }
+                })
+            }
+            card.addView(top)
+            card.addView(TextView(this).apply {
+                text = "pkts:${n.packets}  drp:${n.drops}  rms:${"%.2f".format(n.rms)}  batt:${n.battPct}%  [${n.status}]"
+                textSize = 11f
+                typeface = Typeface.MONOSPACE
+                setTextColor(Color.rgb(148, 163, 184))
+            })
+            liveNodesList.addView(card)
+        }
+    }
+
+    private fun rebuildZOverrideRows(n: Int) {
+        zOverrideContainer.removeAllViews()
+        zOverrideContainer.addView(makeLabel("Per-Node Manual Z Height Overrides (m, e.g. 0 or 18.3 for 60' roof):"))
+        for (i in 0 until n) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+            row.addView(makeLabel("R${i + 1} Z(m): "))
+            val ed = EditText(this).apply {
+                hint = "GPS"
+                setHintTextColor(Color.rgb(100, 116, 139))
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL or InputType.TYPE_NUMBER_FLAG_SIGNED
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.rgb(17, 24, 39))
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                layoutParams = LinearLayout.LayoutParams(dp(90), WRAP_CONTENT)
+            }
+            row.addView(ed)
+            row.addView(makePillButton("SET", Color.rgb(16, 185, 129)) {
+                val v = ed.text.toString().trim().toDoubleOrNull()
+                engine.setNodeZOverride(i, v)
+            })
+            zOverrideContainer.addView(row)
+        }
+    }
+
+    private fun makeSectionTitle(text: String) = TextView(this).apply {
+        this.text = text
+        setTextColor(Color.rgb(56, 189, 248))
+        textSize = 12f
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        setPadding(0, dp(10), 0, dp(4))
+    }
+
+    private fun makeLabel(text: String) = TextView(this).apply {
+        this.text = text
+        setTextColor(Color.rgb(203, 213, 225))
+        textSize = 12f
+        typeface = Typeface.MONOSPACE
+        setPadding(0, dp(4), 0, dp(2))
+    }
+
+    private fun makePillButton(label: String, bgColor: Int, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 11f
+            setTextColor(Color.WHITE)
+            typeface = Typeface.MONOSPACE
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            minHeight = dp(34)
+            minimumHeight = dp(34)
+            minWidth = 0
+            minimumWidth = 0
+            layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(36)).apply { setMargins(dp(3), dp(2), dp(3), dp(2)) }
+            background = GradientDrawable().apply { setColor(bgColor); cornerRadius = dp(6).toFloat() }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun styleChip(b: Button, active: Boolean, activeColor: Int) {
+        b.setTextColor(if (active) Color.WHITE else Color.rgb(148, 163, 184))
+        b.background = GradientDrawable().apply {
+            setColor(if (active) activeColor else Color.rgb(24, 34, 52))
+            cornerRadius = dp(6).toFloat()
+        }
+    }
+
+    private fun simpleSeek(onChange: (Int) -> Unit) = object : SeekBar.OnSeekBarChangeListener {
+        override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+            if (fromUser) onChange(progress)
+        }
+        override fun onStartTrackingTouch(sb: SeekBar?) {}
+        override fun onStopTrackingTouch(sb: SeekBar?) {}
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+}
