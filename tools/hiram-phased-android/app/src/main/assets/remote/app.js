@@ -628,7 +628,24 @@
   window.addEventListener("pointerup", () => { polDragging = false; });
   elPolar.addEventListener("pointermove", (e) => { if (polDragging) handlePolarPointer(e); });
 
-  // Connect live SSE stream with automatic reconnect
+  // Connect live SSE stream with automatic reconnect + /api/state poll fallback
+  let lastSseMs = 0;
+
+  async function pollStateOnce() {
+    try {
+      const resp = await fetch("/api/state", { cache: "no-store" });
+      if (!resp.ok) return;
+      const snap = await resp.json();
+      renderSnapshot(snap);
+      if (Date.now() - lastSseMs > 1500) {
+        elSsePill.textContent = "LIVE (POLL)";
+        elSsePill.className = "pill pill-ok";
+      }
+    } catch {
+      // ignore transient poll error
+    }
+  }
+
   function connectSse() {
     elSsePill.textContent = "CONNECTING";
     elSsePill.className = "pill pill-warn";
@@ -638,19 +655,31 @@
       elSsePill.className = "pill pill-ok";
     });
     es.addEventListener("state", (ev) => {
+      lastSseMs = Date.now();
+      elSsePill.textContent = "SSE LIVE";
+      elSsePill.className = "pill pill-ok";
       try {
         renderSnapshot(JSON.parse(ev.data));
-      } catch {
-        // ignore parse error
+      } catch (err) {
+        console.error("renderSnapshot failed:", err);
+        showToast("UI ERR: " + err.message);
       }
     });
     es.addEventListener("error", () => {
-      elSsePill.textContent = "RECONNECTING";
-      elSsePill.className = "pill pill-err";
+      if (Date.now() - lastSseMs > 2000) {
+        elSsePill.textContent = "RECONNECTING";
+        elSsePill.className = "pill pill-warn";
+      }
     });
   }
 
+  pollStateOnce();
   connectSse();
   refreshEvents();
+  setInterval(() => {
+    if (Date.now() - lastSseMs > 1500) {
+      pollStateOnce();
+    }
+  }, 300);
   setInterval(refreshEvents, 2500);
 })();

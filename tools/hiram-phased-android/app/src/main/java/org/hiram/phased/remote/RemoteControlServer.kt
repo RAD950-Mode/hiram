@@ -383,13 +383,25 @@ class RemoteControlServer(
         }
     }
 
+    private fun writeChunk(out: OutputStream, text: String) {
+        val bytes = text.toByteArray(StandardCharsets.UTF_8)
+        val prefix = "${Integer.toHexString(bytes.size)}\r\n".toByteArray(StandardCharsets.US_ASCII)
+        out.write(prefix)
+        out.write(bytes)
+        out.write("\r\n".toByteArray(StandardCharsets.US_ASCII))
+        out.flush()
+    }
+
     private fun serveSse(sock: Socket, out: OutputStream) {
         sock.soTimeout = 0
+        try { sock.tcpNoDelay = true } catch (_: Exception) {}
         val hdr = buildString {
             append("HTTP/1.1 200 OK\r\n")
             append("Content-Type: text/event-stream; charset=utf-8\r\n")
+            append("Transfer-Encoding: chunked\r\n")
             append("Cache-Control: no-cache, no-store\r\n")
             append("Connection: keep-alive\r\n")
+            append("X-Accel-Buffering: no\r\n")
             append("X-Content-Type-Options: nosniff\r\n")
             append("X-Frame-Options: DENY\r\n")
             append("Cross-Origin-Resource-Policy: same-origin\r\n")
@@ -397,11 +409,11 @@ class RemoteControlServer(
         }
         out.write(hdr.toByteArray(StandardCharsets.US_ASCII))
         out.flush()
+        writeChunk(out, ": connected\n\n")
 
         while (running.get() && !sock.isClosed) {
             val payload = "event: state\ndata: ${snapshotToJson(engine.snapshot, compact = false)}\n\n"
-            out.write(payload.toByteArray(StandardCharsets.UTF_8))
-            out.flush()
+            writeChunk(out, payload)
             Thread.sleep(250)
         }
     }
