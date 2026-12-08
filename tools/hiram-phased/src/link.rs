@@ -16,6 +16,7 @@ use ferrite_core::phased::{IqPacket, PACKET_BYTES};
 use serialport::SerialPort;
 
 const FRAME_HELLO: u8 = 0x01;
+const FRAME_INFO: u8 = 0x02;
 const FRAME_EVENT: u8 = 0x51;
 const FRAME_PHASED_IQ: u8 = 0x67;
 const HELLO_PAYLOAD: &[u8] = &[1, 0, 0, 0, 0, 0, 0, 0, 0, b'h', b'i', b'r', b'a', b'm'];
@@ -135,9 +136,29 @@ impl Transport {
 
 pub struct HiramNodeLink {
     pub port_spec: String,
+    pub radio_id: Option<String>,
     io: Transport,
     seq: u8,
     rx_raw: Vec<u8>,
+}
+
+/// Extract the 5-char Crockford Base32 short radio ID (first group of the radio's About ID, e.g. `5MMQA`)
+/// from a Ferrite Link `INFO` (0x02) reply payload (after the status byte: 12-byte UID at `len - 14 .. len - 2`).
+pub fn decode_short_radio_id_from_info(pl: &[u8]) -> Option<String> {
+    if pl.len() < 14 {
+        return None;
+    }
+    let u = &pl[pl.len() - 14..pl.len() - 2];
+    let uid = [
+        u32::from_le_bytes([u[0], u[1], u[2], u[3]]),
+        u32::from_le_bytes([u[4], u[5], u[6], u[7]]),
+        u32::from_le_bytes([u[8], u[9], u[10], u[11]]),
+    ];
+    if uid == [0; 3] {
+        return None;
+    }
+    let full = ferrite_core::uid::text(uid);
+    core::str::from_utf8(&full[..5]).ok().map(|s| s.to_string())
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -202,6 +223,7 @@ impl HiramNodeLink {
         };
         let mut node = Self {
             port_spec: port_spec.to_string(),
+            radio_id: None,
             io,
             seq: 1,
             rx_raw: Vec::with_capacity(4096),
@@ -209,6 +231,12 @@ impl HiramNodeLink {
         node.send_frame(FRAME_HELLO, HELLO_PAYLOAD)?;
         std::thread::sleep(Duration::from_millis(80));
         let _ = node.drain_packets();
+        let _ = node.send_frame(FRAME_INFO, &[]);
+        let id_deadline = Instant::now() + Duration::from_millis(250);
+        while node.radio_id.is_none() && Instant::now() < id_deadline {
+            std::thread::sleep(Duration::from_millis(15));
+            let _ = node.drain_packets();
+        }
         Ok(node)
     }
 
@@ -291,6 +319,10 @@ impl HiramNodeLink {
                 } else if body[0] == (FRAME_PHASED_IQ | 0x80) && body.len() >= 3 + 18 && body[2] == 0 {
                     if let Some(fix) = decode_phased_pnt_reply(&body[3..]) {
                         gps = Some(fix);
+                    }
+                } else if body[0] == (FRAME_INFO | 0x80) && body.len() >= 3 + 14 && body[2] == 0 {
+                    if let Some(id) = decode_short_radio_id_from_info(&body[3..]) {
+                        self.radio_id = Some(id);
                     }
                 }
             }

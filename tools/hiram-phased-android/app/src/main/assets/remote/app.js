@@ -415,7 +415,8 @@
       ctx.stroke();
 
       ctx.fillStyle = "#e2e8f0";
-      const lbl = s.mode3d ? `R${idx + 1}(${z >= 0 ? "+" : ""}${z.toFixed(0)}m)` : `R${idx + 1}`;
+      const idStr = n.radioId ? ` ${n.radioId}` : "";
+      const lbl = s.mode3d ? `R${idx + 1}${idStr}(${z >= 0 ? "+" : ""}${z.toFixed(0)}m)` : `R${idx + 1}${idStr}`;
       ctx.fillText(lbl, x + 9, y + 4);
     });
 
@@ -505,7 +506,8 @@
       const dot = document.createElement("span");
       dot.className = "dot dot-" + (n.health || "standby").toLowerCase();
       const lbl = document.createElement("span");
-      lbl.textContent = `R${idx + 1}${n.clipped ? "!" : ""}`;
+      const idStr = n.radioId ? ` ${n.radioId}` : "";
+      lbl.textContent = `R${idx + 1}${idStr}${n.clipped ? "!" : ""}`;
       chip.append(dot, lbl);
       elLinkDots.appendChild(chip);
     });
@@ -535,7 +537,7 @@
 
       const th = document.createElement("th");
       th.scope = "row";
-      th.textContent = `R${idx + 1} ${n.label}`;
+      th.textContent = n.radioId ? `R${idx + 1} ${n.radioId} (${n.label})` : `R${idx + 1} ${n.label}`;
       tr.appendChild(th);
 
       const addTd = (text, cls) => {

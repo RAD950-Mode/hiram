@@ -17,6 +17,7 @@ enum class LinkHealth {
 
 data class NodeTelemetry(
     val label: String,
+    val radioId: String = "",
     val status: String = "Sim",
     val health: LinkHealth = LinkHealth.ONLINE,
     val rssiDbm: Int? = null,
@@ -384,7 +385,7 @@ class ArrayEngine(
             val n = links.size.coerceIn(1, 8)
             dsp.setNAnt(n)
             gpsSurvey.reset(n)
-            nodeTels = links.map { NodeTelemetry(it.label, status = it.statusText, rssiDbm = it.rssiDbm) }.toMutableList()
+            nodeTels = links.map { NodeTelemetry(it.label, radioId = it.radioId.orEmpty(), status = it.statusText, rssiDbm = it.rssiDbm) }.toMutableList()
             resetBuffers(n)
         }
         retuneAllLive()
@@ -617,7 +618,12 @@ class ArrayEngine(
                             l.isReady || l.statusText.contains("connect", ignoreCase = true) || l.statusText.contains("retry", ignoreCase = true) || l.statusText.contains("resum", ignoreCase = true) -> LinkHealth.RECOVERING
                             else -> LinkHealth.OFFLINE
                         }
-                        var nt = nodeTels[idx].copy(status = l.statusText, health = health, rssiDbm = l.rssiDbm)
+                        var nt = nodeTels[idx].copy(
+                            radioId = l.radioId ?: nodeTels[idx].radioId,
+                            status = l.statusText,
+                            health = health,
+                            rssiDbm = l.rssiDbm,
+                        )
                         for (pkt in pkts) {
                             var dropsAdd = 0L
                             if (prevSeq[idx] >= 0) {

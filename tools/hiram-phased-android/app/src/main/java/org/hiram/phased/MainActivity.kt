@@ -1090,7 +1090,7 @@ class MainActivity : AppCompatActivity() {
         sb.append(s.isLive).append('|').append(s.beaconHealth.ordinal).append('|').append(s.beaconHunting)
             .append('|').append(remoteServer.isRunning).append('|').append(s.remoteUrls.size)
         if (s.isLive) {
-            for (n in s.nodes) sb.append('|').append(n.health.ordinal).append(n.clipped)
+            for (n in s.nodes) sb.append('|').append(n.health.ordinal).append(n.clipped).append(n.radioId)
         } else {
             sb.append("|sim").append(s.nodes.size)
         }
@@ -1138,7 +1138,8 @@ class MainActivity : AppCompatActivity() {
                 val col = healthColor(n.health)
                 val border = if (n.clipped) Color.rgb(239, 68, 68) else col
                 val suffix = if (n.clipped) "!" else ""
-                addDotPill("R${idx + 1}$suffix", col, border) { selectTab(1) }
+                val idTag = if (n.radioId.isNotEmpty()) " ${n.radioId}" else ""
+                addDotPill("R${idx + 1}$idTag$suffix", col, border) { selectTab(1) }
             }
         } else {
             addDotPill("SIM×${s.nodes.size}", Color.rgb(100, 116, 139), Color.rgb(51, 65, 85)) { selectTab(1) }
@@ -1181,8 +1182,9 @@ class MainActivity : AppCompatActivity() {
             val rssiStr = n.rssiDbm?.let { " ${it}dBm" } ?: ""
             val clipStr = if (n.clipCount > 0) " CLIP(${n.clipCount})" else ""
             val agcStr = if (n.agcFixed) " FIX" else " AGC!"
+            val idPrefix = if (n.radioId.isNotEmpty()) "${n.radioId} " else ""
             top.addView(TextView(this).apply {
-                text = "R${idx + 1} ${n.label}$rssiStr  PNT:${n.pntLabel()}$agcStr$clipStr"
+                text = "R${idx + 1} $idPrefix(${n.label})$rssiStr  PNT:${n.pntLabel()}$agcStr$clipStr"
                 textSize = 12f
                 typeface = Typeface.MONOSPACE
                 setTextColor(if (n.clipped) Color.rgb(248, 113, 113) else Color.rgb(226, 232, 240))

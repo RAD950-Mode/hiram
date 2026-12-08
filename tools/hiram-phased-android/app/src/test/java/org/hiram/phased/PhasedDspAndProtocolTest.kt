@@ -233,4 +233,21 @@ class PhasedDspAndProtocolTest {
         assertTrue(compactJson.contains("\"refLocked\":true"))
         assertFalse(compactJson.contains("\"specCombDb\""))
     }
+
+    @Test
+    fun uidCrockfordMatchesFirmwareUidText() {
+        // Exact vector from crates/ferrite-app/src/tests/radio_activity.rs:
+        // [0x3F2A_91C0, 0x7D44_0E18, 0xA2B6_5C93] -> "R28JM FRR1S 27V4T WPTH0"
+        val uid12 = byteArrayOf(
+            0xC0.toByte(), 0x91.toByte(), 0x2A, 0x3F,
+            0x18, 0x0E, 0x44, 0x7D,
+            0x93.toByte(), 0x5C, 0xB6.toByte(), 0xA2.toByte(),
+        )
+        assertEquals("R28JMFRR1S27V4TWPTH0", HiramProtocol.uidBytesToCrockford(uid12))
+        // INFO body: arbitrary prefix + 12-byte UID + 2-byte layout tail
+        val infoBody = ByteArray(20)
+        System.arraycopy(uid12, 0, infoBody, infoBody.size - 14, 12)
+        assertEquals("R28JM", HiramProtocol.decodeShortRadioIdFromInfo(infoBody))
+        assertNull(HiramProtocol.decodeShortRadioIdFromInfo(ByteArray(20)))
+    }
 }

@@ -203,6 +203,7 @@ class RemoteControlServer(
                 sb.append('{')
                 sb.append("\"idx\":").append(i)
                 sb.append(",\"label\":").append(esc(n.label))
+                sb.append(",\"radioId\":").append(esc(n.radioId))
                 sb.append(",\"status\":").append(esc(n.status))
                 sb.append(",\"health\":").append(esc(n.health.name))
                 sb.append(",\"rssiDbm\":").append(n.rssiDbm?.toString() ?: "null")

@@ -56,6 +56,7 @@ struct Cli {
 #[derive(Clone, Debug, Default)]
 struct NodeTelemetry {
     port: String,
+    radio_id: Option<String>,
     packets: u64,
     drops: u64,
     rms: f32,
@@ -351,12 +352,14 @@ fn spawn_worker(
             let mut tels = Vec::new();
             for p in ports {
                 if let Ok(mut nl) = HiramNodeLink::connect(p) {
+                    let radio_id = nl.radio_id.clone();
                     let _ = nl.atomic_tune_start(freq_hz, center_hz, rate_hz, 1, true);
                     nodes.push(nl);
                     prev_seq.push(None);
                     bufs.push(Vec::new());
                     tels.push(NodeTelemetry {
                         port: p.clone(),
+                        radio_id,
                         ..Default::default()
                     });
                 } else {
@@ -677,6 +680,15 @@ fn spawn_worker(
                 }
                 for (idx, nl) in nodes.iter_mut().enumerate() {
                     let (pkts, gps_fix) = nl.drain_packets();
+                    if let Some(ref id) = nl.radio_id {
+                        if let Ok(mut st) = shared.lock() {
+                            if let Some(nt) = st.nodes.get_mut(idx) {
+                                if nt.radio_id.is_none() {
+                                    nt.radio_id = Some(id.clone());
+                                }
+                            }
+                        }
+                    }
                     if let Some(gf) = gps_fix {
                         if idx < gps.cnt.len() && matches!(gf.kind, 2..=4) {
                             gps.record_xy(idx, gf.lat_deg, gf.lon_deg, gf.hdop_x10);
@@ -1290,10 +1302,16 @@ impl HiramPhasedApp {
                 p.circle_stroke(pt, 7.6, egui::Stroke::new(1.4_f32, egui::Color32::from_rgb(56, 189, 248)));
             }
             p.circle_filled(pt, 5.2, col);
+            let id_tag = snap
+                .nodes
+                .get(elem_idx)
+                .and_then(|n| n.radio_id.as_deref())
+                .map(|id| format!(" {id}"))
+                .unwrap_or_default();
             let lbl = if snap.mode_3d && z.abs() > 0.5 {
-                format!("R{} {:+.0}m", elem_idx + 1, z)
+                format!("R{}{id_tag} {:+.0}m", elem_idx + 1, z)
             } else {
-                format!("R{}", elem_idx + 1)
+                format!("R{}{id_tag}", elem_idx + 1)
             };
             p.text(
                 egui::pos2(pt.x, pt.y - 11.0),
@@ -1842,7 +1860,8 @@ impl HiramPhasedApp {
                 ui.small("Nodes:");
                 for (i, n) in snap.nodes.iter().enumerate() {
                     let is_aux = snap.noise_sense.get(i).copied().unwrap_or(false);
-                    let tag = if is_aux { format!("R{}[AUX]", i + 1) } else { format!("R{}", i + 1) };
+                    let id_tag = n.radio_id.as_deref().map(|id| format!(" {id}")).unwrap_or_default();
+                    let tag = if is_aux { format!("R{}{id_tag}[AUX]", i + 1) } else { format!("R{}{id_tag}", i + 1) };
                     let pnt_col = if n.pnt_fix >= 2 {
                         egui::Color32::from_rgb(16, 185, 129)
                     } else {
@@ -2140,7 +2159,11 @@ impl HiramPhasedApp {
                                     .show(ui, |ui| {
                                         ui.set_min_width(ui.available_width());
                                         ui.horizontal_wrapped(|ui| {
-                                            ui.strong(format!("R{} {}", i + 1, n.port));
+                                            let title = match n.radio_id.as_deref() {
+                                                Some(id) => format!("R{} {} ({})", i + 1, id, n.port),
+                                                None => format!("R{} {}", i + 1, n.port),
+                                            };
+                                            ui.strong(title);
                                             let pnt_col = if n.pnt_fix >= 2 {
                                                 egui::Color32::from_rgb(16, 185, 129)
                                             } else {
@@ -2265,7 +2288,8 @@ impl HiramPhasedApp {
                                     let hdop_str = if n.hdop_x10 > 0 { format!("{:.1}", n.hdop_x10 as f32 * 0.1) } else { "-".to_string() };
                                     let alt_str = n.gps_alt_m.map(|a| format!("{:.1}m", a)).unwrap_or_else(|| "-".to_string());
                                     ui.horizontal(|ui| {
-                                        ui.monospace(format!("R{} z={:+.1}m", k + 1, n.z_m));
+                                        let id_tag = n.radio_id.as_deref().map(|id| format!(" {id}")).unwrap_or_default();
+                                        ui.monospace(format!("R{}{id_tag} z={:+.1}m", k + 1, n.z_m));
                                         ui.small(egui::RichText::new(format!("(GPS alt {alt_str}, HDOP {hdop_str})")).color(egui::Color32::from_rgb(148, 163, 184)));
                                         ui.add(egui::TextEdit::singleline(&mut self.node_z_edits[k]).hint_text("m").desired_width(48.0));
                                         if ui.small_button("Set").clicked() {

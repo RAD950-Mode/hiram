@@ -42,6 +42,7 @@ data class ScannedBleRadio(
 /** Common interface for BLE and TCP Hiram RT-950 Pro nodes. */
 interface RadioNodeLink {
     val label: String
+    val radioId: String?
     val address: String?
     val isReady: Boolean
     val statusText: String
@@ -72,6 +73,8 @@ class BleRadioNode(
 ) : RadioNodeLink {
 
     override val label: String = "ble:${device.address.takeLast(8)}"
+    @Volatile override var radioId: String? = null
+        private set
     override val address: String = device.address
     @Volatile override var isReady: Boolean = false
         private set
@@ -202,6 +205,14 @@ class BleRadioNode(
                     if (h2 != null && h2.first == 0) break
                     Thread.sleep(250)
                 }
+            }
+        }
+
+        // Query INFO (0x02) once for the radio's 5-char Crockford hardware ID (matches Phased screen & About)
+        if (radioId == null) {
+            val infoRes = askHandshakeFrame(HiramProtocol.FRAME_INFO, ByteArray(0), 2500)
+            if (infoRes != null && infoRes.first == 0) {
+                HiramProtocol.decodeShortRadioIdFromInfo(infoRes.second)?.let { radioId = it }
             }
         }
 
@@ -470,6 +481,8 @@ class BleRadioNode(
 /** TCP bridge node (`tcp:host:port`) — compatible with Wi-Fi HaLow UART-to-TCP bridges and `hiram_ble_bridge`. */
 class TcpRadioNode(private val spec: String) : RadioNodeLink {
     override val label: String = spec
+    @Volatile override var radioId: String? = null
+        private set
     override val address: String? = null
     @Volatile override var isReady: Boolean = false
         private set
@@ -513,9 +526,18 @@ class TcpRadioNode(private val spec: String) : RadioNodeLink {
             socket = s
             out = s.getOutputStream()
             val inp: InputStream = s.getInputStream()
-            isReady = true
+            // Query INFO (0x02) once for the radio's 5-char Crockford hardware ID (matches Phased screen & About)
+        if (radioId == null) {
+            val infoRes = askHandshakeFrame(HiramProtocol.FRAME_INFO, ByteArray(0), 2500)
+            if (infoRes != null && infoRes.first == 0) {
+                HiramProtocol.decodeShortRadioIdFromInfo(infoRes.second)?.let { radioId = it }
+            }
+        }
+
+        isReady = true
             statusText = "TCP Connected"
             sendRaw(HiramProtocol.buildHelloFrame(nextSeq()))
+            sendRaw(HiramProtocol.buildInfoFrame(nextSeq()))
             readerThread = Thread({
                 val buf = ByteArray(2048)
                 while (!closed.get()) {
@@ -536,6 +558,10 @@ class TcpRadioNode(private val spec: String) : RadioNodeLink {
                                     frame.payload.size >= 19 && frame.payload[0] == 0.toByte()
                                 ) {
                                     HiramProtocol.decodePhasedPntReply(frame.payload, 1)?.let { latestGps = it }
+                                } else if (frame.msg == (HiramProtocol.FRAME_INFO.toInt() or 0x80).toByte() &&
+                                    frame.payload.size >= 15 && frame.payload[0] == 0.toByte()
+                                ) {
+                                    HiramProtocol.decodeShortRadioIdFromInfo(frame.payload, 1)?.let { radioId = it }
                                 }
                             }
                         }

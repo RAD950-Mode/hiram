@@ -429,7 +429,8 @@ class ArrayMapView(context: Context) : View(context) {
                 else -> Color.rgb(56, 189, 248)
             }
             canvas.drawCircle(x, y, 11f, nodePaint)
-            val lbl = if (s.mode3d) "R${idx + 1}(${"%+.0f".format(p.z)}m)" else "R${idx + 1}"
+            val idStr = s.nodes.getOrNull(idx)?.radioId?.takeIf { it.isNotEmpty() }?.let { " $it" } ?: ""
+            val lbl = if (s.mode3d) "R${idx + 1}$idStr(${"%+.0f".format(p.z)}m)" else "R${idx + 1}$idStr"
             canvas.drawText(lbl, x + 14f, y + 8f, txtPaint)
         }
 

@@ -100,6 +100,47 @@ object HiramProtocol {
 
     fun buildHelloFrame(seq: Int): ByteArray = buildWireFrame(FRAME_HELLO, seq, HELLO_PAYLOAD)
 
+    fun buildInfoFrame(seq: Int): ByteArray = buildWireFrame(FRAME_INFO, seq, ByteArray(0))
+
+    private const val CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+    /**
+     * Format 12-byte MCU UID into 20-char Crockford Base32 matching `ferrite_core::uid::text` bit-for-bit.
+     */
+    fun uidBytesToCrockford(uid12: ByteArray, offset: Int = 0): String {
+        val sb = StringBuilder(20)
+        for (i in 0 until 20) {
+            val bit = 5 * i
+            var v = 0
+            for (k in 0 until 5) {
+                val n = bit + k
+                val on = n < 96 && ((uid12[offset + n / 8].toInt() and (0x80 ushr (n % 8))) != 0)
+                v = (v shl 1) or if (on) 1 else 0
+            }
+            sb.append(CROCKFORD[v])
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Extract the 5-char short hardware ID (first Crockford group of the radio's About ID, e.g. `5MMQA`)
+     * from a Ferrite Link `INFO` (0x02) reply body (after the status byte: 12-byte UID sits at `end - 14 .. end - 2`).
+     */
+    fun decodeShortRadioIdFromInfo(infoBody: ByteArray, offset: Int = 0): String? {
+        val avail = infoBody.size - offset
+        if (avail < 14) return null
+        val uidOff = infoBody.size - 14
+        var allZero = true
+        for (i in 0 until 12) {
+            if (infoBody[uidOff + i].toInt() != 0) {
+                allZero = false
+                break
+            }
+        }
+        if (allZero) return null
+        return uidBytesToCrockford(infoBody, uidOff).substring(0, 5)
+    }
+
     fun buildBaudFrame(seq: Int, baud: Int = 115_200): ByteArray {
         val pl = ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).putInt(baud).array()
         return buildWireFrame(FRAME_BAUD, seq, pl)

@@ -172,23 +172,32 @@ impl View for PhasedScr {
         let agc = app.set.hf.agc;
         let units = app.set.units;
 
-        // 1. Top Go/No-Go Banner (y = 26..58)
+        // 1. Top Go/No-Go Banner (y = 26..58) with 5-char short hardware ID (first Crockford group of About ID)
+        let uid = cx.dev.selftest.uid;
+        let has_uid = uid != [0; 3];
         let (banner_col, banner_txt): (u16, &[u8]) = if !p.streaming {
-            (SUB, b"STANDBY - WAIT HOST")
+            (SUB, if has_uid { b"STANDBY" } else { b"STANDBY - WAIT HOST" })
         } else if p.ref_state == 1 {
-            if p.over_bt { (AMBER, b"ACQUIRING REF - BLE") } else { (AMBER, b"ACQUIRING REF - USB") }
+            if p.over_bt { (AMBER, b"ACQ REF BLE") } else { (AMBER, b"ACQ REF USB") }
         } else if p.over_bt && p.ble_rssi_neg >= 76 {
-            (AMBER, b"WEAK BLE - STREAM")
+            (AMBER, b"WEAK BLE")
         } else if p.over_bt {
-            (GREEN, b"STREAMING - BLE")
+            (GREEN, b"STREAM BLE")
         } else {
-            (GREEN, b"STREAMING - USB")
+            (GREEN, b"STREAM USB")
         };
-        let banner_h = Mix::new().n(banner_col as u32).b(banner_txt).get();
+        let mut banner_buf = Buf::<28>::new();
+        banner_buf.push(banner_txt);
+        if has_uid {
+            let id = ferrite_core::uid::text(uid);
+            banner_buf.push(b" - ");
+            banner_buf.push(&id[..5]);
+        }
+        let banner_h = Mix::new().n(banner_col as u32).b(banner_buf.as_bytes()).get();
         if app.dirty(R_BANNER, banner_h) {
             redraw_box!(true, lcd, (12, 26, 216, 32, SURFACE), {
                 draw_box(lcd, 12, 26, 216, 32, SURFACE, banner_col);
-                lcd.text4_aligned(120, 47, Align::Center, banner_txt, &UI_15B, banner_col, SURFACE);
+                lcd.text4_aligned(120, 47, Align::Center, banner_buf.as_bytes(), &UI_15B, banner_col, SURFACE);
             });
         }
 
