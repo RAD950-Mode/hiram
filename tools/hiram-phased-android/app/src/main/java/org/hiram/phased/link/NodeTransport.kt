@@ -6,7 +6,11 @@ import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
+import android.hardware.usb.UsbDevice
 import android.os.Build
+import org.hiram.phased.flash.SerialTransport
+import org.hiram.phased.flash.UsbSerialChip
+import org.hiram.phased.flash.UsbSerialPort
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.InetSocketAddress
@@ -658,6 +662,277 @@ class TcpRadioNode(private val spec: String) : RadioNodeLink {
         isReady = false
         try { socket?.close() } catch (_: Exception) {}
         socket = null
+    }
+}
+
+/**
+ * Direct Android USB-OTG serial client for one RT-950 Pro over a USB programming cable (or USB hub).
+ * Reuses [UsbSerialPort] (CH340 / CP210x / FTDI / PL2303 / CDC-ACM @ 115200 8N1 with continuous
+ * background bulk-IN reader) and streams full uncompressed 8-bit I/Q at up to 1000 sps.
+ */
+class UsbRadioNode(
+    override val label: String,
+    override val address: String?,
+    private val openTransport: () -> SerialTransport,
+) : RadioNodeLink {
+
+    constructor(context: Context, device: UsbDevice, chip: UsbSerialChip) : this(
+        label = "usb:${chip.displayName}#${device.deviceId}",
+        address = device.deviceName,
+        openTransport = { UsbSerialPort.open(context, device, 115_200) },
+    )
+
+    @Volatile override var radioId: String? = null
+        private set
+    @Volatile override var fwBuild: String? = null
+        private set
+    @Volatile override var isReady: Boolean = false
+        private set
+    @Volatile override var statusText: String = "Connecting USB..."
+        private set
+    override val rssiDbm: Int? = null
+    @Volatile override var lastPacketMs: Long = 0L
+        private set
+
+    private var transport: SerialTransport? = null
+    private val seqGen = AtomicInteger(1)
+    private val acc = FrameAccumulator()
+    private val iqQueue = ConcurrentLinkedQueue<IqPacket>()
+    @Volatile private var latestGps: NodeGpsFix? = null
+    @Volatile private var cachedTuneWire: ByteArray? = null
+    private val reconnecting = AtomicBoolean(false)
+    @Volatile private var nextRetryMs: Long = 0L
+    @Volatile private var readySinceMs: Long = 0L
+    @Volatile private var lastRetuneKickMs: Long = 0L
+    private val closed = AtomicBoolean(false)
+    private var readerThread: Thread? = null
+
+    private fun nextSeq(): Int {
+        val v = seqGen.getAndIncrement() and 0xFF
+        return if (v == 0) 1 else v
+    }
+
+    private fun askSync(port: SerialTransport, msg: Byte, payload: ByteArray, timeoutMs: Long): Pair<Int, ByteArray>? {
+        val seq = nextSeq()
+        val wire = HiramProtocol.buildWireFrame(msg, seq, payload)
+        port.write(wire, 1500)
+        val want = (msg.toInt() or 0x80).toByte()
+        var found: Pair<Int, ByteArray>? = null
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline && !closed.get() && found == null) {
+            val chunk = port.readAvailable(30)
+            if (chunk.isNotEmpty()) {
+                acc.feed(chunk) { frame ->
+                    if (frame.msg == want && frame.seq == seq && frame.payload.isNotEmpty()) {
+                        val st = frame.payload[0].toInt() and 0xFF
+                        found = st to frame.payload.copyOfRange(1, frame.payload.size)
+                    }
+                }
+            }
+        }
+        return found
+    }
+
+    fun connectBlocking(): Boolean {
+        if (closed.get()) return false
+        isReady = false
+        statusText = "Connecting USB..."
+        try { transport?.close() } catch (_: Exception) {}
+        transport = null
+        acc.clear()
+
+        val port = try {
+            openTransport()
+        } catch (e: Exception) {
+            statusText = "USB open err: ${e.message}"
+            return false
+        }
+
+        return try {
+            port.resetInputBuffer()
+            // Send Ctrl-C once to exit text console if active, then verify Ferrite Link HELLO @ 115200
+            try { port.write(byteArrayOf(0x03), 300) } catch (_: Exception) {}
+            Thread.sleep(30)
+            port.resetInputBuffer()
+
+            var helloOk = false
+            for (attempt in 1..2) {
+                val res = askSync(port, HiramProtocol.FRAME_HELLO, HiramProtocol.HELLO_PAYLOAD, 1200)
+                if (res != null && res.first == 0) {
+                    helloOk = true
+                    break
+                }
+                if (attempt == 1) Thread.sleep(150)
+            }
+            if (!helloOk) {
+                statusText = "No Ferrite HELLO on USB"
+                try { port.close() } catch (_: Exception) {}
+                return false
+            }
+
+            // Query 5-char Crockford hardware ID (INFO) and exact git build ID (UI 4)
+            if (radioId == null) {
+                val infoRes = askSync(port, HiramProtocol.FRAME_INFO, ByteArray(0), 1000)
+                if (infoRes != null && infoRes.first == 0) {
+                    HiramProtocol.decodeShortRadioIdFromInfo(infoRes.second)?.let { radioId = it }
+                }
+            }
+            if (fwBuild == null) {
+                val uiRes = askSync(port, HiramProtocol.FRAME_UI, byteArrayOf(4), 1000)
+                if (uiRes != null && uiRes.first == 0) {
+                    HiramProtocol.decodeFwBuildFromUiRadio(uiRes.second)?.let { fwBuild = it }
+                }
+            }
+
+            transport = port
+            isReady = true
+            readySinceMs = System.currentTimeMillis()
+            statusText = "USB @115200"
+
+            readerThread = Thread({
+                while (!closed.get() && transport === port) {
+                    try {
+                        val chunk = port.readAvailable(40)
+                        if (chunk.isNotEmpty()) {
+                            acc.feed(chunk) { frame ->
+                                if (frame.msg == HiramProtocol.FRAME_EVENT &&
+                                    frame.payload.size >= 1 + HiramProtocol.PACKET_BYTES &&
+                                    frame.payload[0] == HiramProtocol.FRAME_PHASED_IQ
+                                ) {
+                                    HiramProtocol.decodeIqPacket(frame.payload, 1)?.let {
+                                        lastPacketMs = System.currentTimeMillis()
+                                        iqQueue.add(it)
+                                    }
+                                } else if (frame.msg == (HiramProtocol.FRAME_PHASED_IQ.toInt() or 0x80).toByte() &&
+                                    frame.payload.size >= 19 && frame.payload[0] == 0.toByte()
+                                ) {
+                                    HiramProtocol.decodePhasedPntReply(frame.payload, 1)?.let { latestGps = it }
+                                } else if (frame.msg == (HiramProtocol.FRAME_INFO.toInt() or 0x80).toByte() &&
+                                    frame.payload.size >= 15 && frame.payload[0] == 0.toByte()
+                                ) {
+                                    HiramProtocol.decodeShortRadioIdFromInfo(frame.payload, 1)?.let { radioId = it }
+                                } else if (frame.msg == (HiramProtocol.FRAME_UI.toInt() or 0x80).toByte() &&
+                                    frame.payload.size >= 13 && frame.payload[0] == 0.toByte()
+                                ) {
+                                    HiramProtocol.decodeFwBuildFromUiRadio(frame.payload, 1)?.let { fwBuild = it }
+                                }
+                            }
+                        }
+                    } catch (_: Exception) {
+                        break
+                    }
+                }
+                if (transport === port) {
+                    isReady = false
+                    if (!closed.get()) statusText = "USB Disconnected"
+                }
+            }, "UsbNode-$label").apply { isDaemon = true; start() }
+
+            true
+        } catch (e: Exception) {
+            statusText = "USB err: ${e.message}"
+            try { port.close() } catch (_: Exception) {}
+            false
+        }
+    }
+
+    @Synchronized
+    private fun sendRaw(wire: ByteArray) {
+        val port = transport ?: return
+        try {
+            port.write(wire, 1500)
+        } catch (_: Exception) {
+            isReady = false
+            if (!closed.get()) statusText = "USB write failed"
+        }
+    }
+
+    override fun sendAtomicTuneStart(freqHz: Int, centerHz: Int, rateHz: Int, agc: Int, mute: Boolean) {
+        // USB @ 115200 baud (11.5 KB/s) runs full uncompressed 8-bit I/Q cleanly up to 1000 sps!
+        val wire = HiramProtocol.buildAtomicTuneStart(nextSeq(), freqHz, centerHz, rateHz, agc, mute, bfp4 = false)
+        cachedTuneWire = wire
+        if (isReady) sendRaw(wire)
+    }
+
+    override fun sendStopStream() {
+        cachedTuneWire = null
+        if (isReady) sendRaw(HiramProtocol.buildStopStream(nextSeq()))
+    }
+
+    override fun sendPushStatus(locked: Boolean, searching: Boolean, df01Hz: Int, snrDb: Int) {
+        if (isReady) sendRaw(HiramProtocol.buildPushStatus(nextSeq(), locked, searching, df01Hz, snrDb))
+    }
+
+    override fun sendGetPnt() {
+        if (isReady) sendRaw(HiramProtocol.buildGetPnt(nextSeq()))
+    }
+
+    override fun ensureMaintained(nowMs: Long) {
+        if (closed.get()) return
+        if (!isReady) {
+            if (nowMs >= nextRetryMs && reconnecting.compareAndSet(false, true)) {
+                statusText = "Reconnecting USB..."
+                Thread({
+                    try {
+                        if (!closed.get() && !isReady) {
+                            if (connectBlocking()) {
+                                cachedTuneWire?.let { sendRaw(it) }
+                            } else {
+                                nextRetryMs = System.currentTimeMillis() + 3000L
+                            }
+                        }
+                    } finally {
+                        reconnecting.set(false)
+                    }
+                }, "UsbReconnect-$label").apply { isDaemon = true; start() }
+            }
+            return
+        }
+        val wire = cachedTuneWire ?: return
+        val refMs = if (lastPacketMs > 0L) lastPacketMs else readySinceMs
+        val silenceMs = nowMs - refMs
+        if (silenceMs > 10_000L && reconnecting.compareAndSet(false, true)) {
+            isReady = false
+            statusText = "USB stalled — reconnecting..."
+            Thread({
+                try {
+                    if (!closed.get()) {
+                        if (connectBlocking()) {
+                            cachedTuneWire?.let { sendRaw(it) }
+                        } else {
+                            nextRetryMs = System.currentTimeMillis() + 3000L
+                        }
+                    }
+                } finally {
+                    reconnecting.set(false)
+                }
+            }, "UsbRecover-$label").apply { isDaemon = true; start() }
+        } else if (silenceMs > 4_000L && nowMs - lastRetuneKickMs > 4_000L) {
+            lastRetuneKickMs = nowMs
+            sendRaw(wire)
+        }
+    }
+
+    override fun drainPackets(): Pair<List<IqPacket>, NodeGpsFix?> {
+        val res = ArrayList<IqPacket>()
+        while (true) {
+            val pkt = iqQueue.poll() ?: break
+            res.add(pkt)
+        }
+        val g = latestGps
+        latestGps = null
+        return res to g
+    }
+
+    override fun close() {
+        closed.set(true)
+        if (isReady) {
+            try { sendRaw(HiramProtocol.buildStopStream(nextSeq())) } catch (_: Exception) {}
+        }
+        isReady = false
+        val port = transport
+        transport = null
+        try { port?.close() } catch (_: Exception) {}
     }
 }
 

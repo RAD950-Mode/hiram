@@ -107,6 +107,8 @@ class MainActivity : AppCompatActivity() {
     // Nodes & BLE tab views
     private lateinit var bleScanStatus: TextView
     private lateinit var bleScannedList: LinearLayout
+    private lateinit var usbRadioStatus: TextView
+    private lateinit var usbDetectedList: LinearLayout
     private lateinit var liveNodesList: LinearLayout
     private lateinit var tcpInput: EditText
     private lateinit var agcLabel: TextView
@@ -141,6 +143,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     renderSnapshot(engine.snapshot)
                     refreshFlashUsbStatus()
+                    refreshUsbRadioList(requestMissingPermissions = false)
                 }
             }
         }
@@ -657,6 +660,25 @@ class MainActivity : AppCompatActivity() {
         bleScannedList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         box.addView(bleScannedList)
 
+        // Direct USB-OTG / USB Hub Serial RT-950 Pro Radios (full 8-bit I/Q up to 1000 sps!)
+        box.addView(makeSectionTitle("USB SERIAL RADIOS (CABLE / HUB · UP TO 1000 SPS)"))
+        val usbRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        usbRow.addView(makePillButton("SCAN USB", Color.rgb(3, 105, 161)) {
+            refreshUsbRadioList(requestMissingPermissions = true)
+        })
+        usbRow.addView(makePillButton("CONNECT USB", Color.rgb(21, 128, 61)) {
+            connectUsbRadios(append = false)
+        })
+        usbRow.addView(makePillButton("+ ADD USB", Color.rgb(71, 85, 105)) {
+            connectUsbRadios(append = true)
+        })
+        box.addView(usbRow)
+        usbRadioStatus = makeLabel("Plug 1+ RT-950 Pro USB programming cables (or a USB hub) and tap SCAN USB.")
+        box.addView(usbRadioStatus)
+        usbDetectedList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        box.addView(usbDetectedList)
+        refreshUsbRadioList(requestMissingPermissions = false)
+
         // Remote Web Control Head (self-hosted HTTP + JSON + SSE on port 8765)
         box.addView(makeSectionTitle("REMOTE WEB CONTROL HEAD (HTTP / SSE)"))
         val remRow = LinearLayout(this).apply {
@@ -975,6 +997,86 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun refreshUsbRadioList(requestMissingPermissions: Boolean) {
+        if (!::usbRadioStatus.isInitialized || !::usbDetectedList.isInitialized) return
+        val devs = UsbSerialPort.findDevices(this)
+        usbDetectedList.removeAllViews()
+        if (devs.isEmpty()) {
+            usbRadioStatus.text = "No USB serial cables attached (plug RT-950 Pro USB-C cable or hub; HackRF is ignored)."
+            return
+        }
+        val permitted = devs.count { it.hasPermission }
+        usbRadioStatus.text = "Found ${devs.size} USB serial cable(s) ($permitted permitted). Tap CONNECT USB or + ADD USB."
+        var asked = false
+        for (d in devs) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(2), dp(4), dp(2))
+            }
+            val tv = TextView(this).apply {
+                text = "• ${d.label}  [${if (d.hasPermission) "READY" else "NEEDS PERMISSION"}]"
+                textSize = 11.5f
+                typeface = Typeface.MONOSPACE
+                setTextColor(if (d.hasPermission) Color.rgb(134, 239, 172) else Color.rgb(251, 191, 36))
+                layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+            }
+            row.addView(tv)
+            if (!d.hasPermission) {
+                row.addView(makePillButton("GRANT", Color.rgb(180, 83, 9)) {
+                    UsbSerialPort.requestPermission(this, d.device)
+                })
+                if (requestMissingPermissions && !asked) {
+                    asked = true
+                    UsbSerialPort.requestPermission(this, d.device)
+                }
+            }
+            usbDetectedList.addView(row)
+        }
+    }
+
+    private fun connectUsbRadios(append: Boolean) {
+        val devs = UsbSerialPort.findDevices(this)
+        if (devs.isEmpty()) {
+            refreshUsbRadioList(requestMissingPermissions = false)
+            usbRadioStatus.text = "No USB serial cables detected — plug in RT-950 Pro cable(s) first."
+            return
+        }
+        val missing = devs.firstOrNull { !it.hasPermission }
+        if (missing != null) {
+            usbRadioStatus.text = "Requesting Android USB permission for ${missing.label} — tap Allow, then CONNECT USB."
+            UsbSerialPort.requestPermission(this, missing.device)
+            refreshUsbRadioList(requestMissingPermissions = false)
+            return
+        }
+        usbRadioStatus.text = "Probing ${devs.size} USB serial radio(s) @ 115200 baud..."
+        Thread({
+            val okNodes = ArrayList<RadioNodeLink>()
+            for ((idx, d) in devs.take(8).withIndex()) {
+                runOnUiThread { usbRadioStatus.text = "Handshaking USB #${idx + 1}/${devs.size} (${d.chip.displayName})..." }
+                val node = UsbRadioNode(applicationContext, d.device, d.chip)
+                if (node.connectBlocking()) {
+                    okNodes.add(node)
+                } else {
+                    node.close()
+                }
+            }
+            runOnUiThread {
+                if (okNodes.isNotEmpty()) {
+                    val ids = okNodes.joinToString(", ") { it.radioId ?: it.label }
+                    usbRadioStatus.text = "Connected ${okNodes.size}/${devs.size} USB radio(s): $ids (@115200 · full 8-bit up to 1000 sps)"
+                    if (append) {
+                        engine.appendLiveNodes(okNodes)
+                    } else {
+                        engine.attachLiveNodes(okNodes)
+                    }
+                } else {
+                    usbRadioStatus.text = "No RT-950 Pro answered Ferrite HELLO on USB (check cable & power)."
+                }
+            }
+        }, "HiramUsbConnect").apply { isDaemon = true; start() }
     }
 
     private fun connectTcpSpecs(specsOverride: List<String>? = null) {

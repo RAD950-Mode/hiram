@@ -414,6 +414,45 @@ class ArrayEngine(
         }
     }
 
+    /** Append additional live nodes (e.g. USB serial radios alongside BLE/TCP) without disconnecting existing ones. */
+    fun appendLiveNodes(extra: List<RadioNodeLink>) {
+        if (extra.isEmpty()) return
+        if (!isLive || liveLinks.isEmpty()) {
+            attachLiveNodes(extra)
+            return
+        }
+        synchronized(dspLock) {
+            val existingAddrs = liveLinks.mapNotNull { it.address }.toSet()
+            val added = extra.filter { it.address == null || it.address !in existingAddrs }
+            if (added.isEmpty()) {
+                for (l in extra) l.close()
+                return
+            }
+            val room = (8 - liveLinks.size).coerceAtLeast(0)
+            val take = added.take(room)
+            for (l in added.drop(room)) l.close()
+            if (take.isEmpty()) return
+            liveLinks.addAll(take)
+            val n = liveLinks.size.coerceIn(1, 8)
+            dsp.setNAnt(n)
+            gpsSurvey.reset(n)
+            for (l in take) {
+                nodeTels.add(
+                    NodeTelemetry(
+                        l.label,
+                        radioId = l.radioId.orEmpty(),
+                        fwBuild = l.fwBuild.orEmpty(),
+                        status = l.statusText,
+                        rssiDbm = l.rssiDbm,
+                    )
+                )
+            }
+            resetBuffers(n)
+        }
+        retuneAllLive()
+        publishSnapshot()
+    }
+
     fun disconnectLive() {
         val old = liveLinks.toList()
         liveLinks.clear()

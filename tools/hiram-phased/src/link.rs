@@ -289,8 +289,10 @@ impl HiramNodeLink {
         pl[5..7].copy_from_slice(&center_hz.to_le_bytes());
         pl[7..9].copy_from_slice(&rate_hz.to_le_bytes());
         pl[9] = agc;
-        // Bit 0: mute speaker; Bit 1: 64-sample BFP4 compression (enables drop-free 500 sps over BLE!)
-        let bfp4 = rate_hz == 500;
+        // Bit 0: mute speaker; Bit 1: 64-sample BFP4 compression.
+        // USB serial (115200 baud = 11.5 KB/s) runs full uncompressed 8-bit I/Q up to 1000 sps;
+        // TCP links (e.g. hiram-ble bridge over BT513) enable BFP4 at >=250 sps for drop-free BLE!
+        let bfp4 = matches!(self.io, Transport::Tcp(_)) && rate_hz >= 250;
         pl[10] = u8::from(mute) | if bfp4 { 2 } else { 0 };
         self.send_frame(FRAME_PHASED_IQ, &pl)
     }

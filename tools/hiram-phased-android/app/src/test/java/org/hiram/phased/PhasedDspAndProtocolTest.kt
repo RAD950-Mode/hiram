@@ -1,8 +1,10 @@
 package org.hiram.phased
 
 import org.hiram.phased.dsp.*
+import org.hiram.phased.flash.SerialTransport
 import org.hiram.phased.link.FrameAccumulator
 import org.hiram.phased.link.HiramProtocol
+import org.hiram.phased.link.UsbRadioNode
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -321,5 +323,91 @@ class PhasedDspAndProtocolTest {
         var frameOff: FrameAccumulator.DecodedFrame? = null
         accOff.feed(HiramProtocol.buildAtomicTuneStart(2, 14_030_000, 1200, 250, bfp4 = false)) { frameOff = it }
         assertEquals(1, frameOff!!.payload[10].toInt() and 0xFF)
+    }
+
+    @Test
+    fun usbRadioNodeHandshakeAndUncompressed1000SpsStream() {
+        val uid12 = byteArrayOf(
+            0xC0.toByte(), 0x91.toByte(), 0x2A, 0x3F,
+            0x18, 0x0E, 0x44, 0x7D,
+            0x93.toByte(), 0x5C, 0xB6.toByte(), 0xA2.toByte(),
+        )
+        val infoBody = ByteArray(20)
+        System.arraycopy(uid12, 0, infoBody, infoBody.size - 14, 12)
+        val uiText = "firmware version=v0.9.8 build=3984ae0 official=0 tx=1"
+        val uiBody = byteArrayOf(0) + uiText.toByteArray(Charsets.US_ASCII)
+
+        val rxQueue = java.util.concurrent.LinkedBlockingQueue<ByteArray>()
+        val txAcc = FrameAccumulator()
+        var lastTuneFlags = -1
+        var lastTuneRate = -1
+
+        val mockPort = object : SerialTransport {
+            override fun write(data: ByteArray, timeoutMs: Int) {
+                txAcc.feed(data) { f ->
+                    when (f.msg) {
+                        HiramProtocol.FRAME_HELLO -> {
+                            rxQueue.put(HiramProtocol.buildWireFrame((f.msg.toInt() or 0x80).toByte(), f.seq, byteArrayOf(0, 1)))
+                        }
+                        HiramProtocol.FRAME_INFO -> {
+                            rxQueue.put(HiramProtocol.buildWireFrame((f.msg.toInt() or 0x80).toByte(), f.seq, byteArrayOf(0) + infoBody))
+                        }
+                        HiramProtocol.FRAME_UI -> {
+                            rxQueue.put(HiramProtocol.buildWireFrame((f.msg.toInt() or 0x80).toByte(), f.seq, byteArrayOf(0) + uiBody))
+                        }
+                        HiramProtocol.FRAME_PHASED_IQ -> {
+                            if (f.payload.size == 11 && f.payload[0] == 2.toByte()) {
+                                lastTuneRate = (f.payload[7].toInt() and 0xFF) or ((f.payload[8].toInt() and 0xFF) shl 8)
+                                lastTuneFlags = f.payload[10].toInt() and 0xFF
+                                // Emit one 32-sample uncompressed 8-bit IQ event packet
+                                val iqRaw = ByteArray(HiramProtocol.PACKET_BYTES)
+                                val bb = ByteBuffer.wrap(iqRaw).order(ByteOrder.LITTLE_ENDIAN)
+                                bb.putShort(7) // seq
+                                bb.putInt(123_456) // t_us
+                                bb.putShort(1200) // center
+                                bb.putShort(1000) // rate (uncompressed 8-bit)
+                                bb.putShort(HiramProtocol.FLAG_AGC_FIXED.toShort())
+                                bb.put(42); bb.put((-19).toByte())
+                                rxQueue.put(HiramProtocol.buildWireFrame(HiramProtocol.FRAME_EVENT, 1, byteArrayOf(HiramProtocol.FRAME_PHASED_IQ) + iqRaw))
+                            }
+                        }
+                    }
+                }
+            }
+
+            override fun readAvailable(timeoutMs: Int): ByteArray {
+                return rxQueue.poll(timeoutMs.toLong().coerceAtLeast(1L), java.util.concurrent.TimeUnit.MILLISECONDS)
+                    ?: ByteArray(0)
+            }
+
+            override fun resetInputBuffer() {
+                rxQueue.clear()
+            }
+
+            override fun close() {}
+        }
+
+        val node = UsbRadioNode("usb:CH340#1", "/dev/bus/usb/001/002") { mockPort }
+        assertTrue("UsbRadioNode should complete HELLO/INFO/UI handshake", node.connectBlocking())
+        assertEquals("R28JM", node.radioId)
+        assertEquals("3984ae0", node.fwBuild)
+        assertTrue(node.isReady)
+
+        node.sendAtomicTuneStart(14_030_000, 1200, 1000, agc = 10, mute = true)
+        assertEquals(1000, lastTuneRate)
+        assertEquals("USB serial must keep bfp4=false (mute-only flags=1)", 1, lastTuneFlags)
+
+        var gotPkts = emptyList<org.hiram.phased.link.IqPacket>()
+        val waitEnd = System.currentTimeMillis() + 1000
+        while (System.currentTimeMillis() < waitEnd && gotPkts.isEmpty()) {
+            gotPkts = node.drainPackets().first
+            if (gotPkts.isEmpty()) Thread.sleep(15)
+        }
+        assertEquals(1, gotPkts.size)
+        assertEquals(1000, gotPkts[0].rateHz)
+        assertEquals(32, gotPkts[0].iqI.size)
+        assertEquals(42.toByte(), gotPkts[0].iqI[0])
+        assertEquals((-19).toByte(), gotPkts[0].iqQ[0])
+        node.close()
     }
 }
