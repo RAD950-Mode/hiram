@@ -319,6 +319,17 @@ impl DongleWorker {
                             }
                         }
                     }
+                    EVT_CMD_STATUS if pl.len() >= 4 => {
+                        let status = pl[0];
+                        let op = u16::from_le_bytes([pl[2], pl[3]]);
+                        if op == OP_LE_CREATE_CONN && status != 0 {
+                            if let Some(idx) = self.connecting_idx.take() {
+                                let p = &mut self.peers[idx];
+                                p.stage = PeerStage::Disconnected;
+                                p.next_retry_at = Instant::now() + Duration::from_millis(600);
+                            }
+                        }
+                    }
                     EVT_DISCONN_COMPLETE if pl.len() >= 4 => {
                         let h = u16::from_le_bytes([pl[1], pl[2]]) & 0x0FFF;
                         let reason = pl[3];
@@ -329,7 +340,22 @@ impl DongleWorker {
                     EVT_LE_META if !pl.is_empty() => match pl[0] {
                         LE_SUB_CONN_COMPLETE | LE_SUB_ENHANCED_CONN_COMPLETE if pl.len() >= 16 => {
                             let status = pl[1];
-                            let idx_opt = self.connecting_idx.take();
+                            let peer_mac: [u8; 6] = [pl[6], pl[7], pl[8], pl[9], pl[10], pl[11]];
+                            let matched_by_mac = self.peers.iter().position(|p| p.target.mac == peer_mac);
+                            let idx_opt = if status == 0 {
+                                let idx = matched_by_mac.or(self.connecting_idx);
+                                if self.connecting_idx == idx {
+                                    self.connecting_idx = None;
+                                }
+                                idx
+                            } else {
+                                // Cancelled or failed create-conn: clear matching connecting_idx
+                                let idx = matched_by_mac.or(self.connecting_idx);
+                                if self.connecting_idx == idx {
+                                    self.connecting_idx = None;
+                                }
+                                idx
+                            };
                             if status == 0 {
                                 let handle = u16::from_le_bytes([pl[2], pl[3]]) & 0x0FFF;
                                 let ci_off = if pl[0] == LE_SUB_ENHANCED_CONN_COMPLETE { 24 } else { 12 };
@@ -355,9 +381,11 @@ impl DongleWorker {
                                     let _ = self.send_acl_att(handle, &att_write_req(BT513_FFE1_CCCD, &[0x01, 0x00]));
                                 }
                             } else if let Some(idx) = idx_opt {
-                                let p = &mut self.peers[idx];
-                                p.stage = PeerStage::Disconnected;
-                                p.next_retry_at = Instant::now() + Duration::from_millis(600);
+                                if self.peers[idx].stage == PeerStage::Connecting {
+                                    let p = &mut self.peers[idx];
+                                    p.stage = PeerStage::Disconnected;
+                                    p.next_retry_at = Instant::now() + Duration::from_millis(600);
+                                }
                             }
                         }
                         LE_SUB_CONN_UPDATE_COMPLETE if pl.len() >= 10 && pl[1] == 0 => {
@@ -616,10 +644,22 @@ impl DongleWorker {
                 }
             } else if let Some(idx) = self.connecting_idx {
                 if now >= self.peers[idx].stage_deadline {
-                    let _ = self.sock.write_packet(&build_cmd(OP_LE_CREATE_CONN_CANCEL, &[]));
-                    self.connecting_idx = None;
-                    self.peers[idx].stage = PeerStage::Disconnected;
-                    self.peers[idx].next_retry_at = now + Duration::from_millis(500);
+                    // Synchronously cancel and wait briefly for the controller's LE_SUB_CONN_COMPLETE(0x02)
+                    // so the next LE_Create_Connection never races with Cancel.
+                    let _ = self.cmd_sync(OP_LE_CREATE_CONN_CANCEL, &[], Duration::from_millis(500));
+                    let drain_end = Instant::now() + Duration::from_millis(80);
+                    while self.connecting_idx.is_some() && Instant::now() < drain_end {
+                        if let Ok(Some((pkt, _))) = self.sock.read_packet(Duration::from_millis(10)) {
+                            self.ingest_hci_packet(&pkt);
+                        }
+                    }
+                    if self.connecting_idx == Some(idx) {
+                        self.connecting_idx = None;
+                    }
+                    if self.peers[idx].stage == PeerStage::Connecting {
+                        self.peers[idx].stage = PeerStage::Disconnected;
+                        self.peers[idx].next_retry_at = Instant::now() + Duration::from_millis(600);
+                    }
                 }
             }
 
