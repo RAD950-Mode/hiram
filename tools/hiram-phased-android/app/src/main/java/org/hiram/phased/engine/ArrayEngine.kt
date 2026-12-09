@@ -669,7 +669,10 @@ class ArrayEngine(
                         nodeTels[idx] = nt
                     }
 
-                    // Run DSP once all currently-streaming nodes have >= blkLen samples (or on ready subset)
+                    // Run DSP once all currently-streaming nodes have >= blkLen samples (or on ready subset
+                    // after >= max(2*blkLen, 128) samples so a single 64-sample BFP4 packet doesn't trigger
+                    // premature partial-array DSP before peer packets arrive).
+                    val partialThreshold = maxOf(blkLen * 2, 128)
                     val readyIndices = (0 until m).filter { iqBufs[it].size >= blkLen }
                     if (readyIndices.size == m) {
                         val blk = List(m) { k ->
@@ -680,7 +683,7 @@ class ArrayEngine(
                         val (comb, pcm) = dsp.processBlock(blk, fs, 24_000)
                         pushSpec(blk[0], comb)
                         audio.write(pcm)
-                    } else if (readyIndices.isNotEmpty() && iqBufs[readyIndices[0]].size >= blkLen * 2) {
+                    } else if (readyIndices.isNotEmpty() && iqBufs[readyIndices[0]].size >= partialThreshold) {
                         // Partial nodes online: run full DSP (including Ref Lock!) on the ready subset
                         val blk = readyIndices.map { k ->
                             val slice = iqBufs[k].subList(0, blkLen).toList()

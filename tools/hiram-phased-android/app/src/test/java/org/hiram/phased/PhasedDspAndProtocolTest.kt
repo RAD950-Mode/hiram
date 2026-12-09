@@ -308,5 +308,18 @@ class PhasedDspAndProtocolTest {
         assertEquals((-70).toByte(), pkt.iqQ[0])
         assertEquals((-30).toByte(), pkt.iqI[1])
         assertEquals(40.toByte(), pkt.iqQ[1])
+
+        // Verify buildAtomicTuneStart enables BFP4 (flag bit 1) by default at >=250 sps
+        for (rate in listOf(250, 500)) {
+            val acc = FrameAccumulator()
+            var frame: FrameAccumulator.DecodedFrame? = null
+            acc.feed(HiramProtocol.buildAtomicTuneStart(1, 14_030_000, 1200, rate)) { frame = it }
+            assertNotNull(frame)
+            assertEquals("rate=$rate should set mute|bfp4 (0x03)", 3, frame!!.payload[10].toInt() and 0xFF)
+        }
+        val accOff = FrameAccumulator()
+        var frameOff: FrameAccumulator.DecodedFrame? = null
+        accOff.feed(HiramProtocol.buildAtomicTuneStart(2, 14_030_000, 1200, 250, bfp4 = false)) { frameOff = it }
+        assertEquals(1, frameOff!!.payload[10].toInt() and 0xFF)
     }
 }

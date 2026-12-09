@@ -171,7 +171,7 @@ object HiramProtocol {
         rateHz: Int,
         agc: Int = 18,
         mute: Boolean = true,
-        bfp4: Boolean = (rateHz == 500),
+        bfp4: Boolean = (rateHz >= 250),
     ): ByteArray {
         val buf = ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(2.toByte())

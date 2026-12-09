@@ -226,6 +226,9 @@ class BleRadioNode(
             }
         }
 
+        // Re-assert CONNECTION_PRIORITY_HIGH after handshake in case BT513 sent a slow PPCP (100-200 ms) L2CAP update
+        gatt?.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+
         isReady = true
         readySinceMs = System.currentTimeMillis()
         retryBackoffMs = 2000L
@@ -339,6 +342,7 @@ class BleRadioNode(
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
                 connectLatch?.countDown()
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
