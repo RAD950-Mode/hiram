@@ -943,7 +943,7 @@ fn usage() {
            hiram-ble probe  <MAC> [--dev 1] [--addr-type public|random] [--ci-ms 7.5] \\\n\
                                   [--afh-map HEX10] [--bench-secs 5] [--baud 115200] [--rate 250]\n\
            hiram-ble bridge [--devs 1 | 0,1] [--macs MAC1,MAC2,... | --secs 4] \\\n\
-                            [--base-port 7401] [--ci-ms 7.5] [--afh-map HEX10] \\\n\
+                            [--base-port 7401] [--ci-ms 7.5] [--sup-ms 20000] [--afh-map HEX10] \\\n\
                             [--baud 115200] [--bt-pace B,G]\n"
     );
 }
@@ -963,6 +963,7 @@ fn main() {
     let mut show_all = false;
     let mut addr_type: u8 = 0;
     let mut ci_ms: f64 = 7.5;
+    let mut sup_ms: u32 = 20_000;
     let mut bench_secs: f64 = 0.0;
     let mut baud: u32 = 115_200;
     let mut rate_hz: u16 = 250;
@@ -1021,6 +1022,10 @@ fn main() {
             }
             "--ci-ms" if i + 1 < args.len() => {
                 ci_ms = args[i + 1].parse().expect("invalid --ci-ms");
+                i += 2;
+            }
+            "--sup-ms" if i + 1 < args.len() => {
+                sup_ms = args[i + 1].parse().expect("invalid --sup-ms");
                 i += 2;
             }
             "--bench-secs" if i + 1 < args.len() => {
@@ -1102,6 +1107,7 @@ fn main() {
             devs: dev_list,
             targets,
             ci_ms,
+            sup_ms,
             afh_map,
             baud,
             bt_pace,

@@ -11,13 +11,32 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::att::*;
 use crate::ferrite::*;
 use crate::hci::*;
 use crate::hci_sock::HciUserSocket;
+
+// Clean SIGINT/SIGTERM shutdown flag so every dongle sends HCI_Disconnect(0x13) before exiting
+// (prevents stranding BT513 radios in 20s half-open supervision limbo on restart).
+static BRIDGE_STOP: AtomicBool = AtomicBool::new(false);
+
+extern "C" fn on_stop_signal(_sig: i32) {
+    BRIDGE_STOP.store(true, Ordering::SeqCst);
+}
+
+fn install_stop_signals() {
+    extern "C" {
+        fn signal(sig: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+    unsafe {
+        signal(SIGINT, on_stop_signal);
+        signal(SIGTERM, on_stop_signal);
+    }
+}
 
 // Fixed BT513 GATT handles verified on RT-950 Pro hardware.
 const BT513_FFE1_VAL: u16 = 0x0023;
@@ -36,6 +55,7 @@ pub struct BridgeConfig {
     pub devs: Vec<u16>,
     pub targets: Vec<BridgeTarget>,
     pub ci_ms: f64,
+    pub sup_ms: u32,
     pub afh_map: Option<[u8; 5]>,
     pub baud: u32,
     pub bt_pace: Option<(u8, u16)>,
@@ -45,6 +65,7 @@ pub struct BridgeConfig {
 enum PeerStage {
     Disconnected,
     Connecting,
+    Settling,
     EnablingCccd,
     Handshaking,
     Ready,
@@ -65,6 +86,8 @@ struct PeerState {
     next_tx_at: Instant,
     next_retry_at: Instant,
     stage_deadline: Instant,
+    ready_since: Option<Instant>,
+    consec_fails: u32,
     fast_baud: bool,
     seq: u8,
     // Stats
@@ -100,6 +123,8 @@ impl PeerState {
             next_tx_at: now,
             next_retry_at: now,
             stage_deadline: now,
+            ready_since: None,
+            consec_fails: 0,
             fast_baud: false,
             seq: 1,
             ntf_bytes: 0,
@@ -125,16 +150,42 @@ impl PeerState {
         }
     }
 
-    fn on_disconnect(&mut self, reason: u8) {
+    fn backoff_ms(&mut self, base_ms: u64, max_ms: u64) -> u64 {
+        let shift = self.consec_fails.min(4);
+        self.consec_fails = self.consec_fails.saturating_add(1);
+        (base_ms << shift).min(max_ms)
+    }
+
+    fn on_disconnect(&mut self, reason: u8, any_other_streaming: bool) {
+        // If link was healthy for >= 8s before dropping, reset failure streak.
+        if self.ready_since.map(|t| t.elapsed() >= Duration::from_secs(8)).unwrap_or(false) {
+            self.consec_fails = 0;
+        }
+        // Anti-chaos backoff:
+        // - 0x08 (Supervision Timeout): give peripheral time to clear half-open state before scanning
+        // - 0x3E (Failed to Establish): peripheral never connected; moderate backoff avoids airtime storms
+        let base_ms = if reason == 0x08 {
+            if any_other_streaming { 6000 } else { 3000 }
+        } else if any_other_streaming {
+            3000
+        } else {
+            1200
+        };
+        let wait_ms = self.backoff_ms(base_ms, 24_000);
         let mac = format_mac(self.target.mac);
         let id = if self.radio_id.is_empty() { mac.as_str() } else { self.radio_id.as_str() };
-        println!("[bridge] {id} ({mac}) disconnected (reason=0x{reason:02X} {}) — fast reconnect armed", hci_status_name(reason));
+        println!(
+            "[bridge] {id} ({mac}) disconnected (reason=0x{reason:02X} {}) — retry in {:.1}s",
+            hci_status_name(reason),
+            wait_ms as f64 / 1000.0
+        );
         self.stage = PeerStage::Disconnected;
         self.handle = None;
+        self.ready_since = None;
         self.reasm = L2capReassembler::default();
         self.rx_acc.clear();
         self.tx_queue.clear();
-        self.next_retry_at = Instant::now() + Duration::from_millis(250);
+        self.next_retry_at = Instant::now() + Duration::from_millis(wait_ms);
     }
 }
 
@@ -145,6 +196,7 @@ struct DongleWorker {
     le_acl_num: usize,
     acl_credits: usize,
     ci_125: u16,
+    sup_10ms: u16,
     baud: u32,
     bt_pace: Option<(u8, u16)>,
     peers: Vec<PeerState>,
@@ -152,6 +204,7 @@ struct DongleWorker {
     connecting_idx: Option<usize>,
     pending_att_rsp: HashMap<u16, Vec<u8>>,
     pending_ntfs: Vec<(u16, Vec<u8>)>,
+    rssi_cursor: usize,
 }
 
 impl DongleWorker {
@@ -159,6 +212,7 @@ impl DongleWorker {
         dev_id: u16,
         targets: Vec<BridgeTarget>,
         ci_ms: f64,
+        sup_ms: u32,
         afh_map: Option<[u8; 5]>,
         baud: u32,
         bt_pace: Option<(u8, u16)>,
@@ -168,9 +222,11 @@ impl DongleWorker {
         for t in targets {
             peers.push(PeerState::new(t)?);
         }
-        // When sharing one dongle across N radios, keep CE length tight so all radios interleave cleanly.
+        // When sharing one dongle across N radios, pick a clean CI floor that leaves room for all slots.
         let min_ci = if peers.len() <= 2 { 6 } else if peers.len() <= 4 { 8 } else { 12 };
         let ci_125 = ((ci_ms / 1.25).round() as u16).max(min_ci).clamp(6, 3200);
+        // Core Spec supervision timeout: 100 ms..32000 ms (units of 10 ms).
+        let sup_10ms = (sup_ms / 10).clamp(100, 3200) as u16;
 
         let mut w = Self {
             dev_id,
@@ -179,6 +235,7 @@ impl DongleWorker {
             le_acl_num: 4,
             acl_credits: 4,
             ci_125,
+            sup_10ms,
             baud,
             bt_pace,
             peers,
@@ -186,6 +243,7 @@ impl DongleWorker {
             connecting_idx: None,
             pending_att_rsp: HashMap::new(),
             pending_ntfs: Vec::new(),
+            rssi_cursor: 0,
         };
         w.init_hci(afh_map)?;
         Ok(w)
@@ -245,11 +303,12 @@ impl DongleWorker {
             );
         }
         println!(
-            "[hci{}] ready (zero-BlueZ HCI_CHANNEL_USER · {}x{} B ACL · CI={:.2} ms · {} radio(s))",
+            "[hci{}] ready (zero-BlueZ HCI_CHANNEL_USER · {}x{} B ACL · CI={:.2} ms · sup={:.1} s · {} radio(s))",
             self.dev_id,
             self.le_acl_num,
             self.le_acl_len,
             self.ci_125 as f64 * 1.25,
+            self.sup_10ms as f64 * 0.01,
             self.peers.len()
         );
         for p in &self.peers {
@@ -334,7 +393,12 @@ impl DongleWorker {
                         let h = u16::from_le_bytes([pl[1], pl[2]]) & 0x0FFF;
                         let reason = pl[3];
                         if let Some(idx) = self.handle_to_idx.remove(&h) {
-                            self.peers[idx].on_disconnect(reason);
+                            let any_other_streaming = self
+                                .peers
+                                .iter()
+                                .enumerate()
+                                .any(|(i, p)| i != idx && p.stage == PeerStage::Ready && p.client.is_some());
+                            self.peers[idx].on_disconnect(reason, any_other_streaming);
                         }
                     }
                     EVT_LE_META if !pl.is_empty() => match pl[0] {
@@ -369,22 +433,25 @@ impl DongleWorker {
                                     let p = &mut self.peers[idx];
                                     p.handle = Some(handle);
                                     p.ci_125 = ci;
-                                    p.stage = PeerStage::EnablingCccd;
-                                    p.stage_deadline = Instant::now() + Duration::from_secs(2);
+                                    // Brief 120 ms settle before writing CCCD so phantom 0x3E links die cleanly
+                                    // without churning ATT state or ACL credits.
+                                    p.stage = PeerStage::Settling;
+                                    p.stage_deadline = Instant::now() + Duration::from_millis(120);
                                     println!(
-                                        "[hci{}] connected {} handle=0x{:04X} CI={:.2} ms — enabling FFE1 notifications",
+                                        "[hci{}] connected {} handle=0x{:04X} CI={:.2} ms (sup={:.1}s) — settling",
                                         self.dev_id,
                                         format_mac(p.target.mac),
                                         handle,
-                                        ci as f64 * 1.25
+                                        ci as f64 * 1.25,
+                                        self.sup_10ms as f64 * 0.01
                                     );
-                                    let _ = self.send_acl_att(handle, &att_write_req(BT513_FFE1_CCCD, &[0x01, 0x00]));
                                 }
                             } else if let Some(idx) = idx_opt {
                                 if self.peers[idx].stage == PeerStage::Connecting {
                                     let p = &mut self.peers[idx];
                                     p.stage = PeerStage::Disconnected;
-                                    p.next_retry_at = Instant::now() + Duration::from_millis(600);
+                                    let wait = p.backoff_ms(1200, 20_000);
+                                    p.next_retry_at = Instant::now() + Duration::from_millis(wait);
                                 }
                             }
                         }
@@ -404,6 +471,20 @@ impl DongleWorker {
         }
     }
 
+    /// Pump HCI events and deliver live notifications for other peers while waiting `ms` ms
+    /// (never stalls streaming peers during one radio's handshake).
+    fn pump_sleep(&mut self, exclude_handle: u16, ms: u64) {
+        let end = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < end && !BRIDGE_STOP.load(Ordering::Relaxed) {
+            self.pump_notifications_for_others(exclude_handle);
+            let rem = end.saturating_duration_since(Instant::now());
+            if let Ok(Some((pkt, _))) = self.sock.read_packet(rem.min(Duration::from_millis(10))) {
+                self.ingest_hci_packet(&pkt);
+            }
+        }
+        self.pump_notifications_for_others(exclude_handle);
+    }
+
     fn handshake_peer(&mut self, idx: usize) {
         let Some(handle) = self.peers[idx].handle else { return };
         // Helper to wait for a Ferrite reply while still servicing all other peers' notifications.
@@ -413,12 +494,12 @@ impl DongleWorker {
             for ch in wire.chunks(20) {
                 let _ = this.send_acl_att(handle, &att_write_cmd(BT513_FFE1_VAL, ch));
                 if pace_ms > 0 {
-                    std::thread::sleep(Duration::from_millis(pace_ms));
+                    this.pump_sleep(handle, pace_ms);
                 }
             }
             let want = msg | 0x80;
             let end = Instant::now() + timeout;
-            while Instant::now() < end && this.peers[idx].handle == Some(handle) {
+            while Instant::now() < end && this.peers[idx].handle == Some(handle) && !BRIDGE_STOP.load(Ordering::Relaxed) {
                 this.pump_notifications_for_others(handle);
                 let my_ntfs = this.drain_ntfs_for(handle);
                 for data in my_ntfs {
@@ -442,27 +523,27 @@ impl DongleWorker {
             if attempt == 2 {
                 pace_ms = 25;
             }
-            if let Some((0, _)) = ask(self, FRAME_HELLO, HELLO_PAYLOAD, pace_ms, Duration::from_millis(900)) {
+            if let Some((0, _)) = ask(self, FRAME_HELLO, HELLO_PAYLOAD, pace_ms, Duration::from_millis(1100)) {
                 hello_ok = true;
                 break;
             }
-            std::thread::sleep(Duration::from_millis(150));
+            self.pump_sleep(handle, 150);
         }
 
         // 2. Fast-baud 115200 upgrade via FF31 unlock (if requested)
         self.peers[idx].fast_baud = false;
         if hello_ok && self.baud > 9600 {
-            if let Some((0, _)) = ask(self, FRAME_BAUD, &self.baud.to_le_bytes(), pace_ms, Duration::from_millis(1500)) {
-                std::thread::sleep(Duration::from_millis(180));
+            if let Some((0, _)) = ask(self, FRAME_BAUD, &self.baud.to_le_bytes(), pace_ms, Duration::from_millis(1600)) {
+                self.pump_sleep(handle, 180);
                 let mut unlock = [0u8; 20];
                 unlock[0..5].copy_from_slice(&[0x3F, 0x3F, 0x3F, 0x3F, 0x02]);
                 for (i, b) in unlock[5..].iter_mut().enumerate() {
                     *b = (0xA5u8).wrapping_add(i as u8 * 17);
                 }
                 let _ = self.send_acl_att(handle, &att_write_req(BT513_FF31_VAL, &unlock));
-                let end = Instant::now() + Duration::from_millis(1200);
+                let end = Instant::now() + Duration::from_millis(1400);
                 let mut unlocked = false;
-                while Instant::now() < end && self.peers[idx].handle == Some(handle) {
+                while Instant::now() < end && self.peers[idx].handle == Some(handle) && !BRIDGE_STOP.load(Ordering::Relaxed) {
                     self.pump_notifications_for_others(handle);
                     for data in self.drain_ntfs_for(handle) {
                         if data.len() >= 4 && &data[..4] == b"!!!!" {
@@ -481,25 +562,35 @@ impl DongleWorker {
                     pace_ms = 4;
                     self.peers[idx].rx_acc.clear();
                     for _ in 0..3 {
-                        if let Some((0, _)) = ask(self, FRAME_HELLO, HELLO_PAYLOAD, pace_ms, Duration::from_millis(1000)) {
+                        if let Some((0, _)) = ask(self, FRAME_HELLO, HELLO_PAYLOAD, pace_ms, Duration::from_millis(1100)) {
                             break;
                         }
-                        std::thread::sleep(Duration::from_millis(120));
+                        self.pump_sleep(handle, 120);
                     }
                 }
             }
         }
 
-        // 3. Query Radio ID (INFO) and FW build (UI 4)
+        // 3. Query Radio ID (INFO) and FW build (UI 4) — up to 2 attempts so we don't miss at higher CI
         if hello_ok {
-            if let Some((0, b)) = ask(self, FRAME_INFO, &[], pace_ms, Duration::from_millis(1000)) {
-                if let Some(id) = decode_short_radio_id_from_info(&b) {
-                    self.peers[idx].radio_id = id;
+            if self.peers[idx].radio_id.is_empty() {
+                for _ in 0..2 {
+                    if let Some((0, b)) = ask(self, FRAME_INFO, &[], pace_ms, Duration::from_millis(1200)) {
+                        if let Some(id) = decode_short_radio_id_from_info(&b) {
+                            self.peers[idx].radio_id = id;
+                            break;
+                        }
+                    }
                 }
             }
-            if let Some((0, b)) = ask(self, FRAME_UI, &[4], pace_ms, Duration::from_millis(1000)) {
-                if let Some(fw) = decode_fw_build_from_ui_radio(&b) {
-                    self.peers[idx].fw_build = fw;
+            if self.peers[idx].fw_build.is_empty() {
+                for _ in 0..2 {
+                    if let Some((0, b)) = ask(self, FRAME_UI, &[4], pace_ms, Duration::from_millis(1300)) {
+                        if let Some(fw) = decode_fw_build_from_ui_radio(&b) {
+                            self.peers[idx].fw_build = fw;
+                            break;
+                        }
+                    }
                 }
             }
             // Optional dynamic BT pacing command (PHASED_IQ subcmd 5, when firmware supports it)
@@ -514,6 +605,7 @@ impl DongleWorker {
 
         if self.peers[idx].handle == Some(handle) {
             self.peers[idx].stage = PeerStage::Ready;
+            self.peers[idx].ready_since = Some(Instant::now());
             println!(
                 "[hci{}] READY {} (id={} fw={} fast={} CI={:.2}ms) -> tcp://0.0.0.0:{}",
                 self.dev_id,
@@ -589,12 +681,12 @@ impl DongleWorker {
         }
     }
 
-    fn run(mut self, stop: Arc<AtomicBool>) {
+    fn run(mut self) {
         let mut last_rssi_poll = Instant::now();
         let mut last_stat_print = Instant::now();
         let mut tcp_buf = [0u8; 1024];
 
-        while !stop.load(Ordering::Relaxed) {
+        while !BRIDGE_STOP.load(Ordering::Relaxed) {
             let now = Instant::now();
 
             // 1. Poll HCI socket (short 5ms wait keeps TCP forwarding snappy)
@@ -615,30 +707,46 @@ impl DongleWorker {
                 self.deliver_notification(h, &data);
             }
 
-            // 3. Advance connection / CCCD / handshake state machine
-            if self.connecting_idx.is_none() {
+            // 3. Advance connection / settle / CCCD / handshake state machine
+            let any_settling_or_hs = self.peers.iter().any(|p| {
+                matches!(p.stage, PeerStage::Settling | PeerStage::EnablingCccd | PeerStage::Handshaking)
+            });
+            // Don't start scanning for a new peer while another peer is mid-settle/CCCD/handshake
+            if self.connecting_idx.is_none() && !any_settling_or_hs {
                 let any_streaming = self.peers.iter().any(|p| p.stage == PeerStage::Ready && p.client.is_some());
                 for idx in 0..self.peers.len() {
                     if self.peers[idx].stage == PeerStage::Disconnected && now >= self.peers[idx].next_retry_at {
                         let t = self.peers[idx].target.clone();
-                        let (ce_min, ce_max) = if self.peers.len() <= 2 {
-                            (4u16, 8u16)
-                        } else {
-                            // Keep 2.5 ms CE (3 ntfs/event) so BT513 bursts never stall; at CI=20ms, 5 x 3.75ms fits!
-                            (4u16, 4u16)
-                        };
+                        // Flexible CE window:
+                        // - 1-2 peers: 2.5..5.0 ms (4..8)
+                        // - 3+ peers:  0..3.75 ms (0..6) — lets RTL8761B pack 5 anchors tightly WITHOUT
+                        //   capping burst notifications to 1/event!
+                        let (ce_min, ce_max) = if self.peers.len() <= 2 { (4u16, 8u16) } else { (0u16, 6u16) };
                         // 100% scan when 0 radios connected; 50% when 1-2 idle;
-                        // tight 10 ms / 60 ms (16%) when >=3 radios connected or any peer is streaming
-                        // so scanning never starves existing TDMA slots!
+                        // ultra-gentle 10 ms / 100 ms (10%) when >=3 radios connected or any peer is streaming
+                        // so scanning never disturbs locked TDMA slots!
                         let active_cnt = self.handle_to_idx.len();
-                        let (scan_int, scan_win) = if any_streaming || active_cnt >= 3 {
+                        let (scan_int, scan_win) = if any_streaming {
+                            (0x00A0, 0x0010) // 10 ms / 100 ms (10%)
+                        } else if active_cnt >= 3 {
                             (0x0060, 0x0010) // 10 ms / 60 ms (16.7%)
                         } else if active_cnt > 0 {
                             (0x0060, 0x0030) // 30 ms / 60 ms (50%)
                         } else {
                             (0x0060, 0x0060) // 60 ms / 60 ms (100%)
                         };
-                        let pkt = cmd_le_create_conn_ext(t.mac, t.addr_type, scan_int, scan_win, self.ci_125, self.ci_125, 0, 400, ce_min, ce_max);
+                        let pkt = cmd_le_create_conn_ext(
+                            t.mac,
+                            t.addr_type,
+                            scan_int,
+                            scan_win,
+                            self.ci_125,
+                            self.ci_125,
+                            0,
+                            self.sup_10ms,
+                            ce_min,
+                            ce_max,
+                        );
                         if self.sock.write_packet(&pkt).is_ok() {
                             self.connecting_idx = Some(idx);
                             self.peers[idx].stage = PeerStage::Connecting;
@@ -663,7 +771,19 @@ impl DongleWorker {
                     }
                     if self.peers[idx].stage == PeerStage::Connecting {
                         self.peers[idx].stage = PeerStage::Disconnected;
-                        self.peers[idx].next_retry_at = Instant::now() + Duration::from_millis(600);
+                        let wait = self.peers[idx].backoff_ms(1500, 24_000);
+                        self.peers[idx].next_retry_at = Instant::now() + Duration::from_millis(wait);
+                    }
+                }
+            }
+
+            // Advance Settling -> EnablingCccd (only after 120ms link confirmation so 0x3E fails cleanly first)
+            for idx in 0..self.peers.len() {
+                if self.peers[idx].stage == PeerStage::Settling && now >= self.peers[idx].stage_deadline {
+                    if let Some(h) = self.peers[idx].handle {
+                        self.peers[idx].stage = PeerStage::EnablingCccd;
+                        self.peers[idx].stage_deadline = now + Duration::from_secs(2);
+                        let _ = self.send_acl_att(h, &att_write_req(BT513_FFE1_CCCD, &[0x01, 0x00]));
                     }
                 }
             }
@@ -747,13 +867,20 @@ impl DongleWorker {
                 }
             }
 
-            // 5. Periodic RSSI poll (every 2s)
-            if now.duration_since(last_rssi_poll) >= Duration::from_secs(2) {
+            // 5. Gentle round-robin RSSI poll (1 radio every 1.5s, skipped while connecting/handshaking)
+            if self.connecting_idx.is_none()
+                && !any_settling_or_hs
+                && !self.peers.is_empty()
+                && now.duration_since(last_rssi_poll) >= Duration::from_millis(1500)
+            {
                 last_rssi_poll = now;
-                for p in &self.peers {
-                    if p.stage == PeerStage::Ready {
-                        if let Some(h) = p.handle {
+                for step in 0..self.peers.len() {
+                    let idx = (self.rssi_cursor + step) % self.peers.len();
+                    if self.peers[idx].stage == PeerStage::Ready {
+                        if let Some(h) = self.peers[idx].handle {
                             let _ = self.sock.write_packet(&build_cmd(OP_READ_RSSI, &h.to_le_bytes()));
+                            self.rssi_cursor = (idx + 1) % self.peers.len();
+                            break;
                         }
                     }
                 }
@@ -785,7 +912,9 @@ impl DongleWorker {
                             if p.client.is_some() { ",TCP" } else { "" }
                         ),
                         PeerStage::Connecting => format!("{name}(connecting...)"),
-                        PeerStage::EnablingCccd | PeerStage::Handshaking => format!("{name}(handshake...)"),
+                        PeerStage::Settling | PeerStage::EnablingCccd | PeerStage::Handshaking => {
+                            format!("{name}(handshake...)")
+                        }
                         PeerStage::Disconnected => format!("{name}(offline)"),
                     };
                     parts.push(st);
@@ -794,10 +923,22 @@ impl DongleWorker {
             }
         }
 
-        // Cleanly disconnect all active links on shutdown
+        // Cleanly disconnect all active links on SIGINT/SIGTERM so radios resume advertising immediately
+        if self.connecting_idx.is_some() {
+            let _ = self.sock.write_packet(&build_cmd(OP_LE_CREATE_CONN_CANCEL, &[]));
+        }
+        let mut active = 0usize;
         for p in &self.peers {
             if let Some(h) = p.handle {
                 let _ = self.sock.write_packet(&cmd_disconnect(h, 0x13));
+                active += 1;
+            }
+        }
+        if active > 0 {
+            println!("[hci{}] shutting down cleanly — sent HCI_Disconnect to {active} radio(s)", self.dev_id);
+            let drain_end = Instant::now() + Duration::from_millis(250);
+            while Instant::now() < drain_end {
+                let _ = self.sock.read_packet(Duration::from_millis(20));
             }
         }
     }
@@ -811,6 +952,9 @@ pub fn run_bridge(cfg: BridgeConfig) -> io::Result<()> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "no target radios specified or discovered"));
     }
 
+    BRIDGE_STOP.store(false, Ordering::SeqCst);
+    install_stop_signals();
+
     // Stripe radios evenly across the available HCI dongles for maximum air bandwidth
     let n_devs = cfg.devs.len();
     let mut per_dev: Vec<Vec<BridgeTarget>> = vec![Vec::new(); n_devs];
@@ -818,16 +962,22 @@ pub fn run_bridge(cfg: BridgeConfig) -> io::Result<()> {
         per_dev[i % n_devs].push(t.clone());
     }
 
-    let stop = Arc::new(AtomicBool::new(false));
     let mut handles = Vec::new();
     for (slot, &dev_id) in cfg.devs.iter().enumerate() {
         let targets = std::mem::take(&mut per_dev[slot]);
         if targets.is_empty() {
             continue;
         }
-        let worker = DongleWorker::open(dev_id, targets, cfg.ci_ms, cfg.afh_map, cfg.baud, cfg.bt_pace)?;
-        let stop_c = stop.clone();
-        handles.push(std::thread::spawn(move || worker.run(stop_c)));
+        let worker = DongleWorker::open(
+            dev_id,
+            targets,
+            cfg.ci_ms,
+            cfg.sup_ms,
+            cfg.afh_map,
+            cfg.baud,
+            cfg.bt_pace,
+        )?;
+        handles.push(std::thread::spawn(move || worker.run()));
     }
     for h in handles {
         let _ = h.join();
