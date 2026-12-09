@@ -575,7 +575,9 @@ impl Session {
                 }
                 [1, c0, c1, r0, r1] => {
                     let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
-                    let rate = u16::from_le_bytes([*r0, *r1]);
+                    let rate_raw = u16::from_le_bytes([*r0, *r1]);
+                    let bfp4 = (rate_raw & ferrite_core::phased::RATE_FLAG_BFP4) != 0;
+                    let rate = rate_raw & !ferrite_core::phased::RATE_FLAG_BFP4;
                     let r = if rate >= 1000 { 1000 } else if rate >= 500 { 500 } else { 250 };
                     app.phased.streaming = true;
                     app.phased.over_bt = self.by != crate::remote::BY_CABLE;
@@ -583,17 +585,19 @@ impl Session {
                     app.phased.rate_hz = r;
                     app.phased.pkts = 0;
                     app.phased.drops = 0;
-                    self.phased = Some((true, center, r));
+                    self.phased = Some((true, center, r | if bfp4 { ferrite_core::phased::RATE_FLAG_BFP4 } else { 0 }));
                     app.redraw_all();
                     Status::Ok
                 }
                 [2, f0, f1, f2, f3, c0, c1, r0, r1, agc, flags] => {
                     let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]).clamp(150_000, 30_000_000);
                     let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
-                    let rate = u16::from_le_bytes([*r0, *r1]);
+                    let rate_raw = u16::from_le_bytes([*r0, *r1]);
+                    let bfp4 = (*flags & 2) != 0 || (rate_raw & ferrite_core::phased::RATE_FLAG_BFP4) != 0;
+                    let rate = rate_raw & !ferrite_core::phased::RATE_FLAG_BFP4;
                     let r = if rate >= 1000 { 1000 } else if rate >= 500 { 500 } else { 250 };
                     app.phased_atomic_tune(freq_hz, center, r, *agc, (*flags & 1) != 0, self.by != crate::remote::BY_CABLE);
-                    self.phased = Some((true, center, r));
+                    self.phased = Some((true, center, r | if bfp4 { ferrite_core::phased::RATE_FLAG_BFP4 } else { 0 }));
                     Status::Ok
                 }
                 [3, flags, d0, d1, snr, ble_rssi] => {

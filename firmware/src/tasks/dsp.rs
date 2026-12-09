@@ -420,17 +420,10 @@ fn process_half(
     feed(slot, &out[..n], lvl.0.max(lvl.1), heard, since_cap);
     if slot.claim() == Claim::Phased {
         let t0_us = embassy_time::Instant::now().as_micros() as u32;
-        slot.push_phased(&out[..n], t0_us, |pkt| {
-            let mut pk = 0u8;
-            for &(i, q) in &pkt.iq {
-                pk = pk.max(i.unsigned_abs()).max(q.unsigned_abs());
-            }
+        let meta = PHASED_META.load(Relaxed);
+        slot.push_phased_wire(&out[..n], t0_us, meta, |wire, pk| {
             PHASED_RMS.store(pk, Relaxed);
-            let mut pkt_out = *pkt;
-            pkt_out.flags |= PHASED_META.load(Relaxed);
-            let mut wire = [0u8; ferrite_core::phased::PACKET_BYTES];
-            pkt_out.encode(&mut wire);
-            if PHASED_IQ.try_send(wire).is_ok() {
+            if PHASED_IQ.try_send(*wire).is_ok() {
                 crate::chan::TERM_WAKE.signal(());
             } else {
                 DROPPED.fetch_add(1, Relaxed);

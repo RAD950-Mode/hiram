@@ -644,7 +644,8 @@ class ArrayEngine(
                             }
                             prevSeq[idx] = pkt.seq
                             var pwr = 0.0
-                            for (k in 0 until HiramProtocol.BLOCK_SAMPLES) {
+                            val nSamp = pkt.iqI.size
+                            for (k in 0 until nSamp) {
                                 val c = C64(pkt.iqI[k] / 127.0, pkt.iqQ[k] / 127.0)
                                 pwr += c.norm2()
                                 iqBufs[idx].add(c)
@@ -652,7 +653,7 @@ class ArrayEngine(
                             if (iqBufs[idx].size > 1024) {
                                 iqBufs[idx].subList(0, iqBufs[idx].size - 512).clear()
                             }
-                            val rms = kotlin.math.sqrt(pwr / HiramProtocol.BLOCK_SAMPLES).toFloat()
+                            val rms = kotlin.math.sqrt(pwr / nSamp.coerceAtLeast(1)).toFloat()
                             nt = nt.copy(
                                 packets = nt.packets + 1,
                                 drops = nt.drops + dropsAdd,

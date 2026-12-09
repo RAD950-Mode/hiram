@@ -282,4 +282,31 @@ class PhasedDspAndProtocolTest {
         assertEquals(1, got!!.payload.size)
         assertEquals(4.toByte(), got!!.payload[0])
     }
+
+    @Test
+    fun decodes64SampleBfp4IqPacket() {
+        val raw = ByteArray(HiramProtocol.PACKET_BYTES)
+        val bb = ByteBuffer.wrap(raw).order(ByteOrder.LITTLE_ENDIAN)
+        bb.putShort(42) // seq
+        bb.putInt(999_000) // t_us
+        bb.putShort(1200) // center_hz
+        // BFP4 flag (0x8000) | scale=70 << 8 | rate=500/10=50
+        bb.putShort((0x8000 or (70 shl 8) or 50).toShort())
+        bb.putShort(HiramProtocol.FLAG_AGC_FIXED.toShort())
+        // Pack 64 samples: alternating (+7, -7) and (-3, +4)
+        for (k in 0 until 64) {
+            val qi = if (k % 2 == 0) 7 else -3
+            val qq = if (k % 2 == 0) -7 else 4
+            bb.put((((qi and 0x0F) shl 4) or (qq and 0x0F)).toByte())
+        }
+        val pkt = HiramProtocol.decodeIqPacket(raw)
+        assertNotNull(pkt)
+        assertEquals(42, pkt!!.seq)
+        assertEquals(500, pkt.rateHz)
+        assertEquals(64, pkt.iqI.size)
+        assertEquals(70.toByte(), pkt.iqI[0])
+        assertEquals((-70).toByte(), pkt.iqQ[0])
+        assertEquals((-30).toByte(), pkt.iqI[1])
+        assertEquals(40.toByte(), pkt.iqQ[1])
+    }
 }

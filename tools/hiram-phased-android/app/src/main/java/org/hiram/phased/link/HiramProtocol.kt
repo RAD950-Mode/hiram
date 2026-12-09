@@ -171,6 +171,7 @@ object HiramProtocol {
         rateHz: Int,
         agc: Int = 18,
         mute: Boolean = true,
+        bfp4: Boolean = (rateHz == 500),
     ): ByteArray {
         val buf = ByteBuffer.allocate(11).order(ByteOrder.LITTLE_ENDIAN)
         buf.put(2.toByte())
@@ -178,7 +179,8 @@ object HiramProtocol {
         buf.putShort(centerHz.toShort())
         buf.putShort(rateHz.toShort())
         buf.put(agc.toByte())
-        buf.put(if (mute) 1.toByte() else 0.toByte())
+        val flags = (if (mute) 1 else 0) or (if (bfp4) 2 else 0)
+        buf.put(flags.toByte())
         return buildWireFrame(FRAME_PHASED_IQ, seq, buf.array())
     }
 
@@ -203,15 +205,34 @@ object HiramProtocol {
         val seq = bb.short.toInt() and 0xFFFF
         val tUs = bb.int.toLong() and 0xFFFFFFFFL
         val centerHz = bb.short.toInt() and 0xFFFF
-        val rateHz = bb.short.toInt() and 0xFFFF
+        val rateWord = bb.short.toInt() and 0xFFFF
         val flags = bb.short.toInt() and 0xFFFF
+        if ((rateWord and 0x8000) != 0) {
+            // 64-sample 4-bit Block-Floating-Point (BFP4) packet
+            val scale = ((rateWord ushr 8) and 0x7F).coerceAtLeast(1)
+            val rateHz = (rateWord and 0xFF) * 10
+            val iqI = ByteArray(64)
+            val iqQ = ByteArray(64)
+            for (k in 0 until 64) {
+                val b = bb.get().toInt() and 0xFF
+                var qi = (b ushr 4) and 0x0F
+                if (qi >= 8) qi -= 16
+                var qq = b and 0x0F
+                if (qq >= 8) qq -= 16
+                val ri = ((qi * scale + if (qi >= 0) 3 else -3) / 7).coerceIn(-127, 127)
+                val rq = ((qq * scale + if (qq >= 0) 3 else -3) / 7).coerceIn(-127, 127)
+                iqI[k] = ri.toByte()
+                iqQ[k] = rq.toByte()
+            }
+            return IqPacket(seq, tUs, centerHz, rateHz, flags, iqI, iqQ)
+        }
         val iqI = ByteArray(BLOCK_SAMPLES)
         val iqQ = ByteArray(BLOCK_SAMPLES)
         for (k in 0 until BLOCK_SAMPLES) {
             iqI[k] = bb.get()
             iqQ[k] = bb.get()
         }
-        return IqPacket(seq, tUs, centerHz, rateHz, flags, iqI, iqQ)
+        return IqPacket(seq, tUs, centerHz, rateWord, flags, iqI, iqQ)
     }
 
     fun decodePhasedPntReply(pl: ByteArray, offset: Int = 0): NodeGpsFix? {

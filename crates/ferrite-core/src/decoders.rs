@@ -435,6 +435,21 @@ impl Decoder {
         self.kind = DecoderKind::Phased;
     }
 
+    /// Feed a 24 kHz audio block to the active phased-array DDC and emit 76-byte wire packets
+    /// (32-sample 8-bit or 64-sample 4-bit BFP when bit 15 of `rate_hz` was set in `set_phased`).
+    #[inline(never)]
+    pub fn push_phased_wire(
+        &mut self,
+        block: &[i16],
+        t0_us: u32,
+        extra_flags: u16,
+        on_wire: impl FnMut(&[u8; crate::phased::PACKET_BYTES], u8),
+    ) {
+        if self.kind == DecoderKind::Phased {
+            unsafe { (*self.inner.phased).push_wire(block, t0_us, extra_flags, on_wire) };
+        }
+    }
+
     /// Feed a 24 kHz audio block to the active phased-array DDC with microsecond timestamp `t0_us`.
     #[inline(never)]
     pub fn push_phased(

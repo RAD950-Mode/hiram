@@ -12,7 +12,24 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
-use ferrite_core::phased::{IqPacket, PACKET_BYTES};
+use ferrite_core::phased::{decode_bfp4, IqPacket, PACKET_BYTES};
+
+/// Decoded narrowband I/Q block (32 samples uncompressed 8-bit, or 64 samples 4-bit BFP).
+#[derive(Clone, Debug)]
+pub struct DecodedIq {
+    pub seq: u16,
+    pub flags: u16,
+    pub iq: Vec<(i8, i8)>,
+}
+
+impl DecodedIq {
+    pub fn decode(src: &[u8]) -> Option<Self> {
+        if let Some((seq, _t_us, _center, _rate, flags, _scale, iq64)) = decode_bfp4(src) {
+            return Some(Self { seq, flags, iq: iq64.to_vec() });
+        }
+        IqPacket::decode(src).map(|p| Self { seq: p.seq, flags: p.flags, iq: p.iq.to_vec() })
+    }
+}
 use serialport::SerialPort;
 
 const FRAME_HELLO: u8 = 0x01;
@@ -272,7 +289,9 @@ impl HiramNodeLink {
         pl[5..7].copy_from_slice(&center_hz.to_le_bytes());
         pl[7..9].copy_from_slice(&rate_hz.to_le_bytes());
         pl[9] = agc;
-        pl[10] = u8::from(mute);
+        // Bit 0: mute speaker; Bit 1: 64-sample BFP4 compression (enables drop-free 500 sps over BLE!)
+        let bfp4 = rate_hz == 500;
+        pl[10] = u8::from(mute) | if bfp4 { 2 } else { 0 };
         self.send_frame(FRAME_PHASED_IQ, &pl)
     }
 
@@ -298,8 +317,8 @@ impl HiramNodeLink {
         let _ = self.send_frame(FRAME_PHASED_IQ, &[4]);
     }
 
-    /// Non-blocking drain of all waiting `IqPacket` events (and optional `PHASED_IQ [4]` PNT fixes).
-    pub fn drain_packets(&mut self) -> (Vec<IqPacket>, Option<NodeGpsFix>) {
+    /// Non-blocking drain of all waiting `DecodedIq` events (and optional `PHASED_IQ [4]` PNT fixes).
+    pub fn drain_packets(&mut self) -> (Vec<DecodedIq>, Option<NodeGpsFix>) {
         let mut buf = [0u8; 2048];
         let deadline = Instant::now() + Duration::from_millis(6);
         while Instant::now() < deadline {
@@ -329,7 +348,7 @@ impl HiramNodeLink {
                 // Event frames: body[0] == FRAME_EVENT (0x51), body[1] == ev_cnt, body[2] == 0x67, body[3..] == IqPacket.
                 // Reply frames: body[0] == ty | 0x80, body[1] == seq, body[2] == status (0=OK), body[3..] == payload.
                 if body[0] == FRAME_EVENT && body.len() >= 3 + PACKET_BYTES && body[2] == FRAME_PHASED_IQ {
-                    if let Some(pkt) = IqPacket::decode(&body[3..3 + PACKET_BYTES]) {
+                    if let Some(pkt) = DecodedIq::decode(&body[3..3 + PACKET_BYTES]) {
                         packets.push(pkt);
                     }
                 } else if body[0] == (FRAME_PHASED_IQ | 0x80) && body.len() >= 3 + 18 && body[2] == 0 {

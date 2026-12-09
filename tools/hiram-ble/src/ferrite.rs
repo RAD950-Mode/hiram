@@ -6,7 +6,7 @@ pub const FRAME_BAUD: u8 = 0x20;
 pub const FRAME_UI: u8 = 0x33;
 pub const FRAME_EVENT: u8 = 0x51;
 pub const FRAME_PHASED_IQ: u8 = 0x67;
-pub const PACKET_BYTES: usize = 71;
+pub const PACKET_BYTES: usize = 76;
 
 pub const HELLO_PAYLOAD: &[u8] = b"\x03\x00\x00\x00\x00\x00\x00\x00\x00hiram-ble";
 
@@ -84,14 +84,14 @@ pub fn build_wire_frame(msg: u8, seq: u8, payload: &[u8]) -> Vec<u8> {
     wire
 }
 
-pub fn build_atomic_tune_start(seq: u8, freq_hz: u32, center_hz: u16, rate_hz: u16, agc: u8, mute: bool) -> Vec<u8> {
+pub fn build_atomic_tune_start(seq: u8, freq_hz: u32, center_hz: u16, rate_hz: u16, agc: u8, mute: bool, bfp4: bool) -> Vec<u8> {
     let mut pl = [0u8; 11];
     pl[0] = 2;
     pl[1..5].copy_from_slice(&freq_hz.to_le_bytes());
     pl[5..7].copy_from_slice(&center_hz.to_le_bytes());
     pl[7..9].copy_from_slice(&rate_hz.to_le_bytes());
     pl[9] = agc;
-    pl[10] = u8::from(mute);
+    pl[10] = u8::from(mute) | if bfp4 { 2 } else { 0 };
     build_wire_frame(FRAME_PHASED_IQ, seq, &pl)
 }
 

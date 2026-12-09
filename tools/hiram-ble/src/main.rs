@@ -526,6 +526,7 @@ impl HciCentral {
         baud: u32,
         rate_hz: u16,
         bt_pace: Option<(u8, u16)>,
+        bfp4: bool,
     ) -> io::Result<()> {
         let ci_125 = ((ci_ms / 1.25).round() as u16).clamp(6, 3200);
         println!(
@@ -671,7 +672,7 @@ impl HciCentral {
         // 8. Optional Ferrite Link + BT513 Fast-Baud + Sustained I/Q Throughput Benchmark
         if bench_secs > 0.0 {
             if let (Some(ffe1), Some(cccd)) = (ffe1_val, ffe1_cccd) {
-                self.run_ferrite_bench(handle, ffe1, cccd, ff31_val, (att_mtu - 3) as usize, baud, rate_hz, bench_secs, bt_pace)?;
+                self.run_ferrite_bench(handle, ffe1, cccd, ff31_val, (att_mtu - 3) as usize, baud, rate_hz, bench_secs, bt_pace, bfp4)?;
             } else {
                 println!("\n  (skipping Ferrite bench: FFE1 or its CCCD not found)");
             }
@@ -741,6 +742,7 @@ impl HciCentral {
         rate_hz: u16,
         bench_secs: f64,
         bt_pace: Option<(u8, u16)>,
+        bfp4: bool,
     ) -> io::Result<()> {
         println!("\n=== Ferrite Link & BT513 Throughput Benchmark ===");
         let _ = self.att_request(handle, &att_write_req(cccd, &[0x01, 0x00]), Duration::from_secs(2))?;
@@ -853,7 +855,7 @@ impl HciCentral {
             }
 
             // Start Phased IQ streaming at `pt_rate` and measure real BLE notification sizes, jitter, drops & throughput!
-            let tune_wire = build_atomic_tune_start(seq, 14_030_000, 1200, pt_rate, 10, true);
+            let tune_wire = build_atomic_tune_start(seq, 14_030_000, 1200, pt_rate, 10, true, bfp4);
             seq = if seq == 255 { 1 } else { seq + 1 };
             self.write_ffe1(handle, ffe1, &tune_wire, 20, pace_ms)?;
 
@@ -914,8 +916,9 @@ impl HciCentral {
                 if iat_ms.is_empty() { 0.0 } else { iat_ms[((iat_ms.len() - 1) as f64 * p) as usize] }
             };
             let pace_s = pt_pace.map(|(b, g)| format!("{b},{g}")).unwrap_or_else(|| "default".into());
+            let mode_s = if bfp4 { "BFP4" } else { "RAW8" };
             println!(
-                "  [rate={:>4} pace={:<7}] {:>3} pkts ({:>3} drops) | {:>4} ntfs (max {:>2}/{:>2} B) | {:>6.0} B/s | p50={:>5.1}ms p95={:>5.1}ms max={:>5.1}ms",
+                "  [rate={:>4} {mode_s} pace={:<7}] {:>3} pkts ({:>3} drops) | {:>4} ntfs (max {:>2}/{:>2} B) | {:>6.0} B/s | p50={:>5.1}ms p95={:>5.1}ms max={:>5.1}ms",
                 pt_rate,
                 pace_s,
                 iq_pkts,
@@ -965,6 +968,7 @@ fn main() {
     let mut rate_hz: u16 = 250;
     let mut afh_map: Option<[u8; 5]> = None;
     let mut bt_pace: Option<(u8, u16)> = None;
+    let mut bfp4 = false;
     let mut positional: Vec<String> = Vec::new();
 
     let mut i = 2;
@@ -1030,6 +1034,10 @@ fn main() {
             "--rate" if i + 1 < args.len() => {
                 rate_hz = args[i + 1].parse().expect("invalid --rate");
                 i += 2;
+            }
+            "--bfp4" => {
+                bfp4 = true;
+                i += 1;
             }
             "--afh-map" if i + 1 < args.len() => {
                 afh_map = Some(parse_afh_map(&args[i + 1]).expect("invalid --afh-map"));
@@ -1120,7 +1128,7 @@ fn main() {
                 eprintln!("{e}");
                 std::process::exit(1);
             });
-            central.probe_device(mac, addr_type, ci_ms, bench_secs, baud, rate_hz, bt_pace)
+            central.probe_device(mac, addr_type, ci_ms, bench_secs, baud, rate_hz, bt_pace, bfp4)
         }
         _ => {
             usage();
