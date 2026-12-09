@@ -617,18 +617,23 @@ impl DongleWorker {
 
             // 3. Advance connection / CCCD / handshake state machine
             if self.connecting_idx.is_none() {
-                let any_active = !self.handle_to_idx.is_empty();
                 let any_streaming = self.peers.iter().any(|p| p.stage == PeerStage::Ready && p.client.is_some());
                 for idx in 0..self.peers.len() {
                     if self.peers[idx].stage == PeerStage::Disconnected && now >= self.peers[idx].next_retry_at {
                         let t = self.peers[idx].target.clone();
-                        let ce_min = 4u16;
-                        let ce_max = if self.peers.len() <= 2 { 8 } else { 4 };
-                        // 100% scan when 0 radios connected; 50% during idle startup so all radios connect fast;
-                        // 15% when any radio is actively streaming IQ so reconnects never starve live streams!
-                        let (scan_int, scan_win) = if any_streaming {
-                            (0x00A0, 0x0018) // 15 ms / 100 ms (15%)
-                        } else if any_active {
+                        let (ce_min, ce_max) = if self.peers.len() <= 2 {
+                            (4u16, 8u16)
+                        } else {
+                            // Keep 2.5 ms CE (3 ntfs/event) so BT513 bursts never stall; at CI=20ms, 5 x 3.75ms fits!
+                            (4u16, 4u16)
+                        };
+                        // 100% scan when 0 radios connected; 50% when 1-2 idle;
+                        // tight 10 ms / 60 ms (16%) when >=3 radios connected or any peer is streaming
+                        // so scanning never starves existing TDMA slots!
+                        let active_cnt = self.handle_to_idx.len();
+                        let (scan_int, scan_win) = if any_streaming || active_cnt >= 3 {
+                            (0x0060, 0x0010) // 10 ms / 60 ms (16.7%)
+                        } else if active_cnt > 0 {
                             (0x0060, 0x0030) // 30 ms / 60 ms (50%)
                         } else {
                             (0x0060, 0x0060) // 60 ms / 60 ms (100%)
