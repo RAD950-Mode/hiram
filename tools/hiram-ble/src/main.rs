@@ -823,86 +823,110 @@ impl HciCentral {
             .unwrap_or_else(|| "?".into());
         println!("  Radio ID:     {}   FW Build: {}", rid, fw);
 
-        if let Some((burst, gap_ms)) = bt_pace {
-            let mut pl = [0u8; 4];
-            pl[0] = 5;
-            pl[1] = burst;
-            pl[2..4].copy_from_slice(&gap_ms.to_le_bytes());
-            let st = self.ask_ferrite(handle, ffe1, &mut acc, FRAME_PHASED_IQ, &mut seq, &pl, pace_ms, Duration::from_secs(1))?;
-            println!("  SET_BT_PACE:  burst={burst} B, gap={gap_ms} ms -> status {:?}", st.map(|(s, _)| s));
-        }
+        let points: Vec<(u16, Option<(u8, u16)>)> = if rate_hz == 9999 {
+            vec![
+                (500, Some((160, 40))),
+                (500, Some((160, 25))),
+                (500, Some((160, 15))),
+                (500, Some((80, 15))),
+                (500, Some((80, 10))),
+                (500, Some((0, 0))),
+                (1000, Some((160, 25))),
+                (1000, Some((160, 15))),
+                (1000, Some((80, 10))),
+                (1000, Some((0, 0))),
+            ]
+        } else {
+            vec![(rate_hz, bt_pace)]
+        };
 
-        // 4. Start Phased IQ streaming at `rate_hz` and measure real BLE notification sizes, jitter, drops & throughput!
-        let tune_wire = build_atomic_tune_start(seq, 14_030_000, 1200, rate_hz, 10, true);
-        seq = if seq == 255 { 1 } else { seq + 1 };
-        self.write_ffe1(handle, ffe1, &tune_wire, 20, pace_ms)?;
-
-        let t_start = Instant::now();
-        let deadline = t_start + Duration::from_secs_f64(bench_secs);
-        let mut ntf_count = 0usize;
-        let mut ntf_bytes = 0usize;
-        let mut max_ntf_seen = 0usize;
-        let mut iq_pkts = 0usize;
-        let mut drops = 0usize;
-        let mut prev_seq: Option<u16> = None;
-        let mut prev_pkt_ts: Option<Instant> = None;
-        let mut iat_ms: Vec<f64> = Vec::new();
-
-        while Instant::now() < deadline && self.disconnected_reason.is_none() {
-            let ntfs: Vec<_> = self.pending_ntfs.drain(..).collect();
-            for (h, data, ts) in ntfs {
-                if h != ffe1 {
-                    continue;
+        for (pt_rate, pt_pace) in points {
+            if let Some((burst, gap_ms)) = pt_pace {
+                let mut pl = [0u8; 4];
+                pl[0] = 5;
+                pl[1] = burst;
+                pl[2..4].copy_from_slice(&gap_ms.to_le_bytes());
+                let st = self.ask_ferrite(handle, ffe1, &mut acc, FRAME_PHASED_IQ, &mut seq, &pl, pace_ms, Duration::from_secs(1))?;
+                if rate_hz != 9999 {
+                    println!("  SET_BT_PACE:  burst={burst} B, gap={gap_ms} ms -> status {:?}", st.map(|(s, _)| s));
                 }
-                ntf_count += 1;
-                ntf_bytes += data.len();
-                max_ntf_seen = max_ntf_seen.max(data.len());
-                for (ty, _, body) in acc.feed(&data) {
-                    if ty == FRAME_EVENT && body.len() >= 1 + PACKET_BYTES && body[0] == FRAME_PHASED_IQ {
-                        let pseq = u16::from_le_bytes([body[1], body[2]]);
-                        if let Some(ps) = prev_seq {
-                            let d = pseq.wrapping_sub(ps);
-                            if d > 1 && d < 1000 {
-                                drops += (d - 1) as usize;
+            }
+
+            // Start Phased IQ streaming at `pt_rate` and measure real BLE notification sizes, jitter, drops & throughput!
+            let tune_wire = build_atomic_tune_start(seq, 14_030_000, 1200, pt_rate, 10, true);
+            seq = if seq == 255 { 1 } else { seq + 1 };
+            self.write_ffe1(handle, ffe1, &tune_wire, 20, pace_ms)?;
+
+            let t_start = Instant::now();
+            let deadline = t_start + Duration::from_secs_f64(bench_secs);
+            let mut ntf_count = 0usize;
+            let mut ntf_bytes = 0usize;
+            let mut max_ntf_seen = 0usize;
+            let mut iq_pkts = 0usize;
+            let mut drops = 0usize;
+            let mut prev_seq: Option<u16> = None;
+            let mut prev_pkt_ts: Option<Instant> = None;
+            let mut iat_ms: Vec<f64> = Vec::new();
+
+            while Instant::now() < deadline && self.disconnected_reason.is_none() {
+                let ntfs: Vec<_> = self.pending_ntfs.drain(..).collect();
+                for (h, data, ts) in ntfs {
+                    if h != ffe1 {
+                        continue;
+                    }
+                    ntf_count += 1;
+                    ntf_bytes += data.len();
+                    max_ntf_seen = max_ntf_seen.max(data.len());
+                    for (ty, _, body) in acc.feed(&data) {
+                        if ty == FRAME_EVENT && body.len() >= 1 + PACKET_BYTES && body[0] == FRAME_PHASED_IQ {
+                            let pseq = u16::from_le_bytes([body[1], body[2]]);
+                            if let Some(ps) = prev_seq {
+                                let d = pseq.wrapping_sub(ps);
+                                if d > 1 && d < 1000 {
+                                    drops += (d - 1) as usize;
+                                }
                             }
+                            prev_seq = Some(pseq);
+                            if let Some(pt) = prev_pkt_ts {
+                                iat_ms.push(ts.saturating_duration_since(pt).as_secs_f64() * 1000.0);
+                            }
+                            prev_pkt_ts = Some(ts);
+                            iq_pkts += 1;
                         }
-                        prev_seq = Some(pseq);
-                        if let Some(pt) = prev_pkt_ts {
-                            iat_ms.push(ts.saturating_duration_since(pt).as_secs_f64() * 1000.0);
-                        }
-                        prev_pkt_ts = Some(ts);
-                        iq_pkts += 1;
                     }
                 }
+                if let Some((pkt, ts)) = self.sock.read_packet(Duration::from_millis(20))? {
+                    self.handle_async_packet(&pkt, ts);
+                }
             }
-            if let Some((pkt, ts)) = self.sock.read_packet(Duration::from_millis(20))? {
-                self.handle_async_packet(&pkt, ts);
-            }
+
+            // Stop stream cleanly and drain briefly before next point
+            let stop_wire = build_stop_stream(seq);
+            seq = if seq == 255 { 1 } else { seq + 1 };
+            let _ = self.write_ffe1(handle, ffe1, &stop_wire, 20, pace_ms);
+            let _ = self.pump_until(Duration::from_millis(250), |_| false);
+            self.pending_ntfs.clear();
+            acc.clear();
+
+            let elapsed = t_start.elapsed().as_secs_f64().max(0.001);
+            iat_ms.sort_by(|a, b| a.total_cmp(b));
+            let pct = |p: f64| -> f64 {
+                if iat_ms.is_empty() { 0.0 } else { iat_ms[((iat_ms.len() - 1) as f64 * p) as usize] }
+            };
+            let pace_s = pt_pace.map(|(b, g)| format!("{b},{g}")).unwrap_or_else(|| "default".into());
+            println!(
+                "  [rate={:>4} pace={:<7}] {:>3} pkts ({:>3} drops) | {:>4} ntfs (max {:>2}/{:>2} B) | {:>6.0} B/s | p50={:>5.1}ms p95={:>5.1}ms max={:>5.1}ms",
+                pt_rate,
+                pace_s,
+                iq_pkts,
+                drops,
+                ntf_count,
+                max_ntf_seen,
+                max_ntf_payload,
+                ntf_bytes as f64 / elapsed,
+                pct(0.50), pct(0.95), pct(1.0)
+            );
         }
-
-        // Stop stream cleanly
-        let stop_wire = build_stop_stream(seq);
-        let _ = self.write_ffe1(handle, ffe1, &stop_wire, 20, pace_ms);
-
-        let elapsed = t_start.elapsed().as_secs_f64().max(0.001);
-        iat_ms.sort_by(|a, b| a.total_cmp(b));
-        let pct = |p: f64| -> f64 {
-            if iat_ms.is_empty() { 0.0 } else { iat_ms[((iat_ms.len() - 1) as f64 * p) as usize] }
-        };
-        println!(
-            "  Stream ({rate_hz} sps, {:.1}s): {} IQ pkts ({} drops), {} BLE ntfs (max {} B vs MTU {} B), {:.0} B/s",
-            elapsed,
-            iq_pkts,
-            drops,
-            ntf_count,
-            max_ntf_seen,
-            max_ntf_payload,
-            ntf_bytes as f64 / elapsed
-        );
-        println!(
-            "  Inter-packet latency: p50={:.1} ms, p95={:.1} ms, p99={:.1} ms, max={:.1} ms",
-            pct(0.50), pct(0.95), pct(0.99), pct(1.0)
-        );
         Ok(())
     }
 }
