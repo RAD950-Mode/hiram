@@ -399,6 +399,11 @@ impl Ports {
         self.links[1].take_phased().map(|(on, c, r)| (Port::Bt, on, c, r))
     }
 
+    /// Pending dynamic Bluetooth 115200-baud TX pacer override (`PHASED_IQ` subcmd 5, RAM only).
+    pub fn take_bt_pace(&mut self) -> Option<ferrite_core::link::BtPace> {
+        self.links[1].take_bt_pace().or_else(|| self.links[0].take_bt_pace())
+    }
+
     /// Push one 74-byte phased-array `IqPacket` as a Ferrite Link `EVENT` frame (`[0x67, ...74 B]`)
     /// on `port` (honoring LZ compression if active on that port).
     #[inline(never)]

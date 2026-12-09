@@ -525,6 +525,7 @@ impl HciCentral {
         bench_secs: f64,
         baud: u32,
         rate_hz: u16,
+        bt_pace: Option<(u8, u16)>,
     ) -> io::Result<()> {
         let ci_125 = ((ci_ms / 1.25).round() as u16).clamp(6, 3200);
         println!(
@@ -670,7 +671,7 @@ impl HciCentral {
         // 8. Optional Ferrite Link + BT513 Fast-Baud + Sustained I/Q Throughput Benchmark
         if bench_secs > 0.0 {
             if let (Some(ffe1), Some(cccd)) = (ffe1_val, ffe1_cccd) {
-                self.run_ferrite_bench(handle, ffe1, cccd, ff31_val, (att_mtu - 3) as usize, baud, rate_hz, bench_secs)?;
+                self.run_ferrite_bench(handle, ffe1, cccd, ff31_val, (att_mtu - 3) as usize, baud, rate_hz, bench_secs, bt_pace)?;
             } else {
                 println!("\n  (skipping Ferrite bench: FFE1 or its CCCD not found)");
             }
@@ -739,6 +740,7 @@ impl HciCentral {
         baud: u32,
         rate_hz: u16,
         bench_secs: f64,
+        bt_pace: Option<(u8, u16)>,
     ) -> io::Result<()> {
         println!("\n=== Ferrite Link & BT513 Throughput Benchmark ===");
         let _ = self.att_request(handle, &att_write_req(cccd, &[0x01, 0x00]), Duration::from_secs(2))?;
@@ -820,6 +822,15 @@ impl HciCentral {
             .and_then(|(s, b)| (s == 0).then(|| decode_fw_build_from_ui_radio(&b)).flatten())
             .unwrap_or_else(|| "?".into());
         println!("  Radio ID:     {}   FW Build: {}", rid, fw);
+
+        if let Some((burst, gap_ms)) = bt_pace {
+            let mut pl = [0u8; 4];
+            pl[0] = 5;
+            pl[1] = burst;
+            pl[2..4].copy_from_slice(&gap_ms.to_le_bytes());
+            let st = self.ask_ferrite(handle, ffe1, &mut acc, FRAME_PHASED_IQ, &mut seq, &pl, pace_ms, Duration::from_secs(1))?;
+            println!("  SET_BT_PACE:  burst={burst} B, gap={gap_ms} ms -> status {:?}", st.map(|(s, _)| s));
+        }
 
         // 4. Start Phased IQ streaming at `rate_hz` and measure real BLE notification sizes, jitter, drops & throughput!
         let tune_wire = build_atomic_tune_start(seq, 14_030_000, 1200, rate_hz, 10, true);
@@ -1085,7 +1096,7 @@ fn main() {
                 eprintln!("{e}");
                 std::process::exit(1);
             });
-            central.probe_device(mac, addr_type, ci_ms, bench_secs, baud, rate_hz)
+            central.probe_device(mac, addr_type, ci_ms, bench_secs, baud, rate_hz, bt_pace)
         }
         _ => {
             usage();

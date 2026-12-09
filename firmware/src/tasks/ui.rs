@@ -674,10 +674,15 @@ fn step_phased_iq(
         let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz: 0, rate_hz: 0, on: false });
         *phased_port = None;
     }
+    if let Some(pace) = ports.take_bt_pace() {
+        crate::chan::BT_PACE_FAST.store(pace.pack(), Relaxed);
+    }
     if *phased_port == Some(Port::Bt) && !ports.bt_connected(app, now_ms()) {
         let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz: 0, rate_hz: 0, on: false });
         app.phased.streaming = false;
         *phased_port = None;
+        // Restore safe macOS/Android default fast pacing whenever Bluetooth disconnects.
+        crate::chan::BT_PACE_FAST.store(ferrite_core::link::BtPace::FAST.pack(), Relaxed);
     }
     if let Some(pp) = *phased_port {
         let (pnt_fix, pnt_sats) = match store.extra.gps.onboard_fix() {

@@ -98,6 +98,8 @@ pub struct Session {
     ssb: Option<ferrite_core::ssb::Patch>,
     /// Multi-radio phased-array narrowband I/Q stream request: `Some((on, center_hz, rate_hz))`.
     phased: Option<(bool, u16, u16)>,
+    /// Dynamic Bluetooth 115200-baud TX pacer override for low-CI hosts (`PHASED_IQ` subcmd 5, RAM only).
+    bt_pace: Option<ferrite_core::link::BtPace>,
 }
 
 /// A `WRITE_MANY` under way (LINK-41): its records wait in `asm` (what's after the `what` byte), applied one a
@@ -170,6 +172,7 @@ impl Session {
             audio_seq: 0,
             ssb: None,
             phased: None,
+            bt_pace: None,
         }
     }
 
@@ -292,6 +295,11 @@ impl Session {
     /// `PHASED_IQ` start/stop request, once.
     pub fn take_phased(&mut self) -> Option<(bool, u16, u16)> {
         self.phased.take()
+    }
+
+    /// `PHASED_IQ` subcmd 5 (`SET_BT_PACE`) override, once.
+    pub fn take_bt_pace(&mut self) -> Option<ferrite_core::link::BtPace> {
+        self.bt_pace.take()
     }
 
     /// `STOCK_RESTORE`'s `START` accepted, once, with its seq: the caller stops the radio, answers it and serves the
@@ -597,6 +605,15 @@ impl Session {
                     Status::Ok
                 }
                 [4] => phased_pnt(app, st.data().fix(), st.data().fix_alt_dm(), &mut o),
+                [5, burst, g0, g1] => {
+                    let gap = u16::from_le_bytes([*g0, *g1]);
+                    if let Some(pace) = ferrite_core::link::BtPace::new(*burst as u32, gap as u32) {
+                        self.bt_pace = Some(pace);
+                        Status::Ok
+                    } else {
+                        Status::BadArg
+                    }
+                }
                 _ => Status::BadArg,
             },
             // LINK-60: raw writes from the cable only, not while the other port writes
