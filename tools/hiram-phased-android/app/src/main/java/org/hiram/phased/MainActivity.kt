@@ -1400,7 +1400,10 @@ class MainActivity : AppCompatActivity() {
         col.addView(flashPkgStatus)
 
         val pkgBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        pkgBtnRow.addView(makePillButton("USE BUNDLED", Color.rgb(14, 116, 144)) { loadBundledFfw() })
+        pkgBtnRow.addView(makePillButton("USE BUNDLED", Color.rgb(14, 116, 144)) {
+            File(filesDir, "firmware/uploaded.ffw").delete()
+            loadBundledFfw()
+        })
         pkgBtnRow.addView(makePillButton("PICK .FFW FILE", Color.rgb(51, 65, 85)) {
             pickFfwLauncher.launch(arrayOf("*/*"))
         })
@@ -1490,9 +1493,15 @@ class MainActivity : AppCompatActivity() {
     private fun initFlasherState(prefs: android.content.SharedPreferences) {
         flashBackupCheck.isChecked = prefs.getBoolean("flash_backup_ack", false)
         refreshFlashUsbStatus()
-        // Prefer most recently uploaded/picked .ffw in app storage if present; else bundled asset
+        // Prefer an uploaded/picked .ffw ONLY if it is newer than the installed APK;
+        // installing a new APK automatically supersedes any older cached upload.
         val uploaded = File(filesDir, "firmware/uploaded.ffw")
-        if (uploaded.isFile) {
+        val apkUpdatedAt = try {
+            packageManager.getPackageInfo(packageName, 0).lastUpdateTime
+        } catch (_: Exception) {
+            0L
+        }
+        if (uploaded.isFile && uploaded.lastModified() >= apkUpdatedAt) {
             Thread {
                 try {
                     val pkg = FfwPackage.parseAndValidate(uploaded.readBytes(), "uploaded.ffw")
@@ -1506,6 +1515,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread { loadBundledFfw() }
             }.start()
         } else {
+            if (uploaded.isFile) uploaded.delete()
             loadBundledFfw()
         }
     }
