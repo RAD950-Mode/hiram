@@ -1039,13 +1039,18 @@ fn main() {
                 bfp4 = true;
                 i += 1;
             }
-            "--afh-map" if i + 1 < args.len() => {
+            "--afh-map" | "--afh" if i + 1 < args.len() => {
                 afh_map = Some(parse_afh_map(&args[i + 1]).expect("invalid --afh-map"));
                 i += 2;
             }
             "-h" | "--help" => {
                 usage();
                 return;
+            }
+            other if other.starts_with("--") => {
+                eprintln!("unknown option '{other}'");
+                usage();
+                std::process::exit(2);
             }
             other => {
                 positional.push(other.to_string());
