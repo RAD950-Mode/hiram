@@ -234,10 +234,10 @@ fn rad950_ssb_warning_monitor_menu_same_call_guard_and_retry_label() {
     assert_eq!(idle.writes, 0, "idle Operate render must write 0 pixels");
     assert_eq!(idle.flicker, 0);
 
-    // 2. Operate '#' Menu item 6 toggles Monitor Audio ON/OFF
+    // 2. Operate '#' Menu item 9 toggles Monitor Audio ON/OFF
     t.tap(Key::Hash);
     assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_OPERATE_MENU));
-    for _ in 0..6 {
+    for _ in 0..9 {
         t.tap(Key::Down);
     }
     assert!(!t.app.rad950_host().unwrap().spk_monitor);
@@ -355,4 +355,94 @@ fn rad950_chat_renders_messages_above_panafall_without_overlap() {
     assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_CHAT && s.top == 1));
     t.tap(Key::Down);
     assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_CHAT && s.top == 0));
+
+    // Pressing BACK from Active Chat lets Operate return to Chat via OK or # -> Active Chat,
+    // and Reply -> End chat stays on Chat showing Ending... (lockstep).
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_OPERATE));
+    t.tap(Key::Menu);
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_CHAT));
+    t.tap(Key::Menu); // Reply menu
+    for _ in 0..5 {
+        t.tap(Key::Down); // End chat
+    }
+    t.tap(Key::Menu);
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_CHAT));
+    assert!(t.app.rad950_host().unwrap().chat.pending_end_qsy);
+}
+
+#[test]
+fn rad950_audit_ux_fixes_grids_back_decline_reason_and_rx_only_answer() {
+    use crate::rad950_chat::ChatEndReason;
+    use crate::screens::rad950::{PAGE_GRIDS_FIELD, PAGE_LOG, PAGE_OPERATE};
+    use ferrite_core::rad950::urad950::{chat, frame::encode_grid4, Callsign, Decoded, Frame};
+
+    let mut t = T::new();
+    let host: &'static mut Rad950Host = std::boxed::Box::leak(std::boxed::Box::new(Rad950Host::new()));
+    host.profile.set_base_call(b"N6RO");
+    host.sync_engine_config();
+    t.app.rad950_attach(host);
+    t.app.radio.ssb_patch = true;
+    t.open(crate::screens::nav::Dest::Rad950);
+
+    // 1. Grids 10x -> OK (Filtered Log) -> BACK returns to 10x Field (not Operate)
+    t.tap(Key::Digit(4));
+    t.tap(Key::Menu); // 3x
+    t.tap(Key::Menu); // 10x Field
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_GRIDS_FIELD));
+    t.tap(Key::Menu); // Filtered Log
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_LOG));
+    assert!(t.app.rad950_host().unwrap().log_grid_filter.is_some());
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_GRIDS_FIELD));
+    assert!(t.app.rad950_host().unwrap().log_grid_filter.is_none());
+    // Back out to Operate
+    t.tap(Key::Exit);
+    t.tap(Key::Exit);
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_OPERATE));
+
+    // 2. OK Answer on RX-only band (40m) refuses TX cleanly
+    {
+        let h = t.app.rad950_host_mut().unwrap();
+        h.profile.set_base_call(b"N6RO");
+        h.profile.dial_idx = (crate::rad950::RAD950_DIALS.len() - 1) as u8; // 40m RX-only
+        h.sync_engine_config();
+        h.on_rx_frame(Decoded {
+            frame: Frame::Cq {
+                sender: Callsign::encode(b"WP2Z").unwrap(),
+                grid4: encode_grid4(b"EN61").unwrap(),
+                tx_pwr: 1,
+                reserved: 0,
+            },
+            audio_hz: 1100,
+            snr_db: 0,
+            time_offset_ms: 0,
+        });
+    }
+    t.tap(Key::Menu);
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_OPERATE));
+
+    // 3. Peer Decline sets ChatEndReason::Declined (never shows "Connected. Press OK to reply.")
+    {
+        let h = t.app.rad950_host_mut().unwrap();
+        let me = Callsign::encode(b"N6RO").unwrap();
+        let peer = Callsign::encode(b"WP2Z").unwrap();
+        h.chat.invite(me, peer, 10, 2_807_800);
+        let dec = chat::encode_chat_frame(chat::ChatPacket {
+            session_ref: h.chat.session_ref,
+            seq: 0,
+            body: chat::ChatBody::Ctrl(chat::ChatCtrl::Decline),
+        });
+        assert!(h.chat.on_rx_frame(dec, 11));
+        assert_eq!(h.chat.end_reason, ChatEndReason::Declined);
+    }
+
+    // 4. TX refusal code produces specific plain-English notice
+    {
+        let h = t.app.rad950_host_mut().unwrap();
+        h.chat.end_chat();
+        h.on_tx_done_code(100 + ferrite_core::txplan::Refusal::Battery as u8);
+        assert_eq!(h.notice_bytes(), b"TX: Low battery");
+    }
 }
