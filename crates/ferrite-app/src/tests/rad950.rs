@@ -234,10 +234,10 @@ fn rad950_ssb_warning_monitor_menu_same_call_guard_and_retry_label() {
     assert_eq!(idle.writes, 0, "idle Operate render must write 0 pixels");
     assert_eq!(idle.flicker, 0);
 
-    // 2. Operate '#' Menu item 9 toggles Monitor Audio ON/OFF
+    // 2. Operate '#' Menu item 10 toggles Monitor Audio ON/OFF
     t.tap(Key::Hash);
     assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_OPERATE_MENU));
-    for _ in 0..9 {
+    for _ in 0..10 {
         t.tap(Key::Down);
     }
     assert!(!t.app.rad950_host().unwrap().spk_monitor);
@@ -573,4 +573,79 @@ fn rad950_60_chat_invite_accept_qsy_and_end_repeat_five_subbursts() {
     assert_eq!(a.app.rad950_host().unwrap().notice_bytes(), b"TX: Low battery");
     a.app.rad950_host_mut().unwrap().update_clock(sec + 10, 100, 10, ClockSource::Manual, None);
     assert!(a.app.rad950_take_tx().is_none(), "aborted mode60 TX must not keep firing sub-bursts");
+}
+
+#[test]
+fn ft8_mode_self_cal_and_screen_render() {
+    use crate::ft8::{FT8_DIALS, SelfCalPhase};
+    use crate::rad950::ClockSource;
+    use ferrite_core::msg::ModeLive;
+
+    let mut t = T::new();
+    let host: &'static mut Rad950Host = std::boxed::Box::leak(std::boxed::Box::new(Rad950Host::new()));
+    host.profile.set_base_call(b"N6RO");
+    host.profile.manual_grid = *b"CM87";
+    host.sync_engine_config();
+    t.app.rad950_attach(host);
+    t.app.radio.ssb_patch = true;
+    t.open(crate::screens::nav::Dest::Rad950);
+    t.live.mode = ModeLive::Rad950 { rx_ready: true, tx_active: false, rssi: -90, loading: 255 };
+
+    // 1. Key '7' cycles 10s -> 60s -> FT8 15s -> 10s
+    assert!(!t.app.rad950_host().unwrap().ft8_mode);
+    t.tap(Key::Digit(7));
+    assert!(t.app.rad950_host().unwrap().profile.mode60);
+    assert!(!t.app.rad950_host().unwrap().ft8_mode);
+    t.tap(Key::Digit(7));
+    assert!(t.app.rad950_host().unwrap().ft8_mode);
+    assert_eq!(t.app.rad950_host().unwrap().active_dial(), FT8_DIALS[0]);
+    // Entering FT8 automatically triggers self-cal on uncalibrated band
+    assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::ArmDsp);
+
+    // 2. Drive Self-Cal through ArmDsp -> Pulsing -> Measuring -> Idle
+    let cal_freq = t.app.rad950_take_self_cal_tx().expect("ArmDsp -> Pulsing should emit HfSelfCal freq");
+    assert_eq!(cal_freq, FT8_DIALS[0] + 150);
+    assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::Pulsing);
+    // Suppose leakage measured at 1545.0 Hz (+45 Hz high): rx_corr should shift by -45 Hz
+    let res = ferrite_core::uft8::CalResult { freq_dhz: 15_450, snr_db: 24, blocks: 6 };
+    assert!(t.app.rad950_host_mut().unwrap().on_self_cal_result(Some(res)));
+    assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::Idle);
+    assert_eq!(t.app.rad950_host().unwrap().active_rx_corr_hz(), -45);
+    assert_eq!(t.app.rad950_host().unwrap().ft8.cal_last_snr, 24);
+
+    // 3. Band stepping on FT8 Operate switches to 12m (24.915 MHz)
+    t.tap(Key::Right);
+    assert_eq!(t.app.rad950_host().unwrap().active_dial(), FT8_DIALS[1]);
+    t.tap(Key::Left);
+    assert_eq!(t.app.rad950_host().unwrap().active_dial(), FT8_DIALS[0]);
+
+    // 4. Render FT8 Operate, inject a decoded CQ, press OK to enter Active, and step TX Hz
+    let mut fb = ferrite_ui::fb::FrameBuffer::new();
+    t.render(&mut fb);
+    {
+        let h = t.app.rad950_host_mut().unwrap();
+        h.update_clock(1_770_000_000, 100, 10, ClockSource::Gps, None);
+        let payload = ferrite_core::uft8::pack_standard(b"CQ", b"WP2Z", b"FK77").unwrap();
+        h.on_ft8_rx(ferrite_core::uft8::Decoded {
+            payload,
+            snr_db: -8,
+            audio_hz: 1150,
+            dt_ds: 0,
+        });
+    }
+    assert_eq!(t.app.rad950_host().unwrap().ft8.row_count, 1);
+    t.render(&mut fb);
+    t.tap(Key::Menu);
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_ACTIVE));
+    let hz0 = t.app.rad950_host().unwrap().ft8.tx_audio_hz;
+    t.tap(Key::Right);
+    assert_eq!(t.app.rad950_host().unwrap().ft8.tx_audio_hz, hz0 + 50);
+    t.render(&mut fb);
+
+    // 5. Key '0' stops QSO and returns to Operate; Key '7' cycles back to 10s RAD950
+    t.tap(Key::Digit(0));
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_OPERATE));
+    t.tap(Key::Digit(7));
+    assert!(!t.app.rad950_host().unwrap().ft8_mode);
+    assert!(!t.app.rad950_host().unwrap().profile.mode60);
 }
