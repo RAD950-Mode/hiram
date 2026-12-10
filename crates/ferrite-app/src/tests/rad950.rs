@@ -303,3 +303,56 @@ fn rad950_ssb_warning_monitor_menu_same_call_guard_and_retry_label() {
     t.app.rad950_host_mut().unwrap().update_clock(1_770_000_030, 100, 10, crate::rad950::ClockSource::Gps, None);
     assert_eq!(t.app.rad950_next_wake_ms(), Some(9_320), "must wake at +9.420s to match finish_slot");
 }
+
+#[test]
+fn rad950_chat_renders_messages_above_panafall_without_overlap() {
+    use ferrite_core::msg::ModeLive;
+    use ferrite_core::rad950::urad950::{chat, Callsign, Decoded};
+
+    let mut t = T::new();
+    let host: &'static mut Rad950Host = std::boxed::Box::leak(std::boxed::Box::new(Rad950Host::new()));
+    host.profile.set_base_call(b"W1AW");
+    host.sync_engine_config();
+    t.app.rad950_attach(host);
+    t.app.radio.ssb_patch = true;
+    t.open(crate::screens::nav::Dest::Rad950);
+    t.live.mode = ModeLive::Rad950 { rx_ready: true, tx_active: false, rssi: -90, loading: 255 };
+
+    let me = Callsign::encode(b"W1AW").unwrap();
+    let peer = Callsign::encode(b"K2XYZ").unwrap();
+    {
+        let h = t.app.rad950_host_mut().unwrap();
+        h.update_clock(1_770_000_000, 0, 10, crate::rad950::ClockSource::Gps, None);
+        h.chat.invite(me, peer, 10, h.profile.dial());
+        let acc = chat::encode_chat_frame(chat::ChatPacket {
+            session_ref: h.chat.session_ref,
+            seq: 0,
+            body: chat::ChatBody::Ctrl(chat::ChatCtrl::Accept),
+        });
+        h.on_rx_frame(Decoded { frame: acc, audio_hz: 1100, snr_db: -4, time_offset_ms: 0 });
+        for seq in 0..4u8 {
+            let msg = chat::encode_chat_frame(chat::ChatPacket {
+                session_ref: h.chat.session_ref,
+                seq,
+                body: chat::ChatBody::Phrase(seq),
+            });
+            h.on_rx_frame(Decoded { frame: msg, audio_hz: 1100, snr_db: -4, time_offset_ms: 0 });
+        }
+        assert_eq!(h.chat.entry_count, 4);
+    }
+
+    t.app.screen = Screen::Rad950(Rad950Scr::CHAT);
+    let mut fb = ferrite_ui::fb::FrameBuffer::new();
+    t.render(&mut fb);
+    fb.begin_pass();
+    t.render(&mut fb);
+    let idle = fb.end_pass(true);
+    assert_eq!(idle.writes, 0, "idle RAD950 Chat render must write 0 pixels (no panafall overlap)");
+    assert_eq!(idle.flicker, 0);
+
+    // Up scrolls back into older history, Down returns toward newest (top = 0)
+    t.tap(Key::Up);
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_CHAT && s.top == 1));
+    t.tap(Key::Down);
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_CHAT && s.top == 0));
+}
