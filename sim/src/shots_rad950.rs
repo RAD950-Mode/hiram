@@ -230,7 +230,22 @@ pub fn run(scale: u32) {
         });
     }
     step(&mut app, &mut fb, &mut radio, 60, &mut t);
-    press(&mut app, Key::Digit(2), &mut t); // 2 Chat -> sends Invite & opens CHAT
+    crate::save(&fb, "rad950-qso-logged", scale);
+
+    // 9b. Peer's Incoming Chat Invite view (captured cleanly before accepting)
+    press(&mut app, Key::Digit(2), &mut t); // 2 Chat -> sends Invite & opens CHAT (Inviting...)
+    step(&mut app, &mut fb, &mut radio, 60, &mut t);
+    crate::save(&fb, "rad950-chat-inviting", scale);
+
+    if let Some(h) = app.rad950_host_mut() {
+        let saved_phase = h.chat.phase;
+        h.chat.phase = ferrite_app::rad950_chat::ChatPhase::IncomingInvite;
+        step(&mut app, &mut fb, &mut radio, 40, &mut t);
+        crate::save(&fb, "rad950-chat-incoming", scale);
+        if let Some(h2) = app.rad950_host_mut() {
+            h2.chat.phase = saved_phase;
+        }
+    }
     if let Some(h) = app.rad950_host_mut() {
         use ferrite_core::rad950::urad950::chat::{encode_chat_frame, ChatBody, ChatCtrl, ChatPacket};
         let sref = h.chat.session_ref;
@@ -258,8 +273,45 @@ pub fn run(scale: u32) {
     press(&mut app, Key::Menu, &mut t);
     // Position clock at +4 s into the peer's slot so "TX in 6s" is clearly displayed.
     t = (t / 10_000) * 10_000 + 4_000;
+    // 10b. Mark Station Card delivered + show a 3rd incoming reply ("Solid copy here, 73!") so the Chat
+    //      screenshot shows a rich multi-message back-and-forth ABOVE the panafall!
+    if let Some(h) = app.rad950_host_mut() {
+        use ferrite_core::rad950::urad950::chat::{encode_chat_frame, ChatBody, ChatCtrl, ChatPacket};
+        let sref = h.chat.session_ref;
+        h.on_tx_done(true);
+        h.on_rx_frame(Decoded {
+            frame: encode_chat_frame(ChatPacket {
+                session_ref: sref,
+                seq: 0,
+                body: ChatBody::Ctrl(ChatCtrl::Ack { ack_seq: 0, frag_mask: 1 }),
+            }),
+            audio_hz: 1130,
+            time_offset_ms: 20,
+            snr_db: -12,
+        });
+        h.on_rx_frame(Decoded {
+            frame: encode_chat_frame(ChatPacket {
+                session_ref: sref,
+                seq: 2,
+                body: ChatBody::Phrase(2), // "Solid copy here, 73!"
+            }),
+            audio_hz: 1130,
+            time_offset_ms: 20,
+            snr_db: -11,
+        });
+    }
     step(&mut app, &mut fb, &mut radio, 100, &mut t);
     crate::save(&fb, "rad950-chat", scale);
+
+    // 10c. Lockstep End Chat ("Ending..." / "0:Exit now" before returning to calling dial)
+    press(&mut app, Key::Digit(0), &mut t);
+    step(&mut app, &mut fb, &mut radio, 60, &mut t);
+    crate::save(&fb, "rad950-chat-ending", scale);
+    // Restore active phase so subsequent Chat Reply/Preview/More shots work cleanly
+    if let Some(h) = app.rad950_host_mut() {
+        h.chat.pending_end_qsy = false;
+        h.chat.phase = ferrite_app::rad950_chat::ChatPhase::Active;
+    }
 
     // 11. Chat Preview screen for multi-burst typed message ("HEY MATT HOW HAVE YOU BEEN?", 6 bursts ~1m 49s)
     press(&mut app, Key::Menu, &mut t); // Reply
