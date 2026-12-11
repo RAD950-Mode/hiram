@@ -2266,6 +2266,7 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     let ft8_on = app.rad950_ft8_mode();
     let wspr_on = app.rad950_wspr_mode();
     let cal_on = app.rad950_tone_cal_active();
+    let doppler_on = app.rad950_doppler_active();
     let (wwv_on, wwv_preset, wwv_gen) = app
         .rad950_host()
         .map_or((false, 0u8, 0u8), |h| (h.wwv_active, h.wwv_preset, h.wwv_gen));
@@ -2273,6 +2274,8 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
         0
     } else if cal_on {
         4
+    } else if doppler_on {
+        6u8.wrapping_add((wwv_gen & 7) << 4)
     } else if wwv_on {
         10u8.wrapping_add(wwv_preset & 7).wrapping_add((wwv_gen & 15) << 3)
     } else if wspr_on {
@@ -2295,7 +2298,7 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
             }
         }
         let cmd = if open {
-            DspCmd::Decoder(if cal_on {
+            DspCmd::Decoder(if cal_on || doppler_on {
                 DecoderKind::ToneCal
             } else if wwv_on {
                 DecoderKind::Wwv
@@ -2316,10 +2319,30 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
         if crate::chan::DSP.try_send(cmd).is_ok() {
             *dec_on = open;
             LAST_DEC_TAG.store(dec_tag, Relaxed);
+            if doppler_on {
+                crate::chan::TONE_CAL_LIVE_DHZ.store(0, Relaxed);
+            }
         }
     }
     if !open {
         return;
+    }
+    // Sync standalone Aux Digital TX, WSPR thermal drift, REG_40 slope, and live Ionospheric Doppler samples.
+    if let Some(d) = app.rad950_take_wspr_drift() {
+        crate::chan::WSPR_DRIFT_MHPM.store(d, Relaxed);
+    }
+    #[cfg(feature = "tx")]
+    if let Some(req) = app.rad950_take_aux_tx() {
+        stage_aux_dig_tx(app, req);
+    }
+    if let Some(h) = app.rad950_host_mut() {
+        h.reg40_slope_1e4 = crate::chan::REG40_SLOPE_1E4.load(Relaxed);
+        if doppler_on {
+            let live_dhz = crate::chan::TONE_CAL_LIVE_DHZ.swap(0, Relaxed);
+            if live_dhz != 0 {
+                h.on_doppler_sample(live_dhz);
+            }
+        }
     }
 
     // Automatic BK4829 -> Si4732 leakage self-calibration handoff (`ArmDsp` -> `HfSelfCal` -> `ToneCalFinish` -> retune).

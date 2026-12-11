@@ -43,6 +43,8 @@ pub const PAGE_DISTRESS: u8 = 13;
 pub const PAGE_OPERATE_MENU: u8 = 14;
 pub const PAGE_RENDEZVOUS: u8 = 15;
 pub const PAGE_WWV_SYNC: u8 = 16;
+pub const PAGE_AUX_TX: u8 = 17;
+pub const PAGE_DOPPLER: u8 = 18;
 
 const OPERATE_ROWS: usize = 3;
 const LOG_ROWS: usize = 6;
@@ -314,6 +316,8 @@ pub fn page_id(s: &Rad950Scr) -> &'static str {
         PAGE_OPERATE_MENU => "rad950.menu",
         PAGE_RENDEZVOUS => "rad950.rendezvous",
         PAGE_WWV_SYNC => "rad950.wwv",
+        PAGE_AUX_TX => "rad950.aux_tx",
+        PAGE_DOPPLER => "rad950.doppler",
         _ => "rad950.operate",
     }
 }
@@ -501,6 +505,8 @@ impl View for Rad950Scr {
             PAGE_OPERATE_MENU => "RAD950 Menu",
             PAGE_RENDEZVOUS => "RAD950 Rendezvous",
             PAGE_WWV_SYNC => "WWV/CHU Time Sync",
+            PAGE_AUX_TX => "Aux Digital TX",
+            PAGE_DOPPLER => "Iono Doppler / SID",
             _ => "RAD950",
         }
     }
@@ -524,6 +530,8 @@ impl View for Rad950Scr {
             PAGE_OPERATE_MENU => if wspr { b"WSPR MENU" } else if js8 { b"JS8 MENU" } else if ft8 { b"FT8 MENU" } else { b"RAD MENU" },
             PAGE_RENDEZVOUS => b"RENDEZV",
             PAGE_WWV_SYNC => b"WWV SYNC",
+            PAGE_AUX_TX => b"AUX TX",
+            PAGE_DOPPLER => b"DOPPLER",
             _ => if wspr { b"WSPR" } else if js8 { b"JS8" } else if ft8 { b"FT8" } else { b"RAD950" },
         };
         b.set(t);
@@ -566,6 +574,8 @@ impl View for Rad950Scr {
             PAGE_OPERATE_MENU => self.key_operate_menu(app, e.key, store),
             PAGE_RENDEZVOUS => self.key_rendezvous(app, e.key),
             PAGE_WWV_SYNC => self.key_wwv_sync(app, e.key),
+            PAGE_AUX_TX => self.key_aux_tx(app, e.key),
+            PAGE_DOPPLER => self.key_doppler(app, e.key),
             _ => app.screen = Screen::Rad950(Rad950Scr::OPERATE),
         }
     }
@@ -702,6 +712,8 @@ impl View for Rad950Scr {
             PAGE_OPERATE_MENU => self.draw_operate_menu(app, lcd),
             PAGE_RENDEZVOUS => self.draw_rendezvous(app, lcd, cx.live),
             PAGE_WWV_SYNC => self.draw_wwv_sync(app, lcd),
+            PAGE_AUX_TX => self.draw_aux_tx(app, lcd),
+            PAGE_DOPPLER => self.draw_doppler(app, lcd),
             _ => self.draw_operate(app, lcd, cx.live),
         }
     }
@@ -805,6 +817,8 @@ impl View for Rad950Scr {
             }
             PAGE_RENDEZVOUS => Hints::new(&[("OK", "Toggle"), ("1-4", "Bands"), ("BACK", "Back")]),
             PAGE_WWV_SYNC => Hints::new(&[("OK", "Freq Cal"), ("PF1", "Mon"), ("BACK", "Back")]),
+            PAGE_AUX_TX => Hints::new(&[("OK", "TX"), ("2", "Stop"), ("BACK", "Back")]),
+            PAGE_DOPPLER => Hints::new(&[("1", "Zero"), ("^v", "Stn"), ("BACK", "Back")]),
             _ => Hints::new(&[("BACK", "Back")]),
         }
     }
@@ -4067,7 +4081,7 @@ impl Rad950Scr {
         let chat_open = app.rad950_host().is_some_and(|h| h.chat.is_open());
         let ft8_on = app.rad950_ft8_mode();
         let top_extra: u8 = (chat_open as u8) + (ft8_on as u8);
-        let total: u8 = 12 + top_extra;
+        let total: u8 = 14 + top_extra;
         match k {
             Key::Exit => {
                 app.screen = Screen::Rad950(Rad950Scr::OPERATE);
@@ -4165,6 +4179,23 @@ impl Rad950Scr {
                             app.show_toast(b"RAD950 Monitor", if on { b"Speaker ON" } else { b"Speaker OFF" }, false);
                             app.screen = Screen::Rad950(self);
                         }
+                        11 => {
+                            app.screen = Screen::Rad950(Rad950Scr { page: PAGE_AUX_TX, sel: 0, top: 0, field: 0, sub: 0 });
+                        }
+                        12 => {
+                            if let Some(h) = app.rad950_host_mut() {
+                                h.doppler_active = true;
+                                h.doppler_live_dhz = 0;
+                                h.doppler_base_dhz = 0;
+                                h.doppler_hist = [0; 32];
+                                h.doppler_n = 0;
+                                h.wwv_gen = h.wwv_gen.wrapping_add(1);
+                                let dial = h.active_dial();
+                                let corr = h.active_rx_corr_hz();
+                                app.out.push(RadioCmd::Rad950Rx { dial, rx_corr_hz: corr, on: true });
+                            }
+                            app.screen = Screen::Rad950(Rad950Scr { page: PAGE_DOPPLER, sel: 0, top: 0, field: 0, sub: 0 });
+                        }
                         _ => {
                             app.screen = Screen::Rad950(Rad950Scr { page: PAGE_DISTRESS, sel: 0, top: 0, field: 0, sub: 0 });
                         }
@@ -4206,7 +4237,7 @@ impl Rad950Scr {
         };
         let cyc_tag: &[u8] = if wspr_on { b"WSPR" } else if ft8_on { b"FT8" } else if mode60 { b"60s" } else { b"10s" };
         let cal_tag: &[u8] = if cal_done { b"OK" } else { b"8" };
-        let base_items: [(&[u8], &[u8]); 12] = [
+        let base_items: [(&[u8], &[u8]); 14] = [
             (b"Rendezvous", b"5"),
             (b"Active QSO", b""),
             (b"Setup", b"*"),
@@ -4218,10 +4249,12 @@ impl Rad950Scr {
             (b"Self-Calibrate", cal_tag),
             (b"Sync WWV/CHU", b"RF"),
             (b"Monitor audio", mon_tag),
+            (b"Aux Digital TX", b"FSK/PSK"),
+            (b"Iono Doppler", b"SID"),
             (b"Send distress...", b"3x PTT"),
         ];
         let top_extra = (chat_open as usize) + (ft8_on as usize);
-        let total = 12 + top_extra;
+        let total = 14 + top_extra;
         let y0 = TOP_Y + 4;
         let row_h = 28;
         for slot in 0..MENU_VISIBLE {
@@ -4240,7 +4273,7 @@ impl Rad950Scr {
                     || (li == 7 && (mode60 || ft8_on || wspr_on))
                     || (li == 8 && cal_done)
                     || (li == 10 && mon_on);
-                (l, t, false, li == 11, on)
+                (l, t, false, li == 13, on)
             };
             let selected = idx == self.sel as usize;
             let rh = Mix::new()
@@ -4683,5 +4716,252 @@ impl Rad950Scr {
                 }
             });
         }
+    }
+
+    #[inline(never)]
+    fn key_aux_tx(mut self, app: &mut App, k: Key) {
+        match k {
+            Key::Exit => {
+                if let Some(h) = app.rad950_host_mut() {
+                    if h.aux_tx_active {
+                        h.abort_aux_tx();
+                    }
+                }
+                app.screen = Screen::Rad950(Rad950Scr { page: PAGE_OPERATE_MENU, sel: 0, top: 0, field: 0, sub: 0 });
+                return;
+            }
+            Key::Up => self.sel = if self.sel == 0 { 4 } else { self.sel - 1 },
+            Key::Down => self.sel = (self.sel + 1) % 5,
+            Key::Left | Key::Right => {
+                let d: i32 = if k == Key::Right { 1 } else { -1 };
+                if let Some(h) = app.rad950_host_mut() {
+                    match self.sel {
+                        0 => h.aux_mode = (h.aux_mode as i32 + d).rem_euclid(6) as u8,
+                        1 => h.aux_band = (h.aux_band as i32 + d).rem_euclid(7) as u8,
+                        2 => {
+                            let n = if h.aux_mode % 6 == 5 { 3 } else { 4 };
+                            h.aux_msg = (h.aux_msg as i32 + d).rem_euclid(n) as u8;
+                        }
+                        3 => h.aux_pwr = (h.aux_pwr as i32 + d).rem_euclid(4) as u8,
+                        _ => {
+                            h.wspr_drift_mhpm = (h.wspr_drift_mhpm + (d as i16) * 20).clamp(-500, 500);
+                            h.wspr_drift_dirty = true;
+                        }
+                    }
+                }
+            }
+            Key::Menu | Key::Digit(1) => {
+                if let Some(h) = app.rad950_host_mut() {
+                    if !h.aux_tx_active {
+                        h.start_aux_tx();
+                    }
+                }
+            }
+            Key::Digit(2) => {
+                if let Some(h) = app.rad950_host_mut() {
+                    if h.aux_tx_active {
+                        h.abort_aux_tx();
+                    }
+                }
+            }
+            _ => {}
+        }
+        app.screen = Screen::Rad950(self);
+    }
+
+    #[inline(never)]
+    fn draw_aux_tx(self, app: &mut App, lcd: &mut impl Panel) {
+        let Some(h) = app.rad950_host() else { return };
+        let (mode, band, msg_i, pwr, tx_on, drift, slope) = (
+            h.aux_mode % 6,
+            h.aux_band % 7,
+            h.aux_msg,
+            h.aux_pwr % 4,
+            h.aux_tx_active,
+            h.wspr_drift_mhpm,
+            h.reg40_slope_1e4,
+        );
+        let freq_hz = h.aux_freq_hz();
+        let mut mbuf = [0u8; 32];
+        let mlen = h.aux_format_msg(&mut mbuf);
+        let rh = Mix::new()
+            .n(self.sel as u32)
+            .n(mode as u32)
+            .n(band as u32)
+            .n(msg_i as u32)
+            .n(pwr as u32)
+            .n(tx_on as u32)
+            .n(drift as u16 as u32)
+            .n(slope as u32)
+            .get();
+        if !app.dirty(R_TOP, rh) {
+            return;
+        }
+        const MODES: [&[u8]; 6] = [b"FT4", b"BPSK31", b"FM-Hell", b"RTTY 45", b"QRSS-3", b"Polar SSB"];
+        const PWRS: [&[u8]; 4] = [b"Flea 0V", b"Low", b"Mid", b"High"];
+        let y0 = TOP_Y + 4;
+        lcd.fill(0, TOP_Y, W, 256, BG);
+        redraw_box!(false, lcd, (0, TOP_Y, W, 256, BG), {
+            lcd.text4(8, y0 + 16, b"Sub-Hz & Polar Digital TX", &UI_14, CYAN, BG);
+            if tx_on {
+                draw_tx_flag(lcd, W - 36, y0 + 2);
+            }
+            for row in 0..5usize {
+                let y = y0 + 26 + row as i32 * 30;
+                let selected = self.sel as usize == row;
+                let bg = if selected { BLUE } else { BG };
+                let fg = if selected { BLUE_FG } else { TEXT };
+                let vc = if selected { BLUE_FG } else { AMBER };
+                lcd.fill(0, y, W, 28, bg);
+                let mut val = Buf::<24>::new();
+                let lbl: &[u8] = match row {
+                    0 => {
+                        val.set(MODES[mode as usize]);
+                        b"Mode"
+                    }
+                    1 => {
+                        push_khz3(&mut val, freq_hz / 10);
+                        val.push(b" MHz");
+                        b"Freq"
+                    }
+                    2 => {
+                        let k = mlen.min(18);
+                        val.set(&mbuf[..k]);
+                        b"Msg"
+                    }
+                    3 => {
+                        val.set(PWRS[pwr as usize]);
+                        b"Output"
+                    }
+                    _ => {
+                        if drift >= 0 {
+                            val.push(b"+");
+                        }
+                        let _ = uwrite!(val, "{} mHz/m", drift);
+                        b"WSPR drf"
+                    }
+                };
+                lcd.text4(8, y + 19, lbl, &UI_14, fg, bg);
+                lcd.text4(94, y + 19, val.as_bytes(), &UI_12, vc, bg);
+            }
+            let mut st = Buf::<32>::new();
+            let _ = uwrite!(st, "REG40 0.{} Hz/LSB  <> Edit", slope);
+            lcd.text4(8, y0 + 194, st.as_bytes(), &UI_12, DIM, BG);
+            let st2: &[u8] = if tx_on { b"TRANSMITTING... (2 to stop)" } else { b"Press OK or 1 to transmit" };
+            lcd.text4(8, y0 + 216, st2, &UI_12B, if tx_on { RED } else { GREEN }, BG);
+        });
+    }
+
+    #[inline(never)]
+    fn key_doppler(self, app: &mut App, k: Key) {
+        let n_presets = ferrite_core::wwv::WWV_PRESETS.len() as u8;
+        match k {
+            Key::Exit => {
+                if let Some(h) = app.rad950_host_mut() {
+                    h.doppler_active = false;
+                    h.wwv_gen = h.wwv_gen.wrapping_add(1);
+                    let dial = h.active_dial();
+                    let corr = h.profile.effective_rx_corr_hz(dial);
+                    app.out.push(RadioCmd::Rad950Rx { dial, rx_corr_hz: corr, on: true });
+                }
+                app.screen = Screen::Rad950(Rad950Scr { page: PAGE_OPERATE_MENU, sel: 0, top: 0, field: 0, sub: 0 });
+            }
+            Key::Digit(1) | Key::Menu => {
+                if let Some(h) = app.rad950_host_mut() {
+                    h.doppler_zero();
+                }
+                app.show_toast(b"Iono Doppler", b"Baseline zeroed", false);
+            }
+            Key::Up | Key::Down | Key::Left | Key::Right => {
+                if let Some(h) = app.rad950_host_mut() {
+                    let up = matches!(k, Key::Up | Key::Left);
+                    h.wwv_preset = if up {
+                        if h.wwv_preset == 0 { n_presets - 1 } else { h.wwv_preset - 1 }
+                    } else {
+                        (h.wwv_preset + 1) % n_presets
+                    };
+                    h.doppler_live_dhz = 0;
+                    h.doppler_base_dhz = 0;
+                    h.doppler_hist = [0; 32];
+                    h.doppler_n = 0;
+                    h.wwv_gen = h.wwv_gen.wrapping_add(1);
+                    let dial = h.active_dial();
+                    let corr = h.profile.effective_rx_corr_hz(dial);
+                    app.out.push(RadioCmd::Rad950Rx { dial, rx_corr_hz: corr, on: true });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[inline(never)]
+    fn draw_doppler(self, app: &mut App, lcd: &mut impl Panel) {
+        let Some(h) = app.rad950_host() else { return };
+        let presets = &ferrite_core::wwv::WWV_PRESETS;
+        let pi = h.wwv_preset as usize % presets.len();
+        let (dial, label) = presets[pi];
+        let live_dhz = h.doppler_live_dhz;
+        let base_dhz = h.doppler_base_dhz;
+        let df_dhz = if live_dhz != 0 && base_dhz != 0 { live_dhz as i32 - base_dhz as i32 } else { 0 };
+        let n_hist = h.doppler_n as usize;
+        let hist = h.doppler_hist;
+        let sid = df_dhz.abs() >= 5 && live_dhz != 0;
+        let rh = Mix::new()
+            .n(pi as u32)
+            .n(live_dhz as u32)
+            .n(base_dhz as u32)
+            .n(n_hist as u32)
+            .n(if n_hist > 0 { hist[n_hist - 1] as u8 as u32 } else { 0 })
+            .get();
+        if !app.dirty(R_TOP, rh) {
+            return;
+        }
+        let y0 = TOP_Y + 4;
+        lcd.fill(0, TOP_Y, W, 256, BG);
+        redraw_box!(false, lcd, (0, TOP_Y, W, 256, BG), {
+            lcd.text4(8, y0 + 16, b"Iono F2 Doppler / SID", &UI_14, CYAN, BG);
+            lcd.text4(8, y0 + 38, label, &UI_14, TEXT, BG);
+            let mut l1 = Buf::<32>::new();
+            if live_dhz != 0 {
+                let _ = uwrite!(l1, "Tone {}.{} Hz  dF {}{}.{} Hz",
+                    live_dhz / 10, live_dhz % 10,
+                    if df_dhz < 0 { "-" } else { "+" },
+                    df_dhz.unsigned_abs() / 10, df_dhz.unsigned_abs() % 10);
+            } else {
+                l1.set(b"Carrier: Listening...");
+            }
+            lcd.text4(8, y0 + 64, l1.as_bytes(), &UI_12B, if sid { RED } else { GREEN }, BG);
+
+            // F2 vertical reflection velocity: Vz = -c * dF / (2 * f0) -> in 0.1 m/s: -(df_dhz * 149_896) / f_khz
+            let f_khz = ((dial / 100) + 1).max(1) as i32;
+            let vz_dmps = -(df_dhz * 149_896) / f_khz;
+            let mut l2 = Buf::<32>::new();
+            let _ = uwrite!(l2, "F2 Vz {}{}.{} m/s  {}",
+                if vz_dmps < 0 { "-" } else { "+" },
+                vz_dmps.unsigned_abs() / 10, vz_dmps.unsigned_abs() % 10,
+                if sid { "SID ALERT!" } else { "Normal" });
+            lcd.text4(8, y0 + 88, l2.as_bytes(), &UI_12, if sid { RED } else { AMBER }, BG);
+
+            // Live 32-bar centered Doppler history trace (+/-2.0 Hz full scale)
+            let gx = 8i32;
+            let gy = y0 + 102;
+            let gw = 224i32;
+            let gh = 96i32;
+            let mid = gy + gh / 2;
+            lcd.fill(gx, gy, gw, gh, LINE);
+            lcd.fill(gx, mid, gw, 1, RULE);
+            for i in 0..n_hist.min(32) {
+                let v = hist[i] as i32; // 0.1 Hz units; 20 = 2.0 Hz -> 44 px
+                let bh = ((v.abs() * 44) / 20).clamp(1, 44);
+                let col = if v.abs() >= 5 { RED } else if v.abs() >= 3 { AMBER } else { GREEN };
+                let bx = gx + 2 + i as i32 * 7;
+                if v >= 0 {
+                    lcd.fill(bx, mid - bh, 5, bh, col);
+                } else {
+                    lcd.fill(bx, mid + 1, 5, bh, col);
+                }
+            }
+            lcd.text4(8, y0 + 218, b"1:Zero  SIDE1:Mon  ^v:Station", &UI_12, DIM, BG);
+        });
     }
 }

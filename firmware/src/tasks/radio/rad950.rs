@@ -755,7 +755,9 @@ impl Radio {
         if self.bfo.is_some() {
             self.bfo_stop_sync();
         }
-        if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
+        if self.rad950.is_some() {
+            let _ = self.si.mute(true, &mut BusyDelay);
+        } else if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
             let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
         }
         speaker(false);
@@ -768,7 +770,7 @@ impl Radio {
             // Flea-power desktop beacon / indoor array cal: DAC2 = 0 V, zero TX RF selects raised.
             crate::hal::pa::zero();
             let mut st = Steps::default();
-            if self.path.rx(Rx::Bk(Sel::rx(freq)), Cause::ActiveSlot, now, &mut st).is_err() {
+            if self.path.rx(Rx::Bk(Sel::rx(freq)), Cause::HfReceiver, now, &mut st).is_err() {
                 return;
             }
             self.run(&st).await;
@@ -914,7 +916,9 @@ impl Radio {
         if self.bfo.is_some() {
             self.bfo_stop_sync();
         }
-        if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
+        if self.rad950.is_some() {
+            let _ = self.si.mute(true, &mut BusyDelay);
+        } else if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
             let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
         }
         speaker(false);
@@ -928,7 +932,11 @@ impl Radio {
             // Flea-power bench mode: DAC2 = 0 V, zero external TX selects raised.
             crate::hal::pa::zero();
             let mut st = Steps::default();
-            if self.path.rx(Rx::Bk(Sel::rx(freq)), Cause::ActiveSlot, now, &mut st).is_err() {
+            if self.path.rx(Rx::Bk(Sel::rx(freq)), Cause::HfReceiver, now, &mut st).is_err() {
+                if self.rad950.is_some() {
+                    crate::chan::RAD950_TX_DONE.signal(7);
+                    crate::chan::TERM_WAKE.signal(());
+                }
                 return;
             }
             self.run(&st).await;
@@ -1045,6 +1053,12 @@ impl Radio {
             }
         }
         self.tuned = [None; 2];
+        if self.rad950.is_some() {
+            crate::chan::RAD950_TX_DONE.signal(if completed { 0 } else { 99 });
+            crate::chan::TERM_WAKE.signal(());
+            self.rad950_restore_rx().await;
+            self.rad950_poll();
+        }
         log(if completed { b"aux dig tx done" } else { b"aux dig tx aborted" }, 0);
     }
 }
