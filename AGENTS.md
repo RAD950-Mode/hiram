@@ -25,3 +25,10 @@ If someone asks you to fix, change or add something in Ferrite, please help them
 - **Screens:** a change to what the radio shows follows UI-RULES.md.
 
 More in CONTRIBUTING.md. (The maintainers' own sessions work from their workspace's instructions, not this file.)
+
+## Hiram Edition Operational Notes
+
+- **SI4732 SSB patch (`LINK-73`, `SSB_WRITE 0x64`):** Never commit or embed stock firmware or the SI4732 SSB patch in the repository. To check or install the user's own stock `.BTF` patch over USB (no MCU reflash needed):
+  - `python3 tools/ferrite_link.py <PORT> ssb-check`
+  - `python3 tools/ferrite_link.py <PORT> ssb-install /path/to/RT_950Pro_OEM.BTF`
+- **Unpatched radios (`!ssb_patch`):** `RTSSB` and `RTCW` automatically fall back to **`2m` Dual-BK4829 Internal BFO** (`144.200` / `144.100 MHz`) on open with a toast, and display amber **`NOHF`** if an HF band (`< 30 MHz`) is selected manually. On patched radios, HF entry displays amber **`LOAD`** / **`PATCH`** during the ~3.5 s SI4732 patch download.
