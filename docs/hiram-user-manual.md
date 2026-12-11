@@ -60,32 +60,32 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 
 ---
 
-## 3. One-Time Setup & Self-Calibration
+## 4. One-Time Setup & Self-Calibration
 
-### 3.1 Callsign, Grid Square & Clock Sync
-1. Open **`MENU` `0` `3` `8`** (RAD950), then press **`*`** (*Setup*).
+### 4.1 Callsign, Grid Square & Clock Sync
+1. Press **`#`** from **Hiram Hub** *(or open `MENU 0 3 8` → `*`)* to open **Setup**.
 2. Set your **Callsign** (e.g., `NQ6N`) and **4-character Maidenhead Grid** (e.g., `CM87`), and enable **GPS Grid / Clock** if outdoors.
 3. All weak-signal modes (FT8, JS8Call, WSPR, RAD950) require UTC clock alignment within ~1 second:
    - **Outdoors:** Wait for the green GPS icon in the top status bar (automatic sub-100 ms PPS sync).
-   - **Indoors (no GPS):** Press **`#` → Sync WWV/CHU** to lock time & crystal offset over the air from WWV/CHU.
+   - **Indoors (no GPS):** Open any weak-signal mode (`3`–`6`) and press **`#` → Sync WWV/CHU** to lock time & crystal offset over the air from WWV/CHU.
 
 ![RAD950 Setup Screen](manual-images/rad950-setup.png)
 
-### 3.2 Zero-RF Auto Self-Calibration (Carrier Offset + `REG_40` Slope)
-Every RT-950 Pro's SI4732 watch crystal and BK4829 deviation slope differ slightly. Before transmitting FT8, JS8, or WSPR on an HF band (17m–10m):
-1. From any weak-signal Operate screen, press **`8`** (or **`#` → Self-Calibrate**).
+### 4.2 Zero-RF Auto Self-Calibration (Carrier Offset + `REG_40` Slope)
+Every RT-950 Pro's SI4732 watch crystal and BK4829 deviation slope differ slightly. Before transmitting SSB, FT8, JS8, or WSPR on an HF band (17m–10m):
+1. Press **`9`** inside **RTSSB**, or press **`8`** (or `#` → *Self-Calibrate*) from any weak-signal Operate screen (`3`–`6`).
 2. In ~1.5 seconds, the radio keys the BK4829 internally at **`DAC2 = 0 V`** (zero external RF, no band-relay click) and measures internal PCB leakage into the SI4732 at `m = 0` and `m = 200`.
-3. It automatically calibrates both your **RX/TX frequency offset** (shown as `CAL -12Hz`) and your chip's exact **`REG_40` Hz/LSB slope** (e.g., `0.3584 Hz/LSB`), used across FT8, JS8, WSPR, FT4, BPSK31, and Polar SSB.
+3. It automatically calibrates both your **RX/TX frequency offset** (shown as `CAL -12Hz`) and your chip's exact **`REG_40` Hz/LSB slope** (e.g., `0.3584 Hz/LSB`), used across RTSSB, FT8, JS8, WSPR, FT4, and BPSK31.
 
 ---
 
-## 4. Weak-Signal Operating (`MENU 0 3 8`)
+## 5. Weak-Signal Operating (`3`–`6` on Hub, or `MENU 0 3 8`)
 
-All four synced weak-signal modes share the same clean panafall interface. Switch between **`10s` → `60s` → `FT8` → `JS8` → `WSPR`** at any time via **`#` → Cycle mode**.
+Press **`3`** (FT8), **`4`** (JS8Call), **`5`** (WSPR), or **`6`** (RAD950) directly from **Hiram Hub** to land straight in that mode. You can also cycle between **`10s` → `60s` → `FT8` → `JS8` → `WSPR`** at any time via **`#` → Cycle mode**.
 
 ![Operate Menu showing Cycle mode, Self-Calibrate, WWV/CHU, Monitor, and Aux Digital TX](manual-images/hiram-operate-menu.png)
 
-### 4.1 FT8 (HF 17m–10m & VHF/UHF 6m/2m/70cm)
+### 5.1 FT8 (HF 17m–10m & VHF/UHF 6m/2m/70cm)
 - **HF (18.100, 21.074, 24.915, 28.074 MHz):** Uses the SI4732 SSB receiver + BK4829 sub-Hz CDCSS/`REG_40` 8-GFSK transmitter.
 - **VHF/UHF (50.313, 144.174, 432.174 MHz):** Automatically activates the **Dual-BK4829 Internal BFO** (one BK4829 in AM mode + the second BK4829 as a zero-PA internal BFO) for linear weak-signal SSB/FT8 reception with no hardware mods.
 - **Controls:**
@@ -98,13 +98,13 @@ All four synced weak-signal modes share the same clean panafall interface. Switc
 
 ![FT8 Operate Screen](manual-images/hiram-ft8-operate.png)
 
-### 4.2 JS8Call Normal (Off-Grid HF Messaging)
+### 5.2 JS8Call Normal (Off-Grid HF Messaging)
 - Uses authentic JS8Call Normal framing (`6.25 Hz` 8-GFSK, 15 s slots, LDPC(174, 91), Costas A/B/C, CRC-12) so you can communicate with unattended JS8Call stations and APRS/SMS gateways worldwide.
-- **Controls:** Cycle into **`JS8`** via `#` → *Cycle mode*. Decoded frames appear under **JS8 ACTIVITY**; press **`1`** to call CQ/heartbeat, **`9`** to send free text (up to 36 chars chained across 1–3 frames), or **`OK`** to reply to a highlighted station.
+- **Controls:** Press **`4`** on **Hiram Hub** (or cycle into **`JS8`** via `#` → *Cycle mode*). Decoded frames appear under **JS8 ACTIVITY**; press **`1`** to call CQ/heartbeat, **`9`** to send free text (up to 36 chars chained across 1–3 frames), or **`OK`** to reply to a highlighted station.
 
 ![JS8Call Normal Operate Screen](manual-images/hiram-js8-operate.png)
 
-### 4.3 WSPR-2 (100 mW–200 mW Global Propagation Beacon & RX)
+### 5.3 WSPR-2 (100 mW–200 mW Global Propagation Beacon & RX)
 - Transmits ultra-narrow `1.4648 Hz` 4-GFSK over 110.6 s (`-28 dB` decode threshold) while receiving and displaying global DX spots with callsign, grid, power (`dBm`), SNR, and new-grid badges.
 - **Controls:**
   - `1`: Toggle automated **WSPR Beacon** ON/OFF.
@@ -117,7 +117,7 @@ All four synced weak-signal modes share the same clean panafall interface. Switc
 
 ---
 
-## 5. RTSSB — Purpose-Built HF/VHF/UHF SSB Transceiver (`1` on Hub)
+## 6. RTSSB — Purpose-Built HF/VHF/UHF SSB Transceiver (`1` on Hub)
 
 Modeled after **RTCW**, **RTSSB ("Radtel SSB")** turns the RT-950 Pro into a dedicated pocket SSB transceiver across **10 amateur bands** (`80m / 40m / 20m` RX-only via SI4732; **`17m / 15m / 12m / 10m`** TX+RX via SI4732 + Polar EER; **`6m / 2m / 70cm`** TX+RX via Dual-BK4829 Internal BFO + Polar EER):
 - **Live Voice Engine:** The idle BK4829 runs as a zero-RF microphone codec (`REG_30 = 0x0306`, hardware 300–3000 Hz voice filter + MIC AGC into `PA2`). The MCU runs a **6 kHz 15-tap Hilbert FIR + W9GR CESSB+** (soft-knee complex envelope compressor + 7-tap complex LPF + overshoot guard, adding `+2.1 dB` measured average talk power at equal PEP while maintaining `~19 dB` over-the-air opposite-sideband suppression and `33.5 dB` suppressed-carrier silence gate).
@@ -155,9 +155,9 @@ python3 tools/aux_dig_tx.py --port /dev/cu.usbserial-2140 --mode polar-mic --fre
 
 ---
 
-## 6. Auxiliary Sub-Hz & Polar Digital TX Modes
+## 7. Auxiliary Sub-Hz & Polar Digital TX Modes (`7` on Hub)
 
-Inside **`MENU` `0` `3` `8` → `#` → `Aux Digital TX`**, you can transmit five constant-envelope / polar digital modes across 17m–70cm:
+Press **`7`** from **Hiram Hub** *(or `MENU 0 3 8` → `#` → `Aux Digital TX`)* to transmit five constant-envelope / polar digital modes across 17m–70cm (plus synthetic Polar SSB test profiles):
 
 | Mode | Bandwidth / Spacing | Best Use |
 |---|---|---|
@@ -168,7 +168,7 @@ Inside **`MENU` `0` `3` `8` → `#` → `Aux Digital TX`**, you can transmit fiv
 | **QRSS-3** | `4 Hz` shift DFCW (`3 s`/unit) | Milliwatt grabber beacons visible worldwide |
 
 ### On-Radio Operation
-1. Open **`MENU` `0` `3` `8` → `#` → `Aux Digital TX`**.
+1. Press **`7`** on **Hiram Hub** *(press `EXIT` when done to return straight to Hiram Hub)*.
 2. Select **Mode**, **Freq**, **Msg** (`CQ DE <CALL> <GRID>`, `<CALL> BEACON`, `RYRY DE <CALL>`, or `73 DE <CALL>`), and **Output** (`Flea 0V` / `Low` / `Mid` / `High`).
 3. Press **`OK`** or **`1`** to transmit; press **`2`** to abort early.
 4. Row 5 (**WSPR drf**) adjusts the global WSPR thermal drift pre-compensation (`-500` to `+500 mHz/min`), and the status footer shows your live calibrated **`REG40` Hz/LSB** slope.
@@ -184,11 +184,11 @@ python3 tools/aux_dig_tx.py --port /dev/cu.usbserial-2140 --mode qrss   --freq 2
 
 ---
 
-## 7. Pocket Ionospheric Doppler & Solar-Flare (SID) Monitor
+## 8. Pocket Ionospheric Doppler & Solar-Flare (SID) Monitor (`8` on Hub)
 
 Turn your handheld into a real-time space-weather instrument by tracking sub-Hz Doppler shifts (`±0.1–2.0 Hz`) of the ionospheric F2 reflection layer on **WWV** (`5 / 10 / 15 / 20 MHz`), **WWVH**, or **CHU** (`3.33 / 7.85 / 14.67 MHz`).
 
-1. Open **`MENU` `0` `3` `8` → `#` → `Iono Doppler`**.
+1. Press **`8`** on **Hiram Hub** *(or `MENU 0 3 8` → `#` → `Iono Doppler`; press `EXIT` to return straight to Hiram Hub)*.
 2. Press **`▲` / `▼`** to choose the strongest time-signal carrier for the current time of day (e.g., `WWV 10.000 MHz` or `15.000 MHz`).
 3. Press **`SIDE1`** if you want to listen to the 1000 Hz carrier beat while positioning your antenna.
 4. Once `Tone` stabilizes near `1000.0 Hz`, press **`1`** (**Zero**) to lock the baseline.
@@ -206,7 +206,7 @@ python3 tools/iono_doppler.py --port /dev/cu.usbserial-2140 --freq 10000000 --on
 
 ---
 
-## 8. Satellite Mode — FM, Linear SSB/CW & Sub-Hz Doppler (`9` on Hub)
+## 9. Satellite Mode — FM, Linear SSB/CW & Sub-Hz Doppler (`9` on Hub)
 
 Ferrite's unified SGP4 satellite predictor (`9` on **Hiram Hub** or `MENU 0 3 6`) handles both **FM voice satellites** and **inverting Linear SSB/CW transponders** (e.g., RS-44, FO-29, AO-7B, CAS-4A/B) with automatic Doppler correction:
 
@@ -229,11 +229,11 @@ python3 tools/sat_duplex.py --rx /dev/cu.usbserial-2140 --tx /dev/cu.usbserial-2
 
 ---
 
-## 9. Hiram Phased-Array RX & Coherent TX (`MENU 0 3 11`)
+## 10. Hiram Phased-Array RX & Coherent TX (`*` on Hub, or `MENU 0 3 11`)
 
 Connect 2 to N RT-950 Pros via USB or BLE to **`tools/hiram-phased`** for multi-element HF/VHF/UHF beamforming, adaptive RFI nulling (**MVDR**), Maximum Ratio Combining (**MRC**), 360° Capon direction-finding (**RDF**), and closed-loop coherent TX beamforming.
 
-- **On the Radio (`MENU 0 3 11`):** Usually opened automatically by `hiram-phased`, or open manually to view live mode (`HF / SI4732` or `2m / BK-BFO / USB`), 3D GPS PNT lock, reference beacon lock (`+1.4 Hz / 28 dB`), I/Q stream rate, packet drops, and battery voltage. Press **`*`** to unmute/mute the local speaker or **`SIDE1`** to dim the screen.
+- **On the Radio (`*` on Hub or `MENU 0 3 11`):** Usually opened automatically by `hiram-phased`, or open manually to view live mode (`HF / SI4732` or `2m / BK-BFO / USB`), 3D GPS PNT lock, reference beacon lock (`+1.4 Hz / 28 dB`), I/Q stream rate, packet drops, and battery voltage. Press **`*`** to unmute/mute the local speaker, **`SIDE1`** to dim the screen, or **`EXIT`** to return to Hiram Hub.
 
 ![Phased-Array Node Screen in 2m Dual-BK4829 BFO Mode](manual-images/hiram-phased.png)
 
@@ -249,9 +249,9 @@ python3 tools/coherent_tx_bench.py --radios /dev/cu.usbserial-2120,/dev/cu.usbse
 
 ---
 
-## 10. Troubleshooting & Tips
+## 11. Troubleshooting & Tips
 
 - **Polar SSB audio sounds hum-modulated while plugged into USB:** Unplug the USB cable (or test via `--inject-hz 1500`). The RT-950 Pro's internal electret mic shares power/ground proximity with the USB serial line, so 1 kHz USB SOF pulses can couple in when tethered to a PC. On battery with physical PTT, the mic line is clean.
 - **No TX / "TX-allowed band only":** Real-RF transmit requires a valid factory calibration block, a frequency inside your selected regulatory region (`MENU 0 8`), and a charged battery. Indoor bench tests can always use **`Output: Flea 0V`** (`--flea`) with `DAC2 = 0 V`.
-- **FT8 / WSPR decodes look shifted by 30–100 Hz:** Run **`8` (Self-Calibrate)** on that band (17m–10m), or check your UTC clock via GPS / **Sync WWV/CHU**.
-- **Returning safely to normal FM/VFO operation:** Press **`BACK`** until you reach the **Home** screen; all special DSP, BFO, and Aux TX states shut down cleanly and restore normal receive.
+- **FT8 / WSPR decodes look shifted by 30–100 Hz:** Run **`9` (Self-Cal)** in RTSSB or **`8` (Self-Calibrate)** in FT8/JS8/WSPR on that band (17m–10m), or check your UTC clock via GPS / **Sync WWV/CHU**.
+- **Switching between Hiram Hub and Standard Ferrite:** Press **`EXIT`** from any Hiram screen to return cleanly to **Hiram Hub** (shutting down all special DSP, BFO, and Aux TX states). From **Hiram Hub**, press **`0`** for **Standard Ferrite Home** (FM/VFO/APRS/channels), and press **`EXIT`** on Home (or `MENU 0 3 13`) to return to **Hiram Hub**. Holding **`EXIT`** from any screen jumps directly to Standard Ferrite Home.
