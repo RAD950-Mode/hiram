@@ -99,6 +99,13 @@ impl Radio {
         self.dial_step(); // DTMF-1: the dialled sequence's next step
         // POCSAG pager stripped on sol950
         #[cfg(feature = "tx")]
+        if let Some(flea) = self.aux_dig_active_flea() {
+            if !flea && self.path.keyed().is_some() {
+                self.tx_tick(now_ms() as u32).await;
+            }
+            return;
+        }
+        #[cfg(feature = "tx")]
         if let Some(s) = self.subhz {
             let now = now_ms() as u32;
             if !s.flea {
