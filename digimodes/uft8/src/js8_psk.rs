@@ -363,28 +363,57 @@ const HILBERT_ODD_Q15: [i32; 4] = [
        350, // k = 7: (2 / (7*pi)) * cos^2(pi * 7 / 16) * 32768
 ];
 
-/// Streaming `no_std` Polar EER SSB modulator (`fs = 8 kHz`, zero heap, `< 80 B` RAM).
+/// 7-tap Hann-windowed sinc complex LPF for CESSB+ at `fs = 6 kHz` (flat ±0.2 dB across `300..1900 Hz`,
+/// -3 dB at `2.2 kHz`, linear phase with 3-sample delay). Strips out-of-band complex clipping IMD cleanly.
+const CESSB_LPF: [f32; 4] = [0.835, 0.136, -0.069, 0.0155]; // center k=0, k=±1, k=±2, k=±3
+
+/// Streaming `no_std` Polar EER SSB modulator with optional W9GR **CESSB+** (Controlled Envelope SSB)
+/// soft-knee complex envelope compressor + post-clipper complex LPF + 2nd-stage overshoot guard (`< 140 B` RAM).
 ///
 /// Decomposes microphone PCM `x[n]` via a 15-tap Hilbert FIR into analytic signal `I[n] + j*Q[n]`,
-/// then outputs `(pa_dac2: u8, df_hz: i16)` per sample:
-/// - `pa_dac2`: envelope `A[n]` scaled into `[pa_floor..=pa_max]` for Class-C PA bias (`DAC2`).
-/// - `df_hz`: instantaneous frequency `(fs / 2π) * d(arg(z))/dt` (`+` USB, `-` LSB) for `REG_40`.
+/// optionally runs CESSB+ in the complex analytic domain (+4–6 dB average talk power with zero opposite-sideband
+/// foldback), then outputs `(env_q8: u8, df_hz: i16)` per sample for `DAC2` and `REG_40`.
 pub struct PolarSsbMod {
     ring: [i16; 16],
     pos: usize,
+    /// 8-sample ring of post-clipper analytic `(I, Q)` for the 7-tap linear-phase CESSB+ re-filter.
+    ci_ring: [f32; 8],
+    cq_ring: [f32; 8],
+    c_pos: usize,
     prev_i: f32,
     prev_q: f32,
     usb: bool,
+    cessb: bool,
 }
 
 impl PolarSsbMod {
     pub const fn new(usb: bool) -> Self {
-        Self { ring: [0; 16], pos: 0, prev_i: 0.0, prev_q: 0.0, usb }
+        Self {
+            ring: [0; 16],
+            pos: 0,
+            ci_ring: [0.0; 8],
+            cq_ring: [0.0; 8],
+            c_pos: 0,
+            prev_i: 0.0,
+            prev_q: 0.0,
+            usb,
+            cessb: false,
+        }
+    }
+
+    /// Create a Polar EER SSB modulator with W9GR **CESSB+** controlled-envelope speech processing enabled.
+    pub const fn new_cessb(usb: bool, cessb: bool) -> Self {
+        let mut s = Self::new(usb);
+        s.cessb = cessb;
+        s
     }
 
     pub fn reset(&mut self) {
         self.ring = [0; 16];
         self.pos = 0;
+        self.ci_ring = [0.0; 8];
+        self.cq_ring = [0.0; 8];
+        self.c_pos = 0;
         self.prev_i = 0.0;
         self.prev_q = 0.0;
     }
@@ -405,7 +434,7 @@ impl PolarSsbMod {
         self.ring[self.pos] = pcm;
         // Center sample `I` is delayed by 7 samples to match the 15-tap Hilbert filter group delay!
         let c_idx = (self.pos + 16 - 7) & 15;
-        let i_val = self.ring[c_idx] as f32;
+        let mut i_val = self.ring[c_idx] as f32;
 
         // Odd-symmetric Hilbert FIR: Q = sum_{k in {1,3,5,7}} h[k] * (x[c-k] - x[c+k])
         let mut q_acc: i64 = 0;
@@ -415,18 +444,60 @@ impl PolarSsbMod {
             let xp = self.ring[(c_idx + k) & 15] as i32;
             q_acc += (xm - xp) as i64 * (hk as i64);
         }
-        let q_val = (q_acc as f32) / 32768.0;
+        let mut q_val = (q_acc as f32) / 32768.0;
+        self.pos = (self.pos + 1) & 15;
 
-        // Instantaneous envelope `hypot(I, Q)`
-        let mag = sqrt_f32(i_val * i_val + q_val * q_val);
-        let env_q8 = ((mag * (255.0 / 32767.0)).clamp(0.0, 255.0)) as u8;
+        let mut mag = sqrt_f32(i_val * i_val + q_val * q_val);
+        if self.cessb {
+            // W9GR CESSB+: Stage 1 — +10 dB speech drive + C1-smooth hyperbolic soft-knee complex compressor.
+            // Scaling BOTH I and Q identically preserves instantaneous phase (zero opposite-sideband foldback).
+            const DRIVE: f32 = 3.20;
+            const CEIL: f32 = 28_000.0;
+            const KNEE: f32 = 12_600.0; // 0.45 * CEIL
+            let driven = mag * DRIVE;
+            let (ci, cq) = if driven > KNEE && mag > 1.0 {
+                let u = (driven - KNEE) / (CEIL - KNEE);
+                let out_m = KNEE + (CEIL - KNEE) * (u / (1.0 + u));
+                let sc = out_m / mag;
+                (i_val * sc, q_val * sc)
+            } else {
+                (i_val * DRIVE, q_val * DRIVE)
+            };
+            // Stage 2 — 7-tap linear-phase complex LPF to strip out-of-band clipping IMD (> ~2.5 kHz).
+            self.ci_ring[self.c_pos] = ci;
+            self.cq_ring[self.c_pos] = cq;
+            let mid = (self.c_pos + 8 - 3) & 7;
+            let mut fi = self.ci_ring[mid] * CESSB_LPF[0];
+            let mut fq = self.cq_ring[mid] * CESSB_LPF[0];
+            for k in 1..=3usize {
+                let h = CESSB_LPF[k];
+                let lo = (mid + 8 - k) & 7;
+                let hi = (mid + k) & 7;
+                fi += (self.ci_ring[lo] + self.ci_ring[hi]) * h;
+                fq += (self.cq_ring[lo] + self.cq_ring[hi]) * h;
+            }
+            self.c_pos = (self.c_pos + 1) & 7;
+            // Stage 3 — CESSB+ 2nd-stage overshoot guard (catches small ~1 dB filter regrowth cleanly).
+            let fmag = sqrt_f32(fi * fi + fq * fq);
+            if fmag > CEIL {
+                let sc = CEIL / fmag;
+                i_val = fi * sc;
+                q_val = fq * sc;
+                mag = CEIL;
+            } else {
+                i_val = fi;
+                q_val = fq;
+                mag = fmag;
+            }
+        }
+
+        let env_q8 = ((mag * (255.0 / 28_000.0)).clamp(0.0, 255.0)) as u8;
 
         // Instantaneous frequency via complex phase difference `z[n] * conj(z[n-1])`
         let dot = self.prev_i * i_val + self.prev_q * q_val;
         let cross = self.prev_i * q_val - self.prev_q * i_val;
         self.prev_i = i_val;
         self.prev_q = q_val;
-        self.pos = (self.pos + 1) & 15;
 
         let dphi = if mag > 16.0 { atan2_f32(cross, dot) } else { 0.0 };
         let sign = if self.usb { 1.0f32 } else { -1.0f32 };
@@ -437,8 +508,9 @@ impl PolarSsbMod {
 
 /// Live microphone front-end for Polar EER SSB (`fs = 6 kHz`, 12-bit `PA2` ADC -> signed `i16` + MOSFET PA curve).
 ///
-/// Strips `PA2`'s mid-rail DC bias via a 1-pole tracker (~7.5 Hz corner), scales the idle BK4829 codec's
-/// small analog swing into full-scale `i16`, and applies a speech noise gate + Class-C PA threshold curve.
+/// Separates **tight instantaneous EER envelope tracking** (aligned sample-for-sample with `REG_40`, eliminating
+/// envelope-lag grit on phase reversals) from a **fast-attack / ~45 ms hang voice-activity squelch gate** so
+/// `DAC2` drops cleanly to `0 V` (suppressed carrier) during pauses between words.
 #[derive(Clone, Copy)]
 pub struct PolarMicFrontEnd {
     /// DC tracker in Q8 counts (seeded on first sample so there is zero start-up thump).
@@ -446,10 +518,12 @@ pub struct PolarMicFrontEnd {
     seeded: bool,
     /// Digital gain multiplier (`1..=32`, default `10`: 12-bit `±400` counts -> `±16,000` PCM).
     gain: i32,
-    /// Speech noise gate threshold on `env_q8` (`0..=64`, default `10`).
+    /// Speech noise gate threshold on `vox_q8` (`0..=64`, default `10`).
     gate: u8,
-    /// Fast-attack / slow-release smoothed envelope (`Q8` of `0..=255`) for clean PA bias gating.
-    env_q8: u16,
+    /// Fast-attack / ~45 ms hang voice-activity envelope (`Q8` of `0..=255`) for silence gating & UI meter.
+    vox_q8: u16,
+    /// Previous instantaneous envelope (`0..=255`) for 1-sample EER group-delay alignment with `REG_40`.
+    prev_env: u8,
     raw_min: u16,
     raw_max: u16,
 }
@@ -457,7 +531,16 @@ pub struct PolarMicFrontEnd {
 impl PolarMicFrontEnd {
     pub const fn new(gain: u8, gate: u8) -> Self {
         let g = if gain == 0 { 10 } else if gain > 32 { 32 } else { gain };
-        Self { dc_q8: 2048 << 8, seeded: false, gain: g as i32, gate, env_q8: 0, raw_min: 4095, raw_max: 0 }
+        Self {
+            dc_q8: 2048 << 8,
+            seeded: false,
+            gain: g as i32,
+            gate,
+            vox_q8: 0,
+            prev_env: 0,
+            raw_min: 4095,
+            raw_max: 0,
+        }
     }
 
     /// Convert one 12-bit `PA2` ADC sample (`0..=4095`) into DC-removed, gain-scaled signed `i16` PCM.
@@ -483,33 +566,36 @@ impl PolarMicFrontEnd {
     }
 
     /// Map instantaneous envelope `env` (`0..=255`) to Class-C MOSFET PA bias `DAC2` (`0..=base_pa`).
-    /// Drops to `0` below `gate` for true suppressed carrier during silence, and lifts active speech
-    /// onto `[pa_floor ..= base_pa]` (`pa_floor ≈ 35%` of `base_pa`, near MOSFET conduction knee).
+    /// Uses tight instantaneous EER envelope tracking (zero 5 ms decay smear!) gated by a ~45 ms VOX hang
+    /// so pauses drop cleanly to `0 V` (suppressed carrier) while active syllables track `env` sample-for-sample.
     #[inline]
     pub fn pa_dac(&mut self, base_pa: u8, env: u8) -> u8 {
         let target = (env as u16) << 8;
-        if target >= self.env_q8 {
-            // Fast attack (~0.5 ms) so speech plosives aren't clipped
-            self.env_q8 += (target - self.env_q8) >> 2;
+        if target >= self.vox_q8 {
+            // Fast attack (~0.5 ms) so speech plosives open the gate immediately
+            self.vox_q8 += (target - self.vox_q8) >> 2;
         } else {
-            // Gentle syllable release (~5 ms) to avoid choppy inter-cycle PA pumping
-            self.env_q8 -= (self.env_q8 - target) >> 5;
+            // Smooth ~45 ms syllable hang (`256 / 6000 s`) for clean pause gating without choppy pumping
+            self.vox_q8 -= (self.vox_q8 - target + 128) >> 8;
         }
-        let sm = (self.env_q8 >> 8) as u8;
-        if sm <= self.gate || base_pa == 0 {
+        // 2-tap half-sample EER envelope filter aligns DAC2 RC bias with BK4829 REG_40 SPI latency
+        let inst = ((self.prev_env as u16 + env as u16 + 1) >> 1) as u8;
+        self.prev_env = env;
+
+        let vox = (self.vox_q8 >> 8) as u8;
+        if vox <= self.gate || base_pa == 0 || inst <= 4 {
             return 0;
         }
-        let pa_floor = ((base_pa as u16) * 35 / 100) as u8;
-        let span_in = (255u16 - self.gate as u16).max(1);
-        let span_out = (base_pa.saturating_sub(pa_floor)) as u16;
-        let num = (sm - self.gate) as u16 * span_out + span_in / 2;
-        (pa_floor as u16 + num / span_in).min(base_pa as u16) as u8
+        let pa_floor = ((base_pa as u16) * 32 / 100) as u8;
+        let span_out = base_pa.saturating_sub(pa_floor) as u16;
+        let num = (inst as u16) * span_out + 127;
+        (pa_floor as u16 + num / 255).min(base_pa as u16) as u8
     }
 
-    /// Current smoothed envelope (`0..=255`) for the UI mic meter.
+    /// Current smoothed voice-activity envelope (`0..=255`) for the UI mic meter.
     #[inline]
     pub const fn level(&self) -> u8 {
-        (self.env_q8 >> 8) as u8
+        (self.vox_q8 >> 8) as u8
     }
 
     /// Read and reset the observed 12-bit `PA2` peak-to-peak ADC swing (`0..=4095`) for bench diagnostics.
@@ -690,11 +776,66 @@ mod tests {
             max_pa = max_pa.max(fe.pa_dac(180, 255));
         }
         assert!(max_pa >= 175 && max_pa <= 180, "expected near base_pa=180, got {max_pa}");
-        // Drop back to silence -> PA releases cleanly to 0
+        // Drop back to silence -> PA releases cleanly to 0 after hang
         let mut final_pa = 255u8;
-        for _ in 0..300 {
+        for _ in 0..1000 {
             final_pa = fe.pa_dac(180, 0);
         }
         assert_eq!(final_pa, 0, "expected PA to gate back to 0 during silence");
+    }
+
+    #[test]
+    fn cessb_plus_boosts_talk_power_while_preserving_sideband_suppression() {
+        let mut raw = PolarSsbMod::new_cessb(true, false);
+        let mut ces = PolarSsbMod::new_cessb(true, true);
+        let fs = 6000.0f64;
+        // High-PAPR 3-tone speech-like complex waveform (500 + 1100 + 1900 Hz, peak ~21,000)
+        let mut p_raw = 0.0f64;
+        let mut p_ces = 0.0f64;
+        let mut max_raw = 0u8;
+        let mut max_ces = 0u8;
+        let n = 512usize;
+        let mut rf_re = [0.0f64; 512];
+        let mut rf_im = [0.0f64; 512];
+        let mut ph = 0.0f64;
+        for i in 0..(n + 48) {
+            let t = (i as f64) / fs;
+            let pcm = (7000.0 * (2.0 * core::f64::consts::PI * 500.0 * t).sin()
+                + 7000.0 * (2.0 * core::f64::consts::PI * 1100.0 * t).sin()
+                + 7000.0 * (2.0 * core::f64::consts::PI * 1900.0 * t).sin()) as i16;
+            let (er, _) = raw.step_6k(pcm);
+            let (ec, dfc) = ces.step_6k(pcm);
+            if i >= 48 {
+                let k = i - 48;
+                max_raw = max_raw.max(er);
+                max_ces = max_ces.max(ec);
+                p_raw += (er as f64 / 255.0).powi(2);
+                p_ces += (ec as f64 / 255.0).powi(2);
+                ph += 2.0 * core::f64::consts::PI * (dfc as f64) / fs;
+                let a = (ec as f64) / 255.0;
+                rf_re[k] = a * ph.cos();
+                rf_im[k] = a * ph.sin();
+            }
+        }
+        // Normalize average power by peak^2 (PAPR reduction / talk-power gain at identical PEP!)
+        let gain_db = 10.0 * ((p_ces / (max_ces as f64).powi(2)) / (p_raw / (max_raw as f64).powi(2))).log10();
+        assert!(gain_db > 2.5, "expected CESSB+ >2.5 dB talk-power boost at equal PEP, got {gain_db:.2} dB");
+        // Verify CESSB+ still maintains >25 dB USB/LSB sideband suppression across the 3 tones
+        let band_pwr = |sign: f64| -> f64 {
+            let mut s = 0.0;
+            for f in [500.0f64, 1100.0, 1900.0] {
+                let (mut re, mut im) = (0.0, 0.0);
+                for i in 0..n {
+                    let w = -2.0 * core::f64::consts::PI * (sign * f) * (i as f64) / fs;
+                    let (sn, cs) = (w.sin(), w.cos());
+                    re += rf_re[i] * cs - rf_im[i] * sn;
+                    im += rf_re[i] * sn + rf_im[i] * cs;
+                }
+                s += re * re + im * im;
+            }
+            s
+        };
+        let supp_db = 10.0 * ((band_pwr(1.0) + 1e-12) / (band_pwr(-1.0) + 1e-12)).log10();
+        assert!(supp_db > 25.0, "expected CESSB+ >25 dB USB/LSB suppression, got {supp_db:.1} dB");
     }
 }

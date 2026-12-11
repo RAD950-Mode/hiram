@@ -943,7 +943,8 @@ impl Radio {
             let slope = crate::chan::REG40_SLOPE_1E4
                 .load(core::sync::atomic::Ordering::Relaxed)
                 .clamp(2_500, 5_000) as u64;
-            let off_hz = ((256 + eff_m0 as u64) * 32 * slope + 5_000) / 10_000;
+            // Silicon-calibrated exp=7 implicit offset (`246 + m0`, trimmed from 256 after -118 Hz bench check).
+            let off_hz = ((246 + eff_m0 as u64) * 32 * slope + 5_000) / 10_000;
             ((off_hz + 5) / 10) as u32
         } else {
             0

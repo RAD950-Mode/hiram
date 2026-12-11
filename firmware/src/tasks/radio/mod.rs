@@ -606,8 +606,10 @@ struct Tx {
     bk: Option<afskbk::BkRun>,
     /// Streaming Hilbert FIR Polar EER SSB modulator (`AUX_POLAR_SSB` / `AUX_POLAR_MIC`, 48 B).
     polar_ssb: ferrite_core::uft8::PolarSsbMod,
-    /// Live microphone DC-blocker + MOSFET PA linearization front-end (`AUX_POLAR_MIC`, 20 B).
+    /// Live microphone DC-blocker + MOSFET PA linearization front-end (`AUX_POLAR_MIC`, 24 B).
     polar_mic: ferrite_core::uft8::PolarMicFrontEnd,
+    /// 1st-order sigma-delta phase-error accumulator (`1e-4 Hz`) eliminating `exp=7` REG_40 quantization rasp.
+    polar_err_1e4: i32,
     /// TERM-34 `txtest suite` while it runs (`suite`).
     #[cfg(feature = "bench")]
     suite: Option<suite::SuiteRun>,
@@ -1009,6 +1011,7 @@ fn init_radio(bus: I2c) -> &'static mut Radio {
             bk: None,
             polar_ssb: ferrite_core::uft8::PolarSsbMod::new(true),
             polar_mic: ferrite_core::uft8::PolarMicFrontEnd::new(10, 10),
+            polar_err_1e4: 0,
             #[cfg(feature = "bench")]
             suite: None,
         },

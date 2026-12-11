@@ -251,12 +251,13 @@ impl Radio {
             let prof = crate::chan::AUX_DIG_BUF.lock(|b| b.borrow().data[0]);
             self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new(prof != 2);
         } else if mode == AUX_POLAR_MIC {
-            let (lsb, gain, gate) = crate::chan::AUX_DIG_BUF.lock(|b| {
+            let (lsb, gain, gate, cessb) = crate::chan::AUX_DIG_BUF.lock(|b| {
                 let d = &b.borrow().data;
-                (d[0] != 0, d[1], d[2])
+                (d[0] != 0, d[1], d[2], (d[4] & 0x80) == 0)
             });
-            self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new(!lsb);
+            self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new_cessb(!lsb, cessb);
             self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(gain, gate);
+            self.tx.polar_err_1e4 = 0;
         }
         radio_chip::ft8_bk_set_m_exp(&mut self.chip(n), exp, m0);
         CHANGES.store(0, Relaxed);
@@ -581,10 +582,18 @@ impl Radio {
                                 let lsb = read_byte(0) != 0;
                                 // Clamp zero-crossing phase spikes cleanly inside the voice window to suppress splatter.
                                 let df = if lsb { df_hz.clamp(-2_450, 450) } else { df_hz.clamp(-450, 2_450) };
-                                // exp=7 -> 32x slope_1e4 per LSB (~11.56 Hz/LSB): 256 steps = 2,959 Hz span!
+                                // exp=7 -> 32x slope_1e4 per LSB (~11.56 Hz/LSB): 1st-order sigma-delta phase-error
+                                // feedback eliminates cumulative quantization raspiness across 6 kHz ticks!
                                 let step_1e4 = (slope as i32) * 32;
-                                let dm = ((df as i32) * 10_000 + if df >= 0 { step_1e4 / 2 } else { -step_1e4 / 2 }) / step_1e4;
-                                let m = (*m0 as i32 + dm).clamp(0, 255) as u8;
+                                let want_1e4 = (df as i32) * 10_000 + self.tx.polar_err_1e4;
+                                let dm = (want_1e4 + if want_1e4 >= 0 { step_1e4 / 2 } else { -step_1e4 / 2 }) / step_1e4;
+                                let m_raw = *m0 as i32 + dm;
+                                let m = m_raw.clamp(0, 255) as u8;
+                                self.tx.polar_err_1e4 = if m_raw == m as i32 {
+                                    (want_1e4 - dm * step_1e4).clamp(-step_1e4, step_1e4)
+                                } else {
+                                    0
+                                };
                                 if m != *last_m {
                                     *last_m = m;
                                     radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
