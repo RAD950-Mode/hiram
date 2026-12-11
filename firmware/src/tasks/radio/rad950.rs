@@ -415,9 +415,11 @@ impl Radio {
         log(if completed { b"rad950 tx done" } else { b"rad950 tx aborted" }, 0);
     }
 
-    /// Automatic BK4829 -> Si4732 leakage self-calibration: keys chip 1 at low PA drive (`0x40`)
-    /// with a pure unmodulated carrier at `dial + 1,500 Hz` for 950 ms while leaving Si4732 unmuted
-    /// (speaker stays muted) so DSP `ToneCal` measures the exact RX/TX crystal offset to < 0.5 Hz.
+    /// Automatic PA-off BK4829 -> Si4732 leakage self-calibration: wakes the HF TX BK4829 with
+    /// external PA bias at zero (`DAC2 = 0`, band relay kept on `Rx::Si`, zero radiated RF, no relay
+    /// click) and runs a 3-phase internal leakage sweep (`dial + 1,500 Hz` carrier + `m=0` / `m=200`
+    /// CDCSS) while Si4732 stays unmuted (speaker muted) so DSP `ToneCal` measures both BFO offset
+    /// and `REG_40` deviation slope.
     pub(super) async fn hf_self_cal(&mut self, freq: Freq10) {
         let Some(run) = self.rad950 else {
             crate::chan::HF_CAL_DONE.signal(false);
@@ -427,105 +429,47 @@ impl Radio {
             crate::chan::HF_CAL_DONE.signal(false);
             return;
         }
-        let now = now_ms() as u32;
         if let Some(c) = crate::chan::TX_CAL.try_take() {
             (self.tx.cal, self.tx.gauge) = c;
         }
-        let Some((plan_f, region, extend, _)) = self.tx.plan.take() else {
-            crate::chan::HF_CAL_DONE.signal(false);
-            return;
-        };
+        let plan_f = self.tx.plan.take().map_or(0, |(f, _, _, _)| f);
         let f = if plan_f != 0 { plan_f } else { freq };
         let n = Sel::tx(f).chip();
         if !self.has(n) || !self.ptt_seen_released() {
             crate::chan::HF_CAL_DONE.signal(false);
             return;
         }
-        // Keep speaker PA muted, but leave Si4732 audio UNMUTED so ADC hears board leakage!
+        // Keep external PA bias at 0 V and band relay on Rx::Si (zero radiated RF, no relay click).
+        // Mute speaker PA while leaving Si4732 audio unmuted so ADC hears internal board leakage.
+        crate::hal::pa::zero();
         speaker(false);
-        let mut st = Steps::default();
-        if self.path.rx(Rx::Bk(Sel::HfRx), Cause::HfReceiver, now, &mut st).is_err() {
-            speaker(run.spk_monitor && run.rx_ready && !self.muted);
-            crate::chan::HF_CAL_DONE.signal(false);
-            return;
-        }
-        self.run(&st).await;
-
-        let req = Req {
-            tx: f,
-            rx: run.dial,
-            kind: TxKind::Data,
-            person: false,
-            confirmed: false,
-            am: false,
-            rx_only: false,
-            busy: false,
-            hf_si: false,
-            si_on: false,
-            region,
-            extend,
-            cal_ok: self.tx.cal.is_some(),
-            cal_window: self.tx.cal.is_some_and(|c| c.in_window(f)),
-            batt_ok: self.battery_ok(),
-            power: 0,
-        };
-        if self.tx.seq.check(&req, &self.path, now_ms() as u32).is_err() {
-            self.rad950_restore_rx().await;
-            crate::chan::HF_CAL_DONE.signal(false);
-            return;
-        }
-
-        crate::chan::RF_STATE.fetch_or(crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
-        crate::chan::RAD950_KEYED.store(true, core::sync::atomic::Ordering::Relaxed);
-        crate::tasks::gps::pb10_low_now();
         self.ldo_on(n);
+        Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
         self.tuned[n as usize] = Some((RAD950_SLOT, f));
+        self.chip(n).af_out(AfOut::Mute);
         self.chip(n).dtmf_rx(false);
         let setup = self.tx_chip_setup(f, false, 0, true);
         radio_chip::tx_setup(&mut self.chip(n), &setup);
-        // Low PA drive (0x40) — matches the real PA VCO pull while keeping radiated power tiny
-        self.tx.pa = 0x40;
-        self.tx.fault = false;
-        (self.tx.data, self.tx.slot, self.tx.dialled) = (Some(0), RAD950_SLOT, false);
-        let mut st = Steps::default();
-        if self.tx.seq.key(&req, &mut self.path, now_ms() as u32, &mut st).is_err() {
-            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-            self.unkeyed();
-            self.rad950_restore_rx().await;
-            crate::chan::HF_CAL_DONE.signal(false);
-            return;
-        }
-        self.run(&st).await;
-        if !self.tx.fault {
-            self.tx.chip = Some(n);
-            self.live.tx.keyed = true;
-            let narrow = self.tx.narrow;
-            self.chip(n).tx_on(bk4829::tx::Source::Tones, !narrow);
-            self.chip(n).write(0x70, 0);
-            self.chip(n).write(0x51, 0);
-            // Phase 1 (650 ms): pure unmodulated carrier -> measures exact RX/TX BFO offset (`f0`)
-            Timer::after_millis(650).await;
-            // Phase 2 (450 ms) + Phase 3 (450 ms): CDCSS gain 64 at m=0 then m=200 -> self-calibrates
-            // this radio's exact BK4829 `REG_40` deviation slope (`Hz/LSB`) in the same single key-up!
-            let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), 0, narrow);
-            Timer::after_millis(450).await;
-            radio_chip::ft8_bk_set_m(&mut self.chip(n), 200);
-            Timer::after_millis(450).await;
-            radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
-        }
-        // Unkey cleanly and restore Rx::Si
-        let mut cfg = self.tx_cfg();
-        (cfg.end_tone, cfg.tail, cfg.cw_id) = (false, false, false);
-        let mut st = Steps::default();
-        self.tx.seq.release(&cfg, &mut self.path, now_ms() as u32, &mut st);
-        self.run(&st).await;
-        self.tx.data = None;
-        crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-        self.unkeyed();
-        self.rad950_restore_rx().await;
+        self.chip(n).write(bk4829::reg::PA, 0x803F);
+        let narrow = self.tx.narrow;
+        self.chip(n).tx_on(bk4829::tx::Source::Tones, !narrow);
+        self.chip(n).write(0x70, 0);
+        self.chip(n).write(0x51, 0);
+        // Phase 1 (650 ms): pure unmodulated carrier -> measures exact RX/TX BFO offset (`f0`)
+        Timer::after_millis(650).await;
+        // Phase 2 (450 ms) + Phase 3 (450 ms): CDCSS gain 64 at m=0 then m=200 -> self-calibrates
+        // this radio's exact BK4829 `REG_40` deviation slope (`Hz/LSB`) in the same single sweep!
+        let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), 0, narrow);
+        Timer::after_millis(450).await;
+        radio_chip::ft8_bk_set_m(&mut self.chip(n), 200);
+        Timer::after_millis(450).await;
+        radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
+        self.chip(n).tx_off();
+        self.tune_chip(n, None).await;
+        speaker(run.spk_monitor && run.rx_ready && !self.muted);
         self.rad950_poll();
         crate::chan::HF_CAL_DONE.signal(true);
-        log(b"hf self-cal pulse done", 0);
+        log(b"hf self-cal pa-off done", 0);
     }
 
     async fn rad950_restore_rx(&mut self) {
