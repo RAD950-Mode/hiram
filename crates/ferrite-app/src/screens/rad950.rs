@@ -1584,7 +1584,7 @@ impl Rad950Scr {
                 let hdr: &[u8] = if wspr_mode {
                     b"WSPR SPOTS"
                 } else if ft8_mode {
-                    b"FT8 ACTIVITY"
+                    if app.rad950_js8_mode() { b"JS8 ACTIVITY" } else { b"FT8 ACTIVITY" }
                 } else {
                     b"BAND ACTIVITY"
                 };
@@ -4225,8 +4225,8 @@ impl Rad950Scr {
 
     fn draw_operate_menu(self, app: &mut App, lcd: &mut impl Panel) {
         const MENU_VISIBLE: usize = 8;
-        let (chat_open, mon_on, auto_ans, mode60, ft8_on, wspr_on, wspr_duty, cal_done) = app.rad950_host().map_or(
-            (false, false, AutoAnswer::Off, false, false, false, crate::wspr::WsprDuty::Pct50, false),
+        let (chat_open, mon_on, auto_ans, mode60, ft8_on, js8_on, wspr_on, wspr_duty, cal_done) = app.rad950_host().map_or(
+            (false, false, AutoAnswer::Off, false, false, false, false, crate::wspr::WsprDuty::Pct50, false),
             |h| {
                 let d = h.active_dial();
                 (
@@ -4235,6 +4235,7 @@ impl Rad950Scr {
                     h.auto_answer,
                     h.profile.mode60,
                     h.ft8_mode,
+                    h.ft8.js8_mode,
                     h.wspr_mode,
                     h.wspr.duty,
                     h.ft8.cal_corr.is_some_and(|(cd, _)| cd == d),
@@ -4250,7 +4251,17 @@ impl Rad950Scr {
         } else {
             auto_ans.badge()
         };
-        let cyc_tag: &[u8] = if wspr_on { b"WSPR" } else if ft8_on { b"FT8" } else if mode60 { b"60s" } else { b"10s" };
+        let cyc_tag: &[u8] = if wspr_on {
+            b"WSPR"
+        } else if js8_on {
+            b"JS8"
+        } else if ft8_on {
+            b"FT8"
+        } else if mode60 {
+            b"60s"
+        } else {
+            b"10s"
+        };
         let cal_tag: &[u8] = if cal_done { b"OK" } else { b"8" };
         let base_items: [(&[u8], &[u8]); 14] = [
             (b"Rendezvous", b"5"),
@@ -4820,7 +4831,7 @@ impl Rad950Scr {
         let y0 = TOP_Y + 4;
         lcd.fill(0, TOP_Y, W, 256, BG);
         redraw_box!(false, lcd, (0, TOP_Y, W, 256, BG), {
-            lcd.text4(8, y0 + 16, b"Sub-Hz & Polar Digital TX", &UI_14, CYAN, BG);
+            lcd.text4(8, y0 + 16, b"Sub-Hz & Polar TX", &UI_14, CYAN, BG);
             if tx_on {
                 draw_tx_flag(lcd, W - 36, y0 + 2);
             }

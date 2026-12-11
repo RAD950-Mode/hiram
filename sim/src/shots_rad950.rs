@@ -367,4 +367,192 @@ pub fn run(scale: u32) {
     dev.clock_min = Some(((rdv_utc / 60) % 1440) as u16);
     app.render(&mut fb, &radio.live, &dev, &store);
     crate::save(&fb, "rad950-rendezvous", scale);
+
+    // -----------------------------------------------------------------------
+    // 15. Hiram Wave 1 & Wave 2 User Manual Screens (FT8, JS8, WSPR, # Menu,
+    //     Aux Digital TX, Live Mic CESSB+ Polar SSB, Iono Doppler/SID, Phased)
+    // -----------------------------------------------------------------------
+    let mut render_now = |app: &mut App, fb: &mut FrameBuffer, radio: &mut fake::FakeRadio, t: &mut u32| {
+        for _ in 0..4 {
+            while let Some(c) = app.pop_cmd() {
+                radio.cmd(c);
+            }
+            radio.step(*t as f32 / 1000.0, app.active());
+            if let Some(h) = app.rad950_host_mut() {
+                h.update_clock(
+                    base_utc + *t / 1000,
+                    (*t % 1000) as u16,
+                    35,
+                    ferrite_app::rad950::ClockSource::Gps,
+                    Some(*b"CM87"),
+                );
+            }
+            dev.clock_min = Some(((base_utc + *t / 1000) / 60 % 1440) as u16);
+            app.tick(*t, &radio.live, &store);
+            app.render(fb, &radio.live, &dev, &store);
+            *t += 20;
+        }
+    };
+    press(&mut app, Key::Exit, &mut t); // Back to Operate
+    if let Some(h) = app.rad950_host_mut() {
+        h.chat.phase = ferrite_app::rad950_chat::ChatPhase::Idle;
+    }
+
+    // 15a. FT8 Operate screen with realistic decoded signals & self-cal offset
+    if let Some(h) = app.rad950_host_mut() {
+        h.ft8_mode = true;
+        h.ft8.js8_mode = false;
+        h.wspr_mode = false;
+        h.ft8.dial_idx = 3; // 10m 28.074 MHz
+        h.ft8.cal_corr = Some((h.ft8.dial(), -12));
+        h.reg40_slope_1e4 = 3584;
+        for (a, b, c, hz, snr) in [
+            (b"CQ".as_slice(), b"JA1ABC".as_slice(), b"PM95".as_slice(), 1180u16, -9i8),
+            (b"CQ".as_slice(), b"K5XYZ".as_slice(), b"EM10".as_slice(), 1495u16, -4i8),
+            (b"NQ6N".as_slice(), b"W1AW".as_slice(), b"-11".as_slice(), 1820u16, -11i8),
+            (b"CQ".as_slice(), b"VK2DEF".as_slice(), b"QF56".as_slice(), 2140u16, -16i8),
+        ] {
+            if let Some(payload) = ferrite_core::uft8::pack_standard(a, b, c) {
+                h.ft8.on_rx(
+                    ferrite_core::uft8::Decoded { payload, audio_hz: hz, dt_ds: 1, snr_db: snr },
+                    b"NQ6N",
+                );
+            }
+        }
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-ft8-operate", scale);
+
+    // 15b. JS8Call Normal Operate screen with decoded JS8 frames
+    if let Some(h) = app.rad950_host_mut() {
+        h.ft8_mode = true;
+        h.ft8.js8_mode = true;
+        h.wspr_mode = false;
+        h.ft8.row_count = 0;
+        for (txt, hz, snr) in [
+            (b"@ALLCALL ?".as_slice(), 1120u16, -6i8),
+            (b"K2LAB: NQ6N".as_slice(), 1460u16, -3i8),
+            (b"GRID CM87 OK".as_slice(), 1460u16, -4i8),
+            (b"W6ABC HB CM9".as_slice(), 1940u16, -13i8),
+        ] {
+            let payload = ferrite_core::uft8::pack_js8_frame(
+                txt,
+                ferrite_core::uft8::JS8_FLAG_FIRST
+                    | ferrite_core::uft8::JS8_FLAG_LAST
+                    | ferrite_core::uft8::JS8_FLAG_DATA,
+            );
+            h.ft8.on_rx(
+                ferrite_core::uft8::Decoded { payload, audio_hz: hz, dt_ds: 1, snr_db: snr },
+                b"NQ6N",
+            );
+        }
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-js8-operate", scale);
+
+    // 15c. WSPR-2 Operate screen with global DX spots
+    if let Some(h) = app.rad950_host_mut() {
+        h.ft8_mode = false;
+        h.ft8.js8_mode = false;
+        h.wspr_mode = true;
+        h.wspr.dial_idx = 3; // 10m 28.1246 MHz
+        h.wspr.tx_dbm = 23; // 200 mW
+        h.wspr_drift_mhpm = -180;
+        let spots = [
+            (b"K1ABC".as_slice(), *b"FN42", 23u8, 14_600u16, -18i8, 0i8),
+            (b"G4DEF".as_slice(), *b"IO91", 30u8, 15_100u16, -24i8, -1i8),
+            (b"VK2GH".as_slice(), *b"QF56", 27u8, 15_450u16, -26i8, 0i8),
+            (b"JA1JK".as_slice(), *b"PM95", 20u8, 14_850u16, -21i8, 1i8),
+        ];
+        for (call, grid, dbm, dhz, snr, drift) in spots {
+            let mut cbuf = [b' '; 6];
+            cbuf[..call.len()].copy_from_slice(call);
+            h.wspr.on_rx(
+                ferrite_core::uwspr::Decoded {
+                    msg: ferrite_core::uwspr::WsprMsg { call: cbuf, call_len: call.len() as u8, grid, dbm },
+                    audio_dhz: dhz,
+                    dt_ds: 2,
+                    snr_db: snr,
+                    drift_hz: drift,
+                },
+                ferrite_app::rad950::GridAward::NewGrid,
+            );
+        }
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-wspr-operate", scale);
+
+    // 15d. RAD950 # Menu scrolled down to show Cycle mode, Self-Cal, WWV/CHU, Aux Digital TX, Iono Doppler
+    press(&mut app, Key::Hash, &mut t);
+    for _ in 0..11 {
+        press(&mut app, Key::Down, &mut t);
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-operate-menu", scale);
+
+    // 15e. Aux Digital TX screen — Polar BPSK31 / FT4 / FM-Hell / RTTY / QRSS
+    press(&mut app, Key::Menu, &mut t); // Opens Aux Digital TX (row 11)
+    if let Some(h) = app.rad950_host_mut() {
+        h.aux_mode = 1; // BPSK31
+        h.aux_band = 3; // 10m 28.120 MHz
+        h.aux_msg = 0;  // CQ DE NQ6N CM87
+        h.aux_pwr = 1;  // Low
+        h.wspr_drift_mhpm = -180;
+        h.reg40_slope_1e4 = 3584;
+        h.aux_tx_active = false;
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-aux-tx-digital", scale);
+
+    // 15f. Aux Digital TX screen — Live Mic Polar EER SSB (CESSB+ PTT active with live mic bar!)
+    if let Some(h) = app.rad950_host_mut() {
+        h.aux_mode = 5; // Polar SSB
+        h.aux_band = 6; // 70cm 432.200 MHz
+        h.aux_msg = 3;  // Live Mic USB (PTT)
+        h.aux_pwr = 1;  // Low
+        h.aux_tx_active = true;
+    }
+    radio.live.tx.mic = 92;
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-aux-tx-polar-mic", scale);
+    radio.live.tx.mic = 0;
+    if let Some(h) = app.rad950_host_mut() {
+        h.aux_tx_active = false;
+    }
+
+    // 15g. Iono Doppler / SID monitor screen (WWV 10 MHz with realistic F2-layer solar-flare SID spike!)
+    press(&mut app, Key::Exit, &mut t); // back to # Menu (sel = 0)
+    for _ in 0..12 {
+        press(&mut app, Key::Down, &mut t); // row 12: Iono Doppler
+    }
+    press(&mut app, Key::Menu, &mut t);
+    if let Some(h) = app.rad950_host_mut() {
+        h.doppler_base_dhz = 10_000; // 1000.0 Hz baseline
+        let curve: [i16; 32] = [
+            0, 1, 0, -1, 0, 1, 1, 0, 2, 1, 0, -1, 1, 2, 5, 11,
+            14, 13, 10, 8, 6, 5, 4, 3, 2, 2, 1, 1, 0, 1, 0, 1,
+        ];
+        for &d in &curve {
+            h.on_doppler_sample((10_000i32 + d as i32) as u16);
+        }
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-iono-doppler", scale);
+
+    // 15h. Phased Array Node screen (MENU 0 3 11) in Dual-BK4829 2m BFO + Ref Locked mode
+    app.open(ferrite_app::screens::nav::Dest::Phased);
+    app.phased.freq = 14_420_000; // 144.20000 MHz
+    app.phased.streaming = true;
+    app.phased.over_bt = false;
+    app.phased.center_hz = 1500;
+    app.phased.rate_hz = 1000;
+    app.phased.pkts = 14_820;
+    app.phased.drops = 0;
+    app.phased.iq_rms = 84;
+    app.phased.ref_state = 2; // LOCKED
+    app.phased.ref_df_01hz = 14; // +1.4 Hz
+    app.phased.ref_snr_db = 28;
+    app.phased.bfo_stat = [1, 0, 1, 0xCE, 0xFF, 0xB8, 0xFF]; // active, RX#0, BFO#1
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-phased", scale);
 }
