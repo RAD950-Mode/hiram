@@ -90,7 +90,6 @@ mod same;
 mod dtmf;
 mod bcast;
 mod hf;
-mod acars;
 mod sat;
 mod rad950;
 mod rtcw;
@@ -358,8 +357,6 @@ struct Radio {
     rad950: Option<rad950::Rad950Run>,
     /// RTCW ("Radtel CW") mode, while the RTCW screen is open.
     rtcw: Option<rtcw::RtcwRun>,
-    /// ACARS-11: the frequency the VHF chip listens on for the decoder while the ACARS screen is open.
-    acars: Option<Freq10>,
     /// HF-31, BCR-18: an SI4732 seek running (HF mode's or FM broadcast's), polled by the tick (MODE-7: no command
     /// waits for it).
     seek: Option<SiSeek>,
@@ -939,7 +936,6 @@ fn init_radio(bus: I2c) -> &'static mut Radio {
         sat: None,
         rad950: None,
         rtcw: None,
-        acars: None,
         seek: None,
         counter: None,
         tsearch: None,
@@ -1085,7 +1081,7 @@ pub async fn task() {
                 false
             }
         };
-        let tick_at = (!r.save.asleep() || r.kept() != 0 || r.hf.is_some() || r.sat.is_some() || r.acars.is_some() || r.rad950.is_some() || r.rtcw.is_some() || r.fm.is_some() || r.seek.is_some() || bfo_or_subhz).then(|| {
+        let tick_at = (!r.save.asleep() || r.kept() != 0 || r.hf.is_some() || r.sat.is_some() || r.rad950.is_some() || r.rtcw.is_some() || r.fm.is_some() || r.seek.is_some() || bfo_or_subhz).then(|| {
             let period = if r.rtcw.is_some_and(|c| c.tx_active) {
                 1
             } else if r.busy() {

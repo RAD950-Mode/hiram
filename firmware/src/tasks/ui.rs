@@ -1179,7 +1179,6 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     let aprs = init_aprs();
     // SAME and the pager decoder (roadmap 6b).
     let decode = init_decode();
-    let acars = init_acars();
     // MODE-6: the command taken from the App that the Radio task's channel had no room for; it goes first.
     let mut held: Option<RadioCmd> = None;
     // LINK-38: when the screen was last drawn, and whether input since wants it drawn now.
@@ -1474,10 +1473,6 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             }
             if house {
                 decode.poll(&mut app, store, &live);
-            }
-            // ACARS-11: every turn while it decodes, or a frame waits
-            if house || acars.due(&app, &live) {
-                acars.poll(&app, store, &live);
             }
         }
         app.rfi_tick(&live);
@@ -2025,16 +2020,6 @@ fn init_decode() -> &'static mut super::decode::Decode {
     static mut DECODE: MaybeUninit<super::decode::Decode> = MaybeUninit::uninit();
     assert!(!TAKEN.swap(true, Relaxed));
     unsafe { (*core::ptr::addr_of_mut!(DECODE)).write(super::decode::Decode::new()) }
-}
-
-#[inline(never)]
-fn init_acars() -> &'static mut super::acars::Acars {
-    use core::mem::MaybeUninit;
-    use core::sync::atomic::AtomicBool;
-    static TAKEN: AtomicBool = AtomicBool::new(false);
-    static mut ACARS: MaybeUninit<super::acars::Acars> = MaybeUninit::uninit();
-    assert!(!TAKEN.swap(true, Relaxed));
-    unsafe { (*core::ptr::addr_of_mut!(ACARS)).write(super::acars::Acars::new()) }
 }
 
 struct UiState {

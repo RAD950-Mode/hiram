@@ -8,14 +8,21 @@
 //! radio says it listens there ([`App::acars_decoding`]), and the UI task hands each frame to [`App::acars_heard`]
 //! and calls [`App::acars_tick`] each turn.
 
+#[cfg(not(target_os = "none"))]
 use core::cell::RefCell;
+#[cfg(not(target_os = "none"))]
 use ferrite_core::acars::{self, Frame, Log, Msg};
+#[cfg(target_os = "none")]
+use ferrite_core::acars::{self, Msg};
 use ferrite_core::freq::Freq10;
 
 /// Messages kept (newest first) and the bytes of text they share: about 3.1 KB of RAM with the two messages being
 /// joined ([`ferrite_core::acars::JOIN_MAX`] each).
+#[cfg(not(target_os = "none"))]
 pub const KEEP: usize = 8;
+#[cfg(not(target_os = "none"))]
 pub const POOL: usize = 768;
+#[cfg(not(target_os = "none"))]
 pub type AcarsLog = Log<KEEP, POOL>;
 
 /// ACARS-3: the frequencies ◀▶ step through (10 Hz units), the first the default: 131.550 worldwide, then North
@@ -110,10 +117,14 @@ pub fn step(own: &[u32; OWN], cur: u8, d: i32) -> u8 {
     list[(at + d).rem_euclid(n as i32) as usize]
 }
 
-/// The messages heard since power-on.
+/// The messages heard since power-on (zero-sized stub on `target_os = "none"` where ACARS is evicted).
+#[cfg(not(target_os = "none"))]
 pub struct AcarsLive {
     log: RefCell<AcarsLog>,
 }
+
+#[cfg(target_os = "none")]
+pub struct AcarsLive;
 
 impl Default for AcarsLive {
     fn default() -> Self {
@@ -121,6 +132,7 @@ impl Default for AcarsLive {
     }
 }
 
+#[cfg(not(target_os = "none"))]
 impl AcarsLive {
     pub const fn new() -> Self {
         AcarsLive { log: RefCell::new(Log::new()) }
@@ -174,6 +186,33 @@ impl AcarsLive {
     pub fn clear(&self) {
         self.log.borrow_mut().clear();
     }
+}
+
+#[cfg(target_os = "none")]
+impl AcarsLive {
+    pub const fn new() -> Self {
+        AcarsLive
+    }
+    pub fn frame(&self, _bytes: &[u8], _freq: Freq10, _now_s: u32) -> Result<(), acars::Error> {
+        Ok(())
+    }
+    pub fn tick(&self, _now_s: u32) {}
+    pub fn len(&self) -> u16 {
+        0
+    }
+    pub fn is_empty(&self) -> bool {
+        true
+    }
+    pub fn version(&self) -> u32 {
+        0
+    }
+    pub fn counts(&self) -> (u16, u16, u16) {
+        (0, 0, 0)
+    }
+    pub fn get(&self, _i: u16, _text: &mut [u8]) -> Option<(Msg, usize)> {
+        None
+    }
+    pub fn clear(&self) {}
 }
 
 impl crate::App {

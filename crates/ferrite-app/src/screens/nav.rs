@@ -499,7 +499,10 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::HfMode => hf::open(app),
         Dest::Satellites => sat::open(app),
         Dest::Sstv => Screen::Home,
+        #[cfg(not(target_os = "none"))]
         Dest::Acars => super::acars::open(app),
+        #[cfg(target_os = "none")]
+        Dest::Acars => Screen::Home,
         Dest::Rad950 => rad950::open(app),
         Dest::Rtcw => rtcw::open(app),
         Dest::RfiHunter => rfi::open(app),

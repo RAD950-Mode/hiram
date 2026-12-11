@@ -259,8 +259,15 @@ macro_rules! each {
             Screen::AutoReply($s) => $e,
             Screen::Dtmf($s) => $e,
             Screen::Sat($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::Sstv($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::Acars($s) => $e,
+            #[cfg(target_os = "none")]
+            Screen::Sstv(_) | Screen::Acars(_) => {
+                let $s = home::Home;
+                $e
+            }
             Screen::Rad950($s) => $e,
             Screen::Rtcw($s) => $e,
             Screen::Rfi($s) => $e,

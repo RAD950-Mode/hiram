@@ -222,6 +222,83 @@ impl Radio {
         self.digital_tx(freq, power, m0, false, 2).await;
     }
 
+    /// Shared calibrated real-RF BK4829 data key-up sequence (used by `digital_tx`, `subhz_tx`, and `aux_dig_tx`).
+    /// Returns `Ok(())` with chip `n` keyed (`self.tx.chip = Some(n)`), or `Err(code)` after leaving the radio safe.
+    async fn key_bk_data(
+        &mut self,
+        n: u8,
+        f: Freq10,
+        rx: Freq10,
+        pa: u8,
+        power: u8,
+        region: ferrite_core::txplan::Region,
+        extend: bool,
+    ) -> Result<(), (u8, Option<Refusal>)> {
+        let mut st = Steps::default();
+        if self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now_ms() as u32, &mut st).is_err() {
+            return Err((7, Some(Refusal::Locked)));
+        }
+        self.run(&st).await;
+        let req = Req {
+            tx: f,
+            rx,
+            kind: TxKind::Data,
+            person: false,
+            confirmed: false,
+            am: false,
+            rx_only: false,
+            busy: false,
+            hf_si: false,
+            si_on: false,
+            region,
+            extend,
+            cal_ok: self.tx.cal.is_some(),
+            cal_window: self.tx.cal.is_some_and(|c| c.in_window(f)),
+            batt_ok: self.battery_ok(),
+            power,
+        };
+        if let Err(why) = self.tx.seq.check(&req, &self.path, now_ms() as u32) {
+            return Err((100 + why as u8, Some(why)));
+        }
+        crate::chan::RF_STATE.fetch_or(crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
+        crate::chan::RAD950_KEYED.store(true, core::sync::atomic::Ordering::Relaxed);
+        crate::tasks::gps::pb10_low_now();
+        speaker(false);
+        self.ldo_on(n);
+        self.tuned[n as usize] = Some((RAD950_SLOT, f));
+        self.chip(n).dtmf_rx(false);
+        let setup = self.tx_chip_setup(f, false, 0, true);
+        radio_chip::tx_setup(&mut self.chip(n), &setup);
+        self.tx.pa = pa;
+        self.tx.fault = false;
+        (self.tx.data, self.tx.slot, self.tx.dialled) = (Some(power), RAD950_SLOT, false);
+        self.live.tx = TxLive {
+            keyed: false,
+            slot: RAD950_SLOT,
+            mic: 0,
+            refused: None,
+            ..self.live.tx
+        };
+        let mut st = Steps::default();
+        if let Err(why) = self.tx.seq.key(&req, &mut self.path, now_ms() as u32, &mut st) {
+            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
+            self.unkeyed();
+            return Err((200 + why as u8, Some(why)));
+        }
+        self.run(&st).await;
+        if self.tx.fault {
+            let mut st = Steps::default();
+            self.tx.seq.safe(&mut self.path, now_ms() as u32, &mut st);
+            self.run(&st).await;
+            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
+            self.unkeyed();
+            return Err((8, Some(Refusal::Locked)));
+        }
+        self.tx.chip = Some(n);
+        self.live.tx.keyed = true;
+        Ok(())
+    }
+
     /// Unified BK4829 digital burst transmitter (`kind`: `0` = RAD950, `1` = FT8, `2` = WSPR-2).
     /// Defers taking the 79..162 B tone array until after all `.await` points so the async future & stack stay tiny!
     async fn digital_tx(&mut self, freq: Freq10, power: u8, m0: u8, hold_path: bool, kind: u8) {
@@ -281,95 +358,18 @@ impl Radio {
             self.bfo_stop_sync();
         }
         let _ = self.si.mute(true, &mut BusyDelay);
-        let mut st = Steps::default();
-        if self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now_ms() as u32, &mut st).is_err() {
-            self.rad950_restore_rx().await;
-            self.refuse(RAD950_SLOT, Refusal::Locked);
-            crate::chan::RAD950_TX_DONE.signal(7);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        }
-        self.run(&st).await;
-
-        let req = Req {
-            tx: f,
-            rx: run.dial,
-            kind: TxKind::Data,
-            person: false,
-            confirmed: false,
-            am: false,
-            rx_only: false,
-            busy: false,
-            hf_si: false,
-            si_on: false,
-            region,
-            extend,
-            cal_ok: self.tx.cal.is_some(),
-            cal_window: self.tx.cal.is_some_and(|c| c.in_window(f)),
-            batt_ok: self.battery_ok(),
-            power,
-        };
-        if let Err(why) = self.tx.seq.check(&req, &self.path, now_ms() as u32) {
+        if let Err((code, why)) = self.key_bk_data(n, f, run.dial, pa, power, region, extend).await {
             if let Some(r) = self.rad950.as_mut() {
                 r.path_held_bk = false;
             }
             self.rad950_restore_rx().await;
-            self.refuse(RAD950_SLOT, why);
-            crate::chan::RAD950_TX_DONE.signal(100 + why as u8);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        }
-
-        crate::chan::RF_STATE.fetch_or(crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
-        crate::chan::RAD950_KEYED.store(true, core::sync::atomic::Ordering::Relaxed);
-        crate::tasks::gps::pb10_low_now();
-        speaker(false);
-        self.ldo_on(n);
-        self.tuned[n as usize] = Some((RAD950_SLOT, f));
-        self.chip(n).dtmf_rx(false);
-        let setup = self.tx_chip_setup(f, false, 0, true);
-        radio_chip::tx_setup(&mut self.chip(n), &setup);
-        self.tx.pa = pa;
-        self.tx.fault = false;
-        (self.tx.data, self.tx.slot, self.tx.dialled) = (Some(power), RAD950_SLOT, false);
-        self.live.tx = TxLive {
-            keyed: false,
-            slot: RAD950_SLOT,
-            mic: 0,
-            refused: None,
-            ..self.live.tx
-        };
-        let mut st = Steps::default();
-        if let Err(why) = self.tx.seq.key(&req, &mut self.path, now_ms() as u32, &mut st) {
-            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-            self.unkeyed();
-            if let Some(r) = self.rad950.as_mut() {
-                r.path_held_bk = false;
+            if let Some(w) = why {
+                self.refuse(RAD950_SLOT, w);
             }
-            self.rad950_restore_rx().await;
-            self.refuse(RAD950_SLOT, why);
-            crate::chan::RAD950_TX_DONE.signal(200 + why as u8);
+            crate::chan::RAD950_TX_DONE.signal(code);
             crate::chan::TERM_WAKE.signal(());
             return;
         }
-        self.run(&st).await;
-        if self.tx.fault {
-            let mut st = Steps::default();
-            self.tx.seq.safe(&mut self.path, now_ms() as u32, &mut st);
-            self.run(&st).await;
-            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-            self.unkeyed();
-            if let Some(r) = self.rad950.as_mut() {
-                r.path_held_bk = false;
-            }
-            self.rad950_restore_rx().await;
-            self.refuse(RAD950_SLOT, Refusal::Locked);
-            crate::chan::RAD950_TX_DONE.signal(8);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        }
-        self.tx.chip = Some(n);
-        self.live.tx.keyed = true;
         if let Some(r) = self.rad950.as_mut() {
             r.tx_active = true;
             r.path_held_bk = hold_path;
@@ -809,60 +809,9 @@ impl Radio {
         if !self.ptt_seen_released() || self.tx.cal.is_none() {
             return;
         }
-        let mut st = Steps::default();
-        if self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now, &mut st).is_err() {
+        if self.key_bk_data(n, f, f, pa, 0, region, extend).await.is_err() {
             return;
         }
-        self.run(&st).await;
-        let req = Req {
-            tx: f,
-            rx: f,
-            kind: TxKind::Data,
-            person: false,
-            confirmed: false,
-            am: false,
-            rx_only: false,
-            busy: false,
-            hf_si: false,
-            si_on: false,
-            region,
-            extend,
-            cal_ok: self.tx.cal.is_some(),
-            cal_window: self.tx.cal.is_some_and(|c| c.in_window(f)),
-            batt_ok: self.battery_ok(),
-            power: 0,
-        };
-        if self.tx.seq.check(&req, &self.path, now_ms() as u32).is_err() {
-            return;
-        }
-        crate::chan::RF_STATE.fetch_or(crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
-        crate::chan::RAD950_KEYED.store(true, core::sync::atomic::Ordering::Relaxed);
-        crate::tasks::gps::pb10_low_now();
-        self.ldo_on(n);
-        self.tuned[n as usize] = Some((RAD950_SLOT, f));
-        self.chip(n).dtmf_rx(false);
-        let setup = self.tx_chip_setup(f, false, 0, true);
-        radio_chip::tx_setup(&mut self.chip(n), &setup);
-        self.tx.pa = pa;
-        self.tx.fault = false;
-        (self.tx.data, self.tx.slot, self.tx.dialled) = (Some(0), RAD950_SLOT, false);
-        let mut st = Steps::default();
-        if self.tx.seq.key(&req, &mut self.path, now_ms() as u32, &mut st).is_err() {
-            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-            self.unkeyed();
-            return;
-        }
-        self.run(&st).await;
-        if self.tx.fault {
-            let mut st = Steps::default();
-            self.tx.seq.safe(&mut self.path, now_ms() as u32, &mut st);
-            self.run(&st).await;
-            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-            self.unkeyed();
-            return;
-        }
-        self.tx.chip = Some(n);
-        self.live.tx.keyed = true;
         let wide = !self.tx.narrow;
         {
             let mut bk = self.chip(n);
@@ -967,61 +916,21 @@ impl Radio {
         if !self.ptt_seen_released() {
             return;
         }
-        let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else { return };
-        let mut st = Steps::default();
-        if self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now, &mut st).is_err() {
+        let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
+            if self.rad950.is_some() {
+                crate::chan::RAD950_TX_DONE.signal(6);
+                crate::chan::TERM_WAKE.signal(());
+            }
             return;
-        }
-        self.run(&st).await;
-        let req = Req {
-            tx: f,
-            rx: f,
-            kind: TxKind::Data,
-            person: false,
-            confirmed: false,
-            am: false,
-            rx_only: false,
-            busy: false,
-            hf_si: false,
-            si_on: false,
-            region,
-            extend,
-            cal_ok: self.tx.cal.is_some(),
-            cal_window: self.tx.cal.is_some_and(|c| c.in_window(f)),
-            batt_ok: self.battery_ok(),
-            power,
         };
-        if self.tx.seq.check(&req, &self.path, now_ms() as u32).is_err() {
+        if let Err((code, _)) = self.key_bk_data(n, f, f, pa, power, region, extend).await {
+            if self.rad950.is_some() {
+                self.rad950_restore_rx().await;
+                crate::chan::RAD950_TX_DONE.signal(code);
+                crate::chan::TERM_WAKE.signal(());
+            }
             return;
         }
-        crate::chan::RF_STATE.fetch_or(crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
-        crate::chan::RAD950_KEYED.store(true, core::sync::atomic::Ordering::Relaxed);
-        crate::tasks::gps::pb10_low_now();
-        self.ldo_on(n);
-        self.tuned[n as usize] = Some((RAD950_SLOT, f));
-        self.chip(n).dtmf_rx(false);
-        let setup = self.tx_chip_setup(f, false, 0, true);
-        radio_chip::tx_setup(&mut self.chip(n), &setup);
-        self.tx.pa = pa;
-        self.tx.fault = false;
-        (self.tx.data, self.tx.slot, self.tx.dialled) = (Some(power), RAD950_SLOT, false);
-        let mut st = Steps::default();
-        if self.tx.seq.key(&req, &mut self.path, now_ms() as u32, &mut st).is_err() {
-            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-            self.unkeyed();
-            return;
-        }
-        self.run(&st).await;
-        if self.tx.fault {
-            let mut st = Steps::default();
-            self.tx.seq.safe(&mut self.path, now_ms() as u32, &mut st);
-            self.run(&st).await;
-            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-            self.unkeyed();
-            return;
-        }
-        self.tx.chip = Some(n);
-        self.live.tx.keyed = true;
         let narrow = self.tx.narrow;
         let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), m0, narrow);
         self.aux_dig_live_start(n, mode, m0, pa, false, len, param, saved);

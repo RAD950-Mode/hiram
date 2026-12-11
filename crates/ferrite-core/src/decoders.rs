@@ -299,6 +299,7 @@ union DecoderInner {
     tone_cal: ManuallyDrop<ToneCal>,
     wwv: ManuallyDrop<WwvReceiver>,
     cw: ManuallyDrop<CwSlot>,
+    #[cfg(not(target_os = "none"))]
     acars: ManuallyDrop<crate::acarsrx::Demod>,
     phased: ManuallyDrop<crate::phased::PhasedDdc>,
 }
@@ -367,6 +368,7 @@ impl Decoder {
         dst.write(ManuallyDrop::new(Afsk::new(uafsk::fsk::Config::new(RATE_HZ))));
     }
 
+    #[cfg(not(target_os = "none"))]
     #[inline(never)]
     unsafe fn init_acars(dst: *mut ManuallyDrop<crate::acarsrx::Demod>) {
         dst.write(ManuallyDrop::new(crate::acarsrx::Demod::new(RATE_HZ)));
@@ -431,12 +433,15 @@ impl Decoder {
                 self.kind = DecoderKind::Cw;
             }
             DecoderKind::Sstv => {}
+            #[cfg(not(target_os = "none"))]
             DecoderKind::Acars => {
                 unsafe {
                     Self::init_acars(core::ptr::addr_of_mut!(self.inner.acars));
                 }
                 self.kind = DecoderKind::Acars;
             }
+            #[cfg(target_os = "none")]
+            DecoderKind::Acars => {}
             DecoderKind::Phased => {
                 unsafe {
                     core::ptr::addr_of_mut!(self.inner.phased)
@@ -716,7 +721,10 @@ impl Decoder {
             }
             DecoderKind::Cw => push_cw(unsafe { &mut *self.inner.cw }, block, &mut found),
             DecoderKind::Sstv => {}
+            #[cfg(not(target_os = "none"))]
             DecoderKind::Acars => push_acars(unsafe { &mut *self.inner.acars }, block, &mut found),
+            #[cfg(target_os = "none")]
+            DecoderKind::Acars => {}
             DecoderKind::Phased => {}
         }
     }
@@ -767,6 +775,7 @@ fn push_afsk<F: FnMut(Found)>(d: &mut Afsk, block: &[i16], found: &mut F) {
     }
 }
 
+#[cfg(not(target_os = "none"))]
 #[inline(never)]
 fn push_acars<F: FnMut(Found)>(d: &mut crate::acarsrx::Demod, block: &[i16], found: &mut F) {
     d.feed(block, |f| found(Found::Acars(f)));
