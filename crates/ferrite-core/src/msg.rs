@@ -177,6 +177,8 @@ pub enum RadioCmd {
     Rad950Tx { freq: Freq10, power: u8, hold_path: bool },
     /// FT8 BK4829 sub-Hz GFSK TX: key `freq` at `power` (0..=2) with base `REG_40` mantissa `m0` using `FT8_TX` tones.
     Ft8Tx { freq: Freq10, power: u8, m0: u8 },
+    /// WSPR-2 BK4829 sub-Hz 4-FSK TX: key `freq` at `power` (0..=2) with base `REG_40` mantissa `m0` using `WSPR_TX` tones.
+    WsprTx { freq: Freq10, power: u8, m0: u8 },
     /// Automatic BK4829 -> Si4732 leakage self-calibration: key chip 1 at low PA drive (`0x40`) for ~900 ms at `freq`
     /// while Si4732 remains unmuted so DSP `ToneCal` measures the exact RX/TX frequency offset to < 0.5 Hz.
     HfSelfCal { freq: Freq10 },
@@ -349,6 +351,10 @@ pub enum DspCmd {
     Ft8Finish,
     /// FT8 post-TX reset: discard muted TX-slot audio cleanly for the next 15 s RX slot.
     Ft8Reset,
+    /// WSPR-2 end-of-slot decode (`+115.5 s` of a 2-minute UTC slot): run Sync + Drift + Fano + SIC decode and reset.
+    WsprFinish,
+    /// WSPR-2 post-TX reset: discard muted TX-slot audio cleanly for the next 2-minute RX slot.
+    WsprReset,
     /// Finish BK4829 -> Si4732 leakage self-calibration tone measurement and publish `TONE_CAL_DONE`.
     ToneCalFinish,
     /// SSTV-1: the SSTV screen is open: the decoder slot is SSTV's, the capture runs (the other decoders wait).
@@ -376,6 +382,7 @@ pub enum DecoderKind {
     Rad950,
     Rad950_60,
     Ft8,
+    Wspr,
     ToneCal,
     Wwv,
     Cw,
