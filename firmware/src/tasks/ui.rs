@@ -2752,7 +2752,19 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     if app.rad950_take_scatter_reset() {
         let _ = crate::chan::DSP.try_send(DspCmd::ScatterReset);
     }
-    if app.rad950_take_scatter_finish() {
+    // Free-running 15 s ISCAT-A/B decode cadence when UTC clock is not yet locked (works indoors with no GPS/USB!)
+    static LAST_FREE_ISCAT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
+    let free_iscat_due = if open && scatter_on && matches!(scatter_sub % 7, 1 | 2)
+        && app.rad950_host().is_some_and(|h| !h.utc_ready() && !h.tx_in_flight)
+    {
+        let slot = now_ms() / 15_000;
+        let prev = LAST_FREE_ISCAT.swap(slot, Relaxed);
+        prev != u32::MAX && prev != slot
+    } else {
+        LAST_FREE_ISCAT.store(u32::MAX, Relaxed);
+        false
+    };
+    if app.rad950_take_scatter_finish() || free_iscat_due {
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
         let _ = crate::chan::DSP.try_send(DspCmd::ScatterFinish);
     }

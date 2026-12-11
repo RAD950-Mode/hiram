@@ -42,6 +42,13 @@ MODES = {
     "qrss": 4,
     "polar-ssb": 5,
     "polar-mic": 6,
+    "msk144": 7,
+    "iscat-a": 8,
+    "iscat-b": 8,
+    "jt4a": 9,
+    "jt4f": 9,
+    "jt4g": 9,
+    "hscw": 10,
 }
 
 
@@ -104,7 +111,9 @@ def main():
                 raise SystemExit("--freq must be in 18_000_000..520_000_000 Hz")
             mode_id = MODES[args.mode]
             pf = (args.power & 3) | (0x80 if args.flea else 0)
-            m0 = args.m0 if args.m0 >= 0 else (0 if mode_id == 6 else (128 if mode_id == 5 else 10))
+            m0 = args.m0 if args.m0 >= 0 else (
+                0 if mode_id == 6 else (128 if mode_id == 5 else (30 if mode_id == 7 else (20 if mode_id in (8, 9) else 10)))
+            )
             if mode_id == 6:
                 inj_10 = max(0, min(255, (args.inject_hz + 5) // 10))
                 fl_lvl = ((args.codec_flags | (0x80 if args.no_cessb else 0)) & 0xF0) | max(1, min(11, args.inject_level))
@@ -119,7 +128,26 @@ def main():
                 payload_text = bytes([args.profile])
             else:
                 payload_text = args.text.encode("ascii", errors="ignore")[:48]
-            param = args.param if args.param > 0 else (10_000 if mode_id == 6 else 0)
+            if args.param > 0:
+                param = args.param
+            elif mode_id == 6:
+                param = 10_000
+            elif mode_id == 7:
+                param = 14
+            elif args.mode == "iscat-a":
+                param = 300
+            elif args.mode == "iscat-b":
+                param = 0x8000 | 600
+            elif args.mode == "jt4a":
+                param = 0
+            elif args.mode == "jt4f":
+                param = 1
+            elif args.mode == "jt4g":
+                param = 2
+            elif mode_id == 10:
+                param = 14
+            else:
+                param = 0
             frame = struct.pack("<BBBIBH", 9, mode_id, pf, args.freq, m0 & 0xFF, param & 0xFFFF) + payload_text
             lk.ok(PHASED_IQ, frame)
             tag = "FLEA (DAC2=0V)" if args.flea else f"PA power={args.power}"

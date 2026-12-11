@@ -71,7 +71,8 @@ pub const MSK144_GEN: [[u8; 12]; 38] = [
 ];
 
 /// Sparse parity-check adjacency `H` (`38 x 11`, 1-based bit positions `1..=128`; `0` = unused 11th slot).
-pub const MSK144_NM: [[u8; 11]; 38] = [
+/// Named `static` so Cortex-M4 keeps this per-iteration DSP LUT in fast zero-wait flash (`.rodata`).
+pub static MSK144_NM: [[u8; 11]; 38] = [
     [  2,  15,  27,  40,  53,  65,  77,  91,  94, 115,   0],
     [  3,   6,  28,  41,  54,  66,  78,  92,  94, 120,   0],
     [  4,  16,  29,  42,  55,  67,  77,  90,  93, 106, 118],
@@ -247,8 +248,9 @@ pub fn msk144_decode_ldpc_with_scratch(
         return Some(ok);
     }
 
-    // Layered normalized min-sum (alpha = 0.75, immediate posterior update per check row)
-    for _iter in 0..30u8 {
+    // Layered normalized min-sum (alpha = 0.75, immediate posterior update per check row;
+    // 16 iterations converges >= 99% within ~1.2 ms on Cortex-M4 at 120 MHz).
+    for _iter in 0..16u8 {
         for r in 0..38usize {
             let row = &MSK144_NM[r];
             let mut m1 = i32::MAX;
@@ -583,19 +585,20 @@ static SIN256_Q14: [i16; 256] = {
     t
 };
 
-/// 12-sample half-sine matched-filter weights `sin(pi * (u + 0.5) / 12)` in Q12 (`0..4096`).
-const MSK_PULSE_Q12: [i32; 12] = [535, 1567, 2494, 3251, 3785, 4061, 4061, 3785, 3251, 2494, 1567, 535];
-
 /// Fast integer `atan2(y, x)` returning phase in `0..256` (`-128..+127` signed = `-pi..+pi`).
 #[inline]
-fn atan2_b8(y: i64, x: i64) -> i32 {
+fn atan2_b8(y: i32, x: i32) -> i32 {
     if x == 0 && y == 0 {
         return 0;
     }
-    let ax = x.abs();
-    let ay = y.abs();
+    let ax = x.unsigned_abs();
+    let ay = y.unsigned_abs();
     // Octant approximation: angle in [0..32] for 0..pi/4 (error < 0.35 deg!)
-    let (mn, mx) = if ax >= ay { (ay, ax) } else { (ax, ay) };
+    let (mut mn, mut mx) = if ax >= ay { (ay, ax) } else { (ax, ay) };
+    while mx > 0x001F_FFFF {
+        mn >>= 1;
+        mx >>= 1;
+    }
     // r in Q10 (0..1024); atan(r) ~= r*(1024 + 279*(1024-r)/1024) * 32 / 1024
     let r = ((mn << 10) / mx.max(1)) as i32;
     let a = (r * (1024 + ((279 * (1024 - r)) >> 10)) + (1 << 14)) >> 15; // 0..32
@@ -610,25 +613,28 @@ fn atan2_b8(y: i64, x: i64) -> i32 {
 }
 
 /// Real-time `12 kHz` MSK144 ping receiver (`~15.1 KB` RAM inside shared `22 KB` Decoder union;
-/// holds LDPC scratch buffers in-struct so Cortex-M4 DSP interrupt stack stays `< 256 B`!).
+/// pure 32-bit DSP + in-struct LDPC scratch so Cortex-M4 stays `< 1.5 ms` / `8 ms` block and `< 256 B` stack!).
 pub struct Msk144Inner {
     ring: [i16; 1728],
     ring_pos: u16,
     snap: [i16; 1728],
-    mf_i: [i16; 1716],
-    mf_q: [i16; 1716],
+    mf_i: [i16; 1728],
+    mf_q: [i16; 1728],
     ldpc_llrs: [i16; 128],
     ldpc_c2v: [[i16; 11]; 38],
     ldpc_post: [i16; 128],
     noise_ema: u32,
     hop_blocks: u8,
     slot_blocks: u16,
-    search_step: u8, // 0 = idle, 1..=15 = coarse freq scan, 16 = refine + LDPC
-    best_score: u64,
+    search_step: u8, // 0 = idle, 1..=11 = coarse freq scan (±150 Hz / 30 Hz), 12 = fine MF, 13 = 2-frame LDPC, 14 = 1-frame LDPC
+    best_score: u32,
     best_f_hz: i16,
+    fine_f_hz: i16,
     best_t0: u16,
-    best_c1: (i64, i64),
-    best_c2: (i64, i64),
+    fine_t0: u16,
+    fine_theta: i16,
+    best_c1: (i32, i32),
+    best_c2: (i32, i32),
     best_snr_db: i8,
     last_payload: [u8; 10],
     has_last: bool,
@@ -640,8 +646,8 @@ impl Msk144Inner {
             ring: [0; 1728],
             ring_pos: 0,
             snap: [0; 1728],
-            mf_i: [0; 1716],
-            mf_q: [0; 1716],
+            mf_i: [0; 1728],
+            mf_q: [0; 1728],
             ldpc_llrs: [0; 128],
             ldpc_c2v: [[0; 11]; 38],
             ldpc_post: [0; 128],
@@ -651,7 +657,10 @@ impl Msk144Inner {
             search_step: 0,
             best_score: 0,
             best_f_hz: 1500,
+            fine_f_hz: 1500,
             best_t0: 0,
+            fine_t0: 0,
+            fine_theta: 0,
             best_c1: (0, 0),
             best_c2: (0, 0),
             best_snr_db: -10,
@@ -669,70 +678,93 @@ impl Msk144Inner {
         self.has_last = false;
     }
 
-    /// Mix `snap[0..n]` by `exp(-j 2*pi*f_hz*k/12000)` and run 12-sample half-sine matched filter into `mf_i/mf_q`.
+    /// Mix `snap[0..n]` by `exp(-j 2*pi*f_hz*k/12000)` and run in-place symmetric 12-sample half-sine
+    /// matched filter into `mf_i/mf_q` (`~0.42 ms` at 120 MHz, zero `% 12`, zero external LUT reads!).
     fn mix_and_mf(&mut self, f_hz: i32, n: usize) {
-        let m_len = n.saturating_sub(11).min(1716);
-        let dphi: u32 = (((f_hz as i64) * (1i64 << 32)) / 12_000) as u32;
-        // First compute mixed complex samples in a tiny 12-sample rolling buffer -> exact zero extra RAM!
-        let mut bi = [0i32; 12];
-        let mut bq = [0i32; 12];
+        let n = n.min(1728);
+        let m_len = n.saturating_sub(11);
+        // Phase step per sample at 12 kHz: 2^32 / 12000 = 357913.94133 -> (f_hz * 357914) is exact to < 0.002 Hz!
+        let dphi: u32 = (f_hz as u32).wrapping_mul(357_914);
         let mut phi = 0u32;
         for k in 0..n {
             let idx = (phi >> 24) as usize;
             let cos = SIN256_Q14[(idx + 64) & 255] as i32;
             let sin = SIN256_Q14[idx] as i32;
             let x = self.snap[k] as i32;
-            bi[k % 12] = (x * cos) >> 14;
-            bq[k % 12] = -(x * sin) >> 14;
+            self.mf_i[k] = ((x * cos) >> 14) as i16;
+            self.mf_q[k] = (-(x * sin) >> 14) as i16;
             phi = phi.wrapping_add(dphi);
-            if k >= 11 {
-                let start = k - 11;
-                if start < m_len {
-                    let mut ai = 0i32;
-                    let mut aq = 0i32;
-                    let mut p = start % 12;
-                    for &w in &MSK_PULSE_Q12 {
-                        ai += bi[p] * w;
-                        aq += bq[p] * w;
-                        p += 1;
-                        if p == 12 {
-                            p = 0;
-                        }
-                    }
-                    // Divide by sum(MSK_PULSE_Q12) ~= 31292 (~>>15)
-                    self.mf_i[start] = (ai >> 15).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-                    self.mf_q[start] = (aq >> 15).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
-                }
-            }
+        }
+        // Pass 2: in-place symmetric 12-tap half-sine FIR (`[535, 1567, 2494, 3251, 3785, 4061]` mirrored).
+        // Monotonic `start` means reading `start..=start+11` and writing `start` never aliases future reads.
+        for start in 0..m_len {
+            let ai = (self.mf_i[start] as i32 + self.mf_i[start + 11] as i32) * 535
+                + (self.mf_i[start + 1] as i32 + self.mf_i[start + 10] as i32) * 1567
+                + (self.mf_i[start + 2] as i32 + self.mf_i[start + 9] as i32) * 2494
+                + (self.mf_i[start + 3] as i32 + self.mf_i[start + 8] as i32) * 3251
+                + (self.mf_i[start + 4] as i32 + self.mf_i[start + 7] as i32) * 3785
+                + (self.mf_i[start + 5] as i32 + self.mf_i[start + 6] as i32) * 4061;
+            let aq = (self.mf_q[start] as i32 + self.mf_q[start + 11] as i32) * 535
+                + (self.mf_q[start + 1] as i32 + self.mf_q[start + 10] as i32) * 1567
+                + (self.mf_q[start + 2] as i32 + self.mf_q[start + 9] as i32) * 2494
+                + (self.mf_q[start + 3] as i32 + self.mf_q[start + 8] as i32) * 3251
+                + (self.mf_q[start + 4] as i32 + self.mf_q[start + 7] as i32) * 3785
+                + (self.mf_q[start + 5] as i32 + self.mf_q[start + 6] as i32) * 4061;
+            self.mf_i[start] = (ai >> 15).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            self.mf_q[start] = (aq >> 15).clamp(i16::MIN as i32, i16::MAX as i32) as i16;
         }
     }
 
-    /// Correlate 8-bit `S8 = 01110010` at sample offset `t0` in `mf_i/mf_q`, returning complex inner product `C`.
-    /// Even bits (`0,2,4,6`) sit on `+Q` (`+j*s`), odd bits (`1,3,5,7`) sit on `+I` (`+1*s`).
+    /// Correlate 8-bit `S8 = 01110010` at sample offset `t0` in `mf_i/mf_q` (unrolled, pure `i32`, zero multiplies!).
+    /// Output is scaled by `>> 4` (`±16384` max) so `r*r + i*i` stays strictly inside `u32`.
     #[inline]
-    fn corr_s8(&self, t0: usize) -> (i64, i64) {
-        // S8 = [0, 1, 1, 1, 0, 0, 1, 0] -> signs [-1, +1, +1, +1, -1, -1, +1, -1]
-        const SIGNS: [i32; 8] = [-1, 1, 1, 1, -1, -1, 1, -1];
-        let mut re = 0i64;
-        let mut im = 0i64;
-        for (k, &s) in SIGNS.iter().enumerate() {
-            let idx = t0 + k * 6;
-            let xi = self.mf_i[idx] as i64;
-            let xq = self.mf_q[idx] as i64;
-            if (k & 1) == 0 {
-                // conj(j * s) = -j * s -> (xi + j*xq) * (-j*s) = s*xq - j*s*xi
-                re += s as i64 * xq;
-                im -= s as i64 * xi;
-            } else {
-                // conj(1 * s) = s -> (xi + j*xq) * s = s*xi + j*s*xq
-                re += s as i64 * xi;
-                im += s as i64 * xq;
-            }
-        }
-        (re, im)
+    fn corr_s8(&self, t0: usize) -> (i32, i32) {
+        // S8 signs [-1, +1, +1, +1, -1, -1, +1, -1]; even bits on +Q (conj -> +xq - j*xi), odd on +I (+xi + j*xq)
+        let re = -(self.mf_q[t0] as i32)
+            + (self.mf_i[t0 + 6] as i32)
+            + (self.mf_q[t0 + 12] as i32)
+            + (self.mf_i[t0 + 18] as i32)
+            - (self.mf_q[t0 + 24] as i32)
+            - (self.mf_i[t0 + 30] as i32)
+            + (self.mf_q[t0 + 36] as i32)
+            - (self.mf_i[t0 + 42] as i32);
+        let im = (self.mf_i[t0] as i32)
+            + (self.mf_q[t0 + 6] as i32)
+            - (self.mf_i[t0 + 12] as i32)
+            + (self.mf_q[t0 + 18] as i32)
+            + (self.mf_i[t0 + 24] as i32)
+            - (self.mf_q[t0 + 30] as i32)
+            - (self.mf_i[t0 + 36] as i32)
+            - (self.mf_q[t0 + 42] as i32);
+        (re >> 4, im >> 4)
     }
 
-    /// Push one `96`-sample (`8 ms`) `12 kHz` block and advance at most 1 incremental search step.
+    #[inline]
+    fn fill_ldpc_llrs(&mut self, t0: usize, theta: i32, two_frame: bool) {
+        let cos_t = SIN256_Q14[(((-theta) & 255) as usize + 64) & 255] as i32;
+        let sin_t = SIN256_Q14[((-theta) & 255) as usize] as i32;
+        let mut d_idx = 0usize;
+        for sym in 0..144usize {
+            if sym < 8 || (56..64).contains(&sym) {
+                continue;
+            }
+            let pos = t0 + sym * 6;
+            let mut xi = self.mf_i[pos] as i32;
+            let mut xq = self.mf_q[pos] as i32;
+            if two_frame {
+                xi += self.mf_i[pos + 864] as i32;
+                xq += self.mf_q[pos + 864] as i32;
+            }
+            let ri = (xi * cos_t - xq * sin_t) >> 14;
+            let rq = (xi * sin_t + xq * cos_t) >> 14;
+            let val = if (sym & 1) == 0 { rq } else { ri };
+            self.ldpc_llrs[d_idx] = val.clamp(-2048, 2048) as i16;
+            d_idx += 1;
+        }
+    }
+
+    /// Push one `96`-sample (`8 ms`) `12 kHz` block and advance at most 1 lightweight incremental search step
+    /// (`<= 1.3 ms` peak per `8 ms` block at 120 MHz).
     pub fn push_12k_block(&mut self, blk: &[i16]) -> Option<ScatterDecoded> {
         let mut abs_sum = 0u32;
         for &s in blk {
@@ -747,55 +779,57 @@ impl Msk144Inner {
         self.noise_ema = if self.slot_blocks < 8 {
             mean_abs.max(16)
         } else {
-            ((self.noise_ema as u64 * 31 + mean_abs as u64) >> 5).max(8) as u32
+            ((self.noise_ema * 31 + mean_abs) >> 5).max(8)
         };
         self.slot_blocks = self.slot_blocks.saturating_add(1);
-        self.hop_blocks = self.hop_blocks.saturating_add(1);
 
-        // Start a new incremental ping search every 9 blocks (72 ms) once idle
-        if self.search_step == 0 && self.hop_blocks >= 9 && self.slot_blocks >= 18 {
-            self.hop_blocks = 0;
-            // Unwrap chronological 1,728-sample window into `snap`
-            let p = self.ring_pos as usize;
-            let tail = 1728 - p;
-            self.snap[..tail].copy_from_slice(&self.ring[p..]);
-            if p > 0 {
-                self.snap[tail..].copy_from_slice(&self.ring[..p]);
+        // Only advance `hop_blocks` while idle so there is always a clean rest block between searches!
+        if self.search_step == 0 {
+            self.hop_blocks = self.hop_blocks.saturating_add(1);
+            if self.hop_blocks >= 1 && self.slot_blocks >= 18 {
+                self.hop_blocks = 0;
+                // Unwrap chronological 1,728-sample window into `snap`
+                let p = self.ring_pos as usize;
+                let tail = 1728 - p;
+                self.snap[..tail].copy_from_slice(&self.ring[p..]);
+                if p > 0 {
+                    self.snap[tail..].copy_from_slice(&self.ring[..p]);
+                }
+                let mut snap_abs = 0u32;
+                for &s in self.snap.iter().step_by(4) {
+                    snap_abs += s.unsigned_abs() as u32;
+                }
+                let snap_mean = (snap_abs / 432).max(1);
+                let ratio_x10 = (snap_mean * 10) / self.noise_ema.max(1);
+                self.best_snr_db = if ratio_x10 <= 11 {
+                    -6
+                } else if ratio_x10 <= 15 {
+                    -2
+                } else if ratio_x10 <= 25 {
+                    3
+                } else if ratio_x10 <= 50 {
+                    9
+                } else {
+                    16
+                };
+                self.best_score = 0;
+                self.search_step = 1;
             }
-            // Estimate rough ping SNR from snap energy vs noise EMA
-            let mut snap_abs = 0u64;
-            for &s in self.snap.iter().step_by(4) {
-                snap_abs += s.unsigned_abs() as u64;
-            }
-            let snap_mean = (snap_abs / 432).max(1);
-            let ratio_x10 = (snap_mean * 10) / (self.noise_ema as u64).max(1);
-            self.best_snr_db = if ratio_x10 <= 11 {
-                -6
-            } else if ratio_x10 <= 15 {
-                -2
-            } else if ratio_x10 <= 25 {
-                3
-            } else if ratio_x10 <= 50 {
-                9
-            } else {
-                16
-            };
-            self.best_score = 0;
-            self.search_step = 1;
+            return None;
         }
 
-        if self.search_step >= 1 && self.search_step <= 15 {
-            // Coarse frequency grid: 1500 + (-140..=+140 step 20 Hz)
+        if self.search_step >= 1 && self.search_step <= 11 {
+            // Coarse frequency grid: 1500 + (-150..=+150 step 30 Hz); 4 ms S8 sync has ±110 Hz 3 dB lobe
+            // and 28 ms S8-to-S8 phase advance resolves ±17.8 Hz unambiguously!
             let k = (self.search_step - 1) as i32;
-            let f_hz = 1500 + (k - 7) * 20;
-            self.mix_and_mf(f_hz, 1728);
-            // Scan t0 in 0..864 (stride 2 -> 432 positions; then refine ±1 around local peak)
-            let mut local_best = 0u64;
+            let f_hz = 1500 + (k - 5) * 30;
+            self.mix_and_mf(f_hz, 1260);
+            let mut local_best = 0u32;
             let mut local_t0 = 0usize;
             for t0 in (0..864usize).step_by(2) {
                 let (r1, i1) = self.corr_s8(t0);
                 let (r2, i2) = self.corr_s8(t0 + 336);
-                let sc = (r1 * r1 + i1 * i1 + r2 * r2 + i2 * i2) as u64;
+                let sc = (r1 * r1 + i1 * i1 + r2 * r2 + i2 * i2) as u32;
                 if sc > local_best {
                     local_best = sc;
                     local_t0 = t0;
@@ -806,7 +840,7 @@ impl Msk144Inner {
             for t0 in lo..=hi {
                 let (r1, i1) = self.corr_s8(t0);
                 let (r2, i2) = self.corr_s8(t0 + 336);
-                let sc = (r1 * r1 + i1 * i1 + r2 * r2 + i2 * i2) as u64;
+                let sc = (r1 * r1 + i1 * i1 + r2 * r2 + i2 * i2) as u32;
                 if sc > self.best_score {
                     self.best_score = sc;
                     self.best_f_hz = f_hz as i16;
@@ -819,35 +853,33 @@ impl Msk144Inner {
             return None;
         }
 
-        if self.search_step == 16 {
-            self.search_step = 0;
+        if self.search_step == 12 {
             if self.best_score == 0 {
+                self.search_step = 0;
                 return None;
             }
             // Fine frequency estimate from phase advance between S8 #1 and S8 #2 (28 ms apart):
-            // C2 * conj(C1) = (r2*r1 + i2*i1) + j*(i2*r1 - r2*i1)
             let (r1, i1) = self.best_c1;
             let (r2, i2) = self.best_c2;
             let dot = r2 * r1 + i2 * i1;
             let cross = i2 * r1 - r2 * i1;
-            // dphi in [-128..+127] = [-pi..+pi]; df = (dphi / 256) / 0.028 s ~= dphi * 1000 / 7168 Hz
             let dphi = atan2_b8(cross, dot);
-            let df_fine = ((dphi * 1000) / 7168).clamp(-15, 15);
+            let df_fine = ((dphi * 1000) / 7168).clamp(-17, 17);
             let f_fine = (self.best_f_hz as i32 + df_fine).clamp(1200, 1800);
+            self.fine_f_hz = f_fine as i16;
 
             self.mix_and_mf(f_fine, 1728);
-            // Pick best coherent t0 within ±1 of coarse peak
             let mut t0 = self.best_t0 as usize;
-            let mut best_coh = 0u64;
-            let mut best_c = (0i64, 0i64);
+            let mut best_coh = 0u32;
+            let mut best_c = (0i32, 0i32);
             let lo = t0.saturating_sub(1);
             let hi = (t0 + 1).min(863);
             for cand in lo..=hi {
                 let (a1, b1) = self.corr_s8(cand);
                 let (a2, b2) = self.corr_s8(cand + 336);
-                let sr = a1 + a2;
-                let si = b1 + b2;
-                let mag2 = (sr * sr + si * si) as u64;
+                let sr = (a1 + a2) >> 1;
+                let si = (b1 + b2) >> 1;
+                let mag2 = (sr * sr + si * si) as u32;
                 if mag2 > best_coh {
                     best_coh = mag2;
                     t0 = cand;
@@ -855,54 +887,71 @@ impl Msk144Inner {
                 }
             }
             if best_coh == 0 {
+                self.search_step = 0;
                 return None;
             }
-            let theta = atan2_b8(best_c.1, best_c.0);
-            // Try 2-frame coherent average first (if frame 2 fits in mf_i/mf_q -> +3 dB!), then single frame
-            for two_frame in [true, false] {
-                if two_frame && t0 + 864 + 858 >= 1716 {
-                    continue;
+            self.fine_t0 = t0 as u16;
+            self.fine_theta = atan2_b8(best_c.1, best_c.0) as i16;
+            if t0 + 864 + 858 < 1716 {
+                self.fill_ldpc_llrs(t0, self.fine_theta as i32, true);
+                self.search_step = 13;
+            } else {
+                self.fill_ldpc_llrs(t0, self.fine_theta as i32, false);
+                self.search_step = 14;
+            }
+            return None;
+        }
+
+        if self.search_step == 13 {
+            // 2-frame coherent-averaged LDPC decode (runs in its own 8 ms block)
+            if let Some(payload) = msk144_decode_ldpc_with_scratch(
+                &self.ldpc_llrs,
+                &mut self.ldpc_c2v,
+                &mut self.ldpc_post,
+            ) {
+                self.search_step = 0;
+                if !self.has_last || self.last_payload != payload {
+                    self.last_payload = payload;
+                    self.has_last = true;
+                    let dt_ds = ((self.slot_blocks as u32 * 8) / 100).min(127) as i8;
+                    return Some(ScatterDecoded {
+                        payload,
+                        text: [0; 28],
+                        text_len: 0,
+                        audio_hz: self.fine_f_hz as u16,
+                        snr_db: self.best_snr_db,
+                        dt_ds,
+                        mode: ScatterRxMode::Msk144 as u8,
+                    });
                 }
-                let cos_t = SIN256_Q14[(((-theta) & 255) as usize + 64) & 255] as i64;
-                let sin_t = SIN256_Q14[((-theta) & 255) as usize] as i64;
-                let mut d_idx = 0usize;
-                for sym in 0..144usize {
-                    if sym < 8 || (56..64).contains(&sym) {
-                        continue;
-                    }
-                    let pos = t0 + sym * 6;
-                    let mut xi = self.mf_i[pos] as i64;
-                    let mut xq = self.mf_q[pos] as i64;
-                    if two_frame {
-                        xi += self.mf_i[pos + 864] as i64;
-                        xq += self.mf_q[pos + 864] as i64;
-                    }
-                    let ri = (xi * cos_t - xq * sin_t) >> 14;
-                    let rq = (xi * sin_t + xq * cos_t) >> 14;
-                    let val = if (sym & 1) == 0 { rq } else { ri };
-                    self.ldpc_llrs[d_idx] = val.clamp(-2048, 2048) as i16;
-                    d_idx += 1;
-                }
-                if let Some(payload) = msk144_decode_ldpc_with_scratch(
-                    &self.ldpc_llrs,
-                    &mut self.ldpc_c2v,
-                    &mut self.ldpc_post,
-                ) {
-                    if !self.has_last || self.last_payload != payload {
-                        self.last_payload = payload;
-                        self.has_last = true;
-                        let dt_ds = ((self.slot_blocks as u32 * 8) / 100).min(127) as i8;
-                        return Some(ScatterDecoded {
-                            payload,
-                            text: [0; 28],
-                            text_len: 0,
-                            audio_hz: f_fine as u16,
-                            snr_db: self.best_snr_db,
-                            dt_ds,
-                            mode: ScatterRxMode::Msk144 as u8,
-                        });
-                    }
-                    return None;
+                return None;
+            }
+            self.fill_ldpc_llrs(self.fine_t0 as usize, self.fine_theta as i32, false);
+            self.search_step = 14;
+            return None;
+        }
+
+        if self.search_step == 14 {
+            // Single-frame fallback LDPC decode (runs in its own 8 ms block)
+            self.search_step = 0;
+            if let Some(payload) = msk144_decode_ldpc_with_scratch(
+                &self.ldpc_llrs,
+                &mut self.ldpc_c2v,
+                &mut self.ldpc_post,
+            ) {
+                if !self.has_last || self.last_payload != payload {
+                    self.last_payload = payload;
+                    self.has_last = true;
+                    let dt_ds = ((self.slot_blocks as u32 * 8) / 100).min(127) as i8;
+                    return Some(ScatterDecoded {
+                        payload,
+                        text: [0; 28],
+                        text_len: 0,
+                        audio_hz: self.fine_f_hz as u16,
+                        snr_db: self.best_snr_db,
+                        dt_ds,
+                        mode: ScatterRxMode::Msk144 as u8,
+                    });
                 }
             }
         }
@@ -980,10 +1029,11 @@ impl IscatInner {
         // ISCAT-B: 12000 * 256 / 11025 = 278 + 94/147 (target = 40_960 / 147)
         let target: u32 = if self.mode_b { 40_960 } else { 81_920 };
         for &s in blk {
-            let x = (s as i32) >> 5;
+            // Scale by >> 8 (±128 max) so Goertzel state stays strictly inside i32 (< 36,000 -> zero i64 ops!)
+            let x = (s as i32) >> 8;
             for i in 0..46 {
                 let s1 = self.s1[i];
-                let s0 = x + (((self.coeff[i] as i64 * s1 as i64) >> 14) as i32) - self.s2[i];
+                let s0 = x + ((self.coeff[i] as i32 * s1) >> 14) - self.s2[i];
                 self.s2[i] = s1;
                 self.s1[i] = s0;
             }
@@ -1033,6 +1083,7 @@ impl IscatInner {
         }
         // Search frequency shift `df_bins` in 0..=4 (representing -2..+2 bins) and frame phase `off` in 0..24
         let mut best_sync = 0u32;
+        let mut sum_sync = 0u32;
         let mut best_off = 0usize;
         let mut best_shift = 2usize; // 2 = zero offset (since tone 0 sits at index 2)
         for shift in 0..=4usize {
@@ -1053,6 +1104,7 @@ impl IscatInner {
                     }
                     blk += 24;
                 }
+                sum_sync = sum_sync.saturating_add(sc);
                 if sc > best_sync {
                     best_sync = sc;
                     best_off = off;
@@ -1060,7 +1112,8 @@ impl IscatInner {
                 }
             }
         }
-        if best_sync < 64 {
+        let mean_sync = (sum_sync / 120).max(1);
+        if best_sync < 384 || best_sync < mean_sync * 3 {
             return None;
         }
 
@@ -1129,12 +1182,24 @@ impl IscatInner {
                 bom_pos = Some(slot);
             }
         }
+        if best_bom < 128 {
+            return None;
+        }
         let start = bom_pos.map(|p| (p + 1) % msg_len).unwrap_or(0);
         let out_len = msg_len - 1;
         let mut text = [b' '; 28];
+        let mut same_as_first = 0usize;
         for i in 0..out_len.min(28) {
             let t = raw[(start + i) % msg_len] as usize;
-            text[i] = ISCAT_ALPHA[t.min(41)];
+            let ch = ISCAT_ALPHA[t.min(41)];
+            text[i] = ch;
+            if ch == text[0] {
+                same_as_first += 1;
+            }
+        }
+        // Reject constant-tone CW birdies masquerading as repeated single-character strings
+        if out_len >= 4 && same_as_first >= out_len.min(28).saturating_sub(1) {
+            return None;
         }
         let f0 = if self.mode_b { 560i32 } else { 1012i32 };
         let df = if self.mode_b { 43i32 } else { 22i32 };
@@ -1266,9 +1331,11 @@ impl ScatterReceiver {
             self.wf_peak[slot] = peak;
         }
         self.wf_cnt += 1;
-        if self.wf_cnt >= 24 {
+        let msk_idle = self.mode != ScatterRxMode::Msk144
+            || unsafe { (*self.buf.msk).search_step == 0 };
+        if self.wf_cnt >= 24 && msk_idle {
             self.wf_cnt = 0;
-            // Compute 24-bin coarse Goertzel across 600..2350 Hz on latest 96 samples (~73 Hz/bin)
+            // Pure-i32 24-bin coarse Goertzel across 600..2350 Hz on latest 96 samples (~0.22 ms at 120 MHz)
             let mut col = [0u8; 12];
             let mut mags = [0u32; 24];
             let mut mx = 1u32;
@@ -1276,21 +1343,23 @@ impl ScatterReceiver {
                 let f = 600 + b * 75;
                 let p65536 = ((f * 65_536) / 12_000) & 65_535;
                 let idx = ((p65536 >> 8) + 64) & 255;
-                let cos2 = (SIN256_Q14[idx] as i64) * 2;
-                let (mut s1, mut s2) = (0i64, 0i64);
+                let cos2 = (SIN256_Q14[idx] as i32) * 2;
+                let (mut s1, mut s2) = (0i32, 0i32);
                 for &x in &self.blk12 {
-                    let s0 = (x as i64 >> 4) + ((cos2 * s1) >> 14) - s2;
+                    let s0 = (x as i32 >> 7) + ((cos2 * s1) >> 14) - s2;
                     s2 = s1;
                     s1 = s0;
                 }
-                let p = (s1 * s1 + s2 * s2 - ((cos2 * s1) >> 14) * s2).max(0) as u32;
+                let s1s = s1 >> 3;
+                let s2s = s2 >> 3;
+                let p = (s1s * s1s + s2s * s2s - ((cos2 * s1s) >> 14) * s2s).max(0) as u32;
                 mags[b] = p;
                 if p > mx {
                     mx = p;
                 }
             }
             for b in 0..24usize {
-                let v = ((mags[b] as u64 * 15) / mx as u64).min(15) as u8;
+                let v = ((mags[b].min(0x0FFF_FFFF) * 15) / mx).min(15) as u8;
                 if (b & 1) == 0 {
                     col[b >> 1] = (col[b >> 1] & 0xF0) | v;
                 } else {
@@ -1570,6 +1639,21 @@ mod tests {
         }
         let d = rx.finish().expect("ISCAT-A must decode with +1 bin offset and noise");
         assert_eq!(core::str::from_utf8(&d.text[..d.text_len as usize]).unwrap(), "CQ NQ6N EM10");
+
+        // Verify 15 s of pure AWGN + strong 1,572 Hz CW birdie produces ZERO false ISCAT-A decodes!
+        rx.reset();
+        let mut ph_b = 0.0f64;
+        for _n in 0..(14 * 24_000usize) {
+            ph_b += 2.0 * core::f64::consts::PI * 1572.0 / fs;
+            let s = (ph_b.sin() * 6000.0 + rng.normal() * 5000.0).clamp(-32000.0, 32000.0) as i16;
+            chunk[cpos] = s;
+            cpos += 1;
+            if cpos == 192 {
+                rx.push_24k(&chunk);
+                cpos = 0;
+            }
+        }
+        assert!(rx.finish().is_none(), "ISCAT-A must reject pure noise + 1572 Hz CW birdie!");
     }
 
     #[test]

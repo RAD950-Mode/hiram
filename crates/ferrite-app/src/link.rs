@@ -751,7 +751,7 @@ impl Session {
                     let flea = (*pf & 0x80) != 0;
                     if !flea && self.by != crate::remote::BY_CABLE && !self.trusted {
                         Status::Refused
-                    } else if *mode > 6 || !(18_000_000..=520_000_000).contains(&freq_hz) {
+                    } else if *mode > 10 || !(18_000_000..=520_000_000).contains(&freq_hz) {
                         Status::BadArg
                     } else {
                         self.set_aux_dig(freq_hz, *mode, *pf, *m0, u16::from_le_bytes([*p0, *p1]), rest);
