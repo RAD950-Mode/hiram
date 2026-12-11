@@ -202,13 +202,16 @@ impl Radio {
             RadioCmd::Bfo { freq, on } => self.bfo_cmd(freq, on).await,
             #[cfg(feature = "tx")]
             RadioCmd::SubHzTx { freq, m, gain_flea, pa } => self.subhz_tx(freq, m, gain_flea, pa).await,
+            #[cfg(feature = "tx")]
+            RadioCmd::AuxDigTx { freq, power_flea, mode, m0 } => self.aux_dig_tx(freq, power_flea, mode, m0).await,
             #[cfg(not(feature = "tx"))]
             RadioCmd::Rad950Tx { .. }
             | RadioCmd::Ft8Tx { .. }
             | RadioCmd::WsprTx { .. }
             | RadioCmd::HfSelfCal { .. }
             | RadioCmd::Bfo { .. }
-            | RadioCmd::SubHzTx { .. } => {}
+            | RadioCmd::SubHzTx { .. }
+            | RadioCmd::AuxDigTx { .. } => {}
             RadioCmd::Rad950Abort => self.rad950_abort().await,
             RadioCmd::Rad950Monitor(on) => self.rad950_monitor(on),
             RadioCmd::RtcwRx { dial, rx_corr_hz, bw_on } => {

@@ -130,7 +130,15 @@ fn step_rad950_band(app: &mut App, delta: i32) {
         let _ = uwrite!(sub, "{} ", band_label(dial));
         push_khz3(&mut sub, dial);
         let _ = uwrite!(sub, " MHz");
-        let title: &[u8] = if wspr { b"WSPR band" } else if ft8 { b"FT8 band" } else { b"RAD950 band" };
+        let title: &[u8] = if wspr {
+            b"WSPR band"
+        } else if app.rad950_js8_mode() {
+            b"JS8 band"
+        } else if ft8 {
+            b"FT8 band"
+        } else {
+            b"RAD950 band"
+        };
         app.show_toast(title, sub.as_bytes(), false);
     }
 }
@@ -149,10 +157,16 @@ fn cycle_hf_mode(app: &mut App) {
         } else if !h.ft8_mode && !h.wspr_mode && h.profile.mode60 {
             h.profile.mode60 = false;
             h.ft8_mode = true;
+            h.ft8.js8_mode = false;
             need_retune = true;
             b"FT8 (15s GFSK)"
+        } else if h.ft8_mode && !h.ft8.js8_mode {
+            h.ft8.js8_mode = true;
+            need_retune = true;
+            b"JS8 (15s Chat)"
         } else if h.ft8_mode {
             h.ft8_mode = false;
+            h.ft8.js8_mode = false;
             h.wspr_mode = true;
             need_retune = true;
             b"WSPR (2m 4-FSK)"
@@ -493,9 +507,10 @@ impl View for Rad950Scr {
 
     fn title(self, app: &App, b: &mut Buf<10>) {
         let ft8 = app.rad950_ft8_mode();
+        let js8 = app.rad950_js8_mode();
         let wspr = app.rad950_wspr_mode();
         let t: &[u8] = match self.page {
-            PAGE_ACTIVE => if wspr { b"WSPR TX" } else if ft8 { b"FT8 QSO" } else { b"RAD QSO" },
+            PAGE_ACTIVE => if wspr { b"WSPR TX" } else if js8 { b"JS8 TX" } else if ft8 { b"FT8 QSO" } else { b"RAD QSO" },
             PAGE_SETUP => b"RAD SET",
             PAGE_LOG | PAGE_LOG_DETAIL => b"RAD LOG",
             PAGE_STATS => b"RAD STAT",
@@ -505,11 +520,11 @@ impl View for Rad950Scr {
             PAGE_CHAT_PICK => b"PICK",
             PAGE_CHAT_PREVIEW => b"SEND",
             PAGE_CHAT_MORE => b"MORE",
-            PAGE_DISTRESS => if ft8 { b"FT8 SOS" } else { b"DISTRESS" },
-            PAGE_OPERATE_MENU => if wspr { b"WSPR MENU" } else if ft8 { b"FT8 MENU" } else { b"RAD MENU" },
+            PAGE_DISTRESS => if js8 { b"JS8 SOS" } else if ft8 { b"FT8 SOS" } else { b"DISTRESS" },
+            PAGE_OPERATE_MENU => if wspr { b"WSPR MENU" } else if js8 { b"JS8 MENU" } else if ft8 { b"FT8 MENU" } else { b"RAD MENU" },
             PAGE_RENDEZVOUS => b"RENDEZV",
             PAGE_WWV_SYNC => b"WWV SYNC",
-            _ => if wspr { b"WSPR" } else if ft8 { b"FT8" } else { b"RAD950" },
+            _ => if wspr { b"WSPR" } else if js8 { b"JS8" } else if ft8 { b"FT8" } else { b"RAD950" },
         };
         b.set(t);
     }

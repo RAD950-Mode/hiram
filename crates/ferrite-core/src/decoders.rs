@@ -596,12 +596,18 @@ impl Decoder {
     /// Finish the current 15 s FT8 slot, write decoded messages into `out`, and reset for the next slot.
     #[inline(never)]
     pub fn ft8_finish(&mut self, out: &mut [uft8::Decoded; uft8::MAX_DECODED]) -> (usize, u16) {
+        self.ft8_finish_mode(out, false)
+    }
+
+    /// Finish the current 15 s FT8 (`js8 = false`) or JS8Call Normal (`js8 = true`) slot and reset.
+    #[inline(never)]
+    pub fn ft8_finish_mode(&mut self, out: &mut [uft8::Decoded; uft8::MAX_DECODED], js8: bool) -> (usize, u16) {
         if self.kind != DecoderKind::Ft8 {
             return (0, 0);
         }
         let d = unsafe { &mut *self.inner.ft8 };
         let rows = d.rows_captured();
-        let n = d.finish_slot(out);
+        let n = d.finish_slot_mode(out, js8);
         d.reset();
         (n, rows)
     }
@@ -643,6 +649,15 @@ impl Decoder {
         let res = d.finish();
         d.reset();
         res
+    }
+
+    /// Latest stable single-block `ToneCal` frequency in tenths of Hz (for live WWV/CHU ionospheric Doppler).
+    pub fn tone_cal_live_dhz(&self) -> u16 {
+        if self.kind == DecoderKind::ToneCal {
+            unsafe { (*self.inner.tone_cal).last_freq_dhz() }
+        } else {
+            0
+        }
     }
 
     pub fn sstv() -> Self {

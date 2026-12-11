@@ -709,6 +709,23 @@ fn step_phased_iq(
             pa,
         });
     }
+    #[cfg(feature = "tx")]
+    if let Some(req) = ports.take_aux_dig_tx() {
+        stage_aux_dig_tx(app, req);
+    }
+    if let Some(f_hz) = ports.take_hf_prealign() {
+        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::HfSelfCal { freq: f_hz / 10 });
+    }
+    if let Some(drift) = ports.take_wspr_drift() {
+        crate::chan::WSPR_DRIFT_MHPM.store(drift, Relaxed);
+    }
+    if let Some(on) = ports.take_tone_cal() {
+        if on {
+            crate::chan::TONE_CAL_LIVE_DHZ.store(0, Relaxed);
+        }
+        let kind = if on { ferrite_core::msg::DecoderKind::ToneCal } else { ferrite_core::msg::DecoderKind::Off };
+        let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Decoder(kind));
+    }
     {
         let s0 = crate::chan::BFO_STAT0.load(Relaxed);
         let s1 = crate::chan::BFO_STAT1.load(Relaxed);
@@ -721,6 +738,10 @@ fn step_phased_iq(
             ((s1 >> 16) & 0xFF) as u8,
             ((s1 >> 24) & 0xFF) as u8,
         ];
+        let sl = crate::chan::REG40_SLOPE_1E4.load(Relaxed).to_le_bytes();
+        let td = crate::chan::TONE_CAL_LIVE_DHZ.load(Relaxed).to_le_bytes();
+        let wd = crate::chan::WSPR_DRIFT_MHPM.load(Relaxed).to_le_bytes();
+        app.phased.cal_stat = [sl[0], sl[1], td[0], td[1], wd[0], wd[1]];
     }
     if *phased_port == Some(Port::Bt) && !ports.bt_connected(app, now_ms()) {
         let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz: 0, rate_hz: 0, on: false });
@@ -756,6 +777,75 @@ fn step_phased_iq(
         }
         app.phased.iq_rms = super::dsp::PHASED_RMS.load(Relaxed);
         app.phased.drops = super::dsp::PHASED_DROPS.load(Relaxed).min(u16::MAX as u32) as u16;
+    }
+}
+
+/// Out-of-line auxiliary digital TX encoder writing directly into static `chan::AUX_DIG_BUF` (zero stack bloat).
+#[cfg(feature = "tx")]
+#[inline(never)]
+fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
+    if req.freq_hz == 0 {
+        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::AuxDigTx {
+            freq: 0,
+            power_flea: 0,
+            mode: 0,
+            m0: 0,
+        });
+        return;
+    }
+    let text = &req.text[..(req.text_len as usize).min(32)];
+    let ok = crate::chan::AUX_DIG_BUF.lock(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.ready = false;
+        buf.len = 0;
+        buf.param = req.param;
+        match req.mode {
+            0 => buf.len = ferrite_core::uft8::encode_varicode(text, &mut buf.data) as u16,
+            1 => {
+                let pl = ferrite_core::uft8::pack_free_text(text);
+                let tones = ferrite_core::uft8::encode_ft4_tones(&pl);
+                buf.data[..tones.len()].copy_from_slice(&tones);
+                buf.len = tones.len() as u16;
+            }
+            2 => buf.len = ferrite_core::uft8::encode_fmhell_pixels(text, &mut buf.data) as u16,
+            3 => buf.len = ferrite_core::uft8::encode_rtty_halfbits(text, &mut buf.data) as u16,
+            4 => {
+                buf.len = ferrite_core::uft8::encode_qrss_dfcw(text, &mut buf.data) as u16;
+                if buf.param == 0 {
+                    buf.param = 3;
+                }
+            }
+            5 => {
+                buf.data[0] = text.first().copied().unwrap_or(0);
+                buf.len = 1;
+                if buf.param == 0 {
+                    buf.param = 4_000;
+                }
+            }
+            _ => {}
+        }
+        buf.ready = buf.len > 0;
+        buf.ready
+    });
+    if ok {
+        let f10 = req.freq_hz / 10;
+        let flea = (req.power_flea & 0x80) != 0;
+        if !flea {
+            let region = app.settings().region;
+            let extend = app.settings().extend_tx;
+            let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::TxPlan {
+                tx: f10,
+                region,
+                extend,
+                confirmed: false,
+            });
+        }
+        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::AuxDigTx {
+            freq: f10,
+            power_flea: req.power_flea,
+            mode: req.mode,
+            m0: req.m0,
+        });
     }
 }
 
@@ -2568,7 +2658,8 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     if app.rad950_take_ft8_finish() {
         // Renew the MODE-3 lease right before synchronous DSP decode so the ~600 ms decode never trips WINDOW_MS.
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
-        let _ = crate::chan::DSP.try_send(DspCmd::Ft8Finish);
+        let cmd = if app.rad950_js8_mode() { DspCmd::Js8Finish } else { DspCmd::Ft8Finish };
+        let _ = crate::chan::DSP.try_send(cmd);
     }
     if app.rad950_take_wspr_reset() {
         let _ = crate::chan::DSP.try_send(DspCmd::WsprReset);

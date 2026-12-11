@@ -5,7 +5,8 @@
 //! Strictly `<= 21,864 B` so it fits inside Ferrite's shared `Decoder` union with zero extra RAM.
 
 use core::mem::ManuallyDrop;
-use crate::ldpc::{decode_bp, decode_osd, encode_tones, BpScratch, OsdScratch, N_BITS, N_SYMBOLS};
+use crate::js8_psk::{encode_js8_tones, JS8_COSTAS_A, JS8_COSTAS_B, JS8_COSTAS_C};
+use crate::ldpc::{decode_bp_mode, decode_osd_mode, encode_tones, BpScratch, OsdScratch, N_BITS, N_SYMBOLS};
 use crate::tables::{COSTAS, POLY_24K_TO_6K4};
 use udsp::fft::{cfft, real_power};
 use udsp::log::log2_q8;
@@ -331,12 +332,17 @@ impl Ft8Receiver {
 
     /// Costas 3x7 sync score at `(start_row, f0_bin)`, returning `(best_score, is_half_bin)`
     /// so signals sitting halfway between FFT bins (`+3.125 Hz`) are detected at full sensitivity.
-    fn costas_score(&self, start_row: usize, f0: usize) -> (i32, bool) {
+    fn costas_score(&self, start_row: usize, f0: usize, js8: bool) -> (i32, bool) {
         let mut s0 = 0i32;
         let mut s_half = 0i32;
         let can_half = f0 + 8 < N_BINS;
-        for &blk in &[0usize, 36, 72] {
-            for (k, &tone) in COSTAS.iter().enumerate() {
+        let blocks: [(usize, &[u8; 7]); 3] = if js8 {
+            [(0, &JS8_COSTAS_A), (36, &JS8_COSTAS_B), (72, &JS8_COSTAS_C)]
+        } else {
+            [(0, &COSTAS), (36, &COSTAS), (72, &COSTAS)]
+        };
+        for &(blk, pat) in &blocks {
+            for (k, &tone) in pat.iter().enumerate() {
                 let r = start_row + (blk + k) * 2;
                 if r >= N_ROWS {
                     return (i32::MIN, false);
@@ -400,7 +406,7 @@ impl Ft8Receiver {
 
     /// Extract MAD-normalized 174-bit soft LLRs (`positive => bit 0`, `negative => bit 1`) into `self.llr`
     /// for candidate `(start_row, f0)` with optional `+0.5` bin (`+3.125 Hz`) interpolation.
-    fn extract_llrs(&mut self, start_row: usize, f0: usize, half_bin: bool) {
+    fn extract_llrs(&mut self, start_row: usize, f0: usize, half_bin: bool, js8: bool) {
         let mut sum_abs = 0i32;
         let mut data_sym = 0usize;
 
@@ -435,12 +441,18 @@ impl Ft8Receiver {
         for i in 0..N_BITS {
             self.llr[i] = ((self.llr[i] as i32 * (28 * N_BITS as i32)) / den).clamp(-100, 100) as i8;
         }
+        // In JS8Call (75 payload + 12 CRC = 87 bits inside 91-bit LDPC), bits 87..91 are known 0!
+        if js8 {
+            for i in 87..91 {
+                self.llr[i] = 100;
+            }
+        }
     }
 
     /// Attenuate a decoded signal's 79-symbol tone footprint in `wf` (Successive Interference Cancellation)
     /// so weaker overlapping/adjacent signals pop cleanly out on Pass 2.
-    fn subtract_signal(&mut self, start_row: usize, f0: usize, half_bin: bool, payload: &[u8; 10]) {
-        let tones = encode_tones(payload);
+    fn subtract_signal(&mut self, start_row: usize, f0: usize, half_bin: bool, payload: &[u8; 10], js8: bool) {
+        let tones = if js8 { encode_js8_tones(payload) } else { encode_tones(payload) };
         for (k, &tone) in tones.iter().enumerate() {
             let r = start_row + k * 2;
             let b = f0 + tone as usize;
@@ -456,7 +468,7 @@ impl Ft8Receiver {
     }
 
     /// Run one Costas + LDPC(BP + OSD-1/2) decode pass, appending unique messages to `out`.
-    fn decode_pass(&mut self, max_start: usize, out: &mut [Decoded; MAX_DECODED], n_out: &mut usize, max_cand: usize, osd_limit: usize) -> usize {
+    fn decode_pass(&mut self, max_start: usize, out: &mut [Decoded; MAX_DECODED], n_out: &mut usize, max_cand: usize, osd_limit: usize, js8: bool) -> usize {
         const CAP_CAND: usize = 12;
         let max_cand = max_cand.min(CAP_CAND);
         let mut best: [(i32, u8, u16, bool); CAP_CAND] = [(i32::MIN, 0, 0, false); CAP_CAND];
@@ -464,7 +476,7 @@ impl Ft8Receiver {
 
         for start_row in 0..=max_start {
             for f0 in 0..=(N_BINS - 8) {
-                let (score, is_half) = self.costas_score(start_row, f0);
+                let (score, is_half) = self.costas_score(start_row, f0, js8);
                 if score <= 0 || (n_best == max_cand && score <= best[max_cand - 1].0) {
                     continue;
                 }
@@ -513,15 +525,15 @@ impl Ft8Receiver {
             };
             let max_try = if cand_i < 4 { 3 } else { 1 };
             for &(try_f0, try_half) in &attempts[..max_try] {
-                self.extract_llrs(start_row as usize, try_f0, try_half);
+                self.extract_llrs(start_row as usize, try_f0, try_half, js8);
                 let llr = &self.llr;
                 let bp = unsafe { &mut *self.scratch.bp };
-                let r = decode_bp(llr, bp, 18);
+                let r = decode_bp_mode(llr, bp, 18, js8);
                 let r = if r.is_some() {
                     r
                 } else if cand_i < osd_limit && bp.best_errs() <= 26 {
                     let osd = unsafe { &mut *self.pcm_osd.osd };
-                    decode_osd(bp.best_post(), llr, osd)
+                    decode_osd_mode(bp.best_post(), llr, osd, js8)
                 } else {
                     None
                 };
@@ -535,7 +547,7 @@ impl Ft8Receiver {
             if let Some(a91) = decoded_a91 {
                 let mut payload = [0u8; 10];
                 payload.copy_from_slice(&a91[..10]);
-                payload[9] &= 0xF8;
+                payload[9] &= if js8 { 0xE0 } else { 0xF8 };
                 if out[..*n_out].iter().any(|d| d.payload == payload) {
                     continue;
                 }
@@ -545,26 +557,32 @@ impl Ft8Receiver {
                 out[*n_out] = Decoded { payload, audio_hz, dt_ds, snr_db };
                 *n_out += 1;
                 added += 1;
-                self.subtract_signal(start_row as usize, hit_f0, half_hit, &payload);
+                self.subtract_signal(start_row as usize, hit_f0, half_hit, &payload, js8);
             }
         }
         added
     }
 
-    /// Run end-of-slot 2-pass Costas + LDPC(BP + OSD-1/2) + SIC decoding, writing up to
-    /// `MAX_DECODED` unique messages into `out` and returning the count.
+    /// Run end-of-slot 2-pass Costas + LDPC(BP + OSD-1/2) + SIC decoding (FT8 mode).
     #[inline(never)]
     pub fn finish_slot(&mut self, out: &mut [Decoded; MAX_DECODED]) -> usize {
+        self.finish_slot_mode(out, false)
+    }
+
+    /// Run end-of-slot 2-pass Costas + LDPC(BP + OSD-1/2) + SIC decoding for FT8 (`js8 = false`)
+    /// or JS8Call Normal (`js8 = true`, authentic JS8 v2 Costas + CRC-12).
+    #[inline(never)]
+    pub fn finish_slot_mode(&mut self, out: &mut [Decoded; MAX_DECODED], js8: bool) -> usize {
         let captured = self.rows as usize;
         if captured < 157 {
             return 0;
         }
         let max_start = captured - 157;
         let mut n_out = 0usize;
-        let added1 = self.decode_pass(max_start, out, &mut n_out, 10, 4);
+        let added1 = self.decode_pass(max_start, out, &mut n_out, 10, 4, js8);
         // Pass 2 (SIC): if Pass 1 decoded and subtracted any strong signals, re-scan for hidden weaker ones!
         if added1 > 0 && n_out < MAX_DECODED {
-            let _ = self.decode_pass(max_start, out, &mut n_out, 4, 2);
+            let _ = self.decode_pass(max_start, out, &mut n_out, 4, 2, js8);
         }
         // Clear `pcm_osd` back to clean PCM zeros for the next slot's streaming capture.
         unsafe { self.pcm_osd.pcm.fill(0) };

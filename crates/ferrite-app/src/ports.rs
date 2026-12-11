@@ -435,6 +435,26 @@ impl Ports {
         self.links[1].take_subhz_tx().or_else(|| self.links[0].take_subhz_tx())
     }
 
+    /// Pending unified auxiliary digital TX request (`PHASED_IQ` subcmd 9).
+    pub fn take_aux_dig_tx(&mut self) -> Option<link::AuxDigReq> {
+        self.links[1].take_aux_dig_tx().or_else(|| self.links[0].take_aux_dig_tx())
+    }
+
+    /// Pending PA-off HF leakage pre-align pulse request (`PHASED_IQ` subcmd 10).
+    pub fn take_hf_prealign(&mut self) -> Option<u32> {
+        self.links[1].take_hf_prealign().or_else(|| self.links[0].take_hf_prealign())
+    }
+
+    /// Pending WSPR PA thermal drift pre-compensation slope write (`PHASED_IQ` subcmd 11).
+    pub fn take_wspr_drift(&mut self) -> Option<i16> {
+        self.links[1].take_wspr_drift().or_else(|| self.links[0].take_wspr_drift())
+    }
+
+    /// Pending on-radio `ToneCal` live Doppler toggle (`PHASED_IQ` subcmd 12).
+    pub fn take_tone_cal(&mut self) -> Option<bool> {
+        self.links[1].take_tone_cal().or_else(|| self.links[0].take_tone_cal())
+    }
+
     /// Push one 74-byte phased-array `IqPacket` as a Ferrite Link `EVENT` frame (`[0x67, ...74 B]`)
     /// on `port` (honoring LZ compression if active on that port).
     #[inline(never)]

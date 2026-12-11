@@ -2476,6 +2476,10 @@ impl App {
         self.rad950d.as_ref().is_some_and(|h| h.ft8_mode)
     }
 
+    pub fn rad950_js8_mode(&self) -> bool {
+        self.rad950d.as_ref().is_some_and(|h| h.ft8_mode && h.ft8.js8_mode)
+    }
+
     /// Whether clean-room WSPR-2 (2-minute 4-FSK) mode is currently selected.
     pub fn rad950_wspr_mode(&self) -> bool {
         self.rad950d.as_ref().is_some_and(|h| h.wspr_mode)

@@ -100,7 +100,7 @@ impl OsdScratch {
 }
 
 #[inline]
-fn cw_extract_a91(cw: &[u32; 6]) -> Option<[u8; 12]> {
+fn cw_extract_a91(cw: &[u32; 6], js8: bool) -> Option<[u8; 12]> {
     let w2 = cw[2] & 0xFFFF_FFE0;
     if (cw[0] | cw[1] | w2) == 0 {
         return None;
@@ -109,7 +109,12 @@ fn cw_extract_a91(cw: &[u32; 6]) -> Option<[u8; 12]> {
     a91[0..4].copy_from_slice(&cw[0].to_be_bytes());
     a91[4..8].copy_from_slice(&cw[1].to_be_bytes());
     a91[8..12].copy_from_slice(&w2.to_be_bytes());
-    check_crc(&a91).then_some(a91)
+    let ok = if js8 {
+        crate::js8_psk::js8_check_crc12(&a91)
+    } else {
+        check_crc(&a91)
+    };
+    ok.then_some(a91)
 }
 
 #[inline]
@@ -137,6 +142,11 @@ fn cw_non_mrb_metric(cw: &[u32; 6], llr: &[i8; N_BITS], is_mrb: &[bool; N_BITS])
 /// a CRC-14-valid codeword with strictly low channel-LLR correlation distance.
 #[inline(never)]
 pub fn decode_osd(post: &[i16; N_BITS], llr: &[i8; N_BITS], osd: &mut OsdScratch) -> Option<[u8; 12]> {
+    decode_osd_mode(post, llr, osd, false)
+}
+
+#[inline(never)]
+pub fn decode_osd_mode(post: &[i16; N_BITS], llr: &[i8; N_BITS], osd: &mut OsdScratch, js8: bool) -> Option<[u8; 12]> {
     // 1. Sort bit indices 0..174 in descending order of combined reliability `|post[v]| + |llr[v]|/2`.
     let mut perm = [0u8; N_BITS];
     let mut rel = [0u16; N_BITS];
@@ -247,7 +257,7 @@ pub fn decode_osd(post: &[i16; N_BITS], llr: &[i8; N_BITS], osd: &mut OsdScratch
     let mut best_a91: Option<[u8; 12]> = None;
 
     // Order-0 check
-    if let Some(a91) = cw_extract_a91(&cw0) {
+    if let Some(a91) = cw_extract_a91(&cw0, js8) {
         let (d, errs) = cw_non_mrb_metric(&cw0, llr, &is_mrb);
         if errs <= MAX_NON_MRB_ERRS && d < best_dist {
             best_dist = d;
@@ -261,7 +271,7 @@ pub fn decode_osd(post: &[i16; N_BITS], llr: &[i8; N_BITS], osd: &mut OsdScratch
         for k in 0..6 {
             cw[k] ^= osd.g[i][k];
         }
-        if let Some(a91) = cw_extract_a91(&cw) {
+        if let Some(a91) = cw_extract_a91(&cw, js8) {
             let (d, errs) = cw_non_mrb_metric(&cw, llr, &is_mrb);
             if errs <= MAX_NON_MRB_ERRS && d < best_dist {
                 best_dist = d;
@@ -283,7 +293,7 @@ pub fn decode_osd(post: &[i16; N_BITS], llr: &[i8; N_BITS], osd: &mut OsdScratch
                 for k in 0..6 {
                     cw2[k] ^= osd.g[j][k];
                 }
-                if let Some(a91) = cw_extract_a91(&cw2) {
+                if let Some(a91) = cw_extract_a91(&cw2, js8) {
                     let (d, errs) = cw_non_mrb_metric(&cw2, llr, &is_mrb);
                     if errs <= MAX_NON_MRB_ERRS && d < best_dist {
                         best_dist = d;
@@ -297,8 +307,8 @@ pub fn decode_osd(post: &[i16; N_BITS], llr: &[i8; N_BITS], osd: &mut OsdScratch
     best_a91
 }
 
-/// Count unsatisfied parity checks (0..=83) and extract verified `a91` when syndrome == 0 and CRC-14 passes.
-fn check_syndrome_and_extract(post: &[i16; N_BITS]) -> (u8, Option<[u8; 12]>) {
+/// Count unsatisfied parity checks (0..=83) and extract verified `a91` when syndrome == 0 and CRC passes.
+fn check_syndrome_and_extract(post: &[i16; N_BITS], js8: bool) -> (u8, Option<[u8; 12]>) {
     let mut errs = 0u8;
     for row in &LDPC_NM {
         let mut parity = 0u8;
@@ -323,21 +333,29 @@ fn check_syndrome_and_extract(post: &[i16; N_BITS]) -> (u8, Option<[u8; 12]>) {
     if !any_one {
         return (0, None);
     }
-    (0, check_crc(&a91).then_some(a91))
+    let ok = if js8 {
+        crate::js8_psk::js8_check_crc12(&a91)
+    } else {
+        check_crc(&a91)
+    };
+    (0, ok.then_some(a91))
 }
 
 /// Decode 174 channel LLRs (`positive => bit 0`, `negative => bit 1`) via scaled min-sum BP.
-/// Returns the 91-bit payload+CRC (MSB-first, verified by both zero LDPC syndrome and CRC-14)
-/// and stores the lowest-syndrome posterior snapshot in `scratch.best_post` for OSD fallback.
 #[inline(never)]
 pub fn decode_bp(llr: &[i8; N_BITS], scratch: &mut BpScratch, max_iters: usize) -> Option<[u8; 12]> {
+    decode_bp_mode(llr, scratch, max_iters, false)
+}
+
+#[inline(never)]
+pub fn decode_bp_mode(llr: &[i8; N_BITS], scratch: &mut BpScratch, max_iters: usize, js8: bool) -> Option<[u8; 12]> {
     for v in 0..N_BITS {
         let x = llr[v];
         scratch.post[v] = x as i16;
         scratch.best_post[v] = x as i16;
         scratch.v2c[v] = [x; 3];
     }
-    let (mut best_errs, init_a91) = check_syndrome_and_extract(&scratch.post);
+    let (mut best_errs, init_a91) = check_syndrome_and_extract(&scratch.post, js8);
     scratch.best_errs = best_errs;
     if init_a91.is_some() {
         return init_a91;
@@ -419,7 +437,7 @@ pub fn decode_bp(llr: &[i8; N_BITS], scratch: &mut BpScratch, max_iters: usize) 
             scratch.v2c[v][2] = (total - inc[2]).clamp(-120, 120) as i8;
         }
 
-        let (errs, a91) = check_syndrome_and_extract(&scratch.post);
+        let (errs, a91) = check_syndrome_and_extract(&scratch.post, js8);
         if a91.is_some() {
             return a91;
         }

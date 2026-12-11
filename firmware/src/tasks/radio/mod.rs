@@ -607,6 +607,8 @@ struct Tx {
     test_playing: bool,
     /// TMR5 BK4829 tone/PLL step run (`afsk-bk` in bench builds, RAD950 live TX in `tx` builds).
     bk: Option<afskbk::BkRun>,
+    /// Streaming Hilbert FIR Polar EER SSB modulator (`AUX_POLAR_SSB`, 48 B).
+    polar_ssb: ferrite_core::uft8::PolarSsbMod,
     /// TERM-34 `txtest suite` while it runs (`suite`).
     #[cfg(feature = "bench")]
     suite: Option<suite::SuiteRun>,
@@ -1007,6 +1009,7 @@ fn init_radio(bus: I2c) -> &'static mut Radio {
             #[cfg(feature = "bench")]
             test_playing: false,
             bk: None,
+            polar_ssb: ferrite_core::uft8::PolarSsbMod::new(true),
             #[cfg(feature = "bench")]
             suite: None,
         },
@@ -1166,7 +1169,11 @@ pub async fn task() {
                 match _ev {
                     TestEv::Edge => {
                         if r.afsk_bk_edge() {
-                            r.rad950_tx_finish(true).await;
+                            if r.aux_dig_active_flea().is_some() {
+                                r.aux_dig_tx_finish(true).await;
+                            } else {
+                                r.rad950_tx_finish(true).await;
+                            }
                         }
                     }
                     #[cfg(feature = "bench")]

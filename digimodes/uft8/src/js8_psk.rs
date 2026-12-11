@@ -195,10 +195,15 @@ impl Js8Speed {
     }
 }
 
-/// Authentic JS8Call v2 Costas arrays (A, B, C) used for frame-type identification & sync.
-pub const JS8_COSTAS_A: [u8; 7] = [4, 2, 5, 6, 1, 3, 0];
-pub const JS8_COSTAS_B: [u8; 7] = [4, 2, 5, 6, 1, 3, 0];
-pub const JS8_COSTAS_C: [u8; 7] = [4, 2, 5, 6, 1, 3, 0];
+/// Authentic JS8Call v2 Normal/Fast/Turbo Costas arrays (A, B, C) for sync & frame lock.
+pub const JS8_COSTAS_A: [u8; 7] = [0, 6, 2, 3, 5, 4, 1];
+pub const JS8_COSTAS_B: [u8; 7] = [1, 5, 0, 2, 3, 6, 4];
+pub const JS8_COSTAS_C: [u8; 7] = [2, 5, 0, 6, 4, 1, 3];
+
+/// JS8Call frame-type flags in the 3-bit header.
+pub const JS8_FLAG_FIRST: u8 = 0x04;
+pub const JS8_FLAG_LAST: u8 = 0x02;
+pub const JS8_FLAG_DATA: u8 = 0x01;
 
 /// JS8Call 12-bit CRC (`0xC06` polynomial, matching JS8Call `CRC12` over 75 payload bits + 12 zero bits).
 pub fn js8_crc12(bits75: &[u8; 10]) -> u16 {
@@ -216,6 +221,52 @@ pub fn js8_crc12(bits75: &[u8; 10]) -> u16 {
         }
     }
     rem & 0x0FFF
+}
+
+/// Verify a 91-bit LDPC message (`a91[0..12]`, MSB-first) against JS8Call's 12-bit `0xC06` CRC
+/// and 4-bit zero padding (`bits 87..91 == 0`).
+pub fn js8_check_crc12(a91: &[u8; 12]) -> bool {
+    // Bits 87..91 live in `a91[10]` bit 0 and `a91[11]` bits 7..5
+    if (a91[10] & 0x01) != 0 || (a91[11] & 0xE0) != 0 {
+        return false;
+    }
+    let mut bits75 = [0u8; 10];
+    bits75.copy_from_slice(&a91[..10]);
+    bits75[9] &= 0xE0;
+    let want = js8_crc12(&bits75);
+    let mut got: u16 = 0;
+    for i in 0..12usize {
+        let bit = 75 + i;
+        let b = ((a91[bit >> 3] >> (7 - (bit & 7))) & 1) as u16;
+        got = (got << 1) | b;
+    }
+    got == want
+}
+
+/// Split up to 36 chars of JS8Call text into 1..=3 chained 75-bit frames with `FIRST`/`LAST` flags.
+pub fn encode_js8_message(text: &[u8], out_frames: &mut [[u8; 10]; 3]) -> usize {
+    let trimmed = {
+        let mut end = text.len().min(36);
+        while end > 0 && text[end - 1] == b' ' {
+            end -= 1;
+        }
+        &text[..end]
+    };
+    let n = trimmed.len().div_ceil(12).clamp(1, 3);
+    for (idx, frame) in out_frames.iter_mut().enumerate().take(n) {
+        let lo = idx * 12;
+        let hi = (lo + 12).min(trimmed.len());
+        let mut flags = JS8_FLAG_DATA;
+        if idx == 0 {
+            flags |= JS8_FLAG_FIRST;
+        }
+        if idx + 1 == n {
+            flags |= JS8_FLAG_LAST;
+        }
+        let slice = if lo < hi { &trimmed[lo..hi] } else { &[][..] };
+        *frame = pack_js8_frame(slice, flags);
+    }
+    n
 }
 
 /// 6-bit JS8Call free-text alphabet (up to 12 chars = 72 bits + 3 frame flags = 75 bits per frame).
@@ -299,9 +350,158 @@ pub fn encode_js8_tones(bits75: &[u8; 10]) -> [u8; N_SYMBOLS] {
     tones
 }
 
+// ---------------------------------------------------------------------------
+// Experimental Polar EER SSB Voice Modulator (Hilbert FIR -> DAC2 + REG_40)
+// ---------------------------------------------------------------------------
+
+/// 15-tap odd-symmetric Hann-windowed Hilbert FIR at `fs = 8 kHz` (`300..3000 Hz` speech passband).
+/// Only the 4 non-zero positive odd taps `h[1], h[3], h[5], h[7]` are stored (`h[-k] = -h[k]`, Q15).
+const HILBERT_ODD_Q15: [i32; 4] = [
+    20_408, // k = 1: (2 / pi) * cos^2(pi * 1 / 16) * 32768
+     5_862, // k = 3: (2 / (3*pi)) * cos^2(pi * 3 / 16) * 32768
+     2_094, // k = 5: (2 / (5*pi)) * cos^2(pi * 5 / 16) * 32768
+       350, // k = 7: (2 / (7*pi)) * cos^2(pi * 7 / 16) * 32768
+];
+
+/// Streaming `no_std` Polar EER SSB modulator (`fs = 8 kHz`, zero heap, `< 80 B` RAM).
+///
+/// Decomposes microphone PCM `x[n]` via a 15-tap Hilbert FIR into analytic signal `I[n] + j*Q[n]`,
+/// then outputs `(pa_dac2: u8, df_hz: i16)` per sample:
+/// - `pa_dac2`: envelope `A[n]` scaled into `[pa_floor..=pa_max]` for Class-C PA bias (`DAC2`).
+/// - `df_hz`: instantaneous frequency `(fs / 2π) * d(arg(z))/dt` (`+` USB, `-` LSB) for `REG_40`.
+pub struct PolarSsbMod {
+    ring: [i16; 16],
+    pos: usize,
+    prev_i: f32,
+    prev_q: f32,
+    usb: bool,
+}
+
+impl PolarSsbMod {
+    pub const fn new(usb: bool) -> Self {
+        Self { ring: [0; 16], pos: 0, prev_i: 0.0, prev_q: 0.0, usb }
+    }
+
+    pub fn reset(&mut self) {
+        self.ring = [0; 16];
+        self.pos = 0;
+        self.prev_i = 0.0;
+        self.prev_q = 0.0;
+    }
+
+    /// Feed one 8 kHz PCM audio sample; returns `(env_q8, df_hz)` where `env_q8` is `0..=255`
+    /// normalized envelope for `DAC2` and `df_hz` is instantaneous frequency deviation in Hz (`±3500 Hz`).
+    pub fn step(&mut self, pcm: i16) -> (u8, i16) {
+        self.ring[self.pos] = pcm;
+        // Center sample `I` is delayed by 7 samples to match the 15-tap Hilbert filter group delay!
+        let c_idx = (self.pos + 16 - 7) & 15;
+        let i_val = self.ring[c_idx] as f32;
+
+        // Odd-symmetric Hilbert FIR: Q = sum_{k in {1,3,5,7}} h[k] * (x[c-k] - x[c+k])
+        let mut q_acc: i64 = 0;
+        for (idx, &hk) in HILBERT_ODD_Q15.iter().enumerate() {
+            let k = idx * 2 + 1;
+            let xm = self.ring[(c_idx + 16 - k) & 15] as i32;
+            let xp = self.ring[(c_idx + k) & 15] as i32;
+            q_acc += (xm - xp) as i64 * (hk as i64);
+        }
+        let q_val = (q_acc as f32) / 32768.0;
+
+        // Instantaneous envelope `hypot(I, Q)`
+        let mag = sqrt_f32(i_val * i_val + q_val * q_val);
+        let env_q8 = ((mag * (255.0 / 32767.0)).clamp(0.0, 255.0)) as u8;
+
+        // Instantaneous frequency via complex phase difference `z[n] * conj(z[n-1])`
+        let dot = self.prev_i * i_val + self.prev_q * q_val;
+        let cross = self.prev_i * q_val - self.prev_q * i_val;
+        self.prev_i = i_val;
+        self.prev_q = q_val;
+        self.pos = (self.pos + 1) & 15;
+
+        let dphi = if mag > 16.0 { atan2_f32(cross, dot) } else { 0.0 };
+        let sign = if self.usb { 1.0f32 } else { -1.0f32 };
+        // `fs / (2*pi) = 8000 / 6.2831853 = 1273.2395 Hz/rad`
+        let df_hz = (sign * dphi * 1273.2395).clamp(-3500.0, 3500.0) as i16;
+        (env_q8, df_hz)
+    }
+}
+
+/// Fast `no_std` f32 square root (2 Newton steps from IEEE-754 half-exponent seed, `< 0.1%` error).
+#[inline]
+fn sqrt_f32(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FC0_0000);
+    y = 0.5 * (y + x / y);
+    y = 0.5 * (y + x / y);
+    0.5 * (y + x / y)
+}
+
+/// Fast `no_std` `atan2(y, x)` minimax rational approximation (`< 0.004 rad` error across all quadrants).
+#[inline]
+fn atan2_f32(y: f32, x: f32) -> f32 {
+    const PI: f32 = core::f32::consts::PI;
+    const HALF_PI: f32 = core::f32::consts::FRAC_PI_2;
+    if x == 0.0 {
+        return if y > 0.0 { HALF_PI } else if y < 0.0 { -HALF_PI } else { 0.0 };
+    }
+    let abs_y = if y < 0.0 { -y } else { y };
+    let abs_x = if x < 0.0 { -x } else { x };
+    let a = if abs_y <= abs_x {
+        let z = abs_y / abs_x;
+        z / (1.0 + 0.28125 * z * z)
+    } else {
+        let z = abs_x / abs_y;
+        HALF_PI - z / (1.0 + 0.28125 * z * z)
+    };
+    let ang = if x < 0.0 { PI - a } else { a };
+    if y < 0.0 { -ang } else { ang }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polar_eer_ssb_achieves_25db_opposite_sideband_suppression() {
+        let mut ssb = PolarSsbMod::new(true); // USB
+        let fs = 8000.0f64;
+        let f_tone = 1200.0f64;
+        let n = 512usize;
+        let mut rf_re = [0.0f64; 512];
+        let mut rf_im = [0.0f64; 512];
+        let mut phase = 0.0f64;
+        // Prime Hilbert delay line
+        for i in 0..32 {
+            let pcm = (18000.0 * (2.0 * core::f64::consts::PI * f_tone * (i as f64) / fs).sin()) as i16;
+            let _ = ssb.step(pcm);
+        }
+        for i in 0..n {
+            let pcm = (18000.0 * (2.0 * core::f64::consts::PI * f_tone * ((i + 32) as f64) / fs).sin()) as i16;
+            let (env, df) = ssb.step(pcm);
+            phase += 2.0 * core::f64::consts::PI * (df as f64) / fs;
+            let a = (env as f64) / 255.0;
+            rf_re[i] = a * phase.cos();
+            rf_im[i] = a * phase.sin();
+        }
+        // Measure power at +1200 Hz (USB) vs -1200 Hz (LSB)
+        let dft_p = |freq: f64| -> f64 {
+            let mut re = 0.0;
+            let mut im = 0.0;
+            for i in 0..n {
+                let w = -2.0 * core::f64::consts::PI * freq * (i as f64) / fs;
+                let (s, c) = (w.sin(), w.cos());
+                re += rf_re[i] * c - rf_im[i] * s;
+                im += rf_re[i] * s + rf_im[i] * c;
+            }
+            re * re + im * im
+        };
+        let p_usb = dft_p(f_tone);
+        let p_lsb = dft_p(-f_tone);
+        let supp_db = 10.0 * ((p_usb + 1e-12) / (p_lsb + 1e-12)).log10();
+        assert!(supp_db > 25.0, "expected >25 dB USB/LSB suppression, got {supp_db:.1} dB");
+    }
 
     #[test]
     fn bpsk31_varicode_and_polar_180_deg_phase_flip() {

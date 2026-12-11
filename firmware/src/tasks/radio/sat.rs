@@ -14,7 +14,7 @@ pub(super) const SAT_SLOT: u8 = 4;
 
 /// Satellite mode running: the downlink, the uplink for the next key-up (and keyed, the one it is on), the
 /// access or arming tone, half duplex.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy)]
 pub(super) struct SatRun {
     pub down: Freq10,
     pub up: Freq10,
@@ -24,6 +24,11 @@ pub(super) struct SatRun {
     pub power: u8,
     /// True for `Kind::Linear` CW/SSB transponders (Dual-BK4829 Internal BFO RX + CW TX).
     pub linear: bool,
+    /// Base PLL frequency (`up - 50 Hz`) for glitch-free sub-Hz `REG_40` Doppler tracking while keyed.
+    #[cfg(feature = "tx")]
+    pub subhz_base: Freq10,
+    #[cfg(feature = "tx")]
+    pub subhz_saved: Option<radio_chip::Ft8Saved>,
 }
 
 impl Radio {
@@ -51,7 +56,18 @@ impl Radio {
         }
         let was = self.sat.replace(SatRun {
             down: f,
-            ..self.sat.unwrap_or(SatRun { down: 0, up: 0, tone: 0, hd: false, power: 0, linear: false })
+            ..self.sat.unwrap_or(SatRun {
+                down: 0,
+                up: 0,
+                tone: 0,
+                hd: false,
+                power: 0,
+                linear: false,
+                #[cfg(feature = "tx")]
+                subhz_base: 0,
+                #[cfg(feature = "tx")]
+                subhz_saved: None,
+            })
         });
         if was.is_none() {
             // SAT-14: Battery Save's receivers awake (the tick steps it as busy); watch and scans don't run.
@@ -179,12 +195,36 @@ impl Radio {
         let Some(r) = self.sat.as_mut() else { return };
         r.up = f;
         #[cfg(feature = "tx")]
+        let linear_subhz = if r.linear && r.subhz_saved.is_some() { Some(r.subhz_base) } else { None };
+        #[cfg(feature = "tx")]
         if let (Some(n), true) = (self.tx.chip, self.tx.slot == SAT_SLOT && self.path.keyed().is_some()) {
             if self.tuned[n as usize].is_some_and(|(_, was)| was != f) {
                 if let Err(why) = self.retune_ok(f).and(if Sel::tx(f).chip() == n { Ok(()) } else { Err(Refusal::OutOfBand) }) {
                     log(b"sat: uplink retune refused ", why as u32);
                     self.transmit_cut().await;
                     return self.refuse(SAT_SLOT, why);
+                }
+                if let Some(base_f) = linear_subhz {
+                    let slope = crate::chan::REG40_SLOPE_1E4.load(core::sync::atomic::Ordering::Relaxed).clamp(2_500, 5_000) as i64;
+                    let df_hz = (f as i64 - base_f as i64) * 10;
+                    let m = (df_hz * 10_000 + slope / 2) / slope;
+                    if (10..=245).contains(&m) {
+                        // Glitch-free ~15 us sub-Hz `REG_40` Doppler pull (zero PLL relock!)
+                        radio_chip::ft8_bk_set_m(&mut self.chip(n), m as u8);
+                        self.tuned[n as usize] = Some((SAT_SLOT, f));
+                        return;
+                    }
+                    // Doppler moved beyond ±40 Hz from PLL center -> re-center PLL at `f - 50 Hz` and `m = +50 Hz`
+                    let new_base = f.saturating_sub(5);
+                    let w = self.tx.cal.map_or(new_base, |c| c.tx_word(new_base));
+                    let m_mid = ((500_000 + slope / 2) / slope).clamp(10, 245) as u8;
+                    self.chip(n).set_freq(w * 10);
+                    radio_chip::ft8_bk_set_m(&mut self.chip(n), m_mid);
+                    if let Some(r) = self.sat.as_mut() {
+                        r.subhz_base = new_base;
+                    }
+                    self.tuned[n as usize] = Some((SAT_SLOT, f));
+                    return;
                 }
                 let w = self.tx.cal.map_or(f, |c| c.tx_word(f));
                 self.chip(n).set_freq(w * 10);
@@ -278,7 +318,8 @@ impl Radio {
         self.ldo_on(n);
         self.tuned[n as usize] = Some((SAT_SLOT, f));
         self.tx_take(n); // TX-49.2: DTMF detection, SAME or the pager on the uplink's chip off
-        let setup = self.tx_chip_setup(f, false, if r.linear { 0 } else { r.tone }, r.linear);
+        let tx_f = if r.linear { f.saturating_sub(5) } else { f };
+        let setup = self.tx_chip_setup(tx_f, false, if r.linear { 0 } else { r.tone }, r.linear);
         radio_chip::tx_setup(&mut self.chip(n), &setup);
         self.rx_set[n as usize] = None; // SQL-18.10: the next receive tune is the full one
         self.tx.pa = pa;
@@ -302,12 +343,26 @@ impl Radio {
         }
         self.tx.chip = Some(n);
         self.live.tx.keyed = true;
+        if r.linear {
+            let slope = crate::chan::REG40_SLOPE_1E4.load(core::sync::atomic::Ordering::Relaxed).clamp(2_500, 5_000) as u32;
+            let m_mid = ((500_000 + slope / 2) / slope).clamp(10, 245) as u8;
+            let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), m_mid, false);
+            if let Some(sr) = self.sat.as_mut() {
+                sr.subhz_base = tx_f;
+                sr.subhz_saved = Some(saved);
+            }
+        }
         log(if fd { b"sat key fd, khz " } else { b"sat key hd, khz " }, f / 100);
     }
 
     /// The uplink unkeyed: no end tone or tail (a satellite repeats them to everyone), CW ID as set; the downlink
     /// back on the next tick.
     pub(super) async fn sat_unkey(&mut self) {
+        if let (Some(n), Some(saved)) = (self.tx.chip, self.sat.as_mut().and_then(|r| r.subhz_saved.take())) {
+            if self.has(n) {
+                radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
+            }
+        }
         let now = now_ms() as u32;
         let mut cfg = self.tx_cfg();
         (cfg.end_tone, cfg.tail) = (false, false);

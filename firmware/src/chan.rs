@@ -78,6 +78,27 @@ pub static HF_CAL_DONE: Signal<M, bool> = Signal::new();
 /// Auto-calibrated BK4829 `REG_40` deviation slope in `1e-4 Hz/LSB` (`3612` = default `0.3612 Hz/LSB`).
 /// Updated automatically whenever `hf_self_cal` measures `m=0` and `m=200` on this radio's silicon.
 pub static REG40_SLOPE_1E4: AtomicU16 = AtomicU16::new(3612);
+/// WSPR-2 PA thermal drift linear pre-compensation in millihertz per minute (signed; positive = radio drifts UP).
+pub static WSPR_DRIFT_MHPM: AtomicI16 = AtomicI16::new(0);
+/// Latest live `ToneCal` single-block tone frequency in tenths of Hz (powers WWV/CHU ionospheric Doppler readout).
+pub static TONE_CAL_LIVE_DHZ: AtomicU16 = AtomicU16::new(0);
+/// Unified staging buffer for auxiliary sub-Hz/polar digital TX (`PHASED_IQ` subcmd 9: BPSK31, FT4, FM-Hell, RTTY, QRSS, Polar SSB).
+/// Held in a single static mutex so neither `ui` nor `radio` ever copies 192 B onto stack or async task futures.
+#[cfg(feature = "tx")]
+pub struct AuxDigBuf {
+    pub ready: bool,
+    pub len: u16,
+    pub param: u16,
+    pub data: [u8; 192],
+}
+#[cfg(feature = "tx")]
+pub static AUX_DIG_BUF: embassy_sync::blocking_mutex::Mutex<M, core::cell::RefCell<AuxDigBuf>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(AuxDigBuf {
+        ready: false,
+        len: 0,
+        param: 0,
+        data: [0; 192],
+    }));
 /// Dual-BK4829 internal-BFO packed params (`off_hz: i16` in low 16 bits, `reg36: u16` in high 16 bits).
 pub static BFO_PARAMS: AtomicU32 = AtomicU32::new(0);
 /// Active `PHASED_IQ` DDC center frequency in Hz (used by `Radio::hf` to place the VHF/UHF BFO at `f_dial`).

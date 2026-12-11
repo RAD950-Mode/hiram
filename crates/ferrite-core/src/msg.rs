@@ -189,6 +189,10 @@ pub enum RadioCmd {
     /// `freq == 0` stops; otherwise `gain_flea` carries `gain` in bits `0..=6` and `flea_only` in bit 7.
     /// Supports ~30 us glitch-free live `REG_40`/`REG_51`/`PA` updates when already keyed on `freq`.
     SubHzTx { freq: Freq10, m: u8, gain_flea: u8, pa: u8 },
+    /// Unified auxiliary sub-Hz/polar digital TX (`PHASED_IQ` subcmd 9, staged in `chan::AUX_DIG_TX`):
+    /// `mode`: `0=Polar BPSK31`, `1=FT4`, `2=FM-Hell 105`, `3=RTTY 45.45`, `4=QRSS/DFCW`, `5=Polar SSB test`.
+    /// `power_flea`: bits `0..=1` power (`0..=2`), bit 7 = `flea_only` (`DAC2 = 0 V`); `freq == 0` aborts.
+    AuxDigTx { freq: Freq10, power_flea: u8, mode: u8, m0: u8 },
     /// Abort any active RAD950 transmission cleanly and return to SI4732 RX.
     Rad950Abort,
     /// RAD950 passband speaker monitor toggle (`true` = unmute speaker during RX; always muted while TX).
@@ -358,6 +362,8 @@ pub enum DspCmd {
     Rad950Subslot,
     /// FT8 end-of-slot decode (`+14.1 s` of a 15 s UTC slot): run Costas + LDPC(174, 91) decode and reset.
     Ft8Finish,
+    /// JS8Call Normal end-of-slot decode (`+13.8 s` of a 15 s UTC slot): JS8 v2 Costas + LDPC + CRC-12 decode.
+    Js8Finish,
     /// FT8 post-TX reset: discard muted TX-slot audio cleanly for the next 15 s RX slot.
     Ft8Reset,
     /// WSPR-2 end-of-slot decode (`+115.5 s` of a 2-minute UTC slot): run Sync + Drift + Fano + SIC decode and reset.

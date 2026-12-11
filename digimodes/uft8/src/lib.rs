@@ -5,6 +5,7 @@
 #![no_std]
 
 pub mod cal;
+pub mod chat_modes;
 pub mod crc;
 pub mod js8_psk;
 pub mod ldpc;
@@ -13,6 +14,15 @@ pub mod rx;
 pub mod tables;
 
 pub use cal::{CalResult, ToneCal};
+pub use chat_modes::{
+    encode_fmhell_pixels, encode_ft4_tones, encode_qrss_dfcw, encode_rtty_halfbits, FT4_SYMBOLS,
+    FT4_SYM_MS,
+};
+pub use js8_psk::{
+    bpsk31_polar_step, encode_js8_message, encode_js8_tones, encode_varicode, js8_check_crc12,
+    pack_js8_frame, unpack_js8_frame, Js8Speed, PolarSsbMod, JS8_FLAG_DATA, JS8_FLAG_FIRST,
+    JS8_FLAG_LAST,
+};
 pub use ldpc::{encode_tones, N_SYMBOLS};
 pub use msg::{pack_free_text, pack_standard, unpack, Ft8Msg};
 pub use rx::{Decoded, Ft8Receiver, MAX_DECODED};
@@ -139,6 +149,37 @@ mod tests {
         assert!(n >= 2, "expected both FT8 signals decoded, got {n}");
         assert!(out[..n].iter().any(|d| d.payload == p1), "missing CQ N6RO CM87");
         assert!(out[..n].iter().any(|d| d.payload == p2), "missing N6RO WP2Z -12");
+    }
+
+    #[test]
+    fn js8call_end_to_end_awgn_decode() {
+        let mut frames = [[0u8; 10]; 3];
+        let nf = encode_js8_message(b"@ALLCALL CQ NQ6N EM10", &mut frames);
+        assert_eq!(nf, 2);
+        let tones = encode_js8_tones(&frames[0]);
+
+        let fs = 24_000usize;
+        let sigma = 2500.0;
+        let snr_lin = 10.0f64.powf(-14.0 / 10.0);
+        let amp = (2.0 * snr_lin * sigma * sigma * (2500.0 / 12_000.0)).sqrt();
+        let mut buf = std::vec![0.0f64; fs * 14];
+        let mut rng = Rng(0x058C_A110_2026u64);
+        for s in &mut buf {
+            *s = rng.normal() * sigma;
+        }
+        synth_ft8_24k(&tones, 1140.0, 0.48, amp, &mut buf);
+        let pcm: Vec<i16> = buf.iter().map(|&v| v.clamp(-32767.0, 32767.0) as i16).collect();
+
+        let mut rx = Ft8Receiver::new();
+        for chunk in pcm.chunks(480) {
+            rx.push_samples(chunk);
+        }
+        let mut out = [Decoded::EMPTY; MAX_DECODED];
+        let n = rx.finish_slot_mode(&mut out, true);
+        assert!(n >= 1, "expected JS8Call Normal -14 dB AWGN decode, got {n}");
+        let (ft, txt) = unpack_js8_frame(&out[0].payload);
+        assert_eq!(ft, JS8_FLAG_FIRST | JS8_FLAG_DATA);
+        assert_eq!(&txt, b"@ALLCALL CQ ");
     }
 
     #[test]

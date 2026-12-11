@@ -434,6 +434,10 @@ fn process_half(
     if let Some(wf_col) = slot.rad950_take_wf() {
         crate::chan::RAD950_WF.signal(wf_col);
     }
+    let live_dhz = slot.tone_cal_live_dhz();
+    if live_dhz != 0 {
+        crate::chan::TONE_CAL_LIVE_DHZ.store(live_dhz, Relaxed);
+    }
     #[cfg(feature = "bench")]
     {
         let work_us = crate::hal::time::cycles().wrapping_sub(t0) / mhz;
@@ -618,12 +622,12 @@ fn rad950_finish_sync(slot: &mut Decoder, utc_slot: u32, dial_hz: u32, coop_capt
 }
 
 #[inline(never)]
-fn ft8_finish_sync(slot: &mut Decoder) {
+fn ft8_finish_sync(slot: &mut Decoder, js8: bool) {
     // SAFETY: called only from the single-threaded `dsp::task` executor.
     static mut FT8_OUT: [ferrite_core::uft8::Decoded; ferrite_core::uft8::MAX_DECODED] =
         [ferrite_core::uft8::Decoded::EMPTY; ferrite_core::uft8::MAX_DECODED];
     let out = unsafe { &mut *core::ptr::addr_of_mut!(FT8_OUT) };
-    let (n, rows) = slot.ft8_finish(out);
+    let (n, rows) = slot.ft8_finish_mode(out, js8);
     RAD950_DIAG[0].fetch_add(1, Relaxed);
     RAD950_DIAG[1].store(rows as u32, Relaxed);
     RAD950_DIAG[3].fetch_add(n as u32, Relaxed);
@@ -816,12 +820,12 @@ pub async fn task() {
                     slot.rad950_start_subslot();
                 }
             }
-            Either4::First(DspCmd::Ft8Finish) => {
+            Either4::First(cmd @ (DspCmd::Ft8Finish | DspCmd::Js8Finish)) => {
                 if running == DecoderKind::Ft8 {
                     if capturing {
                         audio::capture_stop();
                     }
-                    ft8_finish_sync(&mut slot);
+                    ft8_finish_sync(&mut slot, matches!(cmd, DspCmd::Js8Finish));
                     if capturing {
                         clock::for_audio().await;
                         dec = decim(listen);
