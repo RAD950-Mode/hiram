@@ -208,4 +208,37 @@ impl Radio {
             }
         }
     }
+
+    /// Dual-BK4829 internal-BFO bench test (`bfo FREQ [OFF_HZ [REG36_HEX]] | off`):
+    /// Tunes the band's RX chip in AM mode (flat `REG_2B = 0x0500`, speaker on) while running the OTHER
+    /// BK4829 strictly as an internal VCO/PA-leakage BFO (`DAC2 = 0 V`, zero TX path selects raised,
+    /// BFO chip AF muted). Leaves `PA2` live so `af`, `meter`, and `PHASED_IQ` can inspect the beat!
+    #[cfg(not(feature = "tx"))]
+    pub(super) async fn bfo_bench(&mut self, _req: ferrite_core::msg::BfoReq) -> DebugAns {
+        DebugAns::Refused("bfo needs a tx-bench build")
+    }
+
+    #[cfg(feature = "tx")]
+    pub(super) async fn bfo_bench(&mut self, req: ferrite_core::msg::BfoReq) -> DebugAns {
+        use ferrite_core::msg::{BfoReq, BfoStatus};
+        let off_status = BfoStatus {
+            active: false, rx_chip: 0, bfo_chip: 0, freq: 0, off_hz: 0, reg36: 0, rssi_base: -160, rssi_on: -160,
+        };
+        match req {
+            BfoReq::Query => {
+                let Some(b) = self.bfo else { return DebugAns::Bfo(off_status); };
+                let rssi_on = self.chip(b.rx_chip).rssi_dbm();
+                DebugAns::Bfo(BfoStatus { active: true, rx_chip: b.rx_chip, bfo_chip: b.bfo_chip, freq: b.freq, off_hz: b.off_hz, reg36: b.reg36, rssi_base: b.rssi_base, rssi_on })
+            }
+            BfoReq::Off => match self.bfo_apply(None).await {
+                Ok(_) => DebugAns::Bfo(off_status),
+                Err(why) => DebugAns::Refused(why),
+            },
+            BfoReq::Set { freq, off_hz, reg36 } => match self.bfo_apply(Some((freq, off_hz, reg36))).await {
+                Ok(Some((b, rssi_on))) => DebugAns::Bfo(BfoStatus { active: true, rx_chip: b.rx_chip, bfo_chip: b.bfo_chip, freq: b.freq, off_hz: b.off_hz, reg36: b.reg36, rssi_base: b.rssi_base, rssi_on }),
+                Ok(None) => DebugAns::Bfo(off_status),
+                Err(why) => DebugAns::Refused(why),
+            },
+        }
+    }
 }

@@ -33,7 +33,7 @@ pub(super) struct RtcwRun {
 }
 
 impl Radio {
-    /// Enter, retune, or exit RTCW mode on the SI4732 narrow USB receiver.
+    /// Enter, retune, or exit RTCW mode (`SI4732` below 30 MHz; Dual-BK4829 Internal BFO at `>= 30 MHz`).
     pub(super) async fn rtcw_rx(&mut self, dial: Freq10, rx_corr_hz: i16, bw_idx: u8, agc_idx: u8, nr_idx: u8, on: bool) {
         self.seek_cancel();
         #[cfg(feature = "tx")]
@@ -42,6 +42,10 @@ impl Radio {
         }
         if !on {
             if self.rtcw.take().is_some() {
+                #[cfg(feature = "tx")]
+                if self.bfo.is_some() {
+                    self.bfo_stop_sync();
+                }
                 let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
                 self.tuned = [None; 2];
                 self.live.mode = ModeLive::Off;
@@ -52,6 +56,34 @@ impl Radio {
                 log(b"rtcw off", 0);
             }
             return;
+        }
+        #[cfg(feature = "tx")]
+        if dial >= mhz(30) {
+            if self.si.mode().is_some() {
+                let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+            }
+            // Place BFO at `dial` (`tx_freq - pitch_hz`) and AM passband center at `dial + 1,500 Hz`
+            // so the full 0–3.0 kHz panafall & CW pitch beat cleanly into `PA2` + speaker.
+            let rx_freq = dial.saturating_add(150);
+            let reg36 = super::rad950::default_bfo_reg36(rx_freq);
+            let ok = self.bfo_on(rx_freq, -1500, reg36, true).await;
+            self.rtcw = Some(RtcwRun {
+                dial,
+                rx_corr_hz: 0,
+                bw_idx,
+                agc_idx,
+                nr_idx,
+                rx_ready: ok.is_ok(),
+                tx_active: false,
+                pa_target: 0,
+                pa_cur: 0,
+            });
+            self.rtcw_poll();
+            return;
+        }
+        #[cfg(feature = "tx")]
+        if self.bfo.is_some() {
+            self.bfo_stop_sync();
         }
         for n in 0..2u8 {
             self.tune_chip(n, None).await;
@@ -79,35 +111,10 @@ impl Radio {
 
     async fn si_ssb_rtcw(&mut self, dial: Freq10, rx_corr_hz: i16, bw_idx: u8, agc_idx: u8, nr_idx: u8) -> Result<(), si4732::Error> {
         use si4732::prop;
-        let d = &mut BusyDelay;
         let (khz, _usb, base_bfo) = ferrite_core::ssb::tune(dial, true, false);
         let bfo = (base_bfo as i32 + rx_corr_hz as i32).clamp(-16_000, 16_000) as i16;
-        if self.si.mode() != Some(SiMode::Ssb) {
-            self.ssb_at = None;
-            if self.si.mode().is_some() {
-                self.si.power_down(d)?;
-            }
-            si_input(SiMode::Ssb);
-            SI_RST.write(false);
-            Timer::after_millis(10).await;
-            SI_RST.write(true);
-            Timer::after_millis(10).await;
-            self.si.power_up_start(SiMode::Ssb)?;
-            let t0 = now_ms();
-            while !self.si.ready()? {
-                if now_ms() - t0 > SI_TUNE_MAX_MS {
-                    return Err(si4732::Error::Timeout);
-                }
-                Timer::after_millis(5).await;
-            }
-            let up = now_ms();
-            self.ssb_patch(dial, true).await?;
-            let settled = up + 550;
-            if now_ms() < settled {
-                Timer::after_millis(settled - now_ms()).await;
-            }
-            self.si.volume(SI_VOLUME, d)?;
-        }
+        self.si_ssb_power_up(dial, true).await?;
+        let d = &mut BusyDelay;
         // CW AGC speed: 0 = FAST, 1 = MED, 2 = SLOW
         let (avc_div, avc_gain) = match agc_idx {
             0 => (0u8, 0x7800u16), // FAST
@@ -152,6 +159,16 @@ impl Radio {
     pub(super) fn rtcw_poll(&mut self) {
         let Some(r) = self.rtcw else { return };
         let rssi = if r.rx_ready && !r.tx_active {
+            #[cfg(feature = "tx")]
+            if let Some(b) = self.bfo {
+                self.chip(b.rx_chip).rssi_dbm()
+            } else {
+                match self.si.rsq(&mut BusyDelay) {
+                    Ok(q) => q.rssi as i16 - 107 - SI_FRONT_DB,
+                    Err(_) => -127,
+                }
+            }
+            #[cfg(not(feature = "tx"))]
             match self.si.rsq(&mut BusyDelay) {
                 Ok(q) => q.rssi as i16 - 107 - SI_FRONT_DB,
                 Err(_) => -127,
@@ -227,14 +244,15 @@ impl Radio {
             self.refuse(RTCW_SLOT, Refusal::NotCalibrated);
             return;
         };
+        if self.bfo.is_some() {
+            self.bfo_stop_sync();
+        }
         let _ = self.si.mute(true, &mut BusyDelay);
         let _ = self.si.volume(0, &mut BusyDelay);
         speaker(false);
         let mut st = Steps::default();
-        if self.path.rx(Rx::Bk(Sel::HfRx), Cause::HfReceiver, now, &mut st).is_err() {
-            let _ = self.si.volume(SI_VOLUME, &mut BusyDelay);
-            let _ = self.si.mute(false, &mut BusyDelay);
-            speaker(true);
+        if self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now, &mut st).is_err() {
+            self.rtcw_restore_rx().await;
             self.refuse(RTCW_SLOT, Refusal::Locked);
             return;
         }
@@ -327,6 +345,12 @@ impl Radio {
 
     async fn rtcw_restore_rx(&mut self) {
         let Some(run) = self.rtcw else { return };
+        if run.dial >= mhz(30) {
+            let rx_freq = run.dial.saturating_add(150);
+            let reg36 = super::rad950::default_bfo_reg36(rx_freq);
+            let _ = self.bfo_on(rx_freq, -1500, reg36, true).await;
+            return;
+        }
         let mut s = Steps::default();
         let _ = self.path.rx(Rx::Si, Cause::HfReceiver, now_ms() as u32, &mut s);
         self.run(&s).await;

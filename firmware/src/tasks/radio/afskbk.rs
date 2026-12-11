@@ -22,15 +22,22 @@ const RAD950_STEP_HZ: u32 = 800;
 /// FT8 GFSK update rate: 80 updates per 160 ms symbol = 500 Hz (2,400 TMR5 ticks at 1.2 MHz = exact 2.000 ms).
 const FT8_STEP_HZ: u32 = 500;
 const FT8_TOTAL_STEPS: u32 = ferrite_core::uft8::N_SYMBOLS as u32 * 80; // 6,320 steps = 12.640 s
-/// `REG_40` mantissa step per 6.25 Hz FT8 tone with CDCSS all-ones gain 64 at `exp = 2`
-/// (measured on RT-950 Pro: `0.3612 Hz/LSB` -> `6.25 / 0.3612 = 17.3045 LSB/tone` -> Q8 = `4430`).
-const FT8_STEP_Q8: u64 = 4430;
+/// Auto-calibrated `REG_40` mantissa step per `6.25 Hz` FT8 tone (`62_500 * 256 / slope_1e4`; default `4430`).
+#[inline]
+pub(super) fn ft8_step_q8() -> u64 {
+    let slope = crate::chan::REG40_SLOPE_1E4.load(Relaxed).clamp(2_500, 5_000) as u64;
+    (62_500u64 * 256 + slope / 2) / slope
+}
 /// WSPR-2 timing: exact `8192/12000 s` per symbol = `819,200` TMR5 ticks (`32` steps × `25,600` ticks = `110.592000 s`).
 const WSPR_SUBSTEPS: u32 = 32;
 const WSPR_STEP_TICKS: u32 = 25_600;
 const WSPR_TOTAL_STEPS: u32 = ferrite_core::uwspr::N_SYMBOLS as u32 * WSPR_SUBSTEPS;
-/// `REG_40` mantissa step per `1.46484375 Hz` WSPR tone (`1.46484375 / 0.36118 * 256 = 1038`).
-const WSPR_STEP_Q8: u32 = 1038;
+/// Auto-calibrated `REG_40` mantissa step per `1.46484375 Hz` WSPR tone (`14_648 * 256 / slope_1e4`; default `1038`).
+#[inline]
+pub(super) fn wspr_step_q8() -> u32 {
+    let slope = crate::chan::REG40_SLOPE_1E4.load(Relaxed).clamp(2_500, 5_000) as u64;
+    ((14_648u64 * 256 + slope / 2) / slope) as u32
+}
 /// Short 5 ms lead (4 * 1.25 ms) after PA ramp before symbol 0 of a live RAD950 burst.
 const RAD950_LIVE_LEAD_STEPS: u32 = 4;
 
@@ -306,7 +313,7 @@ impl Radio {
                     let step = n.saturating_sub(1);
                     if step < FT8_TOTAL_STEPS {
                         let tone_q16 = ferrite_core::uft8::gfsk_tone_q16(tones, step as usize) as u64;
-                        let dm = ((tone_q16 * FT8_STEP_Q8 + (1 << 23)) >> 24) as u32;
+                        let dm = ((tone_q16 * ft8_step_q8() + (1 << 23)) >> 24) as u32;
                         let m = (*m0 as u32 + dm).min(255) as u8;
                         if m != *last_m {
                             *last_m = m;
@@ -321,7 +328,7 @@ impl Radio {
                     let step = n.saturating_sub(1);
                     if step < WSPR_TOTAL_STEPS {
                         let sym = (step / WSPR_SUBSTEPS) as usize;
-                        let dm = ((tones[sym] as u32) * WSPR_STEP_Q8 + 128) >> 8;
+                        let dm = ((tones[sym] as u32) * wspr_step_q8() + 128) >> 8;
                         let m = (*m0 as u32 + dm).min(255) as u8;
                         if m != *last_m {
                             *last_m = m;

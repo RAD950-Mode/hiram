@@ -96,6 +96,7 @@ pub fn decode(b: &[u8]) -> Result<Sat, &'static str> {
             0 => Kind::Voice,
             1 => Kind::Aprs,
             2 => Kind::Beacon,
+            3 => Kind::Linear,
             _ => return Err("transponder kind: 0 voice, 1 APRS, 2 beacon"),
         };
         *t = Transponder { up: u32_at(b, o), down: u32_at(b, o + 4), tone: u16_at(b, o + 8), arm: u16_at(b, o + 10), kind };

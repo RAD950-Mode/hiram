@@ -207,6 +207,29 @@ impl RfiHost {
         }
     }
 
+    /// Zero-flash-`.data` in-place initializer for firmware `.bss` static storage.
+    ///
+    /// # Safety
+    /// `dst` must point to valid, aligned, writable memory for `Self` with static lifetime.
+    pub unsafe fn init_in_place(dst: *mut Self) -> &'static mut Self {
+        core::ptr::write_bytes(dst as *mut u8, 0, core::mem::size_of::<Self>());
+        let s = &mut *dst;
+        s.state = RfiState::Scanning;
+        s.range = RfiRange::WideSw;
+        s.scan_rssi = [-127; MAX_SCAN_PTS];
+        s.floor_dbm = -110;
+        for c in &mut s.culprits {
+            *c = RfiCulprit::empty();
+        }
+        s.harmonic = 1;
+        s.live_freq = mhz(7);
+        s.live_rssi = -127;
+        s.live_si4732 = true;
+        s.peak_rssi = -127;
+        s.history = [-127; HIST_LEN];
+        s
+    }
+
     /// Begin a fresh scan of `self.range`.
     pub fn start_scan(&mut self, now_ms: u32) -> Freq10 {
         self.scan_len = self.range.fill_freqs(&mut self.scan_freqs);

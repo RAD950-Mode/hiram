@@ -607,7 +607,7 @@ fn ft8_mode_self_cal_and_screen_render() {
     assert_eq!(cal_freq, FT8_DIALS[0] + 150);
     assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::Pulsing);
     // Suppose leakage measured at 1545.0 Hz (+45 Hz high): rx_corr should shift by -45 Hz
-    let res = ferrite_core::uft8::CalResult { freq_dhz: 15_450, snr_db: 24, blocks: 6 };
+    let res = ferrite_core::uft8::CalResult { freq_dhz: 15_450, snr_db: 24, blocks: 6, slope_1e4: 3612 };
     assert!(t.app.rad950_host_mut().unwrap().on_self_cal_result(Some(res)));
     assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::Idle);
     assert_eq!(t.app.rad950_host().unwrap().active_rx_corr_hz(), -45);

@@ -100,6 +100,10 @@ pub struct Session {
     phased: Option<(bool, u16, u16)>,
     /// Dynamic Bluetooth 115200-baud TX pacer override for low-CI hosts (`PHASED_IQ` subcmd 5, RAM only).
     bt_pace: Option<ferrite_core::link::BtPace>,
+    /// Dual-BK4829 internal-BFO request (`PHASED_IQ` subcmd 6): `(freq_hz, off_hz, reg36, on)`.
+    bfo_req: Option<(u32, i16, u16, bool)>,
+    /// Sub-Hz CDCSS+`REG_40` carrier / phase-shifter request (`PHASED_IQ` subcmd 8): `(freq_hz, packed)`.
+    subhz_req: Option<(u32, u32)>,
 }
 
 /// A `WRITE_MANY` under way (LINK-41): its records wait in `asm` (what's after the `what` byte), applied one a
@@ -173,6 +177,8 @@ impl Session {
             ssb: None,
             phased: None,
             bt_pace: None,
+            bfo_req: None,
+            subhz_req: None,
         }
     }
 
@@ -300,6 +306,16 @@ impl Session {
     /// `PHASED_IQ` subcmd 5 (`SET_BT_PACE`) override, once.
     pub fn take_bt_pace(&mut self) -> Option<ferrite_core::link::BtPace> {
         self.bt_pace.take()
+    }
+
+    /// `PHASED_IQ` subcmd 6 (`BFO_SET`) request, once.
+    pub fn take_bfo(&mut self) -> Option<(u32, i16, u16, bool)> {
+        self.bfo_req.take()
+    }
+
+    /// `PHASED_IQ` subcmd 8 (`SUBHZ_TX`) request, once.
+    pub fn take_subhz_tx(&mut self) -> Option<(u32, u32)> {
+        self.subhz_req.take()
     }
 
     /// `STOCK_RESTORE`'s `START` accepted, once, with its seq: the caller stops the radio, answers it and serves the
@@ -590,7 +606,7 @@ impl Session {
                     Status::Ok
                 }
                 [2, f0, f1, f2, f3, c0, c1, r0, r1, agc, flags] => {
-                    let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]).clamp(150_000, 30_000_000);
+                    let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]).clamp(150_000, 520_000_000);
                     let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
                     let rate_raw = u16::from_le_bytes([*r0, *r1]);
                     let bfp4 = (*flags & 2) != 0 || (rate_raw & ferrite_core::phased::RATE_FLAG_BFP4) != 0;
@@ -616,6 +632,41 @@ impl Session {
                         Status::Ok
                     } else {
                         Status::BadArg
+                    }
+                }
+                [6, 0] => {
+                    self.bfo_req = Some((0, 0, 0, false));
+                    Status::Ok
+                }
+                [6, f0, f1, f2, f3, o0, o1, r0, r1] => {
+                    let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
+                    let off_hz = i16::from_le_bytes([*o0, *o1]);
+                    let reg36 = u16::from_le_bytes([*r0, *r1]);
+                    self.bfo_req = Some((freq_hz, off_hz, reg36, true));
+                    Status::Ok
+                }
+                [7] => {
+                    o.put(&app.phased.bfo_stat);
+                    Status::Ok
+                }
+                [8, 0] => {
+                    self.subhz_req = Some((0, 0));
+                    Status::Ok
+                }
+                [8, f0, f1, f2, f3, m, gain, pa, flags] => {
+                    let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
+                    let flea = (*flags & 2) != 0;
+                    if !flea && self.by != crate::remote::BY_CABLE && !self.trusted {
+                        Status::Refused
+                    } else if !(18_000_000..=520_000_000).contains(&freq_hz) {
+                        Status::BadArg
+                    } else {
+                        let packed = (*m as u32)
+                            | (((*gain & 0x7F) as u32) << 8)
+                            | ((*pa as u32) << 16)
+                            | (((*flags | 1) as u32) << 24);
+                        self.subhz_req = Some((freq_hz, packed));
+                        Status::Ok
                     }
                 }
                 _ => Status::BadArg,

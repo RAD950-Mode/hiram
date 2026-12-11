@@ -10,7 +10,7 @@
 [target.thumbv7em-none-eabihf]
 rustflags = ["-C", "link-arg=-Tlink.x", "-C", "target-cpu=cortex-m4", "-Zlocation-detail=none",
              "-Zunstable-options", "-Cpanic=immediate-abort", "-C", "link-arg=--icf=all",
-             "-C", "llvm-args=-enable-machine-outliner=never", "-Zmir-opt-level=1"]
+             "-Zmir-opt-level=1"]
 
 [alias]
 # The firmware image: target/thumbv7em-none-eabihf/release/ferrite

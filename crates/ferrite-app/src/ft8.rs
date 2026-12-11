@@ -4,14 +4,18 @@ use ferrite_core::freq::Freq10;
 use ferrite_core::uft8::{encode_tones, pack_free_text, pack_standard, unpack, Decoded, Ft8Msg, N_SYMBOLS};
 use crate::rad950::GridAward;
 
-/// Standard worldwide FT8 USB dial frequencies (10 Hz units) matching Ferrite's 6 HF bands.
-pub const FT8_DIALS: [Freq10; 6] = [
-    2_807_400, // 10m: 28.074 MHz (TX allowed)
-    2_491_500, // 12m: 24.915 MHz (TX allowed)
-    2_107_400, // 15m: 21.074 MHz (TX allowed)
-    1_810_000, // 17m: 18.100 MHz (TX allowed)
-    1_407_400, // 20m: 14.074 MHz (RX-only on RT-950 Pro)
-    707_400,   // 40m:  7.074 MHz (RX-only on RT-950 Pro)
+/// Standard worldwide FT8 USB dial frequencies (10 Hz units):
+/// HF (`10m..=40m` via SI4732) + VHF/UHF (`6m`, `2m`, `70cm` via Dual-BK4829 Internal BFO).
+pub const FT8_DIALS: [Freq10; 9] = [
+    2_807_400,  // 10m:   28.074 MHz (TX allowed)
+    2_491_500,  // 12m:   24.915 MHz (TX allowed)
+    2_107_400,  // 15m:   21.074 MHz (TX allowed)
+    1_810_000,  // 17m:   18.100 MHz (TX allowed)
+    1_407_400,  // 20m:   14.074 MHz (RX-only on RT-950 Pro)
+      707_400,  // 40m:    7.074 MHz (RX-only on RT-950 Pro)
+    5_031_300,  // 6m:    50.313 MHz (Dual-BK4829 BFO RX + TX)
+   14_417_400,  // 2m:   144.174 MHz (Dual-BK4829 BFO RX + TX)
+   43_217_400,  // 70cm: 432.174 MHz (Dual-BK4829 BFO RX + TX)
 ];
 
 pub const FT8_ACTIVITY_CAP: usize = 8;

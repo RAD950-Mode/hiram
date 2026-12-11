@@ -77,10 +77,16 @@ impl SatUi {
 
 /// The corrected frequencies for a transponder at a look (SAT-8): the downlink as heard (with the trim), the
 /// uplink to send; a side on 2 m stays where it is with Doppler on the 70 cm side only.
+/// For inverting [`Kind::Linear`] transponders, downlink trim moves the uplink in the opposite direction.
 pub fn corrected(t: &Transponder, l: &Look, p: &Prefs) -> (Freq10, Freq10) {
     let uhf = |f: Freq10| f >= 30_000_000;
     let down = if p.uhf_only && !uhf(t.down) { t.down } else { (t.down as i32 + l.down_shift(t.down)) as Freq10 };
-    let up = if t.up == 0 || p.uhf_only && !uhf(t.up) { t.up } else { (t.up as i32 + l.up_shift(t.up)) as Freq10 };
+    let up_base = if t.up == 0 || p.uhf_only && !uhf(t.up) { t.up } else { (t.up as i32 + l.up_shift(t.up)) as Freq10 };
+    let up = if t.up != 0 && t.kind == ferrite_core::sat::Kind::Linear {
+        (up_base as i32 - p.trim as i32).max(1) as Freq10
+    } else {
+        up_base
+    };
     ((down as i32 + p.trim as i32) as Freq10, up)
 }
 
@@ -269,20 +275,27 @@ impl App {
         let (down, up) = corrected(&t, &l, &pr);
         let was = self.sat.sent;
         self.sat.sent_s = now;
-        // SAT-8.2: only past DOWN_STEP of drift (a key, or the first tune from SAT_IDLE, always)
-        let down = if force || was.0 == ferrite_core::msg::SAT_IDLE || down.abs_diff(was.0) >= DOWN_STEP { down } else { was.0 };
+        let linear = t.kind == ferrite_core::sat::Kind::Linear;
+        let power_wire = pr.power | if linear { ferrite_core::msg::SAT_POWER_LINEAR } else { 0 };
+        let step = if linear { 1 } else { DOWN_STEP }; // 10 Hz continuous Doppler for Linear BFO; 1 kHz for FM
+        // SAT-8.2: only past `step` of drift (a key, or the first tune from SAT_IDLE, always)
+        let down = if force || was.0 == ferrite_core::msg::SAT_IDLE || down.abs_diff(was.0) >= step { down } else { was.0 };
+        let tone_chg = tone != was.2 || pr.hd != was.3 || power_wire != was.4 || force;
+        if linear && tone_chg {
+            self.out.push(RadioCmd::SatTone { tone, hd: pr.hd, power: power_wire });
+        }
         if down != was.0 || force {
             self.out.push(RadioCmd::SatRx(down));
         }
-        let up_due = !keyed || force || now.is_multiple_of(TX_RETUNE_S);
+        let up_due = !keyed || force || linear || now.is_multiple_of(TX_RETUNE_S);
         let up = if up_due { up } else { was.1 };
         if up != was.1 || force {
             self.out.push(RadioCmd::SatUp(up));
         }
-        if tone != was.2 || pr.hd != was.3 || pr.power != was.4 || force {
-            self.out.push(RadioCmd::SatTone { tone, hd: pr.hd, power: pr.power });
+        if !linear && tone_chg {
+            self.out.push(RadioCmd::SatTone { tone, hd: pr.hd, power: power_wire });
         }
-        self.sat.sent = (down, up, tone, pr.hd, pr.power);
+        self.sat.sent = (down, up, tone, pr.hd, power_wire);
     }
 
     /// The mode's start and stop (MODE-2): both chips taken with the downlink tuned, or given back (SAT-1).

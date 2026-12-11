@@ -847,7 +847,7 @@ impl RtcwScr {
             lcd.fill(bx, by, bw, bh, CARD);
 
             let title: &[u8] = match self.picker {
-                PICK_BAND => b"SELECT HF BAND",
+                PICK_BAND => b"SELECT CW BAND",
                 PICK_AGC => b"CW AGC SPEED",
                 PICK_WPM => b"CW SPEED (WPM)",
                 PICK_NR => b"NOISE REDUCTION",
@@ -860,8 +860,15 @@ impl RtcwScr {
 
             match self.picker {
                 PICK_BAND => {
-                    for (i, b) in CW_BANDS.iter().enumerate() {
-                        let y = by + 26 + (i as i32) * 22;
+                    const VIS: usize = 10;
+                    let start = if (self.sel as usize) >= VIS {
+                        self.sel as usize + 1 - VIS
+                    } else {
+                        0
+                    };
+                    for (row, i) in (start..(start + VIS).min(CW_BANDS.len())).enumerate() {
+                        let b = CW_BANDS[i];
+                        let y = by + 26 + (row as i32) * 22;
                         let active = i == self.sel as usize;
                         let (bg, fg, tag_fg) = if active {
                             (BANNER_BG, 0x0000u16, 0x0000u16)

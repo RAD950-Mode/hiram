@@ -116,6 +116,9 @@ pub enum Kind {
     #[cfg(feature = "bench")]
     /// `fsk ...`: the BK4829's FSK modem test (TERM-43).
     Fsk(ferrite_core::fskbench::Ask),
+    #[cfg(feature = "bench")]
+    /// `bfo [FREQ [OFF_HZ [REG36_HEX]] | off]`: Dual-BK4829 internal-BFO bench test.
+    Bfo(ferrite_core::msg::BfoReq),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -227,6 +230,8 @@ impl Job {
             Kind::Meter(set) => DebugReq::Meter(set),
             #[cfg(feature = "bench")]
             Kind::Fsk(a) => DebugReq::Fsk(a),
+            #[cfg(feature = "bench")]
+            Kind::Bfo(req) => DebugReq::Bfo(req),
         })
     }
 
@@ -388,6 +393,29 @@ impl Job {
                 } else {
                     b"  rx one: only the receiving band's select on (PB0 or PE12), as normal"
                 });
+                self.st = St::Over;
+                Step::Line
+            }
+            #[cfg(feature = "bench")]
+            (Kind::Bfo(_), DebugAns::Bfo(s)) => {
+                if !s.active {
+                    out.push(b"  bfo: off");
+                } else {
+                    let mhz = s.freq / 100_000;
+                    let frac = (s.freq % 100_000) / 10;
+                    let delta = s.rssi_on - s.rssi_base;
+                    let o_sign = if s.off_hz < 0 { "-" } else { "+" };
+                    let d_sign = if delta < 0 { "-" } else { "+" };
+                    put!(out, "  bfo: rx#{} {}.", s.rx_chip as u32, mhz);
+                    if frac < 1000 { out.push(b"0"); }
+                    if frac < 100 { out.push(b"0"); }
+                    if frac < 10 { out.push(b"0"); }
+                    let rb_sign = if s.rssi_base < 0 { "-" } else { "" };
+                    let ro_sign = if s.rssi_on < 0 { "-" } else { "" };
+                    put!(out, "{} MHz AM, bfo#{} {}{} Hz reg36=0x", frac, s.bfo_chip as u32, o_sign, s.off_hz.unsigned_abs() as u32);
+                    hex(s.reg36 as u32, 4, out);
+                    put!(out, ", rssi {}{} -> {}{} dBm ({}{} dB)", rb_sign, s.rssi_base.unsigned_abs() as u32, ro_sign, s.rssi_on.unsigned_abs() as u32, d_sign, delta.unsigned_abs() as u32);
+                }
                 self.st = St::Over;
                 Step::Line
             }

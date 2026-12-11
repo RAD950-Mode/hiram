@@ -91,7 +91,7 @@ impl Elements {
     }
 }
 
-/// A transponder's use (shown on the pass page: "Voice", "APRS", "Beacon").
+/// A transponder's use (shown on the pass page: "Voice", "APRS", "Beacon", "Linear").
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum Kind {
@@ -100,6 +100,8 @@ pub enum Kind {
     Aprs = 1,
     /// Receive only: never transmits (SAT-13).
     Beacon = 2,
+    /// Inverting CW/SSB linear transponder (Dual-BK4829 Internal BFO RX + CW TX).
+    Linear = 3,
 }
 
 impl Kind {
@@ -108,6 +110,7 @@ impl Kind {
             Kind::Voice => "Voice",
             Kind::Aprs => "APRS",
             Kind::Beacon => "Beacon",
+            Kind::Linear => "Linear",
         }
     }
 }

@@ -392,11 +392,43 @@ struct Radio {
     /// TERM-43 (decision 305): the FSK modem test while it runs.
     #[cfg(feature = "bench")]
     fsk: Option<fskbench::FskRun>,
+    /// Dual-BK4829 internal-BFO bench/VHF-UHF RX state.
+    #[cfg(feature = "tx")]
+    bfo: Option<BfoRun>,
+    /// Sub-Hz CDCSS+`REG_40` continuous carrier / electronic phase shifter (`PHASED_IQ` subcmd 8).
+    #[cfg(feature = "tx")]
+    subhz: Option<SubHzRun>,
     #[cfg(feature = "tx")]
     tx: Tx,
     /// The crossband repeater while it runs (168 + 8 bytes).
     #[cfg(feature = "tx")]
     xb: Option<XbRun>,
+}
+
+/// Dual-BK4829 internal-BFO state: one chip receiving AM, the other supplying internal BFO leakage.
+#[cfg(feature = "tx")]
+#[derive(Clone, Copy)]
+#[allow(dead_code)]
+struct BfoRun {
+    rx_chip: u8,
+    bfo_chip: u8,
+    freq: Freq10,
+    off_hz: i16,
+    reg36: u16,
+    rssi_base: i16,
+}
+
+/// Active sub-Hz CDCSS+`REG_40` carrier / electronic phase shifter (`PHASED_IQ` subcmd 8).
+#[cfg(feature = "tx")]
+#[derive(Clone, Copy)]
+struct SubHzRun {
+    chip: u8,
+    freq: Freq10,
+    flea: bool,
+    m: u8,
+    gain: u8,
+    pa: u8,
+    last_ms: u32,
 }
 
 /// The crossband repeater running: the engine, each side's slot, and the receive path's turn while ready.
@@ -926,6 +958,10 @@ fn init_radio(bus: I2c) -> &'static mut Radio {
         #[cfg(feature = "bench")]
         fsk: None,
         #[cfg(feature = "tx")]
+        bfo: None,
+        #[cfg(feature = "tx")]
+        subhz: None,
+        #[cfg(feature = "tx")]
         tx: Tx {
             seq: TxSeq::new(),
             cal: None,
@@ -1015,12 +1051,38 @@ pub async fn task() {
         // Wake for the next command, the next Battery Save phase change, or (awake) the next tick. HF mode's tick
         // never steps Battery Save, so its deadline isn't waited on there (decision 163: a deadline the tick doesn't
         // move goes past and the wait fires every 1 ms, starving the UI and the link).
-        let mut at = r.save.deadline().filter(|_| r.hf.is_none() && r.rad950.is_none() && r.rtcw.is_none()).unwrap_or(u64::MAX); // satellite mode steps it (busy)
+        let mut at = r
+            .save
+            .deadline()
+            .filter(|_| {
+                let bfo_or_subhz = {
+                    #[cfg(feature = "tx")]
+                    {
+                        r.subhz.is_some() || r.bfo.is_some()
+                    }
+                    #[cfg(not(feature = "tx"))]
+                    {
+                        false
+                    }
+                };
+                r.hf.is_none() && r.rad950.is_none() && r.rtcw.is_none() && !bfo_or_subhz
+            })
+            .unwrap_or(u64::MAX); // satellite mode steps it (busy)
         // Broadcast FM's report (fm_poll) runs on the tick, also while Battery Save has the BK4829s asleep (BCR-19).
         // SCAN-21: a fast scan step's end ticks on time too (on the 10 ms tick alone a step waited for the next), but
         // only a due time still ahead of the last tick's start, and never within MIN_GAP_MS of its end
         // (`scan::tick_wake`, decision 165: a due time the tick didn't move woke it every 1 ms and hung the radio).
-        let tick_at = (!r.save.asleep() || r.kept() != 0 || r.hf.is_some() || r.sat.is_some() || r.acars.is_some() || r.rad950.is_some() || r.rtcw.is_some() || r.fm.is_some() || r.seek.is_some()).then(|| {
+        let bfo_or_subhz = {
+            #[cfg(feature = "tx")]
+            {
+                r.subhz.is_some() || r.bfo.is_some()
+            }
+            #[cfg(not(feature = "tx"))]
+            {
+                false
+            }
+        };
+        let tick_at = (!r.save.asleep() || r.kept() != 0 || r.hf.is_some() || r.sat.is_some() || r.acars.is_some() || r.rad950.is_some() || r.rtcw.is_some() || r.fm.is_some() || r.seek.is_some() || bfo_or_subhz).then(|| {
             let period = if r.rtcw.is_some_and(|c| c.tx_active) {
                 1
             } else if r.busy() {
@@ -1132,6 +1194,7 @@ pub async fn task() {
             Either4::Third(d) => {
                 let a = match d {
                     DebugReq::RxBoth(on) => r.rx_both(on).await,
+                    DebugReq::Bfo(req) => r.bfo_bench(req).await,
                     // SAFE-8.1: the bench's restart test; neither returns
                     DebugReq::Crash(true) => cortex_m::asm::udf(),
                     DebugReq::Crash(false) => loop {
@@ -1163,7 +1226,11 @@ pub async fn task() {
         // LINK-13.4, decision 290: what the receive audio carries, for the DSP task: the first slot heard, else the
         // broadcast while it plays (its audio reaches PA2 too), else HF mode's.
         let open = core::array::from_fn(|i| snap.slots[i].squelch_open);
-        crate::chan::heard_now(open, r.bcast_slot.filter(|_| r.si_heard), r.hf.is_some() || r.rad950.is_some() || r.rtcw.is_some());
+        #[cfg(feature = "tx")]
+        let bfo_on = r.bfo.is_some();
+        #[cfg(not(feature = "tx"))]
+        let bfo_on = false;
+        crate::chan::heard_now(open, r.bcast_slot.filter(|_| r.si_heard), r.hf.is_some() || r.rad950.is_some() || r.rtcw.is_some() || bfo_on);
         live.send_if_modified(|v| {
             let changed = *v != Some(snap);
             if changed {

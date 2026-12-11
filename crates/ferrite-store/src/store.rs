@@ -330,6 +330,60 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         }
     }
 
+    /// Initialize a `FlashStore` directly in static `.bss` storage (avoids ~16.8 KB of `.data` in flash and stack copies).
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self, nor: N, init_extra: impl FnOnce(*mut D)) -> &'static Self {
+        use core::ptr::addr_of_mut;
+        unsafe {
+            core::ptr::write_bytes(dst, 0, 1);
+            addr_of_mut!((*dst).f).write(Flash::new(nor));
+            init_extra(addr_of_mut!((*dst).extra));
+            // `lists` and `pic_rows` are already zeroed in `dst`; set only non-zero fields in place to keep stack tiny.
+            {
+                let lists = (*addr_of_mut!((*dst).lists)).get_mut();
+                for m in lists.iter_mut() {
+                    m.zone = FREE;
+                }
+            }
+            addr_of_mut!((*dst).slot_zones).write(Cell::new([FREE; 3]));
+            addr_of_mut!((*dst).zcache).write(Cell::new([(FREE, 0); ZCACHE]));
+            addr_of_mut!((*dst).orphans).write(Cell::new(true));
+            addr_of_mut!((*dst).counts_at).write(Cell::new(None));
+            addr_of_mut!((*dst).at_all).write(Cell::new(At::NONE));
+            addr_of_mut!((*dst).at_zone).write(Cell::new(At::NONE));
+            addr_of_mut!((*dst).recent).write(ferrite_app::chan::RecentList::new());
+            addr_of_mut!((*dst).znames).write(Cell::new([(0, ZoneId::MAX, Name::new()); 3]));
+            {
+                let hashes = (*addr_of_mut!((*dst).hashes)).get_mut();
+                hashes.fill(HASH0);
+            }
+            addr_of_mut!((*dst).mounted).write(Cell::new(Mounted::Failed));
+            addr_of_mut!((*dst).cal_accepted).write(Cell::new(None));
+            addr_of_mut!((*dst).checked_at).write(Cell::new(None));
+            addr_of_mut!((*dst).ssb).write(Cell::new(None));
+            addr_of_mut!((*dst).jobs).write(RefCell::new([None; QUEUE]));
+            {
+                let pic_rows = (*addr_of_mut!((*dst).pic_rows)).get_mut();
+                for row in pic_rows.iter_mut() {
+                    row.fill(0xFF);
+                }
+            }
+            addr_of_mut!((*dst).events).write(Ring::new(EVENT_LOG.start, EVENT_LOG.end, logs::EVENT_END));
+            addr_of_mut!((*dst).msgs).write(Ring::new(MESSAGES.start, MESSAGES.end, logs::MSG_END));
+            addr_of_mut!((*dst).last_out).write(Cell::new(None));
+            addr_of_mut!((*dst).heard).write(Ring::new(HEARD.start, HEARD.end, logs::HEARD_END));
+            addr_of_mut!((*dst).wps).write(Waypoints::new(WAYPOINTS.start));
+            addr_of_mut!((*dst).contacts).write(Contacts::new(CONTACTS.start));
+            addr_of_mut!((*dst).aprs).write(Cell::new(AprsCfg::DEFAULT));
+            addr_of_mut!((*dst).aprs_changed).write(Cell::new(None));
+            addr_of_mut!((*dst).draft).write(Cell::new(Draft { to: ferrite_ui::text::Buf::new(), text: ferrite_ui::text::Buf::new() }));
+            addr_of_mut!((*dst).time0).write(Cell::new(TIME0));
+            addr_of_mut!((*dst).boot0).write(Cell::new(TIME0));
+            addr_of_mut!((*dst).sats).write(crate::sats::SatState::new());
+            &*dst
+        }
+    }
+
     /// Mounts at once (the simulator, the tests).
     pub fn mount(nor: N, extra: D) -> Self {
         let s = Self::new(nor, extra);

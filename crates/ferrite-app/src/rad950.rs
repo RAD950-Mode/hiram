@@ -32,7 +32,7 @@ pub const fn is_tx_allowed_dial(dial: Freq10) -> bool {
     dial >= 1_800_000
 }
 
-/// Short amateur band label for a RAD950 HF dial frequency (`40m`, `20m`, `17m`, `15m`, `12m`, or `10m`).
+/// Short amateur band label for a dial frequency (`80m`..`10m`, `6m`, `2m`, `1.25m`, `70cm`).
 pub fn band_label(dial: Freq10) -> &'static str {
     if dial < 500_000 {
         "80m"
@@ -48,8 +48,16 @@ pub fn band_label(dial: Freq10) -> &'static str {
         "15m"
     } else if dial < 2_650_000 {
         "12m"
-    } else {
+    } else if dial < 3_000_000 {
         "10m"
+    } else if dial < 6_400_000 {
+        "6m"
+    } else if dial < 20_000_000 {
+        "2m"
+    } else if dial < 30_000_000 {
+        "1.25m"
+    } else {
+        "70cm"
     }
 }
 
@@ -1435,6 +1443,62 @@ impl Rad950Host {
         }
     }
 
+    /// Initialize `Rad950Host` directly in static `.bss` storage (avoids ~5 KB of `.data` in flash).
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self) -> &'static mut Self {
+        use core::ptr::addr_of_mut;
+        let profile = Rad950Profile::new();
+        let my_call = match Callsign::from_raw(0) {
+            Some(c) => c,
+            None => unreachable!(),
+        };
+        let cfg = Config {
+            my_call,
+            my_suffix: 0,
+            my_grid4: GRID_UNKNOWN,
+            tx_pwr: 0,
+            mode: OpMode::Monitor,
+            windows: [profile.dial(); 8],
+            n_windows: 1,
+        };
+        unsafe {
+            core::ptr::write_bytes(dst, 0, 1);
+            addr_of_mut!((*dst).engine).write(Engine::new(cfg));
+            addr_of_mut!((*dst).profile).write(profile);
+            addr_of_mut!((*dst).utc_uncert_ms).write(u16::MAX);
+            addr_of_mut!((*dst).clock_src).write(ClockSource::None);
+            addr_of_mut!((*dst).clock_cal).write(CrystalClockCal::new());
+            addr_of_mut!((*dst).ota_sync).write(OtaSlotSync::new());
+            addr_of_mut!((*dst).wwv_status).write(None);
+            addr_of_mut!((*dst).wwv_anchor_sec).write(60_000);
+            addr_of_mut!((*dst).gps_grid).write(None);
+            addr_of_mut!((*dst).last_slot).write(u32::MAX);
+            addr_of_mut!((*dst).finish_sent_slot).write(u32::MAX);
+            addr_of_mut!((*dst).tx_slot).write(u32::MAX);
+            addr_of_mut!((*dst).pending_tx).write(None);
+            addr_of_mut!((*dst).pending_link_tx).write(None);
+            addr_of_mut!((*dst).tx60_min).write(u32::MAX);
+            addr_of_mut!((*dst).tx60_frame).write(None);
+            addr_of_mut!((*dst).last_qso).write(None);
+            addr_of_mut!((*dst).last_qso_award).write(GridAward::None);
+            addr_of_mut!((*dst).target_peer).write(None);
+            addr_of_mut!((*dst).auto_answer).write(AutoAnswer::Off);
+            addr_of_mut!((*dst).log_grid_filter).write(None);
+            addr_of_mut!((*dst).pending_save).write(None);
+            addr_of_mut!((*dst).store).write(MemRad950Store::new());
+            addr_of_mut!((*dst).wf).write(Rad950Waterfall::new());
+            addr_of_mut!((*dst).tx_subch_hz).write(1100);
+            addr_of_mut!((*dst).tx_wf_tick).write(u32::MAX);
+            addr_of_mut!((*dst).last_soft).write(None);
+            addr_of_mut!((*dst).last_coop).write(None);
+            addr_of_mut!((*dst).chat).write(crate::rad950_chat::ChatState::new());
+            addr_of_mut!((*dst).rdv).write(crate::rad950_rdv::RdvState::new());
+            addr_of_mut!((*dst).ft8).write(crate::ft8::Ft8State::new());
+            addr_of_mut!((*dst).wspr).write(crate::wspr::WsprState::new());
+            &mut *dst
+        }
+    }
+
     /// Compute and save `rx_ppm` from a locked WWV/CHU carrier measurement.
     /// Returns the new `rx_ppm` on success, or `None` if the carrier is not yet locked.
     pub fn apply_wwv_freq_cal(&mut self) -> Option<i8> {
@@ -1532,10 +1596,13 @@ impl Rad950Host {
         self.chat.active_chat_dial().unwrap_or_else(|| self.profile.dial())
     }
 
-    /// Active Si4732 RX BFO correction (Hz) for [`Self::active_dial`]: uses per-dial BK4829 leakage
-    /// self-calibration if measured for this exact dial, otherwise falls back to `profile.effective_rx_corr_hz`.
+    /// Active RX BFO correction (Hz) for [`Self::active_dial`]: `0` at `>= 30 MHz` (Dual-BK4829 shares one
+    /// 26 MHz crystal), otherwise uses per-dial BK4829 -> SI4732 leakage calibration or profile offset.
     pub fn active_rx_corr_hz(&self) -> i16 {
         let d = self.active_dial();
+        if d >= 3_000_000 {
+            return 0;
+        }
         if let Some((cd, corr)) = self.ft8.cal_corr {
             if cd == d {
                 return corr;
@@ -1544,10 +1611,10 @@ impl Rad950Host {
         self.profile.effective_rx_corr_hz(d)
     }
 
-    /// Start automatic BK4829 -> Si4732 leakage self-calibration for the current dial (TX-allowed bands only).
+    /// Start automatic BK4829 -> Si4732 leakage self-calibration for the current dial (SI4732 TX-allowed HF bands only).
     pub fn start_self_cal(&mut self) -> bool {
         let d = self.active_dial();
-        if self.tx_in_flight || self.wwv_active || !is_tx_allowed_dial(d) {
+        if self.tx_in_flight || self.wwv_active || !is_tx_allowed_dial(d) || d >= 3_000_000 {
             return false;
         }
         self.ft8.cal_dial = d;
@@ -2310,6 +2377,7 @@ impl App {
         if let Some(h) = self.rad950d.as_deref_mut() {
             h.engine.stop_session();
             h.ft8.stop();
+            h.wspr.stop();
             h.ft8.cal_phase = crate::ft8::SelfCalPhase::Idle;
             h.pending_tx = None;
             h.tx_in_flight = false;

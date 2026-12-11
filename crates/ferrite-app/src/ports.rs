@@ -117,6 +117,27 @@ impl Ports {
         Ports { term: Term::new(), links: [Session::new(true), bt], owner: Port::Cable, bt_last: 0, bt_seen: false, cable_last: None, dropped: 0, dbg: None, now: 0, ui: ferrite_core::liveview::Track::new(), ui_owner: None, z: link::z::Zip::new(), audio_at: 0, audio_noroom: 0, cat: Cat::new() }
     }
 
+    /// Initialize `Ports` directly in static `.bss` storage (avoids ~8.4 KB of `.data` in flash).
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self) -> &'static mut Self {
+        use core::ptr::addr_of_mut;
+        unsafe {
+            core::ptr::write_bytes(dst, 0, 1);
+            addr_of_mut!((*dst).term).write(Term::new());
+            let mut bt = Session::new(false);
+            bt.set_max_baud(0);
+            addr_of_mut!((*dst).links).write([Session::new(true), bt]);
+            addr_of_mut!((*dst).owner).write(Port::Cable);
+            addr_of_mut!((*dst).cable_last).write(None);
+            addr_of_mut!((*dst).dbg).write(None);
+            addr_of_mut!((*dst).ui).write(ferrite_core::liveview::Track::new());
+            addr_of_mut!((*dst).ui_owner).write(None);
+            addr_of_mut!((*dst).z).write(link::z::Zip::new());
+            addr_of_mut!((*dst).cat).write(Cat::new());
+            &mut *dst
+        }
+    }
+
     /// LINK-13.4: blocks not sent for want of room in the cable's send ring (the bench's readback).
     pub fn audio_noroom(&self) -> u32 {
         self.audio_noroom
@@ -402,6 +423,16 @@ impl Ports {
     /// Pending dynamic Bluetooth 115200-baud TX pacer override (`PHASED_IQ` subcmd 5, RAM only).
     pub fn take_bt_pace(&mut self) -> Option<ferrite_core::link::BtPace> {
         self.links[1].take_bt_pace().or_else(|| self.links[0].take_bt_pace())
+    }
+
+    /// Pending Dual-BK4829 internal-BFO request (`PHASED_IQ` subcmd 6).
+    pub fn take_bfo(&mut self) -> Option<(u32, i16, u16, bool)> {
+        self.links[1].take_bfo().or_else(|| self.links[0].take_bfo())
+    }
+
+    /// Pending Sub-Hz CDCSS+`REG_40` carrier / phase-shifter request (`PHASED_IQ` subcmd 8).
+    pub fn take_subhz_tx(&mut self) -> Option<(u32, u32)> {
+        self.links[1].take_subhz_tx().or_else(|| self.links[0].take_subhz_tx())
     }
 
     /// Push one 74-byte phased-array `IqPacket` as a Ferrite Link `EVENT` frame (`[0x67, ...74 B]`)

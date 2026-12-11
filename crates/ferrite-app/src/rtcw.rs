@@ -744,11 +744,15 @@ impl App {
         self.out.push(RadioCmd::RtcwRx { dial: 0, rx_corr_hz: 0, bw_on: 0 });
     }
 
-    /// Retune the SI4732 USB receiver for RTCW (after VFO/band/pitch/filter/shift/AGC/NR change).
+    /// Retune the RTCW receiver (`SI4732` below 30 MHz; Dual-BK4829 Internal BFO at `>= 30 MHz`).
     pub(crate) fn rtcw_retune(&mut self) {
         if self.radio.mode == crate::screens::activity::Mode::Rtcw {
             let dial = self.rtcw.rx_dial10();
-            let rx_corr_hz = self.rtcw.rx_corr_hz.saturating_add(self.rtcw.shift_hz);
+            let rx_corr_hz = if dial >= 3_000_000 {
+                self.rtcw.shift_hz
+            } else {
+                self.rtcw.rx_corr_hz.saturating_add(self.rtcw.shift_hz)
+            };
             let bw_on = self.rtcw.pack_bw_on();
             self.out.push(RadioCmd::RtcwRx { dial, rx_corr_hz, bw_on });
         }

@@ -33,8 +33,16 @@ impl Radio {
     /// 30 MHz (HF-10.1); chip 1 through the energised relay from 18 MHz otherwise (decision 322, as stock and nicFW). Watch, scan and the other chip pause meanwhile (HF-8).
     pub(super) async fn hf(&mut self, freq: Freq10, mode: u8, on: bool) {
         self.seek_cancel(); // HF-31: a retune or off ends a seek
+        #[cfg(feature = "tx")]
+        if self.subhz.is_some() {
+            self.subhz_stop().await;
+        }
         if !on {
             self.hf_spk_muted = false;
+            #[cfg(feature = "tx")]
+            if self.bfo.is_some() {
+                self.bfo_stop_sync();
+            }
             if self.hf.take().is_some_and(|h| h.si) {
                 let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
             }
@@ -46,6 +54,31 @@ impl Radio {
             self.run(&s).await;
             log(b"hf off", 0);
             return;
+        }
+        // Dual-BK4829 Internal BFO for coherent VHF/UHF/6m SSB/CW/I-Q receive (>= 30 MHz):
+        // places BFO at `f_dial` (`freq`) and RX AM center at `f_dial ± center_hz` so USB signals
+        // at `f_dial + f_audio` beat directly to `f_audio` (matching SI4732 USB & Hiram DDC).
+        #[cfg(feature = "tx")]
+        if freq >= mhz(30) && matches!(mode, MODE_USB | MODE_LSB | MODE_CW) {
+            if self.hf.is_some_and(|h| h.si) {
+                let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+            }
+            self.hf = Some(HfOn { freq, mode, si: false });
+            let center = crate::chan::BFO_CENTER_HZ.load(core::sync::atomic::Ordering::Relaxed).clamp(300, 2500) as i16;
+            let (rx_freq, off_hz) = if mode == MODE_LSB {
+                (freq.saturating_sub(center as u32 / 10), center)
+            } else {
+                (freq.saturating_add(center as u32 / 10), -center)
+            };
+            let reg36 = super::rad950::default_bfo_reg36(rx_freq);
+            let _ = self.bfo_on(rx_freq, off_hz, reg36, true).await;
+            log(b"hf bfo khz ", freq / 100);
+            self.hf_poll();
+            return;
+        }
+        #[cfg(feature = "tx")]
+        if self.bfo.is_some() {
+            self.bfo_stop_sync();
         }
         // HF-10.1 (decision 446): SSB and CW stay on the SI4732 to 30 MHz (chip 1 has no SSB), an experiment past 18
         let si = freq < mhz(18) || matches!(mode, MODE_USB | MODE_LSB | MODE_CW) && freq < mhz(30);
@@ -92,12 +125,9 @@ impl Radio {
         self.hf_poll();
     }
 
-    /// HF-19: the SI4732 in SSB (USB, LSB; CW as USB [`ferrite_core::ssb::CW_PITCH_HZ`] low): powered up with the
-    /// patch and the patch streamed in when it isn't in SSB yet (HF-3's progress), then tuned to the whole kHz
-    /// with the rest on the BFO; a move within the same kHz and sideband only sets the BFO.
-    async fn si_ssb(&mut self, freq: Freq10, mode: u8) -> Result<(), si4732::Error> {
+    /// Shared SI4732 SSB power-up, patch download, crystal settle, and volume init (used by HF, RAD950, and RTCW).
+    pub(super) async fn si_ssb_power_up(&mut self, dial: Freq10, rad950: bool) -> Result<(), si4732::Error> {
         let d = &mut BusyDelay;
-        let (khz, usb, bfo) = ferrite_core::ssb::tune(freq, mode == MODE_USB, mode == MODE_CW);
         if self.si.mode() != Some(SiMode::Ssb) {
             self.ssb_at = None;
             if self.si.mode().is_some() {
@@ -119,12 +149,25 @@ impl Radio {
             // The patch as soon as the chip answers (AN332: right after POWER_UP), then whatever is left of the
             // crystal's 550 ms before the first tune (stock waits it out first)
             let up = now_ms();
-            self.ssb_patch(freq, false).await?;
+            self.ssb_patch(dial, rad950).await?;
             let settled = up + 550;
             if now_ms() < settled {
                 Timer::after_millis(settled - now_ms()).await;
             }
             self.si.volume(SI_VOLUME, d)?;
+        }
+        Ok(())
+    }
+
+    /// HF-19: the SI4732 in SSB (USB, LSB; CW as USB [`ferrite_core::ssb::CW_PITCH_HZ`] low): powered up with the
+    /// patch and the patch streamed in when it isn't in SSB yet (HF-3's progress), then tuned to the whole kHz
+    /// with the rest on the BFO; a move within the same kHz and sideband only sets the BFO.
+    async fn si_ssb(&mut self, freq: Freq10, mode: u8) -> Result<(), si4732::Error> {
+        let (khz, usb, bfo) = ferrite_core::ssb::tune(freq, mode == MODE_USB, mode == MODE_CW);
+        let was_ssb = self.si.mode() == Some(SiMode::Ssb);
+        self.si_ssb_power_up(freq, false).await?;
+        let d = &mut BusyDelay;
+        if !was_ssb {
             si_apply(&mut self.si, self.si_opts)?;
         }
         if self.ssb_at != Some((khz, usb)) {
@@ -197,7 +240,11 @@ impl Radio {
                 Err(_) => (-127, 0),
             }
         } else {
-            (self.chip(1).rssi_dbm(), 0)
+            #[cfg(feature = "tx")]
+            let chip = self.bfo.map_or(1, |b| b.rx_chip);
+            #[cfg(not(feature = "tx"))]
+            let chip = 1;
+            (self.chip(chip).rssi_dbm(), 0)
         };
         self.live.mode = ModeLive::Hf { freq: h.freq, rssi, snr, si4732: h.si, loading: 255 };
         // The cable log (TERM-28): the HF receiver's level once a second.

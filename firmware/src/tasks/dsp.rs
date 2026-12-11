@@ -874,6 +874,11 @@ pub async fn task() {
                         audio::capture_stop();
                     }
                     let res = slot.tone_cal_finish();
+                    if let Some(r) = res {
+                        if r.slope_1e4 != 0 {
+                            crate::chan::REG40_SLOPE_1E4.store(r.slope_1e4, Relaxed);
+                        }
+                    }
                     crate::chan::TONE_CAL_DONE.signal(res);
                     if capturing {
                         clock::for_audio().await;

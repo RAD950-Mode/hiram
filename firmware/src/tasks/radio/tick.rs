@@ -98,6 +98,31 @@ impl Radio {
         #[cfg(feature = "tx")]
         self.dial_step(); // DTMF-1: the dialled sequence's next step
         // POCSAG pager stripped on sol950
+        #[cfg(feature = "tx")]
+        if let Some(s) = self.subhz {
+            let now = now_ms() as u32;
+            if !s.flea {
+                if self.path.keyed().is_some() {
+                    self.tx_tick(now).await;
+                }
+                // Hardware safety watchdog: auto-unkey real-RF SubHzTx if host stops refreshing for >15 s.
+                if now.wrapping_sub(s.last_ms) > 15_000 {
+                    self.subhz_stop().await;
+                }
+            }
+            return;
+        }
+        #[cfg(feature = "tx")]
+        if let Some(b) = self.bfo {
+            if self.path.keyed().is_none() {
+                let rssi_on = self.chip(b.rx_chip).rssi_dbm();
+                let s1 = (b.rssi_base as u16 as u32) | ((rssi_on as u16 as u32) << 16);
+                crate::chan::BFO_STAT1.store(s1, core::sync::atomic::Ordering::Relaxed);
+            }
+            if self.rad950.is_none() && self.rtcw.is_none() && self.hf.is_none() {
+                return;
+            }
+        }
         if self.rad950.is_some() {
             #[cfg(feature = "tx")]
             if self.path.keyed().is_some() {

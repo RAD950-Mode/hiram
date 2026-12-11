@@ -230,9 +230,10 @@ pub static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 /// and size, or None when it didn't answer (the self-test's SPI flash check).
 #[inline(never)] // SBAR-23: const-initialized in static RAM without a ~10.5 KiB stack temporary
 pub fn make() -> (Option<(u32, u32)>, &'static Store) {
+    use core::mem::MaybeUninit;
     use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
     static TAKEN: AtomicBool = AtomicBool::new(false);
-    static mut STORE_MEM: Store = FlashStore::new(Chip { spi: None, size: 0, active: false, sus: None }, RadioData::new());
+    static mut STORE_MEM: MaybeUninit<Store> = MaybeUninit::uninit();
     assert!(!TAKEN.swap(true, Relaxed));
 
     // SAFE-1.5: a restart (a fault, a hang, the updater) doesn't reset the chip: a program or erase started before it
@@ -261,13 +262,13 @@ pub fn make() -> (Option<(u32, u32)>, &'static Store) {
     };
     let size = id.map_or(0, |i| i.1);
     let sus = id.and_then(|i| sus_of((i.0 >> 16) as u8)); // SAFE-1.3
-    let store: &'static Store = unsafe { &*core::ptr::addr_of!(STORE_MEM) };
-    {
-        let mut nor = store.nor();
-        nor.spi = spi;
-        nor.size = size;
-        nor.sus = sus;
-    }
+    let store: &'static Store = unsafe {
+        FlashStore::init_in_place(
+            core::ptr::addr_of_mut!(STORE_MEM) as *mut Store,
+            Chip { spi, size, active: false, sus },
+            |dst| RadioData::init_in_place(dst),
+        )
+    };
     store.set_deferred(true);
     let _ = STORE.init(Shared(store));
     (id, store)

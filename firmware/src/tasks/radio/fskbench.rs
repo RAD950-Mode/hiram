@@ -152,7 +152,6 @@ impl Radio {
         if let Some(n) = self.own.chip_of(Use::Same) {
             self.own.again(n, Use::Same);
         }
-        self.pager_after_fsk();
     }
 
     /// TERM-43 `fsk rx`, each tick in SAME's place: set up on the active slot's chip after any retune, then its flags.

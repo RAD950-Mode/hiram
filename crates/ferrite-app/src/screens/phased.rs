@@ -49,6 +49,10 @@ pub struct PhasedState {
     pub ble_rssi_neg: u8,
     pub muted: bool,
     pub dim_req: bool,
+    /// Active phased-array dial frequency (10 Hz units, supports HF 0.15-30 MHz and VHF/UHF 30-520 MHz BFO).
+    pub freq: Freq10,
+    /// Latest Dual-BK4829 internal-BFO status `[active, rx_chip, bfo_chip, base_lo, base_hi, on_lo, on_hi]`.
+    pub bfo_stat: [u8; 7],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -80,6 +84,13 @@ fn band_name(f10: Freq10) -> &'static str {
         2_100_000..=2_145_000 => "15m",
         2_489_000..=2_499_000 => "12m",
         2_800_000..=2_970_000 => "10m",
+        5_000_000..=5_400_000 => "6m",
+        14_400_000..=14_800_000 => "2m",
+        16_200_000..=16_300_000 => "WX",
+        22_200_000..=22_500_000 => "1.25m",
+        42_000_000..=45_000_000 => "70cm",
+        f if f >= 30_000_000 => "UHF",
+        f if f >= 3_000_000 => "VHF",
         _ => "HF",
     }
 }
@@ -171,7 +182,8 @@ impl View for PhasedScr {
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let p = app.phased;
-        let f10 = app.set.hf.freq;
+        let f10 = if p.freq != 0 { p.freq } else { app.set.hf.freq };
+        let is_bfo = f10 >= 3_000_000;
         let agc = app.set.hf.agc;
         let units = app.set.units;
 
@@ -216,7 +228,9 @@ impl View for PhasedScr {
                 lcd.text4_aligned(120, 96, Align::Center, fb.as_bytes(), &DIG_28, BLUE, BG);
 
                 let mut sb = Buf::<32>::new();
-                if agc == 0 {
+                if is_bfo {
+                    let _ = uwrite!(sb, "{} / BK-BFO / USB", band_name(f10));
+                } else if agc == 0 {
                     let _ = uwrite!(sb, "{} / USB / AGC Auto", band_name(f10));
                 } else {
                     let _ = uwrite!(sb, "{} / USB / Fixed {}", band_name(f10), agc);

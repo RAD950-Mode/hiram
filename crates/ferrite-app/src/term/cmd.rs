@@ -1683,6 +1683,8 @@ const CMDS: &[(&str, C)] = &[
     #[cfg(feature = "bench")]
     ("dac", C::Bench(11)),
     #[cfg(feature = "bench")]
+    ("bfo", C::Bench(12)),
+    #[cfg(feature = "bench")]
     ("acars", C::Acars),
     ("load", C::Load),
     ("sat", C::Sat),
@@ -1744,7 +1746,7 @@ fn line_run<S: ChannelStore>(app: &mut App, st: &S, dev: &Device, loading: bool,
         #[cfg(feature = "bench")]
         C::Job(j) => Ok(Done::Debug(Job::new([Kind::Gpio, Kind::Mic(false), Kind::Mic(true)][j as usize]))),
         #[cfg(feature = "bench")]
-        C::Bench(b) => [txtest, bk, fsk, meter, synthfsk, pin, si, bt, rx, lcd, crash, dac][b as usize](t),
+        C::Bench(b) => [txtest, bk, fsk, meter, synthfsk, pin, si, bt, rx, lcd, crash, dac, bfo][b as usize](t),
         #[cfg(feature = "bench")]
         C::Acars => acars(app, st, t),
         C::Load => Ok(Done::Load),
@@ -1893,7 +1895,7 @@ use super::debug::{BK_REGS, MEM_MAX};
 /// TERM-38 (decision 151): the bench builds' commands (bring-up and tx-bench, the `bench` cargo feature). A receive
 /// or tx build compiles them out but knows their names, so it can say where they are; `gps` alone (the last fix)
 /// is in every build, its `query`, `nmea` and `standby` are the bench's.
-pub const BENCH_ONLY: [&str; 18] = ["dac", "pin", "mem", "mem32", "gpio", "bk", "si", "bt", "rx", "mic", "af", "txtest", "lcd", "fsk", "meter", "synthfsk", "crash", "acars"];
+pub const BENCH_ONLY: [&str; 19] = ["dac", "pin", "mem", "mem32", "gpio", "bk", "si", "bt", "rx", "mic", "af", "txtest", "lcd", "fsk", "meter", "synthfsk", "crash", "acars", "bfo"];
 
 /// ACARS-8: `acars feed [N]` hands the first N sample frames (all without N) to the ACARS list as if just heard on
 /// the frequency picked; `acars clear` empties it; `acars` says how many there are. ACARS-11.1: `acars tune FREQ`
@@ -2505,6 +2507,46 @@ fn settle(t: &mut Toks) -> Result<Done, No> {
     }
     let set = ms[0].and_then(|w| ferrite_core::settle::Settle::new(w, ms[1].unwrap_or(w)));
     Ok(Done::Debug(Job::new(Kind::Settle(set))))
+}
+
+#[cfg(feature = "bench")]
+/// Dual-BK4829 internal-BFO bench test: `bfo FREQ [OFF_HZ [REG36_HEX]]`, `bfo off`, or `bfo` to read live RSSI.
+fn bfo(t: &mut Toks) -> Result<Done, No> {
+    use ferrite_core::msg::BfoReq;
+    const USAGE: Txt = txt!("bfo FREQ [OFF_HZ [REG36_HEX]], bfo off, or bfo to read RSSI (e.g. bfo 144.200 -1500 0080)");
+    let req = match t.next()? {
+        None => BfoReq::Query,
+        Some(Tok::Word(w)) if same(w, b"off") => BfoReq::Off,
+        Some(Tok::Word(w)) => {
+            let f = freq(w, "bfo", t)?;
+            let off_hz = match t.next()? {
+                None => -1500i16,
+                Some(Tok::Word(o)) => {
+                    let (neg, digits) = if let Some(rest) = o.strip_prefix(b"-") {
+                        (true, rest)
+                    } else if let Some(rest) = o.strip_prefix(b"+") {
+                        (false, rest)
+                    } else {
+                        (false, o)
+                    };
+                    let n = number(digits).filter(|&v| v <= 10_000).ok_or_else(|| t.say_t(USAGE))? as i16;
+                    if neg { -n } else { n }
+                }
+                _ => return Err(t.say_t(USAGE)),
+            };
+            let reg36 = match t.next()? {
+                None => 0u16,
+                Some(Tok::Word(h)) => hexnum(h).filter(|&v| v <= 0xFFFF).ok_or_else(|| t.say_t(USAGE))? as u16,
+                _ => return Err(t.say_t(USAGE)),
+            };
+            BfoReq::Set { freq: f, off_hz, reg36 }
+        }
+        _ => return Err(t.say_t(USAGE)),
+    };
+    if t.next()?.is_some() {
+        return Err(t.say_t(USAGE));
+    }
+    Ok(Done::Debug(Job::new(Kind::Bfo(req))))
 }
 
 #[cfg(feature = "bench")]

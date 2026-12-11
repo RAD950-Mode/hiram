@@ -24,7 +24,7 @@ pub(super) struct Rad950Run {
 }
 
 impl Radio {
-    /// Enter, retune, or exit RAD950 mode on the SI4732 USB receiver.
+    /// Enter, retune, or exit RAD950/FT8/WSPR mode (`SI4732` USB below 30 MHz; Dual-BK4829 Internal BFO at `>= 30 MHz`).
     pub(super) async fn rad950_rx(&mut self, dial: Freq10, rx_corr_hz: i16, on: bool) {
         self.seek_cancel();
         if !on {
@@ -34,6 +34,10 @@ impl Radio {
             }
             if self.rad950.take().is_some() {
                 speaker(false);
+                #[cfg(feature = "tx")]
+                if self.bfo.is_some() {
+                    self.bfo_stop_sync();
+                }
                 let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
                 self.tuned = [None; 2];
                 self.live.mode = ModeLive::Off;
@@ -45,8 +49,37 @@ impl Radio {
             }
             return;
         }
-        // Sleep both BK4829s and mute the speaker while tuning/initializing the SI4732 receive path.
         let spk_monitor = self.rad950.is_some_and(|r| r.spk_monitor);
+        // Dual-BK4829 Internal BFO for 6m / 2m / 70cm (`>= 30 MHz`): places BFO at `dial`
+        // and RX AM center at `dial + 1,500 Hz` so USB tones (`0..3 kHz`) beat cleanly to `PA2`.
+        #[cfg(feature = "tx")]
+        if dial >= mhz(30) {
+            if self.si.mode().is_some() {
+                let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+            }
+            let rx_freq = dial.saturating_add(150); // +1,500 Hz USB audio passband center
+            let reg36 = default_bfo_reg36(rx_freq);
+            let ok = self.bfo_on(rx_freq, -1500, reg36, spk_monitor).await;
+            let rx_ready = ok.is_ok();
+            log(if rx_ready { b"rad950 bfo rx ok, khz " } else { b"rad950 bfo rx FAILED, khz " }, dial / 100);
+            self.rad950 = Some(Rad950Run {
+                dial,
+                rx_corr_hz: 0,
+                rx_ready,
+                tx_active: false,
+                spk_monitor,
+                path_held_bk: false,
+                tx_end_ms: 0,
+            });
+            speaker(spk_monitor && rx_ready && !self.muted);
+            self.rad950_poll();
+            return;
+        }
+        #[cfg(feature = "tx")]
+        if self.bfo.is_some() {
+            self.bfo_stop_sync();
+        }
+        // Sleep both BK4829s and mute the speaker while tuning/initializing the SI4732 receive path.
         for n in 0..2u8 {
             self.tune_chip(n, None).await;
         }
@@ -82,35 +115,10 @@ impl Radio {
     /// `SSB_BFO = base_bfo + rx_corr_hz`.
     async fn si_ssb_rad950(&mut self, dial: Freq10, rx_corr_hz: i16) -> Result<(), si4732::Error> {
         use si4732::prop;
-        let d = &mut BusyDelay;
         let (khz, _usb, base_bfo) = ferrite_core::ssb::tune(dial, true, false);
         let bfo = (base_bfo as i32 + rx_corr_hz as i32).clamp(-16_000, 16_000) as i16;
-        if self.si.mode() != Some(SiMode::Ssb) {
-            self.ssb_at = None;
-            if self.si.mode().is_some() {
-                self.si.power_down(d)?;
-            }
-            si_input(SiMode::Ssb);
-            SI_RST.write(false);
-            Timer::after_millis(10).await;
-            SI_RST.write(true);
-            Timer::after_millis(10).await;
-            self.si.power_up_start(SiMode::Ssb)?;
-            let t0 = now_ms();
-            while !self.si.ready()? {
-                if now_ms() - t0 > SI_TUNE_MAX_MS {
-                    return Err(si4732::Error::Timeout);
-                }
-                Timer::after_millis(5).await;
-            }
-            let up = now_ms();
-            self.ssb_patch(dial, true).await?;
-            let settled = up + 550;
-            if now_ms() < settled {
-                Timer::after_millis(settled - now_ms()).await;
-            }
-            self.si.volume(SI_VOLUME, d)?;
-        }
+        self.si_ssb_power_up(dial, true).await?;
+        let d = &mut BusyDelay;
         // Bench-verified RAD950 RX baseline: 3.0 kHz USB, sideband cutoff, AVC ON (0x9012), soft-mute off.
         let cfg = si4732::SsbConfig {
             audio_bw: 2, // 3.0 kHz
@@ -143,6 +151,16 @@ impl Radio {
     pub(super) fn rad950_poll(&mut self) {
         let Some(r) = self.rad950 else { return };
         let rssi = if r.rx_ready && !r.tx_active && !r.path_held_bk {
+            #[cfg(feature = "tx")]
+            if let Some(b) = self.bfo {
+                self.chip(b.rx_chip).rssi_dbm()
+            } else {
+                match self.si.rsq(&mut BusyDelay) {
+                    Ok(q) => q.rssi as i16 - 107 - SI_FRONT_DB,
+                    Err(_) => -127,
+                }
+            }
+            #[cfg(not(feature = "tx"))]
             match self.si.rsq(&mut BusyDelay) {
                 Ok(q) => q.rssi as i16 - 107 - SI_FRONT_DB,
                 Err(_) => -127,
@@ -191,17 +209,34 @@ impl Radio {
 impl Radio {
     /// Transmit the staged `chan::RAD950_TX` tones (`freq`, `power`) via direct BK4829 PLL stepping.
     pub(super) async fn rad950_tx(&mut self, freq: Freq10, power: u8, hold_path: bool) {
-        let Some(tones) = crate::chan::RAD950_TX.try_take() else {
+        self.digital_tx(freq, power, 0, hold_path, 0).await;
+    }
+
+    /// Transmit the staged `chan::FT8_TX` 79-symbol 8-GFSK burst via BK4829 CDCSS + `REG_40` deviation.
+    pub(super) async fn ft8_tx(&mut self, freq: Freq10, power: u8, m0: u8) {
+        self.digital_tx(freq, power, m0, false, 1).await;
+    }
+
+    /// Transmit the staged `chan::WSPR_TX` 162-symbol 4-GFSK burst via BK4829 CDCSS + `REG_40` deviation.
+    pub(super) async fn wspr_tx(&mut self, freq: Freq10, power: u8, m0: u8) {
+        self.digital_tx(freq, power, m0, false, 2).await;
+    }
+
+    /// Unified BK4829 digital burst transmitter (`kind`: `0` = RAD950, `1` = FT8, `2` = WSPR-2).
+    async fn digital_tx(&mut self, freq: Freq10, power: u8, m0: u8, hold_path: bool, kind: u8) {
+        let rad_tones = if kind == 0 { crate::chan::RAD950_TX.try_take() } else { None };
+        let ft8_tones = if kind == 1 { crate::chan::FT8_TX.try_take() } else { None };
+        let wspr_tones = if kind == 2 { crate::chan::WSPR_TX.try_take() } else { None };
+        if rad_tones.is_none() && ft8_tones.is_none() && wspr_tones.is_none() {
             crate::chan::RAD950_TX_DONE.signal(1);
             crate::chan::TERM_WAKE.signal(());
             return;
-        };
+        }
         let Some(run) = self.rad950 else {
             crate::chan::RAD950_TX_DONE.signal(2);
             crate::chan::TERM_WAKE.signal(());
             return;
         };
-        let now = now_ms() as u32;
         if let Some(c) = crate::chan::TX_CAL.try_take() {
             (self.tx.cal, self.tx.gauge) = c;
         }
@@ -232,15 +267,20 @@ impl Radio {
             crate::chan::TERM_WAKE.signal(());
             return;
         };
-        // Nominal +400 ms TX burst start (centered at `start_sym = 5` in `urad950`'s `1..=9` window,
-        // matching PC `rad950-app` and keeping `OtaSlotSync` symmetric with 0 ms bias between RT-950 Pros).
-        Timer::after_millis(300).await;
-        // Mute SI4732 and swing the RF path from `Rx::Si` to `Rx::Bk(Sel::HfRx)` (energizing the band relay).
+        // Burst start delay: RAD950 +300 ms, FT8 +450 ms (+500 ms on air), WSPR +950 ms (+1.0 s on air).
+        let delay_ms = match kind {
+            0 => 300u64,
+            1 => 450,
+            _ => 950,
+        };
+        Timer::after_millis(delay_ms).await;
+        if self.bfo.is_some() {
+            self.bfo_stop_sync();
+        }
         let _ = self.si.mute(true, &mut BusyDelay);
         let mut st = Steps::default();
-        if self.path.rx(Rx::Bk(Sel::HfRx), Cause::HfReceiver, now, &mut st).is_err() {
-            let _ = self.si.mute(false, &mut BusyDelay);
-            speaker(run.spk_monitor && run.rx_ready && !self.muted);
+        if self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now_ms() as u32, &mut st).is_err() {
+            self.rad950_restore_rx().await;
             self.refuse(RAD950_SLOT, Refusal::Locked);
             crate::chan::RAD950_TX_DONE.signal(7);
             crate::chan::TERM_WAKE.signal(());
@@ -331,11 +371,22 @@ impl Radio {
             r.tx_active = true;
             r.path_held_bk = hold_path;
         }
-        self.rad950_live_start(n, tones);
+        let narrow = self.tx.narrow;
+        if let Some(tones) = rad_tones {
+            self.rad950_live_start(n, tones);
+        } else if let Some(tones) = wspr_tones {
+            let init_m = (m0 as u32 + (((tones[0] as u32) * afskbk::wspr_step_q8() + 128) >> 8)).min(255) as u8;
+            let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), init_m, narrow);
+            self.wspr_live_start(n, tones, m0, saved);
+        } else if let Some(tones) = ft8_tones {
+            let init_m = (m0 as u32 + ((tones[0] as u64 * afskbk::ft8_step_q8()) >> 8) as u32).min(255) as u8;
+            let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), init_m, narrow);
+            self.ft8_live_start(n, tones, m0, saved);
+        }
         self.rad950_poll();
     }
 
-    /// Finish or abort a live RAD950 burst, unkey cleanly, and return the RF path to SI4732 USB RX.
+    /// Finish or abort a live RAD950/FT8/WSPR burst, unkey cleanly, and return the RF path to RX.
     pub(super) async fn rad950_tx_finish(&mut self, completed: bool) {
         self.afsk_bk_stop();
         let now = now_ms() as u32;
@@ -362,159 +413,6 @@ impl Radio {
         }
         self.rad950_poll();
         log(if completed { b"rad950 tx done" } else { b"rad950 tx aborted" }, 0);
-    }
-
-    /// Transmit the staged `chan::FT8_TX` 79-symbol 8-GFSK burst via BK4829 DC-held Tone 1 + `REG_40` deviation.
-    pub(super) async fn ft8_tx(&mut self, freq: Freq10, power: u8, m0: u8) {
-        self.narrow_fsk_tx(freq, power, m0, false).await;
-    }
-
-    pub(super) async fn wspr_tx(&mut self, freq: Freq10, power: u8, m0: u8) {
-        self.narrow_fsk_tx(freq, power, m0, true).await;
-    }
-
-    async fn narrow_fsk_tx(&mut self, freq: Freq10, power: u8, m0: u8, is_wspr: bool) {
-        let ft8_tones = if !is_wspr { crate::chan::FT8_TX.try_take() } else { None };
-        let wspr_tones = if is_wspr { crate::chan::WSPR_TX.try_take() } else { None };
-        if ft8_tones.is_none() && wspr_tones.is_none() {
-            crate::chan::RAD950_TX_DONE.signal(1);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        }
-        let Some(run) = self.rad950 else {
-            crate::chan::RAD950_TX_DONE.signal(2);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        };
-        if let Some(c) = crate::chan::TX_CAL.try_take() {
-            (self.tx.cal, self.tx.gauge) = c;
-        }
-        let Some((plan_f, region, extend, _)) = self.tx.plan.take() else {
-            self.refuse(RAD950_SLOT, Refusal::Locked);
-            crate::chan::RAD950_TX_DONE.signal(3);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        };
-        let f = if plan_f != 0 { plan_f } else { freq };
-        if !self.ptt_seen_released() {
-            self.refuse(RAD950_SLOT, Refusal::PttAtBoot);
-            crate::chan::RAD950_TX_DONE.signal(4);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        }
-        let power = power.min(2);
-        let n = Sel::tx(f).chip();
-        if !self.has(n) {
-            self.refuse(RAD950_SLOT, Refusal::Locked);
-            crate::chan::RAD950_TX_DONE.signal(5);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        }
-        let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
-            self.refuse(RAD950_SLOT, Refusal::NotCalibrated);
-            crate::chan::RAD950_TX_DONE.signal(6);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        };
-        // FT8 starts at +500 ms (450 ms + ~45 ms setup); WSPR starts at +1000 ms (950 ms + ~45 ms setup)!
-        Timer::after_millis(if is_wspr { 950 } else { 450 }).await;
-        let _ = self.si.mute(true, &mut BusyDelay);
-        let mut st = Steps::default();
-        if self.path.rx(Rx::Bk(Sel::HfRx), Cause::HfReceiver, now_ms() as u32, &mut st).is_err() {
-            let _ = self.si.mute(false, &mut BusyDelay);
-            speaker(run.spk_monitor && run.rx_ready && !self.muted);
-            self.refuse(RAD950_SLOT, Refusal::Locked);
-            crate::chan::RAD950_TX_DONE.signal(7);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        }
-        self.run(&st).await;
-
-        let req = Req {
-            tx: f,
-            rx: run.dial,
-            kind: TxKind::Data,
-            person: false,
-            confirmed: false,
-            am: false,
-            rx_only: false,
-            busy: false,
-            hf_si: false,
-            si_on: false,
-            region,
-            extend,
-            cal_ok: self.tx.cal.is_some(),
-            cal_window: self.tx.cal.is_some_and(|c| c.in_window(f)),
-            batt_ok: self.battery_ok(),
-            power,
-        };
-        if let Err(why) = self.tx.seq.check(&req, &self.path, now_ms() as u32) {
-            self.rad950_restore_rx().await;
-            self.refuse(RAD950_SLOT, why);
-            crate::chan::RAD950_TX_DONE.signal(100 + why as u8);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        }
-
-        crate::chan::RF_STATE.fetch_or(crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
-        crate::chan::RAD950_KEYED.store(true, core::sync::atomic::Ordering::Relaxed);
-        crate::tasks::gps::pb10_low_now();
-        speaker(false);
-        self.ldo_on(n);
-        self.tuned[n as usize] = Some((RAD950_SLOT, f));
-        self.chip(n).dtmf_rx(false);
-        let setup = self.tx_chip_setup(f, false, 0, true);
-        radio_chip::tx_setup(&mut self.chip(n), &setup);
-        self.tx.pa = pa;
-        self.tx.fault = false;
-        (self.tx.data, self.tx.slot, self.tx.dialled) = (Some(power), RAD950_SLOT, false);
-        self.live.tx = TxLive {
-            keyed: false,
-            slot: RAD950_SLOT,
-            mic: 0,
-            refused: None,
-            ..self.live.tx
-        };
-        let mut st = Steps::default();
-        if let Err(why) = self.tx.seq.key(&req, &mut self.path, now_ms() as u32, &mut st) {
-            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-            self.unkeyed();
-            self.rad950_restore_rx().await;
-            self.refuse(RAD950_SLOT, why);
-            crate::chan::RAD950_TX_DONE.signal(200 + why as u8);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        }
-        self.run(&st).await;
-        if self.tx.fault {
-            let mut st = Steps::default();
-            self.tx.seq.safe(&mut self.path, now_ms() as u32, &mut st);
-            self.run(&st).await;
-            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-            self.unkeyed();
-            self.rad950_restore_rx().await;
-            self.refuse(RAD950_SLOT, Refusal::Locked);
-            crate::chan::RAD950_TX_DONE.signal(8);
-            crate::chan::TERM_WAKE.signal(());
-            return;
-        }
-        self.tx.chip = Some(n);
-        self.live.tx.keyed = true;
-        if let Some(r) = self.rad950.as_mut() {
-            r.tx_active = true;
-            r.path_held_bk = false;
-        }
-        let narrow = self.tx.narrow;
-        if let Some(tones) = wspr_tones {
-            let init_m = (m0 as u32 + (((tones[0] as u32) * 1038 + 128) >> 8)).min(255) as u8;
-            let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), init_m, narrow);
-            self.wspr_live_start(n, tones, m0, saved);
-        } else if let Some(tones) = ft8_tones {
-            let init_m = (m0 as u32 + ((tones[0] as u32 * 4430) >> 8)).min(255) as u8;
-            let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), init_m, narrow);
-            self.ft8_live_start(n, tones, m0, saved);
-        }
-        self.rad950_poll();
     }
 
     /// Automatic BK4829 -> Si4732 leakage self-calibration: keys chip 1 at low PA drive (`0x40`)
@@ -605,8 +503,15 @@ impl Radio {
             self.chip(n).tx_on(bk4829::tx::Source::Tones, !narrow);
             self.chip(n).write(0x70, 0);
             self.chip(n).write(0x51, 0);
-            // Hold pure unmodulated low-drive carrier for 950 ms while DSP ToneCal averages ~9 clean FFT blocks
-            Timer::after_millis(950).await;
+            // Phase 1 (650 ms): pure unmodulated carrier -> measures exact RX/TX BFO offset (`f0`)
+            Timer::after_millis(650).await;
+            // Phase 2 (450 ms) + Phase 3 (450 ms): CDCSS gain 64 at m=0 then m=200 -> self-calibrates
+            // this radio's exact BK4829 `REG_40` deviation slope (`Hz/LSB`) in the same single key-up!
+            let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), 0, narrow);
+            Timer::after_millis(450).await;
+            radio_chip::ft8_bk_set_m(&mut self.chip(n), 200);
+            Timer::after_millis(450).await;
+            radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
         }
         // Unkey cleanly and restore Rx::Si
         let mut cfg = self.tx_cfg();
@@ -624,7 +529,14 @@ impl Radio {
     }
 
     async fn rad950_restore_rx(&mut self) {
-        if self.rad950.is_none() {
+        let Some(r) = self.rad950 else {
+            return;
+        };
+        if r.dial >= mhz(30) {
+            let rx_freq = r.dial.saturating_add(150);
+            let reg36 = default_bfo_reg36(rx_freq);
+            let _ = self.bfo_on(rx_freq, -1500, reg36, r.spk_monitor).await;
+            speaker(r.spk_monitor && r.rx_ready && !self.muted);
             return;
         }
         for n in 0..2u8 {
@@ -637,8 +549,391 @@ impl Radio {
         // write `SI_IN` (`run.rs` assumes the mode sets it), so restore `PA7=PC5=1` (SW/SSB LNA path)!
         si_input(SiMode::Ssb);
         let _ = self.si.mute(false, &mut BusyDelay);
-        if let Some(r) = self.rad950 {
-            speaker(r.spk_monitor && r.rx_ready && !self.muted);
+        speaker(r.spk_monitor && r.rx_ready && !self.muted);
+    }
+
+    /// Link `PHASED_IQ` subcmd 6 (`RadioCmd::Bfo`): unpack `BFO_PARAMS` and configure Dual-BK4829 internal BFO.
+    pub(super) async fn bfo_cmd(&mut self, freq: Freq10, on: bool) {
+        let p = crate::chan::BFO_PARAMS.load(core::sync::atomic::Ordering::Relaxed);
+        let off_hz = (p & 0xFFFF) as u16 as i16;
+        let reg36 = (p >> 16) as u16;
+        let _ = self.bfo_apply(if on { Some((freq, off_hz, reg36)) } else { None }).await;
+    }
+
+    /// Standalone Dual-BK4829 internal-BFO entry point (for `PHASED_IQ` subcmd 6 and bench `bfo` command).
+    pub(super) async fn bfo_apply(&mut self, set: Option<(Freq10, i16, u16)>) -> Result<Option<(BfoRun, i16)>, &'static str> {
+        if self.path.keyed().is_some() || self.hf.is_some() || self.rad950.is_some() || self.rtcw.is_some() || self.xb.is_some() {
+            return Err("leave HF/RAD950/RTCW/XB and unkey before bfo");
         }
+        let Some((freq, off_hz, reg36)) = set else {
+            self.bfo_stop_sync();
+            return Ok(None);
+        };
+        self.bfo_on(freq, off_hz, reg36, true).await.map(Some)
+    }
+
+    /// Synchronous Dual-BK4829 BFO shutdown (zero `.await` state-machine overhead across callers).
+    #[inline(never)]
+    pub(super) fn bfo_stop_sync(&mut self) {
+        use core::sync::atomic::Ordering::Relaxed;
+        crate::hal::pa::zero();
+        if let Some(b) = self.bfo.take() {
+            self.chip(b.bfo_chip).tx_off();
+            self.chip(b.bfo_chip).af_out(AfOut::Mute);
+            self.chip(b.rx_chip).af_out(AfOut::Mute);
+            speaker(false);
+            for n in 0..2u8 {
+                radio_chip::sleep_begin(&mut self.chip(n));
+                self.chip(n).write(bk4829::reg::LDO, 0x0000);
+                self.maybe_awake &= !(1 << n);
+                self.woke[n as usize] = None;
+                self.rx_set[n as usize] = None;
+                self.sq_regs[n as usize] = None;
+                self.sq_key[n as usize] = None;
+            }
+            self.tuned = [None; 2];
+        }
+        crate::chan::BFO_STAT0.store(0, Relaxed);
+        crate::chan::BFO_STAT1.store(0, Relaxed);
+    }
+
+    /// Dual-BK4829 internal-BFO start/retune: tunes the band's RX chip in AM mode (flat `REG_2B = 0x0500`)
+    /// while running the other chip as an internal VCO/PA-leakage BFO (`DAC2 = 0 V`, zero TX selects).
+    /// Supports sub-ms in-band retuning when already active on the same RF path & `reg36`.
+    pub(super) async fn bfo_on(&mut self, freq: Freq10, off_hz: i16, reg36: u16, spk_on: bool) -> Result<(BfoRun, i16), &'static str> {
+        use core::sync::atomic::Ordering::Relaxed;
+        if self.chips != 0b11 {
+            return Err("bfo needs both BK4829 chips alive");
+        }
+        if self.path.keyed().is_some() {
+            return Err("unkey before bfo");
+        }
+        crate::hal::pa::zero();
+        let rx_sel = Sel::rx(freq);
+        let rx_chip = rx_sel.chip();
+        let bfo_chip = 1 - rx_chip;
+        let rx_word = self.sqcal.rx_word(freq);
+        let bfo_freq = (freq as i64 + (off_hz as i64) / 10).max(1) as Freq10;
+        let bfo_word = self.sqcal.rx_word(bfo_freq);
+
+        // Fast in-band VFO retune (< 1 ms): both chips already awake on the same path & REG_36.
+        if let Some(prev) = self.bfo {
+            if Sel::rx(prev.freq) == rx_sel && prev.reg36 == reg36 && reg36 != 0 {
+                let (g2, dac) = if self.hf_spk_muted || !spk_on { (27, 12) } else { (35, 13) };
+                {
+                    let mut bk = self.chip(rx_chip);
+                    bk.set_freq(rx_word * 10);
+                    bk.af_gain(g2, dac);
+                    bk.rx_on();
+                }
+                {
+                    let mut bk = self.chip(bfo_chip);
+                    bk.set_freq(bfo_word * 10);
+                    bk.tx_on(bk4829::tx::Source::Tones, true);
+                }
+                speaker(spk_on && !self.muted && !self.hf_spk_muted);
+                let rssi_on = self.chip(rx_chip).rssi_dbm();
+                let run = BfoRun { rx_chip, bfo_chip, freq, off_hz, reg36, rssi_base: prev.rssi_base };
+                self.bfo = Some(run);
+                crate::chan::BFO_STAT1.store((prev.rssi_base as u16 as u32) | ((rssi_on as u16 as u32) << 16), Relaxed);
+                return Ok((run, rssi_on));
+            }
+            self.chip(prev.bfo_chip).tx_off();
+            self.chip(prev.bfo_chip).af_out(AfOut::Mute);
+            self.bfo = None;
+        }
+
+        self.chip(bfo_chip).tx_off();
+        self.chip(bfo_chip).af_out(AfOut::Mute);
+
+        let mut st = Steps::default();
+        if self.path.rx(Rx::Bk(rx_sel), Cause::ActiveSlot, now_ms() as u32, &mut st).is_err() {
+            return Err("path machine refused RX select");
+        }
+        self.run(&st).await;
+
+        self.ldo_on(rx_chip);
+        Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
+        let rx_setup = radio_chip::RxSetup {
+            freq: rx_word,
+            narrow: false,
+            am: true,
+            rx_tone: 0,
+            rx_tail: false,
+            data: false,
+        };
+        radio_chip::tune_rest(&mut self.chip(rx_chip), &rx_setup);
+        // Stock `AF_GAIN_RX` (gain2=43, dac=15) is calibrated for FM speaker drive and clips the
+        // ADC / 8-bit `PHASED_IQ` stream when the internal BFO + strong VHF/WX signals beat in AM.
+        // Drop AF gain by ~14 dB for muted Phased I/Q streaming (~8 dB for speaker/FT8 BFO).
+        if self.hf_spk_muted || !spk_on {
+            self.chip(rx_chip).af_gain(27, 12);
+        } else {
+            self.chip(rx_chip).af_gain(35, 13);
+        }
+        self.chip(rx_chip).af_out(AfOut::Normal);
+        speaker(spk_on && !self.muted && !self.hf_spk_muted);
+        Timer::after_millis(30).await;
+        let rssi_base = self.chip(rx_chip).rssi_dbm();
+
+        self.ldo_on(bfo_chip);
+        Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
+        {
+            let mut bk = self.chip(bfo_chip);
+            bk.af_out(AfOut::Mute);
+            bk.tx_start();
+            bk.set_freq(bfo_word * 10);
+            bk.write(0x70, 0x0000);
+            bk.subtone_off();
+            bk.write(bk4829::reg::PA, reg36);
+            if reg36 == 0 {
+                bk.write(bk4829::reg::POWER, 0x0200);
+                crate::hal::time::delay_us(50);
+                bk.write(bk4829::reg::POWER, 0xC3F2);
+            } else {
+                bk.tx_on(bk4829::tx::Source::Tones, true);
+            }
+        }
+        Timer::after_millis(30).await;
+        let rssi_on = self.chip(rx_chip).rssi_dbm();
+
+        let run = BfoRun { rx_chip, bfo_chip, freq, off_hz, reg36, rssi_base };
+        self.bfo = Some(run);
+        crate::chan::BFO_STAT0.store(1 | ((rx_chip as u32) << 8) | ((bfo_chip as u32) << 16), Relaxed);
+        crate::chan::BFO_STAT1.store((rssi_base as u16 as u32) | ((rssi_on as u16 as u32) << 16), Relaxed);
+        Ok((run, rssi_on))
+    }
+
+    /// Stop any active `PHASED_IQ` subcmd 8 (`SubHzTx`) carrier and restore idle safe state.
+    pub(super) async fn subhz_stop(&mut self) {
+        let Some(s) = self.subhz.take() else { return };
+        crate::hal::pa::zero();
+        {
+            let mut bk = self.chip(s.chip);
+            bk.write(0x51, 0x0000);
+            bk.write(0x70, 0x0000);
+            bk.tx_off();
+        }
+        if !s.flea && self.path.keyed().is_some() {
+            let mut cfg = self.tx_cfg();
+            (cfg.end_tone, cfg.tail, cfg.cw_id) = (false, false, false);
+            let mut st = Steps::default();
+            self.tx.seq.release(&cfg, &mut self.path, now_ms() as u32, &mut st);
+            self.run(&st).await;
+            self.tx.data = None;
+            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
+            self.unkeyed();
+        }
+        for n in 0..2u8 {
+            radio_chip::sleep_begin(&mut self.chip(n));
+            self.chip(n).write(bk4829::reg::LDO, 0x0000);
+            self.maybe_awake &= !(1 << n);
+            self.woke[n as usize] = None;
+            self.rx_set[n as usize] = None;
+        }
+        self.tuned = [None; 2];
+    }
+
+    /// Sub-Hz CDCSS+`REG_40` continuous carrier / electronic phase shifter (`PHASED_IQ` subcmd 8).
+    /// When already keyed on `(freq, flea)`, updates `REG_51`/`REG_40`/`PA` in ~30 us with zero PLL glitch.
+    pub(super) async fn subhz_tx(&mut self, freq: Freq10, m: u8, gain_flea: u8, pa_req: u8) {
+        let gain = gain_flea & 0x7F;
+        let flea = (gain_flea & 0x80) != 0;
+        if freq < mhz(18) || freq > mhz(520) {
+            self.subhz_stop().await;
+            return;
+        }
+        if let Some(c) = crate::chan::TX_CAL.try_take() {
+            (self.tx.cal, self.tx.gauge) = c;
+        }
+        let max_pa = self.tx.cal.and_then(|c| c.dac(freq, 2)).unwrap_or(0);
+        let pa = if flea { 0 } else { pa_req.min(max_pa) };
+        let now = now_ms() as u32;
+
+        // Fast glitch-free in-place update (~30 us, zero PLL unlock!) for smooth Doppler & coherent TX steering.
+        if let Some(s) = self.subhz.as_mut() {
+            if s.freq == freq && s.flea == flea {
+                let chip = s.chip;
+                let gain_chg = s.gain != gain;
+                let m_chg = s.m != m;
+                let pa_chg = !flea && s.pa != pa;
+                s.m = m;
+                s.gain = gain;
+                s.pa = pa;
+                s.last_ms = now;
+                if gain_chg || m_chg {
+                    let mut bk = self.chip(chip);
+                    if gain > 0 {
+                        if gain_chg {
+                            bk.write(0x07, 0x0AD7);
+                            bk.write(0x08, 0x0FFF);
+                            bk.write(0x08, 0x87FF);
+                            bk.write(0x51, 0xA000 | (gain as u16));
+                        }
+                        bk.write(0x40, 0x3200 | (m as u16));
+                    } else if gain_chg {
+                        bk.write(0x51, 0x0000);
+                    }
+                }
+                if pa_chg {
+                    if pa == 0 {
+                        crate::hal::pa::zero();
+                    } else {
+                        crate::hal::pa::set(pa);
+                    }
+                }
+                return;
+            }
+        }
+
+        // Fresh key-up: stop any previous BFO / SubHz / HF / SI4732 mode cleanly.
+        self.subhz_stop().await;
+        if self.bfo.is_some() {
+            self.bfo_stop_sync();
+        }
+        if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
+            let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+        }
+        speaker(false);
+        let n = Sel::tx(freq).chip();
+        if !self.has(n) {
+            return;
+        }
+
+        if flea {
+            // Flea-power desktop beacon / indoor array cal: DAC2 = 0 V, zero TX RF selects raised.
+            crate::hal::pa::zero();
+            let mut st = Steps::default();
+            if self.path.rx(Rx::Bk(Sel::rx(freq)), Cause::ActiveSlot, now, &mut st).is_err() {
+                return;
+            }
+            self.run(&st).await;
+            self.ldo_on(n);
+            Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
+            let word = self.sqcal.rx_word(freq);
+            let mut bk = self.chip(n);
+            bk.wake();
+            bk.af_out(AfOut::Mute);
+            bk.tx_start();
+            bk.fsk_off();
+            bk.set_freq(word * 10);
+            bk.bandwidth(bk4829::Bandwidth::Wide);
+            bk.write(0x50, radio_chip::REG50_TX);
+            bk.write(0x70, 0x0000);
+            bk.write(bk4829::reg::PA, 0xFFBF);
+            bk.tx_on(bk4829::tx::Source::Tones, true);
+            if gain > 0 {
+                bk.write(0x40, 0x3200 | (m as u16));
+                bk.write(0x07, 0x0AD7);
+                bk.write(0x08, 0x0FFF);
+                bk.write(0x08, 0x87FF);
+                bk.write(0x51, 0xA000 | (gain as u16));
+            } else {
+                bk.write(0x51, 0x0000);
+            }
+            self.subhz = Some(SubHzRun { chip: n, freq, flea: true, m, gain, pa: 0, last_ms: now });
+            return;
+        }
+
+        // Calibrated real-RF TX (outdoor beacon, round-robin cal, coherent TX beamforming, or full-duplex sat CW).
+        let Some((plan_f, region, extend, _)) = self.tx.plan.take() else {
+            return;
+        };
+        let f = if plan_f != 0 { plan_f } else { freq };
+        if !self.ptt_seen_released() || self.tx.cal.is_none() {
+            return;
+        }
+        let mut st = Steps::default();
+        if self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now, &mut st).is_err() {
+            return;
+        }
+        self.run(&st).await;
+        let req = Req {
+            tx: f,
+            rx: f,
+            kind: TxKind::Data,
+            person: false,
+            confirmed: false,
+            am: false,
+            rx_only: false,
+            busy: false,
+            hf_si: false,
+            si_on: false,
+            region,
+            extend,
+            cal_ok: self.tx.cal.is_some(),
+            cal_window: self.tx.cal.is_some_and(|c| c.in_window(f)),
+            batt_ok: self.battery_ok(),
+            power: 0,
+        };
+        if self.tx.seq.check(&req, &self.path, now_ms() as u32).is_err() {
+            return;
+        }
+        crate::chan::RF_STATE.fetch_or(crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
+        crate::chan::RAD950_KEYED.store(true, core::sync::atomic::Ordering::Relaxed);
+        crate::tasks::gps::pb10_low_now();
+        self.ldo_on(n);
+        self.tuned[n as usize] = Some((RAD950_SLOT, f));
+        self.chip(n).dtmf_rx(false);
+        let setup = self.tx_chip_setup(f, false, 0, true);
+        radio_chip::tx_setup(&mut self.chip(n), &setup);
+        self.tx.pa = pa;
+        self.tx.fault = false;
+        (self.tx.data, self.tx.slot, self.tx.dialled) = (Some(0), RAD950_SLOT, false);
+        let mut st = Steps::default();
+        if self.tx.seq.key(&req, &mut self.path, now_ms() as u32, &mut st).is_err() {
+            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
+            self.unkeyed();
+            return;
+        }
+        self.run(&st).await;
+        if self.tx.fault {
+            let mut st = Steps::default();
+            self.tx.seq.safe(&mut self.path, now_ms() as u32, &mut st);
+            self.run(&st).await;
+            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
+            self.unkeyed();
+            return;
+        }
+        self.tx.chip = Some(n);
+        self.live.tx.keyed = true;
+        let wide = !self.tx.narrow;
+        {
+            let mut bk = self.chip(n);
+            bk.tx_on(bk4829::tx::Source::Tones, wide);
+            bk.write(0x70, 0x0000);
+            if gain > 0 {
+                bk.write(0x40, 0x3200 | (m as u16));
+                bk.write(0x07, 0x0AD7);
+                bk.write(0x08, 0x0FFF);
+                bk.write(0x08, 0x87FF);
+                bk.write(0x51, 0xA000 | (gain as u16));
+            } else {
+                bk.write(0x51, 0x0000);
+            }
+        }
+        if pa == 0 {
+            crate::hal::pa::zero();
+        } else {
+            crate::hal::pa::set(pa);
+        }
+        self.subhz = Some(SubHzRun { chip: n, freq: f, flea: false, m, gain, pa, last_ms: now_ms() as u32 });
+    }
+}
+
+/// Silicon-calibrated BK4829 `REG_36` internal PA drive per band for Dual-BK4829 Internal BFO
+/// (`DAC2 = 0 V`, all external TX selects OFF; bench-optimized with HackRF One weak-signal sweep:
+/// 6m +20.0 dB SNR / zero radiated leakage, 2m +22.8 dB SNR / -54 dBm AGC lock / zero PA bias,
+/// 1.25m +20 dB BFO margin, 70cm +37.4 dB SNR).
+#[cfg(feature = "tx")]
+pub(super) fn default_bfo_reg36(freq: Freq10) -> u16 {
+    if freq < mhz(64) {
+        0x00BF // 6m: chip 1 RX <- chip 0 BFO (+20.0 dB weak-signal SNR, undetectable external leakage)
+    } else if freq < mhz(200) {
+        0x009B // 2m / WX: chip 0 RX <- chip 1 BFO (+22.8 dB SNR, -54 dBm steady AGC, bias=0)
+    } else if freq < mhz(300) {
+        0x04BF // 1.25m: chip 0 RX <- chip 1 BFO (+20 dB in-band BFO)
+    } else {
+        0xFFBF // 70cm: chip 1 RX <- chip 0 BFO (+37.4 dB weak-signal SNR)
     }
 }

@@ -663,6 +663,9 @@ fn step_phased_iq(
     cable_free: bool,
 ) {
     if let Some((port, on, center_hz, rate_hz)) = ports.take_phased() {
+        if on && center_hz != 0 {
+            crate::chan::BFO_CENTER_HZ.store(center_hz, Relaxed);
+        }
         let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz, rate_hz, on });
         *phased_port = on.then_some(port);
         if on {
@@ -676,6 +679,48 @@ fn step_phased_iq(
     }
     if let Some(pace) = ports.take_bt_pace() {
         crate::chan::BT_PACE_FAST.store(pace.pack(), Relaxed);
+    }
+    if let Some((freq_hz, off_hz, reg36, on)) = ports.take_bfo() {
+        let packed = (off_hz as u16 as u32) | ((reg36 as u32) << 16);
+        crate::chan::BFO_PARAMS.store(packed, Relaxed);
+        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::Bfo { freq: freq_hz / 10, on });
+    }
+    if let Some((freq_hz, packed)) = ports.take_subhz_tx() {
+        let f10 = freq_hz / 10;
+        let on = ((packed >> 24) & 1) != 0;
+        let flea = ((packed >> 24) & 2) != 0;
+        if on && !flea {
+            let region = app.settings().region;
+            let extend = app.settings().extend_tx;
+            let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::TxPlan {
+                tx: f10,
+                region,
+                extend,
+                confirmed: false,
+            });
+        }
+        let m = (packed & 0xFF) as u8;
+        let gain_flea = (((packed >> 8) & 0x7F) as u8) | if flea { 0x80 } else { 0 };
+        let pa = ((packed >> 16) & 0xFF) as u8;
+        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::SubHzTx {
+            freq: if on { f10 } else { 0 },
+            m,
+            gain_flea,
+            pa,
+        });
+    }
+    {
+        let s0 = crate::chan::BFO_STAT0.load(Relaxed);
+        let s1 = crate::chan::BFO_STAT1.load(Relaxed);
+        app.phased.bfo_stat = [
+            (s0 & 0xFF) as u8,
+            ((s0 >> 8) & 0xFF) as u8,
+            ((s0 >> 16) & 0xFF) as u8,
+            (s1 & 0xFF) as u8,
+            ((s1 >> 8) & 0xFF) as u8,
+            ((s1 >> 16) & 0xFF) as u8,
+            ((s1 >> 24) & 0xFF) as u8,
+        ];
     }
     if *phased_port == Some(Port::Bt) && !ports.bt_connected(app, now_ms()) {
         let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz: 0, rate_hz: 0, on: false });
@@ -1864,11 +1909,12 @@ fn init_app(set: &'static mut ferrite_app::settings::Settings) -> &'static mut A
 /// do not stay in `ui::task`'s steady-state poll stack frame.
 #[inline(never)]
 fn init_ports() -> &'static mut Ports {
+    use core::mem::MaybeUninit;
     use core::sync::atomic::AtomicBool;
     static TAKEN: AtomicBool = AtomicBool::new(false);
-    static mut PORTS: Ports = Ports::new();
+    static mut PORTS: MaybeUninit<Ports> = MaybeUninit::uninit();
     assert!(!TAKEN.swap(true, Relaxed));
-    unsafe { &mut *core::ptr::addr_of_mut!(PORTS) }
+    unsafe { Ports::init_in_place(core::ptr::addr_of_mut!(PORTS) as *mut Ports) }
 }
 
 #[inline(never)]
@@ -1928,21 +1974,23 @@ fn init_ui_state() -> &'static mut UiState {
 /// Static storage for the RAD950 runtime host (const-initialized in static RAM, 0 B stack frame).
 #[inline(never)]
 fn rad950_host() -> &'static mut ferrite_app::rad950::Rad950Host {
+    use core::mem::MaybeUninit;
     use core::sync::atomic::AtomicBool;
     static TAKEN: AtomicBool = AtomicBool::new(false);
-    static mut HOST: ferrite_app::rad950::Rad950Host = ferrite_app::rad950::Rad950Host::new();
+    static mut HOST: MaybeUninit<ferrite_app::rad950::Rad950Host> = MaybeUninit::uninit();
     assert!(!TAKEN.swap(true, Relaxed));
-    unsafe { &mut *core::ptr::addr_of_mut!(HOST) }
+    unsafe { ferrite_app::rad950::Rad950Host::init_in_place(core::ptr::addr_of_mut!(HOST) as *mut ferrite_app::rad950::Rad950Host) }
 }
 
-/// Static storage for the HF/VHF RFI Hunter host (const-initialized in static RAM, 0 B stack frame).
+/// Static storage for the HF/VHF RFI Hunter host (zero-initialized `.bss`, 0 B `.data` flash & 0 B stack frame).
 #[inline(never)]
 fn rfi_host() -> &'static mut ferrite_app::rfi::RfiHost {
+    use core::mem::MaybeUninit;
     use core::sync::atomic::AtomicBool;
     static TAKEN: AtomicBool = AtomicBool::new(false);
-    static mut HOST: ferrite_app::rfi::RfiHost = ferrite_app::rfi::RfiHost::new();
+    static mut HOST: MaybeUninit<ferrite_app::rfi::RfiHost> = MaybeUninit::uninit();
     assert!(!TAKEN.swap(true, Relaxed));
-    unsafe { &mut *core::ptr::addr_of_mut!(HOST) }
+    unsafe { ferrite_app::rfi::RfiHost::init_in_place(core::ptr::addr_of_mut!(HOST) as *mut ferrite_app::rfi::RfiHost) }
 }
 
 /// Mount `RAD950_CFG` (A/B profile) and `RAD950_LOG` (64 KiB durable contact journal) at boot.

@@ -6,6 +6,7 @@
 
 pub mod cal;
 pub mod crc;
+pub mod js8_psk;
 pub mod ldpc;
 pub mod msg;
 pub mod rx;

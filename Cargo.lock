@@ -439,6 +439,7 @@ dependencies = [
  "urad950",
  "urtcw",
  "usstv",
+ "uwspr",
 ]
 
 [[package]]
@@ -1437,6 +1438,13 @@ version = "0.1.0"
 [[package]]
 name = "usstv"
 version = "0.1.0"
+
+[[package]]
+name = "uwspr"
+version = "0.1.0"
+dependencies = [
+ "udsp",
+]
 
 [[package]]
 name = "valuable"

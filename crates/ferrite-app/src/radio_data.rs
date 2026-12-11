@@ -46,6 +46,21 @@ impl RadioData {
         }
     }
 
+    /// Initialize `RadioData` directly in static storage without placing a ~14 KB temporary on the stack.
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self) {
+        use core::ptr::addr_of_mut;
+        unsafe {
+            core::ptr::write_bytes(dst, 0, 1);
+            AprsLive::init_in_place(addr_of_mut!((*dst).aprs));
+            addr_of_mut!((*dst).acars).write(crate::acars::AcarsLive::new());
+            addr_of_mut!((*dst).cfg).write(Cell::new(AprsCfg::DEFAULT));
+            addr_of_mut!((*dst).callsign).write(Cell::new(Buf::new()));
+            addr_of_mut!((*dst).gps).write(GpsData::new());
+            addr_of_mut!((*dst).draft).write(Cell::new(Draft { to: Buf::new(), text: Buf::new() }));
+        }
+    }
+
     /// The settings' callsign (SETUP-12), copied by the UI task when it changes.
     pub fn set_callsign(&self, c: &[u8]) {
         if self.callsign.get().as_bytes() != c {

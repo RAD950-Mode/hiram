@@ -1377,13 +1377,17 @@ impl App {
     }
 
     /// Atomic Phased-Array Node start/retune from Ferrite Link `PHASED_IQ` (`0x67` subcommand 2):
-    /// configures SI4732 HF USB frequency + fixed AGC, opens `Screen::Phased`, and updates node telemetry.
+    /// configures SI4732 HF USB (`< 30 MHz`) or Dual-BK4829 Internal BFO (`>= 30 MHz`), opens `Screen::Phased`,
+    /// and updates node telemetry.
     pub fn phased_atomic_tune(&mut self, freq_hz: u32, center_hz: u16, rate_hz: u16, agc: u8, muted: bool, over_bt: bool) {
-        let f10 = (freq_hz / 10).clamp(15_000, 3_000_000);
-        self.set.hf.freq = f10;
+        let f10 = (freq_hz / 10).clamp(15_000, 52_000_000);
+        if f10 < 3_000_000 {
+            self.set.hf.freq = f10;
+        }
         self.set.hf.mode = screens::hf::USB;
         self.set.hf.agc = agc.min(10);
         self.set.hf.bw = 0; // 3 kHz SSB filter
+        self.phased.freq = f10;
         self.phased.streaming = true;
         self.phased.over_bt = over_bt;
         self.phased.center_hz = center_hz;
@@ -1396,7 +1400,9 @@ impl App {
         self.phased.muted = muted;
         self.out.push(RadioCmd::HfSpeaker(!muted));
         self.out.push(RadioCmd::Hf { freq: f10, mode: screens::hf::USB, on: true });
-        self.send_si_opts();
+        if f10 < 3_000_000 {
+            self.send_si_opts();
+        }
         self.redraw_all();
     }
 

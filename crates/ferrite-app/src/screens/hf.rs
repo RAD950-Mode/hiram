@@ -55,10 +55,10 @@ pub fn mode_name(m: u8) -> &'static str {
 
 /// Chip 1 takes over from 18 MHz in AM and FM (HF-9, HF-10; decision 322: as stock and nicFW).
 pub(crate) const CHIP1_FROM: Freq10 = mhz(18);
-/// HF-10.1 (decision 446): USB, LSB and CW stay on the SI4732 up to here, past 18 MHz (chip 1 has no SSB), as an
-/// experiment: the chip's documented range ends at 23 MHz (AN332; its brief says 26.1) and the board's input past
-/// 18 MHz is untested.
-pub(crate) const SSB_TOP: Freq10 = mhz(30);
+/// SI4732 SSB/CW stops here; from 30 MHz up, USB/LSB/CW use Dual-BK4829 Internal BFO.
+const SI_SSB_TOP: Freq10 = mhz(30);
+/// Upper edge for SSB/CW in HF mode (6m included via Dual-BK4829 Internal BFO).
+pub(crate) const SSB_TOP: Freq10 = mhz(64);
 const TOP: Freq10 = mhz(64);
 const BOTTOM: Freq10 = 15_000; // 150 kHz
 
@@ -340,10 +340,9 @@ impl HfMem {
         matches!(self.mode, USB | LSB | CW)
     }
 
-    /// 0 SI4732 AM, 1 SI4732 SSB/CW, 2 chip 1 (HF-10: AM and FM from 18 MHz; HF-10.1: SSB and CW on the SI4732 to
-    /// 30 MHz; as the Radio task tunes it).
+    /// 0 SI4732 AM, 1 SI4732 SSB/CW (< 30 MHz), 2 BK4829 chip 1 (>= 18 MHz AM/FM, or >= 30 MHz Dual-BK4829 BFO).
     fn rx(&self) -> usize {
-        if self.ssb() && self.freq < SSB_TOP {
+        if self.ssb() && self.freq < SI_SSB_TOP {
             1
         } else if self.freq >= CHIP1_FROM {
             2
@@ -352,7 +351,11 @@ impl HfMem {
         }
     }
 
-    /// HF-10.1: SSB or CW past 18 MHz, the experiment.
+    fn step_group(&self) -> usize {
+        if self.ssb() { 1 } else { self.rx() }
+    }
+
+    /// HF-10.1: SSB or CW past 18 MHz (SI4732 18-30 MHz, Dual-BK4829 BFO 30-64 MHz).
     fn ssb_high(&self) -> bool {
         self.ssb() && self.freq >= CHIP1_FROM
     }
@@ -362,7 +365,7 @@ impl HfMem {
     }
 
     fn step(&self) -> u32 {
-        [STEPS_AM, STEPS_SSB, STEPS_FM][self.rx()][self.step as usize % 4]
+        [STEPS_AM, STEPS_SSB, STEPS_FM][self.step_group()][self.step as usize % 4]
     }
 
     /// HF-35: the SI4732's AM_CHANNEL_FILTER for the bandwidth ([`BW_AM`] is in its order: 6, 4, 3, 2 kHz).
@@ -402,12 +405,12 @@ impl HfMem {
         BANDS.iter().position(|b| (b.1..=b.2).contains(&self.freq))
     }
 
-    /// A mode allowed here: FM only on chip 1's range; USB, LSB, CW below 30 MHz, with the patch (HF-10, HF-10.1,
-    /// HF-20).
+    /// A mode allowed here: FM from 18 MHz; USB/LSB/CW below 30 MHz with the SI4732 patch,
+    /// and 30–64 MHz (6m) via Dual-BK4829 Internal BFO without needing the patch.
     pub(crate) fn allowed(&self, m: u8, patch: bool) -> bool {
         match m {
             FM => self.freq >= CHIP1_FROM,
-            USB | LSB | CW => patch && self.freq < SSB_TOP,
+            USB | LSB | CW => (self.freq >= SI_SSB_TOP || patch) && self.freq < SSB_TOP,
             _ => true,
         }
     }
@@ -498,11 +501,14 @@ fn seek(app: &mut App, up: bool) {
 
 pub(crate) fn send(app: &mut App) {
     (app.radio.hf_tuned_at, app.radio.hf_counted) = (app.now, false);
+    let mut freq = app.set.hf.freq;
     if matches!(app.screen(), Screen::Phased(_)) {
         app.out.push(RadioCmd::HfSpeaker(!app.phased.muted));
+        if app.phased.freq != 0 {
+            freq = app.phased.freq;
+        }
     }
-    let h = &app.set.hf;
-    app.out.push(RadioCmd::Hf { freq: h.freq, mode: h.mode, on: true });
+    app.out.push(RadioCmd::Hf { freq, mode: app.set.hf.mode, on: true });
 }
 
 fn tune_to(app: &mut App, f: Freq10, mode: Option<u8>) {
@@ -628,7 +634,7 @@ impl Hf {
 /// The options page's values (HF-14), as drawn and read back.
 fn option_values(h: &HfMem) -> [Buf<24>; 4] {
     let mut vals = [Buf::<24>::new(); 4];
-    vals[0].set(STEP_NAMES[h.rx()][h.step as usize % 4].as_bytes());
+    vals[0].set(STEP_NAMES[h.step_group()][h.step as usize % 4].as_bytes());
     vals[1].set(h.bw_text().as_bytes());
     agc_text(h.agc, &mut vals[2]);
     let n = h.recent.iter().filter(|&&r| r != 0).count();
@@ -706,9 +712,9 @@ impl Hf {
             loading: self.patch_loading(app, live).then_some(pct),
             menu: self.menu.then(|| (self.row, option_values(&h))),
             band: h.band().map_or("", |b| BANDS[b].0),
-            rx: if h.chip1() { "CHIP 1" } else if h.ssb_high() { "SI4732 EXP" } else { "SI4732" },
+            rx: if h.chip1() && h.ssb() { "BK-BFO" } else if h.chip1() { "CHIP 1" } else if h.ssb_high() { "SI4732 EXP" } else { "SI4732" },
             mode: mode_name(h.mode),
-            step: STEP_NAMES[h.rx()][h.step as usize % 4],
+            step: STEP_NAMES[h.step_group()][h.step as usize % 4],
             bw: h.bw_text(),
             bfo,
             signal: s_units(rssi, (!h.chip1()).then_some(snr)),
@@ -968,13 +974,13 @@ impl View for Hf {
             _ => (-127, 0),
         };
         let su = s_units(rssi, (!chip1).then_some(snr));
-        let step = STEP_NAMES[h.rx()][h.step as usize % 4];
-        let exp = h.ssb_high(); // HF-10.1: SSB past 18 MHz, the experiment
+        let step = STEP_NAMES[h.step_group()][h.step as usize % 4];
+        let exp = h.ssb_high(); // HF-10.1: SSB past 18 MHz (SI4732 exp / Dual-BK4829 BFO)
         if app.dirty(R_INFO, Mix::new().b(step.as_bytes()).h(&chip1).h(&exp).b(su.as_bytes()).get()) {
             let mut t = Buf::<32>::new();
             // The field holds about 20 characters: the word "step" gives its room to a long step ("12.5 kHz", which
             // overflowed with chip 1) and to the experiment's mark (HF-10.1)
-            let rx = if chip1 { "chip 1" } else if exp { "SI4732 exp" } else { "SI4732" };
+            let rx = if chip1 && exp { "BK-BFO" } else if chip1 { "chip 1" } else if exp { "SI4732 exp" } else { "SI4732" };
             let _ = if exp || step.len() > 6 { uwrite!(t, "{} \u{b7} {}", step, rx) } else { uwrite!(t, "{} step \u{b7} {}", step, rx) };
             // DISP-31: to y 119, above the band strip (from 118, its marker from 119): to 120 each signal change cut the
             // marker's top pixel row
@@ -1145,8 +1151,8 @@ mod rx_tests {
         assert!(h.allowed(USB, true) && h.allowed(LSB, true) && h.allowed(CW, true), "15 m: SSB on the SI4732 (HF-10.1)");
         assert!(!h.allowed(USB, false), "still only with the patch");
         assert!(h.allowed(FM, true) && h.allowed(AM, true));
-        assert!(!mem(mhz(30), AM).allowed(USB, true) && !mem(mhz(50), AM).allowed(LSB, true), "no SSB from 30 MHz");
-        assert!(channel_mode_ok(1_420_000, USB) && channel_mode_ok(2_107_400, USB) && !channel_mode_ok(mhz(50), USB));
+        assert!(mem(mhz(30), AM).allowed(USB, false) && mem(mhz(50), AM).allowed(LSB, false), "6m SSB via Dual-BK4829 BFO");
+        assert!(channel_mode_ok(1_420_000, USB) && channel_mode_ok(2_107_400, USB) && channel_mode_ok(mhz(50), USB));
         assert!(BANDS.iter().all(|b| b.1 < CHIP1_FROM || matches!(b.4, AM | FM)), "every band from 18 MHz starts in AM or FM");
     }
 }

@@ -182,6 +182,13 @@ pub enum RadioCmd {
     /// Automatic BK4829 -> Si4732 leakage self-calibration: key chip 1 at low PA drive (`0x40`) for ~900 ms at `freq`
     /// while Si4732 remains unmuted so DSP `ToneCal` measures the exact RX/TX frequency offset to < 0.5 Hz.
     HfSelfCal { freq: Freq10 },
+    /// Dual-BK4829 internal-BFO receive (`PHASED_IQ` subcmd 6): tune band's RX chip in AM while running the other
+    /// BK4829 as an internal VCO/PA-leakage BFO (`DAC2 = 0 V`, zero TX path selects); params in `chan::BFO_PARAMS`.
+    Bfo { freq: Freq10, on: bool },
+    /// Sub-Hz CDCSS+`REG_40` continuous carrier / electronic phase shifter (`PHASED_IQ` subcmd 8):
+    /// `freq == 0` stops; otherwise `gain_flea` carries `gain` in bits `0..=6` and `flea_only` in bit 7.
+    /// Supports ~30 us glitch-free live `REG_40`/`REG_51`/`PA` updates when already keyed on `freq`.
+    SubHzTx { freq: Freq10, m: u8, gain_flea: u8, pa: u8 },
     /// Abort any active RAD950 transmission cleanly and return to SI4732 RX.
     Rad950Abort,
     /// RAD950 passband speaker monitor toggle (`true` = unmute speaker during RX; always muted while TX).
@@ -237,6 +244,8 @@ pub enum RadioCmd {
 
 /// [`RadioCmd::SatRx`]: satellite mode on with nothing tuned (no pass open yet).
 pub const SAT_IDLE: Freq10 = 1;
+/// High bit on [`RadioCmd::SatTone::power`]: select Dual-BK4829 Internal BFO RX + CW TX for `Kind::Linear`.
+pub const SAT_POWER_LINEAR: u8 = 0x80;
 
 /// The crossband repeater's settings (manual chapter 19): small enough to ride in a [`RadioCmd`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -654,6 +663,33 @@ pub enum DebugReq {
     #[cfg(feature = "bench")]
     /// TERM-43 (decision 305, a bench test): the BK4829's FSK modem. Answered with [`DebugAns::Fsk`].
     Fsk(crate::fskbench::Ask),
+    #[cfg(feature = "bench")]
+    /// Dual-BK4829 internal-BFO bench test (zero external PA drive, all TX path selects off).
+    Bfo(BfoReq),
+}
+
+/// Dual-BK4829 internal-BFO bench request: tune one chip in AM RX and run the other chip as an
+/// internal VCO/PA-leakage BFO (`DAC2 = 0`, no TX RF path selected).
+#[cfg(feature = "bench")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BfoReq {
+    Query,
+    Off,
+    Set { freq: Freq10, off_hz: i16, reg36: u16 },
+}
+
+/// Dual-BK4829 internal-BFO bench status/measurement.
+#[cfg(feature = "bench")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BfoStatus {
+    pub active: bool,
+    pub rx_chip: u8,
+    pub bfo_chip: u8,
+    pub freq: Freq10,
+    pub off_hz: i16,
+    pub reg36: u16,
+    pub rssi_base: i16,
+    pub rssi_on: i16,
 }
 
 /// TERM-40: a change to [`LcdBench`].
@@ -845,6 +881,9 @@ pub enum DebugAns {
     #[cfg(feature = "bench")]
     /// TERM-43: the FSK modem test's state and counts.
     Fsk(crate::fskbench::Report),
+    #[cfg(feature = "bench")]
+    /// Dual-BK4829 internal-BFO bench status and RSSI measurement.
+    Bfo(BfoStatus),
     /// Not done, and why.
     Refused(&'static str),
 }

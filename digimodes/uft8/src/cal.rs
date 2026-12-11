@@ -24,6 +24,8 @@ pub struct CalResult {
     pub snr_db: i8,
     /// Number of 512-sample blocks averaged.
     pub blocks: u8,
+    /// Auto-calibrated BK4829 `REG_40` deviation slope in `1e-4 Hz/LSB` (`0` = not measured; e.g. `3612` = `0.3612 Hz/LSB`).
+    pub slope_1e4: u16,
 }
 
 pub struct ToneCal {
@@ -37,6 +39,15 @@ pub struct ToneCal {
     /// In-struct FFT and per-block log-power scratch (keeps `on_block` stack frame `< 100 B`).
     z: [i16; FFT_N],
     blk: [u16; N_BINS],
+    /// Per-block frequency clusters (up to 3 phases: pure carrier `f0`, `m=0`, `m=200`) for
+    /// zero-sidelobe-pull `< 0.2 Hz` carrier + `REG_40` slope auto-calibration!
+    cl_sum: [u32; 3],
+    cl_cnt: [u16; 3],
+    cl_ref: [u16; 3],
+    /// Previous block's peak frequency (to skip single transition blocks straddling a step edge).
+    prev_blk_dhz: u16,
+    /// Latest stable single-block frequency in 0.1 Hz (also powers WWV/CHU ionospheric Doppler tracking).
+    last_freq_dhz: u16,
 }
 
 impl ToneCal {
@@ -50,7 +61,17 @@ impl ToneCal {
             acc: [0; N_BINS],
             z: [0; FFT_N],
             blk: [0; N_BINS],
+            cl_sum: [0; 3],
+            cl_cnt: [0; 3],
+            cl_ref: [0; 3],
+            prev_blk_dhz: 0,
+            last_freq_dhz: 0,
         }
+    }
+
+    /// Latest stable single-block tone frequency in tenths of Hz (e.g. `10002` = `1000.2 Hz`).
+    pub fn last_freq_dhz(&self) -> u16 {
+        self.last_freq_dhz
     }
 
     /// Zero-initialize a `ToneCal` directly in place without placing a 3.5 KB temporary on the stack.
@@ -66,6 +87,11 @@ impl ToneCal {
         self.seen_tone = false;
         self.blocks = 0;
         self.acc.fill(0);
+        self.cl_sum = [0; 3];
+        self.cl_cnt = [0; 3];
+        self.cl_ref = [0; 3];
+        self.prev_blk_dhz = 0;
+        self.last_freq_dhz = 0;
     }
 
     pub fn push_samples(&mut self, samples: &[i16]) {
@@ -119,9 +145,52 @@ impl ToneCal {
             self.acc[i] = self.acc[i].saturating_add(self.blk[i] as u32);
         }
         self.blocks = self.blocks.saturating_add(1);
+
+        // Compute clean single-block parabolic frequency (eliminates cross-phase sidelobe pull!).
+        let mut b_pk = 1usize;
+        let mut b_v = 0u16;
+        for i in 1..(N_BINS - 1) {
+            if self.blk[i] > b_v {
+                b_v = self.blk[i];
+                b_pk = i;
+            }
+        }
+        let f_dhz = Self::interp_u16_dhz(&self.blk, b_pk);
+        // Accept block into a stable frequency cluster only if it matches the previous block within ±5 Hz
+        // (automatically rejects single transition blocks straddling a step boundary!).
+        if self.prev_blk_dhz != 0 && f_dhz.abs_diff(self.prev_blk_dhz) <= 50 {
+            self.last_freq_dhz = f_dhz;
+            for c in 0..3 {
+                if self.cl_cnt[c] == 0 {
+                    self.cl_ref[c] = f_dhz;
+                    self.cl_sum[c] = f_dhz as u32;
+                    self.cl_cnt[c] = 1;
+                    break;
+                } else if f_dhz.abs_diff(self.cl_ref[c]) <= 150 {
+                    self.cl_sum[c] = self.cl_sum[c].saturating_add(f_dhz as u32);
+                    self.cl_cnt[c] = self.cl_cnt[c].saturating_add(1);
+                    break;
+                }
+            }
+        }
+        self.prev_blk_dhz = f_dhz;
     }
 
-    /// Finish measurement and return `(freq_dhz, snr_db, blocks)` if at least 2 blocks were captured.
+    fn interp_u16_dhz(bins: &[u16; N_BINS], pk_i: usize) -> u16 {
+        let ym = bins[pk_i - 1] as i64;
+        let y0 = bins[pk_i] as i64;
+        let yp = bins[pk_i + 1] as i64;
+        let denom = ym - 2 * y0 + yp;
+        let delta_q12 = if denom < 0 {
+            (((ym - yp) << 11) / denom).clamp(-2048, 2048)
+        } else {
+            0
+        };
+        let bin_q12 = ((FIRST_BIN + pk_i) as i64) * 4096 + delta_q12;
+        ((bin_q12 * 60_000 + (512 * 2048)) / (512 * 4096)).clamp(0, 60_000) as u16
+    }
+
+    /// Finish measurement and return `(freq_dhz, snr_db, blocks, slope_1e4)` if at least 2 blocks were captured.
     pub fn finish(&self) -> Option<CalResult> {
         if self.blocks < 2 {
             return None;
@@ -142,25 +211,93 @@ impl ToneCal {
         let snr_db = (((pk_v.saturating_sub(avg) as i64) * 3) / (256 * self.blocks as i64))
             .clamp(-20, 60) as i8;
 
-        // Parabolic interpolation on log-power bins [pk-1, pk, pk+1]:
-        // delta = 0.5 * (y[-1] - y[+1]) / (y[-1] - 2*y[0] + y[+1])
+        // If 3 distinct frequency clusters were captured (`f0` pure carrier, `m=0`, `m=200`),
+        // sort them ascending to get exact unpulled `f0` and exact per-radio `REG_40` slope!
+        let mut freqs = [0u16; 3];
+        let mut n_cl = 0usize;
+        for c in 0..3 {
+            if self.cl_cnt[c] >= 2 {
+                freqs[n_cl] = ((self.cl_sum[c] + (self.cl_cnt[c] as u32 / 2)) / self.cl_cnt[c] as u32) as u16;
+                n_cl += 1;
+            }
+        }
+        if n_cl == 3 {
+            // Sort 3 elements ascending: freqs[0] = f0, freqs[1] = f_m0, freqs[2] = f_m200
+            if freqs[0] > freqs[1] { freqs.swap(0, 1); }
+            if freqs[1] > freqs[2] { freqs.swap(1, 2); }
+            if freqs[0] > freqs[1] { freqs.swap(0, 1); }
+            let d01 = freqs[1].saturating_sub(freqs[0]);
+            let d12 = freqs[2].saturating_sub(freqs[1]);
+            let slope = (d12 as u32) * 5; // (d12 * 0.1 Hz / 200 LSB) * 10000
+            if (650..=1_250).contains(&d01) && (2_500..=5_000).contains(&slope) {
+                return Some(CalResult {
+                    freq_dhz: freqs[0],
+                    snr_db,
+                    blocks: self.blocks,
+                    slope_1e4: slope as u16,
+                });
+            }
+        }
+        let freq_dhz = self.interp_bin_dhz(pk_i);
+        Some(CalResult {
+            freq_dhz,
+            snr_db,
+            blocks: self.blocks,
+            slope_1e4: 0,
+        })
+    }
+
+    fn interp_bin_dhz(&self, pk_i: usize) -> u16 {
         let ym = self.acc[pk_i - 1] as i64;
         let y0 = self.acc[pk_i] as i64;
         let yp = self.acc[pk_i + 1] as i64;
         let denom = ym - 2 * y0 + yp;
-        // Fractional bin offset in Q12 (-2048..+2048)
         let delta_q12 = if denom < 0 {
             (((ym - yp) << 11) / denom).clamp(-2048, 2048)
         } else {
             0
         };
-        // Frequency in 0.1 Hz = ((FIRST_BIN + pk_i) * 4096 + delta_q12) * 60_000 / (512 * 4096)
         let bin_q12 = ((FIRST_BIN + pk_i) as i64) * 4096 + delta_q12;
-        let freq_dhz = ((bin_q12 * 60_000 + (512 * 2048)) / (512 * 4096)).clamp(0, 60_000) as u16;
-        Some(CalResult {
-            freq_dhz,
-            snr_db,
-            blocks: self.blocks,
-        })
+        ((bin_q12 * 60_000 + (512 * 2048)) / (512 * 4096)).clamp(0, 60_000) as u16
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tone_cal_measures_carrier_and_per_radio_reg40_slope() {
+        let mut cal = ToneCal::new();
+        let fs = 24_000.0f64;
+        // Synthesize 3-phase leakage loopback:
+        // 650 ms pure carrier @ 1500.0 Hz, 450 ms CDCSS m=0 @ 1591.1 Hz, 450 ms CDCSS m=200 @ 1667.1 Hz (0.3800 Hz/LSB!)
+        let phases = [(1500.0, 15_600usize), (1591.1, 10_800), (1667.1, 10_800)];
+        let mut phase = 0.0f64;
+        let mut blk = [0i16; 192];
+        for (freq, n_tot) in phases {
+            let w = core::f64::consts::TAU * freq / fs;
+            let mut rem = n_tot;
+            while rem > 0 {
+                let take = rem.min(blk.len());
+                for x in &mut blk[..take] {
+                    *x = (phase.sin() * 8000.0) as i16;
+                    phase += w;
+                }
+                cal.push_samples(&blk[..take]);
+                rem -= take;
+            }
+        }
+        let res = cal.finish().expect("CalResult");
+        assert!(
+            res.freq_dhz.abs_diff(15_000) <= 10,
+            "carrier freq error: got {} dHz",
+            res.freq_dhz
+        );
+        assert!(
+            res.slope_1e4.abs_diff(3_800) <= 40,
+            "REG_40 slope error: got {} (expected ~3800 = 0.3800 Hz/LSB)",
+            res.slope_1e4
+        );
     }
 }

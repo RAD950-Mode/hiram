@@ -181,7 +181,11 @@ impl Radio {
             RadioCmd::HfSeek { up } => self.hf_seek(up),
             RadioCmd::HfSpeaker(on) => {
                 self.hf_spk_muted = !on;
-                if self.hf.is_some() {
+                #[cfg(feature = "tx")]
+                let bfo_on = self.bfo.is_some();
+                #[cfg(not(feature = "tx"))]
+                let bfo_on = false;
+                if self.hf.is_some() || bfo_on {
                     speaker(on && !self.muted);
                 }
             }
@@ -194,8 +198,17 @@ impl Radio {
             RadioCmd::WsprTx { freq, power, m0 } => self.wspr_tx(freq, power, m0).await,
             #[cfg(feature = "tx")]
             RadioCmd::HfSelfCal { freq } => self.hf_self_cal(freq).await,
+            #[cfg(feature = "tx")]
+            RadioCmd::Bfo { freq, on } => self.bfo_cmd(freq, on).await,
+            #[cfg(feature = "tx")]
+            RadioCmd::SubHzTx { freq, m, gain_flea, pa } => self.subhz_tx(freq, m, gain_flea, pa).await,
             #[cfg(not(feature = "tx"))]
-            RadioCmd::Rad950Tx { .. } | RadioCmd::Ft8Tx { .. } | RadioCmd::WsprTx { .. } | RadioCmd::HfSelfCal { .. } => {}
+            RadioCmd::Rad950Tx { .. }
+            | RadioCmd::Ft8Tx { .. }
+            | RadioCmd::WsprTx { .. }
+            | RadioCmd::HfSelfCal { .. }
+            | RadioCmd::Bfo { .. }
+            | RadioCmd::SubHzTx { .. } => {}
             RadioCmd::Rad950Abort => self.rad950_abort().await,
             RadioCmd::Rad950Monitor(on) => self.rad950_monitor(on),
             RadioCmd::RtcwRx { dial, rx_corr_hz, bw_on } => {

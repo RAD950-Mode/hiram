@@ -549,6 +549,49 @@ impl AprsLive {
         }
     }
 
+    /// Initialize `AprsLive` in place without putting a ~10 KB temporary on the caller's stack.
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self) {
+        use core::ptr::addr_of_mut;
+        unsafe {
+            core::ptr::write_bytes(dst, 0, 1);
+            for i in 0..(HEARD_MAX as usize) {
+                addr_of_mut!((*dst).heard[i]).write(Cell::new(None));
+            }
+            for i in 0..DET {
+                addr_of_mut!((*dst).det[i]).write(Cell::new(None));
+            }
+            for i in 0..OUT {
+                addr_of_mut!((*dst).out[i]).write(Cell::new(None));
+            }
+            addr_of_mut!((*dst).next_id).write(Cell::new(1));
+            for i in 0..ACKS {
+                addr_of_mut!((*dst).acks[i]).write(Cell::new(None));
+            }
+            addr_of_mut!((*dst).query).write(Cell::new(None));
+            addr_of_mut!((*dst).general).write(Cell::new(None));
+            addr_of_mut!((*dst).last_general).write(Cell::new(None));
+            addr_of_mut!((*dst).digi).write(Cell::new(None));
+            addr_of_mut!((*dst).last_digi).write(Cell::new(None));
+            addr_of_mut!((*dst).last_auto).write(Cell::new(None));
+            addr_of_mut!((*dst).reply_due).write(Cell::new(None));
+            for i in 0..REPLIED {
+                addr_of_mut!((*dst).replied[i]).write(Cell::new(None));
+            }
+            addr_of_mut!((*dst).beacon_last).write(Cell::new(None));
+            addr_of_mut!((*dst).fix_wait).write(Cell::new(None));
+            addr_of_mut!((*dst).on_since).write(Cell::new(None));
+            addr_of_mut!((*dst).echo_by).write(Cell::new(Buf::new()));
+            addr_of_mut!((*dst).sent).write(SentLog::new());
+            addr_of_mut!((*dst).sending).write(Cell::new(Sending::Nothing));
+            addr_of_mut!((*dst).readings).write(Cell::new((0, None, 0)));
+            for i in 0..NOTICES {
+                addr_of_mut!((*dst).notices[i]).write(Cell::new(None));
+            }
+            addr_of_mut!((*dst).traffic).write(Traffic::new());
+        }
+    }
+
     // ---- messages to everyone (APRS-6.4) ----
 
     /// A message to everyone heard: kept at the front, unless the same sender's same text is kept already (its

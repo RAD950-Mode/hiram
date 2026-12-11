@@ -75,6 +75,17 @@ pub static WSPR_RX: Channel<M, ferrite_core::uwspr::Decoded, 8> = Channel::new()
 pub static TONE_CAL_DONE: Signal<M, Option<ferrite_core::uft8::CalResult>> = Signal::new();
 /// Radio task signals `true`/`false` when the 900 ms low-drive `RadioCmd::HfSelfCal` leakage pulse completes.
 pub static HF_CAL_DONE: Signal<M, bool> = Signal::new();
+/// Auto-calibrated BK4829 `REG_40` deviation slope in `1e-4 Hz/LSB` (`3612` = default `0.3612 Hz/LSB`).
+/// Updated automatically whenever `hf_self_cal` measures `m=0` and `m=200` on this radio's silicon.
+pub static REG40_SLOPE_1E4: AtomicU16 = AtomicU16::new(3612);
+/// Dual-BK4829 internal-BFO packed params (`off_hz: i16` in low 16 bits, `reg36: u16` in high 16 bits).
+pub static BFO_PARAMS: AtomicU32 = AtomicU32::new(0);
+/// Active `PHASED_IQ` DDC center frequency in Hz (used by `Radio::hf` to place the VHF/UHF BFO at `f_dial`).
+pub static BFO_CENTER_HZ: AtomicU16 = AtomicU16::new(1500);
+/// Dual-BK4829 internal-BFO status word 0: `active | (rx_chip << 8) | (bfo_chip << 16)`.
+pub static BFO_STAT0: AtomicU32 = AtomicU32::new(0);
+/// Dual-BK4829 internal-BFO status word 1: `(rssi_base as u16) | ((rssi_on as u16) << 16)`.
+pub static BFO_STAT1: AtomicU32 = AtomicU32::new(0);
 
 /// The Radio task's snapshot of all three slots (one copy, 308 B: the UI keeps its own).
 pub static LIVE: Watch<M, LiveAll, 2> = Watch::new();

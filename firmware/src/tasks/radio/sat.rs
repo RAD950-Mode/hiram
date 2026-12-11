@@ -22,6 +22,8 @@ pub(super) struct SatRun {
     pub hd: bool,
     /// The uplink's power (TX-9 levels: the satellite's choice, Low to start; SAT-22).
     pub power: u8,
+    /// True for `Kind::Linear` CW/SSB transponders (Dual-BK4829 Internal BFO RX + CW TX).
+    pub linear: bool,
 }
 
 impl Radio {
@@ -34,6 +36,10 @@ impl Radio {
                 self.sat_unkey().await;
             }
             if self.sat.take().is_some() {
+                #[cfg(feature = "tx")]
+                if self.bfo.is_some() {
+                    self.bfo_stop_sync();
+                }
                 self.tuned = [None; 2];
                 self.live.mode = ModeLive::Off;
                 speaker(false);
@@ -43,7 +49,10 @@ impl Radio {
             }
             return;
         }
-        let was = self.sat.replace(SatRun { down: f, ..self.sat.unwrap_or(SatRun { down: 0, up: 0, tone: 0, hd: false, power: 0 }) });
+        let was = self.sat.replace(SatRun {
+            down: f,
+            ..self.sat.unwrap_or(SatRun { down: 0, up: 0, tone: 0, hd: false, power: 0, linear: false })
+        });
         if was.is_none() {
             // SAT-14: Battery Save's receivers awake (the tick steps it as busy); watch and scans don't run.
             let a = self.save.activity(now_ms());
@@ -69,6 +78,10 @@ impl Radio {
     async fn sat_tune(&mut self) {
         let Some(r) = self.sat.filter(|r| r.down != ferrite_core::msg::SAT_IDLE) else {
             // the pass list: both chips taken, asleep
+            #[cfg(feature = "tx")]
+            if self.bfo.is_some() {
+                self.bfo_stop_sync();
+            }
             for n in 0..2u8 {
                 if self.tx_chip() != Some(n) {
                     self.tune_chip(n, None).await;
@@ -76,6 +89,22 @@ impl Radio {
             }
             return;
         };
+        #[cfg(feature = "tx")]
+        if r.linear {
+            if self.path.keyed().is_none() {
+                // Linear CW/SSB transponder RX via Dual-BK4829 Internal BFO:
+                // place BFO 700 Hz below `r.down` (`rx_freq = r.down + 800 Hz`, `off_hz = -1500 Hz`)
+                // so CW on `r.down` lands at 700 Hz pitch and USB voice fills 0..3 kHz cleanly.
+                let rx_freq = r.down.saturating_add(80);
+                let reg36 = super::rad950::default_bfo_reg36(rx_freq);
+                let _ = self.bfo_on(rx_freq, -1500, reg36, true).await;
+            }
+            return;
+        }
+        #[cfg(feature = "tx")]
+        if self.bfo.is_some() {
+            self.bfo_stop_sync();
+        }
         let n = Sel::rx(r.down).chip();
         if self.tx_chip() != Some(n) {
             self.tune_chip(n, Some((SAT_TUNED, r.down))).await;
@@ -103,6 +132,20 @@ impl Radio {
         let _ = now;
         if !keyed {
             self.sat_tune().await; // back after an unkey (the unkey cleared `tuned`)
+        }
+        #[cfg(feature = "tx")]
+        if r.linear {
+            let (rssi, open) = if !keyed {
+                if let Some(b) = self.bfo {
+                    (self.chip(b.rx_chip).rssi_dbm(), true)
+                } else {
+                    (-127, false)
+                }
+            } else {
+                (-127, false)
+            };
+            self.live.mode = ModeLive::Sat { rssi, open };
+            return;
         }
         let n = Sel::rx(r.down).chip();
         if r.down == ferrite_core::msg::SAT_IDLE || !self.has(n) || self.tx_chip() == Some(n) || self.tuned[n as usize] != Some((SAT_TUNED, r.down)) {
@@ -164,9 +207,11 @@ impl Radio {
     pub(super) fn sat_tone(&mut self, tone: u16, hd: bool, power: u8) {
         let Some(r) = self.sat.as_mut() else { return };
         let changed = r.tone != tone;
-        (r.tone, r.hd, r.power) = (tone, hd, power.min(2));
+        let linear = (power & ferrite_core::msg::SAT_POWER_LINEAR) != 0;
+        let pwr = (power & !ferrite_core::msg::SAT_POWER_LINEAR).min(2);
+        (r.tone, r.hd, r.power, r.linear) = (tone, hd, pwr, linear);
         #[cfg(feature = "tx")]
-        if let (Some(n), true) = (self.tx.chip, changed && self.tx.slot == SAT_SLOT && self.path.keyed().is_some()) {
+        if let (Some(n), true) = (self.tx.chip, changed && !linear && self.tx.slot == SAT_SLOT && self.path.keyed().is_some()) {
             self.chip(n).ctcss_tx(tone);
         }
         let _ = changed;
@@ -190,12 +235,15 @@ impl Radio {
         if !self.ptt_seen_released() {
             return self.refuse(SAT_SLOT, Refusal::PttAtBoot);
         }
+        if r.linear && self.bfo.is_some() {
+            self.bfo_stop_sync();
+        }
         let n = Sel::tx(f).chip();
-        let fd = !r.hd && n != Sel::rx(r.down).chip();
+        let fd = !r.hd && !r.linear && n != Sel::rx(r.down).chip();
         let req = Req {
             tx: f,
             rx: r.down,
-            kind: TxKind::Voice,
+            kind: if r.linear { TxKind::Data } else { TxKind::Voice },
             person: true,
             confirmed: false,
             am: false,
@@ -230,7 +278,7 @@ impl Radio {
         self.ldo_on(n);
         self.tuned[n as usize] = Some((SAT_SLOT, f));
         self.tx_take(n); // TX-49.2: DTMF detection, SAME or the pager on the uplink's chip off
-        let setup = self.tx_chip_setup(f, false, r.tone, false);
+        let setup = self.tx_chip_setup(f, false, if r.linear { 0 } else { r.tone }, r.linear);
         radio_chip::tx_setup(&mut self.chip(n), &setup);
         self.rx_set[n as usize] = None; // SQL-18.10: the next receive tune is the full one
         self.tx.pa = pa;
