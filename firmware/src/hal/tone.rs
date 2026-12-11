@@ -47,6 +47,45 @@ pub fn stop() {
     ACTUAL_HZ.store(0, Relaxed);
 }
 
+/// Start a DAC1 hardware triangle tone on `PA4` (`TMR6`) WITHOUT touching DAC channel 2 (`PA5` / `PA_BIAS`).
+/// Used by Polar EER SSB internal electrical loopback (`PC12 = 1` -> idle BK4829 mic codec -> `PA2`).
+pub fn start_keep_ch2(hz: u32, level: u8) {
+    if hz == 0 {
+        return stop_keep_ch2();
+    }
+    let level = level.clamp(1, 11) as u32;
+    let amp = (1 << (level + 1)) - 1;
+    let trig = hz * 2 * amp;
+    let clk = clock::tmr_hz();
+    ASKED.store(hz << 8 | level, Relaxed);
+    let total = ((clk + trig / 2) / trig).max(2);
+    let psc = (total - 1) / 65536 + 1;
+    let div = ((total + psc / 2) / psc).clamp(2, 65536);
+    ACTUAL_HZ.store(clk / psc / div / (2 * amp), Relaxed);
+
+    pin(GPIOA, 4).config(Mode::Analog);
+    modify(CRM_APB1EN, 0, CRM_APB1_TMR6 | CRM_APB1_DAC);
+    modify(CRM_APB1RST, CRM_APB1_DAC, 0);
+    wr(TMR6 + TMR_CTRL1, 0);
+    wr(TMR6 + TMR_DIV, psc - 1);
+    wr(TMR6 + TMR_PR, div - 1);
+    wr(TMR6 + TMR_CTRL2, TMR_CTRL2_PTOS_OVF);
+    wr(TMR6 + TMR_SWEVT, 1);
+    wr(DAC_DHR12R1, 2048 - amp / 2);
+    let ctrl = DAC_CTRL_EN1 | DAC_CTRL_TEN1 | DAC_CTRL_TSEL1_TMR6 | DAC_CTRL_WAVE1_TRIANGLE | (level << 8);
+    modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, ctrl);
+    wr(TMR6 + TMR_CTRL1, 1);
+}
+
+/// Stop DAC1 hardware tone WITHOUT resetting DAC channel 2 (`PA_BIAS`).
+pub fn stop_keep_ch2() {
+    ASKED.store(0, Relaxed);
+    wr(TMR6 + TMR_CTRL1, 0);
+    modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, 0);
+    modify(CRM_APB1EN, CRM_APB1_TMR6, 0);
+    ACTUAL_HZ.store(0, Relaxed);
+}
+
 /// DAC held in reset: its outputs cannot override the GPIO safe state of PA4 / PA5.
 pub fn dac_reset() {
     modify(CRM_APB1RST, 0, CRM_APB1_DAC);

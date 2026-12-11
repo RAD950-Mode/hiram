@@ -53,6 +53,8 @@ pub struct PhasedState {
     pub freq: Freq10,
     /// Latest Dual-BK4829 internal-BFO status `[active, rx_chip, bfo_chip, base_lo, base_hi, on_lo, on_hi]`.
     pub bfo_stat: [u8; 7],
+    /// Live calibration & Doppler status `[slope_lo, slope_hi, tone_dhz_lo, tone_dhz_hi, wspr_drift_lo, wspr_drift_hi]`.
+    pub cal_stat: [u8; 6],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]

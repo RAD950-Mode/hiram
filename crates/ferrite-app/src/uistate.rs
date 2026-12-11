@@ -839,8 +839,12 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 );
             }
         }
+        #[cfg(not(target_os = "none"))]
         Screen::Sstv(s) => sstv_lines(app, cx, &s, d),
+        #[cfg(not(target_os = "none"))]
         Screen::Acars(a) => acars_lines(app, cx, &a, d),
+        #[cfg(target_os = "none")]
+        Screen::Sstv(_) | Screen::Acars(_) => {}
         Screen::Phased(_) => {
             if let Some(l) = d.ln() {
                 let p = &app.phased;
@@ -1040,6 +1044,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
 /// only messages with text listed, ACARS-4.2; slot: on the active slot's frequency, ACARS-3.1; scan: a scan on that frequency, ACARS-12; radio: the decoder listening on the frequency, ACARS-11); on a
 /// message's page also its fields: ` flight="AC0115" reg="C-FIUA" label="H1" up=0 crc=1 blocks=2 data=0 line=0`
 /// (data: a data report, ACARS-4.3).
+#[cfg(not(target_os = "none"))]
 fn acars_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::acars::Acars, d: &mut Desc) {
     let Some(l) = d.ln() else { return };
     let live = cx.store.data().acars();
@@ -1085,6 +1090,7 @@ fn acars_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::acars::Acars
 /// mode, lines and whether it came in whole, from its header; `page=send send="Martin M1"` on the Send page; then while
 /// one comes in ` rx="Robot 36" rx_slot=1 rx_lines=20` (lines so far), while one goes out ` tx="PD90" frame=12`, a mode
 /// started by hand ` forced="PD90"`, and ` held=1` while a picture holds the squelch open (SSTV-2.6).
+#[cfg(not(target_os = "none"))]
 fn sstv_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::sstv::Sstv, d: &mut Desc) {
     use crate::sstv::{headers, SEND_MODES, VIEW_CARD};
     let st = &app.sstv;

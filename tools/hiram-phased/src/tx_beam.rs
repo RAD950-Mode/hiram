@@ -13,8 +13,101 @@
 //!   the combined RF beam electronically in azimuth & elevation (`+6 dB` array gain for 4 radios = `80 W ERP` from four 5 W HTs!).
 
 use std::f64::consts::PI;
+use std::io::Read;
+use std::process::{Child, Command, Stdio};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use std::thread;
 
 use crate::dsp::C64;
+
+/// Real-time HackRF One monitor receiver for live closed-loop Coherent TX Beamforming.
+/// Streams `hackrf_transfer -r -` at 2 Msps (`+5 kHz` IF to avoid DC spike), mixes down via
+/// exact `[1, -j, -1, +j]` quarter-rate quadrature decimation, and publishes 50 Hz (`20 ms`) `C64` samples.
+pub struct HackRfTxMonitor {
+    running: Arc<AtomicBool>,
+    latest: Arc<Mutex<Option<C64>>>,
+    child: Option<Child>,
+}
+
+impl HackRfTxMonitor {
+    pub fn start(target_rf_hz: u64, ppm: f64) -> Result<Self, String> {
+        let lo_hz = (((target_rf_hz as f64) - 5_000.0) * (1.0 - ppm * 1e-6))
+            .round()
+            .max(1_000_000.0) as u64;
+        let mut child = Command::new("hackrf_transfer")
+            .args([
+                "-r", "-",
+                "-f", &lo_hz.to_string(),
+                "-s", "2000000",
+                "-a", "1",
+                "-l", "32",
+                "-g", "32",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| format!("hackrf_transfer RX monitor: {e}"))?;
+        let mut stdout = child.stdout.take().ok_or_else(|| "no HackRF stdout".to_string())?;
+        let running = Arc::new(AtomicBool::new(true));
+        let latest: Arc<Mutex<Option<C64>>> = Arc::new(Mutex::new(None));
+        let run_c = running.clone();
+        let lat_c = latest.clone();
+        thread::spawn(move || {
+            let mut buf = vec![0u8; 80_000];
+            while run_c.load(Ordering::Relaxed) {
+                if stdout.read_exact(&mut buf).is_err() {
+                    break;
+                }
+                let mut re_acc = 0.0f64;
+                let mut im_acc = 0.0f64;
+                for sb in 0..400usize {
+                    let off = sb * 200;
+                    let mut sr = 0i32;
+                    let mut si = 0i32;
+                    let mut j = 0usize;
+                    while j < 200 {
+                        sr += (buf[off + j] as i8) as i32;
+                        si += (buf[off + j + 1] as i8) as i32;
+                        j += 10;
+                    }
+                    match sb & 3 {
+                        0 => { re_acc += sr as f64; im_acc += si as f64; }
+                        1 => { re_acc += si as f64; im_acc -= sr as f64; }
+                        2 => { re_acc -= sr as f64; im_acc -= si as f64; }
+                        _ => { re_acc -= si as f64; im_acc += sr as f64; }
+                    }
+                }
+                let s = C64::new(re_acc / 1_016_000.0, im_acc / 1_016_000.0);
+                if let Ok(mut g) = lat_c.lock() {
+                    *g = Some(s);
+                }
+            }
+        });
+        Ok(Self { running, latest, child: Some(child) })
+    }
+
+    pub fn latest_sample(&self) -> Option<C64> {
+        self.latest.lock().ok().and_then(|g| *g)
+    }
+
+    pub fn stop(&mut self) {
+        self.running.store(false, Ordering::Relaxed);
+        if let Some(mut ch) = self.child.take() {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        }
+    }
+}
+
+impl Drop for HackRfTxMonitor {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
 /// 4 strictly orthogonal, zero-DC, highest-sequency (`6.25..12.5 Hz`) Walsh-8 codes for `N <= 4`
 /// transmitters (`160 ms` cycle, `±2 Hz` crystal drift pull-in, 100% decoupled `h_0..h_3`!).

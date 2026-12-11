@@ -1,8 +1,24 @@
 //! Clean-room FT8 QSO sequencer, band table, TX frequency/mantissa planner, and decoded activity ring.
 
 use ferrite_core::freq::Freq10;
-use ferrite_core::uft8::{encode_tones, pack_free_text, pack_standard, unpack, Decoded, Ft8Msg, N_SYMBOLS};
+use ferrite_core::uft8::{
+    encode_js8_message, encode_js8_tones, encode_tones, pack_free_text, pack_standard, unpack,
+    unpack_js8_frame, Decoded, Ft8Msg, N_SYMBOLS,
+};
 use crate::rad950::GridAward;
+
+/// Standard worldwide JS8Call USB dial frequencies (10 Hz units), matching `FT8_DIALS` band order.
+pub const JS8_DIALS: [Freq10; 9] = [
+    2_807_800,  // 10m:   28.078 MHz (TX allowed)
+    2_492_200,  // 12m:   24.922 MHz (TX allowed)
+    2_107_800,  // 15m:   21.078 MHz (TX allowed)
+    1_810_400,  // 17m:   18.104 MHz (TX allowed)
+    1_407_800,  // 20m:   14.078 MHz (RX-only on RT-950 Pro)
+      707_800,  // 40m:    7.078 MHz (RX-only on RT-950 Pro)
+    5_031_800,  // 6m:    50.318 MHz (Dual-BK4829 BFO RX + TX)
+   14_417_800,  // 2m:   144.178 MHz (Dual-BK4829 BFO RX + TX)
+   43_217_800,  // 70cm: 432.178 MHz (Dual-BK4829 BFO RX + TX)
+];
 
 /// Standard worldwide FT8 USB dial frequencies (10 Hz units):
 /// HF (`10m..=40m` via SI4732) + VHF/UHF (`6m`, `2m`, `70cm` via Dual-BK4829 Internal BFO).
@@ -132,6 +148,11 @@ fn fmt_report(snr: i8, roger: bool, out: &mut [u8; 6]) -> usize {
 /// Complete FT8 operating & QSO state (lives inside `Rad950Host`, ~700 B total).
 pub struct Ft8State {
     pub dial_idx: u8,
+    /// When `true`, runs JS8Call Normal (15 s, 6.25 Hz, JS8 v2 Costas + CRC-12 + multi-frame chat).
+    pub js8_mode: bool,
+    pub js8_frames: [[u8; 10]; 3],
+    pub js8_frame_idx: u8,
+    pub js8_frame_cnt: u8,
     pub tx_audio_hz: u16,
     pub tx_parity: u8, // 0 = even 15s slots (:00/:30), 1 = odd (:15/:45)
     pub stage: Ft8Stage,
@@ -168,6 +189,10 @@ impl Ft8State {
     pub const fn new() -> Self {
         Self {
             dial_idx: 0,
+            js8_mode: false,
+            js8_frames: [[0; 10]; 3],
+            js8_frame_idx: 0,
+            js8_frame_cnt: 0,
             tx_audio_hz: 900,
             tx_parity: 0,
             stage: Ft8Stage::Idle,
@@ -199,7 +224,8 @@ impl Ft8State {
     }
 
     pub fn dial(&self) -> Freq10 {
-        FT8_DIALS[self.dial_idx as usize % FT8_DIALS.len()]
+        let idx = self.dial_idx as usize % FT8_DIALS.len();
+        if self.js8_mode { JS8_DIALS[idx] } else { FT8_DIALS[idx] }
     }
 
     pub fn peer_bytes(&self) -> &[u8] {
@@ -214,6 +240,8 @@ impl Ft8State {
         self.stage = Ft8Stage::Idle;
         self.pending_tx = None;
         self.tries = 0;
+        self.js8_frame_idx = 0;
+        self.js8_frame_cnt = 0;
         self.last_tx_len = 0;
         if self.cal_phase == SelfCalPhase::ArmDsp {
             self.cal_phase = SelfCalPhase::Idle;
@@ -354,8 +382,56 @@ impl Ft8State {
         true
     }
 
-    /// Process a decoded FT8 frame from `uft8::Ft8Receiver`, update Band Activity, and advance any active QSO.
+    /// Process a decoded FT8 or JS8Call frame from `uft8::Ft8Receiver`, update Band Activity, and advance QSO.
     pub fn on_rx(&mut self, d: Decoded, my_call: &[u8]) {
+        if self.js8_mode {
+            let (_ft, raw12) = unpack_js8_frame(&d.payload);
+            let mut text = [0u8; 28];
+            let mut len = 12usize;
+            while len > 0 && raw12[len - 1] == b' ' {
+                len -= 1;
+            }
+            text[..len].copy_from_slice(&raw12[..len]);
+            let slot = if self.last_slot == u32::MAX { 0 } else { self.last_slot };
+            let slice = &text[..len];
+            let is_cq = slice.starts_with(b"CQ ") || slice.starts_with(b"@HB ") || slice.starts_with(b"@ALLCALL");
+            let to_me = !my_call.is_empty()
+                && slice.len() >= my_call.len()
+                && slice[..my_call.len()].eq_ignore_ascii_case(my_call);
+            // Extract first callsign-like token after optional `@` prefix for quick reply
+            let mut peer = [0u8; 11];
+            let mut peer_len = 0u8;
+            for tok in slice.split(|&b| b == b' ') {
+                if tok.len() >= 3 && tok.len() <= 10 && tok[0] != b'@' && tok != b"CQ" && tok != b"DE" {
+                    peer[..tok.len()].copy_from_slice(tok);
+                    peer_len = tok.len() as u8;
+                    break;
+                }
+            }
+            let row = Ft8Row {
+                text,
+                text_len: len as u8,
+                peer,
+                peer_len,
+                peer_grid: *b"----",
+                audio_hz: d.audio_hz,
+                dt_ds: d.dt_ds,
+                snr_db: d.snr_db,
+                slot,
+                is_cq,
+                to_me,
+                worked: false,
+                award: GridAward::None,
+            };
+            for i in (1..FT8_ACTIVITY_CAP).rev() {
+                self.rows[i] = self.rows[i - 1];
+            }
+            self.rows[0] = row;
+            if (self.row_count as usize) < FT8_ACTIVITY_CAP {
+                self.row_count += 1;
+            }
+            return;
+        }
         let msg = unpack(&d.payload);
         let mut text = [0u8; 28];
         let text_len = msg.format(&mut text) as u8;
@@ -531,6 +607,34 @@ impl Ft8State {
             self.stop();
             return;
         }
+        if self.js8_mode {
+            if self.js8_frame_cnt == 0 {
+                let mut msg_buf = [0u8; 36];
+                let n = self.format_js8_tx(my_call, my_grid, &mut msg_buf);
+                if n == 0 {
+                    return;
+                }
+                self.js8_frame_cnt = encode_js8_message(&msg_buf[..n], &mut self.js8_frames) as u8;
+                self.js8_frame_idx = 0;
+            }
+            let idx = (self.js8_frame_idx as usize).min(2);
+            let payload = self.js8_frames[idx];
+            let tones = encode_js8_tones(&payload);
+            let (_, txt12) = unpack_js8_frame(&payload);
+            let mut tlen = 12usize;
+            while tlen > 0 && txt12[tlen - 1] == b' ' {
+                tlen -= 1;
+            }
+            self.last_tx_text = [0; 28];
+            self.last_tx_text[..tlen].copy_from_slice(&txt12[..tlen]);
+            self.last_tx_len = tlen as u8;
+            let (pll_10hz, m0) = plan_tx_pll_m0(self.dial(), self.tx_audio_hz);
+            self.pending_tx = Some((pll_10hz, tx_power, m0, tones));
+            self.finish_sent_slot = slot;
+            self.tx_slot = slot;
+            self.tries = self.tries.saturating_add(1);
+            return;
+        }
         let Some(payload) = self.build_tx_payload(my_call, my_grid) else {
             return;
         };
@@ -577,8 +681,69 @@ impl Ft8State {
         }
     }
 
-    /// Called when an FT8 TX burst finishes (`ok = true`) or aborts (`ok = false`).
+    fn format_js8_tx(&self, my_call: &[u8], my_grid: &[u8; 4], out: &mut [u8; 36]) -> usize {
+        let mut n = 0usize;
+        let mut push = |s: &[u8]| {
+            for &b in s {
+                if n < out.len() {
+                    out[n] = b.to_ascii_uppercase();
+                    n += 1;
+                }
+            }
+        };
+        let valid_grid = (b'A'..=b'R').contains(&my_grid[0].to_ascii_uppercase())
+            && (b'A'..=b'R').contains(&my_grid[1].to_ascii_uppercase())
+            && my_grid[2].is_ascii_digit()
+            && my_grid[3].is_ascii_digit();
+        match self.stage {
+            Ft8Stage::Idle => 0,
+            Ft8Stage::Cq => {
+                push(b"@HB ");
+                push(my_call);
+                if valid_grid {
+                    push(b" ");
+                    push(my_grid);
+                }
+                n
+            }
+            Ft8Stage::Call | Ft8Stage::Report | Ft8Stage::RReport => {
+                push(self.peer_bytes());
+                push(b" ");
+                push(my_call);
+                push(b" SNR?");
+                n
+            }
+            Ft8Stage::Rr73 | Ft8Stage::Send73 => {
+                push(self.peer_bytes());
+                push(b" ");
+                push(my_call);
+                push(b" 73");
+                n
+            }
+            Ft8Stage::FreeText if self.free_text_len > 0 => {
+                push(&self.free_text[..self.free_text_len as usize]);
+                n
+            }
+            Ft8Stage::FreeText => 0,
+        }
+    }
+
+    /// Called when an FT8/JS8 TX burst finishes (`ok = true`) or aborts (`ok = false`).
     pub fn on_tx_done(&mut self, ok: bool) {
+        if self.js8_mode {
+            if ok && self.js8_frame_idx + 1 < self.js8_frame_cnt {
+                // Chain next 12-char JS8Call frame on the immediately following 15 s slot!
+                self.js8_frame_idx += 1;
+                self.tx_parity ^= 1;
+                return;
+            }
+            self.js8_frame_idx = 0;
+            self.js8_frame_cnt = 0;
+            if ok && self.stage != Ft8Stage::Cq && !self.free_text.starts_with(b"SOS ") {
+                self.stage = Ft8Stage::Idle;
+            }
+            return;
+        }
         if ok && matches!(self.stage, Ft8Stage::Rr73 | Ft8Stage::Send73) {
             // Final 73 / RR73 transmitted -> return cleanly to Idle (user can press 1 for next CQ).
             self.stage = Ft8Stage::Idle;

@@ -188,6 +188,7 @@ enum WorkerCmd {
     ResetGps,
     StartAutoCal,
     CancelAutoCal,
+    HfPreAlign,
     SetTxBeam(tx_beam::TxBeamConfig),
 }
 
@@ -333,6 +334,7 @@ fn spawn_worker(
         let mut autocal = autocal::RoundRobinCal::new();
         let mut autocal_tx_idx: Option<usize> = None;
         let mut tx_beam_ctrl = tx_beam::CoherentTxController::new(init_n.clamp(2, 7), 0.02);
+        let mut tx_beam_mon: Option<tx_beam::HackRfTxMonitor> = None;
         let mut last_tx_beam_step = Instant::now();
         let mut tx_beam_sim_phi: Vec<f64> = vec![0.0; 8];
         let mut main_tx_active = false;
@@ -679,18 +681,43 @@ fn spawn_worker(
                             st.autocal_status = autocal.status.clone();
                         }
                     }
+                    WorkerCmd::HfPreAlign => {
+                        let cal_hz = freq_hz.saturating_add(center_hz as u32);
+                        if (18_000_000..=30_000_000).contains(&cal_hz) {
+                            if !sim {
+                                for n in &mut nodes {
+                                    let _ = n.send_hf_prealign(cal_hz);
+                                }
+                            }
+                            if let Ok(mut st) = shared.lock() {
+                                st.autocal_status = format!(
+                                    "HF Pre-Align pulsed PA-off 26 MHz crystal @ {:.6} MHz (0 RF)",
+                                    cal_hz as f64 / 1e6
+                                );
+                            }
+                        }
+                    }
                     WorkerCmd::SetTxBeam(tcfg) => {
                         let was_on = tx_beam_ctrl.cfg.enabled;
                         let n_tx = if sim { dsp.n_ant } else { nodes.len() }.clamp(2, 7);
                         if !was_on && tcfg.enabled {
                             tx_beam_ctrl.reset(n_tx);
                             tx_beam_sim_phi = (0..n_tx).map(|k| (k as f64) * 1.1 - 1.5).collect();
+                            if !sim {
+                                let ppm = (beacon.cfg_ppm_x10() as f64) * 0.1;
+                                tx_beam_mon = tx_beam::HackRfTxMonitor::start(tcfg.freq_hz as u64, ppm).ok();
+                            }
                         }
                         tx_beam_ctrl.cfg = tcfg.clone();
-                        if was_on && !tcfg.enabled && !sim {
-                            for n in nodes.iter_mut() {
-                                let _ = n.send_subhz_tx(0, 0, 0, 0, false, true);
-                                let _ = n.atomic_tune_start(freq_hz, center_hz, rate_hz, 1, true);
+                        if was_on && !tcfg.enabled {
+                            if let Some(mut m) = tx_beam_mon.take() {
+                                m.stop();
+                            }
+                            if !sim {
+                                for n in nodes.iter_mut() {
+                                    let _ = n.send_subhz_tx(0, 0, 0, 0, false, true);
+                                    let _ = n.atomic_tune_start(freq_hz, center_hz, rate_hz, 1, true);
+                                }
                             }
                         }
                         if let Ok(mut st) = shared.lock() {
@@ -956,6 +983,8 @@ fn spawn_worker(
                         y = y.add(C64::from_polar(1.0, tx_beam_sim_phi[k]));
                     }
                     y
+                } else if let Some(s) = tx_beam_mon.as_ref().and_then(|m| m.latest_sample()) {
+                    s
                 } else {
                     x_blk
                         .last()
@@ -2722,6 +2751,14 @@ impl HiramPhasedApp {
                                     }
                                 } else if ui.button("Cancel Auto-Cal").clicked() {
                                     let _ = self.tx.send(WorkerCmd::CancelAutoCal);
+                                }
+                                let in_hf_hi = (18_000_000..30_000_000).contains(&snap.freq_hz);
+                                if ui
+                                    .add_enabled(in_hf_hi && !snap.autocal_active, egui::Button::new("HF Pre-Align (<1 Hz)"))
+                                    .on_hover_text("Pulses each node's internal 26 MHz BK4829 crystal into its SI4732 (PA-off, zero RF, zero relay click) on 17m-10m.")
+                                    .clicked()
+                                {
+                                    let _ = self.tx.send(WorkerCmd::HfPreAlign);
                                 }
                             });
                             ui.small(egui::RichText::new(&snap.autocal_status).color(egui::Color32::from_rgb(148, 163, 184)));

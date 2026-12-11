@@ -1226,6 +1226,25 @@ pub struct Rad950Host {
     pub wwv_gen: u8,
     /// Latest 1 Hz status from `WwvReceiver`.
     pub wwv_status: Option<ferrite_core::wwv::WwvStatus>,
+    /// True while on the standalone Ionospheric Doppler / SID monitor screen (`PAGE_DOPPLER`).
+    pub doppler_active: bool,
+    /// Latest live `ToneCal` frequency in 0.1 Hz (`10002` = `1000.2 Hz`).
+    pub doppler_live_dhz: u16,
+    /// Baseline carrier frequency in 0.1 Hz (auto-seeded on first sample, re-zeroed with `1`).
+    pub doppler_base_dhz: u16,
+    /// Scrolling signed Doppler history in `0.1 Hz` units (32 samples).
+    pub doppler_hist: [i8; 32],
+    pub doppler_n: u8,
+    /// Standalone Aux Digital TX screen selections (`0=FT4`, `1=BPSK31`, `2=FM-Hell`, `3=RTTY`, `4=QRSS-3`, `5=Polar SSB`).
+    pub aux_mode: u8,
+    pub aux_band: u8,
+    pub aux_msg: u8,
+    pub aux_pwr: u8, // 0=Flea 0V, 1=Low, 2=Mid, 3=High
+    pub aux_tx_active: bool,
+    pub aux_tx_req: Option<crate::link::AuxDigReq>,
+    pub wspr_drift_mhpm: i16,
+    pub wspr_drift_dirty: bool,
+    pub reg40_slope_1e4: u16,
     /// 2 kHz HEXT tick of the locked WWV/CHU `:00` minute edge (`0` = unlocked).
     pub wwv_anchor_tick: u32,
     /// Minute-aligned UTC second at `wwv_anchor_tick`.
@@ -1389,6 +1408,20 @@ impl Rad950Host {
             wwv_preset: 0,
             wwv_gen: 0,
             wwv_status: None,
+            doppler_active: false,
+            doppler_live_dhz: 0,
+            doppler_base_dhz: 0,
+            doppler_hist: [0; 32],
+            doppler_n: 0,
+            aux_mode: 0,
+            aux_band: 3, // 10m default
+            aux_msg: 0,
+            aux_pwr: 0, // Flea (0V) default for safe bench start
+            aux_tx_active: false,
+            aux_tx_req: None,
+            wspr_drift_mhpm: 0,
+            wspr_drift_dirty: false,
+            reg40_slope_1e4: 3612,
             wwv_anchor_tick: 0,
             wwv_anchor_sec: 60_000,
             gps_grid: None,
@@ -1583,7 +1616,7 @@ impl Rad950Host {
     /// Active USB dial (10 Hz units): WWV preset while syncing WWV, FT8 calling dial in FT8 mode,
     /// negotiated chat QSY dial while a chat is Active, otherwise the RAD950 calling dial.
     pub fn active_dial(&self) -> Freq10 {
-        if self.wwv_active {
+        if self.wwv_active || self.doppler_active {
             let presets = &ferrite_core::wwv::WWV_PRESETS;
             return presets[self.wwv_preset as usize % presets.len()].0;
         }
@@ -1676,6 +1709,176 @@ impl Rad950Host {
         }
         self.set_notice(&msg[..n]);
         true
+    }
+
+    /// Selected RF frequency in Hz for the standalone Aux Digital TX screen (`17m..70cm`).
+    pub fn aux_freq_hz(&self) -> u32 {
+        const BANDS: [u32; 7] = [
+            18_104_000, 21_140_000, 24_919_000, 28_180_000, 50_318_000, 144_170_000, 432_200_000,
+        ];
+        const SSB_BANDS: [u32; 7] = [
+            18_130_000, 21_280_000, 24_940_000, 28_400_000, 50_125_000, 144_200_000, 432_200_000,
+        ];
+        let b = (self.aux_band as usize) % BANDS.len();
+        if self.aux_mode % 6 == 5 {
+            return SSB_BANDS[b];
+        }
+        let f = BANDS[b];
+        if b == 3 {
+            match self.aux_mode % 6 {
+                1 => 28_120_000, // BPSK31
+                2 => 28_089_000, // FM-Hell
+                3 => 28_085_000, // RTTY
+                4 => 28_001_000, // QRSS
+                _ => f,          // FT4 28.180
+            }
+        } else {
+            f
+        }
+    }
+
+    /// Whether `PAGE_AUX_TX` currently has Live Microphone Polar EER SSB (`USB` or `LSB`) selected.
+    pub const fn is_polar_mic_selected(&self) -> bool {
+        self.aux_mode % 6 == 5 && (self.aux_msg % 5) >= 3
+    }
+
+    /// Format the active Aux Digital TX message into `out` (`<= 32 B`), returning its length.
+    pub fn aux_format_msg(&self, out: &mut [u8; 32]) -> usize {
+        if self.aux_mode % 6 == 5 {
+            let s: &[u8] = match self.aux_msg % 5 {
+                1 => b"2-Tone USB (500+900)",
+                2 => b"700 Hz LSB test",
+                3 => b"Live Mic USB (PTT)",
+                4 => b"Live Mic LSB (PTT)",
+                _ => b"700 Hz USB test",
+            };
+            out[..s.len()].copy_from_slice(s);
+            return s.len();
+        }
+        let call = self.profile.base_call_bytes();
+        let call = if call.is_empty() { b"N0CALL".as_slice() } else { call };
+        let grid = &self.profile.manual_grid[..];
+        let mut n = 0usize;
+        let mut push = |s: &[u8]| {
+            for &b in s {
+                if n < 32 {
+                    out[n] = b;
+                    n += 1;
+                }
+            }
+        };
+        match self.aux_msg % 4 {
+            0 => {
+                push(b"CQ DE ");
+                push(call);
+                if !grid.is_empty() {
+                    push(b" ");
+                    push(grid);
+                }
+            }
+            1 => {
+                push(call);
+                push(b" BEACON");
+            }
+            2 => {
+                push(b"RYRY DE ");
+                push(call);
+            }
+            _ => {
+                push(b"73 DE ");
+                push(call);
+            }
+        }
+        n
+    }
+
+    /// Stage a standalone Aux Digital TX burst from `PAGE_AUX_TX`.
+    pub fn start_aux_tx(&mut self) {
+        // UI order: 0=FT4(1), 1=BPSK31(0), 2=FM-Hell(2), 3=RTTY(3), 4=QRSS(4), 5=Polar SSB(5 or 6 for Live Mic)
+        const WIRE_MODE: [u8; 6] = [1, 0, 2, 3, 4, 5];
+        let ui_m = (self.aux_mode % 6) as usize;
+        let mut wire_m = WIRE_MODE[ui_m];
+        let mut text = [0u8; 32];
+        let text_len = if wire_m == 5 {
+            let prof = self.aux_msg % 5;
+            if prof >= 3 {
+                wire_m = 6; // Live Microphone Polar EER SSB (`AUX_POLAR_MIC`)
+                text[0] = if prof == 4 { 1 } else { 0 }; // 0=USB, 1=LSB
+                text[1] = 10; // default digital mic gain
+                text[2] = 10; // default noise gate
+                3
+            } else {
+                text[0] = prof;
+                1
+            }
+        } else {
+            self.aux_format_msg(&mut text) as u8
+        };
+        let pwr = self.aux_pwr % 4;
+        let power_flea = if pwr == 0 { 0x80 } else { (pwr - 1).min(2) };
+        let m0 = if wire_m == 6 {
+            0 // firmware auto-selects 40 (USB) / 216 (LSB) + exact zero-beat PLL pre-shift
+        } else if wire_m == 5 {
+            128
+        } else {
+            10
+        };
+        let param = if wire_m == 4 {
+            3
+        } else if wire_m == 5 {
+            6_000
+        } else if wire_m == 6 {
+            60_000 // 60 s backstop; physical PTT release or `2` stops immediately
+        } else {
+            0
+        };
+        self.aux_tx_req = Some(crate::link::AuxDigReq {
+            freq_hz: self.aux_freq_hz(),
+            mode: wire_m,
+            power_flea,
+            m0,
+            param,
+            text_len,
+            text,
+        });
+        self.aux_tx_active = true;
+    }
+
+    /// Abort an active standalone Aux Digital TX burst cleanly.
+    pub fn abort_aux_tx(&mut self) {
+        self.aux_tx_req = Some(crate::link::AuxDigReq {
+            freq_hz: 0,
+            mode: 0,
+            power_flea: 0,
+            m0: 0,
+            param: 0,
+            text_len: 0,
+            text: [0; 32],
+        });
+        self.aux_tx_active = false;
+    }
+
+    /// Re-zero the standalone Ionospheric Doppler baseline (`KEY 1`).
+    pub fn doppler_zero(&mut self) {
+        self.doppler_base_dhz = self.doppler_live_dhz;
+        self.doppler_hist = [0; 32];
+        self.doppler_n = 0;
+    }
+
+    /// Record one live `ToneCal` sample (`0.1 Hz` units) on `PAGE_DOPPLER`.
+    pub fn on_doppler_sample(&mut self, dhz: u16) {
+        self.doppler_live_dhz = dhz;
+        if self.doppler_base_dhz == 0 {
+            self.doppler_base_dhz = dhz;
+        }
+        let df = (dhz as i32 - self.doppler_base_dhz as i32).clamp(-127, 127) as i8;
+        if (self.doppler_n as usize) < 32 {
+            self.doppler_hist[self.doppler_n as usize] = df;
+            self.doppler_n += 1;
+        } else {
+            self.doppler_hist.copy_within(1..32, 0);
+            self.doppler_hist[31] = df;
+        }
     }
 
     /// Process a decoded FT8 message from DSP: classify against the unified SPI flash log (`WKD`/`NEW`/`BND`),
@@ -2234,6 +2437,11 @@ impl Rad950Host {
         self.last_tx_err = code;
         self.tx_in_flight = false;
         self.tx_frame_kind = 0;
+        if self.aux_tx_active {
+            self.aux_tx_active = false;
+            self.set_notice(if ok { b"Aux TX sent" } else { tx_err_notice(code) });
+            return;
+        }
         if self.wspr_mode {
             self.wspr.on_tx_done(ok);
             if ok {
@@ -2476,6 +2684,10 @@ impl App {
         self.rad950d.as_ref().is_some_and(|h| h.ft8_mode)
     }
 
+    pub fn rad950_js8_mode(&self) -> bool {
+        self.rad950d.as_ref().is_some_and(|h| h.ft8_mode && h.ft8.js8_mode)
+    }
+
     /// Whether clean-room WSPR-2 (2-minute 4-FSK) mode is currently selected.
     pub fn rad950_wspr_mode(&self) -> bool {
         self.rad950d.as_ref().is_some_and(|h| h.wspr_mode)
@@ -2508,6 +2720,26 @@ impl App {
         self.rad950d
             .as_ref()
             .is_some_and(|h| h.ft8.cal_phase != crate::ft8::SelfCalPhase::Idle)
+    }
+
+    /// Whether the standalone Ionospheric Doppler / SID monitor (`PAGE_DOPPLER`) is active.
+    pub fn rad950_doppler_active(&self) -> bool {
+        self.rad950d.as_ref().is_some_and(|h| h.doppler_active)
+    }
+
+    /// Take a staged standalone Aux Digital TX request from `PAGE_AUX_TX`, if any.
+    pub fn rad950_take_aux_tx(&mut self) -> Option<crate::link::AuxDigReq> {
+        self.rad950d.as_deref_mut()?.aux_tx_req.take()
+    }
+
+    /// Take a pending WSPR PA thermal drift pre-compensation update (`mHz/min`) from `PAGE_AUX_TX`.
+    pub fn rad950_take_wspr_drift(&mut self) -> Option<i16> {
+        let h = self.rad950d.as_deref_mut()?;
+        if core::mem::take(&mut h.wspr_drift_dirty) {
+            Some(h.wspr_drift_mhpm)
+        } else {
+            None
+        }
     }
 
     /// Take the `DspCmd::Ft8Finish` trigger at `+14.15 s` of a 15 s FT8 RX slot.

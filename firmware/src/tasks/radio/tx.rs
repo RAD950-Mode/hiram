@@ -304,10 +304,12 @@ impl Radio {
         let batt = self.battery_ok();
         // TX-12's mic meter: the keyed chip's voice amplitude (REG_64), whichever mic is in use (decision 430; PA0,
         // decision 76's tap, never hears the speaker mic).
-        if let Some(n) = self.tx.chip.filter(|&n| self.has(n)) {
-            // TX-12.5 (ferrite#180): with the gain applied, as REG_64 reads before it
-            let (mic, pre) = self.tx.meter_gain;
-            self.live.tx.mic = tonegen::mic_meter(self.chip(n).read(tonegen::REG_VOICE_AMP), mic, pre);
+        if !crate::chan::POLAR_MIC_ACTIVE.load(core::sync::atomic::Ordering::Relaxed) {
+            if let Some(n) = self.tx.chip.filter(|&n| self.has(n)) {
+                // TX-12.5 (ferrite#180): with the gain applied, as REG_64 reads before it
+                let (mic, pre) = self.tx.meter_gain;
+                self.live.tx.mic = tonegen::mic_meter(self.chip(n).read(tonegen::REG_VOICE_AMP), mic, pre);
+            }
         }
         let mut st = Steps::default();
         let cfg = self.tx_cfg();
@@ -529,6 +531,6 @@ fn ptt_pressed() -> u8 {
 
 /// SND-12: a speaker mic plugged in (the input task's debounced detect).
 #[cfg(feature = "tx")]
-fn acc_plugged() -> bool {
+pub(super) fn acc_plugged() -> bool {
     crate::chan::ACCESSORY.load(core::sync::atomic::Ordering::Relaxed) & ferrite_core::acc::ON != 0
 }

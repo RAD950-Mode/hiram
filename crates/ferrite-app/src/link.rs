@@ -104,6 +104,26 @@ pub struct Session {
     bfo_req: Option<(u32, i16, u16, bool)>,
     /// Sub-Hz CDCSS+`REG_40` carrier / phase-shifter request (`PHASED_IQ` subcmd 8): `(freq_hz, packed)`.
     subhz_req: Option<(u32, u32)>,
+    /// Unified auxiliary digital TX request (`PHASED_IQ` subcmd 9: BPSK31, FT4, FM-Hell, RTTY, QRSS, Polar SSB).
+    aux_dig_req: Option<AuxDigReq>,
+    /// PA-off HF leakage pre-align pulse request (`PHASED_IQ` subcmd 10, 18-30 MHz).
+    hf_prealign_hz: Option<u32>,
+    /// WSPR PA thermal drift pre-compensation slope override in mHz/min (`PHASED_IQ` subcmd 11 write).
+    wspr_drift_req: Option<i16>,
+    /// On-radio `DecoderKind::ToneCal` live Doppler toggle (`PHASED_IQ` subcmd 12).
+    tone_cal_req: Option<bool>,
+}
+
+/// Staged request for `PHASED_IQ` subcmd 9 (`AUX_DIG_TX`).
+#[derive(Clone, Copy, Debug)]
+pub struct AuxDigReq {
+    pub freq_hz: u32,
+    pub mode: u8,
+    pub power_flea: u8,
+    pub m0: u8,
+    pub param: u16,
+    pub text_len: u8,
+    pub text: [u8; 32],
 }
 
 /// A `WRITE_MANY` under way (LINK-41): its records wait in `asm` (what's after the `what` byte), applied one a
@@ -179,6 +199,10 @@ impl Session {
             bt_pace: None,
             bfo_req: None,
             subhz_req: None,
+            aux_dig_req: None,
+            hf_prealign_hz: None,
+            wspr_drift_req: None,
+            tone_cal_req: None,
         }
     }
 
@@ -316,6 +340,55 @@ impl Session {
     /// `PHASED_IQ` subcmd 8 (`SUBHZ_TX`) request, once.
     pub fn take_subhz_tx(&mut self) -> Option<(u32, u32)> {
         self.subhz_req.take()
+    }
+
+    /// `PHASED_IQ` subcmd 9 (`AUX_DIG_TX`) request, once.
+    pub fn take_aux_dig_tx(&mut self) -> Option<AuxDigReq> {
+        self.aux_dig_req.take()
+    }
+
+    #[inline(never)]
+    fn set_aux_dig_abort(&mut self) {
+        self.aux_dig_req = Some(AuxDigReq {
+            freq_hz: 0,
+            mode: 0,
+            power_flea: 0,
+            m0: 0,
+            param: 0,
+            text_len: 0,
+            text: [0; 32],
+        });
+    }
+
+    #[inline(never)]
+    fn set_aux_dig(&mut self, freq_hz: u32, mode: u8, power_flea: u8, m0: u8, param: u16, rest: &[u8]) {
+        let mut text = [0u8; 32];
+        let n = rest.len().min(32);
+        text[..n].copy_from_slice(&rest[..n]);
+        self.aux_dig_req = Some(AuxDigReq {
+            freq_hz,
+            mode,
+            power_flea,
+            m0,
+            param,
+            text_len: n as u8,
+            text,
+        });
+    }
+
+    /// `PHASED_IQ` subcmd 10 (`HF_PREALIGN`) request, once.
+    pub fn take_hf_prealign(&mut self) -> Option<u32> {
+        self.hf_prealign_hz.take()
+    }
+
+    /// `PHASED_IQ` subcmd 11 (`WSPR_DRIFT_MHPM`) write request, once.
+    pub fn take_wspr_drift(&mut self) -> Option<i16> {
+        self.wspr_drift_req.take()
+    }
+
+    /// `PHASED_IQ` subcmd 12 (`TONE_CAL_LIVE`) toggle request, once.
+    pub fn take_tone_cal(&mut self) -> Option<bool> {
+        self.tone_cal_req.take()
     }
 
     /// `STOCK_RESTORE`'s `START` accepted, once, with its seq: the caller stops the radio, answers it and serves the
@@ -668,6 +741,44 @@ impl Session {
                         self.subhz_req = Some((freq_hz, packed));
                         Status::Ok
                     }
+                }
+                [9, 0] => {
+                    self.set_aux_dig_abort();
+                    Status::Ok
+                }
+                [9, mode, pf, f0, f1, f2, f3, m0, p0, p1, rest @ ..] => {
+                    let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
+                    let flea = (*pf & 0x80) != 0;
+                    if !flea && self.by != crate::remote::BY_CABLE && !self.trusted {
+                        Status::Refused
+                    } else if *mode > 6 || !(18_000_000..=520_000_000).contains(&freq_hz) {
+                        Status::BadArg
+                    } else {
+                        self.set_aux_dig(freq_hz, *mode, *pf, *m0, u16::from_le_bytes([*p0, *p1]), rest);
+                        Status::Ok
+                    }
+                }
+                [10, f0, f1, f2, f3] => {
+                    let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
+                    if !(18_000_000..=30_000_000).contains(&freq_hz) {
+                        Status::BadArg
+                    } else {
+                        self.hf_prealign_hz = Some(freq_hz);
+                        Status::Ok
+                    }
+                }
+                [11] => {
+                    o.put(&app.phased.cal_stat);
+                    Status::Ok
+                }
+                [11, d0, d1] => {
+                    let d = i16::from_le_bytes([*d0, *d1]).clamp(-2_000, 2_000);
+                    self.wspr_drift_req = Some(d);
+                    Status::Ok
+                }
+                [12, on] => {
+                    self.tone_cal_req = Some(*on != 0);
+                    Status::Ok
                 }
                 _ => Status::BadArg,
             },

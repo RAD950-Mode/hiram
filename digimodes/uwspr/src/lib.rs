@@ -258,14 +258,33 @@ pub fn deinterleave(interleaved: &[i8; N_SYMBOLS], out: &mut [i8; N_SYMBOLS]) {
     }
 }
 
+/// Encode a 50-bit WSPR-2 payload directly into `tones` (`162` 4-FSK channel symbols `0..=3`)
+/// with zero intermediate 162-byte stack arrays (convolutional + bit-reversal interleave + SYNC fused).
+pub fn encode_tones_into(bits50: u64, tones: &mut [u8; N_SYMBOLS]) {
+    let mut state: u32 = 0;
+    let mut bit_idx: usize = 0;
+    let mut parity_pair: [u8; 2] = [0; 2];
+    let mut p: usize = 0;
+    for i in 0..256usize {
+        let j = (i as u8).reverse_bits() as usize;
+        if j < N_SYMBOLS {
+            if (p & 1) == 0 {
+                let in_bit = if bit_idx < 50 { ((bits50 >> (49 - bit_idx)) & 1) as u32 } else { 0 };
+                state = (state << 1) | in_bit;
+                parity_pair[0] = ((state & fano::G0).count_ones() & 1) as u8;
+                parity_pair[1] = ((state & fano::G1).count_ones() & 1) as u8;
+                bit_idx += 1;
+            }
+            tones[j] = SYNC[j] + 2 * parity_pair[p & 1];
+            p += 1;
+        }
+    }
+}
+
 /// Encode a 50-bit WSPR-2 payload into 162 4-FSK channel symbols (`0..=3`).
 pub fn encode_tones(bits50: u64) -> [u8; N_SYMBOLS] {
-    let conv = fano::conv_encode(bits50);
-    let inter = interleave(&conv);
     let mut tones = [0u8; N_SYMBOLS];
-    for i in 0..N_SYMBOLS {
-        tones[i] = SYNC[i] + 2 * inter[i];
-    }
+    encode_tones_into(bits50, &mut tones);
     tones
 }
 

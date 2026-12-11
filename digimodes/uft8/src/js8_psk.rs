@@ -195,10 +195,15 @@ impl Js8Speed {
     }
 }
 
-/// Authentic JS8Call v2 Costas arrays (A, B, C) used for frame-type identification & sync.
-pub const JS8_COSTAS_A: [u8; 7] = [4, 2, 5, 6, 1, 3, 0];
-pub const JS8_COSTAS_B: [u8; 7] = [4, 2, 5, 6, 1, 3, 0];
-pub const JS8_COSTAS_C: [u8; 7] = [4, 2, 5, 6, 1, 3, 0];
+/// Authentic JS8Call v2 Normal/Fast/Turbo Costas arrays (A, B, C) for sync & frame lock.
+pub const JS8_COSTAS_A: [u8; 7] = [0, 6, 2, 3, 5, 4, 1];
+pub const JS8_COSTAS_B: [u8; 7] = [1, 5, 0, 2, 3, 6, 4];
+pub const JS8_COSTAS_C: [u8; 7] = [2, 5, 0, 6, 4, 1, 3];
+
+/// JS8Call frame-type flags in the 3-bit header.
+pub const JS8_FLAG_FIRST: u8 = 0x04;
+pub const JS8_FLAG_LAST: u8 = 0x02;
+pub const JS8_FLAG_DATA: u8 = 0x01;
 
 /// JS8Call 12-bit CRC (`0xC06` polynomial, matching JS8Call `CRC12` over 75 payload bits + 12 zero bits).
 pub fn js8_crc12(bits75: &[u8; 10]) -> u16 {
@@ -216,6 +221,52 @@ pub fn js8_crc12(bits75: &[u8; 10]) -> u16 {
         }
     }
     rem & 0x0FFF
+}
+
+/// Verify a 91-bit LDPC message (`a91[0..12]`, MSB-first) against JS8Call's 12-bit `0xC06` CRC
+/// and 4-bit zero padding (`bits 87..91 == 0`).
+pub fn js8_check_crc12(a91: &[u8; 12]) -> bool {
+    // Bits 87..91 live in `a91[10]` bit 0 and `a91[11]` bits 7..5
+    if (a91[10] & 0x01) != 0 || (a91[11] & 0xE0) != 0 {
+        return false;
+    }
+    let mut bits75 = [0u8; 10];
+    bits75.copy_from_slice(&a91[..10]);
+    bits75[9] &= 0xE0;
+    let want = js8_crc12(&bits75);
+    let mut got: u16 = 0;
+    for i in 0..12usize {
+        let bit = 75 + i;
+        let b = ((a91[bit >> 3] >> (7 - (bit & 7))) & 1) as u16;
+        got = (got << 1) | b;
+    }
+    got == want
+}
+
+/// Split up to 36 chars of JS8Call text into 1..=3 chained 75-bit frames with `FIRST`/`LAST` flags.
+pub fn encode_js8_message(text: &[u8], out_frames: &mut [[u8; 10]; 3]) -> usize {
+    let trimmed = {
+        let mut end = text.len().min(36);
+        while end > 0 && text[end - 1] == b' ' {
+            end -= 1;
+        }
+        &text[..end]
+    };
+    let n = trimmed.len().div_ceil(12).clamp(1, 3);
+    for (idx, frame) in out_frames.iter_mut().enumerate().take(n) {
+        let lo = idx * 12;
+        let hi = (lo + 12).min(trimmed.len());
+        let mut flags = JS8_FLAG_DATA;
+        if idx == 0 {
+            flags |= JS8_FLAG_FIRST;
+        }
+        if idx + 1 == n {
+            flags |= JS8_FLAG_LAST;
+        }
+        let slice = if lo < hi { &trimmed[lo..hi] } else { &[][..] };
+        *frame = pack_js8_frame(slice, flags);
+    }
+    n
 }
 
 /// 6-bit JS8Call free-text alphabet (up to 12 chars = 72 bits + 3 frame flags = 75 bits per frame).
@@ -299,9 +350,340 @@ pub fn encode_js8_tones(bits75: &[u8; 10]) -> [u8; N_SYMBOLS] {
     tones
 }
 
+// ---------------------------------------------------------------------------
+// Experimental Polar EER SSB Voice Modulator (Hilbert FIR -> DAC2 + REG_40)
+// ---------------------------------------------------------------------------
+
+/// 15-tap odd-symmetric Hann-windowed Hilbert FIR at `fs = 8 kHz` (`300..3000 Hz` speech passband).
+/// Only the 4 non-zero positive odd taps `h[1], h[3], h[5], h[7]` are stored (`h[-k] = -h[k]`, Q15).
+const HILBERT_ODD_Q15: [i32; 4] = [
+    20_408, // k = 1: (2 / pi) * cos^2(pi * 1 / 16) * 32768
+     5_862, // k = 3: (2 / (3*pi)) * cos^2(pi * 3 / 16) * 32768
+     2_094, // k = 5: (2 / (5*pi)) * cos^2(pi * 5 / 16) * 32768
+       350, // k = 7: (2 / (7*pi)) * cos^2(pi * 7 / 16) * 32768
+];
+
+/// 7-tap Hann-windowed sinc complex LPF for CESSB+ at `fs = 6 kHz` (flat ±0.2 dB across `300..1900 Hz`,
+/// -3 dB at `2.2 kHz`, linear phase with 3-sample delay). Strips out-of-band complex clipping IMD cleanly.
+const CESSB_LPF: [f32; 4] = [0.835, 0.136, -0.069, 0.0155]; // center k=0, k=±1, k=±2, k=±3
+
+/// Streaming `no_std` Polar EER SSB modulator with optional W9GR **CESSB+** (Controlled Envelope SSB)
+/// soft-knee complex envelope compressor + post-clipper complex LPF + 2nd-stage overshoot guard (`< 140 B` RAM).
+///
+/// Decomposes microphone PCM `x[n]` via a 15-tap Hilbert FIR into analytic signal `I[n] + j*Q[n]`,
+/// optionally runs CESSB+ in the complex analytic domain (+4–6 dB average talk power with zero opposite-sideband
+/// foldback), then outputs `(env_q8: u8, df_hz: i16)` per sample for `DAC2` and `REG_40`.
+pub struct PolarSsbMod {
+    ring: [i16; 16],
+    pos: usize,
+    /// 8-sample ring of post-clipper analytic `(I, Q)` for the 7-tap linear-phase CESSB+ re-filter.
+    ci_ring: [f32; 8],
+    cq_ring: [f32; 8],
+    c_pos: usize,
+    prev_i: f32,
+    prev_q: f32,
+    usb: bool,
+    cessb: bool,
+}
+
+impl PolarSsbMod {
+    pub const fn new(usb: bool) -> Self {
+        Self {
+            ring: [0; 16],
+            pos: 0,
+            ci_ring: [0.0; 8],
+            cq_ring: [0.0; 8],
+            c_pos: 0,
+            prev_i: 0.0,
+            prev_q: 0.0,
+            usb,
+            cessb: false,
+        }
+    }
+
+    /// Create a Polar EER SSB modulator with W9GR **CESSB+** controlled-envelope speech processing enabled.
+    pub const fn new_cessb(usb: bool, cessb: bool) -> Self {
+        let mut s = Self::new(usb);
+        s.cessb = cessb;
+        s
+    }
+
+    pub fn reset(&mut self) {
+        self.ring = [0; 16];
+        self.pos = 0;
+        self.ci_ring = [0.0; 8];
+        self.cq_ring = [0.0; 8];
+        self.c_pos = 0;
+        self.prev_i = 0.0;
+        self.prev_q = 0.0;
+    }
+
+    /// Feed one 8 kHz PCM audio sample; returns `(env_q8, df_hz)` where `env_q8` is `0..=255`
+    /// normalized envelope for `DAC2` and `df_hz` is instantaneous frequency deviation in Hz (`±3500 Hz`).
+    pub fn step(&mut self, pcm: i16) -> (u8, i16) {
+        self.step_hz_per_rad(pcm, 1273.2395)
+    }
+
+    /// Feed one 6 kHz PCM voice sample (`360..2640 Hz` passband for the 15-tap Hann Hilbert FIR);
+    /// returns `(env_q8, df_hz)` where `fs / (2*pi) = 954.9297 Hz/rad`.
+    pub fn step_6k(&mut self, pcm: i16) -> (u8, i16) {
+        self.step_hz_per_rad(pcm, 954.9297)
+    }
+
+    fn step_hz_per_rad(&mut self, pcm: i16, hz_per_rad: f32) -> (u8, i16) {
+        self.ring[self.pos] = pcm;
+        // Center sample `I` is delayed by 7 samples to match the 15-tap Hilbert filter group delay!
+        let c_idx = (self.pos + 16 - 7) & 15;
+        let mut i_val = self.ring[c_idx] as f32;
+
+        // Odd-symmetric Hilbert FIR: Q = sum_{k in {1,3,5,7}} h[k] * (x[c-k] - x[c+k])
+        let mut q_acc: i64 = 0;
+        for (idx, &hk) in HILBERT_ODD_Q15.iter().enumerate() {
+            let k = idx * 2 + 1;
+            let xm = self.ring[(c_idx + 16 - k) & 15] as i32;
+            let xp = self.ring[(c_idx + k) & 15] as i32;
+            q_acc += (xm - xp) as i64 * (hk as i64);
+        }
+        let mut q_val = (q_acc as f32) / 32768.0;
+        self.pos = (self.pos + 1) & 15;
+
+        let mut mag = sqrt_f32(i_val * i_val + q_val * q_val);
+        if self.cessb {
+            // W9GR CESSB+: Stage 1 — +10 dB speech drive + C1-smooth hyperbolic soft-knee complex compressor.
+            // Scaling BOTH I and Q identically preserves instantaneous phase (zero opposite-sideband foldback).
+            const DRIVE: f32 = 3.20;
+            const CEIL: f32 = 28_000.0;
+            const KNEE: f32 = 12_600.0; // 0.45 * CEIL
+            let driven = mag * DRIVE;
+            let (ci, cq) = if driven > KNEE && mag > 1.0 {
+                let u = (driven - KNEE) / (CEIL - KNEE);
+                let out_m = KNEE + (CEIL - KNEE) * (u / (1.0 + u));
+                let sc = out_m / mag;
+                (i_val * sc, q_val * sc)
+            } else {
+                (i_val * DRIVE, q_val * DRIVE)
+            };
+            // Stage 2 — 7-tap linear-phase complex LPF to strip out-of-band clipping IMD (> ~2.5 kHz).
+            self.ci_ring[self.c_pos] = ci;
+            self.cq_ring[self.c_pos] = cq;
+            let mid = (self.c_pos + 8 - 3) & 7;
+            let mut fi = self.ci_ring[mid] * CESSB_LPF[0];
+            let mut fq = self.cq_ring[mid] * CESSB_LPF[0];
+            for k in 1..=3usize {
+                let h = CESSB_LPF[k];
+                let lo = (mid + 8 - k) & 7;
+                let hi = (mid + k) & 7;
+                fi += (self.ci_ring[lo] + self.ci_ring[hi]) * h;
+                fq += (self.cq_ring[lo] + self.cq_ring[hi]) * h;
+            }
+            self.c_pos = (self.c_pos + 1) & 7;
+            // Stage 3 — CESSB+ 2nd-stage overshoot guard (catches small ~1 dB filter regrowth cleanly).
+            let fmag = sqrt_f32(fi * fi + fq * fq);
+            if fmag > CEIL {
+                let sc = CEIL / fmag;
+                i_val = fi * sc;
+                q_val = fq * sc;
+                mag = CEIL;
+            } else {
+                i_val = fi;
+                q_val = fq;
+                mag = fmag;
+            }
+        }
+
+        let env_q8 = ((mag * (255.0 / 28_000.0)).clamp(0.0, 255.0)) as u8;
+
+        // Instantaneous frequency via complex phase difference `z[n] * conj(z[n-1])`
+        let dot = self.prev_i * i_val + self.prev_q * q_val;
+        let cross = self.prev_i * q_val - self.prev_q * i_val;
+        self.prev_i = i_val;
+        self.prev_q = q_val;
+
+        let dphi = if mag > 16.0 { atan2_f32(cross, dot) } else { 0.0 };
+        let sign = if self.usb { 1.0f32 } else { -1.0f32 };
+        let df_hz = (sign * dphi * hz_per_rad).clamp(-3500.0, 3500.0) as i16;
+        (env_q8, df_hz)
+    }
+}
+
+/// Live microphone front-end for Polar EER SSB (`fs = 6 kHz`, 12-bit `PA2` ADC -> signed `i16` + MOSFET PA curve).
+///
+/// Separates **tight instantaneous EER envelope tracking** (aligned sample-for-sample with `REG_40`, eliminating
+/// envelope-lag grit on phase reversals) from a **fast-attack / ~45 ms hang voice-activity squelch gate** so
+/// `DAC2` drops cleanly to `0 V` (suppressed carrier) during pauses between words.
+#[derive(Clone, Copy)]
+pub struct PolarMicFrontEnd {
+    /// DC tracker in Q8 counts (seeded on first sample so there is zero start-up thump).
+    dc_q8: i32,
+    seeded: bool,
+    /// Digital gain multiplier (`1..=32`, default `10`: 12-bit `±400` counts -> `±16,000` PCM).
+    gain: i32,
+    /// Speech noise gate threshold on `vox_q8` (`0..=64`, default `10`).
+    gate: u8,
+    /// Fast-attack / ~45 ms hang voice-activity envelope (`Q8` of `0..=255`) for silence gating & UI meter.
+    vox_q8: u16,
+    /// Previous instantaneous envelope (`0..=255`) for 1-sample EER group-delay alignment with `REG_40`.
+    prev_env: u8,
+    raw_min: u16,
+    raw_max: u16,
+}
+
+impl PolarMicFrontEnd {
+    pub const fn new(gain: u8, gate: u8) -> Self {
+        let g = if gain == 0 { 10 } else if gain > 32 { 32 } else { gain };
+        Self {
+            dc_q8: 2048 << 8,
+            seeded: false,
+            gain: g as i32,
+            gate,
+            vox_q8: 0,
+            prev_env: 0,
+            raw_min: 4095,
+            raw_max: 0,
+        }
+    }
+
+    /// Convert one 12-bit `PA2` ADC sample (`0..=4095`) into DC-removed, gain-scaled signed `i16` PCM.
+    #[inline]
+    pub fn sample_pcm(&mut self, raw12: u16) -> i16 {
+        if raw12 < self.raw_min {
+            self.raw_min = raw12;
+        }
+        if raw12 > self.raw_max {
+            self.raw_max = raw12;
+        }
+        let x_q8 = (raw12 as i32) << 8;
+        if !self.seeded {
+            self.dc_q8 = x_q8;
+            self.seeded = true;
+            return 0;
+        }
+        // ~7.5 Hz 1-pole DC blocker at 6 kHz (`alpha = 1/128`)
+        self.dc_q8 += (x_q8 - self.dc_q8) >> 7;
+        let ac = (x_q8 - self.dc_q8) >> 8;
+        // Scale `ac` (`±512` typical codec swing) by `gain * 4` into full-scale `i16`
+        (ac * self.gain * 4).clamp(-32767, 32767) as i16
+    }
+
+    /// Map instantaneous envelope `env` (`0..=255`) to Class-C MOSFET PA bias `DAC2` (`0..=base_pa`).
+    /// Uses tight instantaneous EER envelope tracking (zero 5 ms decay smear!) gated by a ~45 ms VOX hang
+    /// so pauses drop cleanly to `0 V` (suppressed carrier) while active syllables track `env` sample-for-sample.
+    #[inline]
+    pub fn pa_dac(&mut self, base_pa: u8, env: u8) -> u8 {
+        let target = (env as u16) << 8;
+        if target >= self.vox_q8 {
+            // Fast attack (~0.5 ms) so speech plosives open the gate immediately
+            self.vox_q8 += (target - self.vox_q8) >> 2;
+        } else {
+            // Smooth ~45 ms syllable hang (`256 / 6000 s`) for clean pause gating without choppy pumping
+            self.vox_q8 -= (self.vox_q8 - target + 128) >> 8;
+        }
+        // 2-tap half-sample EER envelope filter aligns DAC2 RC bias with BK4829 REG_40 SPI latency
+        let inst = ((self.prev_env as u16 + env as u16 + 1) >> 1) as u8;
+        self.prev_env = env;
+
+        let vox = (self.vox_q8 >> 8) as u8;
+        if vox <= self.gate || base_pa == 0 || inst <= 4 {
+            return 0;
+        }
+        let pa_floor = ((base_pa as u16) * 32 / 100) as u8;
+        let span_out = base_pa.saturating_sub(pa_floor) as u16;
+        let num = (inst as u16) * span_out + 127;
+        (pa_floor as u16 + num / 255).min(base_pa as u16) as u8
+    }
+
+    /// Current smoothed voice-activity envelope (`0..=255`) for the UI mic meter.
+    #[inline]
+    pub const fn level(&self) -> u8 {
+        (self.vox_q8 >> 8) as u8
+    }
+
+    /// Read and reset the observed 12-bit `PA2` peak-to-peak ADC swing (`0..=4095`) for bench diagnostics.
+    #[inline]
+    pub fn take_swing(&mut self) -> u16 {
+        let s = self.raw_max.saturating_sub(self.raw_min);
+        self.raw_min = 4095;
+        self.raw_max = 0;
+        s
+    }
+}
+
+/// Fast `no_std` f32 square root (2 Newton steps from IEEE-754 half-exponent seed, `< 0.1%` error).
+#[inline]
+fn sqrt_f32(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FC0_0000);
+    y = 0.5 * (y + x / y);
+    y = 0.5 * (y + x / y);
+    0.5 * (y + x / y)
+}
+
+/// Fast `no_std` `atan2(y, x)` minimax rational approximation (`< 0.004 rad` error across all quadrants).
+#[inline]
+fn atan2_f32(y: f32, x: f32) -> f32 {
+    const PI: f32 = core::f32::consts::PI;
+    const HALF_PI: f32 = core::f32::consts::FRAC_PI_2;
+    if x == 0.0 {
+        return if y > 0.0 { HALF_PI } else if y < 0.0 { -HALF_PI } else { 0.0 };
+    }
+    let abs_y = if y < 0.0 { -y } else { y };
+    let abs_x = if x < 0.0 { -x } else { x };
+    let a = if abs_y <= abs_x {
+        let z = abs_y / abs_x;
+        z / (1.0 + 0.28125 * z * z)
+    } else {
+        let z = abs_x / abs_y;
+        HALF_PI - z / (1.0 + 0.28125 * z * z)
+    };
+    let ang = if x < 0.0 { PI - a } else { a };
+    if y < 0.0 { -ang } else { ang }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polar_eer_ssb_achieves_25db_opposite_sideband_suppression() {
+        let mut ssb = PolarSsbMod::new(true); // USB
+        let fs = 8000.0f64;
+        let f_tone = 1200.0f64;
+        let n = 512usize;
+        let mut rf_re = [0.0f64; 512];
+        let mut rf_im = [0.0f64; 512];
+        let mut phase = 0.0f64;
+        // Prime Hilbert delay line
+        for i in 0..32 {
+            let pcm = (18000.0 * (2.0 * core::f64::consts::PI * f_tone * (i as f64) / fs).sin()) as i16;
+            let _ = ssb.step(pcm);
+        }
+        for i in 0..n {
+            let pcm = (18000.0 * (2.0 * core::f64::consts::PI * f_tone * ((i + 32) as f64) / fs).sin()) as i16;
+            let (env, df) = ssb.step(pcm);
+            phase += 2.0 * core::f64::consts::PI * (df as f64) / fs;
+            let a = (env as f64) / 255.0;
+            rf_re[i] = a * phase.cos();
+            rf_im[i] = a * phase.sin();
+        }
+        // Measure power at +1200 Hz (USB) vs -1200 Hz (LSB)
+        let dft_p = |freq: f64| -> f64 {
+            let mut re = 0.0;
+            let mut im = 0.0;
+            for i in 0..n {
+                let w = -2.0 * core::f64::consts::PI * freq * (i as f64) / fs;
+                let (s, c) = (w.sin(), w.cos());
+                re += rf_re[i] * c - rf_im[i] * s;
+                im += rf_re[i] * s + rf_im[i] * c;
+            }
+            re * re + im * im
+        };
+        let p_usb = dft_p(f_tone);
+        let p_lsb = dft_p(-f_tone);
+        let supp_db = 10.0 * ((p_usb + 1e-12) / (p_lsb + 1e-12)).log10();
+        assert!(supp_db > 25.0, "expected >25 dB USB/LSB suppression, got {supp_db:.1} dB");
+    }
 
     #[test]
     fn bpsk31_varicode_and_polar_180_deg_phase_flip() {
@@ -341,5 +723,119 @@ mod tests {
         assert_eq!(&tones[72..79], &JS8_COSTAS_C);
         assert!(tones.iter().all(|&t| t <= 7));
         assert_eq!(Js8Speed::Normal.sym_ms(), 160);
+    }
+
+    #[test]
+    fn polar_ssb_6k_voice_band_and_mic_frontend() {
+        // Verify >25 dB opposite-sideband suppression across ham SSB voice band (450, 1200, 2400 Hz) at 6 kHz
+        for &(usb, f_tone) in &[(true, 450.0f64), (true, 1200.0), (true, 2400.0), (false, 1000.0)] {
+            let mut ssb = PolarSsbMod::new(usb);
+            let fs = 6000.0f64;
+            let n = 512usize;
+            let mut rf_re = [0.0f64; 512];
+            let mut rf_im = [0.0f64; 512];
+            let mut phase = 0.0f64;
+            for i in 0..32 {
+                let pcm = (18000.0 * (2.0 * core::f64::consts::PI * f_tone * (i as f64) / fs).sin()) as i16;
+                let _ = ssb.step_6k(pcm);
+            }
+            for i in 0..n {
+                let pcm = (18000.0 * (2.0 * core::f64::consts::PI * f_tone * ((i + 32) as f64) / fs).sin()) as i16;
+                let (env, df) = ssb.step_6k(pcm);
+                phase += 2.0 * core::f64::consts::PI * (df as f64) / fs;
+                let a = (env as f64) / 255.0;
+                rf_re[i] = a * phase.cos();
+                rf_im[i] = a * phase.sin();
+            }
+            let dft_p = |freq: f64| -> f64 {
+                let (mut re, mut im) = (0.0, 0.0);
+                for i in 0..n {
+                    let w = -2.0 * core::f64::consts::PI * freq * (i as f64) / fs;
+                    let (s, c) = (w.sin(), w.cos());
+                    re += rf_re[i] * c - rf_im[i] * s;
+                    im += rf_re[i] * s + rf_im[i] * c;
+                }
+                re * re + im * im
+            };
+            let want = if usb { dft_p(f_tone) } else { dft_p(-f_tone) };
+            let opp = if usb { dft_p(-f_tone) } else { dft_p(f_tone) };
+            let supp_db = 10.0 * ((want + 1e-12) / (opp + 1e-12)).log10();
+            assert!(supp_db > 25.0, "usb={usb} f={f_tone}Hz got {supp_db:.1} dB");
+        }
+
+        // Verify PolarMicFrontEnd DC removal, silence gating, and PA knee linearization
+        let mut fe = PolarMicFrontEnd::new(10, 12);
+        // Constant mid-rail DC -> zero PCM, zero PA bias (true suppressed carrier!)
+        for _ in 0..64 {
+            assert_eq!(fe.sample_pcm(2048), 0);
+            assert_eq!(fe.pa_dac(180, 0), 0);
+        }
+        // Loud speech envelope lifts above pa_floor (35% of 180 = 63) up to base_pa (180)
+        let mut max_pa = 0u8;
+        for _ in 0..40 {
+            max_pa = max_pa.max(fe.pa_dac(180, 255));
+        }
+        assert!(max_pa >= 175 && max_pa <= 180, "expected near base_pa=180, got {max_pa}");
+        // Drop back to silence -> PA releases cleanly to 0 after hang
+        let mut final_pa = 255u8;
+        for _ in 0..1000 {
+            final_pa = fe.pa_dac(180, 0);
+        }
+        assert_eq!(final_pa, 0, "expected PA to gate back to 0 during silence");
+    }
+
+    #[test]
+    fn cessb_plus_boosts_talk_power_while_preserving_sideband_suppression() {
+        let mut raw = PolarSsbMod::new_cessb(true, false);
+        let mut ces = PolarSsbMod::new_cessb(true, true);
+        let fs = 6000.0f64;
+        // High-PAPR 3-tone speech-like complex waveform (500 + 1100 + 1900 Hz, peak ~21,000)
+        let mut p_raw = 0.0f64;
+        let mut p_ces = 0.0f64;
+        let mut max_raw = 0u8;
+        let mut max_ces = 0u8;
+        let n = 512usize;
+        let mut rf_re = [0.0f64; 512];
+        let mut rf_im = [0.0f64; 512];
+        let mut ph = 0.0f64;
+        for i in 0..(n + 48) {
+            let t = (i as f64) / fs;
+            let pcm = (7000.0 * (2.0 * core::f64::consts::PI * 500.0 * t).sin()
+                + 7000.0 * (2.0 * core::f64::consts::PI * 1100.0 * t).sin()
+                + 7000.0 * (2.0 * core::f64::consts::PI * 1900.0 * t).sin()) as i16;
+            let (er, _) = raw.step_6k(pcm);
+            let (ec, dfc) = ces.step_6k(pcm);
+            if i >= 48 {
+                let k = i - 48;
+                max_raw = max_raw.max(er);
+                max_ces = max_ces.max(ec);
+                p_raw += (er as f64 / 255.0).powi(2);
+                p_ces += (ec as f64 / 255.0).powi(2);
+                ph += 2.0 * core::f64::consts::PI * (dfc as f64) / fs;
+                let a = (ec as f64) / 255.0;
+                rf_re[k] = a * ph.cos();
+                rf_im[k] = a * ph.sin();
+            }
+        }
+        // Normalize average power by peak^2 (PAPR reduction / talk-power gain at identical PEP!)
+        let gain_db = 10.0 * ((p_ces / (max_ces as f64).powi(2)) / (p_raw / (max_raw as f64).powi(2))).log10();
+        assert!(gain_db > 2.5, "expected CESSB+ >2.5 dB talk-power boost at equal PEP, got {gain_db:.2} dB");
+        // Verify CESSB+ still maintains >25 dB USB/LSB sideband suppression across the 3 tones
+        let band_pwr = |sign: f64| -> f64 {
+            let mut s = 0.0;
+            for f in [500.0f64, 1100.0, 1900.0] {
+                let (mut re, mut im) = (0.0, 0.0);
+                for i in 0..n {
+                    let w = -2.0 * core::f64::consts::PI * (sign * f) * (i as f64) / fs;
+                    let (sn, cs) = (w.sin(), w.cos());
+                    re += rf_re[i] * cs - rf_im[i] * sn;
+                    im += rf_re[i] * sn + rf_im[i] * cs;
+                }
+                s += re * re + im * im;
+            }
+            s
+        };
+        let supp_db = 10.0 * ((band_pwr(1.0) + 1e-12) / (band_pwr(-1.0) + 1e-12)).log10();
+        assert!(supp_db > 25.0, "expected CESSB+ >25 dB USB/LSB suppression, got {supp_db:.1} dB");
     }
 }

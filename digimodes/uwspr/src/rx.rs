@@ -9,7 +9,7 @@
 
 use core::mem::ManuallyDrop;
 use crate::fano::{decode_fano, FanoScratch, N_SYMBOLS};
-use crate::{deinterleave, encode_tones, unpack_wspr, WsprMsg, SYNC};
+use crate::{deinterleave, unpack_wspr, WsprMsg, SYNC};
 use udsp::fft::cfft;
 use udsp::log::log2_q8;
 
@@ -268,7 +268,7 @@ impl WsprReceiver {
     }
 
     /// Unpack 5 consecutive 3-bit cells `[bin..bin+5]` in one u32 load + shift.
-    #[inline]
+    #[inline(always)]
     fn get_5_qdb(&self, row: usize, bin: usize) -> [i32; 5] {
         let raw = self.raw_6(row, bin);
         [
@@ -281,7 +281,7 @@ impl WsprReceiver {
     }
 
     /// Unpack 6 consecutive 3-bit cells `[bin..bin+6]` in one u32 load + shift (18 bits + <=7 shift <= 25 bits).
-    #[inline]
+    #[inline(always)]
     fn get_6_qdb(&self, row: usize, bin: usize) -> [i32; 6] {
         let raw = self.raw_6(row, bin);
         [
@@ -566,7 +566,13 @@ impl WsprReceiver {
     /// Combines zero-mean SYNC correlation with an in-band vs flanking-bin envelope term (`in_pk - out_bg`) to
     /// prevent `+2`-tone parity aliasing on real un-TCXO'd 10m crystals.
     #[inline(never)]
-    fn track_sync_curve(&self, start_row: usize, base_half: i32, drift_bins: i32) -> [u16; N_SYMBOLS] {
+    fn track_sync_curve(
+        &self,
+        start_row: usize,
+        base_half: i32,
+        drift_bins: i32,
+        out: &mut [u16; N_SYMBOLS],
+    ) {
         const N_SEG: usize = 9; // 9 × 18 = 162 symbols (12.3 s/seg)
         const H_MIN: i32 = -6;
         const H_MAX: i32 = 6;
@@ -646,7 +652,6 @@ impl WsprReceiver {
             seg_h[seg] = H_MIN + cur as i32;
             cur = back[seg][cur] as usize;
         }
-        let mut out = [0u16; N_SYMBOLS];
         for k in 0..N_SYMBOLS {
             let extra_h = if k <= 9 {
                 seg_h[0]
@@ -661,40 +666,49 @@ impl WsprReceiver {
             };
             out[k] = (base_half + Self::drift_off(drift_bins, k) * 2 + extra_h).clamp(0, max_hp) as u16;
         }
-        out
     }
 
+    #[inline(never)]
     fn try_fano_curve(
         &mut self,
         start_row: usize,
         half_pos: &[u16; N_SYMBOLS],
         deint: &mut [i8; N_SYMBOLS],
-    ) -> Option<(WsprMsg, [u8; N_SYMBOLS], i32)> {
+        tones_out: &mut [u8; N_SYMBOLS],
+    ) -> Option<(WsprMsg, i32)> {
         self.extract_llrs_curve(start_row, half_pos, deint);
         let fano = unsafe { &mut *self.iq_fano.fano };
         let (bits50, _metric) = decode_fano(deint, fano, 20, 14, 18_000)?;
-        // Unbiased check on the 62 independent zero-tail coded bits (`deint[100..162]`)
-        let conv = crate::fano::conv_encode(bits50);
+        // Unbiased on-the-fly check on the 62 independent zero-tail coded bits (`deint[100..162]`, 0 B stack array!)
+        let mut state: u32 = 0;
         let mut tail_matches = 0i32;
         let mut tail_dot = 0i32;
         let mut tail_abs = 0i32;
-        for i in 100..N_SYMBOLS {
-            let s = deint[i] as i32;
-            let signed = if conv[i] != 0 { s } else { -s };
-            if signed > 0 {
-                tail_matches += 1;
+        for b in 0..81usize {
+            let in_bit = if b < 50 { ((bits50 >> (49 - b)) & 1) as u32 } else { 0 };
+            state = (state << 1) | in_bit;
+            if b >= 50 {
+                let p0 = (state & crate::fano::G0).count_ones() & 1;
+                let p1 = (state & crate::fano::G1).count_ones() & 1;
+                for (k, p) in [(b * 2, p0), (b * 2 + 1, p1)] {
+                    let s = deint[k] as i32;
+                    let signed = if p != 0 { s } else { -s };
+                    if signed > 0 {
+                        tail_matches += 1;
+                    }
+                    tail_dot += signed;
+                    tail_abs += s.abs();
+                }
             }
-            tail_dot += signed;
-            tail_abs += s.abs();
         }
         if tail_matches < 43 || tail_dot * 100 < tail_abs.max(1) * 38 {
             return None;
         }
         let msg = unpack_wspr(bits50)?;
-        let tones = encode_tones(bits50);
-        let (ok, contrast) = self.verify_tones_curve(start_row, half_pos, &tones);
+        crate::encode_tones_into(bits50, tones_out);
+        let (ok, contrast) = self.verify_tones_curve(start_row, half_pos, tones_out);
         if ok {
-            Some((msg, tones, contrast))
+            Some((msg, contrast))
         } else {
             None
         }
@@ -804,6 +818,7 @@ impl WsprReceiver {
         let mut added = 0usize;
         let mut deint = [0i8; N_SYMBOLS];
         let mut curve = [0u16; N_SYMBOLS];
+        let mut tones = [0u8; N_SYMBOLS];
         for (ci, &(_sc, raw_sr, raw_f0, coarse_d, pref_half)) in best.iter().take(n_best).enumerate() {
             if *n_out >= MAX_DECODED {
                 break;
@@ -849,21 +864,21 @@ impl WsprReceiver {
                 for k in 0..N_SYMBOLS {
                     curve[k] = (base_hp + Self::drift_off(best_drift, k) * 2).clamp(0, max_hp) as u16;
                 }
-                if let Some((msg, tones, contrast)) = self.try_fano_curve(best_sr, &curve, &mut deint) {
-                    found = Some((msg, tones, curve[81], contrast));
+                if let Some((msg, contrast)) = self.try_fano_curve(best_sr, &curve, &mut deint, &mut tones) {
+                    found = Some((msg, curve[81], contrast));
                     break;
                 }
             }
             // 2. Fallback: Anti-Alias 9-segment half-bin Viterbi SYNC tracker (catches ±4.4 Hz non-linear crystal wander!)
             if found.is_none() && (ci < 2 || ci + 1 == n_best) {
                 let base_hp = (best_f0 as i32) * 2 + if best_half { 1 } else { 0 };
-                curve = self.track_sync_curve(best_sr, base_hp, best_drift);
-                if let Some((msg, tones, contrast)) = self.try_fano_curve(best_sr, &curve, &mut deint) {
-                    found = Some((msg, tones, curve[81], contrast));
+                self.track_sync_curve(best_sr, base_hp, best_drift, &mut curve);
+                if let Some((msg, contrast)) = self.try_fano_curve(best_sr, &curve, &mut deint, &mut tones) {
+                    found = Some((msg, curve[81], contrast));
                 }
             }
 
-            if let Some((msg, tones, mid_hp, contrast)) = found {
+            if let Some((msg, mid_hp, contrast)) = found {
                 if out[..*n_out].iter().any(|d| d.msg == msg) {
                     continue;
                 }

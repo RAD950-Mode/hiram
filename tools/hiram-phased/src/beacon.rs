@@ -167,6 +167,10 @@ impl BeaconController {
         }
     }
 
+    pub fn cfg_ppm_x10(&self) -> i16 {
+        self.cfg.hackrf_ppm_x10
+    }
+
     pub fn is_transmitting(&self) -> bool {
         self.hackrf_child.is_some() || self.hamlib_keyed || self.serial_keyed || self.rt950_keyed
     }

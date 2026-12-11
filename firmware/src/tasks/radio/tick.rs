@@ -99,6 +99,13 @@ impl Radio {
         self.dial_step(); // DTMF-1: the dialled sequence's next step
         // POCSAG pager stripped on sol950
         #[cfg(feature = "tx")]
+        if let Some(flea) = self.aux_dig_active_flea() {
+            if !flea && self.path.keyed().is_some() {
+                self.tx_tick(now_ms() as u32).await;
+            }
+            return;
+        }
+        #[cfg(feature = "tx")]
         if let Some(s) = self.subhz {
             let now = now_ms() as u32;
             if !s.flea {
@@ -166,10 +173,6 @@ impl Radio {
         if self.sat.is_some() {
             self.unread(0); // SQL-21: the downlink is no slot
             return self.sat_tick().await;
-        }
-        // ACARS-11: likewise ACARS, with the VHF chip while its screen is open.
-        if self.acars.is_some() {
-            return self.acars_tick().await;
         }
         // The crossband repeater owns both chips while it runs (XB-13: no watch, scan or Battery Save); local PTT
         // holds it (XB-14), and that transmission runs as any other.

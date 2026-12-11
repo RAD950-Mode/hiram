@@ -38,6 +38,20 @@ pub(super) fn wspr_step_q8() -> u32 {
     let slope = crate::chan::REG40_SLOPE_1E4.load(Relaxed).clamp(2_500, 5_000) as u64;
     ((14_648u64 * 256 + slope / 2) / slope) as u32
 }
+/// Auto-calibrated `REG_40` mantissa step per `20.8333 Hz` FT4 tone (`208_333 * 256 / slope_1e4`; default `14_766`).
+#[inline]
+pub(super) fn ft4_step_q8() -> u32 {
+    let slope = crate::chan::REG40_SLOPE_1E4.load(Relaxed).clamp(2_500, 5_000) as u64;
+    ((208_333u64 * 256 + slope / 2) / slope) as u32
+}
+/// Auxiliary digital TX mode IDs (`RadioCmd::AuxDigTx` / `PHASED_IQ` subcmd 9).
+pub(super) const AUX_BPSK31: u8 = 0;
+pub(super) const AUX_FT4: u8 = 1;
+pub(super) const AUX_FMHELL: u8 = 2;
+pub(super) const AUX_RTTY: u8 = 3;
+pub(super) const AUX_QRSS: u8 = 4;
+pub(super) const AUX_POLAR_SSB: u8 = 5;
+pub(super) const AUX_POLAR_MIC: u8 = 6;
 /// Short 5 ms lead (4 * 1.25 ms) after PA ramp before symbol 0 of a live RAD950 burst.
 const RAD950_LIVE_LEAD_STEPS: u32 = 4;
 
@@ -108,6 +122,18 @@ enum RunMode {
         tones: [u8; ferrite_core::uwspr::N_SYMBOLS],
         m0: u8,
         last_m: u8,
+        saved: Ft8Saved,
+    },
+    AuxDigLive {
+        mode: u8,
+        m0: u8,
+        exp: u8,
+        last_m: u8,
+        base_pa: u8,
+        last_pa: u8,
+        flea: bool,
+        len: u16,
+        param: u16,
         saved: Ft8Saved,
     },
 }
@@ -196,6 +222,70 @@ impl Radio {
             mode: RunMode::WsprLive { tones, m0, last_m: m0, saved },
         });
         log(b"wspr tx start", 0);
+    }
+
+    /// Start live auxiliary sub-Hz / polar digital TX (`0=Polar BPSK31`, `1=FT4`, `2=FM-Hell 105`,
+    /// `3=RTTY 45.45`, `4=QRSS/DFCW`, `5=Polar EER SSB test`); reads payload bytes directly from `chan::AUX_DIG_BUF`.
+    pub(super) fn aux_dig_live_start(
+        &mut self,
+        n: u8,
+        mode: u8,
+        m0: u8,
+        base_pa: u8,
+        flea: bool,
+        len: u16,
+        param: u16,
+        saved: Ft8Saved,
+    ) {
+        let (per_step, exp): (u32, u8) = match mode {
+            AUX_BPSK31 => (2_400, 2),      // 500 Hz (2.000 ms/substep, 16 substeps/bit = 31.25 baud)
+            AUX_FT4 => (14_400, 2),        // 12.000 ms/substep (4 substeps/sym = 48.000 ms/sym)
+            AUX_FMHELL => (9_796, 3),      // 8.163 ms/px (122.5 px/s, 105 Hz shift on exp=3)
+            AUX_RTTY => (13_200, 3),       // 11.000 ms/half-bit (45.45 baud 1.5-stop, 170 Hz shift on exp=3)
+            AUX_QRSS => (30_000, 2),       // 25.000 ms/tick (param * 40 ticks/unit, 4 Hz shift on exp=2)
+            AUX_POLAR_SSB => (600, 6),     // 2.000 kHz (0.500 ms/tick, ~5.78 Hz/LSB on exp=6)
+            AUX_POLAR_MIC => (200, 7),     // 6.000 kHz (166.7 us/tick, ~11.56 Hz/LSB on exp=7, full voice band)
+            _ => (2_400, 2),
+        };
+        if mode == AUX_POLAR_SSB {
+            let prof = crate::chan::AUX_DIG_BUF.lock(|b| b.borrow().data[0]);
+            self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new(prof != 2);
+        } else if mode == AUX_POLAR_MIC {
+            let (lsb, gain, gate, cessb) = crate::chan::AUX_DIG_BUF.lock(|b| {
+                let d = &b.borrow().data;
+                (d[0] != 0, d[1], d[2], (d[4] & 0x80) == 0)
+            });
+            self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new_cessb(!lsb, cessb);
+            self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(gain, gate);
+            self.tx.polar_err_1e4 = 0;
+        }
+        radio_chip::ft8_bk_set_m_exp(&mut self.chip(n), exp, m0);
+        CHANGES.store(0, Relaxed);
+        EDGE.reset();
+        let t0 = crate::hal::edge::start(PRIO);
+        let mut sk = SchedKind::Rad950 { step: 0, per_step };
+        let first = t0.wrapping_add(sk.next_ticks() as u16);
+        critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = Some((sk, t0)));
+        crate::hal::edge::arm(first);
+        self.tx.bk = Some(BkRun {
+            chip: n,
+            sent: 0,
+            missed: 0,
+            writes: 1,
+            mode: RunMode::AuxDigLive {
+                mode,
+                m0,
+                exp,
+                last_m: m0,
+                base_pa,
+                last_pa: if flea || mode == AUX_POLAR_MIC { 0 } else { base_pa },
+                flea,
+                len,
+                param,
+                saved,
+            },
+        });
+        log(b"aux dig tx mode ", mode as u32);
     }
 
     /// After the key-up's plan: start `afsk-bk`, `rad950`, or `rad950-cal` on chip `n`.
@@ -329,7 +419,16 @@ impl Radio {
                     if step < WSPR_TOTAL_STEPS {
                         let sym = (step / WSPR_SUBSTEPS) as usize;
                         let dm = ((tones[sym] as u32) * wspr_step_q8() + 128) >> 8;
-                        let m = (*m0 as u32 + dm).min(255) as u8;
+                        // Linear PA crystal thermal drift pre-compensation over the 110.592 s (1.8432 min) burst.
+                        let drift_mhpm = crate::chan::WSPR_DRIFT_MHPM.load(Relaxed) as i64;
+                        let drift_m = if drift_mhpm != 0 {
+                            let slope = crate::chan::REG40_SLOPE_1E4.load(Relaxed).clamp(2_500, 5_000) as i64;
+                            let drift_1e4 = (drift_mhpm * 10 * step as i64 * 18_432) / (WSPR_TOTAL_STEPS as i64 * 10_000);
+                            ((drift_1e4 + if drift_1e4 >= 0 { slope / 2 } else { -slope / 2 }) / slope) as i32
+                        } else {
+                            0
+                        };
+                        let m = ((*m0 as i32) + (dm as i32) - drift_m).clamp(0, 255) as u8;
                         if m != *last_m {
                             *last_m = m;
                             radio_chip::ft8_bk_set_m(&mut self.chip(chip), m);
@@ -337,6 +436,190 @@ impl Radio {
                         }
                     } else {
                         finished = true;
+                    }
+                }
+                RunMode::AuxDigLive { mode, m0, exp, last_m, base_pa, last_pa, flea, len, param, .. } => {
+                    let step = n.saturating_sub(1);
+                    let slope = crate::chan::REG40_SLOPE_1E4.load(Relaxed).clamp(2_500, 5_000);
+                    let read_byte = |i: usize| -> u8 {
+                        crate::chan::AUX_DIG_BUF.lock(|b| b.borrow().data.get(i).copied().unwrap_or(0))
+                    };
+                    match *mode {
+                        AUX_BPSK31 => {
+                            let total = (*len as u32) * 16;
+                            if step < total {
+                                let bidx = (step / 16) as usize;
+                                let bit = ((read_byte(bidx >> 3) >> (bidx & 7)) & 1) != 0;
+                                let (env, dm) = ferrite_core::uft8::bpsk31_polar_step(bit, (step & 15) as u8, slope);
+                                let m = (*m0 as u16 + dm as u16).min(255) as u8;
+                                if m != *last_m {
+                                    *last_m = m;
+                                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
+                                    run.writes += 1;
+                                }
+                                if !*flea {
+                                    let pa = if env <= 8 || *base_pa == 0 {
+                                        0
+                                    } else {
+                                        let floor = ((*base_pa as u16) * 35 / 100) as u8;
+                                        let span = (*base_pa).saturating_sub(floor) as u16;
+                                        (floor as u16 + (span * env as u16 + 127) / 255).min(*base_pa as u16) as u8
+                                    };
+                                    if pa != *last_pa {
+                                        *last_pa = pa;
+                                        if pa == 0 {
+                                            crate::hal::pa::zero();
+                                        } else {
+                                            crate::hal::pa::set(pa);
+                                        }
+                                    }
+                                }
+                            } else {
+                                finished = true;
+                            }
+                        }
+                        AUX_FT4 => {
+                            let sym = (step / 4) as usize;
+                            if sym < (*len as usize).min(192) {
+                                let dm = ((read_byte(sym) as u32) * ft4_step_q8() + 128) >> 8;
+                                let m = (*m0 as u32 + dm).min(255) as u8;
+                                if m != *last_m {
+                                    *last_m = m;
+                                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
+                                    run.writes += 1;
+                                }
+                            } else {
+                                finished = true;
+                            }
+                        }
+                        AUX_FMHELL | AUX_RTTY => {
+                            if step < *len as u32 {
+                                let bit = ((read_byte((step >> 3) as usize) >> (step & 7)) & 1) != 0;
+                                // exp=3 -> 2x slope_1e4 per LSB (~0.7224 Hz/LSB): 105 Hz = ~145 LSB, 170 Hz = ~235 LSB
+                                let shift_1e4: u32 = if *mode == AUX_FMHELL { 1_050_000 } else { 1_700_000 };
+                                let step_1e4 = (slope as u32) * 2;
+                                let shift_m = ((shift_1e4 + step_1e4 / 2) / step_1e4).min(250) as u8;
+                                let m = if bit { (*m0 as u16 + shift_m as u16).min(255) as u8 } else { *m0 };
+                                if m != *last_m {
+                                    *last_m = m;
+                                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
+                                    run.writes += 1;
+                                }
+                            } else {
+                                finished = true;
+                            }
+                        }
+                        AUX_QRSS => {
+                            let sub = ((*param).max(1) as u32) * 40; // param seconds per unit (40 * 25 ms)
+                            let sym = (step / sub) as usize;
+                            if sym < (*len as usize).min(192) {
+                                let tone = read_byte(sym) as u32; // 0=base, 1=dit(+4Hz), 2=dah(+8Hz)
+                                let shift_m = (40_000u32 + slope as u32 / 2) / (slope as u32);
+                                let m = (*m0 as u32 + tone * shift_m).min(255) as u8;
+                                if m != *last_m {
+                                    *last_m = m;
+                                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
+                                    run.writes += 1;
+                                }
+                            } else {
+                                finished = true;
+                            }
+                        }
+                        AUX_POLAR_SSB => {
+                            let total = (*param).max(200) as u32; // 0.5 ms ticks (e.g. 4000 = 2.0 s)
+                            if step < total {
+                                // Advance 4 samples of 8 kHz test audio through `PolarSsbMod` Hilbert FIR!
+                                // profile: 0 = 700 Hz single-tone USB, 1 = 500+900 Hz two-tone USB, 2 = 700 Hz LSB
+                                let prof = read_byte(0);
+                                let (mut env, mut df_hz) = (0u8, 0i16);
+                                for k in 0..4u32 {
+                                    let idx = step * 4 + k;
+                                    let pcm = if prof == 1 {
+                                        (sin16_8k(idx, 500) as i32 + sin16_8k(idx, 900) as i32) as i16 / 2
+                                    } else {
+                                        sin16_8k(idx, 700)
+                                    };
+                                    (env, df_hz) = self.tx.polar_ssb.step(pcm);
+                                }
+                                // exp=6 -> 16x slope_1e4 per LSB (~5.78 Hz/LSB): m0 = 128 centers ±735 Hz!
+                                let step_1e4 = (slope as i32) * 16;
+                                let dm = ((df_hz as i32) * 10_000 + if df_hz >= 0 { step_1e4 / 2 } else { -step_1e4 / 2 }) / step_1e4;
+                                let m = (*m0 as i32 + dm).clamp(0, 255) as u8;
+                                if m != *last_m {
+                                    *last_m = m;
+                                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
+                                    run.writes += 1;
+                                }
+                                if !*flea {
+                                    let pa = if env <= 8 || *base_pa == 0 {
+                                        0
+                                    } else {
+                                        let floor = ((*base_pa as u16) * 35 / 100) as u8;
+                                        let span = (*base_pa).saturating_sub(floor) as u16;
+                                        (floor as u16 + (span * env as u16 + 127) / 255).min(*base_pa as u16) as u8
+                                    };
+                                    if pa != *last_pa {
+                                        *last_pa = pa;
+                                        if pa == 0 {
+                                            crate::hal::pa::zero();
+                                        } else {
+                                            crate::hal::pa::set(pa);
+                                        }
+                                    }
+                                }
+                            } else {
+                                finished = true;
+                            }
+                        }
+                        AUX_POLAR_MIC => {
+                            // Live Microphone Polar EER SSB voice (`fs = 6,000 Hz`, idle BK4829 mic codec -> PA2):
+                            // `param` = max duration in ms (`0` -> 60 s backstop; PTT release aborts immediately).
+                            let max_steps = if *param == 0 { 360_000u32 } else { (*param as u32) * 6 };
+                            if step < max_steps {
+                                let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2);
+                                let pcm = self.tx.polar_mic.sample_pcm(raw);
+                                let (env, df_hz) = self.tx.polar_ssb.step_6k(pcm);
+                                let lsb = read_byte(0) != 0;
+                                // Clamp zero-crossing phase spikes cleanly inside the voice window to suppress splatter.
+                                let df = if lsb { df_hz.clamp(-2_450, 450) } else { df_hz.clamp(-450, 2_450) };
+                                // exp=7 -> 32x slope_1e4 per LSB (~11.56 Hz/LSB): 1st-order sigma-delta phase-error
+                                // feedback eliminates cumulative quantization raspiness across 6 kHz ticks!
+                                let step_1e4 = (slope as i32) * 32;
+                                let want_1e4 = (df as i32) * 10_000 + self.tx.polar_err_1e4;
+                                let dm = (want_1e4 + if want_1e4 >= 0 { step_1e4 / 2 } else { -step_1e4 / 2 }) / step_1e4;
+                                let m_raw = *m0 as i32 + dm;
+                                let m = m_raw.clamp(0, 255) as u8;
+                                self.tx.polar_err_1e4 = if m_raw == m as i32 {
+                                    (want_1e4 - dm * step_1e4).clamp(-step_1e4, step_1e4)
+                                } else {
+                                    0
+                                };
+                                if m != *last_m {
+                                    *last_m = m;
+                                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
+                                    run.writes += 1;
+                                }
+                                let pa = self.tx.polar_mic.pa_dac(*base_pa, env);
+                                if !*flea && pa != *last_pa {
+                                    *last_pa = pa;
+                                    if pa == 0 {
+                                        crate::hal::pa::zero();
+                                    } else {
+                                        crate::hal::pa::set(pa);
+                                    }
+                                }
+                                if (step & 127) == 0 {
+                                    self.live.tx.mic = self.tx.polar_mic.level() >> 1;
+                                }
+                                if (step & 255) == 255 {
+                                    let sw = self.tx.polar_mic.take_swing();
+                                    crate::chan::TONE_CAL_LIVE_DHZ.store(sw, Relaxed);
+                                }
+                            } else {
+                                finished = true;
+                            }
+                        }
+                        _ => finished = true,
                     }
                 }
             }
@@ -355,7 +638,9 @@ impl Radio {
                 #[cfg(feature = "bench")]
                 RunMode::Rad950 { saved, .. } => radio_chip::rad950_bk_end(&mut self.chip(chip), &saved),
                 RunMode::Rad950Live { saved, .. } => radio_chip::rad950_bk_end(&mut self.chip(chip), &saved),
-                RunMode::Ft8Live { saved, .. } | RunMode::WsprLive { saved, .. } => {
+                RunMode::Ft8Live { saved, .. }
+                | RunMode::WsprLive { saved, .. }
+                | RunMode::AuxDigLive { saved, .. } => {
                     radio_chip::ft8_bk_end(&mut self.chip(chip), &saved)
                 }
             }
@@ -385,4 +670,31 @@ impl Radio {
     pub(super) fn afsk_bk_on(&self) -> bool {
         self.tx.bk.is_some()
     }
+
+    /// Whether the active `TMR5` BK4829 run is an auxiliary digital burst (`AuxDigTx`), and whether it is flea-only.
+    pub(super) fn aux_dig_active_flea(&self) -> Option<bool> {
+        match self.tx.bk {
+            Some(BkRun { mode: RunMode::AuxDigLive { flea, .. }, .. }) => Some(flea),
+            _ => None,
+        }
+    }
+}
+
+/// Compact 64-entry quarter-wave sine generator at `fs = 8 kHz` (`idx` = sample index, `hz` = tone freq).
+fn sin16_8k(idx: u32, hz: u32) -> i16 {
+    static Q: [i16; 17] = [
+        0, 3_211, 6_392, 9_512, 12_539, 15_446, 18_204, 20_787, 23_170,
+        25_330, 27_245, 28_898, 30_273, 31_357, 32_138, 32_610, 32_767,
+    ];
+    // phase in 0..64 (full circle = 64 steps -> 8 kHz / 64 = 125 Hz base step; interpolate linearly via 0..1024)
+    let p = ((idx.wrapping_mul(hz) % 8_000) * 64) / 8_000;
+    let quad = (p >> 4) & 3;
+    let off = (p & 15) as usize;
+    let v = match quad {
+        0 => Q[off],
+        1 => Q[16 - off],
+        2 => -Q[off],
+        _ => -Q[16 - off],
+    };
+    (v / 2) as i16
 }

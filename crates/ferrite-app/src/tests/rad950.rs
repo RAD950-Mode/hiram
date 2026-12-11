@@ -642,9 +642,13 @@ fn ft8_mode_self_cal_and_screen_render() {
     assert_eq!(t.app.rad950_host().unwrap().ft8.tx_audio_hz, hz0 + 50);
     t.render(&mut fb);
 
-    // 5. Key '0' stops QSO and returns to Operate; Key '7' cycles FT8 -> WSPR -> 10s RAD950
+    // 5. Key '0' stops QSO and returns to Operate; Key '7' cycles FT8 -> JS8 -> WSPR -> 10s RAD950
     t.tap(Key::Digit(0));
     assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == PAGE_OPERATE));
+    t.tap(Key::Digit(7));
+    assert!(t.app.rad950_js8_mode());
+    assert_eq!(t.app.rad950_host().unwrap().active_dial(), crate::ft8::JS8_DIALS[0]);
+    t.render(&mut fb);
     t.tap(Key::Digit(7));
     assert!(!t.app.rad950_host().unwrap().ft8_mode);
     assert!(t.app.rad950_host().unwrap().wspr_mode);
@@ -672,7 +676,8 @@ fn wspr_mode_beacon_spots_qrm_dodge_and_screens() {
     t.open(crate::screens::nav::Dest::Rad950);
     t.live.mode = ModeLive::Rad950 { rx_ready: true, tx_active: false, rssi: -92, loading: 255 };
 
-    // Cycle 10s -> 60s -> FT8 -> WSPR
+    // Cycle 10s -> 60s -> FT8 -> JS8 -> WSPR
+    t.tap(Key::Digit(7));
     t.tap(Key::Digit(7));
     t.tap(Key::Digit(7));
     t.tap(Key::Digit(7));

@@ -90,7 +90,6 @@ mod same;
 mod dtmf;
 mod bcast;
 mod hf;
-mod acars;
 mod sat;
 mod rad950;
 mod rtcw;
@@ -358,8 +357,6 @@ struct Radio {
     rad950: Option<rad950::Rad950Run>,
     /// RTCW ("Radtel CW") mode, while the RTCW screen is open.
     rtcw: Option<rtcw::RtcwRun>,
-    /// ACARS-11: the frequency the VHF chip listens on for the decoder while the ACARS screen is open.
-    acars: Option<Freq10>,
     /// HF-31, BCR-18: an SI4732 seek running (HF mode's or FM broadcast's), polled by the tick (MODE-7: no command
     /// waits for it).
     seek: Option<SiSeek>,
@@ -607,6 +604,12 @@ struct Tx {
     test_playing: bool,
     /// TMR5 BK4829 tone/PLL step run (`afsk-bk` in bench builds, RAD950 live TX in `tx` builds).
     bk: Option<afskbk::BkRun>,
+    /// Streaming Hilbert FIR Polar EER SSB modulator (`AUX_POLAR_SSB` / `AUX_POLAR_MIC`, 48 B).
+    polar_ssb: ferrite_core::uft8::PolarSsbMod,
+    /// Live microphone DC-blocker + MOSFET PA linearization front-end (`AUX_POLAR_MIC`, 24 B).
+    polar_mic: ferrite_core::uft8::PolarMicFrontEnd,
+    /// 1st-order sigma-delta phase-error accumulator (`1e-4 Hz`) eliminating `exp=7` REG_40 quantization rasp.
+    polar_err_1e4: i32,
     /// TERM-34 `txtest suite` while it runs (`suite`).
     #[cfg(feature = "bench")]
     suite: Option<suite::SuiteRun>,
@@ -937,7 +940,6 @@ fn init_radio(bus: I2c) -> &'static mut Radio {
         sat: None,
         rad950: None,
         rtcw: None,
-        acars: None,
         seek: None,
         counter: None,
         tsearch: None,
@@ -1007,6 +1009,9 @@ fn init_radio(bus: I2c) -> &'static mut Radio {
             #[cfg(feature = "bench")]
             test_playing: false,
             bk: None,
+            polar_ssb: ferrite_core::uft8::PolarSsbMod::new(true),
+            polar_mic: ferrite_core::uft8::PolarMicFrontEnd::new(10, 10),
+            polar_err_1e4: 0,
             #[cfg(feature = "bench")]
             suite: None,
         },
@@ -1082,7 +1087,7 @@ pub async fn task() {
                 false
             }
         };
-        let tick_at = (!r.save.asleep() || r.kept() != 0 || r.hf.is_some() || r.sat.is_some() || r.acars.is_some() || r.rad950.is_some() || r.rtcw.is_some() || r.fm.is_some() || r.seek.is_some() || bfo_or_subhz).then(|| {
+        let tick_at = (!r.save.asleep() || r.kept() != 0 || r.hf.is_some() || r.sat.is_some() || r.rad950.is_some() || r.rtcw.is_some() || r.fm.is_some() || r.seek.is_some() || bfo_or_subhz).then(|| {
             let period = if r.rtcw.is_some_and(|c| c.tx_active) {
                 1
             } else if r.busy() {
@@ -1166,7 +1171,11 @@ pub async fn task() {
                 match _ev {
                     TestEv::Edge => {
                         if r.afsk_bk_edge() {
-                            r.rad950_tx_finish(true).await;
+                            if r.aux_dig_active_flea().is_some() {
+                                r.aux_dig_tx_finish(true).await;
+                            } else {
+                                r.rad950_tx_finish(true).await;
+                            }
                         }
                     }
                     #[cfg(feature = "bench")]

@@ -299,6 +299,7 @@ union DecoderInner {
     tone_cal: ManuallyDrop<ToneCal>,
     wwv: ManuallyDrop<WwvReceiver>,
     cw: ManuallyDrop<CwSlot>,
+    #[cfg(not(target_os = "none"))]
     acars: ManuallyDrop<crate::acarsrx::Demod>,
     phased: ManuallyDrop<crate::phased::PhasedDdc>,
 }
@@ -367,6 +368,7 @@ impl Decoder {
         dst.write(ManuallyDrop::new(Afsk::new(uafsk::fsk::Config::new(RATE_HZ))));
     }
 
+    #[cfg(not(target_os = "none"))]
     #[inline(never)]
     unsafe fn init_acars(dst: *mut ManuallyDrop<crate::acarsrx::Demod>) {
         dst.write(ManuallyDrop::new(crate::acarsrx::Demod::new(RATE_HZ)));
@@ -431,12 +433,15 @@ impl Decoder {
                 self.kind = DecoderKind::Cw;
             }
             DecoderKind::Sstv => {}
+            #[cfg(not(target_os = "none"))]
             DecoderKind::Acars => {
                 unsafe {
                     Self::init_acars(core::ptr::addr_of_mut!(self.inner.acars));
                 }
                 self.kind = DecoderKind::Acars;
             }
+            #[cfg(target_os = "none")]
+            DecoderKind::Acars => {}
             DecoderKind::Phased => {
                 unsafe {
                     core::ptr::addr_of_mut!(self.inner.phased)
@@ -596,12 +601,18 @@ impl Decoder {
     /// Finish the current 15 s FT8 slot, write decoded messages into `out`, and reset for the next slot.
     #[inline(never)]
     pub fn ft8_finish(&mut self, out: &mut [uft8::Decoded; uft8::MAX_DECODED]) -> (usize, u16) {
+        self.ft8_finish_mode(out, false)
+    }
+
+    /// Finish the current 15 s FT8 (`js8 = false`) or JS8Call Normal (`js8 = true`) slot and reset.
+    #[inline(never)]
+    pub fn ft8_finish_mode(&mut self, out: &mut [uft8::Decoded; uft8::MAX_DECODED], js8: bool) -> (usize, u16) {
         if self.kind != DecoderKind::Ft8 {
             return (0, 0);
         }
         let d = unsafe { &mut *self.inner.ft8 };
         let rows = d.rows_captured();
-        let n = d.finish_slot(out);
+        let n = d.finish_slot_mode(out, js8);
         d.reset();
         (n, rows)
     }
@@ -643,6 +654,15 @@ impl Decoder {
         let res = d.finish();
         d.reset();
         res
+    }
+
+    /// Latest stable single-block `ToneCal` frequency in tenths of Hz (for live WWV/CHU ionospheric Doppler).
+    pub fn tone_cal_live_dhz(&self) -> u16 {
+        if self.kind == DecoderKind::ToneCal {
+            unsafe { (*self.inner.tone_cal).last_freq_dhz() }
+        } else {
+            0
+        }
     }
 
     pub fn sstv() -> Self {
@@ -701,7 +721,10 @@ impl Decoder {
             }
             DecoderKind::Cw => push_cw(unsafe { &mut *self.inner.cw }, block, &mut found),
             DecoderKind::Sstv => {}
+            #[cfg(not(target_os = "none"))]
             DecoderKind::Acars => push_acars(unsafe { &mut *self.inner.acars }, block, &mut found),
+            #[cfg(target_os = "none")]
+            DecoderKind::Acars => {}
             DecoderKind::Phased => {}
         }
     }
@@ -752,6 +775,7 @@ fn push_afsk<F: FnMut(Found)>(d: &mut Afsk, block: &[i16], found: &mut F) {
     }
 }
 
+#[cfg(not(target_os = "none"))]
 #[inline(never)]
 fn push_acars<F: FnMut(Found)>(d: &mut crate::acarsrx::Demod, block: &[i16], found: &mut F) {
     d.feed(block, |f| found(Found::Acars(f)));

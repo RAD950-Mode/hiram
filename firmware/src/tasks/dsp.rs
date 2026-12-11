@@ -67,15 +67,6 @@ pub static AFSK_DONE: Signal<M, bool> = Signal::new();
 pub static TXTEST: Signal<M, Option<(ferrite_core::txtest::Gen, ferrite_core::txeq::Eq)>> = Signal::new();
 /// One capture half, ms (the blocks [`audio::ADC_HALF`] marks: 8 ms, decision 358).
 const HALF_MS: u32 = BLOCK_IN as u32 * 1_000 / ferrite_core::audio::ADC_HZ;
-/// ACARS-11: a frame's bytes after SOH (up to its CRC) and how many.
-#[derive(Clone, Copy)]
-pub struct AcarsFrame {
-    pub len: u8,
-    pub b: [u8; ferrite_core::acarsrx::FRAME_MAX],
-}
-
-/// ACARS-11: frames heard, to the UI task: two deep (476 B; bursts come a few seconds apart at the most).
-pub static ACARS_RX: Channel<M, AcarsFrame, 2> = Channel::new();
 /// Multi-radio phased-array narrowband complex I/Q packets (74 B each, 2 deep = 152 B).
 pub static PHASED_IQ: Channel<M, [u8; ferrite_core::phased::PACKET_BYTES], 6> = Channel::new();
 /// Live peak I/Q amplitude (0..=127) for the Phased Node screen's I/Q level bar.
@@ -434,6 +425,10 @@ fn process_half(
     if let Some(wf_col) = slot.rad950_take_wf() {
         crate::chan::RAD950_WF.signal(wf_col);
     }
+    let live_dhz = slot.tone_cal_live_dhz();
+    if live_dhz != 0 {
+        crate::chan::TONE_CAL_LIVE_DHZ.store(live_dhz, Relaxed);
+    }
     #[cfg(feature = "bench")]
     {
         let work_us = crate::hal::time::cycles().wrapping_sub(t0) / mhz;
@@ -474,7 +469,7 @@ fn feed(slot: &mut Decoder, x: &[i16], level: u16, heard: &mut bool, since_cap: 
             let _ = crate::chan::RTCW_RX_CHAR.try_send((bin, ch));
         }
         Found::SstvStart(_) | Found::SstvLine(..) | Found::SstvEnd(_) => {}
-        Found::Acars(b) => acars_found(b),
+        Found::Acars(_) => {} // ACARS evicted on hiram-exp
     });
     let at = since_cap.map(|s| s * 1_000 / ferrite_core::decoders::RATE_HZ);
     if let Some(s) = since_cap {
@@ -539,16 +534,6 @@ fn miss_found(m: &uafsk::Miss, level: u16) {
     // noise): counted apart, both logged (0 5 9 8; rare, Alex, Nov 4)
     if m.addresses { &MISSED } else { &NOISE }.fetch_add(1, Relaxed);
     let _ = APRS_RX.try_send(Heard::Miss(*m, level)); // only for the log: a full queue skips it
-}
-
-#[inline(never)]
-fn acars_found(b: &[u8]) {
-    FRAMES.fetch_add(1, Relaxed);
-    let mut fr = AcarsFrame { len: b.len().min(ferrite_core::acarsrx::FRAME_MAX) as u8, b: [0; ferrite_core::acarsrx::FRAME_MAX] };
-    fr.b[..fr.len as usize].copy_from_slice(&b[..fr.len as usize]);
-    if ACARS_RX.try_send(fr).is_err() {
-        DROPPED.fetch_add(1, Relaxed);
-    }
 }
 
 #[cfg(feature = "bench")]
@@ -618,12 +603,12 @@ fn rad950_finish_sync(slot: &mut Decoder, utc_slot: u32, dial_hz: u32, coop_capt
 }
 
 #[inline(never)]
-fn ft8_finish_sync(slot: &mut Decoder) {
+fn ft8_finish_sync(slot: &mut Decoder, js8: bool) {
     // SAFETY: called only from the single-threaded `dsp::task` executor.
     static mut FT8_OUT: [ferrite_core::uft8::Decoded; ferrite_core::uft8::MAX_DECODED] =
         [ferrite_core::uft8::Decoded::EMPTY; ferrite_core::uft8::MAX_DECODED];
     let out = unsafe { &mut *core::ptr::addr_of_mut!(FT8_OUT) };
-    let (n, rows) = slot.ft8_finish(out);
+    let (n, rows) = slot.ft8_finish_mode(out, js8);
     RAD950_DIAG[0].fetch_add(1, Relaxed);
     RAD950_DIAG[1].store(rows as u32, Relaxed);
     RAD950_DIAG[3].fetch_add(n as u32, Relaxed);
@@ -665,8 +650,6 @@ pub async fn task() {
     let mut capturing = false;
     // What each side asks for, and what runs (DEC-18).
     let (mut aprs, mut running) = (DecoderKind::Off, DecoderKind::Off);
-    // ACARS-11: the ACARS screen has the slot while it's open (SSTV disabled on sol950)
-    let mut acars = false;
     // Phased-array narrowband I/Q DDC stream: (on, center_hz, rate_hz)
     let mut phased: Option<(u16, u16)> = None;
     // LINK-13.4: receive audio for the PC, coded from the same samples the decoder gets (the `AUDIO` mode: 0 none, 1
@@ -697,8 +680,7 @@ pub async fn task() {
             Either4::First(DspCmd::SstvForce(_)) => {}
             Either4::First(cmd @ (DspCmd::Decoder(_) | DspCmd::Audio(_) | DspCmd::Meter(_) | DspCmd::Squelch(_) | DspCmd::Sstv(_) | DspCmd::Acars(_) | DspCmd::Phased { .. })) => {
                 match cmd {
-                    DspCmd::Sstv(_) => {}
-                    DspCmd::Acars(on) => acars = on,
+                    DspCmd::Sstv(_) | DspCmd::Acars(_) => {}
                     DspCmd::Phased { center_hz, rate_hz, on } => {
                         phased = if on { Some((center_hz, rate_hz)) } else { None };
                     }
@@ -729,7 +711,7 @@ pub async fn task() {
                     _ => {}
                 }
                 let kind = aprs; // DEC-18: AFSK or nothing (DEC-23: the pager is the Radio task's, on the chip's modem)
-                let claim = if phased.is_some() { Claim::Phased } else if acars { Claim::Acars } else { Claim::None };
+                let claim = if phased.is_some() { Claim::Phased } else { Claim::None };
                 if let Some((c_hz, r_hz)) = phased {
                     if slot.claim() != Claim::Phased {
                         slot.set_phased(c_hz, r_hz);
@@ -816,12 +798,12 @@ pub async fn task() {
                     slot.rad950_start_subslot();
                 }
             }
-            Either4::First(DspCmd::Ft8Finish) => {
+            Either4::First(cmd @ (DspCmd::Ft8Finish | DspCmd::Js8Finish)) => {
                 if running == DecoderKind::Ft8 {
                     if capturing {
                         audio::capture_stop();
                     }
-                    ft8_finish_sync(&mut slot);
+                    ft8_finish_sync(&mut slot, matches!(cmd, DspCmd::Js8Finish));
                     if capturing {
                         clock::for_audio().await;
                         dec = decim(listen);
@@ -911,6 +893,9 @@ pub async fn task() {
                     clock::for_audio().await;
                     dec = decim(listen);
                     audio::capture_start();
+                    continue;
+                }
+                if crate::chan::POLAR_MIC_ACTIVE.load(Relaxed) {
                     continue;
                 }
                 process_half(

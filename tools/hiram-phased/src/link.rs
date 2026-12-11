@@ -343,6 +343,15 @@ impl HiramNodeLink {
         self.send_frame(FRAME_PHASED_IQ, &pl)
     }
 
+    /// Trigger zero-RF PA-off BK4829 -> SI4732 leakage pulse (`PHASED_IQ` subcmd 10, `18..30 MHz`)
+    /// so each node's SI4732 sees its own tight 26 MHz BK4829 crystal right at DC for `< 1 Hz` HF pre-alignment.
+    pub fn send_hf_prealign(&mut self, freq_hz: u32) -> Result<(), String> {
+        let mut pl = [0u8; 5];
+        pl[0] = 10;
+        pl[1..5].copy_from_slice(&freq_hz.to_le_bytes());
+        self.send_frame(FRAME_PHASED_IQ, &pl)
+    }
+
     /// Non-blocking drain of all waiting `DecodedIq` events (and optional `PHASED_IQ [4]` PNT fixes).
     pub fn drain_packets(&mut self) -> (Vec<DecodedIq>, Option<NodeGpsFix>) {
         let mut buf = [0u8; 2048];

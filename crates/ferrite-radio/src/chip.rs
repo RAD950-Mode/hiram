@@ -797,6 +797,14 @@ pub fn ft8_bk_set_m<B: Bus>(bk: &mut Bk4829<B>, m: u8) {
     bk.write(0x40, 0x3200 | (m as u16));
 }
 
+/// Update `REG_40` deviation exponent (`0..=15`) and mantissa (`0..=255`) with CDCSS all-ones active.
+/// `exp=2` (~0.36 Hz/LSB: FT8/WSPR/BPSK31/FT4/QRSS), `exp=3` (~0.72 Hz/LSB: FM-Hell/RTTY), `exp=6` (~5.78 Hz/LSB: Polar SSB).
+#[cfg(feature = "tx")]
+#[inline]
+pub fn ft8_bk_set_m_exp<B: Bus>(bk: &mut Bk4829<B>, exp: u8, m: u8) {
+    bk.write(0x40, 0x3000 | (((exp & 0x0F) as u16) << 8) | (m as u16));
+}
+
 /// Restore all BK4829 registers saved by [`ft8_bk_prime`] (CDCSS off first).
 #[cfg(feature = "tx")]
 pub fn ft8_bk_end<B: Bus>(bk: &mut Bk4829<B>, saved: &Ft8Saved) {

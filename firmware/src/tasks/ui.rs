@@ -709,6 +709,23 @@ fn step_phased_iq(
             pa,
         });
     }
+    #[cfg(feature = "tx")]
+    if let Some(req) = ports.take_aux_dig_tx() {
+        stage_aux_dig_tx(app, req);
+    }
+    if let Some(f_hz) = ports.take_hf_prealign() {
+        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::HfSelfCal { freq: f_hz / 10 });
+    }
+    if let Some(drift) = ports.take_wspr_drift() {
+        crate::chan::WSPR_DRIFT_MHPM.store(drift, Relaxed);
+    }
+    if let Some(on) = ports.take_tone_cal() {
+        if on {
+            crate::chan::TONE_CAL_LIVE_DHZ.store(0, Relaxed);
+        }
+        let kind = if on { ferrite_core::msg::DecoderKind::ToneCal } else { ferrite_core::msg::DecoderKind::Off };
+        let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Decoder(kind));
+    }
     {
         let s0 = crate::chan::BFO_STAT0.load(Relaxed);
         let s1 = crate::chan::BFO_STAT1.load(Relaxed);
@@ -721,6 +738,10 @@ fn step_phased_iq(
             ((s1 >> 16) & 0xFF) as u8,
             ((s1 >> 24) & 0xFF) as u8,
         ];
+        let sl = crate::chan::REG40_SLOPE_1E4.load(Relaxed).to_le_bytes();
+        let td = crate::chan::TONE_CAL_LIVE_DHZ.load(Relaxed).to_le_bytes();
+        let wd = crate::chan::WSPR_DRIFT_MHPM.load(Relaxed).to_le_bytes();
+        app.phased.cal_stat = [sl[0], sl[1], td[0], td[1], wd[0], wd[1]];
     }
     if *phased_port == Some(Port::Bt) && !ports.bt_connected(app, now_ms()) {
         let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz: 0, rate_hz: 0, on: false });
@@ -756,6 +777,84 @@ fn step_phased_iq(
         }
         app.phased.iq_rms = super::dsp::PHASED_RMS.load(Relaxed);
         app.phased.drops = super::dsp::PHASED_DROPS.load(Relaxed).min(u16::MAX as u32) as u16;
+    }
+}
+
+/// Out-of-line auxiliary digital TX encoder writing directly into static `chan::AUX_DIG_BUF` (zero stack bloat).
+#[cfg(feature = "tx")]
+#[inline(never)]
+fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
+    if req.freq_hz == 0 {
+        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::AuxDigTx {
+            freq: 0,
+            power_flea: 0,
+            mode: 0,
+            m0: 0,
+        });
+        return;
+    }
+    let text = &req.text[..(req.text_len as usize).min(32)];
+    let ok = crate::chan::AUX_DIG_BUF.lock(|cell| {
+        let mut buf = cell.borrow_mut();
+        buf.ready = false;
+        buf.len = 0;
+        buf.param = req.param;
+        match req.mode {
+            0 => buf.len = ferrite_core::uft8::encode_varicode(text, &mut buf.data) as u16,
+            1 => {
+                let pl = ferrite_core::uft8::pack_free_text(text);
+                let tones = ferrite_core::uft8::encode_ft4_tones(&pl);
+                buf.data[..tones.len()].copy_from_slice(&tones);
+                buf.len = tones.len() as u16;
+            }
+            2 => buf.len = ferrite_core::uft8::encode_fmhell_pixels(text, &mut buf.data) as u16,
+            3 => buf.len = ferrite_core::uft8::encode_rtty_halfbits(text, &mut buf.data) as u16,
+            4 => {
+                buf.len = ferrite_core::uft8::encode_qrss_dfcw(text, &mut buf.data) as u16;
+                if buf.param == 0 {
+                    buf.param = 3;
+                }
+            }
+            5 => {
+                buf.data[0] = text.first().copied().unwrap_or(0);
+                buf.len = 1;
+                if buf.param == 0 {
+                    buf.param = 4_000;
+                }
+            }
+            6 => {
+                // Live Mic Polar EER SSB: data[0]=lsb, data[1]=gain, data[2]=gate, data[3]=inj_hz/10, data[4]=flags|lvl
+                buf.data[0] = text.first().copied().unwrap_or(0);
+                buf.data[1] = text.get(1).copied().unwrap_or(10);
+                buf.data[2] = text.get(2).copied().unwrap_or(10);
+                buf.data[3] = text.get(3).copied().unwrap_or(0);
+                buf.data[4] = text.get(4).copied().unwrap_or(4);
+                buf.len = 5;
+            }
+            _ => {}
+        }
+        buf.ready = buf.len > 0;
+        buf.ready
+    });
+    if ok {
+        let f10 = req.freq_hz / 10;
+        let flea = (req.power_flea & 0x80) != 0;
+        if !flea {
+            let region = app.settings().region;
+            let extend = app.settings().extend_tx;
+            let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::TxPlan {
+                tx: f10,
+                region,
+                extend,
+                confirmed: false,
+            });
+        }
+        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::AuxDigTx {
+            freq: f10,
+            power_flea: req.power_flea,
+            mode: req.mode,
+            m0: req.m0,
+        });
     }
 }
 
@@ -1089,7 +1188,6 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     let aprs = init_aprs();
     // SAME and the pager decoder (roadmap 6b).
     let decode = init_decode();
-    let acars = init_acars();
     // MODE-6: the command taken from the App that the Radio task's channel had no room for; it goes first.
     let mut held: Option<RadioCmd> = None;
     // LINK-38: when the screen was last drawn, and whether input since wants it drawn now.
@@ -1384,10 +1482,6 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             }
             if house {
                 decode.poll(&mut app, store, &live);
-            }
-            // ACARS-11: every turn while it decodes, or a frame waits
-            if house || acars.due(&app, &live) {
-                acars.poll(&app, store, &live);
             }
         }
         app.rfi_tick(&live);
@@ -1937,16 +2031,6 @@ fn init_decode() -> &'static mut super::decode::Decode {
     unsafe { (*core::ptr::addr_of_mut!(DECODE)).write(super::decode::Decode::new()) }
 }
 
-#[inline(never)]
-fn init_acars() -> &'static mut super::acars::Acars {
-    use core::mem::MaybeUninit;
-    use core::sync::atomic::AtomicBool;
-    static TAKEN: AtomicBool = AtomicBool::new(false);
-    static mut ACARS: MaybeUninit<super::acars::Acars> = MaybeUninit::uninit();
-    assert!(!TAKEN.swap(true, Relaxed));
-    unsafe { (*core::ptr::addr_of_mut!(ACARS)).write(super::acars::Acars::new()) }
-}
-
 struct UiState {
     dev: Device,
     live: LiveAll,
@@ -2176,6 +2260,7 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     let ft8_on = app.rad950_ft8_mode();
     let wspr_on = app.rad950_wspr_mode();
     let cal_on = app.rad950_tone_cal_active();
+    let doppler_on = app.rad950_doppler_active();
     let (wwv_on, wwv_preset, wwv_gen) = app
         .rad950_host()
         .map_or((false, 0u8, 0u8), |h| (h.wwv_active, h.wwv_preset, h.wwv_gen));
@@ -2183,6 +2268,8 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
         0
     } else if cal_on {
         4
+    } else if doppler_on {
+        6u8.wrapping_add((wwv_gen & 7) << 4)
     } else if wwv_on {
         10u8.wrapping_add(wwv_preset & 7).wrapping_add((wwv_gen & 15) << 3)
     } else if wspr_on {
@@ -2205,7 +2292,7 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
             }
         }
         let cmd = if open {
-            DspCmd::Decoder(if cal_on {
+            DspCmd::Decoder(if cal_on || doppler_on {
                 DecoderKind::ToneCal
             } else if wwv_on {
                 DecoderKind::Wwv
@@ -2226,10 +2313,30 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
         if crate::chan::DSP.try_send(cmd).is_ok() {
             *dec_on = open;
             LAST_DEC_TAG.store(dec_tag, Relaxed);
+            if doppler_on {
+                crate::chan::TONE_CAL_LIVE_DHZ.store(0, Relaxed);
+            }
         }
     }
     if !open {
         return;
+    }
+    // Sync standalone Aux Digital TX, WSPR thermal drift, REG_40 slope, and live Ionospheric Doppler samples.
+    if let Some(d) = app.rad950_take_wspr_drift() {
+        crate::chan::WSPR_DRIFT_MHPM.store(d, Relaxed);
+    }
+    #[cfg(feature = "tx")]
+    if let Some(req) = app.rad950_take_aux_tx() {
+        stage_aux_dig_tx(app, req);
+    }
+    if let Some(h) = app.rad950_host_mut() {
+        h.reg40_slope_1e4 = crate::chan::REG40_SLOPE_1E4.load(Relaxed);
+        if doppler_on {
+            let live_dhz = crate::chan::TONE_CAL_LIVE_DHZ.swap(0, Relaxed);
+            if live_dhz != 0 {
+                h.on_doppler_sample(live_dhz);
+            }
+        }
     }
 
     // Automatic BK4829 -> Si4732 leakage self-calibration handoff (`ArmDsp` -> `HfSelfCal` -> `ToneCalFinish` -> retune).
@@ -2568,7 +2675,8 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     if app.rad950_take_ft8_finish() {
         // Renew the MODE-3 lease right before synchronous DSP decode so the ~600 ms decode never trips WINDOW_MS.
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
-        let _ = crate::chan::DSP.try_send(DspCmd::Ft8Finish);
+        let cmd = if app.rad950_js8_mode() { DspCmd::Js8Finish } else { DspCmd::Ft8Finish };
+        let _ = crate::chan::DSP.try_send(cmd);
     }
     if app.rad950_take_wspr_reset() {
         let _ = crate::chan::DSP.try_send(DspCmd::WsprReset);
