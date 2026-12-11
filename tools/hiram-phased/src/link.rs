@@ -319,6 +319,30 @@ impl HiramNodeLink {
         let _ = self.send_frame(FRAME_PHASED_IQ, &[4]);
     }
 
+    /// Sub-Hz CDCSS+`REG_40` continuous carrier / electronic phase shifter (`PHASED_IQ` subcommand `8`).
+    /// When already keyed on `(freq_hz, flea_only)`, updates `REG_51`/`REG_40`/`PA` in ~30 us without PLL glitch.
+    pub fn send_subhz_tx(
+        &mut self,
+        freq_hz: u32,
+        reg40_m: u8,
+        reg51_gain: u8,
+        pa_dac: u8,
+        on: bool,
+        flea_only: bool,
+    ) -> Result<(), String> {
+        if !on {
+            return self.send_frame(FRAME_PHASED_IQ, &[8, 0]);
+        }
+        let mut pl = [0u8; 9];
+        pl[0] = 8;
+        pl[1..5].copy_from_slice(&freq_hz.to_le_bytes());
+        pl[5] = reg40_m;
+        pl[6] = reg51_gain & 0x7F;
+        pl[7] = pa_dac;
+        pl[8] = 1 | if flea_only { 2 } else { 0 };
+        self.send_frame(FRAME_PHASED_IQ, &pl)
+    }
+
     /// Non-blocking drain of all waiting `DecodedIq` events (and optional `PHASED_IQ [4]` PNT fixes).
     pub fn drain_packets(&mut self) -> (Vec<DecodedIq>, Option<NodeGpsFix>) {
         let mut buf = [0u8; 2048];
@@ -454,9 +478,37 @@ fn cobs_decode(src: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Compute exact 10 Hz BK4829 base PLL frequency (`freq_hz`) and `REG_40` (`exp = 2`) mantissa `m` (`0..=255`)
+/// for CDCSS all-ones sub-Hz placement at `target_hz` (`>= 18 MHz`).
+/// At `gain = 64`, silicon-measured offset is `f_off(m) = 91.1 + 0.3612 * m` Hz (`±0.18 Hz` accuracy).
+pub fn plan_subhz_pll_m(target_hz: f64, gain: u8) -> (u32, u8) {
+    let g = (gain.max(1) as f64) / 64.0;
+    let base_off = 91.1 * g;
+    let slope = (0.3612 * g).max(1e-4);
+    // Aim for mid-mantissa (~128) so smooth ±40 Hz live phase steering never saturates 0..255!
+    let mid_off = base_off + slope * 128.0;
+    let pll_10hz = ((target_hz - mid_off) / 10.0).floor().max(1_800_000.0) as u64;
+    let rem_hz = target_hz - (pll_10hz as f64) * 10.0;
+    let m = ((rem_hz - base_off) / slope).round().clamp(0.0, 255.0) as u8;
+    ((pll_10hz * 10) as u32, m)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subhz_pll_m_lands_within_half_lsb() {
+        for &target in &[21_225_750.3, 28_075_123.7, 50_314_250.0, 144_201_250.4, 432_101_250.2] {
+            let (pll_hz, m) = plan_subhz_pll_m(target, 64);
+            let actual = (pll_hz as f64) + 91.1 + 0.3612 * (m as f64);
+            assert!(
+                (actual - target).abs() < 0.25,
+                "target={target} pll={pll_hz} m={m} actual={actual}"
+            );
+            assert!((100..=160).contains(&m), "mid-range headroom expected, got m={m}");
+        }
+    }
 
     fn mk_pnt_payload(kind: u8, sats: u8, hdop_x10: u16, lat_e7: i32, lon_e7: i32, alt_dm: i32, age_s: u16) -> [u8; 18] {
         let mut p = [0u8; 18];

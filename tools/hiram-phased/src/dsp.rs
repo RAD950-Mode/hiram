@@ -277,10 +277,15 @@ pub struct PhasedDsp {
     pub cw_pitch_hz: f64,
     pub ref_track: bool,
     pub ref_offset_hz: f64,
+    /// Reference beacon harmonic divisor (`1` = fundamental, `3` = 40m/60m SI4732 3rd-harmonic lock).
+    pub ref_harmonic_div: u8,
 
     // Running state & live polar/RDF outputs (72 az bins @ 5 deg; 19 el bins @ 5 deg, 0..90 deg)
     pub cal_df_hz: Vec<f64>,
     pub cal_phase_rad: Vec<f64>,
+    ref_prev_raw_rad: Vec<f64>,
+    ref_unwrapped_rad: Vec<f64>,
+    ref_unwrap_init: Vec<bool>,
     pub cal_snr_db: f64,
     pub ref_locked: bool,
     pub pattern_db: [f32; 72],
@@ -293,8 +298,12 @@ pub struct PhasedDsp {
     nb_lpf: Vec<C64>,
     nb_r0k: Vec<C64>,
     cw_phase: f64,
+    cw_mix_phase: f64,
     cw_lpf_re: f64,
     cw_lpf_im: f64,
+    cw_lpf2_re: f64,
+    cw_lpf2_im: f64,
+    cw_prev_s: C64,
     agc_rms: f64,
     sim_t: f64,
     sim_rng: u64,
@@ -327,8 +336,12 @@ impl PhasedDsp {
             cw_pitch_hz: 700.0,
             ref_track: false,
             ref_offset_hz: -250.0,
+            ref_harmonic_div: 1,
             cal_df_hz: vec![0.0; n],
             cal_phase_rad: vec![0.0; n],
+            ref_prev_raw_rad: vec![0.0; n],
+            ref_unwrapped_rad: vec![0.0; n],
+            ref_unwrap_init: vec![false; n],
             cal_snr_db: 0.0,
             ref_locked: false,
             pattern_db: [0.0; 72],
@@ -341,8 +354,12 @@ impl PhasedDsp {
             nb_lpf: vec![C64::default(); n],
             nb_r0k: vec![C64::new(1.0, 0.0); n],
             cw_phase: 0.0,
+            cw_mix_phase: 0.0,
             cw_lpf_re: 0.0,
             cw_lpf_im: 0.0,
+            cw_lpf2_re: 0.0,
+            cw_lpf2_im: 0.0,
+            cw_prev_s: C64::default(),
             agc_rms: 0.05,
             sim_t: 0.0,
             sim_rng: 0x1234_5678_9ABC_DEF0,
@@ -356,6 +373,9 @@ impl PhasedDsp {
             self.noise_sense = vec![false; n];
             self.cal_df_hz = vec![0.0; n];
             self.cal_phase_rad = vec![0.0; n];
+            self.ref_prev_raw_rad = vec![0.0; n];
+            self.ref_unwrapped_rad = vec![0.0; n];
+            self.ref_unwrap_init = vec![false; n];
             self.static_cal_rad = vec![0.0; n];
             self.nb_lpf = vec![C64::default(); n];
             self.nb_r0k = vec![C64::new(1.0, 0.0); n];
@@ -654,30 +674,109 @@ impl PhasedDsp {
         let mut x: Vec<Vec<C64>> = vec![Vec::with_capacity(n); m];
         x[0].extend_from_slice(&x_raw[0][..n]);
         if self.ref_track && m >= 2 {
-            // Coherently integrate at `ref_offset_hz` (sinc narrowband filter ~fs/n Hz wide)
-            // so strong off-frequency QRM does NOT corrupt the reference beacon lock!
+            // Fast +/-80 Hz narrowband frequency-acquiring reference tracker around `ref_offset_hz`.
+            // Handles VHF/UHF crystal tolerances (where +/-15 Hz is <0.1 ppm) and measures local
+            // narrowband SNR against the median of nearby bins so a loud desired signal elsewhere
+            // in the passband (e.g. NOAA WX or strong CW) never blocks `REF LOCK`!
+            let df_step = (fs / (2.0 * n as f64)).max(2.0); // ~7.8 Hz half-bin spacing at 1000 sps / 64
+            let half_bins: i32 = (80.0 / df_step).ceil().clamp(4.0, 14.0) as i32;
+            let n_bins = (2 * half_bins + 1) as usize;
             let mut sum_ref = vec![C64::default(); m];
-            let mut p_total = vec![0.0f64; m];
-            for (i, &s_ref) in x_raw[0].iter().enumerate().take(n) {
-                let mix = C64::from_polar(1.0, -2.0 * PI * self.ref_offset_hz * (i as f64) / fs);
-                for k in 0..m {
-                    let s = if k == 0 { s_ref } else { x_raw[k][i] }.mul(mix);
-                    sum_ref[k] = sum_ref[k].add(s);
-                    p_total[k] += s.norm2();
-                }
-            }
-            let inv_n = 1.0 / (n as f64);
             let mut min_snr_db = 45.0f64;
-            for k in 0..m {
-                let mean_ref = sum_ref[k].scale(inv_n);
-                let ref_pwr = mean_ref.norm2();
-                let rem_pwr = (p_total[k] * inv_n - ref_pwr).max(1e-9);
-                // Narrowband SNR (includes N-sample coherent processing gain)
-                let snr_lin = (ref_pwr * (n as f64)) / rem_pwr;
-                let snr_db = (10.0 * (snr_lin + 1e-6).log10()).clamp(0.0, 45.0);
-                if snr_db < min_snr_db {
-                    min_snr_db = snr_db;
+
+            // Find peak carrier on element 0 first, then track each element k within +/-25 Hz of it
+            // (or independently across +/-80 Hz if elements have larger crystal spread).
+            let eval_element = |ek: &[C64], f_center: f64, span_bins: i32| -> (f64, C64, f64) {
+                let mut best_p = -1.0f64;
+                let mut best_idx = 0usize;
+                let mut best_c = C64::default();
+                let mut pw = Vec::with_capacity((2 * span_bins + 1) as usize);
+                for b in -span_bins..=span_bins {
+                    let f = f_center + (b as f64) * df_step;
+                    let w = -2.0 * PI * f / fs;
+                    let step_rot = C64::from_polar(1.0, w);
+                    let mut rot = C64::new(1.0, 0.0);
+                    let mut acc = C64::default();
+                    for &s in ek.iter().take(n) {
+                        acc = acc.add(s.mul(rot));
+                        rot = rot.mul(step_rot);
+                    }
+                    let p = acc.norm2();
+                    let idx = pw.len();
+                    pw.push(p);
+                    if p > best_p {
+                        best_p = p;
+                        best_idx = idx;
+                        best_c = acc;
+                    }
                 }
+                // Parabolic log-power refinement for < 1 Hz frequency tracking
+                let delta = if best_idx > 0 && best_idx + 1 < pw.len() {
+                    let pm = pw[best_idx - 1].max(1e-18).ln();
+                    let p0 = pw[best_idx].max(1e-18).ln();
+                    let pp = pw[best_idx + 1].max(1e-18).ln();
+                    let denom = pm - 2.0 * p0 + pp;
+                    if denom < -1e-9 {
+                        (0.5 * (pm - pp) / denom).clamp(-0.5, 0.5)
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                };
+                let f_peak = f_center + ((best_idx as i32 - span_bins) as f64 + delta) * df_step;
+                // Re-project at exact `f_peak` for unbiased carrier phase
+                let w = -2.0 * PI * f_peak / fs;
+                let step_rot = C64::from_polar(1.0, w);
+                let mut rot = C64::new(1.0, 0.0);
+                let mut exact_c = C64::default();
+                for &s in ek.iter().take(n) {
+                    exact_c = exact_c.add(s.mul(rot));
+                    rot = rot.mul(step_rot);
+                }
+                let exact_p = exact_c.norm2().max(best_p);
+                // Local narrowband noise floor = median of bins at least 2 steps away from peak
+                let mut bg: Vec<f64> = pw
+                    .iter()
+                    .enumerate()
+                    .filter(|&(idx, _)| idx.abs_diff(best_idx) >= 2)
+                    .map(|(_, &v)| v)
+                    .collect();
+                bg.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let med = bg.get(bg.len() / 2).copied().unwrap_or(1e-12).max(1e-12);
+                let snr_db = (10.0 * ((exact_p + 1e-12) / med).log10()).clamp(0.0, 45.0);
+                (f_peak, if exact_c.norm2() > 0.0 { exact_c } else { best_c }, snr_db)
+            };
+
+            let _ = n_bins;
+            let mut ref_freqs = vec![self.ref_offset_hz; m];
+            let (f0_peak, c0, snr0) = eval_element(&x_raw[0], self.ref_offset_hz, half_bins);
+            self.cal_df_hz[0] = f0_peak - self.ref_offset_hz;
+            ref_freqs[0] = f0_peak;
+            sum_ref[0] = c0;
+            min_snr_db = min_snr_db.min(snr0);
+
+            for k in 1..m {
+                let (fk_peak, ck, snrk) = eval_element(&x_raw[k], self.ref_offset_hz, half_bins);
+                self.cal_df_hz[k] = fk_peak - self.ref_offset_hz;
+                // If element k is within 4 Hz of element 0 (same crystal/RF), evaluate at exact f0_peak
+                // so relative phase `arg(sum_ref[k] * sum_ref[0].conj())` has zero frequency-mismatch phase bias.
+                if (fk_peak - f0_peak).abs() <= 4.0 {
+                    let w = -2.0 * PI * f0_peak / fs;
+                    let step_rot = C64::from_polar(1.0, w);
+                    let mut rot = C64::new(1.0, 0.0);
+                    let mut acc = C64::default();
+                    for &s in x_raw[k].iter().take(n) {
+                        acc = acc.add(s.mul(rot));
+                        rot = rot.mul(step_rot);
+                    }
+                    ref_freqs[k] = f0_peak;
+                    sum_ref[k] = acc;
+                } else {
+                    ref_freqs[k] = fk_peak;
+                    sum_ref[k] = ck;
+                }
+                min_snr_db = min_snr_db.min(snrk);
             }
             self.cal_snr_db = 0.8 * self.cal_snr_db + 0.2 * min_snr_db;
             // Hysteresis prevents lock/search flicker
@@ -688,9 +787,31 @@ impl PhasedDsp {
             }
             let xyz = self.elements_xyz();
             let lambda = 299_792_458.0 / self.freq_hz.max(100_000.0);
+            let div = self.ref_harmonic_div.max(1) as f64;
             for k in 1..m {
                 if self.ref_locked {
-                    let ph_err = sum_ref[k].mul(sum_ref[0].conj()).arg();
+                    let ph_raw = sum_ref[k].mul(sum_ref[0].conj()).arg();
+                    let ph_err = if self.ref_harmonic_div > 1 {
+                        if !self.ref_unwrap_init[k] {
+                            self.ref_prev_raw_rad[k] = ph_raw;
+                            self.ref_unwrapped_rad[k] = ph_raw;
+                            self.ref_unwrap_init[k] = true;
+                        } else {
+                            let mut d = ph_raw - self.ref_prev_raw_rad[k];
+                            while d > PI {
+                                d -= 2.0 * PI;
+                            }
+                            while d < -PI {
+                                d += 2.0 * PI;
+                            }
+                            self.ref_unwrapped_rad[k] += d;
+                            self.ref_prev_raw_rad[k] = ph_raw;
+                        }
+                        self.ref_unwrapped_rad[k] / div
+                    } else {
+                        self.ref_unwrap_init[k] = false;
+                        ph_raw
+                    };
                     // Subtract known propagation phase difference if beacon is off-center (3D slant range)!
                     let geo_phi = if let Some((bx, by, bz)) = self.beacon_xyz {
                         let b_pos = (bx, by, if self.mode_3d { bz } else { 0.0 });
@@ -706,6 +827,27 @@ impl PhasedDsp {
                 let corr = C64::from_polar(1.0, -total_corr);
                 for &s in &x_raw[k][..n] {
                     x[k].push(s.mul(corr));
+                }
+            }
+            // Coherent reference-beacon notch: subtract the exact tracked beacon sinusoid from
+            // every aligned channel `x[k]` before MVDR covariance `R` and CW audio demodulation.
+            // Keeps the beacon visible on the raw Radio A gray spectrum while removing it by >40 dB
+            // from the cyan array trace, speaker audio, and MVDR's spatial null budget!
+            if self.ref_locked && (self.cw_offset_hz - self.ref_offset_hz).abs() > 35.0 {
+                let inv_n = 1.0 / (n as f64);
+                for k in 0..m {
+                    let total_corr = if k == 0 {
+                        0.0
+                    } else {
+                        self.cal_phase_rad[k] + self.static_cal_rad.get(k).copied().unwrap_or(0.0)
+                    };
+                    let amp_k = sum_ref[k].scale(inv_n).mul(C64::from_polar(1.0, -total_corr));
+                    let step_pos = C64::from_polar(1.0, 2.0 * PI * ref_freqs[k] / fs);
+                    let mut rot = C64::new(1.0, 0.0);
+                    for s in x[k].iter_mut().take(n) {
+                        *s = s.sub(amp_k.mul(rot));
+                        rot = rot.mul(step_pos);
+                    }
                 }
             }
         } else {
@@ -970,24 +1112,39 @@ impl PhasedDsp {
 
         let out_n = ((n as f64) * (out_rate as f64) / fs).round() as usize;
         let mut audio = Vec::with_capacity(out_n);
-        let alpha = (2.0 * PI * 180.0 / fs).clamp(0.05, 0.8);
+        // 2-pole cascaded complex LPF (~65 Hz bandwidth): rejects off-frequency ref beacon (-250 Hz)
+        // by >25 dB and cuts wideband hiss while keeping 25 WPM Morse crisp.
+        let alpha = (2.0 * PI * 65.0 / fs).clamp(0.05, 0.7);
+        let dphi_mix = -2.0 * PI * self.cw_offset_hz / fs;
         let mut filtered = Vec::with_capacity(n);
-        for (i, &s) in y.iter().enumerate() {
-            let shift = C64::from_polar(1.0, -2.0 * PI * self.cw_offset_hz * (i as f64) / fs);
+        for &s in &y {
+            let shift = C64::from_polar(1.0, self.cw_mix_phase);
+            self.cw_mix_phase = (self.cw_mix_phase + dphi_mix).rem_euclid(2.0 * PI);
             let shifted = s.mul(shift);
             self.cw_lpf_re += alpha * (shifted.re - self.cw_lpf_re);
             self.cw_lpf_im += alpha * (shifted.im - self.cw_lpf_im);
-            filtered.push(C64::new(self.cw_lpf_re, self.cw_lpf_im));
+            self.cw_lpf2_re += alpha * (self.cw_lpf_re - self.cw_lpf2_re);
+            self.cw_lpf2_im += alpha * (self.cw_lpf_im - self.cw_lpf2_im);
+            filtered.push(C64::new(self.cw_lpf2_re, self.cw_lpf2_im));
         }
 
+        // Smooth linear-interpolated upsampling (eliminates 1000 Hz zero-order-hold staircase buzz)
         let dphi = 2.0 * PI * self.cw_pitch_hz / (out_rate.max(8_000) as f64);
+        let prev = self.cw_prev_s;
         for k in 0..out_n {
             let pos = (k as f64) * (n as f64) / (out_n.max(1) as f64);
-            let idx = (pos as usize).min(n - 1);
-            let s = filtered[idx];
-            let tone = self.cw_phase.cos() * s.re - self.cw_phase.sin() * s.im;
-            self.cw_phase = (self.cw_phase + dphi) % (2.0 * PI);
+            let idx = (pos.floor() as usize).min(n - 1);
+            let frac = (pos - idx as f64).clamp(0.0, 1.0);
+            let s0 = if idx == 0 { prev } else { filtered[idx - 1] };
+            let s1 = filtered[idx];
+            let re = s0.re + frac * (s1.re - s0.re);
+            let im = s0.im + frac * (s1.im - s0.im);
+            let tone = self.cw_phase.cos() * re - self.cw_phase.sin() * im;
+            self.cw_phase = (self.cw_phase + dphi).rem_euclid(2.0 * PI);
             audio.push((tone * audio_gain).clamp(-0.95, 0.95) as f32);
+        }
+        if let Some(&last) = filtered.last() {
+            self.cw_prev_s = last;
         }
 
         (y, audio)
@@ -1053,5 +1210,37 @@ mod tests {
         }
         dsp.calibrate_known_xyz(cal_pt.0, cal_pt.1, cal_pt.2);
         assert!(dsp.static_cal_rad[1].abs() < 1e-6, "slant-aligned phase should produce ~0 residual error");
+    }
+
+    #[test]
+    fn harmonic_3x_ref_beacon_tracks_unwrapped_lo_phase() {
+        let mut dsp = PhasedDsp::new(2);
+        dsp.freq_hz = 7_074_000.0;
+        dsp.ref_track = true;
+        dsp.ref_offset_hz = -250.0;
+        dsp.ref_harmonic_div = 3;
+        let fs = 1000.0;
+        let n = 128usize;
+        // Sweep true fundamental LO phase difference across 0 -> 1.6 * PI (3x harmonic wraps > 2 full cycles!)
+        for step in 0..32 {
+            let true_phi = (step as f64) * 0.15; // 0..4.65 rad (> 266 deg)
+            let harm_phi = 3.0 * true_phi;
+            let mut ch0 = Vec::with_capacity(n);
+            let mut ch1 = Vec::with_capacity(n);
+            for i in 0..n {
+                let w = 2.0 * PI * dsp.ref_offset_hz * (i as f64) / fs;
+                ch0.push(C64::from_polar(1.0, w));
+                ch1.push(C64::from_polar(1.0, w + harm_phi));
+            }
+            let _ = dsp.process_block(&[ch0, ch1], fs, 24_000);
+            if dsp.ref_locked {
+                assert!(
+                    (dsp.cal_phase_rad[1] - true_phi).abs() < 0.05,
+                    "step {step}: expected {true_phi:.3}, got {:.3}",
+                    dsp.cal_phase_rad[1]
+                );
+            }
+        }
+        assert!(dsp.ref_locked, "3x harmonic reference should achieve lock");
     }
 }

@@ -6,10 +6,12 @@
 //! - Right: Interactive 360° Polar Pattern & Capon RDF Radar, Unambiguous Signal Azimuth (3+ radios), Operating Modes, 2D Array Map
 
 mod audio;
+mod autocal;
 mod beacon;
 mod cat;
 mod dsp;
 mod link;
+mod tx_beam;
 mod walk;
 
 use std::collections::VecDeque;
@@ -51,6 +53,24 @@ struct Cli {
     /// HTTP port for the mobile `/walk` range-test logger page (iPhone/Android GPS + CSV)
     #[arg(long, default_value_t = 8775)]
     walk_port: u16,
+    /// HackRF One crystal error in ppm (e.g. `-13.4` if HackRF runs 13.4 ppm slow on VHF/UHF)
+    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
+    hackrf_ppm: f32,
+    /// Auto-enable HackRF One Reference Beacon on startup
+    #[arg(long, default_value_t = false)]
+    beacon_hackrf: bool,
+    /// Initial HackRF Reference Beacon TX VGA gain in dB (0..=47)
+    #[arg(long, default_value_t = 14)]
+    hackrf_vga: u8,
+    /// Auto-enable Reference Beacon phase-lock tracking on startup
+    #[arg(long, default_value_t = false)]
+    ref_track: bool,
+    /// Initial element spacing in meters (e.g. `0.9` for 2m half-wave)
+    #[arg(long, default_value_t = 40.0)]
+    spacing: f64,
+    /// Print 1-Hz reference lock diagnostics to stderr
+    #[arg(long, default_value_t = false)]
+    debug_ref: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -137,6 +157,10 @@ struct SharedSnapshot {
     waterfall: VecDeque<Vec<f32>>,
     cat: CatReading,
     beacon_status: String,
+    autocal_active: bool,
+    autocal_status: String,
+    tx_beam_active: bool,
+    tx_beam_status: tx_beam::TxBeamStatus,
 }
 
 enum WorkerCmd {
@@ -162,6 +186,9 @@ enum WorkerCmd {
     ClearBearingCal,
     SetNoiseSense { idx: usize, on: bool },
     ResetGps,
+    StartAutoCal,
+    CancelAutoCal,
+    SetTxBeam(tx_beam::TxBeamConfig),
 }
 
 type Enu3dResult = (Vec<(f64, f64, f64)>, u32, (f64, f64), Option<f64>);
@@ -274,12 +301,24 @@ fn spawn_worker(
     let init_center = cli.center;
     let init_rate = cli.rate;
     let init_sim_n = cli.sim_radios.clamp(2, 4);
+    let init_spacing = cli.spacing.clamp(0.1, 200.0);
+    let init_ref_track = cli.ref_track;
+    let debug_ref = cli.debug_ref;
+    let init_beacon_cfg = cli.beacon_hackrf.then(|| BeaconConfig {
+        kind: BeaconKind::HackRf,
+        enabled: true,
+        hackrf_vga_db: cli.hackrf_vga.min(47),
+        hackrf_ppm_x10: (cli.hackrf_ppm * 10.0).round().clamp(-1000.0, 1000.0) as i16,
+        ..BeaconConfig::default()
+    });
 
     thread::spawn(move || {
         let mut sim = init_ports.is_empty();
         let init_n = if sim { init_sim_n } else { init_ports.len().clamp(1, 8) };
         let mut dsp = PhasedDsp::new(init_n);
         dsp.freq_hz = init_freq as f64;
+        dsp.spacing_m = init_spacing;
+        dsp.ref_track = init_ref_track;
         let center_hz = init_center;
         let mut rate_hz = init_rate;
         let mut freq_hz = init_freq;
@@ -291,6 +330,11 @@ fn spawn_worker(
         let mut cat_cfg = CatConfig::default();
         let mut cat = CatTracker::new(cat_cfg.clone());
         let mut beacon = BeaconController::new();
+        let mut autocal = autocal::RoundRobinCal::new();
+        let mut autocal_tx_idx: Option<usize> = None;
+        let mut tx_beam_ctrl = tx_beam::CoherentTxController::new(init_n.clamp(2, 7), 0.02);
+        let mut last_tx_beam_step = Instant::now();
+        let mut tx_beam_sim_phi: Vec<f64> = vec![0.0; 8];
         let mut main_tx_active = false;
         let mut last_cat_poll = Instant::now() - Duration::from_secs(1);
         let mut last_cat_freq: Option<u64> = None;
@@ -399,6 +443,14 @@ fn spawn_worker(
                 &mut gps,
                 &shared,
             );
+        }
+        if let Some(bcfg) = init_beacon_cfg {
+            let b_hz = ((freq_hz as i64) + (center_hz as i64) + (dsp.ref_offset_hz.round() as i64)).max(100_000) as u64;
+            beacon.reconfigure(bcfg, b_hz, false);
+            dsp.ref_harmonic_div = beacon.active_harmonic_div(b_hz);
+            if let Ok(mut st) = shared.lock() {
+                st.beacon_status = beacon.status.clone();
+            }
         }
 
         loop {
@@ -545,6 +597,7 @@ fn spawn_worker(
                     WorkerCmd::SetBeacon(bcfg) => {
                         let b_hz = ((freq_hz as i64) + (center_hz as i64) + (dsp.ref_offset_hz.round() as i64)).max(100_000) as u64;
                         beacon.reconfigure(bcfg, b_hz, main_tx_active);
+                        dsp.ref_harmonic_div = beacon.active_harmonic_div(b_hz);
                         if let Ok(mut st) = shared.lock() {
                             st.beacon_status = beacon.status.clone();
                         }
@@ -592,6 +645,59 @@ fn spawn_worker(
                             sync_geom_snapshot(&mut st, &dsp);
                         }
                     }
+                    WorkerCmd::StartAutoCal => {
+                        let act = autocal.start(if sim { dsp.n_ant } else { nodes.len() }, freq_hz as f64);
+                        if let autocal::RoundRobinAction::KeyNode { tx_idx } = act {
+                            autocal_tx_idx = Some(tx_idx);
+                            if !sim {
+                                let cal_hz = (freq_hz as f64) + (center_hz as f64) + autocal::CAL_TONE_OFFSET_HZ;
+                                let (pll_hz, m) = link::plan_subhz_pll_m(cal_hz, 64);
+                                if let Some(n) = nodes.get_mut(tx_idx) {
+                                    n.stop_stream();
+                                    let _ = n.send_subhz_tx(pll_hz, m, 64, 0, true, true);
+                                }
+                            }
+                        }
+                        if let Ok(mut st) = shared.lock() {
+                            st.autocal_active = autocal.active;
+                            st.autocal_status = autocal.status.clone();
+                        }
+                    }
+                    WorkerCmd::CancelAutoCal => {
+                        let act = autocal.cancel();
+                        if let autocal::RoundRobinAction::StepNode { prev_tx, .. } = act {
+                            autocal_tx_idx = None;
+                            if !sim {
+                                if let Some(n) = nodes.get_mut(prev_tx) {
+                                    let _ = n.send_subhz_tx(0, 0, 0, 0, false, true);
+                                    let _ = n.atomic_tune_start(freq_hz, center_hz, rate_hz, 1, true);
+                                }
+                            }
+                        }
+                        if let Ok(mut st) = shared.lock() {
+                            st.autocal_active = false;
+                            st.autocal_status = autocal.status.clone();
+                        }
+                    }
+                    WorkerCmd::SetTxBeam(tcfg) => {
+                        let was_on = tx_beam_ctrl.cfg.enabled;
+                        let n_tx = if sim { dsp.n_ant } else { nodes.len() }.clamp(2, 7);
+                        if !was_on && tcfg.enabled {
+                            tx_beam_ctrl.reset(n_tx);
+                            tx_beam_sim_phi = (0..n_tx).map(|k| (k as f64) * 1.1 - 1.5).collect();
+                        }
+                        tx_beam_ctrl.cfg = tcfg.clone();
+                        if was_on && !tcfg.enabled && !sim {
+                            for n in nodes.iter_mut() {
+                                let _ = n.send_subhz_tx(0, 0, 0, 0, false, true);
+                                let _ = n.atomic_tune_start(freq_hz, center_hz, rate_hz, 1, true);
+                            }
+                        }
+                        if let Ok(mut st) = shared.lock() {
+                            st.tx_beam_active = tcfg.enabled;
+                            st.tx_beam_status = tx_beam_ctrl.status.clone();
+                        }
+                    }
                 }
             }
 
@@ -605,7 +711,7 @@ fn spawn_worker(
                     std::sync::atomic::Ordering::Relaxed,
                 );
                 if let Some(cf) = reading.freq_hz {
-                    if (100_000..=30_000_000).contains(&cf) {
+                    if (100_000..=520_000_000).contains(&cf) {
                         let moved = last_cat_freq.map(|prev| prev.abs_diff(cf) >= 100).unwrap_or(true);
                         if moved {
                             last_cat_freq = Some(cf);
@@ -628,6 +734,7 @@ fn spawn_worker(
                 }
                 let b_hz = ((freq_hz as i64) + (center_hz as i64) + (dsp.ref_offset_hz.round() as i64)).max(100_000) as u64;
                 beacon.sync(b_hz, main_tx_active);
+                dsp.ref_harmonic_div = beacon.active_harmonic_div(b_hz);
                 if let Ok(mut st) = shared.lock() {
                     st.beacon_status = beacon.status.clone();
                 }
@@ -740,6 +847,21 @@ fn spawn_worker(
                 }
                 if last_status_push.elapsed() >= Duration::from_secs(1) {
                     last_status_push = Instant::now();
+                    if debug_ref {
+                        let df0 = dsp.cal_df_hz.first().copied().unwrap_or(0.0);
+                        let df1 = dsp.cal_df_hz.get(1).copied().unwrap_or(0.0);
+                        let ph1 = dsp.cal_phase_rad.get(1).copied().unwrap_or(0.0).to_degrees();
+                        eprintln!(
+                            "[REF] f={:.6}MHz locked={} snr={:.1}dB df0={:+.1}Hz df1={:+.1}Hz dphi={:+.1}deg | {}",
+                            freq_hz as f64 / 1e6,
+                            dsp.ref_locked,
+                            dsp.cal_snr_db,
+                            df0,
+                            df1,
+                            ph1,
+                            beacon.status
+                        );
+                    }
                     for (idx, nl) in nodes.iter_mut().enumerate() {
                         let df = dsp.cal_df_hz.get(idx).copied().unwrap_or(0.0);
                         nl.push_status(
@@ -750,12 +872,21 @@ fn spawn_worker(
                         );
                     }
                 }
-                if bufs.iter().any(|b| b.len() < blk_n) {
+                let ready = bufs
+                    .iter()
+                    .enumerate()
+                    .all(|(i, b)| autocal_tx_idx == Some(i) || b.len() >= blk_n);
+                if !ready {
                     thread::sleep(Duration::from_millis(4));
                     continue;
                 }
                 let mut chs = Vec::with_capacity(bufs.len());
                 for (idx, b) in bufs.iter_mut().enumerate() {
+                    if autocal_tx_idx == Some(idx) {
+                        b.clear();
+                        chs.push(vec![C64::default(); blk_n]);
+                        continue;
+                    }
                     let v: Vec<C64> = b.drain(..blk_n).collect();
                     let rms = (v.iter().map(|c| c.norm2()).sum::<f64>() / v.len().max(1) as f64).sqrt() as f32;
                     if let Ok(mut st) = shared.lock() {
@@ -767,6 +898,86 @@ fn spawn_worker(
                 }
                 chs
             };
+
+            // Round-Robin Auto-Cal state machine step
+            if autocal.active {
+                let xyz = dsp.elements_xyz();
+                let (act, done_sol) = autocal.feed_block(&x_blk, fs, &xyz, freq_hz as f64);
+                if let autocal::RoundRobinAction::StepNode { prev_tx, next_tx } = act {
+                    autocal_tx_idx = next_tx;
+                    if !sim {
+                        if let Some(n) = nodes.get_mut(prev_tx) {
+                            let _ = n.send_subhz_tx(0, 0, 0, 0, false, true);
+                            let _ = n.atomic_tune_start(freq_hz, center_hz, rate_hz, 1, true);
+                        }
+                        if let Some(ntx) = next_tx {
+                            let cal_hz = (freq_hz as f64) + (center_hz as f64) + autocal::CAL_TONE_OFFSET_HZ;
+                            let (pll_hz, m) = link::plan_subhz_pll_m(cal_hz, 64);
+                            if let Some(n) = nodes.get_mut(ntx) {
+                                n.stop_stream();
+                                let _ = n.send_subhz_tx(pll_hz, m, 64, 0, true, true);
+                            }
+                        }
+                    }
+                }
+                if let Some(sol) = done_sol {
+                    if !sim && sol.static_cal_rad.len() == dsp.static_cal_rad.len() {
+                        dsp.static_cal_rad = sol.static_cal_rad.clone();
+                    }
+                    if let Ok(mut st) = shared.lock() {
+                        st.static_cal_active = dsp.has_static_cal();
+                        st.autocal_active = false;
+                        st.autocal_status = sol.summary;
+                    }
+                } else if let Ok(mut st) = shared.lock() {
+                    st.autocal_active = autocal.active;
+                    st.autocal_status = autocal.status.clone();
+                }
+            }
+
+            // Closed-Loop Coherent TX Beamforming step (50 Hz Walsh dither + REG_40 steering)
+            if tx_beam_ctrl.cfg.enabled && last_tx_beam_step.elapsed() >= Duration::from_millis(20) {
+                last_tx_beam_step = Instant::now();
+                let tx_xyz = dsp.elements_xyz();
+                let n_tx = if sim { dsp.n_ant } else { nodes.len() }.clamp(2, 7);
+                let mon_sample = if sim {
+                    let slope = tx_beam_ctrl.slope_hz_per_lsb();
+                    let mut y = C64::default();
+                    for k in 0..n_tx {
+                        let drift = match k {
+                            0 => 0.0,
+                            1 => 1.2,
+                            2 => -0.9,
+                            _ => 1.5,
+                        };
+                        let m_k = tx_beam_ctrl.mantissa.get(k).copied().unwrap_or(128) as f64;
+                        let df = (m_k - 128.0) * slope;
+                        tx_beam_sim_phi[k] += 2.0 * std::f64::consts::PI * (drift + df) * 0.02;
+                        y = y.add(C64::from_polar(1.0, tx_beam_sim_phi[k]));
+                    }
+                    y
+                } else {
+                    x_blk
+                        .last()
+                        .and_then(|v| v.last().copied())
+                        .unwrap_or(C64::new(1.0, 0.0))
+                };
+                let gain = tx_beam_ctrl.cfg.reg51_gain;
+                let pa = tx_beam_ctrl.cfg.pa_dac;
+                let flea = tx_beam_ctrl.cfg.flea_only;
+                let (base_pll_hz, _) = link::plan_subhz_pll_m(tx_beam_ctrl.cfg.freq_hz as f64, gain);
+                let ms: Vec<u8> = tx_beam_ctrl.step_frame(mon_sample, &tx_xyz, dsp.beacon_xyz).to_vec();
+                if !sim {
+                    for (k, n) in nodes.iter_mut().enumerate().take(n_tx) {
+                        let mk = ms.get(k).copied().unwrap_or(128);
+                        let _ = n.send_subhz_tx(base_pll_hz, mk, gain, pa, true, flea);
+                    }
+                }
+                if let Ok(mut st) = shared.lock() {
+                    st.tx_beam_active = true;
+                    st.tx_beam_status = tx_beam_ctrl.status.clone();
+                }
+            }
 
             let (y, audio_samples) = dsp.process_block(&x_blk, fs, out_rate);
             mixer.push_array_samples(&audio_samples);
@@ -850,6 +1061,7 @@ struct HiramPhasedApp {
     applied_cat_cfg: CatConfig,
     beacon_cfg: BeaconConfig,
     applied_beacon_cfg: BeaconConfig,
+    tx_beam_cfg: tx_beam::TxBeamConfig,
     beacon_east_edit: String,
     beacon_north_edit: String,
     beacon_up_edit: String,
@@ -907,8 +1119,15 @@ impl HiramPhasedApp {
             selected_output: "(Default)".to_string(),
             cat_cfg: CatConfig::default(),
             applied_cat_cfg: CatConfig::default(),
-            beacon_cfg: BeaconConfig::default(),
+            beacon_cfg: BeaconConfig {
+                kind: if cli.beacon_hackrf { BeaconKind::HackRf } else { BeaconKind::External },
+                enabled: cli.beacon_hackrf,
+                hackrf_vga_db: cli.hackrf_vga.min(47),
+                hackrf_ppm_x10: (cli.hackrf_ppm * 10.0).round().clamp(-1000.0, 1000.0) as i16,
+                ..BeaconConfig::default()
+            },
             applied_beacon_cfg: BeaconConfig::default(),
+            tx_beam_cfg: tx_beam::TxBeamConfig::default(),
             beacon_east_edit: String::new(),
             beacon_north_edit: String::new(),
             beacon_up_edit: String::new(),
@@ -928,10 +1147,10 @@ impl HiramPhasedApp {
             steer_el_deg: 15.0,
             null_az_deg: 155.0,
             null_el_deg: 0.0,
-            spacing_m: 40.0,
+            spacing_m: cli.spacing.clamp(0.1, 200.0),
             cw_offset_hz: 35.0,
             cw_pitch_hz: 700.0,
-            ref_track: false,
+            ref_track: cli.ref_track,
             ref_offset_hz: -250.0,
             wf_floor_db: -82.0,
             wf_range_db: 68.0,
@@ -1425,7 +1644,7 @@ impl HiramPhasedApp {
 
 impl HiramPhasedApp {
     fn tune_manual(&mut self, hz: u32) {
-        let clamped = hz.clamp(100_000, 30_000_000);
+        let clamped = hz.clamp(100_000, 520_000_000);
         let _ = self.tx.send(WorkerCmd::Tune(clamped));
         self.freq_khz_edit = format!("{:.1}", clamped as f64 / 1000.0);
         self.last_synced_freq = clamped;
@@ -1462,6 +1681,16 @@ impl HiramPhasedApp {
                         .size(19.0)
                         .color(egui::Color32::WHITE),
                 );
+                if snap.freq_hz >= 30_000_000 {
+                    ui.label(
+                        egui::RichText::new("BK-BFO")
+                            .monospace()
+                            .strong()
+                            .size(11.0)
+                            .color(egui::Color32::from_rgb(192, 132, 252)),
+                    )
+                    .on_hover_text("Dual-BK4829 Internal BFO mode (>= 30 MHz): coherent VHF/UHF/6m AM-envelope heterodyne RX.");
+                }
 
                 if snap.cat.connected {
                     let (badge, col) = if snap.cat.tx_active {
@@ -1484,8 +1713,13 @@ impl HiramPhasedApp {
                             .hint_text("kHz"),
                     );
                     if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        if let Ok(khz) = self.freq_khz_edit.trim().parse::<f64>() {
-                            let hz = if khz < 100.0 { (khz * 1_000_000.0) as u32 } else { (khz * 1000.0) as u32 };
+                        let s = self.freq_khz_edit.trim();
+                        if let Some(mhz_str) = s.strip_suffix('M').or_else(|| s.strip_suffix('m')) {
+                            if let Ok(mhz) = mhz_str.trim().parse::<f64>() {
+                                self.tune_manual((mhz * 1_000_000.0) as u32);
+                            }
+                        } else if let Ok(v) = s.parse::<f64>() {
+                            let hz = if v < 60.0 { (v * 1_000_000.0) as u32 } else { (v * 1000.0) as u32 };
                             self.tune_manual(hz);
                         }
                     }
@@ -1496,12 +1730,15 @@ impl HiramPhasedApp {
                         self.tune_manual(snap.freq_hz.saturating_add(1_000));
                     }
                     for (lbl, hz) in [
-                        ("630m", 474_200u32),
-                        ("160m", 1_825_000),
+                        ("160m", 1_825_000u32),
                         ("80m", 3_525_000),
                         ("40m", 7_030_000),
                         ("20m", 14_030_000),
                         ("WWV", 10_000_000),
+                        ("6m", 50_313_000),
+                        ("2m", 144_200_000),
+                        ("WX", 162_548_800),
+                        ("70cm", 432_100_000),
                     ] {
                         if ui.small_button(lbl).clicked() {
                             self.tune_manual(hz);
@@ -2250,7 +2487,15 @@ impl HiramPhasedApp {
                                         let _ = self.tx.send(WorkerCmd::ResetGps);
                                     }
                                 });
-                            } else if ui.add(egui::Slider::new(&mut self.spacing_m, 2.0..=120.0).text("Spacing (m)")).changed() {
+                            } else if ui
+                                .add(
+                                    egui::Slider::new(&mut self.spacing_m, 0.1..=120.0)
+                                        .logarithmic(true)
+                                        .max_decimals(2)
+                                        .text("Spacing (m)"),
+                                )
+                                .changed()
+                            {
                                 let _ = self.tx.send(WorkerCmd::SetAzimuth {
                                     steer_az_deg: self.steer_az_deg,
                                     null_az_deg: self.null_az_deg,
@@ -2366,8 +2611,19 @@ impl HiramPhasedApp {
                                 }
                                 BeaconKind::HackRf => {
                                     ui.add(egui::Slider::new(&mut self.beacon_cfg.hackrf_vga_db, 0..=47).text("TX VGA dB"));
+                                    let mut ppm = self.beacon_cfg.hackrf_ppm_x10 as f32 * 0.1;
+                                    if ui
+                                        .add(
+                                            egui::Slider::new(&mut ppm, -50.0..=50.0)
+                                                .step_by(0.1)
+                                                .text("Crystal ppm"),
+                                        )
+                                        .changed()
+                                    {
+                                        self.beacon_cfg.hackrf_ppm_x10 = (ppm * 10.0).round() as i16;
+                                    }
                                     ui.small(
-                                        egui::RichText::new("Flea-power CW carrier via hackrf_transfer (-a 0). Auto-QSYs with array & pauses on CAT TX.")
+                                        egui::RichText::new("Flea-power CW carrier via hackrf_transfer (-a 0). Set Crystal ppm on VHF/UHF (e.g. -12.4).")
                                             .color(egui::Color32::from_rgb(148, 163, 184)),
                                     );
                                 }
@@ -2384,6 +2640,41 @@ impl HiramPhasedApp {
                                         ui.label("Baud:");
                                         ui.add(egui::DragValue::new(&mut self.beacon_cfg.serial_baud).range(4800..=230400));
                                     });
+                                }
+                                BeaconKind::Rt950Pro => {
+                                    ui.horizontal(|ui| {
+                                        ui.label("Radio Port:");
+                                        ui.add(
+                                            egui::TextEdit::singleline(&mut self.beacon_cfg.rt950_port)
+                                                .hint_text("/dev/cu.usbserial-... or tcp:127.0.0.1:7300")
+                                                .desired_width(190.0),
+                                        );
+                                    });
+                                    ui.horizontal(|ui| {
+                                        if ui
+                                            .checkbox(&mut self.beacon_cfg.rt950_flea_only, "Flea-only (DAC2=0V)")
+                                            .changed()
+                                        {
+                                            b_chg = true;
+                                        }
+                                        if ui
+                                            .checkbox(&mut self.beacon_cfg.harmonic_3x_below_18m, "40m/60m 3x Harm")
+                                            .on_hover_text("Below 18 MHz, transmits at 3×f (e.g. 21.222 MHz for 40m) to phase-lock SI4732 via its 3rd harmonic!")
+                                            .changed()
+                                        {
+                                            b_chg = true;
+                                        }
+                                    });
+                                    if !self.beacon_cfg.rt950_flea_only {
+                                        ui.add(
+                                            egui::Slider::new(&mut self.beacon_cfg.rt950_pa_dac, 0..=64)
+                                                .text("PA DAC"),
+                                        );
+                                    }
+                                    ui.small(
+                                        egui::RichText::new("Sub-Hz CDCSS+REG_40 carrier on a spare RT-950 Pro (17m-70cm + 40m 3x). Zero HackRF/QMX needed.")
+                                            .color(egui::Color32::from_rgb(148, 163, 184)),
+                                    );
                                 }
                             }
                             const BEACON_TIP: &str = "Flea-power best practice: transmit into a 50 ohm dummy load (or 20-30 dB attenuator + short stub) at the minimum level needed for ~15-20 dB REF LOCK SNR. US FCC Part 15 (§ 15.209) limits unlicensed 1.705-30 MHz radiation to 30 uV/m at 30 m (~microwatts); never radiate an unidentified continuous carrier above Part 15 limits.";
@@ -2413,6 +2704,67 @@ impl HiramPhasedApp {
                                 let _ = self.tx.send(WorkerCmd::SetBeacon(self.beacon_cfg.clone()));
                             }
                             ui.small(egui::RichText::new(&snap.beacon_status).color(egui::Color32::from_rgb(148, 163, 184)));
+
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+
+                            // Round-Robin Self-Calibrating Array (17m-70cm)
+                            ui.strong("Round-Robin Auto-Cal (17m-70cm)");
+                            ui.horizontal(|ui| {
+                                if !snap.autocal_active {
+                                    if ui
+                                        .add_enabled(snap.freq_hz >= 18_000_000 && snap.n_ant >= 2, egui::Button::new("Run Auto-Cal"))
+                                        .on_hover_text("Keys each RT-950 Pro for 350 ms at flea power (DAC2=0V) while all other nodes measure reciprocal coupling phase.")
+                                        .clicked()
+                                    {
+                                        let _ = self.tx.send(WorkerCmd::StartAutoCal);
+                                    }
+                                } else if ui.button("Cancel Auto-Cal").clicked() {
+                                    let _ = self.tx.send(WorkerCmd::CancelAutoCal);
+                                }
+                            });
+                            ui.small(egui::RichText::new(&snap.autocal_status).color(egui::Color32::from_rgb(148, 163, 184)));
+
+                            ui.add_space(6.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+
+                            // Closed-Loop Coherent TX Beamforming
+                            ui.strong("Coherent TX Beamforming (REG_40 Loop)");
+                            let mut txb_chg = false;
+                            ui.horizontal(|ui| {
+                                if ui.checkbox(&mut self.tx_beam_cfg.enabled, "Enable Coherent TX").changed() {
+                                    self.tx_beam_cfg.freq_hz = snap.freq_hz.max(18_000_000);
+                                    self.tx_beam_cfg.steer_az_deg = snap.steer_az_deg;
+                                    self.tx_beam_cfg.steer_el_deg = snap.steer_el_deg;
+                                    txb_chg = true;
+                                }
+                                if ui.checkbox(&mut self.tx_beam_cfg.flea_only, "Flea (DAC2=0V)").changed() {
+                                    txb_chg = true;
+                                }
+                            });
+                            if ui
+                                .add(egui::Slider::new(&mut self.tx_beam_cfg.steer_az_deg, 0.0..=360.0).text("TX Az°"))
+                                .changed()
+                            {
+                                txb_chg = true;
+                            }
+                            if !self.tx_beam_cfg.flea_only
+                                && ui.add(egui::Slider::new(&mut self.tx_beam_cfg.pa_dac, 0..=64).text("TX PA")).changed()
+                            {
+                                txb_chg = true;
+                            }
+                            if txb_chg {
+                                let _ = self.tx.send(WorkerCmd::SetTxBeam(self.tx_beam_cfg.clone()));
+                            }
+                            ui.small(
+                                egui::RichText::new(&snap.tx_beam_status.summary).color(if snap.tx_beam_status.locked {
+                                    egui::Color32::from_rgb(74, 222, 128)
+                                } else {
+                                    egui::Color32::from_rgb(148, 163, 184)
+                                }),
+                            );
 
                             ui.add_space(6.0);
                             ui.separator();
@@ -2708,6 +3060,10 @@ fn main() -> eframe::Result<()> {
         waterfall: VecDeque::new(),
         cat: CatReading::default(),
         beacon_status: "Beacon: External / Off".to_string(),
+        autocal_active: false,
+        autocal_status: "Auto-Cal: Idle".to_string(),
+        tx_beam_active: false,
+        tx_beam_status: tx_beam::TxBeamStatus::default(),
     }));
 
     let audio = AudioEngine::new();

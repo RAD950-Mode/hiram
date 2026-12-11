@@ -1287,10 +1287,12 @@ dependencies = [
  "uafsk",
  "udsc",
  "udsp",
+ "uft8",
  "upocsag",
  "urad950",
  "urtcw",
  "usstv",
+ "uwspr",
 ]
 
 [[package]]
@@ -3612,6 +3614,13 @@ name = "udsp"
 version = "0.1.0"
 
 [[package]]
+name = "uft8"
+version = "0.1.0"
+dependencies = [
+ "udsp",
+]
+
+[[package]]
 name = "ufx25"
 version = "0.1.0"
 dependencies = [
@@ -3657,7 +3666,7 @@ version = "0.1.0"
 
 [[package]]
 name = "urad950"
-version = "0.1.13"
+version = "0.1.18"
 
 [[package]]
 name = "url"
@@ -3705,6 +3714,13 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+
+[[package]]
+name = "uwspr"
+version = "0.1.0"
+dependencies = [
+ "udsp",
+]
 
 [[package]]
 name = "version_check"
