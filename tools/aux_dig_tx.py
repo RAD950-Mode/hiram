@@ -67,6 +67,9 @@ def main():
     ap.add_argument("--lsb", action="store_true", help="Use LSB instead of USB for --mode polar-mic")
     ap.add_argument("--gain", type=int, default=10, help="Digital mic gain (1..32) for --mode polar-mic")
     ap.add_argument("--gate", type=int, default=10, help="Silence noise gate (0..64) for --mode polar-mic")
+    ap.add_argument("--inject-hz", type=int, default=0, help="Internal DAC1+PC12 electrical test tone Hz (0=real mic)")
+    ap.add_argument("--inject-level", type=int, default=4, help="DAC1 tone level 1..11 (default 4)")
+    ap.add_argument("--codec-flags", type=int, default=0, help="Diagnostic codec flags (0x10=af_mute, 0x20=af_hot, 0x40=mic_off)")
     ap.add_argument("--stop", action="store_true", help="Abort active AuxDigTx immediately")
     ap.add_argument("--status", action="store_true", help="Read REG_40 slope, ToneCal live freq, and WSPR drift")
     ap.add_argument("--wspr-drift", type=int, default=None, help="Set WSPR thermal drift pre-comp (mHz/min, e.g. -220)")
@@ -102,7 +105,15 @@ def main():
             pf = (args.power & 3) | (0x80 if args.flea else 0)
             m0 = args.m0 if args.m0 >= 0 else (0 if mode_id == 6 else (128 if mode_id == 5 else 10))
             if mode_id == 6:
-                payload_text = bytes([1 if args.lsb else 0, max(1, min(32, args.gain)), max(0, min(64, args.gate))])
+                inj_10 = max(0, min(255, (args.inject_hz + 5) // 10))
+                fl_lvl = (args.codec_flags & 0xF0) | max(1, min(11, args.inject_level))
+                payload_text = bytes([
+                    1 if args.lsb else 0,
+                    max(1, min(32, args.gain)),
+                    max(0, min(64, args.gate)),
+                    inj_10,
+                    fl_lvl,
+                ])
             elif mode_id == 5:
                 payload_text = bytes([args.profile])
             else:

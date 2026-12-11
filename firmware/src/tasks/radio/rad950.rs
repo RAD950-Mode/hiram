@@ -838,21 +838,45 @@ impl Radio {
     /// Bring up the idle BK4829 (`1 - tx_chip`) as a zero-RF live microphone codec (`REG_30 = 0x0306`:
     /// AF DAC + bit 8 + MIC ADC + TX DSP, NO PLL/VCO/PA) feeding `PA2` (`ADC1 CH2`) while `tx_chip`
     /// keeps `AF_OUT = Mute` and `DAC2 = 0 V` until speech opens the Polar EER SSB noise gate.
-    async fn start_polar_mic_codec(&mut self, tx_chip: u8) {
+    /// When `inj_hz_10 > 0`, also drives `DAC1` (`PA4`) at `inj_hz_10 * 10 Hz` onto the shared mic line
+    /// via `PC12 = 1` for zero-cable internal electrical loopback testing.
+    async fn start_polar_mic_codec(&mut self, tx_chip: u8, inj_hz_10: u8, flags_lvl: u8) {
         crate::hal::pa::zero();
         self.mic_route();
-        crate::hal::audio::MIC_INJECT.write(false);
+        // Ensure internal mic is NEVER silenced by PB8 (`AMP_EN[0]`) when keyed over USB or via `key_bk_data`!
+        if !super::tx::acc_plugged() {
+            crate::board::AMP_EN[0].write(false);
+        }
+        crate::board::AMP_EN[1].write(false);
+        let mic_off = (flags_lvl & 0x40) != 0;
+        let af_mute = (flags_lvl & 0x10) != 0;
+        let af_hot = (flags_lvl & 0x20) != 0;
         let mic_chip = 1 - tx_chip;
-        self.ldo_on(mic_chip);
-        Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
-        {
-            let mut mbk = self.chip(mic_chip);
-            mbk.wake();
-            mbk.write(bk4829::reg::POWER, 0);
-            mbk.af_out(AfOut::Normal);
-            mbk.af_gain(47, 15); // 0xB3FF (+8 dB boost for the small idle-codec mic level at PA2)
-            mbk.mic_gain(0x3F);  // full mic sensitivity (31.5 dB)
-            mbk.write(bk4829::reg::POWER, 0x0306);
+        if !mic_off {
+            self.ldo_on(mic_chip);
+            Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
+            {
+                let mut mbk = self.chip(mic_chip);
+                mbk.wake();
+                mbk.write(bk4829::reg::POWER, 0);
+                mbk.write(bk4829::reg::TONE, 0);
+                mbk.write(bk4829::reg::SUBTONE, 0);
+                mbk.af_out(if af_mute { AfOut::Mute } else { AfOut::Normal });
+                if af_hot {
+                    mbk.af_gain(47, 15); // 0xB3FF (+8 dB boost)
+                } else {
+                    mbk.af_gain(43, 15); // 0xB2BF (stock clean AF gain)
+                }
+                mbk.mic_gain(0x3F); // full mic sensitivity (31.5 dB)
+                mbk.write(bk4829::reg::POWER, 0x0306);
+            }
+        }
+        if inj_hz_10 > 0 {
+            let lvl = (flags_lvl & 0x0F).clamp(1, 11);
+            crate::hal::tone::start_keep_ch2(inj_hz_10 as u32 * 10, lvl);
+            crate::hal::audio::MIC_INJECT.output(true, crate::hal::gpio::Mode::OutPp);
+        } else {
+            crate::hal::audio::MIC_INJECT.write(false);
         }
         self.chip(tx_chip).af_out(AfOut::Mute);
         crate::hal::adc::init();
@@ -867,11 +891,11 @@ impl Radio {
             self.aux_dig_tx_finish(false).await;
             return;
         }
-        let Some((len, param, lsb)) = crate::chan::AUX_DIG_BUF.lock(|b| {
+        let Some((len, param, lsb, inj_hz_10, flags_lvl)) = crate::chan::AUX_DIG_BUF.lock(|b| {
             let mut g = b.borrow_mut();
             if g.ready {
                 g.ready = false;
-                Some((g.len, g.param, g.data[0] != 0))
+                Some((g.len, g.param, g.data[0] != 0, g.data[3], g.data[4]))
             } else {
                 None
             }
@@ -955,7 +979,7 @@ impl Radio {
             }
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, false);
             if polar_mic {
-                self.start_polar_mic_codec(n).await;
+                self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
             }
             self.aux_dig_live_start(n, mode, eff_m0, 0, true, len, param, saved);
             return;
@@ -987,7 +1011,7 @@ impl Radio {
         let narrow = self.tx.narrow;
         let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, narrow);
         if polar_mic {
-            self.start_polar_mic_codec(n).await;
+            self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
         }
         self.aux_dig_live_start(n, mode, eff_m0, pa, false, len, param, saved);
     }
@@ -996,6 +1020,10 @@ impl Radio {
     pub(super) async fn aux_dig_tx_finish(&mut self, completed: bool) {
         let Some(flea) = self.aux_dig_active_flea() else { return };
         crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
+        crate::hal::audio::MIC_INJECT.write(false);
+        if crate::hal::tone::playing() {
+            crate::hal::tone::stop_keep_ch2();
+        }
         crate::hal::pa::zero();
         self.afsk_bk_stop();
         if !flea && self.path.keyed().is_some() {

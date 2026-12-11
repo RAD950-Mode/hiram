@@ -450,17 +450,25 @@ pub struct PolarMicFrontEnd {
     gate: u8,
     /// Fast-attack / slow-release smoothed envelope (`Q8` of `0..=255`) for clean PA bias gating.
     env_q8: u16,
+    raw_min: u16,
+    raw_max: u16,
 }
 
 impl PolarMicFrontEnd {
     pub const fn new(gain: u8, gate: u8) -> Self {
         let g = if gain == 0 { 10 } else if gain > 32 { 32 } else { gain };
-        Self { dc_q8: 2048 << 8, seeded: false, gain: g as i32, gate, env_q8: 0 }
+        Self { dc_q8: 2048 << 8, seeded: false, gain: g as i32, gate, env_q8: 0, raw_min: 4095, raw_max: 0 }
     }
 
     /// Convert one 12-bit `PA2` ADC sample (`0..=4095`) into DC-removed, gain-scaled signed `i16` PCM.
     #[inline]
     pub fn sample_pcm(&mut self, raw12: u16) -> i16 {
+        if raw12 < self.raw_min {
+            self.raw_min = raw12;
+        }
+        if raw12 > self.raw_max {
+            self.raw_max = raw12;
+        }
         let x_q8 = (raw12 as i32) << 8;
         if !self.seeded {
             self.dc_q8 = x_q8;
@@ -502,6 +510,15 @@ impl PolarMicFrontEnd {
     #[inline]
     pub const fn level(&self) -> u8 {
         (self.env_q8 >> 8) as u8
+    }
+
+    /// Read and reset the observed 12-bit `PA2` peak-to-peak ADC swing (`0..=4095`) for bench diagnostics.
+    #[inline]
+    pub fn take_swing(&mut self) -> u16 {
+        let s = self.raw_max.saturating_sub(self.raw_min);
+        self.raw_min = 4095;
+        self.raw_max = 0;
+        s
     }
 }
 

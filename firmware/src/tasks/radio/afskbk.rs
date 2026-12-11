@@ -457,7 +457,13 @@ impl Radio {
                                     run.writes += 1;
                                 }
                                 if !*flea {
-                                    let pa = ((*base_pa as u16 * env as u16 + 127) / 255) as u8;
+                                    let pa = if env <= 8 || *base_pa == 0 {
+                                        0
+                                    } else {
+                                        let floor = ((*base_pa as u16) * 35 / 100) as u8;
+                                        let span = (*base_pa).saturating_sub(floor) as u16;
+                                        (floor as u16 + (span * env as u16 + 127) / 255).min(*base_pa as u16) as u8
+                                    };
                                     if pa != *last_pa {
                                         *last_pa = pa;
                                         if pa == 0 {
@@ -544,7 +550,13 @@ impl Radio {
                                     run.writes += 1;
                                 }
                                 if !*flea {
-                                    let pa = ((*base_pa as u16 * env as u16 + 127) / 255) as u8;
+                                    let pa = if env <= 8 || *base_pa == 0 {
+                                        0
+                                    } else {
+                                        let floor = ((*base_pa as u16) * 35 / 100) as u8;
+                                        let span = (*base_pa).saturating_sub(floor) as u16;
+                                        (floor as u16 + (span * env as u16 + 127) / 255).min(*base_pa as u16) as u8
+                                    };
                                     if pa != *last_pa {
                                         *last_pa = pa;
                                         if pa == 0 {
@@ -589,6 +601,10 @@ impl Radio {
                                 }
                                 if (step & 127) == 0 {
                                     self.live.tx.mic = self.tx.polar_mic.level() >> 1;
+                                }
+                                if (step & 255) == 255 {
+                                    let sw = self.tx.polar_mic.take_swing();
+                                    crate::chan::TONE_CAL_LIVE_DHZ.store(sw, Relaxed);
                                 }
                             } else {
                                 finished = true;
