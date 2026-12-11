@@ -343,6 +343,7 @@ fn keyed_remote_mode(app: &App, live: &LiveAll, l: &mut Line) {
         Mode::Sat => b"sat",
         Mode::Rad950 => b"rad950",
         Mode::Rtcw => b"rtcw",
+        Mode::Rtssb => b"rtssb",
         Mode::Acars => b"acars",
         Mode::Rfi => b"rfi",
     });
@@ -837,6 +838,28 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                     r.meter.wpm_est,
                     r.meter.tune_err
                 );
+            }
+        }
+        Screen::Rtssb(_) => {
+            let r = &app.rtssb;
+            if let Some(l) = d.ln() {
+                let _ = ufmt::uwrite!(
+                    l,
+                    "rtssb freq10={} sb={} bw={} cessb={} pwr={} mic={} gate={} tx={}",
+                    r.freq10,
+                    if r.lsb { "LSB" } else { "USB" },
+                    r.bw_idx,
+                    r.cessb as u8,
+                    r.tx_power,
+                    r.mic_gain,
+                    r.gate,
+                    r.tx_active as u8
+                );
+            }
+        }
+        Screen::HiramHub(h) => {
+            if let Some(l) = d.ln() {
+                let _ = ufmt::uwrite!(l, "hiram_hub sel={}", h.sel);
             }
         }
         #[cfg(not(target_os = "none"))]
@@ -1933,6 +1956,8 @@ pub fn id(s: Screen) -> &'static str {
         Screen::Rtcw(_) => "rtcw",
         Screen::Rfi(_) => "rfi",
         Screen::Phased(_) => "Phased",
+        Screen::Rtssb(_) => "rtssb",
+        Screen::HiramHub(_) => "HiramHub",
     }
 }
 

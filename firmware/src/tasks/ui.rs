@@ -1157,6 +1157,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     // Radio-wide state for the status bar and Status page; GPS, battery and the link fill it in later.
     let UiState { dev, live, logged, gps } = init_ui_state();
     setup_ui_boot(&mut app, store, dev, flash, ssb_ok, checks_failed, menu_held, key_seen);
+    app.start_hiram_hub();
     // SELF-9.1: the idle time counted by the thread executor's sleep, and when it was last read.
     let mut idle_mark = (crate::IDLE_US.load(Relaxed), Instant::now());
     // SELF-9.3: the same at 24 MHz: its sleep's mark, the time at 24 MHz this window, and when the speed last changed
@@ -1623,8 +1624,8 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         let now = now_ms();
         lpm_since = if app.low_power() { Some(lpm_since.unwrap_or(now)) } else { None };
         let since_input = now.wrapping_sub(app.last_input());
-        // RAD950 and RTCW run real-time HF DSP + waterfalls; never throttle to 24 MHz while open.
-        let hf_dsp_on = app.rad950_open() || app.rtcw_open();
+        // RAD950, RTCW, and RTSSB run real-time HF DSP + waterfalls; never throttle to 24 MHz while open.
+        let hf_dsp_on = app.rad950_open() || app.rtcw_open() || app.rtssb_open();
         let lpm_wait = if hf_dsp_on {
             None
         } else {
@@ -1734,6 +1735,8 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         }
         if app.rtcw_open() {
             period = period.min(2);
+        } else if app.rtssb_open() {
+            period = period.min(40);
         }
         if leds.next_ms != 0 {
             period = period.min(leds.next_ms as u64);
@@ -2722,8 +2725,17 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
 
     static LAST_MS: AtomicU32 = AtomicU32::new(0);
     static SIDETONE_ON: AtomicBool = AtomicBool::new(false);
+    static SSB_CAL_ON: AtomicBool = AtomicBool::new(false);
 
-    let open = app.rtcw_open();
+    // Always drain RTSSB Polar EER TX start/stop requests (even on immediate screen exit).
+    #[cfg(feature = "tx")]
+    if let Some(req) = app.take_rtssb_tx_req() {
+        stage_aux_dig_tx(app, req);
+    }
+
+    let cw_open = app.rtcw_open();
+    let ssb_open = app.rtssb_open();
+    let open = cw_open || ssb_open;
     if open != *dec_on {
         if open {
             crate::hal::clock::AUDIO_RAISES.store(!app.settings().mcu_fixed, Relaxed);
@@ -2732,6 +2744,7 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
             }
             LAST_MS.store(Instant::now().as_millis() as u32, Relaxed);
         } else {
+            SSB_CAL_ON.store(false, Relaxed);
             crate::chan::RTCW_KEY_DOWN.store(false, Relaxed);
             app.rtcw.bt_dit = false;
             app.rtcw.bt_dah = false;
@@ -2752,6 +2765,40 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         }
     }
     if !open {
+        return;
+    }
+
+    // RTSSB PA-off leakage self-cal handoff (`9: Self-Cal` -> ToneCal -> HfSelfCal -> retune -> Cw panafall).
+    if ssb_open && !cw_open {
+        #[cfg(feature = "tx")]
+        if let Some(cal_freq) = app.rtssb_take_self_cal() {
+            if crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::ToneCal)).is_ok() {
+                SSB_CAL_ON.store(true, Relaxed);
+                let region = app.settings().region;
+                let extend = app.settings().extend_tx;
+                let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: cal_freq, region, extend, confirmed: false });
+                let _ = crate::chan::RADIO.try_send(RadioCmd::HfSelfCal { freq: cal_freq });
+            }
+        }
+        if SSB_CAL_ON.load(Relaxed) {
+            if let Some(cal_ok) = crate::chan::HF_CAL_DONE.try_take() {
+                if cal_ok {
+                    let _ = crate::chan::DSP.try_send(DspCmd::ToneCalFinish);
+                } else {
+                    SSB_CAL_ON.store(false, Relaxed);
+                    let _ = crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::Cw));
+                    app.rtssb_on_self_cal(None);
+                }
+            }
+            if let Some(res) = crate::chan::TONE_CAL_DONE.try_take() {
+                SSB_CAL_ON.store(false, Relaxed);
+                let _ = crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::Cw));
+                app.rtssb_on_self_cal(res);
+            }
+        }
+        if let Some(wf_col) = crate::chan::RAD950_WF.try_take() {
+            app.rtcw.push_wf(wf_col, app.rtssb.tx_active);
+        }
         return;
     }
 

@@ -1273,6 +1273,10 @@ impl Rad950Scr {
         let mut retune = false;
         match k {
             Key::Exit => {
+                if self.sub == 1 {
+                    app.back();
+                    return;
+                }
                 app.screen = Screen::Rad950(Rad950Scr::OPERATE);
                 return;
             }
@@ -4753,6 +4757,10 @@ impl Rad950Scr {
                         h.abort_aux_tx();
                     }
                 }
+                if self.sub == 1 {
+                    app.back();
+                    return;
+                }
                 app.screen = Screen::Rad950(Rad950Scr { page: PAGE_OPERATE_MENU, sel: 0, top: 0, field: 0, sub: 0 });
                 return;
             }
@@ -4905,6 +4913,10 @@ impl Rad950Scr {
                     let dial = h.active_dial();
                     let corr = h.profile.effective_rx_corr_hz(dial);
                     app.out.push(RadioCmd::Rad950Rx { dial, rx_corr_hz: corr, on: true });
+                }
+                if self.sub == 1 {
+                    app.back();
+                    return;
                 }
                 app.screen = Screen::Rad950(Rad950Scr { page: PAGE_OPERATE_MENU, sel: 0, top: 0, field: 0, sub: 0 });
             }

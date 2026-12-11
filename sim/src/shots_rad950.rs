@@ -555,4 +555,61 @@ pub fn run(scale: u32) {
     app.phased.bfo_stat = [1, 0, 1, 0xCE, 0xFF, 0xB8, 0xFF]; // active, RX#0, BFO#1
     render_now(&mut app, &mut fb, &mut radio, &mut t);
     crate::save(&fb, "hiram-phased", scale);
+
+    // 15i. Hiram Hub startup launcher screen
+    app.open(ferrite_app::screens::nav::Dest::HiramHub);
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-hub", scale);
+
+    // 15j. RTSSB ("Radtel SSB") Operate screen on 10m 28.400 MHz USB with live voice panafall
+    press(&mut app, Key::Digit(1), &mut t); // 1 -> RTSSB Voice
+    // Fill realistic SSB voice formants (300–2,700 Hz) across the 36-row panafall
+    for row in 0..36usize {
+        let mut col = [0u8; 12];
+        for b in 0..24usize {
+            let v: u8 = if b >= 2 && b <= 20 {
+                let formant = ((row * 5 + b * 7) % 9) as u8;
+                let base = if (3..=6).contains(&b) || (10..=14).contains(&b) { 7 } else { 4 };
+                (base + formant).min(15)
+            } else {
+                ((row + b) % 3) as u8
+            };
+            if b & 1 == 0 {
+                col[b >> 1] |= v << 4;
+            } else {
+                col[b >> 1] |= v & 0x0F;
+            }
+        }
+        app.rtcw.push_wf(col, false);
+    }
+    let mut dev_ssb = fake::device();
+    dev_ssb.clock_min = Some(19 * 60 + 24);
+    dev_ssb.tx_built = true;
+    let mut ssb_live = radio.live;
+    ssb_live.mode = ferrite_core::msg::ModeLive::Rtcw {
+        rx_ready: true,
+        tx_active: false,
+        rssi: -86,
+        loading: 255,
+    };
+    app.render(&mut fb, &ssb_live, &dev_ssb, &store);
+    crate::save(&fb, "hiram-rtssb", scale);
+
+    // 15k. RTSSB live Polar EER CESSB+ TX screen (PTT held, live mic meter + red TX banner)
+    app.rtssb.tx_active = true;
+    ssb_live.tx.mic = 178;
+    ssb_live.mode = ferrite_core::msg::ModeLive::Rtcw {
+        rx_ready: true,
+        tx_active: true,
+        rssi: -127,
+        loading: 255,
+    };
+    app.render(&mut fb, &ssb_live, &dev_ssb, &store);
+    crate::save(&fb, "hiram-rtssb-tx", scale);
+    app.rtssb.tx_active = false;
+
+    // 15l. RTSSB Settings page (MENU)
+    press(&mut app, Key::Menu, &mut t);
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-rtssb-settings", scale);
 }

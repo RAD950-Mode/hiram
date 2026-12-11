@@ -334,8 +334,10 @@ impl View for SatScr {
         let tx = s.page & TX;
         let mut pr = app.sat_data().prefs(s.sat);
         let ntp = app.sat_data().sat(s.sat).map_or(0, |x| x.ntp);
+        let linear = app.sat_data().sat(s.sat).is_some_and(|x| x.tp(pr.tp).is_some_and(|t| t.kind == ferrite_core::sat::Kind::Linear));
+        let lim = if linear { 3000i16 } else { 500i16 };
         match e.key {
-            Key::Left | Key::Right => pr.trim = (pr.trim + if e.key == Key::Right { 10 } else { -10 }).clamp(-500, 500),
+            Key::Left | Key::Right => pr.trim = (pr.trim + if e.key == Key::Right { 10 } else { -10 }).clamp(-lim, lim),
             Key::Digit(d @ 1..=5) if d <= ntp => pr.tp = d - 1,
             Key::Star => pr.hd = !pr.hd, // SAT-11: even keyed
             Key::Digit(0) => s.page = if s.page() == POINT { PASS } else { POINT } | tx,
@@ -501,7 +503,16 @@ pub(crate) fn opt_value(app: &App, sat: u8, i: u8, b: &mut Buf<16>) {
     match i {
         1 => b.set(if pr.uhf_only { b"70 cm only" } else { b"Both sides" }),
         2 => b.set([&b"Low"[..], b"Mid", b"High"][pr.power.min(2) as usize]),
-        3 => b.set(if pr.hd { b"Half" } else { b"Full" }),
+        3 => {
+            let linear = app.sat_data().sat(sat).is_some_and(|s| s.tp(pr.tp).is_some_and(|t| t.kind == ferrite_core::sat::Kind::Linear));
+            b.set(if linear {
+                if pr.hd { b"CW" } else { b"SSB" }
+            } else if pr.hd {
+                b"Half"
+            } else {
+                b"Full"
+            });
+        }
         4 => {
             let kind = app.sat_data().sat(sat).and_then(|s| s.tp(pr.tp).map(|t| t.kind.name())).unwrap_or("none");
             let _ = uwrite!(b, "{} {}", pr.tp + 1, kind);
@@ -966,7 +977,14 @@ fn pass_page(app: &mut App, lcd: &mut impl Panel, s: SatScr, live: &LiveAll) {
     if app.dirty(6, Mix::new().b(info.as_bytes()).n(pr.hd as u32 | (lvl as u32) << 1 | (pr.power as u32) << 3).n(age).get()) {
         ferrite_ui::canvas::banded(lcd, 0, 219, 240, 18, BG, |lcd| {
             let wd = lcd.text4(8, 232, info.as_bytes(), &UI_12, SUB, BG);
-            let mut x = lcd.text4(14 + wd, 232, if pr.hd { b"* HD" } else { b"* FD" }, &UI_12B, TEXT, BG) + 14 + wd;
+            let tag: &[u8] = if t.kind == ferrite_core::sat::Kind::Linear {
+                if pr.hd { b"* CW" } else { b"* SSB" }
+            } else if pr.hd {
+                b"* HD"
+            } else {
+                b"* FD"
+            };
+            let mut x = lcd.text4(14 + wd, 232, tag, &UI_12B, TEXT, BG) + 14 + wd;
             let mut a = Buf::<8>::new();
             let _ = uwrite!(a, "{} d", age);
             // SAT-22.1: hold 2's hint, the uplink power, when it fits before the age (a long mode line leaves it off)

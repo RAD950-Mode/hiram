@@ -26,6 +26,7 @@ pub(super) struct RtcwRun {
     pub bw_idx: u8,
     pub agc_idx: u8,
     pub nr_idx: u8,
+    pub lsb: bool,
     pub rx_ready: bool,
     pub tx_active: bool,
     pub pa_target: u8,
@@ -33,8 +34,8 @@ pub(super) struct RtcwRun {
 }
 
 impl Radio {
-    /// Enter, retune, or exit RTCW mode (`SI4732` below 30 MHz; Dual-BK4829 Internal BFO at `>= 30 MHz`).
-    pub(super) async fn rtcw_rx(&mut self, dial: Freq10, rx_corr_hz: i16, bw_idx: u8, agc_idx: u8, nr_idx: u8, on: bool) {
+    /// Enter, retune, or exit RTCW/RTSSB mode (`SI4732` below 30 MHz; Dual-BK4829 Internal BFO at `>= 30 MHz`).
+    pub(super) async fn rtcw_rx(&mut self, dial: Freq10, rx_corr_hz: i16, bw_idx: u8, agc_idx: u8, nr_idx: u8, lsb: bool, on: bool) {
         self.seek_cancel();
         #[cfg(feature = "tx")]
         if self.rtcw.is_some_and(|r| r.tx_active) {
@@ -62,17 +63,19 @@ impl Radio {
             if self.si.mode().is_some() {
                 let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
             }
-            // Place BFO at `dial` (`tx_freq - pitch_hz`) and AM passband center at `dial + 1,500 Hz`
-            // so the full 0–3.0 kHz panafall & CW pitch beat cleanly into `PA2` + speaker.
-            let rx_freq = dial.saturating_add(150);
+            // Place BFO at `dial` (`-1500 Hz` below AM center for USB, `+1500 Hz` above AM center for LSB)
+            // so the full 0–3.0 kHz panafall & voice/CW passband beat cleanly into `PA2` + speaker.
+            let rx_freq = if lsb { dial.saturating_sub(150) } else { dial.saturating_add(150) };
+            let off_hz = if lsb { 1500i16 } else { -1500i16 };
             let reg36 = super::rad950::default_bfo_reg36(rx_freq);
-            let ok = self.bfo_on(rx_freq, -1500, reg36, true).await;
+            let ok = self.bfo_on(rx_freq, off_hz, reg36, true).await;
             self.rtcw = Some(RtcwRun {
                 dial,
                 rx_corr_hz: 0,
                 bw_idx,
                 agc_idx,
                 nr_idx,
+                lsb,
                 rx_ready: ok.is_ok(),
                 tx_active: false,
                 pa_target: 0,
@@ -91,7 +94,7 @@ impl Radio {
         let mut s = Steps::default();
         let _ = self.path.rx(Rx::Si, Cause::HfReceiver, now_ms() as u32, &mut s);
         self.run(&s).await;
-        let ok = self.si_ssb_rtcw(dial, rx_corr_hz, bw_idx, agc_idx, nr_idx).await;
+        let ok = self.si_ssb_rtcw(dial, rx_corr_hz, bw_idx, agc_idx, nr_idx, lsb).await;
         if ok.is_ok() {
             speaker(true);
         }
@@ -101,6 +104,7 @@ impl Radio {
             bw_idx,
             agc_idx,
             nr_idx,
+            lsb,
             rx_ready: ok.is_ok(),
             tx_active: false,
             pa_target: 0,
@@ -109,13 +113,14 @@ impl Radio {
         self.rtcw_poll();
     }
 
-    async fn si_ssb_rtcw(&mut self, dial: Freq10, rx_corr_hz: i16, bw_idx: u8, agc_idx: u8, nr_idx: u8) -> Result<(), si4732::Error> {
+    async fn si_ssb_rtcw(&mut self, dial: Freq10, rx_corr_hz: i16, bw_idx: u8, agc_idx: u8, nr_idx: u8, lsb: bool) -> Result<(), si4732::Error> {
         use si4732::prop;
-        let (khz, _usb, base_bfo) = ferrite_core::ssb::tune(dial, true, false);
+        let usb = !lsb;
+        let (khz, _usb, base_bfo) = ferrite_core::ssb::tune(dial, usb, false);
         let bfo = (base_bfo as i32 + rx_corr_hz as i32).clamp(-16_000, 16_000) as i16;
         self.si_ssb_power_up(dial, true).await?;
         let d = &mut BusyDelay;
-        // CW AGC speed: 0 = FAST, 1 = MED, 2 = SLOW
+        // CW/SSB AGC speed: 0 = FAST, 1 = MED, 2 = SLOW
         let (avc_div, avc_gain) = match agc_idx {
             0 => (0u8, 0x7800u16), // FAST
             1 => (1u8, 0x5800u16), // MED
@@ -142,8 +147,8 @@ impl Radio {
         self.si.agc(SiOpts::agc_index(self.si_opts.am_agc, 37), d)?;
         self.si.volume(SI_VOLUME, d)?;
         self.si.mute(false, d)?;
-        if self.ssb_at != Some((khz, true)) {
-            self.si.tune_start(khz, Sideband::Usb, d)?;
+        if self.ssb_at != Some((khz, usb)) {
+            self.si.tune_start(khz, if usb { Sideband::Usb } else { Sideband::Lsb }, d)?;
             let t0 = now_ms();
             while self.si.tune_poll(d)?.is_none() {
                 if now_ms() - t0 > SI_TUNE_MAX_MS {
@@ -151,7 +156,7 @@ impl Radio {
                 }
                 Timer::after_millis(10).await;
             }
-            self.ssb_at = Some((khz, true));
+            self.ssb_at = Some((khz, usb));
         }
         self.si.bfo(bfo, d)
     }
@@ -188,7 +193,7 @@ impl Radio {
     #[cfg(feature = "tx")]
     pub(super) fn rtcw_step_key(&mut self) {
         let Some(r) = self.rtcw.as_mut() else { return };
-        if !r.tx_active {
+        if !r.tx_active || r.pa_target == 0 {
             return;
         }
         let key_down = crate::chan::RTCW_KEY_DOWN.load(core::sync::atomic::Ordering::Relaxed);
@@ -343,12 +348,13 @@ impl Radio {
         self.rtcw_poll();
     }
 
-    async fn rtcw_restore_rx(&mut self) {
+    pub(super) async fn rtcw_restore_rx(&mut self) {
         let Some(run) = self.rtcw else { return };
         if run.dial >= mhz(30) {
-            let rx_freq = run.dial.saturating_add(150);
+            let rx_freq = if run.lsb { run.dial.saturating_sub(150) } else { run.dial.saturating_add(150) };
+            let off_hz = if run.lsb { 1500i16 } else { -1500i16 };
             let reg36 = super::rad950::default_bfo_reg36(rx_freq);
-            let _ = self.bfo_on(rx_freq, -1500, reg36, true).await;
+            let _ = self.bfo_on(rx_freq, off_hz, reg36, true).await;
             return;
         }
         let mut s = Steps::default();
@@ -362,7 +368,7 @@ impl Radio {
             let _ = self.si.volume(SI_VOLUME, d);
             let _ = self.si.mute(false, d);
         } else {
-            let _ = self.si_ssb_rtcw(run.dial, run.rx_corr_hz, run.bw_idx, run.agc_idx, run.nr_idx).await;
+            let _ = self.si_ssb_rtcw(run.dial, run.rx_corr_hz, run.bw_idx, run.agc_idx, run.nr_idx, run.lsb).await;
         }
         speaker(true);
     }

@@ -644,6 +644,11 @@ impl View for Home {
             // HOME-17: hold \* is the quick menu (reverse is its PTT A); not while the active slot scans (KEY-18)
             (Key::Star, Long) if app.scan_mask & 1 << app.active != 0 => {}
             (Key::Star, Long) => super::qmenu::open(app),
+            (Key::Exit, Short) if app.hiram_boot || app.back.iter().flatten().any(|s| matches!(s, Screen::HiramHub(_))) => {
+                app.screen = Screen::HiramHub(super::hiram::HiramHubScr::default());
+                app.back = [None; crate::BACK_DEPTH];
+                app.reconcile_mode();
+            }
             (Key::Digit(d), Short) => app.open(Dest::Entry(d)), // NAV-4, VFO-11
             // HOME-8: the shortcut runs at the long press, a popup names it (KEY-11).
             (Key::Digit(d), Long) => super::nav::hold_digit(app, d, store),

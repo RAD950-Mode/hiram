@@ -1686,7 +1686,7 @@ fn stops(m: Mode, c: &RadioCmd) -> bool {
         Mode::Xb => matches!(c, RadioCmd::Crossband(None)),
         Mode::Sat => matches!(c, RadioCmd::SatRx(0)),
         Mode::Rad950 => matches!(c, RadioCmd::Rad950Rx { on: false, .. }),
-        Mode::Rtcw => matches!(c, RadioCmd::RtcwRx { bw_on: 0, .. }),
+        Mode::Rtcw | Mode::Rtssb => matches!(c, RadioCmd::RtcwRx { bw_on: 0, .. }),
         Mode::Acars => matches!(c, RadioCmd::AcarsRx(0)),
         Mode::Off => false,
     }
@@ -1715,6 +1715,7 @@ fn start(t: &mut T, m: Mode) {
         Mode::Sat => t.open(Dest::Satellites),
         Mode::Rad950 => t.open(Dest::Rad950),
         Mode::Rtcw => t.open(Dest::Rtcw),
+        Mode::Rtssb => t.open(Dest::Rtssb),
         Mode::Acars => t.open(Dest::Acars),
         Mode::Rfi => t.open(Dest::RfiHunter),
         Mode::Off => {}
@@ -2014,7 +2015,7 @@ fn random_use_keeps_modes_in_step() {
             Mode::Xb => Some(Kind::Xb),
             Mode::Sat => Some(Kind::Sat),
             Mode::Rad950 => Some(Kind::Rad950),
-            Mode::Rtcw => Some(Kind::Rtcw),
+            Mode::Rtcw | Mode::Rtssb => Some(Kind::Rtcw),
             Mode::Acars => Some(Kind::Acars),
         }
     }

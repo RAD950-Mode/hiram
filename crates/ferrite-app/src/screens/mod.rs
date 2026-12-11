@@ -89,6 +89,8 @@ pub mod autoreply;
 pub mod sat;
 pub mod rad950;
 pub mod rtcw;
+pub mod rtssb;
+pub mod hiram;
 pub mod acars;
 pub mod rfi;
 pub mod phased;
@@ -198,6 +200,10 @@ pub enum Screen {
     Rfi(rfi::RfiScr),
     /// Phased-Array Receiver Node mode (MENU 0 3 11).
     Phased(phased::PhasedScr),
+    /// RTSSB ("Radtel SSB") HF/VHF/UHF SSB transceiver mode (MENU 0 3 12).
+    Rtssb(rtssb::RtssbScr),
+    /// Hiram Hub single-screen startup launcher (MENU 0 3 13).
+    HiramHub(hiram::HiramHubScr),
 }
 
 /// Runs `$e` with `$s` bound to the screen's state: the one place that lists every variant.
@@ -272,6 +278,8 @@ macro_rules! each {
             Screen::Rtcw($s) => $e,
             Screen::Rfi($s) => $e,
             Screen::Phased($s) => $e,
+            Screen::Rtssb($s) => $e,
+            Screen::HiramHub($s) => $e,
         }
     };
 }

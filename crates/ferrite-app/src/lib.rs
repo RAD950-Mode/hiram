@@ -51,6 +51,7 @@ pub mod ft8;
 pub mod wspr;
 pub mod cat;
 pub mod rtcw;
+pub mod rtssb;
 pub mod rfi;
 pub mod world_map;
 pub mod sstv;
@@ -517,6 +518,10 @@ pub struct App {
     rad950d: Option<&'static mut rad950::Rad950Host>,
     /// RTCW ("Radtel CW") runtime state (VFO, iambic keyer, RX/TX buffers, paddle state).
     pub rtcw: rtcw::RtcwHost,
+    /// RTSSB ("Radtel SSB") runtime state (VFO, sideband, passband, CESSB+ Polar EER TX).
+    pub rtssb: rtssb::RtssbState,
+    /// True on ARM firmware builds that boot into `Screen::HiramHub` (keeps host tests on `Screen::Home`).
+    pub hiram_boot: bool,
     /// HF/VHF RFI Hunter runtime state (platform-owned static host, 0 B stack).
     pub(crate) rfid: Option<&'static mut rfi::RfiHost>,
     /// Phased-array receiver node screen telemetry (`MENU 0 3 11` / `PHASED_IQ`).
@@ -644,6 +649,8 @@ impl App {
             sat: sat::SatUi::new(),
             rad950d: None,
             rtcw: rtcw::RtcwHost::new(),
+            rtssb: rtssb::RtssbState::new(),
+            hiram_boot: false,
             rfid: None,
             phased: screens::phased::PhasedState::default(),
             sstv: sstv::SstvState::default(),
@@ -774,6 +781,8 @@ impl App {
             addr_of_mut!((*dst).sat).write(sat::SatUi::new());
             addr_of_mut!((*dst).rad950d).write(None);
             addr_of_mut!((*dst).rtcw).write(rtcw::RtcwHost::new());
+            addr_of_mut!((*dst).rtssb).write(rtssb::RtssbState::new());
+            addr_of_mut!((*dst).hiram_boot).write(false);
             addr_of_mut!((*dst).rfid).write(None);
             addr_of_mut!((*dst).phased).write(screens::phased::PhasedState::default());
             addr_of_mut!((*dst).sstv).write(sstv::SstvState::default());

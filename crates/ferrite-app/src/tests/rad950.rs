@@ -917,3 +917,55 @@ fn ft8_ux_audit_screens_hints_guards_and_panafall() {
     t.render(&mut fb);
     dump("06_distress_sos.ppm", &fb);
 }
+
+#[test]
+fn hiram_hub_one_tap_navigation_and_rtssb_ptt() {
+    use crate::screens::nav::Dest;
+    let mut t = T::new();
+    let host = std::boxed::Box::leak(std::boxed::Box::new(crate::rad950::Rad950Host::new()));
+    t.app.rad950_attach(host);
+    t.app.start_hiram_hub();
+    assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
+
+    // 1 -> RTSSB Voice
+    t.tap(Key::Digit(1));
+    assert!(matches!(t.app.screen(), Screen::Rtssb(_)));
+    t.knob(2); // +2 kHz on 10m
+    assert_eq!(t.app.rtssb.freq10, 2_840_200);
+    // PTT down stages Live Mic CESSB+ Polar SSB TX; release stages stop
+    t.app.rtssb_ptt(true);
+    let req = t.app.take_rtssb_tx_req().expect("TX start req");
+    assert_eq!(req.mode, 6);
+    assert_eq!(req.freq_hz, 28_402_000);
+    assert_eq!(req.text[0], 0); // USB
+    assert_eq!(req.text[4], 4); // CESSB+ ON
+    t.app.rtssb_ptt(false);
+    let stop = t.app.take_rtssb_tx_req().expect("TX stop req");
+    assert_eq!(stop.freq_hz, 0);
+    // EXIT -> back to Hiram Hub
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
+
+    // 4 -> JS8Call direct launch, EXIT -> back to Hiram Hub
+    t.tap(Key::Digit(4));
+    assert!(matches!(t.app.screen(), Screen::Rad950(_)));
+    assert!(t.app.rad950_js8_mode());
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
+
+    // 7 -> Aux Digital TX direct launch, 1-tap EXIT -> straight back to Hiram Hub
+    t.tap(Key::Digit(7));
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == crate::screens::rad950::PAGE_AUX_TX));
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
+
+    // 0 -> Standard Ferrite Home, EXIT -> straight back to Hiram Hub (hiram_boot = true)
+    t.tap(Key::Digit(0));
+    assert!(matches!(t.app.screen(), Screen::Home));
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
+
+    // MENU 0 3 12 destination opens RTSSB cleanly
+    t.open(Dest::Rtssb);
+    assert!(matches!(t.app.screen(), Screen::Rtssb(_)));
+}

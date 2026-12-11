@@ -435,13 +435,16 @@ impl Radio {
     /// Pre-Align on 17m-10m) measures exact BFO offset and `REG_40` deviation slope.
     pub(super) async fn hf_self_cal(&mut self, freq: Freq10) {
         let in_rad = self.rad950.is_some_and(|r| !r.tx_active && r.rx_ready);
+        let in_rtcw = self.rtcw.is_some_and(|r| !r.tx_active && r.rx_ready && r.dial < mhz(30));
         let in_hf_si = self.hf.is_some_and(|h| h.si) && self.path.keyed().is_none();
-        if !in_rad && !in_hf_si {
+        if !in_rad && !in_rtcw && !in_hf_si {
             crate::chan::HF_CAL_DONE.signal(false);
             return;
         }
         let spk_restore = if let Some(r) = self.rad950 {
             r.spk_monitor && r.rx_ready && !self.muted
+        } else if in_rtcw {
+            !self.muted
         } else {
             !self.muted && !self.hf_spk_muted
         };
@@ -473,7 +476,7 @@ impl Radio {
         self.chip(n).write(0x51, 0);
         // Phase 1 (650 ms): pure unmodulated carrier -> measures exact RX/TX BFO offset (`f0`)
         Timer::after_millis(650).await;
-        if in_rad {
+        if in_rad || in_rtcw {
             // Phase 2 (450 ms) + Phase 3 (450 ms): CDCSS gain 64 at m=0 then m=200 -> self-calibrates
             // this radio's exact BK4829 `REG_40` deviation slope (`Hz/LSB`) in the same single sweep!
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), 0, narrow);
@@ -487,6 +490,8 @@ impl Radio {
         speaker(spk_restore);
         if in_rad {
             self.rad950_poll();
+        } else if in_rtcw {
+            self.rtcw_poll();
         }
         crate::chan::HF_CAL_DONE.signal(true);
         log(b"hf self-cal pa-off done", 0);
@@ -755,8 +760,9 @@ impl Radio {
         if self.bfo.is_some() {
             self.bfo_stop_sync();
         }
-        if self.rad950.is_some() {
+        if self.rad950.is_some() || self.rtcw.is_some() {
             let _ = self.si.mute(true, &mut BusyDelay);
+            let _ = self.si.volume(0, &mut BusyDelay);
         } else if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
             let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
         }
@@ -840,7 +846,7 @@ impl Radio {
     /// keeps `AF_OUT = Mute` and `DAC2 = 0 V` until speech opens the Polar EER SSB noise gate.
     /// When `inj_hz_10 > 0`, also drives `DAC1` (`PA4`) at `inj_hz_10 * 10 Hz` onto the shared mic line
     /// via `PC12 = 1` for zero-cable internal electrical loopback testing.
-    async fn start_polar_mic_codec(&mut self, tx_chip: u8, inj_hz_10: u8, flags_lvl: u8) {
+    pub(super) async fn start_polar_mic_codec(&mut self, tx_chip: u8, inj_hz_10: u8, flags_lvl: u8) {
         crate::hal::pa::zero();
         self.mic_route();
         // Ensure internal mic is NEVER silenced by PB8 (`AMP_EN[0]`) when keyed over USB or via `key_bk_data`!
@@ -922,8 +928,9 @@ impl Radio {
         if self.bfo.is_some() {
             self.bfo_stop_sync();
         }
-        if self.rad950.is_some() {
+        if self.rad950.is_some() || self.rtcw.is_some() {
             let _ = self.si.mute(true, &mut BusyDelay);
+            let _ = self.si.volume(0, &mut BusyDelay);
         } else if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
             let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
         }
@@ -983,21 +990,36 @@ impl Radio {
                 self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
             }
             self.aux_dig_live_start(n, mode, eff_m0, 0, true, len, param, saved);
+            if let Some(r) = self.rtcw.as_mut() {
+                r.tx_active = true;
+                r.pa_target = 0;
+                self.rtcw_poll();
+            }
             return;
         }
 
         if let Some(c) = crate::chan::TX_CAL.try_take() {
             (self.tx.cal, self.tx.gauge) = c;
         }
-        let Some((plan_f, region, extend, _)) = self.tx.plan.take() else { return };
+        let Some((plan_f, region, extend, _)) = self.tx.plan.take() else {
+            if self.rtcw.is_some() {
+                self.rtcw_restore_rx().await;
+            }
+            return;
+        };
         let f = (if plan_f != 0 { plan_f } else { freq }).saturating_sub(shift_10hz);
         if !self.ptt_seen_released() {
+            if self.rtcw.is_some() {
+                self.rtcw_restore_rx().await;
+            }
             return;
         }
         let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
             if self.rad950.is_some() {
                 crate::chan::RAD950_TX_DONE.signal(6);
                 crate::chan::TERM_WAKE.signal(());
+            } else if self.rtcw.is_some() {
+                self.rtcw_restore_rx().await;
             }
             return;
         };
@@ -1006,6 +1028,8 @@ impl Radio {
                 self.rad950_restore_rx().await;
                 crate::chan::RAD950_TX_DONE.signal(code);
                 crate::chan::TERM_WAKE.signal(());
+            } else if self.rtcw.is_some() {
+                self.rtcw_restore_rx().await;
             }
             return;
         }
@@ -1015,6 +1039,11 @@ impl Radio {
             self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
         }
         self.aux_dig_live_start(n, mode, eff_m0, pa, false, len, param, saved);
+        if let Some(r) = self.rtcw.as_mut() {
+            r.tx_active = true;
+            r.pa_target = 0;
+            self.rtcw_poll();
+        }
     }
 
     /// Cleanly finish or abort an active `AuxDigTx` burst (`TMR5` stop, `DAC2 = 0`, chip/path release).
@@ -1056,6 +1085,11 @@ impl Radio {
             crate::chan::TERM_WAKE.signal(());
             self.rad950_restore_rx().await;
             self.rad950_poll();
+        } else if let Some(r) = self.rtcw.as_mut() {
+            r.tx_active = false;
+            r.pa_target = 0;
+            self.rtcw_restore_rx().await;
+            self.rtcw_poll();
         }
         log(if completed { b"aux dig tx done" } else { b"aux dig tx aborted" }, 0);
     }

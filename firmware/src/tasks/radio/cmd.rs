@@ -216,10 +216,11 @@ impl Radio {
             RadioCmd::Rad950Monitor(on) => self.rad950_monitor(on),
             RadioCmd::RtcwRx { dial, rx_corr_hz, bw_on } => {
                 if bw_on == 0 {
-                    self.rtcw_rx(dial, rx_corr_hz, 0, 0, 0, false).await
+                    self.rtcw_rx(dial, rx_corr_hz, 0, 0, 0, false, false).await
                 } else {
-                    let v = bw_on - 1;
-                    self.rtcw_rx(dial, rx_corr_hz, v % 6, (v / 6) % 3, (v / 18).min(3), true).await
+                    let lsb = (bw_on & 0x80) != 0;
+                    let v = (bw_on & 0x7F).saturating_sub(1);
+                    self.rtcw_rx(dial, rx_corr_hz, v % 6, (v / 6) % 3, (v / 18).min(3), lsb, true).await
                 }
             }
             #[cfg(feature = "tx")]

@@ -6,30 +6,57 @@ This manual covers all **Hiram** weak-signal, Polar SSB, satellite Doppler, iono
 
 ---
 
-## 1. Quick-Reference Cheat Sheet
+## 1. Hiram Hub — One-Tap Startup Launcher
 
-| Feature | How to Open on the Radio | Key Controls |
+On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-screen, zero-scroll launcher that puts every Hiram capability one keypress away while keeping **Standard Ferrite** (`0`) immediately accessible.
+
+| Key | Screen / Mode | Highlights |
 |---|---|---|
-| **RAD950 / FT8 / JS8 / WSPR** | `MENU` `0` `3` `8` | `7` / `#`→*Cycle mode* (`10s`→`60s`→`FT8`→`JS8`→`WSPR`), `8` Self-Cal, `1` CQ / Beacon, `OK` Answer, `*` Setup, `#` Menu |
-| **Live Mic Polar EER SSB (CESSB+)** | `MENU` `0` `3` `8` → `#` → **Aux Digital TX** (`Mode: Polar SSB`, `Msg: Live Mic USB/LSB`) | **Hold PTT** to talk (release to return to SSB RX); `◄`/`►` edit row, `▲`/`▼` move row, `2` Stop |
-| **FT4 / BPSK31 / FM-Hell / RTTY / QRSS** | `MENU` `0` `3` `8` → `#` → **Aux Digital TX** | `◄`/`►` pick Mode, Band, Message, Power, WSPR drift; `OK` or `1` Transmit, `2` Stop |
-| **Ionospheric Doppler / SID Monitor** | `MENU` `0` `3` `8` → `#` → **Iono Doppler** | `▲`/`▼` switch WWV/WWVH/CHU station, `1` Re-zero baseline, `SIDE1` Monitor audio |
-| **Satellite Mode (Sub-Hz TX Doppler)** | `MENU` `0` `3` `6` | `▲`/`▼` pick pass, `OK` open pass, `0` Pointing view, `PTT` transmit (smooth ±40 Hz Doppler) |
-| **Phased-Array Node (HF & 6m/2m/70cm BFO)** | `MENU` `0` `3` `11` *(or auto-opened by `hiram-phased`)* | `*` Mute/Unmute speaker, `SIDE1` Dim LCD, `BACK` Exit |
+| **`1`** | **RTSSB Voice** | Purpose-built HF/VHF/UHF SSB transceiver (VFO knob, passband panafall, W9GR CESSB+ Polar SSB PTT) |
+| **`2`** | **RTCW Morse** | Purpose-built CW transceiver (500 Hz–4 kHz panafall, iambic keyer, 24-bin CW Skimmer) |
+| **`3`** | **FT8 Digital** | 15 s 8-GFSK weak-signal QSOs on 17m–10m & 6m/2m/70cm (Dual-BK4829 BFO) |
+| **`4`** | **JS8Call** | Off-grid 15 s HF messaging & unattended gateway chat |
+| **`5`** | **WSPR Beacon** | 2-minute 100 mW global propagation beacon & DX spotter + PA thermal drift pre-comp |
+| **`6`** | **RAD950** | 10 s / 60 s weak-signal chat, worked-grid world map & QSO log |
+| **`7`** | **Digital TX** | FT4, Polar BPSK31, FM-Hell 105, RTTY 45.45, QRSS-3 & Polar SSB test profiles |
+| **`8`** | **Iono Doppler** | Live WWV/WWVH/CHU sub-Hz F2 Doppler & solar-flare SID strip chart |
+| **`9`** | **Satellites** | SGP4 pass predictor with FM full-duplex, **Linear SSB/CW**, & glitch-free sub-Hz Doppler |
+| **`0`** | **Std Ferrite** | Standard Ferrite Home (A/B/C VFOs, FM repeaters, APRS, channels, full `MENU 0`). Press **`EXIT`** on Home (or `MENU 0 3 13`) to return to Hiram Hub |
+| **`*`** | **Phased Node** | Multi-radio HF & 6m/2m/70cm BFO phased-array receiver node (`MENU 0 3 11`) |
+| **`#`** | **Setup / Cal** | Callsign, Maidenhead grid, GPS/WWV clock sync, & PA-off self-calibration |
+| **`V/M`** | **RFI Hunter** | HF/VHF noise floor sweep & harmonic foxhunt |
+
+> **Safe PTT on Hiram Hub:** Pressing PTT on the Hub screen never keys FM accidentally — it prompts you to press **`1`** for RTSSB or **`0`** for Standard Ferrite FM Home.
+
+![Hiram Hub Startup Launcher](manual-images/hiram-hub.png)
 
 ---
 
-## 2. Usability Map: Standalone Radio vs. Companion App
+## 2. Quick-Reference Cheat Sheet
+
+| Feature | Hub Key (or `MENU` Path) | Key Controls |
+|---|---|---|
+| **RTSSB Voice (Polar CESSB+ SSB)** | **`1`** *(or `MENU 0 3 12`)* | **Knob** VFO, `▲`/`▼` BW (`1.2–4.0 kHz`), `◄`/`►` RIT, `1` Band, `2` USB/LSB, `3` CESSB+, `4` AGC, `5` NR, `6` Power, `7` Mic, `8` Gate, `9` Self-Cal, `0` Step, **`MENU`** Settings, **Hold PTT** TX |
+| **RTCW Morse** | **`2`** *(or `MENU 0 3 9`)* | **Knob** VFO, `▲`/`▼` BW, `◄`/`►` Shift, `PF1`/`PF2` or K1 paddle, `V/M` Func/Mem |
+| **FT8 / JS8 / WSPR / RAD950** | **`3` / `4` / `5` / `6`** *(or `MENU 0 3 8`)* | `7` / `#`→*Cycle mode*, `8` Self-Cal, `1` CQ / Beacon, `OK` Answer, `*` Setup, `#` Menu |
+| **FT4 / BPSK31 / FM-Hell / RTTY / QRSS** | **`7`** *(or `MENU 0 3 8` → `#` → Aux Digital TX)* | `◄`/`►` edit Mode, Band, Message, Power, WSPR drift; `OK` or `1` Transmit, `2` Stop |
+| **Ionospheric Doppler / SID Monitor** | **`8`** *(or `MENU 0 3 8` → `#` → Iono Doppler)* | `▲`/`▼` switch WWV/WWVH/CHU station, `1` Re-zero baseline, `SIDE1` Monitor audio |
+| **Satellite Mode (FM & Linear SSB/CW)** | **`9`** *(or `MENU 0 3 6`)* | `▲`/`▼` pick pass, `OK` open pass, `0` Pointing view, `◄`/`►` ±30 kHz Linear VFO, `*` `SSB`/`CW` toggle, `PTT` transmit |
+| **Phased-Array Node (HF & VHF/UHF BFO)** | **`*`** *(or `MENU 0 3 11`)* | `*` Mute/Unmute speaker, `SIDE1` Dim LCD, `EXIT` return to Hub |
+
+---
+
+## 3. Usability Map: Standalone Radio vs. Companion App
 
 | Capability | Standalone On-Radio UX | Companion App / CLI |
 |---|---|---|
-| **FT8, JS8Call, WSPR, RAD950** | **Full standalone** — dedicated panafall, activity list, band/mode switcher, auto-QSO, log, worked-grid map. | Optional USB/BLE logging. |
-| **Auto `REG_40` Slope & Offset Self-Cal** | **1-button standalone** (`8` or `#` → *Self-Calibrate*); PA-off, zero relay clicks, zero RF. | Also readable via `aux_dig_tx.py --status`. |
-| **Live Mic CESSB+ Polar SSB Voice** | **Full standalone with physical PTT** inside *Aux Digital TX* (7 preset calling freqs 17m–70cm; CESSB+ on by default). | `aux_dig_tx.py --mode polar-mic` adds arbitrary frequency, gain/gate, `--no-cessb`, and `DAC1` electrical loopback. |
-| **FT4 / BPSK31 / FM-Hell / RTTY / QRSS** | **Full standalone TX** inside *Aux Digital TX* (preset messages using your callsign + grid). | `aux_dig_tx.py` supports arbitrary custom ASCII text and arbitrary frequencies. |
-| **Ionospheric Doppler / SID Monitor** | **Full standalone** live strip-chart & F2 vertical velocity readout on WWV/WWVH/CHU. | `iono_doppler.py --on-radio` logs CSV history & plots on PC. |
-| **Satellite Sub-Hz TX Doppler** | **Automatic & invisible** during any Satellite pass TX (`MENU 0 3 6`). | `sat_duplex.py` pairs 2 radios over USB for full-duplex linear transponder CW/SSB. |
-| **Phased-Array RX / BFO / Coherent TX** | Radio acts as an **automatic smart RF node** (`MENU 0 3 11` shows lock, SNR, GPS 3D, drops). | Driven by `hiram-phased` desktop GUI (MVDR/MRC/DOA, HF Pre-Align, Round-Robin Auto-Cal, Coherent TX) or `coherent_tx_bench.py`. |
+| **RTSSB Voice (W9GR CESSB+ Polar SSB)** | **Full standalone transceiver (`1` on Hub)** — live panafall, VFO knob, passband/RIT/AGC/NR, CESSB+ toggle, mic/gate/power controls, 1-tap Self-Cal, physical PTT. | `aux_dig_tx.py --mode polar-mic` adds arbitrary frequency & `DAC1` internal loopback test. |
+| **FT8, JS8Call, WSPR, RAD950** | **Full standalone (`3`–`6` on Hub)** — dedicated panafall, activity list, band/mode switcher, auto-QSO, log, worked-grid map. | Optional USB/BLE logging. |
+| **Auto `REG_40` Slope & Offset Self-Cal** | **1-button standalone** (`9` in RTSSB, `8` in FT8/WSPR); PA-off, zero relay clicks, zero RF. | Also readable via `aux_dig_tx.py --status`. |
+| **FT4 / BPSK31 / FM-Hell / RTTY / QRSS** | **Full standalone TX (`7` on Hub)** with preset messages using your callsign + grid. | `aux_dig_tx.py` supports arbitrary custom ASCII text and arbitrary frequencies. |
+| **Ionospheric Doppler / SID Monitor** | **Full standalone (`8` on Hub)** live strip-chart & F2 vertical velocity readout on WWV/WWVH/CHU. | `iono_doppler.py --on-radio` logs CSV history & plots on PC. |
+| **Linear SSB/CW & FM Satellites** | **Full standalone (`9` on Hub)** — SGP4 passes, BFO SSB/CW downlink, `*` toggles Linear `SSB` (CESSB+ Polar LSB uplink) vs `CW`, `±30 kHz` inverting VFO, glitch-free sub-Hz TX Doppler. | `sat_duplex.py` pairs 2 radios over USB for simultaneous full-duplex linear passes. |
+| **Phased-Array RX / BFO / Coherent TX** | Radio acts as an **automatic smart RF node** (`*` on Hub shows lock, SNR, GPS 3D, drops). | Driven by `hiram-phased` desktop GUI (MVDR/MRC/DOA, HF Pre-Align, Round-Robin Auto-Cal, Coherent TX) or `coherent_tx_bench.py`. |
 
 ---
 
@@ -90,27 +117,29 @@ All four synced weak-signal modes share the same clean panafall interface. Switc
 
 ---
 
-## 5. Live Microphone Polar EER SSB Voice (W9GR CESSB+ & Physical PTT)
+## 5. RTSSB — Purpose-Built HF/VHF/UHF SSB Transceiver (`1` on Hub)
 
-Your RT-950 Pro can transmit **real, suppressed-carrier Single Sideband (USB/LSB) voice** on **17m, 15m, 12m, 10m, 6m, 2m, and 70cm** using Envelope Elimination & Restoration (EER):
-- The **idle BK4829 chip** runs as a zero-RF microphone codec (`REG_30 = 0x0306`, giving hardware 300–3000 Hz voice filtering + MIC AGC into `PA2`).
-- The MCU runs a **6 kHz 15-tap Hilbert FIR + W9GR CESSB+** (soft-knee complex envelope compressor + 7-tap complex LPF + overshoot guard, adding ~2–5 dB of average talk power at equal PEP while preserving ~19–30 dB opposite-sideband rejection).
-- Instantaneous frequency drives `REG_40 (exp=7)` with 1st-order sigma-delta phase-error feedback and zero-beat carrier trim, while instantaneous voice envelope drives the external Class-C PA bias (`DAC2`) with a ~34 dB suppressed-carrier silence gate.
+Modeled after **RTCW**, **RTSSB ("Radtel SSB")** turns the RT-950 Pro into a dedicated pocket SSB transceiver across **10 amateur bands** (`80m / 40m / 20m` RX-only via SI4732; **`17m / 15m / 12m / 10m`** TX+RX via SI4732 + Polar EER; **`6m / 2m / 70cm`** TX+RX via Dual-BK4829 Internal BFO + Polar EER):
+- **Live Voice Engine:** The idle BK4829 runs as a zero-RF microphone codec (`REG_30 = 0x0306`, hardware 300–3000 Hz voice filter + MIC AGC into `PA2`). The MCU runs a **6 kHz 15-tap Hilbert FIR + W9GR CESSB+** (soft-knee complex envelope compressor + 7-tap complex LPF + overshoot guard, adding `+2.1 dB` measured average talk power at equal PEP while maintaining `~19 dB` over-the-air opposite-sideband suppression and `33.5 dB` suppressed-carrier silence gate).
+- Instantaneous frequency drives `REG_40 (exp=7)` with 1st-order sigma-delta phase-error feedback and calibrated zero-beat carrier trim, while instantaneous envelope drives the Class-C PA bias (`DAC2`).
+
+| RTSSB Operate (10m USB RX + Panafall) | RTSSB Live CESSB+ Polar TX (PTT Held) | RTSSB Settings (`MENU`) |
+|---|---|---|
+| ![RTSSB Operate Screen](manual-images/hiram-rtssb.png) | ![RTSSB Live TX Screen](manual-images/hiram-rtssb-tx.png) | ![RTSSB Settings Screen](manual-images/hiram-rtssb-settings.png) |
 
 ### Step-by-Step On-Radio Operation
-1. Press **`MENU` `0` `3` `8`** → **`#`** → scroll down to **`Aux Digital TX`** → **`OK`**.
-2. Use `▲`/`▼` to select each row and `◄`/`►` to configure:
-   - **Mode:** `Polar SSB`
-   - **Freq:** Choose band (`18.130`, `21.280`, `24.940`, `28.400`, `50.125`, `144.200`, or `432.200 MHz`)
-   - **Msg:** `Live Mic USB (PTT)` or `Live Mic LSB (PTT)` *(synthetic `700 Hz USB`, `2-Tone USB`, and `700 Hz LSB` test profiles are also available here)*
-   - **Output:** `Low` (recommended for clean thermal/battery margin), `Mid`, `High`, or `Flea 0V` (bench test)
-3. **Hold physical PTT** (radio PTT A/B or a connected speaker mic's PTT) and speak normally ~1–2 inches from the microphone:
-   - The screen shows the red **`TX`** badge, **`SSB MIC LIVE (release PTT / 2)`**, and a live green/red **voice level bar**.
-   - **Release PTT** to immediately unkey and return to SSB receive on the same band (SI4732 on HF, Dual-BK4829 BFO on VHF/UHF).
-   - *(Tip: Pressing `OK` or `1` starts hands-free timed TX up to 60 s; press `2` to stop.)*
+1. Press **`1`** from **Hiram Hub** *(or `MENU 0 3 12` from Standard Ferrite)*.
+2. **Tune & Shape the Receiver:**
+   - **Top Knob:** Smooth VFO tuning (`100 Hz / 500 Hz / 1 kHz / 5 kHz / 10 kHz` — press **`0`** to cycle step).
+   - **`▲` / `▼`:** Adjust SI4732 hardware passband width (`1.2 / 2.2 / 3.0 / 4.0 kHz`, live-highlighted on the `0–3.0 kHz` panafall).
+   - **`◄` / `►`:** Adjust **RIT / passband shift** (`±1000 Hz` in `50 Hz` steps; **`*`** zeroes RIT).
+   - **`1`** opens the 10-band picker (`80m`–`70cm`, auto-selecting LSB below 10 MHz and USB above), **`2`** toggles **USB/LSB**, **`3`** toggles **CESSB+**, **`4`** cycles **AGC** (`FAST/MED/SLOW`), **`5`** cycles **Noise Reduction** (`OFF/LOW/MED/HIGH`), **`6`** cycles **TX Power** (`Flea / Low / Mid / High`), **`7`** steps **Mic Gain**, **`8`** steps **Noise Gate**, and **`9`** runs a 1.5 s PA-off **Self-Cal** on 17m–10m.
+   - **`MENU`** opens the full 9-row **RTSSB Settings** screen.
+3. **Hold Physical PTT to Transmit:**
+   - Hold radio PTT (or speaker-mic PTT) and speak normally ~1–2 inches from the mic.
+   - The screen switches to the red **`ON AIR · CESSB+ USB`** banner with a live green/gold/red **MIC level bar**.
+   - **Release PTT** to immediately unkey and return to SSB receive on the exact tuned frequency.
    - *(Tip: Unplug any USB cable when using the internal electret mic on the air — USB's 1 kHz SOF frame rate can couple slight hum into the mic line while plugged into a computer.)*
-
-![Live Mic Polar EER SSB Active TX Screen with Live Mic Meter](manual-images/hiram-aux-tx-polar-mic.png)
 
 ### Companion CLI & Internal Electrical Loopback Test (`aux_dig_tx.py`)
 ```bash
@@ -177,13 +206,19 @@ python3 tools/iono_doppler.py --port /dev/cu.usbserial-2140 --freq 10000000 --on
 
 ---
 
-## 8. Satellite Mode & Glitch-Free Sub-Hz Doppler (`MENU 0 3 6`)
+## 8. Satellite Mode — FM, Linear SSB/CW & Sub-Hz Doppler (`9` on Hub)
 
-Ferrite's built-in SGP4 satellite pass predictor automatically uses **glitch-free sub-Hz `REG_40` Doppler pre-compensation** (`±40 Hz` continuous VCO pulling without PLL relock clicks) while you transmit on 2m or 70cm uplinks.
+Ferrite's unified SGP4 satellite predictor (`9` on **Hiram Hub** or `MENU 0 3 6`) handles both **FM voice satellites** and **inverting Linear SSB/CW transponders** (e.g., RS-44, FO-29, AO-7B, CAS-4A/B) with automatic Doppler correction:
 
-1. Open **`MENU` `0` `3` `6`** (*Satellites*), pick an upcoming pass with **`▲` / `▼`**, and press **`OK`**.
-2. Press **`0`** to toggle the live azimuth/elevation pointing view, and **`PTT`** to transmit — uplink Doppler tracks smoothly without retune hiccups.
-3. **2-Radio Full-Duplex Linear Satellite (`sat_duplex.py`):** Connect two RT-950 Pros via USB to run simultaneous full-duplex SSB/CW LEO passes (Radio A = Dual-BK4829 Internal BFO SSB/CW downlink RX, Radio B = sub-Hz `REG_40` CW/SSB uplink TX with continuous Doppler steering):
+1. Open **`9`** (*Satellites*), pick an upcoming pass with **`▲` / `▼`**, and press **`OK`**.
+2. Press **`0`** to toggle the live azimuth/elevation pointing view.
+3. **On FM Satellites:** Hold **`PTT`** for full-duplex or half-duplex FM voice (`*` toggles `Full` / `Half`), with automatic CTCSS arming/access tones.
+4. **On Linear Transponders (`Kind::Linear`):**
+   - **Receive:** Automatically engages the **Dual-BK4829 Internal BFO** for USB voice and CW downlink reception.
+   - **Passband Tuning (`◄` / `►`):** Tunes **`±30 kHz`** across the inverting transponder passband (automatically counter-tuning the uplink `f_up - trim` as you tune the downlink `f_down + trim`).
+   - **Mode Toggle (`*`):** Switches uplink between **`SSB`** (**W9GR CESSB+ Polar EER LSB voice**, default) and **`CW`** (glitch-free sub-Hz `REG_40` CW carrier with continuous `±40 Hz` Doppler tracking).
+   - **Hold `PTT`:** Transmits your LSB Polar SSB voice (or CW carrier), then immediately restores BFO downlink receive on release.
+5. **2-Radio Full-Duplex Linear Satellite (`sat_duplex.py`):** Connect two RT-950 Pros via USB to run simultaneous full-duplex SSB/CW LEO passes (Radio A = Dual-BK4829 Internal BFO downlink RX, Radio B = sub-Hz `REG_40` CW/SSB uplink TX with continuous Doppler steering):
 ```bash
 python3 tools/sat_duplex.py --rx /dev/cu.usbserial-2140 --tx /dev/cu.usbserial-2120 --dl 145950000 --ul 435100000 --flea
 ```

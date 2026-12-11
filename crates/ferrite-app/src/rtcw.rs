@@ -333,6 +333,13 @@ impl RtcwHost {
         1 + self.bw_idx.min(5) + (self.agc as u8).min(2) * 6 + (self.nr as u8).min(3) * 18
     }
 
+    pub fn clear_wf(&mut self) {
+        self.wf = [[0; 12]; RTCW_WF_ROWS];
+        self.wf_tx = [false; RTCW_WF_ROWS];
+        self.wf_head = 0;
+        self.wf_seq = self.wf_seq.wrapping_add(1);
+    }
+
     /// Push one 24-bin packed 4-bit spectrum slice onto the top of the vertical panafall.
     pub fn push_wf(&mut self, col: [u8; 12], is_tx: bool) {
         self.wf_head = (self.wf_head + 1) % RTCW_WF_ROWS as u8;

@@ -318,7 +318,18 @@ impl Radio {
         self.ldo_on(n);
         self.tuned[n as usize] = Some((SAT_SLOT, f));
         self.tx_take(n); // TX-49.2: DTMF detection, SAME or the pager on the uplink's chip off
-        let tx_f = if r.linear { f.saturating_sub(5) } else { f };
+        let polar_ssb = r.linear && !r.hd && self.chips == 0b11;
+        let slope = crate::chan::REG40_SLOPE_1E4.load(core::sync::atomic::Ordering::Relaxed).clamp(2_500, 5_000) as u64;
+        // Inverting linear transponders (RS-44, FO-29, AO-7B, CAS-4) use LSB uplink (`eff_m0 = 216`).
+        let sat_m0: u8 = 216;
+        let tx_f = if polar_ssb {
+            let off_hz = ((246 + sat_m0 as u64) * 32 * slope + 5_000) / 10_000;
+            f.saturating_sub(((off_hz + 5) / 10) as u32)
+        } else if r.linear {
+            f.saturating_sub(5)
+        } else {
+            f
+        };
         let setup = self.tx_chip_setup(tx_f, false, if r.linear { 0 } else { r.tone }, r.linear);
         radio_chip::tx_setup(&mut self.chip(n), &setup);
         self.rx_set[n as usize] = None; // SQL-18.10: the next receive tune is the full one
@@ -343,8 +354,22 @@ impl Radio {
         }
         self.tx.chip = Some(n);
         self.live.tx.keyed = true;
-        if r.linear {
-            let slope = crate::chan::REG40_SLOPE_1E4.load(core::sync::atomic::Ordering::Relaxed).clamp(2_500, 5_000) as u32;
+        if polar_ssb {
+            let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), sat_m0, false);
+            crate::chan::AUX_DIG_BUF.lock(|b| {
+                let mut g = b.borrow_mut();
+                g.data[0] = 1;  // LSB uplink for inverting linear transponder
+                g.data[1] = 10; // digital mic gain
+                g.data[2] = 12; // silence noise gate
+                g.data[3] = 0;  // live mic (no DAC1 injection)
+                g.data[4] = 4;  // CESSB+ ON (bit 7 = 0)
+                g.len = 5;
+                g.param = 0;
+                g.ready = false;
+            });
+            self.start_polar_mic_codec(n, 0, 0).await;
+            self.aux_dig_live_start(n, afskbk::AUX_POLAR_MIC, sat_m0, pa, false, 5, 0, saved);
+        } else if r.linear {
             let m_mid = ((500_000 + slope / 2) / slope).clamp(10, 245) as u8;
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), m_mid, false);
             if let Some(sr) = self.sat.as_mut() {
@@ -358,6 +383,18 @@ impl Radio {
     /// The uplink unkeyed: no end tone or tail (a satellite repeats them to everyone), CW ID as set; the downlink
     /// back on the next tick.
     pub(super) async fn sat_unkey(&mut self) {
+        if crate::chan::POLAR_MIC_ACTIVE.swap(false, core::sync::atomic::Ordering::Relaxed) {
+            crate::hal::pa::zero();
+            self.afsk_bk_stop();
+            for n in 0..2u8 {
+                if self.has(n) && Some(n) != self.tx.chip {
+                    self.chip(n).tx_off();
+                    radio_chip::sleep_begin(&mut self.chip(n));
+                    self.chip(n).write(bk4829::reg::LDO, 0x0000);
+                    self.maybe_awake &= !(1 << n);
+                }
+            }
+        }
         if let (Some(n), Some(saved)) = (self.tx.chip, self.sat.as_mut().and_then(|r| r.subhz_saved.take())) {
             if self.has(n) {
                 radio_chip::ft8_bk_end(&mut self.chip(n), &saved);

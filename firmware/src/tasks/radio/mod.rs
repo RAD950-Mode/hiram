@@ -1088,7 +1088,7 @@ pub async fn task() {
             }
         };
         let tick_at = (!r.save.asleep() || r.kept() != 0 || r.hf.is_some() || r.sat.is_some() || r.rad950.is_some() || r.rtcw.is_some() || r.fm.is_some() || r.seek.is_some() || bfo_or_subhz).then(|| {
-            let period = if r.rtcw.is_some_and(|c| c.tx_active) {
+            let period = if r.rtcw.is_some_and(|c| c.tx_active && c.pa_target > 0) {
                 1
             } else if r.busy() {
                 TICK_MS
@@ -1171,7 +1171,9 @@ pub async fn task() {
                 match _ev {
                     TestEv::Edge => {
                         if r.afsk_bk_edge() {
-                            if r.aux_dig_active_flea().is_some() {
+                            if r.sat.is_some() && r.tx.slot == sat::SAT_SLOT {
+                                r.sat_unkey().await;
+                            } else if r.aux_dig_active_flea().is_some() {
                                 r.aux_dig_tx_finish(true).await;
                             } else {
                                 r.rad950_tx_finish(true).await;
