@@ -470,6 +470,13 @@ fn feed(slot: &mut Decoder, x: &[i16], level: u16, heard: &mut bool, since_cap: 
         }
         Found::SstvStart(_) | Found::SstvLine(..) | Found::SstvEnd(_) => {}
         Found::Acars(_) => {} // ACARS evicted on hiram-exp
+        Found::Scatter(dec) => {
+            RAD950_DIAG[3].fetch_add(1, Relaxed);
+            if crate::chan::FT8_RX.try_send(dec.to_ft8_decoded()).is_err() {
+                DROPPED.fetch_add(1, Relaxed);
+            }
+            crate::chan::TERM_WAKE.signal(());
+        }
     });
     let at = since_cap.map(|s| s * 1_000 / ferrite_core::decoders::RATE_HZ);
     if let Some(s) = since_cap {
@@ -862,6 +869,44 @@ pub async fn task() {
                         }
                     }
                     crate::chan::TONE_CAL_DONE.signal(res);
+                    if capturing {
+                        clock::for_audio().await;
+                        dec = decim(listen);
+                        audio::capture_start();
+                    }
+                }
+            }
+            Either4::First(DspCmd::ScatterFinish) => {
+                if matches!(
+                    running,
+                    DecoderKind::ScatterMsk | DecoderKind::ScatterIscatA | DecoderKind::ScatterIscatB
+                ) {
+                    if capturing {
+                        audio::capture_stop();
+                    }
+                    if let Some(d) = slot.scatter_finish() {
+                        RAD950_DIAG[3].fetch_add(1, Relaxed);
+                        if crate::chan::FT8_RX.try_send(d.to_ft8_decoded()).is_err() {
+                            DROPPED.fetch_add(1, Relaxed);
+                        }
+                        crate::chan::TERM_WAKE.signal(());
+                    }
+                    if capturing {
+                        clock::for_audio().await;
+                        dec = decim(listen);
+                        audio::capture_start();
+                    }
+                }
+            }
+            Either4::First(DspCmd::ScatterReset) => {
+                if matches!(
+                    running,
+                    DecoderKind::ScatterMsk | DecoderKind::ScatterIscatA | DecoderKind::ScatterIscatB
+                ) {
+                    if capturing {
+                        audio::capture_stop();
+                    }
+                    slot.scatter_reset();
                     if capturing {
                         clock::for_audio().await;
                         dec = decim(listen);

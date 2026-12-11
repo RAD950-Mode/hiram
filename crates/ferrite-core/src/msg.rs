@@ -372,6 +372,10 @@ pub enum DspCmd {
     WsprReset,
     /// Finish BK4829 -> Si4732 leakage self-calibration tone measurement and publish `TONE_CAL_DONE`.
     ToneCalFinish,
+    /// Finish a Scatter RX slot (ISCAT-A/B overlay decode) and reset cleanly for the next slot.
+    ScatterFinish,
+    /// Post-TX reset for Scatter RX (MSK144 / ISCAT-A / ISCAT-B).
+    ScatterReset,
     /// SSTV-1: the SSTV screen is open: the decoder slot is SSTV's, the capture runs (the other decoders wait).
     Sstv(bool),
     /// SSTV-2.5: start a mode by hand (its VIS code), or stop the picture being received (0).
@@ -404,6 +408,9 @@ pub enum DecoderKind {
     Sstv,
     Acars,
     Phased,
+    ScatterMsk,
+    ScatterIscatA,
+    ScatterIscatB,
 }
 
 /// Who announced it.

@@ -831,6 +831,55 @@ fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
                 buf.data[4] = text.get(4).copied().unwrap_or(4);
                 buf.len = 5;
             }
+            7 => {
+                // MSK144 meteor scatter: parse standard `TO DE EXTRA` (e.g. `CQ NQ6N EM10`) or free text -> 18-byte FSK tones
+                let mut parts: [&[u8]; 3] = [&[]; 3];
+                let mut np = 0usize;
+                for tok in text.split(|&b| b == b' ').filter(|s| !s.is_empty()) {
+                    if np < 3 {
+                        parts[np] = tok;
+                        np += 1;
+                    }
+                }
+                let pl = if np >= 2 {
+                    ferrite_core::uft8::pack_standard(parts[0], parts[1], if np >= 3 { parts[2] } else { b"" })
+                        .unwrap_or_else(|| ferrite_core::uft8::pack_free_text(text))
+                } else {
+                    ferrite_core::uft8::pack_free_text(text)
+                };
+                let fsk = ferrite_core::uft8::msk144_encode_fsk_tones(&pl);
+                buf.data[..18].copy_from_slice(&fsk);
+                buf.len = 18;
+                if buf.param == 0 {
+                    buf.param = 14;
+                }
+            }
+            8 => {
+                // ISCAT-A / ISCAT-B: store `@<MSG>` tone indices (1..=29 bytes)
+                let mut tones = [36u8; 29];
+                let n = ferrite_core::uft8::iscat_encode_msg(text, &mut tones);
+                buf.data[..n].copy_from_slice(&tones[..n]);
+                buf.len = n as u16;
+                if (buf.param & 0x7FFF) == 0 {
+                    buf.param |= if (buf.param & 0x8000) != 0 { 600 } else { 300 };
+                }
+            }
+            9 => {
+                // JT4A / JT4F / JT4G: 207 symbols packed 4-per-byte MSB-first into 52 bytes
+                let syms = ferrite_core::uft8::jt4_encode_plaintext(text);
+                buf.data[..52].fill(0);
+                for (i, &s) in syms.iter().enumerate() {
+                    buf.data[i >> 2] |= (s & 3) << (6 - 2 * (i & 3));
+                }
+                buf.len = 52;
+            }
+            10 => {
+                // HSCW high-speed CW meteor scatter: packed dit cells
+                buf.len = ferrite_core::uft8::hscw_encode_dits(text, &mut buf.data[..64]) as u16;
+                if (buf.param & 0x7FFF) == 0 {
+                    buf.param |= 14;
+                }
+            }
             _ => {}
         }
         buf.ready = buf.len > 0;
@@ -2262,6 +2311,8 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     let mode60 = app.rad950_mode60();
     let ft8_on = app.rad950_ft8_mode();
     let wspr_on = app.rad950_wspr_mode();
+    let scatter_on = app.rad950_scatter_mode();
+    let scatter_sub = app.rad950_scatter_sub();
     let cal_on = app.rad950_tone_cal_active();
     let doppler_on = app.rad950_doppler_active();
     let (wwv_on, wwv_preset, wwv_gen) = app
@@ -2275,6 +2326,8 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
         6u8.wrapping_add((wwv_gen & 7) << 4)
     } else if wwv_on {
         10u8.wrapping_add(wwv_preset & 7).wrapping_add((wwv_gen & 15) << 3)
+    } else if scatter_on {
+        200u8.wrapping_add(scatter_sub % 7)
     } else if wspr_on {
         5
     } else if ft8_on {
@@ -2299,6 +2352,12 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
                 DecoderKind::ToneCal
             } else if wwv_on {
                 DecoderKind::Wwv
+            } else if scatter_on {
+                match scatter_sub % 7 {
+                    1 => DecoderKind::ScatterIscatA,
+                    2 => DecoderKind::ScatterIscatB,
+                    _ => DecoderKind::ScatterMsk,
+                }
             } else if wspr_on {
                 DecoderKind::Wspr
             } else if ft8_on {
@@ -2378,14 +2437,16 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
         }
     }
 
-    // Drain decoded FT8 messages from the DSP task (and lock OTA FT8 slot clock if unlocked!).
+    // Drain decoded FT8 / Scatter messages from the DSP task (lock OTA FT8 slot clock only in FT8 mode!).
     let ft8_now_tick = Instant::now().as_ticks() as u32;
     while let Ok(d) = crate::chan::FT8_RX.try_receive() {
         if let Some(h) = app.rad950_host_mut() {
-            if matches!(
-                h.clock_src,
-                ferrite_app::rad950::ClockSource::None | ferrite_app::rad950::ClockSource::Ota
-            ) {
+            if !h.scatter_mode
+                && matches!(
+                    h.clock_src,
+                    ferrite_app::rad950::ClockSource::None | ferrite_app::rad950::ClockSource::Ota
+                )
+            {
                 let cal = h.clock_cal;
                 if h.ota_sync.on_ft8_decode(d.dt_ds, ft8_now_tick, &cal) {
                     h.set_notice(b"OTA clock locked");
@@ -2687,6 +2748,13 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     if app.rad950_take_wspr_finish() {
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
         let _ = crate::chan::DSP.try_send(DspCmd::WsprFinish);
+    }
+    if app.rad950_take_scatter_reset() {
+        let _ = crate::chan::DSP.try_send(DspCmd::ScatterReset);
+    }
+    if app.rad950_take_scatter_finish() {
+        let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
+        let _ = crate::chan::DSP.try_send(DspCmd::ScatterFinish);
     }
 
     #[cfg(feature = "tx")]

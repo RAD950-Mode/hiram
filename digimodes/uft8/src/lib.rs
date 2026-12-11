@@ -11,6 +11,7 @@ pub mod js8_psk;
 pub mod ldpc;
 pub mod msg;
 pub mod rx;
+pub mod scatter;
 pub mod tables;
 
 pub use cal::{CalResult, ToneCal};
@@ -26,6 +27,11 @@ pub use js8_psk::{
 pub use ldpc::{encode_tones, N_SYMBOLS};
 pub use msg::{pack_free_text, pack_standard, unpack, Ft8Msg};
 pub use rx::{Decoded, Ft8Receiver, MAX_DECODED};
+pub use scatter::{
+    hscw_encode_dits, iscat_encode_msg, iscat_symbol_at, jt4_encode_plaintext, msk144_crc13,
+    msk144_decode_ldpc, msk144_encode_fsk_tones, msk144_encode_ldpc, msk144_encode_oqpsk_bits,
+    ScatterDecoded, ScatterReceiver, ScatterRxMode, JT4_SYMBOLS, MSK144_FRAME_BITS,
+};
 pub use tables::{COSTAS, GFSK_PULSE, GRAY_MAP};
 
 /// Compute the BT=2.0 GFSK smoothed tone value (in Q16, `0 ..= 7 * 65535`) at 2 ms update index `j`

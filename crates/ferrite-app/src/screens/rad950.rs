@@ -45,6 +45,7 @@ pub const PAGE_RENDEZVOUS: u8 = 15;
 pub const PAGE_WWV_SYNC: u8 = 16;
 pub const PAGE_AUX_TX: u8 = 17;
 pub const PAGE_DOPPLER: u8 = 18;
+pub const PAGE_SCATTER: u8 = 19;
 
 const OPERATE_ROWS: usize = 3;
 const LOG_ROWS: usize = 6;
@@ -318,6 +319,7 @@ pub fn page_id(s: &Rad950Scr) -> &'static str {
         PAGE_WWV_SYNC => "rad950.wwv",
         PAGE_AUX_TX => "rad950.aux_tx",
         PAGE_DOPPLER => "rad950.doppler",
+        PAGE_SCATTER => "rad950.scatter",
         _ => "rad950.operate",
     }
 }
@@ -507,6 +509,7 @@ impl View for Rad950Scr {
             PAGE_WWV_SYNC => "WWV/CHU Time Sync",
             PAGE_AUX_TX => "Aux Digital TX",
             PAGE_DOPPLER => "Iono Doppler / SID",
+            PAGE_SCATTER => "Scatter MS",
             _ => "RAD950",
         }
     }
@@ -532,6 +535,7 @@ impl View for Rad950Scr {
             PAGE_WWV_SYNC => b"WWV SYNC",
             PAGE_AUX_TX => b"AUX TX",
             PAGE_DOPPLER => b"DOPPLER",
+            PAGE_SCATTER => b"SCATTER",
             _ => if wspr { b"WSPR" } else if js8 { b"JS8" } else if ft8 { b"FT8" } else { b"RAD950" },
         };
         b.set(t);
@@ -576,6 +580,7 @@ impl View for Rad950Scr {
             PAGE_WWV_SYNC => self.key_wwv_sync(app, e.key),
             PAGE_AUX_TX => self.key_aux_tx(app, e.key),
             PAGE_DOPPLER => self.key_doppler(app, e.key),
+            PAGE_SCATTER => self.key_scatter(app, e.key),
             _ => app.screen = Screen::Rad950(Rad950Scr::OPERATE),
         }
     }
@@ -587,6 +592,11 @@ impl View for Rad950Scr {
         // On Operate / Active, turning the top encoder switches between the 4 RAD-950 bands (17m / 15m / 12m / 10m).
         if matches!(self.page, PAGE_OPERATE | PAGE_ACTIVE) {
             step_rad950_band(app, delta);
+            return;
+        }
+        if self.page == PAGE_SCATTER {
+            let k = if delta > 0 { Key::Right } else { Key::Left };
+            self.key_scatter(app, k);
             return;
         }
         let k = if delta > 0 { Key::Down } else { Key::Up };
@@ -610,6 +620,19 @@ impl View for Rad950Scr {
                     return;
                 }
             }
+        }
+        if self.page == PAGE_SCATTER {
+            if down {
+                if let Some(h) = app.rad950_host_mut() {
+                    if h.tx_in_flight {
+                        h.stop_scatter_tx();
+                    } else {
+                        h.start_scatter_tx();
+                    }
+                }
+                app.screen = Screen::Rad950(self);
+            }
+            return;
         }
         if self.page != PAGE_DISTRESS {
             // Never close RAD950 or jump to FM voice when PTT is pressed inside RAD950.
@@ -729,6 +752,7 @@ impl View for Rad950Scr {
             PAGE_WWV_SYNC => self.draw_wwv_sync(app, lcd),
             PAGE_AUX_TX => self.draw_aux_tx(app, cx.live.tx.mic, lcd),
             PAGE_DOPPLER => self.draw_doppler(app, lcd),
+            PAGE_SCATTER => self.draw_scatter(app, lcd, cx.live),
             _ => self.draw_operate(app, lcd, cx.live),
         }
     }
@@ -834,6 +858,7 @@ impl View for Rad950Scr {
             PAGE_WWV_SYNC => Hints::new(&[("OK", "Freq Cal"), ("PF1", "Mon"), ("BACK", "Back")]),
             PAGE_AUX_TX => Hints::new(&[("PTT/OK", "TX"), ("2", "Stop"), ("BACK", "Back")]),
             PAGE_DOPPLER => Hints::new(&[("1", "Zero"), ("^v", "Stn"), ("BACK", "Back")]),
+            PAGE_SCATTER => Hints::new(&[("1", "CQ"), ("2", "Stop"), ("*", "Mode")]),
             _ => Hints::new(&[("BACK", "Back")]),
         }
     }
@@ -5017,5 +5042,242 @@ impl Rad950Scr {
             }
             lcd.text4(8, y0 + 218, b"1:Zero  SIDE1:Mon  ^v:Station", &UI_12, DIM, BG);
         });
+    }
+
+    #[inline(never)]
+    fn key_scatter(mut self, app: &mut App, k: Key) {
+        let retune = |app: &mut App| {
+            if let Some(h) = app.rad950_host() {
+                let dial = h.active_dial();
+                let corr = h.active_rx_corr_hz();
+                app.out.push(RadioCmd::Rad950Rx { dial, rx_corr_hz: corr, on: true });
+            }
+        };
+        match k {
+            Key::Exit => {
+                if let Some(h) = app.rad950_host_mut() {
+                    h.stop_scatter_tx();
+                    h.scatter_mode = false;
+                }
+                if self.sub == 1 {
+                    app.back();
+                    return;
+                }
+                app.screen = Screen::Rad950(Rad950Scr::OPERATE);
+            }
+            Key::Star => {
+                if let Some(h) = app.rad950_host_mut() {
+                    h.stop_scatter_tx();
+                    h.scatter_sub = (h.scatter_sub + 1) % 7;
+                    h.scatter_last_slot = u32::MAX;
+                    h.scatter_reset_due = true;
+                }
+                app.screen = Screen::Rad950(self);
+            }
+            Key::Left | Key::Right | Key::Digit(4) => {
+                let d: i32 = if k == Key::Left { -1 } else { 1 };
+                let n = crate::rad950::SCATTER_DIALS.len() as i32;
+                let ssb_ok = app.radio.ssb_patch;
+                let mut need_patch = false;
+                if let Some(h) = app.rad950_host_mut() {
+                    h.stop_scatter_tx();
+                    h.scatter_dial_idx = (h.scatter_dial_idx as i32 + d).rem_euclid(n) as u8;
+                    need_patch = h.active_dial() < 3_000_000 && !ssb_ok;
+                    h.scatter_reset_due = true;
+                }
+                retune(app);
+                if need_patch {
+                    app.show_toast(b"10m Needs Patch", b"6m/2m/70cm use BFO", false);
+                }
+                app.screen = Screen::Rad950(self);
+            }
+            Key::Digit(5) => {
+                if let Some(h) = app.rad950_host_mut() {
+                    h.scatter_tx_odd = !h.scatter_tx_odd;
+                }
+                app.screen = Screen::Rad950(self);
+            }
+            Key::Digit(3) => {
+                let on = app.rad950_toggle_monitor();
+                app.show_toast(b"Scatter Monitor", if on { b"Speaker ON" } else { b"Speaker OFF" }, false);
+            }
+            Key::Digit(1) => {
+                let mut immediate = false;
+                if let Some(h) = app.rad950_host_mut() {
+                    if h.utc_ready() {
+                        h.scatter_tx_armed = !h.scatter_tx_armed;
+                        if !h.scatter_tx_armed {
+                            h.stop_scatter_tx();
+                        }
+                    } else if !h.tx_in_flight {
+                        h.start_scatter_tx();
+                        immediate = true;
+                    }
+                }
+                if immediate {
+                    app.show_toast(b"Scatter TX", b"One-shot burst (no UTC)", false);
+                }
+                app.screen = Screen::Rad950(self);
+            }
+            Key::Digit(2) | Key::Digit(0) => {
+                if let Some(h) = app.rad950_host_mut() {
+                    h.stop_scatter_tx();
+                }
+                app.out.push(RadioCmd::Rad950Abort);
+                app.show_toast(b"Scatter TX", b"Stopped", false);
+                app.screen = Screen::Rad950(self);
+            }
+            Key::Up => {
+                if self.sel > 0 {
+                    self.sel -= 1;
+                    app.screen = Screen::Rad950(self);
+                }
+            }
+            Key::Down => {
+                let n = app.rad950_host().map_or(0, |h| h.ft8.row_count);
+                if self.sel + 1 < n {
+                    self.sel += 1;
+                    app.screen = Screen::Rad950(self);
+                }
+            }
+            Key::Menu => {
+                if let Some(h) = app.rad950_host() {
+                    let n = h.ft8.row_count as usize;
+                    if (self.sel as usize) < n {
+                        let r = h.ft8.rows[self.sel as usize];
+                        let mut sub = Buf::<26>::new();
+                        let _ = uwrite!(sub, "{}Hz {}dB T+{}.{}s", r.audio_hz, r.snr_db, r.dt_ds / 10, r.dt_ds.unsigned_abs() % 10);
+                        app.show_toast(&r.text[..r.text_len as usize], sub.as_bytes(), false);
+                    } else {
+                        app.show_toast(b"Scatter Watch", b"1:CQ  PTT:Burst  *:Mode", false);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[inline(never)]
+    fn draw_scatter(self, app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
+        let Some(h) = app.rad950_host() else { return };
+        let sub = (h.scatter_sub % 7) as usize;
+        let mode_lbl = crate::rad950::SCATTER_SUB_NAMES[sub];
+        let dial = h.active_dial();
+        let band = crate::rad950::band_label(dial);
+        let odd = h.scatter_tx_odd;
+        let armed = h.scatter_tx_armed;
+        let tx_active = h.tx_in_flight || matches!(live.mode, ModeLive::Rad950 { tx_active: true, .. });
+        let spk_mon = h.spk_monitor;
+        let utc_ok = h.utc_ready();
+        let period_s: u32 = if matches!(sub, 3..=5) { 60 } else { 15 };
+        let slot_sec = if h.utc_sec == 0 { 0 } else { (h.utc_sec % period_s) as u8 };
+        let row_n = h.ft8.row_count as usize;
+        let sel = self.sel as usize;
+        let mut msg_buf = [0u8; 32];
+        let msg_n = h.scatter_format_msg(&mut msg_buf);
+        let notice = h.notice;
+        let notice_n = h.notice_len as usize;
+        let mut rows_copy = [crate::ft8::Ft8Row::EMPTY; 4];
+        let start = sel.saturating_sub(3);
+        let vis = row_n.saturating_sub(start).min(4);
+        for i in 0..vis {
+            rows_copy[i] = h.ft8.rows[start + i];
+        }
+        let sh = Mix::new()
+            .n(sub as u32)
+            .n(dial)
+            .n(odd as u32)
+            .n(armed as u32)
+            .n(tx_active as u32)
+            .n(spk_mon as u32)
+            .n(utc_ok as u32)
+            .n(slot_sec as u32)
+            .n(row_n as u32)
+            .n(sel as u32)
+            .b(&msg_buf[..msg_n])
+            .b(&notice[..notice_n])
+            .b(&rows_copy[0].text[..rows_copy[0].text_len as usize])
+            .get();
+        if app.dirty(R_TOP, sh) {
+            let y0 = TOP_Y;
+            lcd.fill(0, y0, W, 174, BG);
+            redraw_box!(false, lcd, (0, y0, W, 174, BG), {
+                // Header strip: mode pill + band/dial + EVEN/ODD + TX/MON
+                lcd.fill(0, y0, W, 24, LINE);
+                lcd.fill(4, y0 + 3, 62, 18, CYAN);
+                lcd.text4(8, y0 + 16, mode_lbl, &UI_12B, BG, CYAN);
+                let mut fb = Buf::<20>::new();
+                let mhz_i = dial / 100_000;
+                let khz_i = (dial % 100_000) / 100;
+                let _ = uwrite!(fb, "{} {}.", band, mhz_i);
+                let k3 = [b'0' + (khz_i / 100 % 10) as u8, b'0' + (khz_i / 10 % 10) as u8, b'0' + (khz_i % 10) as u8];
+                fb.push(&k3);
+                lcd.text4(72, y0 + 16, fb.as_bytes(), &UI_12B, TEXT, LINE);
+                let seq_lbl: &[u8] = if odd { b"ODD" } else { b"EVN" };
+                lcd.text4(W - 68, y0 + 16, seq_lbl, &UI_12, AMBER, LINE);
+                if tx_active {
+                    draw_tx_flag(lcd, W - 34, y0 + 4);
+                } else if spk_mon {
+                    draw_mon_flag(lcd, W - 40, y0 + 4);
+                }
+
+                // Status + TX message + UTC countdown bar (`y = 26..66`)
+                let mut st = Buf::<32>::new();
+                let st_col = if tx_active {
+                    let _ = uwrite!(st, "TX: ");
+                    st.push(&msg_buf[..msg_n.min(20)]);
+                    RED
+                } else if armed {
+                    let _ = uwrite!(st, "ARM {} {}/{}s ", if odd { "ODD" } else { "EVN" }, slot_sec, period_s);
+                    st.push(&msg_buf[..msg_n.min(12)]);
+                    GREEN
+                } else if notice_n > 0 {
+                    st.push(&notice[..notice_n.min(30)]);
+                    AMBER
+                } else {
+                    let _ = uwrite!(st, "RX {} T+{}/{}s  ", if dial >= 3_000_000 { "BFO" } else { "SI" }, slot_sec, period_s);
+                    st.push(&msg_buf[..msg_n.min(12)]);
+                    TEXT
+                };
+                lcd.text4(8, y0 + 40, st.as_bytes(), &UI_12, st_col, BG);
+                lcd.text4(8, y0 + 57, b"<>Band 5:Evn/Odd 3:Mon PTT:TX", &UI_12, DIM, BG);
+                let pw = ((slot_sec as i32 * (W - 16)) / period_s as i32).clamp(0, W - 16);
+                lcd.fill(8, y0 + 63, W - 16, 3, LINE);
+                if pw > 0 {
+                    lcd.fill(8, y0 + 63, pw, 3, if tx_active { RED } else if armed { GREEN } else { CYAN });
+                }
+
+                // Decoded pings / ISCAT messages (4 rows: `y = 70..166`)
+                if vis == 0 {
+                    let hint: &[u8] = match sub {
+                        0 => b"Watching 72ms MSK144 pings...",
+                        1 | 2 => b"Integrating 42-FSK ISCAT...",
+                        3..=5 => b"JT4 Rain/Tropo/EME TX ready",
+                        _ => b"HSCW 1000 lpm MS TX ready",
+                    };
+                    lcd.text4(8, y0 + 96, hint, &UI_12, CYAN, BG);
+                    lcd.text4(8, y0 + 118, b"Press 1:CQ or PTT for burst", &UI_12, DIM, BG);
+                } else {
+                    for i in 0..vis {
+                        let r = &rows_copy[i];
+                        let ry = y0 + 70 + (i as i32) * 24;
+                        let active = start + i == sel;
+                        let bg = if active { LINE } else { BG };
+                        if active {
+                            lcd.fill(2, ry, W - 4, 22, bg);
+                        }
+                        let mut snr_b = Buf::<6>::new();
+                        if r.snr_db >= 0 {
+                            let _ = uwrite!(snr_b, "+{}", r.snr_db);
+                        } else {
+                            let _ = uwrite!(snr_b, "{}", r.snr_db);
+                        }
+                        lcd.text4(6, ry + 15, snr_b.as_bytes(), &UI_12, AMBER, bg);
+                        lcd.text4(36, ry + 15, &r.text[..(r.text_len as usize).min(24)], &UI_12, TEXT, bg);
+                    }
+                }
+            });
+        }
+        self.draw_panafall_at(app, lcd, TOP_Y + 174);
     }
 }

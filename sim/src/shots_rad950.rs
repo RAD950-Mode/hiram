@@ -612,4 +612,47 @@ pub fn run(scale: u32) {
     press(&mut app, Key::Menu, &mut t);
     render_now(&mut app, &mut fb, &mut radio, &mut t);
     crate::save(&fb, "hiram-rtssb-settings", scale);
+
+    // 15m. Scatter MS (MSK144 / ISCAT / JT4 / HSCW) Operate screen on 6m 50.260 MHz (Dual-BK4829 BFO)
+    app.open(ferrite_app::screens::nav::Dest::HiramHub);
+    press(&mut app, Key::Digit(6), &mut t); // 6 -> Scatter MS
+    if let Some(h) = app.rad950_host_mut() {
+        h.ft8.row_count = 0;
+        h.scatter_tx_armed = true;
+        h.scatter_tx_odd = false;
+        for (to, de, ex, hz, snr, dt) in [
+            (&b"CQ"[..], &b"K1JT"[..], &b"FN20"[..], 1512u16, 6i8, 18i8),
+            (&b"K1JT"[..], &b"W5ADD"[..], &b"EM40"[..], 1496, 2, 42),
+            (&b"CQ"[..], &b"K9AN"[..], &b"EN50"[..], 1504, -2, 76),
+        ] {
+            if let Some(pl) = ferrite_core::uft8::pack_standard(to, de, ex) {
+                h.on_ft8_rx(ferrite_core::uft8::Decoded {
+                    payload: pl,
+                    audio_hz: hz,
+                    dt_ds: dt,
+                    snr_db: snr,
+                });
+            }
+        }
+        // Paint two crisp meteor pings across the live scrolling panafall
+        for x in 0..48usize {
+            let mut col = [0u8; 12];
+            let ping = (x == 14 || x == 15 || x == 34 || x == 35 || x == 36);
+            for b in 0..24usize {
+                let v: u8 = if ping && (5..=19).contains(&b) {
+                    if (b == 6 || b == 18) { 15 } else { 11 }
+                } else {
+                    ((x * 3 + b * 5) % 3) as u8
+                };
+                if (b & 1) == 0 {
+                    col[b >> 1] |= v;
+                } else {
+                    col[b >> 1] |= v << 4;
+                }
+            }
+            h.wf.push(col, x == 24, false);
+        }
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-scatter-operate", scale);
 }

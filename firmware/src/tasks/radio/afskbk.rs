@@ -52,6 +52,10 @@ pub(super) const AUX_RTTY: u8 = 3;
 pub(super) const AUX_QRSS: u8 = 4;
 pub(super) const AUX_POLAR_SSB: u8 = 5;
 pub(super) const AUX_POLAR_MIC: u8 = 6;
+pub(super) const AUX_MSK144: u8 = 7;
+pub(super) const AUX_ISCAT: u8 = 8;
+pub(super) const AUX_JT4: u8 = 9;
+pub(super) const AUX_HSCW: u8 = 10;
 /// Short 5 ms lead (4 * 1.25 ms) after PA ramp before symbol 0 of a live RAD950 burst.
 const RAD950_LIVE_LEAD_STEPS: u32 = 4;
 
@@ -245,6 +249,10 @@ impl Radio {
             AUX_QRSS => (30_000, 2),       // 25.000 ms/tick (param * 40 ticks/unit, 4 Hz shift on exp=2)
             AUX_POLAR_SSB => (600, 6),     // 2.000 kHz (0.500 ms/tick, ~5.78 Hz/LSB on exp=6)
             AUX_POLAR_MIC => (200, 7),     // 6.000 kHz (166.7 us/tick, ~11.56 Hz/LSB on exp=7, full voice band)
+            AUX_MSK144 => (600, 6),        // exact 2,000.000 bps (500 us/bit, ±500 Hz = 1000 Hz shift on exp=6)
+            AUX_ISCAT => (27_864, if (param & 0x8000) != 0 { 7 } else { 6 }), // 23.220 ms/tick (ISCAT-B 1x, ISCAT-A 2x)
+            AUX_JT4 => (27_429, match param { 0 => 2, 1 => 5, _ => 6 }), // 22.8575 ms/tick (10x = 228.575 ms = 4.375 baud)
+            AUX_HSCW => (if (param & 0x8000) != 0 { 3_600 } else { 7_200 }, 2), // 3 ms (2000 lpm) or 6 ms (1000 lpm) dits
             _ => (2_400, 2),
         };
         if mode == AUX_POLAR_SSB {
@@ -614,6 +622,101 @@ impl Radio {
                                 if (step & 255) == 255 {
                                     let sw = self.tx.polar_mic.take_swing();
                                     crate::chan::TONE_CAL_LIVE_DHZ.store(sw, Relaxed);
+                                }
+                            } else {
+                                finished = true;
+                            }
+                        }
+                        AUX_MSK144 => {
+                            // 2,000 bps continuous-phase MSK144 (144-bit frames repeating for `param` seconds).
+                            let dur_s = (*param).clamp(1, 30) as u32;
+                            let total = dur_s * 2_000;
+                            if step < total {
+                                let bidx = (step % 144) as usize;
+                                let tone = (read_byte(bidx >> 3) >> (7 - (bidx & 7))) & 1;
+                                // exp=6 -> 16x slope_1e4 per LSB (~5.78 Hz/LSB): 1,000 Hz shift = ~173 LSBs!
+                                let step_1e4 = (slope as u32) * 16;
+                                let shift_m = ((10_000_000u32 + step_1e4 / 2) / step_1e4).min(220) as u8;
+                                let m = if tone != 0 { (*m0 as u16 + shift_m as u16).min(255) as u8 } else { *m0 };
+                                if m != *last_m {
+                                    *last_m = m;
+                                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
+                                    run.writes += 1;
+                                }
+                            } else {
+                                finished = true;
+                            }
+                        }
+                        AUX_ISCAT => {
+                            // 42-FSK ISCAT-A (`21.533 Hz`, 2 ticks/sym) or ISCAT-B (`43.066 Hz`, 1 tick/sym).
+                            let mode_b = (*param & 0x8000) != 0;
+                            let total_syms = (*param & 0x7FFF).clamp(24, 1300) as u32;
+                            let sym = if mode_b { step } else { step >> 1 };
+                            if sym < total_syms {
+                                let mlen = (*len as usize).clamp(1, 29);
+                                let mut mt = [36u8; 29];
+                                crate::chan::AUX_DIG_BUF.lock(|b| {
+                                    let g = b.borrow();
+                                    mt[..mlen].copy_from_slice(&g.data[..mlen]);
+                                });
+                                let tone = ferrite_core::uft8::iscat_symbol_at(&mt, mlen, sym as usize) as u32;
+                                // ISCAT-A: exp=6 (16x slope), 21.5332 Hz/tone -> 215_332 / (16 * slope)
+                                // ISCAT-B: exp=7 (32x slope), 43.0664 Hz/tone -> 430_664 / (32 * slope)
+                                // Both simplify to exact `215_332 / (16 * slope)` LSBs per tone (~3.725 LSB/tone)!
+                                let step_1e4 = (slope as u32) * 16;
+                                let dm = (tone * 215_332 + step_1e4 / 2) / step_1e4;
+                                let m = (*m0 as u32 + dm).min(255) as u8;
+                                if m != *last_m {
+                                    *last_m = m;
+                                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
+                                    run.writes += 1;
+                                }
+                            } else {
+                                finished = true;
+                            }
+                        }
+                        AUX_JT4 => {
+                            // 207-symbol 4-FSK JT4A (4.375 Hz, exp=2), JT4F (157.5 Hz, exp=5), JT4G (315 Hz, exp=6).
+                            let sym = (step / 10) as usize;
+                            if sym < ferrite_core::uft8::JT4_SYMBOLS {
+                                let b = read_byte(sym >> 2);
+                                let tone = ((b >> (6 - 2 * (sym & 3))) & 3) as u32;
+                                let (df_1e4, mult): (u32, u32) = match *param {
+                                    0 => (43_750, 1),    // JT4A: 4.375 Hz on exp=2
+                                    1 => (1_575_000, 8), // JT4F: 157.5 Hz on exp=5
+                                    _ => (3_150_000, 16), // JT4G: 315.0 Hz on exp=6
+                                };
+                                let step_1e4 = (slope as u32) * mult;
+                                let dm = (tone * df_1e4 + step_1e4 / 2) / step_1e4;
+                                let m = (*m0 as u32 + dm).min(255) as u8;
+                                if m != *last_m {
+                                    *last_m = m;
+                                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
+                                    run.writes += 1;
+                                }
+                            } else {
+                                finished = true;
+                            }
+                        }
+                        AUX_HSCW => {
+                            // High-speed CW meteor scatter (1000 / 2000 lpm = 200 / 400 WPM) via DAC2 keying!
+                            let fast = (*param & 0x8000) != 0;
+                            let dur_s = (*param & 0x7FFF).clamp(1, 30) as u32;
+                            let total = dur_s * if fast { 333 } else { 166 };
+                            let n_dits = (*len as u32).max(1);
+                            if step < total {
+                                let didx = (step % n_dits) as usize;
+                                let on = ((read_byte(didx >> 3) >> (didx & 7)) & 1) != 0;
+                                if !*flea {
+                                    let pa = if on { *base_pa } else { 0 };
+                                    if pa != *last_pa {
+                                        *last_pa = pa;
+                                        if pa == 0 {
+                                            crate::hal::pa::zero();
+                                        } else {
+                                            crate::hal::pa::set(pa);
+                                        }
+                                    }
                                 }
                             } else {
                                 finished = true;

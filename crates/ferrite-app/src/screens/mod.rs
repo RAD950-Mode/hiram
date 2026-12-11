@@ -234,6 +234,7 @@ macro_rules! each {
             Screen::Scope($s) => $e,
             Screen::ToneSearch($s) => $e,
             Screen::Counter($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::Crossband($s) => $e,
             Screen::Squelch($s) => $e,
             Screen::Group($s) => $e,
@@ -261,6 +262,7 @@ macro_rules! each {
             Screen::ScanLists($s) => $e,
             Screen::Recall($s) => $e,
             Screen::PosEntry($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::SameCodes($s) => $e,
             Screen::AutoReply($s) => $e,
             Screen::Dtmf($s) => $e,
@@ -270,7 +272,7 @@ macro_rules! each {
             #[cfg(not(target_os = "none"))]
             Screen::Acars($s) => $e,
             #[cfg(target_os = "none")]
-            Screen::Sstv(_) | Screen::Acars(_) => {
+            Screen::Sstv(_) | Screen::Acars(_) | Screen::Crossband(_) | Screen::SameCodes(_) => {
                 let $s = home::Home;
                 $e
             }

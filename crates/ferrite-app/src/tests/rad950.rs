@@ -978,3 +978,68 @@ fn hiram_hub_one_tap_navigation_and_rtssb_ptt() {
     t.open(Dest::Rtssb);
     assert!(matches!(t.app.screen(), Screen::Rtssb(_)));
 }
+
+#[test]
+fn hiram_scatter_mode_navigation_tx_staging_and_zero_flicker() {
+    let mut t = T::new();
+    let host = std::boxed::Box::leak(std::boxed::Box::new(crate::rad950::Rad950Host::new()));
+    host.profile.set_base_call(b"NQ6N");
+    host.profile.use_gps_grid = false;
+    host.profile.manual_grid = *b"EM10";
+    t.app.rad950_attach(host);
+    t.app.start_hiram_hub();
+
+    // 6 on Hiram Hub -> direct 1-tap launch into Scatter MS (6m 50.260 MHz MSK144, works unpatched!)
+    t.tap(Key::Digit(6));
+    assert!(matches!(t.app.screen(), Screen::Rad950(s) if s.page == crate::screens::rad950::PAGE_SCATTER));
+    assert!(t.app.rad950_scatter_mode());
+    assert_eq!(t.app.rad950_host().unwrap().active_dial(), 5_026_000);
+
+    // Cycle mode (*) -> ISCAT-A, ISCAT-B, JT4G, then PTT fires JT4G burst on 6m!
+    t.tap(Key::Star);
+    assert_eq!(t.app.rad950_scatter_sub(), 1); // ISCAT-A
+    t.tap(Key::Star);
+    assert_eq!(t.app.rad950_scatter_sub(), 2); // ISCAT-B
+    t.tap(Key::Star);
+    assert_eq!(t.app.rad950_scatter_sub(), 3); // JT4G
+    t.tap(Key::Right); // 50.280
+    t.tap(Key::Right); // 2m 144.150
+    assert_eq!(t.app.rad950_host().unwrap().active_dial(), 14_415_000);
+
+    // Cycle back to MSK144 (4 more taps: 4=JT4F, 5=JT4A, 6=HSCW, 0=MSK144) and press PTT -> stages AUX_MSK144!
+    for _ in 0..4 {
+        t.tap(Key::Star);
+    }
+    assert_eq!(t.app.rad950_scatter_sub(), 0);
+    t.app.screen().ptt(&mut t.app, true);
+    let req = t.app.rad950_take_aux_tx().expect("MSK144 TX req");
+    assert_eq!(req.mode, 7);
+    assert_eq!(req.freq_hz, 144_151_000); // 144.150 MHz + 1,000 Hz tone 0!
+    assert_eq!(&req.text[..req.text_len as usize], b"CQ NQ6N EM10");
+
+    // Stop TX (2) -> stages stop request
+    t.tap(Key::Digit(2));
+    let stop = t.app.rad950_take_aux_tx().expect("stop req");
+    assert_eq!(stop.freq_hz, 0);
+
+    // Inject a live decoded MSK144 ping and verify zero-flicker idle render!
+    let pl = ferrite_core::uft8::pack_standard(b"CQ", b"K1JT", b"FN20").unwrap();
+    t.app.rad950_host_mut().unwrap().on_ft8_rx(ferrite_core::uft8::Decoded {
+        payload: pl,
+        audio_hz: 1512,
+        dt_ds: 24,
+        snr_db: 4,
+    });
+    let mut fb = ferrite_ui::fb::FrameBuffer::new();
+    t.render(&mut fb);
+    fb.begin_pass();
+    t.render(&mut fb);
+    let idle = fb.end_pass(true);
+    assert_eq!(idle.writes, 0, "idle Scatter render must write 0 pixels");
+    assert_eq!(idle.flicker, 0);
+
+    // EXIT -> straight back to Hiram Hub and clears scatter_mode!
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
+    assert!(!t.app.rad950_scatter_mode());
+}

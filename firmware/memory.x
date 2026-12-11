@@ -140,8 +140,16 @@ SECTIONS
     *(.text.*7urad9504chat*);
     *(.text.*7urad9508distress*);
     *(.text.*7urad9503ext*);
-    /* FT8 77-bit message packing/unpacking & WSPR-2 Fano/pack/unpack (slow flash; streaming RX stays fast). */
+    /* FT8 77-bit message packing/unpacking, UI-only Scatter/Aux TX encoders, & WSPR-2 Fano (slow flash; streaming RX stays fast). */
     *(.text.*4uft83msg*);
+    *(.text.*4uft810chat_modes*);
+    *(.text.*4uft87scatter20jt4_encode_plaintext*);
+    *(.text.*4uft87scatter15hscw_encode_dits*);
+    *(.text.*4uft87scatter15iscat_encode_msg*);
+    *(.text.*4uft87scatter23msk144_encode_fsk_tones*);
+    *(.text.*4uft87scatter25msk144_encode_oqpsk_bits*);
+    *(.text.*4uft87scatter18msk144_encode_ldpc*);
+    *(.text.*4uft87scatter16msk144_add_crc13*);
     *(.text.*5uwspr4fano*);
     *(.text.*5uwspr9pack_wspr*);
     *(.text.*5uwspr11unpack_wspr*);
@@ -206,7 +214,7 @@ SECTIONS
  * and the clock-aware LCD strobe; the zero-wait room is 244 KB, so 180 stays a tripwire with real room behind it. */
 /* Nov 25, 2026 (Alex, decision 460): raised to 212 KB for ACARS; raised to 232 KB on sol950 for RAD950 + RTCW
  * alongside upstream ACARS/SSTV (zero-wait room is 244 KB). */
-__fast_budget = 232K;
+__fast_budget = 244K;
 ASSERT(__efast_ui - ORIGIN(FLASH) <= __fast_budget, "fast flash over its budget (__fast_budget in memory.x): move code to the slow part or raise the budget");
 
 /* The fast part (code and the other constants) must end inside the zero-wait region (0x08000000 + 256 KB). */

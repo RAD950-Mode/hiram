@@ -8,7 +8,7 @@ use core::mem::ManuallyDrop;
 use uafsk::Demodulator as Afsk;
 use urad950::Receiver as Rad950;
 use urad950::CompactReceiver60 as Rad950_60;
-use uft8::{Ft8Receiver, ToneCal};
+use uft8::{Ft8Receiver, ScatterDecoded, ScatterReceiver, ScatterRxMode, ToneCal};
 use uwspr::WsprReceiver;
 use crate::wwv::{WwvReceiver, WwvStatus};
 use urtcw::{CwDecoder, CwMeter};
@@ -302,6 +302,7 @@ union DecoderInner {
     #[cfg(not(target_os = "none"))]
     acars: ManuallyDrop<crate::acarsrx::Demod>,
     phased: ManuallyDrop<crate::phased::PhasedDdc>,
+    scatter: ManuallyDrop<ScatterReceiver>,
 }
 
 /// Shared decoder slot: holds one active decoder at a time inside a single union,
@@ -338,6 +339,8 @@ pub enum Found<'a> {
     SstvEnd(bool),
     /// ACARS-11: a frame's bytes after SOH, up to its CRC.
     Acars(&'a [u8]),
+    /// Live real-time Scatter ping decode (MSK144).
+    Scatter(ScatterDecoded),
 }
 
 impl Decoder {
@@ -449,6 +452,20 @@ impl Decoder {
                 }
                 self.kind = DecoderKind::Phased;
             }
+            DecoderKind::ScatterMsk | DecoderKind::ScatterIscatA | DecoderKind::ScatterIscatB => {
+                let mode = match kind {
+                    DecoderKind::ScatterIscatA => ScatterRxMode::IscatA,
+                    DecoderKind::ScatterIscatB => ScatterRxMode::IscatB,
+                    _ => ScatterRxMode::Msk144,
+                };
+                unsafe {
+                    ScatterReceiver::init_in_place(
+                        core::ptr::addr_of_mut!(self.inner.scatter) as *mut ScatterReceiver,
+                        mode,
+                    );
+                }
+                self.kind = kind;
+            }
         }
     }
 
@@ -522,6 +539,11 @@ impl Decoder {
         } else if self.kind == DecoderKind::Cw {
             let d = unsafe { &mut *self.inner.cw };
             d.spec.take()
+        } else if matches!(
+            self.kind,
+            DecoderKind::ScatterMsk | DecoderKind::ScatterIscatA | DecoderKind::ScatterIscatB
+        ) {
+            unsafe { (*self.inner.scatter).take_wf_col() }
         } else {
             None
         }
@@ -665,6 +687,31 @@ impl Decoder {
         }
     }
 
+    /// Finish the current Scatter RX slot (runs ISCAT overlay decoder) and reset for the next slot.
+    #[inline(never)]
+    pub fn scatter_finish(&mut self) -> Option<ScatterDecoded> {
+        if !matches!(
+            self.kind,
+            DecoderKind::ScatterMsk | DecoderKind::ScatterIscatA | DecoderKind::ScatterIscatB
+        ) {
+            return None;
+        }
+        let d = unsafe { &mut *self.inner.scatter };
+        let res = d.finish();
+        d.reset();
+        res
+    }
+
+    /// Reset the Scatter RX receiver cleanly for a fresh slot without decoding (used after TX).
+    pub fn scatter_reset(&mut self) {
+        if matches!(
+            self.kind,
+            DecoderKind::ScatterMsk | DecoderKind::ScatterIscatA | DecoderKind::ScatterIscatB
+        ) {
+            unsafe { (*self.inner.scatter).reset() };
+        }
+    }
+
     pub fn sstv() -> Self {
         let mut d = Self::off();
         d.switch(DecoderKind::Sstv);
@@ -726,7 +773,18 @@ impl Decoder {
             #[cfg(target_os = "none")]
             DecoderKind::Acars => {}
             DecoderKind::Phased => {}
+            DecoderKind::ScatterMsk | DecoderKind::ScatterIscatA | DecoderKind::ScatterIscatB => {
+                push_scatter(unsafe { &mut *self.inner.scatter }, block, &mut found);
+            }
         }
+    }
+}
+
+#[inline(never)]
+fn push_scatter<F: FnMut(Found)>(d: &mut ScatterReceiver, block: &[i16], found: &mut F) {
+    d.push_24k(block);
+    if let Some(dec) = d.take_live_decode() {
+        found(Found::Scatter(dec));
     }
 }
 

@@ -450,7 +450,10 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::BandScope => scope::open(app),
         Dest::ToneSearch => probe::open_tone(app),
         Dest::Counter => probe::open_counter(app),
+        #[cfg(not(target_os = "none"))]
         Dest::Crossband => Screen::Crossband(xb::Crossband { cell: 0 }),
+        #[cfg(target_os = "none")]
+        Dest::Crossband => Screen::Home,
         Dest::Squelch => Screen::Squelch(squelch::Squelch { floor: 0 }),
         // Group C: lists and data
         Dest::EventLog => Screen::Log(super::log::Log::new()),
@@ -498,7 +501,10 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::FinishUpdate => Screen::Info(Info { page: Page::FinishUpdate }),
         Dest::KeyTest => Screen::KeyTest(super::keytest::KeyTest::new()),
         Dest::PositionEntry => Screen::PosEntry(super::posentry::PosEntry::new()),
+        #[cfg(not(target_os = "none"))]
         Dest::LocationCodes => Screen::SameCodes(super::samecodes::SameCodes::new()),
+        #[cfg(target_os = "none")]
+        Dest::LocationCodes => Screen::Home,
         Dest::AutoReply => Screen::AutoReply(super::autoreply::AutoReply::new()),
         Dest::DtmfDialer => Screen::Dtmf(super::dtmf::DtmfPad::dialer()),
         Dest::DtmfMemories => Screen::Dtmf(super::dtmf::DtmfPad::memories()),

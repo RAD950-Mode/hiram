@@ -27,6 +27,29 @@ pub const RAD950_DIALS: [Freq10; 12] = [
       708_400, // 40m:  7.084 MHz (RX-only on RT-950 Pro)
 ];
 
+/// Built-in VHF/UHF/10m Scatter calling USB dial frequencies (`10 Hz` units).
+/// `>= 30 MHz` uses Dual-BK4829 Internal BFO (works on BOTH patched and unpatched radios!).
+pub const SCATTER_DIALS: [Freq10; 7] = [
+     5_026_000, // 6m:    50.260 MHz (NA MSK144 / ISCAT calling)
+     5_028_000, // 6m:    50.280 MHz (alt 6m MS calling)
+    14_415_000, // 2m:   144.150 MHz (NA MSK144 / ISCAT calling)
+    14_436_000, // 2m:   144.360 MHz (EU MSK144 calling)
+    22_215_000, // 1.25m: 222.150 MHz (222 MHz MS)
+    43_215_000, // 70cm: 432.150 MHz (70cm MS / rain / tropo / JT4G)
+     2_819_500, // 10m:   28.195 MHz (10m HF scatter / ISCAT / MSK144)
+];
+
+/// Short labels for the 7 Scatter submodes (`scatter_sub = 0..7`).
+pub const SCATTER_SUB_NAMES: [&[u8]; 7] = [
+    b"MSK144",
+    b"ISCAT-A",
+    b"ISCAT-B",
+    b"JT4G",
+    b"JT4F",
+    b"JT4A",
+    b"HSCW",
+];
+
 /// True if the RT-950 Pro hardware is permitted to transmit on this dial (17m–10m only; 20m/40m are RX-only).
 pub const fn is_tx_allowed_dial(dial: Freq10) -> bool {
     dial >= 1_800_000
@@ -1338,6 +1361,22 @@ pub struct Rad950Host {
     pub wspr_mode: bool,
     /// Clean-room WSPR-2 beacon scheduler and decoded spots ring.
     pub wspr: crate::wspr::WsprState,
+    /// True when operating in VHF/UHF/HF Scatter mode (MSK144 / ISCAT-A / ISCAT-B / JT4 / HSCW).
+    pub scatter_mode: bool,
+    /// Active Scatter submode (`0=MSK144`, `1=ISCAT-A`, `2=ISCAT-B`, `3=JT4G`, `4=JT4F`, `5=JT4A`, `6=HSCW`).
+    pub scatter_sub: u8,
+    /// Index into [`SCATTER_DIALS`] (`0=6m 50.260`, `2=2m 144.150`, `5=70cm 432.150`, ...).
+    pub scatter_dial_idx: u8,
+    /// Transmit on odd UTC periods (`:15/:45` or odd minutes) when true, else even (`:00/:30`).
+    pub scatter_tx_odd: bool,
+    /// Auto-sequence CQ bursts on every matching Even/Odd UTC slot while true.
+    pub scatter_tx_armed: bool,
+    /// Last UTC slot index serviced by Scatter mode (prevents double-triggering).
+    pub scatter_last_slot: u32,
+    /// One-shot trigger to run `DspCmd::ScatterFinish` at the end of an ISCAT RX slot.
+    pub scatter_finish_due: bool,
+    /// One-shot trigger to run `DspCmd::ScatterReset` after a Scatter TX burst.
+    pub scatter_reset_due: bool,
 }
 
 impl Default for Rad950Host {
@@ -1473,6 +1512,14 @@ impl Rad950Host {
             ft8: crate::ft8::Ft8State::new(),
             wspr_mode: false,
             wspr: crate::wspr::WsprState::new(),
+            scatter_mode: false,
+            scatter_sub: 0,
+            scatter_dial_idx: 0,
+            scatter_tx_odd: false,
+            scatter_tx_armed: false,
+            scatter_last_slot: u32::MAX,
+            scatter_finish_due: false,
+            scatter_reset_due: false,
         }
     }
 
@@ -1528,6 +1575,7 @@ impl Rad950Host {
             addr_of_mut!((*dst).rdv).write(crate::rad950_rdv::RdvState::new());
             addr_of_mut!((*dst).ft8).write(crate::ft8::Ft8State::new());
             addr_of_mut!((*dst).wspr).write(crate::wspr::WsprState::new());
+            addr_of_mut!((*dst).scatter_last_slot).write(u32::MAX);
             &mut *dst
         }
     }
@@ -1619,6 +1667,9 @@ impl Rad950Host {
         if self.wwv_active || self.doppler_active {
             let presets = &ferrite_core::wwv::WWV_PRESETS;
             return presets[self.wwv_preset as usize % presets.len()].0;
+        }
+        if self.scatter_mode {
+            return SCATTER_DIALS[(self.scatter_dial_idx as usize) % SCATTER_DIALS.len()];
         }
         if self.wspr_mode {
             return self.wspr.dial();
@@ -1844,6 +1895,81 @@ impl Rad950Host {
         self.aux_tx_active = true;
     }
 
+    /// Format the active Scatter TX message (`CQ <CALL> <GRID>` or `CQ NQ6N`).
+    pub fn scatter_format_msg(&self, out: &mut [u8; 32]) -> usize {
+        let call = if self.profile.call_len > 0 {
+            self.profile.base_call_bytes()
+        } else {
+            b"TEST"
+        };
+        let (grid, gsrc) = self.profile.effective_grid(self.gps_grid);
+        let mut n = 0usize;
+        let mut push = |s: &[u8]| {
+            for &b in s {
+                if n < 32 {
+                    out[n] = b;
+                    n += 1;
+                }
+            }
+        };
+        if self.scatter_sub == 6 {
+            push(call);
+            push(b" ");
+            push(call);
+            if gsrc != GridSource::Unset {
+                push(b" ");
+                push(&grid);
+            }
+        } else {
+            push(b"CQ ");
+            push(call);
+            if gsrc != GridSource::Unset {
+                push(b" ");
+                push(&grid);
+            }
+        }
+        n
+    }
+
+    /// Stage one Scatter TX burst (`MSK144`, `ISCAT-A`, `ISCAT-B`, `JT4G/F/A`, or `HSCW`) right now.
+    pub fn start_scatter_tx(&mut self) {
+        let dial = SCATTER_DIALS[(self.scatter_dial_idx as usize) % SCATTER_DIALS.len()];
+        let dial_hz = dial * 10;
+        let sub = self.scatter_sub % 7;
+        let (tone0_hz, wire_mode, m0, param): (u32, u8, u8, u16) = match sub {
+            0 => (1_000, 7, 30, 14),             // MSK144: 1000/2000 Hz, 14 s repeat (194 frames)
+            1 => (1_012, 8, 20, 300),            // ISCAT-A: 1012..1938 Hz, 300 syms (~13.9 s)
+            2 => (560, 8, 20, 0x8000 | 600),     // ISCAT-B: 560..2411 Hz, 600 syms (~13.9 s)
+            3 => (798, 9, 20, 2),                // JT4G: 315 Hz spacing (798..1743 Hz), 47.3 s
+            4 => (1_034, 9, 20, 1),              // JT4F: 157.5 Hz spacing, 47.3 s
+            5 => (1_264, 9, 20, 0),              // JT4A: 4.375 Hz spacing, 47.3 s
+            _ => (800, 10, 10, 14),              // HSCW: 1000 lpm (200 WPM), 14 s repeat
+        };
+        let mut text = [0u8; 32];
+        let text_len = self.scatter_format_msg(&mut text) as u8;
+        let power_flea = self.profile.tx_power.min(2);
+        self.aux_tx_req = Some(crate::link::AuxDigReq {
+            freq_hz: dial_hz + tone0_hz,
+            mode: wire_mode,
+            power_flea,
+            m0,
+            param,
+            text_len,
+            text,
+        });
+        self.aux_tx_active = true;
+        self.tx_in_flight = true;
+    }
+
+    /// Abort any active Scatter TX burst and disarm auto-sequencing.
+    pub fn stop_scatter_tx(&mut self) {
+        self.scatter_tx_armed = false;
+        if self.aux_tx_active || self.tx_in_flight {
+            self.abort_aux_tx();
+            self.tx_in_flight = false;
+        }
+    }
+
     /// Abort an active standalone Aux Digital TX burst cleanly.
     pub fn abort_aux_tx(&mut self) {
         self.aux_tx_req = Some(crate::link::AuxDigReq {
@@ -1907,7 +2033,7 @@ impl Rad950Host {
         let my_call = &cb[..cn];
         self.ft8.on_rx(d, my_call);
         if self.ft8.row_count > 0 {
-            let dial = self.ft8.dial();
+            let dial = self.active_dial();
             let row = self.ft8.rows[0];
             if row.peer_len > 0 {
                 let is_self = !my_call.is_empty() && row.peer_bytes().eq_ignore_ascii_case(my_call);
@@ -1920,7 +2046,8 @@ impl Rad950Host {
                             self.pending_chime = 1;
                         }
                         // Hands-free FT8 Hunter (`6` / `# -> Auto-Answer`): auto-answer qualifying CQs!
-                        if self.ft8.stage == crate::ft8::Ft8Stage::Idle
+                        if !self.scatter_mode
+                            && self.ft8.stage == crate::ft8::Ft8Stage::Idle
                             && self.auto_answer != AutoAnswer::Off
                             && !self.tx_in_flight
                             && self.utc_ready()
@@ -2041,6 +2168,31 @@ impl Rad950Host {
             self.sync_engine_config();
         }
         if utc_sec == 0 {
+            return;
+        }
+        if self.scatter_mode {
+            let is_jt4 = matches!(self.scatter_sub % 7, 3..=5);
+            let period_s: u32 = if is_jt4 { 60 } else { 15 };
+            let slot = utc_sec / period_s;
+            let sec_in = utc_sec % period_s;
+            if !self.tx_in_flight
+                && matches!(self.scatter_sub % 7, 1 | 2)
+                && sec_in == period_s - 1
+                && ms_in_sec >= 400
+                && self.finish_sent_slot != slot
+            {
+                self.finish_sent_slot = slot;
+                self.scatter_finish_due = true;
+            }
+            if slot != self.scatter_last_slot {
+                self.scatter_last_slot = slot;
+                let my_turn = ((slot & 1) != 0) == self.scatter_tx_odd;
+                if self.scatter_tx_armed && my_turn && !self.tx_in_flight && sec_in == 0 && self.utc_ready() {
+                    self.start_scatter_tx();
+                } else if !self.tx_in_flight {
+                    self.scatter_reset_due = true;
+                }
+            }
             return;
         }
         if self.wspr_mode {
@@ -2439,7 +2591,12 @@ impl Rad950Host {
         self.tx_frame_kind = 0;
         if self.aux_tx_active {
             self.aux_tx_active = false;
-            self.set_notice(if ok { b"Aux TX sent" } else { tx_err_notice(code) });
+            if self.scatter_mode {
+                self.scatter_reset_due = true;
+                self.set_notice(if ok { b"Scatter TX sent" } else { tx_err_notice(code) });
+            } else {
+                self.set_notice(if ok { b"Aux TX sent" } else { tx_err_notice(code) });
+            }
             return;
         }
         if self.wspr_mode {
@@ -2691,6 +2848,26 @@ impl App {
     /// Whether clean-room WSPR-2 (2-minute 4-FSK) mode is currently selected.
     pub fn rad950_wspr_mode(&self) -> bool {
         self.rad950d.as_ref().is_some_and(|h| h.wspr_mode)
+    }
+
+    /// Whether VHF/UHF/HF Scatter mode (`MSK144` / `ISCAT` / `JT4` / `HSCW`) is currently active.
+    pub fn rad950_scatter_mode(&self) -> bool {
+        self.rad950d.as_ref().is_some_and(|h| h.scatter_mode)
+    }
+
+    /// Active Scatter submode (`0=MSK144`, `1=ISCAT-A`, `2=ISCAT-B`, `3..5=JT4`, `6=HSCW`).
+    pub fn rad950_scatter_sub(&self) -> u8 {
+        self.rad950d.as_ref().map_or(0, |h| h.scatter_sub)
+    }
+
+    /// Take the `DspCmd::ScatterFinish` trigger at the end of an ISCAT RX slot.
+    pub fn rad950_take_scatter_finish(&mut self) -> bool {
+        self.rad950d.as_deref_mut().is_some_and(|h| core::mem::take(&mut h.scatter_finish_due))
+    }
+
+    /// Take the `DspCmd::ScatterReset` trigger after a Scatter TX burst or slot roll.
+    pub fn rad950_take_scatter_reset(&mut self) -> bool {
+        self.rad950d.as_deref_mut().is_some_and(|h| core::mem::take(&mut h.scatter_reset_due))
     }
 
     /// Take the `DspCmd::WsprFinish` trigger at `+115.5 s` of a 2-minute WSPR RX slot.

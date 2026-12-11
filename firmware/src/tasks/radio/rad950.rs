@@ -939,19 +939,34 @@ impl Radio {
         if !self.has(n) {
             return;
         }
-        // For Live Mic Polar SSB (`exp=7`, 32x slope), pre-shift PLL down by exact `(256 + eff_m0) * step_hz`
-        // so the suppressed carrier (`df = 0`) lands dead-on `freq` (`±10 Hz`) with zero RIT needed!
+        // Pre-shift PLL down by exact `(246 + eff_m0) * mult * slope` for high-exponent modes
+        // (`exp=5..7`: Live Mic Polar SSB, MSK144, ISCAT-A/B, JT4F/G) so Tone 0 / suppressed carrier
+        // lands dead-on `freq` (`±10 Hz`) with zero RIT needed!
         let eff_m0 = if polar_mic && m0 == 0 {
             if lsb { 216 } else { 40 }
         } else {
             m0
         };
-        let shift_10hz: u32 = if polar_mic {
+        let high_exp_mult: u64 = if polar_mic {
+            32
+        } else if mode == afskbk::AUX_MSK144 {
+            16
+        } else if mode == afskbk::AUX_ISCAT {
+            if (param & 0x8000) != 0 { 32 } else { 16 }
+        } else if mode == afskbk::AUX_JT4 {
+            match param {
+                0 => 0,
+                1 => 8,
+                _ => 16,
+            }
+        } else {
+            0
+        };
+        let shift_10hz: u32 = if high_exp_mult != 0 {
             let slope = crate::chan::REG40_SLOPE_1E4
                 .load(core::sync::atomic::Ordering::Relaxed)
                 .clamp(2_500, 5_000) as u64;
-            // Silicon-calibrated exp=7 implicit offset (`246 + m0`, trimmed from 256 after -118 Hz bench check).
-            let off_hz = ((246 + eff_m0 as u64) * 32 * slope + 5_000) / 10_000;
+            let off_hz = ((246 + eff_m0 as u64) * high_exp_mult * slope + 5_000) / 10_000;
             ((off_hz + 5) / 10) as u32
         } else {
             0

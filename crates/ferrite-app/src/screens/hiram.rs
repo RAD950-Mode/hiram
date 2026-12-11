@@ -2,7 +2,7 @@
 //! SSB, CW, satellite, and phased-array capabilities, with `0` opening Standard Ferrite Home.
 
 use super::nav::Dest;
-use super::rad950::{Rad950Scr, PAGE_AUX_TX, PAGE_DOPPLER, PAGE_OPERATE, PAGE_SETUP};
+use super::rad950::{Rad950Scr, PAGE_AUX_TX, PAGE_DOPPLER, PAGE_OPERATE, PAGE_SCATTER};
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
@@ -36,7 +36,7 @@ const ITEMS: [HubItem; ROWS] = [
     HubItem { key: b'3', name: b"FT8 Digital",  sub: b"15s GFSK",  accent: CYAN },
     HubItem { key: b'4', name: b"JS8Call",      sub: b"HF Chat",   accent: CYAN },
     HubItem { key: b'5', name: b"WSPR Beacon",  sub: b"2m 100mW",  accent: AMBER },
-    HubItem { key: b'6', name: b"RAD950",       sub: b"Weak-Sig",  accent: CYAN },
+    HubItem { key: b'6', name: b"Scatter MS",   sub: b"MSK144/ISC", accent: CYAN },
     HubItem { key: b'7', name: b"Digital TX",   sub: b"FT4/BPSK",  accent: AMBER },
     HubItem { key: b'8', name: b"Iono Doppler", sub: b"WWV / SID", accent: CYAN },
     HubItem { key: b'9', name: b"Satellites",   sub: b"FM/SSB/CW", accent: GREEN },
@@ -91,7 +91,7 @@ impl View for HiramHubScr {
                 app.open(Dest::Phased);
             }
             Key::Hash => {
-                launch_rad950(app, 0, PAGE_SETUP, true);
+                launch_rad950(app, 0, PAGE_OPERATE, false);
             }
             Key::VfoMem => {
                 app.open(Dest::RfiHunter);
@@ -190,7 +190,7 @@ impl View for HiramHubScr {
     }
 
     fn hints(self, _app: &App) -> Hints {
-        Hints::new(&[("1-9", "Open"), ("*", "Phased"), ("#", "Setup")])
+        Hints::new(&[("1-9", "Open"), ("*", "Phased"), ("#", "RAD950")])
     }
 }
 
@@ -201,7 +201,7 @@ fn launch_row(app: &mut App, row: u8) {
         2 => launch_rad950(app, 1, PAGE_OPERATE, false), // FT8
         3 => launch_rad950(app, 2, PAGE_OPERATE, false), // JS8Call
         4 => launch_rad950(app, 3, PAGE_OPERATE, false), // WSPR
-        5 => launch_rad950(app, 0, PAGE_OPERATE, false), // RAD950
+        5 => launch_rad950(app, 4, PAGE_SCATTER, true),  // Scatter MS (MSK144/ISCAT/JT4/HSCW)
         6 => launch_rad950(app, 1, PAGE_AUX_TX, true),   // Digital TX (FT4/BPSK/Hell/RTTY/QRSS/Polar)
         7 => launch_rad950(app, 0, PAGE_DOPPLER, true),  // Iono Doppler / SID
         8 => app.open(Dest::Satellites),
@@ -209,7 +209,7 @@ fn launch_row(app: &mut App, row: u8) {
     }
 }
 
-/// Configure `Rad950Host` mode flags (`0=RAD950, 1=FT8, 2=JS8, 3=WSPR`) and open the requested page.
+/// Configure `Rad950Host` mode flags (`0=RAD950, 1=FT8, 2=JS8, 3=WSPR, 4=Scatter`) and open the requested page.
 /// When `direct_sub` is true, sets `Rad950Scr.sub = 1` so `EXIT` returns straight to `Hiram Hub`.
 fn launch_rad950(app: &mut App, mode: u8, page: u8, direct_sub: bool) {
     if let Some(h) = app.rad950_host_mut() {
@@ -217,6 +217,7 @@ fn launch_rad950(app: &mut App, mode: u8, page: u8, direct_sub: bool) {
         h.clear_tx60();
         h.ft8.stop();
         h.wspr.stop();
+        h.stop_scatter_tx();
         h.target_peer = None;
         h.doppler_active = page == PAGE_DOPPLER;
         if page == PAGE_DOPPLER {
@@ -225,6 +226,10 @@ fn launch_rad950(app: &mut App, mode: u8, page: u8, direct_sub: bool) {
             h.doppler_hist = [0; 32];
             h.doppler_n = 0;
             h.wwv_gen = h.wwv_gen.wrapping_add(1);
+        }
+        h.scatter_mode = mode == 4;
+        if h.scatter_mode {
+            h.scatter_last_slot = u32::MAX;
         }
         match mode {
             1 => {
