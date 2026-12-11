@@ -638,6 +638,44 @@ class Link:
         a = self.ok(SSB_WRITE, bytes([3]))
         return a[1:33].hex() if a[:1] == b"\x01" else None
 
+    def ssb_install(self, patch_bytes):
+        """LINK-73: write a verified SI4732 SSB patch into SPI flash over USB/BLE (no MCU reflash)."""
+        import hashlib
+        sha = hashlib.sha256(patch_bytes).digest()
+        a = self.ok(SSB_WRITE, struct.pack("<BI", 0, len(patch_bytes)) + sha)
+        if a[:1] == b"\x01":
+            return True, sha.hex()
+        # Wait for erase to finish, then program in 64-byte (8-record) chunks
+        for off in range(0, len(patch_bytes), 64):
+            chunk = patch_bytes[off:off + 64]
+            for _ in range(80):
+                s, rest = self.ask(SSB_WRITE, struct.pack("<BH", 1, off) + chunk, timeout=3.0)
+                if s == 0:
+                    break
+                if s == 3:  # Busy (store writing/erasing)
+                    time.sleep(0.05)
+                    continue
+                raise LinkError(s, f"SSB_WRITE PROGRAM@{off}: {rest!r}")
+            else:
+                raise TimeoutError(f"SSB_WRITE PROGRAM@{off} stayed busy")
+        for _ in range(80):
+            s, rest = self.ask(SSB_WRITE, bytes([2]), timeout=3.0)
+            if s == 0:
+                break
+            if s == 3:
+                time.sleep(0.05)
+                continue
+            raise LinkError(s, f"SSB_WRITE FINISH: {rest!r}")
+        for _ in range(80):
+            s, rest = self.ask(SSB_WRITE, bytes([3]), timeout=3.0)
+            if s == 0:
+                return (rest[:1] == b"\x01"), (rest[1:33].hex() if rest[:1] == b"\x01" else None)
+            if s == 3:
+                time.sleep(0.05)
+                continue
+            raise LinkError(s, f"SSB_WRITE CHECK: {rest!r}")
+        raise TimeoutError("SSB_WRITE CHECK stayed busy")
+
     def used(self, what):
         """LINK-39: the indexes of `what` that hold a record (protocol 3: in parts from a first index)."""
         out, first, n = [], 0, 1
@@ -1683,6 +1721,21 @@ def run(link, a):
         return raw_audio(link, float(a.args[0]) if a.args else 10.0, a.args[1] if len(a.args) > 1 else "rx-raw.wav", a.raw, [x.split("=") for x in a.poke.split(",")] if a.poke else None)
     elif a.cmd == "audio":
         return audio(link, float(a.args[0]) if a.args else 10.0, a.args[1] if len(a.args) > 1 else "rx-audio.wav")
+    elif a.cmd == "ssb-check":
+        h = link.ssb_held()
+        print(f"ssb patch: {h}" if h else "ssb patch: NOT installed")
+    elif a.cmd == "ssb-install":
+        import ssbpatch
+        if not a.args:
+            sys.exit("usage: ferrite_link.py PORT ssb-install <RT_950Pro_OEM.BTF | ssb.bin>")
+        patch = ssbpatch.extract(a.args[0])
+        if not patch:
+            sys.exit(f"no SI4732 SSB patch found in {a.args[0]}")
+        print(f"extracted {len(patch)} bytes ({len(patch)//8} records); installing via LINK-73...")
+        ok, sha = link.ssb_install(patch)
+        if not ok:
+            sys.exit("SSB patch verification failed after write")
+        print(f"installed & verified! sha256 {sha} (power-cycle or reboot radio to activate)")
     elif a.cmd == "reboot":
         link.ok(REBOOT)  # LINK-24: answered, then the radio saves, goes quiet and resets into the bootloader
         print("restarting: the bootloader listens about 200 ms (run flash.py now, or it starts Ferrite again)")

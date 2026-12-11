@@ -118,7 +118,7 @@ impl Radio {
         let usb = !lsb;
         let (khz, _usb, base_bfo) = ferrite_core::ssb::tune(dial, usb, false);
         let bfo = (base_bfo as i32 + rx_corr_hz as i32).clamp(-16_000, 16_000) as i16;
-        self.si_ssb_power_up(dial, true).await?;
+        self.si_ssb_power_up(dial, 2).await?;
         let d = &mut BusyDelay;
         // CW/SSB AGC speed: 0 = FAST, 1 = MED, 2 = SLOW
         let (avc_div, avc_gain) = match agc_idx {

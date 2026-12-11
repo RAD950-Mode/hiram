@@ -117,7 +117,7 @@ impl Radio {
         use si4732::prop;
         let (khz, _usb, base_bfo) = ferrite_core::ssb::tune(dial, true, false);
         let bfo = (base_bfo as i32 + rx_corr_hz as i32).clamp(-16_000, 16_000) as i16;
-        self.si_ssb_power_up(dial, true).await?;
+        self.si_ssb_power_up(dial, 1).await?;
         let d = &mut BusyDelay;
         // Bench-verified RAD950 RX baseline: 3.0 kHz USB, sideband cutoff, AVC ON (0x9012), soft-mute off.
         let cfg = si4732::SsbConfig {

@@ -927,7 +927,16 @@ fn hiram_hub_one_tap_navigation_and_rtssb_ptt() {
     t.app.start_hiram_hub();
     assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
 
-    // 1 -> RTSSB Voice
+    // Unpatched radio (`ssb_patch = false`) auto-switches RTSSB to 2m BFO (144.200 MHz)
+    t.tap(Key::Digit(1));
+    assert!(matches!(t.app.screen(), Screen::Rtssb(_)));
+    assert_eq!(t.app.rtssb.freq10, 14_420_000);
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
+
+    // Patched radio (`ssb_patch = true`) stays on 10m HF (28.400 MHz)
+    t.app.radio.ssb_patch = true;
+    t.app.rtssb.set_band(6);
     t.tap(Key::Digit(1));
     assert!(matches!(t.app.screen(), Screen::Rtssb(_)));
     t.knob(2); // +2 kHz on 10m

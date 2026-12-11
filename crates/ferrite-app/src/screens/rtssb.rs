@@ -50,7 +50,11 @@ pub struct RtssbScr {
     sel: u8,
 }
 
-pub fn open(_app: &mut App) -> Screen {
+pub fn open(app: &mut App) -> Screen {
+    if !app.radio.ssb_patch && app.rtssb.freq10 < 3_000_000 {
+        app.rtssb.set_band(8); // 2m 144.200 MHz USB (Dual-BK4829 Internal BFO, zero SSB patch needed)
+        app.show_toast(b"No SSB patch", b"2m BFO (6m/2m/70cm)", false);
+    }
     Screen::Rtssb(RtssbScr { page: PAGE_OPERATE, sel: 0 })
 }
 
@@ -266,6 +270,9 @@ impl RtssbScr {
                     app.rtssb.set_band(self.sel);
                     app.rtcw.clear_wf();
                     app.rtssb_retune();
+                    if !app.radio.ssb_patch && app.rtssb.freq10 < 3_000_000 {
+                        app.show_toast(b"NO SSB PATCH", b"HF RX needs patch", false);
+                    }
                 }
                 self.page = PAGE_OPERATE;
                 self.sel = 0;
@@ -293,6 +300,9 @@ impl RtssbScr {
                     0 => {
                         let next = (app.rtssb.band_idx as i32 + dir).rem_euclid(SSB_BANDS.len() as i32) as u8;
                         app.rtssb.set_band(next);
+                        if !app.radio.ssb_patch && app.rtssb.freq10 < 3_000_000 {
+                            app.show_toast(b"NO SSB PATCH", b"HF RX needs patch", false);
+                        }
                         retune = true;
                     }
                     1 => {
@@ -335,9 +345,9 @@ impl RtssbScr {
 
     #[inline(never)]
     fn draw_operate(self, app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
-        let (rx_ready, live_tx, rssi) = match live.mode {
-            ModeLive::Rtcw { rx_ready, tx_active, rssi, .. } => (rx_ready, tx_active, rssi),
-            _ => (false, false, -127),
+        let (rx_ready, live_tx, rssi, loading) = match live.mode {
+            ModeLive::Rtcw { rx_ready, tx_active, rssi, loading } => (rx_ready, tx_active, rssi, loading),
+            _ => (false, false, -127, 255),
         };
         let tx_now = app.rtssb.tx_active || live_tx;
         let mic_lvl = live.tx.mic;
@@ -359,14 +369,17 @@ impl RtssbScr {
         let tx_power = app.rtssb.tx_power;
         let pwr_lbl = app.rtssb.power_label();
         let wf_seq = app.rtcw.wf_seq;
+        let no_hf = !app.radio.ssb_patch && freq10 < 3_000_000;
 
-        // 1. Top status strip (`y = 24..44`): Band, USB/LSB pill, CESSB+ badge, RX/TX badge
+        // 1. Top status strip (`y = 24..44`): Band, USB/LSB pill, CESSB+ badge, RX/TX/NO-HF badge
         let hdr_h = Mix::new()
             .n(band_idx as u32)
             .n(lsb as u32)
             .n(cessb as u32)
             .n(tx_power as u32)
             .n(tx_now as u32)
+            .n(no_hf as u32)
+            .n(loading as u32)
             .get();
         if app.dirty(R_HDR, hdr_h) {
             redraw_box!(true, lcd, (0, TOP_Y, W, 20, CARD), {
@@ -393,9 +406,17 @@ impl RtssbScr {
                     lcd.text4(84, TOP_Y + 14, b"RX-ONLY", &UI_12, DIM, CARD);
                 }
 
-                let (badge, bbg): (&[u8], u16) = if tx_now { (b"TX ", RED) } else { (b"RX ", GREEN) };
-                lcd.fill(W - 38, TOP_Y + 2, 34, 16, bbg);
-                lcd.text4(W - 32, TOP_Y + 14, badge, &UI_12, BG, bbg);
+                let (badge, bbg): (&[u8], u16) = if loading <= 100 {
+                    (b"LOAD", AMBER)
+                } else if tx_now {
+                    (b"TX ", RED)
+                } else if no_hf {
+                    (b"NOHF", AMBER)
+                } else {
+                    (b"RX ", GREEN)
+                };
+                lcd.fill(W - 40, TOP_Y + 2, 36, 16, bbg);
+                lcd.text4(W - 36, TOP_Y + 14, badge, &UI_12, BG, bbg);
             });
         }
 
@@ -472,6 +493,7 @@ impl RtssbScr {
             .n(agc as u32)
             .n(nr as u32)
             .n(band.tx_ok as u32)
+            .n(no_hf as u32)
             .get();
         if app.dirty(R_TX, tx_h) {
             let y = TOP_Y + 142; // y = 166..204
@@ -499,17 +521,22 @@ impl RtssbScr {
                     }
                 } else {
                     let mut l1 = Buf::<36>::new();
-                    if band.tx_ok {
+                    let l1_col = if no_hf {
+                        let _ = uwrite!(l1, "NO SSB PATCH (use 6m/2m/70cm)");
+                        AMBER
+                    } else if band.tx_ok {
                         let _ = uwrite!(
                             l1,
                             "PTT: {} Polar SSB ({})",
                             if cessb { "CESSB+" } else { "Linear" },
                             core::str::from_utf8(pwr_lbl).unwrap_or("Low")
                         );
+                        CYAN
                     } else {
                         let _ = uwrite!(l1, "RX-ONLY (Polar TX on 17m-70cm)");
-                    }
-                    lcd.text4(10, y + 15, l1.as_bytes(), &UI_12, if band.tx_ok { CYAN } else { AMBER }, bg);
+                        AMBER
+                    };
+                    lcd.text4(10, y + 15, l1.as_bytes(), &UI_12, l1_col, bg);
 
                     let mut l2 = Buf::<36>::new();
                     let _ = uwrite!(

@@ -62,7 +62,11 @@ pub struct RtcwScr {
     picker: u8,
 }
 
-pub fn open(_app: &mut App) -> Screen {
+pub fn open(app: &mut App) -> Screen {
+    if !app.radio.ssb_patch && app.rtcw.vfo.tx_freq10 < 3_000_000 {
+        app.rtcw.vfo.set_band(11); // 2m 144.100 MHz CW (Dual-BK4829 Internal BFO, zero SSB patch needed)
+        app.show_toast(b"No SSB patch", b"2m BFO (6m/2m/70cm)", false);
+    }
     Screen::Rtcw(RtcwScr { page: PAGE_OPERATE, sel: 0, picker: PICK_NONE })
 }
 
@@ -204,6 +208,9 @@ impl RtcwScr {
                 if self.sel != app.rtcw.vfo.band_idx {
                     app.rtcw.vfo.set_band(self.sel);
                     app.rtcw.clear_skim();
+                    if !app.radio.ssb_patch && app.rtcw.vfo.tx_freq10 < 3_000_000 {
+                        app.show_toast(b"NO SSB PATCH", b"HF RX needs patch", false);
+                    }
                     retune = true;
                 }
             }
@@ -394,6 +401,9 @@ impl RtcwScr {
                         let n = CW_BANDS.len() as i32;
                         let next = (app.rtcw.vfo.band_idx as i32 + dir).rem_euclid(n) as u8;
                         app.rtcw.vfo.set_band(next);
+                        if !app.radio.ssb_patch && app.rtcw.vfo.tx_freq10 < 3_000_000 {
+                            app.show_toast(b"NO SSB PATCH", b"HF RX needs patch", false);
+                        }
                         retune = true;
                     }
                     1 => {
@@ -584,7 +594,8 @@ impl RtcwScr {
             )
         };
 
-        // 1. Top status strip (`y = 24..44`): Band, AGC, NR, TX Power, and RX/TX/PRAC badge
+        // 1. Top status strip (`y = 24..44`): Band, AGC, NR, TX Power, and RX/TX/PRAC/NOHF badge
+        let no_hf = !app.radio.ssb_patch && freq10 < 3_000_000;
         let hdr_h = Mix::new()
             .n(band_idx as u32)
             .n(agc as u32)
@@ -594,6 +605,7 @@ impl RtcwScr {
             .n(tx_active as u32)
             .n(key_now as u32)
             .n(loading as u32)
+            .n(no_hf as u32)
             .get();
         if app.dirty(R_HDR, hdr_h) {
             redraw_box!(true, lcd, (0, TOP_Y, W, 20, CARD), {
@@ -609,18 +621,22 @@ impl RtcwScr {
                     core::str::from_utf8(band.name).unwrap_or("HF"),
                     core::str::from_utf8(agc.label()).unwrap_or("FAST")
                 );
-                if !band.tx_ok {
+                if no_hf {
+                    let _ = uwrite!(left, " NO-PATCH");
+                } else if !band.tx_ok {
                     let _ = uwrite!(left, " RX-ONLY");
                 } else if nr != CwNr::Off {
                     let _ = uwrite!(left, " NR:{}", core::str::from_utf8(nr.label()).unwrap_or(""));
                 } else {
                     let _ = uwrite!(left, " {}", pwr_lbl);
                 }
-                lcd.text4(6, TOP_Y + 14, left.as_bytes(), &UI_12, TEXT, CARD);
+                lcd.text4(6, TOP_Y + 14, left.as_bytes(), &UI_12, if no_hf { AMBER } else { TEXT }, CARD);
                 let (badge, bfg, bbg): (&[u8], u16, u16) = if loading <= 100 {
                     (b"PATCH", BG, AMBER)
                 } else if tx_active {
                     (if key_now { b"KEY" } else { b"TX " }, BG, RED)
+                } else if no_hf {
+                    (b"NOHF", BG, AMBER)
                 } else if practice {
                     (b"PRAC", BG, AMBER)
                 } else {

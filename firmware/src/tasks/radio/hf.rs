@@ -125,8 +125,8 @@ impl Radio {
         self.hf_poll();
     }
 
-    /// Shared SI4732 SSB power-up, patch download, crystal settle, and volume init (used by HF, RAD950, and RTCW).
-    pub(super) async fn si_ssb_power_up(&mut self, dial: Freq10, rad950: bool) -> Result<(), si4732::Error> {
+    /// Shared SI4732 SSB power-up, patch download, crystal settle, and volume init (`dest`: `0=Hf`, `1=Rad950`, `2=Rtcw/Rtssb`).
+    pub(super) async fn si_ssb_power_up(&mut self, dial: Freq10, dest: u8) -> Result<(), si4732::Error> {
         let d = &mut BusyDelay;
         if self.si.mode() != Some(SiMode::Ssb) {
             self.ssb_at = None;
@@ -149,7 +149,7 @@ impl Radio {
             // The patch as soon as the chip answers (AN332: right after POWER_UP), then whatever is left of the
             // crystal's 550 ms before the first tune (stock waits it out first)
             let up = now_ms();
-            self.ssb_patch(dial, rad950).await?;
+            self.ssb_patch(dial, dest).await?;
             let settled = up + 550;
             if now_ms() < settled {
                 Timer::after_millis(settled - now_ms()).await;
@@ -165,7 +165,7 @@ impl Radio {
     async fn si_ssb(&mut self, freq: Freq10, mode: u8) -> Result<(), si4732::Error> {
         let (khz, usb, bfo) = ferrite_core::ssb::tune(freq, mode == MODE_USB, mode == MODE_CW);
         let was_ssb = self.si.mode() == Some(SiMode::Ssb);
-        self.si_ssb_power_up(freq, false).await?;
+        self.si_ssb_power_up(freq, 0).await?;
         let d = &mut BusyDelay;
         if !was_ssb {
             si_apply(&mut self.si, self.si_opts)?;
@@ -185,8 +185,8 @@ impl Radio {
     }
 
     /// HF-3, HF-19: the stored patch (SPI, `layout::SSB_PATCH`, checked at boot) to the chip, 8 bytes a record,
-    /// read in 64-byte pieces; the progress goes to the screen as it goes ([`ModeLive::Hf`] or [`ModeLive::Rad950`]).
-    pub(super) async fn ssb_patch(&mut self, freq: Freq10, rad950: bool) -> Result<(), si4732::Error> {
+    /// read in 64-byte pieces; the progress goes to the screen as it goes (`dest`: `0=Hf`, `1=Rad950`, `2=Rtcw/Rtssb`).
+    pub(super) async fn ssb_patch(&mut self, freq: Freq10, dest: u8) -> Result<(), si4732::Error> {
         use ferrite_core::{layout::SSB_PATCH, ssb};
         let mut h = [0u8; ssb::HEADER];
         part_read_wait(SSB_PATCH.start, &mut h).await?;
@@ -213,10 +213,10 @@ impl Radio {
                 if off % 256 == 0 {
                     if off % 1024 == 0 {
                         let loading = (off as u64 * 100 / p.len as u64) as u8;
-                        self.live.mode = if rad950 {
-                            ModeLive::Rad950 { rx_ready: false, tx_active: false, rssi: -127, loading }
-                        } else {
-                            ModeLive::Hf { freq, rssi: -127, snr: 0, si4732: true, loading }
+                        self.live.mode = match dest {
+                            1 => ModeLive::Rad950 { rx_ready: false, tx_active: false, rssi: -127, loading },
+                            2 => ModeLive::Rtcw { rx_ready: false, tx_active: false, rssi: -127, loading },
+                            _ => ModeLive::Hf { freq, rssi: -127, snr: 0, si4732: true, loading },
                         };
                         live.send(self.live);
                     }
