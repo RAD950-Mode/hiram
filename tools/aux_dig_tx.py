@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Auxiliary Sub-Hz & Polar Digital TX CLI for Ferrite RT-950 Pro (`PHASED_IQ` subcmds 9–11).
+
+Triggers the on-radio `TMR5` BK4829 sub-Hz / polar modulator directly over USB or BLE:
+  - bpsk31    : Polar BPSK31 (31.25 baud; DAC2 cosine envelope + REG_40 180° phase flip)
+  - ft4       : FT4 (7.5 s, 4-GFSK 20.83 Hz spacing, 105 symbols, LDPC(174, 91))
+  - fmhell    : FM-Hell 105 (5×7 waterfall-painting bitmap text, 105 Hz shift)
+  - rtty      : RTTY 45.45 baud (170 Hz shift, authentic ITA2 Baudot LTRS/FIGS)
+  - qrss      : QRSS / DFCW grabber beacon (4 Hz shift, 1–10 s/unit via --param)
+  - polar-ssb : Experimental Polar EER SSB Hilbert modulator bench test (profile 0/1/2)
+
+Also supports:
+  - `--status`        : Read live `REG_40` slope (Hz/LSB), on-radio `ToneCal` frequency, & WSPR drift (`subcmd 11`)
+  - `--wspr-drift N`  : Set WSPR PA thermal drift linear pre-compensation in mHz/min (`subcmd 11`)
+  - `--hf-prealign F` : Trigger zero-RF PA-off BK4829->SI4732 leakage pre-align pulse (`subcmd 10`, 18–30 MHz)
+  - `--stop`          : Abort any active auxiliary digital burst immediately (`[9, 0]`)
+
+Usage:
+  python3 tools/aux_dig_tx.py --port /dev/cu.usbserial-1130 --mode bpsk31 --freq 28120000 --text "CQ DE NQ6N" --flea
+  python3 tools/aux_dig_tx.py --port /dev/cu.usbserial-1130 --mode ft4 --freq 144170000 --text "CQ NQ6N CM87" --flea
+  python3 tools/aux_dig_tx.py --port /dev/cu.usbserial-1130 --mode rtty --freq 28085000 --text "RYRY DE NQ6N" --flea
+  python3 tools/aux_dig_tx.py --port /dev/cu.usbserial-1130 --mode polar-ssb --freq 144200000 --profile 1 --flea
+  python3 tools/aux_dig_tx.py --port /dev/cu.usbserial-1130 --status
+  python3 tools/aux_dig_tx.py --port /dev/cu.usbserial-1130 --wspr-drift -220
+"""
+
+import argparse
+import struct
+import sys
+
+sys.path.insert(0, str(__file__.rsplit("/", 1)[0]))
+import ferrite_link as fl
+
+PHASED_IQ = 0x67
+
+MODES = {
+    "bpsk31": 0,
+    "ft4": 1,
+    "fmhell": 2,
+    "rtty": 3,
+    "qrss": 4,
+    "polar-ssb": 5,
+}
+
+
+def read_cal_status(lk: fl.Link) -> tuple[float, float, int]:
+    ans = lk.ok(PHASED_IQ, bytes([11]))
+    if len(ans) < 6:
+        raise RuntimeError(f"unexpected subcmd 11 reply len={len(ans)}")
+    slope_1e4, tone_dhz, wspr_drift = struct.unpack("<HHh", ans[:6])
+    return slope_1e4 / 10_000.0, tone_dhz / 10.0, wspr_drift
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Ferrite RT-950 Pro Auxiliary Sub-Hz & Polar Digital TX")
+    ap.add_argument("--port", required=True, help="Radio port (/dev/cu.usbserial-... or ble:...)")
+    ap.add_argument("--mode", choices=sorted(MODES.keys()), default="", help="Digital TX mode to transmit")
+    ap.add_argument("--freq", type=int, default=0, help="RF carrier frequency in Hz (18..520 MHz)")
+    ap.add_argument("--text", default="", help="Message text to encode on-MCU (up to 48 ASCII bytes)")
+    ap.add_argument("--power", type=int, default=0, choices=[0, 1, 2], help="PA power level (0=Low, 1=Mid, 2=High)")
+    ap.add_argument("--flea", action="store_true", help="Safe indoor bench mode (DAC2 = 0 V, zero TX selects)")
+    ap.add_argument("--m0", type=int, default=-1, help="Base REG_40 mantissa (default: 128 for polar-ssb, else 10)")
+    ap.add_argument("--param", type=int, default=0, help="Mode param (QRSS dot sec 1..10, or polar-ssb 0.5 ms ticks)")
+    ap.add_argument("--profile", type=int, default=0, choices=[0, 1, 2], help="Polar SSB profile (0=700Hz USB, 1=2-tone USB, 2=700Hz LSB)")
+    ap.add_argument("--stop", action="store_true", help="Abort active AuxDigTx immediately")
+    ap.add_argument("--status", action="store_true", help="Read REG_40 slope, ToneCal live freq, and WSPR drift")
+    ap.add_argument("--wspr-drift", type=int, default=None, help="Set WSPR thermal drift pre-comp (mHz/min, e.g. -220)")
+    ap.add_argument("--hf-prealign", type=int, default=0, help="Trigger PA-off HF leakage pulse at freq Hz (18..30 MHz)")
+    args = ap.parse_args()
+
+    p = fl.Port(args.port)
+    lk = fl.Link(p)
+    try:
+        lk.hello()
+        if args.stop:
+            lk.ok(PHASED_IQ, bytes([9, 0]))
+            print("AuxDigTx aborted cleanly.")
+            return
+        if args.wspr_drift is not None:
+            d = max(-2000, min(2000, args.wspr_drift))
+            lk.ok(PHASED_IQ, struct.pack("<Bh", 11, d))
+            print(f"WSPR thermal drift pre-comp set to {d:+d} mHz/min.")
+        if args.hf_prealign:
+            lk.ok(PHASED_IQ, struct.pack("<BI", 10, args.hf_prealign))
+            print(f"Triggered PA-off HF leakage pre-align pulse at {args.hf_prealign / 1e6:.6f} MHz.")
+        if args.status:
+            slope, tone_hz, wspr_drift = read_cal_status(lk)
+            print(
+                f"REG_40 slope : {slope:.4f} Hz/LSB\n"
+                f"ToneCal live : {tone_hz:.1f} Hz\n"
+                f"WSPR drift   : {wspr_drift:+d} mHz/min"
+            )
+        if args.mode:
+            if not (18_000_000 <= args.freq <= 520_000_000):
+                raise SystemExit("--freq must be in 18_000_000..520_000_000 Hz")
+            mode_id = MODES[args.mode]
+            pf = (args.power & 3) | (0x80 if args.flea else 0)
+            m0 = args.m0 if args.m0 >= 0 else (128 if mode_id == 5 else 10)
+            payload_text = bytes([args.profile]) if mode_id == 5 else args.text.encode("ascii", errors="ignore")[:48]
+            frame = struct.pack("<BBBIBH", 9, mode_id, pf, args.freq, m0 & 0xFF, args.param & 0xFFFF) + payload_text
+            lk.ok(PHASED_IQ, frame)
+            tag = "FLEA (DAC2=0V)" if args.flea else f"PA power={args.power}"
+            print(f"Started {args.mode.upper()} on {args.freq / 1e6:.6f} MHz [{tag}] m0={m0} len={len(payload_text)} B")
+    finally:
+        p.close()
+
+
+if __name__ == "__main__":
+    main()

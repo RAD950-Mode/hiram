@@ -129,10 +129,67 @@ def main():
     ap.add_argument("--station2", choices=sorted(STATIONS.keys()), default="wwv15", help="Second station")
     ap.add_argument("--rate", type=int, default=500, choices=[250, 500, 1000], help="I/Q rate (sps)")
     ap.add_argument("--window", type=float, default=4.0, help="FFT integration window in seconds (default 4.0 s)")
+    ap.add_argument("--on-radio", action="store_true", help="Use on-MCU ToneCal (<0.3 Hz, subcmd 12+11) instead of I/Q streaming")
     ap.add_argument("--csv", default="", help="Optional CSV log output path")
     args = ap.parse_args()
 
     f1 = STATIONS[args.station]
+    if args.on_radio:
+        p1 = fl.Port(args.port)
+        lk1 = fl.Link(p1)
+        lk1.hello()
+        dial_hz = f1 - 1500
+        # Tune SI4732 USB 1500 Hz below carrier without I/Q streaming, then enable on-MCU ToneCal (`subcmd 12`).
+        lk1.ok(PHASED_IQ, struct.pack("<BIHHBB", 2, dial_hz, 1500, 500, 1, 1))
+        lk1.ok(PHASED_IQ, bytes([0]))
+        lk1.ok(PHASED_IQ, bytes([12, 1]))
+        hist1 = []
+        base1 = None
+        running = True
+
+        def on_sig_mcu(*_):
+            nonlocal running
+            running = False
+
+        signal.signal(signal.SIGINT, on_sig_mcu)
+        signal.signal(signal.SIGTERM, on_sig_mcu)
+        csv_f = open(args.csv, "w", newline="") if args.csv else None
+        writer = csv.writer(csv_f) if csv_f else None
+        if writer:
+            writer.writerow(["utc_iso", "station1", "raw_hz", "df1_hz", "vz1_mps", "sid_flag"])
+        print(f"On-Radio ToneCal Ionospheric Doppler Monitor: {args.station.upper()} ({f1/1e6:.3f} MHz)")
+        try:
+            while running:
+                ans = lk1.ok(PHASED_IQ, bytes([11]))
+                if len(ans) >= 6:
+                    _slope, tone_dhz, _wd = struct.unpack("<HHh", ans[:6])
+                    if tone_dhz > 0:
+                        raw_hz = tone_dhz / 10.0
+                        if base1 is None:
+                            base1 = raw_hz
+                        df1 = raw_hz - base1
+                        if abs(df1) < 0.35:
+                            base1 = 0.995 * base1 + 0.005 * raw_hz
+                        vz1 = -299_792_458.0 * df1 / (2.0 * f1)
+                        sid = abs(df1) >= 0.45
+                        hist1.append(df1)
+                        ts = time.strftime("%H:%M:%S", time.gmtime())
+                        sid_s = "  *** SID FLARE ALERT ***" if sid else ""
+                        print(f"[{ts}Z] {args.station.upper()} f={raw_hz:7.1f}Hz dF={df1:+.2f}Hz Vz={vz1:+5.1f}m/s {sparkline(hist1)}{sid_s}")
+                        if writer:
+                            writer.writerow([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), args.station, f"{raw_hz:.1f}", f"{df1:.2f}", f"{vz1:.2f}", int(sid)])
+                            csv_f.flush()
+                time.sleep(0.5)
+        finally:
+            try:
+                lk1.ok(PHASED_IQ, bytes([12, 0]))
+            except Exception:
+                pass
+            p1.close()
+            if csv_f:
+                csv_f.close()
+        return
+
     p1, lk1 = open_monitor_node(args.port, f1, 1200, args.rate)
     p2 = lk2 = None
     f2 = STATIONS[args.station2]
