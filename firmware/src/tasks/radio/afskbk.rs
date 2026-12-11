@@ -51,6 +51,7 @@ pub(super) const AUX_FMHELL: u8 = 2;
 pub(super) const AUX_RTTY: u8 = 3;
 pub(super) const AUX_QRSS: u8 = 4;
 pub(super) const AUX_POLAR_SSB: u8 = 5;
+pub(super) const AUX_POLAR_MIC: u8 = 6;
 /// Short 5 ms lead (4 * 1.25 ms) after PA ramp before symbol 0 of a live RAD950 burst.
 const RAD950_LIVE_LEAD_STEPS: u32 = 4;
 
@@ -243,11 +244,19 @@ impl Radio {
             AUX_RTTY => (13_200, 3),       // 11.000 ms/half-bit (45.45 baud 1.5-stop, 170 Hz shift on exp=3)
             AUX_QRSS => (30_000, 2),       // 25.000 ms/tick (param * 40 ticks/unit, 4 Hz shift on exp=2)
             AUX_POLAR_SSB => (600, 6),     // 2.000 kHz (0.500 ms/tick, ~5.78 Hz/LSB on exp=6)
+            AUX_POLAR_MIC => (200, 7),     // 6.000 kHz (166.7 us/tick, ~11.56 Hz/LSB on exp=7, full voice band)
             _ => (2_400, 2),
         };
         if mode == AUX_POLAR_SSB {
             let prof = crate::chan::AUX_DIG_BUF.lock(|b| b.borrow().data[0]);
             self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new(prof != 2);
+        } else if mode == AUX_POLAR_MIC {
+            let (lsb, gain, gate) = crate::chan::AUX_DIG_BUF.lock(|b| {
+                let d = &b.borrow().data;
+                (d[0] != 0, d[1], d[2])
+            });
+            self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new(!lsb);
+            self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(gain, gate);
         }
         radio_chip::ft8_bk_set_m_exp(&mut self.chip(n), exp, m0);
         CHANGES.store(0, Relaxed);
@@ -268,7 +277,7 @@ impl Radio {
                 exp,
                 last_m: m0,
                 base_pa,
-                last_pa: if flea { 0 } else { base_pa },
+                last_pa: if flea || mode == AUX_POLAR_MIC { 0 } else { base_pa },
                 flea,
                 len,
                 param,
@@ -544,6 +553,42 @@ impl Radio {
                                             crate::hal::pa::set(pa);
                                         }
                                     }
+                                }
+                            } else {
+                                finished = true;
+                            }
+                        }
+                        AUX_POLAR_MIC => {
+                            // Live Microphone Polar EER SSB voice (`fs = 6,000 Hz`, idle BK4829 mic codec -> PA2):
+                            // `param` = max duration in ms (`0` -> 60 s backstop; PTT release aborts immediately).
+                            let max_steps = if *param == 0 { 360_000u32 } else { (*param as u32) * 6 };
+                            if step < max_steps {
+                                let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2);
+                                let pcm = self.tx.polar_mic.sample_pcm(raw);
+                                let (env, df_hz) = self.tx.polar_ssb.step_6k(pcm);
+                                let lsb = read_byte(0) != 0;
+                                // Clamp zero-crossing phase spikes cleanly inside the voice window to suppress splatter.
+                                let df = if lsb { df_hz.clamp(-2_450, 450) } else { df_hz.clamp(-450, 2_450) };
+                                // exp=7 -> 32x slope_1e4 per LSB (~11.56 Hz/LSB): 256 steps = 2,959 Hz span!
+                                let step_1e4 = (slope as i32) * 32;
+                                let dm = ((df as i32) * 10_000 + if df >= 0 { step_1e4 / 2 } else { -step_1e4 / 2 }) / step_1e4;
+                                let m = (*m0 as i32 + dm).clamp(0, 255) as u8;
+                                if m != *last_m {
+                                    *last_m = m;
+                                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
+                                    run.writes += 1;
+                                }
+                                let pa = self.tx.polar_mic.pa_dac(*base_pa, env);
+                                if !*flea && pa != *last_pa {
+                                    *last_pa = pa;
+                                    if pa == 0 {
+                                        crate::hal::pa::zero();
+                                    } else {
+                                        crate::hal::pa::set(pa);
+                                    }
+                                }
+                                if (step & 127) == 0 {
+                                    self.live.tx.mic = self.tx.polar_mic.level() >> 1;
                                 }
                             } else {
                                 finished = true;

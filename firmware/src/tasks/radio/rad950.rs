@@ -835,18 +835,43 @@ impl Radio {
         self.subhz = Some(SubHzRun { chip: n, freq: f, flea: false, m, gain, pa, last_ms: now_ms() as u32 });
     }
 
+    /// Bring up the idle BK4829 (`1 - tx_chip`) as a zero-RF live microphone codec (`REG_30 = 0x0306`:
+    /// AF DAC + bit 8 + MIC ADC + TX DSP, NO PLL/VCO/PA) feeding `PA2` (`ADC1 CH2`) while `tx_chip`
+    /// keeps `AF_OUT = Mute` and `DAC2 = 0 V` until speech opens the Polar EER SSB noise gate.
+    async fn start_polar_mic_codec(&mut self, tx_chip: u8) {
+        crate::hal::pa::zero();
+        self.mic_route();
+        crate::hal::audio::MIC_INJECT.write(false);
+        let mic_chip = 1 - tx_chip;
+        self.ldo_on(mic_chip);
+        Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
+        {
+            let mut mbk = self.chip(mic_chip);
+            mbk.wake();
+            mbk.write(bk4829::reg::POWER, 0);
+            mbk.af_out(AfOut::Normal);
+            mbk.af_gain(47, 15); // 0xB3FF (+8 dB boost for the small idle-codec mic level at PA2)
+            mbk.mic_gain(0x3F);  // full mic sensitivity (31.5 dB)
+            mbk.write(bk4829::reg::POWER, 0x0306);
+        }
+        self.chip(tx_chip).af_out(AfOut::Mute);
+        crate::hal::adc::init();
+        crate::hal::adc::fast_ch2();
+        crate::chan::POLAR_MIC_ACTIVE.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Unified auxiliary digital TX (`PHASED_IQ` subcmd 9: Polar BPSK31, FT4, FM-Hell 105, RTTY 45.45,
-    /// QRSS/DFCW, Polar EER SSB test) using the payload staged in `chan::AUX_DIG_BUF`.
+    /// QRSS/DFCW, Polar EER SSB test, Live Mic Polar EER SSB) using payload staged in `chan::AUX_DIG_BUF`.
     pub(super) async fn aux_dig_tx(&mut self, freq: Freq10, power_flea: u8, mode: u8, m0: u8) {
         if freq == 0 {
             self.aux_dig_tx_finish(false).await;
             return;
         }
-        let Some((len, param)) = crate::chan::AUX_DIG_BUF.lock(|b| {
+        let Some((len, param, lsb)) = crate::chan::AUX_DIG_BUF.lock(|b| {
             let mut g = b.borrow_mut();
             if g.ready {
                 g.ready = false;
-                Some((g.len, g.param))
+                Some((g.len, g.param, g.data[0] != 0))
             } else {
                 None
             }
@@ -856,6 +881,14 @@ impl Radio {
         let flea = (power_flea & 0x80) != 0;
         let power = (power_flea & 0x03).min(2);
         if freq < mhz(18) || freq > mhz(520) {
+            return;
+        }
+        let polar_mic = mode == afskbk::AUX_POLAR_MIC;
+        if polar_mic && self.chips != 0b11 {
+            if self.rad950.is_some() {
+                crate::chan::RAD950_TX_DONE.signal(9);
+                crate::chan::TERM_WAKE.signal(());
+            }
             return;
         }
         if self.aux_dig_active_flea().is_some() {
@@ -875,6 +908,22 @@ impl Radio {
         if !self.has(n) {
             return;
         }
+        // For Live Mic Polar SSB (`exp=7`, 32x slope), pre-shift PLL down by exact `(256 + eff_m0) * step_hz`
+        // so the suppressed carrier (`df = 0`) lands dead-on `freq` (`±10 Hz`) with zero RIT needed!
+        let eff_m0 = if polar_mic && m0 == 0 {
+            if lsb { 216 } else { 40 }
+        } else {
+            m0
+        };
+        let shift_10hz: u32 = if polar_mic {
+            let slope = crate::chan::REG40_SLOPE_1E4
+                .load(core::sync::atomic::Ordering::Relaxed)
+                .clamp(2_500, 5_000) as u64;
+            let off_hz = ((256 + eff_m0 as u64) * 32 * slope + 5_000) / 10_000;
+            ((off_hz + 5) / 10) as u32
+        } else {
+            0
+        };
         let now = now_ms() as u32;
 
         if flea {
@@ -891,7 +940,8 @@ impl Radio {
             self.run(&st).await;
             self.ldo_on(n);
             Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
-            let word = self.sqcal.rx_word(freq);
+            let tune_f = freq.saturating_sub(shift_10hz);
+            let word = self.sqcal.rx_word(tune_f);
             {
                 let mut bk = self.chip(n);
                 bk.wake();
@@ -903,8 +953,11 @@ impl Radio {
                 bk.write(0x50, radio_chip::REG50_TX);
                 bk.write(bk4829::reg::PA, 0xFFBF);
             }
-            let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), m0, false);
-            self.aux_dig_live_start(n, mode, m0, 0, true, len, param, saved);
+            let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, false);
+            if polar_mic {
+                self.start_polar_mic_codec(n).await;
+            }
+            self.aux_dig_live_start(n, mode, eff_m0, 0, true, len, param, saved);
             return;
         }
 
@@ -912,7 +965,7 @@ impl Radio {
             (self.tx.cal, self.tx.gauge) = c;
         }
         let Some((plan_f, region, extend, _)) = self.tx.plan.take() else { return };
-        let f = if plan_f != 0 { plan_f } else { freq };
+        let f = (if plan_f != 0 { plan_f } else { freq }).saturating_sub(shift_10hz);
         if !self.ptt_seen_released() {
             return;
         }
@@ -932,13 +985,17 @@ impl Radio {
             return;
         }
         let narrow = self.tx.narrow;
-        let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), m0, narrow);
-        self.aux_dig_live_start(n, mode, m0, pa, false, len, param, saved);
+        let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, narrow);
+        if polar_mic {
+            self.start_polar_mic_codec(n).await;
+        }
+        self.aux_dig_live_start(n, mode, eff_m0, pa, false, len, param, saved);
     }
 
     /// Cleanly finish or abort an active `AuxDigTx` burst (`TMR5` stop, `DAC2 = 0`, chip/path release).
     pub(super) async fn aux_dig_tx_finish(&mut self, completed: bool) {
         let Some(flea) = self.aux_dig_active_flea() else { return };
+        crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
         crate::hal::pa::zero();
         self.afsk_bk_stop();
         if !flea && self.path.keyed().is_some() {
@@ -950,6 +1007,9 @@ impl Radio {
             self.tx.data = None;
             crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
             self.unkeyed();
+        } else {
+            ACC_ROUTE.write(super::tx::acc_plugged());
+            super::RADIO_MIC.store(false, core::sync::atomic::Ordering::Relaxed);
         }
         for n in 0..2u8 {
             if self.has(n) {

@@ -1716,7 +1716,13 @@ impl Rad950Host {
         const BANDS: [u32; 7] = [
             18_104_000, 21_140_000, 24_919_000, 28_180_000, 50_318_000, 144_170_000, 432_200_000,
         ];
+        const SSB_BANDS: [u32; 7] = [
+            18_130_000, 21_280_000, 24_940_000, 28_400_000, 50_125_000, 144_200_000, 432_200_000,
+        ];
         let b = (self.aux_band as usize) % BANDS.len();
+        if self.aux_mode % 6 == 5 {
+            return SSB_BANDS[b];
+        }
         let f = BANDS[b];
         if b == 3 {
             match self.aux_mode % 6 {
@@ -1724,7 +1730,6 @@ impl Rad950Host {
                 2 => 28_089_000, // FM-Hell
                 3 => 28_085_000, // RTTY
                 4 => 28_001_000, // QRSS
-                5 => 28_400_000, // Polar SSB
                 _ => f,          // FT4 28.180
             }
         } else {
@@ -1732,12 +1737,19 @@ impl Rad950Host {
         }
     }
 
+    /// Whether `PAGE_AUX_TX` currently has Live Microphone Polar EER SSB (`USB` or `LSB`) selected.
+    pub const fn is_polar_mic_selected(&self) -> bool {
+        self.aux_mode % 6 == 5 && (self.aux_msg % 5) >= 3
+    }
+
     /// Format the active Aux Digital TX message into `out` (`<= 32 B`), returning its length.
     pub fn aux_format_msg(&self, out: &mut [u8; 32]) -> usize {
         if self.aux_mode % 6 == 5 {
-            let s: &[u8] = match self.aux_msg % 3 {
+            let s: &[u8] = match self.aux_msg % 5 {
                 1 => b"2-Tone USB (500+900)",
                 2 => b"700 Hz LSB test",
+                3 => b"Live Mic USB (PTT)",
+                4 => b"Live Mic LSB (PTT)",
                 _ => b"700 Hz USB test",
             };
             out[..s.len()].copy_from_slice(s);
@@ -1782,21 +1794,44 @@ impl Rad950Host {
 
     /// Stage a standalone Aux Digital TX burst from `PAGE_AUX_TX`.
     pub fn start_aux_tx(&mut self) {
-        // UI order: 0=FT4(1), 1=BPSK31(0), 2=FM-Hell(2), 3=RTTY(3), 4=QRSS(4), 5=Polar SSB(5)
+        // UI order: 0=FT4(1), 1=BPSK31(0), 2=FM-Hell(2), 3=RTTY(3), 4=QRSS(4), 5=Polar SSB(5 or 6 for Live Mic)
         const WIRE_MODE: [u8; 6] = [1, 0, 2, 3, 4, 5];
         let ui_m = (self.aux_mode % 6) as usize;
-        let wire_m = WIRE_MODE[ui_m];
+        let mut wire_m = WIRE_MODE[ui_m];
         let mut text = [0u8; 32];
         let text_len = if wire_m == 5 {
-            text[0] = self.aux_msg % 3;
-            1
+            let prof = self.aux_msg % 5;
+            if prof >= 3 {
+                wire_m = 6; // Live Microphone Polar EER SSB (`AUX_POLAR_MIC`)
+                text[0] = if prof == 4 { 1 } else { 0 }; // 0=USB, 1=LSB
+                text[1] = 10; // default digital mic gain
+                text[2] = 10; // default noise gate
+                3
+            } else {
+                text[0] = prof;
+                1
+            }
         } else {
             self.aux_format_msg(&mut text) as u8
         };
         let pwr = self.aux_pwr % 4;
         let power_flea = if pwr == 0 { 0x80 } else { (pwr - 1).min(2) };
-        let m0 = if wire_m == 5 { 128 } else { 10 };
-        let param = if wire_m == 4 { 3 } else if wire_m == 5 { 6_000 } else { 0 };
+        let m0 = if wire_m == 6 {
+            0 // firmware auto-selects 40 (USB) / 216 (LSB) + exact zero-beat PLL pre-shift
+        } else if wire_m == 5 {
+            128
+        } else {
+            10
+        };
+        let param = if wire_m == 4 {
+            3
+        } else if wire_m == 5 {
+            6_000
+        } else if wire_m == 6 {
+            60_000 // 60 s backstop; physical PTT release or `2` stops immediately
+        } else {
+            0
+        };
         self.aux_tx_req = Some(crate::link::AuxDigReq {
             freq_hz: self.aux_freq_hz(),
             mode: wire_m,

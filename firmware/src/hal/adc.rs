@@ -59,6 +59,12 @@ pub fn read(ch: u32) -> u16 {
     super::audio::read_preempted(ch)
 }
 
+/// Set CH2 (`PA2`, BK4829 `EARO` low-impedance AF buffer) sample time to 28.5 cycles (~4.1 us at 10 MHz ADC clock)
+/// for high-rate 6 kHz Polar EER SSB live microphone sampling.
+pub fn fast_ch2() {
+    modify(ADC_SPT2, 7 << 6, 3 << 6);
+}
+
 /// PWR-23: the temperature sensor and internal reference powered (ITSRVEN) only around their reads; their start-up
 /// time (10 us at most, datasheet) is waited on the way on.
 pub fn sensors(on: bool) {

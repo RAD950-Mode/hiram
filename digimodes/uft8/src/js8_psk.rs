@@ -392,6 +392,16 @@ impl PolarSsbMod {
     /// Feed one 8 kHz PCM audio sample; returns `(env_q8, df_hz)` where `env_q8` is `0..=255`
     /// normalized envelope for `DAC2` and `df_hz` is instantaneous frequency deviation in Hz (`±3500 Hz`).
     pub fn step(&mut self, pcm: i16) -> (u8, i16) {
+        self.step_hz_per_rad(pcm, 1273.2395)
+    }
+
+    /// Feed one 6 kHz PCM voice sample (`360..2640 Hz` passband for the 15-tap Hann Hilbert FIR);
+    /// returns `(env_q8, df_hz)` where `fs / (2*pi) = 954.9297 Hz/rad`.
+    pub fn step_6k(&mut self, pcm: i16) -> (u8, i16) {
+        self.step_hz_per_rad(pcm, 954.9297)
+    }
+
+    fn step_hz_per_rad(&mut self, pcm: i16, hz_per_rad: f32) -> (u8, i16) {
         self.ring[self.pos] = pcm;
         // Center sample `I` is delayed by 7 samples to match the 15-tap Hilbert filter group delay!
         let c_idx = (self.pos + 16 - 7) & 15;
@@ -420,9 +430,78 @@ impl PolarSsbMod {
 
         let dphi = if mag > 16.0 { atan2_f32(cross, dot) } else { 0.0 };
         let sign = if self.usb { 1.0f32 } else { -1.0f32 };
-        // `fs / (2*pi) = 8000 / 6.2831853 = 1273.2395 Hz/rad`
-        let df_hz = (sign * dphi * 1273.2395).clamp(-3500.0, 3500.0) as i16;
+        let df_hz = (sign * dphi * hz_per_rad).clamp(-3500.0, 3500.0) as i16;
         (env_q8, df_hz)
+    }
+}
+
+/// Live microphone front-end for Polar EER SSB (`fs = 6 kHz`, 12-bit `PA2` ADC -> signed `i16` + MOSFET PA curve).
+///
+/// Strips `PA2`'s mid-rail DC bias via a 1-pole tracker (~7.5 Hz corner), scales the idle BK4829 codec's
+/// small analog swing into full-scale `i16`, and applies a speech noise gate + Class-C PA threshold curve.
+#[derive(Clone, Copy)]
+pub struct PolarMicFrontEnd {
+    /// DC tracker in Q8 counts (seeded on first sample so there is zero start-up thump).
+    dc_q8: i32,
+    seeded: bool,
+    /// Digital gain multiplier (`1..=32`, default `10`: 12-bit `±400` counts -> `±16,000` PCM).
+    gain: i32,
+    /// Speech noise gate threshold on `env_q8` (`0..=64`, default `10`).
+    gate: u8,
+    /// Fast-attack / slow-release smoothed envelope (`Q8` of `0..=255`) for clean PA bias gating.
+    env_q8: u16,
+}
+
+impl PolarMicFrontEnd {
+    pub const fn new(gain: u8, gate: u8) -> Self {
+        let g = if gain == 0 { 10 } else if gain > 32 { 32 } else { gain };
+        Self { dc_q8: 2048 << 8, seeded: false, gain: g as i32, gate, env_q8: 0 }
+    }
+
+    /// Convert one 12-bit `PA2` ADC sample (`0..=4095`) into DC-removed, gain-scaled signed `i16` PCM.
+    #[inline]
+    pub fn sample_pcm(&mut self, raw12: u16) -> i16 {
+        let x_q8 = (raw12 as i32) << 8;
+        if !self.seeded {
+            self.dc_q8 = x_q8;
+            self.seeded = true;
+            return 0;
+        }
+        // ~7.5 Hz 1-pole DC blocker at 6 kHz (`alpha = 1/128`)
+        self.dc_q8 += (x_q8 - self.dc_q8) >> 7;
+        let ac = (x_q8 - self.dc_q8) >> 8;
+        // Scale `ac` (`±512` typical codec swing) by `gain * 4` into full-scale `i16`
+        (ac * self.gain * 4).clamp(-32767, 32767) as i16
+    }
+
+    /// Map instantaneous envelope `env` (`0..=255`) to Class-C MOSFET PA bias `DAC2` (`0..=base_pa`).
+    /// Drops to `0` below `gate` for true suppressed carrier during silence, and lifts active speech
+    /// onto `[pa_floor ..= base_pa]` (`pa_floor ≈ 35%` of `base_pa`, near MOSFET conduction knee).
+    #[inline]
+    pub fn pa_dac(&mut self, base_pa: u8, env: u8) -> u8 {
+        let target = (env as u16) << 8;
+        if target >= self.env_q8 {
+            // Fast attack (~0.5 ms) so speech plosives aren't clipped
+            self.env_q8 += (target - self.env_q8) >> 2;
+        } else {
+            // Gentle syllable release (~5 ms) to avoid choppy inter-cycle PA pumping
+            self.env_q8 -= (self.env_q8 - target) >> 5;
+        }
+        let sm = (self.env_q8 >> 8) as u8;
+        if sm <= self.gate || base_pa == 0 {
+            return 0;
+        }
+        let pa_floor = ((base_pa as u16) * 35 / 100) as u8;
+        let span_in = (255u16 - self.gate as u16).max(1);
+        let span_out = (base_pa.saturating_sub(pa_floor)) as u16;
+        let num = (sm - self.gate) as u16 * span_out + span_in / 2;
+        (pa_floor as u16 + num / span_in).min(base_pa as u16) as u8
+    }
+
+    /// Current smoothed envelope (`0..=255`) for the UI mic meter.
+    #[inline]
+    pub const fn level(&self) -> u8 {
+        (self.env_q8 >> 8) as u8
     }
 }
 
@@ -541,5 +620,64 @@ mod tests {
         assert_eq!(&tones[72..79], &JS8_COSTAS_C);
         assert!(tones.iter().all(|&t| t <= 7));
         assert_eq!(Js8Speed::Normal.sym_ms(), 160);
+    }
+
+    #[test]
+    fn polar_ssb_6k_voice_band_and_mic_frontend() {
+        // Verify >25 dB opposite-sideband suppression across ham SSB voice band (450, 1200, 2400 Hz) at 6 kHz
+        for &(usb, f_tone) in &[(true, 450.0f64), (true, 1200.0), (true, 2400.0), (false, 1000.0)] {
+            let mut ssb = PolarSsbMod::new(usb);
+            let fs = 6000.0f64;
+            let n = 512usize;
+            let mut rf_re = [0.0f64; 512];
+            let mut rf_im = [0.0f64; 512];
+            let mut phase = 0.0f64;
+            for i in 0..32 {
+                let pcm = (18000.0 * (2.0 * core::f64::consts::PI * f_tone * (i as f64) / fs).sin()) as i16;
+                let _ = ssb.step_6k(pcm);
+            }
+            for i in 0..n {
+                let pcm = (18000.0 * (2.0 * core::f64::consts::PI * f_tone * ((i + 32) as f64) / fs).sin()) as i16;
+                let (env, df) = ssb.step_6k(pcm);
+                phase += 2.0 * core::f64::consts::PI * (df as f64) / fs;
+                let a = (env as f64) / 255.0;
+                rf_re[i] = a * phase.cos();
+                rf_im[i] = a * phase.sin();
+            }
+            let dft_p = |freq: f64| -> f64 {
+                let (mut re, mut im) = (0.0, 0.0);
+                for i in 0..n {
+                    let w = -2.0 * core::f64::consts::PI * freq * (i as f64) / fs;
+                    let (s, c) = (w.sin(), w.cos());
+                    re += rf_re[i] * c - rf_im[i] * s;
+                    im += rf_re[i] * s + rf_im[i] * c;
+                }
+                re * re + im * im
+            };
+            let want = if usb { dft_p(f_tone) } else { dft_p(-f_tone) };
+            let opp = if usb { dft_p(-f_tone) } else { dft_p(f_tone) };
+            let supp_db = 10.0 * ((want + 1e-12) / (opp + 1e-12)).log10();
+            assert!(supp_db > 25.0, "usb={usb} f={f_tone}Hz got {supp_db:.1} dB");
+        }
+
+        // Verify PolarMicFrontEnd DC removal, silence gating, and PA knee linearization
+        let mut fe = PolarMicFrontEnd::new(10, 12);
+        // Constant mid-rail DC -> zero PCM, zero PA bias (true suppressed carrier!)
+        for _ in 0..64 {
+            assert_eq!(fe.sample_pcm(2048), 0);
+            assert_eq!(fe.pa_dac(180, 0), 0);
+        }
+        // Loud speech envelope lifts above pa_floor (35% of 180 = 63) up to base_pa (180)
+        let mut max_pa = 0u8;
+        for _ in 0..40 {
+            max_pa = max_pa.max(fe.pa_dac(180, 255));
+        }
+        assert!(max_pa >= 175 && max_pa <= 180, "expected near base_pa=180, got {max_pa}");
+        // Drop back to silence -> PA releases cleanly to 0
+        let mut final_pa = 255u8;
+        for _ in 0..300 {
+            final_pa = fe.pa_dac(180, 0);
+        }
+        assert_eq!(final_pa, 0, "expected PA to gate back to 0 during silence");
     }
 }

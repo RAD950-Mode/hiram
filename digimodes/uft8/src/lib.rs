@@ -20,8 +20,8 @@ pub use chat_modes::{
 };
 pub use js8_psk::{
     bpsk31_polar_step, encode_js8_message, encode_js8_tones, encode_varicode, js8_check_crc12,
-    pack_js8_frame, unpack_js8_frame, Js8Speed, PolarSsbMod, JS8_FLAG_DATA, JS8_FLAG_FIRST,
-    JS8_FLAG_LAST,
+    pack_js8_frame, unpack_js8_frame, Js8Speed, PolarMicFrontEnd, PolarSsbMod, JS8_FLAG_DATA,
+    JS8_FLAG_FIRST, JS8_FLAG_LAST,
 };
 pub use ldpc::{encode_tones, N_SYMBOLS};
 pub use msg::{pack_free_text, pack_standard, unpack, Ft8Msg};

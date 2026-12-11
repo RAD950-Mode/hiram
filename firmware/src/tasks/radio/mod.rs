@@ -604,8 +604,10 @@ struct Tx {
     test_playing: bool,
     /// TMR5 BK4829 tone/PLL step run (`afsk-bk` in bench builds, RAD950 live TX in `tx` builds).
     bk: Option<afskbk::BkRun>,
-    /// Streaming Hilbert FIR Polar EER SSB modulator (`AUX_POLAR_SSB`, 48 B).
+    /// Streaming Hilbert FIR Polar EER SSB modulator (`AUX_POLAR_SSB` / `AUX_POLAR_MIC`, 48 B).
     polar_ssb: ferrite_core::uft8::PolarSsbMod,
+    /// Live microphone DC-blocker + MOSFET PA linearization front-end (`AUX_POLAR_MIC`, 20 B).
+    polar_mic: ferrite_core::uft8::PolarMicFrontEnd,
     /// TERM-34 `txtest suite` while it runs (`suite`).
     #[cfg(feature = "bench")]
     suite: Option<suite::SuiteRun>,
@@ -1006,6 +1008,7 @@ fn init_radio(bus: I2c) -> &'static mut Radio {
             test_playing: false,
             bk: None,
             polar_ssb: ferrite_core::uft8::PolarSsbMod::new(true),
+            polar_mic: ferrite_core::uft8::PolarMicFrontEnd::new(10, 10),
             #[cfg(feature = "bench")]
             suite: None,
         },

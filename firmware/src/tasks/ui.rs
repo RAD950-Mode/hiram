@@ -822,6 +822,13 @@ fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
                     buf.param = 4_000;
                 }
             }
+            6 => {
+                // Live Mic Polar EER SSB: data[0]=lsb(0/1), data[1]=gain(1..32), data[2]=gate(0..64)
+                buf.data[0] = text.first().copied().unwrap_or(0);
+                buf.data[1] = text.get(1).copied().unwrap_or(10);
+                buf.data[2] = text.get(2).copied().unwrap_or(10);
+                buf.len = 3;
+            }
             _ => {}
         }
         buf.ready = buf.len > 0;

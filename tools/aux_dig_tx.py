@@ -8,6 +8,7 @@ Triggers the on-radio `TMR5` BK4829 sub-Hz / polar modulator directly over USB o
   - rtty      : RTTY 45.45 baud (170 Hz shift, authentic ITA2 Baudot LTRS/FIGS)
   - qrss      : QRSS / DFCW grabber beacon (4 Hz shift, 1–10 s/unit via --param)
   - polar-ssb : Experimental Polar EER SSB Hilbert modulator bench test (profile 0/1/2)
+  - polar-mic : Live Microphone Polar EER SSB voice (idle BK4829 mic codec -> PA2 -> DAC2 + REG_40 exp=7)
 
 Also supports:
   - `--status`        : Read live `REG_40` slope (Hz/LSB), on-radio `ToneCal` frequency, & WSPR drift (`subcmd 11`)
@@ -40,6 +41,7 @@ MODES = {
     "rtty": 3,
     "qrss": 4,
     "polar-ssb": 5,
+    "polar-mic": 6,
 }
 
 
@@ -62,6 +64,9 @@ def main():
     ap.add_argument("--m0", type=int, default=-1, help="Base REG_40 mantissa (default: 128 for polar-ssb, else 10)")
     ap.add_argument("--param", type=int, default=0, help="Mode param (QRSS dot sec 1..10, or polar-ssb 0.5 ms ticks)")
     ap.add_argument("--profile", type=int, default=0, choices=[0, 1, 2], help="Polar SSB profile (0=700Hz USB, 1=2-tone USB, 2=700Hz LSB)")
+    ap.add_argument("--lsb", action="store_true", help="Use LSB instead of USB for --mode polar-mic")
+    ap.add_argument("--gain", type=int, default=10, help="Digital mic gain (1..32) for --mode polar-mic")
+    ap.add_argument("--gate", type=int, default=10, help="Silence noise gate (0..64) for --mode polar-mic")
     ap.add_argument("--stop", action="store_true", help="Abort active AuxDigTx immediately")
     ap.add_argument("--status", action="store_true", help="Read REG_40 slope, ToneCal live freq, and WSPR drift")
     ap.add_argument("--wspr-drift", type=int, default=None, help="Set WSPR thermal drift pre-comp (mHz/min, e.g. -220)")
@@ -95,9 +100,15 @@ def main():
                 raise SystemExit("--freq must be in 18_000_000..520_000_000 Hz")
             mode_id = MODES[args.mode]
             pf = (args.power & 3) | (0x80 if args.flea else 0)
-            m0 = args.m0 if args.m0 >= 0 else (128 if mode_id == 5 else 10)
-            payload_text = bytes([args.profile]) if mode_id == 5 else args.text.encode("ascii", errors="ignore")[:48]
-            frame = struct.pack("<BBBIBH", 9, mode_id, pf, args.freq, m0 & 0xFF, args.param & 0xFFFF) + payload_text
+            m0 = args.m0 if args.m0 >= 0 else (0 if mode_id == 6 else (128 if mode_id == 5 else 10))
+            if mode_id == 6:
+                payload_text = bytes([1 if args.lsb else 0, max(1, min(32, args.gain)), max(0, min(64, args.gate))])
+            elif mode_id == 5:
+                payload_text = bytes([args.profile])
+            else:
+                payload_text = args.text.encode("ascii", errors="ignore")[:48]
+            param = args.param if args.param > 0 else (10_000 if mode_id == 6 else 0)
+            frame = struct.pack("<BBBIBH", 9, mode_id, pf, args.freq, m0 & 0xFF, param & 0xFFFF) + payload_text
             lk.ok(PHASED_IQ, frame)
             tag = "FLEA (DAC2=0V)" if args.flea else f"PA power={args.power}"
             print(f"Started {args.mode.upper()} on {args.freq / 1e6:.6f} MHz [{tag}] m0={m0} len={len(payload_text)} B")

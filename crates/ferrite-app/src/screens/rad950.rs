@@ -596,6 +596,21 @@ impl View for Rad950Scr {
     }
 
     fn ptt(mut self, app: &mut App, down: bool) {
+        if self.page == PAGE_AUX_TX {
+            if let Some(h) = app.rad950_host_mut() {
+                if h.is_polar_mic_selected() {
+                    if down {
+                        if !h.aux_tx_active {
+                            h.start_aux_tx();
+                        }
+                    } else if h.aux_tx_active {
+                        h.abort_aux_tx();
+                    }
+                    app.screen = Screen::Rad950(self);
+                    return;
+                }
+            }
+        }
         if self.page != PAGE_DISTRESS {
             // Never close RAD950 or jump to FM voice when PTT is pressed inside RAD950.
             if down {
@@ -712,7 +727,7 @@ impl View for Rad950Scr {
             PAGE_OPERATE_MENU => self.draw_operate_menu(app, lcd),
             PAGE_RENDEZVOUS => self.draw_rendezvous(app, lcd, cx.live),
             PAGE_WWV_SYNC => self.draw_wwv_sync(app, lcd),
-            PAGE_AUX_TX => self.draw_aux_tx(app, lcd),
+            PAGE_AUX_TX => self.draw_aux_tx(app, cx.live.tx.mic, lcd),
             PAGE_DOPPLER => self.draw_doppler(app, lcd),
             _ => self.draw_operate(app, lcd, cx.live),
         }
@@ -817,7 +832,7 @@ impl View for Rad950Scr {
             }
             PAGE_RENDEZVOUS => Hints::new(&[("OK", "Toggle"), ("1-4", "Bands"), ("BACK", "Back")]),
             PAGE_WWV_SYNC => Hints::new(&[("OK", "Freq Cal"), ("PF1", "Mon"), ("BACK", "Back")]),
-            PAGE_AUX_TX => Hints::new(&[("OK", "TX"), ("2", "Stop"), ("BACK", "Back")]),
+            PAGE_AUX_TX => Hints::new(&[("PTT/OK", "TX"), ("2", "Stop"), ("BACK", "Back")]),
             PAGE_DOPPLER => Hints::new(&[("1", "Zero"), ("^v", "Stn"), ("BACK", "Back")]),
             _ => Hints::new(&[("BACK", "Back")]),
         }
@@ -4739,7 +4754,7 @@ impl Rad950Scr {
                         0 => h.aux_mode = (h.aux_mode as i32 + d).rem_euclid(6) as u8,
                         1 => h.aux_band = (h.aux_band as i32 + d).rem_euclid(7) as u8,
                         2 => {
-                            let n = if h.aux_mode % 6 == 5 { 3 } else { 4 };
+                            let n = if h.aux_mode % 6 == 5 { 5 } else { 4 };
                             h.aux_msg = (h.aux_msg as i32 + d).rem_euclid(n) as u8;
                         }
                         3 => h.aux_pwr = (h.aux_pwr as i32 + d).rem_euclid(4) as u8,
@@ -4770,8 +4785,9 @@ impl Rad950Scr {
     }
 
     #[inline(never)]
-    fn draw_aux_tx(self, app: &mut App, lcd: &mut impl Panel) {
+    fn draw_aux_tx(self, app: &mut App, live_mic: u8, lcd: &mut impl Panel) {
         let Some(h) = app.rad950_host() else { return };
+        let polar_mic = h.is_polar_mic_selected();
         let (mode, band, msg_i, pwr, tx_on, drift, slope) = (
             h.aux_mode % 6,
             h.aux_band % 7,
@@ -4781,6 +4797,7 @@ impl Rad950Scr {
             h.wspr_drift_mhpm,
             h.reg40_slope_1e4,
         );
+        let mic = if polar_mic && tx_on { live_mic } else { 0 };
         let freq_hz = h.aux_freq_hz();
         let mut mbuf = [0u8; 32];
         let mlen = h.aux_format_msg(&mut mbuf);
@@ -4793,6 +4810,7 @@ impl Rad950Scr {
             .n(tx_on as u32)
             .n(drift as u16 as u32)
             .n(slope as u32)
+            .n((mic >> 3) as u32)
             .get();
         if !app.dirty(R_TOP, rh) {
             return;
@@ -4847,8 +4865,21 @@ impl Rad950Scr {
             let mut st = Buf::<32>::new();
             let _ = uwrite!(st, "REG40 0.{} Hz/LSB  <> Edit", slope);
             lcd.text4(8, y0 + 194, st.as_bytes(), &UI_12, DIM, BG);
-            let st2: &[u8] = if tx_on { b"TRANSMITTING... (2 to stop)" } else { b"Press OK or 1 to transmit" };
+            let st2: &[u8] = if tx_on {
+                if polar_mic { b"SSB MIC LIVE (release PTT / 2)" } else { b"TRANSMITTING... (2 to stop)" }
+            } else if polar_mic {
+                b"Hold PTT or press OK to talk"
+            } else {
+                b"Press OK or 1 to transmit"
+            };
             lcd.text4(8, y0 + 216, st2, &UI_12B, if tx_on { RED } else { GREEN }, BG);
+            if polar_mic && tx_on {
+                let bw = ((mic as i32).min(127) * (W - 24)) / 127;
+                lcd.fill(12, y0 + 228, W - 24, 8, RULE);
+                if bw > 0 {
+                    lcd.fill(12, y0 + 228, bw, 8, if mic > 105 { RED } else { GREEN });
+                }
+            }
         });
     }
 

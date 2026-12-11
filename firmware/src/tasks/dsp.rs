@@ -895,6 +895,9 @@ pub async fn task() {
                     audio::capture_start();
                     continue;
                 }
+                if crate::chan::POLAR_MIC_ACTIVE.load(Relaxed) {
+                    continue;
+                }
                 process_half(
                     half,
                     halves,
