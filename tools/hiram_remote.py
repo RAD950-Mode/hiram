@@ -443,46 +443,48 @@ def parse_kv_line(line: str) -> dict[str, str]:
     return out
 
 
+_FFT_N = 1024
+_FFT_BITREV = [int(f"{i:010b}"[::-1], 2) for i in range(_FFT_N)]
+_FFT_HANN = [(0.5 * (1.0 - math.cos(2.0 * math.pi * i / (_FFT_N - 1)))) / 32768.0 for i in range(_FFT_N)]
+_FFT_TWIDDLES: list[tuple[int, int, list[complex]]] = []
+_sz = 2
+while _sz <= _FFT_N:
+    _half = _sz // 2
+    _ang = -2.0 * math.pi / _sz
+    _FFT_TWIDDLES.append((_sz, _half, [complex(math.cos(_ang * k), math.sin(_ang * k)) for k in range(_half)]))
+    _sz <<= 1
+_WF_INTERP = []
+for _i in range(WF_BINS):
+    _pos = 30.0 + (_i / (WF_BINS - 1)) * 192.0
+    _k0 = int(_pos)
+    _WF_INTERP.append((_k0, min(_k0 + 1, _FFT_N // 2 - 1), _pos - _k0))
+
+
 def fft_radix2_mag_db(samples: list[int]) -> bytes:
-    """Pure-Python 1024-point Hann-windowed radix-2 FFT -> 386-byte waterfall row (350–2600 Hz @ 12 kHz)."""
-    n = 1024
+    """Precomputed 1024-point Hann-windowed radix-2 FFT -> 386-byte waterfall row (350–2600 Hz @ 12 kHz)."""
+    n = _FFT_N
     if len(samples) < n:
         samples = samples + [0] * (n - len(samples))
-    # Bit-reversal permutation + Hann window
     x = [0j] * n
-    bits = 10
+    bitrev = _FFT_BITREV
+    hann = _FFT_HANN
     for i in range(n):
-        j = int(f"{i:0{bits}b}"[::-1], 2)
-        w = 0.5 * (1.0 - math.cos(2.0 * math.pi * i / (n - 1)))
-        x[j] = complex((samples[i] / 32768.0) * w, 0.0)
-    size = 2
-    while size <= n:
-        half = size // 2
-        ang = -2.0 * math.pi / size
-        wlen = complex(math.cos(ang), math.sin(ang))
+        x[bitrev[i]] = complex(samples[i] * hann[i], 0.0)
+    for size, half, tw in _FFT_TWIDDLES:
         for start in range(0, n, size):
-            w = 1.0 + 0j
             for k in range(half):
                 u = x[start + k]
-                v = x[start + k + half] * w
+                v = x[start + k + half] * tw[k]
                 x[start + k] = u + v
                 x[start + k + half] = u - v
-                w *= wlen
-        size <<= 1
-    # Map 350..2600 Hz at 12 kHz (bins 30..222) onto 384 display bins
-    b_start = 30.0
-    b_span = 192.0
     out = bytearray(WF_BINS)
     norm = 1.0 / (n * 0.25)
-    for i in range(WF_BINS):
-        pos = b_start + (i / (WF_BINS - 1)) * b_span
-        k0 = int(pos)
-        frac = pos - k0
-        m0 = abs(x[k0]) * norm
-        m1 = abs(x[min(k0 + 1, n // 2 - 1)]) * norm
-        mag = m0 * (1.0 - frac) + m1 * frac
-        db = 20.0 * math.log10(max(mag, 1e-6))
-        out[i] = max(0, min(255, int(round((db + 120.0) * (255.0 / 120.0)))))
+    scale = 255.0 / 120.0
+    log10 = math.log10
+    for i, (k0, k1, frac) in enumerate(_WF_INTERP):
+        mag = (abs(x[k0]) * (1.0 - frac) + abs(x[k1]) * frac) * norm
+        val = int((20.0 * log10(mag if mag > 1e-6 else 1e-6) + 120.0) * scale + 0.5)
+        out[i] = 0 if val < 0 else (255 if val > 255 else val)
     return bytes([WATERFALL_FRAME_TYPE, 0]) + bytes(out)
 
 
@@ -1144,6 +1146,17 @@ class RadioBackend:
 
             def _ensure_cw_func() -> tuple[str, dict[str, str], bool]:
                 txt = self.radio.ui_text()
+                # If on a CW subpage (CW SET / CW MEM / picker / Text), exit back to CW Operate first
+                for _ in range(3):
+                    first_ln = next((l.strip() for l in txt.splitlines() if l.strip()), "")
+                    if 'title="CW"' in first_ln:
+                        break
+                    if first_ln.startswith("screen Text "):
+                        self.radio.press("BACK", long=True)
+                    else:
+                        self.radio.press("BACK")
+                    time.sleep(0.12)
+                    txt = self.radio.ui_text()
                 kv_c: dict[str, str] = {}
                 for ln in txt.splitlines():
                     ln = ln.strip()
