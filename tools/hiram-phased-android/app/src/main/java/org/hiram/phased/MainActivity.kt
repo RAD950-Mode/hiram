@@ -710,10 +710,10 @@ class MainActivity : AppCompatActivity() {
         box.addView(remoteUrlLabel)
 
         // Optional TCP (Wi-Fi HaLow / Remote Bridge)
-        box.addView(makeSectionTitle("TCP BRIDGES (WI-FI HALOW / MINI1 / RONALD)"))
+        box.addView(makeSectionTitle("TCP BRIDGES (WI-FI / LAN)"))
         val tcpRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         tcpInput = EditText(this).apply {
-            hint = "tcp:192.168.0.58:9500 tcp:192.168.0.58:9501"
+            hint = "tcp:192.168.1.50:9500 tcp:192.168.1.50:9501"
             setHintTextColor(Color.rgb(100, 116, 139))
             setTextColor(Color.WHITE)
             setBackgroundColor(Color.rgb(17, 24, 39))

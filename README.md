@@ -1,41 +1,62 @@
-# Hiram — HF & Weak-Signal Firmware for the RT-950 Pro
+# Hiram — HF, VHF & UHF Weak-Signal Firmware for the Radtel RT-950 Pro
 
-Website: **[hiramfirmware.org](https://hiramfirmware.org)**
+Website & Web Flasher: **[hiramfirmware.org](https://hiramfirmware.org)** · User Manual: **[docs/hiram-user-manual.md](docs/hiram-user-manual.md)**
 
-**Hiram** (named after Hiram Percy Maxim, W1AW) is an unofficial HF and weak-signal amateur radio firmware variant built from [Ferrite](https://ferritefw.dev). It is **not affiliated with or supported by the Ferrite project** (see [TRADEMARKS.md](TRADEMARKS.md)).
+**Hiram** (named after Hiram Percy Maxim, W1AW) is an open-source, bare-metal Rust firmware project for the unmodified Radtel RT-950 Pro, created by **Matt, NQ6N** and built on the [Ferrite](https://ferritefw.dev) firmware architecture. It is an **independent, unofficial derivative — not affiliated with, endorsed by, or supported by the Ferrite project or Radtel** (see [TRADEMARKS.md](TRADEMARKS.md)).
 
-## Why Hiram Exists
+## Quick Install
 
-The RT-950 Pro's AT32F403A MCU has `1,010 KB` of usable application Flash and `96 KB` of SRAM. Upstream Ferrite already uses ~95–98% of both for its broad VHF/UHF/utility feature set. Hiram trades unused VHF utility decoders (**SSTV**, **POCSAG Pager**, **DSC**) for dedicated HF & weak-signal operating capabilities while keeping core VHF/UHF, Satellites, APRS/KISS, and ACARS intact.
+You can back up your radio and flash the latest release directly in Chrome or Edge over USB-C using the **[Hiram Web Install Console](https://hiramfirmware.org/install/)** (no local Rust toolchain required).
 
-## Included HF & Weak-Signal Features
+## Modes Unlocked on the RT-950 Pro
 
-- **RAD-950 & RAD-950-60 (`MENU 0 3 8`):** On-radio weak-signal digital QSO mode (`urad950`, 15 s & 60 s LDPC frames, automatic OTA slot sync, chat, rendezvous, grids overview, persistent flash QSO log, HackRF/desktop interop).
-- **RTCW (`MENU 0 3 9`):** Real-time CW training & operating helper.
-- **RFI Hunter (`MENU 0 3 10`):** Multi-band local noise / interference hunting tool.
-- **Multi-Radio Phased-Array RX (`msg::PHASED_IQ = 0x67`):** On-radio `no_std` fixed-point quadrature DDC (`24 kHz → 250 sps` zero-drop BLE / `500` / `1000 sps` USB complex `i8`) + desktop console (`tools/phased_app.py` + `tools/phased_ui.html`) featuring:
-  - Simultaneous multi-radio HF/MF tuning (630m, 160m CW, 80m CW, 40m CW, 20m, WWV/CHU & broadcast beacons)
-  - Live dual-trace spectrum + scrolling waterfall with Panafall Floor/Range controls & Web Audio CW filter
-  - 360° Polar Null/Beam steering, NCC-2 manual phase/gain sliders, Auto-Null QRM (MVDR), simultaneous **Steer+Null (MVDR)**, MRC, and live 360° Capon RDF
-  - Integrated flea-power **HackRF One GPSDO Reference Beacon** controller for continuous `< 1°` LO/phase lock
-  - Live **GPS PNT Array Survey** (`LINK-66`) & 2D top-down Array Map
-  - In-UI **USB / BLE Scanner** and live port switcher (`USB`, `ble:...`, `tcp:IP:PORT`)
-- **Kept from Ferrite:** Full VHF/UHF, HF/SSB (`SI4732`), Broadcast FM, Satellites (`sgp4`), APRS / KISS, ACARS, Band Scope, Frequency Counter, Tone Search.
-- **Removed for Flash & Stack Headroom:** SSTV, POCSAG Pager, DSC.
+Hiram boots into the **Hiram Hub** launcher (`MENU 0` opens the classic Ferrite radio menu) and fits 19 operating modes inside the AT32F403A's `1,012 KB` Flash and `96 KB` SRAM:
 
-## Building
+- **Voice & CW:**
+  - **SSB (`Hub 1`):** Live-microphone CESSB+ Polar EER SSB transmit, glitchless `±10 kHz` sliding-window SI4732 BFO receive, cross-band `rx_ppm` scaling, dual closed-loop anti-clip + RF Hang-AGC, `+32 dB` Adaptive Auto-Notch, and adaptive Dual-BK4829 internal BFO on 6 m / 2 m / 70 cm.
+  - **CW (`Hub 2`):** Raised-cosine zero-backwave CW TX, direct K1 iambic paddle keyer, 9 memories, simultaneous USB + BLE Kenwood TS-480 CAT, fast-flash 52-channel 128-pt Blackman FFT **CW Skimmer** (`OS-CFAR` + QRN surge gating), parabolic `±3 Hz` **Auto-Zero-Beat (Spot)**, **Skimmer QSY**, narrow CW APF, and sharp `SBCUTFLT=0` CW skirts.
+- **Weak-Signal & Digital QSO:**
+  - **FT8**, **FT4**, **WSPR-2**, **JS8Call**, **RAD-950 / RAD-950-60**, **Polar BPSK31**, **RTTY (45.45 baud ITA2)**, **FM-Hell (Feld-Hell)**, and **QRSS (4 Hz DFCW)** — all with on-MCU TX and on-MCU RX decoders (TX-only for QRSS).
+- **Scatter & Propagation:**
+  - **MSK144** (TX + on-MCU RX), **ISCAT-A/B** (TX + on-MCU RX), **JT4A–G** (TX + on-MCU RX), **HSCW** (high-speed meteor CW TX), and **Linear SSB/CW Satellites** (`SGP4` Doppler-tracked split).
+- **RF Science & Coherent Arrays:**
+  - **Phased-Array RX (`LINK 0x67`):** Complex quadrature DDC streaming across 2–8 RT-950 Pros with the cross-platform Rust desktop app ([tools/hiram-phased](tools/hiram-phased)), Android app ([tools/hiram-phased-android](tools/hiram-phased-android)), and BLE bridge ([tools/hiram-ble](tools/hiram-ble)) for MVDR null steering, beam forming, and 360° Capon RDF.
+  - **Ionospheric Doppler / SID** and **RFI Hunter**.
+- **Web Remote CLI ([tools/hiram_remote.py](tools/hiram_remote.py)):** Connects a USB-attached RT-950 Pro to `hiramfirmware.org/remote/<uuid>` for remote control over the internet with PIN authentication and live panafall/skimmer telemetry.
+- **Kept from Ferrite:** Core VHF/UHF FM & AM, HF/SSB (`SI4732`), `SGP4` Satellites, GPS/BDS/GLONASS, USB & BLE Link.
+- **Evicted on ARM for Flash/RAM Headroom:** APRS, ACARS, Band Scope, SSTV, POCSAG Pager, Marine DSC, NOAA SAME, DTMF, Broadcast FM, and VT100 full-screen terminal pages.
+
+## Building from Source
+
+Hiram consumes [`urad950`](https://github.com/RAD950-Mode/rad950) as a sibling checkout (`../rad950/crates/urad950`):
 
 ```bash
-# ARM TX firmware (AT32F403A)
-cargo fw --features tx --target-dir /tmp/ferrite-arm-target
+# Clone Hiram and its sibling urad950 crate into the same parent directory
+git clone https://github.com/RAD950-Mode/hiram.git
+git clone https://github.com/RAD950-Mode/rad950.git
+cd hiram
 
-# Desktop Phased-Array Console (160m CW simulator or live USB/BLE/TCP radios)
-python3 tools/phased_app.py --sim --open
-python3 tools/phased_app.py --ports /dev/ttyUSB0 /dev/ttyUSB2 --freq 1.825e6 --rate 1000 --open
+# Run host unit tests
+cargo test -p ferrite-core -p ferrite-app
+
+# Build the ARM release firmware image (AT32F403A, TX + sat-predict, no VT100)
+cargo fw --features tx,sat-predict --no-default-features
+
+# Check interrupt-task stack budgets
+python3 tools/stackcheck.py
+
+# Build the desktop Phased-Array console
+(cd tools/hiram-phased && cargo build --release)
 ```
+
+> **SI4732 SSB Patch Note:** Stock radio firmware and the SI4732 SSB patch are never included in this repository. To check or install your own radio's stock `.BTF` SSB patch over USB:
+> ```bash
+> python3 tools/ferrite_link.py <PORT> ssb-check
+> python3 tools/ferrite_link.py <PORT> ssb-install /path/to/RT_950Pro_OEM.BTF
+> ```
 
 ## License & Required Notice
 
 Required Notice: Copyright 2026 Alex Harvey (https://ferritefw.dev)
 
-Hiram is derived from Ferrite and is licensed under the **PolyForm Noncommercial License 1.0.0** — see [LICENSE.md](LICENSE.md). Free for personal, amateur, educational, and noncommercial use; not for commercial sale.
+Hiram is derived from Ferrite and is licensed under the **PolyForm Noncommercial License 1.0.0** — see [LICENSE.md](LICENSE.md). Free for personal, amateur radio, educational, and noncommercial use; not for commercial sale.

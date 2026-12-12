@@ -224,7 +224,7 @@ class PhasedDspAndProtocolTest {
             huntStatus = "LOCKED!",
             audioMuted = true,
             expectedFwBuild = "8b154ff",
-            remoteUrls = listOf("http://192.168.0.167:8765"),
+            remoteUrls = listOf("http://192.168.1.100:8765"),
         )
         val fullJson = org.hiram.phased.remote.RemoteControlServer.snapshotToJson(snap, compact = false)
         assertTrue(fullJson.contains("\"calPhaseDeg\":34.5"))
@@ -233,7 +233,7 @@ class PhasedDspAndProtocolTest {
         assertTrue(fullJson.contains("\"expectedFwBuild\":\"8b154ff\""))
         assertTrue(fullJson.contains("\"fwBuild\":\"8b154ff\""))
         assertTrue(fullJson.contains("\"fwBuild\":\"e8bc3a9\""))
-        assertTrue(fullJson.contains("\"http://192.168.0.167:8765\""))
+        assertTrue(fullJson.contains("\"http://192.168.1.100:8765\""))
 
         val compactJson = org.hiram.phased.remote.RemoteControlServer.snapshotToJson(snap, compact = true)
         assertTrue(compactJson.contains("\"refLocked\":true"))

@@ -1425,7 +1425,7 @@ dependencies = [
 
 [[package]]
 name = "urad950"
-version = "0.1.18"
+version = "0.1.20"
 
 [[package]]
 name = "uradio-bus"
@@ -1433,7 +1433,7 @@ version = "0.1.0"
 
 [[package]]
 name = "urtcw"
-version = "0.1.0"
+version = "0.9.8"
 
 [[package]]
 name = "usstv"

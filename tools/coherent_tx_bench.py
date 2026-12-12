@@ -23,7 +23,9 @@ import threading
 import time
 from collections import deque
 
-sys.path.insert(0, "/Users/matt/projects/ferrite/tools")
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ferrite_link as fl  # noqa: E402
 
 PHASED_IQ = 0x67

@@ -1,0 +1,13 @@
+[package]
+name = "urtcw"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-allocation no_std CW (Morse) keyer, decoder, and band engine for Radtel RT-950 Pro / Ferrite"
+
+[features]
+default = []
+std = []
+
+[lints]
+workspace = true
