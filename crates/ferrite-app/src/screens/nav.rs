@@ -450,13 +450,19 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         #[cfg(not(target_os = "none"))]
         Dest::BandScope => scope::open(app),
         #[cfg(target_os = "none")]
-        Dest::BandScope => Screen::Home,
+        Dest::BandScope => {
+            app.show_toast(b"Hiram Edition", b"Not in this build", false);
+            app.screen
+        }
         Dest::ToneSearch => probe::open_tone(app),
         Dest::Counter => probe::open_counter(app),
         #[cfg(not(target_os = "none"))]
         Dest::Crossband => Screen::Crossband(xb::Crossband { cell: 0 }),
         #[cfg(target_os = "none")]
-        Dest::Crossband => Screen::Home,
+        Dest::Crossband => {
+            app.show_toast(b"Hiram Edition", b"Not in this build", false);
+            app.screen
+        }
         Dest::Squelch => Screen::Squelch(squelch::Squelch { floor: 0 }),
         // Group C: lists and data
         Dest::EventLog => Screen::Log(super::log::Log::new()),
@@ -489,7 +495,10 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         | Dest::AprsMessages
         | Dest::AprsMessage
         | Dest::Compose
-        | Dest::QuickMessages => Screen::Home,
+        | Dest::QuickMessages => {
+            app.show_toast(b"Hiram Edition", b"Not in this build", false);
+            app.screen
+        }
         Dest::Contacts => Screen::Contacts(super::contacts::Contacts { cur: Default::default() }),
         Dest::GpsPosition => Screen::Gps(super::gps::Gps::new(super::gps::Page::Position)),
         Dest::Waypoints => Screen::Gps(super::gps::Gps::new(super::gps::Page::Waypoints)),
@@ -524,7 +533,10 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         #[cfg(not(target_os = "none"))]
         Dest::LocationCodes => Screen::SameCodes(super::samecodes::SameCodes::new()),
         #[cfg(target_os = "none")]
-        Dest::LocationCodes => Screen::Home,
+        Dest::LocationCodes => {
+            app.show_toast(b"Hiram Edition", b"Not in this build", false);
+            app.screen
+        }
         #[cfg(not(target_os = "none"))]
         Dest::AutoReply => Screen::AutoReply(super::autoreply::AutoReply::new()),
         #[cfg(not(target_os = "none"))]
@@ -532,16 +544,25 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         #[cfg(not(target_os = "none"))]
         Dest::DtmfMemories => Screen::Dtmf(super::dtmf::DtmfPad::memories()),
         #[cfg(target_os = "none")]
-        Dest::AutoReply | Dest::DtmfDialer | Dest::DtmfMemories | Dest::Alert => Screen::Home,
+        Dest::AutoReply | Dest::DtmfDialer | Dest::DtmfMemories | Dest::Alert => {
+            app.show_toast(b"Hiram Edition", b"Not in this build", false);
+            app.screen
+        }
         Dest::LinkStatus => Screen::Link(Link::new(LinkPage::Status)),
         Dest::WriteProgress => Screen::Link(Link::new(LinkPage::Progress)),
         Dest::HfMode => hf::open(app),
         Dest::Satellites => sat::open(app),
-        Dest::Sstv => Screen::Home,
+        Dest::Sstv => {
+            app.show_toast(b"Hiram Edition", b"Not in this build", false);
+            app.screen
+        }
         #[cfg(not(target_os = "none"))]
         Dest::Acars => super::acars::open(app),
         #[cfg(target_os = "none")]
-        Dest::Acars => Screen::Home,
+        Dest::Acars => {
+            app.show_toast(b"Hiram Edition", b"Not in this build", false);
+            app.screen
+        }
         Dest::Rad950 => rad950::open(app),
         Dest::Rtcw => rtcw::open(app),
         Dest::RfiHunter => rfi::open(app),

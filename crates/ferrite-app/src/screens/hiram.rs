@@ -35,8 +35,8 @@ const ITEMS: [HubItem; ROWS] = [
     HubItem { key: b'2', name: b"RTCW Morse",   sub: b"CW + Skim", accent: CYAN },
     HubItem { key: b'3', name: b"FT8 Digital",  sub: b"15s GFSK",  accent: CYAN },
     HubItem { key: b'4', name: b"JS8Call",      sub: b"HF Chat",   accent: CYAN },
-    HubItem { key: b'5', name: b"WSPR Beacon",  sub: b"2m 100mW",  accent: AMBER },
-    HubItem { key: b'6', name: b"Scatter MS",   sub: b"MSK144/ISC", accent: CYAN },
+    HubItem { key: b'5', name: b"WSPR Beacon",  sub: b"2min HF",   accent: AMBER },
+    HubItem { key: b'6', name: b"Scatter MS",   sub: b"MSK/ISC/JT4", accent: CYAN },
     HubItem { key: b'7', name: b"Digital QSO",  sub: b"FT4/PSK/RTTY", accent: AMBER },
     HubItem { key: b'8', name: b"Iono Doppler", sub: b"WWV / SID", accent: CYAN },
     HubItem { key: b'9', name: b"Satellites",   sub: b"FM/SSB/CW", accent: GREEN },
@@ -233,6 +233,8 @@ fn launch_rad950(app: &mut App, mode: u8, page: u8, direct_sub: bool) {
             h.scatter_last_slot = u32::MAX;
         }
         if h.aux_rx_mode {
+            h.clear_aux_rx();
+            h.ft8.row_count = 0;
             h.ft4_last_slot = u32::MAX;
         }
         match mode {

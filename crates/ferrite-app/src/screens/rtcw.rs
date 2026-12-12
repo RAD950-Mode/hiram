@@ -166,11 +166,11 @@ impl View for RtcwScr {
 
     fn hints(self, app: &App) -> Hints {
         if self.page == PAGE_OPERATE && self.picker != PICK_NONE {
-            return Hints::new(&[("^v", "Sel"), ("OK", "Set"), ("EXIT", "Back")]);
+            return Hints::new(&[("^v", "Sel"), ("OK", "Set"), ("BACK", "Back")]);
         }
         match self.page {
-            PAGE_SETTINGS => Hints::new(&[("^v", "Sel"), ("<>", "Chg"), ("EXIT", "Back")]),
-            PAGE_MEMORIES => Hints::new(&[("^v", "Key"), ("<>", "Preset"), ("EXIT", "Back")]),
+            PAGE_SETTINGS => Hints::new(&[("^v", "Sel"), ("<>", "Chg"), ("BACK", "Back")]),
+            PAGE_MEMORIES => Hints::new(&[("^v", "Key"), ("<>", "Preset"), ("BACK", "Back")]),
             _ => {
                 let vm_lbl = if app.rtcw.mem_keypad { "Func" } else { "Mem" };
                 if app.rtcw.keyer.macro_active() {

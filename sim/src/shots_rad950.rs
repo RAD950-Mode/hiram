@@ -455,7 +455,7 @@ pub fn run(scale: u32) {
         h.ft8_mode = false;
         h.ft8.js8_mode = false;
         h.wspr_mode = true;
-        h.wspr.dial_idx = 3; // 10m 28.1246 MHz
+        h.wspr.dial_idx = 6; // 10m 28.1246 MHz
         h.wspr.tx_dbm = 23; // 200 mW
         h.wspr_drift_mhpm = -180;
         let spots = [
@@ -490,19 +490,59 @@ pub fn run(scale: u32) {
     render_now(&mut app, &mut fb, &mut radio, &mut t);
     crate::save(&fb, "hiram-operate-menu", scale);
 
-    // 15e. Aux Digital TX screen — Polar BPSK31 / FT4 / FM-Hell / RTTY / QRSS
-    press(&mut app, Key::Menu, &mut t); // Opens Aux Digital TX (row 11)
+    // 15e. Digital QSO screen — Polar BPSK31 live RX+TX
+    press(&mut app, Key::Menu, &mut t); // Opens Digital QSO (row 11)
     if let Some(h) = app.rad950_host_mut() {
         h.aux_mode = 1; // BPSK31
         h.aux_band = 3; // 10m 28.120 MHz
         h.aux_msg = 0;  // CQ DE NQ6N CM87
         h.aux_pwr = 1;  // Low
-        h.wspr_drift_mhpm = -180;
-        h.reg40_slope_1e4 = 3584;
         h.aux_tx_active = false;
+        h.clear_aux_rx();
+        for &b in b"CQ DE WP2Z FN31 " {
+            h.on_aux_char(b);
+        }
     }
     render_now(&mut app, &mut fb, &mut radio, &mut t);
     crate::save(&fb, "hiram-aux-tx-digital", scale);
+
+    // 15e2. Digital QSO — FT4 live decode + 7.5s slot progress bar
+    if let Some(h) = app.rad950_host_mut() {
+        h.aux_mode = 0; // FT4
+        h.aux_band = 3; // 10m 28.180 MHz
+        h.utc_sec = 4;
+        h.utc_ms_in_sec = 700;
+        h.ft8.row_count = 0;
+        if let Some(pl) = ferrite_core::uft8::pack_standard(b"CQ", b"WP2Z", b"FN31") {
+            h.on_ft8_rx(ferrite_core::uft8::Decoded { payload: pl, audio_hz: 708, dt_ds: 2, snr_db: -11 });
+        }
+        if let Some(pl) = ferrite_core::uft8::pack_standard(b"CQ", b"K1JT", b"FN20") {
+            h.on_ft8_rx(ferrite_core::uft8::Decoded { payload: pl, audio_hz: 1420, dt_ds: 0, snr_db: 4 });
+        }
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-digi-ft4", scale);
+
+    // 15e3. Digital QSO — FM-Hell 105 live scrolling LCD ticker tape ("CQ WP2Z")
+    if let Some(h) = app.rad950_host_mut() {
+        h.aux_mode = 2; // FM-Hell 105
+        h.aux_band = 3; // 10m 28.089 MHz
+        h.clear_aux_rx();
+        let mut px = [0u8; 96];
+        let n_px = ferrite_core::uft8::encode_fmhell_pixels(b"CQ WP2Z", &mut px);
+        for c in 0..(n_px / 7) {
+            let mut col = 0u8;
+            for r in 0..7usize {
+                let idx = c * 7 + r;
+                if ((px[idx >> 3] >> (idx & 7)) & 1) != 0 {
+                    col |= 1 << r;
+                }
+            }
+            h.on_hell_col(col);
+        }
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-digi-fmhell", scale);
 
     // 15f. Aux Digital TX screen — Live Mic Polar EER SSB (CESSB+ PTT active with live mic bar!)
     if let Some(h) = app.rad950_host_mut() {
@@ -638,10 +678,10 @@ pub fn run(scale: u32) {
         // Paint two crisp meteor pings across the live scrolling panafall
         for x in 0..48usize {
             let mut col = [0u8; 12];
-            let ping = (x == 14 || x == 15 || x == 34 || x == 35 || x == 36);
+            let ping = x == 14 || x == 15 || x == 34 || x == 35 || x == 36;
             for b in 0..24usize {
                 let v: u8 = if ping && (5..=19).contains(&b) {
-                    if (b == 6 || b == 18) { 15 } else { 11 }
+                    if b == 6 || b == 18 { 15 } else { 11 }
                 } else {
                     ((x * 3 + b * 5) % 3) as u8
                 };
@@ -656,4 +696,17 @@ pub fn run(scale: u32) {
     }
     render_now(&mut app, &mut fb, &mut radio, &mut t);
     crate::save(&fb, "hiram-scatter-operate", scale);
+
+    // 15n. Scatter MS — JT4G (315 Hz Fano) 60s RX+TX on 10m 28.195 MHz
+    if let Some(h) = app.rad950_host_mut() {
+        h.scatter_sub = 3; // JT4G
+        h.scatter_dial_idx = 0; // 10m 28.195 MHz
+        h.scatter_tx_armed = false;
+        h.ft8.row_count = 0;
+        if let Some(pl) = ferrite_core::uft8::pack_standard(b"CQ", b"WP2Z", b"FN31") {
+            h.on_ft8_rx(ferrite_core::uft8::Decoded { payload: pl, audio_hz: 798, dt_ds: 0, snr_db: 15 });
+        }
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-scatter-jt4g", scale);
 }
