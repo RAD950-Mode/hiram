@@ -971,8 +971,8 @@ impl Radio {
             let slope = crate::chan::REG40_SLOPE_1E4
                 .load(core::sync::atomic::Ordering::Relaxed)
                 .clamp(2_500, 5_000) as u64;
-            // Bench-measured REG_40 pedestal: 246 at exp=7 (32x), 229 at exp=6 (16x) -> ±15 Hz accuracy!
-            let ped: u64 = if high_exp_mult == 16 { 229 } else { 246 };
+            // Bench-measured REG_40 pedestal: 246 at exp=7 (32x), 248 at exp=6 (16x) -> ±15 Hz accuracy!
+            let ped: u64 = if high_exp_mult == 16 { 248 } else { 246 };
             let off_hz = ((ped + eff_m0 as u64) * high_exp_mult * slope + 5_000) / 10_000;
             ((off_hz + 5) / 10) as u32
         } else {

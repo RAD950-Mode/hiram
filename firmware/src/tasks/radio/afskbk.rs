@@ -634,8 +634,8 @@ impl Radio {
                             if step < total {
                                 let bidx = (step % 144) as usize;
                                 let tone = (read_byte(bidx >> 3) >> (7 - (bidx & 7))) & 1;
-                                // exp=6 -> 16x slope_1e4 per LSB (~5.78 Hz/LSB): 1,000 Hz shift = ~173 LSBs!
-                                let step_1e4 = (slope as u32) * 16;
+                                // exp=6 silicon-measured gain is 15.61x exp=2 (~5.638 Hz/LSB): 1,000 Hz shift = ~177 LSBs!
+                                let step_1e4 = ((slope as u32) * 1561 + 50) / 100;
                                 let shift_m = ((10_000_000u32 + step_1e4 / 2) / step_1e4).min(220) as u8;
                                 let m = if tone != 0 { (*m0 as u16 + shift_m as u16).min(255) as u8 } else { *m0 };
                                 if m != *last_m {
@@ -660,10 +660,9 @@ impl Radio {
                                     mt[..mlen].copy_from_slice(&g.data[..mlen]);
                                 });
                                 let tone = ferrite_core::uft8::iscat_symbol_at(&mt, mlen, sym as usize) as u32;
-                                // ISCAT-A: exp=6 (16x slope), 21.5332 Hz/tone -> 215_332 / (16 * slope)
-                                // ISCAT-B: exp=7 (32x slope), 43.0664 Hz/tone -> 430_664 / (32 * slope)
-                                // Both simplify to exact `215_332 / (16 * slope)` LSBs per tone (~3.725 LSB/tone)!
-                                let step_1e4 = (slope as u32) * 16;
+                                // ISCAT-A (exp=6, 21.5332 Hz/tone) and ISCAT-B (exp=7, 43.0664 Hz/tone) both share
+                                // silicon-measured `15.61x` exp=2 scaling (~5.638 Hz/LSB at exp=6 -> ~3.82 LSB/tone)!
+                                let step_1e4 = ((slope as u32) * 1561 + 50) / 100;
                                 let dm = (tone * 215_332 + step_1e4 / 2) / step_1e4;
                                 let m = (*m0 as u32 + dm).min(255) as u8;
                                 if m != *last_m {
@@ -686,7 +685,11 @@ impl Radio {
                                     1 => (1_575_000, 8), // JT4F: 157.5 Hz on exp=5
                                     _ => (3_150_000, 16), // JT4G: 315.0 Hz on exp=6
                                 };
-                                let step_1e4 = (slope as u32) * mult;
+                                let step_1e4 = if mult == 16 {
+                                    ((slope as u32) * 1561 + 50) / 100
+                                } else {
+                                    (slope as u32) * mult
+                                };
                                 let dm = (tone * df_1e4 + step_1e4 / 2) / step_1e4;
                                 let m = (*m0 as u32 + dm).min(255) as u8;
                                 if m != *last_m {

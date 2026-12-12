@@ -959,18 +959,22 @@ impl Msk144Inner {
     }
 }
 
-/// Streaming `12 kHz` 42-FSK ISCAT-A / ISCAT-B receiver (`~4.5 KB` RAM).
+/// Number of Goertzel frequency bins in `IscatInner`: 42 tones + ±8 guard bins (±172 Hz ISCAT-A / ±344 Hz ISCAT-B).
+const ISCAT_GUARD_BINS: usize = 8;
+const ISCAT_BINS: usize = 42 + 2 * ISCAT_GUARD_BINS;
+
+/// Streaming `12 kHz` 42-FSK ISCAT-A / ISCAT-B receiver (`~4.6 KB` RAM).
 pub struct IscatInner {
     mode_b: bool,
     /// Exact fractional-sample accumulator for `12000 * 512 / 11025` (or `256` for B).
     frac_acc: u32,
     sym_n: u16,
-    /// Goertzel state `s1, s2` for 46 tones (`-2..+43` relative to nominal Tone 0 for ±2 bin freq tolerance).
-    s1: [i32; 46],
-    s2: [i32; 46],
-    /// Precomputed `2 * cos(2*pi*f_k/12000)` in Q14 for the 46 tones.
-    coeff: [i16; 46],
-    /// Recorded winning tone (`0..=45`) and margin (`0..=255`) for up to 640 symbols (~30 s ISCAT-A / 15 s ISCAT-B).
+    /// Goertzel state `s1, s2` for 58 tones (`-8..+49` relative to nominal Tone 0 for ±8 bin freq tolerance).
+    s1: [i32; ISCAT_BINS],
+    s2: [i32; ISCAT_BINS],
+    /// Precomputed `2 * cos(2*pi*f_k/12000)` in Q14 for the 58 tones.
+    coeff: [i16; ISCAT_BINS],
+    /// Recorded winning tone (`0..=57`) and margin (`0..=255`) for up to 640 symbols (~30 s ISCAT-A / 15 s ISCAT-B).
     hist_tone: [u8; 640],
     hist_mag: [u8; 640],
     hist_len: u16,
@@ -984,9 +988,9 @@ impl IscatInner {
             mode_b,
             frac_acc: 0,
             sym_n: 0,
-            s1: [0; 46],
-            s2: [0; 46],
-            coeff: [0; 46],
+            s1: [0; ISCAT_BINS],
+            s2: [0; ISCAT_BINS],
+            coeff: [0; ISCAT_BINS],
             hist_tone: [0; 640],
             hist_mag: [0; 640],
             hist_len: 0,
@@ -1000,8 +1004,8 @@ impl IscatInner {
         // ISCAT-A: df = 11025/512 = 21.5332 Hz, Tone 0 = 47 * df = 1012.06 Hz
         // ISCAT-B: df = 11025/256 = 43.0664 Hz, Tone 0 = 13 * df = 559.86 Hz
         let (base_k, div): (i64, i64) = if self.mode_b { (13, 256) } else { (47, 512) };
-        for i in 0..46usize {
-            let tone_k = base_k + (i as i64 - 2);
+        for i in 0..ISCAT_BINS {
+            let tone_k = base_k + (i as i64 - ISCAT_GUARD_BINS as i64);
             // phase_step in 256-entry circle: f / 12000 = tone_k * 11025 / (div * 12000)
             // Compute exact cos via linear interpolation on SIN256_Q14 (256 * 256 = 65536 steps)
             let p65536 = ((tone_k * 11_025 * 65_536) / (div * 12_000)) & 65_535;
@@ -1018,8 +1022,8 @@ impl IscatInner {
     pub fn reset(&mut self) {
         self.frac_acc = 0;
         self.sym_n = 0;
-        self.s1 = [0; 46];
-        self.s2 = [0; 46];
+        self.s1 = [0; ISCAT_BINS];
+        self.s2 = [0; ISCAT_BINS];
         self.hist_len = 0;
     }
 
@@ -1031,7 +1035,7 @@ impl IscatInner {
         for &s in blk {
             // Scale by >> 8 (±128 max) so Goertzel state stays strictly inside i32 (< 36,000 -> zero i64 ops!)
             let x = (s as i32) >> 8;
-            for i in 0..46 {
+            for i in 0..ISCAT_BINS {
                 let s1 = self.s1[i];
                 let s0 = x + ((self.coeff[i] as i32 * s1) >> 14) - self.s2[i];
                 self.s2[i] = s1;
@@ -1050,7 +1054,7 @@ impl IscatInner {
         let mut best_i = 0usize;
         let mut best_p = 0i64;
         let mut sum_p = 1i64;
-        for i in 0..46 {
+        for i in 0..ISCAT_BINS {
             let a = self.s1[i] as i64;
             let b = self.s2[i] as i64;
             let p = (a * a + b * b - (((self.coeff[i] as i64 * a) >> 14) * b)).max(0);
@@ -1067,7 +1071,7 @@ impl IscatInner {
             let idx = self.hist_len as usize;
             self.hist_tone[idx] = best_i as u8;
             // Peak-to-average ratio proxy (0..=255)
-            let avg = (sum_p / 46).max(1);
+            let avg = (sum_p / ISCAT_BINS as i64).max(1);
             let snr = ((best_p * 8) / avg).min(255) as u8;
             self.hist_mag[idx] = snr;
             self.hist_len += 1;
@@ -1081,12 +1085,13 @@ impl IscatInner {
         if n < 24 {
             return None;
         }
-        // Search frequency shift `df_bins` in 0..=4 (representing -2..+2 bins) and frame phase `off` in 0..24
+        // Search frequency shift `df_bins` in 0..=16 (representing -8..+8 bins) and frame phase `off` in 0..24
+        let n_shifts = 2 * ISCAT_GUARD_BINS + 1;
         let mut best_sync = 0u32;
         let mut sum_sync = 0u32;
         let mut best_off = 0usize;
-        let mut best_shift = 2usize; // 2 = zero offset (since tone 0 sits at index 2)
-        for shift in 0..=4usize {
+        let mut best_shift = ISCAT_GUARD_BINS; // zero offset (since tone 0 sits at index ISCAT_GUARD_BINS)
+        for shift in 0..n_shifts {
             for off in 0..24usize {
                 let mut sc = 0u32;
                 let mut blk = off;
@@ -1112,7 +1117,7 @@ impl IscatInner {
                 }
             }
         }
-        let mean_sync = (sum_sync / 120).max(1);
+        let mean_sync = (sum_sync / (n_shifts as u32 * 24)).max(1);
         if best_sync < 384 || best_sync < mean_sync * 3 {
             return None;
         }
@@ -1203,7 +1208,7 @@ impl IscatInner {
         }
         let f0 = if self.mode_b { 560i32 } else { 1012i32 };
         let df = if self.mode_b { 43i32 } else { 22i32 };
-        let audio_hz = (f0 + (best_shift as i32 - 2) * df).clamp(300, 2600) as u16;
+        let audio_hz = (f0 + (best_shift as i32 - ISCAT_GUARD_BINS as i32) * df).clamp(300, 2600) as u16;
         let snr_db = ((best_sync / 32) as i32 - 8).clamp(-15, 25) as i8;
         let payload = pack_free_text(&text[..out_len.min(13)]);
         Some(ScatterDecoded {
@@ -1639,6 +1644,28 @@ mod tests {
         }
         let d = rx.finish().expect("ISCAT-A must decode with +1 bin offset and noise");
         assert_eq!(core::str::from_utf8(&d.text[..d.text_len as usize]).unwrap(), "CQ NQ6N EM10");
+
+        // Also verify wide frequency tolerance: +6 bins (+129 Hz) and -6 bins (-129 Hz)
+        for &bin_off in &[6.0f64, -6.0f64] {
+            rx.reset();
+            let mut ph_w = 0.0f64;
+            let mut cpos_w = 0usize;
+            for n in 0..total_samps {
+                let sym_i = ((n as f64) / (sym_s * fs)) as usize;
+                let t = iscat_symbol_at(&msg, mlen, sym_i) as f64;
+                let f = (47.0 + bin_off + t) * df;
+                ph_w += 2.0 * core::f64::consts::PI * f / fs;
+                let v = ph_w.sin() * 5000.0 + rng.normal() * 3500.0;
+                chunk[cpos_w] = v.clamp(-32000.0, 32000.0) as i16;
+                cpos_w += 1;
+                if cpos_w == 192 {
+                    rx.push_24k(&chunk);
+                    cpos_w = 0;
+                }
+            }
+            let dw = rx.finish().expect("ISCAT-A must decode at ±129 Hz offset");
+            assert_eq!(core::str::from_utf8(&dw.text[..dw.text_len as usize]).unwrap(), "CQ NQ6N EM10");
+        }
 
         // Verify 15 s of pure AWGN + strong 1,572 Hz CW birdie produces ZERO false ISCAT-A decodes!
         rx.reset();
