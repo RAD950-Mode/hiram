@@ -85,6 +85,116 @@ HUB_KEYS = {
     "rfi": "VM",
 }
 
+# Exact firmware band tables (in Hz) for 1-click direct band switching in Web Remote
+SSB_BANDS = [
+    ("80m", 3_850_000, 3_500_000, 4_000_000),
+    ("40m", 7_185_000, 7_000_000, 7_300_000),
+    ("20m", 14_230_000, 14_000_000, 14_350_000),
+    ("17m", 18_130_000, 18_068_000, 18_168_000),
+    ("15m", 21_280_000, 21_000_000, 21_450_000),
+    ("12m", 24_940_000, 24_890_000, 24_990_000),
+    ("10m", 28_400_000, 28_000_000, 29_700_000),
+    ("6m", 50_125_000, 50_000_000, 54_000_000),
+    ("2m", 144_200_000, 144_000_000, 148_000_000),
+    ("70cm", 432_200_000, 420_000_000, 450_000_000),
+]
+
+CW_BANDS = [
+    ("160m", 1_810_000, 1_800_000, 1_843_000),
+    ("80m", 3_560_000, 3_500_000, 3_600_000),
+    ("60m", 5_357_000, 5_330_000, 5_406_500),
+    ("40m", 7_030_000, 7_000_000, 7_125_000),
+    ("30m", 10_116_000, 10_100_000, 10_150_000),
+    ("20m", 14_060_000, 14_000_000, 14_150_000),
+    ("17m", 18_086_000, 18_068_000, 18_110_000),
+    ("15m", 21_060_000, 21_000_000, 21_200_000),
+    ("12m", 24_906_000, 24_890_000, 24_930_000),
+    ("10m", 28_060_000, 28_000_000, 28_300_000),
+    ("6m", 50_090_000, 50_000_000, 50_150_000),
+    ("2m", 144_100_000, 144_000_000, 146_000_000),
+    ("70cm", 432_100_000, 432_000_000, 438_000_000),
+]
+
+FT8_BANDS = [
+    ("10m", 28_074_000),
+    ("12m", 24_915_000),
+    ("15m", 21_074_000),
+    ("17m", 18_100_000),
+    ("20m", 14_074_000),
+    ("40m", 7_074_000),
+    ("6m", 50_313_000),
+    ("2m", 144_174_000),
+    ("70cm", 432_174_000),
+]
+
+JS8_BANDS = [
+    ("10m", 28_078_000),
+    ("12m", 24_922_000),
+    ("15m", 21_078_000),
+    ("17m", 18_104_000),
+    ("20m", 14_078_000),
+    ("40m", 7_078_000),
+    ("6m", 50_318_000),
+    ("2m", 144_178_000),
+    ("70cm", 432_178_000),
+]
+
+WSPR_BANDS = [
+    ("10m", 28_124_600),
+    ("12m", 24_924_600),
+    ("15m", 21_094_600),
+    ("17m", 18_104_600),
+    ("20m", 14_095_600),
+    ("30m", 10_138_700),
+    ("40m", 7_038_600),
+    ("80m", 3_568_600),
+    ("6m", 50_293_000),
+    ("2m", 144_489_000),
+    ("70cm", 432_300_000),
+]
+
+SCATTER_BANDS = [
+    ("6m .260", 50_260_000),
+    ("6m .280", 50_280_000),
+    ("2m .150", 144_150_000),
+    ("2m .360", 144_360_000),
+    ("1.25m", 222_150_000),
+    ("70cm", 432_150_000),
+    ("10m", 28_195_000),
+]
+
+
+def band_label_hz(freq_hz: int) -> str:
+    if freq_hz <= 0:
+        return ""
+    if freq_hz < 2_500_000:
+        return "160m"
+    if freq_hz < 4_500_000:
+        return "80m"
+    if freq_hz < 6_000_000:
+        return "60m"
+    if freq_hz < 9_000_000:
+        return "40m"
+    if freq_hz < 12_000_000:
+        return "30m"
+    if freq_hz < 16_000_000:
+        return "20m"
+    if freq_hz < 20_000_000:
+        return "17m"
+    if freq_hz < 23_000_000:
+        return "15m"
+    if freq_hz < 26_500_000:
+        return "12m"
+    if freq_hz < 35_000_000:
+        return "10m"
+    if freq_hz < 80_000_000:
+        return "6m"
+    if freq_hz < 180_000_000:
+        return "2m"
+    if freq_hz < 300_000_000:
+        return "1.25m"
+    return "70cm"
+
 
 # ==================== ZERO-DEPENDENCY RFC 6455 WEBSOCKET CLIENT ====================
 
@@ -509,6 +619,8 @@ class RadioBackend:
         try:
             with self.io_lock:
                 ui_text = self.radio.ui_text()
+            radio_clock = ""
+            cw_mem_mode = False
             for line in ui_text.splitlines():
                 line = line.strip()
                 if not line:
@@ -522,6 +634,11 @@ class RadioBackend:
                 elif line.startswith("bar "):
                     if kv.get("call") and not call:
                         call = kv["call"]
+                    if kv.get("clock"):
+                        radio_clock = kv["clock"]
+                elif line.startswith("hints "):
+                    if '"MENU" "Edit"' in line or '"V/M" "Func"' in line:
+                        cw_mem_mode = True
                 elif line.startswith("toast "):
                     toast = line[6:].strip('"')
                 elif line.startswith("rtssb "):
@@ -544,6 +661,7 @@ class RadioBackend:
                     state["cw"] = {
                         "wpm": int(kv.get("wpm", "20")),
                         "rx_wpm": int(kv.get("rx_wpm", "0")),
+                        "bw_idx": int(kv.get("bw500", "2")),
                         "tune": int(kv.get("tune", "0")),
                         "err": int(kv.get("err", kv.get("tune", "0"))),
                         "pitch": int(kv.get("pitch", "700")),
@@ -554,6 +672,8 @@ class RadioBackend:
                         "skim_on": int(kv.get("skim", "1")),
                         "prac": int(kv.get("prac", "0")),
                         "tx": int(kv.get("tx", "0")),
+                        "key": int(kv.get("key", "0")),
+                        "mem_mode": 0,
                         "rx_text": "",
                         "skim": [],
                     }
@@ -567,7 +687,7 @@ class RadioBackend:
                     parts = line.split()
                     page = parts[1] if len(parts) > 1 else "Operate"
                     if "dial" in kv and kv["dial"].isdigit():
-                        freq_hz = int(kv["dial"])
+                        freq_hz = int(kv["dial"]) * 10
                     if kv.get("call") and kv["call"] != "-":
                         call = kv["call"]
                     state["rad950"] = {
@@ -578,7 +698,75 @@ class RadioBackend:
                         "rx": int(kv.get("rx", "0")),
                         "saved": int(kv.get("saved", "0")),
                         "tx": int(kv.get("tx", "0")),
+                        "pwr": int(kv.get("pwr", "0")),
+                        "mon": int(kv.get("mon", "0")),
+                        "slot_ms": int(kv.get("slot_ms", "0")),
+                        "notice": kv.get("notice", ""),
+                        "aux_m": int(kv["aux_m"]) if "aux_m" in kv and kv["aux_m"].isdigit() else -1,
+                        "aux_n": int(kv.get("aux_n", "0")),
+                        "aux_rx": kv.get("aux_rx", ""),
+                        "wwv_car": kv.get("wwv_car", ""),
                     }
+                elif line.startswith("ft8 "):
+                    state["ft8"] = {
+                        "on": int(kv.get("on", "1")),
+                        "stage": kv.get("stage", "idle"),
+                        "hz": int(kv.get("hz", "1500")),
+                        "rows": int(kv.get("rows", "0")),
+                        "slot_ms": int(kv.get("slot_ms", "0")),
+                        "tries": int(kv.get("tries", "0")),
+                        "cal_hz": int(kv["cal_hz"]) if "cal_hz" in kv else None,
+                        "cal_snr": int(kv["cal_snr"]) if "cal_snr" in kv else None,
+                        "cal_busy": int(kv.get("cal_busy", "0")),
+                    }
+                elif line.startswith("ft8_row "):
+                    m_ft = re.match(r'^ft8_row\s+(\d+)\s+(-?\d+)dB\s+(\d+)Hz\s+"([^"]*)"', line)
+                    if m_ft:
+                        state.setdefault("ft8_rows", []).append({
+                            "idx": int(m_ft.group(1)),
+                            "snr": int(m_ft.group(2)),
+                            "hz": int(m_ft.group(3)),
+                            "text": m_ft.group(4),
+                        })
+                elif line.startswith("wspr "):
+                    state["wspr"] = {
+                        "on": int(kv.get("on", "1")),
+                        "bcn": int(kv.get("bcn", "0")),
+                        "hz": int(kv.get("hz", "1500")),
+                        "dbm": int(kv.get("dbm", "27")),
+                        "duty": kv.get("duty", "20%"),
+                        "rows": int(kv.get("rows", "0")),
+                        "slot_ms": int(kv.get("slot_ms", "0")),
+                        "tx_n": int(kv.get("tx_n", "0")),
+                        "cal_busy": int(kv.get("cal_busy", "0")),
+                    }
+                elif line.startswith("wspr_row "):
+                    m_w = re.match(r'^wspr_row\s+(\d+)\s+(\S+)\s+(\S+)\s+(\d+)dBm\s+(-?\d+)dB\s+(\d+)Hz', line)
+                    if m_w:
+                        state.setdefault("wspr_rows", []).append({
+                            "idx": int(m_w.group(1)),
+                            "call": m_w.group(2),
+                            "grid": m_w.group(3),
+                            "dbm": int(m_w.group(4)),
+                            "snr": int(m_w.group(5)),
+                            "hz": int(m_w.group(6)),
+                        })
+                elif line.startswith("rad950_peer "):
+                    m_p = re.match(r'^rad950_peer\s+(\S+)\s+(\S+)\s+(-?\d+)dB', line)
+                    if m_p:
+                        state.setdefault("rad950_peers", []).append({
+                            "call": m_p.group(1),
+                            "grid": m_p.group(2),
+                            "snr": int(m_p.group(3)),
+                        })
+                elif line.startswith("rad950_msg "):
+                    m_m = re.match(r'^rad950_msg\s+(\S+)\s+(\S+)\s+"([^"]*)"', line)
+                    if m_m:
+                        state.setdefault("rad950_msgs", []).append({
+                            "dir": m_m.group(1),
+                            "status": m_m.group(2),
+                            "text": m_m.group(3),
+                        })
                 elif line.startswith("phased "):
                     state["phased"] = {
                         "on": int(kv.get("on", "0")),
@@ -593,6 +781,11 @@ class RadioBackend:
                     freq_hz = khz * 1000
                     state["rfi"] = {
                         "state": kv.get("state", "scan"),
+                        "range": kv.get("range", ""),
+                        "step": kv.get("step", ""),
+                        "count": int(kv.get("count", "0")),
+                        "idx": int(kv.get("idx", "0")),
+                        "harm": kv.get("harm", "1x"),
                         "khz": khz,
                         "rssi": int(kv.get("rssi", "0")),
                         "pk": int(kv.get("pk", "0")),
@@ -611,6 +804,19 @@ class RadioBackend:
                         "up": kv.get("up", ""),
                         "trim": int(kv.get("trim", "0")),
                     })
+                elif line.startswith("row ") and "sat" in state:
+                    m_r = re.match(r'^row\s+(\d+)\s+"([^"]*)"\s+"([^"]*)"(.*)$', line)
+                    if m_r:
+                        state["sat"].setdefault("rows", []).append({
+                            "n": int(m_r.group(1)),
+                            "name": m_r.group(2),
+                            "val": m_r.group(3),
+                            "sel": " sel" in m_r.group(4),
+                        })
+            if "cw" in state:
+                state["cw"]["mem_mode"] = 1 if cw_mem_mode else 0
+            if radio_clock:
+                state["clock"] = radio_clock
         except Exception as exc:
             raw_lines.append(f"UI read warning: {exc}")
 
@@ -618,6 +824,7 @@ class RadioBackend:
             state["iono"] = {
                 "tone_hz": cal["tone_hz"],
                 "df_hz": round(cal["tone_hz"] - 1000.0, 3),
+                "wwv_car": state.get("rad950", {}).get("wwv_car", ""),
             }
 
         state["call"] = call
@@ -625,8 +832,10 @@ class RadioBackend:
         state["mode"] = screen_id
         state["screen_id"] = screen_id
         state["freq_hz"] = freq_hz
+        state["band"] = band_label_hz(freq_hz)
+        state["tx_ok"] = freq_hz >= 18_000_000 if freq_hz > 0 else False
         state["status_line"] = status_line
-        state["ui_lines"] = raw_lines[:16]
+        state["ui_lines"] = raw_lines[:18]
         if toast:
             state["toast"] = toast
         return state
@@ -733,6 +942,113 @@ class RadioBackend:
             key = "9" if "rtssb " in ui_txt else "8"
             self.radio.press(key)
             return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Triggered 1.5 s PA-off Self-Cal (key {key})"}
+
+        if cmd == "set_band":
+            band = str(msg.get("band") or "").strip()
+            if not band:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Missing band"}
+            if self.demo:
+                for b_name, b_f, *_ in CW_BANDS:
+                    if b_name.lower() == band.lower():
+                        self.demo_freq_hz = b_f
+                        break
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"[DEMO] Switched to {band}"}
+
+            def _shortest_delta(cur_i: int, tgt_i: int, n: int) -> int:
+                fwd = (tgt_i - cur_i) % n
+                bwd = (cur_i - tgt_i) % n
+                return fwd if fwd <= bwd else -bwd
+
+            ui_txt = self.radio.ui_text()
+            lines = [ln.strip() for ln in ui_txt.splitlines() if ln.strip()]
+            first = lines[0] if lines else ""
+            scr = first.split()[1].strip('"') if (first.startswith("screen ") or first.startswith("scr ")) and len(first.split()) > 1 else ""
+            kv_all: dict[str, str] = {}
+            for ln in lines:
+                if ln.startswith(("rtssb ", "rtcw ", "rad950 ", "ft8 ", "wspr ")):
+                    kv_all.update(parse_kv_line(ln))
+
+            if scr == "rtssb":
+                cur_f = int(kv_all.get("freq10", "0")) * 10
+                tgt_i = next((i for i, b in enumerate(SSB_BANDS) if b[0].lower() == band.lower()), -1)
+                if tgt_i < 0:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unknown SSB band: {band}"}
+                cur_i = next((i for i, b in enumerate(SSB_BANDS) if b[2] <= cur_f <= b[3]), 6)
+                delta = _shortest_delta(cur_i, tgt_i, len(SSB_BANDS))
+                if delta == 0:
+                    return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Already on {band}"}
+                self.radio.press("1")
+                time.sleep(0.08)
+                k = "DOWN" if delta > 0 else "UP"
+                for _ in range(abs(delta)):
+                    self.radio.press(k)
+                    time.sleep(0.05)
+                self.radio.press("MENU")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Tuned SSB to {band}"}
+
+            if scr == "rtcw":
+                cur_f = int(kv_all.get("freq10", "0")) * 10
+                tgt_i = next((i for i, b in enumerate(CW_BANDS) if b[0].lower() == band.lower()), -1)
+                if tgt_i < 0:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unknown CW band: {band}"}
+                cur_i = next((i for i, b in enumerate(CW_BANDS) if b[2] <= cur_f <= b[3]), 6)
+                delta = _shortest_delta(cur_i, tgt_i, len(CW_BANDS))
+                if delta == 0:
+                    return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Already on {band}"}
+                was_mem = any(('"MENU" "Edit"' in ln or '"V/M" "Func"' in ln) for ln in lines)
+                if was_mem:
+                    self.radio.press("VM")
+                    time.sleep(0.08)
+                self.radio.press("1")
+                time.sleep(0.08)
+                k = "DOWN" if delta > 0 else "UP"
+                for _ in range(abs(delta)):
+                    self.radio.press(k)
+                    time.sleep(0.05)
+                self.radio.press("MENU")
+                if was_mem:
+                    time.sleep(0.08)
+                    self.radio.press("VM")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Tuned CW to {band}"}
+
+            # FT8 / JS8Call / WSPR / Scatter on rad950 screen
+            cur_dial = int(kv_all.get("dial", "0")) * 10
+            table = None
+            if any(ln.startswith("wspr ") for ln in lines):
+                table = WSPR_BANDS
+            elif any("scatter" in ln.lower() for ln in lines[:3]) or any(cur_dial == f for _, f in SCATTER_BANDS):
+                table = SCATTER_BANDS
+            elif any(cur_dial == f for _, f in JS8_BANDS) and not any(cur_dial == f for _, f in FT8_BANDS):
+                table = JS8_BANDS
+            elif any(ln.startswith("ft8 ") for ln in lines):
+                table = FT8_BANDS
+            if table is not None:
+                tgt_i = next((i for i, b in enumerate(table) if b[0].lower() == band.lower()), -1)
+                if tgt_i < 0:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Band {band} not in active mode table"}
+                cur_i = next((i for i, b in enumerate(table) if abs(b[1] - cur_dial) < 25_000), 0)
+                delta = _shortest_delta(cur_i, tgt_i, len(table))
+                k = "RIGHT" if delta > 0 else "LEFT"
+                for _ in range(abs(delta)):
+                    self.radio.press(k)
+                    time.sleep(0.08)
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Tuned to {band} ({table[tgt_i][1] / 1e6:.4f} MHz)"}
+            return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Direct band switch not supported on screen {scr}"}
+
+        if cmd == "cw_macro":
+            slot = int(msg.get("slot") or 0)
+            if not (1 <= slot <= 9):
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "CW macro slot must be 1..9"}
+            if not self.allow_tx and not self.flea_only:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "TX disabled (RX-only mode)."}
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"[DEMO] Fired CW M{slot}"}
+            ui_txt = self.radio.ui_text()
+            if '"MENU" "Edit"' not in ui_txt and '"V/M" "Func"' not in ui_txt:
+                self.radio.press("VM")
+                time.sleep(0.08)
+            self.radio.press(str(slot))
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Sent CW M{slot}"}
 
         if cmd == "cw_mem_get":
             if self.demo:
