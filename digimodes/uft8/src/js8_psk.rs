@@ -144,18 +144,19 @@ pub const BPSK31_ENV_COS: [u8; 16] = [
 ///
 /// - `bit == 1`: no phase change -> `(env_q8 = 255, dm = 0)`.
 /// - `bit == 0`: 180° phase reversal -> `env_q8 = BPSK31_ENV_COS[sub]` smoothly zeros `DAC2` at `sub = 8`,
-///   while pulsing `REG_40` by `+31.25 Hz` across the `16 ms` (`sub = 4..12`) zero-crossing window
-///   (`31.25 Hz × 0.016 s = 0.5000 cycles = exact 180.0°` phase flip with zero splatter!).
+///   while pulsing `REG_40` (`exp = 3`, `2x` `exp = 2` slope) by `±41.67 Hz` across the `12 ms` (`sub = 5..11`)
+///   zero-crossing window (`41.667 Hz × 0.012 s = 0.5000 cycles = exact 180.0°` cleanly centered in the linear
+///   `m = 70..186` mantissa range around `base_m = 128`!).
 pub fn bpsk31_polar_step(bit: bool, sub: u8, slope_1e4: u16) -> (u8, u8) {
     if bit {
         return (255, 0);
     }
     let s = (sub & 15) as usize;
     let env = BPSK31_ENV_COS[s];
-    // 31.25 Hz = 312_500 in 1e-4 Hz units; over 8 substeps (16 ms) -> exact 0.500 cycles (180 deg)
-    let dm = if (4..12).contains(&s) {
+    // On exp=3 (2x slope_1e4/LSB): 41.6667 Hz = 416_667 / (2 * slope) = 208_333 / slope (~58 LSB) over 6 substeps (12 ms) -> 0.500 cycles!
+    let dm = if (5..11).contains(&s) {
         let slope = (slope_1e4.clamp(2_500, 5_000)) as u32;
-        ((312_500 + slope / 2) / slope).min(200) as u8
+        ((208_333 + slope / 2) / slope).min(100) as u8
     } else {
         0
     };
@@ -698,7 +699,7 @@ mod tests {
         for sub in 0..16u8 {
             let (env, dm) = bpsk31_polar_step(false, sub, slope_1e4);
             min_env = min_env.min(env);
-            let df_hz = (dm as f64) * (slope_1e4 as f64 / 10_000.0);
+            let df_hz = (dm as f64) * 2.0 * (slope_1e4 as f64 / 10_000.0); // exp=3 (2x exp=2 slope)
             cycles += df_hz * 0.002; // 2.000 ms substep
         }
         assert_eq!(min_env, 0, "PA_BIAS must reach 0 at phase-reversal midpoint");

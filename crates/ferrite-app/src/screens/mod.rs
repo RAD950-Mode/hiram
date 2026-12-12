@@ -231,6 +231,7 @@ macro_rules! each {
             Screen::TxRefused($s) => $e,
             Screen::Emergency($s) => $e,
             Screen::Scan($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::Scope($s) => $e,
             Screen::ToneSearch($s) => $e,
             Screen::Counter($s) => $e,
@@ -245,15 +246,22 @@ macro_rules! each {
             Screen::KeyTest($s) => $e,
             Screen::Link($s) => $e,
             Screen::Hf($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::Alert($s) => $e,
             Screen::Coming($s) => $e,
             Screen::Log($s) => $e,
             Screen::Options($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::Aprs($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::AprsSent($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::AprsTraffic($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::Msgs($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::Compose($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::QuickMsgs($s) => $e,
             Screen::Contacts($s) => $e,
             Screen::Gps($s) => $e,
@@ -264,7 +272,9 @@ macro_rules! each {
             Screen::PosEntry($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::SameCodes($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::AutoReply($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::Dtmf($s) => $e,
             Screen::Sat($s) => $e,
             #[cfg(not(target_os = "none"))]
@@ -272,7 +282,20 @@ macro_rules! each {
             #[cfg(not(target_os = "none"))]
             Screen::Acars($s) => $e,
             #[cfg(target_os = "none")]
-            Screen::Sstv(_) | Screen::Acars(_) | Screen::Crossband(_) | Screen::SameCodes(_) => {
+            Screen::Sstv(_)
+            | Screen::Acars(_)
+            | Screen::Crossband(_)
+            | Screen::SameCodes(_)
+            | Screen::Scope(_)
+            | Screen::Alert(_)
+            | Screen::Aprs(_)
+            | Screen::AprsSent(_)
+            | Screen::AprsTraffic(_)
+            | Screen::Msgs(_)
+            | Screen::Compose(_)
+            | Screen::QuickMsgs(_)
+            | Screen::AutoReply(_)
+            | Screen::Dtmf(_) => {
                 let $s = home::Home;
                 $e
             }

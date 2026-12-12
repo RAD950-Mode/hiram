@@ -242,7 +242,7 @@ impl Radio {
         saved: Ft8Saved,
     ) {
         let (per_step, exp): (u32, u8) = match mode {
-            AUX_BPSK31 => (2_400, 2),      // 500 Hz (2.000 ms/substep, 16 substeps/bit = 31.25 baud)
+            AUX_BPSK31 => (2_400, 3),      // 500 Hz (2.000 ms/substep, ±62.5 Hz x 8 ms = 180° on exp=3)
             AUX_FT4 => (14_400, 2),        // 12.000 ms/substep (4 substeps/sym = 48.000 ms/sym)
             AUX_FMHELL => (9_796, 3),      // 8.163 ms/px (122.5 px/s, 105 Hz shift on exp=3)
             AUX_RTTY => (13_200, 3),       // 11.000 ms/half-bit (45.45 baud 1.5-stop, 170 Hz shift on exp=3)
@@ -459,7 +459,13 @@ impl Radio {
                                 let bidx = (step / 16) as usize;
                                 let bit = ((read_byte(bidx >> 3) >> (bidx & 7)) & 1) != 0;
                                 let (env, dm) = ferrite_core::uft8::bpsk31_polar_step(bit, (step & 15) as u8, slope);
-                                let m = (*m0 as u16 + dm as u16).min(255) as u8;
+                                // Alternate +180° / -180° flips around centered mantissa (128 ± 58 = 70..186) for linear exp=3 & zero DC shift!
+                                let base_m = (*m0).max(128) as i16;
+                                let m = if (bidx & 1) == 0 {
+                                    (base_m + dm as i16).clamp(0, 255) as u8
+                                } else {
+                                    (base_m - dm as i16).clamp(0, 255) as u8
+                                };
                                 if m != *last_m {
                                     *last_m = m;
                                     radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);

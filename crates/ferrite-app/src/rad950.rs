@@ -1373,10 +1373,24 @@ pub struct Rad950Host {
     pub scatter_tx_armed: bool,
     /// Last UTC slot index serviced by Scatter mode (prevents double-triggering).
     pub scatter_last_slot: u32,
-    /// One-shot trigger to run `DspCmd::ScatterFinish` at the end of an ISCAT RX slot.
+    /// One-shot trigger to run `DspCmd::ScatterFinish` at the end of an ISCAT / JT4G RX slot.
     pub scatter_finish_due: bool,
     /// One-shot trigger to run `DspCmd::ScatterReset` after a Scatter TX burst.
     pub scatter_reset_due: bool,
+    /// True when `PAGE_AUX_TX` ("Digital Modes") is active for two-way FT4/BPSK31/FM-Hell/RTTY/QRSS RX+TX.
+    pub aux_rx_mode: bool,
+    /// Rolling 48-character live decoded text buffer for RTTY 45.45 and Polar BPSK31 RX.
+    pub aux_rx_text: [u8; 48],
+    pub aux_rx_len: u8,
+    pub aux_rx_count: u16,
+    /// Rolling 96-column live 7-row vertical pixel tape for FM-Hell 105 LCD rendering.
+    pub hell_cols: [u8; 96],
+    pub hell_n: u8,
+    pub hell_ink_cols: u16,
+    /// FT4 7.5 s slot scheduler state on `PAGE_AUX_TX`.
+    pub ft4_last_slot: u32,
+    pub ft4_finish_due: bool,
+    pub ft4_reset_due: bool,
 }
 
 impl Default for Rad950Host {
@@ -1520,6 +1534,16 @@ impl Rad950Host {
             scatter_last_slot: u32::MAX,
             scatter_finish_due: false,
             scatter_reset_due: false,
+            aux_rx_mode: false,
+            aux_rx_text: [b' '; 48],
+            aux_rx_len: 0,
+            aux_rx_count: 0,
+            hell_cols: [0; 96],
+            hell_n: 0,
+            hell_ink_cols: 0,
+            ft4_last_slot: u32::MAX,
+            ft4_finish_due: false,
+            ft4_reset_due: false,
         }
     }
 
@@ -1576,6 +1600,7 @@ impl Rad950Host {
             addr_of_mut!((*dst).ft8).write(crate::ft8::Ft8State::new());
             addr_of_mut!((*dst).wspr).write(crate::wspr::WsprState::new());
             addr_of_mut!((*dst).scatter_last_slot).write(u32::MAX);
+            addr_of_mut!((*dst).ft4_last_slot).write(u32::MAX);
             &mut *dst
         }
     }
@@ -1670,6 +1695,9 @@ impl Rad950Host {
         }
         if self.scatter_mode {
             return SCATTER_DIALS[(self.scatter_dial_idx as usize) % SCATTER_DIALS.len()];
+        }
+        if self.aux_rx_mode {
+            return self.aux_freq_hz() / 10;
         }
         if self.wspr_mode {
             return self.wspr.dial();
@@ -1879,6 +1907,8 @@ impl Rad950Host {
             0 // firmware auto-selects 40 (USB) / 216 (LSB) + exact zero-beat PLL pre-shift
         } else if wire_m == 5 {
             128
+        } else if wire_m == 0 {
+            100 // symmetric ±86 LSB Polar BPSK31 phase flips around center mantissa
         } else {
             10
         };
@@ -1891,8 +1921,14 @@ impl Rad950Host {
         } else {
             0
         };
+        // Standard USB digital offset: +1,000 Hz audio above USB dial (Polar SSB stays zero-beat on dial!)
+        let tx_rf_hz = if wire_m == 5 || wire_m == 6 {
+            self.aux_freq_hz()
+        } else {
+            self.aux_freq_hz().saturating_add(1_000)
+        };
         self.aux_tx_req = Some(crate::link::AuxDigReq {
-            freq_hz: self.aux_freq_hz(),
+            freq_hz: tx_rf_hz,
             mode: wire_m,
             power_flea,
             m0,
@@ -1901,6 +1937,46 @@ impl Rad950Host {
             text,
         });
         self.aux_tx_active = true;
+    }
+
+    /// Append one live decoded RTTY / BPSK31 ASCII character to the scrolling 48-char tape.
+    pub fn on_aux_char(&mut self, ch: u8) {
+        if !(0x20..=0x7E).contains(&ch) {
+            return;
+        }
+        let n = self.aux_rx_len as usize;
+        if n < self.aux_rx_text.len() {
+            self.aux_rx_text[n] = ch;
+            self.aux_rx_len = (n + 1) as u8;
+        } else {
+            self.aux_rx_text.copy_within(1.., 0);
+            self.aux_rx_text[47] = ch;
+        }
+        self.aux_rx_count = self.aux_rx_count.wrapping_add(1);
+    }
+
+    /// Append one live decoded 7-row vertical FM-Hell 105 pixel column to the scrolling 96-col LCD strip.
+    pub fn on_hell_col(&mut self, col: u8) {
+        let bits = col & 0x7F;
+        let n = self.hell_n as usize;
+        if n < self.hell_cols.len() {
+            self.hell_cols[n] = bits;
+            self.hell_n = (n + 1) as u8;
+        } else {
+            self.hell_cols.copy_within(1.., 0);
+            self.hell_cols[95] = bits;
+        }
+        if bits != 0 {
+            self.hell_ink_cols = self.hell_ink_cols.wrapping_add(1);
+        }
+    }
+
+    /// Clear live Aux RX text and FM-Hell pixel tape (on mode/band change).
+    pub fn clear_aux_rx(&mut self) {
+        self.aux_rx_text = [b' '; 48];
+        self.aux_rx_len = 0;
+        self.hell_cols = [0; 96];
+        self.hell_n = 0;
     }
 
     /// Format the active Scatter TX message (`CQ <CALL> <GRID>` or `CQ NQ6N`).
@@ -2178,14 +2254,35 @@ impl Rad950Host {
         if utc_sec == 0 {
             return;
         }
+        if self.aux_rx_mode {
+            if self.aux_mode % 6 == 0 {
+                // FT4 7.5 s slots (`7,500 ms` period; finish at `+6.20 s` to decode 5.04 s burst + DT slack)
+                let total_ms = (utc_sec as u64) * 1_000 + ms_in_sec as u64;
+                let slot = (total_ms / 7_500) as u32;
+                let in_ms = (total_ms % 7_500) as u16;
+                if !self.aux_tx_active && in_ms >= 6_200 && self.finish_sent_slot != slot {
+                    self.finish_sent_slot = slot;
+                    self.ft4_finish_due = true;
+                }
+                if slot != self.ft4_last_slot {
+                    self.ft4_last_slot = slot;
+                    if !self.aux_tx_active {
+                        self.ft4_reset_due = true;
+                    }
+                }
+            }
+            return;
+        }
         if self.scatter_mode {
-            let is_jt4 = matches!(self.scatter_sub % 7, 3..=5);
+            let sub = self.scatter_sub % 7;
+            let is_jt4 = matches!(sub, 3..=5);
             let period_s: u32 = if is_jt4 { 60 } else { 15 };
             let slot = utc_sec / period_s;
             let sec_in = utc_sec % period_s;
+            let finish_sec = if sub == 3 { 50 } else { period_s - 1 };
             if !self.tx_in_flight
-                && matches!(self.scatter_sub % 7, 1 | 2)
-                && sec_in == period_s - 1
+                && matches!(sub, 1 | 2 | 3)
+                && sec_in == finish_sec
                 && ms_in_sec >= 400
                 && self.finish_sent_slot != slot
             {
@@ -2876,6 +2973,21 @@ impl App {
     /// Take the `DspCmd::ScatterReset` trigger after a Scatter TX burst or slot roll.
     pub fn rad950_take_scatter_reset(&mut self) -> bool {
         self.rad950d.as_deref_mut().is_some_and(|h| core::mem::take(&mut h.scatter_reset_due))
+    }
+
+    /// Whether `PAGE_AUX_TX` ("Digital Modes") is active (`Some(aux_mode % 6)` when open).
+    pub fn rad950_aux_rx_mode(&self) -> Option<u8> {
+        self.rad950d.as_ref().filter(|h| h.aux_rx_mode).map(|h| h.aux_mode % 6)
+    }
+
+    /// Take the `DspCmd::Ft4Finish` trigger at `+6.2 s` of a 7.5 s FT4 RX slot.
+    pub fn rad950_take_ft4_finish(&mut self) -> bool {
+        self.rad950d.as_deref_mut().is_some_and(|h| core::mem::take(&mut h.ft4_finish_due))
+    }
+
+    /// Take the `DspCmd::Ft4Reset` trigger after an FT4 TX burst or slot roll.
+    pub fn rad950_take_ft4_reset(&mut self) -> bool {
+        self.rad950d.as_deref_mut().is_some_and(|h| core::mem::take(&mut h.ft4_reset_due))
     }
 
     /// Take the `DspCmd::WsprFinish` trigger at `+115.5 s` of a 2-minute WSPR RX slot.

@@ -625,7 +625,6 @@ fn step_ports_in(
     store: &crate::store::Store,
     dev: &Device,
     live: &LiveAll,
-    aprs: &mut super::aprs::Aprs,
     bt_busy: bool,
 ) -> bool {
     let mut fed = false;
@@ -643,7 +642,7 @@ fn step_ports_in(
                 continue;
             }
             match ports.route(app, port, b, now_ms()) {
-                ferrite_app::ports::To::Kiss => aprs.kiss_in(b), // KISS has this port (chapter 26)
+                ferrite_app::ports::To::Kiss => {} // APRS/KISS evicted on Hiram ARM build
                 to => ports.feed(app, store, dev, live, to, b, now_ms()),
             }
             drain_writes(app, store);
@@ -1234,10 +1233,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     let ports = init_ports();
     let fastest = ferrite_core::link::RATES.iter().copied().filter(|&r| crate::hal::uart::rate_ok(crate::report::UART_CPS, r)).max();
     ports.set_cable_max_baud(fastest.unwrap_or(115_200));
-    // The APRS task (chapter 25): it feeds the App and the store, so it runs here.
-    let aprs = init_aprs();
-    // SAME and the pager decoder (roadmap 6b).
-    let decode = init_decode();
+    // APRS and SAME/pager decoders evicted on Hiram ARM builds.
     // MODE-6: the command taken from the App that the Radio task's channel had no room for; it goes first.
     let mut held: Option<RadioCmd> = None;
     // LINK-38: when the screen was last drawn, and whether input since wants it drawn now.
@@ -1301,7 +1297,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         #[cfg(not(feature = "bench"))]
         let (bt_forced, bt_busy) = (false, false);
         BT_ON.store(app.bt_on() || bt_forced, Relaxed); // PWR-24: off in Low Power Mode
-        let fed = step_ports_in(ports, &mut app, store, dev, live, aprs, bt_busy);
+        let fed = step_ports_in(ports, &mut app, store, dev, live, bt_busy);
         // Every pass, bring-up log or not (inside the `!bringup::ON` branch they never updated About). PWR-20: the battery from the Radio task's PA1 reading, with the user trim (10 mV steps).
         let raw = crate::chan::BATTERY_RAW.load(Relaxed);
         // PWR-22: the percentage on this radio's gauge, averaged, held while keyed and after, slow to rise
@@ -1524,16 +1520,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             }
         }
         sec!(1); // link poll
-        // TERM-28.1: only the bring-up build (no store) holds them; the normal build's cable log never does.
-        if !(cfg!(feature = "bringup") && bringup::ON.load(Relaxed)) {
-            // PWR-26.15: once a second, or at once when a frame or a page waits
-            if house || aprs.due() {
-                aprs.poll(&mut app, store, &live, &dev, now_ms());
-            }
-            if house {
-                decode.poll(&mut app, store, &live);
-            }
-        }
+        // APRS + SAME/DTMF/POCSAG decoders evicted on Hiram ARM builds to free ~80 KB flash.
         app.rfi_tick(&live);
         sec!(2); // aprs, decode
         // PWR-26.1: a key just in raises the clock here, before its commands go: its beep, started by the Radio task
@@ -1795,9 +1782,6 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         }
         if held.is_some() {
             period = period.min(10); // MODE-6: commands waiting for room on the Radio task's channel
-        }
-        if aprs.busy() {
-            period = period.min(20); // keying or playing an APRS frame: its unkey on time
         }
         if app.sat_busy() {
             period = period.min(1); // SAT-6: the next slice of the prediction at once
@@ -2313,6 +2297,7 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     let wspr_on = app.rad950_wspr_mode();
     let scatter_on = app.rad950_scatter_mode();
     let scatter_sub = app.rad950_scatter_sub();
+    let aux_rx_mode = app.rad950_aux_rx_mode();
     let cal_on = app.rad950_tone_cal_active();
     let doppler_on = app.rad950_doppler_active();
     let (wwv_on, wwv_preset, wwv_gen) = app
@@ -2326,6 +2311,8 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
         6u8.wrapping_add((wwv_gen & 7) << 4)
     } else if wwv_on {
         10u8.wrapping_add(wwv_preset & 7).wrapping_add((wwv_gen & 15) << 3)
+    } else if let Some(am) = aux_rx_mode {
+        220u8.wrapping_add(am)
     } else if scatter_on {
         200u8.wrapping_add(scatter_sub % 7)
     } else if wspr_on {
@@ -2352,10 +2339,19 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
                 DecoderKind::ToneCal
             } else if wwv_on {
                 DecoderKind::Wwv
+            } else if let Some(am) = aux_rx_mode {
+                match am {
+                    0 => DecoderKind::Ft4,
+                    1 => DecoderKind::Bpsk31,
+                    2 => DecoderKind::FmHell,
+                    3 => DecoderKind::Rtty,
+                    _ => DecoderKind::Rad950,
+                }
             } else if scatter_on {
                 match scatter_sub % 7 {
                     1 => DecoderKind::ScatterIscatA,
                     2 => DecoderKind::ScatterIscatB,
+                    3 => DecoderKind::ScatterJt4,
                     _ => DecoderKind::ScatterMsk,
                 }
             } else if wspr_on {
@@ -2367,8 +2363,6 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
             } else {
                 DecoderKind::Rad950
             })
-        } else if app.aprs_on() {
-            DspCmd::Decoder(DecoderKind::Afsk)
         } else {
             DspCmd::Decoder(DecoderKind::Off)
         };
@@ -2764,6 +2758,36 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
         LAST_FREE_ISCAT.store(u32::MAX, Relaxed);
         false
     };
+    // Drain live RTTY/BPSK31 decoded characters (0xFE) and FM-Hell 7-bit columns (0xFD) when in Digital QSO mode.
+    if aux_rx_mode.is_some() {
+        while let Ok((tag, val)) = crate::chan::RTCW_RX_CHAR.try_receive() {
+            if let Some(h) = app.rad950_host_mut() {
+                if tag == 0xFE {
+                    h.on_aux_char(val);
+                } else if tag == 0xFD {
+                    h.on_hell_col(val);
+                }
+            }
+        }
+    }
+    if app.rad950_take_ft4_reset() {
+        let _ = crate::chan::DSP.try_send(DspCmd::Ft4Reset);
+    }
+    static LAST_FREE_FT4: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
+    let free_ft4_due = if open && aux_rx_mode == Some(0)
+        && app.rad950_host().is_some_and(|h| !h.utc_ready() && !h.aux_tx_active)
+    {
+        let slot = now_ms() / 7_500;
+        let prev = LAST_FREE_FT4.swap(slot, Relaxed);
+        prev != u32::MAX && prev != slot
+    } else {
+        LAST_FREE_FT4.store(u32::MAX, Relaxed);
+        false
+    };
+    if app.rad950_take_ft4_finish() || free_ft4_due {
+        let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
+        let _ = crate::chan::DSP.try_send(DspCmd::Ft4Finish);
+    }
     if app.rad950_take_scatter_finish() || free_iscat_due {
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
         let _ = crate::chan::DSP.try_send(DspCmd::ScatterFinish);
@@ -2835,8 +2859,6 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         }
         let cmd = if open {
             DspCmd::Decoder(DecoderKind::Cw)
-        } else if app.aprs_on() {
-            DspCmd::Decoder(DecoderKind::Afsk)
         } else {
             DspCmd::Decoder(DecoderKind::Off)
         };

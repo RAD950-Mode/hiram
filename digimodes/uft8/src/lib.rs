@@ -6,6 +6,7 @@
 
 pub mod cal;
 pub mod chat_modes;
+pub mod chat_rx;
 pub mod crc;
 pub mod js8_psk;
 pub mod ldpc;
@@ -19,6 +20,7 @@ pub use chat_modes::{
     encode_fmhell_pixels, encode_ft4_tones, encode_qrss_dfcw, encode_rtty_halfbits, FT4_SYMBOLS,
     FT4_SYM_MS,
 };
+pub use chat_rx::{Bpsk31Receiver, FmHellReceiver, Ft4Receiver, Jt4Receiver, RttyReceiver};
 pub use js8_psk::{
     bpsk31_polar_step, encode_js8_message, encode_js8_tones, encode_varicode, js8_check_crc12,
     pack_js8_frame, unpack_js8_frame, Js8Speed, PolarMicFrontEnd, PolarSsbMod, JS8_FLAG_DATA,

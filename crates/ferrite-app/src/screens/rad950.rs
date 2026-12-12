@@ -4775,12 +4775,14 @@ impl Rad950Scr {
 
     #[inline(never)]
     fn key_aux_tx(mut self, app: &mut App, k: Key) {
+        let mut need_retune = false;
         match k {
             Key::Exit => {
                 if let Some(h) = app.rad950_host_mut() {
                     if h.aux_tx_active {
                         h.abort_aux_tx();
                     }
+                    h.aux_rx_mode = false;
                 }
                 if self.sub == 1 {
                     app.back();
@@ -4795,8 +4797,16 @@ impl Rad950Scr {
                 let d: i32 = if k == Key::Right { 1 } else { -1 };
                 if let Some(h) = app.rad950_host_mut() {
                     match self.sel {
-                        0 => h.aux_mode = (h.aux_mode as i32 + d).rem_euclid(6) as u8,
-                        1 => h.aux_band = (h.aux_band as i32 + d).rem_euclid(7) as u8,
+                        0 => {
+                            h.aux_mode = (h.aux_mode as i32 + d).rem_euclid(6) as u8;
+                            h.clear_aux_rx();
+                            need_retune = true;
+                        }
+                        1 => {
+                            h.aux_band = (h.aux_band as i32 + d).rem_euclid(7) as u8;
+                            h.clear_aux_rx();
+                            need_retune = true;
+                        }
                         2 => {
                             let n = if h.aux_mode % 6 == 5 { 5 } else { 4 };
                             h.aux_msg = (h.aux_msg as i32 + d).rem_euclid(n) as u8;
@@ -4808,6 +4818,18 @@ impl Rad950Scr {
                         }
                     }
                 }
+            }
+            Key::Digit(3) => {
+                let on = app.rad950_toggle_monitor();
+                app.show_toast(b"RX Monitor", if on { b"Speaker ON" } else { b"Speaker OFF" }, false);
+            }
+            Key::Digit(8) => {
+                let ok = app.rad950_host_mut().is_some_and(|h| h.start_self_cal());
+                app.show_toast(
+                    b"HF Self-Cal",
+                    if ok { b"Measuring RX/TX offset..." } else { b"HF 17m-10m only" },
+                    false,
+                );
             }
             Key::Menu | Key::Digit(1) => {
                 if let Some(h) = app.rad950_host_mut() {
@@ -4825,6 +4847,9 @@ impl Rad950Scr {
             }
             _ => {}
         }
+        if need_retune {
+            app.rad950_retune();
+        }
         app.screen = Screen::Rad950(self);
     }
 
@@ -4832,7 +4857,7 @@ impl Rad950Scr {
     fn draw_aux_tx(self, app: &mut App, live_mic: u8, lcd: &mut impl Panel) {
         let Some(h) = app.rad950_host() else { return };
         let polar_mic = h.is_polar_mic_selected();
-        let (mode, band, msg_i, pwr, tx_on, drift, slope) = (
+        let (mode, band, msg_i, pwr, tx_on, drift, slope, spk_mon) = (
             h.aux_mode % 6,
             h.aux_band % 7,
             h.aux_msg,
@@ -4840,11 +4865,23 @@ impl Rad950Scr {
             h.aux_tx_active,
             h.wspr_drift_mhpm,
             h.reg40_slope_1e4,
+            h.spk_monitor,
         );
         let mic = if polar_mic && tx_on { live_mic } else { 0 };
         let freq_hz = h.aux_freq_hz();
         let mut mbuf = [0u8; 32];
         let mlen = h.aux_format_msg(&mut mbuf);
+        let rx_text = h.aux_rx_text;
+        let rx_len = h.aux_rx_len as usize;
+        let rx_cnt = h.aux_rx_count;
+        let hell_cols = h.hell_cols;
+        let hell_n = h.hell_n as usize;
+        let hell_ink = h.hell_ink_cols;
+        let ft4_rows_n = h.ft8.row_count as usize;
+        let mut ft4_rows = [crate::ft8::Ft8Row::EMPTY; 3];
+        for i in 0..ft4_rows_n.min(3) {
+            ft4_rows[i] = h.ft8.rows[i];
+        }
         let rh = Mix::new()
             .n(self.sel as u32)
             .n(mode as u32)
@@ -4852,29 +4889,37 @@ impl Rad950Scr {
             .n(msg_i as u32)
             .n(pwr as u32)
             .n(tx_on as u32)
+            .n(spk_mon as u32)
             .n(drift as u16 as u32)
             .n(slope as u32)
             .n((mic >> 3) as u32)
+            .n(rx_cnt as u32)
+            .n(hell_n as u32)
+            .n(hell_ink as u32)
+            .n(ft4_rows_n as u32)
+            .b(&ft4_rows[0].text[..ft4_rows[0].text_len as usize])
             .get();
         if !app.dirty(R_TOP, rh) {
             return;
         }
         const MODES: [&[u8]; 6] = [b"FT4", b"BPSK31", b"FM-Hell", b"RTTY 45", b"QRSS-3", b"Polar SSB"];
         const PWRS: [&[u8]; 4] = [b"Flea 0V", b"Low", b"Mid", b"High"];
-        let y0 = TOP_Y + 4;
+        let y0 = TOP_Y + 2;
         lcd.fill(0, TOP_Y, W, 256, BG);
         redraw_box!(false, lcd, (0, TOP_Y, W, 256, BG), {
-            lcd.text4(8, y0 + 16, b"Sub-Hz & Polar TX", &UI_14, CYAN, BG);
+            lcd.text4(8, y0 + 15, b"Digital QSO (RX+TX)", &UI_14, CYAN, BG);
             if tx_on {
                 draw_tx_flag(lcd, W - 36, y0 + 2);
+            } else if spk_mon {
+                draw_mon_flag(lcd, W - 40, y0 + 2);
             }
             for row in 0..5usize {
-                let y = y0 + 26 + row as i32 * 30;
+                let y = y0 + 20 + row as i32 * 22;
                 let selected = self.sel as usize == row;
                 let bg = if selected { BLUE } else { BG };
                 let fg = if selected { BLUE_FG } else { TEXT };
                 let vc = if selected { BLUE_FG } else { AMBER };
-                lcd.fill(0, y, W, 28, bg);
+                lcd.fill(0, y, W, 21, bg);
                 let mut val = Buf::<24>::new();
                 let lbl: &[u8] = match row {
                     0 => {
@@ -4903,27 +4948,82 @@ impl Rad950Scr {
                         b"WSPR drf"
                     }
                 };
-                lcd.text4(8, y + 19, lbl, &UI_14, fg, bg);
-                lcd.text4(94, y + 19, val.as_bytes(), &UI_12, vc, bg);
+                lcd.text4(8, y + 15, lbl, &UI_12B, fg, bg);
+                lcd.text4(84, y + 15, val.as_bytes(), &UI_12, vc, bg);
             }
-            let mut st = Buf::<32>::new();
-            let _ = uwrite!(st, "REG40 0.{} Hz/LSB  <> Edit", slope);
-            lcd.text4(8, y0 + 194, st.as_bytes(), &UI_12, DIM, BG);
-            let st2: &[u8] = if tx_on {
-                if polar_mic { b"SSB MIC LIVE (release PTT / 2)" } else { b"TRANSMITTING... (2 to stop)" }
-            } else if polar_mic {
-                b"Hold PTT or press OK to talk"
-            } else {
-                b"Press OK or 1 to transmit"
-            };
-            lcd.text4(8, y0 + 216, st2, &UI_12B, if tx_on { RED } else { GREEN }, BG);
-            if polar_mic && tx_on {
-                let bw = ((mic as i32).min(127) * (W - 24)) / 127;
-                lcd.fill(12, y0 + 228, W - 24, 8, RULE);
-                if bw > 0 {
-                    lcd.fill(12, y0 + 228, bw, 8, if mic > 105 { RED } else { GREEN });
+
+            // Live on-MCU RX decode panel (`y = y0 + 134 .. y0 + 230`)
+            let rx_y = y0 + 134;
+            lcd.fill(6, rx_y, W - 12, 82, LINE);
+            match mode {
+                0 => {
+                    // FT4 decoded QSOs
+                    lcd.text4(10, rx_y + 13, b"FT4 RX (7.5s LDPC):", &UI_12, CYAN, LINE);
+                    if ft4_rows_n == 0 {
+                        lcd.text4(10, rx_y + 38, b"Listening 292..2958 Hz...", &UI_12, DIM, LINE);
+                    } else {
+                        for i in 0..ft4_rows_n.min(3) {
+                            let r = &ft4_rows[i];
+                            lcd.text4(10, rx_y + 32 + i as i32 * 16, &r.text[..(r.text_len as usize).min(24)], &UI_12, GREEN, LINE);
+                        }
+                    }
+                }
+                1 | 3 => {
+                    // BPSK31 / RTTY 45 live decoded text tape (2 lines x 24 chars)
+                    let hdr: &[u8] = if mode == 1 { b"BPSK31 RX (Varicode):" } else { b"RTTY 45.45 RX (ITA2):" };
+                    lcd.text4(10, rx_y + 13, hdr, &UI_12, CYAN, LINE);
+                    if rx_len == 0 {
+                        lcd.text4(10, rx_y + 42, b"Auto-tracking signal...", &UI_12, DIM, LINE);
+                    } else {
+                        let l1 = rx_len.min(24);
+                        lcd.text4(10, rx_y + 36, &rx_text[..l1], &UI_12B, GREEN, LINE);
+                        if rx_len > 24 {
+                            lcd.text4(10, rx_y + 56, &rx_text[24..rx_len.min(48)], &UI_12B, GREEN, LINE);
+                        }
+                    }
+                }
+                2 => {
+                    // FM-Hell 105 live scrolling 7-row Feld-Hell LCD ticker tape (2x4 px per dot!)
+                    lcd.text4(10, rx_y + 13, b"FM-Hell 105 Live Tape:", &UI_12, CYAN, LINE);
+                    let tx0 = 24i32;
+                    let ty0 = rx_y + 24;
+                    lcd.fill(tx0, ty0, 192, 32, BG);
+                    for c in 0..hell_n.min(96) {
+                        let bits = hell_cols[c];
+                        if bits == 0 { continue; }
+                        let cx = tx0 + c as i32 * 2;
+                        for r in 0..7u8 {
+                            if ((bits >> r) & 1) != 0 {
+                                // bit 0 = bottom row, bit 6 = top row
+                                let py = ty0 + 2 + (6 - r as i32) * 4;
+                                lcd.fill(cx, py, 2, 4, AMBER);
+                            }
+                        }
+                    }
+                    lcd.text4(10, rx_y + 72, b"122.5 baud 105Hz shift", &UI_12, DIM, LINE);
+                }
+                _ => {
+                    let mut st = Buf::<32>::new();
+                    let _ = uwrite!(st, "REG40 0.{} Hz/LSB", slope);
+                    lcd.text4(10, rx_y + 20, st.as_bytes(), &UI_12, DIM, LINE);
+                    if polar_mic && tx_on {
+                        let bw = ((mic as i32).min(127) * (W - 32)) / 127;
+                        lcd.fill(16, rx_y + 42, W - 32, 10, BG);
+                        if bw > 0 {
+                            lcd.fill(16, rx_y + 42, bw, 10, if mic > 105 { RED } else { GREEN });
+                        }
+                    } else {
+                        lcd.text4(10, rx_y + 46, if polar_mic { b"Hold PTT or 1 to talk" } else { b"QRSS grabber beacon ready" }, &UI_12, GREEN, LINE);
+                    }
                 }
             }
+
+            let st2: &[u8] = if tx_on {
+                b"TX ACTIVE  2:Stop"
+            } else {
+                b"1:TX  3:Mon  8:Cal  <>Edit"
+            };
+            lcd.text4(8, y0 + 236, st2, &UI_12B, if tx_on { RED } else { DIM }, BG);
         });
     }
 
@@ -5266,7 +5366,8 @@ impl Rad950Scr {
                     let hint: &[u8] = match sub {
                         0 => b"Watching 72ms MSK144 pings...",
                         1 | 2 => b"Integrating 42-FSK ISCAT...",
-                        3..=5 => b"JT4 Rain/Tropo/EME TX ready",
+                        3 => b"Decoding JT4G 315Hz Fano...",
+                        4 | 5 => b"JT4 Rain/Tropo/EME TX ready",
                         _ => b"HSCW 1000 lpm MS TX ready",
                     };
                     lcd.text4(8, y0 + 96, hint, &UI_12, CYAN, BG);

@@ -360,6 +360,10 @@ pub enum DspCmd {
     /// `RAD950-60` sub-slot boundary (`:10, :20, :30, :40`): reset per-10 s sample counter inside `Receiver60`
     /// while preserving the accumulated 5-sub-burst folded spectrogram.
     Rad950Subslot,
+    /// FT4 end-of-slot decode (7.5 s UTC slot): run 4-Costas + LDPC(174, 91) + OSD decode and reset.
+    Ft4Finish,
+    /// FT4 post-TX slot reset: discard muted TX audio cleanly without decoding.
+    Ft4Reset,
     /// FT8 end-of-slot decode (`+14.1 s` of a 15 s UTC slot): run Costas + LDPC(174, 91) decode and reset.
     Ft8Finish,
     /// JS8Call Normal end-of-slot decode (`+13.8 s` of a 15 s UTC slot): JS8 v2 Costas + LDPC + CRC-12 decode.
@@ -411,6 +415,11 @@ pub enum DecoderKind {
     ScatterMsk,
     ScatterIscatA,
     ScatterIscatB,
+    ScatterJt4,
+    Ft4,
+    Rtty,
+    Bpsk31,
+    FmHell,
 }
 
 /// Who announced it.

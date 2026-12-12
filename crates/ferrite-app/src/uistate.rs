@@ -930,6 +930,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 kq(l, "floor", sq.floor_text(lv.rssi, lv.squelch_open).as_bytes());
             }
         }
+        #[cfg(not(target_os = "none"))]
         Screen::Scope(sc) => {
             if let Some(l) = d.ln() {
                 l.push(b"scope centre=");
@@ -969,6 +970,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 help(d, b"summary", note.as_bytes());
             }
         }
+        #[cfg(not(target_os = "none"))]
         Screen::Compose(c) => {
             if let Some(l) = d.ln() {
                 let (to, count, text, field) = c.shown(app, cx.store);
@@ -1031,6 +1033,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         }
         // APRS-59.8: the Traffic page's rows on the page, as the screen says them, uncut:
         // `traffic "VE7GPL-1 > TEST" "\"6\"" "4 min"`, with ` sel` on the selected one
+        #[cfg(not(target_os = "none"))]
         Screen::AprsTraffic(st) => {
             let data = cx.store.data();
             let t = data.traffic();
@@ -1050,6 +1053,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
             });
         }
         // APRS-53: the Sent page's rows on the page: `row 0 "4 min ago" "by VE3RSB-1"`, `grey` when not heard back
+        #[cfg(not(target_os = "none"))]
         Screen::AprsSent(st) => {
             let data = cx.store.data();
             st.cur.rows(data.beacons_sent(), screens::lists::ROWS2, &|_| true, |_, i| {
@@ -1248,6 +1252,12 @@ fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Desc) {
                     h.freq_offset_warn as u8
                 );
             }
+            if h.aux_rx_mode {
+                let _ = ufmt::uwrite!(l, " aux_m={} aux_n={} hell_ink={}", h.aux_mode % 6, h.aux_rx_count, h.hell_ink_cols);
+                if h.aux_rx_len > 0 {
+                    kq(l, "aux_rx", &h.aux_rx_text[..h.aux_rx_len as usize]);
+                }
+            }
             if h.chat.is_open() {
                 let _ = ufmt::uwrite!(l, " chat_n={}", h.chat.entry_count);
             }
@@ -1299,7 +1309,10 @@ fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Desc) {
                 }
             }
         }
-        if h.ft8_mode && (pid == "rad950.operate" || pid == "rad950.active") {
+        if (h.ft8_mode && (pid == "rad950.operate" || pid == "rad950.active"))
+            || h.scatter_mode
+            || (h.aux_rx_mode && h.aux_mode % 6 == 0)
+        {
             for i in 0..(h.ft8.row_count as usize).min(4) {
                 let r = &h.ft8.rows[i];
                 if let Some(fl) = d.ln() {

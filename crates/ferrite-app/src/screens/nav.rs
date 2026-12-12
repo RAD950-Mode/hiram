@@ -447,7 +447,10 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         }
         Dest::Emergency => Screen::Emergency(transmit::Emergency { slot: a, aprs: false }),
         Dest::Scan => Screen::Scan(scan::Scan { slot: a, list: false, sel: 0 }),
+        #[cfg(not(target_os = "none"))]
         Dest::BandScope => scope::open(app),
+        #[cfg(target_os = "none")]
+        Dest::BandScope => Screen::Home,
         Dest::ToneSearch => probe::open_tone(app),
         Dest::Counter => probe::open_counter(app),
         #[cfg(not(target_os = "none"))]
@@ -459,17 +462,34 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::EventLog => Screen::Log(super::log::Log::new()),
         Dest::Pages => Screen::Log(super::log::Log::pages()), // DEC-22: the log on its pager filter
         Dest::EventDetail => Screen::Log(super::log::Log { detail: true, ..super::log::Log::new() }),
+        #[cfg(not(target_os = "none"))]
         Dest::AprsHeard => Screen::Aprs(super::aprs::Aprs { cur: Default::default(), station: false, call: 0 }),
+        #[cfg(not(target_os = "none"))]
         Dest::AprsStation => Screen::Aprs(super::aprs::Aprs { cur: Default::default(), station: true, call: 0 }),
+        #[cfg(not(target_os = "none"))]
         Dest::AprsSent => Screen::AprsSent(super::aprs::Sent { cur: Default::default() }),
+        #[cfg(not(target_os = "none"))]
         Dest::AprsTraffic => Screen::AprsTraffic(super::aprs::Traffic { cur: Default::default(), at: None }),
+        #[cfg(not(target_os = "none"))]
         Dest::AprsMessages => Screen::Msgs(super::msgs::Msgs { cur: Default::default(), open: false }),
+        #[cfg(not(target_os = "none"))]
         Dest::AprsMessage => Screen::Msgs(super::msgs::Msgs { cur: Default::default(), open: true }),
+        #[cfg(not(target_os = "none"))]
         Dest::Compose => {
             app.text.clear(); // the keys of a predicted word (TEXT-2)
             Screen::Compose(super::msgs::Compose::new())
         }
+        #[cfg(not(target_os = "none"))]
         Dest::QuickMessages => Screen::QuickMsgs(super::msgs::QuickMsgs { cur: Default::default() }),
+        #[cfg(target_os = "none")]
+        Dest::AprsHeard
+        | Dest::AprsStation
+        | Dest::AprsSent
+        | Dest::AprsTraffic
+        | Dest::AprsMessages
+        | Dest::AprsMessage
+        | Dest::Compose
+        | Dest::QuickMessages => Screen::Home,
         Dest::Contacts => Screen::Contacts(super::contacts::Contacts { cur: Default::default() }),
         Dest::GpsPosition => Screen::Gps(super::gps::Gps::new(super::gps::Page::Position)),
         Dest::Waypoints => Screen::Gps(super::gps::Gps::new(super::gps::Page::Waypoints)),
@@ -505,9 +525,14 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::LocationCodes => Screen::SameCodes(super::samecodes::SameCodes::new()),
         #[cfg(target_os = "none")]
         Dest::LocationCodes => Screen::Home,
+        #[cfg(not(target_os = "none"))]
         Dest::AutoReply => Screen::AutoReply(super::autoreply::AutoReply::new()),
+        #[cfg(not(target_os = "none"))]
         Dest::DtmfDialer => Screen::Dtmf(super::dtmf::DtmfPad::dialer()),
+        #[cfg(not(target_os = "none"))]
         Dest::DtmfMemories => Screen::Dtmf(super::dtmf::DtmfPad::memories()),
+        #[cfg(target_os = "none")]
+        Dest::AutoReply | Dest::DtmfDialer | Dest::DtmfMemories | Dest::Alert => Screen::Home,
         Dest::LinkStatus => Screen::Link(Link::new(LinkPage::Status)),
         Dest::WriteProgress => Screen::Link(Link::new(LinkPage::Progress)),
         Dest::HfMode => hf::open(app),
@@ -523,6 +548,7 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::Phased => phased::open(app),
         Dest::Rtssb => super::rtssb::open(app),
         Dest::HiramHub => super::hiram::open(app),
+        #[cfg(not(target_os = "none"))]
         Dest::Alert => Screen::Alert(super::alert::Alert { silenced: false }),
         // Every destination has its own screen now; a new one shows the placeholder until it is built.
         #[allow(unreachable_patterns)]

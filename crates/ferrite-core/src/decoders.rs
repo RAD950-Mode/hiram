@@ -5,10 +5,14 @@
 
 use crate::msg::DecoderKind;
 use core::mem::ManuallyDrop;
+#[cfg(not(target_os = "none"))]
 use uafsk::Demodulator as Afsk;
 use urad950::Receiver as Rad950;
 use urad950::CompactReceiver60 as Rad950_60;
-use uft8::{Ft8Receiver, ScatterDecoded, ScatterReceiver, ScatterRxMode, ToneCal};
+use uft8::{
+    Bpsk31Receiver, FmHellReceiver, Ft4Receiver, Ft8Receiver, Jt4Receiver, RttyReceiver,
+    ScatterDecoded, ScatterReceiver, ScatterRxMode, ToneCal,
+};
 use uwspr::WsprReceiver;
 use crate::wwv::{WwvReceiver, WwvStatus};
 use urtcw::{CwDecoder, CwMeter};
@@ -291,6 +295,7 @@ struct CwSlot {
 
 union DecoderInner {
     off: (),
+    #[cfg(not(target_os = "none"))]
     afsk: ManuallyDrop<Afsk>,
     rad950: ManuallyDrop<Rad950>,
     rad950_60: ManuallyDrop<Rad950_60>,
@@ -303,6 +308,11 @@ union DecoderInner {
     acars: ManuallyDrop<crate::acarsrx::Demod>,
     phased: ManuallyDrop<crate::phased::PhasedDdc>,
     scatter: ManuallyDrop<ScatterReceiver>,
+    ft4: ManuallyDrop<Ft4Receiver>,
+    rtty: ManuallyDrop<RttyReceiver>,
+    bpsk31: ManuallyDrop<Bpsk31Receiver>,
+    fmhell: ManuallyDrop<FmHellReceiver>,
+    jt4: ManuallyDrop<Jt4Receiver>,
 }
 
 /// Shared decoder slot: holds one active decoder at a time inside a single union,
@@ -341,6 +351,10 @@ pub enum Found<'a> {
     Acars(&'a [u8]),
     /// Live real-time Scatter ping decode (MSK144).
     Scatter(ScatterDecoded),
+    /// Live real-time RTTY / BPSK31 decoded ASCII character.
+    AuxChar(u8),
+    /// Live real-time FM-Hell 105 vertical 7-bit pixel column.
+    HellCol(u8),
 }
 
 impl Decoder {
@@ -366,6 +380,7 @@ impl Decoder {
         d
     }
 
+    #[cfg(not(target_os = "none"))]
     #[inline(never)]
     unsafe fn init_afsk(dst: *mut ManuallyDrop<Afsk>) {
         dst.write(ManuallyDrop::new(Afsk::new(uafsk::fsk::Config::new(RATE_HZ))));
@@ -383,12 +398,15 @@ impl Decoder {
         self.kind = DecoderKind::Off;
         match kind {
             DecoderKind::Off => {}
+            #[cfg(not(target_os = "none"))]
             DecoderKind::Afsk => {
                 unsafe {
                     Self::init_afsk(core::ptr::addr_of_mut!(self.inner.afsk));
                 }
                 self.kind = DecoderKind::Afsk;
             }
+            #[cfg(target_os = "none")]
+            DecoderKind::Afsk => {}
             DecoderKind::Dsc => {}
             DecoderKind::Rad950 => {
                 unsafe {
@@ -465,6 +483,36 @@ impl Decoder {
                     );
                 }
                 self.kind = kind;
+            }
+            DecoderKind::ScatterJt4 => {
+                unsafe {
+                    Jt4Receiver::init_in_place(core::ptr::addr_of_mut!(self.inner.jt4) as *mut Jt4Receiver);
+                }
+                self.kind = DecoderKind::ScatterJt4;
+            }
+            DecoderKind::Ft4 => {
+                unsafe {
+                    Ft4Receiver::init_in_place(core::ptr::addr_of_mut!(self.inner.ft4) as *mut Ft4Receiver);
+                }
+                self.kind = DecoderKind::Ft4;
+            }
+            DecoderKind::Rtty => {
+                unsafe {
+                    core::ptr::addr_of_mut!(self.inner.rtty).write(ManuallyDrop::new(RttyReceiver::new()));
+                }
+                self.kind = DecoderKind::Rtty;
+            }
+            DecoderKind::Bpsk31 => {
+                unsafe {
+                    core::ptr::addr_of_mut!(self.inner.bpsk31).write(ManuallyDrop::new(Bpsk31Receiver::new()));
+                }
+                self.kind = DecoderKind::Bpsk31;
+            }
+            DecoderKind::FmHell => {
+                unsafe {
+                    core::ptr::addr_of_mut!(self.inner.fmhell).write(ManuallyDrop::new(FmHellReceiver::new()));
+                }
+                self.kind = DecoderKind::FmHell;
             }
         }
     }
@@ -687,9 +735,34 @@ impl Decoder {
         }
     }
 
-    /// Finish the current Scatter RX slot (runs ISCAT overlay decoder) and reset for the next slot.
+    /// Finish the current FT4 7.5 s slot (Costas + LDPC(174, 91) + OSD) and reset.
+    #[inline(never)]
+    pub fn ft4_finish(&mut self, out: &mut [uft8::Decoded; uft8::MAX_DECODED]) -> usize {
+        if self.kind != DecoderKind::Ft4 {
+            return 0;
+        }
+        let d = unsafe { &mut *self.inner.ft4 };
+        let n = d.finish_slot(out);
+        d.reset();
+        n
+    }
+
+    /// Reset the active FT4 receiver without decoding (after TX).
+    pub fn ft4_reset(&mut self) {
+        if self.kind == DecoderKind::Ft4 {
+            unsafe { (*self.inner.ft4).reset() };
+        }
+    }
+
+    /// Finish the current Scatter RX slot (runs ISCAT overlay or JT4G Fano decoder) and reset for the next slot.
     #[inline(never)]
     pub fn scatter_finish(&mut self) -> Option<ScatterDecoded> {
+        if self.kind == DecoderKind::ScatterJt4 {
+            let d = unsafe { &mut *self.inner.jt4 };
+            let res = d.finish();
+            d.reset();
+            return res;
+        }
         if !matches!(
             self.kind,
             DecoderKind::ScatterMsk | DecoderKind::ScatterIscatA | DecoderKind::ScatterIscatB
@@ -704,6 +777,10 @@ impl Decoder {
 
     /// Reset the Scatter RX receiver cleanly for a fresh slot without decoding (used after TX).
     pub fn scatter_reset(&mut self) {
+        if self.kind == DecoderKind::ScatterJt4 {
+            unsafe { (*self.inner.jt4).reset() };
+            return;
+        }
         if matches!(
             self.kind,
             DecoderKind::ScatterMsk | DecoderKind::ScatterIscatA | DecoderKind::ScatterIscatB
@@ -745,7 +822,14 @@ impl Decoder {
 
     /// The AFSK demodulator's carrier detect: 1200-baud data heard now (APRS-56.4); false for the others.
     pub fn busy(&self) -> bool {
-        self.kind == DecoderKind::Afsk && unsafe { (*self.inner.afsk).busy() }
+        #[cfg(not(target_os = "none"))]
+        {
+            self.kind == DecoderKind::Afsk && unsafe { (*self.inner.afsk).busy() }
+        }
+        #[cfg(target_os = "none")]
+        {
+            false
+        }
     }
 
     /// One block of audio. Each decoder in a frame of its own (ferrite#73).
@@ -753,7 +837,10 @@ impl Decoder {
     pub fn push(&mut self, block: &[i16], mut found: impl FnMut(Found)) {
         match self.kind {
             DecoderKind::Off => {}
+            #[cfg(not(target_os = "none"))]
             DecoderKind::Afsk => push_afsk(unsafe { &mut *self.inner.afsk }, block, &mut found),
+            #[cfg(target_os = "none")]
+            DecoderKind::Afsk => {}
             DecoderKind::Dsc => {}
             DecoderKind::Rad950 => unsafe { (*self.inner.rad950).push_samples(block) },
             DecoderKind::Rad950_60 => unsafe { (*self.inner.rad950_60).push_samples(block) },
@@ -776,6 +863,11 @@ impl Decoder {
             DecoderKind::ScatterMsk | DecoderKind::ScatterIscatA | DecoderKind::ScatterIscatB => {
                 push_scatter(unsafe { &mut *self.inner.scatter }, block, &mut found);
             }
+            DecoderKind::ScatterJt4 => unsafe { (*self.inner.jt4).push_24k(block) },
+            DecoderKind::Ft4 => unsafe { (*self.inner.ft4).push_24k(block) },
+            DecoderKind::Rtty => unsafe { (*self.inner.rtty).push_24k(block, |ch| found(Found::AuxChar(ch))) },
+            DecoderKind::Bpsk31 => unsafe { (*self.inner.bpsk31).push_24k(block, |ch| found(Found::AuxChar(ch))) },
+            DecoderKind::FmHell => unsafe { (*self.inner.fmhell).push_24k(block, |col| found(Found::HellCol(col))) },
         }
     }
 }
@@ -819,6 +911,7 @@ fn push_cw<F: FnMut(Found)>(d: &mut CwSlot, block: &[i16], found: &mut F) {
     }
 }
 
+#[cfg(not(target_os = "none"))]
 #[inline(never)]
 fn push_afsk<F: FnMut(Found)>(d: &mut Afsk, block: &[i16], found: &mut F) {
     block.iter().for_each(|&x| d.push(x, |f| found(Found::Frame(f))));

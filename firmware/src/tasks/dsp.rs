@@ -477,6 +477,16 @@ fn feed(slot: &mut Decoder, x: &[i16], level: u16, heard: &mut bool, since_cap: 
             }
             crate::chan::TERM_WAKE.signal(());
         }
+        Found::AuxChar(ch) => {
+            let _ = crate::chan::RTCW_RX_CHAR.try_send((0xFE, ch));
+            crate::chan::TERM_WAKE.signal(());
+        }
+        Found::HellCol(col) => {
+            let _ = crate::chan::RTCW_RX_CHAR.try_send((0xFD, col));
+            if col != 0 {
+                crate::chan::TERM_WAKE.signal(());
+            }
+        }
     });
     let at = since_cap.map(|s| s * 1_000 / ferrite_core::decoders::RATE_HZ);
     if let Some(s) = since_cap {
@@ -519,29 +529,13 @@ pub static RAD950_STATS: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
 /// frames' copies for the queues (a frame, a block, ACARS's) all sat in `feed`'s frame on every block of audio, on
 /// the stack the DSP task's interrupt adds to whatever it preempts.
 #[inline(never)]
-fn frame_found(b: &[u8]) {
-    FRAMES.fetch_add(1, Relaxed);
-    let mut fr = Frame { len: b.len().min(FRAME_MAX) as u16, txdelay_10ms: 0, fx25: 0, level: 1, b: [0; FRAME_MAX] };
-    fr.b[..fr.len as usize].copy_from_slice(&b[..fr.len as usize]);
-    if APRS_RX.try_send(Heard::Frame(fr)).is_err() {
-        DROPPED.fetch_add(1, Relaxed);
-    }
-}
+fn frame_found(_b: &[u8]) {}
 
 #[inline(never)]
-fn fx25_found(b: &uafsk::Fx25Block) {
-    if APRS_RX.try_send(Heard::Fx25(*b)).is_err() {
-        DROPPED.fetch_add(1, Relaxed);
-    }
-}
+fn fx25_found(_b: &uafsk::Fx25Block) {}
 
 #[inline(never)]
-fn miss_found(m: &uafsk::Miss, level: u16) {
-    // APRS-56.1: an AX.25 address field, a packet missed; none, a packet whose start was lost (or chance flags in
-    // noise): counted apart, both logged (0 5 9 8; rare, Alex, Nov 4)
-    if m.addresses { &MISSED } else { &NOISE }.fetch_add(1, Relaxed);
-    let _ = APRS_RX.try_send(Heard::Miss(*m, level)); // only for the log: a full queue skips it
-}
+fn miss_found(_m: &uafsk::Miss, _level: u16) {}
 
 #[cfg(feature = "bench")]
 pub static WORK_MAX_US: AtomicU32 = AtomicU32::new(0);
@@ -601,6 +595,24 @@ fn rad950_finish_sync(slot: &mut Decoder, utc_slot: u32, dial_hz: u32, coop_capt
     let _ = fin_stats;
     for d in &rep.decoded[..n] {
         if crate::chan::RAD950_RX.try_send(*d).is_err() {
+            DROPPED.fetch_add(1, Relaxed);
+        }
+    }
+    if n != 0 {
+        crate::chan::TERM_WAKE.signal(());
+    }
+}
+
+#[inline(never)]
+fn ft4_finish_sync(slot: &mut Decoder) {
+    static mut FT4_OUT: [ferrite_core::uft8::Decoded; ferrite_core::uft8::MAX_DECODED] =
+        [ferrite_core::uft8::Decoded::EMPTY; ferrite_core::uft8::MAX_DECODED];
+    let out = unsafe { &mut *core::ptr::addr_of_mut!(FT4_OUT) };
+    let n = slot.ft4_finish(out);
+    RAD950_DIAG[0].fetch_add(1, Relaxed);
+    RAD950_DIAG[3].fetch_add(n as u32, Relaxed);
+    for d in &out[..n] {
+        if crate::chan::FT8_RX.try_send(*d).is_err() {
             DROPPED.fetch_add(1, Relaxed);
         }
     }
@@ -818,6 +830,32 @@ pub async fn task() {
                     }
                 }
             }
+            Either4::First(DspCmd::Ft4Finish) => {
+                if running == DecoderKind::Ft4 {
+                    if capturing {
+                        audio::capture_stop();
+                    }
+                    ft4_finish_sync(&mut slot);
+                    if capturing {
+                        clock::for_audio().await;
+                        dec = decim(listen);
+                        audio::capture_start();
+                    }
+                }
+            }
+            Either4::First(DspCmd::Ft4Reset) => {
+                if running == DecoderKind::Ft4 {
+                    if capturing {
+                        audio::capture_stop();
+                    }
+                    slot.ft4_reset();
+                    if capturing {
+                        clock::for_audio().await;
+                        dec = decim(listen);
+                        audio::capture_start();
+                    }
+                }
+            }
             Either4::First(DspCmd::Ft8Reset) => {
                 if running == DecoderKind::Ft8 {
                     if capturing {
@@ -879,7 +917,10 @@ pub async fn task() {
             Either4::First(DspCmd::ScatterFinish) => {
                 if matches!(
                     running,
-                    DecoderKind::ScatterMsk | DecoderKind::ScatterIscatA | DecoderKind::ScatterIscatB
+                    DecoderKind::ScatterMsk
+                        | DecoderKind::ScatterIscatA
+                        | DecoderKind::ScatterIscatB
+                        | DecoderKind::ScatterJt4
                 ) {
                     if capturing {
                         audio::capture_stop();
@@ -901,7 +942,10 @@ pub async fn task() {
             Either4::First(DspCmd::ScatterReset) => {
                 if matches!(
                     running,
-                    DecoderKind::ScatterMsk | DecoderKind::ScatterIscatA | DecoderKind::ScatterIscatB
+                    DecoderKind::ScatterMsk
+                        | DecoderKind::ScatterIscatA
+                        | DecoderKind::ScatterIscatB
+                        | DecoderKind::ScatterJt4
                 ) {
                     if capturing {
                         audio::capture_stop();
