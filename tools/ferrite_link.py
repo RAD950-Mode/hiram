@@ -1747,8 +1747,8 @@ def run(link, a):
             slot = int(a.args[0])
             if not (1 <= slot <= 9):
                 sys.exit("slot must be 1..9")
-            text = " ".join(a.args[1:]).encode("ascii", errors="ignore")[:32]
-            resp = link.ok(CW_SEND, bytes([0x01, slot]) + text)
+            mem_text = " ".join(a.args[1:]).encode("ascii", errors="ignore")[:32]
+            resp = link.ok(CW_SEND, bytes([0x01, slot]) + mem_text)
             print(resp.decode("ascii", errors="replace").rstrip())
     elif a.cmd == "reboot":
         link.ok(REBOOT)  # LINK-24: answered, then the radio saves, goes quiet and resets into the bootloader
