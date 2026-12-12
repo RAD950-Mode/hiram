@@ -509,6 +509,7 @@ class RadioBackend:
         self.session_id = ""
         self.base_url = args.url.rstrip("/")
         self.last_mode = ""
+        self.cw_power_cached: int | None = None
         self.pcm_accum: list[int] = []
         self.demo_mode = "SSB"
         self.demo_freq_hz = 28_400_000
@@ -728,6 +729,7 @@ class RadioBackend:
                         "prac": int(kv.get("prac", "0")),
                         "tx": int(kv.get("tx", "0")),
                         "key": int(kv.get("key", "0")),
+                        "pwr": self.cw_power_cached,
                         "mem_mode": 0,
                         "rx_text": "",
                         "skim": [],
@@ -1135,6 +1137,130 @@ class RadioBackend:
                 time.sleep(0.08)
             self.radio.press(str(slot))
             return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Sent CW M{slot}"}
+
+        if cmd == "cw_set":
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "[DEMO] Updated CW setting"}
+
+            def _ensure_cw_func() -> tuple[str, dict[str, str], bool]:
+                txt = self.radio.ui_text()
+                kv_c: dict[str, str] = {}
+                for ln in txt.splitlines():
+                    ln = ln.strip()
+                    if ln.startswith("rtcw "):
+                        kv_c.update(parse_kv_line(ln))
+                was_mem = ('"MENU" "Edit"' in txt or '"V/M" "Func"' in txt)
+                if was_mem:
+                    self.radio.press("VM")
+                    time.sleep(0.08)
+                return txt, kv_c, was_mem
+
+            # 1. Direct WPM setting (5..=45) via FUNC key 3 (PICK_WPM) + knob delta + MENU
+            if "wpm" in msg or "wpm_delta" in msg:
+                _, kv_c, was_mem = _ensure_cw_func()
+                cur_wpm = int(kv_c.get("wpm", "20"))
+                if "wpm" in msg:
+                    tgt = max(5, min(45, int(msg["wpm"])))
+                else:
+                    tgt = max(5, min(45, cur_wpm + int(msg["wpm_delta"])))
+                delta = tgt - cur_wpm
+                if delta != 0:
+                    self.radio.press("3")
+                    time.sleep(0.08)
+                    self.radio.knob(delta)
+                    time.sleep(0.06)
+                    self.radio.press("MENU")
+                if was_mem:
+                    time.sleep(0.08)
+                    self.radio.press("VM")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW speed set to {tgt} WPM"}
+
+            # 2. Direct CW TX Power (0=1W, 1=2.5W, 2=5W) via CW SET row 7 (clamped 0..=2 -> 100% deterministic!)
+            if "power" in msg:
+                pwr = max(0, min(2, int(msg["power"])))
+                _, _, was_mem = _ensure_cw_func()
+                self.radio.press("MENU")   # opens CW SET at row 0
+                time.sleep(0.08)
+                self.radio.knob(7)         # jumps directly to row 7 (TX Power)
+                time.sleep(0.06)
+                if pwr == 0:
+                    self.radio.press("LEFT")
+                    time.sleep(0.05)
+                    self.radio.press("LEFT")
+                elif pwr == 2:
+                    self.radio.press("RIGHT")
+                    time.sleep(0.05)
+                    self.radio.press("RIGHT")
+                else:
+                    self.radio.press("LEFT")
+                    time.sleep(0.05)
+                    self.radio.press("LEFT")
+                    time.sleep(0.05)
+                    self.radio.press("RIGHT")
+                time.sleep(0.06)
+                self.radio.press("BACK")
+                if was_mem:
+                    time.sleep(0.08)
+                    self.radio.press("VM")
+                self.cw_power_cached = pwr
+                lbl = ["LOW (1 W)", "MID (2.5 W)", "HIGH (5 W)"][pwr]
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW TX power set to {lbl}"}
+
+            # 3. Direct Sidetone Pitch (400..=900 Hz, 50 Hz steps) via FUNC key 5 (PICK_PITCH) + knob delta + MENU
+            if "pitch" in msg or "pitch_delta" in msg:
+                _, kv_c, was_mem = _ensure_cw_func()
+                cur_p = int(kv_c.get("pitch", "700"))
+                if "pitch" in msg:
+                    tgt = max(400, min(900, int(msg["pitch"])))
+                else:
+                    tgt = max(400, min(900, cur_p + int(msg["pitch_delta"])))
+                steps = round((tgt - cur_p) / 50)
+                if steps != 0:
+                    self.radio.press("5")
+                    time.sleep(0.08)
+                    self.radio.knob(steps)
+                    time.sleep(0.06)
+                    self.radio.press("MENU")
+                if was_mem:
+                    time.sleep(0.08)
+                    self.radio.press("VM")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW pitch set to {cur_p + steps * 50} Hz"}
+
+            # 4. Direct RX DSP (0=OFF, 1=NOTCH, 2=APF, 3=N+A) via CW SET row 10
+            if "rxdsp" in msg:
+                tgt = int(msg["rxdsp"]) % 4
+                _, kv_c, was_mem = _ensure_cw_func()
+                cur_d = int(kv_c.get("rxdsp", "0")) % 4
+                delta = (tgt - cur_d) % 4
+                if delta != 0:
+                    self.radio.press("MENU")
+                    time.sleep(0.08)
+                    self.radio.knob(10)
+                    time.sleep(0.06)
+                    k = "RIGHT" if delta <= 2 else "LEFT"
+                    n_steps = delta if delta <= 2 else (4 - delta)
+                    for _ in range(n_steps):
+                        self.radio.press(k)
+                        time.sleep(0.05)
+                    self.radio.press("BACK")
+                if was_mem:
+                    time.sleep(0.08)
+                    self.radio.press("VM")
+                lbl = ["OFF", "NOTCH", "APF", "NOTCH+APF"][tgt]
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW RX DSP: {lbl}"}
+
+            # 5. Mode-safe CW FUNC actions (spot / qsy / skim / agc / nr)
+            action = str(msg.get("action") or "").lower()
+            if action in ("spot", "qsy", "skim", "agc"):
+                _, _, was_mem = _ensure_cw_func()
+                kmap = {"skim": "7", "spot": "8", "qsy": "9", "agc": "#"}
+                self.radio.press(kmap[action])
+                if was_mem:
+                    time.sleep(0.08)
+                    self.radio.press("VM")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW {action.upper()} triggered"}
+
+            return {"type": "ack", "ok": False, "cmd": cmd, "error": "Unsupported cw_set parameters"}
 
         if cmd == "cw_mem_get":
             if self.demo:
