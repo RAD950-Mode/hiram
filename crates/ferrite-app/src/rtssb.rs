@@ -185,7 +185,7 @@ impl App {
     /// Called by `activity::start_cmds(Mode::Rtssb)`.
     pub(crate) fn rtssb_start(&mut self) {
         if let Some(h) = self.rad950d.as_deref() {
-            self.rtssb.rx_corr_hz = h.profile.rx_corr_hz;
+            self.rtssb.rx_corr_hz = h.profile.effective_rx_corr_hz(self.rtssb.freq10);
         }
         self.rtssb.tx_active = false;
         self.rtssb.cal_pending = false;
@@ -301,7 +301,20 @@ impl App {
             } else {
                 1500 - peak_hz
             };
-            self.rtssb.rx_corr_hz = (self.rtssb.rx_corr_hz as i32 + err).clamp(-4000, 4000) as i16;
+            let new_corr = (self.rtssb.rx_corr_hz as i32 + err).clamp(-4000, 4000) as i16;
+            self.rtssb.rx_corr_hz = new_corr;
+            if self.rtssb.freq10 < 3_000_000 {
+                let dial_khz = (self.rtssb.freq10 / 100) as i64;
+                if dial_khz > 0 {
+                    if let Some(h) = self.rad950d.as_deref_mut() {
+                        let round = if new_corr >= 0 { dial_khz / 2 } else { -(dial_khz / 2) };
+                        h.profile.rx_ppm = ((new_corr as i64 * 1000 + round) / dial_khz).clamp(-80, 80) as i8;
+                        h.profile.rx_corr_hz = 0;
+                        h.profile.freq_cal_done = true;
+                        h.profile_dirty = true;
+                    }
+                }
+            }
             self.rtssb_retune();
             self.show_toast(b"Self-Cal OK", b"BFO + REG40 locked", false);
         } else {

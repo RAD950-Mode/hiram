@@ -5101,6 +5101,15 @@ impl Rad950Scr {
                 let on = app.rad950_toggle_monitor();
                 app.show_toast(b"Scatter Monitor", if on { b"Speaker ON" } else { b"Speaker OFF" }, false);
             }
+            Key::Digit(8) => {
+                let ok = app.rad950_host_mut().is_some_and(|h| h.start_self_cal());
+                app.show_toast(
+                    b"HF Self-Cal",
+                    if ok { b"Measuring RX/TX offset..." } else { b"HF 10m band only" },
+                    false,
+                );
+                app.screen = Screen::Rad950(self);
+            }
             Key::Digit(1) => {
                 let mut immediate = false;
                 if let Some(h) = app.rad950_host_mut() {
@@ -5240,7 +5249,12 @@ impl Rad950Scr {
                     TEXT
                 };
                 lcd.text4(8, y0 + 40, st.as_bytes(), &UI_12, st_col, BG);
-                lcd.text4(8, y0 + 57, b"<>Band 5:Evn/Odd 3:Mon PTT:TX", &UI_12, DIM, BG);
+                let keys_hint: &[u8] = if dial < 3_000_000 {
+                    b"<>Band 5:Evn/Odd 3:Mon 8:Cal"
+                } else {
+                    b"<>Band 5:Evn/Odd 3:Mon PTT:TX"
+                };
+                lcd.text4(8, y0 + 57, keys_hint, &UI_12, DIM, BG);
                 let pw = ((slot_sec as i32 * (W - 16)) / period_s as i32).clamp(0, W - 16);
                 lcd.fill(8, y0 + 63, W - 16, 3, LINE);
                 if pw > 0 {

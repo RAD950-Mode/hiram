@@ -1043,3 +1043,45 @@ fn hiram_scatter_mode_navigation_tx_staging_and_zero_flicker() {
     assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
     assert!(!t.app.rad950_scatter_mode());
 }
+
+#[test]
+fn self_cal_persists_rx_ppm_and_works_on_scatter_10m() {
+    use crate::ft8::SelfCalPhase;
+
+    let mut t = T::new();
+    t.app.radio.ssb_patch = true;
+    let host = std::boxed::Box::leak(std::boxed::Box::new(crate::rad950::Rad950Host::new()));
+    host.profile.set_base_call(b"NQ6N");
+    t.app.rad950_attach(host);
+    t.app.start_hiram_hub();
+
+    // 1. Open RAD950 (#), run Self-Cal (Key 8) on 10m (28.078 MHz) with a -892 Hz crystal offset (608.0 Hz measured).
+    t.tap(Key::Hash);
+    t.tap(Key::Digit(8));
+    let cal_freq = t.app.rad950_take_self_cal_tx().expect("RAD950 Self-Cal should emit tone freq");
+    assert_eq!(cal_freq, 2_807_950);
+    let res = ferrite_core::uft8::CalResult { freq_dhz: 6_080, snr_db: 28, blocks: 6, slope_1e4: 3_612 };
+    assert!(t.app.rad950_host_mut().unwrap().on_self_cal_result(Some(res)));
+    assert_eq!(t.app.rad950_host().unwrap().active_rx_corr_hz(), 892);
+    assert_eq!(t.app.rad950_host().unwrap().profile.rx_ppm, 32);
+    assert!(t.app.rad950_host().unwrap().profile_dirty);
+
+    // 2. Exit to Hiram Hub and launch Scatter MS (Key 6): 6m BFO stays 0 Hz, 10m (28.195 MHz) inherits +32 ppm (+902 Hz)!
+    t.tap(Key::Exit);
+    t.tap(Key::Digit(6));
+    assert_eq!(t.app.rad950_host().unwrap().active_dial(), 5_026_000);
+    assert_eq!(t.app.rad950_host().unwrap().active_rx_corr_hz(), 0);
+    // Key 8 on 6m VHF BFO safely refuses Self-Cal
+    t.tap(Key::Digit(8));
+    assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::Idle);
+
+    // Step Left to 10m Scatter (28.195 MHz) -> automatically carries +32 ppm (+902 Hz)!
+    t.tap(Key::Left);
+    assert_eq!(t.app.rad950_host().unwrap().active_dial(), 2_819_500);
+    assert_eq!(t.app.rad950_host().unwrap().active_rx_corr_hz(), 902);
+
+    // Key 8 on 10m Scatter triggers Self-Cal directly
+    t.tap(Key::Digit(8));
+    assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::ArmDsp);
+    assert_eq!(t.app.rad950_take_self_cal_tx(), Some(2_819_650));
+}

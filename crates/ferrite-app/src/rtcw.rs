@@ -719,7 +719,7 @@ impl App {
     /// Called by `activity::start_cmds(Mode::Rtcw)`.
     pub(crate) fn rtcw_start(&mut self) {
         if let Some(h) = self.rad950d.as_deref() {
-            self.rtcw.rx_corr_hz = h.profile.rx_corr_hz;
+            self.rtcw.rx_corr_hz = h.profile.effective_rx_corr_hz(self.rtcw.rx_dial10());
         }
         self.rtcw.btn_dit = false;
         self.rtcw.btn_dah = false;

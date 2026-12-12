@@ -1725,6 +1725,14 @@ impl Rad950Host {
         let applied = self.active_rx_corr_hz() as i32;
         let new_corr = (applied - err_hz).clamp(-3_500, 3_500) as i16;
         self.ft8.cal_corr = Some((self.ft8.cal_dial, new_corr));
+        let dial_khz = (self.ft8.cal_dial / 100) as i64;
+        if dial_khz > 0 {
+            let round = if new_corr >= 0 { dial_khz / 2 } else { -(dial_khz / 2) };
+            let ppm = ((new_corr as i64 * 1000 + round) / dial_khz).clamp(-80, 80) as i8;
+            self.profile.rx_ppm = ppm;
+            self.profile.rx_corr_hz = 0;
+            self.profile_dirty = true;
+        }
         self.profile.freq_cal_done = true;
         self.freq_offset_warn = false;
         self.unacked_tx_count = 0;
