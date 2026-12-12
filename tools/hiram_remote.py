@@ -1,0 +1,933 @@
+#!/usr/bin/env python3
+"""Hiram Web Remote Bridge CLI — expose a USB-connected RT-950 Pro over hiramfirmware.org/remote/<uuid>.
+
+Generates a private session UUID and 6-digit PIN on startup, connects outbound via TLS WebSocket
+to the HiramFirmware.org Durable Object relay, streams live radio state (plus optional live USB
+receive audio & 384-bin panafall), and executes remote browser commands across every Hiram mode.
+
+Zero third-party WebSocket packages required (uses Python stdlib asyncio + ssl; only pyserial for USB).
+
+Examples:
+    # Full on-the-air remote control (TX enabled by default; requires antenna or 50-ohm dummy load):
+    python3 tools/hiram_remote.py --port auto --audio --name "Shack RT-950"
+
+    # Safe bench testing (TX capped at Flea 0V / DAC2=0V only):
+    python3 tools/hiram_remote.py --port auto --audio --flea-only --name "Lab RT-950"
+
+    # Monitoring-only listener (blocks all remote TX):
+    python3 tools/hiram_remote.py --port auto --audio --rx-only
+
+    # Fixed bookmarkable UUID & PIN:
+    python3 tools/hiram_remote.py --port auto --session my-shack-uuid --pin 482917
+
+    # Offline simulated demo mode (no radio required, for testing the Web Remote UI):
+    python3 tools/hiram_remote.py --demo --flea-only
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import hashlib
+import json
+import math
+import os
+import re
+import secrets
+import ssl
+import struct
+import sys
+import threading
+import time
+import urllib.parse
+import uuid
+from pathlib import Path
+from typing import Any
+
+TOOLS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(TOOLS_DIR))
+
+PHASED_IQ = 0x67
+WATERFALL_FRAME_TYPE = 0x01
+AUDIO_FRAME_TYPE = 0x02
+WF_BINS = 384
+
+AUX_MODES = {
+    "bpsk31": 0,
+    "ft4": 1,
+    "fmhell": 2,
+    "rtty": 3,
+    "qrss": 4,
+    "polar-ssb": 5,
+    "polar-mic": 6,
+    "msk144": 7,
+    "iscat-a": 8,
+    "iscat-b": 8,
+    "jt4a": 9,
+    "jt4f": 9,
+    "jt4g": 9,
+    "hscw": 10,
+}
+
+HUB_KEYS = {
+    "ssb": "1",
+    "cw": "2",
+    "ft8": "3",
+    "js8call": "4",
+    "wspr": "5",
+    "scatter": "6",
+    "digi": "7",
+    "iono": "8",
+    "sat": "9",
+    "rad950": "#",
+    "rfi": "VM",
+}
+
+
+# ==================== ZERO-DEPENDENCY RFC 6455 WEBSOCKET CLIENT ====================
+
+def build_ssl_context() -> ssl.SSLContext:
+    """Create a verified TLS context that trusts both system/certifi roots and any configured proxy CA."""
+    base_ca: str | None = None
+    try:
+        import certifi  # noqa: PLC0415
+        base_ca = certifi.where()
+    except Exception:
+        base_ca = None
+    if not base_ca:
+        for cand in (
+            "/etc/ssl/cert.pem",
+            "/etc/ssl/certs/ca-certificates.crt",
+            "/opt/homebrew/etc/openssl@3/cert.pem",
+            "/usr/local/etc/openssl@3/cert.pem",
+        ):
+            if os.path.exists(cand):
+                base_ca = cand
+                break
+    ctx = ssl.create_default_context(cafile=base_ca) if base_ca else ssl.create_default_context()
+    extra = os.environ.get("SSL_CERT_FILE") or os.environ.get("REQUESTS_CA_BUNDLE")
+    if extra and os.path.exists(extra) and extra != base_ca:
+        try:
+            ctx.load_verify_locations(cafile=extra)
+        except Exception:
+            pass
+    return ctx
+
+
+class SimpleWsClient:
+    """Minimal asyncio TLS WebSocket client using Python stdlib only (supports HTTPS_PROXY CONNECT)."""
+
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.reader = reader
+        self.writer = writer
+        self.closed = False
+        self._write_lock = asyncio.Lock()
+
+    @classmethod
+    async def connect(cls, ws_url: str, headers: dict[str, str] | None = None) -> "SimpleWsClient":
+        parsed = urllib.parse.urlparse(ws_url)
+        use_tls = parsed.scheme == "wss"
+        host = parsed.hostname or ""
+        port = parsed.port or (443 if use_tls else 80)
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+
+        ssl_ctx = build_ssl_context() if use_tls else None
+        proxy_url = (
+            os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+            if use_tls
+            else os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy")
+        )
+        if proxy_url and host not in ("127.0.0.1", "localhost", "::1"):
+            pp = urllib.parse.urlparse(proxy_url)
+            reader, writer = await asyncio.open_connection(pp.hostname or "127.0.0.1", pp.port or 8080)
+            writer.write(f"CONNECT {host}:{port} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode("ascii"))
+            await writer.drain()
+            p_status = (await reader.readline()).decode("utf-8", errors="replace").strip()
+            if " 200 " not in p_status:
+                writer.close()
+                raise RuntimeError(f"Proxy CONNECT failed: {p_status}")
+            while True:
+                line = await reader.readline()
+                if not line or line in (b"\r\n", b"\n"):
+                    break
+            if use_tls and ssl_ctx is not None:
+                await writer.start_tls(ssl_ctx, server_hostname=host)
+        else:
+            reader, writer = await asyncio.open_connection(
+                host, port, ssl=ssl_ctx, server_hostname=host if use_tls else None
+            )
+
+        key = base64.b64encode(os.urandom(16)).decode("ascii")
+        req_lines = [
+            f"GET {path} HTTP/1.1",
+            f"Host: {host}",
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            f"Sec-WebSocket-Key: {key}",
+            "Sec-WebSocket-Version: 13",
+            "User-Agent: hiram-remote-cli/1.0",
+        ]
+        for k, v in (headers or {}).items():
+            req_lines.append(f"{k}: {v}")
+        req_lines.append("")
+        req_lines.append("")
+        writer.write("\r\n".join(req_lines).encode("utf-8"))
+        await writer.drain()
+
+        status_line = (await reader.readline()).decode("utf-8", errors="replace").strip()
+        if " 101 " not in status_line:
+            body_preview = ""
+            try:
+                while True:
+                    line = await asyncio.wait_for(reader.readline(), timeout=2.0)
+                    if not line or line in (b"\r\n", b"\n"):
+                        break
+                extra = await asyncio.wait_for(reader.read(512), timeout=1.0)
+                body_preview = extra.decode("utf-8", errors="replace").strip()
+            except Exception:
+                pass
+            writer.close()
+            raise RuntimeError(f"WebSocket handshake failed: {status_line} {body_preview}")
+
+        while True:
+            line = await reader.readline()
+            if not line or line in (b"\r\n", b"\n"):
+                break
+        return cls(reader, writer)
+
+    async def _send_frame(self, opcode: int, payload: bytes) -> None:
+        if self.closed:
+            return
+        mask_key = os.urandom(4)
+        length = len(payload)
+        header = bytearray([0x80 | (opcode & 0x0F)])
+        if length < 126:
+            header.append(0x80 | length)
+        elif length < 65536:
+            header.append(0x80 | 126)
+            header.extend(struct.pack("!H", length))
+        else:
+            header.append(0x80 | 127)
+            header.extend(struct.pack("!Q", length))
+        header.extend(mask_key)
+        masked = bytes(b ^ mask_key[i & 3] for i, b in enumerate(payload))
+        async with self._write_lock:
+            self.writer.write(bytes(header) + masked)
+            await self.writer.drain()
+
+    async def send_text(self, text: str) -> None:
+        await self._send_frame(0x1, text.encode("utf-8"))
+
+    async def send_binary(self, data: bytes) -> None:
+        await self._send_frame(0x2, data)
+
+    async def recv(self) -> str | bytes | None:
+        chunks: list[bytes] = []
+        frag_opcode = 0
+        while True:
+            hdr = await self.reader.readexactly(2)
+            fin = bool(hdr[0] & 0x80)
+            opcode = hdr[0] & 0x0F
+            masked = bool(hdr[1] & 0x80)
+            length = hdr[1] & 0x7F
+            if length == 126:
+                length = struct.unpack("!H", await self.reader.readexactly(2))[0]
+            elif length == 127:
+                length = struct.unpack("!Q", await self.reader.readexactly(8))[0]
+            mask_key = await self.reader.readexactly(4) if masked else b""
+            data = await self.reader.readexactly(length) if length else b""
+            if masked:
+                data = bytes(b ^ mask_key[i & 3] for i, b in enumerate(data))
+
+            if opcode == 0x8:  # Close
+                self.closed = True
+                return None
+            if opcode == 0x9:  # Ping
+                await self._send_frame(0xA, data)
+                continue
+            if opcode == 0xA:  # Pong
+                continue
+
+            if opcode != 0x0:
+                frag_opcode = opcode
+                chunks = [data]
+            else:
+                chunks.append(data)
+
+            if fin:
+                full = b"".join(chunks)
+                return full.decode("utf-8", errors="replace") if frag_opcode == 0x1 else full
+
+    async def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            try:
+                await self._send_frame(0x8, b"")
+            except Exception:
+                pass
+        try:
+            self.writer.close()
+        except Exception:
+            pass
+
+
+# ==================== RADIO ADAPTER (REAL USB OR DEMO) ====================
+
+def parse_kv_line(line: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for m in re.finditer(r'([A-Za-z0-9_]+)=(?:"([^"]*)"|(\S+))', line):
+        out[m.group(1)] = m.group(2) if m.group(2) is not None else m.group(3)
+    return out
+
+
+def fft_radix2_mag_db(samples: list[int]) -> bytes:
+    """Pure-Python 1024-point Hann-windowed radix-2 FFT -> 386-byte waterfall row (350–2600 Hz @ 12 kHz)."""
+    n = 1024
+    if len(samples) < n:
+        samples = samples + [0] * (n - len(samples))
+    # Bit-reversal permutation + Hann window
+    x = [0j] * n
+    bits = 10
+    for i in range(n):
+        j = int(f"{i:0{bits}b}"[::-1], 2)
+        w = 0.5 * (1.0 - math.cos(2.0 * math.pi * i / (n - 1)))
+        x[j] = complex((samples[i] / 32768.0) * w, 0.0)
+    size = 2
+    while size <= n:
+        half = size // 2
+        ang = -2.0 * math.pi / size
+        wlen = complex(math.cos(ang), math.sin(ang))
+        for start in range(0, n, size):
+            w = 1.0 + 0j
+            for k in range(half):
+                u = x[start + k]
+                v = x[start + k + half] * w
+                x[start + k] = u + v
+                x[start + k + half] = u - v
+                w *= wlen
+        size <<= 1
+    # Map 350..2600 Hz at 12 kHz (bins 30..222) onto 384 display bins
+    b_start = 30.0
+    b_span = 192.0
+    out = bytearray(WF_BINS)
+    norm = 1.0 / (n * 0.25)
+    for i in range(WF_BINS):
+        pos = b_start + (i / (WF_BINS - 1)) * b_span
+        k0 = int(pos)
+        frac = pos - k0
+        m0 = abs(x[k0]) * norm
+        m1 = abs(x[min(k0 + 1, n // 2 - 1)]) * norm
+        mag = m0 * (1.0 - frac) + m1 * frac
+        db = 20.0 * math.log10(max(mag, 1e-6))
+        out[i] = max(0, min(255, int(round((db + 120.0) * (255.0 / 120.0)))))
+    return bytes([WATERFALL_FRAME_TYPE, 0]) + bytes(out)
+
+
+class RadioBackend:
+    """Thread-safe wrapper around Ferrite Link (`tools/ferrite_link.py`) or offline `--demo` mode."""
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.demo = bool(args.demo)
+        self.rx_only = bool(args.rx_only)
+        self.flea_only = bool(args.flea_only) and not self.rx_only
+        self.allow_tx = (not self.rx_only) and (not self.flea_only)
+        self.station_name = args.name or ("Demo RT-950 Pro" if self.demo else "RT-950 Pro")
+        self.radio: Any = None
+        self.link: Any = None
+        self.fl: Any = None
+        self.io_lock = threading.Lock()
+        self.port_desc = "DEMO" if self.demo else args.port
+        self.audio_enabled = False
+        self.audio_stream_active = False
+        self.audio_renew_at = 0.0
+        self.pcm_accum: list[int] = []
+        self.demo_mode = "SSB"
+        self.demo_freq_hz = 28_400_000
+        self.demo_t0 = time.monotonic()
+        self.demo_wspr_drift = 0
+
+    def connect(self) -> None:
+        if self.demo:
+            return
+        import ferrite_link as fl  # noqa: PLC0415
+
+        self.fl = fl
+        resolved = fl.resolve_port(None if self.args.port == "auto" else self.args.port)
+        self.port_desc = resolved
+        self.radio = fl.Radio(resolved, pin=self.args.radio_pin, name=b"hiram_remote")
+        self.link = self.radio.link
+        if self.args.audio and getattr(self.link.p, "ser", None) is not None:
+            try:
+                self.link.ok(fl.BAUD, struct.pack("<I", 230_400))
+                time.sleep(0.05)
+                self.link.p.baud(230_400)
+                self.link.hello(b"hiram_remote")
+                self.link.ok(fl.AUDIO, b"\x01")
+                self.audio_stream_active = True
+                self.audio_renew_at = time.monotonic()
+            except Exception as exc:
+                print(f"[audio] Could not start 230400 USB audio stream ({exc}); continuing without live audio.", file=sys.stderr)
+
+    def close(self) -> None:
+        if self.radio is not None:
+            with self.io_lock:
+                if self.audio_stream_active and self.fl is not None:
+                    try:
+                        self.link.ok(self.fl.AUDIO, b"\x00")
+                        if getattr(self.link.p, "ser", None) is not None:
+                            self.link.ok(self.fl.BAUD, struct.pack("<I", 115_200))
+                            time.sleep(0.05)
+                            self.link.p.baud(115_200)
+                    except Exception:
+                        pass
+                try:
+                    self.radio.close()
+                except Exception:
+                    pass
+            self.radio = None
+            self.link = None
+
+    def drain_audio_frames(self) -> tuple[list[bytes], list[bytes]]:
+        """Drain live USB µ-law audio blocks -> (audio_ws_frames, waterfall_ws_frames)."""
+        if self.demo or not self.audio_stream_active or self.link is None or self.fl is None:
+            return [], []
+        audio_frames: list[bytes] = []
+        wf_frames: list[bytes] = []
+        with self.io_lock:
+            now = time.monotonic()
+            if now - self.audio_renew_at >= 3.0:
+                try:
+                    self.link.send(self.fl.AUDIO, b"\x01")
+                    self.audio_renew_at = now
+                except Exception:
+                    pass
+            try:
+                self.link.answers()
+            except Exception:
+                return [], []
+            while self.link.audio:
+                pkt = self.link.audio.pop(0)
+                if len(pkt) <= 4:
+                    continue
+                samples = self.fl.ulaw_decode(pkt[4:])
+                if self.audio_enabled and samples:
+                    pcm = struct.pack(f"<{len(samples)}h", *samples)
+                    audio_frames.append(bytes([AUDIO_FRAME_TYPE, 0]) + pcm)
+                self.pcm_accum.extend(samples)
+                while len(self.pcm_accum) >= 1024:
+                    blk = self.pcm_accum[:1024]
+                    del self.pcm_accum[:512]
+                    wf_frames.append(fft_radix2_mag_db(blk))
+        return audio_frames, wf_frames
+
+    def read_cal(self) -> dict[str, Any]:
+        if self.demo:
+            t = time.monotonic() - self.demo_t0
+            return {
+                "slope_hz_lsb": 0.3612,
+                "tone_hz": 1000.0 + 0.18 * math.sin(t * 0.25),
+                "wspr_drift": self.demo_wspr_drift,
+            }
+        try:
+            with self.io_lock:
+                ans = self.link.ok(PHASED_IQ, bytes([11]))
+            if len(ans) >= 6:
+                slope_1e4, tone_dhz, wspr_drift = struct.unpack("<HHh", ans[:6])
+                return {
+                    "slope_hz_lsb": slope_1e4 / 10_000.0,
+                    "tone_hz": tone_dhz / 10.0,
+                    "wspr_drift": wspr_drift,
+                }
+        except Exception:
+            pass
+        return {}
+
+    def poll_state(self) -> dict[str, Any]:
+        cal = self.read_cal()
+        if self.demo:
+            t = time.monotonic() - self.demo_t0
+            df = 0.18 * math.sin(t * 0.25)
+            return {
+                "type": "state",
+                "station_name": self.station_name,
+                "call": self.args.call or "NQ6N",
+                "grid": self.args.grid or "CM87",
+                "allow_tx": self.allow_tx,
+                "flea_only": self.flea_only,
+                "mode": self.demo_mode,
+                "screen_id": self.demo_mode,
+                "freq_hz": self.demo_freq_hz,
+                "status_line": f"DEMO · {self.demo_mode} · {self.demo_freq_hz / 1e6:.6f} MHz",
+                "ui_lines": [
+                    f"Mode      : {self.demo_mode}",
+                    f"Dial      : {self.demo_freq_hz / 1e6:.6f} MHz",
+                    f"TX Policy : {'TX ARMED' if self.allow_tx else ('FLEA 0V' if self.flea_only else 'RX ONLY')}",
+                    f"REG_40    : {cal['slope_hz_lsb']:.4f} Hz/LSB",
+                    f"ToneCal   : {cal['tone_hz']:.2f} Hz",
+                ],
+                "ssb": {"sb": "USB", "bw": 2, "cessb": 1, "pwr": 0, "mic": 10, "gate": 10, "tx": 0},
+                "cw": {"wpm": 20, "rx_wpm": 18, "tune": 0, "prac": 0, "tx": 0},
+                "rad950": {"page": "FT8", "clk": "gps", "utc": 1, "ssb": 1, "rx": 4, "saved": 12, "tx": 0},
+                "iono": {"tone_hz": cal["tone_hz"], "df_hz": df},
+                "sat": {"state": "ready", "passes": 3, "name": "RS-44", "down": "145.965", "up": "435.640", "trim": 0},
+                "phased": {"on": 0, "bt": 0, "rate": 1000, "pkts": int(t * 50), "ref": 1, "rms": 420},
+                "rfi": {"state": "scan", "khz": 14074, "rssi": -92, "pk": -78, "flr": -105},
+                "cal": cal,
+            }
+
+        # Real USB radio: query structured UI readback + compact status
+        raw_lines: list[str] = []
+        screen_id = "Unknown"
+        status_line = ""
+        toast = ""
+        freq_hz = 0
+        call = self.args.call or ""
+        grid = self.args.grid or ""
+        state: dict[str, Any] = {
+            "type": "state",
+            "station_name": self.station_name,
+            "allow_tx": self.allow_tx,
+            "flea_only": self.flea_only,
+            "cal": cal,
+        }
+        try:
+            with self.io_lock:
+                ui_text = self.radio.ui_text()
+            for line in ui_text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                raw_lines.append(line)
+                kv = parse_kv_line(line)
+                if line.startswith("scr "):
+                    screen_id = line.split()[1].strip('"')
+                elif line.startswith("st "):
+                    status_line = line
+                elif line.startswith("toast "):
+                    toast = line[6:].strip('"')
+                elif line.startswith("rtssb "):
+                    freq_hz = int(kv.get("freq10", "0")) * 10
+                    state["ssb"] = {
+                        "sb": kv.get("sb", "USB"),
+                        "bw": int(kv.get("bw", "0")),
+                        "cessb": int(kv.get("cessb", "0")),
+                        "pwr": int(kv.get("pwr", "0")),
+                        "mic": int(kv.get("mic", "0")),
+                        "gate": int(kv.get("gate", "0")),
+                        "tx": int(kv.get("tx", "0")),
+                        "atten": int(kv.get("atten", "0")),
+                        "notch": int(kv.get("notch", "0")),
+                        "notch_hz": int(kv.get("notch_hz", "0")),
+                        "corr": int(kv.get("corr", "0")),
+                    }
+                elif line.startswith("rtcw "):
+                    freq_hz = int(kv.get("freq10", "0")) * 10
+                    state["cw"] = {
+                        "wpm": int(kv.get("wpm", "20")),
+                        "rx_wpm": int(kv.get("rx_wpm", "0")),
+                        "tune": int(kv.get("tune", "0")),
+                        "err": int(kv.get("err", kv.get("tune", "0"))),
+                        "pitch": int(kv.get("pitch", "700")),
+                        "atten": int(kv.get("atten", "0")),
+                        "rxdsp": int(kv.get("rxdsp", "0")),
+                        "notch": int(kv.get("notch", "0")),
+                        "corr": int(kv.get("corr", "0")),
+                        "skim_on": int(kv.get("skim", "1")),
+                        "prac": int(kv.get("prac", "0")),
+                        "tx": int(kv.get("tx", "0")),
+                        "rx_text": "",
+                        "skim": [],
+                    }
+                elif line.startswith("rx text=") and "cw" in state:
+                    state["cw"]["rx_text"] = line.split('text="', 1)[1].rstrip('"') if 'text="' in line else ""
+                elif line.startswith("skim ") and "cw" in state:
+                    hz_v = int(kv.get("hz", "0"))
+                    txt_v = line.split('text="', 1)[1].rstrip('"') if 'text="' in line else ""
+                    state["cw"]["skim"].append({"hz": hz_v, "text": txt_v})
+                elif line.startswith("rad950 "):
+                    parts = line.split()
+                    page = parts[1] if len(parts) > 1 else "Operate"
+                    if "dial" in kv and kv["dial"].isdigit():
+                        freq_hz = int(kv["dial"])
+                    if kv.get("call") and kv["call"] != "-":
+                        call = kv["call"]
+                    state["rad950"] = {
+                        "page": page,
+                        "clk": kv.get("clk", "none"),
+                        "utc": int(kv.get("utc", "0")),
+                        "ssb": int(kv.get("ssb", "0")),
+                        "rx": int(kv.get("rx", "0")),
+                        "saved": int(kv.get("saved", "0")),
+                        "tx": int(kv.get("tx", "0")),
+                    }
+                elif line.startswith("phased "):
+                    state["phased"] = {
+                        "on": int(kv.get("on", "0")),
+                        "bt": int(kv.get("bt", "0")),
+                        "rate": int(kv.get("rate", "0")),
+                        "pkts": int(kv.get("pkts", "0")),
+                        "ref": int(kv.get("ref", "0")),
+                        "rms": int(kv.get("rms", "0")),
+                    }
+                elif line.startswith("rfi "):
+                    khz = int(kv.get("khz", "0"))
+                    freq_hz = khz * 1000
+                    state["rfi"] = {
+                        "state": kv.get("state", "scan"),
+                        "khz": khz,
+                        "rssi": int(kv.get("rssi", "0")),
+                        "pk": int(kv.get("pk", "0")),
+                        "flr": int(kv.get("flr", "0")),
+                    }
+                elif line.startswith("sat "):
+                    state.setdefault("sat", {}).update({
+                        "state": kv.get("state", ""),
+                        "passes": int(kv.get("passes", "0")),
+                    })
+                elif line.startswith("pass "):
+                    m_name = re.match(r'^pass\s+"([^"]*)"', line)
+                    state.setdefault("sat", {}).update({
+                        "name": m_name.group(1) if m_name else "",
+                        "down": kv.get("down", ""),
+                        "up": kv.get("up", ""),
+                        "trim": int(kv.get("trim", "0")),
+                    })
+        except Exception as exc:
+            raw_lines.append(f"UI read warning: {exc}")
+
+        if cal and "tone_hz" in cal:
+            state["iono"] = {
+                "tone_hz": cal["tone_hz"],
+                "df_hz": round(cal["tone_hz"] - 1000.0, 3),
+            }
+
+        state["call"] = call
+        state["grid"] = grid
+        state["mode"] = screen_id
+        state["screen_id"] = screen_id
+        state["freq_hz"] = freq_hz
+        state["status_line"] = status_line
+        state["ui_lines"] = raw_lines[:16]
+        if toast:
+            state["toast"] = toast
+        return state
+
+    def demo_waterfall_frame(self) -> bytes:
+        t = time.monotonic() - self.demo_t0
+        bins = bytearray(WF_BINS)
+        c1 = int(192 + 50 * math.sin(t * 0.4))
+        c2 = int(110 + 18 * math.cos(t * 0.9))
+        for i in range(WF_BINS):
+            noise = 42 + int(16 * math.sin(i * 0.7 + t * 7.3)) + (secrets.randbelow(14))
+            sig1 = int(155 * math.exp(-((i - c1) ** 2) / 14.0))
+            sig2 = int(110 * math.exp(-((i - c2) ** 2) / 9.0))
+            bins[i] = max(0, min(255, noise + sig1 + sig2))
+        return bytes([WATERFALL_FRAME_TYPE, 0]) + bytes(bins)
+
+    def execute_cmd(self, msg: dict[str, Any]) -> dict[str, Any]:
+        with self.io_lock:
+            return self._execute_cmd_locked(msg)
+
+    def _execute_cmd_locked(self, msg: dict[str, Any]) -> dict[str, Any]:
+        cmd = str(msg.get("cmd") or "")
+
+        # Emergency halt is ALWAYS allowed
+        if cmd == "halt_tx":
+            if not self.demo:
+                try:
+                    self.link.ok(PHASED_IQ, bytes([9, 0]))
+                except Exception:
+                    pass
+                try:
+                    self.radio.press("0")
+                except Exception:
+                    pass
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": "TX halted."}
+
+        if cmd == "audio_enable":
+            self.audio_enabled = bool(msg.get("enabled"))
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Audio {'enabled' if self.audio_enabled else 'muted'}."}
+
+        if cmd == "refresh":
+            return {"type": "ack", "ok": True, "cmd": cmd}
+
+        if cmd == "switch_mode":
+            mode = str(msg.get("mode") or "hub").lower()
+            if self.demo:
+                self.demo_mode = mode.upper()
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Switched to {self.demo_mode}"}
+            # Press BACK twice to land cleanly on HiramHub, then press target Hub key
+            self.radio.press("BACK")
+            time.sleep(0.18)
+            self.radio.press("BACK")
+            time.sleep(0.18)
+            if mode != "hub":
+                key = HUB_KEYS.get(mode)
+                if not key:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unknown Hiram mode: {mode}"}
+                self.radio.press(key)
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Opened {mode.upper()} on radio"}
+
+        if cmd in ("key", "tx_key"):
+            if cmd == "tx_key" and not self.allow_tx and not self.flea_only:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "TX disabled (RX-only mode)."}
+            key_spec = str(msg.get("key") or "").strip()
+            if not key_spec:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Missing key"}
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Key {key_spec}"}
+            if ":" in key_spec:
+                name, action = key_spec.split(":", 1)
+                self.radio.press(name, long=(action == "long"))
+            else:
+                self.radio.press(key_spec)
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Sent key {key_spec}"}
+
+        if cmd == "knob":
+            steps = max(-50, min(50, int(msg.get("steps") or 0)))
+            if self.demo:
+                self.demo_freq_hz += steps * 1000
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Knob {steps:+d}"}
+            self.radio.knob(steps)
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Knob {steps:+d}"}
+
+        if cmd == "self_cal":
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Self-Cal complete (0.3612 Hz/LSB)"}
+            # Key 9 in RTSSB, key 8 on digital/weak-signal screens
+            ui_txt = self.radio.ui_text()
+            key = "9" if "rtssb " in ui_txt else "8"
+            self.radio.press(key)
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Triggered 1.5 s PA-off Self-Cal (key {key})"}
+
+        if cmd == "wspr_drift":
+            drift = max(-2000, min(2000, int(msg.get("drift_mhz_min") or 0)))
+            if self.demo:
+                self.demo_wspr_drift = drift
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"WSPR drift set to {drift:+d} mHz/min"}
+            self.link.ok(PHASED_IQ, struct.pack("<Bh", 11, drift))
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": f"WSPR drift set to {drift:+d} mHz/min"}
+
+        if cmd == "hf_prealign":
+            freq = int(msg.get("freq") or 0)
+            if not (18_000_000 <= freq <= 30_000_000):
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "HF Pre-Align freq must be 18–30 MHz"}
+            if not self.demo:
+                self.link.ok(PHASED_IQ, struct.pack("<BI", 10, freq))
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": f"HF Pre-Align pulse at {freq / 1e6:.6f} MHz"}
+
+        if cmd == "aux_tx":
+            if not self.allow_tx and not self.flea_only:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Remote TX disabled. Restart CLI with --flea-only or --allow-tx."}
+            mode_name = str(msg.get("mode") or "").lower()
+            if mode_name not in AUX_MODES:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unknown aux mode: {mode_name}"}
+            freq = int(msg.get("freq") or 0)
+            if not (18_000_000 <= freq <= 520_000_000):
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "TX frequency must be 18–520 MHz"}
+            flea = True if self.flea_only else bool(msg.get("flea", True))
+            power = 0 if flea else max(0, min(2, int(msg.get("power") or 0)))
+            text = str(msg.get("text") or "").encode("ascii", errors="ignore")[:48]
+            param = max(0, min(255, int(msg.get("param") or 0)))
+            profile = max(0, min(2, int(msg.get("profile") or 0)))
+            if self.demo:
+                self.demo_freq_hz = freq
+                return {
+                    "type": "ack",
+                    "ok": True,
+                    "cmd": cmd,
+                    "message": f"[DEMO] TX {mode_name.upper()} @ {freq / 1e6:.6f} MHz ({'Flea 0V' if flea else f'Pwr {power}'})",
+                }
+            mode_id = AUX_MODES[mode_name]
+            pf = (power & 3) | (0x80 if flea else 0)
+            m0 = 0 if mode_id == 6 else (128 if mode_id == 5 else (30 if mode_id == 7 else (20 if mode_id in (8, 9) else 10)))
+            if mode_id == 6:
+                payload_text = bytes([0, 10, 10, 0, 4])
+            else:
+                payload_text = text
+            sub = profile if mode_id == 5 else (1 if mode_name == "iscat-b" else (1 if mode_name == "jt4f" else (2 if mode_name == "jt4g" else param)))
+            pkt = struct.pack("<BBIBBB", 9, mode_id, freq, pf, m0 & 0xFF, sub & 0xFF) + payload_text
+            self.link.ok(PHASED_IQ, pkt)
+            return {
+                "type": "ack",
+                "ok": True,
+                "cmd": cmd,
+                "message": f"TX {mode_name.upper()} @ {freq / 1e6:.6f} MHz ({'Flea 0V' if flea else f'Pwr {power}'})",
+            }
+
+        return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unhandled command: {cmd}"}
+
+
+# ==================== MAIN ASYNC RELAY LOOP ====================
+
+async def run_bridge(args: argparse.Namespace) -> None:
+    session_id = args.session or str(uuid.uuid4())
+    pin = args.pin or f"{secrets.randbelow(1_000_000):06d}"
+    station_secret = secrets.token_hex(24)
+    pin_salt = secrets.token_hex(12)
+    pin_hash = hashlib.sha256(f"{pin_salt}:{pin}".encode("utf-8")).hexdigest()
+
+    base_url = args.url.rstrip("/")
+    ws_base = base_url.replace("https://", "wss://", 1).replace("http://", "ws://", 1)
+    public_url = f"{base_url}/remote/{session_id}"
+
+    backend = RadioBackend(args)
+    backend.connect()
+
+    tx_policy = "TX ARMED (RF LIVE)" if backend.allow_tx else ("FLEA 0V ONLY (DAC2=0V)" if backend.flea_only else "RX-ONLY")
+    print("=" * 68)
+    print("  Hiram Web Remote Bridge")
+    print("=" * 68)
+    print(f"  URL       : {public_url}")
+    print(f"  PIN       : {pin}")
+    print(f"  Station   : {backend.station_name} ({backend.port_desc})")
+    print(f"  TX Policy : {tx_policy}")
+    print("=" * 68)
+    sys.stdout.flush()
+
+    qs = urllib.parse.urlencode({
+        "name": backend.station_name,
+        "call": args.call or "",
+        "grid": args.grid or "",
+        "allow_tx": "1" if backend.allow_tx else "0",
+        "flea_only": "1" if backend.flea_only else "0",
+    })
+    ws_url = f"{ws_base}/api/remote/{session_id}/station?{qs}"
+    headers = {
+        "X-Station-Secret": station_secret,
+        "X-Pin-Salt": pin_salt,
+        "X-Pin-Hash": pin_hash,
+    }
+
+    backoff = 1.5
+    try:
+        while True:
+            ws: SimpleWsClient | None = None
+            try:
+                ws = await SimpleWsClient.connect(ws_url, headers=headers)
+                backoff = 1.5
+                print(f"[{time.strftime('%H:%M:%S')}] Connected to {base_url} relay.")
+                sys.stdout.flush()
+
+                stop_evt = asyncio.Event()
+
+                async def poll_loop() -> None:
+                    while not stop_evt.is_set() and ws and not ws.closed:
+                        try:
+                            st = await asyncio.to_thread(backend.poll_state)
+                            await ws.send_text(json.dumps(st))
+                        except Exception as exc:
+                            print(f"[poll] {exc}", file=sys.stderr)
+                            stop_evt.set()
+                            break
+                        await asyncio.sleep(args.poll_interval)
+
+                async def wf_loop() -> None:
+                    while not stop_evt.is_set() and ws and not ws.closed:
+                        try:
+                            if backend.demo:
+                                await ws.send_binary(backend.demo_waterfall_frame())
+                                await asyncio.sleep(0.12)
+                            elif backend.audio_stream_active:
+                                a_frames, w_frames = await asyncio.to_thread(backend.drain_audio_frames)
+                                for af in a_frames:
+                                    await ws.send_binary(af)
+                                for wf in w_frames:
+                                    await ws.send_binary(wf)
+                                await asyncio.sleep(0.03)
+                            else:
+                                await asyncio.sleep(0.5)
+                        except Exception:
+                            stop_evt.set()
+                            break
+
+                async def ping_loop() -> None:
+                    while not stop_evt.is_set() and ws and not ws.closed:
+                        await asyncio.sleep(20)
+                        try:
+                            await ws.send_text(json.dumps({"type": "ping"}))
+                        except Exception:
+                            stop_evt.set()
+                            break
+
+                async def recv_loop() -> None:
+                    while not stop_evt.is_set() and ws and not ws.closed:
+                        msg = await ws.recv()
+                        if msg is None:
+                            stop_evt.set()
+                            break
+                        if not isinstance(msg, str):
+                            continue
+                        try:
+                            data = json.loads(msg)
+                        except Exception:
+                            continue
+                        mtype = data.get("type")
+                        if mtype == "cmd":
+                            ack = await asyncio.to_thread(backend.execute_cmd, data)
+                            await ws.send_text(json.dumps(ack))
+                            # Immediately push fresh state after command
+                            st = await asyncio.to_thread(backend.poll_state)
+                            await ws.send_text(json.dumps(st))
+                        elif mtype == "clients":
+                            print(f"[{time.strftime('%H:%M:%S')}] Connected web browsers: {data.get('count', 0)}")
+                            sys.stdout.flush()
+
+                tasks = [
+                    asyncio.create_task(poll_loop()),
+                    asyncio.create_task(wf_loop()),
+                    asyncio.create_task(ping_loop()),
+                    asyncio.create_task(recv_loop()),
+                ]
+                done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                stop_evt.set()
+                for t in pending:
+                    t.cancel()
+                for t in done:
+                    try:
+                        t.result()
+                    except Exception:
+                        pass
+            except KeyboardInterrupt:
+                raise
+            except Exception as exc:
+                print(f"[{time.strftime('%H:%M:%S')}] Relay disconnected ({exc}); reconnecting in {backoff:.1f}s...", file=sys.stderr)
+            finally:
+                if ws is not None:
+                    await ws.close()
+            await asyncio.sleep(backoff)
+            backoff = min(15.0, backoff * 1.5)
+    finally:
+        backend.close()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Hiram Web Remote USB-to-Internet Bridge CLI")
+    ap.add_argument("--port", default="auto", help="Radio serial port (/dev/cu.usbserial-..., tcp:HOST:PORT, ble:..., or auto)")
+    ap.add_argument("--radio-pin", default=None, help="Optional BLE PIN if connecting over Bluetooth")
+    ap.add_argument("--url", default="https://hiramfirmware.org", help="Relay base URL (default: https://hiramfirmware.org)")
+    ap.add_argument("--session", default="", help="Optional fixed session UUID (default: random UUIDv4)")
+    ap.add_argument("--pin", default="", help="Optional fixed access PIN (default: random 6-digit PIN)")
+    ap.add_argument("--name", default="", help="Station display name")
+    ap.add_argument("--call", default="", help="Optional callsign override")
+    ap.add_argument("--grid", default="", help="Optional 4-char Maidenhead grid override")
+    ap.add_argument("--rx-only", action="store_true", help="Disable all remote transmit commands (monitoring only)")
+    ap.add_argument("--flea-only", action="store_true", help="Cap remote TX at Flea 0V (DAC2=0V, zero external PA drive)")
+    ap.add_argument("--allow-tx", action="store_true", help="(Default) Allow remote RF transmission (requires antenna or 50-ohm dummy load)")
+    ap.add_argument("--audio", action="store_true", help="Enable USB receive audio streaming when requested by browser")
+    ap.add_argument("--poll-interval", type=float, default=0.75, help="Radio UI poll interval in seconds (default: 0.75)")
+    ap.add_argument("--demo", action="store_true", help="Run in simulated offline demo mode without a physical radio")
+    args = ap.parse_args()
+
+    try:
+        asyncio.run(run_bridge(args))
+    except KeyboardInterrupt:
+        print("\nStopped Hiram Web Remote Bridge.")
+
+
+if __name__ == "__main__":
+    main()

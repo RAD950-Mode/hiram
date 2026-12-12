@@ -12,8 +12,8 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 
 | Key | Screen / Mode | Highlights |
 |---|---|---|
-| **`1`** | **RTSSB Voice** | Purpose-built HF/VHF/UHF SSB transceiver (VFO knob, passband panafall, W9GR CESSB+ Polar SSB PTT) |
-| **`2`** | **RTCW Morse** | Purpose-built CW transceiver (500 Hz–4 kHz panafall, iambic keyer, 24-bin CW Skimmer) |
+| **`1`** | **SSB Voice** | Purpose-built HF/VHF/UHF SSB transceiver (chuff-free sliding BFO, Auto-Notch, RF Atten, W9GR CESSB+ Polar SSB PTT) |
+| **`2`** | **CW Morse** | Purpose-built CW transceiver (sharp 500 Hz skirt, 52-ch FFT CW Skimmer, parabolic Spot & QSY, CW APF, iambic keyer) |
 | **`3`** | **FT8 Digital** | 15 s 8-GFSK weak-signal QSOs on 17m–10m & 6m/2m/70cm (Dual-BK4829 BFO) |
 | **`4`** | **JS8Call** | Off-grid 15 s HF messaging & unattended gateway chat |
 | **`5`** | **WSPR Beacon** | 2-minute (`2min HF`) 100–200 mW global propagation beacon & Fano DX spotter + PA drift pre-comp |
@@ -26,7 +26,7 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 | **`#`** | **RAD950** | 10 s / 60 s weak-signal chat, worked-grid world map, QSO log & Setup/Cal |
 | **`V/M`** | **RFI Hunter** | HF/VHF noise floor sweep & harmonic foxhunt |
 
-> **Safe PTT on Hiram Hub:** Pressing PTT on the Hub screen never keys FM accidentally — it prompts you to press **`1`** for RTSSB or **`0`** for Standard Ferrite FM Home.
+> **Safe PTT on Hiram Hub:** Pressing PTT on the Hub screen never keys FM accidentally — it prompts you to press **`1`** for SSB or **`0`** for Standard Ferrite FM Home.
 
 ![Hiram Hub Startup Launcher](manual-images/hiram-hub.png)
 
@@ -36,8 +36,8 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 
 | Feature | Hub Key (or `MENU` Path) | Key Controls |
 |---|---|---|
-| **RTSSB Voice (Polar CESSB+ SSB)** | **`1`** *(or `MENU 0 3 12`)* | **Knob** VFO, `▲`/`▼` BW (`1.2–4.0 kHz`), `◄`/`►` RIT, `1` Band, `2` USB/LSB, `3` CESSB+, `4` AGC, `5` NR, `6` Power, `7` Mic, `8` Gate, `9` Self-Cal, `0` Step, **`MENU`** Settings, **Hold PTT** TX |
-| **RTCW Morse** | **`2`** *(or `MENU 0 3 9`)* | **Knob** VFO, `▲`/`▼` BW, `◄`/`►` Shift, `PF1`/`PF2` or K1 paddle, `V/M` Func/Mem |
+| **SSB Voice (Polar CESSB+ SSB)** | **`1`** *(or `MENU 0 3 12`)* | **Knob** chuff-free VFO, `▲`/`▼` BW (`1.2–4.0 kHz`), `◄`/`►` RIT, `1` Band, `2` USB/LSB, `3` CESSB+, `4` AGC, `5` NR, `6` Power, `7` Mic, `8` Gate, `9` Self-Cal, `0` Step, `#` Auto-Notch, **`MENU`** Settings, **Hold PTT** TX |
+| **CW Morse** | **`2`** *(or `MENU 0 3 9`)* | **Knob** chuff-free VFO, `▲`/`▼` BW, `◄`/`►` Shift, `7` Skim, `8` Spot, `9` QSY, `PF1`/`PF2` or K1 paddle, `V/M` Func/Mem |
 | **FT8 / JS8 / WSPR / RAD950** | **`3` / `4` / `5` / `#`** *(or `MENU 0 3 8`)* | `7` / `#`→*Cycle mode*, `8` Self-Cal, `1` CQ / Beacon, `OK` Answer, `*` Setup, `#` Menu |
 | **Scatter MS (MSK144 / ISCAT / JT4G / HSCW)** | **`6`** *(from Hiram Hub)* | `*` Cycle Mode (`MSK144`/`ISCAT-A`/`ISCAT-B`/`JT4G`/`JT4F`/`JT4A`/`HSCW`), `◄`/`►`/Knob Calling Band (`6m`/`2m`/`1.25m`/`70cm`/`10m`), `5` Even/Odd, `1` Arm CQ, **`PTT`** Instant Burst, `2` Stop, `0` Clear Pings, `3`/`SIDE1` Monitor, `8` 10m Self-Cal |
 | **Digital QSO (FT4 / BPSK31 / FM-Hell / RTTY / QRSS)** | **`7`** *(or `#` → Digital QSO)* | `▲`/`▼` select row (`Mode`/`Freq`/`Msg`/`Output`/`Monitor`), `◄`/`►` edit, **`PTT`** / **`OK`** / **`1`** Transmit, `2` Stop, `0` Clear RX, `3`/`SIDE1` Monitor, `8` HF Self-Cal |
@@ -51,10 +51,11 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 
 | Capability | Standalone On-Radio UX | Companion App / CLI |
 |---|---|---|
-| **RTSSB Voice (W9GR CESSB+ Polar SSB)** | **Full standalone transceiver (`1` on Hub)** — live panafall, VFO knob, passband/RIT/AGC/NR, CESSB+ toggle, mic/gate/power controls, 1-tap Self-Cal, physical PTT. | `aux_dig_tx.py --mode polar-mic` adds arbitrary frequency & `DAC1` internal loopback test. |
+| **SSB Voice (W9GR CESSB+ Polar SSB)** | **Full standalone transceiver (`1` on Hub)** — live panafall, chuff-free VFO knob, passband/RIT/AGC/NR/RF Atten/Auto-Notch (`#`), CESSB+ toggle, mic/gate/power controls, 1-tap Self-Cal, physical PTT. | `aux_dig_tx.py --mode polar-mic` adds arbitrary frequency & `DAC1` internal loopback test. |
+| **CW Morse + 52-ch FFT Skimmer** | **Full standalone transceiver (`2` on Hub)** — sharp 500 Hz skirt, 3-row horizontal Skimmer, parabolic `8:Spot`, `9:QSY`, CW APF & Auto-Notch, K1/PF iambic keyer, 9 memories, USB+BLE TS-480 CAT. | Works with any TS-480 logger over USB or Bluetooth. |
 | **FT8, JS8Call, WSPR, RAD950** | **Full standalone (`3`–`5`, `#` on Hub)** — dedicated panafall, activity list, band/mode switcher, auto-QSO, log, worked-grid map. | Optional USB/BLE logging. |
-| **Scatter MS (MSK144 / ISCAT / JT4G / HSCW)** | **Full standalone (`6` on Hub)** — 6m/2m/1.25m/70cm Dual-BK4829 BFO RX + 10m SI4732 RX + Class-C `REG_40` TX; live on-MCU **MSK144**, **ISCAT-A/B**, and **JT4G** Fano decoders + JT4F/A & HSCW TX. Works on **unpatched radios** at `>= 30 MHz`! | Also drivable via `AUX_DIG_TX` (`mode 7–10`) over USB. |
-| **Auto `REG_40` Slope & Offset Self-Cal** | **1-button standalone** (`9` in RTSSB, `8` in FT8/JS8/WSPR/Scatter/Digital QSO); PA-off, zero relay clicks, zero RF, persisted across all HF bands & reboots. | Also readable via `aux_dig_tx.py --status`. |
+| **Scatter MS (MSK144 / ISCAT / JT4G / HSCW)** | **Full standalone (`6` on Hub)** — 6m/2m/1.25m/70cm Dual-BK4829 BFO RX + 10m SI4732 RX + Class-C `REG_40` TX; live on-MCU **MSK144**, **ISCAT-A/B**, and **JT4G** Fano decoders + JT4F/A & HSCW TX. | Also drivable via `AUX_DIG_TX` (`mode 7–10`) over USB. |
+| **Auto `REG_40` Slope & Offset Self-Cal** | **1-button standalone** (`9` in SSB, `8` in FT8/JS8/WSPR/Scatter/Digital QSO); PA-off, zero relay clicks, zero RF, persisted with cross-band `rx_ppm` across all HF bands & reboots. | Also readable via `aux_dig_tx.py --status`. |
 | **Digital QSO (FT4 / BPSK31 / FM-Hell / RTTY / QRSS)** | **Full standalone RX+TX (`7` on Hub)** — live on-MCU **FT4** LDPC+OSD, **BPSK31** Varicode, **RTTY 45.45** ITA2, and **FM-Hell 105** live scrolling LCD ticker tape, plus preset TX messages using your callsign + grid. | `aux_dig_tx.py` supports arbitrary custom ASCII text and arbitrary frequencies. |
 | **Ionospheric Doppler / SID Monitor** | **Full standalone (`8` on Hub)** live strip-chart & F2 vertical velocity readout on WWV/WWVH/CHU. | `iono_doppler.py --on-radio` logs CSV history & plots on PC. |
 | **Linear SSB/CW & FM Satellites** | **Full standalone (`9` on Hub)** — SGP4 passes, BFO SSB/CW downlink, `*` toggles Linear `SSB` (CESSB+ Polar LSB uplink) vs `CW`, `±30 kHz` inverting VFO, glitch-free sub-Hz TX Doppler. | `sat_duplex.py` pairs 2 radios over USB for simultaneous full-duplex linear passes. |
@@ -75,9 +76,9 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 
 ### 4.2 Zero-RF Auto Self-Calibration (Carrier Offset + `REG_40` Slope)
 Every RT-950 Pro's SI4732 watch crystal and BK4829 deviation slope differ slightly. Before transmitting SSB, FT8, JS8, or WSPR on an HF band (17m–10m):
-1. Press **`9`** inside **RTSSB**, or press **`8`** (or `#` → *Self-Calibrate*) from any weak-signal Operate screen (`3`–`6`).
+1. Press **`9`** inside **SSB**, or press **`8`** (or `#` → *Self-Calibrate*) from any weak-signal Operate screen (`3`–`6`).
 2. In ~1.5 seconds, the radio keys the BK4829 internally at **`DAC2 = 0 V`** (zero external RF, no band-relay click) and measures internal PCB leakage into the SI4732 at `m = 0` and `m = 200`.
-3. It automatically calibrates both your **RX/TX frequency offset** (shown as `CAL -12Hz`) and your chip's exact **`REG_40` Hz/LSB slope** (e.g., `0.3584 Hz/LSB`), used across RTSSB, FT8, JS8, WSPR, FT4, and BPSK31.
+3. It automatically calibrates both your **cross-band `rx_ppm` crystal trim** (shown as `CAL -12Hz`) and your chip's exact **`REG_40` Hz/LSB slope** (e.g., `0.3584 Hz/LSB`), used across SSB, CW, FT8, JS8, WSPR, FT4, and BPSK31.
 
 ---
 
@@ -133,24 +134,26 @@ Powered by the RT-950 Pro's **100% constant-envelope `REG_40` TX** (full Class-C
 
 ---
 
-## 6. RTSSB — Purpose-Built HF/VHF/UHF SSB Transceiver (`1` on Hub)
+## 6. SSB — Purpose-Built HF/VHF/UHF SSB Transceiver (`1` on Hub)
 
-Modeled after **RTCW**, **RTSSB ("Radtel SSB")** turns the RT-950 Pro into a dedicated pocket SSB transceiver across **10 amateur bands** (`80m / 40m / 20m` RX-only via SI4732; **`17m / 15m / 12m / 10m`** TX+RX via SI4732 + Polar EER; **`6m / 2m / 70cm`** TX+RX via Dual-BK4829 Internal BFO + Polar EER):
+Modeled after **CW**, **SSB** turns the RT-950 Pro into a dedicated SSB transceiver across **10 amateur bands** (`80m / 40m / 20m` RX-only via SI4732; **`17m / 15m / 12m / 10m`** TX+RX via SI4732 + Polar EER; **`6m / 2m / 70cm`** TX+RX via adaptive Dual-BK4829 Internal BFO + Polar EER):
+- **Receive Engine:** Glitchless `±10 kHz` sliding-window SI4732 BFO tuning (zero mute/chuff across 1 kHz boundaries), dynamic cross-band `rx_ppm` crystal scaling, dual closed-loop anti-clip leveling + RF Hang-AGC (plus manual `6–36 dB` RF Atten), `+32 dB` Adaptive Auto-Notch heterodyne killer (`#`), and adaptive Dual-BK4829 BFO above 30 MHz.
 - **Live Voice Engine:** The idle BK4829 runs as a zero-RF microphone codec (`REG_30 = 0x0306`, hardware 300–3000 Hz voice filter + MIC AGC into `PA2`). The MCU runs a **6 kHz 15-tap Hilbert FIR + W9GR CESSB+** (soft-knee complex envelope compressor + 7-tap complex LPF + overshoot guard, adding `+2.1 dB` measured average talk power at equal PEP while maintaining `~19 dB` over-the-air opposite-sideband suppression and `33.5 dB` suppressed-carrier silence gate).
 - Instantaneous frequency drives `REG_40 (exp=7)` with 1st-order sigma-delta phase-error feedback and calibrated zero-beat carrier trim, while instantaneous envelope drives the Class-C PA bias (`DAC2`).
 
-| RTSSB Operate (10m USB RX + Panafall) | RTSSB Live CESSB+ Polar TX (PTT Held) | RTSSB Settings (`MENU`) |
+| SSB Operate (10m USB RX + Panafall + Auto-Notch) | SSB Live CESSB+ Polar TX (PTT Held) | SSB Settings (`MENU`) |
 |---|---|---|
-| ![RTSSB Operate Screen](manual-images/hiram-rtssb.png) | ![RTSSB Live TX Screen](manual-images/hiram-rtssb-tx.png) | ![RTSSB Settings Screen](manual-images/hiram-rtssb-settings.png) |
+| ![SSB Operate Screen](manual-images/hiram-rtssb.png) | ![SSB Live TX Screen](manual-images/hiram-rtssb-tx.png) | ![SSB Settings Screen](manual-images/hiram-rtssb-settings.png) |
 
 ### Step-by-Step On-Radio Operation
 1. Press **`1`** from **Hiram Hub** *(or `MENU 0 3 12` from Standard Ferrite)*.
 2. **Tune & Shape the Receiver:**
-   - **Top Knob:** Smooth VFO tuning (`100 Hz / 500 Hz / 1 kHz / 5 kHz / 10 kHz` — press **`0`** to cycle step).
+   - **Top Knob:** Chuff-free sliding-BFO VFO tuning (`100 Hz / 500 Hz / 1 kHz / 5 kHz / 10 kHz` — press **`0`** to cycle step).
    - **`▲` / `▼`:** Adjust SI4732 hardware passband width (`1.2 / 2.2 / 3.0 / 4.0 kHz`, live-highlighted on the `0–3.0 kHz` panafall).
    - **`◄` / `►`:** Adjust **RIT / passband shift** (`±1000 Hz` in `50 Hz` steps; **`*`** zeroes RIT).
+   - **`#`:** 1-tap toggle **Adaptive Auto-Notch** (`+32 dB` heterodyne carrier suppression; green `N1440` badge shows locked frequency).
    - **`1`** opens the 10-band picker (`80m`–`70cm`, auto-selecting LSB below 10 MHz and USB above), **`2`** toggles **USB/LSB**, **`3`** toggles **CESSB+**, **`4`** cycles **AGC** (`FAST/MED/SLOW`), **`5`** cycles **Noise Reduction** (`OFF/LOW/MED/HIGH`), **`6`** cycles **TX Power** (`Flea / Low / Mid / High`), **`7`** steps **Mic Gain**, **`8`** steps **Noise Gate**, and **`9`** runs a 1.5 s PA-off **Self-Cal** on 17m–10m.
-   - **`MENU`** opens the full 9-row **RTSSB Settings** screen.
+   - **`MENU`** opens the full 11-row **SSB Settings** screen (including **RF Atten** `AUTO / 6–36 dB` and **Auto-Notch**).
 3. **Hold Physical PTT to Transmit:**
    - Hold radio PTT (or speaker-mic PTT) and speak normally ~1–2 inches from the mic.
    - The screen switches to the red **`ON AIR · CESSB+ USB`** banner with a live green/gold/red **MIC level bar**.
@@ -280,5 +283,5 @@ python3 tools/coherent_tx_bench.py --radios /dev/cu.usbserial-2120,/dev/cu.usbse
 
 - **Polar SSB audio sounds hum-modulated while plugged into USB:** Unplug the USB cable (or test via `--inject-hz 1500`). The RT-950 Pro's internal electret mic shares power/ground proximity with the USB serial line, so 1 kHz USB SOF pulses can couple in when tethered to a PC. On battery with physical PTT, the mic line is clean.
 - **No TX / "TX-allowed band only":** Real-RF transmit requires a valid factory calibration block, a frequency inside your selected regulatory region (`MENU 0 8`), and a charged battery. Indoor bench tests can always use **`Output: Flea 0V`** (`--flea`) with `DAC2 = 0 V`.
-- **FT8 / WSPR decodes look shifted by 30–100 Hz:** Run **`9` (Self-Cal)** in RTSSB or **`8` (Self-Calibrate)** in FT8/JS8/WSPR on that band (17m–10m), or check your UTC clock via GPS / **Sync WWV/CHU**.
+- **FT8 / WSPR decodes look shifted by 30–100 Hz:** Run **`9` (Self-Cal)** in SSB or **`8` (Self-Calibrate)** in FT8/JS8/WSPR on that band (17m–10m), or check your UTC clock via GPS / **Sync WWV/CHU**.
 - **Switching between Hiram Hub and Standard Ferrite:** Press **`BACK`** (`EXIT`) from any Hiram screen to return cleanly to **Hiram Hub** (shutting down all special DSP, BFO, and Digital QSO states). From **Hiram Hub**, press **`0`** for **Standard Ferrite Home** (FM/AM VFOs & channels — note that legacy APRS, Marine DSC, POCSAG Pager, NOAA SAME, Band Scope, FM Broadcast, DTMF, SSTV, and ACARS are evicted on ARM to make ~70 KB of flash headroom for all on-MCU digital QSO decoders). Press **`BACK`** on Home (or `MENU 0 3 13`) to return to **Hiram Hub**. Holding **`BACK`** from any screen jumps directly to Standard Ferrite Home.

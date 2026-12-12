@@ -244,7 +244,11 @@ impl RawOut {
 #[allow(clippy::large_enum_variant)]
 enum Stream {
     Off,
-    Listen { pack: ferrite_core::rxaudio::Packer, sender: AudioOut, agc: ferrite_core::rxlevel::Agc },
+    Listen {
+        pack: ferrite_core::rxaudio::Packer,
+        sender: AudioOut,
+        agc: ferrite_core::rxlevel::Agc,
+    },
     #[cfg(feature = "bench")]
     Raw(RawOut),
 }
@@ -263,10 +267,18 @@ impl Stream {
             0 => Stream::Off,
             #[cfg(feature = "bench")]
             m if ferrite_core::rawaudio::rate(m).is_some() => Stream::Raw(RawOut::new(m)),
-            _ => Stream::Listen { pack: ferrite_core::rxaudio::Packer::new(), sender: AudioOut::new(), agc: ferrite_core::rxlevel::Agc::new() },
+            _ => Stream::Listen {
+                pack: ferrite_core::rxaudio::Packer::new(),
+                sender: AudioOut::new(),
+                agc: ferrite_core::rxlevel::Agc::new(),
+            },
         }
     }
 }
+
+/// Single-threaded RX audio DSP (Auto-Notch + CW APF) owned exclusively by `dsp::task`.
+/// Stored static so it never inflates `Stream::Listen` or `Stream::new`'s interrupt stack frame.
+static mut RX_DSP: ferrite_core::rxaudio::RxDsp = ferrite_core::rxaudio::RxDsp::new();
 
 /// TERM-44 (decision 315): the receive level meter's last report, for the Radio task's answer.
 #[cfg(feature = "bench")]
@@ -379,8 +391,12 @@ fn process_half(
         AUDIO_PEAK.store(*peak as u32, Relaxed);
         *peak = 0;
     }
+    let cw_pitch = crate::chan::CW_PITCH_HZ.load(Relaxed);
+    let rx_dsp_mode = crate::chan::RX_DSP_MODE.load(Relaxed);
     match stream {
-        Stream::Off => {}
+        Stream::Off => {
+            crate::chan::RX_NOTCH_HZ.store(0, Relaxed);
+        }
         Stream::Listen { pack, sender, agc } => {
             // LINK-13.8: scaled for the PC only, held while nothing is heard
             let open = ferrite_core::rxaudio::unpack_source(crate::chan::AUDIO_SRC.load(Relaxed)).1 & ferrite_core::rxaudio::SQ_OPEN != 0;
@@ -390,14 +406,17 @@ fn process_half(
                 agc.chunk(c, open);
             }
             AUDIO_GAIN.store(agc.gain() as u32, Relaxed);
+            // SAFETY: accessed solely from the single-threaded `dsp::task` executor.
+            let dsp = unsafe { &mut *core::ptr::addr_of_mut!(RX_DSP) };
             let mut made = false;
             for &x in &y[..n] {
-                pack.push(x, |b| {
+                pack.push_dsp(x, dsp, rx_dsp_mode, cw_pitch, |b| {
                     AUDIO_MADE.fetch_add(1, Relaxed);
                     sender.block(b);
                     made = true;
                 });
             }
+            crate::chan::RX_NOTCH_HZ.store(dsp.notch_hz(), Relaxed);
             if !made {
                 sender.drain(false); // decision 331: blocks left waiting go as soon as there's room
             }
@@ -408,7 +427,9 @@ fn process_half(
     }
     #[cfg(feature = "bench")]
     let late_in0 = crate::hal::audio::ADC_LATE.load(Relaxed);
+    slot.set_cw_pitch(cw_pitch);
     feed(slot, &out[..n], lvl.0.max(lvl.1), heard, since_cap);
+    crate::chan::CW_TUNE_ERR_HZ.store(slot.cw_tune_err_hz(), Relaxed);
     if slot.claim() == Claim::Phased {
         let t0_us = embassy_time::Instant::now().as_micros() as u32;
         let meta = PHASED_META.load(Relaxed);

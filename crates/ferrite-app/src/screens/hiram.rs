@@ -31,8 +31,8 @@ struct HubItem {
 }
 
 const ITEMS: [HubItem; ROWS] = [
-    HubItem { key: b'1', name: b"RTSSB Voice",  sub: b"Polar SSB", accent: GREEN },
-    HubItem { key: b'2', name: b"RTCW Morse",   sub: b"CW + Skim", accent: CYAN },
+    HubItem { key: b'1', name: b"SSB Voice",    sub: b"Polar SSB", accent: GREEN },
+    HubItem { key: b'2', name: b"CW Morse",     sub: b"CW + Skim", accent: CYAN },
     HubItem { key: b'3', name: b"FT8 Digital",  sub: b"15s GFSK",  accent: CYAN },
     HubItem { key: b'4', name: b"JS8Call",      sub: b"HF Chat",   accent: CYAN },
     HubItem { key: b'5', name: b"WSPR Beacon",  sub: b"2min HF",   accent: AMBER },
@@ -114,7 +114,7 @@ impl View for HiramHubScr {
 
     fn ptt(self, app: &mut App, down: bool) {
         if down {
-            app.show_toast(b"Hiram Hub", b"Press 1:RTSSB or 0:FM", false);
+            app.show_toast(b"Hiram Hub", b"Press 1:SSB or 0:FM", false);
         }
     }
 

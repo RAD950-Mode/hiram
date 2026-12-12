@@ -2850,6 +2850,8 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         } else {
             SSB_CAL_ON.store(false, Relaxed);
             crate::chan::RTCW_KEY_DOWN.store(false, Relaxed);
+            crate::chan::SI_RF_ATTEN_REQ.store(0, Relaxed);
+            crate::chan::RX_DSP_MODE.store(0, Relaxed);
             app.rtcw.bt_dit = false;
             app.rtcw.bt_dah = false;
             app.rtcw.bt_parser.reset();
@@ -2868,6 +2870,19 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     }
     if !open {
         return;
+    }
+
+    // Sync live UI RX parameters -> DSP/Radio atomics and pull back live telemetry
+    crate::chan::CW_PITCH_HZ.store(app.rtcw.pitch_hz, Relaxed);
+    app.rtcw.rf_atten_live = crate::chan::SI_RF_ATTEN_LIVE.load(Relaxed);
+    app.rtcw.notch_hz = crate::chan::RX_NOTCH_HZ.load(Relaxed);
+    if ssb_open && !cw_open {
+        crate::chan::SI_RF_ATTEN_REQ.store(app.rtssb.rf_atten_db(), Relaxed);
+        crate::chan::RX_DSP_MODE.store(u8::from(app.rtssb.auto_notch), Relaxed);
+    } else {
+        crate::chan::SI_RF_ATTEN_REQ.store(app.rtcw.rf_atten_db(), Relaxed);
+        crate::chan::RX_DSP_MODE.store(app.rtcw.rx_dsp & 3, Relaxed);
+        app.rtcw.tune_err_hz = crate::chan::CW_TUNE_ERR_HZ.load(Relaxed);
     }
 
     // RTSSB PA-off leakage self-cal handoff (`9: Self-Cal` -> ToneCal -> HfSelfCal -> retune -> Cw panafall).
@@ -2909,6 +2924,10 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         app.rtcw.meter = m;
     }
     while let Ok((bin, ch)) = crate::chan::RTCW_RX_CHAR.try_receive() {
+        // Ignore ADC leakage / relay click artifacts while our own CW TX or sidetone is active
+        if app.rtcw.tx_hold || app.rtcw.sidetone_on {
+            continue;
+        }
         if bin == 0xFF {
             app.rtcw.push_rx_char(ch);
         } else {

@@ -163,8 +163,14 @@ impl Radio {
     /// patch and the patch streamed in when it isn't in SSB yet (HF-3's progress), then tuned to the whole kHz
     /// with the rest on the BFO; a move within the same kHz and sideband only sets the BFO.
     async fn si_ssb(&mut self, freq: Freq10, mode: u8) -> Result<(), si4732::Error> {
-        let (khz, usb, bfo) = ferrite_core::ssb::tune(freq, mode == MODE_USB, mode == MODE_CW);
         let was_ssb = self.si.mode() == Some(SiMode::Ssb);
+        let (khz, usb, bfo) = ferrite_core::ssb::tune_sliding(
+            if was_ssb { self.ssb_at } else { None },
+            freq,
+            mode == MODE_USB,
+            mode == MODE_CW,
+            0,
+        );
         self.si_ssb_power_up(freq, 0).await?;
         let d = &mut BusyDelay;
         if !was_ssb {

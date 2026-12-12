@@ -60,14 +60,14 @@ pub fn open(app: &mut App) -> Screen {
 
 impl View for RtssbScr {
     fn name(self) -> &'static str {
-        "RTSSB"
+        "SSB"
     }
 
     fn title(self, _app: &App, b: &mut Buf<10>) {
         match self.page {
-            PAGE_SETTINGS => b.set(b"RTSSB SET"),
+            PAGE_SETTINGS => b.set(b"SSB SET"),
             PAGE_BAND_PICK => b.set(b"SSB BAND"),
-            _ => b.set(b"RTSSB"),
+            _ => b.set(b"SSB"),
         }
     }
 
@@ -100,7 +100,7 @@ impl View for RtssbScr {
                 app.screen = Screen::Rtssb(self);
             }
             PAGE_SETTINGS => {
-                self.sel = (self.sel as i32 + delta).rem_euclid(9) as u8;
+                self.sel = (self.sel as i32 + delta).rem_euclid(11) as u8;
                 app.screen = Screen::Rtssb(self);
             }
             _ => {
@@ -197,10 +197,14 @@ impl RtssbScr {
                     retune = true;
                 }
             }
-            // `#`: cycle AGC speed
+            // `#`: 1-tap toggle Adaptive Auto-Notch (heterodyne carrier killer)
             Key::Hash => {
-                app.rtssb.agc = app.rtssb.agc.next();
-                retune = true;
+                app.rtssb.auto_notch = !app.rtssb.auto_notch;
+                app.show_toast(
+                    b"Auto-Notch",
+                    if app.rtssb.auto_notch { b"ON (+30dB killer)" } else { b"OFF" },
+                    false,
+                );
             }
             Key::Digit(1) => {
                 self.page = PAGE_BAND_PICK;
@@ -300,8 +304,8 @@ impl RtssbScr {
                 return;
             }
             Key::Side(_) => {}
-            Key::Up => self.sel = (self.sel + 8) % 9,
-            Key::Down => self.sel = (self.sel + 1) % 9,
+            Key::Up => self.sel = (self.sel + 10) % 11,
+            Key::Down => self.sel = (self.sel + 1) % 11,
             Key::Left | Key::Right | Key::Menu => {
                 let dir: i32 = if key == Key::Left { -1 } else { 1 };
                 match self.sel {
@@ -338,8 +342,14 @@ impl RtssbScr {
                     7 => {
                         app.rtssb.mic_gain = (app.rtssb.mic_gain as i32 + dir * 2).clamp(2, 20) as u8;
                     }
-                    _ => {
+                    8 => {
                         app.rtssb.gate = (app.rtssb.gate as i32 + dir * 2).clamp(0, 30) as u8;
+                    }
+                    9 => {
+                        app.rtssb.rf_atten = (app.rtssb.rf_atten as i32 + dir).rem_euclid(7) as u8;
+                    }
+                    _ => {
+                        app.rtssb.auto_notch = !app.rtssb.auto_notch;
                     }
                 }
             }
@@ -377,6 +387,9 @@ impl RtssbScr {
         let tx_power = app.rtssb.tx_power;
         let pwr_lbl = app.rtssb.power_label();
         let wf_seq = app.rtcw.wf_seq;
+        let atten_db = app.rtcw.rf_atten_live.max(app.rtssb.rf_atten_db());
+        let auto_notch = app.rtssb.auto_notch;
+        let notch_hz = app.rtcw.notch_hz;
         let no_hf = !app.radio.ssb_patch && freq10 < 3_000_000;
 
         // 1. Top status strip (`y = 24..44`): Band, USB/LSB pill, CESSB+ badge, RX/TX/NO-HF badge
@@ -500,6 +513,9 @@ impl RtssbScr {
             .n(gate as u32)
             .n(agc as u32)
             .n(nr as u32)
+            .n(atten_db as u32)
+            .n(auto_notch as u32)
+            .n((notch_hz / 50) as u32)
             .n(band.tx_ok as u32)
             .n(no_hf as u32)
             .get();
@@ -549,13 +565,29 @@ impl RtssbScr {
                     let mut l2 = Buf::<36>::new();
                     let _ = uwrite!(
                         l2,
-                        "Mic:{} Gate:{} AGC:{} NR:{}",
+                        "M:{} G:{} {}",
                         mic_gain,
                         gate,
-                        core::str::from_utf8(agc.label()).unwrap_or("MED"),
-                        core::str::from_utf8(nr.label()).unwrap_or("OFF")
+                        core::str::from_utf8(agc.label()).unwrap_or("MED")
                     );
+                    if nr != crate::rtcw::CwNr::Off {
+                        let _ = uwrite!(l2, " NR:{}", core::str::from_utf8(nr.label()).unwrap_or(""));
+                    }
+                    if atten_db > 0 {
+                        let _ = uwrite!(l2, " A{}", atten_db);
+                    }
                     lcd.text4(10, y + 32, l2.as_bytes(), &UI_12, TEXT, bg);
+
+                    if auto_notch {
+                        let mut nb = Buf::<10>::new();
+                        if notch_hz >= 200 {
+                            let _ = uwrite!(nb, "N{}", notch_hz);
+                        } else {
+                            let _ = uwrite!(nb, "NOTCH");
+                        }
+                        lcd.fill(W - 56, y + 20, 48, 15, GREEN);
+                        lcd.text4(W - 52, y + 31, nb.as_bytes(), &UI_12, BG, GREEN);
+                    }
                 }
             });
         }
@@ -570,7 +602,7 @@ impl RtssbScr {
                 lcd.text4(6, y + 32, b"1:Band   2:USB/LSB  3:CESSB+", &UI_12, TEXT, BG);
                 lcd.text4(6, y + 48, b"4:AGC    5:NR       6:Power", &UI_12, TEXT, BG);
                 lcd.text4(6, y + 64, b"7:Mic    8:Gate     9:SelfCal", &UI_12, TEXT, BG);
-                lcd.text4(6, y + 80, b"0:Step   ^v:BW      <>:RIT", &UI_12, DIM, BG);
+                lcd.text4(6, y + 80, b"0:Step   #:Notch  ^v:BW <>:RIT", &UI_12, DIM, BG);
             });
         }
     }
@@ -741,7 +773,7 @@ impl RtssbScr {
     fn draw_settings(self, app: &mut App, lcd: &mut impl Panel) {
         if app.dirty(R_TOP, 1) {
             redraw_box!(true, lcd, (0, TOP_Y, W, 20, BG), {
-                lcd.text4(8, TOP_Y + 14, b"RTSSB SETTINGS", &UI_14, CYAN, BG);
+                lcd.text4(8, TOP_Y + 14, b"SSB SETTINGS", &UI_14, CYAN, BG);
             });
         }
         let s = &app.rtssb;
@@ -754,8 +786,10 @@ impl RtssbScr {
         let pwr_lbl = s.power_label();
         let mic_gain = s.mic_gain;
         let gate = s.gate;
+        let rf_atten_db = s.rf_atten_db();
+        let auto_notch = s.auto_notch;
 
-        for i in 0..9usize {
+        for i in 0..11usize {
             let active = i == self.sel as usize;
             let mut vb = Buf::<16>::new();
             let label: &[u8] = match i {
@@ -791,22 +825,34 @@ impl RtssbScr {
                     let _ = uwrite!(vb, "x{}", mic_gain);
                     b"Mic Gain"
                 }
-                _ => {
+                8 => {
                     let _ = uwrite!(vb, "{}", gate);
                     b"Noise Gate"
+                }
+                9 => {
+                    if rf_atten_db == 0 {
+                        let _ = uwrite!(vb, "AUTO");
+                    } else {
+                        let _ = uwrite!(vb, "{} dB", rf_atten_db);
+                    }
+                    b"RF Atten"
+                }
+                _ => {
+                    let _ = uwrite!(vb, "{}", if auto_notch { "AUTO" } else { "OFF" });
+                    b"Auto-Notch"
                 }
             };
             let rh = Mix::new().n(active as u32).b(vb.as_bytes()).get();
             if app.dirty(R_ROW + i, rh) {
-                let y = TOP_Y + 22 + (i as i32) * 26;
+                let y = TOP_Y + 20 + (i as i32) * 22;
                 let (bg, fg, vfg) = if active { (BANNER_BG, BG, BG) } else { (BG, TEXT, BANNER_BG) };
-                redraw_box!(true, lcd, (4, y, W - 8, 25, BG), {
-                    lcd.fill(4, y, W - 8, 24, bg);
+                redraw_box!(true, lcd, (4, y, W - 8, 21, BG), {
+                    lcd.fill(4, y, W - 8, 20, bg);
                     if !active {
-                        lcd.fill(4, y + 24, W - 8, 1, 0x2945);
+                        lcd.fill(4, y + 20, W - 8, 1, 0x2945);
                     }
-                    lcd.text4(10, y + 17, label, &UI_12, fg, bg);
-                    lcd.text4(134, y + 17, vb.as_bytes(), &UI_12, vfg, bg);
+                    lcd.text4(10, y + 15, label, &UI_12, fg, bg);
+                    lcd.text4(134, y + 15, vb.as_bytes(), &UI_12, vfg, bg);
                 });
             }
         }

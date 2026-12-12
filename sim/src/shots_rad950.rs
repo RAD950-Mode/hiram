@@ -629,8 +629,11 @@ pub fn run(scale: u32) {
     render_now(&mut app, &mut fb, &mut radio, &mut t);
     crate::save(&fb, "hiram-hub", scale);
 
-    // 15j. RTSSB ("Radtel SSB") Operate screen on 10m 28.400 MHz USB with live voice panafall
-    press(&mut app, Key::Digit(1), &mut t); // 1 -> RTSSB Voice
+    // 15j. SSB Operate screen on 10m 28.400 MHz USB with live voice panafall + Auto-Notch locked
+    press(&mut app, Key::Digit(1), &mut t); // 1 -> SSB Voice
+    app.rtssb.auto_notch = true;
+    app.rtcw.notch_hz = 1440;
+    app.rtcw.rf_atten_live = 0;
     // Fill realistic SSB voice formants (300–2,700 Hz) across the 36-row panafall
     for row in 0..36usize {
         let mut col = [0u8; 12];
@@ -764,15 +767,21 @@ pub fn run(scale: u32) {
     render_now(&mut app, &mut fb, &mut radio, &mut t);
     crate::save(&fb, "hiram-scatter-hscw", scale);
 
-    // 15q. RTCW Morse transceiver screen on 10m 28.032.50 MHz (TX+RX) with CW panafall & Skimmer
+    // 15q. CW Morse transceiver screen on 10m 28.032.50 MHz (TX+RX) with 3-row 52-bin FFT CW Skimmer
     app.open(ferrite_app::screens::nav::Dest::Rtcw);
     app.rtcw.vfo.set_band(9); // 10m (TX+RX)
     app.rtcw.vfo.tx_freq10 = 2_803_250; // 28.032.50 MHz
+    app.rtcw.bw_idx = 4; // 3.0 kHz wide skim passband
+    app.rtcw.rx_dsp = 2; // APF active badge
+    app.rtcw.rf_atten_live = 0;
+    app.rtcw.tune_err_hz = 0;
+    app.rtcw.meter.tone_on = true;
     app.rtcw.clear_skim();
     for row in 0..36usize {
         let mut col = [0u8; 12];
         for b in 0..24usize {
-            let sig = (b == 6 && (row % 5 != 0)) || (b == 11 && (row % 3 != 0)) || (b == 17 && (row % 4 < 2));
+            // 3 stations matching 703 Hz (b=5), 1359 Hz (b=11), 2016 Hz (b=16)
+            let sig = (b == 5 && (row % 5 != 0)) || (b == 11 && (row % 3 != 0)) || (b == 16 && (row % 4 < 2));
             let v: u8 = if sig { 14 } else { ((row * 3 + b * 7) % 3) as u8 };
             if b & 1 == 0 {
                 col[b >> 1] |= v << 4;
@@ -782,9 +791,9 @@ pub fn run(scale: u32) {
         }
         app.rtcw.push_wf(col, false);
     }
-    for &c in b"CQ " { app.rtcw.push_skim_char(6, c); }
-    for &c in b"K1J" { app.rtcw.push_skim_char(11, c); }
-    for &c in b"W5A" { app.rtcw.push_skim_char(17, c); }
+    for &c in b"CQ CQ DE K1JT K " { app.rtcw.push_skim_char(15, c); }   // 703 Hz (tuned green!)
+    for &c in b"TEST W5ADD 5NN " { app.rtcw.push_skim_char(29, c); }    // 1359 Hz
+    for &c in b"CQ POTA DE NQ6N " { app.rtcw.push_skim_char(43, c); }   // 2016 Hz
     for &c in b"CQ CQ DE K1JT K " { app.rtcw.push_rx_char(c); }
     let mut cw_live = radio.live;
     cw_live.mode = ferrite_core::msg::ModeLive::Rtcw {

@@ -32,11 +32,32 @@ pub(super) struct RtcwRun {
     pub pa_target: u8,
     pub pa_cur: u8,
     pub pa_reg36: u16,
+    pub si_cfg_key: u16,
 }
+
+/// Single-threaded AGC / adaptive BFO state owned exclusively by `radio::task` (keeps `RtcwRun` and async frames tiny).
+struct RtcwAgcState {
+    si_agc: ferrite_core::ssb::SiAgcCtrl,
+    last_poll_ms: u32,
+    bfo_step: u8,
+    bfo_hang_ms: u16,
+    bfo_decay_ms: u16,
+    bfo_last_clips: u32,
+}
+
+static mut RTCW_AGC: RtcwAgcState = RtcwAgcState {
+    si_agc: ferrite_core::ssb::SiAgcCtrl::new(),
+    last_poll_ms: 0,
+    bfo_step: 0,
+    bfo_hang_ms: 0,
+    bfo_decay_ms: 0,
+    bfo_last_clips: 0,
+};
 
 impl Radio {
     /// Enter, retune, or exit RTCW/RTSSB mode (`SI4732` below 30 MHz; Dual-BK4829 Internal BFO at `>= 30 MHz`).
     pub(super) async fn rtcw_rx(&mut self, dial: Freq10, rx_corr_hz: i16, bw_idx: u8, agc_idx: u8, nr_idx: u8, lsb: bool, on: bool) {
+        use core::sync::atomic::Ordering::Relaxed;
         self.seek_cancel();
         #[cfg(feature = "tx")]
         if self.rtcw.is_some_and(|r| r.tx_active) {
@@ -51,6 +72,7 @@ impl Radio {
                 let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
                 self.tuned = [None; 2];
                 self.live.mode = ModeLive::Off;
+                crate::chan::SI_RF_ATTEN_LIVE.store(0, Relaxed);
                 let f = self.slots[self.active as usize].freq;
                 let mut s = Steps::default();
                 let _ = self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now_ms() as u32, &mut s);
@@ -59,6 +81,8 @@ impl Radio {
             }
             return;
         }
+        let now = now_ms() as u32;
+        let clips_now = crate::tasks::dsp::AUDIO_CLIPS.load(Relaxed);
         #[cfg(feature = "tx")]
         if dial >= mhz(30) {
             if self.si.mode().is_some() {
@@ -68,8 +92,27 @@ impl Radio {
             // so the full 0–3.0 kHz panafall & voice/CW passband beat cleanly into `PA2` + speaker.
             let rx_freq = if lsb { dial.saturating_sub(150) } else { dial.saturating_add(150) };
             let off_hz = if lsb { 1500i16 } else { -1500i16 };
-            let reg36 = super::rad950::default_bfo_reg36(rx_freq);
+            let prev = self.rtcw;
+            let same_bfo = prev.is_some_and(|p| p.rx_ready && p.dial >= mhz(30) && self.bfo.is_some());
+            // SAFETY: accessed solely from the single-threaded `radio::task` executor.
+            let agc = unsafe { &mut *core::ptr::addr_of_mut!(RTCW_AGC) };
+            if !same_bfo {
+                agc.bfo_step = 0;
+                agc.bfo_hang_ms = 0;
+                agc.bfo_decay_ms = 0;
+                agc.bfo_last_clips = clips_now;
+            }
+            agc.si_agc.reset(clips_now);
+            agc.last_poll_ms = now;
+            let bfo_step = agc.bfo_step;
+            let reg36 = bfo_adaptive_reg36(rx_freq, bfo_step);
             let ok = self.bfo_on(rx_freq, off_hz, reg36, true).await;
+            if ok.is_ok() && bfo_step > 0 {
+                if let Some(b) = self.bfo {
+                    let (g2, dac) = bfo_adaptive_af(bfo_step);
+                    self.chip(b.rx_chip).af_gain(g2, dac);
+                }
+            }
             self.rtcw = Some(RtcwRun {
                 dial,
                 rx_corr_hz: 0,
@@ -82,7 +125,9 @@ impl Radio {
                 pa_target: 0,
                 pa_cur: 0,
                 pa_reg36: 0,
+                si_cfg_key: 0xFFFF,
             });
+            crate::chan::SI_RF_ATTEN_LIVE.store(bfo_step.saturating_mul(6), Relaxed);
             self.rtcw_poll();
             return;
         }
@@ -90,16 +135,38 @@ impl Radio {
         if self.bfo.is_some() {
             self.bfo_stop_sync();
         }
-        for n in 0..2u8 {
-            self.tune_chip(n, None).await;
+        let prev = self.rtcw;
+        let fast_si = prev.is_some_and(|p| p.rx_ready && p.dial < mhz(30))
+            && self.si.mode() == Some(SiMode::Ssb);
+        if !fast_si {
+            for n in 0..2u8 {
+                self.tune_chip(n, None).await;
+            }
+            let mut s = Steps::default();
+            let _ = self.path.rx(Rx::Si, Cause::HfReceiver, now, &mut s);
+            self.run(&s).await;
         }
-        let mut s = Steps::default();
-        let _ = self.path.rx(Rx::Si, Cause::HfReceiver, now_ms() as u32, &mut s);
-        self.run(&s).await;
-        let ok = self.si_ssb_rtcw(dial, rx_corr_hz, bw_idx, agc_idx, nr_idx, lsb).await;
-        if ok.is_ok() {
+        let prev_cfg_key = if fast_si { prev.map(|p| p.si_cfg_key) } else { None };
+        let cfg_key = ((bw_idx as u16) & 0xF)
+            | (((agc_idx as u16) & 0xF) << 4)
+            | (((nr_idx as u16) & 0xF) << 8)
+            | ((lsb as u16) << 12);
+        let ok = self.si_ssb_rtcw(dial, rx_corr_hz, bw_idx, agc_idx, nr_idx, lsb, prev_cfg_key).await;
+        if ok.is_ok() && !fast_si {
             speaker(true);
         }
+        // SAFETY: accessed solely from the single-threaded `radio::task` executor.
+        let agc = unsafe { &mut *core::ptr::addr_of_mut!(RTCW_AGC) };
+        if !fast_si {
+            agc.si_agc.reset(clips_now);
+            let manual = crate::chan::SI_RF_ATTEN_REQ.load(Relaxed);
+            if manual > 0 {
+                let _ = agc.si_agc.step(0, clips_now, 0, 0, agc_idx, manual);
+            }
+            crate::chan::SI_RF_ATTEN_LIVE.store(agc.si_agc.atten_db(), Relaxed);
+        }
+        agc.last_poll_ms = now;
+        agc.bfo_step = 0;
         self.rtcw = Some(RtcwRun {
             dial,
             rx_corr_hz,
@@ -112,15 +179,42 @@ impl Radio {
             pa_target: 0,
             pa_cur: 0,
             pa_reg36: 0,
+            si_cfg_key: if ok.is_ok() { cfg_key } else { 0xFFFF },
         });
         self.rtcw_poll();
     }
 
-    async fn si_ssb_rtcw(&mut self, dial: Freq10, rx_corr_hz: i16, bw_idx: u8, agc_idx: u8, nr_idx: u8, lsb: bool) -> Result<(), si4732::Error> {
+    #[allow(clippy::too_many_arguments)]
+    async fn si_ssb_rtcw(
+        &mut self,
+        dial: Freq10,
+        rx_corr_hz: i16,
+        bw_idx: u8,
+        agc_idx: u8,
+        nr_idx: u8,
+        lsb: bool,
+        prev_cfg_key: Option<u16>,
+    ) -> Result<(), si4732::Error> {
+        use core::sync::atomic::Ordering::Relaxed;
         use si4732::prop;
         let usb = !lsb;
-        let (khz, _usb, base_bfo) = ferrite_core::ssb::tune(dial, usb, false);
-        let bfo = (base_bfo as i32 + rx_corr_hz as i32).clamp(-16_000, 16_000) as i16;
+        let was_ssb = self.si.mode() == Some(SiMode::Ssb);
+        let (khz, _usb, bfo) = ferrite_core::ssb::tune_sliding(
+            if was_ssb { self.ssb_at } else { None },
+            dial,
+            usb,
+            false,
+            rx_corr_hz,
+        );
+        let cfg_key = ((bw_idx as u16) & 0xF)
+            | (((agc_idx as u16) & 0xF) << 4)
+            | (((nr_idx as u16) & 0xF) << 8)
+            | ((lsb as u16) << 12);
+        // Ultra-fast glitchless BFO slide: when already powered in SSB, parked on the same `khz` & sideband,
+        // and filter/AGC/NR settings are unchanged, write ONLY `SSB_BFO` (< 0.2 ms I2C, zero audio mute/chuff!).
+        if was_ssb && self.ssb_at == Some((khz, usb)) && prev_cfg_key == Some(cfg_key) {
+            return self.si.bfo(bfo, &mut BusyDelay);
+        }
         self.si_ssb_power_up(dial, 2).await?;
         let d = &mut BusyDelay;
         // CW/SSB AGC speed: 0 = FAST, 1 = MED, 2 = SLOW
@@ -136,9 +230,10 @@ impl Radio {
             2 => 12,
             _ => 18,
         };
+        let audio_bw = SI_CW_BW_CODES[(bw_idx as usize).min(SI_CW_BW_CODES.len() - 1)];
         let cfg = si4732::SsbConfig {
-            audio_bw: SI_CW_BW_CODES[(bw_idx as usize).min(SI_CW_BW_CODES.len() - 1)],
-            sideband_cutoff: 1,
+            audio_bw,
+            sideband_cutoff: ferrite_core::ssb::sideband_cutoff(audio_bw),
             avc_divider: avc_div,
             avc: true,
             soft_mute_snr: nr_atten > 0,
@@ -147,8 +242,14 @@ impl Radio {
         self.si.set_property(prop::SSB_MODE, cfg.bits(), d)?;
         self.si.set_property(prop::AM_AVC_MAX_GAIN, avc_gain, d)?;
         self.si.set_property(prop::AM_SOFT_MUTE_MAX_ATTENUATION, nr_atten, d)?;
-        self.si.agc(SiOpts::agc_index(self.si_opts.am_agc, 37), d)?;
-        self.si.volume(SI_VOLUME, d)?;
+        let manual_atten = crate::chan::SI_RF_ATTEN_REQ.load(Relaxed);
+        let init_agc = if manual_atten > 0 {
+            Some(manual_atten.min(37))
+        } else {
+            SiOpts::agc_index(self.si_opts.am_agc, 37)
+        };
+        self.si.agc(init_agc, d)?;
+        self.si.volume(ferrite_core::ssb::SiAgcCtrl::NOMINAL_VOL, d)?;
         self.si.mute(false, d)?;
         if self.ssb_at != Some((khz, usb)) {
             self.si.tune_start(khz, if usb { Sideband::Usb } else { Sideband::Lsb }, d)?;
@@ -164,26 +265,101 @@ impl Radio {
         self.si.bfo(bfo, d)
     }
 
+    #[inline(never)]
     pub(super) fn rtcw_poll(&mut self) {
+        use core::sync::atomic::Ordering::Relaxed;
         let Some(r) = self.rtcw else { return };
+        // SAFETY: accessed solely from the single-threaded `radio::task` executor.
+        let agc = unsafe { &mut *core::ptr::addr_of_mut!(RTCW_AGC) };
+        let now = now_ms() as u32;
+        let dt_ms = now.saturating_sub(agc.last_poll_ms).min(1000) as u16;
+        agc.last_poll_ms = now;
+        let mut rssi_dbuv: u8 = 0;
         let rssi = if r.rx_ready && !r.tx_active {
             #[cfg(feature = "tx")]
             if let Some(b) = self.bfo {
                 self.chip(b.rx_chip).rssi_dbm()
             } else {
                 match self.si.rsq(&mut BusyDelay) {
-                    Ok(q) => q.rssi as i16 - 107 - SI_FRONT_DB,
+                    Ok(q) => {
+                        rssi_dbuv = q.rssi;
+                        q.rssi as i16 - 107 - SI_FRONT_DB
+                    }
                     Err(_) => -127,
                 }
             }
             #[cfg(not(feature = "tx"))]
             match self.si.rsq(&mut BusyDelay) {
-                Ok(q) => q.rssi as i16 - 107 - SI_FRONT_DB,
+                Ok(q) => {
+                    rssi_dbuv = q.rssi;
+                    q.rssi as i16 - 107 - SI_FRONT_DB
+                }
                 Err(_) => -127,
             }
         } else {
             -127
         };
+        if r.rx_ready && !r.tx_active && dt_ms > 0 {
+            let clips = crate::tasks::dsp::AUDIO_CLIPS.load(Relaxed);
+            let peak = crate::tasks::dsp::AUDIO_PEAK.load(Relaxed);
+            #[cfg(feature = "tx")]
+            let in_bfo = self.bfo.is_some();
+            #[cfg(not(feature = "tx"))]
+            let in_bfo = false;
+
+            if !in_bfo {
+                let manual = crate::chan::SI_RF_ATTEN_REQ.load(Relaxed);
+                let (rf_upd, vol_upd) = agc.si_agc.step(dt_ms, clips, peak, rssi_dbuv, r.agc_idx, manual);
+                if let Some(ov) = rf_upd {
+                    let _ = self.si.agc(ov, &mut BusyDelay);
+                }
+                if let Some(v) = vol_upd {
+                    let _ = self.si.volume(v, &mut BusyDelay);
+                }
+                crate::chan::SI_RF_ATTEN_LIVE.store(agc.si_agc.atten_db(), Relaxed);
+            } else {
+                #[cfg(feature = "tx")]
+                if let Some(mut b) = self.bfo {
+                    let d_clips = clips.saturating_sub(agc.bfo_last_clips);
+                    agc.bfo_last_clips = clips;
+                    let prev_step = agc.bfo_step;
+                    let mut step = prev_step;
+                    let mut attacked = false;
+                    // Drive adaptive BFO step strictly from ADC clips / peak (never raw RSSI, since higher
+                    // REG_36 BFO injection raises rx_chip's own RSSI and would self-latch!).
+                    if d_clips > 0 || peak >= 26_500 {
+                        step = step.saturating_add(1).min(3);
+                        agc.bfo_hang_ms = 750;
+                        agc.bfo_decay_ms = 0;
+                        attacked = true;
+                    }
+                    if !attacked && step > 0 {
+                        if peak >= 19_000 {
+                            agc.bfo_hang_ms = agc.bfo_hang_ms.max(400);
+                            agc.bfo_decay_ms = 0;
+                        } else if agc.bfo_hang_ms > 0 {
+                            agc.bfo_hang_ms = agc.bfo_hang_ms.saturating_sub(dt_ms);
+                        } else if peak < 15_000 {
+                            agc.bfo_decay_ms = agc.bfo_decay_ms.saturating_add(dt_ms);
+                            if agc.bfo_decay_ms >= 250 {
+                                agc.bfo_decay_ms %= 250;
+                                step = step.saturating_sub(1);
+                            }
+                        }
+                    }
+                    if step != prev_step {
+                        agc.bfo_step = step;
+                        let reg36 = bfo_adaptive_reg36(b.freq, step);
+                        b.reg36 = reg36;
+                        self.bfo = Some(b);
+                        self.chip(b.bfo_chip).write(bk4829::reg::PA, reg36);
+                        let (g2, dac) = bfo_adaptive_af(step);
+                        self.chip(b.rx_chip).af_gain(g2, dac);
+                    }
+                    crate::chan::SI_RF_ATTEN_LIVE.store(agc.bfo_step.saturating_mul(6), Relaxed);
+                }
+            }
+        }
         self.live.mode = ModeLive::Rtcw {
             rx_ready: r.rx_ready,
             tx_active: r.tx_active,
@@ -405,11 +581,53 @@ impl Radio {
         // Fast T/R turnaround: SI4732 stayed powered in SSB during TX, so just unmute + restore volume.
         if self.si.mode() == Some(SiMode::Ssb) {
             let d = &mut BusyDelay;
-            let _ = self.si.volume(SI_VOLUME, d);
+            let vol = unsafe { (*core::ptr::addr_of!(RTCW_AGC)).si_agc.vol() };
+            let _ = self.si.volume(vol, d);
             let _ = self.si.mute(false, d);
         } else {
-            let _ = self.si_ssb_rtcw(run.dial, run.rx_corr_hz, run.bw_idx, run.agc_idx, run.nr_idx, run.lsb).await;
+            let _ = self.si_ssb_rtcw(run.dial, run.rx_corr_hz, run.bw_idx, run.agc_idx, run.nr_idx, run.lsb, None).await;
         }
         speaker(true);
+    }
+}
+
+/// Adaptive Dual-BK4829 internal BFO `REG_36` schedule (`step = 0..=3`) for strong-signal product-detector
+/// linearity (`BFO >> RF`, `DAC2 = 0 V`, zero external TX selects).
+#[cfg(feature = "tx")]
+fn bfo_adaptive_reg36(freq: Freq10, step: u8) -> u16 {
+    if freq < mhz(64) {
+        match step {
+            0 => 0x00BF,
+            1 => 0x02BF,
+            2 => 0x08BF,
+            _ => 0x20BF,
+        }
+    } else if freq < mhz(200) {
+        match step {
+            0 => 0x009B,
+            1 => 0x00BF,
+            2 => 0x04BF,
+            _ => 0x10BF,
+        }
+    } else if freq < mhz(300) {
+        match step {
+            0 => 0x04BF,
+            1 => 0x0CBF,
+            2 => 0x20BF,
+            _ => 0x50BF,
+        }
+    } else {
+        0xFFBF // 70cm already at max internal BFO; AF backoff handles strong signals
+    }
+}
+
+/// Adaptive BK4829 RX AF gain `(gain2, dac_gain)` backoff for Dual-BK4829 BFO mode (`step = 0..=3`).
+#[cfg(feature = "tx")]
+const fn bfo_adaptive_af(step: u8) -> (u8, u8) {
+    match step {
+        0 => (35, 13),
+        1 => (33, 13),
+        2 => (30, 12),
+        _ => (27, 12),
     }
 }

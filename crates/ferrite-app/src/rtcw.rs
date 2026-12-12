@@ -15,6 +15,34 @@ pub const RX_BUF_LEN: usize = 48;
 pub const TX_BUF_LEN: usize = 24;
 pub const RTCW_WF_BINS: usize = 24;
 pub const RTCW_WF_ROWS: usize = 36;
+pub const SKIM_SLOTS: usize = 3;
+pub const SKIM_TEXT_LEN: usize = 28;
+
+/// Convert a 128-pt @ 6 kHz CW Skimmer FFT bin (`k = 6..=57`, `46.875 Hz/bin`) to rounded Hz.
+#[inline]
+pub const fn skim_bin_hz(bin: u8) -> u16 {
+    ((bin as u32 * 375 + 4) / 8) as u16
+}
+
+/// One live decoded CW Skimmer station slot (horizontal scrolling text + audio frequency).
+#[derive(Copy, Clone)]
+pub struct SkimSlot {
+    pub bin: u8,
+    pub freq_hz: u16,
+    pub seq: u32,
+    pub len: u8,
+    pub buf: [u8; SKIM_TEXT_LEN],
+}
+
+impl SkimSlot {
+    pub const fn empty() -> Self {
+        Self { bin: 0, freq_hz: 0, seq: 0, len: 0, buf: [0; SKIM_TEXT_LEN] }
+    }
+
+    pub fn text(&self) -> &[u8] {
+        &self.buf[..(self.len as usize).min(SKIM_TEXT_LEN)]
+    }
+}
 
 /// SI4732 SSB hardware filter widths selectable in RTCW (`bw_idx = 0..=5`).
 pub const CW_BW_HZ: [u16; 6] = [500, 1000, 1200, 2200, 3000, 4000];
@@ -188,10 +216,10 @@ pub struct RtcwHost {
     pub mem_keypad: bool,
     /// Optional Kenwood TS-480 (`ID020;`) ASCII CAT interface (`Off`, `Usb`, or `Bt` for simultaneous K1 paddles).
     pub cat_port: CatPort,
-    /// When true, show the 24-bin waterfall-aligned CW Skimmer below the panafall (`7` in FUNC mode toggles).
+    /// When true, show the 3-row horizontal CW Skimmer below the panafall (`7` in FUNC mode toggles).
     pub skim_on: bool,
-    /// 3 newest decoded CW characters per `125 Hz` panafall bin (`[0]` = newest, directly under waterfall).
-    pub skim: [[u8; 3]; RTCW_WF_BINS],
+    /// Up to 3 active decoded CW Skimmer stations (merged across ±2 fine 46.875 Hz FFT bins).
+    pub skim: [SkimSlot; SKIM_SLOTS],
     pub skim_seq: u32,
     /// TX power index: `0` = Low (1 W), `1` = Mid (2.5 W), `2` = High (5 W).
     pub tx_power: u8,
@@ -199,6 +227,18 @@ pub struct RtcwHost {
     pub mem_preset: [u8; 9],
     /// Live CW decoder meter & zero-beat tuning indicator.
     pub meter: CwMeter,
+    /// Exact sub-bin parabolic frequency offset of tuned CW signal from `pitch_hz` (`±300 Hz`, for `SPOT`).
+    pub tune_err_hz: i16,
+    /// SI4732 RF attenuation setting (`0` = Auto Anti-Clip Hang-AGC, `1..=6` -> `6..36 dB` manual).
+    pub rf_atten: u8,
+    /// Live active SI4732 RF attenuation (or BK4829 BFO backoff) in dB (`0..=37`).
+    pub rf_atten_live: u8,
+    /// RX audio DSP mode (`0` = Off, `1` = Auto-Notch, `2` = CW APF, `3` = Notch + APF).
+    pub rx_dsp: u8,
+    /// Live tracked Auto-Notch frequency in Hz (`0` = idle).
+    pub notch_hz: u16,
+    /// Round-robin cursor for Skimmer-to-VFO QSY (`9: QSY`).
+    pub skim_qsy_idx: u8,
     /// Rolling decoded RX CW text (ASCII).
     pub rx_buf: [u8; RX_BUF_LEN],
     pub rx_len: u8,
@@ -257,7 +297,7 @@ impl RtcwHost {
             mem_keypad: false,
             cat_port: CatPort::Off,
             skim_on: true,
-            skim: [[0; 3]; RTCW_WF_BINS],
+            skim: [SkimSlot::empty(); SKIM_SLOTS],
             skim_seq: 0,
             tx_power: 1,
             mem_preset: [0; 9],
@@ -267,6 +307,12 @@ impl RtcwHost {
                 snr_est: 0,
                 tune_err: 0,
             },
+            tune_err_hz: 0,
+            rf_atten: 0,
+            rf_atten_live: 0,
+            rx_dsp: 0,
+            notch_hz: 0,
+            skim_qsy_idx: 0,
             rx_buf: [b' '; RX_BUF_LEN],
             rx_len: 0,
             caller: [0; 10],
@@ -386,25 +432,189 @@ impl RtcwHost {
         }
     }
 
-    /// Push a decoded CW Skimmer character for panafall `bin` (`0..24`, 125 Hz/bin).
+    /// Push a decoded CW Skimmer character for 128-pt FFT `bin` (`4..=61`, `46.875 Hz/bin`).
+    /// Merges adjacent fine bins (`±2`, `±94 Hz`) into the same station slot and keeps up to 3 active stations.
     pub fn push_skim_char(&mut self, bin: u8, ch: u8) {
-        let b = bin as usize;
-        if b >= RTCW_WF_BINS || ch < 0x20 || ch > 0x7E {
+        if !(4..=61).contains(&bin) || ch < 0x20 || ch > 0x7E {
             return;
         }
-        // Collapse repeated spaces in the same column
-        if ch == b' ' && (self.skim[b][0] == 0 || self.skim[b][0] == b' ') {
+        let hz = skim_bin_hz(bin);
+
+        // 1. Match an existing active slot within ±2 fine bins (±94 Hz), picking closest
+        let mut idx: Option<usize> = None;
+        let mut best_d: u8 = 3;
+        for (i, s) in self.skim.iter().enumerate() {
+            if s.len > 0 {
+                let d = s.bin.abs_diff(bin);
+                if d < best_d {
+                    best_d = d;
+                    idx = Some(i);
+                }
+            }
+        }
+
+        let slot_i = match idx {
+            Some(i) => i,
+            None => {
+                if ch == b' ' {
+                    return; // never allocate a fresh slot for a bare space
+                }
+                // Pick an empty slot first, otherwise evict the stalest non-tuned slot
+                if let Some(empty) = self.skim.iter().position(|s| s.len == 0) {
+                    empty
+                } else {
+                    let pitch = self.pitch_hz as i32;
+                    let mut victim = 0usize;
+                    let mut best_key = (true, u32::MAX);
+                    for (i, s) in self.skim.iter().enumerate() {
+                        let is_tuned = (s.freq_hz as i32 - pitch).abs() <= 75;
+                        let key = (is_tuned, s.seq);
+                        if key < best_key {
+                            best_key = key;
+                            victim = i;
+                        }
+                    }
+                    self.skim[victim] = SkimSlot::empty();
+                    victim
+                }
+            }
+        };
+
+        let s = &mut self.skim[slot_i];
+        // Collapse repeated / leading spaces
+        if ch == b' ' && (s.len == 0 || s.buf[(s.len - 1) as usize] == b' ') {
             return;
         }
-        self.skim[b][2] = self.skim[b][1];
-        self.skim[b][1] = self.skim[b][0];
-        self.skim[b][0] = ch;
+        if (s.len as usize) < SKIM_TEXT_LEN {
+            s.buf[s.len as usize] = ch;
+            s.len += 1;
+        } else {
+            s.buf.copy_within(1..SKIM_TEXT_LEN, 0);
+            s.buf[SKIM_TEXT_LEN - 1] = ch;
+        }
+        s.bin = bin;
+        s.freq_hz = hz;
         self.skim_seq = self.skim_seq.wrapping_add(1);
+        s.seq = self.skim_seq;
+
+        // Auto-capture caller callsign on word boundary when this skimmer slot sits on our tuned pitch
+        if ch == b' ' && (hz as i32 - self.pitch_hz as i32).abs() <= 75 {
+            let copy = s.buf;
+            let len = s.len as usize;
+            self.capture_token_from(&copy[..len.saturating_sub(1)]);
+        }
+    }
+
+    /// Shift tracked skimmer station frequencies when the VFO is tuned (`+vfo_delta_hz` moves USB audio down).
+    pub fn shift_skim(&mut self, vfo_delta_hz: i32) {
+        if vfo_delta_hz == 0 {
+            return;
+        }
+        let mut changed = false;
+        for s in &mut self.skim {
+            if s.len == 0 {
+                continue;
+            }
+            changed = true;
+            let next_hz = s.freq_hz as i32 - vfo_delta_hz;
+            if (200..=2850).contains(&next_hz) {
+                s.freq_hz = next_hz as u16;
+                s.bin = ((next_hz as u32 * 8 + 187) / 375).clamp(4, 61) as u8;
+            } else {
+                *s = SkimSlot::empty();
+            }
+        }
+        if changed {
+            self.skim_seq = self.skim_seq.wrapping_add(1);
+        }
     }
 
     pub fn clear_skim(&mut self) {
-        self.skim = [[0; 3]; RTCW_WF_BINS];
+        self.skim = [SkimSlot::empty(); SKIM_SLOTS];
         self.skim_seq = self.skim_seq.wrapping_add(1);
+    }
+
+    /// Manual SI4732 RF attenuation in dB (`0` = Auto Anti-Clip Hang-AGC, `6..=36` dB fixed).
+    pub const fn rf_atten_db(&self) -> u8 {
+        let a = if self.rf_atten > 6 { 6 } else { self.rf_atten };
+        a * 6
+    }
+
+    /// Short label for `rx_dsp` (`0=OFF`, `1=NOTCH`, `2=APF`, `3=BOTH`).
+    pub const fn rx_dsp_label(&self) -> &'static [u8] {
+        match self.rx_dsp & 3 {
+            0 => b"OFF",
+            1 => b"NOTCH",
+            2 => b"APF",
+            _ => b"BOTH",
+        }
+    }
+
+    /// One-key Auto-Zero-Beat (`SPOT`): snaps the VFO by `tune_err_hz` (from the 3-bin parabolic FFT
+    /// estimator) so the nearest CW tone lands dead-on `pitch_hz`. Returns the applied shift in Hz.
+    pub fn spot(&mut self) -> Option<i16> {
+        let err = self.tune_err_hz;
+        if err.abs() < 8 || err.abs() > 300 {
+            return None;
+        }
+        let delta10 = if err >= 0 { (err + 5) / 10 } else { (err - 5) / 10 } as i64;
+        if delta10 == 0 {
+            return None;
+        }
+        let b = self.vfo.band();
+        let old = self.vfo.tx_freq10;
+        let next = (old as i64 + delta10).clamp(b.min_freq10 as i64, b.max_freq10 as i64) as Freq10;
+        let applied_hz = (next as i32 - old as i32) * 10;
+        if applied_hz == 0 {
+            return None;
+        }
+        self.vfo.tx_freq10 = next;
+        self.shift_skim(applied_hz);
+        self.tune_err_hz = 0;
+        self.meter.tune_err = 0;
+        Some(applied_hz as i16)
+    }
+
+    /// Skimmer-to-VFO QSY (`9: QSY`): jumps the VFO onto the next active off-pitch Skimmer station so it
+    /// lands dead-on `pitch_hz`, shifts all skimmer tracks, and copies its decoded text into `RX:` / `caller`.
+    pub fn qsy_next_skim(&mut self) -> Option<(u16, i32)> {
+        let pitch = self.pitch_hz as i32;
+        let start = (self.skim_qsy_idx as usize) % SKIM_SLOTS;
+        let mut chosen: Option<usize> = None;
+        for step in 0..SKIM_SLOTS {
+            let idx = (start + step) % SKIM_SLOTS;
+            let s = &self.skim[idx];
+            if s.len > 0 && (s.freq_hz as i32 - pitch).abs() > 60 {
+                chosen = Some(idx);
+                break;
+            }
+        }
+        let idx = chosen?;
+        self.skim_qsy_idx = ((idx + 1) % SKIM_SLOTS) as u8;
+        let old_hz = self.skim[idx].freq_hz;
+        let delta_hz = old_hz as i32 - pitch;
+        let delta10 = if delta_hz >= 0 { (delta_hz + 5) / 10 } else { (delta_hz - 5) / 10 } as i64;
+        let b = self.vfo.band();
+        let old = self.vfo.tx_freq10;
+        let next = (old as i64 + delta10).clamp(b.min_freq10 as i64, b.max_freq10 as i64) as Freq10;
+        let applied_hz = (next as i32 - old as i32) * 10;
+        if applied_hz == 0 {
+            return None;
+        }
+        // Copy station text & auto-capture any callsign into RX line before shifting markers
+        let copy = self.skim[idx].buf;
+        let len = (self.skim[idx].len as usize).min(SKIM_TEXT_LEN);
+        self.rx_buf = [b' '; RX_BUF_LEN];
+        self.rx_len = 0;
+        for &c in &copy[..len] {
+            self.push_rx_char(c);
+        }
+        self.capture_token_from(&copy[..len]);
+        self.vfo.tx_freq10 = next;
+        self.shift_skim(applied_hz);
+        self.tune_err_hz = 0;
+        self.meter.tune_err = 0;
+        Some((old_hz, applied_hz))
     }
 
     /// Push a decoded RX CW character into the rolling display buffer and auto-capture caller callsigns.
@@ -416,7 +626,9 @@ impl RtcwHost {
             return;
         }
         if ch == b' ' {
-            self.capture_last_token_as_caller();
+            let copy = self.rx_buf;
+            let len = self.rx_len as usize;
+            self.capture_token_from(&copy[..len]);
         }
         if (self.rx_len as usize) < RX_BUF_LEN {
             self.rx_buf[self.rx_len as usize] = ch;
@@ -427,16 +639,16 @@ impl RtcwHost {
         }
     }
 
-    fn capture_last_token_as_caller(&mut self) {
-        let len = self.rx_len as usize;
+    fn capture_token_from(&mut self, buf: &[u8]) {
+        let len = buf.len();
         if len == 0 {
             return;
         }
         let mut start = len;
-        while start > 0 && self.rx_buf[start - 1] != b' ' {
+        while start > 0 && buf[start - 1] != b' ' {
             start -= 1;
         }
-        let tok = &self.rx_buf[start..len];
+        let tok = &buf[start..len];
         if tok.len() < 3 || tok.len() > 9 {
             return;
         }
@@ -757,6 +969,13 @@ impl App {
     pub(crate) fn rtcw_retune(&mut self) {
         if self.radio.mode == crate::screens::activity::Mode::Rtcw {
             let dial = self.rtcw.rx_dial10();
+            if dial < 3_000_000 {
+                if let Some(h) = self.rad950d.as_deref() {
+                    if h.profile.freq_cal_done || h.profile.rx_ppm != 0 || h.profile.rx_corr_hz != 0 {
+                        self.rtcw.rx_corr_hz = h.profile.effective_rx_corr_hz(dial);
+                    }
+                }
+            }
             let rx_corr_hz = if dial >= 3_000_000 {
                 self.rtcw.shift_hz
             } else {
@@ -884,5 +1103,56 @@ mod tests {
             assert!(!h.feed_bt_byte(b, 300));
         }
         assert!(!h.bt_dit && !h.bt_dah);
+    }
+
+    #[test]
+    fn skim_slots_merge_capture_and_shift() {
+        let mut h = RtcwHost::new();
+        // Station near 700 Hz (bin 15 = 703 Hz, drifts to bin 16 = 750 Hz -> merges into same slot!)
+        for &b in b"CQ DE " {
+            h.push_skim_char(15, b);
+        }
+        for &b in b"K2LAB " {
+            h.push_skim_char(16, b);
+        }
+        assert_eq!(h.skim[0].text(), b"CQ DE K2LAB ");
+        assert_eq!(h.skim[1].len, 0);
+        // Auto-captured caller from tuned-pitch skimmer slot!
+        assert_eq!(h.caller_bytes(), b"K2LAB");
+
+        // Second station at 1547 Hz (bin 33) -> allocates slot 1
+        for &b in b"TEST W1AW" {
+            h.push_skim_char(33, b);
+        }
+        assert_eq!(h.skim[1].text(), b"TEST W1AW");
+        assert_eq!(h.skim[1].freq_hz, 1547);
+
+        // Tuning VFO up +500 Hz shifts USB audio frequencies down by -500 Hz
+        h.shift_skim(500);
+        assert_eq!(h.skim[0].freq_hz, 250);
+        assert_eq!(h.skim[1].freq_hz, 1047);
+    }
+
+    #[test]
+    fn spot_and_skimmer_qsy_snap_vfo_and_copy_caller() {
+        let mut h = RtcwHost::new();
+        let f0 = h.vfo.tx_freq10;
+        // Signal +230 Hz above pitch -> SPOT tunes VFO up +230 Hz (+23 in Freq10)
+        h.tune_err_hz = 230;
+        assert_eq!(h.spot(), Some(230));
+        assert_eq!(h.vfo.tx_freq10, f0 + 23);
+        assert_eq!(h.tune_err_hz, 0);
+
+        // Skimmer station at bin 32 (1500 Hz) when pitch is 700 Hz -> QSY tunes VFO up +800 Hz (+80)
+        for &b in b"CQ DE W1AW " {
+            h.push_skim_char(32, b);
+        }
+        let f1 = h.vfo.tx_freq10;
+        let q = h.qsy_next_skim().expect("should QSY to 1500 Hz skimmer station");
+        assert_eq!(q, (1500, 800));
+        assert_eq!(h.vfo.tx_freq10, f1 + 80);
+        assert_eq!(h.caller_bytes(), b"W1AW");
+        // Station marker shifted cleanly right onto 700 Hz pitch!
+        assert_eq!(h.skim[0].freq_hz, 700);
     }
 }

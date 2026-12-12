@@ -806,7 +806,8 @@ fn si_apply(si: &mut Si4732<SiBus>, o: SiOpts) -> Result<(), si4732::Error> {
         }
         // HF-19: SSB's bandwidth from the same filter setting; then the AM settings stock also gives SSB
         Some(SiMode::Ssb) => {
-            let cfg = si4732::SsbConfig { audio_bw: ferrite_core::ssb::audio_bw(o.am_filter), sideband_cutoff: 1, avc_divider: 0, avc: true, soft_mute_snr: false, afc_off: true };
+            let audio_bw = ferrite_core::ssb::audio_bw(o.am_filter);
+            let cfg = si4732::SsbConfig { audio_bw, sideband_cutoff: ferrite_core::ssb::sideband_cutoff(audio_bw), avc_divider: 0, avc: true, soft_mute_snr: false, afc_off: true };
             si.set_property(prop::SSB_MODE, cfg.bits(), d)?;
             si.set_property(prop::AM_AVC_MAX_GAIN, 0x7800, d)?;
             si.set_property(prop::AM_SOFT_MUTE_MAX_ATTENUATION, 0, d)?;

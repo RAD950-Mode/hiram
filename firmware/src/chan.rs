@@ -44,10 +44,22 @@ pub static RAD950_RX: Channel<M, ferrite_core::rad950::urad950::Decoded, 8> = Ch
 pub static RAD950_WF: Signal<M, [u8; 12]> = Signal::new();
 /// Latest WWV/CHU time-signal sync status (1 Hz + immediate `:00` minute lock) from DSP to UI.
 pub static WWV_STATUS: Signal<M, ferrite_core::wwv::WwvStatus> = Signal::new();
-/// Decoded CW characters from DSP (`DecoderKind::Cw`) to UI: `(bin, ch)` where `bin == 0xFF` is main centered decoder and `0..24` is 24-bin CW Skimmer.
+/// Decoded CW characters from DSP (`DecoderKind::Cw`) to UI: `(bin, ch)` where `bin == 0xFF` is main centered decoder and `6..=57` is 52-channel 46.875 Hz FFT CW Skimmer.
 pub static RTCW_RX_CHAR: Channel<M, (u8, u8), 24> = Channel::new();
 /// Latest CW receive meter & zero-beat tuning indicator from DSP to UI.
 pub static RTCW_METER: Signal<M, ferrite_core::urtcw::CwMeter> = Signal::new();
+/// Live CW pitch in Hz (`400..=900`, default `700`) shared from UI to DSP (unified FFT decoder & CW APF).
+pub static CW_PITCH_HZ: AtomicU16 = AtomicU16::new(700);
+/// Exact sub-bin parabolic frequency offset of tuned CW signal from `CW_PITCH_HZ` (`±300 Hz`, DSP -> UI for `SPOT`).
+pub static CW_TUNE_ERR_HZ: AtomicI16 = AtomicI16::new(0);
+/// Requested SI4732 RF attenuation in RTCW/RTSSB (`0` = Auto Anti-Clip Hang-AGC, `1..=37` dB = manual override).
+pub static SI_RF_ATTEN_REQ: AtomicU8 = AtomicU8::new(0);
+/// Active live SI4732 RF attenuation (or BK4829 BFO backoff dB) applied by Radio task (`0..=37` dB, for HUD & readback).
+pub static SI_RF_ATTEN_LIVE: AtomicU8 = AtomicU8::new(0);
+/// Active RX audio DSP mode (`bit 0` = Adaptive Auto-Notch heterodyne killer, `bit 1` = Narrow CW APF).
+pub static RX_DSP_MODE: AtomicU8 = AtomicU8::new(0);
+/// Live frequency (Hz) tracked by the Adaptive Auto-Notch filter (`0` = idle/unlocked).
+pub static RX_NOTCH_HZ: AtomicU16 = AtomicU16::new(0);
 /// Lock-free RF CW key-down gate driven by the RTCW iambic keyer (`true` = ramp PA up, `false` = ramp PA down).
 pub static RTCW_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 /// Latest failed-CRC 92-byte soft candidate exported at end of slot for Cooperative RX capture.

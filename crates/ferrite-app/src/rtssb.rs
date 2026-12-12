@@ -54,6 +54,10 @@ pub struct RtssbState {
     pub rx_corr_hz: i16,
     pub agc: CwAgc,
     pub nr: CwNr,
+    /// SI4732 RF attenuation setting (`0` = Auto Anti-Clip Hang-AGC, `1..=6` -> `6..36 dB` manual).
+    pub rf_atten: u8,
+    /// Adaptive Auto-Notch heterodyne carrier killer on RX audio stream (`false` = Off, `true` = Auto).
+    pub auto_notch: bool,
     /// W9GR CESSB+ speech processor (`true` = ON, default).
     pub cessb: bool,
     /// Live mic digital gain (`2..=20`, default `10`).
@@ -82,6 +86,8 @@ impl RtssbState {
             rx_corr_hz: 0,
             agc: CwAgc::Med,
             nr: CwNr::Off,
+            rf_atten: 0,
+            auto_notch: false,
             cessb: true,
             mic_gain: 10,
             gate: 12,
@@ -146,6 +152,12 @@ impl RtssbState {
 
     pub fn sideband_label(&self) -> &'static [u8] {
         if self.lsb { b"LSB" } else { b"USB" }
+    }
+
+    /// Manual SI4732 RF attenuation in dB (`0` = Auto Anti-Clip Hang-AGC, `6..=36` dB fixed).
+    pub const fn rf_atten_db(&self) -> u8 {
+        let a = if self.rf_atten > 6 { 6 } else { self.rf_atten };
+        a * 6
     }
 
     /// Pack `(bw_idx, agc, nr, on)` plus bit 7 (`lsb`) into `RadioCmd::RtcwRx.bw_on`.
@@ -215,6 +227,13 @@ impl App {
     pub(crate) fn rtssb_retune(&mut self) {
         if self.radio.mode == crate::screens::activity::Mode::Rtssb {
             let dial = self.rtssb.freq10;
+            if dial < 3_000_000 {
+                if let Some(h) = self.rad950d.as_deref() {
+                    if h.profile.freq_cal_done || h.profile.rx_ppm != 0 || h.profile.rx_corr_hz != 0 {
+                        self.rtssb.rx_corr_hz = h.profile.effective_rx_corr_hz(dial);
+                    }
+                }
+            }
             let rx_corr_hz = if dial >= 3_000_000 {
                 self.rtssb.shift_hz
             } else {

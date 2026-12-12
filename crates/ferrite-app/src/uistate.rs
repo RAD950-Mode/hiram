@@ -828,7 +828,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
             if let Some(l) = d.ln() {
                 let _ = ufmt::uwrite!(
                     l,
-                    "rtcw freq10={} wpm={} prac={} bw500={} tx={} key={} rx_wpm={} tune={}",
+                    "rtcw freq10={} wpm={} prac={} bw500={} tx={} key={} rx_wpm={} tune={} err={} pitch={} atten={} rxdsp={} notch={} corr={} skim={}",
                     r.vfo.tx_freq10,
                     r.keyer.cfg.wpm,
                     r.keyer.cfg.practice as u8,
@@ -836,8 +836,29 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                     r.tx_hold as u8,
                     r.rf_key_down as u8,
                     r.meter.wpm_est,
-                    r.meter.tune_err
+                    r.meter.tune_err,
+                    r.tune_err_hz,
+                    r.pitch_hz,
+                    r.rf_atten_live,
+                    r.rx_dsp,
+                    r.notch_hz,
+                    r.rx_corr_hz,
+                    r.skim_on as u8
                 );
+            }
+            if r.rx_len > 0 {
+                if let Some(l) = d.ln() {
+                    let txt = core::str::from_utf8(&r.rx_buf[..r.rx_len as usize]).unwrap_or("");
+                    let _ = ufmt::uwrite!(l, "rx text=\"{}\"", txt);
+                }
+            }
+            for s in &r.skim {
+                if s.len > 0 {
+                    if let Some(l) = d.ln() {
+                        let txt = core::str::from_utf8(s.text()).unwrap_or("");
+                        let _ = ufmt::uwrite!(l, "skim hz={} text=\"{}\"", s.freq_hz, txt);
+                    }
+                }
             }
         }
         Screen::Rtssb(_) => {
@@ -845,7 +866,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
             if let Some(l) = d.ln() {
                 let _ = ufmt::uwrite!(
                     l,
-                    "rtssb freq10={} sb={} bw={} cessb={} pwr={} mic={} gate={} tx={}",
+                    "rtssb freq10={} sb={} bw={} cessb={} pwr={} mic={} gate={} tx={} atten={} notch={} corr={} notch_hz={}",
                     r.freq10,
                     if r.lsb { "LSB" } else { "USB" },
                     r.bw_idx,
@@ -853,7 +874,11 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                     r.tx_power,
                     r.mic_gain,
                     r.gate,
-                    r.tx_active as u8
+                    r.tx_active as u8,
+                    app.rtcw.rf_atten_live,
+                    r.auto_notch as u8,
+                    r.rx_corr_hz,
+                    app.rtcw.notch_hz
                 );
             }
         }

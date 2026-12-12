@@ -99,10 +99,10 @@ const G3: [Entry; 13] = [
     Entry(concat!("Satellites||", txtc!("Passes, pointing and Doppler for FM satellites."))),
     Entry(concat!("ACARS||", txtc!("Aircraft data messages (on trial)."))),
     Entry(concat!("RAD950||", txtc!("HF weak-signal digital mode."))),
-    Entry(concat!("RTCW||", txtc!("HF CW transceiver with built-in iambic keyer."))),
+    Entry(concat!("CW||", txtc!("HF CW transceiver with built-in iambic keyer."))),
     Entry(concat!("RFI hunter||", txtc!("Scan HF/VHF noise, classify switchers and hunt harmonics."))),
     Entry(concat!("Phased node||", txtc!("Multi-radio HF/630m phased-array receiver node."))),
-    Entry(concat!("RTSSB||", txtc!("HF/VHF/UHF SSB transceiver with CESSB+ Polar EER voice TX."))),
+    Entry(concat!("SSB||", txtc!("HF/VHF/UHF SSB transceiver with CESSB+ Polar EER voice TX."))),
     Entry(concat!("Hiram Hub||", txtc!("Single-screen launcher for Hiram SSB, CW, digital, sat and phased modes."))),
 ];
 const G4: [Entry; 5] = [

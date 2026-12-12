@@ -153,6 +153,190 @@ impl Packer {
             out(&self.block);
         }
     }
+
+    /// Same 24 kHz -> 12 kHz half-band decimation as [`Packer::push`], applying [`RxDsp`]
+    /// (Adaptive Auto-Notch heterodyne killer and/or Narrow CW Audio Peaking Filter) at 12 kHz
+    /// before G.711 µ-law coding.
+    #[inline]
+    pub fn push_dsp(&mut self, x: i16, dsp: &mut RxDsp, mode: u8, pitch_hz: u16, mut out: impl FnMut(&Block)) {
+        self.at = if self.at as usize + 1 == HB_TAPS { 0 } else { self.at + 1 };
+        let a = self.at as usize;
+        self.hist[a] = x;
+        self.hist[a + HB_TAPS] = x;
+        self.odd = !self.odd;
+        if self.odd {
+            return;
+        }
+        let w = &self.hist[a + 1..a + 1 + HB_TAPS];
+        const C: usize = HB_TAPS / 2;
+        let mut acc = HB_MID * w[C] as i32;
+        for (k, t) in HB.iter().enumerate() {
+            let d = 2 * k + 1;
+            acc += *t * (w[C - d] as i32 + w[C + d] as i32);
+        }
+        let mut y = (acc >> 15).clamp(-32768, 32767) as i16;
+        if mode != 0 {
+            y = dsp.process_12k(y, mode, pitch_hz);
+        }
+        self.block[self.n as usize] = ulaw_encode(y);
+        self.n += 1;
+        if self.n as usize == BLOCK {
+            self.n = 0;
+            out(&self.block);
+        }
+    }
+}
+
+/// Fast-flash `2 * r * cos(2*pi*f/12000)` in Q15 (`r = 125/128 = 0.9765625`, ~90 Hz `-3 dB` width)
+/// for CW APF `400..=900 Hz` (50 Hz steps).
+#[cfg_attr(target_os = "none", link_section = ".rodata.rxdsp")]
+static APF_A1_Q15: [i32; 11] = [
+    62601, 62232, 61819, 61364, 60868, 60329, 59749, 59128, 58467, 57765, 57024,
+];
+
+/// Fast-flash `cos(2*pi*f/12000)` in Q15 for `f = 200..=3400 Hz` in 200 Hz steps (17 points, for `notch_hz()`).
+#[cfg_attr(target_os = "none", link_section = ".rodata.rxdsp")]
+static COS12K_200HZ: [i16; 17] = [
+    32588, 32051, 31164, 29935, 28378, 26510, 24351, 21926, 19261,
+    16384, 13328, 10126,  6813,  3425,     0, -3425, -6813,
+];
+
+/// `RxDsp` mode bits (`RX_DSP_MODE` atomic):
+pub const RXDSP_NOTCH: u8 = 1;
+pub const RXDSP_APF: u8 = 2;
+
+/// Fixed-point 12 kHz RX audio DSP:
+/// - **Adaptive Auto-Notch** (`RXDSP_NOTCH`): 2nd-order NLMS IIR notch (`r = 31/32`, ~120 Hz `-3 dB` width)
+///   with Q23 coefficient accumulator that locks onto steady heterodyne carriers (`250..3200 Hz`) with
+///   `>30 dB` suppression while passing SSB/CW.
+/// - **Narrow CW Audio Peaking Filter** (`RXDSP_APF`): 2nd-order constant-0dB-peak resonator centered on live
+///   `pitch_hz` (`400..=900 Hz`, ~90 Hz `-3 dB` width, `>19 dB` off-pitch rejection).
+/// Zero floats, zero 64-bit divisions, zero slow-flash calls.
+pub struct RxDsp {
+    // Auto-notch state (`a_q23 = cos(w0) * 2^23`; `r = 31/32 = 31744/32768`, `r^2 = 30752/32768`)
+    a_q23: i32,
+    ns1: i32,
+    ns2: i32,
+    p_s: i32,
+    p_x: i32,
+    p_y: i32,
+    // CW APF state
+    ax1: i32,
+    ax2: i32,
+    ay1: i32,
+    ay2: i32,
+    last_mode: u8,
+}
+
+impl Default for RxDsp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RxDsp {
+    pub const fn new() -> Self {
+        Self {
+            a_q23: 25_000 << 8, // ~1340 Hz start
+            ns1: 0,
+            ns2: 0,
+            p_s: 256,
+            p_x: 0,
+            p_y: 0,
+            ax1: 0,
+            ax2: 0,
+            ay1: 0,
+            ay2: 0,
+            last_mode: 0,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.ns1 = 0;
+        self.ns2 = 0;
+        self.p_s = 256;
+        self.p_x = 0;
+        self.p_y = 0;
+        self.ax1 = 0;
+        self.ax2 = 0;
+        self.ay1 = 0;
+        self.ay2 = 0;
+    }
+
+    /// Process one 12 kHz audio sample through enabled `RxDsp` stages.
+    #[inline]
+    pub fn process_12k(&mut self, sample: i16, mode: u8, pitch_hz: u16) -> i16 {
+        if mode != self.last_mode {
+            self.reset();
+            self.last_mode = mode;
+        }
+        let mut x = sample as i32;
+
+        if mode & RXDSP_NOTCH != 0 {
+            const R_Q15: i64 = 31_744;  // 31/32
+            const R2_Q15: i64 = 30_752; // (31/32)^2
+            let a = (self.a_q23 >> 8) as i64;
+            let s1 = self.ns1 as i64;
+            let s2 = self.ns2 as i64;
+            let b1 = (2 * R_Q15 * a) >> 15;
+            let s0 = ((x as i64) + ((b1 * s1) >> 15) - ((R2_Q15 * s2) >> 15)).clamp(-20_000_000, 20_000_000);
+            let y = (s0 - (((2 * a) * s1) >> 15) + s2).clamp(-65_536, 65_536);
+
+            // Track smooth L1 envelope of resonator state `s1` and input/output levels
+            let abs_s1 = s1.unsigned_abs().min(20_000_000) as i32;
+            self.p_s = ((self.p_s as i64 * 63 + abs_s1 as i64) >> 6).max(64) as i32;
+            self.p_x = ((self.p_x * 127 + x.abs()) >> 7).max(0);
+            self.p_y = ((self.p_y * 127 + (y.abs() as i32)) >> 7).max(0);
+
+            // Normalized gradient step `da_q23 = mu * (y * s1) / (p_s^2 + eps)` using strictly 32-bit SDIV
+            let num64 = (y * s1) << 13; // mu_q23 = 8192 (~32 in Q15, with 8 fractional bits -> zero deadzone!)
+            let ps = self.p_s as i64;
+            let den64 = (ps * ps) + 262_144;
+            let sh = (64u32.saturating_sub(den64.leading_zeros())).saturating_sub(15);
+            let den32 = (den64 >> sh).max(1) as i32;
+            let num32 = (num64 >> sh).clamp(i32::MIN as i64 + 1, i32::MAX as i64) as i32;
+            let step = (num32 / den32).clamp(-16_384, 16_384);
+            // Clamp tracked notch strictly to `250..3200 Hz` (`cos` Q23 in `-3425<<8 ..= 32488<<8`)
+            self.a_q23 = (self.a_q23 + step).clamp(-3425 << 8, 32_488 << 8);
+
+            self.ns2 = self.ns1;
+            self.ns1 = s0 as i32;
+            x = y.clamp(-32_768, 32_767) as i32;
+        }
+
+        if mode & RXDSP_APF != 0 {
+            const B0_Q15: i64 = 759;    // (1 - r^2) / 2 in Q15 -> exact 0 dB peak gain at pitch_hz
+            const R2_Q15: i64 = 31_250; // (125/128)^2
+            let idx = ((pitch_hz.clamp(400, 900) - 400 + 25) / 50).min(10) as usize;
+            let a1 = APF_A1_Q15[idx] as i64;
+            let y = ((B0_Q15 * (x as i64 - self.ax2 as i64) + a1 * self.ay1 as i64 - R2_Q15 * self.ay2 as i64) >> 15)
+                .clamp(-32_768, 32_767) as i32;
+            self.ax2 = self.ax1;
+            self.ax1 = x;
+            self.ay2 = self.ay1;
+            self.ay1 = y;
+            x = y;
+        }
+
+        x.clamp(-32_768, 32_767) as i16
+    }
+
+    /// Estimated tracked heterodyne frequency in Hz (`0` when Auto-Notch is off or not actively attenuating).
+    pub fn notch_hz(&self) -> u16 {
+        if self.last_mode & RXDSP_NOTCH == 0 || self.p_x < 120 || self.p_y * 4 >= self.p_x * 3 {
+            return 0;
+        }
+        let a = self.a_q23 >> 8;
+        for i in 0..16usize {
+            let hi = COS12K_200HZ[i] as i32;
+            let lo = COS12K_200HZ[i + 1] as i32;
+            if a <= hi && a >= lo && hi > lo {
+                let frac = ((hi - a) * 200) / (hi - lo);
+                return ((i as i32 + 1) * 200 + frac) as u16;
+            }
+        }
+        if a > COS12K_200HZ[0] as i32 { 200 } else { 3400 }
+    }
 }
 
 #[cfg(test)]
@@ -318,5 +502,48 @@ mod tests {
         }
         assert_eq!(v.len(), 1);
         assert!(v[0].iter().all(|&u| ulaw_decode(u) == 0));
+    }
+
+    #[test]
+    fn rxdsp_auto_notch_crushes_heterodynes_and_tracks_freq() {
+        for &hz in &[650.0f64, 1350.0, 2250.0] {
+            let mut dsp = RxDsp::new();
+            let n = 6000; // 0.5 s @ 12 kHz
+            let mut inp = Vec::with_capacity(n);
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                let s = (8000.0 * (2.0 * core::f64::consts::PI * hz * i as f64 / 12_000.0).sin()) as i16;
+                inp.push(s);
+                out.push(dsp.process_12k(s, RXDSP_NOTCH, 700));
+            }
+            let p_in = power(&inp[n / 2..]);
+            let p_out = power(&out[n / 2..]).max(1e-6);
+            let rej_db = 10.0 * (p_in / p_out).log10();
+            let est = dsp.notch_hz();
+            assert!(rej_db > 25.0, "Auto-Notch @ {hz} Hz rejected only {rej_db:.1} dB (est {est} Hz)");
+            assert!((est as i32 - hz as i32).abs() <= 45, "Auto-Notch freq est {est} vs {hz}");
+        }
+    }
+
+    #[test]
+    fn rxdsp_cw_apf_unity_passband_and_rejects_adjacent() {
+        let mut dsp = RxDsp::new();
+        let n = 3600; // 0.3 s @ 12 kHz
+        let run = |dsp: &mut RxDsp, hz: f64| -> f64 {
+            dsp.reset();
+            let mut out = Vec::with_capacity(n);
+            for i in 0..n {
+                let s = (8000.0 * (2.0 * core::f64::consts::PI * hz * i as f64 / 12_000.0).sin()) as i16;
+                out.push(dsp.process_12k(s, RXDSP_APF, 700));
+            }
+            power(&out[n / 2..])
+        };
+        let p_pass = run(&mut dsp, 700.0);
+        let p_in = 8000.0 * 8000.0 / 2.0;
+        let pass_db = 10.0 * (p_pass / p_in).log10();
+        let p_adj = run(&mut dsp, 1200.0);
+        let adj_rej_db = 10.0 * (p_pass / p_adj.max(1e-6)).log10();
+        assert!(pass_db.abs() < 1.0, "APF passband gain {pass_db:.2} dB");
+        assert!(adj_rej_db > 18.0, "APF +500 Hz rejection {adj_rej_db:.1} dB");
     }
 }
