@@ -544,6 +544,33 @@ pub fn run(scale: u32) {
     render_now(&mut app, &mut fb, &mut radio, &mut t);
     crate::save(&fb, "hiram-digi-fmhell", scale);
 
+    // 15e4. Digital QSO — RTTY 45.45 live ITA2 Baudot RX+TX on 10m 28.085 MHz
+    if let Some(h) = app.rad950_host_mut() {
+        h.aux_mode = 3; // RTTY 45
+        h.aux_band = 3; // 10m 28.085 MHz
+        h.aux_msg = 0;
+        h.aux_pwr = 1;
+        h.aux_tx_active = false;
+        h.clear_aux_rx();
+        for &b in b"CQ DE WP2Z 73 " {
+            h.on_aux_char(b);
+        }
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-digi-rtty", scale);
+
+    // 15e5. Digital QSO — QRSS-3 slow DFCW grabber beacon on 10m 28.001 MHz
+    if let Some(h) = app.rad950_host_mut() {
+        h.aux_mode = 4; // QRSS-3
+        h.aux_band = 3; // 10m 28.001 MHz
+        h.aux_msg = 1;  // NQ6N BEACON
+        h.aux_pwr = 1;
+        h.aux_tx_active = false;
+        h.clear_aux_rx();
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-digi-qrss", scale);
+
     // 15f. Aux Digital TX screen — Live Mic Polar EER SSB (CESSB+ PTT active with live mic bar!)
     if let Some(h) = app.rad950_host_mut() {
         h.aux_mode = 5; // Polar SSB
@@ -709,4 +736,99 @@ pub fn run(scale: u32) {
     }
     render_now(&mut app, &mut fb, &mut radio, &mut t);
     crate::save(&fb, "hiram-scatter-jt4g", scale);
+
+    // 15o. Scatter MS — ISCAT-A 42-FSK on 6m 50.280 MHz
+    if let Some(h) = app.rad950_host_mut() {
+        h.scatter_sub = 1; // ISCAT-A
+        h.scatter_dial_idx = 1; // 6m 50.280 MHz
+        h.scatter_tx_armed = false;
+        h.ft8.row_count = 0;
+        if let Some(pl) = ferrite_core::uft8::pack_standard(b"CQ", b"WP2Z", b"FN31") {
+            h.on_ft8_rx(ferrite_core::uft8::Decoded { payload: pl, audio_hz: 1120, dt_ds: 4, snr_db: 3 });
+        }
+        if let Some(pl) = ferrite_core::uft8::pack_standard(b"CQ", b"W5ADD", b"EM40") {
+            h.on_ft8_rx(ferrite_core::uft8::Decoded { payload: pl, audio_hz: 1380, dt_ds: 8, snr_db: -4 });
+        }
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-scatter-iscat", scale);
+
+    // 15p. Scatter MS — HSCW 1000 lpm meteor scatter CW on 2m 144.150 MHz
+    if let Some(h) = app.rad950_host_mut() {
+        h.scatter_sub = 6; // HSCW
+        h.scatter_dial_idx = 2; // 2m 144.150 MHz
+        h.scatter_tx_armed = true;
+        h.scatter_tx_odd = false;
+        h.ft8.row_count = 0;
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-scatter-hscw", scale);
+
+    // 15q. RTCW Morse transceiver screen on 10m 28.032.50 MHz (TX+RX) with CW panafall & Skimmer
+    app.open(ferrite_app::screens::nav::Dest::Rtcw);
+    app.rtcw.vfo.set_band(9); // 10m (TX+RX)
+    app.rtcw.vfo.tx_freq10 = 2_803_250; // 28.032.50 MHz
+    app.rtcw.clear_skim();
+    for row in 0..36usize {
+        let mut col = [0u8; 12];
+        for b in 0..24usize {
+            let sig = (b == 6 && (row % 5 != 0)) || (b == 11 && (row % 3 != 0)) || (b == 17 && (row % 4 < 2));
+            let v: u8 = if sig { 14 } else { ((row * 3 + b * 7) % 3) as u8 };
+            if b & 1 == 0 {
+                col[b >> 1] |= v << 4;
+            } else {
+                col[b >> 1] |= v & 0x0F;
+            }
+        }
+        app.rtcw.push_wf(col, false);
+    }
+    for &c in b"CQ " { app.rtcw.push_skim_char(6, c); }
+    for &c in b"K1J" { app.rtcw.push_skim_char(11, c); }
+    for &c in b"W5A" { app.rtcw.push_skim_char(17, c); }
+    for &c in b"CQ CQ DE K1JT K " { app.rtcw.push_rx_char(c); }
+    let mut cw_live = radio.live;
+    cw_live.mode = ferrite_core::msg::ModeLive::Rtcw {
+        rx_ready: true,
+        tx_active: false,
+        rssi: -82,
+        loading: 255,
+    };
+    app.render(&mut fb, &cw_live, &dev_ssb, &store);
+    crate::save(&fb, "hiram-rtcw", scale);
+
+    // 15r. RFI Hunter screen (Hunting SMPS harmonic culprit on 40m with live RSSI trace)
+    let rfi_host: &'static mut ferrite_app::rfi::RfiHost = Box::leak(Box::new(ferrite_app::rfi::RfiHost::new()));
+    app.rfi_attach(rfi_host);
+    app.open(ferrite_app::screens::nav::Dest::RfiHunter);
+    if let Some(rh) = app.rfi_host_mut() {
+        rh.state = ferrite_app::rfi::RfiState::Hunting;
+        rh.floor_dbm = -108;
+        rh.count = 3;
+        rh.idx = 0;
+        rh.harmonic = 1;
+        rh.culprits[0] = ferrite_app::rfi::RfiCulprit {
+            freq: 706_500, rssi: -68, above_floor: 40, snr: 18, kind: ferrite_app::rfi::RfiKind::Smps(65),
+        };
+        rh.culprits[1] = ferrite_app::rfi::RfiCulprit {
+            freq: 713_000, rssi: -74, above_floor: 34, snr: 15, kind: ferrite_app::rfi::RfiKind::Smps(65),
+        };
+        rh.culprits[2] = ferrite_app::rfi::RfiCulprit {
+            freq: 14_130_00, rssi: -79, above_floor: 29, snr: 12, kind: ferrite_app::rfi::RfiKind::Broadband,
+        };
+        rh.live_freq = 706_500;
+        rh.live_rssi = -66;
+        rh.peak_rssi = -62;
+        rh.live_snr = 19;
+        rh.live_si4732 = true;
+        let hist_vals: [i16; 24] = [
+            -96, -94, -90, -88, -84, -81, -78, -75, -72, -70, -68, -64,
+            -62, -65, -67, -66, -68, -66, -64, -66, -67, -66, -65, -66,
+        ];
+        for (i, &v) in hist_vals.iter().enumerate() {
+            rh.history[i] = v;
+        }
+        rh.hist_len = hist_vals.len();
+    }
+    render_now(&mut app, &mut fb, &mut radio, &mut t);
+    crate::save(&fb, "hiram-rfi-hunter", scale);
 }
