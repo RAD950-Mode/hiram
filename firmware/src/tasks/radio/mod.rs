@@ -1088,8 +1088,9 @@ pub async fn task() {
                 false
             }
         };
+        let rtcw_tx_fast = r.rtcw.is_some_and(|c| c.tx_active && c.pa_target > 0);
         let tick_at = (!r.save.asleep() || r.kept() != 0 || r.hf.is_some() || r.sat.is_some() || r.rad950.is_some() || r.rtcw.is_some() || r.fm.is_some() || r.seek.is_some() || bfo_or_subhz).then(|| {
-            let period = if r.rtcw.is_some_and(|c| c.tx_active && c.pa_target > 0) {
+            let period = if rtcw_tx_fast {
                 1
             } else if r.busy() {
                 TICK_MS
@@ -1097,7 +1098,12 @@ pub async fn task() {
                 POLL_MS
             };
             crate::tasks::dsp::TICK_PERIOD_MS.store(period as u32, core::sync::atomic::Ordering::Relaxed); // APRS-56.4
-            ferrite_core::scan::tick_wake(started, ticked, period, r.scan_due(now_ms()))
+            if rtcw_tx_fast {
+                // True 1 ms CW envelope stepping (bypasses scan `MIN_GAP_MS = 2` for crisp 4 ms rise/fall).
+                ticked.saturating_add(1)
+            } else {
+                ferrite_core::scan::tick_wake(started, ticked, period, r.scan_due(now_ms()))
+            }
         });
         if let Some(t) = tick_at {
             at = at.min(t);

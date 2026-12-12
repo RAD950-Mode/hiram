@@ -2819,17 +2819,18 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     }
 }
 
-/// Drive RTCW ("Radtel CW") DSP decoder switching, raw `PF1`/`PF2` + passive K1 jack paddle
-/// polling, iambic keyer ticks, `DAC1` sidetone, and semi-break-in `DAC2`-shaped BK4829 TX.
+/// Drive RTCW ("Radtel CW") / RTSSB DSP decoder switching and sync UI config/macros/telemetry
+/// with the real-time 1 ms CW keyer & `DAC1` sidetone engine in `input::task()` (`PRIO_INPUT = 5`).
 #[inline(never)]
 fn rtcw_step(app: &mut App, dec_on: &mut bool) {
-    use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+    use core::sync::atomic::{AtomicBool, AtomicU16, Ordering::{Relaxed, Release}};
     use ferrite_core::msg::{DecoderKind, DspCmd};
-    use ferrite_core::urtcw::PaddleSource;
+    use ferrite_core::urtcw::{KeyerMode, PaddleSource};
 
-    static LAST_MS: AtomicU32 = AtomicU32::new(0);
-    static SIDETONE_ON: AtomicBool = AtomicBool::new(false);
     static SSB_CAL_ON: AtomicBool = AtomicBool::new(false);
+    static LAST_SEND_SEQ: AtomicU16 = AtomicU16::new(0);
+    static LAST_ABORT_SEQ: AtomicU16 = AtomicU16::new(0);
+    static MACRO_SEEN_BUSY: AtomicBool = AtomicBool::new(false);
 
     // Always drain RTSSB Polar EER TX start/stop requests (even on immediate screen exit).
     #[cfg(feature = "tx")]
@@ -2840,24 +2841,37 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     let cw_open = app.rtcw_open();
     let ssb_open = app.rtssb_open();
     let open = cw_open || ssb_open;
+    if !cw_open && crate::chan::RTCW_KEYER_ACTIVE.load(Relaxed) {
+        crate::chan::RTCW_KEYER_ACTIVE.store(false, Release);
+        crate::chan::RTCW_TX_READY.store(false, Release);
+        crate::chan::RTCW_KEY_DOWN.store(false, Relaxed);
+        crate::chan::RTCW_TX_HOLD.store(false, Relaxed);
+        crate::chan::RTCW_SIDETONE_ON.store(false, Relaxed);
+        crate::chan::RTCW_MACRO_BUSY.store(false, Relaxed);
+        MACRO_SEEN_BUSY.store(false, Relaxed);
+    }
     if open != *dec_on {
         if open {
             crate::hal::clock::AUDIO_RAISES.store(!app.settings().mcu_fixed, Relaxed);
             if crate::hal::clock::is_low() && !crate::hal::audio::busy() {
                 crate::hal::clock::set_tree(crate::hal::clock::NORMAL);
             }
-            LAST_MS.store(Instant::now().as_millis() as u32, Relaxed);
+            LAST_SEND_SEQ.store(app.rtcw.keyer.send_seq, Relaxed);
+            LAST_ABORT_SEQ.store(app.rtcw.keyer.abort_seq, Relaxed);
+            MACRO_SEEN_BUSY.store(false, Relaxed);
         } else {
             SSB_CAL_ON.store(false, Relaxed);
+            crate::chan::RTCW_KEYER_ACTIVE.store(false, Release);
+            crate::chan::RTCW_TX_READY.store(false, Release);
             crate::chan::RTCW_KEY_DOWN.store(false, Relaxed);
+            crate::chan::RTCW_TX_HOLD.store(false, Relaxed);
+            crate::chan::RTCW_SIDETONE_ON.store(false, Relaxed);
+            crate::chan::RTCW_MACRO_BUSY.store(false, Relaxed);
             crate::chan::SI_RF_ATTEN_REQ.store(0, Relaxed);
             crate::chan::RX_DSP_MODE.store(0, Relaxed);
             app.rtcw.bt_dit = false;
             app.rtcw.bt_dah = false;
             app.rtcw.bt_parser.reset();
-            if SIDETONE_ON.swap(false, Relaxed) {
-                crate::hal::tone::stop_keep_ch2();
-            }
         }
         let cmd = if open {
             DspCmd::Decoder(DecoderKind::Cw)
@@ -2952,24 +2966,6 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         }
     }
 
-    // Poll physical paddle pins directly (active-low):
-    // - Built-in pocket paddles: PF1 (`PE5` = KEY_DIRECT0) = Dit, PF2 (`PA12` = KEY_DIRECT1) = Dah
-    // - Passive Kenwood K1 jack: `PE6` (KEY_SIDE2 / K1 PTT) = Dit, `PC11` (UART4 RX) = Dah (in K1Jack/Auto)
-    app.rtcw.btn_dit = !crate::board::KEY_DIRECT0.read();
-    app.rtcw.btn_dah = !crate::board::KEY_DIRECT1.read();
-    let k1_dit = !crate::board::KEY_SIDE2.read();
-    let k1_dah = if app.rtcw.paddle_src == PaddleSource::K1Jack
-        && app.rtcw.cat_port != ferrite_app::rtcw::CatPort::Usb
-    {
-        !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 11).read()
-    } else {
-        false
-    };
-    if app.rtcw.paddle_src != PaddleSource::Serial {
-        app.rtcw.ext_dit = k1_dit;
-        app.rtcw.ext_dah = k1_dah;
-    }
-
     // Safety deadman: release wireless BLE touch paddles if >1.5 s since last BLE paddle packet.
     let now_ms_u32 = Instant::now().as_millis() as u32;
     if (app.rtcw.bt_dit || app.rtcw.bt_dah) && now_ms_u32.wrapping_sub(app.rtcw.bt_at_ms) > 1500 {
@@ -2977,32 +2973,89 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         app.rtcw.bt_dah = false;
     }
 
-    // Advance iambic keyer by exact elapsed milliseconds.
-    let now_ms = now_ms_u32;
-    let prev = LAST_MS.swap(now_ms, Relaxed);
-    let dt = now_ms.wrapping_sub(prev).min(50) as u16;
-    if dt == 0 {
-        return;
-    }
-    let out = app.rtcw.tick_keyer(dt);
+    // Publish packed keyer config & BLE/serial paddles -> `input::task()` (1 ms real-time keyer).
+    let mode_n: u32 = match app.rtcw.keyer.cfg.mode {
+        KeyerMode::Straight => 0,
+        KeyerMode::IambicA => 1,
+        KeyerMode::IambicB => 2,
+        KeyerMode::Ultimatic => 3,
+        KeyerMode::Bug => 4,
+    };
+    let psrc_n: u32 = match app.rtcw.paddle_src {
+        PaddleSource::Auto => 0,
+        PaddleSource::SideButtons => 1,
+        PaddleSource::K1Jack => 2,
+        PaddleSource::Serial => 3,
+    };
+    let cat_usb = app.rtcw.cat_port == ferrite_app::rtcw::CatPort::Usb;
+    let packed_cfg: u32 = (app.rtcw.keyer.cfg.wpm as u32 & 0xFF)
+        | ((mode_n & 0x0F) << 8)
+        | (u32::from(app.rtcw.keyer.cfg.practice) << 12)
+        | (u32::from(app.rtcw.keyer.cfg.reverse_paddles) << 13)
+        | ((psrc_n & 0x03) << 14)
+        | (u32::from(cat_usb) << 16)
+        | (u32::from(app.rtcw.vfo.band().tx_ok) << 17)
+        | ((app.rtcw.sidetone_vol.min(11) as u32 & 0x0F) << 18)
+        | ((app.rtcw.pitch_hz.clamp(400, 900) as u32 & 0x3FF) << 22);
+    crate::chan::RTCW_KEYER_CFG.store(packed_cfg, Relaxed);
 
-    // Update lock-free RF key-down gate for Radio task's 4 ms DAC2 PA envelope ramp.
-    crate::chan::RTCW_KEY_DOWN.store(out.rf_key_down, Relaxed);
+    let bt_bits: u8 = u8::from(app.rtcw.bt_dit)
+        | (u8::from(app.rtcw.bt_dah) << 1)
+        | (u8::from(app.rtcw.paddle_src == PaddleSource::Serial && app.rtcw.ext_dit) << 2)
+        | (u8::from(app.rtcw.paddle_src == PaddleSource::Serial && app.rtcw.ext_dah) << 3);
+    crate::chan::RTCW_BT_PADDLES.store(bt_bits, Relaxed);
+    crate::chan::RTCW_KEYER_ACTIVE.store(true, Release);
 
-    // Drive DAC1 sidetone oscillator (on key-down, muted on key-up) using user's pitch & volume (0..=11).
-    let prev_tone = SIDETONE_ON.load(Relaxed);
-    let want_tone = out.sidetone_on && app.rtcw.sidetone_vol > 0;
-    if want_tone != prev_tone {
-        SIDETONE_ON.store(want_tone, Relaxed);
-        if want_tone {
-            // Preserve DAC channel 2 (`PA5` / `PA_BIAS`) so CW sidetone never kills live RF PA drive!
-            crate::hal::tone::start_keep_ch2(app.rtcw.pitch_hz as u32, app.rtcw.sidetone_vol.min(11));
-        } else {
-            crate::hal::tone::stop_keep_ch2();
-        }
+    // Forward UI/CAT/BLE macro start & abort commands to `input::task()`'s real-time keyer (zero-copy).
+    let s_seq = app.rtcw.keyer.send_seq;
+    let a_seq = app.rtcw.keyer.abort_seq;
+    if s_seq != LAST_SEND_SEQ.load(Relaxed) {
+        LAST_SEND_SEQ.store(s_seq, Relaxed);
+        LAST_ABORT_SEQ.store(a_seq, Relaxed);
+        let src = app.rtcw.keyer.macro_bytes();
+        let n = src.len().min(48);
+        MACRO_SEEN_BUSY.store(false, Relaxed);
+        critical_section::with(|_| {
+            // SAFETY: protected by `critical_section` against `input::task()` reads.
+            let dst = unsafe { &mut *core::ptr::addr_of_mut!(crate::chan::RTCW_MACRO_BUF) };
+            dst[..n].copy_from_slice(&src[..n]);
+            crate::chan::RTCW_MACRO_LEN.store(n as u8, Relaxed);
+            let next = crate::chan::RTCW_MACRO_SEQ.load(Relaxed).wrapping_add(1);
+            crate::chan::RTCW_MACRO_SEQ.store(next, Release);
+        });
+    } else if a_seq != LAST_ABORT_SEQ.load(Relaxed) {
+        LAST_ABORT_SEQ.store(a_seq, Relaxed);
+        MACRO_SEEN_BUSY.store(false, Relaxed);
+        critical_section::with(|_| {
+            crate::chan::RTCW_MACRO_LEN.store(0, Relaxed);
+            let next = crate::chan::RTCW_MACRO_SEQ.load(Relaxed).wrapping_add(1);
+            crate::chan::RTCW_MACRO_SEQ.store(next, Release);
+        });
     }
+
+    // Drain real-time echoed TX character and sync live status back into UI state.
+    let ch = crate::chan::RTCW_TX_ECHO.swap(0, Relaxed);
+    if ch != 0 {
+        app.rtcw.push_tx_char(ch);
+    }
+    let rt_busy = crate::chan::RTCW_MACRO_BUSY.load(Relaxed);
+    if rt_busy {
+        MACRO_SEEN_BUSY.store(true, Relaxed);
+    } else if MACRO_SEEN_BUSY.swap(false, Relaxed) {
+        app.rtcw.keyer.clear_macro_mirror();
+    }
+    app.rtcw.rf_key_down = crate::chan::RTCW_KEY_DOWN.load(Relaxed);
+    app.rtcw.sidetone_on = crate::chan::RTCW_SIDETONE_ON.load(Relaxed);
 
     // Semi-break-in TX hold transitions (latch/release BK4829 & band relay via ordered `app.out` queue).
+    let tx_hold = crate::chan::RTCW_TX_HOLD.load(Relaxed);
     #[cfg(feature = "tx")]
-    app.rtcw_set_tx_hold(out.tx_hold);
+    {
+        if !tx_hold && app.rtcw.tx_hold {
+            // Clear `RTCW_TX_READY` immediately as we queue `RtcwTx { on: false }` so any rapid re-key
+            // waits cleanly for the new `RtcwTx { on: true }` latch before starting element #1.
+            crate::chan::RTCW_TX_READY.store(false, Release);
+        }
+        app.rtcw_set_tx_hold(tx_hold);
+    }
 }

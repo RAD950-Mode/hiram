@@ -529,7 +529,7 @@ impl Radio {
         self.tx.chip = Some(n);
         self.live.tx.keyed = true;
         crate::hal::pa::zero();
-        // Re-enable speaker amp while SI4732 stays muted so DAC1 700 Hz CW sidetone is audible during live TX.
+        // Re-enable speaker amp while SI4732 stays muted so DAC1 CW sidetone is audible during live TX.
         speaker(true);
         if let Some(r) = self.rtcw.as_mut() {
             r.tx_active = true;
@@ -537,10 +537,12 @@ impl Radio {
             r.pa_cur = 0;
             r.pa_reg36 = pa_reg36;
         }
+        crate::chan::RTCW_TX_READY.store(true, core::sync::atomic::Ordering::Release);
         self.rtcw_poll();
     }
 
     pub(super) async fn rtcw_tx_stop(&mut self) {
+        crate::chan::RTCW_TX_READY.store(false, core::sync::atomic::Ordering::Release);
         let Some(run) = self.rtcw else { return };
         if !run.tx_active {
             return;

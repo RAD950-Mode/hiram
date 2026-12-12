@@ -41,16 +41,22 @@ pub struct KeyerConfig {
     pub practice: bool,
 }
 
-impl Default for KeyerConfig {
-    fn default() -> Self {
+impl KeyerConfig {
+    pub const fn default_const() -> Self {
         Self {
             mode: KeyerMode::IambicB,
             wpm: 18,
             weight_pct: 50,
             reverse_paddles: false,
-            break_in_hang_ms: 400,
+            break_in_hang_ms: 850,
             practice: false,
         }
+    }
+}
+
+impl Default for KeyerConfig {
+    fn default() -> Self {
+        Self::default_const()
     }
 }
 
@@ -81,7 +87,7 @@ enum State {
     MacroGap { rem_ms: u16 },
 }
 
-const MACRO_CAP: usize = 64;
+const MACRO_CAP: usize = 48;
 
 /// Standalone iambic + macro CW keyer.
 pub struct IambicKeyer {
@@ -107,6 +113,10 @@ pub struct IambicKeyer {
     macro_pos: u8,
     macro_pat: Pattern,
     macro_elem_idx: u8,
+    /// Monotonic sequence counters incremented on `send_text` / `abort_macro` so a high-priority
+    /// hardware keyer task can mirror UI-originated macro commands lock-free.
+    pub send_seq: u16,
+    pub abort_seq: u16,
 }
 
 impl IambicKeyer {
@@ -128,6 +138,8 @@ impl IambicKeyer {
             macro_pos: 0,
             macro_pat: Pattern::EMPTY,
             macro_elem_idx: 0,
+            send_seq: 0,
+            abort_seq: 0,
         }
     }
 
@@ -168,6 +180,7 @@ impl IambicKeyer {
         self.macro_pos = 0;
         self.macro_pat = Pattern::EMPTY;
         self.macro_elem_idx = 0;
+        self.send_seq = self.send_seq.wrapping_add(1);
     }
 
     /// Abort any active macro playback immediately.
@@ -179,6 +192,40 @@ impl IambicKeyer {
         if matches!(self.state, State::MacroGap { .. }) {
             self.state = State::Idle;
         }
+        self.abort_seq = self.abort_seq.wrapping_add(1);
+    }
+
+    /// Queued macro ASCII bytes (valid immediately after `send_text`).
+    #[inline]
+    pub fn macro_bytes(&self) -> &[u8] {
+        &self.macro_buf[..self.macro_len as usize]
+    }
+
+    /// Clear UI-mirrored macro state without bumping `abort_seq` when the real-time keyer finishes.
+    #[inline]
+    pub fn clear_macro_mirror(&mut self) {
+        self.macro_len = 0;
+        self.macro_pos = 0;
+        self.macro_pat = Pattern::EMPTY;
+        self.macro_elem_idx = 0;
+    }
+
+    /// Reset all active keying / hang state (e.g. when leaving CW screen).
+    pub fn reset(&mut self) {
+        self.state = State::Idle;
+        self.mem_dit = false;
+        self.mem_dah = false;
+        self.squeezed_in_elem = false;
+        self.prev_dit = false;
+        self.prev_dah = false;
+        self.last_pressed = None;
+        self.hang_rem_ms = 0;
+        self.echo_pat = Pattern::EMPTY;
+        self.idle_ms = 0;
+        self.macro_len = 0;
+        self.macro_pos = 0;
+        self.macro_pat = Pattern::EMPTY;
+        self.macro_elem_idx = 0;
     }
 
     /// True if a text macro is currently being sent.
@@ -187,8 +234,35 @@ impl IambicKeyer {
         self.macro_pos < self.macro_len || !self.macro_pat.is_empty()
     }
 
-    /// Advance the keyer by `dt_ms` milliseconds (typically `1` ms) with current physical paddles.
+    /// True if the keyer is actively keying, waiting in an element/macro gap, or has a queued macro.
+    #[inline]
+    pub fn is_sending_or_queued(&self) -> bool {
+        !matches!(self.state, State::Idle) || self.macro_active()
+    }
+
+    /// Advance the keyer by `dt_ms` milliseconds with exact 1 ms internal stepping so large or
+    /// variable caller tick intervals never lose remainder milliseconds across element boundaries.
     pub fn tick(&mut self, dt_ms: u16, raw: PaddleInput) -> KeyerOutput {
+        let steps = dt_ms.max(1);
+        let mut out = KeyerOutput {
+            tx_hold: false,
+            rf_key_down: false,
+            sidetone_on: false,
+            echoed_char: None,
+        };
+        let mut echoed = None;
+        for _ in 0..steps {
+            out = self.tick_1ms(raw);
+            if out.echoed_char.is_some() {
+                echoed = out.echoed_char;
+            }
+        }
+        out.echoed_char = echoed;
+        out
+    }
+
+    pub fn tick_1ms(&mut self, raw: PaddleInput) -> KeyerOutput {
+        let dt_ms: u16 = 1;
         let (dit, dah) = if self.cfg.reverse_paddles {
             (raw.dah, raw.dit)
         } else {
@@ -583,5 +657,36 @@ mod tests {
         assert!(out.sidetone_on);
         assert!(!out.rf_key_down);
         assert!(!out.tx_hold);
+    }
+
+    #[test]
+    fn variable_dt_preserves_exact_1ms_timing_without_stretch() {
+        let mut k1 = IambicKeyer::new(KeyerConfig {
+            wpm: 20,
+            ..Default::default()
+        });
+        let mut kv = IambicKeyer::new(KeyerConfig {
+            wpm: 20,
+            ..Default::default()
+        });
+        k1.send_text(b"CQ DE NQ6N");
+        kv.send_text(b"CQ DE NQ6N");
+        let steps = [1u16, 17, 23, 7, 13, 19, 5, 29, 11];
+        let mut elapsed = 0usize;
+        let mut idx = 0usize;
+        while elapsed < 6000 {
+            let dt = steps[idx % steps.len()];
+            idx += 1;
+            let mut o1 = KeyerOutput::default();
+            for _ in 0..dt {
+                o1 = k1.tick(1, PaddleInput::default());
+            }
+            let ov = kv.tick(dt, PaddleInput::default());
+            assert_eq!(ov.rf_key_down, o1.rf_key_down, "mismatch at t={elapsed}ms (dt={dt})");
+            assert_eq!(ov.sidetone_on, o1.sidetone_on, "sidetone mismatch at t={elapsed}ms");
+            assert_eq!(ov.tx_hold, o1.tx_hold, "tx_hold mismatch at t={elapsed}ms");
+            elapsed += dt as usize;
+        }
+        assert!(!k1.macro_active() && !kv.macro_active());
     }
 }

@@ -197,6 +197,9 @@ SECTIONS
     /* The band scope's and home strip's step (SCOPE-4, MODE-5): once a point, at least 2 ms apart, the Radio
      * task's; the BK4829 writes it calls stay fast. */
     *(.text.*5Radio10scope_tick*);
+    /* CW iambic keyer + 1 ms real-time tick (runs once per ms, ~4 us even from slow flash; saves fast flash for 24 kHz DSP). */
+    *(.text.*5urtcw?*);
+    *(.text.*7ferrite5tasks5input13cw_keyer_tick*);
     /* The backlight's PWM (DISP-23): set by the UI task only, once a pass. */
     *(.text.*3hal9backlight*);
     . = ALIGN(4);

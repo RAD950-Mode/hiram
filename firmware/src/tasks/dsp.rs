@@ -428,8 +428,11 @@ fn process_half(
     #[cfg(feature = "bench")]
     let late_in0 = crate::hal::audio::ADC_LATE.load(Relaxed);
     slot.set_cw_pitch(cw_pitch);
-    feed(slot, &out[..n], lvl.0.max(lvl.1), heard, since_cap);
-    crate::chan::CW_TUNE_ERR_HZ.store(slot.cw_tune_err_hz(), Relaxed);
+    // Bypass 52-channel FFT CW Skimmer while transmitting CW (SI4732 is muted; frees ~65% CPU for crisp 1 ms keying).
+    if !crate::chan::RTCW_TX_HOLD.load(Relaxed) {
+        feed(slot, &out[..n], lvl.0.max(lvl.1), heard, since_cap);
+        crate::chan::CW_TUNE_ERR_HZ.store(slot.cw_tune_err_hz(), Relaxed);
+    }
     if slot.claim() == Claim::Phased {
         let t0_us = embassy_time::Instant::now().as_micros() as u32;
         let meta = PHASED_META.load(Relaxed);
@@ -716,7 +719,10 @@ pub async fn task() {
         let test = TXTEST.wait();
         #[cfg(not(all(feature = "tx", feature = "bench")))]
         let test = core::future::pending::<Option<core::convert::Infallible>>();
-        match select4(DSP.receive(), audio::ADC_HALF.wait(), AFSK_TX.wait(), test).await {
+        // APRS is evicted on Hiram ARM builds; keep `AFSK_TX` arm pending so the dead 336 B signal &
+        // `Frame` future slot are GC'd for extra interrupt stack headroom.
+        let afsk_tx = core::future::pending::<Frame>();
+        match select4(DSP.receive(), audio::ADC_HALF.wait(), afsk_tx, test).await {
             Either4::First(DspCmd::SstvForce(_)) => {}
             Either4::First(cmd @ (DspCmd::Decoder(_) | DspCmd::Audio(_) | DspCmd::Meter(_) | DspCmd::Squelch(_) | DspCmd::Sstv(_) | DspCmd::Acars(_) | DspCmd::Phased { .. })) => {
                 match cmd {

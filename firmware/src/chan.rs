@@ -60,8 +60,36 @@ pub static SI_RF_ATTEN_LIVE: AtomicU8 = AtomicU8::new(0);
 pub static RX_DSP_MODE: AtomicU8 = AtomicU8::new(0);
 /// Live frequency (Hz) tracked by the Adaptive Auto-Notch filter (`0` = idle/unlocked).
 pub static RX_NOTCH_HZ: AtomicU16 = AtomicU16::new(0);
-/// Lock-free RF CW key-down gate driven by the RTCW iambic keyer (`true` = ramp PA up, `false` = ramp PA down).
+/// Lock-free RF CW key-down gate driven by the real-time 1 ms CW keyer in `input::task()` (`true` = ramp PA up).
 pub static RTCW_KEY_DOWN: AtomicBool = AtomicBool::new(false);
+/// True while CW Operate screen is open (`input::task()` runs the real-time 1 ms CW keyer + DAC1 sidetone).
+pub static RTCW_KEYER_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Packed real-time CW keyer configuration from UI -> `input::task()`:
+/// - bits 0..8: `wpm` (`5..=45`)
+/// - bits 8..12: `mode` (`0=Straight, 1=IambicA, 2=IambicB, 3=Ultimatic, 4=Bug`)
+/// - bit 12: `practice`, bit 13: `reverse_paddles`
+/// - bits 14..16: `paddle_src` (`0=Auto, 1=SideButtons, 2=K1Jack, 3=Serial`)
+/// - bit 16: `cat_usb`, bit 17: `tx_ok`
+/// - bits 18..22: `sidetone_vol` (`0..=11`)
+/// - bits 22..32: `pitch_hz` (`400..=900`)
+pub static RTCW_KEYER_CFG: AtomicU32 = AtomicU32::new(0);
+/// Packed wireless/serial paddle flags from UI -> `input::task()` (bit0=bt_dit, bit1=bt_dah, bit2=ser_dit, bit3=ser_dah).
+pub static RTCW_BT_PADDLES: AtomicU8 = AtomicU8::new(0);
+/// Macro playback command from UI -> `input::task()` (zero-copy static slot guarded by `critical_section`).
+/// `len == 0` aborts playback; `len > 0` starts playback of `&buf[..len]`.
+pub static RTCW_MACRO_SEQ: AtomicU16 = AtomicU16::new(0);
+pub static mut RTCW_MACRO_BUF: [u8; 48] = [0; 48];
+pub static RTCW_MACRO_LEN: AtomicU8 = AtomicU8::new(0);
+/// Real-time semi-break-in TX hold request from `input::task()` -> UI (`RadioCmd::RtcwTx`) & DSP (bypass Skimmer FFT during TX).
+pub static RTCW_TX_HOLD: AtomicBool = AtomicBool::new(false);
+/// Set `true` by `Radio::rtcw_tx()` once TX relay, BK4829, and speaker amp are ready so the first dit is never clipped.
+pub static RTCW_TX_READY: AtomicBool = AtomicBool::new(false);
+/// Live sidetone state from `input::task()` -> UI (for TX waterfall bar & status indicator).
+pub static RTCW_SIDETONE_ON: AtomicBool = AtomicBool::new(false);
+/// Live macro busy flag from `input::task()` -> UI (syncs hints & CAT `KY;` status).
+pub static RTCW_MACRO_BUSY: AtomicBool = AtomicBool::new(false);
+/// Single-byte lock-free echoed TX ASCII character from `input::task()` -> UI (`0` = none).
+pub static RTCW_TX_ECHO: AtomicU8 = AtomicU8::new(0);
 /// Latest failed-CRC 92-byte soft candidate exported at end of slot for Cooperative RX capture.
 pub static RAD950_SOFT: Signal<M, ferrite_core::rad950::urad950::SoftCandidate> = Signal::new();
 /// A complete RAD950 receive slot, kept together so an external Cooperative RX host never joins a candidate to
