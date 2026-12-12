@@ -10,7 +10,7 @@
 
 use crate::board::{ACC_DET, ENC_A, ENC_B, KEY_DIRECT0, KEY_DIRECT1, KEY_DRIVE, KEY_PTT, KEY_SENSE, KEY_SIDE1, KEY_SIDE2};
 use crate::bus::{BusyDelay, In, Out};
-use crate::chan::{Input, ACCESSORY, INPUT, RAD950_KEYED, RADIO, SCREEN_DARK};
+use crate::chan::{Input, ACCESSORY, INPUT, POLAR_MIC_ACTIVE, RAD950_KEYED, RADIO, SCREEN_DARK};
 use crate::hal::gpio::Mode;
 use core::sync::atomic::Ordering::Relaxed;
 use embassy_time::{Duration, Instant, Timer};
@@ -89,7 +89,17 @@ pub async fn task() {
             keys_at = ms.wrapping_add(if slow { DARK_MS } else { KEYS_MS });
             let raw = if rad950_blank {
                 // Suppress HF RF-induced phantom keypad/side-key glitches during autonomous RAD950 TX bursts.
-                0
+                // During PTT-held RTSSB Polar EER voice (`POLAR_MIC_ACTIVE`), keep reading physical PTT pins
+                // so holding PTT stays keyed and releasing PTT cleanly unkeys!
+                let mut r = 0u32;
+                if POLAR_MIC_ACTIVE.load(Relaxed) {
+                    for (p, code) in ptt {
+                        if !p.read() {
+                            r |= 1 << code;
+                        }
+                    }
+                }
+                r
             } else {
                 let mut r = matrix.scan(&mut BusyDelay);
                 for (p, code) in ptt {

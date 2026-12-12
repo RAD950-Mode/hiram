@@ -64,25 +64,29 @@ pub fn start_keep_ch2(hz: u32, level: u8) {
     ACTUAL_HZ.store(clk / psc / div / (2 * amp), Relaxed);
 
     pin(GPIOA, 4).config(Mode::Analog);
-    modify(CRM_APB1EN, 0, CRM_APB1_TMR6 | CRM_APB1_DAC);
-    modify(CRM_APB1RST, CRM_APB1_DAC, 0);
-    wr(TMR6 + TMR_CTRL1, 0);
-    wr(TMR6 + TMR_DIV, psc - 1);
-    wr(TMR6 + TMR_PR, div - 1);
-    wr(TMR6 + TMR_CTRL2, TMR_CTRL2_PTOS_OVF);
-    wr(TMR6 + TMR_SWEVT, 1);
-    wr(DAC_DHR12R1, 2048 - amp / 2);
-    let ctrl = DAC_CTRL_EN1 | DAC_CTRL_TEN1 | DAC_CTRL_TSEL1_TMR6 | DAC_CTRL_WAVE1_TRIANGLE | (level << 8);
-    modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, ctrl);
-    wr(TMR6 + TMR_CTRL1, 1);
+    critical_section::with(|_| {
+        modify(CRM_APB1EN, 0, CRM_APB1_TMR6 | CRM_APB1_DAC);
+        modify(CRM_APB1RST, CRM_APB1_DAC, 0);
+        wr(TMR6 + TMR_CTRL1, 0);
+        wr(TMR6 + TMR_DIV, psc - 1);
+        wr(TMR6 + TMR_PR, div - 1);
+        wr(TMR6 + TMR_CTRL2, TMR_CTRL2_PTOS_OVF);
+        wr(TMR6 + TMR_SWEVT, 1);
+        wr(DAC_DHR12R1, 2048 - amp / 2);
+        let ctrl = DAC_CTRL_EN1 | DAC_CTRL_TEN1 | DAC_CTRL_TSEL1_TMR6 | DAC_CTRL_WAVE1_TRIANGLE | (level << 8);
+        modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, ctrl);
+        wr(TMR6 + TMR_CTRL1, 1);
+    });
 }
 
 /// Stop DAC1 hardware tone WITHOUT resetting DAC channel 2 (`PA_BIAS`).
 pub fn stop_keep_ch2() {
     ASKED.store(0, Relaxed);
-    wr(TMR6 + TMR_CTRL1, 0);
-    modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, 0);
-    modify(CRM_APB1EN, CRM_APB1_TMR6, 0);
+    critical_section::with(|_| {
+        wr(TMR6 + TMR_CTRL1, 0);
+        modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, 0);
+        modify(CRM_APB1EN, CRM_APB1_TMR6, 0);
+    });
     ACTUAL_HZ.store(0, Relaxed);
 }
 
@@ -105,6 +109,6 @@ pub fn playing() -> bool {
 pub(super) fn retime() {
     let a = ASKED.load(Relaxed);
     if a != 0 {
-        start(a >> 8, (a & 0xFF) as u8);
+        start_keep_ch2(a >> 8, (a & 0xFF) as u8);
     }
 }

@@ -144,6 +144,15 @@ impl View for RtcwScr {
         }
     }
 
+    fn tick(self, app: &mut App, live: &LiveAll) {
+        if let Some(r) = live.tx.refused.filter(|_| live.tx.slot == 5 && live.tx.refusals != app.radio.refusals_at_key) {
+            app.radio.refusals_at_key = live.tx.refusals;
+            app.rtcw.tx_hold = false;
+            app.rtcw.keyer.abort_macro();
+            app.show_toast(b"CW TX refused", super::transmit::short(r).as_bytes(), false);
+        }
+    }
+
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let page_key = ((self.page as u32) << 8) | (self.picker as u32);
         app.new_page(lcd, page_key);

@@ -14,16 +14,20 @@ pub fn set(v: u8) {
     if v == 0 {
         return zero();
     }
-    modify(CRM_APB1EN, 0, CRM_APB1_DAC);
-    modify(CRM_APB1RST, CRM_APB1_DAC, 0);
-    wr(DAC_DHR8R2, v as u32);
-    modify(DAC_CTRL, 0, DAC_CTRL_EN2);
+    critical_section::with(|_| {
+        modify(CRM_APB1EN, 0, CRM_APB1_DAC);
+        modify(CRM_APB1RST, CRM_APB1_DAC, 0);
+        wr(DAC_DHR8R2, v as u32);
+        modify(DAC_CTRL, 0, DAC_CTRL_EN2);
+    });
     pin(GPIOA, 5).config(Mode::Analog);
 }
 
 /// PA drive 0 V: the data 0, channel 2 off, PA5 back to a GPIO driven low.
 pub fn zero() {
-    wr(DAC_DHR8R2, 0);
-    modify(DAC_CTRL, DAC_CTRL_EN2, 0);
+    critical_section::with(|_| {
+        wr(DAC_DHR8R2, 0);
+        modify(DAC_CTRL, DAC_CTRL_EN2, 0);
+    });
     pin(GPIOA, 5).output(false, Mode::OutPp);
 }

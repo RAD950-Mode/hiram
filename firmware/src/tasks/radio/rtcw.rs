@@ -289,9 +289,14 @@ impl Radio {
 
         crate::chan::RF_STATE.fetch_or(crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
         crate::tasks::gps::pb10_low_now();
+        let was_asleep = self.woke[n as usize].is_none();
         self.ldo_on(n);
+        if was_asleep {
+            Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
+        }
         self.tuned[n as usize] = Some((RTCW_SLOT, f));
         self.chip(n).dtmf_rx(false);
+        self.tx.narrow = false;
         let setup = self.tx_chip_setup(f, false, 0, true);
         radio_chip::tx_setup(&mut self.chip(n), &setup);
         self.tx.pa = 0; // Start at 0 V; `rtcw_step_key()` ramps DAC2 smoothly on each dit/dah!
@@ -310,7 +315,14 @@ impl Radio {
             self.run(&st).await;
             self.unkeyed();
             self.rtcw_restore_rx().await;
+            self.refuse(RTCW_SLOT, Refusal::Locked);
             return;
+        }
+        // Pure unmodulated A1A CW carrier: disable TX FM deviation & mic gain after TX-7 readback passes.
+        {
+            let mut bk = self.chip(n);
+            bk.mic_gain(0);
+            bk.write(bk4829::reg::DEVIATION, 0x0000);
         }
         self.tx.chip = Some(n);
         self.live.tx.keyed = true;

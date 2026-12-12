@@ -115,6 +115,14 @@ impl View for RtssbScr {
         app.rtssb_ptt(down);
     }
 
+    fn tick(self, app: &mut App, live: &LiveAll) {
+        if let Some(r) = live.tx.refused.filter(|_| live.tx.slot == 5 && live.tx.refusals != app.radio.refusals_at_key) {
+            app.radio.refusals_at_key = live.tx.refusals;
+            app.rtssb.tx_active = false;
+            app.show_toast(b"SSB TX refused", super::transmit::short(r).as_bytes(), false);
+        }
+    }
+
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         app.new_page(lcd, self.page as u32);
         match self.page {

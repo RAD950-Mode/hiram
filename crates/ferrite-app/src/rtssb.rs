@@ -246,6 +246,7 @@ impl App {
             text[2] = self.rtssb.gate.min(30);
             text[3] = 0; // live mic (no DAC1 tone injection)
             text[4] = if self.rtssb.cessb { 4 } else { 0x84 };
+            self.radio.refusals_at_key = self.radio.refusals_seen;
             self.rtssb.tx_active = true;
             self.rtssb.tx_req = Some(AuxDigReq {
                 freq_hz: self.rtssb.freq10.saturating_mul(10),

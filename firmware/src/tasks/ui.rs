@@ -2830,7 +2830,7 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
             app.rtcw.bt_dah = false;
             app.rtcw.bt_parser.reset();
             if SIDETONE_ON.swap(false, Relaxed) {
-                crate::hal::tone::stop();
+                crate::hal::tone::stop_keep_ch2();
             }
         }
         let cmd = if open {
@@ -2954,9 +2954,10 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     if want_tone != prev_tone {
         SIDETONE_ON.store(want_tone, Relaxed);
         if want_tone {
-            crate::hal::tone::start(app.rtcw.pitch_hz as u32, app.rtcw.sidetone_vol.min(11));
+            // Preserve DAC channel 2 (`PA5` / `PA_BIAS`) so CW sidetone never kills live RF PA drive!
+            crate::hal::tone::start_keep_ch2(app.rtcw.pitch_hz as u32, app.rtcw.sidetone_vol.min(11));
         } else {
-            crate::hal::tone::stop();
+            crate::hal::tone::stop_keep_ch2();
         }
     }
 

@@ -264,9 +264,14 @@ impl Radio {
         crate::chan::RAD950_KEYED.store(true, core::sync::atomic::Ordering::Relaxed);
         crate::tasks::gps::pb10_low_now();
         speaker(false);
+        let was_asleep = self.woke[n as usize].is_none();
         self.ldo_on(n);
+        if was_asleep {
+            Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
+        }
         self.tuned[n as usize] = Some((RAD950_SLOT, f));
         self.chip(n).dtmf_rx(false);
+        self.tx.narrow = false;
         let setup = self.tx_chip_setup(f, false, 0, true);
         radio_chip::tx_setup(&mut self.chip(n), &setup);
         self.tx.pa = pa;
@@ -1021,6 +1026,7 @@ impl Radio {
         let Some((plan_f, region, extend, _)) = self.tx.plan.take() else {
             if self.rtcw.is_some() {
                 self.rtcw_restore_rx().await;
+                self.refuse(super::rtcw::RTCW_SLOT, Refusal::Locked);
             }
             return;
         };
@@ -1028,6 +1034,7 @@ impl Radio {
         if !self.ptt_seen_released() {
             if self.rtcw.is_some() {
                 self.rtcw_restore_rx().await;
+                self.refuse(super::rtcw::RTCW_SLOT, Refusal::PttAtBoot);
             }
             return;
         }
@@ -1037,16 +1044,26 @@ impl Radio {
                 crate::chan::TERM_WAKE.signal(());
             } else if self.rtcw.is_some() {
                 self.rtcw_restore_rx().await;
+                self.refuse(super::rtcw::RTCW_SLOT, Refusal::NotCalibrated);
             }
             return;
         };
-        if let Err((code, _)) = self.key_bk_data(n, f, f, pa, power, region, extend).await {
+        // Mark `POLAR_MIC_ACTIVE` BEFORE `key_bk_data` sets `RAD950_KEYED` so `input::task` keeps
+        // reading physical PTT pins across key-up and never synthesizes a false PTT-release!
+        if polar_mic {
+            crate::chan::POLAR_MIC_ACTIVE.store(true, core::sync::atomic::Ordering::Relaxed);
+        }
+        if let Err((code, why)) = self.key_bk_data(n, f, f, pa, power, region, extend).await {
+            if polar_mic {
+                crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
+            }
             if self.rad950.is_some() {
                 self.rad950_restore_rx().await;
                 crate::chan::RAD950_TX_DONE.signal(code);
                 crate::chan::TERM_WAKE.signal(());
             } else if self.rtcw.is_some() {
                 self.rtcw_restore_rx().await;
+                self.refuse(super::rtcw::RTCW_SLOT, why.unwrap_or(Refusal::Locked));
             }
             return;
         }
