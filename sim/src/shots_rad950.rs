@@ -539,12 +539,13 @@ pub fn run(scale: u32) {
     render_now(&mut app, &mut fb, &mut radio, &mut t);
     crate::save(&fb, "hiram-iono-doppler", scale);
 
-    // 15h. Phased Array Node screen (MENU 0 3 11) in Dual-BK4829 2m BFO + Ref Locked mode
+    // 15h. Phased Array Node screen (MENU 0 3 11) on 160m (1.825 MHz) SI4732 USB + Fixed AGC + Ref Locked
     app.open(ferrite_app::screens::nav::Dest::Phased);
-    app.phased.freq = 14_420_000; // 144.20000 MHz
+    app.settings_mut().hf.agc = 1; // Fixed AGC 1 for phase stability across low-band elements
+    app.phased.freq = 182_500; // 1.825.00 MHz (160m)
     app.phased.streaming = true;
     app.phased.over_bt = false;
-    app.phased.center_hz = 1500;
+    app.phased.center_hz = 1200;
     app.phased.rate_hz = 1000;
     app.phased.pkts = 14_820;
     app.phased.drops = 0;
@@ -552,7 +553,7 @@ pub fn run(scale: u32) {
     app.phased.ref_state = 2; // LOCKED
     app.phased.ref_df_01hz = 14; // +1.4 Hz
     app.phased.ref_snr_db = 28;
-    app.phased.bfo_stat = [1, 0, 1, 0xCE, 0xFF, 0xB8, 0xFF]; // active, RX#0, BFO#1
+    app.phased.bfo_stat = [0; 7]; // SI4732 HF receiver path
     render_now(&mut app, &mut fb, &mut radio, &mut t);
     crate::save(&fb, "hiram-phased", scale);
 

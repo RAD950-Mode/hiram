@@ -245,18 +245,27 @@ python3 tools/sat_duplex.py --rx /dev/cu.usbserial-2140 --tx /dev/cu.usbserial-2
 
 ## 10. Hiram Phased-Array RX & Coherent TX (`*` on Hub, or `MENU 0 3 11`)
 
-Connect 2 to N RT-950 Pros via USB or BLE to **`tools/hiram-phased`** for multi-element HF/VHF/UHF beamforming, adaptive RFI nulling (**MVDR**), Maximum Ratio Combining (**MRC**), 360° Capon direction-finding (**RDF**), and closed-loop coherent TX beamforming.
+Connect 2 to N unmodified RT-950 Pros via USB (`1000 sps`) or Bluetooth LE (`250 sps`) to **`tools/hiram-phased`** for multi-element **low-band LF/MF/HF (`0.15–30 MHz`, including `630m`, `160m`, `80m`, `40m`, and `20m`)** and **VHF/UHF (`6m`, `2m`, `70cm`)** beamforming, adaptive RFI nulling (**MVDR**, up to `18.9 dB` measured cardioid nulling), Maximum Ratio Combining (**MRC**), 360° Capon direction-finding (**RDF**), and closed-loop coherent TX beamforming.
 
-- **On the Radio (`*` on Hub or `MENU 0 3 11`):** Usually opened automatically by `hiram-phased`, or open manually to view live mode (`HF / SI4732` or `2m / BK-BFO / USB`), 3D GPS PNT lock, reference beacon lock (`+1.4 Hz / 28 dB`), I/Q stream rate, packet drops, and battery voltage. Press **`*`** to unmute/mute the local speaker, **`SIDE1`** to dim the screen, or **`EXIT`** to return to Hiram Hub.
+- **On the Radio (`*` on Hub or `MENU 0 3 11`):** Usually opened automatically by `hiram-phased`, or open manually to view live mode (`160m / USB / Fixed 1` on SI4732 HF, or `2m / BK-BFO / USB` on VHF/UHF), 3D GPS+BDS+GLO stationary PNT lock, reference beacon lock (`+1.4 Hz / 28 dB`), I/Q stream rate, packet drops, and battery voltage. Press **`*`** to unmute/mute the local speaker, **`SIDE1`** to dim the screen, or **`EXIT`** to return to Hiram Hub.
 
-![Phased-Array Node Screen in 2m Dual-BK4829 BFO Mode](manual-images/hiram-phased.png)
+![Phased-Array Node Screen on 160m (1.825 MHz) SI4732 USB with Fixed AGC & Reference Lock](manual-images/hiram-phased.png)
+
+### Band Coverage & Reference Beacon Matrix
+
+| Band Range | Coherent Phased RX Path | Reference Beacon (`--mode ref`) | Built-In RT-950 Pro TX Helpers |
+|---|---|---|---|
+| **Low Bands: `0.15–18 MHz`** (`630m`, `AM BCB`, `160m`, `80m`, `60m`, `40m`, `30m`, `20m`) | **SI4732 linear SSB RX** (Fixed AGC; requires SI4732 SSB patch) | **HackRF One, Hamlib rig, or QMX** *(plus optional 3rd-harmonic RT-950 Pro trick on 40m: `3 × 7 MHz = 21 MHz`)* | External reference/cal source (BK4829 TX hardware starts at `18 MHz`) |
+| **Upper HF: `18–30 MHz`** (`17m`, `15m`, `12m`, `10m`) | **SI4732 linear SSB RX** | **Spare RT-950 Pro** (zero external hardware) or HackRF / Hamlib / QMX | **HF Pre-Align (`< 1 Hz`)**, **Round-Robin Auto-Cal**, & **Coherent TX** |
+| **VHF / UHF: `30–1300 MHz`** (`6m`, `2m`, `WX`, `70cm`) | **Dual-BK4829 Internal BFO** (works even on unpatched radios) | **Spare RT-950 Pro** (or HackRF / Hamlib) | **Round-Robin Auto-Cal** & **Coherent TX (`18–520 MHz`)** |
 
 ### Key `hiram-phased` Capabilities
-1. **6m / 2m / 70cm Coherent Phased-Array RX (`BK-BFO`):** Select `6m`, `2m`, `WX`, or `70cm` in the `hiram-phased` top bar — every node automatically engages its **Dual-BK4829 Internal BFO** (zero hardware mods) to stream phase-coherent SSB/CW I/Q into MVDR/MRC/Capon RDF.
-2. **Zero-External-Hardware Reference Beacon (`Rt950Pro`):** In *Settings → Ref Beacon*, select an extra RT-950 Pro as a flea-power sub-Hz carrier reference (`18–520 MHz`, auto-tracking the main dial, plus a 3rd-harmonic 40m mode).
-3. **HF Pre-Align (<1 Hz):** On 17m–10m, click **HF Pre-Align (<1 Hz)** to pulse each node's internal 26 MHz BK4829 into its SI4732 (PA-off, zero RF), collapsing initial crystal spread across nodes before phase lock.
-4. **Round-Robin Auto-Cal:** Click **Auto-Cal** to have each node take a brief flea-power turn transmitting while the other nodes record it, automatically solving the N×N front-end phase-offset matrix.
-5. **Closed-Loop Coherent TX Beamforming (`tx_beam.rs` / `coherent_tx_bench.py`):** Uses a monitor receiver (HackRF One, RTL-SDR, or spare RT-950 Pro) + orthogonal Walsh sub-Hz phase dithering to phase-lock N transmitting RT-950 Pros to `< 5°` and electronically steer their combined RF beam in azimuth:
+1. **Low-Band & HF Coherent Phased-Array RX (`0.15–30 MHz`, `SI4732`):** Originally engineered for noisy low bands (`630m`, `160m`, `80m`, `40m`, `20m`), streaming zero-drop complex DDC I/Q with Fixed AGC and continuous phase-lock against a local flea-power reference tone (`HackRF One`, `Hamlib`, or `QMX`) to null power-line/inverter QRM and steer weak-signal DX beams.
+2. **6m / 2m / 70cm Coherent Phased-Array RX (`BK-BFO`):** Select `6m`, `2m`, `WX`, or `70cm` in the `hiram-phased` top bar — every node automatically engages its **Dual-BK4829 Internal BFO** (zero hardware mods) to stream phase-coherent SSB/CW I/Q into MVDR/MRC/Capon RDF.
+3. **Zero-External-Hardware Reference Beacon (`Rt950Pro`, `>= 18 MHz`):** In *Settings → Ref Beacon*, select an extra RT-950 Pro as a flea-power sub-Hz carrier reference (`18–520 MHz`, auto-tracking the main dial, plus a 3rd-harmonic 40m mode).
+4. **HF Pre-Align (`< 1 Hz`, `17m–10m`):** Click **HF Pre-Align (<1 Hz)** to pulse each node's internal 26 MHz BK4829 into its SI4732 (PA-off, zero RF), collapsing initial crystal spread across nodes before phase lock.
+5. **Round-Robin Auto-Cal (`>= 18 MHz`):** Click **Auto-Cal** to have each node take a brief flea-power turn transmitting while the other nodes record it, automatically solving the N×N front-end phase-offset matrix.
+6. **Closed-Loop Coherent TX Beamforming (`tx_beam.rs` / `coherent_tx_bench.py`, `18–520 MHz`):** Uses a monitor receiver (HackRF One, RTL-SDR, or spare RT-950 Pro) + orthogonal Walsh sub-Hz phase dithering to phase-lock N transmitting RT-950 Pros to `< 5°` and electronically steer their combined RF beam in azimuth:
 ```bash
 python3 tools/coherent_tx_bench.py --radios /dev/cu.usbserial-2120,/dev/cu.usbserial-2140 --freq 432200000 --flea
 ```
