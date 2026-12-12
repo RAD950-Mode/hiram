@@ -16,12 +16,12 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 | **`2`** | **RTCW Morse** | Purpose-built CW transceiver (500 Hz–4 kHz panafall, iambic keyer, 24-bin CW Skimmer) |
 | **`3`** | **FT8 Digital** | 15 s 8-GFSK weak-signal QSOs on 17m–10m & 6m/2m/70cm (Dual-BK4829 BFO) |
 | **`4`** | **JS8Call** | Off-grid 15 s HF messaging & unattended gateway chat |
-| **`5`** | **WSPR Beacon** | 2-minute 100 mW global propagation beacon & DX spotter + PA thermal drift pre-comp |
-| **`6`** | **Scatter MS** | VHF/UHF/10m **MSK144** meteor scatter (TX+RX), **ISCAT-A/B** (TX+RX), **JT4G/F/A** rain/tropo/EME TX, & **HSCW** |
-| **`7`** | **Digital TX** | FT4, Polar BPSK31, FM-Hell 105, RTTY 45.45, QRSS-3 & Polar SSB test profiles |
+| **`5`** | **WSPR Beacon** | 2-minute (`2min HF`) 100–200 mW global propagation beacon & Fano DX spotter + PA drift pre-comp |
+| **`6`** | **Scatter MS** | VHF/UHF/10m **MSK144** (TX+RX), **ISCAT-A/B** (TX+RX), **JT4G** (TX+Fano RX), **JT4F/A** & **HSCW** |
+| **`7`** | **Digital QSO** | Two-way on-MCU RX+TX for **FT4**, **Polar BPSK31**, **FM-Hell 105** (live LCD ticker), **RTTY 45.45**, plus **QRSS-3** & Polar SSB tests |
 | **`8`** | **Iono Doppler** | Live WWV/WWVH/CHU sub-Hz F2 Doppler & solar-flare SID strip chart |
 | **`9`** | **Satellites** | SGP4 pass predictor with FM full-duplex, **Linear SSB/CW**, & glitch-free sub-Hz Doppler |
-| **`0`** | **Std Ferrite** | Standard Ferrite Home (A/B/C VFOs, FM repeaters, APRS, channels, full `MENU 0`). Press **`EXIT`** on Home (or `MENU 0 3 13`) to return to Hiram Hub |
+| **`0`** | **Std Ferrite** | Standard Ferrite Home (A/B/C VFOs, FM/AM repeaters, channels, full `MENU 0`). Press **`BACK`** on Home (or `MENU 0 3 13`) to return to Hiram Hub |
 | **`*`** | **Phased Node** | Multi-radio HF & 6m/2m/70cm BFO phased-array receiver node (`MENU 0 3 11`) |
 | **`#`** | **RAD950** | 10 s / 60 s weak-signal chat, worked-grid world map, QSO log & Setup/Cal |
 | **`V/M`** | **RFI Hunter** | HF/VHF noise floor sweep & harmonic foxhunt |
@@ -39,8 +39,8 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 | **RTSSB Voice (Polar CESSB+ SSB)** | **`1`** *(or `MENU 0 3 12`)* | **Knob** VFO, `▲`/`▼` BW (`1.2–4.0 kHz`), `◄`/`►` RIT, `1` Band, `2` USB/LSB, `3` CESSB+, `4` AGC, `5` NR, `6` Power, `7` Mic, `8` Gate, `9` Self-Cal, `0` Step, **`MENU`** Settings, **Hold PTT** TX |
 | **RTCW Morse** | **`2`** *(or `MENU 0 3 9`)* | **Knob** VFO, `▲`/`▼` BW, `◄`/`►` Shift, `PF1`/`PF2` or K1 paddle, `V/M` Func/Mem |
 | **FT8 / JS8 / WSPR / RAD950** | **`3` / `4` / `5` / `#`** *(or `MENU 0 3 8`)* | `7` / `#`→*Cycle mode*, `8` Self-Cal, `1` CQ / Beacon, `OK` Answer, `*` Setup, `#` Menu |
-| **Scatter MS (MSK144 / ISCAT / JT4 / HSCW)** | **`6`** *(from Hiram Hub)* | `*` Cycle Mode (`MSK144`/`ISCAT-A`/`ISCAT-B`/`JT4G`/`JT4F`/`JT4A`/`HSCW`), `◄`/`►`/Knob Calling Band (`6m`/`2m`/`1.25m`/`70cm`/`10m`), `5` Even/Odd, `1` Arm CQ, **`PTT`** Instant Burst, `2` Stop, `3` Monitor |
-| **FT4 / BPSK31 / FM-Hell / RTTY / QRSS** | **`7`** *(or `MENU 0 3 8` → `#` → Aux Digital TX)* | `◄`/`►` edit Mode, Band, Message, Power, WSPR drift; `OK` or `1` Transmit, `2` Stop |
+| **Scatter MS (MSK144 / ISCAT / JT4G / HSCW)** | **`6`** *(from Hiram Hub)* | `*` Cycle Mode (`MSK144`/`ISCAT-A`/`ISCAT-B`/`JT4G`/`JT4F`/`JT4A`/`HSCW`), `◄`/`►`/Knob Calling Band (`6m`/`2m`/`1.25m`/`70cm`/`10m`), `5` Even/Odd, `1` Arm CQ, **`PTT`** Instant Burst, `2` Stop, `0` Clear Pings, `3`/`SIDE1` Monitor, `8` 10m Self-Cal |
+| **Digital QSO (FT4 / BPSK31 / FM-Hell / RTTY / QRSS)** | **`7`** *(or `#` → Digital QSO)* | `▲`/`▼` select row (`Mode`/`Freq`/`Msg`/`Output`/`Monitor`), `◄`/`►` edit, **`PTT`** / **`OK`** / **`1`** Transmit, `2` Stop, `0` Clear RX, `3`/`SIDE1` Monitor, `8` HF Self-Cal |
 | **Ionospheric Doppler / SID Monitor** | **`8`** *(or `MENU 0 3 8` → `#` → Iono Doppler)* | `▲`/`▼` switch WWV/WWVH/CHU station, `1` Re-zero baseline, `SIDE1` Monitor audio |
 | **Satellite Mode (FM & Linear SSB/CW)** | **`9`** *(or `MENU 0 3 6`)* | `▲`/`▼` pick pass, `OK` open pass, `0` Pointing view, `◄`/`►` ±30 kHz Linear VFO, `*` `SSB`/`CW` toggle, `PTT` transmit |
 | **Phased-Array Node (HF & VHF/UHF BFO)** | **`*`** *(or `MENU 0 3 11`)* | `*` Mute/Unmute speaker, `SIDE1` Dim LCD, `EXIT` return to Hub |
@@ -53,9 +53,9 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 |---|---|---|
 | **RTSSB Voice (W9GR CESSB+ Polar SSB)** | **Full standalone transceiver (`1` on Hub)** — live panafall, VFO knob, passband/RIT/AGC/NR, CESSB+ toggle, mic/gate/power controls, 1-tap Self-Cal, physical PTT. | `aux_dig_tx.py --mode polar-mic` adds arbitrary frequency & `DAC1` internal loopback test. |
 | **FT8, JS8Call, WSPR, RAD950** | **Full standalone (`3`–`5`, `#` on Hub)** — dedicated panafall, activity list, band/mode switcher, auto-QSO, log, worked-grid map. | Optional USB/BLE logging. |
-| **Scatter MS (MSK144 / ISCAT / JT4 / HSCW)** | **Full standalone (`6` on Hub)** — 6m/2m/1.25m/70cm Dual-BK4829 BFO RX + Class-C `REG_40` TX; live MSK144 ping & ISCAT-A/B decoder, JT4G/F/A & HSCW TX. Works on **unpatched radios**! | Also drivable via `AUX_DIG_TX` (`mode 7–10`) over USB. |
-| **Auto `REG_40` Slope & Offset Self-Cal** | **1-button standalone** (`9` in RTSSB, `8` in FT8/WSPR); PA-off, zero relay clicks, zero RF. | Also readable via `aux_dig_tx.py --status`. |
-| **FT4 / BPSK31 / FM-Hell / RTTY / QRSS** | **Full standalone TX (`7` on Hub)** with preset messages using your callsign + grid. | `aux_dig_tx.py` supports arbitrary custom ASCII text and arbitrary frequencies. |
+| **Scatter MS (MSK144 / ISCAT / JT4G / HSCW)** | **Full standalone (`6` on Hub)** — 6m/2m/1.25m/70cm Dual-BK4829 BFO RX + 10m SI4732 RX + Class-C `REG_40` TX; live on-MCU **MSK144**, **ISCAT-A/B**, and **JT4G** Fano decoders + JT4F/A & HSCW TX. Works on **unpatched radios** at `>= 30 MHz`! | Also drivable via `AUX_DIG_TX` (`mode 7–10`) over USB. |
+| **Auto `REG_40` Slope & Offset Self-Cal** | **1-button standalone** (`9` in RTSSB, `8` in FT8/JS8/WSPR/Scatter/Digital QSO); PA-off, zero relay clicks, zero RF, persisted across all HF bands & reboots. | Also readable via `aux_dig_tx.py --status`. |
+| **Digital QSO (FT4 / BPSK31 / FM-Hell / RTTY / QRSS)** | **Full standalone RX+TX (`7` on Hub)** — live on-MCU **FT4** LDPC+OSD, **BPSK31** Varicode, **RTTY 45.45** ITA2, and **FM-Hell 105** live scrolling LCD ticker tape, plus preset TX messages using your callsign + grid. | `aux_dig_tx.py` supports arbitrary custom ASCII text and arbitrary frequencies. |
 | **Ionospheric Doppler / SID Monitor** | **Full standalone (`8` on Hub)** live strip-chart & F2 vertical velocity readout on WWV/WWVH/CHU. | `iono_doppler.py --on-radio` logs CSV history & plots on PC. |
 | **Linear SSB/CW & FM Satellites** | **Full standalone (`9` on Hub)** — SGP4 passes, BFO SSB/CW downlink, `*` toggles Linear `SSB` (CESSB+ Polar LSB uplink) vs `CW`, `±30 kHz` inverting VFO, glitch-free sub-Hz TX Doppler. | `sat_duplex.py` pairs 2 radios over USB for simultaneous full-duplex linear passes. |
 | **Phased-Array RX / BFO / Coherent TX** | Radio acts as an **automatic smart RF node** (`*` on Hub shows lock, SNR, GPS 3D, drops). | Driven by `hiram-phased` desktop GUI (MVDR/MRC/DOA, HF Pre-Align, Round-Robin Auto-Cal, Coherent TX) or `coherent_tx_bench.py`. |
@@ -85,7 +85,7 @@ Every RT-950 Pro's SI4732 watch crystal and BK4829 deviation slope differ slight
 
 Press **`3`** (FT8), **`4`** (JS8Call), **`5`** (WSPR), or **`6`** (RAD950) directly from **Hiram Hub** to land straight in that mode. You can also cycle between **`10s` → `60s` → `FT8` → `JS8` → `WSPR`** at any time via **`#` → Cycle mode**.
 
-![Operate Menu showing Cycle mode, Self-Calibrate, WWV/CHU, Monitor, and Aux Digital TX](manual-images/hiram-operate-menu.png)
+![Operate Menu showing Cycle mode, Self-Calibrate, WWV/CHU, Monitor, and Digital QSO](manual-images/hiram-operate-menu.png)
 
 ### 5.1 FT8 (HF 17m–10m & VHF/UHF 6m/2m/70cm)
 - **HF (18.100, 21.074, 24.915, 28.074 MHz):** Uses the SI4732 SSB receiver + BK4829 sub-Hz CDCSS/`REG_40` 8-GFSK transmitter.
@@ -113,7 +113,7 @@ Press **`3`** (FT8), **`4`** (JS8Call), **`5`** (WSPR), or **`6`** (RAD950) dire
   - `6`: Cycle **TX Duty** (`20%` / `33%` / `50%` / `100%`).
   - `9`: Cycle reported **TX Power (`dBm`)** (`10`–`37 dBm`; `20`–`23 dBm` / `100`–`200 mW` keeps the handheld cool over 2-minute transmissions).
   - `◄` / `►`: Nudge TX audio offset ±10 Hz (or `▲`/`▼` auto-pick clear frequency).
-- **PA Thermal Drift Pre-Compensation:** If your radio drifts during 2-minute WSPR bursts (e.g., `-180 mHz/min` as the PA warms), dial in **WSPR drf** on the *Aux Digital TX* screen (or via `aux_dig_tx.py --wspr-drift -180`). The transmitter linearly pre-compensates `REG_40` across all 162 symbols so your trace stays razor-straight on wsprnet.org.
+- **PA Thermal Drift Pre-Compensation:** If your radio drifts during 2-minute WSPR bursts (e.g., `-180 mHz/min` as the PA warms), configure drift pre-compensation via `aux_dig_tx.py --wspr-drift -180`. The transmitter linearly pre-compensates `REG_40` across all 162 symbols so your trace stays razor-straight on wsprnet.org.
 
 ![WSPR-2 Operate Screen](manual-images/hiram-wspr-operate.png)
 
@@ -122,12 +122,14 @@ Powered by the RT-950 Pro's **100% constant-envelope `REG_40` TX** (full Class-C
 
 - **MSK144 (Meteor Scatter — TX + Live RX):** 2,000 bps continuous-phase MSK/OQPSK (`±500 Hz` around `1,500 Hz`, 72 ms 144-bit frames, `LDPC(128, 90)` + `CRC-13 0x15D7`, 15 s UTC Even/Odd slots). Decodes meteor pings **live in real time** (with 2-frame coherent averaging) right on the handheld screen!
 - **ISCAT-A / ISCAT-B (Ionospheric, Aircraft, Troposcatter & Meteor — TX + RX):** Authentic 42-FSK (`21.533` / `43.066 Hz` spacing, Costas `[0, 1, 3, 2]` + `len`/`len+5` header + `@` BOM) with multi-repeat soft overlay decoding across each 15 s slot.
-- **JT4G / JT4F / JT4A (Rain Scatter, Aircraft Scatter, Deep Troposcatter & EME — TX):** Authentic 207-symbol 4-FSK (`315` / `157.5` / `4.375 Hz` spacing, `K=32 r=1/2` convolutional FEC + bit-reversal interleaver, 47.3 s burst in 60 s slots).
+- **JT4G (Rain Scatter, Aircraft Scatter, Deep Troposcatter & EME — TX + Live On-MCU Fano RX):** Authentic 207-symbol 4-FSK (`315 Hz` spacing, `K=32 r=1/2` convolutional FEC + bit-reversal interleaver, 47.3 s burst in 60 s slots) decoded live on the MCU via a `±175 Hz` Goertzel comb and Fano sequential decoder (`JT4F` `157.5 Hz` and `JT4A` `4.375 Hz` TX also included).
 - **HSCW (High-Speed CW Meteor Scatter — TX):** 1,000 lpm (`200 WPM`) `DAC2`-keyed continuous callsign/grid meteor bursts.
 - **Built-in Calling Dials (`◄` / `►` / Knob / `4`):** `6m 50.260` · `6m 50.280` · `2m 144.150` · `2m 144.360` (EU) · `1.25m 222.150` · `70cm 432.150` · `10m 28.195 MHz`.
-- **Controls:** `*` cycles mode, `5` toggles `EVN`/`ODD` UTC period, `1` arms/disarms UTC CQ sequencing (or fires a one-shot burst if no GPS UTC lock), **`PTT`** fires/aborts an instant burst, `2` stops TX, `3` toggles speaker monitor to hear pings live, `▲`/`▼` + `OK` inspects decoded pings.
+- **Controls:** `*` cycles mode, `5` toggles `EVN`/`ODD` UTC period, `1` arms/disarms UTC CQ sequencing (or fires a one-shot burst if no GPS UTC lock), **`PTT`** fires/aborts an instant burst, `2` stops TX, `0` clears decoded pings (or stops TX when active), `3` / `SIDE1` toggles speaker monitor, `8` runs PA-off HF Self-Cal on 10m, `▲`/`▼` + `OK` inspects decoded pings.
 
-![Scatter MS Operate Screen showing live MSK144 meteor pings on 6m 50.260 MHz](manual-images/hiram-scatter-operate.png)
+| Scatter MS — MSK144 Live Pings (6m) | Scatter MS — JT4G Fano RX (60s Slot) |
+|---|---|
+| ![Scatter MS Operate Screen showing live MSK144 meteor pings on 6m 50.260 MHz](manual-images/hiram-scatter-operate.png) | ![Scatter MS JT4G 60s Fano RX Decode](manual-images/hiram-scatter-jt4g.png) |
 
 ---
 
@@ -169,25 +171,27 @@ python3 tools/aux_dig_tx.py --port /dev/cu.usbserial-2140 --mode polar-mic --fre
 
 ---
 
-## 7. Auxiliary Sub-Hz & Polar Digital TX Modes (`7` on Hub)
+## 7. Digital QSO — On-MCU FT4, BPSK31, FM-Hell, RTTY & QRSS (`7` on Hub)
 
-Press **`7`** from **Hiram Hub** *(or `MENU 0 3 8` → `#` → `Aux Digital TX`)* to transmit five constant-envelope / polar digital modes across 17m–70cm (plus synthetic Polar SSB test profiles):
+Press **`7`** from **Hiram Hub** *(or `#` → `Digital QSO`)* for full two-way on-MCU RX + TX across HF (`17m–10m` via SI4732) and VHF/UHF (`6m/2m/70cm` via Dual-BK4829 BFO), plus QRSS-3 and Polar SSB test profiles:
 
-| Mode | Bandwidth / Spacing | Best Use |
-|---|---|---|
-| **FT4** | 4-GFSK, `20.83 Hz` spacing (`7.5 s`, 105 symbols) | 2× faster QSOs than FT8 |
-| **BPSK31** | `31.25 baud` Polar (DAC2 cosine dips + `REG_40` 180° flips) | Classic ultra-narrow HF keyboard chat |
-| **FM-Hell** | `105 Hz` shift 5×7 pixel bitmap | Paints human-readable callsign directly onto any SDR waterfall (no decoder needed!) |
-| **RTTY 45** | `45.45 baud`, `170 Hz` shift, authentic ITA2 Baudot (LTRS/FIGS) | Classic HF/VHF contesting & chat |
-| **QRSS-3** | `4 Hz` shift DFCW (`3 s`/unit) | Milliwatt grabber beacons visible worldwide |
+| Mode | Bandwidth / Spacing | On-MCU Capability | Best Use |
+|---|---|---|---|
+| **FT4** | 4-GFSK, `20.83 Hz` spacing (`7.5 s`, 105 syms) | **TX + Live LDPC+OSD RX** | 2× faster weak-signal QSOs than FT8 |
+| **Polar BPSK31** | `31.25 baud` Polar (`DAC2` zero-cross + `REG_40` ±180° flips) | **TX + Live Varicode RX + AFC** | Classic ultra-narrow HF keyboard chat |
+| **FM-Hell 105** | `105 Hz` shift `5×7` bitmap (`122.5 px/s`) | **TX + Live Scrolling LCD Tape RX** | Paints human-readable text onto the LCD & any SDR waterfall |
+| **RTTY 45.45** | `45.45 baud`, `170 Hz` shift, ITA2 Baudot (USOS) | **TX + Live 24-bin Goertzel RX** | Classic HF/VHF contesting & radioteletype QSOs |
+| **QRSS-3** | `4 Hz` shift DFCW (`3 s`/unit) | **TX** | Milliwatt grabber beacons visible worldwide |
 
 ### On-Radio Operation
-1. Press **`7`** on **Hiram Hub** *(press `EXIT` when done to return straight to Hiram Hub)*.
-2. Select **Mode**, **Freq**, **Msg** (`CQ DE <CALL> <GRID>`, `<CALL> BEACON`, `RYRY DE <CALL>`, or `73 DE <CALL>`), and **Output** (`Flea 0V` / `Low` / `Mid` / `High`).
-3. Press **`OK`** or **`1`** to transmit; press **`2`** to abort early.
-4. Row 5 (**WSPR drf**) adjusts the global WSPR thermal drift pre-compensation (`-500` to `+500 mHz/min`), and the status footer shows your live calibrated **`REG40` Hz/LSB** slope.
+1. Press **`7`** on **Hiram Hub** *(opens clean with cleared RX buffer; press `BACK` when done to return straight to Hiram Hub)*.
+2. Use **`▲` / `▼`** and **`◄` / `►`** to configure **Mode**, **Freq**, **Msg** (`CQ DE <CALL> <GRID>`, `<CALL> BEACON`, `RYRY DE <CALL>`, or `73 DE <CALL>`), **Output** (`Flea 0V` / `Low` / `Mid` / `High`), and **Monitor** (`Speaker ON` / `OFF`).
+3. Watch live decodes in the lower RX panel: **FT4** displays a `7.5 s` slot progress bar + SNR + decoded QSOs; **BPSK31** and **RTTY 45.45** stream a 2-line 48-character live text tape; **FM-Hell 105** paints glowing amber `2×4 px` pixels across the scrolling ticker tape.
+4. Press **`PTT`**, **`OK`**, or **`1`** to transmit; press **`2`** to stop early; press **`0`** to clear the RX display; press **`3`** or **`SIDE1`** to toggle speaker monitor; press **`8`** to run 1.5 s PA-off HF Self-Cal on 17m–10m.
 
-![Aux Digital TX Screen configured for Polar BPSK31 on 10m](manual-images/hiram-aux-tx-digital.png)
+| FT4 Live LDPC+OSD RX | Polar BPSK31 Live Varicode RX | FM-Hell 105 Live LCD Ticker Tape |
+|---|---|---|
+| ![Digital QSO FT4 RX](manual-images/hiram-digi-ft4.png) | ![Digital QSO Polar BPSK31 RX](manual-images/hiram-aux-tx-digital.png) | ![Digital QSO FM-Hell 105 Ticker Tape](manual-images/hiram-digi-fmhell.png) |
 
 ### Custom Text via USB (`aux_dig_tx.py`)
 ```bash
@@ -277,4 +281,4 @@ python3 tools/coherent_tx_bench.py --radios /dev/cu.usbserial-2120,/dev/cu.usbse
 - **Polar SSB audio sounds hum-modulated while plugged into USB:** Unplug the USB cable (or test via `--inject-hz 1500`). The RT-950 Pro's internal electret mic shares power/ground proximity with the USB serial line, so 1 kHz USB SOF pulses can couple in when tethered to a PC. On battery with physical PTT, the mic line is clean.
 - **No TX / "TX-allowed band only":** Real-RF transmit requires a valid factory calibration block, a frequency inside your selected regulatory region (`MENU 0 8`), and a charged battery. Indoor bench tests can always use **`Output: Flea 0V`** (`--flea`) with `DAC2 = 0 V`.
 - **FT8 / WSPR decodes look shifted by 30–100 Hz:** Run **`9` (Self-Cal)** in RTSSB or **`8` (Self-Calibrate)** in FT8/JS8/WSPR on that band (17m–10m), or check your UTC clock via GPS / **Sync WWV/CHU**.
-- **Switching between Hiram Hub and Standard Ferrite:** Press **`EXIT`** from any Hiram screen to return cleanly to **Hiram Hub** (shutting down all special DSP, BFO, and Aux TX states). From **Hiram Hub**, press **`0`** for **Standard Ferrite Home** (FM/VFO/APRS/channels), and press **`EXIT`** on Home (or `MENU 0 3 13`) to return to **Hiram Hub**. Holding **`EXIT`** from any screen jumps directly to Standard Ferrite Home.
+- **Switching between Hiram Hub and Standard Ferrite:** Press **`BACK`** (`EXIT`) from any Hiram screen to return cleanly to **Hiram Hub** (shutting down all special DSP, BFO, and Digital QSO states). From **Hiram Hub**, press **`0`** for **Standard Ferrite Home** (FM/AM VFOs & channels — note that legacy APRS, Marine DSC, POCSAG Pager, NOAA SAME, Band Scope, FM Broadcast, DTMF, SSTV, and ACARS are evicted on ARM to make ~70 KB of flash headroom for all on-MCU digital QSO decoders). Press **`BACK`** on Home (or `MENU 0 3 13`) to return to **Hiram Hub**. Holding **`BACK`** from any screen jumps directly to Standard Ferrite Home.
