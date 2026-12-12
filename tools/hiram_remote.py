@@ -344,6 +344,8 @@ class RadioBackend:
         self.audio_enabled = False
         self.audio_stream_active = False
         self.audio_renew_at = 0.0
+        self.wf_frames_sent = 0
+        self.radio_call = args.call or ""
         self.pcm_accum: list[int] = []
         self.demo_mode = "SSB"
         self.demo_freq_hz = 28_400_000
@@ -360,6 +362,13 @@ class RadioBackend:
         self.port_desc = resolved
         self.radio = fl.Radio(resolved, pin=self.args.radio_pin, name=b"hiram_remote")
         self.link = self.radio.link
+        if not self.radio_call:
+            try:
+                info = fl.read_info(self.link)
+                if info.get("callsign"):
+                    self.radio_call = str(info["callsign"])
+            except Exception:
+                pass
         if self.args.audio and getattr(self.link.p, "ser", None) is not None:
             try:
                 self.link.ok(fl.BAUD, struct.pack("<I", 230_400))
@@ -369,6 +378,8 @@ class RadioBackend:
                 self.link.ok(fl.AUDIO, b"\x01")
                 self.audio_stream_active = True
                 self.audio_renew_at = time.monotonic()
+                print("[audio] USB 230400 audio + 384-bin waterfall stream enabled.")
+                sys.stdout.flush()
             except Exception as exc:
                 print(f"[audio] Could not start 230400 USB audio stream ({exc}); continuing without live audio.", file=sys.stderr)
 
@@ -485,7 +496,7 @@ class RadioBackend:
         status_line = ""
         toast = ""
         freq_hz = 0
-        call = self.args.call or ""
+        call = self.args.call or self.radio_call
         grid = self.args.grid or ""
         state: dict[str, Any] = {
             "type": "state",
@@ -503,10 +514,13 @@ class RadioBackend:
                     continue
                 raw_lines.append(line)
                 kv = parse_kv_line(line)
-                if line.startswith("scr "):
+                if line.startswith("screen ") or line.startswith("scr "):
                     screen_id = line.split()[1].strip('"')
-                elif line.startswith("st "):
+                elif line.startswith("state ") or line.startswith("st "):
                     status_line = line
+                elif line.startswith("bar "):
+                    if kv.get("call") and not call:
+                        call = kv["call"]
                 elif line.startswith("toast "):
                     toast = line[6:].strip('"')
                 elif line.startswith("rtssb "):
@@ -660,11 +674,18 @@ class RadioBackend:
             if self.demo:
                 self.demo_mode = mode.upper()
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Switched to {self.demo_mode}"}
-            # Press BACK twice to land cleanly on HiramHub, then press target Hub key
-            self.radio.press("BACK")
-            time.sleep(0.18)
-            self.radio.press("BACK")
-            time.sleep(0.18)
+            # Navigate cleanly back to HiramHub (stopping as soon as we arrive so we never bounce to Home)
+            for _ in range(5):
+                ui_txt = self.radio.ui_text()
+                first = next((ln.strip() for ln in ui_txt.splitlines() if ln.strip()), "")
+                cur_scr = first.split()[1].strip('"') if (first.startswith("screen ") or first.startswith("scr ")) and len(first.split()) > 1 else ""
+                if cur_scr == "HiramHub":
+                    break
+                if cur_scr == "Text":
+                    self.radio.press("BACK", long=True)
+                else:
+                    self.radio.press("BACK")
+                time.sleep(0.18)
             if mode != "hub":
                 key = HUB_KEYS.get(mode)
                 if not key:
@@ -862,6 +883,10 @@ async def run_bridge(args: argparse.Namespace) -> None:
                                     await ws.send_binary(af)
                                 for wf in w_frames:
                                     await ws.send_binary(wf)
+                                    backend.wf_frames_sent += 1
+                                    if backend.wf_frames_sent == 1:
+                                        print(f"[{time.strftime('%H:%M:%S')}] Streaming live 384-bin waterfall frames.")
+                                        sys.stdout.flush()
                                 await asyncio.sleep(0.03)
                             else:
                                 await asyncio.sleep(0.5)
