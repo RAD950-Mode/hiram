@@ -35,6 +35,7 @@ import math
 import os
 import re
 import secrets
+import signal
 import ssl
 import struct
 import sys
@@ -674,14 +675,22 @@ class RadioBackend:
             if self.demo:
                 self.demo_mode = mode.upper()
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Switched to {self.demo_mode}"}
-            # Navigate cleanly back to HiramHub (stopping as soon as we arrive so we never bounce to Home)
-            for _ in range(5):
+            def cur_screen() -> str:
                 ui_txt = self.radio.ui_text()
                 first = next((ln.strip() for ln in ui_txt.splitlines() if ln.strip()), "")
-                cur_scr = first.split()[1].strip('"') if (first.startswith("screen ") or first.startswith("scr ")) and len(first.split()) > 1 else ""
-                if cur_scr == "HiramHub":
+                if (first.startswith("screen ") or first.startswith("scr ")) and len(first.split()) > 1:
+                    return first.split()[1].strip('"')
+                return ""
+            already_map = {"ssb": "rtssb", "cw": "rtcw", "rfi": "rfi", "hub": "HiramHub"}
+            want_scr = already_map.get(mode)
+            if want_scr and cur_screen().lower() == want_scr.lower():
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Already in {mode.upper()} on radio"}
+            # Navigate cleanly back to HiramHub (stopping as soon as we arrive so we never bounce to Home)
+            for _ in range(5):
+                scr = cur_screen()
+                if scr == "HiramHub":
                     break
-                if cur_scr == "Text":
+                if scr == "Text":
                     self.radio.press("BACK", long=True)
                 else:
                     self.radio.press("BACK")
@@ -972,6 +981,10 @@ def main() -> None:
     ap.add_argument("--demo", action="store_true", help="Run in simulated offline demo mode without a physical radio")
     args = ap.parse_args()
 
+    def _on_sigterm(_signum: int, _frame: Any) -> None:
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, _on_sigterm)
     try:
         asyncio.run(run_bridge(args))
     except KeyboardInterrupt:
