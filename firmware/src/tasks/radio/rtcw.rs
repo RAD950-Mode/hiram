@@ -31,6 +31,7 @@ pub(super) struct RtcwRun {
     pub tx_active: bool,
     pub pa_target: u8,
     pub pa_cur: u8,
+    pub pa_reg36: u16,
 }
 
 impl Radio {
@@ -80,6 +81,7 @@ impl Radio {
                 tx_active: false,
                 pa_target: 0,
                 pa_cur: 0,
+                pa_reg36: 0,
             });
             self.rtcw_poll();
             return;
@@ -109,6 +111,7 @@ impl Radio {
             tx_active: false,
             pa_target: 0,
             pa_cur: 0,
+            pa_reg36: 0,
         });
         self.rtcw_poll();
     }
@@ -189,7 +192,9 @@ impl Radio {
         };
     }
 
-    /// Step the smooth `DAC2` CW envelope ramp while semi-break-in TX is latched.
+    /// Step the smooth `DAC2` CW envelope ramp while semi-break-in TX is latched,
+    /// gating the BK4829 internal PA driver (`REG_36` + `REG_30[3]`) off at `pa_cur == 0`
+    /// while keeping the VCO/PLL locked for near-zero backwave and chirp-free keying.
     #[cfg(feature = "tx")]
     pub(super) fn rtcw_step_key(&mut self) {
         let Some(r) = self.rtcw.as_mut() else { return };
@@ -198,18 +203,35 @@ impl Radio {
         }
         let key_down = crate::chan::RTCW_KEY_DOWN.load(core::sync::atomic::Ordering::Relaxed);
         let goal = if key_down { r.pa_target } else { 0 };
-        if r.pa_cur != goal {
-            let step = (r.pa_target / 4).max(1);
-            r.pa_cur = if r.pa_cur < goal {
-                r.pa_cur.saturating_add(step).min(goal)
-            } else {
-                r.pa_cur.saturating_sub(step).max(goal)
-            };
-            if r.pa_cur == 0 {
-                crate::hal::pa::zero();
-            } else {
-                crate::hal::pa::set(r.pa_cur);
+        if r.pa_cur == goal {
+            return;
+        }
+        let was_zero = r.pa_cur == 0;
+        let step = (r.pa_target / 4).max(1);
+        let next = if r.pa_cur < goal {
+            r.pa_cur.saturating_add(step).min(goal)
+        } else {
+            r.pa_cur.saturating_sub(step).max(goal)
+        };
+        r.pa_cur = next;
+        let reg36 = r.pa_reg36;
+        let chip = self.tx.chip;
+        if next == 0 {
+            crate::hal::pa::zero();
+            if let Some(n) = chip.filter(|&n| self.has(n)) {
+                let mut bk = self.chip(n);
+                bk.write(bk4829::reg::PA, 0x0000);
+                bk.write(bk4829::reg::POWER, 0x81F6); // RF TX buffer + PA gain off, VCO/PLL stays locked
             }
+        } else {
+            if was_zero {
+                if let Some(n) = chip.filter(|&n| self.has(n)) {
+                    let mut bk = self.chip(n);
+                    bk.write(bk4829::reg::POWER, 0xC1FE); // re-enable internal PA driver before DAC2 ramp
+                    bk.write(bk4829::reg::PA, reg36);
+                }
+            }
+            crate::hal::pa::set(next);
         }
     }
 }
@@ -318,11 +340,15 @@ impl Radio {
             self.refuse(RTCW_SLOT, Refusal::Locked);
             return;
         }
-        // Pure unmodulated A1A CW carrier: disable TX FM deviation & mic gain after TX-7 readback passes.
+        // Pure unmodulated A1A CW carrier: disable TX FM deviation & mic gain after TX-7 readback passes,
+        // and gate the internal BK4829 PA driver off while `pa_cur == 0` for near-zero key-up backwave.
+        let pa_reg36: u16 = if power == 2 { 0x7F } else { 0x57 };
         {
             let mut bk = self.chip(n);
             bk.mic_gain(0);
             bk.write(bk4829::reg::DEVIATION, 0x0000);
+            bk.write(bk4829::reg::PA, 0x0000);
+            bk.write(bk4829::reg::POWER, 0x81F6);
         }
         self.tx.chip = Some(n);
         self.live.tx.keyed = true;
@@ -333,6 +359,7 @@ impl Radio {
             r.tx_active = true;
             r.pa_target = pa;
             r.pa_cur = 0;
+            r.pa_reg36 = pa_reg36;
         }
         self.rtcw_poll();
     }
@@ -355,6 +382,7 @@ impl Radio {
             r.tx_active = false;
             r.pa_target = 0;
             r.pa_cur = 0;
+            r.pa_reg36 = 0;
         }
         self.rtcw_restore_rx().await;
         self.rtcw_poll();
