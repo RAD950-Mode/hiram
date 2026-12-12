@@ -103,6 +103,7 @@ SSB_WRITE = 0x64  # LINK-73 (decision 457): the SSB patch into a radio on Ferrit
 STATE, TUNE = 0x34, 0x35  # LINK-67, LINK-68 (decision 373): the radio state record, a slot tuned by command
 BEACON = 0x36  # LINK-69: a beacon now, as the radio's own
 PHONE_POS = 0x37  # LINK-72: the phone's position (GPS-3.1: used locally, never beaconed)
+CW_SEND = 0x38  # Hiram CW keyer text send / abort / memory get-set (`0x01` prefix)
 QUICK, WAYPOINT, DTMF = 8, 9, 10  # LINK-54 - LINK-56: flags + text; name(16) <ii lat, lon, source; len + symbols + name
 WP_ADD = 0xFFFF  # LINK-55: WRITE_MANY's index for a new waypoint
 PRESET_SKIPS = 11  # LINK-58: a range preset's skipped frequencies, <I each (10 Hz), 0-48; b"" clears
@@ -1736,6 +1737,19 @@ def run(link, a):
         if not ok:
             sys.exit("SSB patch verification failed after write")
         print(f"installed & verified! sha256 {sha} (power-cycle or reboot radio to activate)")
+    elif a.cmd == "cw-mem":
+        # cw-mem                 -> list all 9 CW memories (`1=...` .. `9=...`)
+        # cw-mem <1..9> <TEXT>   -> set custom CW memory (empty string "" restores built-in preset)
+        if not a.args:
+            resp = link.ok(CW_SEND, bytes([0x01, 0x00]))
+            print(resp.decode("ascii", errors="replace").rstrip())
+        else:
+            slot = int(a.args[0])
+            if not (1 <= slot <= 9):
+                sys.exit("slot must be 1..9")
+            text = " ".join(a.args[1:]).encode("ascii", errors="ignore")[:32]
+            resp = link.ok(CW_SEND, bytes([0x01, slot]) + text)
+            print(resp.decode("ascii", errors="replace").rstrip())
     elif a.cmd == "reboot":
         link.ok(REBOOT)  # LINK-24: answered, then the radio saves, goes quiet and resets into the bootloader
         print("restarting: the bootloader listens about 200 ms (run flash.py now, or it starts Ferrite again)")

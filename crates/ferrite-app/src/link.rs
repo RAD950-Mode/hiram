@@ -829,10 +829,31 @@ impl Session {
                 if p.is_empty() {
                     app.rtcw.keyer.abort_macro();
                     app.rtcw_set_tx_hold(false);
+                    Status::Ok
+                } else if p[0] == 0x01 {
+                    // CW memory control sub-command:
+                    // - `[0x01]` or `[0x01, 0x00]`: GET all 9 CW memories (`1=...\n...9=...\n`)
+                    // - `[0x01, 1..=9, ...text]`: SET custom memory `slot` (empty text restores preset)
+                    let slot = p.get(1).copied().unwrap_or(0);
+                    if slot == 0 {
+                        for d in 1..=9u8 {
+                            o.put(&[b'0' + d, b'=']);
+                            o.put(app.rtcw.memory_template(d));
+                            o.put(b"\n");
+                        }
+                        Status::Ok
+                    } else if (1..=9).contains(&slot) {
+                        app.rtcw.set_custom_memory((slot - 1) as usize, &p[2..]);
+                        o.put(&[b'0' + slot, b'=']);
+                        o.put(app.rtcw.memory_template(slot));
+                        Status::Ok
+                    } else {
+                        Status::BadArg
+                    }
                 } else {
                     app.rtcw.keyer.send_text(p);
+                    Status::Ok
                 }
-                Status::Ok
             }
             msg::BEACON if !p.is_empty() => Status::BadArg,
             msg::BEACON => match crate::screens::opts::send_beacon(app, st) {

@@ -33,6 +33,7 @@ const TOP_Y: i32 = w::SBAR_H;
 const PAGE_OPERATE: u8 = 0;
 const PAGE_SETTINGS: u8 = 1;
 const PAGE_MEMORIES: u8 = 2;
+const PAGE_MEMORIES_DIRECT: u8 = 3;
 
 const PICK_NONE: u8 = 0;
 const PICK_BAND: u8 = 1;
@@ -79,7 +80,7 @@ impl View for RtcwScr {
     fn title(self, _app: &App, b: &mut Buf<10>) {
         match (self.page, self.picker) {
             (PAGE_SETTINGS, _) => b.set(b"CW SET"),
-            (PAGE_MEMORIES, _) => b.set(b"CW MEM"),
+            (PAGE_MEMORIES | PAGE_MEMORIES_DIRECT, _) => b.set(b"CW MEM"),
             (_, PICK_BAND) => b.set(b"CW BAND"),
             (_, PICK_AGC) => b.set(b"CW AGC"),
             (_, PICK_WPM) => b.set(b"CW SPEED"),
@@ -98,8 +99,14 @@ impl View for RtcwScr {
         true
     }
 
-    fn key(self, app: &mut App, e: KeyEvent, _store: &impl ChannelStore) {
-        if !matches!(e.press, Press::Short | Press::Repeat) {
+    fn own_hold_menu(self) -> bool {
+        true
+    }
+
+    fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
+        let ok_press = matches!(e.press, Press::Short | Press::Repeat)
+            || (e.key == Key::Menu && e.press == Press::Long);
+        if !ok_press {
             return;
         }
         if self.page == PAGE_OPERATE && self.picker != PICK_NONE {
@@ -109,7 +116,7 @@ impl View for RtcwScr {
         match self.page {
             PAGE_OPERATE => self.key_operate(app, e.key),
             PAGE_SETTINGS => self.key_settings(app, e.key),
-            _ => self.key_memories(app, e.key),
+            _ => self.key_memories(app, e.key, store),
         }
     }
 
@@ -127,7 +134,7 @@ impl View for RtcwScr {
             app.screen = Screen::Rtcw(self);
             return;
         }
-        if self.page == PAGE_MEMORIES {
+        if matches!(self.page, PAGE_MEMORIES | PAGE_MEMORIES_DIRECT) {
             self.sel = (self.sel as i32 + delta).rem_euclid(9) as u8;
             app.screen = Screen::Rtcw(self);
             return;
@@ -174,13 +181,14 @@ impl View for RtcwScr {
         }
         match self.page {
             PAGE_SETTINGS => Hints::new(&[("^v", "Sel"), ("<>", "Chg"), ("BACK", "Back")]),
-            PAGE_MEMORIES => Hints::new(&[("^v", "Key"), ("<>", "Preset"), ("BACK", "Back")]),
+            PAGE_MEMORIES | PAGE_MEMORIES_DIRECT => Hints::new(&[("OK", "Edit"), ("<>", "Preset"), ("*", "Play")]),
             _ => {
                 let vm_lbl = if app.rtcw.mem_keypad { "Func" } else { "Mem" };
+                let menu_lbl = if app.rtcw.mem_keypad { "Edit" } else { "Set" };
                 if app.rtcw.keyer.macro_active() {
-                    Hints::new(&[("V/M", vm_lbl), ("MENU", "Set"), ("*", "Abort")])
+                    Hints::new(&[("V/M", vm_lbl), ("MENU", menu_lbl), ("*", "Abort")])
                 } else {
-                    Hints::new(&[("V/M", vm_lbl), ("MENU", "Set"), ("*", "Prac")])
+                    Hints::new(&[("V/M", vm_lbl), ("MENU", menu_lbl), ("*", "Prac")])
                 }
             }
         }
@@ -323,7 +331,12 @@ impl RtcwScr {
             // Swallow PF1/PF2 so pocket CW paddles don't trigger global side-key shortcuts
             Key::Side(_) => {}
             Key::Menu => {
-                self.page = PAGE_SETTINGS;
+                if app.rtcw.mem_keypad {
+                    // In CW Memory mode, MENU jumps straight to the CW Memories editor!
+                    self.page = PAGE_MEMORIES_DIRECT;
+                } else {
+                    self.page = PAGE_SETTINGS;
+                }
                 self.sel = 0;
                 self.picker = PICK_NONE;
                 app.screen = Screen::Rtcw(self);
@@ -522,27 +535,50 @@ impl RtcwScr {
         app.screen = Screen::Rtcw(self);
     }
 
-    fn key_memories(mut self, app: &mut App, key: Key) {
+    fn key_memories(mut self, app: &mut App, key: Key, store: &impl ChannelStore) {
         match key {
             Key::Exit => {
+                if self.page == PAGE_MEMORIES_DIRECT {
+                    self.page = PAGE_OPERATE;
+                    self.sel = 0;
+                } else {
+                    self.page = PAGE_SETTINGS;
+                    self.sel = 11;
+                }
+                app.screen = Screen::Rtcw(self);
+                return;
+            }
+            Key::VfoMem => {
                 self.page = PAGE_SETTINGS;
-                self.sel = 11;
+                self.sel = 0;
                 app.screen = Screen::Rtcw(self);
                 return;
             }
             Key::Side(_) => {}
             Key::Up => self.sel = (self.sel + 8) % 9,
             Key::Down => self.sel = (self.sel + 1) % 9,
+            Key::Digit(d @ 1..=9) => self.sel = d - 1,
             Key::Left => {
                 let s = self.sel as usize;
+                app.rtcw.clear_custom_memory(s);
                 app.rtcw.mem_preset[s] = (app.rtcw.mem_preset[s] + 2) % 3;
             }
             Key::Right => {
                 let s = self.sel as usize;
+                app.rtcw.clear_custom_memory(s);
                 app.rtcw.mem_preset[s] = (app.rtcw.mem_preset[s] + 1) % 3;
             }
+            Key::Star => {
+                if app.rtcw.keyer.macro_active() {
+                    app.rtcw.keyer.abort_macro();
+                } else {
+                    self.trigger_macro(app, self.sel + 1);
+                }
+            }
             Key::Menu => {
-                self.trigger_macro(app, self.sel + 1);
+                app.screen = Screen::Rtcw(self);
+                super::text::open(app, super::text::TextFor::CwMemory(self.sel), store);
+                return;
             }
             _ => {}
         }
@@ -891,7 +927,7 @@ impl RtcwScr {
 
         // 7. Dynamic V/M Keypad Legend (`y = 224..294`, 70 px)
         let caller_slice = &caller_buf[..caller_len];
-        let mut kp_mix = Mix::new().n(mem_keypad as u32).b(caller_slice);
+        let mut kp_mix = Mix::new().n(mem_keypad as u32).n(app.rtcw.mem_rev as u32).b(caller_slice);
         for &p in &mem_preset {
             kp_mix = kp_mix.n(p as u32);
         }
@@ -903,9 +939,10 @@ impl RtcwScr {
                     lcd.text4(6, y + 14, b"CW MEMORIES", &UI_12, BANNER_BG, BG);
                     lcd.text4(W - 66, y + 14, b"V/M:Func", &UI_12, DIM, BG);
 
-                    let tag_str = |d: u8| -> &str {
-                        let t = app.rtcw.memory_tag(d);
-                        if t == b"$C" {
+                    let write_tag = |out: &mut Buf<40>, d: u8| {
+                        let mut tb = [0u8; 4];
+                        let t = app.rtcw.memory_tag_into(d, &mut tb);
+                        let s = if t == b"$C" {
                             if caller_slice.is_empty() {
                                 "CALL"
                             } else {
@@ -913,18 +950,32 @@ impl RtcwScr {
                             }
                         } else {
                             core::str::from_utf8(t).unwrap_or("?")
-                        }
+                        };
+                        let _ = uwrite!(out, "{}:{}", d, s);
                     };
                     let mut l1 = Buf::<40>::new();
-                    let _ = uwrite!(l1, "1:{} 2:{} 3:{}", tag_str(1), tag_str(2), tag_str(3));
+                    write_tag(&mut l1, 1);
+                    let _ = uwrite!(l1, " ");
+                    write_tag(&mut l1, 2);
+                    let _ = uwrite!(l1, " ");
+                    write_tag(&mut l1, 3);
                     lcd.text4(6, y + 31, l1.as_bytes(), &UI_12, TEXT, BG);
 
                     let mut l2 = Buf::<40>::new();
-                    let _ = uwrite!(l2, "4:{} 5:{} 6:{}", tag_str(4), tag_str(5), tag_str(6));
+                    write_tag(&mut l2, 4);
+                    let _ = uwrite!(l2, " ");
+                    write_tag(&mut l2, 5);
+                    let _ = uwrite!(l2, " ");
+                    write_tag(&mut l2, 6);
                     lcd.text4(6, y + 47, l2.as_bytes(), &UI_12, TEXT, BG);
 
                     let mut l3 = Buf::<40>::new();
-                    let _ = uwrite!(l3, "7:{} 8:{} 9:{} 0:Stp", tag_str(7), tag_str(8), tag_str(9));
+                    write_tag(&mut l3, 7);
+                    let _ = uwrite!(l3, " ");
+                    write_tag(&mut l3, 8);
+                    let _ = uwrite!(l3, " ");
+                    write_tag(&mut l3, 9);
+                    let _ = uwrite!(l3, " 0:Stp");
                     lcd.text4(6, y + 63, l3.as_bytes(), &UI_12, TEXT, BG);
                 } else {
                     lcd.text4(6, y + 14, b"CONTROLS", &UI_12, CYAN, BG);
@@ -1365,19 +1416,27 @@ impl RtcwScr {
     fn draw_memories(self, app: &mut App, lcd: &mut impl Panel) {
         if app.dirty(R_TOP, 2) {
             redraw_box!(true, lcd, (0, TOP_Y, W, 22, BG), {
-                lcd.text4(8, TOP_Y + 15, b"MEMORIES (1-9) <>:Preset", &UI_12, CYAN, BG);
+                lcd.text4(8, TOP_Y + 15, b"CW MEM (1-9) OK:Edit <>:Pre", &UI_12, CYAN, BG);
             });
         }
         let presets = app.rtcw.mem_preset;
+        let rev = app.rtcw.mem_rev;
         for i in 0..9usize {
             let active = i == self.sel as usize;
             let p = presets[i];
-            let rh = Mix::new().n(active as u32).n(p as u32).get();
+            let custom = app.rtcw.memory_is_custom((i + 1) as u8);
+            let rh = Mix::new().n(active as u32).n(p as u32).n(rev as u32).get();
             if app.dirty(R_ROW + i, rh) {
                 let y = TOP_Y + 22 + (i as i32) * 27;
-                let (bg, fg) = if active { (BANNER_BG, BG) } else { (BG, TEXT) };
-                let mut line = Buf::<32>::new();
-                let tmpl = crate::rtcw::MEM_PRESETS[i][(p as usize).min(2)];
+                let (bg, fg) = if active {
+                    (BANNER_BG, BG)
+                } else if custom {
+                    (BG, CYAN)
+                } else {
+                    (BG, TEXT)
+                };
+                let mut line = Buf::<36>::new();
+                let tmpl = app.rtcw.memory_template((i + 1) as u8);
                 let _ = uwrite!(line, "{}: {}", i + 1, core::str::from_utf8(tmpl).unwrap_or(""));
                 redraw_box!(true, lcd, (4, y, W - 8, 26, BG), {
                     lcd.fill(4, y, W - 8, 25, bg);

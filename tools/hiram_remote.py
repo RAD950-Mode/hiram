@@ -704,6 +704,30 @@ class RadioBackend:
             self.radio.press(key)
             return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Triggered 1.5 s PA-off Self-Cal (key {key})"}
 
+        if cmd == "cw_mem_get":
+            if self.demo:
+                mems = {str(i): f"CQ DE NQ6N K ({i})" for i in range(1, 10)}
+                return {"type": "ack", "ok": True, "cmd": cmd, "memories": mems, "message": "Loaded CW memories (demo)"}
+            resp = self.link.ok(0x38, bytes([0x01, 0x00]))
+            mems: dict[str, str] = {}
+            for line in resp.decode("ascii", errors="replace").splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    mems[k.strip()] = v
+            return {"type": "ack", "ok": True, "cmd": cmd, "memories": mems, "message": f"Loaded {len(mems)} CW memories"}
+
+        if cmd == "cw_mem_set":
+            slot = int(msg.get("slot") or 0)
+            if not (1 <= slot <= 9):
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "CW memory slot must be 1..9"}
+            text = str(msg.get("text") or "").encode("ascii", errors="ignore")[:32]
+            if self.demo:
+                val = text.decode("ascii").upper() or f"PRESET {slot}"
+                return {"type": "ack", "ok": True, "cmd": cmd, "slot": slot, "text": val, "message": f"[DEMO] Saved CW M{slot}: {val}"}
+            resp = self.link.ok(0x38, bytes([0x01, slot]) + text).decode("ascii", errors="replace").strip()
+            saved = resp.split("=", 1)[1] if "=" in resp else text.decode("ascii")
+            return {"type": "ack", "ok": True, "cmd": cmd, "slot": slot, "text": saved, "message": f"Saved CW M{slot}: {saved}"}
+
         if cmd == "wspr_drift":
             drift = max(-2000, min(2000, int(msg.get("drift_mhz_min") or 0)))
             if self.demo:

@@ -225,6 +225,11 @@ pub struct RtcwHost {
     pub tx_power: u8,
     /// Selected preset index (`0..=2`) for each of the 9 memory keys (`1..=9`).
     pub mem_preset: [u8; 9],
+    /// Optional custom user-edited CW memory templates (`1..=9`, up to 32 bytes each; `len == 0` uses preset).
+    pub mem_custom: [[u8; 32]; 9],
+    pub mem_custom_len: [u8; 9],
+    /// Monotonic revision counter bumped whenever any CW memory preset/custom text changes (dirty-hash key).
+    pub mem_rev: u16,
     /// Live CW decoder meter & zero-beat tuning indicator.
     pub meter: CwMeter,
     /// Exact sub-bin parabolic frequency offset of tuned CW signal from `pitch_hz` (`±300 Hz`, for `SPOT`).
@@ -301,6 +306,9 @@ impl RtcwHost {
             skim_seq: 0,
             tx_power: 1,
             mem_preset: [0; 9],
+            mem_custom: [[0; 32]; 9],
+            mem_custom_len: [0; 9],
+            mem_rev: 0,
             meter: CwMeter {
                 tone_on: false,
                 wpm_est: 18,
@@ -357,13 +365,89 @@ impl RtcwHost {
     }
 
     /// Return the active template string for memory key `digit` (`1..=9`).
-    pub fn memory_template(&self, digit: u8) -> &'static [u8] {
+    pub fn memory_template(&self, digit: u8) -> &[u8] {
         let slot = (digit.saturating_sub(1) as usize).min(8);
-        let p = (self.mem_preset[slot] as usize).min(2);
-        MEM_PRESETS[slot][p]
+        let clen = self.mem_custom_len[slot] as usize;
+        if clen > 0 {
+            &self.mem_custom[slot][..clen.min(32)]
+        } else {
+            let p = (self.mem_preset[slot] as usize).min(2);
+            MEM_PRESETS[slot][p]
+        }
     }
 
-    /// Return the short legend tag for memory key `digit` (`1..=9`).
+    /// True if memory key `digit` (`1..=9`) currently holds custom edited text instead of a built-in preset.
+    pub fn memory_is_custom(&self, digit: u8) -> bool {
+        let slot = (digit.saturating_sub(1) as usize).min(8);
+        self.mem_custom_len[slot] > 0
+    }
+
+    /// Set custom CW memory text for slot `0..9` (up to 32 uppercase ASCII chars; empty restores preset).
+    pub fn set_custom_memory(&mut self, slot: usize, text: &[u8]) {
+        if slot >= 9 {
+            return;
+        }
+        let mut start = 0usize;
+        let mut end = text.len();
+        while start < end && text[start] == b' ' {
+            start += 1;
+        }
+        while end > start && text[end - 1] == b' ' {
+            end -= 1;
+        }
+        let trimmed = &text[start..end];
+        self.mem_custom[slot] = [0; 32];
+        let mut n = 0usize;
+        for &b in trimmed {
+            if n >= 32 {
+                break;
+            }
+            if (0x20..=0x7E).contains(&b) {
+                self.mem_custom[slot][n] = b.to_ascii_uppercase();
+                n += 1;
+            }
+        }
+        self.mem_custom_len[slot] = n as u8;
+        self.mem_rev = self.mem_rev.wrapping_add(1);
+    }
+
+    /// Clear custom override for slot `0..9` so the selected built-in preset is active again.
+    pub fn clear_custom_memory(&mut self, slot: usize) {
+        if slot < 9 {
+            self.mem_custom[slot] = [0; 32];
+            self.mem_custom_len[slot] = 0;
+            self.mem_rev = self.mem_rev.wrapping_add(1);
+        }
+    }
+
+    /// Return the short legend tag for memory key `digit` (`1..=9`) into `buf` (returns slice).
+    pub fn memory_tag_into<'a>(&self, digit: u8, buf: &'a mut [u8; 4]) -> &'a [u8] {
+        let slot = (digit.saturating_sub(1) as usize).min(8);
+        let clen = self.mem_custom_len[slot] as usize;
+        if clen > 0 {
+            let mut n = 0usize;
+            for &b in &self.mem_custom[slot][..clen.min(32)] {
+                if b == b' ' {
+                    continue;
+                }
+                buf[n] = b;
+                n += 1;
+                if n == 4 {
+                    break;
+                }
+            }
+            if n > 0 {
+                return &buf[..n];
+            }
+        }
+        let p = (self.mem_preset[slot] as usize).min(2);
+        let tag = MEM_TAGS[slot][p];
+        let n = tag.len().min(4);
+        buf[..n].copy_from_slice(&tag[..n]);
+        &buf[..n]
+    }
+
+    /// Return the built-in short legend tag for memory key `digit` (`1..=9`).
     pub fn memory_tag(&self, digit: u8) -> &'static [u8] {
         let slot = (digit.saturating_sub(1) as usize).min(8);
         let p = (self.mem_preset[slot] as usize).min(2);
@@ -1154,5 +1238,105 @@ mod tests {
         assert_eq!(h.caller_bytes(), b"W1AW");
         // Station marker shifted cleanly right onto 700 Hz pitch!
         assert_eq!(h.skim[0].freq_hz, 700);
+    }
+
+    #[test]
+    fn custom_cw_memories_and_tags() {
+        let mut h = RtcwHost::new();
+        assert!(!h.memory_is_custom(1));
+        assert_eq!(h.memory_template(1), b"CQ CQ DE $M $M K");
+        let rev0 = h.mem_rev;
+
+        // Setting custom memory (0-based slot 0 = digit 1) updates template, tag, and mem_rev
+        h.set_custom_memory(0, b"cq pota de $m k");
+        assert!(h.memory_is_custom(1));
+        assert_eq!(h.memory_template(1), b"CQ POTA DE $M K");
+        assert!(h.mem_rev > rev0);
+
+        let mut tag_buf = [0u8; 4];
+        assert_eq!(h.memory_tag_into(1, &mut tag_buf), b"CQPO");
+
+        // Send custom macro and confirm keyer activates
+        h.keyer.abort_macro();
+        h.send_macro(1, b"NQ6N", b"EN61");
+        assert!(h.keyer.macro_active());
+
+        // Setting empty/whitespace restores preset
+        h.set_custom_memory(0, b"   ");
+        assert!(!h.memory_is_custom(1));
+        assert_eq!(h.memory_template(1), b"CQ CQ DE $M $M K");
+        assert_eq!(h.memory_tag_into(1, &mut tag_buf), b"CQ");
+
+        // Out-of-range slot is safely ignored
+        let rev1 = h.mem_rev;
+        h.set_custom_memory(9, b"TEST");
+        assert_eq!(h.mem_rev, rev1);
+    }
+
+    #[test]
+    fn rtcw_mem_mode_menu_opens_direct_editor_and_text_screen() {
+        use crate::chan::Table;
+        use ferrite_core::keys::Key;
+        use crate::screens::Screen;
+        use ferrite_core::msg::LiveAll;
+        use ferrite_ui::text::Buf;
+
+        let store = Table { zones: &[], channels: &[] };
+        let live = LiveAll::default();
+        let mut app = App::new(crate::tests::set(), crate::tests::alert());
+        let mut t = 1000u32;
+        let press = |app: &mut App, t: &mut u32, k: Key, hold: u32| {
+            app.key_down(k, *t, &store);
+            let end = *t + hold;
+            while *t < end {
+                *t += 10;
+                app.tick(*t, &live, &store);
+            }
+            app.key_up(k, *t, &store);
+            *t += 50;
+            app.tick(*t, &live, &store);
+        };
+        let title_of = |app: &App| -> Buf<10> {
+            let mut b = Buf::<10>::new();
+            app.screen.title(app, &mut b);
+            b
+        };
+
+        app.screen = crate::screens::rtcw::open(&mut app);
+        app.rtcw.mem_keypad = true;
+
+        // Short MENU in MEM mode jumps straight to CW MEM
+        press(&mut app, &mut t, Key::Menu, 60);
+        assert_eq!(title_of(&app).as_bytes(), b"CW MEM");
+        assert!(app.rtcw_open());
+
+        // Short MENU (= OK) opens Text editor pre-filled with slot 1 while keeping CW alive in back stack!
+        press(&mut app, &mut t, Key::Menu, 60);
+        assert!(matches!(app.screen, Screen::Text(_)));
+        assert_eq!(app.text.as_bytes(), b"CQ CQ DE $M $M K");
+        assert!(app.rtcw_open());
+
+        // Backspace once + save via MENU -> updates custom memory slot 1 and returns to CW MEM
+        press(&mut app, &mut t, Key::Exit, 60);
+        press(&mut app, &mut t, Key::Menu, 60);
+        assert_eq!(title_of(&app).as_bytes(), b"CW MEM");
+        assert!(app.rtcw.memory_is_custom(1));
+        assert_eq!(app.rtcw.memory_template(1), b"CQ CQ DE $M $M");
+
+        // Pressing Right clears custom override and cycles preset
+        press(&mut app, &mut t, Key::Right, 60);
+        assert!(!app.rtcw.memory_is_custom(1));
+
+        // BACK from CW MEM returns straight to CW Operate
+        press(&mut app, &mut t, Key::Exit, 60);
+        assert_eq!(title_of(&app).as_bytes(), b"CW");
+
+        // Long MENU in MEM mode also opens CW MEM directly (own_hold_menu = true)
+        press(&mut app, &mut t, Key::Menu, 700);
+        assert_eq!(title_of(&app).as_bytes(), b"CW MEM");
+
+        // V/M from CW MEM jumps to CW SET
+        press(&mut app, &mut t, Key::VfoMem, 60);
+        assert_eq!(title_of(&app).as_bytes(), b"CW SET");
     }
 }
