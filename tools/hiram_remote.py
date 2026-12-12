@@ -41,7 +41,9 @@ import struct
 import sys
 import threading
 import time
+import traceback
 import urllib.parse
+import urllib.request
 import uuid
 from pathlib import Path
 from typing import Any
@@ -162,6 +164,53 @@ SCATTER_BANDS = [
     ("70cm", 432_150_000),
     ("10m", 28_195_000),
 ]
+
+DIGI_BANDS = [
+    ("17m", 18_104_000),
+    ("15m", 21_140_000),
+    ("12m", 24_919_000),
+    ("10m", 28_180_000),
+    ("6m", 50_318_000),
+    ("2m", 144_170_000),
+    ("70cm", 432_200_000),
+]
+
+_LAST_ERR_POST = 0.0
+
+
+def post_error_to_cf(base_url: str, session_id: str, mode: str, message: str, stack: str = "", context: dict[str, Any] | None = None) -> None:
+    """Best-effort async-safe error reporter to Cloudflare `/api/remote/errors` (rate-limited to 1/3 s)."""
+    global _LAST_ERR_POST
+    now = time.monotonic()
+    if now - _LAST_ERR_POST < 3.0:
+        return
+    _LAST_ERR_POST = now
+    payload = json.dumps({
+        "source": "bridge",
+        "session_id": session_id,
+        "mode": mode,
+        "level": "error",
+        "message": str(message)[:500],
+        "stack": str(stack)[:4000],
+        "url": f"{base_url.rstrip('/')}/remote/{session_id}",
+        "user_agent": f"hiram_remote.py Python/{sys.version.split()[0]}",
+        "context": context or {},
+    }).encode("utf-8")
+
+    def _send() -> None:
+        try:
+            req = urllib.request.Request(
+                f"{base_url.rstrip('/')}/api/remote/errors",
+                data=payload,
+                headers={"Content-Type": "application/json", "User-Agent": "hiram-remote-bridge/1.0"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=5, context=build_ssl_context()):
+                pass
+        except Exception:
+            pass
+
+    threading.Thread(target=_send, daemon=True).start()
 
 
 def band_label_hz(freq_hz: int) -> str:
@@ -457,6 +506,9 @@ class RadioBackend:
         self.audio_renew_at = 0.0
         self.wf_frames_sent = 0
         self.radio_call = args.call or ""
+        self.session_id = ""
+        self.base_url = args.url.rstrip("/")
+        self.last_mode = ""
         self.pcm_accum: list[int] = []
         self.demo_mode = "SSB"
         self.demo_freq_hz = 28_400_000
@@ -604,6 +656,7 @@ class RadioBackend:
         # Real USB radio: query structured UI readback + compact status
         raw_lines: list[str] = []
         screen_id = "Unknown"
+        screen_title = ""
         status_line = ""
         toast = ""
         freq_hz = 0
@@ -629,6 +682,8 @@ class RadioBackend:
                 kv = parse_kv_line(line)
                 if line.startswith("screen ") or line.startswith("scr "):
                     screen_id = line.split()[1].strip('"')
+                    if kv.get("title"):
+                        screen_title = kv["title"]
                 elif line.startswith("state ") or line.startswith("st "):
                     status_line = line
                 elif line.startswith("bar "):
@@ -819,18 +874,44 @@ class RadioBackend:
                 state["clock"] = radio_clock
         except Exception as exc:
             raw_lines.append(f"UI read warning: {exc}")
+            post_error_to_cf(self.base_url, self.session_id, screen_id, f"poll_state: {exc}", traceback.format_exc())
 
-        if cal and "tone_hz" in cal:
+        # Only report Iono Doppler when on the Doppler screen (and only lock delta-f near 1000 Hz WWV/CHU beat)
+        if screen_id == "rad950.doppler":
+            tone_hz = float(cal.get("tone_hz") or 0.0) if cal else 0.0
+            locked = 950.0 <= tone_hz <= 1050.0
+            df_hz = round(tone_hz - 1000.0, 3) if locked else None
+            vz_mps = round((-299_792_458.0 * df_hz) / (2.0 * max(freq_hz, 1_000_000)), 2) if (df_hz is not None and freq_hz > 0) else None
             state["iono"] = {
-                "tone_hz": cal["tone_hz"],
-                "df_hz": round(cal["tone_hz"] - 1000.0, 3),
+                "tone_hz": tone_hz if locked else 0.0,
+                "df_hz": df_hz,
+                "vz_mps": vz_mps,
+                "locked": locked,
                 "wwv_car": state.get("rad950", {}).get("wwv_car", ""),
             }
 
+        mode_label_map = {
+            "rtssb": "SSB",
+            "rtcw": "CW",
+            "rfi": "RFI Hunter",
+            "SatList": "Satellites",
+            "SatPass": "Satellites",
+            "SatPoint": "Satellites",
+            "HiramHub": "Hiram Hub",
+            "rad950.scatter": "Scatter MS",
+            "rad950.aux_tx": "Digital QSO",
+            "rad950.doppler": "Iono Doppler",
+        }
+        mode_label = mode_label_map.get(screen_id) or (screen_title if screen_title else screen_id)
+        if screen_id == "rad950.operate" and screen_title:
+            mode_label = "JS8Call" if screen_title.upper() == "JS8" else screen_title
+
+        self.last_mode = mode_label
         state["call"] = call
         state["grid"] = grid
-        state["mode"] = screen_id
+        state["mode"] = mode_label
         state["screen_id"] = screen_id
+        state["screen_title"] = screen_title
         state["freq_hz"] = freq_hz
         state["band"] = band_label_hz(freq_hz)
         state["tx_ok"] = freq_hz >= 18_000_000 if freq_hz > 0 else False
@@ -854,7 +935,12 @@ class RadioBackend:
 
     def execute_cmd(self, msg: dict[str, Any]) -> dict[str, Any]:
         with self.io_lock:
-            return self._execute_cmd_locked(msg)
+            try:
+                return self._execute_cmd_locked(msg)
+            except Exception as exc:
+                cmd = str(msg.get("cmd") or "")
+                post_error_to_cf(self.base_url, self.session_id, self.last_mode, f"execute_cmd({cmd}): {exc}", traceback.format_exc(), {"cmd": cmd})
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Bridge error: {exc}"}
 
     def _execute_cmd_locked(self, msg: dict[str, Any]) -> dict[str, Any]:
         cmd = str(msg.get("cmd") or "")
@@ -1146,6 +1232,7 @@ async def run_bridge(args: argparse.Namespace) -> None:
     public_url = f"{base_url}/remote/{session_id}"
 
     backend = RadioBackend(args)
+    backend.session_id = session_id
     backend.connect()
 
     tx_policy = "TX ARMED (RF LIVE)" if backend.allow_tx else ("FLEA 0V ONLY (DAC2=0V)" if backend.flea_only else "RX-ONLY")
