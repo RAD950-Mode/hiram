@@ -461,14 +461,16 @@ while _sz <= _FFT_N:
     _FFT_TWIDDLES.append((_sz, _half, [complex(math.cos(_ang * k), math.sin(_ang * k)) for k in range(_half)]))
     _sz <<= 1
 _WF_INTERP = []
+_WF_BIN_LO = 150.0 * _FFT_N / 12_000.0     # 12.80 (150 Hz)
+_WF_BIN_SPAN = 2500.0 * _FFT_N / 12_000.0  # 213.3333 (150..2650 Hz)
 for _i in range(WF_BINS):
-    _pos = 30.0 + (_i / (WF_BINS - 1)) * 192.0
+    _pos = _WF_BIN_LO + (_i / (WF_BINS - 1)) * _WF_BIN_SPAN
     _k0 = int(_pos)
     _WF_INTERP.append((_k0, min(_k0 + 1, _FFT_N // 2 - 1), _pos - _k0))
 
 
 def fft_radix2_mag_db(samples: list[int]) -> bytes:
-    """Precomputed 1024-point Hann-windowed radix-2 FFT -> 386-byte waterfall row (350–2600 Hz @ 12 kHz)."""
+    """Precomputed 1024-point Hann-windowed radix-2 FFT -> 386-byte waterfall row (150–2650 Hz @ 12 kHz, marker=1)."""
     n = _FFT_N
     if len(samples) < n:
         samples = samples + [0] * (n - len(samples))
@@ -492,7 +494,7 @@ def fft_radix2_mag_db(samples: list[int]) -> bytes:
         mag = (abs(x[k0]) * (1.0 - frac) + abs(x[k1]) * frac) * norm
         val = int((20.0 * log10(mag if mag > 1e-6 else 1e-6) + 120.0) * scale + 0.5)
         out[i] = 0 if val < 0 else (255 if val > 255 else val)
-    return bytes([WATERFALL_FRAME_TYPE, 0]) + bytes(out)
+    return bytes([WATERFALL_FRAME_TYPE, 1]) + bytes(out)
 
 
 class RadioBackend:
@@ -512,13 +514,19 @@ class RadioBackend:
         self.port_desc = "DEMO" if self.demo else args.port
         self.audio_enabled = False
         self.audio_stream_active = False
+        self.audio_mode = 0  # 0=off, 1=8-bit µ-law (38 dB), 2=12-bit linear PCM (72 dB)
         self.audio_renew_at = 0.0
         self.wf_frames_sent = 0
         self.radio_call = args.call or ""
         self.session_id = ""
         self.base_url = args.url.rstrip("/")
         self.last_mode = ""
-        self.cw_power_cached: int | None = None
+        self.cw_power_cached: int | None = 1
+        self.cw_step_hz: int | None = None
+        self.cw_shift_hz: int = 0
+        self.cw_agc: int = 0
+        self.cw_nr: int = 0
+        self.cw_atten_idx: int = 0
         self.pcm_accum: list[int] = []
         self.demo_mode = "SSB"
         self.demo_freq_hz = 28_400_000
@@ -548,10 +556,18 @@ class RadioBackend:
                 time.sleep(0.05)
                 self.link.p.baud(230_400)
                 self.link.hello(b"hiram_remote")
-                self.link.ok(fl.AUDIO, b"\x01")
+                # Prefer 12 kHz 12-bit linear PCM (AUDIO 0x02, 72 dB dynamic range, zero µ-law quantization noise);
+                # automatically fall back to 8-bit µ-law (AUDIO 0x01, 38 dB) on older firmware.
+                try:
+                    self.link.ok(fl.AUDIO, b"\x02")
+                    self.audio_mode = 2
+                    print("[audio] USB 230400 12-bit linear PCM (72 dB DR) + 384-bin waterfall stream enabled.")
+                except Exception:
+                    self.link.ok(fl.AUDIO, b"\x01")
+                    self.audio_mode = 1
+                    print("[audio] USB 230400 8-bit µ-law (38 dB DR; flash updated firmware for 12-bit 72 dB PCM) + waterfall enabled.")
                 self.audio_stream_active = True
                 self.audio_renew_at = time.monotonic()
-                print("[audio] USB 230400 audio + 384-bin waterfall stream enabled.")
                 sys.stdout.flush()
             except Exception as exc:
                 print(f"[audio] Could not start 230400 USB audio stream ({exc}); continuing without live audio.", file=sys.stderr)
@@ -576,7 +592,7 @@ class RadioBackend:
             self.link = None
 
     def drain_audio_frames(self) -> tuple[list[bytes], list[bytes]]:
-        """Drain live USB µ-law audio blocks -> (audio_ws_frames, waterfall_ws_frames)."""
+        """Drain live USB 12-bit linear PCM or µ-law audio blocks -> (audio_ws_frames, waterfall_ws_frames)."""
         if self.demo or not self.audio_stream_active or self.link is None or self.fl is None:
             return [], []
         audio_frames: list[bytes] = []
@@ -585,7 +601,7 @@ class RadioBackend:
             now = time.monotonic()
             if now - self.audio_renew_at >= 3.0:
                 try:
-                    self.link.send(self.fl.AUDIO, b"\x01")
+                    self.link.send(self.fl.AUDIO, bytes([self.audio_mode or 1]))
                     self.audio_renew_at = now
                 except Exception:
                     pass
@@ -593,6 +609,20 @@ class RadioBackend:
                 self.link.answers()
             except Exception:
                 return [], []
+            if self.audio_mode == 2:
+                while self.link.raw:
+                    pkt = self.link.raw.pop(0)
+                    if len(pkt) <= 8:
+                        continue
+                    samples = self.fl.raw12_decode(pkt[8:])
+                    if self.audio_enabled and samples:
+                        pcm = struct.pack(f"<{len(samples)}h", *samples)
+                        audio_frames.append(bytes([AUDIO_FRAME_TYPE, 0]) + pcm)
+                    self.pcm_accum.extend(samples)
+                    while len(self.pcm_accum) >= 1024:
+                        blk = self.pcm_accum[:1024]
+                        del self.pcm_accum[:512]
+                        wf_frames.append(fft_radix2_mag_db(blk))
             while self.link.audio:
                 pkt = self.link.audio.pop(0)
                 if len(pkt) <= 4:
@@ -731,6 +761,7 @@ class RadioBackend:
                         "err": int(kv.get("err", kv.get("tune", "0"))),
                         "pitch": int(kv.get("pitch", "700")),
                         "atten": int(kv.get("atten", "0")),
+                        "atten_idx": self.cw_atten_idx,
                         "rxdsp": int(kv.get("rxdsp", "0")),
                         "notch": int(kv.get("notch", "0")),
                         "corr": int(kv.get("corr", "0")),
@@ -739,6 +770,10 @@ class RadioBackend:
                         "tx": int(kv.get("tx", "0")),
                         "key": int(kv.get("key", "0")),
                         "pwr": self.cw_power_cached,
+                        "step_hz": self.cw_step_hz or 100,
+                        "shift_hz": self.cw_shift_hz,
+                        "agc": self.cw_agc,
+                        "nr": self.cw_nr,
                         "mem_mode": 0,
                         "rx_text": "",
                         "skim": [],
@@ -927,6 +962,8 @@ class RadioBackend:
         state["band"] = band_label_hz(freq_hz)
         state["tx_ok"] = freq_hz >= 18_000_000 if freq_hz > 0 else False
         state["status_line"] = status_line
+        state["audio_codec"] = "pcm12" if self.audio_mode == 2 else ("ulaw8" if self.audio_mode == 1 else "off")
+        state["audio_dr_db"] = 72 if self.audio_mode == 2 else (38 if self.audio_mode == 1 else 0)
         state["ui_lines"] = raw_lines[:18]
         if toast:
             state["toast"] = toast
@@ -959,6 +996,10 @@ class RadioBackend:
         # Emergency halt is ALWAYS allowed
         if cmd == "halt_tx":
             if not self.demo:
+                try:
+                    self.link.ok(0x38, b"")
+                except Exception:
+                    pass
                 try:
                     self.link.ok(PHASED_IQ, bytes([9, 0]))
                 except Exception:
@@ -1132,6 +1173,182 @@ class RadioBackend:
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Tuned to {band} ({table[tgt_i][1] / 1e6:.4f} MHz)"}
             return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Direct band switch not supported on screen {scr}"}
 
+        if cmd == "cw_send":
+            if not self.allow_tx and not self.flea_only:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "TX disabled (RX-only mode)."}
+            raw_text = str(msg.get("text") or "").strip().upper()
+            text_bytes = raw_text.encode("ascii", errors="ignore")[:48]
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"[DEMO] CW send: {raw_text or 'ABORT'}"}
+            self.link.ok(0x38, text_bytes)
+            if not text_bytes:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "CW keyer aborted."}
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Keying CW: {text_bytes.decode('ascii')}"}
+
+        if cmd == "tune":
+            # Exact VFO QSY in RTCW (accepts `freq_hz` or relative `delta_hz`, 10 Hz resolution)
+            CW_STEPS = [10, 50, 100, 500, 1000]
+            if self.demo:
+                if "freq_hz" in msg:
+                    self.demo_freq_hz = max(1_800_000, min(450_000_000, round(int(msg["freq_hz"]) / 10) * 10))
+                elif "delta_hz" in msg:
+                    self.demo_freq_hz = max(1_800_000, min(450_000_000, round((self.demo_freq_hz + int(msg["delta_hz"])) / 10) * 10))
+                return {"type": "ack", "ok": True, "cmd": cmd, "freq_hz": self.demo_freq_hz, "message": f"[DEMO] QSY → {self.demo_freq_hz / 1e6:.5f} MHz"}
+
+            def _read_cw_freq() -> tuple[str, int, bool]:
+                txt = self.radio.ui_text()
+                for _ in range(3):
+                    first_ln = next((l.strip() for l in txt.splitlines() if l.strip()), "")
+                    if 'title="CW"' in first_ln or "rtcw " in txt:
+                        break
+                    if first_ln.startswith("screen Text "):
+                        self.radio.press("BACK", long=True)
+                    else:
+                        self.radio.press("BACK")
+                    time.sleep(0.1)
+                    txt = self.radio.ui_text()
+                kv_t: dict[str, str] = {}
+                for ln in txt.splitlines():
+                    ln = ln.strip()
+                    if ln.startswith("rtcw "):
+                        kv_t.update(parse_kv_line(ln))
+                was_m = ('"MENU" "Edit"' in txt or '"V/M" "Func"' in txt)
+                return txt, int(kv_t.get("freq10", "0")) * 10, was_m
+
+            _, cur_f, was_mem = _read_cw_freq()
+            if cur_f <= 0:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Direct QSY requires CW (RTCW) mode to be active."}
+
+            if "freq_hz" in msg and msg["freq_hz"] is not None:
+                req_f = round(int(msg["freq_hz"]) / 10) * 10
+            elif "delta_hz" in msg and msg["delta_hz"] is not None:
+                req_f = round((cur_f + int(msg["delta_hz"])) / 10) * 10
+            else:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Missing freq_hz or delta_hz"}
+
+            # Find target CW band containing req_f (or nearest if slightly outside edges on explicit freq_hz)
+            cur_bi = next((i for i, b in enumerate(CW_BANDS) if b[2] <= cur_f <= b[3]), -1)
+            tgt_bi = next((i for i, b in enumerate(CW_BANDS) if b[2] <= req_f <= b[3]), -1)
+            if tgt_bi < 0 and "delta_hz" in msg and cur_bi >= 0:
+                tgt_bi = cur_bi
+            elif tgt_bi < 0:
+                # Match by broader amateur band range and clamp to CW sub-band limits
+                lbl = band_label_hz(req_f)
+                tgt_bi = next((i for i, b in enumerate(CW_BANDS) if b[0].lower() == lbl.lower()), -1)
+            if tgt_bi < 0:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": f"{req_f / 1e6:.5f} MHz is outside supported CW bands."}
+
+            b_name, _, b_min, b_max = CW_BANDS[tgt_bi]
+            tgt_f = max(b_min, min(b_max, req_f))
+
+            # Switch CW band first if target is on a different band
+            if cur_bi != tgt_bi:
+                if was_mem:
+                    self.radio.press("VM")
+                    time.sleep(0.08)
+                n_b = len(CW_BANDS)
+                c_i = cur_bi if cur_bi >= 0 else 6
+                fwd = (tgt_bi - c_i) % n_b
+                bwd = (c_i - tgt_bi) % n_b
+                b_delta = fwd if fwd <= bwd else -bwd
+                self.radio.press("1")
+                time.sleep(0.08)
+                k = "DOWN" if b_delta > 0 else "UP"
+                for _ in range(abs(b_delta)):
+                    self.radio.press(k)
+                    time.sleep(0.05)
+                self.radio.press("MENU")
+                time.sleep(0.1)
+                if was_mem:
+                    self.radio.press("VM")
+                    time.sleep(0.06)
+                _, cur_f, _ = _read_cw_freq()
+
+            rem = tgt_f - cur_f
+            if rem == 0:
+                return {"type": "ack", "ok": True, "cmd": cmd, "freq_hz": cur_f, "message": f"Already at {cur_f / 1e6:.5f} MHz"}
+
+            # Discover current radio tuning step once if not yet known
+            if self.cw_step_hz not in CW_STEPS:
+                probe_dir = 1 if cur_f < b_max else -1
+                self.radio.knob(probe_dir)
+                time.sleep(0.06)
+                _, probe_f, _ = _read_cw_freq()
+                diff = abs(probe_f - cur_f)
+                if diff in CW_STEPS:
+                    self.cw_step_hz = diff
+                else:
+                    self.cw_step_hz = 100
+                cur_f = probe_f
+                rem = tgt_f - cur_f
+
+            saved_step = self.cw_step_hz or 100
+            cur_step = saved_step
+
+            def _set_step(want_step: int) -> None:
+                nonlocal cur_step
+                if cur_step == want_step:
+                    return
+                ci = CW_STEPS.index(cur_step)
+                wi = CW_STEPS.index(want_step)
+                presses = (wi - ci) % len(CW_STEPS)
+                for _ in range(presses):
+                    self.radio.press("0")
+                    time.sleep(0.045)
+                cur_step = want_step
+                self.cw_step_hz = want_step
+
+            def _move_with_step(step_sz: int, count: int) -> None:
+                nonlocal cur_f, rem
+                if count == 0:
+                    return
+                _set_step(step_sz)
+                while count != 0:
+                    chunk = max(-45, min(45, count))
+                    self.radio.knob(chunk)
+                    time.sleep(0.04)
+                    count -= chunk
+                    cur_f += chunk * step_sz
+                    rem = tgt_f - cur_f
+
+            # Fast path: if rem is an exact small multiple of current step, zero step cycling!
+            if rem % cur_step == 0 and abs(rem // cur_step) <= 45:
+                _move_with_step(cur_step, rem // cur_step)
+            else:
+                # Coarse-to-fine decomposition across [1000, 500, 100, 50, 10] Hz
+                for stp in (1000, 500, 100, 50, 10):
+                    if abs(rem) >= stp:
+                        n_st = int(rem / stp)  # truncates toward zero
+                        if n_st != 0:
+                            _move_with_step(stp, n_st)
+                _set_step(saved_step)
+
+            # Final verification & 10 Hz trim if needed
+            time.sleep(0.05)
+            _, actual_f, _ = _read_cw_freq()
+            if actual_f > 0 and actual_f != tgt_f:
+                trim = tgt_f - actual_f
+                if abs(trim) <= 2000:
+                    for stp in (100, 50, 10):
+                        if abs(trim) >= stp:
+                            n_st = int(trim / stp)
+                            if n_st != 0:
+                                _set_step(stp)
+                                self.radio.knob(max(-45, min(45, n_st)))
+                                time.sleep(0.04)
+                                trim -= max(-45, min(45, n_st)) * stp
+                    _set_step(saved_step)
+                    time.sleep(0.05)
+                    _, actual_f, _ = _read_cw_freq()
+
+            return {
+                "type": "ack",
+                "ok": True,
+                "cmd": cmd,
+                "freq_hz": actual_f or tgt_f,
+                "message": f"QSY {b_name} → {(actual_f or tgt_f) / 1e6:.5f} MHz",
+            }
+
         if cmd == "cw_macro":
             slot = int(msg.get("slot") or 0)
             if not (1 <= slot <= 9):
@@ -1269,12 +1486,153 @@ class RadioBackend:
                 lbl = ["OFF", "NOTCH", "APF", "NOTCH+APF"][tgt]
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW RX DSP: {lbl}"}
 
-            # 5. Mode-safe CW FUNC actions (spot / qsy / skim / agc / nr)
+            # 5. Direct Filter BW (0..=5 -> 500, 1.0k, 1.2k, 2.2k, 3.0k, 4.0k) via UP/DOWN on CW Operate
+            if "bw" in msg:
+                tgt = max(0, min(5, int(msg["bw"])))
+                _, kv_c, was_mem = _ensure_cw_func()
+                cur_bw = int(kv_c.get("bw500", "0"))
+                delta = tgt - cur_bw
+                if delta != 0:
+                    k = "UP" if delta > 0 else "DOWN"
+                    for _ in range(abs(delta)):
+                        self.radio.press(k)
+                        time.sleep(0.05)
+                if was_mem:
+                    time.sleep(0.08)
+                    self.radio.press("VM")
+                lbl = ["500 Hz", "1.0 kHz", "1.2 kHz", "2.2 kHz", "3.0 kHz", "4.0 kHz"][tgt]
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW Filter BW: {lbl}"}
+
+            # 6. Direct IF Shift (-600..=+600 Hz, 50 Hz steps) via LEFT/RIGHT on CW Operate
+            if "shift" in msg or "shift_delta" in msg:
+                _, _, was_mem = _ensure_cw_func()
+                if "shift" in msg:
+                    tgt = max(-600, min(600, round(int(msg["shift"]) / 50) * 50))
+                    steps = (tgt - self.cw_shift_hz) // 50
+                else:
+                    steps = round(int(msg["shift_delta"]) / 50)
+                    tgt = max(-600, min(600, self.cw_shift_hz + steps * 50))
+                if steps != 0:
+                    k = "RIGHT" if steps > 0 else "LEFT"
+                    for _ in range(abs(steps)):
+                        self.radio.press(k)
+                        time.sleep(0.045)
+                self.cw_shift_hz = tgt
+                if was_mem:
+                    time.sleep(0.08)
+                    self.radio.press("VM")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW IF Shift: {tgt:+d} Hz"}
+
+            # 7. Direct CW AGC (0=FAST, 1=MED, 2=SLOW) via FUNC key 2 (PICK_AGC)
+            if "agc" in msg:
+                tgt = int(msg["agc"]) % 3
+                _, _, was_mem = _ensure_cw_func()
+                delta = (tgt - self.cw_agc) % 3
+                if delta != 0:
+                    self.radio.press("2")
+                    time.sleep(0.08)
+                    self.radio.knob(delta if delta == 1 else -1)
+                    time.sleep(0.06)
+                    self.radio.press("MENU")
+                    self.cw_agc = tgt
+                if was_mem:
+                    time.sleep(0.08)
+                    self.radio.press("VM")
+                lbl = ["FAST", "MED", "SLOW"][tgt]
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW AGC: {lbl}"}
+
+            # 8. Direct Hardware NR (0=OFF, 1=LOW, 2=MED, 3=HIGH) via FUNC key 4 (PICK_NR)
+            if "nr" in msg:
+                tgt = int(msg["nr"]) % 4
+                _, _, was_mem = _ensure_cw_func()
+                delta = (tgt - self.cw_nr) % 4
+                if delta != 0:
+                    self.radio.press("4")
+                    time.sleep(0.08)
+                    self.radio.knob(delta if delta <= 2 else delta - 4)
+                    time.sleep(0.06)
+                    self.radio.press("MENU")
+                    self.cw_nr = tgt
+                if was_mem:
+                    time.sleep(0.08)
+                    self.radio.press("VM")
+                lbl = ["OFF", "LOW", "MED", "HIGH"][tgt]
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW Hardware NR: {lbl}"}
+
+            # 9. Direct RF Attenuator (0=AUTO, 1..=6 -> 6..36 dB) via CW SET row 9
+            if "atten" in msg:
+                tgt = int(msg["atten"]) % 7
+                _, _, was_mem = _ensure_cw_func()
+                delta = (tgt - self.cw_atten_idx) % 7
+                if delta != 0:
+                    self.radio.press("MENU")
+                    time.sleep(0.08)
+                    self.radio.knob(9)
+                    time.sleep(0.06)
+                    k = "RIGHT" if delta <= 3 else "LEFT"
+                    n_steps = delta if delta <= 3 else (7 - delta)
+                    for _ in range(n_steps):
+                        self.radio.press(k)
+                        time.sleep(0.05)
+                    self.radio.press("BACK")
+                    self.cw_atten_idx = tgt
+                if was_mem:
+                    time.sleep(0.08)
+                    self.radio.press("VM")
+                lbl = "AUTO" if tgt == 0 else f"{tgt * 6} dB"
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW RF Atten: {lbl}"}
+
+            # 10. Direct VFO Step (10 / 50 / 100 / 500 / 1000 Hz) via Key 0
+            if "step" in msg:
+                CW_STEPS = [10, 50, 100, 500, 1000]
+                want = int(msg["step"])
+                if want not in CW_STEPS:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Invalid CW step: {want}"}
+                _, kv_c, _ = _ensure_cw_func()
+                cur_f = int(kv_c.get("freq10", "0")) * 10
+                if self.cw_step_hz not in CW_STEPS and cur_f > 0:
+                    # Probe current step safely with +1/-1 knob pair
+                    self.radio.knob(1)
+                    time.sleep(0.05)
+                    _, kv_p, _ = _ensure_cw_func()
+                    pf = int(kv_p.get("freq10", "0")) * 10
+                    self.radio.knob(-1)
+                    time.sleep(0.05)
+                    diff = abs(pf - cur_f)
+                    self.cw_step_hz = diff if diff in CW_STEPS else 100
+                cur_s = self.cw_step_hz or 100
+                presses = (CW_STEPS.index(want) - CW_STEPS.index(cur_s)) % len(CW_STEPS)
+                for _ in range(presses):
+                    self.radio.press("0")
+                    time.sleep(0.05)
+                self.cw_step_hz = want
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"VFO Step: {want} Hz"}
+
+            # 11. Deterministic Practice Mode toggle (0=OFF, 1=ON)
+            if "practice" in msg:
+                want = 1 if int(msg["practice"]) else 0
+                _, kv_c, was_mem = _ensure_cw_func()
+                cur_p = int(kv_c.get("prac", "0"))
+                if cur_p != want:
+                    self.link.ok(0x38, b"")
+                    time.sleep(0.04)
+                    self.radio.press("*")
+                if was_mem:
+                    time.sleep(0.08)
+                    self.radio.press("VM")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"CW Practice: {'ON' if want else 'OFF'}"}
+
+            # 12. Mode-safe CW FUNC actions (spot / qsy / skim / agc / abort)
             action = str(msg.get("action") or "").lower()
+            if action == "abort":
+                self.link.ok(0x38, b"")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "CW keyer aborted."}
             if action in ("spot", "qsy", "skim", "agc"):
                 _, _, was_mem = _ensure_cw_func()
                 kmap = {"skim": "7", "spot": "8", "qsy": "9", "agc": "#"}
                 self.radio.press(kmap[action])
+                if action == "agc":
+                    self.cw_agc = (self.cw_agc + 1) % 3
                 if was_mem:
                     time.sleep(0.08)
                     self.radio.press("VM")

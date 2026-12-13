@@ -894,16 +894,24 @@ impl Session {
                     o.put(&(ferrite_core::rxaudio::BLOCK as u16).to_le_bytes());
                     Status::Ok
                 }
-                // LINK-13.9: the raw stream, a bench build's only (decision 151)
+                // 12 kHz 12-bit linear PCM (72 dB dynamic range, 19.1 KB/s @ 230400 baud) — enabled in all builds
+                // for high-dynamic-range USB remote audio, panafall, and client-side DSP across every mode.
+                Some(&m @ ferrite_core::rawaudio::MODE_12K) => {
+                    self.audio = m;
+                    o.put(&(ferrite_core::rawaudio::rate(m).unwrap_or(0) as u16).to_le_bytes());
+                    o.put(&(ferrite_core::rawaudio::BLOCK as u16).to_le_bytes());
+                    Status::Ok
+                }
+                // LINK-13.9: 16 kHz bench sweep stream (25.5 KB/s), bench builds only (decision 151)
                 #[cfg(feature = "bench")]
-                Some(&m @ (ferrite_core::rawaudio::MODE_12K | ferrite_core::rawaudio::MODE_16K)) => {
+                Some(&m @ ferrite_core::rawaudio::MODE_16K) => {
                     self.audio = m;
                     o.put(&(ferrite_core::rawaudio::rate(m).unwrap_or(0) as u16).to_le_bytes());
                     o.put(&(ferrite_core::rawaudio::BLOCK as u16).to_le_bytes());
                     Status::Ok
                 }
                 #[cfg(not(feature = "bench"))]
-                Some(&(ferrite_core::rawaudio::MODE_12K | ferrite_core::rawaudio::MODE_16K)) => Status::Refused,
+                Some(&ferrite_core::rawaudio::MODE_16K) => Status::Refused,
                 _ => Status::BadArg,
             },
             _ => Status::UnknownType,

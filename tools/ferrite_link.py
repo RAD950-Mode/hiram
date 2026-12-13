@@ -1351,6 +1351,25 @@ def ulaw_decode(codes):
     return out
 
 
+# LINK-13.9 (decision 307): 12-bit signed linear PCM (2 samples / 3 bytes, 72 dB DR @ 12 kHz)
+def raw12_decode(data):
+    """Unpack AUDIO_RAW packed 12-bit samples into 16-bit signed linear PCM (left-aligned << 4)."""
+    n = len(data) - (len(data) % 3)
+    out = []
+    append = out.append
+    for i in range(0, n, 3):
+        w = data[i] | (data[i + 1] << 8) | (data[i + 2] << 16)
+        a = w & 0xFFF
+        if a >= 0x800:
+            a -= 0x1000
+        b = (w >> 12) & 0xFFF
+        if b >= 0x800:
+            b -= 0x1000
+        append(a << 4)
+        append(b << 4)
+    return out
+
+
 def audio(link, seconds, path):
     """LINK-13.4: listen to the radio's receive audio over the cable for SECONDS into a WAV (12 kHz, 16-bit mono):
     blocks while a squelch is open (silence for the gaps between, so the file keeps time), keep-alives otherwise."""

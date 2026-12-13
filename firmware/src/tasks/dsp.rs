@@ -183,14 +183,13 @@ fn to_cable(w: &[u8]) -> bool {
     true
 }
 
-/// LINK-13.9 (decision 307): blocks of the bench's raw stream waiting for room in `TERM_OUT`, at most this many
+/// LINK-13.9 (decision 307): blocks of the 12-bit linear PCM stream waiting for room in `TERM_OUT`, at most this many
 /// (38 ms at 12 kHz, 28 ms at 16 kHz; the ring itself holds four more).
-#[cfg(feature = "bench")]
 const RAW_QUEUE: usize = 3;
 
-/// LINK-13.9: the bench's raw receive audio, framed and sent by this task as the listening stream is: every block,
-/// whatever the squelch; the oldest dropped when the queue is full (the PC sees the gap in the sample index).
-#[cfg(feature = "bench")]
+/// LINK-13.9: 12-bit linear PCM receive audio (72 dB dynamic range), framed and sent by this task as the listening
+/// stream is: every block, whatever the squelch; the oldest dropped when the queue is full (the PC sees the gap in
+/// the sample index).
 struct RawOut {
     pack: ferrite_core::rawaudio::Packer,
     q: [(ferrite_core::rawaudio::Block, u16); RAW_QUEUE],
@@ -199,7 +198,6 @@ struct RawOut {
     seq: u16,
 }
 
-#[cfg(feature = "bench")]
 impl RawOut {
     fn new(mode: u8) -> Self {
         let p = ferrite_core::rawaudio::Packer::new(mode);
@@ -249,7 +247,6 @@ enum Stream {
         sender: AudioOut,
         agc: ferrite_core::rxlevel::Agc,
     },
-    #[cfg(feature = "bench")]
     Raw(RawOut),
 }
 
@@ -265,7 +262,6 @@ impl Stream {
     fn new(mode: u8) -> Self {
         match mode {
             0 => Stream::Off,
-            #[cfg(feature = "bench")]
             m if ferrite_core::rawaudio::rate(m).is_some() => Stream::Raw(RawOut::new(m)),
             _ => Stream::Listen {
                 pack: ferrite_core::rxaudio::Packer::new(),
@@ -421,8 +417,7 @@ fn process_half(
                 sender.drain(false); // decision 331: blocks left waiting go as soon as there's room
             }
         }
-        // LINK-13.9: the decoders' samples as they are (no gain)
-        #[cfg(feature = "bench")]
+        // LINK-13.9: 12-bit linear PCM (72 dB dynamic range, no µ-law companding or MCU AGC)
         Stream::Raw(r) => r.chunk(&out[..n]),
     }
     #[cfg(feature = "bench")]

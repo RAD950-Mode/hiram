@@ -562,27 +562,33 @@ fn receive_audio_cable_only_and_opt_in() {
     assert_eq!(r.p.audio_wanted(r.now + link::ACTIVE_MS + 10), 0, "a quiet session ends it");
 }
 
-/// LINK-13.9: the raw stream (`AUDIO` 2, 12 kHz; 3, 16 kHz) is a bench build's only: a user build refuses it and
-/// keeps not listening; a bench build answers its rate and block and listens in that mode, which the µ-law path
-/// ([`Ports::audio`]) leaves to the DSP task.
+/// LINK-13.9: 12-bit linear PCM (`AUDIO` 2, 12 kHz) is available in all builds for high-dynamic-range USB remote
+/// audio and panafall; `AUDIO` 3 (16 kHz bench sweeps) remains bench-only.
 #[test]
 fn raw_audio_bench_only() {
     use ferrite_core::rawaudio::{BLOCK, MODE_12K, MODE_16K};
     let mut r = Rig::new();
     assert_eq!(r.ask(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0]), 0);
-    for (m, hz) in [(MODE_12K, 12_000u16), (MODE_16K, 16_000)] {
-        let (s, rest) = r.ask_full(Port::Cable, msg::AUDIO, &[m]);
-        if cfg!(feature = "bench") {
-            let mut want = hz.to_le_bytes().to_vec();
-            want.extend_from_slice(&(BLOCK as u16).to_le_bytes());
-            assert_eq!((s, rest), (0, want));
-            assert_eq!(r.p.audio_wanted(r.now), m);
-            r.p.audio(&[0; ferrite_core::rxaudio::BLOCK], &LiveAll::default(), r.now + 2000, &mut r.cable);
-            assert!(r.cable.0.is_empty(), "no µ-law keep-alive in a raw mode");
-        } else {
-            assert_eq!(s, Status::Refused as u8);
-            assert_eq!(r.p.audio_wanted(r.now), 0);
-        }
+    // MODE_12K (12 kHz 12-bit linear PCM) is allowed in all builds
+    let (s12, rest12) = r.ask_full(Port::Cable, msg::AUDIO, &[MODE_12K]);
+    let mut want12 = 12_000u16.to_le_bytes().to_vec();
+    want12.extend_from_slice(&(BLOCK as u16).to_le_bytes());
+    assert_eq!((s12, rest12), (0, want12));
+    assert_eq!(r.p.audio_wanted(r.now), MODE_12K);
+    r.p.audio(&[0; ferrite_core::rxaudio::BLOCK], &LiveAll::default(), r.now + 2000, &mut r.cable);
+    assert!(r.cable.0.is_empty(), "no µ-law keep-alive in a raw mode");
+
+    // Reset back to off, then check MODE_16K (bench-only)
+    assert_eq!(r.ask(Port::Cable, msg::AUDIO, &[0]), 0);
+    let (s16, rest16) = r.ask_full(Port::Cable, msg::AUDIO, &[MODE_16K]);
+    if cfg!(feature = "bench") {
+        let mut want16 = 16_000u16.to_le_bytes().to_vec();
+        want16.extend_from_slice(&(BLOCK as u16).to_le_bytes());
+        assert_eq!((s16, rest16), (0, want16));
+        assert_eq!(r.p.audio_wanted(r.now), MODE_16K);
+    } else {
+        assert_eq!(s16, Status::Refused as u8);
+        assert_eq!(r.p.audio_wanted(r.now), 0);
     }
     assert_eq!(r.ask(Port::Cable, msg::AUDIO, &[4]), Status::BadArg as u8);
 }
