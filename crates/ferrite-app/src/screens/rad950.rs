@@ -87,6 +87,7 @@ fn step_rad950_band(app: &mut App, delta: i32) {
             if next != h.wspr.dial_idx {
                 h.wspr.dial_idx = next;
                 h.wspr.stop();
+                h.wspr.row_count = 0;
                 Some(h.wspr.dial())
             } else {
                 None
@@ -97,6 +98,7 @@ fn step_rad950_band(app: &mut App, delta: i32) {
             if next != h.ft8.dial_idx {
                 h.ft8.dial_idx = next;
                 h.ft8.stop();
+                h.ft8.row_count = 0;
                 Some(h.ft8.dial())
             } else {
                 None
@@ -152,7 +154,11 @@ fn cycle_hf_mode(app: &mut App) {
         h.engine.stop_session();
         h.clear_tx60();
         h.ft8.stop();
+        h.ft8.row_count = 0;
+        h.ft8.last_slot = u32::MAX;
+        h.ft8.finish_sent_slot = u32::MAX;
         h.wspr.stop();
+        h.wspr.row_count = 0;
         h.target_peer = None;
         if !h.ft8_mode && !h.wspr_mode && !h.profile.mode60 {
             h.profile.mode60 = true;
@@ -4812,6 +4818,8 @@ impl Rad950Scr {
                         h.abort_aux_tx();
                     }
                     h.aux_rx_mode = false;
+                    h.ft8.row_count = 0;
+                    h.clear_aux_rx();
                 }
                 if self.sub == 1 {
                     app.back();
@@ -4829,11 +4837,13 @@ impl Rad950Scr {
                         0 => {
                             h.aux_mode = (h.aux_mode as i32 + d).rem_euclid(6) as u8;
                             h.clear_aux_rx();
+                            h.ft8.row_count = 0;
                             need_retune = true;
                         }
                         1 => {
                             h.aux_band = (h.aux_band as i32 + d).rem_euclid(7) as u8;
                             h.clear_aux_rx();
+                            h.ft8.row_count = 0;
                             need_retune = true;
                         }
                         2 => {
@@ -5220,6 +5230,7 @@ impl Rad950Scr {
                 if let Some(h) = app.rad950_host_mut() {
                     h.stop_scatter_tx();
                     h.scatter_mode = false;
+                    h.ft8.row_count = 0;
                 }
                 if self.sub == 1 {
                     app.back();
@@ -5231,9 +5242,11 @@ impl Rad950Scr {
                 if let Some(h) = app.rad950_host_mut() {
                     h.stop_scatter_tx();
                     h.scatter_sub = (h.scatter_sub + 1) % 7;
+                    h.ft8.row_count = 0;
                     h.scatter_last_slot = u32::MAX;
                     h.scatter_reset_due = true;
                 }
+                self.sel = 0;
                 app.screen = Screen::Rad950(self);
             }
             Key::Left | Key::Right | Key::Digit(4) => {
@@ -5244,9 +5257,11 @@ impl Rad950Scr {
                 if let Some(h) = app.rad950_host_mut() {
                     h.stop_scatter_tx();
                     h.scatter_dial_idx = (h.scatter_dial_idx as i32 + d).rem_euclid(n) as u8;
+                    h.ft8.row_count = 0;
                     need_patch = h.active_dial() < 3_000_000 && !ssb_ok;
                     h.scatter_reset_due = true;
                 }
+                self.sel = 0;
                 retune(app);
                 if need_patch {
                     app.show_toast(b"10m Needs Patch", b"6m/2m/70cm use BFO", false);

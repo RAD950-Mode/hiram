@@ -227,15 +227,11 @@ fn launch_rad950(app: &mut App, mode: u8, page: u8, direct_sub: bool) {
             h.doppler_n = 0;
             h.wwv_gen = h.wwv_gen.wrapping_add(1);
         }
+        let prev_mode = (h.ft8_mode, h.ft8.js8_mode, h.wspr_mode, h.scatter_mode, h.aux_rx_mode);
         h.scatter_mode = mode == 4;
         h.aux_rx_mode = page == PAGE_AUX_TX;
         if h.scatter_mode {
             h.scatter_last_slot = u32::MAX;
-        }
-        if h.aux_rx_mode {
-            h.clear_aux_rx();
-            h.ft8.row_count = 0;
-            h.ft4_last_slot = u32::MAX;
         }
         match mode {
             1 => {
@@ -260,6 +256,18 @@ fn launch_rad950(app: &mut App, mode: u8, page: u8, direct_sub: bool) {
                 h.ft8_mode = false;
                 h.ft8.js8_mode = false;
                 h.wspr_mode = false;
+            }
+        }
+        let next_mode = (h.ft8_mode, h.ft8.js8_mode, h.wspr_mode, h.scatter_mode, h.aux_rx_mode);
+        // Never leak heard stations across digital modes (FT8 / JS8 / WSPR / Scatter / Digital QSO)
+        if next_mode != prev_mode || h.aux_rx_mode {
+            h.ft8.row_count = 0;
+            h.ft8.last_slot = u32::MAX;
+            h.ft8.finish_sent_slot = u32::MAX;
+            h.wspr.row_count = 0;
+            h.clear_aux_rx();
+            if h.aux_rx_mode {
+                h.ft4_last_slot = u32::MAX;
             }
         }
     }
