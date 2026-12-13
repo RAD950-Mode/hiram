@@ -919,7 +919,8 @@ impl Radio {
             return;
         }
         let polar_mic = mode == afskbk::AUX_POLAR_MIC;
-        if polar_mic && self.chips != 0b11 {
+        let usb_voice = polar_mic && (flags_lvl & 0x40) != 0;
+        if polar_mic && !usb_voice && self.chips != 0b11 {
             if self.rad950.is_some() {
                 crate::chan::RAD950_TX_DONE.signal(9);
                 crate::chan::TERM_WAKE.signal(());
@@ -1008,7 +1009,7 @@ impl Radio {
                 bk.write(bk4829::reg::PA, 0xFFBF);
             }
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, false);
-            if polar_mic {
+            if polar_mic && !usb_voice {
                 self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
             }
             self.aux_dig_live_start(n, mode, eff_m0, 0, true, len, param, saved);
@@ -1069,7 +1070,7 @@ impl Radio {
         }
         let narrow = self.tx.narrow;
         let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, narrow);
-        if polar_mic {
+        if polar_mic && !usb_voice {
             self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
         }
         self.aux_dig_live_start(n, mode, eff_m0, pa, false, len, param, saved);
@@ -1084,6 +1085,7 @@ impl Radio {
     pub(super) async fn aux_dig_tx_finish(&mut self, completed: bool) {
         let Some(flea) = self.aux_dig_active_flea() else { return };
         crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
+        ferrite_app::link::voice_tx_clear();
         crate::hal::audio::MIC_INJECT.write(false);
         if crate::hal::tone::playing() {
             crate::hal::tone::stop_keep_ch2();

@@ -590,8 +590,15 @@ impl Radio {
                             // `param` = max duration in ms (`0` -> 60 s backstop; PTT release aborts immediately).
                             let max_steps = if *param == 0 { 360_000u32 } else { (*param as u32) * 6 };
                             if step < max_steps {
-                                let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2);
-                                let pcm = self.tx.polar_mic.sample_pcm(raw);
+                                let usb_voice = (read_byte(4) & 0x40) != 0;
+                                let pcm = if usb_voice {
+                                    ferrite_app::link::voice_tx_pop()
+                                        .map(ferrite_core::rxaudio::ulaw_decode)
+                                        .unwrap_or(0)
+                                } else {
+                                    let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2);
+                                    self.tx.polar_mic.sample_pcm(raw)
+                                };
                                 let (env, df_hz) = self.tx.polar_ssb.step_6k(pcm);
                                 let lsb = read_byte(0) != 0;
                                 // Clamp zero-crossing phase spikes cleanly inside the voice window to suppress splatter.

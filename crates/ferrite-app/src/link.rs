@@ -17,7 +17,53 @@ use crate::settings::Settings;
 use crate::slot::{SlotCfg, STEPS};
 use crate::term::Sink;
 use crate::App;
+use core::sync::atomic::{AtomicU16, AtomicU8, Ordering};
 use ferrite_core::freq::mhz;
+
+/// Lock-free 6 kHz 8-bit µ-law voice ring buffer (`512 B` = `85 ms`) fed by `PHASED_IQ` subcmd 13
+/// for Web Remote Browser Voice Keyer & Browser Mic PTT into `AUX_POLAR_MIC` (`flags_lvl & 0x40`).
+const VOICE_TX_CAP: usize = 512;
+const VOICE_TX_MASK: usize = VOICE_TX_CAP - 1;
+static VOICE_TX_DATA: [AtomicU8; VOICE_TX_CAP] = [const { AtomicU8::new(0xFF) }; VOICE_TX_CAP];
+static VOICE_TX_W: AtomicU16 = AtomicU16::new(0);
+static VOICE_TX_R: AtomicU16 = AtomicU16::new(0);
+
+/// Clear any buffered USB Polar voice samples (called on TX finish / abort).
+pub fn voice_tx_clear() {
+    let w = VOICE_TX_W.load(Ordering::Relaxed);
+    VOICE_TX_R.store(w, Ordering::Release);
+}
+
+/// Push 6 kHz µ-law voice bytes from USB link into the TX ring buffer; returns queued byte count.
+#[inline(never)]
+pub fn voice_tx_push(src: &[u8]) -> u16 {
+    let mut w = VOICE_TX_W.load(Ordering::Relaxed) as usize;
+    let r = VOICE_TX_R.load(Ordering::Acquire) as usize;
+    let mut used = w.wrapping_sub(r) & VOICE_TX_MASK;
+    for &b in src {
+        if used + 1 >= VOICE_TX_CAP {
+            break;
+        }
+        VOICE_TX_DATA[w & VOICE_TX_MASK].store(b, Ordering::Relaxed);
+        w = (w + 1) & VOICE_TX_MASK;
+        used += 1;
+    }
+    VOICE_TX_W.store(w as u16, Ordering::Release);
+    used as u16
+}
+
+/// Pop one 6 kHz µ-law voice byte inside the Radio task's Polar EER loop (`None` when buffer empty).
+#[inline]
+pub fn voice_tx_pop() -> Option<u8> {
+    let r = VOICE_TX_R.load(Ordering::Relaxed) as usize;
+    let w = VOICE_TX_W.load(Ordering::Acquire) as usize;
+    if r == w {
+        return None;
+    }
+    let b = VOICE_TX_DATA[r & VOICE_TX_MASK].load(Ordering::Relaxed);
+    VOICE_TX_R.store(((r + 1) & VOICE_TX_MASK) as u16, Ordering::Release);
+    Some(b)
+}
 use ferrite_core::link::{self as wire, msg, what, Ptt, Status, MAX_PAYLOAD, MAX_WIRE, PROTOCOL};
 use crate::remote::RemoteEnd;
 use crate::term::cmd::{self, Done, DumpPos, Line, List};
@@ -780,6 +826,21 @@ impl Session {
                     self.tone_cal_req = Some(*on != 0);
                     Status::Ok
                 }
+                [13] => {
+                    voice_tx_clear();
+                    o.put(&0u16.to_le_bytes());
+                    Status::Ok
+                }
+                [13, samples @ ..] => {
+                    if self.by != crate::remote::BY_CABLE && !self.trusted {
+                        Status::Refused
+                    } else {
+                        let used = voice_tx_push(samples);
+                        o.put(&used.to_le_bytes());
+                        Status::Ok
+                    }
+                }
+                [14, op, rest @ ..] => ft8_remote_ctl(app, *op, rest, &mut o),
                 _ => Status::BadArg,
             },
             // LINK-60: raw writes from the cable only, not while the other port writes
@@ -1802,6 +1863,63 @@ fn settings_record(app: &App, w: &mut Window) -> usize {
     let m = Settings { pin: 0, pin_misses: 0, pin_wait: 0, ..*app.set };
     m.save(w);
     w.n
+}
+
+/// `PHASED_IQ` (`0x67`) subcommand `[14]` (`FT8_CTL`): direct low-latency FT8 control for Web Remote
+/// (`0=set_tx_hz`, `1=qrm_dodge`, `2=set_parity`, `3=start_free_text`, `4=answer_row`).
+#[inline(never)]
+fn ft8_remote_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) -> Status {
+    let Some(h) = app.rad950_host_mut() else {
+        return Status::BadArg;
+    };
+    if !h.ft8_mode {
+        return Status::BadArg;
+    }
+    match op {
+        0 if rest.len() >= 2 => {
+            let hz = u16::from_le_bytes([rest[0], rest[1]]).clamp(400, 1_900);
+            h.ft8.tx_audio_hz = hz;
+            o.put(&hz.to_le_bytes());
+            app.redraw_all();
+            Status::Ok
+        }
+        1 => {
+            let hz = h.ft8.pick_clear_tx_hz();
+            o.put(&hz.to_le_bytes());
+            app.redraw_all();
+            Status::Ok
+        }
+        2 if !rest.is_empty() => {
+            h.ft8.tx_parity = rest[0] & 1;
+            o.put(&[h.ft8.tx_parity]);
+            app.redraw_all();
+            Status::Ok
+        }
+        3 if !rest.is_empty() => {
+            if !crate::rad950::is_tx_allowed_dial(h.active_dial()) {
+                return Status::Refused;
+            }
+            let cur = h.utc_sec / 15;
+            if !h.ft8.start_free_text(rest, cur) {
+                return Status::BadArg;
+            }
+            app.redraw_all();
+            Status::Ok
+        }
+        4 if !rest.is_empty() => {
+            if !crate::rad950::is_tx_allowed_dial(h.active_dial()) {
+                return Status::Refused;
+            }
+            let idx = rest[0] as usize;
+            if idx >= h.ft8.row_count as usize || !h.ft8.answer_row(idx) {
+                return Status::BadArg;
+            }
+            h.saved_ack = false;
+            app.redraw_all();
+            Status::Ok
+        }
+        _ => Status::BadArg,
+    }
 }
 
 /// `PHASED_IQ` (`0x67`) subcommand `[4]` (`GET_PNT`): 18-byte 3D PNT fix with decimeter altitude and HDOP.

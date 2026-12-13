@@ -54,6 +54,7 @@ sys.path.insert(0, str(TOOLS_DIR))
 PHASED_IQ = 0x67
 WATERFALL_FRAME_TYPE = 0x01
 AUDIO_FRAME_TYPE = 0x02
+VOICE_TX_FRAME_TYPE = 0x03
 WF_BINS = 384
 
 AUX_MODES = {
@@ -527,6 +528,11 @@ class RadioBackend:
         self.cw_agc: int = 0
         self.cw_nr: int = 0
         self.cw_atten_idx: int = 0
+        self.ssb_atten_idx: int = 0
+        self.ui_timeouts: int = 0
+        self.voice_tx_active: bool = False
+        self.voice_tx_lock = threading.Lock()
+        self.voice_tx_queue = bytearray()
         self.last_screen_id: str = ""
         self.cal_cache: dict[str, Any] = {}
         self.cal_cache_at: float = 0.0
@@ -594,9 +600,63 @@ class RadioBackend:
             self.radio = None
             self.link = None
 
+    def _recover_usb_baud_locked(self) -> bool:
+        """Self-heal after LINK-11.1 drops UART_CPS back to 115200 on a framing glitch."""
+        if self.demo or self.link is None or self.fl is None or getattr(self.link.p, "ser", None) is None:
+            return False
+        fl = self.fl
+        try:
+            self.link.p.baud(115_200)
+            time.sleep(0.05)
+            self.link.hello(b"hiram_remote")
+            if self.args.audio:
+                self.link.ok(fl.BAUD, struct.pack("<I", 230_400))
+                time.sleep(0.05)
+                self.link.p.baud(230_400)
+                self.link.hello(b"hiram_remote")
+                try:
+                    self.link.ok(fl.AUDIO, b"\x02")
+                    self.audio_mode = 2
+                except Exception:
+                    self.link.ok(fl.AUDIO, b"\x01")
+                    self.audio_mode = 1
+                self.audio_stream_active = True
+                self.audio_renew_at = time.monotonic()
+            print(f"[{time.strftime('%H:%M:%S')}] [usb] Auto-recovered serial baud link after LINK-11.1 fallback.")
+            sys.stdout.flush()
+            return True
+        except Exception as exc:
+            print(f"[{time.strftime('%H:%M:%S')}] [usb] Baud recovery attempt failed ({exc}).", file=sys.stderr)
+            return False
+
+    def enqueue_voice_tx(self, ulaw_bytes: bytes) -> None:
+        """Append 6 kHz 8-bit µ-law voice bytes from WebSocket binary frame 0x03."""
+        if not ulaw_bytes or not self.voice_tx_active:
+            return
+        with self.voice_tx_lock:
+            # Cap queue at ~1.5 s (9000 bytes) to prevent unbounded latency
+            if len(self.voice_tx_queue) + len(ulaw_bytes) > 9000:
+                del self.voice_tx_queue[: max(0, len(self.voice_tx_queue) + len(ulaw_bytes) - 9000)]
+            self.voice_tx_queue.extend(ulaw_bytes)
+
     def drain_audio_frames(self) -> tuple[list[bytes], list[bytes]]:
-        """Drain live USB 12-bit linear PCM or µ-law audio blocks -> (audio_ws_frames, waterfall_ws_frames)."""
-        if self.demo or not self.audio_stream_active or self.link is None or self.fl is None:
+        """Drain live USB 12-bit linear PCM or µ-law RX audio blocks (or pace USB Polar Voice TX when transmitting)."""
+        if self.demo or self.link is None or self.fl is None:
+            return [], []
+        if self.voice_tx_active:
+            # Pace 6 kHz µ-law voice frames into firmware's 512-byte VOICE_TX_RING (`PHASED_IQ` subcmd 13)
+            with self.voice_tx_lock:
+                chunk = bytes(self.voice_tx_queue[:180])
+                if chunk:
+                    del self.voice_tx_queue[: len(chunk)]
+            if chunk:
+                with self.io_lock:
+                    try:
+                        self.link.ok(PHASED_IQ, bytes([13]) + chunk)
+                    except Exception:
+                        pass
+            return [], []
+        if not self.audio_stream_active:
             return [], []
         raw_pkts: list[bytes] = []
         ulaw_pkts: list[bytes] = []
@@ -779,16 +839,22 @@ class RadioBackend:
                     freq_hz = int(kv.get("freq10", "0")) * 10
                     state["ssb"] = {
                         "sb": kv.get("sb", "USB"),
-                        "bw": int(kv.get("bw", "0")),
-                        "cessb": int(kv.get("cessb", "0")),
-                        "pwr": int(kv.get("pwr", "0")),
-                        "mic": int(kv.get("mic", "0")),
-                        "gate": int(kv.get("gate", "0")),
-                        "tx": int(kv.get("tx", "0")),
+                        "bw": int(kv.get("bw", "4")),
+                        "cessb": int(kv.get("cessb", "1")),
+                        "pwr": int(kv.get("pwr", "1")),
+                        "mic": int(kv.get("mic", "10")),
+                        "gate": int(kv.get("gate", "12")),
+                        "tx": int(kv.get("tx", "0")) or (1 if self.voice_tx_active else 0),
                         "atten": int(kv.get("atten", "0")),
+                        "atten_idx": self.ssb_atten_idx,
                         "notch": int(kv.get("notch", "0")),
                         "notch_hz": int(kv.get("notch_hz", "0")),
                         "corr": int(kv.get("corr", "0")),
+                        "shift": int(kv.get("shift", "0")),
+                        "agc": int(kv.get("agc", "1")),
+                        "nr": int(kv.get("nr", "0")),
+                        "step_hz": int(kv.get("step", "1000")),
+                        "usb_voice_tx": 1 if self.voice_tx_active else 0,
                     }
                 elif line.startswith("rtcw "):
                     freq_hz = int(kv.get("freq10", "0")) * 10
@@ -851,10 +917,14 @@ class RadioBackend:
                     state["ft8"] = {
                         "on": int(kv.get("on", "1")),
                         "stage": kv.get("stage", "idle"),
-                        "hz": int(kv.get("hz", "1500")),
+                        "hz": int(kv.get("hz", "900")),
                         "rows": int(kv.get("rows", "0")),
                         "slot_ms": int(kv.get("slot_ms", "0")),
                         "tries": int(kv.get("tries", "0")),
+                        "parity": int(kv.get("par", "0")),
+                        "auto": int(kv.get("auto", "0")),
+                        "peer": kv.get("peer", ""),
+                        "txmsg": kv.get("txmsg", ""),
                         "cal_hz": int(kv["cal_hz"]) if "cal_hz" in kv else None,
                         "cal_snr": int(kv["cal_snr"]) if "cal_snr" in kv else None,
                         "cal_busy": int(kv.get("cal_busy", "0")),
@@ -957,8 +1027,14 @@ class RadioBackend:
                 state["cw"]["mem_mode"] = 1 if cw_mem_mode else 0
             if radio_clock:
                 state["clock"] = radio_clock
+            self.ui_timeouts = 0
         except Exception as exc:
             raw_lines.append(f"UI read warning: {exc}")
+            self.ui_timeouts += 1
+            if self.ui_timeouts >= 2 and "no answer" in str(exc).lower():
+                with self.io_lock:
+                    if self._recover_usb_baud_locked():
+                        self.ui_timeouts = 0
             post_error_to_cf(self.base_url, self.session_id, screen_id, f"poll_state: {exc}", traceback.format_exc())
 
         # Only report Iono Doppler when on the Doppler screen (and only lock delta-f near 1000 Hz WWV/CHU beat)
@@ -1035,6 +1111,9 @@ class RadioBackend:
 
         # Emergency halt is ALWAYS allowed
         if cmd == "halt_tx":
+            self.voice_tx_active = False
+            with self.voice_tx_lock:
+                self.voice_tx_queue.clear()
             if not self.demo:
                 try:
                     self.link.ok(0x38, b"")
@@ -1042,6 +1121,10 @@ class RadioBackend:
                     pass
                 try:
                     self.link.ok(PHASED_IQ, bytes([9, 0]))
+                except Exception:
+                    pass
+                try:
+                    self.link.ok(PHASED_IQ, bytes([13]))
                 except Exception:
                     pass
                 try:
@@ -1226,14 +1309,104 @@ class RadioBackend:
             return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Keying CW: {text_bytes.decode('ascii')}"}
 
         if cmd == "tune":
-            # Exact VFO QSY in RTCW (accepts `freq_hz` or relative `delta_hz`, 10 Hz resolution)
+            # Exact VFO QSY in RTCW (10 Hz) or RTSSB (100 Hz)
             CW_STEPS = [10, 50, 100, 500, 1000]
+            SSB_STEPS = [100, 500, 1000, 5000, 10000]
             if self.demo:
                 if "freq_hz" in msg:
                     self.demo_freq_hz = max(1_800_000, min(450_000_000, round(int(msg["freq_hz"]) / 10) * 10))
                 elif "delta_hz" in msg:
                     self.demo_freq_hz = max(1_800_000, min(450_000_000, round((self.demo_freq_hz + int(msg["delta_hz"])) / 10) * 10))
                 return {"type": "ack", "ok": True, "cmd": cmd, "freq_hz": self.demo_freq_hz, "message": f"[DEMO] QSY → {self.demo_freq_hz / 1e6:.5f} MHz"}
+
+            ui_now = self.radio.ui_text()
+            if "rtssb " in ui_now or 'title="SSB"' in ui_now:
+                # RTSSB exact QSY (100 Hz resolution via SSB_STEPS)
+                def _read_ssb() -> tuple[int, int]:
+                    txt = self.radio.ui_text()
+                    kv_s: dict[str, str] = {}
+                    for ln in txt.splitlines():
+                        ln = ln.strip()
+                        if ln.startswith("rtssb "):
+                            kv_s.update(parse_kv_line(ln))
+                    return int(kv_s.get("freq10", "0")) * 10, int(kv_s.get("step", "1000"))
+
+                cur_f, cur_step = _read_ssb()
+                if cur_f <= 0:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": "Could not read SSB VFO frequency."}
+                if "freq_hz" in msg and msg["freq_hz"] is not None:
+                    req_f = round(int(msg["freq_hz"]) / 100) * 100
+                elif "delta_hz" in msg and msg["delta_hz"] is not None:
+                    req_f = round((cur_f + int(msg["delta_hz"])) / 100) * 100
+                else:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": "Missing freq_hz or delta_hz"}
+                cur_bi = next((i for i, b in enumerate(SSB_BANDS) if b[2] <= cur_f <= b[3]), -1)
+                tgt_bi = next((i for i, b in enumerate(SSB_BANDS) if b[2] <= req_f <= b[3]), -1)
+                if tgt_bi < 0 and "delta_hz" in msg and cur_bi >= 0:
+                    tgt_bi = cur_bi
+                elif tgt_bi < 0:
+                    lbl = band_label_hz(req_f)
+                    tgt_bi = next((i for i, b in enumerate(SSB_BANDS) if b[0].lower() == lbl.lower()), -1)
+                if tgt_bi < 0:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": f"{req_f / 1e6:.5f} MHz is outside supported SSB bands."}
+                b_name, _, b_min, b_max = SSB_BANDS[tgt_bi]
+                tgt_f = max(b_min, min(b_max, req_f))
+                if cur_bi != tgt_bi:
+                    n_b = len(SSB_BANDS)
+                    c_i = cur_bi if cur_bi >= 0 else 6
+                    fwd = (tgt_bi - c_i) % n_b
+                    bwd = (c_i - tgt_bi) % n_b
+                    b_delta = fwd if fwd <= bwd else -bwd
+                    self.radio.press("1")
+                    time.sleep(0.08)
+                    k = "DOWN" if b_delta > 0 else "UP"
+                    for _ in range(abs(b_delta)):
+                        self.radio.press(k)
+                        time.sleep(0.05)
+                    self.radio.press("MENU")
+                    time.sleep(0.1)
+                    cur_f, cur_step = _read_ssb()
+                if cur_step not in SSB_STEPS:
+                    cur_step = 1000
+                saved_step = cur_step
+
+                def _set_ssb_step(want: int) -> None:
+                    nonlocal cur_step
+                    if cur_step == want:
+                        return
+                    presses = (SSB_STEPS.index(want) - SSB_STEPS.index(cur_step)) % len(SSB_STEPS)
+                    for _ in range(presses):
+                        self.radio.press("0")
+                        time.sleep(0.045)
+                    cur_step = want
+
+                rem = tgt_f - cur_f
+                if rem % cur_step == 0 and abs(rem // cur_step) <= 45:
+                    if rem != 0:
+                        self.radio.knob(rem // cur_step)
+                else:
+                    for stp in (10000, 5000, 1000, 500, 100):
+                        if abs(rem) >= stp:
+                            n_st = int(rem / stp)
+                            if n_st != 0:
+                                _set_ssb_step(stp)
+                                while n_st != 0:
+                                    ck = max(-45, min(45, n_st))
+                                    self.radio.knob(ck)
+                                    time.sleep(0.04)
+                                    n_st -= ck
+                                    cur_f += ck * stp
+                                    rem = tgt_f - cur_f
+                    _set_ssb_step(saved_step)
+                time.sleep(0.05)
+                actual_f, _ = _read_ssb()
+                return {
+                    "type": "ack",
+                    "ok": True,
+                    "cmd": cmd,
+                    "freq_hz": actual_f or tgt_f,
+                    "message": f"SSB QSY {b_name} → {(actual_f or tgt_f) / 1e6:.5f} MHz",
+                }
 
             def _read_cw_freq() -> tuple[str, int, bool]:
                 txt = self.radio.ui_text()
@@ -1388,6 +1561,266 @@ class RadioBackend:
                 "freq_hz": actual_f or tgt_f,
                 "message": f"QSY {b_name} → {(actual_f or tgt_f) / 1e6:.5f} MHz",
             }
+
+        if cmd == "ssb_set":
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "[DEMO] Updated SSB setting"}
+
+            def _read_ssb_kv() -> dict[str, str]:
+                txt = self.radio.ui_text()
+                for _ in range(2):
+                    if "rtssb " in txt:
+                        break
+                    self.radio.press("BACK")
+                    time.sleep(0.08)
+                    txt = self.radio.ui_text()
+                kv_s: dict[str, str] = {}
+                for ln in txt.splitlines():
+                    ln = ln.strip()
+                    if ln.startswith("rtssb "):
+                        kv_s.update(parse_kv_line(ln))
+                return kv_s
+
+            kv_s = _read_ssb_kv()
+            if not kv_s:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "SSB (RTSSB) screen is not active."}
+
+            if "sb" in msg:
+                want = str(msg["sb"]).upper()
+                if want in ("USB", "LSB") and kv_s.get("sb", "USB").upper() != want:
+                    self.radio.press("2")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Sideband: {want}"}
+
+            if "bw" in msg:
+                tgt = max(2, min(5, int(msg["bw"])))
+                cur = max(2, min(5, int(kv_s.get("bw", "4"))))
+                delta = tgt - cur
+                if delta != 0:
+                    k = "UP" if delta > 0 else "DOWN"
+                    for _ in range(abs(delta)):
+                        self.radio.press(k)
+                        time.sleep(0.05)
+                lbl = {2: "1.2 kHz", 3: "2.2 kHz", 4: "3.0 kHz", 5: "4.0 kHz"}[tgt]
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"SSB Filter BW: {lbl}"}
+
+            if "shift" in msg:
+                tgt = max(-1000, min(1000, round(int(msg["shift"]) / 50) * 50))
+                if tgt == 0:
+                    self.radio.press("*")
+                else:
+                    cur = int(kv_s.get("shift", "0"))
+                    steps = round((tgt - cur) / 50)
+                    if steps != 0:
+                        k = "RIGHT" if steps > 0 else "LEFT"
+                        for _ in range(abs(steps)):
+                            self.radio.press(k)
+                            time.sleep(0.04)
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"SSB RIT / Shift: {tgt:+d} Hz"}
+
+            if "agc" in msg:
+                tgt = int(msg["agc"]) % 3
+                cur = int(kv_s.get("agc", "1")) % 3
+                for _ in range((tgt - cur) % 3):
+                    self.radio.press("4")
+                    time.sleep(0.05)
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"SSB AGC: {['FAST', 'MED', 'SLOW'][tgt]}"}
+
+            if "nr" in msg:
+                tgt = int(msg["nr"]) % 4
+                cur = int(kv_s.get("nr", "0")) % 4
+                for _ in range((tgt - cur) % 4):
+                    self.radio.press("5")
+                    time.sleep(0.05)
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"SSB Hardware NR: {['OFF', 'LOW', 'MED', 'HIGH'][tgt]}"}
+
+            if "notch" in msg:
+                want = 1 if int(msg["notch"]) else 0
+                if int(kv_s.get("notch", "0")) != want:
+                    self.radio.press("#")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"SSB Auto-Notch: {'AUTO' if want else 'OFF'}"}
+
+            if "cessb" in msg:
+                want = 1 if int(msg["cessb"]) else 0
+                if int(kv_s.get("cessb", "1")) != want:
+                    self.radio.press("3")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Speech Proc: {'CESSB+ (+2 dB)' if want else 'Linear'}"}
+
+            if "power" in msg:
+                tgt = int(msg["power"]) % 4
+                cur = int(kv_s.get("pwr", "1")) % 4
+                for _ in range((tgt - cur) % 4):
+                    self.radio.press("6")
+                    time.sleep(0.05)
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"SSB TX Power: {['Flea 0V', 'Low 1W', 'Mid 2.5W', 'High 5W'][tgt]}"}
+
+            if "step" in msg:
+                SSB_STEPS = [100, 500, 1000, 5000, 10000]
+                want = int(msg["step"])
+                if want not in SSB_STEPS:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Invalid SSB step: {want}"}
+                cur = int(kv_s.get("step", "1000"))
+                if cur not in SSB_STEPS:
+                    cur = 1000
+                for _ in range((SSB_STEPS.index(want) - SSB_STEPS.index(cur)) % len(SSB_STEPS)):
+                    self.radio.press("0")
+                    time.sleep(0.045)
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"SSB VFO Step: {want} Hz"}
+
+            if "mic" in msg or "gate" in msg or "atten" in msg:
+                # Set via RTSSB Settings menu (row 7 = Mic Gain, row 8 = Noise Gate, row 9 = RF Atten)
+                self.radio.press("MENU")
+                time.sleep(0.08)
+                if "mic" in msg:
+                    tgt = max(2, min(20, round(int(msg["mic"]) / 2) * 2))
+                    cur = int(kv_s.get("mic", "10"))
+                    steps = (tgt - cur) // 2
+                    self.radio.knob(7)
+                    time.sleep(0.05)
+                    k = "RIGHT" if steps > 0 else "LEFT"
+                    for _ in range(abs(steps)):
+                        self.radio.press(k)
+                        time.sleep(0.04)
+                    self.radio.press("BACK")
+                    return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Radio Mic Gain: x{tgt}"}
+                if "gate" in msg:
+                    tgt = max(0, min(30, round(int(msg["gate"]) / 2) * 2))
+                    cur = int(kv_s.get("gate", "12"))
+                    steps = (tgt - cur) // 2
+                    self.radio.knob(8)
+                    time.sleep(0.05)
+                    k = "RIGHT" if steps > 0 else "LEFT"
+                    for _ in range(abs(steps)):
+                        self.radio.press(k)
+                        time.sleep(0.04)
+                    self.radio.press("BACK")
+                    return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Noise Gate: {tgt}"}
+                if "atten" in msg:
+                    tgt = int(msg["atten"]) % 7
+                    delta = (tgt - self.ssb_atten_idx) % 7
+                    self.radio.knob(9)
+                    time.sleep(0.05)
+                    k = "RIGHT" if delta <= 3 else "LEFT"
+                    n_st = delta if delta <= 3 else (7 - delta)
+                    for _ in range(n_st):
+                        self.radio.press(k)
+                        time.sleep(0.045)
+                    self.radio.press("BACK")
+                    self.ssb_atten_idx = tgt
+                    return {"type": "ack", "ok": True, "cmd": cmd, "message": f"SSB RF Atten: {'AUTO' if tgt == 0 else f'{tgt * 6} dB'}"}
+
+            if msg.get("self_cal"):
+                self.radio.press("9")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Triggered 1.5 s PA-off SSB Self-Cal"}
+
+            return {"type": "ack", "ok": False, "cmd": cmd, "error": "Unsupported ssb_set parameters"}
+
+        if cmd == "voice_tx_start":
+            if not self.allow_tx and not self.flea_only:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Remote TX disabled (RX-only mode)."}
+            freq = int(msg.get("freq_hz") or 0)
+            if not (18_000_000 <= freq <= 520_000_000):
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Voice TX requires a TX-allowed band (17m–70cm, 18–520 MHz)."}
+            lsb = 1 if str(msg.get("sb") or "USB").upper() == "LSB" else 0
+            cessb = 1 if msg.get("cessb", True) else 0
+            flea = True if self.flea_only else bool(msg.get("flea", False))
+            power = 0 if flea else max(0, min(2, int(msg.get("power") or 0)))
+            gate = max(0, min(30, int(msg.get("gate") or 6)))
+            dur_ms = max(1000, min(60_000, int(msg.get("max_ms") or 30_000)))
+            if self.demo:
+                self.voice_tx_active = True
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"[DEMO] Browser Voice TX @ {freq / 1e6:.5f} MHz"}
+            # Clear radio ring buffer, pre-load any initial base64 chunk, then arm AUX_POLAR_MIC with USB_VOICE flag (0x40)
+            self.link.ok(PHASED_IQ, bytes([13]))
+            with self.voice_tx_lock:
+                self.voice_tx_queue.clear()
+            pre_b64 = msg.get("pre_ulaw_b64")
+            if isinstance(pre_b64, str) and pre_b64:
+                try:
+                    pre = base64.b64decode(pre_b64)
+                    if pre:
+                        self.link.ok(PHASED_IQ, bytes([13]) + pre[:220])
+                        if len(pre) > 220:
+                            with self.voice_tx_lock:
+                                self.voice_tx_queue.extend(pre[220:])
+                except Exception:
+                    pass
+            pf = (power & 3) | (0x80 if flea else 0)
+            flags_lvl = (0x40 | 4) if cessb else (0xC0 | 4)  # bit 6 = USB_VOICE, bit 7 = !cessb
+            payload_text = bytes([lsb, 10, gate, 0, flags_lvl])
+            pkt = struct.pack("<BBBIBH", 9, 6, pf, freq, 0, dur_ms & 0xFFFF) + payload_text
+            self.link.ok(PHASED_IQ, pkt)
+            self.voice_tx_active = True
+            sb_s = "LSB" if lsb else "USB"
+            pwr_s = "Flea 0V" if flea else ["Low 1W", "Mid 2.5W", "High 5W"][power]
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Polar Voice TX ON ({freq / 1e6:.5f} MHz {sb_s}, {pwr_s})"}
+
+        if cmd == "voice_tx_stop":
+            self.voice_tx_active = False
+            with self.voice_tx_lock:
+                self.voice_tx_queue.clear()
+            if not self.demo:
+                try:
+                    self.link.ok(PHASED_IQ, bytes([9, 0]))
+                except Exception:
+                    pass
+                try:
+                    self.link.ok(PHASED_IQ, bytes([13]))
+                except Exception:
+                    pass
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": "Polar Voice TX stopped (RX resumed)."}
+
+        if cmd in ("ft8_set", "ft8_tx"):
+            if cmd == "ft8_tx" and not self.allow_tx and not self.flea_only:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "FT8 TX disabled (RX-only mode)."}
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "[DEMO] FT8 updated"}
+            if "tx_hz" in msg:
+                hz = max(400, min(1900, round(int(msg["tx_hz"]) / 50) * 50))
+                ans = self.link.ok(PHASED_IQ, struct.pack("<BBH", 14, 0, hz))
+                got = struct.unpack("<H", ans[:2])[0] if len(ans) >= 2 else hz
+                return {"type": "ack", "ok": True, "cmd": cmd, "tx_hz": got, "message": f"FT8 TX Offset → {got} Hz"}
+            if msg.get("dodge"):
+                ans = self.link.ok(PHASED_IQ, bytes([14, 1]))
+                got = struct.unpack("<H", ans[:2])[0] if len(ans) >= 2 else 900
+                return {"type": "ack", "ok": True, "cmd": cmd, "tx_hz": got, "message": f"FT8 QRM Dodge → Clear TX {got} Hz"}
+            if "parity" in msg:
+                par = 1 if int(msg["parity"]) else 0
+                self.link.ok(PHASED_IQ, bytes([14, 2, par]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"FT8 TX Cycle → {'ODD (:15/:45)' if par else 'EVEN (:00/:30)'}"}
+            if msg.get("monitor"):
+                self.radio.press("SIDE1")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Toggled FT8 audio monitor"}
+            if msg.get("self_cal"):
+                self.radio.press("8")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Triggered 1.5 s PA-off FT8 Self-Cal"}
+            if msg.get("halt"):
+                self.radio.press("0")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "FT8 TX Halted"}
+            if msg.get("cq"):
+                self.radio.press("1")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "FT8 Calling CQ on next 15 s slot"}
+            if "answer_idx" in msg:
+                idx = max(0, min(7, int(msg["answer_idx"])))
+                self.link.ok(PHASED_IQ, bytes([14, 4, idx]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"FT8 Answering row #{idx + 1}"}
+            if "free_text" in msg:
+                txt = str(msg["free_text"] or "").strip().upper().encode("ascii", errors="ignore")[:13]
+                if not txt:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": "Enter 1–13 FT8 free-text characters."}
+                self.link.ok(PHASED_IQ, bytes([14, 3]) + txt)
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"FT8 Free-Text armed: {txt.decode('ascii')}"}
+            if "auto_answer" in msg:
+                tgt = int(msg["auto_answer"]) % 3
+                ui_t = self.radio.ui_text()
+                cur = 0
+                for ln in ui_t.splitlines():
+                    if ln.strip().startswith("ft8 "):
+                        cur = int(parse_kv_line(ln).get("auto", "0")) % 3
+                for _ in range((tgt - cur) % 3):
+                    self.radio.press("6")
+                    time.sleep(0.06)
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"FT8 Auto-Answer: {['OFF', 'CQ Only', 'ALL'][tgt]}"}
+            return {"type": "ack", "ok": False, "cmd": cmd, "error": "Unsupported ft8 command"}
 
         if cmd == "cw_macro":
             slot = int(msg.get("slot") or 0)
@@ -1860,7 +2293,7 @@ async def run_bridge(args: argparse.Namespace) -> None:
                             if backend.demo:
                                 await ws.send_binary(backend.demo_waterfall_frame())
                                 await asyncio.sleep(0.12)
-                            elif backend.audio_stream_active:
+                            elif backend.audio_stream_active or backend.voice_tx_active:
                                 a_frames, w_frames = await asyncio.to_thread(backend.drain_audio_frames)
                                 for af in a_frames:
                                     await ws.send_binary(af)
@@ -1870,7 +2303,7 @@ async def run_bridge(args: argparse.Namespace) -> None:
                                     if backend.wf_frames_sent == 1:
                                         print(f"[{time.strftime('%H:%M:%S')}] Streaming live 384-bin waterfall frames.")
                                         sys.stdout.flush()
-                                await asyncio.sleep(0.03)
+                                await asyncio.sleep(0.02 if backend.voice_tx_active else 0.03)
                             else:
                                 await asyncio.sleep(0.5)
                         except Exception:
@@ -1892,6 +2325,10 @@ async def run_bridge(args: argparse.Namespace) -> None:
                         if msg is None:
                             stop_evt.set()
                             break
+                        if isinstance(msg, bytes):
+                            if len(msg) >= 3 and msg[0] == VOICE_TX_FRAME_TYPE:
+                                backend.enqueue_voice_tx(msg[2:])
+                            continue
                         if not isinstance(msg, str):
                             continue
                         try:

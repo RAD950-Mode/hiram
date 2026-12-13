@@ -866,7 +866,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
             if let Some(l) = d.ln() {
                 let _ = ufmt::uwrite!(
                     l,
-                    "rtssb freq10={} sb={} bw={} cessb={} pwr={} mic={} gate={} tx={} atten={} notch={} corr={} notch_hz={}",
+                    "rtssb freq10={} sb={} bw={} cessb={} pwr={} mic={} gate={} tx={} atten={} notch={} corr={} notch_hz={} shift={} agc={} nr={} step={}",
                     r.freq10,
                     if r.lsb { "LSB" } else { "USB" },
                     r.bw_idx,
@@ -878,7 +878,11 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                     app.rtcw.rf_atten_live,
                     r.auto_notch as u8,
                     r.rx_corr_hz,
-                    app.rtcw.notch_hz
+                    app.rtcw.notch_hz,
+                    r.shift_hz,
+                    r.agc as u8,
+                    r.nr as u8,
+                    r.step_hz()
                 );
             }
         }
@@ -1316,13 +1320,23 @@ fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Desc) {
                     };
                     let _ = ufmt::uwrite!(
                         fl,
-                        " on=1 stage={} hz={} rows={} slot_ms={} tries={}",
+                        " on=1 stage={} hz={} rows={} slot_ms={} tries={} par={} auto={}",
                         st_s,
                         h.ft8.tx_audio_hz,
                         h.ft8.row_count,
                         (h.utc_sec % 15) * 1000 + h.utc_ms_in_sec as u32,
-                        h.ft8.tries
+                        h.ft8.tries,
+                        h.ft8.tx_parity,
+                        h.auto_answer as u8
                     );
+                    if h.ft8.peer_len > 0 {
+                        fl.push(b" peer=");
+                        q(fl, h.ft8.peer_bytes());
+                    }
+                    if h.ft8.last_tx_len > 0 {
+                        fl.push(b" txmsg=");
+                        q(fl, h.ft8.last_tx_bytes());
+                    }
                 }
                 if let Some((cd, corr)) = h.ft8.cal_corr {
                     if cd == h.active_dial() {
