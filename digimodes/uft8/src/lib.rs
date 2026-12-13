@@ -275,4 +275,47 @@ mod tests {
         std::eprintln!("Pure-noise false alarms: {false_alarms}/40 slots");
         assert_eq!(false_alarms, 0, "OSD/BP produced false alarms on pure noise!");
     }
+
+    #[test]
+    fn golden_air_interface_vectors_ft8_ft4_msk144_jt4() {
+        let p = msg::pack_standard(b"CQ", b"K2LAB", b"EN61").unwrap();
+
+        // 1. FT8 79 channel symbols for "CQ K2LAB EN61"
+        let ft8 = encode_tones(&p);
+        let ft8_exp = b"3140652000000001005705611705125324313140652077716107411077563605151172163140652";
+        for (i, &ch) in ft8_exp.iter().enumerate() {
+            assert_eq!(ft8[i], ch - b'0', "FT8 symbol mismatch at index {i}");
+        }
+
+        // 2. FT4 105 channel symbols for "CQ K2LAB EN61"
+        let ft4 = encode_ft4_tones(&p);
+        let ft4_exp = b"001321033112330313110222333221123210231212303130100321212030132232023101232300002230200123200312000232010";
+        for (i, &ch) in ft4_exp.iter().enumerate() {
+            assert_eq!(ft4[i], ch - b'0', "FT4 symbol mismatch at index {i}");
+        }
+
+        // 3. MSK144 144 direct-FSK channel bits for "CQ K2LAB EN61"
+        let msk = msk144_encode_fsk_tones(&p);
+        let msk_exp = concat!(
+            "110000110101010101010101010101010011010110000111001110101100001100111101",
+            "110011011011000110001001010101000010111000011010100010010011100100110000"
+        );
+        for (i, ch) in msk_exp.bytes().enumerate() {
+            let got = (msk[i >> 3] >> (7 - (i & 7))) & 1;
+            assert_eq!(got, ch - b'0', "MSK144 bit mismatch at index {i}");
+        }
+
+        // 4. JT4 206 channel symbols for "HELLO WORLD" (padded to 13 chars; jt4[0] is leading ref zero)
+        let jt4 = jt4_encode_plaintext(b"HELLO WORLD");
+        let jt4_exp: [u8; 206] = [
+            0,2,2,3,3,0,2,0,1,1,2,3,1,2,0,3,0,1,2,0,0,0,2,2,0,1,3,0,2,0,
+            2,0,2,0,2,2,0,0,2,1,2,1,1,0,1,3,2,1,0,1,1,3,3,3,2,1,2,0,0,3,
+            0,0,3,0,2,1,1,3,1,1,0,2,2,3,2,1,2,2,2,1,3,1,3,0,3,1,0,0,3,2,
+            2,0,1,3,2,1,0,3,2,1,2,1,0,3,1,3,3,3,0,3,2,1,0,3,1,2,1,0,3,2,
+            3,1,1,0,0,3,0,1,1,0,1,3,3,3,2,2,2,2,1,1,2,3,3,2,0,0,3,1,3,0,
+            3,1,3,0,3,3,1,0,2,1,0,2,0,1,1,0,3,3,2,0,3,0,0,0,3,1,3,1,1,3,
+            0,0,3,3,0,2,0,2,3,1,0,0,2,1,0,3,1,2,1,1,1,1,0,3,0,1,
+        ];
+        assert_eq!(&jt4[1..207], &jt4_exp[..], "JT4 free-text symbol mismatch!");
+    }
 }

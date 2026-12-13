@@ -82,7 +82,7 @@ const FT4_N_BINS: usize = 128;          // 291.7 .. 2,958.3 Hz (entire SSB passb
 const FT4_N_ROWS: usize = 260;          // 260 * 24 ms = 6.24 s (105 syms + 1.20 s DT slack)
 const FT4_WF_CELLS: usize = FT4_N_ROWS * FT4_N_BINS; // 33,280 cells
 const FT4_WF_BYTES: usize = (FT4_WF_CELLS * 3).div_ceil(8); // 12,480 bytes
-const FT4_RVEC: [u8; 10] = [0x4A, 0x5E, 0x89, 0xB4, 0xD2, 0x1F, 0x37, 0x6C, 0x91, 0xA8];
+const FT4_RVEC: [u8; 10] = [0x4A, 0x5E, 0x89, 0xB4, 0xB0, 0x8A, 0x79, 0x55, 0xBE, 0x28];
 
 union Ft4PcmOrOsd {
     pcm: [i16; FT4_FFT_N],

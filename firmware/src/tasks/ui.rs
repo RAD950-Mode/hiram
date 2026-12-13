@@ -801,7 +801,21 @@ fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
         match req.mode {
             0 => buf.len = ferrite_core::uft8::encode_varicode(text, &mut buf.data) as u16,
             1 => {
-                let pl = ferrite_core::uft8::pack_free_text(text);
+                // FT4: parse standard `TO DE EXTRA` (e.g. `CQ K2LAB EN61`) or fall back to 13-char free text
+                let mut parts: [&[u8]; 3] = [&[]; 3];
+                let mut np = 0usize;
+                for tok in text.split(|&b| b == b' ').filter(|s| !s.is_empty()) {
+                    if np < 3 {
+                        parts[np] = tok;
+                        np += 1;
+                    }
+                }
+                let pl = if np >= 2 {
+                    ferrite_core::uft8::pack_standard(parts[0], parts[1], if np >= 3 { parts[2] } else { b"" })
+                        .unwrap_or_else(|| ferrite_core::uft8::pack_free_text(text))
+                } else {
+                    ferrite_core::uft8::pack_free_text(text)
+                };
                 let tones = ferrite_core::uft8::encode_ft4_tones(&pl);
                 buf.data[..tones.len()].copy_from_slice(&tones);
                 buf.len = tones.len() as u16;

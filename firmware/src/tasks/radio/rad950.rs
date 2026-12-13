@@ -954,7 +954,7 @@ impl Radio {
         };
         let high_exp_mult: u64 = if polar_mic {
             32
-        } else if mode == afskbk::AUX_MSK144 {
+        } else if mode == afskbk::AUX_MSK144 || mode == afskbk::AUX_POLAR_SSB {
             16
         } else if mode == afskbk::AUX_ISCAT {
             if (param & 0x8000) != 0 { 32 } else { 16 }

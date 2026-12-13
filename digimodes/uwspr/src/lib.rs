@@ -558,4 +558,18 @@ mod tests {
         std::println!("Pure-noise false alarms: {}/20 slots", fa);
         assert_eq!(fa, 0);
     }
+
+    #[test]
+    fn golden_wspr2_channel_symbols() {
+        let tones = encode_wspr(b"K2LAB", b"EN61", 30).expect("encode_wspr");
+        let exp: [u8; 162] = [
+            3,1,2,0,2,2,2,0,1,0,2,2,1,3,3,0,2,0,3,2,2,1,0,3,1,1,3,2,2,2,
+            0,0,0,2,3,0,2,3,2,1,2,0,0,2,0,2,1,2,1,1,0,0,1,1,0,3,0,0,0,1,
+            3,0,1,0,2,0,0,1,1,0,1,0,3,2,3,2,1,0,2,3,2,2,1,0,3,1,0,2,0,3,
+            3,0,3,2,3,2,2,0,1,2,2,0,2,0,1,0,2,3,2,0,3,1,1,2,1,3,2,2,3,1,
+            2,1,0,2,2,1,1,1,2,2,0,0,2,3,2,1,2,2,3,1,2,0,2,2,2,0,2,3,1,2,
+            1,2,3,3,0,0,2,3,1,2,2,0,
+        ];
+        assert_eq!(tones, exp, "WSPR-2 channel symbols must match standard air interface!");
+    }
 }

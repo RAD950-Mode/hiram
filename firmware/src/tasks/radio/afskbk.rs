@@ -509,10 +509,10 @@ impl Radio {
                         AUX_FMHELL | AUX_RTTY => {
                             if step < *len as u32 {
                                 let bit = ((read_byte((step >> 3) as usize) >> (step & 7)) & 1) != 0;
-                                // exp=3 -> 2x slope_1e4 per LSB (~0.7224 Hz/LSB): 105 Hz = ~145 LSB, 170 Hz = ~235 LSB
+                                // exp=3 silicon-measured gain is 1.88x exp=2 (~0.679 Hz/LSB): 105 Hz = ~155 LSB, 170 Hz = ~250 LSB
                                 let shift_1e4: u32 = if *mode == AUX_FMHELL { 1_050_000 } else { 1_700_000 };
-                                let step_1e4 = (slope as u32) * 2;
-                                let shift_m = ((shift_1e4 + step_1e4 / 2) / step_1e4).min(250) as u8;
+                                let step_1e4 = ((slope as u32) * 188 + 50) / 100;
+                                let shift_m = ((shift_1e4 + step_1e4 / 2) / step_1e4).min(245) as u8;
                                 let m = if bit { (*m0 as u16 + shift_m as u16).min(255) as u8 } else { *m0 };
                                 if m != *last_m {
                                     *last_m = m;

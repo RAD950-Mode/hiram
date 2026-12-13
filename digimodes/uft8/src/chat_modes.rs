@@ -26,7 +26,7 @@ const FT4_GRAY2: [u8; 4] = [0, 1, 3, 2];
 /// Reuses `uft8`'s exact CRC-14 + LDPC(174, 91) encoder (`174 bits = 87 × 2-bit` symbols + 16 Costas + 2 ramps).
 pub fn encode_ft4_tones(payload: &[u8; 10]) -> [u8; FT4_SYMBOLS] {
     // FT4 XOR-scrambles the 77 payload bits with the standard WSJT-X rvec before CRC-14
-    const RVEC: [u8; 10] = [0x4A, 0x5E, 0x89, 0xB4, 0xD2, 0x1F, 0x37, 0x6C, 0x91, 0xA8];
+    const RVEC: [u8; 10] = [0x4A, 0x5E, 0x89, 0xB4, 0xB0, 0x8A, 0x79, 0x55, 0xBE, 0x28];
     let mut scrambled = [0u8; 10];
     for i in 0..10 {
         scrambled[i] = payload[i] ^ RVEC[i];

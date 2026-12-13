@@ -176,15 +176,22 @@ DIGI_BANDS = [
 ]
 
 _LAST_ERR_POST = 0.0
+_LAST_ERR_KEY = ""
+_LAST_ERR_KEY_AT = 0.0
 
 
 def post_error_to_cf(base_url: str, session_id: str, mode: str, message: str, stack: str = "", context: dict[str, Any] | None = None) -> None:
-    """Best-effort async-safe error reporter to Cloudflare `/api/remote/errors` (rate-limited to 1/3 s)."""
-    global _LAST_ERR_POST
+    """Best-effort async-safe error reporter to Cloudflare `/api/remote/errors` (rate-limited + 5-min dedup)."""
+    global _LAST_ERR_POST, _LAST_ERR_KEY, _LAST_ERR_KEY_AT
     now = time.monotonic()
+    key = f"{mode}:{str(message)[:160]}"
+    if key == _LAST_ERR_KEY and (now - _LAST_ERR_KEY_AT) < 300.0:
+        return
     if now - _LAST_ERR_POST < 3.0:
         return
     _LAST_ERR_POST = now
+    _LAST_ERR_KEY = key
+    _LAST_ERR_KEY_AT = now
     payload = json.dumps({
         "source": "bridge",
         "session_id": session_id,
@@ -1339,13 +1346,40 @@ class RadioBackend:
                 }
             mode_id = AUX_MODES[mode_name]
             pf = (power & 3) | (0x80 if flea else 0)
-            m0 = 0 if mode_id == 6 else (128 if mode_id == 5 else (30 if mode_id == 7 else (20 if mode_id in (8, 9) else 10)))
+            m0 = 0 if mode_id == 6 else (128 if mode_id == 5 else (100 if mode_id == 0 else (30 if mode_id == 7 else (20 if mode_id in (8, 9) else 10))))
+            # Match firmware USB dial -> RF carrier offsets (`crates/ferrite-app/src/rad950.rs`)
+            offset_hz = {
+                "polar_ssb": 0, "polar_mic": 0,
+                "iscat-a": 1012, "iscat-b": 560,
+                "jt4g": 798, "jt4f": 1034, "jt4a": 1264,
+                "hscw": 800,
+            }.get(mode_name, 1000)
+            tx_rf_hz = freq + offset_hz
             if mode_id == 6:
                 payload_text = bytes([0, 10, 10, 0, 4])
+                param_u16 = param or 60_000
+            elif mode_id == 5:
+                payload_text = bytes([profile])
+                param_u16 = param or 4_000
+            elif mode_name == "iscat-b":
+                payload_text = text
+                param_u16 = 0x8000 | (param or 600)
+            elif mode_name == "iscat-a":
+                payload_text = text
+                param_u16 = param or 300
+            elif mode_name == "jt4g":
+                payload_text = text
+                param_u16 = 2
+            elif mode_name == "jt4f":
+                payload_text = text
+                param_u16 = 1
+            elif mode_name == "jt4a":
+                payload_text = text
+                param_u16 = 0
             else:
                 payload_text = text
-            sub = profile if mode_id == 5 else (1 if mode_name == "iscat-b" else (1 if mode_name == "jt4f" else (2 if mode_name == "jt4g" else param)))
-            pkt = struct.pack("<BBIBBB", 9, mode_id, freq, pf, m0 & 0xFF, sub & 0xFF) + payload_text
+                param_u16 = param
+            pkt = struct.pack("<BBBIBH", 9, mode_id, pf, tx_rf_hz, m0 & 0xFF, param_u16 & 0xFFFF) + payload_text
             self.link.ok(PHASED_IQ, pkt)
             return {
                 "type": "ack",
