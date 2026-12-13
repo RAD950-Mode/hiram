@@ -527,6 +527,9 @@ class RadioBackend:
         self.cw_agc: int = 0
         self.cw_nr: int = 0
         self.cw_atten_idx: int = 0
+        self.last_screen_id: str = ""
+        self.cal_cache: dict[str, Any] = {}
+        self.cal_cache_at: float = 0.0
         self.pcm_accum: list[int] = []
         self.demo_mode = "SSB"
         self.demo_freq_hz = 28_400_000
@@ -595,8 +598,9 @@ class RadioBackend:
         """Drain live USB 12-bit linear PCM or µ-law audio blocks -> (audio_ws_frames, waterfall_ws_frames)."""
         if self.demo or not self.audio_stream_active or self.link is None or self.fl is None:
             return [], []
-        audio_frames: list[bytes] = []
-        wf_frames: list[bytes] = []
+        raw_pkts: list[bytes] = []
+        ulaw_pkts: list[bytes] = []
+        # Hold io_lock ONLY for fast serial drain & lease keep-alive (never during decode/FFT!)
         with self.io_lock:
             now = time.monotonic()
             if now - self.audio_renew_at >= 3.0:
@@ -609,33 +613,58 @@ class RadioBackend:
                 self.link.answers()
             except Exception:
                 return [], []
-            if self.audio_mode == 2:
-                while self.link.raw:
-                    pkt = self.link.raw.pop(0)
-                    if len(pkt) <= 8:
-                        continue
-                    samples = self.fl.raw12_decode(pkt[8:])
-                    if self.audio_enabled and samples:
-                        pcm = struct.pack(f"<{len(samples)}h", *samples)
-                        audio_frames.append(bytes([AUDIO_FRAME_TYPE, 0]) + pcm)
-                    self.pcm_accum.extend(samples)
-                    while len(self.pcm_accum) >= 1024:
-                        blk = self.pcm_accum[:1024]
-                        del self.pcm_accum[:512]
-                        wf_frames.append(fft_radix2_mag_db(blk))
-            while self.link.audio:
-                pkt = self.link.audio.pop(0)
-                if len(pkt) <= 4:
+            if self.audio_mode == 2 and self.link.raw:
+                raw_pkts = list(self.link.raw)
+                self.link.raw.clear()
+            if self.link.audio:
+                ulaw_pkts = list(self.link.audio)
+                self.link.audio.clear()
+
+        audio_samples: list[int] = []
+        wf_frames: list[bytes] = []
+        if raw_pkts:
+            for pkt in raw_pkts:
+                if len(pkt) <= 8:
                     continue
-                samples = self.fl.ulaw_decode(pkt[4:])
-                if self.audio_enabled and samples:
-                    pcm = struct.pack(f"<{len(samples)}h", *samples)
-                    audio_frames.append(bytes([AUDIO_FRAME_TYPE, 0]) + pcm)
+                # Gate 12-bit linear PCM on SQ_OPEN (bit 0) just like firmware Stream::Listen,
+                # so HiramHub / closed squelch / SI4732 patch-load never stream idle ADC clicks.
+                if (pkt[7] & 0x01) == 0:
+                    if self.pcm_accum:
+                        self.pcm_accum.clear()
+                    continue
+                samples = self.fl.raw12_decode(pkt[8:])
+                if not samples:
+                    continue
+                if self.audio_enabled:
+                    audio_samples.extend(samples)
                 self.pcm_accum.extend(samples)
                 while len(self.pcm_accum) >= 1024:
                     blk = self.pcm_accum[:1024]
                     del self.pcm_accum[:512]
                     wf_frames.append(fft_radix2_mag_db(blk))
+        if ulaw_pkts:
+            for pkt in ulaw_pkts:
+                if len(pkt) <= 4:
+                    continue
+                samples = self.fl.ulaw_decode(pkt[4:])
+                if not samples:
+                    continue
+                if self.audio_enabled:
+                    audio_samples.extend(samples)
+                self.pcm_accum.extend(samples)
+                while len(self.pcm_accum) >= 1024:
+                    blk = self.pcm_accum[:1024]
+                    del self.pcm_accum[:512]
+                    wf_frames.append(fft_radix2_mag_db(blk))
+
+        # Coalesce audio samples into <= 960-sample (1922-byte) WS frames (stays well under 4096-byte relay limit)
+        audio_frames: list[bytes] = []
+        if audio_samples:
+            max_chunk = 960
+            for i in range(0, len(audio_samples), max_chunk):
+                chunk = audio_samples[i : i + max_chunk]
+                pcm = struct.pack(f"<{len(chunk)}h", *chunk)
+                audio_frames.append(bytes([AUDIO_FRAME_TYPE, 0]) + pcm)
         return audio_frames, wf_frames
 
     def read_cal(self) -> dict[str, Any]:
@@ -661,7 +690,17 @@ class RadioBackend:
         return {}
 
     def poll_state(self) -> dict[str, Any]:
-        cal = self.read_cal()
+        # Only query live calibration every poll on Doppler/WSPR/RFI screens; otherwise cache for 10 s
+        # to minimize USB io_lock hold time during live 12-bit PCM audio streaming.
+        now_m = time.monotonic()
+        need_live_cal = self.demo or self.last_screen_id in ("rad950.doppler", "rfi") or (now_m - self.cal_cache_at >= 10.0)
+        if need_live_cal:
+            cal = self.read_cal()
+            if cal:
+                self.cal_cache = cal
+                self.cal_cache_at = now_m
+        else:
+            cal = self.cal_cache
         if self.demo:
             t = time.monotonic() - self.demo_t0
             df = 0.18 * math.sin(t * 0.25)
@@ -953,6 +992,7 @@ class RadioBackend:
             mode_label = "JS8Call" if screen_title.upper() == "JS8" else screen_title
 
         self.last_mode = mode_label
+        self.last_screen_id = screen_id
         state["call"] = call
         state["grid"] = grid
         state["mode"] = mode_label
