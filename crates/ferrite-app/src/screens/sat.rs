@@ -91,6 +91,11 @@ fn nth(app: &App, s: SatScr, i: usize) -> Option<Pass> {
     shown(app, s.filter).nth(i)
 }
 
+/// Pass `i` in the unfiltered pass list above `min_el` (used by Web Remote direct pass picker & readback).
+pub(crate) fn shown_all_nth(app: &App, i: usize) -> Option<Pass> {
+    shown(app, ALL).nth(i)
+}
+
 /// The pass the list or the page acts on.
 fn target(app: &App, s: SatScr) -> Option<Pass> {
     if s.page() == LIST { nth(app, s, sel_row(app, s)) } else { app.sat.cur }
@@ -438,7 +443,7 @@ impl View for SatScr {
         }
         match self.page() {
             LIST => list(app, lcd, self),
-            POINT => point(app, lcd, self, cx.live),
+            POINT if self.page & TX == 0 => point(app, lcd, self, cx.live),
             _ => pass_page(app, lcd, self, cx.live),
         }
         if self.picker != 0 {
@@ -485,7 +490,7 @@ pub(crate) const OPT_ROWS: [(&str, crate::text::Txt); 6] = [
 const OPT_TRIM: u8 = 5;
 
 /// A satellite's choices changed: kept (the store writes them, SAT-2) and the radio retuned.
-fn set_prefs(app: &mut App, sat: u8, pr: ferrite_core::sat::data::Prefs) {
+pub(crate) fn set_prefs(app: &mut App, sat: u8, pr: ferrite_core::sat::data::Prefs) {
     if pr == app.sat_data().prefs(sat) {
         return;
     }
@@ -1157,10 +1162,7 @@ fn big_angle(lcd: &mut impl Panel, y: i32, label: &[u8], deg: u32, side: &[u8], 
 }
 
 #[inline(never)]
-fn point(app: &mut App, lcd: &mut impl Panel, s: SatScr, live: &LiveAll) {
-    if s.page & TX != 0 {
-        return pass_page(app, lcd, s, live);
-    }
+fn point(app: &mut App, lcd: &mut impl Panel, _s: SatScr, _live: &LiveAll) {
     let Some((p, _, t, pr)) = app.sat_cur() else {
         if app.dirty(15, 1) {
             app.empty(lcd, b"Pass gone", b"BACK for the list");

@@ -1188,6 +1188,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[inline(never)]
     fn key_active(self, app: &mut App, k: Key, store: &impl ChannelStore) {
         match k {
             Key::Exit => app.screen = Screen::Rad950(Rad950Scr::OPERATE),
@@ -2735,6 +2736,7 @@ impl Rad950Scr {
 
     // ---- Log, Stats, and Worked Grids (Milestone 2) ----
 
+    #[inline(never)]
     fn key_log(mut self, app: &mut App, k: Key) {
         let total = app.rad950_host().map_or(0, |h| {
             let mut tmp = [None; 32];
@@ -2803,6 +2805,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[inline(never)]
     fn key_grids_overview(mut self, app: &mut App, k: Key) {
         let mut lon_f = (self.field / 18).min(17) as i32;
         let mut lat_f = (self.field % 18) as i32;
@@ -2841,6 +2844,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[inline(never)]
     fn key_grids_field(mut self, app: &mut App, k: Key) {
         let mut lon_s = (self.sub / 10).min(9) as i32;
         let mut lat_s = (self.sub % 10) as i32;
@@ -3448,6 +3452,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[inline(never)]
     fn key_chat_reply(mut self, app: &mut App, k: Key, store: &impl ChannelStore) {
         use super::text::{open as open_text, TextFor};
         let has_out = app.rad950_host().is_some_and(|h| h.chat.has_outgoing());
@@ -3603,6 +3608,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[inline(never)]
     fn key_chat_pick(mut self, app: &mut App, k: Key) {
         use ferrite_core::rad950::urad950::chat::{PHRASES, QUESTIONS};
         let list_len = if self.sub == 0 { PHRASES.len() } else { QUESTIONS.len() } as u8;
@@ -3629,6 +3635,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[inline(never)]
     fn key_chat_preview(self, app: &mut App, k: Key) {
         match k {
             Key::Exit => {
@@ -4001,6 +4008,7 @@ impl Rad950Scr {
         }
     }
 
+    #[inline(never)]
     fn key_distress(mut self, app: &mut App, k: Key) {
         use ferrite_core::rad950::urad950::distress::{DistressCategory, DistressLocSource};
         let ret_screen = if self.sub == 1 { Rad950Scr::CHAT } else { Rad950Scr::OPERATE };
@@ -4155,6 +4163,7 @@ impl Rad950Scr {
         }
     }
 
+    #[inline(never)]
     fn key_operate_menu(mut self, app: &mut App, k: Key, store: &impl ChannelStore) {
         const MENU_VISIBLE: usize = 8;
         let chat_open = app.rad950_host().is_some_and(|h| h.chat.is_open());
@@ -4535,6 +4544,7 @@ impl Rad950Scr {
         });
     }
 
+    #[inline(never)]
     fn key_rendezvous(mut self, app: &mut App, k: Key) {
         match k {
             Key::Exit => {

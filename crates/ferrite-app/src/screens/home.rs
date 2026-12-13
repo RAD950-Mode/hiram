@@ -334,10 +334,15 @@ fn bcast_card(app: &mut App, lcd: &mut impl Panel, live: &LiveAll, s: u8, y: i32
 /// the holder's fact at its right, the bottom line with the power or the beacons' countdown.
 #[inline(never)]
 fn aprs_card(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, s: u8, y: i32, big: bool) {
-    use crate::aprs::Holder;
-    let p = s as usize;
     let f = app.c_freq(); // DEC-20: the pager frequency in Pager mode
     let Some(k) = app.aprs_card_as(data, big) else { return };
+    aprs_card_draw(app, lcd, data, s, y, big, f, &k);
+}
+
+#[inline(never)]
+fn aprs_card_draw(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, s: u8, y: i32, big: bool, f: Freq10, k: &crate::aprs_card::AprsCard) {
+    use crate::aprs::Holder;
+    let p = s as usize;
     app.drawn.meter[p] = None;
     if big {
         // APRS-17.2: the frequency at the compact cards' size, "3 heard · 11 /hr" at its right (" /hr" goes only

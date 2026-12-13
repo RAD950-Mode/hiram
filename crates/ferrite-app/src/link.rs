@@ -647,6 +647,7 @@ impl Session {
 
     /// One request: its answer's payload into `a` (status first); the length.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     fn handle<S: ChannelStore>(&mut self, app: &mut App, st: &S, dev: &Device, live: &LiveAll, now: u32, ty: u8, p: &[u8], a: &mut [u8; MAX_PAYLOAD]) -> usize {
         let mut o = Out { a, n: 1 };
         let s = match ty {
@@ -701,148 +702,7 @@ impl Session {
             msg::COOP_RX => coop_rx(app, p, &mut o),
             msg::RAD950_TX if self.by != crate::remote::BY_CABLE => Status::Refused,
             msg::RAD950_TX => rad950_tx_link(app, p),
-            msg::PHASED_IQ => match p {
-                [0] => {
-                    app.phased.streaming = false;
-                    self.phased = Some((false, 0, 0));
-                    app.redraw_all();
-                    Status::Ok
-                }
-                [1, c0, c1, r0, r1] => {
-                    let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
-                    let rate_raw = u16::from_le_bytes([*r0, *r1]);
-                    let bfp4 = (rate_raw & ferrite_core::phased::RATE_FLAG_BFP4) != 0;
-                    let rate = rate_raw & !ferrite_core::phased::RATE_FLAG_BFP4;
-                    let r = if rate >= 1000 { 1000 } else if rate >= 500 { 500 } else { 250 };
-                    app.phased.streaming = true;
-                    app.phased.over_bt = self.by != crate::remote::BY_CABLE;
-                    app.phased.center_hz = center;
-                    app.phased.rate_hz = r;
-                    app.phased.pkts = 0;
-                    app.phased.drops = 0;
-                    self.phased = Some((true, center, r | if bfp4 { ferrite_core::phased::RATE_FLAG_BFP4 } else { 0 }));
-                    app.redraw_all();
-                    Status::Ok
-                }
-                [2, f0, f1, f2, f3, c0, c1, r0, r1, agc, flags] => {
-                    let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]).clamp(150_000, 520_000_000);
-                    let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
-                    let rate_raw = u16::from_le_bytes([*r0, *r1]);
-                    let bfp4 = (*flags & 2) != 0 || (rate_raw & ferrite_core::phased::RATE_FLAG_BFP4) != 0;
-                    let rate = rate_raw & !ferrite_core::phased::RATE_FLAG_BFP4;
-                    let r = if rate >= 1000 { 1000 } else if rate >= 500 { 500 } else { 250 };
-                    app.phased_atomic_tune(freq_hz, center, r, *agc, (*flags & 1) != 0, self.by != crate::remote::BY_CABLE);
-                    self.phased = Some((true, center, r | if bfp4 { ferrite_core::phased::RATE_FLAG_BFP4 } else { 0 }));
-                    Status::Ok
-                }
-                [3, flags, d0, d1, snr, ble_rssi] => {
-                    app.phased.ref_state = if (*flags & 1) != 0 { 2 } else if (*flags & 2) != 0 { 1 } else { 0 };
-                    app.phased.ref_df_01hz = i16::from_le_bytes([*d0, *d1]);
-                    app.phased.ref_snr_db = *snr;
-                    app.phased.ble_rssi_neg = *ble_rssi;
-                    app.redraw_all();
-                    Status::Ok
-                }
-                [4] => phased_pnt(app, st.data().fix(), st.data().fix_alt_dm(), &mut o),
-                [5, burst, g0, g1] => {
-                    let gap = u16::from_le_bytes([*g0, *g1]);
-                    if let Some(pace) = ferrite_core::link::BtPace::new(*burst as u32, gap as u32) {
-                        self.bt_pace = Some(pace);
-                        Status::Ok
-                    } else {
-                        Status::BadArg
-                    }
-                }
-                [6, 0] => {
-                    self.bfo_req = Some((0, 0, 0, false));
-                    Status::Ok
-                }
-                [6, f0, f1, f2, f3, o0, o1, r0, r1] => {
-                    let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
-                    let off_hz = i16::from_le_bytes([*o0, *o1]);
-                    let reg36 = u16::from_le_bytes([*r0, *r1]);
-                    self.bfo_req = Some((freq_hz, off_hz, reg36, true));
-                    Status::Ok
-                }
-                [7] => {
-                    o.put(&app.phased.bfo_stat);
-                    Status::Ok
-                }
-                [8, 0] => {
-                    self.subhz_req = Some((0, 0));
-                    Status::Ok
-                }
-                [8, f0, f1, f2, f3, m, gain, pa, flags] => {
-                    let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
-                    let flea = (*flags & 2) != 0;
-                    if !flea && self.by != crate::remote::BY_CABLE && !self.trusted {
-                        Status::Refused
-                    } else if !(18_000_000..=520_000_000).contains(&freq_hz) {
-                        Status::BadArg
-                    } else {
-                        let packed = (*m as u32)
-                            | (((*gain & 0x7F) as u32) << 8)
-                            | ((*pa as u32) << 16)
-                            | (((*flags | 1) as u32) << 24);
-                        self.subhz_req = Some((freq_hz, packed));
-                        Status::Ok
-                    }
-                }
-                [9, 0] => {
-                    self.set_aux_dig_abort();
-                    Status::Ok
-                }
-                [9, mode, pf, f0, f1, f2, f3, m0, p0, p1, rest @ ..] => {
-                    let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
-                    let flea = (*pf & 0x80) != 0;
-                    if !flea && self.by != crate::remote::BY_CABLE && !self.trusted {
-                        Status::Refused
-                    } else if *mode > 10 || !(18_000_000..=520_000_000).contains(&freq_hz) {
-                        Status::BadArg
-                    } else {
-                        self.set_aux_dig(freq_hz, *mode, *pf, *m0, u16::from_le_bytes([*p0, *p1]), rest);
-                        Status::Ok
-                    }
-                }
-                [10, f0, f1, f2, f3] => {
-                    let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
-                    if !(18_000_000..=30_000_000).contains(&freq_hz) {
-                        Status::BadArg
-                    } else {
-                        self.hf_prealign_hz = Some(freq_hz);
-                        Status::Ok
-                    }
-                }
-                [11] => {
-                    o.put(&app.phased.cal_stat);
-                    Status::Ok
-                }
-                [11, d0, d1] => {
-                    let d = i16::from_le_bytes([*d0, *d1]).clamp(-2_000, 2_000);
-                    self.wspr_drift_req = Some(d);
-                    Status::Ok
-                }
-                [12, on] => {
-                    self.tone_cal_req = Some(*on != 0);
-                    Status::Ok
-                }
-                [13] => {
-                    voice_tx_clear();
-                    o.put(&0u16.to_le_bytes());
-                    Status::Ok
-                }
-                [13, samples @ ..] => {
-                    if self.by != crate::remote::BY_CABLE && !self.trusted {
-                        Status::Refused
-                    } else {
-                        let used = voice_tx_push(samples);
-                        o.put(&used.to_le_bytes());
-                        Status::Ok
-                    }
-                }
-                [14, op, rest @ ..] => ft8_remote_ctl(app, *op, rest, &mut o),
-                _ => Status::BadArg,
-            },
+            msg::PHASED_IQ => self.handle_phased_iq(app, st, p, &mut o),
             // LINK-60: raw writes from the cable only, not while the other port writes
             msg::DATA_WRITE if self.by != crate::remote::BY_CABLE => Status::Refused,
             msg::DATA_WRITE if self.other_writing => Status::Busy,
@@ -1001,6 +861,7 @@ impl Session {
 
     /// `CMD` (LINK-34): the line as the terminal's command line runs it (`cmd::run`: the same commands, checks and
     /// refusals), then its first output.
+    #[inline(never)]
     fn command<S: ChannelStore>(&mut self, app: &mut App, st: &S, dev: &Device, live: &LiveAll, p: &[u8], o: &mut Out) -> Status {
         self.run = Run::Off;
         app.cmd_by = self.by; // XB-20.6: `xb start` over the link logs which port
@@ -1032,6 +893,7 @@ impl Session {
     }
 
     /// The running command's next whole lines, as many as fit: the "more" byte, then the text.
+    #[inline(never)]
     fn more<S: ChannelStore>(&mut self, app: &mut App, st: &S, dev: &Device, live: &LiveAll, o: &mut Out) {
         let flag = o.n;
         o.put(&[0]);
@@ -1079,6 +941,7 @@ impl Session {
     /// `SSB_WRITE` (LINK-73, HF-18): the SSB patch in records, each step queued for the store's owner, which alone
     /// writes the region. Only the known stock patch is taken: the radio's on-screen question for another one (D15)
     /// isn't asked over the link, so an unknown hash is refused before anything is erased.
+    #[inline(never)]
     fn ssb_write<S: ChannelStore>(&mut self, st: &S, p: &[u8], o: &mut Out) -> Status {
         use crate::data::SsbWrite;
         use ferrite_core::link::ssb::*;
@@ -1146,6 +1009,7 @@ impl Session {
         if d.ssb_write(w) { Status::Ok } else { Status::Busy }
     }
 
+    #[inline(never)]
     fn hello<S: ChannelStore>(&mut self, app: &App, st: &S, dev: &Device, p: &[u8], o: &mut Out) -> Status {
         self.hellos = self.hellos.wrapping_add(1);
         // LINK-51: the first reserved byte's bit 0 asks for compression; granted while the shared block is free
@@ -1206,7 +1070,157 @@ impl Session {
         (self.session, self.cancelled, self.asm_len) = (false, false, 0);
     }
 
+    #[inline(never)]
+    fn handle_phased_iq<S: ChannelStore>(&mut self, app: &mut App, st: &S, p: &[u8], o: &mut Out) -> Status {
+        match p {
+            [0] => {
+                app.phased.streaming = false;
+                self.phased = Some((false, 0, 0));
+                app.redraw_all();
+                Status::Ok
+            }
+            [1, c0, c1, r0, r1] => {
+                let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
+                let rate_raw = u16::from_le_bytes([*r0, *r1]);
+                let bfp4 = (rate_raw & ferrite_core::phased::RATE_FLAG_BFP4) != 0;
+                let rate = rate_raw & !ferrite_core::phased::RATE_FLAG_BFP4;
+                let r = if rate >= 1000 { 1000 } else if rate >= 500 { 500 } else { 250 };
+                app.phased.streaming = true;
+                app.phased.over_bt = self.by != crate::remote::BY_CABLE;
+                app.phased.center_hz = center;
+                app.phased.rate_hz = r;
+                app.phased.pkts = 0;
+                app.phased.drops = 0;
+                self.phased = Some((true, center, r | if bfp4 { ferrite_core::phased::RATE_FLAG_BFP4 } else { 0 }));
+                app.redraw_all();
+                Status::Ok
+            }
+            [2, f0, f1, f2, f3, c0, c1, r0, r1, agc, flags] => {
+                let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]).clamp(150_000, 520_000_000);
+                let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
+                let rate_raw = u16::from_le_bytes([*r0, *r1]);
+                let bfp4 = (*flags & 2) != 0 || (rate_raw & ferrite_core::phased::RATE_FLAG_BFP4) != 0;
+                let rate = rate_raw & !ferrite_core::phased::RATE_FLAG_BFP4;
+                let r = if rate >= 1000 { 1000 } else if rate >= 500 { 500 } else { 250 };
+                app.phased_atomic_tune(freq_hz, center, r, *agc, (*flags & 1) != 0, self.by != crate::remote::BY_CABLE);
+                self.phased = Some((true, center, r | if bfp4 { ferrite_core::phased::RATE_FLAG_BFP4 } else { 0 }));
+                Status::Ok
+            }
+            [3, flags, d0, d1, snr, ble_rssi] => {
+                app.phased.ref_state = if (*flags & 1) != 0 { 2 } else if (*flags & 2) != 0 { 1 } else { 0 };
+                app.phased.ref_df_01hz = i16::from_le_bytes([*d0, *d1]);
+                app.phased.ref_snr_db = *snr;
+                app.phased.ble_rssi_neg = *ble_rssi;
+                app.redraw_all();
+                Status::Ok
+            }
+            [4] => phased_pnt(app, st.data().fix(), st.data().fix_alt_dm(), o),
+            [5, burst, g0, g1] => {
+                let gap = u16::from_le_bytes([*g0, *g1]);
+                if let Some(pace) = ferrite_core::link::BtPace::new(*burst as u32, gap as u32) {
+                    self.bt_pace = Some(pace);
+                    Status::Ok
+                } else {
+                    Status::BadArg
+                }
+            }
+            [6, 0] => {
+                self.bfo_req = Some((0, 0, 0, false));
+                Status::Ok
+            }
+            [6, f0, f1, f2, f3, o0, o1, r0, r1] => {
+                let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
+                let off_hz = i16::from_le_bytes([*o0, *o1]);
+                let reg36 = u16::from_le_bytes([*r0, *r1]);
+                self.bfo_req = Some((freq_hz, off_hz, reg36, true));
+                Status::Ok
+            }
+            [7] => {
+                o.put(&app.phased.bfo_stat);
+                Status::Ok
+            }
+            [8, 0] => {
+                self.subhz_req = Some((0, 0));
+                Status::Ok
+            }
+            [8, f0, f1, f2, f3, m, gain, pa, flags] => {
+                let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
+                let flea = (*flags & 2) != 0;
+                if !flea && self.by != crate::remote::BY_CABLE && !self.trusted {
+                    Status::Refused
+                } else if !(18_000_000..=520_000_000).contains(&freq_hz) {
+                    Status::BadArg
+                } else {
+                    let packed = (*m as u32)
+                        | (((*gain & 0x7F) as u32) << 8)
+                        | ((*pa as u32) << 16)
+                        | (((*flags | 1) as u32) << 24);
+                    self.subhz_req = Some((freq_hz, packed));
+                    Status::Ok
+                }
+            }
+            [9, 0] => {
+                self.set_aux_dig_abort();
+                Status::Ok
+            }
+            [9, mode, pf, f0, f1, f2, f3, m0, p0, p1, rest @ ..] => {
+                let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
+                let flea = (*pf & 0x80) != 0;
+                if !flea && self.by != crate::remote::BY_CABLE && !self.trusted {
+                    Status::Refused
+                } else if *mode > 10 || !(18_000_000..=520_000_000).contains(&freq_hz) {
+                    Status::BadArg
+                } else {
+                    self.set_aux_dig(freq_hz, *mode, *pf, *m0, u16::from_le_bytes([*p0, *p1]), rest);
+                    Status::Ok
+                }
+            }
+            [10, f0, f1, f2, f3] => {
+                let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
+                if !(18_000_000..=30_000_000).contains(&freq_hz) {
+                    Status::BadArg
+                } else {
+                    self.hf_prealign_hz = Some(freq_hz);
+                    Status::Ok
+                }
+            }
+            [11] => {
+                o.put(&app.phased.cal_stat);
+                Status::Ok
+            }
+            [11, d0, d1] => {
+                let d = i16::from_le_bytes([*d0, *d1]).clamp(-2_000, 2_000);
+                self.wspr_drift_req = Some(d);
+                Status::Ok
+            }
+            [12, on] => {
+                self.tone_cal_req = Some(*on != 0);
+                Status::Ok
+            }
+            [13] => {
+                voice_tx_clear();
+                o.put(&0u16.to_le_bytes());
+                Status::Ok
+            }
+            [13, samples @ ..] => {
+                if self.by != crate::remote::BY_CABLE && !self.trusted {
+                    Status::Refused
+                } else {
+                    let used = voice_tx_push(samples);
+                    o.put(&used.to_le_bytes());
+                    Status::Ok
+                }
+            }
+            [14, op, rest @ ..] => ft8_remote_ctl(app, *op, rest, o),
+            [15, op, rest @ ..] => wspr_remote_ctl(app, *op, rest, o),
+            [16, op, rest @ ..] => scatter_remote_ctl(app, *op, rest, o),
+            [17, op, rest @ ..] => sat_remote_ctl(app, self.by == crate::remote::BY_CABLE || self.trusted, *op, rest, o),
+            _ => Status::BadArg,
+        }
+    }
+
     /// `req` queues a store op, `own` reads your own ACARS frequencies (LINK-74).
+    #[inline(never)]
     fn write(&mut self, app: &mut App, req: &dyn Fn(Op) -> bool, own: &dyn Fn() -> [u32; crate::acars::OWN], p: &[u8], o: &mut Out) -> Status {
         if p.len() < 7 {
             return Status::BadArg;
@@ -1491,6 +1505,7 @@ impl Out<'_> {
 }
 
 /// `KEY`: a keypad or side key, or the knob (LINK-19), or remote PTT (LINK-20).
+#[inline(never)]
 fn key<S: ChannelStore>(app: &mut App, st: &S, by: u8, now: u32, p: &[u8], o: &mut Out) -> Status {
     use crate::remote::{KeyRefusal, Press};
     use ferrite_core::link::key as k;
@@ -1548,6 +1563,7 @@ fn remote_ptt<S: ChannelStore>(app: &mut App, st: &S, by: u8, now: u32, p: &[u8]
 
 /// `SLOT` (LINK-33): the slot, then optionally a mask and its fields; the slot after, or `invalid` and the reason
 /// (nothing changed).
+#[inline(never)]
 fn slot<S: ChannelStore>(app: &mut App, st: &S, p: &[u8], o: &mut Out) -> Status {
     use ferrite_core::link::slot as m;
     let Some(&s) = p.first().filter(|&&s| (s as usize) < ferrite_core::msg::SLOTS) else { return Status::BadArg };
@@ -1610,6 +1626,7 @@ fn slot<S: ChannelStore>(app: &mut App, st: &S, p: &[u8], o: &mut Out) -> Status
 
 /// `TUNE` (LINK-68): the slot, the op and its argument; the slot after as `SLOT` reads it, or `invalid` and the
 /// reason (nothing changed).
+#[inline(never)]
 fn tune<S: ChannelStore>(app: &mut App, st: &S, p: &[u8], o: &mut Out) -> Status {
     use crate::slotctl::Tune;
     use ferrite_core::link::tune as t;
@@ -1645,6 +1662,7 @@ fn tune<S: ChannelStore>(app: &mut App, st: &S, p: &[u8], o: &mut Out) -> Status
     slot(app, st, &[s], o)
 }
 
+#[inline(never)]
 fn info<S: ChannelStore>(app: &App, st: &S, dev: &Device, o: &mut Out) -> Status {
     o.text(VERSION.as_bytes());
     o.put(&st.count().to_le_bytes());
@@ -1703,6 +1721,7 @@ fn le32(b: &[u8]) -> u32 {
 
 /// `DATA_READ` (LINK-59): bytes or a CRC of the data range, never calibration or the update area; `busy` while the
 /// store still has writes to make (a read-back then shows them all).
+#[inline(never)]
 fn data_read<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Status {
     use ferrite_core::link::data::*;
     let d = st.data();
@@ -1757,6 +1776,7 @@ fn stores_own(addr: u32, len: u32) -> bool {
 /// (`busy`: its queue is full, or for the stamp anything is still queued or being written: send it again). Never
 /// calibration or the update area, the header or the migration mark; a program inside one page. True as the second
 /// value for a stamp: the radio restarts once the store has done it (the restart waits for the store, LINK-62).
+#[inline(never)]
 fn data_write<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> (Status, bool) {
     use crate::data::DataWrite;
     use ferrite_core::link::data::*;
@@ -1915,6 +1935,234 @@ fn ft8_remote_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) -> Status {
                 return Status::BadArg;
             }
             h.saved_ack = false;
+            app.redraw_all();
+            Status::Ok
+        }
+        _ => Status::BadArg,
+    }
+}
+
+/// `PHASED_IQ` (`0x67`) subcommand `[15]` (`WSPR_CTL`): direct low-latency WSPR-2 control for Web Remote
+/// (`0=set_tx_hz`, `1=dodge_qrm`, `2=set_duty`, `3=set_dbm`, `4=set_beacon`).
+#[inline(never)]
+fn wspr_remote_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) -> Status {
+    let Some(h) = app.rad950_host_mut() else {
+        return Status::BadArg;
+    };
+    if !h.wspr_mode {
+        return Status::BadArg;
+    }
+    match op {
+        0 if rest.len() >= 2 => {
+            let hz = u16::from_le_bytes([rest[0], rest[1]]).clamp(1_420, 1_580);
+            h.wspr.tx_audio_hz = hz;
+            o.put(&hz.to_le_bytes());
+            app.redraw_all();
+            Status::Ok
+        }
+        1 => {
+            let hz = h.wspr.pick_clear_tx_hz();
+            o.put(&hz.to_le_bytes());
+            app.redraw_all();
+            Status::Ok
+        }
+        2 if !rest.is_empty() => {
+            use crate::wspr::WsprDuty;
+            h.wspr.duty = match rest[0] % 4 {
+                0 => WsprDuty::Pct20,
+                1 => WsprDuty::Pct33,
+                2 => WsprDuty::Pct50,
+                _ => WsprDuty::Pct100,
+            };
+            o.put(&[rest[0] % 4]);
+            app.redraw_all();
+            Status::Ok
+        }
+        3 if !rest.is_empty() => {
+            let idx = (rest[0] as usize).min(crate::wspr::WSPR_DBM_STEPS.len() - 1);
+            let dbm = crate::wspr::WSPR_DBM_STEPS[idx];
+            h.wspr.tx_dbm = dbm;
+            o.put(&[dbm]);
+            app.redraw_all();
+            Status::Ok
+        }
+        4 if !rest.is_empty() => {
+            if rest[0] != 0 {
+                if !crate::rad950::is_tx_allowed_dial(h.active_dial()) {
+                    return Status::Refused;
+                }
+                h.wspr.start_beacon();
+            } else {
+                h.wspr.stop();
+                app.out.push(ferrite_core::msg::RadioCmd::Rad950Abort);
+            }
+            o.put(&[app.rad950_host().is_some_and(|x| x.wspr.beacon_on) as u8]);
+            app.redraw_all();
+            Status::Ok
+        }
+        _ => Status::BadArg,
+    }
+}
+
+/// `PHASED_IQ` (`0x67`) subcommand `[16]` (`SCAT_CTL`): direct low-latency Scatter MS control for Web Remote
+/// (`0=set_sub`, `1=set_band`, `2=set_parity`, `3=set_armed`).
+#[inline(never)]
+fn scatter_remote_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) -> Status {
+    let Some(h) = app.rad950_host_mut() else {
+        return Status::BadArg;
+    };
+    if !h.scatter_mode {
+        return Status::BadArg;
+    }
+    match op {
+        0 if !rest.is_empty() => {
+            let sub = rest[0] % 7;
+            h.stop_scatter_tx();
+            h.scatter_sub = sub;
+            h.ft8.row_count = 0;
+            h.scatter_last_slot = u32::MAX;
+            h.scatter_reset_due = true;
+            o.put(&[sub]);
+            app.redraw_all();
+            Status::Ok
+        }
+        1 if !rest.is_empty() => {
+            let idx = rest[0] % (crate::rad950::SCATTER_DIALS.len() as u8);
+            h.stop_scatter_tx();
+            h.scatter_dial_idx = idx;
+            h.ft8.row_count = 0;
+            h.scatter_reset_due = true;
+            app.rad950_retune();
+            o.put(&[idx]);
+            app.redraw_all();
+            Status::Ok
+        }
+        2 if !rest.is_empty() => {
+            h.scatter_tx_odd = rest[0] != 0;
+            o.put(&[h.scatter_tx_odd as u8]);
+            app.redraw_all();
+            Status::Ok
+        }
+        3 if !rest.is_empty() => {
+            if rest[0] != 0 {
+                if h.utc_ready() {
+                    h.scatter_tx_armed = true;
+                } else if !h.tx_in_flight {
+                    h.start_scatter_tx();
+                }
+            } else {
+                h.stop_scatter_tx();
+                app.out.push(ferrite_core::msg::RadioCmd::Rad950Abort);
+            }
+            o.put(&[app.rad950_host().is_some_and(|x| x.scatter_tx_armed) as u8]);
+            app.redraw_all();
+            Status::Ok
+        }
+        _ => Status::BadArg,
+    }
+}
+
+/// `PHASED_IQ` (`0x67`) subcommand `[17]` (`SAT_CTL`): direct low-latency Satellites control for Web Remote
+/// (`0=open_pass`, `1=set_tp`, `2=set_trim`, `3=set_prefs`, `4=set_alarm`, `5=set_min_el`, `6=set_ptt`).
+#[inline(never)]
+fn sat_remote_ctl(app: &mut App, may_tx: bool, op: u8, rest: &[u8], o: &mut Out) -> Status {
+    let crate::Screen::Sat(cur_scr) = app.screen else {
+        return Status::BadArg;
+    };
+    match op {
+        0 if !rest.is_empty() => {
+            let Some(p) = crate::screens::sat::shown_all_nth(app, rest[0] as usize) else {
+                return Status::NotFound;
+            };
+            app.sat.cur = Some(p);
+            app.screen = crate::Screen::Sat(crate::screens::sat::SatScr::pass_of(&p));
+            if let Some(now) = app.sat_now() {
+                app.sat_retune(now, true);
+            }
+            o.put(&[p.sat]);
+            app.redraw_all();
+            Status::Ok
+        }
+        1 if !rest.is_empty() => {
+            let Some((p, sat, _, mut pr)) = app.sat_cur() else {
+                return Status::BadArg;
+            };
+            let idx = rest[0];
+            if idx >= sat.ntp {
+                return Status::BadArg;
+            }
+            pr.tp = idx;
+            crate::screens::sat::set_prefs(app, p.sat, pr);
+            o.put(&[pr.tp]);
+            app.redraw_all();
+            Status::Ok
+        }
+        2 if rest.len() >= 2 => {
+            let Some((p, _, t, mut pr)) = app.sat_cur() else {
+                return Status::BadArg;
+            };
+            let lim = if t.kind == ferrite_core::sat::Kind::Linear { 3000i16 } else { 500i16 };
+            pr.trim = i16::from_le_bytes([rest[0], rest[1]]).clamp(-lim, lim);
+            crate::screens::sat::set_prefs(app, p.sat, pr);
+            o.put(&pr.trim.to_le_bytes());
+            app.redraw_all();
+            Status::Ok
+        }
+        3 if rest.len() >= 2 => {
+            let Some((p, _, _, mut pr)) = app.sat_cur() else {
+                return Status::BadArg;
+            };
+            let flags = rest[0];
+            let pwr = rest[1];
+            if flags & 0x01 != 0 {
+                pr.hd = (flags & 0x10) != 0;
+            }
+            if flags & 0x02 != 0 {
+                pr.uhf_only = (flags & 0x20) != 0;
+            }
+            if pwr <= 2 {
+                pr.power = pwr;
+            }
+            crate::screens::sat::set_prefs(app, p.sat, pr);
+            o.put(&[pr.hd as u8, pr.uhf_only as u8, pr.power]);
+            app.redraw_all();
+            Status::Ok
+        }
+        4 if !rest.is_empty() => {
+            let Some((p, _, _, _)) = app.sat_cur() else {
+                return Status::BadArg;
+            };
+            let idx = rest[0].min((crate::sat::LEADS.len() - 1) as u8);
+            app.sat_set_alarm(p, idx);
+            o.put(&[crate::sat::LEADS[idx as usize]]);
+            app.redraw_all();
+            Status::Ok
+        }
+        5 if !rest.is_empty() => {
+            let idx = rest[0].min((crate::settings::SAT_MIN_EL.len() - 1) as u8);
+            app.set.sat_min_el = idx;
+            o.put(&[app.min_el()]);
+            app.redraw_all();
+            Status::Ok
+        }
+        6 if !rest.is_empty() => {
+            if !may_tx {
+                return Status::Refused;
+            }
+            let on = rest[0] != 0;
+            if on {
+                if app.sat_cur().is_none() {
+                    return Status::BadArg;
+                }
+                app.sat_ptt();
+                if app.radio.keyed == Some(crate::sat::SAT_SLOT) {
+                    app.screen = crate::Screen::Sat(crate::screens::sat::SatScr { page: cur_scr.page | 0x80, ..cur_scr });
+                }
+            } else {
+                app.ptt_released();
+                app.screen = crate::Screen::Sat(crate::screens::sat::SatScr { page: cur_scr.page & !0x80, ..cur_scr });
+            }
+            o.put(&[(app.radio.keyed == Some(crate::sat::SAT_SLOT)) as u8]);
             app.redraw_all();
             Status::Ok
         }
@@ -2100,6 +2348,7 @@ fn record<S: ChannelStore>(st: &S, w: u8, idx: u16, win: &mut Window) -> Status 
     Status::Ok
 }
 
+#[inline(never)]
 fn read(app: &App, fix: Option<crate::data::Fix>, own: &dyn Fn() -> [u32; crate::acars::OWN], p: &[u8], o: &mut Out) -> Status {
     if p.len() < 6 {
         return Status::BadArg;
@@ -2183,6 +2432,7 @@ pub const USED_MAX: u16 = ((MAX_PAYLOAD - 5) * 8) as u16;
 
 /// `READ_MANY` (LINK-40): from `first`, `count` indexes on, each record held as a whole, as many as fit; the
 /// index to go on from first.
+#[inline(never)]
 fn read_many<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Status {
     if p.len() < 5 {
         return Status::BadArg;
@@ -2214,6 +2464,7 @@ fn read_many<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Status {
 }
 
 /// `LOG_READ` (LINK-42): the event log (INBOX-6) newest first, from below the sequence number `before`.
+#[inline(never)]
 fn log_read<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Status {
     log_read_at(st, p, o).0
 }

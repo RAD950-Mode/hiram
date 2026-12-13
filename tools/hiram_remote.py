@@ -948,10 +948,12 @@ class RadioBackend:
                         "rows": int(kv.get("rows", "0")),
                         "slot_ms": int(kv.get("slot_ms", "0")),
                         "tx_n": int(kv.get("tx_n", "0")),
+                        "drift": int(kv.get("drift", "0")),
+                        "mon": int(kv.get("mon", "0")),
                         "cal_busy": int(kv.get("cal_busy", "0")),
                     }
                 elif line.startswith("wspr_row "):
-                    m_w = re.match(r'^wspr_row\s+(\d+)\s+(\S+)\s+(\S+)\s+(\d+)dBm\s+(-?\d+)dB\s+(\d+)Hz', line)
+                    m_w = re.match(r'^wspr_row\s+(\d+)\s+(\S+)\s+(\S+)\s+(\d+)dBm\s+(-?\d+)dB\s+(\d+)Hz(?:\s+drift=(-?\d+))?', line)
                     if m_w:
                         state.setdefault("wspr_rows", []).append({
                             "idx": int(m_w.group(1)),
@@ -960,7 +962,18 @@ class RadioBackend:
                             "dbm": int(m_w.group(4)),
                             "snr": int(m_w.group(5)),
                             "hz": int(m_w.group(6)),
+                            "drift": int(m_w.group(7)) if m_w.group(7) is not None else 0,
                         })
+                elif line.startswith("scatter "):
+                    state["scatter"] = {
+                        "sub": int(kv.get("sub", "0")),
+                        "band_idx": int(kv.get("band_idx", "0")),
+                        "odd": int(kv.get("odd", "0")),
+                        "arm": int(kv.get("arm", "0")),
+                        "mon": int(kv.get("mon", "0")),
+                        "tx": int(kv.get("tx", "0")),
+                        "msg": kv.get("msg", ""),
+                    }
                 elif line.startswith("rad950_peer "):
                     m_p = re.match(r'^rad950_peer\s+(\S+)\s+(\S+)\s+(-?\d+)dB', line)
                     if m_p:
@@ -1004,7 +1017,11 @@ class RadioBackend:
                 elif line.startswith("sat "):
                     state.setdefault("sat", {}).update({
                         "state": kv.get("state", ""),
+                        "done": int(kv.get("done", "0")),
+                        "all": int(kv.get("all", "0")),
                         "passes": int(kv.get("passes", "0")),
+                        "alarm": int(kv.get("alarm", "0")),
+                        "min_el": int(kv.get("min_el", "10")),
                     })
                 elif line.startswith("pass "):
                     m_name = re.match(r'^pass\s+"([^"]*)"', line)
@@ -1012,8 +1029,71 @@ class RadioBackend:
                         "name": m_name.group(1) if m_name else "",
                         "down": kv.get("down", ""),
                         "up": kv.get("up", ""),
+                        "tone": kv.get("tone", "0.0"),
+                        "hd": int(kv.get("hd", "0")),
                         "trim": int(kv.get("trim", "0")),
+                        "tp": int(kv.get("tp", "1")),
+                        "power": int(kv.get("power", "0")),
+                        "uhf_only": int(kv.get("uhf_only", "0")),
+                        "up_now": int(kv.get("up_now", "0")),
+                        "max": int(kv.get("max", "0")),
                     })
+                elif line.startswith("sat_look "):
+                    state.setdefault("sat", {}).update({
+                        "az": int(kv.get("az", "0")),
+                        "el": int(kv.get("el", "0")),
+                        "daz": int(kv.get("daz", "0")),
+                        "mag": int(kv.get("mag", "-1")),
+                        "sun_a": int(kv.get("sun_a", "999")),
+                        "sun_u": int(kv.get("sun_u", "999")),
+                        "aos": int(kv.get("aos", "0")),
+                        "los": int(kv.get("los", "0")),
+                        "now": int(kv.get("now", "0")),
+                        "tmax": int(kv.get("tmax", "0")),
+                        "rssi": int(kv.get("rssi", "-127")),
+                        "open": int(kv.get("open", "0")),
+                        "lin": int(kv.get("lin", "0")),
+                        "ntp": int(kv.get("ntp", "1")),
+                        "arm_tone": kv.get("arm", "0.0"),
+                        "keyed": int(kv.get("keyed", "0")),
+                    })
+                elif line.startswith("sat_nom "):
+                    tps_raw = kv.get("tps", "")
+                    tps_list = []
+                    for item in tps_raw.split("|"):
+                        if ":" in item:
+                            tid, tname = item.split(":", 1)
+                            tps_list.append({"id": int(tid), "name": tname})
+                    state.setdefault("sat", {}).update({
+                        "dn_nom": kv.get("dn", ""),
+                        "up_nom": kv.get("up", ""),
+                        "tps": tps_list,
+                    })
+                elif line.startswith("sat_arc "):
+                    m_arc = re.match(r'^sat_arc\s+"([^"]*)"', line)
+                    if m_arc:
+                        pts = []
+                        for pair in m_arc.group(1).split(","):
+                            if ":" in pair:
+                                a_s, e_s = pair.split(":", 1)
+                                pts.append([int(a_s), int(e_s)])
+                        state.setdefault("sat", {})["arc"] = pts
+                elif line.startswith("sat_pass "):
+                    m_sp = re.match(r'^sat_pass\s+(\d+)\s+"([^"]*)"(.*)$', line)
+                    if m_sp:
+                        pkv = parse_kv_line(m_sp.group(3))
+                        state.setdefault("sat", {}).setdefault("pass_list", []).append({
+                            "idx": int(m_sp.group(1)),
+                            "name": m_sp.group(2),
+                            "up": int(pkv.get("up", "0")),
+                            "aos": int(pkv.get("aos", "0")),
+                            "los": int(pkv.get("los", "0")),
+                            "max": int(pkv.get("max", "0")),
+                            "dur": int(pkv.get("dur", "0")),
+                            "lin": int(pkv.get("lin", "0")),
+                            "sel": int(pkv.get("sel", "0")),
+                            "bell": int(pkv.get("bell", "0")),
+                        })
                 elif line.startswith("row ") and "sat" in state:
                     m_r = re.match(r'^row\s+(\d+)\s+"([^"]*)"\s+"([^"]*)"(.*)$', line)
                     if m_r:
@@ -1058,6 +1138,9 @@ class RadioBackend:
             "SatList": "Satellites",
             "SatPass": "Satellites",
             "SatPoint": "Satellites",
+            "SatKeyed": "Satellites",
+            "SatAlarm": "Satellites",
+            "SatOptions": "Satellites",
             "HiramHub": "Hiram Hub",
             "rad950.scatter": "Scatter MS",
             "rad950.aux_tx": "Digital QSO",
@@ -1125,6 +1208,10 @@ class RadioBackend:
                     pass
                 try:
                     self.link.ok(PHASED_IQ, bytes([13]))
+                except Exception:
+                    pass
+                try:
+                    self.link.ok(PHASED_IQ, bytes([17, 6, 0]))
                 except Exception:
                     pass
                 try:
@@ -2144,6 +2231,126 @@ class RadioBackend:
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"WSPR drift set to {drift:+d} mHz/min"}
             self.link.ok(PHASED_IQ, struct.pack("<Bh", 11, drift))
             return {"type": "ack", "ok": True, "cmd": cmd, "message": f"WSPR drift set to {drift:+d} mHz/min"}
+
+        if cmd in ("wspr_set", "wspr_beacon"):
+            if cmd == "wspr_beacon" and not self.allow_tx and not self.flea_only:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "WSPR TX disabled (RX-only mode)."}
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "[DEMO] WSPR updated"}
+            if "tx_hz" in msg:
+                hz = max(1420, min(1580, round(int(msg["tx_hz"]) / 10) * 10))
+                ans = self.link.ok(PHASED_IQ, struct.pack("<BBH", 15, 0, hz))
+                got = struct.unpack("<H", ans[:2])[0] if len(ans) >= 2 else hz
+                return {"type": "ack", "ok": True, "cmd": cmd, "tx_hz": got, "message": f"WSPR TX Offset → {got} Hz"}
+            if msg.get("dodge"):
+                ans = self.link.ok(PHASED_IQ, bytes([15, 1]))
+                got = struct.unpack("<H", ans[:2])[0] if len(ans) >= 2 else 1500
+                return {"type": "ack", "ok": True, "cmd": cmd, "tx_hz": got, "message": f"WSPR QRM Dodge → Clear TX {got} Hz"}
+            if "duty" in msg:
+                dmap = {"20": 0, "20%": 0, "33": 1, "33%": 1, "50": 2, "50%": 2, "100": 3, "100%": 3}
+                raw = str(msg["duty"]).strip()
+                idx = dmap.get(raw, int(raw) % 4 if raw.isdigit() else 1)
+                self.link.ok(PHASED_IQ, bytes([15, 2, idx]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"WSPR Duty Cycle → {['20%', '33%', '50%', '100%'][idx]}"}
+            if "dbm" in msg:
+                steps = [20, 23, 27, 30, 33]
+                v = int(msg["dbm"])
+                idx = steps.index(v) if v in steps else max(0, min(4, v))
+                self.link.ok(PHASED_IQ, bytes([15, 3, idx]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"WSPR Reported Power → {steps[idx]} dBm"}
+            if "beacon" in msg:
+                on = 1 if int(msg["beacon"]) else 0
+                if on and not self.allow_tx and not self.flea_only:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": "WSPR TX disabled (RX-only mode)."}
+                self.link.ok(PHASED_IQ, bytes([15, 4, on]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "WSPR Beacon ARMED" if on else "WSPR Beacon STOPPED"}
+            if msg.get("monitor"):
+                self.radio.press("SIDE1")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Toggled WSPR audio monitor"}
+            if msg.get("self_cal"):
+                self.radio.press("8")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Triggered 1.5 s PA-off WSPR Self-Cal"}
+            return {"type": "ack", "ok": False, "cmd": cmd, "error": "Unsupported WSPR command"}
+
+        if cmd in ("scatter_set", "scatter_tx"):
+            if cmd == "scatter_tx" and not self.allow_tx and not self.flea_only:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Scatter TX disabled (RX-only mode)."}
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "[DEMO] Scatter updated"}
+            if "sub" in msg:
+                smap = {"msk144": 0, "iscat-a": 1, "iscat-b": 2, "jt4g": 3, "jt4f": 4, "jt4a": 5, "hscw": 6}
+                raw = str(msg["sub"]).strip().lower()
+                idx = smap.get(raw, int(raw) % 7 if raw.isdigit() else 0)
+                self.link.ok(PHASED_IQ, bytes([16, 0, idx]))
+                lbls = ["MSK144", "ISCAT-A", "ISCAT-B", "JT4G", "JT4F", "JT4A", "HSCW"]
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Scatter Protocol → {lbls[idx]}"}
+            if "band_idx" in msg:
+                idx = max(0, min(6, int(msg["band_idx"])))
+                self.link.ok(PHASED_IQ, bytes([16, 1, idx]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Scatter Dial tuned (#{idx + 1})"}
+            if "odd" in msg:
+                odd = 1 if int(msg["odd"]) else 0
+                self.link.ok(PHASED_IQ, bytes([16, 2, odd]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Scatter TX Sequence → {'ODD' if odd else 'EVEN'}"}
+            if "armed" in msg:
+                on = 1 if int(msg["armed"]) else 0
+                if on and not self.allow_tx and not self.flea_only:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": "Scatter TX disabled (RX-only mode)."}
+                self.link.ok(PHASED_IQ, bytes([16, 3, on]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Scatter UTC CQ ARMED" if on else "Scatter TX STOPPED"}
+            if msg.get("monitor"):
+                self.radio.press("3")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Toggled Scatter audio monitor"}
+            if msg.get("self_cal"):
+                self.radio.press("8")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Triggered 1.5 s HF Scatter Self-Cal"}
+            if msg.get("clear"):
+                self.radio.press("0")
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Cleared Scatter pings"}
+            return {"type": "ack", "ok": False, "cmd": cmd, "error": "Unsupported Scatter command"}
+
+        if cmd in ("sat_set", "sat_ptt"):
+            if cmd == "sat_ptt" and not self.allow_tx and not self.flea_only:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Satellite TX disabled (RX-only mode)."}
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "[DEMO] Satellite updated"}
+            if "open_pass" in msg:
+                idx = max(0, min(31, int(msg["open_pass"])))
+                self.link.ok(PHASED_IQ, bytes([17, 0, idx]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Tracking pass #{idx + 1}"}
+            if "tp" in msg:
+                idx = max(0, min(4, int(msg["tp"])))
+                self.link.ok(PHASED_IQ, bytes([17, 1, idx]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Selected Transponder #{idx + 1}"}
+            if "trim_hz" in msg:
+                t10 = max(-3000, min(3000, round(int(msg["trim_hz"]) / 10)))
+                ans = self.link.ok(PHASED_IQ, struct.pack("<BBh", 17, 2, t10))
+                got = struct.unpack("<h", ans[:2])[0] * 10 if len(ans) >= 2 else t10 * 10
+                return {"type": "ack", "ok": True, "cmd": cmd, "trim_hz": got, "message": f"Doppler Trim → {got:+d} Hz"}
+            if "hd" in msg or "uhf_only" in msg or "power" in msg:
+                flags = 0
+                if "hd" in msg:
+                    flags |= 0x01 | (0x10 if int(msg["hd"]) else 0)
+                if "uhf_only" in msg:
+                    flags |= 0x02 | (0x20 if int(msg["uhf_only"]) else 0)
+                pwr = int(msg["power"]) if "power" in msg else 0xFF
+                self.link.ok(PHASED_IQ, bytes([17, 3, flags, pwr & 0xFF]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Updated Satellite Doppler / TX prefs"}
+            if "alarm_idx" in msg:
+                idx = max(0, min(4, int(msg["alarm_idx"])))
+                self.link.ok(PHASED_IQ, bytes([17, 4, idx]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Pass alarm set ({['Off', '1m', '2m', '5m', '10m'][idx]})"}
+            if "min_el_idx" in msg:
+                idx = max(0, min(4, int(msg["min_el_idx"])))
+                self.link.ok(PHASED_IQ, bytes([17, 5, idx]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Min pass elevation → {[0, 5, 10, 15, 20][idx]}°"}
+            if "ptt" in msg:
+                on = 1 if int(msg["ptt"]) else 0
+                if on and not self.allow_tx and not self.flea_only:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": "Satellite TX disabled (RX-only mode)."}
+                self.link.ok(PHASED_IQ, bytes([17, 6, on]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Satellite Uplink KEYED" if on else "Satellite Uplink RELEASED"}
+            return {"type": "ack", "ok": False, "cmd": cmd, "error": "Unsupported Satellite command"}
 
         if cmd == "hf_prealign":
             freq = int(msg.get("freq") or 0)

@@ -796,7 +796,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
             }
         }
         Screen::Hf(h) => hf_lines(app, cx, h, d),
-        Screen::Sat(s) => sat_lines(app, &s, d),
+        Screen::Sat(s) => sat_lines(app, cx, &s, d),
         Screen::Rad950(s) => rad950_lines(app, s, d),
         Screen::Rfi(_) => {
             if let Some(h) = app.rfi_host() {
@@ -1364,14 +1364,16 @@ fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Desc) {
             if let Some(wl) = d.ln() {
                 let _ = ufmt::uwrite!(
                     wl,
-                    "wspr on=1 bcn={} hz={} dbm={} duty={} rows={} slot_ms={} tx_n={}",
+                    "wspr on=1 bcn={} hz={} dbm={} duty={} rows={} slot_ms={} tx_n={} drift={} mon={}",
                     h.wspr.beacon_on as u8,
                     h.wspr.tx_audio_hz,
                     h.wspr.tx_dbm,
                     h.wspr.duty.label(),
                     h.wspr.row_count,
                     (h.utc_sec % 120) * 1000 + h.utc_ms_in_sec as u32,
-                    h.wspr.tx_count
+                    h.wspr.tx_count,
+                    h.wspr_drift_mhpm,
+                    h.spk_monitor as u8
                 );
                 if let Some((cd, corr)) = h.ft8.cal_corr {
                     if cd == h.active_dial() {
@@ -1383,23 +1385,42 @@ fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Desc) {
                 }
             }
             if pid == "rad950.operate" || pid == "rad950.active" {
-                for i in 0..(h.wspr.row_count as usize).min(4) {
+                for i in 0..(h.wspr.row_count as usize).min(6) {
                     let r = &h.wspr.rows[i];
                     if let Some(wl) = d.ln() {
                         let cs = core::str::from_utf8(r.call_bytes()).unwrap_or("?");
                         let gs = core::str::from_utf8(&r.grid).unwrap_or("----");
                         let _ = ufmt::uwrite!(
                             wl,
-                            "wspr_row {} {} {} {}dBm {}dB {}Hz",
+                            "wspr_row {} {} {} {}dBm {}dB {}Hz drift={}",
                             i,
                             cs,
                             gs,
                             r.dbm,
                             r.snr_db,
-                            r.audio_dhz / 10
+                            r.audio_dhz / 10,
+                            r.drift_hz
                         );
                     }
                 }
+            }
+        }
+        if h.scatter_mode {
+            if let Some(sl) = d.ln() {
+                let sub = h.scatter_sub % 7;
+                let mut msg_b = [0u8; 32];
+                let msg_n = h.scatter_format_msg(&mut msg_b);
+                let _ = ufmt::uwrite!(
+                    sl,
+                    "scatter sub={} band_idx={} odd={} arm={} mon={} tx={} msg=",
+                    sub,
+                    h.scatter_dial_idx % (crate::rad950::SCATTER_DIALS.len() as u8),
+                    h.scatter_tx_odd as u8,
+                    h.scatter_tx_armed as u8,
+                    h.spk_monitor as u8,
+                    h.tx_in_flight as u8
+                );
+                q(sl, &msg_b[..msg_n]);
             }
         }
         if pid == "rad950.active" {
@@ -1515,45 +1536,40 @@ fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Desc) {
     }
 }
 
-fn sat_lines(app: &App, s: &screens::sat::SatScr, d: &mut Desc) {
-    use ferrite_core::sat::data::State;
-    let sh = screens::sat::shown_list(app, s);
-    if let Some(l) = d.ln() {
-        l.push(b"sat");
-        let st: &[u8] = match sh.state {
-            State::Ready => b"ready",
-            State::Busy => b"busy",
-            State::NoSats => b"no-sats",
-            State::NoPosition => b"no-position",
-            State::NoClock => b"no-clock",
-        };
-        kq(l, "state", st);
-        kn(l, "done", sh.done as u32);
-        kn(l, "all", sh.all as u32);
-        kn(l, "passes", sh.rows as u32);
-        kn(l, "alarm", app.sat.alarm_lead as u32);
-        kn(l, "picker", s.picker as u32);
-    }
-    // SAT-22: the satellite's options, as the options pages give theirs
-    if s.opt != 0 {
-        for (i, (name, _)) in screens::sat::OPT_ROWS.iter().enumerate() {
-            let mut v = Buf::<16>::new();
-            screens::sat::opt_value(app, s.sat, i as u8 + 1, &mut v);
-            row(d, i as u8 + 1, name.as_bytes(), v.as_bytes(), i as u8 + 1 == s.opt, false, false);
+#[inline(never)]
+fn sat_emit_passes(app: &App, d: &mut Desc, cur_p: Option<ferrite_core::sat::pass::Pass>) {
+    let now = app.sat_now().unwrap_or(0);
+    let alarm = app.sat_data().alarm();
+    for i in 0..8usize {
+        let Some(pp) = screens::sat::shown_all_nth(app, i) else { break };
+        let Some(so) = app.sat_data().sat(pp.sat) else { continue };
+        let pr = app.sat_data().prefs(pp.sat);
+        let lin = so.tp(pr.tp).or(so.tp(0)).is_some_and(|tp| tp.kind == ferrite_core::sat::Kind::Linear) as u8;
+        let sel = cur_p.is_some_and(|c| c.sat == pp.sat && c.aos.abs_diff(pp.aos) < 120) as u8;
+        let bell = if alarm.is_some_and(|a| a.sat == pp.sat && a.aos.abs_diff(pp.aos) < 120) { app.sat.alarm_lead } else { 0 };
+        if let Some(pl) = d.ln() {
+            let _ = uwrite!(pl, "sat_pass {} ", i);
+            q(pl, so.name());
+            let _ = uwrite!(
+                pl,
+                " up={} aos={} los={} max={} dur={} lin={} sel={} bell={}",
+                pp.up(now) as u8,
+                pp.aos,
+                pp.los(),
+                pp.max_el,
+                (pp.dur as u32 + 30) / 60,
+                lin,
+                sel,
+                bell
+            );
         }
-        row(d, 0, b"Full menu", b">", false, false, false);
-        return;
     }
-    if screens::sat::page_id(s) == "SatList" || screens::sat::page_id(s) == "SatAlarm" {
-        for i in sh.top as usize..(sh.top as usize + 11).min(sh.rows as usize) {
-            let (mut n, mut v) = (Buf::<16>::new(), Buf::<32>::new());
-            if screens::sat::row_text(app, s, i, &mut n, &mut v) {
-                row(d, i as u8 + 1, n.as_bytes(), v.as_bytes(), i == sh.sel as usize, false, false);
-            }
-        }
-        return;
-    }
-    let Some((p, sat, t, pr)) = app.sat_cur() else { return };
+}
+
+#[inline(never)]
+fn sat_emit_pass_detail<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) -> Option<ferrite_core::sat::pass::Pass> {
+    use ferrite_core::sat::look;
+    let (p, sat, t, pr) = app.sat_cur()?;
     let now = app.sat_now().unwrap_or(0);
     if let Some(l) = d.ln() {
         l.push(b"pass ");
@@ -1573,6 +1589,109 @@ fn sat_lines(app: &App, s: &screens::sat::SatScr, d: &mut Desc) {
         kn(l, "up_now", p.up(now) as u32);
         kn(l, "max", p.max_el as u32);
     }
+    let at = if p.up(now) || now > p.los() { now } else { p.aos };
+    let lk = app.sat_data().look(p.sat, at).unwrap_or_default();
+    let lk1 = app.sat_data().look(p.sat, at.saturating_add(1)).unwrap_or(lk);
+    let mut daz = lk1.az - lk.az;
+    if daz > 180.0 { daz -= 360.0; } else if daz < -180.0 { daz += 360.0; }
+    let az_i = ((lk.az + 0.5) as i32).rem_euclid(360);
+    let el_i = lk.el.max(-90.0).min(90.0) as i32;
+    let daz_10 = (daz * 10.0) as i32;
+    let mag_i = match app.sat_data().declination() {
+        Some(dc) => look::magnetic(lk.az, dc) as i32,
+        None => -1,
+    };
+    let (sun_a, sun_u) = match app.sat.here.map(|(a, o, h)| look::Observer::new(a, o, h).sun(at)).filter(|sp| sp.1 > 10.0) {
+        Some(sp) => {
+            let (ac, ud) = look::from_sun((lk.az, lk.el), sp);
+            (ac as i32, ud as i32)
+        }
+        None => (999, 999),
+    };
+    let (rssi, open) = match cx.live.mode {
+        ferrite_core::msg::ModeLive::Sat { rssi, open } => (rssi, open as u8),
+        _ => (-127, 0),
+    };
+    let lin = (t.kind == ferrite_core::sat::Kind::Linear) as u8;
+    let keyed = (app.radio.keyed == Some(crate::sat::SAT_SLOT)) as u8;
+    if let Some(l) = d.ln() {
+        let _ = uwrite!(
+            l,
+            "sat_look az={} el={} daz={} mag={} sun_a={} sun_u={} aos={} los={} now={} tmax={} rssi={} open={} lin={} ntp={} arm={}.{} keyed={}",
+            az_i, el_i, daz_10, mag_i, sun_a, sun_u, p.aos, p.los(), now, p.tmax, rssi, open, lin, sat.ntp, t.arm / 10, t.arm % 10, keyed
+        );
+    }
+    if let Some(l) = d.ln() {
+        l.push(b"sat_nom dn=");
+        mhz(l, t.down);
+        l.push(b" up=");
+        mhz(l, t.up);
+        l.push(b" tps=\"");
+        for i in 0..sat.ntp.min(5) {
+            if let Some(tp) = sat.tp(i) {
+                if i > 0 { l.push(b"|"); }
+                let _ = uwrite!(l, "{}:{}", i + 1, tp.kind.name());
+            }
+        }
+        l.push(b"\"");
+    }
+    if let Some(l) = d.ln() {
+        l.push(b"sat_arc \"");
+        let dur = (p.dur as u32).max(6);
+        for k in 0..7u32 {
+            let ts = p.aos + (dur * k) / 6;
+            let lp = app.sat_data().look(p.sat, ts).unwrap_or_default();
+            if k > 0 { l.push(b","); }
+            let _ = uwrite!(l, "{}:{}", ((lp.az + 0.5) as i32).rem_euclid(360), lp.el.max(0.0) as i32);
+        }
+        l.push(b"\"");
+    }
+    Some(p)
+}
+
+#[inline(never)]
+fn sat_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::sat::SatScr, d: &mut Desc) {
+    use ferrite_core::sat::data::State;
+    let sh = screens::sat::shown_list(app, s);
+    if let Some(l) = d.ln() {
+        l.push(b"sat");
+        let st: &[u8] = match sh.state {
+            State::Ready => b"ready",
+            State::Busy => b"busy",
+            State::NoSats => b"no-sats",
+            State::NoPosition => b"no-position",
+            State::NoClock => b"no-clock",
+        };
+        kq(l, "state", st);
+        kn(l, "done", sh.done as u32);
+        kn(l, "all", sh.all as u32);
+        kn(l, "passes", sh.rows as u32);
+        kn(l, "alarm", app.sat.alarm_lead as u32);
+        kn(l, "picker", s.picker as u32);
+        kn(l, "min_el", app.min_el() as u32);
+    }
+    // SAT-22: the satellite's options, as the options pages give theirs
+    if s.opt != 0 {
+        for (i, (name, _)) in screens::sat::OPT_ROWS.iter().enumerate() {
+            let mut v = Buf::<16>::new();
+            screens::sat::opt_value(app, s.sat, i as u8 + 1, &mut v);
+            row(d, i as u8 + 1, name.as_bytes(), v.as_bytes(), i as u8 + 1 == s.opt, false, false);
+        }
+        row(d, 0, b"Full menu", b">", false, false, false);
+        return;
+    }
+    if screens::sat::page_id(s) == "SatList" || screens::sat::page_id(s) == "SatAlarm" {
+        for i in sh.top as usize..(sh.top as usize + 11).min(sh.rows as usize) {
+            let (mut n, mut v) = (Buf::<16>::new(), Buf::<32>::new());
+            if screens::sat::row_text(app, s, i, &mut n, &mut v) {
+                row(d, i as u8 + 1, n.as_bytes(), v.as_bytes(), i == sh.sel as usize, false, false);
+            }
+        }
+        sat_emit_passes(app, d, None);
+        return;
+    }
+    let cur = sat_emit_pass_detail(app, cx, d);
+    sat_emit_passes(app, d, cur);
 }
 
 fn hf_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, h: screens::hf::Hf, d: &mut Desc) {
