@@ -484,16 +484,22 @@ while _sz <= _FFT_N:
     _FFT_TWIDDLES.append((_sz, _half, [complex(math.cos(_ang * k), math.sin(_ang * k)) for k in range(_half)]))
     _sz <<= 1
 _WF_INTERP = []
-_WF_BIN_LO = 150.0 * _FFT_N / 12_000.0     # 12.80 (150 Hz)
-_WF_BIN_SPAN = 2500.0 * _FFT_N / 12_000.0  # 213.3333 (150..2650 Hz)
+_WF_INTERP_4K = []
+_WF_BIN_LO = 150.0 * _FFT_N / 12_000.0      # 12.80 (150 Hz)
+_WF_BIN_SPAN = 2500.0 * _FFT_N / 12_000.0   # 213.3333 (150..2650 Hz)
+_WF_BIN_SPAN_4K = 4000.0 * _FFT_N / 12_000.0  # 341.3333 (150..4150 Hz, 4.0 kHz wide passband!)
 for _i in range(WF_BINS):
     _pos = _WF_BIN_LO + (_i / (WF_BINS - 1)) * _WF_BIN_SPAN
     _k0 = int(_pos)
     _WF_INTERP.append((_k0, min(_k0 + 1, _FFT_N // 2 - 1), _pos - _k0))
+    _pos4 = _WF_BIN_LO + (_i / (WF_BINS - 1)) * _WF_BIN_SPAN_4K
+    _k04 = int(_pos4)
+    _WF_INTERP_4K.append((_k04, min(_k04 + 1, _FFT_N // 2 - 1), _pos4 - _k04))
 
 
-def fft_radix2_mag_db(samples: list[int]) -> bytes:
-    """Precomputed 1024-point Hann-windowed radix-2 FFT -> 386-byte waterfall row (150–2650 Hz @ 12 kHz, marker=1)."""
+def fft_radix2_mag_db(samples: list[int], wide_4k: bool = False) -> bytes:
+    """Precomputed 1024-point Hann-windowed radix-2 FFT -> 386-byte waterfall row.
+    marker=1 -> 150–2650 Hz (standard SSB/FT8), marker=2 -> 150–4150 Hz (4.0 kHz wide CW/Skimmer)."""
     n = _FFT_N
     if len(samples) < n:
         samples = samples + [0] * (n - len(samples))
@@ -513,11 +519,12 @@ def fft_radix2_mag_db(samples: list[int]) -> bytes:
     norm = 1.0 / (n * 0.25)
     scale = 255.0 / 120.0
     log10 = math.log10
-    for i, (k0, k1, frac) in enumerate(_WF_INTERP):
+    interp = _WF_INTERP_4K if wide_4k else _WF_INTERP
+    for i, (k0, k1, frac) in enumerate(interp):
         mag = (abs(x[k0]) * (1.0 - frac) + abs(x[k1]) * frac) * norm
         val = int((20.0 * log10(mag if mag > 1e-6 else 1e-6) + 120.0) * scale + 0.5)
         out[i] = 0 if val < 0 else (255 if val > 255 else val)
-    return bytes([WATERFALL_FRAME_TYPE, 1]) + bytes(out)
+    return bytes([WATERFALL_FRAME_TYPE, 2 if wide_4k else 1]) + bytes(out)
 
 
 class PskReporterUploader:
@@ -756,6 +763,7 @@ class TelnetSkimmerServer:
         self.spotter_call = (spotter_call or "HIRAM").strip().upper()
         self.grid = ""
         self.current_freq_hz = 7_025_000
+        self.passband_khz = 4.0
         self.server: asyncio.AbstractServer | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.clients: dict[asyncio.StreamWriter, dict[str, Any]] = {}
@@ -893,7 +901,7 @@ class TelnetSkimmerServer:
                     await writer.drain()
                 elif cmd.startswith("SKIMMER/SETT"):
                     lo_khz = (self.current_freq_hz or 7_025_000) / 1000.0
-                    hi_khz = lo_khz + 2.5
+                    hi_khz = lo_khz + (self.passband_khz or 4.0)
                     # RBN Aggregator / VE3NEA CW Skimmer Server compatible settings response
                     writer.write(
                         f"SETT: vlAggressive CQ {lo_khz:.1f}-{hi_khz:.1f}\r\n".encode("ascii")
@@ -1106,6 +1114,7 @@ class RadioBackend:
         self.cal_cache: dict[str, Any] = {}
         self.cal_cache_at: float = 0.0
         self.pcm_accum: list[int] = []
+        self.wide_4k_wf: bool = False
         self.demo_mode = "SSB"
         self.demo_freq_hz = 28_400_000
         self.demo_t0 = time.monotonic()
@@ -1305,7 +1314,7 @@ class RadioBackend:
                 while len(self.pcm_accum) >= 1024:
                     blk = self.pcm_accum[:1024]
                     del self.pcm_accum[:512]
-                    wf_frames.append(fft_radix2_mag_db(blk))
+                    wf_frames.append(fft_radix2_mag_db(blk, wide_4k=self.wide_4k_wf))
         if ulaw_pkts:
             for pkt in ulaw_pkts:
                 if len(pkt) <= 4:
@@ -1319,7 +1328,7 @@ class RadioBackend:
                 while len(self.pcm_accum) >= 1024:
                     blk = self.pcm_accum[:1024]
                     del self.pcm_accum[:512]
-                    wf_frames.append(fft_radix2_mag_db(blk))
+                    wf_frames.append(fft_radix2_mag_db(blk, wide_4k=self.wide_4k_wf))
 
         # Coalesce audio samples into <= 960-sample (1922-byte) WS frames (stays well under 4096-byte relay limit)
         audio_frames: list[bytes] = []
@@ -1838,6 +1847,12 @@ class RadioBackend:
             "wwv_car": str(r9.get("wwv_car") or ""),
             "host_utc": int(time.time()),
         }
+        self.wide_4k_wf = bool(
+            (screen_id == "rtcw" and int((state.get("cw") or {}).get("bw_idx", 0)) >= 5)
+            or (screen_id == "rtssb" and int((state.get("ssb") or {}).get("bw", 0)) >= 5)
+        )
+        if self.spots.telnet is not None:
+            self.spots.telnet.passband_khz = 4.0 if self.wide_4k_wf else 2.5
         if state.get("call") and not self.spots.pskr.call:
             self.spots.set_identity(call=str(state["call"]))
         if state.get("grid") and not self.spots.pskr.grid:
