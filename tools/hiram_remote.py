@@ -26,6 +26,7 @@ Examples:
 
 from __future__ import annotations
 
+from collections import deque
 import argparse
 import asyncio
 import base64
@@ -36,6 +37,7 @@ import os
 import re
 import secrets
 import signal
+import socket
 import ssl
 import struct
 import sys
@@ -518,6 +520,527 @@ def fft_radix2_mag_db(samples: list[int]) -> bytes:
     return bytes([WATERFALL_FRAME_TYPE, 1]) + bytes(out)
 
 
+class PskReporterUploader:
+    """Standards-compliant PSKReporter IPFIX/UDP reporter (`report.pskreporter.info:4739`)."""
+
+    HOST = "report.pskreporter.info"
+    PORT = 4739
+    PEN = 30351  # Philip Gladstone / PSKReporter Private Enterprise Number
+    RX_TEMPLATE_ID = 0x9992
+    TX_TEMPLATE_ID = 0x9993
+    DEDUP_TTL_S = 300.0  # 5 min per (call, mode, band) etiquette
+
+    def __init__(self, call: str = "", grid: str = "", software: str = "Hiram Remote 1.0") -> None:
+        self.call = (call or "").strip().upper()
+        self.grid = (grid or "").strip().upper()
+        self.software = software
+        self.enabled = False
+        self.obs_id = secrets.randbits(32)
+        self.seq = 0
+        self.tx_packets = 0
+        self.last_desc_ts = 0.0
+        self.sent_count = 0
+        self.last_sent_ts = 0
+        self.last_err = ""
+        self.lock = threading.Lock()
+        self.queue: list[dict[str, Any]] = []
+        self.dedup: dict[tuple[str, str, int], float] = {}
+
+    @staticmethod
+    def _vstr(text: str) -> bytes:
+        b = text.encode("utf-8", errors="ignore")[:254]
+        return bytes([len(b)]) + b
+
+    @staticmethod
+    def _pad4(data: bytes) -> bytes:
+        rem = len(data) & 3
+        return data if rem == 0 else data + b"\x00" * (4 - rem)
+
+    def _build_rx_descriptor(self) -> bytes:
+        body = struct.pack("!HHH", self.RX_TEMPLATE_ID, 3, 0)
+        body += struct.pack("!HHI", 0x8002, 0xFFFF, self.PEN)  # receiverCallsign
+        body += struct.pack("!HHI", 0x8004, 0xFFFF, self.PEN)  # receiverLocator
+        body += struct.pack("!HHI", 0x8008, 0xFFFF, self.PEN)  # decodingSoftware
+        body = self._pad4(body)
+        return struct.pack("!HH", 0x0003, 4 + len(body)) + body
+
+    def _build_tx_descriptor(self) -> bytes:
+        body = struct.pack("!HH", self.TX_TEMPLATE_ID, 7)
+        body += struct.pack("!HHI", 0x8001, 0xFFFF, self.PEN)  # senderCallsign
+        body += struct.pack("!HHI", 0x8005, 4, self.PEN)       # frequency (Hz u32)
+        body += struct.pack("!HHI", 0x8006, 1, self.PEN)       # sNR (dB i8)
+        body += struct.pack("!HHI", 0x800A, 0xFFFF, self.PEN)  # mode
+        body += struct.pack("!HHI", 0x8003, 0xFFFF, self.PEN)  # senderLocator
+        body += struct.pack("!HHI", 0x800B, 1, self.PEN)       # informationSource (1=auto)
+        body += struct.pack("!HH", 0x0096, 4)                  # flowStartSeconds (IANA)
+        body = self._pad4(body)
+        return struct.pack("!HH", 0x0002, 4 + len(body)) + body
+
+    def _build_rx_data(self) -> bytes:
+        body = self._vstr(self.call) + self._vstr(self.grid) + self._vstr(self.software)
+        body = self._pad4(body)
+        return struct.pack("!HH", self.RX_TEMPLATE_ID, 4 + len(body)) + body
+
+    def _encode_spot_rec(self, sp: dict[str, Any]) -> bytes:
+        call = str(sp.get("call") or "").strip().upper()[:16]
+        freq = max(0, min(0xFFFFFFFF, int(sp.get("freq_hz") or 0)))
+        snr = max(-128, min(127, int(round(float(sp.get("snr") or 0)))))
+        mode = str(sp.get("mode") or "FT8").strip().upper()[:12]
+        grid = str(sp.get("grid") or "").strip().upper()[:6]
+        ts = int(sp.get("ts") or time.time())
+        return (
+            self._vstr(call)
+            + struct.pack("!Ib", freq, snr)
+            + self._vstr(mode)
+            + self._vstr(grid)
+            + struct.pack("!BI", 1, ts)
+        )
+
+    def build_datagram(self, spots: list[dict[str, Any]], include_descriptors: bool = True) -> bytes:
+        payload = bytearray()
+        if include_descriptors:
+            payload += self._build_rx_descriptor()
+            payload += self._build_tx_descriptor()
+        payload += self._build_rx_data()
+        if spots:
+            tx_body = bytearray()
+            for sp in spots:
+                tx_body += self._encode_spot_rec(sp)
+            tx_padded = self._pad4(bytes(tx_body))
+            payload += struct.pack("!HH", self.TX_TEMPLATE_ID, 4 + len(tx_padded)) + tx_padded
+        total_len = 16 + len(payload)
+        hdr = struct.pack("!HHIII", 0x000A, total_len, int(time.time()), self.seq & 0xFFFFFFFF, self.obs_id)
+        return hdr + bytes(payload)
+
+    def enqueue(self, sp: dict[str, Any]) -> bool:
+        if not self.enabled or not self.call or not self.grid:
+            return False
+        call = str(sp.get("call") or "").strip().upper()
+        freq_hz = int(sp.get("freq_hz") or 0)
+        mode = str(sp.get("mode") or "").strip().upper()
+        if not call or len(call) < 3 or freq_hz < 100_000 or not mode:
+            return False
+        now = time.monotonic()
+        band_mhz = freq_hz // 500_000
+        key = (call, mode, band_mhz)
+        with self.lock:
+            # Prune stale dedup entries periodically
+            if len(self.dedup) > 512:
+                self.dedup = {k: t for k, t in self.dedup.items() if now - t < self.DEDUP_TTL_S}
+            prev = self.dedup.get(key)
+            if prev is not None and (now - prev) < self.DEDUP_TTL_S:
+                return False
+            self.dedup[key] = now
+            self.queue.append(sp)
+            return True
+
+    def flush(self, force_all: bool = False) -> int:
+        if not self.enabled or not self.call or not self.grid:
+            return 0
+        with self.lock:
+            if not self.queue:
+                return 0
+            batch = self.queue[:]
+            self.queue.clear()
+        sent_total = 0
+        try:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            try:
+                sock.settimeout(4.0)
+                idx = 0
+                while idx < len(batch):
+                    chunk = batch[idx : idx + 20]
+                    idx += 20
+                    now = time.monotonic()
+                    need_desc = self.tx_packets < 3 or (now - self.last_desc_ts) >= 900.0
+                    pkt = self.build_datagram(chunk, include_descriptors=need_desc)
+                    sock.sendto(pkt, (self.HOST, self.PORT))
+                    self.seq = (self.seq + len(chunk)) & 0xFFFFFFFF
+                    self.tx_packets += 1
+                    if need_desc:
+                        self.last_desc_ts = now
+                    sent_total += len(chunk)
+            finally:
+                sock.close()
+            with self.lock:
+                self.sent_count += sent_total
+                self.last_sent_ts = int(time.time())
+                self.last_err = ""
+        except Exception as exc:
+            with self.lock:
+                self.last_err = str(exc)[:80]
+                # Requeue up to 100 spots so transient DNS/net hiccups recover cleanly
+                self.queue = (batch + self.queue)[-100:]
+            return 0
+        return sent_total
+
+
+class WsprNetUploader:
+    """Async HTTP reporter to `https://wsprnet.org/post` for decoded WSPR-2 spots."""
+
+    URL = "https://wsprnet.org/post"
+
+    def __init__(self, call: str = "", grid: str = "") -> None:
+        self.call = (call or "").strip().upper()
+        self.grid = (grid or "").strip().upper()
+        self.enabled = False
+        self.sent_count = 0
+        self.last_sent_ts = 0
+        self.last_err = ""
+        self.lock = threading.Lock()
+        self.dedup: dict[tuple[str, str, int, int], float] = {}
+
+    def submit(self, sp: dict[str, Any]) -> bool:
+        if not self.enabled or not self.call or not self.grid:
+            return False
+        tcall = str(sp.get("call") or "").strip().upper()
+        tgrid = str(sp.get("grid") or "").strip().upper()[:4]
+        freq_hz = int(sp.get("freq_hz") or 0)
+        dial_hz = int(sp.get("dial_hz") or (freq_hz - 1500))
+        if not tcall or len(tcall) < 3 or not tgrid or freq_hz < 100_000:
+            return False
+        ts = int(sp.get("ts") or time.time())
+        slot_2m = ts // 120
+        key = (tcall, tgrid, freq_hz // 500_000, slot_2m)
+        now = time.monotonic()
+        with self.lock:
+            if len(self.dedup) > 512:
+                self.dedup = {k: t for k, t in self.dedup.items() if now - t < 600.0}
+            if key in self.dedup:
+                return False
+            self.dedup[key] = now
+
+        gmt = time.gmtime(ts)
+        params = urllib.parse.urlencode({
+            "function": "wspr",
+            "rcall": self.call,
+            "rgrid": self.grid[:6],
+            "rqrg": f"{dial_hz / 1e6:.6f}",
+            "date": time.strftime("%y%m%d", gmt),
+            "time": time.strftime("%H%M", gmt),
+            "sig": str(int(round(float(sp.get("snr") or -20)))),
+            "dt": f"{float(sp.get('dt') or 0.0):.1f}",
+            "drift": str(int(round(float(sp.get("drift") or 0)))),
+            "tqrg": f"{freq_hz / 1e6:.6f}",
+            "tcall": tcall,
+            "tgrid": tgrid,
+            "dbm": str(int(sp.get("dbm") if sp.get("dbm") is not None else 37)),
+            "version": "Hiram1.0",
+            "mode": "2",
+        })
+        url = f"{self.URL}?{params}"
+
+        def _send() -> None:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "HiramRemote/1.0"})
+                with urllib.request.urlopen(req, timeout=8.0) as resp:
+                    resp.read(256)
+                with self.lock:
+                    self.sent_count += 1
+                    self.last_sent_ts = int(time.time())
+                    self.last_err = ""
+            except Exception as exc:
+                with self.lock:
+                    self.last_err = str(exc)[:80]
+
+        threading.Thread(target=_send, daemon=True).start()
+        return True
+
+
+class TelnetSkimmerServer:
+    """Private RBN/AR-Cluster compatible Telnet DX spot server for N1MM+, RumLogNG, MacLoggerDX, etc."""
+
+    def __init__(self, host: str, port: int, spotter_call: str = "HIRAM") -> None:
+        self.host = host
+        self.port = int(port)
+        self.spotter_call = (spotter_call or "HIRAM").strip().upper()
+        self.server: asyncio.AbstractServer | None = None
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.clients: dict[asyncio.StreamWriter, dict[str, Any]] = {}
+        self.history: deque[tuple[str, str]] = deque(maxlen=80)  # (mode, formatted_line)
+        self.dedup: dict[tuple[str, str, int], float] = {}
+        self.spots_emitted = 0
+
+    def format_dx_line(self, sp: dict[str, Any]) -> str:
+        spotter = f"{(self.spotter_call or 'HIRAM')[:9]}-#:"
+        freq_khz = float(sp.get("freq_hz") or 0) / 1000.0
+        call = str(sp.get("call") or "?").strip().upper()[:13]
+        mode = str(sp.get("mode") or "CW").strip().upper()[:6]
+        snr = int(round(float(sp.get("snr") or 0)))
+        wpm = int(sp.get("wpm") or 0)
+        comment = str(sp.get("comment") or "").strip().upper()
+        ts = int(sp.get("ts") or time.time())
+        utc = time.strftime("%H%M", time.gmtime(ts))
+        if mode == "CW":
+            info = f"CW    {snr:3d} dB  {wpm or 20:2d} WPM  {comment or 'CQ'}"
+        elif mode == "RTTY":
+            info = f"RTTY  {snr:3d} dB  45 BPS  {comment or 'CQ'}"
+        else:
+            extra = f" {comment}" if comment else (f" {sp.get('grid')}" if sp.get("grid") else "")
+            info = f"{mode:<5s} {snr:3d} dB{extra}"
+        return f"DX de {spotter:<11s} {freq_khz:8.1f}  {call:<14s} {info:<29s} {utc}Z"
+
+    async def start(self) -> None:
+        if self.port <= 0:
+            return
+        self.loop = asyncio.get_running_loop()
+        self.server = await asyncio.start_server(self._handle_client, self.host, self.port)
+
+    async def stop(self) -> None:
+        for w in list(self.clients.keys()):
+            try:
+                w.close()
+            except Exception:
+                pass
+        self.clients.clear()
+        if self.server is not None:
+            self.server.close()
+            try:
+                await self.server.wait_closed()
+            except Exception:
+                pass
+            self.server = None
+
+    def publish_threadsafe(self, sp: dict[str, Any]) -> bool:
+        call = str(sp.get("call") or "").strip().upper()
+        mode = str(sp.get("mode") or "CW").strip().upper()
+        freq_hz = int(sp.get("freq_hz") or 0)
+        if not call or freq_hz < 100_000:
+            return False
+        now = time.monotonic()
+        key = (call, mode, freq_hz // 1000)
+        if len(self.dedup) > 512:
+            self.dedup = {k: t for k, t in self.dedup.items() if now - t < 180.0}
+        prev = self.dedup.get(key)
+        if prev is not None and (now - prev) < 180.0:
+            return False
+        self.dedup[key] = now
+        line = self.format_dx_line(sp)
+        self.history.append((mode, line))
+        self.spots_emitted += 1
+        if self.loop is not None and self.clients:
+            self.loop.call_soon_threadsafe(self._broadcast_line, mode, line)
+        return True
+
+    def _broadcast_line(self, mode: str, line: str) -> None:
+        payload = (line + "\r\n").encode("ascii", errors="replace")
+        dead: list[asyncio.StreamWriter] = []
+        for w, meta in list(self.clients.items()):
+            flt = meta.get("mode", "ALL")
+            if flt != "ALL" and flt != mode:
+                continue
+            try:
+                w.write(payload)
+            except Exception:
+                dead.append(w)
+        for w in dead:
+            self.clients.pop(w, None)
+
+    async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        peer = writer.get_extra_info("peername")
+        try:
+            writer.write(
+                f"Hiram Private Skimmer Cluster ({self.spotter_call or 'HIRAM'}-#)\r\n"
+                f"Please enter your call: ".encode("ascii")
+            )
+            await writer.drain()
+            raw = await asyncio.wait_for(reader.readline(), timeout=30.0)
+            if not raw:
+                return
+            user_call = raw.decode("ascii", errors="ignore").strip().upper()[:16] or "GUEST"
+            self.clients[writer] = {"call": user_call, "mode": "ALL", "peer": peer}
+            writer.write(
+                f"Hello {user_call}, connected to Hiram Skimmer ({self.spotter_call or 'HIRAM'}-#).\r\n"
+                f"Commands: SH/DX [n], SET/MODE ALL|CW|RTTY|FT8|FT4|JS8|WSPR, HELP, BYE\r\n"
+                f"{user_call} de {self.spotter_call or 'HIRAM'}-# >\r\n".encode("ascii")
+            )
+            # Replay recent spots immediately
+            for _m, ln in list(self.history)[-10:]:
+                writer.write((ln + "\r\n").encode("ascii", errors="replace"))
+            await writer.drain()
+
+            while True:
+                line_b = await reader.readline()
+                if not line_b:
+                    break
+                cmd = line_b.decode("ascii", errors="ignore").strip().upper()
+                if not cmd:
+                    continue
+                if cmd in ("BYE", "QUIT", "EXIT", "Q"):
+                    writer.write(b"73!\r\n")
+                    await writer.drain()
+                    break
+                if cmd.startswith("SH/DX") or cmd.startswith("SHOW/DX"):
+                    parts = cmd.split()
+                    n = 15
+                    if len(parts) > 1 and parts[1].isdigit():
+                        n = max(1, min(50, int(parts[1])))
+                    flt = self.clients[writer]["mode"]
+                    rows = [ln for m, ln in self.history if flt == "ALL" or m == flt][-n:]
+                    if not rows:
+                        writer.write(b"No spots cached yet.\r\n")
+                    else:
+                        for ln in rows:
+                            writer.write((ln + "\r\n").encode("ascii", errors="replace"))
+                    await writer.drain()
+                elif cmd.startswith("SET/MODE"):
+                    parts = cmd.split()
+                    m = parts[1] if len(parts) > 1 else "ALL"
+                    self.clients[writer]["mode"] = m
+                    writer.write(f"Mode filter set to {m}\r\n".encode("ascii"))
+                    await writer.drain()
+                elif cmd in ("HELP", "?"):
+                    writer.write(
+                        b"Commands:\r\n"
+                        b"  SH/DX [n]          Show last n spots\r\n"
+                        b"  SET/MODE <MODE>    Filter ALL, CW, RTTY, FT8, FT4, JS8, WSPR, JT4, MSK144\r\n"
+                        b"  BYE                Disconnect\r\n"
+                    )
+                    await writer.drain()
+                else:
+                    writer.write(f"Unknown command: {cmd} (type HELP)\r\n".encode("ascii"))
+                    await writer.drain()
+        except Exception:
+            pass
+        finally:
+            self.clients.pop(writer, None)
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+
+class SpotHub:
+    """Unified spot router feeding PSKReporter (UDP/IPFIX), WSPRnet (HTTP), and local Telnet cluster."""
+
+    CALL_RE = re.compile(r"\b([A-Z0-9]{1,2}\d[A-Z]{1,4}(?:/[A-Z0-9]{1,4})?)\b")
+    GRID_RE = re.compile(r"\b([A-R]{2}\d{2}(?:[A-X]{2})?)\b")
+
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.pskr = PskReporterUploader(call=args.call or "", grid=args.grid or "")
+        self.pskr.enabled = bool(getattr(args, "pskr", False))
+        self.wsprnet = WsprNetUploader(call=args.call or "", grid=args.grid or "")
+        self.wsprnet.enabled = bool(getattr(args, "wsprnet", False))
+        tport = int(getattr(args, "telnet_port", 0) or 0)
+        thost = str(getattr(args, "telnet_host", "0.0.0.0") or "0.0.0.0")
+        self.telnet = TelnetSkimmerServer(thost, tport, spotter_call=args.call or "HIRAM") if tport > 0 else None
+        self.recent_mcu_seen: set[str] = set()
+
+    def set_identity(self, call: str = "", grid: str = "") -> None:
+        if call:
+            c = call.strip().upper()[:16]
+            self.pskr.call = c
+            self.wsprnet.call = c
+            if self.telnet is not None:
+                self.telnet.spotter_call = c
+        if grid:
+            g = grid.strip().upper()[:6]
+            self.pskr.grid = g
+            self.wsprnet.grid = g
+
+    def configure(self, pskr_enabled: bool | None = None, wsprnet_enabled: bool | None = None, call: str = "", grid: str = "") -> None:
+        self.set_identity(call=call, grid=grid)
+        if pskr_enabled is not None:
+            self.pskr.enabled = bool(pskr_enabled)
+        if wsprnet_enabled is not None:
+            self.wsprnet.enabled = bool(wsprnet_enabled)
+
+    def submit_spot(self, sp: dict[str, Any]) -> dict[str, bool]:
+        mode = str(sp.get("mode") or "FT8").strip().upper()
+        pskr_ok = self.pskr.enqueue(sp)
+        wspr_ok = self.wsprnet.submit(sp) if mode == "WSPR" else False
+        tel_ok = self.telnet.publish_threadsafe(sp) if self.telnet is not None else False
+        return {"pskr": pskr_ok, "wsprnet": wspr_ok, "telnet": tel_ok}
+
+    def ingest_mcu_state(self, state: dict[str, Any]) -> None:
+        """Auto-extract spots from MCU ft8_rows and wspr_rows so spotting works even headless."""
+        if not (self.pskr.enabled or self.wsprnet.enabled or self.telnet is not None):
+            return
+        dial_hz = int(state.get("freq_hz") or 0)
+        if dial_hz < 100_000:
+            return
+        mode_str = str(state.get("mode") or "").upper()
+        for r in state.get("ft8_rows") or []:
+            text = str(r.get("text") or "").strip().upper()
+            hz = int(r.get("hz") or 0)
+            snr = int(r.get("snr") or 0)
+            sig = f"F:{dial_hz}:{hz}:{text}"
+            if not text or sig in self.recent_mcu_seen:
+                continue
+            self.recent_mcu_seen.add(sig)
+            if len(self.recent_mcu_seen) > 400:
+                self.recent_mcu_seen.clear()
+            parts = text.split()
+            call = ""
+            grid = ""
+            if len(parts) >= 2 and parts[0] == "CQ":
+                idx = 2 if (len(parts) >= 3 and len(parts[1]) <= 4 and parts[1].isalpha()) else 1
+                if idx < len(parts):
+                    call = parts[idx]
+                if idx + 1 < len(parts) and self.GRID_RE.fullmatch(parts[idx + 1]):
+                    grid = parts[idx + 1]
+            elif len(parts) >= 2:
+                call = parts[1]
+                if len(parts) >= 3 and self.GRID_RE.fullmatch(parts[2]):
+                    grid = parts[2]
+            if call and not call.startswith("<") and self.CALL_RE.fullmatch(call):
+                m_name = "JS8" if "JS8" in mode_str else "FT8"
+                self.submit_spot({
+                    "call": call,
+                    "grid": grid,
+                    "freq_hz": dial_hz + hz,
+                    "dial_hz": dial_hz,
+                    "snr": snr,
+                    "mode": m_name,
+                    "ts": int(time.time()),
+                })
+        for r in state.get("wspr_rows") or []:
+            call = str(r.get("call") or "").strip().upper()
+            grid = str(r.get("grid") or "").strip().upper()
+            hz = int(r.get("hz") or 1500)
+            snr = int(r.get("snr") or -20)
+            dbm = int(r.get("dbm") or 37)
+            sig = f"W:{dial_hz}:{hz}:{call}:{grid}:{int(time.time()) // 120}"
+            if not call or sig in self.recent_mcu_seen:
+                continue
+            self.recent_mcu_seen.add(sig)
+            self.submit_spot({
+                "call": call,
+                "grid": grid,
+                "freq_hz": dial_hz + hz,
+                "dial_hz": dial_hz,
+                "snr": snr,
+                "dbm": dbm,
+                "mode": "WSPR",
+                "ts": int(time.time()),
+            })
+
+    def status_dict(self) -> dict[str, Any]:
+        with self.pskr.lock:
+            pskr_q = len(self.pskr.queue)
+            pskr_sent = self.pskr.sent_count
+            pskr_ts = self.pskr.last_sent_ts
+            pskr_err = self.pskr.last_err
+        with self.wsprnet.lock:
+            wn_sent = self.wsprnet.sent_count
+            wn_err = self.wsprnet.last_err
+        return {
+            "call": self.pskr.call,
+            "grid": self.pskr.grid,
+            "pskr_enabled": self.pskr.enabled,
+            "pskr_sent": pskr_sent,
+            "pskr_queued": pskr_q,
+            "pskr_last_ts": pskr_ts,
+            "pskr_err": pskr_err,
+            "wsprnet_enabled": self.wsprnet.enabled,
+            "wsprnet_sent": wn_sent,
+            "wsprnet_err": wn_err,
+            "telnet_port": self.telnet.port if self.telnet is not None else 0,
+            "telnet_clients": len(self.telnet.clients) if self.telnet is not None else 0,
+            "telnet_spots": self.telnet.spots_emitted if self.telnet is not None else 0,
+        }
+
+
 class RadioBackend:
     """Thread-safe wrapper around Ferrite Link (`tools/ferrite_link.py`) or offline `--demo` mode."""
 
@@ -566,6 +1089,7 @@ class RadioBackend:
         self.demo_freq_hz = 28_400_000
         self.demo_t0 = time.monotonic()
         self.demo_wspr_drift = 0
+        self.spots = SpotHub(args)
 
     def connect(self) -> None:
         if self.demo:
@@ -584,6 +1108,8 @@ class RadioBackend:
                     self.radio_call = str(info["callsign"])
             except Exception:
                 pass
+        if self.radio_call and not self.spots.pskr.call:
+            self.spots.set_identity(call=self.radio_call)
         if self.args.audio and getattr(self.link.p, "ser", None) is not None:
             try:
                 self.link.ok(fl.BAUD, struct.pack("<I", 230_400))
@@ -1291,6 +1817,12 @@ class RadioBackend:
             "wwv_car": str(r9.get("wwv_car") or ""),
             "host_utc": int(time.time()),
         }
+        if state.get("call") and not self.spots.pskr.call:
+            self.spots.set_identity(call=str(state["call"]))
+        if state.get("grid") and not self.spots.pskr.grid:
+            self.spots.set_identity(grid=str(state["grid"]))
+        self.spots.ingest_mcu_state(state)
+        state["spotting"] = self.spots.status_dict()
         state["ui_lines"] = raw_lines[:18]
         if toast:
             state["toast"] = toast
@@ -2626,6 +3158,43 @@ class RadioBackend:
                 "message": f"TX {mode_name.upper()} @ {freq / 1e6:.6f} MHz ({'Flea 0V' if flea else f'Pwr {power}'})",
             }
 
+        if cmd == "spot_config":
+            pskr_en = msg.get("pskr_enabled")
+            wn_en = msg.get("wsprnet_enabled")
+            call = str(msg.get("call") or "").strip().upper()
+            grid = str(msg.get("grid") or "").strip().upper()
+            self.spots.configure(
+                pskr_enabled=None if pskr_en is None else bool(pskr_en),
+                wsprnet_enabled=None if wn_en is None else bool(wn_en),
+                call=call,
+                grid=grid,
+            )
+            return {"type": "ack", "ok": True, "cmd": cmd, "spotting": self.spots.status_dict()}
+
+        if cmd == "spot_submit":
+            items = msg.get("spots")
+            if not isinstance(items, list):
+                items = [msg] if msg.get("call") else []
+            pskr_n = 0
+            wn_n = 0
+            tel_n = 0
+            for sp in items[:40]:
+                if not isinstance(sp, dict):
+                    continue
+                res = self.spots.submit_spot(sp)
+                if res["pskr"]:
+                    pskr_n += 1
+                if res["wsprnet"]:
+                    wn_n += 1
+                if res["telnet"]:
+                    tel_n += 1
+            return {
+                "type": "ack",
+                "ok": True,
+                "cmd": cmd,
+                "accepted": {"pskr": pskr_n, "wsprnet": wn_n, "telnet": tel_n},
+            }
+
         return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unhandled command: {cmd}"}
 
 
@@ -2645,6 +3214,8 @@ async def run_bridge(args: argparse.Namespace) -> None:
     backend = RadioBackend(args)
     backend.session_id = session_id
     backend.connect()
+    if backend.spots.telnet is not None:
+        await backend.spots.telnet.start()
 
     tx_policy = "TX ARMED (RF LIVE)" if backend.allow_tx else ("FLEA 0V ONLY (DAC2=0V)" if backend.flea_only else "RX-ONLY")
     print("=" * 68)
@@ -2654,6 +3225,10 @@ async def run_bridge(args: argparse.Namespace) -> None:
     print(f"  PIN       : {pin}")
     print(f"  Station   : {backend.station_name} ({backend.port_desc})")
     print(f"  TX Policy : {tx_policy}")
+    if backend.spots.telnet is not None:
+        print(f"  Telnet DX : telnet://{backend.spots.telnet.host}:{backend.spots.telnet.port} ({backend.spots.telnet.spotter_call or 'HIRAM'}-#)")
+    if backend.spots.pskr.enabled or backend.spots.wsprnet.enabled:
+        print(f"  Spotting  : PSKReporter={'ON' if backend.spots.pskr.enabled else 'off'}  WSPRnet={'ON' if backend.spots.wsprnet.enabled else 'off'}")
     print("=" * 68)
     sys.stdout.flush()
 
@@ -2724,6 +3299,8 @@ async def run_bridge(args: argparse.Namespace) -> None:
                         await asyncio.sleep(20)
                         try:
                             await ws.send_text(json.dumps({"type": "ping"}))
+                            if backend.spots.pskr.enabled:
+                                await asyncio.to_thread(backend.spots.pskr.flush)
                         except Exception:
                             stop_evt.set()
                             break
@@ -2780,6 +3357,8 @@ async def run_bridge(args: argparse.Namespace) -> None:
             await asyncio.sleep(backoff)
             backoff = min(15.0, backoff * 1.5)
     finally:
+        if backend.spots.telnet is not None:
+            await backend.spots.telnet.stop()
         backend.close()
 
 
@@ -2798,6 +3377,10 @@ def main() -> None:
     ap.add_argument("--allow-tx", action="store_true", help="(Default) Allow remote RF transmission (requires antenna or 50-ohm dummy load)")
     ap.add_argument("--audio", action="store_true", help="Enable USB receive audio streaming when requested by browser")
     ap.add_argument("--poll-interval", type=float, default=0.75, help="Radio UI poll interval in seconds (default: 0.75)")
+    ap.add_argument("--pskr", action="store_true", help="Enable PSKReporter (UDP/IPFIX) spot submission on startup")
+    ap.add_argument("--wsprnet", action="store_true", help="Enable WSPRnet HTTP spot submission on startup")
+    ap.add_argument("--telnet-port", type=int, default=0, help="Start private RBN/DX-Cluster Telnet server on TCP PORT (e.g. 7300)")
+    ap.add_argument("--telnet-host", default="0.0.0.0", help="Bind address for private Telnet server (default: 0.0.0.0)")
     ap.add_argument("--demo", action="store_true", help="Run in simulated offline demo mode without a physical radio")
     args = ap.parse_args()
 
