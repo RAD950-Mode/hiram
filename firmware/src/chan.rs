@@ -68,7 +68,7 @@ pub static RTCW_KEYER_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// - bits 0..8: `wpm` (`5..=45`)
 /// - bits 8..12: `mode` (`0=Straight, 1=IambicA, 2=IambicB, 3=Ultimatic, 4=Bug`)
 /// - bit 12: `practice`, bit 13: `reverse_paddles`
-/// - bits 14..16: `paddle_src` (`0=Auto, 1=SideButtons, 2=K1Jack, 3=Serial`)
+/// - bits 14..16: `paddle_src` (`0=Auto, 1=SideButtons, 2=AccPort, 3=Serial`)
 /// - bit 16: `cat_usb`, bit 17: `tx_ok`
 /// - bits 18..22: `sidetone_vol` (`0..=11`)
 /// - bits 22..32: `pitch_hz` (`400..=900`)

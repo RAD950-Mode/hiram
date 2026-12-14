@@ -220,7 +220,7 @@ fn cw_keyer_tick(active: bool) {
     let paddle_src = match (cfg >> 14) & 0x03 {
         0 => PaddleSource::Auto,
         1 => PaddleSource::SideButtons,
-        2 => PaddleSource::K1Jack,
+        2 => PaddleSource::AccPort,
         _ => PaddleSource::Serial,
     };
     let cat_usb = ((cfg >> 16) & 1) != 0;
@@ -253,11 +253,11 @@ fn cw_keyer_tick(active: bool) {
 
     // Poll physical paddle pins directly at 1 kHz (active-low):
     // PF1 (`PE5` = KEY_DIRECT0) = Dit, PF2 (`PA12` = KEY_DIRECT1) = Dah,
-    // K1 jack: `PE6` (KEY_SIDE2) = Dit, `PC11` (UART4 RX) = Dah (in K1Jack when USB CAT is off).
+    // Side pogo-pin accessory port: `PE6` (KEY_SIDE2) = Dit, `PC11` (UART4 RX) = Dah (in AccPort when USB CAT is off).
     let btn_dit = !KEY_DIRECT0.read();
     let btn_dah = !KEY_DIRECT1.read();
-    let k1_dit = !KEY_SIDE2.read();
-    let k1_dah = if paddle_src == PaddleSource::K1Jack && !cat_usb {
+    let acc_dit = !KEY_SIDE2.read();
+    let acc_dah = if paddle_src == PaddleSource::AccPort && !cat_usb {
         !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 11).read()
     } else {
         false
@@ -267,8 +267,8 @@ fn cw_keyer_tick(active: bool) {
     let bt_dah = (bt & 2) != 0;
     let ser_dit = (bt & 4) != 0;
     let ser_dah = (bt & 8) != 0;
-    let ext_dit = if paddle_src == PaddleSource::Serial { ser_dit } else { k1_dit };
-    let ext_dah = if paddle_src == PaddleSource::Serial { ser_dah } else { k1_dah };
+    let ext_dit = if paddle_src == PaddleSource::Serial { ser_dit } else { acc_dit };
+    let ext_dah = if paddle_src == PaddleSource::Serial { ser_dah } else { acc_dah };
 
     let paddle = match paddle_src {
         PaddleSource::Auto => PaddleInput {
@@ -276,7 +276,7 @@ fn cw_keyer_tick(active: bool) {
             dah: btn_dah || ext_dah || bt_dah,
         },
         PaddleSource::SideButtons => PaddleInput { dit: btn_dit, dah: btn_dah },
-        PaddleSource::K1Jack => PaddleInput { dit: ext_dit, dah: ext_dah },
+        PaddleSource::AccPort => PaddleInput { dit: ext_dit, dah: ext_dah },
         PaddleSource::Serial => PaddleInput {
             dit: ext_dit || bt_dit,
             dah: ext_dah || bt_dah,

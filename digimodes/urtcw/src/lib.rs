@@ -5,7 +5,7 @@
 //! - [`keyer`]: Iambic Mode B / Mode A / Ultimatic / Straight / Bug keyer with semi-break-in & macros
 //! - [`decoder`]: `24 kHz` integer Goertzel CW decoder + zero-beat tuning indicator (~160 B RAM)
 //! - [`bands`]: Calibrated RT-950 Pro HF CW bands (17m, 15m, 12m, 10m), VFO, RIT, and SI4732 USB dial math
-//! - [`protocol`]: Paddle source config (PF1/PF2 side buttons, passive K1 jack, or 1-byte serial bridge)
+//! - [`protocol`]: Paddle source config (PF1/PF2 side buttons, passive side pogo-pin accessory port, or 1-byte serial bridge)
 
 #![cfg_attr(not(any(feature = "std", test)), no_std)]
 

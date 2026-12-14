@@ -5,7 +5,7 @@
 **Locked-In Rev A Requirements:**
 - **RX-Only:** Zero transmit path, zero mechanical T/R relay, minimum noise and maximum simplicity.
 - **High-Z Active Short-Whip Input (Hi-Z / DXE Style) + 50 Ω Coax Bypass:** Onboard **TI `OPA810` JFET-input voltage-probe buffer** (`1 MΩ || <4 pF`, 140 MHz BW, 9 V headroom) switchable to a standard 50 Ω coax input — lets each node connect straight to a **1.5–4 m vertical whip + 2–4 short ground radials** with zero capacitive-divider loss and near-zero mutual coupling between array elements.
-- **Onboard Wi-Fi HaLow + BLE:** **Quectel `FGH100M-H` (Morse Micro `MM6108`, 902–928 MHz)** soldered *directly onto the main PCB* alongside **`ESP32-S3-WROOM-1-N16R8`** (built-in BLE 5.0 + 2.4 GHz Wi-Fi). No stacked daughterboards, no external bridge, no K-plug cables.
+- **Onboard Wi-Fi HaLow + BLE:** **Quectel `FGH100M-H` (Morse Micro `MM6108`, 902–928 MHz)** soldered *directly onto the main PCB* alongside **`ESP32-S3-WROOM-1-N16R8`** (built-in BLE 5.0 + 2.4 GHz Wi-Fi). No stacked daughterboards, no external bridge, no proprietary pogo-pin programming cables.
 - **Contest-Grade Front-End:** RF overload limiter + **0–31.5 dB high-IP3 digital step attenuator (`PE4312`)** + **6-band switched high-IP3 Bandpass Filter (BPF) bank** (`160m`, `80m`, `40m/30m`, `20m/17m`, `15m/12m`, `10m`) for >45 dB rejection of adjacent multi-op contest transmitters and AM broadcast.
 - **Multi-Constellation GNSS + Z-Axis Ready (<$10):** **Quectel `LC76G` (`LC76GPAMD`, ~$6.62)** 4-constellation GNSS (`GPS + GLONASS + Galileo + BeiDou + QZSS`, `1PPS`) paired with an **Infineon `DPS310` precision barometric altimeter (~$1.80, ±2 cm relative Z-axis resolution)** = **$8.42 total**.
 

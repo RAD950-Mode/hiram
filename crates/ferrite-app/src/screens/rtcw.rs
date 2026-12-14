@@ -151,7 +151,7 @@ impl View for RtcwScr {
     fn ptt(self, app: &mut App, down: bool) {
         // Never exit RTCW or key FM voice (which triggers the HF split refusal alert) when PTT is pressed.
         if down {
-            app.show_toast(b"CW active", b"Use PF1/PF2 or K1", false);
+            app.show_toast(b"CW active", b"Use PF1/PF2 or Pogo", false);
         }
     }
 
@@ -494,8 +494,8 @@ impl RtcwScr {
                     6 => {
                         app.rtcw.paddle_src = match app.rtcw.paddle_src {
                             PaddleSource::Auto => PaddleSource::SideButtons,
-                            PaddleSource::SideButtons => PaddleSource::K1Jack,
-                            PaddleSource::K1Jack => PaddleSource::Serial,
+                            PaddleSource::SideButtons => PaddleSource::AccPort,
+                            PaddleSource::AccPort => PaddleSource::Serial,
                             PaddleSource::Serial => PaddleSource::Auto,
                         };
                     }
@@ -920,7 +920,7 @@ impl RtcwScr {
                 if !tx_slice.is_empty() {
                     lcd.text4(30, y + 15, tx_slice, &UI_12, TEXT, CARD);
                 } else {
-                    lcd.text4(30, y + 15, b"PF1/PF2 or K1 paddle", &UI_12, DIM, CARD);
+                    lcd.text4(30, y + 15, b"PF1/PF2 or Pogo port", &UI_12, DIM, CARD);
                 }
             });
         }
@@ -1317,7 +1317,7 @@ impl RtcwScr {
         let pad_s = match psrc {
             PaddleSource::Auto => "AUTO",
             PaddleSource::SideButtons => "PF1/PF2",
-            PaddleSource::K1Jack => "K1 Jack",
+            PaddleSource::AccPort => "Pogo Port",
             PaddleSource::Serial => "USB",
         };
         let pwr_s = match pwr {

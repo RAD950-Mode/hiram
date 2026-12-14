@@ -3020,7 +3020,7 @@ fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     let psrc_n: u32 = match app.rtcw.paddle_src {
         PaddleSource::Auto => 0,
         PaddleSource::SideButtons => 1,
-        PaddleSource::K1Jack => 2,
+        PaddleSource::AccPort => 2,
         PaddleSource::Serial => 3,
     };
     let cat_usb = app.rtcw.cat_port == ferrite_app::rtcw::CatPort::Usb;

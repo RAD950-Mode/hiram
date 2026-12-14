@@ -6,7 +6,7 @@ Website & Web Flasher: **[hiramfirmware.org](https://hiramfirmware.org)** · Use
 
 ## Quick Install
 
-You can back up your radio and flash the latest release directly in Chrome or Edge over USB-C using the **[Hiram Web Install Console](https://hiramfirmware.org/install/)** (no local Rust toolchain required).
+You can back up your radio and flash the latest release directly in Chrome or Edge using the RT-950 Pro's multi-pin pogo-pin USB programming cable and the **[Hiram Web Install Console](https://hiramfirmware.org/install/)** (no local Rust toolchain required).
 
 ## Modes Unlocked on the RT-950 Pro
 
@@ -14,7 +14,7 @@ Hiram boots into the **Hiram Hub** launcher (`MENU 0` opens the classic Ferrite 
 
 - **Voice & CW:**
   - **SSB (`Hub 1`):** Live-microphone CESSB+ Polar EER SSB transmit, glitchless `±10 kHz` sliding-window SI4732 BFO receive, cross-band `rx_ppm` scaling, dual closed-loop anti-clip + RF Hang-AGC, `+32 dB` Adaptive Auto-Notch, and adaptive Dual-BK4829 internal BFO on 6 m / 2 m / 70 cm.
-  - **CW (`Hub 2`):** Raised-cosine zero-backwave CW TX, direct K1 iambic paddle keyer, 9 memories, simultaneous USB + BLE Kenwood TS-480 CAT, fast-flash 52-channel 128-pt Blackman FFT **CW Skimmer** (`OS-CFAR` + QRN surge gating), parabolic `±3 Hz` **Auto-Zero-Beat (Spot)**, **Skimmer QSY**, narrow CW APF, and sharp `SBCUTFLT=0` CW skirts.
+  - **CW (`Hub 2`):** Raised-cosine zero-backwave CW TX, built-in `PF1`/`PF2` & pogo-pin accessory port iambic paddle keyer, 9 memories, simultaneous USB + BLE Kenwood TS-480 CAT, fast-flash 52-channel 128-pt Blackman FFT **CW Skimmer** (`OS-CFAR` + QRN surge gating), parabolic `±3 Hz` **Auto-Zero-Beat (Spot)**, **Skimmer QSY**, narrow CW APF, and sharp `SBCUTFLT=0` CW skirts.
 - **Weak-Signal & Digital QSO:**
   - **FT8**, **FT4**, **WSPR-2**, **JS8Call**, **RAD-950 / RAD-950-60**, **Polar BPSK31**, **RTTY (45.45 baud ITA2)**, **FM-Hell (Feld-Hell)**, and **QRSS (4 Hz DFCW)** — all with on-MCU TX and on-MCU RX decoders (TX-only for QRSS).
 - **Scatter & Propagation:**

@@ -37,7 +37,7 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 | Feature | Hub Key (or `MENU` Path) | Key Controls |
 |---|---|---|
 | **SSB Voice (Polar CESSB+ SSB)** | **`1`** *(or `MENU 0 3 12`)* | **Knob** chuff-free VFO, `▲`/`▼` BW (`1.2–4.0 kHz`), `◄`/`►` RIT, `1` Band, `2` USB/LSB, `3` CESSB+, `4` AGC, `5` NR, `6` Power, `7` Mic, `8` Gate, `9` Self-Cal, `0` Step, `#` Auto-Notch, **`MENU`** Settings, **Hold PTT** TX |
-| **CW Morse** | **`2`** *(or `MENU 0 3 9`)* | **Knob** chuff-free VFO, `▲`/`▼` BW, `◄`/`►` Shift, `7` Skim, `8` Spot, `9` QSY, `PF1`/`PF2` or K1 paddle, `V/M` Func/Mem |
+| **CW Morse** | **`2`** *(or `MENU 0 3 9`)* | **Knob** chuff-free VFO, `▲`/`▼` BW, `◄`/`►` Shift, `7` Skim, `8` Spot, `9` QSY, `PF1`/`PF2` or Pogo paddle, `V/M` Func/Mem |
 | **FT8 / JS8 / WSPR / RAD950** | **`3` / `4` / `5` / `#`** *(or `MENU 0 3 8`)* | `7` / `#`→*Cycle mode*, `8` Self-Cal, `1` CQ / Beacon, `OK` Answer, `*` Setup, `#` Menu |
 | **Scatter MS (MSK144 / ISCAT / JT4G / HSCW)** | **`6`** *(from Hiram Hub)* | `*` Cycle Mode (`MSK144`/`ISCAT-A`/`ISCAT-B`/`JT4G`/`JT4F`/`JT4A`/`HSCW`), `◄`/`►`/Knob Calling Band (`6m`/`2m`/`1.25m`/`70cm`/`10m`), `5` Even/Odd, `1` Arm CQ, **`PTT`** Instant Burst, `2` Stop, `0` Clear Pings, `3`/`SIDE1` Monitor, `8` 10m Self-Cal |
 | **Digital QSO (FT4 / BPSK31 / FM-Hell / RTTY / QRSS)** | **`7`** *(or `#` → Digital QSO)* | `▲`/`▼` select row (`Mode`/`Freq`/`Msg`/`Output`/`Monitor`), `◄`/`►` edit, **`PTT`** / **`OK`** / **`1`** Transmit, `2` Stop, `0` Clear RX, `3`/`SIDE1` Monitor, `8` HF Self-Cal |
@@ -52,7 +52,7 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 | Capability | Standalone On-Radio UX | Companion App / CLI |
 |---|---|---|
 | **SSB Voice (W9GR CESSB+ Polar SSB)** | **Full standalone transceiver (`1` on Hub)** — live panafall, chuff-free VFO knob, passband/RIT/AGC/NR/RF Atten/Auto-Notch (`#`), CESSB+ toggle, mic/gate/power controls, 1-tap Self-Cal, physical PTT. | `aux_dig_tx.py --mode polar-mic` adds arbitrary frequency & `DAC1` internal loopback test. |
-| **CW Morse + 52-ch FFT Skimmer** | **Full standalone transceiver (`2` on Hub)** — sharp 500 Hz skirt, 3-row horizontal Skimmer, parabolic `8:Spot`, `9:QSY`, CW APF & Auto-Notch, K1/PF iambic keyer, 9 memories, USB+BLE TS-480 CAT. | Works with any TS-480 logger over USB or Bluetooth. |
+| **CW Morse + 52-ch FFT Skimmer** | **Full standalone transceiver (`2` on Hub)** — sharp 500 Hz skirt, 3-row horizontal Skimmer, parabolic `8:Spot`, `9:QSY`, CW APF & Auto-Notch, PF1/PF2 & pogo-port iambic keyer, 9 memories, USB+BLE TS-480 CAT. | Works with any TS-480 logger over USB or Bluetooth. |
 | **FT8, JS8Call, WSPR, RAD950** | **Full standalone (`3`–`5`, `#` on Hub)** — dedicated panafall, activity list, band/mode switcher, auto-QSO, log, worked-grid map. | Optional USB/BLE logging. |
 | **Scatter MS (MSK144 / ISCAT / JT4G / HSCW)** | **Full standalone (`6` on Hub)** — 6m/2m/1.25m/70cm Dual-BK4829 BFO RX + 10m SI4732 RX + Class-C `REG_40` TX; live on-MCU **MSK144**, **ISCAT-A/B**, and **JT4G** Fano decoders + JT4F/A & HSCW TX. | Also drivable via `AUX_DIG_TX` (`mode 7–10`) over USB. |
 | **Auto `REG_40` Slope & Offset Self-Cal** | **1-button standalone** (`9` in SSB, `8` in FT8/JS8/WSPR/Scatter/Digital QSO); PA-off, zero relay clicks, zero RF, persisted with cross-band `rx_ppm` across all HF bands & reboots. | Also readable via `aux_dig_tx.py --status`. |
@@ -279,7 +279,17 @@ python3 tools/coherent_tx_bench.py --radios /dev/cu.usbserial-2120,/dev/cu.usbse
 
 ---
 
-## 11. Troubleshooting & Tips
+## 11. Side Accessory Connector & Programming Cable Hardware
+
+Unlike handhelds that use a 2-pin Kenwood K1 (`2.5 mm` / `3.5 mm`) jack, the **Radtel RT-950 / RT-950 Pro** uses a **thumb-screw-secured, multi-pin pogo-pin side accessory connector** (physically patterned after the Motorola MotoTRBO / XPR / M6-style flat-contact side accessory block, with spring-loaded pogo pins on the mating cable).
+
+- **USB Programming & Remote Cable:** Always use the dedicated **Radtel RT-950 / RT-950 Pro multi-pin pogo-pin USB programming cable** (CH340 USB-to-serial bridged to MCU `UART4` `PC10`/`PC11`). Seat the side block flush and tighten the thumb screw firmly before flashing or streaming audio. *(The USB-C port on the battery/body is for charging only.)*
+- **Critical BTL Audio Amplifier Warning:** The RT-950 Pro drives external speakers with a **Bridge-Tied Load (BTL)** audio amplifier (`EXT SPK +` and `EXT SPK −` are both floating and isolated from chassis ground). **Do not** use generic Kenwood-to-Motorola adapters or unverified third-party speaker mics that tie speaker negative to ground — shorting either BTL speaker line to ground can damage the internal audio amplifier IC. Use only RT-950-wired accessories (such as the Radtel `MIC-950`).
+- **External CW Paddle Wiring (`Acc Port` / `Pogo Port` in CW Settings):** Built-in keying works out of the box on the radio's **`PF1` (Dit)** and **`PF2` (Dah)** side buttons, over USB/BLE serial, or via a custom pogo-pin breakout using **`PE6`** (external PTT, active-low = Dit) and **`PC11`** (`UART4 RX` with internal pull-up = Dah, when USB CAT is off), referencing signal `GND` only and leaving `EXT SPK +/−` unconnected.
+
+---
+
+## 12. Troubleshooting & Tips
 
 - **Polar SSB audio sounds hum-modulated while plugged into USB:** Unplug the USB cable (or test via `--inject-hz 1500`). The RT-950 Pro's internal electret mic shares power/ground proximity with the USB serial line, so 1 kHz USB SOF pulses can couple in when tethered to a PC. On battery with physical PTT, the mic line is clean.
 - **No TX / "TX-allowed band only":** Real-RF transmit requires a valid factory calibration block, a frequency inside your selected regulatory region (`MENU 0 8`), and a charged battery. Indoor bench tests can always use **`Output: Flea 0V`** (`--flea`) with `DAC2 = 0 V`.

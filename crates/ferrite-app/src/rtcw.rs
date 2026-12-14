@@ -152,9 +152,9 @@ pub const MEM_PRESETS: [[&[u8]; 3]; 9] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CatPort {
     Off,
-    /// USB serial over the K1 programming cable (shares K1 with K1-jack paddles).
+    /// USB serial over the RT-950 pogo-pin programming cable (shares the side port with passive paddles).
     Usb,
-    /// Bluetooth serial (BT513), leaving the K1 jack free for simultaneous iambic paddles.
+    /// Bluetooth serial (BT513), leaving the side pogo-pin accessory port free for simultaneous iambic paddles.
     Bt,
 }
 
@@ -214,7 +214,7 @@ pub struct RtcwHost {
     pub nr: CwNr,
     /// Keypad layer toggled by `V/M`: `false` = FUNC (1:Band 2:AGC 3:WPM 4:NR 5:Pitch 6:Pwr), `true` = CW Memories (`1..=9`).
     pub mem_keypad: bool,
-    /// Optional Kenwood TS-480 (`ID020;`) ASCII CAT interface (`Off`, `Usb`, or `Bt` for simultaneous K1 paddles).
+    /// Optional Kenwood TS-480 (`ID020;`) ASCII CAT interface (`Off`, `Usb`, or `Bt` for simultaneous pogo-port paddles).
     pub cat_port: CatPort,
     /// When true, show the 3-row horizontal CW Skimmer below the panafall (`7` in FUNC mode toggles).
     pub skim_on: bool,
@@ -261,7 +261,7 @@ pub struct RtcwHost {
     /// Live paddle state from radio's built-in `PF1` (`Side1`) / `PF2` (`Side2`) keys.
     pub btn_dit: bool,
     pub btn_dah: bool,
-    /// Live paddle state from hardware K1 jack (`PE6` / `PC11`) or serial paddle.
+    /// Live paddle state from side pogo-pin accessory port (`PE6` / `PC11`) or serial paddle.
     pub ext_dit: bool,
     pub ext_dah: bool,
     /// Live paddle state from framed wireless Bluetooth touch paddle (`0xAA 0x55 0xC7 ...`), with 1.5 s deadman timeout.
@@ -782,7 +782,7 @@ impl RtcwHost {
                 dit: self.btn_dit,
                 dah: self.btn_dah,
             },
-            PaddleSource::K1Jack => PaddleInput {
+            PaddleSource::AccPort => PaddleInput {
                 dit: self.ext_dit,
                 dah: self.ext_dah,
             },
@@ -869,7 +869,7 @@ impl RtcwHost {
         const M2: u8 = BtKeyerParser::MAGIC[2];
 
         // If user locked paddles to physical-only sources, ignore BLE keying completely.
-        if matches!(self.paddle_src, PaddleSource::SideButtons | PaddleSource::K1Jack) {
+        if matches!(self.paddle_src, PaddleSource::SideButtons | PaddleSource::AccPort) {
             self.bt_parser.reset();
             self.bt_dit = false;
             self.bt_dah = false;
