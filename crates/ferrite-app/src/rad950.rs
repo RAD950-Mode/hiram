@@ -1287,7 +1287,9 @@ pub struct Rad950Host {
     pub aux_mode: u8,
     pub aux_band: u8,
     pub aux_msg: u8,
-    pub aux_pwr: u8, // 0=Flea 0V, 1=Low, 2=Mid, 3=High
+    /// Bits 0..2: Aux TX power (`0=Flea 0V, 1=Low, 2=Mid, 3=High`).
+    /// Bits 2..4: SI4732 RX hardware roofing filter (`0=2.2 kHz, 1=3.0 kHz default, 2=4.0 kHz`).
+    pub aux_pwr: u8,
     pub aux_tx_active: bool,
     pub aux_tx_req: Option<crate::link::AuxDigReq>,
     pub wspr_drift_mhpm: i16,
@@ -1494,7 +1496,7 @@ impl Rad950Host {
             aux_mode: 0,
             aux_band: 3, // 10m default
             aux_msg: 0,
-            aux_pwr: 0, // Flea (0V) default for safe bench start
+            aux_pwr: 1 << 2, // Flea (0V) aux power + 3.0 kHz default SI4732 SSB filter
             aux_tx_active: false,
             aux_tx_req: None,
             wspr_drift_mhpm: 0,
@@ -1618,6 +1620,7 @@ impl Rad950Host {
             addr_of_mut!((*dst).wf).write(Rad950Waterfall::new());
             addr_of_mut!((*dst).tx_subch_hz).write(1100);
             addr_of_mut!((*dst).tx_wf_tick).write(u32::MAX);
+            addr_of_mut!((*dst).aux_pwr).write(1 << 2); // Flea aux power + 3.0 kHz default SI4732 filter
             addr_of_mut!((*dst).last_soft).write(None);
             addr_of_mut!((*dst).last_coop).write(None);
             addr_of_mut!((*dst).chat).write(crate::rad950_chat::ChatState::new());

@@ -171,6 +171,8 @@ pub enum RadioCmd {
     /// RAD950 10 m receive mode: enter/retune SI4732 USB at `dial` with `AVC ON` (`0x9012`) and signed BFO
     /// offset `rx_corr_hz`, or leave (`on = false`) and restore prior radio state.
     Rad950Rx { dial: Freq10, rx_corr_hz: i16, on: bool },
+    /// Set SI4732 SSB hardware filter bandwidth for RAD950 modes (`0 = 2.2 kHz`, `1 = 3.0 kHz`, `2 = 4.0 kHz`).
+    Rad950Bw(u8),
     /// RAD950 10 m BK4829 PLL TX: key `freq` at `power` (0 low, 1 mid, 2 high) using the frame staged in `RAD950_TX`.
     /// When `hold_path` is true (`RAD950-60` sub-bursts `0..=3`), keep the HF band relay on `Rx::Bk(Sel::HfRx)`
     /// across the 0.6 s inter-burst gap so one 60 s TX minute switches the mechanical relay only twice (not 10x).

@@ -1244,7 +1244,7 @@ fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Desc) {
             let unc_disp = if h.utc_uncert_ms == u16::MAX { 9999 } else { h.utc_uncert_ms };
             let _ = ufmt::uwrite!(
                 l,
-                " utc={} clk={} unc={} ota_l={} ssb={} call={} dial={} pwr={} mon={} slot_ms={} rx={} saved={} tx={} coop={} link={} fin={} sym={} trk={} dec={}",
+                " utc={} clk={} unc={} ota_l={} ssb={} call={} dial={} pwr={} bw={} mon={}",
                 h.utc_ready() as u8,
                 clk_s,
                 unc_disp,
@@ -1253,7 +1253,12 @@ fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Desc) {
                 if call_s.is_empty() { "-" } else { call_s },
                 h.active_dial(),
                 h.profile.tx_power,
-                h.spk_monitor as u8,
+                (h.aux_pwr >> 2) & 0x03,
+                h.spk_monitor as u8
+            );
+            let _ = ufmt::uwrite!(
+                l,
+                " slot_ms={} rx={} saved={} tx={} coop={} link={} fin={} sym={} trk={} dec={}",
                 slot_ms,
                 n,
                 h.store.count(),

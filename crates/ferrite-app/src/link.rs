@@ -1218,6 +1218,7 @@ impl Session {
             [18, idx] => band_jump_ctl(app, *idx, o),
             [19, op, rest @ ..] => sync_ctl(app, *op, rest, o),
             [20, pwr] => rad950_tx_pwr_ctl(app, *pwr, o),
+            [21, bw] => rad950_rx_bw_ctl(app, *bw, o),
             _ => Status::BadArg,
         }
     }
@@ -2353,6 +2354,22 @@ fn rad950_tx_pwr_ctl(app: &mut App, pwr: u8, o: &mut Out) -> Status {
         1 => 34, // 2.5 W
         _ => 37, // 5 W
     };
+    app.redraw_all();
+    o.put(&[clamped]);
+    Status::Ok
+}
+
+/// `PHASED_IQ` (`0x67`) subcommand `[21, bw]` (`RAD950_RX_BW`): instant 1-packet SI4732 hardware
+/// roofing filter switch (`0 = 2.2 kHz`, `1 = 3.0 kHz`, `2 = 4.0 kHz`) for FT8, JS8Call, WSPR,
+/// and Scatter without patch reload or menu flicker.
+#[inline(never)]
+fn rad950_rx_bw_ctl(app: &mut App, bw: u8, o: &mut Out) -> Status {
+    let clamped = bw.min(2);
+    let Some(h) = app.rad950_host_mut() else {
+        return Status::Invalid;
+    };
+    h.aux_pwr = (h.aux_pwr & !0x0C) | ((clamped & 0x03) << 2);
+    app.out.push(ferrite_core::msg::RadioCmd::Rad950Bw(clamped));
     app.redraw_all();
     o.put(&[clamped]);
     Status::Ok

@@ -484,22 +484,28 @@ while _sz <= _FFT_N:
     _FFT_TWIDDLES.append((_sz, _half, [complex(math.cos(_ang * k), math.sin(_ang * k)) for k in range(_half)]))
     _sz <<= 1
 _WF_INTERP = []
+_WF_INTERP_3K = []
 _WF_INTERP_4K = []
-_WF_BIN_LO = 150.0 * _FFT_N / 12_000.0      # 12.80 (150 Hz)
-_WF_BIN_SPAN = 2500.0 * _FFT_N / 12_000.0   # 213.3333 (150..2650 Hz)
-_WF_BIN_SPAN_4K = 4000.0 * _FFT_N / 12_000.0  # 341.3333 (150..4150 Hz, 4.0 kHz wide passband!)
+_WF_BIN_LO = 150.0 * _FFT_N / 12_000.0        # 12.80 (150 Hz)
+_WF_BIN_SPAN = 2500.0 * _FFT_N / 12_000.0     # 213.3333 (150..2650 Hz)
+_WF_BIN_SPAN_3K = 3000.0 * _FFT_N / 12_000.0  # 256.0000 (150..3150 Hz, 3.0 kHz FT8/JS8/FT4 default)
+_WF_BIN_SPAN_4K = 4000.0 * _FFT_N / 12_000.0  # 341.3333 (150..4150 Hz, 4.0 kHz wide passband)
 for _i in range(WF_BINS):
     _pos = _WF_BIN_LO + (_i / (WF_BINS - 1)) * _WF_BIN_SPAN
     _k0 = int(_pos)
     _WF_INTERP.append((_k0, min(_k0 + 1, _FFT_N // 2 - 1), _pos - _k0))
+    _pos3 = _WF_BIN_LO + (_i / (WF_BINS - 1)) * _WF_BIN_SPAN_3K
+    _k03 = int(_pos3)
+    _WF_INTERP_3K.append((_k03, min(_k03 + 1, _FFT_N // 2 - 1), _pos3 - _k03))
     _pos4 = _WF_BIN_LO + (_i / (WF_BINS - 1)) * _WF_BIN_SPAN_4K
     _k04 = int(_pos4)
     _WF_INTERP_4K.append((_k04, min(_k04 + 1, _FFT_N // 2 - 1), _pos4 - _k04))
 
 
-def fft_radix2_mag_db(samples: list[int], wide_4k: bool = False) -> bytes:
+def fft_radix2_mag_db(samples: list[int], wf_marker: int = 1) -> bytes:
     """Precomputed 1024-point Hann-windowed radix-2 FFT -> 386-byte waterfall row.
-    marker=1 -> 150–2650 Hz (standard SSB/FT8), marker=2 -> 150–4150 Hz (4.0 kHz wide CW/Skimmer)."""
+    marker=1 -> 150–2650 Hz (standard SSB/2.2k), marker=3 -> 150–3150 Hz (3.0 kHz FT8/JS8),
+    marker=2 -> 150–4150 Hz (4.0 kHz wide CW/Skimmer/FT8)."""
     n = _FFT_N
     if len(samples) < n:
         samples = samples + [0] * (n - len(samples))
@@ -519,12 +525,20 @@ def fft_radix2_mag_db(samples: list[int], wide_4k: bool = False) -> bytes:
     norm = 1.0 / (n * 0.25)
     scale = 255.0 / 120.0
     log10 = math.log10
-    interp = _WF_INTERP_4K if wide_4k else _WF_INTERP
+    if wf_marker == 2:
+        interp = _WF_INTERP_4K
+        marker = 2
+    elif wf_marker == 3:
+        interp = _WF_INTERP_3K
+        marker = 3
+    else:
+        interp = _WF_INTERP
+        marker = 1
     for i, (k0, k1, frac) in enumerate(interp):
         mag = (abs(x[k0]) * (1.0 - frac) + abs(x[k1]) * frac) * norm
         val = int((20.0 * log10(mag if mag > 1e-6 else 1e-6) + 120.0) * scale + 0.5)
         out[i] = 0 if val < 0 else (255 if val > 255 else val)
-    return bytes([WATERFALL_FRAME_TYPE, 2 if wide_4k else 1]) + bytes(out)
+    return bytes([WATERFALL_FRAME_TYPE, marker]) + bytes(out)
 
 
 class PskReporterUploader:
@@ -1114,7 +1128,7 @@ class RadioBackend:
         self.cal_cache: dict[str, Any] = {}
         self.cal_cache_at: float = 0.0
         self.pcm_accum: list[int] = []
-        self.wide_4k_wf: bool = False
+        self.wf_marker: int = 1
         self.demo_mode = "SSB"
         self.demo_freq_hz = 28_400_000
         self.demo_t0 = time.monotonic()
@@ -1314,7 +1328,7 @@ class RadioBackend:
                 while len(self.pcm_accum) >= 1024:
                     blk = self.pcm_accum[:1024]
                     del self.pcm_accum[:512]
-                    wf_frames.append(fft_radix2_mag_db(blk, wide_4k=self.wide_4k_wf))
+                    wf_frames.append(fft_radix2_mag_db(blk, wf_marker=self.wf_marker))
         if ulaw_pkts:
             for pkt in ulaw_pkts:
                 if len(pkt) <= 4:
@@ -1328,7 +1342,7 @@ class RadioBackend:
                 while len(self.pcm_accum) >= 1024:
                     blk = self.pcm_accum[:1024]
                     del self.pcm_accum[:512]
-                    wf_frames.append(fft_radix2_mag_db(blk, wide_4k=self.wide_4k_wf))
+                    wf_frames.append(fft_radix2_mag_db(blk, wf_marker=self.wf_marker))
 
         # Coalesce audio samples into <= 960-sample (1922-byte) WS frames (stays well under 4096-byte relay limit)
         audio_frames: list[bytes] = []
@@ -1523,6 +1537,7 @@ class RadioBackend:
                         "saved": int(kv.get("saved", "0")),
                         "tx": int(kv.get("tx", "0")),
                         "pwr": int(kv.get("pwr", "0")),
+                        "bw": int(kv.get("bw", "1")),
                         "mon": int(kv.get("mon", "0")),
                         "slot_ms": int(kv.get("slot_ms", "0")),
                         "notice": kv.get("notice", ""),
@@ -1847,12 +1862,19 @@ class RadioBackend:
             "wwv_car": str(r9.get("wwv_car") or ""),
             "host_utc": int(time.time()),
         }
-        self.wide_4k_wf = bool(
+        rad_bw = int((state.get("rad950") or {}).get("bw", 1))
+        if (
             (screen_id == "rtcw" and int((state.get("cw") or {}).get("bw_idx", 0)) >= 5)
             or (screen_id == "rtssb" and int((state.get("ssb") or {}).get("bw", 0)) >= 5)
-        )
+            or (screen_id.startswith("rad950") and rad_bw == 2)
+        ):
+            self.wf_marker = 2
+        elif screen_id.startswith("rad950") and rad_bw == 1:
+            self.wf_marker = 3
+        else:
+            self.wf_marker = 1
         if self.spots.telnet is not None:
-            self.spots.telnet.passband_khz = 4.0 if self.wide_4k_wf else 2.5
+            self.spots.telnet.passband_khz = 4.0 if self.wf_marker == 2 else (3.0 if self.wf_marker == 3 else 2.5)
         if state.get("call") and not self.spots.pskr.call:
             self.spots.set_identity(call=str(state["call"]))
         if state.get("grid") and not self.spots.pskr.grid:
@@ -3205,6 +3227,15 @@ class RadioBackend:
                 dbm = [30, 33, 37][pwr]
                 self.link.ok(PHASED_IQ, bytes([15, 2, dbm & 0xFF]))
             return {"type": "ack", "ok": True, "cmd": cmd, "power": pwr, "message": f"TX Power set to {lbl}"}
+
+        if cmd == "rad950_bw":
+            bw = max(0, min(2, int(msg.get("bw") if msg.get("bw") is not None else 1)))
+            lbl = ["2.2 kHz", "3.0 kHz", "4.0 kHz"][bw]
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "bw": bw, "message": f"[DEMO] RF Filter (HW) set to {lbl}"}
+            self.link.ok(PHASED_IQ, bytes([21, bw]))
+            self.wf_marker = 2 if bw == 2 else (3 if bw == 1 else 1)
+            return {"type": "ack", "ok": True, "cmd": cmd, "bw": bw, "message": f"RF Filter (HW) set to {lbl}"}
 
         if cmd == "spot_config":
             pskr_en = msg.get("pskr_enabled")

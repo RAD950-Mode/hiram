@@ -4860,7 +4860,7 @@ impl Rad950Scr {
                             let n = if h.aux_mode % 6 == 5 { 5 } else { 4 };
                             h.aux_msg = (h.aux_msg as i32 + d).rem_euclid(n) as u8;
                         }
-                        3 => h.aux_pwr = (h.aux_pwr as i32 + d).rem_euclid(4) as u8,
+                        3 => h.aux_pwr = (h.aux_pwr & !0x03) | (((h.aux_pwr & 0x03) as i32 + d).rem_euclid(4) as u8),
                         _ => {
                             let _ = app.rad950_toggle_monitor();
                         }

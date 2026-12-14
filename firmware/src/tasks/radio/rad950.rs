@@ -15,6 +15,7 @@ const SI_FRONT_DB: i16 = 20;
 pub(super) struct Rad950Run {
     pub dial: Freq10,
     pub rx_corr_hz: i16,
+    pub rx_bw: u8,
     pub rx_ready: bool,
     pub tx_active: bool,
     pub spk_monitor: bool,
@@ -50,6 +51,7 @@ impl Radio {
             return;
         }
         let spk_monitor = self.rad950.is_some_and(|r| r.spk_monitor);
+        let rx_bw = self.rad950.map_or(1, |r| r.rx_bw);
         // Dual-BK4829 Internal BFO for 6m / 2m / 70cm (`>= 30 MHz`): places BFO at `dial`
         // and RX AM center at `dial + 1,500 Hz` so USB tones (`0..3 kHz`) beat cleanly to `PA2`.
         #[cfg(feature = "tx")]
@@ -65,6 +67,7 @@ impl Radio {
             self.rad950 = Some(Rad950Run {
                 dial,
                 rx_corr_hz: 0,
+                rx_bw,
                 rx_ready,
                 tx_active: false,
                 spk_monitor,
@@ -87,12 +90,13 @@ impl Radio {
         let mut s = Steps::default();
         let _ = self.path.rx(Rx::Si, Cause::HfReceiver, now_ms() as u32, &mut s);
         self.run(&s).await;
-        let ok = self.si_ssb_rad950(dial, rx_corr_hz).await;
+        let ok = self.si_ssb_rad950(dial, rx_corr_hz, rx_bw).await;
         log(if ok.is_ok() { b"rad950 si rx ok, khz " } else { b"rad950 si rx FAILED, khz " }, dial / 100);
         let rx_ready = ok.is_ok();
         self.rad950 = Some(Rad950Run {
             dial,
             rx_corr_hz,
+            rx_bw,
             rx_ready,
             tx_active: false,
             spk_monitor,
@@ -111,18 +115,50 @@ impl Radio {
         }
     }
 
-    /// Tune the SI4732 to USB at `dial` with `AVC ON` (`0x9012`, 3.0 kHz filter), `SI_VOLUME = 56`, and
-    /// `SSB_BFO = base_bfo + rx_corr_hz`.
-    async fn si_ssb_rad950(&mut self, dial: Freq10, rx_corr_hz: i16) -> Result<(), si4732::Error> {
+    /// Instantly update SI4732 SSB hardware roofing filter for RAD950 (`0 = 2.2k`, `1 = 3.0k`, `2 = 4.0k`)
+    /// without reloading the SSB patch or interrupting audio.
+    #[inline(never)]
+    pub(super) fn rad950_set_bw(&mut self, bw: u8) {
+        use si4732::prop;
+        let clamped = bw.min(2);
+        if let Some(r) = self.rad950.as_mut() {
+            r.rx_bw = clamped;
+            if r.dial < mhz(30) {
+                let audio_bw = match clamped {
+                    0 => 1, // 2.2 kHz
+                    2 => 3, // 4.0 kHz
+                    _ => 2, // 3.0 kHz
+                };
+                let cfg = si4732::SsbConfig {
+                    audio_bw,
+                    sideband_cutoff: ferrite_core::ssb::sideband_cutoff(audio_bw),
+                    avc_divider: 0,
+                    avc: true,
+                    soft_mute_snr: false,
+                    afc_off: true,
+                };
+                let d = &mut BusyDelay;
+                let _ = self.si.set_property(prop::SSB_MODE, cfg.bits(), d);
+            }
+        }
+    }
+
+    /// Tune the SI4732 to USB at `dial` with `AVC ON`, `SI_VOLUME = 56`, and
+    /// `SSB_BFO = base_bfo + rx_corr_hz`, honoring `rx_bw` (`2.2 / 3.0 / 4.0 kHz`).
+    async fn si_ssb_rad950(&mut self, dial: Freq10, rx_corr_hz: i16, rx_bw: u8) -> Result<(), si4732::Error> {
         use si4732::prop;
         let (khz, _usb, base_bfo) = ferrite_core::ssb::tune(dial, true, false);
         let bfo = (base_bfo as i32 + rx_corr_hz as i32).clamp(-16_000, 16_000) as i16;
         self.si_ssb_power_up(dial, 1).await?;
         let d = &mut BusyDelay;
-        // Bench-verified RAD950 RX baseline: 3.0 kHz USB, sideband cutoff, AVC ON (0x9012), soft-mute off.
+        let audio_bw = match rx_bw {
+            0 => 1, // 2.2 kHz
+            2 => 3, // 4.0 kHz
+            _ => 2, // 3.0 kHz
+        };
         let cfg = si4732::SsbConfig {
-            audio_bw: 2, // 3.0 kHz
-            sideband_cutoff: 1,
+            audio_bw,
+            sideband_cutoff: ferrite_core::ssb::sideband_cutoff(audio_bw),
             avc_divider: 0,
             avc: true,
             soft_mute_snr: false,

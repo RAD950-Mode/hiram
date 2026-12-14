@@ -190,6 +190,7 @@ impl Radio {
                 }
             }
             RadioCmd::Rad950Rx { dial, rx_corr_hz, on } => self.rad950_rx(dial, rx_corr_hz, on).await,
+            RadioCmd::Rad950Bw(bw) => self.rad950_set_bw(bw),
             #[cfg(feature = "tx")]
             RadioCmd::Rad950Tx { freq, power, hold_path } => self.rad950_tx(freq, power, hold_path).await,
             #[cfg(feature = "tx")]
