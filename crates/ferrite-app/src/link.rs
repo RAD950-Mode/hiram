@@ -1217,6 +1217,7 @@ impl Session {
             [17, op, rest @ ..] => sat_remote_ctl(app, self.by == crate::remote::BY_CABLE || self.trusted, *op, rest, o),
             [18, idx] => band_jump_ctl(app, *idx, o),
             [19, op, rest @ ..] => sync_ctl(app, *op, rest, o),
+            [20, pwr] => rad950_tx_pwr_ctl(app, *pwr, o),
             _ => Status::BadArg,
         }
     }
@@ -2335,6 +2336,26 @@ fn sync_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) -> Status {
         }
         _ => Status::BadArg,
     }
+}
+
+/// `PHASED_IQ` (`0x67`) subcommand `[20, pwr]` (`RAD950_TX_PWR`): instant 1-packet TX power
+/// control (`0` = Low / 1 W, `1` = Mid / 2.5 W, `2` = High / 5 W) for FT8, JS8Call, WSPR,
+/// and Scatter UTC-Sync Sequencer without menu flicker.
+#[inline(never)]
+fn rad950_tx_pwr_ctl(app: &mut App, pwr: u8, o: &mut Out) -> Status {
+    let clamped = pwr.min(2);
+    let Some(h) = app.rad950_host_mut() else {
+        return Status::Invalid;
+    };
+    h.profile.tx_power = clamped;
+    h.chat.station_card.pwr_dbm = match clamped {
+        0 => 30, // 1 W
+        1 => 34, // 2.5 W
+        _ => 37, // 5 W
+    };
+    app.redraw_all();
+    o.put(&[clamped]);
+    Status::Ok
 }
 
 /// `PHASED_IQ` (`0x67`) subcommand `[4]` (`GET_PNT`): 18-byte 3D PNT fix with decimeter altitude and HDOP.

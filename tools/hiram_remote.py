@@ -3158,6 +3158,18 @@ class RadioBackend:
                 "message": f"TX {mode_name.upper()} @ {freq / 1e6:.6f} MHz ({'Flea 0V' if flea else f'Pwr {power}'})",
             }
 
+        if cmd == "rad950_pwr":
+            raw_pwr = max(0, min(2, int(msg.get("power") or 0)))
+            pwr = 0 if self.flea_only else raw_pwr
+            lbl = ["Low (1 W)", "Mid (2.5 W)", "High (5 W)"][pwr]
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "power": pwr, "message": f"[DEMO] Digital TX Power set to {lbl}"}
+            self.link.ok(PHASED_IQ, bytes([20, pwr]))
+            if msg.get("sync_wspr_dbm"):
+                dbm = [30, 33, 37][pwr]
+                self.link.ok(PHASED_IQ, bytes([15, 2, dbm & 0xFF]))
+            return {"type": "ack", "ok": True, "cmd": cmd, "power": pwr, "message": f"TX Power set to {lbl}"}
+
         if cmd == "spot_config":
             pskr_en = msg.get("pskr_enabled")
             wn_en = msg.get("wsprnet_enabled")
