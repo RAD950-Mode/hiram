@@ -142,6 +142,8 @@ SECTIONS
     *(.text.*7urad9503ext*);
     /* FT8 77-bit message packing/unpacking, UI-only Scatter/Aux TX encoders, & WSPR-2 Fano (slow flash; streaming RX stays fast). */
     *(.text.*4uft83msg*);
+    *(.text.*4uft82rx*estimate_snr_db*);
+    *(.text.*4uft82rx*subtract_signal*);
     *(.text.*4uft810chat_modes*);
     *(.text.*4uft87scatter20jt4_encode_plaintext*);
     *(.text.*4uft87scatter15hscw_encode_dits*);

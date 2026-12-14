@@ -1359,7 +1359,7 @@ fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Desc) {
             || h.scatter_mode
             || (h.aux_rx_mode && h.aux_mode % 6 == 0)
         {
-            for i in 0..(h.ft8.row_count as usize).min(4) {
+            for i in 0..(h.ft8.row_count as usize).min(8) {
                 let r = &h.ft8.rows[i];
                 if let Some(fl) = d.ln() {
                     let _ = ufmt::uwrite!(fl, "ft8_row {} {}dB {}Hz ", i, r.snr_db, r.audio_hz);

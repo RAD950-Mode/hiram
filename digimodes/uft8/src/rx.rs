@@ -261,30 +261,49 @@ impl Ft8Receiver {
 
         let cur = &mut self.cur;
         let mut out_i = 0usize;
-        let mut hist = [0u16; 32];
         real_power(z, FFT_M, FIRST_BIN, 1, N_BINS, |_, pwr| {
             // `log2_q8(pwr) >> 5` gives ~0.376 dB/LSB (8 units = 3.01 dB)
             let lp = (log2_q8(pwr.max(1)) + ((2 * shift as i32 - 14) << 8)) >> 5;
-            let v = lp.clamp(0, 255) as u8;
-            cur[out_i] = v;
-            hist[(v >> 3) as usize] += 1;
+            cur[out_i] = lp.clamp(0, 255) as u8;
             out_i += 1;
         });
 
-        // Estimate noise floor as 50th percentile (median) of passband bins
-        let target_lo = N_BINS / 2;
-        let mut seen = 0usize;
-        let mut floor = 0i32;
-        for (b, &cnt) in hist.iter().enumerate() {
-            seen += cnt as usize;
-            if seen >= target_lo {
-                floor = (b * 8 + 4) as i32;
-                break;
+        // 4-zone local noise floor (4 × 64 bins = 400 Hz/zone) with smooth linear interpolation across
+        // zone centers (bins 32, 96, 160, 224) so SI4732 passband tilt or crowded clusters never shift
+        // the 3-bit weak-signal compander off-center at passband edges.
+        let mut zfloor = [0i32; 4];
+        for (zi, zf) in zfloor.iter_mut().enumerate() {
+            let mut hist = [0u8; 32];
+            let base = zi * 64;
+            for b in base..(base + 64) {
+                hist[(self.cur[b] >> 3) as usize] += 1;
             }
+            let mut seen = 0usize;
+            let mut fl = 0i32;
+            for (h, &cnt) in hist.iter().enumerate() {
+                seen += cnt as usize;
+                if seen >= 28 {
+                    // 44th percentile resists upward pull when half a 400 Hz zone is occupied by FT8 signals
+                    fl = (h * 8 + 4) as i32;
+                    break;
+                }
+            }
+            *zf = fl;
         }
-        // Non-linear weak-signal 3-bit companding: fine ~1.3 dB steps from -1..+6 dB above noise median
+        let floor_mid = (zfloor[1] + zfloor[2]) / 2;
+        // Non-linear weak-signal 3-bit companding: fine ~1.3 dB steps from -1..+6 dB above local noise
         // for -17..-21 dB weak signals, stretching up to +12 dB so strong signals never clip against noise!
         for b in 0..N_BINS {
+            let floor = if b <= 32 {
+                zfloor[0]
+            } else if b >= 224 {
+                zfloor[3]
+            } else {
+                let off = b - 32;
+                let seg = off >> 6; // 0, 1, 2
+                let rem = (off & 63) as i32;
+                zfloor[seg] + ((zfloor[seg + 1] - zfloor[seg]) * rem) / 64
+            };
             let d = self.cur[b] as i32 - floor;
             let q: u8 = if d < -2 {
                 0
@@ -318,7 +337,7 @@ impl Ft8Receiver {
                         pk = v;
                     }
                 }
-                let lvl = (((pk as i32 - floor + 2).max(0) * 15) / 48).clamp(0, 15) as u8;
+                let lvl = (((pk as i32 - floor_mid + 2).max(0) * 15) / 48).clamp(0, 15) as u8;
                 if (r & 1) == 0 {
                     col[r >> 1] = lvl;
                 } else {
@@ -451,6 +470,7 @@ impl Ft8Receiver {
 
     /// Attenuate a decoded signal's 79-symbol tone footprint in `wf` (Successive Interference Cancellation)
     /// so weaker overlapping/adjacent signals pop cleanly out on Pass 2.
+    #[inline(never)]
     fn subtract_signal(&mut self, start_row: usize, f0: usize, half_bin: bool, payload: &[u8; 10], js8: bool) {
         let tones = if js8 { encode_js8_tones(payload) } else { encode_tones(payload) };
         for (k, &tone) in tones.iter().enumerate() {
@@ -467,9 +487,55 @@ impl Ft8Receiver {
         }
     }
 
+    /// Estimate 2500 Hz reference SNR (dB) from the 79 decoded tones vs local non-tone bins.
+    /// `Q_DB` is in `0.376 dB` units; excess `(S+N)/N` in a `7.69 Hz` ENBW bin maps via `-25.1 dB` to 2500 Hz SNR.
+    #[inline(never)]
+    fn estimate_snr_db(&self, start_row: usize, f0: usize, half_bin: bool, tones: &[u8; N_SYMBOLS]) -> i8 {
+        let mut sig_sum = 0i32;
+        let mut bg_sum = 0i32;
+        let mut bg_cnt = 0i32;
+        for (k, &tone) in tones.iter().enumerate() {
+            let r = start_row + k * 2;
+            if r >= N_ROWS {
+                break;
+            }
+            let c = self.get_9_qdb(r, f0);
+            let t = tone as usize;
+            let sig = if half_bin && f0 + t + 1 < N_BINS {
+                (c[t] + c[t + 1]) / 2
+            } else {
+                c[t]
+            };
+            sig_sum += sig;
+            for b in 0..8usize {
+                if b == t || (half_bin && b == t + 1) {
+                    continue;
+                }
+                bg_sum += c[b];
+                bg_cnt += 1;
+            }
+        }
+        let sig_avg = sig_sum / (N_SYMBOLS as i32);
+        let bg_avg = bg_sum / bg_cnt.max(1);
+        // Excess `(S+N)/N` in tenths of dB (`Q_DB` = 0.376 dB/unit -> `* 376 / 100`)
+        let ex_db10 = ((sig_avg - bg_avg) * 376) / 100;
+        // Convert `(S+N)/N` (dB) -> `S/N` in 7.69 Hz bin (dB), then subtract `25.1 dB` (2500 / 7.69 Hz)
+        // Table of `round(10*log10(10^(x/10) - 1))` for `x = 1..=12 dB`:
+        const SN_CORR: [i8; 13] = [-9, -6, -3, -1, 0, 2, 3, 5, 6, 7, 9, 10, 11];
+        let bin_sn = if ex_db10 <= 8 {
+            -9
+        } else if ex_db10 <= 125 {
+            SN_CORR[((ex_db10 + 5) / 10).clamp(1, 12) as usize] as i32
+        } else {
+            // Above +12.5 dB excess, `S+N ≈ S` and 3-bit compander approaches ceiling (+14.7 dB)
+            (ex_db10 + 5) / 10
+        };
+        (bin_sn - 25).clamp(-24, 15) as i8
+    }
+
     /// Run one Costas + LDPC(BP + OSD-1/2) decode pass, appending unique messages to `out`.
-    fn decode_pass(&mut self, max_start: usize, out: &mut [Decoded; MAX_DECODED], n_out: &mut usize, max_cand: usize, osd_limit: usize, js8: bool) -> usize {
-        const CAP_CAND: usize = 12;
+    fn decode_pass(&mut self, max_start: usize, out: &mut [Decoded; MAX_DECODED], n_out: &mut usize, max_cand: usize, osd_budget: usize, js8: bool) -> usize {
+        const CAP_CAND: usize = 18;
         let max_cand = max_cand.min(CAP_CAND);
         let mut best: [(i32, u8, u16, bool); CAP_CAND] = [(i32::MIN, 0, 0, false); CAP_CAND];
         let mut n_best = 0usize;
@@ -510,28 +576,30 @@ impl Ft8Receiver {
         }
 
         let mut added = 0usize;
-        for (cand_i, &(score, start_row, f0, pref_half)) in best.iter().take(n_best).enumerate() {
+        let mut osd_used = 0usize;
+        for (cand_i, &(_score, start_row, f0, pref_half)) in best.iter().take(n_best).enumerate() {
             if *n_out >= MAX_DECODED {
                 break;
             }
             let mut decoded_a91 = None;
             let mut hit_f0 = f0 as usize;
             let mut half_hit = pref_half;
-            // Try preferred (f0, pref_half) first, then both ±0.5-bin neighbors if needed!
+            // Try preferred (f0, pref_half) first, then both ±0.5-bin neighbors if BP didn't converge!
             let attempts: [(usize, bool); 3] = if pref_half {
                 [(f0 as usize, true), (f0 as usize, false), ((f0 as usize + 1).min(N_BINS - 8), false)]
             } else {
                 [(f0 as usize, false), (f0 as usize, true), ((f0 as usize).saturating_sub(1), true)]
             };
-            let max_try = if cand_i < 4 { 3 } else { 1 };
+            let max_try = if osd_used < osd_budget || cand_i < 6 { 3 } else { 1 };
             for &(try_f0, try_half) in &attempts[..max_try] {
                 self.extract_llrs(start_row as usize, try_f0, try_half, js8);
                 let llr = &self.llr;
                 let bp = unsafe { &mut *self.scratch.bp };
-                let r = decode_bp_mode(llr, bp, 18, js8);
+                let r = decode_bp_mode(llr, bp, 22, js8);
                 let r = if r.is_some() {
                     r
-                } else if cand_i < osd_limit && bp.best_errs() <= 26 {
+                } else if osd_used < osd_budget && bp.best_errs() <= 26 {
+                    osd_used += 1;
                     let osd = unsafe { &mut *self.pcm_osd.osd };
                     decode_osd_mode(bp.best_post(), llr, osd, js8)
                 } else {
@@ -551,9 +619,10 @@ impl Ft8Receiver {
                 if out[..*n_out].iter().any(|d| d.payload == payload) {
                     continue;
                 }
+                let tones = if js8 { encode_js8_tones(&payload) } else { encode_tones(&payload) };
                 let dt_ds = (((start_row as i32 - 6) * 8) / 10).clamp(-15, 25) as i8;
                 let audio_hz = (((FIRST_BIN + hit_f0) * 25) / 4 + if half_hit { 3 } else { 0 }) as u16;
-                let snr_db = (-24 + (score / 640)).clamp(-24, 15) as i8;
+                let snr_db = self.estimate_snr_db(start_row as usize, hit_f0, half_hit, &tones);
                 out[*n_out] = Decoded { payload, audio_hz, dt_ds, snr_db };
                 *n_out += 1;
                 added += 1;
@@ -563,13 +632,13 @@ impl Ft8Receiver {
         added
     }
 
-    /// Run end-of-slot 2-pass Costas + LDPC(BP + OSD-1/2) + SIC decoding (FT8 mode).
+    /// Run end-of-slot multi-pass Costas + LDPC(BP + OSD-1/2) + SIC decoding (FT8 mode).
     #[inline(never)]
     pub fn finish_slot(&mut self, out: &mut [Decoded; MAX_DECODED]) -> usize {
         self.finish_slot_mode(out, false)
     }
 
-    /// Run end-of-slot 2-pass Costas + LDPC(BP + OSD-1/2) + SIC decoding for FT8 (`js8 = false`)
+    /// Run end-of-slot multi-pass Costas + LDPC(BP + OSD-1/2) + SIC decoding for FT8 (`js8 = false`)
     /// or JS8Call Normal (`js8 = true`, authentic JS8 v2 Costas + CRC-12).
     #[inline(never)]
     pub fn finish_slot_mode(&mut self, out: &mut [Decoded; MAX_DECODED], js8: bool) -> usize {
@@ -579,10 +648,14 @@ impl Ft8Receiver {
         }
         let max_start = captured - 157;
         let mut n_out = 0usize;
-        let added1 = self.decode_pass(max_start, out, &mut n_out, 10, 4, js8);
-        // Pass 2 (SIC): if Pass 1 decoded and subtracted any strong signals, re-scan for hidden weaker ones!
+        let added1 = self.decode_pass(max_start, out, &mut n_out, 16, 6, js8);
+        // Pass 2 (SIC): if Pass 1 decoded and subtracted signals, re-scan for hidden weaker ones!
         if added1 > 0 && n_out < MAX_DECODED {
-            let _ = self.decode_pass(max_start, out, &mut n_out, 4, 2, js8);
+            let added2 = self.decode_pass(max_start, out, &mut n_out, 10, 4, js8);
+            // Pass 3 (SIC): catch any remaining weak signals uncovered by Pass 2 subtraction
+            if added2 > 0 && n_out < MAX_DECODED {
+                let _ = self.decode_pass(max_start, out, &mut n_out, 6, 2, js8);
+            }
         }
         // Clear `pcm_osd` back to clean PCM zeros for the next slot's streaming capture.
         unsafe { self.pcm_osd.pcm.fill(0) };
