@@ -754,6 +754,8 @@ class TelnetSkimmerServer:
         self.host = host
         self.port = int(port)
         self.spotter_call = (spotter_call or "HIRAM").strip().upper()
+        self.grid = ""
+        self.current_freq_hz = 7_025_000
         self.server: asyncio.AbstractServer | None = None
         self.loop: asyncio.AbstractEventLoop | None = None
         self.clients: dict[asyncio.StreamWriter, dict[str, Any]] = {}
@@ -889,11 +891,26 @@ class TelnetSkimmerServer:
                     self.clients[writer]["mode"] = m
                     writer.write(f"Mode filter set to {m}\r\n".encode("ascii"))
                     await writer.drain()
+                elif cmd.startswith("SKIMMER/SETT"):
+                    lo_khz = (self.current_freq_hz or 7_025_000) / 1000.0
+                    hi_khz = lo_khz + 2.5
+                    # RBN Aggregator / VE3NEA CW Skimmer Server compatible settings response
+                    writer.write(
+                        f"SETT: vlAggressive CQ {lo_khz:.1f}-{hi_khz:.1f}\r\n".encode("ascii")
+                    )
+                    await writer.drain()
+                elif cmd.startswith("SKIMMER/VER"):
+                    writer.write(b"Hiram Skimmer Server 1.0 (RBN Aggregator Compatible)\r\n")
+                    await writer.drain()
+                elif cmd.startswith("SKIMMER/STATUS") or cmd.startswith("SKIMMER/START") or cmd.startswith("SKIMMER/STOP") or cmd.startswith("SKIMMER/QSY"):
+                    # Acknowledge VE3NEA / RBN Aggregator control & status frames silently (standard CW Skimmer behavior)
+                    pass
                 elif cmd in ("HELP", "?"):
                     writer.write(
                         b"Commands:\r\n"
                         b"  SH/DX [n]          Show last n spots\r\n"
                         b"  SET/MODE <MODE>    Filter ALL, CW, RTTY, FT8, FT4, JS8, WSPR, JT4, MSK144\r\n"
+                        b"  SKIMMER/SETT       Query skimmer validation & active passband (RBN Aggregator)\r\n"
                         b"  BYE                Disconnect\r\n"
                     )
                     await writer.drain()
@@ -937,6 +954,8 @@ class SpotHub:
             g = grid.strip().upper()[:6]
             self.pskr.grid = g
             self.wsprnet.grid = g
+            if self.telnet is not None:
+                self.telnet.grid = g
 
     def configure(self, pskr_enabled: bool | None = None, wsprnet_enabled: bool | None = None, call: str = "", grid: str = "") -> None:
         self.set_identity(call=call, grid=grid)
@@ -954,6 +973,8 @@ class SpotHub:
 
     def ingest_mcu_state(self, state: dict[str, Any]) -> None:
         """Auto-extract spots from MCU ft8_rows and wspr_rows so spotting works even headless."""
+        if self.telnet is not None and int(state.get("freq_hz") or 0) >= 100_000:
+            self.telnet.current_freq_hz = int(state["freq_hz"])
         if not (self.pskr.enabled or self.wsprnet.enabled or self.telnet is not None):
             return
         dial_hz = int(state.get("freq_hz") or 0)
