@@ -157,6 +157,28 @@ mod tests {
         assert!(n >= 2, "expected both FT8 signals decoded, got {n}");
         assert!(out[..n].iter().any(|d| d.payload == p1), "missing CQ N6RO CM87");
         assert!(out[..n].iter().any(|d| d.payload == p2), "missing N6RO WP2Z -12");
+
+        // Strong-signal regression: +6 dB and +15 dB FT8 (local / 6m Es / bench) must not saturate 3-bit compander!
+        for &snr_db in &[6.0f64, 15.0f64] {
+            let mut sbuf = std::vec![0.0f64; n_samp];
+            let s_sigma = 400.0;
+            for x in &mut sbuf {
+                *x = rng.normal() * s_sigma;
+            }
+            let s_amp = (2.0 * 10.0f64.powf(snr_db / 10.0) * s_sigma * s_sigma * (2500.0 / 12_000.0)).sqrt();
+            synth_ft8_24k(&t1, 1400.0, 0.50, s_amp, &mut sbuf);
+            let spcm: Vec<i16> = sbuf.iter().map(|&v| v.clamp(-32767.0, 32767.0) as i16).collect();
+            rx.reset();
+            for chunk in spcm.chunks(480) {
+                rx.push_samples(chunk);
+            }
+            let mut sout = [Decoded::EMPTY; MAX_DECODED];
+            let sn = rx.finish_slot(&mut sout);
+            assert!(
+                sout[..sn].iter().any(|d| d.payload == p1),
+                "strong +{snr_db} dB FT8 failed to decode (got {sn} rows)"
+            );
+        }
     }
 
     #[test]

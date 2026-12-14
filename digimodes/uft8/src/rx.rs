@@ -175,7 +175,10 @@ const _: () = assert!(core::mem::size_of::<Ft8Receiver>() <= 21_864);
 
 /// Inverse companding centroids (in `0.376 dB` log-power units) matching `on_half_symbol`'s
 /// non-linear 3-bit quantizer so `costas_score` and `extract_llrs` compute true dB log-likelihoods.
-const Q_DB: [i32; 8] = [0, 4, 9, 13, 18, 24, 31, 39];
+/// Levels `0..=4` preserve ~1.3 dB weak-signal resolution (`-21..-14 dB` FT8 SNR), while `5..=7`
+/// stretch up to `+21 dB` above the 6.25 Hz bin floor so strong (`+4..+20 dB`) signals stay well
+/// above their FFT window sidelobes without saturating Costas sync or LLRs.
+const Q_DB: [i32; 8] = [0, 4, 9, 13, 18, 22, 35, 56];
 
 impl Ft8Receiver {
     pub const fn new() -> Self {
@@ -328,11 +331,17 @@ impl Ft8Receiver {
         // zone centers (bins 32, 96, 160, 224) so SI4732 passband tilt or crowded clusters never shift
         // the 3-bit weak-signal compander off-center at passband edges.
         let mut zfloor = [0i32; 4];
-        for (zi, zf) in zfloor.iter_mut().enumerate() {
+        let mut zmax = [0i32; 4];
+        for (zi, (zf, zm)) in zfloor.iter_mut().zip(zmax.iter_mut()).enumerate() {
             let mut hist = [0u8; 32];
             let base = zi * 64;
+            let mut pk = 0i32;
             for b in base..(base + 64) {
-                hist[(self.cur[b] >> 3) as usize] += 1;
+                let v = self.cur[b];
+                hist[(v >> 3) as usize] += 1;
+                if v as i32 > pk {
+                    pk = v as i32;
+                }
             }
             let mut seen = 0usize;
             let mut fl = 0i32;
@@ -345,10 +354,12 @@ impl Ft8Receiver {
                 }
             }
             *zf = fl;
+            *zm = pk;
         }
         let floor_mid = (zfloor[1] + zfloor[2]) / 2;
         // Non-linear weak-signal 3-bit companding: fine ~1.3 dB steps from -1..+6 dB above local noise
-        // for -17..-21 dB weak signals, stretching up to +12 dB so strong signals never clip against noise!
+        // for -17..-21 dB weak signals, with adaptive upper ceiling (`q=5..7`) tracking the local zone peak
+        // so blazing +5..+25 dB signals stay strictly above their -13 dB window sidelobes!
         for b in 0..N_BINS {
             let floor = if b <= 32 {
                 zfloor[0]
@@ -360,6 +371,9 @@ impl Ft8Receiver {
                 let rem = (off & 63) as i32;
                 zfloor[seg] + ((zfloor[seg + 1] - zfloor[seg]) * rem) / 64
             };
+            let top = (zmax[b >> 6] - floor).max(48);
+            let t6 = ((top * 55) / 100).max(26);
+            let t7 = ((top * 82) / 100).max(40);
             let d = self.cur[b] as i32 - floor;
             let q: u8 = if d < -2 {
                 0
@@ -371,9 +385,9 @@ impl Ft8Receiver {
                 3
             } else if d < 17 {
                 4
-            } else if d < 23 {
+            } else if d < t6 {
                 5
-            } else if d < 31 {
+            } else if d < t7 {
                 6
             } else {
                 7

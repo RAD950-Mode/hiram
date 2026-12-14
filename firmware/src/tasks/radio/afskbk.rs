@@ -286,7 +286,7 @@ impl Radio {
                 exp,
                 last_m: m0,
                 base_pa,
-                last_pa: if flea || mode == AUX_POLAR_MIC { 0 } else { base_pa },
+                last_pa: if flea || mode == AUX_POLAR_MIC || mode == AUX_POLAR_SSB { 0 } else { base_pa },
                 flea,
                 len,
                 param,
@@ -758,9 +758,14 @@ impl Radio {
                 RunMode::Rad950 { saved, .. } => radio_chip::rad950_bk_end(&mut self.chip(chip), &saved),
                 RunMode::Rad950Live { saved, .. } => radio_chip::rad950_bk_end(&mut self.chip(chip), &saved),
                 RunMode::Ft8Live { saved, .. }
-                | RunMode::WsprLive { saved, .. }
-                | RunMode::AuxDigLive { saved, .. } => {
+                | RunMode::WsprLive { saved, .. } => {
                     radio_chip::ft8_bk_end(&mut self.chip(chip), &saved)
+                }
+                RunMode::AuxDigLive { saved, .. } => {
+                    // Mute BK4829 internal PA before restoring REG_40 so exp=6/7 modes emit zero unkey chirp at f_pll
+                    let mut bk = self.chip(chip);
+                    bk.write(bk4829::reg::PA, 0);
+                    radio_chip::ft8_bk_end(&mut bk, &saved)
                 }
             }
         }
@@ -799,21 +804,27 @@ impl Radio {
     }
 }
 
-/// Compact 64-entry quarter-wave sine generator at `fs = 8 kHz` (`idx` = sample index, `hz` = tone freq).
+/// Compact 64-entry linearly interpolated quarter-wave sine generator at `fs = 8 kHz` (`idx` = sample index, `hz` = tone freq).
 fn sin16_8k(idx: u32, hz: u32) -> i16 {
     static Q: [i16; 17] = [
         0, 3_211, 6_392, 9_512, 12_539, 15_446, 18_204, 20_787, 23_170,
         25_330, 27_245, 28_898, 30_273, 31_357, 32_138, 32_610, 32_767,
     ];
-    // phase in 0..64 (full circle = 64 steps -> 8 kHz / 64 = 125 Hz base step; interpolate linearly via 0..1024)
-    let p = ((idx.wrapping_mul(hz) % 8_000) * 64) / 8_000;
-    let quad = (p >> 4) & 3;
-    let off = (p & 15) as usize;
-    let v = match quad {
-        0 => Q[off],
-        1 => Q[16 - off],
-        2 => -Q[off],
-        _ => -Q[16 - off],
+    let sample = |p: u32| -> i32 {
+        let quad = (p >> 4) & 3;
+        let off = (p & 15) as usize;
+        match quad {
+            0 => Q[off] as i32,
+            1 => Q[16 - off] as i32,
+            2 => -(Q[off] as i32),
+            _ => -(Q[16 - off] as i32),
+        }
     };
-    (v / 2) as i16
+    // Full circle = 64 steps × 16 fractional sub-steps = 1024 (0.35° resolution -> < -55 dBc phase quantization noise!)
+    let ph = ((idx.wrapping_mul(hz) % 8_000) * 1024) / 8_000;
+    let p0 = (ph >> 4) & 63;
+    let frac = (ph & 15) as i32;
+    let v0 = sample(p0);
+    let v1 = sample((p0 + 1) & 63);
+    ((v0 + (((v1 - v0) * frac) >> 4)) / 2) as i16
 }

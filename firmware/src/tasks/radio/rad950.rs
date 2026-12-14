@@ -1090,7 +1090,10 @@ impl Radio {
         if polar_mic {
             crate::chan::POLAR_MIC_ACTIVE.store(true, core::sync::atomic::Ordering::Relaxed);
         }
-        if let Err((code, why)) = self.key_bk_data(n, f, f, pa, power, region, extend).await {
+        // Keep PA bias at 0 V during key-up for Polar EER SSB (`AUX_POLAR_SSB` / `AUX_POLAR_MIC`) so
+        // `ft8_bk_prime` + `exp=6/7` settle cleanly with ZERO key-up chirp at `f_pll` (`-2.17 kHz`) or `0 Hz`!
+        let key_pa = if polar_mic || mode == afskbk::AUX_POLAR_SSB { 0 } else { pa };
+        if let Err((code, why)) = self.key_bk_data(n, f, f, key_pa, power, region, extend).await {
             if polar_mic {
                 crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
             }

@@ -81,6 +81,7 @@ HUB_KEYS = {
     "cw": "2",
     "ft8": "3",
     "js8call": "4",
+    "js8": "4",
     "wspr": "5",
     "scatter": "6",
     "digi": "7",
@@ -1119,6 +1120,9 @@ class RadioBackend:
         self.voice_tx_active: bool = False
         self.voice_tx_lock = threading.Lock()
         self.voice_tx_queue = bytearray()
+        self.voice_tx_ring_used: int = 0
+        self.voice_tx_last_ts: float = 0.0
+        self.last_state: dict[str, Any] | None = None
         self.last_screen_id: str = ""
         self.in_transition: bool = False
         self.transition_until: float = 0.0
@@ -1271,17 +1275,28 @@ class RadioBackend:
         if self.demo or self.link is None or self.fl is None:
             return [], []
         if self.voice_tx_active:
-            # Pace 6 kHz µ-law voice frames into firmware's 512-byte VOICE_TX_RING (`PHASED_IQ` subcmd 13)
-            with self.voice_tx_lock:
-                chunk = bytes(self.voice_tx_queue[:180])
+            # Closed-loop 6 kHz µ-law pacing into firmware's 512-byte VOICE_TX_RING (`PHASED_IQ` subcmd 13).
+            # Subcmd 13 returns exact `used` bytes (u16 LE); target ~360 B fill to prevent both overflow and underrun!
+            now_v = time.monotonic()
+            drained = int((now_v - self.voice_tx_last_ts) * 6000.0) if self.voice_tx_last_ts > 0.0 else 0
+            est_used = max(0, self.voice_tx_ring_used - max(0, drained))
+            want = max(0, min(220, 400 - est_used))
+            if want >= 48:
+                with self.voice_tx_lock:
+                    chunk = bytes(self.voice_tx_queue[:want])
+                    if chunk:
+                        del self.voice_tx_queue[: len(chunk)]
                 if chunk:
-                    del self.voice_tx_queue[: len(chunk)]
-            if chunk:
-                with self.io_lock:
-                    try:
-                        self.link.ok(PHASED_IQ, bytes([13]) + chunk)
-                    except Exception:
-                        pass
+                    with self.io_lock:
+                        try:
+                            ans = self.link.ok(PHASED_IQ, bytes([13]) + chunk)
+                            if len(ans) >= 2:
+                                self.voice_tx_ring_used = struct.unpack("<H", ans[:2])[0]
+                            else:
+                                self.voice_tx_ring_used = min(511, est_used + len(chunk))
+                            self.voice_tx_last_ts = time.monotonic()
+                        except (Exception, SystemExit):
+                            pass
             return [], []
         if not self.audio_stream_active:
             return [], []
@@ -1420,6 +1435,9 @@ class RadioBackend:
             }
 
         # Real USB radio: query structured UI readback + compact status
+        if self.voice_tx_active and self.last_state is not None:
+            # Never stall io_lock with ui_text() during live 6 kHz USB Polar Voice TX (512 B = 85 ms ring!)
+            return dict(self.last_state)
         raw_lines: list[str] = []
         screen_id = "Unknown"
         screen_title = ""
@@ -1435,11 +1453,11 @@ class RadioBackend:
             "flea_only": self.flea_only,
             "cal": cal,
         }
+        radio_clock = ""
+        radio_gps = "off"
         try:
             with self.io_lock:
                 ui_text = self.radio.ui_text()
-            radio_clock = ""
-            radio_gps = "off"
             cw_mem_mode = False
             for line in ui_text.splitlines():
                 line = line.strip()
@@ -1758,9 +1776,9 @@ class RadioBackend:
                 try:
                     with self.io_lock:
                         self.sync_clock_usb_locked(align_second=True)
-                except Exception:
+                except (Exception, SystemExit):
                     pass
-        except Exception as exc:
+        except (Exception, SystemExit) as exc:
             raw_lines.append(f"UI read warning: {exc}")
             self.ui_timeouts += 1
             if self.ui_timeouts >= 2 and "no answer" in str(exc).lower():
@@ -1884,6 +1902,7 @@ class RadioBackend:
         state["ui_lines"] = raw_lines[:18]
         if toast:
             state["toast"] = toast
+        self.last_state = state
         return state
 
     def demo_waterfall_frame(self) -> bytes:
@@ -1907,7 +1926,7 @@ class RadioBackend:
             with self.io_lock:
                 try:
                     return self._execute_cmd_locked(msg)
-                except Exception as exc:
+                except (Exception, SystemExit) as exc:
                     post_error_to_cf(self.base_url, self.session_id, self.last_mode, f"execute_cmd({cmd}): {exc}", traceback.format_exc(), {"cmd": cmd})
                     return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Bridge error: {exc}"}
         finally:
@@ -1926,23 +1945,23 @@ class RadioBackend:
             if not self.demo:
                 try:
                     self.link.ok(0x38, b"")
-                except Exception:
+                except (Exception, SystemExit):
                     pass
                 try:
                     self.link.ok(PHASED_IQ, bytes([9, 0]))
-                except Exception:
+                except (Exception, SystemExit):
                     pass
                 try:
                     self.link.ok(PHASED_IQ, bytes([13]))
-                except Exception:
+                except (Exception, SystemExit):
                     pass
                 try:
                     self.link.ok(PHASED_IQ, bytes([17, 6, 0]))
-                except Exception:
+                except (Exception, SystemExit):
                     pass
                 try:
                     self.radio.press("0")
-                except Exception:
+                except (Exception, SystemExit):
                     pass
             return {"type": "ack", "ok": True, "cmd": cmd, "message": "TX halted."}
 
@@ -2051,7 +2070,7 @@ class RadioBackend:
                     ans = self.link.ok(PHASED_IQ, bytes([18, tgt_i]))
                     got_hz = struct.unpack("<I", ans[:4])[0] if len(ans) >= 4 else SSB_BANDS[tgt_i][1]
                     return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": got_hz, "message": f"Tuned SSB to {band}"}
-                except Exception:
+                except (Exception, SystemExit):
                     pass
                 cur_i = next((i for i, b in enumerate(SSB_BANDS) if b[2] <= cur_f <= b[3]), 8)
                 delta = _shortest_delta(cur_i, tgt_i, len(SSB_BANDS))
@@ -2075,7 +2094,7 @@ class RadioBackend:
                     ans = self.link.ok(PHASED_IQ, bytes([18, tgt_i]))
                     got_hz = struct.unpack("<I", ans[:4])[0] if len(ans) >= 4 else CW_BANDS[tgt_i][1]
                     return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": got_hz, "message": f"Tuned CW to {band}"}
-                except Exception:
+                except (Exception, SystemExit):
                     pass
                 cur_i = next((i for i, b in enumerate(CW_BANDS) if b[2] <= cur_f <= b[3]), 6)
                 delta = _shortest_delta(cur_i, tgt_i, len(CW_BANDS))
@@ -2116,7 +2135,7 @@ class RadioBackend:
                     ans = self.link.ok(PHASED_IQ, bytes([18, tgt_i]))
                     got_hz = struct.unpack("<I", ans[:4])[0] if len(ans) >= 4 else table[tgt_i][1]
                     return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": got_hz, "message": f"Tuned to {band} ({got_hz / 1e6:.4f} MHz)"}
-                except Exception:
+                except (Exception, SystemExit):
                     pass
                 cur_i = next((i for i, b in enumerate(table) if abs(b[1] - cur_dial) < 25_000), 0)
                 delta = _shortest_delta(cur_i, tgt_i, len(table))
@@ -2562,6 +2581,8 @@ class RadioBackend:
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"[DEMO] Browser Voice TX @ {freq / 1e6:.5f} MHz"}
             # Clear radio ring buffer, pre-load any initial base64 chunk, then arm AUX_POLAR_MIC with USB_VOICE flag (0x40)
             self.link.ok(PHASED_IQ, bytes([13]))
+            self.voice_tx_ring_used = 0
+            self.voice_tx_last_ts = time.monotonic()
             with self.voice_tx_lock:
                 self.voice_tx_queue.clear()
             pre_b64 = msg.get("pre_ulaw_b64")
@@ -2569,11 +2590,21 @@ class RadioBackend:
                 try:
                     pre = base64.b64decode(pre_b64)
                     if pre:
-                        self.link.ok(PHASED_IQ, bytes([13]) + pre[:220])
+                        # Pre-fill up to 440 bytes (73 ms) in two 220 B packets so ring starts nicely cushioned
+                        p1 = pre[:220]
+                        ans = self.link.ok(PHASED_IQ, bytes([13]) + p1)
+                        if len(ans) >= 2:
+                            self.voice_tx_ring_used = struct.unpack("<H", ans[:2])[0]
                         if len(pre) > 220:
+                            p2 = pre[220:440]
+                            ans2 = self.link.ok(PHASED_IQ, bytes([13]) + p2)
+                            if len(ans2) >= 2:
+                                self.voice_tx_ring_used = struct.unpack("<H", ans2[:2])[0]
+                        self.voice_tx_last_ts = time.monotonic()
+                        if len(pre) > 440:
                             with self.voice_tx_lock:
-                                self.voice_tx_queue.extend(pre[220:])
-                except Exception:
+                                self.voice_tx_queue.extend(pre[440:])
+                except (Exception, SystemExit):
                     pass
             pf = (power & 3) | (0x80 if flea else 0)
             flags_lvl = (0x40 | 4) if cessb else (0xC0 | 4)  # bit 6 = USB_VOICE, bit 7 = !cessb
@@ -2592,11 +2623,11 @@ class RadioBackend:
             if not self.demo:
                 try:
                     self.link.ok(PHASED_IQ, bytes([9, 0]))
-                except Exception:
+                except (Exception, SystemExit):
                     pass
                 try:
                     self.link.ok(PHASED_IQ, bytes([13]))
-                except Exception:
+                except (Exception, SystemExit):
                     pass
             return {"type": "ack", "ok": True, "cmd": cmd, "message": "Polar Voice TX stopped (RX resumed)."}
 
@@ -3177,6 +3208,7 @@ class RadioBackend:
             m0 = 0 if mode_id == 6 else (128 if mode_id == 5 else (100 if mode_id == 0 else (30 if mode_id == 7 else (20 if mode_id in (8, 9) else 10))))
             # Match firmware USB dial -> RF carrier offsets (`crates/ferrite-app/src/rad950.rs`)
             offset_hz = {
+                "polar-ssb": 0, "polar-mic": 0,
                 "polar_ssb": 0, "polar_mic": 0,
                 "iscat-a": 1012, "iscat-b": 560,
                 "jt4g": 798, "jt4f": 1034, "jt4a": 1264,
