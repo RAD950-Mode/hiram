@@ -37,10 +37,13 @@ android {
 }
 
 val bundleLatestFfw by tasks.registering(Copy::class) {
-    val src = file("../../../target/ferrite-tx.ffw")
+    val srcHiram = file("../../../target/hiram-tx.ffw")
+    val srcLegacy = file("../../../target/ferrite-tx.ffw")
+    val src = if (srcHiram.isFile) srcHiram else srcLegacy
     onlyIf { src.isFile }
     from(src)
     into(file("src/main/assets/firmware"))
+    rename { "ferrite-tx.ffw" }
 }
 
 tasks.named("preBuild") {

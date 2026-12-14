@@ -11,8 +11,10 @@
     <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
 
-    <!-- Optional TCP nodes (Wi-Fi HaLow / remote BLE-TCP bridge) -->
+    <!-- Optional TCP nodes (Wi-Fi HaLow / remote BLE-TCP bridge) & Internet Remote -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Optional microphone for SSB Polar Voice PTT over USB or Internet Remote -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
     <uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
@@ -34,6 +36,12 @@
             </intent-filter>
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="hiramfirmware.org" android:pathPrefix="/remote/" />
             </intent-filter>
             <meta-data
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"

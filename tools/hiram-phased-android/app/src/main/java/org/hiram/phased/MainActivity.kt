@@ -20,6 +20,7 @@ import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.WindowManager
 import android.widget.*
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -29,14 +30,17 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import org.hiram.phased.audio.CwAudioPlayer
 import org.hiram.phased.beacon.HackRfBeacon
+import org.hiram.phased.desks.*
 import org.hiram.phased.dsp.*
 import org.hiram.phased.engine.ArrayEngine
 import org.hiram.phased.engine.ArraySnapshot
 import org.hiram.phased.engine.LinkHealth
 import org.hiram.phased.flash.*
 import org.hiram.phased.link.*
+import org.hiram.phased.radio.*
 import org.hiram.phased.remote.RemoteControlServer
 import org.hiram.phased.ui.*
+import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -50,14 +54,34 @@ class MainActivity : AppCompatActivity() {
     private lateinit var engine: ArrayEngine
     private lateinit var bleScanner: BleScannerHelper
     private lateinit var remoteServer: RemoteControlServer
+    private lateinit var session: HiramSessionController
 
+    private var activeMode: HiramMode = HiramMode.HUB
     private var activeTab = 0
     private var scannedBle: List<ScannedBleRadio> = emptyList()
 
-    // Top bar & tab containers
+    // Unified Hiram top bar & root views
+    private lateinit var backToHubBtn: Button
+    private lateinit var headerTitle: TextView
     private lateinit var statusLine: TextView
     private lateinit var refLockPill: TextView
+    private lateinit var haltTxBtn: Button
     private lateinit var muteBtn: Button
+    private lateinit var hubView: HiramHubView
+    private lateinit var modeDeskShell: ScrollView
+    private lateinit var modeDeskHost: FrameLayout
+    private lateinit var remotePanafall: RemotePanafallView
+    private lateinit var modeDesks: Map<HiramMode, HiramDesk>
+    private lateinit var phasedContainer: LinearLayout
+    private val slotTickHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val slotTickRunnable = object : Runnable {
+        override fun run() {
+            if (activeMode in setOf(HiramMode.FT8, HiramMode.WSPR, HiramMode.SCATTER)) {
+                modeDesks[activeMode]?.render(session.state)
+            }
+            slotTickHandler.postDelayed(this, 350L)
+        }
+    }
     private lateinit var linkStrip: LinearLayout
     private var lastLinkStripSig: String = ""
     private var lastSavedPrefsSig: String = ""
@@ -144,6 +168,7 @@ class MainActivity : AppCompatActivity() {
                     renderSnapshot(engine.snapshot)
                     refreshFlashUsbStatus()
                     refreshUsbRadioList(requestMissingPermissions = false)
+                    hubView.refreshUsbList()
                 }
             }
         }
@@ -156,6 +181,7 @@ class MainActivity : AppCompatActivity() {
         audio = CwAudioPlayer(24_000)
         engine = ArrayEngine(beacon, audio)
         bleScanner = BleScannerHelper(this)
+        session = HiramSessionController(applicationContext)
 
         val prefs = getSharedPreferences("hiram_phased", Context.MODE_PRIVATE)
         restoreSessionSettings(prefs)
@@ -212,18 +238,51 @@ class MainActivity : AppCompatActivity() {
         engine.syncBeacon()
         initFlasherState(prefs)
         autoReconnectSavedBle(prefs)
+
+        session.addStateListener { st ->
+            runOnUiThread { renderRadioState(st) }
+        }
+        session.addToastListener { msg ->
+            runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show() }
+        }
+        session.addWaterfallListener { row, marker ->
+            remotePanafall.pushRow(row, marker)
+        }
+        handleIncomingDeepLink(intent)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (activeMode != HiramMode.HUB) {
+                    openMode(HiramMode.HUB)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
+        slotTickHandler.postDelayed(slotTickRunnable, 350L)
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // With launchMode="singleTask", USB_DEVICE_ATTACHED delivers here without recreating Activity or losing session!
+        // With launchMode="singleTask", USB_DEVICE_ATTACHED or deep links deliver here without losing session!
         if (intent.action == UsbManager.ACTION_USB_DEVICE_ATTACHED) {
             engine.syncBeacon()
             runOnUiThread {
                 renderSnapshot(engine.snapshot)
                 refreshFlashUsbStatus()
+                hubView.refreshUsbList()
             }
+        }
+        handleIncomingDeepLink(intent)
+    }
+
+    private fun handleIncomingDeepLink(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme == "https" && uri.host == "hiramfirmware.org" && uri.path?.startsWith("/remote/") == true) {
+            hubView.prefillRemoteUrl(uri.toString())
+            openMode(HiramMode.HUB)
+            Toast.makeText(this, "Loaded remote session link — enter PIN to connect", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -339,6 +398,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        slotTickHandler.removeCallbacks(slotTickRunnable)
+        session.release()
         bleScanner.stopScan()
         remoteServer.stop()
         try { unregisterReceiver(usbReceiver) } catch (_: Exception) {}
@@ -378,23 +439,29 @@ class MainActivity : AppCompatActivity() {
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setBackgroundColor(Color.rgb(12, 19, 34))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
             gravity = Gravity.CENTER_VERTICAL
         }
+        backToHubBtn = makePillButton("← HUB", Color.rgb(30, 41, 59)) {
+            openMode(HiramMode.HUB)
+        }.apply { visibility = View.GONE }
+        header.addView(backToHubBtn)
+
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
+            layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { setMargins(dp(4), 0, dp(4), 0) }
         }
-        titleCol.addView(TextView(this).apply {
-            text = "HIRAM PHASED ARRAY"
+        headerTitle = TextView(this).apply {
+            text = "HIRAM HUB"
             setTextColor(Color.rgb(56, 189, 248))
             textSize = 15f
             typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        })
+        }
+        titleCol.addView(headerTitle)
         statusLine = TextView(this).apply {
-            text = "SIM (5-el) · 14.030 MHz · 250 sps"
+            text = "Not connected · USB-OTG or Internet Remote"
             setTextColor(Color.rgb(148, 163, 184))
-            textSize = 12f
+            textSize = 11.5f
             typeface = Typeface.MONOSPACE
         }
         titleCol.addView(statusLine)
@@ -412,6 +479,7 @@ class MainActivity : AppCompatActivity() {
                 cornerRadius = dp(6).toFloat()
             }
             layoutParams = LinearLayout.LayoutParams(WRAP_CONTENT, dp(34)).apply { setMargins(dp(4), 0, dp(4), 0) }
+            visibility = View.GONE
             setOnClickListener {
                 engine.updateDsp { refTrack = !refTrack }
                 refTrackCheck.isChecked = engine.snapshot.refTrack
@@ -419,12 +487,71 @@ class MainActivity : AppCompatActivity() {
         }
         header.addView(refLockPill)
 
+        haltTxBtn = makePillButton("HALT TX", Color.rgb(220, 38, 38)) {
+            session.sendCommand(JSONObject().put("cmd", "halt_tx"))
+        }.apply { visibility = View.GONE }
+        header.addView(haltTxBtn)
+
         muteBtn = makePillButton("AUDIO OFF", Color.rgb(51, 65, 85)) {
-            audio.muted = !audio.muted
-            renderSnapshot(engine.snapshot)
+            if (activeMode == HiramMode.PHASED) {
+                audio.muted = !audio.muted
+                renderSnapshot(engine.snapshot)
+            } else {
+                val on = session.toggleAudio()
+                muteBtn.text = if (on) "AUDIO ON" else "AUDIO OFF"
+                styleChip(muteBtn, on, Color.rgb(16, 185, 129))
+            }
         }
         header.addView(muteBtn)
         root.addView(header)
+
+        // 1. Hiram Mode Hub Home Screen
+        hubView = HiramHubView(this, session) { mode -> openMode(mode) }
+
+        // 2. Specialized Single-Radio Mode Desk Shell (Shared Live Panafall + Mode Desk)
+        remotePanafall = RemotePanafallView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, dp(168)).apply {
+                setMargins(0, 0, 0, dp(8))
+            }
+            onTapHz = { hz -> handlePanafallTap(hz) }
+        }
+        modeDesks = mapOf(
+            HiramMode.SSB to SsbDesk(this, session) { ensureMicPermission() },
+            HiramMode.CW to CwDesk(this, session),
+            HiramMode.FT8 to Ft8Desk(this, session),
+            HiramMode.JS8CALL to Js8Desk(this, session),
+            HiramMode.WSPR to WsprDesk(this, session),
+            HiramMode.SCATTER to ScatterDesk(this, session),
+            HiramMode.DIGI to DigiDesk(this, session),
+            HiramMode.IONO to IonoDesk(this, session),
+            HiramMode.SAT to SatDesk(this, session),
+            HiramMode.RFI to RfiDesk(this, session),
+        )
+        modeDeskHost = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT)
+        }
+        modeDesks.values.forEach { d ->
+            d.root.visibility = View.GONE
+            modeDeskHost.addView(d.root)
+        }
+        val deskInner = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(22))
+            addView(remotePanafall)
+            addView(modeDeskHost)
+        }
+        modeDeskShell = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+            addView(deskInner)
+            visibility = View.GONE
+        }
+
+        // 3. Existing Coherent Phased RX Array + USB Flasher Container (100% preserved)
+        phasedContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT)
+            visibility = View.GONE
+        }
 
         // Compact Always-Visible Link Status Strip (one dot per radio + HackRF beacon)
         val linkScroll = HorizontalScrollView(this).apply {
@@ -437,7 +564,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(10), dp(4), dp(10), dp(4))
         }
         linkScroll.addView(linkStrip)
-        root.addView(linkScroll)
+        phasedContainer.addView(linkScroll)
 
         // Tab Bar
         val tabBar = LinearLayout(this).apply {
@@ -454,23 +581,160 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { selectTab(idx) }
             }.also { tabBar.addView(it) }
         }
-        root.addView(tabBar)
+        phasedContainer.addView(tabBar)
 
         // Tab Contents
         tabOperate = buildOperateTab()
         tabNodes = buildNodesTab()
         tabBeacon = buildBeaconTab()
         tabFlash = buildFlashTab()
-        val stack = FrameLayout(this).apply {
+        val phasedStack = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
             addView(tabOperate)
             addView(tabNodes)
             addView(tabBeacon)
             addView(tabFlash)
         }
-        root.addView(stack)
+        phasedContainer.addView(phasedStack)
         selectTab(0)
+
+        // Root content frame switching between Hub / Specialized Mode Desk / Phased RX Suite
+        val rootStack = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(MATCH_PARENT, 0, 1f)
+            addView(hubView.root)
+            addView(modeDeskShell)
+            addView(phasedContainer)
+        }
+        root.addView(rootStack)
+        openMode(HiramMode.HUB, notifyRadio = false)
         return root
+    }
+
+    private fun openMode(mode: HiramMode, notifyRadio: Boolean = true) {
+        activeMode = mode
+        backToHubBtn.visibility = if (mode == HiramMode.HUB) View.GONE else View.VISIBLE
+        headerTitle.text = mode.title
+        headerTitle.setTextColor(mode.accentHex.toInt())
+
+        val isPhasedOrFlash = (mode == HiramMode.PHASED || mode == HiramMode.FLASH)
+        hubView.root.visibility = if (mode == HiramMode.HUB) View.VISIBLE else View.GONE
+        phasedContainer.visibility = if (isPhasedOrFlash) View.VISIBLE else View.GONE
+        modeDeskShell.visibility = if (!isPhasedOrFlash && mode != HiramMode.HUB) View.VISIBLE else View.GONE
+        refLockPill.visibility = if (mode == HiramMode.PHASED) View.VISIBLE else View.GONE
+
+        if (mode == HiramMode.FLASH) {
+            selectTab(3)
+            refreshFlashUsbStatus()
+        } else if (mode == HiramMode.PHASED) {
+            if (activeTab == 3) selectTab(0)
+            renderSnapshot(engine.snapshot)
+        } else if (mode == HiramMode.HUB) {
+            hubView.refreshUsbList()
+            renderRadioState(session.state)
+        } else {
+            // Specialized single-radio mode desk
+            modeDesks.forEach { (m, desk) ->
+                desk.root.visibility = if (m == mode) View.VISIBLE else View.GONE
+            }
+            val hidePanafall = (mode == HiramMode.IONO || mode == HiramMode.RFI)
+            remotePanafall.visibility = if (hidePanafall) View.GONE else View.VISIBLE
+            configurePanafallForMode(mode, session.state)
+            modeDeskShell.scrollTo(0, 0)
+            if (notifyRadio && session.state.connected && mode.hubKey != null) {
+                session.sendCommand(JSONObject().put("cmd", "switch_mode").put("mode", mode.id))
+            }
+            renderRadioState(session.state)
+        }
+    }
+
+    private fun configurePanafallForMode(mode: HiramMode, st: HiramRadioState) {
+        when (mode) {
+            HiramMode.FT8 -> {
+                remotePanafall.minHz = 200; remotePanafall.maxHz = 2800
+                remotePanafall.txMarkerHz = st.ft8.txHz; remotePanafall.txMarkerWidthHz = 50
+                remotePanafall.modeLabel = "FT8 PANAFALL (TAP TO SET TX Hz)"
+            }
+            HiramMode.WSPR -> {
+                remotePanafall.minHz = 1400; remotePanafall.maxHz = 1600
+                remotePanafall.txMarkerHz = st.wspr.txHz; remotePanafall.txMarkerWidthHz = 8
+                remotePanafall.modeLabel = "WSPR-2 SUBBAND (1400–1600 Hz)"
+            }
+            HiramMode.CW -> {
+                remotePanafall.minHz = 300; remotePanafall.maxHz = 2200
+                remotePanafall.txMarkerHz = st.cw.pitch; remotePanafall.txMarkerWidthHz = 100
+                remotePanafall.modeLabel = "CW PASSBAND (TAP TO ZERO-BEAT)"
+            }
+            HiramMode.SSB -> {
+                remotePanafall.minHz = 200; remotePanafall.maxHz = 3000
+                remotePanafall.txMarkerHz = -1
+                remotePanafall.modeLabel = "SSB AUDIO PASSBAND"
+            }
+            HiramMode.SCATTER -> {
+                remotePanafall.minHz = 200; remotePanafall.maxHz = 2600
+                remotePanafall.txMarkerHz = 1450; remotePanafall.txMarkerWidthHz = 100
+                remotePanafall.modeLabel = "SCATTER PASSBAND (MSK144 / JT4)"
+            }
+            else -> {
+                remotePanafall.minHz = 300; remotePanafall.maxHz = 2600
+                remotePanafall.txMarkerHz = -1
+                remotePanafall.modeLabel = "${mode.title} PASSBAND"
+            }
+        }
+        remotePanafall.invalidate()
+    }
+
+    private fun handlePanafallTap(hz: Int) {
+        when (activeMode) {
+            HiramMode.FT8 -> {
+                val snapped = ((hz.coerceIn(400, 1900) + 25) / 50) * 50
+                session.sendCommand(JSONObject().put("cmd", "ft8_set").put("tx_hz", snapped))
+            }
+            HiramMode.WSPR -> {
+                val snapped = ((hz.coerceIn(1420, 1580) + 5) / 10) * 10
+                session.sendCommand(JSONObject().put("cmd", "wspr_set").put("tx_hz", snapped))
+            }
+            HiramMode.CW -> {
+                val delta = hz - session.state.cw.pitch
+                if (kotlin.math.abs(delta) > 15) {
+                    session.sendCommand(JSONObject().put("cmd", "tune").put("delta_hz", delta))
+                }
+            }
+            else -> {}
+        }
+    }
+
+    private fun ensureMicPermission(): Boolean {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            return true
+        }
+        ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 202)
+        return false
+    }
+
+    private fun renderRadioState(st: HiramRadioState) {
+        hubView.render(st)
+        if (activeMode != HiramMode.PHASED && activeMode != HiramMode.FLASH) {
+            statusLine.text = if (st.connected) {
+                val parts = listOfNotNull(
+                    st.transport.label,
+                    st.callsign.takeIf { it.isNotEmpty() },
+                    st.band.takeIf { it.isNotEmpty() },
+                    if (st.freqHz > 0) HiramBands.formatFreqMhz(st.freqHz) else null,
+                )
+                parts.joinToString(" · ")
+            } else {
+                st.transportDetail
+            }
+            val txLive = st.keyed || st.ft8.stage != "idle" || st.wspr.beaconOn || st.scatter.armed
+            haltTxBtn.visibility = if (st.connected && txLive) View.VISIBLE else View.GONE
+            val audOn = session.audio.enabled
+            muteBtn.text = if (audOn) "AUDIO ON" else "AUDIO OFF"
+            styleChip(muteBtn, audOn, Color.rgb(16, 185, 129))
+        }
+        modeDesks[activeMode]?.let { desk ->
+            configurePanafallForMode(activeMode, st)
+            desk.render(st)
+        }
     }
 
     private fun selectTab(idx: Int) {
@@ -1103,6 +1367,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderSnapshot(s: ArraySnapshot) {
         persistSnapshotIfChanged(s)
+        if (activeMode != HiramMode.PHASED && activeMode != HiramMode.FLASH) {
+            return
+        }
         val tag = if (s.isLive) "LIVE (${s.nodes.size}-el)" else "SIM (${s.nodes.size}-el)"
         statusLine.text = "$tag · ${"%.4f".format(s.freqHz / 1e6)} MHz · ${s.rateHz}sps · Δ${"%+.1f".format(s.floorDeltaDb)}dB"
         renderLinkStrip(s)
