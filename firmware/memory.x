@@ -161,6 +161,9 @@ SECTIONS
     *(.text.*5uwspr9pack_wspr*);
     *(.text.*5uwspr11unpack_wspr*);
     *(.text.*5uwspr12encode_tones*);
+    *(.text.*5uwspr2rx*try_persist_combine*);
+    *(.text.*5uwspr2rx*decode_pass*);
+    *(.text.*5uwspr2rx*finish_slot*);
     /* The tone hint (TSRCH-12, -13): the Radio task's step for it and the heard-tone decode, at most once a
      * receive tick, never from an interrupt. */
     *(.text.*8tonehint*);

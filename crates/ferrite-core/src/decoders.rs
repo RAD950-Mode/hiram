@@ -1264,12 +1264,18 @@ impl Decoder {
     /// Finish the current 2-minute WSPR-2 slot, write decoded spots into `out`, and reset for the next slot.
     #[inline(never)]
     pub fn wspr_finish(&mut self, out: &mut [uwspr::Decoded; uwspr::MAX_DECODED]) -> (usize, u16) {
+        self.wspr_finish_band(0, out)
+    }
+
+    /// Finish the current 2-minute WSPR-2 slot with band-aware multi-slot soft LLR persistence.
+    #[inline(never)]
+    pub fn wspr_finish_band(&mut self, band_tag: u8, out: &mut [uwspr::Decoded; uwspr::MAX_DECODED]) -> (usize, u16) {
         if self.kind != DecoderKind::Wspr {
             return (0, 0);
         }
         let d = unsafe { &mut *self.inner.wspr };
         let rows = d.rows_captured();
-        let n = d.finish_slot(out);
+        let n = d.finish_slot_band(band_tag, out);
         d.reset();
         (n, rows)
     }

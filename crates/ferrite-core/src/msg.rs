@@ -372,8 +372,8 @@ pub enum DspCmd {
     Js8Finish,
     /// FT8 post-TX reset: discard muted TX-slot audio cleanly for the next 15 s RX slot.
     Ft8Reset,
-    /// WSPR-2 end-of-slot decode (`+115.5 s` of a 2-minute UTC slot): run Sync + Drift + Fano + SIC decode and reset.
-    WsprFinish,
+    /// WSPR-2 end-of-slot decode (`+115.5 s` of a 2-minute UTC slot): run Sync + Drift + Fano + SIC + multi-slot persistence (`band_tag`).
+    WsprFinish(u8),
     /// WSPR-2 post-TX reset: discard muted TX-slot audio cleanly for the next 2-minute RX slot.
     WsprReset,
     /// Finish BK4829 -> Si4732 leakage self-calibration tone measurement and publish `TONE_CAL_DONE`.

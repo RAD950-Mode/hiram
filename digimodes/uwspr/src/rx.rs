@@ -18,16 +18,37 @@ pub const BASEBAND_RATE_HZ: u32 = 375; // 24,000 / 64 -> 256 samples/sym = exact
 pub const FFT_N: usize = 256;
 pub const HALF_SYM: usize = 128; // 128 complex samples = 341.333 ms
 
-/// Number of `1.46484375 Hz` bins centered on `1,500.0 Hz`: `160` bins = `234.4 Hz` (`1,382.8..1,617.2 Hz`).
-pub const N_BINS: usize = 160;
+/// Number of `1.46484375 Hz` bins centered on `1,500.0 Hz`: `152` bins = `222.7 Hz` (`1,388.7..1,611.3 Hz`,
+/// covering the full 200 Hz WSPR-2 subband with ±11.3 Hz margin while freeing 1 KB for 6-slot persistence).
+pub const N_BINS: usize = 152;
 /// Bin index corresponding to `1,500.0 Hz` (`DC` of the complex baseband).
-pub const CENTER_BIN: usize = N_BINS / 2; // 80
+pub const CENTER_BIN: usize = N_BINS / 2; // 76
 /// Number of `341.333 ms` half-symbol rows: `336` rows = `114.69 s` (`162` symbols = `324` half-sym + `12` DT margin).
 pub const N_ROWS: usize = 336;
-const WF_CELLS: usize = N_ROWS * N_BINS; // 53,760 cells
-const WF_BYTES: usize = (WF_CELLS * 3).div_ceil(8); // 20,160 bytes
+const WF_CELLS: usize = N_ROWS * N_BINS; // 51,072 cells
+const WF_BYTES: usize = (WF_CELLS * 3).div_ceil(8); // 19,152 bytes
 
 pub const MAX_DECODED: usize = 8;
+const PERSIST_CAP: usize = 6;
+
+/// Compact 166-byte multi-slot soft LLR accumulator for weak repeating WSPR-2 beacons (`-27..-31 dB`).
+#[derive(Clone, Copy)]
+struct WsprPersistEntry {
+    llr: [i8; N_SYMBOLS],
+    mid_hp: u16,
+    start_row: u8,
+    /// `bits 0..3 = count (0=empty, 1..4)`, `bits 3..6 = age in slots (0..5)`.
+    flags: u8,
+}
+
+impl WsprPersistEntry {
+    const EMPTY: Self = Self { llr: [0; N_SYMBOLS], mid_hp: 0, start_row: 0, flags: 0 };
+    #[inline] fn count(&self) -> u8 { self.flags & 7 }
+    #[inline] fn age(&self) -> u8 { (self.flags >> 3) & 7 }
+    #[inline] fn set_meta(&mut self, count: u8, age: u8) {
+        self.flags = (count.min(4) & 7) | ((age.min(7) & 7) << 3);
+    }
+}
 
 /// Exact 16-phase `cos(2*pi*k/16)` in Q15 for the `1,500 Hz` quadrature mixer at `24,000 Hz`.
 /// `sin(2*pi*k/16) = COS16[(k + 12) & 15]`.
@@ -192,8 +213,11 @@ pub struct WsprReceiver {
     wf_col: [u8; 12],
     wf_ready: bool,
     cur: [u8; N_BINS],
-    /// Packed 3-bit unsigned waterfall (`336 * 160` cells = `20,160 B` + `8 B` tail pad for branchless u64 reads).
+    /// Packed 3-bit unsigned waterfall (`336 * 152` cells = `19,152 B` + `8 B` tail pad for branchless u64 reads).
     wf: [u8; WF_BYTES + 8],
+    /// 6-entry multi-slot soft LLR persistence (`996 B`) for assembling weak repeating WSPR-2 beacons across 2-min slots.
+    persist: [WsprPersistEntry; PERSIST_CAP],
+    last_band_tag: u8,
 }
 
 const _: () = assert!(core::mem::size_of::<WsprReceiver>() <= 21_864);
@@ -210,6 +234,8 @@ impl WsprReceiver {
             wf_ready: false,
             cur: [0; N_BINS],
             wf: [0; WF_BYTES + 8],
+            persist: [WsprPersistEntry::EMPTY; PERSIST_CAP],
+            last_band_tag: 0,
         }
     }
 
@@ -221,6 +247,7 @@ impl WsprReceiver {
         core::ptr::write_bytes(dst, 0, 1);
     }
 
+    /// Clear current-slot streaming capture state (preserves multi-slot LLR persistence across slots on the same band).
     pub fn reset(&mut self) {
         self.decim.reset();
         unsafe { self.iq_fano.iq_ring.fill(0) };
@@ -228,6 +255,13 @@ impl WsprReceiver {
         self.sample_count = 0;
         self.rows = 0;
         self.wf_ready = false;
+    }
+
+    /// Clear all persistent multi-slot soft LLR accumulators (called automatically on band change).
+    pub fn clear_persist(&mut self) {
+        for e in &mut self.persist {
+            e.flags = 0;
+        }
     }
 
     pub fn take_wf_col(&mut self) -> Option<[u8; 12]> {
@@ -714,7 +748,137 @@ impl WsprReceiver {
         }
     }
 
-    fn decode_pass(&mut self, max_start: usize, out: &mut [Decoded; MAX_DECODED], n_out: &mut usize, max_cand: usize) -> usize {
+    /// Combine an undecoded weak candidate's soft LLRs (`deint`) with a matching persistent entry
+    /// from prior 2-minute slots on the same band (within ±1.5 Hz and ±0.68 s), run Fano + strict
+    /// 62-bit zero-tail + 162-symbol dot-product verification, or store/update the accumulator.
+    #[inline(never)]
+    fn try_persist_combine(
+        &mut self,
+        start_row: usize,
+        mid_hp: u16,
+        deint: &[i8; N_SYMBOLS],
+        tones_out: &mut [u8; N_SYMBOLS],
+        allow_insert: bool,
+    ) -> Option<(WsprMsg, i8)> {
+        let mut match_idx: Option<usize> = None;
+        for (i, e) in self.persist.iter().enumerate() {
+            if e.count() > 0
+                && e.mid_hp.abs_diff(mid_hp) <= 2
+                && e.start_row.abs_diff(start_row as u8) <= 2
+            {
+                match_idx = Some(i);
+                break;
+            }
+        }
+
+        if let Some(idx) = match_idx {
+            let cnt = self.persist[idx].count() as i32;
+            let mut sum = [0i32; N_SYMBOLS];
+            let mut sum_abs = 0i32;
+            for k in 0..N_SYMBOLS {
+                let v = self.persist[idx].llr[k] as i32 * cnt + deint[k] as i32;
+                sum[k] = v;
+                sum_abs += v.abs();
+            }
+            let den = sum_abs.max(1);
+            let mut comb = [0i8; N_SYMBOLS];
+            for k in 0..N_SYMBOLS {
+                comb[k] = ((sum[k] * (28 * N_SYMBOLS as i32)) / den).clamp(-100, 100) as i8;
+            }
+
+            let fano = unsafe { &mut *self.iq_fano.fano };
+            if let Some((bits50, _metric)) = decode_fano(&comb, fano, 20, 14, 18_000) {
+                let mut state: u32 = 0;
+                let mut tail_matches = 0i32;
+                let mut tail_dot = 0i32;
+                let mut tail_abs = 0i32;
+                let mut all_matches = 0i32;
+                let mut all_dot = 0i32;
+                let mut all_abs = 0i32;
+                for b in 0..81usize {
+                    let in_bit = if b < 50 { ((bits50 >> (49 - b)) & 1) as u32 } else { 0 };
+                    state = (state << 1) | in_bit;
+                    let p0 = (state & crate::fano::G0).count_ones() & 1;
+                    let p1 = (state & crate::fano::G1).count_ones() & 1;
+                    for (k, p) in [(b * 2, p0), (b * 2 + 1, p1)] {
+                        let s = comb[k] as i32;
+                        let signed = if p != 0 { s } else { -s };
+                        if signed > 0 {
+                            all_matches += 1;
+                            if b >= 50 {
+                                tail_matches += 1;
+                            }
+                        }
+                        all_dot += signed;
+                        all_abs += s.abs();
+                        if b >= 50 {
+                            tail_dot += signed;
+                            tail_abs += s.abs();
+                        }
+                    }
+                }
+                if tail_matches >= 44
+                    && tail_dot * 100 >= tail_abs.max(1) * 40
+                    && all_matches >= 114
+                    && all_dot * 100 >= all_abs.max(1) * 36
+                {
+                    if let Some(msg) = unpack_wspr(bits50) {
+                        crate::encode_tones_into(bits50, tones_out);
+                        self.persist[idx].flags = 0;
+                        let snr_db = (-31 + (all_dot / 500)).clamp(-32, -20) as i8;
+                        return Some((msg, snr_db));
+                    }
+                }
+            }
+
+            // Not yet decoded: update running LLR accumulator (up to 4 slots deep)
+            let new_cnt = (cnt + 1).min(4) as u8;
+            let avg_hp = ((self.persist[idx].mid_hp as u32 * cnt as u32 + mid_hp as u32) / (cnt as u32 + 1)) as u16;
+            self.persist[idx].llr = comb;
+            self.persist[idx].mid_hp = avg_hp;
+            self.persist[idx].start_row = start_row as u8;
+            self.persist[idx].set_meta(new_cnt, 0);
+            return None;
+        }
+
+        if !allow_insert {
+            return None;
+        }
+        // Choose an empty slot, or evict the oldest low-count entry
+        let mut slot = None;
+        for (i, e) in self.persist.iter().enumerate() {
+            if e.count() == 0 {
+                slot = Some(i);
+                break;
+            }
+        }
+        let target = slot.unwrap_or_else(|| {
+            let mut best_evict = 0usize;
+            let mut best_key = (u8::MAX, 0u8); // prefer lowest count, highest age
+            for (i, e) in self.persist.iter().enumerate() {
+                let k = (e.count(), e.age());
+                if k.0 < best_key.0 || (k.0 == best_key.0 && k.1 > best_key.1) {
+                    best_key = k;
+                    best_evict = i;
+                }
+            }
+            best_evict
+        });
+        self.persist[target].llr = *deint;
+        self.persist[target].mid_hp = mid_hp;
+        self.persist[target].start_row = start_row as u8;
+        self.persist[target].set_meta(1, 0);
+        None
+    }
+
+    fn decode_pass(
+        &mut self,
+        max_start: usize,
+        out: &mut [Decoded; MAX_DECODED],
+        n_out: &mut usize,
+        max_cand: usize,
+        use_persist: bool,
+    ) -> usize {
         const CAP: usize = 10;
         let max_cand = max_cand.min(CAP);
         // `(score, start_row, f0, coarse_drift, is_half)`
@@ -877,16 +1041,29 @@ impl WsprReceiver {
                     found = Some((msg, curve[81], contrast));
                 }
             }
+            // 3. Multi-slot soft LLR persistence (assembles weak -27..-31 dB repeating WSPR beacons across 2-min slots!)
+            let mut persist_snr: Option<i8> = None;
+            if found.is_none() && use_persist && best_sc >= 45 {
+                let base_hp = (best_f0 as i32) * 2 + if best_half { 1 } else { 0 };
+                for k in 0..N_SYMBOLS {
+                    curve[k] = (base_hp + Self::drift_off(best_drift, k) * 2).clamp(0, max_hp) as u16;
+                }
+                self.extract_llrs_curve(best_sr, &curve, &mut deint);
+                if let Some((msg, psnr)) = self.try_persist_combine(best_sr, curve[81], &deint, &mut tones, ci < 6) {
+                    found = Some((msg, curve[81], 0));
+                    persist_snr = Some(psnr);
+                }
+            }
 
             if let Some((msg, mid_hp, contrast)) = found {
                 if out[..*n_out].iter().any(|d| d.msg == msg) {
                     continue;
                 }
-                // Half-bin `CENTER_BIN * 2` (160) = 1,500.0 Hz (`15,000` dHz); 1 half-bin = `7.3242 dHz`
+                // Half-bin `CENTER_BIN * 2` (152) = 1,500.0 Hz (`15,000` dHz); 1 half-bin = `7.3242 dHz`
                 let h_off = mid_hp as i32 - (CENTER_BIN as i32 * 2);
                 let dhz = 15_000 + (h_off * 1875) / 256;
                 let dt_ds = (((best_sr as i32 - 3) * 34) / 10).clamp(-15, 35) as i8;
-                let snr_db = (-30 + (contrast / 130)).clamp(-30, 10) as i8;
+                let snr_db = persist_snr.unwrap_or_else(|| (-30 + (contrast / 130)).clamp(-30, 10) as i8);
                 let est_drift = ((curve[161] as i32 - curve[0] as i32) * 3) / 4;
                 let drift_hz = est_drift.clamp(-10, 10) as i8;
                 out[*n_out] = Decoded {
@@ -904,18 +1081,41 @@ impl WsprReceiver {
         added
     }
 
-    /// Run end-of-slot 2-pass WSPR-2 Sync + Drift + Fano + SIC decoding.
+    /// Run end-of-slot 2-pass WSPR-2 Sync + Drift + Fano + SIC + Multi-Slot Persistence decoding.
     #[inline(never)]
     pub fn finish_slot(&mut self, out: &mut [Decoded; MAX_DECODED]) -> usize {
+        self.finish_slot_band(self.last_band_tag, out)
+    }
+
+    /// Run end-of-slot WSPR-2 decode with band-change-aware multi-slot soft LLR persistence.
+    #[inline(never)]
+    pub fn finish_slot_band(&mut self, band_tag: u8, out: &mut [Decoded; MAX_DECODED]) -> usize {
+        if band_tag != self.last_band_tag {
+            self.clear_persist();
+            self.last_band_tag = band_tag;
+        } else {
+            // Age prior weak-beacon entries (expire after 5 slots = 10 minutes without repeat)
+            for e in &mut self.persist {
+                let c = e.count();
+                if c > 0 {
+                    let next_age = e.age() + 1;
+                    if next_age > 5 {
+                        e.flags = 0;
+                    } else {
+                        e.set_meta(c, next_age);
+                    }
+                }
+            }
+        }
         let captured = self.rows as usize;
         if captured < 323 {
             return 0;
         }
         let max_start = captured - 323;
         let mut n_out = 0usize;
-        let added1 = self.decode_pass(max_start, out, &mut n_out, 8);
+        let added1 = self.decode_pass(max_start, out, &mut n_out, 8, true);
         if added1 > 0 && n_out < MAX_DECODED {
-            let _ = self.decode_pass(max_start, out, &mut n_out, 4);
+            let _ = self.decode_pass(max_start, out, &mut n_out, 4, false);
         }
         unsafe { self.iq_fano.iq_ring.fill(0) };
         n_out

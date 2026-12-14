@@ -2776,7 +2776,8 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     }
     if app.rad950_take_wspr_finish() {
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
-        let _ = crate::chan::DSP.try_send(DspCmd::WsprFinish);
+        let btag = app.rad950_host().map_or(0, |h| h.wspr.dial_idx);
+        let _ = crate::chan::DSP.try_send(DspCmd::WsprFinish(btag));
     }
     if app.rad950_take_scatter_reset() {
         let _ = crate::chan::DSP.try_send(DspCmd::ScatterReset);

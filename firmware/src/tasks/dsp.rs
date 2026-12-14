@@ -668,12 +668,12 @@ fn ft8_finish_sync(slot: &mut Decoder, js8: bool, my_packed: u32, peer_packed: u
 }
 
 #[inline(never)]
-fn wspr_finish_sync(slot: &mut Decoder) {
+fn wspr_finish_sync(slot: &mut Decoder, band_tag: u8) {
     // SAFETY: called only from the single-threaded `dsp::task` executor.
     static mut WSPR_OUT: [ferrite_core::uwspr::Decoded; ferrite_core::uwspr::MAX_DECODED] =
         [ferrite_core::uwspr::Decoded::EMPTY; ferrite_core::uwspr::MAX_DECODED];
     let out = unsafe { &mut *core::ptr::addr_of_mut!(WSPR_OUT) };
-    let (n, rows) = slot.wspr_finish(out);
+    let (n, rows) = slot.wspr_finish_band(band_tag, out);
     RAD950_DIAG[0].fetch_add(1, Relaxed);
     RAD950_DIAG[1].store(rows as u32, Relaxed);
     RAD950_DIAG[3].fetch_add(n as u32, Relaxed);
@@ -902,12 +902,12 @@ pub async fn task() {
                     }
                 }
             }
-            Either4::First(DspCmd::WsprFinish) => {
+            Either4::First(DspCmd::WsprFinish(band_tag)) => {
                 if running == DecoderKind::Wspr {
                     if capturing {
                         audio::capture_stop();
                     }
-                    wspr_finish_sync(&mut slot);
+                    wspr_finish_sync(&mut slot, band_tag);
                     if capturing {
                         clock::for_audio().await;
                         dec = decim(listen);

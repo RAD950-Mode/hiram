@@ -572,4 +572,90 @@ mod tests {
         ];
         assert_eq!(tones, exp, "WSPR-2 channel symbols must match standard air interface!");
     }
+
+    #[test]
+    fn wspr_multislot_persistence_decodes_subthreshold_and_zero_fa() {
+        let bits50 = pack_wspr(b"W1AW", b"FN31", 20).unwrap();
+        let tones = encode_tones(bits50);
+        let mut rx = std::boxed::Box::new(WsprReceiver::new());
+        let fs = 24_000.0f64;
+        let sym_samps = 16_384usize;
+        let total_samps = 115 * 24_000;
+        let mut rng = 0x1357_9BDF_2468_ACE0u64;
+        let next_u = |st: &mut u64| -> f64 {
+            *st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((*st >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+        };
+        let next_gauss = |st: &mut u64| -> f64 {
+            let mut sum = 0.0f64;
+            for _ in 0..12 {
+                sum += next_u(st);
+            }
+            sum - 6.0
+        };
+        let mut blk = [0i16; 960];
+
+        // Sub-threshold -28.5 dB WSPR-2 beacon repeated over 3 consecutive slots on band_tag=4 (20m)
+        let sigma = 2400.0f64;
+        let amp = sigma * (2.0 * 10.0f64.powf(-28.5 / 10.0) / 4.8).sqrt();
+        let f_base = 1485.0f64;
+        let lead_samps = 24_000usize;
+        let mut decoded_slot = None;
+        for slot in 1..=4usize {
+            rx.reset();
+            let mut phase = 0.0f64;
+            let mut n = 0usize;
+            while n < total_samps {
+                let m = blk.len().min(total_samps - n);
+                for i in 0..m {
+                    let idx = n + i;
+                    let mut v = next_gauss(&mut rng) * sigma;
+                    if idx >= lead_samps {
+                        let sym = (idx - lead_samps) / sym_samps;
+                        if sym < N_SYMBOLS {
+                            let f = f_base + (tones[sym] as f64) * (12000.0 / 8192.0);
+                            phase += core::f64::consts::TAU * f / fs;
+                            if phase > core::f64::consts::TAU {
+                                phase -= core::f64::consts::TAU;
+                            }
+                            v += amp * phase.sin();
+                        }
+                    }
+                    blk[i] = v.clamp(-32767.0, 32767.0) as i16;
+                }
+                rx.push_24k(&blk[..m]);
+                n += m;
+            }
+            let mut out = [Decoded::EMPTY; MAX_DECODED];
+            let got = rx.finish_slot_band(4, &mut out);
+            if got > 0 && out[..got].iter().any(|d| d.msg.call_bytes() == b"W1AW") {
+                decoded_slot = Some(slot);
+                break;
+            }
+        }
+        assert!(
+            decoded_slot.is_some(),
+            "expected multi-slot persistence to decode -28.5 dB repeating W1AW beacon within 4 slots"
+        );
+
+        // Band change clears persistence, and 10 consecutive pure-noise slots produce 0 false alarms
+        let mut fa = 0usize;
+        for _ in 0..10 {
+            rx.reset();
+            let mut n = 0usize;
+            while n < total_samps {
+                let m = blk.len().min(total_samps - n);
+                for i in 0..m {
+                    blk[i] = (next_gauss(&mut rng) * sigma).clamp(-32767.0, 32767.0) as i16;
+                }
+                rx.push_24k(&blk[..m]);
+                n += m;
+            }
+            let mut out = [Decoded::EMPTY; MAX_DECODED];
+            if rx.finish_slot_band(6, &mut out) > 0 {
+                fa += 1;
+            }
+        }
+        assert_eq!(fa, 0, "pure-noise slots must produce 0 false alarms under multi-slot persistence");
+    }
 }
