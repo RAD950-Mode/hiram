@@ -547,7 +547,7 @@ impl Settings {
         mic_gain: 8,
         tx_timeout: 4,
         fm_sleep: 0,
-        brightness: 7,
+        brightness: 10,
         brightness_night: 3,
         tx_light: true,
         wake_on: 1,

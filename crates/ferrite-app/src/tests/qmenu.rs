@@ -57,7 +57,7 @@ fn hold_star_opens_the_quick_menu() {
     assert_eq!(t.app.slot(0).cfg().reverse, rev);
     assert!(!t.cmds().iter().any(|c| matches!(c, RadioCmd::Mute(_) | RadioCmd::SlotParam { .. })));
     assert_eq!(shown(&t, 0), "off");
-    assert_eq!(shown(&t, 4), "7");
+    assert_eq!(shown(&t, 4), "10");
     assert!(t.app.toast.is_none(), "no toast: the box is the feedback");
 }
 
@@ -122,7 +122,7 @@ fn ptt_b_is_night_then_day() {
     assert_eq!(shown(&t, 1).as_str(), "day");
     press(&mut t);
     assert_eq!(t.app.set.theme, 0, "back to dark");
-    assert_eq!((shown(&t, 1).as_str(), shown(&t, 4).as_str()), ("off", "7"));
+    assert_eq!((shown(&t, 1).as_str(), shown(&t, 4).as_str()), ("off", "10"));
     assert!(!keyed(&t.cmds()));
     // Daylight in use: night red, then back to daylight (no second daylight step).
     t.app.set.theme = crate::settings::DAYLIGHT;
@@ -174,6 +174,7 @@ fn knob_is_brightness() {
     t.app.set.backlight = 0;
     t.app.set.keypad_light = 1; // with the screen
     let f = t.freq();
+    t.app.set.brightness = 7;
     open(&mut t);
     t.knob(1);
     assert_eq!(t.app.set.brightness, 8);
@@ -464,7 +465,7 @@ fn box_over_layout(layout: u8) {
     t.live.slots[0] = SlotLive { freq: t.freq(), squelch_open: true, carrier: true, rssi: -85, ..Default::default() };
     t.wait(200);
     assert_eq!(pass(&mut t, &mut fb).changed, 0, "layout {layout}: home waits under the box");
-    t.knob(1);
+    t.knob(-1);
     let r = pass(&mut t, &mut fb);
     assert_eq!(r.flicker, 0);
     assert!(r.changed > 0 && r.changed < 400, "one row: {}", r.changed);

@@ -252,7 +252,7 @@ fn quick_menu_rows() {
     t.hold(Key::Star);
     let v = ui(&t);
     let q: Vec<_> = v.iter().filter(|l| l.starts_with("qmenu ")).cloned().collect();
-    assert_eq!(q[0], r#"qmenu "Knob" "Brightness" "7""#);
+    assert_eq!(q[0], r#"qmenu "Knob" "Brightness" "10""#);
     assert_eq!(q[1], r#"qmenu "PTT A" "Reverse" "off""#);
     assert_eq!(q.len(), 5, "{q:?}");
 }

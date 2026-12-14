@@ -261,8 +261,8 @@ fn brightness_levels() {
     use crate::lights::BRIGHTNESS;
     let mut t = T::new();
     t.app.set.backlight = 3;
-    assert_eq!(Settings::DEFAULT.brightness, 7);
-    assert_eq!(t.app.backlight_duty(), BRIGHTNESS[6]);
+    assert_eq!(Settings::DEFAULT.brightness, 10);
+    assert_eq!(t.app.backlight_duty(), BRIGHTNESS[9]);
     assert!(BRIGHTNESS.windows(2).all(|w| w[0] < w[1]) && BRIGHTNESS[9] == 1000 && BRIGHTNESS[0] == 45);
     // Roughly geometric: each step between 1.3 and 1.5 times the last.
     assert!(BRIGHTNESS.windows(2).all(|w| (130..=150).contains(&(w[1] as u32 * 100 / w[0] as u32))));
@@ -289,7 +289,7 @@ fn keypad_light_dims_with_the_screen() {
     t.app.set.backlight = 3;
     t.app.set.keypad_light = 1;
     assert_eq!(t.app.keypad_duty(), half(t.app.backlight_duty()));
-    assert!(crate::screens::groups::change(&mut t.app, &[7, 4, 2], -3));
+    assert!(crate::screens::groups::change(&mut t.app, &[7, 4, 2], -6));
     assert_eq!((t.app.keypad_duty(), t.app.backlight_duty()), (half(BRIGHTNESS[3]), BRIGHTNESS[3]));
     t.app.set.theme = crate::settings::NIGHT_RED;
     assert_eq!(t.app.keypad_duty(), half(BRIGHTNESS[t.app.set.brightness_night as usize - 1]));
