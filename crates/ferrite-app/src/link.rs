@@ -1215,6 +1215,7 @@ impl Session {
             [15, op, rest @ ..] => wspr_remote_ctl(app, *op, rest, o),
             [16, op, rest @ ..] => scatter_remote_ctl(app, *op, rest, o),
             [17, op, rest @ ..] => sat_remote_ctl(app, self.by == crate::remote::BY_CABLE || self.trusted, *op, rest, o),
+            [18, idx] => band_jump_ctl(app, *idx, o),
             _ => Status::BadArg,
         }
     }
@@ -2163,6 +2164,88 @@ fn sat_remote_ctl(app: &mut App, may_tx: bool, op: u8, rest: &[u8], o: &mut Out)
                 app.screen = crate::Screen::Sat(crate::screens::sat::SatScr { page: cur_scr.page & !0x80, ..cur_scr });
             }
             o.put(&[(app.radio.keyed == Some(crate::sat::SAT_SLOT)) as u8]);
+            app.redraw_all();
+            Status::Ok
+        }
+        _ => Status::BadArg,
+    }
+}
+
+/// `PHASED_IQ` (`0x67`) subcommand `[18, idx]` (`BAND_JUMP`): instant 1-packet band jump across
+/// SSB (`rtssb`), CW (`rtcw`), WSPR, FT8, JS8Call, and Scatter — avoids multi-key stepping latency
+/// and intermediate-band flicker during Web Remote QSY. Returns new frequency in Hz (`u32 LE`).
+#[inline(never)]
+fn band_jump_ctl(app: &mut App, idx: u8, o: &mut Out) -> Status {
+    match app.screen {
+        crate::Screen::Rtssb(_) => {
+            let n = crate::rtssb::SSB_BANDS.len() as u8;
+            if idx >= n {
+                return Status::BadArg;
+            }
+            if idx != app.rtssb.band_idx {
+                app.rtssb.set_band(idx);
+                app.rtcw.clear_wf();
+                app.rtssb_retune();
+            }
+            let hz = app.rtssb.freq10.saturating_mul(10);
+            o.put(&hz.to_le_bytes());
+            app.redraw_all();
+            Status::Ok
+        }
+        crate::Screen::Rtcw(_) => {
+            let n = ferrite_core::urtcw::CW_BANDS.len() as u8;
+            if idx >= n {
+                return Status::BadArg;
+            }
+            if idx != app.rtcw.vfo.band_idx {
+                app.rtcw.vfo.set_band(idx);
+                app.rtcw.clear_skim();
+                app.rtcw_retune();
+            }
+            let hz = app.rtcw.vfo.tx_freq10.saturating_mul(10);
+            o.put(&hz.to_le_bytes());
+            app.redraw_all();
+            Status::Ok
+        }
+        crate::Screen::Rad950(_) => {
+            let Some(h) = app.rad950_host_mut() else {
+                return Status::BadArg;
+            };
+            if h.wspr_mode {
+                let n = crate::wspr::WSPR_DIALS.len() as u8;
+                if idx >= n {
+                    return Status::BadArg;
+                }
+                h.wspr.stop();
+                h.wspr.dial_idx = idx;
+                h.wspr.row_count = 0;
+                h.wspr.last_slot = u32::MAX;
+                h.wspr.finish_sent_slot = u32::MAX;
+            } else if h.scatter_mode {
+                let n = crate::rad950::SCATTER_DIALS.len() as u8;
+                if idx >= n {
+                    return Status::BadArg;
+                }
+                h.stop_scatter_tx();
+                h.scatter_dial_idx = idx;
+                h.ft8.row_count = 0;
+                h.scatter_reset_due = true;
+            } else if h.ft8_mode {
+                let n = crate::ft8::FT8_DIALS.len() as u8;
+                if idx >= n {
+                    return Status::BadArg;
+                }
+                h.ft8.stop();
+                h.ft8.dial_idx = idx;
+                h.ft8.row_count = 0;
+                h.ft8.last_slot = u32::MAX;
+                h.ft8.finish_sent_slot = u32::MAX;
+            } else {
+                return Status::BadArg;
+            }
+            let hz = h.active_dial().saturating_mul(10);
+            app.rad950_retune();
+            o.put(&hz.to_le_bytes());
             app.redraw_all();
             Status::Ok
         }

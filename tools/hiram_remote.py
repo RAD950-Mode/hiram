@@ -534,6 +534,8 @@ class RadioBackend:
         self.voice_tx_lock = threading.Lock()
         self.voice_tx_queue = bytearray()
         self.last_screen_id: str = ""
+        self.in_transition: bool = False
+        self.transition_until: float = 0.0
         self.cal_cache: dict[str, Any] = {}
         self.cal_cache_at: float = 0.0
         self.pcm_accum: list[int] = []
@@ -1163,6 +1165,7 @@ class RadioBackend:
         state["status_line"] = status_line
         state["audio_codec"] = "pcm12" if self.audio_mode == 2 else ("ulaw8" if self.audio_mode == 1 else "off")
         state["audio_dr_db"] = 72 if self.audio_mode == 2 else (38 if self.audio_mode == 1 else 0)
+        state["transitioning"] = bool(self.in_transition or time.monotonic() < self.transition_until)
         state["ui_lines"] = raw_lines[:18]
         if toast:
             state["toast"] = toast
@@ -1181,13 +1184,21 @@ class RadioBackend:
         return bytes([WATERFALL_FRAME_TYPE, 0]) + bytes(bins)
 
     def execute_cmd(self, msg: dict[str, Any]) -> dict[str, Any]:
-        with self.io_lock:
-            try:
-                return self._execute_cmd_locked(msg)
-            except Exception as exc:
-                cmd = str(msg.get("cmd") or "")
-                post_error_to_cf(self.base_url, self.session_id, self.last_mode, f"execute_cmd({cmd}): {exc}", traceback.format_exc(), {"cmd": cmd})
-                return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Bridge error: {exc}"}
+        cmd = str(msg.get("cmd") or "")
+        is_trans = cmd in ("switch_mode", "set_band") or (cmd == "scatter_set" and "band_idx" in msg)
+        if is_trans:
+            self.in_transition = True
+        try:
+            with self.io_lock:
+                try:
+                    return self._execute_cmd_locked(msg)
+                except Exception as exc:
+                    post_error_to_cf(self.base_url, self.session_id, self.last_mode, f"execute_cmd({cmd}): {exc}", traceback.format_exc(), {"cmd": cmd})
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Bridge error: {exc}"}
+        finally:
+            if is_trans:
+                self.in_transition = False
+                self.transition_until = time.monotonic() + (0.25 if cmd != "switch_mode" else 0.45)
 
     def _execute_cmd_locked(self, msg: dict[str, Any]) -> dict[str, Any]:
         cmd = str(msg.get("cmd") or "")
@@ -1321,10 +1332,16 @@ class RadioBackend:
                 tgt_i = next((i for i, b in enumerate(SSB_BANDS) if b[0].lower() == band.lower()), -1)
                 if tgt_i < 0:
                     return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unknown SSB band: {band}"}
+                try:
+                    ans = self.link.ok(PHASED_IQ, bytes([18, tgt_i]))
+                    got_hz = struct.unpack("<I", ans[:4])[0] if len(ans) >= 4 else SSB_BANDS[tgt_i][1]
+                    return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": got_hz, "message": f"Tuned SSB to {band}"}
+                except Exception:
+                    pass
                 cur_i = next((i for i, b in enumerate(SSB_BANDS) if b[2] <= cur_f <= b[3]), 6)
                 delta = _shortest_delta(cur_i, tgt_i, len(SSB_BANDS))
                 if delta == 0:
-                    return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Already on {band}"}
+                    return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": cur_f, "message": f"Already on {band}"}
                 self.radio.press("1")
                 time.sleep(0.08)
                 k = "DOWN" if delta > 0 else "UP"
@@ -1332,17 +1349,23 @@ class RadioBackend:
                     self.radio.press(k)
                     time.sleep(0.05)
                 self.radio.press("MENU")
-                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Tuned SSB to {band}"}
+                return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": SSB_BANDS[tgt_i][1], "message": f"Tuned SSB to {band}"}
 
             if scr == "rtcw":
                 cur_f = int(kv_all.get("freq10", "0")) * 10
                 tgt_i = next((i for i, b in enumerate(CW_BANDS) if b[0].lower() == band.lower()), -1)
                 if tgt_i < 0:
                     return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unknown CW band: {band}"}
+                try:
+                    ans = self.link.ok(PHASED_IQ, bytes([18, tgt_i]))
+                    got_hz = struct.unpack("<I", ans[:4])[0] if len(ans) >= 4 else CW_BANDS[tgt_i][1]
+                    return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": got_hz, "message": f"Tuned CW to {band}"}
+                except Exception:
+                    pass
                 cur_i = next((i for i, b in enumerate(CW_BANDS) if b[2] <= cur_f <= b[3]), 6)
                 delta = _shortest_delta(cur_i, tgt_i, len(CW_BANDS))
                 if delta == 0:
-                    return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Already on {band}"}
+                    return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": cur_f, "message": f"Already on {band}"}
                 was_mem = any(('"MENU" "Edit"' in ln or '"V/M" "Func"' in ln) for ln in lines)
                 if was_mem:
                     self.radio.press("VM")
@@ -1357,7 +1380,7 @@ class RadioBackend:
                 if was_mem:
                     time.sleep(0.08)
                     self.radio.press("VM")
-                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Tuned CW to {band}"}
+                return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": CW_BANDS[tgt_i][1], "message": f"Tuned CW to {band}"}
 
             # FT8 / JS8Call / WSPR / Scatter on rad950 screen
             cur_dial = int(kv_all.get("dial", "0")) * 10
@@ -1374,13 +1397,19 @@ class RadioBackend:
                 tgt_i = next((i for i, b in enumerate(table) if b[0].lower() == band.lower()), -1)
                 if tgt_i < 0:
                     return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Band {band} not in active mode table"}
+                try:
+                    ans = self.link.ok(PHASED_IQ, bytes([18, tgt_i]))
+                    got_hz = struct.unpack("<I", ans[:4])[0] if len(ans) >= 4 else table[tgt_i][1]
+                    return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": got_hz, "message": f"Tuned to {band} ({got_hz / 1e6:.4f} MHz)"}
+                except Exception:
+                    pass
                 cur_i = next((i for i, b in enumerate(table) if abs(b[1] - cur_dial) < 25_000), 0)
                 delta = _shortest_delta(cur_i, tgt_i, len(table))
                 k = "RIGHT" if delta > 0 else "LEFT"
                 for _ in range(abs(delta)):
                     self.radio.press(k)
                     time.sleep(0.08)
-                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Tuned to {band} ({table[tgt_i][1] / 1e6:.4f} MHz)"}
+                return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": table[tgt_i][1], "message": f"Tuned to {band} ({table[tgt_i][1] / 1e6:.4f} MHz)"}
             return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Direct band switch not supported on screen {scr}"}
 
         if cmd == "cw_send":
@@ -2502,14 +2531,16 @@ async def run_bridge(args: argparse.Namespace) -> None:
                                 await asyncio.sleep(0.12)
                             elif backend.audio_stream_active or backend.voice_tx_active:
                                 a_frames, w_frames = await asyncio.to_thread(backend.drain_audio_frames)
-                                for af in a_frames:
-                                    await ws.send_binary(af)
-                                for wf in w_frames:
-                                    await ws.send_binary(wf)
-                                    backend.wf_frames_sent += 1
-                                    if backend.wf_frames_sent == 1:
-                                        print(f"[{time.strftime('%H:%M:%S')}] Streaming live 384-bin waterfall frames.")
-                                        sys.stdout.flush()
+                                transitioning = backend.in_transition or time.monotonic() < backend.transition_until
+                                if not transitioning:
+                                    for af in a_frames:
+                                        await ws.send_binary(af)
+                                    for wf in w_frames:
+                                        await ws.send_binary(wf)
+                                        backend.wf_frames_sent += 1
+                                        if backend.wf_frames_sent == 1:
+                                            print(f"[{time.strftime('%H:%M:%S')}] Streaming live 384-bin waterfall frames.")
+                                            sys.stdout.flush()
                                 await asyncio.sleep(0.02 if backend.voice_tx_active else 0.03)
                             else:
                                 await asyncio.sleep(0.5)
