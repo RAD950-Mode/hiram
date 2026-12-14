@@ -55,11 +55,15 @@ pub const fn is_tx_allowed_dial(dial: Freq10) -> bool {
     dial >= 1_800_000
 }
 
-/// Short amateur band label for a dial frequency (`80m`..`10m`, `6m`, `2m`, `1.25m`, `70cm`).
+/// Short amateur band label for a dial frequency (`160m`..`10m`, `6m`, `2m`, `1.25m`, `70cm`).
 pub fn band_label(dial: Freq10) -> &'static str {
-    if dial < 500_000 {
+    if dial < 250_000 {
+        "160m"
+    } else if dial < 500_000 {
         "80m"
-    } else if dial < 1_000_000 {
+    } else if dial < 650_000 {
+        "60m"
+    } else if dial < 900_000 {
         "40m"
     } else if dial < 1_200_000 {
         "30m"
@@ -324,9 +328,15 @@ pub struct PeerCallStatus {
     pub award: GridAward,
 }
 
-/// Band identifier in meters (`10, 12, 15, 17, 20, 40`) for a RAD950/FT8 USB dial.
+/// Band identifier in meters (`160, 80, 60, 40, 30, 20, 17, 15, 12, 10, 6, 2, 70`) for a RAD950/FT8 USB dial.
 pub const fn dial_band_m(dial_hz10: Freq10) -> u8 {
-    if dial_hz10 >= 2_800_000 {
+    if dial_hz10 >= 30_000_000 {
+        70
+    } else if dial_hz10 >= 10_000_000 {
+        2
+    } else if dial_hz10 >= 4_000_000 {
+        6
+    } else if dial_hz10 >= 2_800_000 {
         10
     } else if dial_hz10 >= 2_400_000 {
         12
@@ -336,8 +346,16 @@ pub const fn dial_band_m(dial_hz10: Freq10) -> u8 {
         17
     } else if dial_hz10 >= 1_400_000 {
         20
-    } else {
+    } else if dial_hz10 >= 1_000_000 {
+        30
+    } else if dial_hz10 >= 650_000 {
         40
+    } else if dial_hz10 >= 500_000 {
+        60
+    } else if dial_hz10 >= 250_000 {
+        80
+    } else {
+        160
     }
 }
 
@@ -1070,6 +1088,13 @@ impl OtaSlotSync {
             anchor_sec: Self::SYNTH_EPOCH,
             search_origin_tick: 0,
         }
+    }
+
+    /// Restart OTA slot-phase sweep from scratch (used when operator explicitly selects OTA sync).
+    pub fn reset_search(&mut self) {
+        self.locked = false;
+        self.anchor_tick = 0;
+        self.search_origin_tick = 0;
     }
 
     /// Record a valid decoded frame's `time_offset_ms` (`[-320, +360]`) at `now_tick` (2 kHz).

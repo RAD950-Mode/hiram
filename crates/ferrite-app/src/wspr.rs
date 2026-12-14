@@ -9,8 +9,8 @@ use ferrite_core::freq::Freq10;
 use ferrite_core::uwspr::{encode_wspr, Decoded, N_SYMBOLS};
 
 /// Standard WSPR-2 USB dial frequencies (in 10 Hz units):
-/// TX-allowed HF bands (`10m..=17m`), RX-only HF (`20m..=80m`), plus VHF/UHF (`6m`, `2m`, `70cm` via Dual-BK4829 BFO).
-pub const WSPR_DIALS: [Freq10; 11] = [
+/// TX-allowed HF bands (`10m..=17m`), RX-only HF (`20m..=160m`), plus VHF/UHF (`6m`, `2m`, `70cm` via Dual-BK4829 BFO).
+pub const WSPR_DIALS: [Freq10; 13] = [
     2_812_460,  // 10m:   28.1246 MHz (TX allowed)
     2_492_460,  // 12m:   24.9246 MHz (TX allowed)
     2_109_460,  // 15m:   21.0946 MHz (TX allowed)
@@ -18,7 +18,9 @@ pub const WSPR_DIALS: [Freq10; 11] = [
     1_409_560,  // 20m:   14.0956 MHz (RX only)
     1_013_870,  // 30m:   10.1387 MHz (RX only)
       703_860,  // 40m:    7.0386 MHz (RX only)
+      528_720,  // 60m:    5.2872 MHz (RX only)
       356_860,  // 80m:    3.5686 MHz (RX only)
+      183_660,  // 160m:   1.8366 MHz (RX only)
     5_029_300,  // 6m:    50.2930 MHz (Dual-BK4829 BFO RX + TX)
    14_448_900,  // 2m:   144.4890 MHz (Dual-BK4829 BFO RX + TX)
    43_230_000,  // 70cm: 432.3000 MHz (Dual-BK4829 BFO RX + TX)

@@ -936,7 +936,7 @@ fn hiram_hub_one_tap_navigation_and_rtssb_ptt() {
 
     // Patched radio (`ssb_patch = true`) stays on 10m HF (28.400 MHz)
     t.app.radio.ssb_patch = true;
-    t.app.rtssb.set_band(6);
+    t.app.rtssb.set_band(8);
     t.tap(Key::Digit(1));
     assert!(matches!(t.app.screen(), Screen::Rtssb(_)));
     t.knob(2); // +2 kHz on 10m

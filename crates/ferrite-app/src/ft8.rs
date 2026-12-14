@@ -8,27 +8,35 @@ use ferrite_core::uft8::{
 use crate::rad950::GridAward;
 
 /// Standard worldwide JS8Call USB dial frequencies (10 Hz units), matching `FT8_DIALS` band order.
-pub const JS8_DIALS: [Freq10; 9] = [
+pub const JS8_DIALS: [Freq10; 13] = [
     2_807_800,  // 10m:   28.078 MHz (TX allowed)
     2_492_200,  // 12m:   24.922 MHz (TX allowed)
     2_107_800,  // 15m:   21.078 MHz (TX allowed)
     1_810_400,  // 17m:   18.104 MHz (TX allowed)
     1_407_800,  // 20m:   14.078 MHz (RX-only on RT-950 Pro)
+    1_013_000,  // 30m:   10.130 MHz (RX-only on RT-950 Pro)
       707_800,  // 40m:    7.078 MHz (RX-only on RT-950 Pro)
+      535_700,  // 60m:    5.357 MHz (RX-only on RT-950 Pro)
+      357_800,  // 80m:    3.578 MHz (RX-only on RT-950 Pro)
+      184_200,  // 160m:   1.842 MHz (RX-only on RT-950 Pro)
     5_031_800,  // 6m:    50.318 MHz (Dual-BK4829 BFO RX + TX)
    14_417_800,  // 2m:   144.178 MHz (Dual-BK4829 BFO RX + TX)
    43_217_800,  // 70cm: 432.178 MHz (Dual-BK4829 BFO RX + TX)
 ];
 
 /// Standard worldwide FT8 USB dial frequencies (10 Hz units):
-/// HF (`10m..=40m` via SI4732) + VHF/UHF (`6m`, `2m`, `70cm` via Dual-BK4829 Internal BFO).
-pub const FT8_DIALS: [Freq10; 9] = [
+/// HF (`10m..=160m` via SI4732; `<18 MHz` RX-only) + VHF/UHF (`6m`, `2m`, `70cm` via Dual-BK4829 Internal BFO).
+pub const FT8_DIALS: [Freq10; 13] = [
     2_807_400,  // 10m:   28.074 MHz (TX allowed)
     2_491_500,  // 12m:   24.915 MHz (TX allowed)
     2_107_400,  // 15m:   21.074 MHz (TX allowed)
     1_810_000,  // 17m:   18.100 MHz (TX allowed)
     1_407_400,  // 20m:   14.074 MHz (RX-only on RT-950 Pro)
+    1_013_600,  // 30m:   10.136 MHz (RX-only on RT-950 Pro)
       707_400,  // 40m:    7.074 MHz (RX-only on RT-950 Pro)
+      535_700,  // 60m:    5.357 MHz (RX-only on RT-950 Pro)
+      357_300,  // 80m:    3.573 MHz (RX-only on RT-950 Pro)
+      184_000,  // 160m:   1.840 MHz (RX-only on RT-950 Pro)
     5_031_300,  // 6m:    50.313 MHz (Dual-BK4829 BFO RX + TX)
    14_417_400,  // 2m:   144.174 MHz (Dual-BK4829 BFO RX + TX)
    43_217_400,  // 70cm: 432.174 MHz (Dual-BK4829 BFO RX + TX)

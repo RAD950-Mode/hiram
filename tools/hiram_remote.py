@@ -90,7 +90,9 @@ HUB_KEYS = {
 
 # Exact firmware band tables (in Hz) for 1-click direct band switching in Web Remote
 SSB_BANDS = [
+    ("160m", 1_900_000, 1_800_000, 2_000_000),
     ("80m", 3_850_000, 3_500_000, 4_000_000),
+    ("60m", 5_357_000, 5_330_500, 5_405_000),
     ("40m", 7_185_000, 7_000_000, 7_300_000),
     ("20m", 14_230_000, 14_000_000, 14_350_000),
     ("17m", 18_130_000, 18_068_000, 18_168_000),
@@ -124,7 +126,11 @@ FT8_BANDS = [
     ("15m", 21_074_000),
     ("17m", 18_100_000),
     ("20m", 14_074_000),
+    ("30m", 10_136_000),
     ("40m", 7_074_000),
+    ("60m", 5_357_000),
+    ("80m", 3_573_000),
+    ("160m", 1_840_000),
     ("6m", 50_313_000),
     ("2m", 144_174_000),
     ("70cm", 432_174_000),
@@ -136,7 +142,11 @@ JS8_BANDS = [
     ("15m", 21_078_000),
     ("17m", 18_104_000),
     ("20m", 14_078_000),
+    ("30m", 10_130_000),
     ("40m", 7_078_000),
+    ("60m", 5_357_000),
+    ("80m", 3_578_000),
+    ("160m", 1_842_000),
     ("6m", 50_318_000),
     ("2m", 144_178_000),
     ("70cm", 432_178_000),
@@ -150,10 +160,20 @@ WSPR_BANDS = [
     ("20m", 14_095_600),
     ("30m", 10_138_700),
     ("40m", 7_038_600),
+    ("60m", 5_287_200),
     ("80m", 3_568_600),
+    ("160m", 1_836_600),
     ("6m", 50_293_000),
     ("2m", 144_489_000),
     ("70cm", 432_300_000),
+]
+
+WWV_PRESET_NAMES = [
+    "WWV 10.000 MHz",
+    "WWV 5.000 MHz",
+    "WWV 15.000 MHz",
+    "CHU 7.850 MHz",
+    "CHU 3.330 MHz",
 ]
 
 SCATTER_BANDS = [
@@ -536,6 +556,9 @@ class RadioBackend:
         self.last_screen_id: str = ""
         self.in_transition: bool = False
         self.transition_until: float = 0.0
+        self.auto_usb_clock: bool = True
+        self.last_usb_clock_sync: float = 0.0
+        self.last_usb_clock_utc: int = 0
         self.cal_cache: dict[str, Any] = {}
         self.cal_cache_at: float = 0.0
         self.pcm_accum: list[int] = []
@@ -582,6 +605,38 @@ class RadioBackend:
                 sys.stdout.flush()
             except Exception as exc:
                 print(f"[audio] Could not start 230400 USB audio stream ({exc}); continuing without live audio.", file=sys.stderr)
+        # Immediately discipline radio UTC via USB host NTP (`CLOCK 0x63`, sub-20 ms aligned to integer second)
+        # so FT8, JS8Call, WSPR, Scatter, RAD950, and Satellites work indoors without waiting for GPS lock.
+        try:
+            with self.io_lock:
+                res = self.sync_clock_usb_locked(align_second=True)
+            ts = time.strftime("%Y-%m-%d %H:%M:%SZ", time.gmtime(res["utc"]))
+            print(f"[clock] Synced radio UTC via USB host NTP ({ts}, edge offset {res['edge_ms']:+d} ms).")
+            sys.stdout.flush()
+        except Exception as exc:
+            print(f"[clock] Initial USB UTC sync skipped ({exc}).", file=sys.stderr)
+
+    def sync_clock_usb_locked(self, align_second: bool = True) -> dict[str, Any]:
+        """Send Ferrite Link `CLOCK 0x63` aligned to the exact integer UTC second boundary."""
+        if self.demo or self.link is None or self.fl is None:
+            now_u = int(time.time())
+            self.last_usb_clock_sync = time.monotonic()
+            self.last_usb_clock_utc = now_u
+            return {"utc": now_u, "edge_ms": 0}
+        if align_second:
+            now_f = time.time()
+            rem = 1.0 - (now_f % 1.0)
+            if 0.008 < rem < 0.995:
+                time.sleep(max(0.0, rem - 0.004))
+                while (time.time() % 1.0) > 0.5:
+                    time.sleep(0.0005)
+        t_send = time.time()
+        utc_sec = int(round(t_send))
+        edge_ms = int(round((t_send - utc_sec) * 1000.0))
+        self.link.ok(self.fl.CLOCK, struct.pack("<I", utc_sec))
+        self.last_usb_clock_sync = time.monotonic()
+        self.last_usb_clock_utc = utc_sec
+        return {"utc": utc_sec, "edge_ms": edge_ms}
 
     def close(self) -> None:
         if self.radio is not None:
@@ -814,6 +869,7 @@ class RadioBackend:
             with self.io_lock:
                 ui_text = self.radio.ui_text()
             radio_clock = ""
+            radio_gps = "off"
             cw_mem_mode = False
             for line in ui_text.splitlines():
                 line = line.strip()
@@ -832,6 +888,8 @@ class RadioBackend:
                         call = kv["call"]
                     if kv.get("clock"):
                         radio_clock = kv["clock"]
+                    if kv.get("gps"):
+                        radio_gps = kv["gps"]
                 elif line.startswith("hints "):
                     if '"MENU" "Edit"' in line or '"V/M" "Func"' in line:
                         cw_mem_mode = True
@@ -902,6 +960,8 @@ class RadioBackend:
                         "page": page,
                         "clk": kv.get("clk", "none"),
                         "utc": int(kv.get("utc", "0")),
+                        "unc": int(kv.get("unc", "9999")),
+                        "ota_l": int(kv.get("ota_l", "0")),
                         "ssb": int(kv.get("ssb", "0")),
                         "rx": int(kv.get("rx", "0")),
                         "saved": int(kv.get("saved", "0")),
@@ -913,6 +973,11 @@ class RadioBackend:
                         "aux_m": int(kv["aux_m"]) if "aux_m" in kv and kv["aux_m"].isdigit() else -1,
                         "aux_n": int(kv.get("aux_n", "0")),
                         "aux_rx": kv.get("aux_rx", ""),
+                        "wwv_on": int(kv.get("wwv_on", "0")),
+                        "wwv_p": int(kv.get("wwv_p", "0")),
+                        "wwv_s": int(kv.get("wwv_s", "0")),
+                        "wwv_tk": int(kv.get("wwv_tk", "0")),
+                        "wwv_rat": int(kv.get("wwv_rat", "0")),
                         "wwv_car": kv.get("wwv_car", ""),
                     }
                 elif line.startswith("ft8 "):
@@ -1110,6 +1175,20 @@ class RadioBackend:
             if radio_clock:
                 state["clock"] = radio_clock
             self.ui_timeouts = 0
+            # Periodic USB NTP clock keep-alive (every 10 min, well within 33-min 50 ppm holdover budget)
+            if (
+                self.auto_usb_clock
+                and not self.in_transition
+                and not self.voice_tx_active
+                and radio_gps != "fix"
+                and not state.get("rad950", {}).get("wwv_on")
+                and (self.last_usb_clock_sync == 0.0 or (time.monotonic() - self.last_usb_clock_sync) >= 600.0)
+            ):
+                try:
+                    with self.io_lock:
+                        self.sync_clock_usb_locked(align_second=True)
+                except Exception:
+                    pass
         except Exception as exc:
             raw_lines.append(f"UI read warning: {exc}")
             self.ui_timeouts += 1
@@ -1166,6 +1245,52 @@ class RadioBackend:
         state["audio_codec"] = "pcm12" if self.audio_mode == 2 else ("ulaw8" if self.audio_mode == 1 else "off")
         state["audio_dr_db"] = 72 if self.audio_mode == 2 else (38 if self.audio_mode == 1 else 0)
         state["transitioning"] = bool(self.in_transition or time.monotonic() < self.transition_until)
+        r9 = state.get("rad950") or {}
+        usb_age_s = int(time.monotonic() - self.last_usb_clock_sync) if self.last_usb_clock_sync > 0 else None
+        usb_fresh = usb_age_s is not None and usb_age_s < 2000
+        raw_clk = str(r9.get("clk") or "")
+        wwv_active = bool(r9.get("wwv_on"))
+        if wwv_active:
+            eff_src = "wwv_listen"
+        elif raw_clk == "gps":
+            eff_src = "gps"
+        elif raw_clk == "hold":
+            eff_src = "hold"
+        elif raw_clk == "wwv":
+            eff_src = "wwv"
+        elif raw_clk == "ota":
+            eff_src = "ota"
+        elif raw_clk == "set":
+            eff_src = "usb" if usb_fresh else "set"
+        elif raw_clk == "none":
+            eff_src = "ota_sweep" if (screen_id.startswith("rad950") and screen_id not in ("rad950.doppler", "rad950.aux_tx")) else "none"
+        else:
+            if radio_gps == "fix":
+                eff_src = "gps"
+            elif usb_fresh:
+                eff_src = "usb"
+            elif state.get("clock") and state["clock"] != "-":
+                eff_src = "set"
+            else:
+                eff_src = "none"
+        unc_ms = int(r9.get("unc", 9999)) if r9 else (55 if eff_src in ("gps", "usb") else 9999)
+        state["clock_sync"] = {
+            "src": eff_src,
+            "utc_ready": bool(r9.get("utc", 0)) if r9 else (eff_src in ("gps", "usb", "wwv", "hold")),
+            "unc_ms": unc_ms,
+            "gps": radio_gps if "radio_gps" in locals() else "off",
+            "auto_usb": self.auto_usb_clock,
+            "usb_age_s": usb_age_s,
+            "ota_locked": bool(r9.get("ota_l", 0)),
+            "wwv_active": wwv_active,
+            "wwv_preset": int(r9.get("wwv_p", 0)),
+            "wwv_preset_name": WWV_PRESET_NAMES[int(r9.get("wwv_p", 0)) % len(WWV_PRESET_NAMES)],
+            "wwv_secs": int(r9.get("wwv_s", 0)),
+            "wwv_tick_locked": bool(r9.get("wwv_tk", 0)),
+            "wwv_ratio_x10": int(r9.get("wwv_rat", 0)),
+            "wwv_car": str(r9.get("wwv_car") or ""),
+            "host_utc": int(time.time()),
+        }
         state["ui_lines"] = raw_lines[:18]
         if toast:
             state["toast"] = toast
@@ -1338,7 +1463,7 @@ class RadioBackend:
                     return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": got_hz, "message": f"Tuned SSB to {band}"}
                 except Exception:
                     pass
-                cur_i = next((i for i, b in enumerate(SSB_BANDS) if b[2] <= cur_f <= b[3]), 6)
+                cur_i = next((i for i, b in enumerate(SSB_BANDS) if b[2] <= cur_f <= b[3]), 8)
                 delta = _shortest_delta(cur_i, tgt_i, len(SSB_BANDS))
                 if delta == 0:
                     return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": cur_f, "message": f"Already on {band}"}
@@ -2380,6 +2505,52 @@ class RadioBackend:
                 self.link.ok(PHASED_IQ, bytes([17, 6, on]))
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "Satellite Uplink KEYED" if on else "Satellite Uplink RELEASED"}
             return {"type": "ack", "ok": False, "cmd": cmd, "error": "Unsupported Satellite command"}
+
+        if cmd == "clock_sync":
+            action = str(msg.get("action") or "usb_now").lower()
+            if action == "auto_usb":
+                self.auto_usb_clock = bool(msg.get("enabled", True))
+                if self.auto_usb_clock and not self.demo:
+                    res = self.sync_clock_usb_locked(align_second=True)
+                    ts = time.strftime("%H:%M:%SZ", time.gmtime(res["utc"]))
+                    return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Auto USB/NTP UTC enabled · synced {ts}"}
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Auto USB/NTP UTC {'enabled' if self.auto_usb_clock else 'paused'}"}
+            if action == "usb_now":
+                self.auto_usb_clock = True
+                res = self.sync_clock_usb_locked(align_second=True)
+                ts = time.strftime("%H:%M:%SZ", time.gmtime(res["utc"]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"UTC synced via USB NTP ({ts}, {res['edge_ms']:+d} ms)"}
+            return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unknown clock_sync action: {action}"}
+
+        if cmd == "wwv_sync":
+            action = str(msg.get("action") or "start").lower()
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"[DEMO] WWV sync {action}"}
+            if action == "stop":
+                self.link.ok(PHASED_IQ, bytes([19, 0]))
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "WWV/CHU sync stopped — returned to operating dial"}
+            if action == "freq_cal":
+                ans = self.link.ok(PHASED_IQ, bytes([19, 2]))
+                if len(ans) >= 2 and ans[0]:
+                    ppm = struct.unpack("b", ans[1:2])[0]
+                    return {"type": "ack", "ok": True, "cmd": cmd, "message": f"WWV Freq Cal saved ({ppm:+d} ppm)"}
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "WWV AM carrier not locked yet — wait a few seconds"}
+            preset = max(0, min(len(WWV_PRESET_NAMES) - 1, int(msg.get("preset", 0))))
+            try:
+                self.link.ok(PHASED_IQ, bytes([19, 1, preset]))
+            except Exception:
+                # If not currently inside a Rad950 host mode, open FT8 first so Rad950Host is attached
+                self._execute_cmd_locked({"cmd": "switch_mode", "mode": "ft8"})
+                time.sleep(0.35)
+                self.link.ok(PHASED_IQ, bytes([19, 1, preset]))
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Listening on {WWV_PRESET_NAMES[preset]} for :00 minute marker…"}
+
+        if cmd == "ota_sync":
+            self.auto_usb_clock = False
+            self.last_usb_clock_sync = 0.0
+            if not self.demo:
+                self.link.ok(PHASED_IQ, bytes([19, 3]))
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": "OTA channel-listening slot sync active (sweeping for peer boundary…)"}
 
         if cmd == "hf_prealign":
             freq = int(msg.get("freq") or 0)

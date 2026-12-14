@@ -112,9 +112,15 @@ pub fn latest_utc_sync() -> Option<(u32, u32)> {
 }
 
 /// Record a sub-second-aligned Ferrite Link (`CLOCK 0x63`) UTC anchor immediately on packet receipt.
+/// Passing `0` clears the manual/link anchor so off-grid OTA/WWV sync can take over.
 pub fn set_link_utc(u: u32) {
-    MANUAL_UTC_UNIX.store(u, Relaxed);
-    MANUAL_UTC_TICK.store(Instant::now().as_ticks() as u32, Relaxed);
+    if u == 0 {
+        MANUAL_UTC_UNIX.store(0, Relaxed);
+        MANUAL_UTC_TICK.store(0, Relaxed);
+    } else {
+        MANUAL_UTC_UNIX.store(u, Relaxed);
+        MANUAL_UTC_TICK.store(Instant::now().as_ticks() as u32, Relaxed);
+    }
 }
 
 /// Read the latest Ferrite Link (`CLOCK 0x63`) UTC anchor `(unix_sec, 2 kHz tick)`.

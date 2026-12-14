@@ -52,7 +52,7 @@ pub struct RtssbScr {
 
 pub fn open(app: &mut App) -> Screen {
     if !app.radio.ssb_patch && app.rtssb.freq10 < 3_000_000 {
-        app.rtssb.set_band(8); // 2m 144.200 MHz USB (Dual-BK4829 Internal BFO, zero SSB patch needed)
+        app.rtssb.set_band(10); // 2m 144.200 MHz USB (Dual-BK4829 Internal BFO, zero SSB patch needed)
         app.show_toast(b"No SSB patch", b"2m BFO (6m/2m/70cm)", false);
     }
     Screen::Rtssb(RtssbScr { page: PAGE_OPERATE, sel: 0 })
@@ -746,9 +746,12 @@ impl RtssbScr {
             lcd.fill(bx, by, bw, 22, SLICE_BG);
             lcd.text4(bx + 10, by + 16, b"SELECT SSB BAND", &UI_14, CYAN, SLICE_BG);
 
-            for (row, b) in SSB_BANDS.iter().enumerate() {
+            const VIS: usize = 10;
+            let start = (self.sel as usize).saturating_sub(VIS - 1);
+            for (row, i) in (start..(start + VIS).min(SSB_BANDS.len())).enumerate() {
+                let b = SSB_BANDS[i];
                 let y = by + 26 + (row as i32) * 22;
-                let active = row == self.sel as usize;
+                let active = i == self.sel as usize;
                 let (bg, fg, tag_fg) = if active {
                     (BANNER_BG, 0x0000u16, 0x0000u16)
                 } else {

@@ -1241,11 +1241,14 @@ fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Desc) {
                 crate::rad950::ClockSource::Gps => "gps",
             };
             let call_s = core::str::from_utf8(h.profile.base_call_bytes()).unwrap_or("-");
+            let unc_disp = if h.utc_uncert_ms == u16::MAX { 9999 } else { h.utc_uncert_ms };
             let _ = ufmt::uwrite!(
                 l,
-                " utc={} clk={} ssb={} call={} dial={} pwr={} mon={} slot_ms={} rx={} saved={} tx={} coop={} link={} fin={} sym={} trk={} dec={}",
+                " utc={} clk={} unc={} ota_l={} ssb={} call={} dial={} pwr={} mon={} slot_ms={} rx={} saved={} tx={} coop={} link={} fin={} sym={} trk={} dec={}",
                 h.utc_ready() as u8,
                 clk_s,
+                unc_disp,
+                h.ota_sync.locked as u8,
                 app.radio.ssb_patch as u8,
                 if call_s.is_empty() { "-" } else { call_s },
                 h.active_dial(),
@@ -1291,10 +1294,14 @@ fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Desc) {
                 let _ = ufmt::uwrite!(l, " chat_n={}", h.chat.entry_count);
             }
             if h.wwv_active {
+                let _ = ufmt::uwrite!(l, " wwv_on=1 wwv_p={}", h.wwv_preset);
                 if let Some(ws) = h.wwv_status {
                     let _ = ufmt::uwrite!(
                         l,
-                        " wwv_car={}Hz({})",
+                        " wwv_s={} wwv_tk={} wwv_rat={} wwv_car={}Hz({})",
+                        ws.secs,
+                        ws.tick_locked as u8,
+                        ws.ratio_x10,
                         ws.carrier_hz,
                         ws.carrier_locked as u8
                     );

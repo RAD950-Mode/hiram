@@ -1172,10 +1172,18 @@ impl App {
     }
 
     /// The clock set over Ferrite Link (`CLOCK 0x63`): updates both the display clock (`clock_set`)
-    /// and the sub-second RAD950 UTC anchor (`clock_link_set`).
+    /// and the sub-second RAD950 UTC anchor (`clock_link_set`), clearing any synthetic OTA epoch.
     pub(crate) fn set_clock_by_link(&mut self, utc: u32) {
         self.clock_set = Some(utc);
         self.clock_link_set = Some(utc);
+        if let Some(h) = self.rad950_host_mut() {
+            h.ota_sync.locked = false;
+        }
+    }
+
+    /// Clear the Ferrite Link UTC anchor (`0` sentinel taken by UI task) so off-grid OTA / WWV sync can run.
+    pub(crate) fn clear_clock_link(&mut self) {
+        self.clock_link_set = Some(0);
     }
 
     /// A clock set by hand since the last call ([`App::set_clock_by_hand`]).

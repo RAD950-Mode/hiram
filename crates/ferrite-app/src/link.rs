@@ -1216,6 +1216,7 @@ impl Session {
             [16, op, rest @ ..] => scatter_remote_ctl(app, *op, rest, o),
             [17, op, rest @ ..] => sat_remote_ctl(app, self.by == crate::remote::BY_CABLE || self.trusted, *op, rest, o),
             [18, idx] => band_jump_ctl(app, *idx, o),
+            [19, op, rest @ ..] => sync_ctl(app, *op, rest, o),
             _ => Status::BadArg,
         }
     }
@@ -2247,6 +2248,89 @@ fn band_jump_ctl(app: &mut App, idx: u8, o: &mut Out) -> Status {
             app.rad950_retune();
             o.put(&hz.to_le_bytes());
             app.redraw_all();
+            Status::Ok
+        }
+        _ => Status::BadArg,
+    }
+}
+
+/// `PHASED_IQ` (`0x67`) subcommand `[19, op, ...]` (`SYNC_CTL`): direct clock & slot-sync control
+/// (`0` = stop WWV, `1, preset` = start/tune WWV/CHU shortwave minute-marker sync,
+/// `2` = apply WWV carrier freq cal, `3` = switch to off-grid OTA channel-listening slot sync).
+#[inline(never)]
+fn sync_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) -> Status {
+    match op {
+        0 => {
+            if let Some(h) = app.rad950_host_mut() {
+                if h.wwv_active {
+                    h.wwv_active = false;
+                    h.wwv_gen = h.wwv_gen.wrapping_add(1);
+                    h.wwv_status = None;
+                    app.rad950_retune();
+                }
+            }
+            if matches!(app.screen, crate::Screen::Rad950(s) if s.page == crate::screens::rad950::PAGE_WWV_SYNC) {
+                app.screen = crate::Screen::Rad950(crate::screens::rad950::Rad950Scr::OPERATE);
+            }
+            app.redraw_all();
+            o.put(&[0]);
+            Status::Ok
+        }
+        1 => {
+            let preset = rest.first().copied().unwrap_or(0);
+            let n_presets = ferrite_core::wwv::WWV_PRESETS.len() as u8;
+            let idx = preset % n_presets;
+            let Some(h) = app.rad950_host_mut() else {
+                return Status::Invalid;
+            };
+            h.wwv_preset = idx;
+            h.wwv_active = true;
+            h.wwv_anchor_tick = 0;
+            h.wwv_gen = h.wwv_gen.wrapping_add(1);
+            h.wwv_status = None;
+            app.rad950_retune();
+            if matches!(app.screen, crate::Screen::Rad950(_)) {
+                app.screen = crate::Screen::Rad950(crate::screens::rad950::Rad950Scr {
+                    page: crate::screens::rad950::PAGE_WWV_SYNC,
+                    ..crate::screens::rad950::Rad950Scr::OPERATE
+                });
+            }
+            app.redraw_all();
+            o.put(&[idx]);
+            Status::Ok
+        }
+        2 => {
+            let Some(h) = app.rad950_host_mut() else {
+                return Status::Invalid;
+            };
+            if let Some(ppm) = h.apply_wwv_freq_cal() {
+                h.wwv_status = None;
+                app.rad950_retune();
+                app.redraw_all();
+                o.put(&[1, ppm as u8]);
+            } else {
+                o.put(&[0, 0]);
+            }
+            Status::Ok
+        }
+        3 => {
+            app.clear_clock_link();
+            if let Some(h) = app.rad950_host_mut() {
+                let was_wwv = h.wwv_active;
+                h.wwv_active = false;
+                h.wwv_anchor_tick = 0;
+                h.wwv_status = None;
+                h.ota_sync.reset_search();
+                h.set_notice(b"OTA sync listening...");
+                if was_wwv {
+                    app.rad950_retune();
+                }
+            }
+            if matches!(app.screen, crate::Screen::Rad950(s) if s.page == crate::screens::rad950::PAGE_WWV_SYNC) {
+                app.screen = crate::Screen::Rad950(crate::screens::rad950::Rad950Scr::OPERATE);
+            }
+            app.redraw_all();
+            o.put(&[1]);
             Status::Ok
         }
         _ => Status::BadArg,

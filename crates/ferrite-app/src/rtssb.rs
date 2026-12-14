@@ -25,8 +25,10 @@ pub struct SsbBand {
     pub tx_ok: bool,
 }
 
-pub const SSB_BANDS: [SsbBand; 10] = [
+pub const SSB_BANDS: [SsbBand; 12] = [
+    SsbBand { name: b"160m", default_freq10:    190_000, min_freq10:    180_000, max_freq10:    200_000, default_lsb: true,  tx_ok: false },
     SsbBand { name: b"80m",  default_freq10:    385_000, min_freq10:    350_000, max_freq10:    400_000, default_lsb: true,  tx_ok: false },
+    SsbBand { name: b"60m",  default_freq10:    535_700, min_freq10:    533_050, max_freq10:    540_500, default_lsb: false, tx_ok: false },
     SsbBand { name: b"40m",  default_freq10:    718_500, min_freq10:    700_000, max_freq10:    730_000, default_lsb: true,  tx_ok: false },
     SsbBand { name: b"20m",  default_freq10:  1_423_000, min_freq10:  1_400_000, max_freq10:  1_435_000, default_lsb: false, tx_ok: false },
     SsbBand { name: b"17m",  default_freq10:  1_813_000, min_freq10:  1_806_800, max_freq10:  1_816_800, default_lsb: false, tx_ok: true  },
@@ -77,8 +79,8 @@ pub struct RtssbState {
 impl RtssbState {
     pub const fn new() -> Self {
         Self {
-            band_idx: 6, // 10m 28.400 MHz USB calling frequency (TX+RX)
-            freq10: SSB_BANDS[6].default_freq10,
+            band_idx: 8, // 10m 28.400 MHz USB calling frequency (TX+RX)
+            freq10: SSB_BANDS[8].default_freq10,
             step_idx: 2, // 1.0 kHz default voice tuning step
             lsb: false,
             bw_idx: 4, // 3.0 kHz SSB voice filter
@@ -100,7 +102,7 @@ impl RtssbState {
 
     pub const fn band(&self) -> SsbBand {
         let i = self.band_idx as usize;
-        SSB_BANDS[if i < SSB_BANDS.len() { i } else { 6 }]
+        SSB_BANDS[if i < SSB_BANDS.len() { i } else { 8 }]
     }
 
     pub const fn step_hz(&self) -> u16 {
