@@ -7,7 +7,7 @@
 use core::mem::ManuallyDrop;
 use crate::js8_psk::{encode_js8_tones, JS8_COSTAS_A, JS8_COSTAS_B, JS8_COSTAS_C};
 use crate::ldpc::{decode_bp_mode, decode_osd_mode, encode_tones, BpScratch, OsdScratch, N_BITS, N_SYMBOLS};
-use crate::tables::{COSTAS, POLY_24K_TO_6K4};
+use crate::tables::{COSTAS, LDPC_GEN, POLY_24K_TO_6K4};
 use udsp::fft::{cfft, real_power};
 use udsp::log::log2_q8;
 
@@ -27,6 +27,52 @@ const WF_CELLS: usize = N_ROWS * N_BINS; // 43,520 cells
 const WF_BYTES: usize = (WF_CELLS * 3).div_ceil(8); // 16,320 bytes
 
 pub const MAX_DECODED: usize = 8;
+const PERSIST_CAP: usize = 4;
+
+/// A Priori (AP) & multi-slot combining context for FT8 end-of-slot decode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ApContext {
+    /// Packed 28-bit `MYCALL` (`n28 | ((ip & 1) << 28)`), `0` if unset.
+    pub my_packed: u32,
+    /// Packed 28-bit active QSO `HISCALL` (`n28 | ((ip & 1) << 28)`), `0` if idle/CQ.
+    pub peer_packed: u32,
+    /// UTC 15 s slot parity (`0` = Even `:00/:30`, `1` = Odd `:15/:45`).
+    pub parity: u8,
+    /// Active band/dial tag (`0..255`); changes clear multi-slot persistent LLRs cleanly.
+    pub band_tag: u8,
+    /// True when actively calling CQ (enables `MYCALL` AP pass).
+    pub calling_cq: bool,
+}
+
+impl ApContext {
+    /// Pack a callsign slice into `n28 | ((ip & 1) << 28)` (`0` if invalid/empty).
+    pub fn pack_call(raw: &[u8]) -> u32 {
+        match crate::msg::pack28(raw) {
+            Some((n28, ip)) => (n28 & 0x0FFF_FFFF) | (((ip as u32) & 1) << 28),
+            None => 0,
+        }
+    }
+}
+
+/// Compact 178-byte persistent weak-signal LLR accumulator across repeated same-parity FT8 slots.
+#[derive(Clone, Copy)]
+struct PersistEntry {
+    llr: [i8; N_BITS],
+    f0: u16,
+    start_row: u8,
+    /// `bit 0 = parity`, `bits 1..3 = count (0=empty, 1..3)`, `bits 4..6 = age (0..3)`.
+    flags: u8,
+}
+
+impl PersistEntry {
+    const EMPTY: Self = Self { llr: [0; N_BITS], f0: 0, start_row: 0, flags: 0 };
+    #[inline] fn parity(&self) -> u8 { self.flags & 1 }
+    #[inline] fn count(&self) -> u8 { (self.flags >> 1) & 7 }
+    #[inline] fn age(&self) -> u8 { (self.flags >> 4) & 7 }
+    #[inline] fn set_meta(&mut self, parity: u8, count: u8, age: u8) {
+        self.flags = (parity & 1) | ((count.min(3) & 7) << 1) | ((age.min(3) & 7) << 4);
+    }
+}
 
 /// One decoded FT8 frame from a 15-second UTC slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -120,6 +166,9 @@ pub struct Ft8Receiver {
     scratch: Ft8Scratch,
     /// Packed 3-bit unsigned waterfall (`N_ROWS * N_BINS` cells, `0..=7`, `16,320 B` + `8 B` tail pad for branchless u64 slice reads).
     wf: [u8; WF_BYTES + 8],
+    /// 4-entry multi-slot soft LLR combiner (`712 B`) for assembling weak repeated same-parity FT8 transmissions.
+    persist: [PersistEntry; PERSIST_CAP],
+    last_band_tag: u8,
 }
 
 const _: () = assert!(core::mem::size_of::<Ft8Receiver>() <= 21_864);
@@ -142,6 +191,8 @@ impl Ft8Receiver {
             llr: [0; N_BITS],
             scratch: Ft8Scratch { fft_z: [0; FFT_N] },
             wf: [0; WF_BYTES + 8],
+            persist: [PersistEntry::EMPTY; PERSIST_CAP],
+            last_band_tag: 0xFF,
         }
     }
 
@@ -161,6 +212,11 @@ impl Ft8Receiver {
         self.rows = 0;
         self.wf_ready = false;
         self.wf.fill(0);
+    }
+
+    /// Clear multi-slot persistent LLR accumulators (called automatically on band change).
+    pub fn clear_persist(&mut self) {
+        self.persist = [PersistEntry::EMPTY; PERSIST_CAP];
     }
 
     pub fn take_wf_col(&mut self) -> Option<[u8; 12]> {
@@ -533,8 +589,208 @@ impl Ft8Receiver {
         (bin_sn - 25).clamp(-24, 15) as i8
     }
 
-    /// Run one Costas + LDPC(BP + OSD-1/2) decode pass, appending unique messages to `out`.
-    fn decode_pass(&mut self, max_start: usize, out: &mut [Decoded; MAX_DECODED], n_out: &mut usize, max_cand: usize, osd_budget: usize, js8: bool) -> usize {
+    /// Verify an AP-decoded `a91` against the UNMODIFIED `raw_llr` strictly across the free (non-AP)
+    /// channel bits (`ap_end..74` and `77..174`), ensuring >5.4-sigma rejection of pure-noise false alarms.
+    #[inline(never)]
+    fn verify_ap_codeword(a91: &[u8; 12], raw_llr: &[i8; N_BITS], ap_end: usize, expect_p0: u32, expect_p1: u32) -> bool {
+        // Confirm decoded bits actually match the injected AP prior (`i3 == 1` + `0..ap_end`)
+        let mut got_i3 = 0u8;
+        for b in 74..77 {
+            got_i3 = (got_i3 << 1) | ((a91[b >> 3] >> (7 - (b & 7))) & 1);
+        }
+        if got_i3 != 1 {
+            return false;
+        }
+        let mut got0 = 0u32;
+        for b in 0..29 {
+            got0 = (got0 << 1) | (((a91[b >> 3] >> (7 - (b & 7))) & 1) as u32);
+        }
+        let exp0 = ((expect_p0 & 0x0FFF_FFFF) << 1) | ((expect_p0 >> 28) & 1);
+        if got0 != exp0 {
+            return false;
+        }
+        if ap_end >= 58 {
+            let mut got1 = 0u32;
+            for b in 29..58 {
+                got1 = (got1 << 1) | (((a91[b >> 3] >> (7 - (b & 7))) & 1) as u32);
+            }
+            let exp1 = ((expect_p1 & 0x0FFF_FFFF) << 1) | ((expect_p1 >> 28) & 1);
+            if got1 != exp1 {
+                return false;
+            }
+        }
+        // Check all free (non-AP) bits of the 174-bit codeword against raw_llr
+        let mut free_errs = 0u16;
+        let mut free_dist = 0i32;
+        let mut free_sum = 0i32;
+        for i in 0..N_BITS {
+            if i < ap_end || (74..77).contains(&i) {
+                continue;
+            }
+            let cw_bit: u8 = if i < 91 {
+                (a91[i >> 3] >> (7 - (i & 7))) & 1
+            } else {
+                let row = &LDPC_GEN[i - 91];
+                let mut par = 0u8;
+                for b in 0..12 {
+                    par ^= (a91[b] & row[b]).count_ones() as u8;
+                }
+                par & 1
+            };
+            let v = raw_llr[i] as i32;
+            let hard: u8 = if v < 0 { 1 } else { 0 };
+            let av = v.abs();
+            free_sum += av;
+            if cw_bit != hard {
+                free_errs += 1;
+                free_dist += av;
+            }
+        }
+        if free_sum < 100 {
+            return false;
+        }
+        if ap_end >= 58 {
+            free_errs <= 26 && free_dist * 100 <= free_sum * 26
+        } else {
+            free_errs <= 36 && free_dist * 100 <= free_sum * 27
+        }
+    }
+
+    /// Try A Priori (AP) FT8 hypotheses (`MYCALL+HISCALL`, `MYCALL`, `CQ`) on the current `self.llr`.
+    #[inline(never)]
+    fn try_ap_decode(&mut self, ap: &ApContext) -> Option<[u8; 12]> {
+        let raw_llr = self.llr;
+        // Build up to 3 hypotheses: (ap_end, p0, p1)
+        let mut hyps = [(0usize, 0u32, 0u32); 3];
+        let mut nh = 0usize;
+        if ap.my_packed != 0 && ap.peer_packed != 0 {
+            hyps[nh] = (58, ap.my_packed, ap.peer_packed);
+            nh += 1;
+        }
+        if ap.my_packed != 0 && (ap.calling_cq || ap.peer_packed != 0) {
+            hyps[nh] = (29, ap.my_packed, 0);
+            nh += 1;
+        }
+        // CQ hypothesis: `n28a = 2, ipa = 0`
+        hyps[nh] = (29, 2u32, 0u32);
+        nh += 1;
+
+        for &(ap_end, p0, p1) in &hyps[..nh] {
+            let mut ap_llr = raw_llr;
+            let bits0 = ((p0 & 0x0FFF_FFFF) << 1) | ((p0 >> 28) & 1);
+            for b in 0..29 {
+                let bit = (bits0 >> (28 - b)) & 1;
+                ap_llr[b] = if bit == 0 { 65 } else { -65 };
+            }
+            if ap_end >= 58 {
+                let bits1 = ((p1 & 0x0FFF_FFFF) << 1) | ((p1 >> 28) & 1);
+                for b in 0..29 {
+                    let bit = (bits1 >> (28 - b)) & 1;
+                    ap_llr[29 + b] = if bit == 0 { 65 } else { -65 };
+                }
+            }
+            // Clamp `i3 = 1` (bits 74..77 = 0, 0, 1)
+            ap_llr[74] = 65;
+            ap_llr[75] = 65;
+            ap_llr[76] = -65;
+
+            let bp = unsafe { &mut *self.scratch.bp };
+            let r = decode_bp_mode(&ap_llr, bp, 22, false);
+            let r = if r.is_some() {
+                r
+            } else if bp.best_errs() <= 24 {
+                let osd = unsafe { &mut *self.pcm_osd.osd };
+                decode_osd_mode(bp.best_post(), &ap_llr, osd, false)
+            } else {
+                None
+            };
+            if let Some(a91) = r {
+                if Self::verify_ap_codeword(&a91, &raw_llr, ap_end, p0, p1) {
+                    return Some(a91);
+                }
+            }
+        }
+        None
+    }
+
+    /// Combine weak failed candidate LLRs with a prior same-parity slot at matching `(f0, start_row)`.
+    #[inline(never)]
+    fn try_persist_combine(&mut self, start_row: u8, f0: u16, ap: &ApContext, allow_store: bool) -> Option<[u8; 12]> {
+        let par = ap.parity & 1;
+        let mut match_idx: Option<usize> = None;
+        for i in 0..PERSIST_CAP {
+            let e = &self.persist[i];
+            if e.count() > 0 && e.parity() == par && e.f0.abs_diff(f0) <= 1 && e.start_row.abs_diff(start_row) <= 2 {
+                match_idx = Some(i);
+                break;
+            }
+        }
+        if let Some(mi) = match_idx {
+            let cnt = self.persist[mi].count() as i32;
+            let mut comb = [0i8; N_BITS];
+            let mut sum_abs = 0i32;
+            for b in 0..N_BITS {
+                let v = (self.persist[mi].llr[b] as i32 * cnt + self.llr[b] as i32) / (cnt + 1);
+                comb[b] = v.clamp(-100, 100) as i8;
+                sum_abs += (comb[b] as i32).abs();
+            }
+            let den = sum_abs.max(1);
+            for b in 0..N_BITS {
+                comb[b] = ((comb[b] as i32 * (28 * N_BITS as i32)) / den).clamp(-100, 100) as i8;
+            }
+            let bp = unsafe { &mut *self.scratch.bp };
+            let r = decode_bp_mode(&comb, bp, 22, false);
+            let r = if r.is_some() {
+                r
+            } else if bp.best_errs() <= 26 {
+                let osd = unsafe { &mut *self.pcm_osd.osd };
+                decode_osd_mode(bp.best_post(), &comb, osd, false)
+            } else {
+                None
+            };
+            if let Some(a91) = r {
+                self.persist[mi] = PersistEntry::EMPTY;
+                return Some(a91);
+            }
+            // Try AP on the combined multi-slot LLR too!
+            let saved = self.llr;
+            self.llr = comb;
+            let ap_r = self.try_ap_decode(ap);
+            self.llr = saved;
+            if let Some(a91) = ap_r {
+                self.persist[mi] = PersistEntry::EMPTY;
+                return Some(a91);
+            }
+            self.persist[mi].llr = comb;
+            self.persist[mi].f0 = f0;
+            self.persist[mi].start_row = start_row;
+            self.persist[mi].set_meta(par, (cnt as u8).saturating_add(1).min(3), 0);
+            return None;
+        }
+        if allow_store {
+            // Find an empty slot, else replace the oldest slot
+            let mut dst = 0usize;
+            let mut best_age = 0u8;
+            for i in 0..PERSIST_CAP {
+                if self.persist[i].count() == 0 {
+                    dst = i;
+                    break;
+                }
+                if self.persist[i].age() >= best_age {
+                    best_age = self.persist[i].age();
+                    dst = i;
+                }
+            }
+            self.persist[dst].llr = self.llr;
+            self.persist[dst].f0 = f0;
+            self.persist[dst].start_row = start_row;
+            self.persist[dst].set_meta(par, 1, 0);
+        }
+        None
+    }
+
+    /// Run one Costas + LDPC(BP + OSD-1/2 + AP + Multi-Slot LLR) decode pass, appending unique messages to `out`.
+    fn decode_pass(&mut self, max_start: usize, out: &mut [Decoded; MAX_DECODED], n_out: &mut usize, max_cand: usize, osd_budget: usize, js8: bool, ap: Option<&ApContext>, allow_persist: bool) -> usize {
         const CAP_CAND: usize = 18;
         let max_cand = max_cand.min(CAP_CAND);
         let mut best: [(i32, u8, u16, bool); CAP_CAND] = [(i32::MIN, 0, 0, false); CAP_CAND];
@@ -577,7 +833,9 @@ impl Ft8Receiver {
 
         let mut added = 0usize;
         let mut osd_used = 0usize;
-        for (cand_i, &(_score, start_row, f0, pref_half)) in best.iter().take(n_best).enumerate() {
+        let mut ap_used = 0usize;
+        let mut persist_stored = 0usize;
+        for (cand_i, &(score, start_row, f0, pref_half)) in best.iter().take(n_best).enumerate() {
             if *n_out >= MAX_DECODED {
                 break;
             }
@@ -612,6 +870,25 @@ impl Ft8Receiver {
                     break;
                 }
             }
+            // If blind BP + OSD failed on a credible FT8 Costas peak, try AP hypotheses & multi-slot LLR combining!
+            if decoded_a91.is_none() && !js8 {
+                if let Some(ap_ctx) = ap {
+                    if score >= 950 {
+                        self.extract_llrs(start_row as usize, f0 as usize, pref_half, false);
+                        if ap_used < 4 {
+                            ap_used += 1;
+                            decoded_a91 = self.try_ap_decode(ap_ctx);
+                        }
+                        if decoded_a91.is_none() && allow_persist {
+                            let can_store = persist_stored < 2 && score >= 1_050;
+                            decoded_a91 = self.try_persist_combine(start_row, f0, ap_ctx, can_store);
+                            if decoded_a91.is_none() && can_store {
+                                persist_stored += 1;
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(a91) = decoded_a91 {
                 let mut payload = [0u8; 10];
                 payload.copy_from_slice(&a91[..10]);
@@ -642,19 +919,46 @@ impl Ft8Receiver {
     /// or JS8Call Normal (`js8 = true`, authentic JS8 v2 Costas + CRC-12).
     #[inline(never)]
     pub fn finish_slot_mode(&mut self, out: &mut [Decoded; MAX_DECODED], js8: bool) -> usize {
+        self.finish_slot_with_ap(out, js8, ApContext::default())
+    }
+
+    /// Run end-of-slot multi-pass Costas + LDPC(BP + OSD-1/2 + AP + Multi-Slot LLR) decoding.
+    #[inline(never)]
+    pub fn finish_slot_with_ap(&mut self, out: &mut [Decoded; MAX_DECODED], js8: bool, ap: ApContext) -> usize {
         let captured = self.rows as usize;
         if captured < 157 {
             return 0;
         }
+        if !js8 {
+            if self.last_band_tag != ap.band_tag {
+                self.clear_persist();
+                self.last_band_tag = ap.band_tag;
+            } else {
+                // Age entries matching the current slot parity; evict stale entries after 2 misses
+                let par = ap.parity & 1;
+                for i in 0..PERSIST_CAP {
+                    let e = &mut self.persist[i];
+                    if e.count() > 0 && e.parity() == par {
+                        let next_age = e.age().saturating_add(1);
+                        if next_age >= 3 {
+                            *e = PersistEntry::EMPTY;
+                        } else {
+                            e.set_meta(par, e.count(), next_age);
+                        }
+                    }
+                }
+            }
+        }
         let max_start = captured - 157;
         let mut n_out = 0usize;
-        let added1 = self.decode_pass(max_start, out, &mut n_out, 16, 6, js8);
+        let ap_ref = if js8 { None } else { Some(&ap) };
+        let added1 = self.decode_pass(max_start, out, &mut n_out, 16, 6, js8, ap_ref, true);
         // Pass 2 (SIC): if Pass 1 decoded and subtracted signals, re-scan for hidden weaker ones!
         if added1 > 0 && n_out < MAX_DECODED {
-            let added2 = self.decode_pass(max_start, out, &mut n_out, 10, 4, js8);
+            let added2 = self.decode_pass(max_start, out, &mut n_out, 10, 4, js8, ap_ref, false);
             // Pass 3 (SIC): catch any remaining weak signals uncovered by Pass 2 subtraction
             if added2 > 0 && n_out < MAX_DECODED {
-                let _ = self.decode_pass(max_start, out, &mut n_out, 6, 2, js8);
+                let _ = self.decode_pass(max_start, out, &mut n_out, 6, 2, js8, ap_ref, false);
             }
         }
         // Clear `pcm_osd` back to clean PCM zeros for the next slot's streaming capture.

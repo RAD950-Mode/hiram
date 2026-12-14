@@ -364,8 +364,8 @@ pub enum DspCmd {
     Ft4Finish,
     /// FT4 post-TX slot reset: discard muted TX audio cleanly without decoding.
     Ft4Reset,
-    /// FT8 end-of-slot decode (`+14.1 s` of a 15 s UTC slot): run Costas + LDPC(174, 91) decode and reset.
-    Ft8Finish,
+    /// FT8 end-of-slot decode (`+14.1 s` of a 15 s UTC slot): run Costas + LDPC(174, 91) + AP + multi-slot decode and reset.
+    Ft8Finish { my_packed: u32, peer_packed: u32, meta: u16 },
     /// JS8Call Normal end-of-slot decode (`+13.8 s` of a 15 s UTC slot): JS8 v2 Costas + LDPC + CRC-12 decode.
     Js8Finish,
     /// FT8 post-TX reset: discard muted TX-slot audio cleanly for the next 15 s RX slot.

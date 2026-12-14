@@ -1233,12 +1233,23 @@ impl Decoder {
     /// Finish the current 15 s FT8 (`js8 = false`) or JS8Call Normal (`js8 = true`) slot and reset.
     #[inline(never)]
     pub fn ft8_finish_mode(&mut self, out: &mut [uft8::Decoded; uft8::MAX_DECODED], js8: bool) -> (usize, u16) {
+        self.ft8_finish_with_ap(out, js8, uft8::ApContext::default())
+    }
+
+    /// Finish the current 15 s FT8/JS8 slot with A Priori (AP) callsign hints & multi-slot combining.
+    #[inline(never)]
+    pub fn ft8_finish_with_ap(
+        &mut self,
+        out: &mut [uft8::Decoded; uft8::MAX_DECODED],
+        js8: bool,
+        ap: uft8::ApContext,
+    ) -> (usize, u16) {
         if self.kind != DecoderKind::Ft8 {
             return (0, 0);
         }
         let d = unsafe { &mut *self.inner.ft8 };
         let rows = d.rows_captured();
-        let n = d.finish_slot_mode(out, js8);
+        let n = d.finish_slot_with_ap(out, js8, ap);
         d.reset();
         (n, rows)
     }

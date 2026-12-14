@@ -641,12 +641,19 @@ fn ft4_finish_sync(slot: &mut Decoder) {
 }
 
 #[inline(never)]
-fn ft8_finish_sync(slot: &mut Decoder, js8: bool) {
+fn ft8_finish_sync(slot: &mut Decoder, js8: bool, my_packed: u32, peer_packed: u32, meta: u16) {
     // SAFETY: called only from the single-threaded `dsp::task` executor.
     static mut FT8_OUT: [ferrite_core::uft8::Decoded; ferrite_core::uft8::MAX_DECODED] =
         [ferrite_core::uft8::Decoded::EMPTY; ferrite_core::uft8::MAX_DECODED];
     let out = unsafe { &mut *core::ptr::addr_of_mut!(FT8_OUT) };
-    let (n, rows) = slot.ft8_finish_mode(out, js8);
+    let ap = ferrite_core::uft8::ApContext {
+        my_packed,
+        peer_packed,
+        parity: (meta & 1) as u8,
+        band_tag: ((meta >> 1) & 0xFF) as u8,
+        calling_cq: ((meta >> 9) & 1) != 0,
+    };
+    let (n, rows) = slot.ft8_finish_with_ap(out, js8, ap);
     RAD950_DIAG[0].fetch_add(1, Relaxed);
     RAD950_DIAG[1].store(rows as u32, Relaxed);
     RAD950_DIAG[3].fetch_add(n as u32, Relaxed);
@@ -839,12 +846,16 @@ pub async fn task() {
                     slot.rad950_start_subslot();
                 }
             }
-            Either4::First(cmd @ (DspCmd::Ft8Finish | DspCmd::Js8Finish)) => {
+            Either4::First(cmd @ (DspCmd::Ft8Finish { .. } | DspCmd::Js8Finish)) => {
                 if running == DecoderKind::Ft8 {
                     if capturing {
                         audio::capture_stop();
                     }
-                    ft8_finish_sync(&mut slot, matches!(cmd, DspCmd::Js8Finish));
+                    let (js8, my_p, peer_p, meta) = match cmd {
+                        DspCmd::Ft8Finish { my_packed, peer_packed, meta } => (false, my_packed, peer_packed, meta),
+                        _ => (true, 0, 0, 0),
+                    };
+                    ft8_finish_sync(&mut slot, js8, my_p, peer_p, meta);
                     if capturing {
                         clock::for_audio().await;
                         dec = decim(listen);

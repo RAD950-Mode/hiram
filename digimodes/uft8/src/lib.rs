@@ -28,7 +28,7 @@ pub use js8_psk::{
 };
 pub use ldpc::{encode_tones, N_SYMBOLS};
 pub use msg::{pack_free_text, pack_standard, unpack, Ft8Msg};
-pub use rx::{Decoded, Ft8Receiver, MAX_DECODED};
+pub use rx::{ApContext, Decoded, Ft8Receiver, MAX_DECODED};
 pub use scatter::{
     hscw_encode_dits, iscat_encode_msg, iscat_symbol_at, jt4_encode_plaintext, msk144_crc13,
     msk144_decode_ldpc, msk144_encode_fsk_tones, msk144_encode_ldpc, msk144_encode_oqpsk_bits,
@@ -317,5 +317,78 @@ mod tests {
             0,0,3,3,0,2,0,2,3,1,0,0,2,1,0,3,1,2,1,1,1,1,0,3,0,1,
         ];
         assert_eq!(&jt4[1..207], &jt4_exp[..], "JT4 free-text symbol mismatch!");
+    }
+
+    #[test]
+    fn ft8_ap_qso_and_multislot_combining_no_false_alarms() {
+        let sigma = 2500.0;
+        let amp_for_snr = |snr_db: f64| -> f64 {
+            let snr_lin = 10.0f64.powf(snr_db / 10.0);
+            (2.0 * snr_lin * sigma * sigma * (2500.0 / 12_000.0)).sqrt()
+        };
+        let n_samp = 24_000 * 14;
+        let mut buf = std::vec![0.0f64; n_samp];
+        let mut pcm = std::vec![0i16; n_samp];
+        let mut rng = Rng(0xAF00_2026_1213u64);
+        let mut rx = Ft8Receiver::new();
+
+        // 1. AP QSO decode (`MYCALL + HISCALL` = 61 known bits) on weak -20 dB replies!
+        let p_qso = msg::pack_standard(b"NQ6N", b"K2LAB", b"RR73").unwrap();
+        let tones_qso = encode_tones(&p_qso);
+        let ap_qso = ApContext {
+            my_packed: ApContext::pack_call(b"NQ6N"),
+            peer_packed: ApContext::pack_call(b"K2LAB"),
+            parity: 0,
+            band_tag: 1,
+            calling_cq: false,
+        };
+        let mut ap_hits = 0usize;
+        for _ in 0..8 {
+            for x in &mut buf { *x = rng.normal() * sigma; }
+            synth_ft8_24k(&tones_qso, 1100.0, 0.50, amp_for_snr(-20.0), &mut buf);
+            for (d, &v) in pcm.iter_mut().zip(&buf) { *d = v.clamp(-32767.0, 32767.0) as i16; }
+            rx.clear_persist();
+            rx.reset();
+            for chunk in pcm.chunks(480) { rx.push_samples(chunk); }
+            let mut out = [Decoded::EMPTY; MAX_DECODED];
+            let n = rx.finish_slot_with_ap(&mut out, false, ap_qso);
+            if out[..n].iter().any(|d| d.payload == p_qso) { ap_hits += 1; }
+        }
+        assert!(ap_hits >= 5, "expected AP QSO to recover -20 dB replies (>=5/8), got {ap_hits}/8");
+
+        // 2. Multi-slot LLR combining: feed 3 independent noise realizations of a weak -20 dB CQ
+        let p_cq = msg::pack_standard(b"CQ", b"W1AW", b"FN31").unwrap();
+        let tones_cq = encode_tones(&p_cq);
+        let ap_idle = ApContext { my_packed: 0, peer_packed: 0, parity: 1, band_tag: 2, calling_cq: false };
+        rx.clear_persist();
+        let mut combined_hit = false;
+        for _rep in 0..3 {
+            for x in &mut buf { *x = rng.normal() * sigma; }
+            synth_ft8_24k(&tones_cq, 1250.0, 0.48, amp_for_snr(-20.0), &mut buf);
+            for (d, &v) in pcm.iter_mut().zip(&buf) { *d = v.clamp(-32767.0, 32767.0) as i16; }
+            rx.reset();
+            for chunk in pcm.chunks(480) { rx.push_samples(chunk); }
+            let mut out = [Decoded::EMPTY; MAX_DECODED];
+            let n = rx.finish_slot_with_ap(&mut out, false, ap_idle);
+            if out[..n].iter().any(|d| d.payload == p_cq) {
+                combined_hit = true;
+                break;
+            }
+        }
+        assert!(combined_hit, "expected multi-slot LLR + CQ AP combining to decode repeated -20 dB CQ within 3 slots");
+
+        // 3. Pure-noise false alarm guard with full AP QSO + multi-slot active (20 empty slots)
+        rx.clear_persist();
+        let mut fa = 0usize;
+        for slot in 0..20 {
+            for x in &mut buf { *x = rng.normal() * sigma; }
+            for (d, &v) in pcm.iter_mut().zip(&buf) { *d = v.clamp(-32767.0, 32767.0) as i16; }
+            rx.reset();
+            for chunk in pcm.chunks(480) { rx.push_samples(chunk); }
+            let mut out = [Decoded::EMPTY; MAX_DECODED];
+            let ctx = ApContext { parity: (slot & 1) as u8, ..ap_qso };
+            fa += rx.finish_slot_with_ap(&mut out, false, ctx);
+        }
+        assert_eq!(fa, 0, "AP + multi-slot produced {fa} false alarms on 20 pure-noise slots!");
     }
 }

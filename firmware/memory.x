@@ -144,6 +144,11 @@ SECTIONS
     *(.text.*4uft83msg*);
     *(.text.*4uft82rx*estimate_snr_db*);
     *(.text.*4uft82rx*subtract_signal*);
+    *(.text.*4uft82rx*verify_ap_codeword*);
+    *(.text.*4uft82rx*try_ap_decode*);
+    *(.text.*4uft82rx*try_persist_combine*);
+    *(.text.*4uft82rx*decode_pass*);
+    *(.text.*4uft82rx*finish_slot*);
     *(.text.*4uft810chat_modes*);
     *(.text.*4uft87scatter20jt4_encode_plaintext*);
     *(.text.*4uft87scatter15hscw_encode_dits*);

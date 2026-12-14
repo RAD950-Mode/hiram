@@ -2747,7 +2747,28 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     if app.rad950_take_ft8_finish() {
         // Renew the MODE-3 lease right before synchronous DSP decode so the ~600 ms decode never trips WINDOW_MS.
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
-        let cmd = if app.rad950_js8_mode() { DspCmd::Js8Finish } else { DspCmd::Ft8Finish };
+        let cmd = if app.rad950_js8_mode() {
+            DspCmd::Js8Finish
+        } else {
+            let (my_packed, peer_packed, meta) = app.rad950_host().map_or((0, 0, 0), |h| {
+                let mut my_p = 0u32;
+                if let Some(c) = h.profile.callsign() {
+                    let mut cb = [0u8; 6];
+                    let cn = c.decode(&mut cb);
+                    my_p = ferrite_core::uft8::ApContext::pack_call(&cb[..cn]);
+                }
+                let peer_p = if h.ft8.peer_len > 0 && h.ft8.stage != ferrite_app::ft8::Ft8Stage::Idle && h.ft8.stage != ferrite_app::ft8::Ft8Stage::Cq {
+                    ferrite_core::uft8::ApContext::pack_call(h.ft8.peer_bytes())
+                } else {
+                    0
+                };
+                let par = ((h.utc_sec / 15) & 1) as u16;
+                let btag = (h.ft8.dial_idx as u16) & 0xFF;
+                let is_cq = u16::from(h.ft8.stage == ferrite_app::ft8::Ft8Stage::Cq);
+                (my_p, peer_p, par | (btag << 1) | (is_cq << 9))
+            });
+            DspCmd::Ft8Finish { my_packed, peer_packed, meta }
+        };
         let _ = crate::chan::DSP.try_send(cmd);
     }
     if app.rad950_take_wspr_reset() {
