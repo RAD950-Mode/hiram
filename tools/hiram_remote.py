@@ -1480,7 +1480,7 @@ class RadioBackend:
                     page = parts[1] if len(parts) > 1 else "Operate"
                     if "dial" in kv and kv["dial"].isdigit():
                         freq_hz = int(kv["dial"]) * 10
-                    if kv.get("call") and kv["call"] != "-":
+                    if not self.args.call and kv.get("call") and kv["call"] != "-":
                         call = kv["call"]
                     state["rad950"] = {
                         "page": page,
