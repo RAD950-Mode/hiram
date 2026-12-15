@@ -1118,6 +1118,7 @@ class RadioBackend:
         self.ssb_atten_idx: int = 0
         self.ui_timeouts: int = 0
         self.voice_tx_active: bool = False
+        self.voice_tx_accepting: bool = False
         self.voice_tx_lock = threading.Lock()
         self.voice_tx_queue = bytearray()
         self.voice_tx_ring_used: int = 0
@@ -1262,12 +1263,12 @@ class RadioBackend:
 
     def enqueue_voice_tx(self, ulaw_bytes: bytes) -> None:
         """Append 6 kHz 8-bit µ-law voice bytes from WebSocket binary frame 0x03."""
-        if not ulaw_bytes or not self.voice_tx_active:
+        if not ulaw_bytes or not (self.voice_tx_active or self.voice_tx_accepting):
             return
         with self.voice_tx_lock:
-            # Cap queue at ~1.5 s (9000 bytes) to prevent unbounded latency
-            if len(self.voice_tx_queue) + len(ulaw_bytes) > 9000:
-                del self.voice_tx_queue[: max(0, len(self.voice_tx_queue) + len(ulaw_bytes) - 9000)]
+            # Cap queue at 30 s (180,000 bytes) so full Voice Keyer clips never truncate
+            if len(self.voice_tx_queue) + len(ulaw_bytes) > 180_000:
+                del self.voice_tx_queue[: max(0, len(self.voice_tx_queue) + len(ulaw_bytes) - 180_000)]
             self.voice_tx_queue.extend(ulaw_bytes)
 
     def drain_audio_frames(self) -> tuple[list[bytes], list[bytes]]:
@@ -2595,12 +2596,20 @@ class RadioBackend:
             if self.demo:
                 self.voice_tx_active = True
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"[DEMO] Browser Voice TX @ {freq / 1e6:.5f} MHz"}
-            # Clear radio ring buffer, pre-load any initial base64 chunk, then arm AUX_POLAR_MIC with USB_VOICE flag (0x40)
-            self.link.ok(PHASED_IQ, bytes([13]))
+            # Pause 18 KB/s USB RX audio stream during key-up and accept streaming 0x03 frames immediately
+            self.voice_tx_accepting = True
             self.voice_tx_ring_used = 0
             self.voice_tx_last_ts = time.monotonic()
             with self.voice_tx_lock:
                 self.voice_tx_queue.clear()
+            if self.audio_stream_active and self.fl is not None:
+                try:
+                    self.link.send(self.fl.AUDIO, b"\x00")
+                    time.sleep(0.02)
+                except (Exception, SystemExit):
+                    pass
+            # Clear radio ring buffer, pre-load any initial base64 chunk, then arm AUX_POLAR_MIC with USB_VOICE flag (0x40)
+            self.link.ok(PHASED_IQ, bytes([13]))
             pre_b64 = msg.get("pre_ulaw_b64")
             if isinstance(pre_b64, str) and pre_b64:
                 try:
@@ -2619,7 +2628,10 @@ class RadioBackend:
                         self.voice_tx_last_ts = time.monotonic()
                         if len(pre) > 440:
                             with self.voice_tx_lock:
-                                self.voice_tx_queue.extend(pre[440:])
+                                if self.voice_tx_queue:
+                                    self.voice_tx_queue[:0] = pre[440:]
+                                else:
+                                    self.voice_tx_queue.extend(pre[440:])
                 except (Exception, SystemExit):
                     pass
             pf = (power & 3) | (0x80 if flea else 0)
@@ -2627,6 +2639,7 @@ class RadioBackend:
             payload_text = bytes([lsb, 10, gate, 0, flags_lvl])
             pkt = struct.pack("<BBBIBH", 9, 6, pf, freq, 0, dur_ms & 0xFFFF) + payload_text
             self.link.ok(PHASED_IQ, pkt)
+            self.voice_tx_last_ts = time.monotonic()
             self.voice_tx_active = True
             sb_s = "LSB" if lsb else "USB"
             pwr_s = "Flea 0V" if flea else ["Low 1W", "Mid 2.5W", "High 5W"][power]
@@ -2634,6 +2647,7 @@ class RadioBackend:
 
         if cmd == "voice_tx_stop":
             self.voice_tx_active = False
+            self.voice_tx_accepting = False
             with self.voice_tx_lock:
                 self.voice_tx_queue.clear()
             if not self.demo:
@@ -2645,6 +2659,12 @@ class RadioBackend:
                     self.link.ok(PHASED_IQ, bytes([13]))
                 except (Exception, SystemExit):
                     pass
+                if self.audio_stream_active and self.fl is not None:
+                    try:
+                        self.link.send(self.fl.AUDIO, bytes([self.audio_mode or 1]))
+                        self.audio_renew_at = time.monotonic()
+                    except (Exception, SystemExit):
+                        pass
             return {"type": "ack", "ok": True, "cmd": cmd, "message": "Polar Voice TX stopped (RX resumed)."}
 
         if cmd in ("ft8_set", "ft8_tx"):
