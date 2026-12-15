@@ -437,13 +437,14 @@ impl View for RfiScr {
         // Region 3: Scrolling RSSI Sparkline (last 48 samples)
         let spark_y = meter_y + 108;
         let spark_h = FOOT_Y - spark_y - 4;
-        let last_v = if hist_len > 0 { history[hist_len - 1] } else { -127 };
-        let sh = Mix::new()
+        let mut sh_m = Mix::new()
             .n(hist_len as u32)
-            .n((last_v as i32 + 200) as u32)
             .n(idx as u32)
-            .n(harmonic as u32)
-            .get();
+            .n(harmonic as u32);
+        for &v in &history[..hist_len] {
+            sh_m = sh_m.n((v as i32 + 200) as u32);
+        }
+        let sh = sh_m.get();
         if app.dirty(R_SPARK, sh) && spark_h >= 20 {
             let sx = 8;
             let sw = W - 16;

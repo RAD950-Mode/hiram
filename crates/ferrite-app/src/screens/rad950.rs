@@ -1626,6 +1626,7 @@ impl Rad950Scr {
         self.draw_panafall(app, lcd);
 
         let ft8_mode = app.rad950_ft8_mode();
+        let js8_mode = app.rad950_js8_mode();
         let wspr_mode = app.rad950_wspr_mode();
         let act_n = if wspr_mode {
             app.rad950_host().map_or(0, |h| h.wspr.row_count as usize)
@@ -1635,7 +1636,13 @@ impl Rad950Scr {
             n_rows
         };
         // 2. Band Activity pane header (`y = 144..158`) + 3 heard peer rows (`y = 158..227`).
-        let ba_h = Mix::new().n(act_n as u32).n(dial).n(ft8_mode as u32).n(wspr_mode as u32).get();
+        let ba_h = Mix::new()
+            .n(act_n as u32)
+            .n(dial)
+            .n(ft8_mode as u32)
+            .n(js8_mode as u32)
+            .n(wspr_mode as u32)
+            .get();
         if app.dirty(R_HELP, ba_h) {
             let y = 144i32;
             lcd.fill(0, y, W, 14, 0x18E5);
@@ -1643,7 +1650,7 @@ impl Rad950Scr {
                 let hdr: &[u8] = if wspr_mode {
                     b"WSPR SPOTS"
                 } else if ft8_mode {
-                    if app.rad950_js8_mode() { b"JS8 ACTIVITY" } else { b"FT8 ACTIVITY" }
+                    if js8_mode { b"JS8 ACTIVITY" } else { b"FT8 ACTIVITY" }
                 } else {
                     b"BAND ACTIVITY"
                 };
@@ -1711,7 +1718,13 @@ impl Rad950Scr {
                 let frow = (idx < ft8_n)
                     .then(|| app.rad950_host().map(|h| h.ft8.rows[idx]))
                     .flatten();
-                let mut rh = Mix::new().n(selected as u32).n(idx as u32).n(dial).n(ssb_ok as u32).n(1);
+                let mut rh = Mix::new()
+                    .n(selected as u32)
+                    .n(idx as u32)
+                    .n(dial)
+                    .n(ssb_ok as u32)
+                    .n(js8_mode as u32)
+                    .n(1);
                 if let Some(r) = frow {
                     rh = rh.b(r.text_bytes()).n(r.snr_db as u32).n(r.slot).n(r.worked as u32).n(r.award as u32);
                 }
@@ -1754,7 +1767,8 @@ impl Rad950Scr {
                                 lcd.text4(8, y + 16, b"NO SSB PATCH! RX deaf", &UI_12B, RED, BG);
                             } else {
                                 let mut empty = Buf::<28>::new();
-                                let _ = uwrite!(empty, "Listening FT8 {} USB...", band_label(dial));
+                                let tag = if js8_mode { "JS8" } else { "FT8" };
+                                let _ = uwrite!(empty, "Listening {} {} USB...", tag, band_label(dial));
                                 lcd.text4(8, y + 16, empty.as_bytes(), &UI_12, DIM, BG);
                             }
                         }
@@ -1919,6 +1933,7 @@ impl Rad950Scr {
             }
         };
         let my_h = Mix::new()
+            .n(dial)
             .n(qso_count as u32)
             .b(mode_tag)
             .n(target_raw)
@@ -1927,7 +1942,7 @@ impl Rad950Scr {
             .n(utc_ok as u32)
             .n(ssb_ok as u32)
             .n(ft8_mode as u32)
-            .n(app.rad950_js8_mode() as u32)
+            .n(js8_mode as u32)
             .n(wspr_mode as u32)
             .n(wspr_bcn as u32)
             .n(wspr_hz as u32)
@@ -1940,6 +1955,7 @@ impl Rad950Scr {
             .b(&ft8_peer[..ft8_peer_len])
             .b(&notice_buf[..notice_len])
             .n(last_qso.map_or(0, |q| q.peer.raw()))
+            .n(last_qso.map_or(0, |q| ((q.peer_grid4 as u32) << 8) ^ (q.rcvd_snr as u8 as u32)))
             .get();
         if app.dirty(R_LINE, my_h) {
             let y = 228i32;
@@ -2338,6 +2354,7 @@ impl Rad950Scr {
             let last_tx_n = h.ft8.last_tx_len as usize;
             let ftxt = h.ft8.free_text;
             let ftxt_n = h.ft8.free_text_len as usize;
+            let is_js8 = h.ft8.js8_mode;
             let is_sos = h.ft8.is_sos();
             let notice = h.notice;
             let notice_n = h.notice_len as usize;
@@ -2352,6 +2369,8 @@ impl Rad950Scr {
                 .n(utc_ok as u32)
                 .n(ssb_ok as u32)
                 .n(slot_sec as u32)
+                .n(is_js8 as u32)
+                .n(is_sos as u32)
                 .b(&peer_b[..peer_n])
                 .b(&last_tx[..last_tx_n])
                 .b(&ftxt[..ftxt_n])
@@ -2359,21 +2378,22 @@ impl Rad950Scr {
                 .get();
             if app.dirty(R_TOP, fh) {
                 let y0 = TOP_Y;
+                let tag = if is_js8 { "JS8" } else { "FT8" };
                 lcd.fill(0, y0, W, 174, BG);
                 redraw_box!(false, lcd, (0, y0, W, 174, BG), {
                     let mut hdr = Buf::<28>::new();
                     let hdr_col = if peer_n > 0 {
                         let ps = core::str::from_utf8(&peer_b[..peer_n]).unwrap_or("?");
-                        let _ = uwrite!(hdr, "FT8: {}", ps);
+                        let _ = uwrite!(hdr, "{}: {}", tag, ps);
                         TEXT
                     } else if stage == crate::ft8::Ft8Stage::Cq {
-                        let _ = uwrite!(hdr, "{}", if utc_ok { "FT8: Calling CQ" } else { "FT8 CQ - Need UTC" });
+                        let _ = uwrite!(hdr, "{} {}", tag, if utc_ok { "Calling CQ" } else { "CQ - Need UTC" });
                         if utc_ok { CYAN } else { AMBER }
                     } else if stage == crate::ft8::Ft8Stage::FreeText {
-                        let _ = uwrite!(hdr, "{}", if is_sos { "FT8: SOS Beacon" } else { "FT8: Free Text" });
+                        let _ = uwrite!(hdr, "{}: {}", tag, if is_sos { "SOS Beacon" } else { "Free Text" });
                         if is_sos { RED } else { CYAN }
                     } else {
-                        let _ = uwrite!(hdr, "FT8 Listening");
+                        let _ = uwrite!(hdr, "{} Listening", tag);
                         TEXT
                     };
                     lcd.text4(10, y0 + 24, hdr.as_bytes(), &UI_15B, hdr_col, BG);
@@ -4938,7 +4958,7 @@ impl Rad950Scr {
             ft4_rows[i] = h.ft8.rows[i];
         }
         let ft4_elap_ds = ((((h.utc_sec % 15) * 1_000 + h.utc_ms_in_sec as u32) % 7_500) / 100) as u8;
-        let rh = Mix::new()
+        let mut rh_m = Mix::new()
             .n(self.sel as u32)
             .n(mode as u32)
             .n(band as u32)
@@ -4949,11 +4969,14 @@ impl Rad950Scr {
             .n(if mode == 0 { (ft4_elap_ds / 5) as u32 } else { 0 })
             .n((mic >> 3) as u32)
             .n(rx_cnt as u32)
+            .n(rx_len as u32)
             .n(hell_n as u32)
             .n(hell_ink as u32)
-            .n(ft4_rows_n as u32)
-            .b(&ft4_rows[0].text[..ft4_rows[0].text_len as usize])
-            .get();
+            .n(ft4_rows_n as u32);
+        for r in &ft4_rows[..ft4_rows_n.min(3)] {
+            rh_m = rh_m.b(&r.text[..r.text_len as usize]).n(r.snr_db as u8 as u32);
+        }
+        let rh = rh_m.get();
         let _ = (drift, slope);
         if !app.dirty(R_TOP, rh) {
             return;
@@ -5398,7 +5421,7 @@ impl Rad950Scr {
         for i in 0..vis {
             rows_copy[i] = h.ft8.rows[start + i];
         }
-        let sh = Mix::new()
+        let mut sh_m = Mix::new()
             .n(sub as u32)
             .n(dial)
             .n(odd as u32)
@@ -5410,9 +5433,11 @@ impl Rad950Scr {
             .n(row_n as u32)
             .n(sel as u32)
             .b(&msg_buf[..msg_n])
-            .b(&notice[..notice_n])
-            .b(&rows_copy[0].text[..rows_copy[0].text_len as usize])
-            .get();
+            .b(&notice[..notice_n]);
+        for r in &rows_copy[..vis] {
+            sh_m = sh_m.b(&r.text[..r.text_len as usize]).n(r.snr_db as u8 as u32);
+        }
+        let sh = sh_m.get();
         if app.dirty(R_TOP, sh) {
             let y0 = TOP_Y;
             lcd.fill(0, y0, W, 174, BG);
