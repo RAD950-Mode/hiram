@@ -317,7 +317,11 @@ impl Radio {
             self.run(&st).await;
             if e != txseq::Event::PreAlert {
                 log(b"tx unkeyed by the sequencer ", e as u32);
-                self.unkeyed();
+                if self.aux_dig_active_flea().is_some() {
+                    self.aux_dig_tx_finish(false).await;
+                } else {
+                    self.unkeyed();
+                }
                 self.live.tx.refusals = self.live.tx.refusals.wrapping_add(1); // TX-50
                 self.live.tx.refused = Some(match e {
                     txseq::Event::Hot => Refusal::Hot,

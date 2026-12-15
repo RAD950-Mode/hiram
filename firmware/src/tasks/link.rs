@@ -284,11 +284,13 @@ pub async fn task() {
             }
         }
         // LINK-11.1: above 115200, a framing error means the other end talks another rate (a PC opening the cable
-        // at 115200 after a session that didn't put the rate back): back to 115200 at once.
+        // at 115200 after a session that didn't put the rate back): back to 115200 at once — except while keyed
+        // (`RF_BUSY_KEYED`), where RF pickup on the unshielded pogo cable must never drop a live 230400 voice stream!
         let f = uart::errors(UART_CPS).0;
         if f != framing {
             framing = f;
-            if !switched && CABLE_BAUD.load(Relaxed) != BAUD {
+            let keyed = (RF_STATE.load(Relaxed) & RF_BUSY_KEYED) != 0;
+            if !switched && !keyed && CABLE_BAUD.load(Relaxed) != BAUD {
                 uart::init(UART_CPS, BAUD);
                 if quiet {
                     uart::tx_pin_quiet(UART_CPS);

@@ -539,6 +539,13 @@ impl Session {
                     return;
                 }
                 let len = self.handle(app, store, dev, live, now, ty, &p[..pl], &mut ans);
+                // While keyed in real RF under TX-43 (UART4 TX held), USB Polar voice push chunks
+                // (`PHASED_IQ` subcmd 13 with sample bytes) are fire-and-forget: skip writing a held
+                // reply into `TERM_OUT` so `TERM_OUT` stays completely empty for instant `[9, 0]` unkey!
+                if ty == msg::PHASED_IQ && pl > 1 && p[0] == 13 && live.tx.keyed {
+                    (self.have, self.rn) = (false, 0);
+                    return;
+                }
                 if ty == msg::STOCK_RESTORE && ans[0] == Status::Ok as u8 {
                     self.restore = Some(seq); // the caller answers (BACKUP-7)
                     (self.have, self.rn) = (false, 0);
