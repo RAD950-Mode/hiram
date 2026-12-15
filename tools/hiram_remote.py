@@ -1988,15 +1988,31 @@ class RadioBackend:
             if want_scr and cur_screen().lower() == want_scr.lower():
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Already in {mode.upper()} on radio"}
             # Navigate cleanly back to HiramHub (stopping as soon as we arrive so we never bounce to Home)
+            at_hub = False
             for _ in range(5):
                 scr = cur_screen()
                 if scr == "HiramHub":
+                    at_hub = True
                     break
                 if scr == "Text":
                     self.radio.press("BACK", long=True)
                 else:
                     self.radio.press("BACK")
-                time.sleep(0.18)
+                time.sleep(0.20)
+                if scr == "Home":
+                    after_home = cur_screen()
+                    if after_home == "HiramHub":
+                        at_hub = True
+                        break
+                    if after_home == "Home":
+                        return {
+                            "type": "ack", "ok": False, "cmd": cmd,
+                            "error": "Older Hiram firmware (pre-HiramHub) detected on Home screen — update firmware for 1-click mode switching.",
+                        }
+            if not at_hub and cur_screen() == "HiramHub":
+                at_hub = True
+            if not at_hub:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Could not reach Hiram Hub on radio."}
             if mode != "hub":
                 key = HUB_KEYS.get(mode)
                 if not key:

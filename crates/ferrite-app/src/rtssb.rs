@@ -365,8 +365,8 @@ mod tests {
         s.lsb = true;
         assert_ne!(s.pack_bw_on() & 0x80, 0);
 
-        // Switch to 40m -> auto LSB and RX-only
-        s.set_band(1);
+        // Switch to 40m -> auto LSB and RX-only (band index 3: 160m, 80m, 60m, 40m)
+        s.set_band(3);
         assert_eq!(s.band().name, b"40m");
         assert!(s.lsb);
         assert!(!s.band().tx_ok);

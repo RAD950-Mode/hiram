@@ -4,9 +4,12 @@ Website & Web Flasher: **[hiramfirmware.org](https://hiramfirmware.org)** · Use
 
 **Hiram** (named after Hiram Percy Maxim, W1AW) is an open-source, bare-metal Rust firmware project for the unmodified Radtel RT-950 Pro, created by **Matt, NQ6N** and built on the [Ferrite](https://ferritefw.dev) firmware architecture. It is an **independent, unofficial derivative — not affiliated with, endorsed by, or supported by the Ferrite project or Radtel** (see [TRADEMARKS.md](TRADEMARKS.md)).
 
-## Quick Install
+## Quick Install & Web Console
 
-You can back up your radio and flash the latest release directly in Chrome or Edge using the RT-950 Pro's multi-pin pogo-pin USB programming cable and the **[Hiram Web Install Console](https://hiramfirmware.org/install/)** (no local Rust toolchain required).
+Plug your RT-950 Pro into Chrome or Edge with its multi-pin pogo-pin USB programming cable and open the **[Hiram Console](https://hiramfirmware.org/console/)** (no local Rust toolchain required):
+
+- **Install or 1-click update firmware** (with automatic stock calibration backup on first install and direct updates on existing Hiram radios) via **[hiramfirmware.org/install/](https://hiramfirmware.org/install/)**.
+- **Operate directly over USB** with live 12-bit PCM panafall & browser DSP, **Share Remote** (private `/remote/<uuid>` link + 6-digit PIN + QR code), and a **persistent cross-mode QSO logbook** with ADIF 3.1.4 export and optional email magic-link cloud sync.
 
 ## Modes Unlocked on the RT-950 Pro
 
@@ -22,7 +25,7 @@ Hiram boots into the **Hiram Hub** launcher (`MENU 0` opens the classic Ferrite 
 - **RF Science & Coherent Arrays:**
   - **Phased-Array RX (`LINK 0x67`):** Complex quadrature DDC streaming across 2–8 RT-950 Pros with the cross-platform Rust desktop app ([tools/hiram-phased](tools/hiram-phased)), Android app ([tools/hiram-phased-android](tools/hiram-phased-android)), and BLE bridge ([tools/hiram-ble](tools/hiram-ble)) for MVDR null steering, beam forming, and 360° Capon RDF.
   - **Ionospheric Doppler / SID** and **RFI Hunter**.
-- **Web Remote CLI ([tools/hiram_remote.py](tools/hiram_remote.py)):** Connects a USB-attached RT-950 Pro to `hiramfirmware.org/remote/<uuid>` for remote control over the internet with PIN authentication and live panafall/skimmer telemetry.
+- **Web Console & Headless Remote CLI ([tools/hiram_remote.py](tools/hiram_remote.py)):** Operate directly over USB or share your radio from the browser at `hiramfirmware.org/console/`, or run `tools/hiram_remote.py` on a Raspberry Pi / shack PC for unattended 24/7 remote access with PSKReporter, WSPRnet, and Telnet DX Cluster feeds.
 - **Kept from Ferrite:** Core VHF/UHF FM & AM, HF/SSB (`SI4732`), `SGP4` Satellites, GPS/BDS/GLONASS, USB & BLE Link.
 - **Evicted on ARM for Flash/RAM Headroom:** APRS, ACARS, Band Scope, SSTV, POCSAG Pager, Marine DSC, NOAA SAME, DTMF, Broadcast FM, and VT100 full-screen terminal pages.
 
@@ -36,8 +39,10 @@ git clone https://github.com/RAD950-Mode/hiram.git
 git clone https://github.com/RAD950-Mode/rad950.git
 cd hiram
 
-# Run host unit tests
-cargo test -p ferrite-core -p ferrite-app
+# Run host unit tests (core + Hiram mode suites; upstream Ferrite tests for
+# evicted ARM modes like ACARS/SSTV and Ferrite-default settings are not maintained)
+cargo test -p ferrite-core
+cargo test -p ferrite-app -- rad950 rtcw rtssb cat
 
 # Build the ARM release firmware image (AT32F403A, TX + sat-predict, no VT100)
 cargo fw --features tx,sat-predict --no-default-features

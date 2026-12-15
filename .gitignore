@@ -1,5 +1,7 @@
 /target
+/backups/
 *.bin
+*.fbin
 *.btf
 .DS_Store
 __pycache__/
@@ -10,3 +12,5 @@ __pycache__/
 personal.just
 /.venv/
 !tools/mkairlines-fixture.bin
+tools/hiram-ble/target/
+tools/hiram-phased/target/

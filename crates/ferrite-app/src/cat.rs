@@ -345,6 +345,7 @@ mod tests {
     #[test]
     fn ts480_id_freq_wpm_ky_and_if_frame() {
         let mut app = App::new(crate::tests::set(), crate::tests::alert());
+        app.radio.ssb_patch = true;
         app.screen = rtcw_scr::open(&mut app);
         let mut cat = Cat::new();
 
