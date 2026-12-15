@@ -339,7 +339,9 @@ pub async fn task() {
                 }
             }
         }
-        let busy = TERM_OUT.count() > 0 && cable.may_send() || bt_on && BT_OUT.count() > 0;
+        let busy = TERM_OUT.count() > 0 && cable.may_send()
+            || uart::rx_count(UART_CPS) > 0
+            || bt_on && (BT_OUT.count() > 0 || uart::rx_count(UART_BT) > 0);
         Timer::after_millis(if busy { 1 } else { 10 }).await;
     }
 }

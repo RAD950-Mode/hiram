@@ -1122,6 +1122,8 @@ class RadioBackend:
         self.voice_tx_lock = threading.Lock()
         self.voice_tx_queue = bytearray()
         self.voice_tx_ring_used: int = 0
+        self.voice_tx_start_ts: float = 0.0
+        self.voice_tx_bytes_sent: int = 0
         self.voice_tx_last_ts: float = 0.0
         self.last_state: dict[str, Any] | None = None
         self.last_screen_id: str = ""
@@ -1276,13 +1278,13 @@ class RadioBackend:
         if self.demo or self.link is None or self.fl is None:
             return [], []
         if self.voice_tx_active:
-            # Closed-loop 6 kHz µ-law pacing into firmware's 512-byte VOICE_TX_RING (`PHASED_IQ` subcmd 13).
-            # Subcmd 13 returns exact `used` bytes (u16 LE); target ~360 B fill to prevent both overflow and underrun!
+            # Open-loop 6 kHz µ-law pacing via fire-and-forget `PHASED_IQ` subcmd 13 (239 B max = MAX_PAYLOAD).
+            # TX-43 holds UART4 TX while keyed in real RF (!flea), so awaiting replies would stall on timeout!
             now_v = time.monotonic()
-            drained = int((now_v - self.voice_tx_last_ts) * 6000.0) if self.voice_tx_last_ts > 0.0 else 0
-            est_used = max(0, self.voice_tx_ring_used - max(0, drained))
-            want = max(0, min(220, 400 - est_used))
-            if want >= 48:
+            consumed = int(max(0.0, now_v - self.voice_tx_start_ts) * 6000.0) if self.voice_tx_start_ts > 0.0 else 0
+            est_used = max(0, self.voice_tx_bytes_sent - consumed)
+            if est_used <= 220:
+                want = max(0, min(239, 460 - est_used))
                 with self.voice_tx_lock:
                     chunk = bytes(self.voice_tx_queue[:want])
                     if chunk:
@@ -1290,11 +1292,9 @@ class RadioBackend:
                 if chunk:
                     with self.io_lock:
                         try:
-                            ans = self.link.ok(PHASED_IQ, bytes([13]) + chunk)
-                            if len(ans) >= 2:
-                                self.voice_tx_ring_used = struct.unpack("<H", ans[:2])[0]
-                            else:
-                                self.voice_tx_ring_used = min(511, est_used + len(chunk))
+                            self.link.send(PHASED_IQ, bytes([13]) + chunk)
+                            self.voice_tx_bytes_sent += len(chunk)
+                            self.voice_tx_ring_used = min(511, est_used + len(chunk))
                             self.voice_tx_last_ts = time.monotonic()
                         except (Exception, SystemExit):
                             pass
@@ -2599,6 +2599,7 @@ class RadioBackend:
             # Pause 18 KB/s USB RX audio stream during key-up and accept streaming 0x03 frames immediately
             self.voice_tx_accepting = True
             self.voice_tx_ring_used = 0
+            self.voice_tx_bytes_sent = 0
             self.voice_tx_last_ts = time.monotonic()
             with self.voice_tx_lock:
                 self.voice_tx_queue.clear()
@@ -2618,11 +2619,13 @@ class RadioBackend:
                         # Pre-fill up to 440 bytes (73 ms) in two 220 B packets so ring starts nicely cushioned
                         p1 = pre[:220]
                         ans = self.link.ok(PHASED_IQ, bytes([13]) + p1)
+                        self.voice_tx_bytes_sent += len(p1)
                         if len(ans) >= 2:
                             self.voice_tx_ring_used = struct.unpack("<H", ans[:2])[0]
                         if len(pre) > 220:
                             p2 = pre[220:440]
                             ans2 = self.link.ok(PHASED_IQ, bytes([13]) + p2)
+                            self.voice_tx_bytes_sent += len(p2)
                             if len(ans2) >= 2:
                                 self.voice_tx_ring_used = struct.unpack("<H", ans2[:2])[0]
                         self.voice_tx_last_ts = time.monotonic()
@@ -2639,7 +2642,8 @@ class RadioBackend:
             payload_text = bytes([lsb, 10, gate, 0, flags_lvl])
             pkt = struct.pack("<BBBIBH", 9, 6, pf, freq, 0, dur_ms & 0xFFFF) + payload_text
             self.link.ok(PHASED_IQ, pkt)
-            self.voice_tx_last_ts = time.monotonic()
+            self.voice_tx_start_ts = time.monotonic()
+            self.voice_tx_last_ts = self.voice_tx_start_ts
             self.voice_tx_active = True
             sb_s = "LSB" if lsb else "USB"
             pwr_s = "Flea 0V" if flea else ["Low 1W", "Mid 2.5W", "High 5W"][power]
@@ -2652,7 +2656,8 @@ class RadioBackend:
                 self.voice_tx_queue.clear()
             if not self.demo:
                 try:
-                    self.link.ok(PHASED_IQ, bytes([9, 0]))
+                    self.link.send(PHASED_IQ, bytes([9, 0]))
+                    time.sleep(0.06)
                 except (Exception, SystemExit):
                     pass
                 try:

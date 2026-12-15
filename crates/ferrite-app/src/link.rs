@@ -20,9 +20,9 @@ use crate::App;
 use core::sync::atomic::{AtomicU16, AtomicU8, Ordering};
 use ferrite_core::freq::mhz;
 
-/// Lock-free 6 kHz 8-bit µ-law voice ring buffer (`512 B` = `85 ms`) fed by `PHASED_IQ` subcmd 13
+/// Lock-free 6 kHz 8-bit µ-law voice ring buffer (`1024 B` = `170 ms`) fed by `PHASED_IQ` subcmd 13
 /// for Web Remote Browser Voice Keyer & Browser Mic PTT into `AUX_POLAR_MIC` (`flags_lvl & 0x40`).
-const VOICE_TX_CAP: usize = 512;
+const VOICE_TX_CAP: usize = 1024;
 const VOICE_TX_MASK: usize = VOICE_TX_CAP - 1;
 static VOICE_TX_DATA: [AtomicU8; VOICE_TX_CAP] = [const { AtomicU8::new(0xFF) }; VOICE_TX_CAP];
 static VOICE_TX_W: AtomicU16 = AtomicU16::new(0);
@@ -477,7 +477,13 @@ impl Session {
             }
             return;
         }
-        let key = self.many.is_none() && self.rn >= 2 && self.rx[0] >= 2 && self.rx[1] == msg::KEY;
+        // `KEY` and `PHASED_IQ` (USB voice TX push/abort while keyed under TX-43) never wait for the store or
+        // for `MAX_WIRE` room in `TERM_OUT`: while keyed, TX-43 holds UART TX, so held ACKs may fill `TERM_OUT`
+        // and must be dropped cleanly by `frame_out` without stalling incoming voice frames or unkey `[9, 0]`.
+        let key = self.many.is_none()
+            && self.rn >= 2
+            && self.rx[0] >= 2
+            && (self.rx[1] == msg::KEY || self.rx[1] == msg::PHASED_IQ);
         // LINK-41.1: a `WRITE_MANY` waits only for room in the App's and the store's queues, so a frame's records
         // reach the store together (and same-sector ones merge, decision 227); everything else waits for the store
         // to be idle, so what it reads includes every write before it.
