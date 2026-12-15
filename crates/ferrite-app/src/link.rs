@@ -20,9 +20,9 @@ use crate::App;
 use core::sync::atomic::{AtomicU16, AtomicU8, Ordering};
 use ferrite_core::freq::mhz;
 
-/// Lock-free 6 kHz 8-bit µ-law voice ring buffer (`1024 B` = `170 ms`) fed by `PHASED_IQ` subcmd 13
+/// Lock-free 6 kHz 8-bit µ-law voice ring buffer (`512 B` = `85 ms`) fed by `PHASED_IQ` subcmd 13
 /// for Web Remote Browser Voice Keyer & Browser Mic PTT into `AUX_POLAR_MIC` (`flags_lvl & 0x40`).
-const VOICE_TX_CAP: usize = 1024;
+const VOICE_TX_CAP: usize = 512;
 const VOICE_TX_MASK: usize = VOICE_TX_CAP - 1;
 static VOICE_TX_DATA: [AtomicU8; VOICE_TX_CAP] = [const { AtomicU8::new(0xFF) }; VOICE_TX_CAP];
 static VOICE_TX_W: AtomicU16 = AtomicU16::new(0);
