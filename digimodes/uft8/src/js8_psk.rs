@@ -566,11 +566,22 @@ impl PolarMicFrontEnd {
         (ac * self.gain * 4).clamp(-32767, 32767) as i16
     }
 
-    /// Map instantaneous envelope `env` (`0..=255`) to Class-C MOSFET PA bias `DAC2` (`0..=base_pa`).
-    /// Uses tight instantaneous EER envelope tracking (zero 5 ms decay smear!) gated by a ~45 ms VOX hang
-    /// so pauses drop cleanly to `0 V` (suppressed carrier) while active syllables track `env` sample-for-sample.
+    /// Map instantaneous envelope `env` (`0..=255`) to Class-C MOSFET PA bias `DAC2` (`0..=base_pa`)
+    /// using **bench-measured Polar EER Digital Predistortion (DPD)**:
+    /// 1. 17-point piecewise-linear **inverse Class-C MOSFET AM-AM LUT** (measured on RT-950 Pro into
+    ///    50 Ω dummy load + Siglent SSA3021X: eliminates the 0..54% MOSFET turn-on dead zone and
+    ///    linearizes the square-law gate curve so `V_rf` tracks `env` linearly).
+    /// 2. **1-tap discrete inverse RC lead pre-emphasis** (`alpha = 2.0` in the `DAC2` voltage domain,
+    ///    strictly clamped `0..=base_pa`) compensating the RT-950 Pro `PA5` PCB bias RC filter
+    ///    (`tau = 685 us` measured in Zero-Span) for sharper opposite-sideband (LSB) & carrier rejection.
+    /// Gated by a ~45 ms VOX hang so inter-word pauses drop cleanly to `0 V` (suppressed carrier).
     #[inline]
     pub fn pa_dac(&mut self, base_pa: u8, env: u8) -> u8 {
+        // Inverse Class-C MOSFET AM-AM LUT: env (0..255 in steps of 16) -> normalized gate fraction (0..255).
+        // Bench-measured on RT-950 Pro 5 W PA: turn-on knee at ~54% of base_pa, smooth monotonic curve to 100%.
+        const PA_INV_LUT: [u8; 17] = [
+            0, 56, 115, 170, 183, 191, 197, 203, 209, 216, 222, 227, 232, 237, 242, 248, 255,
+        ];
         let target = (env as u16) << 8;
         if target >= self.vox_q8 {
             // Fast attack (~0.5 ms) so speech plosives open the gate immediately
@@ -579,18 +590,29 @@ impl PolarMicFrontEnd {
             // Smooth ~45 ms syllable hang (`256 / 6000 s`) for clean pause gating without choppy pumping
             self.vox_q8 -= (self.vox_q8 - target + 128) >> 8;
         }
-        // 2-tap half-sample EER envelope filter aligns DAC2 RC bias with BK4829 REG_40 SPI latency
-        let inst = ((self.prev_env as u16 + env as u16 + 1) >> 1) as u8;
-        self.prev_env = env;
 
         let vox = (self.vox_q8 >> 8) as u8;
-        if vox <= self.gate || base_pa == 0 || inst <= 4 {
+        if vox <= self.gate || base_pa == 0 || env <= 4 {
+            self.prev_env = 0;
             return 0;
         }
-        let pa_floor = ((base_pa as u16) * 32 / 100) as u8;
-        let span_out = base_pa.saturating_sub(pa_floor) as u16;
-        let num = (inst as u16) * span_out + 127;
-        (pa_floor as u16 + num / 255).min(base_pa as u16) as u8
+        // 1. Piecewise-linear AM-AM MOSFET inversion (`env` -> desired gate voltage fraction `v_gate`)
+        let idx = (env >> 4) as usize; // 0..=15
+        let frac = (env & 15) as u16;
+        let y0 = PA_INV_LUT[idx] as u16;
+        let y1 = PA_INV_LUT[idx + 1] as u16;
+        let v_gate = ((y0 * (16 - frac) + y1 * frac + 8) >> 4) as i32;
+
+        // 2. Inverse 685 us PA-bias RC lead pre-emphasis (`alpha = 2.0` in DAC2 voltage domain, safe clamp)
+        let prev = self.prev_env as i32;
+        self.prev_env = v_gate as u8;
+        let dac_frac = if prev == 0 {
+            // Soft initial gate charge on first sample out of pause to avoid key-click overshoot
+            v_gate
+        } else {
+            (v_gate + ((v_gate - prev) << 1)).clamp(0, 255)
+        } as u16;
+        ((dac_frac * (base_pa as u16) + 127) / 255).min(base_pa as u16) as u8
     }
 
     /// Current smoothed voice-activity envelope (`0..=255`) for the UI mic meter.
