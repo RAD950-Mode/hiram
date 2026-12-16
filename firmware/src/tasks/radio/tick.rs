@@ -69,7 +69,12 @@ impl Radio {
         // only at key-up (as until Oct 13, 2026), PTT is pressed then and every key-up was refused on the radio.
         #[cfg(feature = "tx")]
         self.ptt_seen_released();
-        self.mcu_temp();
+        // Defer informational multi-conversion ADC status averages (2 s PA1 avg-8, 10 s TEMP/VREF)
+        // while 6 kHz USB polar voice streams; tx_tick()'s single-conversion battery_ok() safety
+        // check keeps running every 10 ms and the first eligible idle tick refreshes overdue readings.
+        if !crate::chan::VOICE_TX_STREAMING.load(core::sync::atomic::Ordering::Relaxed) {
+            self.mcu_temp();
+        }
         self.seek_poll(); // HF-31: a seek runs here, never inside a command (MODE-7)
         self.fm_poll();
         // SQL-1: the calibration's squelch tables, once the UI task has read them: every tuned chip again; with
