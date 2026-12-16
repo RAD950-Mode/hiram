@@ -17,7 +17,7 @@ use crate::settings::Settings;
 use crate::slot::{SlotCfg, STEPS};
 use crate::term::Sink;
 use crate::App;
-use core::sync::atomic::{AtomicU16, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU8, Ordering};
 use ferrite_core::freq::mhz;
 
 /// Lock-free 6 kHz 8-bit µ-law voice ring buffer (`512 B` = `85 ms`) fed by `PHASED_IQ` subcmd 13
@@ -28,18 +28,142 @@ static VOICE_TX_DATA: [AtomicU8; VOICE_TX_CAP] = [const { AtomicU8::new(0xFF) };
 static VOICE_TX_W: AtomicU16 = AtomicU16::new(0);
 static VOICE_TX_R: AtomicU16 = AtomicU16::new(0);
 
-/// Clear any buffered USB Polar voice samples (called on TX finish / abort).
-pub fn voice_tx_clear() {
+// --- B0_t Voice TX End-to-End Instrumentation Contract (zero-alloc, bounded ISR work) ---
+const FNV1A_INIT: u32 = 0x811C_9DC5;
+const FNV1A_PRIME: u32 = 0x0100_0193;
+pub const VOICE_DIAG_VER: u8 = 1;
+pub const VOICE_DIAG_BYTES: usize = 76;
+
+static VT_RUN_ID: AtomicU32 = AtomicU32::new(0);
+static VT_EXPECTED_N: AtomicU32 = AtomicU32::new(0);
+static VT_ARM_FLAGS: AtomicU8 = AtomicU8::new(0); // bit 0: open_ended
+static VT_STATE: AtomicU8 = AtomicU8::new(0); // 0=idle, 1=armed(preload), 2=consuming, 3=frozen
+static VT_OFFERED: AtomicU32 = AtomicU32::new(0);
+static VT_ACCEPTED: AtomicU32 = AtomicU32::new(0);
+static VT_REJECTED: AtomicU32 = AtomicU32::new(0);
+static VT_CONSUMED: AtomicU32 = AtomicU32::new(0);
+static VT_EMPTY_CLIP: AtomicU32 = AtomicU32::new(0);
+static VT_EMPTY_TAIL: AtomicU32 = AtomicU32::new(0);
+static VT_FNV32: AtomicU32 = AtomicU32::new(FNV1A_INIT);
+static VT_MIN_WM: AtomicU16 = AtomicU16::new(u16::MAX);
+static VT_MAX_WM: AtomicU16 = AtomicU16::new(0);
+static VT_MAX_GAP_MS: AtomicU16 = AtomicU16::new(0);
+static VT_LAST_PUSH_MS: AtomicU32 = AtomicU32::new(0);
+static VT_PUSH_SEEN: AtomicBool = AtomicBool::new(false);
+static VT_SEQ_GAPS: AtomicU16 = AtomicU16::new(0);
+static VT_LAST_SEQ: AtomicU16 = AtomicU16::new(0xFFFF);
+
+// Hardware & protocol cumulative counters (fed by firmware / ports) and run-start baselines:
+// [0]=uart_fe, [1]=uart_ov, [2]=uart_line, [3]=uart_rx_drops, [4]=uart_lost_marks, [5]=cable_stalls,
+// [6]=crc_errs (plain+zip), [7]=lz_faults
+static VT_CUR_ERRS: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+static VT_BASE_ERRS: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+static VT_PLAIN_CRC: AtomicU32 = AtomicU32::new(0);
+static VT_ZIP_CRC: AtomicU32 = AtomicU32::new(0);
+static VT_LZ_FAULTED: AtomicBool = AtomicBool::new(false);
+static VT_FROZEN_VALID: AtomicBool = AtomicBool::new(false);
+static VT_FROZEN_WORDS: [AtomicU32; 19] = [const { AtomicU32::new(0) }; 19];
+
+/// Update hardware UART & scheduler diagnostic counters (called from UI task before polling cable).
+pub fn voice_tx_update_hw_diag(
+    uart_fe: u32,
+    uart_ov: u32,
+    uart_line: u32,
+    uart_rx_drops: u32,
+    uart_lost_marks: u32,
+    cable_stalls: u32,
+) {
+    VT_CUR_ERRS[0].store(uart_fe, Ordering::Relaxed);
+    VT_CUR_ERRS[1].store(uart_ov, Ordering::Relaxed);
+    VT_CUR_ERRS[2].store(uart_line, Ordering::Relaxed);
+    VT_CUR_ERRS[3].store(uart_rx_drops, Ordering::Relaxed);
+    VT_CUR_ERRS[4].store(uart_lost_marks, Ordering::Relaxed);
+    VT_CUR_ERRS[5].store(cable_stalls, Ordering::Relaxed);
+}
+
+/// Update link/Zip protocol diagnostic counters (called from `Ports::poll`).
+pub fn voice_tx_update_proto_diag(zip_crc: u32, zip_lz_faults: u32, lz_faulted: bool) {
+    VT_ZIP_CRC.store(zip_crc, Ordering::Relaxed);
+    VT_CUR_ERRS[6].store(VT_PLAIN_CRC.load(Ordering::Relaxed).wrapping_add(zip_crc), Ordering::Relaxed);
+    VT_CUR_ERRS[7].store(zip_lz_faults, Ordering::Relaxed);
+    VT_LZ_FAULTED.store(lz_faulted, Ordering::Relaxed);
+}
+
+fn voice_tx_note_plain_crc_err() {
+    let p = VT_PLAIN_CRC.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+    VT_CUR_ERRS[6].store(p.wrapping_add(VT_ZIP_CRC.load(Ordering::Relaxed)), Ordering::Relaxed);
+}
+
+/// Arm a new voice TX run BEFORE preload. Clears the ring and active counters while leaving any previous
+/// frozen post-unkey snapshot intact until the new run finishes and freezes.
+pub fn voice_tx_arm(run_id: u32, expected_n: u32, flags: u8) {
     let w = VOICE_TX_W.load(Ordering::Relaxed);
     VOICE_TX_R.store(w, Ordering::Release);
+    VT_RUN_ID.store(run_id, Ordering::Relaxed);
+    VT_EXPECTED_N.store(expected_n, Ordering::Relaxed);
+    VT_ARM_FLAGS.store(flags & 1, Ordering::Relaxed);
+    VT_OFFERED.store(0, Ordering::Relaxed);
+    VT_ACCEPTED.store(0, Ordering::Relaxed);
+    VT_REJECTED.store(0, Ordering::Relaxed);
+    VT_CONSUMED.store(0, Ordering::Relaxed);
+    VT_EMPTY_CLIP.store(0, Ordering::Relaxed);
+    VT_EMPTY_TAIL.store(0, Ordering::Relaxed);
+    VT_FNV32.store(FNV1A_INIT, Ordering::Relaxed);
+    VT_MIN_WM.store(u16::MAX, Ordering::Relaxed);
+    VT_MAX_WM.store(0, Ordering::Relaxed);
+    VT_MAX_GAP_MS.store(0, Ordering::Relaxed);
+    VT_LAST_PUSH_MS.store(0, Ordering::Relaxed);
+    VT_PUSH_SEEN.store(false, Ordering::Relaxed);
+    VT_SEQ_GAPS.store(0, Ordering::Relaxed);
+    VT_LAST_SEQ.store(0xFFFF, Ordering::Relaxed);
+    for i in 0..8 {
+        VT_BASE_ERRS[i].store(VT_CUR_ERRS[i].load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+    VT_STATE.store(1, Ordering::Release);
+}
+
+/// Called by Radio task when `AUX_POLAR_MIC` USB voice consumer starts its 6 kHz schedule.
+pub fn voice_tx_consumer_start() {
+    let w = VOICE_TX_W.load(Ordering::Acquire) as usize;
+    let r = VOICE_TX_R.load(Ordering::Relaxed) as usize;
+    let used = (w.wrapping_sub(r) & VOICE_TX_MASK) as u16;
+    VT_MIN_WM.store(used, Ordering::Relaxed);
+    let hi = VT_MAX_WM.load(Ordering::Relaxed);
+    if used > hi {
+        VT_MAX_WM.store(used, Ordering::Relaxed);
+    }
+    VT_STATE.store(2, Ordering::Release);
+}
+
+/// Clear any buffered USB Polar voice samples (called on TX finish / abort).
+/// Never erases the frozen snapshot; if called after consumer freeze, accounts for explicitly discarded bytes
+/// so `accepted == consumed + remaining + discarded` remains exact.
+#[inline(always)]
+pub fn voice_tx_clear() {
+    let w = VOICE_TX_W.load(Ordering::Acquire) as usize;
+    let r = VOICE_TX_R.load(Ordering::Relaxed) as usize;
+    let cleared = (w.wrapping_sub(r) & VOICE_TX_MASK) as u32;
+    VOICE_TX_R.store(w as u16, Ordering::Release);
+    if cleared > 0 && VT_STATE.load(Ordering::Acquire) == 3 && VT_FROZEN_VALID.load(Ordering::Acquire) {
+        let rem = VT_FROZEN_WORDS[7].load(Ordering::Relaxed);
+        let moved = cleared.min(rem);
+        VT_FROZEN_WORDS[7].store(rem - moved, Ordering::Relaxed);
+        VT_FROZEN_WORDS[8].fetch_add(moved, Ordering::Relaxed);
+    }
 }
 
 /// Push 6 kHz µ-law voice bytes from USB link into the TX ring buffer; returns queued byte count.
 #[inline(never)]
 pub fn voice_tx_push(src: &[u8]) -> u16 {
+    voice_tx_push_meta(src, None, None)
+}
+
+#[inline(never)]
+pub fn voice_tx_push_meta(src: &[u8], now_ms: Option<u32>, seq: Option<u8>) -> u16 {
     let mut w = VOICE_TX_W.load(Ordering::Relaxed) as usize;
     let r = VOICE_TX_R.load(Ordering::Acquire) as usize;
     let mut used = w.wrapping_sub(r) & VOICE_TX_MASK;
+    let mut acc = 0u32;
     for &b in src {
         if used + 1 >= VOICE_TX_CAP {
             break;
@@ -47,8 +171,43 @@ pub fn voice_tx_push(src: &[u8]) -> u16 {
         VOICE_TX_DATA[w & VOICE_TX_MASK].store(b, Ordering::Relaxed);
         w = (w + 1) & VOICE_TX_MASK;
         used += 1;
+        acc += 1;
     }
     VOICE_TX_W.store(w as u16, Ordering::Release);
+    let offered = src.len() as u32;
+    let st = VT_STATE.load(Ordering::Acquire);
+    if st == 1 || st == 2 {
+        VT_OFFERED.fetch_add(offered, Ordering::Relaxed);
+        VT_ACCEPTED.fetch_add(acc, Ordering::Relaxed);
+        VT_REJECTED.fetch_add(offered - acc, Ordering::Relaxed);
+        let u16_used = used as u16;
+        if u16_used > VT_MAX_WM.load(Ordering::Relaxed) {
+            VT_MAX_WM.store(u16_used, Ordering::Relaxed);
+        }
+        if st == 2 {
+            if let Some(t) = now_ms {
+                if VT_PUSH_SEEN.swap(true, Ordering::Relaxed) {
+                    let gap = t.wrapping_sub(VT_LAST_PUSH_MS.load(Ordering::Relaxed)).min(u16::MAX as u32) as u16;
+                    if gap > VT_MAX_GAP_MS.load(Ordering::Relaxed) {
+                        VT_MAX_GAP_MS.store(gap, Ordering::Relaxed);
+                    }
+                }
+                VT_LAST_PUSH_MS.store(t, Ordering::Relaxed);
+            }
+            if let Some(sq) = seq {
+                let prev = VT_LAST_SEQ.swap(sq as u16, Ordering::Relaxed);
+                if prev != 0xFFFF {
+                    let exp = ((prev as u8).wrapping_add(1)) as u16;
+                    let alt = if exp == 0 { 1 } else { exp }; // web-host skips 0
+                    if sq as u16 != exp && sq as u16 != alt {
+                        VT_SEQ_GAPS.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        } else if let Some(sq) = seq {
+            VT_LAST_SEQ.store(sq as u16, Ordering::Relaxed);
+        }
+    }
     used as u16
 }
 
@@ -57,12 +216,112 @@ pub fn voice_tx_push(src: &[u8]) -> u16 {
 pub fn voice_tx_pop() -> Option<u8> {
     let r = VOICE_TX_R.load(Ordering::Relaxed) as usize;
     let w = VOICE_TX_W.load(Ordering::Acquire) as usize;
+    let st = VT_STATE.load(Ordering::Relaxed);
     if r == w {
+        if st == 2 {
+            VT_MIN_WM.store(0, Ordering::Relaxed);
+            let open = (VT_ARM_FLAGS.load(Ordering::Relaxed) & 1) != 0;
+            let exp = VT_EXPECTED_N.load(Ordering::Relaxed);
+            let cons = VT_CONSUMED.load(Ordering::Relaxed);
+            if open || exp == 0 || cons < exp {
+                VT_EMPTY_CLIP.fetch_add(1, Ordering::Relaxed);
+            } else {
+                VT_EMPTY_TAIL.fetch_add(1, Ordering::Relaxed);
+            }
+        }
         return None;
     }
     let b = VOICE_TX_DATA[r & VOICE_TX_MASK].load(Ordering::Relaxed);
     VOICE_TX_R.store(((r + 1) & VOICE_TX_MASK) as u16, Ordering::Release);
+    if st == 2 {
+        let rem = (w.wrapping_sub((r + 1) & VOICE_TX_MASK) & VOICE_TX_MASK) as u16;
+        if rem < VT_MIN_WM.load(Ordering::Relaxed) {
+            VT_MIN_WM.store(rem, Ordering::Relaxed);
+        }
+        VT_CONSUMED.fetch_add(1, Ordering::Relaxed);
+        let h = (VT_FNV32.load(Ordering::Relaxed) ^ b as u32).wrapping_mul(FNV1A_PRIME);
+        VT_FNV32.store(h, Ordering::Relaxed);
+    }
     Some(b)
+}
+
+/// Freeze the completed/aborted run snapshot immediately after `TMR5` stops (before `BkRun` is discarded
+/// or cleanup clears the ring). `abort_reason`: 1=host_abort, 2=max_ms_timeout, 3=other_halt.
+pub fn voice_tx_consumer_freeze(missed_ticks: u32, abort_reason: u8) {
+    let st = VT_STATE.load(Ordering::Acquire);
+    if st != 1 && st != 2 {
+        return;
+    }
+    let w = VOICE_TX_W.load(Ordering::Acquire) as usize;
+    let r = VOICE_TX_R.load(Ordering::Relaxed) as usize;
+    let rem = (w.wrapping_sub(r) & VOICE_TX_MASK) as u32;
+    let expected = VT_EXPECTED_N.load(Ordering::Relaxed);
+    let open = (VT_ARM_FLAGS.load(Ordering::Relaxed) & 1) != 0;
+    let consumed = VT_CONSUMED.load(Ordering::Relaxed);
+    let truncated = !open && expected > 0 && consumed < expected;
+    let clean_done = !open && expected > 0 && consumed == expected && rem == 0;
+    let reason = if clean_done { 0 } else { abort_reason };
+
+    let mut deltas = [0u16; 8];
+    for i in 0..8 {
+        let d = VT_CUR_ERRS[i].load(Ordering::Relaxed).wrapping_sub(VT_BASE_ERRS[i].load(Ordering::Relaxed));
+        deltas[i] = d.min(u16::MAX as u32) as u16;
+    }
+    let mut flags: u8 = 1; // bit 0: frozen
+    if truncated { flags |= 1 << 1; }
+    if open { flags |= 1 << 2; }
+    if VT_LZ_FAULTED.load(Ordering::Relaxed) { flags |= 1 << 3; }
+    if deltas[4] > 0 || deltas[3] > 0 { flags |= 1 << 4; }
+
+    let min_wm = {
+        let v = VT_MIN_WM.load(Ordering::Relaxed);
+        if v == u16::MAX { 0 } else { v }
+    };
+    let max_wm = VT_MAX_WM.load(Ordering::Relaxed);
+    let words: [u32; 19] = [
+        (VOICE_DIAG_VER as u32) | ((flags as u32) << 8) | ((reason as u32) << 16),
+        VT_RUN_ID.load(Ordering::Relaxed),
+        expected,
+        VT_OFFERED.load(Ordering::Relaxed),
+        VT_ACCEPTED.load(Ordering::Relaxed),
+        VT_REJECTED.load(Ordering::Relaxed),
+        consumed,
+        rem,
+        0, // discarded (updated if voice_tx_clear later clears residual bytes)
+        VT_EMPTY_CLIP.load(Ordering::Relaxed),
+        VT_EMPTY_TAIL.load(Ordering::Relaxed),
+        missed_ticks,
+        VT_FNV32.load(Ordering::Relaxed),
+        (min_wm as u32) | ((max_wm as u32) << 16),
+        (VT_MAX_GAP_MS.load(Ordering::Relaxed) as u32) | ((VT_SEQ_GAPS.load(Ordering::Relaxed) as u32) << 16),
+        (deltas[0] as u32) | ((deltas[1] as u32) << 16),
+        (deltas[2] as u32) | ((deltas[3] as u32) << 16),
+        (deltas[4] as u32) | ((deltas[5] as u32) << 16),
+        (deltas[6] as u32) | ((deltas[7] as u32) << 16),
+    ];
+    for (i, &val) in words.iter().enumerate() {
+        VT_FROZEN_WORDS[i].store(val, Ordering::Relaxed);
+    }
+    VT_FROZEN_VALID.store(true, Ordering::Release);
+    VT_STATE.store(3, Ordering::Release);
+}
+
+/// Read the latest frozen post-unkey diagnostic snapshot (76 bytes LE). Refresh hardware/proto error deltas
+/// into the frozen words only if not yet refreshed? No — keep frozen words exact from freeze time, and
+/// also latch any post-freeze LZ fault bit so a fault during unkey is never missed.
+pub fn voice_tx_diag_read(dst: &mut [u8; VOICE_DIAG_BYTES]) {
+    if !VT_FROZEN_VALID.load(Ordering::Acquire) {
+        dst.fill(0);
+        dst[0] = VOICE_DIAG_VER;
+        return;
+    }
+    for i in 0..19 {
+        let mut w = VT_FROZEN_WORDS[i].load(Ordering::Relaxed);
+        if i == 0 && VT_LZ_FAULTED.load(Ordering::Relaxed) {
+            w |= 1 << 11; // flags bit 3
+        }
+        dst[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+    }
 }
 use ferrite_core::link::{self as wire, msg, what, Ptt, Status, MAX_PAYLOAD, MAX_WIRE, PROTOCOL};
 use crate::remote::RemoteEnd;
@@ -125,6 +384,8 @@ pub struct Session {
     other_writing: bool,
     /// A terminal command's output still to send (LINK-34), and the time for its debug requests.
     run: Run,
+    /// Sequence number of the request currently being dispatched (for voice-stream gap tracking).
+    rx_seq: u8,
     now: u32,
     /// A `WRITE_MANY` being applied (LINK-41).
     many: Option<Many>,
@@ -232,6 +493,7 @@ impl Session {
             closed: None,
             other_writing: false,
             run: Run::Off,
+            rx_seq: 0,
             now: 0,
             many: None,
             stream: None,
@@ -500,11 +762,13 @@ impl Session {
         let n = self.rn as usize;
         let (ty, seq, len) = match wire::parse(&mut self.rx[..n]) {
             Err(e) => {
+                voice_tx_note_plain_crc_err();
                 ans[0] = Status::BadFrame as u8;
                 (e.ty, e.seq, 1)
             }
             Ok(f) => {
                 let (ty, seq) = (f.ty, f.seq);
+                self.rx_seq = seq;
                 let mut p = [0u8; MAX_PAYLOAD];
                 let pl = f.payload.len();
                 p[..pl].copy_from_slice(f.payload);
@@ -1219,7 +1483,7 @@ impl Session {
                 if self.by != crate::remote::BY_CABLE && !self.trusted {
                     Status::Refused
                 } else {
-                    let used = voice_tx_push(samples);
+                    let used = voice_tx_push_meta(samples, Some(self.now), Some(self.rx_seq));
                     o.put(&used.to_le_bytes());
                     Status::Ok
                 }
@@ -1232,6 +1496,23 @@ impl Session {
             [19, op, rest @ ..] => sync_ctl(app, *op, rest, o),
             [20, pwr] => rad950_tx_pwr_ctl(app, *pwr, o),
             [21, bw] => rad950_rx_bw_ctl(app, *bw, o),
+            [22] | [22, 0] => {
+                let mut snap = [0u8; VOICE_DIAG_BYTES];
+                voice_tx_diag_read(&mut snap);
+                o.put(&snap);
+                Status::Ok
+            }
+            [22, 1, r0, r1, r2, r3, n0, n1, n2, n3, flags] => {
+                if self.by != crate::remote::BY_CABLE && !self.trusted {
+                    Status::Refused
+                } else {
+                    let run_id = u32::from_le_bytes([*r0, *r1, *r2, *r3]);
+                    let expected_n = u32::from_le_bytes([*n0, *n1, *n2, *n3]);
+                    voice_tx_arm(run_id, expected_n, *flags);
+                    o.put(&run_id.to_le_bytes());
+                    Status::Ok
+                }
+            }
             _ => Status::BadArg,
         }
     }

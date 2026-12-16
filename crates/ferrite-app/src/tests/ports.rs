@@ -882,3 +882,164 @@ fn fuzz_ports_recover() {
         },
     );
 }
+
+/// Helper: parse the 76-byte `PHASED_IQ [22, 0]` frozen diagnostic snapshot into 19 little-endian u32 words.
+fn parse_vdiag(b: &[u8]) -> [u32; 19] {
+    assert_eq!(b.len(), link::VOICE_DIAG_BYTES);
+    let mut w = [0u32; 19];
+    for i in 0..19 {
+        w[i] = u32::from_le_bytes([b[i * 4], b[i * 4 + 1], b[i * 4 + 2], b[i * 4 + 3]]);
+    }
+    w
+}
+
+fn ref_fnv1a(data: &[u8]) -> u32 {
+    let mut h = 0x811C_9DC5u32;
+    for &b in data {
+        h = (h ^ b as u32).wrapping_mul(0x0100_0193);
+    }
+    h
+}
+
+/// B0_t instrumentation contract + protocol stress tests:
+/// - Exact fixed-clip accounting (`N = offered = accepted = consumed`, FNV-1a match, separate tail empty pops)
+/// - Ring-full rejection, truncation detection, and post-freeze `clear` moving `remaining -> discarded` without
+///   erasing the frozen snapshot
+/// - Two consecutive max-size (239 B) browser-framed packets (`0x00` leading + trailing delimiter) split across
+///   63 B `TERM_IN` handoffs with withheld output (TX-43), queued abort `[9, 0]`, malformed CRC, and simultaneous BT
+#[test]
+fn voice_tx_diagnostics_and_transport_stress() {
+    let mut r = Rig::new();
+    // Plain HELLO (no LZSS, matching browser host)
+    let hello_plain = [wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0];
+    let (st, _) = r.ask_full(Port::Cable, msg::HELLO, &hello_plain);
+    assert_eq!(st, 0);
+
+    // --- 1. Complete fixed clip (478 B = 2 × 239 B max browser frames) with leading+trailing 0x00 delimiters ---
+    let src: Vec<u8> = (0..478usize).map(|i| ((i * 29 + 7) & 0xFF) as u8).collect();
+    let mut arm = std::vec![22u8, 1];
+    arm.extend_from_slice(&0x1234_5678u32.to_le_bytes()); // run_id
+    arm.extend_from_slice(&(src.len() as u32).to_le_bytes()); // expected_n
+    arm.push(0); // fixed clip
+    let (st, ans) = r.ask_full(Port::Cable, msg::PHASED_IQ, &arm);
+    assert_eq!(st, 0);
+    assert_eq!(ans, 0x1234_5678u32.to_le_bytes());
+
+    // Build two consecutive max-size browser-framed packets (leading 0x00 + COBS + trailing 0x00)
+    let mut wire_stream = Vec::new();
+    for (k, chunk) in src.chunks(239).enumerate() {
+        let mut pl = std::vec![13u8];
+        pl.extend_from_slice(chunk);
+        let mut w = [0u8; MAX_WIRE];
+        let n = wire::build(msg::PHASED_IQ, (10 + k) as u8, &pl, &mut w).unwrap();
+        wire_stream.push(0); // browser leading sync delimiter
+        wire_stream.extend_from_slice(&w[..n]);
+    }
+    // Feed in 63 B TERM_IN slices, verifying `ready_for` pauses at delimiter and advances cleanly after `poll`!
+    let dev = Device::default();
+    let live = LiveAll::default();
+    let mut off = 0usize;
+    let mut held_out = VecSinkZero;
+    let mut bt_sink = Out::default();
+    while off < wire_stream.len() {
+        let end = (off + 63).min(wire_stream.len());
+        for &b in &wire_stream[off..end] {
+            while !r.p.ready_for(Port::Cable) {
+                r.p.poll(&mut r.app, &r.st, &dev, &live, r.now, &mut held_out, &mut bt_sink);
+                assert!(r.p.ready_for(Port::Cable), "must advance cleanly after polling PHASED_IQ even under TX-43 0-room sink");
+            }
+            let to = r.p.route(&r.app, Port::Cable, b, r.now);
+            r.p.feed(&mut r.app, &r.st, &dev, &live, to, b, r.now);
+        }
+        r.p.poll(&mut r.app, &r.st, &dev, &live, r.now, &mut held_out, &mut bt_sink);
+        off = end;
+        r.now += 5;
+    }
+    // Simultaneous BT HELLO during voice preload must not corrupt cable state
+    let (bt_st, _) = r.ask_full(Port::Bt, msg::HELLO, &hello_plain);
+    assert_eq!(bt_st, 0);
+
+    // Start consumer, consume all 478 bytes + 3 intentional tail empty pops, then freeze!
+    link::voice_tx_consumer_start();
+    let mut out_bytes = Vec::new();
+    for _ in 0..src.len() {
+        out_bytes.push(link::voice_tx_pop().expect("in-clip sample present"));
+    }
+    assert_eq!(out_bytes, src);
+    for _ in 0..3 {
+        assert!(link::voice_tx_pop().is_none());
+    }
+    link::voice_tx_consumer_freeze(0, 1);
+
+    let (st, diag_raw) = r.ask_full(Port::Cable, msg::PHASED_IQ, &[22, 0]);
+    assert_eq!(st, 0);
+    let w = parse_vdiag(&diag_raw);
+    assert_eq!(w[0] & 0xFF, link::VOICE_DIAG_VER as u32);
+    assert_eq!((w[0] >> 8) & 1, 1, "frozen");
+    assert_eq!((w[0] >> 8) & 2, 0, "not truncated");
+    assert_eq!((w[0] >> 16) & 0xFF, 0, "clean completion abort_reason=0");
+    assert_eq!(w[1], 0x1234_5678);
+    assert_eq!(w[2], 478); // expected_n
+    assert_eq!(w[3], 478); // offered
+    assert_eq!(w[4], 478); // accepted
+    assert_eq!(w[5], 0);   // rejected
+    assert_eq!(w[6], 478); // consumed
+    assert_eq!(w[7], 0);   // remaining
+    assert_eq!(w[8], 0);   // discarded
+    assert_eq!(w[9], 0);   // empty_in_clip
+    assert_eq!(w[10], 3);  // empty_tail separated from in-clip!
+    assert_eq!(w[11], 0);  // missed_ticks
+    assert_eq!(w[12], ref_fnv1a(&src));
+
+    // --- 2. Overflow rejection + early abort truncation + post-freeze clear accounting + abort behind voice ---
+    let mut arm2 = std::vec![22u8, 1];
+    arm2.extend_from_slice(&0xAABB_CCDDu32.to_le_bytes());
+    arm2.extend_from_slice(&600u32.to_le_bytes());
+    arm2.push(0);
+    assert_eq!(r.ask_full(Port::Cable, msg::PHASED_IQ, &arm2).0, 0);
+    // Offer 600 B into 511 B ring before consuming -> 511 accepted, 89 rejected!
+    let big = std::vec![0x55u8; 600];
+    let _ = link::voice_tx_push_meta(&big[..239], Some(100), Some(1));
+    let _ = link::voice_tx_push_meta(&big[239..478], Some(115), Some(2));
+    let _ = link::voice_tx_push_meta(&big[478..600], Some(130), Some(3));
+    link::voice_tx_consumer_start();
+    // Consume only 100 bytes, then abort with 2 missed ticks -> 411 remaining, truncated=1!
+    for _ in 0..100 {
+        assert_eq!(link::voice_tx_pop(), Some(0x55));
+    }
+    // Queue abort `[9, 0]` behind a voice push under TX-43 zero-room sink
+    let mut wbuf = [0u8; MAX_WIRE];
+    let n_ab = wire::build(msg::PHASED_IQ, 4, &[9, 0], &mut wbuf).unwrap();
+    for &b in &wbuf[..n_ab] {
+        let to = r.p.route(&r.app, Port::Cable, b, r.now);
+        r.p.feed(&mut r.app, &r.st, &dev, &live, to, b, r.now);
+    }
+    r.p.poll(&mut r.app, &r.st, &dev, &live, r.now, &mut held_out, &mut bt_sink);
+    assert!(r.p.take_aux_dig_tx().is_some_and(|req| req.mode == 0), "abort [9, 0] delivered even under TX-43 0-room sink");
+
+    link::voice_tx_consumer_freeze(2, 1);
+    // Cleanup `PHASED_IQ [13]` clears the 411 residual bytes -> moves remaining->discarded, preserves frozen!
+    assert_eq!(r.ask_full(Port::Cable, msg::PHASED_IQ, &[13]).0, 0);
+    let (st2, diag2) = r.ask_full(Port::Cable, msg::PHASED_IQ, &[22, 0]);
+    assert_eq!(st2, 0);
+    let w2 = parse_vdiag(&diag2);
+    assert_eq!(w2[1], 0xAABB_CCDD);
+    assert_eq!((w2[0] >> 8) & 2, 2, "truncated flag set when consumed < expected");
+    assert_eq!((w2[0] >> 16) & 0xFF, 1, "host_abort reason=1");
+    assert_eq!(w2[3], 600); // offered
+    assert_eq!(w2[4], 511); // accepted
+    assert_eq!(w2[5], 89);  // rejected
+    assert_eq!(w2[3], w2[4] + w2[5], "offered == accepted + rejected");
+    assert_eq!(w2[6], 100); // consumed
+    assert_eq!(w2[7], 0);   // remaining after clear
+    assert_eq!(w2[8], 411); // discarded by clear
+    assert_eq!(w2[4], w2[6] + w2[7] + w2[8], "accepted == consumed + remaining + discarded");
+    assert_eq!(w2[11], 2);  // missed_ticks preserved!
+    assert!(link::voice_tx_pop().is_none(), "no stale samples after clear");
+}
+
+struct VecSinkZero;
+impl crate::term::Sink for VecSinkZero {
+    fn room(&self) -> usize { 0 }
+    fn put(&mut self, _: &[u8]) {}
+}

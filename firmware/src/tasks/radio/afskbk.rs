@@ -15,6 +15,9 @@ use embassy_sync::signal::Signal;
 use ferrite_core::txtest::{bk_gain, bk_tone, Arm, BkFlags, Signal as TxSig, Rad950Bk};
 use ferrite_radio::chip::{Ft8Saved, Rad950Saved};
 
+/// Latched when `AUX_POLAR_MIC` hits its `max_ms` schedule ceiling so `afsk_bk_halt_mode` records abort_reason=2.
+static VOICE_TX_TIMEOUT_HIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// TMR5's priority: the time driver's (4), above every executor.
 const PRIO: u8 = 4;
 /// RAD950 substep rate: 64 substeps per 80 ms symbol = 800 Hz (1,500 TMR5 ticks at 1.2 MHz).
@@ -266,7 +269,11 @@ impl Radio {
             self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new_cessb(!lsb, cessb);
             self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(gain, gate);
             self.tx.polar_err_1e4 = 0;
+            VOICE_TX_TIMEOUT_HIT.store(false, Relaxed);
             crate::chan::VOICE_TX_STREAMING.store(usb_voice, Relaxed);
+            if usb_voice {
+                ferrite_app::link::voice_tx_consumer_start();
+            }
         }
         radio_chip::ft8_bk_set_m_exp(&mut self.chip(n), exp, m0);
         CHANGES.store(0, Relaxed);
@@ -638,6 +645,7 @@ impl Radio {
                                     crate::chan::TONE_CAL_LIVE_DHZ.store(sw, Relaxed);
                                 }
                             } else {
+                                VOICE_TX_TIMEOUT_HIT.store(true, Relaxed);
                                 finished = true;
                             }
                         }
@@ -779,11 +787,15 @@ impl Radio {
     }
 
     fn afsk_bk_halt_mode(&mut self) -> Option<(u8, RunMode)> {
-        crate::chan::VOICE_TX_STREAMING.store(false, Relaxed);
+        let was_voice = crate::chan::VOICE_TX_STREAMING.swap(false, Relaxed);
         let run = self.tx.bk.take()?;
         crate::hal::edge::stop();
         critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = None);
         EDGE.reset();
+        if was_voice {
+            let reason = if VOICE_TX_TIMEOUT_HIT.swap(false, Relaxed) { 2 } else { 1 };
+            ferrite_app::link::voice_tx_consumer_freeze(run.missed, reason);
+        }
         log(b"txtest bk steps ", run.sent);
         log(b"txtest bk writes ", run.writes);
         if run.missed != 0 {

@@ -310,6 +310,8 @@ impl Ports {
         for i in 0..2 {
             self.links[i].lz_free = self.z.owner.is_none_or(|o| o == i);
         }
+        let (zcrc, zlz) = self.z.diag_counts();
+        link::voice_tx_update_proto_diag(zcrc, zlz, self.z.faulted());
         let z = &mut self.z;
         if z.owner == Some(0) {
             self.links[0].poll(app, store, dev, live, now, &mut link::z::ZOut { z, inner: cable });

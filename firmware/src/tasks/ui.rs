@@ -1355,6 +1355,16 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             // no frame of the session's is half written: `Out` holds the flag for each frame's copy, not the poll.
             // PWR-26.15: an idle link (no bytes, no session, nothing waiting) once a second
             if fed || house || ports.busy() || ports.live(&app, now_ms()) {
+                let (fe, ov) = crate::hal::uart::errors(crate::report::UART_CPS);
+                let ust = crate::hal::uart::stats(crate::report::UART_CPS);
+                ferrite_app::link::voice_tx_update_hw_diag(
+                    fe,
+                    ov,
+                    ust.line_errors,
+                    ust.dropped,
+                    crate::hal::uart::lost_marks(crate::report::UART_CPS),
+                    crate::chan::CABLE_STALLS.load(Relaxed),
+                );
                 ports.poll(&mut app, store, &dev, &live, now_ms(), &mut Out(&TERM_OUT, cable_free), &mut Out(&BT_OUT, true));
                 // Stamp sub-second `CLOCK 0x63` anchor immediately on receipt (zero 1 Hz `GpsUi::poll` lag!).
                 if let Some(u) = app.take_clock_link_set() {

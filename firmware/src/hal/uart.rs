@@ -42,6 +42,7 @@ static TX_BYTES: [AtomicU32; UART_COUNT] = [const { AtomicU32::new(0) }; UART_CO
 /// framing errors, a receiver too slow to empty the data register as overruns.
 static FRAMING: [AtomicU32; UART_COUNT] = [const { AtomicU32::new(0) }; UART_COUNT];
 static OVERRUN: [AtomicU32; UART_COUNT] = [const { AtomicU32::new(0) }; UART_COUNT];
+static LOST_MARKS: [AtomicU32; UART_COUNT] = [const { AtomicU32::new(0) }; UART_COUNT];
 /// TERM-13.1 (issue #236): bytes were lost on this port (its ring full, or an overrun) and the gap isn't marked
 /// yet: the next byte that finds room for two goes in behind [`ferrite_core::link::LOST`]. The cable and Bluetooth
 /// only ([`MARKS`]); the GPS's NMEA has its own checksums.
@@ -200,6 +201,11 @@ pub fn errors(id: usize) -> (u32, u32) {
     (FRAMING[id].load(Relaxed), OVERRUN[id].load(Relaxed))
 }
 
+/// Count of TERM-13.1 `LOST` gap markers inserted into `RX[id]`.
+pub fn lost_marks(id: usize) -> u32 {
+    LOST_MARKS[id].load(Relaxed)
+}
+
 pub fn getc(id: usize) -> Option<u8> {
     RX[id].get()
 }
@@ -327,6 +333,7 @@ fn take_rx(id: usize, base: u32, sts: u32) {
                 }
             } else if r.room() >= 2 {
                 r.put(ferrite_core::link::LOST);
+                LOST_MARKS[id].fetch_add(1, Relaxed);
                 r.put(b);
                 LOST[id].store(false, Relaxed);
             } else {
