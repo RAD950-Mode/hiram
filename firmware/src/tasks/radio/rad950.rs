@@ -440,14 +440,37 @@ impl Radio {
         self.rad950_poll();
     }
 
-    /// Finish or abort a live RAD950/FT8/WSPR burst, unkey cleanly, and return the RF path to RX.
-    pub(super) async fn rad950_tx_finish(&mut self, completed: bool) {
-        self.afsk_bk_stop();
-        let now = now_ms() as u32;
+    #[inline(never)]
+    fn clean_tx_release(&mut self, now: u32) -> Steps {
         let mut cfg = self.tx_cfg();
         (cfg.end_tone, cfg.tail, cfg.cw_id) = (false, false, false);
         let mut st = Steps::default();
         self.tx.seq.release(&cfg, &mut self.path, now, &mut st);
+        st
+    }
+
+    #[inline(never)]
+    fn sleep_both_bk(&mut self, tx_off: bool) {
+        for n in 0..2u8 {
+            if !tx_off || self.has(n) {
+                if tx_off {
+                    self.chip(n).tx_off();
+                }
+                radio_chip::sleep_begin(&mut self.chip(n));
+                self.chip(n).write(bk4829::reg::LDO, 0x0000);
+                self.maybe_awake &= !(1 << n);
+                self.woke[n as usize] = None;
+                self.rx_set[n as usize] = None;
+            }
+        }
+        self.tuned = [None; 2];
+    }
+
+    /// Finish or abort a live RAD950/FT8/WSPR burst, unkey cleanly, and return the RF path to RX.
+    pub(super) async fn rad950_tx_finish(&mut self, completed: bool) {
+        self.afsk_bk_stop();
+        let now = now_ms() as u32;
+        let st = self.clean_tx_release(now);
         self.run(&st).await;
         self.tx.data = None;
         crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
@@ -725,23 +748,13 @@ impl Radio {
             bk.tx_off();
         }
         if !s.flea && self.path.keyed().is_some() {
-            let mut cfg = self.tx_cfg();
-            (cfg.end_tone, cfg.tail, cfg.cw_id) = (false, false, false);
-            let mut st = Steps::default();
-            self.tx.seq.release(&cfg, &mut self.path, now_ms() as u32, &mut st);
+            let st = self.clean_tx_release(now_ms() as u32);
             self.run(&st).await;
             self.tx.data = None;
             crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
             self.unkeyed();
         }
-        for n in 0..2u8 {
-            radio_chip::sleep_begin(&mut self.chip(n));
-            self.chip(n).write(bk4829::reg::LDO, 0x0000);
-            self.maybe_awake &= !(1 << n);
-            self.woke[n as usize] = None;
-            self.rx_set[n as usize] = None;
-        }
-        self.tuned = [None; 2];
+        self.sleep_both_bk(false);
     }
 
     /// Sub-Hz CDCSS+`REG_40` continuous carrier / electronic phase shifter (`PHASED_IQ` subcmd 8).
@@ -938,25 +951,20 @@ impl Radio {
             self.aux_dig_tx_finish(false).await;
             return;
         }
-        let Some((len, param, lsb, inj_hz_10, flags_lvl)) = crate::chan::AUX_DIG_BUF.lock(|b| {
-            let mut g = b.borrow_mut();
-            if g.ready {
-                g.ready = false;
-                Some((g.len, g.param, g.data[0] != 0, g.data[3], g.data[4]))
-            } else {
-                None
-            }
-        }) else {
+        if !crate::chan::AUX_DIG_READY.swap(false, core::sync::atomic::Ordering::Acquire) {
             return;
-        };
+        }
+        let (len, param, lsb, inj_hz_10, flags_lvl) = crate::chan::AUX_DIG_BUF.lock(|b| {
+            let g = b.borrow();
+            (g.len, g.param, g.data[0] != 0, g.data[3], g.data[4])
+        });
         let flea = (power_flea & 0x80) != 0;
         let power = (power_flea & 0x03).min(2);
+        let polar_mic = mode == afskbk::AUX_POLAR_MIC;
         if freq < mhz(18) || freq > mhz(520) {
             return;
         }
-        let polar_mic = mode == afskbk::AUX_POLAR_MIC;
-        let usb_voice = polar_mic && (flags_lvl & 0x40) != 0;
-        if polar_mic && !usb_voice && self.chips != 0b11 {
+        if polar_mic && (flags_lvl & 0x40) == 0 && self.chips != 0b11 {
             if self.rad950.is_some() {
                 crate::chan::RAD950_TX_DONE.signal(9);
                 crate::chan::TERM_WAKE.signal(());
@@ -1045,7 +1053,7 @@ impl Radio {
                 bk.write(bk4829::reg::PA, 0xFFBF);
             }
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, false);
-            if polar_mic && !usb_voice {
+            if polar_mic && (flags_lvl & 0x40) == 0 {
                 self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
             }
             self.aux_dig_live_start(n, mode, eff_m0, 0, true, len, param, saved);
@@ -1109,7 +1117,7 @@ impl Radio {
         }
         let narrow = self.tx.narrow;
         let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, narrow);
-        if polar_mic && !usb_voice {
+        if polar_mic && (flags_lvl & 0x40) == 0 {
             self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
         }
         self.aux_dig_live_start(n, mode, eff_m0, pa, false, len, param, saved);
@@ -1120,23 +1128,46 @@ impl Radio {
         }
     }
 
-    /// Cleanly finish or abort an active `AuxDigTx` burst (`TMR5` stop, `DAC2 = 0`, chip/path release).
-    pub(super) async fn aux_dig_tx_finish(&mut self, completed: bool) {
-        let Some(flea) = self.aux_dig_active_flea() else { return };
-        crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
-        crate::hal::audio::MIC_INJECT.write(false);
-        if crate::hal::tone::playing() {
-            crate::hal::tone::stop_keep_ch2();
+    /// Synchronous halt phase of `aux_dig_tx_finish`: stops TMR5, freezes voice TX diagnostics,
+    /// clears stale staged payloads, and advances `AUX_DIG_STOP_ACK`. Returns `Some(flea)` if
+    /// an active `AuxDigTx` burst was halted and needs RF unkey/RX restore.
+    #[inline(never)]
+    fn aux_dig_halt(&mut self, completed: bool) -> Option<bool> {
+        let stop_req = crate::chan::AUX_DIG_STOP_REQ.load(core::sync::atomic::Ordering::Acquire);
+        let reason = if completed {
+            1
+        } else {
+            crate::chan::AUX_DIG_READY.store(false, core::sync::atomic::Ordering::Release);
+            crate::chan::AUX_DIG_STOP_REASON.load(core::sync::atomic::Ordering::Acquire).max(1)
+        };
+        let flea = self.aux_dig_active_flea();
+        if flea.is_some() {
+            crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
+            crate::hal::audio::MIC_INJECT.write(false);
+            if crate::hal::tone::playing() {
+                crate::hal::tone::stop_keep_ch2();
+            }
+            crate::hal::pa::zero();
+            // Single-owner shutdown: afsk_bk_stop_reason -> afsk_bk_halt_mode stops TMR5, snapshots live
+            // UART/missed counters, freezes the diagnostic record, and clears residual ring bytes into `discarded`.
+            self.afsk_bk_stop_reason(reason);
+        } else if !completed && ferrite_app::link::voice_tx_consuming() {
+            afskbk::finalize_voice_tx(0, reason);
         }
-        crate::hal::pa::zero();
-        // Single-owner shutdown: afsk_bk_stop -> afsk_bk_halt_mode stops TMR5, snapshots live UART/missed
-        // counters, freezes the diagnostic record, and clears any residual ring bytes into `discarded`.
-        self.afsk_bk_stop();
+        if !completed {
+            crate::chan::AUX_DIG_STOP_ACK.store(stop_req, core::sync::atomic::Ordering::Release);
+        }
+        flea
+    }
+
+    /// Cleanly finish or abort an active `AuxDigTx` burst (`TMR5` stop, `DAC2 = 0`, chip/path release)
+    /// and acknowledge any durable priority stop request (`AUX_DIG_STOP_REQ -> AUX_DIG_STOP_ACK`).
+    pub(super) async fn aux_dig_tx_finish(&mut self, completed: bool) {
+        let Some(flea) = self.aux_dig_halt(completed) else {
+            return;
+        };
         if !flea && self.path.keyed().is_some() {
-            let mut cfg = self.tx_cfg();
-            (cfg.end_tone, cfg.tail, cfg.cw_id) = (false, false, false);
-            let mut st = Steps::default();
-            self.tx.seq.release(&cfg, &mut self.path, now_ms() as u32, &mut st);
+            let st = self.clean_tx_release(now_ms() as u32);
             self.run(&st).await;
             self.tx.data = None;
             crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
@@ -1145,17 +1176,7 @@ impl Radio {
             ACC_ROUTE.write(super::tx::acc_plugged());
             super::RADIO_MIC.store(false, core::sync::atomic::Ordering::Relaxed);
         }
-        for n in 0..2u8 {
-            if self.has(n) {
-                self.chip(n).tx_off();
-                radio_chip::sleep_begin(&mut self.chip(n));
-                self.chip(n).write(bk4829::reg::LDO, 0x0000);
-                self.maybe_awake &= !(1 << n);
-                self.woke[n as usize] = None;
-                self.rx_set[n as usize] = None;
-            }
-        }
-        self.tuned = [None; 2];
+        self.sleep_both_bk(true);
         if self.rad950.is_some() {
             crate::chan::RAD950_TX_DONE.signal(if completed { 0 } else { 99 });
             crate::chan::TERM_WAKE.signal(());

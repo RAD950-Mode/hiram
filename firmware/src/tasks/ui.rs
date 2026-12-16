@@ -784,18 +784,25 @@ fn step_phased_iq(
 #[inline(never)]
 fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
     if req.freq_hz == 0 {
+        // Durable priority stop: cancel any staged start, latch non-droppable stop generation,
+        // and wake Radio immediately regardless of `RADIO` channel occupancy (0/8..8/8).
+        crate::chan::AUX_DIG_READY.store(false, core::sync::atomic::Ordering::Release);
+        let reason = if req.m0 != 0 { req.m0 } else { 1 };
+        crate::chan::AUX_DIG_STOP_REASON.store(reason, core::sync::atomic::Ordering::Release);
+        crate::chan::AUX_DIG_STOP_REQ.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
+        super::radio::afskbk::EDGE.signal(());
         let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::AuxDigTx {
             freq: 0,
             power_flea: 0,
             mode: 0,
-            m0: 0,
+            m0: reason,
         });
         return;
     }
     let text = &req.text[..(req.text_len as usize).min(32)];
+    crate::chan::AUX_DIG_READY.store(false, core::sync::atomic::Ordering::Release);
     let ok = crate::chan::AUX_DIG_BUF.lock(|cell| {
         let mut buf = cell.borrow_mut();
-        buf.ready = false;
         buf.len = 0;
         buf.param = req.param;
         match req.mode {
@@ -895,28 +902,46 @@ fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
             }
             _ => {}
         }
-        buf.ready = buf.len > 0;
-        buf.ready
+        buf.len > 0
     });
     if ok {
+        crate::chan::AUX_DIG_READY.store(true, core::sync::atomic::Ordering::Release);
         let f10 = req.freq_hz / 10;
         let flea = (req.power_flea & 0x80) != 0;
-        if !flea {
+        let need = if flea { 1 } else { 2 };
+        let usb_voice = req.mode == 6 && text.get(4).is_some_and(|&fl| (fl & 0x40) != 0);
+        // Require atomic space for both `TxPlan` (if !flea) and `AuxDigTx`; never drop silently or
+        // leave `AUX_DIG_BUF.ready = true` or a pending armed voice run stuck on queue exhaustion.
+        let mut sent_ok = crate::chan::RADIO.free_capacity() >= need;
+        if sent_ok && !flea {
             let region = app.settings().region;
             let extend = app.settings().extend_tx;
-            let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::TxPlan {
-                tx: f10,
-                region,
-                extend,
-                confirmed: false,
-            });
+            sent_ok = crate::chan::RADIO
+                .try_send(ferrite_core::msg::RadioCmd::TxPlan {
+                    tx: f10,
+                    region,
+                    extend,
+                    confirmed: false,
+                })
+                .is_ok();
         }
-        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::AuxDigTx {
-            freq: f10,
-            power_flea: req.power_flea,
-            mode: req.mode,
-            m0: req.m0,
-        });
+        if sent_ok {
+            sent_ok = crate::chan::RADIO
+                .try_send(ferrite_core::msg::RadioCmd::AuxDigTx {
+                    freq: f10,
+                    power_flea: req.power_flea,
+                    mode: req.mode,
+                    m0: req.m0,
+                })
+                .is_ok();
+        }
+        if !sent_ok {
+            crate::chan::AUX_DIG_READY.store(false, core::sync::atomic::Ordering::Release);
+            if usb_voice {
+                ferrite_app::link::voice_tx_finish_and_clear(0, 5); // explicit queue_full failure
+            }
+            crate::chan::RAD950_TX_DONE.signal(10);
+        }
     }
 }
 

@@ -37,6 +37,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        link::voice_tx_test_reset();
         let mut app = App::new(crate::tests::set(), crate::tests::alert());
         while app.pop_cmd().is_some() {}
         app.set.bt = true;
@@ -1273,6 +1274,145 @@ fn voice_tx_audit_regressions() {
         }
         link::voice_tx_finish_and_clear(0, 1);
         assert_eq!(snap()[14] >> 16, 2, "detected 1 missing + 1 duplicate packet");
+    }
+
+    // 6. v2 audit regressions:
+    //    - Narrow reply-space exception: AUDIO [1] under keyed + zero reply room MUST NOT enable audio silently
+    //    - Combined busy store + zero reply room + UI [2] ahead of stop -> stop delivered in <= 2 polls
+    //    - HELLO before Radio halt retains ownership, preserves real missed ticks, blocks premature rearm
+    //    - Pending-start state [9,6] blocks rearm/cancel/clear/overlap until Radio finalizes
+    //    - Producer commit CAS vs Radio shutdown (preemption before & after commit, incl. partial rejection)
+    {
+        // 6a. AUDIO [1] under keyed + zero room must not mutate audio_wanted silently; stop delivered on poll 2
+        let mut r = Rig::new();
+        assert_eq!(r.ask(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(r.p.audio_wanted(r.now), 0);
+        let mut live = LiveAll::default();
+        live.tx.keyed = true;
+        let mut q = Vec::new();
+        let mut w = [0u8; MAX_WIRE];
+        let ka = wire::build(msg::AUDIO, 2, &[1], &mut w).unwrap();
+        q.push(0);
+        q.extend_from_slice(&w[..ka]);
+        let ks = wire::build(msg::PHASED_IQ, 3, &[9, 0], &mut w).unwrap();
+        q.push(0);
+        q.extend_from_slice(&w[..ks]);
+        let polls = drive_until_stop(&mut r, &q, &live, false);
+        assert_eq!(polls, 2, "AUDIO [1] rejected on poll 1, stop delivered on poll 2");
+        assert_eq!(r.p.audio_wanted(r.now), 0, "unacknowledged AUDIO [1] must not change audio_wanted");
+
+        // 6b. Combined busy store (write_pending) + zero room + UI [2] ahead of stop -> stop in 2 polls
+        let mut r = Rig::new();
+        assert_eq!(r.ask(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
+        r.app.delete_channel(999, &r.st);
+        assert!(r.app.write_pending());
+        let mut q = Vec::new();
+        let ku = wire::build(msg::UI, 2, &[2], &mut w).unwrap();
+        q.push(0);
+        q.extend_from_slice(&w[..ku]);
+        let ks = wire::build(msg::PHASED_IQ, 3, &[9, 0], &mut w).unwrap();
+        q.push(0);
+        q.extend_from_slice(&w[..ks]);
+        let polls = drive_until_stop(&mut r, &q, &live, false);
+        assert_eq!(polls, 2, "busy store + zero room + UI [2] delivers stop on poll 2");
+        assert!(r.app.write_pending(), "pending store write preserved untouched");
+
+        // 6c. HELLO before Radio halt retains run ownership, preserves missed ticks, blocks premature rearm
+        let mut r = Rig::new();
+        assert_eq!(r.ask(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
+        assert!(link::voice_tx_arm(880, 3, 0));
+        link::voice_tx_push(&[1, 2, 3]);
+        link::voice_tx_consumer_start();
+        assert_eq!(link::voice_tx_pop(), Some(1));
+        let mut q = Vec::new();
+        let kh = wire::build(msg::HELLO, 5, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0], &mut w).unwrap();
+        q.push(0);
+        q.extend_from_slice(&w[..kh]);
+        let polls = drive_until_stop(&mut r, &q, &live, false);
+        assert_eq!(polls, 1);
+        assert!(link::voice_tx_consuming(), "Radio still owns run until halt");
+        assert_eq!((snap()[0] >> 8) & 1, 0, "record not prematurely frozen before Radio halt");
+        assert!(!link::voice_tx_arm(882, 1, 0), "premature rearm refused while closing");
+        assert_eq!(link::voice_tx_push(&[9, 9]), 0, "late push refused while closing");
+        link::voice_tx_finish_and_clear(7, 3);
+        let post = snap();
+        assert_eq!((post[1], post[6], post[8], post[11], (post[0] >> 16) & 0xFF), (880, 1, 2, 7, 3));
+        assert!(link::voice_tx_arm(882, 1, 0), "new run ID available cleanly after Radio halt");
+        link::voice_tx_finish_and_clear(0, 4);
+
+        // 6d. Pending start [9,6] (mode=6, usb_voice flag 0x40) refuses overlap/rearm/cancel/clear until halt
+        let mut r = Rig::new();
+        assert_eq!(r.ask(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
+        assert!(link::voice_tx_arm(885, 2, 0));
+        link::voice_tx_push(&[11, 22]);
+        let mut key_pkt = std::vec![9, 6, 0];
+        key_pkt.extend_from_slice(&28_400_000u32.to_le_bytes());
+        key_pkt.extend_from_slice(&[0, 232, 3, 0, 10, 6, 0, 0x44]); // usb_voice flag 0x40 set
+        assert_eq!(cable_req(&mut r, 10, msg::PHASED_IQ, &key_pkt), wire::Status::Ok as u8);
+        assert!(r.p.take_aux_dig_tx().is_some_and(|req| req.freq_hz == 28_400_000));
+        assert_eq!(cable_req(&mut r, 11, msg::PHASED_IQ, &key_pkt), wire::Status::Busy as u8, "overlapping start refused");
+        assert_eq!(cable_req(&mut r, 12, msg::PHASED_IQ, &[22, 1, 9, 0, 0, 0, 1, 0, 0, 0, 0]), wire::Status::Busy as u8);
+        assert_eq!(cable_req(&mut r, 13, msg::PHASED_IQ, &[22, 2]), wire::Status::Busy as u8);
+        assert_eq!(cable_req(&mut r, 14, msg::PHASED_IQ, &[13]), wire::Status::Busy as u8);
+        // Queue-full / refusal finalizer cleanly terminates pending run with reason=5
+        link::voice_tx_finish_and_clear(0, 5);
+        let post5 = snap();
+        assert_eq!((post5[1], post5[8], (post5[0] >> 16) & 0xFF), (885, 2, 5));
+        assert!(link::voice_tx_pop().is_none());
+
+        // 7. Deterministic producer/shutdown preemption before commit CAS AND between commit CAS and pending_rej fold
+        fn hook_before_commit(stage: u8) {
+            if stage == 1 {
+                link::voice_tx_finish_and_clear(7, 2);
+            }
+        }
+        fn hook_after_commit_before_rej(stage: u8) {
+            if stage == 2 {
+                link::voice_tx_finish_and_clear(5, 1);
+            }
+        }
+        // 7a. Preemption right before commit CAS -> zero stale samples reappear, coherent frozen snapshot
+        assert!(link::voice_tx_arm(890, 4, 0));
+        link::voice_tx_push(&[1]);
+        link::voice_tx_consumer_start();
+        assert_eq!(link::voice_tx_pop(), Some(1));
+        link::voice_tx_set_test_push_hook(Some(hook_before_commit));
+        let occ = link::voice_tx_push(&[2, 3, 4]);
+        link::voice_tx_set_test_push_hook(None);
+        assert_eq!(occ, 0, "preempted commit must return 0");
+        assert_eq!(link::voice_tx_pop(), None, "no stale audio may appear after finalization");
+        let p7a = snap();
+        assert_eq!((p7a[1], p7a[3], p7a[4], p7a[5], p7a[6], p7a[8], p7a[11], (p7a[0] >> 16) & 0xFF), (890, 1, 1, 0, 1, 0, 7, 2));
+
+        // 7b. Preemption right after commit CAS on partially rejected push -> exact accepted/rejected/discarded, zero double-count
+        assert!(link::voice_tx_arm(891, 600, 0));
+        let fill = std::vec![0x33u8; 508];
+        assert_eq!(link::voice_tx_push(&fill), 508);
+        link::voice_tx_consumer_start();
+        assert_eq!(link::voice_tx_pop(), Some(0x33)); // 507 used -> 4 slots free in 511-usable ring
+        link::voice_tx_set_test_push_hook(Some(hook_after_commit_before_rej));
+        let _ = link::voice_tx_push(&[0x55u8; 10]); // 4 accepted, 6 rejected
+        link::voice_tx_set_test_push_hook(None);
+        assert_eq!(link::voice_tx_pop(), None, "ring must be empty after Radio finish_and_clear");
+        let p7b = snap();
+        assert_eq!(p7b[1], 891);
+        assert_eq!(p7b[4], 512, "accepted = 508 + 4");
+        assert_eq!(p7b[5], 6, "rejected = 6 folded exactly once by Radio");
+        assert_eq!(p7b[3], 518, "offered = accepted + rejected");
+        assert_eq!(p7b[6], 1, "consumed = 1");
+        assert_eq!(p7b[7], 0, "remaining = 0");
+        assert_eq!(p7b[8], 511, "discarded = 512 - 1");
+        assert_eq!(p7b[11], 5, "missed_ticks = 5");
+
+        // 7c. Intentional unarmed run + closing unarmed (4 -> 7 -> 3) preserves prior frozen snapshot
+        assert!(link::voice_tx_mark_pending_start());
+        link::voice_tx_consumer_start();
+        assert!(link::voice_tx_request_close(3));
+        assert!(link::voice_tx_is_closing());
+        link::voice_tx_finish_and_clear(9, 3);
+        assert!(!link::voice_tx_consuming());
+        let p7c = snap();
+        assert_eq!((p7c[1], p7c[4], p7c[5], p7c[11]), (891, 512, 6, 5), "unarmed closing must not alter frozen run 891");
     }
 }
 

@@ -27,18 +27,28 @@ use ferrite_core::freq::mhz;
 const VOICE_TX_CAP: usize = 512;
 const VOICE_TX_MASK: usize = VOICE_TX_CAP - 1;
 
-// --- B0_t Voice TX End-to-End Instrumentation Contract (zero-alloc, seqlock-coherent, bounded ISR work) ---
+// --- B0_t Voice TX End-to-End Instrumentation Contract (zero-alloc, seqlock-coherent, lock-free CAS commit) ---
 const FNV1A_INIT: u32 = 0x811C_9DC5;
 const FNV1A_PRIME: u32 = 0x0100_0193;
 pub const VOICE_DIAG_VER: u8 = 1;
 pub const VOICE_DIAG_BYTES: usize = 76;
 
+/// Packed `w_gen` bit layout (`AtomicU32`):
+/// - bits `0..20` (`W_MASK`): monotonic 20-bit write cursor (`0..=1,048,575` B = 174.7 s @ 6 kHz)
+/// - bit `20` (`PENDING_REJ_BIT`): producer committed `pending_rej` awaiting fold into `rejected`
+/// - bits `21..32` (`GEN_MASK`): 11-bit run/close generation bumped on arm and on Radio shutdown
+const W_MASK: u32 = 0x000F_FFFF;
+const PENDING_REJ_BIT: u32 = 0x0010_0000;
+const GEN_SHIFT: u32 = 21;
+const GEN_MASK: u32 = 0xFFE0_0000;
+
 /// Single-base-register layout for ring cursors and diagnostic counters (eliminates per-static literal pools
 /// in fast flash while keeping exact lock-free atomic semantics and zero heap/stack overhead).
 #[repr(C)]
 struct VoiceTxState {
-    w: AtomicU32,
+    w_gen: AtomicU32,
     r: AtomicU32,
+    pending_rej: AtomicU32,
     run_id: AtomicU32,
     expected_n: AtomicU32,
     run_w0: AtomicU32,
@@ -59,10 +69,12 @@ struct VoiceTxState {
     seq_gaps: AtomicU16,
     last_link_seq: AtomicU16,
     arm_flags: AtomicU8, // bit 0: open_ended
-    /// 0=idle, 1=armed(preload), 2=consuming(instrumented), 3=frozen, 4=unarmed_consuming
+    /// 0=idle, 1=armed(preload), 2=consuming(instrumented), 3=frozen, 4=unarmed_consuming,
+    /// 5=pending_start(handed to radio), 6=closing(instrumented), 7=closing(unarmed)
     state: AtomicU8,
     push_seen: AtomicBool,
     lz_faulted: AtomicBool,
+    pending_abort_reason: AtomicU8,
     // [0]=uart_fe, [1]=uart_ov, [2]=uart_line, [3]=uart_rx_drops, [4]=uart_lost_marks, [5]=cable_stalls,
     // [6]=crc_errs (plain+zip), [7]=lz_faults
     cur_errs: [AtomicU32; 8],
@@ -73,8 +85,9 @@ struct VoiceTxState {
 impl VoiceTxState {
     const fn new() -> Self {
         Self {
-            w: AtomicU32::new(0),
+            w_gen: AtomicU32::new(0),
             r: AtomicU32::new(0),
+            pending_rej: AtomicU32::new(0),
             run_id: AtomicU32::new(0),
             expected_n: AtomicU32::new(0),
             run_w0: AtomicU32::new(0),
@@ -97,6 +110,7 @@ impl VoiceTxState {
             state: AtomicU8::new(0),
             push_seen: AtomicBool::new(false),
             lz_faulted: AtomicBool::new(false),
+            pending_abort_reason: AtomicU8::new(0),
             cur_errs: [const { AtomicU32::new(0) }; 8],
             base_errs: [const { AtomicU32::new(0) }; 8],
             frozen_words: [const { AtomicU32::new(0) }; 19],
@@ -123,6 +137,12 @@ macro_rules! with_vt {
 std::thread_local! {
     static TEST_VOICE_TX_DATA: [AtomicU8; VOICE_TX_CAP] = const { [const { AtomicU8::new(0xFF) }; VOICE_TX_CAP] };
     static TEST_VT: VoiceTxState = const { VoiceTxState::new() };
+    static TEST_PUSH_HOOK: core::cell::Cell<Option<fn(u8)>> = const { core::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn voice_tx_set_test_push_hook(hook: Option<fn(u8)>) {
+    TEST_PUSH_HOOK.with(|h| h.set(hook));
 }
 
 #[cfg(test)]
@@ -172,13 +192,52 @@ fn voice_tx_note_plain_crc_err() {
     });
 }
 
+#[cfg(test)]
+pub(crate) fn voice_tx_test_reset() {
+    with_vt!(|vt, _d| {
+        vt.w_gen.store(0, Ordering::Release);
+        vt.r.store(0, Ordering::Release);
+        vt.pending_rej.store(0, Ordering::Relaxed);
+        vt.run_id.store(0, Ordering::Relaxed);
+        vt.expected_n.store(0, Ordering::Relaxed);
+        vt.run_w0.store(0, Ordering::Relaxed);
+        vt.rejected.store(0, Ordering::Relaxed);
+        vt.consumed.store(0, Ordering::Relaxed);
+        vt.discarded.store(0, Ordering::Relaxed);
+        vt.empty_clip.store(0, Ordering::Relaxed);
+        vt.empty_tail.store(0, Ordering::Relaxed);
+        vt.fnv32.store(FNV1A_INIT, Ordering::Relaxed);
+        vt.last_push_ms.store(0, Ordering::Relaxed);
+        vt.plain_crc.store(0, Ordering::Relaxed);
+        vt.zip_crc.store(0, Ordering::Relaxed);
+        vt.frozen_seq.store(0, Ordering::Release);
+        vt.min_wm.store(u16::MAX, Ordering::Relaxed);
+        vt.max_wm.store(0, Ordering::Relaxed);
+        vt.max_gap_ms.store(0, Ordering::Relaxed);
+        vt.seq_gaps.store(0, Ordering::Relaxed);
+        vt.last_link_seq.store(0xFFFF, Ordering::Relaxed);
+        vt.arm_flags.store(0, Ordering::Relaxed);
+        vt.state.store(0, Ordering::Release);
+        vt.push_seen.store(false, Ordering::Relaxed);
+        vt.lz_faulted.store(false, Ordering::Relaxed);
+        vt.pending_abort_reason.store(0, Ordering::Relaxed);
+        for i in 0..8 {
+            vt.cur_errs[i].store(0, Ordering::Relaxed);
+            vt.base_errs[i].store(0, Ordering::Relaxed);
+        }
+        for i in 0..19 {
+            vt.frozen_words[i].store(0, Ordering::Relaxed);
+        }
+    });
+}
+
 /// Record every valid cable Link request's `seq` while a run is armed or consuming so interleaved control
 /// frames (`key-up`, `status`, `preload`, `push`) advance smoothly without false gaps, while genuinely
 /// missing or duplicate frames increment `seq_gaps`. Supports both 0..=255 and 1..=255 wrap rules.
 fn voice_tx_note_link_seq(seq: u8) {
     with_vt!(|vt, _d| {
         let st = vt.state.load(Ordering::Acquire);
-        if st != 1 && st != 2 {
+        if !matches!(st, 1 | 2 | 5) {
             return;
         }
         let prev = vt.last_link_seq.swap(seq as u16, Ordering::Relaxed);
@@ -194,20 +253,22 @@ fn voice_tx_note_link_seq(seq: u8) {
 }
 
 /// Arm a new voice TX run BEFORE preload. Succeeds ONLY from idle/frozen state (`0` or `3`); rejects
-/// overlapping arm while already armed (`1`) or actively consuming (`2` / `4`) without disturbing samples,
-/// counters, or the active run ID. Preserves any prior frozen snapshot until the new run freezes.
+/// overlapping arm while armed (`1`), consuming (`2`/`4`), pending start (`5`), or closing (`6`) without
+/// disturbing samples, counters, or the active run ID. Preserves any prior frozen snapshot until freeze.
 pub fn voice_tx_arm(run_id: u32, expected_n: u32, flags: u8) -> bool {
     with_vt!(|vt, _d| {
         let st = vt.state.load(Ordering::Acquire);
-        if st == 1 || st == 2 || st == 4 {
+        if st != 0 && st != 3 {
             return false;
         }
-        let w = vt.w.load(Ordering::Acquire);
-        vt.r.store(w, Ordering::Release);
+        let next_gen = ((vt.w_gen.load(Ordering::Acquire) >> GEN_SHIFT).wrapping_add(1)) & 0x7FF;
+        vt.w_gen.store(next_gen << GEN_SHIFT, Ordering::Release);
+        vt.r.store(0, Ordering::Release);
+        vt.pending_rej.store(0, Ordering::Relaxed);
         vt.run_id.store(run_id, Ordering::Relaxed);
         vt.expected_n.store(expected_n, Ordering::Relaxed);
         vt.arm_flags.store(flags & 1, Ordering::Relaxed);
-        vt.run_w0.store(w, Ordering::Relaxed);
+        vt.run_w0.store(0, Ordering::Relaxed);
         vt.rejected.store(0, Ordering::Relaxed);
         vt.consumed.store(0, Ordering::Relaxed);
         vt.discarded.store(0, Ordering::Relaxed);
@@ -221,6 +282,7 @@ pub fn voice_tx_arm(run_id: u32, expected_n: u32, flags: u8) -> bool {
         vt.push_seen.store(false, Ordering::Relaxed);
         vt.seq_gaps.store(0, Ordering::Relaxed);
         vt.last_link_seq.store(0xFFFF, Ordering::Relaxed);
+        vt.pending_abort_reason.store(0, Ordering::Relaxed);
         for i in 0..8 {
             vt.base_errs[i].store(vt.cur_errs[i].load(Ordering::Relaxed), Ordering::Relaxed);
         }
@@ -229,8 +291,8 @@ pub fn voice_tx_arm(run_id: u32, expected_n: u32, flags: u8) -> bool {
     })
 }
 
-/// Explicitly cancel an armed run (`VT.state == 1`) that failed to key up. Clears preloaded bytes,
-/// freezes an aborted snapshot (`abort_reason = 4`), and returns to frozen idle. Rejects if consuming.
+/// Explicitly cancel an armed run (`state == 1`, before any start was handed to Radio). Clears preloaded bytes,
+/// freezes an aborted snapshot (`abort_reason = 4`), and returns to frozen idle. Rejects if active/pending/closing.
 pub fn voice_tx_cancel_arm() -> bool {
     if !voice_tx_armed_idle() {
         return false;
@@ -239,8 +301,51 @@ pub fn voice_tx_cancel_arm() -> bool {
     true
 }
 
+/// Mark an armed run as handed off to Radio (`1 -> 5`) when `[9, 6, ...]` USB voice start is accepted.
+/// Rejects overlapping starts while already consuming (`2`/`4`), pending (`5`), or closing (`6`).
+/// Permits intentional unarmed starts from idle/frozen (`0`/`3`).
+pub fn voice_tx_mark_pending_start() -> bool {
+    with_vt!(|vt, _d| {
+        match vt.state.load(Ordering::Acquire) {
+            0 | 3 => true,
+            1 => {
+                vt.state.store(5, Ordering::Release);
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Request Radio-owned shutdown for an active (`2`/`4`), pending-start (`5`), or already-closing (`6`/`7`) run.
+/// Returns `true` if Radio owns finalization (caller MUST NOT finalize locally); returns `false` if no
+/// Radio-owned run is live (`0`/`1`/`3`).
+pub fn voice_tx_request_close(reason: u8) -> bool {
+    with_vt!(|vt, _d| {
+        match vt.state.load(Ordering::Acquire) {
+            2 | 5 => {
+                vt.pending_abort_reason.store(reason, Ordering::Relaxed);
+                vt.state.store(6, Ordering::Release);
+                true
+            }
+            4 => {
+                vt.state.store(7, Ordering::Release);
+                true
+            }
+            6 => {
+                if vt.pending_abort_reason.load(Ordering::Relaxed) == 0 {
+                    vt.pending_abort_reason.store(reason, Ordering::Relaxed);
+                }
+                true
+            }
+            7 => true,
+            _ => false,
+        }
+    })
+}
+
 /// Called by Radio task when `AUX_POLAR_MIC` USB voice consumer starts its 6 kHz schedule.
-/// If no run was armed (`VT.state != 1`), enters uninstrumented mode (`VT.state = 4`) so any prior
+/// If no run was armed/pending (`state != 1 && state != 5`), enters uninstrumented mode (`4`) so any prior
 /// frozen run snapshot and run ID remain completely untouched.
 pub fn voice_tx_consumer_start() {
     voice_tx_consumer_start_at(None);
@@ -248,13 +353,17 @@ pub fn voice_tx_consumer_start() {
 
 pub fn voice_tx_consumer_start_at(now_ms: Option<u32>) {
     with_vt!(|vt, _d| {
-        if vt.state.load(Ordering::Acquire) != 1 {
+        let st = vt.state.load(Ordering::Acquire);
+        if st >= 6 {
+            return; // already closing: do not activate
+        }
+        if st != 1 && st != 5 {
             vt.state.store(4, Ordering::Release);
             return;
         }
-        let w = vt.w.load(Ordering::Acquire);
-        let r = vt.r.load(Ordering::Relaxed);
-        let used = w.wrapping_sub(r).min(VOICE_TX_MASK as u32) as u16;
+        let w = vt.w_gen.load(Ordering::Acquire) & W_MASK;
+        let r = vt.r.load(Ordering::Relaxed) & W_MASK;
+        let used = (w.wrapping_sub(r) & W_MASK).min(VOICE_TX_MASK as u32) as u16;
         vt.min_wm.store(used, Ordering::Relaxed);
         if used > vt.max_wm.load(Ordering::Relaxed) {
             vt.max_wm.store(used, Ordering::Relaxed);
@@ -267,35 +376,48 @@ pub fn voice_tx_consumer_start_at(now_ms: Option<u32>) {
     });
 }
 
-/// Whether a run is armed in preload (`state == 1`) and the Radio consumer has not started yet.
+/// Whether a run is armed in preload (`state == 1`) and no start has been handed to Radio yet.
 pub fn voice_tx_armed_idle() -> bool {
     with_vt!(|vt, _d| { vt.state.load(Ordering::Acquire) == 1 })
 }
 
-/// Whether the Radio consumer is currently actively draining USB voice samples (`2` or `4`).
+/// Whether Radio owns a live, pending-start, or closing USB voice run (`2`, `4`, `5`, `6`, or `7`).
+#[inline(always)]
 pub fn voice_tx_consuming() -> bool {
-    with_vt!(|vt, _d| { matches!(vt.state.load(Ordering::Acquire), 2 | 4) })
+    with_vt!(|vt, _d| {
+        let st = vt.state.load(Ordering::Acquire);
+        st >= 2 && st != 3
+    })
+}
+
+/// Whether a run is pending Radio start (`state == 5`).
+#[inline(always)]
+pub fn voice_tx_is_pending_start() -> bool {
+    with_vt!(|vt, _d| { vt.state.load(Ordering::Acquire) == 5 })
+}
+
+/// Whether a run is currently closing (`state >= 6`) awaiting Radio task acknowledgment.
+pub fn voice_tx_is_closing() -> bool {
+    with_vt!(|vt, _d| { vt.state.load(Ordering::Acquire) >= 6 })
 }
 
 /// Clear any buffered USB Polar voice samples.
 /// - Uses atomic `vt.r.swap(w)` so concurrent preemption by the higher-priority Radio consumer
 ///   can never double-count or lose a sample between `consumed` and `discarded`.
-/// - During armed/consuming states (`1`/`2`): records cleared bytes in `vt.discarded` so `accepted ==
-///   consumed + remaining + discarded` holds identically even if clear runs before freeze.
-/// - After freeze (`3`): atomically moves `cleared` from `remaining` into `discarded` under the seqlock
-///   without erasing the frozen snapshot.
+/// - During armed/consuming/pending/closing (`1`/`2`/`5`/`6`): records cleared bytes in `vt.discarded`.
+/// - After freeze (`3`): atomically moves `cleared` from `remaining` into `discarded` under the seqlock.
 /// - During unarmed state (`4`): clears the ring without touching any prior frozen snapshot.
 #[inline(always)]
 pub fn voice_tx_clear() {
     with_vt!(|vt, _d| {
         let st = vt.state.load(Ordering::Acquire);
-        let w = vt.w.load(Ordering::Acquire);
-        let r = vt.r.swap(w, Ordering::AcqRel);
-        let cleared = w.wrapping_sub(r);
+        let w = vt.w_gen.load(Ordering::Acquire) & W_MASK;
+        let r = vt.r.swap(w, Ordering::AcqRel) & W_MASK;
+        let cleared = w.wrapping_sub(r) & W_MASK;
         if cleared == 0 {
             return;
         }
-        if st == 1 || st == 2 {
+        if matches!(st, 1 | 2 | 5 | 6) {
             vt.discarded.fetch_add(cleared, Ordering::Relaxed);
         } else if st == 3 {
             let s = vt.frozen_seq.load(Ordering::Relaxed);
@@ -312,6 +434,9 @@ pub fn voice_tx_clear() {
 }
 
 /// Push 6 kHz µ-law voice bytes from USB link into the TX ring buffer; returns queued byte count.
+/// Copies sample bytes outside any critical section, then commits `(w, pending_rej)` atomically via
+/// a generation-checked CAS on `w_gen` so a concurrent Radio shutdown can never leave stale bytes
+/// behind or split `accepted`/`rejected` accounting.
 #[inline(never)]
 pub fn voice_tx_push(src: &[u8]) -> u16 {
     voice_tx_push_meta(src, None)
@@ -320,27 +445,51 @@ pub fn voice_tx_push(src: &[u8]) -> u16 {
 #[inline(never)]
 pub fn voice_tx_push_meta(src: &[u8], now_ms: Option<u32>) -> u16 {
     with_vt!(|vt, data| {
-        let mut w = vt.w.load(Ordering::Relaxed);
-        let r = vt.r.load(Ordering::Acquire);
-        let mut used = w.wrapping_sub(r) as usize;
+        let wg0 = vt.w_gen.load(Ordering::Acquire);
+        let st = vt.state.load(Ordering::Acquire);
+        if st >= 6 {
+            return 0; // run is closing: refuse late samples explicitly
+        }
+        let w0 = wg0 & W_MASK;
+        let r = vt.r.load(Ordering::Acquire) & W_MASK;
+        let mut used = (w0.wrapping_sub(r) & W_MASK) as usize;
+        let mut w = w0;
         let mut acc = 0u32;
         for &b in src {
             if used + 1 >= VOICE_TX_CAP {
                 break;
             }
             data[(w as usize) & VOICE_TX_MASK].store(b, Ordering::Relaxed);
-            w = w.wrapping_add(1);
+            w = w.wrapping_add(1) & W_MASK;
             used += 1;
             acc += 1;
         }
-        let st = vt.state.load(Ordering::Acquire);
         let rej = (src.len() as u32) - acc;
-        // Publish ring write cursor W in a single Release store (commits both data and `accepted = W - W0`).
-        vt.w.store(w, Ordering::Release);
-        if st == 1 || st == 2 {
-            if rej > 0 {
+        if rej > 0 {
+            vt.pending_rej.store(rej, Ordering::Relaxed);
+        }
+        // Single atomic generation-checked commit boundary for both write cursor W and `pending_rej`.
+        // If Radio finalized the run while we copied, `w_gen`'s generation changed so this CAS fails
+        // cleanly, leaving the ring empty and zero stale samples visible.
+        #[cfg(test)]
+        TEST_PUSH_HOOK.with(|h| if let Some(f) = h.get() { f(1); });
+        let wg_new = (wg0 & GEN_MASK) | if rej > 0 { PENDING_REJ_BIT } else { 0 } | w;
+        if vt.w_gen.compare_exchange(wg0, wg_new, Ordering::AcqRel, Ordering::Acquire).is_err() {
+            return 0;
+        }
+        #[cfg(test)]
+        TEST_PUSH_HOOK.with(|h| if let Some(f) = h.get() { f(2); });
+        if rej > 0 {
+            // Fold `pending_rej` into `rejected` ONLY if Radio has not already closed this generation
+            // (if Radio closed between the two CASes, Radio folded `pending_rej` itself and bumped gen).
+            let wg_clean = wg_new & !PENDING_REJ_BIT;
+            if vt.w_gen.compare_exchange(wg_new, wg_clean, Ordering::AcqRel, Ordering::Acquire).is_ok()
+                && matches!(st, 1 | 2 | 5)
+            {
                 vt.rejected.fetch_add(rej, Ordering::Relaxed);
             }
+        }
+        if matches!(st, 1 | 2 | 5) {
             let u16_used = used as u16;
             if u16_used > vt.max_wm.load(Ordering::Relaxed) {
                 vt.max_wm.store(u16_used, Ordering::Relaxed);
@@ -355,7 +504,6 @@ pub fn voice_tx_push_meta(src: &[u8], now_ms: Option<u32>) -> u16 {
                     }
                     vt.last_push_ms.store(t, Ordering::Relaxed);
                 } else {
-                    // Preload timestamp anchors the initial service interval if radio does not pass a clock
                     vt.last_push_ms.store(t, Ordering::Relaxed);
                     vt.push_seen.store(true, Ordering::Relaxed);
                 }
@@ -369,11 +517,12 @@ pub fn voice_tx_push_meta(src: &[u8], now_ms: Option<u32>) -> u16 {
 #[inline]
 pub fn voice_tx_pop() -> Option<u8> {
     with_vt!(|vt, data| {
-        let r = vt.r.load(Ordering::Relaxed);
-        let w = vt.w.load(Ordering::Acquire);
+        let r = vt.r.load(Ordering::Relaxed) & W_MASK;
+        let w = vt.w_gen.load(Ordering::Acquire) & W_MASK;
         let st = vt.state.load(Ordering::Relaxed);
+        let active = st == 2 || st == 6;
         if r == w {
-            if st == 2 {
+            if active {
                 let open = (vt.arm_flags.load(Ordering::Relaxed) & 1) != 0;
                 let exp = vt.expected_n.load(Ordering::Relaxed);
                 let cons = vt.consumed.load(Ordering::Relaxed);
@@ -387,15 +536,14 @@ pub fn voice_tx_pop() -> Option<u8> {
             return None;
         }
         let b = data[(r as usize) & VOICE_TX_MASK].load(Ordering::Relaxed);
-        let next_r = r.wrapping_add(1);
+        let next_r = r.wrapping_add(1) & W_MASK;
         vt.r.store(next_r, Ordering::Release);
-        if st == 2 {
+        if active {
             let open = (vt.arm_flags.load(Ordering::Relaxed) & 1) != 0;
             let exp = vt.expected_n.load(Ordering::Relaxed);
-            let accepted = w.wrapping_sub(vt.run_w0.load(Ordering::Relaxed));
-            // Track active low watermark only while source bytes are still arriving (not during final drain to 0)
+            let accepted = w.wrapping_sub(vt.run_w0.load(Ordering::Relaxed)) & W_MASK;
             if open || exp == 0 || accepted < exp {
-                let rem = w.wrapping_sub(next_r).min(VOICE_TX_MASK as u32) as u16;
+                let rem = (w.wrapping_sub(next_r) & W_MASK).min(VOICE_TX_MASK as u32) as u16;
                 if rem < vt.min_wm.load(Ordering::Relaxed) {
                     vt.min_wm.store(rem, Ordering::Relaxed);
                 }
@@ -409,14 +557,16 @@ pub fn voice_tx_pop() -> Option<u8> {
 }
 
 /// Freeze the completed/aborted run snapshot immediately after `TMR5` stops (before `BkRun` is discarded).
-/// `abort_reason`: 1=host_abort, 2=max_ms_timeout, 3=other_halt, 4=arm_cancelled.
-/// Preserves genuine timeout (`2`) and halt/cancel (`3`/`4`) independently of content completion.
+/// `abort_reason`: 1=host_abort, 2=max_ms_timeout, 3=other_halt, 4=arm_cancelled, 5=queue_full.
+/// Preserves genuine timeout (`2`) and halt/cancel/queue-full (`3`/`4`/`5`) independently of completion.
 pub fn voice_tx_consumer_freeze(missed_ticks: u32, abort_reason: u8) {
     voice_tx_consumer_freeze_inner(missed_ticks, abort_reason, false);
 }
 
 /// Single-owner shutdown finalizer used by both Radio `afsk_bk_halt_mode` and host tests:
-/// atomically clears residual buffered bytes into `discarded` and publishes one coherent seqlock snapshot.
+/// atomically bumps `w_gen` generation (closing the commit boundary against any late UI push),
+/// folds any uncommitted `pending_rej`, clears residual ring bytes into `discarded`, and publishes
+/// one coherent seqlock snapshot.
 #[inline(always)]
 pub fn voice_tx_finish_and_clear(missed_ticks: u32, abort_reason: u8) {
     voice_tx_consumer_freeze_inner(missed_ticks, abort_reason, true);
@@ -426,53 +576,62 @@ pub fn voice_tx_finish_and_clear(missed_ticks: u32, abort_reason: u8) {
 fn voice_tx_consumer_freeze_inner(missed_ticks: u32, abort_reason: u8, clear_ring: bool) {
     with_vt!(|vt, _d| {
         let st = vt.state.load(Ordering::Acquire);
-        if st == 4 {
+        if st == 0 || st == 3 {
             if clear_ring {
-                let w = vt.w.load(Ordering::Acquire);
+                let w = vt.w_gen.load(Ordering::Acquire) & W_MASK;
                 vt.r.swap(w, Ordering::AcqRel);
             }
-            vt.state.store(if vt.frozen_seq.load(Ordering::Acquire) >= 2 { 3 } else { 0 }, Ordering::Release);
             return;
         }
-        if st != 1 && st != 2 {
-            if clear_ring {
-                voice_tx_clear();
-            }
-            return;
-        }
-        let w = vt.w.load(Ordering::Acquire);
+        // Close the run generation atomically against any concurrent producer commit.
+        // Adding `1 << GEN_SHIFT` wraps cleanly inside bits 21..32 without touching bits 0..20.
+        let wg = vt.w_gen.fetch_add(1 << GEN_SHIFT, Ordering::AcqRel);
+        let w = wg & W_MASK;
         let r = if clear_ring {
             vt.r.swap(w, Ordering::AcqRel);
             w
         } else {
-            vt.r.load(Ordering::Acquire)
+            vt.r.load(Ordering::Acquire) & W_MASK
         };
-        let accepted = w.wrapping_sub(vt.run_w0.load(Ordering::Relaxed));
-        let rejected = vt.rejected.load(Ordering::Relaxed);
-        let rem = w.wrapping_sub(r);
+        if st == 4 || st == 7 {
+            vt.state.store(if vt.frozen_seq.load(Ordering::Acquire) >= 2 { 3 } else { 0 }, Ordering::Release);
+            return;
+        }
+        let extra_rej = if (wg & PENDING_REJ_BIT) != 0 {
+            vt.pending_rej.load(Ordering::Relaxed)
+        } else {
+            0
+        };
+        let accepted = w.wrapping_sub(vt.run_w0.load(Ordering::Relaxed)) & W_MASK;
+        let rejected = vt.rejected.load(Ordering::Relaxed).wrapping_add(extra_rej);
+        let rem = w.wrapping_sub(r) & W_MASK;
         let consumed = vt.consumed.load(Ordering::Relaxed);
         let discarded = accepted.saturating_sub(consumed).saturating_sub(rem);
         let expected = vt.expected_n.load(Ordering::Relaxed);
         let open = (vt.arm_flags.load(Ordering::Relaxed) & 1) != 0;
         let truncated = !open && expected > 0 && consumed < expected;
         let clean_done = !open && expected > 0 && consumed == expected && rem == 0 && discarded == 0;
-        let reason = if abort_reason == 1 && clean_done { 0 } else { abort_reason };
+        let eff_abort = if abort_reason == 1 {
+            let pend = vt.pending_abort_reason.load(Ordering::Relaxed);
+            if pend != 0 { pend } else { 1 }
+        } else {
+            abort_reason
+        };
+        let reason = if eff_abort == 1 && clean_done { 0 } else { eff_abort };
 
         let s = vt.frozen_seq.load(Ordering::Relaxed);
         let odd = (s.wrapping_add(1)) | 1;
         vt.frozen_seq.store(odd, Ordering::Release);
 
-        let mut drop_or_mark = false;
         let mut i = 0usize;
         while i < 4 {
             let d0 = vt.cur_errs[i * 2].load(Ordering::Relaxed).wrapping_sub(vt.base_errs[i * 2].load(Ordering::Relaxed)).min(0xFFFF);
             let d1 = vt.cur_errs[i * 2 + 1].load(Ordering::Relaxed).wrapping_sub(vt.base_errs[i * 2 + 1].load(Ordering::Relaxed)).min(0xFFFF);
-            if (i == 1 && d1 > 0) || (i == 2 && d0 > 0) {
-                drop_or_mark = true;
-            }
             vt.frozen_words[15 + i].store(d0 | (d1 << 16), Ordering::Relaxed);
             i += 1;
         }
+        let drop_or_mark = (vt.frozen_words[16].load(Ordering::Relaxed) >> 16) != 0
+            || (vt.frozen_words[17].load(Ordering::Relaxed) & 0xFFFF) != 0;
         let mut flags: u8 = 1;
         if truncated { flags |= 1 << 1; }
         if open { flags |= 1 << 2; }
@@ -498,6 +657,7 @@ fn voice_tx_consumer_freeze_inner(missed_ticks: u32, abort_reason: u8, clear_rin
         vt.frozen_words[14].store((vt.max_gap_ms.load(Ordering::Relaxed) as u32) | ((vt.seq_gaps.load(Ordering::Relaxed) as u32) << 16), Ordering::Relaxed);
 
         vt.frozen_seq.store(odd.wrapping_add(1), Ordering::Release);
+        vt.pending_abort_reason.store(0, Ordering::Relaxed);
         vt.state.store(3, Ordering::Release);
     });
 }
@@ -537,13 +697,13 @@ pub fn voice_tx_diag_read(dst: &mut [u8; VOICE_DIAG_BYTES]) {
 use ferrite_core::link::{self as wire, msg, what, Ptt, Status, MAX_BODY, MAX_PAYLOAD, MAX_WIRE, PROTOCOL};
 
 /// Non-mutating zero-buffer wire validation in `ferrite-app` (placed in `.slow_text`, 0 B fast flash):
-/// returns `Err(FrameError)` if COBS decode, body length, or CRC-16 fails so `Session::poll` can retire
-/// damaged frames immediately even under TX-43 zero reply room or busy store.
-fn check_wire(wire: &[u8]) -> Result<(u8, u8), wire::FrameError> {
+/// returns `Ok((ty, seq, first_payload_byte))` or `Err(FrameError)` if COBS decode, body length, or CRC-16 fails.
+fn check_wire(wire: &[u8]) -> Result<(u8, u8, Option<u8>), wire::FrameError> {
     let mut i = 0usize;
     let mut out_n = 0usize;
     let mut ty = 0u8;
     let mut seq = 0u8;
+    let mut p0 = 0u8;
     let mut crc = 0xFFFFu16;
     let mut tail = [0u8; 2];
     let mut push_byte = |b: u8| {
@@ -551,6 +711,8 @@ fn check_wire(wire: &[u8]) -> Result<(u8, u8), wire::FrameError> {
             ty = b;
         } else if out_n == 1 {
             seq = b;
+        } else if out_n == 2 {
+            p0 = b;
         }
         if out_n >= 2 {
             let d = tail[0];
@@ -589,7 +751,7 @@ fn check_wire(wire: &[u8]) -> Result<(u8, u8), wire::FrameError> {
     if crc != want {
         return Err(echo);
     }
-    Ok((ty, seq))
+    Ok((ty, seq, (out_n > 4).then_some(p0)))
 }
 use crate::remote::RemoteEnd;
 use crate::term::cmd::{self, Done, DumpPos, Line, List};
@@ -926,12 +1088,12 @@ impl Session {
     }
 
     #[inline(never)]
-    fn set_aux_dig_abort(&mut self) {
+    fn set_aux_dig_abort_reason(&mut self, reason: u8) {
         self.aux_dig_req = Some(AuxDigReq {
             freq_hz: 0,
             mode: 0,
             power_flea: 0,
-            m0: 0,
+            m0: reason,
             param: 0,
             text_len: 0,
             text: [0; 32],
@@ -1027,21 +1189,35 @@ impl Session {
         // Always retire damaged wire frames immediately (even under TX-43 zero reply room or busy store) so a
         // corrupted frame can never block a following unkey/stop command. Emit bounded BadFrame reply only if
         // reply room allows; never double-count CRC errors already counted by `Zip` on compressed sessions.
+        // Narrow reply-space exception: while keyed under TX-43 (`out.room() < MAX_WIRE`), only deliberate
+        // keyed traffic/stop controls (`KEY`, `PHASED_IQ`, `HELLO`, read-only `UI [2]`) execute without reply
+        // room or store wait. Any other request (e.g. `AUDIO [1]`, `WRITE`, `DELETE`) is explicitly rejected
+        // with `Status::Busy` without mutating state so it neither mutates silently nor hides a stop behind it.
         if self.many.is_none() {
             let n = self.rn as usize;
-            if let Err(e) = check_wire(&self.rx[..n]) {
-                if !self.lz && self.by == crate::remote::BY_CABLE {
-                    voice_tx_note_plain_crc_err();
+            match check_wire(&self.rx[..n]) {
+                Err(e) => {
+                    if !self.lz && self.by == crate::remote::BY_CABLE {
+                        voice_tx_note_plain_crc_err();
+                    }
+                    let ans = [Status::BadFrame as u8];
+                    self.send(e.ty, e.seq, &ans, out);
+                    return;
                 }
-                let ans = [Status::BadFrame as u8];
-                self.send(e.ty, e.seq, &ans, out);
-                return;
+                Ok((ty, seq, p0)) => {
+                    let immediate = matches!(ty, msg::KEY | msg::PHASED_IQ)
+                        || (live.tx.keyed && (ty == msg::HELLO || (ty == msg::UI && p0 == Some(2))));
+                    if live.tx.keyed && out.room() < MAX_WIRE && !immediate {
+                        let ans = [Status::Busy as u8];
+                        self.send(ty, seq, &ans, out);
+                        return;
+                    }
+                    if !immediate && (out.room() < MAX_WIRE || waits) {
+                        return;
+                    }
+                }
             }
-        }
-        // While keyed under TX-43, UART4 TX is held so `out.room()` cannot increase until unkey: do not let a
-        // queued read/status request deadlock a subsequent unkey `[9, 0]` behind `out.room() < MAX_WIRE`.
-        let block_out = out.room() < MAX_WIRE && !(live.tx.keyed && !many && self.many.is_none());
-        if !key && (block_out || waits) {
+        } else if !key && (out.room() < MAX_WIRE || waits) {
             return;
         }
         if self.many.is_some() {
@@ -1229,9 +1405,15 @@ impl Session {
                 app.remote_session_closed(self.by, now, st);
                 self.unsubscribe(); // LINK-46
                 self.phased = Some((false, 0, 0));
-                if self.by == crate::remote::BY_CABLE && (voice_tx_armed_idle() || voice_tx_consuming()) {
-                    self.set_aux_dig_abort();
-                    voice_tx_finish_and_clear(0, 3);
+                if self.by == crate::remote::BY_CABLE {
+                    if voice_tx_request_close(3) {
+                        // Active/pending/closing run: request durable Radio abort and retain ownership
+                        // until Radio stops TMR5 and captures real missed ticks & hardware counters!
+                        self.set_aux_dig_abort_reason(3);
+                    } else if voice_tx_armed_idle() {
+                        // Never-started preload (no [9,6] ever issued): safe to cancel locally.
+                        voice_tx_finish_and_clear(0, 3);
+                    }
                 }
                 self.hello(app, st, dev, p, &mut o)
             }
@@ -1736,8 +1918,8 @@ impl Session {
                 }
             }
             [9, 0] => {
-                self.set_aux_dig_abort();
-                if self.by == crate::remote::BY_CABLE && voice_tx_armed_idle() {
+                self.set_aux_dig_abort_reason(1);
+                if self.by == crate::remote::BY_CABLE && !voice_tx_request_close(1) && voice_tx_armed_idle() {
                     voice_tx_finish_and_clear(0, 1);
                 }
                 Status::Ok
@@ -1745,10 +1927,13 @@ impl Session {
             [9, mode, pf, f0, f1, f2, f3, m0, p0, p1, rest @ ..] => {
                 let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
                 let flea = (*pf & 0x80) != 0;
+                let is_usb_voice = *mode == 6 && rest.get(4).is_some_and(|&fl| (fl & 0x40) != 0);
                 if !flea && self.by != crate::remote::BY_CABLE && !self.trusted {
                     Status::Refused
                 } else if *mode > 10 || !(18_000_000..=520_000_000).contains(&freq_hz) {
                     Status::BadArg
+                } else if is_usb_voice && self.by == crate::remote::BY_CABLE && !voice_tx_mark_pending_start() {
+                    Status::Busy
                 } else {
                     self.set_aux_dig(freq_hz, *mode, *pf, *m0, u16::from_le_bytes([*p0, *p1]), rest);
                     Status::Ok

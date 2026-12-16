@@ -86,7 +86,24 @@ static SCHED: Mutex<RefCell<Option<(SchedKind, u16)>>> = Mutex::new(RefCell::new
 /// Tone/gain steps made by the timer so far.
 static CHANGES: AtomicU32 = AtomicU32::new(0);
 /// A step was made: the Radio task's wake.
-pub(super) static EDGE: Signal<M, ()> = Signal::new();
+pub(crate) static EDGE: Signal<M, ()> = Signal::new();
+
+/// Single fast-flash finalizer for USB Polar voice TX: captures live UART/stall hardware counters
+/// right after TMR5 stops, then freezes & clears the diagnostic record in one shared call site.
+#[inline(never)]
+pub(super) fn finalize_voice_tx(missed_ticks: u32, abort_reason: u8) {
+    let (fe, ov) = crate::hal::uart::errors(crate::report::UART_CPS);
+    let ust = crate::hal::uart::stats(crate::report::UART_CPS);
+    ferrite_app::link::voice_tx_update_hw_diag(
+        fe,
+        ov,
+        ust.line_errors,
+        ust.dropped,
+        crate::hal::uart::lost_marks(crate::report::UART_CPS),
+        crate::chan::CABLE_STALLS.load(Relaxed),
+    );
+    ferrite_app::link::voice_tx_finish_and_clear(missed_ticks, abort_reason);
+}
 
 /// TMR5's interrupt: the step counted, the next one armed, the Radio task woken.
 pub fn on_interrupt() {
@@ -156,26 +173,24 @@ pub(super) struct BkRun {
 }
 
 impl Radio {
+    #[inline(never)]
+    fn bk_sched_start(&mut self, chip: u8, per_step: u32, mode: RunMode) {
+        CHANGES.store(0, Relaxed);
+        EDGE.reset();
+        let t0 = crate::hal::edge::start(PRIO);
+        let mut sk = SchedKind::Rad950 { step: 0, per_step };
+        let first = t0.wrapping_add(sk.next_ticks() as u16);
+        critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = Some((sk, t0)));
+        crate::hal::edge::arm(first);
+        self.tx.bk = Some(BkRun { chip, sent: 0, missed: 0, writes: 1, mode });
+    }
+
     /// Start a live 110-symbol RAD950 burst on chip `n` via direct BK4829 PLL stepping (`REG_38/39` + `REG_30`
     /// VCO toggle), timed by TMR5 at 80 ms/symbol (`64 * 1.25 ms`).
     pub(super) fn rad950_live_start(&mut self, n: u8, tones: [u8; ferrite_core::rad950::urad950::N_SYMBOLS]) {
         let narrow = self.tx.narrow;
         let saved = radio_chip::rad950_bk_prime(&mut self.chip(n), 0, 0, narrow);
-        CHANGES.store(0, Relaxed);
-        EDGE.reset();
-        let t0 = crate::hal::edge::start(PRIO);
-        let per_step = crate::hal::edge::TICK_HZ / RAD950_STEP_HZ; // exact 1,500 ticks (1.25 ms)
-        let mut sk = SchedKind::Rad950 { step: 0, per_step };
-        let first = t0.wrapping_add(sk.next_ticks() as u16);
-        critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = Some((sk, t0)));
-        crate::hal::edge::arm(first);
-        self.tx.bk = Some(BkRun {
-            chip: n,
-            sent: 0,
-            missed: 0,
-            writes: 1,
-            mode: RunMode::Rad950Live { tones, last_step: 0, saved },
-        });
+        self.bk_sched_start(n, crate::hal::edge::TICK_HZ / RAD950_STEP_HZ, RunMode::Rad950Live { tones, last_step: 0, saved });
         log(b"rad950 tx start", 0);
     }
 
@@ -188,21 +203,7 @@ impl Radio {
         m0: u8,
         saved: Ft8Saved,
     ) {
-        CHANGES.store(0, Relaxed);
-        EDGE.reset();
-        let t0 = crate::hal::edge::start(PRIO);
-        let per_step = crate::hal::edge::TICK_HZ / FT8_STEP_HZ; // exact 2,400 ticks (2.000 ms)
-        let mut sk = SchedKind::Rad950 { step: 0, per_step };
-        let first = t0.wrapping_add(sk.next_ticks() as u16);
-        critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = Some((sk, t0)));
-        crate::hal::edge::arm(first);
-        self.tx.bk = Some(BkRun {
-            chip: n,
-            sent: 0,
-            missed: 0,
-            writes: 1,
-            mode: RunMode::Ft8Live { tones, m0, last_m: m0, saved },
-        });
+        self.bk_sched_start(n, crate::hal::edge::TICK_HZ / FT8_STEP_HZ, RunMode::Ft8Live { tones, m0, last_m: m0, saved });
         log(b"ft8 tx start", 0);
     }
 
@@ -214,20 +215,7 @@ impl Radio {
         m0: u8,
         saved: Ft8Saved,
     ) {
-        CHANGES.store(0, Relaxed);
-        EDGE.reset();
-        let t0 = crate::hal::edge::start(PRIO);
-        let mut sk = SchedKind::Rad950 { step: 0, per_step: WSPR_STEP_TICKS };
-        let first = t0.wrapping_add(sk.next_ticks() as u16);
-        critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = Some((sk, t0)));
-        crate::hal::edge::arm(first);
-        self.tx.bk = Some(BkRun {
-            chip: n,
-            sent: 0,
-            missed: 0,
-            writes: 1,
-            mode: RunMode::WsprLive { tones, m0, last_m: m0, saved },
-        });
+        self.bk_sched_start(n, WSPR_STEP_TICKS, RunMode::WsprLive { tones, m0, last_m: m0, saved });
         log(b"wspr tx start", 0);
     }
 
@@ -276,19 +264,10 @@ impl Radio {
             }
         }
         radio_chip::ft8_bk_set_m_exp(&mut self.chip(n), exp, m0);
-        CHANGES.store(0, Relaxed);
-        EDGE.reset();
-        let t0 = crate::hal::edge::start(PRIO);
-        let mut sk = SchedKind::Rad950 { step: 0, per_step };
-        let first = t0.wrapping_add(sk.next_ticks() as u16);
-        critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = Some((sk, t0)));
-        crate::hal::edge::arm(first);
-        self.tx.bk = Some(BkRun {
-            chip: n,
-            sent: 0,
-            missed: 0,
-            writes: 1,
-            mode: RunMode::AuxDigLive {
+        self.bk_sched_start(
+            n,
+            per_step,
+            RunMode::AuxDigLive {
                 mode,
                 m0,
                 exp,
@@ -300,7 +279,7 @@ impl Radio {
                 param,
                 saved,
             },
-        });
+        );
         log(b"aux dig tx mode ", mode as u32);
     }
 
@@ -758,7 +737,12 @@ impl Radio {
 
     /// At the release (or any unkey): the timer stopped, then the tones/registers restored on the chip.
     pub(super) fn afsk_bk_stop(&mut self) {
-        let Some((chip, mode)) = self.afsk_bk_halt_mode() else { return };
+        self.afsk_bk_stop_reason(1);
+    }
+
+    #[inline(never)]
+    pub(super) fn afsk_bk_stop_reason(&mut self, abort_reason: u8) {
+        let Some((chip, mode)) = self.afsk_bk_halt_mode(abort_reason) else { return };
         if self.has(chip) {
             match mode {
                 #[cfg(feature = "bench")]
@@ -783,30 +767,18 @@ impl Radio {
     /// The timer stopped and the run's counts logged; the chip untouched (TERM-34's next step turns the tones off).
     #[cfg(feature = "bench")]
     pub(super) fn afsk_bk_halt(&mut self) -> Option<u8> {
-        self.afsk_bk_halt_mode().map(|(c, _)| c)
+        self.afsk_bk_halt_mode(1).map(|(c, _)| c)
     }
 
-    fn afsk_bk_halt_mode(&mut self) -> Option<(u8, RunMode)> {
+    fn afsk_bk_halt_mode(&mut self, abort_reason: u8) -> Option<(u8, RunMode)> {
         let was_voice = crate::chan::VOICE_TX_STREAMING.swap(false, Relaxed);
         let run = self.tx.bk.take()?;
         crate::hal::edge::stop();
         critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = None);
         EDGE.reset();
         if was_voice {
-            // Refresh live UART/stall hardware counters right at shutdown so final errors after the last UI tick
-            // are captured coherently before the single-owner finalizer freezes and clears the ring.
-            let (fe, ov) = crate::hal::uart::errors(crate::report::UART_CPS);
-            let ust = crate::hal::uart::stats(crate::report::UART_CPS);
-            ferrite_app::link::voice_tx_update_hw_diag(
-                fe,
-                ov,
-                ust.line_errors,
-                ust.dropped,
-                crate::hal::uart::lost_marks(crate::report::UART_CPS),
-                crate::chan::CABLE_STALLS.load(Relaxed),
-            );
-            let reason = if VOICE_TX_TIMEOUT_HIT.swap(false, Relaxed) { 2 } else { 1 };
-            ferrite_app::link::voice_tx_finish_and_clear(run.missed, reason);
+            let reason = if VOICE_TX_TIMEOUT_HIT.swap(false, Relaxed) { 2 } else { abort_reason };
+            finalize_voice_tx(run.missed, reason);
         }
         log(b"txtest bk steps ", run.sent);
         log(b"txtest bk writes ", run.writes);

@@ -126,19 +126,29 @@ pub static TONE_CAL_LIVE_DHZ: AtomicU16 = AtomicU16::new(0);
 /// Held in a single static mutex so neither `ui` nor `radio` ever copies 192 B onto stack or async task futures.
 #[cfg(feature = "tx")]
 pub struct AuxDigBuf {
-    pub ready: bool,
     pub len: u16,
     pub param: u16,
     pub data: [u8; 192],
 }
 #[cfg(feature = "tx")]
+pub static AUX_DIG_READY: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "tx")]
 pub static AUX_DIG_BUF: embassy_sync::blocking_mutex::Mutex<M, core::cell::RefCell<AuxDigBuf>> =
     embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(AuxDigBuf {
-        ready: false,
         len: 0,
         param: 0,
         data: [0; 192],
     }));
+/// Durable priority stop request/ack handshake for `AuxDigTx` / USB Polar voice TX:
+/// never lost even when the 8-slot `RADIO` command channel is full. UI increments `AUX_DIG_STOP_REQ`
+/// and signals `AUX_DIG_STOP_WAKE` (and `afskbk::EDGE`), and Radio handles halt + finalization before
+/// advancing `AUX_DIG_STOP_ACK` to match.
+#[cfg(feature = "tx")]
+pub static AUX_DIG_STOP_REQ: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "tx")]
+pub static AUX_DIG_STOP_ACK: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "tx")]
+pub static AUX_DIG_STOP_REASON: AtomicU8 = AtomicU8::new(1);
 /// Dual-BK4829 internal-BFO packed params (`off_hz: i16` in low 16 bits, `reg36: u16` in high 16 bits).
 pub static BFO_PARAMS: AtomicU32 = AtomicU32::new(0);
 /// Active `PHASED_IQ` DDC center frequency in Hz (used by `Radio::hf` to place the VHF/UHF BFO at `f_dial`).

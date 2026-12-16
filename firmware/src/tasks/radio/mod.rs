@@ -1136,34 +1136,37 @@ pub async fn task() {
             _ => Instant::from_millis(at),
         };
         // TMR5 BK4829 tone/PLL stepping (`afsk-bk` in bench, RAD950 live TX in `tx` builds) and bench `suite`.
-        #[cfg(feature = "tx")]
-        let bk_on = r.afsk_bk_on();
         #[cfg(all(feature = "tx", feature = "bench"))]
         let suite_at = r.suite_due();
-        #[cfg(all(feature = "tx", not(feature = "bench")))]
-        let suite_at: Option<u64> = None;
-        #[cfg(feature = "tx")]
+        #[cfg(all(feature = "tx", feature = "bench"))]
         let test = async {
             let edge = async {
-                if bk_on {
-                    afskbk::EDGE.wait().await
-                } else {
-                    core::future::pending().await
+                if crate::chan::AUX_DIG_STOP_REQ.load(core::sync::atomic::Ordering::Acquire)
+                    != crate::chan::AUX_DIG_STOP_ACK.load(core::sync::atomic::Ordering::Relaxed)
+                {
+                    return;
                 }
+                afskbk::EDGE.wait().await
             };
             match suite_at {
-                #[cfg(feature = "bench")]
                 Some(at) => match embassy_futures::select::select(edge, Timer::at(Instant::from_millis(at))).await {
                     embassy_futures::select::Either::First(()) => TestEv::Edge,
                     embassy_futures::select::Either::Second(()) => TestEv::Step,
                 },
-                #[cfg(not(feature = "bench"))]
-                Some(_) => unreachable!(),
                 None => {
                     edge.await;
                     TestEv::Edge
                 }
             }
+        };
+        #[cfg(all(feature = "tx", not(feature = "bench")))]
+        let test = async {
+            if crate::chan::AUX_DIG_STOP_REQ.load(core::sync::atomic::Ordering::Acquire)
+                == crate::chan::AUX_DIG_STOP_ACK.load(core::sync::atomic::Ordering::Relaxed)
+            {
+                afskbk::EDGE.wait().await;
+            }
+            TestEv::Edge
         };
         #[cfg(not(feature = "tx"))]
         let test = core::future::pending::<TestEv>();
@@ -1172,27 +1175,34 @@ pub async fn task() {
         let debug = DEBUG_REQ.receive();
         #[cfg(not(feature = "bench"))]
         let debug = core::future::pending::<core::convert::Infallible>();
-        match select4(RADIO.receive(), Timer::at(wake), debug, test).await {
-            Either4::Fourth(_ev) => {
+        // Priority order: `test` (TMR5 edge + durable `AUX_DIG_STOP_REQ` wake) strictly preempts `RADIO.receive()`
+        // so an 8/8 full `RADIO` channel can never starve an active-TX halt or pending-start cancellation!
+        match select4(test, RADIO.receive(), Timer::at(wake), debug).await {
+            Either4::First(_ev) => {
                 #[cfg(feature = "tx")]
                 match _ev {
                     TestEv::Edge => {
-                        if r.afsk_bk_edge() {
-                            if r.sat.is_some() && r.tx.slot == sat::SAT_SLOT {
-                                r.sat_unkey().await;
-                            } else if r.aux_dig_active_flea().is_some() {
-                                r.aux_dig_tx_finish(true).await;
-                            } else {
-                                r.rad950_tx_finish(true).await;
-                            }
+                        let stop_pend = crate::chan::AUX_DIG_STOP_REQ.load(core::sync::atomic::Ordering::Acquire)
+                            != crate::chan::AUX_DIG_STOP_ACK.load(core::sync::atomic::Ordering::Relaxed);
+                        if !stop_pend && !r.afsk_bk_edge() {
+                            continue;
+                        }
+                        if !stop_pend && r.sat.is_some() && r.tx.slot == sat::SAT_SLOT {
+                            r.sat_unkey().await;
+                        } else if stop_pend || r.aux_dig_active_flea().is_some() {
+                            r.aux_dig_tx_finish(!stop_pend).await;
+                        } else {
+                            r.rad950_tx_finish(true).await;
                         }
                     }
                     #[cfg(feature = "bench")]
-                    TestEv::Step => r.suite_next(),
+                    TestEv::Step => {
+                        r.suite_next();
+                        continue;
+                    }
                 }
-                continue;
             }
-            Either4::First(c) => {
+            Either4::Second(c) => {
                 r.cmd(c).await;
                 // MODE-7: commands are taken first, but the tick still runs on time between them.
                 if tick_at.is_some_and(|t| now_ms() >= t) {
@@ -1201,15 +1211,15 @@ pub async fn task() {
                     ticked = now_ms();
                 }
             }
-            Either4::Second(()) => {
+            Either4::Third(()) => {
                 started = now_ms();
                 r.tick().await;
                 ticked = now_ms();
             }
             #[cfg(not(feature = "bench"))]
-            Either4::Third(never) => match never {},
+            Either4::Fourth(never) => match never {},
             #[cfg(feature = "bench")]
-            Either4::Third(d) => {
+            Either4::Fourth(d) => {
                 let a = match d {
                     DebugReq::RxBoth(on) => r.rx_both(on).await,
                     DebugReq::Bfo(req) => r.bfo_bench(req).await,
