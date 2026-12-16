@@ -1181,6 +1181,7 @@ pub async fn task() {
         let debug = core::future::pending::<core::convert::Infallible>();
         // Priority order: `test` (TMR5 edge + durable `AUX_DIG_STOP_REQ` wake) strictly preempts `RADIO.receive()`
         // so an 8/8 full `RADIO` channel can never starve an active-TX halt or pending-start cancellation!
+        let mut run_tick = false;
         match select4(test, RADIO.receive(), Timer::at(wake), debug).await {
             Either4::First(_ev) => {
                 #[cfg(feature = "tx")]
@@ -1189,9 +1190,17 @@ pub async fn task() {
                         let stop_pend = crate::chan::AUX_DIG_STOP_REQ.load(core::sync::atomic::Ordering::Acquire)
                             != crate::chan::AUX_DIG_STOP_ACK.load(core::sync::atomic::Ordering::Relaxed);
                         if !stop_pend && !r.afsk_bk_edge() {
-                            continue;
-                        }
-                        if !stop_pend && r.sat.is_some() && r.tx.slot == sat::SAT_SLOT {
+                            // Bound periodic protective tick progress even when 6 kHz edges align with
+                            // the 1 ms timer quantum, while still letting a newly arrived priority stop win.
+                            if tick_at.is_some_and(|t| now_ms() >= t)
+                                && crate::chan::AUX_DIG_STOP_REQ.load(core::sync::atomic::Ordering::Acquire)
+                                    == crate::chan::AUX_DIG_STOP_ACK.load(core::sync::atomic::Ordering::Relaxed)
+                            {
+                                run_tick = true;
+                            } else {
+                                continue;
+                            }
+                        } else if !stop_pend && r.sat.is_some() && r.tx.slot == sat::SAT_SLOT {
                             r.sat_unkey().await;
                         } else if stop_pend || r.aux_dig_active_flea().is_some() {
                             r.aux_dig_tx_finish(if stop_pend {
@@ -1215,15 +1224,11 @@ pub async fn task() {
                 r.cmd(c).await;
                 // MODE-7: commands are taken first, but the tick still runs on time between them.
                 if tick_at.is_some_and(|t| now_ms() >= t) {
-                    started = now_ms();
-                    r.tick().await;
-                    ticked = now_ms();
+                    run_tick = true;
                 }
             }
             Either4::Third(()) => {
-                started = now_ms();
-                r.tick().await;
-                ticked = now_ms();
+                run_tick = true;
             }
             #[cfg(not(feature = "bench"))]
             Either4::Fourth(never) => match never {},
@@ -1251,6 +1256,11 @@ pub async fn task() {
                 TERM_WAKE.signal(()); // the UI task runs the terminal
                 continue;
             }
+        }
+        if run_tick {
+            started = now_ms();
+            r.tick().await;
+            ticked = now_ms();
         }
         let snap = r.live;
         // The GPS task's view (GPS-4, GPS-22): keyed, and any slot receiving.
