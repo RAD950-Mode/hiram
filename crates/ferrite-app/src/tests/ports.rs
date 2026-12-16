@@ -1432,6 +1432,19 @@ fn voice_tx_audit_regressions() {
         link::voice_tx_finish_and_clear(9, 3);
         assert!(!link::voice_tx_consuming());
         assert_eq!(snap(), frozen_892, "unarmed pending/closing lifecycle must preserve prior frozen snapshot");
+
+        // 7d. Mixed USB-voice -> physical-mic / opposite-sideband overlap rejected with Busy (F2 admission)
+        let mut r = Rig::new();
+        assert_eq!(r.ask(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
+        assert_eq!(cable_req(&mut r, 30, msg::PHASED_IQ, &key_pkt), wire::Status::Ok as u8);
+        assert!(r.p.take_aux_dig_tx().is_some_and(|req| req.mode == 6));
+        link::voice_tx_consumer_start();
+        let mut phys_mic_lsb = key_pkt.clone();
+        phys_mic_lsb[10] = 1; // LSB
+        phys_mic_lsb[14] = 4; // physical mic (bit 6 clear)
+        assert_eq!(cable_req(&mut r, 31, msg::PHASED_IQ, &phys_mic_lsb), wire::Status::Busy as u8, "mixed mic overlap refused");
+        assert!(r.p.take_aux_dig_tx().is_none(), "refused overlap must not stage request");
+        link::voice_tx_finish_and_clear(0, 1);
     }
 }
 

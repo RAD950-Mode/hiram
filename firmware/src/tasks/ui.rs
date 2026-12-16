@@ -798,6 +798,27 @@ fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
     let f10 = req.freq_hz / 10;
     let region = app.settings().region;
     let extend = app.settings().extend_tx;
+    // Reserve exclusive ownership of `AUX_DIG_BUF` BEFORE touching any payload, length, plan,
+    // generation, or voice state so overlapping starts across all producers can never mutate an
+    // active, pending, or closing transmission (even if the command queue is full).
+    let next = {
+        let mut g = crate::chan::AUX_DIG_GEN.load(core::sync::atomic::Ordering::Relaxed).wrapping_add(1);
+        if g == 0 {
+            g = 1;
+        }
+        g
+    };
+    if crate::chan::AUX_DIG_OWNER_GEN
+        .compare_exchange(
+            0,
+            next,
+            core::sync::atomic::Ordering::AcqRel,
+            core::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return;
+    }
     let gen = crate::chan::AUX_DIG_BUF.lock(|cell| {
         let mut buf = cell.borrow_mut();
         buf.len = 0;
@@ -900,10 +921,6 @@ fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
             _ => {}
         }
         if buf.len > 0 {
-            let mut next = crate::chan::AUX_DIG_GEN.load(core::sync::atomic::Ordering::Relaxed).wrapping_add(1);
-            if next == 0 {
-                next = 1;
-            }
             buf.gen = next;
             buf.freq = f10;
             buf.power_flea = req.power_flea;
@@ -917,22 +934,35 @@ fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
             0
         }
     });
-    if gen != 0 {
-        let usb_voice = req.mode == 6 && text.get(4).is_some_and(|&fl| (fl & 0x40) != 0);
-        // Single atomic 1-slot transaction carrying `gen` (RF plan + payload bound together in `AUX_DIG_BUF`):
-        // a higher-priority producer (e.g. `input::Accessory`) can never split plan from start.
-        if crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::AuxDigTx(gen)).is_err() {
-            crate::chan::AUX_DIG_BUF.lock(|cell| {
-                let mut buf = cell.borrow_mut();
-                if buf.gen == gen {
-                    buf.len = 0;
-                }
-            });
-            if usb_voice {
-                ferrite_app::link::voice_tx_finish_and_clear(0, 5); // explicit queue_full failure
+    if gen == 0 {
+        let _ = crate::chan::AUX_DIG_OWNER_GEN.compare_exchange(
+            next,
+            0,
+            core::sync::atomic::Ordering::AcqRel,
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        return;
+    }
+    let usb_voice = req.mode == 6 && text.get(4).is_some_and(|&fl| (fl & 0x40) != 0);
+    // Single atomic 1-slot transaction carrying `gen` (RF plan + payload bound together in `AUX_DIG_BUF`):
+    // a higher-priority producer (e.g. `input::Accessory`) can never split plan from start.
+    if crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::AuxDigTx(gen)).is_err() {
+        crate::chan::AUX_DIG_BUF.lock(|cell| {
+            let mut buf = cell.borrow_mut();
+            if buf.gen == gen {
+                buf.len = 0;
             }
-            crate::chan::RAD950_TX_DONE.signal(10);
+        });
+        let _ = crate::chan::AUX_DIG_OWNER_GEN.compare_exchange(
+            gen,
+            0,
+            core::sync::atomic::Ordering::AcqRel,
+            core::sync::atomic::Ordering::Relaxed,
+        );
+        if usb_voice {
+            ferrite_app::link::voice_tx_finish_and_clear(0, 5); // explicit queue_full failure
         }
+        crate::chan::RAD950_TX_DONE.signal(10);
     }
 }
 

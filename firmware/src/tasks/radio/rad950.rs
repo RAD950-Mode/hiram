@@ -1256,6 +1256,17 @@ impl Radio {
             }
             log(if completed { b"aux dig tx done" } else { b"aux dig tx aborted" }, 0);
         }
+        // Release exclusive `AUX_DIG_OWNER_GEN` ownership strictly AFTER RF release, chip sleep, and RX restore
+        // (and on abort only if the owner generation itself is cancelled, never clearing a newer successor).
+        let owner = crate::chan::AUX_DIG_OWNER_GEN.load(core::sync::atomic::Ordering::Acquire);
+        if owner != 0 && (completed || crate::chan::aux_dig_cancelled(owner)) {
+            let _ = crate::chan::AUX_DIG_OWNER_GEN.compare_exchange(
+                owner,
+                0,
+                core::sync::atomic::Ordering::AcqRel,
+                core::sync::atomic::Ordering::Relaxed,
+            );
+        }
         if !completed {
             crate::chan::AUX_DIG_STOP_ACK.store(stop_req, core::sync::atomic::Ordering::Release);
         }

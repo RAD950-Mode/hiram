@@ -1461,7 +1461,7 @@ impl Session {
             msg::COOP_RX => coop_rx(app, p, &mut o),
             msg::RAD950_TX if self.by != crate::remote::BY_CABLE => Status::Refused,
             msg::RAD950_TX => rad950_tx_link(app, p),
-            msg::PHASED_IQ => self.handle_phased_iq(app, st, p, &mut o),
+            msg::PHASED_IQ => self.handle_phased_iq(app, st, live.tx.keyed, p, &mut o),
             // LINK-60: raw writes from the cable only, not while the other port writes
             msg::DATA_WRITE if self.by != crate::remote::BY_CABLE => Status::Refused,
             msg::DATA_WRITE if self.other_writing => Status::Busy,
@@ -1830,7 +1830,7 @@ impl Session {
     }
 
     #[inline(never)]
-    fn handle_phased_iq<S: ChannelStore>(&mut self, app: &mut App, st: &S, p: &[u8], o: &mut Out) -> Status {
+    fn handle_phased_iq<S: ChannelStore>(&mut self, app: &mut App, st: &S, keyed: bool, p: &[u8], o: &mut Out) -> Status {
         match p {
             [0] => {
                 app.phased.streaming = false;
@@ -1933,6 +1933,12 @@ impl Session {
                     Status::Refused
                 } else if *mode > 10 || !(18_000_000..=520_000_000).contains(&freq_hz) {
                     Status::BadArg
+                } else if keyed
+                    || voice_tx_consuming()
+                    || (!is_usb_voice && voice_tx_armed_idle())
+                    || self.aux_dig_req.as_ref().is_some_and(|r| r.freq_hz != 0)
+                {
+                    Status::Busy
                 } else if is_usb_voice && self.by == crate::remote::BY_CABLE && !voice_tx_mark_pending_start() {
                     Status::Busy
                 } else {

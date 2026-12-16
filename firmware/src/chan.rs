@@ -155,6 +155,11 @@ pub static AUX_DIG_BUF: embassy_sync::blocking_mutex::Mutex<M, core::cell::RefCe
 /// Monotonic auxiliary TX start generation (`0` = none staged yet; wraps skipping `0`).
 #[cfg(feature = "tx")]
 pub static AUX_DIG_GEN: AtomicU32 = AtomicU32::new(0);
+/// Exclusive transaction owner of `AUX_DIG_BUF` (`0` = free, `gen != 0` = reserved/active/closing).
+/// Any overlapping start across all producers (cable, BT, local digital, PTT) is rejected BEFORE
+/// writing to `AUX_DIG_BUF`, `AUX_DIG_GEN`, or `RADIO` until Radio releases ownership after unkey/RX restore.
+#[cfg(feature = "tx")]
+pub static AUX_DIG_OWNER_GEN: AtomicU32 = AtomicU32::new(0);
 /// Highest auxiliary TX generation cancelled by a durable stop request (`<= AUX_DIG_GEN` mod 2^32).
 #[cfg(feature = "tx")]
 pub static AUX_DIG_CANCEL_GEN: AtomicU32 = AtomicU32::new(0);
