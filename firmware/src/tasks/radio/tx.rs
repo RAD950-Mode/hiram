@@ -318,7 +318,12 @@ impl Radio {
             if e != txseq::Event::PreAlert {
                 log(b"tx unkeyed by the sequencer ", e as u32);
                 if self.aux_dig_active_flea().is_some() {
-                    self.aux_dig_tx_finish(false).await;
+                    let end = match e {
+                        txseq::Event::Hot => 6,
+                        txseq::Event::Battery => 7,
+                        _ => 2,
+                    };
+                    self.aux_dig_tx_finish(end).await;
                 } else {
                     self.unkeyed();
                 }

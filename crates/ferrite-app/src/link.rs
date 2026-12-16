@@ -562,8 +562,9 @@ pub fn voice_tx_pop() -> Option<u8> {
 }
 
 /// Freeze the completed/aborted run snapshot immediately after `TMR5` stops (before `BkRun` is discarded).
-/// `abort_reason`: 1=host_abort, 2=max_ms_timeout, 3=other_halt, 4=arm_cancelled, 5=queue_full.
-/// Preserves genuine timeout (`2`) and halt/cancel/queue-full (`3`/`4`/`5`) independently of completion.
+/// `abort_reason`: 1=host_abort, 2=timeout (max_ms or sequencer TX timeout), 3=other_halt, 4=arm_cancelled,
+/// 5=queue_full, 6=sequencer_duty_hot, 7=sequencer_low_battery.
+/// Preserves genuine timeout/duty/battery/halt/cancel/queue-full independently of completion.
 pub fn voice_tx_consumer_freeze(missed_ticks: u32, abort_reason: u8) {
     voice_tx_consumer_freeze_inner(missed_ticks, abort_reason, false);
 }

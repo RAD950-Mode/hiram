@@ -8,6 +8,13 @@ use super::*;
 #[cfg(feature = "tx")]
 pub(super) const RAD950_SLOT: u8 = 5;
 
+/// `aux_dig_tx_finish` end codes: `0` = natural completion, `1` = explicit stop, `2..` = sequencer auto-exit reason
+/// (`2` = timeout, `6` = duty-limit Hot, `7` = low Battery).
+#[cfg(feature = "tx")]
+pub(super) const AUX_END_DONE: u8 = 0;
+#[cfg(feature = "tx")]
+pub(super) const AUX_END_STOP: u8 = 1;
+
 /// SI4732 front-end LNA gain offset (same as `hf.rs`).
 const SI_FRONT_DB: i16 = 20;
 
@@ -352,6 +359,9 @@ impl Radio {
         }
         self.tx.chip = Some(n);
         self.live.tx.keyed = true;
+        if cancel_gen != 0 {
+            crate::chan::AUX_DIG_ACTIVE_GEN.store(cancel_gen, core::sync::atomic::Ordering::Release);
+        }
         Ok(())
     }
 
@@ -1015,7 +1025,8 @@ impl Radio {
                 break 'tx true;
             }
             if self.aux_dig_active_flea().is_some() {
-                self.aux_dig_tx_finish(false).await;
+                refused = true;
+                break 'tx false;
             }
             self.subhz_stop().await;
             if self.bfo.is_some() {
@@ -1028,6 +1039,7 @@ impl Radio {
                 let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
             }
             self.tx.aux_partial = true;
+            crate::chan::AUX_DIG_ACTIVE_GEN.store(gen, core::sync::atomic::Ordering::Release);
             if crate::chan::aux_dig_cancelled(gen) {
                 break 'tx true;
             }
@@ -1191,18 +1203,23 @@ impl Radio {
             return false;
         }
         self.tx.aux_partial = false;
+        if refused {
+            crate::chan::AUX_DIG_ACTIVE_GEN.store(0, core::sync::atomic::Ordering::Release);
+        }
         refused
     }
 
     /// Synchronous halt phase of `aux_dig_tx_finish`: captures `stop_req`, stops TMR5, zeroes PA/tone/mic,
-    /// and freezes voice TX diagnostics. Returns `(stop_req, needs_release, flea)`.
+    /// and freezes voice TX diagnostics with the true termination reason. Returns `(stop_req, needs_release, flea)`.
     #[inline(never)]
-    fn aux_dig_halt(&mut self, completed: bool) -> (u32, bool, bool) {
+    fn aux_dig_halt(&mut self, end: u8) -> (u32, bool, bool) {
         let stop_req = crate::chan::AUX_DIG_STOP_REQ.load(core::sync::atomic::Ordering::Acquire);
-        let reason = if completed {
+        let reason = if end == AUX_END_DONE {
             1
-        } else {
+        } else if end == AUX_END_STOP {
             crate::chan::AUX_DIG_STOP_REASON.load(core::sync::atomic::Ordering::Acquire).max(1)
+        } else {
+            end
         };
         let partial = core::mem::take(&mut self.tx.aux_partial);
         let flea = self.aux_dig_active_flea();
@@ -1218,27 +1235,32 @@ impl Radio {
             crate::hal::pa::zero();
         }
         if flea.is_some() {
-            // Single-owner shutdown: afsk_bk_stop_reason -> afsk_bk_halt_mode stops TMR5, snapshots live
-            // UART/missed counters, freezes the diagnostic record, and clears residual ring bytes into `discarded`.
             self.afsk_bk_stop_reason(reason);
-        } else if !completed && ferrite_app::link::voice_tx_consuming() {
+        } else if end != AUX_END_DONE && ferrite_app::link::voice_tx_consuming() {
             afskbk::finalize_voice_tx(0, reason);
         }
         (stop_req, needs_release, flea.unwrap_or(false))
     }
 
-    /// Cleanly finish or abort an active `AuxDigTx` burst (`TMR5` stop, `DAC2 = 0`, chip/path release)
-    /// and acknowledge any durable priority stop request AFTER RF unkey and RX restore complete.
-    pub(super) async fn aux_dig_tx_finish(&mut self, completed: bool) {
-        let (stop_req, needs_release, flea) = self.aux_dig_halt(completed);
+    /// Cleanly finish, explicitly abort, or complete an automatic sequencer exit for an `AuxDigTx` burst
+    /// (`TMR5` stop, `DAC2 = 0`, physical path release if still keyed, single software `unkeyed()`, chip sleep,
+    /// RX restore, generation-scoped owner release, and `AUX_DIG_STOP_ACK` advance on explicit stop).
+    pub(super) async fn aux_dig_tx_finish(&mut self, end: u8) {
+        let (stop_req, needs_release, flea) = self.aux_dig_halt(end);
+        let completed = end == AUX_END_DONE;
         if needs_release {
             if !flea && self.path.keyed().is_some() {
                 let st = self.clean_tx_release(now_ms() as u32);
                 self.run(&st).await;
+            }
+            if !flea && (self.live.tx.keyed || self.tx.chip.is_some()) {
                 self.tx.data = None;
                 crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
                 self.unkeyed();
             } else {
+                if !flea {
+                    self.tx.data = None;
+                }
                 ACC_ROUTE.write(super::tx::acc_plugged());
                 super::RADIO_MIC.store(false, core::sync::atomic::Ordering::Relaxed);
             }
@@ -1256,18 +1278,24 @@ impl Radio {
             }
             log(if completed { b"aux dig tx done" } else { b"aux dig tx aborted" }, 0);
         }
-        // Release exclusive `AUX_DIG_OWNER_GEN` ownership strictly AFTER RF release, chip sleep, and RX restore
-        // (and on abort only if the owner generation itself is cancelled, never clearing a newer successor).
-        let owner = crate::chan::AUX_DIG_OWNER_GEN.load(core::sync::atomic::Ordering::Acquire);
-        if owner != 0 && (completed || crate::chan::aux_dig_cancelled(owner)) {
+        let finished_gen = crate::chan::AUX_DIG_ACTIVE_GEN.swap(0, core::sync::atomic::Ordering::AcqRel);
+        let release_gen = if finished_gen != 0 {
+            finished_gen
+        } else if end == AUX_END_STOP {
+            let owner = crate::chan::AUX_DIG_OWNER_GEN.load(core::sync::atomic::Ordering::Acquire);
+            if owner != 0 && crate::chan::aux_dig_cancelled(owner) { owner } else { 0 }
+        } else {
+            0
+        };
+        if release_gen != 0 {
             let _ = crate::chan::AUX_DIG_OWNER_GEN.compare_exchange(
-                owner,
+                release_gen,
                 0,
                 core::sync::atomic::Ordering::AcqRel,
                 core::sync::atomic::Ordering::Relaxed,
             );
         }
-        if !completed {
+        if end == AUX_END_STOP {
             crate::chan::AUX_DIG_STOP_ACK.store(stop_req, core::sync::atomic::Ordering::Release);
         }
     }

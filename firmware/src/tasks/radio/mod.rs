@@ -1194,7 +1194,12 @@ pub async fn task() {
                         if !stop_pend && r.sat.is_some() && r.tx.slot == sat::SAT_SLOT {
                             r.sat_unkey().await;
                         } else if stop_pend || r.aux_dig_active_flea().is_some() {
-                            r.aux_dig_tx_finish(!stop_pend).await;
+                            r.aux_dig_tx_finish(if stop_pend {
+                                rad950::AUX_END_STOP
+                            } else {
+                                rad950::AUX_END_DONE
+                            })
+                            .await;
                         } else {
                             r.rad950_tx_finish(true).await;
                         }

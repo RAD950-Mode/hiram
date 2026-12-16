@@ -160,6 +160,10 @@ pub static AUX_DIG_GEN: AtomicU32 = AtomicU32::new(0);
 /// writing to `AUX_DIG_BUF`, `AUX_DIG_GEN`, or `RADIO` until Radio releases ownership after unkey/RX restore.
 #[cfg(feature = "tx")]
 pub static AUX_DIG_OWNER_GEN: AtomicU32 = AtomicU32::new(0);
+/// Generation currently active in `Radio` (`0` = none; captured at `aux_dig_tx`/`key_bk_data` and
+/// swapped to `0` after RX restore so automatic sequencer exits release only the generation they owned).
+#[cfg(feature = "tx")]
+pub static AUX_DIG_ACTIVE_GEN: AtomicU32 = AtomicU32::new(0);
 /// Highest auxiliary TX generation cancelled by a durable stop request (`<= AUX_DIG_GEN` mod 2^32).
 #[cfg(feature = "tx")]
 pub static AUX_DIG_CANCEL_GEN: AtomicU32 = AtomicU32::new(0);
