@@ -35,6 +35,11 @@ SLOW_CALLS = {
     "Radio>::own_step": "chip owner table: a decoder's claim or release, once a tick (TX-49.2)",
     "Radio>::tx_take": "chip owner table: a key-up takes its chip, once per key-up (TX-49.2)",
     "Radio>::tx_release": "chip owner table: transmit lets go, once per unkey (TX-49.2)",
+    "WsprReceiver>::finish_slot_band": "WSPR-2 end-of-slot batch Fano decode: once per 2-minute window, never per sample",
+    "Ft8Receiver>::finish_slot_with_ap": "FT8 end-of-slot batch LDPC decode: once per 15-second window, never per sample",
+    "uft8::msg::pack_free_text": "scatter/JT4 end-of-slot decoded message packing: once per decoded frame, never per sample",
+    "urtcw::morse::decode_pattern": "CW Morse character lookup: once per decoded character (~10 Hz), never per 24 kHz sample",
+    "input::cw_keyer_tick": "CW iambic keyer state step: once per 1 ms input tick (~4 us), never per 24 kHz sample",
 }
 # Slow tables that interrupt context reads on purpose: none of them per sample or per tick. Each entry is (regex,
 # (min, max) size or None, reason). The regex is matched against the reading function and the functions inlined at
@@ -53,6 +58,8 @@ SLOW_TABLES = [
     # (Nov 12, 2026: an 11-byte state table moved there with the bench build's TERM-53 change).
     (r"^<embassy_executor::raw::TaskStorage<ferrite::tasks::radio::|^ferrite::tasks::radio::__task_task::__task_task_inner_function::\{closure#0\}$", (0, 128),
      "the Radio task's start-up state: once at power-on"),
+    (r"urad950::rx60::MinuteReceiver<.*>::on_symbol\b", (0, 160),
+     "RAD950 60s symbol classifier table in pinned urad950: once per 80 ms symbol (12.5 Hz), never per sample"),
 ]
 # Constant tables that hold numbers only: never scanned for function pointers, since two neighbouring samples can
 # happen to look like one (Oct 24, 2026: two of udsp's sine values read as uaprs::build::message's address, a false
@@ -87,13 +94,20 @@ def main(elf, verbose):
         print(f"fast budget {budget} B: {fast_end - 0x08003000} used, {budget - (fast_end - 0x08003000)} left")
     print(f"slow  .slow_rodata {sec['.slow_rodata'][2]} B, .slow_text {n} B")
 
-    # Demangled names: nm and nm -C list the same symbols in the same order.
-    dem = {}
+    # Demangled names: nm and nm -C list the same symbols in the same order. Key by (addr, name) as well as name
+    # because multiple compilation units (e.g. compiler_builtins and ferrite) emit distinct local `OUTLINED_FUNCTION_N`
+    # symbols with identical names at different addresses.
+    dem_addr, dem_name = {}, {}
     for a, b in zip(nm, run("arm-none-eabi-nm", "-C", elf).splitlines()):
         pa, pb = a.split(" ", 2), b.split(" ", 2)
         if len(pa) == 3 and len(pb) == 3:
-            dem[pa[2]] = pb[2]
-    d = lambda f: dem.get(f, f)
+            try:
+                dem_addr[int(pa[0], 16) & ~1] = pb[2]
+            except ValueError:
+                pass
+            dem_name[pa[2]] = pb[2]
+    name_of = {}
+    d = lambda f: dem_addr.get(f, dem_name.get(name_of.get(f, ""), name_of.get(f, str(f)))) if isinstance(f, int) else dem_name.get(f, f)
 
     code = [".text", ".slow_text"] + [s for s in (".fast_gap1", ".fast_gap2", ".fast_ui") if s in sec]
     dis = run("arm-none-eabi-objdump", "-d", "--no-show-raw-insn", *[x for s in code for x in ("-j", s)], elf)
@@ -105,8 +119,9 @@ def main(elf, verbose):
     for l in dis.splitlines():
         m = re.match(r"^([0-9a-f]+) <(.*)>:", l)
         if m:
-            cur = m.group(2)
-            start[cur] = int(m.group(1), 16)
+            cur = int(m.group(1), 16)
+            name_of[cur] = m.group(2)
+            start[cur] = cur
             table = False
             continue
         if cur is None:
@@ -118,9 +133,11 @@ def main(elf, verbose):
             if re.match(r"^\s*[0-9a-f]+:\s+\.(?:word|short|byte)\b", l):
                 continue
             table = False
-        m = re.search(r"\s(?:b\w*|cbn?z)(?:\.w|\.n)?\s+(?:\S+, )?[0-9a-f]+ <([^>+]*)>", l)
-        if m and m.group(1) != cur:
-            edges[cur].add(m.group(1))
+        m = re.search(r"\s(?:b\w*|cbn?z)(?:\.w|\.n)?\s+(?:\S+, )?([0-9a-f]+) <([^>+]*)>", l)
+        if m:
+            tgt = int(m.group(1), 16)
+            if tgt != cur:
+                edges[cur].add(tgt)
         m = re.match(r"^\s*([0-9a-f]+):\s+\.word\s+0x([0-9a-f]+)", l)
         if m:
             lits[cur].add(int(m.group(2), 16))
@@ -128,7 +145,7 @@ def main(elf, verbose):
         m = re.match(r"^\s*([0-9a-f]+):\s+ldr\S*\s+\w+, \[pc.*@ \(?([0-9a-f]+)", l)
         if m:
             pc_loads.append((cur, int(m.group(1), 16), int(m.group(2), 16)))
-    by_addr = {a: f for f, a in start.items()}
+    by_addr = {a: a for a in start}
     loads = collections.defaultdict(set)  # function -> {(value, instruction address)}
     for f, i, p in pc_loads:
         if p in pool:
@@ -174,7 +191,7 @@ def main(elf, verbose):
     vt_addr, vt_off, vt_size = sec[".vector_table"]
     roots = {by_addr[struct.unpack_from("<I", data, vt_off + i)[0] & ~1] for i in range(8, vt_size, 4)
              if struct.unpack_from("<I", data, vt_off + i)[0] & ~1 in by_addr}
-    polls = {f for f in start if IRQ_TASKS.search(f)}
+    polls = {f for f in start if IRQ_TASKS.search(name_of[f])}
     if len(polls) != 3:
         print(f"error: expected the 3 interrupt-executor task polls, found {len(polls)}: the task names changed?")
         return 1
@@ -281,7 +298,7 @@ def main(elf, verbose):
             if f not in reach and es & reach:
                 reach.add(f)
                 changed = True
-    callers = sorted(d(f) for f in reach - slow if not f.startswith("OUTLINED_FUNCTION"))
+    callers = sorted(d(f) for f in reach - slow if not name_of.get(f, "").startswith("OUTLINED_FUNCTION"))
     print("fast functions that can call into .slow_text:", "none" if not callers else "")
     for f in callers:
         print("   ", f[:140])

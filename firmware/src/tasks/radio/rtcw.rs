@@ -17,7 +17,7 @@ const SI_FRONT_DB: i16 = 20;
 
 /// SI4732 SSB hardware filter codes ordered by width:
 /// `0 = 500 Hz (4)`, `1 = 1.0 kHz (5)`, `2 = 1.2 kHz (0)`, `3 = 2.2 kHz (1)`, `4 = 3.0 kHz (2)`, `5 = 4.0 kHz (3)`.
-const SI_CW_BW_CODES: [u8; 6] = [4, 5, 0, 1, 2, 3];
+static SI_CW_BW_CODES: [u8; 6] = [4, 5, 0, 1, 2, 3];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct RtcwRun {

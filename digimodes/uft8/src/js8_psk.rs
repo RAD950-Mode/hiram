@@ -6,7 +6,7 @@ use crate::tables::GRAY_MAP;
 
 /// Standard PSK31 Varicode table for ASCII `0x20..=0x7E` (MSB-first bit sequence + bit length).
 /// Guaranteed never to contain `00`, so `00` unambiguously separates characters.
-pub const VARICODE: [(u16, u8); 95] = [
+pub static VARICODE: [(u16, u8); 95] = [
     (0b1, 1),          // ' '
     (0b111111111, 9),  // '!'
     (0b101011111, 9),  // '"'

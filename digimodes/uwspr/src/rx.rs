@@ -52,20 +52,20 @@ impl WsprPersistEntry {
 
 /// Exact 16-phase `cos(2*pi*k/16)` in Q15 for the `1,500 Hz` quadrature mixer at `24,000 Hz`.
 /// `sin(2*pi*k/16) = COS16[(k + 12) & 15]`.
-const COS16: [i16; 16] = [
+static COS16: [i16; 16] = [
     32767, 30274, 23170, 12540, 0, -12540, -23170, -30274,
     -32767, -30274, -23170, -12540, 0, 12540, 23170, 30274,
 ];
 
 /// 15-tap linear-phase lowpass FIR (`÷4` decimator from `1,500 Hz -> 375 Hz`), cutoff ~135 Hz,
 /// > 52 dB stopband attenuation above 240 Hz; Q15 coefficients sum to `32,768`.
-const FIR15: [i16; 15] = [
+static FIR15: [i16; 15] = [
     -287, -470, 0, 1344, 3447, 5672, 7329, 7958,
     7329, 5672, 3447, 1344, 0, -470, -287,
 ];
 
 /// Inverse companding centroids (in `0.376 dB` units) matching `on_half_symbol`'s 3-bit quantizer.
-const Q_DB: [i32; 8] = [0, 4, 9, 13, 18, 24, 31, 39];
+static Q_DB: [i32; 8] = [0, 4, 9, 13, 18, 24, 31, 39];
 
 /// One decoded WSPR-2 spot from a 2-minute UTC slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

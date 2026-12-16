@@ -1048,7 +1048,7 @@ pub async fn task() {
                 if capturing {
                     audio::capture_stop();
                 }
-                super::ui::own_frame(play_test(g, eq)).await;
+                dsp_own_frame(play_test(g, eq)).await;
                 if capturing {
                     clock::for_audio().await;
                     dec = decim(listen);
@@ -1059,7 +1059,7 @@ pub async fn task() {
                 if capturing {
                     audio::capture_stop();
                 }
-                super::ui::own_frame(play(&frame)).await;
+                dsp_own_frame(play(&frame)).await;
                 // PWR-26.9.1: a digipeater's copy comes back before the squelch's open reaches here (Alex, Nov 4,
                 // clear: the speaker broke squelch on the echo, nothing framed): capture now, whatever the squelch.
                 if running == DecoderKind::Afsk {
@@ -1114,6 +1114,22 @@ async fn play(f: &Frame) {
         }
     }
     audio::play_stop();
+}
+
+/// Non-inlined future wrapper local to `tasks::dsp` so interrupt-executor `play`/`play_test` frames stay in fast flash.
+struct DspOwnFrame<F>(F);
+
+impl<F: core::future::Future> core::future::Future for DspOwnFrame<F> {
+    type Output = F::Output;
+    #[inline(never)]
+    fn poll(self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> core::task::Poll<F::Output> {
+        // SAFETY: a plain projection to the only field, which is never moved out of the pinned wrapper.
+        unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
+    }
+}
+
+fn dsp_own_frame<F: core::future::Future>(f: F) -> DspOwnFrame<F> {
+    DspOwnFrame(f)
 }
 
 /// TERM-33, TERM-34: the test signal out of DAC1 until [`TXTEST`] says stop (None); a new generator (Some) takes
