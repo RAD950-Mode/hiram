@@ -1227,24 +1227,23 @@ fn jt4_fano_decode(syms: &[i8; 206]) -> Option<[u8; 9]> {
     #[derive(Clone, Copy)]
     struct Node {
         encstate: u32,
-        gamma: i32,
-        metrics: [i32; 2],
-        tm: [i32; 2],
-        i: u8,
+        gamma: i16,
+        tm: [i8; 2],
     }
 
-    let mut nodes = [Node { encstate: 0, gamma: 0, metrics: [0; 2], tm: [0; 2], i: 0 }; NBITS + 1];
-    let branch_metric = |idx: usize, enc: u32| -> i32 {
+    let mut nodes = [Node { encstate: 0, gamma: 0, tm: [0; 2] }; NBITS + 1];
+    let mut branch_idx = [0u8; NBITS + 1];
+    let branch_metric = |idx: usize, enc: u32| -> i8 {
         let p0 = ((enc & POLY1).count_ones() & 1) as i32;
         let p1 = ((enc & POLY2).count_ones() & 1) as i32;
         let s0 = syms[idx * 2] as i32;
         let s1 = syms[idx * 2 + 1] as i32;
         let m0 = if p0 != 0 { s0 } else { -s0 };
         let m1 = if p1 != 0 { s1 } else { -s1 };
-        ((m0 + m1) >> 2) - BIAS
+        (((m0 + m1) >> 2) - BIAS) as i8
     };
 
-    let init_node = |n: &mut Node, idx: usize, prev_state: u32| {
+    let init_node = |n: &mut Node, bidx: &mut u8, idx: usize, prev_state: u32| {
         let s0 = prev_state << 1;
         let s1 = s0 | 1;
         let m0 = branch_metric(idx, s0);
@@ -1252,31 +1251,29 @@ fn jt4_fano_decode(syms: &[i8; 206]) -> Option<[u8; 9]> {
         if idx >= 72 || m0 >= m1 {
             n.encstate = s0;
             n.tm = [m0, m1];
-            n.metrics = [m0, m1];
         } else {
             n.encstate = s1;
             n.tm = [m1, m0];
-            n.metrics = [m1, m0];
         }
-        n.i = 0;
+        *bidx = 0;
     };
 
     nodes[0].gamma = 0;
-    init_node(&mut nodes[0], 0, 0);
+    init_node(&mut nodes[0], &mut branch_idx[0], 0, 0);
     let mut np = 0usize;
     let mut t = 0i32;
 
     for _ in 0..MAX_CYCLES {
-        let ngamma = nodes[np].gamma + nodes[np].tm[nodes[np].i as usize];
+        let ngamma = nodes[np].gamma as i32 + nodes[np].tm[branch_idx[np] as usize] as i32;
         if ngamma >= t {
-            if nodes[np].gamma < t + DELTA {
+            if (nodes[np].gamma as i32) < t + DELTA {
                 while ngamma >= t + DELTA {
                     t += DELTA;
                 }
             }
             let st = nodes[np].encstate;
             np += 1;
-            nodes[np].gamma = ngamma;
+            nodes[np].gamma = ngamma as i16;
             if np == NBITS {
                 let mut out = [0u8; 9];
                 for bit in 0..72 {
@@ -1286,21 +1283,21 @@ fn jt4_fano_decode(syms: &[i8; 206]) -> Option<[u8; 9]> {
                 }
                 return Some(out);
             }
-            init_node(&mut nodes[np], np, st);
+            init_node(&mut nodes[np], &mut branch_idx[np], np, st);
         } else {
             loop {
                 let mut no_back = false;
-                if np == 0 || nodes[np - 1].gamma < t {
+                if np == 0 || (nodes[np - 1].gamma as i32) < t {
                     t -= DELTA;
-                    if nodes[np].i != 0 {
-                        nodes[np].i = 0;
+                    if branch_idx[np] != 0 {
+                        branch_idx[np] = 0;
                         nodes[np].encstate ^= 1;
                     }
                     break;
                 }
                 np -= 1;
-                if np < 72 && nodes[np].i == 0 {
-                    nodes[np].i = 1;
+                if np < 72 && branch_idx[np] == 0 {
+                    branch_idx[np] = 1;
                     nodes[np].encstate ^= 1;
                     no_back = true;
                 }
