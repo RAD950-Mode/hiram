@@ -250,6 +250,11 @@ pub static LINK_BAUD: Signal<M, u32> = Signal::new();
 pub static LINK_HELLOS: AtomicU16 = AtomicU16::new(0);
 pub static CABLE_BAUD: AtomicU32 = AtomicU32::new(115_200);
 pub static LINK_ON: AtomicBool = AtomicBool::new(false);
+/// True only while USB Polar voice streaming (`AUX_POLAR_MIC` with `flags_lvl & 0x40`) is keyed.
+/// Keeps `link::task` on its bounded 1 ms service cadence without affecting unrelated TX modes or idle.
+pub static VOICE_TX_STREAMING: AtomicBool = AtomicBool::new(false);
+/// Count of bounded backpressure waits in `ui_loop` when bytes sit in `TERM_IN` while `!ports.ready_for(Cable)`.
+pub static CABLE_STALLS: AtomicU32 = AtomicU32::new(0);
 
 /// Bluetooth (manual chapter 29, roadmap 3d): the Link task moves USART1's bytes into `BT_IN` and sends `BT_OUT`,
 /// as it does the cable's; the UI task runs the terminal, the link or KISS on them ([`ferrite_app::ports`]).

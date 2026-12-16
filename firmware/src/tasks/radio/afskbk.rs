@@ -259,13 +259,14 @@ impl Radio {
             let prof = crate::chan::AUX_DIG_BUF.lock(|b| b.borrow().data[0]);
             self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new(prof != 2);
         } else if mode == AUX_POLAR_MIC {
-            let (lsb, gain, gate, cessb) = crate::chan::AUX_DIG_BUF.lock(|b| {
+            let (lsb, gain, gate, cessb, usb_voice) = crate::chan::AUX_DIG_BUF.lock(|b| {
                 let d = &b.borrow().data;
-                (d[0] != 0, d[1], d[2], (d[4] & 0x80) == 0)
+                (d[0] != 0, d[1], d[2], (d[4] & 0x80) == 0, (d[4] & 0x40) != 0)
             });
             self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new_cessb(!lsb, cessb);
             self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(gain, gate);
             self.tx.polar_err_1e4 = 0;
+            crate::chan::VOICE_TX_STREAMING.store(usb_voice, Relaxed);
         }
         radio_chip::ft8_bk_set_m_exp(&mut self.chip(n), exp, m0);
         CHANGES.store(0, Relaxed);
@@ -778,6 +779,7 @@ impl Radio {
     }
 
     fn afsk_bk_halt_mode(&mut self) -> Option<(u8, RunMode)> {
+        crate::chan::VOICE_TX_STREAMING.store(false, Relaxed);
         let run = self.tx.bk.take()?;
         crate::hal::edge::stop();
         critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = None);

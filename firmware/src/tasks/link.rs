@@ -209,6 +209,9 @@ pub async fn task() {
     let mut bt_turn = false;
     // A rate change on probation: its deadline and the HELLO count when it was made.
     let mut probation: Option<(Instant, u16)> = None;
+    // Bounded fast-poll tail (ms) after cable RX bytes arrive so multi-chunk frames (> 63 B TERM_IN)
+    // finish draining at 1 ms cadence without dropping back to 10 ms sleep mid-frame.
+    let mut cable_rx_tail: u8 = 0;
     // The cable's framing errors when last looked at (LINK-11.1).
     let mut framing = uart::errors(UART_CPS).0;
     // SND-14: PC10 held high while a speaker mic is connected.
@@ -255,7 +258,13 @@ pub async fn task() {
             }
             bt_log = (Instant::now(), now);
         }
-        let mut got = cable.receive();
+        let cable_got = cable.receive();
+        if cable_got {
+            cable_rx_tail = 20;
+        } else {
+            cable_rx_tail = cable_rx_tail.saturating_sub(1);
+        }
+        let mut got = cable_got;
         if bt_on {
             got |= bt.receive();
         }
@@ -343,6 +352,8 @@ pub async fn task() {
         }
         let busy = TERM_OUT.count() > 0 && cable.may_send()
             || uart::rx_count(UART_CPS) > 0
+            || cable_rx_tail > 0
+            || crate::chan::VOICE_TX_STREAMING.load(Relaxed)
             || bt_on && (BT_OUT.count() > 0 || uart::rx_count(UART_BT) > 0);
         Timer::after_millis(if busy { 1 } else { 10 }).await;
     }

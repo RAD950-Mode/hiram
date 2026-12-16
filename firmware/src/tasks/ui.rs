@@ -1203,6 +1203,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     // TERM-28: after the boot report the normal build logs only with Cable log on (0 9 9 5); the bring-up build
     // always. Either way the first byte from the PC ends it.
     let mut cable_log = cfg!(feature = "bringup") || set.cable_log;
+    let mut cable_burst: u8 = 0;
     if !cable_log {
         bringup::ON.store(false, Relaxed);
     }
@@ -1799,6 +1800,27 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         }
         if app.sat_busy() {
             period = period.min(1); // SAT-6: the next slice of the prediction at once
+        }
+        // Bounded cable drain rescheduling: if bytes remain in TERM_IN after polling a frame and the
+        // cable port can advance (`ready_for`), reschedule promptly (with a bounded burst quota while
+        // keeping `yield_now` and `wait_ui_event` priority for keys, live state, alerts and aborts).
+        // If blocked by backpressure (store busy or output full), count the stall and use a bounded
+        // 5 ms timed wake rather than spinning or sleeping 250-1000 ms.
+        let cable_waiting = !bringup::ON.load(Relaxed) && TERM_IN.count() > 0;
+        if cable_waiting && ports.ready_for(Port::Cable) {
+            if cable_burst < 8 {
+                cable_burst += 1;
+                period = 0;
+            } else {
+                cable_burst = 0;
+                period = period.min(1);
+            }
+        } else if cable_waiting {
+            cable_burst = 0;
+            crate::chan::CABLE_STALLS.fetch_add(1, Relaxed);
+            period = period.min(5);
+        } else {
+            cable_burst = 0;
         }
         #[cfg(feature = "bench")]
         if bt_q.is_some() {
