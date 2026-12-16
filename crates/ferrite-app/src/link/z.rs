@@ -39,12 +39,14 @@ impl Default for Zip {
 }
 
 /// Plain control frames that must remain deliverable even after a compressed-stream fault so the host can
-/// always unkey/abort, query status/diagnostics, or restart with a fresh `HELLO` handshake.
+/// always release PTT / stop TX, clean up safely, query status/diagnostics, or restart with a valid `HELLO`.
+/// Rejects PTT-on, keepalive, unrelated keys, diagnostic arm, start, and sample pushes while faulted.
 fn is_fault_safe_control(ty: u8, payload: &[u8]) -> bool {
     match ty {
-        wire::msg::HELLO | wire::msg::KEY => true,
+        wire::msg::HELLO => payload.first() == Some(&wire::PROTOCOL),
+        wire::msg::KEY => wire::Ptt::decode(payload) == Some(wire::Ptt::Off),
         wire::msg::UI => payload == [2],
-        wire::msg::PHASED_IQ => matches!(payload, [9, 0] | [13] | [22] | [22, ..]),
+        wire::msg::PHASED_IQ => matches!(payload, [9, 0] | [13] | [22] | [22, 0] | [22, 2]),
         _ => false,
     }
 }
@@ -181,8 +183,10 @@ impl Zip {
             return;
         };
         if f.ty == wire::msg::HELLO | wire::ANSWER {
-            sink.put(&raw[..n]); // always plain: both ends start over after it
-            self.reset();
+            sink.put(&raw[..n]); // always plain: reset codec ONLY on an accepted Status::Ok HELLO answer
+            if f.payload.first() == Some(&(wire::Status::Ok as u8)) {
+                self.reset();
+            }
             return;
         }
         if self.up_fault {
@@ -378,15 +382,47 @@ mod tests {
         assert!(zip.faulted());
         assert_eq!(zip.diag_counts().0, 1);
 
-        // Even while faulted (and even under blocked output), safe plain abort/unkey & KEY pass!
+        // Even while faulted (and even under blocked output), safe plain controls pass:
+        // stop [9,0], PTT release, cleanup [13], UI status [2], diag read [22,0], arm cancel [22,2], valid HELLO.
         let mut w = [0u8; MAX_WIRE];
-        let n_abort = wire::build(wire::msg::PHASED_IQ, 11, &[9, 0], &mut w).unwrap();
-        let mut out_abort = feed_zip(&mut zip, &w[..n_abort]);
-        assert_eq!(parse_one(&mut out_abort), Some((wire::msg::PHASED_IQ, 11, std::vec![9, 0])));
+        for (ty, p) in [
+            (wire::msg::PHASED_IQ, &[9, 0][..]),
+            (wire::msg::KEY, &[wire::key::PTT, wire::key::OFF][..]),
+            (wire::msg::PHASED_IQ, &[13][..]),
+            (wire::msg::UI, &[2][..]),
+            (wire::msg::PHASED_IQ, &[22, 0][..]),
+            (wire::msg::PHASED_IQ, &[22, 2][..]),
+        ] {
+            let n = wire::build(ty, 11, p, &mut w).unwrap();
+            let mut out = feed_zip(&mut zip, &w[..n]);
+            assert_eq!(parse_one(&mut out), Some((ty, 11, p.to_vec())));
+        }
 
-        let n_key = wire::build(wire::msg::KEY, 12, &[0], &mut w).unwrap();
-        let mut out_key = feed_zip(&mut zip, &w[..n_key]);
-        assert_eq!(parse_one(&mut out_key), Some((wire::msg::KEY, 12, std::vec![0])));
+        // Unsafe requests MUST be rejected while faulted: PTT-on, keepalive, unrelated key, arm, start, sample push, bad HELLO
+        for (ty, p) in [
+            (wire::msg::KEY, &[wire::key::PTT, wire::key::ON, 0][..]),
+            (wire::msg::KEY, &[wire::key::PTT, wire::key::ALIVE][..]),
+            (wire::msg::KEY, &[0][..]),
+            (wire::msg::PHASED_IQ, &[22, 1, 9, 0, 0, 0, 1, 0, 0, 0, 0][..]),
+            (wire::msg::PHASED_IQ, &[9, 6, 0, 0, 0, 0, 0, 0, 0, 0][..]),
+            (wire::msg::PHASED_IQ, &[13, 0x55, 0x55][..]),
+            (wire::msg::UI, &[0][..]),
+            (wire::msg::HELLO, &[0xFF][..]),
+        ] {
+            let n = wire::build(ty, 12, p, &mut w).unwrap();
+            let out = feed_zip(&mut zip, &w[..n]);
+            assert!(out.is_empty(), "must reject ({ty:#x}, {p:?}) while faulted");
+        }
+
+        // An error response (BadFrame) to a malformed HELLO MUST NOT reset/synchronize the codec!
+        {
+            let mut open = VecSink { buf: Vec::new(), cap: 512 };
+            let mut zout = ZOut { z: &mut zip, inner: &mut open };
+            let n_bad_hans = wire::build(wire::msg::HELLO | wire::ANSWER, 12, &[wire::Status::BadFrame as u8], &mut w).unwrap();
+            zout.put(&w[..n_bad_hans]);
+            assert!(!open.buf.is_empty());
+        }
+        assert!(zip.faulted(), "error HELLO answer must not clear fault");
 
         // Blocked output (0-room sink) does not panic or clear fault
         {
@@ -398,18 +434,18 @@ mod tests {
         }
         assert!(zip.faulted());
 
-        // Plain HELLO passes through, and HELLO answer resets both ends cleanly
+        // Plain valid HELLO passes through, and Status::Ok HELLO answer resets both ends cleanly
         let n_hello = wire::build(wire::msg::HELLO, 13, &[wire::PROTOCOL, 1], &mut w).unwrap();
         let mut out_hello = feed_zip(&mut zip, &w[..n_hello]);
         assert_eq!(parse_one(&mut out_hello), Some((wire::msg::HELLO, 13, std::vec![wire::PROTOCOL, 1])));
         {
             let mut open = VecSink { buf: Vec::new(), cap: 512 };
             let mut zout = ZOut { z: &mut zip, inner: &mut open };
-            let n_hans = wire::build(wire::msg::HELLO | wire::ANSWER, 13, &[0], &mut w).unwrap();
+            let n_hans = wire::build(wire::msg::HELLO | wire::ANSWER, 13, &[wire::Status::Ok as u8], &mut w).unwrap();
             zout.put(&w[..n_hans]);
             assert!(!open.buf.is_empty());
         }
-        assert!(!zip.faulted(), "HELLO answer cleared fault and reset history");
+        assert!(!zip.faulted(), "Status::Ok HELLO answer cleared fault and reset history");
 
         // Fresh compressed stream after HELLO works cleanly
         let mut enc2 = LzEnc::<UP>::new();

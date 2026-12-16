@@ -999,9 +999,9 @@ fn voice_tx_diagnostics_and_transport_stress() {
     assert_eq!(r.ask_full(Port::Cable, msg::PHASED_IQ, &arm2).0, 0);
     // Offer 600 B into 511 B ring before consuming -> 511 accepted, 89 rejected!
     let big = std::vec![0x55u8; 600];
-    let _ = link::voice_tx_push_meta(&big[..239], Some(100), Some(1));
-    let _ = link::voice_tx_push_meta(&big[239..478], Some(115), Some(2));
-    let _ = link::voice_tx_push_meta(&big[478..600], Some(130), Some(3));
+    let _ = link::voice_tx_push_meta(&big[..239], Some(100));
+    let _ = link::voice_tx_push_meta(&big[239..478], Some(115));
+    let _ = link::voice_tx_push_meta(&big[478..600], Some(130));
     link::voice_tx_consumer_start();
     // Consume only 100 bytes, then abort with 2 missed ticks -> 411 remaining, truncated=1!
     for _ in 0..100 {
@@ -1017,8 +1017,9 @@ fn voice_tx_diagnostics_and_transport_stress() {
     r.p.poll(&mut r.app, &r.st, &dev, &live, r.now, &mut held_out, &mut bt_sink);
     assert!(r.p.take_aux_dig_tx().is_some_and(|req| req.mode == 0), "abort [9, 0] delivered even under TX-43 0-room sink");
 
-    link::voice_tx_consumer_freeze(2, 1);
-    // Cleanup `PHASED_IQ [13]` clears the 411 residual bytes -> moves remaining->discarded, preserves frozen!
+    // Shared production finalizer: freezes and clears residual bytes in one atomic seqlock publish!
+    link::voice_tx_finish_and_clear(2, 1);
+    // Repeated cleanup `PHASED_IQ [13]` is safe & idempotent after stop
     assert_eq!(r.ask_full(Port::Cable, msg::PHASED_IQ, &[13]).0, 0);
     let (st2, diag2) = r.ask_full(Port::Cable, msg::PHASED_IQ, &[22, 0]);
     assert_eq!(st2, 0);
@@ -1036,6 +1037,243 @@ fn voice_tx_diagnostics_and_transport_stress() {
     assert_eq!(w2[4], w2[6] + w2[7] + w2[8], "accepted == consumed + remaining + discarded");
     assert_eq!(w2[11], 2);  // missed_ticks preserved!
     assert!(link::voice_tx_pop().is_none(), "no stale samples after clear");
+}
+
+/// Regression tests covering all 7 B0_t audit findings (receive fault stop reachability under TX-43 zero room
+/// and busy store, single-layer CRC counting, blocked status ahead of stop, production & pre-freeze shutdown
+/// accounting, timeout preservation, active `[13]` Busy guard, overlap-guarded arm & explicit cancel, unarmed
+/// run isolation, link-level sequence tracking across wraps, active low watermark, and initial service gap).
+#[test]
+fn voice_tx_audit_regressions() {
+    fn snap() -> [u32; 19] {
+        let mut buf = [0u8; link::VOICE_DIAG_BYTES];
+        link::voice_tx_diag_read(&mut buf);
+        parse_vdiag(&buf)
+    }
+    fn cable_req(r: &mut Rig, seq: u8, ty: u8, p: &[u8]) -> u8 {
+        let mut w = [0u8; MAX_WIRE];
+        let n = wire::build(ty, seq, p, &mut w).unwrap();
+        r.send(Port::Cable, &w[..n]);
+        let mut reply = core::mem::take(&mut r.cable.0);
+        let l = reply.len();
+        wire::parse(&mut reply[..l - 1]).unwrap().payload[0]
+    }
+    fn drive_until_stop(r: &mut Rig, q: &[u8], live: &LiveAll, room: bool) -> usize {
+        let dev = Device::default();
+        let mut held = VecSinkZero;
+        let mut reply = Out::default();
+        let mut bt = Out::default();
+        let mut i = 0usize;
+        for poll_idx in 1..=8 {
+            while i < q.len() && r.p.ready_for(Port::Cable) {
+                let b = q[i];
+                i += 1;
+                let to = r.p.route(&r.app, Port::Cable, b, r.now);
+                r.p.feed(&mut r.app, &r.st, &dev, live, to, b, r.now);
+            }
+            if room {
+                r.p.poll(&mut r.app, &r.st, &dev, live, r.now, &mut reply, &mut bt);
+            } else {
+                r.p.poll(&mut r.app, &r.st, &dev, live, r.now, &mut held, &mut bt);
+            }
+            r.now += 5;
+            if r.p.take_aux_dig_tx().is_some_and(|req| req.mode == 0) {
+                return poll_idx;
+            }
+        }
+        panic!("stop [9,0] not delivered within 8 polls (fed {i}/{})", q.len());
+    }
+
+    // 1. Damaged compressed frame + TX-43 zero room + busy store -> stop delivered within <= 2 polls, 1 CRC count
+    {
+        let mut r = Rig::new();
+        let (st, a) = r.ask_full(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(st, 0);
+        assert!(a[a.len() - 7] & wire::caps::LZ != 0);
+        let mut live = LiveAll::default();
+        live.tx.keyed = true;
+        // Make store/write path busy (`write_pending() == true`) so `waits == true`: damaged frame must still retire!
+        r.app.delete_channel(999, &r.st);
+        assert!(r.app.write_pending());
+
+        assert!(link::voice_tx_arm(101, 239, 0));
+        let mut data = [0x55u8; 240];
+        data[0] = 13;
+        let mut q = Pc::new().request(msg::PHASED_IQ, 3, &data);
+        let n = q.len();
+        q[n - 2] ^= if q[n - 2] == 1 { 2 } else { 1 };
+        assert!(wire::parse(&mut q[1..n - 1].to_vec()).is_err());
+        let mut w = [0u8; MAX_WIRE];
+        let k = wire::build(msg::PHASED_IQ, 4, &[9, 0], &mut w).unwrap();
+        q.push(0);
+        q.extend_from_slice(&w[..k]);
+
+        let polls = drive_until_stop(&mut r, &q, &live, false);
+        assert!(polls <= 3, "stop must deliver in bounded polls, got {polls}");
+        assert!(link::voice_tx_pop().is_none(), "damaged payload never reached consumer");
+        link::voice_tx_finish_and_clear(0, 1);
+        let s = snap();
+        assert_eq!(s[18] & 0xFFFF, 1, "one damaged wire frame counted once (not double-counted by Zip + Session)");
+        assert_ne!((s[0] >> 8) & (1 << 3), 0, "lz_faulted flag set");
+
+        // Fresh valid HELLO clears fault and restores compressed traffic!
+        while r.app.pop_write().is_some() {}
+        let (st2, _) = r.ask_full(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 1, 0, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(st2, 0);
+        let mut pc2 = Pc::new();
+        let ok_q = pc2.request(msg::PHASED_IQ, 1, &[13, 0x33, 0x44]);
+        r.send(Port::Cable, &ok_q);
+        assert_eq!(link::voice_tx_pop(), Some(0x33));
+        assert_eq!(link::voice_tx_pop(), Some(0x44));
+    }
+
+    // 2. Plain malformed COBS, overflow, and blocked status (UI [2]) ahead of stop under TX-43 zero room
+    {
+        let mut r = Rig::new();
+        assert_eq!(r.ask_full(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]).0, 0);
+        let mut live = LiveAll::default();
+        live.tx.keyed = true;
+        assert!(link::voice_tx_arm(102, 10, 0));
+
+        // Malformed COBS (code=0xFF over 3 bytes) + overflow (> MAX_WIRE non-zero bytes) + valid UI[2] + stop [9,0]
+        let mut q = std::vec![0, 0xFF, 0x11, 0x22, 0];
+        q.extend(core::iter::repeat_n(0x41u8, MAX_WIRE + 8));
+        q.push(0);
+        let mut w = [0u8; MAX_WIRE];
+        let ku = wire::build(msg::UI, 20, &[2], &mut w).unwrap();
+        q.extend_from_slice(&w[..ku]);
+        let ks = wire::build(msg::PHASED_IQ, 21, &[9, 0], &mut w).unwrap();
+        q.extend_from_slice(&w[..ks]);
+
+        let polls = drive_until_stop(&mut r, &q, &live, false);
+        assert!(polls <= 4, "stop behind malformed COBS + overflow + UI[2] delivered in {polls} polls");
+        link::voice_tx_finish_and_clear(0, 1);
+        let s = snap();
+        assert_eq!(s[18] & 0xFFFF, 2, "plain malformed COBS + plain overflow counted explicitly");
+    }
+
+    // 3. Shutdown accounting: both clear->freeze AND finish_and_clear preserve 411 discarded, 2 missed, reason=1;
+    //    active [13] returns Busy; abort before first tick; timeout preserved even when consumed == expected_n!
+    {
+        let mut r = Rig::new();
+        assert_eq!(r.ask_full(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]).0, 0);
+        assert!(link::voice_tx_arm(103, 600, 0));
+        for (i, b) in [85u8; 600].chunks(239).enumerate() {
+            let mut pl = std::vec![13u8];
+            pl.extend_from_slice(b);
+            assert_eq!(cable_req(&mut r, 10 + i as u8, msg::PHASED_IQ, &pl), 0);
+        }
+        link::voice_tx_consumer_start_at(Some(1000));
+        // While actively consuming, wire [13] clear MUST return Busy and leave samples intact!
+        assert_eq!(cable_req(&mut r, 13, msg::PHASED_IQ, &[13]), wire::Status::Busy as u8);
+        for _ in 0..100 {
+            assert_eq!(link::voice_tx_pop(), Some(85));
+        }
+        // Final UART counter update right before freeze (e.g., error arriving after last UI refresh)
+        link::voice_tx_update_hw_diag(1, 0, 0, 0, 0, 3);
+        // Test pre-freeze clear order (matching old probe order):
+        link::voice_tx_clear();
+        link::voice_tx_consumer_freeze(2, 1);
+        let s = snap();
+        assert_eq!(&s[3..9], &[600, 511, 89, 100, 0, 411]);
+        assert_eq!(s[11], 2);
+        assert_eq!(s[15] & 0xFFFF, 1, "final UART FE captured at freeze");
+        assert_eq!(s[17] >> 16, 3, "final CABLE_STALLS captured at freeze");
+
+        // Abort before first tick (0 consumed, 200 accepted -> 200 discarded, truncated=1)
+        assert!(link::voice_tx_arm(104, 200, 0));
+        link::voice_tx_push(&[0x42; 200]);
+        link::voice_tx_consumer_start_at(Some(2000));
+        link::voice_tx_finish_and_clear(0, 1);
+        let s4 = snap();
+        assert_eq!(&s4[3..9], &[200, 200, 0, 0, 0, 200]);
+        assert_eq!((s4[0] >> 8) & 2, 2, "truncated");
+
+        // Timeout (reason=2) MUST be preserved even when consumed == expected_n!
+        assert!(link::voice_tx_arm(105, 1, 0));
+        link::voice_tx_push(&[7]);
+        link::voice_tx_consumer_start();
+        assert_eq!(link::voice_tx_pop(), Some(7));
+        link::voice_tx_finish_and_clear(0, 2);
+        assert_eq!((snap()[0] >> 16) & 0xFF, 2, "timeout reason=2 preserved");
+    }
+
+    // 4. Overlap-guarded arm + explicit [22, 2] cancel + unarmed run isolation
+    {
+        let mut r = Rig::new();
+        assert_eq!(r.ask_full(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]).0, 0);
+        assert!(link::voice_tx_arm(106, 2, 0));
+        link::voice_tx_push(&[7, 8]);
+        // Re-arm while already armed (state 1) -> Busy, preserves preloaded bytes!
+        assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[22, 1, 99, 0, 0, 0, 2, 0, 0, 0, 0]), wire::Status::Busy as u8);
+        // Explicit cancel [22, 2] works in state 1 and freezes abort_reason=4
+        assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[22, 2]), wire::Status::Ok as u8);
+        assert_eq!((snap()[0] >> 16) & 0xFF, 4, "arm_cancelled reason=4");
+        assert!(link::voice_tx_pop().is_none());
+
+        // Re-arm during consumption (state 2) -> Busy, preserves byte 7 & run_id 107!
+        assert!(link::voice_tx_arm(107, 2, 0));
+        link::voice_tx_push(&[7, 8]);
+        link::voice_tx_consumer_start();
+        assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[22, 1, 99, 0, 0, 0, 2, 0, 0, 0, 0]), wire::Status::Busy as u8);
+        assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[22, 2]), wire::Status::Busy as u8);
+        assert_eq!(link::voice_tx_pop(), Some(7));
+        assert_eq!(link::voice_tx_pop(), Some(8));
+        link::voice_tx_finish_and_clear(0, 1);
+        let before = snap();
+        assert_eq!(before[1], 107);
+        assert_eq!(before[6], 2);
+
+        // Unarmed run after completed run 107 MUST NOT reuse run_id 107 or alter its snapshot!
+        link::voice_tx_clear();
+        link::voice_tx_push(&[99]);
+        link::voice_tx_consumer_start();
+        assert_eq!(link::voice_tx_pop(), Some(99));
+        link::voice_tx_finish_and_clear(0, 1);
+        assert_eq!(snap(), before, "unarmed run left prior frozen record untouched");
+    }
+
+    // 5. Link-level sequence tracking (control interleaving, 255->0 & 255->1 wrap, true missing/dup gap),
+    //    active low watermark excluding final drain, and initial service gap!
+    {
+        let mut r = Rig::new();
+        assert_eq!(r.ask_full(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]).0, 0);
+        assert!(link::voice_tx_arm(108, 4, 0));
+        assert_eq!(cable_req(&mut r, 254, msg::PHASED_IQ, &[13, 1, 2]), 0);
+        let mut key = std::vec![9, 6, 0];
+        key.extend_from_slice(&28_400_000u32.to_le_bytes());
+        key.extend_from_slice(&[0, 232, 3, 0, 10, 6, 0, 68]);
+        assert_eq!(cable_req(&mut r, 255, msg::PHASED_IQ, &key), 0);
+        let start_t = r.now;
+        link::voice_tx_consumer_start_at(Some(start_t));
+        assert_eq!(link::voice_tx_pop(), Some(1)); // rem=1 while accepted=2 < expected=4 -> min_wm=1
+        // Interleaved UI[2] with wrap 255 -> 0, then push with seq 1 after an initial service interval
+        assert_eq!(cable_req(&mut r, 0, msg::UI, &[2]), 0);
+        assert_eq!(cable_req(&mut r, 1, msg::PHASED_IQ, &[13, 3, 4]), 0);
+        let push_elapsed = r.now.wrapping_sub(start_t);
+        // Drain final 3 bytes to 0 after accepted == expected (4) -> min_wm MUST stay 1, NOT drop to 0!
+        assert_eq!(link::voice_tx_pop(), Some(2));
+        assert_eq!(link::voice_tx_pop(), Some(3));
+        assert_eq!(link::voice_tx_pop(), Some(4));
+        link::voice_tx_finish_and_clear(0, 1);
+        let s = snap();
+        assert_eq!(s[14] >> 16, 0, "clean control + wrap 255->0 has 0 seq gaps");
+        assert!(s[14] & 0xFFFF > 0 && (s[14] & 0xFFFF) <= push_elapsed, "initial service gap recorded ({}, elapsed {push_elapsed})", s[14] & 0xFFFF);
+        assert_eq!(s[13] & 0xFFFF, 1, "active low watermark excludes final drain to 0");
+
+        // Browser wrap 255 -> 1 (0 gaps), then true missing seq (1 -> 3 = 1 gap) and duplicate (3 -> 3 = 1 gap)
+        assert!(link::voice_tx_arm(109, 3, 0));
+        assert_eq!(cable_req(&mut r, 255, msg::PHASED_IQ, &[13, 10]), 0);
+        assert_eq!(cable_req(&mut r, 1, msg::PHASED_IQ, &[13, 20]), 0); // 255->1 valid
+        assert_eq!(cable_req(&mut r, 3, msg::PHASED_IQ, &[13, 30]), 0); // missing 2 -> gap 1
+        assert_eq!(cable_req(&mut r, 3, msg::UI, &[2]), 0);              // duplicate 3 -> gap 2
+        link::voice_tx_consumer_start();
+        for _ in 0..3 {
+            assert!(link::voice_tx_pop().is_some());
+        }
+        link::voice_tx_finish_and_clear(0, 1);
+        assert_eq!(snap()[14] >> 16, 2, "detected 1 missing + 1 duplicate packet");
+    }
 }
 
 struct VecSinkZero;

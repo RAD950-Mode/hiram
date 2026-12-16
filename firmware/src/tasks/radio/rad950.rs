@@ -1124,12 +1124,13 @@ impl Radio {
     pub(super) async fn aux_dig_tx_finish(&mut self, completed: bool) {
         let Some(flea) = self.aux_dig_active_flea() else { return };
         crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
-        ferrite_app::link::voice_tx_clear();
         crate::hal::audio::MIC_INJECT.write(false);
         if crate::hal::tone::playing() {
             crate::hal::tone::stop_keep_ch2();
         }
         crate::hal::pa::zero();
+        // Single-owner shutdown: afsk_bk_stop -> afsk_bk_halt_mode stops TMR5, snapshots live UART/missed
+        // counters, freezes the diagnostic record, and clears any residual ring bytes into `discarded`.
         self.afsk_bk_stop();
         if !flea && self.path.keyed().is_some() {
             let mut cfg = self.tx_cfg();

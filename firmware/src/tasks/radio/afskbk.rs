@@ -272,7 +272,7 @@ impl Radio {
             VOICE_TX_TIMEOUT_HIT.store(false, Relaxed);
             crate::chan::VOICE_TX_STREAMING.store(usb_voice, Relaxed);
             if usb_voice {
-                ferrite_app::link::voice_tx_consumer_start();
+                ferrite_app::link::voice_tx_consumer_start_at(Some(now_ms() as u32));
             }
         }
         radio_chip::ft8_bk_set_m_exp(&mut self.chip(n), exp, m0);
@@ -793,8 +793,20 @@ impl Radio {
         critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = None);
         EDGE.reset();
         if was_voice {
+            // Refresh live UART/stall hardware counters right at shutdown so final errors after the last UI tick
+            // are captured coherently before the single-owner finalizer freezes and clears the ring.
+            let (fe, ov) = crate::hal::uart::errors(crate::report::UART_CPS);
+            let ust = crate::hal::uart::stats(crate::report::UART_CPS);
+            ferrite_app::link::voice_tx_update_hw_diag(
+                fe,
+                ov,
+                ust.line_errors,
+                ust.dropped,
+                crate::hal::uart::lost_marks(crate::report::UART_CPS),
+                crate::chan::CABLE_STALLS.load(Relaxed),
+            );
             let reason = if VOICE_TX_TIMEOUT_HIT.swap(false, Relaxed) { 2 } else { 1 };
-            ferrite_app::link::voice_tx_consumer_freeze(run.missed, reason);
+            ferrite_app::link::voice_tx_finish_and_clear(run.missed, reason);
         }
         log(b"txtest bk steps ", run.sent);
         log(b"txtest bk writes ", run.writes);
