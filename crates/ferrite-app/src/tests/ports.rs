@@ -1404,15 +1404,34 @@ fn voice_tx_audit_regressions() {
         assert_eq!(p7b[8], 511, "discarded = 512 - 1");
         assert_eq!(p7b[11], 5, "missed_ticks = 5");
 
-        // 7c. Intentional unarmed run + closing unarmed (4 -> 7 -> 3) preserves prior frozen snapshot
-        assert!(link::voice_tx_mark_pending_start());
+        // 7c. Unarmed pending start via framed cable (3 -> 8): blocks overlap/arm/clear, HELLO hands off abort, preserves frozen 891
+        let mut r = Rig::new();
+        assert_eq!(r.ask(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
+        // Seed a frozen record (run 892) to prove unarmed pending + closing never alters it
+        assert!(link::voice_tx_arm(892, 2, 0));
+        link::voice_tx_push(&[10, 20]);
         link::voice_tx_consumer_start();
-        assert!(link::voice_tx_request_close(3));
+        assert_eq!(link::voice_tx_pop(), Some(10));
+        assert_eq!(link::voice_tx_pop(), Some(20));
+        link::voice_tx_finish_and_clear(0, 1);
+        let frozen_892 = snap();
+        assert_eq!((frozen_892[1], frozen_892[6], (frozen_892[0] >> 16) & 0xFF), (892, 2, 0));
+
+        // Framed unarmed start [9, 6] -> claims state 8 (pending_start unarmed)
+        assert_eq!(cable_req(&mut r, 20, msg::PHASED_IQ, &key_pkt), wire::Status::Ok as u8);
+        assert!(r.p.take_aux_dig_tx().is_some_and(|req| req.freq_hz == 28_400_000));
+        assert!(link::voice_tx_is_pending_start());
+        assert_eq!(cable_req(&mut r, 21, msg::PHASED_IQ, &key_pkt), wire::Status::Busy as u8, "overlapping unarmed start refused");
+        assert_eq!(cable_req(&mut r, 22, msg::PHASED_IQ, &[22, 1, 40, 0, 0, 0, 1, 0, 0, 0, 0]), wire::Status::Busy as u8, "arm refused during unarmed pending start");
+        assert_eq!(cable_req(&mut r, 23, msg::PHASED_IQ, &[13]), wire::Status::Busy as u8, "clear refused during unarmed pending start");
+        // HELLO hands off abort (freq_hz == 0) and transitions 8 -> 7 (closing unarmed)
+        assert_eq!(r.ask(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
+        assert!(r.p.take_aux_dig_tx().is_some_and(|req| req.freq_hz == 0), "HELLO must hand off abort for unarmed pending start");
         assert!(link::voice_tx_is_closing());
+        // Radio completes halt -> state returns to 3 (frozen), preserving frozen run 892 verbatim
         link::voice_tx_finish_and_clear(9, 3);
         assert!(!link::voice_tx_consuming());
-        let p7c = snap();
-        assert_eq!((p7c[1], p7c[4], p7c[5], p7c[11]), (891, 512, 6, 5), "unarmed closing must not alter frozen run 891");
+        assert_eq!(snap(), frozen_892, "unarmed pending/closing lifecycle must preserve prior frozen snapshot");
     }
 }
 

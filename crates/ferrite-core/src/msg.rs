@@ -191,10 +191,9 @@ pub enum RadioCmd {
     /// `freq == 0` stops; otherwise `gain_flea` carries `gain` in bits `0..=6` and `flea_only` in bit 7.
     /// Supports ~30 us glitch-free live `REG_40`/`REG_51`/`PA` updates when already keyed on `freq`.
     SubHzTx { freq: Freq10, m: u8, gain_flea: u8, pa: u8 },
-    /// Unified auxiliary sub-Hz/polar digital TX (`PHASED_IQ` subcmd 9, staged in `chan::AUX_DIG_TX`):
-    /// `mode`: `0=Polar BPSK31`, `1=FT4`, `2=FM-Hell 105`, `3=RTTY 45.45`, `4=QRSS/DFCW`, `5=Polar SSB test`.
-    /// `power_flea`: bits `0..=1` power (`0..=2`), bit 7 = `flea_only` (`DAC2 = 0 V`); `freq == 0` aborts.
-    AuxDigTx { freq: Freq10, power_flea: u8, mode: u8, m0: u8 },
+    /// Unified auxiliary sub-Hz/polar digital TX (`PHASED_IQ` subcmd 9, single atomic transaction
+    /// staged in `chan::AUX_DIG_BUF` under monotonic generation `gen: u32` carrying plan + payload).
+    AuxDigTx(u32),
     /// Abort any active RAD950 transmission cleanly and return to SI4732 RX.
     Rad950Abort,
     /// RAD950 passband speaker monitor toggle (`true` = unmute speaker during RX; always muted while TX).

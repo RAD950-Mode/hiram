@@ -122,33 +122,63 @@ pub static REG40_SLOPE_1E4: AtomicU16 = AtomicU16::new(3612);
 pub static WSPR_DRIFT_MHPM: AtomicI16 = AtomicI16::new(0);
 /// Latest live `ToneCal` single-block tone frequency in tenths of Hz (powers WWV/CHU ionospheric Doppler readout).
 pub static TONE_CAL_LIVE_DHZ: AtomicU16 = AtomicU16::new(0);
-/// Unified staging buffer for auxiliary sub-Hz/polar digital TX (`PHASED_IQ` subcmd 9: BPSK31, FT4, FM-Hell, RTTY, QRSS, Polar SSB).
-/// Held in a single static mutex so neither `ui` nor `radio` ever copies 192 B onto stack or async task futures.
+/// Unified staging buffer for auxiliary sub-Hz/polar digital TX (`PHASED_IQ` subcmd 9: BPSK31, FT4,
+/// FM-Hell, RTTY, QRSS, Polar SSB). Holds the complete immutable transaction (RF plan + payload)
+/// tagged with monotonic generation `gen` so plan, payload, and start are committed atomically.
 #[cfg(feature = "tx")]
 pub struct AuxDigBuf {
+    pub gen: u32,
+    pub freq: ferrite_core::freq::Freq10,
+    pub power_flea: u8,
+    pub mode: u8,
+    pub m0: u8,
+    pub region: u8,
+    pub extend: bool,
     pub len: u16,
     pub param: u16,
     pub data: [u8; 192],
 }
 #[cfg(feature = "tx")]
-pub static AUX_DIG_READY: AtomicBool = AtomicBool::new(false);
-#[cfg(feature = "tx")]
 pub static AUX_DIG_BUF: embassy_sync::blocking_mutex::Mutex<M, core::cell::RefCell<AuxDigBuf>> =
     embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(AuxDigBuf {
+        gen: 0,
+        freq: 0,
+        power_flea: 0,
+        mode: 0,
+        m0: 0,
+        region: 0,
+        extend: false,
         len: 0,
         param: 0,
         data: [0; 192],
     }));
+/// Monotonic auxiliary TX start generation (`0` = none staged yet; wraps skipping `0`).
+#[cfg(feature = "tx")]
+pub static AUX_DIG_GEN: AtomicU32 = AtomicU32::new(0);
+/// Highest auxiliary TX generation cancelled by a durable stop request (`<= AUX_DIG_GEN` mod 2^32).
+#[cfg(feature = "tx")]
+pub static AUX_DIG_CANCEL_GEN: AtomicU32 = AtomicU32::new(0);
 /// Durable priority stop request/ack handshake for `AuxDigTx` / USB Polar voice TX:
-/// never lost even when the 8-slot `RADIO` command channel is full. UI increments `AUX_DIG_STOP_REQ`
-/// and signals `AUX_DIG_STOP_WAKE` (and `afskbk::EDGE`), and Radio handles halt + finalization before
-/// advancing `AUX_DIG_STOP_ACK` to match.
+/// never lost even when the 8-slot `RADIO` command channel is full and never leaves stale stop
+/// commands in `RADIO`. UI updates `AUX_DIG_CANCEL_GEN`, increments `AUX_DIG_STOP_REQ`, and
+/// signals `afskbk::EDGE`; Radio halts/unwinds and advances `AUX_DIG_STOP_ACK` after RF release.
 #[cfg(feature = "tx")]
 pub static AUX_DIG_STOP_REQ: AtomicU32 = AtomicU32::new(0);
 #[cfg(feature = "tx")]
 pub static AUX_DIG_STOP_ACK: AtomicU32 = AtomicU32::new(0);
 #[cfg(feature = "tx")]
 pub static AUX_DIG_STOP_REASON: AtomicU8 = AtomicU8::new(1);
+
+/// Whether auxiliary TX transaction `gen` has been invalidated by a stop request.
+#[cfg(feature = "tx")]
+#[inline(always)]
+pub fn aux_dig_cancelled(gen: u32) -> bool {
+    gen == 0
+        || AUX_DIG_CANCEL_GEN
+            .load(core::sync::atomic::Ordering::Acquire)
+            .wrapping_sub(gen)
+            < 0x8000_0000
+}
 /// Dual-BK4829 internal-BFO packed params (`off_hz: i16` in low 16 bits, `reg36: u16` in high 16 bits).
 pub static BFO_PARAMS: AtomicU32 = AtomicU32::new(0);
 /// Active `PHASED_IQ` DDC center frequency in Hz (used by `Radio::hf` to place the VHF/UHF BFO at `f_dial`).

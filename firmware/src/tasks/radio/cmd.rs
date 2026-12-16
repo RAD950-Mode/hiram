@@ -204,9 +204,8 @@ impl Radio {
             #[cfg(feature = "tx")]
             RadioCmd::SubHzTx { freq, m, gain_flea, pa } => self.subhz_tx(freq, m, gain_flea, pa).await,
             #[cfg(feature = "tx")]
-            RadioCmd::AuxDigTx { freq, power_flea, mode, m0 } => {
-                self.aux_dig_tx(freq, power_flea, mode, m0).await;
-                if !self.afsk_bk_on() && ferrite_app::link::voice_tx_is_pending_start() {
+            RadioCmd::AuxDigTx(gen) => {
+                if self.aux_dig_tx(gen).await && !self.afsk_bk_on() && ferrite_app::link::voice_tx_is_pending_start() {
                     afskbk::finalize_voice_tx(0, 3);
                 }
             }

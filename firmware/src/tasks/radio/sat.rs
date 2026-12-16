@@ -365,10 +365,10 @@ impl Radio {
                 g.data[4] = 4;  // CESSB+ ON (bit 7 = 0)
                 g.len = 5;
                 g.param = 0;
+                g.gen = 0;
             });
-            crate::chan::AUX_DIG_READY.store(false, core::sync::atomic::Ordering::Release);
             self.start_polar_mic_codec(n, 0, 0).await;
-            self.aux_dig_live_start(n, afskbk::AUX_POLAR_MIC, sat_m0, pa, false, 5, 0, saved);
+            let _ = self.aux_dig_live_start(0, n, afskbk::AUX_POLAR_MIC, sat_m0, pa, false, 5, 0, saved);
         } else if r.linear {
             let m_mid = ((500_000 + slope / 2) / slope).clamp(10, 245) as u8;
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), m_mid, false);

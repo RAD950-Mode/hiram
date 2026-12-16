@@ -591,6 +591,9 @@ struct Tx {
     timeout_s: u16,
     /// The keyed slot's bandwidth: stock keys through REG_30 0x0200 when wide (TX audit F3).
     narrow: bool,
+    /// Set while `aux_dig_tx` has touched RF/audio/LDO hardware before `aux_dig_live_start` completes,
+    /// so a mid-key-up cancellation unwinds through the single `aux_dig_tx_finish` release path.
+    aux_partial: bool,
     /// TERM-33: the test signal armed for the next PTT key-up (a bench build's, TERM-38); while one plays, or an
     /// APRS burst (every build), the chip whose registers the `flat` or `data` set-up changed (and what they were),
     /// and whether the DSP task is playing a test.
@@ -1002,6 +1005,7 @@ fn init_radio(bus: I2c) -> &'static mut Radio {
             meter_gain: (0x3F, ferrite_core::vox::PRE_STOCK),
             timeout_s: 120,
             narrow: false,
+            aux_partial: false,
             #[cfg(feature = "bench")]
             test: None,
             test_regs: None,

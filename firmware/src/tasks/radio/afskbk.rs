@@ -221,8 +221,10 @@ impl Radio {
 
     /// Start live auxiliary sub-Hz / polar digital TX (`0=Polar BPSK31`, `1=FT4`, `2=FM-Hell 105`,
     /// `3=RTTY 45.45`, `4=QRSS/DFCW`, `5=Polar EER SSB test`); reads payload bytes directly from `chan::AUX_DIG_BUF`.
+    /// Returns `false` without arming `TMR5` if `gen` was cancelled or a USB voice run is already closing.
     pub(super) fn aux_dig_live_start(
         &mut self,
+        gen: u32,
         n: u8,
         mode: u8,
         m0: u8,
@@ -231,7 +233,10 @@ impl Radio {
         len: u16,
         param: u16,
         saved: Ft8Saved,
-    ) {
+    ) -> bool {
+        if gen != 0 && crate::chan::aux_dig_cancelled(gen) {
+            return false;
+        }
         let (per_step, exp): (u32, u8) = match mode {
             AUX_BPSK31 => (2_400, 3),      // 500 Hz (2.000 ms/substep, ±62.5 Hz x 8 ms = 180° on exp=3)
             AUX_FT4 => (14_400, 2),        // 12.000 ms/substep (4 substeps/sym = 48.000 ms/sym)
@@ -254,6 +259,9 @@ impl Radio {
                 let d = &b.borrow().data;
                 (d[0] != 0, d[1], d[2], (d[4] & 0x80) == 0, (d[4] & 0x40) != 0)
             });
+            if usb_voice && ferrite_app::link::voice_tx_is_closing() {
+                return false;
+            }
             self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new_cessb(!lsb, cessb);
             self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(gain, gate);
             self.tx.polar_err_1e4 = 0;
@@ -281,6 +289,7 @@ impl Radio {
             },
         );
         log(b"aux dig tx mode ", mode as u32);
+        true
     }
 
     /// After the key-up's plan: start `afsk-bk`, `rad950`, or `rad950-cal` on chip `n`.

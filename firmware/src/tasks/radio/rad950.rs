@@ -945,250 +945,300 @@ impl Radio {
     }
 
     /// Unified auxiliary digital TX (`PHASED_IQ` subcmd 9: Polar BPSK31, FT4, FM-Hell 105, RTTY 45.45,
-    /// QRSS/DFCW, Polar EER SSB test, Live Mic Polar EER SSB) using payload staged in `chan::AUX_DIG_BUF`.
-    pub(super) async fn aux_dig_tx(&mut self, freq: Freq10, power_flea: u8, mode: u8, m0: u8) {
-        if freq == 0 {
-            self.aux_dig_tx_finish(false).await;
-            return;
+    /// QRSS/DFCW, Polar EER SSB test, Live Mic Polar EER SSB) using a single generation-tagged immutable
+    /// transaction staged in `chan::AUX_DIG_BUF`. Returns `true` ONLY if `gen` was claimed and refused
+    /// before starting `TMR5` (returns `false` for stale/cancelled generations or successful/unwound starts).
+    pub(super) async fn aux_dig_tx(&mut self, gen: u32) -> bool {
+        if crate::chan::aux_dig_cancelled(gen) {
+            return false;
         }
-        if !crate::chan::AUX_DIG_READY.swap(false, core::sync::atomic::Ordering::Acquire) {
-            return;
-        }
-        let (len, param, lsb, inj_hz_10, flags_lvl) = crate::chan::AUX_DIG_BUF.lock(|b| {
-            let g = b.borrow();
-            (g.len, g.param, g.data[0] != 0, g.data[3], g.data[4])
-        });
+        let Some((freq, power_flea, mode, m0, region, extend, len, param, lsb, inj_hz_10, flags_lvl)) =
+            crate::chan::AUX_DIG_BUF.lock(|b| {
+                let mut g = b.borrow_mut();
+                if g.gen == gen && g.len > 0 && !crate::chan::aux_dig_cancelled(gen) {
+                    let len = g.len;
+                    g.len = 0;
+                    Some((
+                        g.freq,
+                        g.power_flea,
+                        g.mode,
+                        g.m0,
+                        g.region,
+                        g.extend,
+                        len,
+                        g.param,
+                        g.data[0] != 0,
+                        g.data[3],
+                        g.data[4],
+                    ))
+                } else {
+                    None
+                }
+            })
+        else {
+            return false;
+        };
         let flea = (power_flea & 0x80) != 0;
         let power = (power_flea & 0x03).min(2);
         let polar_mic = mode == afskbk::AUX_POLAR_MIC;
         if freq < mhz(18) || freq > mhz(520) {
-            return;
+            return true;
         }
         if polar_mic && (flags_lvl & 0x40) == 0 && self.chips != 0b11 {
             if self.rad950.is_some() {
                 crate::chan::RAD950_TX_DONE.signal(9);
                 crate::chan::TERM_WAKE.signal(());
             }
-            return;
+            return true;
         }
-        if self.aux_dig_active_flea().is_some() {
-            self.aux_dig_tx_finish(false).await;
-        }
-        self.subhz_stop().await;
-        if self.bfo.is_some() {
-            self.bfo_stop_sync();
-        }
-        if self.rad950.is_some() || self.rtcw.is_some() {
-            let _ = self.si.mute(true, &mut BusyDelay);
-            let _ = self.si.volume(0, &mut BusyDelay);
-        } else if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
-            let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
-        }
-        speaker(false);
-        let n = Sel::tx(freq).chip();
-        if !self.has(n) {
-            return;
-        }
-        // Pre-shift PLL down by exact `(246 + eff_m0) * mult * slope` for high-exponent modes
-        // (`exp=5..7`: Live Mic Polar SSB, MSK144, ISCAT-A/B, JT4F/G) so Tone 0 / suppressed carrier
-        // lands dead-on `freq` (`±10 Hz`) with zero RIT needed!
-        let eff_m0 = if polar_mic && m0 == 0 {
-            if lsb { 216 } else { 40 }
-        } else {
-            m0
-        };
-        let high_exp_mult: u64 = if polar_mic {
-            32
-        } else if mode == afskbk::AUX_MSK144 || mode == afskbk::AUX_POLAR_SSB {
-            16
-        } else if mode == afskbk::AUX_ISCAT {
-            if (param & 0x8000) != 0 { 32 } else { 16 }
-        } else if mode == afskbk::AUX_JT4 {
-            match param {
-                0 => 0,
-                1 => 8,
-                _ => 16,
+        // Single synchronous cancellation helper: immediately zeroes PA/tone/chip-PA before returning to
+        // `radio::task`, where `select4(test, ...)` immediately invokes `aux_dig_tx_finish(false)` to
+        // complete RF release, chip sleep, RX restore, finalization, and `AUX_DIG_STOP_ACK`.
+        let mut refused = false;
+        let cancelled = 'tx: {
+            if crate::chan::aux_dig_cancelled(gen) {
+                break 'tx true;
             }
-        } else {
-            0
-        };
-        let shift_10hz: u32 = if high_exp_mult != 0 {
-            let slope = crate::chan::REG40_SLOPE_1E4
-                .load(core::sync::atomic::Ordering::Relaxed)
-                .clamp(2_500, 5_000) as u64;
-            // Bench-measured REG_40 pedestal: 246 at exp=7 (32x), 248 at exp=6 (16x) -> ±15 Hz accuracy!
-            let ped: u64 = if high_exp_mult == 16 { 248 } else { 246 };
-            let off_hz = ((ped + eff_m0 as u64) * high_exp_mult * slope + 5_000) / 10_000;
-            ((off_hz + 5) / 10) as u32
-        } else {
-            0
-        };
-        let now = now_ms() as u32;
-
-        if flea {
-            // Flea-power bench mode: DAC2 = 0 V, zero external TX selects raised.
-            crate::hal::pa::zero();
-            let mut st = Steps::default();
-            if self.path.rx(Rx::Bk(Sel::rx(freq)), Cause::HfReceiver, now, &mut st).is_err() {
-                if self.rad950.is_some() {
-                    crate::chan::RAD950_TX_DONE.signal(7);
-                    crate::chan::TERM_WAKE.signal(());
+            if self.aux_dig_active_flea().is_some() {
+                self.aux_dig_tx_finish(false).await;
+            }
+            self.subhz_stop().await;
+            if self.bfo.is_some() {
+                self.bfo_stop_sync();
+            }
+            if self.rad950.is_some() || self.rtcw.is_some() {
+                let _ = self.si.mute(true, &mut BusyDelay);
+                let _ = self.si.volume(0, &mut BusyDelay);
+            } else if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
+                let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+            }
+            self.tx.aux_partial = true;
+            if crate::chan::aux_dig_cancelled(gen) {
+                break 'tx true;
+            }
+            speaker(false);
+            let n = Sel::tx(freq).chip();
+            if !self.has(n) {
+                refused = true;
+                break 'tx false;
+            }
+            // Pre-shift PLL down by exact `(246 + eff_m0) * mult * slope` for high-exponent modes
+            // (`exp=5..7`: Live Mic Polar SSB, MSK144, ISCAT-A/B, JT4F/G) so Tone 0 / suppressed carrier
+            // lands dead-on `freq` (`±10 Hz`) with zero RIT needed!
+            let eff_m0 = if polar_mic && m0 == 0 {
+                if lsb { 216 } else { 40 }
+            } else {
+                m0
+            };
+            let high_exp_mult: u64 = if polar_mic {
+                32
+            } else if mode == afskbk::AUX_MSK144 || mode == afskbk::AUX_POLAR_SSB {
+                16
+            } else if mode == afskbk::AUX_ISCAT {
+                if (param & 0x8000) != 0 { 32 } else { 16 }
+            } else if mode == afskbk::AUX_JT4 {
+                match param {
+                    0 => 0,
+                    1 => 8,
+                    _ => 16,
                 }
-                return;
-            }
-            self.run(&st).await;
-            self.ldo_on(n);
-            Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
-            let tune_f = freq.saturating_sub(shift_10hz);
-            let word = self.sqcal.rx_word(tune_f);
-            {
-                let mut bk = self.chip(n);
-                bk.wake();
-                bk.af_out(AfOut::Mute);
-                bk.tx_start();
-                bk.fsk_off();
-                bk.set_freq(word * 10);
-                bk.bandwidth(bk4829::Bandwidth::Wide);
-                bk.write(0x50, radio_chip::REG50_TX);
-                bk.write(bk4829::reg::PA, 0xFFBF);
-            }
-            let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, false);
+            } else {
+                0
+            };
+            let shift_10hz: u32 = if high_exp_mult != 0 {
+                let slope = crate::chan::REG40_SLOPE_1E4
+                    .load(core::sync::atomic::Ordering::Relaxed)
+                    .clamp(2_500, 5_000) as u64;
+                // Bench-measured REG_40 pedestal: 246 at exp=7 (32x), 248 at exp=6 (16x) -> ±15 Hz accuracy!
+                let ped: u64 = if high_exp_mult == 16 { 248 } else { 246 };
+                let off_hz = ((ped + eff_m0 as u64) * high_exp_mult * slope + 5_000) / 10_000;
+                ((off_hz + 5) / 10) as u32
+            } else {
+                0
+            };
+            let now = now_ms() as u32;
+
+            let (pa_live, saved) = if flea {
+                // Flea-power bench mode: DAC2 = 0 V, zero external TX selects raised.
+                crate::hal::pa::zero();
+                let mut st = Steps::default();
+                if self.path.rx(Rx::Bk(Sel::rx(freq)), Cause::HfReceiver, now, &mut st).is_err() {
+                    if self.rad950.is_some() {
+                        crate::chan::RAD950_TX_DONE.signal(7);
+                        crate::chan::TERM_WAKE.signal(());
+                    }
+                    refused = true;
+                    break 'tx false;
+                }
+                self.run(&st).await;
+                if crate::chan::aux_dig_cancelled(gen) {
+                    break 'tx true;
+                }
+                self.ldo_on(n);
+                Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
+                if crate::chan::aux_dig_cancelled(gen) {
+                    break 'tx true;
+                }
+                let tune_f = freq.saturating_sub(shift_10hz);
+                let word = self.sqcal.rx_word(tune_f);
+                {
+                    let mut bk = self.chip(n);
+                    bk.wake();
+                    bk.af_out(AfOut::Mute);
+                    bk.tx_start();
+                    bk.fsk_off();
+                    bk.set_freq(word * 10);
+                    bk.bandwidth(bk4829::Bandwidth::Wide);
+                    bk.write(0x50, radio_chip::REG50_TX);
+                    bk.write(bk4829::reg::PA, 0xFFBF);
+                }
+                (0u8, radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, false))
+            } else {
+                if let Some(c) = crate::chan::TX_CAL.try_take() {
+                    (self.tx.cal, self.tx.gauge) = c;
+                }
+                let f = freq.saturating_sub(shift_10hz);
+                if !self.ptt_seen_released() {
+                    if self.rtcw.is_some() {
+                        self.rtcw_restore_rx().await;
+                        self.refuse(super::rtcw::RTCW_SLOT, Refusal::PttAtBoot);
+                    }
+                    refused = true;
+                    break 'tx false;
+                }
+                let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
+                    if self.rad950.is_some() {
+                        crate::chan::RAD950_TX_DONE.signal(6);
+                        crate::chan::TERM_WAKE.signal(());
+                    } else if self.rtcw.is_some() {
+                        self.rtcw_restore_rx().await;
+                        self.refuse(super::rtcw::RTCW_SLOT, Refusal::NotCalibrated);
+                    }
+                    refused = true;
+                    break 'tx false;
+                };
+                if crate::chan::aux_dig_cancelled(gen) {
+                    break 'tx true;
+                }
+                // Mark `POLAR_MIC_ACTIVE` BEFORE `key_bk_data` sets `RAD950_KEYED` so `input::task` keeps
+                // reading physical PTT pins across key-up and never synthesizes a false PTT-release!
+                if polar_mic {
+                    crate::chan::POLAR_MIC_ACTIVE.store(true, core::sync::atomic::Ordering::Relaxed);
+                }
+                // Keep PA bias at 0 V during key-up for Polar EER SSB (`AUX_POLAR_SSB` / `AUX_POLAR_MIC`) so
+                // `ft8_bk_prime` + `exp=6/7` settle cleanly with ZERO key-up chirp at `f_pll` (`-2.17 kHz`) or `0 Hz`!
+                let key_pa = if polar_mic || mode == afskbk::AUX_POLAR_SSB { 0 } else { pa };
+                let reg = Region::ALL.get(region as usize).copied().unwrap_or(Region::Other);
+                if let Err((code, why)) = self.key_bk_data(n, f, f, key_pa, power, reg, extend).await {
+                    if polar_mic {
+                        crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
+                    }
+                    if self.rad950.is_some() {
+                        self.rad950_restore_rx().await;
+                        crate::chan::RAD950_TX_DONE.signal(code);
+                        crate::chan::TERM_WAKE.signal(());
+                    } else if self.rtcw.is_some() {
+                        self.rtcw_restore_rx().await;
+                        self.refuse(super::rtcw::RTCW_SLOT, why.unwrap_or(Refusal::Locked));
+                    }
+                    refused = true;
+                    break 'tx false;
+                }
+                if crate::chan::aux_dig_cancelled(gen) {
+                    break 'tx true;
+                }
+                let narrow = self.tx.narrow;
+                (pa, radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, narrow))
+            };
             if polar_mic && (flags_lvl & 0x40) == 0 {
                 self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
             }
-            self.aux_dig_live_start(n, mode, eff_m0, 0, true, len, param, saved);
+            if !self.aux_dig_live_start(gen, n, mode, eff_m0, pa_live, flea, len, param, saved) {
+                let mut bk = self.chip(n);
+                bk.write(bk4829::reg::PA, 0);
+                radio_chip::ft8_bk_end(&mut bk, &saved);
+                break 'tx true;
+            }
+            self.tx.aux_partial = false;
             if let Some(r) = self.rtcw.as_mut() {
                 r.tx_active = true;
                 r.pa_target = 0;
                 self.rtcw_poll();
             }
-            return;
-        }
-
-        if let Some(c) = crate::chan::TX_CAL.try_take() {
-            (self.tx.cal, self.tx.gauge) = c;
-        }
-        let Some((plan_f, region, extend, _)) = self.tx.plan.take() else {
-            if self.rtcw.is_some() {
-                self.rtcw_restore_rx().await;
-                self.refuse(super::rtcw::RTCW_SLOT, Refusal::Locked);
-            }
-            return;
+            false
         };
-        let f = (if plan_f != 0 { plan_f } else { freq }).saturating_sub(shift_10hz);
-        if !self.ptt_seen_released() {
-            if self.rtcw.is_some() {
-                self.rtcw_restore_rx().await;
-                self.refuse(super::rtcw::RTCW_SLOT, Refusal::PttAtBoot);
-            }
-            return;
+        if cancelled {
+            crate::hal::pa::zero();
+            crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
+            return false;
         }
-        let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
-            if self.rad950.is_some() {
-                crate::chan::RAD950_TX_DONE.signal(6);
-                crate::chan::TERM_WAKE.signal(());
-            } else if self.rtcw.is_some() {
-                self.rtcw_restore_rx().await;
-                self.refuse(super::rtcw::RTCW_SLOT, Refusal::NotCalibrated);
-            }
-            return;
-        };
-        // Mark `POLAR_MIC_ACTIVE` BEFORE `key_bk_data` sets `RAD950_KEYED` so `input::task` keeps
-        // reading physical PTT pins across key-up and never synthesizes a false PTT-release!
-        if polar_mic {
-            crate::chan::POLAR_MIC_ACTIVE.store(true, core::sync::atomic::Ordering::Relaxed);
-        }
-        // Keep PA bias at 0 V during key-up for Polar EER SSB (`AUX_POLAR_SSB` / `AUX_POLAR_MIC`) so
-        // `ft8_bk_prime` + `exp=6/7` settle cleanly with ZERO key-up chirp at `f_pll` (`-2.17 kHz`) or `0 Hz`!
-        let key_pa = if polar_mic || mode == afskbk::AUX_POLAR_SSB { 0 } else { pa };
-        if let Err((code, why)) = self.key_bk_data(n, f, f, key_pa, power, region, extend).await {
-            if polar_mic {
-                crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
-            }
-            if self.rad950.is_some() {
-                self.rad950_restore_rx().await;
-                crate::chan::RAD950_TX_DONE.signal(code);
-                crate::chan::TERM_WAKE.signal(());
-            } else if self.rtcw.is_some() {
-                self.rtcw_restore_rx().await;
-                self.refuse(super::rtcw::RTCW_SLOT, why.unwrap_or(Refusal::Locked));
-            }
-            return;
-        }
-        let narrow = self.tx.narrow;
-        let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, narrow);
-        if polar_mic && (flags_lvl & 0x40) == 0 {
-            self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
-        }
-        self.aux_dig_live_start(n, mode, eff_m0, pa, false, len, param, saved);
-        if let Some(r) = self.rtcw.as_mut() {
-            r.tx_active = true;
-            r.pa_target = 0;
-            self.rtcw_poll();
-        }
+        self.tx.aux_partial = false;
+        refused
     }
 
-    /// Synchronous halt phase of `aux_dig_tx_finish`: stops TMR5, freezes voice TX diagnostics,
-    /// clears stale staged payloads, and advances `AUX_DIG_STOP_ACK`. Returns `Some(flea)` if
-    /// an active `AuxDigTx` burst was halted and needs RF unkey/RX restore.
+    /// Synchronous halt phase of `aux_dig_tx_finish`: captures `stop_req`, stops TMR5, zeroes PA/tone/mic,
+    /// and freezes voice TX diagnostics. Returns `(stop_req, needs_release, flea)`.
     #[inline(never)]
-    fn aux_dig_halt(&mut self, completed: bool) -> Option<bool> {
+    fn aux_dig_halt(&mut self, completed: bool) -> (u32, bool, bool) {
         let stop_req = crate::chan::AUX_DIG_STOP_REQ.load(core::sync::atomic::Ordering::Acquire);
         let reason = if completed {
             1
         } else {
-            crate::chan::AUX_DIG_READY.store(false, core::sync::atomic::Ordering::Release);
             crate::chan::AUX_DIG_STOP_REASON.load(core::sync::atomic::Ordering::Acquire).max(1)
         };
+        let partial = core::mem::take(&mut self.tx.aux_partial);
         let flea = self.aux_dig_active_flea();
-        if flea.is_some() {
+        let needs_release = flea.is_some() || partial;
+        if needs_release {
             crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
             crate::hal::audio::MIC_INJECT.write(false);
             if crate::hal::tone::playing() {
                 crate::hal::tone::stop_keep_ch2();
             }
             crate::hal::pa::zero();
+        }
+        if flea.is_some() {
             // Single-owner shutdown: afsk_bk_stop_reason -> afsk_bk_halt_mode stops TMR5, snapshots live
             // UART/missed counters, freezes the diagnostic record, and clears residual ring bytes into `discarded`.
             self.afsk_bk_stop_reason(reason);
         } else if !completed && ferrite_app::link::voice_tx_consuming() {
             afskbk::finalize_voice_tx(0, reason);
         }
-        if !completed {
-            crate::chan::AUX_DIG_STOP_ACK.store(stop_req, core::sync::atomic::Ordering::Release);
-        }
-        flea
+        (stop_req, needs_release, flea.unwrap_or(false))
     }
 
     /// Cleanly finish or abort an active `AuxDigTx` burst (`TMR5` stop, `DAC2 = 0`, chip/path release)
-    /// and acknowledge any durable priority stop request (`AUX_DIG_STOP_REQ -> AUX_DIG_STOP_ACK`).
+    /// and acknowledge any durable priority stop request AFTER RF unkey and RX restore complete.
     pub(super) async fn aux_dig_tx_finish(&mut self, completed: bool) {
-        let Some(flea) = self.aux_dig_halt(completed) else {
-            return;
-        };
-        if !flea && self.path.keyed().is_some() {
-            let st = self.clean_tx_release(now_ms() as u32);
-            self.run(&st).await;
-            self.tx.data = None;
-            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-            self.unkeyed();
-        } else {
-            ACC_ROUTE.write(super::tx::acc_plugged());
-            super::RADIO_MIC.store(false, core::sync::atomic::Ordering::Relaxed);
+        let (stop_req, needs_release, flea) = self.aux_dig_halt(completed);
+        if needs_release {
+            if !flea && self.path.keyed().is_some() {
+                let st = self.clean_tx_release(now_ms() as u32);
+                self.run(&st).await;
+                self.tx.data = None;
+                crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
+                self.unkeyed();
+            } else {
+                ACC_ROUTE.write(super::tx::acc_plugged());
+                super::RADIO_MIC.store(false, core::sync::atomic::Ordering::Relaxed);
+            }
+            self.sleep_both_bk(true);
+            if self.rad950.is_some() {
+                crate::chan::RAD950_TX_DONE.signal(if completed { 0 } else { 99 });
+                crate::chan::TERM_WAKE.signal(());
+                self.rad950_restore_rx().await;
+                self.rad950_poll();
+            } else if let Some(r) = self.rtcw.as_mut() {
+                r.tx_active = false;
+                r.pa_target = 0;
+                self.rtcw_restore_rx().await;
+                self.rtcw_poll();
+            }
+            log(if completed { b"aux dig tx done" } else { b"aux dig tx aborted" }, 0);
         }
-        self.sleep_both_bk(true);
-        if self.rad950.is_some() {
-            crate::chan::RAD950_TX_DONE.signal(if completed { 0 } else { 99 });
-            crate::chan::TERM_WAKE.signal(());
-            self.rad950_restore_rx().await;
-            self.rad950_poll();
-        } else if let Some(r) = self.rtcw.as_mut() {
-            r.tx_active = false;
-            r.pa_target = 0;
-            self.rtcw_restore_rx().await;
-            self.rtcw_poll();
+        if !completed {
+            crate::chan::AUX_DIG_STOP_ACK.store(stop_req, core::sync::atomic::Ordering::Release);
         }
-        log(if completed { b"aux dig tx done" } else { b"aux dig tx aborted" }, 0);
     }
 }
 

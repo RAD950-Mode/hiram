@@ -35,10 +35,11 @@ pub const VOICE_DIAG_BYTES: usize = 76;
 
 /// Packed `w_gen` bit layout (`AtomicU32`):
 /// - bits `0..20` (`W_MASK`): monotonic 20-bit write cursor (`0..=1,048,575` B = 174.7 s @ 6 kHz)
-/// - bit `20` (`PENDING_REJ_BIT`): producer committed `pending_rej` awaiting fold into `rejected`
+/// - bit `20` (`REJ_SLOT_SHIFT`): double-buffer index (`0` or `1`) selecting active `rej_total[slot]`
 /// - bits `21..32` (`GEN_MASK`): 11-bit run/close generation bumped on arm and on Radio shutdown
+/// Committing `(w, slot)` in a single `AcqRel` CAS updates both accepted samples and rejected count atomically.
 const W_MASK: u32 = 0x000F_FFFF;
-const PENDING_REJ_BIT: u32 = 0x0010_0000;
+const REJ_SLOT_SHIFT: u32 = 20;
 const GEN_SHIFT: u32 = 21;
 const GEN_MASK: u32 = 0xFFE0_0000;
 
@@ -48,11 +49,10 @@ const GEN_MASK: u32 = 0xFFE0_0000;
 struct VoiceTxState {
     w_gen: AtomicU32,
     r: AtomicU32,
-    pending_rej: AtomicU32,
+    rej_total: [AtomicU32; 2],
     run_id: AtomicU32,
     expected_n: AtomicU32,
     run_w0: AtomicU32,
-    rejected: AtomicU32,
     consumed: AtomicU32,
     discarded: AtomicU32,
     empty_clip: AtomicU32,
@@ -70,7 +70,7 @@ struct VoiceTxState {
     last_link_seq: AtomicU16,
     arm_flags: AtomicU8, // bit 0: open_ended
     /// 0=idle, 1=armed(preload), 2=consuming(instrumented), 3=frozen, 4=unarmed_consuming,
-    /// 5=pending_start(handed to radio), 6=closing(instrumented), 7=closing(unarmed)
+    /// 5=pending_start(armed), 6=closing(instrumented), 7=closing(unarmed), 8=pending_start(unarmed)
     state: AtomicU8,
     push_seen: AtomicBool,
     lz_faulted: AtomicBool,
@@ -87,11 +87,10 @@ impl VoiceTxState {
         Self {
             w_gen: AtomicU32::new(0),
             r: AtomicU32::new(0),
-            pending_rej: AtomicU32::new(0),
+            rej_total: [AtomicU32::new(0), AtomicU32::new(0)],
             run_id: AtomicU32::new(0),
             expected_n: AtomicU32::new(0),
             run_w0: AtomicU32::new(0),
-            rejected: AtomicU32::new(0),
             consumed: AtomicU32::new(0),
             discarded: AtomicU32::new(0),
             empty_clip: AtomicU32::new(0),
@@ -197,11 +196,11 @@ pub(crate) fn voice_tx_test_reset() {
     with_vt!(|vt, _d| {
         vt.w_gen.store(0, Ordering::Release);
         vt.r.store(0, Ordering::Release);
-        vt.pending_rej.store(0, Ordering::Relaxed);
+        vt.rej_total[0].store(0, Ordering::Relaxed);
+        vt.rej_total[1].store(0, Ordering::Relaxed);
         vt.run_id.store(0, Ordering::Relaxed);
         vt.expected_n.store(0, Ordering::Relaxed);
         vt.run_w0.store(0, Ordering::Relaxed);
-        vt.rejected.store(0, Ordering::Relaxed);
         vt.consumed.store(0, Ordering::Relaxed);
         vt.discarded.store(0, Ordering::Relaxed);
         vt.empty_clip.store(0, Ordering::Relaxed);
@@ -262,14 +261,14 @@ pub fn voice_tx_arm(run_id: u32, expected_n: u32, flags: u8) -> bool {
             return false;
         }
         let next_gen = ((vt.w_gen.load(Ordering::Acquire) >> GEN_SHIFT).wrapping_add(1)) & 0x7FF;
+        vt.rej_total[0].store(0, Ordering::Relaxed);
+        vt.rej_total[1].store(0, Ordering::Relaxed);
         vt.w_gen.store(next_gen << GEN_SHIFT, Ordering::Release);
         vt.r.store(0, Ordering::Release);
-        vt.pending_rej.store(0, Ordering::Relaxed);
         vt.run_id.store(run_id, Ordering::Relaxed);
         vt.expected_n.store(expected_n, Ordering::Relaxed);
         vt.arm_flags.store(flags & 1, Ordering::Relaxed);
         vt.run_w0.store(0, Ordering::Relaxed);
-        vt.rejected.store(0, Ordering::Relaxed);
         vt.consumed.store(0, Ordering::Relaxed);
         vt.discarded.store(0, Ordering::Relaxed);
         vt.empty_clip.store(0, Ordering::Relaxed);
@@ -301,13 +300,16 @@ pub fn voice_tx_cancel_arm() -> bool {
     true
 }
 
-/// Mark an armed run as handed off to Radio (`1 -> 5`) when `[9, 6, ...]` USB voice start is accepted.
-/// Rejects overlapping starts while already consuming (`2`/`4`), pending (`5`), or closing (`6`).
-/// Permits intentional unarmed starts from idle/frozen (`0`/`3`).
+/// Mark a voice start as handed off to Radio (`1 -> 5` armed, `0 | 3 -> 8` unarmed) when `[9, 6, ...]`
+/// USB voice start is accepted. Rejects overlapping starts while already consuming (`2`/`4`),
+/// pending (`5`/`8`), or closing (`6`/`7`), while preserving any prior frozen snapshot on unarmed starts.
 pub fn voice_tx_mark_pending_start() -> bool {
     with_vt!(|vt, _d| {
         match vt.state.load(Ordering::Acquire) {
-            0 | 3 => true,
+            0 | 3 => {
+                vt.state.store(8, Ordering::Release);
+                true
+            }
             1 => {
                 vt.state.store(5, Ordering::Release);
                 true
@@ -317,7 +319,7 @@ pub fn voice_tx_mark_pending_start() -> bool {
     })
 }
 
-/// Request Radio-owned shutdown for an active (`2`/`4`), pending-start (`5`), or already-closing (`6`/`7`) run.
+/// Request Radio-owned shutdown for an active (`2`/`4`), pending-start (`5`/`8`), or closing (`6`/`7`) run.
 /// Returns `true` if Radio owns finalization (caller MUST NOT finalize locally); returns `false` if no
 /// Radio-owned run is live (`0`/`1`/`3`).
 pub fn voice_tx_request_close(reason: u8) -> bool {
@@ -328,7 +330,7 @@ pub fn voice_tx_request_close(reason: u8) -> bool {
                 vt.state.store(6, Ordering::Release);
                 true
             }
-            4 => {
+            4 | 8 => {
                 vt.state.store(7, Ordering::Release);
                 true
             }
@@ -354,7 +356,7 @@ pub fn voice_tx_consumer_start() {
 pub fn voice_tx_consumer_start_at(now_ms: Option<u32>) {
     with_vt!(|vt, _d| {
         let st = vt.state.load(Ordering::Acquire);
-        if st >= 6 {
+        if st == 6 || st == 7 {
             return; // already closing: do not activate
         }
         if st != 1 && st != 5 {
@@ -390,15 +392,22 @@ pub fn voice_tx_consuming() -> bool {
     })
 }
 
-/// Whether a run is pending Radio start (`state == 5`).
+/// Whether a run is pending Radio start (`state == 5` armed or `state == 8` unarmed).
 #[inline(always)]
 pub fn voice_tx_is_pending_start() -> bool {
-    with_vt!(|vt, _d| { vt.state.load(Ordering::Acquire) == 5 })
+    with_vt!(|vt, _d| {
+        let st = vt.state.load(Ordering::Acquire);
+        st == 5 || st == 8
+    })
 }
 
-/// Whether a run is currently closing (`state >= 6`) awaiting Radio task acknowledgment.
+/// Whether a run is currently closing (`state == 6` or `state == 7`) awaiting Radio task acknowledgment.
+#[inline(always)]
 pub fn voice_tx_is_closing() -> bool {
-    with_vt!(|vt, _d| { vt.state.load(Ordering::Acquire) >= 6 })
+    with_vt!(|vt, _d| {
+        let st = vt.state.load(Ordering::Acquire);
+        st == 6 || st == 7
+    })
 }
 
 /// Clear any buffered USB Polar voice samples.
@@ -447,7 +456,7 @@ pub fn voice_tx_push_meta(src: &[u8], now_ms: Option<u32>) -> u16 {
     with_vt!(|vt, data| {
         let wg0 = vt.w_gen.load(Ordering::Acquire);
         let st = vt.state.load(Ordering::Acquire);
-        if st >= 6 {
+        if st == 6 || st == 7 {
             return 0; // run is closing: refuse late samples explicitly
         }
         let w0 = wg0 & W_MASK;
@@ -465,30 +474,26 @@ pub fn voice_tx_push_meta(src: &[u8], now_ms: Option<u32>) -> u16 {
             acc += 1;
         }
         let rej = (src.len() as u32) - acc;
-        if rej > 0 {
-            vt.pending_rej.store(rej, Ordering::Relaxed);
-        }
-        // Single atomic generation-checked commit boundary for both write cursor W and `pending_rej`.
-        // If Radio finalized the run while we copied, `w_gen`'s generation changed so this CAS fails
-        // cleanly, leaving the ring empty and zero stale samples visible.
+        let cur_slot = ((wg0 >> REJ_SLOT_SHIFT) & 1) as usize;
+        let next_slot = if rej > 0 && matches!(st, 1 | 2 | 5) {
+            let ns = cur_slot ^ 1;
+            let total = vt.rej_total[cur_slot].load(Ordering::Relaxed).wrapping_add(rej);
+            vt.rej_total[ns].store(total, Ordering::Relaxed);
+            ns
+        } else {
+            cur_slot
+        };
+        // Single atomic generation-checked commit boundary for BOTH write cursor W and cumulative `rej_total`.
+        // If Radio finalized the run while we copied, `w_gen`'s generation changed so this CAS fails cleanly
+        // with zero stale samples and zero split `accepted`/`rejected` accounting at any preemption point.
         #[cfg(test)]
         TEST_PUSH_HOOK.with(|h| if let Some(f) = h.get() { f(1); });
-        let wg_new = (wg0 & GEN_MASK) | if rej > 0 { PENDING_REJ_BIT } else { 0 } | w;
+        let wg_new = (wg0 & GEN_MASK) | ((next_slot as u32) << REJ_SLOT_SHIFT) | w;
         if vt.w_gen.compare_exchange(wg0, wg_new, Ordering::AcqRel, Ordering::Acquire).is_err() {
             return 0;
         }
         #[cfg(test)]
         TEST_PUSH_HOOK.with(|h| if let Some(f) = h.get() { f(2); });
-        if rej > 0 {
-            // Fold `pending_rej` into `rejected` ONLY if Radio has not already closed this generation
-            // (if Radio closed between the two CASes, Radio folded `pending_rej` itself and bumped gen).
-            let wg_clean = wg_new & !PENDING_REJ_BIT;
-            if vt.w_gen.compare_exchange(wg_new, wg_clean, Ordering::AcqRel, Ordering::Acquire).is_ok()
-                && matches!(st, 1 | 2 | 5)
-            {
-                vt.rejected.fetch_add(rej, Ordering::Relaxed);
-            }
-        }
         if matches!(st, 1 | 2 | 5) {
             let u16_used = used as u16;
             if u16_used > vt.max_wm.load(Ordering::Relaxed) {
@@ -593,17 +598,13 @@ fn voice_tx_consumer_freeze_inner(missed_ticks: u32, abort_reason: u8, clear_rin
         } else {
             vt.r.load(Ordering::Acquire) & W_MASK
         };
-        if st == 4 || st == 7 {
+        if st == 4 || st == 7 || st == 8 {
             vt.state.store(if vt.frozen_seq.load(Ordering::Acquire) >= 2 { 3 } else { 0 }, Ordering::Release);
             return;
         }
-        let extra_rej = if (wg & PENDING_REJ_BIT) != 0 {
-            vt.pending_rej.load(Ordering::Relaxed)
-        } else {
-            0
-        };
+        let slot = ((wg >> REJ_SLOT_SHIFT) & 1) as usize;
         let accepted = w.wrapping_sub(vt.run_w0.load(Ordering::Relaxed)) & W_MASK;
-        let rejected = vt.rejected.load(Ordering::Relaxed).wrapping_add(extra_rej);
+        let rejected = vt.rej_total[slot].load(Ordering::Acquire);
         let rem = w.wrapping_sub(r) & W_MASK;
         let consumed = vt.consumed.load(Ordering::Relaxed);
         let discarded = accepted.saturating_sub(consumed).saturating_sub(rem);

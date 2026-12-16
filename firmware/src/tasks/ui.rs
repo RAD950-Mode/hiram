@@ -784,24 +784,21 @@ fn step_phased_iq(
 #[inline(never)]
 fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
     if req.freq_hz == 0 {
-        // Durable priority stop: cancel any staged start, latch non-droppable stop generation,
-        // and wake Radio immediately regardless of `RADIO` channel occupancy (0/8..8/8).
-        crate::chan::AUX_DIG_READY.store(false, core::sync::atomic::Ordering::Release);
+        // Durable priority stop: invalidate all staged/queued/in-progress generations <= current,
+        // latch non-droppable stop generation, and wake Radio immediately without touching `RADIO`.
+        let cur = crate::chan::AUX_DIG_GEN.load(core::sync::atomic::Ordering::Acquire);
+        crate::chan::AUX_DIG_CANCEL_GEN.store(cur, core::sync::atomic::Ordering::Release);
         let reason = if req.m0 != 0 { req.m0 } else { 1 };
         crate::chan::AUX_DIG_STOP_REASON.store(reason, core::sync::atomic::Ordering::Release);
         crate::chan::AUX_DIG_STOP_REQ.fetch_add(1, core::sync::atomic::Ordering::AcqRel);
         super::radio::afskbk::EDGE.signal(());
-        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::AuxDigTx {
-            freq: 0,
-            power_flea: 0,
-            mode: 0,
-            m0: reason,
-        });
         return;
     }
     let text = &req.text[..(req.text_len as usize).min(32)];
-    crate::chan::AUX_DIG_READY.store(false, core::sync::atomic::Ordering::Release);
-    let ok = crate::chan::AUX_DIG_BUF.lock(|cell| {
+    let f10 = req.freq_hz / 10;
+    let region = app.settings().region;
+    let extend = app.settings().extend_tx;
+    let gen = crate::chan::AUX_DIG_BUF.lock(|cell| {
         let mut buf = cell.borrow_mut();
         buf.len = 0;
         buf.param = req.param;
@@ -902,41 +899,35 @@ fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
             }
             _ => {}
         }
-        buf.len > 0
+        if buf.len > 0 {
+            let mut next = crate::chan::AUX_DIG_GEN.load(core::sync::atomic::Ordering::Relaxed).wrapping_add(1);
+            if next == 0 {
+                next = 1;
+            }
+            buf.gen = next;
+            buf.freq = f10;
+            buf.power_flea = req.power_flea;
+            buf.mode = req.mode;
+            buf.m0 = req.m0;
+            buf.region = region;
+            buf.extend = extend;
+            crate::chan::AUX_DIG_GEN.store(next, core::sync::atomic::Ordering::Release);
+            next
+        } else {
+            0
+        }
     });
-    if ok {
-        crate::chan::AUX_DIG_READY.store(true, core::sync::atomic::Ordering::Release);
-        let f10 = req.freq_hz / 10;
-        let flea = (req.power_flea & 0x80) != 0;
-        let need = if flea { 1 } else { 2 };
+    if gen != 0 {
         let usb_voice = req.mode == 6 && text.get(4).is_some_and(|&fl| (fl & 0x40) != 0);
-        // Require atomic space for both `TxPlan` (if !flea) and `AuxDigTx`; never drop silently or
-        // leave `AUX_DIG_BUF.ready = true` or a pending armed voice run stuck on queue exhaustion.
-        let mut sent_ok = crate::chan::RADIO.free_capacity() >= need;
-        if sent_ok && !flea {
-            let region = app.settings().region;
-            let extend = app.settings().extend_tx;
-            sent_ok = crate::chan::RADIO
-                .try_send(ferrite_core::msg::RadioCmd::TxPlan {
-                    tx: f10,
-                    region,
-                    extend,
-                    confirmed: false,
-                })
-                .is_ok();
-        }
-        if sent_ok {
-            sent_ok = crate::chan::RADIO
-                .try_send(ferrite_core::msg::RadioCmd::AuxDigTx {
-                    freq: f10,
-                    power_flea: req.power_flea,
-                    mode: req.mode,
-                    m0: req.m0,
-                })
-                .is_ok();
-        }
-        if !sent_ok {
-            crate::chan::AUX_DIG_READY.store(false, core::sync::atomic::Ordering::Release);
+        // Single atomic 1-slot transaction carrying `gen` (RF plan + payload bound together in `AUX_DIG_BUF`):
+        // a higher-priority producer (e.g. `input::Accessory`) can never split plan from start.
+        if crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::AuxDigTx(gen)).is_err() {
+            crate::chan::AUX_DIG_BUF.lock(|cell| {
+                let mut buf = cell.borrow_mut();
+                if buf.gen == gen {
+                    buf.len = 0;
+                }
+            });
             if usb_voice {
                 ferrite_app::link::voice_tx_finish_and_clear(0, 5); // explicit queue_full failure
             }
