@@ -1179,9 +1179,8 @@ impl Radio {
                 self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
             }
             if !self.aux_dig_live_start(gen, n, mode, eff_m0, pa_live, flea, len, param, saved) {
-                let mut bk = self.chip(n);
-                bk.write(bk4829::reg::PA, 0);
-                radio_chip::ft8_bk_end(&mut bk, &saved);
+                self.bk_mute_tx(n);
+                radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
                 break 'tx true;
             }
             self.tx.aux_partial = false;
@@ -1204,10 +1203,20 @@ impl Radio {
         refused
     }
 
+    /// Disable BK4829 TX drive (`REG_36 = 0`, then `tx_off` -> `REG_30 = 0`) prior to `ft8_bk_end` and TX-26's 100 ms wait.
+    #[inline(never)]
+    pub(super) fn bk_mute_tx(&mut self, n: u8) {
+        if self.has(n) {
+            let mut bk = self.chip(n);
+            bk.write(bk4829::reg::PA, 0);
+            bk.tx_off();
+        }
+    }
+
     /// Synchronous halt phase of `aux_dig_tx_finish`: captures `stop_req`, stops TMR5, zeroes PA/tone/mic,
     /// and freezes voice TX diagnostics with the true termination reason. Returns `(stop_req, needs_release, flea)`.
     #[inline(never)]
-    fn aux_dig_halt(&mut self, end: u8) -> (u32, bool, bool) {
+    pub(super) fn aux_dig_halt(&mut self, end: u8) -> (u32, bool, bool) {
         let stop_req = crate::chan::AUX_DIG_STOP_REQ.load(core::sync::atomic::Ordering::Acquire);
         let reason = if end == AUX_END_DONE {
             1
@@ -1231,8 +1240,15 @@ impl Radio {
         }
         if flea.is_some() {
             self.afsk_bk_stop_reason(reason);
-        } else if end != AUX_END_DONE && ferrite_app::link::voice_tx_consuming() {
-            afskbk::finalize_voice_tx(0, reason);
+        } else {
+            if partial {
+                if let Some(n) = self.tx.chip {
+                    self.bk_mute_tx(n);
+                }
+            }
+            if end != AUX_END_DONE && ferrite_app::link::voice_tx_consuming() {
+                afskbk::finalize_voice_tx(0, reason);
+            }
         }
         (stop_req, needs_release, flea.unwrap_or(false))
     }

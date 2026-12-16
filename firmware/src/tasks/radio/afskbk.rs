@@ -764,10 +764,10 @@ impl Radio {
                     radio_chip::ft8_bk_end(&mut self.chip(chip), &saved)
                 }
                 RunMode::AuxDigLive { saved, .. } => {
-                    // Mute BK4829 internal PA before restoring REG_40 so exp=6/7 modes emit zero unkey chirp at f_pll
-                    let mut bk = self.chip(chip);
-                    bk.write(bk4829::reg::PA, 0);
-                    radio_chip::ft8_bk_end(&mut bk, &saved)
+                    // Disable BK4829 TX (REG_36 = 0 then tx_off -> REG_30 = 0, matching Path::safe) before
+                    // restoring REG_51/07/40/70 and before TX-26's mandatory 100 ms wait so f_pll is not driven.
+                    self.bk_mute_tx(chip);
+                    radio_chip::ft8_bk_end(&mut self.chip(chip), &saved)
                 }
             }
         }

@@ -314,16 +314,24 @@ impl Radio {
         let mut st = Steps::default();
         let cfg = self.tx_cfg();
         if let Some(e) = self.tx.seq.tick(&cfg, batt, &mut self.path, now, &mut st) {
+            let aux_end = if e != txseq::Event::PreAlert && self.aux_dig_active_flea().is_some() {
+                let end = match e {
+                    txseq::Event::Hot => 6,
+                    txseq::Event::Battery => 7,
+                    _ => 2,
+                };
+                // Stop TMR5, zero PA, and disable BK4829 TX (REG_30=0) before TX-26's 100 ms wait in self.run(&st).
+                self.aux_dig_halt(end);
+                self.tx.aux_partial = true;
+                end
+            } else {
+                0
+            };
             self.run(&st).await;
             if e != txseq::Event::PreAlert {
                 log(b"tx unkeyed by the sequencer ", e as u32);
-                if self.aux_dig_active_flea().is_some() {
-                    let end = match e {
-                        txseq::Event::Hot => 6,
-                        txseq::Event::Battery => 7,
-                        _ => 2,
-                    };
-                    self.aux_dig_tx_finish(end).await;
+                if aux_end != 0 {
+                    self.aux_dig_tx_finish(aux_end).await;
                 } else {
                     self.unkeyed();
                 }
