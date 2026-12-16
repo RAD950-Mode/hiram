@@ -262,8 +262,9 @@ pub const RF_BUSY_RX: u8 = 2;
 
 /// The terminal over the cable (manual chapter 37): the Link task moves the cable's bytes into `TERM_IN` and
 /// signals `TERM_WAKE`; the UI task, which owns the App the terminal reads and edits, feeds them to it and puts
-/// what it draws in `TERM_OUT`, which the Link task sends. 64 B in (typed keys), 1 KB out (a few rows).
-static TERM_IN_BUF: [AtomicU8; 64] = [const { AtomicU8::new(0) }; 64];
+/// what it draws in `TERM_OUT`, which the Link task sends. 256 B in (255 usable: a max-size 246 B link frame
+/// fits in one SPSC hop when empty), 1 KB out (a few rows).
+static TERM_IN_BUF: [AtomicU8; 256] = [const { AtomicU8::new(0) }; 256];
 static TERM_OUT_BUF: [AtomicU8; 1024] = [const { AtomicU8::new(0) }; 1024];
 pub static TERM_IN: Ring<'static> = Ring::new(&TERM_IN_BUF);
 pub static TERM_OUT: Ring<'static> = Ring::new(&TERM_OUT_BUF);
