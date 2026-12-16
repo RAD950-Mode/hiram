@@ -269,6 +269,9 @@ static TERM_OUT_BUF: [AtomicU8; 1024] = [const { AtomicU8::new(0) }; 1024];
 pub static TERM_IN: Ring<'static> = Ring::new(&TERM_IN_BUF);
 pub static TERM_OUT: Ring<'static> = Ring::new(&TERM_OUT_BUF);
 pub static TERM_WAKE: Signal<M, ()> = Signal::new();
+/// Signaled by the UI task after draining `TERM_IN` when bytes remain queued in `UART_CPS` (`BUF_CPS`),
+/// waking `link::task` immediately to refill `TERM_IN` without a 1 ms timer stall (strict SPSC preserved).
+pub static CABLE_SPACE: Signal<M, ()> = Signal::new();
 /// Decision 290: a thread-mode task is writing link frames into `TERM_OUT`; the DSP task, which preempts it, puts
 /// its audio frames in only while this is clear, so a frame never lands inside another.
 pub static TERM_OUT_LOCK: AtomicBool = AtomicBool::new(false);

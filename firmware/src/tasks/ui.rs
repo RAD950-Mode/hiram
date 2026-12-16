@@ -1410,6 +1410,39 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                     crate::tasks::gps::set_link_utc(u);
                 }
             }
+            if fed
+                && cable_free
+                && crate::hal::uart::rx_count(crate::report::UART_CPS) > 0
+                && TERM_IN.room() > 0
+                && ports.ready_for(Port::Cable)
+            {
+                crate::chan::CABLE_SPACE.signal(());
+            }
+            // Bounded fast-ingress loop during USB polar voice streaming: lets Link refill TERM_IN
+            // (preserving strict SPSC ownership) and completes straddling frames without running a full
+            // UI/render/housekeeping pass per fragment. Caps turns & wall time, yields on keys or backpressure.
+            let mut fast_turns = 0u8;
+            let fast_t0 = now_ms();
+            while fast_turns < 4
+                && now_ms().wrapping_sub(fast_t0) < 2
+                && crate::chan::VOICE_TX_STREAMING.load(Relaxed)
+                && cable_free
+                && INPUT.is_empty()
+                && ports.ready_for(Port::Cable)
+                && (TERM_IN.count() > 0 || crate::hal::uart::rx_count(crate::report::UART_CPS) > 0)
+            {
+                fast_turns += 1;
+                if crate::hal::uart::rx_count(crate::report::UART_CPS) > 0 && TERM_IN.room() > 0 {
+                    crate::chan::CABLE_SPACE.signal(());
+                    embassy_futures::yield_now().await;
+                }
+                let got_more = step_ports_in(ports, &mut app, store, dev, live, bt_busy);
+                if got_more || ports.busy() {
+                    ports.poll(&mut app, store, &dev, &live, now_ms(), &mut Out(&TERM_OUT, cable_free), &mut Out(&BT_OUT, true));
+                } else {
+                    break;
+                }
+            }
             if cable_free {
                 crate::hal::uart::tx_ring(crate::report::UART_CPS, &TERM_OUT); // decision 290: the interrupt sends it
             }
@@ -1856,7 +1889,12 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         // If blocked by backpressure (store busy or output full), count the stall and use a bounded
         // 5 ms timed wake rather than spinning or sleeping 250-1000 ms.
         let cable_waiting = !bringup::ON.load(Relaxed) && TERM_IN.count() > 0;
-        if cable_waiting && ports.ready_for(Port::Cable) {
+        let cable_backlog = !bringup::ON.load(Relaxed)
+            && (TERM_IN.count() > 0 || crate::hal::uart::rx_count(crate::report::UART_CPS) > 0);
+        if cable_backlog && ports.ready_for(Port::Cable) {
+            if crate::hal::uart::rx_count(crate::report::UART_CPS) > 0 && TERM_IN.room() > 0 {
+                crate::chan::CABLE_SPACE.signal(());
+            }
             if cable_burst < 8 {
                 cable_burst += 1;
                 period = 0;
