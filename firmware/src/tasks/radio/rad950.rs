@@ -258,8 +258,17 @@ impl Radio {
         self.digital_tx(freq, power, m0, false, 2).await;
     }
 
+    #[inline(never)]
+    fn clear_key_flags(&mut self) {
+        crate::chan::RF_STATE.fetch_and(!crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
+        crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
+        self.unkeyed();
+    }
+
     /// Shared calibrated real-RF BK4829 data key-up sequence (used by `digital_tx`, `subhz_tx`, and `aux_dig_tx`).
-    /// Returns `Ok(())` with chip `n` keyed (`self.tx.chip = Some(n)`), or `Err(code)` after leaving the radio safe.
+    /// When `cancel_gen != 0`, rechecks `chan::aux_dig_cancelled(cancel_gen)` after RX routing and after the
+    /// sleeping-chip wake wait BEFORE touching TX chip setup, `TxSeq::key`, or `Act::ChipTx`, clearing any
+    /// early busy flags on cancellation so zero chip transmit actions occur after accepted stop.
     async fn key_bk_data(
         &mut self,
         n: u8,
@@ -269,12 +278,16 @@ impl Radio {
         power: u8,
         region: ferrite_core::txplan::Region,
         extend: bool,
+        cancel_gen: u32,
     ) -> Result<(), (u8, Option<Refusal>)> {
         let mut st = Steps::default();
         if self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now_ms() as u32, &mut st).is_err() {
             return Err((7, Some(Refusal::Locked)));
         }
         self.run(&st).await;
+        if cancel_gen != 0 && crate::chan::aux_dig_cancelled(cancel_gen) {
+            return Err((99, None));
+        }
         let req = Req {
             tx: f,
             rx,
@@ -305,6 +318,10 @@ impl Radio {
         if was_asleep {
             Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
         }
+        if cancel_gen != 0 && crate::chan::aux_dig_cancelled(cancel_gen) {
+            self.clear_key_flags();
+            return Err((99, None));
+        }
         self.tuned[n as usize] = Some((RAD950_SLOT, f));
         self.chip(n).dtmf_rx(false);
         self.tx.narrow = false;
@@ -322,8 +339,7 @@ impl Radio {
         };
         let mut st = Steps::default();
         if let Err(why) = self.tx.seq.key(&req, &mut self.path, now_ms() as u32, &mut st) {
-            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-            self.unkeyed();
+            self.clear_key_flags();
             return Err((200 + why as u8, Some(why)));
         }
         self.run(&st).await;
@@ -331,8 +347,7 @@ impl Radio {
             let mut st = Steps::default();
             self.tx.seq.safe(&mut self.path, now_ms() as u32, &mut st);
             self.run(&st).await;
-            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
-            self.unkeyed();
+            self.clear_key_flags();
             return Err((8, Some(Refusal::Locked)));
         }
         self.tx.chip = Some(n);
@@ -399,7 +414,7 @@ impl Radio {
             self.bfo_stop_sync();
         }
         let _ = self.si.mute(true, &mut BusyDelay);
-        if let Err((code, why)) = self.key_bk_data(n, f, run.dial, pa, power, region, extend).await {
+        if let Err((code, why)) = self.key_bk_data(n, f, run.dial, pa, power, region, extend, 0).await {
             if let Some(r) = self.rad950.as_mut() {
                 r.path_held_bk = false;
             }
@@ -869,7 +884,7 @@ impl Radio {
         if !self.ptt_seen_released() || self.tx.cal.is_none() {
             return;
         }
-        if self.key_bk_data(n, f, f, pa, 0, region, extend).await.is_err() {
+        if self.key_bk_data(n, f, f, pa, 0, region, extend, 0).await.is_err() {
             return;
         }
         let wide = !self.tx.narrow;
@@ -1129,9 +1144,12 @@ impl Radio {
                 // `ft8_bk_prime` + `exp=6/7` settle cleanly with ZERO key-up chirp at `f_pll` (`-2.17 kHz`) or `0 Hz`!
                 let key_pa = if polar_mic || mode == afskbk::AUX_POLAR_SSB { 0 } else { pa };
                 let reg = Region::ALL.get(region as usize).copied().unwrap_or(Region::Other);
-                if let Err((code, why)) = self.key_bk_data(n, f, f, key_pa, power, reg, extend).await {
+                if let Err((code, why)) = self.key_bk_data(n, f, f, key_pa, power, reg, extend, gen).await {
                     if polar_mic {
                         crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
+                    }
+                    if crate::chan::aux_dig_cancelled(gen) {
+                        break 'tx true;
                     }
                     if self.rad950.is_some() {
                         self.rad950_restore_rx().await;
@@ -1190,6 +1208,8 @@ impl Radio {
         let flea = self.aux_dig_active_flea();
         let needs_release = flea.is_some() || partial;
         if needs_release {
+            crate::chan::RF_STATE.fetch_and(!crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
+            crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
             crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
             crate::hal::audio::MIC_INJECT.write(false);
             if crate::hal::tone::playing() {
