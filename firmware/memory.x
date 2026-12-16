@@ -212,6 +212,9 @@ SECTIONS
     *(.text.*7ferrite5tasks5input13cw_keyer_tick*);
     /* The backlight's PWM (DISP-23): set by the UI task only, once a pass. */
     *(.text.*3hal9backlight*);
+    /* Stock-firmware restore (BACKUP-7): runs solely from thread-mode ui_loop before sys_reset(). */
+    *(.text.*7ferrite5tasks7restore*);
+    *(.text.*12ferrite_core7restore*);
     . = ALIGN(4);
     __eslow_text = .;
   } > FLASH
