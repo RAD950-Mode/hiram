@@ -80,6 +80,12 @@ struct VoiceTxState {
     cur_errs: [AtomicU32; 8],
     base_errs: [AtomicU32; 8],
     frozen_words: [AtomicU32; 19],
+    #[cfg(test)]
+    aux_dig_gen: AtomicU32,
+    #[cfg(test)]
+    aux_dig_owner_gen: AtomicU32,
+    #[cfg(test)]
+    aux_dig_radio_full: AtomicBool,
 }
 
 impl VoiceTxState {
@@ -113,6 +119,12 @@ impl VoiceTxState {
             cur_errs: [const { AtomicU32::new(0) }; 8],
             base_errs: [const { AtomicU32::new(0) }; 8],
             frozen_words: [const { AtomicU32::new(0) }; 19],
+            #[cfg(test)]
+            aux_dig_gen: AtomicU32::new(0),
+            #[cfg(test)]
+            aux_dig_owner_gen: AtomicU32::new(0),
+            #[cfg(test)]
+            aux_dig_radio_full: AtomicBool::new(false),
         }
     }
 }
@@ -121,6 +133,15 @@ impl VoiceTxState {
 static VOICE_TX_DATA: [AtomicU8; VOICE_TX_CAP] = [const { AtomicU8::new(0xFF) }; VOICE_TX_CAP];
 #[cfg(not(test))]
 static VT: VoiceTxState = VoiceTxState::new();
+/// Monotonic auxiliary TX start generation (`0` = none staged yet; wraps skipping `0`).
+#[cfg(not(test))]
+pub static AUX_DIG_GEN: AtomicU32 = AtomicU32::new(0);
+/// Exclusive transaction owner of `AUX_DIG_BUF` (`0` = free, `gen != 0` = reserved/active/closing).
+/// Reserved atomically BEFORE replying `Status::Ok` on link starts or mutating `AUX_DIG_BUF` on local starts.
+#[cfg(not(test))]
+pub static AUX_DIG_OWNER_GEN: AtomicU32 = AtomicU32::new(0);
+#[cfg(not(test))]
+static AUX_DIG_RADIO_FULL: AtomicBool = AtomicBool::new(false);
 
 #[cfg(not(test))]
 macro_rules! with_vt {
@@ -152,6 +173,106 @@ macro_rules! with_vt {
             $body
         }))
     };
+}
+
+/// Load the highest staged `AuxDigTx` generation.
+#[inline]
+pub fn aux_dig_gen_load() -> u32 {
+    #[cfg(not(test))]
+    {
+        AUX_DIG_GEN.load(Ordering::Acquire)
+    }
+    #[cfg(test)]
+    {
+        with_vt!(|vt, _d| { vt.aux_dig_gen.load(Ordering::Acquire) })
+    }
+}
+
+/// Publish a newly staged `AuxDigTx` generation.
+#[inline]
+pub fn aux_dig_gen_store(gen: u32) {
+    #[cfg(not(test))]
+    {
+        AUX_DIG_GEN.store(gen, Ordering::Release);
+    }
+    #[cfg(test)]
+    {
+        with_vt!(|vt, _d| { vt.aux_dig_gen.store(gen, Ordering::Release) });
+    }
+}
+
+/// Load the current exclusive owner generation of `AUX_DIG_BUF` (`0` = unowned).
+#[inline]
+pub fn aux_dig_owner_load() -> u32 {
+    #[cfg(not(test))]
+    {
+        AUX_DIG_OWNER_GEN.load(Ordering::Acquire)
+    }
+    #[cfg(test)]
+    {
+        with_vt!(|vt, _d| { vt.aux_dig_owner_gen.load(Ordering::Acquire) })
+    }
+}
+
+/// Atomically reserve exclusive `AUX_DIG_BUF` ownership for the next monotonic non-zero generation.
+/// Returns `Some(next)` if reserved, or `None` if another producer owns `AUX_DIG_BUF`.
+#[inline(never)]
+pub fn aux_dig_try_reserve() -> Option<u32> {
+    let mut next = aux_dig_gen_load().wrapping_add(1);
+    if next == 0 {
+        next = 1;
+    }
+    #[cfg(not(test))]
+    let ok = AUX_DIG_OWNER_GEN.compare_exchange(0, next, Ordering::AcqRel, Ordering::Acquire).is_ok();
+    #[cfg(test)]
+    let ok = with_vt!(|vt, _d| {
+        vt.aux_dig_owner_gen.compare_exchange(0, next, Ordering::AcqRel, Ordering::Acquire).is_ok()
+    });
+    ok.then_some(next)
+}
+
+/// Release exclusive `AUX_DIG_BUF` ownership ONLY if `gen` is still the current owner.
+#[inline(never)]
+pub fn aux_dig_release_owner(gen: u32) -> bool {
+    if gen == 0 {
+        return false;
+    }
+    #[cfg(not(test))]
+    {
+        AUX_DIG_OWNER_GEN.compare_exchange(gen, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+    }
+    #[cfg(test)]
+    {
+        with_vt!(|vt, _d| {
+            vt.aux_dig_owner_gen.compare_exchange(gen, 0, Ordering::AcqRel, Ordering::Relaxed).is_ok()
+        })
+    }
+}
+
+/// Update the UI-observed snapshot of whether the `RADIO` command channel is full.
+#[inline]
+pub fn aux_dig_set_radio_full(full: bool) {
+    #[cfg(not(test))]
+    {
+        AUX_DIG_RADIO_FULL.store(full, Ordering::Release);
+    }
+    #[cfg(test)]
+    {
+        with_vt!(|vt, _d| { vt.aux_dig_radio_full.store(full, Ordering::Release) });
+    }
+}
+
+/// Whether the `RADIO` command channel was observed full before polling the link.
+#[inline]
+pub fn aux_dig_radio_full() -> bool {
+    #[cfg(not(test))]
+    {
+        AUX_DIG_RADIO_FULL.load(Ordering::Acquire)
+    }
+    #[cfg(test)]
+    {
+        with_vt!(|vt, _d| { vt.aux_dig_radio_full.load(Ordering::Acquire) })
+    }
 }
 
 /// Update hardware UART & scheduler diagnostic counters (called from UI task and at RF halt before freeze).
@@ -227,6 +348,9 @@ pub(crate) fn voice_tx_test_reset() {
         for i in 0..19 {
             vt.frozen_words[i].store(0, Ordering::Relaxed);
         }
+        vt.aux_dig_gen.store(0, Ordering::Release);
+        vt.aux_dig_owner_gen.store(0, Ordering::Release);
+        vt.aux_dig_radio_full.store(false, Ordering::Release);
     });
 }
 
@@ -844,6 +968,8 @@ pub struct Session {
     subhz_req: Option<(u32, u32)>,
     /// Unified auxiliary digital TX request (`PHASED_IQ` subcmd 9: BPSK31, FT4, FM-Hell, RTTY, QRSS, Polar SSB).
     aux_dig_req: Option<AuxDigReq>,
+    /// Pre-reserved `AUX_DIG_OWNER_GEN` generation paired with a non-zero `aux_dig_req` (`0` for stops/none).
+    aux_dig_reserved_gen: u32,
     /// PA-off HF leakage pre-align pulse request (`PHASED_IQ` subcmd 10, 18-30 MHz).
     hf_prealign_hz: Option<u32>,
     /// WSPR PA thermal drift pre-compensation slope override in mHz/min (`PHASED_IQ` subcmd 11 write).
@@ -939,6 +1065,7 @@ impl Session {
             bfo_req: None,
             subhz_req: None,
             aux_dig_req: None,
+            aux_dig_reserved_gen: 0,
             hf_prealign_hz: None,
             wspr_drift_req: None,
             tone_cal_req: None,
@@ -1084,13 +1211,22 @@ impl Session {
         self.subhz_req.take()
     }
 
+    /// `PHASED_IQ` subcmd 9 (`AUX_DIG_TX`) request and its pre-reserved owner generation, once.
+    pub fn take_aux_dig_tx_reserved(&mut self) -> Option<(AuxDigReq, u32)> {
+        self.aux_dig_req.take().map(|r| (r, core::mem::take(&mut self.aux_dig_reserved_gen)))
+    }
+
     /// `PHASED_IQ` subcmd 9 (`AUX_DIG_TX`) request, once.
     pub fn take_aux_dig_tx(&mut self) -> Option<AuxDigReq> {
-        self.aux_dig_req.take()
+        self.take_aux_dig_tx_reserved().map(|(r, _)| r)
     }
 
     #[inline(never)]
     fn set_aux_dig_abort_reason(&mut self, reason: u8) {
+        let prev_gen = core::mem::take(&mut self.aux_dig_reserved_gen);
+        if prev_gen != 0 {
+            aux_dig_release_owner(prev_gen);
+        }
         self.aux_dig_req = Some(AuxDigReq {
             freq_hz: 0,
             mode: 0,
@@ -1103,10 +1239,11 @@ impl Session {
     }
 
     #[inline(never)]
-    fn set_aux_dig(&mut self, freq_hz: u32, mode: u8, power_flea: u8, m0: u8, param: u16, rest: &[u8]) {
+    fn set_aux_dig(&mut self, freq_hz: u32, mode: u8, power_flea: u8, m0: u8, param: u16, rest: &[u8], reserved_gen: u32) {
         let mut text = [0u8; 32];
         let n = rest.len().min(32);
         text[..n].copy_from_slice(&rest[..n]);
+        self.aux_dig_reserved_gen = reserved_gen;
         self.aux_dig_req = Some(AuxDigReq {
             freq_hz,
             mode,
@@ -1937,14 +2074,20 @@ impl Session {
                 } else if keyed
                     || voice_tx_consuming()
                     || (!is_usb_voice && voice_tx_armed_idle())
+                    || aux_dig_radio_full()
                     || self.aux_dig_req.as_ref().is_some_and(|r| r.freq_hz != 0)
                 {
                     Status::Busy
-                } else if is_usb_voice && self.by == crate::remote::BY_CABLE && !voice_tx_mark_pending_start() {
-                    Status::Busy
+                } else if let Some(gen) = aux_dig_try_reserve() {
+                    if is_usb_voice && self.by == crate::remote::BY_CABLE && !voice_tx_mark_pending_start() {
+                        aux_dig_release_owner(gen);
+                        Status::Busy
+                    } else {
+                        self.set_aux_dig(freq_hz, *mode, *pf, *m0, u16::from_le_bytes([*p0, *p1]), rest, gen);
+                        Status::Ok
+                    }
                 } else {
-                    self.set_aux_dig(freq_hz, *mode, *pf, *m0, u16::from_le_bytes([*p0, *p1]), rest);
-                    Status::Ok
+                    Status::Busy
                 }
             }
             [10, f0, f1, f2, f3] => {

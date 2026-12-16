@@ -1445,6 +1445,40 @@ fn voice_tx_audit_regressions() {
         assert_eq!(cable_req(&mut r, 31, msg::PHASED_IQ, &phys_mic_lsb), wire::Status::Busy as u8, "mixed mic overlap refused");
         assert!(r.p.take_aux_dig_tx().is_none(), "refused overlap must not stage request");
         link::voice_tx_finish_and_clear(0, 1);
+
+        // 7e. Pre-ACK AUX_DIG_OWNER_GEN reservation & queue-full admission (v6-2):
+        //     local pending owner rejects armed/unarmed USB start with Busy and zero ghost pending state;
+        //     queue-full rejects cleanly; reverse ordering blocks local reserve; retry succeeds after release.
+        for armed in [false, true] {
+            let mut r = Rig::new();
+            assert_eq!(r.ask(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
+            let local_gen = link::aux_dig_try_reserve().expect("local producer reserves owner");
+            if armed {
+                assert!(link::voice_tx_arm(901, 80, 0));
+                assert_eq!(link::voice_tx_push(&[55; 80]), 80);
+            }
+            assert_eq!(cable_req(&mut r, 40, msg::PHASED_IQ, &key_pkt), wire::Status::Busy as u8);
+            assert!(r.p.take_aux_dig_tx().is_none());
+            assert!(!link::voice_tx_is_pending_start());
+            assert_eq!(link::aux_dig_owner_load(), local_gen);
+            // Release local owner; queue-full still rejects with Busy and zero ghost pending state
+            assert!(link::aux_dig_release_owner(local_gen));
+            link::aux_dig_set_radio_full(true);
+            assert_eq!(cable_req(&mut r, 41, msg::PHASED_IQ, &key_pkt), wire::Status::Busy as u8);
+            assert!(!link::voice_tx_is_pending_start());
+            assert_eq!(link::aux_dig_owner_load(), 0);
+            link::aux_dig_set_radio_full(false);
+            // Clean retry now succeeds and reserves owner before ACK; local producer is blocked!
+            assert_eq!(cable_req(&mut r, 42, msg::PHASED_IQ, &key_pkt), wire::Status::Ok as u8);
+            assert!(link::voice_tx_is_pending_start());
+            assert!(link::aux_dig_try_reserve().is_none(), "reverse ordering: local producer blocked by link reservation");
+            let (req, rgen) = r.p.take_aux_dig_tx_reserved().expect("staged link request");
+            assert_eq!(req.mode, 6);
+            assert_ne!(rgen, 0);
+            assert_eq!(link::aux_dig_owner_load(), rgen);
+            assert!(link::aux_dig_release_owner(rgen));
+            link::voice_tx_finish_and_clear(0, 1);
+        }
     }
 }
 

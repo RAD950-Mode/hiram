@@ -152,14 +152,11 @@ pub static AUX_DIG_BUF: embassy_sync::blocking_mutex::Mutex<M, core::cell::RefCe
         param: 0,
         data: [0; 192],
     }));
-/// Monotonic auxiliary TX start generation (`0` = none staged yet; wraps skipping `0`).
+/// Monotonic auxiliary TX start generation (`0` = none staged yet) and exclusive transaction owner of
+/// `AUX_DIG_BUF` (`0` = free, `gen != 0` = reserved/active/closing). Shared with `ferrite-app::link` so
+/// link starts atomically reserve ownership BEFORE replying `Status::Ok`, while local starts reserve in UI.
 #[cfg(feature = "tx")]
-pub static AUX_DIG_GEN: AtomicU32 = AtomicU32::new(0);
-/// Exclusive transaction owner of `AUX_DIG_BUF` (`0` = free, `gen != 0` = reserved/active/closing).
-/// Any overlapping start across all producers (cable, BT, local digital, PTT) is rejected BEFORE
-/// writing to `AUX_DIG_BUF`, `AUX_DIG_GEN`, or `RADIO` until Radio releases ownership after unkey/RX restore.
-#[cfg(feature = "tx")]
-pub static AUX_DIG_OWNER_GEN: AtomicU32 = AtomicU32::new(0);
+pub use ferrite_app::link::AUX_DIG_OWNER_GEN;
 /// Generation currently active in `Radio` (`0` = none; captured at `aux_dig_tx`/`key_bk_data` and
 /// swapped to `0` after RX restore so automatic sequencer exits release only the generation they owned).
 #[cfg(feature = "tx")]

@@ -312,13 +312,16 @@ impl Radio {
         }
         crate::chan::RF_STATE.fetch_or(crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
         crate::tasks::gps::pb10_low_now();
+        let polar_ssb = r.linear && !r.hd && self.chips == 0b11;
+        if polar_ssb && crate::chan::AUX_DIG_OWNER_GEN.load(core::sync::atomic::Ordering::Acquire) != 0 {
+            return self.refuse(SAT_SLOT, Refusal::Locked);
+        }
         if !fd {
             speaker(false);
         }
         self.ldo_on(n);
         self.tuned[n as usize] = Some((SAT_SLOT, f));
         self.tx_take(n); // TX-49.2: DTMF detection, SAME or the pager on the uplink's chip off
-        let polar_ssb = r.linear && !r.hd && self.chips == 0b11;
         let slope = crate::chan::REG40_SLOPE_1E4.load(core::sync::atomic::Ordering::Relaxed).clamp(2_500, 5_000) as u64;
         // Inverting linear transponders (RS-44, FO-29, AO-7B, CAS-4) use LSB uplink (`eff_m0 = 216`).
         let sat_m0: u8 = 216;

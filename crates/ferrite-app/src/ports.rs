@@ -437,9 +437,14 @@ impl Ports {
         self.links[1].take_subhz_tx().or_else(|| self.links[0].take_subhz_tx())
     }
 
+    /// Pending unified auxiliary digital TX request (`PHASED_IQ` subcmd 9) and pre-reserved owner generation.
+    pub fn take_aux_dig_tx_reserved(&mut self) -> Option<(link::AuxDigReq, u32)> {
+        self.links[1].take_aux_dig_tx_reserved().or_else(|| self.links[0].take_aux_dig_tx_reserved())
+    }
+
     /// Pending unified auxiliary digital TX request (`PHASED_IQ` subcmd 9).
     pub fn take_aux_dig_tx(&mut self) -> Option<link::AuxDigReq> {
-        self.links[1].take_aux_dig_tx().or_else(|| self.links[0].take_aux_dig_tx())
+        self.take_aux_dig_tx_reserved().map(|(r, _)| r)
     }
 
     /// Pending PA-off HF leakage pre-align pulse request (`PHASED_IQ` subcmd 10).

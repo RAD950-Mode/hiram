@@ -4,6 +4,13 @@
 
 use super::*;
 
+#[cfg(feature = "tx")]
+#[inline(never)]
+fn signal_tx_done(code: u8) {
+    crate::chan::RAD950_TX_DONE.signal(code);
+    crate::chan::TERM_WAKE.signal(());
+}
+
 /// RAD950's own index in `Radio::tuned` / `tx.slot` (distinct from `HF_SLOT = 3` and `SAT_SLOT = 4`).
 #[cfg(feature = "tx")]
 pub(super) const RAD950_SLOT: u8 = 5;
@@ -374,13 +381,11 @@ impl Radio {
             _ => crate::chan::WSPR_TX.signaled(),
         };
         if !ready {
-            crate::chan::RAD950_TX_DONE.signal(1);
-            crate::chan::TERM_WAKE.signal(());
+            signal_tx_done(1);
             return;
         }
         let Some(run) = self.rad950 else {
-            crate::chan::RAD950_TX_DONE.signal(2);
-            crate::chan::TERM_WAKE.signal(());
+            signal_tx_done(2);
             return;
         };
         if let Some(c) = crate::chan::TX_CAL.try_take() {
@@ -388,29 +393,25 @@ impl Radio {
         }
         let Some((plan_f, region, extend, _)) = self.tx.plan.take() else {
             self.refuse(RAD950_SLOT, Refusal::Locked);
-            crate::chan::RAD950_TX_DONE.signal(3);
-            crate::chan::TERM_WAKE.signal(());
+            signal_tx_done(3);
             return;
         };
         let f = if plan_f != 0 { plan_f } else { freq };
         if !self.ptt_seen_released() {
             self.refuse(RAD950_SLOT, Refusal::PttAtBoot);
-            crate::chan::RAD950_TX_DONE.signal(4);
-            crate::chan::TERM_WAKE.signal(());
+            signal_tx_done(4);
             return;
         }
         let power = power.min(2);
         let n = Sel::tx(f).chip();
         if !self.has(n) {
             self.refuse(RAD950_SLOT, Refusal::Locked);
-            crate::chan::RAD950_TX_DONE.signal(5);
-            crate::chan::TERM_WAKE.signal(());
+            signal_tx_done(5);
             return;
         }
         let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
             self.refuse(RAD950_SLOT, Refusal::NotCalibrated);
-            crate::chan::RAD950_TX_DONE.signal(6);
-            crate::chan::TERM_WAKE.signal(());
+            signal_tx_done(6);
             return;
         };
         // Burst start delay: RAD950 +300 ms, FT8 +450 ms (+500 ms on air), WSPR +950 ms (+1.0 s on air).
@@ -432,8 +433,7 @@ impl Radio {
             if let Some(w) = why {
                 self.refuse(RAD950_SLOT, w);
             }
-            crate::chan::RAD950_TX_DONE.signal(code);
-            crate::chan::TERM_WAKE.signal(());
+            signal_tx_done(code);
             return;
         }
         if let Some(r) = self.rad950.as_mut() {
@@ -508,8 +508,7 @@ impl Radio {
         }
         // Signal TX completion immediately upon unkey (at ~9.3 s) before `rad950_restore_rx()` so the UI
         // always confirms `pending_tx` before the next `:00.00` slot rollover wipes `Engine::pending_tx`.
-        crate::chan::RAD950_TX_DONE.signal(if completed { 0 } else { 99 });
-        crate::chan::TERM_WAKE.signal(());
+        signal_tx_done(if completed { 0 } else { 99 });
         if !keep_bk {
             self.rad950_restore_rx().await;
         }
@@ -1011,8 +1010,7 @@ impl Radio {
         }
         if polar_mic && (flags_lvl & 0x40) == 0 && self.chips != 0b11 {
             if self.rad950.is_some() {
-                crate::chan::RAD950_TX_DONE.signal(9);
-                crate::chan::TERM_WAKE.signal(());
+                signal_tx_done(9);
             }
             return true;
         }
@@ -1091,8 +1089,7 @@ impl Radio {
                 let mut st = Steps::default();
                 if self.path.rx(Rx::Bk(Sel::rx(freq)), Cause::HfReceiver, now, &mut st).is_err() {
                     if self.rad950.is_some() {
-                        crate::chan::RAD950_TX_DONE.signal(7);
-                        crate::chan::TERM_WAKE.signal(());
+                        signal_tx_done(7);
                     }
                     refused = true;
                     break 'tx false;
@@ -1135,8 +1132,7 @@ impl Radio {
                 }
                 let Some(pa) = self.tx.cal.and_then(|c| c.dac(f, power)) else {
                     if self.rad950.is_some() {
-                        crate::chan::RAD950_TX_DONE.signal(6);
-                        crate::chan::TERM_WAKE.signal(());
+                        signal_tx_done(6);
                     } else if self.rtcw.is_some() {
                         self.rtcw_restore_rx().await;
                         self.refuse(super::rtcw::RTCW_SLOT, Refusal::NotCalibrated);
@@ -1165,8 +1161,7 @@ impl Radio {
                     }
                     if self.rad950.is_some() {
                         self.rad950_restore_rx().await;
-                        crate::chan::RAD950_TX_DONE.signal(code);
-                        crate::chan::TERM_WAKE.signal(());
+                        signal_tx_done(code);
                     } else if self.rtcw.is_some() {
                         self.rtcw_restore_rx().await;
                         self.refuse(super::rtcw::RTCW_SLOT, why.unwrap_or(Refusal::Locked));
@@ -1249,18 +1244,17 @@ impl Radio {
         let (stop_req, needs_release, flea) = self.aux_dig_halt(end);
         let completed = end == AUX_END_DONE;
         if needs_release {
-            if !flea && self.path.keyed().is_some() {
-                let st = self.clean_tx_release(now_ms() as u32);
-                self.run(&st).await;
-            }
-            if !flea && (self.live.tx.keyed || self.tx.chip.is_some()) {
+            if !flea {
+                if self.path.keyed().is_some() {
+                    let st = self.clean_tx_release(now_ms() as u32);
+                    self.run(&st).await;
+                }
                 self.tx.data = None;
                 crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
+            }
+            if !flea && (self.live.tx.keyed || self.tx.chip.is_some()) {
                 self.unkeyed();
             } else {
-                if !flea {
-                    self.tx.data = None;
-                }
                 ACC_ROUTE.write(super::tx::acc_plugged());
                 super::RADIO_MIC.store(false, core::sync::atomic::Ordering::Relaxed);
             }

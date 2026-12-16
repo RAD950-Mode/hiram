@@ -628,6 +628,8 @@ fn step_ports_in(
     bt_busy: bool,
 ) -> bool {
     let mut fed = false;
+    #[cfg(feature = "tx")]
+    ferrite_app::link::aux_dig_set_radio_full(crate::chan::RADIO.is_full());
     for (port, ring) in [(Port::Cable, &TERM_IN), (Port::Bt, &BT_IN)] {
         // While a `bt` query waits, the module's bytes are its answer, not a session's.
         let held = port == Port::Cable && bringup::ON.load(Relaxed) || port == Port::Bt && bt_busy;
@@ -709,8 +711,8 @@ fn step_phased_iq(
         });
     }
     #[cfg(feature = "tx")]
-    if let Some(req) = ports.take_aux_dig_tx() {
-        stage_aux_dig_tx(app, req);
+    if let Some((req, reserved_gen)) = ports.take_aux_dig_tx_reserved() {
+        stage_aux_dig_tx_reserved(app, req, reserved_gen);
     }
     if let Some(f_hz) = ports.take_hf_prealign() {
         let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::HfSelfCal { freq: f_hz / 10 });
@@ -780,13 +782,21 @@ fn step_phased_iq(
 }
 
 /// Out-of-line auxiliary digital TX encoder writing directly into static `chan::AUX_DIG_BUF` (zero stack bloat).
+/// Local/UI producers call `stage_aux_dig_tx` (`reserved_gen = 0`), which reserves `AUX_DIG_OWNER_GEN` atomically
+/// before touching `AUX_DIG_BUF`. Cable/BT link requests already hold `reserved_gen != 0` from `handle_phased_iq`.
 #[cfg(feature = "tx")]
 #[inline(never)]
 fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
+    stage_aux_dig_tx_reserved(app, req, 0);
+}
+
+#[cfg(feature = "tx")]
+#[inline(never)]
+fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reserved_gen: u32) {
     if req.freq_hz == 0 {
         // Durable priority stop: invalidate all staged/queued/in-progress generations <= current,
         // latch non-droppable stop generation, and wake Radio immediately without touching `RADIO`.
-        let cur = crate::chan::AUX_DIG_GEN.load(core::sync::atomic::Ordering::Acquire);
+        let cur = ferrite_app::link::aux_dig_gen_load();
         crate::chan::AUX_DIG_CANCEL_GEN.store(cur, core::sync::atomic::Ordering::Release);
         let reason = if req.m0 != 0 { req.m0 } else { 1 };
         crate::chan::AUX_DIG_STOP_REASON.store(reason, core::sync::atomic::Ordering::Release);
@@ -799,26 +809,18 @@ fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
     let region = app.settings().region;
     let extend = app.settings().extend_tx;
     // Reserve exclusive ownership of `AUX_DIG_BUF` BEFORE touching any payload, length, plan,
-    // generation, or voice state so overlapping starts across all producers can never mutate an
-    // active, pending, or closing transmission (even if the command queue is full).
-    let next = {
-        let mut g = crate::chan::AUX_DIG_GEN.load(core::sync::atomic::Ordering::Relaxed).wrapping_add(1);
-        if g == 0 {
-            g = 1;
+    // generation, or voice state (or verify the link's pre-ACK reservation `reserved_gen != 0`).
+    let next = if reserved_gen != 0 {
+        if ferrite_app::link::aux_dig_owner_load() != reserved_gen {
+            return;
         }
+        reserved_gen
+    } else {
+        let Some(g) = ferrite_app::link::aux_dig_try_reserve() else {
+            return;
+        };
         g
     };
-    if crate::chan::AUX_DIG_OWNER_GEN
-        .compare_exchange(
-            0,
-            next,
-            core::sync::atomic::Ordering::AcqRel,
-            core::sync::atomic::Ordering::Acquire,
-        )
-        .is_err()
-    {
-        return;
-    }
     let gen = crate::chan::AUX_DIG_BUF.lock(|cell| {
         let mut buf = cell.borrow_mut();
         buf.len = 0;
@@ -928,19 +930,14 @@ fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
             buf.m0 = req.m0;
             buf.region = region;
             buf.extend = extend;
-            crate::chan::AUX_DIG_GEN.store(next, core::sync::atomic::Ordering::Release);
+            ferrite_app::link::aux_dig_gen_store(next);
             next
         } else {
             0
         }
     });
     if gen == 0 {
-        let _ = crate::chan::AUX_DIG_OWNER_GEN.compare_exchange(
-            next,
-            0,
-            core::sync::atomic::Ordering::AcqRel,
-            core::sync::atomic::Ordering::Relaxed,
-        );
+        ferrite_app::link::aux_dig_release_owner(next);
         return;
     }
     let usb_voice = req.mode == 6 && text.get(4).is_some_and(|&fl| (fl & 0x40) != 0);
@@ -953,17 +950,13 @@ fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
                 buf.len = 0;
             }
         });
-        let _ = crate::chan::AUX_DIG_OWNER_GEN.compare_exchange(
-            gen,
-            0,
-            core::sync::atomic::Ordering::AcqRel,
-            core::sync::atomic::Ordering::Relaxed,
-        );
+        ferrite_app::link::aux_dig_release_owner(gen);
         if usb_voice {
             ferrite_app::link::voice_tx_finish_and_clear(0, 5); // explicit queue_full failure
         }
         crate::chan::RAD950_TX_DONE.signal(10);
     }
+    ferrite_app::link::aux_dig_set_radio_full(crate::chan::RADIO.is_full());
 }
 
 #[inline(never)]
