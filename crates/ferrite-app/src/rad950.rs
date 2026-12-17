@@ -2868,6 +2868,14 @@ impl App {
             .as_ref()
             .map_or((RAD950_DIALS[0], 0), |h| (h.active_dial(), h.active_rx_corr_hz()));
         self.out.push(RadioCmd::Rad950Rx { dial, rx_corr_hz, on: true });
+        // Auto-trigger one silent PA-off BFO + REG_40 slope calibration on first HF TX-band entry per boot.
+        if !self.rtssb.boot_cal_done && self.radio.ssb_patch && dial >= 1_800_000 && dial < 3_000_000 {
+            if let Some(h) = self.rad950d.as_deref_mut() {
+                if h.ft8.cal_corr.is_none_or(|(d, _)| d != dial) && h.start_self_cal() {
+                    self.rtssb.boot_cal_done = true;
+                }
+            }
+        }
     }
 
     /// Called by `activity::stop_mode(Mode::Rad950)`.

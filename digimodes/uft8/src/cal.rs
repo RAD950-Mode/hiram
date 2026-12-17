@@ -229,7 +229,7 @@ impl ToneCal {
             let d01 = freqs[1].saturating_sub(freqs[0]);
             let d12 = freqs[2].saturating_sub(freqs[1]);
             let slope = (d12 as u32) * 5; // (d12 * 0.1 Hz / 200 LSB) * 10000
-            if (650..=1_250).contains(&d01) && (2_500..=5_000).contains(&slope) {
+            if snr_db >= 18 && (650..=1_250).contains(&d01) && (3_100..=4_100).contains(&slope) {
                 return Some(CalResult {
                     freq_dhz: freqs[0],
                     snr_db,

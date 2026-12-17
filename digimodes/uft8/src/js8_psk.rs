@@ -531,16 +531,22 @@ impl PolarOla128 {
         true
     }
 
-    /// Apply zero-multiply raised-cosine USB mask `[375..2109 Hz]` in-place on `fft_z` (128-pt spectrum).
+    /// Apply zero-multiply 2-bin raised-cosine USB mask `[328..2109 Hz]` in-place on `fft_z` (128-pt spectrum).
     #[inline(never)]
     fn apply_usb_mask(&mut self, double_gain: bool) {
-        for k in 0..8usize {
+        for k in 0..7usize {
             self.fft_z[2 * k] = 0;
             self.fft_z[2 * k + 1] = 0;
         }
-        for &k in &[8usize, 45usize] {
-            self.fft_z[2 * k] >>= 1;
-            self.fft_z[2 * k + 1] >>= 1;
+        for &k in &[7usize, 45usize] {
+            self.fft_z[2 * k] >>= 2;
+            self.fft_z[2 * k + 1] >>= 2;
+        }
+        for &k in &[8usize, 44usize] {
+            let r = self.fft_z[2 * k] as i32;
+            let im = self.fft_z[2 * k + 1] as i32;
+            self.fft_z[2 * k] = ((r * 3 + 2) >> 2) as i16;
+            self.fft_z[2 * k + 1] = ((im * 3 + 2) >> 2) as i16;
         }
         for k in 46..128usize {
             self.fft_z[2 * k] = 0;
@@ -611,13 +617,13 @@ impl PolarOla128 {
     }
 
     /// Pure integer APC-85 Step 1: compute soft-knee compressed envelope normalized to `0..=255` and run
-    /// the 2-pass 21-sample triangular smoother into `self.mag_q8` (`~18 us` @ 120 MHz / `~9 us` @ 240 MHz).
+    /// the edge-clamped 2-pass 25-sample triangular smoother into `self.mag_q8` (`~18 us` @ 120 MHz).
     #[inline(never)]
     fn apc_mag_smooth(&mut self) {
-        const CEIL: f32 = 24_400.0;
-        const KNEE: f32 = 13_420.0; // 0.55 * CEIL
-        const BOX_HALF: isize = 10; // 21-sample 2-pass triangular smoother (~85 Hz cutoff)
-        const INV_BOX: u32 = 3121;  // round(65536 / 21)
+        const CEIL: f32 = 25_600.0;
+        const KNEE: f32 = 14_080.0; // 0.55 * CEIL
+        const BOX_HALF: isize = 12; // 25-sample 2-pass triangular smoother (~85 Hz cutoff, matches Browser Live Mic)
+        const INV_BOX: u32 = 2621;  // round(65536 / 25)
 
         let sc = self.frame_scale;
         if sc <= 0.0 {
@@ -641,9 +647,11 @@ impl PolarOla128 {
             self.mag_q8[i] = ((mc * inv_ceil_q16 + 32_768) >> 16).min(255) as u8;
         }
 
-        // Two-pass in-place 21-sample O(N) boxcar smoother using a 16-entry circular delay line.
+        // Two-pass in-place 25-sample edge-clamped O(N) boxcar smoother using a 16-entry circular delay line.
         for _ in 0..2 {
-            let mut acc = 0u32;
+            let first = self.mag_q8[0] as u32;
+            let last = self.mag_q8[127] as u32;
+            let mut acc = first * (BOX_HALF as u32);
             for k in 0..=BOX_HALF {
                 acc += self.mag_q8[k as usize] as u32;
             }
@@ -653,22 +661,18 @@ impl PolarOla128 {
                 let out_val = ((acc * INV_BOX + 32_768) >> 16).min(255) as u8;
                 let out_i = i - BOX_HALF;
                 let in_i = i + BOX_HALF + 1;
-                if out_i >= 0 {
-                    acc -= hist[(out_i as usize) & 15] as u32;
-                }
-                if in_i < 128 {
-                    acc += self.mag_q8[in_i as usize] as u32;
-                }
+                acc -= if out_i >= 0 { hist[(out_i as usize) & 15] as u32 } else { first };
+                acc += if in_i < 128 { self.mag_q8[in_i as usize] as u32 } else { last };
                 hist[(i as usize) & 15] = cur;
                 self.mag_q8[i as usize] = out_val;
             }
         }
     }
 
-    /// Pure integer APC-85 Step 2: rescale `fft_z` to match smoothed `self.mag_q8` (`~16 us` @ 120 MHz / `~8 us` @ 240 MHz).
+    /// Pure integer APC-85 Step 2: rescale `fft_z` to match smoothed `self.mag_q8` (`~16 us` @ 120 MHz).
     #[inline(never)]
     fn apc_rescale(&mut self) {
-        const CEIL: f32 = 24_400.0;
+        const CEIL: f32 = 25_600.0;
         // `tgt_out_q12 = mag_q8 * (16384 * 4096 / 255) = mag_q8 * 263_172` (max `255 * 263_172 = 67,108,860 < 2^27`!).
         const MAG_TO_OUT_Q12: u32 = 263_172;
         if self.frame_scale <= 0.0 {
@@ -707,10 +711,10 @@ impl PolarOla128 {
         let _ = self.renorm_fft_z();
     }
 
-    /// Tick 16: add synthesized first half `fft_z[0..64] * win` into `out_ovl` (ready to play next hop).
+    /// Tick 62: add synthesized first half `fft_z[0..64] * win` into `out_ovl` (ready to play next hop).
     #[inline(never)]
     fn finalize_first_half(&mut self) {
-        const OUT_MAKEUP: f32 = 1.00;
+        const OUT_MAKEUP: f32 = 1.24;
         const GUARD: f32 = 26_800.0;
         let sc = self.frame_scale * OUT_MAKEUP;
         for i in 0..64usize {
@@ -731,7 +735,7 @@ impl PolarOla128 {
     /// End of hop (tick 63): swap `out_ovl -> out_cur` and seed new `out_ovl` from `fft_z[64..128] * win`.
     #[inline(never)]
     fn commit_hop(&mut self) {
-        const OUT_MAKEUP: f32 = 1.00;
+        const OUT_MAKEUP: f32 = 1.24;
         self.out_cur.copy_from_slice(&self.out_ovl);
         let sc = self.frame_scale * OUT_MAKEUP;
         for i in 0..64usize {
@@ -746,7 +750,7 @@ impl PolarOla128 {
     }
 
     /// Feed one 6 kHz signed PCM sample; returns `(env_q8: u8, df_hz: i16)` at exact `21.33 ms` latency.
-    /// Executes at most **one** 128-pt `udsp::fft::cfft` per call (`< 25 us` on 120 MHz Cortex-M4F).
+    /// Runs 6 full APC-85 alternating-projection iterations per 64-tick hop (`<= 35 us`/tick at 120 MHz).
     #[inline(never)]
     pub fn step_6k(&mut self, pcm: i16) -> (u8, i16) {
         const B0: f32 = 0.772_321_5;
@@ -757,26 +761,40 @@ impl PolarOla128 {
 
         let p = self.pos as usize;
 
-        // 1. Single-stage paced OLA FFT + split-APC schedule across the 64-tick hop: every 128-pt radix-2 stage
-        //    (`2..128`) and both integer APC halves (`apc_mag_smooth`, `apc_rescale`) run on their own <=19 us
-        //    ticks at 240 MHz (<=36 us at 120 MHz) for 3 full APC iterations (`-35+ dBc` image, 0 missed ticks).
+        // 1. Dual-stage paced OLA FFT + 6-iteration APC-85 schedule across the 64-tick hop:
+        //    - Ticks 0..=7: initial analytic forward/inverse 128-pt FFT + 2-bin USB mask
+        //    - Ticks 8..=61: 6 full APC-85 iterations (9 ticks each, <=35 us @ 120 MHz, 0 missed ticks)
+        //    - Tick 62: overlap-add first half (`finalize_first_half`)
         if self.primed {
             match p {
                 0 => self.load_and_stage2(),
-                1..=5 => self.fft_chunk(1 << (p + 1), 1 << (p + 1), false),
-                6 => self.fft_finish_mask(true),
-                7 | 23 | 39 | 55 => self.prep_ifft_stage2(),
-                8..=12 => self.fft_chunk(1 << (p - 6), 1 << (p - 6), false),
-                13 | 29 | 45 | 61 => self.ifft_finish(),
-                14 | 30 | 46 => self.apc_mag_smooth(),
-                15 | 31 | 47 => self.apc_rescale(),
-                16..=21 => self.fft_chunk(1 << (p - 15), 1 << (p - 15), p == 16),
-                22 | 38 | 54 => self.fft_finish_mask(false),
-                24..=28 => self.fft_chunk(1 << (p - 22), 1 << (p - 22), false),
-                32..=37 => self.fft_chunk(1 << (p - 31), 1 << (p - 31), p == 32),
-                40..=44 => self.fft_chunk(1 << (p - 38), 1 << (p - 38), false),
-                48..=53 => self.fft_chunk(1 << (p - 47), 1 << (p - 47), p == 48),
-                56..=60 => self.fft_chunk(1 << (p - 54), 1 << (p - 54), false),
+                1 => self.fft_chunk(4, 8, false),
+                2 => self.fft_chunk(16, 32, false),
+                3 => {
+                    self.fft_chunk(64, 64, false);
+                    self.fft_finish_mask(true);
+                }
+                4 => self.prep_ifft_stage2(),
+                5 => self.fft_chunk(4, 8, false),
+                6 => self.fft_chunk(16, 32, false),
+                7 => {
+                    self.fft_chunk(64, 64, false);
+                    self.ifft_finish();
+                }
+                8..=61 => match (p - 8) % 9 {
+                    0 => {
+                        self.apc_mag_smooth();
+                        self.apc_rescale();
+                    }
+                    1 | 5 => self.fft_chunk(2, 4, true),
+                    2 | 6 => self.fft_chunk(8, 16, false),
+                    3 | 7 => self.fft_chunk(32, 64, false),
+                    4 => {
+                        self.fft_finish_mask(false);
+                        self.prep_ifft();
+                    }
+                    _ => self.ifft_finish(),
+                },
                 62 => self.finalize_first_half(),
                 _ => {}
             }
@@ -805,7 +823,7 @@ impl PolarOla128 {
             if u > 1.0 { 1.0 } else { u }
         };
         let denom = if self.env_agc > 2000.0 { self.env_agc } else { 2000.0 };
-        let gain = ((24_400.0 * 1.9) / denom).clamp(1.0, 6.0);
+        let gain = ((25_600.0 * 1.9) / denom).clamp(1.0, 6.0);
         let scaled = (y * gain * gate).clamp(-32_767.0, 32_767.0) as i16;
         let cur_base = (self.in_half as usize) * 64;
         self.in_buf[cur_base + p] = scaled;

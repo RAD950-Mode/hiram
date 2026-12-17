@@ -551,14 +551,14 @@ impl Radio {
         self.chip(n).dtmf_rx(false);
         let setup = self.tx_chip_setup(f, false, 0, true);
         radio_chip::tx_setup(&mut self.chip(n), &setup);
-        self.chip(n).write(bk4829::reg::PA, 0x803F);
+        self.chip(n).write(bk4829::reg::PA, 0xFFBF);
         let narrow = self.tx.narrow;
         self.chip(n).tx_on(bk4829::tx::Source::Tones, !narrow);
         self.chip(n).write(0x70, 0);
         self.chip(n).write(0x51, 0);
         // Phase 1 (650 ms): pure unmodulated carrier -> measures exact RX/TX BFO offset (`f0`)
         Timer::after_millis(650).await;
-        if in_rad || in_rtcw {
+        if in_rad || in_rtcw || in_hf_si {
             // Phase 2 (450 ms) + Phase 3 (450 ms): CDCSS gain 64 at m=0 then m=200 -> self-calibrates
             // this radio's exact BK4829 `REG_40` deviation slope (`Hz/LSB`) in the same single sweep!
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), 0, narrow);

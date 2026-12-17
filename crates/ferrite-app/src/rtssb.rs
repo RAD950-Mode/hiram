@@ -70,8 +70,10 @@ pub struct RtssbState {
     pub tx_power: u8,
     /// True while PTT is held for live Polar EER SSB voice TX.
     pub tx_active: bool,
-    /// True when the user requested PA-off self-calibration (`9: Self-Cal`).
+    /// True when the user (or once-per-boot auto-cal on HF entry) requested PA-off self-calibration.
     pub cal_pending: bool,
+    /// True once automatic boot-time PA-off self-calibration has been triggered for this power cycle.
+    pub boot_cal_done: bool,
     /// Pending `AuxDigReq` (start or stop Polar Mic TX) drained by firmware UI task.
     pub tx_req: Option<AuxDigReq>,
 }
@@ -96,6 +98,7 @@ impl RtssbState {
             tx_power: 1, // Low (~1 W) default
             tx_active: false,
             cal_pending: false,
+            boot_cal_done: false,
             tx_req: None,
         }
     }
@@ -206,6 +209,12 @@ impl App {
         self.rtssb.tx_req = None;
         self.rtcw.clear_wf();
         self.rtssb_retune();
+        // Auto-trigger one silent PA-off BFO + REG_40 slope calibration on first HF TX-band entry per boot.
+        let f = self.rtssb.freq10;
+        if !self.rtssb.boot_cal_done && f >= 1_800_000 && f < 3_000_000 && self.radio.ssb_patch {
+            self.rtssb.boot_cal_done = true;
+            self.rtssb.cal_pending = true;
+        }
     }
 
     /// Called by `activity::stop_mode(Mode::Rtssb)`.
