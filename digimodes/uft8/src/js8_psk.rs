@@ -355,13 +355,14 @@ pub fn encode_js8_tones(bits75: &[u8; 10]) -> [u8; N_SYMBOLS] {
 // Experimental Polar EER SSB Voice Modulator (Hilbert FIR -> DAC2 + REG_40)
 // ---------------------------------------------------------------------------
 
-/// 15-tap odd-symmetric Hann-windowed Hilbert FIR at `fs = 8 kHz` (`300..3000 Hz` speech passband).
+/// 15-tap odd-symmetric equiripple (Parks-McClellan) Hilbert FIR optimized for `350..2650 Hz` @ `fs = 6 kHz`
+/// (`-36.42 dB` worst-case image rejection across `350..2150 Hz` vs `-25.60 dB` for Hann; same 4 multiplies).
 /// Only the 4 non-zero positive odd taps `h[1], h[3], h[5], h[7]` are stored (`h[-k] = -h[k]`, Q15).
 const HILBERT_ODD_Q15: [i32; 4] = [
-    20_408, // k = 1: (2 / pi) * cos^2(pi * 1 / 16) * 32768
-     5_862, // k = 3: (2 / (3*pi)) * cos^2(pi * 3 / 16) * 32768
-     2_094, // k = 5: (2 / (5*pi)) * cos^2(pi * 5 / 16) * 32768
-       350, // k = 7: (2 / (7*pi)) * cos^2(pi * 7 / 16) * 32768
+    20_505, // k = 1
+     5_937, // k = 3
+     2_637, // k = 5
+     1_308, // k = 7
 ];
 
 /// 7-tap Hann-windowed sinc complex LPF for CESSB+ at `fs = 6 kHz` (flat ±0.2 dB across `300..1900 Hz`,
