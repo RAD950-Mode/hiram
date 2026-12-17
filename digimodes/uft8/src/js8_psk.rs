@@ -631,6 +631,125 @@ impl PolarMicFrontEnd {
     }
 }
 
+/// Circular phase-rate limiter for 6 kHz Polar EER SSB (`AUX_POLAR_MIC` only; never apply to 8 kHz paths).
+///
+/// At `fs = 6,000 Hz`, instantaneous frequency deviation is periodic modulo `6,000 Hz` on the complex circle.
+/// For USB (`[-450, +2450] Hz`), any `df_hz < -2000 Hz` is strictly closer modulo `6,000 Hz` to `+2450 Hz`
+/// than to `-450 Hz`; the exact tie at `-2000 Hz` retains `-450 Hz`. LSB mirrors through sign inversion:
+/// `df_hz > +2000 Hz` maps to `-2450 Hz`, with the tie at `+2000 Hz` retaining `+450 Hz`.
+#[inline]
+pub const fn polar_limit_df_6k(df_hz: i16, lsb: bool) -> i16 {
+    if lsb {
+        if df_hz > 2_000 {
+            -2_450
+        } else if df_hz < -2_450 {
+            -2_450
+        } else if df_hz > 450 {
+            450
+        } else {
+            df_hz
+        }
+    } else if df_hz < -2_000 {
+        2_450
+    } else if df_hz < -450 {
+        -450
+    } else if df_hz > 2_450 {
+        2_450
+    } else {
+        df_hz
+    }
+}
+
+/// Single-candidate 1st-order sigma-delta `REG_40` (`exp = 7`) quantizer step.
+/// Returns `(clamped_mantissa, next_err_1e4, hit_rail)`.
+#[inline]
+const fn quantize_reg40_6k(df_cmd: i16, m0: u8, step_1e4: i32, err_in: i32) -> (u8, i32, bool) {
+    let want_1e4 = (df_cmd as i32) * 10_000 + err_in;
+    let dm = (want_1e4 + if want_1e4 >= 0 { step_1e4 / 2 } else { -step_1e4 / 2 }) / step_1e4;
+    let m_raw = m0 as i32 + dm;
+    let (m, sat) = if m_raw < 0 {
+        (0u8, true)
+    } else if m_raw > 255 {
+        (255u8, true)
+    } else {
+        (m_raw as u8, false)
+    };
+    let next_err = if sat {
+        0
+    } else {
+        let r = want_1e4 - dm * step_1e4;
+        if r < -step_1e4 {
+            -step_1e4
+        } else if r > step_1e4 {
+            step_1e4
+        } else {
+            r
+        }
+    };
+    (m, next_err, sat)
+}
+
+/// Exact shortest circular distance on the `6,000 Hz` circle in `1e-4 Hz` units (`0..=30_000_000`).
+#[inline]
+const fn circ_dist_6k_1e4(realized_1e4: i64, target_1e4: i64) -> i64 {
+    const FS_1E4: i64 = 60_000_000;
+    const HALF_FS_1E4: i64 = 30_000_000;
+    let d = (realized_1e4 - target_1e4).rem_euclid(FS_1E4);
+    if d > HALF_FS_1E4 { FS_1E4 - d } else { d }
+}
+
+/// Apply rail-aware 6 kHz circular phase limiting and 1st-order sigma-delta `REG_40` (`exp = 7`) quantization.
+///
+/// Contract: `slope_1e4` MUST be non-zero (callers clamp to `2_500..=5_000`); panics if `slope_1e4 == 0`.
+/// - When both nominal endpoints (`[-450, +2450]` USB or `[-2450, +450]` LSB) are achievable without
+///   `REG_40` `0..=255` saturation, retains the exact nominal circular wrap boundary (`-2000` / `+2000` Hz).
+/// - When either endpoint is rail-limited (e.g. lower calibrated slopes), evaluates both feasible endpoint
+///   commands with the same incoming residual, compares circular distance in the realized frequency domain,
+///   preserves the legacy decision on ties, and commits only the winning residual.
+///
+/// Returns `(chosen_df_cmd_hz, reg40_mantissa)`.
+#[inline]
+pub fn polar_reg40_step_6k(
+    df_hz: i16,
+    lsb: bool,
+    m0: u8,
+    slope_1e4: u16,
+    err_1e4: &mut i32,
+) -> (i16, u8) {
+    assert!(slope_1e4 > 0, "REG_40 slope_1e4 must be non-zero");
+    let step_1e4 = (slope_1e4 as i32) * 32;
+    let (df_lo, df_hi) = if lsb { (-2_450i16, 450i16) } else { (-450i16, 2_450i16) };
+
+    let on_wrap_side = (!lsb && df_hz < df_lo) || (lsb && df_hz > df_hi);
+    if !on_wrap_side {
+        let df_cmd = df_hz.clamp(df_lo, df_hi);
+        let (m, next_err, _) = quantize_reg40_6k(df_cmd, m0, step_1e4, *err_1e4);
+        *err_1e4 = next_err;
+        return (df_cmd, m);
+    }
+
+    let (legacy_df, alt_df) = if lsb { (df_hi, df_lo) } else { (df_lo, df_hi) };
+    let (m_leg, err_leg, sat_leg) = quantize_reg40_6k(legacy_df, m0, step_1e4, *err_1e4);
+    let (m_alt, err_alt, sat_alt) = quantize_reg40_6k(alt_df, m0, step_1e4, *err_1e4);
+
+    let use_alt = if !sat_leg && !sat_alt {
+        polar_limit_df_6k(df_hz, lsb) == alt_df
+    } else {
+        let target_1e4 = (df_hz as i64) * 10_000;
+        let real_leg = (m_leg as i64 - m0 as i64) * (step_1e4 as i64);
+        let real_alt = (m_alt as i64 - m0 as i64) * (step_1e4 as i64);
+        circ_dist_6k_1e4(real_alt, target_1e4) < circ_dist_6k_1e4(real_leg, target_1e4)
+    };
+
+    if use_alt {
+        *err_1e4 = err_alt;
+        (alt_df, m_alt)
+    } else {
+        *err_1e4 = err_leg;
+        (legacy_df, m_leg)
+    }
+}
+
 /// Fast `no_std` f32 square root (2 Newton steps from IEEE-754 half-exponent seed, `< 0.1%` error).
 #[inline]
 fn sqrt_f32(x: f32) -> f32 {
@@ -860,5 +979,214 @@ mod tests {
         };
         let supp_db = 10.0 * ((band_pwr(1.0) + 1e-12) / (band_pwr(-1.0) + 1e-12)).log10();
         assert!(supp_db > 25.0, "expected CESSB+ >25 dB USB/LSB suppression, got {supp_db:.1} dB");
+    }
+
+    #[test]
+    fn polar_limit_df_6k_exhaustive_circular_oracle_and_symmetry() {
+        let circ_dist = |a: i32, b: i32| -> i32 {
+            let d = (a - b).rem_euclid(6_000);
+            d.min(6_000 - d)
+        };
+        let oracle_usb = |df: i16| -> i16 {
+            let d = df as i32;
+            if (-450..=2_450).contains(&d) {
+                return df;
+            }
+            let d_lo = circ_dist(d, -450);
+            let d_hi = circ_dist(d, 2_450);
+            // Tie retains old clamp (-450 for df <= -450, +2450 for df >= +2450)
+            if d_hi < d_lo || (d_hi == d_lo && d >= -450) {
+                2_450
+            } else {
+                -450
+            }
+        };
+
+        // Exhaustive check across every integer -3000..=3000 on both USB and LSB
+        for df in -3_000i16..=3_000 {
+            let got_usb = polar_limit_df_6k(df, false);
+            let exp_usb = oracle_usb(df);
+            assert_eq!(got_usb, exp_usb, "USB mismatch at df={df}");
+
+            let got_lsb = polar_limit_df_6k(df, true);
+            let exp_lsb = -oracle_usb(-df);
+            assert_eq!(got_lsb, exp_lsb, "LSB mismatch at df={df}");
+
+            // Exact mirror symmetry under sign inversion
+            assert_eq!(polar_limit_df_6k(-df, true), -got_usb, "mirror symmetry failed at df={df}");
+
+            // Interior points strictly unchanged
+            if (-450..=2_450).contains(&df) {
+                assert_eq!(got_usb, df);
+            }
+            if (-2_450..=450).contains(&df) {
+                assert_eq!(got_lsb, df);
+            }
+        }
+
+        // Explicit tie & +/-1 threshold checks
+        assert_eq!(polar_limit_df_6k(-2_001, false), 2_450);
+        assert_eq!(polar_limit_df_6k(-2_000, false), -450);
+        assert_eq!(polar_limit_df_6k(-1_999, false), -450);
+        assert_eq!(polar_limit_df_6k(2_001, true), -2_450);
+        assert_eq!(polar_limit_df_6k(2_000, true), 450);
+        assert_eq!(polar_limit_df_6k(1_999, true), 450);
+
+        // Extreme i16 bounds safety (no overflow on sign inversion)
+        assert_eq!(polar_limit_df_6k(i16::MIN, false), 2_450);
+        assert_eq!(polar_limit_df_6k(i16::MAX, false), 2_450);
+        assert_eq!(polar_limit_df_6k(i16::MIN, true), -2_450);
+        assert_eq!(polar_limit_df_6k(i16::MAX, true), -2_450);
+    }
+
+    #[test]
+    #[should_panic(expected = "slope_1e4 must be non-zero")]
+    fn polar_reg40_step_6k_rejects_zero_slope() {
+        let mut err = 0i32;
+        let _ = polar_reg40_step_6k(700, false, 40, 0, &mut err);
+    }
+
+    #[test]
+    fn polar_reg40_step_6k_rail_aware_oracle_and_regressions() {
+        let legacy_step = |df_hz: i16, lsb: bool, m0: u8, slope: u16, mut err: i32| -> (i16, u8, i32) {
+            let df = if lsb { df_hz.clamp(-2_450, 450) } else { df_hz.clamp(-450, 2_450) };
+            let step_1e4 = (slope as i32) * 32;
+            let want_1e4 = (df as i32) * 10_000 + err;
+            let dm = (want_1e4 + if want_1e4 >= 0 { step_1e4 / 2 } else { -step_1e4 / 2 }) / step_1e4;
+            let m_raw = m0 as i32 + dm;
+            let m = m_raw.clamp(0, 255) as u8;
+            err = if m_raw == m as i32 {
+                (want_1e4 - dm * step_1e4).clamp(-step_1e4, step_1e4)
+            } else {
+                0
+            };
+            (df, m, err)
+        };
+        let realized_err = |m: u8, m0: u8, slope: u16, df: i16| -> i64 {
+            let real_1e4 = (m as i64 - m0 as i64) * (slope as i64) * 32;
+            circ_dist_6k_1e4(real_1e4, (df as i64) * 10_000)
+        };
+
+        // 1. Explicit rail-limited regression cases from Checkpoint 1 review (USB m0=40, LSB m0=216)
+        // USB df = -2050: at slope 2500 & 3000 wrapping would worsen realized phase error; must stay on m=0.
+        let mut e = 0i32;
+        assert_eq!(polar_reg40_step_6k(-2_050, false, 40, 2_500, &mut e), (-450, 0));
+        assert_eq!(e, 0);
+        assert_eq!(polar_reg40_step_6k(-2_050, false, 40, 3_000, &mut e), (-450, 0));
+        assert_eq!(e, 0);
+        // At nominal slope 3612, both endpoints are achievable and -2050 wraps to +2450 (m=252).
+        let (df_nom, m_nom) = polar_reg40_step_6k(-2_050, false, 40, 3_612, &mut e);
+        assert_eq!((df_nom, m_nom), (2_450, 252));
+
+        // LSB df = +2050, m0=216: at slope 2500 & 3000 must stay on legacy high rail m=255.
+        let mut e_lsb = 0i32;
+        assert_eq!(polar_reg40_step_6k(2_050, true, 216, 2_500, &mut e_lsb), (450, 255));
+        assert_eq!(e_lsb, 0);
+        assert_eq!(polar_reg40_step_6k(2_050, true, 216, 3_000, &mut e_lsb), (450, 255));
+        assert_eq!(e_lsb, 0);
+        let (df_lsb_nom, m_lsb_nom) = polar_reg40_step_6k(2_050, true, 216, 3_612, &mut e_lsb);
+        assert_eq!((df_lsb_nom, m_lsb_nom), (-2_450, 4));
+
+        // Exact rail-limited tie & +/-1 Hz threshold neighbors
+        // slope=2500, m0=40: m=0 -> -320 Hz, m=255 -> +1720 Hz; wrapped midpoint = -2300 Hz.
+        assert_eq!(polar_reg40_step_6k(-2_299, false, 40, 2_500, &mut 0), (-450, 0));
+        assert_eq!(polar_reg40_step_6k(-2_300, false, 40, 2_500, &mut 0), (-450, 0)); // exact tie -> legacy
+        assert_eq!(polar_reg40_step_6k(-2_301, false, 40, 2_500, &mut 0), (2_450, 255));
+        // slope=3000, m0=40: m=0 -> -384 Hz, m=255 -> +2064 Hz; wrapped midpoint = -2160 Hz.
+        assert_eq!(polar_reg40_step_6k(-2_159, false, 40, 3_000, &mut 0), (-450, 0));
+        assert_eq!(polar_reg40_step_6k(-2_160, false, 40, 3_000, &mut 0), (-450, 0)); // exact tie -> legacy
+        assert_eq!(polar_reg40_step_6k(-2_161, false, 40, 3_000, &mut 0), (2_450, 255));
+
+        // 2. Exhaustive sweep across slopes, supported m0 values, both sidebands, all df -3000..=3000, residuals
+        let mut checked = 0u64;
+        for slope in [2_500u16, 3_000, 3_612, 4_500, 5_000] {
+            let step = (slope as i32) * 32;
+            for m0 in [0u8, 40, 64, 128, 216, 220, 255] {
+                for lsb in [false, true] {
+                    let (df_lo, df_hi) = if lsb { (-2_450i16, 450i16) } else { (-450i16, 2_450i16) };
+                    for df in -3_000i16..=3_000 {
+                        for residual in [-step / 2, -1, 0, 1, step / 2] {
+                            let (old_df, old_m, old_err) = legacy_step(df, lsb, m0, slope, residual);
+                            let mut new_err = residual;
+                            let (new_df, new_m) = polar_reg40_step_6k(df, lsb, m0, slope, &mut new_err);
+                            checked += 1;
+
+                            // Non-wrap side & interior must match legacy bit-for-bit (including residual)
+                            let on_wrap_side = (!lsb && df < df_lo) || (lsb && df > df_hi);
+                            if !on_wrap_side {
+                                assert_eq!((new_df, new_m, new_err), (old_df, old_m, old_err));
+                                continue;
+                            }
+
+                            // When wrapping occurred, realized circular error must NEVER worsen vs B0
+                            if new_df != old_df {
+                                let err_b0 = realized_err(old_m, m0, slope, df);
+                                let err_b1 = realized_err(new_m, m0, slope, df);
+                                // Nominal un-saturated endpoints at slope>=3612 have quantized step rounding <= 0.5 LSB,
+                                // while rail-limited cases strictly satisfy err_b1 < err_b0.
+                                let (_, _, sat_lo) = quantize_reg40_6k(df_lo, m0, step, residual);
+                                let (_, _, sat_hi) = quantize_reg40_6k(df_hi, m0, step, residual);
+                                if sat_lo || sat_hi {
+                                    assert!(
+                                        err_b1 < err_b0,
+                                        "rail-limited wrap worsened error: slope={slope} m0={m0} lsb={lsb} df={df} err_b1={err_b1} err_b0={err_b0}"
+                                    );
+                                } else {
+                                    assert!(
+                                        (!lsb && df < -2_000) || (lsb && df > 2_000),
+                                        "nominal wrap outside expected region: slope={slope} m0={m0} lsb={lsb} df={df}"
+                                    );
+                                    assert!(err_b1 <= err_b0 + (step as i64));
+                                }
+                            } else {
+                                // Preserved legacy decision -> exact legacy state
+                                assert_eq!((new_m, new_err), (old_m, old_err));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(checked > 2_000_000);
+
+        // 3. Long-sequence sigma-delta tracking, residual bounds, and rail resets across all 5 slopes
+        for slope in [2_500u16, 3_000, 3_612, 4_500, 5_000] {
+            let step_1e4 = (slope as i32) * 32;
+            let step_hz = (step_1e4 as f64) / 10_000.0;
+            for (lsb, m0) in [(false, 40u8), (true, 216u8)] {
+                let tone = if lsb { -1_000i16 } else { 1_000i16 };
+                let mut err = 0i32;
+                let mut sum_hz = 0.0f64;
+                for _ in 0..200 {
+                    let (df, m) = polar_reg40_step_6k(tone, lsb, m0, slope, &mut err);
+                    assert_eq!(df, tone);
+                    assert!(err.abs() <= step_1e4);
+                    sum_hz += ((m as i32) - (m0 as i32)) as f64 * step_hz;
+                }
+                assert!(((sum_hz / 200.0) - (tone as f64)).abs() < 0.25);
+
+                // Long pseudo-random speech excursion sequence (10,000 ticks)
+                let mut lcg = 0x1234_5678u32 ^ (slope as u32) ^ ((m0 as u32) << 16);
+                let mut err_seq = 0i32;
+                for _ in 0..10_000 {
+                    lcg = lcg.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let df = ((lcg >> 16) as i32 % 6_001 - 3_000) as i16;
+                    let (_, m) = polar_reg40_step_6k(df, lsb, m0, slope, &mut err_seq);
+                    assert!(err_seq.abs() <= step_1e4);
+                    if m == 0 || m == 255 {
+                        // Saturation resets residual; hitting 0/255 cleanly without saturation stays bounded
+                        assert!(err_seq.abs() <= step_1e4);
+                    }
+                }
+            }
+
+            // Explicit rail reset checks on both 0 and 255 rails
+            let mut err_hi = 50_000i32;
+            let (_, m_hi) = polar_reg40_step_6k(2_450, false, 250, slope, &mut err_hi);
+            assert_eq!((m_hi, err_hi), (255, 0));
+            let mut err_lo = -50_000i32;
+            let (_, m_lo) = polar_reg40_step_6k(-2_450, true, 5, slope, &mut err_lo);
+            assert_eq!((m_lo, err_lo), (0, 0));
+        }
     }
 }
