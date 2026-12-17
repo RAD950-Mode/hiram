@@ -156,6 +156,11 @@ enum RunMode {
         base_pa: u8,
         last_pa: u8,
         flea: bool,
+        reg30: u16,
+        reg36: u16,
+        pause_ticks: u8,
+        /// BK4829 internal TX driver mute state for `AUX_POLAR_MIC`: 0=live, 1=REG_36 muted, 2=REG_36+REG_30 muted.
+        drv_state: u8,
         len: u16,
         param: u16,
         saved: Ft8Saved,
@@ -271,6 +276,18 @@ impl Radio {
                 ferrite_app::link::voice_tx_consumer_start_at(Some(now_ms() as u32));
             }
         }
+        let reg30 = self.chip(n).read(bk4829::reg::POWER);
+        let reg36 = self.chip(n).read(bk4829::reg::PA);
+        let mut drv_state = 0u8;
+        if mode == AUX_POLAR_MIC && !flea {
+            // Keep VCO/PLL locked and preserve exact `reg30` (`Source::Tones`, mic ADC off) while clearing
+            // only PA_ENABLE (bit 14) + RF_TX_BUF (bit 3) during leading silence until active speech starts.
+            // `drv_state`: 0=live, 1=REG_36 muted (REG_30+REG_40 ready), 2=REG_30 just restored (pre-REG_40), 3=both muted.
+            let mut bk = self.chip(n);
+            bk.write(bk4829::reg::PA, 0x0000);
+            bk.write(bk4829::reg::POWER, reg30 & !0x4008);
+            drv_state = 3;
+        }
         radio_chip::ft8_bk_set_m_exp(&mut self.chip(n), exp, m0);
         self.bk_sched_start(
             n,
@@ -283,6 +300,10 @@ impl Radio {
                 base_pa,
                 last_pa: if flea || mode == AUX_POLAR_MIC || mode == AUX_POLAR_SSB { 0 } else { base_pa },
                 flea,
+                reg30,
+                reg36,
+                pause_ticks: 0,
+                drv_state,
                 len,
                 param,
                 saved,
@@ -444,7 +465,22 @@ impl Radio {
                         finished = true;
                     }
                 }
-                RunMode::AuxDigLive { mode, m0, exp, last_m, base_pa, last_pa, flea, len, param, .. } => {
+                RunMode::AuxDigLive {
+                    mode,
+                    m0,
+                    exp,
+                    last_m,
+                    base_pa,
+                    last_pa,
+                    flea,
+                    reg30,
+                    reg36,
+                    pause_ticks,
+                    drv_state,
+                    len,
+                    param,
+                    ..
+                } => {
                     let step = n.saturating_sub(1);
                     let slope = crate::chan::REG40_SLOPE_1E4.load(Relaxed).clamp(2_500, 5_000);
                     let read_byte = |i: usize| -> u8 {
@@ -609,19 +645,62 @@ impl Radio {
                                     slope,
                                     &mut self.tx.polar_err_1e4,
                                 );
-                                if m != *last_m {
+                                let pa = self.tx.polar_mic.pa_dac(*base_pa, env);
+                                // Guarantee AT MOST ONE BK4829 SPI write per 167 us 6 kHz edge (0 missed ticks):
+                                //   Mute:   tick 24 (4.0 ms) -> REG_36=0 (state 1), tick 25 -> REG_30 mute (state 3).
+                                //   Unmute: tick 0 -> REG_30 restore (state 2), tick 1 -> REG_40 frequency (state 1),
+                                //           tick 2 -> REG_36 restore + DAC2 pa (state 0, zero 0 Hz onset thump!).
+                                let mut spi_used = false;
+                                if !*flea {
+                                    if pa > 0 {
+                                        *pause_ticks = 0;
+                                        match *drv_state {
+                                            3 => {
+                                                *drv_state = 2;
+                                                self.chip(chip).write(bk4829::reg::POWER, *reg30);
+                                                spi_used = true;
+                                            }
+                                            2 => {
+                                                *drv_state = 1;
+                                                // Let the `REG_40` write below park frequency before `REG_36` turns on.
+                                            }
+                                            1 => {
+                                                *drv_state = 0;
+                                                self.chip(chip).write(bk4829::reg::PA, *reg36);
+                                                *last_pa = pa;
+                                                crate::hal::pa::set(pa);
+                                                spi_used = true;
+                                            }
+                                            _ => {
+                                                if pa != *last_pa {
+                                                    *last_pa = pa;
+                                                    crate::hal::pa::set(pa);
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        if *last_pa != 0 {
+                                            *last_pa = 0;
+                                            crate::hal::pa::zero();
+                                        }
+                                        if *drv_state < 3 {
+                                            *pause_ticks = pause_ticks.saturating_add(1);
+                                            if *drv_state == 0 && *pause_ticks >= 24 {
+                                                *drv_state = 1;
+                                                self.chip(chip).write(bk4829::reg::PA, 0x0000);
+                                                spi_used = true;
+                                            } else if (*drv_state == 1 || *drv_state == 2) && *pause_ticks >= 25 {
+                                                *drv_state = 3;
+                                                self.chip(chip).write(bk4829::reg::POWER, *reg30 & !0x4008);
+                                                spi_used = true;
+                                            }
+                                        }
+                                    }
+                                }
+                                if !spi_used && m != *last_m {
                                     *last_m = m;
                                     radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
                                     run.writes += 1;
-                                }
-                                let pa = self.tx.polar_mic.pa_dac(*base_pa, env);
-                                if !*flea && pa != *last_pa {
-                                    *last_pa = pa;
-                                    if pa == 0 {
-                                        crate::hal::pa::zero();
-                                    } else {
-                                        crate::hal::pa::set(pa);
-                                    }
                                 }
                                 if (step & 127) == 0 {
                                     self.live.tx.mic = self.tx.polar_mic.level() >> 1;
