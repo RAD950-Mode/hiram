@@ -670,6 +670,7 @@ fn ft8_finish_sync(slot: &mut Decoder, js8: bool, my_packed: u32, peer_packed: u
         parity: (meta & 1) as u8,
         band_tag: ((meta >> 1) & 0xFF) as u8,
         calling_cq: ((meta >> 9) & 1) != 0,
+        center_hz: ((meta >> 10) & 0x3F) * 50,
     };
     let (n, rows) = slot.ft8_finish_with_ap(out, js8, ap);
     RAD950_DIAG[0].fetch_add(1, Relaxed);

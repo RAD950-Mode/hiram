@@ -363,6 +363,7 @@ mod tests {
             parity: 0,
             band_tag: 1,
             calling_cq: false,
+            center_hz: 0,
         };
         let mut ap_hits = 0usize;
         for _ in 0..8 {
@@ -381,7 +382,7 @@ mod tests {
         // 2. Multi-slot LLR combining: feed 3 independent noise realizations of a weak -20 dB CQ
         let p_cq = msg::pack_standard(b"CQ", b"W1AW", b"FN31").unwrap();
         let tones_cq = encode_tones(&p_cq);
-        let ap_idle = ApContext { my_packed: 0, peer_packed: 0, parity: 1, band_tag: 2, calling_cq: false };
+        let ap_idle = ApContext { my_packed: 0, peer_packed: 0, parity: 1, band_tag: 2, calling_cq: false, center_hz: 0 };
         rx.clear_persist();
         let mut combined_hit = false;
         for _rep in 0..3 {
@@ -412,5 +413,27 @@ mod tests {
             fa += rx.finish_slot_with_ap(&mut out, false, ctx);
         }
         assert_eq!(fa, 0, "AP + multi-slot produced {fa} false alarms on 20 pure-noise slots!");
+    }
+
+    #[test]
+    fn shiftable_window_decodes_upper_passband_2300hz() {
+        let p = msg::pack_standard(b"CQ", b"W6FF", b"CM87").unwrap();
+        let tones = encode_tones(&p);
+        let mut buf = std::vec![0.0f64; 345_600];
+        let mut rng = Rng(0x51A7_2300);
+        let sigma = 1_800.0;
+        let amp_for_snr = |snr_db: f64| sigma * (2.0 * (2500.0 / 12_000.0) * 10.0f64.powf(snr_db / 10.0)).sqrt();
+        for x in &mut buf { *x = rng.normal() * sigma; }
+        synth_ft8_24k(&tones, 2300.0, 0.50, amp_for_snr(-16.0), &mut buf);
+        let pcm: std::vec::Vec<i16> = buf.iter().map(|&v| v.clamp(-32767.0, 32767.0) as i16).collect();
+
+        let mut rx = Ft8Receiver::new();
+        rx.set_center_hz(2000); // shifts 1,600 Hz window to 1,200..2,800 Hz
+        for chunk in pcm.chunks(480) { rx.push_samples(chunk); }
+        let mut out = [Decoded::EMPTY; MAX_DECODED];
+        let n = rx.finish_slot(&mut out);
+        assert_eq!(n, 1, "expected 2300 Hz signal to decode with shifted window");
+        assert_eq!(out[0].payload, p);
+        assert!((out[0].audio_hz as i32 - 2300).abs() <= 10, "got {} Hz", out[0].audio_hz);
     }
 }

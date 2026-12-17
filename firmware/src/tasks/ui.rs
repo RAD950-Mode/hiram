@@ -2881,7 +2881,8 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
                 let par = ((h.utc_sec / 15) & 1) as u16;
                 let btag = (h.ft8.dial_idx as u16) & 0xFF;
                 let is_cq = u16::from(h.ft8.stage == ferrite_app::ft8::Ft8Stage::Cq);
-                (my_p, peer_p, par | (btag << 1) | (is_cq << 9))
+                let hz_q = ((h.ft8.tx_audio_hz / 50).clamp(6, 56) as u16) & 0x3F;
+                (my_p, peer_p, par | (btag << 1) | (is_cq << 9) | (hz_q << 10))
             });
             DspCmd::Ft8Finish { my_packed, peer_packed, meta }
         };

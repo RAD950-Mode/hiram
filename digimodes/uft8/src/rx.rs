@@ -42,6 +42,9 @@ pub struct ApContext {
     pub band_tag: u8,
     /// True when actively calling CQ (enables `MYCALL` AP pass).
     pub calling_cq: bool,
+    /// Optional target passband center frequency in Hz (`0` = keep current; `>= 300` centers the
+    /// `1,600 Hz` receive window around `center_hz` for the next slot, clamped to `300..2,800 Hz`).
+    pub center_hz: u16,
 }
 
 impl ApContext {
@@ -169,6 +172,8 @@ pub struct Ft8Receiver {
     /// 4-entry multi-slot soft LLR combiner (`712 B`) for assembling weak repeated same-parity FT8 transmissions.
     persist: [PersistEntry; PERSIST_CAP],
     last_band_tag: u8,
+    /// Shiftable passband offset in `6.25 Hz` bins above `FIRST_BIN` (`0..=144` -> `300..1,900 Hz` up to `1,200..2,800 Hz`).
+    first_bin_off: u8,
 }
 
 const _: () = assert!(core::mem::size_of::<Ft8Receiver>() <= 21_864);
@@ -196,7 +201,22 @@ impl Ft8Receiver {
             wf: [0; WF_BYTES + 8],
             persist: [PersistEntry::EMPTY; PERSIST_CAP],
             last_band_tag: 0xFF,
+            first_bin_off: 0,
         }
+    }
+
+    /// Shift the `1,600 Hz` (`256`-bin) FT8 receive window to center on `center_hz`
+    /// (`300..1,900 Hz` when `center_hz <= 1,100`, up to `1,200..2,800 Hz` when `center_hz >= 2,000`).
+    pub fn set_center_hz(&mut self, center_hz: u16) {
+        let start_hz = center_hz.saturating_sub(800).clamp(300, 1_200);
+        let target_bin = ((start_hz as usize * 4 + 12) / 25).clamp(FIRST_BIN, FIRST_BIN + 144);
+        self.first_bin_off = (target_bin - FIRST_BIN) as u8;
+    }
+
+    /// Active lower FFT bin (`FIRST_BIN + first_bin_off`).
+    #[inline]
+    pub fn first_bin(&self) -> usize {
+        FIRST_BIN + self.first_bin_off as usize
     }
 
     /// Zero-initialize in-place without a large stack temporary.
@@ -319,8 +339,9 @@ impl Ft8Receiver {
         let shift = cfft(z, FFT_M);
 
         let cur = &mut self.cur;
+        let fbin = FIRST_BIN + self.first_bin_off as usize;
         let mut out_i = 0usize;
-        real_power(z, FFT_M, FIRST_BIN, 1, N_BINS, |_, pwr| {
+        real_power(z, FFT_M, fbin, 1, N_BINS, |_, pwr| {
             // `log2_q8(pwr) >> 5` gives ~0.376 dB/LSB (8 units = 3.01 dB)
             let lp = (log2_q8(pwr.max(1)) + ((2 * shift as i32 - 14) << 8)) >> 5;
             cur[out_i] = lp.clamp(0, 255) as u8;
@@ -494,10 +515,12 @@ impl Ft8Receiver {
     }
 
     /// Extract MAD-normalized 174-bit soft LLRs (`positive => bit 0`, `negative => bit 1`) into `self.llr`
-    /// for candidate `(start_row, f0)` with optional `+0.5` bin (`+3.125 Hz`) interpolation.
-    fn extract_llrs(&mut self, start_row: usize, f0: usize, half_bin: bool, js8: bool) {
+    /// for candidate `(start_row, f0)` with optional `+0.5` bin (`+3.125 Hz`) frequency interpolation
+    /// and optional `+0.5` row (`+40 ms` quarter-symbol) time interpolation.
+    fn extract_llrs(&mut self, start_row: usize, f0: usize, half_bin: bool, half_row: bool, js8: bool) {
         let mut sum_abs = 0i32;
         let mut data_sym = 0usize;
+        let use_hr = half_row && start_row + (N_SYMBOLS - 1) * 2 + 1 < N_ROWS;
 
         for k in 0..N_SYMBOLS {
             if k < 7 || (36..43).contains(&k) || k >= 72 {
@@ -506,12 +529,23 @@ impl Ft8Receiver {
             let r = start_row + k * 2;
             let mut s = [0i32; 8];
             for t in 0..8 {
-                let a = Q_DB[self.get_cell(r, f0 + t) as usize];
-                s[t] = if half_bin && f0 + t + 1 < N_BINS {
-                    a + Q_DB[self.get_cell(r, f0 + t + 1) as usize]
+                let mut a = Q_DB[self.get_cell(r, f0 + t) as usize];
+                if half_bin && f0 + t + 1 < N_BINS {
+                    a += Q_DB[self.get_cell(r, f0 + t + 1) as usize];
                 } else {
-                    a * 2
-                };
+                    a *= 2;
+                }
+                if use_hr {
+                    let mut b = Q_DB[self.get_cell(r + 1, f0 + t) as usize];
+                    if half_bin && f0 + t + 1 < N_BINS {
+                        b += Q_DB[self.get_cell(r + 1, f0 + t + 1) as usize];
+                    } else {
+                        b *= 2;
+                    }
+                    s[t] = (a + b) >> 1;
+                } else {
+                    s[t] = a;
+                }
             }
             // Gray map: 000->0, 001->1, 010->3, 011->2, 100->5, 101->6, 110->4, 111->7
             let b0 = (s[0].max(s[1]).max(s[3]).max(s[2]) - s[5].max(s[6]).max(s[4]).max(s[7])).clamp(-120, 120);
@@ -709,10 +743,10 @@ impl Ft8Receiver {
             ap_llr[76] = -65;
 
             let bp = unsafe { &mut *self.scratch.bp };
-            let r = decode_bp_mode(&ap_llr, bp, 22, false);
+            let r = decode_bp_mode(&ap_llr, bp, 30, false);
             let r = if r.is_some() {
                 r
-            } else if bp.best_errs() <= 24 {
+            } else if bp.best_errs() <= 26 {
                 let osd = unsafe { &mut *self.pcm_osd.osd };
                 decode_osd_mode(bp.best_post(), &ap_llr, osd, false)
             } else {
@@ -856,21 +890,32 @@ impl Ft8Receiver {
             let mut decoded_a91 = None;
             let mut hit_f0 = f0 as usize;
             let mut half_hit = pref_half;
-            // Try preferred (f0, pref_half) first, then both ±0.5-bin neighbors if BP didn't converge!
-            let attempts: [(usize, bool); 3] = if pref_half {
-                [(f0 as usize, true), (f0 as usize, false), ((f0 as usize + 1).min(N_BINS - 8), false)]
+            // Try preferred (f0, pref_half) first, then quarter-symbol time interpolation (+40 ms),
+            // then both ±0.5-bin frequency neighbors if BP didn't converge!
+            let attempts: [(usize, bool, bool); 4] = if pref_half {
+                [
+                    (f0 as usize, true, false),
+                    (f0 as usize, true, true),
+                    (f0 as usize, false, false),
+                    ((f0 as usize + 1).min(N_BINS - 8), false, false),
+                ]
             } else {
-                [(f0 as usize, false), (f0 as usize, true), ((f0 as usize).saturating_sub(1), true)]
+                [
+                    (f0 as usize, false, false),
+                    (f0 as usize, false, true),
+                    (f0 as usize, true, false),
+                    ((f0 as usize).saturating_sub(1), true, false),
+                ]
             };
-            let max_try = if osd_used < osd_budget || cand_i < 6 { 3 } else { 1 };
-            for &(try_f0, try_half) in &attempts[..max_try] {
-                self.extract_llrs(start_row as usize, try_f0, try_half, js8);
+            let max_try = if osd_used < osd_budget || cand_i < 8 { 4 } else { 2 };
+            for &(try_f0, try_half, try_hr) in &attempts[..max_try] {
+                self.extract_llrs(start_row as usize, try_f0, try_half, try_hr, js8);
                 let llr = &self.llr;
                 let bp = unsafe { &mut *self.scratch.bp };
-                let r = decode_bp_mode(llr, bp, 22, js8);
+                let r = decode_bp_mode(llr, bp, 30, js8);
                 let r = if r.is_some() {
                     r
-                } else if osd_used < osd_budget && bp.best_errs() <= 26 {
+                } else if osd_used < osd_budget && bp.best_errs() <= 28 {
                     osd_used += 1;
                     let osd = unsafe { &mut *self.pcm_osd.osd };
                     decode_osd_mode(bp.best_post(), llr, osd, js8)
@@ -884,17 +929,26 @@ impl Ft8Receiver {
                     break;
                 }
             }
-            // If blind BP + OSD failed on a credible FT8 Costas peak, try AP hypotheses & multi-slot LLR combining!
+            // If blind BP + OSD failed on a credible FT8 Costas peak, try AP hypotheses (including
+            // quarter-symbol & ±0.5-bin neighbors) and multi-slot LLR combining!
             if decoded_a91.is_none() && !js8 {
                 if let Some(ap_ctx) = ap {
-                    if score >= 950 {
-                        self.extract_llrs(start_row as usize, f0 as usize, pref_half, false);
-                        if ap_used < 4 {
+                    if score >= 760 {
+                        if ap_used < 8 {
                             ap_used += 1;
-                            decoded_a91 = self.try_ap_decode(ap_ctx);
+                            for &(try_f0, try_half, try_hr) in &attempts[..3] {
+                                self.extract_llrs(start_row as usize, try_f0, try_half, try_hr, false);
+                                if let Some(a91) = self.try_ap_decode(ap_ctx) {
+                                    decoded_a91 = Some(a91);
+                                    hit_f0 = try_f0;
+                                    half_hit = try_half;
+                                    break;
+                                }
+                            }
                         }
                         if decoded_a91.is_none() && allow_persist {
-                            let can_store = persist_stored < 2 && score >= 1_050;
+                            self.extract_llrs(start_row as usize, f0 as usize, pref_half, false, false);
+                            let can_store = persist_stored < 2 && score >= 900;
                             decoded_a91 = self.try_persist_combine(start_row, f0, ap_ctx, can_store);
                             if decoded_a91.is_none() && can_store {
                                 persist_stored += 1;
@@ -912,7 +966,7 @@ impl Ft8Receiver {
                 }
                 let tones = if js8 { encode_js8_tones(&payload) } else { encode_tones(&payload) };
                 let dt_ds = (((start_row as i32 - 6) * 8) / 10).clamp(-15, 25) as i8;
-                let audio_hz = (((FIRST_BIN + hit_f0) * 25) / 4 + if half_hit { 3 } else { 0 }) as u16;
+                let audio_hz = (((self.first_bin() + hit_f0) * 25) / 4 + if half_hit { 3 } else { 0 }) as u16;
                 let snr_db = self.estimate_snr_db(start_row as usize, hit_f0, half_hit, &tones);
                 out[*n_out] = Decoded { payload, audio_hz, dt_ds, snr_db };
                 *n_out += 1;
@@ -977,6 +1031,9 @@ impl Ft8Receiver {
         }
         // Clear `pcm_osd` back to clean PCM zeros for the next slot's streaming capture.
         unsafe { self.pcm_osd.pcm.fill(0) };
+        if !js8 && ap.center_hz >= 300 {
+            self.set_center_hz(ap.center_hz);
+        }
         n_out
     }
 }
