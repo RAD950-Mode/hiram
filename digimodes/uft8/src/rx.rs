@@ -743,10 +743,10 @@ impl Ft8Receiver {
             ap_llr[76] = -65;
 
             let bp = unsafe { &mut *self.scratch.bp };
-            let r = decode_bp_mode(&ap_llr, bp, 30, false);
+            let r = decode_bp_mode(&ap_llr, bp, 22, false);
             let r = if r.is_some() {
                 r
-            } else if bp.best_errs() <= 26 {
+            } else if bp.best_errs() <= 24 {
                 let osd = unsafe { &mut *self.pcm_osd.osd };
                 decode_osd_mode(bp.best_post(), &ap_llr, osd, false)
             } else {
@@ -890,32 +890,32 @@ impl Ft8Receiver {
             let mut decoded_a91 = None;
             let mut hit_f0 = f0 as usize;
             let mut half_hit = pref_half;
-            // Try preferred (f0, pref_half) first, then quarter-symbol time interpolation (+40 ms),
-            // then both ±0.5-bin frequency neighbors if BP didn't converge!
+            // Try preferred (f0, pref_half), both ±0.5-bin frequency neighbors, and quarter-symbol (+40 ms)
+            // time interpolation on top candidates — strictly budgeted for 120 MHz Cortex-M4 inter-slot guard!
             let attempts: [(usize, bool, bool); 4] = if pref_half {
                 [
                     (f0 as usize, true, false),
-                    (f0 as usize, true, true),
                     (f0 as usize, false, false),
                     ((f0 as usize + 1).min(N_BINS - 8), false, false),
+                    (f0 as usize, true, true),
                 ]
             } else {
                 [
                     (f0 as usize, false, false),
-                    (f0 as usize, false, true),
                     (f0 as usize, true, false),
                     ((f0 as usize).saturating_sub(1), true, false),
+                    (f0 as usize, false, true),
                 ]
             };
-            let max_try = if osd_used < osd_budget || cand_i < 8 { 4 } else { 2 };
+            let max_try = if cand_i < 4 { 4 } else if cand_i < 6 { 3 } else { 1 };
             for &(try_f0, try_half, try_hr) in &attempts[..max_try] {
                 self.extract_llrs(start_row as usize, try_f0, try_half, try_hr, js8);
                 let llr = &self.llr;
                 let bp = unsafe { &mut *self.scratch.bp };
-                let r = decode_bp_mode(llr, bp, 30, js8);
+                let r = decode_bp_mode(llr, bp, 22, js8);
                 let r = if r.is_some() {
                     r
-                } else if osd_used < osd_budget && bp.best_errs() <= 28 {
+                } else if osd_used < osd_budget && bp.best_errs() <= 26 {
                     osd_used += 1;
                     let osd = unsafe { &mut *self.pcm_osd.osd };
                     decode_osd_mode(bp.best_post(), llr, osd, js8)
@@ -929,14 +929,14 @@ impl Ft8Receiver {
                     break;
                 }
             }
-            // If blind BP + OSD failed on a credible FT8 Costas peak, try AP hypotheses (including
-            // quarter-symbol & ±0.5-bin neighbors) and multi-slot LLR combining!
+            // If blind BP + OSD failed on a credible FT8 Costas peak, try AP hypotheses & multi-slot LLR combining!
             if decoded_a91.is_none() && !js8 {
                 if let Some(ap_ctx) = ap {
-                    if score >= 760 {
-                        if ap_used < 8 {
+                    if score >= 820 {
+                        if ap_used < 4 {
                             ap_used += 1;
-                            for &(try_f0, try_half, try_hr) in &attempts[..3] {
+                            let ap_tries = if score >= 950 { 2 } else { 1 };
+                            for &(try_f0, try_half, try_hr) in &attempts[..ap_tries] {
                                 self.extract_llrs(start_row as usize, try_f0, try_half, try_hr, false);
                                 if let Some(a91) = self.try_ap_decode(ap_ctx) {
                                     decoded_a91 = Some(a91);
@@ -948,7 +948,7 @@ impl Ft8Receiver {
                         }
                         if decoded_a91.is_none() && allow_persist {
                             self.extract_llrs(start_row as usize, f0 as usize, pref_half, false, false);
-                            let can_store = persist_stored < 2 && score >= 900;
+                            let can_store = persist_stored < 2 && score >= 950;
                             decoded_a91 = self.try_persist_combine(start_row, f0, ap_ctx, can_store);
                             if decoded_a91.is_none() && can_store {
                                 persist_stored += 1;
