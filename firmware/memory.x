@@ -140,6 +140,8 @@ SECTIONS
     *(.text.*7urad9504chat*);
     *(.text.*7urad9508distress*);
     *(.text.*7urad9503ext*);
+    /* RAD950 60s end-of-minute batch decode (once per 60s window, never per sample). */
+    *(.text.*7urad9504rx60*finish_minute_with_stats*);
     /* FT8 77-bit message packing/unpacking, UI-only Scatter/Aux TX encoders, & WSPR-2 Fano (slow flash; streaming RX stays fast). */
     *(.text.*4uft83msg*);
     *(.text.*4uft82rx*estimate_snr_db*);
@@ -149,6 +151,8 @@ SECTIONS
     *(.text.*4uft82rx*try_persist_combine*);
     *(.text.*4uft82rx*decode_pass*);
     *(.text.*4uft82rx*finish_slot*);
+    *(.text.*4uft87chat_rx*Ft4Receiver*finish_slot*);
+    *(.text.*4uft87chat_rx*Jt4Receiver*finish*);
     *(.text.*4uft810chat_modes*);
     *(.text.*4uft87scatter20jt4_encode_plaintext*);
     *(.text.*4uft87scatter15hscw_encode_dits*);

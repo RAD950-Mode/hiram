@@ -381,6 +381,39 @@ pub(crate) fn position_shown(app: &App, data: &dyn Data, dev: &Device) -> PosSho
     PosShown { status, age, fix: fix_lines, near }
 }
 
+/// Streaming variant of [`position_shown`] that avoids holding a 450 B `PosShown` on the UI stack.
+/// Calls `emit(kind, a, b, deg)` with `kind`: 0=status/age, 1=pos(a,b), 2=tile(name,val), 3=near(name,dist,deg), 4=no-near.
+#[inline(never)]
+pub(crate) fn visit_position_shown(
+    app: &App,
+    data: &dyn Data,
+    dev: &Device,
+    emit: &mut dyn FnMut(u8, &[u8], &[u8], u16),
+) {
+    let fix = data.fix().filter(|_| dev.gps == GpsState::Fix);
+    {
+        let (status, age) = status_line(dev.gps, fix, data.sats());
+        emit(0, status.as_bytes(), age.as_bytes(), 0);
+    }
+    if let Some(f) = fix {
+        {
+            let (a, b) = position_lines(f, app.set.coord_fmt);
+            emit(1, a.as_bytes(), b.as_bytes(), 0);
+        }
+        for &(name, what) in &TILES {
+            let v = tile_value(app, f, dev, what);
+            emit(2, name, v.as_bytes(), 0);
+        }
+        match nearest(data, f) {
+            Some(((m, deg), wp)) => {
+                let d = near_text(m, deg, app.set.units);
+                emit(3, wp.name.as_bytes(), d.as_bytes(), deg);
+            }
+            None => emit(4, b"", b"", 0),
+        }
+    }
+}
+
 /// The tiles' labels.
 pub(crate) fn tile_names() -> impl Iterator<Item = &'static [u8]> {
     TILES.iter().map(|t| t.0)

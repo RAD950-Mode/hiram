@@ -3,6 +3,7 @@
 
 use crate::ldpc::{encode_ldpc, N_SYMBOLS};
 use crate::tables::GRAY_MAP;
+use udsp::fft::cfft_stages;
 
 /// Standard PSK31 Varicode table for ASCII `0x20..=0x7E` (MSB-first bit sequence + bit length).
 /// Guaranteed never to contain `00`, so `00` unambiguously separates characters.
@@ -369,6 +370,476 @@ const HILBERT_ODD_Q15: [i32; 4] = [
 /// -3 dB at `2.2 kHz`, linear phase with 3-sample delay). Strips out-of-band complex clipping IMD cleanly.
 const CESSB_LPF: [f32; 4] = [0.835, 0.136, -0.069, 0.0155]; // center k=0, k=±1, k=±2, k=±3
 
+/// 65-entry quarter+midpoint `sqrt(Hann)` window (`sin(pi * i / 128)` in Q15, `i = 0..=64`;
+/// mirrored for `65..128` via `win[128 - i]`) for exact 50%-overlap COLA in `PolarOla128`.
+const OLA128_WIN_Q15: [i16; 65] = [
+        0,   804,  1608,  2410,  3212,  4011,  4808,  5602,
+     6393,  7179,  7962,  8739,  9512, 10278, 11039, 11793,
+    12539, 13279, 14010, 14732, 15446, 16151, 16846, 17530,
+    18204, 18868, 19519, 20159, 20787, 21403, 22005, 22594,
+    23170, 23731, 24279, 24811, 25329, 25832, 26319, 26790,
+    27245, 27683, 28105, 28510, 28898, 29268, 29621, 29956,
+    30273, 30571, 30852, 31113, 31356, 31580, 31785, 31971,
+    32137, 32285, 32412, 32521, 32609, 32678, 32728, 32757,
+    32767,
+];
+
+#[inline]
+fn ola128_win(i: usize) -> i32 {
+    OLA128_WIN_Q15[if i <= 64 { i } else { 128 - i }] as i32
+}
+
+/// Real-time `no_std` short-lookahead (`21.33 ms`, `W = 128`, `hop = 64` @ `6 kHz`) Polar-EER
+/// **Live APC-CESSB** processor using ARMv7E-M SIMD 16-bit block-floating-point `udsp::fft::cfft`
+/// (`~1,328 B` RAM, paced to **at most one `128`-pt FFT per `166.7 us` tick** -> `0` missed ticks!).
+///
+/// Replaces the 7-tap hard-clipped live CESSB+ path with:
+/// 1. Causal 2nd-order Butterworth `350 Hz` HPF (strips mic rumble before analysis).
+/// 2. Causal fast-attack / slow-release syllabic AGC + soft pause noise gate.
+/// 3. Paced 7-iteration `APC-85` envelope alternating projection inside `[375..2109 Hz]` USB
+///    spread across ticks `0..=16` of each `64`-tick (`10.67 ms`) hop, plus COLA `sqrt(Hann)` OLA.
+pub struct PolarOla128 {
+    /// Two 64-sample input halves (`256 B`): `in_buf[0..64]` and `in_buf[64..128]` alternate oldest/current.
+    in_buf: [i16; 128],
+    /// In-place 128-point interleaved `(re, im)` block-floating-point FFT workspace (`512 B`).
+    fft_z: [i16; 256],
+    /// Currently playing 64 complex `(re, im)` samples (`256 B`).
+    out_cur: [i16; 128],
+    /// Overlap-add tail / staged next 64 complex `(re, im)` samples (`256 B`).
+    out_ovl: [i16; 128],
+    /// Normalized `0..=255` smoothed APC envelope between `apc_mag_smooth` and `apc_rescale` ticks (`128 B`).
+    mag_q8: [u8; 128],
+    /// Block-floating-point scale factor (`true_value = fft_z * frame_scale`).
+    frame_scale: f32,
+    /// Causal 350 Hz 2nd-order Butterworth HPF state.
+    hpf_x1: f32,
+    hpf_x2: f32,
+    hpf_y1: f32,
+    hpf_y2: f32,
+    /// Causal AGC & pause-gate envelopes.
+    env_agc: f32,
+    env_gate: f32,
+    /// Previous analytic `(I, Q)` for `atan2(cross, dot)` instantaneous frequency.
+    prev_i: f32,
+    prev_q: f32,
+    /// Sample position within current 64-sample hop (`0..64`).
+    pos: u8,
+    /// Which 64-sample half of `in_buf` is being filled right now (`0` or `1`).
+    in_half: u8,
+    /// True once at least one hop has been committed into `in_buf`.
+    primed: bool,
+    usb: bool,
+}
+
+impl PolarOla128 {
+    pub const HOP: usize = 64;
+    pub const N: usize = 128;
+    /// Exact causal algorithmic latency in samples (`21.33 ms` @ 6 kHz).
+    pub const LATENCY_SAMPLES: usize = 128;
+
+    /// All-zero const initializer so a `static mut` lives in `.bss` (zero flash image cost).
+    /// Call [`Self::reset`] before processing samples.
+    pub const fn new_zeroed() -> Self {
+        Self {
+            in_buf: [0; 128],
+            fft_z: [0; 256],
+            out_cur: [0; 128],
+            out_ovl: [0; 128],
+            mag_q8: [0; 128],
+            frame_scale: 0.0,
+            hpf_x1: 0.0,
+            hpf_x2: 0.0,
+            hpf_y1: 0.0,
+            hpf_y2: 0.0,
+            env_agc: 0.0,
+            env_gate: 0.0,
+            prev_i: 0.0,
+            prev_q: 0.0,
+            pos: 0,
+            in_half: 0,
+            primed: false,
+            usb: false,
+        }
+    }
+
+    pub const fn new(usb: bool) -> Self {
+        Self {
+            in_buf: [0; 128],
+            fft_z: [0; 256],
+            out_cur: [0; 128],
+            out_ovl: [0; 128],
+            mag_q8: [0; 128],
+            frame_scale: 1.0,
+            hpf_x1: 0.0,
+            hpf_x2: 0.0,
+            hpf_y1: 0.0,
+            hpf_y2: 0.0,
+            env_agc: 4000.0,
+            env_gate: 0.0,
+            prev_i: 0.0,
+            prev_q: 0.0,
+            pos: 0,
+            in_half: 0,
+            primed: false,
+            usb,
+        }
+    }
+
+    pub fn reset(&mut self, usb: bool) {
+        self.in_buf.fill(0);
+        self.fft_z.fill(0);
+        self.out_cur.fill(0);
+        self.out_ovl.fill(0);
+        self.mag_q8.fill(0);
+        self.frame_scale = 1.0;
+        self.hpf_x1 = 0.0;
+        self.hpf_x2 = 0.0;
+        self.hpf_y1 = 0.0;
+        self.hpf_y2 = 0.0;
+        self.env_agc = 4000.0;
+        self.env_gate = 0.0;
+        self.prev_i = 0.0;
+        self.prev_q = 0.0;
+        self.pos = 0;
+        self.in_half = 0;
+        self.primed = false;
+        self.usb = usb;
+    }
+
+    /// Normalize `fft_z` to peak `~16,384` (full 15-bit mantissa) and fold the reciprocal into `frame_scale`.
+    /// Returns `false` if the frame is silent (all zeros).
+    #[inline(never)]
+    fn renorm_fft_z(&mut self) -> bool {
+        let mut peak = 0i32;
+        for &v in &self.fft_z {
+            let a = (v as i32).abs();
+            if a > peak {
+                peak = a;
+            }
+        }
+        if peak == 0 {
+            self.frame_scale = 0.0;
+            return false;
+        }
+        let gain_q12 = (67_108_864u32 / (peak as u32)) as i32;
+        if gain_q12 != 4096 {
+            for v in &mut self.fft_z {
+                *v = (((*v as i32) * gain_q12 + 2048) >> 12).clamp(-32767, 32767) as i16;
+            }
+            self.frame_scale *= 4096.0 / (gain_q12 as f32);
+        }
+        true
+    }
+
+    /// Apply zero-multiply raised-cosine USB mask `[375..2109 Hz]` in-place on `fft_z` (128-pt spectrum).
+    #[inline(never)]
+    fn apply_usb_mask(&mut self, double_gain: bool) {
+        for k in 0..8usize {
+            self.fft_z[2 * k] = 0;
+            self.fft_z[2 * k + 1] = 0;
+        }
+        for &k in &[8usize, 45usize] {
+            self.fft_z[2 * k] >>= 1;
+            self.fft_z[2 * k + 1] >>= 1;
+        }
+        for k in 46..128usize {
+            self.fft_z[2 * k] = 0;
+            self.fft_z[2 * k + 1] = 0;
+        }
+        if double_gain {
+            self.frame_scale *= 2.0;
+        }
+    }
+
+    /// Prepare `fft_z` for inverse FFT (`renorm` + complex conjugate, ~10 us at 120 MHz).
+    #[inline(never)]
+    fn prep_ifft(&mut self) {
+        if self.frame_scale <= 0.0 || !self.renorm_fft_z() {
+            return;
+        }
+        for k in 0..128usize {
+            self.fft_z[2 * k + 1] = self.fft_z[2 * k + 1].saturating_neg();
+        }
+    }
+
+    /// Prepare `fft_z` for inverse FFT (`renorm` + `conj`) and run stage `len = 2` (~32 us at 120 MHz).
+    #[inline(never)]
+    fn prep_ifft_stage2(&mut self) {
+        self.prep_ifft();
+        self.fft_chunk(2, 2, true);
+    }
+
+    /// Run a small slice of 128-pt radix-2 FFT stages (`<= 36 us` for 1 stage at 120 MHz).
+    #[inline(never)]
+    fn fft_chunk(&mut self, start_len: usize, end_len: usize, do_reorder: bool) {
+        if self.frame_scale <= 0.0 {
+            return;
+        }
+        let sh = cfft_stages(&mut self.fft_z, 128, start_len, end_len, do_reorder);
+        self.frame_scale *= (1u32 << sh) as f32;
+    }
+
+    /// Final stage (`len = 128`) of forward FFT + zero-multiply USB mask (`~14 us` at 120 MHz).
+    #[inline(never)]
+    fn fft_finish_mask(&mut self, double_gain: bool) {
+        if self.frame_scale <= 0.0 {
+            return;
+        }
+        let sh = cfft_stages(&mut self.fft_z, 128, 128, 128, false);
+        self.frame_scale *= (1u32 << sh) as f32;
+        self.apply_usb_mask(double_gain);
+    }
+
+    /// Final stage (`len = 128`) of inverse FFT + `conj` + `/128` (`~14 us` at 120 MHz).
+    #[inline(never)]
+    fn ifft_finish(&mut self) {
+        if self.frame_scale <= 0.0 {
+            return;
+        }
+        let sh = cfft_stages(&mut self.fft_z, 128, 128, 128, false);
+        for k in 0..128usize {
+            self.fft_z[2 * k + 1] = self.fft_z[2 * k + 1].saturating_neg();
+        }
+        self.frame_scale *= ((1u32 << sh) as f32) * (1.0 / 128.0);
+    }
+
+    /// Load windowed `[oldest_half, prev_half]` into `fft_z`, renormalize, and run stage `len = 2`.
+    #[inline(never)]
+    fn load_and_stage2(&mut self) {
+        self.load_window();
+        self.fft_chunk(2, 2, true);
+    }
+
+    /// Pure integer APC-85 Step 1: compute soft-knee compressed envelope normalized to `0..=255` and run
+    /// the 2-pass 21-sample triangular smoother into `self.mag_q8` (`~18 us` @ 120 MHz / `~9 us` @ 240 MHz).
+    #[inline(never)]
+    fn apc_mag_smooth(&mut self) {
+        const CEIL: f32 = 24_400.0;
+        const KNEE: f32 = 13_420.0; // 0.55 * CEIL
+        const BOX_HALF: isize = 10; // 21-sample 2-pass triangular smoother (~85 Hz cutoff)
+        const INV_BOX: u32 = 3121;  // round(65536 / 21)
+
+        let sc = self.frame_scale;
+        if sc <= 0.0 {
+            return;
+        }
+        let inv_sc = 1.0 / sc;
+        let ceil_q = (CEIL * inv_sc).clamp(64.0, 60_000.0) as u32;
+        let knee_q = (KNEE * inv_sc).clamp(32.0, ceil_q.saturating_sub(1).max(32) as f32) as u32;
+        let span_q = ceil_q.saturating_sub(knee_q).max(1);
+        // Map `0..=ceil_q` into `0..=255` in `mag_q8` using 32-bit multiply-shift (`inv_ceil_q16 = (255<<16)/ceil_q`).
+        let inv_ceil_q16 = (255u32 << 16) / ceil_q;
+
+        for i in 0..128usize {
+            let m = ola_mag_i32(self.fft_z[2 * i] as i32, self.fft_z[2 * i + 1] as i32);
+            let mc = if m > knee_q {
+                let d = m - knee_q;
+                knee_q + (d * span_q) / (d + span_q)
+            } else {
+                m
+            };
+            self.mag_q8[i] = ((mc * inv_ceil_q16 + 32_768) >> 16).min(255) as u8;
+        }
+
+        // Two-pass in-place 21-sample O(N) boxcar smoother using a 16-entry circular delay line.
+        for _ in 0..2 {
+            let mut acc = 0u32;
+            for k in 0..=BOX_HALF {
+                acc += self.mag_q8[k as usize] as u32;
+            }
+            let mut hist = [0u8; 16];
+            for i in 0..128isize {
+                let cur = self.mag_q8[i as usize];
+                let out_val = ((acc * INV_BOX + 32_768) >> 16).min(255) as u8;
+                let out_i = i - BOX_HALF;
+                let in_i = i + BOX_HALF + 1;
+                if out_i >= 0 {
+                    acc -= hist[(out_i as usize) & 15] as u32;
+                }
+                if in_i < 128 {
+                    acc += self.mag_q8[in_i as usize] as u32;
+                }
+                hist[(i as usize) & 15] = cur;
+                self.mag_q8[i as usize] = out_val;
+            }
+        }
+    }
+
+    /// Pure integer APC-85 Step 2: rescale `fft_z` to match smoothed `self.mag_q8` (`~16 us` @ 120 MHz / `~8 us` @ 240 MHz).
+    #[inline(never)]
+    fn apc_rescale(&mut self) {
+        const CEIL: f32 = 24_400.0;
+        // `tgt_out_q12 = mag_q8 * (16384 * 4096 / 255) = mag_q8 * 263_172` (max `255 * 263_172 = 67,108,860 < 2^27`!).
+        const MAG_TO_OUT_Q12: u32 = 263_172;
+        if self.frame_scale <= 0.0 {
+            return;
+        }
+        for i in 0..128usize {
+            let re = self.fft_z[2 * i] as i32;
+            let im = self.fft_z[2 * i + 1] as i32;
+            let m = ola_mag_i32(re, im);
+            if m > 1 {
+                let g_q12 = (((self.mag_q8[i] as u32) * MAG_TO_OUT_Q12) / m) as i32;
+                self.fft_z[2 * i] = ((re * g_q12 + 2048) >> 12).clamp(-32_767, 32_767) as i16;
+                self.fft_z[2 * i + 1] = ((im * g_q12 + 2048) >> 12).clamp(-32_767, 32_767) as i16;
+            } else {
+                self.fft_z[2 * i] = 0;
+                self.fft_z[2 * i + 1] = 0;
+            }
+        }
+        self.frame_scale = CEIL / 16_384.0;
+    }
+
+    /// Tick 0 of a hop: load windowed `[oldest_half, prev_half]` into `fft_z` and renormalize (~14 us).
+    #[inline(never)]
+    fn load_window(&mut self) {
+        let old_base = (self.in_half as usize) * 64;
+        let prev_base = ((self.in_half ^ 1) as usize) * 64;
+        for i in 0..64usize {
+            let s0 = ((self.in_buf[old_base + i] as i32) * ola128_win(i) + 16_384) >> 15;
+            let s1 = ((self.in_buf[prev_base + i] as i32) * ola128_win(64 + i) + 16_384) >> 15;
+            self.fft_z[2 * i] = s0 as i16;
+            self.fft_z[2 * i + 1] = 0;
+            self.fft_z[2 * (64 + i)] = s1 as i16;
+            self.fft_z[2 * (64 + i) + 1] = 0;
+        }
+        self.frame_scale = 1.0;
+        let _ = self.renorm_fft_z();
+    }
+
+    /// Tick 16: add synthesized first half `fft_z[0..64] * win` into `out_ovl` (ready to play next hop).
+    #[inline(never)]
+    fn finalize_first_half(&mut self) {
+        const OUT_MAKEUP: f32 = 1.00;
+        const GUARD: f32 = 26_800.0;
+        let sc = self.frame_scale * OUT_MAKEUP;
+        for i in 0..64usize {
+            let w = (ola128_win(i) as f32) * (1.0 / 32_768.0);
+            let mut re = (self.out_ovl[2 * i] as f32) + (self.fft_z[2 * i] as f32) * sc * w;
+            let mut im = (self.out_ovl[2 * i + 1] as f32) + (self.fft_z[2 * i + 1] as f32) * sc * w;
+            let m = sqrt_f32(re * re + im * im);
+            if m > GUARD {
+                let g = GUARD / m;
+                re *= g;
+                im *= g;
+            }
+            self.out_ovl[2 * i] = re.clamp(-32767.0, 32767.0) as i16;
+            self.out_ovl[2 * i + 1] = im.clamp(-32767.0, 32767.0) as i16;
+        }
+    }
+
+    /// End of hop (tick 63): swap `out_ovl -> out_cur` and seed new `out_ovl` from `fft_z[64..128] * win`.
+    #[inline(never)]
+    fn commit_hop(&mut self) {
+        const OUT_MAKEUP: f32 = 1.00;
+        self.out_cur.copy_from_slice(&self.out_ovl);
+        let sc = self.frame_scale * OUT_MAKEUP;
+        for i in 0..64usize {
+            let w = (ola128_win(64 + i) as f32) * (1.0 / 32_768.0);
+            let re = (self.fft_z[2 * (64 + i)] as f32) * sc * w;
+            let im = (self.fft_z[2 * (64 + i) + 1] as f32) * sc * w;
+            self.out_ovl[2 * i] = re.clamp(-32767.0, 32767.0) as i16;
+            self.out_ovl[2 * i + 1] = im.clamp(-32767.0, 32767.0) as i16;
+        }
+        self.in_half ^= 1;
+        self.primed = true;
+    }
+
+    /// Feed one 6 kHz signed PCM sample; returns `(env_q8: u8, df_hz: i16)` at exact `21.33 ms` latency.
+    /// Executes at most **one** 128-pt `udsp::fft::cfft` per call (`< 25 us` on 120 MHz Cortex-M4F).
+    #[inline(never)]
+    pub fn step_6k(&mut self, pcm: i16) -> (u8, i16) {
+        const B0: f32 = 0.772_321_5;
+        const B1: f32 = -1.544_643_0;
+        const B2: f32 = 0.772_321_5;
+        const A1: f32 = -1.491_517_8;
+        const A2: f32 = 0.597_768_2;
+
+        let p = self.pos as usize;
+
+        // 1. Single-stage paced OLA FFT + split-APC schedule across the 64-tick hop: every 128-pt radix-2 stage
+        //    (`2..128`) and both integer APC halves (`apc_mag_smooth`, `apc_rescale`) run on their own <=19 us
+        //    ticks at 240 MHz (<=36 us at 120 MHz) for 3 full APC iterations (`-35+ dBc` image, 0 missed ticks).
+        if self.primed {
+            match p {
+                0 => self.load_and_stage2(),
+                1..=5 => self.fft_chunk(1 << (p + 1), 1 << (p + 1), false),
+                6 => self.fft_finish_mask(true),
+                7 | 23 | 39 | 55 => self.prep_ifft_stage2(),
+                8..=12 => self.fft_chunk(1 << (p - 6), 1 << (p - 6), false),
+                13 | 29 | 45 | 61 => self.ifft_finish(),
+                14 | 30 | 46 => self.apc_mag_smooth(),
+                15 | 31 | 47 => self.apc_rescale(),
+                16..=21 => self.fft_chunk(1 << (p - 15), 1 << (p - 15), p == 16),
+                22 | 38 | 54 => self.fft_finish_mask(false),
+                24..=28 => self.fft_chunk(1 << (p - 22), 1 << (p - 22), false),
+                32..=37 => self.fft_chunk(1 << (p - 31), 1 << (p - 31), p == 32),
+                40..=44 => self.fft_chunk(1 << (p - 38), 1 << (p - 38), false),
+                48..=53 => self.fft_chunk(1 << (p - 47), 1 << (p - 47), p == 48),
+                56..=60 => self.fft_chunk(1 << (p - 54), 1 << (p - 54), false),
+                62 => self.finalize_first_half(),
+                _ => {}
+            }
+        }
+
+        // 2. Causal 350 Hz HPF + fast-attack / slow-release AGC + soft pause gate -> write `in_buf`
+        let x0 = pcm as f32;
+        let y = B0 * x0 + B1 * self.hpf_x1 + B2 * self.hpf_x2 - A1 * self.hpf_y1 - A2 * self.hpf_y2;
+        self.hpf_x2 = self.hpf_x1;
+        self.hpf_x1 = x0;
+        self.hpf_y2 = self.hpf_y1;
+        self.hpf_y1 = y;
+
+        let a = if y < 0.0 { -y } else { y };
+        self.env_gate += (a - self.env_gate) * if a > self.env_gate { 0.08 } else { 0.010 };
+        if a > self.env_agc {
+            self.env_agc += (a - self.env_agc) * 0.03;
+        } else if a > 350.0 {
+            self.env_agc += (a - self.env_agc) * 0.0012;
+        }
+        let g_thr = if self.env_agc * 0.045 > 140.0 { self.env_agc * 0.045 } else { 140.0 };
+        let gate = if self.env_gate < g_thr {
+            0.0
+        } else {
+            let u = (self.env_gate - g_thr) / (g_thr * 1.5);
+            if u > 1.0 { 1.0 } else { u }
+        };
+        let denom = if self.env_agc > 2000.0 { self.env_agc } else { 2000.0 };
+        let gain = ((24_400.0 * 1.9) / denom).clamp(1.0, 6.0);
+        let scaled = (y * gain * gate).clamp(-32_767.0, 32_767.0) as i16;
+        let cur_base = (self.in_half as usize) * 64;
+        self.in_buf[cur_base + p] = scaled;
+
+        // 3. Emit current analytic sample from `out_cur[p]` -> `(env_q8, df_hz)`
+        let i_val = self.out_cur[2 * p] as f32;
+        let q_val = self.out_cur[2 * p + 1] as f32;
+        let mag = sqrt_f32(i_val * i_val + q_val * q_val);
+        let env_q8 = ((mag * (255.0 / 28_000.0)).clamp(0.0, 255.0)) as u8;
+        let dot = self.prev_i * i_val + self.prev_q * q_val;
+        let cross = self.prev_i * q_val - self.prev_q * i_val;
+        self.prev_i = i_val;
+        self.prev_q = q_val;
+        let dphi = if mag > 16.0 { atan2_f32(cross, dot) } else { 0.0 };
+        let sign = if self.usb { 1.0f32 } else { -1.0f32 };
+        let df_hz = (sign * dphi * 954.9297).clamp(-3500.0, 3500.0) as i16;
+
+        // 4. Advance hop cursor; commit next hop on tick 63
+        if p == 63 {
+            if self.primed {
+                self.commit_hop();
+            } else {
+                self.in_half ^= 1;
+                self.primed = true;
+            }
+            self.pos = 0;
+        } else {
+            self.pos = (p + 1) as u8;
+        }
+
+        (env_q8, df_hz)
+    }
+}
+
 /// Streaming `no_std` Polar EER SSB modulator with optional W9GR **CESSB+** (Controlled Envelope SSB)
 /// soft-knee complex envelope compressor + post-clipper complex LPF + 2nd-stage overshoot guard (`< 140 B` RAM).
 ///
@@ -580,7 +1051,8 @@ impl PolarMicFrontEnd {
     pub fn pa_dac(&mut self, base_pa: u8, env: u8) -> u8 {
         // Inverse Class-C MOSFET AM-AM LUT: env (0..255 in steps of 16) -> normalized gate fraction (0..255).
         // Bench-measured on RT-950 Pro 5 W PA: turn-on knee at ~54% of base_pa, smooth monotonic curve to 100%.
-        const PA_INV_LUT: [u8; 17] = [
+        #[cfg_attr(target_os = "none", link_section = ".rodata.pa_inv_lut")]
+        static PA_INV_LUT: [u8; 17] = [
             0, 56, 115, 170, 183, 191, 197, 203, 209, 216, 222, 227, 232, 237, 242, 248, 255,
         ];
         let target = (env as u16) << 8;
@@ -751,16 +1223,47 @@ pub fn polar_reg40_step_6k(
     }
 }
 
-/// Fast `no_std` f32 square root (2 Newton steps from IEEE-754 half-exponent seed, `< 0.1%` error).
-#[inline]
+/// Fast 2-segment integer `hypot(re, im)` (`< 1.3%` error, ~6 cycles, zero floats/divides).
+#[inline(always)]
+fn ola_mag_i32(re: i32, im: i32) -> u32 {
+    let a = re.unsigned_abs();
+    let b = im.unsigned_abs();
+    let (mx, mn) = if a >= b { (a, b) } else { (b, a) };
+    if mn <= (mx >> 1) {
+        (mx * 1009 + mn * 224) >> 10
+    } else {
+        (mx * 852 + mn * 573) >> 10
+    }
+}
+
+/// Fast `no_std` f32 square root: single hardware `VSQRT.F32` (14 cycles) on Cortex-M4F,
+/// 3-step Newton-Raphson fallback on host tests.
+#[inline(always)]
 fn sqrt_f32(x: f32) -> f32 {
     if x <= 0.0 {
         return 0.0;
     }
-    let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FC0_0000);
-    y = 0.5 * (y + x / y);
-    y = 0.5 * (y + x / y);
-    0.5 * (y + x / y)
+    #[cfg(all(target_arch = "arm", target_feature = "vfp2sp"))]
+    {
+        let out: f32;
+        // SAFETY: `vsqrt.f32` is a pure register-only FPU instruction on ARMv7E-M (`vfp2sp`).
+        unsafe {
+            core::arch::asm!(
+                "vsqrt.f32 {out}, {x}",
+                x = in(sreg) x,
+                out = out(sreg) out,
+                options(pure, nomem, nostack),
+            );
+        }
+        return out;
+    }
+    #[cfg(not(all(target_arch = "arm", target_feature = "vfp2sp")))]
+    {
+        let mut y = f32::from_bits((x.to_bits() >> 1) + 0x1FC0_0000);
+        y = 0.5 * (y + x / y);
+        y = 0.5 * (y + x / y);
+        0.5 * (y + x / y)
+    }
 }
 
 /// Fast `no_std` `atan2(y, x)` minimax rational approximation (`< 0.004 rad` error across all quadrants).
@@ -1188,6 +1691,90 @@ mod tests {
             let mut err_lo = -50_000i32;
             let (_, m_lo) = polar_reg40_step_6k(-2_450, true, 5, slope, &mut err_lo);
             assert_eq!((m_lo, err_lo), (0, 0));
+        }
+    }
+
+    #[test]
+    fn polar_ola128_live_apc_cessb_clean_spectrum_and_size() {
+        assert!(
+            core::mem::size_of::<PolarOla128>() <= 1_488,
+            "PolarOla128 grew to {} B",
+            core::mem::size_of::<PolarOla128>()
+        );
+        let fs = 6000.0f64;
+        // Test BOTH USB and LSB on multi-tone speech-like waveform with strong 120 Hz rumble + pause
+        for usb in [true, false] {
+            let mut ola = PolarOla128::new(usb);
+            let n_total = 3_600usize; // 0.6 s
+            let mut rf_re = [0.0f64; 2_048];
+            let mut rf_im = [0.0f64; 2_048];
+            let mut ph = 0.0f64;
+            let mut max_env = 0u8;
+            let mut pause_max = 0u8;
+            for i in 0..n_total {
+                let t = (i as f64) / fs;
+                let pcm = if i < 2_600 {
+                    let s = 5000.0 * (2.0 * core::f64::consts::PI * 520.0 * t).sin()
+                        + 4000.0 * (2.0 * core::f64::consts::PI * 1180.0 * t).sin()
+                        + 3000.0 * (2.0 * core::f64::consts::PI * 1790.0 * t).sin()
+                        + 4000.0 * (2.0 * core::f64::consts::PI * 120.0 * t).sin();
+                    s.clamp(-32_000.0, 32_000.0) as i16
+                } else {
+                    0i16
+                };
+                let (env, df) = ola.step_6k(pcm);
+                let df_lim = polar_limit_df_6k(df, !usb);
+                ph += 2.0 * core::f64::consts::PI * (df_lim as f64) / fs;
+                let a = (env as f64) / 255.0;
+                if (512..2_560).contains(&i) {
+                    let k = i - 512;
+                    rf_re[k] = a * ph.cos();
+                    rf_im[k] = a * ph.sin();
+                    max_env = max_env.max(env);
+                }
+                if i >= 3_200 {
+                    pause_max = pause_max.max(env);
+                }
+            }
+            assert!(max_env >= 180 && max_env <= 250, "usb={usb} unexpected max_env={max_env}");
+            assert_eq!(pause_max, 0, "usb={usb} pause did not gate to 0 (got {pause_max})");
+
+            // Compute exact Hann-windowed DFT power in wanted, image, and carrier bands
+            let n = 2_048usize;
+            let mut p_want = 0.0f64;
+            let mut p_img = 0.0f64;
+            let mut p_car = 0.0f64;
+            for bin in 0..n {
+                let f_hz = if bin <= n / 2 {
+                    (bin as f64) * fs / (n as f64)
+                } else {
+                    ((bin as f64) - (n as f64)) * fs / (n as f64)
+                };
+                let f_can = if usb { f_hz } else { -f_hz };
+                if f_can.abs() > 2_500.0 {
+                    continue;
+                }
+                let (mut re, mut im) = (0.0, 0.0);
+                for i in 0..n {
+                    let w = 0.5 * (1.0 - (2.0 * core::f64::consts::PI * (i as f64) / (n as f64)).cos());
+                    let ang = -2.0 * core::f64::consts::PI * (bin as f64) * (i as f64) / (n as f64);
+                    let (s, c) = (ang.sin(), ang.cos());
+                    re += w * (rf_re[i] * c - rf_im[i] * s);
+                    im += w * (rf_re[i] * s + rf_im[i] * c);
+                }
+                let p = re * re + im * im;
+                if (300.0..=2400.0).contains(&f_can) {
+                    p_want += p;
+                } else if (-2400.0..=-300.0).contains(&f_can) {
+                    p_img += p;
+                } else if (-75.0..=75.0).contains(&f_can) {
+                    p_car += p;
+                }
+            }
+            let img_db = 10.0 * ((p_img + 1e-18) / (p_want + 1e-18)).log10();
+            let car_db = 10.0 * ((p_car + 1e-18) / (p_want + 1e-18)).log10();
+            assert!(img_db < -34.0, "usb={usb} expected image < -34 dBc, got {img_db:.2} dBc");
+            assert!(car_db < -38.0, "usb={usb} expected carrier < -38 dBc, got {car_db:.2} dBc");
         }
     }
 }

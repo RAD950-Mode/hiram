@@ -68,6 +68,7 @@ pub const fn pack_flags(
 }
 
 /// Quarter-wave sine table (65 entries, Q15: `sin(i * pi / 128) * 32767`).
+#[cfg_attr(target_os = "none", link_section = ".rodata.phased_sin")]
 static SIN_Q15: [i16; 65] = [
         0,   804,  1608,  2410,  3212,  4011,  4808,  5602,
      6393,  7179,  7962,  8739,  9512, 10278, 11039, 11793,

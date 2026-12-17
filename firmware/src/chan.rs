@@ -95,20 +95,44 @@ pub static RAD950_SOFT: Signal<M, ferrite_core::rad950::urad950::SoftCandidate> 
 /// A complete RAD950 receive slot, kept together so an external Cooperative RX host never joins a candidate to
 /// decoded frames from another UTC slot.
 pub static RAD950_COOP: Signal<M, ferrite_core::rad950::CoopRxReport> = Signal::new();
-/// RAD950 110-symbol tone burst staged by the UI task before sending `RadioCmd::Rad950Tx` (keeps `RadioCmd <= 8 B`).
-#[cfg(feature = "tx")]
-pub static RAD950_TX: Signal<M, [u8; ferrite_core::rad950::urad950::N_SYMBOLS]> = Signal::new();
 /// RAD950 transmit completion from the Radio task to the UI task (`0` = burst sent, non-zero = error/refusal code).
 #[cfg(feature = "tx")]
 pub static RAD950_TX_DONE: Signal<M, u8> = Signal::new();
-/// FT8 79-symbol tone sequence staged by the UI task before sending `RadioCmd::Ft8Tx`.
-#[cfg(feature = "tx")]
-pub static FT8_TX: Signal<M, [u8; ferrite_core::uft8::N_SYMBOLS]> = Signal::new();
 /// FT8 decoded frames from the DSP task (`DspCmd::Ft8Finish`) to the UI task.
 pub static FT8_RX: Channel<M, ferrite_core::uft8::Decoded, 8> = Channel::new();
-/// WSPR-2 162-symbol tone sequence staged by the UI task before sending `RadioCmd::WsprTx`.
+/// Shared staged digital-TX tone buffer (`kind`: `0`=empty, `1`=RAD950 110 syms, `2`=FT8 79 syms, `3`=WSPR 162 syms).
+/// Replaces three separate `Signal<[u8; N]>` statics, saving ~190 B RAM and eliminating all stack tone copies.
 #[cfg(feature = "tx")]
-pub static WSPR_TX: Signal<M, [u8; ferrite_core::uwspr::N_SYMBOLS]> = Signal::new();
+static DIG_TX_BUF: embassy_sync::blocking_mutex::Mutex<M, core::cell::RefCell<([u8; ferrite_core::uwspr::N_SYMBOLS], u8)>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(([0; ferrite_core::uwspr::N_SYMBOLS], 0)));
+
+#[cfg(feature = "tx")]
+pub fn dig_tx_stage(kind: u8, tones: &[u8]) {
+    DIG_TX_BUF.lock(|b| {
+        let mut g = b.borrow_mut();
+        let n = tones.len().min(g.0.len());
+        g.0[..n].copy_from_slice(&tones[..n]);
+        g.1 = kind;
+    });
+}
+
+#[cfg(feature = "tx")]
+pub fn dig_tx_ready(kind: u8) -> bool {
+    DIG_TX_BUF.lock(|b| b.borrow().1 == kind)
+}
+
+#[cfg(feature = "tx")]
+pub fn dig_tx_take_into(kind: u8, dst: &mut [u8; ferrite_core::uwspr::N_SYMBOLS]) -> bool {
+    DIG_TX_BUF.lock(|b| {
+        let mut g = b.borrow_mut();
+        if g.1 != kind {
+            return false;
+        }
+        dst.copy_from_slice(&g.0);
+        g.1 = 0;
+        true
+    })
+}
 /// WSPR-2 decoded spots from the DSP task (`DspCmd::WsprFinish`) to the UI task.
 pub static WSPR_RX: Channel<M, ferrite_core::uwspr::Decoded, 8> = Channel::new();
 /// Latest BK4829 -> Si4732 leakage self-calibration tone result (`DspCmd::ToneCalFinish`) from DSP to UI.

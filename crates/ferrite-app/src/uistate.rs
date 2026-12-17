@@ -1030,35 +1030,38 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
             }
         }
         Screen::Gps(g) if g.page == gps::Page::Position => {
-            let p = gps::position_shown(app, cx.store.data(), cx.dev);
-            if let Some(l) = d.ln() {
-                l.push(b"gps ");
-                q(l, p.status.as_bytes());
-                kq(l, "age", p.age.as_bytes());
-            }
-            if let Some((a, b, tiles)) = &p.fix {
-                if let Some(l) = d.ln() {
-                    l.push(b"pos ");
-                    q(l, a.as_bytes());
-                    l.push(b" ");
-                    q(l, b.as_bytes());
-                }
-                for (name, v) in gps::tile_names().zip(tiles) {
-                    row(d, 0, name, v.as_bytes(), false, false, false);
-                }
-                if let Some(l) = d.ln() {
-                    l.push(b"near ");
-                    match &p.near {
-                        Some((name, dist, deg)) => {
-                            q(l, name.as_bytes());
-                            l.push(b" ");
-                            q(l, dist.as_bytes());
-                            kn(l, "deg", *deg as u32);
-                        }
-                        None => l.push(b"\"\" \"None: # marks one here\""),
+            gps::visit_position_shown(app, cx.store.data(), cx.dev, &mut |kind, a, b, deg| match kind {
+                0 => {
+                    if let Some(l) = d.ln() {
+                        l.push(b"gps ");
+                        q(l, a);
+                        kq(l, "age", b);
                     }
                 }
-            }
+                1 => {
+                    if let Some(l) = d.ln() {
+                        l.push(b"pos ");
+                        q(l, a);
+                        l.push(b" ");
+                        q(l, b);
+                    }
+                }
+                2 => row(d, 0, a, b, false, false, false),
+                3 => {
+                    if let Some(l) = d.ln() {
+                        l.push(b"near ");
+                        q(l, a);
+                        l.push(b" ");
+                        q(l, b);
+                        kn(l, "deg", deg as u32);
+                    }
+                }
+                _ => {
+                    if let Some(l) = d.ln() {
+                        l.push(b"near \"\" \"None: # marks one here\"");
+                    }
+                }
+            });
         }
         // APRS-59.8: the Traffic page's rows on the page, as the screen says them, uncut:
         // `traffic "VE7GPL-1 > TEST" "\"6\"" "4 min"`, with ` sel` on the selected one

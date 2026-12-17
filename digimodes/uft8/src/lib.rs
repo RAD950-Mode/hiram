@@ -24,7 +24,7 @@ pub use chat_rx::{Bpsk31Receiver, FmHellReceiver, Ft4Receiver, Jt4Receiver, Rtty
 pub use js8_psk::{
     bpsk31_polar_step, encode_js8_message, encode_js8_tones, encode_varicode, js8_check_crc12,
     pack_js8_frame, polar_limit_df_6k, polar_reg40_step_6k, unpack_js8_frame, Js8Speed,
-    PolarMicFrontEnd, PolarSsbMod, JS8_FLAG_DATA, JS8_FLAG_FIRST, JS8_FLAG_LAST,
+    PolarMicFrontEnd, PolarOla128, PolarSsbMod, JS8_FLAG_DATA, JS8_FLAG_FIRST, JS8_FLAG_LAST,
 };
 pub use ldpc::{encode_tones, N_SYMBOLS};
 pub use msg::{pack_free_text, pack_standard, unpack, Ft8Msg};

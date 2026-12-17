@@ -17,6 +17,12 @@ use ferrite_radio::chip::{Ft8Saved, Rad950Saved};
 
 /// Latched when `AUX_POLAR_MIC` hits its `max_ms` schedule ceiling so `afsk_bk_halt_mode` records abort_reason=2.
 static VOICE_TX_TIMEOUT_HIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Radio-task-owned `21.33 ms` real-time short-lookahead `PolarOla128` (`i16` SIMD `udsp::fft::cfft`)
+/// for live microphone / live CESSB Polar EER SSB (`1,328 B` `.bss`, 0 B stack frame in `init_radio`).
+static mut POLAR_OLA: ferrite_core::uft8::PolarOla128 = ferrite_core::uft8::PolarOla128::new_zeroed();
+/// Active digital-TX tone buffer (RAD950 110 / FT8 79 / WSPR 162 symbols), accessed exclusively from the Radio task.
+/// Kept out of `RunMode` so `BkRun` stays ~44 B instead of ~208 B (saves ~164 B stack & 400 B/tick copies in `afsk_bk_edge`).
+static mut LIVE_TONES: [u8; ferrite_core::uwspr::N_SYMBOLS] = [0; ferrite_core::uwspr::N_SYMBOLS];
 
 /// TMR5's priority: the time driver's (4), above every executor.
 const PRIO: u8 = 4;
@@ -132,18 +138,15 @@ enum RunMode {
         saved: Rad950Saved,
     },
     Rad950Live {
-        tones: [u8; ferrite_core::rad950::urad950::N_SYMBOLS],
         last_step: u32,
         saved: Rad950Saved,
     },
     Ft8Live {
-        tones: [u8; ferrite_core::uft8::N_SYMBOLS],
         m0: u8,
         last_m: u8,
         saved: Ft8Saved,
     },
     WsprLive {
-        tones: [u8; ferrite_core::uwspr::N_SYMBOLS],
         m0: u8,
         last_m: u8,
         saved: Ft8Saved,
@@ -161,6 +164,8 @@ enum RunMode {
         pause_ticks: u8,
         /// BK4829 internal TX driver mute state for `AUX_POLAR_MIC`: 0=live, 1=REG_36 muted, 2=REG_36+REG_30 muted.
         drv_state: u8,
+        /// When true (`cessb` enabled on `AUX_POLAR_MIC`), route 6 kHz PCM through `PolarOla128` (`21.3 ms`).
+        use_ola: bool,
         len: u16,
         param: u16,
         saved: Ft8Saved,
@@ -190,37 +195,38 @@ impl Radio {
         self.tx.bk = Some(BkRun { chip, sent: 0, missed: 0, writes: 1, mode });
     }
 
-    /// Start a live 110-symbol RAD950 burst on chip `n` via direct BK4829 PLL stepping (`REG_38/39` + `REG_30`
-    /// VCO toggle), timed by TMR5 at 80 ms/symbol (`64 * 1.25 ms`).
-    pub(super) fn rad950_live_start(&mut self, n: u8, tones: [u8; ferrite_core::rad950::urad950::N_SYMBOLS]) {
+    /// Copy staged digital-TX tones (`kind`: 1=RAD950, 2=FT8, 3=WSPR) directly into `LIVE_TONES` (zero stack copy).
+    #[inline(never)]
+    pub(super) fn dig_live_take_from_chan(&mut self, kind: u8) -> Option<u8> {
+        // SAFETY: `LIVE_TONES` is accessed exclusively from the Radio task.
+        let buf = unsafe { &mut *core::ptr::addr_of_mut!(LIVE_TONES) };
+        if crate::chan::dig_tx_take_into(kind, buf) {
+            Some(buf[0])
+        } else {
+            None
+        }
+    }
+
+    /// Start a live 110-symbol RAD950 burst on chip `n` using tones already loaded into `LIVE_TONES`.
+    #[inline(never)]
+    pub(super) fn rad950_live_start_loaded(&mut self, n: u8) {
         let narrow = self.tx.narrow;
         let saved = radio_chip::rad950_bk_prime(&mut self.chip(n), 0, 0, narrow);
-        self.bk_sched_start(n, crate::hal::edge::TICK_HZ / RAD950_STEP_HZ, RunMode::Rad950Live { tones, last_step: 0, saved });
+        self.bk_sched_start(n, crate::hal::edge::TICK_HZ / RAD950_STEP_HZ, RunMode::Rad950Live { last_step: 0, saved });
         log(b"rad950 tx start", 0);
     }
 
-    /// Start a live 79-symbol FT8 8-GFSK burst on chip `n` via all-ones CDCSS + `REG_40` deviation
-    /// updated every exact `2.000 ms` (`FT8_STEP_HZ = 500`) by TMR5.
-    pub(super) fn ft8_live_start(
-        &mut self,
-        n: u8,
-        tones: [u8; ferrite_core::uft8::N_SYMBOLS],
-        m0: u8,
-        saved: Ft8Saved,
-    ) {
-        self.bk_sched_start(n, crate::hal::edge::TICK_HZ / FT8_STEP_HZ, RunMode::Ft8Live { tones, m0, last_m: m0, saved });
+    /// Start a live 79-symbol FT8 8-GFSK burst on chip `n` using tones already loaded into `LIVE_TONES`.
+    #[inline(never)]
+    pub(super) fn ft8_live_start_loaded(&mut self, n: u8, m0: u8, saved: Ft8Saved) {
+        self.bk_sched_start(n, crate::hal::edge::TICK_HZ / FT8_STEP_HZ, RunMode::Ft8Live { m0, last_m: m0, saved });
         log(b"ft8 tx start", 0);
     }
 
-    /// Start live WSPR-2 4-FSK transmit on chip `n` (`162` symbols × `8192/12000 s` = `110.592 s`).
-    pub(super) fn wspr_live_start(
-        &mut self,
-        n: u8,
-        tones: [u8; ferrite_core::uwspr::N_SYMBOLS],
-        m0: u8,
-        saved: Ft8Saved,
-    ) {
-        self.bk_sched_start(n, WSPR_STEP_TICKS, RunMode::WsprLive { tones, m0, last_m: m0, saved });
+    /// Start live WSPR-2 4-FSK transmit on chip `n` using tones already loaded into `LIVE_TONES`.
+    #[inline(never)]
+    pub(super) fn wspr_live_start_loaded(&mut self, n: u8, m0: u8, saved: Ft8Saved) {
+        self.bk_sched_start(n, WSPR_STEP_TICKS, RunMode::WsprLive { m0, last_m: m0, saved });
         log(b"wspr tx start", 0);
     }
 
@@ -256,6 +262,7 @@ impl Radio {
             AUX_HSCW => (if (param & 0x8000) != 0 { 3_600 } else { 7_200 }, 2), // 3 ms (2000 lpm) or 6 ms (1000 lpm) dits
             _ => (2_400, 2),
         };
+        let mut use_ola = false;
         if mode == AUX_POLAR_SSB {
             let prof = crate::chan::AUX_DIG_BUF.lock(|b| b.borrow().data[0]);
             self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new(prof != 2);
@@ -267,7 +274,13 @@ impl Radio {
             if usb_voice && ferrite_app::link::voice_tx_is_closing() {
                 return false;
             }
-            self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new_cessb(!lsb, cessb);
+            use_ola = cessb;
+            if use_ola {
+                // SAFETY: `POLAR_OLA` is accessed exclusively from the Radio task (`aux_dig_live_start` / `afsk_bk_edge`).
+                unsafe { (*core::ptr::addr_of_mut!(POLAR_OLA)).reset(!lsb) };
+            } else {
+                self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new_cessb(!lsb, false);
+            }
             self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(gain, gate);
             self.tx.polar_err_1e4 = 0;
             VOICE_TX_TIMEOUT_HIT.store(false, Relaxed);
@@ -304,6 +317,7 @@ impl Radio {
                 reg36,
                 pause_ticks: 0,
                 drv_state,
+                use_ola,
                 len,
                 param,
                 saved,
@@ -362,6 +376,7 @@ impl Radio {
 
     /// The Radio task woken by [`EDGE`]: step `REG_71` (`afsk-bk`) or `REG_38/39` (`rad950*`).
     /// Returns `true` when a live RAD950 burst has completed all 110 symbols and is ready to unkey.
+    #[inline(never)]
     pub(super) fn afsk_bk_edge(&mut self) -> bool {
         let Some(mut run) = self.tx.bk else { return false };
         let n = CHANGES.load(Relaxed);
@@ -408,11 +423,12 @@ impl Radio {
                         }
                     }
                 }
-                RunMode::Rad950Live { tones, last_step, saved } => {
+                RunMode::Rad950Live { last_step, saved } => {
                     if n >= RAD950_LIVE_LEAD_STEPS {
                         let sym = ((n - RAD950_LIVE_LEAD_STEPS) / 64) as usize;
-                        if sym < tones.len() {
-                            let tone = tones[sym] as u32;
+                        if sym < ferrite_core::rad950::urad950::N_SYMBOLS {
+                            // SAFETY: `LIVE_TONES` is written only by `*_live_start` and read only here on the Radio task.
+                            let tone = unsafe { (*core::ptr::addr_of!(LIVE_TONES))[sym] } as u32;
                             let idx = tone + 1;
                             if idx != *last_step {
                                 *last_step = idx;
@@ -426,9 +442,13 @@ impl Radio {
                         }
                     }
                 }
-                RunMode::Ft8Live { tones, m0, last_m, .. } => {
+                RunMode::Ft8Live { m0, last_m, .. } => {
                     let step = n.saturating_sub(1);
                     if step < FT8_TOTAL_STEPS {
+                        // SAFETY: `LIVE_TONES[..N_SYMBOLS]` is initialized by `ft8_live_start` on the Radio task.
+                        let tones: &[u8; ferrite_core::uft8::N_SYMBOLS] = unsafe {
+                            &*((*core::ptr::addr_of!(LIVE_TONES)).as_ptr() as *const [u8; ferrite_core::uft8::N_SYMBOLS])
+                        };
                         let tone_q16 = ferrite_core::uft8::gfsk_tone_q16(tones, step as usize) as u64;
                         let dm = ((tone_q16 * ft8_step_q8() + (1 << 23)) >> 24) as u32;
                         let m = (*m0 as u32 + dm).min(255) as u8;
@@ -441,11 +461,13 @@ impl Radio {
                         finished = true;
                     }
                 }
-                RunMode::WsprLive { tones, m0, last_m, .. } => {
+                RunMode::WsprLive { m0, last_m, .. } => {
                     let step = n.saturating_sub(1);
                     if step < WSPR_TOTAL_STEPS {
                         let sym = (step / WSPR_SUBSTEPS) as usize;
-                        let dm = ((tones[sym] as u32) * wspr_step_q8() + 128) >> 8;
+                        // SAFETY: `LIVE_TONES` is initialized by `wspr_live_start` on the Radio task.
+                        let sym_tone = unsafe { (*core::ptr::addr_of!(LIVE_TONES))[sym] } as u32;
+                        let dm = (sym_tone * wspr_step_q8() + 128) >> 8;
                         // Linear PA crystal thermal drift pre-compensation over the 110.592 s (1.8432 min) burst.
                         let drift_mhpm = crate::chan::WSPR_DRIFT_MHPM.load(Relaxed) as i64;
                         let drift_m = if drift_mhpm != 0 {
@@ -477,6 +499,7 @@ impl Radio {
                     reg36,
                     pause_ticks,
                     drv_state,
+                    use_ola,
                     len,
                     param,
                     ..
@@ -633,7 +656,12 @@ impl Radio {
                                     let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2);
                                     self.tx.polar_mic.sample_pcm(raw)
                                 };
-                                let (env, df_hz) = self.tx.polar_ssb.step_6k(pcm);
+                                let (env, df_hz) = if *use_ola {
+                                    // SAFETY: single-threaded Radio task access only.
+                                    unsafe { (*core::ptr::addr_of_mut!(POLAR_OLA)).step_6k(pcm) }
+                                } else {
+                                    self.tx.polar_ssb.step_6k(pcm)
+                                };
                                 let lsb = read_byte(0) != 0;
                                 // Circular 6 kHz phase-rate limiting + 1st-order sigma-delta `REG_40` (`exp = 7`):
                                 // wraps extreme excursions onto the nearest achievable point on the 6 kHz circle

@@ -1783,8 +1783,15 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         }
         crate::hal::clock::AUDIO_RAISES.store(!fixed && lpm_wait.is_none(), Relaxed);
         let target = ferrite_core::clocktree::clock_target(fixed, lpm_wait, why, clock_high_at, now, audio);
-        // PWR-26.8: satellite passes predicted at the top clock
-        let top = ferrite_core::clocktree::top_wanted(fixed, lpm_wait, why, audio);
+        // PWR-26.8: satellite passes & real-time Polar EER OLA-128 SSB (RTSSB / USB voice TX) run at 240 MHz
+        // (APBs at /4 so every timer, UART, ADC, and DAC runs identically to 120 MHz while giving 2x DSP margin).
+        let polar_voice_top = app.rtssb_open()
+            || ferrite_app::link::voice_tx_armed_idle()
+            || ferrite_app::link::voice_tx_is_pending_start()
+            || ferrite_app::link::voice_tx_consuming()
+            || crate::chan::VOICE_TX_STREAMING.load(Relaxed);
+        let top = ferrite_core::clocktree::top_wanted(fixed, lpm_wait, why, audio)
+            || (!fixed && lpm_wait.is_none() && !audio && polar_voice_top);
         if let Some(low) = target {
             use crate::hal::clock::{LOW, NORMAL, TOP};
             let switched = crate::hal::clock::set_tree(if low { LOW } else if top { TOP } else { NORMAL });
@@ -2942,7 +2949,7 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     if let Some((rf_freq, power, hold_path, tones)) = app.rad950_take_tx_tones() {
         let region = app.settings().region;
         let extend = app.settings().extend_tx;
-        crate::chan::RAD950_TX.signal(tones);
+        crate::chan::dig_tx_stage(1, &tones);
         let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: rf_freq, region, extend, confirmed: false });
         let _ = crate::chan::RADIO.try_send(RadioCmd::Rad950Tx { freq: rf_freq, power, hold_path });
     }
@@ -2950,7 +2957,7 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     if let Some((pll_freq, power, m0, tones)) = app.rad950_take_ft8_tx() {
         let region = app.settings().region;
         let extend = app.settings().extend_tx;
-        crate::chan::FT8_TX.signal(tones);
+        crate::chan::dig_tx_stage(2, &tones);
         let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: pll_freq, region, extend, confirmed: false });
         let _ = crate::chan::RADIO.try_send(RadioCmd::Ft8Tx { freq: pll_freq, power, m0 });
     }
@@ -2958,7 +2965,7 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     if let Some((pll_freq, power, m0, tones)) = app.rad950_take_wspr_tx() {
         let region = app.settings().region;
         let extend = app.settings().extend_tx;
-        crate::chan::WSPR_TX.signal(tones);
+        crate::chan::dig_tx_stage(3, &tones);
         let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: pll_freq, region, extend, confirmed: false });
         let _ = crate::chan::RADIO.try_send(RadioCmd::WsprTx { freq: pll_freq, power, m0 });
     }

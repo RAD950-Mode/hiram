@@ -375,11 +375,7 @@ impl Radio {
     /// Unified BK4829 digital burst transmitter (`kind`: `0` = RAD950, `1` = FT8, `2` = WSPR-2).
     /// Defers taking the 79..162 B tone array until after all `.await` points so the async future & stack stay tiny!
     async fn digital_tx(&mut self, freq: Freq10, power: u8, m0: u8, hold_path: bool, kind: u8) {
-        let ready = match kind {
-            0 => crate::chan::RAD950_TX.signaled(),
-            1 => crate::chan::FT8_TX.signaled(),
-            _ => crate::chan::WSPR_TX.signaled(),
-        };
+        let ready = crate::chan::dig_tx_ready(kind + 1);
         if !ready {
             signal_tx_done(1);
             return;
@@ -440,29 +436,27 @@ impl Radio {
             r.tx_active = true;
             r.path_held_bk = hold_path;
         }
+        self.digital_tx_start_tones(n, kind, m0);
+        self.rad950_poll();
+    }
+
+    #[inline(never)]
+    fn digital_tx_start_tones(&mut self, n: u8, kind: u8, m0: u8) {
         let narrow = self.tx.narrow;
+        let Some(t0) = self.dig_live_take_from_chan(kind + 1) else { return };
         match kind {
-            0 => {
-                if let Some(tones) = crate::chan::RAD950_TX.try_take() {
-                    self.rad950_live_start(n, tones);
-                }
-            }
+            0 => self.rad950_live_start_loaded(n),
             1 => {
-                if let Some(tones) = crate::chan::FT8_TX.try_take() {
-                    let init_m = (m0 as u32 + ((tones[0] as u64 * afskbk::ft8_step_q8()) >> 8) as u32).min(255) as u8;
-                    let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), init_m, narrow);
-                    self.ft8_live_start(n, tones, m0, saved);
-                }
+                let init_m = (m0 as u32 + ((t0 as u64 * afskbk::ft8_step_q8()) >> 8) as u32).min(255) as u8;
+                let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), init_m, narrow);
+                self.ft8_live_start_loaded(n, m0, saved);
             }
             _ => {
-                if let Some(tones) = crate::chan::WSPR_TX.try_take() {
-                    let init_m = (m0 as u32 + (((tones[0] as u32) * afskbk::wspr_step_q8() + 128) >> 8)).min(255) as u8;
-                    let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), init_m, narrow);
-                    self.wspr_live_start(n, tones, m0, saved);
-                }
+                let init_m = (m0 as u32 + (((t0 as u32) * afskbk::wspr_step_q8() + 128) >> 8)).min(255) as u8;
+                let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), init_m, narrow);
+                self.wspr_live_start_loaded(n, m0, saved);
             }
         }
-        self.rad950_poll();
     }
 
     #[inline(never)]

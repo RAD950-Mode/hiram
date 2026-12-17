@@ -206,6 +206,8 @@ impl RawOut {
     }
 
     /// A chunk of decoder samples in; the blocks made queued, and as many as fit sent.
+    /// Kept out-of-line so its `MAX_WIRE` frame buffer never overlaps `process_half -> feed`'s stack.
+    #[inline(never)]
     fn chunk(&mut self, x: &[i16]) {
         let (q, head, n) = (&mut self.q, &mut self.head, &mut self.n);
         for &s in x {
@@ -335,6 +337,43 @@ pub static SQ_LAG_MS: AtomicU32 = AtomicU32::new(0);
 pub static TICK_PERIOD_MS: AtomicU32 = AtomicU32::new(0);
 pub static FIRST_DATA_MS: AtomicU32 = AtomicU32::new(0);
 
+/// Run the PC listening stream (AGC + RX DSP + packer) in its own stack frame, processing `CHUNK`-sized slices
+/// so `process_half` never holds a duplicate `BLOCK_OUT` copy alongside `feed()`'s decoder stack.
+#[inline(never)]
+fn stream_listen(
+    samples: &[i16],
+    pack: &mut ferrite_core::rxaudio::Packer,
+    sender: &mut AudioOut,
+    agc: &mut ferrite_core::rxlevel::Agc,
+    rx_dsp_mode: u8,
+    cw_pitch: u16,
+) {
+    // LINK-13.8: scaled for the PC only, held while nothing is heard
+    let open = ferrite_core::rxaudio::unpack_source(crate::chan::AUDIO_SRC.load(Relaxed)).1 & ferrite_core::rxaudio::SQ_OPEN != 0;
+    // SAFETY: accessed solely from the single-threaded `dsp::task` executor.
+    let dsp = unsafe { &mut *core::ptr::addr_of_mut!(RX_DSP) };
+    let mut made = false;
+    let mut buf = [0i16; ferrite_core::rxlevel::CHUNK];
+    // the AGC's steps are per 2 ms chunk (its release rate), whatever the half
+    for src in samples.chunks(ferrite_core::rxlevel::CHUNK) {
+        let len = src.len();
+        buf[..len].copy_from_slice(src);
+        agc.chunk(&mut buf[..len], open);
+        for &x in &buf[..len] {
+            pack.push_dsp(x, dsp, rx_dsp_mode, cw_pitch, |b| {
+                AUDIO_MADE.fetch_add(1, Relaxed);
+                sender.block(b);
+                made = true;
+            });
+        }
+    }
+    AUDIO_GAIN.store(agc.gain() as u32, Relaxed);
+    crate::chan::RX_NOTCH_HZ.store(dsp.notch_hz(), Relaxed);
+    if !made {
+        sender.drain(false); // decision 331: blocks left waiting go as soon as there's room
+    }
+}
+
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn process_half(
@@ -394,28 +433,7 @@ fn process_half(
             crate::chan::RX_NOTCH_HZ.store(0, Relaxed);
         }
         Stream::Listen { pack, sender, agc } => {
-            // LINK-13.8: scaled for the PC only, held while nothing is heard
-            let open = ferrite_core::rxaudio::unpack_source(crate::chan::AUDIO_SRC.load(Relaxed)).1 & ferrite_core::rxaudio::SQ_OPEN != 0;
-            let mut y = out;
-            // the AGC's steps are per 2 ms chunk (its release rate), whatever the half
-            for c in y[..n].chunks_mut(ferrite_core::rxlevel::CHUNK) {
-                agc.chunk(c, open);
-            }
-            AUDIO_GAIN.store(agc.gain() as u32, Relaxed);
-            // SAFETY: accessed solely from the single-threaded `dsp::task` executor.
-            let dsp = unsafe { &mut *core::ptr::addr_of_mut!(RX_DSP) };
-            let mut made = false;
-            for &x in &y[..n] {
-                pack.push_dsp(x, dsp, rx_dsp_mode, cw_pitch, |b| {
-                    AUDIO_MADE.fetch_add(1, Relaxed);
-                    sender.block(b);
-                    made = true;
-                });
-            }
-            crate::chan::RX_NOTCH_HZ.store(dsp.notch_hz(), Relaxed);
-            if !made {
-                sender.drain(false); // decision 331: blocks left waiting go as soon as there's room
-            }
+            stream_listen(&out[..n], pack, sender, agc, rx_dsp_mode, cw_pitch);
         }
         // LINK-13.9: 12-bit linear PCM (72 dB dynamic range, no µ-law companding or MCU AGC)
         Stream::Raw(r) => r.chunk(&out[..n]),

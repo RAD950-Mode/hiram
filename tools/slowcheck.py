@@ -37,6 +37,9 @@ SLOW_CALLS = {
     "Radio>::tx_release": "chip owner table: transmit lets go, once per unkey (TX-49.2)",
     "WsprReceiver>::finish_slot_band": "WSPR-2 end-of-slot batch Fano decode: once per 2-minute window, never per sample",
     "Ft8Receiver>::finish_slot_with_ap": "FT8 end-of-slot batch LDPC decode: once per 15-second window, never per sample",
+    "MinuteReceiver<1236, 8700>>::finish_minute_with_stats": "RAD950 60s end-of-minute batch decode: once per 60-second window, never per sample",
+    "Ft4Receiver>::finish_slot": "FT4 end-of-slot batch LDPC decode: once per 7.5-second window, never per sample",
+    "Jt4Receiver>::finish": "JT4 end-of-slot batch decode: once per 60-second window, never per sample",
     "uft8::msg::pack_free_text": "scatter/JT4 end-of-slot decoded message packing: once per decoded frame, never per sample",
     "urtcw::morse::decode_pattern": "CW Morse character lookup: once per decoded character (~10 Hz), never per 24 kHz sample",
     "input::cw_keyer_tick": "CW iambic keyer state step: once per 1 ms input tick (~4 us), never per 24 kHz sample",
@@ -67,7 +70,7 @@ SLOW_TABLES = [
 # (the side PTT bit and its length) read as a .slow_rodata address once the txeq merge grew that part, a false slow
 # table; txtest's pulse-shape taps, a false pointer into .slow_text. Nov 25, 2026: the SSTV test card's glyph rows,
 # a false 2 KB slow table once ACARS's receiver moved the layout.
-NUMBER_TABLES = re.compile(r"^(udsp::trig::(SIN|COS)|ferrite_core::stuck::NAMES|ferrite_core::txtest::(RRC|GAUSS)|ferrite_core::sstv::GLYPHS)\b")
+NUMBER_TABLES = re.compile(r"^(udsp::trig::(SIN|COS)|ufx25::gf::(EXP|LOG)|ferrite_core::stuck::NAMES|ferrite_core::txtest::(RRC|GAUSS)|ferrite_core::sstv::GLYPHS)\b")
 
 # The tasks run by the interrupt executors (main.rs).
 IRQ_TASKS = re.compile(r"TaskStorage.*7ferrite5tasks(5radio|3dsp|5input)11___task_task.*4poll")

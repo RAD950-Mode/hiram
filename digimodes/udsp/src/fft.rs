@@ -11,23 +11,38 @@ use crate::trig::cos_sin;
 /// On an ARMv7E-M target this is [`cfft_packed`] (the M4's dual 16-bit multiplies), elsewhere [`cfft_plain`]; the
 /// two give bit-identical results.
 pub fn cfft(z: &mut [i16], m: usize) -> u32 {
+    cfft_stages(z, m, 2, m, true)
+}
+
+/// Run a contiguous subset of radix-2 stages `start_len..=end_len` (each a power of two in `2..=m`) of an in-place
+/// `m`-point complex FFT, optionally performing the bit-reversed reorder first. Splitting `2..=16` (`do_reorder=true`)
+/// and `32..=128` (`do_reorder=false`) across two real-time ticks produces bit-identical output to [`cfft`] while
+/// cutting worst-case per-tick latency in half.
+pub fn cfft_stages(z: &mut [i16], m: usize, start_len: usize, end_len: usize, do_reorder: bool) -> u32 {
     #[cfg(any(udsp_dsp, feature = "packed"))]
     {
-        cfft_packed(z, m)
+        cfft_packed_stages(z, m, start_len, end_len, do_reorder)
     }
     #[cfg(not(any(udsp_dsp, feature = "packed")))]
     {
-        cfft_plain(z, m)
+        cfft_plain_stages(z, m, start_len, end_len, do_reorder)
     }
 }
 
-/// Bit-reversed reordering, shared by both kernels.
+/// Bit-reversed reordering, shared by both kernels. Uses inline element swaps so LLVM never emits out-of-line
+/// `core::slice::swap` calls in the 6 kHz Polar OLA hot path.
+#[inline(always)]
 fn reorder(z: &mut [i16], m: usize) {
     let mut j = 0;
     for i in 0..m {
         if i < j {
-            z.swap(2 * i, 2 * j);
-            z.swap(2 * i + 1, 2 * j + 1);
+            let a = 2 * i;
+            let b = 2 * j;
+            let (ar, ai) = (z[a], z[a + 1]);
+            z[a] = z[b];
+            z[a + 1] = z[b + 1];
+            z[b] = ar;
+            z[b + 1] = ai;
         }
         let mut bit = m >> 1;
         while bit > 0 && j & bit != 0 {
@@ -68,10 +83,17 @@ fn stage_shift_packed(z: &[i16], m: usize) -> u32 {
 /// The reference kernel: one butterfly at a time, each twiddle looked up where it's used.
 #[doc(hidden)]
 pub fn cfft_plain(z: &mut [i16], m: usize) -> u32 {
-    reorder(z, m);
+    cfft_plain_stages(z, m, 2, m, true)
+}
+
+fn cfft_plain_stages(z: &mut [i16], m: usize, start_len: usize, end_len: usize, do_reorder: bool) -> u32 {
+    if do_reorder {
+        reorder(z, m);
+    }
     let mut shift = 0;
-    let mut len = 2;
-    while len <= m {
+    let mut len = start_len;
+    let limit = end_len.min(m);
+    while len <= limit {
         // A butterfly adds a rotated value to another: a part can grow by 1 + sqrt 2. Halve the whole block first
         // if anything is past 2^15 / (1 + sqrt 2).
         let s = stage_shift(&z[..2 * m]);
@@ -109,11 +131,18 @@ pub fn cfft_plain(z: &mut [i16], m: usize) -> u32 {
 /// bits, since a rotated part can reach sqrt 2 x 2^15.
 #[doc(hidden)]
 pub fn cfft_packed(z: &mut [i16], m: usize) -> u32 {
+    cfft_packed_stages(z, m, 2, m, true)
+}
+
+fn cfft_packed_stages(z: &mut [i16], m: usize, start_len: usize, end_len: usize, do_reorder: bool) -> u32 {
     assert!(m.is_power_of_two() && m <= 4096 && z.len() >= 2 * m);
-    reorder(z, m);
+    if do_reorder {
+        reorder(z, m);
+    }
     let mut shift = 0;
-    let mut len = 2;
-    while len <= m {
+    let mut len = start_len;
+    let limit = end_len.min(m);
+    while len <= limit {
         let s = stage_shift_packed(z, m);
         shift += s;
         let half = len / 2;
