@@ -28,10 +28,11 @@ use ferrite_core::keys::Key;
 use ferrite_core::msg::{LiveAll, ModeLive, RadioCmd};
 use ferrite_core::txplan::{Refusal, Region};
 use ferrite_ui::assets::*;
+use ferrite_ui::fonts::*;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
-use ferrite_ui::widgets::{self as w, Row};
+use ferrite_ui::widgets::self as w;
 use ufmt::uwrite;
 
 /// Modes, as [`ferrite_core::msg::Param::Mode`] numbers, in the order * cycles them.
@@ -152,6 +153,7 @@ const BFO_STEP: i16 = 25;
 /// Each a key, then what it does, NUL-ended.
 const KEY_GRID: &str = "SIDE2\0Mode\0SIDE1\0Band\0* #\0Filter\x000-9\0Freq\0\
     hold 3\0Seek\0hold 4\0AGC\0hold 7\0Recent\0hold 9\0Save\0";
+
 /// HF-12: how long SIDE2's mode row shows.
 const PICK_MS: u32 = 1_500;
 
@@ -185,7 +187,7 @@ fn plan(name: &str) -> Option<(Freq10, Freq10)> {
 
 /// The band strip's span on the screen.
 const STRIP_X: i32 = 12;
-const STRIP_W: i32 = 216;
+const STRIP_W: i32 = W - 24;
 
 fn strip_x(f: Freq10, lo: Freq10, hi: Freq10) -> i32 {
     let f = f.clamp(lo, hi);
@@ -197,9 +199,9 @@ fn strip_x(f: Freq10, lo: Freq10, hi: Freq10) -> i32 {
 #[inline(never)]
 fn band_strip(lcd: &mut impl Panel, band: Option<usize>, marker: i32) {
     // down to the meter (y 158), so nothing of the mode row (HF-12) is left between them
-    ferrite_ui::canvas::banded(lcd, 0, 118, 240, 40, BG, |lcd| {
+    ferrite_ui::canvas::banded(lcd, 0, 118, W, 40, BG, |lcd| {
         let Some(b) = band else {
-            lcd.text4(12, 136, b"Between bands", &UI_12, DIM, BG);
+            lcd.text4(12, 136, b"Between bands", &BODY, DIM, BG);
             return;
         };
         let (lo, hi) = (BANDS[b].lo(), BANDS[b].hi());
@@ -220,11 +222,11 @@ fn band_strip(lcd: &mut impl Panel, band: Option<usize>, marker: i32) {
         };
         lcd.fill(marker - 1, 119, 3, 16, TEXT);
         let (l, r) = (crate::slot::mhz3(lo), crate::slot::mhz3(hi));
-        lcd.text4(12, 148, l.as_bytes(), &UI_12, DIM, BG);
-        let rw = text4_width(r.as_bytes(), &UI_12);
-        lcd.text4(228 - rw, 148, r.as_bytes(), &UI_12, DIM, BG);
-        let mw = text4_width(mid, &UI_12);
-        lcd.text4(120 - mw / 2, 148, mid, &UI_12, DIM, BG);
+        lcd.text4(12, 148, l.as_bytes(), &BODY, DIM, BG);
+        let rw = text4_width(r.as_bytes(), &BODY);
+        lcd.text4(W - 12 - rw, 148, r.as_bytes(), &BODY, DIM, BG);
+        let mw = text4_width(mid, &BODY);
+        lcd.text4(W / 2 - mw / 2, 148, mid, &BODY, DIM, BG);
     });
 }
 
@@ -232,13 +234,13 @@ fn band_strip(lcd: &mut impl Panel, band: Option<usize>, marker: i32) {
 #[inline(never)]
 fn mode_row(lcd: &mut impl Panel, h: &HfMem, patch: bool) {
     // below the step and signal line (its field ends at y 120), so a new reading never cuts the box's top
-    ferrite_ui::canvas::banded(lcd, 0, 120, 240, 62, BG, |lcd| {
-        lcd.fill_r(8, 121, 224, 59, 4, BLUE);
-        lcd.fill_r(9, 122, 222, 57, 4, SURFACE);
-        lcd.text4(16, 136, b"MODE   SIDE2 next", &UI_12, SUB, SURFACE);
+    ferrite_ui::canvas::banded(lcd, 0, 120, W, 62, BG, |lcd| {
+        lcd.fill_r(8, 121, W - 16, 59, 4, BLUE);
+        lcd.fill_r(9, 122, W - 18, 57, 4, SURFACE);
+        lcd.text4(16, 136, by_radio!(b"MODE   SIDE2 next", rm08 = b"MODE   P2 next"), &BODY, SUB, SURFACE);
         let modes = MODE_ORDER.iter().copied().filter(|&m| h.allowed(m, patch));
         let n = modes.clone().count().max(1) as i32;
-        let bw = (208 - 4 * (n - 1)) / n;
+        let bw = (W - 32 - 4 * (n - 1)) / n;
         for (i, m) in modes.enumerate() {
             let x = 16 + i as i32 * (bw + 4);
             let on = m == h.mode;
@@ -248,8 +250,8 @@ fn mode_row(lcd: &mut impl Panel, h: &HfMem, patch: bool) {
                 lcd.fill_r(x + 1, 145, bw - 2, 28, 3, SURFACE);
             }
             let t = mode_name(m).as_bytes();
-            let tw = text4_width(t, &UI_15B);
-            lcd.text4(x + (bw - tw) / 2, 165, t, &UI_15B, if on { BG } else { SUB }, if on { c } else { SURFACE });
+            let tw = text4_width(t, &TITLE);
+            lcd.text4(x + (bw - tw) / 2, 165, t, &TITLE, if on { BG } else { SUB }, if on { c } else { SURFACE });
         }
     });
 }
@@ -257,23 +259,25 @@ fn mode_row(lcd: &mut impl Panel, h: &HfMem, patch: bool) {
 /// HF-3, HF-19: the SSB patch's progress, in the mode row's box (over the band strip and the meter), so the
 /// rest of the screen stays as it is while it streams.
 #[inline(never)]
+#[allow(dead_code)] // (Ferrite XL draws its own)
 fn patch_box(lcd: &mut impl Panel) {
-    ferrite_ui::canvas::banded(lcd, 0, 120, 240, 62, BG, |lcd| {
-        lcd.fill_r(8, 121, 224, 59, 4, BLUE);
-        lcd.fill_r(9, 122, 222, 57, 4, SURFACE);
-        lcd.text4(16, 140, b"Loading SSB patch", &UI_15B, TEXT, SURFACE);
-        lcd.fill_r(16, 154, 208, 8, 3, LINE);
-        lcd.text4(16, 174, b"For USB, LSB and CW", &UI_12, SUB, SURFACE);
+    ferrite_ui::canvas::banded(lcd, 0, 120, W, 62, BG, |lcd| {
+        lcd.fill_r(8, 121, W - 16, 59, 4, BLUE);
+        lcd.fill_r(9, 122, W - 18, 57, 4, SURFACE);
+        lcd.text4(16, 140, b"Loading SSB patch", &TITLE, TEXT, SURFACE);
+        lcd.fill_r(16, 154, W - 32, 8, 3, LINE);
+        lcd.text4(16, 174, b"For USB, LSB and CW", &BODY, SUB, SURFACE);
     });
 }
 
 /// [`patch_box`]'s bar and percent at `pct`.
 #[inline(never)]
+#[allow(dead_code)] // (Ferrite XL draws its own)
 fn patch_progress(lcd: &mut impl Panel, pct: u8) {
-    lcd.fill_r(16, 154, (208 * pct.min(100) as i32 / 100).max(6), 8, 3, BLUE);
+    lcd.fill_r(16, 154, ((W - 32) * pct.min(100) as i32 / 100).max(6), 8, 3, BLUE);
     let mut t = Buf::<8>::new();
     let _ = uwrite!(t, "{} %", pct);
-    w::field(lcd, 170, 54, 128, 144, 140, t.as_bytes(), const { &w::st(&UI_12, SUB, SURFACE, Align::Right) });
+    w::field(lcd, W - 70, 54, 128, 144, 140, t.as_bytes(), const { &w::st(&BODY, SUB, SURFACE, Align::Right) });
 }
 
 /// HF-12: the frequency's digit a step tunes, as x and width on the screen (the 5 and 9 kHz steps: the kHz digit).
@@ -514,7 +518,7 @@ pub(crate) fn in_hf(app: &App) -> bool {
 /// MENU 0 3 3 (HF-1): HF mode starts, everything else pauses; refused while transmitting or repeating (HF-2).
 pub fn open(app: &mut App) -> Screen {
     if app.radio.keyed.is_some() || app.radio.mode == Mode::Xb {
-        app.show_toast(b"HF mode", if app.radio.mode == Mode::Xb { b"stop the repeater first" } else { b"not while transmitting" }, false);
+        app.show_toast(b"HF mode", if app.radio.mode == Mode::Xb { by_radio!(b"stop the repeater first", rm08 = b"stop the repeater") } else { b"not while transmitting" }, false);
         return app.screen;
     }
     Screen::Hf(Hf::new()) // MODE-2: the reconciler starts HF mode
@@ -746,7 +750,6 @@ fn option_values(h: &HfMem) -> [Buf<24>; 4] {
     vals
 }
 
-
 /// What HF mode shows (HF-15), for the UI readback (LINK-19): the same values its `render` draws.
 pub(crate) struct Shown {
     pub loading: Option<u8>,
@@ -828,6 +831,9 @@ impl Hf {
         }
     }
 }
+
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
+super::layout!("hf");
 
 impl View for Hf {
     fn own_side1(self) -> bool {
@@ -1026,143 +1032,7 @@ impl View for Hf {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let pct = progress(cx.live);
-        let loading = self.patch_loading(app, cx.live);
-        app.new_page(lcd, Mix::new().h(&self.menu).get());
-        let h = app.set.hf;
-        if self.menu {
-            let vals = option_values(&h);
-            for (i, ((name, _), v)) in OPTIONS.iter().zip(&vals).enumerate() {
-                let r = Row { num: Some(i as u8 + 1), name: name.as_bytes(), value: v.as_bytes(), dot: false, selected: i as u8 == self.row, grey: false };
-                app.menu_row(lcd, i, 23 + 25 * i as i32, 25, &r); // the menus' text (decision 372)
-            }
-            let r = Row { num: Some(0), name: b"Full menu", value: b">", dot: false, selected: false, grey: false };
-            app.menu_row(lcd, 6, 23 + 25 * 6, 25, &r);
-            app.help_txt(lcd, 204, 46, OPTIONS[self.row as usize % OPTIONS.len()].1, b"HF MENU");
-            return;
-        }
-        // HF-15 (decision 349): the "rig" layout.
-        let band_i = h.band();
-        let band = band_i.map_or("", |b| band_name(b));
-        let chip1 = h.chip1();
-        let mut agc = Buf::<24>::new();
-        agc_text(h.agc, &mut agc);
-        // Row 1: the mode as a badge, the filter and AGC as chips, the band at the right.
-        if app.dirty(R_HEAD, Mix::new().h(&h.mode).b(h.bw_text().as_bytes()).b(agc.as_bytes()).b(band.as_bytes()).get()) {
-            ferrite_ui::canvas::banded(lcd, 0, 22, 240, 20, BG, |lcd| {
-                let name = mode_name(h.mode).as_bytes();
-                let c = mode_colour(h.mode);
-                let bw = text4_width(name, &UI_15B) + 12;
-                lcd.fill_r(10, 23, bw, 18, 3, c);
-                lcd.text4(16, 37, name, &UI_15B, BG, c);
-                let left = 230 - w::tag(lcd, 230, 25, band.as_bytes(), TEXT, BG);
-                w::chips(lcd, 16 + bw, 24, left - 22 - bw, &[h.bw_text().as_bytes(), agc.as_bytes()], BG);
-            });
-        }
-        // The frequency, and its tuning digit underlined (HF-12).
-        if app.dirty(R_FREQ, Mix::new().h(&h.freq).get()) {
-            w::freq(lcd, 12, 232, 92, h.freq, &DIG_46, &DIG_28, TEXT, SUB, BG);
-        }
-        let (ux, uw) = digit_under(h.freq, h.step());
-        if app.dirty(R_LINE, Mix::new().h(&h.freq).h(&h.step).get()) {
-            ferrite_ui::canvas::banded(lcd, 12, 96, 220, 3, BG, |lcd| lcd.fill(ux, 96, uw, 3, BLUE)); // one pass: no flicker
-        }
-        // The step and receiver, and the signal in S units (with the SNR on the SI4732).
-        let (rssi, snr) = match cx.live.mode {
-            ModeLive::Hf { rssi, snr, .. } => (rssi, snr),
-            _ => (-127, 0),
-        };
-        let su = s_units(rssi, (!chip1).then_some(snr));
-        let step = h.step_text();
-        let exp = h.ssb_high(); // HF-10.1: SSB past 18 MHz (SI4732 exp / Dual-BK4829 BFO)
-        if app.dirty(R_INFO, Mix::new().b(step.as_bytes()).h(&chip1).h(&exp).b(su.as_bytes()).get()) {
-            let mut t = Buf::<32>::new();
-            // The field holds about 20 characters: the word "step" gives its room to a long step ("12.5 kHz", which
-            // overflowed with chip 1) and to the experiment's mark (HF-10.1)
-            let rx = if chip1 && exp { "BK-BFO" } else if chip1 { "chip 1" } else if exp { "SI4732 exp" } else { "SI4732" };
-            let _ = if exp || step.len() > 6 { uwrite!(t, "{} \u{b7} {}", step, rx) } else { uwrite!(t, "{} step \u{b7} {}", step, rx) };
-            // DISP-31: to y 119, above the band strip (from 118, its marker from 119): to 120 each signal change cut the
-            // marker's top pixel row
-            w::field(lcd, 12, 140, 104, 119, 116, t.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
-            w::field(lcd, 152, 80, 104, 119, 116, su.as_bytes(), const { &w::st(&UI_12B, TEXT, BG, Align::Right) });
-        }
-        // SIDE2's mode row for a moment (HF-12), over the band strip and the meter; else those.
-        // HF-3, HF-19: the patch's progress in a box of the same place while it streams.
-        let picking = app.radio.hf_pick_at != 0 && app.now.wrapping_sub(app.radio.hf_pick_at) < PICK_MS;
-        // DISP-25: a centre popup (the lock's) sits over the strip and the meter: they wait, or the meter paints
-        // into it (black, Nov 3, 2026); its going redraws them
-        let popup = app.toast.is_some_and(|t| t.center);
-        let covered = picking || loading || popup;
-        let marker = band_i.map_or(0, |b| strip_x(h.freq, BANDS[b].lo(), BANDS[b].hi()));
-        let shown = if loading { 2 } else { picking as u32 };
-        if !popup && app.dirty(R_TOP, Mix::new().h(&shown).h(&h.mode).h(&band_i.map_or(99, |b| b as u32)).h(&marker).get()) {
-            if loading {
-                patch_box(lcd);
-            } else if picking {
-                mode_row(lcd, &h, app.radio.ssb_patch);
-            } else {
-                band_strip(lcd, band_i, marker);
-                // the meter's row beside its segments, where the mode row was
-                lcd.fill(0, 158, 12, 8, BG);
-                lcd.fill(12 + w::METER_W, 158, 228 - w::METER_W, 8, BG);
-            }
-        }
-        let lit = w::meter_level(rssi);
-        if loading && !popup && app.dirty(R_SUB, Mix::new().h(&pct).get()) {
-            patch_progress(lcd, pct); // only the bar and the percent change as it goes
-        }
-        if !covered && app.dirty(R_SUB, Mix::new().h(&lit).get()) {
-            w::meter(lcd, 12, 158, None, lit, GREEN, BG);
-        }
-        if !covered && app.dirty(R_SCROLL, 1) {
-            ferrite_ui::canvas::banded(lcd, 0, 166, 240, 16, BG, |lcd| {
-                // S1, S3, S5, S7, S9 and +20 under their segments (meter_level's scale)
-                for (seg, t) in [(1, "1"), (5, "3"), (9, "5"), (13, "7"), (17, "9"), (18, "+20")] {
-                    lcd.text4(12 + seg * 10, 178, t.as_bytes(), &UI_12, DIM, BG);
-                }
-            });
-        }
-        if picking {
-            app.forget(R_SUB, 1);
-        }
-        if covered {
-            app.forget(R_SCROLL, 1);
-        }
-        // The last two recent frequencies, or the frequency being typed.
-        let ent = self.entry_text(app);
-        let mut rec = Buf::<40>::new();
-        for (f, m) in recent(&h).filter(|&(f, _)| f != h.freq).take(2) {
-            if !rec.is_empty() {
-                rec.push(" \u{b7} ".as_bytes());
-            }
-            rec.push(crate::slot::mhz3(f).as_bytes());
-            rec.push(b" ");
-            rec.push(mode_name(m).as_bytes());
-        }
-        if app.dirty(R_NOTE, Mix::new().b(ent.as_bytes()).b(rec.as_bytes()).get()) {
-            ferrite_ui::canvas::banded(lcd, 0, 184, 240, 16, BG, |lcd| {
-                if !ent.is_empty() {
-                    lcd.text4(12, 196, ent.as_bytes(), &UI_12B, AMBER, BG);
-                } else if !rec.is_empty() {
-                    let x = lcd.text4(12, 196, b"Recent ", &UI_12, DIM, BG);
-                    lcd.text4(12 + x, 196, rec.as_bytes(), &UI_12, TEXT, BG);
-                }
-            });
-        }
-        // Every key, in a grid of eight (HF-15): none hidden.
-        if app.dirty(R_HELP, 1) {
-            ferrite_ui::canvas::banded(lcd, 0, 204, 240, 92, BG, |lcd| {
-                let mut keys = ferrite_core::strtab::items(KEY_GRID);
-                for i in 0..8i32 {
-                    let (k, what) = (keys.next().unwrap_or(""), keys.next().unwrap_or(""));
-                    let (x, y) = (5 + (i % 4) * 58, 206 + (i / 4) * 45);
-                    lcd.fill_r(x, y, 56, 42, 3, LINE);
-                    lcd.fill_r(x + 1, y + 1, 54, 40, 3, SURFACE);
-                    lcd.text4(x + 5, y + 15, k.as_bytes(), &UI_12, DIM, SURFACE);
-                    lcd.text4(x + 5, y + 33, what.as_bytes(), &UI_12B, TEXT, SURFACE);
-                }
-            });
-        }
+        layout::render(self, app, lcd, cx);
     }
 
     fn hints(self, _: &App) -> Hints {

@@ -849,8 +849,11 @@ pub fn device_at(secs: u64) -> Device {
         sats: 9,
         gps_phase: ferrite_core::gpspower::GpsPhase::Off,
         bt: false,
-        battery_mv: 7700,
-        battery_pct: 82,
+        #[cfg(feature = "bt-audio")]
+        bt08: Default::default(),
+        // a fixed supply (the RM-08): 13.8 V, above its sense's range (about 12.3 V), no percentage
+        battery_mv: if ferrite_core::model::FIXED_SUPPLY { ferrite_core::model::SUPPLY_ABOVE } else { 7700 },
+        battery_pct: if ferrite_core::model::FIXED_SUPPLY { 0 } else { 82 },
         battery_low: false,
         battery_cutoff: false,
         mcu_temp: Some(24),
@@ -942,6 +945,9 @@ impl FakeRadio {
                 DebugAns::Si { data, n: reply.clamp(1, 16) }
             }
             // TERM-30: the sentence suspected on the black radio (field 9 about 17 m low, field 11 empty), 1 s old.
+            // The RM-08's module: the simulator has none.
+            #[cfg(feature = "bt-audio")]
+            DebugReq::Bt08 { .. } => DebugAns::Refused("no Bluetooth module in the simulator"),
             DebugReq::Gga => {
                 let s = b"$GNGGA,143210.000,4525.2950,N,07541.8600,W,1,09,0.9,-12.3,M,,M,,*57";
                 let mut data = [0u8; ferrite_core::msg::GGA_MAX];

@@ -1,7 +1,9 @@
 //! Name the parts the test image finds. The V2 board has the MCU marking erased and the SPI flash is not
 //! the W25Q16 first assumed, so the image reports what the chips say about themselves.
 
-pub const EXPECTED_PID: u32 = 0x7005_0344; // AT32F403AVGT7, from the V1 board photos
+/// The MCU this radio has (`model::MODEL.mcu_pid`): the RT-950 Pro's AT32F403AVGT7 (from the V1 board photos), the
+/// RM-08's 0x700544D8.
+pub const EXPECTED_PID: u32 = crate::model::MODEL.mcu_pid;
 
 /// AT32F403A/407 reference manual V2.07, 27.4.1 (page 519).
 const MCUS: [(u32, &str); 20] = [
@@ -16,6 +18,10 @@ const MCUS: [(u32, &str); 20] = [
 
 /// AT32F403A/407 part from DEBUG_IDCODE.
 pub fn mcu_name(pid: u32) -> Option<&'static str> {
+    // The RM-08's part isn't in the reference manual's table: named by what it reports.
+    if crate::model::MODEL.id == 2 && pid == crate::model::MODEL.mcu_pid {
+        return Some("AT32F403A 960K");
+    }
     MCUS.iter().find(|m| m.0 == pid).map(|m| m.1)
 }
 
@@ -68,7 +74,12 @@ mod tests {
 
     #[test]
     fn names() {
-        assert_eq!(mcu_name(EXPECTED_PID), Some("AT32F403AVGT7"));
+        assert_eq!(mcu_name(0x7005_0344), Some("AT32F403AVGT7"));
+        if crate::model::MODEL.id == 2 {
+            assert_eq!(mcu_name(EXPECTED_PID), Some("AT32F403A 960K"), "the RM-08's own ID");
+        } else {
+            assert_eq!(mcu_name(EXPECTED_PID), Some("AT32F403AVGT7"));
+        }
         assert_eq!(mcu_name(0x7005_0353), Some("AT32F407AVGT7"));
         assert_eq!(mcu_name(0x7005_0240), Some("AT32F403AVCT7"));
         assert_eq!(mcu_name(0x1003_6414), None); // an STM32F10x high-density IDCODE

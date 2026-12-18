@@ -73,7 +73,7 @@ PAST_TX = 600.0  # tunable (receive reaches 630 MHz) but past every transmit ran
 END_TONE = bench.END_TONE
 WAKE_VALUES = ["Keys", "Keys and RX", "Keys, RX and TX"]
 C1DT = 0x40013434  # the backlight timer's compare (DISP-26)
-PATH_PINS = ["PB0", "PB1", "PE12", "PE7", "PE13", "PE14"]  # VHF RX/TX, UHF RX/TX, HF RX/TX (board.rs)
+PATH_PINS = ["PB0", "PB1", "PE12", "PE7", "PE13", "PE14"]  # VHF RX/TX, UHF RX/TX, HF RX/TX (board/rt950.rs)
 
 
 class Skip(Exception):

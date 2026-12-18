@@ -35,7 +35,7 @@ impl Probe {
     }
     /// The most writes any pixel of rows y0..y1 got since [`Probe::reset`].
     fn most(&self, y0: i32, y1: i32) -> u16 {
-        self.fb.writes[(y0 * 240) as usize..(y1 * 240) as usize].iter().copied().max().unwrap_or(0)
+        self.fb.writes[(y0 * ferrite_ui::panel::W) as usize..(y1 * ferrite_ui::panel::W) as usize].iter().copied().max().unwrap_or(0)
     }
     fn sent(&mut self, n: u64) {
         if let Some(y) = self.open.take() {
@@ -101,7 +101,9 @@ fn a_still_home_frame_costs_nothing() {
 /// takes no peak and sends nothing afterwards (the closed meter is empty, SQL-12.4); a running scan marks none.
 #[test]
 fn a_held_peak_costs_one_segment_to_let_go() {
-    for layout in [0, 1] {
+    // (the RM-08's mobile face has no bars, its reading on the pill: single + scope's meter only)
+    for layout in if ferrite_ui::panel::W > ferrite_ui::panel::H { &[1u8][..] } else { &[0, 1][..] } {
+        let layout = *layout;
         let (mut t, mut p) = home();
         t.app.set_layout(layout);
         t.wait(300); // settled on A's signal
@@ -153,17 +155,25 @@ fn slot_draws_the_large_card_first_and_once() {
         new.tap(Key::Slot);
         let runs = frame(&mut new, &mut pn);
         let a = new.app.active();
-        let (y, h) = crate::screens::home::card(a, a);
+        // (landscape: the active slot's row)
+        let (y, h) = crate::screens::home::slot_rect(a, a);
         assert!((y..y + h).contains(&pn.order[0]), "the large card first: rows {:?}", &pn.order[..4]);
         assert!(runs <= 4, "each card's drawing once (and the hint bar's): {runs}");
-        assert!(pn.most(21, 300) <= 1, "a pixel written twice");
+        assert!(pn.most(21, w::HINT_Y) <= 1, "a pixel written twice");
         set_single_pass(false);
         old.tap(Key::Slot);
         let old_runs = frame(&mut old, &mut po);
         set_single_pass(true);
-        assert!(old_runs > 30, "before: once per band ({old_runs})");
+        // (landscape: two rows' bands, six rows of 320 px each, and the hint bar's)
+        let bands = if ferrite_ui::panel::W > ferrite_ui::panel::H { 15 } else { 30 };
+        assert!(old_runs > bands, "before: once per band ({old_runs})");
         assert!(po.fb.px == pn.fb.px, "the same picture");
-        assert!(pn.bytes() <= po.bytes() + 100, "no more bytes: {} vs {}", pn.bytes(), po.bytes());
+        // (landscape: a row's recording takes more of the band buffer at 320 px a row, so its bands are a row
+        // shorter: a few more address windows, 11 bytes each, in some 120 KB; the RM-08's half-size bands, three
+        // rows each, make it a few dozen windows more: `model::SMALL_STACK`)
+        // (Ferrite XL's 16 px text: more, shorter runs, about a hundred bytes more)
+        let slack = if ferrite_ui::panel::W > ferrite_ui::panel::H { 500 } else if ferrite_ui::fonts::LARGE { 250 } else { 100 };
+        assert!(pn.bytes() <= po.bytes() + slack, "no more bytes: {} vs {}", pn.bytes(), po.bytes());
     }
 }
 
@@ -190,7 +200,7 @@ fn new_screens_drop_the_clear() {
         set_single_pass(true);
         let (new, old) = (&runs[0], &runs[1]);
         assert!(new.0 == old.0, "{dest:?}: not the picture clearing first gives");
-        let area = (w::SBAR_H * 240) as usize..(w::HINT_Y * 240) as usize;
+        let area = (w::SBAR_H * ferrite_ui::panel::W) as usize..(w::HINT_Y * ferrite_ui::panel::W) as usize;
         // each pixel: as before, or one write fewer (never none); outside the content area as before
         assert!(new.1.iter().zip(&old.1).all(|(&n, &o)| n <= o && n >= o.saturating_sub(1).max(1).min(o)), "{dest:?}: writes");
         assert!(new.1[..area.start] == old.1[..area.start] && new.1[area.end..] == old.1[area.end..], "{dest:?}: outside");
@@ -198,8 +208,9 @@ fn new_screens_drop_the_clear() {
         let fewer = area.clone().filter(|&i| new.1[i] < old.1[i]).count();
         fresh += (fewer > area.len() / 2) as u32;
         // a screen too big to record (SSTV's picture, 240 x 192 pushed row by row) may spend a few bytes more on its
-        // windows; its writes are checked above
-        assert!(new.2 <= old.2 + 64, "{dest:?}: {} bytes vs {}", new.2, old.2);
+        // windows; its writes are checked above (more with the RM-08's half-size bands, `model::SMALL_STACK`)
+        let slack = if ferrite_core::model::SMALL_STACK { 256 } else { 64 };
+        assert!(new.2 <= old.2 + slack, "{dest:?}: {} bytes vs {}", new.2, old.2);
         saved += old.2.saturating_sub(new.2);
     }
     // the few screens too big to record clear first, as before
@@ -210,7 +221,7 @@ fn new_screens_drop_the_clear() {
     for _ in 0..2 {
         t.app.redraw_all();
         frame(&mut t, &mut p);
-        assert!(p.most(0, 320) <= 1, "woken: a pixel of home written twice");
+        assert!(p.most(0, ferrite_ui::panel::H) <= 1, "woken: a pixel of home written twice");
         t.tap(Key::Menu);
         frame(&mut t, &mut p);
         t.tap(Key::Exit);
@@ -264,4 +275,20 @@ fn redraw_cost_report() {
         }
     }
     set_single_pass(true);
+}
+
+/// A menu step's cost (the RM-08's six-row menus, 16 px): ▼ within the window (two rows redrawn and the help), and
+/// ▼ past its end (the window scrolls: every row). `cargo test ... menu_step_cost -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn menu_step_cost() {
+    let (mut t, mut p) = home();
+    t.app.open(Dest::Group(5));
+    frame(&mut t, &mut p);
+    for i in 0..7 {
+        t.tap(Key::Down);
+        let t0 = std::time::Instant::now();
+        let runs = frame(&mut t, &mut p);
+        std::println!("step {i}: {} B ({} px, {} windows), {} region runs, {} us host", p.bytes(), p.px, p.windows, runs, t0.elapsed().as_micros());
+    }
 }

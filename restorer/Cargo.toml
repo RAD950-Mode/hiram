@@ -13,6 +13,10 @@ path = "src/main.rs"
 test = false
 bench = false
 
+[features]
+# The RM-08 (ferrite_core::model): its cable is USB HID (the reader's src/rm08.rs), never UART4 (the mic's line).
+radio-rm08 = ["ferrite-core/radio-rm08", "ferrite-ui/radio-rm08", "dep:at32-usbd"]
+
 [dependencies]
 ferrite-core.workspace = true
 ferrite-ui = { workspace = true, features = ["name-fonts", "logo-builtin"] }
@@ -24,6 +28,7 @@ ufmt.workspace = true
 uradio-bus.workspace = true
 st7789.workspace = true
 w25q.workspace = true
+at32-usbd = { path = "../drivers/at32-usbd", optional = true }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7.5", features = ["set-sp", "set-vtor", "device"] }
 critical-section = "1.2"

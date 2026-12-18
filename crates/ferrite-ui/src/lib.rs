@@ -28,6 +28,7 @@ pub mod canvas;
 #[cfg(feature = "clipcheck")]
 pub mod clipcheck;
 pub mod font4;
+pub mod fonts;
 pub mod gfx;
 pub mod home;
 pub mod logo;

@@ -7,6 +7,8 @@ use ferrite_core::freq::mhz;
 use ferrite_core::msg::ModeLive;
 
 const FM1005: ferrite_core::freq::Freq10 = mhz(100) + 50_000;
+/// The RM-08's mobile face (home/rm08/land.rs): its rows show what the cards do, laid out their own way.
+const LAND: bool = ferrite_ui::panel::W > ferrite_ui::panel::H;
 
 fn live_fm(t: &mut T, rt: &[u8], ps: &[u8; 8], rssi: u8) {
     let mut r = [0u8; 64];
@@ -33,7 +35,9 @@ fn broadcast_card_large() {
     t.wait(100);
     t.shows("100.5");
     t.shows("STEREO");
-    t.shows("SNR 20 dB");
+    if !LAND {
+        t.shows("SNR 20 dB"); // (the RM-08's mobile face has no SNR on home: its pill says WFM)
+    }
     t.shows("Some radio text");
     assert!(t.px(0, 300, ferrite_ui::gfx::GREEN) > 0, "the signal green while it plays");
     live_fm(&mut t, b"", b"STATION ", 40);
@@ -96,7 +100,9 @@ fn scanning_small_card() {
     t.live.slots[1] = ferrite_core::msg::SlotLive { freq: f, scanning: true, hits: 3, last_hit: mhz(146) + 52_000, ..Default::default() };
     t.wait(100);
     t.shows("3 hits");
-    t.shows("last 146.520");
+    if super::ui::home::LAST_HIT_ON_COMPACT {
+        t.shows("last 146.520");
+    }
     let card = |t: &T| t.readback().into_iter().find(|l| l.starts_with("card B")).unwrap();
     assert!(card(&t).contains("lasthit=\"146.520\""), "LINK-19.4: the readback has the last hit: {}", card(&t));
     t.live.slots[1].hits = 0;
@@ -114,7 +120,7 @@ fn split_header() {
     t.app.slots[a].cfg.split = true;
     t.app.slots[a].cfg.offset = (mhz(147) + 30_000) as i32;
     t.wait(100);
-    t.shows("\u{b7} TX 147.300");
+    t.shows(if LAND { "TX 147.300" } else { "\u{b7} TX 147.300" }); // (the RM-08: the TX frequency in the shift's place)
 }
 
 /// VFO-22: SIDE1 + \u{25c0}\u{25b6} move the clarifier; the active card shows it, in amber, beside the state.
@@ -128,7 +134,9 @@ fn clarifier_on_the_card() {
     t.wait(100);
     assert_ne!(t.app.slot(t.app.active).clar, 0);
     t.shows("CLR +0.2");
-    assert!(t.px(25, 50, ferrite_ui::gfx::AMBER) > 0, "the clarifier in amber");
+    if !LAND {
+        assert!(t.px(25, 50, ferrite_ui::gfx::AMBER) > 0, "the clarifier in amber"); // (the RM-08: with tone and shift)
+    }
 }
 
 /// NAV-3: SIDE2 held, \u{25b2} steps 1 MHz.
@@ -149,10 +157,16 @@ fn side2_up_is_a_big_step() {
 /// countdown (beacons need APRS mode, APRS-29.1).
 #[test]
 fn aprs_card_large_rows() {
+    if LAND {
+        return; // the RM-08: C is never a row (its strip: home/rm08_tests.rs)
+    }
     let mut t = T::ready();
     t.app.set.bt = true;
     t.app.set.kiss_port = 2;
     t.wait(100);
+    if crate::C_DATA_ONLY {
+        t.app.select_slot(APRS_SLOT); // the RM-08: A/B doesn't go to C
+    }
     while t.app.active() != APRS_SLOT {
         t.tap(Key::Slot);
     }
@@ -296,14 +310,15 @@ fn peak_held(layout: u8) -> (T, i32, i32) {
     t.wait(100);
     t.live.slots[a as usize].rssi = -100;
     t.wait(100);
-    let (x, y) = if layout == 0 { (10, crate::screens::home::card(a, a).0 + 109) } else { (8, 170) };
+    let (x, y) = super::ui::home::meter_at(layout, a); // as this UI draws it
     (t, x, y)
 }
 
 /// Segment `i`'s look on the meter at (x, y): 0 empty, 1 lit (open), 2 the held peak.
 fn seg(t: &T, x: i32, y: i32, i: i32) -> u8 {
     use ferrite_ui::gfx::{AMBER, GREEN};
-    match t.fb.at(x + 10 * i + 4, y + 4) {
+    let pitch = super::ui::home::meter_pitch(t.app.set.layout);
+    match t.fb.at(x + pitch * i + pitch / 2 - 1, y + 4) { // (the peak's stripe: the segment's middle)
         GREEN => 1,
         AMBER => 2,
         _ => 0,
@@ -328,7 +343,9 @@ fn on_channel(t: &mut T, num: u16, rx: ferrite_core::freq::Freq10) {
 /// two seconds (watch and single layouts), the same level again renews the hold, and a higher one takes over.
 #[test]
 fn meter_holds_its_peak_for_two_seconds() {
-    for layout in [0, 1] {
+    // (the RM-08's mobile face has its reading on the pill, no bars: single + scope's meter only)
+    for layout in if LAND { &[1][..] } else { &[0, 1][..] } {
+        let layout = *layout;
         let (mut t, x, y) = peak_held(layout);
         let a = t.app.active as usize;
         let want = |lit: usize, peak: usize| (0..20).map(|i| if i < lit { 1 } else if i + 1 == peak { 2 } else { 0 }).collect::<std::vec::Vec<u8>>();
@@ -542,6 +559,9 @@ fn meter_peak_only_on_the_active_slots_own_meter() {
     // the APRS slot active, its card shown
     let mut t = T::ready();
     t.app.set_aprs_mode(true);
+    if crate::C_DATA_ONLY {
+        t.app.select_slot(APRS_SLOT); // the RM-08: A/B doesn't go to C
+    }
     while t.app.active() != APRS_SLOT {
         t.tap(Key::Slot);
     }
@@ -554,7 +574,10 @@ fn meter_peak_only_on_the_active_slots_own_meter() {
     let a = t.app.active;
     t.app.off |= 1 << a;
     assert_eq!(strong_then_weak(&mut t, a), 0, "no peak on an off slot");
-    // Low Power Mode's own home
+    // Low Power Mode's own home (none on the RM-08)
+    if ferrite_core::model::NO_LPM {
+        return;
+    }
     let (mut t, _, _) = peak_held(0);
     let a = t.app.active;
     t.app.set.lpm = 0;

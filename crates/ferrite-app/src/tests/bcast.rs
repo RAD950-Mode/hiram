@@ -346,7 +346,11 @@ fn strip_sweeps_beside_the_broadcast() {
     assert_eq!((t.app.radio.mode, t.app.radio.fm_on), (Mode::Fm, true), "{c:?}");
     assert!(c.iter().any(|c| matches!(c, RadioCmd::Sweep { on: false, .. })) && !c.iter().any(|c| matches!(c, RadioCmd::Broadcast(_))), "{c:?}");
     // an active slot on 6 m needs the relay the broadcast leaves released: no strip
-    t.tap(Key::Slot);
+    if crate::C_DATA_ONLY {
+        t.app.select_slot(2); // the RM-08: A/B doesn't go to C
+    } else {
+        t.tap(Key::Slot);
+    }
     tune(&mut t, 2, mhz(50) + 12_500);
     t.wait(600);
     assert_eq!(t.app.active, 2);

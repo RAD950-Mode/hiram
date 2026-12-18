@@ -53,7 +53,7 @@ fn checks_squelch_and_shift() {
     t.app.slots[s1].cfg.squelch = 0;
     t.draw();
     t.shows("Squelch is 0 on a side");
-    t.shows("Can't start yet");
+    t.shows_unless_large("Can't start yet"); // (the RM-08: the failing check first, in red; # Start is the button)
     t.tap(Key::Hash);
     assert!(!xb::running(&t.app));
     assert_eq!(t.toast(), " / Squelch is 0 on a side");
@@ -61,7 +61,7 @@ fn checks_squelch_and_shift() {
     t.app.slots[s1].cfg.offset = 60_000;
     t.draw();
     t.shows("Simplex: shifts are ignored");
-    t.shows("# Start");
+    t.shows_unless_large("# Start"); // (the RM-08: the hint bar's # Start is the button)
 }
 
 /// XB-16, XB-17: running and ready: "READY listening both", the run time in hours and minutes, what opens each
@@ -166,7 +166,10 @@ fn one_way_uses_output_offset() {
     assert_eq!(t.app.set.xb.dir(), 1);
     t.draw();
     t.shows("1 -> 2");
-    t.shows("One-way TX");
+    // (the RM-08 shows one check line, the worst first: here the supply's warning)
+    if !ferrite_ui::fonts::LARGE {
+        t.shows("One-way TX");
+    }
 
     // Starting sends TxPlan with side 2's offset TX frequency
     let want_tx = crate::screens::transmit::tx_freq(&t.app, s2 as u8);

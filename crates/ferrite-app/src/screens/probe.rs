@@ -11,26 +11,26 @@
 //! 64–1300 MHz on both BK4829s without moving the relay (TSRCH-10); # holds the reading while it keeps listening
 //! (TSRCH-11).
 
-use super::activity::{mmss, Hit, HITS};
-use super::scan::ago;
+use super::activity::Hit;
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
 use crate::hints;
 use crate::keys::{KeyEvent, Press};
-use crate::slot::tone_text;
 use crate::{App, Screen};
 use ferrite_core::freq::Freq10;
 use ferrite_core::keys::Key;
 use ferrite_core::msg::{LiveAll, ModeLive, Param, RadioCmd};
 use ferrite_ui::assets::*;
+use ferrite_ui::fonts::*;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
 /// The slot card both screens open with: letter, VFO/channel and band, S-meter text; the frequency.
+#[allow(dead_code)] // (Ferrite XL's tone search draws its own, shorter)
 fn slot_card(app: &mut App, lcd: &mut impl Panel, live: &LiveAll, store: &impl ChannelStore, s: u8) {
     let lv = live.slots[s as usize];
     let mut head = Buf::<32>::new();
@@ -38,19 +38,19 @@ fn slot_card(app: &mut App, lcd: &mut impl Panel, live: &LiveAll, store: &impl C
     let st = w::s_text(lv.rssi);
     let (y, h) = (25, 70);
     if app.dirty(1, 1) {
-        lcd.fill(6, y, 228, h, BG);
-        lcd.fill_r(6, y, 228, h, 3, SURFACE);
-        lcd.frame_r(6, y, 228, h, 3, BLUE);
+        lcd.fill(6, y, W - 12, h, BG);
+        lcd.fill_r(6, y, W - 12, h, 3, SURFACE);
+        lcd.frame_r(6, y, W - 12, h, 3, BLUE);
     }
     if app.dirty(2, Mix::new().h(&head).h(&st).h(&lv.squelch_open).get()) {
         w::badge(lcd, 14, y + 8, s, true, SURFACE);
-        w::field(lcd, 34, 140, y + 7, y + 24, y + 20, w::fit(head.as_bytes(), &UI_12, 140), const { &w::st(&UI_12, SUB, SURFACE, Align::Left) });
+        w::field(lcd, 34, W - 100, y + 7, y + 24, y + 20, w::fit(head.as_bytes(), &BODY, W - 100), const { &w::st(&BODY, SUB, SURFACE, Align::Left) });
         let c = if lv.squelch_open { GREEN } else { DIM };
-        w::field(lcd, 174, 52, y + 7, y + 24, y + 20, st.as_bytes(), &w::st(&UI_12B, c, SURFACE, Align::Right));
+        w::field(lcd, W - 66, 52, y + 7, y + 24, y + 20, st.as_bytes(), &w::st(&BODY_B, c, SURFACE, Align::Right));
     }
     let f = app.slot(s).freq();
     if app.dirty(3, Mix::new().h(&f).get()) {
-        w::freq(lcd, 15, 226, y + 60, f, &DIG_46, &DIG_28, TEXT, SUB, SURFACE);
+        w::freq(lcd, 15, W - 14, y + 60, f, &DIG_46, &DIG_28, TEXT, SUB, SURFACE);
     }
 }
 
@@ -64,30 +64,6 @@ fn tone_parts(t: u16, d: &mut Buf<16>, kind: &mut Buf<16>) {
         let c = t & 0x1FF;
         let _ = uwrite!(d, "{}{}{}", c >> 6, (c >> 3) & 7, c & 7);
         kind.set(if t & crate::slot::DCS_INV != 0 { b"DCS, inverted" } else { b"DCS, normal" });
-    }
-}
-
-/// The last-hits list at y: when, what (by `what`), level.
-fn hit_rows(app: &mut App, lcd: &mut impl Panel, y: i32, region: usize, what: impl Fn(&Hit, &mut Buf<32>)) {
-    if app.dirty(region, 1) {
-        w::field(lcd, 8, 224, y, y + 16, y + 12, b"Last hits", const { &w::st(&UI_12B, SUB, BG, Align::Left) });
-    }
-    for i in 0..HITS {
-        let hit = app.radio.hits[i];
-        let (mut a, mut t, mut sig) = (Buf::<16>::new(), Buf::<32>::new(), Buf::<4>::new());
-        if hit.what != 0 {
-            ago(hit.age_ms(app.now), &mut a);
-            what(&hit, &mut t);
-            sig = w::s_text(hit.rssi());
-        } else if i == 0 {
-            t.set(b"None yet");
-        }
-        let ry = y + 18 + 18 * i as i32;
-        if app.dirty(region + 1 + i, Mix::new().h(&a).h(&t).h(&sig).get()) {
-            w::field(lcd, 8, 52, ry, ry + 18, ry + 13, a.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
-            w::field(lcd, 60, 140, ry, ry + 18, ry + 13, t.as_bytes(), const { &w::st(&UI_12, TEXT, BG, Align::Left) });
-            w::field(lcd, 200, 32, ry, ry + 18, ry + 13, sig.as_bytes(), const { &w::st(&UI_12B, GREEN, BG, Align::Right) });
-        }
     }
 }
 
@@ -135,6 +111,9 @@ pub(crate) fn set_tone(app: &mut App, slot: u8, t: u16, tx: bool) {
     app.out.push(RadioCmd::SlotParam { slot, param, value: t as i32 });
 }
 
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render_tone_search`, `render_counter`.
+super::layout!("probe");
+
 impl View for ToneSearch {
     fn name(self) -> &'static str {
         "Tone search"
@@ -179,59 +158,7 @@ impl View for ToneSearch {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        slot_card(app, lcd, cx.live, cx.store, self.slot);
-        // The result, or "searching" and the time (TSRCH-2).
-        let t = self.shown(app, cx.live);
-        let secs = app.now.wrapping_sub(app.radio.t0) / 1000;
-        let (mut d, mut kind) = (Buf::<16>::new(), Buf::<16>::new());
-        if t != 0 {
-            tone_parts(t, &mut d, &mut kind);
-        } else {
-            kind.set(b"Searching ");
-            let mut m = Buf::<16>::new();
-            mmss(secs, &mut m);
-            kind.push(m.as_bytes());
-        }
-        if app.dirty(4, Mix::new().h(&d).h(&kind).get()) {
-            ferrite_ui::canvas::banded(lcd, 0, 100, 240, 60, BG, |lcd| {
-                if t != 0 {
-                    w::field(lcd, 8, 224, 102, 118, 114, b"Found", const { &w::st(&UI_12, SUB, BG, Align::Left) });
-                    lcd.text4_rows(8, 152, d.as_bytes(), &DIG_46, GREEN, BG, 118, 154);
-                    let x = 8 + text4_width(d.as_bytes(), &DIG_46) + 8;
-                    w::field(lcd, x, 232 - x, 138, 155, 151, kind.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
-                } else {
-                    w::field(lcd, 8, 224, 120, 140, 134, kind.as_bytes(), const { &w::st(&UI_12B, AMBER, BG, Align::Left) });
-                    w::field(lcd, 8, 224, 140, 156, 152, b"Listening for CTCSS and DCS", const { &w::st(&UI_12, SUB, BG, Align::Left) });
-                }
-            });
-        }
-        // The slot's tones now; while asking, the question.
-        let c = *app.slot(self.slot).cfg();
-        let (mut rx, mut tx) = (Buf::<16>::new(), Buf::<16>::new());
-        tone_text(c.rx_tone, &mut rx);
-        tone_text(c.tx_tone, &mut tx);
-        let mut now = Buf::<40>::new();
-        if self.ask_tx {
-            now.set(b"RX set. Set the TX tone too?"); // 224 px: 32 characters
-        } else {
-            let _ = uwrite!(now, "Now: RX {} \u{b7} TX {}", or_none(&rx), or_none(&tx));
-        }
-        if app.dirty(5, Mix::new().h(&now).get()) {
-            let c = if self.ask_tx { AMBER } else { SUB };
-            w::field(lcd, 8, 224, 162, 180, 175, now.as_bytes(), &w::st(&UI_12, c, BG, Align::Left));
-            lcd.fill(0, 184, 240, 1, LINE);
-        }
-        // Last hits only once two different tones were heard: one would repeat the result above.
-        if app.radio.hits[1].what != 0 {
-            hit_rows(app, lcd, 190, 6, |h, b| {
-                let mut t = Buf::<16>::new();
-                tone_text(h.what as u16, &mut t);
-                b.set(t.as_bytes());
-            });
-        }
-        if app.slot(self.slot).on_channel() && app.dirty(11, 1) {
-            w::field(lcd, 8, 224, 266, 284, 279, b"On a channel: OK loads, # saves", const { &w::st(&UI_12, DIM, BG, Align::Left) });
-        }
+        layout::render_tone_search(self, app, lcd, cx);
     }
 
     fn hints(self, app: &App) -> Hints {
@@ -352,38 +279,7 @@ impl View for Counter {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let (f, rssi, live) = self.shown(app, cx.live);
-        if app.dirty(1, Mix::new().h(&self.hold).get()) {
-            w::field(lcd, 8, 170, 22, 40, 35, b"Strongest nearby signal", const { &w::st(&UI_12, SUB, BG, Align::Left) });
-            ferrite_ui::canvas::banded(lcd, 178, 22, 62, 18, BG, |lcd| {
-                if self.hold {
-                    w::tag(lcd, 232, 23, b"HOLD", AMBER, BG);
-                }
-            });
-        }
-        // DISP-31: and whether it is live (white) or the last reading (grey): it stayed white once stale
-        if app.dirty(2, Mix::new().h(&f).h(&(live || self.hold)).get()) {
-            ferrite_ui::canvas::banded(lcd, 0, 42, 240, 52, BG, |lcd| {
-                if f == 0 {
-                    w::field(lcd, 8, 224, 56, 76, 70, b"Listening...", const { &w::st(&UI_12B, AMBER, BG, Align::Left) });
-                } else {
-                    w::freq(lcd, 8, 232, 88, f, &DIG_46, &DIG_28, if live || self.hold { TEXT } else { SUB }, SUB, BG);
-                }
-            });
-        }
-        let lit = if f == 0 { 0 } else { w::meter_level(rssi) };
-        // DISP-31: the level's text and colour as well as its bars (the text stayed "+30" over a "+20" reading)
-        let st = if f == 0 { Buf::new() } else { w::s_text(rssi) };
-        if app.dirty(3, Mix::new().h(&lit).h(&st).h(&live).get()) {
-            w::meter(lcd, 8, 104, None, lit, if live { GREEN } else { DIM }, BG);
-            w::field(lcd, 208, 24, 98, 116, 112, st.as_bytes(), const { &w::st(&UI_12B, TEXT, BG, Align::Right) });
-        }
-        if app.dirty(4, 1) {
-            w::field(lcd, 8, 224, 122, 140, 135, b"Key the other radio close by.", const { &w::st(&UI_12, SUB, BG, Align::Left) });
-            w::field(lcd, 8, 224, 140, 158, 153, b"Receive only: never transmits.", const { &w::st(&UI_12, DIM, BG, Align::Left) });
-            lcd.fill(0, 164, 240, 1, LINE);
-        }
-        hit_rows(app, lcd, 170, 5, |h, b| b.set(w::freq3(h.what).as_bytes()));
+        layout::render_counter(self, app, lcd, cx);
     }
 
     fn hints(self, _: &App) -> Hints {

@@ -69,8 +69,16 @@ fn golden(name: &str, s: &mut Sim, evs: &[Ev]) {
     s.record(true);
     ok(s, evs);
     let got = s.take_log().join("\n") + "\n";
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/chipaudio").join(format!("{name}.txt"));
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/chipaudio");
+    let mut path = dir.join(format!("{name}.txt"));
+    // A dry-only radio (the RM-08, `ferrite_radio::dry`): a transition whose writes differ there (a key-up: no TX
+    // select, a PA ramp of zeros, no REG_30 transmit value on the chip) has its own golden in `dry/`.
+    let dry = dir.join("dry").join(format!("{name}.txt"));
+    if ferrite_radio::dry::ON && (dry.exists() || bless() && std::fs::read_to_string(&path).ok().as_deref() != Some(got.as_str())) {
+        path = dry;
+    }
     if bless() {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &got).unwrap();
         return;
     }
@@ -338,6 +346,14 @@ fn tx_46_uhf_high_unkey_never_leaves_transmit_with_the_pa_driven() {
     s.record(true);
     ok(&mut s, &[Ev::KeyUp(Key::Ptt, B), Ev::Tick, Ev::Unkey, Ev::Tick, Ev::Tick]);
     let log = s.take_log();
+    if ferrite_radio::dry::ON {
+        // a dry-only radio (the RM-08, TX-48): no TX select, the PA never driven, no transmit value on the chip
+        assert!(!log.iter().any(|l| l.starts_with("pin Sel(") && l.contains("Tx)=1")), "a TX select went high: {log:?}");
+        assert!(!log.iter().any(|l| l.starts_with("pa ") && l != "pa 0"), "the PA driven: {log:?}");
+        assert!(!log.iter().any(|l| l == "bk1 30=C1FE" || l == "bk1 30=C3FA"), "a transmit REG_30: {log:?}");
+        heard(&s, Some(0));
+        return;
+    }
     assert!(log.iter().any(|l| l == "pin Sel(UhfTx)=1"), "keyed on the UHF path: {log:?}");
     // the PA driven: from its first non-zero level to its drive back to 0
     let up = log.iter().position(|l| l.starts_with("pa ") && l != "pa 0").expect("the PA driven");

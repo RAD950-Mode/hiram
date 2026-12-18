@@ -103,7 +103,8 @@ impl Phone {
 
     /// Waits (up to 3 s) for the phone to have the screen as the radio's readback says it now.
     fn settle(&mut self, r: &mut Radio) -> bool {
-        for _ in 0..150 {
+        // (the RM-08's mobile face draws no meter: a reading's change alone goes with the 5 s update)
+        for _ in 0..if ferrite_ui::panel::W > ferrite_ui::panel::H { 300 } else { 150 } {
             if self.in_step(r) {
                 return true;
             }
@@ -162,7 +163,7 @@ fn live_view_over_bluetooth() {
     let scan_c = ph.watch(&mut r, 30_000);
     let scan_c_ev = ph.events;
     // C, the sample's scanning slot, stops: an idle home screen (B still hears its repeater now and then)
-    r.press(key("SLOT")).press(key("SLOT")).press(key("SIDE2")).press(key("SLOT")).wait(1000);
+    r.stop_c_scan().wait(1000);
     assert!(!r.sim.radio().live.slots[2].scanning);
     ph.watch(&mut r, 2000);
     let idle = ph.watch(&mut r, 60_000);

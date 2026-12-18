@@ -18,12 +18,13 @@ use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen, MENU_TIMEOUT_MS};
 use ferrite_core::keys::Key;
-use ferrite_ui::assets::*;
+use ferrite_ui::fonts::*;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
+use crate::screens::geometry::dtmf::*;
 
 /// The dialer's memory link: none (a plain dial) or the memory it was opened from.
 const NONE: u8 = 0xFF;
@@ -158,9 +159,9 @@ impl View for DtmfPad {
             let mut r = Buf::<16>::new();
             let _ = uwrite!(r, "{} of {}", used, DTMF_MEMS);
             app.list_head(lcd, b"DTMF memories", r.as_bytes());
-            // 9 rows on the page, scrolled to keep the selection in view
-            let top = self.cur.saturating_sub(8);
-            for k in 0..9u8 {
+            // ROWS1 rows on the page, scrolled to keep the selection in view
+            let top = self.cur.saturating_sub(super::lists::ROWS1 as u8 - 1);
+            for k in 0..super::lists::ROWS1 as u8 {
                 let i = top + k;
                 let mut name = Buf::<16>::new();
                 let _ = uwrite!(name, "{} ", i + 1);
@@ -172,7 +173,7 @@ impl View for DtmfPad {
                 }
                 app.row1(lcd, k as usize, name.as_bytes(), v.as_bytes(), false, i == self.cur, false);
             }
-            app.help_txt(lcd, 300 - 38, 34, txt!("OK opens one; # names it; * clears it."), b"MENU 0 8 5 2");
+            app.help_txt(lcd, MEM_HELP.0, MEM_HELP.1, txt!("OK opens one; # names it; * clears it.", rm08 = "Push or MENU opens one; # names it; * clears it."), b"MENU 0 8 5 2");
             return;
         }
         // Dialer: what's typed, large; the slot it goes out on; how A-D are typed.
@@ -189,11 +190,11 @@ impl View for DtmfPad {
         let _ = uwrite!(right, "{}/16", self.digits.len);
         app.list_head(lcd, head.as_bytes(), right.as_bytes());
         if app.dirty(R_NOTE, Mix::new().h(&t).get()) {
-            ferrite_ui::canvas::banded(lcd, 8, 60, 224, 60, BG, |lcd| {
-                lcd.frame_r(8, 60, 224, 60, 3, if t.is_empty() { LINE } else { BLUE });
+            ferrite_ui::canvas::banded(lcd, 8, BOX_Y, W - 16, 60, BG, |lcd| {
+                lcd.frame_r(8, BOX_Y, W - 16, 60, 3, if t.is_empty() { LINE } else { BLUE });
                 let s: &[u8] = if t.is_empty() { b"type the digits" } else { t.as_bytes() };
-                let (f, c) = if t.is_empty() { (&UI_12, DIM) } else { (&UI_15B, TEXT) };
-                w::field(lcd, 12, 216, 70, 110, 96, s, &w::st(f, c, BG, Align::Center));
+                let (f, c) = if t.is_empty() { (&BODY, DIM) } else { (&TITLE, TEXT) };
+                w::field(lcd, 12, W - 24, BOX_Y + 10, BOX_Y + 50, BOX_Y + 36, s, &w::st(f, c, BG, Align::Center));
             });
         }
         let a = app.active;
@@ -201,9 +202,14 @@ impl View for DtmfPad {
         let _ = uwrite!(slot, "Sends on slot {} \u{b7} ", ["A", "B", "C"][a as usize % 3]);
         slot.push(w::freq3(app.slot(a).freq()).as_bytes());
         if app.dirty(R_LINE, Mix::new().h(&slot).get()) {
-            w::field(lcd, 8, 224, 128, 146, 142, slot.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
+            if SLOT_LINES > 1 {
+                // (a narrow screen's big text: "Sends on slot A" over the frequency)
+                w::wrap(lcd, 8, W - 16, SLOT_Y, SLOT_Y + SLOT_LINES * BODY_STEP + 4, SLOT_Y + BODY_ASC, BODY_STEP, slot.as_bytes(), &BODY, SUB, BG);
+            } else {
+                w::field(lcd, 8, W - 16, SLOT_Y, SLOT_Y + 18, SLOT_Y + 14, slot.as_bytes(), const { &w::st(&BODY, SUB, BG, Align::Left) });
+            }
         }
-        app.help_txt(lcd, 300 - 52, 48, txt!("Hold 1-4 for A-D. Hold MENU keeps it as a memory."), b"MENU 0 8 5 1");
+        app.help_txt(lcd, w::HINT_Y - HELP_H - 4, HELP_H, txt!("Hold 1-4 for A-D. Hold MENU keeps it as a memory.", rm08 = "Hold 1-4 for A-D. Hold Push or MENU: save it."), b"MENU 0 8 5 1");
     }
 
     fn hints(self, _: &App) -> Hints {

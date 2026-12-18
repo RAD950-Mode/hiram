@@ -11,7 +11,7 @@ def fm_broadcast_settings(t):
     """MENU 0 2 6 is FM broadcast's settings (decision 352: no FM screen; a slot in the band is the receiver):
     step, AGC, radio monitor, sleep timer; BACK leaves and the slots are as they were."""
     before = [t.slot(L) for L in "AB"]
-    u = t.keys("MENU 0 2 6")
+    u = t.keys("OK 0 2 6")
     t.eq(u.names()[:4], ["Step", "AGC", "Radio monitor", "Sleep timer"], "MENU 0 2 6")
     t.keys("BACK")
     t.eq([t.slot(L) for L in "AB"], before, "slots A and B unchanged")
@@ -25,7 +25,7 @@ def scope_opens_and_closes(t):
     t.eq(u.id, "Scope", "hold 1")
     if not u.hints:  # the "Band scope" naming popup hides the hint bar for a moment
         u = t.wait(lambda u: u.hints, timeout=3, what="the scope's hint bar", every=0.1)
-    t.eq(u.hints, [("<>", "Marker"), ("SIDE1", "Listen"), ("OK", "Go")], "the scope's keys")
+    t.eq(u.hints, [(t.hk("LEFT_RIGHT"), "Marker"), (t.hk("SIDE1"), "Listen"), (t.hk("OK"), "Go")], "the scope's keys")
     u = t.keys("BACK")
     t.eq(u.id, "Home", "BACK")
     t.eq(u.active["freq"], f0, "the active slot as it was")
@@ -38,7 +38,7 @@ def side2_starts_and_stops_a_scan(t):
     u = t.keys("SIDE2")
     u = t.ui(0.3)
     t.eq(u.id, "Scan", "SIDE2: the scan screen")
-    t.eq(u.hint("SIDE2"), "Stop", "SIDE2 stops it")
+    t.eq(u.hint(t.hk("SIDE2")), "Stop", "SIDE2 stops it")
     t.check("scanning" in t.slot("A"), "slot A scanning", t.slot("A"))
     u = t.keys("SIDE2")
     t.check("scanning" not in t.slot("A"), "stopped", t.slot("A"))
@@ -48,7 +48,7 @@ def side2_starts_and_stops_a_scan(t):
 def crossband_start_page(t):
     """MENU 0 3 4: the crossband repeater's start page (knob changes, # starts, BACK leaves); nothing starts
     by opening it."""
-    u = t.keys("MENU 0 3 4")
+    u = t.keys("OK 0 3 4")
     t.eq(u.id, "Crossband", "MENU 0 3 4")
     t.eq(u.hint("#"), "Start", "# starts")
     t.eq(u.state["keyed"], "-", "nothing transmits")
@@ -59,16 +59,16 @@ def crossband_start_page(t):
 @test("GPS-23", pages=("Group", "Text"))
 def clock_typed_by_hand(t):
     """OK on 0 6 6 types the date and time as 12 digits; a date that doesn't exist is refused."""
-    u = t.keys("MENU 0 6 6")
+    u = t.keys("OK 0 6 6")
     t.eq(u.sel and u.sel["name"], "Clock", "MENU 0 6 6")
-    u = t.keys("MENU")
+    u = t.keys("OK")
     t.eq(u.id, "Text", "OK: the clock typed by hand")
-    u = t.keys("2 0 2 6 0 2 3 0 1 8 0 0 MENU")
+    u = t.keys("2 0 2 6 0 2 3 0 1 8 0 0 OK")
     t.check(u.id == "Text" or (u.toast and u.toast["head"]), "Feb 30 refused", (u.id, u.toast))
     t.check(u.toast is not None, "with a reason", u.toast)
     t.home()
-    u = t.keys("MENU 0 6 6 MENU")
-    u = t.keys("2 0 2 6 1 0 1 3 1 2 3 4 MENU")
+    u = t.keys("OK 0 6 6 OK")
+    u = t.keys("2 0 2 6 1 0 1 3 1 2 3 4 OK")
     t.check(u.id != "Text", "a good date is taken", (u.id, u.toast))
 
 
@@ -141,6 +141,6 @@ def end_tone_is_a_transmit_setting(t):
     """The end tone is in the menus at 0 8 4 (Transmit) and in the channel editor's settings."""
     name, value, _ = t.get_full("0 8 4")
     t.eq(name, "End tone", "0 8 4")
-    u = t.keys("MENU 0 8 4")
+    u = t.keys("OK 0 8 4")
     t.eq((u.title, u.sel and u.sel["name"], u.sel and u.sel["value"]), ("Transmit", "End tone", value),
          "MENU 0 8 4 reaches it")

@@ -23,6 +23,7 @@ use ferrite_core::msg::{Device, LiveAll, RadioCmd};
 use ferrite_core::VERSION;
 use ferrite_ui::boot::{self, BootInfo, Check, State};
 use ferrite_ui::gfx::BG;
+use ferrite_ui::panel::{H, W};
 
 /// How often the app is ticked: often while a key is held (long presses fire at 700 ms, repeats every 100 ms:
 /// KEY-3, KEY-4), rarely otherwise (toasts, undo, timeouts, the clock), so the MCU sleeps.
@@ -233,7 +234,18 @@ fn read_calibration(store: &store::Store, flash: bool, cal_ok: bool, mcu_ok: boo
     {
         use ferrite_core::txcal::{gate, Fault, TxCal};
         // TX-13 to TX-15 (TX audit F8): the MCU check, the CRC since install, then the sector itself.
-        let tx = gate(if read && cal_ok { TxCal::read(&b) } else { Err(Fault::Blank) }, mcu_ok, cal_crc);
+        let mut tx = gate(if read && cal_ok { TxCal::read(&b) } else { Err(Fault::Blank) }, mcu_ok, cal_crc);
+        // CAL-21.3: the RM-08's chip gain rows, a level at a time (a small buffer: the store path's stack)
+        if let (true, Ok(c)) = (ferrite_core::txcal::OWN_GAIN, tx.as_mut()) {
+            use ferrite_core::txcal::{GAIN_AT, GAIN_LEVEL_LEN};
+            for l in 0..3 {
+                let mut rows = [0u8; GAIN_LEVEL_LEN];
+                let at = ferrite_core::layout::CALIBRATION.start + GAIN_AT + (l * GAIN_LEVEL_LEN) as u32;
+                if ferrite_store::Nor::read(&mut *store.nor(), at, &mut rows).is_ok() {
+                    c.set_gain(l, &rows);
+                }
+            }
+        }
         if let Err(f) = tx {
             bringup::line(match f {
                 Fault::Blank => b"tx calibration: locked, sector blank or unread",
@@ -347,13 +359,15 @@ struct BootOut {
 
 async fn boot_sequence(lcd: &mut Screen) -> BootOut {
     // Start-up as awaited steps (up to 150 ms each), then black, then the panel on.
-    for &s in st7789::STARTUP {
+    // the radio's orientation; the RT-950 Pro's is the driver's own sequence
+    let startup: &[st7789::Step] = if crate::display::MADCTL[0] == st7789::MADCTL_RT950 { st7789::STARTUP } else { &crate::display::STARTUP };
+    for &s in startup {
         if let Some(ms) = lcd.0.step(s) {
             Timer::after_millis(ms as u64).await;
         }
     }
     let c0 = crate::hal::time::cycles();
-    lcd.0.fill(0, 0, 240, 320, BG);
+    lcd.0.fill(0, 0, W as u16, H as u16, BG);
     let fill_us = crate::hal::time::cycles().wrapping_sub(c0) / crate::hal::clock::mhz();
     lcd.0.on(true);
     // The screen and keypad lights by PWM (DISP-22, DISP-23), full until the settings are read.
@@ -382,7 +396,7 @@ async fn boot_sequence(lcd: &mut Screen) -> BootOut {
     // The bring-up build never mounts it: nothing on the chip is taken as ours or written, and the settings
     // are the defaults, in RAM for this power-on.
     let (flash, store) = store::make();
-    if !cfg!(feature = "bringup") {
+    if !store::READ_ONLY {
         store::mount().await;
         // APRS-4: the heard list from its stored rows (their times unknown until GPS time: the GPS task gives
         // them again then).
@@ -410,7 +424,7 @@ async fn boot_sequence(lcd: &mut Screen) -> BootOut {
         && cal.iter().any(|&b| b != 0);
     check(CHECK_CAL, cal_ok);
     // CAL-7: the sector's CRC against the one the layout header recorded (recorded on the first boot that checks).
-    let cal_crc = if cal_ok && !cfg!(feature = "bringup") { store::check_cal().await } else { ferrite_core::txcal::CalCrc::Unknown };
+    let cal_crc = if cal_ok && !store::READ_ONLY { store::check_cal().await } else { ferrite_core::txcal::CalCrc::Unknown };
     bringup::line(match cal_crc {
         ferrite_core::txcal::CalCrc::Same => b"calibration crc: same as recorded",
         ferrite_core::txcal::CalCrc::Recorded => b"calibration crc: recorded now",
@@ -547,7 +561,7 @@ async fn boot_sequence(lcd: &mut Screen) -> BootOut {
     boot_report(flash, &checks, key_seen);
     // HF-18: a patch the flasher bundled goes into SPI flash (normal build; once: the same patch again writes
     // nothing). The bring-up build stores nothing and only says whether one is there.
-    match (ssb_bundle(), cfg!(feature = "bringup")) {
+    match (ssb_bundle(), store::READ_ONLY) {
         (None, _) => bringup::line(b"ssb: no patch bundled with this image"),
         (Some(_), true) => bringup::line(b"ssb: patch bundled; not installed (bring-up build stores nothing)"),
         (Some((p, patch)), false) => {
@@ -571,12 +585,12 @@ async fn boot_sequence(lcd: &mut Screen) -> BootOut {
             })
         }
     }
-    let ssb_ok = !cfg!(feature = "bringup") && store.ssb_check().is_ok_and(|p| p.is_some());
+    let ssb_ok = !store::READ_ONLY && store.ssb_check().is_ok_and(|p| p.is_some());
     if ssb_ok {
         bringup::line(b"ssb: stored patch verified");
     }
     // The store's state (the first normal boot formats Ferrite's areas: only layout::WRITABLE, never calibration).
-    bringup::line(match (cfg!(feature = "bringup"), store.mounted()) {
+    bringup::line(match (store::READ_ONLY, store.mounted()) {
         (true, _) => b"store: not mounted (bring-up build)",
         (false, ferrite_store::store::Mounted::Ok) => b"store: mounted",
         (false, ferrite_store::store::Mounted::FirstBoot) => b"store: first boot (Ferrite's areas formatted)",
@@ -1234,7 +1248,7 @@ fn setup_ui_boot(
         t.ssb_patch = ssb_ok;
         // LINK-19.6: the store's mount, for Console's debug info
         t.store = match store.mounted() {
-            _ if cfg!(feature = "bringup") => 0,
+            _ if store::READ_ONLY => 0,
             ferrite_store::store::Mounted::Ok => 1,
             ferrite_store::store::Mounted::FirstBoot => 2,
             ferrite_store::store::Mounted::Failed => 3,
@@ -1320,11 +1334,18 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     let mut lpm_since: Option<u32> = None;
     // PWR-26.3: when the governor last had a reason for the build's speed.
     let mut clock_high_at = 0u32;
+    // LINK-80: since when a draw has waited for a bulk round to drain the ring (at most HOLD_MS: never a stalled
+    // panel for a viewer that stopped reading)
+    #[cfg(feature = "screen-mirror")]
+    let mut mirror_hold_at: Option<u32> = None;
     let mut house_at = 0u32; // PWR-26.15
     // SAFE-8.4 (#559): when a redraw at 24 MHz was last slow (the governor's slow reason), and the switches put off
     // by a port still sending, last seen.
     let mut slow_at: Option<u32> = None;
     let mut flush_timeouts = 0u32;
+    // Ferrite XL: the screen last drawn, so a new one with no key behind it (a menu's timeout back to home) is drawn
+    // at full speed too (its 16 px text took visibly long at 24 MHz on black, Dec 16, 2026)
+    let mut drawn_screen = core::mem::discriminant(&app.screen());
     // SAT-6: a prediction under way: when it started (ms) and the slices' time so far (us), for its log line.
     let mut predict_at: Option<(u32, u64)> = None;
     // LINK-13.4: the DSP task codes receive audio for the PC (the cable's session listens).
@@ -1382,10 +1403,22 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         // (sampled every 2 s: PWR-26.15's once a second is enough; keyed always, for the hold).
         let shown = if house || live.tx.keyed { battery.update(&gauge, raw, now_ms(), live.tx.keyed) } else { None };
         if let Some(s) = shown {
-            let mv = ferrite_core::txcal::battery_mv(raw) as i32 + dev.selftest.battery_trim as i32 * 10;
-            dev.battery_mv = mv.max(0) as u16;
-            (dev.battery_pct, dev.battery_low, dev.battery_cutoff) = (s.pct, s.low, s.cutoff);
-            app.battery(s.pct); // PWR-24.3: Low Power Mode's Auto
+            // SBAR-9.4: a fixed supply's reading held while keyed: the RM-08's sense drops under transmit current
+            // (11.x V shown at 12.28 V on its input, Dec 17, 2026), the supply doesn't
+            if const { ferrite_core::model::FIXED_SUPPLY } && live.tx.keyed {
+            } else if const { ferrite_core::model::FIXED_SUPPLY } {
+                // A fixed supply (the RM-08): its volts on PA1 (`ferrite_core::model::supply_mv`, measured Dec 7, 2026),
+                // with the user trim; no percentage, low warning or cut-off. Low Power Mode's Auto by volts. PA1 at full
+                // scale: above the measurable range (about 12.3 V), `SUPPLY_ABOVE`, never a number.
+                let mv = ferrite_core::model::supply_mv(raw) as i32 + dev.selftest.battery_trim as i32 * 10;
+                dev.battery_mv = if raw >= ferrite_core::model::SUPPLY_TOP_RAW { ferrite_core::model::SUPPLY_ABOVE } else { mv.clamp(0, ferrite_core::model::SUPPLY_ABOVE as i32 - 1) as u16 };
+                app.supply(dev.battery_mv);
+            } else {
+                let mv = ferrite_core::txcal::battery_mv(raw) as i32 + dev.selftest.battery_trim as i32 * 10;
+                dev.battery_mv = mv.max(0) as u16;
+                (dev.battery_pct, dev.battery_low, dev.battery_cutoff) = (s.pct, s.low, s.cutoff);
+                app.battery(s.pct); // PWR-24.3: Low Power Mode's Auto
+            }
             // The cable log (TERM-28): the battery every 10 s (no charger-detect input is known on this board):
             // the reading now, the averaged one the % comes from, and the %.
             if now_ms().wrapping_sub(bat_logged) >= 10_000 {
@@ -1527,7 +1560,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                     Timer::after_millis(10).await;
                 }
                 Timer::after_millis(50).await; // the answer's bytes leave the UART
-                cortex_m::peripheral::SCB::sys_reset();
+                crate::tasks::link::restart();
             }
             LINK_HELLOS.store(ports.hellos(), Relaxed);
             crate::chan::BT_HELLOS.store(ports.bt_hellos(), Relaxed);
@@ -1535,6 +1568,13 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             LINK_ON.store(ports.binary(&app, Port::Cable, now_ms()), Relaxed);
             BT_LINK_ON.store(ports.binary(&app, Port::Bt, now_ms()), Relaxed);
             dev.bt = ports.bt_connected(&app, now_ms());
+            // The RM-08's module: where it is, and its audio connected (the status bar's Bluetooth connected).
+            #[cfg(feature = "bt-audio")]
+            {
+                let s = super::bt08::status();
+                (dev.bt08, dev.bt) = (s.phase, s.audio);
+                super::bt08::ui_turn(&mut app);
+            }
             dev.link = ferrite_core::msg::LinkLive {
                 cable: ports.link_on(Port::Cable, now_ms()),
                 baud_100: (CABLE_BAUD.load(Relaxed) / 100) as u16,
@@ -1574,6 +1614,10 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                     #[cfg(feature = "bench")]
                     ferrite_core::msg::DebugReq::Mem { .. } => ports.debug_answer(crate::debug::mem(r)),
                     ferrite_core::msg::DebugReq::Gga => ports.debug_answer(crate::debug::gga()),
+                    #[cfg(all(feature = "line-cmds", feature = "bt-audio"))]
+                    ferrite_core::msg::DebugReq::Bt08 { ask, i } => ports.debug_answer(super::bt08::answer(ask, i)),
+                    #[cfg(all(not(feature = "line-cmds"), feature = "bt-audio"))]
+                    ferrite_core::msg::DebugReq::Bt08 { .. } => {}
                     // TERM-36: the GPS task sends it and answers through GPS_ANS (checked again there).
                     #[cfg(feature = "bench")]
                     ferrite_core::msg::DebugReq::Gps { id, arg, quiet } => crate::chan::GPS_SEND.signal((id, arg, quiet)),
@@ -1610,7 +1654,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                         if set == ferrite_core::msg::LcdSet::Bus && !panel_asleep {
                             // The panel bus speed: the boot's timed fill again, at the clock draws run at now.
                             let c0 = crate::hal::time::cycles();
-                            lcd.0.fill(0, 0, 240, 320, BG);
+                            lcd.0.fill(0, 0, W as u16, H as u16, BG);
                             let mhz = crate::hal::clock::mhz();
                             new.bus = Some((crate::hal::time::cycles().wrapping_sub(c0) / mhz, mhz as u16));
                             app.redraw_all();
@@ -1761,7 +1805,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             } else {
                 lcd.0.sleep(false);
                 Timer::after_millis(PANEL_SLEEP_MS as u64).await;
-                lcd.0.modes(); // DISP-32: lost while dark (#182), set again before anything shows
+                crate::display::modes(&mut lcd.0); // DISP-32: lost while dark (#182), set again before anything shows
                 lcd.0.on(true);
                 app.redraw_all();
                 urgent = true;
@@ -1777,7 +1821,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             // command for 5 ms after sleep out.
             lcd.0.sleep(false);
             Timer::after_millis(PANEL_SLPOUT_MS).await;
-            lcd.0.modes();
+            crate::display::modes(&mut lcd.0);
             lcd.0.on(true);
             modes_at = now_ms();
             panel_at = modes_at; // a sleep in waits 120 ms after a sleep out, as after a wake
@@ -1813,6 +1857,10 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         if !panel_asleep && now_ms().wrapping_sub(panel_at) < WAKE_FAST_MS {
             why |= ferrite_core::clocktree::why::INPUT;
         }
+        // Ferrite XL: a new screen (a timeout, a signal's screen): its whole redraw at full speed, as a key's
+        if ferrite_ui::fonts::LARGE && core::mem::discriminant(&app.screen()) != drawn_screen {
+            why |= ferrite_core::clocktree::why::INPUT;
+        }
         // SAFE-8.4 (#559): a redraw at 24 MHz over half a second raises the clock for the next ones
         if slow_at.is_some_and(|t| ferrite_core::clocktree::slow_holds(now.wrapping_sub(t))) {
             why |= ferrite_core::clocktree::why::SLOW;
@@ -1832,6 +1880,9 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         let top = ferrite_core::clocktree::top_wanted(fixed, lpm_wait, why, audio)
             || (!fixed && lpm_wait.is_none() && !audio && polar_voice_top);
         if let Some(low) = target {
+            // The RM-08, a mobile on a fixed supply: never the 24 MHz step, its build speed (240 MHz) always (the user, Dec 7, 2026:
+            // "48 and up"; a home redraw took 36 ms at 24 MHz, 6 ms at 120, and the first key after idle met it)
+            let low = low && !ferrite_core::model::FIXED_SUPPLY;
             use crate::hal::clock::{LOW, NORMAL, TOP};
             let switched = crate::hal::clock::set_tree(if low { LOW } else if top { TOP } else { NORMAL });
             // SAFE-8.5 (#559): a switch put off by a port that didn't finish sending: noted (tried again later)
@@ -1876,8 +1927,27 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         // dB woke a whole-screen check 5-6 times a second, 25 ms each with nothing to send (14 % of the CPU, black,
         // Nov 4, 2026); keys and the knob raise the clock and draw at once
         let frame_min = if crate::hal::clock::is_low() { frame_min.max(IDLE_FRAME_MS) } else { frame_min };
+        // LINK-80: the screen mirror. A viewer's start sends the whole screen again, a strip at a time; while one
+        // watches the screen is drawn even with the panel asleep (for the viewer alone: the wake redraws the panel
+        // whole), so a start on a dark radio shows its screen too (Dec 9, 2026: only the SYNC came).
+        #[cfg(feature = "screen-mirror")]
+        let mirror = lcd.1.pass(crate::tasks::link::mirror_take_repaint());
+        #[cfg(feature = "screen-mirror")]
+        let asleep = panel_asleep && !mirror.live;
+        #[cfg(not(feature = "screen-mirror"))]
         let asleep = panel_asleep;
         let draw = !asleep && (urgent && !keys_wait || since >= frame_min);
+        // a strip for the viewer follows a draw in the same pass, so the panel shows the App's state before the
+        // strip's whole redraw (for the viewer alone) marks everything drawn
+        #[cfg(feature = "screen-mirror")]
+        let draw = {
+            const HOLD_MS: u32 = 100;
+            let hold = draw && mirror.hold && now_ms().wrapping_sub(*mirror_hold_at.get_or_insert(now_ms())) < HOLD_MS;
+            if !hold {
+                mirror_hold_at = None;
+            }
+            draw && !hold || mirror.strip
+        };
         let (c0, b0, i0) = (crate::hal::time::cycles(), crate::bus::LCD_BYTES.load(Relaxed), crate::IRQ_CYCLES.load(Relaxed));
         ferrite_ui::prof::take(); // bench builds: this draw's profile alone
         ui_mark(ferrite_core::hangmark::ui::DRAW_RENDER);
@@ -1886,6 +1956,11 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             let (r0, low) = (now_ms(), crate::hal::clock::is_low());
             app.render(lcd, &live, &dev, store);
             (last_draw, urgent) = (now_ms(), false);
+            // bench builds: each screen's redraw times, for the terminal's `draws`
+            #[cfg(feature = "bench")]
+            ferrite_ui::prof::draw_note(app.screen().name(), core::mem::discriminant(&app.screen()) != drawn_screen,
+                crate::hal::time::cycles().wrapping_sub(c0) / crate::hal::clock::mhz());
+            drawn_screen = core::mem::discriminant(&app.screen());
             // SAFE-8.4 (#559): a slow redraw at 24 MHz
             if ferrite_core::clocktree::slow_draw(low, last_draw.wrapping_sub(r0)) {
                 slow_at = Some(last_draw);
@@ -2014,7 +2089,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         #[cfg(feature = "bench")]
         let tc = crate::hal::time::cycles();
         ui_mark(ferrite_core::hangmark::ui::TICK);
-        app.tick(now_ms(), &live, store);
+        app.tick(now_ms(), &live, store); #[cfg(feature = "usb-audio")] crate::tasks::link::link_pass(app.head_audio(live.tx.keyed), app.speaker_off()); // LINK-13.2, LINK-82
         #[cfg(feature = "bench")]
         PASS[7].fetch_add(crate::hal::time::cycles().wrapping_sub(tc), Relaxed);
         // SAT-6: satellite passes predicted in time slices of SAT_SLICE_US between keys and redraws (CPU-bound, not

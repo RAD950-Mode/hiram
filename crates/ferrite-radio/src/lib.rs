@@ -9,6 +9,7 @@
 //!   modem, keying with its read-back), through the bk4829 driver's [`bk4829::Bus`];
 //! - [`gps`] and [`bt`]: the GPS module's power and PB10, and the Bluetooth module's PB9, as decisions; [`cable`]:
 //!   the programming cable held while keyed (TX-43);
+//! - [`dry`]: a dry-only radio's (the RM-08's) transmit kept off the air, at the pins and the chips' bus;
 //! - [`flash`]: the SPI flash driver's guard on programs and erases; [`ptt`]: the PTT-at-power-on guard.
 //!
 //! The tests (`src/tests`) drive real plans from `ferrite-core` through a recording mock of every pin, DAC value,
@@ -19,6 +20,7 @@
 
 pub mod bt;
 pub mod cable;
+pub mod dry;
 pub mod chip;
 #[cfg(feature = "sim")]
 pub mod chipsim;

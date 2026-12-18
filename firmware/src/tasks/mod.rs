@@ -5,8 +5,17 @@ pub mod aprs;
 pub mod decode;
 pub mod dsp;
 pub mod gps;
+// The input sampler and the link are the board's: the RM-08 has no keypad matrix and no cable (its UART4 is the mic),
+// so its own files stand in for them, picked by path as `mod board` is (the module paths stay `tasks::input` and
+// `tasks::link` on every radio).
+#[cfg_attr(feature = "radio-rm08", path = "../board/rm08_input.rs")]
 pub mod input;
+#[cfg_attr(feature = "radio-rm08", path = "../board/rm08_link.rs")]
 pub mod link;
+/// The RM-08's Bluetooth module (its own task: the RT-950's BT513 is the link task's).
+#[cfg(feature = "bt-audio")]
+#[path = "../board/rm08_bt.rs"]
+pub mod bt08;
 pub mod radio;
 pub mod restore;
 // Hiram Edition: sstv stripped; storage moved into main loop upstream.

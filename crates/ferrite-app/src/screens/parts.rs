@@ -3,10 +3,10 @@
 //! arrow (marks are drawn shapes: the fonts are cut to text). Candidates for the display library; each paints
 //! its whole box, so it can be redrawn alone.
 
-use ferrite_ui::assets::*;
+use ferrite_ui::fonts::*;
 use ferrite_ui::font4::Font4;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::widgets as w;
 
 /// A rounded bar filled `num / den` in `fg` over LINE.
@@ -44,12 +44,20 @@ pub fn wrap(lcd: &mut impl Panel, x: i32, wd: i32, y: i32, lh: i32, max: i32, s:
             }
             if cut == 0 {
                 cut = w::fit(rest, f, wd).len().max(1);
+                // (host tests: a word longer than the line, split inside it)
+                w::clip_note(|| {
+                    let word = rest.split(|&c| c == b' ').next().unwrap_or(rest);
+                    ("word", word, wd, text4_width(word, f))
+                });
             }
         }
         let base = y + n * lh;
         w::field(lcd, x, wd, base - lh + 4, base + 4, base, &rest[..cut], &w::st(f, fg, bg, Align::Left));
         rest = rest[cut..].strip_prefix(b" ").unwrap_or(&rest[cut..]);
         n += 1;
+    }
+    if !rest.is_empty() {
+        w::clip_note(|| ("wrap", s, wd * n, text4_width(s, f))); // (host tests: lines left over)
     }
     n
 }
@@ -86,20 +94,20 @@ pub fn card(lcd: &mut impl Panel, x: i32, y: i32, wd: i32, h: i32, border: u16) 
 
 /// A dialog: a card with a coloured title band ("Can't transmit"). The body is the caller's, on SURFACE.
 pub fn dialog(lcd: &mut impl Panel, y: i32, h: i32, title: &[u8], c: u16) {
-    ferrite_ui::canvas::banded(lcd, 10, y, 220, h, BG, |lcd| {
-        card(lcd, 10, y, 220, h, c);
-        lcd.fill_r(11, y + 1, 218, 24, 2, c);
-        lcd.fill(11, y + 14, 218, 11, c);
-        lcd.text4_rows(19, y + 18, title, &UI_12B, WHITE, c, y + 2, y + 25);
+    ferrite_ui::canvas::banded(lcd, 10, y, W - 20, h, BG, |lcd| {
+        card(lcd, 10, y, W - 20, h, c);
+        lcd.fill_r(11, y + 1, W - 22, 24, 2, c);
+        lcd.fill(11, y + 14, W - 22, 11, c);
+        lcd.text4_rows(19, y + 18, title, &BODY_B, WHITE, c, y + 2, y + 25);
     });
 }
 
 /// A key chip like the hint bar's ("MENU 0 8 8"), blue outlined; returns its width.
 pub fn path_chip(lcd: &mut impl Panel, x: i32, y: i32, s: &[u8], bg: u16) -> i32 {
     // 17 px tall like the chips, so the 9 px capitals centre (DISP-19)
-    let wd = text4_width(s, &UI_12B) + 12;
+    let wd = text4_width(s, &BODY_B) + 12;
     ferrite_ui::canvas::banded(lcd, x, y, wd, 18, bg, |lcd| {
-        w::field(lcd, x, wd, y, y + 17, y + 13, s, &w::st(&UI_12B, BLUE, bg, Align::Center));
+        w::field(lcd, x, wd, y, y + 17, y + 13, s, &w::st(&BODY_B, BLUE, bg, Align::Center));
         lcd.frame_r(x, y, wd, 17, 1, BLUE);
     });
     wd

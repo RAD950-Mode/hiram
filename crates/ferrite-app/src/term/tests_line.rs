@@ -116,9 +116,11 @@ fn command_line_edges() {
     // TERM-12: get lists the settings away from their defaults, and says when there are none
     let s = r.send(b"get\r");
     assert!(s.contains("All settings are at their defaults."), "{s:?}");
-    r.send(b"set 0 7 7 2 Off\r");
+    // (a setting the RM-08 has: 0 7 7 2 is greyed there, no Low Power Mode)
+    let (cmd, want) = if ferrite_core::model::NO_LPM { (&b"set 0 7 1 Daylight\r"[..], "set 0 7 1 1 Daylight") } else { (&b"set 0 7 7 2 Off\r"[..], "set 0 7 7 2 Off") };
+    r.send(cmd);
     let s = r.send(b"get\r");
-    assert!(s.contains("set 0 7 7 2 Off"), "{s:?}");
+    assert!(s.contains(want), "{s:?}");
     // LINK-19: a remote knob step while keyed is refused with the reason
     r.app.radio.keyed = Some(0);
     let s = r.send(b"knob +2\r");

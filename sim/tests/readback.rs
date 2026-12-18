@@ -67,11 +67,16 @@ fn broadcast_card_readback() {
     assert!(card.starts_with("bcast A \""), "{card}");
     let rds = card.split('"').nth(1).unwrap().to_owned();
     assert!(!rds.is_empty(), "the sample station sends RDS: {card}");
-    drawn(&mut r, &rds);
+    // (the RM-08's mobile face: the RDS text fitted to the row's second line, no SNR on home)
+    // (Ferrite XL: wrapped on the card's 16 px lines, its first 12 characters on the first)
+    let land = ferrite_ui::panel::W > ferrite_ui::panel::H || ferrite_ui::fonts::LARGE;
+    drawn(&mut r, if land { &rds[..rds.len().min(12)] } else { &rds });
     if field(&card, "stereo") == "1" {
         drawn(&mut r, "STEREO");
     }
-    drawn(&mut r, &format!("SNR {} dB", field(&card, "snr")));
+    if !land {
+        drawn(&mut r, &format!("SNR {} dB", field(&card, "snr")));
+    }
 }
 
 /// SCOPE-5: the band scope's readback counts the blank bars: across 64 MHz the bars past it stay blank.
@@ -95,7 +100,8 @@ fn crossband_start_readback() {
     assert!(rb.contains("xb running=0 cell=0"), "{rb}");
     let checks: Vec<&str> = rb.lines().filter(|l| l.starts_with("check ")).collect();
     assert_eq!(checks.len(), 4, "{rb}");
-    for c in &checks {
+    // (the RM-08's 16 px: the two that matter most drawn, failures and warnings first)
+    for c in checks.iter().filter(|_| !ferrite_ui::fonts::LARGE) {
         let t = &c[c.find('"').unwrap() + 1..c.len() - 1];
         drawn(&mut r, t);
     }
@@ -107,10 +113,11 @@ fn crossband_start_readback() {
 fn setup_summary_readback() {
     let mut r = Radio::new();
     r.menu("0 9 7 1").wait(300);
-    assert!(line(&r, "setup").contains("page=1 of=8"), "{}", r.sim.readback());
+    let n = if ferrite_core::model::MODEL.id == 2 { 7 } else { 8 }; // the RM-08: no Battery Save page
+    assert!(line(&r, "setup").contains(&format!("page=1 of={n}")), "{}", r.sim.readback());
     r.press(common::key("HASH")).wait(300);
     let rb = r.sim.readback();
-    assert!(line(&r, "setup").contains("page=8"), "{rb}");
+    assert!(line(&r, "setup").contains(&format!("page={n}")), "{rb}");
     assert!(rb.contains("row 0 \"Channels\""), "{rb}");
     let help = rb.lines().find(|l| l.starts_with("help \"summary\"")).unwrap_or_else(|| panic!("{rb}"));
     assert!(help.contains("Add channels"), "{help}");

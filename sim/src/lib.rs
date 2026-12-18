@@ -9,6 +9,14 @@ pub mod parts;
 pub mod simcore;
 pub mod rad950_wf;
 
+/// The simulator's output folder for this build's radio (`ferrite_core::model`): `target/sim/` for the RT-950 Pro,
+/// `target/sim-<radio>/` for the others, so the two builds' screens and flash files don't mix.
+pub fn out_dir() -> std::path::PathBuf {
+    let m = ferrite_core::model::MODEL;
+    let sub = if m.slug == "rt950" { "sim".into() } else { std::format!("sim-{}", m.slug) };
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../target").join(sub)
+}
+
 /// An RGB image (0xRRGGBB per pixel) as a PNG.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn save_rgb(px: &[u32], w: usize, h: usize, path: &std::path::Path) {

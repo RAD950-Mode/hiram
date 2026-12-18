@@ -15,7 +15,7 @@ use crate::chan::{Channel, ChannelStore, FLAG_HIDDEN, NO_ZONE, ZoneId};
 use crate::data::Op;
 use crate::hints;
 use crate::keys::{KeyEvent, Press};
-use crate::slot::{chan_label, shift_text, tone_text, MODES};
+use crate::slot::chan_label;
 use crate::{App, Screen, MENU_TIMEOUT_MS};
 use ferrite_core::freq::{mhz, Freq10};
 use ferrite_core::keys::Key;
@@ -44,13 +44,13 @@ const RECENT_MAX: u16 = crate::chan::RECENT_MAX as u16;
 
 /// The row actions (C10), in order.
 const ACTIONS: [(&str, crate::text::Txt); 8] = [
-    ("Edit", txt!("Its settings, in place on the active slot")),
-    ("Rename", txt!("Up to 16 characters")),
+    ("Edit", txt!("Its settings, in place on the active slot", rm08 = "Its settings, on the active slot")),
+    ("Rename", txt!("Up to 16 characters", rm08 = "Up to 16 letters")),
     ("Move", txt!("To another zone, or none")),
     ("Renumber", txt!("Changes its place in its zone")),
-    ("Copy to slot", txt!("The active slot goes to this channel")),
+    ("Copy to slot", txt!("The active slot goes to this channel", rm08 = "The active slot goes to it")),
     ("Skip", txt!("Left out of every scan")),
-    ("Hide", txt!("Out of the lists; still there by number")),
+    ("Hide", txt!("Out of the lists; still there by number", rm08 = "Out of lists; kept by number")),
     ("Delete", txt!("Asks first")),
 ];
 
@@ -97,6 +97,10 @@ struct ViewOf<'a, S: ChannelStore> {
     near: NearList,
 }
 
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
+super::layout!("browse");
+use layout::{PICK_ROWS};
+
 impl<S: ChannelStore> ViewOf<'_, S> {
     fn n(&self) -> u16 {
         match self.view {
@@ -129,12 +133,10 @@ impl<S: ChannelStore> ViewOf<'_, S> {
         }
     }
 
-
     /// Recent (CHAN-25): the r-th channel used, newest first, from the store's list; a deleted one is skipped.
     fn recent(&self, r: u16) -> Option<Channel> {
         (0..RECENT_MAX).filter_map(|k| self.store.recent(k)).filter_map(|n| self.store.get(n)).nth(r as usize)
     }
-
 
     /// Nearby: the r-th nearest listed channel with a position, and its distance and bearing (CHAN-15), from the
     /// list found once ([`NearList`]): one record read a row.
@@ -300,7 +302,7 @@ impl View for Browse {
             (Key::Exit, Short, Mode::List) if self.view != PICKER => {
                 // back to the picker, on this view's row
                 let row = if self.view == 0 { self.zone } else { store.zones() + self.view as u16 - 1 };
-                s = Browse { view: PICKER, cur: Cursor { sel: row, top: 0 }.shown(picker_n(store), ROWS1, &|i| picker_keep(store, i)), ..Browse::new() };
+                s = Browse { view: PICKER, cur: Cursor { sel: row, top: 0 }.shown(picker_n(store), PICK_ROWS, &|i| picker_keep(store, i)), ..Browse::new() };
             }
             (Key::Exit, Short, Mode::List) => return app.back(),
             (Key::Exit, Short, Mode::Actions(_)) => s.mode = Mode::List,
@@ -321,7 +323,7 @@ impl View for Browse {
     fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
         let mut s = self;
         match self.mode {
-            Mode::List if self.view == PICKER => s.cur = self.cur.step(d, picker_n(store), ROWS1, &|i| picker_keep(store, i)),
+            Mode::List if self.view == PICKER => s.cur = self.cur.step(d, picker_n(store), PICK_ROWS, &|i| picker_keep(store, i)),
             Mode::List => {
                 let v = view_of(store, &self, app);
                 // an empty view: nothing to move to (each turn searched every record twice, sim/tests/limits.rs)
@@ -350,102 +352,7 @@ impl View for Browse {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let store = cx.store;
-        let data = store.data();
-        let list = self.mode == Mode::List;
-        app.page(lcd, (self.view != PICKER, list));
-        // the fix only moves Nearby's rows: in another view a new fix redrew the list, and a full radio's count with it
-        if !app.gate((self, data.version(), data.fix().map(|f| f.pos).filter(|_| self.view == V_NEARBY))) {
-            return;
-        }
-        if self.view == PICKER {
-            return picker(app, lcd, store, self.cur);
-        }
-        let view = self.view;
-        let v = view_of(store, &self, app);
-        let n = v.n();
-        let ch = v.at(self.cur.sel);
-        if !list {
-            return actions(app, lcd, store, self, ch);
-        }
-        let mut name = Buf::<20>::new();
-        name.set(if view == 0 { zone_name(store, self.zone) } else { Buf::from(VIEWS[view as usize - 1].as_bytes()) }.as_bytes());
-        let shown = shown(app, &v) as usize;
-        let mut r = Buf::<24>::new();
-        match view {
-            V_NEARBY => r.set(b"nearest first"),
-            V_RECENT => r.set(b"newest first"),
-            _ => {
-                let _ = uwrite!(r, "{} {}", shown, if shown == 1 { "channel" } else { "channels" });
-            }
-        }
-        app.list_head(lcd, name.as_bytes(), r.as_bytes());
-        let rows = self.cur.rows(n, ROWS2, &|i| v.keep(i), |row, i| {
-            let (c, db) = if view == V_NEARBY {
-                match v.nearest(i) {
-                    Some((c, db)) => (Some(c), Some(db)),
-                    None => (None, None),
-                }
-            } else {
-                (v.at(i), None)
-            };
-            if let Some(c) = c {
-                let (mut f, mut sub, mut right) = (Buf::<16>::new(), Buf::<48>::new(), Buf::<12>::new());
-                mhz_text(c.rx, &mut f);
-                let mut l = Buf::<32>::new();
-                chan_label(c.num, &mut l);
-                sub.push(l.as_bytes());
-                if let Some((m, _)) = db {
-                    dist_text(m, app.set.units, &mut right);
-                    let _ = uwrite!(sub, " \u{b7} {}", Txt(f.as_bytes()));
-                } else {
-                    right.set(f.as_bytes());
-                }
-                if view != 0 {
-                    sub.push(" \u{b7} ".as_bytes());
-                    sub.push(zone_name(store, c.zone).as_bytes());
-                }
-                let mut t = Buf::<16>::new();
-                tone_text(c.cfg.tx_tone, &mut t);
-                if !t.is_empty() {
-                    let _ = uwrite!(sub, " \u{b7} {}", Txt(t.as_bytes()));
-                }
-                shift_text(&c.cfg, false, &mut t);
-                if !t.is_empty() {
-                    let _ = uwrite!(sub, " {}", Txt(t.as_bytes()));
-                }
-                if c.cfg.mode != 0 {
-                    let _ = uwrite!(sub, " \u{b7} {}", MODES[c.cfg.mode as usize % MODES.len()]);
-                }
-                let r = Row2 {
-                    title: c.name(),
-                    right: right.as_bytes(),
-                    arrow: db.map(|d| Some(d.1)),
-                    sub: sub.as_bytes(),
-                    sub_right: if c.skip() { b"skip" } else { b"" },
-                    selected: i == self.cur.sel,
-                    ..Row2::default()
-                };
-                app.row2(lcd, row, &r);
-            }
-        });
-        app.rows_end(lcd, rows, ROWS2, ROW2_H);
-        app.list_cue(lcd, self.cur, n, ROWS2, ROW2_H, rows, &|i| v.keep(i));
-        if rows == 0 {
-            let (a, b): (&[u8], &[u8]) = match view {
-                V_NEARBY if data.fix().is_none() => (b"Needs a GPS fix", b"Nearby sorts by distance from it"),
-                V_NEARBY => (b"No channels with a position", b"Set them: ch N pos= or the link"),
-                V_RECENT => (b"Nothing recent", b"Channels you tune, use or hear"),
-                V_BROADCAST => (b"No stations saved", b"Hold 9 on broadcast saves one"),
-                _ => (b"No channels here", b"Hold 9 on a VFO to save one"),
-            };
-            app.empty(lcd, a, b);
-        }
-        if app.drawn.hash[R_HELP] != 0 {
-            // the box is gone: everything under it again
-            app.drawn.hash[R_HELP] = 0;
-            app.drawn.hash[R_PAGE] = 0;
-        }
+        layout::render(self, app, lcd, cx);
     }
 
     fn hints(self, _: &App) -> Hints {
@@ -518,91 +425,6 @@ fn band_counts(app: &mut App, store: &impl ChannelStore) -> [u16; BAND_VIEWS.len
         app.band_counts = (key, n);
     }
     app.band_counts.1
-}
-
-/// C8: the zones and views, with how many channels each holds.
-fn picker(app: &mut App, lcd: &mut impl Panel, store: &impl ChannelStore, cur: Cursor) {
-    let mut l = Buf::<24>::new();
-    let _ = uwrite!(l, "{} channels", store.count());
-    app.list_head(lcd, l.as_bytes(), b"zones and views");
-    let z = store.zones();
-    let rows = cur.rows(picker_n(store), ROWS1, &|i| picker_keep(store, i), |row, i| {
-        let mut v = Buf::<12>::new();
-        let name: Buf<16> = if i < z {
-            // a zone as the zones page shows it: chips and count, dimmed when empty (CHAN-27, CHAN-30)
-            let r = super::zones::ZoneRow::of(app, store, i);
-            let sel = i == cur.sel;
-            if app.dirty(R_ROW + row, Mix::new().h(&2u8).h(&r).h(&sel).get()) {
-                super::zones::zone_row(lcd, LIST_Y + row as i32 * ROW1_H, ROW1_H, &r, sel, app.cue());
-            }
-            return;
-        } else {
-            let k = (i - z) as u8 + 1;
-            match k {
-                V_ALL => {
-                    let _ = uwrite!(v, "{}", store.count());
-                }
-                V_RECENT | V_NEARBY => v.set(b">"),
-                _ => {
-                    let _ = uwrite!(v, "{}", band_counts(app, store)[k as usize - 2]);
-                }
-            }
-            Buf::from(VIEWS[k as usize - 1].as_bytes())
-        };
-        app.row1(lcd, row, name.as_bytes(), v.as_bytes(), false, i == cur.sel, false);
-    });
-    app.rows_end(lcd, rows, ROWS1, ROW1_H);
-    app.list_cue(lcd, cur, picker_n(store), ROWS1, ROW1_H, rows, &|i| picker_keep(store, i));
-    let help = if cur.sel < z { txt!("A zone's channels, by number") } else {
-        match (cur.sel - z) as u8 + 1 {
-            V_ALL => txt!("Every channel, zoned or not"),
-            V_RECENT => txt!("Channels heard lately, from the event log"),
-            V_NEARBY => txt!("Channels with a position, nearest first"),
-            V_BROADCAST => txt!("Saved FM stations: the FM screen's OK"),
-            _ => txt!("Every channel on this band"),
-        }
-    };
-    app.help_txt(lcd, 300 - 38, 34, help, b"MENU 0 2 1");
-}
-
-/// C10: the actions for one channel, or picking a zone or number for it.
-fn actions(app: &mut App, lcd: &mut impl Panel, store: &impl ChannelStore, b: Browse, ch: Option<Channel>) {
-    let Some(c) = ch else {
-        return app.empty(lcd, b"No channel", b"");
-    };
-    let mut l = Buf::<32>::new();
-    chan_label(c.num, &mut l);
-    app.list_head(lcd, c.name(), l.as_bytes());
-    for (i, (name, _)) in ACTIONS.iter().enumerate() {
-        let mut v = Buf::<20>::new();
-        match i {
-            2 => v.set(zone_name(store, c.zone).as_bytes()),
-            5 => v.set(if c.skip() { b"On" } else { b"Off" }),
-            _ => {}
-        }
-        if i == 3 {
-            let mut t = Buf::<32>::new();
-            chan_label(c.num, &mut t);
-            v.set(t.as_bytes());
-        }
-        let (sel, val) = match b.mode {
-            Mode::Actions(a) => (a as usize == i, v),
-            Mode::Move if i == 2 => (true, Buf::from(zone_name(store, b.cur.top).as_bytes())),
-            Mode::Renumber if i == 3 => {
-                let mut t = Buf::<32>::new();
-                chan_label(b.cur.top, &mut t);
-                (true, Buf::from(t.as_bytes()))
-            }
-            _ => (false, v),
-        };
-        app.row1(lcd, i, name.as_bytes(), val.as_bytes(), false, sel, false);
-    }
-    let help = match b.mode {
-        Mode::Actions(a) => ACTIONS[a as usize].1,
-        Mode::Move => txt!("Knob picks the zone; OK moves it"),
-        _ => txt!("Knob steps 1, left and right 10; OK sets it"),
-    };
-    app.help_txt(lcd, 300 - 38, 34, help, b"");
 }
 
 /// After the shared confirm deleted a channel: the list again, its cursor on a channel that still exists.

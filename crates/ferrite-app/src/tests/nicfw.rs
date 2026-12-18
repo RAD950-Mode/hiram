@@ -130,7 +130,7 @@ fn entry_four_mhz_digits_and_the_ends() {
     let fits = |t: &mut T| {
         let h = hints(t);
         let w = ferrite_ui::widgets::hint_width(&mut ferrite_ui::fb::FrameBuffer::new(), &h);
-        assert!(w <= 224, "KEY-9: {h:?} is {w} px");
+        assert!(w <= ferrite_ui::panel::W - 16, "KEY-9: {h:?} is {w} px");
     };
     fits(&mut t);
     type_in(&mut t, "*");

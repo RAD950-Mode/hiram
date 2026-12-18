@@ -112,8 +112,12 @@ fn aprs_mode_takes_slot_c() {
 fn aprs_slot_is_locked() {
     let mut a = A::new();
     a.mode(true);
-    a.tap(Key::Slot);
-    a.tap(Key::Slot);
+    if crate::C_DATA_ONLY {
+        a.app.select_slot(2); // the RM-08: A/B doesn't go to C
+    } else {
+        a.tap(Key::Slot);
+        a.tap(Key::Slot);
+    }
     assert_eq!(a.app.active(), 2);
     a.cmds();
     for k in [Key::Up, Key::Down, Key::Left, Key::VfoMem, Key::Digit(1)] {
@@ -158,8 +162,12 @@ fn kiss_on_makes_c_the_aprs_slot() {
     assert!(c.contains(&RadioCmd::Watch(0b100)) && c.contains(&RadioCmd::Awake(0b100)) && c.contains(&RadioCmd::AprsSlot(0b100)));
     assert_eq!(crate::screens::transmit::tx_freq(&a.app, APRS_SLOT), 14_439_000, "frames go out on the APRS frequency");
     // Locked as APRS-19, with KISS's message.
-    a.tap(Key::Slot);
-    a.tap(Key::Slot);
+    if crate::C_DATA_ONLY {
+        a.app.select_slot(2); // the RM-08: A/B doesn't go to C
+    } else {
+        a.tap(Key::Slot);
+        a.tap(Key::Slot);
+    }
     assert_eq!(a.app.active(), 2);
     assert_eq!(a.app.greyed(Item::Mode), Some("Slot C held by KISS"));
     a.cmds();
@@ -733,8 +741,12 @@ fn power_on_the_aprs_slot_is_the_aprs_power() {
     a.app.radio.tx_built = true;
     let own = a.app.slot(APRS_SLOT).cfg().power;
     a.mode(true);
-    a.tap(Key::Slot);
-    a.tap(Key::Slot);
+    if crate::C_DATA_ONLY {
+        a.app.select_slot(2); // the RM-08: A/B doesn't go to C
+    } else {
+        a.tap(Key::Slot);
+        a.tap(Key::Slot);
+    }
     assert_eq!(a.app.active(), 2);
     assert_eq!(a.app.greyed(Item::Power), None, "not refused");
     assert_eq!(a.app.greyed(Item::Mode), Some("Slot C held by APRS mode"), "the rest stays locked");
@@ -783,6 +795,9 @@ fn vm_beacons() {
     a.mode(true);
     a.app.set_callsign(b"VE7TES");
     a.wait(200);
+    if crate::C_DATA_ONLY {
+        a.app.select_slot(APRS_SLOT); // the RM-08: A/B doesn't go to C
+    }
     while a.app.active() != APRS_SLOT {
         a.tap(Key::Slot);
     }

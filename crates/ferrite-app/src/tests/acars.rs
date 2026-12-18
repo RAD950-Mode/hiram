@@ -406,7 +406,7 @@ fn hash_toggles_the_strip() {
     assert!(s.strip && s.cur.top > 0, "the 10th row is off a 9-row page (compact rows, ACARS-4): {s:?}");
     let fb = a.render();
     // the strip's background under the status bar
-    assert_eq!(fb.at(120, 22), ferrite_ui::gfx::SURFACE);
+    assert_eq!(fb.at(120, ferrite_ui::widgets::SBAR_H + 2), ferrite_ui::gfx::SURFACE);
     a.tap(Key::Hash);
     assert!(!a.acars().strip);
 }

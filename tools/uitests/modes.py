@@ -21,23 +21,30 @@ def hf_line(u):
 def hf_open(t):
     """MENU 0 3 3, past the SSB patch's load (HF-3): the readback's `hf freq=...` line."""
     t.home()
-    u = t.keys("MENU 0 3 3")
+    u = t.keys("OK 0 3 3")
     t.eq(u.id, "Hf", "MENU 0 3 3")
-    return t.wait(lambda u: "freq" in hf_line(u), timeout=20, what="HF mode loaded (the SSB patch streamed in)")
+    return t.wait(hf_ready, timeout=20, what="HF mode loaded (the SSB patch streamed in)")
+
+
+def hf_ready(u):
+    """HF mode takes keys: its `hf freq=...` line, and past the load's hints (BACK "Cancel" alone, HF-3: keys are
+    dropped then). Entering with the patch installed, the screen waits for the Radio task's first report before
+    any `hf loading=N` shows, so the frequency line alone isn't enough."""
+    return "freq" in hf_line(u) and [tuple(h) for h in u.hints] != [("BACK", "Cancel")]
 
 
 def hf_type(t, mhz):
     """Types a frequency in MHz in HF mode: digits, * for the point, OK enters (VFO-24)."""
     whole, _, frac = f"{float(mhz):.5f}".partition(".")
     frac = frac.rstrip("0") or "0"
-    seq = " ".join(whole) + " STAR " + " ".join(frac) + " MENU"
+    seq = " ".join(whole) + " STAR " + " ".join(frac) + " OK"
     return t.keys(seq, settle=0.3)
 
 
 def hf_loaded(t):
     """The screen once HF mode's SSB patch is in (HF-19: a change from AM to a sideband streams it, a few seconds on
     the radio; `hf loading=N` meanwhile, with no mode)."""
-    return t.wait(lambda u: "freq" in hf_line(u), timeout=20, what="HF loaded (the SSB patch streamed in)")
+    return t.wait(hf_ready, timeout=20, what="HF loaded (the SSB patch streamed in)")
 
 
 def hf_mode(t, want, tries=6):
@@ -203,7 +210,9 @@ def hf_keys(t):
         # (25 m in CW at 1 kHz on black): there ◀ stays put, ▶ goes down and ◀ comes back up.
         s0, rx = hf_line(u)["step"], hf_rx(hf_line(u))
         top = (10000, 1000, 25000)[rx]  # the largest of STEPS_AM, STEPS_SSB, STEPS_FM in screens/hf.rs
-        if step_hz(s0) >= top:
+        if not t.can("LEFT"):
+            t.note("no ◀ on this radio: the step keys not checked")
+        elif step_hz(s0) >= top:
             u = key("LEFT")
             t.eq(hf_line(u)["step"], s0, f"◀ at the largest step ({s0}): stays put")
             u = key("RIGHT")
@@ -232,13 +241,13 @@ def hf_keys(t):
         t.check(hf_line(u)["mode"] != m0, "SIDE2: the next mode", (m0, hf_line(u)))
         u = t.keys("7 STAR 1")
         t.eq(hf_line(u)["entry"], "Go to 7.1 MHz", "digits and * type a frequency")
-        u = t.keys("MENU", settle=0.3)
+        u = t.keys("OK", settle=0.3)
         t.eq((hf_line(u)["freq"], hf_line(u)["entry"]), ("7.10000", ""), "OK enters it")
         u = t.press("7", long=True)
         t.eq(u.id, "Recall", "hold 7: the recent list")
         u = t.keys("BACK")
         t.eq(u.id, "Hf", "BACK: HF mode again")
-        u = t.press("MENU", long=True)
+        u = t.press("OK", long=True)
         t.eq([r["name"] for r in u.rows][:4], ["Step", "Bandwidth", "AGC", "Recent list"],
              "hold MENU: HF's options (LNA and fine tune hidden until SSB, HF-35)")
         u = t.keys("0")
@@ -281,25 +290,33 @@ def hf_seek(t):
 
 @test("HF-3", pages=("Group", "Hf"))
 def hf_patch_load_back_cancels(t):
-    """Opening HF mode with the SSB patch streams it in behind a progress bar (`hf loading=N`); BACK during the
-    load cancels and goes back one level (to Tools)."""
-    u = t.keys("MENU 0 9")
+    """Opening HF mode on a sideband with the SSB patch streams it in behind a progress bar (`hf loading=N`); BACK
+    during the load cancels and goes back one level (to Tools). Left in AM, entry streams nothing (HF-3), so the
+    VFO goes to USB first and is put back after."""
+    u = t.keys("OK 0 9")
     patch = u.row("SSB patch")["value"]
     t.need(patch == "Installed", f"no SSB patch to load ({patch!r}): nothing streams in")
-    t.home()
-    t.keys("MENU 0 3")
-    u = t.keys("3", settle=0.05)
-    t.check("loading" in hf_line(u), "the patch loading, with its progress", u.lines)
-    u = t.keys("BACK")
-    t.eq((u.id, u.title), ("Group", "Tools"), "BACK during the load: back one level")
-    t.eq(u.state["mode"], "off", "HF mode stopped")
+    vfo = HfVfo(t)
+    try:
+        if float(vfo.freq) >= 30:
+            hf_type(t, 14.2)
+        t.check(hf_mode(t, "USB") is not None, "USB offered (left on a sideband, entry loads the patch)")
+        t.home()
+        t.keys("OK 0 3")
+        u = t.keys("3", settle=0.05)
+        t.check("loading" in hf_line(u), "the patch loading, with its progress", u.lines)
+        u = t.keys("BACK")
+        t.eq((u.id, u.title), ("Group", "Tools"), "BACK during the load: back one level")
+        t.eq(u.state["mode"], "off", "HF mode stopped")
+    finally:
+        vfo.restore()
 
 
 @test("INST-14", pages=("Group", "Hf"), sim_args=("--no-ssb-patch",))
 def no_patch_no_ssb_modes(t):
     """Without the SSB patch HF mode offers no USB, LSB or CW: * cycles AM (and FM on chip 1's range) only; the
     rest works (tuning, bands)."""
-    u = t.keys("MENU 0 9")
+    u = t.keys("OK 0 9")
     patch = u.row("SSB patch")["value"]
     t.need(patch != "Installed", "the SSB patch is installed (the check needs a radio without it)")
     vfo = HfVfo(t)
@@ -406,8 +423,8 @@ def mode_screens_stop_the_broadcast(t):
         t.cmd(f"slot A vfo {'98.1' if t.sim else '100.1'}")
         u = t.wait(lambda u: u.state.get("mode") == "fm" and u.state.get("fm") == 1, timeout=5,
                    what="the broadcast slot plays")
-        for keys, want in (("1:long", "scope"), ("MENU 0 3 5", "tone"), ("MENU 0 3 2", "counter"),
-                           ("MENU 0 3 3", "hf")):
+        for keys, want in (("1:long", "scope"), ("OK 0 3 5", "tone"), ("OK 0 3 2", "counter"),
+                           ("OK 0 3 3", "hf")):
             t.home()
             u = t.keys(keys, settle=0.5)
             u = t.wait(lambda u: u.state.get("mode") == want, timeout=5, what=f"{keys}: {want} runs")
@@ -447,7 +464,7 @@ def sleep_timer_mutes_the_broadcast_slot(t):
     is no FM screen; ferrite#610: this test still opened one); tuned out of the band, the broadcast ends. Radio
     only: a quarter of an hour of wall clock; the host test (ferrite-app tests::bcast::sleep_timer_mutes_the_
     broadcast_slot) runs it on the simulated clock."""
-    u = t.keys("MENU 0 2 6 4")
+    u = t.keys("OK 0 2 6 4")
     t.eq(u.sel["name"], "Sleep timer", "MENU 0 2 6 4")
     t.knob(1)
     shortest = t.get("0 2 6 4")
@@ -577,7 +594,7 @@ def crossband_start_checks(t):
     1.25 m the band plan allows it."""
     t.cmd("slot A vfo 145.495 offset -0.6")
     t.cmd("slot B vfo 446.475 offset off")
-    u = t.keys("MENU 0 3 4")
+    u = t.keys("OK 0 3 4")
     t.eq(u.id, "Crossband", "MENU 0 3 4")
     rows = {r["name"]: r["value"] for r in u.rows}
     t.need(rows.get("Side 1", "").startswith("A ") and rows.get("Side 2", "").startswith("B "),
@@ -589,14 +606,14 @@ def crossband_start_checks(t):
             "checked (144.895 would be checked too, and both are in the band plan)", checks)
     t.home()
     t.cmd("slot A vfo 160.000 offset off")
-    u = t.keys("MENU 0 3 4")
+    u = t.keys("OK 0 3 4")
     checks = xb_checks(u)
     t.check(["fail", '"Side 1 can\'t transmit there"'] in checks, "side 1 on 160.000 MHz: refused, naming it", checks)
     u = t.keys("HASH")
     t.eq(u.state["mode"], "off", "# starts nothing")
     t.home()
     t.cmd("slot A vfo 222.000 offset off")
-    u = t.keys("MENU 0 3 4")
+    u = t.keys("OK 0 3 4")
     t.note(f"222.000 MHz: {xb_checks(u)}")
 
 
@@ -674,7 +691,7 @@ def hf_patch_streams_on_each_entry(t):
     """With the SSB patch installed every entry into HF mode streams it in (the load's progress, `hf loading=N`,
     shows each time); a change between USB, LSB and CW keeps it (no load), and only a change from AM back to a
     sideband loads it again (HF-19: AM powers the chip up without it)."""
-    u = t.keys("MENU 0 9")
+    u = t.keys("OK 0 9")
     t.need(u.row("SSB patch")["value"] == "Installed", "no SSB patch")
     vfo = HfVfo(t)
     try:
@@ -683,7 +700,7 @@ def hf_patch_streams_on_each_entry(t):
         t.check(hf_mode(t, "USB") is not None, "USB on 7.1 MHz (the patch installed)", hf_line(t.ui()))
         for i in range(2):
             t.home()
-            t.keys("MENU 0 3")
+            t.keys("OK 0 3")
             u = t.keys("3", settle=0.05)
             t.check("loading" in hf_line(u), f"entry {i + 1}: the patch streams in", u.lines)
             t.wait(lambda u: "freq" in hf_line(u), timeout=20, what="loaded")

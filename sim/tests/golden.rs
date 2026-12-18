@@ -18,15 +18,23 @@ use common::Radio;
 use ferrite_sim::simcore::{jump_names, Event};
 use std::path::{Path, PathBuf};
 
-const W: usize = 240;
-const H: usize = 320;
+const W: usize = ferrite_ui::panel::W as usize;
+const H: usize = ferrite_ui::panel::H as usize;
 
+/// `sim/golden/` for the RT-950 Pro's UI; `sim/golden/<ui>/` for every other UI (screens/UI-LAYERS.md).
 fn golden_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("golden")
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("golden");
+    match ui_slug() { "rt950" => base, s => base.join(s) }
 }
 
 fn diff_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/golden-diff")
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/golden-diff");
+    match ui_slug() { "rt950" => base, s => base.join(s) }
+}
+
+/// This build's UI (ferrite_ui::fonts::UI: "rt950", "rm08", "rt950xl"): each has its own goldens.
+fn ui_slug() -> &'static str {
+    ferrite_ui::fonts::UI
 }
 
 fn bless() -> bool {
@@ -109,6 +117,21 @@ fn shot_home(layout: u8, theme: u8, color: u8) -> Vec<u32> {
     r.sim.screen_rgb()
 }
 
+/// Setup's pages (MENU 0 9 7 1, OK through them): each as reviewed, the owner card's (page 4) and the summary's
+/// among them. The jump list reaches only the first; on the RM-08 each page is laid out for its screen (SETUP-1).
+#[test]
+fn setup_pages_match_their_goldens() {
+    let mut r = Radio::new();
+    r.menu("0 9 7 1").wait(500);
+    let pages = if ferrite_core::model::MODEL.id == 2 { 7 } else { 8 }; // the RM-08: no Battery Save page
+    let mut failures = Vec::new();
+    for p in 1..=pages {
+        failures.extend(check(&format!("setup-page-{p}"), &r.sim.screen_rgb()));
+        r.press(common::key("OK")).wait(500);
+    }
+    assert!(failures.is_empty(), "{} of {pages} setup pages changed:\n{}", failures.len(), failures.join("\n"));
+}
+
 /// Every screen as reviewed, pixel for pixel: the goldens hold the approved look, so a change to the fonts and
 /// sizes (DISP-6), the corners (DISP-19) or the centring of text in boxes (DISP-20) fails here until it is
 /// reviewed and blessed.
@@ -166,11 +189,40 @@ fn no_text_is_cut_off() {
 }
 
 /// HELP-1 to HELP-6, SELF-9: About's pages, ▶ by ▶ from About: System, the manual's QR code and the key card pages.
+/// The RM-08 has no LEDs page (HELP-6 is the RT-950's battery LED colours): ▶ passes it over there.
 #[test]
 fn help_pages_match_their_goldens() {
     let about = jump_names().position(|n| n.ends_with("About")).expect("About in the jump list");
     let mut failures = Vec::new();
-    for (i, name) in ["system", "manual", "home-keys", "side-keys", "shortcuts", "menu-numbers", "leds"].iter().enumerate() {
+    // Ferrite XL: the key cards take pages in 16 px (◀▶ go through each card's parts): every page from System to
+    // the self-test by its title, a part after the first numbered ("help-home-keys-2")
+    if ferrite_ui::fonts::LARGE && ferrite_ui::panel::W < ferrite_ui::panel::H {
+        let mut r = Radio::new();
+        r.sim.jump(about);
+        r.wait(200);
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..20 {
+            r.press(ferrite_core::keys::Key::Right);
+            r.wait(1000);
+            let title = r.sim.screen_name();
+            if title == "Self-test" || title.starts_with("Checks") {
+                break;
+            }
+            let slug: String = title.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+            let k = seen.iter().filter(|s| **s == slug).count();
+            seen.push(slug.clone());
+            let name = if k == 0 { format!("help-{slug}") } else { format!("help-{slug}-{}", k + 1) };
+            failures.extend(check(&name, &r.sim.screen_rgb()));
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+        return;
+    }
+    let pages: &[&str] = if ferrite_core::model::MODEL.id == 2 {
+        &["system", "manual", "home-keys", "side-keys", "shortcuts", "menu-numbers"]
+    } else {
+        &["system", "manual", "home-keys", "side-keys", "shortcuts", "menu-numbers", "leds"]
+    };
+    for (i, name) in pages.iter().enumerate() {
         let mut r = Radio::new();
         r.sim.jump(about);
         r.wait(200);
@@ -255,7 +307,11 @@ fn quick_mute_matches_its_goldens() {
             r.event(Event::Layout);
         }
         r.home();
-        r.press(Key::Slot).press(Key::Star).press(Key::Slot).press(Key::Slot).press(Key::Star);
+        if ferrite_app::C_DATA_ONLY {
+            r.press(Key::Slot).press(Key::Star).press(Key::Slot).press(Key::Star); // (the RM-08: A/B toggles A and B)
+        } else {
+            r.press(Key::Slot).press(Key::Star).press(Key::Slot).press(Key::Slot).press(Key::Star);
+        }
         // B's fake carrier: 20-22 s of every 25.
         while !r.sim.radio().live.slots[1].squelch_open {
             r.wait(20);
@@ -338,6 +394,9 @@ fn home_place_matches_its_goldens() {
 /// "Leaving" box half way through the SIDE1 + SIDE2 hold.
 #[test]
 fn low_power_home_matches_its_goldens() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode
+    }
     use ferrite_core::keys::Key;
     let mut r = Radio::new();
     r.home();
@@ -405,6 +464,9 @@ fn pager_card_matches_its_goldens() {
     r.run("menu 0 4 2 2; press OK; home");
     r.wait(26_000);
     let mut failures: Vec<String> = check("pager-card-small", &r.sim.screen_rgb()).into_iter().collect();
+    if ferrite_app::C_DATA_ONLY {
+        r.sim.app_mut().select_slot(2); // the RM-08: A/B doesn't go to C
+    }
     while r.sim.app().active() != 2 {
         r.press(Key::Slot).wait(300);
     }
@@ -450,5 +512,39 @@ fn acars_matches_its_goldens() {
     r.press(Key::Menu);
     r.wait(1000);
     failures.extend(check("acars-squitter", &r.sim.screen_rgb()));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The RM-08's Bluetooth group (MENU 0 3 9) and its device pages, with the module on and two devices found and one
+/// saved (the simulator has no module: its state is set as the firmware's UI task would set it).
+#[cfg(feature = "bt-audio")]
+#[test]
+fn bluetooth_screens_match_their_goldens() {
+    use ferrite_core::rm08bt::{Dev, Phase, Status, NAME_MAX};
+    fn dev(addr: &[u8; 12], name: &[u8]) -> Dev {
+        let mut n = [0u8; NAME_MAX];
+        n[..name.len()].copy_from_slice(name);
+        Dev { addr: *addr, name: n, name_n: name.len() as u8 }
+    }
+    let shot = |path: &str, knob: i32| {
+        let mut r = Radio::new();
+        r.home();
+        let st = Status { phase: Phase::Ready, found: 2, peer: Some(*b"0A1B2C3D4E5F"), audio: true, ..Status::OFF };
+        let a = r.sim.app_mut();
+        a.settings_mut().bt = true;
+        ferrite_app::z_bluetooth::remember(a.settings_mut(), *b"0A1B2C3D4E5F");
+        a.bt_update(st, &[dev(b"0A1B2C3D4E5F", b"Helmet BT"), dev(b"112233445566", b"Car speaker")]);
+        r.menu(path);
+        if knob != 0 {
+            r.knob(knob);
+        }
+        r.wait(4000); // past the request's toast
+        r.sim.screen_rgb()
+    };
+    let mut failures = Vec::new();
+    failures.extend(check("bt-menu-0-3-9", &shot("0 3 9", 0)));
+    failures.extend(check("bt-search-devices", &shot("0 3 9 2", 0)));
+    failures.extend(check("bt-devices", &shot("0 3 9 3", 0)));
+    failures.extend(check("bt-devices-forget", &shot("0 3 9 3", 1)));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

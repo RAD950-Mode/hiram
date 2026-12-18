@@ -1,0 +1,25 @@
+[package]
+name = "at32-usbd"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "AT32F403A USB full-speed device (the STM32F103-style USBFS block) with the Radtel RM-08's HID identity, its 0xF0 / CRC-16 report framing and a console byte pipe over it"
+
+[features]
+# Only for `examples/rm08_console.rs` (checked for thumbv7em with `cargo check --example`): the crate itself has no
+# dependencies.
+example = ["dep:ferrite-core", "dep:cortex-m", "dep:cortex-m-rt"]
+
+[dependencies]
+ferrite-core = { workspace = true, optional = true }
+cortex-m = { version = "0.7", optional = true }
+cortex-m-rt = { version = "0.7.5", optional = true }
+
+[[example]]
+name = "rm08_console"
+required-features = ["example"]
+
+[lints]
+workspace = true

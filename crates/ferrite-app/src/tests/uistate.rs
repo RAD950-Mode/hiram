@@ -107,7 +107,12 @@ fn state_and_bar_words() {
     assert!(find(&v, "state").contains(" mode=off"));
     let bar = find(&v, "bar");
     assert!(bar.contains(" gps=searching"), "{bar}");
-    assert!(bar.contains(" battery=61"), "{bar}");
+    if ferrite_core::model::FIXED_SUPPLY {
+        // the RM-08: the supply's volts (none read here: 0, red) in place of the battery
+        assert!(bar.contains(" supply=0 tier=2 ") && !bar.contains("battery="), "{bar}");
+    } else {
+        assert!(bar.contains(" battery=61"), "{bar}");
+    }
     assert_eq!(find(&v, "audio"), "audio made=3 dropped=1 waits=2 clips=0 peak=900 gain=4");
     let v = ui_dev(&t, &Device { gps: GpsState::Fix, ..Default::default() });
     assert!(find(&v, "bar").contains(" gps=fix"));
@@ -220,14 +225,17 @@ fn setup_pages_read_back() {
     let mut t = T::new();
     t.open(Dest::Setup);
     let mut heads = Vec::new();
-    for _ in 0..8 {
+    // the RM-08: seven pages, its Battery Save page passed over (no receiver sleep there)
+    let n = if crate::NO_BSAVE { 7 } else { 8 };
+    for _ in 0..n {
         let v = ui(&t);
         heads.push(find(&v, "setup page=").to_owned());
         t.tap(Key::Menu);
     }
-    assert_eq!(heads[0], r#"setup page=1 of=8 head="Welcome to Ferrite""#);
-    assert_eq!(heads[1], r#"setup page=2 of=8 head="Your callsign""#);
-    assert_eq!(heads[7], r#"setup page=8 of=8 head="All set""#);
+    assert_eq!(heads[0], std::format!(r#"setup page=1 of={n} head="Welcome to Ferrite""#));
+    assert_eq!(heads[1], std::format!(r#"setup page=2 of={n} head="Your callsign""#));
+    assert_eq!(heads[n - 1], std::format!(r#"setup page={n} of={n} head="All set""#));
+    assert_eq!(heads.iter().any(|h| h.contains("Battery Save")), !crate::NO_BSAVE);
     assert_eq!(id(t.app.screen()), "Home", "OK on the last page starts the radio");
     let mut t = T::new();
     t.open(Dest::Setup);
@@ -237,12 +245,13 @@ fn setup_pages_read_back() {
     let v = ui(&t);
     assert!(v.iter().any(|l| l == r#"row 0 "Canada" "" sel"#), "{v:#?}");
     assert!(v.iter().any(|l| l == r#"row 0 "Extend TX" "Off""#), "{v:#?}");
-    for _ in 0..5 {
+    for _ in 0..if crate::NO_BSAVE { 4 } else { 5 } {
         t.tap(Key::Menu);
     }
     let v = ui(&t);
     assert!(v.iter().any(|l| l == r#"row 0 "Channels" "4""#), "{v:#?}");
-    assert!(find(&v, "help \"summary\"").contains("No callsign"), "{v:#?}");
+    // (the RM-08's note leaves it to the Callsign row, "none")
+    assert!(ferrite_core::model::MODEL.id == 2 || find(&v, "help \"summary\"").contains("No callsign"), "{v:#?}");
 }
 
 /// HOME-17, HOME-17.1: the quick menu's rows, knob first, then the side keys.
@@ -527,7 +536,18 @@ fn readback_lines_pinned() {
     let last = all.pop().unwrap();
     all.push(last.split(' ').map(|w| w.split_once('=').map_or(w.to_owned(), |(k, _)| std::format!("{k}=N"))).collect::<Vec<_>>().join(" "));
     let all = all.join("\n").replace(ferrite_core::build(), "BUILD").replace(ferrite_core::VERSION, "VER");
-    assert_eq!(all, PINNED);
+    // the RM-08: its fixed supply's volts in the battery's place, its own key names in the hints
+    let want = if ferrite_core::model::MODEL.id == 2 {
+        PINNED
+            .replace("battery=81 low=1 cutoff=0", "supply=7900 tier=2")
+            .replace(r#"hints "Hold ABC" "Edit" "OK" "Quick" "<>" "Band""#, r#"hints "Hold A/B" "Edit" "Push" "Quick" "BAND" "Band""#)
+    } else if ferrite_ui::fonts::LARGE {
+        // Ferrite XL: home's OK says "Qck" (its 16 px hint bar's room)
+        PINNED.replace(r#""OK" "Quick""#, r#""OK" "Qck""#)
+    } else {
+        PINNED.to_owned()
+    };
+    assert_eq!(all, want);
 }
 
 const PINNED: &str = r#"screen Home "Home" title=""

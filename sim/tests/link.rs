@@ -24,8 +24,23 @@ fn ask(sim: &mut SimCore, t: &mut u32, ty: u8, seq: u8, payload: &[u8]) -> Vec<u
     f.payload.to_vec()
 }
 
+/// The two layouts in `HELLO`'s answer (LINK-62): before the lists generation, and the model's byte after it on
+/// every radio but the RT-950 Pro.
+/// The bytes after HELLO's lists generation: the model's id on every radio but the RT-950 Pro, and on a flavoured
+/// build (LINK-35.3) the model's id and the flavour, length-prefixed.
+fn tail() -> usize {
+    let f = ferrite_ui::fonts::FLAVOUR.len();
+    if f > 0 { 2 + f } else { (ferrite_core::model::MODEL.id != 1) as usize }
+}
+
+fn layouts(a: &[u8]) -> &[u8] {
+    let end = a.len() - 4 - tail();
+    &a[end - 2..end]
+}
+
 /// HELLO, a channel read and written back over the cable; then the terminal still opens on Enter once the link
-/// has been quiet (TERM-2).
+/// has been quiet (TERM-2). HELLO's answer ends with the lists generation on the RT-950 Pro, and with the model's id
+/// after it on any other radio.
 #[test]
 fn link_over_the_cable() {
     let mut sim = SimCore::new(1, false);
@@ -36,6 +51,13 @@ fn link_over_the_cable() {
     }
     let a = ask(&mut sim, &mut t, msg::HELLO, 1, &[PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]);
     assert_eq!(&a[..2], &[0, PROTOCOL]);
+    let id = ferrite_core::model::MODEL.id;
+    // status, protocol, max payload, may go on, version text, build, caps, two layouts, the generation (u32)
+    let plain = 4 + 1 + a[4] as usize + 1 + 1 + 2 + 4;
+    assert_eq!(a.len(), plain + tail(), "the model's byte on every radio but the RT-950 Pro (and a flavoured build)");
+    if tail() > 0 {
+        assert_eq!(a[plain], id);
+    }
     let r = ask(&mut sim, &mut t, msg::READ_MANY, 2, &[what::CHANNEL, 0, 0, 1, 0]);
     assert_eq!(r[0], 0);
     assert_eq!(&r[3..5], &[0, 0], "channel 1 exists in the sample");
@@ -109,7 +131,7 @@ fn a_layout_2_chip_waits_for_console() {
     }
     assert_eq!(sim.screen_name(), "Update", "D25");
     let a = ask(&mut sim, &mut t, msg::HELLO, 1, &[PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(&a[a.len() - 6..a.len() - 4], &[3, 2], "this firmware's layout, the chip's");
+    assert_eq!(layouts(&a), &[3, 2], "this firmware's layout, the chip's");
     let rd = |addr: u32, n: u8| {
         let mut p = vec![READ];
         p.extend_from_slice(&addr.to_le_bytes());
@@ -148,7 +170,7 @@ fn a_layout_2_chip_waits_for_console() {
         assert_eq!(ask(&mut sim, &mut t, msg::DATA_WRITE, 9, &e)[0], 4, "{at:#x}: refused");
     }
     let a = ask(&mut sim, &mut t, msg::HELLO, 9, &[PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(&a[a.len() - 6..a.len() - 4], &[3, 255], "LINK-61: half moved until the stamp");
+    assert_eq!(layouts(&a), &[3, 255], "LINK-61: half moved until the stamp");
     let mut crc = vec![CRC];
     crc.extend_from_slice(&0x1_0000u32.to_le_bytes());
     crc.extend_from_slice(&64u32.to_le_bytes());
@@ -168,7 +190,7 @@ fn a_layout_2_chip_waits_for_console() {
     }
     assert_eq!(sim.store().layout_found(), None);
     let a = ask(&mut sim, &mut t, msg::HELLO, 14, &[PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(&a[a.len() - 6..a.len() - 4], &[3, 3]);
+    assert_eq!(layouts(&a), &[3, 3]);
     let r = ask(&mut sim, &mut t, msg::DATA_READ, 15, &rd(0x1_0000, 64));
     assert_eq!(&r[1..], &rec[..], "what Console wrote is there");
 }
@@ -198,7 +220,7 @@ fn a_power_cut_right_after_the_stamp_loses_nothing() {
         sim.step(t);
     }
     let a = ask(&mut sim, &mut t, msg::HELLO, 1, &[PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(&a[a.len() - 6..a.len() - 4], &[3, 2]);
+    assert_eq!(layouts(&a), &[3, 2]);
     let w = |op: u8, at: u32, rest: &[u8]| {
         let mut p = vec![op];
         p.extend_from_slice(&at.to_le_bytes());
@@ -217,7 +239,7 @@ fn a_power_cut_right_after_the_stamp_loses_nothing() {
     }
     assert_eq!(sim.screen_name(), "Update", "D25: waiting for Console, not a first boot");
     let a = ask(&mut sim, &mut t, msg::HELLO, 6, &[PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(&a[a.len() - 6..a.len() - 4], &[3, 255], "half moved: only Console's copy finishes it");
+    assert_eq!(layouts(&a), &[3, 255], "half moved: only Console's copy finishes it");
     let r = ask(&mut sim, &mut t, msg::DATA_READ, 7, &w(READ, 0x1_0000, &[64]));
     assert_eq!(&r[1..], &rec[..], "nothing formatted");
     assert_eq!(ask(&mut sim, &mut t, msg::DATA_WRITE, 8, &[STAMP, 3, 0])[0], 0);
@@ -226,7 +248,7 @@ fn a_power_cut_right_after_the_stamp_loses_nothing() {
         sim.step(t);
     }
     let a = ask(&mut sim, &mut t, msg::HELLO, 9, &[PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]);
-    assert_eq!(&a[a.len() - 6..a.len() - 4], &[3, 3], "stamped");
+    assert_eq!(layouts(&a), &[3, 3], "stamped");
     let r = ask(&mut sim, &mut t, msg::DATA_READ, 10, &w(READ, 0x1_0000, &[64]));
     assert_eq!(&r[1..], &rec[..]);
 }

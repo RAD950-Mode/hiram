@@ -34,10 +34,10 @@ fn top_cells() {
     t.tap(Key::Up);
     assert_eq!(cell(&t), 0);
     t.tap(Key::Down);
-    t.shows("OK: type the name, 16 at most");
+    t.shows(by_radio!("OK: type the name, 16 at most", rm08 = "Push or MENU: name, 16 at most"));
     t.reads("hints \"<^v>\" \"Pick\" \"OK\" \"Type\" \"BACK\" \"Done\"");
     t.tap(Key::Down);
-    t.shows("Knob: step \u{b7} OK: type it");
+    t.shows(by_radio!("Knob: step \u{b7} OK: type it", rm08 = "Knob: step; Push or MENU: type"));
     t.tap(Key::Up);
     assert_eq!(cell(&t), 1);
     t.tap(Key::Menu);
@@ -82,7 +82,9 @@ fn grid_cells() {
     t.knob(1);
     t.app.screen = Screen::ChEdit(ChEdit { cell: 7 }); // power
     t.draw();
-    assert!(t.px(240, 262, ferrite_ui::gfx::AMBER) > 0, "the note in amber");
+    // the note's line: under the grid's four rows, or its three on a landscape screen
+    let (y0, y1) = if ferrite_ui::panel::W > ferrite_ui::panel::H { (205, 220) } else { (240, 262) };
+    assert!(t.px(y0, y1, ferrite_ui::gfx::AMBER) > 0, "the note in amber");
     t.shows("Power: this channel is RX only");
 }
 

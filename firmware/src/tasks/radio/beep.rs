@@ -55,6 +55,11 @@ impl Radio {
         if !ferrite_core::audioout::beep_plays(self.dac_taken(), playing, hz, ferrite_app::ALERT_HZ) {
             return;
         }
+        // The RM-08: a 100 ms note at least, two DAC levels up (Mid: 9, the boot sound's peak). Its 30 ms key beep at
+        // level 7 was lost between the amp's switching clicks; played this way, waited through here as the boot sound
+        // is, it is clean (bench, Dec 7, 2026). Beeps driven from the tick instead crunched: the tick's chip work
+        // ran in the middle of them.
+        // (computed where used, so no new value lives across this function's waits: the RT-950's stays the same)
         // As stock (V0.27, Oct 12, 2026 trace): key beeps come from the MCU's DAC1 (PA4) into the speaker amp, not
         // a BK4829's tone generator (taking a receiving chip into tone mode and back squawked like a squelch break
         // on the radio). The chips keep receiving; the one passing audio is only muted for the beep (REG_47), and
@@ -74,12 +79,12 @@ impl Radio {
         if si_playing {
             let _ = self.si.mute(true, &mut BusyDelay);
         }
-        crate::hal::tone::start(hz as u32, self.beep_level);
+        crate::hal::tone::start(hz as u32, if ferrite_core::model::MODEL.id == 2 { (self.beep_level + 2).min(11) } else { self.beep_level });
         self.sound_wait(30_000).await;
         if !playing {
             speaker(true);
         }
-        self.sound_wait(ms.min(tonegen::BEEP_MAX_MS) as u64 * 1000).await;
+        self.sound_wait((if ferrite_core::model::MODEL.id == 2 { ms.max(100) } else { ms }).min(tonegen::BEEP_MAX_MS) as u64 * 1000).await;
         if !playing {
             speaker(false);
         }

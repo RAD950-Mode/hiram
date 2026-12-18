@@ -3,6 +3,7 @@
 //! skipped. Only plain settings are kept (a write to a trigger register does something each time); a soft reset
 //! (REG_00) forgets them all. The chips keep their registers through sleep (`Bk4829::sleep`). Never a per-caller
 //! cache of register state: those go stale when another path writes the same register (Alex, Nov 12, 2026).
+//! The same op keeps a dry-only radio's chips out of transmit (`ferrite_radio::dry::Held`, zero-sized elsewhere).
 
 use bk4829::{reg, Bus};
 
@@ -12,7 +13,7 @@ const KEPT: [u8; 1] = [reg::AF_OUT];
 
 /// One chip's copy: None until written (after boot or a reset).
 #[derive(Default)]
-pub(super) struct Shadow([Option<u16>; KEPT.len()]);
+pub(super) struct Shadow([Option<u16>; KEPT.len()], ferrite_radio::dry::Held);
 
 impl Shadow {
     /// SQL-18.10 (decision 494): REG_47's route as last written is open (not muted): the chip's audio is heard.
@@ -40,6 +41,9 @@ pub(super) struct Shadowed<'a, B: Bus> {
 
 impl<B: Bus> Bus for Shadowed<'_, B> {
     fn write(&mut self, r: u8, value: u16) {
+        // A dry-only radio (the RM-08): REG_30's transmit enables never reach the chip (`ferrite_radio::dry`). Every
+        // register write, the Radio task's and the bench's, comes through here. Nothing on a radio that keys.
+        let value = if ferrite_radio::dry::ON { self.shadow.1.write(r, value) } else { value };
         if r == reg::ID {
             self.shadow.0 = [None; KEPT.len()]; // soft reset: the chip's registers back to its own defaults
         } else if let Some(i) = KEPT.iter().position(|&k| k == r) {
@@ -54,7 +58,11 @@ impl<B: Bus> Bus for Shadowed<'_, B> {
     }
     fn read(&mut self, r: u8) -> u16 {
         count(0);
-        self.bus.read(r)
+        let v = self.bus.read(r);
+        if ferrite_radio::dry::ON {
+            return self.shadow.1.read(r, v);
+        }
+        v
     }
     fn delay_us(&mut self, us: u32) {
         self.bus.delay_us(us)

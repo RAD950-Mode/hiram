@@ -12,6 +12,8 @@ fn set(v: Vec<String>) -> BTreeSet<String> {
 
 /// The Radio task's module directory: an `allowed` entry ending in `/` covers every file under it.
 const RADIO: &str = "firmware/src/tasks/radio/";
+/// The boards, one file per radio (`ferrite_core::model`).
+const BOARD: &str = "firmware/src/board/";
 
 fn only(found: Vec<String>, allowed: &[&str], what: &str) {
     let ok = |f: &str| allowed.iter().any(|a| if a.ends_with('/') { f.starts_with(a) } else { f == *a });
@@ -240,7 +242,7 @@ fn dictionary_is_small() {
 /// transmit timeout's warning beep (`tx_warn`) likewise, keyed with the microphone off.
 #[test]
 fn tones_never_use_the_dac() {
-    only(files_using("firmware/src", "tone::"), &["firmware/src/board.rs", "firmware/src/bringup.rs", "firmware/src/hal/clock.rs", "firmware/src/hal/audio.rs", RADIO], "the DAC tone");
+    only(files_using("firmware/src", "tone::"), &[BOARD, "firmware/src/bringup.rs", "firmware/src/hal/clock.rs", "firmware/src/hal/audio.rs", RADIO], "the DAC tone");
     let tonegen = code(&root().join("crates/ferrite-core/src/tonegen.rs"));
     assert!(!tonegen.contains("hal::tone") && !tonegen.contains("audio::"), "tonegen must not use the DAC");
     let radio: String = rs_files(RADIO).iter().map(|p| code(p)).collect();
@@ -269,17 +271,17 @@ fn tones_never_use_the_dac() {
 /// BCR-14: PA7/PC5, the SI4732's input switch, are set only by the Radio task's path state.
 #[test]
 fn si_input_pins_belong_to_the_radio_task() {
-    only(files_using("firmware/src", "SI_IN"), &["firmware/src/board.rs", RADIO], "PA7/PC5 (SI_IN)");
+    only(files_using("firmware/src", "SI_IN"), &[BOARD, RADIO], "PA7/PC5 (SI_IN)");
 }
 
 /// GPS-1.1, GPS-22: the GPS task owns the module's power (PA8) and its TX pin PB10 (driven low while keyed); only
 /// the board's safe state and the UART driver's pin table name them too.
 #[test]
 fn gps_pins_belong_to_the_gps_task() {
-    only(files_using("firmware/src", "GPS_PWR_N"), &["firmware/src/board.rs", "firmware/src/tasks/gps.rs"], "PA8 (GPS power)");
+    only(files_using("firmware/src", "GPS_PWR_N"), &[BOARD, "firmware/src/tasks/gps.rs"], "PA8 (GPS power)");
     only(
         files_using("firmware/src", "pin(GPIOB, 10)"),
-        &["firmware/src/board.rs", "firmware/src/tasks/gps.rs", "firmware/src/hal/uart.rs"],
+        &[BOARD, "firmware/src/tasks/gps.rs", "firmware/src/hal/uart.rs"],
         "PB10 (GPS TX)",
     );
 }
@@ -337,10 +339,13 @@ fn ssb_patch_never_committed() {
 fn safe_state_before_ram() {
     let main = std::fs::read_to_string(root().join("firmware/src/main.rs")).unwrap();
     assert!(main.contains("__pre_init:") && main.contains("cpsid i") && main.contains("b before_ram"));
-    let board = code(&root().join("firmware/src/board.rs"));
-    let body = board.split("pub fn before_ram()").nth(1).expect("board::before_ram");
-    let first = body.lines().map(str::trim).find(|l| !l.is_empty() && *l != "{").unwrap();
-    assert_eq!(first, "safe_state();", "before_ram starts with the safe state");
+    // Every radio's board that has been written (rm08.rs is a placeholder until plan step 4).
+    for f in rs_files(BOARD).into_iter().filter(|f| code(f).contains("pub fn before_ram()")) {
+        let board = code(&f);
+        let body = board.split("pub fn before_ram()").nth(1).expect("board::before_ram");
+        let first = body.lines().map(str::trim).find(|l| !l.is_empty() && *l != "{").unwrap();
+        assert_eq!(first, "safe_state();", "{}: before_ram starts with the safe state", f.display());
+    }
 }
 
 /// PWR-10, GOAL-9: the core sleeps (WFE) whenever every task waits: the thread-mode executor's loop ends each
@@ -396,4 +401,138 @@ fn dma2_clock_one_owner() {
         assert!(in_cs(l) || body.contains(l.trim()), "an AHBEN write outside a critical section: {l}");
     }
     only(files_using("firmware/src", "TMR8 + TMR_IDEN"), &["firmware/src/hal/backlight.rs"], "TMR8's DMA request enable");
+}
+
+/// The radio feature (`radio-rm08`, `ferrite_core::model`) is tested only where the radios may differ: the model's
+/// facts, the screen size, the boards (and the one line in each image that picks its file), the key maps and the
+/// screens' face modules. Everything else (App state, key
+/// handling, menus, the store, radio control, the link, the decoders, the widgets) is shared and reads `MODEL` or
+/// the screen size instead, so a change to it is a change for every radio.
+#[test]
+fn radio_cfg_stays_in_its_places() {
+    // The images' `mod board` lines pick the board's file (firmware, reader and restorer share it).
+    // The firmware's `tasks/mod.rs` picks the RM-08's input and link tasks from `board/` the same way.
+    const PLACES: [&str; 9] = [
+        "crates/ferrite-core/src/model.rs",
+        "crates/ferrite-ui/src/panel.rs",
+        "crates/ferrite-ui/src/fonts.rs",
+        "crates/ferrite-app/src/keys.rs",
+        BOARD,
+        "firmware/src/main.rs",
+        "reader/src/main.rs",
+        "restorer/src/main.rs",
+        "firmware/src/tasks/mod.rs",
+    ];
+    for dir in ["crates", "firmware/src", "reader/src", "restorer/src", "sim/src", "sim-web/src", "drivers", "digimodes"] {
+        only(files_using(dir, "feature = \"radio-"), &PLACES, "the radio feature");
+    }
+}
+
+/// The text's sizes are picked in one place: `ferrite_ui::fonts` maps the roles (BODY, BODY_B, MENU, TITLE) to each
+/// radio's fonts, by the radio feature (the RM-08's text is never under 16 px, decided Dec 7, 2026; it was the parked
+/// `ui-large` feature, an edition of its own, and is now simply how the RM-08 looks). So no file but the fonts
+/// module names the RT-950's role fonts (12, 12 bold, 14 and 15 bold px), and no `ui-large` feature comes back:
+/// a screen that names a role draws 16 px on the RM-08, and one that named UI_12 would put it back in its image.
+/// The PC-only drawing (the simulator's face, the clip check) and the reader's own screen are the exceptions.
+#[test]
+fn large_cfg_stays_in_its_place() {
+    for dir in ["crates", "firmware/src", "reader/src", "restorer/src", "sim/src", "sim-web/src", "drivers", "digimodes"] {
+        only(files_using(dir, "feature = \"ui-large\""), &[], "a Large feature (the radio picks the sizes)");
+    }
+    // (names.rs, font4.rs: their tests name the fonts, the ones kept off the name-font part and the code tables)
+    const NAMED: [&str; 6] = [
+        "crates/ferrite-ui/src/fonts.rs",
+        "crates/ferrite-ui/src/assets.rs",
+        "crates/ferrite-ui/src/reader.rs",
+        "sim/src/face.rs",
+        "crates/ferrite-ui/src/names.rs",
+        "crates/ferrite-ui/src/font4.rs",
+    ];
+    for font in ["UI_12", "UI_14", "UI_15B"] {
+        for dir in ["crates", "firmware/src", "reader/src", "restorer/src", "sim/src", "sim-web/src"] {
+            // the RT-950's drawing (`ui/rt950/`) is the 12 px UI's own: it may name them; so may Ferrite XL's pages it
+            // keeps in them for now (ui/UI-LAYERS.md, "Ferrite XL")
+            const XL_SMALL: [&str; 5] = [
+                "crates/ferrite-app/src/ui/rt950xl/help.rs",
+                "crates/ferrite-app/src/ui/rt950xl/sat.rs",
+                "crates/ferrite-app/src/ui/rt950xl/hf.rs",
+                "crates/ferrite-app/src/ui/rt950xl/xb.rs",
+                "crates/ferrite-app/src/ui/rt950xl/acars.rs",
+            ];
+            let found = files_using(dir, font).into_iter().filter(|f| !f.starts_with("crates/ferrite-app/src/ui/rt950/") && !XL_SMALL.contains(&f.as_str())).collect();
+            only(found, &NAMED, font);
+        }
+    }
+}
+
+
+/// The UI an image is built with (`ui-rt950`, the default; `ui-rm08`; `ui-rt950xl`, Ferrite XL) is named in one
+/// place, `ferrite_ui::fonts` (its fonts, bars and per-UI metrics); ferrite-app follows it (build.rs reads ferrite-ui's
+/// `links` metadata), and its `cfg(ui = ...)` only lets the RM-08's own home modules lie unused in `screens/mod.rs`. Each screen's drawing is picked by build.rs (`layout!`, FALLBACK), never by a cfg
+/// line (crates/ferrite-app/src/screens/UI-LAYERS.md).
+#[test]
+fn ui_cfg_stays_in_its_places() {
+    const PLACES: [&str; 2] = ["crates/ferrite-ui/src/fonts.rs", "crates/ferrite-app/src/screens/mod.rs"];
+    for dir in ["crates", "firmware/src", "reader/src", "restorer/src", "sim/src", "sim-web/src", "drivers", "digimodes"] {
+        only(files_using(dir, "feature = \"ui-"), &PLACES[..1], "the UI feature");
+        only(files_using(dir, "ui = \""), &PLACES[1..], "the UI cfg (ferrite-app's build.rs sets it)");
+    }
+}
+
+/// A split screen's shared code (`screens/<screen>.rs`, or `screens/<screen>/mod.rs`) works on every screen size: it
+/// takes the size from `ferrite_ui::panel` (W, H), never writes 240 or 320, and never asks which layout it is
+/// (`LARGE`, `SHORT`, `W > H`). Only a UI's drawing (`ui/<ui>/`) may (ui/UI-LAYERS.md).
+#[test]
+fn split_screens_share_no_screen_size() {
+    let app = root().join("crates/ferrite-app/src");
+    let mut found = 0;
+    // the split screens (ui/rt950/<screen>.rs) and those split by numbers alone (a module of ui/rt950/geometry.rs)
+    let mut names: Vec<String> = std::fs::read_dir(app.join("ui/rt950")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    let geo = std::fs::read_to_string(app.join("ui/rt950/geometry.rs")).unwrap();
+    names.extend(geo.lines().filter_map(|l| l.strip_prefix("pub(crate) mod ")).map(|l| format!("{}.rs", l.trim_end_matches(" {"))));
+    names.sort();
+    names.dedup();
+    for name in names {
+        let Some(screen) = name.strip_suffix(".rs").filter(|n| !n.ends_with("_tests") && !n.ends_with("_cov") && *n != "geometry") else { continue };
+        let p = [app.join(format!("screens/{screen}.rs")), app.join(format!("screens/{screen}/mod.rs"))].into_iter().find(|p| p.exists());
+        let p = p.unwrap_or_else(|| panic!("ui/rt950/{name}: no screens/{screen}.rs or screens/{screen}/mod.rs"));
+        found += 1;
+        let src = code(&p);
+        for (i, line) in src.lines().enumerate() {
+            let words: Vec<&str> = line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').collect();
+            for bad in ["240", "320", "LARGE"] {
+                assert!(!words.contains(&bad), "{}:{}: {bad} in shared code: {line}", p.display(), i + 1);
+            }
+            // the short screen (the RM-08's): `w::SHORT`, `widgets::SHORT` (a screen's own SHORT is its own)
+            assert!(!line.contains("w::SHORT") && !line.contains("widgets::SHORT"), "{}:{}: SHORT in shared code: {line}", p.display(), i + 1);
+            assert!(!line.contains("W > ") && !line.contains("H > W"), "{}:{}: a layout question in shared code: {line}", p.display(), i + 1);
+        }
+    }
+    assert!(found > 0, "no split screen found");
+}
+
+/// `src/ui/` holds one folder per UI and nothing else: rt950, rm08, rt950xl (and the doc). A UI's drawing is
+/// reached only through its screen's `layout!` (build.rs) or, for the RM-08's own modules, a `#[path]` line.
+#[test]
+fn ui_folders_are_the_uis() {
+    let ui = root().join("crates/ferrite-app/src/ui");
+    for e in std::fs::read_dir(&ui).unwrap() {
+        let n = e.unwrap().file_name().into_string().unwrap();
+        assert!(["rt950", "rm08", "rt950xl", "UI-LAYERS.md"].contains(&n.as_str()), "src/ui/{n}: not a UI's folder");
+    }
+}
+
+/// The RM-08 transmits (dry-only lifted Dec 15, 2026, Alex's call): its transmit enable PE6 is named only by its
+/// board, raised only through `board::tx_enable` with a TX select by the Radio task's path machine, and the GPIO
+/// layer's one way up (`Pin::set`) still checks `DRY_LOW` first (empty on both boards now).
+#[test]
+fn rm08_transmit_enable_follows_the_tx_select() {
+    let board = code(&root().join("firmware/src/board/rm08.rs"));
+    assert!(board.contains("pub const TX_EN: Pin = pin(GPIOE, 6);"), "PE6 is the transmit enable");
+    let gpio = code(&root().join("firmware/src/hal/gpio.rs"));
+    let set = gpio.split("pub fn set(self)").nth(1).expect("Pin::set");
+    let set = &set[..set.find("\n    }").unwrap()];
+    assert!(set.contains("DRY_LOW") && set.find("DRY_LOW") < set.find("GPIO_SCR"), "Pin::set checks DRY_LOW first: {set}");
+    only(files_using("firmware/src", "TX_EN"), &["firmware/src/board/rm08.rs"], "the RM-08's transmit enable");
+    only(files_using("firmware/src", "tx_enable("), &["firmware/src/board/rm08.rs", "firmware/src/board/rt950.rs", "firmware/src/tasks/radio/hw.rs"], "the transmit enable");
 }

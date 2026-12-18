@@ -836,7 +836,7 @@ pub async fn task() {
                     slot.set(Claim::None, kind);
                 }
                 // PWR-26.9: AFSK only while the APRS slot's squelch is open, and its tail; the pager decoder always
-                let want = claim != Claim::None || kind != DecoderKind::Off && (kind != DecoderKind::Afsk || sq || tail != 0) || listen != 0 || meter_on;
+                let want = claim != Claim::None || kind != DecoderKind::Off && (kind != DecoderKind::Afsk || sq || tail != 0) || listen != 0 || meter_on; #[cfg(feature = "usb-audio")] let want = want || crate::board::rx_tap_on(); // LINK-78: the RM-08's USB sound card
                 if want && !capturing {
                     clock::for_audio().await; // PWR-26.4: the speed first, never under a running capture
                     adc::init();
@@ -856,7 +856,7 @@ pub async fn task() {
                 } else if !want && capturing {
                     audio::capture_stop();
                 }
-                capturing = want;
+                capturing = want; #[cfg(feature = "usb-audio")] if crate::tasks::link::head_tx_on() { head_tx(capturing, &mut dec, listen).await } // LINK-13.2: the RM-08's remote head
             }
             Either4::First(DspCmd::Rad950Finish { utc_slot, dial_hz, coop_capture }) => {
                 if matches!(running, DecoderKind::Rad950 | DecoderKind::Rad950_60) {
@@ -1072,7 +1072,7 @@ pub async fn task() {
                 halves = halves.wrapping_add(1);
                 // PWR-26.9: the squelch shut and its tail done: AFSK's capture stops (the build's speed may go)
                 if tail != 0 {
-                    tail -= 1;
+                    tail -= 1; #[cfg(feature = "usb-audio")] if tail == 0 && crate::board::rx_tap_on() { tail = 1; } // LINK-78: held while the USB sound card streams
                     if tail == 0 && !sq && running == DecoderKind::Afsk && listen == 0 && !meter_on {
                         audio::capture_stop();
                         capturing = false;
@@ -1260,4 +1260,45 @@ async fn play_test(mut g: ferrite_core::txtest::Gen, eq: ferrite_core::txeq::Eq)
         fill(half, None, &mut fir);
     }
     audio::play_stop();
+}
+
+/// LINK-13.2 (the RM-08's USB sound card): the remote head's mic into the transmitter, while a remote key-up from the
+/// cable's session holds it keyed and the host streams (`head_tx_on`, the RM-08's link task), as an APRS burst
+/// plays: the capture paused, DAC1 played from the sound card's OUT stream (`head_next`: silent until its prebuffer
+/// is in and whenever it runs short) with PC12 high, so into the BK4829's mic input, until either ends (looked at
+/// each half); then the gate shut, a half of silence, DAC1 and PC12 off, and the capture back.
+#[cfg(feature = "usb-audio")]
+async fn head_tx(capturing: bool, dec: &mut Decim, listen: u8) {
+    use crate::tasks::link::{head_next, head_start, head_stop, head_tx_on, HeadPlay};
+    let fill = |half: usize, p: &mut HeadPlay, on: bool| {
+        for d in &audio::DAC_BUF[half * BLOCK_DAC..(half + 1) * BLOCK_DAC] {
+            d.store(to_dac(if on { head_next(p) } else { 0 }), Relaxed);
+        }
+    };
+    if capturing {
+        audio::capture_stop();
+    }
+    let mut p = head_start();
+    fill(0, &mut p, true);
+    fill(1, &mut p, true);
+    clock::for_audio().await; // PWR-26.4
+    audio::DAC_HALF.reset();
+    audio::play_start();
+    while head_tx_on() {
+        let half = audio::DAC_HALF.wait().await as usize;
+        fill(half, &mut p, true);
+    }
+    head_stop();
+    // Both halves silent, so whichever plays next is mid-scale; then off (PC12 low first).
+    for _ in 0..2 {
+        let half = audio::DAC_HALF.wait().await as usize;
+        fill(half, &mut p, false);
+    }
+    audio::play_stop();
+    if capturing {
+        clock::for_audio().await;
+        adc::init();
+        *dec = decim(listen);
+        audio::capture_start();
+    }
 }

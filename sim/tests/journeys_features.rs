@@ -15,7 +15,7 @@ use ferrite_sim::simcore::Event;
 #[test]
 fn setup_has_no_licence_or_arming() {
     let mut r = Radio::blank();
-    for _ in 0..8 {
+    for _ in 0..if ferrite_core::model::MODEL.id == 2 { 7 } else { 8 } {
         let t = r.text().to_lowercase();
         for w in ["licen", "arm ", "arming", "i agree", "accept"] {
             assert!(!t.contains(w), "setup page mentions {w:?}:\n{t}");
@@ -29,10 +29,11 @@ fn setup_has_no_licence_or_arming() {
 #[test]
 fn setup_without_a_callsign() {
     let mut r = Radio::blank();
+    let n = if ferrite_core::model::MODEL.id == 2 { 7 } else { 8 }; // the RM-08: no Battery Save page
     r.press(Key::Menu); // page 2: the callsign, left empty
-    r.expect_text("2 of 8").press(Key::Menu);
-    r.expect_text("3 of 8");
-    for _ in 3..=8 {
+    r.expect_text(&format!("2 of {n}")).press(Key::Menu);
+    r.expect_text(&format!("3 of {n}"));
+    for _ in 3..=n {
         r.press(Key::Menu);
     }
     r.expect_screen("Home");
@@ -111,7 +112,8 @@ fn zone_scan_screen_and_order() {
     r.sim.radio_mut().quiet = true; // nothing heard: the scan never stops
     r.press(Key::Slot);
     r.run("press SIDE2; wait 500ms; expect screen \"Scan\"");
-    for w in ["Target Zone Repeaters", "Resume", "Position", "Hits", "Skips"] {
+    let target = if ferrite_ui::widgets::SHORT { "Target Repeaters" } else { "Target Zone Repeaters" }; // RM-08: no "Zone "
+    for w in [target, "Resume", "Position", "Hits", "Skips"] {
         r.expect_text(w);
     }
     let mut seen: Vec<u16> = Vec::new();
@@ -165,8 +167,12 @@ fn a_zone_scan_stops_only_on_its_tone() {
 fn scope_screen_and_go() {
     let mut r = Radio::new();
     r.run("hold 1; expect screen \"Scope\"; expect text \"VHF\"; expect text \" dBm\"; expect text \"Marker\"");
+    // the shortcut's name pops up over the middle at first: on the RM-08 over the MHz labels, so they're read after
+    r.run("wait 3s");
     let texts = r.sim.screen_texts();
-    let labels = texts.iter().filter(|t| t.y0 > 200 && t.y1 < 300 && t.s.contains('.')).count();
+    // under the graph, above the hint bar: the RM-08's graph ends higher (its waterfall and box under it too)
+    let (top, bot) = if ferrite_ui::panel::W > ferrite_ui::panel::H { (90, 140) } else { (200, 300) };
+    let labels = texts.iter().filter(|t| t.y0 > top && t.y1 < bot && t.s.contains('.')).count();
     assert!(labels >= 2, "MHz labels under the graph");
     r.knob(3);
     let marker = r.text();
@@ -197,7 +203,9 @@ fn broadcast() {
     r.wait(1000);
     r.expect_text("100.5");
     r.run("press UP; wait 300ms; expect text \"100.6\"");
-    r.run("press OK; expect text \"Step\"; expect text \"Radio monitor\"; expect text \"Saved stations\"");
+    r.run("press OK; expect text \"Step\"; expect text \"Radio monitor\"");
+    // (the RM-08's four rows under the header: Saved stations is the fifth, in sight once the list moves)
+    r.run("press DOWN; press DOWN; press DOWN; expect text \"Saved stations\"");
     r.run("press 5; expect screen \"Channel browser\"; expect text \"Broadcast\"");
 }
 
@@ -248,7 +256,14 @@ fn bluetooth_state() {
     r.sim.bt_feed(b"\r");
     r.wait(500);
     assert!(r.sim.device().bt, "connected once the device talks");
-    r.run("menu 0 0; expect text \"Bluetooth\"");
+    r.run("menu 0 0");
+    if ferrite_ui::panel::W > ferrite_ui::panel::H || ferrite_ui::fonts::LARGE {
+        // a landscape screen, or Ferrite XL's 16 px rows, show fewer rows: down to Bluetooth's
+        for _ in 0..12 {
+            r.press(ferrite_core::keys::Key::Down);
+        }
+    }
+    r.run("expect text \"Bluetooth\"");
     let t = r.text();
     assert!(t.contains("Connected") || t.contains("On"), "Status shows the state:\n{t}");
 }
@@ -335,10 +350,13 @@ fn broadcast_slot_and_audio_priority() {
     r.home();
     // C's airband scan stops on a carrier every few seconds, each a slot heard: stop it, so B's signal (2 s in
     // every 25) is the one that interrupts.
-    r.run("press SLOT; press SLOT; press SIDE2; press SLOT; wait 3s");
+    r.stop_c_scan().wait(3000);
     assert!(!r.sim.radio().live.slots[2].scanning);
     r.event(Event::FmStation).wait(2500);
-    r.expect_text("100.5").expect_text("Harvest Moon").expect_text("STEREO");
+    // (the RM-08's mobile face: the RDS text's start on the row's second line)
+    // (Ferrite XL: the text on three 16 px lines, its start on the first)
+    let rds = if ferrite_ui::panel::W > ferrite_ui::panel::H || ferrite_ui::fonts::LARGE { "Now playing" } else { "Harvest Moon" };
+    r.expect_text("100.5").expect_text(rds).expect_text("STEREO");
     assert_eq!(r.sim.app().bcast_slot(), Some(0));
     let (mut last_open, mut muted, mut back) = (0u32, 0, 0);
     let mut was = true;
@@ -364,7 +382,11 @@ fn broadcast_slot_and_audio_priority() {
     // B tuned in too: the broadcast moves; A says where it plays.
     r.press(Key::Slot).event(Event::FmStation).wait(2500);
     assert_eq!(r.sim.app().bcast_slot(), Some(1));
-    r.expect_text("WFM on B").expect_text("Broadcast plays on B");
+    if ferrite_ui::panel::W > ferrite_ui::panel::H {
+        r.expect_text("Broadcast plays on B"); // (the RM-08's mobile face: the where, not the state word too)
+    } else {
+        r.expect_text("WFM on B").expect_text("Broadcast plays on B");
+    }
 }
 
 
@@ -375,13 +397,13 @@ fn strip_off_while_broadcast() {
     let mut r = Radio::new();
     r.event(Event::Layout);
     r.home().wait(1500);
-    r.expect_text("+112k");
+    r.expect_text(&edge("+"));
     r.event(Event::FmStation).wait(2500);
     assert_eq!(r.sim.app().bcast_slot(), Some(0));
-    assert!(!r.text().contains("112k"), "no strip labels while broadcast plays:\n{}", r.text());
+    assert!(!r.text().contains(&edge("")), "no strip labels while broadcast plays:\n{}", r.text());
     r.run("type 1460; press OK; expect screen \"Home\"; wait 1500ms");
     assert_eq!(r.sim.app().bcast_slot(), None);
-    r.expect_text("+112k");
+    r.expect_text(&edge("+"));
 }
 
 /// HOME-15, HOME-15.1, HOME-15.3: \* on home mutes the active slot: its card says Muted, then Muted with the RX tag
@@ -393,7 +415,7 @@ fn quick_mute() {
     let mut r = Radio::new();
     r.home();
     // C's airband scan holds chip 0 on its hits: stop it, so A gets the chip.
-    r.run("press SLOT; press SLOT; press SIDE2; press SLOT; wait 1s");
+    r.stop_c_scan().wait(1000);
     r.take_cmds();
     r.press(Key::Star).expect_text("Muted");
     assert!(r.take_cmds().contains(&RadioCmd::Mute(0b001)));
@@ -407,7 +429,11 @@ fn quick_mute() {
         }
     }
     assert!(seen, "A still receives");
-    r.wait(100).expect_text("Muted RX");
+    if ferrite_ui::panel::W > ferrite_ui::panel::H {
+        r.wait(100).expect_text("RX").expect_text("Muted"); // the RM-08: RX on the pill, Muted on the second line
+    } else {
+        r.wait(100).expect_text("Muted RX");
+    }
     r.press(Key::Star).wait(100).expect_text("OFF");
     assert!(r.take_cmds().contains(&RadioCmd::SlotOff(0b001)));
     r.press(Key::Star).wait(100);
@@ -422,4 +448,10 @@ fn quick_mute() {
         assert!(!heard, "muted broadcast heard at {} ms", r.t);
     }
     r.expect_text("Muted");
+}
+
+/// The scope strip's edge label ("+112k" on the RT-950's 240 px, "+152k" on the RM-08's 320): (W - 16) / 4 bars of
+/// 4 kHz, half each side of the centre.
+fn edge(sign: &str) -> String {
+    format!("{sign}{}k", (ferrite_ui::panel::W - 16) / 4 / 2 * 4)
 }

@@ -4,7 +4,16 @@ use super::*;
 use crate::settings::Settings;
 
 fn dev(pct: u8, low: bool) -> Device {
-    Device { battery_pct: pct, battery_low: low, ..Default::default() }
+    let mut d = Device { battery_pct: pct, battery_low: low, ..Default::default() };
+    if ferrite_core::model::FIXED_SUPPLY {
+        // the RM-08's supply in the same colours: above its sense's range normal (green), 11.4 V amber, 10.4 V red
+        d.battery_mv = match pct {
+            p if p > 80 => ferrite_core::model::SUPPLY_ABOVE,
+            p if p > 30 && !low => 11_400,
+            _ => 10_400,
+        };
+    }
+    d
 }
 
 /// The screen goes dark after the backlight time; the key that wakes it does nothing else; PTT acts at once.
@@ -298,7 +307,7 @@ fn keypad_light_dims_with_the_screen() {
     assert_eq!(t.app.keypad_duty(), 0, "off");
     t.app.set.keypad_light = 3;
     t.wait(16_000);
-    assert_eq!((t.app.backlight_duty(), t.app.keypad_duty()), (0, half(BRIGHTNESS[3])), "always: lit while the screen is dark");
+    assert_eq!((t.app.backlight_duty(), t.app.keypad_duty()), (0, half(BRIGHTNESS[i])), "always: lit while the screen is dark");
     t.app.set.keypad_light = 1;
     assert_eq!(t.app.keypad_duty(), 0, "with the screen: dark with it");
     assert_eq!(half(1000), 500, "DISP-22.1: a 50 % top");

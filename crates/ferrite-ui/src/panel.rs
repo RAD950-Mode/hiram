@@ -1,8 +1,10 @@
 //! What the drawing code needs from a panel: the ST7789 on the radio (st7789.rs), a frame buffer on the
-//! host (sim.rs). Portrait, 240 x 320, RGB565.
+//! host (sim.rs). RGB565, the radio's screen as it is used (`ferrite_core::model`): 240 x 320 portrait on the
+//! RT-950 Pro, 320 x 240 landscape on the RM-08.
 
-pub const W: i32 = 240;
-pub const H: i32 = 320;
+/// The screen's width and height in pixels. Constants, so the compiler folds every layout sum for the radio.
+pub const W: i32 = ferrite_core::model::MODEL.screen.0 as i32;
+pub const H: i32 = ferrite_core::model::MODEL.screen.1 as i32;
 
 pub trait Panel {
     /// Inclusive; starts a RAM write. Pixels then fill it row by row.

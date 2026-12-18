@@ -61,6 +61,16 @@ fn calibration_names() {
 #[test]
 fn dry_tx_not_from_the_link() {
     let mut t = T::ready();
+    if ferrite_core::model::DRY_ONLY {
+        // A dry-only radio (the RM-08): on, and neither the link's keys nor the radio's turn it off.
+        for remote in [true, false] {
+            t.app.remote_in = remote;
+            assert!(!groups::change(&mut t.app, &[8, 8, 5], 1));
+            groups::reset(&mut t.app, &[8, 8, 5]);
+            assert!(t.app.dry_tx());
+        }
+        return;
+    }
     t.app.remote_in = true;
     assert!(!groups::change(&mut t.app, &[8, 8, 5], 1));
     assert!(!t.app.dry_tx());
@@ -73,7 +83,9 @@ fn dry_tx_not_from_the_link() {
 /// shows, and as its value with another row picked.
 #[test]
 fn dry_tx_reasons_fit() {
-    for (built, remote, why) in [(false, false, "not in this build"), (true, true, "on the radio only")] {
+    // (a dry-only radio's transmit build: always on)
+    let built_why = if ferrite_core::model::DRY_ONLY { groups::DRY_ONLY_WHY } else { "on the radio only" };
+    for (built, remote, why) in [(false, false, "not in this build"), (true, true, built_why)] {
         let mut t = T::ready();
         t.dev.tx_built = built; // the app's copy follows the device's each tick
         t.app.radio.tx_built = built;
@@ -86,7 +98,10 @@ fn dry_tx_reasons_fit() {
         t.draw();
         t.app.screen = Screen::Group(Group { g: 8, sub: 8, row: 0 }); // another row picked: the reason as 5's value
         t.draw();
-        t.shows(why);
+        // (the RM-08's menus: the reason's start beside the name, all of it beside the help when the row is picked)
+        if crate::screens::groups::layout_groups::REASON_ON_ROW {
+            t.shows(if ferrite_ui::panel::W > ferrite_ui::panel::H { &why[..6] } else { why });
+        }
     }
 }
 
@@ -97,15 +112,24 @@ fn snd_15_transmit_filters_greyed_without_transmit() {
     let mut t = T::ready();
     t.dev.tx_built = false; // the app's copy follows the device's each tick
     t.app.radio.tx_built = false;
+    // (the rows reached with the keys: the RM-08's menu shows five at a time and follows the focus)
+    let land = ferrite_ui::panel::W > ferrite_ui::panel::H;
     for row in [5, 6] {
-        t.app.screen = Screen::Group(Group { g: 8, sub: 8, row });
+        t.app.screen = Screen::Group(Group { g: 8, sub: 8, row: 0 });
+        t.draw();
+        for _ in 0..row {
+            t.tap(Key::Down);
+        }
         t.draw();
         t.shows("receive only");
         t.knob(1);
         assert!(t.toast().ends_with("receive only"), "{}", t.toast());
-        t.app.screen = Screen::Group(Group { g: 8, sub: 8, row: 0 }); // another row picked: the reason as the value
+        t.tap(Key::Up); // another row picked: the reason as the value
         t.draw();
-        t.shows("receive only");
+        // (the RM-08's menus: the reason's start beside the name)
+        if crate::screens::groups::layout_groups::REASON_ON_ROW {
+            t.shows(if land { "receiv" } else { "receive only" });
+        }
     }
     assert!(t.app.set.tx_hpf && t.app.set.preemph, "still on");
     for row in [7, 8] {

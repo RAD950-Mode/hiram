@@ -15,6 +15,7 @@ import time
 import ferrite_link as fl
 from .chips import AWAKE, QUIET_UHF, QUIET_VHF, cal_sector, quiet, samples, set_squelch, sq_regs, squelch_level
 from .core import test
+from .jobs import FLAVOUR
 from .restart import clear_pin_lock, pin_lock, set_pin_lock, the_pin  # noqa: F401 (clear_pin_lock: pin_lock's)
 
 ASLEEP_37, AWAKE_37 = 0x1D00, 0x9F1F  # PWR-5: awake and receiving, the receive set-up's (SQL-18.9)
@@ -49,13 +50,17 @@ def installed_image(t):
     import sys
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     import btf
-    u = t.keys("MENU 0 9 8")
+    u = t.keys("OK 0 9 8")
     version = (u.row("Version") or {}).get("value", "")
     m = re.search(r"([0-9a-f]{7,})", version)
     if not m:
         return None
     commit = m.group(1)[:7]
+    # The flavour's own files: Ferrite XL's are ferrite-xl-*.btf (tools/mkbtf.sh), built from the same commit
+    flavour = FLAVOUR.get(t.radio, "")
     for name in ("ferrite-txbench.btf", "ferrite-txdry.btf", "ferrite-tx.btf", "ferrite.btf"):
+        if flavour:
+            name = name.replace("ferrite", f"ferrite-{flavour}", 1)
         p = os.path.join(TARGET, name)
         if os.path.exists(p):
             cand = btf.unpack(open(p, "rb").read())[0]
@@ -142,8 +147,9 @@ def link_has_no_calibration_write(t):
     the terminal has no command that reaches SPI flash."""
     link = t.r.link
     known = []
+    built = BUILT | ({fl.SPEAKER} if t.radio == "rm08" else set())  # LINK-82: mutes the speaker; writes nothing
     for ty in range(0x00, 0x80):
-        if ty in BUILT:
+        if ty in built:
             continue
         s, _ = link.ask(ty, b"", timeout=1.0)
         if s != 2:
@@ -200,7 +206,7 @@ def battery_save_off_keeps_the_receiver_on(t):
         t.put_back(stopped)
 
 
-@test("PWR-3", "PWR-5", needs=("bench",), where="radio", pages=("Home",))
+@test("PWR-3", "PWR-5", needs=("bench", "battery_save"), where="radio", pages=("Home",))
 def key_wakes_then_the_sleep_registers(t):
     """Battery Save Level 1, watch off, A on 2 m: a key press holds the VHF chip receiving for 10 s, then it cycles
     about 300 ms on, 300 ms off (PWR-3); REG_37 reads 0x1D00 and 0x9F1F in turn, nothing else (PWR-5)."""
@@ -302,7 +308,7 @@ def channel_squelch_override(t):
         u = t.ui()
         if u.active.get("head", "").startswith("VFO"):
             t.keys("VM")
-        t.keys(" ".join(str(SQ_CH)) + " MENU")
+        t.keys(" ".join(str(SQ_CH)) + " OK")
         u = t.home()
         t.eq(u.active.get("name"), "UITEST SQL", f"A on channel {SQ_CH}")
         time.sleep(0.4)
@@ -310,7 +316,7 @@ def channel_squelch_override(t):
         t.cmd(f'ch {SQ_CH} "UITEST SQL" {QUIET_VHF} squelch=global')
         t.home()
         t.keys("VM")
-        t.keys(" ".join(str(SQ_CH)) + " MENU")
+        t.keys(" ".join(str(SQ_CH)) + " OK")
         u = t.home()
         time.sleep(0.4)
         t.has(t.cmd(f"ch {SQ_CH}"), "squelch=global", "the channel at Global")

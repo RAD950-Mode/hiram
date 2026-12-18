@@ -3,12 +3,13 @@
 //! (widths, offsets) stay built in, so measuring and fitting a name reads nothing. Drawing reads each glyph's rows
 //! through a window on the stack ([`crate::font4::Win`]).
 //!
-//! Without the part (missing, another build's, damaged) names draw in UI_15B, never blank. The reader and the
+//! Without the part (missing, another build's, damaged) names draw in the title font, never blank. The reader and the
 //! restorer images run on radios without Ferrite's parts: they build the pixels in (the `name-fonts` feature).
 //!
 //! Body: each font's bytes at its [`SpiBits`] place, NAME_26 then NAME_22.
 
-use crate::assets::{NAME_22, NAME_26, UI_15B};
+use crate::assets::{NAME_22, NAME_26};
+use crate::fonts::TITLE;
 use crate::font4::Font4;
 use ferrite_core::part;
 
@@ -21,11 +22,12 @@ pub fn from_part(f: &Font4) -> bool {
     f.spi.is_some() && (f.bits.is_empty() || part::has_reader())
 }
 
-/// The font that draws `f`: itself, or UI_15B for a font on a part that isn't good.
+/// The font that draws `f`: itself, or the title font (UI_15B; UI_20B on a Large radio) for a font on a part that
+/// isn't good.
 #[inline(never)]
 pub fn usable(f: &'static Font4) -> &'static Font4 {
     if from_part(f) && !part::ok(&part::NAMES) {
-        return &UI_15B;
+        return &TITLE;
     }
     f
 }

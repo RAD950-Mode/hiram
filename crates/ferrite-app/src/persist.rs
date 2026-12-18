@@ -477,6 +477,9 @@ impl App {
         self.watch %= 3;
         self.bsave.load(r);
         self.bsave %= 4;
+        if crate::NO_BSAVE {
+            self.bsave = 0; // the RM-08: never a level, whatever was saved
+        }
         for sl in &mut self.slots {
             sl.vfo_mode.load(r);
             sl.vfo.load(r);

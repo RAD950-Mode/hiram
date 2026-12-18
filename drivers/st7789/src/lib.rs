@@ -79,8 +79,13 @@ pub const MADCTL_RT950: u8 = 0xC0;
 
 /// The start-up sequence (datasheet order, stock's register settings): hardware reset, software reset, sleep out, 16-bit
 /// colour, orientation, inversion on (IPS panel), normal mode. Display on is separate ([`St7789::on`]), so the
-/// caller can clear the screen first.
-pub const STARTUP: &[Step] = &[
+/// caller can clear the screen first. The RT-950 Pro's orientation; [`startup`] for another.
+pub const STARTUP: &[Step] = &startup(&[MADCTL_RT950]);
+
+/// [`STARTUP`] with the panel's orientation (`madctl`: MADCTL's one data byte, e.g. 0x60 for a 320 x 240 landscape
+/// panel).
+pub const fn startup(madctl: &'static [u8; 1]) -> [Step; 14] {
+    [
     Step::Reset(false),
     Step::Wait(1),
     Step::Reset(true),
@@ -92,16 +97,22 @@ pub const STARTUP: &[Step] = &[
     Step::Command(SLPOUT, &[]),
     Step::Wait(120),
     Step::Command(COLMOD, &[0x55]),
-    Step::Command(MADCTL, &[MADCTL_RT950]),
+    Step::Command(MADCTL, madctl),
     Step::Command(INVON, &[]),
     Step::Command(NORON, &[]),
-];
+    ]
+}
 
 /// The mode registers [`STARTUP`] sets that decide how drawn pixels look: 16-bit colour, orientation, inversion on.
 /// [`St7789::modes`] sends them again (DISP-32): a panel that lost one (an upset on its flex, a lone stray command)
 /// shows every colour inverted, mirrored or garbled until they are set again. Six bytes, no waits, nothing on the
 /// screen changes when they already hold.
-pub const MODES: &[Step] = &[Step::Command(COLMOD, &[0x55]), Step::Command(MADCTL, &[MADCTL_RT950]), Step::Command(INVON, &[])];
+pub const MODES: &[Step] = &modes(&[MADCTL_RT950]);
+
+/// [`MODES`] with the panel's orientation, as [`startup`].
+pub const fn modes(madctl: &'static [u8; 1]) -> [Step; 3] {
+    [Step::Command(COLMOD, &[0x55]), Step::Command(MADCTL, madctl), Step::Command(INVON, &[])]
+}
 
 /// The panel.
 pub struct St7789<B: Bus8080> {
@@ -133,7 +144,12 @@ impl<B: Bus8080> St7789<B> {
 
     /// The whole start-up, waiting in place (about 400 ms), then the screen cleared to `color` and turned on.
     pub fn init(&mut self, delay: &mut impl Delay, color: u16) {
-        for &s in STARTUP {
+        self.init_with(STARTUP, delay, color)
+    }
+
+    /// [`St7789::init`] with another start-up sequence ([`startup`] for the panel's orientation).
+    pub fn init_with(&mut self, steps: &[Step], delay: &mut impl Delay, color: u16) {
+        for &s in steps {
             if let Some(ms) = self.step(s) {
                 delay.delay_us(ms * 1000);
             }
@@ -145,7 +161,12 @@ impl<B: Bus8080> St7789<B> {
     /// DISP-32: sends [`MODES`] again (colour format, orientation, inversion); idle, partial and the scroll area
     /// are left as they are.
     pub fn modes(&mut self) {
-        for &s in MODES {
+        self.modes_with(MODES)
+    }
+
+    /// [`St7789::modes`] with another orientation's registers ([`modes`]).
+    pub fn modes_with(&mut self, steps: &[Step]) {
+        for &s in steps {
             self.step(s);
         }
     }

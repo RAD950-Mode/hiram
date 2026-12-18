@@ -497,10 +497,10 @@ impl Item {
     /// The help line (MENU-15), in the text pack (UPD-22).
     pub fn help(self, vfo: bool) -> crate::text::Txt {
         match self {
-            Item::Squelch => txt!("Audio opens above this level. Home: SIDE1 + knob."),
+            Item::Squelch => txt!("Audio opens above this level. Home: SIDE1 + knob.", rm08 = "Audio opens above this level. Home: P1 + knob."),
             Item::Power => txt!("Transmit power on this slot. Home: hold 2."),
             Item::RxTone => txt!("The tone that opens squelch. Off: any carrier."),
-            Item::Tones => txt!("CTCSS or DCS sent with TX. OK: RX and TX apart."),
+            Item::Tones => txt!("CTCSS or DCS sent with TX. OK: RX and TX apart.", rm08 = "CTCSS/DCS with TX. Push or MENU: RX, TX apart."),
             Item::Offset => txt!("Simplex, + or -, or Split: a TX freq. Hold 7."),
             Item::Step => txt!("How far a VFO tunes. Home: hold 6."),
             Item::Watch => txt!("Listen on two or three slots. Home: hold 4."),
@@ -510,7 +510,7 @@ impl Item {
             Item::Advanced => txt!("Everything else, in nine groups."),
             Item::Mode => txt!("FM, NFM, AM, NAM (8.33 kHz). WFM: broadcast RX."),
             Item::BusyLock => txt!("Refuse transmit while the channel is busy."),
-            Item::Reverse => txt!("Listen on the repeater's input. Hold *, PTT A."),
+            Item::Reverse => txt!("Listen on the repeater's input. Hold *, PTT A.", rm08 = "Listen on the repeater's input. Hold *, then PTT."),
         }
     }
 

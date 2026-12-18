@@ -13,7 +13,7 @@ use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
 use ferrite_core::keys::Key;
-use ferrite_ui::assets::*;
+use ferrite_ui::fonts::*;
 use ferrite_ui::gfx::*;
 use ferrite_ui::panel::Panel;
 use ferrite_ui::text::Buf;
@@ -53,6 +53,10 @@ impl Log {
 fn keep<'a>(store: &'a impl ChannelStore, src: Option<Src>) -> impl Fn(u16) -> bool + 'a {
     move |i| store.data().event_head(i).is_some_and(|h| !h.part && src.is_none_or(|s| h.src == s))
 }
+
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
+super::layout!("log");
+use layout::LS;
 
 impl View for Log {
     /// KEY-19: ◀▶ filter by source (INBOX-9); in a detail they are the knob.
@@ -119,89 +123,7 @@ impl View for Log {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let data = cx.store.data();
-        if !self.detail && self.filter != 0 {
-            // DEC-22: opened on a filter (Pages) the cursor starts on the first event the filter keeps
-            let k = keep(cx.store, self.src());
-            let first = Cursor::first(data.events(), &k);
-            if !k(self.cur.sel) && k(first.sel) {
-                let s = Log { cur: first, ..self };
-                app.screen = Screen::Log(s);
-                return s.render(app, lcd, cx);
-            }
-        }
-        // DISP-31: an event's detail and "No such event" draw different regions, so each is its own page (ferrite#516:
-        // the log cleared from Console under an open event left its rows behind the empty note)
-        let gone = self.detail && data.event(self.cur.sel).is_none();
-        app.page(lcd, (self.detail, gone));
-        if !app.gate((self, data.version(), cx.dev.clock_min)) {
-            return;
-        }
-        if self.detail {
-            match data.event(self.cur.sel) {
-                Some(mut e) => {
-                    crate::pager::page_named(data, &mut e); // DEC-24.1
-                    detail(app, lcd, &e, self.cur.sel, cx)
-                }
-                None => app.empty(lcd, b"No such event", b"The log was cleared"),
-            }
-            return;
-        }
-        let n = data.events();
-        let k = keep(cx.store, self.src());
-        // INBOX-9: unread per source, in the header; INBOX-6.2: one pass over the records' heads
-        let src = self.src();
-        let (mut shown, mut unread) = (0usize, 0usize);
-        for h in (0..n).filter_map(|i| data.event_head(i)).filter(|h| !h.part && src.is_none_or(|s| h.src == s)) {
-            shown += 1;
-            unread += h.unread as usize;
-        }
-        let mut l = Buf::<32>::new();
-        let _ = uwrite!(l, "{} {}", shown, if shown == 1 { "event" } else { "events" });
-        if unread > 0 {
-            let _ = uwrite!(l, " \u{b7} {} new", unread);
-        }
-        let mut r = Buf::<24>::new();
-        match self.src() {
-            Some(s) => {
-                r.push(b"< ");
-                r.push(s.name().as_bytes());
-                r.push(b" >");
-            }
-            None => r.set(b"newest first"),
-        }
-        app.list_head(lcd, l.as_bytes(), r.as_bytes());
-        let rows = self.cur.rows(n, ROWS2, &k, |row, i| {
-            if let Some(mut e) = data.event(i) {
-                crate::pager::page_named(data, &mut e); // DEC-24.1
-                let (mut t, mut sub, mut time, mut f) = (Buf::<24>::new(), Buf::<48>::new(), Buf::<12>::new(), Buf::<16>::new());
-                title(&e, &mut t, true);
-                summary(&e, &mut sub);
-                clock_text(cx.dev.clock_min, e.ago_s, &mut time);
-                mhz_text(e.freq, &mut f);
-                let r = Row2 {
-                    tag: e.src.name().as_bytes(),
-                    title: t.as_bytes(),
-                    big: e.src == Src::Aprs,
-                    right: time.as_bytes(),
-                    sub: sub.as_bytes(),
-                    sub_right: f.as_bytes(),
-                    dot: e.unread,
-                    selected: i == self.cur.sel,
-                    sub_c: if matches!(e.src, Src::Same) || is_distress(&e) { AMBER } else { 0 },
-                    tag_w: 58,
-                    ..Row2::default()
-                };
-                app.row2(lcd, row, &r);
-            }
-        });
-        app.rows_end(lcd, rows, ROWS2, ROW2_H);
-        app.list_cue(lcd, self.cur, n, ROWS2, ROW2_H, rows, &k);
-        if rows == 0 {
-            app.empty(lcd, b"Nothing logged", if self.filter == 0 { b"Decodes and alerts land here" } else { b"Left and right: other sources" });
-        } else {
-            app.drawn.hash[R_NOTE] = 0;
-        }
+        layout::render(self, app, lcd, cx);
     }
 
     fn hints(self, _: &App) -> Hints {
@@ -326,138 +248,6 @@ fn same(h: &[u8]) -> Same<'_> {
     s
 }
 
-/// C2: the event's fields by type (chapter 27, "Event detail").
-fn detail(app: &mut App, lcd: &mut impl Panel, e: &Event, i: u16, cx: &Cx<impl ChannelStore>) {
-    let (mut t, mut time, mut age) = (Buf::<24>::new(), Buf::<12>::new(), Buf::<12>::new());
-    title(e, &mut t, false);
-    clock_text(cx.dev.clock_min, e.ago_s, &mut time);
-    age_text(e.ago_s, &mut age);
-    let top = Row2 { tag: e.src.name().as_bytes(), title: t.as_bytes(), big: e.src == Src::Aprs, right: time.as_bytes(), sub: e.src_text(), tag_w: 58, ..Row2::default() };
-    if app.dirty(R_TOP, Mix::new().h(&top).get()) {
-        row2(lcd, 22, &top, w::Cue::default());
-    }
-    let mut rows: [(&str, Buf<40>); 7] = Default::default();
-    let mut n = 0;
-    let mut add = |label: &'static str, v: &[u8]| {
-        if n < rows.len() {
-            rows[n] = (label, Buf::from(v));
-            n += 1;
-        }
-    };
-    let mut b = Buf::<40>::new();
-    let mut body: &[u8] = b"";
-    match e.src {
-        Src::Aprs => {
-            add("From", e.name.as_bytes());
-            body = e.text.as_bytes();
-        }
-        Src::Pocsag => {
-            if !e.name.is_empty() {
-                add("Capcode", ferrite_ui::v!(b, "{}", e.id)); // DEC-24.1: the name is the title
-            }
-            let f = (b'A' + (e.y as u8 & 3)) as char;
-            if e.part & crate::data::PART_LONG != 0 {
-                // DEC-4.5: one row for both, so 240 characters fit under the rows
-                add("Baud", ferrite_ui::v!(b, "{} \u{b7} function {} ({})", e.x, e.y, f));
-            } else {
-                add("Baud", ferrite_ui::v!(b, "{}", e.x));
-                add("Function", ferrite_ui::v!(b, "{} ({})", e.y, f));
-            }
-            body = e.text.as_bytes();
-        }
-        Src::Same => {
-            let s = same(e.text.as_bytes());
-            // The title holds the event; repeat it in full only when the title had to cut it.
-            if text4_width(s.event.as_bytes(), &UI_12B) > 124 {
-                add("Event", s.event.as_bytes());
-            }
-            if s.areas > 1 {
-                add("Areas", ferrite_ui::v!(b, "{} and {} more", Txt(s.first_area), s.areas - 1));
-            } else {
-                add("Areas", s.first_area); // one area: no "and 0 more"
-            }
-            add("For", s.purge.as_bytes());
-            add("Issued", s.issued.as_bytes());
-            add("From", ferrite_ui::v!(b, "{} {}", s.org, Txt(s.sender)));
-            // The raw ZCZC header is not shown: every field of it is in the rows above.
-        }
-        Src::Dsc => {
-            add("Category", ["Routine", "Safety", "Urgency", "Distress"][e.x as usize & 3].as_bytes());
-            add("MMSI", ferrite_ui::v!(b, "{}", e.id));
-            add("Call", e.text.as_bytes());
-        }
-        Src::Ais => {
-            add("Vessel", e.name.as_bytes());
-            add("MMSI", ferrite_ui::v!(b, "{}", e.id));
-            add("Course", ferrite_ui::v!(b, "{}\u{b0} \u{b7} {}.{} kn", e.x, e.y / 10, e.y % 10));
-        }
-        Src::Dtmf => {
-            add("Sequence", e.text.as_bytes());
-            add("Slot", &[w::LETTERS[e.slot as usize % 3]]);
-        }
-        Src::Selcall => {
-            add("Format", e.name.as_bytes());
-            add("Unit", ferrite_ui::v!(b, "{}", e.id));
-            add("Sent", e.text.as_bytes());
-        }
-        Src::Gps => {
-            add("Waypoint", e.name.as_bytes());
-            add("Arrival", e.text.as_bytes());
-        }
-    }
-    if let Some(p) = e.pos {
-        let mut pb = Buf::<32>::new();
-        pos_text(p, app.set.coord_fmt, &mut pb);
-        add("Position", pb.as_bytes());
-        if let Some(f) = cx.store.data().fix() {
-            let (m, deg) = dist_bearing(f.pos, p);
-            let mut d = Buf::<12>::new();
-            dist_text(m, app.set.units, &mut d);
-            add("Distance", ferrite_ui::v!(b, "{} {} {}\u{b0}", Txt(d.as_bytes()), compass_name(deg), deg));
-        }
-    }
-    if e.freq != 0 {
-        // a waypoint arrival has no frequency
-        let mut f = Buf::<16>::new();
-        mhz_text(e.freq, &mut f);
-        add("Freq", f.as_bytes());
-    }
-    add("Heard", if e.ago_s == crate::data::AGO_UNKNOWN { &b"Before restart"[..] } else { ferrite_ui::v!(b, "{} ago", Txt(age.as_bytes())) }); // the clock time is in the header
-    let mut y = 58;
-    for (i, (label, v)) in rows.iter().enumerate().take(n) {
-        let c = if i == 0 && is_distress(e) { RED } else { TEXT };
-        y = app.kv(lcd, i, y, 0, &w::KV_DETAIL, label.as_bytes(), v.as_bytes(), c, false);
-    }
-    // DISP-31: the rows this event hasn't are gone under the note's band; forgotten, so an event with more rows draws
-    // them again (a POCSAG page's Heard row, the same as before an APRS message with one row fewer, stayed unsent
-    // and showed the message's text)
-    app.forget(R_ROW + n, rows.len() - n);
-    // The message itself, wrapped, under the rows.
-    let y = y + 6;
-    if e.src == Src::Pocsag && e.part & crate::data::PART_LONG != 0 {
-        return long_page(app, lcd, cx.store.data(), i, e, y); // DEC-4.5
-    }
-    note(app, lcd, body, y);
-}
-
-/// DEC-4.5: a long page's whole text, from its first record (`i`, `e`) and its later parts, under the rows: the
-/// 240-byte text is held only in this frame.
-#[inline(never)]
-fn long_page(app: &mut App, lcd: &mut impl Panel, d: &dyn crate::data::Data, i: u16, e: &Event, y: i32) {
-    let mut t = Buf::<{ crate::data::PAGE_MAX }>::new();
-    crate::pager::page_text(d, i, e, &mut t);
-    note(app, lcd, t.as_bytes(), y);
-}
-
-/// The detail's message, wrapped from `y` down to the hint bar.
-fn note(app: &mut App, lcd: &mut impl Panel, body: &[u8], y: i32) {
-    if app.dirty(R_NOTE, Mix::new().h(&body).h(&y).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, y - 6, 240, w::HINT_Y - y + 6, BG, |lcd| {
-            wrap(lcd, 8, y, 224, w::HINT_Y - 2, body, TEXT);
-        });
-    }
-}
-
 impl Event {
     /// The detail's sub line: the source's long name.
     fn src_text(&self) -> &'static [u8] {
@@ -478,15 +268,15 @@ impl Event {
 pub(crate) fn wrap(lcd: &mut impl Panel, x: i32, y: i32, w: i32, y_end: i32, text: &[u8], c: u16) -> i32 {
     let mut rest = text;
     let mut line = 0;
-    while !rest.is_empty() && y + (line + 1) * 17 <= y_end {
+    while !rest.is_empty() && y + (line + 1) * LS.0 <= y_end {
         let mut cut = rest.len();
-        if text4_width(rest, &UI_12) > w {
-            cut = rest.iter().enumerate().filter(|&(i, &ch)| ch == b' ' && text4_width(&rest[..i], &UI_12) <= w).map(|(i, _)| i).next_back().unwrap_or(0);
+        if text4_width(rest, &BODY) > w {
+            cut = rest.iter().enumerate().filter(|&(i, &ch)| ch == b' ' && text4_width(&rest[..i], &BODY) <= w).map(|(i, _)| i).next_back().unwrap_or(0);
             if cut == 0 {
-                cut = w::fit(rest, &UI_12, w).len().max(1);
+                cut = w::fit(rest, &BODY, w).len().max(1);
             }
         }
-        lcd.text4(x, y + 13 + line * 17, &rest[..cut], &UI_12, c, BG);
+        lcd.text4(x, y + LS.1 + line * LS.0, &rest[..cut], &BODY, c, BG);
         rest = rest[cut..].strip_prefix(b" ").unwrap_or(&rest[cut..]);
         line += 1;
     }

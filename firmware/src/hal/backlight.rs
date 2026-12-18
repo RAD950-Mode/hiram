@@ -99,6 +99,11 @@ pub fn init() {
     wr(TMR8 + TMR_CTRL1, CTRL1_PRBEN | CTRL1_CNTEN);
     pin(GPIOC, 6).config(Mode::AfPp);
 
+    // The RM-08 has no keypad light: its PB3 is an audio gate (`board::HAS_KEYPAD_LIGHT`), so TMR2, the remap and
+    // the pin are left alone.
+    if !crate::board::HAS_KEYPAD_LIGHT {
+        return;
+    }
     let p = keys_period(t);
     super::modify_shared(CRM_APB1EN, 0, CRM_APB1_TMR2);
     modify(IOMUX_REMAP, IOMUX_TMR2_MUX_MASK | IOMUX_SWJTAG_MASK, IOMUX_TMR2_MUX_PB3 | IOMUX_SWJTAG_SWD_ONLY);
@@ -118,8 +123,10 @@ fn nominal(t: Tree) -> u32 {
     pwm::counts(t.tmr_hz(), HZ.load(Relaxed))
 }
 
-/// The screen's duty in thousandths.
+/// The screen's duty in thousandths. A radio that never dims (`ferrite_core::model::NO_DIMMING`, the RM-08: its
+/// PWM is heard in the receiver) gets full on for any level above 0: a steady pin, no edges.
 pub fn set(permille: u16) {
+    let permille = if ferrite_core::model::NO_DIMMING && permille > 0 { 1000 } else { permille };
     SCREEN.store(permille, Relaxed);
     if rd(CRM_APB2EN) & CRM_APB2_TMR8 != 0 {
         critical_section::with(|_| screen(clock::tree()));
@@ -192,6 +199,9 @@ fn stop() {
 
 /// The keypad light's duty in thousandths (0 off).
 pub fn keypad(permille: u16) {
+    if !crate::board::HAS_KEYPAD_LIGHT {
+        return;
+    }
     KEYS.store(permille, Relaxed);
     wr(TMR2 + TMR_C2DT, pwm::duty(keys_period(clock::tree()), permille));
 }
@@ -206,6 +216,9 @@ pub(super) fn retime(t: Tree) {
     stop();
     screen(t);
     wr(TMR8 + TMR_SWEVT, 1);
+    if !crate::board::HAS_KEYPAD_LIGHT {
+        return;
+    }
     let p = keys_period(t);
     wr(TMR2 + TMR_PR, p - 1);
     wr(TMR2 + TMR_C2DT, pwm::duty(p, KEYS.load(Relaxed)));

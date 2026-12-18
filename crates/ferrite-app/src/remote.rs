@@ -91,6 +91,27 @@ impl App {
         self.remote.is_some()
     }
 
+    /// LINK-13.2 (the RM-08's USB sound card): the host's mic plays into the transmitter now: the cable's session
+    /// (USB, where the sound card is) holds a remote key-up and the Radio task has the transmitter keyed (`tx_keyed`,
+    /// `TxLive::keyed`). Only then; never a person's PTT, VOX or Bluetooth's session, and nothing here keys.
+    #[cfg(feature = "usb-head")]
+    pub fn head_audio(&self, tx_keyed: bool) -> bool {
+        tx_keyed && self.remote.is_some_and(|r| r.by == BY_CABLE)
+    }
+
+    /// LINK-82: the link's speaker mute is on (the RM-08's speaker amp held off).
+    #[cfg(feature = "usb-head")]
+    pub fn speaker_off(&self) -> bool {
+        self.speaker_off
+    }
+
+    /// LINK-82: the cable's session turns the speaker off (true) or on again. Kept until turned on, the cable's
+    /// session ends (a `HELLO`, a new connection, or no frame for [`crate::link::ACTIVE_MS`]), or the power goes.
+    #[cfg(feature = "usb-head")]
+    pub fn set_speaker_off(&mut self, off: bool) {
+        self.speaker_off = off;
+    }
+
     /// `KEY` on from `by`: key `slot` (`key::ACTIVE` or 0-2) as its PTT would, with every check. Ok: the slot keyed;
     /// Err: why not, for the PC (the radio shows a refusal as a PTT's: the refused screen, or the toast VOX gets).
     /// One keyer at a time (LINK-28): refused while the other port's session holds the key.
@@ -123,7 +144,7 @@ impl App {
         }
         // TX-35: not a person pressing PTT, so never an emergency frequency, and never the prompt's second press.
         if matches!(self.screen, Screen::Emergency(_)) || txplan::emergency(transmit::tx_freq(self, s)) {
-            self.show_toast(b"No remote TX", b"emergency frequency", false);
+            self.show_toast(b"No remote TX", by_radio!(b"emergency frequency", rm08 = b"emergency freq"), false);
             return Err("emergency frequency: only PTT on the radio, twice");
         }
         // APRS-21.3: the APRS frequency on A or B is data only while C is the APRS slot: PTT on the radio, twice.
@@ -197,6 +218,11 @@ impl App {
         }
         if self.rkeys.by == by {
             self.remote_keys_release(now, store);
+        }
+        // LINK-82: the speaker comes back with the cable's session (a head unplugged never leaves it silent)
+        #[cfg(feature = "usb-head")]
+        if by == BY_CABLE {
+            self.speaker_off = false;
         }
     }
 
@@ -302,9 +328,37 @@ impl KeyRefusal {
     }
 }
 
-/// A keypad or side key's stock code (0-21), the way back from [`Key`]. None for the PTTs.
+/// A keypad or side key's stock code (0-21; the RM-08's own keys 27-32 too), the way back from [`Key`]. None for the
+/// PTTs.
 pub fn code_of(k: Key) -> Option<u8> {
-    (0..=key::LAST_CODE).find(|&c| ferrite_core::keys::key(c) == Some(k))
+    (0..=key::LAST_REMOTE).find(|&c| ferrite_core::keys::key(c) == Some(k))
+}
+
+/// The RM-08's APRS key (code 32) has no bit of its own in the remote keys' 32-bit mask: it takes the side
+/// connector's PTT's (26), a code never held remotely (the PTTs aren't keys here). On the RT-950 Pro every code is its
+/// own bit (constants: the check folds away).
+const SHARED_CODE: u8 = 32;
+const SHARED_BIT: u8 = ferrite_core::keys::CODE_PTT_VFO;
+
+/// A remote key's bit in [`RemoteKeys::held`].
+#[inline(always)]
+fn held_bit(code: u8) -> u32 {
+    if key::LAST_REMOTE >= SHARED_CODE && code == SHARED_CODE {
+        1 << SHARED_BIT
+    } else {
+        1 << code
+    }
+}
+
+/// The code of the lowest bit held ([`held_bit`]'s way back).
+#[inline(always)]
+fn held_code(held: u32) -> u8 {
+    let b = held.trailing_zeros() as u8;
+    if key::LAST_REMOTE >= SHARED_CODE && b == SHARED_BIT {
+        SHARED_CODE
+    } else {
+        b
+    }
 }
 
 /// The remote keys held now and the long press in progress (LINK-19). Kept by the App, so the long press is let go
@@ -331,10 +385,11 @@ impl App {
     /// `by` is who presses: while another holds keys, a press is `busy` (LINK-28).
     pub fn remote_press(&mut self, code: u8, how: Press, by: u8, now: u32, store: &impl ChannelStore) -> Result<(), KeyRefusal> {
         let k = match ferrite_core::keys::key(code) {
-            Some(k) if code <= key::LAST_CODE && !matches!(k, Key::Ptt(_)) => k,
+            Some(k) if code <= key::LAST_REMOTE && !matches!(k, Key::Ptt(_)) => k,
+            _ if key::LAST_REMOTE > key::LAST_CODE => return Err(KeyRefusal::Invalid("no such key: key codes 0-21 and 27-32")),
             _ => return Err(KeyRefusal::Invalid("no such key: stock key codes 0-21")),
         };
-        let bit = 1u32 << code;
+        let bit = held_bit(code);
         if self.rkeys.held != 0 && self.rkeys.by != by {
             return Err(KeyRefusal::Busy);
         }
@@ -404,7 +459,7 @@ impl App {
     /// Every key the link holds, let go (the session closed or moved port).
     pub fn remote_keys_release(&mut self, now: u32, store: &impl ChannelStore) {
         while self.rkeys.held != 0 {
-            let code = self.rkeys.held.trailing_zeros() as u8;
+            let code = held_code(self.rkeys.held);
             self.remote_up(code, now, store);
         }
     }
@@ -422,7 +477,7 @@ impl App {
     }
 
     fn remote_up(&mut self, code: u8, now: u32, store: &impl ChannelStore) {
-        self.rkeys.held &= !(1 << code);
+        self.rkeys.held &= !held_bit(code);
         if self.rkeys.long.is_some_and(|(c, _)| c == code) {
             self.rkeys.long = None;
         }
@@ -440,7 +495,7 @@ impl App {
 
     /// A key event from the tracker (a long press, a repeat) is a remote key's.
     pub(crate) fn remote_held(&self, k: Key) -> bool {
-        code_of(k).is_some_and(|c| self.rkeys.held & 1 << c != 0)
+        code_of(k).is_some_and(|c| self.rkeys.held & held_bit(c) != 0)
     }
 
     /// LINK-19: a remote key is being handled and would start a transmission: refused, with a toast. Every

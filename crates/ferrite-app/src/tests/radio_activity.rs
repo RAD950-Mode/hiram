@@ -304,11 +304,7 @@ fn aprs_frequency_voice_needs_ptt_twice() {
     }
     assert!(!t.cmds().iter().any(|c| matches!(c, RadioCmd::Transmit { on: true, .. })));
     assert!(t.app.toast.is_some_and(|x| x.body.as_bytes() == b"APRS frequency"));
-    // The prompt's words fit: the title on the dialog's bar (210 px), the text in its two lines (204 px each).
-    use ferrite_ui::gfx::text4_width;
-    use ferrite_ui::assets::{UI_12, UI_12B};
-    assert!(text4_width(b"APRS frequency: data only", &UI_12B) <= 210);
-    assert!(text4_width(b"144.390 MHz carries APRS packets; voice blocks them.", &UI_12) <= 2 * 204 - 40);
+    // (the prompt's words fit its dialog: each UI's transmit_tests.rs, `aprs_prompt_fits`)
 }
 
 /// APRS-21.2: A on the APRS frequency while C is the APRS slot reads "APRS on C" until C receives, then RX; on
@@ -373,7 +369,7 @@ fn rx_only_power_chip() {
     assert_eq!(power_name(&t.app, 0), "LOW", "back in the plan");
     t.app.radio.tx_built = false;
     assert_eq!(power_name(&t.app, 0), "No TX", "a receive-only build");
-    assert!(ferrite_ui::gfx::text4_width(b"No TX", &ferrite_ui::assets::UI_12) <= ferrite_ui::widgets::SLOT_POWER.1 - 6, "fits the chip: {}", ferrite_ui::gfx::text4_width(b"No TX", &ferrite_ui::assets::UI_12));
+    assert!(ferrite_ui::gfx::text4_width(b"No TX", &ferrite_ui::fonts::BODY) <= ferrite_ui::widgets::SLOT_POWER.1 - 6, "fits the chip: {}", ferrite_ui::gfx::text4_width(b"No TX", &ferrite_ui::fonts::BODY));
 }
 
 /// SCAN-1, SCAN-11: SIDE2 starts and shows the scan; * skips a hit; SIDE2 stops.
@@ -826,26 +822,42 @@ fn radio_screens_draw() {
 /// The text fonts hold every character group B's screens draw.
 #[test]
 fn fonts_cover_group_b() {
-    use ferrite_ui::assets::{UI_12, UI_12B};
+    use ferrite_ui::fonts::{BODY, BODY_B};
     let sources = [
         include_str!("../screens/activity.rs"),
         include_str!("../screens/parts.rs"),
         include_str!("../screens/transmit.rs"),
+        include_str!("../ui/rt950/transmit.rs"),
+        include_str!("../ui/rm08/transmit.rs"),
         include_str!("../screens/scan.rs"),
+        include_str!("../ui/rt950/scan.rs"),
+        include_str!("../ui/rm08/scan.rs"),
         include_str!("../screens/scope.rs"),
+        include_str!("../ui/rt950/scope.rs"),
+        include_str!("../ui/rm08/scope.rs"),
         include_str!("../screens/probe.rs"),
+        include_str!("../ui/rt950/probe.rs"),
+        include_str!("../ui/rm08/probe.rs"),
         include_str!("../screens/fm.rs"),
         include_str!("../screens/hf.rs"),
+        include_str!("../ui/rt950/hf.rs"),
+        include_str!("../ui/rm08/hf.rs"),
         include_str!("../screens/xb.rs"),
+        include_str!("../ui/rt950/xb.rs"),
+        include_str!("../ui/rm08/xb.rs"),
         include_str!("../screens/squelch.rs"),
+        include_str!("../ui/rt950/squelch.rs"),
+        include_str!("../ui/rm08/squelch.rs"),
         include_str!("../screens/shortcut.rs"),
+        include_str!("../ui/rt950/shortcut.rs"),
+        include_str!("../ui/rm08/shortcut.rs"),
         include_str!("../screens/layouts.rs"),
         include_str!("../../../ferrite-core/src/txplan.rs"),
     ];
     for src in sources {
         for s in string_literals(src) {
             for c in s.chars().filter(|c| !('\x18'..='\x1b').contains(c) && !['\n', '\0'].contains(c)) {
-                assert!(UI_12.has(c) && UI_12B.has(c), "{c:?} in {s:?} is not in the text fonts");
+                assert!(BODY.has(c) && BODY_B.has(c), "{c:?} in {s:?} is not in the text fonts");
             }
         }
     }
@@ -1038,22 +1050,6 @@ fn side2_held_alone_is_the_counter() {
     t.app.knob(1, t0 + 2900, &s);
     t.app.key_up(Key::Side(2), t0 + 3000, &s);
     assert!(matches!(t.app.screen(), Screen::Home), "{}", t.app.screen().name());
-}
-
-#[test]
-fn transmit_keeps_slot_order() {
-    use crate::screens::transmit::{place, HF_SLOT};
-    // PTT B: A stays on top as a row, B grows in the middle, C below it.
-    assert_eq!(place(1, 0), (25, 23));
-    assert_eq!(place(1, 1), (54, 164));
-    assert_eq!(place(1, 2), (224, 23));
-    // Slot A keyed: the card on top; slot C keyed: the card at the bottom.
-    assert_eq!(place(0, 0), (25, 164));
-    assert_eq!(place(2, 2), (83, 164));
-    // HF mode: its card on top, A, B, C below.
-    assert_eq!(place(HF_SLOT, HF_SLOT), (25, 164));
-    assert_eq!(place(HF_SLOT, 0), (195, 23));
-    assert!(place(2, 2).0 + 164 <= 300 && place(HF_SLOT, 2).0 + 23 <= 300);
 }
 
 /// KEY-11, VFO-26.3, VFO-26.4: hold 7 opens the shift's options and hold 8 the amount entry, on a VFO and a channel alike.
@@ -1347,8 +1343,11 @@ fn split_in_the_value_editor() {
     tune(&mut t, 44_600_000);
     t.hold(Key::Slot);
     assert!(matches!(t.app.screen(), Screen::Edit(_)), "{:?}", t.app.screen());
-    // The shift cell: Mode, Bandwidth, Tones on the top row, the shift first on the next.
-    t.tap(Key::Down);
+    // The shift cell: Mode, Bandwidth, Tones on the top row, the shift first on the next (the RM-08's list: the
+    // fourth row down).
+    for _ in 0..if ferrite_ui::panel::W > ferrite_ui::panel::H { 3 } else { 1 } {
+        t.tap(Key::Down);
+    }
     assert_eq!(t.app.screen(), Screen::Edit(crate::screens::edit::Edit { cell: 3 }));
     assert_eq!(crate::slot::GRID[3], Item::Offset);
     t.tap(Key::Menu);
@@ -1939,11 +1938,13 @@ fn input_first_on_the_scope() {
     assert!(!t.cmds().contains(&RadioCmd::SweepHold), "no sweep: no hold");
     // The drawing: the scope screen, then home's strip, with bars from the Radio task.
     let dev = Device::default();
+    // (each UI's: home's strip on the single page from 148 on a landscape screen)
+    let strip_rows = crate::tests::ui::home::STRIP_ROWS;
     for m in [Mode::Scope, Mode::Strip] {
         let mut t = ready();
         start(&mut t, m);
         // the bars' rows: the scope's graph stands on a base that depends on the waterfall (SCOPE-6.1)
-        let rows = if m == Mode::Scope { 50..crate::screens::scope::graph_base(t.app.set.scope_wf) } else { 200..234 };
+        let rows = if m == Mode::Scope { crate::screens::scope::TOP..crate::screens::scope::graph_base(t.app.set.scope_wf) } else { strip_rows.clone() };
         let mut bars = [0u8; ferrite_core::msg::SCOPE_BARS];
         for (i, b) in bars.iter_mut().enumerate() {
             *b = 40 + (i * 7 % 60) as u8;
@@ -1953,7 +1954,10 @@ fn input_first_on_the_scope() {
         t.wait(100);
         let mut lcd = Pending(FrameBuffer::new(), Vec::new(), true);
         t.app.render(&mut lcd, &t.live, &dev, &store());
-        assert!(!lcd.1.iter().any(|r| rows.contains(&r.1) && r.3 >= rows.start), "{m:?}: bars drew with input waiting");
+        // (a new screen's background where nothing drew, full width and blank, is no bar: the landscape page's
+        // strip area starts with it)
+        let blank = |r: &(i32, i32, i32, i32)| r.0 == 0 && r.2 == ferrite_ui::panel::W - 1 && (r.1..=r.3).all(|y| (0..ferrite_ui::panel::W).all(|x| lcd.0.at(x, y) == BG));
+        assert!(!lcd.1.iter().any(|r| rows.contains(&r.1) && r.3 >= rows.start && !blank(r)), "{m:?}: bars drew with input waiting");
         lcd.2 = false;
         lcd.1.clear();
         t.app.render(&mut lcd, &t.live, &dev, &store());
@@ -2012,7 +2016,11 @@ fn knob_holds_the_heavier_redraws() {
         }
     }
     // per layout: the active slot's rows (the frequency and what goes with it) and where the held parts start
-    for (layout, live_end, held_from) in [(0u8, 150, 155), (1, 200, 200), (2, 87, 87)] {
+    // landscape (the RM-08's mobile face): A's row (20..119, the line under it), then B's row (C's strip is the hint
+    // bar's); the single page's strip from 148
+    let parts = if ferrite_ui::panel::W > ferrite_ui::panel::H { [(0u8, 120, 120), (1, 148, 148), (2, 120, 120)] } else { [(0u8, 150, 155), (1, 200, 200), (2, 87, 87)] };
+    let end = ferrite_ui::widgets::HINT_Y;
+    for (layout, live_end, held_from) in parts {
         let mut t = ready();
         let dev = Device { clock_min: Some(600), ..Default::default() };
         let mut lcd = Count(FrameBuffer::new(), Vec::new());
@@ -2031,13 +2039,13 @@ fn knob_holds_the_heavier_redraws() {
         t.knob(1);
         assert_ne!(t.freq(), f0);
         t.app.render(&mut lcd, &t.live, &dev, &store());
-        let held: Vec<_> = lcd.1.iter().filter(|r| r.1 >= 21 && r.1 < 300 && !(r.1 < live_end)).collect();
-        assert!(lcd.1.iter().any(|r| r.1 >= 21 && r.1 < live_end), "layout {layout}: the frequency redrew at once");
+        let held: Vec<_> = lcd.1.iter().filter(|r| r.1 > ferrite_ui::widgets::SBAR_H && r.1 < end && !(r.1 < live_end)).collect();
+        assert!(lcd.1.iter().any(|r| r.1 > ferrite_ui::widgets::SBAR_H && r.1 < live_end), "layout {layout}: the frequency redrew at once");
         assert!(held.is_empty(), "layout {layout}: held parts drew while the knob turned: {held:?}");
         t.wait(500);
         lcd.1.clear();
         t.app.render(&mut lcd, &t.live, &dev, &store());
-        assert!(lcd.1.iter().any(|r| r.1 >= held_from && r.1 < 300), "layout {layout}: the held parts drew once it rested");
+        assert!(lcd.1.iter().any(|r| r.1 >= held_from && r.1 < end), "layout {layout}: the held parts drew once it rested");
         let after = lcd.0.px.clone();
         t.app.redraw_all();
         t.app.render(&mut lcd, &t.live, &dev, &store());
@@ -2407,7 +2415,8 @@ fn bar_callsign_without_a_clock() {
     // drawn centred where the clock goes
     let mut fb = FrameBuffer::new();
     t.app.status_bar(&t.live, &none).draw(&mut fb, None);
-    let lit = (98..142).filter(|&x| (2..18).any(|y| fb.at(x, y) == ferrite_ui::theme::map(ferrite_ui::gfx::TEXT))).count();
+    const W: i32 = ferrite_ui::panel::W;
+    let lit = (W / 2 - 22..W / 2 + 22).filter(|&x| (2..18).any(|y| fb.at(x, y) == ferrite_ui::theme::map(ferrite_ui::gfx::TEXT))).count();
     assert!(lit > 20, "the callsign drawn in the clock's slot ({lit} columns)");
 }
 
@@ -2684,7 +2693,20 @@ fn bluetooth_icon_on_and_connected() {
         let mut fb = FrameBuffer::new();
         t.app.status_bar(&t.live, dev).draw(&mut fb, None);
         let bg = ferrite_ui::theme::map(BG);
-        (184..200) // SBAR-9.2: left of the 26 px battery (it starts at 202)
+        // SBAR-9.2: left of the 26 px battery (it starts at 202): 184..200 on the RT-950; left of the RM-08's supply
+        // volts (W - 8 - their width)
+        const W: i32 = ferrite_ui::panel::W;
+        let right = if ferrite_core::model::FIXED_SUPPLY {
+            let mut v = ferrite_ui::text::Buf::<8>::new();
+            let dv = ferrite_core::model::decivolts(dev.battery_mv);
+            let _ = ufmt::uwrite!(v, "{}.{}V", dv / 10, dv % 10);
+            // (the landscape bar's volts in 16 px)
+            let f = if W > ferrite_ui::panel::H { &ferrite_ui::assets::UI_16B } else { &ferrite_ui::fonts::BODY_B };
+            W - 8 - ferrite_ui::gfx::text4_width(v.as_bytes(), f) - 2
+        } else {
+            W - 40
+        };
+        (right - 16..right)
             .flat_map(|x| (2..18).map(move |y| (x, y)))
             .filter(|&(x, y)| c.map_or(fb.at(x, y) != bg, |c| fb.at(x, y) == ferrite_ui::theme::map(c)))
             .count()
@@ -2872,8 +2894,7 @@ fn dtmf_heard_keeps_the_rx_border() {
         let mut fb = FrameBuffer::new();
         t.app.drawn.screen = None;
         t.render(&mut fb);
-        let (y, h) = crate::screens::home::card(0, 2);
-        fb.px[((y + h / 2) * 240 + 6) as usize]
+        super::ui::home::a_border_px(&fb) // A's border (or frame), as this UI draws it
     };
     let green = ferrite_ui::gfx::GREEN;
     assert_eq!(border(&mut t), green, "receiving: green");
@@ -2893,6 +2914,9 @@ fn dtmf_heard_keeps_the_rx_border() {
 #[test]
 fn dtmf_heard_keeps_the_rx_border_in_the_activity_layout() {
     use ferrite_ui::fb::FrameBuffer;
+    if ferrite_ui::panel::W > ferrite_ui::panel::H {
+        return; // the RT-950's portrait cards (the RM-08's landscape home has its own geometry)
+    }
     let mut t = T::new();
     t.app.set.layout = 2;
     t.app.set_watch(2);

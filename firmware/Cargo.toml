@@ -20,6 +20,22 @@ default = ["sat-predict"]
 sat-predict = []
 # Transmit. Off until milestone 4: without it the build has no transmit code at all (the bk4829 crate's tx feature).
 tx = ["bk4829/tx", "ferrite-radio/tx"]
+# The RM-08 (ferrite_core::model): `cargo fw --features radio-rm08`. Not buildable yet: its board is plan step 4.
+# Ferrite XL: the RT-950 Pro in 16 px text (ferrite_ui `ui-rt950xl`).
+ui-rt950xl = ["ferrite-ui/ui-rt950xl"]
+radio-rm08 = ["ferrite-core/radio-rm08", "ferrite-ui/radio-rm08", "ferrite-app/radio-rm08", "ferrite-app/pixel-mirror", "dep:at32-usbd", "usb-audio", "usb-cat", "screen-mirror", "bt-audio"]
+# The RM-08's USB sound card (LINK-78): the DSP task's receive tap. On with radio-rm08 only; a feature of its own so
+# the shared DSP task names no radio (the RT-950 Pro's images never see it).
+usb-audio = []
+# The RM-08's CAT port (LINK-81: the USB serial port's commands answered by the UI task) and its screen mirror (LINK-80:
+# the panel's calls coded onto the USB link). On with radio-rm08 only, features of their own so the shared UI task
+# and display name no radio.
+usb-cat = []
+screen-mirror = []
+# The dual-mode Bluetooth audio module (the RM-08's, on USART1): its task (board/rm08_bt.rs, ferrite_core::rm08bt),
+# its menu group and its terminal `bt`. On with radio-rm08 only; a feature of its own so the shared code names
+# no radio (as usb-audio).
+bt-audio = ["ferrite-core/bt-audio", "ferrite-app/bt-audio"]
 # The bench radio's build (decision 193): the full-power transmit build with the bench commands, starting every
 # power-on with Dry TX on (TX-48.1: the PA drive held at 0 until turned off by hand at 0 8 8 5), so the SDR bench
 # keys it dry and a real-power key-up is a deliberate step. Replaced the tx-dry build (the PA held at 0 at build
@@ -67,6 +83,8 @@ si4732.workspace = true
 st7789.workspace = true
 w25q = { workspace = true, features = ["write"] }
 keypad.workspace = true
+# The RM-08's USB device (its link to a PC: tasks::link on the RM-08); no part of an RT-950 build.
+at32-usbd = { path = "../drivers/at32-usbd", optional = true }
 cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7.5", features = ["set-sp", "set-vtor", "device"] }
 critical-section = "1.2"

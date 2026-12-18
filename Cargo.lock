@@ -18,6 +18,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "at32-usbd"
+version = "0.1.0"
+dependencies = [
+ "cortex-m",
+ "cortex-m-rt",
+ "ferrite-core",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -379,8 +388,9 @@ dependencies = [
 
 [[package]]
 name = "ferrite"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
+ "at32-usbd",
  "bk4829",
  "cortex-m",
  "cortex-m-rt",
@@ -407,7 +417,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-app"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "ferrite-core",
  "ferrite-fuzzkit",
@@ -420,11 +430,11 @@ dependencies = [
 
 [[package]]
 name = "ferrite-checks"
-version = "0.9.15"
+version = "0.9.16"
 
 [[package]]
 name = "ferrite-core"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "ferrite-fuzzkit",
  "miniz_oxide 0.8.9",
@@ -442,12 +452,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrite-explore"
+version = "0.9.16"
+dependencies = [
+ "at32-usbd",
+ "bk4829",
+ "cortex-m",
+ "cortex-m-rt",
+ "critical-section",
+ "ferrite-core",
+ "ferrite-ui",
+ "png",
+ "st7789",
+ "ufmt",
+ "uradio-bus",
+ "w25q",
+]
+
+[[package]]
 name = "ferrite-fuzzkit"
-version = "0.9.15"
+version = "0.9.16"
 
 [[package]]
 name = "ferrite-radio"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "bk4829",
  "ferrite-core",
@@ -458,8 +486,9 @@ dependencies = [
 
 [[package]]
 name = "ferrite-reader"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
+ "at32-usbd",
  "cortex-m",
  "cortex-m-rt",
  "critical-section",
@@ -477,8 +506,9 @@ dependencies = [
 
 [[package]]
 name = "ferrite-restorer"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
+ "at32-usbd",
  "cortex-m",
  "cortex-m-rt",
  "critical-section",
@@ -498,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-sim"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "ferrite-app",
  "ferrite-core",
@@ -512,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-sim-web"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "ferrite-core",
  "ferrite-sim",
@@ -520,7 +550,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-store"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "ferrite-app",
  "ferrite-core",
@@ -530,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-ui"
-version = "0.9.15"
+version = "0.9.16"
 dependencies = [
  "ferrite-core",
  "ufmt",
@@ -1433,7 +1463,7 @@ version = "0.1.0"
 
 [[package]]
 name = "urtcw"
-version = "0.9.15"
+version = "0.9.16"
 
 [[package]]
 name = "usstv"

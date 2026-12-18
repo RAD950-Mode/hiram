@@ -29,6 +29,13 @@ fn playing_with_rds() {
     t.shows("CBC");
 }
 
+/// The playing slot's header text: "VFO · Broadcast"; on the RM-08's mobile face the programme type alone, at the
+/// second line's right.
+fn head(pty: &str) -> std::string::String {
+    // (Ferrite XL: "VFO · " left out where the type needs its room: the type is what is checked)
+    if ferrite_ui::panel::W > ferrite_ui::panel::H || super::ui::home::HEAD_DROPS_VFO { pty.into() } else { std::format!("VFO \u{b7} {pty}") }
+}
+
 /// BCR-1: a frequency on the 10 kHz step shows its second decimal.
 #[test]
 fn ten_khz_frequencies() {
@@ -51,7 +58,10 @@ fn programme_type_in_the_header() {
     t.wait(200);
     t.app.set.set_region(Some(Region::Canada));
     fm_live(&mut t, b"", b"CHEZ 99 ");
-    t.shows("VFO \u{b7} Broadcast");
+    // (the RM-08's mobile face: no programme type, no word: the station's name has the room)
+    if ferrite_ui::panel::W < ferrite_ui::panel::H {
+        t.shows(&head("Broadcast"));
+    }
     let set_pty = |t: &mut T, p: u8| {
         if let ModeLive::Fm { pty, .. } = &mut t.live.mode {
             *pty = p;
@@ -59,16 +69,18 @@ fn programme_type_in_the_header() {
         t.wait(200);
     };
     set_pty(&mut t, 6);
-    t.shows("VFO \u{b7} Classic rock");
+    t.shows(&head("Classic rock"));
     set_pty(&mut t, 16);
-    t.shows("VFO \u{b7} Rhythm & blues");
+    t.shows(&head("Rhythm & blues"));
     t.app.set.set_region(Some(Region::Europe));
     set_pty(&mut t, 6);
-    t.shows("VFO \u{b7} Drama");
+    t.shows(&head("Drama"));
     set_pty(&mut t, 26);
     t.shows("National music");
     set_pty(&mut t, 0);
-    t.shows("VFO \u{b7} Broadcast");
+    if ferrite_ui::panel::W < ferrite_ui::panel::H {
+        t.shows(&head("Broadcast"));
+    }
 }
 
 /// BCR-26.8: every name fits the header beside a three-digit channel number ("123 · "), both lists.

@@ -14,17 +14,23 @@ use ferrite_core::msg::RadioCmd;
 use ferrite_sim::simcore::Event;
 
 /// First boot on a blank flash runs setup: eight pages, OK through them, the region picked on page 3, and the
-/// summary before home (SETUP-1, SETUP-2, SETUP-3, SETUP-4, SETUP-10, BOOT-12).
+/// summary before home (SETUP-1, SETUP-2, SETUP-3, SETUP-4, SETUP-10, BOOT-12). The RM-08 has seven: no Battery Save.
 #[test]
 fn first_run_setup() {
+    let n = if ferrite_core::model::MODEL.id == 2 { 7 } else { 8 };
     let mut r = Radio::blank();
-    r.expect_screen("Setup").expect_text("1 of 8").expect_text("Welcome to Ferrite");
-    r.run("press OK; expect text \"2 of 8\"; expect text \"Your callsign\"");
-    r.run("press OK; expect text \"3 of 8\"; expect text \"Latin America\"; expect text \"Philippines\""); // nine of eleven shown (SETUP-3)
-    r.run("press OK; expect text \"4 of 8\""); // Canada: first in the list
-    for page in 5..=8 {
+    r.expect_screen("Setup").expect_text(&format!("1 of {n}")).expect_text("Welcome to Ferrite");
+    r.run(&format!("press OK; expect text \"2 of {n}\"; expect text \"Your callsign\""));
+    if ferrite_ui::fonts::LARGE && ferrite_ui::panel::W < ferrite_ui::panel::H {
+        // (Ferrite XL: four of eleven shown under the page's text, Canada first)
+        r.run(&format!("press OK; expect text \"3 of {n}\"; expect text \"Canada\""));
+    } else {
+        r.run(&format!("press OK; expect text \"3 of {n}\"; expect text \"Latin America\"; expect text \"Philippines\"")); // nine of eleven shown (SETUP-3)
+    }
+    r.run(&format!("press OK; expect text \"4 of {n}\"")); // Canada: first in the list
+    for page in 5..=n {
         r.press(Key::Menu);
-        r.expect_text(&format!("{page} of 8"));
+        r.expect_text(&format!("{page} of {n}"));
     }
     r.expect_text("All set").expect_text("Region Canada").expect_text("Channels none yet");
     r.run("press OK; expect screen \"Home\"");
@@ -82,8 +88,12 @@ fn slot_changes_the_active_slot() {
     assert_eq!(r.sim.app().active(), 0);
     r.press(Key::Slot);
     assert_eq!(r.sim.app().active(), 1);
-    r.press(Key::Slot).press(Key::Slot);
-    assert_eq!(r.sim.app().active(), 0);
+    r.press(Key::Slot);
+    if !ferrite_app::C_DATA_ONLY {
+        assert_eq!(r.sim.app().active(), 2);
+        r.press(Key::Slot);
+    }
+    assert_eq!(r.sim.app().active(), 0, "(the RM-08: A/B toggles A and B, C is its data receiver)");
 }
 
 /// A watched slot that is heard plays and is highlighted, and the active slot never moves by itself (WATCH-3.2,
@@ -134,7 +144,9 @@ fn squelch_and_monitor() {
 fn scan_start_and_stop() {
     let mut r = Radio::new();
     r.press(Key::Slot); // B: the zone "Repeaters"
-    r.run("press SIDE2; wait 500ms; expect screen \"Scan\"; expect text \"Zone Repeaters\"");
+    r.run("press SIDE2; wait 500ms; expect screen \"Scan\"");
+    // the Target row: the RM-08's left half leaves "Zone " out (the label says Target)
+    r.expect_text(if ferrite_ui::widgets::SHORT { "Target Repeaters" } else { "Zone Repeaters" });
     assert!(r.sim.radio().live.slots[1].scanning);
     r.expect_text("SCN");
     r.run("home; press SIDE2; wait 500ms");
@@ -145,7 +157,10 @@ fn scan_start_and_stop() {
 #[test]
 fn band_scope() {
     let mut r = Radio::new();
-    r.run("hold 1; expect screen \"Scope\"; expect text \"Band scope\"; expect text \"bars\"");
+    r.run("hold 1; expect screen \"Scope\"; expect text \"bars\"");
+    if ferrite_ui::panel::W < ferrite_ui::panel::H {
+        r.expect_text("Band scope"); // its popup (the RM-08's: none over the screen it opened, its title names it)
+    }
     r.run("press BACK; expect screen \"Home\"");
 }
 
@@ -208,7 +223,12 @@ fn dtmf_dialer() {
 fn aprs_mode_compose() {
     let mut r = Radio::new();
     r.run("menu 0 5 3; press OK; press OK; expect text \"APRS mode On\""); // APRS-29.2: Off, Tracker, On
-    r.run("home; expect text \"APRS\"; press SLOT; press SLOT");
+    if ferrite_app::C_DATA_ONLY {
+        r.run("home; wait 3s");
+        r.sim.app_mut().select_slot(2); // the RM-08: A/B doesn't go to C
+    } else {
+        r.run("home; expect text \"APRS\"; press SLOT; press SLOT");
+    }
     assert_eq!(r.sim.app().active(), 2);
     r.run("down PTT; wait 300ms; up PTT; wait 300ms; expect screen \"Compose message\"");
     assert!(!r.sim.radio().live.tx.keyed);
@@ -252,7 +272,9 @@ fn message_and_led_double_flash() {
 fn same_alert_full_screen() {
     let mut r = Radio::new();
     r.event(Event::Alert);
-    r.expect_screen("Alert").expect_text("WEATHER ALERT").expect_text("Severe thunderstorm");
+    // (Ferrite XL's 20 px heading: "Severe" over "thunderstorm")
+    let ev = if ferrite_ui::fonts::LARGE && ferrite_ui::panel::W < ferrite_ui::panel::H { "thunderstorm" } else { "Severe thunderstorm" };
+    r.expect_screen("Alert").expect_text("WEATHER ALERT").expect_text(ev);
 }
 
 /// While the crossband repeater runs, an alert is a banner and the repeater keeps running (XB-19).
@@ -268,14 +290,24 @@ fn alert_during_crossband_is_a_banner() {
 #[test]
 fn crossband_setup_screen() {
     let mut r = Radio::new();
-    r.run("event crossband; expect text \"VHF and UHF, two chips\"; expect text \"ID off\"; expect text \"Simplex\"");
+    // (the RM-08's 16 px: the two checks that matter most, warnings first)
+    if ferrite_ui::fonts::LARGE {
+        r.run("event crossband; expect text \"Simplex\"");
+    } else {
+        r.run("event crossband; expect text \"VHF and UHF, two chips\"; expect text \"ID off\"; expect text \"Simplex\"");
+    }
 }
 
 /// POCSAG: 0 4 2 decode off by default; Popups (0 4 4) on by default (DEC-4, DEC-7).
 #[test]
 fn pocsag_and_popups_settings() {
     let mut r = Radio::new();
-    r.run("menu 0 4 2; expect text \"Decode Off\"; expect text \"Capcode filter None\"");
+    if ferrite_ui::panel::W > ferrite_ui::panel::H {
+        // the RM-08's menus (rows across the screen): the name whole beside its value
+        r.run("menu 0 4 2; expect text \"Decode Off\"; expect text \"Capcode filter None\"");
+    } else {
+        r.run("menu 0 4 2; expect text \"Decode Off\"; expect text \"Capcode filter None\"");
+    }
     r.run("menu 0 4; expect text \"Popups On\"");
     r.run("menu 0 4 4; press OK; expect text \"Popups Off\"");
 }
@@ -357,11 +389,27 @@ fn status_page() {
     assert!(!r.sim.screen_text().contains("MCU temperature"), "MCU temp is System's now");
 }
 
-/// Quick settings: MENU on home, nine rows for the active slot, 0 opens More (MENU-1).
+/// Quick settings: MENU on home, nine rows for the active slot, 0 opens More (MENU-1). The RM-08 has no 9 Battery
+/// Save (no receiver sleep on its 13.8 V supply): its eighth row is the last before More.
 #[test]
 fn quick_settings() {
     let mut r = Radio::new();
-    r.run("press OK; expect screen \"Quick\"; expect text \"1 Squelch\"; expect text \"9 Battery Save\"");
+    r.run("press OK; expect screen \"Quick\"; expect text \"1 Squelch\"");
+    if ferrite_core::model::MODEL.id == 2 {
+        // (its menus show five rows under the slot's line: up wraps to More, the list's end in sight)
+        r.run("press UP; expect text \"8 Channel\"; expect text \"0 More\"");
+        assert!(!r.sim.screen_text().contains("Battery Save"), "no Battery Save row");
+        r.run("type 0; expect screen \"More\"; expect text \"1 Watch and\""); // (its value whole, the name cut)
+        return;
+    } else if ferrite_ui::fonts::LARGE {
+        // (Ferrite XL: six rows show and scroll, the help under them five lines)
+        r.run("expect text \"6 Step\"; press DOWN; press DOWN; press DOWN; press DOWN; press DOWN; press DOWN; press DOWN; press DOWN");
+        r.run("expect text \"9 Battery Save\"; expect text \"0 More\"");
+        r.run("type 0; expect screen \"More\"; expect text \"1 Watch and\"");
+        return;
+    } else {
+        r.run("expect text \"9 Battery Save\"");
+    }
     r.run("type 0; expect screen \"More\"; expect text \"9 System\"");
 }
 
@@ -420,13 +468,18 @@ fn power_cycle_keeps_settings() {
 fn pocsag_page_with_popups() {
     let mut r = Radio::new();
     r.run("menu 0 4 2 2; press OK; expect text \"Decode On\"");
-    r.run("home; wait 1s; expect text \"No pages yet\"");
+    // (the RM-08: C's strip is in the hint bar's rows, under the pager's toast until it goes)
+    r.run(if ferrite_app::C_DATA_ONLY { "home; wait 3500ms; expect text \"No pages yet\"" } else { "home; wait 1s; expect text \"No pages yet\"" });
     let toast = (0..44).any(|_| {
         r.wait(500);
         r.has("Pager 12345")
     });
     assert!(toast, "the page's toast (Popups on)");
-    r.run("wait 1s; expect text \"1 page\"");
+    if ferrite_app::C_DATA_ONLY {
+        r.run("wait 3s; expect text \"new page\""); // the RM-08: C's strip, after the toast, the pages unread
+    } else {
+        r.run("wait 1s; expect text \"1 page\"");
+    }
     r.run("menu 0 0; expect text \"Inbox 3 unread\""); // DEC-22: the sample's message and page, and this page
     r.run("menu 0 5 2; expect text \"Page\"");
 }
@@ -449,10 +502,15 @@ fn pocsag_page_without_popups() {
 fn pager_card_ok_and_ptt_open_pages() {
     let mut r = Radio::new();
     r.run("menu 0 5 3; press LEFT; expect text \"Pager\"; home; wait 1s");
+    if ferrite_app::C_DATA_ONLY {
+        r.sim.app_mut().select_slot(2); // the RM-08: A/B doesn't go to C
+    }
     while r.sim.app().active() != 2 {
         r.press(Key::Slot).wait(300);
     }
-    r.expect_text("OK Pages");
+    if !ferrite_app::C_DATA_ONLY {
+        r.expect_text(&format!("{} Pages", ferrite_ui::widgets::shown_key("OK"))); // (the RM-08's home: no hint bar)
+    }
     r.run("press OK; expect text \"Pager slot\"; press OK; expect screen \"Event log\"; expect text \"NET TONIGHT\"");
     r.run("home; wait 500ms");
     r.run("down PTT; wait 300ms; expect screen \"Event log\"; up PTT");
@@ -464,15 +522,24 @@ fn pager_card_ok_and_ptt_open_pages() {
 fn crossband_refuses_one_chip() {
     let mut r = Radio::new();
     r.run("press SLOT; press VM; type 14694; press OK; wait 500ms");
-    r.run("event crossband; expect text \"VHF and VHF, one chip\"; expect text \"Can't start yet\"");
-    r.run("press HASH; wait 1s; expect no text \"PASSING\"; expect text \"Can't start\"");
+    r.run("event crossband; expect text \"VHF and VHF, one chip\"");
+    if !ferrite_ui::fonts::LARGE {
+        r.run("expect text \"Can't start yet\""); // (the RM-08: the failing check first, in red; # Start is the hint)
+    }
+    r.run("press HASH; wait 1s; expect no text \"PASSING\"");
+    if !ferrite_ui::fonts::LARGE {
+        r.run("expect text \"Can't start\"");
+    }
 }
 
 /// A web app writing shows its progress at once (no approval since decision 104); BACK cancels it (LINK-9).
 #[test]
 fn link_write_shows_progress() {
     let mut r = Radio::new();
-    r.run("event linkwrite; expect screen \"Writing\"; expect text \"BACK cancels\"");
+    // (the RM-08 names its EXIT)
+    let cancels = if ferrite_core::model::MODEL.id == 2 { "EXIT cancels" } else { "BACK cancels" };
+    r.run("event linkwrite; expect screen \"Writing\"");
+    r.expect_wrapped(cancels);
     r.run("press BACK; wait 300ms");
     assert_ne!(r.screen(), "Writing");
 }
@@ -527,12 +594,16 @@ fn strip_beside_broadcast() {
     r.event(Event::Layout); // single + scope
     r.press(Key::Slot).event(Event::FmStation).wait(3000); // B to 100.5 MHz
     r.expect_text("100.500").expect_text("SNR").expect_text("dBuV").expect_text("STEREO");
-    r.expect_no_text("+112k");
+    r.expect_no_text(&edge("+"));
     assert!(matches!(r.sim.radio().live.mode, ModeLive::Fm { .. }), "B active: the broadcast alone");
-    r.press(Key::Slot).press(Key::Slot).wait(1000); // C, then A
+    if ferrite_app::C_DATA_ONLY {
+        r.press(Key::Slot).wait(1000); // A (the RM-08: A/B toggles A and B)
+    } else {
+        r.press(Key::Slot).press(Key::Slot).wait(1000); // C, then A
+    }
     assert_eq!(r.sim.app().active(), 0);
     assert!(matches!(r.sim.radio().live.mode, ModeLive::Scope { centre, .. } if centre == mhz(146) + 52_000), "the strip sweeps around A");
-    r.expect_text("-112k").expect_text("+112k").expect_no_text("SNR").expect_text("100.500");
+    r.expect_text(&edge("-")).expect_text(&edge("+")).expect_no_text("SNR").expect_text("100.500");
 }
 
 /// APRS-46: the Messages options mark every message read (the mail badge empties, INBOX-3.1) and delete them all
@@ -587,7 +658,11 @@ fn vfo_fm_survives_slot_switch_and_power_cycle() {
     r.run("home; wait 500ms");
     let mode = |r: &Radio| (r.sim.app().slot(0).vfo_mode, r.sim.app().slot(0).cfg.mode);
     assert_eq!(mode(&r), (true, 0), "A is a VFO on FM");
-    r.run("press SLOT; wait 300ms; press SLOT; wait 300ms; press SLOT; wait 500ms");
+    if ferrite_app::C_DATA_ONLY {
+        r.run("press SLOT; wait 300ms; press SLOT; wait 500ms"); // (the RM-08: A/B toggles A and B)
+    } else {
+        r.run("press SLOT; wait 300ms; press SLOT; wait 300ms; press SLOT; wait 500ms");
+    }
     assert_eq!(r.sim.app().active(), 0, "back on A");
     assert_eq!(mode(&r), (true, 0), "a slot switch keeps FM");
     r.run("wait 3s");
@@ -600,4 +675,10 @@ fn vfo_fm_survives_slot_switch_and_power_cycle() {
     assert_eq!(r.sim.app().slot(0).vfo, mhz(145) + 50_000);
     r.run("press RIGHT; wait 300ms; press LEFT; wait 500ms");
     assert_eq!(mode(&r), (true, 1), "a band change brings the band's NFM (NAV-2)");
+}
+
+/// The scope strip's edge label ("+112k" on the RT-950's 240 px, "+152k" on the RM-08's 320): (W - 16) / 4 bars of
+/// 4 kHz, half each side of the centre.
+fn edge(sign: &str) -> String {
+    format!("{sign}{}k", (ferrite_ui::panel::W - 16) / 4 / 2 * 4)
 }

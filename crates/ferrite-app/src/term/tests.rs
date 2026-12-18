@@ -574,6 +574,9 @@ fn set_short_forms() {
         ("set 0 7 4 1 1", "0 7 4 1 Timeout: 1 min"),
         ("set 0 7 4 1 15", "0 7 4 1 Timeout: 15 s"),
     ] {
+        if crate::NO_BSAVE && cmd.starts_with("set 0 7 7 1") {
+            continue; // the RM-08 has no Battery Save (`battery_save_terminal`)
+        }
         r.cmd(cmd);
         assert!(r.bottom().contains(says), "{cmd}: {}", r.bottom());
     }
@@ -585,10 +588,31 @@ fn set_short_forms() {
         ("set 0 7 7 1 4", "Battery Save: one of"),
         ("set 0 7 4 1 7", "Timeout: one of"),
     ] {
+        if crate::NO_BSAVE && cmd.starts_with("set 0 7 7 1") {
+            continue;
+        }
         r.cmd(cmd);
         assert!(r.bottom().contains(says), "{cmd}: {}", r.bottom());
     }
     assert_eq!((r.app.set.theme, r.app.bsave), (theme, bs), "a refused short form changes nothing");
+}
+
+/// The RM-08 has no Battery Save: `set 0 7 7 1` is refused with why, `get` reads Off, the dump leaves it out, and
+/// the Radio page's quick settings stop at 8 Channel (no 9; its status line says nothing of Battery Save). The
+/// RT-950 Pro sets it. (The Radio page: the RM-08's pages golden.)
+#[test]
+fn battery_save_terminal() {
+    let mut r = Rig::main();
+    r.cmd("set 0 7 7 1 2");
+    if crate::NO_BSAVE {
+        assert!(r.bottom().contains("Battery Save: RT-950 only"), "{}", r.bottom());
+        assert_eq!(r.app.bsave, 0);
+    } else {
+        assert!(r.bottom().contains("0 7 7 1 Battery Save: Level 2"), "{}", r.bottom());
+    }
+    let mut r = Rig::main();
+    r.cmd("dump");
+    assert_eq!(r.raw().contains("# Battery Save"), !crate::NO_BSAVE, "the dump: {}", r.raw());
 }
 
 /// TX-48, TX-48.2: `set` (typed, or a `term` line over the link) turns Dry TX on but never off, and `get` reads it;
@@ -597,6 +621,14 @@ fn set_short_forms() {
 fn dry_tx_on_from_the_pc_never_off() {
     let mut r = Rig::main();
     r.app.radio.tx_built = true;
+    if ferrite_core::model::DRY_ONLY {
+        // A dry-only radio (the RM-08): on, and the PC can't turn it off either.
+        r.cmd("set 0 8 8 5 Off");
+        assert!(r.bottom().contains("Dry TX is always on") && r.app.dry_tx(), "{}", r.bottom());
+        r.cmd("get 0 8 8 5");
+        assert!(r.bottom().contains("Dry TX: On"), "{}", r.bottom());
+        return;
+    }
     for c in ["set 0 8 8 5 Off", "set 0 8 8 4 On"] {
         r.cmd(c);
         assert!(r.bottom().contains("only on the radio"), "{c}: {}", r.bottom());
@@ -702,7 +734,7 @@ fn command_lists() {
 fn dump_format() {
     let r = Rig::main();
     let d = dump(&r.app, &r.store, &r.dev);
-    assert_eq!(d[0], "# Ferrite dump v1, firmware 0.9.15");
+    assert_eq!(d[0], "# Ferrite dump v1, firmware 0.9.16");
     for l in [
         "set 0 7 1 1 Dark                  # Theme",
         "set 0 7 1 2 Phosphor              # Colour",
@@ -1070,6 +1102,13 @@ fn regs(r: DebugReq) -> DebugAns {
         #[cfg(feature = "bench")]
         DebugReq::TxTest(ferrite_core::txtest::Ask::Show) => DebugAns::TxTest(None),
         // The ATGM336H sentence suspected on the black radio: field 9 low, field 11 empty.
+        // The RM-08's `bt`: the module's lines as the firmware writes them, for a module that is off.
+        #[cfg(feature = "bt-audio")]
+        DebugReq::Bt08 { i, .. } => {
+            let mut text = [0u8; 48];
+            let n = ferrite_core::rm08bt::status_line(&ferrite_core::rm08bt::Status::OFF, &[], false, i, &mut text);
+            DebugAns::Bt08 { text, n: n.unwrap_or(0) as u8, more: n.is_some() }
+        }
         DebugReq::Gga => gga(b"$GNGGA,143210.000,4525.2950,N,07541.8600,W,1,09,0.9,-12.3,M,,M,,*57", 12),
         #[cfg(feature = "bench")]
         // A module that answers its firmware version.
@@ -1944,7 +1983,7 @@ fn debug_bk_dump() {
 fn debug_mem() {
     let mut r = Rig::main();
     r.cmd("mem 20000000 100");
-    let seen = r.serve(20, regs);
+    let seen = r.serve(80, regs);
     assert_eq!(seen, vec![DebugReq::Mem { addr: 0x2000_0000, n: 64, words: false }, DebugReq::Mem { addr: 0x2000_0040, n: 36, words: false }]);
     let raw = r.raw();
     assert!(raw.contains("20000000  00 01 02 03 04 05 06 07 08 09 0A 0B 0C 0D 0E 0F  |................|"), "{raw}");
@@ -1986,7 +2025,7 @@ fn debug_mem_refuses_unsafe_addresses() {
 fn debug_gpio() {
     let mut r = Rig::main();
     r.cmd("gpio");
-    let seen = r.serve(20, regs);
+    let seen = r.serve(80, regs);
     assert_eq!(seen.len(), 5);
     assert_eq!(seen[4], DebugReq::Mem { addr: 0x4001_1808, n: 8, words: true });
     assert!(r.raw().contains("PA  in 0000 1001 0000 1000   out 0000 1101 0000 1100"), "{}", r.raw());
@@ -2038,6 +2077,9 @@ fn debug_no_answer_and_stop() {
 fn user_build_refuses_bench_commands() {
     let mut r = Rig::main();
     for c in ["mem 20000000 16", "mem32 40010808", "gpio", "bk 0 30", "bk 1 47 6142", "bk 0 dump", "bk settle 2", "si 10 00", "bt AT+VERS?", "rx both", "rx", "mic", "af", "meter", "meter on", "synthfsk cal 1000 0 0", "pin pa15 0", "pin pc9 u", "txtest suite", "txtest", "TXTEST 4fsk", "gps query 1", "gps nmea off", "gps standby 60 quiet", "lcd bl 30", "bk rxaf 700", "fsk", "fsk rx 2400", "fsk tx ffsk1800 5", "crash fault", "crash hang", "acars feed 3", "dac 1000", "bfo 144.200"] {
+        if cfg!(feature = "bt-audio") && c.starts_with("bt ") {
+            continue; // the RM-08's `bt` is its own module's, in every build with the line commands
+        }
         r.cmd(c);
         assert!(r.bottom().contains("not in this build: a bench build has it"), "{c}: {}", r.bottom());
         assert_eq!(r.term.debug_req(), None, "{c}: nothing sent");
@@ -2244,11 +2286,14 @@ fn settings_golden() {
         let _ = writeln!(out, "-- end {}", state(&r.app));
     }
 
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/term/settings.golden");
+    // The RM-08's own: its Bluetooth group (MENU 0 3 9) adds rows the RT-950 hasn't got.
+    let name = if cfg!(feature = "bt-audio") { "src/term/settings-rm08.golden" } else { "src/term/settings.golden" };
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(name);
     if std::env::var("FERRITE_BLESS").is_ok() {
         std::fs::write(&path, &out).unwrap();
     }
     let want = std::fs::read_to_string(&path).unwrap_or_default();
+    let (want, out) = (per_screen(&want), per_screen(&out));
     if want != out {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/golden-diff");
         let _ = std::fs::create_dir_all(&dir);
@@ -2257,6 +2302,75 @@ fn settings_golden() {
         let line = want.lines().zip(out.lines()).position(|(a, b)| a != b).unwrap_or(0);
         panic!("settings differ from {} at line {} (written: {})", path.display(), line + 1, new.display());
     }
+}
+
+/// The goldens are the RT-950's: on a landscape screen (the RM-08) the lines of the one setting that differs by
+/// screen, 0 7 3 5's drive view (greyed on the RT-950, rule 2; the RM-08's own), are left out of both sides, and
+/// everything else must match (and see the fixed supply's below). The RT-950 compares every line.
+fn per_screen(s: &str) -> String {
+    if ferrite_ui::panel::W < ferrite_ui::panel::H {
+        // Ferrite XL: home's OK says "Qck" (the 16 px hint bar's room), the golden the RT-950's "Quick"
+        return if ferrite_ui::fonts::LARGE { s.replace("\"OK\" \"Qck\"", "\"OK\" \"Quick\"") } else { String::from(s) };
+    }
+    if !ferrite_core::model::FIXED_SUPPLY {
+        return s.lines().filter(|l| !l.contains("0 7 3 5")).flat_map(|l| [l, "\n"]).collect();
+    }
+    // A fixed supply (the RM-08): 0 7 7 3 is a voltage (its lines left out, `lpm_below` blanked), the status bar's
+    // readback has the supply in place of the battery (both left out), and the hint keys are as the RM-08 prints them.
+    // No Battery Save there (`crate::NO_BSAVE`): 0 7 7 1 is greyed and 0 7 7 the Power saving row is Low Power Mode's,
+    // so their lines (a command's whole answer) are left out too; `battery_save_terminal` checks the RM-08's own.
+    // Dry TX (0 8 8 5) is always on in the RM-08's transmit build (`ferrite_core::model::DRY_ONLY`): its lines too;
+    // `dry_tx_on_from_the_pc_never_off` and `dry_tx_switch` check the RM-08's own.
+    let mut out = String::new();
+    let bsave = |l: &str| {
+        crate::NO_BSAVE && (l.contains("0 7 7 1") || l.contains("[7, 7]") || l.contains("[7, 7, 1]"))
+            || ferrite_core::model::DRY_ONLY && (l.contains("0 8 8 5") || l.contains("[8, 8, 5]"))
+    };
+    let mut skip = false;
+    // 0 7 4 2, Brightness, starts at 10 on the RM-08 (7 on the RT-950 Pro): its lines are left out too
+    for l in s.lines().filter(|l| {
+        !l.contains("0 7 3 5") && !l.contains("0 7 7 3") && !l.contains("[7, 7, 3]") && !l.contains("0 7 4 2") && !l.contains("[7, 4, 2]")
+    }) {
+        if l.starts_with("> ") {
+            skip = bsave(l); // a command and its answer
+        }
+        if skip || bsave(l) {
+            continue;
+        }
+        let mut l = String::from(l);
+        for (key, n) in [(" battery=", 3), (" supply=", 2)] {
+            if let Some(at) = l.find(key) {
+                // the key and the words after it: `battery=0 low=0 cutoff=0`, `supply=7900 tier=2`
+                let mut end = at;
+                for _ in 0..n {
+                    end += 1 + l[end + 1..].find(' ').unwrap_or(l.len() - end - 1);
+                }
+                l.replace_range(at..end, "");
+            }
+        }
+        // The RM-08 starts at brightness 10 (the RT-950 Pro at 7): the state's field blanked
+        if let Some(at) = l.find("brightness: ") {
+            let end = at + 12 + l[at + 12..].find(',').unwrap_or(0);
+            l.replace_range(at..end, "brightness: _");
+        }
+        if let Some(at) = l.find("lpm_below: ") {
+            let end = at + 11 + l[at + 11..].find(',').unwrap_or(0);
+            l.replace_range(at..end, "lpm_below: _");
+        }
+        if l.contains("hints ") {
+            l = crate::tests::shown_hints(&l);
+        }
+        // what the terminal's home page left on screen before a command's echo: its status line names the battery
+        // and Battery Save on the RT-950, neither on a fixed supply; left out
+        if let (Some(a), Some(b)) = (l.find("  Battery "), l.find(" :_ :")) {
+            if a < b {
+                l.replace_range(a..b, "");
+            }
+        }
+        out.push_str(&l);
+        out.push('\n');
+    }
+    out
 }
 
 /// CHAN-2, TERM-12: a channel's position over the terminal: `ch N pos=lat,lon` (degrees), a grid square, or none;
@@ -2493,13 +2607,19 @@ fn command_answers_golden() {
     let n = r.store.count();
     run(&mut r, &std::format!("clear channels {n}"), false, &mut out);
     run(&mut r, "dump", false, &mut out);
-    let name = if cfg!(feature = "bench") { "cmds-bench.txt" } else { "cmds.txt" };
+    // The RM-08's own: its `bt` is its module's (the line commands' `bt`, not the bench's).
+    let name = match (cfg!(feature = "bench"), cfg!(feature = "bt-audio")) {
+        (true, _) => "cmds-bench.txt",
+        (false, true) => "cmds-rm08.txt",
+        (false, false) => "cmds.txt",
+    };
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/term/golden").join(name);
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &out).unwrap();
     }
     let want = std::fs::read_to_string(&path).expect("the golden file (UPDATE_GOLDEN=1 writes it)");
+    let (want, out) = (per_screen(&want), per_screen(&out));
     if want != out {
         let at = want.lines().zip(out.lines()).position(|(a, b)| a != b).unwrap_or(0);
         panic!("line {}: want {:?}, got {:?}", at + 1, want.lines().nth(at), out.lines().nth(at));
@@ -2523,4 +2643,38 @@ fn acars_tune_overrides_the_frequency() {
     r.send(b"\r");
     r.cmd("acars tune");
     assert!(r.bottom().contains("acars tune FREQ"), "{}", r.bottom());
+}
+
+/// The RM-08's `bt`: its module's state line by line, and requests, with nothing that sets the module's rate,
+/// firmware or pairings to name.
+#[cfg(feature = "bt-audio")]
+#[test]
+fn rm08_bt() {
+    use ferrite_core::msg::Bt08Ask;
+    use ferrite_core::rm08bt::{Req, Role};
+    let mut r = Rig::main();
+    r.cmd("bt");
+    let asked = r.serve(80, regs);
+    assert_eq!(asked.first(), Some(&DebugReq::Bt08 { ask: Bt08Ask::Status, i: 0 }));
+    assert!(asked.len() >= 6, "every status line asked for: {asked:?}");
+    for (c, ask) in [
+        ("bt list", Bt08Ask::List),
+        ("bt search", Bt08Ask::Do(Req::Search)),
+        ("bt stop", Bt08Ask::Do(Req::StopSearch)),
+        ("bt conn 2", Bt08Ask::Do(Req::Connect(2))),
+        ("bt disc", Bt08Ask::Do(Req::Disconnect)),
+        ("bt ver", Bt08Ask::Do(Req::Version)),
+        ("bt role emitter", Bt08Ask::Do(Req::Role(Role::Emitter))),
+        ("bt role receiver", Bt08Ask::Do(Req::Role(Role::Receiver))),
+    ] {
+        r.send(b"\r");
+        r.cmd(c);
+        assert_eq!(r.serve(80, regs).first(), Some(&DebugReq::Bt08 { ask, i: 0 }), "{c}: {}", r.raw());
+    }
+    for c in ["bt AT+BAUD=9600", "bt AT+PAIRCLR", "bt conn 10", "bt role master", "bt search now"] {
+        r.send(b"\r");
+        r.cmd(c);
+        assert!(r.bottom().contains("bt, bt list, bt search"), "{c}: {}", r.bottom());
+        assert_eq!(r.term.debug_req(), None, "{c}: nothing sent");
+    }
 }

@@ -3,28 +3,30 @@
 //! task's [`Live`] snapshot to the panel.
 
 use crate::assets::*;
+use crate::fonts::*;
 use crate::gfx::{Align, Gfx, BG, BLUE, GREEN, LINE, SUB, TEXT};
-use crate::panel::Panel;
+use crate::panel::{Panel, H, W};
+use crate::widgets::HINT_Y;
 use crate::text::Buf;
 use crate::v;
 use ferrite_core::freq;
 use ferrite_core::msg::Live;
 
-/// S-meter: -127 dBm (S0) to -53 dBm (S9 + 20) across 224 px.
+/// S-meter: -127 dBm (S0) to -53 dBm (S9 + 20) across W - 16 px (224 on the RT-950).
 fn meter_px(dbm: i16) -> i32 {
-    ((dbm as i32 + 127).clamp(0, 74) * 224) / 74
+    ((dbm as i32 + 127).clamp(0, 74) * (W - 16)) / 74
 }
 
 /// Whole screen.
 pub fn draw(lcd: &mut impl Panel, live: &Live) {
-    lcd.fill(0, 0, 240, 320, BG);
+    lcd.fill(0, 0, W, H, BG);
     // Status bar (its icons come with the look review's layout)
-    lcd.text4(8, 15, b"Ferrite", &UI_12B, SUB, BG);
-    lcd.fill(0, 20, 240, 1, LINE);
+    lcd.text4(8, 15, b"Ferrite", &BODY_B, SUB, BG);
+    lcd.fill(0, 20, W, 1, LINE);
     // Hint bar
-    lcd.fill(0, 300, 240, 1, LINE);
-    let x = lcd.text4(8, 314, b"Menu", &UI_12B, TEXT, BG);
-    lcd.text4(8 + x + 4, 314, b"settings", &UI_12, SUB, BG);
+    lcd.fill(0, HINT_Y, W, 1, LINE);
+    let x = lcd.text4(8, HINT_Y + 14, b"Menu", &BODY_B, TEXT, BG);
+    lcd.text4(8 + x + 4, HINT_Y + 14, b"settings", &BODY, SUB, BG);
     update(lcd, live);
 }
 
@@ -34,20 +36,20 @@ pub fn update(lcd: &mut impl Panel, live: &Live) {
     let n = freq::format(live.freq, &mut b);
     // MHz part big, the last two digits small: "146.520" + "00".
     let split = n.saturating_sub(3);
-    lcd.fill(0, 60, 240, 60, BG);
-    let w = lcd.text4_aligned(200, 110, Align::Right, &b[..split], &DIG_46, TEXT, BG);
+    lcd.fill(0, 60, W, 60, BG);
+    let w = lcd.text4_aligned(W - 40, 110, Align::Right, &b[..split], &DIG_46, TEXT, BG);
     let _ = w;
-    lcd.text4(204, 110, &b[split + 1..n], &DIG_26, SUB, BG);
-    lcd.text4_aligned(232, 132, Align::Right, b"MHz", &UI_12, SUB, BG);
+    lcd.text4(W - 36, 110, &b[split + 1..n], &DIG_26, SUB, BG);
+    lcd.text4_aligned(W - 8, 132, Align::Right, b"MHz", &BODY, SUB, BG);
 
     let px = meter_px(live.rssi);
     lcd.fill(8, 160, px, 8, if live.squelch_open { GREEN } else { BLUE });
-    lcd.fill(8 + px, 160, 224 - px, 8, LINE);
+    lcd.fill(8 + px, 160, W - 16 - px, 8, LINE);
     let mut t = Buf::<16>::new();
-    lcd.fill(8, 172, 224, 20, BG);
-    lcd.text4(8, 186, v!(t, "{} dBm", live.rssi), &UI_12, SUB, BG);
+    lcd.fill(8, 172, W - 16, 20, BG);
+    lcd.text4(8, 186, v!(t, "{} dBm", live.rssi), &BODY, SUB, BG);
     if live.squelch_open {
-        lcd.text4_aligned(232, 186, Align::Right, b"RX", &UI_12B, GREEN, BG);
+        lcd.text4_aligned(W - 8, 186, Align::Right, b"RX", &BODY_B, GREEN, BG);
     }
 }
 
@@ -59,8 +61,8 @@ mod tests {
     #[test]
     fn meter() {
         assert_eq!(meter_px(-140), 0);
-        assert_eq!(meter_px(-53), 224);
-        assert_eq!(meter_px(0), 224);
+        assert_eq!(meter_px(-53), W - 16);
+        assert_eq!(meter_px(0), W - 16);
     }
 
     #[test]

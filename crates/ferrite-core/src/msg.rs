@@ -640,6 +640,10 @@ pub enum DebugReq {
     Crash(bool),
     /// TERM-30: the GPS module's last GGA sentence as received, answered where the terminal runs.
     Gga,
+    #[cfg(feature = "bt-audio")]
+    /// The RM-08's `bt` (builds with the line commands): line `i` of the module's state or of the devices found; at `i` 0 a
+    /// request to the Bluetooth task first.
+    Bt08 { ask: Bt08Ask, i: u8 },
     #[cfg(feature = "bench")]
     /// TERM-31, PWR-21 (decision 119, a bench test): the BK4829 wake and sleep settle waits, set (`Some`, each
     /// within [`crate::settle::MAX_MS`]) or only asked (`None`). RAM only.
@@ -850,6 +854,9 @@ pub const HOLDS: usize = 4;
 /// The answer to a [`DebugReq`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DebugAns {
+    #[cfg(feature = "bt-audio")]
+    /// One line of the RM-08's `bt`; `more`: ask for the next.
+    Bt08 { text: [u8; 48], n: u8, more: bool },
     #[cfg(feature = "bench")]
     Mem { addr: u32, data: [u8; DEBUG_MEM], n: u8 },
     #[cfg(feature = "bench")]
@@ -1185,6 +1192,18 @@ impl LiveAll {
     }
 }
 
+/// What the RM-08's `bt` asks (builds with the line commands).
+#[cfg(feature = "bt-audio")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bt08Ask {
+    /// The module's state.
+    Status,
+    /// The devices the last search found.
+    List,
+    /// A request to the Bluetooth task.
+    Do(crate::rm08bt::Req),
+}
+
 /// GPS receiver state for the status bar (SBAR-7).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GpsState {
@@ -1206,6 +1225,9 @@ pub struct Device {
     pub gps_phase: crate::gpspower::GpsPhase,
     /// A Bluetooth device is connected.
     pub bt: bool,
+    /// The RM-08's Bluetooth module: where it is (its Bluetooth task).
+    #[cfg(feature = "bt-audio")]
+    pub bt08: crate::rm08bt::Phase,
     /// Battery in millivolts and percent.
     pub battery_mv: u16,
     pub battery_pct: u8,

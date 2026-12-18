@@ -1360,7 +1360,7 @@ def selftest_sim(a, tr):
 
     procs = []
     try:
-        p1, spec1, _bt = tr.uitest.start_sim(600)  # the cable port; its Bluetooth one unused
+        p1, spec1, _bt = tr.uitest.start_sim("rt950", 600)  # the cable port; its Bluetooth one unused
         procs.append(p1)
         exe = os.path.join(tr.FERRITE, "target", "debug", "ferrite-sim")
         port2 = tr.uitest.free_port()

@@ -17,8 +17,12 @@ fn hf_on_c(aprs: bool) -> T {
         t.app.set_aprs_mode(true);
         t.wait(100);
     }
-    t.tap(Key::Slot);
-    t.tap(Key::Slot);
+    if ferrite_core::model::MODEL.id == 2 {
+        t.app.select_slot(APRS_SLOT); // the RM-08: A/B doesn't go to C
+    } else {
+        t.tap(Key::Slot);
+        t.tap(Key::Slot);
+    }
     assert_eq!(t.app.active(), APRS_SLOT);
     assert_eq!(t.app.aprs_slot(APRS_SLOT), aprs);
     t.open(Dest::HfMode);

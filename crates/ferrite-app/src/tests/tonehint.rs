@@ -10,7 +10,7 @@ use crate::slot::{CTCSS, DCS, DCS_FLAG, DCS_INV};
 use crate::Screen;
 use ferrite_core::keys::Key;
 use ferrite_core::msg::{Param, RadioCmd};
-use ferrite_ui::assets::UI_12;
+use ferrite_ui::fonts::BODY;
 use ferrite_ui::fb::FrameBuffer;
 use ferrite_ui::gfx::{text4_width, AMBER};
 use ferrite_ui::text::Buf;
@@ -27,10 +27,17 @@ fn heard_text_fits() {
     let mut widest = 0;
     for t in all.chain([2541, 1300]) {
         heard_text(t, 0, &mut b);
-        widest = widest.max(text4_width(b.as_bytes(), &UI_12));
+        widest = widest.max(text4_width(b.as_bytes(), &BODY));
     }
-    let head = text4_width("VFO \u{b7} VHF".as_bytes(), &UI_12);
-    assert!(widest + 2 + head <= 226 - 34, "the widest hint ({widest} px) leaves the head ({head} px) room");
+    let head = text4_width("VFO \u{b7} VHF".as_bytes(), &BODY);
+    let room = if ferrite_ui::fonts::LARGE { ferrite_ui::panel::W - 50 } else { 226 - 34 }; // (the RM-08: its row's width)
+    if ferrite_ui::fonts::KV_WORDS {
+        // Ferrite XL's 240 px of 16 px text: the hint without "Heard " beside 80 px of the head
+        let bare = widest - text4_width(b"Heard ", &BODY);
+        assert!(bare + 2 + 80 <= ferrite_ui::panel::W - 14 - 32, "the widest hint ({bare} px) leaves the head 80 px");
+        return;
+    }
+    assert!(widest + 2 + head <= room, "the widest hint ({widest} px) leaves the head ({head} px) room");
 }
 
 /// TONE-20.5: a DCS code heard is also the other polarity's code sending the same bits: both show, the one with
@@ -56,7 +63,8 @@ fn hint_shows_on_the_card() {
     let amber = |t: &mut T| {
         let mut fb = FrameBuffer::new();
         t.render(&mut fb);
-        (20..80).flat_map(|y| (146..232).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) == map(AMBER)).count()
+        let (rows, x0) = super::ui::home::hint_area(t.app.home_layout());
+        rows.flat_map(|y| (x0..ferrite_ui::panel::W - 8).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) == map(AMBER)).count()
     };
     for layout in 0..3 {
         let mut t = T::new();

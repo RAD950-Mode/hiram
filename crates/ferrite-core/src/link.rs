@@ -182,11 +182,18 @@ pub mod msg {
     /// newest) and a text offset (u16), the header, that message and its text from the offset, as much as fits.
     /// An index past the list `not found`; an offset past its text or any other length `bad argument`.
     pub const ACARS: u8 = 0x39;
+    /// The speaker (LINK-82, the RM-08 only: `unknown type` on the RT-950 Pro): an optional byte, 1 turns the speaker off (its
+    /// amp held muted, PE1), 0 turns it on again; none reads it. The answer either way: 1 off, 0 on. Only the
+    /// speaker: the USB sound card's receive stream, the decoders, Bluetooth audio and everything else carry on as
+    /// before. The cable's session only (`refused` on Bluetooth). Never saved: on again at power-on, and when the
+    /// cable's session ends (a `HELLO`, a new connection, no frame for 10 s). `STATE`'s radio flags carry it
+    /// ([`super::state::SPEAKER_OFF`]).
+    pub const SPEAKER: u8 = 0x3A;
     /// The fixed position (LINK-76, decision 549; MENU 0 6 9, GPS-3): 0 clears it; 1, latitude, longitude (i32 each,
     /// 1e-7 degree), altitude (i16, metres; 0x7FFF keeps the radio's) sets it, as the menu's editor does: saved with
     /// the settings. Out of range `invalid`; any other length `bad argument`.
-    /// (Offset to 0x3A in Hiram so 0x38 remains backwards-compatible with Hiram Web Console CW_SEND.)
-    pub const FIXED_POS: u8 = 0x3A;
+    /// (Offset to 0x3B in Hiram so 0x38 remains backwards-compatible with Hiram Web Console CW_SEND.)
+    pub const FIXED_POS: u8 = 0x3B;
     /// Events this session wants pushed (LINK-46): a [`super::event`] mask (0 ends them), then optionally the UI's
     /// least gap in 100 ms units and flags ([`super::event::RENEW`]). Answer: the mask, the Live View dictionary's
     /// version, the next UI sequence number.
@@ -532,7 +539,8 @@ pub mod state {
     pub const PART_ALL: u8 = 0x0F;
     /// The radio's flags: transmitting, Dry TX on (MENU 0 8 8 5), the keys locked, the battery low; then (LINK-67.2,
     /// 0.9.12) what holds slot C when it isn't APRS mode or Tracker: Pager (DEC-20) or KISS (KISS-10). Slot C's
-    /// [`APRS`] flag says it is held at all.
+    /// [`APRS`] flag says it is held at all. Then ACARS mode on (LINK-77), and the speaker off by the link (LINK-82,
+    /// `SPEAKER`: the RM-08's only).
     pub const TX: u8 = 1;
     pub const DRY: u8 = 2;
     pub const LOCKED: u8 = 4;
@@ -541,6 +549,7 @@ pub mod state {
     pub const C_KISS: u8 = 32;
     /// LINK-77 (0.9.15): ACARS mode holds the receivers (ACARS-11): the slots aren't received while it's on.
     pub const ACARS: u8 = 64;
+    pub const SPEAKER_OFF: u8 = 128;
     /// A slot's flags.
     pub const ON_CHANNEL: u8 = 1;
     pub const SCANNING: u8 = 2;
@@ -625,6 +634,10 @@ pub mod key {
     pub const KNOB_MAX: i8 = 20;
     /// The last keypad code (stock's 0-21); 24 up are the PTTs, never keys here.
     pub const LAST_CODE: u8 = 21;
+    /// The last code `KEY` takes on this radio: [`LAST_CODE`] on the RT-950 Pro; on the RM-08 its own keys past the
+    /// RT-950's too (`keys::RM08_CODES`: the front panel's —, BAND, the knob's push, MENU and EXIT at 27-31, the mic's
+    /// APRS at 32). The PTT codes between (24-26) stay refused: remote PTT is LINK-20's.
+    pub const LAST_REMOTE: u8 = if crate::model::MODEL.id == 2 { 32 } else { LAST_CODE };
     /// Remote PTT (LINK-20). Actions [`ON`] (then the slot), [`ALIVE`], [`OFF`].
     pub const PTT: u8 = 0x80;
     /// Unkey: always `ok`, keyed or not, so a PC can send it whatever happened.

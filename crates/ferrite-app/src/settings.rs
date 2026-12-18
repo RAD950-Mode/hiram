@@ -125,6 +125,23 @@ pub const POWER_ON: ferrite_core::strtab::List = ferrite_core::strtab::List("Off
 pub const BOOT_SCREENS: [&str; 2] = ["Logo", "Owner card"];
 /// 0 7 3 4 (VFO-18.3): how the airband's 8.33 kHz channels show: by ICAO channel name, or by frequency.
 pub const AIR_833: [&str; 2] = ["ICAO name", "Frequency"];
+/// Drive view (0 7 3 5, the RM-08's, `drive-view`): home's drive layout while moving (Auto), always, or never. Kept
+/// in [`Settings::spare_tokens`]' last byte ([`DRIVE_BYTE`]; zero, Auto, on the RT-950 and in older records).
+pub const DRIVE_VIEWS: ferrite_core::strtab::List = ferrite_core::strtab::List("Auto\0Always\0Never\0");
+/// [`DRIVE_VIEWS`]' byte in [`Settings::spare_tokens`] (the Bluetooth group's take the first 27, `z_bluetooth`).
+pub const DRIVE_BYTE: usize = 29;
+
+impl Settings {
+    /// 0 7 3 5's choice ([`DRIVE_VIEWS`]); a damaged byte reads Auto.
+    pub fn drive(&self) -> u8 {
+        let v = self.spare_tokens[DRIVE_BYTE];
+        if (v as usize) < DRIVE_VIEWS.len() { v } else { 0 }
+    }
+
+    pub fn set_drive(&mut self, v: u8) {
+        self.spare_tokens[DRIVE_BYTE] = v;
+    }
+}
 /// The cable port (0 9 2 3, TERM-2): auto picks from the first bytes; the others force one.
 pub const CABLE_PORTS: ferrite_core::strtab::List = ferrite_core::strtab::List("Auto\0Link\0Terminal\0"); // KISS on the cable is 0 5 8 alone (decision 386)
 /// 0 5 8's values (KISS-6): which port is the KISS TNC.
@@ -274,7 +291,8 @@ pub struct Settings {
     pub predictive: bool,
     /// 0 7 7 2 (PWR-24): Low Power Mode, [`LPM_MODES`]: 0 off, 1 on, 2 auto; and 0 7 7 3, the battery % Auto
     /// enters below (10, 20, 30 or 40). Two bytes taken from the spare below (decision 234): an older record has
-    /// zeros there, Off and (sanitized) 20 %.
+    /// zeros there, Off and (sanitized) 20 %. On a fixed supply (the RM-08) 0 7 7 3 is the supply's volts in tenths
+    /// instead, [`LPM_BELOW_DV`] (11.0-12.4 V, 12.0 by default); any other value reads as the default.
     pub lpm: u8,
     pub lpm_below: u8,
     /// Unused, kept so the fields after it stay where older records have them: it held Bluetooth approval tokens
@@ -658,7 +676,7 @@ impl Settings {
         aprs_mode: false,
         predictive: true,
         lpm: 2, // PWR-24.1: Auto by default (Alex, Oct 21, 2026)
-        lpm_below: 20,
+        lpm_below: if ferrite_core::model::FIXED_SUPPLY { LPM_BELOW_DV_DEFAULT } else { 20 },
         spare_tokens: [0; 30],
         backlight: 5, // 60 s (15 s felt short on the radio, Oct 12, 2026)
         keypad_light: 1,
@@ -797,7 +815,7 @@ impl Settings {
         if self.dim_off as usize >= DIM_OFF_TIMES.len() {
             self.dim_off = 0; // DISP-15.9
         }
-        if !LPM_BELOW.contains(&self.lpm_below) {
+        if !if const { ferrite_core::model::FIXED_SUPPLY } { LPM_BELOW_DV.contains(&self.lpm_below) } else { LPM_BELOW.contains(&self.lpm_below) } {
             self.lpm_below = Self::DEFAULT.lpm_below; // PWR-24.1: an older record's zero
         }
         if self.theme_color as usize >= COLORS.len() {
@@ -990,6 +1008,16 @@ pub fn tz_text(q: i8, b: &mut Buf<16>) {
         }
     }
 }
+
+/// 0 7 7 3 on a fixed supply (the RM-08, PWR-24.3): the supply's tenths of a volt Auto enters below, 11.0-12.4 V in
+/// 0.2 V steps. For a 12 V battery box under the receiver's light load: a lead-acid battery rests at about 12.7 V
+/// full, 12.2 V half and 11.9 V at a fifth; a LiFePO4 box holds about 13.0-13.3 V and falls off its knee below about
+/// 12.5 V. A car with its engine off sits at 12.4-12.6 V, so the top stays below that, and the bottom sits at the
+/// supply's red level (`ferrite_core::model`, 11.0 V), where the radio is near its end anyway.
+pub const LPM_BELOW_DV: [u8; 8] = [110, 112, 114, 116, 118, 120, 122, 124];
+/// 12.0 V: a lead-acid battery a quarter full or so, a LiFePO4 box near its last tenth; a car's battery (engine
+/// off, 12.4 V and up) and a mains supply (13.8 V) never get there.
+pub const LPM_BELOW_DV_DEFAULT: u8 = 120;
 
 #[cfg(test)]
 #[test]

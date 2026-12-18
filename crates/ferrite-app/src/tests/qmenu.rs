@@ -112,6 +112,7 @@ fn ptt_b_is_night_then_day() {
     };
     let mut t = ready();
     t.app.set.theme = 0; // dark
+    t.app.set.brightness = 7; // the day level shown below (the RM-08 starts at 10)
     t.app.set.brightness_night = 3;
     open(&mut t);
     press(&mut t);
@@ -173,6 +174,7 @@ fn knob_is_brightness() {
     let mut t = T::new();
     t.app.set.backlight = 0;
     t.app.set.keypad_light = 1; // with the screen
+    t.app.set.brightness = 7; // from 7 on both radios (the RM-08's default is 10, the top)
     let f = t.freq();
     t.app.set.brightness = 7;
     open(&mut t);
@@ -283,8 +285,12 @@ fn channel_only_and_the_aprs_slot() {
     assert_eq!(t.app.toast.map(|x| x.head.as_bytes().to_vec()), Some(b"Channel-only".to_vec()));
     let mut t = ready();
     t.app.set_aprs_mode(true);
-    t.tap(Key::Slot);
-    t.tap(Key::Slot);
+    if crate::C_DATA_ONLY {
+        t.app.select_slot(2); // the RM-08: A/B doesn't go to C
+    } else {
+        t.tap(Key::Slot);
+        t.tap(Key::Slot);
+    }
     assert_eq!(t.app.active(), 2);
     open(&mut t);
     assert_eq!(shown(&t, 0), "-");
@@ -465,7 +471,8 @@ fn box_over_layout(layout: u8) {
     t.live.slots[0] = SlotLive { freq: t.freq(), squelch_open: true, carrier: true, rssi: -85, ..Default::default() };
     t.wait(200);
     assert_eq!(pass(&mut t, &mut fb).changed, 0, "layout {layout}: home waits under the box");
-    t.knob(-1);
+    // the first row's value one step (down from full: Hiram starts at brightness 10, the top)
+    t.knob(if t.app.set.brightness >= 10 { -1 } else { 1 });
     let r = pass(&mut t, &mut fb);
     assert_eq!(r.flicker, 0);
     assert!(r.changed > 0 && r.changed < 400, "one row: {}", r.changed);

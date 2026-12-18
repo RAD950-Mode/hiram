@@ -34,6 +34,7 @@ struct Pc {
 
 impl Pc {
     fn new(trusted: bool) -> Self {
+        crate::link::radio::as_rt950(); // the write and audio paths, on every radio's tests
         let mut app = App::new(crate::tests::set(), crate::tests::alert());
         while app.pop_cmd().is_some() {}
         let dev = Device { tx_built: true, ..Device::default() };
@@ -608,7 +609,7 @@ fn lists_generation_and_events() {
     use crate::data::Op;
     let mut pc = Pc::new(false);
     let gen_of = |a: &[u8]| {
-        let n = a.len();
+        let n = a.len() - crate::link::radio::TAIL;
         u32::from_le_bytes([a[n - 4], a[n - 3], a[n - 2], a[n - 1]])
     };
     let (_, h) = pc.ask(msg::HELLO, &[PROTOCOL]);

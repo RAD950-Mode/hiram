@@ -32,7 +32,8 @@ fn course_stopped_when_still() {
 fn hf_channels() {
     let mut r = Radio::new();
     r.run("menu 0 3 3; wait 9s; expect screen \"HF mode\"; expect text \"9.580\"");
-    r.run("hold 9; expect text \"Save this HF frequency\"; expect text \"CH 005\"; press OK; wait 500ms");
+    r.run("hold 9").expect_wrapped(if ferrite_ui::fonts::LARGE { "Save as a channel" } else { "Save this HF frequency" }); // wrapped in its column on a landscape screen
+    r.run("expect text \"CH 005\"; press OK; wait 500ms");
     r.home();
     r.press(Key::VfoMem).wait(300); // A to channel mode
     r.run("type 5; press OK; wait 9s; expect screen \"HF mode\"; expect text \"9.580\"");
@@ -43,7 +44,13 @@ fn hf_channels() {
 #[test]
 fn compose_typing() {
     let mut r = Radio::new();
-    r.run("menu 0 5 3; press OK; home; press SLOT; press SLOT; down PTT; wait 300ms; up PTT; wait 300ms");
+    if ferrite_app::C_DATA_ONLY {
+        r.run("menu 0 5 3; press OK; home");
+        r.sim.app_mut().select_slot(2); // the RM-08: A/B doesn't go to C
+        r.run("down PTT; wait 300ms; up PTT; wait 300ms");
+    } else {
+        r.run("menu 0 5 3; press OK; home; press SLOT; press SLOT; down PTT; wait 300ms; up PTT; wait 300ms");
+    }
     r.expect_screen("Compose message");
     r.type_("43");
     r.expect_text("GD");
@@ -62,7 +69,16 @@ fn compose_typing() {
 fn no_ssb_patch() {
     let mut r = Radio::new();
     r.sim.device_mut().selftest.ssb_patch = false;
-    r.run("menu 0 9; expect text \"SSB patch Not installed\"");
+    if ferrite_ui::panel::W > ferrite_ui::panel::H {
+        // the RM-08's menus: the row's value beside the help when it has no room in the row
+        // (the RM-08's 16 px column: "Not" over "install", the rest fitted)
+        r.run("menu 0 9; press DOWN; press DOWN; press DOWN; press DOWN; press DOWN; expect text \"Not\"");
+    } else if ferrite_ui::fonts::LARGE {
+        // (Ferrite XL's 16 px row: no room for the value beside the name; the help has it when the row is picked)
+        r.run("menu 0 9; press DOWN; press DOWN; press DOWN; press DOWN; press DOWN; expect text \"SSB patch\"; expect text \"Not installed\"");
+    } else {
+        r.run("menu 0 9; expect text \"SSB patch Not installed\"");
+    }
     r.run("menu 0 3 3; wait 3s; expect screen \"HF mode\"");
     for _ in 0..4 {
         r.press(Key::Side(2)); // HF-12: SIDE2 the mode (decision 349)

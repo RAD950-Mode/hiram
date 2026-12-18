@@ -141,13 +141,14 @@ fn star_enters_a_frequency() {
 /// splits into fits the hint bar.
 #[test]
 fn entry_reasons_fit_one_line() {
-    use ferrite_ui::assets::UI_12;
+    use ferrite_ui::fonts::BODY;
     use ferrite_ui::gfx::text4_width;
     for f in [mhz(7), mhz(700), mhz(2000)] {
         let why = crate::screens::entry::refuse(f).expect("refused");
-        assert!(text4_width(why.as_bytes(), &UI_12) <= 224, "{why}: wraps on the entry screen");
+        // (the RM-08's note line is fitted: its toast has the reason whole)
+        assert!(ferrite_ui::fonts::LARGE || text4_width(why.as_bytes(), &BODY) <= 224, "{why}: wraps on the entry screen");
         let (head, body) = why.split_once(": ").unwrap();
-        assert!(ferrite_ui::widgets::toast_fits(head.as_bytes(), body.as_bytes(), false), "{why}: toast cut");
+        assert!(ferrite_ui::fonts::LARGE || ferrite_ui::widgets::toast_fits(head.as_bytes(), body.as_bytes(), false), "{why}: toast cut"); // (the RM-08's 16 px toast fits it on purpose)
     }
 }
 
@@ -198,8 +199,15 @@ fn channel_editor() {
     assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit { cell: 0 }), "EDIT-2: the channel version");
     t.writes();
     // Down to the grid, then to Number (row 4, col 1) and renumber: the next free number up is CH 003.
-    for k in [Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Down, Key::Right] {
-        t.tap(k);
+    // the grid as drawn (its columns: crate::screens::chedit::GCOLS): three across, Number at row 4, col 1; four on a
+    // landscape screen (row 2, col 2); Ferrite XL's two (row 5, col 0). The zone, name and frequency first.
+    let k = 10; // Number's place in the grid
+    let cols = crate::screens::chedit::GCOLS;
+    for _ in 0..3 + k / cols {
+        t.tap(Key::Down);
+    }
+    for _ in 0..k % cols {
+        t.tap(Key::Right);
     }
     assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit { cell: 13 }));
     t.knob(1);
@@ -215,14 +223,27 @@ fn channel_editor() {
     assert_eq!(t.app.settings().home_ch, None);
     assert!(matches!(t.writes()[..], [ChanWrite::Put { ch, from: Some(2) }] if ch.num == 0));
     // A flag: Skip.
-    t.tap(Key::Up);
-    t.tap(Key::Left); // Skip
+    // (up the grid, then along its row, by its columns: from Home, grid cell 11, to Skip, 7, and on to RX tone, 1)
+    let go = |t: &mut T, from: u8, to: u8| {
+        let c = cols as u8;
+        let (fr, fc, tr, tc) = (from / c, from % c, to / c, to % c);
+        for _ in tr..fr {
+            t.tap(Key::Up);
+        }
+        for _ in tc..fc {
+            t.tap(Key::Left);
+        }
+        for _ in fc..tc {
+            t.tap(Key::Right);
+        }
+    };
+    go(&mut t, 11, 7); // Skip
     assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit { cell: 10 }));
     t.knob(1);
     assert_ne!(t.app.slot(0).ch.unwrap().flags & FLAG_SKIP, 0);
     // A setting saves the channel too (EDIT-4).
-    t.tap(Key::Up);
-    t.tap(Key::Up); // RX tone
+    go(&mut t, 7, 1); // RX tone
+    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit { cell: 4 }));
     t.writes();
     let rx0 = t.app.slot(0).cfg().rx_tone;
     t.knob(1);
@@ -604,13 +625,18 @@ fn shortcut_map() {
     assert_eq!((toast.head.as_bytes(), toast.body.as_bytes()), (&b"TX power"[..], &b"Mid"[..]));
     t.app.key_up(Key::Digit(2), t.t, &s);
     assert_eq!(t.app.slot(0).cfg().power, 1, "the release does nothing");
-    // A screen-opening shortcut names itself.
+    // A screen-opening shortcut names itself; on the RM-08 its title does (no popup over the screen it opened).
+    let land = ferrite_ui::panel::W > ferrite_ui::panel::H;
     t.app.key_down(Key::Digit(1), t.t, &s);
     t.wait(800);
     assert!(matches!(t.app.screen(), Screen::Scope(_)), "{:?}", t.app.screen());
-    let toast = t.app.toast.expect("a popup");
-    assert!(toast.center);
-    assert_eq!((toast.head.as_bytes(), toast.body.as_bytes()), (&b"Band scope"[..], &b""[..]), "just the name");
+    if land {
+        assert!(t.app.toast.is_none_or(|t| t.head.as_bytes() != b"Band scope"), "no popup over the scope");
+    } else {
+        let toast = t.app.toast.expect("a popup");
+        assert!(toast.center);
+        assert_eq!((toast.head.as_bytes(), toast.body.as_bytes()), (&b"Band scope"[..], &b""[..]), "just the name");
+    }
     // It goes after POPUP_MS.
     t.wait(crate::POPUP_MS);
     assert!(t.app.toast.is_none());
@@ -628,7 +654,9 @@ fn shortcut_map() {
     t.tap(Key::Digit(5));
     t.tap(Key::Menu);
     assert!(matches!(t.app.screen(), Screen::Tones(_)), "{:?}", t.app.screen());
-    assert_eq!(t.app.toast.expect("a popup").head.as_bytes(), b"Tones");
+    if !land {
+        assert_eq!(t.app.toast.expect("a popup").head.as_bytes(), b"Tones");
+    }
     t.tap(Key::Exit);
     assert_eq!(t.app.screen(), Screen::Home, "BACK from it goes home, where it ran");
 }
@@ -664,23 +692,37 @@ fn shortcut_release_does_not_leak() {
 /// Every string the group's screens draw is in the fonts (as `fonts_have_every_character_the_ui_draws`).
 #[test]
 fn group_a_strings_are_in_the_fonts() {
-    use ferrite_ui::assets::{UI_12, UI_12B};
+    use ferrite_ui::fonts::{BODY, BODY_B};
     let sources = [
         include_str!("../screens/forms.rs"),
         include_str!("../screens/entry.rs"),
+        include_str!("../ui/rt950/entry.rs"),
+        include_str!("../ui/rm08/entry.rs"),
         include_str!("../screens/chedit.rs"),
+        include_str!("../ui/rt950/chedit.rs"),
+        include_str!("../ui/rm08/chedit.rs"),
         include_str!("../screens/value.rs"),
         include_str!("../screens/tones.rs"),
+        include_str!("../ui/rt950/tones.rs"),
+        include_str!("../ui/rm08/tones.rs"),
         include_str!("../screens/text.rs"),
+        include_str!("../ui/rt950/text.rs"),
+        include_str!("../ui/rm08/text.rs"),
         include_str!("../screens/save.rs"),
+        include_str!("../ui/rt950/save.rs"),
+        include_str!("../ui/rm08/save.rs"),
         include_str!("../screens/confirm.rs"),
+        include_str!("../ui/rt950/confirm.rs"),
+        include_str!("../ui/rm08/confirm.rs"),
         include_str!("../screens/shortcut.rs"),
+        include_str!("../ui/rt950/shortcut.rs"),
+        include_str!("../ui/rm08/shortcut.rs"),
     ];
     let mut n = 0;
     for src in sources {
         for s in string_literals(src) {
             for c in s.chars().filter(|c| !('\x18'..='\x1b').contains(c) && *c != '\n') {
-                assert!(UI_12.has(c) && UI_12B.has(c), "{c:?} in {s:?}");
+                assert!(BODY.has(c) && BODY_B.has(c), "{c:?} in {s:?}");
                 n += 1;
             }
         }
@@ -979,7 +1021,9 @@ fn vfo_fm_kept_across_slot_switch() {
     t.tap(Key::Slot);
     assert_eq!(t.app.active(), 1);
     t.tap(Key::Slot);
-    t.tap(Key::Slot);
+    if !crate::C_DATA_ONLY {
+        t.tap(Key::Slot); // (the RM-08: A/B toggles A and B)
+    }
     assert_eq!(t.app.active(), 0);
     assert_eq!(mode(&t), (0, false), "still FM after A -> B -> C -> A");
     t.tap(Key::VfoMem);

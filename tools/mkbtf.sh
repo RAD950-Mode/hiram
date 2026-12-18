@@ -37,20 +37,28 @@ case "$1" in
     tx-bench) name=ferrite-txbench build="fw --features tx-bench" ;; # tx + bench, Dry TX on at power-on
     reader) name=ferrite-reader build="fw-reader" elf=ferrite-reader ;;
     restorer) name=ferrite-restorer build="fw-restorer" elf=ferrite-restorer ;; # Back to stock without Ferrite (BACKUP-13)
-    *) echo "usage: $0 [bringup | tx | tx-bench | reader | restorer] [clock-24 | clock-48 | clock-96 | clock-144 | clock-192 | clock-240 | bench-extra]" >&2; exit 2 ;;
+    *) echo "usage: $0 [bringup | tx | tx-bench | reader | restorer] [clock-24 | clock-48 | clock-96 | clock-144 | clock-192 | clock-240 | bench-extra | xl]" >&2; exit 2 ;;
 esac
-case "$2" in
+[ $# -gt 0 ] && shift # the variants after the build (POSIX sh: CI runs it under dash)
+for v in "$@"; do
+case "$v" in
     "") ;;
     clock-24|clock-48|clock-96|clock-144|clock-192|clock-240)
-        name="$name-${2#clock-}"
-        case "$build" in *--features*) build="$build,$2" ;; *) build="$build --features $2" ;; esac ;;
+        name="$name-${v#clock-}"
+        case "$build" in *--features*) build="$build,$v" ;; *) build="$build --features $v" ;; esac ;;
+    xl)
+        # Ferrite XL (ui/UI-LAYERS.md): the RT-950 Pro in 16 px text, its parts (the XL text pack) built with it:
+        # target/ferrite-xl-tx.btf and .ffw
+        name="ferrite-xl${name#ferrite}" xl=1
+        case "$build" in *--features*) build="$build,ui-rt950xl" ;; *) build="$build --features ui-rt950xl" ;; esac ;;
     bench-extra)
         # TERM-38.1: a bench build with the tests no tool calls (fsk, synthfsk); may not fit in 948 KB
         name="$name-extra"
         case "$build" in *--features*) build="$build,bench-extra" ;; *) build="$build --features bench-extra" ;; esac ;;
-    *) echo "unknown clock or variant: $2" >&2; exit 2 ;;
+    *) echo "unknown clock or variant: $v" >&2; exit 2 ;;
 esac
-[ "$elf" != ferrite ] && [ -n "$2" ] && { echo "the reader and the restorer have no clock builds" >&2; exit 2; }
+done
+[ "$elf" != ferrite ] && [ -n "$1" ] && { echo "the reader and the restorer have no clock builds" >&2; exit 2; }
 cargo $build
 if [ "$elf" = ferrite ]; then
     # The fast-flash audit must pass: its last line, or the whole report and a stop when it fails.
@@ -88,11 +96,23 @@ shasum -a 256 "target/$name.btf"
 if [ "$elf" = ferrite ]; then
     bid=$(python3 tools/ffw.py build-id "target/$name.bin")
     rm -rf "target/parts/$name"
-    cargo run -q -p ferrite-sim --bin ferrite-mkparts -- --build "$bid" "target/parts/$name" > /dev/null
+    if [ -n "${xl:-}" ]; then
+        # (the XL parts: its text pack's wordings; its own target directory, as `just test rt950xl`)
+        CARGO_TARGET_DIR=target/rt950xl cargo run -q -p ferrite-sim --features ferrite-ui/ui-rt950xl,ferrite-sim/ui-rt950xl --bin ferrite-mkparts -- --build "$bid" "target/parts/$name" > /dev/null
+    else
+        cargo run -q -p ferrite-sim --bin ferrite-mkparts -- --build "$bid" "target/parts/$name" > /dev/null
+    fi
     ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-    kind=${name#ferrite}; kind=${kind#-}
-    python3 tools/ffw.py pack "target/$name.ffw" --btf "target/$name.btf" --parts "target/parts/$name" \
-        --kind "${kind:-rx}" --build "$bid" --version "$ver"
+    kind=${name#ferrite}; kind=${kind#-xl}; kind=${kind#-}
+    if [ -n "${xl:-}" ]; then
+        # UPD-37: a flavour is its own format 2 file, its entry naming the flavour (ui xl); the standard file stays
+        # as every Console reads it
+        python3 tools/ffw.py combine "target/$name.ffw" --model rt950 "target/$name.btf" "target/parts/$name" \
+            "${kind:-rx}" --release "$bid" --version "$ver" --ui xl > /dev/null
+    else
+        python3 tools/ffw.py pack "target/$name.ffw" --btf "target/$name.btf" --parts "target/parts/$name" \
+            --kind "${kind:-rx}" --build "$bid" --version "$ver"
+    fi
     python3 tools/ffw.py check "target/$name.ffw" --dev-unsigned > /dev/null
 fi
 # The size against the last recorded build; on a clean main it records this one (tools/size-history.tsv).

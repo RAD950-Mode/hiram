@@ -3,7 +3,7 @@ query`: TERM-21, TERM-38): the tx-dry and bring-up builds only, on the radio (th
 model the receive path). Nothing here writes a register or keys: `bk` and `gpio` read, `si` asks for the chip's
 revision and reads a property, `rx both` and `bk settle` are RAM-only bench switches put back after.
 
-Pins (firmware/src/board.rs): PC4 the band relay, PB0 VHF RX and PE12 UHF RX selects, PA7/PC5 the SI4732's inputs,
+Pins (firmware/src/board/rt950.rs): PC4 the band relay, PB0 VHF RX and PE12 UHF RX selects, PA7/PC5 the SI4732's inputs,
 PA8 the GPS's power (low = on), PB8/PE4 the speaker amp, PC10 the cable's TX, PC14 the green LED. REG_30 0 is a
 chip asleep, 0xBFF1 receiving; REG_37 0x1D00 asleep, 0x9D1F awake (PWR-5).
 """
@@ -12,6 +12,7 @@ import re
 import statistics
 import time
 
+from . import jobs
 from .core import test
 
 QUIET_VHF, QUIET_UHF = "146.55", "446.10"
@@ -24,7 +25,8 @@ def quiet(t, watch="Off", bsave="Off"):
     t.aprs_off()
     stopped = t.stop_scans()
     t.set("0 1 1", watch)
-    t.set("0 7 7 1", bsave)
+    if bsave != "Off" or jobs.has("battery_save", t.radio):
+        t.set("0 7 7 1", bsave)  # the RM-08 has none: always off, 0 7 7 1 greyed
     return stopped
 
 
@@ -147,14 +149,14 @@ def sq_regs(cal, mhz10, level):
 
 
 def squelch_level(t):
-    u = t.keys("MENU")
+    u = t.keys("OK")
     return int(u.row("Squelch")["value"].split()[0])
 
 
 def set_squelch(t, level):
     """The active slot's squelch by the quick menu's row (the knob), back home."""
     t.home()
-    u = t.keys("MENU")
+    u = t.keys("OK")
     now = int(u.row("Squelch")["value"].split()[0])
     if u.sel["name"] != "Squelch":
         t.keys("1")
@@ -197,7 +199,7 @@ def squelch_registers_from_calibration(t):
         t.put_back(stopped)
 
 
-@test("WATCH-8", "PWR-19", needs=("bench",), where="radio", pages=("Home",))
+@test("WATCH-8", "PWR-19", needs=("bench", "battery_save"), where="radio", pages=("Home",))
 def watched_chips_follow_battery_save(t):
     """Battery Save Level 1 and watch A+B (A on 2 m, B on 70 cm): each watched chip goes through the sleep cycle
     (REG_30 0 and 0xBFF1 both seen over a few seconds). One chip awake at a time (WATCH-2, PWR-7) isn't checked
@@ -366,7 +368,7 @@ def hf_mode_relay_and_si(t):
         t.put_back(stopped)
 
 
-@test("HF-33", "BCR-19", "PWR-6", needs=("bench",), where="radio", slow=True, pages=("Hf", "Home"))
+@test("HF-33", "BCR-19", "PWR-6", needs=("bench", "battery_save"), where="radio", slow=True, pages=("Hf", "Home"))
 def battery_save_beside_the_si4732(t):
     """Battery Save Level 1 with the SI4732 playing and B watched: the BK4829s stay awake (BCR-19, decision 413:
     each sleep and wake clicked in the broadcast; ferrite#610: this test still expected decision 73's sleep cycle),
@@ -405,7 +407,7 @@ def modes_never_move_the_relay(t):
             t.home()
             time.sleep(0.4)
             t.eq(t.pin("PC4"), want, f"{f}: PC4 {want} at home")
-            for keys in ("MENU 0 3 2", "1:long"):
+            for keys in ("OK 0 3 2", "1:long"):
                 t.home()
                 t.keys(keys, settle=0.5)
                 seen = {t.pin("PC4") for _ in range(6)}
@@ -437,7 +439,7 @@ def scope_listen_tunes_the_chip(t):
         t.put_back(stopped)
 
 
-@test("APRS-16", "DEC-8", needs=("bench", "tx-dry"), where="radio", pages=("Home",))
+@test("APRS-16", "DEC-8", needs=("bench", "tx-dry", "battery_save"), where="radio", pages=("Home",))
 def kept_chips_stay_awake(t):
     """APRS mode on with watch off: C (144.39) is watched, its chip kept awake beside the active one through
     Battery Save (REG_30 never 0 on it over a few seconds); a pager decoder running (0 4 2 2 Decode on, a slot on its
@@ -606,7 +608,7 @@ def rx_both_selects(t):
         ok, out = t.cmd_err("rx both")
         t.check(not ok or "relay" in out.lower(), "an HF slot active: refused, saying why", out)
         t.cmd(f"slot A vfo {QUIET_VHF}")
-        t.keys("MENU 0 3 3")
+        t.keys("OK 0 3 3")
         t.wait(lambda u: "freq" in (u["hf"] or {}), timeout=20, what="HF mode")
         ok, out = t.cmd_err("rx both")
         t.check(not ok or "hf" in out.lower(), "HF mode: refused, saying why", out)

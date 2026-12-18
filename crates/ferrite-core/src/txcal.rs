@@ -9,6 +9,20 @@ use crate::freq::{mhz, Freq10};
 /// Bytes read from the start of the calibration sector (0x00F000): the PA curves to 0x1BF, the gauge at 0x200,
 /// the tuning block at 0x210 and the TX windows to 0x24F.
 pub const READ_LEN: usize = 0x250;
+/// CAL-21.3: the RM-08's chip gain rows (stock RM-08's "rowB", 0x0801F640 -> 0x0801FD3C) from 0xF300: 3 levels (0
+/// High, 1 Mid, 2 Low) of [`GAIN_LEVEL_LEN`] bytes, each the PA curves' 4 rows x 16 entries, each entry a step into
+/// [`GAIN_STEPS`] for REG_36 at key-up. Read on their own ([`TxCal::set_gain`]), a level at a time, and kept packed
+/// (UHF and VHF, the RM-08's bands, a nibble an entry: 48 bytes), so the sector read and the RAM stay as they were.
+/// The RT-950 Pro has none: its stock writes REG_36 0x7F on High and 0x57 below (`analysis/calibration.md`).
+pub const GAIN_AT: u32 = 0x300;
+pub const GAIN_LEVEL_LEN: usize = 0x40;
+const GAIN_LEVELS: usize = if OWN_GAIN { 3 } else { 0 };
+/// CAL-21.3: stock RM-08's REG_36 bits 5:0 for a gain row's step (min(step, 11)); bit 6 is set with them. A named
+/// static: the Radio task reads it at key-up, and a const table would go to the slow flash (slowcheck).
+static GAIN_STEPS: [u8; 12] = [0x3F, 0x36, 0x2D, 0x24, 0x1B, 0x12, 0x09, 0x00, 0x02, 0x03, 0x04, 0x08];
+/// CAL-21.3: this radio's calibration has its own chip gain rows (the RM-08); without them REG_36 is stock's fixed
+/// 0x7F on High and 0x57 below, and the key-up asks the calibration nothing for it.
+pub const OWN_GAIN: bool = crate::model::MODEL.id == 2;
 /// Where the blank test looks (CAL-5): 0xF0E0 byte 0 = 0xFF is an erased sector.
 const BLANK_AT: usize = 0xE0;
 const GAUGE_AT: usize = 0x200;
@@ -131,6 +145,8 @@ pub fn battery_mv(adc: u16) -> u16 {
 pub struct TxCal {
     pa: [[[u8; 16]; 4]; 3],
     hf: [[u8; 16]; 3],
+    /// CAL-21.3: the RM-08's chip gain rows, a level's UHF then VHF entries, a nibble each (none on the RT-950 Pro).
+    gain: [[u8; 16]; GAIN_LEVELS],
     /// The enabled TX windows, low and high edge in MHz; (0, 0) for a window that is off.
     win: [(u16, u16); 4],
     /// TONE-1: the sub-tone deviation bytes, CTCSS (0xF210 byte 1) and DCS (byte 2).
@@ -174,7 +190,15 @@ impl TxCal {
         if tone.iter().any(|&g| g > 0x7F) {
             return Err(Fault::ToneGain);
         }
-        let mut c = TxCal { pa: [[[0; 16]; 4]; 3], hf: [[0; 16]; 3], win: [(0, 0); 4], tone, trim: valid_trim(b), bad: 0 };
+        let mut c = TxCal {
+            pa: [[[0; 16]; 4]; 3],
+            hf: [[0; 16]; 3],
+            gain: [[0; 16]; GAIN_LEVELS],
+            win: [(0, 0); 4],
+            tone,
+            trim: valid_trim(b),
+            bad: 0,
+        };
         for (l, level) in c.pa.iter_mut().enumerate() {
             for (r, row) in level.iter_mut().enumerate() {
                 let at = 0x40 * l + 0x10 * r;
@@ -201,7 +225,10 @@ impl TxCal {
 
     /// CAL-6.1: the reached entries per row (row id, the sector's offset of its High row, the step between levels,
     /// entries reached): UHF 0-12, VHF 0-15, 200-300 0-11 (200-260 MHz), HF 0-11. Stock's order: level 0 is High.
-    const ROWS: [(u8, usize, usize, usize); 4] = [(0, 0x10 * UHF, 0x40, 13), (1, 0x10 * VHF, 0x40, 16), (2, 0x10 * R200, 0x40, 12), (3, 0x190, 0x10, 12)];
+    /// The RM-08's factory UHF rows hold 9 points (400-480 MHz; bench radio, Dec 15, 2026), the RT-950's 13 (to
+    /// 520): the check covers the points its sector has, and `dac` refuses an uncalibrated (0x00) point by itself.
+    const UHF_POINTS: usize = if crate::model::MODEL.id == 2 { 9 } else { 13 };
+    const ROWS: [(u8, usize, usize, usize); 4] = [(0, 0x10 * UHF, 0x40, Self::UHF_POINTS), (1, 0x10 * VHF, 0x40, 16), (2, 0x10 * R200, 0x40, 12), (3, 0x190, 0x10, 12)];
 
     /// CAL-6.1, CAL-20.4: each row's first curve fault: the fault ([`Fault::PaCurve`], an erased or unprogrammed
     /// byte; [`Fault::LevelOrder`], Low not below High), the entry and the level (0 Low, 1 Mid, 2 High; 0 for the
@@ -335,6 +362,42 @@ impl TxCal {
             _ => return None,
         };
         (v != 0 && v != 0xFF).then_some(v)
+    }
+}
+
+impl TxCal {
+    /// TX-7, CAL-21.3: REG_36 (the chip's PA gain) for transmitting on `f` at Ferrite's `power` (0 Low, 1 Mid, 2 High).
+    /// The RT-950 Pro: its stock's 0x7F on High, 0x57 below. The RM-08: its own gain rows as stock RM-08 reads them
+    /// (0x0801F640), the row and entry the PA drive takes ([`TxCal::dac`]'s lookup; HF the VHF row at the HF entry),
+    /// [`GAIN_STEPS`]\[min(step, 11)\] with bit 6: a step of 0, as Alex's unit has on VHF and UHF, is 0x7F at every
+    /// level. It was the RT-950's values there, which cut Mid and Low's drive below stock's.
+    pub fn bias(&self, f: Freq10, power: u8) -> u8 {
+        if GAIN_LEVELS == 0 {
+            return if power == 2 { 0x7F } else { 0x57 };
+        }
+        let level = 2 - band_power(f, power).min(2) as usize;
+        let Some(g) = self.gain.get(level) else { return 0x7F };
+        let mhz = f / 100_000;
+        // the entry as the PA drive's lookup takes it; below 400 MHz the VHF row (the RM-08 keys nowhere else)
+        let (half, i) = match mhz {
+            400.. => (0, (((mhz - 400) / 10) as usize).min(15)),
+            _ => (8, (((mhz.saturating_sub(130)) / 3) as usize).min(15)),
+        };
+        let step = (g[half + i / 2] >> (4 * (i % 2))) & 0x0F;
+        GAIN_STEPS[(step as usize).min(11)] | 0x40
+    }
+
+    /// CAL-21.3: a level's gain rows (0 High, 1 Mid, 2 Low), the [`GAIN_LEVEL_LEN`] bytes at [`GAIN_AT`] +
+    /// level x [`GAIN_LEVEL_LEN`]: the UHF and VHF rows kept, each step capped at 11 (stock's table's last). Nothing on
+    /// the RT-950 Pro.
+    pub fn set_gain(&mut self, level: usize, rows: &[u8; GAIN_LEVEL_LEN]) {
+        let Some(g) = self.gain.get_mut(level) else { return };
+        for (half, row) in [(0, UHF), (8, VHF)] {
+            for i in 0..16 {
+                let v = rows[0x10 * row + i].min(11);
+                g[half + i / 2] |= v << (4 * (i % 2));
+            }
+        }
     }
 }
 
@@ -473,6 +536,35 @@ mod tests {
     }
 
     /// SAT-8.1: every power level has its row on 70 cm: the retune is checked at the key-up's level, whichever.
+    #[test]
+    fn the_chip_gain_by_radio() {
+        let mut c = TxCal::read(&sector(GAUGE_DEFAULT)).expect("valid");
+        if GAIN_LEVELS == 0 {
+            // The RT-950 Pro: stock's 0x7F on High, 0x57 on Mid and Low.
+            assert_eq!([0, 1, 2].map(|p| c.bias(mhz(146), p)), [0x57, 0x57, 0x7F]);
+            return;
+        }
+        // CAL-21.3, the RM-08: Alex's unit has steps of 0 on VHF and UHF, full gain (0x7F) at every level.
+        for l in 0..3 {
+            c.set_gain(l, &[0; GAIN_LEVEL_LEN]);
+        }
+        assert_eq!([0, 1, 2].map(|p| c.bias(mhz(146) + 52_000, p)), [0x7F; 3]);
+        assert_eq!([0, 1, 2].map(|p| c.bias(mhz(446), p)), [0x7F; 3]);
+        // The row and entry the PA drive takes: Low (stock's level 2) VHF entry (146-130)/3 = 5, Mid UHF entry 4.
+        let mut c = TxCal::read(&sector(GAUGE_DEFAULT)).expect("valid");
+        let (mut high, mut mid, mut low) = ([0u8; GAIN_LEVEL_LEN], [0u8; GAIN_LEVEL_LEN], [0u8; GAIN_LEVEL_LEN]);
+        low[0x10 * VHF + 5] = 3;
+        mid[0x10 * UHF + 4] = 7;
+        high[0x10 * UHF + 4] = 200; // over 11: the table's last
+        for (l, r) in [high, mid, low].iter().enumerate() {
+            c.set_gain(l, r);
+        }
+        assert_eq!(c.bias(mhz(146) + 52_000, 0), 0x24 | 0x40);
+        assert_eq!(c.bias(mhz(146) + 52_000, 2), 0x7F, "High's own row");
+        assert_eq!(c.bias(mhz(446), 1), 0x40);
+        assert_eq!(c.bias(mhz(446), 2), 0x48);
+    }
+
     #[test]
     fn a_keyed_retune_at_every_power_level() {
         use crate::txplan::Region;

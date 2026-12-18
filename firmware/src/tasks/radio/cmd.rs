@@ -42,6 +42,9 @@ impl Radio {
                 }
             }
             RadioCmd::BatterySave(level) => {
+                // the RM-08 (13.8 V supply): no Battery Save, its receivers never sleep for it (Low Power Mode's
+                // cycle below still runs)
+                let level = if ferrite_core::model::MODEL.id == 2 { ferrite_core::rxsleep::Level::Off } else { level };
                 let a = self.save.set_level(level, now_ms());
                 self.apply(a).await;
             }

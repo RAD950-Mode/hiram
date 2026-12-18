@@ -53,9 +53,18 @@ impl Text {
     }
 }
 
-/// The pack's body as built with this crate (host builds only: the packer, tests and the simulators without parts).
+/// The pack's body as built with this crate for this build's radio (host builds only: the packer, tests and the
+/// simulators without parts). The RM-08's pack has the same texts under the same numbers, in its own words where a
+/// text names the RT-950's keys: a call site gives them as `txt!("...", rm08 = "...")` (build.rs).
+/// Ferrite XL's has the RT-950's texts, in its own shorter words where a text gives them (`txt!("...", xl = "...")`).
 #[cfg(not(target_os = "none"))]
-pub static BODY: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/text_en.bin"));
+pub static BODY: &[u8] = if ferrite_core::model::MODEL.id == 2 {
+    include_bytes!(concat!(env!("OUT_DIR"), "/text_en_rm08.bin"))
+} else if crate::screens::same(ferrite_ui::fonts::UI, "rt950xl") {
+    include_bytes!(concat!(env!("OUT_DIR"), "/text_en_xl.bin"))
+} else {
+    include_bytes!(concat!(env!("OUT_DIR"), "/text_en.bin"))
+};
 
 /// Body bytes at `off`: from the SPI part, or on a host with no reader set, from [`BODY`].
 fn read(off: u32, buf: &mut [u8]) -> bool {
@@ -118,5 +127,14 @@ mod tests {
         assert_eq!(load(txt!("Commands: type : then one of these, and Enter. A dump is made of the same lines.")).as_str(), "Commands: type : then one of these, and Enter. A dump is made of the same lines.");
         assert_eq!(code("\u{3}\u{25}"), Some(Txt(133)));
         assert_eq!((code("abc"), code("ab")), (None, None));
+    }
+
+    /// The RM-08's pack holds its own wording where a text names the RT-950's keys, under the same number; the
+    /// RT-950's pack holds the RT-950's.
+    #[test]
+    fn each_radio_reads_its_own_wording() {
+        let t = load(txt!("OK saves it.", rm08 = "Push or MENU saves it."));
+        assert_eq!(t.as_str(), if ferrite_core::model::MODEL.id == 2 { "Push or MENU saves it." } else { "OK saves it." });
+        assert_eq!(load(txt!("Knob: the next free number.")).as_str(), "Knob: the next free number.", "the rest alike");
     }
 }

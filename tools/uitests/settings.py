@@ -13,7 +13,7 @@ def unbuilt_group(t, path):
     screen on the opened group otherwise."""
     p = path.split()
     t.home()
-    u = t.keys(f"MENU {' '.join(p[:3])} MENU", settle=0.15)
+    u = t.keys(f"OK {' '.join(p[:3])} OK", settle=0.15)
     return bool(u.toast and "comes next" in u.toast["body"])
 
 
@@ -30,15 +30,15 @@ def frequency_setting_typed(t):
     446 is refused with its digits left; the terminal's `set 0 5 4` takes MHz too."""
     old = t.get("0 5 4")
     t.home()
-    u = t.keys("MENU 0 5 4")
+    u = t.keys("OK 0 5 4")
     t.eq(u.id, "Entry", "the frequency entry box")
     u = t.keys("1 4 5 4 9 5", settle=0.3)
     if u.id == "Entry":
-        u = t.keys("MENU", settle=0.3)
+        u = t.keys("OK", settle=0.3)
     t.eq(u.id, "Group", "kept: back on the list")
     t.eq(t.get("0 5 4"), "145.495", "the setting has it")
     t.home()
-    u = t.keys("MENU 0 5 4 4 4 6 MENU", settle=0.3)
+    u = t.keys("OK 0 5 4 4 4 6 OK", settle=0.3)
     t.eq(u.id, "Entry", "446 refused: still typing")
     t.eq(t.get("0 5 4"), "145.495", "unchanged")
     t.home()
@@ -57,7 +57,7 @@ def walk(t, paths):
     for path in paths:
         name, value, nd = t.get_full(path)
         t.home()
-        u = t.keys("MENU " + path, settle=0.15)
+        u = t.keys("OK " + path, settle=0.15)
         if u.id == "Group" and (u["help"] or {}).get("args", [""])[0] != "MENU " + path and len(path.split()) == 4:
             # The typed path went elsewhere (a row with a value and a sub-group: its digit picks it, OK opens it).
             p = path.split()
@@ -138,11 +138,11 @@ def extend_tx_warns_first_and_shows_on_status(t):
     t.eq(name, "Extend TX", "0 8 8 4")
     t.need(v0 == "Off", f"Extend TX is {v0} on this radio")
     t.check(not nd, "off is the default", t.cmd("get 0 8 8 4"))
-    u = t.keys("MENU 0 0")
+    u = t.keys("OK 0 0")
     t.eq(u.row("Extend TX")["value"], "Off", "Status shows it")
     bar_keys = set(u.bar)
     t.home()
-    u = t.keys("MENU 0 8 8 4")
+    u = t.keys("OK 0 8 8 4")
     t.eq(u.sel and u.sel["name"], "Extend TX", "MENU 0 8 8 4")
     u = t.knob(+1)
     if u.id != "ExtendTx":
@@ -151,14 +151,14 @@ def extend_tx_warns_first_and_shows_on_status(t):
         u = t.knob(-1)
         t.eq(t.get("0 8 8 4"), "Off", "and off again")
         t.need(False, "the warning was seen before on this radio (it shows once)")
-    t.eq(u.hints, [("OK", "Turn on"), ("BACK", "Keep off")], "the warning: OK turns on, BACK keeps off")
+    t.eq(u.hints, [(t.hk("OK"), "Turn on"), (t.hk("BACK"), "Keep off")], "the warning: OK turns on, BACK keeps off")
     t.eq(t.get("0 8 8 4"), "Off", "still off while the warning shows")
     u = t.keys("BACK")
     t.eq((u.id, u.sel and u.sel["name"], u.sel and u.sel["value"]), ("Group", "Extend TX", "Off"),
          "BACK: back on the row, still off")
     t.eq(t.get("0 8 8 4"), "Off", "the setting is off")
     t.home()
-    u = t.keys("MENU 0 0")
+    u = t.keys("OK 0 0")
     t.eq(set(u.bar), bar_keys, "the status bar has nothing for it")
 
 
@@ -167,7 +167,7 @@ def tail_elimination_is_a_transmit_setting(t):
     """Tail removal (tail elimination) lives in the Transmit group: its mode and phase in Transmit's Advanced (0 8 8 2, 0 8 8 3;
     MENU-32), the end tone a main row (0 8 4); it is not a squelch option (0 9 9, System's Advanced, and the quick
     settings have no tail elimination row)."""
-    u = t.keys("MENU 0 8 8")
+    u = t.keys("OK 0 8 8")
     t.eq(u.title, "Advanced", "MENU 0 8 8: Transmit's Advanced")
     t.check(u["help"]["args"][0].startswith("MENU 0 8 8 "), "its rows are MENU 0 8 8 N", u["help"])
     names = u.names()
@@ -175,8 +175,8 @@ def tail_elimination_is_a_transmit_setting(t):
     u = t.keys("BACK")
     t.eq((u.title, u.sel and u.sel["name"]), ("Transmit", "Advanced"), "in the Transmit group")
     t.home()
-    t.check("End tone" in t.keys("MENU 0 8").names(), "the end tone is Transmit's own row", t.keys("MENU 0 8").names())
-    for path in ("MENU 0 9 9", "MENU"):
+    t.check("End tone" in t.keys("OK 0 8").names(), "the end tone is Transmit's own row", t.keys("OK 0 8").names())
+    for path in ("OK 0 9 9", "OK"):
         t.home()
         u = t.keys(path)
         t.check(not any("tail elim" in n.lower() for n in u.names()), f"{path}: no tail elimination row", u.names())
@@ -187,11 +187,11 @@ def setup_runs_from_the_menu(t):
     """MENU 0 9 7 1 runs setup: OK goes to the next page, BACK to the previous, BACK on the first page leaves it
     with nothing changed (only the welcome page is passed: no answer is given)."""
     call = t.get("0 8 6 1")
-    u = t.keys("MENU 0 9 7 1")
+    u = t.keys("OK 0 9 7 1")
     t.eq(u.id, "Setup", "MENU 0 9 7 1")
-    t.eq(u.hints, [("OK", "Next"), ("BACK", "Previous"), ("#", "Skip")], "OK next, BACK previous, # skips")
+    t.eq(u.hints, [(t.hk("OK"), "Next"), (t.hk("BACK"), "Previous"), ("#", "Skip")], "OK next, BACK previous, # skips")
     f0 = u.state["frame"]
-    u = t.keys("MENU")
+    u = t.keys("OK")
     t.eq(u.id, "Setup", "OK on the welcome page: the next page")
     t.check(u.state["frame"] != f0, "a new page drawn", u.state)
     u = t.keys("BACK")
@@ -208,7 +208,7 @@ def talk_permit_editor(t):
     it was found."""
     on0 = t.get("0 7 5 7")
     t.home()
-    u = t.keys("MENU 0 7 5 7")
+    u = t.keys("OK 0 7 5 7")
     t.eq(u.id, "Permit", "0 7 5 7: the editor")
     t.eq([r["name"] for r in u.rows], [f"Step {i}" for i in range(1, 7)], "six steps")
     v0 = u.rows[0]["value"]
@@ -216,11 +216,11 @@ def talk_permit_editor(t):
     t.check(u.rows[0]["value"] != v0, "the knob changes step 1", u.rows[0]["value"])
     u = t.knob(-1)
     t.eq(u.rows[0]["value"], v0, "and turns back")
-    u = t.keys("MENU", settle=0.8)
+    u = t.keys("OK", settle=0.8)
     t.eq(u.id, "Permit", "OK: the preview, still in the editor")
     t.keys("HASH")
     t.home()
     t.check(t.get("0 7 5 7") != on0, "# switched it", on0)
-    t.keys("MENU 0 7 5 7 HASH")
+    t.keys("OK 0 7 5 7 HASH")
     t.home()
     t.eq(t.get("0 7 5 7"), on0, "switched back")

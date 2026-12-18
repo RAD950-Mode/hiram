@@ -17,6 +17,7 @@ use ferrite_ui::panel::Panel;
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
+use crate::screens::geometry::status::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Status {
@@ -122,7 +123,11 @@ const ROWS: [(&str, Val<()>); 20] = [
         c.app.beacon_mode_text(b);
         TEXT
     }),
-    ("Battery Save", |c, b| {
+    // The RM-08 (no Battery Save): Low Power Mode's row (`lpm_row`).
+    (if crate::NO_BSAVE { "Low Power Mode" } else { "Battery Save" }, |c, b| {
+        if const { crate::NO_BSAVE } {
+            return lpm_row(c, b);
+        }
         if c.app.low_power() {
             b.set(b"Low Power Mode"); // PWR-24.6: its own cycle in place of the level
             return TEXT;
@@ -183,7 +188,11 @@ const ROWS: [(&str, Val<()>); 20] = [
         b.set(if c.dev.spkmic { b"Connected".as_slice() } else { b"None" });
         TEXT
     }),
-    ("Battery", |c, b| {
+    // On a fixed supply (the RM-08): the supply's volts, no % (`supply_row`).
+    (if ferrite_core::model::FIXED_SUPPLY { "Supply" } else { "Battery" }, |c, b| {
+        if const { ferrite_core::model::FIXED_SUPPLY } {
+            return supply_row(c, b);
+        }
         let d = c.dev;
         let _ = uwrite!(b, "{}%", d.battery_pct); // volts are on About
         if d.battery_cutoff {
@@ -195,7 +204,10 @@ const ROWS: [(&str, Val<()>); 20] = [
         }
     }),
     // Decision 63: the battery's warning and cut-off levels (from the bench: open point, chapter 33).
-    ("Battery levels", |_, b| {
+    (if ferrite_core::model::FIXED_SUPPLY { "Supply levels" } else { "Battery levels" }, |_, b| {
+        if const { ferrite_core::model::FIXED_SUPPLY } {
+            return supply_levels(b);
+        }
         b.set(b"Not measured yet");
         SUB
     }),
@@ -237,7 +249,7 @@ const GO: [Go; 20] = [
     Go::Quick(6),
     Go::Later,
     Go::Later,
-    Go::Quick(8),
+    if crate::NO_BSAVE { Go::Open(Dest::Sub(7, 7)) } else { Go::Quick(8) },
     Go::Open(Dest::GpsPosition),
     Go::Open(Dest::Sub(2, 6)), // the broadcast's settings (decision 352: no FM screen)
     Go::Open(Dest::Group(6)),
@@ -251,7 +263,7 @@ const GO: [Go; 20] = [
     Go::Open(Dest::Mailbox),
 ];
 
-pub(crate) const PAGE: Table<()> = Table { rows: &ROWS, go: &GO, y: 20, h: 18, style: w::KV_STATUS };
+pub(crate) const PAGE: Table<()> = Table { rows: &ROWS, go: &GO, y: 20 + w::TOP_DY as i16, h: ROW_H, style: STYLE }; // (the RM-08: 17 px rows keep eleven in sight under its taller bars)
 
 impl View for Status {
     fn name(self) -> &'static str {
@@ -285,6 +297,57 @@ impl View for Status {
     fn hints(self, _: &App) -> Hints {
         hints!(UD "Move", "OK" "Open", "BACK" "Back")
     }
+}
+
+
+/// The Low Power Mode row where there is no Battery Save (the RM-08): on, or 0 7 7 2's mode (Off, On, Auto).
+#[inline(always)]
+fn lpm_row(c: &Ctx<()>, b: &mut Buf<40>) -> u16 {
+    if c.app.low_power() {
+        b.set(b"On");
+    } else {
+        b.set(crate::settings::LPM_MODES[c.app.set.lpm as usize % 3].as_bytes());
+    }
+    TEXT
+}
+
+/// The Supply row on a fixed supply (the RM-08): its volts, amber at or below the amber level, red under the red.
+#[inline(always)]
+fn supply_row(c: &Ctx<()>, b: &mut Buf<40>) -> u16 {
+    let mv = c.dev.battery_mv;
+    if ferrite_core::model::supply_above(mv) {
+        above_text(b); // PA1 at full scale: no number
+        return TEXT;
+    }
+    let dv = ferrite_core::model::decivolts(mv);
+    let _ = uwrite!(b, "{}.{} V", dv / 10, dv % 10);
+    match ferrite_core::model::MODEL.supply.tier(mv) {
+        0 => TEXT,
+        1 => AMBER,
+        _ => RED,
+    }
+}
+
+/// A fixed supply above its sense's range: "OK (above 12.3 V)" (`ferrite_core::model::SUPPLY_TOP_MV`).
+#[inline(always)]
+pub(crate) fn above_text<const N: usize>(b: &mut Buf<N>) {
+    let dv = ferrite_core::model::decivolts(ferrite_core::model::SUPPLY_TOP_MV);
+    let _ = uwrite!(b, "OK (above {}.{} V)", dv / 10, dv % 10);
+}
+
+/// The Supply levels row on a fixed supply: where the volts turn amber and red (`ferrite_core::model`).
+#[inline(always)]
+fn supply_levels(b: &mut Buf<40>) -> u16 {
+    if let ferrite_core::model::Supply::Fixed13v8 { amber_mv, red_mv } = ferrite_core::model::MODEL.supply {
+        let (a, r) = (ferrite_core::model::decivolts(amber_mv), ferrite_core::model::decivolts(red_mv));
+        if SHORT_LEVELS {
+            // (the RM-08's 16 px row: the amber and red levels alone, "11.7 / 10.6 V")
+            let _ = uwrite!(b, "{}.{} / {}.{} V", a / 10, a % 10, r / 10, r % 10);
+        } else {
+            let _ = uwrite!(b, "Amber {}.{} V \u{b7} red <{}.{} V", a / 10, a % 10, r / 10, r % 10);
+        }
+    }
+    SUB
 }
 
 #[cfg(test)]

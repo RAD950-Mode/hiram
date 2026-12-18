@@ -53,7 +53,7 @@ fn no_position_and_no_fix() {
     assert!(t.toast().ends_with("/ has no position"), "{}", t.toast());
     t.s.fix.set(None);
     let s = station(&mut t, 0);
-    assert!(s.contains("No GPS fix here"), "{s}");
+    assert!(s.contains(if ferrite_ui::fonts::LARGE { "No fix" } else { "No GPS fix here" }), "{s}");
     t.app.screen = Screen::Aprs(Aprs { cur: Default::default(), station: false, call: 0 });
     t.draw();
     t.shows("VE3KPW-9");
@@ -73,7 +73,7 @@ fn fx25_station() {
     let i = (0..t.s.stations()).find(|&i| t.s.station(i).unwrap().fx25.is_some()).expect("an FX.25 station heard");
     t.open(Dest::AprsHeard);
     let s = station(&mut t, i);
-    assert!(s.contains("FX.25, 3") && s.contains("fixed"), "{s}"); // wrapped onto two lines
+    assert!(s.contains(if ferrite_ui::fonts::LARGE { "FX.25" } else { "FX.25, 3" }) && s.contains("fixed"), "{s}"); // wrapped onto two lines
 }
 
 /// APRS-3: turning the knob on a station's page draws the next station's page as opening it does: a station with

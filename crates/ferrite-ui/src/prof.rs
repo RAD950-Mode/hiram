@@ -78,6 +78,60 @@ pub fn take() -> [u32; N] {
     core::array::from_fn(|i| P[i].swap(0, Relaxed))
 }
 
+/// The draw table (bench builds, Dec 16, 2026): each screen's redraws, its first one after a change of screen apart
+/// from its live updates: count, longest and total in microseconds, for the terminal's `draws`. Kept by name (the
+/// screen's `&'static str`), [`DRAW_SCREENS`] of them (a screen past the last isn't counted); the UI task is the
+/// only writer. 48 rows (1.5 KB of RAM): at 64, Ferrite XL's bench build was 176 B over its stack budget
+/// (tools/stackcheck.py).
+pub const DRAW_SCREENS: usize = 48;
+struct DrawRow {
+    name: core::sync::atomic::AtomicPtr<u8>,
+    len: AtomicU32,
+    /// [new, live] x [count, longest us, total us]
+    t: [[AtomicU32; 3]; 2],
+}
+static DRAWS: [DrawRow; DRAW_SCREENS] = [const {
+    DrawRow { name: core::sync::atomic::AtomicPtr::new(core::ptr::null_mut()), len: AtomicU32::new(0), t: [const { [const { AtomicU32::new(0) }; 3] }; 2] }
+}; DRAW_SCREENS];
+
+/// One redraw of screen `name` that took `us`; `new`: the first after a change of screen.
+pub fn draw_note(name: &'static str, new: bool, us: u32) {
+    if !cfg!(feature = "prof") {
+        return;
+    }
+    let p = name.as_ptr() as *mut u8;
+    let Some(r) = DRAWS.iter().find(|r| r.name.load(Relaxed) == p).or_else(|| {
+        let r = DRAWS.iter().find(|r| r.name.load(Relaxed).is_null())?;
+        r.len.store(name.len() as u32, Relaxed);
+        r.name.store(p, Relaxed);
+        Some(r)
+    }) else { return };
+    let t = &r.t[!new as usize];
+    t[0].fetch_add(1, Relaxed);
+    t[1].fetch_max(us, Relaxed);
+    t[2].fetch_add(us, Relaxed);
+}
+
+/// Row `i` of the draw table: its screen, and [new, live] x [count, longest us, total us]; None past the last.
+pub fn draw_row(i: usize) -> Option<(&'static str, [[u32; 3]; 2])> {
+    let r = DRAWS.get(i)?;
+    let p = r.name.load(Relaxed);
+    if p.is_null() {
+        return None;
+    }
+    // SAFETY: `draw_note` stores only a `&'static str`'s pointer, its length first.
+    let name = unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(p, r.len.load(Relaxed) as usize)) };
+    Some((name, core::array::from_fn(|k| core::array::from_fn(|j| r.t[k][j].load(Relaxed)))))
+}
+
+/// The draw table emptied.
+pub fn draw_clear() {
+    for r in &DRAWS {
+        r.name.store(core::ptr::null_mut(), Relaxed);
+        r.t.iter().flatten().for_each(|a| a.store(0, Relaxed));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

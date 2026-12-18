@@ -1,4 +1,5 @@
 """VFO tuning, frequency entry, channels and the slot editor (chapters 9 and 10, VFO-*, NAV-*, EDIT-*)."""
+from . import jobs
 from .core import test
 
 
@@ -27,7 +28,7 @@ def star_enters_a_frequency(t):
 def whole_frequency_goes_in_without_ok(t):
     """With a 5 kHz step 146.940 goes in at its last 0; five decimals always go in."""
     tune(t, "145.00")
-    u = t.keys("MENU 6")
+    u = t.keys("OK 6")
     t.need(u.sel["value"] == "5 kHz", f"step is {u.sel['value']}, not 5 kHz")
     t.home()
     u = t.keys("1 4 6 STAR 9 4")
@@ -42,7 +43,7 @@ def whole_frequency_goes_in_without_ok(t):
 def off_step_is_tuned_as_typed(t):
     """146.5234 OK tunes exactly that (never snapped); the knob then steps from there by the step."""
     tune(t, "145.00")
-    u = t.keys("1 4 6 STAR 5 2 3 4 MENU")
+    u = t.keys("1 4 6 STAR 5 2 3 4 OK")
     t.eq((u.id, u.active["freq"]), ("Home", "146.52340"), "what's typed is what's tuned")
     u = t.knob(+1)
     t.eq(u.active["freq"], "146.52840", "the knob steps 5 kHz from there")
@@ -55,10 +56,10 @@ def entry_ranges(t):
     """Below 18 MHz: "< 18 MHz: HF mode, MENU 0 3 3"; 630-756 and above 1300 MHz refused with the range;
     18, 630, 756 and 1300 MHz accepted."""
     tune(t)
-    u = t.keys("1 0 STAR 5 MENU")
+    u = t.keys("1 0 STAR 5 OK")
     t.check(u.toast and u.toast["head"] == "< 18 MHz" and "MENU 0 3 3" in u.toast["body"], "10.5 MHz", u.toast)
     tune(t)
-    u = t.keys("7 0 0 MENU")
+    u = t.keys("7 0 0 OK")
     t.check(u.toast and u.toast["head"] == "Can't tune" and "756-1300" in u.toast["body"], "7 0 0: refused", u.toast)
     t.check(" 700.0" not in t.slot("A"), "7 0 0: not tuned there", t.slot("A"))
     # Above 1300 MHz can't be typed (decision 154): * * exists only after 100-130, so after 140 the second * is
@@ -69,7 +70,7 @@ def entry_ranges(t):
     t.home()
     for f, want in (("1 8", "18.00000"), ("6 2 9 STAR 9 9", "629.99000"), ("7 5 6", "756.00000")):
         t.home()
-        u = t.keys(f"{f} MENU")
+        u = t.keys(f"{f} OK")
         t.eq((u.id, (u.cards.get("A") or {}).get("freq")), ("Home", want), f"{f}: tuned")
     tune(t)
 
@@ -82,7 +83,7 @@ def entry_range_edges(t):
     for f, want in (("6 3 0", "630.00000"), ("1 3 0 STAR STAR 0", "1300.00000"), ("1 0 5 STAR STAR 0", "1050.00000"),
                     ("1 2 1 5", "121.50000"), ("1 3 0 0", "130.00000"), ("1 0 5 0", "105.00000")):
         tune(t)
-        u = t.keys(f"{f} MENU")
+        u = t.keys(f"{f} OK")
         t.eq((u.id, (u.cards.get("A") or {}).get("freq")), ("Home", want), f"{f}: tuned")
     tune(t)
 
@@ -96,7 +97,7 @@ def four_digit_mhz_hints(t):
     t.eq((u.id, u.hint("*")), ("Entry", "again: 4-digit MHz"), "129.: * again")
     u = t.keys("STAR")
     t.eq(u.hint("0-9"), "1290-1299 MHz", "129 after * *: the fourth digit's range")
-    u = t.keys("6 MENU")
+    u = t.keys("6 OK")
     t.eq((u.id, (u.cards.get("A") or {}).get("freq")), ("Home", "1296.00000"), "1 2 9 * * 6 OK")
     tune(t)
     u = t.keys("1 4 6 STAR")
@@ -117,8 +118,11 @@ def knob_steps_and_bands(t):
     h0 = u.active["head"]
     u = t.keys("RIGHT")
     t.check(u.active["head"] != h0 and float(u.active["freq"]) > 146.52, "▶: the next band up", u.active)
-    u = t.keys("LEFT")
-    t.eq(u.active["head"], h0, "◀: back to the band")
+    if t.can("LEFT"):
+        u = t.keys("LEFT")
+        t.eq(u.active["head"], h0, "◀: back to the band")
+    else:
+        t.note(f"no ◀ on the {jobs.RADIOS[t.radio]}: back a band not checked")
 
 
 # A zone of its own for the V/M tests: V/M goes to a channel in a zone, and a radio may have none (black: one
@@ -139,7 +143,7 @@ def channel_mode_and_copy_to_vfo(t):
         u = t.keys("VM")
         a = u.active
         t.check(a["head"][:3].isdigit(), "V/M: a channel", a["head"])
-        t.eq(u.hint("<>"), "Zone", "◀▶ step zones in channel mode")
+        t.eq(u.hint(t.hk("LEFT_RIGHT")), "Zone", "◀▶ step zones in channel mode")
         ch0 = a["head"]
         u = t.knob(+1)
         t.check(u.active["head"] != ch0 and u.active["head"][:3].isdigit(), "knob: the next channel", u.active["head"])
@@ -147,12 +151,12 @@ def channel_mode_and_copy_to_vfo(t):
         t.eq(u.active["head"], ch0, "knob back")
         name, freq, mode = u.active["name"], u.active["freq"], u.active["mode"]
         u = t.press("9", long=True)
-        t.eq((u.id, u.hint("OK")), ("Confirm", "Copy"), "hold 9 on a channel asks")
+        t.eq((u.id, u.hint(t.hk("OK"))), ("Confirm", "Copy"), "hold 9 on a channel asks")
         t.check('ask "Copy to VFO?"' in u.text(), "the question", u.text())
         u = t.keys("BACK")
         t.eq((u.id, u.active["head"]), ("Home", ch0), "BACK: still on the channel")
         u = t.press("9", long=True)
-        u = t.keys("MENU")
+        u = t.keys("OK")
         t.check(u.toast and u.toast["head"] == "Copied to VFO", "the toast", u.toast)
         t.check(u.active["head"].startswith("VFO"), "the slot is on its VFO", u.active["head"])
         t.eq((u.active["freq"], u.active["mode"]), (freq, mode), "with the channel's frequency and mode")
@@ -207,11 +211,11 @@ def hf_starts_on_low(t):
     """Tuning onto an HF frequency (28.4 MHz) puts the power at Low, whatever it was."""
     t.cmd("slot A vfo 146.52 high")
     t.eq(t.ui().active["power"], "HIGH", "High on 2 m")
-    u = t.keys("2 8 STAR 4 MENU")
+    u = t.keys("2 8 STAR 4 OK")
     t.eq(u.active["freq"], "28.40000", "28.4 MHz")
     # The card says "No TX" where this region can't transmit (HOME-4.2); the level itself shows in quick settings.
     t.check(u.active["power"] in ("LOW", "No TX"), "28.4 MHz: the card", u.active["power"])
-    t.eq(t.keys("MENU").row("TX power")["value"], "Low", "28.4 MHz: Low")
+    t.eq(t.keys("OK").row("TX power")["value"], "Low", "28.4 MHz: Low")
     t.home()
     tune(t)
 
@@ -222,7 +226,7 @@ def power_levels_on_125m(t):
     link's SLOT, goes in), but the card shows LOW: 1.25 m transmits at Low only (TX-9, decision 260); or No TX
     where the region has no 1.25 m (HOME-4.2)."""
     t.cmd("slot A vfo 223.5 low")
-    u = t.keys("MENU")
+    u = t.keys("OK")
     p = u.row("TX power")
     t.check(not p["grey"], "TX power not greyed", p)
     t.home()
@@ -255,9 +259,9 @@ def hold_slot_edits_in_place(t):
     u = t.press("SLOT", long=True)
     t.eq((u.id, u.title), ("Edit", "EDIT A"), "hold SLOT")
     # "* Undo" takes Pick's place for 5 s after a change (the runner's restore counts as one).
-    t.check(("Knob", "Change") in u.hints and (("<^v>", "Pick") in u.hints or ("*", "Undo") in u.hints),
+    t.check(("Knob", "Change") in u.hints and ((t.hk("PICK"), "Pick") in u.hints or ("*", "Undo") in u.hints),
             "the hint bar: Pick, Knob Change", u.hints)
-    t.eq(u.hints[-1], ("BACK", "Done"), "BACK Done")
+    t.eq(u.hints[-1], (t.hk("BACK"), "Done"), "BACK Done")
     u = t.keys("BACK")
     t.eq(u.id, "Home", "BACK ends it")
     u = t.press("SLOT", long=True)
@@ -321,7 +325,7 @@ def band_follows_the_frequency(t):
     # The mode list on a home VFO: FM, NFM and AM only (USB, LSB, CW are HF mode's).
     t.cmd("slot A vfo 146.52 fm")
     t.home()
-    u = t.keys("MENU 3")
+    u = t.keys("OK 3")
     t.eq(u.sel and u.sel["name"], "Mode", "MENU 3")
     seen = []
     for _ in range(6):

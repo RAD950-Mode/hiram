@@ -94,8 +94,8 @@ fn setup_at_first_boot() {
     t.app.first_boot();
     t.tap(Key::Exit);
     assert!(matches!(t.app.screen(), Screen::Setup(Setup { page: 0, .. })));
-    for _ in 0..8 {
-        t.tap(Key::Menu); // OK, OK, OK... (SETUP-3)
+    for _ in 0..if crate::NO_BSAVE { 7 } else { 8 } {
+        t.tap(Key::Menu); // OK, OK, OK... (SETUP-3; seven pages on the RM-08: no Battery Save)
     }
     assert_eq!(t.app.screen(), Screen::Home);
     assert_eq!(t.app.settings().region_name(), "Canada", "the pre-selected region: the list's first");
@@ -144,6 +144,20 @@ fn dry_tx_switch() {
     t.app.radio.tx_built = true;
     let dev = Device { tx_built: true, ..Default::default() };
     let before = save(&t);
+    if ferrite_core::model::DRY_ONLY {
+        // A dry-only radio (the RM-08): on at every power-on of a transmit build, greyed, and nothing turns it off.
+        assert!(t.app.dry_tx());
+        menu0(&mut t, &[8, 8]);
+        t.tap(Key::Digit(5));
+        t.knob(1);
+        t.tap(Key::Menu);
+        t.tap(Key::Hash);
+        assert!(t.app.dry_tx(), "always on");
+        assert_eq!(save(&t), before, "not stored");
+        t.app.radio.tx_built = false;
+        assert!(!t.app.dry_tx(), "a receive build has no transmit to be dry");
+        return;
+    }
     assert!(!t.app.dry_tx(), "off at power-on");
     assert!(!t.app.status_bar(&t.live, &dev).dry);
     menu0(&mut t, &[8, 8]);
@@ -214,10 +228,32 @@ fn colour_row_is_greyed_outside_the_colour_theme() {
     assert_eq!(crate::screens::groups::greyed(&t.app, &[7, 1, 2]), None, "never greyed for the terminal");
 }
 
+/// DISP-16 on the RM-08 (`NO_DIMMING`): Brightness is greyed on the radio's menu and the knob there changes
+/// nothing; the terminal and Console still set it (the hardware ignores it).
+#[test]
+fn brightness_greyed_where_the_light_never_dims() {
+    let mut t = T::new();
+    let grey = crate::screens::groups::greyed_on_menu(&t.app, &[7, 4, 2]);
+    assert_eq!(crate::screens::groups::greyed(&t.app, &[7, 4, 2]), None, "never greyed for the terminal");
+    if !ferrite_core::model::NO_DIMMING {
+        assert_eq!(grey, None);
+        return;
+    }
+    assert_eq!(grey, Some("full only"));
+    menu0(&mut t, &[7, 4]);
+    t.tap(Key::Down);
+    let before = t.app.settings().brightness();
+    t.knob(if before > 1 { -1 } else { 1 });
+    assert_eq!(t.app.settings().brightness(), before, "greyed: the knob changes nothing");
+}
+
 /// PIN-1.1: Low Power Mode saved as On comes on at the first tick after power on; the PIN stays up until it's
 /// right (it went home: a Discord report, Nov 30, 2026). Auto Low Power Mode on a low battery likewise.
 #[test]
 fn low_power_mode_never_skips_the_power_on_pin() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode
+    }
     let mut t = T::new();
     {
         let s = t.app.settings_mut();
@@ -753,7 +789,13 @@ fn owner_card_from_setup_to_boot() {
     t.tap(Key::Hash);
     assert!(!t.app.settings().boot_card, "# resets to the logo");
     let fb = draw(t.app.settings());
-    assert_eq!(count_px(&fb, 22, 34, |c| c != BG), 0, "the logo screen: nothing at the top");
+    if ferrite_ui::panel::W > ferrite_ui::panel::H {
+        // landscape: the logo starts near the top, centred; nothing where the card's first line was, at the left
+        let left = (22..34).flat_map(|y| (0..60).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) != BG).count();
+        assert_eq!(left, 0, "the logo screen: nothing at the top left");
+    } else {
+        assert_eq!(count_px(&fb, 22, 34, |c| c != BG), 0, "the logo screen: nothing at the top");
+    }
     assert!(count_px(&fb, 40, 120, |c| c != BG) > 2000, "the logo");
 }
 
@@ -774,25 +816,41 @@ fn owner_card_clips_and_yields_to_a_failure() {
     let mut fb = FrameBuffer::new();
     fb.px.fill(0x1234);
     boot::draw(&mut fb, &BootInfo { version: "v0.1.0", callsign: s.boot_callsign(), line: s.boot_line(), owner: s.boot_owner(), checks: &ok, note: None });
-    for y in 0..280 {
-        for x in (0..12).chain(229..240) {
+    for y in 0..280.min(ferrite_ui::widgets::HINT_Y - 20) {
+        for x in (0..12).chain(ferrite_ui::panel::W - 11..ferrite_ui::panel::W) {
             assert_eq!(fb.at(x, y), BG, "ink outside the column at {x},{y}");
         }
     }
-    assert_eq!(count_px(&fb, 194, 262, |c| c != BG), 0, "nothing between the e-mail and the bottom line");
+    if ferrite_ui::widgets::SHORT {
+        // the RM-08's short screen: the phone and the e-mail's first line; a third line has no room above the
+        // bottom line (FERRITE, the version), so nothing is drawn into it
+        let bottom = ferrite_ui::widgets::HINT_Y - 35;
+        assert_eq!(count_px(&fb, 177, bottom, |c| c != BG), 0, "nothing between the contact lines and the bottom line");
+        return;
+    }
+    // (a column narrower than "IF FOUND, PLEASE CONTACT", Ferrite XL's: that on two lines, the contact lines 19 px
+    // apart from 172)
+    let two = ferrite_ui::fonts::BODY_ADV * 24 > ferrite_ui::panel::W - 24;
+    let (e1, e2, gap) = if two { ((174, 195), (195, 215), (216, 256)) } else { ((160, 177), (177, 194), (194, 262)) };
+    assert_eq!(count_px(&fb, gap.0, gap.1, |c| c != BG), 0, "nothing between the e-mail and the bottom line");
     // Both e-mail lines carry M's, and together all 40 of them: each M inks the same pixels.
     let m = |y0, y1| count_px(&fb, y0, y1, |c| c != BG);
-    let (l1, l2) = (m(160, 177), m(177, 194));
+    let (l1, l2) = (m(e1.0, e1.1), m(e2.0, e2.1));
     assert!(l1 > 0 && l2 > 0, "two e-mail lines: {l1}, {l2}");
     let mut one = FrameBuffer::new();
     let o = ferrite_ui::boot::Owner { name: b"", phone: b"x", email: b"M", email_more: b"" };
     boot::draw(&mut one, &BootInfo { version: "v0.1.0", callsign: None, line: None, owner: Some(o), checks: &ok, note: None });
-    let per = count_px(&one, 160, 177, |c| c != BG);
+    let per = count_px(&one, e1.0, e1.1, |c| c != BG);
     assert_eq!(l1 + l2, 40 * per, "all 40 characters drawn");
     assert!(count_px(&fb, 80, 96, |c| c != BG) > 100, "the unknown characters drew as '?'");
     let fail = [Check { label: "MCU", value: "", state: State::Fail }];
     boot::draw(&mut fb, &BootInfo { version: "v0.1.0", callsign: s.boot_callsign(), line: s.boot_line(), owner: s.boot_owner(), checks: &fail, note: None });
-    assert_eq!(count_px(&fb, 22, 34, |c| c != BG), 0, "a failure: the logo screen, not the card");
+    // (landscape: the logo reaches the top rows; the card's first line is at the left)
+    let left = (22..34).flat_map(|y| (0..60).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) != BG).count();
+    assert_eq!(left, 0, "a failure: the logo screen, not the card");
+    if ferrite_ui::panel::W <= ferrite_ui::panel::H {
+        assert_eq!(count_px(&fb, 22, 34, |c| c != BG), 0, "a failure: the logo screen, not the card");
+    }
 }
 
 /// PIN-4: 0 9 3 3 Change PIN asks for the old PIN, then the new one twice (a mismatch starts the new one again);

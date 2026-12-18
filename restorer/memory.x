@@ -1,11 +1,6 @@
-/* The restorer image (Back to stock without Ferrite): the firmware's map (firmware/memory.x), so it loads through the stock
- * bootloader as Ferrite does. The bootloader owns 0x08000000-0x08002FFF and jumps here; it stays below
- * 0x080F0000 (stock's marker sector), which the stock image padding erases on the way back. */
-MEMORY
-{
-  FLASH : ORIGIN = 0x08003000, LENGTH = 948K
-  RAM   : ORIGIN = 0x20000000, LENGTH = 96K
-}
+/* The radio's MEMORY (where the stock bootloader starts the app, how far it may run): memory/<radio>.x, which
+ * build.rs copies in as radio.x (ferrite_core::model). Everything below is the same on every radio. */
+INCLUDE radio.x
 
 /* Code starts after the model tags at image offsets 0x3E0 (the stock updater reads it) and 0x7E0 (the bootloader
  * compares it at every power-on: "Firmware Error!" when it differs). */

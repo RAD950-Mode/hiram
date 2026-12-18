@@ -138,7 +138,7 @@ impl App {
                 return Err(self.aprs_held());
             }
             if self.scan_mask & 1 << s != 0 {
-                return Err("the slot is scanning: SIDE2 stops it");
+                return Err(by_radio!("the slot is scanning: SIDE2 stops it", rm08 = "the slot is scanning: P2 stops it"));
             }
             if let Some(f) = ch.freq {
                 if self.slots[s as usize].on_channel() && !ch.vfo {

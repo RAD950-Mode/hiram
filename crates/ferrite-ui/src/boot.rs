@@ -12,12 +12,13 @@
 //! in, [`frame`] only the logo and the wordmark (the version, the line and the status are never redrawn by it);
 //! from [`ANIM_MS`] on both are the still screen's pixels. The owner card doesn't animate.
 use crate::assets::*;
-use crate::bootanim::WINDINGS;
+use crate::fonts::*;
+use crate::bootanim::{self, WINDINGS};
 use crate::gfx::{Align, Gfx, BG, BLUE, LINE, RED, SUB, TEXT};
-use crate::panel::Panel;
+use crate::panel::{Panel, H, W};
 use crate::text::Buf;
 use crate::v;
-use crate::widgets::{fit, hint_bar};
+use crate::widgets::{fit, hint_bar, HINT_Y, SHORT};
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum State {
@@ -70,7 +71,17 @@ pub struct BootInfo<'a> {
 }
 
 /// The text column's width, 12 px margins.
-const COL: i32 = 216;
+const COL: i32 = W - 24;
+/// The logo's left edge: centred.
+pub const LOGO_X: i32 = W / 2 - bootanim::SIZE / 2;
+/// The logo screen's rows, top to bottom: the logo's top, the wordmark's, the version's and the line's baselines,
+/// the status line's box (top, bottom, baseline). The short (landscape) screen packs them closer: 240 rows hold
+/// the same stack with the foot under it.
+pub const LOGO_Y: i32 = if SHORT { 6 } else { 28 };
+pub const NAME_BASE: i32 = if SHORT { 158 } else { 188 };
+const VER_BASE: i32 = NAME_BASE + 21;
+const LINE_BASE: i32 = if SHORT { 197 } else { 243 };
+const STATUS: (i32, i32, i32) = if SHORT { (202, H - 22, 214) } else { (276, 298, 290) };
 
 /// The callsign in capitals (SETUP-12), at most 16 characters.
 fn upper(call: &[u8], out: &mut [u8; 16]) -> usize {
@@ -146,13 +157,13 @@ const FLASH: [u8; 68] = [
     89, 85, 81, 77, 73, 69, 66, 63, 60, 57, 54, 51, 48, 46, 43, 41, 38, 36, 34, 32, 30, 28, 26, 24, 23, 21, 19, 18,
     16, 15, 14, 12, 11, 10, 9, 8, 6, 5, 4, 3, 3, 2, 1, 0,
 ];
-/// The wordmark's line box: its top and bottom rows (the version's box starts at 196).
-const NAME_Y: (i32, i32) = (188 - 40, 188 - 40 + 48);
+/// The wordmark's line box: its top and bottom rows (the version's box starts 8 px under the wordmark's baseline).
+const NAME_Y: (i32, i32) = (NAME_BASE - 40, NAME_BASE - 40 + 48);
 /// How far the wordmark's glow reaches past its core box, px; the core box is the ink's, less this much each side
 /// and between these rows.
 const NAME_REACH: i32 = 15;
 const NAME_IN: i32 = 10;
-const NAME_CORE_Y: (i32, i32) = (168, 180);
+const NAME_CORE_Y: (i32, i32) = (NAME_BASE - 20, NAME_BASE - 8);
 /// The halos' strongest levels (of 15) at the flash's peak: about the preview's glow seen through its blur.
 const LOGO_HALO: u32 = 6;
 const NAME_HALO: u32 = 6;
@@ -178,19 +189,19 @@ fn flash(t: u32) -> u32 {
 
 /// Draws the Hiram boot wordmark (Ferrite logo omitted per TRADEMARKS.md).
 #[inline(never)]
-fn hiram_splash(lcd: &mut impl Panel) {
-    lcd.text4_aligned(120, 128, Align::Center, b"HIRAM", &NAME_26, TEXT, BG);
-    lcd.text4_aligned(120, 156, Align::Center, b"HF / WEAK-SIGNAL", &UI_15B, BLUE, BG);
+fn hiram_splash(lcd: &mut dyn Panel) {
+    lcd.text4_aligned(W / 2, 128, Align::Center, b"HIRAM", &NAME_26, TEXT, BG);
+    lcd.text4_aligned(W / 2, 156, Align::Center, b"HF / WEAK-SIGNAL", &UI_15B, BLUE, BG);
     lcd.fill(44, 172, 152, 1, LINE);
 }
 
 #[allow(dead_code)]
-fn anim(lcd: &mut impl Panel, _t: u32) {
+fn anim(lcd: &mut dyn Panel, _t: u32) {
     hiram_splash(lcd);
 }
 
 #[inline(never)]
-fn still_logo(lcd: &mut impl Panel) {
+fn still_logo(lcd: &mut dyn Panel) {
     hiram_splash(lcd);
 }
 
@@ -206,15 +217,15 @@ fn paint_at(lcd: &mut impl Panel, b: &BootInfo, full: bool, t: Option<u32>) {
         return card(lcd, b, &o, done, n, full);
     }
     if full {
-        lcd.fill(0, 0, 240, 320, BG);
+        lcd.fill(0, 0, W, H, BG);
         if let Some(t) = t {
             anim(lcd, t);
         } else {
             still_logo(lcd);
         }
-        lcd.text4_aligned(120, 209, Align::Center, b.version.as_bytes(), &UI_12, SUB, BG);
+        lcd.text4_aligned(W / 2, VER_BASE, Align::Center, b.version.as_bytes(), &BODY, SUB, BG);
         if let Some(l) = b.line {
-            lcd.text4_aligned(120, 243, Align::Center, fit(l, &UI_15B, COL), &UI_15B, TEXT, BG);
+            lcd.text4_aligned(W / 2, LINE_BASE, Align::Center, fit(l, &TITLE, COL), &TITLE, TEXT, BG);
         }
     }
     let _ = (done, n);
@@ -225,10 +236,10 @@ fn paint_at(lcd: &mut impl Panel, b: &BootInfo, full: bool, t: Option<u32>) {
         (b.note.unwrap_or(b""), SUB)
     };
     // Each line paints its own full width (no blank first).
-    crate::widgets::field(lcd, 0, 240, 276, 298, 290, text, &crate::widgets::st(&UI_12, col, BG, Align::Center));
+    crate::widgets::field(lcd, 0, W, STATUS.0, STATUS.1, STATUS.2, text, &crate::widgets::st(&BODY, col, BG, Align::Center));
     // BOOT-9.1: the foot says # is help (HOME-10), unless a failed check needs its "any key"
     let more: &[u8] = if failed.is_some() { b"Any key: continue" } else { b"Press # for help" };
-    crate::widgets::field(lcd, 0, 240, 298, 320, 308, more, const { &crate::widgets::st(&UI_12, SUB, BG, Align::Center) });
+    crate::widgets::field(lcd, 0, W, H - 22, H, H - 12, more, const { &crate::widgets::st(&BODY, SUB, BG, Align::Center) });
 }
 
 /// The owner card (D13, BootC mock-up): who owns the radio and how to reach them, with the logo, version and
@@ -238,38 +249,49 @@ fn card(lcd: &mut impl Panel, b: &BootInfo, o: &Owner, done: i32, n: i32, full: 
         card_static(lcd, b, o);
     }
     // The bottom line: wordmark and version, the self-test on the right (the version gives way); the bar.
-    let x = 12 + crate::gfx::text4_width(b"HIRAM", &UI_12B);
+    let x = 12 + crate::gfx::text4_width(b"HIRAM", &BODY_B);
     // A slow step's note on the right (the version gives way); nothing while the start-up is quick (decision 215).
     let _ = (done, n);
     let status: &[u8] = b.note.unwrap_or(b"");
-    let right = 228 - crate::gfx::text4_width(status, &UI_12);
-    crate::widgets::field(lcd, x + 6, 222 - x, 265, 281, 277, fit(b.version.as_bytes(), &UI_12, right - x - 8), const { &crate::widgets::st(&UI_12, SUB, BG, Align::Left) });
-    crate::widgets::field(lcd, right, 228 - right, 265, 281, 277, status, const { &crate::widgets::st(&UI_12, SUB, BG, Align::Left) });
+    let right = W - 12 - crate::gfx::text4_width(status, &BODY);
+    crate::widgets::field(lcd, x + 6, W - 18 - x, HINT_Y - 35, HINT_Y - 19, HINT_Y - 23, fit(b.version.as_bytes(), &BODY, right - x - 8), const { &crate::widgets::st(&BODY, SUB, BG, Align::Left) });
+    crate::widgets::field(lcd, right, W - 12 - right, HINT_Y - 35, HINT_Y - 19, HINT_Y - 23, status, const { &crate::widgets::st(&BODY, SUB, BG, Align::Left) });
 }
 
 /// The card's fixed part: drawn once.
 fn card_static(lcd: &mut impl Panel, b: &BootInfo, o: &Owner) {
-    lcd.fill(0, 0, 240, 320, BG);
-    lcd.text4(12, 32, b"THIS RADIO BELONGS TO", &UI_12, SUB, BG);
+    lcd.fill(0, 0, W, H, BG);
+    lcd.text4(12, 32, b"THIS RADIO BELONGS TO", &BODY, SUB, BG);
     if let Some(call) = b.callsign {
         let mut up = [0u8; 16];
         let k = upper(call, &mut up);
         lcd.text4(12, 66, fit(&up[..k], &NAME_26, COL), &NAME_26, TEXT, BG); // 13 characters fit (decision 220)
     }
-    lcd.text4(12, 93, fit(o.name, &UI_12B, COL), &UI_12B, TEXT, BG);
+    lcd.text4(12, 93, fit(o.name, &BODY_B, COL), &BODY_B, TEXT, BG);
     let mut buf = [0u8; 48];
     let email = o.email(&mut buf);
     if !o.phone.is_empty() || !email.is_empty() {
         lcd.fill(12, 113, COL, 1, LINE);
-        lcd.text4(12, 137, b"IF FOUND, PLEASE CONTACT", &UI_12, SUB, BG);
-        let (e1, e2) = crate::widgets::two_lines(email, &UI_12B, COL);
-        let mut y = 155;
+        // (a screen whose column is narrower than the line, Ferrite XL's at 16 px: on two lines)
+        const TWO: bool = crate::fonts::BODY_ADV * 24 > W - 24;
+        let mut y = if TWO {
+            lcd.text4(12, 133, b"IF FOUND,", &BODY, SUB, BG);
+            lcd.text4(12, 152, b"PLEASE CONTACT", &BODY, SUB, BG);
+            172
+        } else {
+            lcd.text4(12, 137, b"IF FOUND, PLEASE CONTACT", &BODY, SUB, BG);
+            155
+        };
+        let (e1, e2) = crate::widgets::two_lines(email, &BODY_B, COL);
         for line in [o.phone, e1, e2].into_iter().filter(|l| !l.is_empty()) {
-            lcd.text4(12, y, fit(line, &UI_12B, COL), &UI_12B, TEXT, BG);
-            y += 17;
+            if y > HINT_Y - 40 {
+                break; // the short screen (the RM-08's): a third line would meet the bottom line, so it is left out
+            }
+            lcd.text4(12, y, fit(line, &BODY_B, COL), &BODY_B, TEXT, BG);
+            y += if TWO { BODY_STEP } else { 17 };
         }
     }
-    lcd.text4(12, 277, b"HIRAM", &UI_12B, TEXT, BG);
+    lcd.text4(12, HINT_Y - 23, b"HIRAM", &BODY_B, TEXT, BG);
     hint_bar(lcd, &[("Any key", "skip"), ("", "Set in Console")]);
 }
 
@@ -279,7 +301,7 @@ mod tests {
     use crate::fb::FrameBuffer;
 
     fn count(fb: &FrameBuffer, y0: i32, y1: i32, c: u16) -> usize {
-        (y0..y1).flat_map(|y| (0..240).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) == c).count()
+        (y0..y1).flat_map(|y| (0..W).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) == c).count()
     }
 
     fn info<'a>(owner: Option<Owner<'a>>, checks: &'a [Check]) -> BootInfo<'a> {
@@ -315,9 +337,9 @@ mod tests {
         assert!(!shows_card(&b));
         let mut fb = FrameBuffer::new();
         draw(&mut fb, &b);
-        assert!(count(&fb, 276, 298, RED) > 50, "the check's line in red");
-        assert!((298..320).flat_map(|y| (0..240).map(move |x| (x, y))).any(|(x, y)| fb.at(x, y) != BG), "any key: continue");
-        assert!(count(&fb, 28, 140, BLUE) > 100, "the logo");
+        assert!(count(&fb, STATUS.0, STATUS.1, RED) > 50, "the check's line in red");
+        assert!((H - 22..H).flat_map(|y| (0..W).map(move |x| (x, y))).any(|(x, y)| fb.at(x, y) != BG), "any key: continue");
+        assert!(count(&fb, LOGO_Y, LOGO_Y + 112, BLUE) > 100, "the logo");
     }
 
     /// BOOT-9.1: with every check fine, the logo screen's foot says "Press # for help" (a line of text there).
@@ -326,7 +348,7 @@ mod tests {
         let ok = [Check { label: "Flash", value: "", state: State::Ok }];
         let mut fb = FrameBuffer::new();
         draw(&mut fb, &info(None, &ok));
-        let lit = (298..320).flat_map(|y| (0..240).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) != BG).count();
+        let lit = (H - 22..H).flat_map(|y| (0..W).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) != BG).count();
         assert!(lit > 100, "the help line: {lit} pixels");
     }
 
@@ -340,7 +362,8 @@ mod tests {
         assert!(shows_card(&b));
         draw(&mut fb, &b);
         assert_eq!(count(&fb, 113, 114, LINE), 0);
-        assert_eq!(count(&fb, 130, 190, TEXT) + count(&fb, 130, 190, SUB), 0, "no contact block");
+        let y1 = 190.min(HINT_Y - 36); // above the bottom line
+        assert_eq!(count(&fb, 130, y1, TEXT) + count(&fb, 130, y1, SUB), 0, "no contact block");
         draw(&mut fb, &info(Some(Owner { name: b"Alex", phone: b"", email: b"a@example.ca", email_more: b"" }), &ok));
         assert_eq!(count(&fb, 113, 114, LINE), COL as usize, "the rule over the contact block");
         assert!(count(&fb, 150, 170, TEXT) > 50, "the email on the first contact line");
@@ -350,7 +373,7 @@ mod tests {
     }
 
     fn shot(fb: &FrameBuffer, y0: i32, y1: i32) -> std::vec::Vec<u16> {
-        fb.px[(y0 * 240) as usize..(y1 * 240) as usize].to_vec()
+        fb.px[(y0 * W) as usize..(y1 * W) as usize].to_vec()
     }
 
     fn nib(raw: &[u8], i: usize) -> u8 {
@@ -364,7 +387,7 @@ mod tests {
             for col in 0..112 {
                 let i = (row * 112 + col) as usize;
                 let ours = nib(&LOGO112_WIND_RAW, i) >= 8 && nib(&LOGO112_RING_RAW, i) == 0;
-                if ours && crate::bootanim::winding(2 * col + 1 - 112, 2 * row + 1 - 112) == k && fb.at(64 + col, 28 + row) != BG {
+                if ours && crate::bootanim::winding(2 * col + 1 - 112, 2 * row + 1 - 112) == k && fb.at(LOGO_X + col, LOGO_Y + row) != BG {
                     n += 1;
                 }
             }
@@ -393,10 +416,10 @@ mod tests {
             assert!(still.px == f.px, "theme {theme}: frames end on the still screen");
             let before = f.writes.clone();
             frame(&mut f, &b, 700);
-            for y in 0..320 {
-                for x in 0..240 {
-                    let i = (y * 240 + x) as usize;
-                    let ours = (64..176).contains(&x) && (28..140).contains(&y) || (NAME_Y.0..NAME_Y.1).contains(&y);
+            for y in 0..H {
+                for x in 0..W {
+                    let i = (y * W + x) as usize;
+                    let ours = (LOGO_X..LOGO_X + 112).contains(&x) && (LOGO_Y..LOGO_Y + 112).contains(&y) || (NAME_Y.0..NAME_Y.1).contains(&y);
                     assert!(ours || f.writes[i] == before[i], "theme {theme}: ({x}, {y}) written by a frame");
                 }
             }
@@ -412,7 +435,7 @@ mod tests {
         let (mut still, mut first) = (FrameBuffer::new(), FrameBuffer::new());
         draw(&mut still, &b);
         draw_at(&mut first, &b, 0);
-        assert!(shot(&still, NAME_Y.1, 320) == shot(&first, NAME_Y.1, 320), "below the wordmark: as the still screen");
+        assert!(shot(&still, NAME_Y.1, H) == shot(&first, NAME_Y.1, H), "below the wordmark: as the still screen");
         assert!(shot(&first, 0, NAME_Y.1).iter().all(|&c| c == BG), "no logo or wordmark yet");
     }
 
@@ -436,7 +459,7 @@ mod tests {
         let mut sfb = FrameBuffer::new();
         draw(&mut sfb, &b);
         // The blue channel over the ground's, summed over the logo's square.
-        let blue = |f: &FrameBuffer| -> u32 { (28..140).flat_map(|y| (64..176).map(move |x| (x, y))).map(|(x, y)| ((f.at(x, y) & 31) - (BG & 31)) as u32).sum() };
+        let blue = |f: &FrameBuffer| -> u32 { (LOGO_Y..LOGO_Y + 112).flat_map(|y| (LOGO_X..LOGO_X + 112).map(move |x| (x, y))).map(|(x, y)| ((f.at(x, y) & 31) - (BG & 31)) as u32).sum() };
         assert!(blue(&fb) * 2 < blue(&sfb), "dim before the flash: {} against {}", blue(&fb), blue(&sfb));
     }
 
@@ -448,17 +471,17 @@ mod tests {
         let (mut sfb, mut fb) = (FrameBuffer::new(), FrameBuffer::new());
         draw(&mut sfb, &b);
         draw_at(&mut fb, &b, FLASH_AT + 60);
-        let red = |f: &FrameBuffer, y0: i32, y1: i32| -> u32 { (y0..y1).flat_map(|y| (0..240).map(move |x| (x, y))).map(|(x, y)| (f.at(x, y) >> 11) as u32).sum() };
-        assert!(red(&fb, 28, 140) > red(&sfb, 28, 140) + 1000, "the logo brighter than still");
+        let red = |f: &FrameBuffer, y0: i32, y1: i32| -> u32 { (y0..y1).flat_map(|y| (0..W).map(move |x| (x, y))).map(|(x, y)| (f.at(x, y) >> 11) as u32).sum() };
+        assert!(red(&fb, LOGO_Y, LOGO_Y + 112) > red(&sfb, LOGO_Y, LOGO_Y + 112) + 1000, "the logo brighter than still");
         assert!(red(&fb, NAME_Y.0, NAME_Y.1) * 2 > red(&sfb, NAME_Y.0, NAME_Y.1), "the wordmark there");
-        assert_ne!(fb.at(120, 28 + 56 - 47), BG, "a glow above the ring");
-        assert_eq!(sfb.at(120, 28 + 56 - 47), BG);
-        assert_ne!(fb.at(120, NAME_Y.1 - 8), BG, "a glow under the wordmark");
-        assert_eq!(fb.at(120, NAME_Y.1 - 1), BG, "faded out by the version's line");
+        assert_ne!(fb.at(W / 2, LOGO_Y + 56 - 47), BG, "a glow above the ring");
+        assert_eq!(sfb.at(W / 2, LOGO_Y + 56 - 47), BG);
+        assert_ne!(fb.at(W / 2, NAME_Y.1 - 8), BG, "a glow under the wordmark");
+        assert_eq!(fb.at(W / 2, NAME_Y.1 - 1), BG, "faded out by the version's line");
         draw_at(&mut fb, &b, FLASH_AT + 400);
-        let mid = red(&fb, 28, 140);
+        let mid = red(&fb, LOGO_Y, LOGO_Y + 112);
         draw_at(&mut fb, &b, FLASH_AT + 60);
-        assert!(mid < red(&fb, 28, 140), "settling");
+        assert!(mid < red(&fb, LOGO_Y, LOGO_Y + 112), "settling");
     }
 
     /// BOOT-18.4: the owner card isn't animated: a frame draws nothing on it.
@@ -481,12 +504,12 @@ mod tests {
         draw(&mut fb, &b);
         let before = fb.writes.clone();
         update(&mut fb, &BootInfo { note: None, ..b });
-        for y in 0..270 {
-            for x in 0..240 {
-                let i = (y * 240 + x) as usize;
+        for y in 0..STATUS.0 - 6 {
+            for x in 0..W {
+                let i = (y * W + x) as usize;
                 assert_eq!(fb.writes[i], before[i], "({x}, {y}) written again");
             }
         }
-        assert_eq!(count(&fb, 276, 298, SUB), 0, "the note cleared");
+        assert_eq!(count(&fb, STATUS.0, STATUS.1, SUB), 0, "the note cleared");
     }
 }

@@ -106,7 +106,9 @@ pub const LAYOUT_MOVING: u16 = 255;
 
 /// Everything Ferrite may erase or program: the data range (the layout header to the end of the scratch ring)
 /// less calibration and the bootloader's fonts. The update area is past its end. The link's raw data writes
-/// (`DATA_WRITE`, LINK-60) and the way back to stock (`STOCK_RESTORE`) are held to the same ranges.
+/// (`DATA_WRITE`, LINK-60) and the way back to stock (`STOCK_RESTORE`, the restorer) are held to the same ranges. The
+/// same on every radio: the RM-08's stock map has the RT-950 Pro's calibration (0x00F000-0x00FFFF) and bootloader
+/// fonts (0x0E0000-0x15CFFF) where this layout keeps them (its SPI dump, Dec 7, 2026; GOAL-14 lifted).
 pub static WRITABLE: [Range<u32>; 3] =
     [LAYOUT_HEADER.start..CALIBRATION.start, CALIBRATION.end..BOOT_FONTS.start, BOOT_FONTS.end..UPDATE_AREA.start];
 

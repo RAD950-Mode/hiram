@@ -3,6 +3,7 @@
 //! value, the steps, the greying and the reset are the menu's own ([`groups::wired`], [`groups::turn_path`],
 //! [`groups::reset`]); the help box names the path, so the menu number is learned on the way.
 
+use crate::screens::geometry::qgrid::{COLS, HEAD_Y0, HELP_H, HELP_Y, ROW_H};
 use super::groups;
 use super::shared::*;
 use super::{Cx, Hints, View};
@@ -11,9 +12,9 @@ use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen, MENU_TIMEOUT_MS};
 use ferrite_core::keys::Key;
-use ferrite_ui::assets::*;
+use ferrite_ui::fonts::*;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
@@ -107,12 +108,12 @@ impl QGrid {
 }
 
 /// The room a value has in its cell (6 px in, 4 clear of the border).
-const VALUE_W: i32 = 62;
+const VALUE_W: i32 = (W - 9) / COLS as i32 - 15;
 
 /// A value as its cell shows it: whole when it fits, else cut at the last word break that fits ("WIDE1-1,WIDE2-1"
 /// shows "WIDE1-1", "Every 10 min" "Every 10"); true when cut, and the help box then shows it whole (MENU-34).
 pub(crate) fn short(v: &[u8]) -> (&[u8], bool) {
-    let f = w::fit(v, &UI_12, VALUE_W);
+    let f = w::fit(v, &BODY, VALUE_W);
     if f.len() == v.len() {
         return (v, false);
     }
@@ -145,10 +146,10 @@ impl View for QGrid {
         let mv = |c: u8| Screen::QGrid(QGrid { cell: c, ..self });
         let (label, p) = self.at();
         match (e.key, e.press) {
-            (Key::Up, Short | Repeat) if c >= 3 => app.screen = mv(c - 3),
-            (Key::Down, Short | Repeat) if c + 3 < n => app.screen = mv(c + 3),
-            (Key::Left, Short | Repeat) if !c.is_multiple_of(3) => app.screen = mv(c - 1),
-            (Key::Right, Short | Repeat) if c % 3 < 2 && c + 1 < n => app.screen = mv(c + 1),
+            (Key::Up, Short | Repeat) if c >= COLS => app.screen = mv(c - COLS),
+            (Key::Down, Short | Repeat) if c + COLS < n => app.screen = mv(c + COLS),
+            (Key::Left, Short | Repeat) if !c.is_multiple_of(COLS) => app.screen = mv(c - 1),
+            (Key::Right, Short | Repeat) if c % COLS < COLS - 1 && c + 1 < n => app.screen = mv(c + 1),
             (Key::Digit(d), Short) if d >= 1 && d <= n => app.screen = mv(d - 1), // MENU-5: a digit picks
             (Key::Menu, Short) => groups::open_path(app, p, label, true), // MENU-17: its editor, or a toggle
             (Key::Hash, Short) => groups::reset(app, p),                  // MENU-18
@@ -167,21 +168,23 @@ impl View for QGrid {
         let page = self.page;
         app.page(lcd, page);
         if app.dirty(R_TOP, Mix::new().h(&(page as u8)).get()) {
-            w::field(lcd, 8, 224, 22, 50, 42, page.name().as_bytes(), const { &w::st(&UI_15B, TEXT, BG, Align::Left) });
-            w::field(lcd, 120, 112, 26, 46, 42, b"Quick settings", const { &w::st(&UI_12, SUB, BG, Align::Right) });
+            w::field(lcd, 8, W - 16, HEAD_Y0, 50, 42, page.name().as_bytes(), const { &w::st(&TITLE, TEXT, BG, Align::Left) });
+            w::field(lcd, W - 120, 112, 26, 46, 42, b"Quick settings", const { &w::st(&BODY, SUB, BG, Align::Right) });
         }
         for (i, (label, p)) in page.cells().iter().enumerate() {
             let (v, _, grey) = QGrid::value(app, cx.dev, p);
-            let (x, y) = (7 + (i as i32 % 3) * 77, 56 + (i as i32 / 3) * 46);
-            app.grid_cell(lcd, i, x, y, 72, 40, label.as_bytes(), short(v.as_bytes()).0, i as u8 == self.cell, grey);
+            let (x, y) = (7 + (i as i32 % COLS as i32) * (W - 9) / COLS as i32, 56 + (i as i32 / COLS as i32) * ROW_H);
+            app.grid_cell(lcd, i, x, y, (W - 9) / COLS as i32 - 5, ROW_H - 6, label.as_bytes(), short(v.as_bytes()).0, i as u8 == self.cell, grey);
         }
         // The help box: why the focused cell is greyed, its whole value when the cell had to cut it, or its menu
         // help line; with its path.
         let (path, help) = self.help(app);
         let (v, _, _) = QGrid::value(app, cx.dev, self.at().1);
         match help {
-            groups::Help::Note(_) if short(v.as_bytes()).1 => app.help_box(lcd, 202, 44, v.as_bytes(), path.as_bytes()),
-            _ => app.help_note(lcd, 202, 44, help, path.as_bytes()),
+            // a short screen: no room for the box under the grid
+            _ if HELP_Y + 44 > w::HINT_Y => {}
+            groups::Help::Note(_) if short(v.as_bytes()).1 => app.help_box(lcd, HELP_Y, HELP_H, v.as_bytes(), path.as_bytes()),
+            _ => app.help_note(lcd, HELP_Y, HELP_H, help, path.as_bytes()),
         }
     }
 

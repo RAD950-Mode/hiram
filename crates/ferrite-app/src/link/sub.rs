@@ -150,6 +150,9 @@ impl Session {
     /// `SUBSCRIBE` (LINK-46): the mask, then optionally the UI's least gap (100 ms units) and flags.
     pub(super) fn subscribe<S: ChannelStore>(&mut self, st: &S, now: u32, p: &[u8], o: &mut Out) -> Status {
         let Some(&mask) = p.first().filter(|&&m| m & !(ev::SUB_HEARD | ev::SUB_MSGS | ev::SUB_UI | ev::SUB_LOG | ev::SUB_STATE | ev::SUB_LISTS | ev::SUB_ACARS) == 0) else { return Status::BadArg };
+        // LINK-80: no Live View where the screen is mirrored as pixels over USB: the answer's mask says it isn't given
+        #[cfg(feature = "pixel-mirror")]
+        let mask = mask & !ev::SUB_UI;
         let texts = p.get(2).is_some_and(|f| f & ev::TEXTS != 0);
         let symbols = p.get(2).is_some_and(|f| f & ev::SYMBOLS != 0);
         let renew = p.get(2).is_some_and(|f| f & ev::RENEW != 0) && mask == self.sub.mask && texts == self.sub.texts;
@@ -256,6 +259,9 @@ impl Session {
         if self.sub.mask & ev::SUB_ACARS != 0 {
             self.acars_event(app, st, live, out);
         }
+        #[cfg(feature = "pixel-mirror")]
+        let _ = ui; // LINK-80: never subscribed (see `subscribe`)
+        #[cfg(not(feature = "pixel-mirror"))]
         if let Some(t) = ui.filter(|_| self.sub.mask & ev::SUB_UI != 0) {
             let since = now.wrapping_sub(self.sub.ui_at);
             let s = self.sub;

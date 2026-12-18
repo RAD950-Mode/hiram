@@ -169,8 +169,9 @@ mod macos {
 }
 
 /// F12: the whole window to `target/sim/shot-N.png`.
-fn screenshot(sim: &mut SimCore, show_flash: bool, repo: &Path, shot: &mut usize) -> PathBuf {
-    let p = repo.join(format!("target/sim/shot-{shot}.png"));
+fn screenshot(sim: &mut SimCore, show_flash: bool, _repo: &Path, shot: &mut usize) -> PathBuf {
+    // the build's own output folder (target/sim, or its UI's beside it)
+    let p: PathBuf = ferrite_sim::out_dir().join(format!("shot-{shot}.png"));
     let (w, h) = sim.size();
     ferrite_sim::save_rgb(sim.compose(show_flash, None), w, h, &p);
     *shot += 1;
@@ -191,7 +192,7 @@ pub const BT_PORT: u16 = 7301;
 pub fn run(scale: usize, bus_mbps: Option<f64>, owner_card: bool, term_tcp: Option<u16>, fresh: bool) {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let shots = repo.join("../docs/img/screens");
-    let image_path = repo.join("target/sim/flash.bin");
+    let image_path = ferrite_sim::out_dir().join("flash.bin");
     let flash = match std::fs::read(&image_path) {
         _ if fresh => Stored::Blank,
         Ok(img) => Stored::Image(img),

@@ -61,12 +61,12 @@ fn clock_by_hand() {
     let mut t = T::new();
     open(&mut t, TextFor::Clock);
     t.shows("Date and time");
-    t.shows("Year, month, day, hour, minute: 202610081430. Local time.");
+    t.shows_start("Year, month, day, hour, minute: 202610081430. Local time.");
     for d in [2, 0, 2, 6, 1, 3] {
         t.tap(Key::Digit(d));
     }
     t.tap(Key::Menu);
-    assert_eq!(t.toast(), "Date and time / like 202610081430");
+    assert_eq!(t.toast(), by_radio!("Date and time / like 202610081430", rm08 = "Date and time / as 202610081430"));
 }
 
 /// APRS-26: the custom path starts as the one kept; # types the comma; a path that isn't one is refused.
@@ -95,7 +95,7 @@ fn callsign_and_grid() {
     open(&mut t, TextFor::GridFixed);
     t.app.text = ferrite_ui::text::Buf::from(b"FN3");
     t.tap(Key::Menu);
-    assert_eq!(t.toast(), "Grid square / like FN31 or FN31PR");
+    assert_eq!(t.toast(), by_radio!("Grid square / like FN31 or FN31PR", rm08 = "Grid square / like FN31PR"));
     t.app.text = ferrite_ui::text::Buf::from(b"FN31");
     t.tap(Key::Menu);
     assert!(t.app.set.fixed_on);

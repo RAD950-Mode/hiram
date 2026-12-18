@@ -78,11 +78,11 @@ def pager_reads_through_sounds(t):
         t.set("0 7 5 1", "On")
         t.set("0 4 2 2", "On")
         t.home()
-        # two whole 10 s windows of key beeps (MENU opens the menu with a beep, EXIT leaves it with another)
+        # two whole 10 s windows of key beeps (OK opens the menu with a beep, BACK leaves it with another)
         end = time.time() + 21
         while time.time() < end:
-            t.keys("MENU", settle=0.3)
-            t.keys("EXIT", settle=0.3)
+            t.keys("OK", settle=0.3)
+            t.keys("BACK", settle=0.3)
         gap = pager_gap(t)
         t.check(gap is not None and 0 < gap < 60, "the decoders' longest gap between turns, Pager mode on, key beeps playing (ms)", gap)
     finally:

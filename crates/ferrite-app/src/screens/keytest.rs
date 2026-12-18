@@ -10,11 +10,10 @@ use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
 use ferrite_core::keys::{self as k, Key};
-use ferrite_ui::assets::*;
+use ferrite_ui::fonts::*;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
-use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
 /// What happened last.
@@ -37,19 +36,16 @@ pub struct KeyTest {
     got: Got,
     /// Its matrix code, 0xFF unknown.
     code: u8,
-    /// Keys seen, a bit per [`MAP`] cell (three bytes: the state stays small).
-    seen: [u8; 3],
+    /// Keys seen, a bit per [`MAP`] cell (three bytes: the state stays small; four for the RM-08's 28 keys).
+    seen: [u8; SEEN],
 }
 
 impl KeyTest {
     pub fn new() -> Self {
-        KeyTest { key: None, got: Got::Nothing, code: 0xFF, seen: [0; 3] }
+        KeyTest { key: None, got: Got::Nothing, code: 0xFF, seen: [0; SEEN] }
     }
 }
 
-/// The map: two blocks of 3 x 4 keys (navigation and side keys at the left, the digit pad at the right). A
-/// label of one arrow byte draws as a triangle.
-const KNOB: usize = 8;
 const MAP: [(&str, Option<Key>); 24] = [
     ("MENU", Some(Key::Menu)), ("\x18", Some(Key::Up)), ("BACK", Some(Key::Exit)),
     ("\x1b", Some(Key::Left)), ("\x19", Some(Key::Down)), ("\x1a", Some(Key::Right)),
@@ -61,12 +57,20 @@ const MAP: [(&str, Option<Key>); 24] = [
     ("*", Some(Key::Star)), ("0", Some(Key::Digit(0))), ("#", Some(Key::Hash)),
 ];
 
-fn cell(key: Key) -> Option<usize> {
-    MAP.iter().position(|(_, m)| *m == Some(key))
-}
-
 /// The key's name as the manual writes it.
 pub fn key_name(key: Key, b: &mut Buf<16>) {
+    if const { ferrite_core::model::MODEL.id == 2 } {
+        // the RM-08's mic prints EXIT, A/B, P1 and P2 on the keys the RT-950 calls BACK, SLOT, SIDE1 and SIDE2
+        match key {
+            Key::Exit => return b.set(crate::keys::front_name(Key::FrontExit)),
+            Key::Slot => return b.set(b"A/B"),
+            Key::Side(n) => {
+                let _ = uwrite!(b, "P{}", n);
+                return;
+            }
+            _ => {}
+        }
+    }
     match key {
         Key::Menu => b.set(b"MENU/OK"),
         Key::Exit => b.set(b"BACK"),
@@ -85,6 +89,8 @@ pub fn key_name(key: Key, b: &mut Buf<16>) {
         Key::Side(n) => {
             let _ = uwrite!(b, "SIDE{}", n);
         }
+        // the RM-08's front panel and its mic's APRS key, as printed
+        Key::FrontMenu | Key::FrontExit | Key::Push | Key::Band | Key::Dash | Key::Aprs => b.set(crate::keys::front_name(key)),
     }
 }
 
@@ -111,6 +117,10 @@ impl KeyTest {
         self.seen[i / 8] & 1 << (i % 8) != 0
     }
 }
+
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
+super::layout!("keytest");
+use layout::{SEEN, cell, KNOB};
 
 impl View for KeyTest {
     fn own_side1(self) -> bool {
@@ -161,48 +171,7 @@ impl View for KeyTest {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, _: &Cx<impl ChannelStore>) {
-        let mut name = Buf::<16>::new();
-        match (self.key, self.got) {
-            (_, Got::KnobUp | Got::KnobDown) => name.set(b"Knob"),
-            (Some(key), _) => key_name(key, &mut name),
-            (None, Got::Nothing) => name.set(b"Press a key"),
-            (None, _) => name.set(b"Unmapped"),
-        }
-        let mut line = Buf::<32>::new();
-        match self.got {
-            Got::Nothing => line.set(b"Hold BACK to leave"),
-            Got::KnobUp => line.set(b"Clockwise"),
-            Got::KnobDown => line.set(b"Anticlockwise"),
-            g => {
-                line.set(match g {
-                    Got::Down => b"Pressed",
-                    Got::Up => b"Released",
-                    Got::Short => b"Short press",
-                    Got::Long => b"Long press",
-                    _ => b"Repeat",
-                });
-                if self.code != 0xFF {
-                    let _ = uwrite!(line, " \u{b7} code {}", self.code);
-                }
-            }
-        }
-        if app.dirty(R_TOP, Mix::new().h(&name).h(&line).get()) {
-            w::field(lcd, 10, 220, 28, 54, 48, name.as_bytes(), const { &w::st(&UI_15B, TEXT, BG, Align::Center) });
-            w::field(lcd, 10, 220, 58, 76, 72, line.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Center) });
-        }
-        let now = self.key.and_then(cell).or(matches!(self.got, Got::KnobUp | Got::KnobDown).then_some(KNOB));
-        if app.dirty(R_ROW, Mix::new().h(&self.seen).h(&now).get()) {
-            for (i, (label, _)) in MAP.iter().enumerate() {
-                draw_key(lcd, i, label, self.is_seen(i), now == Some(i));
-            }
-        }
-        let count: u32 = self.seen.iter().map(|b| b.count_ones()).sum();
-        if app.dirty(R_HELP, Mix::new().h(&count).get()) {
-            let mut t = Buf::<40>::new();
-            let _ = uwrite!(t, "{} of {} keys seen", count, MAP.len());
-            w::field(lcd, 10, 220, 222, 240, 236, t.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Center) });
-            w::wrap(lcd, 16, 208, 248, 296, 262, 15, b"PTT is tested here, not transmitted. Codes without a name show as Unmapped.", &UI_12, DIM, BG);
-        }
+        layout::render(self, app, lcd);
     }
 
     fn hints(self, _: &App) -> Hints {
@@ -211,9 +180,10 @@ impl View for KeyTest {
 }
 
 /// One key's box: lit (the last key) blue, seen green-edged, else grey.
+#[allow(dead_code)] // (Ferrite XL's drawing has its own, ui/rt950xl/keytest.rs)
 fn draw_key(lcd: &mut impl Panel, i: usize, label: &str, seen: bool, lit: bool) {
     let (col, row) = ((i % 12) % 3, (i % 12) / 3);
-    let x = if i < 12 { 8 } else { 126 } + 36 * col as i32;
+    let x = if i < 12 { 8 } else { W - 114 } + 36 * col as i32;
     let y = 96 + 30 * row as i32;
     let (bg, edge, fg) = if lit { (BLUE, BLUE, BLUE_FG) } else if seen { (BG, GREEN, TEXT) } else { (BG, LINE, SUB) };
     // 25 px tall: the 9 px label and the arrows centre (DISP-19)
@@ -224,7 +194,7 @@ fn draw_key(lcd: &mut impl Panel, i: usize, label: &str, seen: bool, lit: bool) 
         if b.len() == 1 && (0x18..=0x1b).contains(&b[0]) {
             lcd.tri(x + 13, y + 9, 8, [0, 1, 3, 2][(b[0] - 0x18) as usize], fg);
         } else {
-            lcd.text4_aligned(x + 17, y + 17, Align::Center, b, &UI_12, fg, bg);
+            lcd.text4_aligned(x + 17, y + 17, Align::Center, b, &BODY, fg, bg);
         }
     });
 }

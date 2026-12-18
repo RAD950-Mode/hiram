@@ -7,7 +7,7 @@ A test is a function taking the context `t`, tagged with the manual rule IDs it 
     @test("MENU-1", "MENU-13")
     def quick_settings_rows(t):
         t.home()
-        u = t.keys("MENU")              # keys, then the screen read back (a U)
+        u = t.keys("OK")                # keys by job (jobs.py), then the screen read back (a U)
         t.eq(u.id, "Quick", "MENU on home opens quick settings")
         t.check(len(u.rows) == 10, "nine rows and More", u.rows)
 
@@ -24,9 +24,16 @@ don't count); `--fix-pages` writes what they visited into the tags. Safe by cons
 (LINK-19) but for the crossband repeater (XB-20), which only modes.py's crossband tests start, on tx-dry, both sides
 on the approved test frequencies; a setting a test changes is put back by the runner after it (from the snapshot taken at the start), and
 `t.set()` only takes settings outside UNSAFE.
+
+Keys are jobs, not a radio's keys (jobs.py: OK, BACK, HOME, OPTIONS, SLOT, VM, SIDE1, ...): `t.radio` says which
+radio the run is on (uitest.py --radio, checked against the simulator it starts) and the job table what it presses.
+A test that needs a key or part only some radios have says so in needs= (jobs.FEATURES: "left_key", ...) and is
+skipped, saying why, on the others.
 """
 import re
 import time
+
+from . import jobs
 
 # SELF-5.1 (decision 466): About's version row is labelled so on any build but an official release.
 UNOFFICIAL = "Unofficial"
@@ -69,16 +76,19 @@ def radio_only(tst):
     return tst.where == "radio" or any(n in CAPS and not CAPS[n][0] for n in (tst.needs or ()))
 
 
-def unmet(needs, build, sim, bench, opts):
+def unmet(needs, build, sim, bench, opts, radio="rt950"):
     """Why a test with these needs can't run here ("" when it can)."""
     if not needs:
         return ""
+    for n in needs:
+        if n in jobs.FEATURES and not jobs.has(n, radio):
+            return f"needs {jobs.FEATURES[n][1]}: the {jobs.RADIOS[radio]} has none"
     builds = [n for n in needs if n in BUILDS]
     if builds and build not in builds and not ("tx-dry" in builds and build in DRY) and not ("keyup" in needs and sim):
         return f"needs a {' or '.join(builds)} build (this is {build})"
     given = {x.strip() for x in (getattr(opts, "with_", "") or "").split(",") if x.strip()}
     for n in needs:
-        if n in BUILDS:
+        if n in BUILDS or n in jobs.FEATURES:
             continue
         sim_has, what = CAPS[n]
         if n == "bench":
@@ -207,8 +217,9 @@ GET = re.compile(r"^(\d(?: \d)*) ([^:]+?): (.*?)( \(not the default\))?\s*$")
 class T:
     """The context a test gets: the radio, key presses, the readback, checks with evidence, settings."""
 
-    def __init__(self, radio, sim, build, log=print):
+    def __init__(self, radio, sim, build, log=print, model="rt950"):
         self.r, self.sim, self.build, self.log = radio, sim, build, log
+        self.radio = model  # which radio (jobs.RADIOS): what the keys by job send (jobs.py)
         self.opts = None  # the run's options (uitest.py's argparse namespace)
         self._bt = None
         self.checks, self.notes, self.last = [], [], None
@@ -249,13 +260,47 @@ class T:
                 time.sleep(0.02)  # it is moving: let it get on
             prev = u if u.whole else None
 
+    # Keys are jobs (jobs.py: OK, BACK, HOME, OPTIONS, SLOT, ...), sent as this radio presses them.
+    def send(self, seq):
+        """Jobs ("OK 0 9 8", "SLOT:long", "SIDE1:down") sent, no readback."""
+        self.r.keys(jobs.link_seq(seq, self.radio))
+
     def keys(self, seq, settle=0.12):
-        self.r.keys(seq)
+        self.send(seq)
         return self.ui(settle)
 
     def press(self, name, long=False, settle=0.12):
-        self.r.press(name, long=long)
+        self.send(name + (":long" if long else ""))
         return self.ui(settle)
+
+    def down(self, job):
+        self.send(job + ":down")
+
+    def up(self, job):
+        self.send(job + ":up")
+
+    def can(self, job):
+        """This radio has a key for the job (the RM-08 has no LEFT): for a test whose job has another way there."""
+        return jobs.TABLES[self.radio][job][0] is not None
+
+    def word(self, key):
+        """A word the radio shows that names its own keys (jobs.WORDS): "Side+PTT" on the RT-950, "Mic keys" on the RM-08."""
+        return jobs.WORDS[self.radio][key]
+
+    def hk(self, job):
+        """A job's key in the hint bar as this radio prints it and the readback names it (jobs.PRINTED, jobs.HINT)."""
+        return jobs.hint_key(job, self.radio)
+
+    def next_page(self, key, u):
+        """`key` until the title changes: (the last screen of this page, the next page's first). A page may come in
+        parts (Ferrite XL's help cards, "1/3"), each a press; nine at most."""
+        last = u
+        for _ in range(9):
+            v = self.keys(key)
+            if v.title != last.title:
+                return last, v
+            last = v
+        return last, v
 
     def knob(self, n, settle=0.12):
         self.r.knob(n)
@@ -285,12 +330,12 @@ class T:
         if u.id == "Pin" and pin:
             # A test that restarted the radio with a PIN set leaves it on PIN entry (Oct 15, 2026: every later test
             # failed "can't get home (on Pin)"): unlock with the run's --pin.
-            self.r.keys(" ".join(pin))
+            self.send(" ".join(pin))
             u = self.press("OK")
         if u.bar.get("lock"):
-            self.r.press("HASH", long=True)
+            self.send("HASH:long")
         for _ in range(2):
-            u = self.press("BACK", long=True)
+            u = self.keys("HOME")
             if u.id in HOMES and not u.qmenu:
                 return u
         for _ in range(4):

@@ -26,6 +26,9 @@ fn side_combo(t: &mut T, ms: u32) {
 /// mode screens are refused, satellite mode too (ferrite#133: it kept both chips awake).
 #[test]
 fn on_and_off_restore_everything() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode
+    }
     let mut t = T::new();
     t.app.set.lpm = 0; // the default is Auto (PWR-24.1); these start from Off
     t.app.set.bt = true;
@@ -83,6 +86,9 @@ fn on_and_off_restore_everything() {
 /// nothing at all; the hold's progress is there for a fill bar.
 #[test]
 fn side_keys_leave_only() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode
+    }
     let mut t = T::new();
     t.app.set.lpm = 0; // the default is Auto (PWR-24.1); these start from Off
     t.app.set.backlight = 0; // never dark: every key acts
@@ -113,6 +119,9 @@ fn side_keys_leave_only() {
 /// waits for the battery 10 points above its level; no reading yet does nothing.
 #[test]
 fn auto_follows_the_battery() {
+    if ferrite_core::model::FIXED_SUPPLY {
+        return; // the RM-08's Auto reads the supply's volts: auto_follows_the_supply
+    }
     let mut t = T::new();
     t.app.set.lpm = 0; // the default is Auto (PWR-24.1); these start from Off
     t.app.set.backlight = 0;
@@ -161,28 +170,35 @@ fn auto_follows_the_battery() {
 /// dont auto exit it").
 #[test]
 fn on_by_hand_never_leaves_by_itself() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode
+    }
     let mut t = T::new();
     t.app.set.lpm = 0;
-    t.app.battery(30);
+    level(&mut t, if ferrite_core::model::FIXED_SUPPLY { 125 } else { 30 });
     t.wait(200);
     t.app.set_lpm_mode(1);
     assert!(t.app.low_power());
-    t.app.battery(100);
+    level(&mut t, if ferrite_core::model::FIXED_SUPPLY { 138 } else { 100 });
     t.wait(200);
-    assert!(t.app.low_power(), "On by hand: no exit at 80 % or 100 %");
+    assert!(t.app.low_power(), "On by hand: no exit at 80 % or 100 % (13.8 V)");
     assert_eq!(crate::settings::Settings::DEFAULT.lpm, 2, "Auto by default");
-    assert_eq!(crate::settings::Settings::DEFAULT.lpm_below, 20, "at 20 %");
+    let below = if ferrite_core::model::FIXED_SUPPLY { 120 } else { 20 };
+    assert_eq!(crate::settings::Settings::DEFAULT.lpm_below, below, "at 20 % (12.0 V)");
 }
 
 #[test]
 fn auto_is_chosen_without_passing_on() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode
+    }
     let mut t = T::new();
     t.app.set.lpm = 0; // the default is Auto (PWR-24.1); these start from Off
-    t.app.battery(32);
+    level(&mut t, if ferrite_core::model::FIXED_SUPPLY { 124 } else { 32 });
     t.wait(200);
     assert!(crate::screens::groups::change(&mut t.app, &[7, 7, 2], 1));
     assert_eq!(t.app.set.lpm, 2, "Off, then Auto");
-    assert!(!t.app.low_power(), "32 % is above 20 %");
+    assert!(!t.app.low_power(), "32 % is above 20 % (12.4 V above 12.0)");
     assert!(crate::screens::groups::change(&mut t.app, &[7, 7, 2], 1));
     assert_eq!(t.app.set.lpm, 1, "then On");
     assert!(t.app.low_power());
@@ -197,12 +213,14 @@ fn auto_is_chosen_without_passing_on() {
 /// PWR-24.1: an older record (zeros where the two bytes now are) loads as Off and 20 %.
 #[test]
 fn older_record_reads_off_and_twenty() {
+    // the RM-08: 12.0 V (`older_record_reads_twelve_volts`)
+    let below = if ferrite_core::model::FIXED_SUPPLY { 120 } else { 20 };
     let mut s = Settings { lpm: 0, lpm_below: 0, ..Settings::DEFAULT };
     s.sanitize();
-    assert_eq!((s.lpm, s.lpm_below), (0, 20));
+    assert_eq!((s.lpm, s.lpm_below), (0, below));
     let mut s = Settings { lpm: 7, lpm_below: 35, ..Settings::DEFAULT };
     s.sanitize();
-    assert_eq!((s.lpm, s.lpm_below), (0, 20));
+    assert_eq!((s.lpm, s.lpm_below), (0, below));
 }
 
 /// PWR-24.8: the active slot's last reception (when it closed, how long, the peak), kept for Low Power Mode's home;
@@ -230,4 +248,87 @@ fn last_heard_is_kept() {
     t.live.slots[other].squelch_open = false;
     t.wait(100);
     assert_eq!(t.app.last_rx.0 as usize, a, "another slot's reception doesn't replace it");
+}
+
+/// Auto's input as this radio has it: the battery % (the RT-950), or the supply in tenths of a volt (the RM-08).
+fn level(t: &mut T, x: u8) {
+    if ferrite_core::model::FIXED_SUPPLY {
+        t.app.supply(x as u16 * 100);
+    } else {
+        t.app.battery(x);
+    }
+}
+
+/// PWR-24.3 on a fixed supply (the RM-08): Auto enters below 0 7 7 3's volts (12.0 V by default, once per crossing),
+/// leaves by itself at 13.0 V (a charger, a running engine); left by the keys it waits for the supply 0.4 V above its
+/// level; 13.8 V never enters.
+#[test]
+fn auto_follows_the_supply() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode
+    }
+    if !ferrite_core::model::FIXED_SUPPLY {
+        return; // the RT-950's Auto reads the battery %: auto_follows_the_battery
+    }
+    use crate::lpm::{AUTO_OFF_DV, AUTO_REARM_DV};
+    assert_eq!((AUTO_OFF_DV, AUTO_REARM_DV), (130, 4));
+    let mut t = T::new();
+    t.app.set.lpm = 0;
+    t.app.set.backlight = 0;
+    t.app.set_lpm_mode(2);
+    t.wait(200);
+    assert!(!t.app.low_power(), "no reading yet");
+    t.app.supply(13_800);
+    t.wait(200);
+    assert!(!t.app.low_power(), "13.8 V: a supply, never in");
+    t.app.supply(12_040);
+    t.wait(200);
+    assert!(!t.app.low_power(), "12.0 V is not below 12.0");
+    t.app.supply(11_940);
+    t.wait(200);
+    assert!(t.app.low_power(), "11.9 V: below 12.0 V");
+    side_combo(&mut t, 1200);
+    assert!(!t.app.low_power());
+    assert_eq!(t.app.set.lpm, 2, "Auto stays Auto");
+    t.app.supply(12_300);
+    t.wait(200);
+    t.app.supply(11_800);
+    t.wait(200);
+    assert!(!t.app.low_power(), "12.3 V isn't 0.4 V above 12.0");
+    t.app.supply(12_400);
+    t.wait(200);
+    t.app.supply(11_800);
+    t.wait(200);
+    assert!(t.app.low_power(), "back to 12.4 V and down again: a new crossing");
+    t.app.supply(12_900);
+    t.wait(200);
+    assert!(t.app.low_power(), "12.9 V: still in (a resting battery)");
+    t.app.supply(13_000);
+    t.wait(200);
+    assert!(!t.app.low_power(), "the charger or the engine: out at 13.0 V");
+    // 0 7 7 3's level, and its values on the menu.
+    t.app.set.lpm_below = 124;
+    t.app.supply(12_300);
+    t.wait(200);
+    assert!(t.app.low_power());
+    assert_eq!(crate::settings::LPM_BELOW_DV.map(|v| v as u32 * 100), [11_000, 11_200, 11_400, 11_600, 11_800, 12_000, 12_200, 12_400]);
+}
+
+/// The RM-08's 0 7 7 3: a record with the RT-950's % (or zero, or anything off the 0.2 V steps) reads 12.0 V; a
+/// stored voltage stays.
+#[test]
+fn older_record_reads_twelve_volts() {
+    if !ferrite_core::model::FIXED_SUPPLY {
+        return;
+    }
+    for v in [0, 20, 40, 109, 111, 125, 255] {
+        let mut s = Settings { lpm_below: v, ..Settings::DEFAULT };
+        s.sanitize();
+        assert_eq!(s.lpm_below, 120, "{v}");
+    }
+    for v in crate::settings::LPM_BELOW_DV {
+        let mut s = Settings { lpm_below: v, ..Settings::DEFAULT };
+        s.sanitize();
+        assert_eq!(s.lpm_below, v);
+    }
 }

@@ -35,7 +35,8 @@ the radio's side is ferrite-core's link.rs and ferrite-app's link.rs).
     python3 tools/ferrite_link.py PORT audio SECONDS FILE.wav --raw [12000|16000]   # bench builds: the decoders' samples, 12-bit PCM (LINK-13.9)
     python3 tools/ferrite_link.py --pin 1234 PORT ...             # Bluetooth while a PIN lock is on (LINK-30)
 
-PORT is a serial device (the programming cable, 115200 8N1), tcp:HOST:PORT for the simulator
+PORT is a serial device (the programming cable, 115200 8N1), usb: for an RM-08 on Ferrite (its USB HID link,
+tools/rm08.py; usb:PATH picks one of several), tcp:HOST:PORT for the simulator
 (`cargo run -p ferrite-sim -- --term-headless 120 --term-tcp 7300`, then `tcp:127.0.0.1:7300`), or ble:NAME_OR_ADDRESS
 for the radio's Bluetooth (0 9 2 1 on; the BT513 advertises as "walkie-talkie"; on macOS the address is the
 CoreBluetooth UUID): `ble:walkie-talkie`. Needs bleak (`pip install bleak`). The link runs on service FFE0,
@@ -96,7 +97,7 @@ LOG_SOURCES = ["APRS", "Pager", "SAME", "DSC", "AIS", "DTMF", "Selcall", "GPS"] 
 SUBSCRIBE, EVENT, HEARD, MSGS, MSG_SEND, MSG_STOP = 0x50, 0x51, 0x52, 0x53, 0x54, 0x55  # LINK-43 - LINK-49
 MSG_DELETE = 0x59  # LINK-52
 MSG_READ = 0x5A  # LINK-52.1
-FIXED_POS = 0x3A  # LINK-76 (offset from 0x38 in Hiram to preserve CW_SEND = 0x38)
+FIXED_POS = 0x3B  # LINK-76 (offset from 0x38 in Hiram to preserve CW_SEND = 0x38 and SPEAKER = 0x3A)
 ACARS = 0x39  # LINK-77
 AUDIO, AUDIO_DATA = 0x56, 0x57  # LINK-13.4: receive audio (the cable only)
 AUDIO_RAW = 0x58  # LINK-13.9: the bench's raw stream
@@ -110,6 +111,7 @@ STATE, TUNE = 0x34, 0x35  # LINK-67, LINK-68 (decision 373): the radio state rec
 BEACON = 0x36  # LINK-69: a beacon now, as the radio's own
 PHONE_POS = 0x37  # LINK-72: the phone's position (GPS-3.1: used locally, never beaconed)
 CW_SEND = 0x38  # Hiram CW keyer text send / abort / memory get-set (`0x01` prefix)
+SPEAKER = 0x3A  # LINK-82 (the RM-08): b"" reads, b"\x01" speaker off, b"\x00" on; answer 1 off / 0 on; STATE flag 128
 QUICK, WAYPOINT, DTMF = 8, 9, 10  # LINK-54 - LINK-56: flags + text; name(16) <ii lat, lon, source; len + symbols + name
 WP_ADD = 0xFFFF  # LINK-55: WRITE_MANY's index for a new waypoint
 PRESET_SKIPS = 11  # LINK-58: a range preset's skipped frequencies, <I each (10 Hz), 0-48; b"" clears
@@ -132,6 +134,9 @@ ACTIONS = {"short": KEY_SHORT, "long": KEY_LONG, "down": KEY_DOWN, "up": KEY_UP}
 STATUS = ["ok", "bad frame", "unknown type", "bad argument", "refused", "not authorised (send AUTH: --pin)",
           "pending (asking on the radio)", "busy", "not found", "invalid", "cancelled"]
 MODES = ["FM", "NFM", "AM"]
+# HELLO's last byte after the lists generation: the radio's model (ferrite_core::model::MODEL.id). The RT-950 Pro sends
+# none, so its absence means 1.
+MODELS = {1: "RT-950 Pro", 2: "RM-08"}
 
 
 def crc16(data):
@@ -303,7 +308,7 @@ def load_radios(path=None):
 
 def is_port(spec):
     """An explicit port: ble:..., tcp:..., a device path or a Windows COM port (names are plain words)."""
-    return (spec.startswith(("ble:", "tcp:")) or "/" in spec or "\\" in spec
+    return (spec.startswith(("ble:", "tcp:", "usb:")) or "/" in spec or "\\" in spec
             or (spec.upper().startswith("COM") and spec[3:].isdigit()))
 
 
@@ -372,6 +377,9 @@ def Port(spec):  # noqa: N802 (a class once; callers construct it)
     spec = resolve_port(spec)  # a radio's name, or nothing: FERRITE_PORT, the default, the only cable
     if spec.startswith("ble:"):
         return BlePort(spec[4:])
+    if spec.startswith("usb:"):  # the RM-08's USB (tools/rm08.py): usb: or usb:HIDAPI_PATH
+        import rm08
+        return rm08.usb_port(spec[4:] or None)
     return StreamPort(spec)
 
 
@@ -1519,6 +1527,21 @@ BENCH_BIT = 0x80  # LINK-35: bit 7 of the build byte marks a bench build (decisi
 UNOFFICIAL_BIT = 0x40  # SELF-5.1: bit 6 marks a build that isn't an official release (decision 466)
 
 
+def hello_model(rest):
+    """The radio's model id from HELLO's answer after the version text (build, caps, two layouts, the lists
+    generation, then the model on every radio but the RT-950 Pro): 1 when the byte isn't there."""
+    return rest[8] if len(rest) > 8 else 1
+
+
+def hello_flavour(rest):
+    """LINK-35.3: the build's flavour from HELLO's answer after the version text: the length-prefixed slug after the
+    model byte ("xl", Ferrite XL), "" for a radio's standard build (nothing there)."""
+    if len(rest) <= 9:
+        return ""
+    n = rest[9]
+    return bytes(rest[10:10 + n]).decode("ascii", "replace")
+
+
 def build_name(rest):
     """LINK-35: the build byte after HELLO's version or INFO's callsign (absent before Oct 13, 2026): its flavour,
     bits 7 (a bench build) and 6 (unofficial, SELF-5.1) masked off; build_bench() says whether it is set. "tx+dry" (3): a full-power tx build with
@@ -1642,7 +1665,9 @@ def run(link, a):
         ver, rest = text(hello[3:])
         print(f"protocol {hello[0]}, max payload {hello[1]}, may write {bool(hello[2])}, firmware {ver}, "
               f"build {build_name(rest)}{' (bench)' if build_bench(rest) else ''}"
-              f"{'' if build_official(rest) else ', unofficial'}")
+              f"{'' if build_official(rest) else ', unofficial'}"
+              f", radio {MODELS.get(hello_model(rest), hello_model(rest))}"
+              f"{', flavour ' + hello_flavour(rest) if hello_flavour(rest) else ''}")
     elif a.cmd == "info":
         i = read_info(link)
         print(f"firmware {i['version']} ({i['build']}{', bench' if i['bench'] else ''}); {i['channels']} channels, "
@@ -1768,16 +1793,16 @@ def run(link, a):
         listening, hz, n, ver = head(link.ok(ACARS))
         print(f"{'listening' if listening else 'not listening'} on {hz / 1e6:.3f} MHz, {n} messages (version {ver})")
         for i in range(n):
-            text, fields = b"", None
+            body, fields = b"", None
             while True:
-                r = link.ok(ACARS, struct.pack("<BH", i, len(text)))[10:]
+                r = link.ok(ACARS, struct.pack("<BH", i, len(body)))[10:]
                 ago, fl = struct.unpack_from("<IB", r)
                 label, freq = r[5:7], struct.unpack_from("<I", r, 13)[0]
                 reg, flight, msgno = (r[17:24], r[24:30], r[30:34])
                 total = struct.unpack_from("<H", r, 34)[0]
                 fields = fields or (ago, fl, label, freq, reg, flight, msgno)
-                text += r[36:]
-                if len(text) >= total or len(r) == 36:
+                body += r[36:]
+                if len(body) >= total or len(r) == 36:
                     break
             ago, fl, label, freq, reg, flight, msgno = fields
             way = "up" if fl & 2 else "down"
@@ -1785,8 +1810,8 @@ def run(link, a):
             name = lambda b: b.decode("ascii", "replace").strip(". \x00")
             print(f"{i:2} {ago:5}s ago {freq * 10 / 1e6:.3f} {way:4} {label.decode('ascii', 'replace')} "
                   f"{name(reg):8} {name(flight):7} {name(msgno):4}{marks}")
-            if text:
-                print("     " + text.decode("ascii", "replace").replace("\r\n", "\n     ").replace("\n", "\n     "))
+            if body:
+                print("     " + body.decode("ascii", "replace").replace("\r\n", "\n     ").replace("\n", "\n     "))
     elif a.cmd == "subscribe":
         what = (a.args[0] if a.args else "heard,msgs,ui").split(",")
         return subscribe(link, what, a.seconds if a.seconds != 5.0 else 3600, a.screen)

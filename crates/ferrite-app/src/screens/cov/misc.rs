@@ -113,7 +113,7 @@ fn advanced_recent_and_states() {
     t.tap(Key::Up); // onto the recent row
     t.tap(Key::Right);
     t.tap(Key::Left);
-    t.shows("Changed lately. OK opens ");
+    t.shows_start(by_radio!("Changed lately. OK opens ", rm08 = "Changed lately. Push or MENU opens "));
     t.tap(Key::Menu);
     assert!(matches!(t.screen(), Screen::Value(_)), "{}", t.name());
     t.tap(Key::Exit);
@@ -121,9 +121,26 @@ fn advanced_recent_and_states() {
     t.app.log_unread = 2;
     t.dev.gps = ferrite_core::msg::GpsState::Searching;
     t.draw();
+    if crate::screens::advanced::layout_advanced::VALUE_IN_HELP {
+        // the RM-08's menus and Ferrite XL's: a value the row has no room for shows with the help, the selected row's
+        t.app.screen = Screen::Advanced(crate::screens::advanced::Advanced { row: 0, from_quick: false });
+        t.draw();
+    }
     t.shows("Scanning"); // decision 372: the watch beside it no longer fit
+    if ferrite_ui::fonts::LARGE {
+        // (the RM-08's four rows under Recent: APRS, the fifth, in sight from it)
+        t.app.screen = Screen::Advanced(crate::screens::advanced::Advanced { row: 4, from_quick: false });
+        t.draw();
+    }
     t.shows("2 new");
-    t.shows("Searching");
+    if ferrite_ui::panel::W < ferrite_ui::panel::H {
+        if crate::screens::advanced::layout_advanced::VALUE_IN_HELP {
+            // (Ferrite XL: GPS's value beside its help, selected)
+            t.app.screen = Screen::Advanced(crate::screens::advanced::Advanced { row: 5, from_quick: false });
+            t.draw();
+        }
+        t.shows("Searching"); // (the RM-08's menus: five rows at a time, GPS the sixth)
+    }
 }
 
 /// TX-12.6 (ferrite#549): keyed on the speaker mic, the Transmit screen is drawn once and then left still (its

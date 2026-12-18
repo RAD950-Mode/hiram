@@ -80,7 +80,20 @@ fn sixteen_character_names_show_in_full() {
     r.home();
     r.press(Key::VfoMem).wait(300); // slot A to channel mode
     r.run("type 50; press OK; wait 500ms");
-    r.expect_text("Westside Repeat1");
+    if ferrite_ui::panel::W > ferrite_ui::panel::H {
+        // the RM-08: a name wider than the big name's room scrolls at its size, a character at a time, and comes
+        // back to its start; each part is on the screen in turn (the user, Dec 10, 2026)
+        let (mut start, mut end, mut back) = (false, false, false);
+        for _ in 0..40 {
+            start |= r.has("Westside");
+            end |= r.has("Repeat1");
+            back |= end && r.has("Westside");
+            r.wait(250);
+        }
+        assert!(start && end && back, "start {start} end {end} back to the start {back}");
+    } else {
+        r.expect_text("Westside Repeat1");
+    }
     r.run("menu 0 2 1; press OK; wait 300ms"); // the first zone, where channel 50 now is
     for _ in 0..40 {
         if r.has("Westside Repeat1") {

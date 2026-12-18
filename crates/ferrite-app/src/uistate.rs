@@ -12,7 +12,8 @@
 //!   broadcast FM plays.
 //! - `bar lock=0 scan=0 watch=0 inbox=0 alert=0 gps=fix bt_on=1 bt=0 battery=80 low=0 cutoff=0 dry=0 lpm=0 vox=0 clock=14:32 utc=0 call=""`: the status bar
 //!   (`call` the callsign drawn in the clock's place with no time, SBAR-2); while locked `lockmode=keypad`,
-//!   `allbutptt` or `all` follows `lock=1` (KEY-14).
+//!   `allbutptt` or `all` follows `lock=1` (KEY-14). On a fixed supply (the RM-08) `supply=13800 tier=0` (the volts
+//!   shown, mV, and their colour: 0 normal, 1 amber, 2 red) in place of `battery`, `low` and `cutoff`.
 //! - `toast "head" "body"` or `popup "head" "body"` while one shows; `qmenu "PTT A" "Reverse" "off"` per row of the
 //!   quick menu while it is up.
 //! - The screen's own lines: home's `card` per slot (a broadcast card followed by its `bcast` report: the RDS
@@ -24,7 +25,8 @@
 //!   with its `check`s, setup's `setup`, compose's `compose`, the GPS position page's `gps`, `pos` and `near`
 //!   (their option pages, grids and tiles as rows); and so on. A screen without its own lines yet shows only
 //!   the rest.
-//! - `hints "KEY" "label" ...`: the hint bar's pairs (under a toast, what it will show again).
+//! - `hints "KEY" "label" ...`: the hint bar's pairs (under a toast, what it will show again); each key as the screen
+//!   prints it (`ferrite_ui::widgets::shown_key`: the RM-08's `Push`, `EXIT`, ...).
 //!
 //! [`status_line`] is the compact one-line status (`UI` what=2, `ui status`).
 //!
@@ -43,6 +45,7 @@ use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
 /// Line `i` of the description into `out`; false past the last.
+#[cfg(not(feature = "pixel-mirror"))]
 pub fn line<S: ChannelStore>(app: &App, st: &S, dev: &Device, live: &LiveAll, i: u16, out: &mut Line) -> bool {
     out.clear();
     let mut d = Desc { want: i, n: 0, out, got: false, bare: false };
@@ -53,6 +56,7 @@ pub fn line<S: ChannelStore>(app: &App, st: &S, dev: &Device, live: &LiveAll, i:
 /// LINK-19.5: line `i` of the readback with the screen as drawn when `texts`: the description without the screen's
 /// own lines (its rows, values, help: the drawing says them), then `t` lines (see [`Listener`]); as [`line`] without
 /// `texts`, and for home's default layout, which keeps its structured cards (its meters and card shapes aren't text).
+#[cfg(not(feature = "pixel-mirror"))]
 pub fn line_all<S: ChannelStore>(app: &mut App, st: &S, dev: &Device, live: &LiveAll, texts: bool, i: u16, out: &mut Line) -> bool {
     // Home's default layout keeps its structured cards; its other two (HOME-3) and Low Power Mode's are sent as drawn
     if !texts || matches!(app.screen, Screen::Home) && app.home_layout() == 0 && !app.lpm_home() {
@@ -69,6 +73,20 @@ pub fn line_all<S: ChannelStore>(app: &mut App, st: &S, dev: &Device, live: &Liv
     let mut l = Listener { d: &mut d, k: 0, row: None, open: false, on: false, style: (0, 0, 0), win: (0, 0, 0, 0), bg: ferrite_ui::theme::map_bg(ferrite_ui::gfx::BG) };
     app.render_texts(&mut l, live, dev, st);
     d.got
+}
+
+/// The pixel mirror's build (`pixel-mirror`, the RM-08: its USB carries the screen's pixels, LINK-18): no description
+/// of the screen; the readback's screen lines are refused by their callers.
+#[cfg(feature = "pixel-mirror")]
+pub fn line<S: ChannelStore>(_app: &App, _st: &S, _dev: &Device, _live: &LiveAll, _i: u16, out: &mut Line) -> bool {
+    out.clear();
+    false
+}
+
+#[cfg(feature = "pixel-mirror")]
+pub fn line_all<S: ChannelStore>(_app: &mut App, _st: &S, _dev: &Device, _live: &LiveAll, _texts: bool, _i: u16, out: &mut Line) -> bool {
+    out.clear();
+    false
 }
 
 /// LINK-19.5: a `t` line holds one row of the screen: items whose top is inside its first full-height item's line
@@ -241,7 +259,8 @@ fn hex4(l: &mut Line, c: u16) {
 #[inline(never)]
 fn font_id(f: &'static ferrite_ui::font4::Font4) -> u8 {
     use ferrite_ui::assets::*;
-    let all: [&ferrite_ui::font4::Font4; 10] = [&UI_12, &UI_12B, &UI_15B, &NAME_22, &NAME_26, &DIG_17, &DIG_26, &DIG_28, &DIG_46, &WORD_40];
+    use ferrite_ui::fonts::*;
+    let all: [&ferrite_ui::font4::Font4; 10] = [&BODY, &BODY_B, &TITLE, &NAME_22, &NAME_26, &DIG_17, &DIG_26, &DIG_28, &DIG_46, &WORD_40];
     all.iter().position(|a| core::ptr::eq(*a, f)).map_or(15, |i| i as u8)
 }
 
@@ -509,8 +528,14 @@ fn describe<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         kw(l, " gps=", GPS_WORDS, b.gps as usize);
         // SBAR-8: bt_on (a grey icon), and bt connected (blue); dry TX-48, SBAR-22; lpm PWR-24, SBAR-24; vox SBAR-25;
         // spk SBAR-26
-        let v = [b.bt_on as u32, b.bt as u32, cx.dev.battery_pct as u32, b.battery_low as u32, b.battery_cutoff as u32, b.dry as u32, b.lpm as u32, b.vox as u32, b.spk as u32];
-        kns(l, "bt_on bt battery low cutoff dry lpm vox spk", &v);
+        if const { ferrite_core::model::FIXED_SUPPLY } {
+            // a fixed supply (the RM-08): the volts shown, in mV, and their colour (0 normal, 1 amber, 2 red)
+            let v = [b.bt_on as u32, b.bt as u32, b.battery as u32 * 100, b.battery_tier as u32, b.dry as u32, b.lpm as u32, b.vox as u32, b.spk as u32];
+            kns(l, "bt_on bt supply tier dry lpm vox spk", &v);
+        } else {
+            let v = [b.bt_on as u32, b.bt as u32, cx.dev.battery_pct as u32, b.battery_low as u32, b.battery_cutoff as u32, b.dry as u32, b.lpm as u32, b.vox as u32, b.spk as u32];
+            kns(l, "bt_on bt battery low cutoff dry lpm vox spk", &v);
+        }
         if b.sat != 0 {
             // SAT-20: the pass alarm's mark: minutes to the rise, or up
             let m = b.sat & ferrite_ui::widgets::SAT_UP;
@@ -571,6 +596,8 @@ fn describe<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
     if let Some(l) = d.ln() {
         l.push(b"hints");
         for (k, v) in sc.hints(app).as_slice() {
+            // the key as the screen prints it (the RM-08 prints some of the RT-950's names its own way)
+            let k = if const { ferrite_core::model::MODEL.id == 2 } { ferrite_ui::widgets::shown_key(k) } else { k };
             sq(l, k.as_bytes());
             sq(l, v.as_bytes());
         }
@@ -641,6 +668,9 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 return;
             }
             for (i, item) in QUICK.into_iter().enumerate() {
+                if crate::NO_BSAVE && item == crate::slot::Item::BatterySave {
+                    continue; // the RM-08 has no such row
+                }
                 let v = quick::row_value(app, item);
                 row(d, ((i + 1) % 10) as u8, item.name().as_bytes(), v.as_bytes(), i as u8 == qk.row, !app.is_default(item), app.greyed(item).is_some());
             }
@@ -1786,7 +1816,7 @@ fn xb_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, c: screens::xb::Crossband, d
         }
         return;
     }
-    let (sides, grid, checks) = xb::start_shown(app, cx.dev.battery_pct);
+    let (sides, grid, checks) = xb::start_shown(app, if const { ferrite_core::model::FIXED_SUPPLY } { ferrite_core::model::decivolts(cx.dev.battery_mv) } else { cx.dev.battery_pct });
     if let Some(l) = d.ln() {
         l.push(b"xb running=0");
         kn(l, "cell", c.cell as u32);
@@ -2060,11 +2090,11 @@ fn card<S: ChannelStore>(app: &App, cx: &Cx<S>, s: u8, d: &mut Desc) {
         kq(l, "power", crate::screens::transmit::power_name(app, s).as_bytes());
     }
     // HOME-19: the channel's distance and direction as drawn ("NE 2.3km"): under a name on the watch and single
-    // layouts, on the value line where it fits on the activity layout
+    // layouts, on the value line where it fits on the activity layout (a landscape screen's rows: under a name)
     let pl = screens::home::place_now(app, s, cx.live, cx.store);
     let fits = match app.home_layout() {
-        2 => screens::layouts::place_fits(pl.as_bytes(), t.as_bytes(), crate::screens::transmit::power_name(app, s).as_bytes()),
-        0 | 1 => !name.is_empty(),
+        2 if const { ferrite_ui::panel::W <= ferrite_ui::panel::H } => screens::layouts::place_fits(pl.as_bytes(), t.as_bytes(), crate::screens::transmit::power_name(app, s).as_bytes()),
+        0..=2 => !name.is_empty(),
         _ => false,
     };
     if !pl.is_empty() && fits {
@@ -2185,7 +2215,8 @@ pub fn key_name(code: u8) -> &'static str {
         Some(Key::Hash) => "HASH",
         Some(Key::Side(1)) => "SIDE1",
         Some(Key::Side(_)) => "SIDE2",
-        Some(Key::Ptt(_)) | None => "",
+        // PTT, the RM-08's front panel and APRS keys: no stock RT-950 code (the RM-08's codes come with its board)
+        Some(Key::Ptt(_) | Key::FrontMenu | Key::FrontExit | Key::Push | Key::Band | Key::Dash | Key::Aprs) | None => "",
     }
 }
 

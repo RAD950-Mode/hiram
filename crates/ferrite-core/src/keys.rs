@@ -41,6 +41,16 @@ pub enum Key {
     /// The side keys: 1 = SIDE1 (PF1, PE5: monitor, squelch, clarifier), 2 = SIDE2 (PF2, PA12: scan, big steps,
     /// held alone the frequency counter).
     Side(u8),
+    /// The RM-08's front panel keys, whose holds are printed on the radio: MENU (hold V/M), EXIT (hold A/B), the
+    /// channel knob's push (hold: this screen's options), BAND (hold: radio mode) and "—" (hold: GPS).
+    /// `ferrite_app::keys::logical` turns each press into the key with that job; the RT-950 never sends them.
+    FrontMenu,
+    FrontExit,
+    Push,
+    Band,
+    Dash,
+    /// The RM-08 mic's APRS key (hold: beacon now).
+    Aprs,
 }
 
 /// `Key::Ptt` for PTT A (PE3): keys the active slot, as nicFW's PTT does (KEY-7).
@@ -90,12 +100,54 @@ pub const MAP: [Option<Key>; CODES] = {
 };
 
 pub fn key(code: u8) -> Option<Key> {
+    // The RM-08's own codes past the RT-950's (`RM08_CODES`); a check of a constant, so the RT-950 has only its MAP.
+    if crate::model::MODEL.id == 2 && code as usize >= CODES {
+        return rm08_key(code);
+    }
     MAP.get(code as usize).copied().flatten()
+}
+
+/// The RM-08's keys the RT-950 hasn't got: its front panel and the mic's APRS key, at codes past the RT-950's
+/// [`CODES`]. Its other keys (PTT A and B, and the mic's MENU, EXIT, arrows, A/B, V/M, P1, P2, digits, * and #) are
+/// the RT-950's own codes for the same key ([`code`]), so the link's key names and the key test mean the same on both.
+/// The five front keys sit at 27-31 so the input task's debounce (32 bits) carries them with PTT A and B (24, 25);
+/// APRS comes from the mic only (no debounce).
+pub const RM08_CODES: [(u8, Key); 6] =
+    [(27, Key::Dash), (28, Key::Band), (29, Key::Push), (30, Key::FrontMenu), (31, Key::FrontExit), (32, Key::Aprs)];
+
+/// An RM-08 code past [`CODES`] ([`RM08_CODES`]). `#[inline]`, as [`code`]: built only where used, so the RT-950's
+/// image (which never uses them) is the same as without them.
+#[inline]
+pub fn rm08_key(code: u8) -> Option<Key> {
+    RM08_CODES.iter().find(|(c, _)| *c == code).map(|&(_, k)| k)
+}
+
+/// The code a key arrives as on this radio (the RM-08's input task sends its mic's keys by it), or None.
+#[inline]
+pub fn code(k: Key) -> Option<u8> {
+    (0..=RM08_CODES[RM08_CODES.len() - 1].0).find(|&c| key(c) == Some(k))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The RM-08's codes: its own keys past the RT-950's, unique, under 32 but APRS (the debounce's 32 bits carry the
+    /// front keys), and nothing on the RT-950.
+    #[test]
+    fn rm08_codes() {
+        for (i, (c, k)) in RM08_CODES.iter().enumerate() {
+            assert!(*c as usize >= CODES, "{c} is an RT-950 code");
+            assert_eq!(rm08_key(*c), Some(*k));
+            assert!(RM08_CODES[i + 1..].iter().all(|(d, l)| d != c && l != k), "{c} {k:?} twice");
+            assert!(*c < 32 || *k == Key::Aprs, "{k:?} past the debounce's bits");
+            assert_eq!(key(*c), if crate::model::MODEL.id == 2 { Some(*k) } else { None });
+        }
+        assert_eq!(key(23), None, "the RM-08 input task's knob switch: no key on either radio");
+        assert_eq!(code(Key::Menu), Some(6));
+        assert_eq!(code(Key::Ptt(PTT_B)), Some(CODE_PTT_B));
+        assert_eq!(code(Key::Dash), if crate::model::MODEL.id == 2 { Some(27) } else { None });
+    }
 
     #[test]
     fn every_code_once() {

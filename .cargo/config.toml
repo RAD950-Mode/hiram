@@ -24,6 +24,10 @@ fw-reader = ["build", "--release", "-p", "ferrite-reader", "--target", "thumbv7e
 fw-restorer = ["build", "--release", "-p", "ferrite-restorer", "--target", "thumbv7em-none-eabihf", "-Zbuild-std=core", "-Zbuild-std-features=optimize_for_size"]
 fw-restorer-clippy = ["clippy", "--release", "-p", "ferrite-restorer", "--target", "thumbv7em-none-eabihf", "-Zbuild-std=core", "-Zbuild-std-features=optimize_for_size"]
 fw-reader-clippy = ["clippy", "--release", "-p", "ferrite-reader", "--target", "thumbv7em-none-eabihf", "-Zbuild-std=core", "-Zbuild-std-features=optimize_for_size"]
+# rm08-explore, the RM-08's first test image (read only, on-screen pages; explore/README.md):
+# target/thumbv7em-none-eabihf/release/ferrite-explore; `just explore` packs it to target/rm08-explore.binX
+fw-explore = ["build", "--release", "-p", "ferrite-explore", "--features", "fw", "--target", "thumbv7em-none-eabihf", "-Zbuild-std=core", "-Zbuild-std-features=optimize_for_size"]
+fw-explore-clippy = ["clippy", "--release", "-p", "ferrite-explore", "--features", "fw", "--target", "thumbv7em-none-eabihf", "-Zbuild-std=core", "-Zbuild-std-features=optimize_for_size"]
 # Screens rendered on the PC: target/sim/*.png
 sim = ["run", "-p", "ferrite-sim", "--"]
 # The interactive simulator: a window driven by the keyboard and a fake radio

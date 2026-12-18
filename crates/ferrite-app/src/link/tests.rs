@@ -34,6 +34,7 @@ impl Sink for Wire {
 
 impl Pc {
     fn new(trusted: bool) -> Self {
+        crate::link::radio::as_rt950(); // the write and audio paths, on every radio's tests
         let mut app = App::new(crate::tests::set(), crate::tests::alert());
         while app.pop_cmd().is_some() {}
         Pc { app, st: Sample::new(), link: Session::new(trusted), now: 1000, seq: 0, dev: Device::default() }
@@ -264,7 +265,16 @@ fn hello_and_info_give_the_build() {
         let v = 4 + a[3] as usize;
         let cmds = if cfg!(feature = "line-cmds") { ferrite_core::link::caps::LINE_CMDS } else { 0 };
         let g = super::lists_gen(&pc.st).to_le_bytes();
-        assert_eq!(a[v..], [b, ferrite_core::link::caps::AUDIO | cmds, 3, 3, g[0], g[1], g[2], g[3]], "HELLO, tx {tx} on {on} bench {bench}; LINK-35.2's caps (decision 385: no LZ, not asked; AUDIO, the cable; the line commands by build), then the layouts (LINK-62) and the lists hash (LINK-71)");
+        let mut want = std::vec![b, ferrite_core::link::caps::AUDIO | cmds, 3, 3, g[0], g[1], g[2], g[3]];
+        let flavour = ferrite_ui::fonts::FLAVOUR;
+        if ferrite_core::model::MODEL.id != 1 || !flavour.is_empty() {
+            want.push(ferrite_core::model::MODEL.id); // the model after the generation, on every radio but the RT-950 Pro
+        }
+        if !flavour.is_empty() {
+            want.push(flavour.len() as u8); // LINK-35.3: a flavoured build names its flavour after the model byte
+            want.extend_from_slice(flavour.as_bytes());
+        }
+        assert_eq!(a[v..], want[..], "HELLO, tx {tx} on {on} bench {bench}; LINK-35.2's caps (decision 385: no LZ, not asked; AUDIO, the cable; the line commands by build), then the layouts (LINK-62) and the lists hash (LINK-71)");
         let (_, a) = pc.ask(msg::INFO, &[]);
         let v = 1 + a[0] as usize + 8;
         let c = v + 1 + a[v] as usize;
@@ -412,6 +422,9 @@ fn setup_11_a_40_character_email_round_trips_the_link() {
 /// does: On goes in at once, Off comes out; the KISS port stays the radio's (LINK-5, KISS-7).
 #[test]
 fn settings_write_sets_low_power_mode() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode
+    }
     let mut pc = Pc::new(true);
     let rec = pc.read(what::SETTINGS, 0).unwrap();
     let mut s = Settings::DEFAULT;
@@ -424,9 +437,10 @@ fn settings_write_sets_low_power_mode() {
         assert_eq!(pc.write(what::SETTINGS, 0, &out[..n], 100).0, 0);
     };
     let kiss = pc.app.set.kiss_port;
-    (s.lpm, s.lpm_below, s.kiss_port) = (1, 30, 2);
+    let below = if ferrite_core::model::FIXED_SUPPLY { 116 } else { 30 }; // 11.6 V on the RM-08
+    (s.lpm, s.lpm_below, s.kiss_port) = (1, below, 2);
     put(&mut pc, &s);
-    assert_eq!((pc.app.set.lpm, pc.app.set.lpm_below, pc.app.set.kiss_port), (1, 30, kiss));
+    assert_eq!((pc.app.set.lpm, pc.app.set.lpm_below, pc.app.set.kiss_port), (1, below, kiss));
     assert!(pc.app.low_power(), "On: in at once");
     s.lpm = 0;
     put(&mut pc, &s);
@@ -1266,8 +1280,10 @@ fn remote_keys_never_change_dry_tx() {
     pc.app.radio.tx_built = true;
     pc.keys("MENU 0 8 8 5 OK");
     assert_eq!(std::format!("{:?}", pc.app.screen()), "Group(Group { g: 8, sub: 8, row: 4 })", "on Dry TX's row");
-    assert!(!pc.app.dry_tx(), "OK over the link: still off");
-    assert!(pc.lines("bar")[0].contains(" dry=0"));
+    // (a dry-only radio, the RM-08: on from the start, and it stays on)
+    let dry = ferrite_core::model::DRY_ONLY;
+    assert_eq!(pc.app.dry_tx(), dry, "OK over the link: still off");
+    assert!(pc.lines("bar")[0].contains(" dry=0"), "the bar's mark is the switch's");
     pc.app.set_dry_tx(true);
     pc.keys("OK #");
     assert!(pc.app.dry_tx(), "OK and # over the link: still on");
@@ -1304,7 +1320,8 @@ fn remote_keys_drive_the_menus() {
     pc.keys("MENU");
     assert!(matches!(pc.app.screen(), Screen::Quick(_)));
     let rows = pc.lines("row");
-    assert_eq!(rows.len(), 10, "nine settings and 0 More: {rows:?}");
+    // the RM-08: no 9 Battery Save (no receiver sleep on its 13.8 V supply)
+    assert_eq!(rows.len(), if crate::NO_BSAVE { 9 } else { 10 }, "nine settings (eight on the RM-08) and 0 More: {rows:?}");
     assert!(rows[0].starts_with("row 1 \"Squelch\"") && rows[0].contains(" sel"), "{rows:?}");
     pc.keys("0 7");
     let ui = pc.ui();
@@ -1419,7 +1436,7 @@ fn ui_readback_screens() {
     let ui = pc.ui();
     let lines: Vec<_> = ui.lines().collect();
     assert!(lines[0].starts_with("screen Home") && lines[1].starts_with("state frame=") && lines[2].starts_with("bar lock=0"));
-    assert!(lines.last().unwrap().starts_with("hints \"Hold ABC\""), "{ui}");
+    assert!(lines.last().unwrap().starts_with(&crate::tests::shown_hints("hints \"Hold ABC\"")), "{ui}");
     assert!(lines[3].starts_with("card A active=1 head=\"VFO") && lines[3].contains(" freq=146.52000 "), "{ui}");
     assert!(ui.len() > MAX_PAYLOAD, "home is longer than one answer, so it pages");
     let mut term = std::string::String::new();
@@ -1440,7 +1457,7 @@ fn ui_readback_screens() {
     pc.keys("MENU 0 9 7 2");
     let ui = pc.ui();
     assert!(ui.starts_with("screen Confirm") && ui.contains("ask \"Reset the radio?\""), "{ui}");
-    assert!(ui.contains("hints \"OK\" \"Next\" \"BACK\" \"Cancel\""), "{ui}");
+    assert!(ui.contains(&crate::tests::shown_hints("hints \"OK\" \"Next\" \"BACK\" \"Cancel\"")), "{ui}");
     pc.keys("BACK");
     pc.app.go_home();
     // The terminal's commands do the same (here over CMD, LINK-34).
@@ -1493,7 +1510,7 @@ fn xb_command_starts_and_stops_the_repeater() {
     let ui = pc.ui();
     assert!(ui.starts_with("screen Crossband"), "{ui}");
     assert!(ui.contains("xb running=1 state=0 by=cmd:cable side1=A side2=B pass=0 passes=0 listen=0 ab=0 ba=0"), "{ui}");
-    assert!(ui.contains("hints \"Any key\" \"Stop\" \"SIDE1\" \"Listen\""), "{ui}");
+    assert!(ui.contains(&crate::tests::shown_hints("hints \"Any key\" \"Stop\" \"SIDE1\" \"Listen\"")), "{ui}");
     assert!(pc.cmd("xb").unwrap().starts_with("Crossband: running, A 146.52000 <-> B "), "xb tells");
     assert!(pc.cmd("xb start").unwrap_err().1.contains("already running"));
     assert_eq!(pc.cmd("xb stop").unwrap(), "Crossband stopped\n");
@@ -2439,7 +2456,8 @@ fn radio_record_reads_and_writes() {
     assert_eq!((r[0], r[1], r[2]), (pc.app.watch, pc.app.bsave, 3), "the sample's 3D fix");
     assert_ne!(&r[12..14], &[0xFF, 0xFF], "its age");
     assert_eq!(write(&mut pc, &[2, 3]), 0);
-    assert_eq!((pc.app.watch, pc.app.bsave), (2, 3));
+    // the RM-08 has no Battery Save: a level written leaves it off (Watch still written)
+    assert_eq!((pc.app.watch, pc.app.bsave), (2, if crate::NO_BSAVE { 0 } else { 3 }));
     assert_eq!(write(&mut pc, &[0, 0, 9, 4, 9]), 0, "the fix and position are ignored");
     assert_eq!((pc.app.watch, pc.app.bsave, pc.app.aprs_cfg().sound), (0, 0, 4), "the message sound written");
     assert_eq!(read(&mut pc)[3], 4);
@@ -2518,6 +2536,167 @@ fn dec_4_5_long_page_flags_on_the_link() {
         assert!(super::log_record(&mut o, 7, &Event { part, unread, ..base }));
         assert_eq!(p[10], want, "part {part}");
     }
+}
+
+/// The radio's own link facts, as the build is for it (not the rigs' RT-950 stand-in): `HELLO` ends with the model's
+/// id on every radio but the RT-950 Pro (whose answer is as it always was); every radio takes the link's writes
+/// (settings, channels by `WRITE_MANY`, `DELETE`, `BEGIN`, raw data writes LINK-59/60, the SSB patch); the way back to
+/// stock (`STOCK_RESTORE`) only where `model::LINK_STOCK_RESTORE` has it (the RM-08's is its restorer image,
+/// BACKUP-16: refused bare); receive audio only where `model::LINK_AUDIO` offers it (not over the RM-08's USB yet).
+#[test]
+fn the_radios_own_link_facts() {
+    use ferrite_core::link::{caps, data, ssb};
+    let mut pc = Pc::new(true);
+    super::radio::own();
+    let id = ferrite_core::model::MODEL.id;
+    assert_eq!(ferrite_core::model::LINK_STOCK_RESTORE, id == 1, "the RT-950 Pro's Ferrite restores stock itself");
+    let (s, a) = pc.ask(msg::HELLO, &[PROTOCOL]);
+    assert_eq!(s, 0);
+    let v = 4 + a[3] as usize;
+    let plain = v + 1 + 1 + 2 + 4; // build, caps, layouts, the lists generation
+    let flavour = ferrite_ui::fonts::FLAVOUR.as_bytes();
+    if !flavour.is_empty() {
+        // LINK-35.3: a flavoured build (Ferrite XL) sends the model and its flavour, on the RT-950 Pro too
+        assert_eq!(a[plain..], [&[id, flavour.len() as u8][..], flavour].concat()[..], "the model, then the flavour");
+    } else if id == 1 {
+        assert_eq!(a.len(), plain, "the RT-950 Pro's HELLO as it always was");
+    } else {
+        assert_eq!((a.len(), a[plain]), (plain + 1, id), "the model after the generation");
+    }
+    assert_eq!(a[v + 1] & caps::AUDIO != 0, ferrite_core::model::LINK_AUDIO, "AUDIO offered on the cable");
+    let (s, _) = pc.ask(msg::AUDIO, &[1]);
+    assert_eq!(s == Status::Refused as u8, !ferrite_core::model::LINK_AUDIO);
+    pc.ask(msg::AUDIO, &[0]);
+    assert_eq!(pc.ask(msg::READ, &[what::SETTINGS, 0, 0, 0, 0, 32]).0, 0, "reads go on");
+    let wr = [what::SETTINGS, 0, 0, 0, 0, 1, 0, 0];
+    let mut erase = std::vec![data::ERASE];
+    erase.extend_from_slice(&ferrite_core::layout::DICTIONARY.start.to_le_bytes());
+    let rec = chan_rec(700, 43_500_000, b"RO");
+    let mut many = std::vec![what::CHANNEL];
+    many.extend_from_slice(&700u16.to_le_bytes());
+    many.push(rec.len() as u8);
+    many.extend_from_slice(&rec);
+    let writes: [(u8, &[u8]); 7] = [
+        (msg::WRITE, &wr),
+        (msg::WRITE_MANY, &many),
+        (msg::DELETE, &[what::CHANNEL, 0, 0]),
+        (msg::BEGIN, &[1, 0]),
+        (msg::DATA_WRITE, &erase),
+        (msg::DATA_WRITE, &[data::PART, 1, 2]),
+        (msg::SSB_WRITE, &[ssb::FINISH]),
+    ];
+    for (ty, p) in writes {
+        let (s, _) = pc.ask(ty, p);
+        assert_ne!(s, Status::Refused as u8, "type {ty:#04x}: every radio stores (GOAL-14 lifted)");
+        pc.ask(msg::END, &[]);
+    }
+    // not START: the RT-950 Pro answers that one only once its restore runs
+    let (s, rest) = pc.ask(msg::STOCK_RESTORE, &[0xEE]);
+    if ferrite_core::model::LINK_STOCK_RESTORE {
+        assert_ne!(s, Status::Refused as u8, "STOCK_RESTORE on the RT-950 Pro");
+    } else {
+        assert_eq!((s, rest.len()), (Status::Refused as u8, 0), "STOCK_RESTORE: refused, nothing more");
+    }
+    assert_eq!(pc.ask(msg::SSB_WRITE, &[ssb::CHECK]).0, 0, "CHECK reads only: on every radio");
+    // KEY: the RM-08's front panel (27-31) and APRS (32) are keys on the RM-08 alone; the PTT codes never
+    for (c, _) in ferrite_core::keys::RM08_CODES {
+        let want = if id == 2 { Status::Ok } else { Status::BadArg };
+        assert_eq!(pc.ask(msg::KEY, &[c, key::SHORT]).0, want as u8, "KEY {c}");
+        pc.now += 300;
+    }
+    for c in [22u8, 23, 24, 25, 26] {
+        assert_eq!(pc.ask(msg::KEY, &[c, key::SHORT]).0, Status::BadArg as u8, "KEY {c}");
+    }
+}
+
+// ---- The RM-08's remote head: its mic into the transmitter (LINK-13.2), the speaker mute (LINK-82) ----
+
+/// LINK-13.2: the sound card's OUT stream plays into the transmitter only while the cable's session holds a remote
+/// key-up and the Radio task has the transmitter keyed: not before the key-up is made, not after `KEY` off, never for a
+/// person's PTT nor a Bluetooth session's key-up.
+#[cfg(feature = "usb-head")]
+#[test]
+fn head_audio_only_during_a_remote_key_up() {
+    let mut pc = Pc::tx();
+    assert!(!pc.app.head_audio(true), "nothing keyed by the link");
+    assert_eq!(pc.ptt(Ptt::On(key::ACTIVE)).0, 0);
+    assert!(!pc.app.head_audio(false), "asked, the transmitter not yet keyed");
+    assert!(pc.app.head_audio(true), "the cable's remote key-up, keyed");
+    pc.pass(500, &LiveAll::default());
+    assert_eq!(pc.ptt(Ptt::Alive).0, 0);
+    assert!(pc.app.head_audio(true));
+    assert_eq!(pc.ptt(Ptt::Off).0, 0);
+    assert!(!pc.app.head_audio(true), "KEY off: the transmitter still in its hold, the head's audio already off");
+    // a person's PTT, whatever the transmitter does
+    pc.cmds();
+    pc.app.key_down(Key::Ptt(PTT_B), pc.now, &pc.st);
+    assert!(keyed(&pc.cmds()));
+    assert!(!pc.app.head_audio(true), "a person's PTT: the radio's own mic");
+    pc.app.key_up(Key::Ptt(PTT_B), pc.now + 300, &pc.st);
+    // a lost keepalive ends it too
+    pc.cmds();
+    assert_eq!(pc.ptt(Ptt::On(key::ACTIVE)).0, 0);
+    pc.pass(2500, &LiveAll::default());
+    assert!(!pc.app.remote_keyed() && !pc.app.head_audio(true), "no keepalive: off with the key-up");
+    // Bluetooth's session (no PIN set): its key-up never takes the USB sound card's audio
+    let mut bt = Pc::new(false);
+    bt.app.radio.tx_built = true;
+    bt.app.set_region(Some(ferrite_core::txplan::Region::Us), false);
+    while bt.app.pop_cmd().is_some() {}
+    assert_eq!(bt.ptt(Ptt::On(key::ACTIVE)).0, 0);
+    assert!(bt.app.remote_keyed());
+    assert!(!bt.app.head_audio(true), "Bluetooth's key-up: not the sound card's");
+}
+
+/// LINK-82: `SPEAKER` reads and sets the link's speaker mute; `STATE` carries it; Bluetooth is refused; bad
+/// arguments change nothing; nothing else moves (no key-up, the receive audio's mode as it was).
+#[cfg(feature = "usb-head")]
+#[test]
+fn speaker_mute_by_link() {
+    use ferrite_core::link::state as m;
+    let mut pc = Pc::new(true);
+    assert_eq!(pc.ask(msg::SPEAKER, &[]), (0, std::vec![0]), "on at power-on");
+    let listening = pc.link.listening();
+    assert_eq!(pc.ask(msg::SPEAKER, &[1]), (0, std::vec![1]));
+    assert!(pc.app.speaker_off());
+    assert_eq!(pc.ask(msg::SPEAKER, &[]), (0, std::vec![1]));
+    let (_, a) = pc.ask(msg::STATE, &[]);
+    assert_eq!(a[2] & m::SPEAKER_OFF, m::SPEAKER_OFF, "STATE's radio flags say so");
+    assert_eq!(pc.link.listening(), listening, "the receive audio left as it was");
+    assert!(pc.app.pop_cmd().is_none(), "nothing sent to the Radio task: the speaker's pin alone");
+    for bad in [&[2u8][..], &[1, 0], &[0xFF]] {
+        assert_eq!(pc.ask(msg::SPEAKER, bad).0, Status::BadArg as u8, "{bad:?}");
+    }
+    assert!(pc.app.speaker_off(), "a bad argument changes nothing");
+    assert_eq!(pc.ask(msg::SPEAKER, &[0]), (0, std::vec![0]));
+    assert!(!pc.app.speaker_off());
+    let (_, a) = pc.ask(msg::STATE, &[]);
+    assert_eq!(a[2] & m::SPEAKER_OFF, 0);
+    // Bluetooth's session: refused, nothing changed
+    let mut bt = Pc::new(false);
+    assert_eq!(bt.ask(msg::SPEAKER, &[1]).0, Status::Refused as u8);
+    assert!(!bt.app.speaker_off());
+}
+
+/// LINK-82: never saved, and it ends with the cable's session: a `HELLO` (the session starting over) or no frame for
+/// `ACTIVE_MS` (a head unplugged) turns the speaker on again; frames keep it off.
+#[cfg(feature = "usb-head")]
+#[test]
+fn speaker_mute_ends_with_the_session() {
+    let mut pc = Pc::new(true);
+    assert_eq!(pc.ask(msg::SPEAKER, &[1]).0, 0);
+    for _ in 0..4 {
+        pc.pass(4_000, &LiveAll::default());
+        assert_eq!(pc.ask(msg::SPEAKER, &[]), (0, std::vec![1]), "a frame every 4 s keeps it off");
+    }
+    pc.pass(ACTIVE_MS + 100, &LiveAll::default());
+    assert!(!pc.app.speaker_off(), "the session quiet: on again");
+    assert_eq!(pc.ask(msg::SPEAKER, &[1]).0, 0);
+    assert_eq!(pc.ask(msg::HELLO, &[PROTOCOL]).0, 0);
+    assert!(!pc.app.speaker_off(), "a HELLO: on again");
+    let mut fresh = Pc::new(true);
+    assert!(!fresh.app.speaker_off(), "a new App (power-on): on");
+    assert_eq!(fresh.ask(msg::SPEAKER, &[]), (0, std::vec![0]));
 }
 
 /// LINK-76 (decision 549): `FIXED_POS` sets the fixed position (0 6 9) as the menu's editor does, its altitude kept

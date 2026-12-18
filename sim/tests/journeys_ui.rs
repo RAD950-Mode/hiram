@@ -11,7 +11,7 @@ use ferrite_ui::gfx::RED;
 
 /// The text items drawn in the status bar (rows 0-19).
 fn bar(r: &mut Radio) -> Vec<TextItem> {
-    r.sim.screen_texts().into_iter().filter(|t| t.y1 < 20).collect()
+    r.sim.screen_texts().into_iter().filter(|t| t.y1 < ferrite_ui::widgets::SBAR_H).collect()
 }
 
 /// Every screen of the jump list in turn (0 = home), from a fresh radio each time.
@@ -26,13 +26,14 @@ fn each_screen(mut f: impl FnMut(&mut Radio, &str)) {
     }
 }
 
-/// The bar is 20 px tall and holds device-wide state only: no slot's power, tones, shift or mode
+/// The bar is 20 px tall (the RM-08's 23) and holds device-wide state only: no slot's power, tones, shift or mode
 /// (SBAR-1).
 #[test]
 fn bar_is_device_wide() {
     let mut r = Radio::new();
     for t in r.sim.screen_texts() {
-        assert!(t.y1 < 20 || t.y0 >= 20, "{:?} straddles the bar's edge", t.s);
+        let sb = ferrite_ui::widgets::SBAR_H;
+        assert!(t.y1 < sb || t.y0 >= sb, "{:?} straddles the bar's edge", t.s);
     }
     for t in bar(&mut r) {
         for slot_word in ["LOW", "MID", "HIGH", "FM", "NFM", "AM", "T 100.0", "-600k", "+5M"] {
@@ -49,11 +50,19 @@ fn bar_clock() {
     let clock = bar(&mut r).into_iter().find(|t| t.s.contains(':')).expect("a clock");
     assert_eq!(clock.s, "19:06Z", "UTC by default (decision 71)");
     let mid = (clock.x0 + clock.x1) / 2;
-    assert!((mid - 120).abs() <= 3, "centred: {mid}");
+    assert!((mid - ferrite_ui::panel::W / 2).abs() <= 3, "centred: {mid}");
     r.sim.app_mut().settings_mut().tz = 9; // UTC-4
     r.wait(1500);
     assert!(bar(&mut r).iter().any(|t| t.s == "15:06"), "local time, no Z: {:?}", bar(&mut r).iter().map(|t| &t.s).collect::<Vec<_>>());
-    r.run("menu 0 0; expect text \"Clock\"");
+    // (a short screen's Status page shows the Clock row once the selection goes down to it)
+    r.run("menu 0 0");
+    for _ in 0..20 {
+        if r.text().contains("Clock") {
+            break;
+        }
+        r.press(Key::Down);
+    }
+    r.run("expect text \"Clock\"");
     let src = r.text();
     assert!(src.contains("From GPS") || src.contains("Manual"), "the clock's source on Status:\n{src}");
 }
@@ -127,10 +136,18 @@ fn toast_replaces_the_hint_bar() {
     r.press(Key::Menu);
     let items = r.sim.screen_texts();
     let toast = items.iter().find(|t| t.s.contains("Copied")).expect("the toast");
-    assert!(toast.y0 >= 300, "the toast is in the hint bar's rows: {}", toast.y0);
+    // (Ferrite XL: a toast too long for the hint bar's line takes the line above it too)
+    let up = if ferrite_ui::fonts::TOAST_TALL { ferrite_ui::widgets::TOAST_UP } else { 0 };
+    assert!(toast.y0 >= ferrite_ui::widgets::HINT_Y - up, "the toast is in the hint bar's rows: {}", toast.y0);
     assert!(items.iter().any(|t| t.s.contains("443.475") || t.s.contains("146.520")), "frequencies still shown");
     r.wait(3200);
-    r.expect_no_text("Copied").expect_text("Hold ABC"); // the hint bar back
+    if ferrite_ui::panel::W > ferrite_ui::panel::H {
+        // the RM-08's home has no hint bar: C's strip back in its rows
+        r.expect_no_text("Copied");
+        assert!(r.sim.screen_texts().iter().any(|t| t.y0 >= ferrite_ui::widgets::HINT_Y), "C's strip back");
+        return;
+    }
+    r.expect_no_text("Copied").expect_text(ferrite_ui::widgets::shown_key("Hold ABC")); // the hint bar back
 }
 
 /// A short press fires on release before 700 ms; a long press fires while held at 700 ms, and its release does
@@ -159,22 +176,33 @@ fn quick_menu_on_hold_star() {
     r.home();
     let keyed = |r: &mut Radio| r.take_cmds().iter().any(|c| matches!(c, RadioCmd::Transmit { on: true, .. }));
     r.hold(Key::Star);
-    for t in ["PTT A", "Reverse", "PTT B", "Night/day", "PF1", "GPS", "PF2", "Bluetooth", "Knob", "Brightness"] {
+    // the RM-08 names its own keys: one PTT (PTT A's), no PTT B, P1 and P2
+    let keys = if ferrite_core::model::MODEL.id == 2 { ["PTT", "Night/day", "P1", "P2"] } else { ["PTT A", "PTT B", "PF1", "PF2"] };
+    for t in keys.into_iter().chain(["Reverse", "Night/day", "GPS", "Bluetooth", "Knob", "Brightness"]) {
         r.expect_text(t);
     }
     let rows = |r: &mut Radio| {
-        let mut v: Vec<_> = r.sim.screen_texts().into_iter().filter(|t| t.y0 > 100 && t.y1 < 220 && t.x0 >= 170 && t.x1 <= 200).collect();
+        // the box's state column (170..200 by 100..220 on the RT-950's 240 x 320), from the screen's size
+        let (w, h) = (ferrite_ui::panel::W, ferrite_ui::panel::H);
+        // (the RM-08's 16 px values start 10 px further left)
+        // (Ferrite XL's box is the screen's width: its values end 8 px in)
+        let xl = ferrite_ui::fonts::LARGE && w < h;
+        let x0 = if xl { w - 64 } else if ferrite_ui::fonts::LARGE { w - 80 } else { w - 70 };
+        let x1 = if xl { w - 8 } else { w - 40 };
+        let mut v: Vec<_> = r.sim.screen_texts().into_iter().filter(|t| t.y0 > h / 2 - 60 && t.y1 < h / 2 + 60 && t.x0 >= x0 && t.x1 <= x1).collect();
         v.sort_by_key(|t| t.y0);
         v.into_iter().map(|t| t.s).collect::<Vec<_>>()
     };
-    assert_eq!(rows(&mut r), ["7", "off", "off", "on", "off"], "brightness, reverse, night red, GPS, Bluetooth (HOME-17.1)");
+    // brightness starts at 7 on the RT-950 Pro, at 10 (the top) on the RM-08
+    let rm08 = ferrite_core::model::MODEL.id == 2;
+    assert_eq!(rows(&mut r), [if rm08 { "10" } else { "7" }, "off", "off", "on", "off"], "brightness, reverse, night red, GPS, Bluetooth (HOME-17.1)");
     r.take_cmds();
     r.down(Key::Ptt(ferrite_core::keys::PTT_A)).wait(1500);
     r.expect_screen("Home");
     assert!(!keyed(&mut r), "PTT A in the menu never keys");
     r.up(Key::Ptt(ferrite_core::keys::PTT_A)).wait(100);
     r.press(Key::Side(1)).press(Key::Side(2)).knob(2).wait(300);
-    assert_eq!(rows(&mut r), ["9", "on", "off", "off", "on"]);
+    assert_eq!(rows(&mut r), [if rm08 { "10" } else { "9" }, "on", "off", "off", "on"]);
     // PTT B: night red, then daylight, then back (HOME-17).
     r.down(Key::Ptt(ferrite_core::keys::PTT_B)).wait(300);
     assert_eq!(r.sim.app().settings().theme, 2, "night red");
@@ -224,15 +252,22 @@ fn hash_on_home() {
 /// text inside the 8 px side margins (DISP-2), and a hint bar that says what keys do (DISP-3).
 #[test]
 fn layout_grid_on_every_screen() {
+    // (the hint bar's top, 300 on the RT-950 Pro's 240 x 320, 220 on the RM-08's 320 x 240)
+    use ferrite_ui::panel::{H, W};
+    use ferrite_ui::widgets::HINT_Y;
     each_screen(|r, name| {
         let texts = r.sim.screen_texts();
         for t in &texts {
             let band = |a: i32, b: i32| t.y0 >= a && t.y1 <= b;
-            assert!(band(0, 19) || band(20, 299) || band(300, 319), "{name}: {:?} at y {}-{} crosses a band", t.s, t.y0, t.y1);
-            assert!(t.x0 >= 8 && t.x1 <= 232, "{name}: {:?} at x {}-{} outside the margins", t.s, t.x0, t.x1);
+            let sb = ferrite_ui::widgets::SBAR_H;
+            assert!(band(0, sb - 1) || band(sb, HINT_Y - 1) || band(HINT_Y, H - 1), "{name}: {:?} at y {}-{} crosses a band", t.s, t.y0, t.y1);
+            // (the RM-08's home: a row's slot letter is in its tab at the screen's edge, a mark like the RT-950's
+            // selection bar, the user's pick of Dec 8, 2026)
+            let tab = W > H && name == "Home" && matches!(t.s.as_str(), "A" | "B") && t.x0 >= 2 && t.x1 <= 18;
+            assert!(tab || (t.x0 >= 8 && t.x1 <= W - 8), "{name}: {:?} at x {}-{} outside the margins", t.s, t.x0, t.x1);
         }
         // The power-off and empty-battery screens take no keys, so their hint bar is rightly empty.
-        assert!(name == "Power" || texts.iter().any(|t| t.y0 >= 300), "{name}: an empty hint bar");
+        assert!(name == "Power" || texts.iter().any(|t| t.y0 >= HINT_Y), "{name}: an empty hint bar");
     });
 }
 
@@ -242,9 +277,19 @@ fn layout_grid_on_every_screen() {
 fn idle_screen_is_still() {
     let mut r = Radio::new();
     r.sim.radio_mut().quiet = true;
-    r.press(Key::Slot).press(Key::Slot); // C, scanning
+    if ferrite_app::C_DATA_ONLY {
+        r.sim.app_mut().select_slot(2); // the RM-08: A/B doesn't go to C
+    } else {
+        r.press(Key::Slot).press(Key::Slot); // C, scanning
+    }
     r.press(Key::Side(2)).wait(500); // stop its scan
-    r.home().press(Key::Slot).wait(2000);
+    if ferrite_app::C_DATA_ONLY {
+        r.home();
+        r.sim.app_mut().select_slot(0);
+        r.wait(2000);
+    } else {
+        r.home().press(Key::Slot).wait(2000);
+    }
     let a = r.sim.screen_rgb();
     r.wait(2000);
     let b = r.sim.screen_rgb();
@@ -326,7 +371,12 @@ fn compose_lists_repaint_by_row() {
     let book = per_step(&mut r);
     r.run("press OK; wait 300ms; expect text \"Quick messages\"");
     let quick = per_step(&mut r);
-    assert!(book <= channels * 5 / 4 && quick <= channels * 5 / 4, "book {book}, quick {quick}, channels {channels} px a step");
+    // A landscape screen's channel list is a narrow column beside its detail, while compose's lists keep the whole
+    // width and its header (where in the book) changes every step: there the bound is what a step by row costs at
+    // most, two rows and the header line across the width (12,680 px at 240 wide), far under the whole box.
+    use ferrite_ui::panel::{H, W};
+    let most = if W > H { (2 * (W - 20) * 19 + W * 18) as u64 } else { channels * 5 / 4 };
+    assert!(book <= most && quick <= most, "book {book}, quick {quick}, channels {channels} px a step");
 }
 
 /// SAT-12.1, SAT-17.1: the alarm picker stays whole while the page under it ticks (the countdown before the rise, the live
@@ -365,6 +415,43 @@ fn sat_alarm_picker_stays_whole() {
         }
         a.press(Key::Exit).wait(300);
         b.wait(500);
-        assert!(a.sim.screen_rgb() == b.sim.screen_rgb(), "up={up}: closing it left something behind");
+        let (pa, pb) = (a.sim.screen_rgb(), b.sim.screen_rgb());
+        let w = ferrite_ui::panel::W as usize;
+        let rows: Vec<usize> = (0..pa.len()).filter(|&i| pa[i] != pb[i]).map(|i| i / w).collect();
+        assert!(rows.is_empty(), "up={up}: closing it left something behind (rows {:?}..{:?})", rows.first(), rows.last());
     }
+}
+
+/// The RM-08's panel sits behind its bezel with about 5 px of each edge hidden (the user, Dec 8, 2026): no text's
+/// ink within 5 px of any edge on any screen (its backgrounds may run to the edge). A text's ink: the pixels in its
+/// box not of the box's own ground (its most common colour).
+#[test]
+fn rm08_text_clear_of_the_bezel() {
+    use ferrite_ui::panel::{H, W};
+    if W < H {
+        return;
+    }
+    const EDGE: i32 = 5;
+    let mut bad = Vec::new();
+    each_screen(|r, name| {
+        let rgb = r.sim.screen_rgb();
+        let at = |x: i32, y: i32| rgb[(y * W + x) as usize];
+        for t in r.sim.screen_texts() {
+            let (x0, y0, x1, y1) = (t.x0.max(0), t.y0.max(0), t.x1.min(W - 1), t.y1.min(H - 1));
+            let mut count = std::collections::HashMap::new();
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    *count.entry(at(x, y)).or_insert(0u32) += 1;
+                }
+            }
+            let Some((&ground, _)) = count.iter().max_by_key(|(_, &n)| n) else { continue };
+            let inked = |x: i32, y: i32| at(x, y) != ground;
+            let near = (y0..=y1).flat_map(|y| (x0..=x1).map(move |x| (x, y))).filter(|&(x, y)| x < EDGE || y < EDGE || x >= W - EDGE || y >= H - EDGE);
+            if let Some((x, y)) = near.into_iter().find(|&(x, y)| inked(x, y)) {
+                bad.push(format!("{name}: {:?} has ink at ({x}, {y})", t.s));
+            }
+        }
+    });
+    bad.dedup();
+    assert!(bad.is_empty(), "text under the RM-08's bezel:\n{}", bad.join("\n"));
 }

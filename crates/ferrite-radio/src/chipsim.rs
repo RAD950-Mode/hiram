@@ -46,12 +46,14 @@ fn log(line: impl FnOnce() -> String) {
 
 /// The register model as a BK4829 bus (chip `.1`): every write into the model, and into the log when recording;
 /// through the firmware's register shadow (`shadow.rs`, PWR-26.16: REG_47 written only when it changes, a soft
-/// reset forgets it), `.2`.
+/// reset forgets it), `.2`; and its dry-only gate first (`crate::dry`, the RM-08's: a REG_30 transmit value never
+/// reaches the chip), `.3`.
 #[derive(Clone, Debug, Default)]
-pub struct ModelBus(pub Regs, pub u8, pub Option<u16>);
+pub struct ModelBus(pub Regs, pub u8, pub Option<u16>, pub crate::dry::Held);
 
 impl Bus for ModelBus {
     fn write(&mut self, reg: u8, value: u16) {
+        let value = self.3.write(reg, value);
         if reg == bk4829::reg::ID {
             self.2 = None;
         } else if reg == bk4829::reg::AF_OUT {
@@ -64,7 +66,8 @@ impl Bus for ModelBus {
         log(|| format!("bk{} {:02X}={:04X}", self.1, reg, value));
     }
     fn read(&mut self, reg: u8) -> u16 {
-        self.0.read(reg)
+        let v = self.0.read(reg);
+        self.3.read(reg, v)
     }
 }
 
@@ -307,7 +310,7 @@ impl Sim {
     pub fn new() -> Self {
         let mut s = Sim {
             own: Owners::new(),
-            chips: [ModelBus(Regs::new(), 0, None), ModelBus(Regs::new(), 1, None)],
+            chips: [ModelBus(Regs::new(), 0, None, Default::default()), ModelBus(Regs::new(), 1, None, Default::default())],
             target: [None; 2],
             tuned: [None; 2],
             kind: [0; 2],
@@ -1444,7 +1447,7 @@ impl Hw for SimHw<'_> {
         let mut bk = self.bk(n);
         let reg3b = bk.read(0x3B);
         let freq = bk.read(0x38) as u32 | (bk.read(0x39) as u32) << 16;
-        chip::key_mic(&mut bk, true, &TxExpect { freq, reg3b, narrow: false }).is_ok()
+        chip::key_mic(&mut bk, true, None, &TxExpect { freq, reg3b, narrow: false }).is_ok()
     }
     fn chip_fault(&mut self, _n: u8) {
         self.fault = true;

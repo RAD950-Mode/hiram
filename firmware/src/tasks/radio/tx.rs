@@ -59,12 +59,16 @@ impl Radio {
             adc::init();
             self.tx.adc = true;
         }
-        self.tx.gauge.tx_ok(adc::read(adc::CH_PA1))
+        let raw = adc::read(adc::CH_PA1);
+        if const { ferrite_core::model::FIXED_SUPPLY } {
+            return ferrite_core::model::supply_tx_ok(raw); // the RM-08: its supply's own levels, not a battery's
+        }
+        self.tx.gauge.tx_ok(raw)
     }
 
     /// `Act::ChipTx`: the chip already holds the TX frequency and tone; key it with the microphone and read back
     /// REG_30, the frequency, REG_3B and REG_36 before the PA (TX-7, decision 97), with stock's REG_36 for the level
-    /// ({0x7F, 0x57, 0x57}[level], `analysis/calibration.md`).
+    /// and radio (`TxCal::bias`: the RT-950's 0x7F / 0x57, the RM-08's own gain rows, CAL-21.3).
     pub(super) fn key_chip(&mut self, n: u8) -> bool {
         if !self.has(n) {
             return false;
@@ -73,11 +77,13 @@ impl Radio {
         let Some((_, freq)) = self.tuned[n as usize] else {
             return false;
         };
-        let high = self.tx.data.unwrap_or(self.tx.power[self.live.tx.slot as usize % 4]) == 2;
+        let power = self.tx.data.unwrap_or(self.tx.power[self.live.tx.slot as usize % 4]);
+        let high = power == 2;
+        let gain = if ferrite_core::txcal::OWN_GAIN { self.tx.cal.map(|c| c.bias(freq, power) as u16) } else { None };
         // CAL-12, CAL-13: the chip holds the trimmed word (`tx_chip_setup`).
         let freq = self.tx.cal.map_or(freq, |c| c.tx_word(freq));
         let want = radio_chip::TxExpect { freq, reg3b: self.tx.reg3b[n as usize], narrow: self.tx.narrow };
-        match radio_chip::key_mic(&mut self.chip(n), high, &want) {
+        match radio_chip::key_mic(&mut self.chip(n), high, gain, &want) {
             Ok(()) => true,
             Err(r) => {
                 log(b"tx read-back wrong, register ", r as u32);

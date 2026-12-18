@@ -10,31 +10,25 @@ use super::shared::*;
 use crate::data::Pos;
 use crate::App;
 use core::hash::Hash;
-use ferrite_ui::assets::*;
+use ferrite_ui::fonts::*;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
+pub(crate) use crate::screens::geometry::lists::*;
 
 /// A region of their own: the gate (nothing read from the store while the page shows the same thing). The page
 /// is [`App::page`].
 pub(crate) const R_GATE: usize = 17;
 
 /// The list header's line (count at the left, what the list is at the right), y 20-40.
-pub(crate) const HEAD_Y: i32 = 20;
-/// Rows start under the header's line.
-pub(crate) const LIST_Y: i32 = 41;
-/// Two-line rows: 32 px, eight on a page (the AprsHeard mock-up).
-pub(crate) const ROW2_H: i32 = 32;
-pub(crate) const ROWS2: u16 = 8;
-/// Compact two-line rows ([`Row2::compact`]): 25 px, the title in the 12 px bold font; ten on a page (APRS-59).
-pub(crate) const ROW2C_H: i32 = 25;
-pub(crate) const ROWS2C: u16 = 10;
-/// One-line rows: 23 px; nine on a page above a help box, eleven without one.
-pub(crate) const ROW1_H: i32 = 23;
-pub(crate) const ROWS1: u16 = 9;
-pub(crate) const ROWS1_FULL: u16 = 11;
+pub(crate) const HEAD_Y: i32 = w::SBAR_H;
+/// Two-line rows on a page.
+pub(crate) const ROWS2: u16 = ((w::HINT_Y - LIST_Y) / ROW2_H) as u16;
+pub(crate) const ROWS2C: u16 = ((w::HINT_Y - LIST_Y) / ROW2C_H) as u16;
+pub(crate) const ROWS1: u16 = ROWS1_FULL - 2;
+pub(crate) const ROWS1_FULL: u16 = ((w::HINT_Y - LIST_Y) / ROW1_H) as u16;
 
 impl App {
     /// Opens a screen that has no [`super::nav::Dest`] of its own (a screen's options, a page reached only
@@ -263,19 +257,14 @@ crate::screens::shared::mix_fields!(Row2<'_> { tag, title, big, right, arrow, su
 /// Where a two-line row's parts go, from its top: the tag's box (top, height) and the label's baseline and painted
 /// rows, the arrow's centre, the first line's baseline and painted rows, the second line's baseline and first
 /// painted row (it paints to the row's line).
-struct Geo {
-    h: i32,
-    tag: (i32, i32, i32, i32, i32),
-    arrow: i32,
-    base: i32,
-    rows: (i32, i32),
-    sub: (i32, i32),
+pub(crate) struct Geo {
+    pub(crate) h: i32,
+    pub(crate) tag: (i32, i32, i32, i32, i32),
+    pub(crate) arrow: i32,
+    pub(crate) base: i32,
+    pub(crate) rows: (i32, i32),
+    pub(crate) sub: (i32, i32),
 }
-
-static GEO: [Geo; 2] = [
-    Geo { h: ROW2_H, tag: (4, 15, 16, 5, 18), arrow: 12, base: 17, rows: (1, 21), sub: (29, 18) },
-    Geo { h: ROW2C_H, tag: (0, 13, 10, 1, 12), arrow: 6, base: 10, rows: (0, 13), sub: (22, 13) },
-];
 
 impl Row2<'_> {
     /// The row's height: [`ROW2_H`], or [`ROW2C_H`] when compact.
@@ -283,9 +272,6 @@ impl Row2<'_> {
         GEO[self.compact as usize].h
     }
 }
-
-/// The tag column: wide enough for "iGate", "Pager" and "Selcall".
-pub(crate) const TAG_W: i32 = 46;
 
 /// APRS-3.3: an APRS symbol's icon (`key`: [`crate::data::Sym::icon_key`]) centred in the tag column from `x`, its
 /// top at `y`, the overlay character over its middle; false (nothing drawn) when the icon set has none.
@@ -298,27 +284,31 @@ pub(crate) fn sym_icon(lcd: &mut impl Panel, x: i32, y: i32, key: u32, c: u16, b
     lcd.sym_icon(ix, y, alt, code, c, bg);
     if overlay != 0 {
         let s = [overlay];
-        let w = text4_width(&s, &UI_12B);
-        lcd.text4(ix + (ferrite_ui::aprs_sym::SIZE - w) / 2, y + 12, &s, &UI_12B, c, bg);
+        let w = text4_width(&s, &ferrite_ui::fonts::ICON_LABEL);
+        lcd.text4(ix + (ferrite_ui::aprs_sym::SIZE - w) / 2, y + 12, &s, &ferrite_ui::fonts::ICON_LABEL, c, bg);
     }
     true
 }
 
 /// A two-line row at y, off-screen in bands with its part of the scroll cue (DISP-25).
 pub(crate) fn row2(lcd: &mut impl Panel, y: i32, r: &Row2, cue: w::Cue) {
-    ferrite_ui::canvas::banded(lcd, 0, y, 240, r.h(), BG, |b| {
+    ferrite_ui::canvas::banded(lcd, 0, y, W, r.h(), BG, |b| {
         row2_now(b, y, r);
         cue.draw(b);
     });
 }
 
 fn row2_now(lcd: &mut impl Panel, y: i32, r: &Row2) {
+    // (a UI that draws its own: Ferrite XL's 16 px lines need the second line's room)
+    if layout::OWN_ROW2 {
+        return layout::row2_own(lcd, y, r);
+    }
     let g = &GEO[r.compact as usize];
     let h = g.h;
     let bg = if r.selected { BLUE } else { BG };
     let (fg, sub) = if r.selected { (BLUE_FG, BLUE_FG) } else { (TEXT, SUB) };
-    lcd.fill(0, y, 240, h - 1, bg);
-    lcd.fill(0, y + h - 1, 240, 1, LINE);
+    lcd.fill(0, y, W, h - 1, bg);
+    lcd.fill(0, y + h - 1, W, 1, LINE);
     let (ty, th, tb, t0, t1) = g.tag;
     let mut x = 8; // the side margin (DISP-2)
     if r.icon != 0 && sym_icon(lcd, x, y + ty, r.icon, sub, bg) {
@@ -326,33 +316,33 @@ fn row2_now(lcd: &mut impl Panel, y: i32, r: &Row2) {
         x += if r.tag_w > 0 { r.tag_w as i32 } else { TAG_W };
     } else if !r.tag.is_empty() {
         // 15 px tall so the 9 px capitals centre (DISP-19), the ink centred across
-        let tw = text4_width(r.tag, &UI_12) + 8;
-        let tx = x + text4_ink(r.tag, &UI_12).map_or(4, |(l, rr)| (tw - (rr - l) + 1) / 2 - l);
+        let tw = text4_width(r.tag, &BODY) + 8;
+        let tx = x + text4_ink(r.tag, &BODY).map_or(4, |(l, rr)| (tw - (rr - l) + 1) / 2 - l);
         lcd.fill(x, y + ty, tw, th, bg);
-        lcd.text4_rows(tx, y + tb, r.tag, &UI_12, sub, bg, y + t0, y + t1);
+        lcd.text4_rows(tx, y + tb, r.tag, &BODY, sub, bg, y + t0, y + t1);
         lcd.frame_r(x, y + ty, tw, th, 1, if r.selected { BLUE_FG } else { DIM });
         x += if r.tag_w > 0 { r.tag_w as i32 } else { TAG_W }.max(tw + 4);
     }
     // right side of line 1: arrow, value
-    let mut xr = 232;
+    let mut xr = W - 8;
     match r.arrow {
         Some(Some(deg)) => {
-            arrow(lcd, 224, y + g.arrow, 6, deg as i32, fg, bg);
-            xr = 214;
+            arrow(lcd, W - 16, y + g.arrow, 6, deg as i32, fg, bg);
+            xr = W - 26;
         }
         Some(None) => {
-            lcd.fill(219, y + g.arrow, 9, 2, fg);
-            xr = 214;
+            lcd.fill(W - 21, y + g.arrow, 9, 2, fg);
+            xr = W - 26;
         }
         None => {}
     }
     if !r.right.is_empty() {
-        let rw = text4_width(r.right, &UI_12B);
-        lcd.text4_rows(xr - rw, y + g.base, r.right, &UI_12B, fg, bg, y + g.rows.0, y + g.rows.1);
+        let rw = text4_width(r.right, &BODY_B);
+        lcd.text4_rows(xr - rw, y + g.base, r.right, &BODY_B, fg, bg, y + g.rows.0, y + g.rows.1);
         xr -= rw + 6;
     }
     // the big title on the tag's baseline: its capitals end 3 px above the sub line's (ferrite#33: 1 px at y + 18)
-    let (f, base) = if r.big && !r.compact { (&UI_15B, y + 16) } else { (&UI_12B, y + g.base) };
+    let (f, base) = if r.big && !r.compact { big_title(y) } else { (&BODY_B, y + g.base) };
     let mut tx = x;
     if r.dot {
         lcd.fill_r(x, y + g.arrow - 4, 6, 6, 3, if r.selected { BLUE_FG } else { BLUE });
@@ -360,12 +350,12 @@ fn row2_now(lcd: &mut impl Panel, y: i32, r: &Row2) {
     }
     lcd.text4_rows(tx, base, w::fit(r.title, f, xr - tx), f, fg, bg, y + g.rows.0.max(1), y + g.rows.1);
     // line 2
-    let srw = text4_width(r.sub_right, &UI_12);
+    let srw = text4_width(r.sub_right, &BODY);
     if srw > 0 {
-        lcd.text4_rows(232 - srw, y + g.sub.0, r.sub_right, &UI_12, sub, bg, y + g.sub.1, y + h - 1);
+        lcd.text4_rows(W - 8 - srw, y + g.sub.0, r.sub_right, &BODY, sub, bg, y + g.sub.1, y + h - 1);
     }
     let sc = if r.selected || r.sub_c == 0 { sub } else { r.sub_c };
-    lcd.text4_rows(x, y + g.sub.0, w::fit(r.sub, &UI_12, 232 - x - srw - 6), &UI_12, sc, bg, y + g.sub.1, y + h - 1);
+    lcd.text4_rows(x, y + g.sub.0, w::fit(r.sub, &BODY, W - 8 - x - srw - 6), &BODY, sc, bg, y + g.sub.1, y + h - 1);
 }
 
 impl App {
@@ -397,7 +387,7 @@ impl App {
         for i in from..rows as usize {
             noted |= self.drawn.hash[R_ROW + i] == 2;
             if self.dirty(R_ROW + i, blank) {
-                lcd.fill(0, y0 + i as i32 * h, 240, h, BG);
+                lcd.fill(0, y0 + i as i32 * h, W, h, BG);
             }
         }
         if noted && from > 0 {
@@ -428,8 +418,7 @@ impl App {
     }
 
     pub(crate) fn empty_now(lcd: &mut impl Panel, line1: &[u8], line2: &[u8]) {
-        w::field(lcd, 8, 224, 130, 147, 143, line1, const { &w::st(&UI_12B, SUB, BG, Align::Center) });
-        w::field(lcd, 8, 224, 152, 169, 165, line2, const { &w::st(&UI_12, DIM, BG, Align::Center) });
+        layout::empty_now(lcd, line1, line2);
     }
 
     /// The box asking before a destructive action (MENU-23): what goes, and the keys.
@@ -441,28 +430,19 @@ impl App {
     }
 
     fn confirm_box_draw(&mut self, lcd: &mut impl Panel, what: &[u8], name: &[u8]) {
-        let (y, h) = (104, 92);
-        lcd.fill_r(16, y, 208, h, 3, SURFACE);
-        lcd.frame_r(16, y, 208, h, 3, RED);
-        w::field(lcd, 24, 192, y + 12, y + 30, y + 26, what, const { &w::st(&UI_12B, TEXT, SURFACE, Align::Center) });
-        w::field(lcd, 24, 192, y + 34, y + 52, y + 48, name, const { &w::st(&UI_12, TEXT, SURFACE, Align::Center) });
-        w::field(lcd, 24, 192, y + 62, y + 80, y + 76, "OK confirms \u{b7} BACK keeps it".as_bytes(), const { &w::st(&UI_12, SUB, SURFACE, Align::Center) });
+        layout::confirm_box(lcd, what, name);
     }
 }
 
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `head_at` (a list's heading line), `big_title` (a
+// two-line row's title font and baseline), `confirm_box` (a delete's confirmation), `empty_now` (an empty list's two
+// lines); the rows' numbers are in `geometry::lists`.
+super::layout!("lists");
+pub(crate) use layout::head_at;
+use layout::big_title;
+
 pub(crate) fn head(lcd: &mut impl Panel, left: &[u8], right: &[u8]) {
     head_at(lcd, HEAD_Y, left, right);
-}
-
-/// [`head`] at `y` (a page with something above its list: ACARS's strip, ACARS-5).
-pub(crate) fn head_at(lcd: &mut impl Panel, y: i32, left: &[u8], right: &[u8]) {
-    let rw = text4_width(right, &UI_12);
-    // in bands: the old line goes straight to the new (DISP-25)
-    ferrite_ui::canvas::banded(lcd, 0, y, 240, 21, BG, |lcd| {
-        lcd.text4_rows(8, y + 14, w::fit(left, &UI_12, 224 - rw - 12), &UI_12, SUB, BG, y, y + 20);
-        w::field(lcd, 232 - rw, rw + 8, y, y + 20, y + 14, right, const { &w::st(&UI_12, SUB, BG, Align::Left) });
-        lcd.fill(0, y + 20, 240, 1, LINE);
-    });
 }
 
 /// Record text (ASCII) into ufmt.
@@ -549,7 +529,7 @@ pub fn ring(lcd: &mut impl Panel, cx: i32, cy: i32, r: i32, t: i32, c: u16) {
 pub fn compass(lcd: &mut impl Panel, cx: i32, cy: i32, r: i32, deg: Option<u16>) {
     ferrite_ui::canvas::banded(lcd, cx - r - 1, cy - r - 1, 2 * r + 3, 2 * r + 3, BG, |lcd| {
         ring(lcd, cx, cy, r, 2, LINE);
-        lcd.text4(cx - 4, cy - r + 17, b"N", &UI_12, SUB, BG);
+        lcd.text4(cx - 4, cy - r + 17, b"N", &BODY, SUB, BG);
         match deg {
             Some(d) => {
                 arrow(lcd, cx, cy, r / 2, d as i32, BLUE, BG);

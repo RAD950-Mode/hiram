@@ -29,7 +29,7 @@ mod termport;
 mod window;
 
 fn save(fb: &FrameBuffer, name: &str, scale: u32) {
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/sim");
+    let dir = ferrite_sim::out_dir();
     save_fb(fb, &dir.join(format!("{name}.png")), scale);
 }
 
@@ -91,6 +91,9 @@ fn main() {
             None => termport::Port::pty(),
         }
         .expect("a cable");
+        // The radio this simulator is (ferrite_core::model): the link has no model field (`Model::id`, not on the
+        // wire), so tools/uitest.py reads it here to pick its keys by job (tools/uitests/jobs.py).
+        println!("radio {}", ferrite_core::model::MODEL.slug);
         println!("{}", cable.describe());
         // `--bt-tcp PORT`: Bluetooth's serial side on a second TCP port (a phone's link or terminal).
         let mut bt = arg("--bt-tcp").and_then(|s| s.parse::<u16>().ok()).map(|p| termport::Port::tcp_bt(p).expect("a Bluetooth port"));
@@ -187,10 +190,12 @@ fn main() {
     let side1 = face.find(Key::Side(1)).into_iter().collect::<Vec<_>>();
     face.draw(&mut px, &side1, 0, true, false, 2);
     face.put_screen(&mut px, 2, |x, y| ferrite_sim::simcore::rgb565_to_rgb(fb.at(x, y)));
-    ferrite_sim::save_rgb(&px, face.w, face.h, &Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/sim/radio.png"));
+    ferrite_sim::save_rgb(&px, face.w, face.h, &ferrite_sim::out_dir().join("radio.png"));
     press(&mut app, Key::Slot, 800, &mut t); // hold SLOT: edit in place
-    press(&mut app, Key::Right, 100, &mut t);
-    press(&mut app, Key::Right, 100, &mut t);
+    // to Tone: across the grid; down the RM-08's list (its arrows across change the value)
+    let to_tone = if ferrite_ui::panel::W > ferrite_ui::panel::H { Key::Down } else { Key::Right };
+    press(&mut app, to_tone, 100, &mut t);
+    press(&mut app, to_tone, 100, &mut t);
     run(&mut app, &mut fb, t, &mut t);
     save(&fb, "home-edit", scale);
     press(&mut app, Key::Exit, 100, &mut t);
@@ -337,7 +342,7 @@ fn main() {
                 }
             }
         }
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../target/sim/chips-stable.png");
+        let path = ferrite_sim::out_dir().join("chips-stable.png");
         let mut enc = png::Encoder::new(std::fs::File::create(&path).unwrap(), (cw * 4) as u32, ch as u32);
         enc.set_color(png::ColorType::Rgb);
         enc.write_header().unwrap().write_image_data(&strip).unwrap();
@@ -446,6 +451,9 @@ fn main() {
     press(&mut app, Key::Hash, 100, &mut t);
     shot!(14_000, "xb-ready");
     shot!(21_000, "xb-passing");
+    // A key while the repeater runs only stops it (XB-20.5), so the hold home comes after it has stopped.
+    press(&mut app, Key::Exit, 100, &mut t);
+    run(&mut app, &mut fb, t + 500, &mut t);
     home(&mut app, &mut t);
     // Home's other layouts (MENU 0 7 2).
     app.set_layout(1);
@@ -462,6 +470,27 @@ fn main() {
     app.set_layout(2);
     shot!(1500, "home-activity-ch");
     app.set_layout(0);
+    // The RM-08's drive view (0 7 3 5 on Always): B's channel as the big card, A the row, C the strip, between
+    // A's carriers (the fake's is up 6-9 s of every 10); then A active while it receives, its card green all over.
+    if W > H {
+        app.go_home(); // (home: the hold above is the RM-08's A/B, not home)
+        app.settings_mut().set_drive(1);
+        while app.active() != 1 {
+            press(&mut app, Key::Slot, 100, &mut t);
+        }
+        let quiet = (t + 1_000).div_ceil(10_000) * 10_000 + 1_000;
+        shot!(quiet - t, "home-drive");
+        while app.active() != 0 {
+            press(&mut app, Key::Slot, 100, &mut t);
+        }
+        let at = (t + 3_200).div_ceil(10_000) * 10_000 + 7_500;
+        shot!(at - t, "home-drive-rx");
+        while app.active() != 1 {
+            press(&mut app, Key::Slot, 100, &mut t);
+        }
+        app.settings_mut().set_drive(0);
+        run(&mut app, &mut fb, t + 300, &mut t);
+    }
     app.key_down(Key::Ptt(1), t, &store);
     shot!(1500, "transmit-ch");
     app.key_up(Key::Ptt(1), t, &store);
@@ -582,9 +611,9 @@ fn themed(scale: u32) {
         Check { label: "SI4732", value: "not tested", state: State::Off },
         Check { label: "Calibration", value: "", state: State::Pending },
     ];
-    use ferrite_ui::theme::{COLOR, CYBERPUNK, DAYLIGHT, NIGHT_RED};
+    use ferrite_ui::theme::{COLOR, CYBERPUNK, DARK, DAYLIGHT, NIGHT_RED};
     let shots = [
-        (NIGHT_RED, 0, "night"), (DAYLIGHT, 0, "day"), (CYBERPUNK, 0, "cyber"), (COLOR, 0, "terminal"), (COLOR, 1, "amber"),
+        (DARK, 0, "dark"), (NIGHT_RED, 0, "night"), (DAYLIGHT, 0, "day"), (CYBERPUNK, 0, "cyber"), (COLOR, 0, "terminal"), (COLOR, 1, "amber"),
         (COLOR, 2, "teal"), (COLOR, 3, "ice"), (COLOR, 4, "purple"), (COLOR, 5, "pink"), (COLOR, 6, "white"),
     ];
     for (theme, color, suffix) in shots {
@@ -627,6 +656,15 @@ fn themed(scale: u32) {
         };
         run(&mut app, &mut fb, 7000, &mut t);
         save(&fb, &name("home"), scale);
+        // B active (the RM-08's selected row in every theme), then A again
+        press(&mut app, Key::Slot, 100, &mut t);
+        run(&mut app, &mut fb, t + 300, &mut t);
+        save(&fb, &name("home-b"), scale);
+        press(&mut app, Key::Slot, 100, &mut t);
+        if ferrite_core::model::MODEL.id != 2 {
+            press(&mut app, Key::Slot, 100, &mut t); // (the RT-950's slot key goes A-B-C)
+        }
+        run(&mut app, &mut fb, t + 300, &mut t);
         press(&mut app, Key::Menu, 100, &mut t);
         run(&mut app, &mut fb, t, &mut t);
         save(&fb, &name("menu-quick"), scale);

@@ -144,7 +144,7 @@ fn ssb_modes() {
         }
         assert_eq!(hf::mode_name(t.app.set.hf.mode), m);
         t.shows(m);
-        t.shows("MODE   SIDE2 next");
+        t.shows(by_radio!("MODE   SIDE2 next", rm08 = "MODE   P2 next"));
         t.shows(step);
         t.shows("3 kHz");
         t.reads(m);
@@ -311,10 +311,10 @@ fn relay_guard_says_why() {
     t.cmds();
     t.live.relay_held = t.live.relay_held.wrapping_add(1);
     t.wait(100);
-    assert_eq!(t.toast(), "Relay / wait a moment, then retune");
+    assert_eq!(t.toast(), by_radio!("Relay / wait a moment, then retune", rm08 = "Relay / wait, then retune"));
     assert!(!t.cmds().iter().any(|c| matches!(c, RadioCmd::Hf { .. })), "no retune of its own");
     t.wait(4000);
-    assert_ne!(t.toast(), "Relay / wait a moment, then retune", "shown once");
+    assert_ne!(t.toast(), by_radio!("Relay / wait a moment, then retune", rm08 = "Relay / wait, then retune"), "shown once");
 }
 
 /// HF-3, HF-19: every entry on a sideband shows the load from the first readback, before any tick or draw: enter

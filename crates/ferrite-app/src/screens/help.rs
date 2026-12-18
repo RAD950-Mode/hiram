@@ -3,10 +3,8 @@
 
 use super::shared::*;
 use crate::App;
-use ferrite_ui::assets::*;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
-use ferrite_ui::qr::{MANUAL_URL, QR_SIZE};
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::widgets as w;
 
 /// A key and what it does; a row with an empty key is a section heading.
@@ -17,10 +15,6 @@ pub(crate) fn rows_of(t: &'static str) -> impl Iterator<Item = Row> + Clone {
     ferrite_core::strtab::items(t).map(|r| r.split_once('|').unwrap_or(("", r)))
 }
 
-/// Where the action column starts; keys are drawn in bold from x = 8, as in the hint bar.
-pub(crate) const ACTION_X: i32 = 80;
-/// The action column's width (to an 8 px right margin).
-pub(crate) const ACTION_W: i32 = 240 - 8 - ACTION_X;
 const ROW_H: i32 = 18;
 
 /// HELP-3: home's keys (Appendix B, the key card), one line each.
@@ -93,30 +87,6 @@ pub(crate) const LEDS: &str = concat!(
     "|MENU 0 7 6 sets them\0",
 );
 
-/// One key | action line at baseline `b`, or a section heading when the key is empty.
-fn row(lcd: &mut impl Panel, b: i32, (key, action): Row) {
-    if key.is_empty() {
-        w::field(lcd, 8, 224, b - 13, b + 4, b, action.as_bytes(), const { &w::st(&UI_12B, BLUE, BG, Align::Left) });
-        return;
-    }
-    w::key_label(lcd, 8, b, key, "", BG, true);
-    w::field(lcd, ACTION_X, ACTION_W, b - 13, b + 4, b, action.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
-}
-
-/// A page of rows from the top of the content area, `h` px apart, with an optional heading line.
-fn rows(lcd: &mut impl Panel, head: &[u8], rows: impl Iterator<Item = Row>, h: i32) {
-    let mut b = 37;
-    if !head.is_empty() {
-        w::field(lcd, 8, 224, 22, 40, 36, head, const { &w::st(&UI_12B, TEXT, BG, Align::Left) });
-        lcd.fill(0, 41, 240, 1, LINE);
-        b = 58;
-    }
-    for r in rows {
-        row(lcd, b, r);
-        b += h;
-    }
-}
-
 /// HELP-4: the holds page's rows: closer than the others' so its 17 lines fit above the hint bar.
 const HOLD_ROW_H: i32 = 16;
 
@@ -137,16 +107,14 @@ pub(crate) const HOLD_KEYS: &str = concat!(
     "#|Key lock\0",
 );
 
-/// HELP-2: the QR code, centred, and the address under it.
-fn manual(lcd: &mut impl Panel) {
-    const SCALE: i32 = 5;
-    let side = (QR_SIZE + 8) * SCALE;
-    let y = 30;
-    w::manual_qr(lcd, (240 - side) / 2, y, SCALE);
-    let t = y + side + 8;
-    w::field(lcd, 8, 224, t, t + 17, t + 13, "The full manual".as_bytes(), const { &w::st(&UI_12B, TEXT, BG, Align::Center) });
-    w::field(lcd, 8, 224, t + 18, t + 35, t + 31, MANUAL_URL.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Center) });
-}
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `rows(lcd, head, rows, h)` (a page of key |
+// action rows), `manual(lcd)` (the QR code and address), and for tests `QR_AT` and the action column
+// (`ACTION_X`, `ACTION_W`).
+super::layout!("help");
+#[cfg(test)]
+pub(crate) use layout::{ACTION_W, ACTION_X, QR_AT};
+#[cfg(test)]
+pub(crate) use layout::{key_w, text_w};
 
 /// Which help page, drawn once per visit (the page is static).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -161,21 +129,89 @@ pub enum Help {
 
 crate::screens::shared::mix_enum!(Help);
 
+/// Whether this UI's cards take pages (Ferrite XL's 16 px card: [`render_part`], [`parts`]).
+pub(crate) const SPLIT: bool = layout::SPLIT;
+
+/// A help page's rows as one list for a UI whose cards take pages: its heading, the rows, how many.
+fn table(h: Help) -> (&'static str, [Row; 17], usize) {
+    let mut all: [Row; 17] = [("", ""); 17];
+    let mut n = 0;
+    let mut put = |r: Row| {
+        if let Some(x) = all.get_mut(n) {
+            *x = r;
+            n += 1;
+        }
+    };
+    let head = match h {
+        Help::Manual => "",
+        Help::HomeKeys => {
+            rows_of(CARD_HOME).for_each(&mut put);
+            ""
+        }
+        Help::SideKeys => {
+            rows_of(CARD_SIDE).for_each(&mut put);
+            ""
+        }
+        Help::Digits => {
+            put(("", "Long press (hold)"));
+            rows_of(CARD_HOLDS).for_each(&mut put);
+            for d in 0..10 {
+                put((DIGITS.get(d..d + 1).unwrap_or(""), super::shortcut::SHORTCUTS[d]));
+            }
+            ""
+        }
+        Help::MenuNos => {
+            rows_of(MENU_NOS).for_each(&mut put);
+            "MENU, then the number"
+        }
+        Help::Leds => {
+            rows_of(LEDS).for_each(&mut put);
+            ""
+        }
+    };
+    (head, all, n)
+}
+
+/// How many pages help page `h` takes (1 where the cards don't take pages).
+pub(crate) fn parts(h: Help) -> u8 {
+    if !SPLIT || h == Help::Manual {
+        return 1;
+    }
+    let (head, all, n) = table(h);
+    layout::parts(head.as_bytes(), &all[..n])
+}
+
+/// Page `part` of help page `h`, where the cards take pages.
+pub(crate) fn render_part(app: &mut App, lcd: &mut impl Panel, h: Help, part: u8) {
+    if !app.dirty(R_TOP, Mix::new().h(&h).h(&part).get()) {
+        return;
+    }
+    lcd.fill(0, w::SBAR_H + 1, W, w::HINT_Y - w::SBAR_H - 1, BG);
+    if h == Help::Manual {
+        return layout::manual(lcd);
+    }
+    let (head, all, n) = table(h);
+    layout::rows_part(lcd, head.as_bytes(), &all[..n], part);
+}
+
 pub(crate) fn render(app: &mut App, lcd: &mut impl Panel, h: Help) {
+    if SPLIT {
+        return render_part(app, lcd, h, app.help_part);
+    }
     if !app.dirty(R_TOP, Mix::new().h(&h).get()) {
         return;
     }
-    lcd.fill(0, 21, 240, 279, BG);
+    lcd.fill(0, w::SBAR_H + 1, W, w::HINT_Y - w::SBAR_H - 1, BG); // (21 on the RT-950)
     match h {
-        Help::Manual => manual(lcd),
-        Help::HomeKeys => rows(lcd, b"", rows_of(HOME_KEYS), ROW_H),
-        Help::SideKeys => rows(lcd, b"", rows_of(SIDE_KEYS), ROW_H),
+        Help::Manual => layout::manual(lcd),
+        Help::HomeKeys => layout::rows(lcd, b"", rows_of(CARD_HOME), ROW_H),
+        Help::SideKeys => layout::rows(lcd, b"", rows_of(CARD_SIDE), ROW_H),
         Help::Digits => {
             // a plain array: core's iterator adapters (a zip) would land in fast flash; the heading a row of its own
             const N: usize = 1 + HOLD_N + 10;
             let mut all: [Row; N] = [("", ""); N];
             all[0] = ("", "Shortcuts - long press (hold)");
-            for (i, k) in rows_of(HOLD_KEYS).enumerate() {
+            for (i, k) in rows_of(CARD_HOLDS).enumerate() {
                 if let Some(r) = all.get_mut(1 + i) {
                     *r = k;
                 }
@@ -183,9 +219,63 @@ pub(crate) fn render(app: &mut App, lcd: &mut impl Panel, h: Help) {
             for (d, r) in all[1 + HOLD_N..].iter_mut().enumerate() {
                 *r = (DIGITS.get(d..d + 1).unwrap_or(""), super::shortcut::SHORTCUTS[d]);
             }
-            rows(lcd, b"", all.iter().copied(), HOLD_ROW_H)
+            layout::rows(lcd, b"", all.iter().copied(), HOLD_ROW_H)
         }
-        Help::MenuNos => rows(lcd, "MENU, then the number".as_bytes(), rows_of(MENU_NOS), ROW_H),
-        Help::Leds => rows(lcd, b"", rows_of(LEDS), ROW_H),
+        Help::MenuNos => layout::rows(lcd, "MENU, then the number".as_bytes(), rows_of(MENU_NOS), ROW_H),
+        Help::Leds => layout::rows(lcd, b"", rows_of(LEDS), ROW_H),
     }
 }
+
+/// The RM-08's key card (HELP-3, HELP-4; its keys: UI-RULES.md rule 1), drawn in two columns: home's taps, then
+/// its holds (BAND for ◀▶; the mic's A/B, V/M and EXIT, the knob's push). Menu numbers have their own page.
+const RM08_HOME_KEYS: &str = concat!(
+    "Knob \x18\x19|Tune or step\0",
+    "BAND|Band, or zone\0",
+    "0-9|Freq or channel\0",
+    "*|Mute; point\0",
+    "A/B|Next slot\0",
+    "V/M|VFO or channel\0",
+    "MENU|Quick settings\0",
+    "#|This help\0",
+    "|Hold\0",
+    "A/B|Edit the slot\0",
+    "V/M|Zones\0",
+    "Push|More settings\0",
+    "#|Key lock\0",
+    "*|Quick menu\0",
+    "mic EXIT|Home\0",
+);
+
+/// The RM-08's keys in place of the side keys: the mic's P1 (the front panel's "-" taps as it does), P2 and PTT.
+const RM08_SIDE_KEYS: &str = concat!(
+    "|P1 on the mic\0",
+    "Tap|Monitor on/off\0",
+    "Hold|Open while held\0",
+    "+ Knob|Squelch\0",
+    "|- on the front\0",
+    "Tap|Monitor on/off\0",
+    "Hold|GPS position\0",
+    "|P2 on the mic\0",
+    "Tap|Scan on or off\0",
+    "Hold|Freq counter\0",
+    "+ Knob|1 MHz, 10 ch\0",
+    "|PTT\0",
+    "+ P2|Tone burst\0",
+);
+
+/// The RM-08's key holds: the mic's A/B, V/M and EXIT, the knob's push (the front panel's MENU and EXIT keep the
+/// holds printed on them).
+const RM08_HOLD_KEYS: &str = concat!(
+    "A/B|Edit the slot\0",
+    "V/M|Zones\0",
+    "Push|More settings\0",
+    "mic EXIT|Home\0",
+    "*|Quick menu\0",
+    "#|Key lock\0",
+);
+
+/// This radio's key card.
+pub(crate) const CARD_HOME: &str = by_radio!(HOME_KEYS, rm08 = RM08_HOME_KEYS);
+pub(crate) const CARD_SIDE: &str = by_radio!(SIDE_KEYS, rm08 = RM08_SIDE_KEYS);
+pub(crate) const CARD_HOLDS: &str = by_radio!(HOLD_KEYS, rm08 = RM08_HOLD_KEYS);
+

@@ -137,7 +137,7 @@ pub enum Event {
     Gps,
     /// F6: Bluetooth on/off.
     Bluetooth,
-    /// F7: battery normal, low, cut-off.
+    /// F7: battery normal, low, cut-off (the RM-08's supply: above its sense's range, 11.4, 10.4 V).
     Battery,
     /// F8, or a click on VOL: the power switch (off: "Saving...", then dark; on: a fresh boot).
     PowerSwitch,
@@ -492,6 +492,7 @@ impl SimCore {
 
     /// The boot screen from the app's settings, as the firmware draws it: the owner card if 0 7 3 3 says so.
     fn draw_boot(&mut self) {
+        ferrite_ui::widgets::clip_frame();
         let set = *self.app.settings();
         ferrite_ui::theme::set(set.theme); // the boot screen in the saved theme (0 7 1)
         ferrite_ui::theme::set_color(set.theme_color);
@@ -507,6 +508,7 @@ impl SimCore {
 
     /// BOOT-18: the boot animation's frame for now, the last one the still screen.
     fn boot_frame(&mut self) {
+        ferrite_ui::widgets::clip_frame();
         let t = self.now.saturating_sub(self.boot_end.saturating_sub(BOOT_MS));
         let set = *self.app.settings();
         let info = BootInfo { version: VERSION, callsign: set.boot_callsign(), line: set.boot_line(), owner: set.boot_owner(), checks: &CHECKS, note: None };
@@ -675,7 +677,11 @@ impl SimCore {
             (dev.clock_min, dev.utc) = (Some(min), utc);
             // As the firmware's UI task: Low Power Mode's Auto (PWR-24.3) gets the battery once there is a reading.
             if dev.battery_mv != 0 {
-                app.battery(dev.battery_pct);
+                if ferrite_core::model::FIXED_SUPPLY {
+                    app.supply(dev.battery_mv); // the RM-08: the supply's volts
+                } else {
+                    app.battery(dev.battery_pct);
+                }
             }
             // Satellite mode (SAT-5): the clock (a fixed day when the simulator's isn't set) and the fix or fixed position.
             let sat_t = if secs < 1_700_000_000 { ferrite_app::sat::SIM_T0 + now / 1000 } else { secs as u32 };
@@ -859,11 +865,13 @@ impl SimCore {
             if self.watch {
                 self.lcd.fb.begin_pass();
             }
+            ferrite_ui::widgets::clip_frame();
             app.render(&mut self.lcd, &radio.live, dev, store);
             if self.repaint && !app.redraw_deferred() {
                 // DISP-31: the same state drawn from scratch must give the same screen.
                 let before: Vec<u16> = (0..H).flat_map(|y| (0..W).map(move |x| (x, y))).map(|(x, y)| self.lcd.fb.at(x, y)).collect();
                 app.redraw_all();
+                ferrite_ui::widgets::clip_frame();
                 app.render(&mut self.lcd, &radio.live, dev, store);
                 let (mut n, mut b) = (0u32, (u16::MAX, u16::MAX, 0u16, 0u16));
                 let past = app.history_rows();
@@ -1281,8 +1289,12 @@ impl SimCore {
             Event::Battery => {
                 self.battery = (self.battery + 1) % 3;
                 let d = &mut self.dev;
-                (d.battery_low, d.battery_cutoff, d.battery_pct, d.battery_mv) =
-                    [(false, false, 82, 7700), (true, false, 15, 7000), (true, true, 3, 6600)][self.battery];
+                (d.battery_low, d.battery_cutoff, d.battery_pct, d.battery_mv) = if ferrite_core::model::FIXED_SUPPLY {
+                    // the RM-08's supply: 13.8 V (above its sense's range, about 12.3 V), low (amber), very low (red)
+                    [(false, false, 0, ferrite_core::model::SUPPLY_ABOVE), (false, false, 0, 11_400), (false, false, 0, 10_400)][self.battery]
+                } else {
+                    [(false, false, 82, 7700), (true, false, 15, 7000), (true, true, 3, 6600)][self.battery]
+                };
             }
             Event::PowerSwitch => self.power_switch(),
             Event::EmptyBattery if live => app.battery_empty(),

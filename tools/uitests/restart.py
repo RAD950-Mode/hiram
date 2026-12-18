@@ -14,7 +14,7 @@ TEST_PIN = "1357"
 
 def about(t):
     t.home()
-    u = t.keys("MENU 0 9 8")
+    u = t.keys("OK 0 9 8")
     return {r["name"]: r["value"] for r in u.rows}
 
 
@@ -55,20 +55,28 @@ def restart_checks_calibration(t):
         t.check("Calibration: ok" in text, "the boot report: Calibration: ok", text[-600:])
         t.check("calibration crc: same as recorded" in text, "the CRC as recorded at install", text[-600:])
     t.home()
-    u = t.keys("MENU 0 9 8")
-    u = t.keys("LEFT")
+    u = self_test_page(t)
     checks = {r["name"]: r["value"] for r in u.rows}
     t.eq(checks.get("Calibration"), "OK", "the self-test page: calibration OK")
     t.home()
-    u = t.keys("MENU 0 9 9 2 MENU")
+    u = t.keys("OK 0 9 9 2 OK")
     page = {r["name"]: r["value"] for r in u.rows}
     t.eq(page.get("Status"), "Valid", "the calibration page: valid")
     t.eq(page.get("CRC at install"), "Matches", "the CRC recorded at install matches")
     t.note(f"calibration page: {page} (the parsed values themselves aren't on a page)")
 
 
+def self_test_page(t):
+    """About's last page, the self-test (HELP-1: About's pages go round): ◀ from About, or ▶ round on a radio
+    without ◀ (the RM-08's BAND)."""
+    t.keys("OK 0 9 8")
+    if t.can("LEFT"):
+        return t.keys("LEFT")
+    return t.keys(" ".join(["RIGHT"] * 7))
+
+
 def pin_screen_type(t, pin):
-    return t.keys(" ".join(pin) + " MENU")
+    return t.keys(" ".join(pin) + " OK")
 
 
 def power_on_pin(t, pin):
@@ -85,11 +93,11 @@ def the_pin(t):
 def set_pin_lock(t):
     """PIN lock "At power on" by keys (MENU 0 9 3 1, OK): with no PIN yet, the PIN typed twice first."""
     t.home()
-    u = t.keys("MENU 0 9 3 1")
+    u = t.keys("OK 0 9 3 1")
     for _ in range(3):
         if t.get("0 9 3 1") == "At power on":
             return
-        u = t.keys("MENU")
+        u = t.keys("OK")
         if u.id == "Pin":
             pin_screen_type(t, the_pin(t))
             u = pin_screen_type(t, the_pin(t))
@@ -109,15 +117,15 @@ def clear_pin_lock(t):
     t.home()
     if t.get("0 9 3 1") == "Off":
         return
-    u = t.keys("MENU 0 9 3 1")
+    u = t.keys("OK 0 9 3 1")
     for _ in range(4):
         if t.get("0 9 3 1") == "Off":
             break
-        u = t.keys("MENU")
+        u = t.keys("OK")
         if u.id == "Pin":
             pin_screen_type(t, the_pin(t))
             t.home()
-            t.keys("MENU 0 9 3 1")
+            t.keys("OK 0 9 3 1")
     t.home()
     if t.get("0 9 3 1") != "Off":
         t.log(f"    PIN lock left {t.get('0 9 3 1')!r}: MENU 0 9 3 1, OK to Off, then the PIN {the_pin(t)}")

@@ -16,6 +16,13 @@ mod browse;
 mod chedit;
 mod coming;
 mod confirm;
+mod drive;
+/// The UI's own cov tests of its layouts (`screens/<screen>/<ui>_cov.rs`, build.rs): only this build's UI's.
+mod ui {
+    #[allow(unused_imports)] // (a UI with no cov tests of its own yet)
+    use super::*;
+    include!(concat!(env!("OUT_DIR"), "/layouts/cov.rs"));
+}
 mod edit;
 mod entry;
 mod fm;
@@ -65,7 +72,10 @@ impl T {
     pub fn new() -> Self {
         let mut app = App::new(crate::tests::set(), crate::tests::alert());
         while app.pop_cmd().is_some() {}
-        let dev = Device { gps: GpsState::Fix, sats: 9, clock_min: Some(14 * 60 + 32), battery_pct: 80, ..Default::default() };
+        let mut dev = Device { gps: GpsState::Fix, sats: 9, clock_min: Some(14 * 60 + 32), battery_pct: 80, ..Default::default() };
+        if ferrite_core::model::FIXED_SUPPLY {
+            dev.battery_mv = 13_800; // the RM-08's supply
+        }
         ferrite_ui::clipcheck::start(); // text cut off fails the test (Drop below)
         T { app, t: 1000, s: Sample::new(), fb: FrameBuffer::new(), live: LiveAll::default(), dev }
     }
@@ -234,6 +244,25 @@ impl T {
         assert!(d.contains(text), "{text:?} not drawn on {}:\n{d}", self.name());
     }
 
+    /// [`T::shows`] for a help or note the RM-08's 16 px text may end early (its last whole line, the rest left
+    /// out on purpose): there its start is asserted, its first words; elsewhere all of it.
+    #[track_caller]
+    pub fn shows_start(&mut self, text: &str) {
+        if !ferrite_ui::fonts::LARGE {
+            return self.shows(text);
+        }
+        let start: String = text.split(' ').take(2).collect::<Vec<_>>().join(" ");
+        self.shows(&start);
+    }
+
+    /// Asserts the screen draws `text`, except on the RM-08 (16 px), where it is left out for room.
+    #[track_caller]
+    pub fn shows_unless_large(&mut self, text: &str) {
+        if !ferrite_ui::fonts::LARGE {
+            self.shows(text);
+        }
+    }
+
     /// Asserts the screen doesn't draw `text`.
     #[track_caller]
     pub fn hides(&mut self, text: &str) {
@@ -245,12 +274,13 @@ impl T {
     #[track_caller]
     pub fn reads(&self, text: &str) {
         let d = self.ui();
+        let text = &crate::tests::shown_hints(text); // the hint keys as this radio prints them
         assert!(d.contains(text), "{text:?} not in the readback of {}:\n{d}", self.name());
     }
 
     /// Pixels of colour `c` drawn between rows `y0` and `y1`.
     pub fn px(&self, y0: i32, y1: i32, c: u16) -> usize {
-        (y0..y1).flat_map(|y| (0..240).map(move |x| (x, y))).filter(|&(x, y)| self.fb.at(x, y) == c).count()
+        (y0..y1).flat_map(|y| (0..ferrite_ui::panel::W).map(move |x| (x, y))).filter(|&(x, y)| self.fb.at(x, y) == c).count()
     }
 }
 
@@ -288,8 +318,11 @@ impl ferrite_ui::panel::Panel for Texts {
 /// with the not-default dot.
 #[test]
 fn menu_rows_fit_at_14px() {
+    if ferrite_ui::fonts::LARGE {
+        return; // the RM-08's menus (16 px values): a value that doesn't fit beside its name shows in the help column (land::menu_fit)
+    }
     use crate::screens::groups::{Group, GROUP_ITEMS, SUBS};
-    use ferrite_ui::assets::UI_14;
+    use ferrite_ui::fonts::MENU;
     use ferrite_ui::gfx::text4_width;
     let mut out = std::collections::BTreeSet::new();
     for ready in [false, true] {
@@ -303,9 +336,9 @@ fn menu_rows_fit_at_14px() {
                 for sel in [0u8, 1] {
                     let grp = Group { row: if sel == 1 { i } else { 255 }, ..grp };
                     let (name, v, dot, _) = grp.row(&t.app, &t.dev, &t.s, i);
-                    let nw = text4_width(name.as_bytes(), &UI_14).min(232 - 25 - 40);
+                    let nw = text4_width(name.as_bytes(), &MENU).min(232 - 25 - 40);
                     let room = 232 - 25 - nw - if dot { 18 } else { 8 };
-                    let vw = text4_width(v.as_bytes(), &UI_14);
+                    let vw = text4_width(v.as_bytes(), &MENU);
                     if vw > room {
                         out.insert(std::format!("0 {} {} {}: {:?} {:?} ({} > {})", g, sub, i + 1, name, core::str::from_utf8(v.as_bytes()).unwrap(), vw, room));
                     }
@@ -321,11 +354,11 @@ fn menu_rows_fit_at_14px() {
             SUBS.iter().find(|x| x.0 == (p[0], p[1])).and_then(|x| x.1.get(p[2] as usize - 1)).map(|e| e.name())
         };
         let Some(name) = name else { continue };
-        let nw = text4_width(name.as_bytes(), &UI_14).min(232 - 25 - 40);
+        let nw = text4_width(name.as_bytes(), &MENU).min(232 - 25 - 40);
         for v in vals {
             for dot in [false, true] {
                 let room = 232 - 25 - nw - if dot { 18 } else { 8 };
-                let vw = text4_width(v.as_bytes(), &UI_14);
+                let vw = text4_width(v.as_bytes(), &MENU);
                 if vw > room {
                     out.insert(std::format!("0 {} {} {}: {:?} {:?} ({} > {}{})", p[0], p[1], p[2], name, v, vw, room, if dot { " with the dot" } else { "" }));
                 }
@@ -340,10 +373,10 @@ fn menu_rows_fit_at_14px() {
         t.dev.tx_built = false;
         for (i, (name, _)) in crate::screens::advanced::GROUPS.iter().enumerate() {
             for v in [crate::screens::advanced::group_value(&t.app, 1024, &t.dev, i), crate::screens::advanced::group_value(&T::new().app, 1024, &T::new().dev, i)] {
-                let nw = text4_width(name.as_bytes(), &UI_14).min(232 - 25 - 40);
-                let (room, vw) = (232 - 25 - nw - 8, text4_width(v.as_bytes(), &UI_14));
+                let nw = text4_width(name.as_bytes(), &MENU).min(232 - 25 - 40);
+                let (room, vw) = (232 - 25 - nw - 8, text4_width(v.as_bytes(), &MENU));
                 let name_room = 232 - 25 - if v.is_empty() { 8 } else { 40 };
-                if vw > room || text4_width(name.as_bytes(), &UI_14) > name_room {
+                if vw > room || text4_width(name.as_bytes(), &MENU) > name_room {
                     out.insert(std::format!("0 {}: {:?} {:?} ({} > {})", i + 1, name, core::str::from_utf8(v.as_bytes()).unwrap(), vw, room));
                 }
             }
@@ -352,8 +385,8 @@ fn menu_rows_fit_at_14px() {
         for t in [T::new(), T::ready()] {
             for item in crate::slot::QUICK {
                 let v = crate::screens::quick::row_value(&t.app, item);
-                let nw = text4_width(item.name().as_bytes(), &UI_14).min(232 - 25 - 40);
-                let (room, vw) = (232 - 25 - nw - 18, text4_width(v.as_bytes(), &UI_14));
+                let nw = text4_width(item.name().as_bytes(), &MENU).min(232 - 25 - 40);
+                let (room, vw) = (232 - 25 - nw - 18, text4_width(v.as_bytes(), &MENU));
                 if vw > room {
                     out.insert(std::format!("Quick {:?}: {:?} ({} > {} with the dot)", item.name(), core::str::from_utf8(v.as_bytes()).unwrap(), vw, room));
                 }

@@ -1,16 +1,9 @@
-/* The stock bootloader owns 0x08000000-0x08002FFF and jumps here. The bootloader itself takes an image to the end
- * of the chip's 1024 KB (0x080FFFFF, image offsets below 0xFD000: 1,012 KB; decision 338), but a 960 KB tx-bench image
- * boot-looped on the black radio (Dec 9, 2026, ferrite#523) while 944.7 KB ran. Until a read-back explains it, the
- * app stops below 0x080F0000, stock's marker sector (one word, UV85/BJ90, only stock firmware writes; BACKUP-12):
- * 948 KB, so an image that would not run doesn't link. tools/btf.py (FERRITE_MAX) and tools/flash.py check the same. */
-MEMORY
-{
-  FLASH : ORIGIN = 0x08003000, LENGTH = 948K
-  RAM   : ORIGIN = 0x20000000, LENGTH = 96K
-}
+/* The radio's MEMORY (where the stock bootloader starts the app, how far it may run): memory/<radio>.x, which
+ * build.rs copies in as radio.x (ferrite_core::model). Everything below is the same on every radio. */
+INCLUDE radio.x
 
-/* Code starts after the model tags, which must sit at 0x080033E0 (image offset 0x3E0, read by the stock updater)
- * and 0x080037E0 (0x7E0: the bootloader compares it at every power-on and shows "Firmware Error!" instead of
+/* Code starts after the model tags, which must sit at image offset 0x3E0 (0x080033E0 on the RT-950, read by the
+ * stock updater) and 0x7E0 (0x080037E0: the bootloader compares it at every power-on and shows "Firmware Error!" instead of
  * starting the app when it differs; 0x08000654, found on the radio Oct 11, 2026). */
 _stext = ORIGIN(FLASH) + 0x800;
 

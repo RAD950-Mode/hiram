@@ -25,8 +25,6 @@ use embassy_sync::once_lock::OnceLock;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use ferrite_app::radio_data::RadioData;
-#[cfg(not(feature = "bringup"))]
-use ferrite_core::layout::WRITABLE;
 use ferrite_store::{FlashStore, Nor, NorError};
 use uradio_bus::{Delay, Spi};
 use w25q::W25q;
@@ -64,11 +62,13 @@ pub(crate) fn sus_of(maker: u8) -> Option<Sus> {
 /// The longest a read waits for a program or erase it can't suspend (several times a slow sector erase).
 const WAIT_READ_US: u32 = 2_000_000;
 
-/// Where writes may go: ferrite_core::layout::WRITABLE, or nowhere in the bring-up build.
-#[cfg(not(feature = "bringup"))]
-pub(crate) const WRITE_OK: &[core::ops::Range<u32>] = &WRITABLE;
-#[cfg(feature = "bringup")]
-pub(crate) const WRITE_OK: &[core::ops::Range<u32>] = &[];
+/// Nothing is ever written to the SPI flash, and the store is never mounted (the settings are the defaults, in RAM for
+/// the power-on): the bring-up build.
+pub(crate) const READ_ONLY: bool = cfg!(feature = "bringup");
+
+/// Where writes may go: layout 3's `ferrite_core::layout::WRITABLE` (every radio's), or nowhere in a [`READ_ONLY`]
+/// build.
+pub(crate) const WRITE_OK: &[core::ops::Range<u32>] = if READ_ONLY { &[] } else { &ferrite_core::layout::WRITABLE };
 
 /// The W25Q (None when it didn't answer at power on: nothing is stored this power-on).
 pub struct Chip {
@@ -119,8 +119,8 @@ impl Chip {
     }
 
     fn start(&mut self, op: u8, addr: u32, data: &[u8]) -> ferrite_store::Result {
-        // The bring-up build never programs or erases, whatever asks (the store isn't even mounted there).
-        if cfg!(feature = "bringup") {
+        // A read-only build (bring-up) never programs or erases, whatever asks (the store isn't even mounted there).
+        if READ_ONLY {
             return Err(NorError);
         }
         let spi = self.spi.as_mut().ok_or(NorError)?;

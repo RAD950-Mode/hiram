@@ -82,6 +82,21 @@ impl Agc {
             self.gain = (self.gain + (self.gain >> 9).max(1)).min(MAX_GAIN);
         }
     }
+
+    /// [`Agc::chunk`]'s steps without the scaling: the gain (Q8) `chunk` would apply to `x`, with the same attack
+    /// and release. For a caller that ramps the gain itself (the RM-08's sound card: a step at a chunk's edge is a
+    /// click).
+    pub fn measure(&mut self, x: &[i16], open: bool) -> u16 {
+        let peak = x.iter().map(|&v| (v as i32).abs()).max().unwrap_or(0);
+        if !self.fixed && peak > 0 && peak * self.gain as i32 > PEAK_HI * UNITY as i32 {
+            self.gain = ((PEAK_HI * UNITY as i32) / peak).clamp(1, MAX_GAIN as i32) as u16;
+        }
+        let g = self.gain;
+        if !self.fixed && open && peak * (g as i32) < PEAK_LO * UNITY as i32 {
+            self.gain = (self.gain + (self.gain >> 9).max(1)).min(MAX_GAIN);
+        }
+        g
+    }
 }
 
 #[cfg(test)]
@@ -150,6 +165,21 @@ mod tests {
         a.fix(None);
         a.chunk(&mut tone(10), true);
         assert!(a.gain() > 3 * UNITY);
+    }
+
+    /// `measure` keeps the same gain as `chunk` and reports the gain `chunk` applied.
+    #[test]
+    fn measure_matches_chunk() {
+        let (mut a, mut b) = (Agc::new(), Agc::new());
+        for i in 0..3000 {
+            let amp = [300, 2_000, 20_000, 9_000][(i / 400) % 4];
+            let x = tone(amp);
+            let mut y = x;
+            a.chunk(&mut y, i % 7 != 0);
+            let g = b.measure(&x, i % 7 != 0) as i32;
+            assert_eq!(y[0] as i32, ((x[0] as i32 * g) >> 8).clamp(-32768, 32767));
+            assert_eq!(a.gain(), b.gain());
+        }
     }
 
     #[test]

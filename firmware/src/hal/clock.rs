@@ -16,8 +16,11 @@ use super::{modify, rd, wr};
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use ferrite_core::clocktree::{switch_steps, Elapsed, Step, Tree};
 
+/// The build's speed: 120 MHz; the RM-08 (a mobile on a fixed supply) 240 MHz, set once at power on and never
+/// switched: a switch disturbed the USB block (a bulk transfer damaged at each, Dec 10, 2026), and the screen's
+/// render is the remote head's speed.
 #[cfg(not(any(feature = "clock-24", feature = "clock-48", feature = "clock-96", feature = "clock-144", feature = "clock-192", feature = "clock-240")))]
-const MULT: u32 = 15;
+const MULT: u32 = if ferrite_core::model::FIXED_SUPPLY { 30 } else { 15 };
 #[cfg(feature = "clock-24")]
 const MULT: u32 = 3;
 #[cfg(feature = "clock-48")]
@@ -31,7 +34,7 @@ const MULT: u32 = 24;
 #[cfg(feature = "clock-240")]
 const MULT: u32 = 30;
 
-/// The build's speed: 120 MHz, or a `clock-*` bench speed.
+/// The build's speed: 120 MHz (the RM-08 240), or a `clock-*` bench speed.
 pub const NORMAL: Tree = Tree::new(MULT);
 /// Low Power Mode's speed, 24 MHz (never above the build's).
 pub const LOW: Tree = if ferrite_core::clocktree::LOW.mult < MULT { ferrite_core::clocktree::LOW } else { NORMAL };

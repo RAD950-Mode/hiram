@@ -286,7 +286,9 @@ fn modes_random_streams_keep_the_rules() {
     check("modes", 61, 3_000, gen, run);
     let n: Vec<u32> = REACHED.iter().map(|x| x.load(Relaxed)).collect();
     std::println!("modes: steps in each mode {:?}, {} data key-ups, {} in Low Power Mode, {} with a monitor, {} with tone search in Low Power Mode", &n[..9], n[10], n[11], n[12], n[13]);
-    assert!(n[..9].iter().all(|&x| x > 3) && n[10] > 10 && n[11] > 50 && n[12] > 20, "the sequences reach every mode: {n:?}");
+    // (no Low Power Mode on the RM-08: n[11] stays 0 there)
+    let lpm_ok = ferrite_core::model::NO_LPM || n[11] > 50;
+    assert!(n[..9].iter().all(|&x| x > 3) && n[10] > 10 && lpm_ok && n[12] > 20, "the sequences reach every mode: {n:?}");
 }
 
 /// ferrite#131: beacons, KISS frames and digipeats key the radio during HF mode, the band scope, the counter, tone

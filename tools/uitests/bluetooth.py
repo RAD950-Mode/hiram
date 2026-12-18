@@ -61,7 +61,7 @@ def bt_reads_and_writes_without_pin(t):
     t.eq(bt.link.read(fl.CHANNEL, 0), rec, "channel 1 as it was")
     u = t.ui()
     t.check(u.id not in ("Confirm", "Pin") and not u.popup, "no prompt on the radio", u.id)
-    u = t.keys("MENU 0 9 2")
+    u = t.keys("OK 0 9 2")
     names = u.names()
     t.check(len(names) > 1 and "Link" in names[1], "0 9 2 2: the link's status", names)
     t.check(not any("device" in n.lower() or "approved" in n.lower() for n in names), "no device list", names)
@@ -140,7 +140,7 @@ def bt_wrong_pins_count_with_the_keypads(t):
                 t.check(u.toast and "Bluetooth" in u.toast["head"] + u.toast["body"], "the radio shows it", u.toast)
         t.eq(raw.link.ask(fl.AUTH, the_pin(t).encode())[0], 7, "after the third: busy, even the right PIN")
         t.home()
-        u = t.keys("MENU 0 9 3 1 MENU")
+        u = t.keys("OK 0 9 3 1 OK")
         if u.id == "Pin":
             t.check((u["pin"] or {}).get("note", "").startswith("Wait"), "the keypad's PIN entry waits too", u["pin"])
         t.home()

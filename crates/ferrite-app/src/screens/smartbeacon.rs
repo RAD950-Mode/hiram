@@ -20,7 +20,8 @@ pub struct SmartBeacon {
 }
 
 const ROWS: u8 = 1 + SB_N as u8;
-/// The value rows' names, in [`crate::aprs::SB_LIMITS`]' order.
+
+
 const NAMES: [&[u8]; SB_N] = [b"Slow speed", b"Slow rate", b"Fast speed", b"Fast rate", b"Turn angle", b"Turn slope", b"Turn time"];
 
 /// A rate in seconds: "3 min", "90 s".
@@ -61,6 +62,9 @@ impl SmartBeacon {
     }
 }
 
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
+super::layout!("smartbeacon");
+
 impl View for SmartBeacon {
     fn name(self) -> &'static str {
         "Smart beacon"
@@ -92,22 +96,7 @@ impl View for SmartBeacon {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, _: &Cx<impl ChannelStore>) {
-        app.page(lcd, 0u8);
-        let c = *app.aprs_cfg();
-        let v = c.sb_values();
-        app.list_head(lcd, b"Smart beacons", if c.smart() { b"" } else { b"not in use" });
-        app.row1(lcd, 0, b"Preset", SB_NAMES[c.sb_preset as usize % SB_NAMES.len()].as_bytes(), c.sb_preset != 0, self.row == 0, false);
-        let mut b = Buf::<40>::new();
-        for (i, name) in NAMES.iter().enumerate() {
-            value_text(&v, i, app.set.units, &mut b);
-            app.row1(lcd, 1 + i, name, b.as_bytes(), false, self.row as usize == 1 + i, false);
-        }
-        let help = if c.smart() {
-            txt!("Slow rate under the slow speed, fast rate from the fast speed; a turn beacons sooner.")
-        } else {
-            txt!("Used when the beacon mode is Smart.")
-        };
-        app.help_txt(lcd, 300 - 52, 48, help, b"MENU 0 5 6 6");
+        layout::render(self, app, lcd);
     }
 
     fn hints(self, _: &App) -> Hints {

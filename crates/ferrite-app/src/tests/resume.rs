@@ -146,13 +146,13 @@ fn closed_tool_clears_and_old_record_reads_home() {
     t.open(Dest::Group(3));
     let t = cycle(&mut t);
     assert_eq!(t.app.set.resume_tool, 0, "a menu isn't a tool");
-    // An older firmware's record is one byte shorter: it loads as home.
+    // An older firmware's record ends before the tool (and 0 7 3 4's airband display and 0 7 3 5's drive view after it): it loads as home.
     let mut s = crate::settings::Settings::DEFAULT;
     s.resume_tool = 1;
     let mut v = V(Vec::new());
     s.save(&mut v);
     let mut old = crate::settings::Settings::DEFAULT;
-    old.load(&mut SliceSource(&v.0[..v.0.len() - 3 - 20 - crate::persist::PERMIT_BYTES - crate::persist::KEYS_DIM_AF_BYTES])); // before the tool, 0 7 1 2's colour, 0 7 3 4, the e-mail's rest (20) and the talk permit
+    old.load(&mut SliceSource(&v.0[..v.0.len() - 4 - 20 - crate::persist::PERMIT_BYTES - crate::persist::KEYS_DIM_AF_BYTES])); // before the tool, 0 7 1 2's colour, 0 7 3 4, 0 7 3 5's drive view, the e-mail's rest (20) and the talk permit
     assert_eq!(old.resume_tool, 0);
 }
 

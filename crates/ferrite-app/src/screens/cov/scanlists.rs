@@ -66,7 +66,7 @@ fn editor_rows() {
     (q.start, q.end) = (mhz(50), mhz(70));
     t.s.request(crate::data::Op::Preset(0, q));
     t.draw();
-    t.shows("Crosses 64 MHz: a scan of it is refused (SCAN-14)");
+    t.shows_start("Crosses 64 MHz: a scan of it is refused (SCAN-14)");
     (q.start, q.end) = (mhz(140), mhz(440));
     t.s.request(crate::data::Op::Preset(0, q));
     t.draw();

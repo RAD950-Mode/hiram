@@ -121,11 +121,11 @@ fn go_while_moving() {
     t.tap(Key::Menu);
     assert_eq!(page(&t), Page::Go);
     t.reads("title=\"Go to\"");
-    t.shows("Course up \u{b7} 48 km/h");
+    t.shows(if ferrite_ui::fonts::LARGE { "Course up" } else { "Course up \u{b7} 48 km/h" }); // (the RM-08: the speed's room is the ETA's)
     t.shows("ETA");
     t.tap(Key::Right); // the next waypoint
     t.s.fix.set(None);
     t.draw();
-    t.shows("No GPS fix: no distance");
+    t.shows(if ferrite_ui::fonts::LARGE { "No GPS fix" } else { "No GPS fix: no distance" });
     t.shows("North up");
 }

@@ -9,7 +9,7 @@ use core::ops::Range;
 
 /// Byte-readable memory.
 pub const PLAIN: [Range<u32>; 5] = [
-    0x0800_0000..0x0810_0000, // main flash, 1 MB
+    0x0800_0000..crate::model::MODEL.flash_end, // main flash: 1 MB on the RT-950 Pro, 960 KB on the RM-08
     0x1FFF_B000..0x1FFF_F000, // boot memory (the AT32's own ISP loader), 16 KB
     0x1FFF_F7E0..0x1FFF_F7F4, // F_SIZE and the 96-bit unique ID
     0x1FFF_F800..0x1FFF_F830, // user system data, 48 B (the AT32's option bytes: FAP, SSB, EPP, EOPB0, data)

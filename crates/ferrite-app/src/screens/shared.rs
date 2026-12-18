@@ -10,15 +10,20 @@ use crate::App;
 use core::hash::{Hash, Hasher};
 use ferrite_core::msg::{Device, LiveAll};
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets::{self as w, Row, StatusBar};
+
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `message` (a message page's heading, line and text).
+super::layout!("shared");
 
 // Regions. Screens reuse the numbers; a screen change clears the content and forgets every hash.
 /// A region's hash after its box was just filled with its background: [`App::dirty_shape`] draws it without a
 /// blank (bit 1 clear, so no hash `dirty_shape` makes equals it).
 pub(crate) const FRESH: u32 = 0xFFFF_FFF0;
 pub(crate) const R_HINT: usize = 0;
+/// [`R_HINT`]'s hash while a two-line toast is up (Ferrite XL: `ferrite_ui::widgets::toast_tall`).
+pub(crate) const TALL_TOAST: u32 = 0x7A11_70A5;
 pub(crate) const R_FRAME: usize = 1; // home: three cards' frames (1-3)
 pub(crate) const R_HEAD: usize = 4; // card headers (4-6)
 pub(crate) const R_FREQ: usize = 7; // frequencies (7-9)
@@ -530,7 +535,7 @@ impl App {
         if !self.dirty(R_PAGE, key | 1) {
             return false;
         }
-        lcd.fill(0, w::SBAR_H, 240, w::HINT_Y - w::SBAR_H, BG);
+        lcd.fill(0, w::SBAR_H, W, w::HINT_Y - w::SBAR_H, BG);
         self.drawn.hash[R_HINT + 1..R_PAGE].fill(0);
         // DISP-31: the scroll cue went with the fill; kept as drawn, the next page's rows drew their part of a cue
         // that wasn't there (the Zones list's cue beside the Zone editor's rows)
@@ -570,14 +575,21 @@ impl App {
             gps: self.gps_shown(dev), // SBAR-7: follows 0 6 1 at once
             bt_on: self.bt_on(), // SBAR-8 (never in Low Power Mode, PWR-24)
             bt: dev.bt,
-            battery: ferrite_core::battery::bars(dev.battery_pct), // SBAR-9: stock's bars, at the thresholds
+            // SBAR-9: stock's bars, at the thresholds; a fixed supply's volts in tenths (the RM-08)
+            battery: if const { ferrite_core::model::FIXED_SUPPLY } { ferrite_core::model::decivolts(dev.battery_mv) } else { ferrite_core::battery::bars(dev.battery_pct) },
             battery_pct: dev.battery_pct, // SBAR-9.2: the number over the icon
             battery_low: dev.battery_low,
-            battery_tier: ferrite_core::battery::tier(dev.battery_pct, dev.battery_low || dev.battery_cutoff),
+            battery_tier: if const { ferrite_core::model::FIXED_SUPPLY } {
+                ferrite_core::model::MODEL.supply.tier(dev.battery_mv)
+            } else {
+                ferrite_core::battery::tier(dev.battery_pct, dev.battery_low || dev.battery_cutoff)
+            },
             battery_cutoff: dev.battery_cutoff,
             blink_off: dev.battery_cutoff && (self.now / 500) % 2 == 1,
             alerts_paused: hf && self.set.same_on(),
-            dry: self.dry_tx(), // SBAR-22, TX-48
+            // SBAR-22, TX-48: the switch's. A dry-only radio (the RM-08) is dry in every transmit build and says so on
+            // the Transmit screen ("Dry TX: no RF"), not as a mark in every bar.
+            dry: self.dry_tx,
             lpm: self.low_power(), // SBAR-24, PWR-24
             sat: self.sat_mark(), // SAT-20
         }
@@ -596,6 +608,13 @@ impl App {
 
     pub(crate) fn render_hint(&mut self, lcd: &mut impl Panel) {
         if let Some(t) = self.toast.filter(|t| !t.center) {
+            if w::toast_tall(t.head.as_bytes(), t.body.as_bytes(), t.icon) {
+                // Ferrite XL's two-line toast: drawn every frame (the screen may have drawn under its upper line),
+                // and marked, so the screen is drawn whole again when it goes (`render_all`)
+                self.drawn.hash[R_HINT] = TALL_TOAST;
+                w::toast(lcd, t.head.as_bytes(), t.body.as_bytes(), t.icon);
+                return;
+            }
             if self.dirty(R_HINT, Mix::new().h(&1u8).h(&t.head).h(&t.body).h(&t.icon).get()) {
                 w::toast(lcd, t.head.as_bytes(), t.body.as_bytes(), t.icon);
             }
@@ -657,13 +676,11 @@ impl App {
         self.help_note(lcd, y, h, crate::screens::groups::Help::Note(Some(t)), path)
     }
 
-    /// A message page (prompts, power off): a centred heading in `c`, an optional second line, wrapped text.
+    /// A message page (prompts, power off): a centred heading in `c`, an optional second line, wrapped text (each
+    /// UI's `layout::message`).
     pub(crate) fn message(&mut self, lcd: &mut impl Panel, head: &[u8], line: &[u8], text: &[u8], c: u16) {
         if self.dirty(R_TOP, Mix::new().h(&head).h(&line).h(&text).get()) {
-            use ferrite_ui::assets::{UI_12, UI_15B};
-            w::field(lcd, 10, 220, 60, 86, 80, head, &w::st(&UI_15B, c, BG, Align::Center));
-            w::field(lcd, 10, 220, 92, 116, 110, line, const { &w::st(&UI_15B, TEXT, BG, Align::Center) });
-            w::wrap(lcd, 16, 208, 124, 290, 140, 15, text, &UI_12, SUB, BG);
+            layout::message(lcd, head, line, text, c);
         }
     }
 
@@ -854,7 +871,7 @@ impl App {
 /// The tone hint on a card (TSRCH-13): "Heard 88.5", "Heard D023I". A DCS code read on air is also the other
 /// polarity's code that sends the same bits (TONE-20.5: D023I is D047N), so both show, the one with the slot's
 /// own code number (`own`, its receive tone) first, else the normal one: "Heard D023I/D047N" on a D023N slot. At
-/// most 17 characters (120 px at UI_12), so a card's state field widens to fit it ([`HEARD_W`] at least).
+/// most 17 characters (120 px at BODY), so a card's state field widens to fit it ([`HEARD_W`] at least).
 /// A state shown as text in a wider field: the tone hint (TSRCH-13) and the DTMF heard (DEC-6.1, "DTMF 101#"); false
 /// for the plain state words.
 pub(crate) fn wide_state(state: &str, lv: &ferrite_core::msg::SlotLive, own: u16, b: &mut Buf<24>) -> bool {

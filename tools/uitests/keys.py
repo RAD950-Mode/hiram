@@ -4,9 +4,9 @@ import time
 from .core import test
 
 # Screens to walk for the hint bar and the status bar's name (keys from home).
-WALK = ["MENU", "MENU 0", "MENU 0 1", "MENU 0 7", "MENU 0 7 5", "MENU 0 9 1", "MENU 0 0", "MENU 0 9 8",
-        "MENU 0 9 8 RIGHT", "MENU 0 9 8 RIGHT RIGHT", "MENU 0 9 8 RIGHT RIGHT RIGHT", "MENU 0 9 1 3", "1 4",
-        "SLOT:long", "MENU 0 2 6", "MENU 0 3 4", "MENU 0 6 6 MENU", "MENU 4 MENU", "MENU MENU", "9:long",
+WALK = ["OK", "OK 0", "OK 0 1", "OK 0 7", "OK 0 7 5", "OK 0 9 1", "OK 0 0", "OK 0 9 8",
+        "OK 0 9 8 RIGHT", "OK 0 9 8 RIGHT RIGHT", "OK 0 9 8 RIGHT RIGHT RIGHT", "OK 0 9 1 3", "1 4",
+        "SLOT:long", "OK 0 2 6", "OK 0 3 4", "OK 0 6 6 OK", "OK 4 OK", "OK OK", "9:long",
         "1:long", "SIDE2:long", "VM:long"]
 
 
@@ -25,8 +25,8 @@ def hint_bars_and_names_fit(t):
         seen.append(f"{u.id}:{u.title}")
         t.check(1 <= len(u.hints) <= 3, f"{seq}: one to three hint pairs", u.hints)
         keys = u.hint_keys()
-        if "BACK" in keys:
-            t.eq(keys.index("BACK"), len(keys) - 1, f"{seq}: BACK comes last")
+        if t.hk("BACK") in keys:
+            t.eq(keys.index(t.hk("BACK")), len(keys) - 1, f"{seq}: BACK comes last")
         t.check(len(u.title) <= 8, f"{seq}: the screen name fits 8 characters", u.title)
         if u.id == "Group":
             t.eq(u.hint("Knob"), "Change", f"{seq}: a group's hint bar names the knob")
@@ -38,7 +38,7 @@ def back_is_one_level(t):
     """A short BACK goes back one level (on home it does nothing); in entry it deletes a digit first."""
     u = t.keys("BACK")
     t.eq(u.id, "Home", "BACK on home")
-    u = t.keys("MENU 0")
+    u = t.keys("OK 0")
     t.eq(u.id, "More", "quick, then 0")
     u = t.keys("BACK")
     t.eq(u.id, "Quick", "BACK: back to quick settings (where it was opened from)")
@@ -83,7 +83,7 @@ def key_lock(t):
     t.eq(u.state["locked"], 1, "locked")
     t.check(u.popup and u.popup["head"] == "Keypad locked", "the popup", u.popup)
     t.eq(u.hints, [("#", "Hold: unlock")], "the hint bar")
-    for k in ("MENU", "5", "SLOT", "UP"):
+    for k in ("OK", "5", "SLOT", "UP"):
         u = t.keys(k)
         t.eq(u.id, "Home", f"{k} locked: still home")
         t.check(u.toast and u.toast["head"].startswith("Locked"), f"{k}: the locked toast", u.toast)
@@ -95,7 +95,7 @@ def key_lock(t):
     t.eq(u.qmenu, [], "hold * locked: no quick menu")
     u = t.press("HASH", long=True)
     t.eq((u.bar["lock"], u.state["locked"]), (0, 0), "hold # unlocks")
-    u = t.keys("MENU")
+    u = t.keys("OK")
     t.eq(u.id, "Quick", "keys work again")
     if was_muted:
         t.home()
@@ -163,10 +163,10 @@ def digit_shortcuts_on_a_channel(t):
 @test("KEY-21", "HOME-8", pages=("Home", "Shortcut"))
 def shortcut_list_runs_a_row(t):
     """MENU 0 9 1 3: the shortcut list; a digit picks a row and OK runs it from home with its popup."""
-    u = t.keys("MENU 0 9 1 3")
+    u = t.keys("OK 0 9 1 3")
     t.eq(u.id, "Shortcut", "MENU 0 9 1 3")
     p0 = t.slot("A")
-    u = t.keys("4 MENU")
+    u = t.keys("4 OK")
     t.eq(u.id, "Home", "OK runs it from home")
     t.check(u.popup and u.popup["head"] == "Watch", "with its popup", u.popup)
     t.press("4", long=True)
@@ -181,18 +181,18 @@ def side2_counter_and_big_steps(t):
     t.eq(u.id, "Counter", "hold SIDE2 alone")
     t.home()
     f0 = float(t.ui().active["freq"])
-    t.r.down("SIDE2")
+    t.down("SIDE2")
     time.sleep(0.15)
     t.r.knob(+1)
     time.sleep(0.9)
-    t.r.up("SIDE2")
+    t.up("SIDE2")
     u = t.ui(0.2)
     t.eq(u.id, "Home", "SIDE2 + knob: no counter")
     t.check(abs(float(u.active["freq"]) - f0 - 1.0) < 1e-6, "SIDE2 + knob: 1 MHz", u.active["freq"])
-    t.r.down("SIDE2")
+    t.down("SIDE2")
     time.sleep(0.15)
     t.r.knob(-1)
-    t.r.up("SIDE2")
+    t.up("SIDE2")
     t.check(abs(float(t.ui(0.2).active["freq"]) - f0) < 1e-6, "and back", t.ui(0).active["freq"])
 
 
@@ -201,18 +201,18 @@ def remote_keys_and_readback(t):
     """The link's keys: every key name answers (`ui keys`), short and long presses and down/up apart reach the
     screens as the keypad's do; keys typed fast are all taken."""
     names = t.r.ui_text(1)
-    for k in ("MENU", "BACK", "UP", "DOWN", "LEFT", "RIGHT", "SLOT", "VM", "STAR", "HASH", "SIDE1", "SIDE2"):
+    for k in ("MENU", "BACK", "UP", "DOWN", "LEFT", "RIGHT", "SLOT", "VM", "STAR", "HASH", "SIDE1", "SIDE2"):  # the link's names
         t.check(f"\n{k} " in "\n" + names, f"`ui keys` lists {k}", names[:200])
     t.check(all(f"\n{d} " in "\n" + names for d in "0123456789"), "the digits", names)
     f0 = t.ui().state["frame"]
-    u = t.keys("MENU")
+    u = t.keys("OK")
     t.check(u.state["frame"] > f0, "a key redraws", u.state)
     t.home()
-    t.r.keys("1 4 6 STAR 9 4")  # typed at full speed: none dropped
+    t.send("1 4 6 STAR 9 4")  # typed at full speed: none dropped
     u = t.ui(0.3)
     t.eq((u.id, u["entry"]["args"][0] if u["entry"] else None), ("Entry", "146.94"), "every key typed ahead")
     t.home()
-    t.r.down("MENU")
+    t.down("OK")
     time.sleep(0.9)
-    t.r.up("MENU")
+    t.up("OK")
     t.eq(t.ui().id, "More", "MENU down and up 0.9 s apart: a long press")

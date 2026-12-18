@@ -35,7 +35,7 @@ def parse_coord(s):
 
 def page(t):
     t.home()
-    u = t.keys("MENU 0 6 2")
+    u = t.keys("OK 0 6 2")
     t.eq(u.id, "Gps", "MENU 0 6 2")
     return u
 
@@ -53,7 +53,7 @@ def position_in_each_format(t):
     it): every format the same place, and (radio) the module's GGA's."""
     need_fix(t)
     # 0 6 3 is set on the radio's menu (the knob, which goes round them); the terminal can't set it yet.
-    u = t.keys("MENU 0 6 3")
+    u = t.keys("OK 0 6 3")
     start = u.sel["value"]
     places = {}
     for _ in range(6):
@@ -69,7 +69,7 @@ def position_in_each_format(t):
         else:
             places[f] = (parse_coord(big), parse_coord(small))
         t.home()
-        t.keys("MENU 0 6 3")
+        t.keys("OK 0 6 3")
         u = t.knob(1)
     t.eq(u.sel["value"], start, "round the formats, back to the first")
     t.check(len(places) >= 3, "the formats", list(places))
@@ -148,7 +148,7 @@ def compose_stops_at_67(t):
     """Compose counts against the 67 characters APRS allows ("34/67"); the key that would pass it is refused with
     "67 characters: the APRS limit" and the count stays 67/67. (The draft is put back after.)"""
     t.home()
-    t.keys("MENU 0 5 2")
+    t.keys("OK 0 5 2")
     u = t.keys("HASH")
     t.eq(u.id, "Compose", "# on the messages: compose")
     to0 = (u["compose"] or {}).get("to", "")

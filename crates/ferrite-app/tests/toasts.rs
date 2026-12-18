@@ -22,7 +22,30 @@ struct Call {
 }
 
 /// The string literals in one argument: `b"..."` and `"..."` both count.
+/// `arg` with each `by_radio!(rt950, rm08 = rm08)` reduced to this build's radio's literal.
+fn by_radio_arg(arg: &str) -> String {
+    let rm08 = ferrite_core::model::MODEL.id == 2;
+    let mut out = String::new();
+    let mut rest = arg;
+    while let Some(k) = rest.find("by_radio!(") {
+        out.push_str(&rest[..k]);
+        let inner = &rest[k + "by_radio!(".len()..];
+        let Some(m) = inner.find("rm08 =") else { out.push_str(inner); return out };
+        // the rm08 literal runs to the macro's closing paren after it
+        let after = &inner[m + "rm08 =".len()..];
+        let end = after.find(')').unwrap_or(after.len());
+        out.push_str(if rm08 { &after[..end] } else { &inner[..m] });
+        rest = &after[(end + 1).min(after.len())..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn literals(arg: &str) -> Vec<String> {
+    // by_radio!(rt950, rm08 = rm08): only this build's radio's text is shown, so only it is measured (the RM-08's
+    // 16 px text is wider than the RT-950's 12 px)
+    let picked = by_radio_arg(arg);
+    let arg = picked.as_str();
     let b = arg.as_bytes();
     let mut out = Vec::new();
     let mut i = 0;

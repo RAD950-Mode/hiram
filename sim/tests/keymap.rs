@@ -119,7 +119,11 @@ fn record(from: usize, to: usize) -> String {
 /// Compares part `from..to` with its record (`UPDATE_GOLDEN=1` writes it instead).
 fn check(from: usize, to: usize) {
     let got = record(from, to);
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("golden/keys/screens-{from:02}-{:02}.txt", to - 1));
+    // each radio's own record (the RM-08's words name its own keys: "tap P1 again")
+    let m = ferrite_core::model::MODEL;
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("golden/keys");
+    let dir = if m.slug == "rt950" { dir } else { dir.join(m.slug) };
+    let path = dir.join(format!("screens-{from:02}-{:02}.txt", to - 1));
     if std::env::var("UPDATE_GOLDEN").is_ok() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &got).unwrap();

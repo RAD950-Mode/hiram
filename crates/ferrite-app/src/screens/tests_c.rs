@@ -523,7 +523,7 @@ fn hint_overflow(t: &mut T) -> Option<std::string::String> {
     let h = t.app.screen().hints(&t.app);
     let items = h.as_slice();
     let total = ferrite_ui::widgets::hint_width(&mut t.fb, items);
-    (items.len() > ferrite_ui::widgets::HINT_MAX || total > 224).then(|| std::format!("{}: {} hints, {} px: {:?}", t.name(), items.len(), total, items))
+    (items.len() > ferrite_ui::widgets::HINT_MAX || total > ferrite_ui::panel::W - 16).then(|| std::format!("{}: {} hints, {} px: {:?}", t.name(), items.len(), total, items))
 }
 
 /// KEY-9: every screen's hint bar, rendered, fits: each destination in the manual, opened from home, and the
@@ -1520,14 +1520,22 @@ fn quick_page_changes_settings_as_the_menu_does() {
     t.tap(Key::Left);
     t.tap(Key::Up);
     assert_eq!(cell(&t), 0, "the top left stays");
-    t.tap(Key::Right);
-    t.tap(Key::Right);
-    t.tap(Key::Right);
-    assert_eq!(cell(&t), 2, "the right edge stays");
-    t.tap(Key::Down);
-    t.tap(Key::Down);
-    t.tap(Key::Down);
-    assert_eq!(cell(&t), 8);
+    // (the grid's columns: three, Ferrite XL's two; geometry::qgrid)
+    let cols = crate::screens::geometry::qgrid::COLS;
+    for _ in 0..cols {
+        t.tap(Key::Right);
+    }
+    assert_eq!(cell(&t), cols - 1, "the right edge stays");
+    for _ in 0..9 / cols {
+        t.tap(Key::Down);
+    }
+    // down the right edge to its last row (cell 8 of the 3 x 3)
+    let n = Page::Aprs.cells().len() as u8;
+    let mut want = cols - 1;
+    while want + cols < n {
+        want += cols;
+    }
+    assert_eq!(cell(&t), want);
     t.tap(Key::Digit(2)); // Beacon, 0 5 6 1
     assert_eq!(cell(&t), 1);
     assert_eq!(Page::Aprs.cells()[1].1, &[5, 6, 1]);
@@ -1564,9 +1572,9 @@ fn quick_page_cells_are_menu_settings() {
             let mut b = Buf::<24>::new();
             assert!(crate::screens::groups::wired(&t.app, &Device::default(), p, &mut b).is_some(), "{page:?} {label}: {p:?} is wired");
             assert!(crate::screens::groups::entry_of(p).is_some(), "{page:?} {label}: {p:?} is a menu item");
-            let w = text4_width(label.as_bytes(), &ferrite_ui::assets::UI_12);
-            // 6 px in from the cell's left, 3 px clear of its right border
-            assert!(w <= 63, "{page:?}: {label} fits its cell ({w} px)");
+            let w = text4_width(label.as_bytes(), &ferrite_ui::fonts::BODY);
+            // 6 px in from the cell's left, 3 px clear of its right border (the grid's columns: geometry::qgrid)
+            assert!(w <= (ferrite_ui::panel::W - 9) / crate::screens::geometry::qgrid::COLS as i32 - 13, "{page:?}: {label} fits its cell ({w} px)");
         }
     }
 }
@@ -1578,8 +1586,11 @@ fn quick_page_cuts_values_at_a_word() {
     assert_eq!(short(b"Off"), (b"Off".as_slice(), false));
     assert_eq!(short(b"WIDE1-1,WIDE2-1"), (b"WIDE1-1".as_slice(), true));
     assert_eq!(short(b"Every 10 min"), (b"Every 10".as_slice(), true));
-    assert_eq!(short(b"7 Handheld"), (b"7".as_slice(), true));
-    assert_eq!(short(b"APRS first"), (b"APRS".as_slice(), true));
+    // (whole where the cell has room: Ferrite XL's two wider columns)
+    let room = (ferrite_ui::panel::W - 9) / crate::screens::geometry::qgrid::COLS as i32 - 15;
+    let whole = |v: &'static [u8]| ferrite_ui::gfx::text4_width(v, &ferrite_ui::fonts::BODY) <= room;
+    assert_eq!(short(b"7 Handheld"), if whole(b"7 Handheld") { (b"7 Handheld".as_slice(), false) } else { (b"7".as_slice(), true) });
+    assert_eq!(short(b"APRS first"), if whole(b"APRS first") { (b"APRS first".as_slice(), false) } else { (b"APRS".as_slice(), true) });
 }
 
 /// MENU-34, APRS-50, TEXT-10: OK on the APRS page's "Bcn text" opens the beacon comment in the message editor,

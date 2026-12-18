@@ -98,7 +98,7 @@ fn hot_cells(heat: &[u32]) -> Vec<(u32, i32, i32)> {
     let mut cells = BTreeMap::new();
     for (i, &h) in heat.iter().enumerate() {
         if h > 0 {
-            let (x, y) = (i as i32 % 240, i as i32 / 240);
+            let (x, y) = (i as i32 % ferrite_ui::panel::W, i as i32 / ferrite_ui::panel::W);
             *cells.entry((x / 8 * 8, y / 8 * 8)).or_insert(0u32) += h;
         }
     }
@@ -307,6 +307,71 @@ const BUDGET: &[(&str, u64)] = &[
     ("Home broadcast", 1010000), // Oct 21, 2026: the test radio waits 3 s more (radio()), which moves the RDS text by 0.1 %
 ];
 
+/// A landscape screen's own budgets where [`BUDGET`]'s scaled by the width is short for the same drawing.
+const BUDGET_WIDE: &[(&str, u64)] = &[
+    // the same rows as the RT-950's (145,648 px there, a budget with no headroom), between the same 12 px margins:
+    // 296 px wide against 216, x 1.37 (200,048 px measured Dec 1, 2026; 202,104 under the bezel's taller bars,
+    // Dec 8, 2026)
+    ("A5 Value editor", 203000),
+    // the RM-08's 16 px rows (24 px, the preset's seven) and its help column: 79,156 px measured Dec 7, 2026; 81,344
+    // under the bezel's taller bars, Dec 8, 2026
+    ("A11 Range preset", 82000),
+    // the RM-08's 43 px two-line rows (16 px): 121,856 px measured Dec 7, 2026
+    ("A16a Quick messages", 123000),
+    ("C1 Event log", 123000),
+    ("C3 APRS heard", 123000),
+    ("C3a APRS sent", 121000),
+    ("C5 APRS messages", 123000),
+    // the RM-08's menus across the screen with their help line (the user's pick, Dec 8, 2026): 100,060 px
+    ("D1 Quick", 102000),
+    ("C12 Range presets", 121000),
+    ("C13 Skip list", 121000),
+    ("B26 ACARS", 123000),
+    ("C3b APRS traffic", 123000),
+    // the RM-08's home under the bezel's taller bars (Dec 8, 2026): 1,371,304 px, over the RT-950's scaled 1,346,666;
+    // 1,380,816 with receiving's green tab and frame (Dec 8, 2026: their own region, drawn as receiving starts and ends)
+    // 0.9.12's timed scan resume (from the carrier drop): slot C now scans through the run, and its strip is always
+    // on the RM-08's home (1,860,956 px then; 1.39 M before)
+    ("Home broadcast", 1900000),
+];
+
+/// Ferrite XL's own budgets where [`BUDGET`]'s is short for its 16 px text on the same 240 px width.
+const BUDGET_XL: &[(&str, u64)] = &[
+    // squelch's level bar and its three-line note (the note only when its words change): 149,804 px measured
+    // Dec 16, 2026
+    ("A5 Value editor", 160000),
+    // the 16 px rows (25 px, the preset's seven) and its three-line help box: 75,600 px measured Dec 16, 2026, as
+    // the RM-08's 16 px rows (81,344 there)
+    ("A11 Range preset", 82000),
+    // the 16 px rows' taller text (measured Dec 16, 2026, with a few per cent over): the
+    // two-line lists' 42 px rows 91,064 (the RM-08's 43 px rows: 121,856 at 320 px); the waypoints 144,960; the
+    // transmit card's rows 16,360; tone search 68,424; scan's two-line card and 20 px rows 52,272; the zone editor's
+    // 22 px rows under three lines of help 61,680
+    ("A12 Zone editor", 64000),
+    ("A16a Quick messages", 94000),
+    ("C1 Event log", 94000),
+    ("C3 APRS heard", 94000),
+    ("C3a APRS sent", 94000),
+    ("C3b APRS traffic", 94000),
+    ("C5 APRS messages", 94000),
+    ("C12 Range presets", 94000),
+    ("C13 Skip list", 94000),
+    ("B26 ACARS", 94000),
+    ("C14 Waypoints", 149000),
+    ("B6 Transmit", 17000),
+    ("B14 Tone search", 71000),
+    ("B9 Scan", 54000),
+    // the menus' rows scroll (six or seven showing, the user's pick, Dec 16, 2026: the help box under them five
+    // lines), so a step past the window redraws every row and the taller help: measured Dec 16, 2026 (Quick
+    // 102,480; More 163,920; a group 84,240 and 104,520; a list 100,560 and 84,240)
+    ("D1 Quick", 106000),
+    ("D2 More", 169000),
+    ("D3 Settings group", 87000),
+    ("D3 Settings group #2", 108000),
+    ("D3 Settings list", 104000),
+    ("D3 Settings list #2", 87000),
+];
+
 /// DISP-25: no live update on any screen shows a pixel that is neither its old value nor its new one, and none
 /// writes more than its budget.
 #[test]
@@ -323,8 +388,13 @@ fn no_flicker_and_overdraw_in_budget() {
                 bad.push(format!("{name}: {} at {} ms: {} px flicker in {:?}", h.screen, h.at, h.report.flicker, h.report.bbox));
             }
         }
-        match BUDGET.iter().find(|(n, _)| *n == name) {
-            Some(&(_, b)) if writes > b => bad.push(format!("{name}: {writes} px written by live updates, budget {b}")),
+        // (measured on the RT-950 Pro's 240 px width: a live update is mostly rows and fields across the width, so
+        // a wider screen's budget is that much larger)
+        let wide = (ferrite_ui::panel::W > ferrite_ui::panel::H).then(|| BUDGET_WIDE.iter().find(|(n, _)| *n == name)).flatten();
+        // (Ferrite XL: the RT-950's width, its own budget where it has one)
+        let wide = wide.or_else(|| (ferrite_ui::fonts::LARGE && ferrite_ui::panel::W < ferrite_ui::panel::H).then(|| BUDGET_XL.iter().find(|(n, _)| *n == name)).flatten());
+        match wide.or(BUDGET.iter().find(|(n, _)| *n == name)).map(|&(n, b)| (n, if wide.is_some() { b } else { b * ferrite_ui::panel::W as u64 / 240 })) {
+            Some((_, b)) if writes > b => bad.push(format!("{name}: {writes} px written by live updates, budget {b}")),
             Some(_) => {}
             None => bad.push(format!("{name}: no overdraw budget (add it to BUDGET: {writes} px now)")),
         }

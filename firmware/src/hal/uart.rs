@@ -33,7 +33,10 @@ static HW: [Hw; UART_COUNT] = [
 // `WRITE_MANY` frames in flight; 256 + the port's 64-byte ring held 320 of the 498 bytes two frames take).
 static BUF_BT: [AtomicU8; 512] = [const { AtomicU8::new(0) }; 512];
 static BUF_GPS: [AtomicU8; 512] = [const { AtomicU8::new(0) }; 512];
-static BUF_CPS: [AtomicU8; 512] = [const { AtomicU8::new(0) }; 512];
+// UART4: the programming cable on the RT-950 Pro; on the RM-08 the hand mic's line, whose replies are 3 bytes
+// (board/rm08_input.rs), so 64 B there (the 448 B back are the transmit build's stack, Dec 15, 2026).
+const CPS_LEN: usize = if ferrite_core::model::MIC_ON_UART4 { 64 } else { 512 };
+static BUF_CPS: [AtomicU8; CPS_LEN] = [const { AtomicU8::new(0) }; CPS_LEN];
 static RX: [Ring<'static>; UART_COUNT] = [Ring::new(&BUF_BT), Ring::new(&BUF_GPS), Ring::new(&BUF_CPS)];
 static RX_BYTES: [AtomicU32; UART_COUNT] = [const { AtomicU32::new(0) }; UART_COUNT];
 static LINE_ERRORS: [AtomicU32; UART_COUNT] = [const { AtomicU32::new(0) }; UART_COUNT];
@@ -374,4 +377,59 @@ fn take_rx(id: usize, base: u32, sts: u32) {
             }
         }
     }
+}
+
+/// A port that only ever listens ([`listen`]): every transmit path held for good.
+pub const HOLD_NEVER: u8 = 0x80;
+
+/// The RM-08's mic reply on a [`listen`] port: stock's half duplex (V0.14 0x08026420, putc 0x0802BB2C). The receiver
+/// off (the TX and RX pins are joined at the mic jack, so it would hear these bytes), the transmitter on, the TX pin
+/// from input pull-up to the UART's push-pull output, each byte written and its last stop bit waited for, then the TX
+/// pin back to input pull-up (raised only once it is an input) and the receiver and its interrupt back as [`listen`]
+/// left them. Busy, about 1 ms a byte at 9600; every wait bounded at 3 ms so a stuck flag can't hang the caller.
+/// The port's transmit stays held ([`HOLD_NEVER`]): nothing else sends on it.
+pub fn half_duplex_send(id: usize, data: &[u8]) {
+    let u = &HW[id];
+    let limit = 3 * 1000 * clock::mhz();
+    let wait = |flag: u32| {
+        let t = super::time::cycles();
+        while rd(u.base + USART_STS) & flag == 0 && super::time::cycles().wrapping_sub(t) < limit {}
+    };
+    wr(u.base + USART_CTRL1, USART_CTRL1_UEN | USART_CTRL1_TEN);
+    u.tx.config(Mode::AfPp);
+    for &b in data {
+        wait(USART_STS_TDBE);
+        wr(u.base + USART_DT, b as u32);
+        wait(USART_STS_TDC);
+    }
+    u.tx.config(Mode::InPu);
+    rd(u.base + USART_STS);
+    rd(u.base + USART_DT);
+    wr(u.base + USART_CTRL1, USART_CTRL1_UEN | USART_CTRL1_REN | USART_CTRL1_RDBFIEN);
+    TX_BYTES[id].fetch_add(data.len() as u32, Relaxed);
+}
+
+/// Receive only, for a line that must never be driven (the RM-08's mic line, ~/Code/rm08/HW.md rule 4): the port reset
+/// (no flag left from before, such as a transmit-complete [`flush`] would wait for), then its receiver at `baud` with
+/// its interrupt. The transmitter is never enabled (CTRL1 TEN stays 0), the TX pin is left as it is (the board keeps it
+/// an input), and the port's transmit is held for good ([`HOLD_NEVER`]) so [`tx_ring`] never arms its interrupt.
+/// Nothing may call [`write`] on it (with the transmitter off it would wait for ever).
+pub fn listen(id: usize, baud: u32) {
+    let u = &HW[id];
+    irq::disable(u.irq);
+    TX_HOLD[id].fetch_or(HOLD_NEVER, Relaxed);
+    // (the clock enable and reset registers are shared with other tasks' ports: APRS-56.7)
+    super::modify_shared(u.en_reg, 0, u.en_bit);
+    let rst = u.en_reg - 0x0C; // APB1EN 0x1C -> APB1RST 0x10, APB2EN 0x18 -> APB2RST 0x0C: the same bit
+    super::modify_shared(rst, 0, u.en_bit);
+    super::modify_shared(rst, u.en_bit, 0);
+    RX[id].reset();
+    LOST[id].store(false, Relaxed);
+    u.rx.config(Mode::InPu);
+    wr(u.base + USART_BAUDR, clock::tree().baudr(baud));
+    RATE[id].store(baud, Relaxed);
+    rd(u.base + USART_STS);
+    rd(u.base + USART_DT);
+    wr(u.base + USART_CTRL1, USART_CTRL1_UEN | USART_CTRL1_REN | USART_CTRL1_RDBFIEN);
+    irq::enable(u.irq, PRIO);
 }

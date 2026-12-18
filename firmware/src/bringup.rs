@@ -14,7 +14,7 @@ pub static ON: AtomicBool = AtomicBool::new(true);
 
 /// One line to the cable (dropped bytes if the ring is full: the log never waits).
 pub fn line(s: &[u8]) {
-    if !cfg!(feature = "cable-log") || !ON.load(Relaxed) {
+    if !cfg!(feature = "cable-log") || !crate::board::CABLE_LOG || !ON.load(Relaxed) {
         return;
     }
     // Tasks on every executor write lines into the one single-producer ring: a line goes in whole, with interrupts
@@ -29,7 +29,7 @@ pub fn line(s: &[u8]) {
 
 /// A line built with ufmt.
 pub fn linef(f: impl FnOnce(&mut Buf<96>)) {
-    if cfg!(feature = "cable-log") && ON.load(Relaxed) {
+    if cfg!(feature = "cable-log") && crate::board::CABLE_LOG && ON.load(Relaxed) {
         let mut b = Buf::<96>::new();
         f(&mut b);
         line(b.as_bytes());
@@ -48,6 +48,9 @@ pub fn hex(b: &mut Buf<96>, v: u32) {
 /// UART was never started. Plain byte arrays and fast code only (tools/slowcheck.py); the text itself may sit in
 /// the slow flash (memory.x), which is only slower to read.
 pub fn fault(pc: Option<u32>, restarting: bool) {
+    if !crate::board::CABLE {
+        return; // no cable on this radio (the RM-08's UART4 is its mic line: never sent on)
+    }
     let uart = crate::report::UART_CPS;
     crate::hal::uart::write(uart, if restarting { &b"\r\n*** FAULT: safe state, red LED, restarting"[..] } else { b"\r\n*** FAULT: safe state, red LED, stopped (restarted 3 times in a row)" });
     if let Some(pc) = pc {

@@ -6,6 +6,7 @@ satellites Console or `:sat add` loaded (SAT-2).
 import re
 import time
 
+from . import jobs
 from .core import test
 
 MANY = ("--sats", "32")
@@ -17,7 +18,7 @@ def sat_line(u):
 
 def open_list(t):
     t.home()
-    u = t.keys("MENU 0 3 6")
+    u = t.keys("OK 0 3 6")
     t.eq(u.id, "SatList", "MENU 0 3 6 opens the pass list (SAT-1)")
     t.need(sat_line(u).get("state") not in ("no-sats", "no-clock", "no-position"), f"satellite mode can't predict here: {sat_line(u).get('state')}")
     return u
@@ -64,7 +65,7 @@ def pass_list_fills_in_and_stays_usable(t):
                 t.check(sel2 is not None and sel2 != sel, "DOWN moves the selection mid-prediction", (sel, sel2))
                 continue
             if moved and not opened:
-                u = t.keys("MENU")
+                u = t.keys("OK")
                 t.eq(u.id, "SatPass", "OK opens the pass mid-prediction")
                 u = t.keys("BACK")
                 t.eq(u.id, "SatList", "BACK to the list")
@@ -92,7 +93,7 @@ def alarm_picker_default_and_last_choice(t):
     t.eq(sat_line(u).get("picker"), 3, "5 minutes to start (the third choice)")
     u = t.keys("UP")
     t.eq(sat_line(u).get("picker"), 2, "UP: 2 minutes")
-    u = t.keys("MENU")
+    u = t.keys("OK")
     t.eq(u.id, "SatList", "OK sets it")
     t.eq(sat_line(u).get("alarm"), 2, "a 2-minute alarm")
     sel = next((r for r in u.rows if r.get("sel")), {})
@@ -107,7 +108,7 @@ def alarm_picker_default_and_last_choice(t):
     t.eq(sat_line(u).get("picker"), 2, "the pass with the alarm: its own lead")
     u = t.keys("DOWN DOWN DOWN")
     t.eq(sat_line(u).get("picker"), 5, "Off is the last choice")
-    u = t.keys("MENU")
+    u = t.keys("OK")
     t.eq(sat_line(u).get("alarm"), 0, "Off clears the alarm")
     t.check("sat" not in u.bar, "the mark goes with it", u.bar)
 
@@ -118,14 +119,17 @@ def pass_page_trim_duplex_and_pointing(t):
     0 the pointing page and back, BACK the list."""
     open_list(t)
     ready(t)
-    u = t.keys("MENU")
+    u = t.keys("OK")
     t.eq(u.id, "SatPass", "OK opens the pass")
     p = u["pass"] or {}
     trim, hd = int(p.get("trim", 0)), p.get("hd")
     u = t.keys("RIGHT")
     t.eq(int((u["pass"] or {}).get("trim", 0)), trim + 100, "▶ trims 100 Hz up")
-    u = t.keys("LEFT")
-    t.eq(int((u["pass"] or {}).get("trim", 0)), trim, "◀ back")
+    if t.can("LEFT"):
+        u = t.keys("LEFT")
+        t.eq(int((u["pass"] or {}).get("trim", 0)), trim, "◀ back")
+    else:
+        t.note(f"no ◀ on the {jobs.RADIOS[t.radio]}: trimming down not checked (left trimmed +100 Hz)")
     u = t.keys("STAR")
     t.check((u["pass"] or {}).get("hd") != hd, "* switches full and half duplex", (hd, u["pass"]))
     u = t.keys("STAR")
@@ -144,22 +148,22 @@ def options_page_per_satellite(t):
     trim); OK on a row changes it, kept with the satellite (the pass line says so); BACK returns to the page."""
     open_list(t)
     ready(t)
-    u = t.keys("MENU")
+    u = t.keys("OK")
     t.eq(u.id, "SatPass", "OK opens the pass")
-    u = t.press("MENU", long=True)
+    u = t.press("OPTIONS")
     t.eq(u.id, "SatOptions", "hold MENU: the satellite's options")
     t.eq(u.names()[:5], ["Doppler", "Uplink power", "Duplex", "Transponder", "Trim"], "the rows")
     t.eq(u.num(2)["value"], "Low", "the uplink at Low to start")
-    u = t.keys("2 MENU")
+    u = t.keys("2 OK")
     t.eq(u.num(2)["value"], "Mid", "OK: Mid")
-    u = t.keys("1 MENU")
+    u = t.keys("1 OK")
     t.eq(u.num(1)["value"], "70 cm only", "Doppler on the 70 cm side only")
     u = t.keys("BACK")
     t.eq(u.id, "SatPass", "BACK: the pass page")
     p = u["pass"] or {}
     t.eq((p.get("power"), p.get("uhf_only")), (1, 1), "kept with the satellite")
-    u = t.press("MENU", long=True)
-    u = t.keys("1 MENU 2 MENU MENU BACK")
+    u = t.press("OPTIONS")
+    u = t.keys("1 OK 2 OK OK BACK")
     p = u["pass"] or {}
     t.eq((p.get("power"), p.get("uhf_only")), (0, 0), "back as they were")
 
@@ -206,21 +210,21 @@ def hold_menu_opens_options_on_every_satellite_page(t):
     (closing it), a pass page and the pointing page; BACK returns to the page it came from."""
     u = open_list(t)
     t.check(sat_line(u).get("state") == "busy", "still predicting", sat_line(u))
-    u = options_up(t, t.press("MENU", long=True), "the list while predicting")
+    u = options_up(t, t.press("OPTIONS"), "the list while predicting")
     t.eq(u.id, "SatList", "BACK: the list")
     ready(t)
-    u = options_up(t, t.press("MENU", long=True), "the list")
+    u = options_up(t, t.press("OPTIONS"), "the list")
     u = t.keys("HASH")
     t.eq(u.id, "SatAlarm", "# the alarm picker")
-    u = options_up(t, t.press("MENU", long=True), "the alarm picker")
+    u = options_up(t, t.press("OPTIONS"), "the alarm picker")
     t.eq(u.id, "SatList", "the picker closed")
-    u = t.keys("MENU")
+    u = t.keys("OK")
     t.eq(u.id, "SatPass", "OK: the pass page")
-    u = options_up(t, t.press("MENU", long=True), "the pass page")
+    u = options_up(t, t.press("OPTIONS"), "the pass page")
     t.eq(u.id, "SatPass", "BACK: the pass page")
     u = t.keys("0")
     t.eq(u.id, "SatPoint", "0: the pointing page")
-    u = options_up(t, t.press("MENU", long=True), "the pointing page")
+    u = options_up(t, t.press("OPTIONS"), "the pointing page")
     t.eq(u.id, "SatPoint", "BACK: the pointing page")
 
 
@@ -241,15 +245,15 @@ def minimum_elevation_hides_low_passes(t):
     u = ready(t)
     els = row_els(u)
     t.check(els and min(els) >= 10, "10° to start: no lower pass listed", els)
-    u = t.press("MENU", long=True)
+    u = t.press("OPTIONS")
     t.eq(u.num(6)["value"], "10°", "Lowest pass 10° to start")
-    u = t.keys("6 MENU")
+    u = t.keys("6 OK")
     t.eq(u.num(6)["value"], "15°", "OK: 15°")
     u = t.keys("BACK")
     u = ready(t)
     els = row_els(u)
     t.check(els and min(els) >= 15, "15°: no lower pass listed", els)
-    u = t.press("MENU", long=True)
-    u = t.keys("6 MENU MENU MENU MENU")
+    u = t.press("OPTIONS")
+    u = t.keys("6 OK OK OK OK")
     t.eq(u.num(6)["value"], "10°", "round 20, 0, 5, 10: back to 10°")
     t.keys("BACK")

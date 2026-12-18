@@ -46,7 +46,8 @@ fn radio<S: ChannelStore>(app: &App, st: &S, dev: &Device, live: &LiveAll, b: &m
             _ => 0,
         }
         // LINK-77: ACARS mode holds the receivers (ACARS-11): the slots aren't received
-        | if app.radio.mode == crate::screens::activity::Mode::Acars { m::ACARS } else { 0 };
+        | if app.radio.mode == crate::screens::activity::Mode::Acars { m::ACARS } else { 0 }
+        | if speaker_off(app) { m::SPEAKER_OFF } else { 0 };
     let gps = match dev.gps {
         GpsState::Off => 0,
         GpsState::Searching => 1,
@@ -59,6 +60,14 @@ fn radio<S: ChannelStore>(app: &App, st: &S, dev: &Device, live: &LiveAll, b: &m
     b[6..8].copy_from_slice(&[gps, dev.sats]);
     b[8..12].copy_from_slice(&lat.to_le_bytes());
     b[12..16].copy_from_slice(&lon.to_le_bytes());
+}
+
+/// LINK-82: the link's speaker mute (the RM-08's; never on the RT-950 Pro).
+fn speaker_off(_app: &App) -> bool {
+    #[cfg(feature = "usb-head")]
+    return _app.speaker_off();
+    #[cfg(not(feature = "usb-head"))]
+    false
 }
 
 fn slot(app: &App, live: &LiveAll, s: u8, b: &mut [u8]) {

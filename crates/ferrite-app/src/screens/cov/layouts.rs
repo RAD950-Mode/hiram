@@ -77,10 +77,12 @@ fn activity_dbm_state() {
     t.hides("dBm");
     t.app.set.smeter_dbm = true;
     t.wait(100);
-    t.shows("RX -93 dBm");
+    // (the RM-08's mobile face: RX on the pill, the dBm reading on the second line)
+    let land = ferrite_ui::panel::W > ferrite_ui::panel::H;
+    t.shows(if land { "-93 dBm" } else { "RX -93 dBm" });
     t.live.slots[a].rssi = -127;
     t.wait(100);
-    t.shows("RX -127 dBm");
+    t.shows(if land { "-127 dBm" } else { "RX -127 dBm" });
 }
 
 /// BCR-26.7: single + scope on the broadcast slot: dBuV with the SNR and STEREO under the frequency, the RDS
@@ -115,8 +117,11 @@ fn activity_cards() {
     let third = (t.app.active + 2) % 3;
     t.live.slots[third as usize] = SlotLive { freq: mhz(147), scanning: true, hits: 4, last_hit: mhz(146) + 52_000, ..Default::default() };
     t.wait(100);
-    t.shows("4 hits");
-    t.shows("last 146.520");
+    if ferrite_ui::panel::W < ferrite_ui::panel::H {
+        // (the RM-08: C is the strip in the hint bar's place, which the screen's text here leaves out)
+        t.shows("4 hits");
+        t.shows("last 146.520");
+    }
     t.live.slots[third as usize] = SlotLive::default();
     let a = t.app.active;
     fm_live(&mut t, a);

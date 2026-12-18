@@ -15,6 +15,10 @@
 #![no_std]
 #![no_main]
 
+// The board, one file per radio (`ferrite_core::model`): pins, the safe state, start-up. Picked by path so its
+// items stay `board::*` on every radio (a submodule would rename their symbols and move code in flash).
+#[cfg_attr(not(feature = "radio-rm08"), path = "board/rt950.rs")]
+#[cfg_attr(feature = "radio-rm08", path = "board/rm08.rs")]
 mod board;
 mod bringup;
 mod bus;
@@ -59,18 +63,20 @@ extern "C" fn before_ram() {
     board::before_ram();
 }
 
-/// Model tag at 0x080033E0: the stock updater and bootloader check it (`btf.py` refuses images without it).
+/// The model tag (`ferrite_core::model`) at image offset 0x3E0 (0x080033E0 on the RT-950): the stock updater and
+/// bootloader check it (`btf.py` refuses images without it).
 #[link_section = ".model_tag"]
 #[used]
 #[no_mangle]
-static MODEL_TAG: [u8; 16] = *b"RT-950      \0\0\0\0";
+static MODEL_TAG: [u8; 16] = ferrite_core::model::MODEL.tag;
 
-/// The same tag at 0x080037E0: the bootloader compares it at every power-on and shows "Firmware Error!" instead
-/// of starting the image when it differs (bootloader 0x08000654; found on the radio, Oct 11, 2026).
+/// The same tag at image offset 0x7E0 (0x080037E0 on the RT-950): the bootloader compares it at every power-on
+/// and shows "Firmware Error!" instead of starting the image when it differs (bootloader 0x08000654; found on the
+/// radio, Oct 11, 2026).
 #[link_section = ".model_tag_boot"]
 #[used]
 #[no_mangle]
-static MODEL_TAG_BOOT: [u8; 16] = *b"RT-950      \0\0\0\0";
+static MODEL_TAG_BOOT: [u8; 16] = ferrite_core::model::MODEL.tag;
 
 /// Spare interrupt lines for the two interrupt executors: DMA2 channels 1 and 2 (channel 1 runs the screen
 /// light's dither, DISP-23.1, with its interrupts off: the hardware never raises the line).
@@ -110,6 +116,10 @@ static __INTERRUPTS: [Vector; 96] = {
     v[hal::irq::UART4 as usize] = uart4;
     v[hal::audio::IRQ_ADC_DMA as usize] = adc_dma;
     v[hal::audio::IRQ_DAC_DMA as usize] = dac_dma;
+    // The board's link interrupt (the RM-08's USB device), if it has one.
+    if let Some((n, f)) = board::LINK_IRQ {
+        v[n as usize] = f;
+    }
     v
 };
 
@@ -253,6 +263,8 @@ fn main() -> ! {
         s.spawn(ticker().unwrap());
         s.spawn(tasks::link::task().unwrap());
         s.spawn(tasks::gps::task().unwrap());
+        #[cfg(feature = "bt-audio")]
+        s.spawn(tasks::bt08::task().unwrap());
     })
 }
 
@@ -267,7 +279,9 @@ fn run_thread_executor(init: impl FnOnce(Spawner)) -> ! {
     init(executor.spawner());
     THREAD_EXECUTOR.store(executor as *const raw::Executor as *mut raw::Executor, Relaxed);
     // SAFE-8 (decision 364): the watchdog from here, fed after every poll; SAFE-8.1's count cleared after a minute.
-    hal::wdt::start();
+    if board::WATCHDOG {
+        hal::wdt::start();
+    }
     loop {
         ferrite_core::threadloop::turn(&mut Main(executor), |_| store_work());
     }

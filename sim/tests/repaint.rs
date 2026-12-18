@@ -18,7 +18,7 @@ fn save(m: &RepaintMiss, what: &str) -> Option<PathBuf> {
     std::fs::create_dir_all(&dir).ok()?;
     let slug: String = what.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
     let path = dir.join(format!("{slug}.png"));
-    let (w, h) = (240usize, 320usize);
+    let (w, h) = (ferrite_ui::panel::W as usize, ferrite_ui::panel::H as usize);
     let mut px = vec![0u8; w * 3 * h * 3];
     for y in 0..h {
         for x in 0..w {

@@ -10,21 +10,21 @@ use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
 use crate::hints;
 use crate::keys::{KeyEvent, Press};
-use crate::slot::{band_name, chan_label, mode_chip, Item, QUICK};
+use crate::slot::{Item, QUICK};
 use crate::{App, Screen, MENU_TIMEOUT_MS};
 use ferrite_core::keys::Key;
-use ferrite_ui::assets::*;
 use ferrite_ui::gfx::*;
 use ferrite_ui::panel::Panel;
 use ferrite_ui::text::Buf;
-use ferrite_ui::widgets::{self as w, Row};
-use ufmt::uwrite;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Quick {
     /// The highlighted row, 0-9 (9 is "0 More").
     pub row: u8,
 }
+
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
+super::layout!("quick");
 
 impl View for Quick {
     fn name(self) -> &'static str {
@@ -63,9 +63,10 @@ impl View for Quick {
         }
         let item = QUICK[row as usize];
         match (e.key, e.press) {
-            (Key::Up, Short | Repeat) => app.screen = Screen::Quick(Quick { row: (row + 9) % 10 }),
-            (Key::Down, Short | Repeat) => app.screen = Screen::Quick(Quick { row: (row + 1) % 10 }),
+            (Key::Up, Short | Repeat) => app.screen = Screen::Quick(Quick { row: past_gone((row + 9) % 10, 9) }),
+            (Key::Down, Short | Repeat) => app.screen = Screen::Quick(Quick { row: past_gone((row + 1) % 10, 1) }),
             (Key::Digit(0), Short) => to_advanced(app),
+            (Key::Digit(9), Short) if crate::NO_BSAVE => {} // the RM-08: no 9 Battery Save
             (Key::Digit(d), Short) => app.screen = Screen::Quick(Quick { row: d - 1 }), // MENU-5
             (Key::Menu, Short) => match item {
                 Item::Advanced => to_advanced(app),
@@ -100,61 +101,7 @@ impl View for Quick {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let row = self.row;
-        if bcast(app) {
-            return render_fm(app, lcd, cx, row);
-        }
-        let a = app.active;
-        let sl = app.slots[a as usize];
-        let mut head = Buf::<32>::new();
-        if sl.on_channel() {
-            chan_label(sl.ch.map_or(0, |c| c.num), &mut head);
-        } else {
-            head.push("VFO \u{b7} ".as_bytes());
-            head.push(band_name(sl.freq()).as_bytes());
-        }
-        let mut m = Buf::<16>::new();
-        mode_chip(sl.cfg(), &mut m);
-        let f = sl.freq();
-        if let Some(clear) = app.dirty_shape(R_TOP, Mix::new().h(&a).h(&head).h(&m).h(&f).get(), false) {
-            if clear {
-                body_relayout(app, lcd);
-            }
-            // MENU-13: whose settings these are.
-            w::badge(lcd, 8, 23, a, true, BG);
-            w::field(lcd, 22, 4, 21, 39, 35, b"", const { &w::st(&UI_12, SUB, BG, Align::Left) });
-            // a longer head ("VFO · 1.25 m") moves the frequency right: it has room to spare
-            let hw = ferrite_ui::gfx::text4_width(head.as_bytes(), &UI_12).max(66);
-            w::field(lcd, 26, hw, 21, 39, 35, head.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
-            let mut fb = [0u8; 16];
-            let n = ferrite_core::freq::format(f, &mut fb);
-            w::field(lcd, 26 + hw, 174 - hw, 21, 39, 35, &fb[..n], const { &w::st(&UI_12B, TEXT, BG, Align::Left) });
-            w::field(lcd, 200, 32, 21, 39, 35, m.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Right) });
-            lcd.fill(0, 40, 240, 1, LINE);
-        }
-        for (i, item) in QUICK.into_iter().enumerate() {
-            let v = row_value(app, item);
-            let r = Row {
-                num: Some(((i + 1) % 10) as u8),
-                name: item.name().as_bytes(),
-                value: v.as_bytes(),
-                dot: !app.is_default(item),
-                selected: i as u8 == row,
-                grey: app.greyed(item).is_some(),
-            };
-            app.menu_row(lcd, i, 41 + 22 * i as i32, 22, &r); // ten rows: 22 px, the menus' text (decision 372)
-        }
-        let item = QUICK[row as usize];
-        let why = app.greyed(item);
-        let mut p = Buf::<16>::new();
-        let _ = uwrite!(p, "MENU {}", (row + 1) % 10);
-        use super::groups::Help;
-        let help = match why {
-            _ if item == Item::Tones && heard(app) != 0 => Help::Why("OK uses the heard tone."),
-            Some(w) => Help::Why(w),
-            None => Help::Note(Some(item.help(!sl.on_channel()))),
-        };
-        app.help_note(lcd, 265, 33, help, p.as_bytes());
+        layout::render(self, app, lcd, cx);
     }
 
     fn hints(self, app: &App) -> Hints {
@@ -208,52 +155,17 @@ fn bcast(app: &App) -> bool {
     app.in_bcast_band(app.active)
 }
 
-/// BCR-28: FM's rows for a slot in the broadcast band, in quick settings' own style.
-fn render_fm(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>, row: u8) {
-    let a = app.active;
-    let f = (app.tuned_freq(a) / 1000) as u16;
-    let mut fb = Buf::<16>::new();
-    fm::fm_mhz(f, &mut fb);
-    fb.push(b" MHz");
-    if let Some(clear) = app.dirty_shape(R_TOP, Mix::new().h(&a).h(&fb).get(), true) {
-        if clear {
-            body_relayout(app, lcd);
-        }
-        w::badge(lcd, 8, 23, a, true, BG);
-        w::field(lcd, 22, 4, 21, 39, 35, b"", const { &w::st(&UI_12, SUB, BG, Align::Left) });
-        w::field(lcd, 26, 66, 21, 39, 35, fb.as_bytes(), const { &w::st(&UI_12B, TEXT, BG, Align::Left) });
-        w::field(lcd, 92, 140, 21, 39, 35, "Broadcast FM".as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Right) });
-        lcd.fill(0, 40, 240, 1, LINE);
-    }
-    for i in 0..=FM_ROWS + 1 {
-        let mut v = Buf::<24>::new();
-        let (name, dot) = if i < FM_ROWS {
-            (fm::OPTIONS[i as usize].0, fm::option_text(app, cx.dev, i, &mut v))
-        } else {
-            v.set(b">");
-            (if i == FM_ROWS { "Saved stations" } else { "More" }, false)
-        };
-        let num = if i <= FM_ROWS { i + 1 } else { 0 };
-        let r = Row { num: Some(num), name: name.as_bytes(), value: v.as_bytes(), dot, selected: i == row, grey: false };
-        app.menu_row(lcd, i as usize, 41 + 25 * i as i32, 25, &r);
-    }
-    let i = row.min(FM_ROWS + 1);
-    let help = match i {
-        _ if i < FM_ROWS => fm::OPTIONS[i as usize].1,
-        _ if i == FM_ROWS => txt!("Your broadcast channels: OK plays one."),
-        _ => txt!("Every setting, by group."),
-    };
-    let mut p = Buf::<16>::new();
-    let _ = uwrite!(p, "MENU {}", if i <= FM_ROWS { i + 1 } else { 0 });
-    app.help_txt(lcd, 265, 33, help, p.as_bytes());
-}
+/// The row the RM-08 has no setting for: 9 Battery Save (it has no receiver sleep, `crate::NO_BSAVE`).
+const GONE: u8 = 8;
 
-/// DISP-31: the slot moved into or out of the broadcast band with the screen open, so the rows' pitch changed (22 px
-/// for the ten settings, 25 px for FM's six): blank the rows' area and redraw every row, or the old layout's rows
-/// stay where the new one draws none (the monkey's seed 1001: Quick, then an FM station retunes the slot).
-fn body_relayout(app: &mut App, lcd: &mut impl Panel) {
-    lcd.fill(0, 41, 240, 265 - 41, BG);
-    app.forget(R_ROW, QUICK.len());
+/// ▲▼ landing on the missing row (the RM-08's 9) step on past it, `d` the step (1 down, 9 up).
+#[inline(always)] // a constant on the RT-950: nothing of it there
+fn past_gone(r: u8, d: u8) -> u8 {
+    if crate::NO_BSAVE && r == GONE {
+        (r + d) % 10
+    } else {
+        r
+    }
 }
 
 /// The active slot's tone hint (TSRCH-16), 0 none.

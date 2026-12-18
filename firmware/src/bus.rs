@@ -14,6 +14,7 @@ impl OutPin for Out {
 }
 
 /// An input (configured by board::init or the owner).
+#[allow(dead_code)] // the keypad matrix's sense lines: none on the RM-08
 pub struct In(pub Pin);
 impl InPin for In {
     fn is_high(&mut self) -> bool {

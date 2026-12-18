@@ -106,58 +106,64 @@ fn trigger_logs() {
     assert_eq!(sc(&t).listen, 0);
 }
 
-/// SCOPE-6, SCOPE-6.2: on out of the box; each sweep paints one 3 px row of the levels' colours (on the bars'
-/// scale: autogain's -120 to -64 dBm over this noise) in the band under the graph's labels (y 144 to 222), the row
-/// after it dark; after the band's 26 rows it starts at the top.
+/// SCOPE-6, SCOPE-6.2: on out of the box; each sweep paints one row (3 px on the RT-950) of the levels' colours (on
+/// the bars' scale: autogain's over this noise, -120 to -64 dBm on the RT-950) in the band under the graph's labels
+/// (y 144 to 222 on the RT-950), the row after it dark; after the band's rows (26) it starts at the top. (The short
+/// screen's numbers from the same constants.)
 #[test]
 fn waterfall_rows() {
+    use scope::{WF_ROW as RH, WF_ROWS as N, WF_Y};
+    use ferrite_ui::panel::W;
     let mut t = open();
     assert!(t.app.set.scope_wf, "on by default (decision 533)");
-    let band = |t: &T, c: u16| t.px(144, 222, c);
+    let band = |t: &T, c: u16| t.px(WF_Y, WF_Y + N * RH, c);
     sweep(&mut t, 3, 200, 1, false);
-    let bw = 240 / scope::bars_n(&t.app);
-    assert_eq!(band(&t, scope::heat(200, 40, 96)), bw * 3, "one row's peak: one bar wide, 3 px high");
-    assert!(band(&t, scope::heat(40, 40, 96)) > 0, "the noise's colour");
-    // Row k of the band holds sweep k (mod 26); the one after the newest is background.
-    let row_has = |t: &T, k: i32, c: u16| t.px(144 + 3 * k, 147 + 3 * k, c);
-    assert_eq!(row_has(&t, 1, scope::heat(200, 40, 96)), bw * 3, "sweep 1 in row 1");
-    for k in 2..=27u8 {
+    let bw = (W / scope::bars_n(&t.app) as i32).max(1);
+    assert_eq!(band(&t, scope::heat(200, 40, 40 + scope::AUTO_SPAN)), (bw * RH) as usize, "one row's peak: one bar wide, a row high");
+    assert!(band(&t, scope::heat(40, 40, 40 + scope::AUTO_SPAN)) > 0, "the noise's colour");
+    // Row k of the band holds sweep k (mod N); the one after the newest is background.
+    let row_has = |t: &T, k: i32, c: u16| t.px(WF_Y + RH * k, WF_Y + RH * (k + 1), c);
+    assert_eq!(row_has(&t, 1, scope::heat(200, 40, 40 + scope::AUTO_SPAN)), (bw * RH) as usize, "sweep 1 in row 1");
+    for k in 2..=N as u8 + 1 {
         sweep(&mut t, k as usize, 200, k, false);
     }
-    assert_eq!(row_has(&t, 1, scope::heat(200, 40, 96)), bw * 3, "sweep 27 wrapped to row 1");
-    assert_eq!(row_has(&t, 2, ferrite_ui::gfx::BG), 240 * 3, "the next row's place dark");
-    assert_eq!(row_has(&t, 25, scope::heat(200, 40, 96)), bw * 3, "sweep 25 still in the last row");
-    let colours: std::collections::BTreeSet<u16> = (0..=255u8).step_by(8).map(|v| scope::heat(v, 40, 96)).collect();
+    assert_eq!(row_has(&t, 1, scope::heat(200, 40, 40 + scope::AUTO_SPAN)), (bw * RH) as usize, "sweep N + 1 wrapped to row 1");
+    assert_eq!(row_has(&t, 2, ferrite_ui::gfx::BG), (W * RH) as usize, "the next row's place dark");
+    assert_eq!(row_has(&t, N - 1, scope::heat(200, 40, 40 + scope::AUTO_SPAN)), (bw * RH) as usize, "sweep N - 1 still in the last row");
+    let colours: std::collections::BTreeSet<u16> = (0..=255u8).step_by(8).map(|v| scope::heat(v, 40, 40 + scope::AUTO_SPAN)).collect();
     assert!(colours.len() >= 5, "dark blue through teal and green to amber: {colours:?}");
 }
 
-/// SCOPE-6.1: the waterfall on draws the graph 72 px high (base at y 122, labels under it); off, the graph is
-/// the full 112 px (base 162) with nothing under its labels. Turning it either way with the scope up redraws
-/// the area once: no line, bar or row is left where the other layout had it.
+/// SCOPE-6.1: the waterfall on draws the graph shorter (on the RT-950 72 px high, base at y 122, labels under it);
+/// off, the graph is full height (112 px, base 162) with nothing under its labels. Turning it either way with the
+/// scope up redraws the area once: no line, bar or row is left where the other layout had it.
 #[test]
 fn waterfall_layout() {
     use ferrite_ui::gfx::{BG, LINE};
+    use ferrite_ui::panel::W;
+    use scope::{BASE, BASE_WF, BOX_Y, TOP, WF_ROW, WF_ROWS, WF_Y};
     let mut t = open();
-    let base_line = |t: &T, y: i32| t.px(y, y + 1, LINE) == 240;
-    let tallest = |t: &T| (50..170).find(|&y| t.px(y, y + 1, ferrite_ui::gfx::AMBER) > 0);
+    let base_line = |t: &T, y: i32| t.px(y, y + 1, LINE) == W as usize;
+    let tallest = |t: &T| (TOP..BASE + 8).find(|&y| t.px(y, y + 1, ferrite_ui::gfx::AMBER) > 0);
+    let band = (WF_Y, WF_Y + WF_ROWS * WF_ROW);
     // the marker's bar at the centre, as strong as the graph goes
     let mid = scope::bars_n(&t.app) / 2;
     sweep(&mut t, mid, 255, 1, false);
-    assert!(base_line(&t, 122) && !base_line(&t, 162), "on: the base at 122");
-    assert_eq!(tallest(&t), Some(122 - 72), "on: a full bar is 72 px");
-    assert!(t.px(144, 222, scope::heat(40, 40, 96)) > 0, "on: a row in the band");
+    assert!(base_line(&t, BASE_WF) && !base_line(&t, BASE), "on: the base at {BASE_WF}");
+    assert_eq!(tallest(&t), Some(TOP), "on: a full bar is the shorter graph's height");
+    assert!(t.px(band.0, band.1, scope::heat(40, 40, 40 + scope::AUTO_SPAN)) > 0, "on: a row in the band");
     for (wf, sweeps) in [(false, 2u8), (true, 3)] {
         t.app.set.scope_wf = wf;
         sweep(&mut t, mid, 255, sweeps, false);
         let base = scope::graph_base(wf);
         let other = scope::graph_base(!wf);
         assert!(base_line(&t, base) && !base_line(&t, other), "{wf}: its base line, not the other's");
-        assert_eq!(tallest(&t), Some(50), "{wf}: a full bar reaches the graph's top");
+        assert_eq!(tallest(&t), Some(TOP), "{wf}: a full bar reaches the graph's top");
         if wf {
-            assert!(t.px(144, 222, scope::heat(255, 40, 96)) > 0, "on again: the row at once");
-            assert_eq!(t.px(162, 163, LINE), 0, "no line left from the taller graph");
+            assert!(t.px(band.0, band.1, scope::heat(255, 40, 40 + scope::AUTO_SPAN)) > 0, "on again: the row at once");
+            assert_eq!(t.px(BASE, BASE + 1, LINE), 0, "no line left from the taller graph");
         } else {
-            assert_eq!(t.px(182, 224, BG), 240 * 42, "off: nothing under the labels");
+            assert_eq!(t.px(BASE + 20, BOX_Y, BG), (W * (BOX_Y - BASE - 20)) as usize, "off: nothing under the labels");
         }
     }
 }
@@ -166,20 +172,23 @@ fn waterfall_layout() {
 /// same trigger line (red) in both layouts, only drawn shorter with the waterfall on.
 #[test]
 fn trigger_level_same_either_way() {
-    assert_eq!(scope::drawn_h(112, 112), 112);
-    assert_eq!(scope::drawn_h(112, 72), 72);
-    assert_eq!(scope::drawn_h(1, 72), 1, "a bar that shows keeps a pixel");
-    assert_eq!(scope::drawn_h(0, 72), 0);
+    let (full, short) = (scope::BASE - scope::TOP, scope::BASE_WF - scope::TOP);
+    assert!(ferrite_ui::widgets::SHORT || (full, short) == (112, 72));
+    assert_eq!(scope::drawn_h(full, full), full);
+    assert_eq!(scope::drawn_h(full, short), short);
+    assert_eq!(scope::drawn_h(1, short), 1, "a bar that shows keeps a pixel");
+    assert_eq!(scope::drawn_h(0, short), 0);
     for wf in [false, true] {
         let mut t = open();
         t.app.set.scope_wf = wf;
         t.app.set.scope_line = 5;
         let h = scope::line_h(5);
-        // bars 2 px a dB over the floor of 40: one a dB under the line, one on it
-        for (k, (peak, red)) in [(40 + (h / 2) as u8 - 1, false), (40 + (h / 2) as u8, true)].into_iter().enumerate() {
+        // autogain over the floor of 40 (2 px a dB on the RT-950): the lowest level on the line, and one a dB under it
+        let on = (40u8..=255).find(|&v| scope::bar_h(v, 40, 40 + scope::AUTO_SPAN) >= h).unwrap();
+        for (k, (peak, red)) in [(on - 1, false), (on, true)].into_iter().enumerate() {
             sweep(&mut t, 7, peak, k as u8 + 1, false);
             // the dashed line is one red row; a red bar is many
-            let bar_red = (50..scope::graph_base(wf)).filter(|&y| t.px(y, y + 1, ferrite_ui::gfx::RED) > 0).count();
+            let bar_red = (scope::TOP..scope::graph_base(wf)).filter(|&y| t.px(y, y + 1, ferrite_ui::gfx::RED) > 0).count();
             assert_eq!(bar_red > 1, red, "{wf}: peak {peak} against the line at {h}");
         }
     }
@@ -218,7 +227,7 @@ fn gain_keys() {
     sweep(&mut t, 5, 40, 1, false);
     assert_eq!(scale(&t), "-120/-64 dBm");
     t.reads("manual=0");
-    t.shows("-120/-64 dBm");
+    t.shows(drawn_scale("-120/-64 dBm"));
     let amber_head = |t: &T| t.px(21, 39, ferrite_ui::gfx::AMBER);
     assert_eq!(amber_head(&t), 0, "autogain: grey");
     for (k, want) in [(Key::Up, "-125/-69"), (Key::Down, "-120/-64"), (Key::Down, "-115/-59"), (Key::Digit(2), "-110/-64"), (Key::Digit(5), "-115/-59"), (Key::Digit(5), "-120/-54")] {
@@ -226,7 +235,7 @@ fn gain_keys() {
         assert_eq!(scale(&t), std::format!("{want} dBm"), "{k:?}");
         t.reads("manual=1");
     }
-    t.shows("-120/-54 dBm");
+    t.shows(drawn_scale("-120/-54 dBm"));
     assert!(amber_head(&t) > 0, "manual gain: amber");
     sweep(&mut t, 5, 70, 2, false);
     assert_eq!(scale(&t), "-120/-54 dBm", "a sweep doesn't move a manual scale");
@@ -306,11 +315,13 @@ fn gain_not_saved() {
 /// SCOPE-8: on a manual scale a bar at max is the full graph, halfway half of it, min a pixel.
 #[test]
 fn bars_on_a_manual_scale() {
-    let tallest = |t: &T| (50..122).find(|&y| t.px(y, y + 1, ferrite_ui::gfx::AMBER) > 0);
+    // the waterfall's on: the graph stands on BASE_WF (122 on the RT-950, from TOP 50: 72 px)
+    use scope::{BASE_WF, TOP};
+    let tallest = |t: &T| (TOP..BASE_WF).find(|&y| t.px(y, y + 1, ferrite_ui::gfx::AMBER) > 0);
     let mut t = open();
     let mid = scope::bars_n(&t.app) / 2;
     manual(&mut t, 40, 80);
-    for (k, (v, top)) in [(80u8, 50), (60, 122 - 36), (40, 121), (20, 121)].into_iter().enumerate() {
+    for (k, (v, top)) in [(80u8, TOP), (60, BASE_WF - (BASE_WF - TOP) / 2), (40, BASE_WF - 1), (20, BASE_WF - 1)].into_iter().enumerate() {
         sweep(&mut t, mid, v, k as u8 + 1, false);
         assert_eq!(tallest(&t), Some(top), "level {v} on 40..80 (the marker's bar)");
     }
@@ -322,12 +333,14 @@ fn bars_on_a_manual_scale() {
 fn waterfall_follows_the_scale() {
     let mut t = open();
     sweep(&mut t, 3, 60, 1, false);
-    let row = |t: &T, k: i32, c: u16| t.px(144 + 3 * k, 147 + 3 * k, c);
+    use ferrite_ui::panel::W;
+    use scope::{WF_ROW, WF_Y};
+    let row = |t: &T, k: i32, c: u16| t.px(WF_Y + WF_ROW * k, WF_Y + WF_ROW * (k + 1), c);
     assert_eq!(row(&t, 1, ferrite_ui::gfx::AMBER), 0, "autogain: not amber");
     manual(&mut t, 40, 60);
     sweep(&mut t, 3, 60, 2, false);
-    let bw = 240 / scope::bars_n(&t.app);
-    assert_eq!(row(&t, 2, ferrite_ui::gfx::AMBER), bw * 3, "on 40..60: amber");
+    let bw = (W / scope::bars_n(&t.app) as i32).max(1);
+    assert_eq!(row(&t, 2, ferrite_ui::gfx::AMBER), (bw * WF_ROW) as usize, "on 40..60: amber");
     assert_eq!(row(&t, 1, ferrite_ui::gfx::AMBER), 0, "the earlier row as it was");
 }
 
@@ -438,11 +451,17 @@ fn readouts_fit() {
         t.live.mode = ModeLive::Scope { centre: c, bars, n: n as u8, sweeps: 1, listen: 0, open: false };
         manual(&mut t, 10, 20);
         t.wait(100);
-        t.shows("-150/-140 dBm");
+        t.shows(drawn_scale("-150/-140 dBm"));
         t.shows("95 dBm");
         bars[n / 2] = 1;
         t.live.mode = ModeLive::Scope { centre: c, bars, n: n as u8, sweeps: 2, listen: 0, open: false };
         t.wait(100);
         t.shows("-159 dBm");
     }
+}
+
+/// The scale readout as the screen draws it: without " dBm" where the layout leaves the unit off (Ferrite XL's
+/// 16 px, `SCALE_UNIT`).
+fn drawn_scale(s: &str) -> &str {
+    if scope::SCALE_UNIT { s } else { s.strip_suffix(" dBm").unwrap_or(s) }
 }

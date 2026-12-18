@@ -137,6 +137,22 @@ impl Radio {
         self.hold(Key::Exit)
     }
 
+    /// From home on A: C's scan stopped (SIDE2 on C), A active again. The SLOT key on the RT-950 Pro; on the RM-08,
+    /// whose A/B key doesn't go to C, C made active as Ferrite Console's slot command can.
+    #[allow(dead_code)]
+    pub fn stop_c_scan(&mut self) -> &mut Self {
+        if ferrite_app::C_DATA_ONLY {
+            // (as long as the four presses take: the sample's traffic keeps its timing)
+            self.wait(400);
+            self.sim.app_mut().select_slot(2);
+            self.press(Key::Side(2));
+            self.sim.app_mut().select_slot(0);
+            self.wait(200)
+        } else {
+            self.press(Key::Slot).press(Key::Slot).press(Key::Side(2)).press(Key::Slot)
+        }
+    }
+
     /// A number path from home, as the manual writes it: `menu("0 5 3")` is MENU (quick settings), 0
     /// (advanced), 5, 3.
     pub fn menu(&mut self, path: &str) -> &mut Self {
@@ -163,6 +179,40 @@ impl Radio {
     #[track_caller]
     pub fn expect_screen(&mut self, name: &str) -> &mut Self {
         assert_eq!(self.screen(), name, "screen; on it:\n{}", self.text());
+        self
+    }
+
+    /// `s` on the screen, on one line or wrapped down a column: a paragraph's lines (strings starting at the same x,
+    /// each just under the last) read as one, joined with spaces (a landscape screen's help beside a list).
+    pub fn has_wrapped(&mut self, s: &str) -> bool {
+        if self.has(s) {
+            return true;
+        }
+        let mut items = self.sim.screen_texts();
+        items.sort_by_key(|t| (t.x0, t.y0));
+        let mut para = String::new();
+        let mut last: Option<(i32, i32)> = None;
+        for t in items {
+            match last {
+                Some((x0, y1)) if x0 == t.x0 && t.y0 >= y1 - 2 && t.y0 <= y1 + 6 => {
+                    para.push(' ');
+                    para.push_str(&t.s);
+                }
+                _ => {
+                    if para.contains(s) {
+                        return true;
+                    }
+                    para = t.s.clone();
+                }
+            }
+            last = Some((t.x0, t.y1));
+        }
+        para.contains(s)
+    }
+
+    #[track_caller]
+    pub fn expect_wrapped(&mut self, s: &str) -> &mut Self {
+        assert!(self.has_wrapped(s), "{s:?} not on {} ; on it:\n{}", self.screen(), self.text());
         self
     }
 

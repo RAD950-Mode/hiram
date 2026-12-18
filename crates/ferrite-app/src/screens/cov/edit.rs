@@ -18,8 +18,9 @@ fn vfo_editor() {
     t.hold(Key::Slot);
     assert_eq!(t.name(), "Edit");
     assert_eq!(t.screen().mockup(), Some("HomeEdit.png"));
-    t.shows(&String::from_utf8_lossy(t.app.slot(b).ch.unwrap().name()));
-    t.shows("2 hits");
+    // (the other slots: on the RM-08 they are on home, the 16 px grid takes the width)
+    t.shows_unless_large(&String::from_utf8_lossy(t.app.slot(b).ch.unwrap().name()));
+    t.shows_unless_large("2 hits");
     let sq = t.app.slot(t.app.active).cfg().squelch;
     t.knob(2);
     t.reads("hints \"Knob\" \"Change\" \"*\" \"Undo\" \"BACK\" \"Done\"");
@@ -28,13 +29,21 @@ fn vfo_editor() {
     // C as the APRS slot: greyed, the note in amber
     t.tap(Key::Exit);
     t.app.set_aprs_mode(true);
+    if crate::C_DATA_ONLY {
+        t.app.select_slot(crate::aprs::APRS_SLOT); // the RM-08: A/B doesn't go to C
+    }
     while t.app.active() != crate::aprs::APRS_SLOT {
         t.tap(Key::Slot);
     }
     t.wait(3500);
     t.app.screen = Screen::Edit(crate::screens::edit::Edit { cell: 0 });
     t.draw();
-    assert!(t.px(185, 210, ferrite_ui::gfx::AMBER) > 0, "why it is greyed, in amber");
+    if ferrite_ui::panel::W > ferrite_ui::panel::H {
+        // the RM-08's rows: the reason on the menus' help line at the foot, as a greyed menu row's
+        t.shows("Mode: ");
+    } else {
+        assert!(t.px(150, ferrite_ui::widgets::HINT_Y, ferrite_ui::gfx::AMBER) > 0, "why it is greyed, in amber");
+    }
 }
 
 fn digits(t: &mut T, ds: &[u8]) {

@@ -6,6 +6,13 @@
 //! `FINISH` restarts into the bootloader and Console sends the stock firmware. If the bootloader's window is missed,
 //! the restorer simply starts again (Ferrite would set up its storage over the restored data; this never does).
 //!
+//! **On the RM-08** (BACKUP-16) the cable is USB HID: the reader's `rm08.rs` (`hal::uart`'s calls over at32-usbd's
+//! console pipe, stock's USB identity), so UART4, the mic's line, is never started; the link's frames ride the console
+//! pipe after the CPS handshake. Its `FINISH` jumps straight into the stock bootloader with no reset (a reset switches
+//! the RM-08 off), where `tools/rm08.py flash` sends the stock image with its menu icons. Console also loads it for
+//! the clean install's erase (BACKUP-2.2). `tools/restorer_check.py` checks every RM-08 build: no MCU flash write, no
+//! UART started, SPI writes only through the guard over `WRITABLE`.
+//!
 //! Writes go only inside `ferrite_core::layout::WRITABLE` ([`nor`], the firmware's guard): never calibration, the
 //! bootloader's fonts or its update area. It answers only `STOCK_RESTORE`, plain frames only (no compression,
 //! as the firmware's restore loop); anything else is `busy`. One thread, no executor: the restore's futures run
@@ -15,8 +22,20 @@
 #![no_main]
 
 #[allow(dead_code, unexpected_cfgs)]
-#[path = "../../firmware/src/board.rs"]
+#[cfg_attr(not(feature = "radio-rm08"), path = "../../firmware/src/board/rt950.rs")]
+#[cfg_attr(feature = "radio-rm08", path = "../../firmware/src/board/rm08.rs")]
 mod board;
+// The RM-08's cable is USB (the reader's `rm08.rs`, `hal::uart`'s calls over at32-usbd's console pipe): UART4 is its
+// hand mic's line, never started here (~/Code/rm08/HW.md rule 4). Its board file names the link task's bootloader
+// check and USB exit as `crate::tasks::link`.
+#[cfg(feature = "radio-rm08")]
+#[allow(dead_code)] // the reader's: `fdump`'s calls the restorer doesn't make
+#[path = "../../reader/src/rm08.rs"]
+mod rm08;
+#[cfg(feature = "radio-rm08")]
+mod tasks {
+    pub(crate) use crate::rm08 as link;
+}
 mod bringup;
 /// A fault stops the restorer in the safe state (it never carries on after one).
 mod restart {
@@ -24,7 +43,11 @@ mod restart {
         false
     }
     /// The stop's power-switch exit (SAFE-8.1) clears the firmware's count; the restorer keeps none.
+    #[allow(dead_code)] // (the RM-08's stop has no power-switch exit)
     pub fn settled() {}
+    /// The RM-08's restart by hand from the stop (the firmware keeps the fault's address for it); nothing kept here.
+    #[allow(dead_code)]
+    pub fn by_hand() {}
     /// The clock switch's hang marks (SAFE-8.5, `hal::clock`): the restorer keeps none, so these do nothing.
     pub fn step_mark() -> u8 {
         0
@@ -52,7 +75,11 @@ use cortex_m_rt::{entry, exception, ExceptionFrame};
 use ferrite_core::link::{self as wire, msg, Status, MAX_PAYLOAD, MAX_WIRE};
 use ferrite_store::restore::{serve, After};
 use ferrite_ui::boot::{self, BootInfo};
-use hal::{clock, sys, time, uart};
+use hal::{clock, sys, time};
+#[cfg(not(feature = "radio-rm08"))]
+use hal::uart;
+#[cfg(feature = "radio-rm08")]
+use rm08 as uart;
 use report::UART_CPS;
 
 /// How the tools know this image (flash.py, Console's core): never a stock image to pad, never Ferrite.
@@ -84,17 +111,19 @@ extern "C" fn before_ram() {
     board::before_ram();
 }
 
-/// Model tag at 0x080033E0: the stock updater and bootloader check it.
+/// The model tag (`ferrite_core::model`) at image offset 0x3E0 (0x080033E0 on the RT-950): the stock updater and
+/// bootloader check it.
 #[link_section = ".model_tag"]
 #[used]
 #[no_mangle]
-static MODEL_TAG: [u8; 16] = *b"RT-950      \0\0\0\0";
+static MODEL_TAG: [u8; 16] = ferrite_core::model::MODEL.tag;
 
-/// The same tag at 0x080037E0: the bootloader compares it at every power-on ("Firmware Error!" when it differs).
+/// The same tag at image offset 0x7E0 (0x080037E0 on the RT-950): the bootloader compares it at every power-on
+/// ("Firmware Error!" when it differs).
 #[link_section = ".model_tag_boot"]
 #[used]
 #[no_mangle]
-static MODEL_TAG_BOOT: [u8; 16] = *b"RT-950      \0\0\0\0";
+static MODEL_TAG_BOOT: [u8; 16] = ferrite_core::model::MODEL.tag;
 
 type Vector = unsafe extern "C" fn();
 
@@ -253,7 +282,11 @@ fn main() -> ! {
             uart::flush(UART_CPS);
             // The PC has its probes going before the bootloader's ~200 ms window opens (as Ferrite's restore).
             time::delay_ms_busy(300);
-            sys::reboot()
+            #[cfg(not(feature = "radio-rm08"))]
+            sys::reboot();
+            // The RM-08: straight into its bootloader, no reset (a reset switches it off), held in update mode.
+            #[cfg(feature = "radio-rm08")]
+            rm08::to_bootloader()
         }
     }
 }

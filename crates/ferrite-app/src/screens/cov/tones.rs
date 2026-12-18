@@ -84,12 +84,12 @@ fn channel_page() {
     t.wait(100);
     let before = t.app.slot(a).ch.unwrap().tones;
     open(&mut t);
-    t.shows("further down, end tone and tail");
+    t.shows_unless_large("further down, end tone and tail"); // (the RM-08's help box: its first line)
     t.tap(Key::Down); // end tone
     assert!(matches!(t.screen(), Screen::Tones(Tones { row: 2, .. })));
     t.shows("End tone");
     t.shows("Global: the radio's, MENU 0 8 4"); // End tone's own path; Tail removal's is 0 8 8 2
-    t.shows("This channel's end tone and tail removal.");
+    t.shows_start("This channel's end tone and tail removal.");
     t.tap(Key::Right);
     t.shows("Off");
     t.knob(1);

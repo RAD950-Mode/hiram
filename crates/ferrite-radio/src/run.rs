@@ -76,6 +76,12 @@ pub async fn run<H: Hw>(hw: &mut H, steps: &Steps) {
     for &a in steps.as_slice() {
         match a {
             Act::Sel(s, on) => {
+                // A dry-only radio never raises a TX select (`dry`): the plan goes on as if it had. (`dry::ON` tested
+                // first, a constant: on a radio that keys this isn't compiled at all.)
+                if crate::dry::ON && on && !crate::dry::sel_may_rise(s) {
+                    hw.log(b"dry: no path select ", s as u32);
+                    continue;
+                }
                 hw.pin(Pin::Sel(s), on);
                 // Transmit selects only: the receive select hops with dual watch many times a second and
                 // flooded the bring-up log on the radio (Oct 12, 2026).
@@ -137,7 +143,8 @@ pub async fn run<H: Hw>(hw: &mut H, steps: &Steps) {
             Act::MicOff(n) => hw.mic_off(n),
             #[cfg(feature = "tx")]
             Act::PaRamp => {
-                let v = hw.pa_level() as u32;
+                // A dry-only radio's ramp is all zeros (its timing kept).
+                let v = if crate::dry::ON { 0 } else { hw.pa_level() as u32 };
                 for k in 1..=PA_RAMP_STEPS {
                     hw.pa_set((v * k / PA_RAMP_STEPS) as u8);
                     hw.wait_ms(1).await;

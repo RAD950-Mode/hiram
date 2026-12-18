@@ -2,7 +2,8 @@ name: release
 # Runs only when a release is published (or by hand from the Actions tab), so the one worker isn't busy on every
 # push. Everything runs here, the sim UI tests too (no Xeon to share them with): slower, but complete. Two files go
 # out: the user build (tx) as one update file, ferrite-VERSION.ffw (decision 335: the image and its SPI parts, signed
-# inside), Console's backup reader and its restorer (Back to stock without Ferrite), with the build report.
+# inside), Ferrite XL's as ferrite-xl-VERSION.ffw (UPD-37), Console's backup reader and its restorer (Back to stock
+# without Ferrite), with the build report.
 # The receive-only and tx-bench images aren't built here (tx-bench is for local bench work only).
 on:
   release:
@@ -83,6 +84,12 @@ jobs:
           if [ "$FERRITE_OFFICIAL" = 1 ] && grep -q "Unofficial" target/ferrite-tx.bin; then
             echo "not an official build: FERRITE_OFFICIAL didn't reach the firmware"; exit 1
           fi
+          # UPD-37: Ferrite XL, the RT-950 Pro in 16 px text, its own update file (a format 2 file whose entry says
+          # "ui": "xl"), released beside the standard one
+          tools/mkbtf.sh tx xl
+          if [ "$FERRITE_OFFICIAL" = 1 ] && grep -q "Unofficial" target/ferrite-xl-tx.bin; then
+            echo "not an official build: FERRITE_OFFICIAL didn't reach the XL firmware"; exit 1
+          fi
           tools/mkbtf.sh reader
           tools/mkbtf.sh restorer # Back to stock without Ferrite running (BACKUP-13)
           # The release tag without a leading v (v0.9 -> ferrite-0.9.btf); a run by hand uses the commit.
@@ -91,6 +98,7 @@ jobs:
           mkdir -p target/out
           # the .btf goes inside the .ffw (anyone with another flasher can unzip it)
           cp target/ferrite-tx.ffw "target/out/ferrite-${ver:-$(git rev-parse --short HEAD)}.ffw"
+          cp target/ferrite-xl-tx.ffw "target/out/ferrite-xl-${ver:-$(git rev-parse --short HEAD)}.ffw"
           cp target/ferrite-reader.btf target/ferrite-restorer.btf target/out/
       # Signed with minisign once the MINISIGN_KEY secret is set (the secret key file's contents, made without a
       # password: minisign -G -W; the public key ships in Console): the .ffw's manifest (its signature goes inside, as
@@ -131,7 +139,7 @@ jobs:
       - name: Build report
         run: |
           ui=$(ls -t target/ci-ui/*/ui/results.json | head -1)
-          sig=$(ls target/out/ferrite-*.ffw 2>/dev/null | head -1)
+          sig=$(ls target/out/ferrite-*.ffw 2>/dev/null | grep -v /ferrite-xl- | head -1) # the standard file's
           python3 tools/buildreport.py tx --no-build --ui "$ui" ${sig:+--sig "$sig"} \
             --from-logs target/ci/host-tests.log target/ci/driver-tests.log
           # Only the tx build ships, so the report drops the build from its name.

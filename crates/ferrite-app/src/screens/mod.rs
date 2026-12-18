@@ -65,6 +65,43 @@ pub mod groups;
 pub mod help;
 pub mod hf;
 pub mod home;
+/// A screen's drawing for this build's UI: `layout!("home");` in `screens/home/mod.rs` builds its `layout` module from
+/// the UI's own file or its fallback's (build.rs, FALLBACK; UI-LAYERS.md).
+macro_rules! layout {
+    ($screen:literal) => {
+        include!(concat!(env!("OUT_DIR"), "/layouts/", $screen, ".rs"));
+    };
+}
+pub(crate) use layout;
+
+// Each UI's numbers for the screens whose drawing differs only in them: `geometry::<screen>::NAME`
+// (ui/<ui>/geometry.rs, picked by build.rs; ui/UI-LAYERS.md).
+include!(concat!(env!("OUT_DIR"), "/layouts/geometry.rs"));
+
+/// Two strings the same, in a constant (the layouts' check that ferrite-app and ferrite-ui build the same UI).
+pub(crate) const fn same(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// The landscape screen's list helpers: the RM-08's (ui/rm08/land.rs), reached only by its drawing, built only for it.
+#[cfg(ui = "rm08")]
+#[path = "../ui/rm08/land.rs"]
+mod land;
+// Ferrite XL's helpers its drawing shares (ui/rt950xl/xl.rs): the slot line and the like, built only for it.
+#[cfg(ui = "rt950xl")]
+#[path = "../ui/rt950xl/xl.rs"]
+mod xl;
 pub mod info;
 pub mod keytest;
 pub mod layouts;
@@ -121,7 +158,7 @@ use crate::keys::KeyEvent;
 use crate::App;
 use ferrite_core::msg::{Device, LiveAll, SLOTS};
 use ferrite_ui::gfx::{Gfx as _, BG};
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 pub use shared::{Cx, HintList, Hints};
@@ -539,6 +576,13 @@ impl App {
             self.drawn.screen = None;
             self.drawn.sbar = None;
         }
+        // Ferrite XL: a two-line toast went (or now fits one line): the screen under its upper line is drawn whole
+        if ferrite_ui::fonts::TOAST_TALL
+            && self.drawn.hash[shared::R_HINT] == shared::TALL_TOAST
+            && !self.toast.is_some_and(|t| !t.center && w::toast_tall(t.head.as_bytes(), t.body.as_bytes(), t.icon))
+        {
+            self.drawn.screen = None;
+        }
         let id = core::mem::discriminant(&self.screen);
         let cleared = self.drawn.screen != Some(id);
         if cleared {
@@ -602,9 +646,9 @@ impl App {
             let before = self.drawn;
             let screen = self.screen;
             let (x, y, h) = (0, w::SBAR_H, w::HINT_Y - w::SBAR_H);
-            if !ferrite_ui::canvas::fresh(lcd, x, y, 240, h, BG, &mut |b| screen.render(self, b, &cx)) {
+            if !ferrite_ui::canvas::fresh(lcd, x, y, W, h, BG, &mut |b| screen.render(self, b, &cx)) {
                 self.drawn = before;
-                lcd.fill(x, y, 240, h, BG);
+                lcd.fill(x, y, W, h, BG);
                 self.screen.render(self, &mut ferrite_ui::canvas::direct(lcd), &cx);
             }
         } else if popup_gone || !(qmenu::frozen(self) || popup_frozen) {
@@ -613,7 +657,14 @@ impl App {
         }
         ferrite_ui::prof::add(ferrite_ui::prof::SCREEN, t0);
         let t0 = ferrite_ui::prof::now();
-        self.render_hint(lcd);
+        // home's layout may draw in the hint bar's place (the RM-08: C's strip); else the hints
+        let strip = {
+            let _own = w::hint_own();
+            home::hint_strip(self, lcd, &cx)
+        };
+        if !strip {
+            self.render_hint(lcd);
+        }
         qmenu::draw(self, lcd);
         // A shortcut's popup sits over the screen: drawn after it every time, as the screen may have drawn under it.
         if let Some(t) = self.toast.filter(|t| t.center) {

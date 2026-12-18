@@ -408,7 +408,15 @@ fn clip_known(c: &ferrite_ui::clipcheck::Clip) -> bool {
 /// input, each frame matched a fresh repaint (DISP-31). A panic anywhere is caught by [`attempt`].
 pub fn check(r: &mut Radio) -> Result<(), String> {
     let clips: Vec<_> = ferrite_ui::clipcheck::take().into_iter().filter(|c| !clip_known(c)).collect();
-    if let Some(c) = clips.first() {
+    // FERRITE_CLIP_SURVEY=<file>: every cut written there (screen, kind, text, where), none failing: a survey
+    if let Ok(path) = std::env::var("FERRITE_CLIP_SURVEY") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            for c in &clips {
+                let _ = writeln!(f, "{}\t{}\t{:?}\t{}", if c.context.is_empty() { r.screen().to_string() } else { c.context.clone() }, c.kind, c.text, c.at.map_or(String::new(), |a| format!("{}:{}", a.file(), a.line())));
+            }
+        }
+    } else if let Some(c) = clips.first() {
         return Err(format!("text cut off: {} {:?} at {} ({})", c.kind, c.text, c.at.map_or(String::new(), |a| a.file().to_string()), c.context));
     }
     if !r.sim.app().mode_settled() {

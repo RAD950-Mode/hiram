@@ -5,24 +5,19 @@
 //! (CHAN-18). OK on the name types it (A7), on the frequency types it (A1), on a setting opens its bigger
 //! editor (A5, A6).
 
-use super::edit::other_slots;
 use super::entry::{Entry, EntryFor};
-use super::forms::field_box;
 use super::nav::Dest;
-use super::shared::*;
 use super::text::TextFor;
 use super::{Cx, Hints, View};
 use crate::chan::{Channel, ChannelStore, FLAG_APRS, FLAG_RX_ONLY, MAX_CHANNELS};
 use crate::chfield::{ChField, Ctx, Op};
 use crate::hints;
 use crate::keys::{KeyEvent, Press};
-use crate::slot::{chan_label, Item};
+use crate::slot::Item;
 use crate::{App, Screen, EDIT_IDLE_MS};
 use ferrite_core::keys::Key;
-use ferrite_ui::assets::*;
-use ferrite_ui::gfx::*;
 use ferrite_ui::panel::Panel;
-use ferrite_ui::text::{Buf, Zero};
+use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
@@ -65,7 +60,6 @@ const GRID0: u8 = 3;
 pub(crate) const OFFSET_CELL: u8 = GRID0 + 3;
 /// Grid geometry: 3 columns of 72 at 77 apart, 4 rows of 29 at 34 apart (HomeEditCh).
 const GX: i32 = 7;
-const GY: i32 = 108;
 
 impl Cell {
     fn label(self) -> &'static str {
@@ -125,6 +119,10 @@ fn place(app: &mut App, store: &impl ChannelStore) {
     }
 }
 
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
+super::layout!("chedit");
+pub(crate) use layout::{GCOLS};
+
 impl View for ChEdit {
     /// KEY-19: ◀▶ move across the edit grid; elsewhere they are the knob.
     fn own_arrows(self) -> bool {
@@ -154,26 +152,28 @@ impl View for ChEdit {
         }
         let cell = self.cell;
         let to = |c: u8| Screen::ChEdit(ChEdit { cell: c });
-        let (r, col) = if cell >= GRID0 { ((cell - GRID0) / 3, (cell - GRID0) % 3) } else { (0, 0) };
+        // the grid as drawn: three across on the RT-950, four on a landscape screen
+        const GC: u8 = GCOLS as u8;
+        let (r, col) = if cell >= GRID0 { ((cell - GRID0) / GC, (cell - GRID0) % GC) } else { (0, 0) };
         match (e.key, e.press) {
             (Key::Up, Short | Repeat) => {
                 app.screen = to(match cell {
                     ZONE => ZONE,
                     NAME | FREQ => cell - 1,
                     _ if r == 0 => FREQ,
-                    _ => cell - 3,
+                    _ => cell - GC,
                 })
             }
             (Key::Down, Short | Repeat) => {
                 app.screen = to(match cell {
                     ZONE | NAME => cell + 1,
                     FREQ => GRID0,
-                    _ if r == 3 => cell,
-                    _ => cell + 3,
+                    _ if r == CELLS.len() as u8 / GC - 1 => cell,
+                    _ => cell + GC,
                 })
             }
             (Key::Left, Short | Repeat) if cell >= GRID0 && col > 0 => app.screen = to(cell - 1),
-            (Key::Right, Short | Repeat) if cell >= GRID0 && col < 2 => app.screen = to(cell + 1),
+            (Key::Right, Short | Repeat) if cell >= GRID0 && col < GC - 1 => app.screen = to(cell + 1),
             (Key::Left | Key::Right, Short | Repeat) if cell < GRID0 => self.knob(app, if e.key == Key::Right { 1 } else { -1 }, store),
             (Key::Exit | Key::Slot, Short) => app.back(), // EDIT-6: leaves the edit, one level back
             (Key::Star, Short) => {
@@ -224,76 +224,7 @@ impl View for ChEdit {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let a = app.active;
-        let Some(ch) = app.slots[a as usize].ch else { return };
-        let cell = self.cell;
-        // Top line: letter, number, the zone box, EDIT.
-        let zone = cx.store.zone_label(ch.zone, b"None", b"?");
-        let zone = zone.as_bytes();
-        if app.dirty(R_TOP, Mix::new().h(&a).h(&ch.num).h(&zone).h(&(cell == ZONE)).get()) {
-            w::badge(lcd, 7, 26, a, true, BG);
-            let mut l = Buf::<32>::new();
-            chan_label(ch.num, &mut l);
-            // the zone box starts after the number as wide as it is ("CH 1234" with 4,000 channels), so it never
-            // covers its last digit
-            let lw = text4_width(l.as_bytes(), &UI_12);
-            let zx = 27 + lw + 5;
-            w::field(lcd, 21, 6, 24, 41, 38, b"", const { &w::st(&UI_12, TEXT, BG, Align::Left) });
-            w::field(lcd, 27, zx - 27, 24, 41, 38, l.as_bytes(), const { &w::st(&UI_12, TEXT, BG, Align::Left) });
-            field_box(lcd, zx, 23, 190 - zx, 20, b"Zone", zone, cell == ZONE, false);
-            lcd.fill(190, 23, 2, 20, BG);
-            w::tag(lcd, 232, 25, b"EDIT", BLUE, BG);
-        }
-        if app.dirty(R_NOTE, Mix::new().h(&ch.name).h(&(cell == NAME)).get()) {
-            // 20 tall, as the zone box: the 46 px digits reach up to row 68 (ferrite#33: the box touched them)
-            field_box(lcd, 7, 46, 226, 20, b"Name", ch.name(), cell == NAME, false);
-        }
-        // Regions: the grid takes 1-12, so the frequency uses R_SUB.
-        // VFO-18.2: on the airband with the 8.33 kHz step, the channel name (VFO-18.3: unless 0 7 3 4 says frequency)
-        let rx = app.label_step(ch.cfg.step, ch.rx);
-        if app.dirty(R_SUB, Mix::new().h(&rx).h(&(cell == FREQ)).get()) {
-            w::freq(lcd, 7, 232, 102, rx, &DIG_46, &DIG_28, TEXT, SUB, BG);
-            lcd.fill(7, 104, 225, 2, if cell == FREQ { BLUE } else { BG });
-        }
-        for (i, c) in CELLS.into_iter().enumerate() {
-            let mut v = Buf::<16>::new();
-            let mut grey = false;
-            match c {
-                Cell::F(f) => {
-                    f.text(&ch, app.set.home_ch, false, &mut v);
-                    if let ChField::It(it) = f {
-                        grey = app.greyed(it).is_some();
-                    }
-                }
-                Cell::Number => {
-                    let _ = uwrite!(v, "{}", Zero(ch.num as u32 + 1, 3));
-                }
-            }
-            let (x, y) = (GX + (i as i32 % 3) * 77, GY + (i as i32 / 3) * 34);
-            app.grid_cell(lcd, i, x, y, 72, 29, c.label().as_bytes(), v.as_bytes(), cell == GRID0 + i as u8, grey);
-        }
-        // The note: why the focused cell is greyed (EDIT-7), or what the focused field does. One line of 226 px:
-        // 32 characters.
-        let mut note = Buf::<48>::new();
-        let mut col = SUB;
-        match (cell, self.at()) {
-            (ZONE, _) => note.set(b"Knob: move it to another zone"),
-            (NAME, _) => note.set(b"OK: type the name, 16 at most"),
-            (FREQ, _) => note.set("Knob: step \u{b7} OK: type it".as_bytes()),
-            (_, Some(Cell::F(ChField::It(it)))) if app.greyed(it).is_some() => {
-                note.set(it.label().as_bytes());
-                note.push(b": ");
-                note.push(app.greyed(it).unwrap_or("").as_bytes());
-                col = AMBER;
-            }
-            (_, Some(Cell::Number)) => note.set(b"Knob: to the next free number"),
-            (_, Some(Cell::F(ChField::Home))) => note.set(b"Hold 0 on home tunes it"),
-            _ => {}
-        }
-        if app.dirty(R_HELP, Mix::new().h(&note).h(&col).get()) {
-            w::field(lcd, 7, 226, 242, 259, 255, note.as_bytes(), &w::st(&UI_12, col, BG, Align::Left));
-        }
-        other_slots(app, lcd, cx.live);
+        layout::render(self, app, lcd, cx);
     }
 
     fn hints(self, app: &App) -> Hints {

@@ -1218,6 +1218,11 @@ fn value(app: &App, dev: &Device, p: &[u8], b: &mut Buf<24>) -> bool {
     }
 }
 
+
+/// Kept (the RM-08 pack's texts keep their numbers): its RM-08 wording was "always on" while the RM-08 was dry only;
+/// it transmits since Dec 15, 2026, so the same words as the others.
+const _DRY_OFF_RM08: crate::text::Txt = txt!("Dry TX goes off only on the radio", rm08 = "Dry TX goes off only on the radio.");
+
 fn set(app: &mut App, dev: &Device, t: &mut Toks) -> Result<Done, No> {
     let (p, n) = path(t)?;
     let p = &p[..n];
@@ -1623,6 +1628,8 @@ enum C {
     Help,
     Dump,
     Gps,
+    #[cfg(all(feature = "line-cmds", feature = "bt-audio"))]
+    Bt08,
     Load,
     Sat,
     Clear,
@@ -1637,6 +1644,8 @@ enum C {
     Extra(u8),
     #[cfg(feature = "bench")]
     Acars,
+    #[cfg(feature = "bench")]
+    Draws,
 }
 
 /// The commands by name (TERM-12): one table, looked up once; the arguments are each command's.
@@ -1681,8 +1690,11 @@ const CMDS: &[(&str, C)] = &[
     ("pin", C::Bench(3)),
     #[cfg(feature = "bench")]
     ("si", C::Bench(4)),
-    #[cfg(feature = "bench")]
+    #[cfg(all(feature = "bench", not(feature = "bt-audio")))]
     ("bt", C::Bench(5)),
+    // The RM-08's module: in every build with the line commands (its bench builds don't fit the RM-08's flash).
+    #[cfg(all(feature = "line-cmds", feature = "bt-audio"))]
+    ("bt", C::Bt08),
     #[cfg(feature = "bench")]
     ("rx", C::Bench(6)),
     #[cfg(feature = "bench")]
@@ -1695,6 +1707,8 @@ const CMDS: &[(&str, C)] = &[
     ("bfo", C::Bench(12)),
     #[cfg(feature = "bench")]
     ("acars", C::Acars),
+    #[cfg(feature = "bench")]
+    ("draws", C::Draws),
     ("load", C::Load),
     ("sat", C::Sat),
     ("clear", C::Clear),
@@ -1741,6 +1755,12 @@ fn line_run<S: ChannelStore>(app: &mut App, st: &S, dev: &Device, loading: bool,
         C::Get => get(app, dev, t),
         C::Slot => slot(app, st, t),
         C::Ui => match t.next()? {
+            // LINK-80: the RM-08 mirrors its screen as pixels over USB (`tools/rm08_screen.py`), not as this text: `ui`
+            // alone gives the forms there are (the same text as below: the text pack, built from every literal
+            // whatever the build, stays the RT-950's)
+            #[cfg(feature = "pixel-mirror")]
+            None => Err(t.say_t(txt!("ui, ui keys, ui status or ui radio"))),
+            #[cfg(not(feature = "pixel-mirror"))]
             None => Ok(Done::List(List::Ui)),
             Some(Tok::Word(w)) if same(w, b"keys") => Ok(Done::List(List::UiKeys)),
             Some(Tok::Word(w)) if same(w, b"status") => Ok(Done::List(List::UiStatus)),
@@ -1753,6 +1773,8 @@ fn line_run<S: ChannelStore>(app: &mut App, st: &S, dev: &Device, loading: bool,
         C::Help => Ok(Done::List(List::Help)),
         C::Dump => Ok(Done::Dump),
         C::Gps => gps(t),
+        #[cfg(all(feature = "line-cmds", feature = "bt-audio"))]
+        C::Bt08 => bt(t),
         #[cfg(feature = "bench")]
         C::Mem(words) => mem(t, words),
         #[cfg(feature = "bench")]
@@ -1763,10 +1785,31 @@ fn line_run<S: ChannelStore>(app: &mut App, st: &S, dev: &Device, loading: bool,
         C::Extra(b) => [fsk, synthfsk][b as usize](t),
         #[cfg(feature = "bench")]
         C::Acars => acars(app, st, t),
+        #[cfg(feature = "bench")]
+        C::Draws => draws(t),
         C::Load => Ok(Done::Load),
         C::Sat => sat(st, t, loading),
         C::Clear => clear(app, st, t),
     }
+}
+
+/// Bench builds: `draws N`, row N of the redraw times per screen (ferrite_ui::prof's draw table): its name, then
+/// the first redraw after a change of screen and the live ones, each as count, longest and average in ms tenths;
+/// `draws clear` empties it.
+#[cfg(feature = "bench")]
+fn draws(t: &mut Toks) -> Result<Done, No> {
+    let w = match t.next()? {
+        Some(Tok::Word(w)) => w,
+        _ => return Err(t.say("draws N, or draws clear")),
+    };
+    if same(w, b"clear") {
+        ferrite_ui::prof::draw_clear();
+        return Ok(Done::Said(msg!("cleared")));
+    }
+    let i = number(w).ok_or_else(|| t.say("draws N, or draws clear"))? as usize;
+    let Some((name, [n, l])) = ferrite_ui::prof::draw_row(i) else { return Ok(Done::Said(msg!("end"))) };
+    let avg = |r: [u32; 3]| r[2].checked_div(r[0]).map_or(0, |v| v / 100);
+    Ok(Done::Said(msg!("{} new {} {} {} live {} {} {}", name, n[0], n[1] / 100, avg(n), l[0], l[1] / 100, avg(l))))
 }
 
 /// `home N`, `home none`: the home channel.
@@ -2662,7 +2705,48 @@ fn gps(t: &mut Toks) -> Result<Done, No> {
     Ok(Done::Debug(Job::new(Kind::Gps { id, arg, quiet })))
 }
 
-#[cfg(feature = "bench")]
+#[cfg(all(feature = "line-cmds", feature = "bt-audio"))]
+/// The RM-08's `bt` (its own module, `ferrite_core::rm08bt`): the module's state; `list`; `search`, `stop`, `conn N`,
+/// `disc`, `ver`, `role emitter|receiver`. Nothing that changes the module's rate, firmware or pairings exists.
+fn bt(t: &mut Toks) -> Result<Done, No> {
+    use ferrite_core::msg::Bt08Ask as A;
+    use ferrite_core::rm08bt::{Req, Role};
+    const USAGE: &str = "bt, bt list, bt search, bt stop, bt conn N, bt disc, bt ver, bt role emitter|receiver";
+    let w = match t.next()? {
+        None => return Ok(Done::Debug(Job::new(Kind::Bt08(A::Status)))),
+        Some(Tok::Word(w)) => w,
+        _ => return Err(t.say(USAGE)),
+    };
+    let ask = if same(w, b"list") {
+        A::List
+    } else if same(w, b"search") {
+        A::Do(Req::Search)
+    } else if same(w, b"stop") {
+        A::Do(Req::StopSearch)
+    } else if same(w, b"disc") {
+        A::Do(Req::Disconnect)
+    } else if same(w, b"ver") {
+        A::Do(Req::Version)
+    } else if same(w, b"conn") {
+        let Some(Tok::Word(n)) = t.next()? else { return Err(t.say(USAGE)) };
+        let Some(n) = number(n).filter(|&n| n < ferrite_core::rm08bt::DEVICES as u32) else { return Err(t.say(USAGE)) };
+        A::Do(Req::Connect(n as u8))
+    } else if same(w, b"role") {
+        match t.next()? {
+            Some(Tok::Word(r)) if same(r, b"emitter") => A::Do(Req::Role(Role::Emitter)),
+            Some(Tok::Word(r)) if same(r, b"receiver") => A::Do(Req::Role(Role::Receiver)),
+            _ => return Err(t.say(USAGE)),
+        }
+    } else {
+        return Err(t.say(USAGE));
+    };
+    if t.next()?.is_some() {
+        return Err(t.say(USAGE));
+    }
+    Ok(Done::Debug(Job::new(Kind::Bt08(ask))))
+}
+
+#[cfg(all(feature = "bench", not(feature = "bt-audio")))]
 /// TERM-27: `bt AT+VERS?`, one read-only query to the Bluetooth module.
 fn bt(t: &mut Toks) -> Result<Done, No> {
     const USAGE: Txt = txt!("bt AT, bt AT+HELP or bt AT+WORD? (queries only); bt stat; bt baud 9600; bt pace 20 50");
@@ -2935,9 +3019,9 @@ static HELP_BENCH: [Txt; 31] = [
     txt!("  bk 0 30   bk 0 dump    a BK4829 register, or all of them (0 VHF, 1 UHF/HF)"),
     txt!("  bk 1 47 6142           write one, then read it back (no TX/PA bits, no GPIO)"),
     txt!("  si 10 00   si prop 4001 [0003]   an SI4732 command; get or set a property"),
-    txt!("  bt AT+VERS?            ask the Bluetooth module (AT, AT+HELP, AT+WORD? only)"),
-    txt!("  bt stat, bt baud N     USART1's byte and error counts; its rate (the MCU's side)"),
-    txt!("  bt pace B G            Bluetooth sends B-byte bursts G ms apart (RAM only)"),
+    txt!("  bt AT+VERS?            ask the Bluetooth module (AT, AT+HELP, AT+WORD? only)", rm08 = "  bt   bt list   bt ver  the Bluetooth module: its state, devices found, version"),
+    txt!("  bt stat, bt baud N     USART1's byte and error counts; its rate (the MCU's side)", rm08 = "  bt search   bt stop   search for devices (30 s); stop searching"),
+    txt!("  bt pace B G            Bluetooth sends B-byte bursts G ms apart (RAM only)", rm08 = "  bt conn N   bt disc   bt role emitter|receiver   connect, disconnect, role"),
     txt!("  rx both   rx one       bench test: VHF and UHF receive selects both on, or one"),
     txt!("  crash fault|hang       bench test: the radio restarts and says so (SAFE-8.1)"),
     txt!("  bk settle 2 1          bench test: BK4829 wake and sleep waits, ms (0 stock's)"),

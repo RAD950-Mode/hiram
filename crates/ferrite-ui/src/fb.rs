@@ -103,14 +103,17 @@ impl FrameBuffer {
         r
     }
 
+    /// The pixel at (x, y); 0 off the screen (a screen laid out for a taller or wider panel, read on this one).
     pub fn at(&self, x: i32, y: i32) -> u16 {
-        self.px[(y * W + x) as usize]
+        if (0..W).contains(&x) && (0..H).contains(&y) { self.px[(y * W + x) as usize] } else { 0 }
     }
 
     fn put(&mut self, c: u16) {
         let (x0, y0, x1, y1) = self.win;
         let (x, y) = self.cur;
         if x < W && y < H {
+            #[cfg(feature = "clipcheck")]
+            crate::clipcheck::pixel(x, y, self.win);
             let i = (y * W + x) as usize;
             if let Some(p) = &mut self.pass {
                 // The value this write replaces was on the panel for a moment if this pass wrote it already.

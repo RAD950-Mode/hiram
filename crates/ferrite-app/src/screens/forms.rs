@@ -3,17 +3,19 @@
 //! keypad. Each paints its whole box, background included, so it can be redrawn alone (HOME-7); callers gate
 //! them with `app.dirty(region, hash)`. Candidates for the common display library.
 
-use super::shared::*;
 use super::Cx;
 use crate::chan::ChannelStore;
-use crate::slot::{band_name, chan_label, mode_chip};
 use crate::App;
-use ferrite_ui::assets::*;
+use ferrite_ui::fonts::*;
 use ferrite_ui::font4::Font4;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
+use crate::screens::geometry::forms::*;
+
+// The drawing of the editors' head, one file per UI (ui/UI-LAYERS.md). Its contract: `editor_head`.
+super::layout!("forms");
 
 /// Text wrapped on words into `lines` lines of `lh` pixels from y (the box x..x+w, y..y+lines*lh, cleared to
 /// bg). Returns the lines used.
@@ -44,33 +46,9 @@ pub(crate) fn para(lcd: &mut impl Panel, x: i32, y: i32, w_: i32, lines: i32, lh
 
 impl App {
     /// The active slot at the top of an editor (MENU-13: whose setting this is): letter, VFO or channel and
-    /// band, frequency, mode. Region R_TOP, rows 21-40.
-    pub(crate) fn editor_head(&mut self, lcd: &mut impl Panel, _cx: &Cx<impl ChannelStore>) {
-        let a = self.active;
-        let sl = self.slots[a as usize];
-        let mut head = Buf::<32>::new();
-        if sl.on_channel() {
-            chan_label(sl.ch.map_or(0, |c| c.num), &mut head);
-        } else {
-            head.push("VFO \u{b7} ".as_bytes());
-            head.push(band_name(sl.freq()).as_bytes());
-        }
-        let mut m = Buf::<16>::new();
-        mode_chip(sl.cfg(), &mut m);
-        let f = sl.freq();
-        if self.dirty(R_TOP, Mix::new().h(&a).h(&head).h(&m).h(&f).get()) {
-            w::badge(lcd, 8, 23, a, true, BG);
-            w::field(lcd, 22, 4, 21, 39, 35, b"", const { &w::st(&UI_12, SUB, BG, Align::Left) });
-            // the frequency right after the head, whose width varies: "VFO · Airband" is 91 px (ferrite#144: a
-            // fixed 66 cut it); "1300.000 00" still fits before the mode
-            let fx = 26 + text4_width(head.as_bytes(), &UI_12).clamp(66, 94);
-            w::field(lcd, 26, fx - 26, 21, 39, 35, head.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
-            let mut fb = [0u8; 16];
-            let n = ferrite_core::freq::format(f, &mut fb);
-            w::field(lcd, fx, 200 - fx, 21, 39, 35, &fb[..n], const { &w::st(&UI_12B, TEXT, BG, Align::Left) });
-            w::field(lcd, 200, 32, 21, 39, 35, m.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Right) });
-            lcd.fill(0, 40, 240, 1, LINE);
-        }
+    /// band, frequency, mode. Region R_TOP, under the status bar to the rule at 40 (each UI's `layout::editor_head`).
+    pub(crate) fn editor_head(&mut self, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
+        layout::editor_head(self, lcd, cx)
     }
 }
 
@@ -84,15 +62,15 @@ pub(crate) fn field_box(lcd: &mut impl Panel, x: i32, y: i32, w_: i32, h: i32, l
         lcd.fill_r(x, y, w_, h, 2, bg);
         let two = h >= 36 && !label.is_empty();
         let (vx, vb) = if two {
-            lcd.text4_rows(x + 8, y + 15, label, &UI_12, lc, bg, y + 2, y + 18);
+            lcd.text4_rows(x + 8, y + 15, label, &BODY, lc, bg, y + 2, y + 18);
             (x + 8, y + h - 10)
         } else if label.is_empty() {
-            (x + 8, y + h / 2 + 5)
+            (x + 8, y + h / 2 + BODY_MID)
         } else {
-            (x + 14 + lcd.text4_rows(x + 8, y + h / 2 + 5, label, &UI_12, lc, bg, y + 2, y + h - 2), y + h / 2 + 5)
+            (x + 14 + lcd.text4_rows(x + 8, y + h / 2 + BODY_MID, label, &BODY, lc, bg, y + 2, y + h - 2), y + h / 2 + BODY_MID)
         };
-        let v = w::fit(value, &UI_12B, x + w_ - vx - if cursor { 14 } else { 4 });
-        let vw = lcd.text4_rows(vx, vb, v, &UI_12B, TEXT, bg, vb - 15, vb + 4);
+        let v = w::fit(value, &BODY_B, x + w_ - vx - if cursor { 14 } else { 4 });
+        let vw = lcd.text4_rows(vx, vb, v, &BODY_B, TEXT, bg, vb - 15 - VALUE_UP, vb + 4);
         if cursor {
             lcd.fill(vx + vw + 1, vb - 12, 7, 15, TEXT);
         }
@@ -114,15 +92,15 @@ pub(crate) fn picker(lcd: &mut impl Panel, x: i32, y: i32, w_: i32, rows: i32, r
             continue;
         }
         text((cur + k).rem_euclid(n), &mut b);
-        let base = ry + rh / 2 + 5;
+        let base = ry + rh / 2 + BODY_MID;
         if k == 0 {
             ferrite_ui::canvas::banded(lcd, x, ry, w_, rh, bg, |lcd| {
                 lcd.fill_r(x, ry, w_, rh, 1, BLUE);
-                w::field(lcd, x + 8, w_ - 16, ry + 1, ry + rh - 1, base, b.as_bytes(), const { &w::st(&UI_12B, BLUE_FG, BLUE, Align::Center) });
+                w::field(lcd, x + 8, w_ - 16, ry + 1, ry + rh - 1, base, b.as_bytes(), const { &w::st(&BODY_B, BLUE_FG, BLUE, Align::Center) });
             });
         } else {
             let c = if k.abs() == 1 { TEXT } else { DIM };
-            w::field(lcd, x, w_, ry, ry + rh, base, b.as_bytes(), &w::st(&UI_12, c, bg, Align::Center));
+            w::field(lcd, x, w_, ry, ry + rh, base, b.as_bytes(), &w::st(&BODY, c, bg, Align::Center));
         }
     }
 }
@@ -130,19 +108,24 @@ pub(crate) fn picker(lcd: &mut impl Panel, x: i32, y: i32, w_: i32, rows: i32, r
 /// The keypad legend for multi-tap: a 3 x 4 grid of keys, each with what it types (text entry, callsign).
 /// `legend(k)` gives key k's characters (0-9); * and # get their labels.
 pub(crate) fn keypad(lcd: &mut impl Panel, y: i32, legend: impl Fn(u8) -> &'static [u8], star: &[u8], hash_: &[u8]) {
-    const ORDER: [u8; 12] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 0, 11];
+    // landscape: four across, * 0 # down the right, so the pad is three rows
+    const COLS: i32 = KEY_COLS;
+    const ORDER: [u8; 12] = KEY_ORDER;
+    // three keys across the width, 8 px margins, 4 px apart: 72 px keys on the 240 px screen
+    const PITCH: i32 = (W - 12) / COLS;
+    const KW: i32 = PITCH - 4;
     for (i, &k) in ORDER.iter().enumerate() {
-        let (cx, cy) = (8 + (i as i32 % 3) * 76, y + (i as i32 / 3) * 24);
-        ferrite_ui::canvas::banded(lcd, cx, cy, 72, 22, BG, |lcd| {
-            lcd.frame_r(cx, cy, 72, 22, 1, LINE);
+        let (cx, cy) = (8 + (i as i32 % COLS) * PITCH, y + (i as i32 / COLS) * 24);
+        ferrite_ui::canvas::banded(lcd, cx, cy, KW, 22, BG, |lcd| {
+            lcd.frame_r(cx, cy, KW, 22, 1, LINE);
             let (key, text): (&[u8], &[u8]) = match k {
                 10 => (b"*", star),
                 11 => (b"#", hash_),
                 d => (core::slice::from_ref(&DIGITS[d as usize]), legend(d)),
             };
-            let kw = lcd.text4_rows(cx + 6, cy + 16, key, &UI_12B, TEXT, BG, cy + 1, cy + 21);
-            let t = w::fit(text, &UI_12, 72 - 18 - kw);
-            lcd.text4_rows(cx + 12 + kw, cy + 16, t, &UI_12, SUB, BG, cy + 1, cy + 21);
+            let kw = lcd.text4_rows(cx + 6, cy + 16, key, &BODY_B, TEXT, BG, cy + 1, cy + 21);
+            let t = w::fit(text, &BODY, KW - 18 - kw);
+            lcd.text4_rows(cx + 12 + kw, cy + 16, t, &BODY, SUB, BG, cy + 1, cy + 21);
         });
     }
 }

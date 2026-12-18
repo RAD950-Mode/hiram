@@ -895,6 +895,64 @@ pub const ACTIVE_MS: u32 = 10_000;
 /// A write session with no frame for this long ends by itself (its progress screen closes).
 pub const SESSION_MS: u32 = 5_000;
 
+/// The way back to stock runs on this radio's Ferrite (`STOCK_RESTORE`, BACKUP-7): [`ferrite_core::model::LINK_STOCK_RESTORE`],
+/// the RT-950 Pro's; the RM-08's goes through its restorer image (BACKUP-16). The constant itself outside the tests (a
+/// macro, not a function, so the RT-950 Pro's check is gone before inlining is weighed: its image stays as it was); the
+/// tests' rigs run the restore's paths on every radio ([`radio`]).
+#[cfg(not(test))]
+macro_rules! stock_restore {
+    () => {
+        ferrite_core::model::LINK_STOCK_RESTORE
+    };
+}
+#[cfg(test)]
+macro_rules! stock_restore {
+    () => {
+        radio::RESTORE.with(|c| c.get()).unwrap_or(ferrite_core::model::LINK_STOCK_RESTORE)
+    };
+}
+
+/// Receive audio is offered (LINK-13.4): [`ferrite_core::model::LINK_AUDIO`], as `stock_restore!` for the tests.
+#[cfg(not(test))]
+macro_rules! link_audio {
+    () => {
+        ferrite_core::model::LINK_AUDIO
+    };
+}
+#[cfg(test)]
+macro_rules! link_audio {
+    () => {
+        radio::AUDIO.with(|c| c.get()).unwrap_or(ferrite_core::model::LINK_AUDIO)
+    };
+}
+
+/// The tests' stand-in for the radio's link facts, per thread: the rigs take the RT-950's (the way back to stock and
+/// receive audio), so those paths run on every radio's tests; a test of the radio's own refusals sets them back.
+#[cfg(test)]
+pub(crate) mod radio {
+    use core::cell::Cell;
+    std::thread_local! {
+        pub static RESTORE: Cell<Option<bool>> = const { Cell::new(None) };
+        pub static AUDIO: Cell<Option<bool>> = const { Cell::new(None) };
+    }
+    /// The way back to stock and receive audio as on the RT-950 Pro, whatever this build's radio.
+    pub fn as_rt950() {
+        RESTORE.with(|c| c.set(Some(true)));
+        AUDIO.with(|c| c.set(Some(true)));
+    }
+    /// The bytes `HELLO`'s answer has after the lists generation: the model's id, on every radio but the RT-950 Pro,
+    /// and on a flavoured build the model's id and its flavour, length-prefixed (LINK-35.3).
+    pub const TAIL: usize = {
+        let f = ferrite_ui::fonts::FLAVOUR.len();
+        if f > 0 { 2 + f } else { (ferrite_core::model::MODEL.id != 1) as usize }
+    };
+    /// Back to this build's radio.
+    pub fn own() {
+        RESTORE.with(|c| c.set(None));
+        AUDIO.with(|c| c.set(None));
+    }
+}
+
 /// One port's link session.
 pub struct Session {
     /// The frame being received (COBS bytes, no delimiter).
@@ -1295,6 +1353,11 @@ impl Session {
         if let Some(by) = self.closed.take() {
             app.remote_session_closed(by, now, store);
         }
+        // LINK-82: the cable's session gone quiet (no frame for ACTIVE_MS): the speaker back on
+        #[cfg(feature = "usb-head")]
+        if self.by == crate::remote::BY_CABLE && !self.active(now) {
+            app.set_speaker_off(false);
+        }
         // `KEY` never waits for the store, nor for room for the largest answer: its answers are a few bytes, and on
         // the cable they wait in the send ring while keyed (TX-43), so keepalives must still be handled then.
         if self.have {
@@ -1626,8 +1689,9 @@ impl Session {
                 Status::Ok
             }
             // BACKUP-7, LINK-8: the cable only, never while transmitting or while the other port writes; only `START`
-            // here (the rest go to the restore the caller runs once this is accepted).
-            msg::STOCK_RESTORE if self.by != crate::remote::BY_CABLE => Status::Refused,
+            // here (the rest go to the restore the caller runs once this is accepted). Not on a radio whose way back
+            // is its restorer image (the RM-08, BACKUP-16).
+            msg::STOCK_RESTORE if self.by != crate::remote::BY_CABLE || !stock_restore!() => Status::Refused,
             msg::STOCK_RESTORE if app.radio.keyed.is_some() || live.tx.keyed || self.other_writing => Status::Busy,
             msg::STOCK_RESTORE if p != [ferrite_core::restore::START] => Status::BadArg,
             msg::STOCK_RESTORE => Status::Ok,
@@ -1673,6 +1737,22 @@ impl Session {
                     Status::Ok
                 }
             }
+            // LINK-82: the RM-08's speaker off or on, the cable's session only
+            #[cfg(feature = "usb-head")]
+            msg::SPEAKER if self.by != crate::remote::BY_CABLE => Status::Refused,
+            #[cfg(feature = "usb-head")]
+            msg::SPEAKER => match *p {
+                [] => {
+                    o.put(&[app.speaker_off() as u8]);
+                    Status::Ok
+                }
+                [v @ (0 | 1)] => {
+                    app.set_speaker_off(v == 1);
+                    o.put(&[v]);
+                    Status::Ok
+                }
+                _ => Status::BadArg,
+            },
             msg::FIXED_POS => fixed_pos(app, p, &mut o), // LINK-76
             msg::ACARS => acars(app, st, live, p, &mut o), // LINK-77
             msg::BEACON if !p.is_empty() => Status::BadArg,
@@ -1690,6 +1770,9 @@ impl Session {
             // LINK-19: what the screen shows, as the terminal's `ui` (or `ui keys`) prints it.
             // what=2: the compact one-line status (`ui status`), for a slow link; 4 the radio itself (LINK-19.6).
             msg::UI => match p.first().copied().unwrap_or(0) {
+                // LINK-80: the RM-08 mirrors its screen as pixels over USB; the screen's description isn't built
+                #[cfg(feature = "pixel-mirror")]
+                0 | 3 => Status::Refused,
                 w @ (0..=4) => {
                     self.run = Run::List(UI_LISTS[w as usize], 0);
                     self.more(app, st, dev, live, &mut o);
@@ -1705,7 +1788,7 @@ impl Session {
             msg::MSG_DELETE => sub::msg_delete(st, p, &mut o),
             msg::MSG_READ => sub::msg_read(app, st, p, &mut o), // LINK-52.1
             // LINK-13.4: receive audio, the cable only (Bluetooth can't carry 4-12 KB/s, research/ble-speed.md)
-            msg::AUDIO if self.by != crate::remote::BY_CABLE => Status::Refused,
+            msg::AUDIO if self.by != crate::remote::BY_CABLE || !link_audio!() => Status::Refused,
             msg::AUDIO => match p.first() {
                 // decision 330: 1 the 12 kHz µ-law stream; 0 stops
                 Some(&on @ (0 | 1)) => {
@@ -1916,11 +1999,22 @@ impl Session {
         // LINK-35.2 (decision 385): only what differs by build or session; everything else every radio has
         use ferrite_core::link::caps;
         let lz = if self.lz { caps::LZ } else { 0 };
-        let audio = if self.by == crate::remote::BY_CABLE { caps::AUDIO } else { 0 };
+        let audio = if self.by == crate::remote::BY_CABLE && link_audio!() { caps::AUDIO } else { 0 };
         let cmds = if cfg!(feature = "line-cmds") { caps::LINE_CMDS } else { 0 };
         o.put(&[lz | audio | cmds]);
         layouts(st, o); // LINK-62
         o.put(&lists_gen(st).to_le_bytes()); // LINK-71
+        // The radio's model after it (ferrite_core::model::MODEL.id), on every radio but the RT-950 Pro: its answer
+        // stays as it was, so no byte there means id 1. LINK-35.3: a flavoured build (ferrite_ui::fonts::FLAVOUR,
+        // Ferrite XL's "xl") names its flavour after the model byte, which it then always sends; a radio's standard
+        // build sends neither, and older Consoles read nothing past the model byte.
+        let flavour = ferrite_ui::fonts::FLAVOUR;
+        if ferrite_core::model::MODEL.id != 1 || !flavour.is_empty() {
+            o.put(&[ferrite_core::model::MODEL.id]);
+        }
+        if !flavour.is_empty() {
+            o.text(flavour.as_bytes());
+        }
         Status::Ok
     }
 
@@ -2471,13 +2565,18 @@ impl Out<'_> {
     }
 }
 
+/// `KEY` takes this radio's own keys past the RT-950's codes (the RM-08's, `link::key::LAST_REMOTE`). A constant: the
+/// RT-950 Pro's check folds away.
+const OWN_KEYS: bool = ferrite_core::link::key::LAST_REMOTE > ferrite_core::link::key::LAST_CODE;
+
 /// `KEY`: a keypad or side key, or the knob (LINK-19), or remote PTT (LINK-20).
 #[inline(never)]
 fn key<S: ChannelStore>(app: &mut App, st: &S, by: u8, now: u32, p: &[u8], o: &mut Out) -> Status {
     use crate::remote::{KeyRefusal, Press};
     use ferrite_core::link::key as k;
     let res = match (p.first().copied(), p.get(1).copied(), p.len()) {
-        (Some(c), Some(a), 2) if c <= k::LAST_CODE => match Press::of(a) {
+        // the keypad's codes, and the RM-08's own past the PTTs' (never 22-26: remote PTT is LINK-20's)
+        (Some(c), Some(a), 2) if c <= k::LAST_CODE || OWN_KEYS && c > ferrite_core::keys::CODE_PTT_VFO && c <= k::LAST_REMOTE => match Press::of(a) {
             Some(how) => keypad(app, st, |app| app.remote_press(c, how, by, now, st)),
             None => Err(KeyRefusal::Invalid("")),
         },
@@ -3429,7 +3528,9 @@ fn radio_apply(app: &mut App, rec: &[u8]) -> Status {
         return Status::Invalid;
     }
     app.change(crate::Item::Watch, watch as i32 - app.watch as i32);
-    app.change(crate::Item::BatterySave, bsave as i32 - app.bsave as i32);
+    if !crate::NO_BSAVE {
+        app.change(crate::Item::BatterySave, bsave as i32 - app.bsave as i32); // the RM-08 has none: it stays off
+    }
     if let Some(sound) = sound.filter(|&s| s != app.aprs_cfg().sound) {
         app.edit_aprs(sound as i32, |c, v| c.sound = v as u8);
     }
@@ -3449,7 +3550,15 @@ fn keep_protected(new: &mut Settings, old: &Settings) {
     new.setup_done = old.setup_done;
     new.cable_port = old.cable_port;
     new.kiss_port = old.kiss_port; // KISS-7: turning KISS on is the owner's consent, made on the radio
-    new.spare_tokens = [0; 30];
+    #[cfg(not(feature = "bt-audio"))]
+    {
+        new.spare_tokens = [0; 30];
+    }
+    // The RM-08 keeps its Bluetooth levels and saved devices there (`z_bluetooth`): the radio's own.
+    #[cfg(feature = "bt-audio")]
+    {
+        new.spare_tokens = old.spare_tokens;
+    }
     new.spare_temp = 0;
     new.spare_lock = 0;
 }

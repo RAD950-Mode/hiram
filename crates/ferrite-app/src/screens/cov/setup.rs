@@ -10,28 +10,46 @@ fn page(t: &T) -> u8 {
     }
 }
 
+/// The owner card's letters' mode as drawn: "ABC · # changes", or on a landscape screen its tag beside the boxes.
+fn mode(t: &mut T, m: &str) {
+    if ferrite_ui::panel::W > ferrite_ui::panel::H {
+        let d = t.texts();
+        assert!(d.split("E-mail").nth(1).is_some_and(|r| r.contains(m)), "mode {m} after the boxes: {d}");
+    } else {
+        t.shows(&std::format!("{m} \u{b7} # changes"));
+    }
+}
+
 /// Setup from the menu (MENU 0 9 7 1), on page `n` (0-based).
 fn at(n: u8) -> T {
     let mut t = T::new();
     t.open(Dest::Setup);
-    for _ in 0..n {
-        t.tap(Key::Menu);
+    while page(&t) < n {
+        t.tap(Key::Menu); // the RM-08 passes over the Battery Save page
     }
     assert_eq!(page(&t), n);
     t
 }
 
 /// SETUP-2: eight pages in order, each with its heading drawn and its mock-up named; the top bar counts them.
+/// The RM-08 (no Battery Save) has seven: its Battery Save page is passed over and not counted.
 #[test]
 fn every_page_draws_its_heading() {
     let heads = ["Welcome to Ferrite", "Your callsign", "Region", "Owner card", "Time", "Look", "Battery Save", "All set"];
     let shots = ["SetupWelcome.png", "SetupCall.png", "SetupRegion.png", "SetupOwner.png", "SetupTime.png", "SetupLook.png", "SetupBattery.png", "SetupSummary.png"];
+    let none = crate::NO_BSAVE;
+    let of = if none { 7 } else { 8 };
     let mut t = at(0);
+    let mut n = 0;
     for (i, (h, m)) in heads.iter().zip(shots).enumerate() {
+        if none && i == 6 {
+            continue;
+        }
+        n += 1;
         assert_eq!(page(&t), i as u8);
         t.shows(h);
-        t.shows(&std::format!(" {} of 8", i + 1));
-        t.reads(&std::format!("setup page={} of=8", i + 1));
+        t.shows(&std::format!(" {n} of {of}"));
+        t.reads(&std::format!("setup page={n} of={of}"));
         assert_eq!(t.screen().mockup(), Some(m));
         if i == 2 {
             t.tap(Key::Menu); // OK on the focused region chooses it and goes on
@@ -39,6 +57,7 @@ fn every_page_draws_its_heading() {
             t.tap(Key::Menu);
         }
     }
+    assert_eq!(n, of);
     let mut s = Setup::new(false);
     s.page = 9;
     assert_eq!(Screen::Setup(s).mockup(), None, "no page past the summary");
@@ -120,7 +139,7 @@ fn region_page_rows_and_extend_tx() {
     t.shows("Extend TX");
     t.tap(Key::Menu); // OK on Extend TX: the warning first
     assert!(matches!(t.screen(), Screen::ExtendTx(_)));
-    t.shows("You are responsible for every transmission.");
+    t.shows(crate::screens::setup::layout_setup::RESPONSIBLE);
     t.shows("Emergency frequencies still ask for a second PTT.");
     t.reads("hints \"OK\" \"Turn on\" \"BACK\" \"Keep off\"");
     t.tap(Key::Digit(5)); // other keys do nothing
@@ -144,8 +163,11 @@ fn region_picker_reaches_the_new_regions() {
     use crate::screens::groups::change;
     use ferrite_core::txplan::Region;
     let mut t = at(2);
-    t.shows("Latin America");
-    t.shows("Philippines");
+    if crate::screens::setup::layout_setup::REGION_VIS >= 7 {
+        // (on the first view where it shows seven rows or more; Ferrite XL's four scroll to them)
+        t.shows("Latin America");
+        t.shows("Philippines");
+    }
     t.hides("Other");
     for _ in 0..5 {
         t.tap(Key::Down);
@@ -215,11 +237,11 @@ fn region_page_alone_returns() {
 fn owner_card_typing() {
     let mut t = at(3);
     t.reads("hints \"OK\" \"Next\" \"BACK\" \"Previous\" \"#\" \"Mode\"");
-    t.shows("ABC \u{b7} # changes");
+    mode(&mut t, "ABC");
     t.tap(Key::Digit(2));
     t.tap(Key::Digit(2)); // B
     t.tap(Key::Hash); // abc
-    t.shows("abc \u{b7} # changes");
+    mode(&mut t, "abc");
     assert!(matches!(t.screen(), Screen::Setup(Setup { page: 3, .. })), "# stays on the page");
     t.wait(1100);
     t.tap(Key::Digit(3)); // d
@@ -228,14 +250,14 @@ fn owner_card_typing() {
     t.tap(Key::Digit(4));
     t.reads("\"Name\" \"Bd g\" sel");
     t.tap(Key::Hash); // 123
-    t.shows("123 \u{b7} # changes");
+    mode(&mut t, "123");
     t.tap(Key::Digit(4));
     t.tap(Key::Digit(4));
     t.reads("\"Name\" \"Bd g44\" sel");
     t.tap(Key::Left);
     t.reads("\"Name\" \"Bd g4\" sel");
     t.tap(Key::Hash); // back to ABC
-    t.shows("ABC \u{b7} # changes");
+    mode(&mut t, "ABC");
     t.tap(Key::Down);
     t.tap(Key::Digit(1));
     t.reads("\"Phone\" \".\" sel");
@@ -329,6 +351,17 @@ fn look_page_layout_and_theme() {
 /// SETUP-5: Battery Save's rows are its levels; moving to one sets it, the trade-off shown under them.
 #[test]
 fn battery_page_moves_set_the_level() {
+    if crate::NO_BSAVE {
+        // the RM-08: no such page; OK on Look goes to the summary, BACK there to Look
+        let mut t = at(5);
+        t.tap(Key::Menu);
+        assert_eq!(page(&t), 7, "Look, then All set");
+        t.hides("Battery Save");
+        t.tap(Key::Exit);
+        assert_eq!(page(&t), 5, "BACK: Look");
+        assert_eq!(t.app.bsave, 0, "off throughout");
+        return;
+    }
     let mut t = at(6);
     let b0 = t.app.bsave;
     t.tap(Key::Down);
@@ -353,9 +386,14 @@ fn summary_rows_and_note() {
     t.app.set.clock_gps = true;
     t.draw();
     t.reads("\"Callsign\" \"none\"");
-    t.reads("No callsign: automatic transmissions stay off.");
+    // (the RM-08's note leaves it to the Callsign row, which says "none")
+    if ferrite_core::model::MODEL.id != 2 {
+        // (the text as this UI's pack words it: Ferrite XL's shorter)
+        // (a plain string, not a pack text: a txt! here would come first in the pack's reading order and renumber it)
+        t.reads(if ferrite_ui::fonts::UI == "rt950xl" { "No callsign: no automatic TX." } else { "No callsign: automatic transmissions stay off." });
+        t.shows("No callsign");
+    }
     t.reads(", from GPS");
-    t.shows("No callsign");
     // An empty store: "none yet", drawn grey.
     let empty = crate::chan::Table { zones: &[], channels: &[] };
     let mut l = crate::term::cmd::Line::new();

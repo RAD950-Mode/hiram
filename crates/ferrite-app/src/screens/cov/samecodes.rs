@@ -24,7 +24,7 @@ fn type_keep_and_clear() {
     t.reads("title=\"Location\"");
     t.shows("FIPS codes");
     t.shows("0 of 8");
-    t.shows("None set: every warning shows. Six digits each.");
+    t.shows_start("None set: every warning shows. Six digits each.");
     t.reads("hints \"OK\" \"Edit\" \"*\" \"Clear\" \"BACK\" \"Back\"");
     assert_eq!(t.screen().timeout(), Some(crate::MENU_TIMEOUT_MS));
     t.tap(Key::Star); // nothing to clear
@@ -41,7 +41,7 @@ fn type_keep_and_clear() {
     assert_eq!(t.toast(), "Location code / 053033");
     assert_eq!(t.app.set.same_codes[0], 53_033);
     t.shows("1 of 8");
-    t.shows("A warning shows when one of its areas is here.");
+    t.shows_start("A warning shows when one of its areas is here.");
     t.tap(Key::Up); // wraps to the eighth
     t.tap(Key::Menu);
     digits(&mut t, &[0, 0, 0, 0, 0, 0]);

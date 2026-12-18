@@ -18,11 +18,12 @@ use crate::{App, Screen, MENU_TIMEOUT_MS};
 use ferrite_core::keys::Key;
 use ferrite_core::msg::RadioCmd;
 use ferrite_core::permit::{self, HZ_MAX, HZ_MIN, HZ_STEP, MAX_MS, MS_STEP, SLOTS};
-use ferrite_ui::assets::*;
+use ferrite_ui::fonts::*;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
+use crate::screens::geometry::permit::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Permit {
@@ -32,9 +33,7 @@ pub struct Permit {
     pub col: u8,
 }
 
-/// The first row's top and each row's height.
-const ROW_Y: i32 = 78;
-const ROW_H: i32 = 26;
+const _: () = assert!(ROW_Y + 6 * ROW_H <= TOTAL_Y.0);
 
 /// A pitch one knob click on: Silence (0) below 300 Hz, 10 Hz steps, 3000 Hz the top.
 pub(crate) fn step_hz(hz: u16, d: i32) -> u16 {
@@ -154,10 +153,15 @@ impl View for Permit {
         let on = app.set.permit_on;
         if app.dirty(1, Mix::new().h(&on).get()) {
             let t: &[u8] = if on { b"On: plays at each PTT key-up" } else { b"Off: # turns it on" };
-            w::field(lcd, 8, 224, 30, 48, 43, t, const { &w::st(&UI_12, SUB, BG, Align::Left) });
-            w::field(lcd, 8, 40, 54, 72, 67, b"Step", const { &w::st(&UI_12, DIM, BG, Align::Left) });
-            w::field(lcd, 56, 96, 54, 72, 67, b"Pitch", const { &w::st(&UI_12, DIM, BG, Align::Left) });
-            w::field(lcd, 160, 72, 54, 72, 67, b"Length", const { &w::st(&UI_12, DIM, BG, Align::Right) });
+            if STATE_LINES > 1 {
+                w::wrap(lcd, 8, W - 16, STATE_Y.0, STATE_Y.1 + (STATE_LINES - 1) * BODY_STEP, STATE_Y.2, BODY_STEP, t, &BODY, SUB, BG);
+            } else {
+                w::field(lcd, 8, W - 16, STATE_Y.0, STATE_Y.1, STATE_Y.2, t, const { &w::st(&BODY, SUB, BG, Align::Left) });
+            }
+            let (y0, y1, b) = HEAD_Y;
+            w::field(lcd, 8, 40, y0, y1, b, b"Step", const { &w::st(&BODY, DIM, BG, Align::Left) });
+            w::field(lcd, 56, 96, y0, y1, b, b"Pitch", const { &w::st(&BODY, DIM, BG, Align::Left) });
+            w::field(lcd, 160, 72, y0, y1, b, b"Length", const { &w::st(&BODY, DIM, BG, Align::Right) });
         }
         let end = app.set.permit_ms.iter().position(|&m| m == 0).unwrap_or(SLOTS);
         for i in 0..SLOTS {
@@ -171,17 +175,24 @@ impl View for Permit {
             let ink = if after { DIM } else { TEXT };
             let mut n = Buf::<4>::new();
             let _ = ufmt::uwrite!(n, "{}", i + 1);
-            w::field(lcd, 8, 40, y, y + ROW_H - 4, y + 16, n.as_bytes(), &w::st(&UI_12B, if sel.is_some() { BLUE } else { SUB }, BG, Align::Left));
+            w::field(lcd, 8, 40, y, y + ROW_FH, y + ROW_BASE, n.as_bytes(), &w::st(&BODY_B, if sel.is_some() { BLUE } else { SUB }, BG, Align::Left));
             for (col, x, wd, text, align) in [(0u8, 52, 104, hz_text(hz), Align::Left), (1, 160, 72, ms_text(ms), Align::Right)] {
                 let picked = sel == Some(col);
                 let (fg, bg) = if picked { (BLUE_FG, BLUE) } else { (ink, BG) };
-                w::field(lcd, x, wd, y, y + ROW_H - 4, y + 16, text.as_bytes(), &w::st(&UI_12B, fg, bg, align));
+                w::field(lcd, x, wd, y, y + ROW_FH, y + ROW_BASE, text.as_bytes(), &w::st(&BODY_B, fg, bg, align));
             }
         }
         let total = total_text(app);
         if app.dirty(2, Mix::new().h(&total).get()) {
-            w::field(lcd, 8, 224, 240, 258, 253, total.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
-            w::field(lcd, 8, 224, 262, 280, 275, b"Never sent on air.", const { &w::st(&UI_12, DIM, BG, Align::Left) });
+            if TOTAL_LINES > 1 {
+                // (a narrow screen's big text: the total wraps onto the lines under it)
+                w::wrap(lcd, 8, W - 16, TOTAL_Y.0, TOTAL_Y.1 + (TOTAL_LINES - 1) * BODY_STEP, TOTAL_Y.2, BODY_STEP, total.as_bytes(), &BODY, SUB, BG);
+            } else {
+                w::field(lcd, 8, W - 16, TOTAL_Y.0, TOTAL_Y.1, TOTAL_Y.2, total.as_bytes(), const { &w::st(&BODY, SUB, BG, Align::Left) });
+            }
+            if NOTE {
+                w::field(lcd, 8, W - 16, 262, 280, 275, b"Never sent on air.", const { &w::st(&BODY, DIM, BG, Align::Left) });
+            }
         }
     }
 

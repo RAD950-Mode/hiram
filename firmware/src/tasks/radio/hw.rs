@@ -6,7 +6,13 @@ use super::*;
 impl ferrite_radio::Hw for Radio {
     fn pin(&mut self, p: Pin, high: bool) {
         match p {
-            Pin::Sel(s) => RF_PINS[s as usize].write(high),
+            Pin::Sel(s) => {
+                RF_PINS[s as usize].write(high);
+                // The board's transmit enable with its TX select (the RM-08's PE6; the RT-950 Pro has none).
+                if s.is_tx() {
+                    crate::board::tx_enable(high);
+                }
+            }
             Pin::PaDrive => RF_PINS[6].write(high),
             Pin::Relay => RELAY.write(high),
             Pin::SiIn(i) => SI_IN[i as usize & 1].write(high),

@@ -12,10 +12,10 @@ def delete_preset(t, n):
     """A range preset deleted by keys (the terminal has no delete): * on it in MENU 0 1 4, then OK."""
     have = presets(t)
     t.home()
-    t.keys("MENU 0 1 4")
+    t.keys("OK 0 1 4")
     u = t.keys(" ".join(["DOWN"] * have.index(n) + ["STAR"]))
     t.eq(u.id, "Confirm", f"* on preset {n}: delete it?")
-    t.keys("MENU")
+    t.keys("OK")
     t.check(n not in presets(t), f"preset {n} deleted", presets(t))
 
 
@@ -30,8 +30,8 @@ def preset_editor_refuses_a_span_across_64(t):
     t.cmd(f'preset {n} "UT 6 m" 60.0 64.0')
     try:
         t.home()
-        t.keys("MENU 0 1 4")
-        u = t.keys(" ".join(["DOWN"] * (n - 1) + ["MENU"]))
+        t.keys("OK 0 1 4")
+        u = t.keys(" ".join(["DOWN"] * (n - 1) + ["OK"]))
         t.eq(u.id, "ScanLists", "OK on the preset: its editor")
         u = t.keys("DOWN DOWN")  # Name, Start, End
         u = t.knob(1)  # 64.0 + 0.1 MHz: across 64
@@ -58,15 +58,18 @@ def range_scan_fast_pass_rate(t):
         t.cmd("slot A vfo 433.0")
         t.cmd("slot A active")
         u = t.home()
-        step = t.keys("MENU").row("Step")["value"]
+        step = t.keys("OK").row("Step")["value"]
         t.home()
         khz = float(step.split()[0]) * (1000 if step.endswith("MHz") else 1)
         t.keys("SIDE2")
         t.home()
         last, moved, t0 = None, 0.0, time.time()
-        stops = 0
+        stops, heard = 0, None
         while time.time() - t0 < 4:
-            f = float(t.ui(0).cards["A"]["freq"])
+            card = t.ui(0).cards["A"]
+            f = float(card["freq"])
+            if card.get("state", "").startswith("RX"):  # "RX", or "RX muted" (a tone that isn't its own)
+                heard = heard or (card["freq"], card.get("s"))
             if last is not None:
                 d = f - last
                 if 0 < d < 1.0:
@@ -76,6 +79,9 @@ def range_scan_fast_pass_rate(t):
             last = f
         rate = moved * 1000 / khz / (time.time() - t0)
         t.note(f"{rate:.1f} steps a second at {step} ({stops} reads without a move)")
+        # A signal in the stretch stops the scan (as it should), and the rate measures the stop, not the stepping
+        t.need(heard is None, f"not a quiet stretch here: the scan stopped on a signal at {heard and heard[0]} MHz "
+               f"({heard and heard[1]})")
         t.check(rate >= 30, "at least 30 steps a second (nicFW's)", f"{rate:.1f}")
         del u
     finally:
@@ -97,7 +103,7 @@ def scope_trigger_monitor_and_log(t):
         t.cmd("slot A active")
         for trig in ("Monitor", "Log"):
             t.home()
-            u = t.keys("MENU 0 3 1 4")
+            u = t.keys("OK 0 3 1 4")
             for _ in range(3):
                 if u.sel["value"] == trig:
                     break

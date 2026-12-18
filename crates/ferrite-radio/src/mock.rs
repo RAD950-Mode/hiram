@@ -108,7 +108,8 @@ impl RecHw {
                 }
                 Ev::Pin(Pin::RepeatAudio, high) => {
                     if !high {
-                        assert!(s.keyed.is_some() && s.pa > 0, "{}", at("repeat audio unkeyed"));
+                        // (a dry-only radio's PA drive stays at 0: `dry`)
+                        assert!(s.keyed.is_some() && (s.pa > 0 || crate::dry::ON), "{}", at("repeat audio unkeyed"));
                     }
                     s.repeat = !high;
                 }

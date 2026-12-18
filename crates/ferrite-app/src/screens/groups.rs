@@ -25,19 +25,18 @@ use ferrite_core::strtab::List;
 use ferrite_core::VERSION;
 use ferrite_ui::panel::Panel;
 use ferrite_ui::text::Buf;
-use ferrite_ui::widgets::Row;
 use ufmt::uwrite;
 
 /// One item: name, value shown until it is wired (a list shows a summary) and help line, in one string as
 /// "name|value|help". One string per item, not three: 8 bytes of table per item instead of 24 (about 3 KB). The
 /// help line is in the text pack (UPD-22): the string holds its number (`txtc!`, two characters).
 #[derive(Clone, Copy)]
-pub struct Entry(&'static str);
+pub struct Entry(pub(crate) &'static str);
 
 /// A list's items as one string, each item ended by a NUL: one 8-byte slice per list instead of one per item
 /// (about 1 KB). [`items!`] builds one from "name|value|" and help pairs.
 #[derive(Clone, Copy)]
-pub struct Items(&'static str);
+pub struct Items(pub(crate) &'static str);
 
 impl Items {
     pub fn iter(self) -> ItemIter {
@@ -88,6 +87,34 @@ macro_rules! cable_log {
 }
 #[cfg(not(feature = "bench"))]
 macro_rules! cable_log {
+    () => {
+        ""
+    };
+}
+
+/// MENU 0 7 3 5: the RM-08's drive view's row, with `drive-view` only.
+#[cfg(feature = "drive-view")]
+macro_rules! drive_row {
+    () => {
+        crate::z_drive::row!()
+    };
+}
+#[cfg(not(feature = "drive-view"))]
+macro_rules! drive_row {
+    () => {
+        ""
+    };
+}
+
+/// MENU 0 3 9: the RM-08's Bluetooth group's row in Tools, with its module (`bt-audio`) only.
+#[cfg(feature = "bt-audio")]
+macro_rules! bt_row {
+    () => {
+        crate::z_bluetooth::row!()
+    };
+}
+#[cfg(not(feature = "bt-audio"))]
+macro_rules! bt_row {
     () => {
         ""
     };
@@ -165,6 +192,7 @@ const G3: Items = items!(
     "Phased node||", txtc!("Multi-radio HF/630m phased-array receiver node."),
     "SSB||", txtc!("HF/VHF/UHF SSB transceiver with CESSB+ Polar EER voice TX."),
     "Hiram Hub||", txtc!("Single-screen launcher for Hiram SSB, CW, digital, sat and phased modes."),
+    ; bt_row!() // the RM-08's Bluetooth module (UI-RULES rule 13: the radio's own group)
 );
 const G4: Items = items!(
     "Event log||", txtc!("Every decode and alert."),
@@ -177,7 +205,7 @@ const G5: Items = items!(
     "Heard||", txtc!("Stations heard, newest first."),
     "Messages||", txtc!("Messages sent to you and by you."),
     "APRS mode|Off|", txtc!("Off, Tracker (beacons only), On, KISS or Pager."),
-    "Frequency|144.390|", txtc!("OK types it; # the region's."),
+    "Frequency|144.390|", txtc!("OK types it; # the region's.", rm08 = "Push or MENU types it; # the region's."),
     "My station|SSID 9|", txtc!("SSID, symbol, comment, position."),
     "Beacon|Off|", txtc!("When to beacon: manual, timed, smart."),
     "Digipeat|Off|", txtc!("Relay others' packets."),
@@ -191,7 +219,7 @@ const G6: Items = items!(
     "Coordinates|DDM|", txtc!("Decimal, DDM, DMS or grid square."),
     "Units|Metric|", txtc!("Distance, altitude and speed units."),
     "Time zone|UTC|", txtc!("The clock's offset from UTC."),
-    "Clock|24 h|", txtc!("12 or 24 h, from GPS; OK sets it by hand."),
+    "Clock|24 h|", txtc!("12 or 24 h, from GPS; OK sets it by hand.", rm08 = "12 or 24 h, from GPS; Push or MENU sets it by hand."),
     "Waypoints||", txtc!("Marked places; go to one."),
     "GPS off during|Never|", txtc!("Turn the GPS off while receiving, transmitting or both."),
     "Fixed position|None|", txtc!("Used when there is no fix."),
@@ -199,11 +227,11 @@ const G6: Items = items!(
 const G7: Items = items!(
     "Theme|Dark|", txtc!("Dark, daylight, night red, cyberpunk or colour."),
     "Layout|Watch|", txtc!("What home shows."),
-    "Display|Bars|", txtc!("S-meter, power-on message, boot screen, airband 8.33 kHz names."),
+    "Display|Bars|", txtc!("S-meter, power-on message, boot screen, airband 8.33 kHz names.", rm08 = "S-meter, power-on message, boot screen, airband 8.33 kHz names, drive view."),
     "Backlight|15 s|", txtc!("Timeout, brightness, wake, dim."),
     "Sounds|Beep on|", txtc!("Key beep, volume, alert tones."),
     "LEDs|RX, TX, heartbeat|", txtc!("And a flash while the screen is dark."),
-    "Power saving|Level 1|", txtc!("Battery Save, Low Power Mode."),
+    "Power saving|Level 1|", txtc!("Battery Save, Low Power Mode.", rm08 = "Low Power Mode, by the supply's voltage."),
     "Auto power off|Off|", txtc!("Off after a time without key or signal."),
     "Menu timeout|30 s|", txtc!("An idle menu returns home."),
 );
@@ -234,7 +262,7 @@ pub(crate) const GROUP_ITEMS: [Items; 9] = [G1, G2, G3, G4, G5, G6, G7, G8, G9];
 const SHORT: [&str; 9] = ["Scan", "Channels", "Tools", "Decoders", "APRS", "GPS", "Display", "Transmit", "System"];
 
 /// The third-level lists, by group and item.
-pub(crate) const SUBS: [((u8, u8), Items); 24] = [
+pub(crate) const SUBS: [((u8, u8), Items); 24 + cfg!(feature = "bt-audio") as usize] = [
     ((1, 6), items!(
         "Pause time|1 min|", txtc!("# on home pauses watch this long."),
         "Direction|Up|", txtc!("Scan up or down."),
@@ -258,8 +286,8 @@ pub(crate) const SUBS: [((u8, u8), Items); 24] = [
     ((4, 2), items!(
         "Pages||", txtc!("Pages heard, newest first."),
         "Decode|Off|", txtc!("Pager mode: takes slot C from APRS."),
-        "Frequency|439.9875|", txtc!("The pager channel, any baud; OK types it."),
-        "Capcode filter|None|", txtc!("Only this capcode: OK types it, # clears it."),
+        "Frequency|439.9875|", txtc!("The pager channel, any baud; OK types it.", rm08 = "The pager channel, any baud; Push or MENU types it."),
+        "Capcode filter|None|", txtc!("Only this capcode: OK types it, # clears it.", rm08 = "Only this capcode: Push or MENU types it, # clears it."),
         "Speed|1200|", txtc!("The channel's baud: ham paging is 1200."),
         "Named only|Off|", txtc!("Only pages from capcodes with a name."),
     )),
@@ -291,14 +319,14 @@ pub(crate) const SUBS: [((u8, u8), Items); 24] = [
     )),
     ((5, 9), items!(
         "Path|WIDE1-1,WIDE2-1|", txtc!("The digipeater path; most use WIDE1-1,WIDE2-1."),
-        "Custom path|None|", txtc!("Your own path, like WIDE2-2: OK types it."),
+        "Custom path|None|", txtc!("Your own path, like WIDE2-2: OK types it.", rm08 = "Your own path, like WIDE2-2: Push or MENU types it."),
         "TX delay|300 ms|", txtc!("Carrier before data."),
         "Deviation|Mid|", txtc!("How wide your packets swing; power is 0 5 6 3."),
         "FX.25 on TX|16 bytes|", txtc!("Error correction on what you send."),
         "Mute speaker|On|", txtc!("Mute packets on the speaker."),
         "Shared VHF|APRS first|", txtc!("When A or B shares C's VHF chip: APRS first gives C long turns and A and B short looks; A·B first gives A and B their usual turns, and C misses more packets."),
         "Decode log|Off|", txtc!("Packets heard but not decoded (bad checksum) go to the event log, with the sender's best guess. For finding missed packets."),
-        "Auto reply|Off|", txtc!("Answer messages while you're away: who, after how long, and what. OK opens it."),
+        "Auto reply|Off|", txtc!("Answer messages while you're away: who, after how long, and what. OK opens it.", rm08 = "Answer messages while you're away: who, after how long, and what. Push or MENU opens it."),
     )),
     // DISP-18.2: the Colour theme's colour beside the theme
     ((7, 1), items!(
@@ -311,6 +339,7 @@ pub(crate) const SUBS: [((u8, u8), Items); 24] = [
         "Boot screen|Logo|", txtc!("Logo, or the owner card."),
         // VFO-18.3: at the group's end, so the numbers above keep theirs
         "Airband 8.33|ICAO name|", txtc!("At 8.33 kHz on the airband: ICAO channel names (118.010) or the frequency (118.008 33)."),
+        ; drive_row!()
     )),
     ((7, 4), items!(
         "Timeout|1 min|", txtc!("Backlight off after this."),
@@ -334,7 +363,7 @@ pub(crate) const SUBS: [((u8, u8), Items); 24] = [
     )),
     ((7, 7), items!(
         "Battery Save|Level 1|", txtc!("Receiver sleep: longer life, slower."),
-        "Low Power Mode|Off|", txtc!("One VFO, everything else off. SIDE1+SIDE2 hold: leave."),
+        "Low Power Mode|Off|", txtc!("One VFO, everything else off. SIDE1+SIDE2 hold: leave.", rm08 = "One VFO, everything else off. P1+P2 hold: leave."),
         "Auto below|20 %|", txtc!("Auto turns it on below this battery."),
     )),
     ((8, 2), items!(
@@ -376,7 +405,7 @@ pub(crate) const SUBS: [((u8, u8), Items); 24] = [
         "PTT B|Slot B|", txtc!("Slot B transmits on slot B; Off does nothing."),
     )),
     ((9, 2), items!(
-        "Bluetooth|Off|", txtc!("The Bluetooth link to Ferrite Console."),
+        "Bluetooth|Off|", txtc!("The Bluetooth link to Ferrite Console.", rm08 = "The Bluetooth module on or off (also 0 3 9 1)."),
         "Link status||", txtc!("Cable and Bluetooth now."),
         "Cable port|Auto|", txtc!("Auto, link or terminal; KISS is 0 5 8."),
     )),
@@ -396,6 +425,8 @@ pub(crate) const SUBS: [((u8, u8), Items); 24] = [
         // TERM-28: the cable log is in bench builds only; last, so the items above keep their numbers.
         ; cable_log!()
     )),
+    #[cfg(feature = "bt-audio")]
+    ((3, 9), crate::z_bluetooth::ITEMS),
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -405,6 +436,10 @@ pub struct Group {
     pub sub: u8,
     pub row: u8,
 }
+
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `draw(group, app, lcd, cx)` (a group's rows, its
+// help and path, after the page is new).
+super::layout!("groups");
 
 impl Group {
     pub fn items(self) -> Items {
@@ -467,12 +502,18 @@ pub(crate) fn items(g: u8, sub: u8) -> Items {
     SUBS.iter().find(|(p, _)| *p == (g, sub)).map_or(Items(""), |(_, l)| *l)
 }
 
+/// 0 8 8 5 on a dry-only radio (the RM-08): Dry TX is on and stays on (`ferrite_core::model::DRY_ONLY`).
+pub(crate) const DRY_ONLY_WHY: &str = "always on";
+
 /// Why an item can't be used here, if it can't (MENU-14).
 pub(crate) fn greyed(app: &App, p: &[u8]) -> Option<&'static str> {
     match p {
         [4, 5, ..] if !app.set.wx_region() => Some("US/CA only"), // WX-3
         [5, 6, 1] if app.set.kiss_on() => app.kiss_holds_aprs(), // KISS-10 (0 5 3 stays open: it turns KISS off)
+        [7, 7, 1] if crate::NO_BSAVE => Some(crate::NO_BSAVE_WHY), // Battery Save: the RM-08 has none (13.8 V)
+        [7, 7, 2 | 3] if ferrite_core::model::NO_LPM => Some(crate::NO_BSAVE_WHY), // Low Power Mode: none on the RM-08
         [8, 8, 5] if !app.radio.tx_built => Some("not in this build"), // TX-48
+        [8, 8, 5] if ferrite_core::model::DRY_ONLY => Some(DRY_ONLY_WHY), // TX-48: the RM-08 transmits dry only
         [8, 8, 5] if app.remote_in => Some("on the radio only"), // TX-48: never the link's (LINK-19)
         // SND-15.1: nothing transmits here (shorter than 0 8 8 5's words: the reason is the row's value, MENU-14,
         // and these names are longer)
@@ -488,6 +529,9 @@ pub(crate) fn greyed(app: &App, p: &[u8]) -> Option<&'static str> {
 pub(crate) fn greyed_on_menu(app: &App, p: &[u8]) -> Option<&'static str> {
     match p {
         [7, 1, 2] if app.set.theme != ferrite_ui::theme::COLOR => Some("Colour theme only"),
+        // DISP-16 on the RM-08: the light is full or off (its PWM is heard in the receiver); the setting is kept for
+        // dumps and Console, the hardware ignores it (`hal::backlight::set`)
+        [7, 4, 2] if ferrite_core::model::NO_DIMMING => Some("full only"),
         _ => greyed(app, p),
     }
 }
@@ -554,6 +598,13 @@ enum At {
     Gps,
     /// A `Kind::Special` row: nothing here.
     None,
+    /// The RM-08's Bluetooth levels (0 3 9 5, 0 3 9 6): 0 BT volume, 1 BT mic gain, in the spare bytes
+    /// ([`crate::z_bluetooth`]).
+    #[cfg(feature = "bt-audio")]
+    Bt(u8),
+    /// The RM-08's drive view (0 7 3 5), in a spare byte ([`Settings::drive`]).
+    #[cfg(feature = "drive-view")]
+    Drive,
 }
 
 impl Setting {
@@ -570,6 +621,12 @@ impl Setting {
             At::Byte(o) | At::Bool(o) => unsafe { *(s as *const Settings as *const u8).add(o as usize) },
             At::Gps => crate::settings::GPS_ORDER.iter().position(|&m| m == s.gps).unwrap_or(1) as u8,
             At::None => 0,
+            #[cfg(feature = "bt-audio")]
+            At::Bt(0) => crate::z_bluetooth::vol(s),
+            #[cfg(feature = "bt-audio")]
+            At::Bt(_) => crate::z_bluetooth::mic(s),
+            #[cfg(feature = "drive-view")]
+            At::Drive => s.drive(),
         }
     }
 
@@ -583,6 +640,12 @@ impl Setting {
             At::Bool(o) => unsafe { *p.add(o as usize) = (v != 0) as u8 },
             At::Gps => s.gps = crate::settings::GPS_ORDER[v as usize % 3],
             At::None => {}
+            #[cfg(feature = "bt-audio")]
+            At::Bt(0) => crate::z_bluetooth::set_vol(s, v),
+            #[cfg(feature = "bt-audio")]
+            At::Bt(_) => crate::z_bluetooth::set_mic(s, v),
+            #[cfg(feature = "drive-view")]
+            At::Drive => s.set_drive(v),
         }
     }
 }
@@ -641,7 +704,7 @@ pub(crate) fn all_values() -> std::vec::Vec<([u8; 3], std::vec::Vec<std::string:
 /// that change only on the radio: PIN, region, Extend TX), and for most of them all the menu needs. A new
 /// setting is one row here (and its field, default and place in `persist.rs`).
 #[cfg_attr(target_os = "none", link_section = ".slow_rodata")]
-static SETTINGS: [Setting; 113 + cfg!(feature = "bench") as usize] = [
+static SETTINGS: [Setting; 113 + cfg!(feature = "bench") as usize + 3 * cfg!(feature = "bt-audio") as usize + cfg!(feature = "drive-view") as usize] = [
     field!([1, 1, 0], special),
     field!([1, 2, 0], special),
     field!([1, 3, 0], scan_prio: u8, Kind::Round(SCAN_PRIOS, prio_text), Nothing),
@@ -710,6 +773,8 @@ static SETTINGS: [Setting; 113 + cfg!(feature = "bench") as usize] = [
     field!([7, 3, 2], pon: u8, pick!(POWER_ON), Nothing),
     field!([7, 3, 3], boot_card: bool, Kind::Flip(&BOOT_SCREENS), Nothing),
     field!([7, 3, 4], air_freq: bool, Kind::Flip(&AIR_833), Nothing), // VFO-18.3
+    #[cfg(feature = "drive-view")]
+    Setting { path: [7, 3, 5], kind: Kind::Pick(&DRIVE_VIEWS), at: At::Drive, tell: Tell::Nothing }, // the RM-08's drive view
     field!([7, 4, 1], backlight: u8, Kind::Round(BACKLIGHT_TIMES.len() as u8, backlight_text), Nothing),
     field!([7, 4, 2], special),
     field!([7, 4, 3], tx_light: bool, Kind::Flip(&ON_OFF), Nothing),
@@ -729,7 +794,13 @@ static SETTINGS: [Setting; 113 + cfg!(feature = "bench") as usize] = [
     field!([7, 6, 0], leds: u8, pick!(LED_MODES), Nothing),
     field!([7, 7, 1], special),
     field!([7, 7, 2], special), // PWR-24: it acts (in or out) as it changes
-    field!([7, 7, 3], lpm_below: u8, Kind::Level(10, 40, 10, pct_text), Nothing),
+    // a fixed supply's volts on the RM-08 (`settings::LPM_BELOW_DV`), the battery % on the RT-950
+    field!(
+        [7, 7, 3],
+        lpm_below: u8,
+        if ferrite_core::model::FIXED_SUPPLY { Kind::Level(110, 124, 2, lpm_volts_text) } else { Kind::Level(10, 40, 10, pct_text) },
+        Nothing
+    ),
     field!([7, 8, 0], auto_off: u8, Kind::Round(AUTO_OFF_TIMES.len() as u8, auto_off_text), Nothing),
     field!([7, 9, 0], menu_timeout: u8, pick!(crate::settings::MENU_TIMEOUT_NAMES), Nothing),
     field!([8, 1, 0], tx_timeout: u8, Kind::Level(1, 20, 1, tx_timeout_text), TxTimeout),
@@ -761,15 +832,35 @@ static SETTINGS: [Setting; 113 + cfg!(feature = "bench") as usize] = [
     field!([9, 9, 3], mcu_fixed: bool, Kind::Flip(&["Dynamic", "Fixed"]), Nothing), // PWR-26.5
     #[cfg(feature = "bench")]
     field!([9, 9, 4], cable_log: bool, Kind::Flip(&ON_OFF), Nothing), // TERM-28: bench builds only
+    // The RM-08's Bluetooth group (0 3 9): 0 9 2 1's setting again (the terminal has it there), the two levels.
+    #[cfg(feature = "bt-audio")]
+    field!([3, 9, 1], bt: bool, Kind::Flip(&ON_OFF), Nothing),
+    #[cfg(feature = "bt-audio")]
+    Setting { path: [3, 9, 5], kind: Kind::Level(0, 4, 1, level_text), at: At::Bt(0), tell: Tell::Nothing },
+    #[cfg(feature = "bt-audio")]
+    Setting { path: [3, 9, 6], kind: Kind::Level(0, 5, 1, level_text), at: At::Bt(1), tell: Tell::Nothing },
 ];
+
+/// 0 3 9 5, 0 3 9 6: stock's levels 0-4 / 0-5 shown from 1, as stock's menu.
+#[cfg(feature = "bt-audio")]
+fn level_text(v: u8, b: &mut Buf<24>) {
+    let _ = uwrite!(b, "{}", v + 1);
+}
 
 fn row(p: &[u8]) -> Option<&'static Setting> {
     SETTINGS.iter().find(|r| r.path() == p)
 }
 
 /// The settings the terminal's `set` takes and `dump` writes, in menu order (TERM-12, TERM-13).
+#[cfg(not(feature = "bt-audio"))]
 pub(crate) fn settable() -> impl Iterator<Item = &'static [u8]> + Clone {
     SETTINGS.iter().map(|r| r.path())
+}
+
+/// [`settable`] on the RM-08: 0 3 9 1 is 0 9 2 1 again (the menu's Bluetooth group), so the terminal has it there only.
+#[cfg(feature = "bt-audio")]
+pub(crate) fn settable() -> impl Iterator<Item = &'static [u8]> + Clone {
+    SETTINGS.iter().map(|r| r.path()).filter(|p| *p != [3, 9, 1])
 }
 
 /// VOX-10: what the knob shows (and the terminal and link say) when CW ID is turned on with no callsign.
@@ -910,6 +1001,9 @@ fn dtmf_delay_text(v: u8, b: &mut Buf<24>) {
 /// The live value of a wired setting, and whether it differs from its default (MENU-12): the special cases by
 /// name, the rest from [`SETTINGS`].
 pub(crate) fn wired(app: &App, dev: &Device, p: &[u8], b: &mut Buf<24>) -> Option<bool> {
+    // the RM-08 (no Battery Save): the Power saving row (0 7 7) shows Low Power Mode's (0 7 7 2); the knob and #
+    // leave it alone there (Low Power Mode is turned in its list: On enters it at once)
+    let p = if crate::NO_BSAVE && p == [7, 7] { &[7u8, 7, 2][..] } else { p };
     let s = &app.set;
     let pick = |b: &mut Buf<24>, l: &[&str], i: u8| b.set(l[i as usize % l.len()].as_bytes());
     let d = match p {
@@ -961,7 +1055,7 @@ pub(crate) fn wired(app: &App, dev: &Device, p: &[u8], b: &mut Buf<24>) -> Optio
             let mut t = Buf::<16>::new();
             app.item_text(Item::BatterySave, true, &mut t);
             b.set(t.as_bytes());
-            app.bsave != 1
+            app.bsave != crate::BSAVE_DEFAULT
         }
         [7, 7, 2] => {
             pick(b, &LPM_MODES, s.lpm);
@@ -1184,6 +1278,29 @@ pub(crate) fn wired(app: &App, dev: &Device, p: &[u8], b: &mut Buf<24>) -> Optio
             b.set(if dev.bt { b"BT connected".as_slice() } else if s.bt { b"BT on" } else { b"BT off" });
             s.bt
         }
+        // The RM-08's Bluetooth group: off, on, or what is connected.
+        #[cfg(feature = "bt-audio")]
+        [3, 9] => {
+            b.set(if app.bt.st.audio { b"Connected".as_slice() } else if s.bt { b"On" } else { b"Off" });
+            s.bt
+        }
+        #[cfg(feature = "bt-audio")]
+        [3, 9, 3] => {
+            let n = crate::z_bluetooth::saved(s).1;
+            if n == 0 {
+                b.set(b"None");
+            } else {
+                let _ = uwrite!(b, "{} kept", n);
+            }
+            false
+        }
+        #[cfg(feature = "bt-audio")]
+        [3, 9, 4] => {
+            if !app.bt.st.audio {
+                b.set(b"None");
+            }
+            false
+        }
         [9, 9, 2] => {
             b.set(cal_text(dev.selftest.cal).as_bytes());
             false
@@ -1236,6 +1353,7 @@ pub(crate) fn change(app: &mut App, p: &[u8], d: i32) -> bool {
             s.tone_level = (s.tone_level as i32 + d).clamp(0, 2) as u8;
             app.out.push(RadioCmd::ToneLevel(app.set.tone_level));
         }
+        [7, 7] if crate::NO_BSAVE => return false, // the RM-08: turned in its list (0 7 7 2)
         [7, 7] | [7, 7, 1] => app.change(Item::BatterySave, d),
         [7, 7, 2] => {
             // PWR-24.1: Off, Auto, On in turn (stored 0, 2, 1), so turning to Auto never passes On, which enters
@@ -1330,6 +1448,7 @@ pub(crate) fn change(app: &mut App, p: &[u8], d: i32) -> bool {
         [8, 6, 2] if s.callsign.as_bytes().is_empty() => app.show_toast(b"CW ID", CW_ID_NO_CALL.as_bytes(), false),
         [8, 8, 4] => set_extend(app, !app.set.extend_tx),
         // TX-48: the radio's own keys only, never the link's remote keys (also greyed for them).
+        [8, 8, 5] if ferrite_core::model::DRY_ONLY => return false, // always on (greyed)
         [8, 8, 5] if !app.remote_in => app.set_dry_tx(!app.dry_tx()),
         [8, 8, 5] => return false,
         [9, 3, 2] if !s.chan_only => app.set_chan_only(), // PIN-5: leaving is hold #
@@ -1368,7 +1487,8 @@ pub(crate) fn reset(app: &mut App, p: &[u8]) {
     let s = &mut app.set;
     match p {
         [1, 1] => app.change(Item::Watch, 1 - app.watch as i32),
-        [7, 7] | [7, 7, 1] => app.change(Item::BatterySave, 1 - app.bsave as i32),
+        [7, 7] if crate::NO_BSAVE => {}
+        [7, 7] | [7, 7, 1] => app.change(Item::BatterySave, crate::BSAVE_DEFAULT as i32 - app.bsave as i32),
         [7, 7, 2] => app.set_lpm_mode(d.lpm),
         [1, 2] => s.scan_resume = d.scan_resume,
         [8, 8, 1] => {
@@ -1379,6 +1499,7 @@ pub(crate) fn reset(app: &mut App, p: &[u8]) {
         [5, 5, 4] => s.aprs_fixed = false,
         [6, 6] => (s.clock, s.clock_gps) = (d.clock, d.clock_gps),
         [8, 8, 4] => s.extend_tx = false,
+        [8, 8, 5] if ferrite_core::model::DRY_ONLY => {} // always on
         [8, 8, 5] if !app.remote_in => app.set_dry_tx(false), // TX-48: # by the radio's own keys only
         [8, 8, 5] => {}
         [3, 1, 3] => s.scope_dwell = d.scope_dwell,
@@ -1683,13 +1804,7 @@ impl Group {
 
     fn draw(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         app.new_page(lcd, Mix::new().h(&self.g).h(&self.sub).get());
-        for i in 0..self.items().len() {
-            let (name, v, dot, grey) = self.row(app, cx.dev, cx.store, i as u8);
-            let r = Row { num: Some(i as u8 + 1), name: name.as_bytes(), value: v.as_bytes(), dot, selected: i as u8 == self.row, grey };
-            app.menu_row(lcd, i, 23 + 25 * i as i32, 25, &r);
-        }
-        let (path, help) = self.help(app);
-        app.help_note(lcd, 252, 44, help, path.as_bytes());
+        layout::draw(self, app, lcd, cx);
     }
 
     /// OK (or its digit) on the highlighted row: its screen, its list, or (OK only) a toggle.
@@ -1753,6 +1868,9 @@ pub(crate) fn open_path(app: &mut App, p: &[u8], name: &str, ok: bool) {
         }
         // MENU-31: a frequency setting opens the frequency entry box; the knob still steps it.
         [5, 4] => super::entry::open_setting(app, super::entry::FreqSet::Aprs),
+        // The RM-08's Bluetooth: drop the connected device.
+        #[cfg(feature = "bt-audio")]
+        [3, 9, 4] => app.bt_ask(ferrite_core::rm08bt::Req::Disconnect, b"Disconnecting"),
         [4, 2, 3] => super::entry::open_setting(app, super::entry::FreqSet::Pager),
         _ => {
             if let Some(d) = nav::menu0(p) {
@@ -1768,6 +1886,13 @@ pub(crate) fn open_path(app: &mut App, p: &[u8], name: &str, ok: bool) {
             }
         }
     }
+}
+
+
+/// 0 7 7 3 on a fixed supply (the RM-08): tenths of a volt, `12.0 V`.
+#[inline(always)]
+fn lpm_volts_text(v: u8, b: &mut Buf<24>) {
+    let _ = uwrite!(b, "{}.{} V", v / 10, v % 10);
 }
 
 #[cfg(test)]
@@ -1791,6 +1916,10 @@ mod shape_tests {
                 };
                 assert_eq!(r.get(&s), want, "{:?} set to {v}", r.path());
                 r.set(&mut s, r.get(&d));
+                // (the RM-08's Bluetooth levels: a spare byte's 0 reads as stock's level, which is stored as itself)
+                if matches!(r.path(), [3, 9, _]) {
+                    s.spare_tokens = d.spare_tokens;
+                }
                 assert!(s == d, "{:?}: only its own field changed", r.path());
             }
         }

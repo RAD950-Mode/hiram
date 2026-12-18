@@ -19,24 +19,23 @@ use crate::settings::{DAYLIGHT, NIGHT_RED};
 use crate::slot::Item;
 use crate::{App, Screen};
 use ferrite_core::keys::{Key, PTT_A, PTT_B};
-use ferrite_ui::assets::*;
+use ferrite_ui::fonts::*;
 use ferrite_ui::canvas;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
+use crate::screens::geometry::qmenu::*;
 
-/// The box (x, y, w, h): five rows in the middle of the content area, 240 x 320 portrait.
-pub(crate) const BOX: (i32, i32, i32, i32) = (32, 102, 176, 116);
+/// The box (x, y, w, h): five rows in the middle of the content area, 32 px from each side (32, 102, 176, 116 on
+/// the RT-950's 240 x 320).
+pub(crate) const BOX: (i32, i32, i32, i32) = (BOX_X, (w::SBAR_H + w::HINT_Y) / 2 - 58, W - 2 * BOX_X, 116);
 const ROW_H: i32 = 20;
 const ROWS: usize = 5;
 /// Where each row's columns start: the key (bold), the feature; the state is right-aligned to the box's edge.
 const KEY_X: i32 = BOX.0 + 10;
-const NAME_X: i32 = BOX.0 + 56;
 const VAL_R: i32 = BOX.0 + BOX.2 - 10;
-/// The state's width: "auto" (GPS-1) the widest.
-const VAL_W: i32 = 30;
 /// The box closes after this long with no key or knob input.
 pub const IDLE_MS: u32 = 5000;
 
@@ -188,11 +187,12 @@ fn row_box(i: usize) -> (i32, i32) {
 }
 
 fn row(lcd: &mut impl Panel, i: usize, (key, name, val, fg, _): &Line) {
+    let key = by_radio!(*key, rm08 = w::shown_key(key)); // the RM-08's PTT, P1 and P2 (and no PTT B)
     let (y, h) = row_box(i);
     let b = y + 15;
-    w::field(lcd, KEY_X, NAME_X - KEY_X, y, y + h, b, key.as_bytes(), const { &w::st(&UI_12B, TEXT, TOAST, Align::Left) });
-    w::field(lcd, NAME_X, VAL_R - VAL_W - NAME_X, y, y + h, b, name.as_bytes(), const { &w::st(&UI_12, TEXT, TOAST, Align::Left) });
-    w::field(lcd, VAL_R - VAL_W, VAL_W, y, y + h, b, val.as_bytes(), &w::st(&UI_12B, *fg, TOAST, Align::Right));
+    w::field(lcd, KEY_X, NAME_X - KEY_X, y, y + h, b, key.as_bytes(), const { &w::st(&BODY_B, TEXT, TOAST, Align::Left) });
+    w::field(lcd, NAME_X, VAL_R - VAL_W - NAME_X, y, y + h, b, name.as_bytes(), const { &w::st(&BODY, TEXT, TOAST, Align::Left) });
+    w::field(lcd, VAL_R - VAL_W, VAL_W, y, y + h, b, val.as_bytes(), &w::st(&BODY_B, *fg, TOAST, Align::Right));
 }
 
 /// The box over home: whole when it isn't on the screen yet (the rounded corners keep what is under them), then
@@ -268,18 +268,18 @@ pub(crate) fn repaint<S: ChannelStore>(app: &mut App, lcd: &mut impl Panel, cx: 
 mod tests {
     use super::*;
 
-    /// HOME-17: every row's key, feature and longest state fit their columns in the box (240 px wide screen).
+    /// HOME-17: every row's key, feature and longest state fit their columns in the box.
     #[test]
     fn rows_fit_the_box() {
         for (k, n) in [("PTT A", "Reverse"), ("PTT B", "Night/day"), ("PF1", "GPS"), ("PF2", "Bluetooth"), ("Knob", "Brightness")] {
-            assert!(text4_width(k.as_bytes(), &UI_12B) <= NAME_X - KEY_X - 4, "{k}");
-            assert!(text4_width(n.as_bytes(), &UI_12) <= VAL_R - VAL_W - NAME_X - 4, "{n}");
+            assert!(text4_width(k.as_bytes(), &BODY_B) <= NAME_X - KEY_X - 4, "{k}");
+            assert!(text4_width(n.as_bytes(), &BODY) <= VAL_R - VAL_W - NAME_X - 4, "{n}");
         }
         for v in ["off", "on", "red", "day", "10"] {
-            assert!(text4_width(v.as_bytes(), &UI_12B) <= 24, "{v}");
+            assert!(text4_width(v.as_bytes(), &BODY_B) <= VAL_W - 6, "{v}");
         }
-        assert!(BOX.0 >= 16 && BOX.0 + BOX.2 <= 240 - 16, "inside the screen with room either side");
+        assert!(BOX.0 >= 8 && BOX.0 + BOX.2 <= W - 8, "inside the screen with room either side");
         assert!(row_box(ROWS - 1).0 + ROW_H <= BOX.1 + BOX.3 - 4, "the rows fit the box");
-        assert!(BOX.1 > 20 && BOX.1 + BOX.3 < 300, "in the content area");
+        assert!(BOX.1 > w::SBAR_H && BOX.1 + BOX.3 < w::HINT_Y, "in the content area");
     }
 }

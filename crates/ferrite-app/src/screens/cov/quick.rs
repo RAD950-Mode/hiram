@@ -23,7 +23,9 @@ fn broadcast_rows() {
     t.shows("100.5 MHz");
     t.shows("Broadcast FM");
     t.shows("Radio monitor");
-    t.shows("More");
+    if ferrite_ui::panel::W < ferrite_ui::panel::H {
+        t.shows("More"); // (the RM-08's menus: five rows at a time, More the sixth)
+    }
     t.reads("hints \"^v\" \"Move\" \"OK\" \"Open\" \"BACK\" \"Back\"");
     let step = t.app.set.fm_step;
     t.tap(Key::Right);
@@ -35,7 +37,7 @@ fn broadcast_rows() {
     t.tap(Key::Up);
     t.tap(Key::Up); // wraps to More
     assert_eq!(row(&t), 5);
-    t.shows("Every setting, by group.");
+    t.shows_start("Every setting, by group.");
     t.knob(1); // nothing on More
     t.tap(Key::Digit(2));
     assert_eq!(row(&t), 1);
@@ -114,4 +116,45 @@ fn mode_editor_shows_widths() {
     t.shows("NAM \u{b7} 8.33 kHz"); // VFO-4.1, VFO-4.2
     t.knob(1);
     t.shows("WFM \u{b7} broadcast");
+}
+
+/// MENU-1: the RT-950 Pro's quick settings have 9 Battery Save; the RM-08 (a mobile on 13.8 V, no receiver sleep)
+/// has no such row: 1-8 and 0 More keep their numbers, 9 does nothing, ▲▼ step past the gap, nine rows drawn.
+#[test]
+fn battery_save_row_per_radio() {
+    let mut t = T::ready();
+    t.tap(Key::Menu);
+    t.tap(Key::Digit(8));
+    assert_eq!(row(&t), 7, "8 Channel");
+    t.tap(Key::Down);
+    let rm08 = crate::NO_BSAVE;
+    assert_eq!(row(&t), if rm08 { 9 } else { 8 }, "below Channel: More on the RM-08, Battery Save on the RT-950");
+    t.tap(Key::Up);
+    assert_eq!(row(&t), 7, "back up to Channel");
+    t.tap(Key::Digit(9));
+    assert_eq!(row(&t), if rm08 { 7 } else { 8 }, "9: nothing on the RM-08");
+    let rows = t.readback().iter().filter(|l| l.starts_with("row ")).count();
+    assert_eq!(rows, if rm08 { 9 } else { 10 }, "the rows read back");
+    if rm08 {
+        t.hides("Battery Save");
+    } else {
+        t.shows("Battery Save");
+    }
+    t.shows("More");
+}
+
+/// The RM-08 has no Battery Save: off from the start, its receivers never told to sleep, 0 7 7 1 greyed with
+/// why, and a change (the menu's, the link's) refused; the RT-950 Pro starts on Level 1.
+#[test]
+fn battery_save_by_radio() {
+    let mut t = T::ready();
+    let none = ferrite_core::model::MODEL.id == 2;
+    assert_eq!(t.app.bsave, if none { 0 } else { 1 });
+    assert_eq!(crate::screens::groups::greyed(&t.app, &[7, 7, 1]), none.then_some("RT-950 only"));
+    assert_eq!(t.app.greyed(crate::slot::Item::BatterySave), none.then_some("RT-950 only"));
+    let _ = t.cmds();
+    crate::screens::groups::change(&mut t.app, &[7, 7, 1], 1);
+    assert_eq!(t.app.bsave, if none { 0 } else { 2 });
+    let sleep = t.cmds().into_iter().any(|c| matches!(c, RadioCmd::BatterySave(l) if l != ferrite_core::rxsleep::Level::Off));
+    assert_eq!(sleep, !none, "the receivers told to sleep only where there is Battery Save");
 }

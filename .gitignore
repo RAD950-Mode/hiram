@@ -16,3 +16,6 @@ personal.just
 !tools/mkairlines-fixture.bin
 tools/hiram-ble/target/
 tools/hiram-phased/target/
+
+# test runs leave fuzz finds under a crate's own target/
+/crates/*/target/

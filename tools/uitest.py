@@ -4,6 +4,10 @@ manual's rules. The tests are in tools/uitests/*.py, each tagged with the rule I
 
     tools/uitest.py --sim tcp:127.0.0.1:7300           # against the simulator (the reference)
     tools/uitest.py --sim auto                          # start a headless simulator for the run, then stop it
+    tools/uitest.py --radio rm08 --sim auto             # the RM-08's simulator (built with radio-rm08, target/rm08):
+                                                        #   the tests press jobs (uitests/jobs.py), each radio's keys
+    tools/uitest.py --radio rt950xl --sim auto          # Ferrite XL's (ui-rt950xl, target/rt950xl); on a radio, an
+                                                        #   XL build (HELLO's flavour must be xl)
     tools/uitest.py                                     # against the radio on the cable (port from --port)
     tools/uitest.py --port ble:walkie-talkie            # over Bluetooth (bleak; 0 9 2 1 on; slower: 9600 baud)
     tools/uitest.py --list                              # the tests and their rules
@@ -61,7 +65,7 @@ FERRITE = os.path.dirname(HERE)
 ROOT = os.path.dirname(FERRITE)
 sys.path.insert(0, HERE)
 import ferrite_link as fl  # noqa: E402
-from uitests import core  # noqa: E402
+from uitests import core, jobs  # noqa: E402
 
 RESULTS = os.path.join(ROOT, "bench-results")
 
@@ -146,8 +150,8 @@ SET_LINE = re.compile(r"^set ((?:\d )*\d) ?(.*?)\s+# (.*)$")
 class State:
     """Every setting (from `dump`), the slots (`slot`) and the active one, as at the run's start."""
 
-    def __init__(self, r):
-        self.r = r
+    def __init__(self, r, radio="rt950"):
+        self.r, self.radio = r, radio
         self.dump = self.r.cmd("dump")
         self.paths = {}  # path -> value
         self.names = {}  # path -> name
@@ -244,13 +248,12 @@ class State:
                 if h["ch"] != w["ch"]:
                     # Back to its channel: V/M on that slot (VFO-23: V/M goes back to the channel).
                     self.r.cmd(f"slot {L} active")
-                    self.r.keys("BACK:long")
-                    self.r.press("VM")
+                    self.r.keys(jobs.link_seq("HOME VM", self.radio))
                     time.sleep(0.15)
                     h = slot_fields(self.r.cmd(f"slot {L}").strip())
                     if h["ch"] is not None and h["ch"] != w["ch"]:
                         # On another channel (its last one was lost, as after a reset): type its number (NAV-4).
-                        self.r.keys(" ".join(str(w["ch"])) + " MENU")
+                        self.r.keys(jobs.link_seq(" ".join(str(w["ch"])) + " OK", self.radio))
                         time.sleep(0.3)
                         h = slot_fields(self.r.cmd(f"slot {L}").strip())
                     if h["ch"] != w["ch"]:
@@ -377,7 +380,7 @@ AREAS = [
     ("drivers/si4732/*", ["module:bcast", "fm_", "broadcast"], "the SI4732"),
     ("crates/ferrite-core/src/rxsleep.rs", ["key_wakes_then_the_sleep", "battery_save", "watched_chips"], "Battery Save"),
     ("firmware/src/hal/clock.rs", ["module:restart", "option_bytes", "baud_switch", "bt_terminal"], "clocks"),
-    ("firmware/src/board.rs", ["module:restart", "option_bytes"], "boot"),
+    ("firmware/src/board/*", ["module:restart", "option_bytes"], "boot"),
     ("firmware/src/main.rs", ["module:restart", "option_bytes"], "boot"),
     ("crates/ferrite-app/src/screens/*", ["page:"], "a screen"),
     ("tools/uitests/*", ["changed:"], "UI tests: the tests whose code changed"),
@@ -506,9 +509,9 @@ def select(tests, a, sim):
 
 def run_one(r, state, tst, sim, build, a):
     base_nd = state.base_nd
-    t = core.T(r, sim, build)
+    t = core.T(r, sim, build, model=a.radio)
     t.state, t.opts = state, a
-    unmet = core.unmet(tst.needs, build, sim, r.bench, a)
+    unmet = core.unmet(tst.needs, build, sim, r.bench, a, a.radio)
     res = dict(name=tst.name, module=tst.module, rules=tst.rules, where=tst.where, doc=tst.doc, pages=list(tst.pages))
     t0 = time.time()
     if tst.where == "radio" and sim:
@@ -548,7 +551,7 @@ def run_one(r, state, tst, sim, build, a):
     # Put back what the test changed, from home.
     notes = []
     try:
-        core.T(r, sim, build).home()
+        core.T(r, sim, build, model=a.radio).home()
     except Exception as e:
         notes.append(f"home after the test: {e}")
     try:
@@ -565,14 +568,20 @@ def run_one(r, state, tst, sim, build, a):
 def run(a, port, sim, tests, sess_dir=None, log=say):
     r = Radio(port, pin=a.pin)
     build = r.build
+    # the keys and words by job are this radio's: refuse a run against another (an XL run on a standard build)
+    flavour = fl.hello_flavour(fl.text(r.hello[3:])[1])
+    if flavour != jobs.FLAVOUR[a.radio]:
+        r.close()
+        sys.exit(f"the radio's build is {'flavour ' + flavour if flavour else 'the standard one'}, not "
+                 f"{jobs.RADIOS[a.radio]}'s (--radio {a.radio})")
     if a.expect_build and build != a.expect_build:
         log(f"warning: the radio runs a {build} build, not {a.expect_build}")
     info = r.link.ok(fl.INFO)
     version, _ = fl.text(info)
     commit = a.commit or host_commit()
     vlog = log if a.verbose else (lambda *_: None)  # quiet by default: the header lines are --verbose detail
-    vlog(f"radio: Ferrite {version}, build {build}{' (simulator)' if sim else ''}; host commit {commit}")
-    state = State(r)
+    vlog(f"radio: {jobs.RADIOS[a.radio]}, Ferrite {version}, build {build}{' (simulator)' if sim else ''}; host commit {commit}")
+    state = State(r, a.radio)
     state.base_nd = state.nondefault()
     vlog(f"snapshot: {len(state.paths)} settings, slots {' | '.join(state.slots)}")
     results = []
@@ -598,7 +607,7 @@ def run(a, port, sim, tests, sess_dir=None, log=say):
     finally:
         left = []
         try:
-            core.T(r, sim, build).home()
+            core.T(r, sim, build, model=a.radio).home()
             notes = []
             state.restore(notes, state.base_nd)
             left = dump_diff(state.dump, r.cmd("dump")) + notes
@@ -613,8 +622,8 @@ def run(a, port, sim, tests, sess_dir=None, log=say):
             if prev is None or order[res["result"]] > order[prev["result"]]:
                 rules[rid] = dict(result=res["result"], test=res["name"], why=res.get("why", ""))
     summary = dict(
-        tool="uitest.py", started=started.isoformat(timespec="seconds"), port=port, sim=sim, build=build,
-        version=version, commit=commit, label=a.build or f"{version}-{commit}-{build}",
+        tool="uitest.py", started=started.isoformat(timespec="seconds"), port=port, sim=sim, build=build, radio=a.radio,
+        version=version, commit=commit, label=a.build or f"{version}-{commit}-{build}" + ("" if a.radio == "rt950" else f"-{a.radio}"),
         counts={k: sum(1 for x in results if x["result"] == k) for k in ("pass", "fail", "error", "skip", "xfail", "xpass")},
         rules=rules, left_changed=left, tests=results)
     return summary
@@ -770,17 +779,40 @@ def free_port():
     return p
 
 
-def start_sim(secs=3600, quiet=True, build=True, ports=None, extra=()):
-    exe = os.path.join(os.environ.get("CARGO_TARGET_DIR") or os.path.join(FERRITE, "target"), "debug", "ferrite-sim")
-    if build:
-        if not quiet:
-            say("building the simulator (cargo build -p ferrite-sim) ...")
-        b = subprocess.run(["cargo", "build", "-q", "-p", "ferrite-sim"], cwd=FERRITE)
-        if b.returncode != 0 or not os.path.exists(exe):
-            sys.exit("can't build the simulator")
+# Each radio's simulator: its cargo features and target dir, as the justfile's _radio_features and _radio_dir.
+SIM_FEATURES = {"rt950": [], "rm08": ["--features", "ferrite-core/radio-rm08,ferrite-ui/radio-rm08,"
+                                      "ferrite-app/radio-rm08,ferrite-sim/radio-rm08"],
+                "rt950xl": ["--features", "ferrite-ui/ui-rt950xl,ferrite-sim/ui-rt950xl"]}
+
+
+def sim_target(radio):
+    base = os.environ.get("CARGO_TARGET_DIR") or os.path.join(FERRITE, "target")
+    if radio != "rt950" and os.path.basename(os.path.normpath(base)) != radio:
+        base = os.path.join(base, radio)
+    return base
+
+
+def build_sim(radio, quiet=True):
+    """The radio's simulator built (cargo build -p ferrite-sim with its features, in its own target dir)."""
+    if not quiet:
+        say(f"building the {jobs.RADIOS[radio]} simulator (cargo build -p ferrite-sim) ...")
+    env = dict(os.environ, CARGO_TARGET_DIR=sim_target(radio))
+    b = subprocess.run(["cargo", "build", "-q", "-p", "ferrite-sim", *SIM_FEATURES[radio]], cwd=FERRITE, env=env)
+    exe = os.path.join(sim_target(radio), "debug", "ferrite-sim")
+    if b.returncode != 0 or not os.path.exists(exe):
+        sys.exit(f"can't build the {jobs.RADIOS[radio]} simulator")
+    return exe
+
+
+def start_sim(radio, secs=3600, quiet=True, build=True, ports=None, extra=()):
+    """A headless simulator of the radio; it must say it is that radio (its first line, `radio SLUG`: the link
+    has no model field)."""
+    import tempfile
+    exe = build_sim(radio, quiet) if build else os.path.join(sim_target(radio), "debug", "ferrite-sim")
     port, bt = ports or (free_port(), free_port())
+    out = tempfile.TemporaryFile()
     p = subprocess.Popen([exe, "--term-headless", str(secs), "--term-tcp", str(port), "--bt-tcp", str(bt), *extra],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                         stdout=out, stderr=subprocess.DEVNULL)
     for _ in range(50):
         try:
             socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
@@ -788,6 +820,13 @@ def start_sim(secs=3600, quiet=True, build=True, ports=None, extra=()):
         except OSError:
             time.sleep(0.1)
     time.sleep(2.5)  # the link answers once the simulated radio has booted (0.5 s timed out HELLO)
+    out.seek(0)
+    said = next((ln.split()[1] for ln in out.read().decode("ascii", "replace").splitlines()
+                 if ln.startswith("radio ") and len(ln.split()) == 2), None)
+    out.close()
+    if said != jobs.MODEL_SLUG[radio]:
+        p.terminate()
+        raise SystemExit(f"the simulator {exe} says it is {said or 'no radio'}, not {jobs.MODEL_SLUG[radio]}")
     return p, f"tcp:127.0.0.1:{port}", f"tcp:127.0.0.1:{bt}"
 
 
@@ -831,9 +870,7 @@ def run_parallel(a, sel):
     queue = sorted(units(sel), key=lambda u: -sum(times.get((t.module, t.name), 40 if t.slow else 5) for t in u))
     total = len(queue)
     lock, done, procs = threading.Lock(), [], []
-    b = subprocess.run(["cargo", "build", "-q", "-p", "ferrite-sim"], cwd=FERRITE)  # once, before the workers start
-    if b.returncode != 0:
-        sys.exit("can't build the simulator")
+    build_sim(a.radio)  # once, before the workers start
 
     base = free_port()
     taken = set()
@@ -858,7 +895,7 @@ def run_parallel(a, sel):
 
     def worker(w):
         try:
-            sim_proc, port, bt = start_sim(quiet=True, build=False, ports=ports())
+            sim_proc, port, bt = start_sim(a.radio, quiet=True, build=False, ports=ports())
         except BaseException as e:  # noqa: BLE001 (a worker that can't start says so; the others go on)
             with lock:
                 done.append((f"w{w}-start", [f"worker {w} start"], f"worker {w}: {e!r}"))
@@ -878,13 +915,13 @@ def run_parallel(a, sel):
             if extra:
                 # The state the test needs (sim_args): a simulator of its own, for this unit alone.
                 try:
-                    own = start_sim(quiet=True, build=False, ports=ports(), extra=extra)
+                    own = start_sim(a.radio, quiet=True, build=False, ports=ports(), extra=extra)
                 except BaseException as e:  # noqa: BLE001
                     with lock:
                         done.append((tag, [t.name for t in u], f"simulator {' '.join(extra)}: {e!r}"))
                     continue
             u_port, u_bt = (own[1], own[2]) if own else (port, bt)
-            cmd = [sys.executable, os.path.abspath(__file__), "--sim", u_port, "--bt", u_bt,
+            cmd = [sys.executable, os.path.abspath(__file__), "--sim", u_port, "--bt", u_bt, "--radio", a.radio,
                    "--only", ",".join(f"{t.module}.{t.name}" for t in u),
                    "--session", os.path.join(tmp, tag), "--results", tmp]
             for flag, opt in (("page", "--page"), ("build", "--build"), ("commit", "--commit"),
@@ -911,11 +948,13 @@ def run_parallel(a, sel):
             th.join()
         merged = None
         rank = {"fail": 4, "error": 4, "xfail": 3, "xpass": 2, "pass": 2, "skip": 1}
+        lost = []  # tests whose unit gave no results: counted as errors, never left out of the totals
         for tag, names, out in done:
             lines = out.splitlines()
             rj = os.path.join(tmp, tag, "ui", "results.json")
             if not os.path.exists(rj):
                 say(f"unit {','.join(names)} gave no results; its output ends:\n  " + "\n  ".join(lines[-8:]))
+                lost += [t for t in sel if t.name in names]
                 continue
             for x in lines:
                 if x.startswith("  [") or x.startswith(("warning", "left changed")) or (
@@ -937,6 +976,12 @@ def run_parallel(a, sel):
             say(f"warning: {total - ran} of {total} units never ran (see the worker lines above)")
         if merged is None:
             sys.exit("no unit produced results")
+        for t in lost:
+            say(f"  [error] {t.module}.{t.name}: its unit gave no results")
+            merged["tests"].append({"name": t.name, "module": t.module, "rules": [], "where": "", "doc": "",
+                                    "pages": [], "result": "error", "secs": 0.0, "visited": [], "checks": [],
+                                    "notes": ["its unit gave no results (a worker or its own simulator failed)"],
+                                    "evidence": []})
         merged["tests"].sort(key=lambda r: order.get((r["module"], r["name"]), 1 << 30))
         merged["counts"] = {k: sum(1 for x in merged["tests"] if x["result"] == k)
                             for k in ("pass", "fail", "error", "skip", "xfail", "xpass")}
@@ -954,6 +999,11 @@ def main_args(argv=None):
     ap.add_argument("--port", help="the cable, ble:NAME_OR_ADDRESS for Bluetooth, or a radio's name (radios.toml); default: "
                     "FERRITE_PORT, radios.toml's default, the only cable")
     ap.add_argument("--sim", metavar="tcp:HOST:PORT|auto", help="the simulator's link instead of the radio")
+    ap.add_argument("--radio", choices=sorted(jobs.RADIOS), default="rt950",
+                    help="the radio the keys by job are for (tools/uitests/jobs.py): rt950 (default), rm08, or rt950xl "
+                    "(Ferrite XL); --sim auto builds and starts that radio's simulator and checks it says it is that "
+                    "radio. The link has no model field, so on a given port the model is taken as said; HELLO's "
+                    "flavour must match (xl for rt950xl, none otherwise)")
     ap.add_argument("--pin", help="the radio's PIN (Bluetooth with a PIN lock)")
     ap.add_argument("-k", help="tests whose name has one of these (comma list)")
     ap.add_argument("--module", help="tests in these modules (comma list: menus, home, keys, ...)")
@@ -1042,7 +1092,7 @@ def main(argv=None):
             if parallel:
                 port = "auto -j %d" % a.jobs
             else:
-                proc, port, sim_bt = start_sim(quiet=not a.verbose)
+                proc, port, sim_bt = start_sim(a.radio, quiet=not a.verbose)
                 a.bt = a.bt or sim_bt
         else:
             port = a.sim

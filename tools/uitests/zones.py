@@ -66,7 +66,7 @@ class Fixture:
     def use(self):
         """The active slot on the test zone (its first channel), by the zones page's OK (CHAN-27); home."""
         self.open()
-        u = self.t.keys("MENU")
+        u = self.t.keys("OK")
         self.t.eq(u.id, "Home", "OK on the test zone: home")
         return u
 
@@ -85,7 +85,7 @@ class Fixture:
         """The zones page, on the test zone (the last one)."""
         t = self.t
         t.home()
-        u = t.keys("MENU 0 2 3")
+        u = t.keys("OK 0 2 3")
         t.eq(u.id, "Zones", "MENU 0 2 3")
         for _ in range(260):
             if u.sel and u.sel.get("kind") == "zone" and u.sel["name"] == ZONE:
@@ -107,7 +107,7 @@ class Fixture:
                 u = self.open()
                 u = t.keys("STAR")
                 if u.id == "Confirm":
-                    u = t.keys("MENU")
+                    u = t.keys("OK")
                 gone = not any(r["name"] == ZONE for r in t.ui().rows)
                 if not gone:
                     notes.append("the test zone is still there")
@@ -139,7 +139,7 @@ def zones_list_rows_and_chips(t):
         r = zone_row(u, ZONE)
         t.eq((r["value"], r["chips"]), ("5", ""), "the test zone: 5 channels, no chips")
         t.check(re.match(r"\d+ zones? · \d+ ch$", u["head"]["args"][0]), "the header counts zones and channels", u["head"])
-        t.eq(u.hints, [("OK", "Use"), ("ABC", "Edit"), ("#", "New")], "the hint bar")
+        t.eq(u.hints, [(t.hk("OK"), "Use"), (t.hk("SLOT"), "Edit"), ("#", "New")], "the hint bar")
         t.cmd(f'zone {f.zone} "{ZONE}" scan=on shown=off')
         u = t.ui()
         t.eq(zone_row(u, ZONE)["chips"], "SCAN HID", "in scan all and hidden from ◀▶")
@@ -176,19 +176,21 @@ def zones_preview_with_places(t):
         t.check(n is not None, "a Nearby row with a position and positioned channels", u.lines)
         t.eq(n["value"], "N 2.3km", "Nearby: the nearest one's direction and distance only")
         t.eq(u["preview"]["args"], [ZONE.upper(), "2m · 70cm"], "the preview's header")
-        want = [(name, place[0], f"{float(mhz):.3f}") for _, name, mhz, _, place in CHANNELS[:4]]
-        t.eq([(r["name"], r["place"], r["freq"]) for r in u["pvrows"]], want, "the first four: name, place, frequency")
-        t.eq(u["pvfoot"]["args"], ["+1 more · scan off"], "the footer")
+        n = {"rm08": 3, "rt950xl": 2}.get(t.radio, 4)  # the preview's rows (each UI's geometry.rs PV_ROWS)
+        more = len(CHANNELS) - n
+        want = [(name, place[0], f"{float(mhz):.3f}") for _, name, mhz, _, place in CHANNELS[:n]]
+        t.eq([(r["name"], r["place"], r["freq"]) for r in u["pvrows"]], want, f"the first {n}: name, place, frequency")
+        t.eq(u["pvfoot"]["args"], [f"+{more} more · scan off"], "the footer")
         t.check(not any("+" in r["freq"] or "-" in r["freq"] for r in u["pvrows"]), "no shift signs", u["pvrows"])
         t.cmd(f'zone {f.zone} "{ZONE}" scan=on pri1=995')
         u = t.ui()
         t.eq(u["preview"]["args"], [ZONE.upper(), "scan on"], "in scan: the preview's header")
-        t.eq(u["pvfoot"]["args"], ["+1 more · ★ UITEST LONG NAME"], "in scan: the priority channel, starred")
+        t.eq(u["pvfoot"]["args"], [f"+{more} more · ★ UITEST LONG NAME"], "in scan: the priority channel, starred")
         t.cmd(f'zone {f.zone} "{ZONE}" scan=off pri1=none')
         f.located("Imperial")
         u = t.ui()
         t.eq(nearby(u)["value"], "N 1.4mi", "Nearby in miles")
-        t.eq([r["place"] for r in u["pvrows"]], [c[4][1] for c in CHANNELS[:4]], "places in miles")
+        t.eq([r["place"] for r in u["pvrows"]], [c[4][1] for c in CHANNELS[:n]], "places in miles")
     finally:
         f.close()
 
@@ -202,7 +204,7 @@ def zones_nearby_row_only_with_a_position(t):
     try:
         f.located()
         t.home()
-        u = t.keys("MENU 0 2 3")
+        u = t.keys("OK 0 2 3")
         t.check(nearby(u) is not None, "the Nearby row", u.lines)
         t.check(u.sel and u.sel.get("kind") == "zone", "the page opens on a zone, not on Nearby", u.sel)
         first = u.sel["name"]
@@ -210,12 +212,12 @@ def zones_nearby_row_only_with_a_position(t):
         t.check(u.sel and u.sel.get("kind") == "nearby", "▲ from the first zone: Nearby", u.sel)
         t.eq(u["preview"]["args"], ["NEARBY", "nearest first"], "its preview")
         t.eq(u["pvrows"][0]["name"], "UT North", "nearest first")
-        t.eq(u.hints[0], ("OK", "Open"), "OK opens it")
-        u = t.keys("MENU")
+        t.eq(u.hints[0], (t.hk("OK"), "Open"), "OK opens it")
+        u = t.keys("OK")
         t.eq(u.id, "Browse", "OK on Nearby: the channel browser's Nearby view")
         t.home()
         f.nowhere()
-        u = t.keys("MENU 0 2 3")
+        u = t.keys("OK 0 2 3")
         t.eq(nearby(u), None, "no fix, no fixed position: no Nearby row")
         t.eq(u.sel["name"], first, "on the first zone")
         u = t.keys("UP")
@@ -249,7 +251,7 @@ def zones_editor_and_delete_keep_their_keys(t):
         u = t.keys("BACK")
         t.check(zone_row(u, ZONE) is not None, "BACK keeps it", u.rows)
         t.keys("STAR")
-        u = t.keys("MENU")
+        u = t.keys("OK")
         t.eq(zone_row(u, ZONE), None, "OK deletes it")
         t.has(t.cmd("ch 991"), '"UT North"', "its channels stay")
         t.check("zone=" not in t.cmd("ch 991"), "in no zone", t.cmd("ch 991"))
@@ -273,12 +275,12 @@ def put_back(t, letter, before):
         t.note(f"slot {letter}: not put back on ch {m.group(1)} (no zone)")
         return
     t.home()
-    u = t.keys("MENU 0 2 3")
+    u = t.keys("OK 0 2 3")
     for _ in range(260):
         if u.sel and u.sel.get("kind") == "zone" and u.sel["name"] == name.group(1):
             break
         u = t.keys("DOWN")
-    t.keys("MENU")
+    t.keys("OK")
     for _ in range(260):
         if re.search(rf"\bch {m.group(1)}\b", t.slot(letter)):
             return
@@ -298,7 +300,7 @@ def zones_ok_puts_the_slot_on_the_zone(t):
         letter = u.state.get("active", "A")
         before = t.slot(letter)
         t.need("aprs" not in before, "the active slot is the APRS slot (APRS-19)")
-        u = t.keys("MENU")
+        u = t.keys("OK")
         t.eq(u.id, "Home", "OK on a zone: home")
         t.check(re.search(r"\bch 991\b", t.slot(letter)), "the slot on the zone's first channel", t.slot(letter))
         t.eq(u.active.get("head"), "991 · " + ZONE, "the header names the zone")
@@ -318,20 +320,20 @@ def zones_local_zone(t):
         t.eq(t.get("0 2 5"), "50 km", "on by default, 50 km")
         f.located()
         t.home()
-        u = t.keys("MENU 0 2 3 UP UP")  # Nearby, then round to the last row
+        u = t.keys("OK 0 2 3 UP UP")  # Nearby, then round to the last row
         t.check(u.sel and u.sel.get("kind") == "local" and u.sel["name"] == "Local", "▲▲: Local, the last row", u.sel)
         t.eq(u.sel["value"], "2", "UT North (2.3 km) and the long name (23.4 km); 123 km and far are out")
         t.eq(u["preview"]["args"], ["LOCAL", "within 50 km"], "its preview's header")
         t.eq([r["name"] for r in u["pvrows"]], ["UT North", "UITEST LONG NAME"], "nearest first")
         t.set("0 2 5", "10 km")
         t.home()
-        u = t.keys("MENU 0 2 3 UP UP")
+        u = t.keys("OK 0 2 3 UP UP")
         t.eq((u.sel["name"], u.sel["value"]), ("Local", "1"), "10 km: UT North only")
-        u = t.keys("MENU")
+        u = t.keys("OK")
         t.eq(u.id, "Home", "OK: the slot on Local, home")
         f.nowhere()
         t.home()
-        u = t.keys("MENU 0 2 3 UP")
+        u = t.keys("OK 0 2 3 UP")
         t.check(u.sel and u.sel.get("kind") == "local" and u.sel.get("grey"), "no position: Local still there, dimmed", u.sel)
         t.eq(u["preview"]["args"], ["LOCAL", "no position"], "and says why")
     finally:
@@ -353,14 +355,14 @@ def zones_none_on_the_radio(t):
     t.check(re.search(r"\bch \d+", t.slot("A")), "V/M: a channel, though no zone exists", t.slot("A"))
     t.eq(u.toast, None, "no \"No channels yet\"")
     t.keys("VM")
-    u = t.keys("MENU 0 2 3")
+    u = t.keys("OK 0 2 3")
     zones = [r for r in u.rows if r.get("kind") == "zone"]
     t.eq([r["name"] for r in zones], ["No zone"], "one row: the implicit zone")
     t.check(int(zones[0]["value"]) > 0, "every channel in it", zones[0])
     t.eq(u["preview"]["args"][0], "NO ZONE", "its preview")
     while not (u.sel and u.sel.get("kind") == "zone"):
         u = t.keys("DOWN")
-    u = t.keys("MENU")
+    u = t.keys("OK")
     t.eq(u.id, "Home", "OK on it: home")
     t.check(re.search(r"\bch \d+", t.slot("A")), "the slot on its first channel", t.slot("A"))
     t.eq((u.toast or {}).get("body"), "No zone", "the toast names it")

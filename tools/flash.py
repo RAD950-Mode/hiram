@@ -9,11 +9,12 @@
     python3 tools/flash.py auto target/ferrite-tx.ffw ...                     # PORT: auto, or a radio's name
     python3 tools/flash.py PORT stock.BTF --backup flash.bin                  # back to stock, marker put back
     python3 tools/flash.py PORT ferrite-0.9.ffw --backup flash.bin           # an update file (decision 335)
+    python3 tools/flash.py PORT ferrite-0.9.ffw --backup flash.bin --language de   # with a language pack (UPD-35)
     python3 tools/flash.py PORT target/ferrite-tx.ffw --backup flash.bin --dev-unsigned   # a local build's
     python3 tools/flash.py PORT FILE.ffw --parts-only --part airlines.bin    # one part (the airline table: any build)
     python3 tools/flash.py PORT FILE.ffw --parts-only                         # only the SPI parts, radio running
 
-A `.ffw` (tools/ffw.py, UPD-20 - UPD-24) is checked whole before anything is written: the release key's signature
+A `.ffw` (tools/ffw.py, UPD-20 - UPD-24, UPD-32 - UPD-35; a combined file's RT-950 Pro entry) is checked whole before anything is written: the release key's signature
 (an unsigned file only with --dev-unsigned), every file's SHA-256, each SPI part's target (never calibration, the
 update area, the layout header or the migration mark, nor outside the layout 3 regions parts may use, whatever the
 manifest says). Then the MCU is flashed as below; once Ferrite is running, its SPI parts are written over the link's
@@ -280,6 +281,8 @@ def main():
                     help="with --parts-only: write only this part (e.g. airlines.bin; repeat for more). Any build's "
                          "radio takes the airline table; the other parts only a radio running the file's build")
     ap.add_argument("--pin", help="the radio's PIN, if it has a PIN lock (for writing the SPI parts)")
+    ap.add_argument("--language", metavar="CODE",
+                    help="a .ffw's language pack to write (UPD-35: choose one; English is built in)")
     a = ap.parse_args()
     if not a.dry_run:
         import ferrite_link
@@ -295,15 +298,19 @@ def main():
         import ffw
         try:
             m, entries, signed = ffw.check(open(a.file, "rb"), a.dev_unsigned)
-            parts = ffw.pick(ffw.spi_parts(m, entries), a.part)
+            # UPD-34: this radio's entries (a combined file carries others too); the chip's size from the backup
+            size = len(read_backup(a.backup)[0]) if a.backup and os.path.exists(a.backup) else None
+            p = ffw.plan(m, entries, "rt950", a.language, size)
+            parts = ffw.pick(p.parts, a.part)
         except ffw.Refused as e:
             sys.exit("refusing the update file:\n  " + "\n  ".join(e.problems))
-        print(ffw.describe(m, signed))
+        print(ffw.describe(m, signed, "rt950"))
+        a.layout = p.layout
         if a.parts_only:
             if not a.dry_run:
                 write_spi(a, parts)
             return
-        data, is_btf = entries["firmware.btf"], True
+        data, is_btf = p.mcu, True
     elif a.parts_only:
         sys.exit("--parts-only takes a .ffw")
     else:
@@ -419,7 +426,7 @@ def write_spi(a, parts):
                 sys.exit("no answer from Ferrite on the cable: once it runs, write the parts with --parts-only")
             time.sleep(2)
     try:
-        ffw.write_parts(lambda ty, p: r.link.ask(ty, p), r.hello, parts)
+        ffw.write_parts(lambda ty, p: r.link.ask(ty, p), r.hello, parts, layout=getattr(a, "layout", ffw.LAYOUT))
     except ffw.Refused as e:
         sys.exit("SPI parts not written:\n  " + "\n  ".join(e.problems) +
                  "\n(the firmware runs without them: short messages, no logo)")

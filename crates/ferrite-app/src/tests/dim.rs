@@ -27,7 +27,7 @@ fn disp_15_8_dims_and_wakes() {
     t.app.set.dim = true;
     t.app.set.keypad_light = 1; // with the screen
     let full = t.app.backlight_duty();
-    assert_eq!(full, BRIGHTNESS[6], "level 7");
+    assert_eq!(full, BRIGHTNESS[t.app.set.brightness() as usize - 1], "the default level (7; the RM-08's 10)");
     t.wait(16_000);
     assert!(t.app.dimmed() && !t.app.dark());
     assert_eq!(t.app.backlight_duty(), DIM_DUTY);
@@ -62,7 +62,7 @@ fn disp_15_9_dark_after() {
     assert_eq!(t.app.backlight_duty(), 0);
     t.wake();
     assert!(!t.app.dimmed());
-    assert_eq!(t.app.backlight_duty(), BRIGHTNESS[6]);
+    assert_eq!(t.app.backlight_duty(), BRIGHTNESS[t.app.set.brightness() as usize - 1]);
 }
 
 /// DISP-15.8: a dimmed screen doesn't hold the core's speed: the input reason ends as it does when dark (PWR-26.1).

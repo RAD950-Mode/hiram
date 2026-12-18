@@ -80,7 +80,8 @@ impl Default for Win {
 
 impl Win {
     pub const SLOTS: usize = 16;
-    pub const BYTES: usize = 64;
+    /// (half on a small-stack radio, the RM-08: its bands are half as tall, so a band reads half a glyph)
+    pub const BYTES: usize = if ferrite_core::model::SMALL_STACK { 32 } else { 64 };
     /// The most bytes one glyph row takes in a font on the part (a test checks it): a window this long always
     /// holds a whole row.
     pub const ROW_MAX: usize = 16;

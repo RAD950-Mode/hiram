@@ -177,7 +177,13 @@ impl App {
         // The heartbeat: one flash in the battery's colour every 5 s, or, while something is unread (DISP-21.1), red,
         // green, red one after another every 2 s (never both at once: they don't blend into a clear yellow).
         // SBAR-9.1's levels: green, yellow (both), red.
-        let (red, green) = match ferrite_core::battery::tier(dev.battery_pct, dev.battery_low || dev.battery_cutoff) {
+        // A fixed supply (the RM-08): its volts' colour, green normal.
+        let tier = if const { ferrite_core::model::FIXED_SUPPLY } {
+            ferrite_core::model::MODEL.supply.tier(dev.battery_mv)
+        } else {
+            ferrite_core::battery::tier(dev.battery_pct, dev.battery_low || dev.battery_cutoff)
+        };
+        let (red, green) = match tier {
             0 => (false, true),
             1 => (true, true),
             _ => (true, false),

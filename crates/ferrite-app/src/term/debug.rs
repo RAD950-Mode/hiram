@@ -63,6 +63,9 @@ pub enum Kind {
     Crash(bool),
     /// `gps`: the GPS module's last GGA sentence and its two heights (TERM-30).
     Gga,
+    #[cfg(all(feature = "line-cmds", feature = "bt-audio"))]
+    /// The RM-08's `bt`: the module's state, the devices found, or a request.
+    Bt08(ferrite_core::msg::Bt08Ask),
     #[cfg(feature = "bench")]
     /// `gps query N`, `gps nmea off|on`, `gps standby N [quiet]`: a CASIC sentence to the module and its TXT
     /// answer (TERM-36).
@@ -196,6 +199,8 @@ impl Job {
             #[cfg(feature = "bench")]
             Kind::Crash(f) => DebugReq::Crash(f),
             Kind::Gga => DebugReq::Gga,
+            #[cfg(all(feature = "line-cmds", feature = "bt-audio"))]
+            Kind::Bt08(ask) => DebugReq::Bt08 { ask, i: self.done as u8 },
             #[cfg(feature = "bench")]
             Kind::Gps { id, arg, quiet } => DebugReq::Gps { id, arg, quiet },
             #[cfg(feature = "bench")]
@@ -267,6 +272,16 @@ impl Job {
         }
         let Some(a) = self.ans else { return Step::Over };
         match (self.kind, a) {
+            #[cfg(all(feature = "line-cmds", feature = "bt-audio"))]
+            (Kind::Bt08(_), DebugAns::Bt08 { text, n, more }) => {
+                self.done += 1;
+                self.st = if more { St::Ask } else { St::Over };
+                if n == 0 {
+                    return if more { Step::Wait } else { Step::Over };
+                }
+                out.push(&text[..n as usize]);
+                Step::Line
+            }
             (_, DebugAns::Refused(why)) => {
                 out.push(b"  refused: ");
                 out.push(why.as_bytes());

@@ -11,7 +11,13 @@ impl Screen {
     /// The panel's start-up (about 400 ms), cleared, on; the screen light full, the keypad light off.
     pub fn new() -> Self {
         let mut p = St7789::new(Lcd::new(), W as u16, H as u16);
-        p.init(&mut BusyDelay, BG);
+        // the radio's orientation (ferrite_core::model); the RT-950 Pro's is the driver's own
+        const MADCTL: [u8; 1] = [ferrite_core::model::MODEL.madctl];
+        if MADCTL[0] == st7789::MADCTL_RT950 {
+            p.init(&mut BusyDelay, BG);
+        } else {
+            p.init_with(&st7789::startup(&MADCTL), &mut BusyDelay, BG);
+        }
         backlight::init();
         backlight::set(1000);
         backlight::keypad(0);

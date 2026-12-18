@@ -29,12 +29,15 @@ TEXT = ASCII + "\u00b7\u00b0\u00b1"  # the middle dot separates values ("VFO · 
 NAME = "".join(sorted(set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 -./_#+&()'!")))
 NAME_GPS = NAME + '"\u00b0'
 DIG = " -.0123456789"  # frequencies
+# The RM-08's 58 px home digits: only a frequency's MHz to the kHz (and its 100 Hz digit) or a broadcast's MHz, so
+# digits and the point (ferrite-app's home_land tests check both texts' characters)
+DIG_HOME = ".0123456789"
 WORDMARK = " EFIRT"
 
 # Characters the font files lack, drawn from tools/art.py at the font's cap height, centred in its advance; only
 # in the fonts named (they cost flash in every font they are in). ★ marks a zone's priority channel (decision 157).
 DRAWN = {"\u2605": art.star}
-DRAWN_IN = ("ui_12", "ui_12b", "ui_14")
+DRAWN_IN = ("ui_12", "ui_12b", "ui_14", "ui_16", "ui_16b", "ui_18b")
 
 
 def add_drawn(f):
@@ -61,10 +64,19 @@ FONT_LIST = [  # name, file, px, chars, tabular, use
     ("dig_26", NUM, 26, DIG, True, "watched slot frequency"),
     ("dig_17", NUM, 17, DIG, True, "watched slot last digits"),
     ("word_40", WORD, 40, WORDMARK, False, "FERRITE wordmark, boot screen"),
+    # The RM-08's (a mobile, read at arm's length): only its landscape drawing uses them, so they are not in the
+    # RT-950 Pro's image (the linker drops what nothing uses).
+    ("dig_58", NUM, 58, DIG_HOME, True, "RM-08: both VFOs' frequencies on home (dig_46 where 58 px doesn't fit: 1296.125)"),
+    ("ui_18b", BOLD, 18, TEXT, False, "RM-08: mode and power on home; the menus' rows"),
+    ("ui_16", REG, 16, TEXT, False, "RM-08: the menus' values and help"),
+    ("ui_16b", BOLD, 16, TEXT, False, "RM-08: home's status bar, the VFO's second line, the C strip"),
+    # The RM-08's text roles (ferrite-ui fonts.rs): BODY ui_16, BODY_B ui_16b, MENU ui_18b, TITLE ui_20b. Its text is
+    # never under 16 px, so the RT-950's 12, 14 and 15 px role fonts are not in its image.
+    ("ui_20b", BOLD, 20, TEXT, False, "RM-08: TITLE, headings (setup pages, alerts, popups), the drive view's lines"),
 ]
 # The big fonts, run-length encoded (as the logo; font4.rs decodes a glyph's rows in turn): 6.2 KB smaller. The 12
 # and 15 px fonts stay plain: their glyphs are mostly literal pixels and would grow (size review, Oct 20, 2026).
-RLE_FONTS = ("name_26", "name_22", "dig_46", "dig_28", "word_40")
+RLE_FONTS = ("name_26", "name_22", "dig_46", "dig_28", "word_40", "dig_58")
 # The channel-name fonts' pixels are an SPI part on the radio (ferrite#463, ferrite-ui names.rs), in this order.
 SPI_FONTS = ("name_26", "name_22")
 MASK_LIST = [  # name, size, shape, run-length encoded

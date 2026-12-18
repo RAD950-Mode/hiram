@@ -582,7 +582,7 @@ impl App {
         // the old path, so say why it is silent; the user retunes in a moment (nothing retries on its own)
         if live.relay_held != self.radio.relay_held {
             self.radio.relay_held = live.relay_held;
-            self.show_toast(b"Relay", b"wait a moment, then retune", false);
+            self.show_toast(b"Relay", by_radio!(b"wait a moment, then retune", rm08 = b"wait, then retune"), false);
         }
         if self.radio.keyed.is_none() {
             self.radio.dtmf_seen = live.tx.dtmf_sent;

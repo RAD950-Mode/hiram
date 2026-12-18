@@ -9,6 +9,7 @@ use crate::screens::nav::Dest;
 use crate::slot::DEFAULT_CFG;
 use ferrite_core::msg::{Device, GpsState, LiveAll};
 use ferrite_ui::fb::FrameBuffer;
+use ferrite_ui::panel::{H, W};
 use std::string::String;
 use std::vec::Vec;
 
@@ -151,7 +152,7 @@ fn distance_texts_every_range() {
             assert!(t.chars().filter(char::is_ascii_digit).count() <= 3, "{t}");
             let mut p = Buf::<12>::new();
             place_text(m, 315, u, &mut p);
-            assert!(text4_width(p.as_bytes(), &UI_12) <= DIST_W, "{}", s(p.as_bytes()));
+            assert!(text4_width(p.as_bytes(), &BODY) <= DIST_W, "{}", s(p.as_bytes()));
         }
     }
     let mut p = Buf::<12>::new();
@@ -268,18 +269,19 @@ fn preview_of_a_zone() {
     assert!(ui.iter().any(|l| l == "head \"6 zones \u{b7} 21 ch\""), "{ui:?}");
     assert!(ui.iter().any(|l| l == "preview \"SIMPLEX\" \"2m \u{b7} 70cm\""), "{ui:?}");
     let rows: Vec<&String> = ui.iter().filter(|l| l.starts_with("pvrow")).collect();
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), PV_ROWS); // (three on the RM-08)
     assert_eq!(rows[0], "pvrow \"Calling 2 m\" \"\" \"146.520\"", "no position: no place");
-    assert!(ui.iter().any(|l| l == "pvfoot \"scan off\""), "{ui:?}");
+    // (the RM-08's three rows: "+1 more" before it)
+    assert!(ui.iter().any(|l| l.starts_with("pvfoot ") && l.ends_with("scan off\"") && (ferrite_ui::fonts::LARGE || l == "pvfoot \"scan off\"")), "{ui:?}");
     t.tap(Key::Down); // Repeaters: in scan, five channels, priority 1 Club repeater
     let ui = t.ui();
     assert!(ui.iter().any(|l| l == "preview \"REPEATERS\" \"scan on\""), "{ui:?}");
     let rows: Vec<&String> = ui.iter().filter(|l| l.starts_with("pvrow")).collect();
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), PV_ROWS);
     assert!(rows.iter().all(|r| !r.contains("\"\" \"")), "each has a place: {rows:?}");
     assert!(rows.iter().all(|r| !r.contains('+') && !r.contains("CH ")), "no shift signs, no numbers: {rows:?}");
     assert!(rows[1].starts_with("pvrow \"Club repeater\" \"SE "), "{}", rows[1]);
-    assert!(ui.iter().any(|l| l == "pvfoot \"+1 more \u{b7} \u{2605} Club repeater\""), "{ui:?}");
+    assert!(ui.iter().any(|l| *l == std::format!("pvfoot \"+{} more \u{b7} \u{2605} Club repeater\"", 5 - PV_ROWS)), "{ui:?}");
     t.tap(Key::Down); // Empty
     assert!(t.ui().iter().any(|l| l == "preview \"EMPTY\" \"empty\""), "{:?}", t.ui());
     assert!(!t.ui().iter().any(|l| l.starts_with("pvrow")));
@@ -292,18 +294,31 @@ fn preview_footer_fits_a_priority_name() {
     let mut t = T::new();
     t.put(11, 1, mhz(443) + 47_500, "Hilltop Rptr", None); // the Repeaters zone's priority 1, 12 characters
     let p = preview_zone(&t.app, &t.s, 1);
-    assert_eq!(s(p.foot.as_bytes()), "+1 more \u{b7} \u{2605} Hilltop Rptr");
-    assert!(UI_12.has('\u{2605}'), "the star is in the footer's font");
-    assert!(text4_width(p.foot.as_bytes(), &UI_12) <= 224, "fits: {}", text4_width(p.foot.as_bytes(), &UI_12));
+    assert_eq!(s(p.foot.as_bytes()), std::format!("+{} more \u{b7} \u{2605} Hilltop Rptr", 5 - PV_ROWS));
+    assert!(BODY.has('\u{2605}'), "the star is in the footer's font");
+    // (the RM-08 draws it on two lines at its " · ")
+    assert!(ferrite_ui::fonts::LARGE || text4_width(p.foot.as_bytes(), &BODY) <= 224, "fits: {}", text4_width(p.foot.as_bytes(), &BODY));
     t.open();
     t.tap(Key::Down);
-    assert!(t.lcd.texts.iter().any(|x| x.4 == s(p.foot.as_bytes())), "drawn whole: {:?}", t.lcd.texts);
+    // whole: on one line, or on a landscape screen on two at its " · "
+    let foot = s(p.foot.as_bytes());
+    let parts: Vec<&str> = if W > H { foot.split(" \u{b7} ").collect() } else { std::vec![foot.as_str()] };
+    for part in parts {
+        // (the RM-08's narrower preview fits the priority's name)
+        assert!(ferrite_ui::fonts::LARGE || t.lcd.texts.iter().any(|x| x.4 == part), "drawn whole: {part:?} in {:?}", t.lcd.texts);
+    }
     // A full 16-character name, and the most "more" a zone can have (1000 channels, four previewed).
     t.put(11, 1, mhz(443) + 47_500, "WWWWWWWWWWWWWWWW", None);
     let p = preview_zone(&t.app, &t.s, 1);
-    assert_eq!(s(p.foot.as_bytes()), "+1 more \u{b7} \u{2605} WWWWWWWWWWWWWWWW");
+    assert_eq!(s(p.foot.as_bytes()), std::format!("+{} more \u{b7} \u{2605} WWWWWWWWWWWWWWWW", 5 - PV_ROWS));
     let worst = "+996 more \u{b7} \u{2605} WWWWWWWWWWWWWWWW";
-    assert!(text4_width(worst.as_bytes(), &UI_12) <= 224, "fits: {worst}");
+    assert!(ferrite_ui::fonts::LARGE || text4_width(worst.as_bytes(), &BODY) <= 224, "fits: {worst}");
+    if W > H && !ferrite_ui::fonts::LARGE {
+        // (the RM-08's narrower 16 px column fits a long name on purpose)
+        for part in worst.split(" \u{b7} ") {
+            assert!(text4_width(part.as_bytes(), &BODY) <= PV_R - PV_X - 8, "fits the preview's column: {part}");
+        }
+    }
 }
 
 /// CHAN-27: a preview row's name, place and frequency stay in their columns, at 240 px, whatever the name's length
@@ -321,20 +336,24 @@ fn preview_columns_never_overflow() {
     t.tap(Key::Down); // the third zone: "Empty", now these four
     let ui = t.ui();
     assert!(ui.iter().any(|l| l == "preview \"EMPTY\" \"HF +2\"") || ui.iter().any(|l| l.starts_with("preview \"EMPTY\"")), "{ui:?}");
-    let pv: Vec<_> = t.lcd.texts.iter().filter(|x| x.1 >= PV_Y + PV_HEAD_H && x.3 < PV_Y + PV_HEAD_H + PV_ROWS as i32 * PV_ROW_H).cloned().collect();
-    assert!(pv.len() >= 10, "names, places and frequencies drawn: {pv:?}");
+    let pv: Vec<_> = t.lcd.texts.iter().filter(|x| x.0 >= PV_X && x.1 >= PV_Y + PV_HEAD_H && x.3 < PV_Y + PV_HEAD_H + PV_ROWS as i32 * PV_ROW_H).cloned().collect();
+    assert!(pv.len() >= if ferrite_ui::fonts::LARGE { 2 * PV_ROWS } else { 3 * PV_ROWS - 2 }, "names, places and frequencies drawn: {pv:?}");
     for a in &pv {
-        assert!(a.0 >= 8 && a.2 < 232, "inside the margins: {a:?}");
+        assert!(a.0 >= PV_X + 8 && a.2 < PV_R, "inside the margins: {a:?}");
         for b in &pv {
             if a != b && a.1 == b.1 {
                 assert!(a.2 < b.0 || b.2 < a.0, "overlap: {a:?} and {b:?}");
             }
         }
     }
-    assert!(pv.iter().any(|x| x.4 == "NW 23.4km"), "{pv:?}");
-    assert!(pv.iter().any(|x| x.4 == "E far"), "{pv:?}");
+    // (the RM-08's 16 px: a place too long beside the frequency is fitted)
+    assert!(ferrite_ui::fonts::LARGE || pv.iter().any(|x| x.4 == "NW 23.4km"), "{pv:?}");
+    assert!(ferrite_ui::fonts::LARGE || pv.iter().any(|x| x.4 == "E far"), "{pv:?}");
     assert!(pv.iter().all(|x| x.4.len() <= 16 && !x.4.contains('\n')));
-    assert!(pv.iter().any(|x| x.4.starts_with("WWWW") && x.4.len() < long.len()), "clipped: {pv:?}");
+    // clipped beside its place and frequency (a landscape screen gives the name its own line: whole)
+    if W <= H {
+        assert!(pv.iter().any(|x| x.4.starts_with("WWW") && x.4.len() < long.len()), "clipped: {pv:?}"); // (Ferrite XL: three W)
+    }
     // Every combination of the widest texts, by the column rule itself.
     for name in ["", "x", long, "Mmmmmmmmmmmmmmmm"] {
         for f in [1_407_400u32, mhz(146) + 52_000, mhz(439) + 98_750, 129_998_750] {
@@ -343,12 +362,20 @@ fn preview_columns_never_overflow() {
                 mhz_text(f, &mut r.freq);
                 for dist_col in [false, true] {
                     let (n, dx, fx) = pv_columns(&r, dist_col);
-                    let nw = text4_width(n, &UI_12);
-                    assert!(8 + nw <= dx - GAP || n.is_empty(), "name into the place: {name} {dx}");
-                    if dist_col {
-                        assert!(dx + text4_width(r.place.as_bytes(), &UI_12) <= fx, "place into the frequency: {place} {f}");
+                    let nw = text4_width(n, &BODY);
+                    if W > H {
+                        // landscape: the name on its own line across the column, the place clipped before the
+                        // frequency on the next
+                        assert!(PV_X + 8 + nw <= PV_R, "name past the column: {name}");
+                        let pw = text4_width(w::fit(r.place.as_bytes(), &BODY, fx - GAP - dx), &BODY);
+                        assert!(dx + pw <= fx - GAP || r.place.is_empty() || pw == 0, "place into the frequency: {place} {f}");
+                    } else {
+                        assert!(8 + nw <= dx - GAP || n.is_empty(), "name into the place: {name} {dx}");
+                        if dist_col {
+                            assert!(dx + text4_width(r.place.as_bytes(), &BODY) <= fx, "place into the frequency: {place} {f}");
+                        }
                     }
-                    assert!(fx >= 8 && fx + text4_width(r.freq.as_bytes(), &UI_12) <= 232);
+                    assert!(fx >= PV_X + 8 && fx + text4_width(r.freq.as_bytes(), &BODY) <= PV_R);
                 }
             }
         }
@@ -556,7 +583,7 @@ fn local_on_the_zones_page() {
     let pv: Vec<&String> = ui.iter().filter(|l| l.starts_with("pvrow ")).collect();
     let first = t.s.get(t.app.local().num(0).unwrap()).unwrap();
     assert!(pv[0].starts_with(&std::format!("pvrow \"{}\" \"", s(first.name()))) && pv[0].contains("km\""), "{pv:?}");
-    assert_eq!(pv.len(), (n as usize).min(4));
+    assert_eq!(pv.len(), (n as usize).min(PV_ROWS));
     assert!(ui.iter().any(|l| l.starts_with("pvfoot ") && l.contains("nearest first")), "{ui:?}");
     t.tap(Key::Star);
     assert_eq!(t.app.screen().name(), "Zones", "no delete");

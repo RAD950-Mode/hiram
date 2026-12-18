@@ -156,6 +156,14 @@ pub fn at_start(cause: u32) -> bool {
     n < MAX_IN_A_ROW || pc == 0
 }
 
+/// The RM-08's restart by hand from a fault's stop (`board::rm08`'s `stop`): the count back to 0, the fault's
+/// address kept, so the start the knob makes reports it (SAFE-8.2) as a restart after a fault would.
+#[allow(dead_code)] // the RT-950's stop ends in a power cut
+pub fn by_hand() {
+    let pc = read().map_or(0, |(pc, _)| pc);
+    write(pc, 0);
+}
+
 /// A minute of running: the count back to 0.
 pub fn settled() {
     write(0, 0);

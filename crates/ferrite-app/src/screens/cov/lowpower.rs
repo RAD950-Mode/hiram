@@ -20,11 +20,14 @@ fn lpm() -> T {
 /// at the bottom; redrawn with nothing changed, it draws nothing new.
 #[test]
 fn quiet_home() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode
+    }
     let mut t = lpm();
     assert!(t.px(0, 26, LP_AMBER) > 2000, "the top band");
-    assert!(t.px(294, 320, LP_AMBER) > 2000, "the bottom band");
+    assert!(t.px(ferrite_ui::panel::H - 26, ferrite_ui::panel::H, LP_AMBER) > 2000, "the bottom band");
     t.shows("LOW POWER");
-    t.shows("80%");
+    t.shows(if ferrite_core::model::FIXED_SUPPLY { "13.8 V" } else { "80%" }); // the RM-08: the supply's volts
     t.shows("146.520");
     let frames = t.app.frames;
     t.draw();
@@ -34,6 +37,9 @@ fn quiet_home() {
 /// PWR-24.7: receiving shows RX and the S-meter's text with the blocks lit; transmitting, TX and the time keyed.
 #[test]
 fn rx_and_tx() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode
+    }
     let mut t = lpm();
     let a = t.app.active as usize;
     let f = t.app.slot(a as u8).freq();
@@ -41,7 +47,7 @@ fn rx_and_tx() {
     t.wait(200);
     t.shows("RX");
     t.shows("S9");
-    assert!(t.px(228, 260, ferrite_ui::gfx::rgb565(0x4C, 0xFF, 0x8F)) > 100, "the blocks lit green");
+    assert!(t.px(crate::screens::lowpower::METER_Y, crate::screens::lowpower::METER_Y + 32, ferrite_ui::gfx::rgb565(0x4C, 0xFF, 0x8F)) > 100, "the blocks lit green");
     t.live.slots[a].squelch_open = false;
     t.wait(200);
     t.ptt(true);
@@ -56,6 +62,9 @@ fn rx_and_tx() {
 /// PWR-24.8: once the signal goes, the last heard: how long ago and how strong.
 #[test]
 fn last_heard_line() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode
+    }
     let mut t = lpm();
     let a = t.app.active as usize;
     let f = t.app.slot(a as u8).freq();
@@ -75,6 +84,9 @@ fn last_heard_line() {
 /// PWR-24.6: holding SIDE1 + SIDE2 shows the leaving box filling; let go early, home comes back whole.
 #[test]
 fn leaving_box() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode
+    }
     let mut t = lpm();
     t.app.key_down(Key::Side(1), t.t, &t.s);
     t.t += 50;

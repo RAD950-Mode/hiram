@@ -38,6 +38,7 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         link::voice_tx_test_reset();
+        crate::link::radio::as_rt950(); // the write and audio paths, on every radio's tests
         let mut app = App::new(crate::tests::set(), crate::tests::alert());
         while app.pop_cmd().is_some() {}
         app.set.bt = true;
@@ -456,9 +457,9 @@ fn compression_first_come_first_served() {
     hello.extend_from_slice(b"test");
     let (s, a) = r.ask_full(Port::Cable, msg::HELLO, &hello);
     assert_eq!(s, 0);
-    assert!(a.iter().rev().nth(6).is_some_and(|c| c & caps::LZ != 0), "granted: {a:?}");
+    assert!(a.iter().rev().nth(6 + crate::link::radio::TAIL).is_some_and(|c| c & caps::LZ != 0), "granted: {a:?}");
     let (_, b) = r.ask_full(Port::Bt, msg::HELLO, &hello);
-    assert!(b.iter().rev().nth(6).is_some_and(|c| c & caps::LZ == 0), "taken: Bluetooth runs plain");
+    assert!(b.iter().rev().nth(6 + crate::link::radio::TAIL).is_some_and(|c| c & caps::LZ == 0), "taken: Bluetooth runs plain");
     // the cable's session, compressed
     let mut pc = Pc::new();
     let mut got = Vec::new();
@@ -506,7 +507,7 @@ fn compression_first_come_first_served() {
     assert!(r.cable.0.is_empty(), "dropped");
     // a new HELLO starts both over
     let (s, a) = r.ask_full(Port::Cable, msg::HELLO, &hello);
-    assert!(s == 0 && a.iter().rev().nth(6).is_some_and(|c| c & caps::LZ != 0));
+    assert!(s == 0 && a.iter().rev().nth(6 + crate::link::radio::TAIL).is_some_and(|c| c & caps::LZ != 0));
     let mut pc = Pc::new();
     r.send(Port::Cable, &pc.request(msg::INFO, 23, &[]));
     let mut out = core::mem::take(&mut r.cable.0);
@@ -514,11 +515,11 @@ fn compression_first_come_first_served() {
     // the cable's session ends (a HELLO not asking): Bluetooth may have it now
     hello[1] = 0;
     let (_, a) = r.ask_full(Port::Cable, msg::HELLO, &hello);
-    assert!(a.iter().rev().nth(6).is_some_and(|c| c & caps::LZ == 0));
+    assert!(a.iter().rev().nth(6 + crate::link::radio::TAIL).is_some_and(|c| c & caps::LZ == 0));
     r.poll();
     hello[1] = 1;
     let (_, b) = r.ask_full(Port::Bt, msg::HELLO, &hello);
-    assert!(b.iter().rev().nth(6).is_some_and(|c| c & caps::LZ != 0), "Bluetooth gets it now");
+    assert!(b.iter().rev().nth(6 + crate::link::radio::TAIL).is_some_and(|c| c & caps::LZ != 0), "Bluetooth gets it now");
 }
 
 /// LINK-13.4, LINK-13.5: receive audio to the PC: the cable only, never on by itself; while the cable's session

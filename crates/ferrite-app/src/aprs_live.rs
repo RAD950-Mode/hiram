@@ -1647,7 +1647,8 @@ fn comment_values(r: Readings, power: u8) -> (Buf<24>, [usize; 3], usize) {
         ends[k] = v.len();
         k += 1;
     };
-    if mv > 0 {
+    if mv > 0 && !ferrite_core::model::supply_above(mv) {
+        // (the RM-08's supply above its sense's range has no number to send)
         let d = (mv as u32 + 50) / 100;
         let _ = uwrite!(v, "{}.{}V", d / 10, d % 10);
         next(&mut v);

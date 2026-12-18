@@ -5,6 +5,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish.workspace = true
+# build.rs tells ferrite-app which UI this is (DEP_FERRITE_UI_UI)
+links = "ferrite_ui"
 description = "Ferrite's screens and drawing layer: 4-bit anti-aliased text and masks straight to any Panel (the ST7789, or a frame buffer on the PC)"
 
 [features]
@@ -14,6 +16,16 @@ std = []
 prof = []
 # Host tests: text the drawing cut off without being asked to ([`clipcheck`]); never in the radio's image.
 clipcheck = ["std"]
+# The radio this build is for (ferrite_core::model). Without it: the RT-950 Pro. Only the top-level binaries turn
+# it on (firmware, reader, restorer, sim, sim-web); a library never does, so a build is for one radio throughout.
+# It also picks the text roles' sizes (`fonts`): the RM-08's text is never under 16 px.
+radio-rm08 = ["ferrite-core/radio-rm08", "ui-rm08"]
+# The UI an image is built with (`fonts`, and each screen's `layout` file): at most one. None is `ui-rt950`, the
+# RT-950 Pro's own; `ui-rm08` the RM-08's landscape screens in 16 px text (radio-rm08 turns it on); `ui-rt950xl`
+# Ferrite XL, the RT-950 Pro's portrait screens in 16 px text, for old eyes.
+ui-rt950 = []
+ui-rm08 = []
+ui-rt950xl = []
 # The channel-name fonts' pixels built in on the radio (ferrite#463): the reader and restorer images, which run
 # without Ferrite's SPI parts. The firmware reads them from the SPI flash (`names`).
 name-fonts = []

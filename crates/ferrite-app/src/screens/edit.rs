@@ -12,8 +12,9 @@ use crate::slot::GRID;
 use crate::{App, Screen, EDIT_IDLE_MS};
 use ferrite_core::keys::Key;
 use ferrite_ui::assets::*;
+use ferrite_ui::fonts::*;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
@@ -23,6 +24,10 @@ pub struct Edit {
     /// The focused cell, 0-8, row by row.
     pub cell: u8,
 }
+
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `list_key` and `hints_override` (the RM-08's grid
+// is a list: its own arrows and hints), `render`.
+super::layout!("edit");
 
 impl View for Edit {
     /// KEY-19: ◀▶ move across the edit grid; the knob changes the cell.
@@ -51,6 +56,9 @@ impl View for Edit {
         let cell = self.cell;
         let (r, c) = (cell / 3, cell % 3);
         let mv = |r: u8, c: u8| Screen::Edit(Edit { cell: r * 3 + c });
+        if layout::list_key(app, cell, e) {
+            return; // the layout's own keys (the RM-08's list)
+        }
         match (e.key, e.press) {
             // EDIT-3: arrows pick, the knob changes.
             (Key::Up, Short | Repeat) => app.screen = mv(r.saturating_sub(1), c),
@@ -71,54 +79,13 @@ impl View for Edit {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let (live, cell) = (cx.live, self.cell);
-        let a = app.active;
-        let mut head = Buf::<32>::new();
-        app.head_text(a, live, cx.store, &mut head);
-        if app.dirty(R_TOP, Mix::new().h(&a).h(&head).get()) {
-            w::badge(lcd, 7, 26, a, true, BG);
-            w::field(lcd, 21, 6, 25, 42, 38, b"", const { &w::st(&UI_12, SUB, BG, Align::Left) });
-            w::field(lcd, 27, 160, 25, 42, 38, w::fit(head.as_bytes(), &UI_12, 160), const { &w::st(&UI_12, SUB, BG, Align::Left) }); // HOME-4.3
-            w::tag(lcd, 232, 25, b"EDIT", BLUE, BG); // EDIT-1
-        }
-        let f = app.label(a, app.shown_freq(a, live)); // VFO-18.2: the 8.33 kHz channel name
-        // R_FREQ is grid cell 6's region (R_ROW + 6): the frequency uses R_SUB.
-        if app.dirty(R_SUB, Mix::new().h(&f).get()) {
-            w::freq(lcd, 7, 232, 76, f, &DIG_46, &DIG_28, TEXT, SUB, BG);
-        }
-        let cfg = *app.slots[a as usize].cfg();
-        for (i, item) in GRID.into_iter().enumerate() {
-            let mut v = Buf::<16>::new();
-            item.text(&cfg, false, &mut v);
-            if item == crate::slot::Item::Offset && cfg.split {
-                // "TX 145.920" is 70 px in the 62 px cell: "Split" here; hold 7 shows its TX (VFO-26.6)
-                v.set(b"Split");
-            }
-            let focused = i as u8 == cell;
-            let grey = app.greyed(item).is_some();
-            let (x, y) = (7 + (i as i32 % 3) * 77, 85 + (i as i32 / 3) * 36);
-            app.grid_cell(lcd, i, x, y, 72, 31, item.label().as_bytes(), v.as_bytes(), focused, grey);
-        }
-        // The note under the grid: why the focused setting is greyed (EDIT-7), or what hold 9 does.
-        let why = app.greyed(GRID[cell as usize]);
-        let vfo = !app.slots[a as usize].on_channel();
-        if app.dirty(R_NOTE, Mix::new().h(&why).h(&vfo).get()) {
-            match why {
-                Some(t) => {
-                    let mut b = Buf::<40>::new();
-                    b.push(GRID[cell as usize].label().as_bytes());
-                    b.push(b": ");
-                    b.push(t.as_bytes());
-                    w::field(lcd, 7, 226, 190, 207, 202, b.as_bytes(), const { &w::st(&UI_12, AMBER, BG, Align::Left) });
-                }
-                None if vfo => w::key_line(lcd, 7, 233, 202, "Hold 9", "save as a channel", BG),
-                None => w::key_line(lcd, 7, 233, 202, "Hold 0", "jumps to the home channel", BG),
-            }
-        }
-        other_slots(app, lcd, live);
+        layout::render(self, app, lcd, cx);
     }
 
     fn hints(self, app: &App) -> Hints {
+        if let Some(h) = layout::hints_override(app) {
+            return h;
+        }
         // Four pairs don't fit at 12 px where the mock-ups' smaller text has them; the knob always stays named
         // (MENU-16) and "* Undo" takes a place while it is offered (EDIT-4, MENU-22).
         if app.undo.is_some() {
@@ -130,6 +97,7 @@ impl View for Edit {
 }
 
 /// The other two slots under an editor, one line each (HomeEdit, HomeEditCh).
+#[allow(dead_code)] // (Ferrite XL's editors draw their own, `screens::xl`)
 pub(crate) fn other_slots(app: &mut App, lcd: &mut impl Panel, live: &ferrite_core::msg::LiveAll) {
     let a = app.active;
     // The other two slots, one line each.
@@ -155,9 +123,9 @@ pub(crate) fn other_slots(app: &mut App, lcd: &mut impl Panel, live: &ferrite_co
             // DISP-31: never into the hint bar's line (y 300): the second line's box reached it, and each scan hit
             // erased it
             let y1 = (y + 16).min(w::HINT_Y);
-            w::field(lcd, 21, 4, y - 1, y1, y + 11, b"", const { &w::st(&UI_12, SUB, BG, Align::Left) });
+            w::field(lcd, 21, 4, y - 1, y1, y + 11, b"", const { &w::st(&BODY, SUB, BG, Align::Left) });
             // a long channel name with its state ("443.475 · Club repeater · paused", 224 px) is cut on purpose, with "…"
-            w::field(lcd, 25, 211, y - 1, y1, y + 11, w::fit(t.as_bytes(), &UI_12, 211), const { &w::st(&UI_12, SUB, BG, Align::Left) });
+            w::field(lcd, 25, W - 29, y - 1, y1, y + 11, w::fit(t.as_bytes(), &BODY, W - 29), const { &w::st(&BODY, SUB, BG, Align::Left) });
         }
     }
 }

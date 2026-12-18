@@ -29,7 +29,9 @@ fn star_mutes_the_active_slot() {
     t.tap(Key::Star);
     assert_eq!(mutes(&mut t), [0b011], "B muted too");
     t.tap(Key::Slot);
-    t.tap(Key::Slot);
+    if !crate::C_DATA_ONLY {
+        t.tap(Key::Slot); // (the RM-08: A/B toggles A and B)
+    }
     t.tap(Key::Star);
     assert_eq!(mutes(&mut t), [0b010], "A off (no longer muted), B still muted");
     assert_eq!(t.app.state(0, &t.live).0, "Off");

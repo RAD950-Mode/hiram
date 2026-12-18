@@ -25,8 +25,9 @@ fn healthy_radio() {
     let mut t = T::ready();
     healthy(&mut t);
     let s = page(&mut t, Page::About);
-    assert!(s.contains("AT32F403A"), "{s}");
-    assert!(s.contains("8 MB \u{b7} EF4017"), "{s}");
+    // (the RM-08's About: five rows above the licence, the parts' rows left out: the Self-test page has them)
+    assert!(ferrite_ui::fonts::LARGE || s.contains("AT32F403A"), "{s}");
+    assert!(ferrite_ui::fonts::LARGE || s.contains("8 MB \u{b7} EF4017"), "{s}");
     assert!(s.contains("Ready"), "{s}");
     let s = page(&mut t, Page::System);
     assert!(s.contains("31 \u{b0}C"), "{s}");
@@ -52,7 +53,7 @@ fn locks() {
     assert!(page(&mut t, Page::About).contains("Battery too low"));
     t.dev.selftest.mcu_ok = false;
     let s = page(&mut t, Page::About);
-    assert!(s.contains("Unknown 70030242"), "{s}");
+    assert!(ferrite_ui::fonts::LARGE || s.contains("Unknown 70030242"), "{s}");
     t.dev.selftest.cal = CalState::CrcMismatch;
     assert!(page(&mut t, Page::Calibration).contains("Changed"));
 }
@@ -85,6 +86,9 @@ fn ptt_from_info() {
 /// it didn't answer.
 #[test]
 fn si4732_revision() {
+    if ferrite_ui::fonts::LARGE {
+        return; // (the RM-08's About leaves the SI4732's row out for room: the Self-test page names the chip)
+    }
     let mut t = T::ready();
     healthy(&mut t);
     let s = page(&mut t, Page::About);

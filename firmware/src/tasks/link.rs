@@ -375,3 +375,10 @@ pub async fn task() {
         }
     }
 }
+
+/// LINK-62's restart (after a stamp, Console's REBOOT): a system reset (the RT-950 Pro's power switch keeps it on;
+/// the RM-08's link task restarts in place instead).
+#[inline(always)]
+pub fn restart() -> ! {
+    cortex_m::peripheral::SCB::sys_reset()
+}

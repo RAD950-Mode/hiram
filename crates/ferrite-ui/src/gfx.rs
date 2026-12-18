@@ -557,6 +557,7 @@ fn sym_icon_now(p: &mut (impl Panel + ?Sized), x: i32, y: i32, alternate: bool, 
 mod tests {
     use super::*;
     use crate::assets::*;
+    use crate::fonts::*;
     use crate::fb::FrameBuffer;
 
     #[test]
@@ -604,7 +605,7 @@ mod tests {
     fn text_matches_reference() {
         let codes = [b'C' as u32, b'h' as u32, b' ' as u32, b'0' as u32, b'1' as u32, b'2' as u32, 0xB7, b'g' as u32, b'y' as u32];
         let s = "Ch 012\u{B7}gy".as_bytes(); // the UTF-8 middle dot draws its own glyph
-        text_like_reference(s, &codes, &UI_12B, 20);
+        text_like_reference(s, &codes, &BODY_B, 20);
         // the run-length fonts (each character keeps its place in its glyph's rows), a line partly off the left
         // (the name fonts have the name set, CHAN-31: a '-' for the middle dot)
         let nc: [u32; 9] = core::array::from_fn(|i| b"Ch 012-gy"[i] as u32);
@@ -620,7 +621,7 @@ mod tests {
         let lc = [b'8' as u32; RLE_CHARS + 3];
         let adv = DIG_28.glyph(b'8' as u32).unwrap().adv as i32;
         text_like_reference(&long, &lc, &DIG_28, 20 - RLE_CHARS as i32 * adv); // the last three on the screen
-        assert!(NAME_26.rle && DIG_46.rle && !UI_12.rle && !UI_15B.rle && !DIG_17.rle);
+        assert!(NAME_26.rle && DIG_46.rle && !BODY.rle && !TITLE.rle && !DIG_17.rle);
         let mut fb = FrameBuffer::new();
         fb.text4(0, 100, &long, &DIG_28, TEXT, BG); // off the right edge, past the cursors: no panic
     }
@@ -670,13 +671,13 @@ mod tests {
     #[test]
     fn unknown_chars_and_clipping() {
         let mut fb = FrameBuffer::new();
-        assert_eq!(text4_width("\u{20AC}".as_bytes(), &UI_12), text4_width(b"?", &UI_12)); // euro sign: as '?'
+        assert_eq!(text4_width("\u{20AC}".as_bytes(), &BODY), text4_width(b"?", &BODY)); // euro sign: as '?'
         // the cut fonts: ASCII and the middle dot by direct index or search; anything else is missing
-        assert!(UI_12.has(' ') && UI_12.has('~') && UI_12.has('\u{b7}') && !UI_12.has('\u{e9}') && !UI_12.has('\u{20AC}'));
-        assert!(UI_15B.has('W') && UI_15B.has('/') && UI_15B.has('w') && !UI_15B.has('\u{e9}'), "headings font: the text set");
+        assert!(BODY.has(' ') && BODY.has('~') && BODY.has('\u{b7}') && !BODY.has('\u{e9}') && !BODY.has('\u{20AC}'));
+        assert!(TITLE.has('W') && TITLE.has('/') && TITLE.has('w') && !TITLE.has('\u{e9}'), "headings font: the text set");
         assert!(DIG_46.has('7') && !DIG_46.has('A'));
-        assert_eq!(text4_width("\u{e9}t\u{e9}".as_bytes(), &UI_12), 3 * text4_width(b"?", &UI_12)); // 2-byte UTF-8
-        assert_eq!(text4_width(b"\xC3", &UI_12), text4_width(b"?", &UI_12)); // a cut sequence
+        assert_eq!(text4_width("\u{e9}t\u{e9}".as_bytes(), &BODY), 3 * text4_width(b"?", &BODY)); // 2-byte UTF-8
+        assert_eq!(text4_width(b"\xC3", &BODY), text4_width(b"?", &BODY)); // a cut sequence
         assert_eq!(text4_width(b"12", &DIG_46), 2 * text4_width(b"1", &DIG_46), "digits not tabular");
         assert_eq!(text4_width(b"1", &DIG_46), text4_width(b"8", &DIG_46), "digits not tabular");
         fb.text4(-30, 10, b"146.520", &DIG_46, TEXT, BG); // off the left and top edges
@@ -741,10 +742,10 @@ mod tests {
     /// UTF-8 up to four bytes decodes; a character the font lacks, a stray byte or a cut sequence draws as '?'.
     #[test]
     fn utf8_and_missing_characters_draw_as_question_marks() {
-        let q = text4_width(b"?", &UI_12);
+        let q = text4_width(b"?", &BODY);
         assert_eq!(Chars("é€😀".as_bytes()).collect::<std::vec::Vec<_>>(), ['é' as u32, '€' as u32, '😀' as u32]);
         assert_eq!(Chars(&[0xFF, b'a', 0xE2, 0x82]).collect::<std::vec::Vec<_>>(), ['?' as u32, 'a' as u32, '?' as u32]);
-        assert_eq!(text4_width("😀".as_bytes(), &UI_12), q);
+        assert_eq!(text4_width("😀".as_bytes(), &BODY), q);
     }
 
     /// Left draws from x, Right ends at x, Center puts the ink's middle on x; text with no ink (spaces) centres
@@ -756,11 +757,11 @@ mod tests {
             (cols[0], *cols.last().unwrap() + 1)
         };
         let s = b"Hi";
-        let (w, (l, r)) = (text4_width(s, &UI_12), text4_ink(s, &UI_12).unwrap());
+        let (w, (l, r)) = (text4_width(s, &BODY), text4_ink(s, &BODY).unwrap());
         for (k, x) in [(0, 50), (1, 150), (2, 120)] {
             let align = || [Align::Left, Align::Right, Align::Center].into_iter().nth(k).unwrap();
             let mut fb = FrameBuffer::new();
-            assert_eq!(fb.text4_aligned(x, 95, align(), s, &UI_12, 0xFFFF, 0), w);
+            assert_eq!(fb.text4_aligned(x, 95, align(), s, &BODY, 0xFFFF, 0), w);
             let (a, b) = ink_cols(&fb);
             match align() {
                 Align::Left => assert_eq!(a, 50 + l),
@@ -768,7 +769,7 @@ mod tests {
                 Align::Center => assert!((a + b - 240).abs() <= 1, "ink {a}..{b} centred on 120"),
             }
         }
-        assert_eq!(text4_ink(b"  ", &UI_12), None);
+        assert_eq!(text4_ink(b"  ", &BODY), None);
     }
 
     /// A fill partly off the top left keeps only what is on the panel; a mask wholly off it draws nothing; a line

@@ -176,7 +176,7 @@ fn ram_is_small() {
     // (DEC-4.3: 16 hashes and their times, 96 bytes) and the pages hidden (DEC-20.1: 2 bytes), 104 with padding, to
     // 2392; an ACARS scan's state (ACARS-12, decision 490: its place and frequency, the frame count and three
     // times, 20 bytes) and your own ACARS frequency picked (ACARS-3.2: 4 bytes; the list stays in flash), 24, to 2416;
-    // plus Hiram RAD950/RFI host pointers, RTCW host state, and upstream 0.9.15 fields.
+    // plus Hiram RAD950/RFI host pointers, RTCW host state, and upstream 0.9.16 fields.
     assert!(n <= 4096, "App is {n} bytes");
     let s = core::mem::size_of::<crate::settings::Settings>();
     std::println!("Settings: {s} bytes");
@@ -263,17 +263,37 @@ fn slot_cycles_and_edit_in_place() {
     assert_eq!(t.app.active(), 1);
     assert!(t.cmds().contains(&RadioCmd::Active(1)));
     t.tap(Key::Slot);
+    if crate::C_DATA_ONLY {
+        // the RM-08: A/B toggles A and B, never C (its data receiver)
+        assert_eq!(t.app.active(), 0);
+        for _ in 0..5 {
+            t.tap(Key::Slot);
+            assert_ne!(t.app.active(), 2);
+        }
+    }
     t.tap(Key::Slot);
     assert_eq!(t.app.active(), 0);
     t.hold(Key::Slot); // EDIT-1: first setting focused
     assert_eq!(t.app.screen(), Screen::Edit(Edit { cell: 0 }));
-    t.tap(Key::Right);
-    t.tap(Key::Right);
-    t.tap(Key::Right); // stops at the edge
-    t.tap(Key::Down);
-    assert_eq!(t.app.screen(), Screen::Edit(Edit { cell: 5 })); // Step
-    t.tap(Key::Left);
-    t.tap(Key::Up);
+    if ferrite_ui::panel::W > ferrite_ui::panel::H {
+        // the RM-08's list: down and up pick the rows, stopping at the ends
+        for _ in 0..10 {
+            t.tap(Key::Down);
+        }
+        assert_eq!(t.app.screen(), Screen::Edit(Edit { cell: crate::slot::GRID.len() as u8 - 1 }));
+        for _ in 0..10 {
+            t.tap(Key::Up);
+        }
+        t.tap(Key::Down);
+    } else {
+        t.tap(Key::Right);
+        t.tap(Key::Right);
+        t.tap(Key::Right); // stops at the edge
+        t.tap(Key::Down);
+        assert_eq!(t.app.screen(), Screen::Edit(Edit { cell: 5 })); // Step
+        t.tap(Key::Left);
+        t.tap(Key::Up);
+    }
     assert_eq!(t.app.screen(), Screen::Edit(Edit { cell: 1 })); // RX tone
     let rx0 = t.app.slot(0).cfg().rx_tone;
     t.knob(1); // EDIT-3: the knob changes, at once (EDIT-4)
@@ -735,7 +755,7 @@ mod slotctl;
 mod redraw_cost;
 
 fn count_px(fb: &FrameBuffer, y0: i32, y1: i32, f: impl Fn(u16) -> bool) -> usize {
-    (y0..y1).flat_map(|y| (0..240).map(move |x| (x, y))).filter(|&(x, y)| f(fb.at(x, y))).count()
+    (y0..y1).flat_map(|y| (0..ferrite_ui::panel::W).map(move |x| (x, y))).filter(|&(x, y)| f(fb.at(x, y))).count()
 }
 
 #[test]
@@ -745,14 +765,13 @@ fn screens_draw() {
     t.live.slots[0] = SlotLive { freq: t.freq(), squelch_open: true, carrier: true, rssi: -85, ..Default::default() };
     t.wait(100);
     t.render(&mut fb);
-    // Home: a blue-bordered big card, a green meter (receiving), a hint bar.
-    assert_eq!(fb.at(6, 80), BLUE);
-    assert!(count_px(&fb, 134, 142, |c| c == GREEN) > 100, "meter lit green");
-    assert!(count_px(&fb, 301, 320, |c| c != BG) > 50, "hint bar text");
+    // Home: slot A receiving, as this UI draws it (its own test file says how); a hint bar.
+    ui::home::receiving_drawn(&fb);
+    assert!(count_px(&fb, ferrite_ui::widgets::HINT_Y + 1, ferrite_ui::panel::H, |c| c != BG) > 50, "hint bar text");
     for (k, hold) in [(Key::Slot, 800), (Key::Exit, 100), (Key::Menu, 100), (Key::Digit(0), 100), (Key::Exit, 100)] {
         t.press(k, hold);
         t.render(&mut fb);
-        assert!(count_px(&fb, 20, 300, |c| c != BG) > 1000, "{:?} drew its content", t.app.screen());
+        assert!(count_px(&fb, 20, ferrite_ui::widgets::HINT_Y, |c| c != BG) > 1000, "{:?} drew its content", t.app.screen());
         assert!(count_px(&fb, 0, 19, |c| c != BG) > 50, "status bar");
     }
     t.tap(Key::Exit);
@@ -761,44 +780,6 @@ fn screens_draw() {
     t.render(&mut fb);
     assert!(matches!(t.app.screen(), Screen::Status(_)));
     assert!(count_px(&fb, 20, 38, |c| c == BLUE) > 2000, "first row selected");
-}
-
-/// HOME-7: a meter change redraws the meter, not the frequency; a still screen draws nothing.
-#[test]
-fn redraws_only_what_changed() {
-    struct Count(FrameBuffer, Vec<(i32, i32, i32, i32)>, u64);
-    impl Panel for Count {
-        fn window(&mut self, a: i32, b: i32, c: i32, d: i32) {
-            self.1.push((a, b, c, d));
-            self.0.window(a, b, c, d)
-        }
-        fn push(&mut self, c: u16, n: u32) {
-            self.2 += n as u64;
-            self.0.push(c, n)
-        }
-        fn push_buf(&mut self, p: &[u16]) {
-            self.2 += p.len() as u64;
-            self.0.push_buf(p)
-        }
-    }
-    let mut t = T::new();
-    let mut lcd = Count(FrameBuffer::new(), Vec::new(), 0);
-    let dev = Device { clock_min: Some(600), ..Default::default() };
-    t.live.slots[0] = SlotLive { freq: t.freq(), squelch_open: true, carrier: true, rssi: -100, ..Default::default() };
-    t.app.render(&mut lcd, &t.live, &dev, &store());
-    lcd.1.clear();
-    lcd.2 = 0;
-    t.app.render(&mut lcd, &t.live, &dev, &store());
-    assert_eq!(lcd.2, 0, "nothing changed, nothing drawn");
-    t.live.slots[0].rssi = -90;
-    t.app.render(&mut lcd, &t.live, &dev, &store());
-    assert!(lcd.2 > 0 && lcd.2 < 1500, "meter only: {} px", lcd.2);
-    assert!(lcd.1.iter().all(|r| r.1 >= 110), "nothing above the meter row: {:?}", lcd.1);
-    lcd.1.clear();
-    lcd.2 = 0;
-    t.tap(Key::Up);
-    t.app.render(&mut lcd, &t.live, &dev, &store());
-    assert!(lcd.1.iter().all(|r| r.1 >= 50 && r.3 <= 115), "frequency only: {:?}", lcd.1);
 }
 
 /// DISP-24, DISP-25: on the Status page a changing value (the GPS countdown, the battery, the clock's source, the
@@ -832,13 +813,31 @@ fn status_value_change_redraws_its_row_only() {
             self.0.push_buf(p)
         }
     }
-    const ROW_PX: u64 = 240 * 18;
+    // (the page's rows from PAGE.y, PAGE.h apart: 20 and 18 on the RT-950 Pro, under the RM-08's taller bar 23 and 17)
+    const PY: i32 = crate::screens::status::PAGE.y as i32;
+    const RH: i32 = crate::screens::status::PAGE.h as i32;
+    const SB: i32 = ferrite_ui::widgets::SBAR_H;
+    // (Ferrite XL's rows take a second line where the value needs it: a row is up to 38 px, and where each one
+    // starts depends on the rows above it, so only the pixel counts are checked there)
+    const WRAP: bool = crate::screens::status::PAGE.style.wrap;
+    const ROW_PX: u64 = ferrite_ui::panel::W as u64 * if WRAP { 38 } else { RH as u64 };
     let mut t = T::new();
     t.hold(Key::Menu);
     t.tap(Key::Digit(0)); // MENU 0 0
     assert!(matches!(t.app.screen(), Screen::Status(_)));
+    // The page's first row: 0 where rows 0-14 fit (the RT-950 Pro); on a shorter screen the selection goes to row
+    // 18 (▲ twice, with wrap), which shows the last page, rows 9 to 19, and moving to 19 doesn't scroll it.
+    let fit = (ferrite_ui::widgets::HINT_Y - 2 - PY) / RH;
+    let (top, sel) = if fit >= 15 { (0, 0) } else { (20 - fit, 18) };
+    if sel == 18 {
+        t.tap(Key::Up);
+        t.tap(Key::Up);
+    }
     let mut lcd = Count(FrameBuffer::new(), Vec::new(), 0, None);
     let mut dev = Device { clock_min: Some(600), gps: GpsState::Fix, gps_phase: GpsPhase::Standby(42), battery_pct: 80, ..Default::default() };
+    if ferrite_core::model::FIXED_SUPPLY {
+        dev.battery_mv = 13_800; // the RM-08's supply
+    }
     t.app.render(&mut lcd, &t.live, &dev, &store());
     type Rect = (i32, i32, i32, i32);
     let pass = |t: &mut T, lcd: &mut Count, dev: &Device| -> (Vec<Rect>, u64) {
@@ -848,47 +847,55 @@ fn status_value_change_redraws_its_row_only() {
         (lcd.1.clone(), lcd.2)
     };
     assert_eq!(pass(&mut t, &mut lcd, &dev).1, 0, "nothing changed, nothing drawn");
-    // (row, the change): GPS is row 9, Clock 11, Speaker mic 13, Battery 14 (y = 20 + 18 row)
+    // (row, the change): GPS is row 9, Clock 11, Speaker mic 13, Battery 14 (y = 20 + 18 (row - top))
     type Change = (i32, fn(&mut Device));
     let changes: [Change; 5] = [
         (9, |d| d.gps_phase = GpsPhase::Standby(41)),
         (9, |d| d.gps_phase = GpsPhase::Running),
-        (14, |d| d.battery_pct = 79),
+        (14, |d| (d.battery_pct, d.battery_mv) = (79, if ferrite_core::model::FIXED_SUPPLY { 13_700 } else { 0 })),
         (11, |d| d.gps = GpsState::Searching),
         (13, |d| d.spkmic = true),
     ];
     for (row, change) in changes {
         change(&mut dev);
         let (wins, px) = pass(&mut t, &mut lcd, &dev);
-        let (y0, y1) = (20 + 18 * row, 20 + 18 * row + 17);
+        if WRAP && row < top {
+            continue; // (Ferrite XL: a row above the page shown)
+        }
+        let (y0, y1) = (PY + RH * (row - top), PY + RH * (row - top) + RH - 1);
+        let gps = PY + RH * (9 - top); // the GPS row's top: 182 on the RT-950 Pro
         if row == 11 {
             // Searching: the GPS row says so too, the clock's source is now "Set by hand" and the status bar's GPS
             // icon changes; nothing else
-            let ok = |w: &(i32, i32, i32, i32)| w.3 < 20 || (w.1 >= 182 && w.3 <= 199) || (w.1 >= y0 && w.3 <= y1);
-            assert!(wins.iter().all(ok), "rows 9 and 11 and the status bar only: {wins:?}");
-            assert!(px <= 3 * ROW_PX, "{px} px");
+            let ok = |w: &(i32, i32, i32, i32)| w.3 < SB || (w.1 >= gps && w.3 < gps + RH) || (w.1 >= y0 && w.3 <= y1);
+            assert!(WRAP || wins.iter().all(ok), "rows 9 and 11 and the status bar only: {wins:?}");
+            assert!(WRAP || px <= 3 * ROW_PX, "{px} px");
             continue;
         }
         if row == 14 {
-            // SBAR-9.2: the battery's row and the status bar's number over the icon (its right part, 98 x 19)
-            assert!(wins.iter().all(|w| w.3 < 20 || (w.1 >= y0 && w.3 <= y1)), "row 14 and the status bar only: {wins:?}");
-            assert!(px > 0 && px <= ROW_PX + 98 * 19, "{px} px");
+            // SBAR-9.2: the battery's row and the status bar's number over the icon (its right part, 98 x 19); the
+            // RM-08's supply: its row and the status bar's volts
+            let bar = if ferrite_core::model::FIXED_SUPPLY { ROW_PX } else { 98 * 19 };
+            assert!(WRAP || wins.iter().all(|w| w.3 < SB || (w.1 >= y0 && w.3 <= y1)), "row 14 and the status bar only: {wins:?}");
+            assert!(px > 0 && (WRAP || px <= ROW_PX + bar), "{px} px");
             continue;
         }
         if row == 13 {
             // a speaker mic plugged in: its row and the status bar's SPK mark (SBAR-26), nothing else
-            assert!(wins.iter().all(|w| w.3 < 20 || (w.1 >= y0 && w.3 <= y1)), "row 13 and the status bar only: {wins:?}");
-            assert!(px > 0 && px <= 2 * ROW_PX, "{px} px");
+            assert!(WRAP || wins.iter().all(|w| w.3 < SB || (w.1 >= y0 && w.3 <= y1)), "row 13 and the status bar only: {wins:?}");
+            assert!(px > 0 && (WRAP || px <= 2 * ROW_PX), "{px} px");
             continue;
         }
-        assert!(px > 0 && px <= ROW_PX, "row {row}: {px} px, one row is {ROW_PX}");
-        assert!(wins.iter().all(|w| w.1 >= y0 && w.3 <= y1), "row {row} ({y0}-{y1}) only: {wins:?}");
+        // (Ferrite XL: a value's change can move the rows under it, its wrapped ones, so only that it drew is checked)
+        assert!(px > 0 && (WRAP || px <= ROW_PX), "row {row}: {px} px, one row is {ROW_PX}");
+        assert!(WRAP || wins.iter().all(|w| w.1 >= y0 && w.3 <= y1), "row {row} ({y0}-{y1}) only: {wins:?}");
     }
     // the selection one row down: the two rows, nothing else
     t.tap(Key::Down);
     let (wins, px) = pass(&mut t, &mut lcd, &dev);
-    assert!(px <= 2 * ROW_PX, "{px} px");
-    assert!(wins.iter().all(|w| w.1 >= 20 && w.3 < 20 + 36), "rows 0 and 1 only: {wins:?}");
+    assert!(WRAP || px <= 2 * ROW_PX, "{px} px");
+    let y = PY + RH * (sel - top);
+    assert!(WRAP || wins.iter().all(|w| w.1 >= y && w.3 < y + 2 * RH), "rows {sel} and {} only: {wins:?}", sel + 1);
 }
 
 #[test]
@@ -897,87 +904,90 @@ fn toasts_replace_the_hint_bar_for_3_s() {
     let mut fb = FrameBuffer::new();
     t.app.notify(b"VE3KPW-9", b"On my way", false);
     t.render(&mut fb);
-    assert_eq!(fb.at(120, 300), BLUE, "toast's top line");
+    let top = ferrite_ui::widgets::HINT_Y; // 300 on the RT-950 Pro
+    assert_eq!(fb.at(120, top), BLUE, "toast's top line");
     t.wait(TOAST_MS + 200);
     t.render(&mut fb);
-    assert_ne!(fb.at(120, 300), BLUE, "hint bar back");
-}
-
-/// HOME-11: the slots stay stacked A, B, C; SLOT only moves which one is large, in its own place. HOME-12: they
-/// fill the content area, 5 px clear above the hint bar as below the status bar.
-#[test]
-fn slots_stay_in_order() {
-    use crate::screens::home::card;
-    for active in 0..3u8 {
-        let (ya, _) = card(0, active);
-        let (yb, _) = card(1, active);
-        let (yc, hc) = card(2, active);
-        assert!(ya < yb && yb < yc, "A above B above C");
-        assert_eq!(ya, 25);
-        assert!(yc + hc <= 296, "fits above the hint bar");
-        assert_eq!(card(active, active).1, 124);
-    }
-    assert_eq!(card(1, 1), (98, 124));
-    assert_eq!(card(2, 2).0 + card(2, 2).1, 295, "5 px clear above the hint bar, as below the status bar");
-}
-
-/// HOME-11: after SLOT moves the large card, nothing of the old large card is left in the new gaps.
-#[test]
-fn slot_change_leaves_no_trace() {
-    let mut t = T::new();
-    let mut fb = FrameBuffer::new();
-    t.render(&mut fb);
-    t.render(&mut fb);
-    // A is large (25..149). After SLOT, B is large: A shrinks to 25..92 and the gap 92..98 must be background.
-    t.tap(Key::Slot);
-    t.render(&mut fb);
-    let (ya, ha) = crate::screens::home::card(0, 1);
-    let (yb, _) = crate::screens::home::card(1, 1);
-    for y in ya + ha + 1..yb - 1 {
-        for x in 10..230 {
-            assert_eq!(fb.at(x, y), BG, "stale pixel at {x},{y} between A and B");
-        }
-    }
+    assert_ne!(fb.at(120, top), BLUE, "hint bar back");
 }
 
 /// Every character in every string literal of the UI's sources is in the text fonts: a font is cut to its
 /// character set (tools/mkassets.py), and a missing character would silently draw as '?'.
 #[test]
 fn fonts_have_every_character_the_ui_draws() {
-    use ferrite_ui::assets::{UI_12, UI_12B};
+    use ferrite_ui::fonts::{BODY, BODY_B};
     let sources = [
         ("lib.rs", include_str!("lib.rs")),
         ("screens/mod.rs", include_str!("screens/mod.rs")),
         ("screens/shared.rs", include_str!("screens/shared.rs")),
         ("screens/nav.rs", include_str!("screens/nav.rs")),
-        ("screens/home.rs", include_str!("screens/home.rs")),
+        ("screens/home/mod.rs", include_str!("screens/home/mod.rs")),
+        ("ui/rt950/home.rs", include_str!("ui/rt950/home.rs")),
+        ("ui/rt950xl/home.rs", include_str!("ui/rt950xl/home.rs")),
+        ("ui/rm08/home.rs", include_str!("ui/rm08/home.rs")),
         ("screens/edit.rs", include_str!("screens/edit.rs")),
+        ("ui/rt950/edit.rs", include_str!("ui/rt950/edit.rs")),
+        ("ui/rm08/edit.rs", include_str!("ui/rm08/edit.rs")),
         ("screens/quick.rs", include_str!("screens/quick.rs")),
+        ("ui/rt950/quick.rs", include_str!("ui/rt950/quick.rs")),
+        ("ui/rm08/quick.rs", include_str!("ui/rm08/quick.rs")),
         ("screens/advanced.rs", include_str!("screens/advanced.rs")),
+        ("ui/rt950/advanced.rs", include_str!("ui/rt950/advanced.rs")),
+        ("ui/rm08/advanced.rs", include_str!("ui/rm08/advanced.rs")),
         ("screens/status.rs", include_str!("screens/status.rs")),
         ("screens/coming.rs", include_str!("screens/coming.rs")),
         // group C: lists and data
         ("screens/lists.rs", include_str!("screens/lists.rs")),
         ("screens/log.rs", include_str!("screens/log.rs")),
+        ("ui/rt950/log.rs", include_str!("ui/rt950/log.rs")),
+        ("ui/rm08/log.rs", include_str!("ui/rm08/log.rs")),
         ("screens/opts.rs", include_str!("screens/opts.rs")),
+        ("ui/rt950/opts.rs", include_str!("ui/rt950/opts.rs")),
+        ("ui/rm08/opts.rs", include_str!("ui/rm08/opts.rs")),
         ("screens/aprs.rs", include_str!("screens/aprs.rs")),
+        ("ui/rt950/aprs.rs", include_str!("ui/rt950/aprs.rs")),
+        ("ui/rm08/aprs.rs", include_str!("ui/rm08/aprs.rs")),
         ("screens/msgs.rs", include_str!("screens/msgs.rs")),
+        ("ui/rt950/msgs.rs", include_str!("ui/rt950/msgs.rs")),
+        ("ui/rm08/msgs.rs", include_str!("ui/rm08/msgs.rs")),
         ("screens/gps.rs", include_str!("screens/gps.rs")),
+        ("ui/rt950/gps.rs", include_str!("ui/rt950/gps.rs")),
+        ("ui/rm08/gps.rs", include_str!("ui/rm08/gps.rs")),
         ("screens/browse.rs", include_str!("screens/browse.rs")),
+        ("ui/rt950/browse.rs", include_str!("ui/rt950/browse.rs")),
+        ("ui/rm08/browse.rs", include_str!("ui/rm08/browse.rs")),
         ("screens/zones.rs", include_str!("screens/zones.rs")),
+        ("ui/rt950/zones.rs", include_str!("ui/rt950/zones.rs")),
+        ("ui/rm08/zones.rs", include_str!("ui/rm08/zones.rs")),
         ("screens/scanlists.rs", include_str!("screens/scanlists.rs")),
+        ("ui/rt950/scanlists.rs", include_str!("ui/rt950/scanlists.rs")),
+        ("ui/rm08/scanlists.rs", include_str!("ui/rm08/scanlists.rs")),
         ("screens/recall.rs", include_str!("screens/recall.rs")),
         ("data.rs", include_str!("data.rs")),
         ("sample.rs", include_str!("sample.rs")),
         ("screens/groups.rs", include_str!("screens/groups.rs")),
+        ("ui/rt950/groups.rs", include_str!("ui/rt950/groups.rs")),
+        ("ui/rm08/groups.rs", include_str!("ui/rm08/groups.rs")),
         ("screens/setup.rs", include_str!("screens/setup.rs")),
+        ("ui/rt950/setup.rs", include_str!("ui/rt950/setup.rs")),
+        ("ui/rm08/setup.rs", include_str!("ui/rm08/setup.rs")),
         ("screens/pin.rs", include_str!("screens/pin.rs")),
+        ("ui/rt950/pin.rs", include_str!("ui/rt950/pin.rs")),
+        ("ui/rm08/pin.rs", include_str!("ui/rm08/pin.rs")),
         ("screens/info.rs", include_str!("screens/info.rs")),
+        ("ui/rt950/info.rs", include_str!("ui/rt950/info.rs")),
+        ("ui/rm08/info.rs", include_str!("ui/rm08/info.rs")),
         ("screens/keytest.rs", include_str!("screens/keytest.rs")),
+        ("ui/rt950/keytest.rs", include_str!("ui/rt950/keytest.rs")),
+        ("ui/rm08/keytest.rs", include_str!("ui/rm08/keytest.rs")),
         ("screens/link.rs", include_str!("screens/link.rs")),
         ("screens/fm.rs", include_str!("screens/fm.rs")),
         ("screens/hf.rs", include_str!("screens/hf.rs")),
+        ("ui/rt950/hf.rs", include_str!("ui/rt950/hf.rs")),
+        ("ui/rm08/hf.rs", include_str!("ui/rm08/hf.rs")),
         ("screens/alert.rs", include_str!("screens/alert.rs")),
+        ("ui/rt950/alert.rs", include_str!("ui/rt950/alert.rs")),
+        ("ui/rm08/alert.rs", include_str!("ui/rm08/alert.rs")),
         ("settings.rs", include_str!("settings.rs")),
         ("slot.rs", include_str!("slot.rs")),
         ("chan.rs", include_str!("chan.rs")),
@@ -989,7 +999,7 @@ fn fonts_have_every_character_the_ui_draws() {
     for (file, src) in sources {
         for s in string_literals(src) {
             for c in s.chars().filter(|c| !('\x18'..='\x1b').contains(c) && !['\n', '\0'].contains(c)) {
-                assert!(UI_12.has(c) && UI_12B.has(c), "{file}: {c:?} (U+{:04X}) in {s:?} is not in the text fonts", c as u32);
+                assert!(BODY.has(c) && BODY_B.has(c), "{file}: {c:?} (U+{:04X}) in {s:?} is not in the text fonts", c as u32);
                 checked += 1;
             }
         }
@@ -1101,6 +1111,13 @@ fn string_literals(src: &str) -> Vec<std::string::String> {
 fn literal_scanner() {
     let v = string_literals("let a = \"A\\u{b7}B\"; // \"not this\"\nlet c = '\"'; let d = b\"x\\x18\";");
     assert_eq!(v, ["A\u{b7}B", "x\x18"]);
+}
+
+/// The UI's own tests of its layouts (`screens/<screen>/<ui>_tests.rs`, build.rs): only this build's UI's.
+pub(crate) mod ui {
+    #[allow(unused_imports)] // (a UI with no tests of its own yet)
+    use super::*;
+    include!(concat!(env!("OUT_DIR"), "/layouts/tests.rs"));
 }
 
 /// Group B: transmit, scan, scope, tone search, counter, FM, HF, weather, alert, crossband, layouts.
@@ -1291,18 +1308,19 @@ fn theme_change_redraws_everything() {
     let mut t = T::new();
     let mut fb = FrameBuffer::new();
     t.render(&mut fb);
-    assert_eq!(fb.at(1, 318), BG, "dark: the hint bar's ground");
+    let foot = ferrite_ui::panel::H - 2; // the hint bar's last rows (318 on the RT-950)
+    assert_eq!(fb.at(1, foot), BG, "dark: the hint bar's ground");
     t.app.settings_mut().theme = ferrite_ui::theme::NIGHT_RED;
     t.render(&mut fb);
-    for (x, y) in [(5, 5), (120, 150), (1, 318), (60, 60)] {
+    for (x, y) in [(5, 5), (120, 150), (1, foot), (60, 60)] {
         assert_eq!(fb.at(x, y) & 0x07FF, 0, "({x}, {y}) is red only");
     }
     t.app.settings_mut().theme = ferrite_ui::theme::DAYLIGHT;
     t.render(&mut fb);
-    assert_eq!(fb.at(1, 318), ferrite_ui::gfx::WHITE, "daylight: white ground");
+    assert_eq!(fb.at(1, foot), ferrite_ui::gfx::WHITE, "daylight: white ground");
     t.app.settings_mut().theme = ferrite_ui::theme::DARK;
     t.render(&mut fb);
-    assert_eq!(fb.at(1, 318), BG);
+    assert_eq!(fb.at(1, foot), BG);
 }
 
 /// DISP-18 (strict night red): home is red or black only, nothing between but text's anti-aliasing (no dim fills,
@@ -1324,7 +1342,9 @@ fn night_red_is_red_or_black() {
         }
         // text's anti-aliased edges are the only levels: a few per cent of the screen at most (layout 1's strip
         // is the scope's gradient, which keeps its red levels)
-        assert!(layout == 1 || other * 100 / fb.px.len() < 6, "layout {layout}: {other} pixels neither red nor black");
+        // (16 px text has more edge pixels: 8 per cent in Ferrite XL's activity layout)
+        let most = if ferrite_ui::fonts::LARGE { 8 } else { 6 };
+        assert!(layout == 1 || other * 100 / fb.px.len() < most, "layout {layout}: {other} pixels neither red nor black");
         for _ in 0..3 {
             t.tap(Key::Slot);
             t.render(&mut fb);
@@ -1377,40 +1397,34 @@ fn arrows_are_the_knob() {
     assert_ne!(a.app.slot(0).freq(), b.app.slot(0).freq(), "home: ◀▶ step the band, the knob the frequency");
 }
 
-/// HOME-4: the big card's chips sit in fixed slots. Turning the tone off empties its slot and leaves every pixel of
-/// the mode, shift and power slots as it was; a shorter shift leaves nothing behind.
-#[test]
-fn chip_slots_never_move() {
-    use ferrite_ui::gfx::SURFACE;
-    use ferrite_ui::widgets::{SLOT_MODE, SLOT_POWER, SLOT_SHIFT, SLOT_TONE};
-    let mut t = T::new();
-    let base = crate::slot::SlotCfg { tx_tone: 1000, offset: -60_000, ..DEFAULT_CFG };
-    t.app.set_vfo(0, 14_652_000);
-    t.app.set_vfo_cfg(0, base);
-    let mut fb = FrameBuffer::new();
-    t.render(&mut fb);
-    let (y, _) = crate::screens::home::card(0, 0);
-    let cy = y + crate::screens::home::CHIP_Y;
-    let grab = |fb: &FrameBuffer, (x, w): (i32, i32)| (x..x + w).flat_map(|x| (cy..cy + 17).map(move |y| (x, y))).map(|(x, y)| fb.at(x, y)).collect::<Vec<_>>();
-    let (mode, shift, power) = (grab(&fb, SLOT_MODE), grab(&fb, SLOT_SHIFT), grab(&fb, SLOT_POWER));
-    assert!(grab(&fb, SLOT_TONE).iter().any(|&c| c != SURFACE), "a tone shows");
-    // Tone off: its slot is blank, the others untouched.
-    t.app.set_vfo_cfg(0, crate::slot::SlotCfg { tx_tone: 0, ..base });
-    t.render(&mut fb);
-    assert!(grab(&fb, SLOT_TONE).iter().all(|&c| c == SURFACE), "the tone slot is empty");
-    assert_eq!(grab(&fb, SLOT_MODE), mode);
-    assert_eq!(grab(&fb, SLOT_SHIFT), shift);
-    assert_eq!(grab(&fb, SLOT_POWER), power, "power never moves");
-    // Simplex: the shift slot empties too; power still where it was.
-    t.app.set_vfo_cfg(0, crate::slot::SlotCfg { tx_tone: 0, offset: 0, ..base });
-    t.render(&mut fb);
-    assert!(grab(&fb, SLOT_SHIFT).iter().all(|&c| c == SURFACE));
-    assert_eq!(grab(&fb, SLOT_POWER), power);
-    // The widest text each slot shows fits it.
-    use ferrite_ui::assets::UI_12;
-    use ferrite_ui::gfx::text4_width;
-    for (s, (_, w)) in [("NFM", SLOT_MODE), ("T 254.1", SLOT_TONE), ("R-12.5M", SLOT_SHIFT), ("R SPLIT", SLOT_SHIFT), ("No TX", SLOT_POWER)] {
-        assert!(text4_width(s.as_bytes(), &UI_12) <= w - 4, "{s} fits its slot");
+/// An expected readback text with its `hints "KEY" "label" ...` keys as this radio's screen prints them
+/// (`ferrite_ui::widgets::shown_key`; the readback's `<>` is the arrows' key): tests write the RT-950's names.
+pub(crate) fn shown_hints(text: &str) -> std::string::String {
+    // a `hints` line, or a text of its pairs alone (`"OK" "Turn off"`)
+    let at = match text.find("hints ") {
+        Some(at) => at + 6,
+        None if text.starts_with('"') => 0,
+        None => return text.into(),
+    };
+    let (head, tail) = text.split_at(at);
+    let mut out = std::string::String::from(head);
+    let mut rest = tail;
+    let mut n = 0;
+    while let Some(open) = rest.find('"') {
+        let Some(close) = rest[open + 1..].find('"') else { break };
+        let s = &rest[open + 1..open + 1 + close];
+        out.push_str(&rest[..open + 1]);
+        let k = if n % 2 == 0 {
+            if s == "<>" { ferrite_ui::widgets::shown_key("\x1b\x1a").replace("\x1b\x1a", "<>") } else { ferrite_ui::widgets::shown_key(s).into() }
+        } else {
+            s.into()
+        };
+        out.push_str(&k);
+        out.push('"');
+        rest = &rest[open + 1 + close + 1..];
+        n += 1;
     }
-    assert!(SLOT_POWER.0 + SLOT_POWER.1 == 226 && SLOT_SHIFT.0 + SLOT_SHIFT.1 < SLOT_POWER.0);
+    out.push_str(rest);
+    out
 }
+

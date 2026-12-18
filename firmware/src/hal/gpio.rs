@@ -20,6 +20,10 @@ pub enum Mode {
     Analog,
 }
 
+/// The board has pins that never go high ([`crate::board::DRY_LOW`]): a constant, so on a board with none the check
+/// in [`Pin::set`] isn't compiled at all.
+const DRY_PINS: bool = !crate::board::DRY_LOW.is_empty();
+
 #[derive(Clone, Copy)]
 pub struct Pin {
     pub port: u32,
@@ -31,8 +35,13 @@ pub const fn pin(port: u32, n: u8) -> Pin {
 }
 
 impl Pin {
+    /// High. Never for a pin of [`crate::board::DRY_LOW`] (a dry-only radio's transmit pins): every way a pin goes
+    /// high comes here (`write`, `output`, `config`'s pull-up).
     #[inline(always)]
     pub fn set(self) {
+        if DRY_PINS && crate::board::DRY_LOW.iter().any(|p| p.port == self.port && p.n == self.n) {
+            return;
+        }
         wr(self.port + GPIO_SCR, 1 << self.n);
     }
 

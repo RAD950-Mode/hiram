@@ -123,7 +123,7 @@ fn grid_and_from_gps_rows() {
     let mut t = open(1);
     t.taps(&[Key::Up, Key::Up]); // grid square
     assert_eq!(row(&t), 3);
-    t.shows("OK types a grid square");
+    t.shows(by_radio!("OK types a grid square", rm08 = "Push or MENU types a grid square"));
     t.reads("hints \"^v\" \"Row\" \"OK\" \"Type it\" \"#\" \"Clear\"");
     t.app.set.fixed_on = true;
     t.tap(Key::Hash);
@@ -132,7 +132,7 @@ fn grid_and_from_gps_rows() {
     t.tap(Key::Down); // From GPS
     assert_eq!(row(&t), 4);
     t.shows("3D fix");
-    t.shows("OK keeps the current GPS fix");
+    t.shows(by_radio!("OK keeps the current GPS fix", rm08 = "Push or MENU keeps the current GPS fix"));
     t.reads("hints \"^v\" \"Row\" \"OK\" \"Use fix\"");
     t.tap(Key::Menu);
     assert!(t.app.set.fixed_on);

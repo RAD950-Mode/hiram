@@ -1,7 +1,7 @@
 //! The radio's front panel around the simulator's screen, after the drawing in Radtel's manual: the volume and
 //! channel knobs on top with the antenna and the indicator, the function keys and the 3 x 4 keypad below the
 //! screen, the four side buttons on the left. Drawn in window pixels into the window's buffer only; the
-//! screen itself stays the firmware's own 240 x 320 pixels, scaled.
+//! screen itself stays the firmware's own pixels (240 x 320 on the RT-950), scaled.
 //!
 //! Geometry is laid out for scale 2 (a 630 x 1012 window) and multiplied by scale / 2. The keys are drawn larger
 //! than the radio's, relative to the screen, so they are easy to click at 1x.
@@ -9,6 +9,7 @@
 use ferrite_core::keys::Key;
 use ferrite_ui::assets::{UI_12, UI_12B, UI_15B};
 use ferrite_ui::font4::Font4;
+use ferrite_ui::panel::{H, W};
 
 const BODY: u32 = 0x1A1D22;
 const BEZEL: u32 = 0x0B0C0E;
@@ -20,6 +21,11 @@ const LABEL: u32 = 0xEEF1F4;
 const SMALL: u32 = 0x9AA3AE;
 const KNOB: u32 = 0x30353C;
 const RIDGE: u32 = 0x23272D;
+
+/// The RM-08 face at scale 2: the front panel's width left of the screen, and the whole window.
+const PANEL_W: i32 = 240;
+const MOBILE_W: i32 = PANEL_W + 20 + 640 + 90;
+const MOBILE_H: i32 = 40 + 480 + 40 + 108;
 
 /// What a clickable part does.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -64,15 +70,23 @@ pub struct Face {
 
 impl Face {
     /// The panel's size at a scale, without drawing it.
+    /// A landscape screen is the RM-08's mobile face ([`Face::new_mobile`]): its front panel left of the
+    /// screen, the hand mic's keys under it.
     pub fn size(scale: usize) -> (usize, usize) {
+        if W > H {
+            return (MOBILE_W as usize * scale / 2, MOBILE_H as usize * scale / 2);
+        }
         (630 * scale / 2, 1012 * scale / 2)
     }
 
     pub fn new(scale: usize) -> Self {
         let u = |v: i32| v * scale as i32 / 2;
         let (w, h) = Self::size(scale);
+        let sw = W * scale as i32; // the screen: 480 x 640 at scale 2 on the RT-950
+        if W > H {
+            return Self::new_mobile(scale);
+        }
         let (sx, sy) = (u(112), u(56));
-        let sw = 240 * scale as i32; // the screen: 480 x 640 at scale 2
         let k = |part, x, y, w, h, label, small| Hit { part, x: u(x), y: u(y), w: u(w), h: u(h), label, small };
         let mut hits = vec![
             // Side buttons, top to bottom (stock's names small).
@@ -117,6 +131,76 @@ impl Face {
         f
     }
 
+    /// The RM-08 (a mobile, ferrite_core::model): the front panel's keys all left of the screen as on the radio
+    /// (MENU top-left, EXIT top-right, the channel knob and its push in the middle, BAND bottom-left, "—"
+    /// bottom-right), and the hand mic's keys in a strip under it. The front panel sends its own keys
+    /// (`Key::FrontMenu` and the rest: ferrite-app's `keys::logical` gives each its job); the mic's keys are the
+    /// RT-950's (P1 = SIDE1, P2 = SIDE2, A/B = the slot key) plus its APRS key.
+    fn new_mobile(scale: usize) -> Self {
+        let u = |v: i32| v * scale as i32 / 2;
+        let (w, h) = Self::size(scale);
+        let (sx, sy) = (u(PANEL_W + 20), u(40));
+        let k = |part, x, y, w, h, label, small| Hit { part, x: u(x), y: u(y), w: u(w), h: u(h), label, small };
+        let mut hits = vec![
+            k(Part::Key(Key::FrontMenu), 20, 56, 96, 44, "MENU", ""),
+            k(Part::Key(Key::FrontExit), 132, 56, 96, 44, "EXIT", ""),
+            k(Part::Knob, 30, 200, 180, 56, "", ""),
+            k(Part::Key(Key::Push), 80, 268, 80, 40, "PUSH", ""),
+            k(Part::Key(Key::Band), 20, 420, 96, 44, "BAND", ""),
+            k(Part::Key(Key::Dash), 132, 420, 96, 44, "\u{2014}", ""),
+            k(Part::Power, PANEL_W + 20 + 640 + 20, 200, 44, 120, "", ""),
+        ];
+        // The hand mic: PTT and its own keys, then the 3 x 4 pad.
+        let my = 40 + 480 + 40;
+        let mic: [(Part, &'static str); 10] = [
+            (Part::Ptt(0), "PTT"),
+            (Part::Key(Key::Up), ""),
+            (Part::Key(Key::Down), ""),
+            (Part::Key(Key::Slot), "A/B"),
+            (Part::Key(Key::VfoMem), "V/M"),
+            (Part::Key(Key::Side(1)), "P1"),
+            (Part::Key(Key::Side(2)), "P2"),
+            (Part::Key(Key::Menu), "MENU"),
+            (Part::Key(Key::Exit), "EXIT"),
+            (Part::Key(Key::Aprs), "APRS"),
+        ];
+        for (i, (part, label)) in mic.into_iter().enumerate() {
+            hits.push(k(part, 20 + i as i32 * 94, my, 86, 40, label, ""));
+        }
+        let pad: [(Key, &'static str); 12] = [
+            (Key::Digit(1), "1"),
+            (Key::Digit(2), "2"),
+            (Key::Digit(3), "3"),
+            (Key::Digit(4), "4"),
+            (Key::Digit(5), "5"),
+            (Key::Digit(6), "6"),
+            (Key::Digit(7), "7"),
+            (Key::Digit(8), "8"),
+            (Key::Digit(9), "9"),
+            (Key::Star, "*"),
+            (Key::Digit(0), "0"),
+            (Key::Hash, "#"),
+        ];
+        for (i, (key, label)) in pad.into_iter().enumerate() {
+            hits.push(k(Part::Key(key), 20 + i as i32 * 78, my + 50, 72, 40, label, ""));
+        }
+        let mut f = Face { w, h, sx: sx as usize, sy: sy as usize, hits, led: (u(PANEL_W + 20 + 640 - 40), u(14)), base: vec![0; w * h] };
+        let mut base = std::mem::take(&mut f.base);
+        let mut c = Canvas { px: &mut base, w: w as i32, h: h as i32 };
+        c.fill(0, 0, w as i32, h as i32, 0x0E0F12);
+        // The radio's face, the screen's bezel, the mic's body.
+        c.rrect(u(8), u(16), u(MOBILE_W - 16), u(528), u(20), BODY);
+        c.rrect(sx - u(10), sy - u(10), W * scale as i32 + u(20), H * scale as i32 + u(20), u(10), BEZEL);
+        c.rrect(u(8), u(my - 12), u(MOBILE_W - 16), u(MOBILE_H - my + 4), u(20), 0x16181C);
+        c.text(u(PANEL_W + 20 + 640 + 42), u(330), "VOL", &UI_12, SMALL, Align::Center);
+        let hs = f.hits.clone();
+        for hit in &hs {
+            draw_hit(&mut c, hit, false, scale);
+        }
+        f.base = base;
+        f
+    }
+
     fn draw_base(&mut self, scale: usize, sw: i32) {
         let u = |v: i32| v * scale as i32 / 2;
         let (w, h) = (self.w as i32, self.h as i32);
@@ -131,7 +215,7 @@ impl Face {
         c.text(u(134) - 4 - width("VOL", &UI_12), u(42) - UI_12.line_h as i32 - 2, "VOL", &UI_12, SMALL, Align::Left);
         // Body and the screen's bezel.
         c.rrect(u(90), u(42), u(530), h - u(46), u(28), BODY);
-        c.rrect(self.sx as i32 - u(10), self.sy as i32 - u(10), sw + u(20), 320 * scale as i32 + u(20), u(10), BEZEL);
+        c.rrect(self.sx as i32 - u(10), self.sy as i32 - u(10), sw + u(20), H * scale as i32 + u(20), u(10), BEZEL);
         // The d-pad's surround.
         c.rrect(u(264), u(708), u(176), u(94), u(12), 0x23272D);
         let hits = self.hits.clone();
@@ -170,8 +254,8 @@ impl Face {
 
     /// The screen into the panel at (sx, sy), scaled; `px(x, y)` gives each screen pixel as RGB.
     pub fn put_screen(&self, out: &mut [u32], scale: usize, px: impl Fn(i32, i32) -> u32) {
-        for y in 0..320 {
-            for x in 0..240 {
+        for y in 0..H {
+            for x in 0..W {
                 let c = px(x, y);
                 for dy in 0..scale {
                     let row = (self.sy + y as usize * scale + dy) * self.w + self.sx + x as usize * scale;
@@ -219,7 +303,7 @@ fn draw_hit(c: &mut Canvas, h: &Hit, pressed: bool, scale: usize) {
             c.tri(h.x + u(21), cy, u(12), 2, LABEL);
             c.tri(h.x + h.w - u(21), cy, u(12), 3, LABEL);
         }
-        Part::Key(k @ (Key::Up | Key::Down | Key::Left | Key::Right)) => {
+        Part::Key(k @ (Key::Up | Key::Down | Key::Left | Key::Right)) if h.label.is_empty() => {
             c.rrect(h.x, h.y, h.w, h.h, u(6), if pressed { PRESSED } else { 0x2C3139 });
             let dir = match k {
                 Key::Up => 0,
@@ -232,7 +316,12 @@ fn draw_hit(c: &mut Canvas, h: &Hit, pressed: bool, scale: usize) {
         _ => {
             c.rrect(h.x, h.y, h.w, h.h, u(8), KEY_EDGE);
             c.rrect(h.x + 1, h.y + 1, h.w - 2, h.h - 2, u(8), fill);
-            let side = matches!(h.part, Part::Ptt(_) | Part::Key(Key::Side(_)));
+            // the RM-08's "—" key: drawn as a bar, as printed on the radio
+            if h.label == "\u{2014}" {
+                c.rrect(cx - u(12), h.y + h.h / 2 - u(2), u(24), u(4), u(1), fg);
+                return;
+            }
+            let side = matches!(h.part, Part::Ptt(_) | Part::Key(Key::Side(_))) && W < H;
             let big = if scale >= 2 { &UI_15B } else { &UI_12B };
             if side {
                 // Ferrite's role, stock's name under it.
@@ -242,7 +331,7 @@ fn draw_hit(c: &mut Canvas, h: &Hit, pressed: bool, scale: usize) {
                 if fits {
                     c.text(cx, y + 15, h.small, &UI_12, sub, Align::Center);
                 }
-            } else if h.label.len() == 1 || h.label == "A\u{b7}B\u{b7}C" || matches!(h.label, "OK" | "BACK" | "V/M") {
+            } else if !h.label.is_empty() {
                 // Main legend, then the small one to its right.
                 let lw = width(h.label, big);
                 // the small legend only where it fits (at 1x the keys are narrow)
@@ -374,7 +463,7 @@ mod tests {
     fn fits_a_laptop_and_parts_dont_overlap() {
         let f = Face::new(2);
         assert!(f.h <= 1012, "{} px tall", f.h);
-        let screen = (f.sx as i32, f.sy as i32, 480, 640);
+        let screen = (f.sx as i32, f.sy as i32, W * 2, H * 2);
         for (i, a) in f.hits.iter().enumerate() {
             assert!(a.x >= 0 && a.y >= 0 && a.x + a.w <= f.w as i32 && a.y + a.h <= f.h as i32, "{:?} off the window", a.part);
             let over = |x: i32, y: i32, w: i32, h: i32| a.x < x + w && x < a.x + a.w && a.y < y + h && y < a.y + a.h;
@@ -395,7 +484,7 @@ mod tests {
             let f = Face::new(scale);
             let mut out = vec![0u32; f.w * f.h];
             f.draw(&mut out, &[], 0, false, false, scale);
-            let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../target/sim/face-{scale}x.png"));
+            let p = crate::out_dir().join(format!("face-{scale}x.png"));
             crate::save_rgb(&out, f.w, f.h, &p);
         }
     }

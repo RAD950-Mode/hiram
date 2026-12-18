@@ -32,6 +32,78 @@ pub struct KeyEvent {
     pub press: Press,
 }
 
+/// What a press of a physical key does ([`logical`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mapped {
+    /// The press of the key with this job.
+    Key(KeyEvent),
+    /// Straight to a screen.
+    Open(crate::screens::nav::Dest),
+    Nothing,
+}
+
+/// A press of a physical key as the key with its job: on the RT-950 every key is its own job; on the RM-08, see
+/// [`rm08_logical`]. The one place in ferrite-app that tests the radio feature (`ferrite-checks`).
+#[cfg(not(feature = "radio-rm08"))]
+#[inline(always)]
+pub fn logical(e: KeyEvent) -> Mapped {
+    Mapped::Key(e)
+}
+
+#[cfg(feature = "radio-rm08")]
+#[inline(always)]
+pub fn logical(e: KeyEvent) -> Mapped {
+    rm08_logical(e)
+}
+
+/// Home must have shown this long before the RM-08's short EXIT is A/B there ([`KeyTracker::home_exit`]).
+pub const HOME_SETTLED_MS: u32 = 1000;
+
+/// The name printed on a key only the RM-08 has (the key test): none on the RT-950, which never sends them.
+#[cfg(not(feature = "radio-rm08"))]
+#[inline(always)]
+pub fn front_name(_k: Key) -> &'static [u8] {
+    b""
+}
+
+#[cfg(feature = "radio-rm08")]
+pub fn front_name(k: Key) -> &'static [u8] {
+    match k {
+        Key::FrontMenu => b"MENU",
+        Key::FrontExit => b"EXIT",
+        Key::Push => b"Push",
+        Key::Band => b"BAND",
+        Key::Dash => b"-", // the fonts have no em dash
+        Key::Aprs => b"APRS",
+        _ => b"",
+    }
+}
+
+/// The RM-08's keys (decided Dec 1, 2026: its front panel keeps the holds printed on it). The keys it shares with
+/// the RT-950 are their own jobs; its front panel and mic APRS key:
+/// - MENU: OK; hold V/M. EXIT: BACK; hold A/B (the printed holds).
+/// - The knob's push: OK; hold this screen's options (hold MENU on the RT-950).
+/// - BAND: the next band (RIGHT on home); hold radio mode (not yet).
+/// - "—": SIDE1 (monitor); hold GPS.
+/// - APRS: the messages; hold beacon now (not yet).
+pub fn rm08_logical(e: KeyEvent) -> Mapped {
+    use crate::screens::nav::Dest;
+    let to = |key| Mapped::Key(KeyEvent { key, press: Press::Short });
+    match (e.key, e.press) {
+        (Key::FrontMenu, Press::Short) => to(Key::Menu),
+        (Key::FrontMenu, Press::Long) => to(Key::VfoMem),
+        (Key::FrontExit, Press::Short) => to(Key::Exit),
+        (Key::FrontExit, Press::Long) => to(Key::Slot),
+        (Key::Push, Press::Short | Press::Long | Press::LongUp) => Mapped::Key(KeyEvent { key: Key::Menu, press: e.press }),
+        (Key::Band, Press::Short) => to(Key::Right),
+        (Key::Dash, Press::Short) => to(Key::Side(1)),
+        (Key::Dash, Press::Long) => Mapped::Open(Dest::GpsPosition),
+        (Key::Aprs, Press::Short) => Mapped::Open(Dest::AprsMessages),
+        (Key::FrontMenu | Key::FrontExit | Key::Push | Key::Band | Key::Dash | Key::Aprs, _) => Mapped::Nothing,
+        _ => Mapped::Key(e),
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Held {
     key: Key,
@@ -51,6 +123,9 @@ struct Held {
 /// Up to four keys held at once (SIDE2 + an arrow, # held while another key goes down, ...).
 pub struct KeyTracker {
     held: [Option<Held>; 4],
+    /// The RM-08: when the screen was last seen not home ([`KeyTracker::home_exit`]).
+    #[cfg(feature = "radio-rm08")]
+    not_home_at: u32,
 }
 
 fn repeats(k: Key) -> bool {
@@ -59,7 +134,45 @@ fn repeats(k: Key) -> bool {
 
 impl KeyTracker {
     pub const fn new() -> Self {
-        KeyTracker { held: [None; 4] }
+        KeyTracker {
+            held: [None; 4],
+            #[cfg(feature = "radio-rm08")]
+            not_home_at: 0,
+        }
+    }
+
+    /// The RM-08's short EXIT on home (decided Dec 10, 2026; UI-RULES 1's RM-08 note): the key printed A/B, which as
+    /// BACK had nothing to do there, is A/B once home has shown for [`HOME_SETTLED_MS`], so BACK pressed again and
+    /// again on the way home never flips the slot. `home`: home is the screen now; with every key and every tick
+    /// ([`KeyTracker::note_home`]).
+    #[cfg(not(feature = "radio-rm08"))]
+    #[inline(always)]
+    pub fn home_exit(&mut self, e: KeyEvent, _home: bool, _now: u32) -> KeyEvent {
+        e
+    }
+
+    #[cfg(feature = "radio-rm08")]
+    pub fn home_exit(&mut self, e: KeyEvent, home: bool, now: u32) -> KeyEvent {
+        if !home {
+            self.not_home_at = now;
+            return e;
+        }
+        if (e.key, e.press) == (Key::Exit, Press::Short) && now.wrapping_sub(self.not_home_at) >= HOME_SETTLED_MS {
+            return KeyEvent { key: Key::Slot, press: Press::Short };
+        }
+        e
+    }
+
+    /// Notes the screen at a tick (home or not), for [`KeyTracker::home_exit`].
+    #[cfg(not(feature = "radio-rm08"))]
+    #[inline(always)]
+    pub fn note_home(&mut self, _home: bool, _now: u32) {}
+
+    #[cfg(feature = "radio-rm08")]
+    pub fn note_home(&mut self, home: bool, now: u32) {
+        if !home {
+            self.not_home_at = now;
+        }
     }
 
     pub fn down(&mut self, key: Key, now: u32) {
@@ -156,6 +269,44 @@ mod tests {
     use super::*;
     extern crate std;
     use std::vec::Vec;
+
+    /// The RM-08's front panel keeps its printed holds (decided Dec 1, 2026); the RT-950's keys pass through.
+    #[test]
+    fn rm08_keys_do_their_printed_jobs() {
+        use crate::screens::nav::Dest;
+        let ev = |key, press| KeyEvent { key, press };
+        let short = |key| Mapped::Key(ev(key, Press::Short));
+        assert_eq!(rm08_logical(ev(Key::FrontMenu, Press::Short)), short(Key::Menu));
+        assert_eq!(rm08_logical(ev(Key::FrontMenu, Press::Long)), short(Key::VfoMem), "hold MENU = V/M");
+        assert_eq!(rm08_logical(ev(Key::FrontExit, Press::Short)), short(Key::Exit));
+        assert_eq!(rm08_logical(ev(Key::FrontExit, Press::Long)), short(Key::Slot), "hold EXIT = A/B");
+        assert_eq!(rm08_logical(ev(Key::Push, Press::Long)), Mapped::Key(ev(Key::Menu, Press::Long)), "hold Push = options");
+        assert_eq!(rm08_logical(ev(Key::Dash, Press::Long)), Mapped::Open(Dest::GpsPosition), "hold \u{2014} = GPS");
+        assert_eq!(rm08_logical(ev(Key::FrontMenu, Press::LongUp)), Mapped::Nothing, "a hold's release does nothing more");
+        for k in [Key::Menu, Key::Exit, Key::Up, Key::Side(1), Key::Digit(5), Key::Hash] {
+            for p in [Press::Short, Press::Long, Press::Repeat, Press::LongUp] {
+                assert_eq!(rm08_logical(ev(k, p)), Mapped::Key(ev(k, p)), "{k:?} {p:?} unchanged");
+            }
+        }
+    }
+
+    /// The RM-08's short EXIT on home (Dec 10, 2026): A/B once home has shown a second, BACK before that (BACK pressed
+    /// on the way home never flips the slot); never off home, and only the short press.
+    #[cfg(feature = "radio-rm08")]
+    #[test]
+    fn rm08_exit_on_a_settled_home_is_a_b() {
+        let ev = |key, press| KeyEvent { key, press };
+        let exit = ev(Key::Exit, Press::Short);
+        let mut t = KeyTracker::new();
+        assert_eq!(t.home_exit(exit, false, 10_000), exit, "off home: BACK");
+        assert_eq!(t.home_exit(exit, true, 10_500), exit, "home 0.5 s: still BACK");
+        t.note_home(true, 10_900);
+        assert_eq!(t.home_exit(exit, true, 11_000), ev(Key::Slot, Press::Short), "home a second: A/B");
+        assert_eq!(t.home_exit(ev(Key::Exit, Press::Long), true, 11_000), ev(Key::Exit, Press::Long), "a hold is not");
+        assert_eq!(t.home_exit(ev(Key::Menu, Press::Short), true, 11_000), ev(Key::Menu, Press::Short));
+        t.note_home(false, 12_000);
+        assert_eq!(t.home_exit(exit, true, 12_400), exit, "back home 0.4 s: BACK");
+    }
 
     fn run(t: &mut KeyTracker, from: u32, to: u32) -> Vec<KeyEvent> {
         let mut v = Vec::new();

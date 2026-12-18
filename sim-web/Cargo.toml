@@ -10,6 +10,10 @@ description = "The simulator for the browser: SimCore behind a plain C ABI for a
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+# The RM-08 (ferrite_core::model): the web sim for its 320 x 240 screen.
+radio-rm08 = ["ferrite-sim/radio-rm08"]
+
 [dependencies]
 ferrite-core.workspace = true
 ferrite-sim = { path = "../sim" }

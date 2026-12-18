@@ -141,7 +141,10 @@ static SPEAKER_ON: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 fn speaker(on: bool) {
     SPEAKER_ON.store(on, core::sync::atomic::Ordering::Relaxed);
     pb8(on);
-    AMP_EN[1].write(on);
+    // The RM-08's PE4 is its local audio path, held high as stock holds it whenever it isn't transmitting (switching
+    // it with the amp thumped, bench Dec 7, 2026); the RT-950's second amp enable follows the speaker.
+    AMP_EN[1].write(on || ferrite_core::model::MODEL.id == 2);
+    crate::board::speaker(on); // the RM-08's mute and audio gate (nothing on the RT-950)
 }
 
 /// SND-12.7: this key-up uses the radio's own mic with a speaker mic connected (its PTT pressed), so PB8, which

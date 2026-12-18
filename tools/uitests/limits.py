@@ -8,7 +8,7 @@ from .core import test
 def walk(t, path, steps, start_low=60):
     """The values the menu row at `path` (MENU 0 ...) takes, from its lowest (`start_low` knob steps down) up,
     `steps` steps; the readback's value each time."""
-    u = t.keys("MENU " + path)
+    u = t.keys("OK " + path)
     name = u.sel["name"]
     u = t.knob(-start_low)
     seen = [u.sel["value"]]
@@ -33,7 +33,7 @@ def tx_timeout_range(t):
 @test("VOX-14.3", pages=("Group",))
 def vox_level_help(t):
     """0 8 2 2's help line says a higher VOX level needs a louder voice."""
-    u = t.keys("MENU 0 8 2 2")
+    u = t.keys("OK 0 8 2 2")
     t.eq(u.sel["name"], "Level", "MENU 0 8 2 2")
     h = u["help"] or {}
     text = " ".join(h.get("args", []))
@@ -45,7 +45,7 @@ def s_meter_styles(t):
     """The S-meter style (0 7 3 1) is Bars or dBm, nothing else; the cards' signal follows it."""
     ok, why = t.cmd_err(f"set 0 7 3 1 {t.get('0 7 3 1')}")
     t.need(ok, f"the S-meter style isn't settable yet: {why}")
-    u = t.keys("MENU 0 7 3 1")
+    u = t.keys("OK 0 7 3 1")
     t.eq(u.sel["name"], "S-meter", "MENU 0 7 3 1")
     seen = []
     for _ in range(4):
@@ -66,7 +66,7 @@ def squelch_screen_floor(t):
     noise floor beside it ("Noise floor -125 dBm"), smoothed: two readings a moment apart stay close."""
     stopped = t.stop_scans()
     t.cmd("slot A vfo 146.55")
-    t.r.down("SIDE1")
+    t.down("SIDE1")
     try:
         t.r.knob(1)
         t.r.knob(-1)
@@ -81,7 +81,7 @@ def squelch_screen_floor(t):
         t.check(sq["s"], "the live signal beside it", sq)
         t.note(f"floor {f1} then {f2} dBm, signal {sq['s']}")
     finally:
-        t.r.up("SIDE1")
+        t.up("SIDE1")
         t.put_back(stopped)
 
 
@@ -96,7 +96,7 @@ def power_shows_level_names(t):
         u = t.home()
         p = u.active["power"]
         t.check(p in ("LOW", "MID", "HIGH"), "the card: a level name", p)
-        u = t.keys("MENU")
+        u = t.keys("OK")
         t.check(u.row("TX power")["value"] in ("Low", "Mid", "High"), "the quick menu: a level name",
                 u.row("TX power"))
         t.home()
@@ -106,7 +106,7 @@ def power_shows_level_names(t):
     # HOME-4.2: "No TX" where the region has no 1.25 m.
     t.check(u.active["power"] in ("LOW", "No TX"), "1.25 m: LOW (TX-9), or No TX outside the region's bands",
             u.active["power"])
-    u = t.keys("MENU")
+    u = t.keys("OK")
     t.eq(u.row("TX power")["value"], "Mid", "and the quick menu says it")
 
 
@@ -151,11 +151,11 @@ def backlight_timeout_and_wake(t):
 def about_without_the_patch(t):
     """Without an SSB patch About says "Not installed", and the SSB patch page (0 9 6) says how to install it:
     the flasher's --ssb-from or Ferrite Console."""
-    u = t.keys("MENU 0 9 8")
+    u = t.keys("OK 0 9 8")
     t.need(u.row("SSB patch")["value"] != "Installed", "the SSB patch is installed (needs a radio without it)")
     t.eq(u.row("SSB patch")["value"], "Not installed", "About")
     t.home()
-    u = t.keys("MENU 0 9 6 MENU")
+    u = t.keys("OK 0 9 6 OK")
     h = " ".join((u["help"] or {}).get("args", []))
     t.check("--ssb-from" in h and "Ferrite Console" in h, "the page names the way to install it", h)
 
@@ -163,10 +163,10 @@ def about_without_the_patch(t):
 @test("SELF-7", pages=("Group", "Info"))
 def about_explains_the_update_route(t):
     """There is no firmware-update screen (System has no update row); About explains the stock bootloader's route
-    (hold PF1 + PF2 while switching on, then the flasher)."""
-    u = t.keys("MENU 0 9")
+    (on the RT-950 hold PF1 + PF2 while switching on, then the flasher; the RM-08's goes over USB)."""
+    u = t.keys("OK 0 9")
     t.check(not any("update" in n.lower() for n in u.names()), "System: no update row", u.names())
     t.home()
-    u = t.keys("MENU 0 9 8")
+    u = t.keys("OK 0 9 8")
     h = " ".join((u["help"] or {}).get("args", []))
-    t.check("PF1 + PF2" in h and "switching on" in h, "About: the bootloader route", h)
+    t.check(all(w in h for w in t.word("update_route")), "About: the bootloader route", h)

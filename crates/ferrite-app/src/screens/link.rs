@@ -12,7 +12,7 @@ use crate::keys::{KeyEvent, Press};
 use crate::App;
 use ferrite_core::keys::Key;
 use ferrite_ui::gfx::*;
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
@@ -21,6 +21,12 @@ use ufmt::uwrite;
 pub enum LinkPage {
     Status,
     Progress,
+    /// The RM-08's Bluetooth search (MENU 0 3 9 2).
+    #[cfg(feature = "bt-audio")]
+    BtSearch,
+    /// The RM-08's saved Bluetooth devices (MENU 0 3 9 3); true: Push forgets the device instead of connecting.
+    #[cfg(feature = "bt-audio")]
+    BtDevices(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -36,6 +42,17 @@ pub enum LinkAnswer {
 }
 
 const ROWS: [(&str, Val<()>); 4] = [
+    // The RM-08's module (its Bluetooth task): off, starting, on, audio connected, or not answering.
+    #[cfg(feature = "bt-audio")]
+    ("Bluetooth", |Ctx { dev: d, .. }, b| {
+        if d.bt {
+            b.set(b"Audio connected");
+            return BLUE;
+        }
+        b.set(d.bt08.word());
+        TEXT
+    }),
+    #[cfg(not(feature = "bt-audio"))]
     ("Bluetooth", |Ctx { app: a, dev: d, .. }, b| {
         if d.bt {
             b.set(b"Connected");
@@ -69,7 +86,7 @@ const ROWS: [(&str, Val<()>); 4] = [
     }),
 ];
 
-pub(crate) const STATUS: Table<()> = Table { rows: &ROWS, go: &[], y: 22, h: 20, style: w::KV_STATUS };
+pub(crate) const STATUS: Table<()> = Table { rows: &ROWS, go: &[], y: 22 + w::TOP_DY as i16, h: 20, style: w::KV_STATUS };
 
 impl Link {
     pub fn new(page: LinkPage) -> Self {
@@ -82,6 +99,10 @@ impl View for Link {
         match self.page {
             LinkPage::Status => "Link status",
             LinkPage::Progress => "Writing",
+            #[cfg(feature = "bt-audio")]
+            LinkPage::BtSearch => "Search devices",
+            #[cfg(feature = "bt-audio")]
+            LinkPage::BtDevices(_) => "Devices",
         }
     }
 
@@ -89,6 +110,10 @@ impl View for Link {
         b.set(match self.page {
             LinkPage::Status => b"Link".as_slice(),
             LinkPage::Progress => b"Writing",
+            #[cfg(feature = "bt-audio")]
+            LinkPage::BtSearch => b"Search",
+            #[cfg(feature = "bt-audio")]
+            LinkPage::BtDevices(_) => b"Devices",
         });
     }
 
@@ -106,8 +131,15 @@ impl View for Link {
             }
             (LinkPage::Progress, ..) => {}
             (_, Key::Exit, Short) => app.back(),
+            #[cfg(feature = "bt-audio")]
+            (LinkPage::BtSearch | LinkPage::BtDevices(_), ..) => bt::key(self, app, e),
             _ => {}
         }
+    }
+
+    #[cfg(feature = "bt-audio")]
+    fn knob(self, app: &mut App, d: i32, _: &impl ChannelStore) {
+        bt::knob(self, app, d);
     }
 
     fn ptt(self, app: &mut App, down: bool) {
@@ -125,14 +157,17 @@ impl View for Link {
             }
             LinkPage::Progress => {
                 let pct = dev.link.write_pct.unwrap_or(100);
-                app.message(lcd, b"Writing", b"from Ferrite Console", b"Keys are ignored while Console writes. BACK cancels.", TEXT);
+                app.message(lcd, b"Writing", b"from Ferrite Console", by_radio!(b"Keys are ignored while Console writes. BACK cancels.", rm08 = b"Keys are ignored while Console writes. EXIT cancels."), TEXT);
                 if app.dirty(R_NOTE, Mix::new().h(&pct).get()) {
                     let mut t = Buf::<8>::new();
                     let _ = uwrite!(t, "{} %", pct);
-                    w::progress(lcd, 30, 210, 180, 6, pct, BLUE);
-                    w::field(lcd, 10, 220, 222, 240, 236, t.as_bytes(), &w::st(&ferrite_ui::assets::UI_12B, TEXT, BG, Align::Center));
+                    let y = (w::HINT_Y - 30).min(210); // a short screen: up, so the percentage clears the hint bar
+                    w::progress(lcd, W / 2 - 90, y, 180, 6, pct, BLUE);
+                    w::field(lcd, 10, W - 20, y + 12, y + 30, y + 26, t.as_bytes(), &w::st(&ferrite_ui::fonts::BODY_B, TEXT, BG, Align::Center));
                 }
             }
+            #[cfg(feature = "bt-audio")]
+            LinkPage::BtSearch | LinkPage::BtDevices(_) => bt::render(self, app, lcd),
         }
     }
 
@@ -140,6 +175,23 @@ impl View for Link {
         match self.page {
             LinkPage::Progress => hints!("BACK" "Cancel"),
             LinkPage::Status => hints!("BACK" "Back"),
+            #[cfg(feature = "bt-audio")]
+            LinkPage::BtSearch => hints!("Push" "Connect", "#" "Again", "EXIT" "Back"),
+            #[cfg(feature = "bt-audio")]
+            LinkPage::BtDevices(_) => hints!("Knob" "Action", "Push" "Do it", "EXIT" "Back"),
         }
     }
+}
+
+/// The RM-08's Bluetooth device pages (MENU 0 3 9 2 and 0 3 9 3), drawn as its menus are: the scrolling list, the
+/// help beside it. Nothing here reaches the transmitter: a page asks the Bluetooth task (`App::bt_ask`) and reads
+/// what it says ([`crate::z_bluetooth::BtUi`]).
+#[cfg(feature = "bt-audio")]
+#[path = "../ui/rm08/z_link_bt.rs"]
+mod bt;
+
+/// MENU 0 3 9 2's screen: a search starts as it opens.
+#[cfg(feature = "bt-audio")]
+pub(crate) fn bt_search(app: &mut App) -> crate::Screen {
+    crate::Screen::Link(bt::open_search(app))
 }

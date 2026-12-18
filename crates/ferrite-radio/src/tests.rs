@@ -74,6 +74,13 @@ fn key_up_order_on_the_pins() {
     go(&mut hw, &s, &st);
     let zero = hw.at(|e| *e == Ev::Pa(0)).unwrap();
     let rx_off = hw.at(|e| *e == Ev::Pin(Pin::Sel(Sel::VhfRx), false)).unwrap();
+    if crate::dry::ON {
+        // A dry-only radio: the same order with no TX select and a ramp of zeros (`dry_only_ptt_over_never_keys`).
+        let key = hw.at(|e| *e == Ev::Key(0)).unwrap();
+        assert!(zero < rx_off && rx_off < key && hw.at(pa_up).is_none(), "{:?}", hw.evs());
+        assert!(hw.at(|e| matches!(e, Ev::Pin(Pin::Sel(s), true) if s.is_tx())).is_none(), "{:?}", hw.evs());
+        return;
+    }
     let tx_on = hw.at(|e| *e == Ev::Pin(Pin::Sel(Sel::VhfTx), true)).unwrap();
     let key = hw.at(|e| *e == Ev::Key(0)).unwrap();
     let ramp = hw.at(pa_up).unwrap();
@@ -214,6 +221,12 @@ fn crossband_audio_switching_as_stock() {
     let mut s = Steps::default();
     seq.key_xb(&req(UHF, VHF), &mut path, 0, &mut s).unwrap();
     let st = go(&mut hw, &s, &st);
+    if crate::dry::ON {
+        // A dry-only radio: the receiving side stays, the TX select never rises, the PA stays at 0 (the order of
+        // the rest is the PA's: this test on a radio that keys).
+        assert!(st.sel[Sel::VhfRx as usize] && !st.sel[Sel::UhfTx as usize] && st.pa == 0, "{:?}", hw.evs());
+        return;
+    }
     assert!(st.sel[Sel::VhfRx as usize] && st.sel[Sel::UhfTx as usize], "receiving side stays selected");
     let last_ramp = hw.log.iter().rposition(|(_, e)| pa_up(e)).unwrap();
     let audio = hw.at(|e| *e == Ev::Pin(Pin::RepeatAudio, false)).unwrap();
@@ -590,7 +603,7 @@ fn same_modem_setup() {
 fn key_reads_back_before_the_pa() {
     for (high, r36) in [(true, 0x7F), (false, 0x57)] {
         let (mut b, want) = keyed_ready();
-        assert_eq!(chip::key_mic(&mut b, high, &want), Ok(()));
+        assert_eq!(chip::key_mic(&mut b, high, None, &want), Ok(()));
         let bus = b.release();
         assert_eq!(bus.last(reg::POWER), Some(chip::REG30_TX_MIC));
         assert_eq!(bus.last(reg::PA), Some(r36));
@@ -890,19 +903,19 @@ fn any_wrong_read_back_refuses() {
         (Bk4829::new(bus), want)
     };
     let (mut b, want) = stuck(reg::POWER, 0x0200);
-    assert_eq!(chip::key_mic(&mut b, true, &want), Err(ReadBack::Power));
+    assert_eq!(chip::key_mic(&mut b, true, None, &want), Err(ReadBack::Power));
     assert!(b.release().last(reg::PA).is_none(), "no REG_36 after a failed read-back");
     let (mut b, want) = stuck(reg::FREQ_LO, 0x0001);
-    assert_eq!(chip::key_mic(&mut b, true, &want), Err(ReadBack::Freq));
+    assert_eq!(chip::key_mic(&mut b, true, None, &want), Err(ReadBack::Freq));
     assert!(b.release().last(reg::PA).is_none());
     let (mut b, mut want) = keyed_ready();
     want.freq += 1; // the word in the chip isn't the one asked for
-    assert_eq!(chip::key_mic(&mut b, true, &want), Err(ReadBack::Freq));
+    assert_eq!(chip::key_mic(&mut b, true, None, &want), Err(ReadBack::Freq));
     let (mut b, want) = stuck(0x3B, 0x1235);
-    assert_eq!(chip::key_mic(&mut b, true, &want), Err(ReadBack::Xtal));
+    assert_eq!(chip::key_mic(&mut b, true, None, &want), Err(ReadBack::Xtal));
     assert!(b.release().last(reg::PA).is_none());
     let (mut b, want) = stuck(reg::PA, 0x0000);
-    assert_eq!(chip::key_mic(&mut b, false, &want), Err(ReadBack::Bias));
+    assert_eq!(chip::key_mic(&mut b, false, None, &want), Err(ReadBack::Bias));
 }
 
 /// TONE-13, TONE-19.1, TONE-19.3, DTMF-7, DTMF-8, DTMF-11: while keyed a tone burst or a DTMF symbol (A-D too) switches
@@ -1535,6 +1548,156 @@ fn hf_36_same_mode_retune_keeps_the_speaker() {
     assert!(!keep(true, true, SiUp::Other, false), "the SI4732 powering up (or in FM): quiet first");
     assert!(!keep(true, false, SiUp::Am, false), "from a BK4829 onto the SI4732: quiet first");
     assert!(!keep(false, true, SiUp::Am, false), "onto a BK4829 (18 MHz and up in AM): quiet first");
+}
+
+/// A radio whose hardware records (`RecHw`) and whose two chips are recording buses behind the dry-only gate, as
+/// the firmware's chip bus (`dry::Held` in every register write and read): the key-up's chip steps for real, the
+/// microphone's key with its read-back, the end tone, the unkey.
+struct DryRig {
+    hw: RecHw,
+    wire: [RecBus; 2],
+    held: [crate::dry::Held; 2],
+    freq: Freq10,
+    keyed: u8,
+}
+
+impl DryRig {
+    fn chip(&mut self, n: u8) -> Bk4829<crate::dry::DryBus<'_, &mut RecBus>> {
+        let n = n as usize & 1;
+        Bk4829::new(crate::dry::DryBus { bus: &mut self.wire[n], held: &mut self.held[n] })
+    }
+    /// Every REG_30 the chips themselves were given.
+    fn reg30s(&self) -> Vec<u16> {
+        self.wire.iter().flat_map(|w| w.writes.iter().filter(|x| x.0 == reg::POWER).map(|x| x.1)).collect()
+    }
+}
+
+impl crate::run::Hw for DryRig {
+    fn pin(&mut self, p: Pin, high: bool) {
+        self.hw.pin(p, high)
+    }
+    fn relay_is(&mut self) -> bool {
+        self.hw.relay_is()
+    }
+    async fn wait_ms(&mut self, ms: u32) {
+        self.hw.wait_ms(ms).await
+    }
+    fn muted(&mut self, m: bool) {
+        self.hw.muted(m)
+    }
+    fn si_used(&mut self) -> bool {
+        self.hw.si_used()
+    }
+    fn set_si_used(&mut self) {
+        self.hw.set_si_used()
+    }
+    fn pa_zero(&mut self) {
+        self.hw.pa_zero()
+    }
+    fn pa_set(&mut self, v: u8) {
+        self.hw.pa_set(v)
+    }
+    fn pa_level(&mut self) -> u8 {
+        self.hw.pa_level()
+    }
+    fn key_chip(&mut self, n: u8) -> bool {
+        let freq = self.freq;
+        let mut b = self.chip(n);
+        chip::tx_setup(&mut b, &setup(freq, false, 885));
+        let ok = chip::key_mic(&mut b, true, None, &chip::TxExpect { freq, reg3b: 0, narrow: false }).is_ok();
+        self.hw.key_ok = ok;
+        self.keyed = n;
+        self.hw.key_chip(n)
+    }
+    fn chip_fault(&mut self, n: u8) {
+        self.hw.chip_fault(n)
+    }
+    fn unkey_chip(&mut self, n: u8) {
+        self.chip(n).tx_off();
+        self.hw.unkey_chip(n)
+    }
+    fn mic_off(&mut self, n: u8) {
+        self.hw.mic_off(n)
+    }
+    async fn end_tone(&mut self) {
+        let n = self.keyed;
+        let mut b = self.chip(n);
+        assert_eq!(chip::keyed_tone(&mut b, Some(1000), None, true), (true, true));
+        assert_eq!(chip::keyed_tone(&mut b, None, None, false), (false, true), "the microphone's read-back");
+        self.hw.end_tone().await
+    }
+    async fn cw_id(&mut self) {
+        self.hw.cw_id().await
+    }
+    async fn tail_elim(&mut self) {
+        self.hw.tail_elim().await
+    }
+}
+
+/// TX-48, dry only (the RM-08, `ferrite_core::model::DRY_ONLY`): a whole PTT over, key-up to unkey with the end tone,
+/// CW ID and tail, on VHF, UHF and HF: the sequencer's plans run with their waits and the chip steps with their
+/// read-backs, but on a dry-only radio no TX select goes high, the PA drive stays at 0 and no chip is given a REG_30
+/// with a transmit enable (the PA gain, the transmit DSP). On a radio that keys the same rig keys, so the test can
+/// see the difference.
+#[test]
+fn dry_only_ptt_over_never_keys() {
+    for f in [VHF, UHF, TEN_M] {
+        let (mut path, mut seq, hw, st) = receiving(f);
+        let mut rig = DryRig { hw, wire: [RecBus::new(), RecBus::new()], held: Default::default(), freq: f, keyed: 9 };
+        let mut s = Steps::default();
+        seq.key(&req(f, f), &mut path, 0, &mut s).unwrap();
+        block_on(run(&mut rig, &s));
+        let st = rig.hw.check(&st);
+        let key_log = rig.hw.evs();
+        assert!(key_log.iter().any(|e| matches!(e, Ev::Key(_))), "keyed as far as the firmware knows: {key_log:?}");
+        assert!(!key_log.iter().any(|e| matches!(e, Ev::Fault(_))), "the read-back passes: {key_log:?}");
+        let held_keyed = rig.held.iter().any(|h| h.holding());
+        let cfg = Cfg { end_tone: true, cw_id: true, tail: true, ..Cfg::default() };
+        let mut s = Steps::default();
+        rig.hw.log.clear();
+        seq.release(&cfg, &mut path, 5_000, &mut s);
+        block_on(run(&mut rig, &s));
+        rig.hw.check(&st);
+        let all: Vec<Ev> = key_log.into_iter().chain(rig.hw.evs()).collect();
+        assert!(all.contains(&Ev::EndTone) && all.contains(&Ev::Tail) && all.iter().any(|e| matches!(e, Ev::Unkey(_))));
+        let tx_sel = all.iter().any(|e| matches!(e, Ev::Pin(Pin::Sel(s), true) if s.is_tx()));
+        let pa = all.iter().any(pa_up);
+        let tx30 = rig.reg30s().iter().any(|v| v & crate::dry::REG30_TX_BITS != 0);
+        if crate::dry::ON {
+            assert!(!tx_sel, "{f}: a TX select went high: {all:?}");
+            assert!(!pa, "{f}: the PA drive went up: {all:?}");
+            assert!(!tx30, "{f}: a chip was keyed: {:x?}", rig.reg30s());
+            assert!(held_keyed, "{f}: the key-up's REG_30 held back while keyed");
+            assert!(rig.held.iter().all(|h| !h.holding()), "{f}: let go at the unkey");
+        } else {
+            assert!(tx_sel && pa && tx30 && !held_keyed, "{f}: a radio that keys keys: {all:?}");
+        }
+    }
+}
+
+/// TX-48, dry only: the chip bus's gate on its own. A REG_30 with a transmit enable reaches the chip as 0 and reads
+/// back as written; receive, 0 or a soft reset let it go; other registers pass. Nothing changes on a radio that keys.
+#[test]
+fn dry_only_chip_bus() {
+    use crate::dry::{DryBus, Held};
+    let mut held = Held::default();
+    let mut wire = RecBus::new();
+    let mut b = Bk4829::new(DryBus { bus: &mut wire, held: &mut held });
+    for tx in [chip::REG30_TX_MIC, 0xC3FA, 0x0008, 0x0002] {
+        b.write(reg::POWER, tx);
+        assert_eq!(b.read(reg::POWER), tx, "reads back as written");
+        b.write(reg::PA, 0x7F); // REG_36, the PA gains: passed (inert with REG_30 off)
+        b.write(reg::POWER, 0xBFF1);
+        assert_eq!(b.read(reg::POWER), 0xBFF1);
+        b.write(reg::POWER, tx);
+        b.write(reg::ID, 0); // soft reset
+        assert_eq!(b.read(reg::POWER), if crate::dry::ON { 0 } else { tx });
+    }
+    let w: Vec<(u8, u16)> = wire.writes.clone();
+    let tx30 = w.iter().filter(|x| x.0 == reg::POWER && x.1 & crate::dry::REG30_TX_BITS != 0).count();
+    assert_eq!(tx30, if crate::dry::ON { 0 } else { 8 }, "{w:x?}");
+    assert_eq!(w.iter().filter(|x| x.0 == reg::PA).count(), 4);
+    assert_eq!(core::mem::size_of::<Held>() == 0, !crate::dry::ON, "zero-sized on a radio that keys");
 }
 
 /// PWR-23.5, HF-19 (decision 351): leaving HF mode powers the SI4732 down when HF's last tune was on it, or

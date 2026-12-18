@@ -3,7 +3,8 @@
 //! blank. Also counts what a name's drawing reads from the chip. One test: the parts reader is the process's.
 
 use ferrite_core::part;
-use ferrite_ui::assets::{NAME_22, NAME_26, UI_15B};
+use ferrite_ui::assets::{NAME_22, NAME_26};
+use ferrite_ui::fonts::TITLE as UI_15B; // the fallback: the title font (UI_20B on a Large radio)
 use ferrite_ui::canvas::banded;
 use ferrite_ui::fb::FrameBuffer;
 use ferrite_ui::font4::Font4;
@@ -113,7 +114,9 @@ fn name_fonts_from_their_part() {
         .sum();
     eprintln!("NAME_26 {:?}: {reads} reads, {bytes} bytes (glyphs {glyphs} bytes)", std::str::from_utf8(NAME).unwrap());
     assert!(bytes as usize <= glyphs * 3 / 2, "{bytes} bytes read for {glyphs} of glyphs");
-    assert!(reads as usize <= NAME.len() * 5, "{reads} reads");
+    // (a small-stack radio's bands are half as tall, so twice as many: the RM-08's)
+    let bands = 1920 / ferrite_ui::canvas::BAND_PX;
+    assert!(reads as usize <= NAME.len() * 5 * bands, "{reads} reads");
 
     // Without the part (an older .ffw, a failed write): UI_15B, not blank.
     chip(ferrite_core::BUILD, false);

@@ -12,6 +12,7 @@ firmware for the Radtel RT-950 Pro, and usable on anything with the same parts.
 | [`nmea`](crates/nmea) | GPS sentences (GGA, RMC, GSV, any talker): position, time, speed, course, satellites; about 300 bytes | 0.1 |
 | [`si4732`](crates/si4732) | SI4732 broadcast receiver: FM, AM, SW, SSB (patch from external flash), RDS | 0.1 |
 | [`bk4829`](crates/bk4829) | BK4829 transceiver: 3-wire bus (read alignment detected), stock's start-up, tuning, squelch, CTCSS/DCS, DTMF, FSK modem; transmit only with the `tx` feature | 0.1 |
+| [`at32-usbd`](at32-usbd) | AT32F403A USB full-speed device (STM32F103-style block) with the RM-08's HID identity, Radtel's 0xF0 / CRC-16 report framing, and a console byte pipe | 0.1, not run on a radio yet |
 
 Every crate follows the same rules:
 

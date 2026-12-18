@@ -6,22 +6,19 @@
 
 use crate::hints;
 use crate::text::Txt;
-use super::forms::para;
 use super::nav::Dest;
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::{ChanWrite, ChannelStore, ZoneId};
 use crate::data::Op;
 use crate::keys::{KeyEvent, Press};
-use crate::slot::{chan_label, tone_text};
+use crate::slot::chan_label;
 use crate::{App, Screen, Slot, MENU_TIMEOUT_MS};
 use ferrite_core::keys::Key;
 use ferrite_core::msg::{RadioCmd, SLOTS};
-use ferrite_ui::assets::*;
 use ferrite_ui::gfx::*;
 use ferrite_ui::panel::Panel;
 use ferrite_ui::text::Buf;
-use ferrite_ui::widgets as w;
 
 /// What is being confirmed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -92,11 +89,11 @@ pub(crate) fn words(ask: Ask) -> (&'static str, Option<Txt>, Txt, &'static str) 
         Ask::DeletePreset(_) => ("Delete this range?", Some(txt!("Its skipped frequencies too.")), txt!("Every other range preset, and the channels."), "Delete"),
         Ask::ClearSkips => ("Clear the skip list?", None, txt!("The channels and frequencies themselves, and the range presets."), "Clear"),
         Ask::ClearRecent => ("Clear the recent list?", None, txt!("The HF VFOs and your channels."), "Clear"),
-        Ask::ToneTx(_) => ("Set the TX tone too?", None, txt!("The RX tone is already set. BACK leaves TX as it is."), "Set"),
+        Ask::ToneTx(_) => ("Set the TX tone too?", None, txt!("The RX tone is already set. BACK leaves TX as it is.", rm08 = "The RX tone is already set. EXIT leaves TX as it is."), "Set"),
         Ask::AcceptCal => (
             "Use the calibration as it is?",
-            Some(txt!("Ferrite's record of it. It changed since Ferrite first read it: another firmware may have written it.")),
-            txt!("The calibration, read only. Each value is checked first: it is used only if all of them pass."),
+            Some(txt!("Ferrite's record of it. It changed since Ferrite first read it: another firmware may have written it.", xl = "Ferrite's record of it: another firmware may have changed it since.")),
+            txt!("The calibration, read only. Each value is checked first: it is used only if all of them pass.", xl = "The calibration, read only, used only if every value passes its check."),
             "Use it",
         ),
         Ask::CopyToVfo => (
@@ -107,6 +104,9 @@ pub(crate) fn words(ask: Ask) -> (&'static str, Option<Txt>, Txt, &'static str) 
         ),
     }
 }
+
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
+super::layout!("confirm");
 
 impl View for Confirm {
     fn name(self) -> &'static str {
@@ -233,66 +233,7 @@ impl View for Confirm {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let (mut title, goes, kept, _) = words(self.ask);
-        if self.since != 0 {
-            title = ["Resetting in 3 s", "Resetting in 2 s", "Resetting in 1 s"][(app.now.wrapping_sub(self.since) / 1000).min(2) as usize];
-        }
-        // What it names: the channel (the one to delete, or the active slot's for the copy), the zone, the tone.
-        let mut what = Buf::<40>::new();
-        let chan = match self.ask {
-            Ask::DeleteChannel(n) => Some(n),
-            Ask::CopyToVfo => app.slot(app.active).ch.filter(|_| app.slot(app.active).on_channel()).map(|c| c.num),
-            _ => None,
-        };
-        match self.ask {
-            Ask::DeleteChannel(_) | Ask::CopyToVfo => {
-                if let Some(n) = chan {
-                    let mut l = Buf::<32>::new();
-                    chan_label(n, &mut l);
-                    what.push(l.as_bytes());
-                    if let Some(c) = cx.store.get(n) {
-                        what.push(" \u{b7} ".as_bytes());
-                        what.push(c.name());
-                        // The frequency only when it fits whole: a cut-off number is worse than none.
-                        let mut full = what;
-                        full.push(" \u{b7} ".as_bytes());
-                        full.push(w::freq3(c.rx).as_bytes());
-                        if ferrite_ui::gfx::text4_width(full.as_bytes(), &UI_12B) <= 208 {
-                            what = full;
-                        }
-                    }
-                }
-            }
-            Ask::DeleteZone(z) => {
-                what.set(cx.store.zone_label(z, b"?", b"?").as_bytes());
-                let _ = ufmt::uwrite!(what, " \u{b7} {} channels", cx.store.zone_len(z));
-            }
-            Ask::DeletePreset(i) => what.set(cx.store.data().preset(i).map_or(Buf::<12>::new(), |p| p.name).as_bytes()),
-            Ask::ToneTx(t) => {
-                let mut b = Buf::<16>::new();
-                tone_text(t, &mut b);
-                what.set(b.as_bytes());
-            }
-            Ask::Reset { .. } | Ask::AcceptCal | Ask::ClearSkips | Ask::ClearRecent => {}
-        }
-        if app.dirty(R_TOP, Mix::new().h(&self.ask).h(&what).h(&title).get()) {
-            lcd.fill(0, 21, 240, 279, BG);
-            let col = if matches!(self.ask, Ask::ToneTx(_) | Ask::CopyToVfo) { TEXT } else { AMBER };
-            w::field(lcd, 12, 216, 36, 54, 50, title.as_bytes(), &w::st(&UI_12B, col, BG, Align::Left));
-            let mut y = 64;
-            if !what.is_empty() {
-                lcd.fill_r(8, y, 224, 30, 2, SURFACE);
-                w::field(lcd, 16, 208, y + 6, y + 24, y + 20, what.as_bytes(), const { &w::st(&UI_12B, TEXT, SURFACE, Align::Left) });
-                y += 40;
-            }
-            if let Some(goes) = goes {
-                w::field(lcd, 12, 216, y, y + 17, y + 13, b"Goes", const { &w::st(&UI_12B, SUB, BG, Align::Left) });
-                y += 18 + 17 * para(lcd, 12, y + 18, 216, 4, 17, crate::text::load(goes).as_bytes(), &UI_12, TEXT, BG);
-                y += 8;
-            }
-            w::field(lcd, 12, 216, y, y + 17, y + 13, b"Kept", const { &w::st(&UI_12B, SUB, BG, Align::Left) });
-            para(lcd, 12, y + 18, 216, 4, 17, crate::text::load(kept).as_bytes(), &UI_12, TEXT, BG);
-        }
+        layout::render(self, app, lcd, cx);
     }
 
     fn hints(self, app: &App) -> Hints {
@@ -338,7 +279,7 @@ pub(crate) fn reset_all(app: &mut App, store: &impl ChannelStore) {
 pub(crate) fn reset_settings(app: &mut App) {
     *app.set = crate::settings::Settings { setup_done: app.set.setup_done, ..crate::settings::Settings::DEFAULT };
     (app.watch, app.watch_on) = (1, 1);
-    app.bsave = 1;
+    app.bsave = crate::BSAVE_DEFAULT;
     app.recent = [None; 3];
     app.undo = None;
     app.unlock();

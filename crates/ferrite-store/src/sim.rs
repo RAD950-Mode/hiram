@@ -7,11 +7,12 @@
 //!
 //! It holds the parts of layout 3 Ferrite uses (decision 333): the low part, from the layout header to the end of
 //! the packet mailbox, the high part, the event log and the scratch ring, and the SPI parts' slots in the boot
-//! screens region (decision 335: the logo and the terminal's templates), and the airline table (ACARS-6). The rest of the 4 MB reads erased and
+//! screens region (decision 335: the logo and the terminal's templates), the airline table (ACARS-6) and the language
+//! packs' region (UPD-35: one pack beside the built-in English, written by the installers). The rest of the 4 MB reads erased and
 //! refuses writes (a link's raw write there fails in the simulator).
 
 use crate::{Nor, NorError, Result, SECTOR};
-use ferrite_core::layout::{AIRLINES, EVENT_LOG, RAD950_CFG, SCRATCH_RING, SCREENS, SSTV, WRITABLE};
+use ferrite_core::layout::{AIRLINES, EVENT_LOG, LANGUAGES, RAD950_CFG, SCRATCH_RING, SCREENS, SSTV, WRITABLE};
 
 /// The low part: the chip from 0 to the end of the RAD950 profile (`0x0D_A000`).
 pub const LOW: usize = RAD950_CFG.end as usize;
@@ -21,7 +22,9 @@ pub const HIGH: core::ops::Range<u32> = EVENT_LOG.start..SCRATCH_RING.end;
 pub const PARTS: core::ops::Range<u32> = SCREENS.start..SCREENS.start + 0x1_0000;
 /// The airline table (ACARS-6), after the parts' slots.
 const AIR_AT: usize = LOW + (HIGH.end - HIGH.start) as usize + (PARTS.end - PARTS.start) as usize;
-pub const SIZE: usize = AIR_AT + (AIRLINES.end - AIRLINES.start) as usize;
+/// The language packs' region (UPD-35), after the airline table.
+const LANG_AT: usize = AIR_AT + (AIRLINES.end - AIRLINES.start) as usize;
+pub const SIZE: usize = LANG_AT + (LANGUAGES.end - LANGUAGES.start) as usize;
 /// What the simulator keeps between runs ([`SimFlash::image`]): the low part and the event log (not the scratch
 /// ring, empty whenever nothing is being written).
 pub const IMAGE_LEN: usize = LOW + (EVENT_LOG.end - EVENT_LOG.start) as usize;
@@ -58,6 +61,7 @@ impl SimFlash {
             a if HIGH.contains(&a) => Some(LOW + (a - HIGH.start) as usize),
             a if PARTS.contains(&a) => Some(LOW + (HIGH.end - HIGH.start) as usize + (a - PARTS.start) as usize),
             a if AIRLINES.contains(&a) => Some(AIR_AT + (a - AIRLINES.start) as usize),
+            a if LANGUAGES.contains(&a) => Some(LANG_AT + (a - LANGUAGES.start) as usize),
             _ => None,
         }
     }
@@ -260,6 +264,21 @@ mod tests {
         let mut b = [0u8; 2];
         assert!(f.read(0x10_0000, &mut b).is_ok() && b == [0xFF; 2]);
         assert!(f.start_erase(0x0D_A000).is_err() && f.start_program(0x0D_A000, &[0]).is_err());
+    }
+
+    /// UPD-35: the language packs' region is held (an installer's pack write is tested end to end): erased, written,
+    /// read back, and its neighbours (the boot screens' slots, the SSTV pictures before it) apart from it.
+    #[test]
+    fn the_language_region_is_held() {
+        use ferrite_core::layout::LANGUAGES;
+        let mut f = SimFlash::new();
+        assert!(f.start_erase(LANGUAGES.start).is_ok() && f.start_program(LANGUAGES.start, b"FLNG").is_ok());
+        assert!(f.start_erase(LANGUAGES.end - SECTOR).is_ok() && f.start_program(LANGUAGES.end - 4, &[1, 2, 3, 4]).is_ok());
+        let (mut a, mut b) = ([0u8; 4], [0u8; 4]);
+        assert!(f.read(LANGUAGES.start, &mut a).is_ok() && f.read(LANGUAGES.end - 4, &mut b).is_ok());
+        assert_eq!((&a, b), (b"FLNG", [1, 2, 3, 4]));
+        assert_eq!(SimFlash::at(LANGUAGES.end - 1) + 1, SIZE, "the last region held");
+        assert_eq!(SimFlash::at(LANGUAGES.start), LANG_AT);
     }
 
     /// The power off: every call fails, nothing changes, until it is back on.

@@ -248,7 +248,7 @@ fn info(a: &App, st: &Store) -> [String; 3] {
 #[test]
 fn hash_picks_the_receive_mode() {
     use ferrite_core::keys::Key;
-    use ferrite_ui::assets::{UI_12, UI_12B};
+    use ferrite_ui::fonts::{BODY, BODY_B};
     use ferrite_ui::gfx::text4_width;
     let st = mount();
     let mut a = app();
@@ -269,8 +269,11 @@ fn hash_picks_the_receive_mode() {
     }
     assert_eq!(a.sstv.view, 2);
     let fits = |l: &[String; 3]| {
-        assert!(text4_width(l[0].as_bytes(), &UI_12B) <= 216, "{l:?}");
-        assert!(text4_width(l[1].as_bytes(), &UI_12) <= 216 && text4_width(l[2].as_bytes(), &UI_12) <= 216, "{l:?}");
+        if ferrite_ui::fonts::LARGE {
+            return; // (the RM-08's 16 px: the lines wrap in the column beside the picture)
+        }
+        assert!(text4_width(l[0].as_bytes(), &BODY_B) <= 216, "{l:?}");
+        assert!(text4_width(l[1].as_bytes(), &BODY) <= 216 && text4_width(l[2].as_bytes(), &BODY) <= 216, "{l:?}");
     };
     let l = info(&a, &st);
     assert!(l[2].starts_with("Listening on A, "), "before # the slot listened on: {l:?}");

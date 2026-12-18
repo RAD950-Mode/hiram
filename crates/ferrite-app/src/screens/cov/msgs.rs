@@ -34,10 +34,16 @@ fn list_shows_states() {
     t.open(Dest::AprsMessages);
     t.shows("new");
     t.shows("acked");
-    t.shows("try 2/5");
-    t.shows("failed");
     t.reads("title=\"Messages\"");
     t.reads("hints \"OK\" \"Open\" \"#\" \"New\" \"Hold MENU\" \"More\"");
+    // below the RM-08's four rows: the selection on the last brings it into view
+    for i in 0..7 {
+        if i == 4 || !ferrite_ui::fonts::LARGE && i == 0 {
+            t.shows("try 2/5");
+        }
+        t.tap(Key::Down);
+    }
+    t.shows("failed");
     t.tap(Key::Digit(5)); // nothing
     assert_eq!(t.name(), "APRS messages");
     t.tap(Key::Exit);
@@ -287,7 +293,7 @@ fn send_refusals() {
     t.s.request(Op::Draft(d));
     t.app.set.predictive = false;
     t.tap(Key::Menu);
-    assert_eq!(t.toast(), "Nothing to send / write a message");
+    assert_eq!(t.toast(), by_radio!("Nothing to send / write a message", rm08 = "Nothing to send / type a message"));
     t.s.call.set(Some(Buf::from(b"VA7FERXY")));
     msgs::send(&mut t.app, &t.s);
     assert_eq!(t.toast(), "Callsign over 6 / no APRS");
@@ -317,7 +323,8 @@ fn service_recipient_stays_multitap() {
 fn hash_cycles_t9_and_multitap() {
     let mut t = T::new();
     compose(&mut t, b"VE3KPW-9", b"");
-    t.shows("Typing: T9");
+    // (landscape: the quick messages take the strip's place while they are up)
+    t.shows(if ferrite_ui::panel::W > ferrite_ui::panel::H { "Quick messages" } else { "Typing: T9" });
     for want in ["abc", "ABC", "123", "T9"] {
         t.tap(Key::Hash);
         t.shows(&std::format!("Typing: {want}"));
@@ -341,14 +348,16 @@ fn gwall_is_a_service() {
     let k = crate::screens::contacts::service(b"GWALL").expect("GWALL is a service");
     assert_eq!(crate::screens::contacts::SERVICES[k].1, "Graffiti wall");
     for (call, _, f) in crate::screens::contacts::SERVICES {
-        let line = std::format!("Format: {f}");
-        let w = ferrite_ui::gfx::text4_width(line.as_bytes(), &ferrite_ui::assets::UI_12);
-        assert!(w <= 224, "{call}'s format line is {w} px");
+        // (Ferrite XL: the format alone where "Format: " and it don't fit)
+        let line = if ferrite_ui::fonts::KV_WORDS { std::string::String::from(f) } else { std::format!("Format: {f}") };
+        let w = ferrite_ui::gfx::text4_width(line.as_bytes(), &ferrite_ui::fonts::BODY);
+        assert!(w <= ferrite_ui::panel::W - 16, "{call}'s format line is {w} px");
     }
     let mut t = T::new();
     compose(&mut t, b"GWALL", b"");
     t.draw();
-    t.shows("Format: message (? for help)");
+    // (Ferrite XL: the format alone, "Format: " and it being wider than the line)
+    t.shows(if ferrite_ui::fonts::KV_WORDS { "message (? for help)" } else { "Format: message (? for help)" });
 }
 
 /// APRS-38: on an empty recipient the knob moves through the address book.
@@ -380,7 +389,7 @@ fn comment_limit() {
     t.reads("title=\"Comment\"");
     t.wait(1100);
     t.tap(Key::Digit(2));
-    assert_eq!(t.toast(), "40 characters / the comment limit");
+    assert_eq!(t.toast(), by_radio!("40 characters / the comment limit", rm08 = "40 characters / comment limit"));
 }
 
 /// APRS-46.1, MENU-23: hold MENU on a message, then Delete message and OK again: that one goes (an unread one

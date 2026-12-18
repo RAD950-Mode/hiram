@@ -7,9 +7,9 @@
 //! Each page is data ([`def`]): its rows are a [`super::table`] table naming a value function, so adding a row is
 //! one line.
 
-use super::help::{self, Help};
+use super::help::Help;
 use super::shared::*;
-use super::table::{Ctx, Table, Val};
+use super::table::{Ctx, Val};
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
 use crate::hints;
@@ -18,11 +18,9 @@ use crate::{App, Screen};
 use ferrite_core::keys::Key;
 use ferrite_core::msg::{CalState, Device};
 use ferrite_core::VERSION;
-use ferrite_ui::assets::*;
 use ferrite_ui::gfx::*;
 use ferrite_ui::panel::Panel;
 use ferrite_ui::text::{Buf, Zero};
-use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -228,7 +226,12 @@ const SYSTEM: [InfoRow; 7] = [
         }
         None => fixed(b, "Not read yet", SUB),
     }),
-    ("Battery", |Ctx { dev: d, .. }, b| {
+    // "Supply" on a fixed supply (the RM-08); the same volts either way.
+    (if ferrite_core::model::FIXED_SUPPLY { "Supply" } else { "Battery" }, |Ctx { dev: d, .. }, b| {
+        if ferrite_core::model::supply_above(d.battery_mv) {
+            super::status::above_text(b); // the RM-08's PA1 at full scale: no number
+            return TEXT;
+        }
         volts(b, d.battery_mv); // the trim is on Calibration and trims
         TEXT
     }),
@@ -341,82 +344,42 @@ const CYCLE: [Page; 9] = [
 /// still go through About's ring (KEY-19).
 const HELP_PAGES: [Help; 6] = [Help::Digits, Help::HomeKeys, Help::SideKeys, Help::MenuNos, Help::Leds, Help::Manual];
 
+/// Where the cards take pages (`help::SPLIT`): ◀ or ▶ from part `k` of help page `h`, through each card's parts
+/// in order, then About's ring: the page and its part.
+fn split_step(h: Help, k: u8, right: bool) -> (Page, u8) {
+    let n = super::help::parts(h);
+    if right && k + 1 < n {
+        return (Page::Help(h), k + 1);
+    }
+    if !right && k > 0 {
+        return (Page::Help(h), k - 1);
+    }
+    let i = CYCLE.iter().position(|&c| c == Page::Help(h)).unwrap_or(0) as i32;
+    let next = CYCLE[(i + if right { 1 } else { -1 }).rem_euclid(CYCLE.len() as i32) as usize];
+    match next {
+        Page::Help(x) if !right => (next, super::help::parts(x) - 1),
+        _ => (next, 0),
+    }
+}
+
 /// The help page # goes to next.
 fn next_help(h: Help) -> Help {
     let i = HELP_PAGES.iter().position(|&x| x == h).unwrap_or(0);
-    HELP_PAGES[(i + 1) % HELP_PAGES.len()]
+    let n = HELP_PAGES[(i + 1) % HELP_PAGES.len()];
+    if no_leds(Page::Help(n)) {
+        return HELP_PAGES[(i + 2) % HELP_PAGES.len()];
+    }
+    n
+}
+
+/// The LEDs page (HELP-6) is the RT-950's (its battery LED colours): on the RM-08, whose LEDs are not known yet,
+/// neither ◀▶ nor # goes there.
+#[inline(always)]
+fn no_leds(p: Page) -> bool {
+    ferrite_core::model::MODEL.id == 2 && p == Page::Help(Help::Leds)
 }
 
 const BACK_ONLY: Hints = hints!("BACK" "Back");
-
-pub(crate) fn def(p: Page) -> PageDef {
-    match p {
-        Page::About => PageDef {
-            title: "About Hiram",
-            rows: &ABOUT,
-            // TRADEMARKS.md & LICENSE.md: unofficial build derived from Ferrite, not supported by FerriteFW.
-            note: Note::Fixed("Hiram: unofficial HF/weak-signal build from Ferrite (not supported by FerriteFW). Based on Ferrite (Copyright 2026 Alex Harvey), PolyForm Noncommercial 1.0.0."),
-            hints: hints!(LR "System", "BACK" "Back"), // HELP-1: the page ▶ goes to
-        },
-        Page::System => PageDef {
-            title: "System",
-            rows: &SYSTEM,
-            note: Note::Txt(txt!("Live: CPU is the share of the last 10 s the MCU was awake; RAM is the statics and the stack's peak since power-on; Clock is the MCU's speed now and its switches.")),
-            hints: hints!(LR "Manual", "BACK" "Back"),
-        },
-        Page::Checks => PageDef {
-            title: "Self-test",
-            rows: &CHECKS,
-            note: Note::Txt(txt!("A failed check never stops receive. Transmit needs the MCU and calibration checks to pass.")),
-            hints: hints!(LR "About", "BACK" "Back"),
-        },
-        // The hint bar names the page ▶ goes to.
-        Page::Help(h) => {
-            // HOME-10: # names the help page it goes to; ◀▶ still go round About's pages
-            let (title, hints) = match h {
-                Help::Digits => ("Holds", hints!("#" "Home keys", "BACK" "Back")),
-                Help::HomeKeys => ("Home keys", hints!("#" "Side keys", "BACK" "Back")),
-                Help::SideKeys => ("Side keys", hints!("#" "Menu numbers", "BACK" "Back")),
-                Help::MenuNos => ("Menu numbers", hints!("#" "LEDs", "BACK" "Back")),
-                Help::Leds => ("LEDs", hints!("#" "Manual", "BACK" "Back")),
-                Help::Manual => ("Manual", hints!("#" "Holds", "BACK" "Back")),
-            };
-            PageDef { title, rows: &NONE, note: Note::None, hints }
-        }
-        Page::Calibration => PageDef {
-            title: "Calibrate",
-            rows: &CALIBRATION,
-            note: Note::Txt(txt!("Read only: Ferrite never writes the factory calibration. A failed check locks transmit on every band.")),
-            hints: BACK_ONLY,
-        },
-        Page::AdvSquelch => PageDef {
-            title: "Squelch",
-            rows: &ADV_SQUELCH,
-            note: Note::Txt(txt!("Noise open, ceiling, RSSI open, glitch and hysteresis per band come from the calibration. Editing comes later.")),
-            hints: BACK_ONLY,
-        },
-        Page::SsbPatch => PageDef {
-            title: "SSB patch",
-            rows: &SSB_PATCH,
-            note: Note::Txt(txt!("Import it from your own stock firmware with the flasher (--ssb-from) or Ferrite Console. Without it HF mode has AM only.")),
-            hints: BACK_ONLY,
-        },
-        Page::SsbConfirm => PageDef {
-            title: "SSB patch",
-            rows: &NONE,
-            note: Note::None,
-            hints: hints!("OK" "Use it", "BACK" "Not now"),
-        },
-        Page::PowerOff | Page::EmptyBattery => PageDef { title: "Power", rows: &NONE, note: Note::None, hints: Hints::NONE },
-        Page::FinishUpdate => PageDef { title: "Update", rows: &NONE, note: Note::None, hints: hints!("BACK" "Use it") },
-        Page::Mailbox => PageDef {
-            title: "Mailbox",
-            rows: &MAILBOX,
-            note: Note::Txt(txt!("Callers connect to your callsign-SSID at 1200 baud to leave and read mail. Settings come with the packet station.")),
-            hints: BACK_ONLY,
-        },
-    }
-}
 
 /// A page's note at the foot.
 #[derive(Clone, Copy)]
@@ -465,11 +428,16 @@ pub(crate) fn message(p: Page, dev: &Device, busy: bool, b: &mut Buf<40>) -> Opt
         ),
         Page::EmptyBattery => {
             volts(b, dev.battery_mv);
-            ("Battery empty", "Switching off safely.", RED)
+            // (the RM-08: "low", the user's word, Dec 8, 2026)
+            (if ferrite_core::model::MODEL.id == 2 { "Battery low" } else { "Battery empty" }, "Switching off safely.", RED)
         }
         _ => return None,
     })
 }
+
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
+super::layout!("info");
+pub(crate) use layout::def;
 
 impl View for Info {
     /// KEY-19: ◀▶ go through About, Help and the self-test (HELP-1).
@@ -490,10 +458,36 @@ impl View for Info {
             return;
         }
         match (self.page, e.key) {
+            // the cards' parts (help::SPLIT): the part in app.help_part
+            (Page::Help(h), Key::Left | Key::Right) if super::help::SPLIT => {
+                let (page, k) = split_step(h, app.help_part, e.key == Key::Right);
+                app.help_part = k;
+                app.screen = Screen::Info(Info { page });
+                if page == Page::Help(h) {
+                    app.redraw_all(); // the same page, its next part
+                }
+            }
+            (Page::Help(h), Key::Hash) if super::help::SPLIT => {
+                if app.help_part + 1 < super::help::parts(h) {
+                    app.help_part += 1;
+                    app.redraw_all();
+                } else {
+                    app.help_part = 0;
+                    app.screen = Screen::Info(Info { page: Page::Help(next_help(h)) });
+                }
+            }
             (p, Key::Left | Key::Right) if CYCLE.contains(&p) => {
                 let i = CYCLE.iter().position(|&c| c == p).unwrap_or(0) as i32;
                 let d = if e.key == Key::Right { 1 } else { -1 };
-                app.screen = Screen::Info(Info { page: CYCLE[(i + d).rem_euclid(CYCLE.len() as i32) as usize] });
+                let mut next = CYCLE[(i + d).rem_euclid(CYCLE.len() as i32) as usize];
+                if no_leds(next) {
+                    next = CYCLE[(i + 2 * d).rem_euclid(CYCLE.len() as i32) as usize]; // passed over
+                }
+                // into a card over several pages (help::SPLIT): ▶ its first part, ◀ its last
+                if super::help::SPLIT {
+                    app.help_part = if let (-1, Page::Help(x)) = (d, next) { super::help::parts(x) - 1 } else { 0 };
+                }
+                app.screen = Screen::Info(Info { page: next });
             }
             // CAL-20: the calibration reads "Changed": OK asks to use it as it is now
             (Page::About, Key::Menu) if app.cal_changed => super::confirm::ask(app, super::confirm::Ask::AcceptCal),
@@ -514,49 +508,20 @@ impl View for Info {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let d = def(self.page);
-        // CAL-20: OK's action; not while the store couldn't check it (accepting needs the store)
-        let t = &cx.dev.selftest;
-        app.cal_changed = t.cal == ferrite_core::msg::CalState::CrcMismatch && t.cal_fault != ferrite_core::msg::CalFault::Unchecked;
-        app.new_page(lcd, Mix::new().h(&self.page).get());
-        if let Page::Help(h) = self.page {
-            return help::render(app, lcd, h);
-        }
-        let mut b = Buf::<40>::new();
-        let busy = app.transferring();
-        if let Some((head, text, c)) = message(self.page, cx.dev, busy, &mut b) {
-            // UPD-16.2: which part, and whether it is being written or read back (each part's bar runs twice)
-            if let (Page::FinishUpdate, true, (i, n @ 1..)) = (self.page, busy, app.update_part) {
-                let _ = uwrite!(b, "Part {} of {}: {}", i, n, if app.update_checking { "checking" } else { "writing" });
-            }
-            app.message(lcd, head.as_bytes(), b.as_bytes(), text.as_bytes(), c);
-            if self.page == Page::PowerOff || self.page == Page::FinishUpdate && busy {
-                // A bar that moves while writes finish (PWR-17) or the update is written (UPD-16.1).
-                let pct = ((app.now / 40) % 100) as u8;
-                if app.dirty(R_NOTE, Mix::new().h(&pct).get()) {
-                    w::progress(lcd, 60, 240, 120, 4, pct, BLUE);
-                }
-            } else if app.dirty(R_NOTE, 1) {
-                lcd.fill(60, 240, 120, 4, BG); // the writes stopped: no bar left behind
-            }
-            return;
-        }
-        app.table(lcd, &Table { rows: d.rows, go: &[], y: 22, h: 20, style: w::KV_STATUS }, cx.live, cx.dev, &(), None);
-        if !matches!(d.note, Note::None) && app.dirty(R_HELP, Mix::new().h(&self.page).get()) {
-            let y = 30 + 20 * d.rows.len() as i32;
-            let h = (292 - y).min(110);
-            let note = note_text(self.page, d.note);
-            ferrite_ui::canvas::banded(lcd, 0, y - 6, 240, 300 - y + 6, BG, |lcd| {
-                lcd.fill_r(8, y, 224, h, 2, SURFACE);
-                w::wrap(lcd, 16, 208, y + 3, y + h - 3, y + 16, 15, note.as_bytes(), &UI_12, TEXT, SURFACE);
-            });
-        }
+        layout::render(self, app, lcd, cx);
     }
 
     fn hints(self, app: &App) -> Hints {
         if self.page == Page::About && app.cal_changed {
             return hints!("OK" "Calibration", LR "System", "BACK" "Back"); // CAL-20
         }
+        // a card's parts before its last (help::SPLIT): # goes to its next part
+        if let (true, Page::Help(h)) = (super::help::SPLIT, self.page) {
+            if app.help_part + 1 < super::help::parts(h) {
+                return hints!("#" "More", "BACK" "Back");
+            }
+        }
         def(self.page).hints
     }
 }
+

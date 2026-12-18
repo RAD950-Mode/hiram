@@ -59,6 +59,9 @@ impl A {
 
     /// C active (the large card), toasts gone.
     fn c_active(&mut self) {
+        if crate::C_DATA_ONLY {
+            self.app.select_slot(APRS_SLOT); // the RM-08: A/B doesn't go to C
+        }
         while self.app.active() != APRS_SLOT {
             self.press(Key::Slot, 100);
         }
@@ -95,6 +98,15 @@ fn ink(fb: &FrameBuffer, x: i32, y: i32, w: i32, h: i32, c: u16) -> usize {
     (x..x + w).flat_map(|px| (y..y + h).map(move |py| (px, py))).filter(|&(px, py)| between(fb.at(px, py))).count()
 }
 
+/// Landscape (the RM-08): C's rows and strip are the RM-08 layout's (home/rm08/land.rs), not the portrait cards (the boxes below differ).
+const LAND: bool = ferrite_ui::panel::W > ferrite_ui::panel::H;
+const W: i32 = ferrite_ui::panel::W;
+
+/// C's place (y, height), as this UI draws it: its card, or the RM-08's strip.
+fn c_place(active: u8) -> (i32, i32) {
+    crate::screens::home::slot_rect(APRS_SLOT, active)
+}
+
 /// Pixels of `c` in the box.
 fn count(fb: &FrameBuffer, x: i32, y: i32, w: i32, h: i32, c: u16) -> usize {
     (x..x + w).flat_map(|px| (y..y + h).map(move |py| (px, py))).filter(|&(px, py)| fb.at(px, py) == c).count()
@@ -124,9 +136,13 @@ fn aprs_card_mode() {
     let l = a.card_line();
     assert!(l.contains("head=\"APRS Mode \u{b7} VHF\"") && l.contains("holder=mode") && l.contains("power=\"LOW\"") && l.contains("kind=aprs"), "{l}");
     // The header's holder word is drawn in C's colour (the small card: C is not active).
-    let (y, _) = crate::screens::home::card(APRS_SLOT, a.app.active());
+    if LAND {
+        a.wait(3500); // the RM-08: C's strip is in the hint bar's place, under the toast until it goes
+    }
+    let (y, _) = c_place(a.app.active());
     let fb = a.fb();
-    assert!(count(&fb, 34, y + 5, 80, 17, VIOLET) > 20, "the holder word in C's colour");
+    let (hx, hy) = if LAND { (28, y + 4) } else { (34, y + 5) }; // the strip's holder, the small card's header
+    assert!(count(&fb, hx, hy, 80, 17, VIOLET) > 20, "the holder word in C's colour");
     // C active: OK Heard, and OK opens the heard list at once (APRS-17.3.1); hold MENU the APRS list on Heard.
     a.c_active();
     assert_eq!(a.hints()[1], ("OK", "Heard"));
@@ -195,15 +211,24 @@ fn aprs_card_beacon_and_mute() {
     a.wait(1000);
     // APRS-15.2: APRS mode muted C as it came on
     assert!(a.card_line().contains("state=\"Muted\""), "{}", a.card_line());
-    let (y, _) = crate::screens::home::card(APRS_SLOT, a.app.active());
+    if LAND {
+        return; // the RM-08: C is never a row, its strip has no header (the strip's own checks: aprs_card_mode)
+    }
+    let (y, _) = c_place(a.app.active());
     let fb = a.fb();
-    assert!(count(&fb, 150, y + 7, 76, 17, AMBER) > 20, "Muted, in the header");
-    assert_eq!(count(&fb, 120, y + 103, 106, 17, AMBER), 0, "nothing amber by the power");
-    assert!(count(&fb, 34, y + 7, 60, 17, VIOLET) > 20, "the holder word still drawn");
+    // the header's right half, the beacon row (landscape: the row's last line), the holder
+    let (state, power, holder) = if LAND {
+        ((W / 2, y + 5, W / 2 - 12, 17), (W / 2, y + 66, W / 2 - 12, 17), (32, y + 5))
+    } else {
+        ((150, y + 7, 76, 17), (120, y + 103, 106, 17), (34, y + 7))
+    };
+    assert!(count(&fb, state.0, state.1, state.2, state.3, AMBER) > 20, "Muted, in the header");
+    assert_eq!(count(&fb, power.0, power.1, power.2, power.3, AMBER), 0, "nothing amber by the power");
+    assert!(count(&fb, holder.0, holder.1, 60, 17, VIOLET) > 20, "the holder word still drawn");
     a.press(Key::Star, 100); // \* hears it
     a.wait(3500);
     let fb = a.fb();
-    assert_eq!(count(&fb, 150, y + 7, 76, 17, AMBER), 0, "unmuted");
+    assert_eq!(count(&fb, state.0, state.1, state.2, state.3, AMBER), 0, "unmuted");
 }
 
 /// The APRS card's slots: C active, A on 2 m and watched, so the two share the VHF chip (APRS-21).
@@ -235,30 +260,46 @@ fn aprs_line(a: &A) -> String {
 fn aprs_card_header_priority() {
     use ferrite_ui::gfx::SUB;
     let mut a = shared_c();
-    let (y, _) = crate::screens::home::card(APRS_SLOT, a.app.active());
+    let (y, _) = c_place(a.app.active());
+    // The header's parts, right to left: Muted (or the RX tag), the priority left of it. Landscape: the row's header
+    // is wider, so where the portrait card has room for only the state (muted while receiving), both fit.
+    let (muted, prio, hy) = if LAND { ((W - 12 - 40, 40), (W - 12 - 40 - 8 - 90, 88), y + 5) } else { ((186, 40), (100, 85), y + 7) };
     assert_eq!(a.app.aprs_priority(), Some(("APRS first", false)));
     assert!(aprs_line(&a).contains("priority=\"APRS first\""), "{}", aprs_line(&a));
+    if LAND {
+        return; // the RM-08: C is never a row, its strip has no header
+    }
     // muted (APRS-15.2): "APRS Mode", "APRS first" in grey, "Muted" in amber: all three fit
     let fb = a.fb();
-    let muted_amber = ink(&fb, 186, y + 7, 40, 17, AMBER);
+    let muted_amber = ink(&fb, muted.0, hy, muted.1, 17, AMBER);
     assert!(muted_amber > 20, "Muted");
-    assert!(ink(&fb, 100, y + 7, 85, 17, SUB) > 40 && count(&fb, 100, y + 7, 85, 17, AMBER) == 0, "APRS first beside it, grey");
+    if !crate::tests::ui::home::PRIO_BESIDE_MUTED {
+        return; // (Ferrite XL: the state wins the header, the readback's priority= says who wins)
+    }
+    assert!(ink(&fb, prio.0, hy, prio.1, 17, SUB) > 40 && count(&fb, prio.0, hy, prio.1, 17, AMBER) == 0, "APRS first beside it, grey");
     // A·B first: amber
     a.app.set.aprs_share = 1;
     a.wait(200);
     assert_eq!(a.app.aprs_priority(), Some(("A\u{b7}B first", true)));
     assert!(aprs_line(&a).contains("priority=\"A\u{b7}B first\""));
     let fb = a.fb();
-    assert!(count(&fb, 100, y + 7, 85, 17, AMBER) > 10, "A·B first in amber");
-    // RX muted: the state wins, the priority hides
+    assert!(count(&fb, prio.0, hy, prio.1, 17, AMBER) > 10, "A·B first in amber");
+    // RX muted: the state wins, the priority hides (landscape: both fit, the priority left of Muted)
     a.live.slots[APRS_SLOT as usize].squelch_open = true;
     a.wait(200);
     assert!(a.card_line().contains("state=\"RX muted\""));
     let fb = a.fb();
-    let rxm = ink(&fb, 100, y + 7, 94, 17, AMBER);
-    assert!(rxm > 20 && count(&fb, 100, y + 7, 60, 17, AMBER) == 0, "Muted alone: {rxm}");
-    assert!(count(&fb, 196, y + 7, 30, 17, ferrite_ui::gfx::GREEN) > 20, "the RX tag right of Muted");
-    assert_eq!(count(&fb, 196, y + 7, 30, 17, AMBER), 0, "Muted stays left of the tag");
+    if LAND {
+        let tag = W - 12 - 30;
+        assert!(count(&fb, tag, hy, 30, 17, ferrite_ui::gfx::GREEN) > 20, "the RX tag at the right");
+        assert_eq!(count(&fb, tag, hy, 30, 17, AMBER), 0, "Muted stays left of the tag");
+        assert!(ink(&fb, tag - 40, hy, 38, 17, AMBER) > 20, "Muted right before the tag");
+    } else {
+        let rxm = ink(&fb, 100, y + 7, 94, 17, AMBER);
+        assert!(rxm > 20 && count(&fb, 100, y + 7, 60, 17, AMBER) == 0, "Muted alone: {rxm}");
+        assert!(count(&fb, 196, y + 7, 30, 17, ferrite_ui::gfx::GREEN) > 20, "the RX tag right of Muted");
+        assert_eq!(count(&fb, 196, y + 7, 30, 17, AMBER), 0, "Muted stays left of the tag");
+    }
     // unmuted, receiving: the RX tag in green with the priority beside it
     a.live.slots[APRS_SLOT as usize].squelch_open = false;
     a.app.set.aprs_share = 0;
@@ -266,8 +307,9 @@ fn aprs_card_header_priority() {
     a.live.slots[APRS_SLOT as usize].squelch_open = true;
     a.wait(3500);
     let fb = a.fb();
-    assert!(count(&fb, 190, y + 7, 36, 17, ferrite_ui::gfx::GREEN) > 20, "the RX tag");
-    assert!(ink(&fb, 100, y + 7, 90, 17, SUB) > 40, "APRS first beside the tag");
+    let (tag, beside) = if LAND { ((W - 12 - 36, 36), (W - 12 - 36 - 8 - 90, 90)) } else { ((190, 36), (100, 90)) };
+    assert!(count(&fb, tag.0, hy, tag.1, 17, ferrite_ui::gfx::GREEN) > 20, "the RX tag");
+    assert!(ink(&fb, beside.0, hy, beside.1, 17, SUB) > 40, "APRS first beside the tag");
     // C alone on its chip: no priority
     a.app.set_vfo(0, 44_600_000);
     a.wait(200);
@@ -305,16 +347,26 @@ fn aprs_card_large_rows() {
     assert_eq!(k.bottom.as_bytes(), b"Beacon off");
     let l = aprs_line(&a);
     assert!(l.contains("r1=\"VE3OTW-10|") && l.contains("r2=\"VE3BTV|") && l.contains("|via digi\"") && l.contains("unread=2 from=\"VE3KPW-9\"") && l.contains("fate=\"Last beacon digi'd by VE3RSB-1\"") && l.contains("bottom=\"Beacon off\""), "{l}");
-    let (y, _) = crate::screens::home::card(APRS_SLOT, a.app.active());
+    if LAND {
+        return; // the RM-08: C is never a row (its strip: the newest station, or the messages on amber)
+    }
+    let (y, _) = c_place(a.app.active());
+    // landscape: the row's lines, the newest station with the unread messages beside it, the fate with the beacon
+    // row at its right
+    let (unread, newest, heard) = if LAND {
+        ((W / 2, y + 49, W / 2 - 12), (12, y + 49), (W / 2, y + 28, W / 2 - 12))
+    } else {
+        ((15, y + 69, 211), (15, y + 52), (130, y + 34, 96))
+    };
     let fb = a.fb();
-    assert!(count(&fb, 15, y + 69, 211, 17, VIOLET) > 40, "the unread row in C's colour");
-    assert!(count(&fb, 15, y + 52, 80, 17, ferrite_ui::gfx::TEXT) > 40, "the newest call, bold");
-    assert!(count(&fb, 130, y + 34, 96, 17, ferrite_ui::gfx::TEXT) > 30, "4 heard right of the frequency");
+    assert!(count(&fb, unread.0, unread.1, unread.2, 17, VIOLET) > 40, "the unread row in C's colour");
+    assert!(count(&fb, newest.0, newest.1, 80, 17, ferrite_ui::gfx::TEXT) > 40, "the newest call, bold");
+    assert!(count(&fb, heard.0, heard.1, heard.2, 17, ferrite_ui::gfx::TEXT) > 30, "4 heard right of the frequency");
     // read: the second station again
     a.s.request(crate::data::Op::MessagesReadAll);
     a.wait(200);
     let fb = a.fb();
-    assert_eq!(count(&fb, 15, y + 69, 211, 17, VIOLET), 0, "read: no message row");
+    assert_eq!(count(&fb, unread.0, unread.1, unread.2, 17, VIOLET), 0, "read: no message row");
     assert!(!aprs_line(&a).contains("unread="));
     // APRS-17.2.5: no fix of our own: ages only, "no fix" in amber on the beacon row
     a.s.fix.set(None);
@@ -323,8 +375,16 @@ fn aprs_card_large_rows() {
     assert!(k.nofix && k.fix_note && k.rows.iter().all(|r| r.right.is_empty()));
     assert!(aprs_line(&a).contains(" nofix=1"));
     let fb = a.fb();
-    assert!(ink(&fb, 140, y + 103, 60, 17, AMBER) > 20, "no fix by the power");
-    assert_eq!(ink(&fb, 152, y + 52, 74, 34, ferrite_ui::gfx::SUB), 0, "no distance column");
+    if LAND {
+        assert!(ink(&fb, W / 2, y + 66, W / 2 - 12, 17, AMBER) > 20, "no fix by the power");
+        // each half's right end, where a station's distance goes
+        for x in [12 + (W - 24) / 2 - 4 - 40, W - 12 - 40] {
+            assert_eq!(ink(&fb, x, y + 49, 40, 17, ferrite_ui::gfx::SUB), 0, "no distance column");
+        }
+    } else {
+        assert!(ink(&fb, 140, y + 103, 60, 17, AMBER) > 20, "no fix by the power");
+        assert_eq!(ink(&fb, 152, y + 52, 74, 34, ferrite_ui::gfx::SUB), 0, "no distance column");
+    }
 }
 
 /// APRS-17.2.3: a beacon not heard back says so in amber after 30 s (just sent, its age); APRS-17.2.1: the beacon
@@ -439,7 +499,7 @@ fn one_aprs_list_from_c_and_heard() {
 #[test]
 fn aprs_card_counts_and_countdown() {
     use crate::aprs_card::COUNT_FLIP_MS;
-    use ferrite_ui::assets::{UI_12, UI_12B};
+    use ferrite_ui::fonts::{BODY, BODY_B};
     use ferrite_ui::gfx::text4_width;
     let mut a = A::new();
     a.app.set_aprs_mode(true);
@@ -458,22 +518,34 @@ fn aprs_card_counts_and_countdown() {
     a.app.set_aprs_mode(true);
     a.app.set_aprs(AprsCfg { beacon: 5, ..*a.app.aprs_cfg() }); // every 10 min
     a.tick();
+    if LAND || ferrite_ui::fonts::TOAST_TALL {
+        // the RM-08: C's strip is in the hint bar's place, under the toast until it goes; Ferrite XL's two-line
+        // toast covers the card's last line
+        a.wait(3500);
+    }
     let k = a.app.aprs_card(&a.s).unwrap();
     assert!(!k.next.is_empty(), "beacons on: a countdown or a reason");
-    let (y, _) = crate::screens::home::card(APRS_SLOT, a.app.active());
+    let (y, _) = c_place(a.app.active());
     let fb = a.fb();
     let want = if k.next_warn { AMBER } else { VIOLET };
-    assert!(count(&fb, 140, y + 51, 86, 15, want) > 10, "the countdown drawn at the bottom right: {:?}", k.next.as_bytes());
+    // landscape: C's strip, right of the holder's word
+    let c = crate::tests::ui::home::COUNTDOWN_AT;
+    let (x, y0, wd, ht) = if LAND { (90, y + 4, W - 100, 15) } else { (c.0, y + c.1, c.2, c.3) };
+    assert!(count(&fb, x, y0, wd, ht, want) > 10, "the countdown drawn at the bottom right: {:?}", k.next.as_bytes());
     // widths: the spot is 96 px; beside "Beacon in 59m" the last-heard line keeps "VE7ABC-9 · 2 min" ("Last " goes)
-    assert!(text4_width(b"50 heard", &UI_12B) <= 96);
-    let cd = text4_width(b"Beacon in 59m", &UI_12);
-    assert!(text4_width("VE7ABC-9 \u{b7} 2 min".as_bytes(), &UI_12) <= 211 - cd - 8);
+    // (the RT-950's card at 12 px; the RM-08's strip fits its texts on purpose)
+    if !ferrite_ui::fonts::LARGE {
+        assert!(text4_width(b"50 heard", &BODY_B) <= 96);
+        let cd = text4_width(b"Beacon in 59m", &BODY);
+        assert!(text4_width("VE7ABC-9 \u{b7} 2 min".as_bytes(), &BODY) <= 211 - cd - 8);
+    }
     // APRS-17.2: the large card's counts beside the frequency at the compact size: "12 heard · 9 /hr" fits, the
     // widest "99 heard · 99 /hr" drops " /hr"
     let f = text4_width(b"144.390", &ferrite_ui::assets::DIG_26);
-    let fits = |n: &str, h: &str| 15 + f + 8 + text4_width(n.as_bytes(), &UI_12B) + text4_width(h.as_bytes(), &UI_12) <= 226;
-    assert!(fits("12 heard", " \u{b7} 9 /hr") && fits("3 heard", " \u{b7} 11 /hr"));
-    assert!(!fits("99 heard", " \u{b7} 99 /hr") && fits("99 heard", ""));
+    let fits = |n: &str, h: &str| 15 + f + 8 + text4_width(n.as_bytes(), &BODY_B) + text4_width(h.as_bytes(), &BODY) <= 226;
+    // (the RT-950's large card at 12 px: the RM-08 has no such card)
+    assert!(ferrite_ui::fonts::LARGE || fits("12 heard", " \u{b7} 9 /hr") && fits("3 heard", " \u{b7} 11 /hr"));
+    assert!(ferrite_ui::fonts::LARGE || !fits("99 heard", " \u{b7} 99 /hr") && fits("99 heard", ""));
 }
 
 /// HOME-18: an APRS key-up (a data key-up: no Transmit screen) shows on C's card as a red TX word and border,
@@ -483,17 +555,22 @@ fn aprs_tx_shows_on_the_card() {
     let mut a = A::new();
     a.app.set_aprs_mode(true);
     a.tick();
-    let (y, _) = crate::screens::home::card(APRS_SLOT, a.app.active());
+    if LAND {
+        a.wait(3500); // the RM-08: C's strip is in the hint bar's place, under the toast until it goes
+    }
+    let (y, _) = c_place(a.app.active());
+    // landscape: C's strip, which has the TX word and no border
+    let (x, wd, h, least) = if LAND { (0, W, 20, 20) } else { (6, 228, 30, 60) };
     let red = |a: &mut A| {
         let fb = a.fb();
-        count(&fb, 6, y, 228, 30, RED)
+        count(&fb, x, y, wd, h, RED)
     };
     assert_eq!(red(&mut a), 0);
     a.live.tx.keyed = true;
     a.live.tx.slot = APRS_SLOT;
     a.tick();
     assert!(a.card_line().contains("state=\"TX\""), "{}", a.card_line());
-    assert!(red(&mut a) > 60, "the TX word and border in red");
+    assert!(red(&mut a) > least, "the TX word and border in red");
     a.live.tx.keyed = false;
     a.tick();
     assert!(!a.card_line().contains("state=\"TX\""));
@@ -571,22 +648,29 @@ fn traffic_page_lists_every_packet() {
         let mut l = crate::term::cmd::Line::new();
         (0..).map_while(|i| crate::uistate::line(&a.app, &a.s, &dev, &a.live, i, &mut l).then(|| String::from_utf8_lossy(l.as_bytes()).into_owned())).filter(|l| l.starts_with("traffic ")).collect::<Vec<_>>()
     };
+    // a page: ten rows on the RT-950 Pro's tall screen, as many as fit on a short one
+    let page = crate::screens::lists::ROWS2C as usize;
     let r = rows(&a);
-    assert_eq!(r.len(), 10, "a page of compact rows: {r:?}");
+    assert_eq!(r.len(), page.min(10), "a page of compact rows: {r:?}");
     assert_eq!(r[0], r#"traffic "VE3KPW-9 > VA7FER-9" "\"On my way\"" "2 min" sel"#);
     assert!(r[1].starts_with(r#"traffic "VA3RTX" "position · "#) && r[1].contains(" km "), "with the distance: {r:?}");
     assert_eq!(r[2], r#"traffic "VE3KPW-9 > VA7FER-9" "ack 12" "4 min""#);
     assert!(r[3].starts_with(r#"traffic "VE3RSB-1" "telemetry""#), "{r:?}");
-    assert_eq!(r[4], r#"traffic "VE3OBW" "weather · x3" "9 min""#);
-    assert!(r.iter().any(|l| l.starts_with(r#"traffic "VA3ZZB-7 > VE3JLH" "\"QSY 446.100\"""#)), "to another station: {r:?}");
+    if r.len() > 4 {
+        assert_eq!(r[4], r#"traffic "VE3OBW" "weather · x3" "9 min""#); // (the RM-08's 16 px page: four rows)
+    }
+    assert!(page < 6 || r.iter().any(|l| l.starts_with(r#"traffic "VA3ZZB-7 > VE3JLH" "\"QSY 446.100\"""#)), "to another station: {r:?}");
     a.press(Key::Down, 100);
     let r = rows(&a);
     assert!(r[1].ends_with(" sel"), "{r:?}");
-    // further down: a third party's sender and an object's name
+    // further down: a third party's sender and an object's name (on a short screen's smaller page, every row the
+    // walk down scrolled into view)
+    let mut seen = r.clone();
     for _ in 0..7 {
         a.press(Key::Down, 100);
+        seen.extend(rows(&a));
     }
-    let r = rows(&a);
+    let r = if page >= 10 { rows(&a) } else { seen };
     assert!(r.iter().any(|l| l.starts_with(r#"traffic "VE2GPA-10" "3rd party VE3ABC-9""#)), "{r:?}");
     assert!(r.iter().any(|l| l.starts_with(r#"traffic "VE3RSB-1" "object CLUBNET""#)), "{r:?}");
     for _ in 0..8 {
@@ -699,7 +783,9 @@ fn mic_e_status_in_traffic_and_on_the_station() {
     assert!(matches!(a.app.screen(), Screen::Aprs(s) if s.station && a.s.station(s.cur.sel).is_some_and(|s| s.mic_e == 0)));
     a.fb();
     let without = a.app.drawn.table_end;
-    assert!(with > without, "a Status row: {with} vs {without}");
+    // (the RM-08's 16 px rows reach the hint bar either way: the rows past it are left out)
+    // (Ferrite XL: the rows that don't fit whole are left out, so where the page ends depends on what is left)
+    assert!(with > without || ferrite_ui::fonts::LARGE && with == without || ferrite_ui::fonts::KV_WORDS, "a Status row: {with} vs {without}");
 }
 
 /// APRS-59.10 (ferrite#243): the APRS list (hold MENU) counts the packets dropped as malformed on its Traffic row
@@ -798,7 +884,7 @@ fn aprs_card_pager() {
 fn dec_24_pager_card_names() {
     use crate::data::Op;
     use crate::pager::PagerName;
-    use ferrite_ui::assets::UI_12;
+    use ferrite_ui::fonts::BODY;
     use ferrite_ui::gfx::text4_width;
     let mut a = A::new();
     a.app.set_pager(true);
@@ -811,7 +897,7 @@ fn dec_24_pager_card_names() {
     a.app.now = 3_599_000;
     let k = a.app.aprs_card_as(&a.s, false).unwrap();
     assert!(k.line.as_bytes().starts_with("WWWWWWWWWWWW \u{b7} ".as_bytes()), "{:?}", core::str::from_utf8(k.line.as_bytes()));
-    assert!(text4_width(k.line.as_bytes(), &UI_12) <= crate::aprs_card::PAGER_LINE_W, "{:?}", core::str::from_utf8(k.line.as_bytes()));
+    assert!(text4_width(k.line.as_bytes(), &BODY) <= crate::aprs_card::PAGER_LINE_W, "{:?}", core::str::from_utf8(k.line.as_bytes()));
     assert_eq!(k.bottom.as_bytes(), b"Every capcode");
     a.app.set.pocsag_named = true;
     let k = a.app.aprs_card_as(&a.s, true).unwrap();
@@ -824,7 +910,7 @@ fn dec_24_pager_card_names() {
 /// row ("2 hidden: empty or repeats"). Both fit at the largest count.
 #[test]
 fn dec_20_1_pager_card_counts_hidden_pages() {
-    use ferrite_ui::assets::UI_12;
+    use ferrite_ui::fonts::BODY;
     use ferrite_ui::gfx::text4_width;
     let mut a = A::new();
     a.app.set_pager(true);
@@ -851,13 +937,13 @@ fn dec_20_1_pager_card_counts_hidden_pages() {
     a.app.last_page = (2_097_151, 0);
     a.app.now = 3_599_000;
     let k = a.app.aprs_card_as(&a.s, true).unwrap();
-    assert!(text4_width(k.fate.as_bytes(), &UI_12) <= 211, "{:?}", core::str::from_utf8(k.fate.as_bytes()));
+    assert!(ferrite_ui::fonts::LARGE || text4_width(k.fate.as_bytes(), &BODY) <= 211, "{:?}", core::str::from_utf8(k.fate.as_bytes())); // (the RT-950's large card)
     let k = a.app.aprs_card_as(&a.s, false).unwrap();
-    assert!(text4_width(k.line.as_bytes(), &UI_12) <= crate::aprs_card::PAGER_LINE_W);
+    assert!(text4_width(k.line.as_bytes(), &BODY) <= crate::aprs_card::PAGER_LINE_W);
     a.app.pages_boot = 0;
     let k = a.app.aprs_card_as(&a.s, false).unwrap();
     assert_eq!(k.line.as_bytes(), "Listening \u{b7} 65535 hidden".as_bytes());
-    assert!(text4_width(k.line.as_bytes(), &UI_12) <= crate::aprs_card::PAGER_LINE_W);
+    assert!(text4_width(k.line.as_bytes(), &BODY) <= crate::aprs_card::PAGER_LINE_W);
 }
 
 /// APRS-3.2, DISP-24 (Discord report, Dec 9, 2026): the heard list opened empty, stations then heard one by one.

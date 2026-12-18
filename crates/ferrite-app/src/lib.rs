@@ -15,6 +15,8 @@
 //! commands for the Radio task. Rules are cited by their manual IDs.
 
 #![no_std]
+// LINK-80: without the screen's text description (the RM-08's pixel mirror) the helpers only it read go unused.
+#![cfg_attr(feature = "pixel-mirror", allow(dead_code, unused_imports))]
 
 #[cfg(test)]
 extern crate std;
@@ -22,15 +24,27 @@ extern crate std;
 // `txt!` and `txtc!` (the text pack, build.rs): before the modules, which use them.
 include!(concat!(env!("OUT_DIR"), "/txt_macros.rs"));
 
+/// Words outside the text pack that name the RT-950's keys, and the RM-08's own for them (its keys: UI-RULES.md
+/// rule 1): `by_radio!(b"BACK cancels", rm08 = b"EXIT cancels")`. A constant choice, so the RT-950's build never
+/// holds the RM-08's words (the pack's texts say theirs with `txt!("...", rm08 = "...")`).
+macro_rules! by_radio {
+    ($rt950:expr, rm08 = $rm08:expr $(,)?) => {
+        if const { ferrite_core::model::MODEL.id == 2 } { $rm08 } else { $rt950 }
+    };
+}
+
 pub mod aprs;
 pub mod aprs_card;
 pub mod bcast;
+#[cfg(feature = "cat")]
+pub mod cat;
 pub mod aprs_live;
 pub mod aprs_traffic;
 pub mod chan;
 pub mod chanscan;
 pub mod chfield;
 pub mod data;
+pub mod drive;
 pub mod gpsdata;
 pub mod keys;
 pub mod lights;
@@ -62,6 +76,13 @@ pub mod settings;
 pub mod slot;
 pub mod text;
 pub mod words;
+/// The RM-08's Bluetooth group (MENU 0 3 9).
+#[cfg(feature = "bt-audio")]
+#[path = "ui/rm08/z_bluetooth.rs"]
+pub mod z_bluetooth;
+#[cfg(feature = "drive-view")]
+#[path = "ui/rm08/z_drive.rs"]
+mod z_drive;
 pub mod term;
 pub mod uistate;
 
@@ -327,6 +348,9 @@ pub struct App {
     /// MENU-24: each group's (and third-level list's) last item, a nibble each ([`screens::groups::memo`]), for
     /// this visit to the menu: going home forgets them, so the menu starts on row 1 again.
     pub(crate) group_rows: [u8; screens::groups::MEMO_BYTES],
+    /// The Bluetooth module (MENU 0 3 9): its state and the menu's request (`bt-audio`, the RM-08's).
+    #[cfg(feature = "bt-audio")]
+    pub bt: z_bluetooth::BtUi,
     inbox: u8,
     /// DEC-22, INBOX-3.1: unread pages, which count in the mail badge beside the messages ([`App::badge`]).
     pub(crate) pages_unread: u8,
@@ -385,10 +409,16 @@ pub struct App {
     pub(crate) virtual_ptt: bool,
     /// CAL-20: About last drew the calibration as "Changed" (OK asks to use it as it is).
     pub(crate) cal_changed: bool,
+    /// The help page's part shown (0 the first) where the cards take pages (Ferrite XL: `screens::help::SPLIT`).
+    pub(crate) help_part: u8,
     /// LINK-19: the keys the link holds and its long press ([`remote::RemoteKeys`]); a remote key's input is being
     /// handled now (it never transmits: [`App::remote_tx_refused`]).
     pub(crate) rkeys: remote::RemoteKeys,
     pub(crate) remote_in: bool,
+    /// LINK-82: the link's speaker mute (the RM-08's speaker amp held off, its USB sound card's streams untouched):
+    /// set by the cable's session, it ends with that session, and at power-off (never saved).
+    #[cfg(feature = "usb-head")]
+    pub(crate) speaker_off: bool,
     /// TX-52: Console has a link session on the cable (the firmware sets it from the ports each turn): the radio's
     /// own PTT is refused.
     pub cable_link: bool,
@@ -428,6 +458,8 @@ pub struct App {
     last_input: u32,
     /// HOME-13: the last knob step, while home holds its heavier redraws ([`App::knob_busy`]).
     pub(crate) knob_at: Option<u32>,
+    /// 0 7 3 5's Auto: whether the GPS says the car moves ([`drive`]; the RM-08's drive view). Not saved.
+    pub(crate) drive: drive::Drive,
     paused_until: Option<u32>,
     /// The pause is the one after a transmission (WATCH-16): a key press ends it, a signal on the active slot
     /// extends it. The # pause (WATCH-6) is neither.
@@ -574,10 +606,12 @@ impl App {
             day_theme: 0,
             watch: 1,
             watch_on: 1,
-            bsave: 1,
+            bsave: BSAVE_DEFAULT,
             lock: None,
             lock_ask: 0,
             group_rows: [0; screens::groups::MEMO_BYTES],
+            #[cfg(feature = "bt-audio")]
+            bt: z_bluetooth::BtUi::default(),
             inbox: 0,
             pages_unread: 0,
             zone_last: [(0, 0, u16::MAX); screens::home::ZONE_LAST],
@@ -604,8 +638,11 @@ impl App {
             pack_notice_due: false,
             virtual_ptt: false,
             cal_changed: false,
+            help_part: 0,
             rkeys: remote::RemoteKeys::default(),
             remote_in: false,
+            #[cfg(feature = "usb-head")]
+            speaker_off: false,
             cable_link: false,
             refusal_beeps: 0,
             timeout_beep: 0,
@@ -626,6 +663,7 @@ impl App {
             pin_wait_at: 0,
             last_input: 0,
             knob_at: None,
+            drive: drive::Drive::DEFAULT,
             paused_until: None,
             tx_pause: false,
             seen: 0,
@@ -841,6 +879,15 @@ impl App {
 
     pub fn active(&self) -> u8 {
         self.active
+    }
+
+    /// Makes slot `s` the active one as the SLOT key does (NAV-5), as Ferrite Console's slot command can: the tests'
+    /// and the simulator's way to C where the key doesn't go there ([`C_DATA_ONLY`]).
+    pub fn select_slot(&mut self, s: u8) {
+        let old = self.active;
+        self.active = s % SLOTS as u8;
+        self.out.push(RadioCmd::Active(self.active));
+        self.monitor_off_leaving(old); // SQL-14.1
     }
 
     pub fn slot(&self, i: u8) -> &Slot {
@@ -1283,7 +1330,7 @@ impl App {
         // a message's or an alert's own text, cut to the toast's line on purpose: the inbox, the log and the alert
         // screen have it whole
         use ferrite_ui::widgets as w;
-        self.show_toast(head, w::fit(body, &ferrite_ui::assets::UI_12, w::toast_room(head, true)), true);
+        self.show_toast(head, w::fit(body, &ferrite_ui::fonts::BODY, w::toast_room(head, true)), true);
         if alert {
             let mut a = screens::alert::AlertInfo::NONE;
             a.event.set(body);
@@ -1300,7 +1347,7 @@ impl App {
             self.alert |= ALERT_WAIT;
             let event = self.alert_info.event;
             let room = ferrite_ui::widgets::toast_room(b"ALERT", true); // the event cut on purpose, as in notify
-            self.show_toast(b"ALERT", ferrite_ui::widgets::fit(event.as_bytes(), &ferrite_ui::assets::UI_12, room), true);
+            self.show_toast(b"ALERT", ferrite_ui::widgets::fit(event.as_bytes(), &ferrite_ui::fonts::BODY, room), true);
         } else {
             self.alert &= !ALERT_WAIT;
             self.open(Dest::Alert);
@@ -1535,9 +1582,10 @@ impl App {
         self.set.callsign.as_bytes()
     }
 
-    /// Dry TX is on (TX-48): the firmware holds the PA drive at 0 while it is.
+    /// Dry TX is on (TX-48): the firmware holds the PA drive at 0 while it is. Always on in a dry-only radio's
+    /// transmit build (the RM-08, `ferrite_core::model::DRY_ONLY`), where nothing that keys reaches the radio.
     pub fn dry_tx(&self) -> bool {
-        self.dry_tx
+        self.dry_tx || ferrite_core::model::DRY_ONLY && self.radio.tx_built
     }
 
     /// Dry TX on or off: only the radio's menu calls this (TX-48).
@@ -1591,6 +1639,11 @@ impl App {
         }
         // PWR-24.4: SIDE1 + SIDE2 held in Low Power Mode leaves it; neither does its own thing meanwhile.
         if self.lpm_combo_down(key, now) {
+            self.last_input = now;
+            return;
+        }
+        // 0 7 3 5: front MENU + EXIT on home hide the RM-08's drive view for a passenger (a constant: not on the RT-950)
+        if self.drive_combo_down(key, now) {
             self.last_input = now;
             return;
         }
@@ -1687,7 +1740,11 @@ impl App {
         match self.keys.release(key, now) {
             Some(e) if e.press == Press::Short => self.on_key(e, store),
             // The release after a long press: only the screen hears it (the shortcut map runs its shortcut).
-            Some(e) if !self.locked() || self.lock_sides() && matches!(e.key, Key::Side(_)) => self.screen.key(self, e, store),
+            Some(e) if !self.locked() || self.lock_sides() && matches!(e.key, Key::Side(_)) => {
+                if let keys::Mapped::Key(e) = keys::logical(e) {
+                    self.screen.key(self, e, store)
+                }
+            }
             _ => {}
         }
         self.reconcile_mode(); // MODE-2: PTT up, or what the key did
@@ -1720,7 +1777,7 @@ impl App {
         self.radio.refusals_seen = live.tx.refusals; // TX-50
         self.tick_keys(now, store);
         if core::mem::take(&mut self.pack_notice_due) {
-            self.show_toast(b"No text pack", b"reinstall the .ffw", false); // UPD-22
+            self.show_toast(b"No text pack", by_radio!(b"reinstall the .ffw", rm08 = b"reinstall .ffw"), false); // UPD-22
         }
         crate::screens::scan::feed_range(self, store); // SCAN-27
         // Decision 333: the store keeps the member lists of the slots' zones (CHAN-36)
@@ -1834,6 +1891,9 @@ impl App {
         if timeout.is_some_and(|t| now.wrapping_sub(self.last_input) >= t) {
             self.go_home();
         }
+        if const { ferrite_ui::panel::W > ferrite_ui::panel::H } {
+            self.drive.step(now, store.data().fix().map(|f| f.speed_kmh)); // 0 7 3 5's Auto (a constant: not on the RT-950)
+        }
         self.aprs_tick(store.data());
         self.radio_tick(live);
         self.sat_tick(); // SAT-6, SAT-8, SAT-12
@@ -1849,6 +1909,8 @@ impl App {
         screens::qmenu::expire(self); // HOME-17: 5 s idle, dark, locked or away from home
         self.acars_scan_tick(live, store); // ACARS-12
         self.reconcile_mode(); // MODE-2: however the screen or a setting changed
+        let home = matches!(self.screen, Screen::Home) && self.qmenu.is_none();
+        self.keys.note_home(home, now); // the RM-08's EXIT on home
     }
 
     fn tick_keys(&mut self, now: u32, store: &impl ChannelStore) {
@@ -1891,6 +1953,19 @@ impl App {
 
     fn on_key(&mut self, e: KeyEvent, store: &impl ChannelStore) {
         use Press::*;
+        // The RM-08's front panel and mic keys: the key with that job (decided Dec 1, 2026); the key test tests the
+        // keys themselves
+        if const { ferrite_ui::panel::W > ferrite_ui::panel::H } && matches!(self.screen, Screen::KeyTest(_)) && !keys::front_name(e.key).is_empty() {
+            return self.screen.key(self, e, store);
+        }
+        let e = match keys::logical(e) {
+            keys::Mapped::Key(e) => e,
+            keys::Mapped::Open(d) => return self.open(d),
+            keys::Mapped::Nothing => return,
+        };
+        // the RM-08's short EXIT on a settled home is A/B (the key's print)
+        let home = matches!(self.screen, Screen::Home) && self.qmenu.is_none();
+        let e = self.keys.home_exit(e, home, self.now);
         if self.screen.modal() {
             return self.screen.key(self, e, store); // the PIN at power on, power off, a link write
         }
@@ -2182,9 +2257,9 @@ impl App {
                 self.out.push(RadioCmd::Monitor { slot: a, on });
                 if self.sat_open() {
                     // SAT-25: on the satellite screen the latch is the downlink's squelch, open to start
-                    self.show_toast(b"Squelch", if on { b"off: downlink open" } else { b"on: SIDE1 opens" }, false);
+                    self.show_toast(b"Squelch", if on { b"off: downlink open" } else { by_radio!(b"on: SIDE1 opens", rm08 = b"on: P1 opens") }, false);
                 } else {
-                    self.show_toast(b"Monitor", if on { b"on: tap SIDE1 again" } else { b"off" }, false);
+                    self.show_toast(b"Monitor", if on { by_radio!(b"on: tap SIDE1 again", rm08 = b"on: tap P1 again") } else { b"off" }, false);
                 }
             }
             keys::Press::Long if self.monitor & 1 << a == 0 => {
@@ -2478,6 +2553,7 @@ impl App {
     pub fn greyed(&self, item: Item) -> Option<&'static str> {
         let s = &self.slots[self.active as usize];
         match item {
+            Item::BatterySave if NO_BSAVE => Some(NO_BSAVE_WHY), // the RM-08: on its supply, no receiver sleep
             // APRS-19: nothing on the APRS slot changes but its power, which is the APRS power (APRS-19.1)
             Item::Watch | Item::BatterySave | Item::Channel | Item::Advanced => None,
             Item::Power if self.aprs_slot(self.active) => None,
@@ -2528,7 +2604,7 @@ impl App {
                     // knob can go on past it.
                     let tx = if c.split { c.offset.max(0) as Freq10 } else { (rx as i64 + c.offset as i64).max(0) as Freq10 };
                     if self.set_split(tx) {
-                        self.show_toast(b"Split:", b"OK sets the TX frequency", false);
+                        self.show_toast(b"Split:", by_radio!(b"OK sets the TX frequency", rm08 = b"Push or MENU: TX freq"), false);
                     }
                     return;
                 }
@@ -2764,7 +2840,7 @@ impl App {
     fn is_default(&self, item: Item) -> bool {
         match item {
             Item::Watch => self.watch == 1,
-            Item::BatterySave => self.bsave == 1,
+            Item::BatterySave => self.bsave == BSAVE_DEFAULT,
             Item::Channel | Item::Advanced => true,
             Item::Power if self.aprs_slot(self.active) => self.aprs.power == aprs::AprsCfg::DEFAULT.power,
             Item::Squelch if self.slots[self.active as usize].on_channel() => {
@@ -2783,6 +2859,18 @@ fn level(b: u8) -> Level {
 pub(crate) fn after(now: u32, t: u32) -> bool {
     now.wrapping_sub(t) as i32 >= 0
 }
+
+/// No Battery Save on this radio: the RM-08, a mobile on a 13.8 V supply, keeps its receivers on (receiver sleep
+/// off, MENU 0 7 7 1 greyed, no quick settings row, no setup page). Low Power Mode stays (by supply voltage there).
+pub(crate) const NO_BSAVE: bool = ferrite_core::model::MODEL.id == 2;
+
+/// The RM-08: C is its data receiver (APRS, the pager), not a third slot to tune. Home shows A and B as its rows and
+/// C as a strip, and the A/B key toggles A and B; C keeps its settings in the APRS and pager menus.
+pub const C_DATA_ONLY: bool = ferrite_core::model::MODEL.id == 2;
+/// Why 0 7 7 1 Battery Save is greyed where there is none.
+pub(crate) const NO_BSAVE_WHY: &str = "RT-950 only";
+/// Battery Save's default level: 1 on the RT-950 Pro, off where there is none.
+pub(crate) const BSAVE_DEFAULT: u8 = if NO_BSAVE { 0 } else { 1 };
 
 #[cfg(test)]
 mod tests;

@@ -13,9 +13,10 @@ use crate::{App, Screen};
 use ferrite_core::keys::Key;
 use ferrite_core::msg::{Device, LiveAll};
 use ferrite_ui::gfx::{Gfx, BG};
-use ferrite_ui::panel::Panel;
+use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets::{self as w, KvStyle};
+use crate::screens::geometry::table::*;
 
 /// What a row's value is written from: the App, the Radio task's snapshot, the radio-wide state, and the
 /// page's own thing `x` (a GPS fix, a station; `()` for the radio's own pages).
@@ -56,7 +57,7 @@ impl<C> Table<C> {
 }
 
 /// Where a scrolling table's rows end (the hint bar starts below).
-const TABLE_END: i32 = 298;
+const TABLE_END: i32 = w::HINT_Y - 2;
 
 impl App {
     /// Label + value row `i` (region R_ROW + i) from y, drawn when what it shows changed. Returns where the next
@@ -87,9 +88,9 @@ impl App {
             if end <= TABLE_END {
                 break;
             }
-            if hs[i] > 19 {
+            if hs[i] > ONE_LINE_H {
                 one |= 1 << i;
-                end -= hs[i] - 19;
+                end -= hs[i] - ONE_LINE_H;
             }
         }
         one
@@ -104,7 +105,8 @@ impl App {
         // (h 0: rows size themselves, and such a table doesn't scroll)
         let fit = if t.h == 0 { n } else { ((TABLE_END - t.y as i32) / t.h as i32).max(1) as usize };
         let top = match sel {
-            Some(s) if n > fit => (s as usize + 1).saturating_sub(fit).min(n - fit),
+            // a landscape screen shows fewer rows: the one after the selection stays in view too
+            Some(s) if n > fit => (s as usize + 1 + SCROLL_AHEAD).saturating_sub(fit).min(n - fit),
             _ => 0,
         };
         let shown = if sel.is_some() { fit.min(n) } else { n };
@@ -117,7 +119,8 @@ impl App {
             b.clear();
             let c = f(&Ctx { app: self, live, dev, x }, &mut b);
             let (st, h, v) = if i < 32 && one_line & 1 << i != 0 {
-                (&one, 19, w::fit(b.as_bytes(), &ferrite_ui::assets::UI_12, w::kv_value_w(&one, label.as_bytes())))
+                // (a value in the body font, on a row of the UI's one-line height: geometry::table::ONE_LINE_AT_ROW_H)
+                (&one, if ONE_LINE_AT_ROW_H { t.h as i32 } else { ONE_LINE_H }, w::fit(b.as_bytes(), &ferrite_ui::fonts::BODY, w::kv_value_w(&one, label.as_bytes())))
             } else {
                 (&t.style, t.h as i32, b.as_bytes())
             };
@@ -130,7 +133,7 @@ impl App {
         // below; only on the same screen (a new screen's regions are all forgotten, R_SCROLL among them).
         let was = self.drawn.table_end as i32;
         if self.drawn.hash[R_SCROLL] != 0 && was > y {
-            lcd.fill(0, y, 240, was.min(TABLE_END) - y, BG);
+            lcd.fill(0, y, W, was.min(TABLE_END) - y, BG);
         }
         self.drawn.table_end = y as i16;
         // DISP-24: rows above or below the page. Each row draws its own part of the cue (w::kv), so a row's

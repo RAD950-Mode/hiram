@@ -21,13 +21,18 @@ fn presets_and_values() {
     t.shows("10 km/h");
     t.shows("3 min");
     t.shows("28°");
-    t.shows("255");
+    // (the RM-08's six rows: Turn slope and Turn time are below them)
+    if !ferrite_ui::fonts::LARGE {
+        t.shows("255");
+    }
     t.tap(Key::Menu);
     assert_eq!(t.app.aprs_cfg().sb_preset, 1, "OK: Cycling");
     t.knob(1);
     assert_eq!(t.app.aprs_cfg().sb_preset, 2, "the knob: Driving");
     t.shows("100 km/h");
-    t.shows("410");
+    if !ferrite_ui::fonts::LARGE {
+        t.shows("410");
+    }
     // Fast speed (row 3) down one step: Custom, from Driving's values
     t.tap(Key::Down);
     t.tap(Key::Down);

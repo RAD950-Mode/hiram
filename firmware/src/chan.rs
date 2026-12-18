@@ -243,7 +243,8 @@ pub static RAD950_KEYED: AtomicBool = AtomicBool::new(false);
 /// Dry TX (TX-48): the PA drive held at 0 on every key-up of a `tx` build. Written only by the UI task, from the
 /// App's switch, before it hands the Radio task any command ([`crate::tasks::ui`]'s `to_radio`); read by
 /// [`crate::hal::pa::set`] and the cable's keyed send rule. False at every power-on: never stored.
-pub static DRY_TX: AtomicBool = AtomicBool::new(false);
+/// A dry-only radio (the RM-08, `ferrite_core::model::DRY_ONLY`) starts on and never turns it off.
+pub static DRY_TX: AtomicBool = AtomicBool::new(ferrite_core::model::DRY_ONLY);
 /// GPS-22 (TX audit F15): the Radio task drove PB10 low itself just before a key-up; the GPS task takes the pin
 /// back from there (`GpsPower::forced_low`).
 pub static PB10_FORCED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -336,7 +337,10 @@ pub static LINK_SESSION: AtomicBool = AtomicBool::new(false);
 /// a KISS frame). `BT_ON` is 0 9 2 1 (the module's power, PB9), `BT_LINK_ON` the link or KISS holding Bluetooth (no
 /// XON/XOFF then).
 static BT_IN_BUF: [AtomicU8; 64] = [const { AtomicU8::new(0) }; 64];
-static BT_OUT_BUF: [AtomicU8; 512] = [const { AtomicU8::new(0) }; 512];
+/// The RM-08 has no Bluetooth link (its module is an audio one, `tasks::bt08`): its USB link empties `BT_OUT`
+/// unsent (board/rm08_link.rs), so 64 B there; the 448 B back are the transmit build's stack (stackcheck, Dec 15, 2026).
+const BT_OUT_LEN: usize = if ferrite_core::model::NO_BT_LINK { 64 } else { 512 };
+static BT_OUT_BUF: [AtomicU8; BT_OUT_LEN] = [const { AtomicU8::new(0) }; BT_OUT_LEN];
 pub static BT_IN: Ring<'static> = Ring::new(&BT_IN_BUF);
 pub static BT_OUT: Ring<'static> = Ring::new(&BT_OUT_BUF);
 pub static BT_ON: AtomicBool = AtomicBool::new(false);
@@ -345,15 +349,18 @@ pub static BT_LINK_ON: AtomicBool = AtomicBool::new(false);
 /// module is powered; 115200 once Bluetooth's `BAUD` has agreed it and a `HELLO` arrived at it (LINK-15.1: the host
 /// unlocks the module, the MCU never writes to it); the other rate after a framing error (LINK-25.2). A bench
 /// build's `bt baud N` sets it too. The Link task restarts USART1 when it differs from the running one.
+#[allow(dead_code)] // the RM-08 has no Bluetooth link (its link task, `board/rm08_link.rs`)
 pub static BT_RATE: AtomicU32 = AtomicU32::new(ferrite_core::link::BT_BAUD);
 /// LINK-15.1: a rate agreed by Bluetooth's `BAUD`, to switch to once the answer has gone; Bluetooth's `HELLO`s.
 pub static BT_LINK_BAUD: Signal<M, u32> = Signal::new();
 pub static BT_HELLOS: AtomicU16 = AtomicU16::new(0);
 /// LINK-36.1: the bursts and gaps at 115200 ([`ferrite_core::link::BtPace::FAST`] packed); `bt pace B G` sets
 /// them while USART1 runs fast.
+#[allow(dead_code)] // the RM-08 has no Bluetooth link (its link task, `board/rm08_link.rs`)
 pub static BT_PACE_FAST: AtomicU32 = AtomicU32::new(ferrite_core::link::BtPace::FAST.pack());
 /// LINK-36's Bluetooth pacing ([`ferrite_core::link::BtPace`] packed): bursts and gaps for the BT513. A bench
 /// build's `bt pace B G` changes it in RAM; the Link task reads it every turn.
+#[allow(dead_code)] // the RM-08 has no Bluetooth link (its link task, `board/rm08_link.rs`)
 pub static BT_PACE: AtomicU32 = AtomicU32::new(ferrite_core::link::BtPace::DEFAULT.pack());
 /// Set while Live Microphone Polar EER SSB (`AUX_POLAR_MIC`) is actively sampling `PA2` at 6 kHz on the Radio
 /// task, so the higher-priority DSP task yields DMA halves immediately without preempting the real-time loop.

@@ -828,6 +828,9 @@ mod tests {
     /// mode takes no clock fix, nor does leaving it.
     #[test]
     fn auto_off_in_low_power_mode() {
+        if ferrite_core::model::NO_LPM {
+            return; // the RM-08 has no Low Power Mode
+        }
         let mut app = auto_app();
         app.settings_mut().clock_gps = true;
         app.set_lpm_mode(1); // On: in at once

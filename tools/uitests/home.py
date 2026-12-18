@@ -2,6 +2,7 @@
 import time
 
 from . import squelch
+from . import jobs
 from .core import test
 
 LAYOUTS = ["Watch", "Single + scope", "Watch + activity"]
@@ -10,16 +11,16 @@ LAYOUTS = ["Watch", "Single + scope", "Watch + activity"]
 @test("HOME-2", "KEY-5", smoke=True, pages=("Edit", "Entry", "Group", "Home", "Info", "Quick", "Scope", "Status"))
 def hold_back_goes_home(t):
     """Hold BACK goes home from a menu, a group, the Status page, entry, the scope and the editor."""
-    for seq in ("MENU", "MENU 0 7 4", "MENU 0 0", "1 4", "SLOT:long", "MENU 0 9 8 RIGHT RIGHT"):
+    for seq in ("OK", "OK 0 7 4", "OK 0 0", "1 4", "SLOT:long", "OK 0 9 8 RIGHT RIGHT"):
         t.home()
         u = t.keys(seq)
         t.check(u.id != "Home", f"{seq}: left home", u.id)
-        u = t.press("BACK", long=True)
+        u = t.press("HOME")
         t.eq(u.id, "Home", f"hold BACK after {seq}")
     t.home()
     u = t.press("1", long=True)
     t.eq(u.id, "Scope", "hold 1: the scope")
-    u = t.press("BACK", long=True)
+    u = t.press("HOME")
     t.eq(u.id, "Home", "hold BACK from the scope")
 
 
@@ -37,7 +38,7 @@ def active_card_fields(t):
     for word, chip in (("nfm", "NFM"), ("am", "AM"), ("fm", "FM")):
         t.cmd(f"slot A {word}")
         t.eq(t.ui().cards["A"]["mode"], chip, f"mode {word}: the chip")
-    u = t.keys("MENU")
+    u = t.keys("OK")
     t.eq(u.num(3)["name"], "Mode", "quick settings row 3 is Mode (the bandwidth)")
     t.home()
     t.cmd("slot A mid")
@@ -66,13 +67,15 @@ def layouts_keep_the_keys(t):
         t.set("0 7 2", lay)
         u = t.home()
         t.eq([c["slot"] for c in u.d["cards"]], ["A", "B", "C"], f"{lay}: the cards")
-        u = t.keys("MENU")
+        u = t.keys("OK")
         t.eq(u.id, "Quick", f"{lay}: MENU")
         t.home()
         u = t.keys("SLOT")
         t.eq(u.state["active"], "B", f"{lay}: SLOT")
-        u = t.keys("SLOT SLOT")
-        t.eq(u.state["active"], "A", f"{lay}: SLOT twice more")
+        # back to A for the next layout: SLOT twice more (A, B, C); once on the RM-08, whose A/B toggles A and B
+        # (C is its data receiver)
+        u = t.keys("SLOT" if t.radio == "rm08" else "SLOT SLOT")
+        t.eq(u.state["active"], "A", f"{lay}: SLOT back to A")
 
 
 @test("HOME-5", "SBAR-16", pages=("Quick", "Status"))
@@ -86,9 +89,9 @@ def watch_cards_and_bar(t):
         t.eq(u.bar["watch"], n, f"watch {val}: the bar")
         for L in "ABC":
             t.check(u.cards[L].get("state"), f"watch {val}: card {L} shows a state", u.cards[L])
-        u = t.keys("MENU")
+        u = t.keys("OK")
         t.eq(u.bar["watch"], 0, f"watch {val}: not in the bar away from home")
-        u = t.keys("BACK MENU 0 0")
+        u = t.keys("BACK OK 0 0")
         t.eq(u.bar["watch"], n, f"watch {val}: on the Status page too")
 
 
@@ -109,11 +112,11 @@ def hold_digit_shortcuts(t):
     t.note(f"watch {w0} -> {w1} -> {w2}")
     # Down and up apart: the shortcut runs while still held.
     p0 = t.ui().active["power"]
-    t.r.down("2")
+    t.down("2")
     time.sleep(0.9)
     u = t.ui(0)
     t.check(u.popup and u.popup["head"] == "TX power", "hold 2: it ran while held", u.popup)
-    t.r.up("2")
+    t.up("2")
     u = t.ui()
     t.eq(u.id, "Home", "the release does nothing")
     p1 = u.active["power"]
@@ -133,12 +136,15 @@ def hash_opens_help(t):
     t.home()
     u = t.keys("HASH")
     t.eq((u.id, u.title), ("Info", "Holds"), "# on home: the quick help, the holds first")
+    # the RM-08 has no LEDs page (jobs.FEATURES "leds_help")
+    want = ["Holds", "Keys", t.word("keys_page"), "Menu nos"] + (["LEDs"] if jobs.has("leds_help", t.radio) else []) + ["Manual", "Holds"]
     titles = [u.title]
-    for _ in range(6):
-        titles.append(t.keys("HASH").title)
-    t.eq(titles, ["Holds", "Keys", "Side+PTT", "Menu nos", "LEDs", "Manual", "Holds"], "# goes round the help pages (HELP-6)")
+    for _ in range(len(want) - 1):
+        _, u = t.next_page("HASH", u)  # a page in parts (Ferrite XL) takes a press each
+        titles.append(u.title)
+    t.eq(titles, want, "# goes round the help pages (HELP-6)")
     t.eq(t.keys("BACK").id, "Home", "BACK: home")
-    st = t.keys("MENU 0 0")
+    st = t.keys("OK 0 0")
     t.check(st.id == "Status" and st.rows and st.rows[0]["name"] == "Transmit", "Status: MENU 0 0", st.rows[:2])
 
 
@@ -163,7 +169,7 @@ def hash_pauses_watch_while_receiving(t):
         u = t.keys("HASH")
         t.eq(u.id, "Home", "# stays home")
         t.check(u.toast and "paused" in u.toast["head"].lower(), "watch paused", u.toast)
-        st = t.keys("MENU 0 0")
+        st = t.keys("OK 0 0")
         t.has(st.row("Watch")["value"], "paused", "Status: Watch")
     finally:
         t.home()
@@ -182,7 +188,8 @@ def slot_cycles_cards_stay(t):
         seen.append(u.state["active"])
         t.eq([c["slot"] for c in u.d["cards"]], ["A", "B", "C"], "the order")
         t.eq([c["slot"] for c in u.d["cards"] if c["active"]], [u.state["active"]], "one active card")
-    t.eq(seen, ["B", "C", "A"], "SLOT order")
+    # the RM-08: A/B toggles A and B, C is its data receiver (APRS, the pager), never the active slot
+    t.eq(seen, ["B", "A", "B"] if t.radio == "rm08" else ["B", "C", "A"], "SLOT order")
 
 
 @test("HOME-15", "HOME-15.1", "KEY-18", pages=("Home",))

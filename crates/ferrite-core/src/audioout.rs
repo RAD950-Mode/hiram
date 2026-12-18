@@ -59,9 +59,35 @@ pub fn beep_plays(keyed: bool, playing: bool, hz: u16, alert_hz: u16) -> bool {
     !keyed && hz != 0 && (!playing || hz == alert_hz)
 }
 
+/// The RM-08's speaker pins (`board::speaker`): PE1, the amp's mute (high = muted), and PB3, stock's audio gate
+/// (high with the speaker), for the speaker asked on (`on`) and the link's speaker mute (LINK-82). The mute holds PE1
+/// high and nothing else: PB3 follows the speaker alone, as it does with no mute, since what it gates is only
+/// inferred (it may carry the receive audio ADC1 captures on PA2 for the USB sound card's stream to the head).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rm08Spk {
+    pub mute: bool,
+    pub gate: bool,
+}
+
+pub const fn rm08_speaker(on: bool, link_mute: bool) -> Rm08Spk {
+    Rm08Spk { mute: !on || link_mute, gate: on }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LINK-82: the link's mute holds the amp's mute on whatever the speaker asks; the audio gate (and so the
+    /// receive audio the sound card streams) is exactly as it is without it.
+    #[test]
+    fn link_82_mute_is_the_amp_alone() {
+        for on in [false, true] {
+            let (plain, muted) = (rm08_speaker(on, false), rm08_speaker(on, true));
+            assert!(muted.mute, "muted whatever the speaker asks");
+            assert_eq!(muted.gate, plain.gate, "the gate left alone");
+            assert_eq!(plain, Rm08Spk { mute: !on, gate: on }, "no mute: as stock's arbiter");
+        }
+    }
 
     fn h() -> Home {
         Home { tuned: [Some(0), Some(1)], toned: [true; 2], ..Home::default() }

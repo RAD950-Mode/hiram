@@ -611,11 +611,12 @@ pub enum ReadBack {
 
 /// `Act::ChipTx` (TX-7, TX-23): the chip already holds the TX frequency and tone; key it with the microphone, then
 /// read back REG_30, the frequency (REG_38/39) and REG_3B, write stock's REG_36 for the level ({0x7F, 0x57,
-/// 0x57}[level], `analysis/calibration.md`) and read it back too, all before the PA is driven. Stock reads nothing
+/// 0x57}[level], `analysis/calibration.md`; `gain` in its place on a radio whose calibration has its own, the RM-08's
+/// `TxCal::bias`, CAL-21.3) and read it back too, all before the PA is driven. Stock reads nothing
 /// back; this is Ferrite's (decision 97). Err names the first register that differs: the caller goes to the safe
 /// state with the PA at zero.
 #[cfg(feature = "tx")]
-pub fn key_mic<B: Bus>(bk: &mut Bk4829<B>, high: bool, want: &TxExpect) -> Result<(), ReadBack> {
+pub fn key_mic<B: Bus>(bk: &mut Bk4829<B>, high: bool, gain: Option<u16>, want: &TxExpect) -> Result<(), ReadBack> {
     bk.tx_on(bk4829::tx::Source::Mic, !want.narrow);
     if bk.read(0x30) != REG30_TX_MIC {
         return Err(ReadBack::Power);
@@ -627,7 +628,7 @@ pub fn key_mic<B: Bus>(bk: &mut Bk4829<B>, high: bool, want: &TxExpect) -> Resul
     if bk.read(0x3B) != want.reg3b {
         return Err(ReadBack::Xtal);
     }
-    let bias = if high { 0x7F } else { 0x57 };
+    let bias = gain.unwrap_or(if high { 0x7F } else { 0x57 });
     bk.write(0x36, bias);
     if bk.read(0x36) != bias {
         return Err(ReadBack::Bias);

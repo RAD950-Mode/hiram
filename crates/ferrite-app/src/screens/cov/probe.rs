@@ -38,7 +38,7 @@ fn on_a_channel() {
     let a = t.app.active;
     t.app.set_channel(a, 0, 0, &t.s);
     t.open(Dest::ToneSearch);
-    t.shows("On a channel: OK loads, # saves");
+    t.shows(by_radio!("On a channel: OK loads, # saves", rm08 = "Push or MENU loads, # saves"));
     tone_live(&mut t, 1000);
     t.reads("hints \"OK\" \"Apply\" \"#\" \"Save\" \"BACK\" \"Cancel\"");
     t.tap(Key::Menu);

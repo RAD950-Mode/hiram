@@ -184,10 +184,10 @@ def flasher_checks_release_signatures(t):
 
 def readings(t):
     t.home()
-    u = t.keys("MENU 0 9 8")
+    u = t.keys("OK 0 9 8")
     about = dict(zip(u.names(), (r["value"] for r in u.rows)))  # "Version" whether official or not (SELF-5.1)
     t.home()
-    u = t.keys("MENU 0 9 9 2 MENU")
+    u = t.keys("OK 0 9 9 2 OK")
     cal = {r["name"]: r["value"] for r in u.rows}
     t.home()
     return dict(dump=[x for x in t.cmd("dump").splitlines() if not x.startswith("#")],
@@ -253,7 +253,7 @@ def bundled_patch_installed(t):
     t.need(b and b["about"].get("SSB patch") != "Installed", "the patch was installed before (flash a radio "
            "without it, with --ssb-from)")
     t.eq(now["about"].get("SSB patch"), "Installed", "About: installed")
-    u = t.keys("MENU 0 9 6 MENU")
+    u = t.keys("OK 0 9 6 OK")
     t.eq({r["name"]: r["value"] for r in u.rows}.get("State"), "Verified", "a known patch: verified")
     from .modes import HfVfo, hf_mode
     vfo = HfVfo(t)
