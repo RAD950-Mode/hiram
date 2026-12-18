@@ -396,12 +396,7 @@ pub const MENU0: &[(&[u8], Dest)] = &[
     (&[3, 5], Dest::ToneSearch),
     (&[3, 6], Dest::Satellites), // SAT-1
     (&[3, 7], Dest::Acars), // ACARS-1
-    (&[3, 8], Dest::Rad950),
-    (&[3, 9], Dest::Rtcw),
-    (&[3, 10], Dest::RfiHunter),
-    (&[3, 11], Dest::Phased),
-    (&[3, 12], Dest::Rtssb),
-    (&[3, 13], Dest::HiramHub),
+    (&[3, 8], Dest::HiramHub),
     (&[4, 1], Dest::EventLog),
     (&[4, 2], Dest::Sub(4, 2)),
     (&[4, 2, 1], Dest::Pages), // DEC-22

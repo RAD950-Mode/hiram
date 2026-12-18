@@ -186,12 +186,7 @@ const G3: Items = items!(
     "Tone search||", txtc!("Find the CTCSS or DCS in use."),
     "Satellites||", txtc!("Passes, pointing and Doppler for FM satellites."),
     "ACARS||", txtc!("Aircraft data messages (on trial)."),
-    "RAD950||", txtc!("HF weak-signal digital mode."),
-    "CW||", txtc!("HF CW transceiver with built-in iambic keyer."),
-    "RFI hunter||", txtc!("Scan HF/VHF noise, classify switchers and hunt harmonics."),
-    "Phased node||", txtc!("Multi-radio HF/630m phased-array receiver node."),
-    "SSB||", txtc!("HF/VHF/UHF SSB transceiver with CESSB+ Polar EER voice TX."),
-    "Hiram Hub||", txtc!("Single-screen launcher for Hiram SSB, CW, digital, sat and phased modes."),
+    "Hiram Hub||", txtc!("Hiram launcher for SSB, CW, digital, sat, RFI and phased modes."),
     ; bt_row!() // the RM-08's Bluetooth module (UI-RULES rule 13: the radio's own group)
 );
 const G4: Items = items!(

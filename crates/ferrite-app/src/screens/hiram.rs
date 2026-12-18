@@ -1,5 +1,8 @@
-//! Hiram Hub: single-screen zero-scroll startup launcher for Hiram's HF/VHF/UHF weak-signal,
-//! SSB, CW, satellite, and phased-array capabilities, with `0` opening Standard Ferrite Home.
+//! Hiram Hub: primary 2x6 rounded-card dashboard launcher for the `hiram` flavour.
+//!
+//! Launches SSB, CW, FT8, JS8Call, WSPR, Scatter, Digital QSO, Iono Doppler, Satellites,
+//! Phased Node, RAD950, and Standard Ferrite FM/Menu in one keypress (`1-9`, `*`, `#`, `0`)
+//! or 4-way D-pad / knob navigation (`V/M` opens RFI Hunter).
 
 use super::nav::Dest;
 use super::rad950::{Rad950Scr, PAGE_AUX_TX, PAGE_DOPPLER, PAGE_OPERATE, PAGE_SCATTER};
@@ -15,11 +18,15 @@ use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 
-const CARD: u16 = 0x18E5;
 const CYAN: u16 = 0x07FF;
-const BANNER_BG: u16 = 0xFE42;
 const TOP_Y: i32 = w::SBAR_H;
-const ROWS: usize = 10;
+const GRID_Y: i32 = TOP_Y + 32; // 52
+const TILE_W: i32 = 114;
+const TILE_H: i32 = 37;
+const ROW_PITCH: i32 = 40;
+const COL_X: [i32; 2] = [4, 122];
+const TILES: usize = 12;
+const GRID_ROWS: usize = TILES / 2;
 
 const R_HDR: usize = 1;
 
@@ -30,17 +37,19 @@ struct HubItem {
     accent: u16,
 }
 
-const ITEMS: [HubItem; ROWS] = [
-    HubItem { key: b'1', name: b"SSB Voice",    sub: b"Polar SSB", accent: GREEN },
-    HubItem { key: b'2', name: b"CW Morse",     sub: b"CW + Skim", accent: CYAN },
-    HubItem { key: b'3', name: b"FT8 Digital",  sub: b"15s GFSK",  accent: CYAN },
-    HubItem { key: b'4', name: b"JS8Call",      sub: b"HF Chat",   accent: CYAN },
-    HubItem { key: b'5', name: b"WSPR Beacon",  sub: b"2min HF",   accent: AMBER },
-    HubItem { key: b'6', name: b"Scatter MS",   sub: b"MSK/ISC/JT4", accent: CYAN },
-    HubItem { key: b'7', name: b"Digital QSO",  sub: b"FT4/PSK/RTTY", accent: AMBER },
-    HubItem { key: b'8', name: b"Iono Doppler", sub: b"WWV / SID", accent: CYAN },
-    HubItem { key: b'9', name: b"Satellites",   sub: b"FM/SSB/CW", accent: GREEN },
-    HubItem { key: b'0', name: b"Std Ferrite",  sub: b"FM & Menu", accent: DIM },
+const ITEMS: [HubItem; TILES] = [
+    HubItem { key: b'1', name: b"SSB",       sub: b"HF/VHF Polar", accent: GREEN },
+    HubItem { key: b'2', name: b"CW",        sub: b"Keyer + Skim", accent: BLUE },
+    HubItem { key: b'3', name: b"FT8",       sub: b"15s Weak-Sig", accent: CYAN },
+    HubItem { key: b'4', name: b"JS8Call",   sub: b"HF Chat",      accent: CYAN },
+    HubItem { key: b'5', name: b"WSPR",      sub: b"2min Beacon",  accent: AMBER },
+    HubItem { key: b'6', name: b"Scatter",   sub: b"MSK / JT4",    accent: CYAN },
+    HubItem { key: b'7', name: b"Digital",   sub: b"FT4/PSK/RTTY", accent: AMBER },
+    HubItem { key: b'8', name: b"Doppler",   sub: b"WWV / SID",    accent: BLUE },
+    HubItem { key: b'9', name: b"Sats",      sub: b"FM / SSB / CW", accent: GREEN },
+    HubItem { key: b'*', name: b"Phased",    sub: b"Array Node",   accent: BLUE },
+    HubItem { key: b'#', name: b"RAD950",    sub: b"Mesh QSO",     accent: AMBER },
+    HubItem { key: b'0', name: b"FM & Menu", sub: b"Std Ferrite",  accent: SUB },
 ];
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -71,33 +80,37 @@ impl View for HiramHubScr {
         }
         match e.key {
             Key::Up => {
-                self.sel = (self.sel + (ROWS as u8 - 1)) % ROWS as u8;
+                self.sel = (self.sel + (TILES as u8 - 2)) % TILES as u8;
                 app.screen = Screen::HiramHub(self);
             }
             Key::Down => {
-                self.sel = (self.sel + 1) % ROWS as u8;
+                self.sel = (self.sel + 2) % TILES as u8;
+                app.screen = Screen::HiramHub(self);
+            }
+            Key::Left | Key::Right => {
+                self.sel ^= 1;
                 app.screen = Screen::HiramHub(self);
             }
             Key::Menu => {
-                launch_row(app, self.sel);
+                launch_tile(app, self.sel);
             }
             Key::Digit(d @ 1..=9) => {
-                launch_row(app, d - 1);
-            }
-            Key::Digit(0) => {
-                launch_row(app, 9);
+                launch_tile(app, d - 1);
             }
             Key::Star => {
-                app.open(Dest::Phased);
+                launch_tile(app, 9);
             }
             Key::Hash => {
-                launch_rad950(app, 0, PAGE_OPERATE, false);
+                launch_tile(app, 10);
+            }
+            Key::Digit(0) => {
+                launch_tile(app, 11);
             }
             Key::VfoMem => {
                 app.open(Dest::RfiHunter);
             }
             Key::Exit => {
-                // On the Hub itself, Exit jumps to Standard Ferrite Home (pushing Hub on back stack)
+                // Exit jumps to Standard Ferrite Home (pushing Hub on back stack)
                 app.open_screen(Screen::Home);
             }
             _ => {}
@@ -108,7 +121,7 @@ impl View for HiramHubScr {
         if delta == 0 {
             return;
         }
-        self.sel = (self.sel as i32 + delta).rem_euclid(ROWS as i32) as u8;
+        self.sel = (self.sel as i32 + delta).rem_euclid(TILES as i32) as u8;
         app.screen = Screen::HiramHub(self);
     }
 
@@ -121,9 +134,9 @@ impl View for HiramHubScr {
     fn render(self, app: &mut App, lcd: &mut impl Panel, _cx: &Cx<impl ChannelStore>) {
         app.new_page(lcd, 0);
 
-        // Header strip (`y = 24..46`, 22 px): HIRAM + Callsign/Grid + SSB patch status
+        // Hero station banner (`y = 22..48`, 26 px): HIRAM + callsign/grid + SSB/BFO pill
         let mut call_b = Buf::<18>::new();
-        let mut ssb_ok = app.radio.ssb_patch;
+        let ssb_ok = app.radio.ssb_patch;
         if let Some(h) = app.rad950_host() {
             if h.profile.call_len > 0 {
                 let c = &h.profile.base_call[..h.profile.call_len as usize];
@@ -132,7 +145,7 @@ impl View for HiramHubScr {
             let (g4, _) = h.profile.effective_grid(h.gps_grid);
             if g4 != *b"----" {
                 if !call_b.is_empty() {
-                    call_b.push(b" ");
+                    call_b.push(b" \xc2\xb7 ");
                 }
                 call_b.push(&g4);
             }
@@ -145,67 +158,88 @@ impl View for HiramHubScr {
         }
         let hdr_h = Mix::new().b(call_b.as_bytes()).n(ssb_ok as u32).get();
         if app.dirty(R_HDR, hdr_h) {
-            redraw_box!(true, lcd, (0, TOP_Y, W, 22, CARD), {
-                lcd.fill(0, TOP_Y, 3, 22, CYAN);
-                lcd.text4(8, TOP_Y + 15, b"HIRAM", &UI_14, CYAN, CARD);
-                lcd.text4(66, TOP_Y + 15, call_b.as_bytes(), &UI_12, TEXT, CARD);
-                let (tag, tfg, tbg): (&[u8], u16, u16) = if ssb_ok {
-                    (b"SSB", BG, GREEN)
-                } else {
-                    (b"VHF", BG, AMBER)
-                };
-                lcd.fill(W - 34, TOP_Y + 3, 30, 16, tbg);
-                lcd.text4(W - 30, TOP_Y + 15, tag, &UI_12, tfg, tbg);
+            redraw_box!(true, lcd, (0, TOP_Y, W, 30, BG), {
+                let y = TOP_Y + 2;
+                lcd.fill_r(4, y, W - 8, 26, 5, SURFACE);
+                lcd.frame_r(4, y, W - 8, 26, 5, LINE);
+                lcd.fill_r(6, y + 4, 3, 18, 1, BLUE);
+                lcd.text4(14, y + 18, b"HIRAM", &UI_15B, TEXT, SURFACE);
+                lcd.text4(70, y + 17, w::fit(call_b.as_bytes(), &UI_12, 104), &UI_12, SUB, SURFACE);
+                let (tag, tbg): (&[u8], u16) = if ssb_ok { (b"SSB OK", GREEN) } else { (b"2m BFO", AMBER) };
+                let pw = text4_width(tag, &UI_12B) + 10;
+                let px = W - 9 - pw;
+                lcd.fill_r(px, y + 4, pw, 18, 4, tbg);
+                lcd.text4(px + 5, y + 17, tag, &UI_12B, BG, tbg);
             });
-            let _ = &mut ssb_ok;
         }
 
-        // 10 zero-scroll rows (`y = 48..288`, 24 px each)
-        for (i, item) in ITEMS.iter().enumerate() {
-            let active = i == self.sel as usize;
-            let rh = Mix::new().n(active as u32).n(i as u32).get();
-            if app.dirty(R_ROW + i, rh) {
-                let y = TOP_Y + 24 + (i as i32) * 24;
-                let (bg, fg, sub_fg, badge_bg, badge_fg) = if active {
-                    (BANNER_BG, BG, BG, BG, BANNER_BG)
-                } else {
-                    (BG, TEXT, item.accent, CARD, CYAN)
-                };
-                redraw_box!(true, lcd, (0, y, W, 24, BG), {
-                    lcd.fill(2, y, W - 4, 23, bg);
-                    if !active {
-                        lcd.fill(4, y + 23, W - 8, 1, 0x18E5);
-                    }
-                    // Key badge (`1`..`0`)
-                    lcd.fill(6, y + 3, 18, 17, badge_bg);
-                    let kb = [item.key];
-                    lcd.text4(12, y + 16, &kb, &UI_12, badge_fg, badge_bg);
-                    // Primary label
-                    lcd.text4(30, y + 16, item.name, &UI_12, fg, bg);
-                    // Concise right subtitle
-                    lcd.text4(150, y + 16, item.sub, &UI_12, sub_fg, bg);
+        // 2x6 rounded-card grid (6 row-pair dirty regions: `R_ROW + 0..6`, fast banded redraw)
+        for r in 0..GRID_ROWS {
+            let li = r * 2;
+            let ri = li + 1;
+            let l_sel = self.sel as usize == li;
+            let r_sel = self.sel as usize == ri;
+            let rh = Mix::new().n(r as u32).n(l_sel as u32).n(r_sel as u32).get();
+            if app.dirty(R_ROW + r, rh) {
+                let y = GRID_Y + (r as i32) * ROW_PITCH;
+                redraw_box!(true, lcd, (0, y, W, TILE_H + 2, BG), {
+                    draw_tile(lcd, COL_X[0], y, &ITEMS[li], l_sel);
+                    draw_tile(lcd, COL_X[1], y, &ITEMS[ri], r_sel);
                 });
             }
         }
     }
 
     fn hints(self, _app: &App) -> Hints {
-        crate::hints!("1-9" "Open", "*" "Phased", "#" "RAD950")
+        crate::hints!("1-9" "Open", "V/M" "RFI", "BACK" "FM")
     }
 }
 
-fn launch_row(app: &mut App, row: u8) {
-    match row {
+fn draw_tile(lcd: &mut impl Gfx, x: i32, y: i32, item: &HubItem, sel: bool) {
+    lcd.fill_r(x, y, TILE_W, TILE_H, 5, SURFACE);
+    if sel {
+        lcd.frame_r(x, y, TILE_W, TILE_H, 5, item.accent);
+        lcd.frame_r(x + 1, y + 1, TILE_W - 2, TILE_H - 2, 4, item.accent);
+        lcd.fill_r(x + 2, y + 3, 4, TILE_H - 6, 1, item.accent);
+    } else {
+        lcd.frame_r(x, y, TILE_W, TILE_H, 5, LINE);
+        lcd.fill_r(x + 2, y + 5, 3, TILE_H - 10, 1, item.accent);
+    }
+
+    // Key pill in top-right corner (`1-9`, `*`, `#`, `0`)
+    let kb = [item.key];
+    let bx = x + TILE_W - 22;
+    let by = y + 4;
+    if sel {
+        lcd.fill_r(bx, by, 17, 15, 3, item.accent);
+        lcd.text4_aligned(bx + 8, by + 12, Align::Center, &kb, &UI_12B, BG, item.accent);
+    } else {
+        lcd.fill_r(bx, by, 17, 15, 3, BG);
+        lcd.frame_r(bx, by, 17, 15, 3, LINE);
+        lcd.text4_aligned(bx + 8, by + 12, Align::Center, &kb, &UI_12B, SUB, BG);
+    }
+
+    // Mode title + subtitle
+    let title_fg = if sel { item.accent } else { TEXT };
+    let sub_fg = if sel { TEXT } else { SUB };
+    lcd.text4(x + 10, y + 17, item.name, &UI_14, title_fg, SURFACE);
+    lcd.text4(x + 10, y + 31, item.sub, &UI_12, sub_fg, SURFACE);
+}
+
+fn launch_tile(app: &mut App, tile: u8) {
+    match tile {
         0 => app.open(Dest::Rtssb),
         1 => app.open(Dest::Rtcw),
         2 => launch_rad950(app, 1, PAGE_OPERATE, false), // FT8
         3 => launch_rad950(app, 2, PAGE_OPERATE, false), // JS8Call
         4 => launch_rad950(app, 3, PAGE_OPERATE, false), // WSPR
         5 => launch_rad950(app, 4, PAGE_SCATTER, true),  // Scatter MS (MSK144/ISCAT/JT4/HSCW)
-        6 => launch_rad950(app, 1, PAGE_AUX_TX, true),   // Digital TX (FT4/BPSK/Hell/RTTY/QRSS/Polar)
+        6 => launch_rad950(app, 1, PAGE_AUX_TX, true),   // Digital QSO (FT4/BPSK/Hell/RTTY/QRSS/Polar)
         7 => launch_rad950(app, 0, PAGE_DOPPLER, true),  // Iono Doppler / SID
         8 => app.open(Dest::Satellites),
-        _ => app.open_screen(Screen::Home),              // Standard Ferrite Home
+        9 => app.open(Dest::Phased),
+        10 => launch_rad950(app, 0, PAGE_OPERATE, false), // RAD950
+        _ => app.open_screen(Screen::Home),               // Standard Ferrite Home
     }
 }
 
