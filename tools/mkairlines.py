@@ -4,7 +4,8 @@
     python3 tools/mkairlines.py AIRLINES.csv OUT.bin
 
 The CSV has a header line and the columns `iata,icao,name,country` (data.ferritefw.dev builds it; the country is
-not stored yet). Console writes the output at 0x0C0000 (layout.rs AIRLINES, 32 KB). The format, little-endian,
+not stored yet). The output goes at 0x0C0000 (layout.rs AIRLINES, 32 KB): every .ffw carries it as airlines.bin
+(packed from tools/airlines.csv by airlines.rs's pack_csv, which makes the same bytes; decision 495). The format, little-endian,
 as crates/ferrite-core/src/airlines.rs reads it:
 
     header (16): magic "FAIR" | version u16 (1) | count u16 | CRC-32 of the rows (zlib) u32 | 4 bytes 0

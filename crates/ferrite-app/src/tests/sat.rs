@@ -665,3 +665,116 @@ fn downlink_starts_open_side1_squelches() {
     assert!(c.contains(&RadioCmd::SatRx(0)) && c.contains(&RadioCmd::Monitor { slot: 0, on: false }), "home: the latch off: {c:?}");
     assert_eq!(t.app.monitor & 1, 0);
 }
+
+/// SAT-1, SAT-25 (decision 503): the pass list tunes no downlink: opened with a pass left from an earlier visit
+/// (its satellite since deleted, as on black, Nov 29, 2026, or still there), and back from a pass page, the Radio
+/// task is told satellite mode with nothing tuned (`SAT_IDLE`), never left on home with the open downlink's monitor
+/// latched on the active slot (its route and the amp open on the noise); the pass page tunes its downlink again.
+#[test]
+fn pass_list_tunes_no_downlink() {
+    let idle = RadioCmd::SatRx(ferrite_core::msg::SAT_IDLE);
+    let down = |c: &[RadioCmd]| c.iter().any(|c| matches!(c, RadioCmd::SatRx(f) if *f > ferrite_core::msg::SAT_IDLE));
+    let p = a_pass(1);
+    // a satellite since deleted
+    let mut t = sat_app(p.aos + 120);
+    t.app.sat.cur = Some(Pass { sat: 200, ..p });
+    t.open(crate::screens::nav::Dest::Satellites);
+    t.wait(1100);
+    let c = sat_cmds(&mut t);
+    assert!(c.contains(&idle) && !down(&c), "the list, a gone satellite's pass left: {c:?}");
+    // a pass left that is still there
+    t.hold(Key::Exit);
+    t.app.sat.cur = Some(p);
+    let _ = t.cmds();
+    t.open(crate::screens::nav::Dest::Satellites);
+    t.wait(2100);
+    let c = sat_cmds(&mut t);
+    assert!(c.contains(&idle) && !down(&c), "the list, an earlier pass left: {c:?}");
+    // the pass page tunes it; back to the list, nothing tuned again
+    t.app.screen = Screen::Sat(SatScr::pass_of(&p));
+    t.wait(1100);
+    assert!(down(&sat_cmds(&mut t)), "the pass page: its downlink");
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen, Screen::Sat(s) if !s.on_pass()), "the list");
+    t.wait(2100);
+    let c = sat_cmds(&mut t);
+    assert!(c.contains(&idle) && !down(&c[c.iter().position(|x| *x == idle).unwrap()..]), "back on the list: {c:?}");
+}
+
+/// SAT-28: a receive-only satellite listening outside 2 m and 70 cm (here 1260.5 MHz, a four-digit downlink) works
+/// as a beacon: the pass page and the pointing page draw it whole, the downlink is tuned there Doppler-corrected,
+/// and PTT never keys it.
+#[test]
+fn receive_only_downlink_outside_the_satellite_bands() {
+    let mut sats = crate::sat::sample();
+    sats[1].tps[0] = ferrite_core::sat::Transponder { up: 0, down: 126_050_000, tone: 0, arm: 0, kind: ferrite_core::sat::Kind::Beacon };
+    let p = a_pass(1);
+    let mut t = T::new();
+    t.app.set.backlight = 0;
+    t.app.set.extend_tx = true;
+    t.app.radio.tx_built = true;
+    t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(crate::sat::SimSats::new(sats)))));
+    t.app.sat_clock(Some(p.aos + (p.los() - p.aos) / 2), true, Some(HERE));
+    let _ = ferrite_ui::clipcheck::take();
+    let mut fb = FrameBuffer::new();
+    t.app.sat.cur = Some(p);
+    t.app.screen = Screen::Sat(SatScr::pass_of(&p));
+    t.wait(1100);
+    t.render(&mut fb);
+    let down = sat_cmds(&mut t).into_iter().rev().find_map(|c| if let RadioCmd::SatRx(f) = c { Some(f) } else { None }).expect("the downlink tuned");
+    assert!(down.abs_diff(126_050_000) < 3_000, "1260.5 MHz, Doppler-corrected: {down}");
+    t.tap(Key::Digit(0));
+    t.wait(1100);
+    t.render(&mut fb);
+    t.tap(Key::Digit(0));
+    t.wait(1100);
+    t.render(&mut fb);
+    let clips = ferrite_ui::clipcheck::take();
+    assert!(clips.is_empty(), "cut off: {}", ferrite_ui::clipcheck::report(&clips));
+    let s = store();
+    t.app.key_down(Key::Ptt(ferrite_core::keys::PTT_A), t.t, &s);
+    t.wait(300);
+    assert!(!sat_cmds(&mut t).iter().any(|c| matches!(c, RadioCmd::Transmit { .. } | RadioCmd::SatUp(_))), "a beacon never transmits");
+    t.app.key_up(Key::Ptt(ferrite_core::keys::PTT_A), t.t, &s);
+}
+
+/// LINK-20.16: remote PTT on a satellite screen (the pass list, a pass page) is refused before anything is pressed:
+/// nothing keyed, no uplink tuned; the satellite's PTT is the radio's own. (It used to key the uplink for a moment,
+/// then let go: black, Nov 30, 2026.)
+#[test]
+fn remote_ptt_refused_on_the_satellite_screens() {
+    let p = a_pass(1);
+    let mut t = sat_app(p.aos + (p.los() - p.aos) / 2);
+    let s = store();
+    t.app.sat.cur = Some(p);
+    t.app.screen = Screen::Sat(SatScr::pass_of(&p));
+    t.wait(1100);
+    let _ = t.cmds();
+    let now = t.t;
+    let a = t.app.active();
+    assert_eq!(t.app.remote_key(a, crate::remote::BY_CABLE, now, &s), Err("satellites: PTT on the radio"));
+    assert!(t.app.radio.keyed.is_none(), "nothing keyed");
+    assert!(!sat_cmds(&mut t).iter().any(|c| matches!(c, RadioCmd::Transmit { .. } | RadioCmd::SatUp(_))), "nothing transmitted");
+}
+
+/// SAT-10.1, APRS-18 (Discord report, 0.9.14): satellite mode opened with C the active APRS slot: PTT on the pass page
+/// keys the uplink, never opens Send Message.
+#[test]
+fn ptt_on_a_pass_keys_with_c_the_aprs_slot() {
+    let p = a_pass(1);
+    let mut t = sat_app(p.aos + 120);
+    t.app.set_aprs_mode(true);
+    t.app.active = crate::aprs::APRS_SLOT;
+    assert!(t.app.aprs_slot(t.app.active));
+    t.open(crate::screens::nav::Dest::Satellites);
+    t.wait(3000);
+    t.app.sat.cur = Some(p);
+    t.app.screen = Screen::Sat(SatScr::pass_of(&p));
+    t.wait(1100);
+    let _ = t.cmds();
+    let s = store();
+    t.app.key_down(Key::Ptt(ferrite_core::keys::PTT_A), t.t, &s);
+    assert!(matches!(t.app.screen(), Screen::Sat(_)), "still on the pass: {:?}", t.app.screen());
+    assert_eq!(t.app.radio.keyed, Some(crate::sat::SAT_SLOT), "the uplink keyed");
+    t.app.key_up(Key::Ptt(ferrite_core::keys::PTT_A), t.t, &s);
+}

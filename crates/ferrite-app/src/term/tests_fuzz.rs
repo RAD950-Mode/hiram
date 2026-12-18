@@ -5,11 +5,13 @@
 //!   swapped, cut, repeated and mutated, run as the terminal runs them (and as `load` runs them); a list, a dump
 //!   or a pasted TLE they start is read to its end. A refused line changes nothing the radio keeps.
 //! - Keystrokes: any bytes typed into the whole terminal (escape sequences, arrows, Enter, `:`, long lines, odd
-//!   characters), with its pages and without (TERM-47).
+//!   characters), into the command line.
 //!
 //! Invariants: no panic, no case slower than the limit, the sink never overfilled.
 
 use super::*;
+use crate::chan::ChannelStore;
+use ferrite_core::msg::{Device, LiveAll};
 use crate::sample::Sample;
 use ferrite_fuzzkit::{mutate, Fuzz, Rng};
 use std::format;
@@ -183,7 +185,7 @@ impl Sink for Out {
 
 /// Keystrokes: printable runs, control characters, escape sequences, and lines typed after `:`.
 fn keys(r: &mut Rng) -> Vec<u8> {
-    let mut v = std::vec![r.byte()]; // the sink's room and whether the pages are there
+    let mut v = std::vec![r.byte()]; // the sink's room and the port
     for _ in 0..r.range(1, 24) {
         match r.below(9) {
             0 => v.extend_from_slice(r.pick(&[&b"\x1b[A"[..], b"\x1b[B", b"\x1b[C", b"\x1b[D", b"\x1b[5~", b"\x1b[6~", b"\x1b[H", b"\x1b[F", b"\x1b[2~", b"\x1b[3~", b"\x1bOP", b"\x1b[24;80R", b"\x1b[999;999R", b"\x1b[0;0R", b"\x1b[", b"\x1b"])),
@@ -210,7 +212,6 @@ fn keys(r: &mut Rng) -> Vec<u8> {
 
 fn run_keys(input: &[u8]) {
     let Some((&k, typed)) = input.split_first() else { return };
-    NO_VT.with(|v| v.set(k & 1 != 0));
     let mut app = new_app();
     let st = Sample::new();
     let dev = dev();
@@ -246,7 +247,6 @@ fn run_keys(input: &[u8]) {
     for _ in 0..32 {
         poll(&mut term, &mut app, &mut out, &mut now);
     }
-    NO_VT.with(|v| v.set(false));
 }
 
 #[test]

@@ -1,6 +1,6 @@
 //! What the six tasks say to each other (`docs/firmware-design.md`, "Messages"). Each piece of hardware has one
-//! owning task; others send it a command on its channel, and owners announce what happened as [`Event`]s on one
-//! bus. Live values the UI draws every frame ([`Live`]) are published as a snapshot, never queued.
+//! owning task; others send it a command on its channel. Live values the UI draws every frame ([`Live`]) are
+//! published as a snapshot, never queued.
 //!
 //! The channels themselves are statics in the firmware; these are the types, so the logic and the simulator can
 //! use them without an executor.
@@ -11,6 +11,27 @@ use crate::freq::Freq10;
 pub type Chip = u8;
 
 /// To the Radio task: the only one that touches the BK4829s, the SI4732, the RF path and the PA.
+/// SND-15: the BK4829's voice filters (each true = on, stock's). Voice FM only: AM, data, the crossband repeater and
+/// the tools keep their own REG_2B.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AudioFilters {
+    /// 0 8 8 6: the transmit 300 Hz high-pass (in anyway with a CTCSS/DCS).
+    pub tx_hpf: bool,
+    /// 0 8 8 7: transmit pre-emphasis.
+    pub preemph: bool,
+    /// 0 8 8 8: the receive 300 Hz high-pass (in anyway with a receive tone or tail elimination).
+    pub rx_hpf: bool,
+    /// 0 8 8 9: receive de-emphasis.
+    pub deemph: bool,
+    /// 0 7 5 9 (SND-16): the receive noise gate (REG_28 bit 8), voice FM on the home slots only.
+    pub rx_gate: bool,
+}
+
+impl AudioFilters {
+    /// Stock's: every filter in.
+    pub const STOCK: Self = AudioFilters { tx_hpf: true, preemph: true, rx_hpf: true, deemph: true, rx_gate: true };
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RadioCmd {
     /// Receive on a frequency (the Radio task picks the chip and path from the band).
@@ -60,9 +81,9 @@ pub enum RadioCmd {
     /// The transmit timeout in seconds, 30-600 (TX-30, 0 8 1; sent at start-up and when it changes): the UI
     /// unkeys at it, the Radio task's sequencer 5 s later as the backstop.
     TxTimeout(u16),
-    /// Mic gain 1-9 (VOX-15, 0 8 3; sent at start-up and when it changes): REG_7D at every voice key-up
-    /// (`vox::mic_reg`).
-    MicGain(u8),
+    /// Mic gain and Speaker mic gain, 1-12 each (VOX-15, 0 8 3 1; VOX-15.4, 0 8 3 2; sent at start-up and when either
+    /// changes): REG_7D (and REG_2C above 9) at every voice key-up, by the mic it goes through (`vox::key_up_gain`).
+    MicGain(u8, u8),
     /// The beep volume, 1-5 (SND-3, 0 7 5 2; sent at start-up and when it changes): every beep's tone gain.
     BeepVol(u8),
     /// VOX (VOX-1 to VOX-5, VOX-13, VOX-14; 0 8 2): level 1-9, or 0 for off, and the tail in 100 ms. The Radio
@@ -218,6 +239,10 @@ pub enum RadioCmd {
     /// phase (0 55 Hz, 1-3 120°/180°/240°), 0 8 6 2's CW ID (0 off, 1 every 10 min, 2 on unkey) and 0 8 5 4's
     /// DTMF sidetone. A slot's end tone and tail come with it ([`Param::EndTone`], [`Param::Tail`]).
     TxTones { phase: u8, cw: u8, sidetone: bool },
+    /// SND-15 (0 8 8 6 to 0 8 8 9): the BK4829's own voice filters, on or off (sent at start-up and when one changes).
+    /// The 300 Hz high-pass stays in on a side with a sub-tone: it keeps voice out of the CTCSS/DCS band (talk-off;
+    /// `ferrite_radio::chip`).
+    AudioFilters(AudioFilters),
     /// The callsign for CW ID, 5 bytes a chunk (chunk 0: bytes 0-4, 1: 5-9; 0 pads the end). Sent with
     /// [`RadioCmd::TxTones`].
     CwCall { chunk: u8, text: [u8; 5] },
@@ -229,6 +254,13 @@ pub enum RadioCmd {
     /// Send the first `len` symbols of the sequence on the transmission just keyed (DTMF-3's timing), then say so
     /// in [`TxLive::dtmf_sent`]; the UI unkeys. The key-up is a data one: no end tone or CW ID after it (TONE-11).
     DtmfSend { len: u8 },
+    /// TONE-21: talk permit step `i` (0-5) of 0 7 5 7's sequence, (Hz, ms) as `permit::Step`; 0 ms ends it. All six
+    /// with 0 ms (talk permit off) is no talk permit. One step a command, so a command stays 8 bytes.
+    PermitStep { i: u8, hz: u16, ms: u16 },
+    /// TONE-21.4: play the talk permit sequence on the speaker now, not keyed (0 7 5 7's preview).
+    PermitPreview,
+    /// TONE-21.5 (0 7 5 8): the talk permit's volume, DAC levels from Beep volume's (`permit::level`).
+    PermitVol(i8),
     /// From the input task, not the UI: the side connector's speaker mic connected or removed, debounced
     /// ([`crate::acc`], SND-12). The Radio task switches PE1 to it and holds PB8 on while it is connected.
     Accessory(bool),
@@ -265,7 +297,7 @@ pub struct XbCfg {
     /// Hang time in 0.1 s (0 - 3 s).
     pub hang_ds: u8,
     /// Bit 0 tone gate, bit 1 CW ID (its own setting, off by default: stock's repeater sends none, and users
-    /// may ID themselves; decision 94), bit 2 speaker.
+    /// may ID themselves; decision 94), bit 2 speaker, bits 3..4 direction (0 both, 1 side1->side2, 2 side2->side1).
     pub flags: u8,
 }
 
@@ -273,7 +305,42 @@ impl XbCfg {
     pub const TONE_GATE: u8 = 1;
     pub const ID: u8 = 2;
     pub const SPEAKER: u8 = 4;
+    pub const DIR_SHIFT: u8 = 3;
+    pub const DIR_MASK: u8 = 3 << Self::DIR_SHIFT;
     pub const DEFAULT: XbCfg = XbCfg { side1: 0, side2: 1, power: 0, timeout_10s: 18, hang_ds: 10, flags: XbCfg::TONE_GATE };
+
+    /// Direction: 0 both, 1 side 1 -> side 2, 2 side 2 -> side 1.
+    pub const fn dir(self) -> u8 {
+        let d = (self.flags & Self::DIR_MASK) >> Self::DIR_SHIFT;
+        if d > 2 { 0 } else { d }
+    }
+
+    pub fn set_dir(&mut self, dir: u8) {
+        let d = if dir > 2 { 0 } else { dir };
+        self.flags = (self.flags & !Self::DIR_MASK) | (d << Self::DIR_SHIFT);
+    }
+
+    pub const fn one_way(self) -> bool {
+        self.dir() != 0
+    }
+
+    /// Whether side `from` (0 or 1) is allowed to trigger a relayed transmission.
+    pub const fn allows_from(self, from: u8) -> bool {
+        match self.dir() {
+            1 => from == 0,
+            2 => from == 1,
+            _ => true,
+        }
+    }
+
+    /// In one-way mode, the receive-only downlink side (0 or 1) that plays on the local speaker instead of relaying.
+    pub const fn rx_only_side(self) -> Option<u8> {
+        match self.dir() {
+            1 => Some(1),
+            2 => Some(0),
+            _ => None,
+        }
+    }
 }
 
 /// A slot setting carried by [`RadioCmd::SlotParam`]. Values are the UI's indexes, documented per variant.
@@ -316,13 +383,6 @@ pub enum BroadcastCmd {
     Fm(u16),
     Am(u16),
     Seek { up: bool },
-}
-
-/// To the Storage task: the only one that touches the SPI flash.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StorageCmd {
-    SaveSettings,
-    Log(Event),
 }
 
 /// A SAME header the decoder heard (DSP task to the UI task, which raises the alert: WX-4, WX-5).
@@ -423,45 +483,6 @@ pub enum DecoderKind {
     FmHell,
 }
 
-/// Who announced it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    Radio,
-    Dsp,
-    Link,
-    Storage,
-    Gps,
-    Ui,
-}
-
-/// What happened.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    /// Boot check result: payload[0] = check index, payload[1] = 1 passed / 0 failed.
-    Check,
-    SquelchOpen,
-    SquelchClose,
-    /// A decoder found something; the payload is the start of it, the full record goes to the event log.
-    Decoded,
-    GpsFix,
-    LinkConnected,
-    Fault,
-}
-
-/// One event: small and fixed-size, so the bus is a static array.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Event {
-    pub kind: Kind,
-    pub source: Source,
-    pub payload: [u8; 12],
-}
-
-impl Event {
-    pub const fn new(kind: Kind, source: Source) -> Self {
-        Event { kind, source, payload: [0; 12] }
-    }
-}
-
 /// The receiver's state now, published by the Radio task, drawn by the UI.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Live {
@@ -495,7 +516,9 @@ pub struct SlotLive {
     /// shows the APRS slot's in `rssi` and keeps its own here.
     pub rssi_raw: i16,
     pub scanning: bool,
-    /// The scan is stopped on a hit (held there until it resumes), not just passing a busy step.
+    /// The scan is stopped on a hit (held there until it resumes), not just passing a busy step. With `scanning`
+    /// off: the scan ended itself on that hit (Resume "Stop", SCAN-5), the receiver stays there with its channel's
+    /// settings, and the UI moves the slot onto it (SCAN-28); cleared as a scan starts or is stopped.
     pub held: bool,
     /// Scan hits so far, and the last one.
     pub hits: u8,
@@ -531,6 +554,9 @@ pub struct LiveAll {
     /// MODE-3: counts the exclusive modes the Radio task stopped itself because the UI's lease ran out; the UI
     /// takes a change as "nothing runs" and starts again whatever it still wants.
     pub lease_drops: u8,
+    /// SAFE-22.1 (decision 510): counts the relay switches the guard refused since power-on (wrapping); the UI
+    /// says "Relay: wait a moment" when it moves on.
+    pub relay_held: u8,
     /// BCR-24: the broadcast plays on the speaker now (no amateur slot heard). Apart from [`ModeLive::Fm`], which
     /// home's strip replaces with its bars while it sweeps beside a broadcast (MODE-5).
     pub bcast_heard: bool,
@@ -665,7 +691,7 @@ pub enum DebugReq {
     /// TERM-29.4 (a bench test, the fox-hunt measurement): the slots received on the other band's chip, set
     /// (`Some(mask)`, 0 none) or only asked (`None`). RAM only. Answered with [`DebugAns::Swap`].
     Swap(Option<u8>),
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "bench-extra")]
     /// TERM-45 (decision 318, a bench test): 4FSK from the keyed chip's tone generator, the mic off; the Radio task
     /// runs it at once (Dry TX on, keyed only). Answered with [`DebugAns::SynthFsk`].
     SynthFsk(crate::synthfsk::Cfg),
@@ -683,7 +709,7 @@ pub enum DebugReq {
     /// TERM-44 (decision 315, a bench test): the receive level meter on (zeroed), off, or only asked (`None`).
     /// Answered with [`DebugAns::Meter`].
     Meter(Option<bool>),
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "bench-extra")]
     /// TERM-43 (decision 305, a bench test): the BK4829's FSK modem. Answered with [`DebugAns::Fsk`].
     Fsk(crate::fskbench::Ask),
     #[cfg(feature = "bench")]
@@ -889,7 +915,7 @@ pub enum DebugAns {
     #[cfg(feature = "bench")]
     /// TERM-29.4: the slots on the other band's chip now.
     Swap(u8),
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "bench-extra")]
     /// TERM-45: what the tone-generator 4FSK run did.
     SynthFsk(crate::synthfsk::Report),
     #[cfg(feature = "bench")]
@@ -901,7 +927,7 @@ pub enum DebugAns {
     #[cfg(feature = "bench")]
     /// TERM-44: the receive level meter's state and its bins.
     Meter(crate::rxmeter::Report),
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "bench-extra")]
     /// TERM-43: the FSK modem test's state and counts.
     Fsk(crate::fskbench::Report),
     #[cfg(feature = "bench")]
@@ -1192,6 +1218,10 @@ pub struct Device {
     pub stack_free: u32,
     /// SELF-9.2: the statics' bytes (fixed at build time), 0 unknown (the simulators).
     pub ram_statics: u32,
+    /// DEC-7.2: the longest gap between the chip decoders' turns (SAME, the pager, DTMF) in the last 10 s, ms, while
+    /// one of them has a chip (0: none in that window). Over about 90 ms (the pager at 1200 baud), the BK4829's 8-word
+    /// FIFO overflowed and words were lost: the UI tests check it while sounds play.
+    pub decoder_gap_ms: u32,
     /// SELF-9.1: the share of the last 10 s the MCU was awake, %; None until the first 10 s.
     pub cpu_pct: Option<u8>,
     /// SELF-9.3: over the same 10 s, the share awake at 24 MHz and at the build's speed (None when it spent under
@@ -1207,11 +1237,17 @@ pub struct Device {
     /// squelch opening to the capture running, ms (PWR-26.9.1); then the AFSK captures started and the times the
     /// demodulator heard 1200-baud data, the capture halves lost, the longest wait for and work on a half, and the
     /// longest run of the Radio and input executors above it while capturing, us, and their runs over 1.5 ms; the last
-    /// capture's squelch lag, tick period and first data, ms (APRS-56.4): the readback's `decode` line.
-    pub decode: [u32; 18],
+    /// capture's squelch lag, tick period and first data, ms (APRS-56.4); last, in every build, the captures found
+    /// dead and started again (APRS-56.7): the readback's `decode` line.
+    pub decode: [u32; 19],
     /// SAFE-8.2 (decision 364): what this start follows: 0 an ordinary start, 1 a hang (the watchdog), else the
     /// fault's address (the high bit set when unknown); and the restarts in a row. The readback's `restart` line.
     pub restart: [u32; 2],
+    /// SAFE-8.4 (decision 547): after a hang, where it was ([`crate::hangmark`]'s four bytes); None after any other
+    /// start, or when the record didn't survive (the bootloader's RAM). The readback's `restart` line.
+    pub hung_at: Option<u32>,
+    /// SAFE-8.4 (#559): with a hang at `ui.draw.render`, the bands the redraw had sent (the readback's `band=`).
+    pub hung_band: u32,
     /// A speaker mic is in the side connector (SND-12, [`crate::acc`]): the Status page shows it.
     pub spkmic: bool,
     /// This build can transmit (`--features tx`).
@@ -1235,6 +1271,8 @@ pub struct McuClock {
     pub held_us: u32,
     /// Why it runs at the build's speed now (`clocktree::why` bits; 0 at rest).
     pub why: u16,
+    /// SAFE-8.5: a switch given up (0 none; else the hang mark's UI step where it stopped): the clock stays as it is.
+    pub stuck: u8,
 }
 
 /// Calibration status from the CAL checks (chapter 35).
@@ -1397,8 +1435,6 @@ mod tests {
 
     #[test]
     fn small() {
-        // The bus holds a few dozen of these; keep them small.
-        assert!(core::mem::size_of::<Event>() <= 16);
         assert!(core::mem::size_of::<RadioCmd>() <= 8);
         // The snapshot isn't queued (one copy in the watch, the Radio task's and the UI's); the exclusive
         // modes share one slot in it, the largest being the band scope's 240 bars (SCOPE-9: 308 bytes, about
@@ -1407,17 +1443,12 @@ mod tests {
         // PTT bits (SAFE-14.1, one byte, 4 with alignment) to 328; a scan's held flag and its step's and last hit's
         // channel numbers (SCAN-19.1, HOME-4.1: 5 bytes a slot, 4 more with the padding, 22 in 24) to 340; the
         // DTMF heard (DEC-6.1: 7 bytes a slot, 12 digits a nibble each) to 364; the slots the watch leaves out
-        // (WATCH-16.2) and the APRS squelch's counts (SQL-19.4) to 372.
-        assert!(core::mem::size_of::<LiveAll>() <= 372, "{}", core::mem::size_of::<LiveAll>());
+        // (WATCH-16.2) and the APRS squelch's counts (SQL-19.4) to 372; the relay guard's refusals (SAFE-22.1, one
+        // byte, 4 with alignment) to 376.
+        assert!(core::mem::size_of::<LiveAll>() <= 376, "{}", core::mem::size_of::<LiveAll>());
         // Each reader of the GPS watch keeps a copy of the fix; the sky list only the UI.
         assert!(core::mem::size_of::<GpsFix>() <= 32);
         assert!(core::mem::size_of::<GpsSky>() <= 81);
-    }
-
-    #[test]
-    fn event_starts_with_an_empty_payload() {
-        let e = Event::new(Kind::GpsFix, Source::Gps);
-        assert_eq!((e.kind, e.source, e.payload), (Kind::GpsFix, Source::Gps, [0; 12]));
     }
 
     /// BCR-32, HF-35: the fixed AGC scale maps 1 to index 0 (the most gain) and 10 to the chip's top; 0 is

@@ -69,6 +69,32 @@ impl App {
         y + h
     }
 
+    /// The rows (bits by row index) a wrapping table draws on one line so it ends above the hint bar: the two-line
+    /// rows from the last one up, until it fits (DISP-31, ferrite#575).
+    #[inline(never)]
+    fn table_one_line<C>(&self, t: &Table<C>, live: &LiveAll, dev: &Device, x: &C, top: usize, shown: usize) -> u32 {
+        let mut b = Buf::<40>::new();
+        let mut hs = [0i32; 32];
+        let mut end = t.y as i32;
+        for (i, (_, f)) in t.rows.iter().enumerate().skip(top).take(shown.min(32 - top.min(32))) {
+            b.clear();
+            f(&Ctx { app: self, live, dev, x }, &mut b);
+            hs[i] = w::kv_h(&t.style, b.as_bytes(), t.h as i32);
+            end += hs[i];
+        }
+        let mut one = 0u32;
+        for i in (top..(top + shown).min(32)).rev() {
+            if end <= TABLE_END {
+                break;
+            }
+            if hs[i] > 19 {
+                one |= 1 << i;
+                end -= hs[i] - 19;
+            }
+        }
+        one
+    }
+
     /// Draws a table's rows, row `sel` selected; returns where the next row would start.
     pub(crate) fn table<C>(&mut self, lcd: &mut impl Panel, t: &Table<C>, live: &LiveAll, dev: &Device, x: &C, sel: Option<u8>) -> i32 {
         let mut b = Buf::<40>::new();
@@ -82,10 +108,23 @@ impl App {
             _ => 0,
         };
         let shown = if sel.is_some() { fit.min(n) } else { n };
+        // DISP-31 (ferrite#575): nothing past the table's end into the hint bar. The hints aren't drawn again when
+        // the next page is shorter, so what crossed into them stayed on screen. Rows that would wrap go on one line
+        // (cut to fit), from the last one up, until the table fits; a row that still doesn't fit isn't drawn.
+        let one_line = if t.style.wrap { self.table_one_line(t, live, dev, x, top, shown) } else { 0 };
+        let one = KvStyle { wrap: false, ..t.style };
         for (i, (label, f)) in t.rows.iter().enumerate().skip(top).take(shown) {
             b.clear();
             let c = f(&Ctx { app: self, live, dev, x }, &mut b);
-            y = self.kv(lcd, i - top, y, t.h as i32, &t.style, label.as_bytes(), b.as_bytes(), c, sel == Some(i as u8));
+            let (st, h, v) = if i < 32 && one_line & 1 << i != 0 {
+                (&one, 19, w::fit(b.as_bytes(), &ferrite_ui::assets::UI_12, w::kv_value_w(&one, label.as_bytes())))
+            } else {
+                (&t.style, t.h as i32, b.as_bytes())
+            };
+            if y + w::kv_h(st, v, h) > TABLE_END {
+                break;
+            }
+            y = self.kv(lcd, i - top, y, h, st, label.as_bytes(), v, c, sel == Some(i as u8));
         }
         // DISP-31: rows that end higher than last time (shorter values, another station) clear what the old ones left
         // below; only on the same screen (a new screen's regions are all forgotten, R_SCROLL among them).

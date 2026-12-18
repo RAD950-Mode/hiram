@@ -5,7 +5,8 @@ from .core import test
 def relay_mismatch(t):
     """Watch A+B+C, A tuned to 28.4 MHz by keys (it needs the relay) with B and C on VHF/UHF. Returns the readback
     straight after the retune (its toast) and the Status page's Watch row; checks the cancel and that watch resumes
-    by itself once A is back on 2 m (WATCH-11.1)."""
+    by itself once A is back on 2 m (WATCH-11.1). APRS mode off: it would hold C (APRS-19)."""
+    t.aprs_off()
     t.set("0 1 1", "A+B+C")
     t.cmd("slot A vfo 146.55 fm low tone off offset off")
     t.cmd("slot B vfo 146.52 fm low tone off offset off")

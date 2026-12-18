@@ -38,7 +38,15 @@ fn radio<S: ChannelStore>(app: &App, st: &S, dev: &Device, live: &LiveAll, b: &m
     let flags = if app.radio.keyed.is_some() || live.tx.keyed { m::TX } else { 0 }
         | if app.dry_tx() { m::DRY } else { 0 }
         | if app.locked() { m::LOCKED } else { 0 }
-        | if dev.battery_low { m::BATTERY_LOW } else { 0 };
+        | if dev.battery_low { m::BATTERY_LOW } else { 0 }
+        // LINK-67.2: what holds C, when not APRS (TestFlight: Pocket showed Pager mode as APRS)
+        | match app.aprs_holder() {
+            Some(crate::aprs::Holder::Pager) => m::C_PAGER,
+            Some(crate::aprs::Holder::Kiss) => m::C_KISS,
+            _ => 0,
+        }
+        // LINK-77: ACARS mode holds the receivers (ACARS-11): the slots aren't received
+        | if app.radio.mode == crate::screens::activity::Mode::Acars { m::ACARS } else { 0 };
     let gps = match dev.gps {
         GpsState::Off => 0,
         GpsState::Searching => 1,

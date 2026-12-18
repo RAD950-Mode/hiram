@@ -9,6 +9,7 @@ use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
 use crate::data::{Event, Op, Src};
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
 use ferrite_core::keys::Key;
@@ -28,6 +29,8 @@ pub struct Log {
     pub detail: bool,
 }
 
+crate::screens::shared::mix_fields!(Log { cur, filter, detail });
+
 impl Log {
     pub fn new() -> Self {
         Log { cur: Cursor::default(), filter: 0, detail: false }
@@ -44,9 +47,11 @@ impl Log {
     }
 }
 
-/// The filter: which events show.
+/// The filter: which events show. DEC-4.5: never a long page's later part (its first record shows the page; one
+/// whose first record the log has dropped shows nowhere).
+/// INBOX-6.2: by the record's head alone (14 bytes, not the whole record).
 fn keep<'a>(store: &'a impl ChannelStore, src: Option<Src>) -> impl Fn(u16) -> bool + 'a {
-    move |i| src.is_none_or(|s| store.data().event(i).is_some_and(|e| e.src == s))
+    move |i| store.data().event_head(i).is_some_and(|h| !h.part && src.is_none_or(|s| h.src == s))
 }
 
 impl View for Log {
@@ -125,22 +130,32 @@ impl View for Log {
                 return s.render(app, lcd, cx);
             }
         }
-        app.page(lcd, self.detail);
+        // DISP-31: an event's detail and "No such event" draw different regions, so each is its own page (ferrite#516:
+        // the log cleared from Console under an open event left its rows behind the empty note)
+        let gone = self.detail && data.event(self.cur.sel).is_none();
+        app.page(lcd, (self.detail, gone));
         if !app.gate((self, data.version(), cx.dev.clock_min)) {
             return;
         }
         if self.detail {
             match data.event(self.cur.sel) {
-                Some(e) => detail(app, lcd, &e, cx),
+                Some(mut e) => {
+                    crate::pager::page_named(data, &mut e); // DEC-24.1
+                    detail(app, lcd, &e, self.cur.sel, cx)
+                }
                 None => app.empty(lcd, b"No such event", b"The log was cleared"),
             }
             return;
         }
         let n = data.events();
         let k = keep(cx.store, self.src());
-        // INBOX-9: unread per source, in the header
-        let unread = (0..n).filter(|&i| k(i) && data.event(i).is_some_and(|e| e.unread)).count();
-        let shown = (0..n).filter(|&i| k(i)).count();
+        // INBOX-9: unread per source, in the header; INBOX-6.2: one pass over the records' heads
+        let src = self.src();
+        let (mut shown, mut unread) = (0usize, 0usize);
+        for h in (0..n).filter_map(|i| data.event_head(i)).filter(|h| !h.part && src.is_none_or(|s| h.src == s)) {
+            shown += 1;
+            unread += h.unread as usize;
+        }
         let mut l = Buf::<32>::new();
         let _ = uwrite!(l, "{} {}", shown, if shown == 1 { "event" } else { "events" });
         if unread > 0 {
@@ -157,7 +172,8 @@ impl View for Log {
         }
         app.list_head(lcd, l.as_bytes(), r.as_bytes());
         let rows = self.cur.rows(n, ROWS2, &k, |row, i| {
-            if let Some(e) = data.event(i) {
+            if let Some(mut e) = data.event(i) {
+                crate::pager::page_named(data, &mut e); // DEC-24.1
                 let (mut t, mut sub, mut time, mut f) = (Buf::<24>::new(), Buf::<48>::new(), Buf::<12>::new(), Buf::<16>::new());
                 title(&e, &mut t, true);
                 summary(&e, &mut sub);
@@ -190,9 +206,9 @@ impl View for Log {
 
     fn hints(self, _: &App) -> Hints {
         if self.detail {
-            Hints::new(&[(ARROWS_UD, "Next"), ("#", "Go"), ("BACK", "List")])
+            hints!(UD "Next", "#" "Go", "BACK" "List")
         } else {
-            Hints::new(&[("OK", "Open"), ("#", "Go"), (ARROWS_LR, "Source")])
+            hints!("OK" "Open", "#" "Go", LR "Source")
         }
     }
 }
@@ -202,11 +218,12 @@ fn is_distress(e: &Event) -> bool {
 }
 
 /// The row's title: who or what. On a list's row a page's capcode is the number alone (DEC-22: the row's tag says
-/// POCSAG); the detail names it.
+/// POCSAG); the detail names it. A named capcode's name takes its place on both (DEC-24.1: [`crate::pager::page_named`]).
 fn title(e: &Event, b: &mut Buf<24>, row: bool) {
     b.clear();
     match e.src {
         Src::Aprs | Src::Ais | Src::Gps => b.push(e.name.as_bytes()),
+        Src::Pocsag if !e.name.is_empty() => b.push(e.name.as_bytes()),
         Src::Pocsag => {
             let _ = if row { uwrite!(b, "{}", e.id) } else { uwrite!(b, "Capcode {}", e.id) };
         }
@@ -242,7 +259,7 @@ fn summary(e: &Event, b: &mut Buf<48>) {
 /// A SAME header, decoded: `ZCZC-ORG-EEE-PSSCCC(-PSSCCC)*+TTTT-JJJHHMM-LLLLLLLL-`.
 struct Same<'a> {
     org: &'a str,
-    event: &'a str,
+    event: Buf<32>,
     first_area: &'a [u8],
     areas: usize,
     purge: Buf<12>,
@@ -250,26 +267,23 @@ struct Same<'a> {
     sender: &'a [u8],
 }
 
-/// SAME event codes the detail names; others show their code.
-const SAME_EVENTS: [(&[u8], &str); 14] = [
-    (b"TOR", "Tornado Warning"),
-    (b"TOA", "Tornado Watch"),
-    (b"SVR", "Severe Thunderstorm Warning"),
-    (b"SVA", "Severe Thunderstorm Watch"),
-    (b"FFW", "Flash Flood Warning"),
-    (b"FLW", "Flood Warning"),
-    (b"WSW", "Winter Storm Warning"),
-    (b"BZW", "Blizzard Warning"),
-    (b"HUW", "Hurricane Warning"),
-    (b"SPS", "Special Weather Statement"),
-    (b"EAN", "Emergency Action Notification"),
-    (b"CEM", "Civil Emergency Message"),
-    (b"RWT", "Required Weekly Test"),
-    (b"RMT", "Required Monthly Test"),
-];
+/// A SAME event's name for the log (WX-12): the alert's own name (`same::event_name`, one table for both) with each
+/// word capitalized, as the detail has always shown it ("Required Weekly Test"); "Alert" for a code not named.
+fn same_event(code: &[u8]) -> Buf<32> {
+    let mut b = Buf::from(b"Alert");
+    if let Some(n) = <&[u8; 3]>::try_from(code).ok().and_then(ferrite_core::same::event_name) {
+        b.clear();
+        let mut up = true;
+        for &c in n.as_bytes() {
+            b.push(&[if up { c.to_ascii_uppercase() } else { c }]);
+            up = c == b' ';
+        }
+    }
+    b
+}
 
 fn same(h: &[u8]) -> Same<'_> {
-    let mut s = Same { org: "", event: "Alert", first_area: b"", areas: 0, purge: Buf::new(), issued: Buf::new(), sender: b"" };
+    let mut s = Same { org: "", event: same_event(b""), first_area: b"", areas: 0, purge: Buf::new(), issued: Buf::new(), sender: b"" };
     let (head, tail) = match h.iter().position(|&c| c == b'+') {
         Some(p) => (&h[..p], &h[p + 1..]),
         None => (h, &b""[..]),
@@ -286,7 +300,7 @@ fn same(h: &[u8]) -> Same<'_> {
                     _ => "",
                 }
             }
-            2 => s.event = SAME_EVENTS.iter().find(|e| e.0 == part).map_or("Alert", |e| e.1),
+            2 => s.event = same_event(part),
             _ => {
                 if s.areas == 0 {
                     s.first_area = part;
@@ -313,13 +327,13 @@ fn same(h: &[u8]) -> Same<'_> {
 }
 
 /// C2: the event's fields by type (chapter 27, "Event detail").
-fn detail(app: &mut App, lcd: &mut impl Panel, e: &Event, cx: &Cx<impl ChannelStore>) {
+fn detail(app: &mut App, lcd: &mut impl Panel, e: &Event, i: u16, cx: &Cx<impl ChannelStore>) {
     let (mut t, mut time, mut age) = (Buf::<24>::new(), Buf::<12>::new(), Buf::<12>::new());
     title(e, &mut t, false);
     clock_text(cx.dev.clock_min, e.ago_s, &mut time);
     age_text(e.ago_s, &mut age);
     let top = Row2 { tag: e.src.name().as_bytes(), title: t.as_bytes(), big: e.src == Src::Aprs, right: time.as_bytes(), sub: e.src_text(), tag_w: 58, ..Row2::default() };
-    if app.dirty(R_TOP, Mix::new().any(&top).get()) {
+    if app.dirty(R_TOP, Mix::new().h(&top).get()) {
         row2(lcd, 22, &top, w::Cue::default());
     }
     let mut rows: [(&str, Buf<40>); 7] = Default::default();
@@ -338,8 +352,17 @@ fn detail(app: &mut App, lcd: &mut impl Panel, e: &Event, cx: &Cx<impl ChannelSt
             body = e.text.as_bytes();
         }
         Src::Pocsag => {
-            add("Baud", ferrite_ui::v!(b, "{}", e.x));
-            add("Function", ferrite_ui::v!(b, "{} ({})", e.y, (b'A' + (e.y as u8 & 3)) as char));
+            if !e.name.is_empty() {
+                add("Capcode", ferrite_ui::v!(b, "{}", e.id)); // DEC-24.1: the name is the title
+            }
+            let f = (b'A' + (e.y as u8 & 3)) as char;
+            if e.part & crate::data::PART_LONG != 0 {
+                // DEC-4.5: one row for both, so 240 characters fit under the rows
+                add("Baud", ferrite_ui::v!(b, "{} \u{b7} function {} ({})", e.x, e.y, f));
+            } else {
+                add("Baud", ferrite_ui::v!(b, "{}", e.x));
+                add("Function", ferrite_ui::v!(b, "{} ({})", e.y, f));
+            }
             body = e.text.as_bytes();
         }
         Src::Same => {
@@ -389,7 +412,7 @@ fn detail(app: &mut App, lcd: &mut impl Panel, e: &Event, cx: &Cx<impl ChannelSt
         if let Some(f) = cx.store.data().fix() {
             let (m, deg) = dist_bearing(f.pos, p);
             let mut d = Buf::<12>::new();
-            dist_text(m, &mut d);
+            dist_text(m, app.set.units, &mut d);
             add("Distance", ferrite_ui::v!(b, "{} {} {}\u{b0}", Txt(d.as_bytes()), compass_name(deg), deg));
         }
     }
@@ -405,8 +428,29 @@ fn detail(app: &mut App, lcd: &mut impl Panel, e: &Event, cx: &Cx<impl ChannelSt
         let c = if i == 0 && is_distress(e) { RED } else { TEXT };
         y = app.kv(lcd, i, y, 0, &w::KV_DETAIL, label.as_bytes(), v.as_bytes(), c, false);
     }
+    // DISP-31: the rows this event hasn't are gone under the note's band; forgotten, so an event with more rows draws
+    // them again (a POCSAG page's Heard row, the same as before an APRS message with one row fewer, stayed unsent
+    // and showed the message's text)
+    app.forget(R_ROW + n, rows.len() - n);
     // The message itself, wrapped, under the rows.
     let y = y + 6;
+    if e.src == Src::Pocsag && e.part & crate::data::PART_LONG != 0 {
+        return long_page(app, lcd, cx.store.data(), i, e, y); // DEC-4.5
+    }
+    note(app, lcd, body, y);
+}
+
+/// DEC-4.5: a long page's whole text, from its first record (`i`, `e`) and its later parts, under the rows: the
+/// 240-byte text is held only in this frame.
+#[inline(never)]
+fn long_page(app: &mut App, lcd: &mut impl Panel, d: &dyn crate::data::Data, i: u16, e: &Event, y: i32) {
+    let mut t = Buf::<{ crate::data::PAGE_MAX }>::new();
+    crate::pager::page_text(d, i, e, &mut t);
+    note(app, lcd, t.as_bytes(), y);
+}
+
+/// The detail's message, wrapped from `y` down to the hint bar.
+fn note(app: &mut App, lcd: &mut impl Panel, body: &[u8], y: i32) {
     if app.dirty(R_NOTE, Mix::new().h(&body).h(&y).get()) {
         ferrite_ui::canvas::banded(lcd, 0, y - 6, 240, w::HINT_Y - y + 6, BG, |lcd| {
             wrap(lcd, 8, y, 224, w::HINT_Y - 2, body, TEXT);
@@ -447,4 +491,21 @@ pub(crate) fn wrap(lcd: &mut impl Panel, x: i32, y: i32, w: i32, y_end: i32, tex
         line += 1;
     }
     line
+}
+
+#[cfg(test)]
+mod tests {
+    /// WX-12: the log names a SAME event from the alerts' one table, each word capitalized as the detail always
+    /// showed it; a code the table lacks is "Alert", as is a header without one.
+    #[test]
+    fn same_event_names_from_the_one_table() {
+        for (code, want) in [(&b"TOR"[..], "Tornado Warning"), (b"EAN", "Emergency Action Notification"), (b"RWT", "Required Weekly Test"), (b"TOA", "Tornado Watch")] {
+            assert_eq!(super::same_event(code).as_bytes(), want.as_bytes());
+        }
+        // named for the alert screen, so now in the log too (it said "Alert" for these before)
+        assert_eq!(super::same_event(b"FFA").as_bytes(), b"Flash Flood Watch");
+        for code in [&b"XYZ"[..], b"", b"TO"] {
+            assert_eq!(super::same_event(code).as_bytes(), b"Alert");
+        }
+    }
 }

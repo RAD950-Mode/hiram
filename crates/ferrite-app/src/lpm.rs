@@ -187,6 +187,22 @@ impl App {
         c
     }
 
+    /// SBAR-7, GPS-6: the GPS state the bar and the Status page show. Off and On follow the setting on the next
+    /// frame (the GPS task reports about once a second, so its word lagged a change by up to 2 s): Off (or Low
+    /// Power Mode) no icon, On searching until the task reports a fix. Auto shows what the task reports, as
+    /// the module may be off (GPS-1.5).
+    pub fn gps_shown(&self, dev: &ferrite_core::msg::Device) -> ferrite_core::msg::GpsState {
+        use ferrite_core::msg::GpsState;
+        if self.set.gps == crate::settings::GPS_AUTO && !self.low_power() {
+            return dev.gps;
+        }
+        match (self.gps_cfg().on, dev.gps) {
+            (false, _) => GpsState::Off,
+            (true, GpsState::Off) => GpsState::Searching,
+            (true, g) => g,
+        }
+    }
+
     /// GPS-1.5: Auto's state (whether it has the module powered, the clock's power-on fix).
     pub fn gps_auto(&self) -> &crate::gpsdata::GpsAuto {
         &self.gps_auto
@@ -222,7 +238,7 @@ impl App {
         let mut r = 0;
         // the screen's own state, not the backlight's duty: on a waking key the duty is still 0 (it ramps), and
         // the wake's full redraw ran at 24 MHz (885 ms on black, Nov 3, 2026)
-        if input_holds(now.wrapping_sub(self.last_input), self.dark()) {
+        if input_holds(now.wrapping_sub(self.last_input), self.dark() || self.dimmed()) { // DISP-15.8: dimmed as dark
             r |= why::INPUT;
         }
         // SAME only while a slot is on a weather channel (162.400-162.550 MHz, ferrite_radio::chip::WX): the

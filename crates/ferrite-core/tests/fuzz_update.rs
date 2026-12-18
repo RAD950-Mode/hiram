@@ -2,7 +2,7 @@
 //! containers themselves are read by the tools and Ferrite Console, not by any Rust in this repository; what the
 //! firmware reads of an update is here:
 //!
-//! - the SPI parts' headers and bodies (UPD-20 – UPD-23: the text pack, templates, logo, words), from a damaged or
+//! - the SPI parts' headers and bodies (UPD-20 – UPD-23: the text pack, logo, words, name fonts), from a damaged or
 //!   foreign chip: a part is used only when its header is its kind's and its CRC holds;
 //! - the SSB patch's headers (bundle and stored copy);
 //! - `STOCK_RESTORE`'s requests (BACKUP-7) and the link's raw-data ranges (LINK-59, LINK-60): whatever the PC sends,

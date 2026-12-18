@@ -2,11 +2,11 @@
 //! (GPS-10) and the DTMF memories with their names (DTMF-12), by `READ_MANY` and `WRITE_MANY` as the channels go,
 //! each record checked as the radio's own editors check it and written through the store's queue only when it
 //! changes. A range preset's skipped frequencies (LINK-58, SCAN-10) go the same way, and satellite mode's records
-//! (LINK-63, LINK-64, SAT-2) too.
+//! (LINK-63, LINK-64, SAT-2) too, and the pager names (LINK-75, DEC-24).
 
 use super::{name_of, request, Out, Window};
 use crate::chan::ChannelStore;
-use crate::data::{Dtmf, Op, Pos, Waypoint, WpSrc, DTMF_MEMS, SKIP_CHUNK};
+use crate::data::{Dtmf, Op, Waypoint, WpSrc, DTMF_MEMS, SKIP_CHUNK};
 use crate::persist::Sink as PSink;
 use crate::words::QUICK;
 use ferrite_core::link::{what, Status, ADD, PRESET_SKIPS_MAX, QUICK_OWN, SATS_MAX, SAT_INFO_LEN, SAT_LEN, WAYPOINT_LEN};
@@ -24,6 +24,7 @@ pub(super) fn indexes<S: ChannelStore>(st: &S, w: u8) -> Option<u16> {
         what::QUICK => Some(QUICK as u16),
         what::WAYPOINT => Some(st.data().waypoints()),
         what::DTMF => Some(DTMF_MEMS as u16),
+        what::PAGER_NAME => Some(crate::pager::NAMES as u16),
         what::PRESET_SKIPS => Some(st.data().presets() as u16),
         what::SAT => Some(SATS_MAX),
         what::SAT_INFO => Some(1),
@@ -40,6 +41,7 @@ pub(super) fn held<S: ChannelStore>(st: &S, w: u8, i: u16) -> bool {
         what::PRESET_SKIPS => i < 256 && preset_skips(st.data(), i as u8, |_| ()) > 0,
         what::SAT => i < SATS_MAX && st.data().sat_places() & 1 << i != 0,
         what::SAT_INFO => i == 0 && st.data().sat_info().is_some(),
+        what::PAGER_NAME => i < 256 && st.data().pager_name(i as u8).is_some(),
         _ => i < DTMF_MEMS as u16 && st.data().dtmf(i as u8).is_some(),
     }
 }
@@ -74,6 +76,16 @@ pub(super) fn record<S: ChannelStore>(st: &S, w: u8, idx: u16, win: &mut Window)
                 win.put(&[b.len() as u8]);
                 win.put(b.as_bytes());
                 win.put(d.dtmf_name(idx as u8).as_bytes());
+            }
+            None => return Status::NotFound,
+        },
+        // LINK-75: the capcode, then the name (12, 0-padded)
+        what::PAGER_NAME => match d.pager_name(idx.min(255) as u8) {
+            Some(n) => {
+                let mut b = [0u8; crate::pager::NAME_MAX];
+                b[..n.name.len()].copy_from_slice(n.name.as_bytes());
+                win.put(&n.capcode.to_le_bytes());
+                win.put(&b);
             }
             None => return Status::NotFound,
         },
@@ -114,10 +126,6 @@ fn aprs_text(t: &[u8]) -> bool {
 /// the radio has it.
 #[inline(never)] // one copy (flash)
 pub(super) fn apply<S: ChannelStore>(st: &S, w: u8, idx: u16, rec: &[u8], o: &mut Out) -> Status {
-    let invalid = |o: &mut Out, why: &str| {
-        o.put(why.as_bytes());
-        Status::Invalid
-    };
     let d = st.data();
     match w {
         // LINK-54: flag clear, the factory text back (the text is ignored); set, the owner's (TEXT-7: empty stays
@@ -126,7 +134,7 @@ pub(super) fn apply<S: ChannelStore>(st: &S, w: u8, idx: u16, rec: &[u8], o: &mu
             let Some((&f, t)) = rec.split_first() else { return Status::BadArg };
             let new = if f & QUICK_OWN != 0 {
                 if t.len() > 67 || !aprs_text(t) {
-                    return invalid(o, "quick message: up to 67 printable characters, no | ~ {");
+                    return o.invalid(txt!("quick message: up to 67 printable characters, no | ~ {"));
                 }
                 Some(Buf::from(t))
             } else {
@@ -145,16 +153,12 @@ pub(super) fn apply<S: ChannelStore>(st: &S, w: u8, idx: u16, rec: &[u8], o: &mu
             if rec.len() != WAYPOINT_LEN {
                 return Status::BadArg;
             }
-            let Some(nm) = name_of::<16>(&rec[..16]).filter(|n| !n.is_empty()) else { return invalid(o, "name: 1 to 16 printable characters") };
-            let at = |k: usize| i32::from_le_bytes([rec[k], rec[k + 1], rec[k + 2], rec[k + 3]]);
-            let (lat, lon, src) = (at(16), at(20), rec[24]);
-            if lat.unsigned_abs() > 900_000_000 || lon.unsigned_abs() > 1_800_000_000 {
-                return invalid(o, "position: latitude -90 to 90, longitude -180 to 180");
-            }
-            let Some(&src) = SOURCES.get(src as usize) else { return invalid(o, "source: 0 marked, 1 APRS, 2 link, 3 grid") };
-            let wp = Waypoint { name: nm, pos: Pos { lat, lon }, src };
+            let Some(nm) = name_of::<16>(&rec[..16]).filter(|n| !n.is_empty()) else { return o.invalid(txt!("name: 1 to 16 printable characters")) };
+            let Some(pos) = super::pos_of(&rec[16..]) else { return o.invalid(txt!("position: latitude -90 to 90, longitude -180 to 180")) };
+            let Some(&src) = SOURCES.get(rec[24] as usize) else { return o.invalid(txt!("source: 0 marked, 1 APRS, 2 link, 3 grid")) };
+            let wp = Waypoint { name: nm, pos, src };
             if idx == ADD && d.waypoints() >= WAYPOINTS_MAX {
-                return invalid(o, "2032 waypoints");
+                return o.invalid(txt!("2032 waypoints"));
             }
             if d.waypoint(idx) == Some(wp) {
                 return Status::Ok;
@@ -169,8 +173,8 @@ pub(super) fn apply<S: ChannelStore>(st: &S, w: u8, idx: u16, rec: &[u8], o: &mu
                 return if d.dtmf(i).is_some() { request(st, Op::Dtmf(i, None)) } else { Status::Ok };
             };
             let (Some(sym), Some(name)) = (rest.get(..n as usize), rest.get(n as usize..)) else { return Status::BadArg };
-            let Some(m) = Dtmf::parse(sym).filter(|m| m.len > 0) else { return invalid(o, "symbols: 1 to 16 of 0-9 A-D * #") };
-            let Some(nm) = name_of::<10>(name).filter(|_| name.len() <= 10) else { return invalid(o, "name: up to 10 printable characters") };
+            let Some(m) = Dtmf::parse(sym).filter(|m| m.len > 0) else { return o.invalid(txt!("symbols: 1 to 16 of 0-9 A-D * #")) };
+            let Some(nm) = name_of::<10>(name).filter(|_| name.len() <= 10) else { return o.invalid(txt!("name: up to 10 printable characters")) };
             if d.dtmf(i) != Some(m) && request(st, Op::Dtmf(i, Some(m))) != Status::Ok {
                 return Status::Busy;
             }
@@ -178,6 +182,30 @@ pub(super) fn apply<S: ChannelStore>(st: &S, w: u8, idx: u16, rec: &[u8], o: &mu
                 return request(st, Op::DtmfName(i, nm));
             }
             Status::Ok
+        }
+        // LINK-75, DEC-24: an empty record clears the name; else the capcode and the name, checked as the radio keeps
+        // them, a capcode named at another index refused; written only when it changed
+        what::PAGER_NAME if idx < crate::pager::NAMES as u16 => {
+            let i = idx as u8;
+            if rec.is_empty() {
+                return if d.pager_name(i).is_some() { request(st, Op::PagerName(i, None)) } else { Status::Ok };
+            }
+            if rec.len() < ferrite_core::link::PAGER_NAME_LEN {
+                return Status::BadArg;
+            }
+            let cap = u32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]);
+            let nm = &rec[4..16];
+            let n = match crate::pager::PagerName::check(cap, &nm[..nm.iter().position(|&c| c == 0).unwrap_or(nm.len())]) {
+                Ok(n) => n,
+                Err(why) => return o.say(why.as_bytes()),
+            };
+            if (0..crate::pager::NAMES).any(|j| j != i && d.pager_name(j).is_some_and(|m| m.capcode == cap)) {
+                return o.invalid(txt!("capcode: named already"));
+            }
+            if d.pager_name(i) == Some(n) {
+                return Status::Ok;
+            }
+            request(st, Op::PagerName(i, Some(n)))
         }
         // LINK-58: the whole list replaced (length 0 clears it), each within the range (SCAN-17 adds only hits in
         // it), none twice; in chunks of SKIP_CHUNK through the store's queue, only when it changed
@@ -188,14 +216,14 @@ pub(super) fn apply<S: ChannelStore>(st: &S, w: u8, idx: u16, rec: &[u8], o: &mu
             }
             let n = rec.len() / 4;
             if n > PRESET_SKIPS_MAX {
-                return invalid(o, "48 skipped frequencies at most");
+                return o.invalid(txt!("48 skipped frequencies at most"));
             }
             let f = |j: usize| u32::from_le_bytes([rec[4 * j], rec[4 * j + 1], rec[4 * j + 2], rec[4 * j + 3]]);
             if (0..n).any(|j| !(p.start..=p.end).contains(&f(j))) {
-                return invalid(o, "skip: within the range's start and end");
+                return o.invalid(txt!("skip: within the range's start and end"));
             }
             if (0..n).any(|j| (0..j).any(|k| f(k) == f(j))) {
-                return invalid(o, "skip: each frequency once");
+                return o.invalid(txt!("skip: each frequency once"));
             }
             if p.skips as usize == n && (0..n).all(|j| d.preset_skip(idx as u8, j as u8) == Some(f(j))) {
                 return Status::Ok;
@@ -228,7 +256,7 @@ pub(super) fn apply<S: ChannelStore>(st: &S, w: u8, idx: u16, rec: &[u8], o: &mu
             }
             let s = match wire::decode(rec) {
                 Ok(s) => s,
-                Err(why) => return invalid(o, why),
+                Err(why) => return o.say(why.as_bytes()),
             };
             if d.sat_rec(k) == Some(s) {
                 return Status::Ok;
@@ -244,7 +272,7 @@ pub(super) fn apply<S: ChannelStore>(st: &S, w: u8, idx: u16, rec: &[u8], o: &mu
                 0 => None,
                 SAT_INFO_LEN => match wire::Info::decode(rec) {
                     Ok(i) => Some(i),
-                    Err(why) => return invalid(o, why),
+                    Err(why) => return o.say(why.as_bytes()),
                 },
                 _ => return Status::BadArg,
             };

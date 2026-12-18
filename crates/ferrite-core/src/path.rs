@@ -103,6 +103,9 @@ pub enum Act {
     Mute(bool),
     /// A BK4829 to transmit, then its read-back check (TX-7).
     ChipTx(u8),
+    /// TONE-21.1: the keyed BK4829's microphone off (tone transmit, the generator silent), before the PA ramps: a
+    /// talk permit key-up, the microphone opened later by the Radio task once the sequence and its guard are done.
+    MicOff(u8),
     /// A BK4829 back to receive.
     ChipRx(u8),
     /// The crossband repeater's audio route (XB-6, XB-8): the receiving chip's audio into the transmitting chip's
@@ -130,6 +133,9 @@ pub const XB_AUDIO_DELAY_MS: u8 = 15;
 /// Stock keeps the carrier up 400 ms after the roger at every unkey (+0x07 = 40, unconditional at 0x08024DD8)
 /// before the PA goes to 0; tail elimination plays inside it (TX-47, TX audit F5; crossband: decision 95).
 pub const UNKEY_HOLD_MS: u16 = 400;
+/// TX-47.7 (decision 563, ferrite#72): with tail elimination off, a voice unkey holds the carrier only this long,
+/// so the other side hears no tail and we're back on receive sooner. With it on, the tail keeps stock's 400 ms.
+pub const UNKEY_HOLD_NO_TAIL_MS: u8 = 100;
 /// SAFE-22: more relay switches than this in [`GUARD_WINDOW_MS`] is a bug.
 pub const GUARD_SWITCHES: usize = 10;
 pub const GUARD_WINDOW_MS: u32 = 60_000;
@@ -447,7 +453,13 @@ impl Path {
     /// (TX-37): a TX select that needs the other relay state is refused (TX audit F11; HF mode with the
     /// SI4732 on the antenna reached it). Both band receive selects held (SAFE-24): both cleared here, before the TX
     /// select; the hold stays asked for and the unkey sets both again.
-    pub fn key_up(&mut self, tx: Sel, _now: u32, out: &mut Steps) -> Result<(), Blocked> {
+    pub fn key_up(&mut self, tx: Sel, now: u32, out: &mut Steps) -> Result<(), Blocked> {
+        self.key_up_gated(tx, false, now, out)
+    }
+
+    /// [`Path::key_up`], with the microphone kept off (`mic_off`, TONE-21.1): [`Act::MicOff`] after the chip's
+    /// key and read-back, before the PA ramp, so no RF goes out with the microphone live.
+    pub fn key_up_gated(&mut self, tx: Sel, mic_off: bool, _now: u32, out: &mut Steps) -> Result<(), Blocked> {
         if self.tx.is_some() {
             return Err(Blocked::Keyed);
         }
@@ -462,6 +474,9 @@ impl Path {
         self.rx = back; // what the unkey goes back to
         out.push(Act::Sel(tx, true));
         out.push(Act::ChipTx(tx.chip()));
+        if mic_off {
+            out.push(Act::MicOff(tx.chip()));
+        }
         out.push(Act::PaRamp);
         self.tx = Some(tx);
         Ok(())

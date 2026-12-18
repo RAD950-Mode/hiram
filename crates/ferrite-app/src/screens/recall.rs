@@ -5,6 +5,7 @@
 use super::lists::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen, MENU_TIMEOUT_MS};
 use ferrite_core::keys::Key;
@@ -16,6 +17,8 @@ use ufmt::uwrite;
 pub struct Recall {
     pub cur: Cursor,
 }
+
+crate::screens::shared::mix_fields!(Recall { cur });
 
 const ALL: fn(u16) -> bool = |_| true;
 
@@ -84,6 +87,6 @@ impl View for Recall {
     }
 
     fn hints(self, _: &App) -> Hints {
-        Hints::new(&[("OK", "Tune"), ("#", "Clear"), ("BACK", "Back")])
+        hints!("OK" "Tune", "#" "Clear", "BACK" "Back")
     }
 }

@@ -4,10 +4,10 @@
 //! delay; OK changes them too, or types the pattern (the text editor) or the reply (the message editor, 45
 //! characters).
 
-use super::shared::ARROWS_UD;
 use super::{Cx, Hints, View};
 use crate::aprs::REPLY_DELAY_NAMES;
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen, MENU_TIMEOUT_MS};
 use ferrite_core::keys::Key;
@@ -114,8 +114,8 @@ impl View for AutoReply {
 
     fn hints(self, _: &App) -> Hints {
         match self.row {
-            TO | TEXT => Hints::new(&[("OK", "Type"), (ARROWS_UD, "Row"), ("BACK", "Back")]),
-            _ => Hints::new(&[("Knob", "Change"), (ARROWS_UD, "Row"), ("BACK", "Back")]),
+            TO | TEXT => hints!("OK" "Type", UD "Row", "BACK" "Back"),
+            _ => hints!("Knob" "Change", UD "Row", "BACK" "Back"),
         }
     }
 }

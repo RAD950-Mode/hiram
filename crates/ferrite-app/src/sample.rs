@@ -221,6 +221,8 @@ pub struct Sample {
     dtmf_names: [Cell<Buf<10>>; DTMF_MEMS as usize],
     /// ACARS-3.2: your own ACARS frequencies (none in the sample).
     acars_own: Cell<[Freq10; crate::acars::OWN]>,
+    /// DEC-24: the pager names (none in the sample).
+    pager_names: [Cell<Option<crate::pager::PagerName>>; crate::pager::NAMES as usize],
     events_read: Cell<u32>,
     /// Events logged since (DTMF heard, [`Sample::log_dtmf`]), newest first, ahead of the sample's.
     logged: Cell<u16>,
@@ -297,7 +299,7 @@ impl Sample {
         s
     }
 
-    fn blank() -> Self {
+    pub(crate) fn blank() -> Self {
         let zc = |z: usize| ZoneCfg { scan_all: z == 1, shown: z != 5, resume: if z == 3 { 11 } else { 0 }, dwell: 255, pri: [if z == 1 { Some(11) } else { None }, None], ..ZoneCfg::default() };
         Sample {
             chans: core::array::from_fn(|i| Cell::new(CHANNELS.get(i).copied())),
@@ -316,6 +318,7 @@ impl Sample {
             dtmf: core::array::from_fn(|i| Cell::new([Dtmf::parse(b"*79"), Dtmf::parse(b"12345#")].get(i).copied().flatten())),
             dtmf_names: core::array::from_fn(|i| Cell::new(Buf::from(if i == 0 { &b"Link on"[..] } else { b"" }))),
             acars_own: Cell::new([0; crate::acars::OWN]),
+            pager_names: core::array::from_fn(|_| Cell::new(None)),
             events_read: Cell::new(0),
             logged: Cell::new(0),
             events_cleared: Cell::new(false),
@@ -343,7 +346,7 @@ impl Sample {
             heard_cleared: Cell::new(false),
             malformed: Cell::new((0, "")),
             version: Cell::new(1),
-            fix: Cell::new(Some(Fix { pos: HERE, three_d: true, alt_m: 74, speed_kmh: 0, heading: 0, hdop_x10: 9, used: 9, age_s: 1, utc_s: 18 * 3600 + 32 * 60 + 5, phone: false })),
+            fix: Cell::new(Some(Fix { pos: HERE, three_d: true, alt_m: 74, speed_kmh: 0, heading: 0, hdop_x10: 9, used: 9, age_s: 1, utc_s: 18 * 3600 + 32 * 60 + 5, phone: false, phone_send: false })),
             call: Cell::new(Some(txt("VA7FER-9"))),
             pos_set: core::array::from_fn(|_| Cell::new(None)),
             no_positions: Cell::new(false),
@@ -396,7 +399,7 @@ impl Sample {
         self.lists.set(l);
     }
 
-    /// A channel write from the app ([`crate::App::pop_write`]), as the Storage task does it in SPI flash.
+    /// A channel write from the app ([`crate::App::pop_write`]), as the store writer does it in SPI flash.
     pub fn apply(&self, w: ChanWrite) {
         self.lists_moved(w.lists());
         match w {
@@ -579,12 +582,12 @@ impl Data for Sample {
         if i < n {
             let mut text = Buf::<64>::from(b"*7");
             text.push(&[b'0' + ((n - 1 - i) % 10) as u8, b'#']);
-            return Some(Event { src: Src::Dtmf, ago_s: 0, freq: mhz(146) + 52_000, slot: 0, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::new(), text });
+            return Some(Event { part: 0, src: Src::Dtmf, ago_s: 0, freq: mhz(146) + 52_000, slot: 0, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::new(), text });
         }
         let i = i - n;
         let (src, ago_s, freq, slot, unread, id, x, y, pos, name, text) = EVENTS[i as usize];
         let unread = unread && self.events_read.get() & 1 << i == 0;
-        Some(Event { src, ago_s, freq, slot, unread, id, x, y, pos, name: txt(name), text: txt(text) })
+        Some(Event { part: 0, src, ago_s, freq, slot, unread, id, x, y, pos, name: txt(name), text: txt(text) })
     }
 
     fn stations(&self) -> u16 {
@@ -734,6 +737,9 @@ impl Data for Sample {
     fn acars_own(&self) -> [Freq10; crate::acars::OWN] {
         self.acars_own.get()
     }
+    fn pager_name(&self, i: u8) -> Option<crate::pager::PagerName> {
+        self.pager_names.get(i as usize).and_then(|c| c.get())
+    }
 
     fn request(&self, op: Op) -> bool {
         self.lists_moved(op.lists());
@@ -767,6 +773,14 @@ impl Data for Sample {
                 let pages = EVENTS.iter().enumerate().filter(|(_, e)| e.0 == Src::Pocsag).fold(0u32, |m, (i, _)| m | 1 << i);
                 self.events_read.set(self.events_read.get() | pages);
                 (0..self.sent_n()).for_each(|i| self.aprs.read(i));
+                true
+            }
+            Op::MessagesReadFrom(from) => {
+                for i in 0..self.messages() {
+                    if self.message(i).is_some_and(|m| m.inbound && m.state == MsgState::Unread && m.peer.as_bytes().eq_ignore_ascii_case(from.as_bytes())) {
+                        self.request(Op::MessageRead(i));
+                    }
+                }
                 true
             }
             Op::DeleteMessage(i) => match i.checked_sub(self.sent_n()) {
@@ -817,6 +831,7 @@ impl Data for Sample {
                 self.dtmf.get(i as usize).map(|c| c.set(d)).is_some()
             }
             Op::DtmfName(i, n) => self.dtmf_names.get(i as usize).map(|c| c.set(n)).is_some(),
+            Op::PagerName(i, n) => self.pager_names.get(i as usize).map(|c| c.set(n)).is_some(),
             Op::AcarsOwn(own) => {
                 self.acars_own.set(own);
                 true

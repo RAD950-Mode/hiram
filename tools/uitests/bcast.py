@@ -116,7 +116,7 @@ def no_volume_setting(t):
     beep volume (0 7 5 2) and the message sound's (0 7 5 6, APRS-6.2): local sounds, not the radio's audio."""
     # Every setting the menus have is in `dump` (one table: MENU-7), with its name: the run's snapshot.
     found = sorted((p, n) for p, n in t.state.names.items() if "volume" in n.lower())
-    t.eq(found, [("0 7 5 2", "Beep volume"), ("0 7 5 6", "Message volume")], "the only volume settings are the local sounds' (beep, message sound)")
+    t.eq(found, [("0 7 5 2", "Beep volume"), ("0 7 5 6", "Message volume"), ("0 7 5 8", "Permit volume")], "the only volume settings are the local sounds' (beep, message sound, talk permit)")
     for g in range(1, 10):
         t.home()
         u = t.keys(f"MENU 0 {g}")

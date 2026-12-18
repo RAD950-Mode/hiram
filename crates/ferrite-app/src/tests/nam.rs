@@ -57,7 +57,7 @@ fn nam_mode_and_airband_default() {
     assert!(mode_am(NAM) && mode_narrow(NAM));
     assert!(mode_am(2) && !mode_narrow(2), "AM keeps the wide filter");
     assert!(mode_narrow(1) && !mode_am(1));
-    for r in [None, Some(Region::Us), Some(Region::Canada), Some(Region::Uk), Some(Region::Europe), Some(Region::Japan), Some(Region::Australia), Some(Region::NewZealand), Some(Region::Other)] {
+    for r in [None, Some(Region::Us), Some(Region::Canada), Some(Region::Uk), Some(Region::Europe), Some(Region::Japan), Some(Region::Australia), Some(Region::NewZealand), Some(Region::Other), Some(Region::LatinAmerica), Some(Region::Philippines)] {
         assert_eq!(band_mode(crate::slot::BAND_AIR, r), NAM, "{r:?}");
         assert_eq!(band_mode(0, r), 2, "HF stays AM");
     }
@@ -166,4 +166,28 @@ fn typed_833_channel_names() {
     }
     assert_eq!(typed(&[1, 1, 8, 0, 2, 0], MHZ118 + 5000), (MHZ118 + 5000, MHZ118 + 2000), "118.020: not a name, OK takes it");
     assert_eq!(typed(&[1, 4, 6, 0, 1, 0], 14_652_000), (14_652_000, 14_601_000), "2 m: no names");
+}
+
+/// VFO-18.3: with 0 7 3 4 on Frequency, typing reads frequencies only: 118.010 is no name and waits for OK, which
+/// takes it as typed; 118.008 is still the channel within 50 Hz (VFO-18.1).
+#[test]
+fn typed_833_by_frequency() {
+    let typed = |keys: &[u8]| {
+        let mut t = T::new();
+        t.app.set.air_freq = true;
+        t.app.slots[0].vfo = MHZ118 + 5000;
+        t.app.slots[0].cfg_mut().step = STEP_833;
+        for (i, &d) in keys.iter().enumerate() {
+            if i == 3 {
+                t.tap(Key::Star); // the point
+            }
+            t.tap(Key::Digit(d));
+        }
+        let went = t.app.slots[0].vfo;
+        t.tap(Key::Menu); // OK
+        (went, t.app.slots[0].vfo)
+    };
+    assert_eq!(typed(&[1, 1, 8, 0, 1, 0]), (MHZ118 + 5000, MHZ118 + 1000), "118.010: a frequency, OK takes it");
+    assert_eq!(typed(&[1, 1, 8, 0, 0, 5]), (MHZ118 + 5000, MHZ118 + 500), "118.005: a frequency too");
+    assert_eq!(typed(&[1, 1, 8, 0, 0, 8]).0, MHZ118 + 833, "118.008: the channel at once");
 }

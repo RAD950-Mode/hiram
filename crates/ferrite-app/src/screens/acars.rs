@@ -9,9 +9,10 @@ use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::acars::SLOT;
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
-use ferrite_core::acars::{data_kind, label, label_text, DataKind, Msg, CUT, GAP, JOIN_MAX, NAK};
+use ferrite_core::acars::{data_kind, label, label_text, DataKind, Msg, CUT, GAP, NAK};
 use ferrite_core::airlines::{self, Airline};
 use ferrite_core::keys::Key;
 use ferrite_ui::assets::*;
@@ -40,6 +41,8 @@ pub struct Acars {
     /// The airline table's rows ([`UNCHECKED`] until the first draw; 0: none).
     pub air: u16,
 }
+
+crate::screens::shared::mix_fields!(Acars { cur, detail, strip, line, air });
 
 /// ACARS-1: the list, on the newest message.
 pub fn open(_app: &mut App) -> Screen {
@@ -77,16 +80,6 @@ fn radio_state(app: &App, live: &ferrite_core::msg::LiveAll) -> u8 {
     }
 }
 
-/// Message `i` and its text, made safe to draw: line feeds kept, other control characters as spaces.
-fn message(st: &impl ChannelStore, i: u16, text: &mut [u8; JOIN_MAX]) -> Option<(Msg, usize)> {
-    let (m, n) = st.data().acars()?.get(i, text)?;
-    for c in &mut text[..n] {
-        if *c != b'\n' && (*c < 0x20 || *c >= 0x7F) {
-            *c = b' ';
-        }
-    }
-    Some((m, n))
-}
 
 /// ACARS-6: the flight's airline from the table in the SPI flash (None: no flight, no table, not in it).
 fn airline(st: &impl ChannelStore, rows: u16, m: &Msg) -> Option<Airline> {
@@ -261,15 +254,13 @@ impl Acars {
                 compact: true,
                 ..Row2::default()
             };
-            if app.dirty(R_ROW + row, hash(&r) ^ top as u32) {
+            if app.dirty(R_ROW + row, Mix::new().h(&r).get() ^ top as u32) {
                 row2(lcd, top + row as i32 * ROW2C_H, &r, app.cue());
             }
         });
-        for i in rows..vis as usize {
-            if app.dirty(R_ROW + i, 1) {
-                lcd.fill(0, top + i as i32 * ROW2C_H, 240, ROW2C_H, BG);
-            }
-        }
+        // APRS-3.2's fix for this list too (ferrite#574): the empty note's blank rows cleared again when the first
+        // messages come, and the note drawn again when the list empties
+        app.rows_end_at(lcd, rows, vis, top, ROW2C_H);
         let more = self.cur.more(n, vis, rows, &keep);
         app.scroll_cue(lcd, (0, vis as usize), top, vis as i32 * ROW2C_H, more, self.cur.top as u32, vis as u32, shown as u32);
         if n == 0 {
@@ -282,17 +273,25 @@ impl Acars {
     /// ACARS-7: one message.
     fn render_detail(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let st = cx.store;
-        let mut text = [0u8; JOIN_MAX];
-        let Some((m, len)) = message(st, self.cur.sel, &mut text) else {
+        // the text read where the log keeps it (up to 1760 characters, ACARS-2.4: no copy on the stack), made safe to
+        // draw as it was kept (line feeds kept, other control characters as spaces)
+        let log = st.data().acars().map(|a| a.log());
+        let Some((m, text)) = log.as_ref().and_then(|l| l.get(self.cur.sel)) else {
             return app.empty(lcd, b"No such message", b"The list changed");
         };
-        let text = &text[..len];
         let now_s = app.now / 1000;
         let age = now_s.wrapping_sub(m.at_s);
-        let air = airline(st, self.air, &m);
+        // ACARS-7.1: a ground station's squitter names an airport, not an airline
+        let is_sq = m.label == *b"SQ";
+        let sq = if is_sq { ferrite_core::acars::squitter(text) } else { None };
+        let air = if is_sq { None } else { airline(st, self.air, &m) };
         let lab = label(m.label);
-        // the heading: the flight (or the aircraft), the airline and aircraft, the label's chip
-        let title = if m.flight().is_empty() { m.reg() } else { m.flight() };
+        // the heading: the flight (or the aircraft; a squitter's airport), the airline and aircraft, the label's chip
+        let title = match &sq {
+            Some(s) => &s.icao[..],
+            None if m.flight().is_empty() => m.reg(),
+            None => m.flight(),
+        };
         let mut who = Buf::<48>::new();
         match air {
             Some(a) => who.push(a.name()),
@@ -319,25 +318,59 @@ impl Acars {
         }
         // the rows: label, value, colour (each a line, two for a long airline name)
         let mut rows: [(&[u8], Buf<40>, u16); 5] = Default::default();
-        // Airline: its name and ICAO code, else the code as sent
-        let b = &mut rows[0].1;
-        match (air, m.airline()) {
-            (Some(a), _) => {
-                let _ = uwrite!(b, "{} \u{b7} {}", Txt(a.name()), Txt(a.icao()));
+        let mut names = [&b"Airline"[..], b"From", b"Message", b"Heard", b"Check"];
+        if let Some(s) = &sq {
+            // ACARS-7.1: Airport (IATA and ICAO), Station (the provider and where it is), and the other frequency
+            // it names (else the rest of its text)
+            names[..3].copy_from_slice(&[b"Airport", b"Station", if s.vhf.is_some() || s.rest.is_empty() { b"Also on" } else { b"More" }]);
+            let _ = uwrite!(rows[0].1, "{} \u{b7} {}", Txt(&s.iata), Txt(&s.icao));
+            let b = &mut rows[1].1;
+            b.push(&s.provider);
+            if let Some((lat, lon)) = s.pos {
+                // whole degrees and minutes: 51°31'N 7°37'E
+                for (k, (v, h)) in [(lat, if lat < 0 { 'S' } else { 'N' }), (lon, if lon < 0 { 'W' } else { 'E' })].into_iter().enumerate() {
+                    let (d, m) = (v.unsigned_abs() / 60, v.unsigned_abs() % 60);
+                    let _ = uwrite!(b, "{}{}\u{b0}{}{}'{}", if k == 0 { " \u{b7} " } else { " " }, d, m / 10, m % 10, h);
+                }
             }
-            (None, Some(c)) => {
-                let _ = uwrite!(b, "{} (not in the table)", Txt(&c));
+            let b = &mut rows[2].1;
+            match s.vhf {
+                Some(k) => {
+                    let mut f = Buf::<16>::new();
+                    mhz_text(k * 100, &mut f);
+                    let _ = uwrite!(b, "{} MHz", Txt(f.as_bytes()));
+                }
+                None if s.rest.is_empty() => b.set(b"-"),
+                // its first line, on one line of the row
+                None => b.push(w::fit(s.rest.split(|&c| c < b' ').next().unwrap_or_default(), &UI_12, 232 - w::KV_DETAIL.vx as i32)),
             }
-            (None, None) => b.set(b"-"),
-        }
-        // From: the aircraft or a ground station, and the (first) block
-        let _ = uwrite!(rows[1].1, "{} \u{b7} block {}", if m.up() { "ground" } else { "aircraft" }, m.block as char);
-        // Message: its number (downlinks) and the blocks joined
-        let b = &mut rows[2].1;
-        let no = ferrite_core::acars::field(&m.msgno);
-        b.set(if no.is_empty() { b"-" } else { no });
-        if m.blocks > 1 {
-            let _ = uwrite!(b, " \u{b7} {} blocks", m.blocks);
+        } else {
+            if is_sq {
+                // ACARS-7.1: a squitter not decoded: no airline, no codes
+                names[0] = b"Airport";
+                rows[0].1.set(b"-");
+            } else {
+                // Airline: its name and ICAO code, else the code as sent
+                let b = &mut rows[0].1;
+                match (air, m.airline()) {
+                    (Some(a), _) => {
+                        let _ = uwrite!(b, "{} \u{b7} {}", Txt(a.name()), Txt(a.icao()));
+                    }
+                    (None, Some(c)) => {
+                        let _ = uwrite!(b, "{} (not in the table)", Txt(&c));
+                    }
+                    (None, None) => b.set(b"-"),
+                }
+            }
+            // From: the aircraft or a ground station, and the (first) block
+            let _ = uwrite!(rows[1].1, "{} \u{b7} block {}", if m.up() { "ground" } else { "aircraft" }, m.block as char);
+            // Message: its number (downlinks) and the blocks joined
+            let b = &mut rows[2].1;
+            let no = ferrite_core::acars::field(&m.msgno);
+            b.set(if no.is_empty() { b"-" } else { no });
+            if m.blocks > 1 {
+                let _ = uwrite!(b, " \u{b7} {} blocks", m.blocks);
+            }
         }
         // Heard: the clock time (else how long ago) and the frequency
         let (mut when, mut f) = (Buf::<12>::new(), Buf::<16>::new());
@@ -372,7 +405,7 @@ impl Acars {
         if m.ack != NAK {
             let _ = uwrite!(b, " \u{b7} ack {}", m.ack as char);
         }
-        for (k, l) in [&b"Airline"[..], b"From", b"Message", b"Heard", b"Check"].into_iter().enumerate() {
+        for (k, l) in names.into_iter().enumerate() {
             rows[k].0 = l;
             if k < 4 {
                 rows[k].2 = TEXT;
@@ -518,12 +551,15 @@ impl View for Acars {
 
     fn hints(self, app: &App) -> Hints {
         if self.detail {
-            Hints::new(&[(ARROWS_LR, "Prev/next"), (ARROWS_UD, "Scroll"), ("BACK", "List")])
+            hints!(LR "Prev/next", UD "Scroll", "BACK" "List")
         } else {
             // three at most (KEY-9): *'s hint (text only, ACARS-4.2) gives way to the scan's (ACARS-12); the header
             // still says which messages are shown
-            let scan = if app.radio.acars_scan.is_some() { "Stop" } else { "Scan" };
-            Hints::new(&[("OK", "Open"), (ARROWS_LR, "Freq"), ("SIDE2", scan)])
+            if app.radio.acars_scan.is_some() {
+                hints!("OK" "Open", LR "Freq", "SIDE2" "Stop")
+            } else {
+                hints!("OK" "Open", LR "Freq", "SIDE2" "Scan")
+            }
         }
     }
 }

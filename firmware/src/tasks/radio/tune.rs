@@ -40,10 +40,9 @@ impl Radio {
     pub(super) async fn run(&mut self, steps: &Steps) {
         ferrite_radio::run(self, steps).await;
         if self.path.take_alarm() {
-            // SAFE-22: the event log's "Relay switching too often".
-            let mut e = Event::new(Kind::Fault, Source::Radio);
-            e.payload = *b"relay switch";
-            EVENTS.immediate_publisher().publish_immediate(e);
+            // SAFE-22.1: the screen says so (the UI's "Relay: wait a moment"); nothing retries on its own. No event
+            // log entry (decision 519).
+            self.live.relay_held = self.live.relay_held.wrapping_add(1);
         }
     }
 
@@ -160,6 +159,23 @@ impl Radio {
         Some(left)
     }
 
+    /// SND-15.3: the receive voice filters turned off (REG_2B bits) for a chip tuned to `s`: a slot's own receive
+    /// only, never the crossband repeater's (it passes the received audio on, whose sub-tone the high-pass keeps out)
+    /// nor the scope's, satellite's, ACARS's or HF mode's.
+    /// APRS-55, SND-16: REG_28's noise gate and REG_73's AFC as `setup` wants them (`radio_chip::rx_data_bits`), written
+    /// only when they differ from what the chip was last given.
+    pub(super) fn rx_data_sync(&mut self, n: u8, setup: &radio_chip::RxSetup) {
+        let want = radio_chip::rx_data_bits(setup);
+        if self.data_rx[n as usize] != Some(want) {
+            radio_chip::rx_data(&mut self.chip(n), want);
+            self.data_rx[n as usize] = Some(want);
+        }
+    }
+
+    pub(super) fn voice_rx_off(&self, s: u8) -> u16 {
+        if (s as usize) < SLOTS && !matches!(self.live.mode, ModeLive::Xb(_)) { self.rx_af_off } else { 0 }
+    }
+
     /// [`Radio::tune_chip`] after the settle wait: REG_37's supplies off for a chip going to sleep; for one tuned,
     /// the receive set-up and receive on, then its squelch thresholds.
     #[inline(never)]
@@ -185,7 +201,10 @@ impl Radio {
         // CAL-12: the chip tunes the word with the factory crystal trim; everything else keeps `f`.
         // APRS-55: the APRS slot's FM receive gets the data set-up; any other tune puts the voice one back.
         let data = (s as usize) < SLOTS && self.aprs_slots & 1 << s != 0 && !slot.am;
-        let setup = RxSetup { freq: self.sqcal.rx_word(f), narrow: slot.narrow, am: slot.am, rx_tone: slot.rx_tone, rx_tail: slot.rx_tail, data };
+        // SND-15: a slot's voice FM takes 0 8 8 8 and 0 8 8 9 (the chip keeps the high-pass in with a receive tone,
+        // `radio_chip::rx_af`)
+        let voice_off = self.voice_rx_off(s);
+        let setup = RxSetup { freq: self.sqcal.rx_word(f), narrow: slot.narrow, am: slot.am, rx_tone: slot.rx_tone, rx_tail: slot.rx_tail, data, voice_off };
         // SQL-1: stock's thresholds for this frequency and the slot's level (stock writes them at each receive
         // setup); only when they differ from what the chip has; before receive on (SQL-18.9).
         let regs = self.sqcal.regs(f, slot.sq);
@@ -200,10 +219,7 @@ impl Radio {
         let order = radio_chip::rx_order(light, receiving, was.as_ref(), &setup, open);
         radio_chip::rx_retune(&mut self.chip(n), order, was.as_ref(), &setup, sq);
         self.rx_set[n as usize] = Some(setup);
-        if self.data_rx[n as usize] != Some(data) {
-            radio_chip::rx_data(&mut self.chip(n), data);
-            self.data_rx[n as usize] = Some(data);
-        }
+        self.rx_data_sync(n, &setup);
         // TERM-42: the bench's receive AF filter override over the FM tune's REG_2B (APRS-55's bits too: it wins).
         #[cfg(feature = "bench")]
         if let Some(bits) = self.rxaf.filter(|_| !slot.am) {
@@ -361,7 +377,7 @@ impl Radio {
             }
         };
         // TERM-43: the FSK modem test reads its FIFO every tick (8 words fill in 53 ms at 2400 baud).
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "bench-extra")]
         let xb = xb || self.fsk.is_some();
         // APRS-56.5: the APRS slot's squelch read every tick (10 ms), not every poll (50 ms): a packet's flags may last
         // only 100 ms
@@ -370,6 +386,11 @@ impl Radio {
 
     /// A slot's setting from the UI; the chip it is on retunes on the next tick.
     pub(super) fn param(&mut self, slot: u8, param: Param, value: i32) {
+        // SCAN-28: during a channel scan a mode, bandwidth or tone change is the slot's own, kept for the scan's end;
+        // the stop goes on receiving as its channel does
+        if (slot as usize) < SLOTS && self.scan_own.param(slot as usize, param, value) {
+            return self.scan_look(slot as usize);
+        }
         let Some(s) = self.slots.get_mut(slot as usize) else { return };
         match param {
             // NFM and NAM narrow, AM and NAM AM (VFO-4.2: NAM is AM through the narrow filter)
@@ -454,7 +475,7 @@ impl Radio {
     pub(super) fn scan(&mut self, slot: u8, on: bool) {
         let i = slot as usize % SLOTS;
         let sl = &mut self.live.slots[i];
-        sl.scanning = on;
+        (sl.scanning, sl.held) = (on, false);
         if on {
             (sl.hits, sl.skips) = (0, 0);
             // SCAN-27: a range preset set for this scan, or the band it's in (a band scan drops a preset's skips)
@@ -482,20 +503,28 @@ impl Radio {
     /// again keeps the first).
     pub(super) fn chans_start(&mut self, i: usize) {
         let s = &self.slots[i];
-        self.scan_own[i] = self.scan_own[i].or(Some((s.narrow, s.am, s.rx_tone)));
+        self.scan_own.start(i, (s.narrow, s.am, s.rx_tone));
     }
 
-    /// SCAN-28: the stop slot `i`'s channel scan just tuned receives as its channel does.
+    /// SCAN-28: the stop slot `i`'s channel scan just tuned receives as its channel does (the slot's own when its
+    /// channel's look didn't come).
     pub(super) fn scan_look(&mut self, i: usize) {
-        if let Some(l) = self.chans.look(i, &self.scans[i]) {
-            self.slot_rx(i, (l.narrow, l.am(), l.rx_tone));
+        if let Some(rx) = self.scan_own.at_stop(i, self.chans.look(i, &self.scans[i])) {
+            self.slot_rx(i, rx);
         }
     }
 
     /// Slot `i`'s channel scan ends: the slot's own mode, bandwidth and receive tone back (SCAN-28).
     pub(super) fn chans_off(&mut self, i: usize) {
+        self.chans_end(i, false);
+    }
+
+    /// Slot `i`'s channel scan ends, `on_hit` stopped on a hit (Resume "Stop"): the receiver stays there with that
+    /// channel's settings, and the UI moves the slot onto it ([`ferrite_core::msg::SlotLive::held`]);
+    /// otherwise the slot's own come back (SCAN-28).
+    pub(super) fn chans_end(&mut self, i: usize, on_hit: bool) {
         self.chans.off(i);
-        if let Some(own) = self.scan_own[i].take() {
+        if let Some(own) = self.scan_own.end(i, on_hit) {
             self.slot_rx(i, own);
         }
     }
@@ -518,7 +547,7 @@ impl Radio {
         }
         sl.skips = self.scans[i].skips.max(sl.skips);
         if o.ended {
-            sl.scanning = false;
+            (sl.scanning, sl.held) = (false, false);
             self.chans_off(i);
         } else if o.tune.is_some() {
             self.scan_look(i);

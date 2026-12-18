@@ -43,18 +43,6 @@ fn on_calling(t: &mut T) -> Channel {
     c
 }
 
-/// CHAN-18, TERM-14: a channel given another number: the record moves, a slot on it and the home channel follow.
-#[test]
-fn renumber_moves_slots_and_home() {
-    let mut t = T::new();
-    let c = on_calling(&mut t);
-    t.app.set.home_ch = Some(c.num);
-    t.app.renumber_channel(c, 500);
-    assert_eq!(t.app.slot(0).ch.unwrap().num, 500);
-    assert_eq!(t.app.set.home_ch, Some(500));
-    assert!(matches!(t.app.pop_write(), Some(ChanWrite::Put { ch, from: Some(0) }) if ch.num == 500));
-}
-
 /// CHAN-13, CHAN-18: a deleted channel: the slot on it goes to VFO, and it stops being the home channel.
 #[test]
 fn delete_clears_slot_and_home() {

@@ -6,6 +6,7 @@ use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
 use super::table::{self, Act, Ctx, Go, Table, Val};
+use crate::hints;
 use crate::keys::KeyEvent;
 use crate::slot::{band_name, Item};
 use crate::{App, Screen, MENU_TIMEOUT_MS};
@@ -133,7 +134,7 @@ const ROWS: [(&str, Val<()>); 20] = [
     }),
     ("GPS", |c, b| {
         // GPS-26: the module asleep between fixes, and when it wakes (the row is short: "Fix · sleep 42 s").
-        match (c.dev.gps, c.dev.gps_phase) {
+        match (c.app.gps_shown(c.dev), c.dev.gps_phase) {
             (GpsState::Off, _) => b.set(b"Off"),
             (GpsState::Fix, GpsPhase::Standby(s)) => {
                 let _ = uwrite!(b, "Fix \u{b7} sleep {} s", s);
@@ -282,7 +283,7 @@ impl View for Status {
     }
 
     fn hints(self, _: &App) -> Hints {
-        Hints::new(&[(ARROWS_UD, "Move"), ("OK", "Open"), ("BACK", "Back")])
+        hints!(UD "Move", "OK" "Open", "BACK" "Back")
     }
 }
 

@@ -103,13 +103,13 @@ def option_bytes_and_boot_flash_unchanged(t):
 def installed_image_matches_its_btf(t):
     """The installed image is the .BTF's, unpacked (first 1 KB plain, the rest decrypted with the zero key, the last
     block plain: UPD-3): its first, a middle and its last 1 KB read back from 0x08003000 the same, it is at most
-    1,012 KB and ends within the chip's 1024 KB, at 0x08100000 at most (UPD-1, decision 338). Skipped when target/
+    948 KB and ends below stock's marker sector at 0x080F0000 (UPD-1, INST-3, ferrite#523). Skipped when target/
     has no .BTF of the commit the radio runs (About's version)."""
     t.bench()
     img = installed_image(t)
     t.need(img is not None, f"no .BTF of the commit About names in {TARGET}")
-    t.check(len(img) <= 1012 * 1024, "the image is at most 1,012 KB", len(img))
-    t.check(0x08003000 + len(img) <= 0x08100000, "it ends within MCU flash", hex(0x08003000 + len(img)))
+    t.check(len(img) <= 948 * 1024, "the image is at most 948 KB", len(img))
+    t.check(0x08003000 + len(img) <= 0x080F0000, "it ends below the marker sector", hex(0x08003000 + len(img)))
     last = (len(img) - 1) // 1024 * 1024
     for off, what in ((0, "the first 1 KB (plain in the .BTF)"), (last // 2 // 1024 * 1024, "a middle 1 KB"),
                       (last, "the last 1 KB")):
@@ -121,14 +121,15 @@ def installed_image_matches_its_btf(t):
 
 BUILT = {fl.HELLO, fl.INFO, fl.AUTH, fl.READ, fl.WRITE, fl.DELETE, fl.BEGIN, fl.END, fl.SLOT, fl.BAUD, fl.REBOOT,
          fl.KEY, fl.CMD, fl.MORE, fl.UI, fl.USED, fl.READ_MANY, fl.WRITE_MANY, fl.LOG_READ,
-         fl.SUBSCRIBE, fl.HEARD, fl.MSGS, fl.MSG_SEND, fl.MSG_STOP, fl.MSG_DELETE, fl.AUDIO, fl.STREAM, fl.Z,
-         0x60, fl.DATA_READ, fl.DATA_WRITE, fl.CLOCK, fl.STATE, fl.TUNE, fl.BEACON, fl.PHONE_POS, fl.SSB_WRITE}
+         fl.SUBSCRIBE, fl.HEARD, fl.MSGS, fl.MSG_SEND, fl.MSG_STOP, fl.MSG_DELETE, fl.MSG_READ, fl.AUDIO, fl.STREAM, fl.Z,
+         0x60, fl.DATA_READ, fl.DATA_WRITE, fl.CLOCK, fl.STATE, fl.TUNE, fl.BEACON, fl.PHONE_POS, fl.FIXED_POS, fl.SSB_WRITE, fl.ACARS}
 # EVENT (0x51): radio to PC only. 0x60 STOCK_RESTORE (decision 261): calibration and the update area are refused by
 # ferrite_core::restore::allowed (host-tested), and it is cable only (refused here). DATA_READ and DATA_WRITE (LINK-59,
 # LINK-60, decision 333): calibration and the update area refused by ferrite_core::link::data::allowed, checked below.
 # STATE and TUNE (LINK-67, LINK-68): a read, and the keypad's own paths (no flash beyond what the keys write).
 # BEACON (LINK-69): the APRS task's beacon now, as the radio's own; it writes nothing.
 # PHONE_POS (LINK-72): the phone's position, kept in RAM for GPS-3.1; it writes nothing.
+# FIXED_POS (LINK-76): the fixed position (0 6 9), a settings write as the menu's editor makes; nothing else.
 # CLOCK (LINK-65, decision 340): the clock only, never a store write.
 # SSB_WRITE (LINK-73, decision 457): the SI4732's SSB patch into its own region (HF-18) only, and only the known stock
 # patch's hash; never calibration or the update area.

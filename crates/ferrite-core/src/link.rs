@@ -170,12 +170,23 @@ pub mod msg {
     /// callsign).
     pub const BEACON: u8 = 0x36;
     /// The phone's position (LINK-72, decision 388): latitude, longitude (i32 each, 1e-7 degree), altitude (i16,
-    /// metres; 0x7FFF unknown), accuracy (u16, metres), age (u16, seconds when sent). The radio uses it while fresh
-    /// when it has no fix of its own (GPS-3.1), for Nearby, distances and the map; never on air. 14 bytes, else
-    /// `bad argument`; out of range `invalid`.
+    /// metres; 0x7FFF unknown), accuracy (u16, metres), age (u16, seconds when sent), then (LINK-72.1, decision 549)
+    /// an optional flags byte: [`phone_pos::SEND`]. The radio uses it while fresh when it has no fix of its own
+    /// (GPS-3.1), for Nearby, distances and the map; on air only with `SEND`. 14 or 15 bytes, else `bad argument`
+    /// (firmware before 0.9.12 takes 14 only); out of range `invalid`.
     pub const PHONE_POS: u8 = 0x37;
     /// Queue CW text to key on RTCW (`empty` payload aborts active CW macro).
     pub const CW_SEND: u8 = 0x38;
+    /// ACARS's messages for the phone and Console (LINK-77, decision 588; chapter 27b): empty, the [`super::acars`]
+    /// header alone (listening, the frequency, the count, the list's version); the message's index (u8, 0 the
+    /// newest) and a text offset (u16), the header, that message and its text from the offset, as much as fits.
+    /// An index past the list `not found`; an offset past its text or any other length `bad argument`.
+    pub const ACARS: u8 = 0x39;
+    /// The fixed position (LINK-76, decision 549; MENU 0 6 9, GPS-3): 0 clears it; 1, latitude, longitude (i32 each,
+    /// 1e-7 degree), altitude (i16, metres; 0x7FFF keeps the radio's) sets it, as the menu's editor does: saved with
+    /// the settings. Out of range `invalid`; any other length `bad argument`.
+    /// (Offset to 0x3A in Hiram so 0x38 remains backwards-compatible with Hiram Web Console CW_SEND.)
+    pub const FIXED_POS: u8 = 0x3A;
     /// Events this session wants pushed (LINK-46): a [`super::event`] mask (0 ends them), then optionally the UI's
     /// least gap in 100 ms units and flags ([`super::event::RENEW`]). Answer: the mask, the Live View dictionary's
     /// version, the next UI sequence number.
@@ -199,6 +210,11 @@ pub mod msg {
     /// Delete one APRS message (LINK-52, APRS-46.1): flags (1: one to us), the station (length, text: from, or
     /// to), the message (length, text); the newest that matches goes, as the radio's own Delete message.
     pub const MSG_DELETE: u8 = 0x59;
+    /// Mark APRS messages read (LINK-52.1, INBOX-7.1): the station (length, text); every unread message to us from it
+    /// (any case) is read, with its log entry, as opening it on the radio does; an empty station reads them all, as
+    /// Mark all read does (APRS-46). The answer: how many were read (u8). A `MSGS` state event follows for each one
+    /// subscribers watch (LINK-46).
+    pub const MSG_READ: u8 = 0x5A;
     /// Receive audio to the PC (LINK-13.1, LINK-13.4): the cable only; payload one byte, 1 to listen (12 kHz µ-law,
     /// decision 330), 0 to stop
     /// (2 or 3: the bench's raw stream at 12 or 16 kHz, LINK-13.9).
@@ -227,7 +243,7 @@ pub mod msg {
     /// Only from
     pub const CLOCK: u8 = 0x63;
     /// The SI4732's SSB patch into a radio already on Ferrite (HF-18, LINK-8, LINK-73; [`super::ssb`]): Console takes
-    /// it from the owner's stock .BTF and sends it in records; only the Storage task writes it, to its own region.
+    /// it from the owner's stock .BTF and sends it in records; only the store writer writes it, to its own region.
     pub const SSB_WRITE: u8 = 0x64;
     /// Cooperative RX result for the just-finished RAD950 slot. Empty request, versioned fixed-width response.
     /// This carries decoded frames and one failed-CRC soft candidate to a local host over cable or Bluetooth.
@@ -327,6 +343,13 @@ pub mod ssb {
 
 /// `HELLO`'s capability byte, after the build (LINK-35.2): only what differs by build or by session (decision 385;
 /// everything else in the protocol every radio has).
+/// `PHONE_POS`'s flags byte (LINK-72.1).
+pub mod phone_pos {
+    /// The phone's position may go out in APRS beacons (Ferrite Pocket's Follow the phone): while fresh it stands in
+    /// for a fix there too, ahead of the fixed position, and GPS on Auto doesn't wake for beacons (GPS-1.5).
+    pub const SEND: u8 = 1;
+}
+
 pub mod caps {
     /// This session's frames are compressed from the `HELLO` answer on (LINK-51): set only when the `HELLO` asked
     /// (bit 0 of its first reserved byte) and the radio's one compression block was free.
@@ -350,11 +373,15 @@ pub mod event {
     pub const SUB_STATE: u8 = 16;
     /// The channels, zones or range presets changed (LINK-71): [`LISTS`] events.
     pub const SUB_LISTS: u8 = 32;
+    /// ACARS (LINK-77): [`ACARS`] events.
+    pub const SUB_ACARS: u8 = 64;
     /// `SUBSCRIBE`'s flags bit: keep the Live View stream as it is (a keepalive); without it a UI subscription starts
     /// over with the whole state.
     pub const RENEW: u8 = 1;
     /// `SUBSCRIBE`'s flags bit: the Live View carries the screen as drawn, its `t` lines (LINK-19.5).
     pub const TEXTS: u8 = 2;
+    /// `SUBSCRIBE`'s flags bit (LINK-44.1, 0.9.15): heard events carry each station's APRS symbol ([`HEARD_SYMBOL`]).
+    pub const SYMBOLS: u8 = 4;
     /// Kinds: a station heard (the count, then the station as `HEARD` gives it).
     pub const HEARD: u8 = 1;
     /// A new message, in or out (the count, then the message as `MSGS` gives it).
@@ -374,6 +401,9 @@ pub mod event {
     /// `WRITE_MANY` of many records.
     pub const LISTS: u8 = 7;
     pub const LISTS_QUIET_MS: u32 = 500;
+    /// LINK-77: ACARS's header changed (a message heard or repeated, the list cleared, listening started or ended,
+    /// the frequency moved): the header as `ACARS` answers it ([`super::acars::HEAD`] bytes).
+    pub const ACARS: u8 = 8;
     /// The UI's least gap by default: Bluetooth 500 ms, the cable 200 ms; at least 100 ms.
     pub const UI_GAP_BT_MS: u32 = 500;
     pub const UI_GAP_CABLE_MS: u32 = 200;
@@ -405,12 +435,79 @@ pub mod event {
 }
 
 /// A `LOG_READ` record's fixed part (LINK-42): sequence number (u32), seconds ago (u32), source (u8), slot (u8),
-/// flags (u8: [`LOG_UNREAD`], [`LOG_POS`]), frequency (u32, 10 Hz), id (u32), x (u16), y (u16).
+/// flags (u8: [`LOG_UNREAD`], [`LOG_POS`], [`LOG_LONG`], [`LOG_PART`]), frequency (u32, 10 Hz), id (u32), x (u16),
+/// y (u16).
 pub const LOG_FIXED: usize = 23;
 /// A `LOG_READ` record's flags: not yet read on the radio.
 pub const LOG_UNREAD: u8 = 1;
 /// The record has a position: latitude and longitude (i32 each, degrees x 1e7) follow the fixed part.
 pub const LOG_POS: u8 = 2;
+/// DEC-4.5: a long page's first record: its text goes on in later records (newer sequence numbers, the same
+/// source and id, [`LOG_PART`]).
+pub const LOG_LONG: u8 = 4;
+/// DEC-4.5: a long page's later part, never a page of its own: its text follows the earlier parts'. Its number,
+/// 1 to 3, is in bits 4-5 ([`LOG_PART_SHIFT`]).
+pub const LOG_PART: u8 = 8;
+/// Where a [`LOG_PART`] record's part number sits in the flags.
+pub const LOG_PART_SHIFT: u8 = 4;
+
+/// `ACARS`'s answer and event (LINK-77, decision 588), all little-endian.
+///
+/// The header ([`HEAD`] bytes): flags (u8: [`LISTENING`]), the frequency (u32, 10 Hz: the one ACARS listens on, else
+/// the one picked; 0 none yet), messages held (u8), the list's version (u32: changes with every message heard or
+/// repeated and when it's cleared).
+///
+/// A message ([`FIXED`] bytes, then text): seconds ago (u32), flags (u8, [`crate::acars::Msg`]'s: 1 CRC bad, 2 from
+/// a ground station, 4 text cut, 8 blocks missing, 16 data), label (2), mode (u8), acknowledgement (u8), the first
+/// block's ID (u8), blocks joined (u8), repeats (u8), characters with bad parity (u8), the frequency it came on (u32,
+/// 10 Hz), registration (7 bytes as sent), flight (6), message number (4), the text's whole length (u16), then the
+/// text from the asked offset, as much as the frame holds.
+pub mod acars {
+    use super::MAX_PAYLOAD;
+    use crate::acars::Msg;
+
+    pub const HEAD: usize = 10;
+    pub const FIXED: usize = 36;
+    /// The header's flags: the radio is listening for ACARS now (ACARS-11: its screen open and the receiver on the
+    /// frequency).
+    pub const LISTENING: u8 = 1;
+    /// Text a message answer carries at most.
+    pub const TEXT: usize = MAX_PAYLOAD - HEAD - FIXED;
+
+    /// The header into `out`; its length.
+    pub fn head(listening: bool, freq: u32, count: u8, version: u32, out: &mut [u8]) -> usize {
+        out[0] = if listening { LISTENING } else { 0 };
+        out[1..5].copy_from_slice(&freq.to_le_bytes());
+        out[5] = count;
+        out[6..10].copy_from_slice(&version.to_le_bytes());
+        HEAD
+    }
+
+    /// A message heard `ago_s` seconds ago and its text from `offset` (at most [`TEXT`] bytes, and what `out`
+    /// holds) into `out`; its length. `offset` must not be past the text.
+    pub fn msg(m: &Msg, ago_s: u32, text: &[u8], offset: usize, out: &mut [u8]) -> usize {
+        out[0..4].copy_from_slice(&ago_s.to_le_bytes());
+        out[4] = m.flags;
+        out[5..7].copy_from_slice(&m.label);
+        out[7..13].copy_from_slice(&[m.mode, m.ack, m.block, m.blocks, m.repeats, m.parity]);
+        out[13..17].copy_from_slice(&m.freq.to_le_bytes());
+        out[17..24].copy_from_slice(&m.reg);
+        out[24..30].copy_from_slice(&m.flight);
+        out[30..34].copy_from_slice(&m.msgno);
+        out[34..36].copy_from_slice(&(text.len() as u16).to_le_bytes());
+        let k = (text.len() - offset).min(TEXT).min(out.len() - FIXED);
+        out[FIXED..FIXED + k].copy_from_slice(&text[offset..offset + k]);
+        FIXED + k
+    }
+}
+
+/// LINK-44.1 (decision 589, 0.9.15): `HEARD`'s optional fourth byte, after the age: [`HEARD_SYMBOLS`] asks for each
+/// station's APRS symbol. A station record that carries it sets [`HEARD_SYMBOL`] in its flags, and the symbol's table
+/// (`/`, `\` or an overlay character) and code follow the kind byte. Firmware before it ignores the byte and never
+/// sets the flag, and a client that doesn't ask never sees it, so neither misreads a record.
+pub const HEARD_SYMBOLS: u8 = 1;
+/// A station record's flag (LINK-44.1): the symbol's table and code follow the kind byte.
+pub const HEARD_SYMBOL: u8 = 8;
 
 /// The radio state record (LINK-67, decision 373), all little-endian: the radio's part ([`RADIO_LEN`] bytes), then
 /// one part per slot ([`SLOT_LEN`] bytes each, A to C).
@@ -433,11 +530,17 @@ pub mod state {
     pub const PART_RADIO: u8 = 1;
     pub const PART_SLOT: u8 = 2;
     pub const PART_ALL: u8 = 0x0F;
-    /// The radio's flags: transmitting, Dry TX on (MENU 0 8 8 5), the keys locked, the battery low.
+    /// The radio's flags: transmitting, Dry TX on (MENU 0 8 8 5), the keys locked, the battery low; then (LINK-67.2,
+    /// 0.9.12) what holds slot C when it isn't APRS mode or Tracker: Pager (DEC-20) or KISS (KISS-10). Slot C's
+    /// [`APRS`] flag says it is held at all.
     pub const TX: u8 = 1;
     pub const DRY: u8 = 2;
     pub const LOCKED: u8 = 4;
     pub const BATTERY_LOW: u8 = 8;
+    pub const C_PAGER: u8 = 16;
+    pub const C_KISS: u8 = 32;
+    /// LINK-77 (0.9.15): ACARS mode holds the receivers (ACARS-11): the slots aren't received while it's on.
+    pub const ACARS: u8 = 64;
     /// A slot's flags.
     pub const ON_CHANNEL: u8 = 1;
     pub const SCANNING: u8 = 2;
@@ -618,7 +721,8 @@ pub mod what {
     /// held; a `WRITE_MANY` record replaces the satellite at its index (the per-satellite choices stay with its
     /// catalogue number), length 0 deletes it, and length 0 at [`super::ADD`] deletes them all (one rewrite of the
     /// region, so the whole list's writes after it only program erased bytes). A transponder outside 144-148 or
-    /// 430-440 MHz is refused (`invalid`, SAT-13).
+    /// 430-440 MHz is refused (`invalid`, SAT-13), but a receive-only one's downlink may be 64-630 or 756-1300 MHz
+    /// (SAT-28).
     pub const SAT: u8 = 12;
     /// The satellites' info, index 0 (LINK-64, SAT-18, SAT-21): declination (i16, 0.1 degree, east positive, 0x7FFF
     /// none), 2 bytes 0, the satellite data's build time (u32, UTC seconds), when Console wrote it (u32), 4 bytes
@@ -641,6 +745,10 @@ pub mod what {
     /// units, little-endian, 0 for none), [`super::ACARS_OWN_LEN`] bytes. A write takes each in the airband
     /// (118.000-137.000 MHz) or 0, and refuses the record (`invalid`, with the reason) otherwise.
     pub const ACARS_OWN: u8 = 16;
+    /// A pager name (DEC-24, LINK-75, decision 514), index 0-15, by `READ_MANY` and `WRITE_MANY` as the DTMF memories
+    /// go: the capcode (u32, 1 to 2,097,151), then the name (12 bytes, 0-padded, 1-12 printable ASCII),
+    /// [`super::PAGER_NAME_LEN`] bytes; a record of length 0 clears it.
+    pub const PAGER_NAME: u8 = 17;
 }
 
 /// A satellite record's length (LINK-63).
@@ -651,6 +759,8 @@ pub const SAT_INFO_LEN: usize = crate::sat::wire::INFO_LEN;
 pub const RADIO_LEN: usize = 14;
 /// [`what::ACARS_OWN`]'s length.
 pub const ACARS_OWN_LEN: usize = 32;
+/// [`what::PAGER_NAME`]'s length.
+pub const PAGER_NAME_LEN: usize = 16;
 /// The most satellites (SAT-2).
 pub const SATS_MAX: u16 = 32;
 
@@ -917,6 +1027,31 @@ pub const RATES: [u32; 4] = [115_200, 230_400, 460_800, 921_600];
 
 #[cfg(test)]
 mod tests {
+    /// LINK-77: `ACARS`'s header and a message as Pocket and Console read them (the iOS app's fixtures follow these
+    /// bytes).
+    #[test]
+    fn acars_answer_bytes() {
+        let mut b = [0u8; MAX_PAYLOAD];
+        assert_eq!(acars::head(true, 13_155_000, 3, 0x0102_0304, &mut b), acars::HEAD);
+        assert_eq!(b[..acars::HEAD], [1, 0xB8, 0xBA, 0xC8, 0x00, 3, 4, 3, 2, 1]);
+        let mut m = crate::acars::Msg::default();
+        (m.reg, m.flight, m.msgno, m.label) = (*b".C-FIUA", *b"AC0115", *b"M01A", *b"H1");
+        (m.mode, m.ack, m.block, m.flags, m.blocks, m.parity, m.repeats) = (b'2', 0x15, b'3', crate::acars::UP, 2, 0, 1);
+        m.freq = 13_155_000;
+        let text = [b'x'; 300];
+        let n = acars::msg(&m, 75, &text, 0, &mut b);
+        assert_eq!(n, acars::FIXED + acars::TEXT, "cut to what a frame holds");
+        assert_eq!(b[..4], 75u32.to_le_bytes());
+        assert_eq!((b[4], &b[5..7], &b[7..13]), (crate::acars::UP, &b"H1"[..], &[b'2', 0x15, b'3', 2, 1, 0][..]));
+        assert_eq!(b[13..17], 13_155_000u32.to_le_bytes());
+        assert_eq!((&b[17..24], &b[24..30], &b[30..34]), (&b".C-FIUA"[..], &b"AC0115"[..], &b"M01A"[..]));
+        assert_eq!(b[34..36], 300u16.to_le_bytes(), "the whole text's length");
+        // the rest from an offset: what's left
+        let n = acars::msg(&m, 75, &text, 250, &mut b);
+        assert_eq!(n, acars::FIXED + 50);
+        assert_eq!(acars::msg(&m, 75, &text, 300, &mut b), acars::FIXED, "at the end: no text, still the message");
+    }
+
     use super::*;
 
     /// LINK-59, LINK-60 (decision 333): raw data reads and writes reach the whole data range but calibration, and

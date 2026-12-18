@@ -117,30 +117,39 @@ fn add_bytes(n: u32) {
     LCD_BYTES.store(LCD_BYTES.load(Relaxed).wrapping_add(n), Relaxed);
 }
 
-/// LCD_WR is PD0, on the data lines' port: one write to GPIOD's set/clear register puts the byte on PD8-PD15 and
-/// pulls WR low together (PD1-PD7 untouched: PD4-PD7 are the keypad sense pull-ups).
-const WR_LOW: u8 = 1 << 0;
 
 #[inline(always)]
 fn byte(b: u8, reps: u32) {
-    // The ST7789 latches on WR rising, so the data may change as WR falls: one write sets both. Then WR stays low
-    // for unrolled nops and high for a few more, keeping the 8080 write cycle (66 ns), WR low/high (15 ns) and data
-    // setup/hold (10 ns) at 120 MHz. Oct 12, 2026: separate writes and looped nops cost about 1 us a byte (120
-    // cycles); at 120 MHz with no padding one-colour fills were lost.
-    // Each write is read back before the wait, so the strobe's low and high times have a floor whatever the
-    // write buffer does (unrolled nops alone left the screen blank on the radio, Oct 12, 2026; 6 low / 4 high left grey specks
-    // around redrawn boxes, so 10 / 8).
-    // Above 120 MHz (a `clock-*` bench build) the nops repeat, so the strobe never gets shorter than at 120.
-    gpio::write_high_byte_clear(LCD_DATA_PORT, b, WR_LOW);
+    // DISP-32.3 (Dec 2, 2026): stock's order. WR goes low first; the byte goes on PD8-PD15 while WR is held low;
+    // then WR rises (the ST7789 latches on the rising edge). Until 0.9.10 one write set the byte and pulled WR low
+    // together, so eight data lines switched on the strobe's own edge: on some radios' panels (a newer batch) that
+    // looks like a stray extra strobe, a byte written twice and everything after it shifted (noise in redrawn
+    // areas, fills in the wrong place). Stock's timing (analysis/lcd_stock.md): data about 150 ns after WR falls,
+    // WR low about 275 ns, high about 185 ns. Here: data 5 nops after WR falls, WR low 14 nops in all, high 24, each
+    // write read back so the write buffer can't merge them (Oct 12, 2026: unrolled nops alone left the screen
+    // blank). The cycle stays well inside the 8080 limits (66 ns, 15 ns low and high, 10 ns data setup and hold).
+    // Above 120 MHz (a `clock-*` bench build, satellite prediction's 240) the nops repeat, so it never gets shorter.
+    // DISP-32.2 (decision 548, Dec 6, 2026): WR high 24 nops, was 12. A user's radio with its display flex extended
+    // by about 20 cm was unusable at 12; lengthening each part of the cycle alone, only WR high mattered: about 15
+    // nops was the least that looked clean, and stock's 185 ns still showed the odd artefact, so 24 for margin
+    // (about 0.44 us a byte against 0.34, by cycle count).
+    LCD_WR.clr();
     gpio::sync(LCD_DATA_PORT);
     for _ in 0..reps {
         // SAFETY: nops only.
-        unsafe { core::arch::asm!("nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", options(nomem, nostack, preserves_flags)) };
+        unsafe { core::arch::asm!("nop", "nop", "nop", "nop", "nop", options(nomem, nostack, preserves_flags)) };
+    }
+    gpio::write_high_byte_clear(LCD_DATA_PORT, b, 0);
+    gpio::sync(LCD_DATA_PORT);
+    for _ in 0..reps {
+        // SAFETY: nops only.
+        unsafe { core::arch::asm!("nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", options(nomem, nostack, preserves_flags)) };
     }
     LCD_WR.set();
     gpio::sync(LCD_DATA_PORT);
     for _ in 0..reps {
-        unsafe { core::arch::asm!("nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", options(nomem, nostack, preserves_flags)) };
+        // SAFETY: nops only.
+        unsafe { core::arch::asm!("nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", "nop", options(nomem, nostack, preserves_flags)) };
     }
 }
 

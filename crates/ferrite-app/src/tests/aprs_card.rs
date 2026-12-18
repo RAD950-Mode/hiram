@@ -101,8 +101,8 @@ fn count(fb: &FrameBuffer, x: i32, y: i32, w: i32, h: i32, c: u16) -> usize {
 }
 
 /// APRS-17.1 – APRS-17.4 (decision 181): APRS mode's card: the header "APRS Mode · VHF" with the holder in C's colour, the
-/// stations heard right of the frequency, the last station at the bottom with the beacon power; OK leads to the
-/// heard list (the APRS page on its "Heard list" row: one more OK opens it). APRS-17.10: "Nothing since power-on"
+/// stations heard right of the frequency, the last station at the bottom with the beacon power; OK opens the
+/// heard list at once, hold MENU the APRS list on its Heard row (APRS-17.3.1). APRS-17.10: "Nothing since power-on"
 /// while the list holds only restored stations.
 #[test]
 fn aprs_card_mode() {
@@ -127,13 +127,14 @@ fn aprs_card_mode() {
     let (y, _) = crate::screens::home::card(APRS_SLOT, a.app.active());
     let fb = a.fb();
     assert!(count(&fb, 34, y + 5, 80, 17, VIOLET) > 20, "the holder word in C's colour");
-    // C active: OK Heard, and OK opens the APRS page on its Heard list row.
+    // C active: OK Heard, and OK opens the heard list at once (APRS-17.3.1); hold MENU the APRS list on Heard.
     a.c_active();
     assert_eq!(a.hints()[1], ("OK", "Heard"));
     a.press(Key::Menu, 100);
-    assert!(matches!(a.app.screen(), Screen::Options(o) if o.of == crate::screens::opts::Of::AprsCard && o.row == crate::screens::opts::APRS_ROW_HEARD));
-    a.press(Key::Menu, 100);
     assert!(matches!(a.app.screen(), Screen::Aprs(_)), "the heard list: {:?}", a.app.screen().name());
+    a.press(Key::Exit, 100);
+    a.press(Key::Menu, 800);
+    assert!(matches!(a.app.screen(), Screen::Options(o) if o.of == crate::screens::opts::Of::AprsCard && o.row == crate::screens::opts::APRS_ROW_HEARD));
 }
 
 /// APRS-17.1 – APRS-17.4, KISS-9 (decision 181): KISS's card: "APRS KISS", the port, the frames sent and heard.
@@ -413,12 +414,12 @@ fn one_aprs_list_from_c_and_heard() {
     a.app.set_aprs_mode(true);
     a.tick();
     a.c_active();
-    a.press(Key::Menu, 100);
+    a.press(Key::Menu, 800); // hold MENU: the APRS list (APRS-17.3.1)
     a.press(Key::Digit(1), 100);
-    assert!(matches!(a.app.screen(), Screen::Msgs(_)), "OK 1: the messages, not {}", a.app.screen().name());
+    assert!(matches!(a.app.screen(), Screen::Msgs(_)), "hold MENU, 1: the messages, not {}", a.app.screen().name());
     a.press(Key::Exit, 800);
     a.press(Key::Menu, 800);
-    assert!(matches!(a.app.screen(), Screen::Options(o) if o.of == Of::AprsCard && o.row == crate::screens::opts::APRS_ROW_HEARD), "hold MENU: as OK");
+    assert!(matches!(a.app.screen(), Screen::Options(o) if o.of == Of::AprsCard && o.row == crate::screens::opts::APRS_ROW_HEARD), "hold MENU: the APRS list on Heard");
     a.press(Key::Digit(4), 100);
     assert!(matches!(a.app.screen(), Screen::Options(o) if o.row == 3), "4: on Beacon now, nothing sent");
     // From the heard list: the same list; its Heard row returns to it.
@@ -523,7 +524,7 @@ fn sent_page_lists_our_beacons() {
     a.app.set_aprs_mode(true);
     a.tick();
     a.c_active();
-    a.press(Key::Menu, 100);
+    a.press(Key::Menu, 800); // hold MENU: the APRS list (APRS-17.3.1)
     a.press(Key::Digit(3), 100);
     assert!(matches!(a.app.screen(), Screen::AprsSent(_)), "3: the Sent page, not {}", a.app.screen().name());
     let rows = |a: &A| {
@@ -562,7 +563,7 @@ fn traffic_page_lists_every_packet() {
     a.app.set_aprs_mode(true);
     a.tick();
     a.c_active();
-    a.press(Key::Menu, 100);
+    a.press(Key::Menu, 800); // hold MENU: the APRS list (APRS-17.3.1)
     a.press(Key::Digit(8), 100);
     assert!(matches!(a.app.screen(), Screen::AprsTraffic(_)), "8: Traffic, not {}", a.app.screen().name());
     let rows = |a: &A| {
@@ -608,7 +609,7 @@ fn traffic_and_heard_follow_the_packet_picked() {
     a.app.set_aprs_mode(true);
     a.tick();
     a.c_active();
-    a.press(Key::Menu, 100);
+    a.press(Key::Menu, 800); // hold MENU: the APRS list (APRS-17.3.1)
     a.press(Key::Digit(8), 100);
     a.press(Key::Down, 100);
     a.press(Key::Down, 100);
@@ -677,7 +678,7 @@ fn mic_e_status_in_traffic_and_on_the_station() {
         assert!(now < 1000);
     }
     let call = a.s.station(0).unwrap().call;
-    a.press(Key::Menu, 100);
+    a.press(Key::Menu, 800); // hold MENU: the APRS list (APRS-17.3.1)
     a.press(Key::Digit(8), 100);
     let lines = |a: &A| {
         let dev = Device::default();
@@ -709,7 +710,7 @@ fn aprs_59_10_malformed_on_the_aprs_list() {
     a.app.set_aprs_mode(true);
     a.tick();
     a.c_active();
-    a.press(Key::Menu, 100);
+    a.press(Key::Menu, 800); // hold MENU: the APRS list (APRS-17.3.1)
     let lines = |a: &A| {
         let dev = Device::default();
         let mut l = crate::term::cmd::Line::new();
@@ -782,13 +783,40 @@ fn aprs_card_pager() {
     assert_eq!((k.holder, k.right.as_bytes(), k.line.as_bytes()), (Holder::Pager, &b"No pages yet"[..], &b"Listening for pages"[..]));
     let mut p = ferrite_core::decoders::Page { capcode: 1_234_570, baud: 512, function: 0, numeric: true, len: 7, text: [0; ferrite_core::decoders::PAGE_TEXT] };
     p.text[..7].copy_from_slice(b"5551234");
-    a.app.pager_hit(&p, &ferrite_core::msg::LiveAll::default());
+    a.app.pager_hit(&p, &ferrite_core::msg::LiveAll::default(), &crate::sample::Sample::new());
     let k = a.app.aprs_card_as(&a.s, false).unwrap();
     assert_eq!(k.right.as_bytes(), b"1 page");
     assert!(k.line.as_bytes().starts_with(b"1234570 \xc2\xb7 "), "{:?}", core::str::from_utf8(k.line.as_bytes()));
     assert_eq!((k.bottom.as_bytes(), k.power), (&b"Every capcode"[..], ""));
     let l = a.card_line();
     assert!(l.contains("holder=pager") && l.contains("pages=1"), "{l}");
+}
+
+/// DEC-24.1, DEC-24.2 (decision 514): a named capcode's page shows its name on the card's line in the capcode's
+/// place (the longest name and age fit); with Named only on, the bottom line says "Named capcodes".
+#[test]
+fn dec_24_pager_card_names() {
+    use crate::data::Op;
+    use crate::pager::PagerName;
+    use ferrite_ui::assets::UI_12;
+    use ferrite_ui::gfx::text4_width;
+    let mut a = A::new();
+    a.app.set_pager(true);
+    a.tick();
+    assert!(a.s.data().request(Op::PagerName(0, PagerName::check(1_234_570, b"WWWWWWWWWWWW").ok())));
+    let mut p = ferrite_core::decoders::Page { capcode: 1_234_570, baud: 1200, function: 3, numeric: false, len: 5, text: [0; ferrite_core::decoders::PAGE_TEXT] };
+    p.text[..5].copy_from_slice(b"STN 4");
+    assert!(a.app.pager_hit(&p, &ferrite_core::msg::LiveAll::default(), a.s.data()).is_some());
+    a.app.pages_hidden = 12;
+    a.app.now = 3_599_000;
+    let k = a.app.aprs_card_as(&a.s, false).unwrap();
+    assert!(k.line.as_bytes().starts_with("WWWWWWWWWWWW \u{b7} ".as_bytes()), "{:?}", core::str::from_utf8(k.line.as_bytes()));
+    assert!(text4_width(k.line.as_bytes(), &UI_12) <= crate::aprs_card::PAGER_LINE_W, "{:?}", core::str::from_utf8(k.line.as_bytes()));
+    assert_eq!(k.bottom.as_bytes(), b"Every capcode");
+    a.app.set.pocsag_named = true;
+    let k = a.app.aprs_card_as(&a.s, true).unwrap();
+    assert!(k.line.as_bytes().starts_with(b"WWWWWWWWWWWW \xc2\xb7 "), "{:?}", core::str::from_utf8(k.line.as_bytes()));
+    assert_eq!(k.bottom.as_bytes(), b"Named capcodes");
 }
 
 /// DEC-20.1: pages hidden (DEC-4.2, DEC-4.3) count on C's pager card, so a busy tone-only area doesn't look silent:
@@ -809,13 +837,13 @@ fn dec_20_1_pager_card_counts_hidden_pages() {
     };
     let k = a.app.aprs_card_as(&a.s, false).unwrap();
     assert_eq!(k.line.as_bytes(), b"Listening for pages", "nothing hidden: as before");
-    assert!(a.app.pager_hit(&page(460_292, b""), &live).is_none());
-    assert!(a.app.pager_hit(&page(460_293, b""), &live).is_none());
+    assert!(a.app.pager_hit(&page(460_292, b""), &live, &crate::sample::Sample::new()).is_none());
+    assert!(a.app.pager_hit(&page(460_293, b""), &live, &crate::sample::Sample::new()).is_none());
     let k = a.app.aprs_card_as(&a.s, false).unwrap();
     assert_eq!((k.right.as_bytes(), k.line.as_bytes()), (&b"No pages yet"[..], "Listening \u{b7} 2 hidden".as_bytes()));
     let k = a.app.aprs_card_as(&a.s, true).unwrap();
     assert_eq!((k.line.as_bytes(), k.fate.as_bytes()), (&b"Listening for pages"[..], &b"2 hidden: empty or repeats"[..]));
-    assert!(a.app.pager_hit(&page(1_234_570, b"STN 4"), &live).is_some());
+    assert!(a.app.pager_hit(&page(1_234_570, b"STN 4"), &live, &crate::sample::Sample::new()).is_some());
     let k = a.app.aprs_card_as(&a.s, false).unwrap();
     assert!(k.line.as_bytes().starts_with(b"1234570 \xc2\xb7 ") && k.line.as_bytes().ends_with(b" \xc2\xb7 2 hidden"), "{:?}", core::str::from_utf8(k.line.as_bytes()));
     // the widest: every count fits its row (UI-RULES 8), the small line dropping the count rather than clipping
@@ -830,4 +858,68 @@ fn dec_20_1_pager_card_counts_hidden_pages() {
     let k = a.app.aprs_card_as(&a.s, false).unwrap();
     assert_eq!(k.line.as_bytes(), "Listening \u{b7} 65535 hidden".as_bytes());
     assert!(text4_width(k.line.as_bytes(), &UI_12) <= crate::aprs_card::PAGER_LINE_W);
+}
+
+/// APRS-3.2, DISP-24 (Discord report, Dec 9, 2026): the heard list opened empty, stations then heard one by one.
+/// The first ones clear "No stations heard yet" (it stayed under them); at the list's top the stations heard
+/// show above the one picked (they went above a half-empty page); and what the screen shows, drawn a change at a
+/// time, is what it draws from scratch.
+#[test]
+fn heard_list_shows_stations_heard_while_open() {
+    use crate::screens::aprs::Aprs;
+    use crate::screens::lists::Cursor;
+    let mut a = A::new();
+    a.app.set_aprs_mode(true);
+    a.tick();
+    a.s.request(crate::data::Op::ClearHeard);
+    assert_eq!(a.s.stations(), 0);
+    a.app.open_screen(Screen::Aprs(Aprs { cur: Cursor::default(), station: false, call: 0 }));
+    let mut fb = FrameBuffer::new();
+    a.app.render(&mut fb, &a.live, &Device::default(), &a.s);
+    let same_as_fresh = |a: &mut A, fb: &FrameBuffer, what: &str| {
+        let mut fresh = FrameBuffer::new();
+        a.app.drawn.screen = None;
+        a.app.drawn.sbar = None;
+        a.app.render(&mut fresh, &a.live, &Device::default(), &a.s);
+        let diff = (0..fb.px.len()).filter(|&i| fb.px[i] != fresh.px[i]).count();
+        assert_eq!(diff, 0, "{what}: as drawn from scratch");
+    };
+    let mut now = 10;
+    let picked = |a: &A| match a.app.screen() {
+        Screen::Aprs(s) => (s.cur, a.s.station(s.cur.sel).map(|s| s.call)),
+        _ => panic!("{}", a.app.screen().name()),
+    };
+    let mut first = None;
+    for want in 1..=4u16 {
+        while a.s.stations() < want {
+            a.s.aprs_tick(now, true, true);
+            now += 1;
+            assert!(now < 5000);
+        }
+        a.app.render(&mut fb, &a.live, &Device::default(), &a.s);
+        let (cur, call) = picked(&a);
+        first = first.or(call);
+        assert_eq!(call, first, "{want} heard: the selection stays on the station picked");
+        assert_eq!(cur.top, 0, "{want} heard: the page stays at the top, every station on it");
+        same_as_fresh(&mut a, &fb, &format!("{want} heard"));
+        a.app.render(&mut fb, &a.live, &Device::default(), &a.s);
+    }
+    // the list empty again: the note comes back
+    a.s.request(crate::data::Op::ClearHeard);
+    a.app.render(&mut fb, &a.live, &Device::default(), &a.s);
+    same_as_fresh(&mut a, &fb, "cleared");
+}
+
+/// APRS-3.2: at the top the page stays there; scrolled down, the row picked keeps its place (APRS-3.1); the page
+/// never passes a full one.
+#[test]
+fn heard_to_keeps_the_row_below_the_top() {
+    use crate::screens::lists::Cursor;
+    // at the top: stays at the top while the station picked is on the page
+    assert_eq!(Cursor { sel: 0, top: 0 }.heard_to(1, 20, 8), Cursor { sel: 1, top: 0 });
+    assert_eq!(Cursor { sel: 7, top: 0 }.heard_to(8, 20, 8), Cursor { sel: 8, top: 1 });
+    // further down: the row kept (APRS-3.1, ferrite#316)
+    assert_eq!(Cursor { sel: 10, top: 5 }.heard_to(11, 20, 8), Cursor { sel: 11, top: 6 });
+    // never past a full page
+    assert_eq!(Cursor { sel: 3, top: 3 }.heard_to(4, 6, 8), Cursor { sel: 4, top: 0 });
 }

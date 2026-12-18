@@ -30,7 +30,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ELF = os.path.join(ROOT, "target/thumbv7em-none-eabihf/release/ferrite")
 LAYOUT = os.path.join(ROOT, "crates/ferrite-core/src/layout.rs")
 BUILDS = {"rx": ("", "ferrite"), "tx": ("tx", "ferrite-tx"), "tx-bench": ("tx-bench", "ferrite-txbench")}
-APP_BASE, APP_SIZE = 0x0800_3000, 1012 * 1024  # firmware/memory.x (decision 338)
+APP_BASE, APP_SIZE = 0x0800_3000, 948 * 1024  # firmware/memory.x (ferrite#523; the bootloader takes 1,012 KB, decision 338)
 FAST_END = 0x0804_0000  # zero-wait flash ends 256 KB into the chip (memory.x)
 RAM_BASE, RAM_SIZE = 0x2000_0000, 96 * 1024
 SPI_SIZE = 4 << 20
@@ -54,8 +54,8 @@ def build_info(build):
     commit = os.environ.get("FERRITE_COMMIT") or run("git", "rev-parse", "--short", "HEAD").stdout.strip()
     dirty = bool(run("git", "status", "--porcelain", "--", ".").stdout.strip())
     version = re.search(r'^version = "([^"]+)"', open(os.path.join(ROOT, "Cargo.toml")).read(), re.M).group(1)
-    # SELF-5.1: About's "Unofficial build" label is in the image unless the release workflow built it (FERRITE_OFFICIAL=1)
-    official = b"Unofficial build" not in img
+    # SELF-5.1: About's "Unofficial" label is in the image unless the release workflow built it (FERRITE_OFFICIAL=1)
+    official = b"Unofficial" not in img
     return dict(build=build, version=version, commit=commit, dirty=dirty, official=official,
                 date=datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
                 rustc=run("rustc", "-V").stdout.strip(), image=os.path.basename(btf),
@@ -242,6 +242,24 @@ code{font-size:13px}pre{font-size:12px;overflow-x:auto;white-space:pre}@media pr
 """
 
 
+def ffw_parts(build, regions):
+    """The SPI parts this build's update file carries (target/<image>.ffw, as mkbtf.sh packs it): each part's name,
+    address and size, and the map region it lands in with how much of it the part fills. Empty without a .ffw."""
+    import json
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import ffw
+    path = os.path.join(ROOT, "target", BUILDS[build][1] + ".ffw")
+    if not os.path.exists(path):
+        return []
+    manifest, _sig, entries = ffw.read(path)
+    out = []
+    for name, addr, b in ffw.spi_parts(json.loads(manifest), entries):
+        r = next((x for x in regions if x["start"] <= addr < x["end"]), None)
+        out.append(dict(file=name, addr=addr, size=len(b), region=r["name"] if r else "(none)",
+                        region_size=r["size"] if r else 0))
+    return out
+
+
 def bar(parts):
     return '<div class="bar">' + "".join(f'<i style="width:{100 * f:.2f}%;background:var({c})" title="{html.escape(t)}"></i>'
                                          for f, c, t in parts) + "</div>"
@@ -365,7 +383,17 @@ def page(r):
         out.append(f"<tr><td>{e(x['name'])}</td><td><code>0x{x['start']:06X}</code></td><td><code>0x{x['end']:06X}</code></td>"
                    f"<td class=n>{kb(x['size'])}</td><td>{e(x['owner'])}</td><td>{'yes' if x['writable'] else 'never'}</td>"
                    f"<td>{e(x['note'])}</td></tr>")
-    out.append("</table></div></main>")
+    out.append("</table></div>")
+    if r.get("parts"):
+        out.append("<h2>SPI parts in this build's update file</h2>")
+        out.append("<p class=sub>What the .ffw writes to the SPI flash besides the firmware, and where (UPD-21).</p>")
+        out.append("<div class=wrap><table><tr><th>Part</th><th>Start</th><th class=n>Size</th><th>Region</th><th class=n>Of the region</th></tr>")
+        for p in r["parts"]:
+            used = f"{100 * p['size'] / p['region_size']:.0f}%" if p["region_size"] else "?"
+            out.append(f"<tr><td><code>{e(p['file'])}</code></td><td><code>0x{p['addr']:06X}</code></td>"
+                       f"<td class=n>{kb(p['size'])}</td><td>{e(p['region'])}</td><td class=n>{used}</td></tr>")
+        out.append("</table></div>")
+    out.append("</main>")
     return "\n".join(out)
 
 
@@ -386,6 +414,7 @@ def main():
         run("tools/mkbtf.sh", *([BUILDS[a.build][0]] if BUILDS[a.build][0] else []))
     slow = run(sys.executable, "tools/slowcheck.py", check=False)
     r = dict(build=build_info(a.build), mcu=elf_sizes(), spi=spi_map(), tests=None)
+    r["parts"] = ffw_parts(a.build, r["spi"]["regions"])
     if a.sig:
         sig = signature(a.sig, os.path.join(ROOT, "target", BUILDS[a.build][1] + ".btf"))
         if sig:

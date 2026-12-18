@@ -1,12 +1,13 @@
-//! SSTV pictures in the SPI flash (SSTV-4, decisions 403 and 404): four slots past the bootloader's fonts, one to
-//! send (Console writes it) and three received; each a header sector, then 320 x 256 RGB565 rows. Shared by the radio, the simulator and the host
+//! SSTV pictures in the SPI flash (SSTV-4, decisions 403 and 404): four slots past the bootloader's fonts, two to
+//! send (Console writes them) and two received; each a header sector, then 320 x 256 RGB565 rows. Shared by the radio, the simulator and the host
 //! tests, as Console's reader and writer follow the same layout.
 
 use crate::layout::SSTV;
 
-/// Slots, and the first received one (decision 404: one to send, three received, past the bootloader's fonts).
+/// Slots, and the first received one (decisions 404 and 558: two to send, two received, past the
+/// bootloader's fonts).
 pub const SLOTS: u8 = 4;
-pub const FIRST_RX: u8 = 1;
+pub const FIRST_RX: u8 = 2;
 /// One slot: a header sector and 40 of pixels.
 pub const SLOT_LEN: u32 = 41 * 4096;
 pub const WIDTH: usize = 320;
@@ -91,6 +92,14 @@ impl Header {
             }
         }
         Some(Header { kind: b[5], vis: b[6], complete: b[7] & 1 == 0, lines, utc: u32_at(12), freq: u32_at(16), name, seq: u32_at(36) })
+    }
+
+    /// Slot `slot`'s header (SSTV-4.1): None unless its kind is the slot's (to send below [`FIRST_RX`], received
+    /// from there). A picture received into slot 1 before it became a send slot reads as empty: never offered
+    /// for sending, and Console writes over it.
+    pub fn decode_slot(slot: u8, b: &[u8; HEADER_LEN]) -> Option<Header> {
+        let kind = if slot < FIRST_RX { KIND_SEND } else { KIND_RX };
+        Header::decode(b).filter(|h| h.kind == kind)
     }
 
     /// The bytes programmed into the header when the picture ends (SSTV-4.4): its lines (offset 10) and, if it
@@ -266,17 +275,36 @@ mod tests {
         assert_eq!(Header::decode(&[0xFF; HEADER_LEN]), None, "an erased slot is empty");
     }
 
+    /// SSTV-4.1: received pictures go into slots 2 and 3 in turn, an empty one first, else the oldest (so with one
+    /// kept and the other erased ahead, the newest alone stays).
     #[test]
     fn sstv_4_1_next_slot() {
         let mut hs = [None; SLOTS as usize];
         hs[0] = Some(Header { kind: KIND_SEND, ..Header::receiving(0, 0, 0, 0) });
-        assert_eq!(next_rx(&hs), (1, 1));
-        for (s, q) in [(1, 5), (2, 9), (3, 3)] {
-            hs[s] = Some(Header::receiving(8, 0, 0, q));
-        }
-        assert_eq!(next_rx(&hs), (3, 10), "the oldest, the next number");
+        hs[1] = Some(Header { kind: KIND_SEND, ..Header::receiving(0, 0, 0, 0) });
+        assert_eq!(next_rx(&hs), (2, 1), "never a send slot");
+        hs[2] = Some(Header::receiving(8, 0, 0, 5));
+        assert_eq!(next_rx(&hs), (3, 6), "the empty one, the next number");
+        hs[3] = Some(Header::receiving(8, 0, 0, 6));
+        assert_eq!(next_rx(&hs), (2, 7), "the oldest");
         hs[2] = None;
-        assert_eq!(next_rx(&hs).0, 2, "an empty one first");
+        assert_eq!(next_rx(&hs), (2, 7), "an empty one first");
+        hs[3] = None;
+        assert_eq!(next_rx(&hs).0, 2);
+    }
+
+    /// SSTV-4.1 (decision 558): a slot's picture counts only with the slot's kind: a picture received into slot 1
+    /// before it became a send slot reads as empty there, so it's never offered for sending.
+    #[test]
+    fn sstv_4_1_slot_kind() {
+        let rx = Header::receiving(8, 0, 0, 3).encode();
+        let send = Header { kind: KIND_SEND, ..Header::receiving(0, 0, 0, 0) }.encode();
+        assert_eq!(Header::decode_slot(1, &rx), None, "an old received picture in slot 1");
+        assert_eq!(Header::decode_slot(0, &rx), None);
+        assert_eq!(Header::decode_slot(1, &send).map(|h| h.kind), Some(KIND_SEND));
+        assert_eq!(Header::decode_slot(0, &send).map(|h| h.kind), Some(KIND_SEND));
+        assert_eq!(Header::decode_slot(2, &rx).map(|h| h.seq), Some(3));
+        assert_eq!(Header::decode_slot(3, &send), None);
     }
 
     #[test]

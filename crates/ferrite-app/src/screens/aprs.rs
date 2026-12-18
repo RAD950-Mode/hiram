@@ -17,6 +17,7 @@ use super::table::{Table, Val};
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
 use crate::data::{Data, Draft, Op, SentBeacon, Station};
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
 use ferrite_core::keys::Key;
@@ -47,6 +48,8 @@ pub struct Aprs {
     pub call: u16,
 }
 
+crate::screens::shared::mix_fields!(Aprs { cur, station, call });
+
 /// APRS-3.1, APRS-59.9: a callsign as 16 bits for a screen to know its station by (never 0).
 pub(crate) fn call_key(c: &[u8]) -> u16 {
     let h = c.iter().fold(0x811C_9DC5u32, |h, &x| (h ^ x as u32).wrapping_mul(0x0100_0193));
@@ -59,12 +62,31 @@ impl Cursor {
     pub(crate) fn follow_to(self, sel: u16) -> Cursor {
         Cursor { sel, top: sel.saturating_sub(self.sel.saturating_sub(self.top)) }
     }
+
+    /// APRS-3.2: the heard list's selection moved to `sel` by stations heard (`n` now, `vis` a page). A page at the
+    /// list's top stays there while the station picked is still on it, so the stations heard show above it (the
+    /// row picked moves down); further down the row is kept where it was ([`Cursor::follow_to`]). Either way the
+    /// page never scrolls past a full one (Discord report, Dec 9, 2026: new stations went above a half-empty page).
+    pub(crate) fn heard_to(self, sel: u16, n: u16, vis: u16) -> Cursor {
+        let top = if self.top == 0 && sel < vis { 0 } else { self.follow_to(sel).top };
+        Cursor { sel, top: top.min(n.saturating_sub(vis)) }
+    }
 }
 
 impl Aprs {
     /// Station `i` of the heard list, `call`, on its page (C4).
     pub fn station_at(i: u16, call: &[u8]) -> Aprs {
         Aprs { cur: Cursor { sel: i, top: i }, station: true, call: call_key(call) }
+    }
+
+    /// [`Self::follow`], kept on screen too while this is the screen up. Out of line: one copy (ferrite#470).
+    #[inline(never)]
+    fn followed(self, app: &mut App, d: &dyn Data) -> Aprs {
+        let me = self.follow(d);
+        if me != self && matches!(&app.screen, Screen::Aprs(s) if *s == self) {
+            app.screen = Screen::Aprs(me);
+        }
+        me
     }
 
     /// APRS-3.1: the selection follows its station when a station heard moves to the top of the list: the
@@ -79,8 +101,9 @@ impl Aprs {
         if key(self.cur.sel) == Some(self.call) {
             return self;
         }
-        match (0..d.stations()).find(|&i| key(i) == Some(self.call)) {
-            Some(i) => Aprs { cur: self.cur.follow_to(i), ..self },
+        let n = d.stations();
+        match (0..n).find(|&i| key(i) == Some(self.call)) {
+            Some(i) => Aprs { cur: self.cur.heard_to(i, n, ROWS2), ..self },
             None => self,
         }
     }
@@ -143,18 +166,15 @@ impl View for Aprs {
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let data = cx.store.data();
         // APRS-3.1: the station picked stays picked when the list reorders under it
-        let me = self.follow(data);
-        if me != self && app.screen == Screen::Aprs(self) {
-            app.screen = Screen::Aprs(me);
-        }
+        let me = self.followed(app, data);
         me.draw(app, lcd, cx);
     }
 
     fn hints(self, _: &App) -> Hints {
         if self.station {
-            Hints::new(&[("OK", "Msg"), ("#", "Wpt"), ("Hold MENU", "Contact")]) // APRS-41: hold MENU: Save contact
+            hints!("OK" "Msg", "#" "Wpt", "Hold MENU" "Contact") // APRS-41: hold MENU: Save contact
         } else {
-            Hints::new(&[(ARROWS_UD, "Move"), ("OK", "Open"), ("Hold MENU", "More")])
+            hints!(UD "Move", "OK" "Open", "Hold MENU" "More")
         }
     }
 }
@@ -162,16 +182,26 @@ impl View for Aprs {
 impl Aprs {
     fn draw(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let data = cx.store.data();
-        app.page(lcd, self.station);
-        if !app.gate((self, data.version(), cx.dev.clock_min)) {
+        // Each station its own page: one with fewer rows (no Mic-E status, a shorter message) left the last one's
+        // bottom rows behind (Discord report, Dec 4, 2026). The list keeps one page as it moves.
+        app.page(lcd, (self.station, if self.station { self.call } else { 0 }));
+        // DISP-31: a station's age and its Message line change between clock minutes with the store untouched
+        // (ferrite#508), so the station page is gated on what it draws: the station, with its age as shown
+        let shown = data.station(self.cur.sel).filter(|_| self.station).map(|mut s| {
+            last_message(&mut s, data, cx.dev.clock_min);
+            s
+        });
+        let mut age = Buf::<12>::new();
+        let drawn = shown.map(|s| {
+            age_text(s.ago_s, &mut age);
+            crate::data::Station { ago_s: 0, ..s }
+        });
+        if !app.gate((self, data.version(), cx.dev.clock_min, drawn, age.as_bytes())) {
             return;
         }
         if self.station {
-            match data.station(self.cur.sel) {
-                Some(mut s) => {
-                    last_message(&mut s, data, cx.dev.clock_min);
-                    station(app, lcd, &s, data, cx.live, cx.dev)
-                }
+            match shown {
+                Some(s) => station(app, lcd, &s, data, cx.live, cx.dev),
                 None => app.empty(lcd, b"No such station", b"The heard list changed"),
             }
             return;
@@ -197,7 +227,7 @@ impl Aprs {
                 let arrow = match (s.pos, fix) {
                     (Some(p), Some(f)) => {
                         let (m, deg) = dist_bearing(f.pos, p);
-                        dist_text(m, &mut dist);
+                        dist_text(m, app.set.units, &mut dist);
                         Some(Some(deg))
                     }
                     (Some(_), None) => None,
@@ -215,6 +245,7 @@ impl Aprs {
                 }
                 let r = Row2 {
                     tag: s.sym.name().as_bytes(),
+                    icon: s.sym.icon_key(), // APRS-3.3: its icon, else the name
                     title: s.call.as_bytes(),
                     big: true,
                     right: dist.as_bytes(),
@@ -240,6 +271,8 @@ impl Aprs {
 pub struct Sent {
     pub cur: Cursor,
 }
+
+crate::screens::shared::mix_fields!(Sent { cur });
 
 /// APRS-53: a Sent row's text: the age ("4 min ago"), who repeated it ("by VE3RSB-1, VE3OTW-10", or "not heard
 /// back"), and whether anyone did. The screen and the readback both say it this way.
@@ -307,7 +340,7 @@ impl View for Sent {
     }
 
     fn hints(self, _: &App) -> Hints {
-        Hints::new(&[(ARROWS_UD, "Move"), ("BACK", "Back")])
+        hints!(UD "Move", "BACK" "Back")
     }
 }
 
@@ -319,7 +352,19 @@ pub struct Traffic {
     pub at: Option<u16>,
 }
 
+crate::screens::shared::mix_fields!(Traffic { cur, at });
+
 impl Traffic {
+    /// [`Self::follow`], kept on screen too while this is the screen up. Out of line: one copy (ferrite#470).
+    #[inline(never)]
+    fn followed(self, app: &mut App, d: &dyn Data) -> Traffic {
+        let me = self.follow(d);
+        if me != self && matches!(&app.screen, Screen::AprsTraffic(s) if *s == self) {
+            app.screen = Screen::AprsTraffic(me);
+        }
+        me
+    }
+
     /// APRS-59.9: the selection stays on its packet as new ones come in above it (and the page with it), so the
     /// row picked is the one OK opens; one that has dropped off the end leaves the oldest picked.
     #[inline(never)]
@@ -339,6 +384,15 @@ impl Traffic {
 }
 
 /// The heard list's index of `call` (RAM only, PWR-26.13: the heard list's own fields).
+/// APRS-59.7, APRS-58.1 (ferrite#577): the station a Traffic row's OK opens: a third-party packet's own sender
+/// when it is in the heard list (it is heard with its own position since APRS-58.1), else the one heard on air.
+fn row_station(r: &crate::aprs_traffic::Rec, heard: impl Fn(&[u8]) -> bool) -> Buf<10> {
+    match r.kind {
+        crate::aprs_traffic::Kind::ThirdParty if heard(r.to.as_bytes()) => r.to,
+        _ => r.src,
+    }
+}
+
 fn heard_index(d: &dyn Data, call: &[u8]) -> Option<(u16, Station)> {
     (0..d.stations()).find_map(|i| d.station_ram(i).filter(|s| s.call.as_bytes() == call).map(|s| (i, s)))
 }
@@ -350,7 +404,7 @@ fn heard_index(d: &dyn Data, call: &[u8]) -> Option<(u16, Station)> {
 #[inline(never)]
 /// APRS-5.3: a Mic-E station's status follows `position` (`position · En route · 2.1 km NE`), from the heard list
 /// as the distance is; true when it is Emergency (the line in red).
-pub(crate) fn traffic_row(r: &crate::aprs_traffic::Rec, d: &dyn Data) -> (Buf<24>, Buf<48>, Buf<12>, bool) {
+pub(crate) fn traffic_row(r: &crate::aprs_traffic::Rec, d: &dyn Data, units: u8) -> (Buf<24>, Buf<48>, Buf<12>, bool) {
     use crate::aprs_traffic::{Kind, COUNT_MAX};
     let (mut title, mut sub, mut age) = (Buf::<24>::new(), Buf::<48>::new(), Buf::<12>::new());
     let mut alarm = false;
@@ -383,7 +437,7 @@ pub(crate) fn traffic_row(r: &crate::aprs_traffic::Rec, d: &dyn Data) -> (Buf<24
                 if let Some(p) = s.pos {
                     let (m, deg) = dist_bearing(f.pos, p);
                     let mut t = Buf::<12>::new();
-                    dist_text(m, &mut t);
+                    dist_text(m, units, &mut t);
                     let _ = uwrite!(sub, " \u{b7} {} {}", Txt(t.as_bytes()), compass_name(deg));
                 }
             }
@@ -418,8 +472,9 @@ impl View for Traffic {
             // APRS-59.7: OK opens the station when it is in the heard list; else a message shows whole in a toast
             (Key::Menu, Short) => {
                 let Some(r) = d.traffic().and_then(|t| t.get(this.cur.sel)) else { return };
-                if let Some((i, _)) = heard_index(d, r.src.as_bytes()) {
-                    app.open_screen(Screen::Aprs(Aprs::station_at(i, r.src.as_bytes())));
+                let who = row_station(&r, |c| heard_index(d, c).is_some());
+                if let Some((i, _)) = heard_index(d, who.as_bytes()) {
+                    app.open_screen(Screen::Aprs(Aprs::station_at(i, who.as_bytes())));
                 } else if !r.text.is_empty() {
                     let mut b = Buf::<48>::new();
                     let _ = uwrite!(b, "to {}: {}", Txt(r.to.as_bytes()), Txt(r.text.as_bytes()));
@@ -443,15 +498,12 @@ impl View for Traffic {
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let data = cx.store.data();
         // APRS-59.9: the selection stays on its packet as new ones come in
-        let me = self.follow(data);
-        if me != self && app.screen == Screen::AprsTraffic(self) {
-            app.screen = Screen::AprsTraffic(me);
-        }
+        let me = self.followed(app, data);
         me.draw(app, lcd, cx);
     }
 
     fn hints(self, _: &App) -> Hints {
-        Hints::new(&[(ARROWS_UD, "Move"), ("OK", "Open"), ("BACK", "Back")])
+        hints!(UD "Move", "OK" "Open", "BACK" "Back")
     }
 }
 
@@ -469,7 +521,7 @@ impl Traffic {
         app.list_head(lcd, l.as_bytes(), b"newest first");
         let rows = self.cur.rows(n, ROWS2C, &ALL, |row, i| {
             if let Some(r) = t.and_then(|t| t.get(i)) {
-                let (title, sub, age, alarm) = traffic_row(&r, data);
+                let (title, sub, age, alarm) = traffic_row(&r, data, app.set.units);
                 let sub_c = if alarm { RED } else { 0 };
                 let r = Row2 { title: title.as_bytes(), right: age.as_bytes(), sub: sub.as_bytes(), sub_c, selected: i == self.cur.sel, compact: true, ..Row2::default() };
                 app.row2(lcd, row, &r);
@@ -531,7 +583,8 @@ const ROWS: [(&str, Val<Station>); 8] = [
             TEXT
         }
         (Some((d, v)), None) => {
-            let _ = uwrite!(b, "{}\u{b0} \u{b7} {} km/h", d, v);
+            let _ = uwrite!(b, "{}\u{b0} \u{b7} ", d);
+            super::gps::speed_u(v, c.app.set.units, b);
             TEXT
         }
         (None, None) => text(b, b"-"),
@@ -545,7 +598,7 @@ const ROWS: [(&str, Val<Station>); 8] = [
     }),
     ("Altitude", |c, b| match c.x.alt_m {
         Some(a) => {
-            let _ = uwrite!(b, "{} m", a);
+            super::gps::alt_u(a, c.app.set.units, b);
             TEXT
         }
         None => text(b, b"-"),
@@ -580,7 +633,7 @@ const ROWS: [(&str, Val<Station>); 8] = [
         let t = crate::aprs::wx(t).map_or(t, |w| t[w.rest..].trim_ascii());
         b.set(t);
         // APRS-5.2: the radio its Mic-E codes named, after the comment
-        if let Some((_, model)) = c.x.device.and_then(|d| uaprs::parse::MIC_E_DEVICES.get(d as usize)) {
+        if let Some(model) = c.x.device.and_then(uaprs::parse::mic_e_name) {
             if !b.is_empty() {
                 b.push(" \u{b7} ".as_bytes());
             }
@@ -669,9 +722,22 @@ fn station(app: &mut App, lcd: &mut impl Panel, s: &Station, data: &dyn Data, li
         _ => None,
     };
     let moving = s.course.is_some_and(|c| c.1 > 0);
-    if app.dirty(R_TOP, Mix::new().h(&s.call).any(&s.sym).h(&moving).h(&where_).get()) {
+    if app.dirty(R_TOP, Mix::new().h(&s.call).h(&s.sym).h(&moving).h(&where_).get()) {
         ferrite_ui::canvas::banded(lcd, 0, 20, 156, 102, BG, |lcd| {
-            lcd.text4(8, 42, s.call.as_bytes(), &UI_15B, TEXT, BG);
+            // APRS-3.3: the station's icon before its callsign when the icon set has it
+            let key = s.sym.icon_key();
+            let (alt, code) = (key >> 16 & 1 != 0, (key >> 8) as u8);
+            let cx = if ferrite_ui::aprs_sym::has(alt, code) {
+                lcd.sym_icon(8, 29, alt, code, TEXT, BG);
+                if let Some(o) = s.sym.overlay() {
+                    let w = text4_width(&[o], &UI_12B);
+                    lcd.text4(8 + (ferrite_ui::aprs_sym::SIZE - w) / 2, 41, &[o], &UI_12B, TEXT, BG);
+                }
+                30
+            } else {
+                8
+            };
+            lcd.text4(cx, 42, s.call.as_bytes(), &UI_15B, TEXT, BG);
             let mut t = Buf::<24>::new();
             t.push(s.sym.name().as_bytes());
             t.push(" \u{b7} ".as_bytes());
@@ -681,7 +747,7 @@ fn station(app: &mut App, lcd: &mut impl Panel, s: &Station, data: &dyn Data, li
                 Some((m, deg)) => {
                     // the distance big: "4.2" in the digit font, the unit beside it
                     let mut d = Buf::<12>::new();
-                    dist_text(m, &mut d);
+                    dist_text(m, app.set.units, &mut d);
                     let (num, unit) = d.as_bytes().split_at(d.as_bytes().iter().position(|&c| c == b' ').unwrap_or(d.len()));
                     let x = 8 + lcd.text4(8, 98, num, &DIG_28, TEXT, BG);
                     lcd.text4(x + 4, 98, unit.trim_ascii_start(), &UI_12B, TEXT, BG);
@@ -705,5 +771,22 @@ fn station(app: &mut App, lcd: &mut impl Panel, s: &Station, data: &dyn Data, li
     app.table(lcd, if s.mic_e != 0 { &STATION_MIC } else { &STATION }, live, dev, s, None);
     if app.dirty(R_HELP, 1) {
         lcd.fill(156, 121, 84, 1, LINE); // the line's right part, beside the compass (nothing else paints y 121 there)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::aprs_traffic::{Kind, Rec};
+
+    /// APRS-59.7, APRS-58.1 (ferrite#577): OK on a third-party row opens the station inside when it is heard, else
+    /// the IGate; other kinds always their sender.
+    #[test]
+    fn a_third_party_row_opens_the_station_inside() {
+        let r = Rec { kind: Kind::ThirdParty, count: 1, via: false, ago_s: 0, src: Buf::from(b"IR3UGD-15"), to: Buf::from(b"IN3XXX-11"), text: Buf::new() };
+        assert_eq!(row_station(&r, |c| c == b"IN3XXX-11").as_bytes(), b"IN3XXX-11");
+        assert_eq!(row_station(&r, |_| false).as_bytes(), b"IR3UGD-15", "not heard: the IGate");
+        let m = Rec { kind: Kind::Message, ..r };
+        assert_eq!(row_station(&m, |_| true).as_bytes(), b"IR3UGD-15", "a message: its sender");
     }
 }

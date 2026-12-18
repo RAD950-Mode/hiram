@@ -115,6 +115,17 @@ impl Kind {
     }
 }
 
+/// SAT-13: 2 m and 70 cm, the satellite bands (144-148 and 430-440 MHz, both ends included).
+pub fn sat_band(f: Freq10) -> bool {
+    (14_400_000..=14_800_000).contains(&f) || (43_000_000..=44_000_000).contains(&f)
+}
+
+/// SAT-28: where a receive-only downlink may be: what the two chips receive above HF (64-630 and 756-1300 MHz);
+/// HF is the relay's, which satellite mode never moves (SAFE-20).
+pub fn rx_band(f: Freq10) -> bool {
+    f >= crate::freq::mhz(64) && crate::freq::receivable(f)
+}
+
 /// One transponder (16 bytes in the record, SAT-2): frequencies in 10 Hz (0 uplink = receive only), the access
 /// and arming tones in 0.1 Hz (0 none; SAT-10).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -127,10 +138,12 @@ pub struct Transponder {
 }
 
 impl Transponder {
-    /// SAT-13: both frequencies (where set) inside 144-148 or 430-440 MHz.
+    /// SAT-13: a transponder that transmits has both frequencies inside 144-148 or 430-440 MHz ([`sat_band`]);
+    /// SAT-28: a receive-only one (no uplink, or a beacon) has its downlink anywhere the two chips receive above HF
+    /// ([`rx_band`]: the relay never moves in satellite mode), an uplink it names still on 2 m or 70 cm.
     pub fn in_band(&self) -> bool {
-        let ok = |f: Freq10| (14_400_000..=14_800_000).contains(&f) || (43_000_000..=44_000_000).contains(&f);
-        ok(self.down) && (self.up == 0 || ok(self.up))
+        let down = if self.tx() { sat_band(self.down) } else { rx_band(self.down) };
+        down && (self.up == 0 || sat_band(self.up))
     }
     /// Can transmit: an uplink, not a beacon.
     pub fn tx(&self) -> bool {

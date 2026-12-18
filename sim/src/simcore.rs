@@ -267,7 +267,7 @@ pub struct SimCore {
     /// 0 6 1 turned the sample's fix off (GPS-3: the fixed position or none stands in until it is on again).
     gps_off: bool,
     /// `--cut-restart` (decision 339): the store's writes queued as on the radio, and the next restart after a raw
-    /// write is a power cut: what the Storage task hadn't done yet is lost (the stamp, when Console sent it last).
+    /// write is a power cut: what the store writer hadn't done yet is lost (the stamp, when Console sent it last).
     cut_restart: bool,
     /// Simulated 8.8 s RAD950 TX burst end timestamp (ms) and the frame being transmitted.
     rad950_tx_end_ms: Option<(u32, ferrite_core::rad950::urad950::Frame)>,
@@ -374,7 +374,7 @@ impl SimCore {
     }
 
     /// Decision 339's check for Ferrite Console (`--cut-restart`): the store's writes queued as on the radio (the
-    /// Storage task's turn at the start of each step), and the next restart after a raw write cuts the power, so a
+    /// store writer's turn at the start of each step), and the next restart after a raw write cuts the power, so a
     /// stamp queued by the link but not yet written is lost. One restart only; after it, writes are done at once.
     pub fn cut_next_restart(&mut self) {
         self.cut_restart = true;
@@ -494,6 +494,7 @@ impl SimCore {
     fn draw_boot(&mut self) {
         let set = *self.app.settings();
         ferrite_ui::theme::set(set.theme); // the boot screen in the saved theme (0 7 1)
+        ferrite_ui::theme::set_color(set.theme_color);
         let info = BootInfo { version: VERSION, callsign: set.boot_callsign(), line: set.boot_line(), owner: set.boot_owner(), checks: &CHECKS, note: None };
         // BOOT-18: the logo screen animates as on the radio (no sound: the simulator has no DAC).
         self.boot_anim = !boot::shows_card(&info);
@@ -605,7 +606,7 @@ impl SimCore {
             }
             // The pager decoder (DEC-4, DEC-18): the fake system's pages while a slot sits on 0 4 2's frequency.
             if let Some(p) = radio.take_page(app.pager_wanted(&radio.live)) {
-                if let Some(e) = app.pager_hit(&p, &radio.live) {
+                if let Some(e) = app.pager_hit(&p, &radio.live, store.data()) {
                     store.log(&e);
                 }
             }
@@ -622,7 +623,11 @@ impl SimCore {
                 }
             }
             // The APRS task, once a second (APRS-15 to APRS-20): arrivals notify, packets key C for a moment.
-            if now / 1000 != self.aprs_s {
+            // TX-51, HF-6.1: none of it while HF mode, the scope, the counter, tone search or the satellite screen
+            // runs (nothing heard, beacons and messages wait), as the firmware's APRS task skips its tick.
+            if now / 1000 != self.aprs_s && app.auto_tx_paused() {
+                self.aprs_s = now / 1000;
+            } else if now / 1000 != self.aprs_s {
                 self.aprs_s = now / 1000;
                 let relay_ok = ferrite_core::txplan::relay_ok(app.tuned_freq(app.active()), app.aprs_freq());
                 // APRS-29: beacons alone run the beacon's timer too (the card's countdown).
@@ -656,7 +661,7 @@ impl SimCore {
             let gps_on = ferrite_app::gpsdata::cfg(app.settings(), app.gps_auto().powered()).on;
             let set = app.settings();
             if !gps_on {
-                let fix = set.fixed_on.then_some(ferrite_app::data::Fix { pos: set.fixed, three_d: false, alt_m: 0, speed_kmh: 0, heading: 0, hdop_x10: 0, used: 0, age_s: ferrite_app::gpsdata::FIXED_AGE, utc_s: 0, phone: false });
+                let fix = set.fixed_on.then_some(ferrite_app::data::Fix { pos: set.fixed, three_d: false, alt_m: 0, speed_kmh: 0, heading: 0, hdop_x10: 0, used: 0, age_s: ferrite_app::gpsdata::FIXED_AGE, utc_s: 0, phone: false, phone_send: false });
                 if store.extra.fix.get() != fix {
                     store.extra.fix.set(fix);
                 }
@@ -861,7 +866,11 @@ impl SimCore {
                 app.redraw_all();
                 app.render(&mut self.lcd, &radio.live, dev, store);
                 let (mut n, mut b) = (0u32, (u16::MAX, u16::MAX, 0u16, 0u16));
+                let past = app.history_rows();
                 for y in 0..H {
+                    if past.is_some_and(|(y0, y1)| (y0 as u32..y1 as u32).contains(&(y as u32))) {
+                        continue; // rows holding the past (SCOPE-6's waterfall)
+                    }
                     for x in 0..W {
                         if before[(y * W + x) as usize] != self.lcd.fb.at(x, y) {
                             n += 1;
@@ -924,7 +933,7 @@ impl SimCore {
         if self.ports.take_reboot() {
             self.restart(); // LINK-24: REBOOT's answer has gone out; the radio restarts
         }
-        // The Storage task's turn (`--cut-restart` only: the store's writes are done at once otherwise), after the
+        // The store writer's turn (`--cut-restart` only: the store's writes are done at once otherwise), after the
         // restart: what the link queued (in this step or fed before it) is still pending when the power goes.
         while let Some(j) = self.store.next_job() {
             ferrite_store::block(self.store.run(j));
@@ -1403,6 +1412,16 @@ impl SimCore {
         self.app.sat_attach(Box::leak(Box::new(ferrite_core::sat::data::Live::new(list))));
     }
 
+    /// `--no-zones`: every zone deleted, highest first, as the zones page deletes one (CHAN-12, CHAN-12.1): the
+    /// channels stay, in no zone, and the slots on a zone go to no zone (CHAN-37's UI test).
+    pub fn drop_zones(&mut self) {
+        for z in (0..self.store.zones()).rev() {
+            if self.store.request(ferrite_app::data::Op::DeleteZone(z)) {
+                self.app.zone_deleted(z);
+            }
+        }
+    }
+
     pub fn device_mut(&mut self) -> &mut Device {
         &mut self.dev
     }
@@ -1517,7 +1536,7 @@ fn power_on(store: &Store, radio: &mut FakeRadio) -> App {
 /// An event for the log, heard now.
 fn log_event(src: Src, slot: u8, freq: freq::Freq10, name: &[u8], text: &[u8]) -> ferrite_app::data::Event {
     use ferrite_ui::text::Buf;
-    ferrite_app::data::Event { src, ago_s: 0, freq, slot, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(name), text: Buf::from(text) }
+    ferrite_app::data::Event { part: 0, src, ago_s: 0, freq, slot, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(name), text: Buf::from(text) }
 }
 
 /// The look review's sample written to a blank flash: its zones, channels (with positions) and range presets,

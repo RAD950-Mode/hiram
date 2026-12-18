@@ -62,13 +62,15 @@ def free_channel(t):
     t.need(False, "no free channel number")
 
 
-@test("TX-20.1", needs=("keyup",), pages=("Home", "TxRefused"))
+@test("TX-20.1", needs=("keyup",), pages=("Home", "TxRefused", "Zones"))
 def keyup_refusals_by_case(t):
     """Remote key-ups refused with the TX refused screen (reason + the fixing path), never the Transmit screen: an
-    AM slot; a receive-only channel (a channel made for the test on 145.495, deleted after); in the simulator also
-    160 MHz (outside the band plan)."""
+    AM slot; a receive-only channel (a channel made for the test on 145.495 in a test zone, the slot put on it by
+    the zones page, both deleted after: V/M goes only to a channel in a zone, and a radio may have none); in the
+    simulator also 160 MHz (outside the band plan)."""
+    from .zones import Fixture
     stopped = t.stop_scans()
-    n = None
+    f = None
     try:
         am_slot(t)
         t.keyup_refused()
@@ -76,11 +78,9 @@ def keyup_refusals_by_case(t):
         t.eq(refused_line(u)["why"], "AM is receive only", "AM")
         t.home()
         n = free_channel(t)
-        t.cmd(f'ch {n} "UT RX ONLY" {TEST_MHZ} rxonly=on')
         t.cmd("slot A vfo 146.52 fm")
-        t.home()
-        t.keys("VM")
-        t.keys(" ".join(str(n)) + " MENU", settle=0.4)
+        f = Fixture(t, [(n, "UT RX ONLY", TEST_MHZ, "rxonly=on")], placed=False)
+        f.use()
         t.check(f"ch {n}" in t.slot("A"), f"A on channel {n}", t.slot("A"))
         t.keyup_refused()
         u = t.wait(lambda u: u.id == "TxRefused", timeout=2, what="RX-only channel: refused")
@@ -100,8 +100,8 @@ def keyup_refusals_by_case(t):
         t.home()
         if "ch " in t.slot("A"):
             t.keys("VM")
-        if n is not None:
-            t.cmd_err(f"ch {n} delete")
+        if f is not None:
+            f.close()
         t.put_back(stopped)
 
 

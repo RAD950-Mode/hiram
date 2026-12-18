@@ -384,6 +384,30 @@ fn settings_round_trip_keeps_protected() {
     assert_eq!(pc.app.set.pin, 1234, "kept, not zeroed by the masked read");
 }
 
+/// SETUP-11, ferrite#378: a 40-character e-mail written over the link reaches the radio whole and reads back
+/// whole; the name and phone as written.
+#[test]
+fn setup_11_a_40_character_email_round_trips_the_link() {
+    let mut pc = Pc::new(true);
+    let rec = pc.read(what::SETTINGS, 0).unwrap();
+    let mut s = Settings::DEFAULT;
+    s.load(&mut Rd { b: &rec, n: 0 });
+    let long = b"firstname.lastname@mail.example-club.org";
+    s.set_owner_line(0, b"Sam Fernandez");
+    s.set_owner_line(2, long);
+    let mut out = std::vec![0u8; RECORD_MAX];
+    let mut w = Window { b: &mut out, from: 0, n: 0 };
+    s.save(&mut w);
+    let n = w.n;
+    assert_eq!(pc.write(what::SETTINGS, 0, &out[..n], 100).0, 0);
+    assert_eq!(pc.app.set.owner_line(2).as_bytes(), long, "on the radio");
+    assert_eq!(pc.app.set.owner_line(0).as_bytes(), b"Sam Fernandez");
+    let back = pc.read(what::SETTINGS, 0).unwrap();
+    let mut r = Settings::DEFAULT;
+    r.load(&mut Rd { b: &back, n: 0 });
+    assert_eq!(r.owner_line(2).as_bytes(), long, "read back");
+}
+
 /// PWR-24.1 (decision 328): a settings write sets Low Power Mode (0 7 7 2) and its Auto level (0 7 7 3) as the menu
 /// does: On goes in at once, Off comes out; the KISS port stays the radio's (LINK-5, KISS-7).
 #[test]
@@ -913,6 +937,28 @@ fn state_record() {
     // the radio's part: the position the store has (the sample's fix)
     let f = crate::data::Data::fix(pc.st.data()).unwrap();
     assert_eq!((i32::from_le_bytes([a[8], a[9], a[10], a[11]]), i32::from_le_bytes([a[12], a[13], a[14], a[15]])), (f.pos.lat, f.pos.lon));
+}
+
+/// LINK-67.2: the radio's flags say what holds slot C when it isn't APRS mode or Tracker: Pager or KISS; slot C's
+/// APRS flag says it is held at all.
+#[test]
+fn state_says_what_holds_c() {
+    use ferrite_core::link::state as m;
+    let mut pc = Pc::new(true);
+    let look = |pc: &mut Pc| {
+        let a = pc.ask(msg::STATE, &[]).1;
+        (a[2] & (m::C_PAGER | m::C_KISS), a[m::RADIO_LEN + 2 * m::SLOT_LEN] & m::APRS != 0)
+    };
+    pc.app.set.kiss_port = 0;
+    pc.app.set.aprs_mode = false;
+    pc.app.set.pocsag_on = false;
+    assert_eq!(look(&mut pc), (0, false), "nothing holds C");
+    pc.app.set.pocsag_on = true;
+    assert_eq!(look(&mut pc), (m::C_PAGER, true), "Pager mode (DEC-20)");
+    pc.app.set.aprs_mode = true;
+    assert_eq!(look(&mut pc), (0, true), "APRS mode comes before Pager");
+    pc.app.set.kiss_port = 1; // 0 5 8 on the cable
+    assert_eq!(look(&mut pc), (m::C_KISS, true), "KISS first (KISS-10)");
 }
 
 /// LINK-68: `TUNE` moves a slot as home's keys do with it active (a channel by number, ▲▼, ◀▶, a zone, SIDE2's
@@ -2438,6 +2484,7 @@ fn phased_pnt_reports_3d_2d_and_nofix() {
         age_s: 2,
         utc_s: 0,
         phone: false,
+        phone_send: false,
     };
     let s2 = super::phased_pnt(&pc.app, Some(fix_2d), None, &mut o);
     assert_eq!(s2 as u8, 0);
@@ -2456,4 +2503,134 @@ fn phased_pnt_reports_3d_2d_and_nofix() {
     assert_eq!(i32::from_le_bytes(buf[8..12].try_into().unwrap()), -1_231_234_567);
     assert_eq!(i32::from_le_bytes(buf[12..16].try_into().unwrap()), i32::MIN);
     assert_eq!(u16::from_le_bytes(buf[16..18].try_into().unwrap()), 0xFFFF);
+}
+
+/// DEC-4.5, LINK-42: over the link a long page's first record has `LOG_LONG` in its flags, and each later part
+/// `LOG_PART` with its number (1-3) in bits 4-5, read already; any other record neither.
+#[test]
+fn dec_4_5_long_page_flags_on_the_link() {
+    use crate::data::{Event, Src, PART_LONG};
+    use ferrite_core::link::{LOG_LONG, LOG_PART, LOG_PART_SHIFT, LOG_UNREAD, MAX_PAYLOAD};
+    let base = Event { part: 0, src: Src::Pocsag, ago_s: 0, freq: 0, slot: 2, unread: true, id: 42, x: 1200, y: 3, pos: None, name: Buf::new(), text: Buf::from(b"TEXT") };
+    for (part, unread, want) in [(0, true, LOG_UNREAD), (PART_LONG, true, LOG_UNREAD | LOG_LONG), (1, false, LOG_PART | 1 << LOG_PART_SHIFT), (3, false, LOG_PART | 3 << LOG_PART_SHIFT)] {
+        let mut p = [0u8; MAX_PAYLOAD];
+        let mut o = super::Out { a: &mut p, n: 0 };
+        assert!(super::log_record(&mut o, 7, &Event { part, unread, ..base }));
+        assert_eq!(p[10], want, "part {part}");
+    }
+}
+
+/// LINK-76 (decision 549): `FIXED_POS` sets the fixed position (0 6 9) as the menu's editor does, its altitude kept
+/// on 0x7FFF; 0 clears it; out of range `invalid` and any other length `bad argument`, nothing changed.
+#[test]
+fn fixed_position_by_command() {
+    let mut pc = Pc::new(true);
+    let set = |lat: i32, lon: i32, alt: i16| {
+        let mut p = std::vec![1u8];
+        p.extend_from_slice(&lat.to_le_bytes());
+        p.extend_from_slice(&lon.to_le_bytes());
+        p.extend_from_slice(&alt.to_le_bytes());
+        p
+    };
+    pc.app.set.fixed_alt = 123;
+    assert_eq!(pc.ask(msg::FIXED_POS, &set(492_827_000, -1_231_207_000, 0x7FFF)).0, Status::Ok as u8);
+    assert!(pc.app.set.fixed_on);
+    assert_eq!((pc.app.set.fixed.lat, pc.app.set.fixed.lon, pc.app.set.fixed_alt), (492_827_000, -1_231_207_000, 123), "altitude kept");
+    assert_eq!(pc.ask(msg::FIXED_POS, &set(1, 2, 40)).0, Status::Ok as u8);
+    assert_eq!(pc.app.set.fixed_alt, 40);
+    let (s, why) = pc.ask(msg::FIXED_POS, &set(900_000_001, 0, 0));
+    assert_eq!((s, &why[..]), (Status::Invalid as u8, &b"position out of range"[..]));
+    assert_eq!(pc.ask(msg::FIXED_POS, &set(0, -1_800_000_001, 0)).0, Status::Invalid as u8);
+    assert_eq!((pc.app.set.fixed.lat, pc.app.set.fixed.lon), (1, 2), "a refusal changes nothing");
+    assert_eq!(pc.ask(msg::FIXED_POS, &[1, 2, 3]).0, Status::BadArg as u8);
+    assert_eq!(pc.ask(msg::FIXED_POS, &[]).0, Status::BadArg as u8);
+    assert!(pc.app.set.fixed_on);
+    assert_eq!(pc.ask(msg::FIXED_POS, &[0]).0, Status::Ok as u8);
+    assert!(!pc.app.set.fixed_on, "cleared");
+}
+
+/// LINK-72, LINK-72.1 (decision 549): `PHONE_POS` takes 14 bytes, or 15 with the flags byte; any other length is
+/// `bad argument`.
+#[test]
+fn phone_position_with_its_flags() {
+    let mut pc = Pc::new(true);
+    let mut p = std::vec::Vec::new();
+    p.extend_from_slice(&492_827_000i32.to_le_bytes());
+    p.extend_from_slice(&(-1_231_207_000i32).to_le_bytes());
+    p.extend_from_slice(&[0xFF, 0x7F, 8, 0, 0, 0]);
+    assert_eq!(pc.ask(msg::PHONE_POS, &p).0, Status::Ok as u8, "14 bytes, as before");
+    p.push(ferrite_core::link::phone_pos::SEND);
+    assert_eq!(pc.ask(msg::PHONE_POS, &p).0, Status::Ok as u8, "with SEND");
+    p.push(0);
+    assert_eq!(pc.ask(msg::PHONE_POS, &p).0, Status::BadArg as u8);
+}
+
+/// LINK-77, ACARS-13 (decision 588): `ACARS` alone gives the header (listening, the frequency, the count, the list's version);
+/// with an index and an offset, that message and its text from there; a joined message's text whole across
+/// answers; an index past the list `not found`, an offset past its text or another length `bad argument`. STATE's
+/// radio flag 64 says ACARS mode holds the receivers.
+#[test]
+fn acars_by_command() {
+    use ferrite_core::link::acars as la;
+    let mut pc = Pc::new(true);
+    // the sample store holds the sample traffic (ACARS-8)
+    let (s, h) = pc.ask(msg::ACARS, &[]);
+    assert_eq!((s, h.len(), h[0] & la::LISTENING), (Status::Ok as u8, la::HEAD, 0), "not listening");
+    let count = h[5] as u16;
+    assert!(count > 1);
+    assert_eq!(count, pc.st.acars.len());
+    assert_ne!(u32::from_le_bytes([h[6], h[7], h[8], h[9]]), 0, "the list's version");
+    for i in 0..count {
+        let (m, text) = pc.st.acars.log().get(i).map(|(m, t)| (m, t.to_vec())).unwrap();
+        let mut got = Vec::new();
+        loop {
+            let at = got.len() as u16;
+            let (s, a) = pc.ask(msg::ACARS, &[i as u8, at as u8, (at >> 8) as u8]);
+            assert_eq!(s, Status::Ok as u8);
+            let b = &a[la::HEAD..];
+            assert_eq!((&b[17..24], b[4], &b[5..7]), (&m.reg[..], m.flags, &m.label[..]));
+            assert_eq!(u32::from_le_bytes([b[0], b[1], b[2], b[3]]), (pc.app.now / 1000).wrapping_sub(m.at_s), "seconds ago");
+            assert_eq!(u16::from_le_bytes([b[34], b[35]]) as usize, text.len());
+            got.extend_from_slice(&b[la::FIXED..]);
+            if got.len() >= text.len() || b.len() == la::FIXED {
+                break;
+            }
+        }
+        assert_eq!(got, text, "message {i}'s text whole");
+    }
+    assert_eq!(pc.ask(msg::ACARS, &[count as u8, 0, 0]).0, Status::NotFound as u8);
+    let long = pc.st.acars.log().get(0).unwrap().1.len() as u16 + 1;
+    assert_eq!(pc.ask(msg::ACARS, &[0, long as u8, (long >> 8) as u8]).0, Status::BadArg as u8);
+    assert_eq!(pc.ask(msg::ACARS, &[0]).0, Status::BadArg as u8);
+    // the radio part's flags: ACARS mode holds the receivers
+    assert_eq!(pc.ask(msg::STATE, &[]).1[2] & ferrite_core::link::state::ACARS, 0);
+    pc.app.radio.mode = crate::screens::activity::Mode::Acars;
+    assert_ne!(pc.ask(msg::STATE, &[]).1[2] & ferrite_core::link::state::ACARS, 0);
+}
+
+/// LINK-44.1, LINK-50: a streamed `HEARD` keeps its options page after page, so every frame's stations carry their
+/// symbols (the apps read the heard list this way).
+#[test]
+fn streamed_heard_keeps_the_symbols() {
+    use ferrite_core::link::{HEARD_SYMBOL, HEARD_SYMBOLS};
+    let mut pc = Pc::new(true);
+    let mut w = [0u8; MAX_WIRE];
+    let n = wire::build(msg::STREAM, 90, &[msg::HEARD, 0, 0, 0, HEARD_SYMBOLS], &mut w).unwrap();
+    pc.raw(&w[..n]);
+    let mut out = Wire(Vec::new());
+    for _ in 0..64 {
+        pc.now += 10;
+        pc.link.poll(&mut pc.app, &pc.st, &pc.dev, &LiveAll::default(), pc.now, &mut out);
+    }
+    let frames: Vec<Vec<u8>> = out.0.split_mut(|&b| b == 0).filter(|f| !f.is_empty()).map(|f| wire::parse(f).unwrap().payload[1..].to_vec()).collect();
+    assert!(!frames.is_empty());
+    let mut stations = 0;
+    for f in &frames {
+        // the count, then whole stations: the first's flags say a symbol follows
+        if f.len() > 1 {
+            assert_ne!(f[1] & HEARD_SYMBOL, 0, "every page keeps the option: {frames:?}");
+            stations += 1;
+        }
+    }
+    assert!(stations >= 1);
 }

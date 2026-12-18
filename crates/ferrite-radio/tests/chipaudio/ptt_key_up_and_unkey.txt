@@ -38,7 +38,6 @@ pa 100
 wait 1
 bk0 70=0000
 bk0 40=043C
-bk0 30=0200
 bk0 30=C3FA
 bk0 71=2854
 bk0 72=0000
@@ -49,8 +48,7 @@ bk0 70=9700
 bk0 70=0000
 bk0 40=050A
 pin Amp(0)=1
-wait 200
-wait 200
+wait 100
 pa 0
 wait 100
 bk0 36=007F

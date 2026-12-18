@@ -6,6 +6,7 @@ use super::nav::Dest;
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::slot::GRID;
 use crate::{App, Screen, EDIT_IDLE_MS};
@@ -121,9 +122,9 @@ impl View for Edit {
         // Four pairs don't fit at 12 px where the mock-ups' smaller text has them; the knob always stays named
         // (MENU-16) and "* Undo" takes a place while it is offered (EDIT-4, MENU-22).
         if app.undo.is_some() {
-            Hints::new(&[("Knob", "Change"), ("*", "Undo"), ("BACK", "Done")])
+            hints!("Knob" "Change", "*" "Undo", "BACK" "Done")
         } else {
-            Hints::new(&[(ARROWS_4, "Pick"), ("Knob", "Change"), ("BACK", "Done")])
+            hints!(ARROWS "Pick", "Knob" "Change", "BACK" "Done")
         }
     }
 }

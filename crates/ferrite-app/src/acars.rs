@@ -19,9 +19,9 @@ use ferrite_core::freq::Freq10;
 /// Messages kept (newest first) and the bytes of text they share: about 3.1 KB of RAM with the two messages being
 /// joined ([`ferrite_core::acars::JOIN_MAX`] each).
 #[cfg(not(target_os = "none"))]
-pub const KEEP: usize = 8;
+pub const KEEP: usize = 16;
 #[cfg(not(target_os = "none"))]
-pub const POOL: usize = 768;
+pub const POOL: usize = 2400;
 #[cfg(not(target_os = "none"))]
 pub type AcarsLog = Log<KEEP, POOL>;
 
@@ -183,8 +183,24 @@ impl AcarsLive {
         Some((m, n))
     }
 
+    /// The log itself, to read a message's text where it is (up to [`ferrite_core::acars::JOIN_MAX`]: too long to
+    /// copy onto the stack). Nothing may be heard while it is held.
+    pub fn log(&self) -> core::cell::Ref<'_, AcarsLog> {
+        self.log.borrow()
+    }
+
     pub fn clear(&self) {
         self.log.borrow_mut().clear();
+    }
+}
+
+#[cfg(target_os = "none")]
+pub struct AcarsLogStub;
+
+#[cfg(target_os = "none")]
+impl AcarsLogStub {
+    pub fn get(&self, _i: u16) -> Option<(Msg, &[u8])> {
+        None
     }
 }
 
@@ -211,6 +227,9 @@ impl AcarsLive {
     }
     pub fn get(&self, _i: u16, _text: &mut [u8]) -> Option<(Msg, usize)> {
         None
+    }
+    pub fn log(&self) -> AcarsLogStub {
+        AcarsLogStub
     }
     pub fn clear(&self) {}
 }
@@ -335,7 +354,7 @@ impl crate::App {
 }
 
 /// The sample traffic (ACARS-8): made-up messages in the right format, Canadian and US carriers near Vancouver.
-/// One uplink, one with a bad CRC, one of two blocks. Each with how long before the feed it came. Linked into the
+/// One uplink, one with a bad CRC, one of two blocks, one ground station's squitter (ACARS-7.1). Each with how long before the feed it came. Linked into the
 /// firmware only by the bench builds' `acars feed`.
 pub mod sample {
     use super::AcarsLive;
@@ -354,7 +373,8 @@ pub mod sample {
     }
 
     /// (seconds before the feed, the frame, its CRC spoiled), oldest first.
-    pub static FRAMES: [(u16, Fields<'static>, bool); 11] = [
+    pub static FRAMES: [(u16, Fields<'static>, bool); 12] = [
+        (600, up(b"", b"SQ", b'A', b"02XSYVRCYVR04912N12311WV136975/"), false),
         (540, down(b"C-FWSX", b"QB", b'2', b"M11A", b"WS1702", b"OFF 0706 CYVR/CYYC"), false),
         (420, down(b"C-FGKZ", b"H1", b'5', b"M03A", b"AC0322", b"REQ WX UPDATE CYYZ AND ALTN CYOW"), false),
         (240, down(b"C-GKQB", b"80", b'1', b"M22A", b"PD0442", b"POS N4912.3 W12241.8,FL120,CYVR/CYYJ,ETA 0731"), false),
@@ -394,15 +414,16 @@ pub mod sample {
 mod tests {
     use super::*;
 
-    /// ACARS-8: the samples are ten messages, the two blocks joined, one uplink, one with a bad CRC, all parsed.
+    /// ACARS-8: the samples are eleven messages, the two blocks joined, two uplinks (one a squitter), one with a bad
+    /// CRC, all parsed.
     #[test]
-    fn the_samples_make_ten_messages() {
+    fn the_samples_make_eleven_messages() {
         let live = AcarsLive::new();
-        assert_eq!(sample::feed(&live, 99, FREQS[0], 1000), 11);
-        assert_eq!(live.len(), 10);
+        assert_eq!(sample::feed(&live, 99, FREQS[0], 1000), 12);
+        assert_eq!(live.len(), 11);
         let mut t = [0u8; 512];
-        let all: std::vec::Vec<_> = (0..10).map(|i| live.get(i, &mut t).unwrap().0).collect();
-        assert_eq!(all.iter().filter(|m| m.up()).count(), 1);
+        let all: std::vec::Vec<_> = (0..11).map(|i| live.get(i, &mut t).unwrap().0).collect();
+        assert_eq!(all.iter().filter(|m| m.up()).count(), 2);
         assert_eq!(all.iter().filter(|m| !m.crc_ok()).count(), 1);
         assert_eq!(all.iter().filter(|m| m.blocks == 2).count(), 1);
         let (m, n) = live.get(0, &mut t).unwrap();
@@ -412,6 +433,15 @@ mod tests {
         let k = sample::FRAMES.len() - 1;
         let n = ferrite_core::acars::encode(&sample::FRAMES[k].1, &mut b);
         live.frame(&b[..n], FREQS[0], 1001).unwrap();
-        assert_eq!((live.len(), live.counts()), (10, (12, 1, 1)));
+        assert_eq!((live.len(), live.counts()), (11, (13, 1, 1)));
+    }
+
+    /// ACARS-2.4: joining eight blocks costs no RAM: the joined text is in the pool, and the log is no bigger than
+    /// when two blocks were joined in buffers of their own (3232 bytes; 3216 now, Dec 4, 2026). The host's
+    /// layout is the radio's: no field is wider than 4 bytes.
+    #[test]
+    fn log_ram() {
+        std::println!("AcarsLog: {} bytes", core::mem::size_of::<AcarsLog>());
+        assert!(core::mem::size_of::<AcarsLog>() <= 3232, "{}", core::mem::size_of::<AcarsLog>());
     }
 }

@@ -29,11 +29,11 @@ path = "src/bin/record.rs"
 
 [features]
 # The fake radio's answers to the terminal's bench commands (decision 151); the sims are user builds without it.
-bench = ["ferrite-core/bench", "ferrite-app/bench"]
+bench = ["ferrite-core/bench", "ferrite-app/bench", "ferrite-app/bench-extra"]
 
 [dependencies]
 ferrite-core.workspace = true
-ferrite-app = { workspace = true, features = ["vt100", "line-cmds"] }
+ferrite-app = { workspace = true, features = ["line-cmds"] }
 ferrite-ui = { workspace = true, features = ["std"] }
 ferrite-store = { workspace = true, features = ["std"] }
 
@@ -43,6 +43,10 @@ png = "0.17"
 minifb = "0.27"
 # The terminal's cable: a pseudo-terminal (openpty).
 libc = "0.2"
+
+# The window's real size for the mouse (window.rs `view_size`): minifb's own size goes stale on macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+raw-window-handle = "0.6"
 
 # The end-to-end tests note text the drawing cut off (ferrite-ui's `clipcheck`; not in the sims or the radio).
 [dev-dependencies]

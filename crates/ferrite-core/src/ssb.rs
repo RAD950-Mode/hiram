@@ -85,15 +85,27 @@ pub const CW_PITCH_HZ: u32 = 700;
 /// PLL retune mute/"chuff" across 1 kHz boundaries.
 pub const BFO_WINDOW_HZ: i32 = 10_000;
 
-/// HF-19: how the SI4732 tunes a frequency (10 Hz units) in SSB: the whole kHz for its tune command, the
-/// sideband (true = USB; CW is USB), and the rest as the BFO offset in Hz, so a step under 1 kHz only moves the
-/// BFO. CW tunes [`CW_PITCH_HZ`] below. Bench measurement on USB (`SI4732` `SSB_BFO`) showed positive BFO
-/// lowers zero-beat RF (`f_tune - BFO`, raising USB audio frequency), so tuning upward by `+rem` Hz requires
-/// `-rem` in `SSB_BFO` (LSB uses the same offset convention pending LSB bench verification; per-radio crystal
-/// calibration is kept separate).
+/// HF-19.1: how far SSB_BFO moves the chip from its tune (Hz): the chip stays on a grid twice this wide and
+/// the BFO does the rest, so tuning across a whole kHz never retunes it (ferrite#368; the ATS Mini's firmware keeps
+/// the same 28 kHz grid). SSB_BFO takes ±16383.
+pub const BFO_MAX_HZ: u32 = 14_000;
+
+/// HF-19.1: how the SI4732 tunes a frequency (10 Hz units) in SSB: the kHz for its tune command, the nearest point
+/// of a 28 kHz grid (kept inside the chip's 149-30000 kHz), the sideband (true = USB; CW is USB), and the rest as
+/// SSB_BFO in Hz. CW tunes [`CW_PITCH_HZ`] below. The chip hears the tune minus SSB_BFO, so the rest goes
+/// negated (ferrite#368: sent as it was, 7074.53 was heard at 7073.47; the ATS Mini's firmware negates it too).
 pub fn tune(freq: crate::freq::Freq10, mode_usb: bool, cw: bool) -> (u16, bool, i16) {
     let f = if cw { freq.saturating_sub(CW_PITCH_HZ / 10) } else { freq };
-    ((f / 100) as u16, mode_usb || cw, -((f % 100 * 10) as i16))
+    let hz = f * 10;
+    let grid = (hz + BFO_MAX_HZ) / (2 * BFO_MAX_HZ) * (2 * BFO_MAX_HZ);
+    let khz = (grid / 1000).clamp(149, 30_000);
+    (khz as u16, mode_usb || cw, (khz as i32 * 1000 - hz as i32).clamp(-16_383, 16_383) as i16) // the clamp: only below the chip's range
+}
+
+/// HF-19: SSB_MODE's audio bandwidth code for the HF screen's SSB filter (its order: 3, 2.2, 1.2, 0.5 kHz; the
+/// chip's codes 0 = 1.2, 1 = 2.2, 2 = 3.0, 3 = 4.0, 4 = 0.5, 5 = 1.0 kHz).
+pub fn audio_bw(filter: u8) -> u8 {
+    [2, 1, 0, 4][filter as usize % 4]
 }
 
 /// Glitchless sliding-window SI4732 SSB tuning:
@@ -301,30 +313,76 @@ impl SiAgcCtrl {
     }
 }
 
-/// HF-19: SSB_MODE's audio bandwidth code for the HF screen's SSB filter (its order: 3, 2.2, 1.2, 0.5 kHz; the
-/// chip's codes 0 = 1.2, 1 = 2.2, 2 = 3.0, 3 = 4.0, 4 = 0.5, 5 = 1.0 kHz).
-pub fn audio_bw(filter: u8) -> u8 {
-    [2, 1, 0, 4][filter as usize % 4]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// HF-19.1: the kHz, the sideband and the negated BFO rest; CW 700 Hz below on USB.
+    /// HF-19.1 (ferrite#368): the chip on the 28 kHz grid, the BFO the rest, negated: the chip hears tune - BFO.
     #[test]
-    fn tune_splits_khz_and_bfo() {
-        assert_eq!(tune(707_400, true, false), (7074, true, 0));
-        assert_eq!(tune(707_453, true, false), (7074, true, -530));
-        assert_eq!(tune(707_453, false, false), (7074, false, -530));
-        assert_eq!(tune(1_405_000, false, true), (14049, true, -300), "CW: 14.050 heard 700 Hz low, on USB");
-        assert_eq!(tune(14, true, true), (0, true, 0), "never below 0");
+    fn tune_splits_grid_and_bfo() {
+        assert_eq!(tune(707_400, true, false), (7084, true, 10_000), "7074.00: 7084 - 10 kHz");
+        assert_eq!(tune(707_453, false, false), (7084, false, 9_470), "7074.53: 7084 - 9.47 kHz");
+        assert_eq!(tune(1_405_000, false, true), (14056, true, 6_700), "CW: 14.050 heard 700 Hz low, on USB");
+        assert_eq!(tune(15_000, true, true), (149, true, -300), "CW at 150 kHz: the grid point kept at the chip's 149");
+        assert_eq!(tune(2_999_900, true, false), (29_988, true, -11_000), "29.999 MHz: the last grid point under 30 MHz");
+    }
+
+    /// HF-19.1: every frequency the SI4732 takes in SSB is heard where it is shown (tune - BFO), with the BFO
+    /// inside its range, and 100 Hz steps across a whole kHz keep the chip where it is (ferrite#368).
+    #[test]
+    fn tune_hears_the_frequency_shown() {
+        for f in (15_000u32..3_000_000).step_by(37) {
+            let (khz, _, bfo) = tune(f, true, false);
+            assert!(bfo.unsigned_abs() as u32 <= BFO_MAX_HZ, "{f}: bfo {bfo}");
+            assert_eq!(khz as i32 * 1000 - bfo as i32, f as i32 * 10, "{f}: heard where shown");
+        }
+        let at = |f| tune(f, false, false).0;
+        for k in [7_150u32, 3_700, 14_200] {
+            assert_eq!(at(k * 100 - 10), at(k * 100), "{k} kHz: 100 Hz below on the same tune");
+            assert_eq!(at(k * 100 + 10), at(k * 100));
+        }
     }
 
     /// HF-19.1: the screen's SSB filters to the chip's codes.
     #[test]
     fn audio_bw_codes() {
         assert_eq!([0, 1, 2, 3].map(audio_bw), [2, 1, 0, 4]);
+    }
+
+    fn fake(n: usize) -> std::vec::Vec<u8> {
+        (0..n * 8).map(|i| if i % 8 == 0 { if i % 64 == 0 { 0x15 } else { 0x16 } } else { (i * 7) as u8 }).collect()
+    }
+
+    /// HF-18: the flasher's header (as tools/ssbpatch.py writes it) parses; the stored header round-trips; wrong
+    /// magic, odd lengths, too few records or too long a patch are refused.
+    #[test]
+    fn headers() {
+        let p = fake(1979);
+        let sha = crate::sha256::sha256(&p);
+        let mut b = [0u8; HEADER];
+        b[..8].copy_from_slice(b"FERRSSB1");
+        b[8..12].copy_from_slice(&(p.len() as u32).to_le_bytes());
+        b[12..16].copy_from_slice(&1979u32.to_le_bytes());
+        b[20..52].copy_from_slice(&sha);
+        let got = bundle(&b).unwrap();
+        assert_eq!(got, Patch { len: 15_832, sha });
+        assert_eq!(stored(&store_header(&got, SOURCE_FLASHER)), Some(got));
+        let mut bad = b;
+        bad[0] = b'X';
+        assert!(bundle(&bad).is_none());
+        let mut odd = b;
+        odd[8] = 3;
+        assert!(bundle(&odd).is_none());
+        let mut few = b;
+        few[8..12].copy_from_slice(&800u32.to_le_bytes());
+        few[12..16].copy_from_slice(&100u32.to_le_bytes());
+        assert!(bundle(&few).is_none());
+        let mut big = b;
+        big[8..12].copy_from_slice(&(16_384u32).to_le_bytes());
+        big[12..16].copy_from_slice(&2048u32.to_le_bytes());
+        assert!(bundle(&big).is_none(), "the header and patch fit the 16 KB region");
+        assert!(records_ok(&p));
+        assert!(!records_ok(&p[8..]), "starts with a 0x15");
     }
 
     #[test]
@@ -387,41 +445,5 @@ mod tests {
         // Manual override pins fixed dB immediately
         assert_eq!(c.step(50, 112, 2_000, 20, 0, 18).0, Some(Some(18)));
         assert_eq!(c.step(50, 112, 2_000, 20, 0, 18).0, None);
-    }
-
-    fn fake(n: usize) -> std::vec::Vec<u8> {
-        (0..n * 8).map(|i| if i % 8 == 0 { if i % 64 == 0 { 0x15 } else { 0x16 } } else { (i * 7) as u8 }).collect()
-    }
-
-    /// HF-18: the flasher's header (as tools/ssbpatch.py writes it) parses; the stored header round-trips; wrong
-    /// magic, odd lengths, too few records or too long a patch are refused.
-    #[test]
-    fn headers() {
-        let p = fake(1979);
-        let sha = crate::sha256::sha256(&p);
-        let mut b = [0u8; HEADER];
-        b[..8].copy_from_slice(b"FERRSSB1");
-        b[8..12].copy_from_slice(&(p.len() as u32).to_le_bytes());
-        b[12..16].copy_from_slice(&1979u32.to_le_bytes());
-        b[20..52].copy_from_slice(&sha);
-        let got = bundle(&b).unwrap();
-        assert_eq!(got, Patch { len: 15_832, sha });
-        assert_eq!(stored(&store_header(&got, SOURCE_FLASHER)), Some(got));
-        let mut bad = b;
-        bad[0] = b'X';
-        assert!(bundle(&bad).is_none());
-        let mut odd = b;
-        odd[8] = 3;
-        assert!(bundle(&odd).is_none());
-        let mut few = b;
-        few[8..12].copy_from_slice(&800u32.to_le_bytes());
-        few[12..16].copy_from_slice(&100u32.to_le_bytes());
-        assert!(bundle(&few).is_none());
-        let mut big = b;
-        big[8..12].copy_from_slice(&(16_384u32).to_le_bytes());
-        big[12..16].copy_from_slice(&2048u32.to_le_bytes());
-        assert!(bundle(&big).is_none(), "the header and patch fit the 16 KB region");
-        assert!(records_ok(&p));
-        assert!(!records_ok(&p[8..]), "starts with a 0x15");
     }
 }

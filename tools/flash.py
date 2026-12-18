@@ -10,6 +10,7 @@
     python3 tools/flash.py PORT stock.BTF --backup flash.bin                  # back to stock, marker put back
     python3 tools/flash.py PORT ferrite-0.9.ffw --backup flash.bin           # an update file (decision 335)
     python3 tools/flash.py PORT target/ferrite-tx.ffw --backup flash.bin --dev-unsigned   # a local build's
+    python3 tools/flash.py PORT FILE.ffw --parts-only --part airlines.bin    # one part (the airline table: any build)
     python3 tools/flash.py PORT FILE.ffw --parts-only                         # only the SPI parts, radio running
 
 A `.ffw` (tools/ffw.py, UPD-20 - UPD-24) is checked whole before anything is written: the release key's signature
@@ -25,7 +26,8 @@ calibration present at 0xF000), and it must not hold a pending phone/Bluetooth u
 writes the update area, not even to clear it, so restore stock and update it the normal way first.
 
 The MCU's top 64 KB (0x080F0000, stock's marker sector: decision 338, BACKUP-12) holds one word only stock firmware
-writes (UV85 or BJ90, the model name on stock's info page); a Ferrite image past 948 KB overwrites it. Its first 16
+writes (UV85 or BJ90, the model name on stock's info page); a Ferrite image past 948 KB would overwrite it, and is
+refused for now: a 960 KB one boot-looped on the radio (ferrite#523; btf.ferrite_size_errors). Its first 16
 bytes are recorded at backup time in `marker.bin` beside the backup (fw/tools/backup.py, read with the reader's or
 hwtest's `mdump 0x080F0000 16`; or `--marker FILE`). A stock image (neither Ferrite, the reader nor the restorer) goes padded with
 0xFF through 0x080F07FF, the bootloader erasing that page, and the recorded word put back when it is a stock marker;
@@ -133,7 +135,10 @@ def enter_bootloader(port, wait):
                 port.write(b"UPDATE")
                 time.sleep(0.1)
         port.write(probe)
-        r = read_reply(port, 0.012)
+        # 50 ms: on Linux (the Xeon's ch341 driver) the bootloader's reply arrives about 14 ms after the probe, past
+        # the 12 ms this once waited (Nov 29, 2026: "no answer from the bootloader" every time there); room for slower
+        # drivers too (Windows). A reply ends the wait at once; the ~200 ms boot window still sees 3-4 probes.
+        r = read_reply(port, 0.05)
         if r and r[0] == CMD_PROBE:                           # 06 in the boot window, E5 once inside
             time.sleep(0.1)
             port.reset_input_buffer()
@@ -152,7 +157,7 @@ def command(port, cmd, seq=0, data=b"", timeout=2.0, tries=3):
     return None
 
 
-FERRITE_MARK = b"Ferrite terminal"
+FERRITE_MARK = btf.FERRITE_MARK
 CAL, SECTOR, UPDATE_AREA = 0xF000, 0x1000, 0x300000
 
 
@@ -271,6 +276,9 @@ def main():
                     help="take an unsigned .ffw (a local build): releases are signed with the release key")
     ap.add_argument("--parts-only", action="store_true",
                     help="a .ffw's SPI parts only, to a radio already running that build (no MCU flash)")
+    ap.add_argument("--part", action="append", metavar="NAME",
+                    help="with --parts-only: write only this part (e.g. airlines.bin; repeat for more). Any build's "
+                         "radio takes the airline table; the other parts only a radio running the file's build")
     ap.add_argument("--pin", help="the radio's PIN, if it has a PIN lock (for writing the SPI parts)")
     a = ap.parse_args()
     if not a.dry_run:
@@ -280,12 +288,14 @@ def main():
         except ferrite_link.PortError as e:
             sys.exit(str(e))
 
+    if a.part and not a.parts_only:
+        sys.exit("--part goes with --parts-only")
     parts = []
     if a.file.lower().endswith(".ffw"):
         import ffw
         try:
             m, entries, signed = ffw.check(open(a.file, "rb"), a.dev_unsigned)
-            parts = ffw.spi_parts(m, entries)
+            parts = ffw.pick(ffw.spi_parts(m, entries), a.part)
         except ffw.Refused as e:
             sys.exit("refusing the update file:\n  " + "\n  ".join(e.problems))
         print(ffw.describe(m, signed))
@@ -300,7 +310,7 @@ def main():
         data = open(a.file, "rb").read()
         is_btf = a.file.upper().endswith(".BTF")
     img = btf.unpack(data)[0] if is_btf else data
-    errs = btf.check_image(img, btf.BOOT_MAX if is_btf else btf.APP_MAX)
+    errs = btf.check_image(img, btf.BOOT_MAX if is_btf else btf.APP_MAX) + btf.ferrite_size_errors(img)
     if not parts:
         errs += check_sha256(a.file, data)
     if FERRITE_MARK in img:
@@ -343,8 +353,9 @@ def main():
             sys.exit(f"no SSB patch found in {a.ssb_from}")
         known = hashlib.sha256(patch).hexdigest() == ssbpatch.KNOWN_SHA256
         img, at = ssbpatch.bundle(img, patch)
-        if len(img) > btf.APP_MAX:
-            sys.exit("image plus SSB patch does not fit in MCU flash")
+        if len(img) > btf.APP_MAX or btf.ferrite_size_errors(img):
+            sys.exit("image plus SSB patch does not fit in MCU flash"
+                     + "".join(f"\n  {e}" for e in btf.ferrite_size_errors(img)))
         print(f"SSB patch from {a.ssb_from}: {len(patch)} bytes, {'known' if known else 'UNKNOWN (Ferrite will ask)'}, "
               f"bundled at 0x{btf.APP_BASE + at:08X}")
         is_btf = False                         # repack below
@@ -411,7 +422,7 @@ def write_spi(a, parts):
         ffw.write_parts(lambda ty, p: r.link.ask(ty, p), r.hello, parts)
     except ffw.Refused as e:
         sys.exit("SPI parts not written:\n  " + "\n  ".join(e.problems) +
-                 "\n(the firmware runs without them: short messages, the plain terminal, no logo)")
+                 "\n(the firmware runs without them: short messages, no logo)")
     finally:
         r.close()
 

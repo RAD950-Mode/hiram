@@ -112,6 +112,8 @@ impl App {
         self.sat.utc.map(|(u, at)| u.wrapping_add(self.now.wrapping_sub(at) / 1000))
     }
 
+    /// Out of line: called from about 60 places, each inlined copy cost more than the call.
+    #[inline(never)]
     pub(crate) fn sat_data(&self) -> &dyn SatData {
         match &self.satd {
             Some(d) => &**d,
@@ -169,7 +171,11 @@ impl App {
         let Some(now) = now else { return };
         self.alarm_tick(now);
         if open && self.radio.mode == crate::screens::activity::Mode::Sat {
-            self.sat_retune(now, false);
+            if self.sat_on_pass() {
+                self.sat_retune(now, false);
+            } else {
+                self.sat_idle(); // SAT-1: the list tunes no downlink (decision 503)
+            }
         }
         if self.sat.toast_at != 0 && self.now.wrapping_sub(self.sat.toast_at) >= TOAST_MS {
             self.sat.toast_at = 0;
@@ -299,11 +305,30 @@ impl App {
     }
 
     /// The mode's start and stop (MODE-2): both chips taken with the downlink tuned, or given back (SAT-1).
+    /// Decision 503: the downlink only with a pass open that is still there; otherwise (the list, a satellite since
+    /// deleted) both chips taken with nothing tuned. Sending nothing, as a pass left from an earlier visit whose
+    /// satellite had gone did, left the Radio task on home with SAT-25's monitor latched on the active slot: its
+    /// route and the amp open on the noise (black, Nov 29, 2026).
     pub(crate) fn sat_start(&mut self) {
         self.sat.sent = (ferrite_core::msg::SAT_IDLE, 0, 0, false, 0);
         match self.sat_now() {
-            Some(now) if self.sat.cur.is_some() => self.sat_retune(now, true),
+            Some(now) if self.sat_on_pass() && self.sat_cur().is_some() => self.sat_retune(now, true),
             _ => self.out.push(RadioCmd::SatRx(ferrite_core::msg::SAT_IDLE)),
+        }
+    }
+
+    /// A pass open on the satellite screen (up or under the screen up): its page, pointing page, keyed or options.
+    pub(crate) fn sat_on_pass(&self) -> bool {
+        use crate::Screen;
+        core::iter::once(&self.screen).chain(self.back.iter().flatten()).any(|s| matches!(s, Screen::Sat(x) if x.on_pass()))
+    }
+
+    /// SAT-1 (decision 503): the pass list: both chips kept with nothing tuned, once, unkeyed; the next pass page
+    /// tunes its downlink at once.
+    fn sat_idle(&mut self) {
+        if self.sat.sent.0 != ferrite_core::msg::SAT_IDLE && self.radio.keyed.is_none() {
+            self.out.push(RadioCmd::SatRx(ferrite_core::msg::SAT_IDLE));
+            (self.sat.sent, self.sat.sent_s) = ((ferrite_core::msg::SAT_IDLE, 0, 0, false, 0), 0);
         }
     }
 

@@ -131,6 +131,12 @@ impl App {
             self.show_toast(b"No remote TX", b"APRS frequency", false);
             return Err("APRS frequency: data only: PTT on the radio, twice");
         }
+        // LINK-20.16: never on the satellite screens: their PTT keys the satellite's uplink (SAT_SLOT), not the slot's,
+        // so a remote key-up there went out for a moment and was then let go (black, Nov 30, 2026); PTT on the radio
+        if matches!(self.screen, Screen::Sat(_)) {
+            self.show_toast(b"No remote TX", b"satellites", false);
+            return Err("satellites: PTT on the radio");
+        }
         // APRS-18: a PTT there sends or opens a message; remote PTT is voice only.
         if matches!(self.screen, Screen::Compose(_)) || self.aprs_slot(s) {
             return Err(if self.pager_on() { "Pager: no voice there" } else { "APRS: no voice there" });

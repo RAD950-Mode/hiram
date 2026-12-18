@@ -19,12 +19,21 @@ AWAKE = 0xBFF1
 
 
 def quiet(t, watch="Off", bsave="Off"):
-    """Scans stopped, watch and Battery Save as asked: one chip in use, nothing hopping. Returns the scans to
-    restart (`t.put_back`)."""
+    """Scans stopped, watch and Battery Save as asked, APRS mode off (its slot C keeps a chip awake, APRS-16): one
+    chip in use, nothing hopping. Returns the scans to restart (`t.put_back`)."""
+    t.aprs_off()
     stopped = t.stop_scans()
     t.set("0 1 1", watch)
     t.set("0 7 7 1", bsave)
     return stopped
+
+
+def relay_minute(t):
+    """SAFE-22: more than 10 relay switches in a minute holds the relay where it is. Tests that check PC4 wait out
+    the minute first: the tests before them (28.4 MHz and back, the relay tests) may have used it up."""
+    if not t.sim:
+        t.note("waiting 61 s: the relay guard's minute (SAFE-22)")
+        time.sleep(61)
 
 
 def chip_of(mhz):
@@ -64,6 +73,7 @@ def relay_follows_the_active_slot(t):
     """The relay (PC4) follows the active slot only: A on 28.4 MHz active, set; B (2 m) active, clear; A again,
     set; a scan running on B meanwhile never moves it."""
     t.bench()
+    relay_minute(t)
     stopped = quiet(t, watch="A+B")
     try:
         t.cmd("slot A vfo 28.4")
@@ -229,7 +239,8 @@ def turns(t, reset=False):
 def turns_on_a_shared_chip(t):
     """A and B both on chip 0 (146.55 and 147.00 MHz), watch A+B, Battery Save off, nothing heard: the Radio task's
     own turn counts (`bk turns`, WATCH-17.1), read 6 s apart, give mean turns of 150 ms on A (active) and 70 ms on
-    B, each within 20 ms. Reading REG_38 over the link can't time them: one read takes about 160 ms."""
+    B, each within 20 ms. Reading REG_38 over the link can't time them: one read takes about 160 ms. A carrier on
+    either skips the test: a receiving slot holds the chip (no retune, so no turns are timed)."""
     t.bench()
     stopped = quiet(t, watch="A+B")
     try:
@@ -238,9 +249,19 @@ def turns_on_a_shared_chip(t):
         t.cmd("slot A active")
         t.home()
         time.sleep(1)
+        heard = []
+
+        def listen():
+            u = t.ui(0)
+            heard.extend(f"{L} {u.cards[L].get('s')}" for L in "AB" if u.cards[L].get("rx") or u.cards[L].get("meter", 0) > 5)
+
+        listen()
         t0, s0 = turns(t, reset=True), time.time()
-        time.sleep(6)
+        for _ in range(6):
+            time.sleep(1)
+            listen()
         t1, s1 = turns(t), time.time()
+        t.need(not heard, f"a carrier on 146.55 or 147.0 held the chip: {heard[:3]}")
         # After the reset the counts start at 0, so t1 is the difference; t0 (since boot) is only noted.
         n = {s: t1[s][0] for s in "AB"}
         mean = {s: t1[s][1] / n[s] if n[s] else 0.0 for s in "AB"}
@@ -311,6 +332,7 @@ def hf_mode_relay_and_si(t):
     the SI4732, energised on chip 1, HF-11); leaving, the SI4732 is off (its answer says so) and PC4 follows the
     active slot again (A on 28.4 MHz: set); `si prop` reads a property while it runs."""
     t.bench()
+    relay_minute(t)
     from .modes import HfVfo, hf_mode, hf_type
     stopped = quiet(t)
     try:
@@ -346,9 +368,10 @@ def hf_mode_relay_and_si(t):
 
 @test("HF-33", "BCR-19", "PWR-6", needs=("bench",), where="radio", slow=True, pages=("Hf", "Home"))
 def battery_save_beside_the_si4732(t):
-    """Battery Save Level 1 with the SI4732 playing: the BK4829s keep their sleep cycle (REG_30 0 and 0xBFF1 seen),
-    the SI4732 stays awake (it answers); with a broadcast slot playing the band's receive select (PB0/PE12) stays
-    on through the sleeps, and the broadcast plays on (40 s without a key)."""
+    """Battery Save Level 1 with the SI4732 playing and B watched: the BK4829s stay awake (BCR-19, decision 413:
+    each sleep and wake clicked in the broadcast; ferrite#610: this test still expected decision 73's sleep cycle),
+    so chip 0 reads REG_30 0xBFF1 throughout, never 0; a band receive select (PB0/PE12) stays on, the SI4732 stays
+    awake (it answers), and the broadcast plays on (40 s without a key)."""
     t.bench()
     stopped = quiet(t, watch="A+B", bsave="Level 1")
     try:
@@ -359,8 +382,8 @@ def battery_save_beside_the_si4732(t):
         time.sleep(40)
         s = samples(lambda: (t.bk(0, 0x30), t.pin("PB0"), t.pin("PE12")), 4)
         vals = {v[0] for _, v in s}
-        t.check(AWAKE in vals and 0 in vals, "chip 0 (B, watched) sleeps and wakes", sorted(vals))
-        t.check(all(v[1] or v[2] for _, v in s), "a receive select stays on through the sleeps", s[:6])
+        t.check(vals == {AWAKE}, "chip 0 (B, watched) stays awake beside the broadcast (BCR-19)", sorted(vals))
+        t.check(all(v[1] or v[2] for _, v in s), "a receive select stays on", s[:6])
         u = t.ui()
         t.check(u.state.get("fm") == 1, "the broadcast plays on", u.state)
         ok, out = t.cmd_err("si 10 00")
@@ -414,23 +437,24 @@ def scope_listen_tunes_the_chip(t):
         t.put_back(stopped)
 
 
-@test("APRS-16", "DEC-8", needs=("bench",), where="radio", pages=("Home",))
+@test("APRS-16", "DEC-8", needs=("bench", "tx-dry"), where="radio", pages=("Home",))
 def kept_chips_stay_awake(t):
     """APRS mode on with watch off: C (144.39) is watched, its chip kept awake beside the active one through
     Battery Save (REG_30 never 0 on it over a few seconds); a pager decoder running (0 4 2 2 Decode on, a slot on its
-    frequency) keeps its chip out of the sleep likewise."""
+    frequency) keeps its chip out of the sleep likewise. APRS mode is UNSAFE (it may ack a message): set as an owner
+    setting, so only with Dry TX on, and put back after."""
     t.bench()
     stopped = quiet(t, watch="Off", bsave="Level 1")
     try:
         t.cmd("slot A vfo 446.1")
         t.cmd("slot A active")
-        t.set("0 5 3", "On")
+        t.owner_set("0 5 3", "On")
         u = t.home()
         t.eq(u.cards["C"]["kind"], "aprs", "APRS mode: C is the APRS card")
         time.sleep(2)
         s = [t.bk(0, 0x30) for _ in range(30)]
         t.check(0 not in s, "C's chip (0) never asleep", s)
-        t.set("0 5 3", "Off")
+        t.owner_set("0 5 3", "Off")
         t.home()
         t.set("0 4 2 2", "On")
         f = t.get("0 4 2 3")
@@ -514,22 +538,26 @@ def swd_pins_never_remapped(t):
 
 @test("DISP-16.1", needs=("bench",), where="radio", pages=())
 def brightness_duty_table(t):
-    """Brightness 1-10 (0 7 4 2): the screen's PWM (TMR8 C1DT) reads 216, 312, 432, 600, 864, 1200, 1704, 2400, 3408
-    and 4800 (4.5 % to 100 % of 4800); the keypad light's (TMR2 C2DT, 0 7 4 5 "with the screen") the same curve at
-    half (DISP-22.1: thousandths x 500 / 1000, then of 4800)."""
+    """Brightness 1-10 (0 7 4 2): the screen's PWM (TMR8 C1DT) is 4.5, 6.5, 9, 12.5, 18, 25, 35.5, 50, 71 and 100 %
+    of its nominal period, 3787 counts at 120 MHz (757 in Low Power Mode; DISP-23.1, decision 472: the period is
+    dithered, the compare isn't, so level 10's compare is the nominal period); the keypad light's (TMR2 C2DT, 0 7 4 5
+    "with the screen") the same curve at half (DISP-22.1: thousandths x 500 / 1000) of its 2 kHz period (TMR2 PR + 1)."""
     t.bench()
     t.need(t.get("0 7 4 5") == "With screen", "the keypad light isn't 'with the screen'")
-    want = [216, 312, 432, 600, 864, 1200, 1704, 2400, 3408, 4800]
+    curve = [45, 65, 90, 125, 180, 250, 355, 500, 710, 1000]  # lights::BRIGHTNESS, thousandths
     got = []
     for n in range(1, 11):
         t.set("0 7 4 2", str(n))
         t.keys("UP")  # a key: the screen (and the keypad light) lit
         time.sleep(0.2)
-        got.append((t.mem32(0x40013434)[0] & 0xFFFF, t.mem32(0x40000038)[0] & 0xFFFF))
+        got.append((t.mem32(0x40013434)[0] & 0xFFFF, t.mem32(0x40000038)[0] & 0xFFFF, t.mem32(0x4000002C)[0] & 0xFFFF))
         t.keys("DOWN")
-    t.eq([g[0] for g in got], want, "the screen's duty")
-    curve = [45, 65, 90, 125, 180, 250, 355, 500, 710, 1000]  # lights::BRIGHTNESS, thousandths
-    t.eq([g[1] for g in got], [c * 500 // 1000 * 4800 // 1000 for c in curve], "the keypad light's (DISP-22.1)")
+    n = got[-1][0]
+    t.check(n in (3787, 757), "level 10: the screen's compare is the whole nominal period (3787, or 757 at 24 MHz)", n)
+    t.eq([g[0] for g in got], [c * n // 1000 if c < 1000 else n for c in curve], "the screen's duty")
+    kp = got[-1][2] + 1
+    t.check(kp in (60000, 12000), "the keypad light's period: 2 kHz (60000, or 12000 at 24 MHz)", kp)
+    t.eq([g[1] for g in got], [c * 500 // 1000 * kp // 1000 for c in curve], "the keypad light's (DISP-22.1)")
 
 
 @test("DISP-15.5", needs=("bench",), where="radio", slow=True, pages=("Home",))

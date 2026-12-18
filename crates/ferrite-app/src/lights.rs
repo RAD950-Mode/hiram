@@ -7,20 +7,26 @@
 //!   only wakes it; PTT acts at once (decision 63). Receive and transmit wake it and hold it lit only as 0 7 4 4
 //!   says (DISP-15); with 0 7 4 3 on, a lit screen stays lit through a transmission, off it is dark while keyed
 //!   (DISP-26).
+//! - **Dim** (0 7 4 6, DISP-15.8): with it on, the backlight time dims the screen ([`DIM_DUTY`]) instead; it stays
+//!   drawn, and goes dark after 0 7 4 7's longer time if one is set (DISP-15.9). Whatever wakes a dark screen
+//!   brings a dimmed one back to full brightness, the waking key too (it only wakes).
 //! - **Brightness:** 0 7 4 2's level for the theme (night red its own), as a PWM duty: [`App::backlight_duty`]
 //!   (DISP-16, DISP-23).
 //! - **LEDs:** red while transmitting, green while a slot receives; while the screen is dark, a heartbeat in the
 //!   battery's colour (green above 80 %, yellow = both between the low warning and 80 %, red at or below it):
 //!   one short flash every 5 s, or a double flash every 2 s while a message or alert is unread. A big link transfer
-//!   (Console reading or writing records) flashes green while it runs and for a moment after (DISP-30).
+//!   is tracked (the update's busy note) but lights nothing; only the stock restore flashes green (DISP-30).
 
-use crate::settings::{AUTO_LOCK_TIMES, AUTO_OFF_TIMES, BACKLIGHT_TIMES};
+use crate::settings::{AUTO_LOCK_TIMES, AUTO_OFF_TIMES, BACKLIGHT_TIMES, DIM_OFF_TIMES};
 use crate::App;
 
 /// 0 7 4 2's levels 1-10 as PWM duty, thousandths, for the screen and the keypad light alike: a geometric curve
 /// (each step about 1.41 times the last), so the steps look even to the eye. Level 1 is 4.5 %, the dimmest found
 /// readable on the radio (Oct 12, 2026: the old 2 % was too dark); level 10 is full on.
 pub const BRIGHTNESS: [u16; 10] = [45, 65, 90, 125, 180, 250, 355, 500, 710, 1000];
+
+/// DISP-15.8: a dimmed screen's duty (thousandths): level 1's, the dimmest found readable on the radio.
+pub const DIM_DUTY: u16 = BRIGHTNESS[0];
 
 /// DISP-22.1: the keypad light's curve is the screen's scaled to this top (thousandths): half the power at every
 /// level (Alex, Oct 22, 2026; on the launch-defaults list).
@@ -40,6 +46,11 @@ const SWALLOW: u8 = 8;
 const TX_DARK: u8 = 16;
 /// A big link transfer was seen (DISP-30): [`App::xfer`] holds when.
 const XFER: u8 = 32;
+/// DISP-22.2 (decision 507): keyed (any key-up): the keypad light is off, whatever 0 7 4 5 says. Its 2 kHz PWM got
+/// into the transmitted audio (about 70 Hz deviation at full brightness, measured on black, Nov 29, 2026).
+const TX_KEYS: u8 = 64;
+/// DISP-15.8: dimmed (0 7 4 6): the backlight time ran out with Dim on; never with [`DARK`].
+const DIM: u8 = 128;
 
 /// DISP-30: the transfer flash goes on this long after the last frame of a big transfer.
 pub const XFER_LINGER_MS: u32 = 1000;
@@ -78,6 +89,11 @@ impl App {
         self.lit & DARK != 0
     }
 
+    /// DISP-15.8: the screen is dimmed (0 7 4 6): lit at [`DIM_DUTY`] and drawn, but a key only wakes it.
+    pub fn dimmed(&self) -> bool {
+        self.lit & DIM != 0
+    }
+
     /// The backlight's PWM duty in thousandths (DISP-16, DISP-23): 0 while dark, else 0 7 4 2's level for the theme
     /// in use on a perceptual curve, 1000 at 10.
     pub fn backlight_duty(&self) -> u16 {
@@ -85,6 +101,7 @@ impl App {
             return 0;
         }
         let d = BRIGHTNESS[self.set.brightness() as usize - 1];
+        let d = if self.dimmed() { d.min(DIM_DUTY) } else { d }; // DISP-15.8
         if self.low_power() { d.min(crate::lpm::LPM_BACKLIGHT) } else { d } // PWR-24.5
     }
 
@@ -100,9 +117,13 @@ impl App {
     }
 
     /// The keypad light (0 7 4 5, DISP-22): with the screen, or for [`KEY_LIGHT_MS`] after any key or knob step
-    /// (the one that woke the screen too).
+    /// (the one that woke the screen too); never while keyed (DISP-22.2). A dimmed screen counts as dark here
+    /// (DISP-15.8: the keys go out with the full brightness).
     pub fn keypad_lit(&self) -> bool {
-        let lit = !self.dark() && self.lit & TX_DARK == 0;
+        if self.lit & TX_KEYS != 0 {
+            return false; // DISP-22.2: never while keyed
+        }
+        let lit = !self.dark() && !self.dimmed() && self.lit & TX_DARK == 0;
         match self.set.keypad_light {
             0 => false,
             1 => lit,
@@ -118,8 +139,8 @@ impl App {
         w
     }
 
-    /// DISP-30: a frame of a big link transfer (records read or written) came now: the LED flashes green while they
-    /// come and for [`XFER_LINGER_MS`] after the last.
+    /// DISP-30: a frame of a big link transfer (records read or written) came now: [`Self::transferring`] holds for
+    /// [`XFER_LINGER_MS`] after the last (the LED stays as it was, decision 537).
     pub(crate) fn link_transfer(&mut self, now: u32) {
         self.xfer = now;
         self.lit |= XFER;
@@ -148,13 +169,8 @@ impl App {
             // SQL-13.1: a carrier lights it, not level 0's always-open or monitor
             return Leds { green: true, ..Leds::default() };
         }
-        // DISP-30: a big link transfer flashes green, lit screen or dark, over the heartbeat; the flash ends
-        // XFER_LINGER_MS after the last frame (next_ms brings the tick back for it).
-        if self.transferring() {
-            let (green, next) = xfer_flash(self.now);
-            let left = XFER_LINGER_MS - self.xfer_ago();
-            return Leds { red: false, green, next_ms: next.min(left).max(1) };
-        }
+        // DISP-30 (decision 537): a link transfer lights nothing. Pocket's catch-up after power-on looked like a
+        // fault; only the stock restore, which has its own screen, still flashes (`firmware/src/tasks/restore.rs`).
         if mode < 2 || !self.dark() {
             return Leds::default();
         }
@@ -183,13 +199,14 @@ impl App {
         Leds { red: false, green: false, next_ms }
     }
 
-    /// A key or the knob while dark: light up; true when this input only woke the screen.
+    /// A key or the knob while dark or dimmed (DISP-15.8): full brightness; true when this input only woke the
+    /// screen.
     pub(crate) fn wake(&mut self, now: u32) -> bool {
         self.seen = now;
         self.pressed = now;
         self.lit &= !WARNED;
-        if self.dark() {
-            self.lit &= !DARK;
+        if self.lit & (DARK | DIM) != 0 {
+            self.lit &= !(DARK | DIM);
             return true;
         }
         false
@@ -212,7 +229,8 @@ impl App {
     }
 
     /// The backlight time runs out now, as if no key had been pressed for it (the simulators' "Screen off"
-    /// button, to see the dark-screen heartbeat). Nothing when the backlight is set to stay on.
+    /// button, to see the dark-screen heartbeat; with Dim on, the dimmed screen). Nothing when the backlight is set
+    /// to stay on.
     pub fn backlight_out(&mut self) {
         let bl = BACKLIGHT_TIMES[self.set.backlight as usize % BACKLIGHT_TIMES.len()] as u32 * 1000;
         if bl != 0 {
@@ -248,12 +266,20 @@ impl App {
         } else {
             self.lit &= !TX_DARK;
         }
+        if tx {
+            self.lit |= TX_KEYS; // DISP-22.2
+        } else {
+            self.lit &= !TX_KEYS;
+        }
         let idle = now.wrapping_sub(self.seen);
         let bl = BACKLIGHT_TIMES[self.set.backlight as usize % BACKLIGHT_TIMES.len()] as u32 * 1000;
         if bl != 0 && idle >= bl && self.lit & WARNED == 0 {
-            self.lit |= DARK;
+            // DISP-15.8, DISP-15.9: dimmed instead with 0 7 4 6 on, until 0 7 4 7's time more (if any)
+            let more = DIM_OFF_TIMES[self.set.dim_off as usize % DIM_OFF_TIMES.len()] as u32 * 60_000;
+            let dim = self.set.dim && (more == 0 || idle - bl < more);
+            self.lit = self.lit & !(DARK | DIM) | if dim { DIM } else { DARK };
         } else if idle < bl || bl == 0 {
-            self.lit &= !DARK;
+            self.lit &= !(DARK | DIM);
         }
         // KEY-20: keys and the knob only (receiving doesn't keep the keys unlocked).
         let lock = AUTO_LOCK_TIMES[self.set.auto_lock as usize % AUTO_LOCK_TIMES.len()] as u32 * 1000;
@@ -266,7 +292,7 @@ impl App {
             if idle >= off {
                 self.lit |= WANT_OFF;
             } else if idle + OFF_WARN_MS >= off && self.lit & WARNED == 0 {
-                self.lit = (self.lit | WARNED) & !DARK;
+                self.lit = (self.lit | WARNED) & !(DARK | DIM);
                 self.show_toast(b"Off in 10 s", b"press a key", false);
             }
         }

@@ -18,7 +18,9 @@ Installing (`flash.py`, Console): the signature and every hash are checked first
 explicit developer flag (`--dev-unsigned`). Then the backup as today, the MCU flashed, then the SPI parts over the
 link's raw write (LINK-60). A part aimed at calibration (0x00F000-0x00FFFF), the update area (0x300000 up), the
 layout header or the migration mark, or outside the layout 3 region parts may use, is refused whatever the manifest
-says (UPD-24).
+says (UPD-24). Every part names the manifest's build in its header, except the airline table (`airlines.bin` at
+0x0C0000, ACARS-6, decision 495): the same for every build, it is checked by its own header (magic `FAIR`, count,
+CRC-32 of the rows) so Console can write a newer list to any build.
 """
 import argparse
 import base64
@@ -35,7 +37,9 @@ FORMAT = "ferrite-update-1"
 MODEL = "RT-950"          # the model tag the bootloader checks (btf.MODEL_OFF)
 LAYOUT = 3                # crates/ferrite-core/src/layout.rs LAYOUT_VERSION
 PUBKEY = os.path.join(ROOT, "minisign.pub")
-BTF_MAX = 0xFD000 + 0x400  # the bootloader's image limit, plus the BTF's own header block
+# A Ferrite image's limit (948 KB, below 0x080F0000: btf.FERRITE_MAX, ferrite#523; the bootloader's own is 0xFD000),
+# plus the BTF's own header block. An update file only ever carries a Ferrite image.
+BTF_MAX = 0xED000 + 0x400
 SECTOR = 0x1000
 
 # UPD-24: never written, whatever a manifest says (layout.rs: CALIBRATION, UPDATE_AREA, LAYOUT_HEADER, MIGRATE_MARK).
@@ -45,9 +49,11 @@ LAYOUT_HEADER = (0x000000, 0x001000)
 MIGRATE_MARK = (0x00E000, 0x00F000)
 FORBIDDEN = [("calibration", CALIBRATION), ("the update area", UPDATE_AREA), ("the layout header", LAYOUT_HEADER),
              ("the migration mark", MIGRATE_MARK)]
-# The layout 3 regions SPI parts may go in (layout.rs): the text pack, the dictionary, language packs, boot screens,
-# fonts.
-PART_REGIONS = [("text pack", (0x090000, 0x0A0000)), ("dictionary", (0x0B0000, 0x0C0000)), ("language packs", (0x210000, 0x240000)),
+# The layout 3 regions SPI parts may go in (layout.rs): the text pack, the dictionary, the airline table, language
+# packs, boot screens, fonts.
+AIRLINES = (0x0C0000, 0x0C8000)  # layout.rs AIRLINES: the airline table (ACARS-6), its own header, no build's
+PART_REGIONS = [("text pack", (0x090000, 0x0A0000)), ("dictionary", (0x0B0000, 0x0C0000)), ("airline table", AIRLINES),
+                ("language packs", (0x210000, 0x240000)),
                 ("boot screens", (0x240000, 0x280000)), ("fonts", (0x280000, 0x2C0000))]
 PART_HEADER = 32
 PART_FORMAT = 1
@@ -233,6 +239,18 @@ def part_header(b):
     return magic.decode("latin-1"), fmt, build.rstrip(b"\0").decode("latin-1"), n, crc
 
 
+def airline_rows(b):
+    """The airline table's row count (ferrite_core::airlines::check_table): its header (magic FAIR, version 1, count,
+    CRC-32 of the rows), its size exactly the header and the rows. None when it isn't one."""
+    import zlib
+    if len(b) < 16:
+        return None
+    magic, ver, n, crc = struct.unpack("<4sHHI", b[:12])
+    if magic != b"FAIR" or ver != 1 or n == 0 or len(b) != 16 + 29 * n or zlib.crc32(b[16:]) != crc:
+        return None
+    return n
+
+
 def make_manifest(btf, parts, kind, build, version, model=MODEL, layout=LAYOUT):
     """The manifest for an image and its parts ([(name, bytes, addr, most)])."""
     files = [{"file": "firmware.btf", "target": "mcu", "size": len(btf), "sha256": sha256(btf), "max": BTF_MAX}]
@@ -332,6 +350,10 @@ def check(path_or_bytes, dev_unsigned=False, pubkey_text=None):
             if why:
                 problems.append(why)
                 continue
+            if AIRLINES[0] <= f.get("addr") < AIRLINES[1]:
+                if airline_rows(b) is None:
+                    problems.append(f"{name}: not an airline table (its header, size or CRC)")
+                continue
             h = part_header(b)
             if h is None or h[1] != PART_FORMAT or h[2] != m.get("build") or h[3] + PART_HEADER != len(b):
                 problems.append(f"{name}: its header doesn't name this build ({m.get('build')})")
@@ -356,6 +378,18 @@ def spi_parts(m, entries):
                 raise Refused([why])
             out.append((f["file"], f["addr"], b))
     return out
+
+
+def pick(parts, names):
+    """Only the parts named (`flash.py --part airlines.bin`, the file names without `spi/`), in the file's order;
+    all of them when none is named. Refused when a name isn't in the file."""
+    if not names:
+        return parts
+    have = {n[4:] if n.startswith("spi/") else n for n, _, _ in parts}
+    missing = [n for n in names if n not in have]
+    if missing:
+        raise Refused([f"no part {n} in this file (it has {', '.join(sorted(have))})" for n in missing])
+    return [p for p in parts if (p[0][4:] if p[0].startswith("spi/") else p[0]) in names]
 
 
 # ---- writing the parts over the link (LINK-59 - LINK-62) ---------------------------------------------------------

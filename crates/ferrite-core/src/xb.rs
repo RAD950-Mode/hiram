@@ -141,6 +141,13 @@ impl Repeater {
         }
     }
 
+    /// The side has opened and is still within its detect time (ready, not held, not locked): the receive hop
+    /// waits on it, so a signal that starts late in a hop slice is there to qualify rather than dropped by the
+    /// move (ferrite#565). At most [`DETECT_MS`]: by then it is a pass, or it closed.
+    pub fn pending(&self, side: u8) -> bool {
+        self.cfg.allows_from(side) && self.st == St::Ready && !self.held && !self.lock[side as usize] && self.open[side as usize].is_some()
+    }
+
     /// The side being repeated now (its receiver must stay selected), if passing.
     pub fn from(&self) -> Option<u8> {
         match self.st {
@@ -194,19 +201,35 @@ impl Repeater {
                         self.timed_out = None;
                     }
                 }
-                None => {}
+                // Not listened to this tick (the receive hop is on the other side): what it last showed is stale.
+                // Kept, a 10 ms blip just before the hop would count as open for 30 ms once the hop was away and
+                // key a pass on nothing (ferrite#565). Its lock stays until it is heard closed.
+                None => {
+                    if self.from() != Some(i as u8) {
+                        self.open[i] = None;
+                    }
+                }
             }
         }
         if self.held {
             return None;
         }
         let cmd = match self.st {
-            St::Ready => (0..2u8).find(|&i| !self.lock[i as usize] && self.open[i as usize].is_some_and(|t| now.wrapping_sub(t) >= DETECT_MS)).map(|from| {
-                (self.st, self.pass_t, self.rf_t, self.unided) = (St::Pass { from, last_open: now }, now, Some(now), true);
-                self.live.passes = self.live.passes.saturating_add(1);
-                self.live.last_dir = from + 1;
-                Cmd::Key { from }
-            }),
+            St::Ready => (0..2u8)
+                .find(|&side| {
+                    let i = side as usize;
+                    // One-way mode may stay on the downlink. Only key on a fresh input reading.
+                    self.cfg.allows_from(side)
+                        && (!self.cfg.one_way() || heard[i] == Some(true))
+                        && !self.lock[i]
+                        && self.open[i].is_some_and(|t| now.wrapping_sub(t) >= DETECT_MS)
+                })
+                .map(|from| {
+                    (self.st, self.pass_t, self.rf_t, self.unided) = (St::Pass { from, last_open: now }, now, Some(now), true);
+                    self.live.passes = self.live.passes.saturating_add(1);
+                    self.live.last_dir = from + 1;
+                    Cmd::Key { from }
+                }),
             St::Pass { from, last_open } | St::Hang { from, last_open } => {
                 let open = self.open[from as usize].is_some();
                 let last_open = if open { now } else { last_open };
@@ -349,6 +372,33 @@ mod tests {
             }
             *t += 10;
         }
+    }
+
+    /// XB-4.1 (ferrite#565): a 10 ms blip on A just before the hop moved to B is not a pass; A's stale open is
+    /// dropped once A isn't listened to. A real signal on A, heard again when the hop returns, still keys.
+    #[test]
+    fn a_blip_before_the_hop_moved_away_is_not_a_pass() {
+        let mut r = Repeater::new(XbCfg { hang_ds: 0, ..XbCfg::DEFAULT }, 0);
+        assert_eq!(r.tick(0, [Some(true), None]), None, "the blip on A");
+        assert!(r.pending(0));
+        for t in (10..200).step_by(10) {
+            assert_eq!(r.tick(t, [None, Some(false)]), None, "listening to B at {t} ms: nothing from A's blip");
+        }
+        assert!(!r.pending(0));
+        let (mut t, mut out) = (200, Vec::new());
+        run(&mut r, &mut t, 300, [Some(true), None], &mut out);
+        assert_eq!(out.first(), Some(&(200 + DETECT_MS, Cmd::Key { from: 0 })), "a real signal on A keys");
+    }
+
+    /// XB-4.1 (ferrite#565): pending covers only the detect time; a locked side (self-hold) or a pass is not pending.
+    #[test]
+    fn pending_only_while_qualifying() {
+        let mut r = Repeater::new(XbCfg { hang_ds: 0, ..XbCfg::DEFAULT }, 0);
+        assert!(!r.pending(0) && !r.pending(1));
+        r.tick(0, [Some(true), Some(false)]);
+        assert!(r.pending(0) && !r.pending(1));
+        assert_eq!(r.tick(DETECT_MS, [Some(true), Some(false)]), Some(Cmd::Key { from: 0 }));
+        assert!(!r.pending(0), "a pass, no longer pending");
     }
 
     #[test]
@@ -528,5 +578,35 @@ mod tests {
         assert_eq!((x.strip[XB_COLS - 2], x.strip[XB_COLS - 3]), (20, -10));
         assert_eq!(x.duty, 5, "30 s busy in the last 10 minutes");
         assert_eq!(x.next_id_s as u32, (ID_MS - 6 * 60_000) / 1000);
+    }
+
+    /// XB-21: one-way repeats only from the input side; the downlink side's activity never keys a pass.
+    #[test]
+    fn one_way_relays_only_source_side() {
+        let mut cfg = XbCfg::DEFAULT;
+        cfg.set_dir(1); // 1 -> 2
+        assert_eq!(cfg.rx_only_side(), Some(1));
+        let mut r = Repeater::new(cfg, 0);
+        // Side 2 opening does NOT key side 1.
+        assert_eq!(r.tick(0, [Some(false), Some(true)]), None);
+        assert!(!r.pending(1), "downlink activity does not qualify for a pass");
+        assert_eq!(r.tick(DETECT_MS + 10, [Some(false), Some(true)]), None);
+        // Side 1 opening DOES key side 2.
+        assert_eq!(r.tick(100, [Some(true), Some(false)]), None);
+        assert_eq!(r.tick(100 + DETECT_MS, [Some(true), Some(false)]), Some(Cmd::Key { from: 0 }));
+    }
+
+    /// XB-21: a pass starts only on a fresh reading of the input side, never from one taken before the receiver
+    /// went to the downlink.
+    #[test]
+    fn one_way_does_not_key_from_an_old_input_while_listening_to_downlink() {
+        let mut cfg = XbCfg::DEFAULT;
+        cfg.set_dir(1);
+        let mut r = Repeater::new(cfg, 0);
+        assert_eq!(r.tick(10, [Some(true), None]), None);
+        assert_eq!(r.tick(10 + DETECT_MS, [None, Some(true)]), None);
+        assert_eq!(r.tick(500, [None, Some(true)]), None);
+        assert_eq!(r.tick(510, [Some(true), None]), None);
+        assert_eq!(r.tick(510 + DETECT_MS, [Some(true), None]), Some(Cmd::Key { from: 0 }));
     }
 }

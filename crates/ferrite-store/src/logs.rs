@@ -24,7 +24,7 @@
 use crate::io::Flash;
 use crate::{crc16, scratch, u16_at, u32_at, Nor, Result, SECTOR};
 use core::cell::Cell;
-use ferrite_app::data::{Contact, Event, Message, MsgState, Pos, Src, Station, Sym, Waypoint, WpSrc, AGO_UNKNOWN};
+use ferrite_app::data::{Contact, Event, Message, MsgState, Pos, Src, Station, Sym, Waypoint, WpSrc, AGO_UNKNOWN, PART_LONG};
 use ferrite_ui::text::Buf;
 
 pub const REC: u32 = 128;
@@ -39,6 +39,8 @@ const CRC_AT: usize = 126;
 /// INBOX-6.1: 0 when the record was stamped with the clock UTC (GPS, or set by hand); erased (0xFF, and every
 /// record from before this byte) when not. Outside the CRC, in events and messages alike.
 pub const CLOCK: usize = 125;
+/// How much of a record [`Ring::head`] reads: up to an event's flags byte ([`EV_FLAGS`]).
+pub const HEAD: usize = 14;
 
 /// What a record's age is reckoned from (INBOX-6.1).
 #[derive(Clone, Copy)]
@@ -115,7 +117,7 @@ impl Ring {
     }
 
     /// Finds the records, and repairs what a power cut left (see the module comment).
-    pub async fn mount<N: Nor>(&self, f: &Flash<N>) -> Result {
+    pub fn mount<N: Nor>(&self, f: &Flash<N>) -> Result {
         let (mut newest, mut oldest): (Option<u32>, u32) = (None, u32::MAX);
         for sec in 0..self.sectors {
             let base = self.start + sec * SECTOR;
@@ -140,7 +142,7 @@ impl Ring {
                 (good, bad)
             };
             if bad != 0 && good == 0 {
-                f.erase(base).await?;
+                f.erase(base)?;
             } else if bad != 0 {
                 scratch::rewrite(f, base, &|o, piece| {
                     for (i, x) in piece.iter_mut().enumerate() {
@@ -149,8 +151,7 @@ impl Ring {
                             *x = 0xFF;
                         }
                     }
-                })
-                .await?;
+                })?;
             }
         }
         // Records from an older lap than the newest's window (a cut between erasing and appending can't leave
@@ -170,6 +171,16 @@ impl Ring {
         let mut b = [0u8; REC as usize];
         f.read(self.addr(seq), &mut b).ok()?;
         self.valid(&b, seq).then_some(b)
+    }
+
+    /// INBOX-6.2: record `i`'s first [`HEAD`] bytes (seq, time, magic, the read byte, the first body bytes), checked by
+    /// its seq and magic only: a list that looks for one source reads 14 bytes a record, not 128 and a CRC. The
+    /// records it picks are read whole ([`Ring::read`]) after.
+    pub fn head<N: Nor>(&self, f: &Flash<N>, i: u16) -> Option<[u8; HEAD]> {
+        let seq = self.seq(i)?;
+        let mut b = [0u8; HEAD];
+        f.read(self.addr(seq), &mut b).ok()?;
+        (u32_at(&b, 0) == seq && b[8..10] == MAGIC).then_some(b)
     }
 
     /// The age of record `b` (INBOX-6.1).
@@ -192,13 +203,13 @@ impl Ring {
     }
 
     /// Appends a record: `rec`'s seq, magic and CRC are filled in here, its time and body by the caller.
-    pub async fn append<N: Nor>(&self, f: &Flash<N>, rec: &mut [u8; REC as usize]) -> Result<u32> {
+    pub fn append<N: Nor>(&self, f: &Flash<N>, rec: &mut [u8; REC as usize]) -> Result<u32> {
         let seq = self.newest.get().map_or(0, |n| n + 1);
         let a = self.addr(seq);
         let base = a - a % SECTOR;
         if (seq % self.cap()).is_multiple_of(PER) {
             if !f.blank(base, SECTOR)? {
-                f.erase(base).await?;
+                f.erase(base)?;
             }
             // The sector held the lap before's records seq - cap .. that sector's end.
             let lap_end = (seq - (seq % self.cap()) % PER + PER).saturating_sub(self.cap());
@@ -212,14 +223,13 @@ impl Ring {
                         *x = 0xFF;
                     }
                 }
-            })
-            .await?;
+            })?;
         }
         rec[..4].copy_from_slice(&seq.to_le_bytes());
         rec[8..10].copy_from_slice(&MAGIC);
         let c = self.crc(rec);
         rec[CRC_AT..].copy_from_slice(&c.to_le_bytes());
-        f.program(a, &rec[..]).await?;
+        f.program(a, &rec[..])?;
         if self.newest.get().is_none() {
             self.oldest.set(seq);
         }
@@ -228,20 +238,20 @@ impl Ring {
     }
 
     /// Clears bits of one byte outside the CRC (`at` is 10 or past the body) of the record with this seq.
-    pub async fn mark<N: Nor>(&self, f: &Flash<N>, seq: u32, at: usize, value: u8) -> Result {
+    pub fn mark<N: Nor>(&self, f: &Flash<N>, seq: u32, at: usize, value: u8) -> Result {
         let Some(b) = self.by_seq(f, seq) else { return Ok(()) };
         if b[at] & value != b[at] {
-            f.program(self.addr(seq) + at as u32, &[b[at] & value]).await?;
+            f.program(self.addr(seq) + at as u32, &[b[at] & value])?;
         }
         Ok(())
     }
 
     /// Every record gone.
-    pub async fn clear<N: Nor>(&self, f: &Flash<N>) -> Result {
+    pub fn clear<N: Nor>(&self, f: &Flash<N>) -> Result {
         for sec in 0..self.sectors {
             let base = self.start + sec * SECTOR;
             if !f.blank(base, SECTOR)? {
-                f.erase_blanked(base).await?;
+                f.erase_blanked(base)?;
             }
         }
         self.forget();
@@ -273,13 +283,27 @@ pub const EVENT_END: usize = 118;
 /// What a queued event carries: the read byte and the body (11..118).
 pub const EVENT_JOB: usize = 1 + EVENT_END - BODY;
 
-/// An event as the Storage task queues it ([`crate::store::Job::Log`]): no seq or time yet.
+/// An event's flags byte (13, in the CRC): bit 0 a position follows; DEC-4.5: bits 1-2 a long page's later part
+/// (1-3, [`Event::part`]), bit 3 a long page's first record. Records from before DEC-4.5 hold 0 or 1 here, so they
+/// read as whole events.
+pub const EV_FLAGS: usize = 13;
+
+fn flags(e: &Event) -> u8 {
+    e.pos.is_some() as u8 | (e.part & 3) << 1 | ((e.part & PART_LONG != 0) as u8) << 3
+}
+
+/// [`Event::part`] from the flags byte ([`EV_FLAGS`]).
+pub(crate) fn part(f: u8) -> u8 {
+    (f >> 1) & 3 | if f & 8 != 0 { PART_LONG } else { 0 }
+}
+
+/// An event as the store writer queues it ([`crate::store::Job::Log`]): no seq or time yet.
 pub fn event_job(e: &Event) -> [u8; EVENT_JOB] {
     let mut r = [0u8; REC as usize];
     r[READ] = if e.unread { 0xFF } else { 0 };
     r[11] = Src::ALL.iter().position(|s| *s == e.src).unwrap_or(0) as u8;
     r[12] = e.slot;
-    r[13] = e.pos.is_some() as u8;
+    r[13] = flags(e);
     r[14..18].copy_from_slice(&e.freq.to_le_bytes());
     r[18..22].copy_from_slice(&e.id.to_le_bytes());
     r[22..24].copy_from_slice(&e.x.to_le_bytes());
@@ -318,6 +342,7 @@ pub fn event_decode(b: &[u8; REC as usize], ago_s: u32) -> Event {
         x: u16_at(b, 22),
         y: u16_at(b, 24),
         pos,
+        part: part(b[EV_FLAGS]),
         name: text(&b[34..54]),
         text: text(&b[54..118]),
     }
@@ -431,20 +456,21 @@ pub fn msg_is_open(b: &[u8; REC as usize]) -> bool {
 
 // ---- the heard list (APRS-4) ----
 
-/// Where a heard row's body ends: flags (11), call (12..22), symbol (22), position (23..31), course and speed
-/// (31..35), altitude (35..39), the digipeater (39..49), comment (49..89), times heard (89..91), FX.25 (91), the Mic-E
-/// device (92, 0xFF none, APRS-5.2; the CRC covers it, so rows written before it fail their check). The flags'
-/// high nibble is the Mic-E status (APRS-5.3; 0 none, as rows written before it read).
-pub const HEARD_END: usize = 93;
+/// Where a heard row's body ends: flags (11), call (12..22), the symbol's code (22), position (23..31), course and
+/// speed (31..35), altitude (35..39), the digipeater (39..49), comment (49..89), times heard (89..91), FX.25 (91), the
+/// Mic-E device (92, 0xFF none, APRS-5.2), the symbol's table (93, APRS-3.3: rows written before it, with a kind in
+/// 22 and no table, fail their check: the heard list starts again once). The flags' high nibble is the Mic-E status
+/// (APRS-5.3; 0 none, as rows written before it read).
+pub const HEARD_END: usize = 94;
 /// What a queued row carries: the body (11..92).
 pub const HEARD_JOB: usize = HEARD_END - BODY;
 
-/// A station as the Storage task queues it ([`crate::store::Job::Heard`]): no seq or time yet.
+/// A station as the store writer queues it ([`crate::store::Job::Heard`]): no seq or time yet.
 pub fn heard_job(s: &Station) -> [u8; HEARD_JOB] {
     let mut r = [0u8; REC as usize];
     r[11] = s.pos.is_some() as u8 | (s.course.is_some() as u8) << 1 | (s.alt_m.is_some() as u8) << 2 | (s.fx25.is_some() as u8) << 3 | (s.mic_e & 15) << 4;
     put(&mut r[12..22], &s.call);
-    r[22] = s.sym as u8;
+    (r[22], r[93]) = (s.sym.code, s.sym.table); // APRS-3.3
     let p = s.pos.unwrap_or_default();
     r[23..27].copy_from_slice(&p.lat.to_le_bytes());
     r[27..31].copy_from_slice(&p.lon.to_le_bytes());
@@ -489,7 +515,7 @@ pub fn heard_decode(b: &[u8; REC as usize], ago_s: u32) -> Station {
     }
     Station {
         call: text(&b[12..22]),
-        sym: Sym::ALL[(b[22] as usize).min(Sym::ALL.len() - 1)],
+        sym: Sym::new(b[93], b[22]),
         pos: (f & 1 != 0).then(|| Pos { lat: u32_at(b, 23) as i32, lon: u32_at(b, 27) as i32 }),
         ago_s,
         via,
@@ -572,7 +598,7 @@ impl Packed {
 
     /// Counts the packed records, and blanks whatever follows them: a torn one (a cut add), or old data in the
     /// area (a chip that held something else there), so the next adds program erased bytes.
-    pub async fn mount<N: Nor>(&self, f: &Flash<N>) -> Result {
+    pub fn mount<N: Nor>(&self, f: &Flash<N>) -> Result {
         let n = {
             let mut b = [0u8; WP_LEN as usize];
             let mut n = 0u16;
@@ -595,7 +621,7 @@ impl Packed {
                 continue;
             }
             if from == 0 {
-                f.erase(base).await?;
+                f.erase(base)?;
             } else {
                 scratch::rewrite(f, base, &|o, piece| {
                     for (i, x) in piece.iter_mut().enumerate() {
@@ -603,8 +629,7 @@ impl Packed {
                             *x = 0xFF;
                         }
                     }
-                })
-                .await?;
+                })?;
             }
         }
         Ok(())
@@ -622,16 +647,16 @@ impl Packed {
 
     /// Puts `rec` in `slot` (0..=len): the later ones move up a slot, last sector first, so a cut can leave one
     /// twice, never lose one.
-    pub async fn insert<N: Nor>(&self, f: &Flash<N>, slot: u16, rec: &[u8; WP_LEN as usize]) -> Result<bool> {
+    pub fn insert<N: Nor>(&self, f: &Flash<N>, slot: u16, rec: &[u8; WP_LEN as usize]) -> Result<bool> {
         let n = self.count.get();
         if n >= self.max || slot > n {
             return Ok(false);
         }
         if slot == n {
-            f.program(self.addr(n), rec).await?;
+            f.program(self.addr(n), rec)?;
         } else {
             for sec in (slot as u32 / WP_PER..=n as u32 / WP_PER).rev() {
-                self.shift(f, sec, slot, n + 1, Some(rec)).await?;
+                self.shift(f, sec, slot, n + 1, Some(rec))?;
             }
         }
         self.count.set(n + 1);
@@ -639,7 +664,7 @@ impl Packed {
     }
 
     /// Replaces the record in `slot` (one sector rewritten: before or after, whatever a cut).
-    pub async fn set<N: Nor>(&self, f: &Flash<N>, slot: u16, rec: &[u8; WP_LEN as usize]) -> Result<bool> {
+    pub fn set<N: Nor>(&self, f: &Flash<N>, slot: u16, rec: &[u8; WP_LEN as usize]) -> Result<bool> {
         if slot >= self.count.get() {
             return Ok(false);
         }
@@ -650,19 +675,18 @@ impl Packed {
                     *x = b;
                 }
             }
-        })
-        .await?;
+        })?;
         Ok(true)
     }
 
     /// Takes the record out of `slot`: the later ones move down a slot, first sector first.
-    pub async fn remove<N: Nor>(&self, f: &Flash<N>, slot: u16) -> Result<bool> {
+    pub fn remove<N: Nor>(&self, f: &Flash<N>, slot: u16) -> Result<bool> {
         let n = self.count.get();
         if slot >= n {
             return Ok(false);
         }
         for sec in slot as u32 / WP_PER..=(n as u32 - 1) / WP_PER {
-            self.shift(f, sec, slot, n - 1, None).await?;
+            self.shift(f, sec, slot, n - 1, None)?;
         }
         self.count.set(n - 1);
         Ok(true)
@@ -670,7 +694,7 @@ impl Packed {
 
     /// Rewrites sector `sec` for a list of `len` records after an insert at `at` (`rec` Some: slot `at` gets it,
     /// later slots the one below) or a removal at `at` (None: later slots take the one above).
-    async fn shift<N: Nor>(&self, f: &Flash<N>, sec: u32, at: u16, len: u16, rec: Option<&[u8; WP_LEN as usize]>) -> Result {
+    fn shift<N: Nor>(&self, f: &Flash<N>, sec: u32, at: u16, len: u16, rec: Option<&[u8; WP_LEN as usize]>) -> Result {
         scratch::rewrite(f, self.start + sec * SECTOR, &|o, piece| {
             for (r, chunk) in piece.chunks_mut(WP_LEN as usize).enumerate() {
                 let k = o / WP_LEN + r as u32;
@@ -691,7 +715,6 @@ impl Packed {
                 }
             }
         })
-        .await
     }
 
     pub fn forget(&self) {
@@ -715,8 +738,8 @@ impl Waypoints {
         self.0.is_empty()
     }
 
-    pub async fn mount<N: Nor>(&self, f: &Flash<N>) -> Result {
-        self.0.mount(f).await
+    pub fn mount<N: Nor>(&self, f: &Flash<N>) -> Result {
+        self.0.mount(f)
     }
 
     /// Waypoint `i`, newest first.
@@ -724,23 +747,23 @@ impl Waypoints {
         wp_decode(&self.0.get(f, self.0.len().checked_sub(i)?.checked_sub(1)?)?)
     }
 
-    pub async fn add<N: Nor>(&self, f: &Flash<N>, w: &Waypoint) -> Result<bool> {
-        self.0.insert(f, self.0.len(), &wp_encode(w)).await
+    pub fn add<N: Nor>(&self, f: &Flash<N>, w: &Waypoint) -> Result<bool> {
+        self.0.insert(f, self.0.len(), &wp_encode(w))
     }
 
     /// Replaces the newest waypoint equal to `old` with `new` in its slot (LINK-55): its sector rewritten once.
-    pub async fn replace<N: Nor>(&self, f: &Flash<N>, old: &Waypoint, new: &Waypoint) -> Result<bool> {
+    pub fn replace<N: Nor>(&self, f: &Flash<N>, old: &Waypoint, new: &Waypoint) -> Result<bool> {
         match (0..self.0.len()).rev().find(|&s| self.0.get(f, s).and_then(|b| wp_decode(&b)).as_ref() == Some(old)) {
-            Some(k) => self.0.set(f, k, &wp_encode(new)).await,
+            Some(k) => self.0.set(f, k, &wp_encode(new)),
             None => Ok(false),
         }
     }
 
     /// Deletes the newest waypoint equal to `w`: the later ones move down a slot.
-    pub async fn delete<N: Nor>(&self, f: &Flash<N>, w: &Waypoint) -> Result<bool> {
+    pub fn delete<N: Nor>(&self, f: &Flash<N>, w: &Waypoint) -> Result<bool> {
         let n = self.0.len();
         match (0..n).rev().find(|&s| self.0.get(f, s).and_then(|b| wp_decode(&b)).as_ref() == Some(w)) {
-            Some(k) => self.0.remove(f, k).await,
+            Some(k) => self.0.remove(f, k),
             None => Ok(false),
         }
     }
@@ -799,17 +822,17 @@ impl Contacts {
     }
 
     /// Adds `c`, or renames the contact with its callsign.
-    pub async fn put<N: Nor>(&self, f: &Flash<N>, c: &Contact) -> Result<bool> {
+    pub fn put<N: Nor>(&self, f: &Flash<N>, c: &Contact) -> Result<bool> {
         match self.find(f, c.call.as_bytes()) {
             Ok(k) if self.get(f, k).as_ref() == Some(c) => Ok(true),
-            Ok(k) => self.0.set(f, k, &contact_encode(c)).await,
-            Err(k) => self.0.insert(f, k, &contact_encode(c)).await,
+            Ok(k) => self.0.set(f, k, &contact_encode(c)),
+            Err(k) => self.0.insert(f, k, &contact_encode(c)),
         }
     }
 
-    pub async fn delete<N: Nor>(&self, f: &Flash<N>, call: &[u8]) -> Result<bool> {
+    pub fn delete<N: Nor>(&self, f: &Flash<N>, call: &[u8]) -> Result<bool> {
         match self.find(f, call) {
-            Ok(k) => self.0.remove(f, k).await,
+            Ok(k) => self.0.remove(f, k),
             Err(_) => Ok(false),
         }
     }

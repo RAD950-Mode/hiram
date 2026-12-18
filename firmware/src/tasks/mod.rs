@@ -9,12 +9,10 @@ pub mod input;
 pub mod link;
 pub mod radio;
 pub mod restore;
-pub mod storage;
+// Hiram Edition: sstv stripped; storage moved into main loop upstream.
 pub mod ui;
 
-use crate::chan::EVENTS;
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};
-use ferrite_core::msg::{Event, Kind, Source};
 
 /// Boot checks, in the order the boot screen lists them.
 pub const CHECK_MCU: u8 = 0;
@@ -36,16 +34,11 @@ pub const UNTESTED: u8 = 3;
 /// its check passes.
 pub static SI_REV: [AtomicU8; 5] = [const { AtomicU8::new(0) }; 5];
 
-/// Each check's state. A static rather than only an event, so a result reported before the UI subscribes is
-/// not lost.
+/// Each check's state, for the boot screen and the self-test (decision 519: the only record of it).
 pub static CHECK_STATE: [AtomicU8; CHECKS] = [const { AtomicU8::new(PENDING) }; CHECKS];
 
 
-/// A boot check result: kept for the boot screen and announced on the event bus (for the log and the link).
-pub fn check(source: Source, index: u8, ok: bool) {
+/// A boot check result, kept for the boot screen ([`CHECK_STATE`]).
+pub fn check(index: u8, ok: bool) {
     CHECK_STATE[index as usize].store(if ok { PASSED } else { FAILED }, Relaxed);
-    let mut e = Event::new(Kind::Check, source);
-    e.payload[0] = index;
-    e.payload[1] = ok as u8;
-    EVENTS.immediate_publisher().publish_immediate(e);
 }

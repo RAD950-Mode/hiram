@@ -55,6 +55,9 @@ pub trait Hw {
     /// Chip `n` back to receive.
     #[cfg(feature = "tx")]
     fn unkey_chip(&mut self, n: u8);
+    /// TONE-21.1: keyed chip `n`'s microphone off (tone transmit, the generator silent), before the PA ramp.
+    #[cfg(feature = "tx")]
+    fn mic_off(&mut self, n: u8);
     /// While keyed, at the unkey (TONE-8): the end tone, the CW ID, tail elimination.
     #[cfg(feature = "tx")]
     async fn end_tone(&mut self);
@@ -131,6 +134,8 @@ pub async fn run<H: Hw>(hw: &mut H, steps: &Steps) {
             #[cfg(feature = "tx")]
             Act::ChipRx(n) => hw.unkey_chip(n),
             #[cfg(feature = "tx")]
+            Act::MicOff(n) => hw.mic_off(n),
+            #[cfg(feature = "tx")]
             Act::PaRamp => {
                 let v = hw.pa_level() as u32;
                 for k in 1..=PA_RAMP_STEPS {
@@ -148,7 +153,7 @@ pub async fn run<H: Hw>(hw: &mut H, steps: &Steps) {
             Act::TailElim => hw.tail_elim().await,
             // Transmit steps: only a key-up plans them, and a receive-only build never asks for one.
             #[cfg(not(feature = "tx"))]
-            Act::ChipTx(_) | Act::ChipRx(_) | Act::PaRamp | Act::EndTone | Act::CwId | Act::TailElim => {}
+            Act::ChipTx(_) | Act::ChipRx(_) | Act::MicOff(_) | Act::PaRamp | Act::EndTone | Act::CwId | Act::TailElim => {}
         }
     }
 }

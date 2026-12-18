@@ -9,7 +9,7 @@ scan inputs, \\* and # skips and PTT on a hit, the zones page's delete, the cros
 start page and grid by keys and knob, passes with the tone gate, hang, timeout, the pass's end with the end tone
 and the CW ID, any key stopping it, SIDE1 listening, the strip and cells, never on after a restart). `bugs` breaks
 one thing on purpose, so the selftest sees the test that must catch it fail. The air carries each keyed radio's
-carrier on its transmit frequency with its tone, until 400 ms after KEY off (TX-47's hold) or at once on a lost
+carrier on its transmit frequency with its tone, until 100 ms after KEY off (TX-47.7's hold) or at once on a lost
 keepalive, and the repeater's output; `FakeAirSdr` renders it as an RTL-SDR capture would (bench.py's fake_dev).
 
     tools/tworadio.py --selftest          # the whole run, the gates, the duty limit, restore, the results' shape
@@ -279,16 +279,14 @@ class FakeFerrite:
                 self.next_pos(i)
             return
         rule = self.resume_rule(sc["zone"])
-        wait = 3.0 if "resume_3s" in self.bugs else 2.0
+        # SCAN-5.1 (decision 562): a timed resume waits its own time after the drop, the carrier drop rule 2 s.
+        wait = float(rule) if isinstance(rule, int) else 3.0 if "resume_3s" in self.bugs else 2.0
         if c is None:
             sc["drop"] = sc["drop"] if sc["drop"] is not None else now
             if now - sc["drop"] >= wait:
                 self.next_pos(i)
-                return
         else:
             sc["drop"] = None
-        if isinstance(rule, int) and now - sc["stop"] >= rule:
-            self.next_pos(i)
 
     def next_pos(self, i):
         sc = self.scan[i]
@@ -986,7 +984,7 @@ class FakeFerrite:
     def key_off(self):
         self._req("KEY off")
         if self.keyed:
-            self.air.unkey(self.name, 0.4)  # TX-47: a let-go unkey holds the carrier 400 ms
+            self.air.unkey(self.name, 0.1)  # TX-47.7: a let-go unkey, tail elimination off, holds the carrier 100 ms
             self.keyed = None
             self.stack = [x for x in self.stack if x[0] != "Transmit"] or [("Home", None)]
         return True

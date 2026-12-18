@@ -177,20 +177,17 @@ impl View for RtcwScr {
 
     fn hints(self, app: &App) -> Hints {
         if self.page == PAGE_OPERATE && self.picker != PICK_NONE {
-            return Hints::new(&[("^v", "Sel"), ("OK", "Set"), ("BACK", "Back")]);
+            return crate::hints!("^v" "Sel", "OK" "Set", "BACK" "Back");
         }
         match self.page {
-            PAGE_SETTINGS => Hints::new(&[("^v", "Sel"), ("<>", "Chg"), ("BACK", "Back")]),
-            PAGE_MEMORIES | PAGE_MEMORIES_DIRECT => Hints::new(&[("OK", "Edit"), ("<>", "Preset"), ("*", "Play")]),
-            _ => {
-                let vm_lbl = if app.rtcw.mem_keypad { "Func" } else { "Mem" };
-                let menu_lbl = if app.rtcw.mem_keypad { "Edit" } else { "Set" };
-                if app.rtcw.keyer.macro_active() {
-                    Hints::new(&[("V/M", vm_lbl), ("MENU", menu_lbl), ("*", "Abort")])
-                } else {
-                    Hints::new(&[("V/M", vm_lbl), ("MENU", menu_lbl), ("*", "Prac")])
-                }
-            }
+            PAGE_SETTINGS => crate::hints!("^v" "Sel", "<>" "Chg", "BACK" "Back"),
+            PAGE_MEMORIES | PAGE_MEMORIES_DIRECT => crate::hints!("OK" "Edit", "<>" "Preset", "*" "Play"),
+            _ => match (app.rtcw.mem_keypad, app.rtcw.keyer.macro_active()) {
+                (true, true) => crate::hints!("V/M" "Func", "MENU" "Edit", "*" "Abort"),
+                (true, false) => crate::hints!("V/M" "Func", "MENU" "Edit", "*" "Prac"),
+                (false, true) => crate::hints!("V/M" "Mem", "MENU" "Set", "*" "Abort"),
+                (false, false) => crate::hints!("V/M" "Mem", "MENU" "Set", "*" "Prac"),
+            },
         }
     }
 }

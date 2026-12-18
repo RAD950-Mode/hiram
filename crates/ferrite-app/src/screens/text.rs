@@ -7,7 +7,7 @@
 
 use super::forms::{field_box, keypad, para};
 use super::shared::*;
-use super::{Cx, Hints, View};
+use super::{Cx, HintList, Hints, View};
 use crate::chan::{ChannelStore, ZoneId};
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen, MENU_TIMEOUT_MS};
@@ -62,6 +62,31 @@ pub enum TextFor {
     /// Custom CW memory slot (`0..9` -> keys `1..=9`); supports `$M`, `$C`, `$G` tokens.
     CwMemory(u8),
 }
+
+crate::screens::shared::mix_variants!(TextFor {
+    ChannelName,
+    Channel(n),
+    SaveName,
+    Zone(z),
+    Preset(n),
+    Callsign,
+    PowerOn,
+    DtmfName(n),
+    GridFixed,
+    GridWaypoint,
+    Capcode,
+    Clock,
+    AprsPath,
+    ContactCall,
+    ContactName,
+    ReplyTo,
+    Rad950Call,
+    Rad950Prefix,
+    Rad950Grid,
+    Rad950Chat,
+    Ft8FreeText,
+    CwMemory(s)
+});
 
 /// What a text takes: any text, a channel name (the name set, CHAN-31), capitals and digits (a callsign, a grid
 /// square), digits only, or a path (capitals and digits with # typing the comma between entries).
@@ -244,20 +269,38 @@ pub(crate) fn open(app: &mut App, to: TextFor, store: &impl ChannelStore) {
 /// The characters key d types in a mode (4: a channel name's symbols, CHAN-31; 5-7 the capitals of an APRS
 /// callsign, the station callsign and a grid square).
 pub(crate) fn legend(mode: u8, d: u8) -> &'static [u8] {
-    [UPPER, LOWER, DIGITS, SYMBOLS, NAME_SYMBOLS, APRS_CALL, STATION_CALL, GRID][mode as usize % 8][d as usize % 10]
+    LEGENDS[mode as usize % 8][d as usize % 10]
+}
+
+/// The layouts [`legend`] reads: one table in flash, not the eight copied to the stack on every call. Slow flash:
+/// a key press reads it.
+#[cfg_attr(target_os = "none", link_section = ".slow_rodata")]
+static LEGENDS: [[&[u8]; 10]; 8] = [UPPER, LOWER, DIGITS, SYMBOLS, NAME_SYMBOLS, APRS_CALL, STATION_CALL, GRID];
+
+/// Multi-tap's step (KEY-12), shared by every text entry (this screen, Compose, setup's callsign and owner card):
+/// the first letter of a key's `set` from index `from` on (wrapping round) that `map` takes, as `map` gives it
+/// (a case, or None to skip it), and its index. The digit at the end of every set is always taken.
+#[inline(never)]
+pub(crate) fn letter(set: &[u8], from: usize, map: &dyn Fn(u8) -> Option<u8>) -> (u8, u8) {
+    for k in 0..set.len() {
+        let i = (from + k) % set.len();
+        if let Some(c) = map(set[i]) {
+            return (i as u8, c);
+        }
+    }
+    (0, set[0])
 }
 
 /// One digit key into a text: a new character, or the next one on the same key within [`TAP_MS`]. Returns
-/// the (last, at) pair to remember. Shared with setup's callsign page.
+/// the (last, at) pair to remember.
 pub(crate) fn tap(b: &mut Buf<16>, max: usize, mode: u8, d: u8, last: u8, at: u32, now: u32) -> (u8, u32) {
     let keys = legend(mode, d);
     let again = last == d + 1 && now.wrapping_sub(at) < TAP_MS && !b.is_empty() && keys.len() > 1;
     if again {
         let cur = b.as_bytes()[b.len() - 1];
-        let i = keys.iter().position(|&c| c == cur).map_or(0, |i| (i + 1) % keys.len());
-        let mut t = Buf::<16>::from(&b.as_bytes()[..b.len() - 1]);
-        t.push(&keys[i..i + 1]);
-        *b = t;
+        let (_, c) = letter(keys, keys.iter().position(|&c| c == cur).map_or(0, |i| i + 1), &Some);
+        delete(b);
+        b.push(&[c]);
     } else if b.len() < max {
         b.push(&keys[..1]);
     }
@@ -341,7 +384,7 @@ impl View for Text {
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, _: &Cx<impl ChannelStore>) {
         let t = app.text;
-        if app.dirty(R_TOP, Mix::new().any(&self.to).h(&t).h(&self.mode).h(&self.tail).get()) {
+        if app.dirty(R_TOP, Mix::new().h(&self.to).h(&t).h(&self.mode).h(&self.tail).get()) {
             w::field(lcd, 8, 224, 24, 41, 37, self.to.label().as_bytes(), const { &w::st(&UI_12B, TEXT, BG, Align::Left) });
             field_box(lcd, 8, 44, 224, 30, b"", t.as_bytes(), true, self.tail == 0);
             if self.tail > 0 {
@@ -357,7 +400,7 @@ impl View for Text {
                 w::tag(lcd, 232, 78, MODES[self.mode as usize % 4].as_bytes(), BLUE, BG);
             });
         }
-        if app.dirty(R_HELP, Mix::new().h(&self.mode).any(&self.to).get()) {
+        if app.dirty(R_HELP, Mix::new().h(&self.mode).h(&self.to).get()) {
             let m = self.keys();
             let (star, hash_): (&[u8], &[u8]) = if self.to.kind() == Kind::Digits {
                 (b"", b"")
@@ -392,13 +435,20 @@ impl View for Text {
         }
     }
 
-    fn hints(self, app: &App) -> Hints {
+    fn hints(self, _: &App) -> Hints {
+        Hints::NONE // built by hint_list (Screen::hints)
+    }
+}
+
+impl Text {
+    /// The hint bar (KEY-9): built at run time, so not a packed set ([`super::Screen::hints`]).
+    pub(crate) fn hint_list(self, app: &App) -> HintList {
         let back = if app.text.is_empty() { ("BACK", "Back") } else { ("BACK", "Delete") };
         let ok = if self.to == TextFor::Rad950Chat { ("OK", "Preview") } else { ("OK", "Keep") };
         if self.to.kind() == Kind::Digits {
-            return Hints::new(&[ok, back]);
+            return HintList::new(&[ok, back]);
         }
-        Hints::new(&[("#", MODES[self.next_mode() as usize]), ok, back])
+        HintList::new(&[("#", MODES[self.next_mode() as usize]), ok, back])
     }
 }
 
@@ -446,19 +496,19 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
             // DEC-4: one capcode (21 bits, up to 2,097,151); empty keeps every capcode
             let v = t.as_bytes().iter().fold(0u32, |a, &c| a.saturating_mul(10).saturating_add((c - b'0') as u32));
             if v > ferrite_core::decoders::CAPCODE_MAX {
-                return app.show_toast(b"Capcode", b"up to 2097151", false);
+                return app.toast_t(b"Capcode", txt!("up to 2097151"));
             }
             app.set.pocsag_cap = v;
         }
         TextFor::Clock => {
             // GPS-23: a manual set, in local time; GPS time takes over when a fix comes, if 0 6 6 says "GPS"
             let Some(local) = crate::gpsdata::parse_clock(t.as_bytes()) else {
-                return app.show_toast(b"Date and time", b"like 202610081430", false);
+                return app.toast_t(b"Date and time", txt!("like 202610081430"));
             };
             let utc = crate::gpsdata::local_to_utc(local, app.set.tz);
             app.set_clock_by_hand(utc);
             app.back();
-            return app.show_toast(b"Clock", b"set", false);
+            return app.toast_t(b"Clock", txt!("set"));
         }
         TextFor::ReplyTo => {
             // APRS-57.1: empty is everyone, as *
@@ -467,14 +517,14 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
         TextFor::AprsPath => {
             // APRS-26: up to 2 entries like WIDE2-1, chosen at once
             if !crate::aprs::path_ok(t.as_bytes()) {
-                return app.show_toast(b"APRS path", b"like WIDE1-1,WIDE2-1", false);
+                return app.toast_t(b"APRS path", txt!("like WIDE1-1,WIDE2-1"));
             }
             app.set_aprs_custom_path(t.as_bytes());
         }
         TextFor::GridFixed | TextFor::GridWaypoint => {
             // GPS-21: 4 or 6 characters, the square's centre; anything else stays here to be fixed
             let Some(p) = super::lists::grid_pos(t.as_bytes()) else {
-                return app.show_toast(b"Grid square", b"like FN31 or FN31PR", false);
+                return app.toast_t(b"Grid square", txt!("like FN31 or FN31PR"));
             };
             app.back();
             if to == TextFor::GridFixed {
@@ -484,7 +534,7 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
             if store.data().request(crate::data::Op::AddWaypoint(p, Buf::from(t.as_bytes()))) {
                 app.show_toast(b"Waypoint added", t.as_bytes(), false);
             } else {
-                app.show_toast(b"Waypoint", b"no room", false);
+                app.toast_t(b"Waypoint", txt!("no room"));
             }
             return;
         }
@@ -590,6 +640,20 @@ mod tests {
         }
     }
 
+    /// KEY-12 (ferrite#466): multi-tap's shared step goes round a key's letters from where it is told, skips what
+    /// the map refuses and gives the letter as mapped.
+    #[test]
+    fn letter_goes_round_and_skips() {
+        assert_eq!(letter(b"abc2", 0, &Some), (0, b'a'));
+        assert_eq!(letter(b"abc2", 4, &Some), (0, b'a'), "past the digit: the first again");
+        assert_eq!(letter(b"abc2", 3, &|c| Some(c.to_ascii_uppercase())), (3, b'2'));
+        let call = |c: u8| (c.is_ascii_alphanumeric() || c == b'-').then_some(c);
+        assert_eq!(letter(b".,?!'/-@:+1", 0, &call), (6, b'-'));
+        assert_eq!(letter(b".,?!'/-@:+1", 7, &call), (10, b'1'));
+        assert_eq!(letter(b".,?!'/-@:+1", 11, &call), (6, b'-'));
+        assert_eq!(letter(b" 0", 0, &call), (1, b'0'));
+    }
+
     /// APRS-37, APRS-26, APRS-57.1: an APRS callsign (a contact's, auto reply's pattern) or path types capitals,
     /// digits and "-" only, in both its modes; SETUP-12: the station callsign "-" and "/"; a grid square
     /// letters and digits alone. Never lower case.
@@ -617,4 +681,3 @@ mod tests {
         assert_eq!(b.as_bytes(), b"-");
     }
 }
-

@@ -1,6 +1,8 @@
 //! The airline table (ACARS-6): a flight's two-letter IATA code to the airline's ICAO code and name, kept in the
-//! SPI flash ([`crate::layout::AIRLINES`]) so it costs the MCU's flash nothing. Console writes it (the CSV from
-//! data.ferritefw.dev, packed by `tools/mkairlines.py`); with none there the screens show the raw code.
+//! SPI flash ([`crate::layout::AIRLINES`]) so it costs the MCU's flash nothing. Every `.ffw` carries it as the part
+//! `airlines.bin` (`tools/airlines.csv`, data.ferritefw.dev's list, packed by [`pack_csv`]; decision 495), and Console
+//! can write a newer list from data.ferritefw.dev; with none there the screens show the raw code. Unlike the other
+//! SPI parts it has no build header (its own below is checked), so any build reads any table.
 //!
 //! Little-endian, fixed width:
 //!
@@ -15,6 +17,8 @@
 use crate::layout::AIRLINES;
 
 pub const MAGIC: [u8; 4] = *b"FAIR";
+/// Its file in the `.ffw` (`spi/airlines.bin`, decision 495).
+pub const FILE: &str = "airlines.bin";
 pub const VERSION: u16 = 1;
 pub const HEADER: usize = 16;
 pub const ROW: usize = 29;
@@ -118,6 +122,146 @@ pub fn row(iata: &[u8; 2], icao: &[u8], name: &[u8]) -> [u8; ROW] {
     let n = name.len().min(NAME);
     r[5..5 + n].copy_from_slice(&name[..n]);
     r
+}
+
+/// The table's bytes in memory (a file, a download): its row count when the header is good, the size is exactly the
+/// header and its rows, and the rows' CRC holds. The installers check the `.ffw`'s `airlines.bin` this way (it has
+/// no build header: the table is the same for every build, decision 495).
+pub fn check_table(b: &[u8]) -> Option<u16> {
+    let mut r = |a: u32, buf: &mut [u8]| {
+        let o = (a - AIRLINES.start) as usize;
+        b.get(o..o + buf.len()).map(|s| buf.copy_from_slice(s)).is_some()
+    };
+    let n = check(&mut r)?;
+    (b.len() == HEADER + n as usize * ROW).then_some(n)
+}
+
+/// What [`pack_csv`] made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Packed {
+    /// The table's bytes in `out` (header and rows).
+    pub len: usize,
+    pub rows: u16,
+    /// Lines left out: an IATA code that isn't two characters, or one already taken by an earlier line.
+    pub skipped: u16,
+}
+
+/// Packs the airline list's CSV (data.ferritefw.dev's `airlines/airlines.csv`: a header line naming `iata`, `icao`
+/// and `name` among its columns) into `out`, as `tools/mkairlines.py` does: codes upper-cased, the ICAO code cut to
+/// 3 and the name to [`NAME`] bytes, the rows sorted by IATA code, a code that comes twice keeping its first row.
+/// A non-ASCII character becomes `?` (the list is ASCII: its build checks; mkairlines.py drops accents first).
+/// Fields may be quoted (`""` inside quotes is a quote). None when the header lacks a column, or the rows don't fit
+/// `out` or the region.
+pub fn pack_csv(csv: &str, out: &mut [u8]) -> Option<Packed> {
+    let mut lines = csv.lines().filter(|l| !l.trim().is_empty());
+    let head = lines.next()?;
+    let col = |name: &str| {
+        let mut f = Fields::new(head);
+        let mut i = 0;
+        while let Some((v, n)) = f.next_field() {
+            if v[..n].eq_ignore_ascii_case(name.as_bytes()) {
+                return Some(i);
+            }
+            i += 1;
+        }
+        None
+    };
+    let (ci, cc, cn) = (col("iata")?, col("icao")?, col("name")?);
+    let (mut rows, mut skipped) = (0usize, 0u16);
+    for line in lines {
+        let (mut iata, mut icao, mut name) = (([0u8; 64], 0), ([0u8; 64], 0), ([0u8; 64], 0));
+        let mut f = Fields::new(line);
+        let mut i = 0;
+        while let Some(v) = f.next_field() {
+            if i == ci {
+                iata = v;
+            } else if i == cc {
+                icao = v;
+            } else if i == cn {
+                name = v;
+            }
+            i += 1;
+        }
+        let code = &mut iata.0[..iata.1];
+        code.make_ascii_uppercase();
+        if code.len() != 2 {
+            skipped += 1;
+            continue;
+        }
+        let code = [code[0], code[1]];
+        let at = |k: usize| HEADER + k * ROW;
+        if (0..rows).any(|k| out[at(k)..at(k) + 2] == code) {
+            skipped += 1;
+            continue;
+        }
+        if rows >= MAX_ROWS as usize || at(rows + 1) > out.len() {
+            return None;
+        }
+        icao.0[..icao.1].make_ascii_uppercase();
+        out[at(rows)..at(rows + 1)].copy_from_slice(&row(&code, &icao.0[..icao.1], &name.0[..name.1]));
+        rows += 1;
+    }
+    // Insertion sort by code, in place (a few hundred rows, once per pack): the rows' order stays stable.
+    for k in 1..rows {
+        let mut j = k;
+        while j > 0 && out[HEADER + (j - 1) * ROW..][..2] > out[HEADER + j * ROW..][..2] {
+            let (a, b) = out[HEADER + (j - 1) * ROW..HEADER + (j + 1) * ROW].split_at_mut(ROW);
+            a.swap_with_slice(b);
+            j -= 1;
+        }
+    }
+    let len = HEADER + rows * ROW;
+    if out.len() < HEADER {
+        return None;
+    }
+    let h = header(&out[HEADER..len]);
+    out[..HEADER].copy_from_slice(&h);
+    Some(Packed { len, rows: rows as u16, skipped })
+}
+
+/// A CSV line's fields, each trimmed and as ASCII (another character: `?`), at most 64 bytes kept.
+struct Fields<'a> {
+    s: core::iter::Peekable<core::str::Chars<'a>>,
+    done: bool,
+}
+
+impl<'a> Fields<'a> {
+    fn new(line: &'a str) -> Self {
+        Fields { s: line.chars().peekable(), done: false }
+    }
+
+    fn next_field(&mut self) -> Option<([u8; 64], usize)> {
+        if self.done {
+            return None;
+        }
+        let (mut v, mut n, mut quoted) = ([0u8; 64], 0usize, false);
+        loop {
+            let c = match self.s.next() {
+                None => {
+                    self.done = true;
+                    break;
+                }
+                Some('"') if quoted && self.s.peek() == Some(&'"') => {
+                    self.s.next();
+                    '"'
+                }
+                Some('"') => {
+                    quoted = !quoted;
+                    continue;
+                }
+                Some(',') if !quoted => break,
+                Some(c) => c,
+            };
+            if n < v.len() {
+                v[n] = if c.is_ascii() { c as u8 } else { b'?' };
+                n += 1;
+            }
+        }
+        let s = v[..n].trim_ascii();
+        let (a, len) = (s.as_ptr() as usize - v.as_ptr() as usize, s.len());
+        v.copy_within(a..a + len, 0);
+        Some((v, len))
+    }
 }
 
 /// The test fixture's airlines (`tools/mkairlines-fixture.csv`), sorted by IATA code: the simulator writes them to
@@ -226,5 +370,62 @@ mod tests {
         want.extend(rows);
         assert_eq!(&bin[..], &want[..]);
         assert_eq!(&bin[..], &table()[..], "and FIXTURE is the CSV");
+        let mut out = [0u8; 1024];
+        let p = pack_csv(csv, &mut out).unwrap();
+        assert_eq!(&out[..p.len], &bin[..], "pack_csv makes mkairlines.py's bytes");
+        assert_eq!((p.rows, p.skipped), (10, 0));
+    }
+
+    /// ACARS-6, decision 495: the list every `.ffw` carries (`tools/airlines.csv`) packs whole and every airline in
+    /// it is found; the in-memory check takes the table and refuses it cut or padded.
+    #[test]
+    fn the_shipped_list_packs_and_every_airline_is_found() {
+        let csv = include_str!("../../../tools/airlines.csv");
+        let mut out = std::vec![0u8; (AIRLINES.end - AIRLINES.start) as usize];
+        let p = pack_csv(csv, &mut out).unwrap();
+        let t = &out[..p.len];
+        assert_eq!(p.skipped, 0, "every line has its own two-letter code");
+        assert_eq!(check_table(t), Some(p.rows));
+        assert_eq!(check_table(&t[..t.len() - 1]), None);
+        let mut longer = t.to_vec();
+        longer.push(0);
+        assert_eq!(check_table(&longer), None);
+        let mut r = reader(t);
+        let n = check(&mut r).unwrap();
+        assert_eq!(n as usize, csv.lines().skip(1).filter(|l| !l.trim().is_empty()).count());
+        for l in csv.lines().skip(1).filter(|l| !l.trim().is_empty()) {
+            let f: Vec<&str> = l.split(',').collect();
+            let a = lookup(&mut r, n, f[0].as_bytes().try_into().unwrap()).unwrap_or_else(|| panic!("{} not found", f[0]));
+            assert_eq!((a.icao(), a.name()), (f[1].as_bytes(), &f[2].as_bytes()[..f[2].len().min(NAME)]), "{l}");
+        }
+    }
+
+    /// The CSV parser: quoted fields, columns in another order, codes upper-cased, duplicates and bad codes skipped.
+    #[test]
+    fn pack_csv_reads_quotes_order_and_skips() {
+        let csv = "name,note,ICAO,iata\n\"Air, \"\"Quoted\"\"\",x,abc,zz\nFirst,,AAA,AA\nSecond,,BBB,AA\nBad,,CCC,A\n";
+        let mut out = [0u8; 256];
+        let p = pack_csv(csv, &mut out).unwrap();
+        assert_eq!((p.rows, p.skipped), (2, 2));
+        {
+            let mut r = reader(&out[..p.len]);
+            let a = lookup(&mut r, 2, *b"ZZ").unwrap();
+            assert_eq!((a.icao(), a.name()), (&b"ABC"[..], &b"Air, \"Quoted\""[..]));
+            assert_eq!(lookup(&mut r, 2, *b"AA").unwrap().name(), b"First");
+        }
+        assert_eq!(pack_csv("iata,name\nAA,x\n", &mut out), None, "no icao column");
+        assert_eq!(pack_csv(csv, &mut out[..HEADER + ROW]), None, "too small");
+    }
+
+    /// Decision 495: ferrite's copy of the list is data.ferritefw.dev's (the data repo beside this one, when it's
+    /// there), so the two don't drift apart silently. Copy `../data/airlines/airlines.csv` over `tools/airlines.csv`.
+    #[test]
+    fn the_shipped_list_is_the_data_repos() {
+        let ours = include_str!("../../../tools/airlines.csv");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../data/airlines/airlines.csv");
+        match std::fs::read_to_string(path) {
+            Ok(theirs) => assert!(theirs == ours, "tools/airlines.csv differs from {path}: copy it over"),
+            Err(_) => std::eprintln!("skipped: {path} not found"),
+        }
     }
 }

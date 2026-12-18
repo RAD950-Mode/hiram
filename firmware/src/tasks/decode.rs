@@ -38,6 +38,7 @@ impl Decode {
         if self.dtmf != Some(dtmf) && RADIO.try_send(RadioCmd::DtmfRx(dtmf)).is_ok() {
             self.dtmf = Some(dtmf);
         }
+        // Hiram Edition: POCSAG pager stripped to free flash/RAM.
     }
 
     /// The waiting SAME header (ALERTS), handled in this frame, not the UI task's (SBAR-23).
@@ -53,7 +54,7 @@ impl Decode {
         app.same_alert(&a.header, a.slot, a.freq);
         if app.settings().same_on() {
             let name = ferrite_core::same::event_name(&a.header.event).unwrap_or("Alert");
-            store.log(&Event { src: Src::Same, ago_s: 0, freq: a.freq, slot: a.slot, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(name.as_bytes()), text: Buf::from(&a.header.event[..]) });
+            store.log(&Event { part: 0, src: Src::Same, ago_s: 0, freq: a.freq, slot: a.slot, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(name.as_bytes()), text: Buf::from(&a.header.event[..]) });
         }
     }
 }

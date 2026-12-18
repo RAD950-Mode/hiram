@@ -8,11 +8,11 @@
 //! From GPS: OK keeps the receiver's current fix as the fixed position (GPS-35), refused without one.
 
 use super::lists::grid;
-use super::shared::ARROWS_UD;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
-use crate::settings::COORD_FORMATS;
+use crate::settings::COORD_FORMAT_LIST;
 use crate::data::Fix;
 use crate::gpsdata::FIXED_AGE;
 use crate::{App, Screen, MENU_TIMEOUT_MS};
@@ -222,45 +222,29 @@ impl View for PosEntry {
     fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
         use Press::*;
         let mut s = self;
-        if s.row == 4 {
+        // rows 3 and 4 (grid, from GPS) type nothing: ▲▼, # (grid only) and BACK as the others, OK their own
+        let max = match s.row {
+            0 | 1 => digits(template(fmt(app), s.row)),
+            2 => ALT_DIGITS,
+            _ => 0,
+        };
+        match (e.key, e.press) {
             // GPS-35: the current fix becomes the fixed position
-            match (e.key, e.press) {
-                (Key::Menu, Short) => match gps_fix(store) {
+            (Key::Menu, Short) if s.row == 4 => {
+                match gps_fix(store) {
                     Some(f) => {
                         let set = &mut app.set;
                         (set.fixed, set.fixed_alt, set.fixed_on) = (f.pos, f.alt_m.clamp(i16::MIN as i32, i16::MAX as i32) as i16, true);
                         app.show_toast(b"Fixed position", &grid(f.pos), false);
                     }
-                    None => app.show_toast(b"No GPS fix", b"wait for a lock", false),
-                },
-                (Key::Up | Key::Down, Short | Repeat) => {
-                    s.row = if e.key == Key::Up { 3 } else { 0 };
-                    app.screen = Screen::PosEntry(s);
+                    None => app.toast_t(b"No GPS fix", txt!("wait for a lock")),
                 }
-                (Key::Exit, Short) => app.back(),
-                _ => {}
+                return;
             }
-            return;
-        }
-        if s.row == 3 {
             // GPS-21: the grid row types a square in text entry
-            match (e.key, e.press) {
-                (Key::Menu, Short) => return super::text::open(app, super::text::TextFor::GridFixed, store),
-                (Key::Up | Key::Down, Short | Repeat) => {
-                    s.row = if e.key == Key::Up { 2 } else { 4 };
-                    app.screen = Screen::PosEntry(s);
-                }
-                (Key::Hash, Short) => {
-                    app.set.fixed_on = false;
-                    app.show_toast(b"Fixed position", b"none", false);
-                }
-                (Key::Exit, Short) => app.back(),
-                _ => {}
-            }
-            return;
-        }
-        let max = if s.row == 2 { ALT_DIGITS } else { digits(template(fmt(app), s.row)) };
-        match (e.key, e.press) {
+            (Key::Menu, Short) if s.row == 3 => return super::text::open(app, super::text::TextFor::GridFixed, store),
+            (Key::Hash, Short) if s.row == 4 => return,
+            (Key::Star, Short) if s.row >= 3 => return,
             (Key::Digit(d), Short) if s.n < max => s = s.typed(d),
             (Key::Star, Short) if s.n > 0 => s.neg = !s.neg, // the typed value's sign
             (Key::Star, Short) => {
@@ -291,7 +275,7 @@ impl View for PosEntry {
             (Key::Hash, Short) => {
                 app.set.fixed_on = false;
                 s.n = 0;
-                app.show_toast(b"Fixed position", b"none", false);
+                app.toast_t(b"Fixed position", txt!("none"));
             }
             (Key::Exit, Short) if s.n > 0 => s.n -= 1,
             (Key::Exit, Short) => return app.back(),
@@ -302,7 +286,7 @@ impl View for PosEntry {
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         app.page(lcd, 0u8);
-        app.list_head(lcd, b"Fixed position", COORD_FORMATS[app.set.coord_fmt as usize % COORD_FORMATS.len()].as_bytes());
+        app.list_head(lcd, b"Fixed position", COORD_FORMAT_LIST.at(app.set.coord_fmt as usize % COORD_FORMAT_LIST.len()).as_bytes());
         for (i, label) in ROWS.iter().enumerate() {
             let mut v = Buf::<24>::new();
             row_text(app, self, i as u8, &mut v);
@@ -335,17 +319,16 @@ impl View for PosEntry {
 
     fn hints(self, _: &App) -> Hints {
         if self.row == 3 {
-            return Hints::new(&[(ARROWS_UD, "Row"), ("OK", "Type it"), ("#", "Clear")]);
+            return hints!(UD "Row", "OK" "Type it", "#" "Clear");
         }
         if self.row == 4 {
-            return Hints::new(&[(ARROWS_UD, "Row"), ("OK", "Use fix")]);
+            return hints!(UD "Row", "OK" "Use fix");
         }
-        let star = match self.row {
-            0 => "N/S",
-            1 => "E/W",
-            _ => "+/-",
-        };
-        Hints::new(&[("0-9", "Type"), ("*", star), ("OK", "Save")])
+        match self.row {
+            0 => hints!("0-9" "Type", "*" "N/S", "OK" "Save"),
+            1 => hints!("0-9" "Type", "*" "E/W", "OK" "Save"),
+            _ => hints!("0-9" "Type", "*" "+/-", "OK" "Save"),
+        }
     }
 }
 

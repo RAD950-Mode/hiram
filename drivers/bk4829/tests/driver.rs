@@ -322,6 +322,18 @@ mod tx {
         assert_eq!(r.writes[6..9], [(0x30, 0), (0xFF, 50), (0x30, 0xC3FA)], "stock's tone transmit, narrow");
     }
 
+    /// ferrite#354 (TX-46): the source switched on a keyed chip is one REG_30 write each way, never through
+    /// `tx_on`'s 0x0200 or 0 step and its gap.
+    #[test]
+    fn source_switch_while_keyed() {
+        let mut r = Regs::new();
+        let mut bk = Bk4829::new(&mut r);
+        bk.tx_on(Source::Mic, true);
+        bk.tx_source(Source::Tones);
+        bk.tx_source(Source::Mic);
+        assert_eq!(r.writes[3..], [(0x30, 0xC3FA), (0x30, 0xC1FE)]);
+    }
+
     /// TX audit F1, F2, F7: REG_7D's 6-bit mic field, REG_40 as stock's key-up writes it, REG_51's 7-bit gain.
     #[test]
     fn mic_deviation_and_subtone_gain() {

@@ -1,10 +1,11 @@
-/* The stock bootloader owns 0x08000000-0x08002FFF and jumps here. The app runs to the end of the chip's 1024 KB
- * (0x080FFFFF), the bootloader's own limit (image offsets below 0xFD000): 1,012 KB. The top 64 KB (0x080F0000) was
- * stock's marker sector, one word (UV85/BJ90) only stock firmware writes; the backup records it and the way back
- * to stock puts it back or leaves it erased (decision 338, BACKUP-12). */
+/* The stock bootloader owns 0x08000000-0x08002FFF and jumps here. The bootloader itself takes an image to the end
+ * of the chip's 1024 KB (0x080FFFFF, image offsets below 0xFD000: 1,012 KB; decision 338), but a 960 KB tx-bench image
+ * boot-looped on the black radio (Dec 9, 2026, ferrite#523) while 944.7 KB ran. Until a read-back explains it, the
+ * app stops below 0x080F0000, stock's marker sector (one word, UV85/BJ90, only stock firmware writes; BACKUP-12):
+ * 948 KB, so an image that would not run doesn't link. tools/btf.py (FERRITE_MAX) and tools/flash.py check the same. */
 MEMORY
 {
-  FLASH : ORIGIN = 0x08003000, LENGTH = 1012K
+  FLASH : ORIGIN = 0x08003000, LENGTH = 948K
   RAM   : ORIGIN = 0x20000000, LENGTH = 96K
 }
 
@@ -140,8 +141,14 @@ SECTIONS
     *(.text.*7urad9504chat*);
     *(.text.*7urad9508distress*);
     *(.text.*7urad9503ext*);
-    /* RAD950 60s end-of-minute batch decode (once per 60s window, never per sample). */
+    /* RAD950 60s/15s end-of-slot batch decode (once per 15s/60s window, never per sample). */
     *(.text.*7urad9504rx60*finish_minute_with_stats*);
+    *(.text.*7urad9502rx*14acquire_finish*);
+    *(.text.*12ferrite_core8decoders*17rad950_finish_15s*);
+    *(.text.*4uft84ldpc15decode_osd_mode*);
+    /* Boot-once init functions (store & radio init run once before the scheduler loops). */
+    *(.text.*7ferrite5store4make*);
+    *(.text.*7ferrite5tasks5radio10init_radio*);
     /* FT8 77-bit message packing/unpacking, UI-only Scatter/Aux TX encoders, & WSPR-2 Fano (slow flash; streaming RX stays fast). */
     *(.text.*4uft83msg*);
     *(.text.*4uft82rx*estimate_snr_db*);
@@ -184,10 +191,20 @@ SECTIONS
     /* Helpers only the UI task uses: the SSB patch check's SHA-256, `str` search (entry::commit) and UTF-8
      * checks, the frequency formatter. */
     *(.text.*12ferrite_core6sha256*);
+    /* String tables read by item number (strtab::nth): screens and the terminal. */
+    *(.text.*12ferrite_core6strtab*);
     /* The SPI parts (decision 335): checked once at power-on, read when a screen or the terminal draws; and the SSB
      * patch streamed by the Radio task, once per switch to a sideband (HF-19). */
     *(.text.*12ferrite_core4part*);
     *(.text.*7ferrite5store9part_read*);
+    /* SAFE-8.6: the store's work, run by the main loop between polls of the thread executor (the store's code
+     * inlined into it), and the UI task's requests for it. */
+    *(.text.*7ferrite10store_work*);
+    *(.text.*7ferrite5store4work*);
+    *(.text.*7ferrite5store4asks*);
+    *(.text.*7ferrite5store5mount*);
+    *(.text.*7ferrite5store9check_cal*);
+    *(.text.*7ferrite5store11ssb_install*);
     *(.text.*4core3str7pattern*);
     *(.text.*4core3str8converts9from_utf8*);
     *(.text.*12ferrite_core4freq6format*);
@@ -195,6 +212,9 @@ SECTIONS
     /* ACARS (chapter 27b): a few frames a minute parsed and joined, the airline table searched when a screen draws. */
     *(.text.*12ferrite_core5acars*);
     *(.text.*12ferrite_core8airlines*);
+    /* SAME (DEC-19): a header parsed once per finished burst (the Radio task's), event and office names when a screen
+     * draws. */
+    *(.text.*12ferrite_core4same*);
     /* Live View's compact form and deltas (LINK-47): the link sessions', in the UI task. */
     *(.text.*12ferrite_core8liveview*);
     *(.text.*4chip10heard_tone*);

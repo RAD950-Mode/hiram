@@ -211,8 +211,8 @@ fn heard_frames_rebuilt() {
 /// model suffix last, the altitude after the type byte; an unknown suffix stays as text.
 #[test]
 fn device_codes() {
-    use uaprs::parse::{mic_e_device, MIC_E_DEVICES};
-    let name = |d: Option<u8>| d.map(|i| MIC_E_DEVICES[i as usize].1);
+    use uaprs::parse::{mic_e_device, mic_e_name};
+    let name = |d: Option<u8>| d.and_then(mic_e_name);
     let cases: [(&[u8], &[u8], Option<&str>); 9] = [
         (b"]=", b"", Some("Kenwood TM-D710")),
         (b"`_\"", b"", Some("Yaesu FTM-350")),

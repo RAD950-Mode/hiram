@@ -134,13 +134,13 @@ impl View for RtssbScr {
 
     fn hints(self, app: &App) -> Hints {
         match self.page {
-            PAGE_SETTINGS => Hints::new(&[("^v", "Sel"), ("<>", "Chg"), ("BACK", "Back")]),
-            PAGE_BAND_PICK => Hints::new(&[("^v", "Band"), ("OK", "Set"), ("BACK", "Back")]),
+            PAGE_SETTINGS => crate::hints!("^v" "Sel", "<>" "Chg", "BACK" "Back"),
+            PAGE_BAND_PICK => crate::hints!("^v" "Band", "OK" "Set", "BACK" "Back"),
             _ => {
                 if app.rtssb.tx_active {
-                    Hints::new(&[("PTT", "Release RX"), ("MENU", "Set"), ("BACK", "Hub")])
+                    crate::hints!("PTT" "Release RX", "MENU" "Set", "BACK" "Hub")
                 } else {
-                    Hints::new(&[("PTT", "Polar TX"), ("MENU", "Set"), ("BACK", "Hub")])
+                    crate::hints!("PTT" "Polar TX", "MENU" "Set", "BACK" "Hub")
                 }
             }
         }

@@ -289,7 +289,7 @@ impl Drop for AprsUi {
 }
 
 fn log_event(freq: ferrite_core::freq::Freq10, name: &[u8], text: &[u8]) -> Event {
-    Event { src: Src::Aprs, ago_s: 0, freq, slot: 2, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(name), text: Buf::from(text) }
+    Event { part: 0, src: Src::Aprs, ago_s: 0, freq, slot: 2, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(name), text: Buf::from(text) }
 }
 
 /// The whole path. Input: a byte of flags (popups, the decode log, a clock), then operations: a frame (a length

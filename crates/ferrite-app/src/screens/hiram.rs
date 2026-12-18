@@ -190,7 +190,7 @@ impl View for HiramHubScr {
     }
 
     fn hints(self, _app: &App) -> Hints {
-        Hints::new(&[("1-9", "Open"), ("*", "Phased"), ("#", "RAD950")])
+        crate::hints!("1-9" "Open", "*" "Phased", "#" "RAD950")
     }
 }
 

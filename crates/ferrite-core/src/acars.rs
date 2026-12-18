@@ -254,43 +254,43 @@ const fn l(code: &[u8; 2], tag: &'static str, meaning: &'static str) -> Label {
     Label { code: *code, tag, meaning }
 }
 
-/// The labels Ferrite names, in code order for the binary search. A `const`: read only when a screen draws, so in
-/// the slow flash with the other unnamed constants.
-pub const LABELS: [Label; 33] = [
-    l(b"10", "AIRL", "Airline: free text"),
-    l(b"5U", "WX", "Weather request"),
-    l(b"5Z", "AIRL", "Airline designated"),
-    l(b"80", "OOOI", "OOOI/position"),
-    l(b"A1", "ATC", "Oceanic clearance"),
-    l(b"A3", "ATC", "Departure clearance"),
-    l(b"A9", "ATIS", "ATIS report"),
-    l(b"AA", "ATC", "FANS CPDLC"),
-    l(b"B1", "ATC", "Oceanic clearance request"),
-    l(b"B3", "ATC", "Departure clearance request"),
-    l(b"B6", "ADS", "ADS-C report"),
-    l(b"BA", "ATC", "FANS CPDLC"),
-    l(b"C1", "PRT", "To the cockpit printer"),
-    l(b"H1", "TEXT", "Message to/from crew"),
-    l(b"MA", "MIAM", "MIAM data"),
-    l(b"Q0", "TEST", "Link test"),
-    l(b"Q1", "OOOI", "Departure/arrival report"),
-    l(b"Q2", "ETA", "ETA report"),
-    l(b"Q3", "TIME", "Clock update"),
-    l(b"Q7", "DLAY", "Delay report"),
-    l(b"QA", "OUT", "Out, with fuel"),
-    l(b"QB", "OFF", "Off report"),
-    l(b"QC", "ON", "On report"),
-    l(b"QD", "IN", "In, with fuel"),
-    l(b"QE", "OUT", "Out, with destination"),
-    l(b"QF", "OFF", "Off, with destination"),
-    l(b"QM", "IN", "Arrival information"),
-    l(b"QN", "DIV", "Diversion report"),
-    l(b"RA", "PRT", "To the cockpit printer"),
-    l(b"SA", "LINK", "Media advisory"),
-    l(b"SQ", "SQ", "Ground station squitter"),
-    l(b"_j", "ACK", "No information"),
-    l(b"_\x7f", "ACK", "General response"),
-];
+/// The labels Ferrite names, in code order: "code tag meaning", each NUL-ended (one string, not 20-byte rows of
+/// slices). A `const`: read only when a screen draws, so in the slow flash with the other unnamed constants.
+pub const LABELS: &str = concat!(
+    "10 AIRL Airline: free text\0",
+    "5U WX Weather request\0",
+    "5Z AIRL Airline designated\0",
+    "80 OOOI OOOI/position\0",
+    "A1 ATC Oceanic clearance\0",
+    "A3 ATC Departure clearance\0",
+    "A9 ATIS ATIS report\0",
+    "AA ATC FANS CPDLC\0",
+    "B1 ATC Oceanic clearance request\0",
+    "B3 ATC Departure clearance request\0",
+    "B6 ADS ADS-C report\0",
+    "BA ATC FANS CPDLC\0",
+    "C1 PRT To the cockpit printer\0",
+    "H1 TEXT Message to/from crew\0",
+    "MA MIAM MIAM data\0",
+    "Q0 TEST Link test\0",
+    "Q1 OOOI Departure/arrival report\0",
+    "Q2 ETA ETA report\0",
+    "Q3 TIME Clock update\0",
+    "Q7 DLAY Delay report\0",
+    "QA OUT Out, with fuel\0",
+    "QB OFF Off report\0",
+    "QC ON On report\0",
+    "QD IN In, with fuel\0",
+    "QE OUT Out, with destination\0",
+    "QF OFF Off, with destination\0",
+    "QM IN Arrival information\0",
+    "QN DIV Diversion report\0",
+    "RA PRT To the cockpit printer\0",
+    "SA LINK Media advisory\0",
+    "SQ SQ Ground station squitter\0",
+    "_j ACK No information\0",
+    "_\x7f ACK General response\0",
+);
 
 /// What a data report is (ACARS-4.3): a name, or an H1 sub-label Ferrite doesn't name ("data (#XXX)").
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,17 +325,97 @@ pub fn data_kind(code: [u8; 2], text: &[u8]) -> Option<DataKind> {
     })
 }
 
+/// A ground station's squitter (label SQ, ACARS-7.1): the station saying it's there, decoded from its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Squitter<'a> {
+    /// The service provider's two letters as sent (`XS`, `XA`).
+    pub provider: [u8; 2],
+    /// The airport's IATA code (`DTM`).
+    pub iata: [u8; 3],
+    /// The airport's ICAO code (`EDLW`).
+    pub icao: [u8; 4],
+    /// Where the station is: latitude and longitude in minutes of arc, north and east positive.
+    pub pos: Option<(i16, i16)>,
+    /// The other frequency it names, in kHz (`V136975`: 136.975 MHz).
+    pub vhf: Option<u32>,
+    /// What follows, unread (without the closing `/`).
+    pub rest: &'a [u8],
+}
+
+/// `n` ASCII digits as a number (None: not all digits).
+fn digits(t: &[u8]) -> Option<u16> {
+    t.iter().try_fold(0u16, |n, &c| c.is_ascii_digit().then(|| n * 10 + (c - b'0') as u16))
+}
+
+/// An angle `deg` digits of degrees then two of minutes, then its hemisphere letter (`pos`, `neg`), in minutes of
+/// arc: None past `max` degrees or 59 minutes.
+fn angle(t: &[u8], deg: usize, max: u16, pos: u8, neg: u8) -> Option<i16> {
+    let (d, m) = (digits(t.get(..deg)?)?, digits(t.get(deg..deg + 2)?)?);
+    if m >= 60 || d * 60 + m > max * 60 {
+        return None;
+    }
+    let v = (d * 60 + m) as i16;
+    match *t.get(deg + 2)? {
+        c if c == pos => Some(v),
+        c if c == neg => Some(-v),
+        _ => None,
+    }
+}
+
+/// ACARS-7.1: a squitter's text decoded, from its publicly described layout: `0` and a version digit, the
+/// provider (2), the IATA (3) and ICAO (4) airport codes; then optionally a digit, the latitude (`DDMM` and N or S)
+/// and longitude (`DDDMM` and E or W); then optionally `V` and another frequency in kHz (6 digits, in the airband);
+/// then the rest, ending in `/`. `02XSDTMEDLW05131N00737EV136975/`: XS, DTM, EDLW, 51°31'N 7°37'E, 136.975.
+/// None when the fixed start isn't there: the page then shows no codes rather than wrong ones.
+pub fn squitter(text: &[u8]) -> Option<Squitter<'_>> {
+    let head = text.get(..11)?;
+    let up = |t: &[u8]| t.iter().all(u8::is_ascii_uppercase);
+    let ok = head[0] == b'0'
+        && head[1].is_ascii_digit()
+        && head[2..4].iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+        && up(&head[4..7])
+        && head[7..11].iter().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    if !ok {
+        return None;
+    }
+    let mut t = &text[11..];
+    let mut pos = None;
+    if let (Some(&c), Some(lat), Some(lon)) = (t.first(), t.get(1..).and_then(|t| angle(t, 2, 90, b'N', b'S')), t.get(6..).and_then(|t| angle(t, 3, 180, b'E', b'W'))) {
+        if c.is_ascii_digit() {
+            pos = Some((lat, lon));
+            t = &t[12..];
+        }
+    }
+    let mut vhf = None;
+    if let [b'V', f @ ..] = t {
+        if let Some(k) = f.get(..6).and_then(|d| d.iter().all(u8::is_ascii_digit).then_some(d)) {
+            let khz = k.iter().fold(0u32, |n, &c| n * 10 + (c - b'0') as u32);
+            if (118_000..=137_000).contains(&khz) {
+                vhf = Some(khz);
+                t = &f[6..];
+            }
+        }
+    }
+    let rest = t.strip_suffix(b"/").unwrap_or(t).trim_ascii();
+    Some(Squitter { provider: [head[2], head[3]], iata: [head[4], head[5], head[6]], icao: [head[7], head[8], head[9], head[10]], pos, vhf, rest })
+}
+
 /// A numbered label not in [`LABELS`] (airlines define their own).
 const AIRLINE: Label = l(b"00", "AIRL", "Airline defined");
 const UNKNOWN: Label = l(b"??", "MSG", "Unknown label");
 
 /// What label `code` (as received, DEL and all) is.
 pub fn label(code: [u8; 2]) -> Label {
-    match LABELS.binary_search_by(|x| x.code.cmp(&code)) {
-        Ok(i) => LABELS[i],
-        Err(_) if code[0].is_ascii_digit() => AIRLINE,
-        Err(_) => UNKNOWN,
-    }
+    labels().find(|x| x.code == code).unwrap_or(if code[0].is_ascii_digit() { AIRLINE } else { UNKNOWN })
+}
+
+/// [`LABELS`]' rows.
+fn labels() -> impl Iterator<Item = Label> {
+    crate::strtab::items(LABELS).filter_map(|r| {
+        let b = r.as_bytes();
+        let (tag, meaning) = r.get(3..)?.split_once(' ')?;
+        Some(Label { code: [*b.first()?, *b.get(1)?], tag, meaning })
+    })
 }
 
 // ---- messages -----------------------------------------------------------------------------------------------------
@@ -449,8 +529,8 @@ impl Msg {
     }
 }
 
-/// Joined text kept for one message: two blocks; more is cut ([`CUT`]).
-pub const JOIN_MAX: usize = 2 * TEXT_MAX;
+/// Joined text kept for one message: eight blocks; more is cut ([`CUT`]) (ACARS-2.4).
+pub const JOIN_MAX: usize = 8 * TEXT_MAX;
 /// Messages being joined at once.
 pub const PARTS: usize = 2;
 /// A message whose next block hasn't come in this long is kept as it is, marked [`GAP`].
@@ -460,11 +540,11 @@ pub const DUP_S: u32 = 60;
 /// The CRCs remembered for that.
 const RECENT: usize = 8;
 
+/// A message being joined: its text so far is in the pool already (`m.at`, `m.len`), any text kept since after it
+/// (ACARS-2.4).
 #[derive(Clone, Copy)]
 struct Part {
     m: Msg,
-    text: [u8; JOIN_MAX],
-    len: u16,
     /// The last block's time, and the block letter expected next (a downlink's message number's last character).
     last_s: u32,
     next: u8,
@@ -472,7 +552,7 @@ struct Part {
 }
 
 /// The last `N` messages, newest first, their text in a `POOL`-byte ring (a message whose text is written over goes
-/// with it), and the messages being joined.
+/// with it), and the messages being joined, their text in the same ring.
 pub struct Log<const N: usize, const POOL: usize> {
     msgs: [Msg; N],
     head: u8,
@@ -498,7 +578,7 @@ impl<const N: usize, const POOL: usize> Default for Log<N, POOL> {
 }
 
 impl<const N: usize, const POOL: usize> Log<N, POOL> {
-    const PART0: Part = Part { m: Msg { reg: [0; 7], flight: [0; 6], msgno: [0; 4], label: [0; 2], mode: 0, ack: 0, block: 0, flags: 0, blocks: 0, parity: 0, freq: 0, at_s: 0, repeats: 0, at: 0, len: 0 }, text: [0; JOIN_MAX], len: 0, last_s: 0, next: 0, used: false };
+    const PART0: Part = Part { m: Msg { reg: [0; 7], flight: [0; 6], msgno: [0; 4], label: [0; 2], mode: 0, ack: 0, block: 0, flags: 0, blocks: 0, parity: 0, freq: 0, at_s: 0, repeats: 0, at: 0, len: 0 }, last_s: 0, next: 0, used: false };
 
     pub const fn new() -> Self {
         assert!(N <= 255 && POOL <= u16::MAX as usize && POOL >= JOIN_MAX);
@@ -526,7 +606,7 @@ impl<const N: usize, const POOL: usize> Log<N, POOL> {
         self.count == 0
     }
 
-    /// Message `i`, 0 the newest, and its text.
+    /// Message `i`, 0 the newest, and its text (line feeds kept, other control characters stored as spaces).
     pub fn get(&self, i: u16) -> Option<(Msg, &[u8])> {
         if i >= self.count as u16 {
             return None;
@@ -567,12 +647,11 @@ impl<const N: usize, const POOL: usize> Log<N, POOL> {
                 p.m.blocks = p.m.blocks.saturating_add(1);
                 p.m.parity = p.m.parity.saturating_add(m.parity);
                 (p.last_s, p.next) = (now_s, m.msgno[3].wrapping_add(1));
-                let n = f.text().len().min(JOIN_MAX - p.len as usize);
+                let n = f.text().len().min(JOIN_MAX - p.m.len as usize);
                 if n < f.text().len() {
                     p.m.flags |= CUT;
                 }
-                p.text[p.len as usize..p.len as usize + n].copy_from_slice(&f.text()[..n]);
-                p.len += n as u16;
+                self.append(k, &f.text()[..n]);
                 if !f.more {
                     self.finish(k);
                 }
@@ -588,9 +667,10 @@ impl<const N: usize, const POOL: usize> Log<N, POOL> {
                         k
                     }
                 };
-                let p = &mut self.parts[k];
-                *p = Part { m, text: [0; JOIN_MAX], len: f.text().len() as u16, last_s: now_s, next: m.msgno[3].wrapping_add(1), used: true };
-                p.text[..f.text().len()].copy_from_slice(f.text());
+                let at = self.room(f.text().len(), PARTS);
+                self.store(at, f.text());
+                let m = Msg { at: at as u16, len: f.text().len() as u16, ..m };
+                self.parts[k] = Part { m, last_s: now_s, next: m.msgno[3].wrapping_add(1), used: true };
                 return;
             }
         }
@@ -607,23 +687,63 @@ impl<const N: usize, const POOL: usize> Log<N, POOL> {
         }
     }
 
+    /// A joined message done: listed, its text where it already is in the pool.
     fn finish(&mut self, k: usize) {
-        let p = &mut self.parts[k];
-        p.used = false;
-        let (m, len) = (p.m, p.len as usize);
-        // the pool is borrowed below: copy the text out a piece at a time (no second buffer on the stack)
-        let at = self.room(len);
-        let p = &self.parts[k];
-        self.pool[at..at + len].copy_from_slice(&p.text[..len]);
-        self.put(Msg { at: at as u16, len: len as u16, ..m });
+        self.parts[k].used = false;
+        self.put(self.parts[k].m);
+    }
+
+    /// A block's text `t` added to message `k` being joined (ACARS-2.4), in place, with no second buffer: written at
+    /// the write point and turned down to the end of the message's text, the text kept since moving up past it.
+    /// When the pool's end comes first (or the ring went round since), the message's text moves to the write point
+    /// (or the pool's start) with the block after it.
+    fn append(&mut self, k: usize, t: &[u8]) {
+        let n = t.len();
+        if n == 0 {
+            return;
+        }
+        let (at, len) = (self.parts[k].m.at as usize, self.parts[k].m.len as usize);
+        let (end, wr) = (at + len, self.wr as usize);
+        if wr >= end && wr + n <= POOL {
+            // (the message is still there, so the ring hasn't come round to it: all from its end to the write point
+            // was written since)
+            self.room(n, k);
+            self.store(wr, t);
+            self.pool[end..wr + n].rotate_right(n);
+            let moved = |m: &mut Msg| {
+                if (end..wr).contains(&(m.at as usize)) {
+                    m.at += n as u16;
+                }
+            };
+            self.msgs.iter_mut().for_each(moved);
+            for (j, p) in self.parts.iter_mut().enumerate() {
+                if j != k && p.used {
+                    moved(&mut p.m);
+                }
+            }
+        } else {
+            let a = self.room(len + n, k);
+            self.pool.copy_within(at..end, a);
+            self.store(a + len, t);
+            self.parts[k].m.at = a as u16;
+        }
+        self.parts[k].m.len += n as u16;
+    }
+
+    /// Text into the pool at `at`: line feeds kept, other control characters (and bytes past `~`) as spaces, so a
+    /// screen shows it as it is.
+    fn store(&mut self, at: usize, t: &[u8]) {
+        for (d, &c) in self.pool[at..at + t.len()].iter_mut().zip(t) {
+            *d = if c == b'\n' || (0x20..0x7F).contains(&c) { c } else { b' ' };
+        }
     }
 
     fn keep(&mut self, m: Msg, text: &[u8]) {
         if text.is_empty() && self.repeat(&m) {
             return;
         }
-        let at = self.room(text.len());
-        self.pool[at..at + text.len()].copy_from_slice(text);
+        let at = self.room(text.len(), PARTS);
+        self.store(at, text);
         self.put(Msg { at: at as u16, len: text.len() as u16, ..m });
     }
 
@@ -650,22 +770,28 @@ impl<const N: usize, const POOL: usize> Log<N, POOL> {
     }
 
     /// Where `len` bytes of text go in the pool: at the write point, or at its start when they don't fit before the
-    /// end; the messages whose text that covers are dropped (the oldest, as the pool is written in turn).
-    fn room(&mut self, len: usize) -> usize {
+    /// end; the messages whose text that covers are dropped (the oldest, as the pool is written in turn), and so is
+    /// a message being joined whose text it covers (but `skip`, the one being moved there).
+    fn room(&mut self, len: usize, skip: usize) -> usize {
         let mut a = self.wr as usize;
         if a + len > POOL {
             a = 0;
         }
         let b = a + len;
         if len > 0 {
+            let over = |m: &Msg| m.len > 0 && (m.at as usize) < b && a < (m.at + m.len) as usize;
             let mut drop = 0;
             for k in 0..self.count as usize {
-                let m = &self.msgs[(self.head as usize + N - self.count as usize + k) % N];
-                if m.len > 0 && (m.at as usize) < b && a < (m.at + m.len) as usize {
+                if over(&self.msgs[(self.head as usize + N - self.count as usize + k) % N]) {
                     drop = k + 1;
                 }
             }
             self.count -= drop as u8;
+            for (j, p) in self.parts.iter_mut().enumerate() {
+                if j != skip && p.used && over(&p.m) {
+                    p.used = false;
+                }
+            }
         }
         self.wr = b as u16;
         a
@@ -812,11 +938,13 @@ mod tests {
         assert_eq!(f.text().len(), TEXT_MAX);
     }
 
-    /// ACARS-10: the label table, sorted for its search; other numbered labels are airlines'.
+    /// ACARS-10: the label table, sorted; other numbered labels are airlines'.
     #[test]
     fn labels_are_sorted_and_found() {
-        assert!(LABELS.windows(2).all(|w| w[0].code < w[1].code));
-        assert!(LABELS.iter().all(|l| !l.tag.is_empty() && l.tag.len() <= 4 && l.meaning.len() <= 28));
+        let all: std::vec::Vec<Label> = labels().collect();
+        assert_eq!(all.len(), crate::strtab::items(LABELS).count(), "every row reads");
+        assert!(all.windows(2).all(|w| w[0].code < w[1].code));
+        assert!(all.iter().all(|l| !l.tag.is_empty() && l.tag.len() <= 4 && l.meaning.len() <= 28));
         assert_eq!(label(*b"H1").meaning, "Message to/from crew");
         assert_eq!(label(*b"5Z").tag, "AIRL");
         assert_eq!(label(*b"47").meaning, "Airline defined");
@@ -835,9 +963,9 @@ mod tests {
         assert_eq!(Msg { flight: [0; 6], ..m }.airline(), None);
     }
 
-    type L = Log<8, 1024>;
+    type L = Log<8, 2400>;
 
-    fn push(l: &mut L, f: &Fields, now: u32) {
+    fn push<const K: usize, const P: usize>(l: &mut Log<K, P>, f: &Fields, now: u32) {
         l.push(&parse(&frame(f)).unwrap(), 0, now);
     }
 
@@ -852,6 +980,53 @@ mod tests {
         assert_eq!((m.reg(), t, m.at_s), (&b"C-GWSZ"[..], &b"SECOND"[..], 11));
         assert_eq!(l.get(1).unwrap().1, DOWN.text);
         assert!(l.get(2).is_none());
+    }
+
+    /// ACARS-7.1: ferrite#401's squitter decodes to its provider, both airport codes, the position and the other
+    /// frequency; a squitter with less after the codes keeps what it has.
+    #[test]
+    fn acars_7_1_a_squitter_decodes() {
+        let s = squitter(b"02XSDTMEDLW05131N00737EV136975/").unwrap();
+        assert_eq!((s.provider, s.iata, s.icao), (*b"XS", *b"DTM", *b"EDLW"));
+        assert_eq!(s.pos, Some((51 * 60 + 31, 7 * 60 + 37)));
+        assert_eq!((s.vhf, s.rest), (Some(136_975), &b""[..]));
+        // south and west, no frequency: the rest kept
+        let s = squitter(b"02XAEZESAEZ13449S05832WABC/").unwrap();
+        assert_eq!((s.pos, s.vhf, s.rest), (Some((-(34 * 60 + 49), -(58 * 60 + 32))), None, &b"ABC"[..]));
+        // the codes alone
+        let s = squitter(b"01XAYVRCYVR").unwrap();
+        assert_eq!((s.icao, s.pos, s.vhf, s.rest), (*b"CYVR", None, None, &b""[..]));
+    }
+
+    /// ACARS-7.1: a short or broken squitter gives no codes or no position rather than wrong ones, and no text
+    /// panics.
+    #[test]
+    fn acars_7_1_a_broken_squitter_falls_back() {
+        for t in [&b""[..], b"02XS", b"02XSDTMEDL", b"02XSDTM EDLW05131N", b"2XSDTMEDLW0", b"0AXSDTMEDLW", b"02XSdtmEDLW", b"\x00\xff"] {
+            assert_eq!(squitter(t), None, "{t:?}");
+        }
+        // a position out of range or cut short is left in the rest
+        for t in [&b"02XSDTMEDLW09131N00737E"[..], b"02XSDTMEDLW05161N00737E", b"02XSDTMEDLW05131N18137E", b"02XSDTMEDLW05131X00737E", b"02XSDTMEDLW05131N0073"] {
+            let s = squitter(t).unwrap();
+            assert_eq!((s.pos, s.vhf, s.rest), (None, None, &t[11..]), "{t:?}");
+        }
+        // a frequency outside the airband or short of digits is left in the rest
+        assert_eq!(squitter(b"02XSDTMEDLW05131N00737EV999999/").unwrap().rest, b"V999999");
+        assert_eq!(squitter(b"02XSDTMEDLW05131N00737EV1369").unwrap().vhf, None);
+        // any bytes after the fixed start: no panic
+        let mut r = 0x401u32;
+        for _ in 0..20_000 {
+            let mut t = *b"02XSDTMEDLW05131N00737EV136975/";
+            for _ in 0..4 {
+                r = r.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                t[(r >> 8) as usize % t.len()] = (r >> 16) as u8;
+            }
+            let n = (r >> 24) as usize % (t.len() + 1);
+            if let Some(s) = squitter(&t[..n]) {
+                assert!(s.pos.is_none_or(|(a, b)| a.abs() <= 90 * 60 && b.abs() <= 180 * 60));
+                assert!(s.vhf.is_none_or(|f| (118_000..=137_000).contains(&f)));
+            }
+        }
     }
 
     /// ACARS-4.3: data reports: H1 with a #-sub-label (named or not, after "- " too), and ADS-C, CPDLC and MIAM
@@ -957,17 +1132,187 @@ mod tests {
         assert_eq!((t, m.flags & GAP), (&b"ALONE"[..], GAP));
     }
 
-    /// ACARS-2.4: joined text past 440 characters is cut and marked.
+    /// Block `j` (0 for A) of a test message `id`: its own text, `len` characters, so a join's text can be checked.
+    fn block_text(id: u32, j: usize, len: usize) -> Vec<u8> {
+        let mut t = std::format!("{id:04}{j}").into_bytes();
+        t.resize(len.max(t.len()), b'a' + ((id as usize * 7 + j) % 26) as u8);
+        t.truncate(len);
+        t
+    }
+
+    /// Message `id`'s blocks `texts` from aircraft `reg`, one a second from `at`; `between(l, j, now)` after each
+    /// block but the last (other traffic).
+    fn blocks(l: &mut L, reg: &[u8], texts: &[Vec<u8>], at: u32, between: &mut dyn FnMut(&mut L, usize, u32)) {
+        for (j, t) in texts.iter().enumerate() {
+            let no = [b'M', b'0', b'9', b'A' + j as u8];
+            let more = j + 1 < texts.len();
+            push(l, &Fields { reg, msgno: &no, text: t, more, ..DOWN }, at + 2 * j as u32);
+            if more {
+                between(l, j, at + 2 * j as u32 + 1);
+            }
+        }
+    }
+
+    /// ACARS-2.4: six and eight blocks joined whole, other aircraft's messages between every two blocks (each kept,
+    /// its text whole: the joined text moves them up as it grows).
+    #[test]
+    fn six_and_eight_blocks_join_whole() {
+        for n in [6usize, 8] {
+            let mut l = L::new();
+            let texts: Vec<Vec<u8>> = (0..n).map(|j| block_text(n as u32, j, TEXT_MAX)).collect();
+            let mut other = |l: &mut L, j: usize, now: u32| {
+                let r = [b'N', b'1', b'0', b'0' + j as u8];
+                push(l, &Fields { reg: &r, text: &block_text(100 + j as u32, 0, 40 + j), ..DOWN }, now);
+            };
+            blocks(&mut l, b"C-FIUA", &texts, 10, &mut other);
+            assert_eq!(l.len(), n as u16, "the {} others and the joined message", n - 1);
+            let (m, t) = l.get(0).unwrap();
+            assert_eq!((t, m.blocks, m.flags, m.block), (&texts.concat()[..], n as u8, 0, DOWN.block));
+            assert_eq!(t.len(), n * TEXT_MAX);
+            for i in 1..n as u16 {
+                let j = n - 1 - i as usize;
+                assert_eq!(l.get(i).unwrap().1, block_text(100 + j as u32, 0, 40 + j), "other {j}");
+            }
+        }
+    }
+
+    /// ACARS-2.4: joined text past eight blocks (1760 characters) is cut and marked.
     #[test]
     fn joined_text_past_join_max_is_cut() {
+        assert_eq!(JOIN_MAX, 1760);
         let mut l = L::new();
-        let big = [b'Y'; 210];
-        for (i, k) in b"ABC".iter().copied().enumerate() {
-            let no = [b'M', b'0', b'7', k];
-            push(&mut l, &Fields { msgno: &no, text: &big, more: i < 2, ..DOWN }, 10 + i as u32);
+        let texts: Vec<Vec<u8>> = (0..9).map(|j| block_text(9, j, 210)).collect();
+        blocks(&mut l, b"C-FIUA", &texts, 10, &mut |_, _, _| {});
+        let (m, t) = l.get(0).unwrap();
+        assert_eq!((t, m.blocks, m.flags & (CUT | GAP)), (&texts.concat()[..JOIN_MAX], 9, CUT));
+    }
+
+    /// ACARS-2.4: a block missed in the middle of a long message: the rest joined, marked.
+    #[test]
+    fn a_long_message_missing_a_block_is_marked() {
+        let mut l = L::new();
+        let texts: Vec<Vec<u8>> = (0..7).map(|j| block_text(7, j, 150)).collect();
+        for (j, t) in texts.iter().enumerate().filter(|&(j, _)| j != 3) {
+            let no = [b'M', b'0', b'9', b'A' + j as u8];
+            push(&mut l, &Fields { msgno: &no, text: t, more: j < 6, ..DOWN }, 10 + j as u32);
         }
         let (m, t) = l.get(0).unwrap();
-        assert_eq!((t.len(), m.blocks, m.flags & CUT), (JOIN_MAX, 3, CUT));
+        let want: Vec<u8> = texts.iter().enumerate().filter(|&(j, _)| j != 3).flat_map(|(_, t)| t.clone()).collect();
+        assert_eq!((t, m.blocks, m.flags & (GAP | CUT)), (&want[..], 6, GAP));
+    }
+
+    /// ACARS-2.4: two long messages joined at once, their blocks in turn, with the pool's end reached on the way
+    /// (the text moves to the pool's start): both whole, and the message kept between them too.
+    #[test]
+    fn two_long_joins_at_once_round_the_pool() {
+        let mut l = L::new();
+        // fill most of the pool first, so the joins reach its end
+        for k in 0..7u32 {
+            let r = [b'N', b'2', b'0', b'0' + k as u8];
+            push(&mut l, &Fields { reg: &r, text: &block_text(200 + k, 0, 200), ..DOWN }, 1 + k);
+        }
+        let a: Vec<Vec<u8>> = (0..5).map(|j| block_text(1, j, 180)).collect();
+        let b: Vec<Vec<u8>> = (0..5).map(|j| block_text(2, j, 120)).collect();
+        for j in 0..5 {
+            let no = [b'M', b'0', b'9', b'A' + j as u8];
+            push(&mut l, &Fields { reg: b"C-AAAA", msgno: &no, text: &a[j], more: j < 4, ..DOWN }, 20 + 3 * j as u32);
+            push(&mut l, &Fields { reg: b"C-BBBB", msgno: &no, text: &b[j], more: j < 4, ..DOWN }, 21 + 3 * j as u32);
+            if j == 2 {
+                push(&mut l, &Fields { reg: b"N300", text: b"BETWEEN", ..DOWN }, 22 + 3 * j as u32);
+            }
+        }
+        let (m, t) = l.get(0).unwrap();
+        assert_eq!((m.reg(), t, m.flags), (&b"C-BBBB"[..], &b.concat()[..], 0));
+        let (m, t) = l.get(1).unwrap();
+        assert_eq!((m.reg(), t, m.flags), (&b"C-AAAA"[..], &a.concat()[..], 0));
+        assert_eq!(l.get(2).unwrap().1, b"BETWEEN");
+    }
+
+    /// ACARS-2.1: text kept as a screen shows it: line feeds kept, other control characters as spaces.
+    #[test]
+    fn control_characters_are_kept_as_spaces() {
+        let mut l = L::new();
+        push(&mut l, &Fields { text: b"ONE\r\nTWO\tX", ..DOWN }, 10);
+        assert_eq!(l.get(0).unwrap().1, b"ONE \nTWO X");
+    }
+
+    /// ACARS-2.4 (a property test): messages of one to nine blocks, two joined at once, in turn with single
+    /// messages, the clock now and then past JOIN_S: every message listed reads back exactly the blocks it says it
+    /// joined (from its first block's letter), cut at JOIN_MAX, whatever the pool dropped or moved.
+    #[test]
+    fn long_joins_any_order_read_back_whole() {
+        let mut seed = 0x0ACA_5EED_1234_5678u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        type Big = Log<16, 2400>;
+        let mut l = Big::new();
+        // (id, blocks in all, the next block)
+        let mut open: Vec<(u32, usize, usize)> = Vec::new();
+        let mut lens: std::collections::HashMap<(u32, usize), usize> = Default::default();
+        // messages with a block taken for a copy (another frame's CRC the same within DUP_S): not checked
+        let mut copied = std::collections::HashSet::new();
+        let (mut id, mut now, mut seen) = (0u32, 100u32, [0u32; 2]);
+        let reg = |id: u32| std::format!("C{id:05}").into_bytes();
+        for _ in 0..20_000 {
+            now += if next() % 50 == 0 { JOIN_S } else { 1 };
+            let r = next() % 3;
+            if r == 0 || open.is_empty() && r == 1 {
+                id += 1;
+                let len = next() as usize % (TEXT_MAX + 1);
+                lens.insert((id, 0), len);
+                l.push(&parse(&frame(&Fields { reg: &reg(id), msgno: b"M01A", text: &block_text(id, 0, len), ..DOWN })).unwrap(), 0, now);
+            } else if r == 1 || open.len() == 2 {
+                let k = next() as usize % open.len();
+                let (id, all, j) = open[k];
+                let len = if next() % 3 == 0 { 1 + next() as usize % TEXT_MAX } else { TEXT_MAX - next() as usize % 30 };
+                lens.insert((id, j), len);
+                let no = [b'M', b'0', b'9', b'A' + j as u8];
+                let f = Fields { reg: &reg(id), msgno: &no, text: &block_text(id, j, len), more: j + 1 < all, ..DOWN };
+                let dups = l.dups;
+                l.push(&parse(&frame(&f)).unwrap(), 0, now);
+                if l.dups != dups {
+                    copied.insert(id);
+                }
+                if j + 1 == all {
+                    open.remove(k);
+                } else {
+                    open[k].2 += 1;
+                }
+            } else {
+                id += 1;
+                let all = 2 + next() as usize % 8;
+                let len = if next() % 3 == 0 { 1 + next() as usize % TEXT_MAX } else { TEXT_MAX - next() as usize % 30 };
+                lens.insert((id, 0), len);
+                let f = Fields { reg: &reg(id), msgno: b"M09A", text: &block_text(id, 0, len), more: true, ..DOWN };
+                let dups = l.dups;
+                l.push(&parse(&frame(&f)).unwrap(), 0, now);
+                if l.dups != dups {
+                    copied.insert(id);
+                }
+                open.push((id, all, 1));
+            }
+            for i in 0..l.len() {
+                let (m, t) = l.get(i).unwrap();
+                let id: u32 = std::str::from_utf8(&m.reg()[1..]).unwrap().parse().unwrap();
+                if copied.contains(&id) {
+                    continue;
+                }
+                let first = m.msgno[3].saturating_sub(b'A') as usize;
+                let want: Vec<u8> = (first..first + m.blocks as usize).flat_map(|j| block_text(id, j, lens[&(id, j)])).collect();
+                let cut = want.len() > JOIN_MAX;
+                assert_eq!(t, &want[..want.len().min(JOIN_MAX)], "message {id}, {} blocks from {first}", m.blocks);
+                assert_eq!(m.flags & CUT != 0, cut);
+            }
+            if let Some((m, _)) = l.get(0) {
+                seen[0] += (m.blocks >= 6) as u32;
+                seen[1] += (m.flags & CUT != 0) as u32;
+            }
+        }
+        assert!(seen[0] > 100 && seen[1] > 10, "long joins and cuts seen: {seen:?}");
     }
 
     /// ACARS-2.2: a block with a bad CRC is kept alone, never joined.
@@ -1008,14 +1353,14 @@ mod tests {
     /// ACARS-8: the text pool drops the oldest messages first; 16 messages at most.
     #[test]
     fn the_pool_drops_the_oldest_text() {
-        let mut l = L::new();
+        let mut l = Log::<16, 2048>::new();
         let t = [b'Z'; 200];
         for k in 0..12u32 {
             let r = [b'C', b'-', b'F', b'A', b'A', b'A' + k as u8];
             push(&mut l, &Fields { reg: &r, text: &t, ..DOWN }, 100 + k * 100);
         }
-        // 1024 bytes hold five 200-byte texts; every one kept reads back whole
-        assert!(l.len() >= 4 && l.len() <= 5, "{}", l.len());
+        // 2048 bytes hold ten 200-byte texts; every one kept reads back whole
+        assert_eq!(l.len(), 10);
         for i in 0..l.len() {
             let (m, tx) = l.get(i).unwrap();
             assert_eq!(tx, &t[..]);
@@ -1023,9 +1368,9 @@ mod tests {
         }
         // and N caps it with short texts
         for k in 0..20u32 {
-            push(&mut l, &Fields { text: b"", reg: &[b'N', b'0' + (k % 10) as u8, b'0' + (k / 10) as u8], ..DOWN }, 5000 + k * 100);
+            l.push(&parse(&frame(&Fields { text: b"", reg: &[b'N', b'0' + (k % 10) as u8, b'0' + (k / 10) as u8], ..DOWN })).unwrap(), 0, 5000 + k * 100);
         }
-        assert_eq!(l.len(), 8);
+        assert_eq!(l.len(), 16);
     }
 
     /// ACARS-8: clearing (`acars clear`) empties the log and redraws.

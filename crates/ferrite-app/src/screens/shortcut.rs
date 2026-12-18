@@ -6,6 +6,7 @@
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::slot::{chan_label, Item};
 use crate::App;
@@ -117,6 +118,6 @@ impl View for Shortcut {
     }
 
     fn hints(self, _: &App) -> Hints {
-        Hints::new(&[(ARROWS_UD, "Pick"), ("OK", "Run"), ("BACK", "Back")])
+        hints!(UD "Pick", "OK" "Run", "BACK" "Back")
     }
 }

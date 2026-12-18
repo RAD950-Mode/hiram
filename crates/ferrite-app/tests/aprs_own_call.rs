@@ -68,7 +68,7 @@ fn run(r: &mut Rng, corpus: &[Vec<u8>]) {
     cfg.beacon = r.u32() as u8;
     cfg.path = r.u32() as u8;
     cfg.fx25 = r.u32() as u8;
-    let fix = Fix { pos: Pos { lat: 514_252_000, lon: -1_136_901_000 }, three_d: true, alt_m: 1000, speed_kmh: 3, heading: 90, hdop_x10: 10, used: 8, age_s: 0, utc_s: 0, phone: false };
+    let fix = Fix { pos: Pos { lat: 514_252_000, lon: -1_136_901_000 }, three_d: true, alt_m: 1000, speed_kmh: 3, heading: 90, hdop_x10: 10, used: 8, age_s: 0, utc_s: 0, phone: false, phone_send: false };
     let mut now = r.u32() % 100_000;
     let mut out = [0u8; FRAME_MAX];
     let sends = [Sending::All, Sending::All, Sending::Beacons, Sending::Nothing];

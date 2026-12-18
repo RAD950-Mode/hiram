@@ -220,7 +220,7 @@ mod watch {
                 }
                 Ev::Scan(on) => scan = on,
                 Ev::Pause(s) => {
-                    w.pause(t, s as u16);
+                    w.pause(t, s as u16, 0);
                     pause_until = (s > 0).then(|| t + s as u32 * 1000);
                 }
                 Ev::AfterTx => {

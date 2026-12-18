@@ -1077,7 +1077,7 @@ class Run:
         results = []
         left = []
         try:
-            # The transmitting radio's end tone off for the run (as bench.py): its carrier ends 400 ms after KEY off.
+            # The transmitting radio's end tone off for the run (as bench.py): its carrier ends 100 ms after KEY off (TX-47.7).
             c.tx.set(END_TONE, "Off")
             self.base_changed = dict(self.changed["tx"])
             self.changed["tx"].clear()

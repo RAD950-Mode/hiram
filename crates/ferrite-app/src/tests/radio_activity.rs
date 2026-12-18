@@ -844,7 +844,7 @@ fn fonts_cover_group_b() {
     ];
     for src in sources {
         for s in string_literals(src) {
-            for c in s.chars().filter(|c| !('\x18'..='\x1b').contains(c) && *c != '\n') {
+            for c in s.chars().filter(|c| !('\x18'..='\x1b').contains(c) && !['\n', '\0'].contains(c)) {
                 assert!(UI_12.has(c) && UI_12B.has(c), "{c:?} in {s:?} is not in the text fonts");
             }
         }
@@ -1101,10 +1101,19 @@ fn hold_8_types_the_offset_amount() {
     assert!(matches!(t.app.screen(), Screen::Entry(_)), "200 MHz refused: {}", t.app.screen().name());
 }
 
-/// VFO-26, VFO-26.1: Europe's 70 cm offset is 7.6 MHz down; 2 m stays 600 kHz; the US keeps 5 MHz.
+/// VFO-26, VFO-26.1: Europe's 70 cm offset is 7.6 MHz down; 2 m stays 600 kHz; the US keeps 5 MHz. Latin America
+/// and the Philippines (decision 557) shift as the US: 600 kHz on 2 m (down below 147 MHz), 5 MHz up on 70 cm,
+/// 1 MHz down on 6 m (their 6 m is 50-54 MHz), 1.6 MHz on 1.25 m.
 #[test]
 fn region_offsets() {
-    use crate::slot::{band_shift, usual_shift, BAND_UHF, BAND_VHF};
+    use crate::slot::{band_shift, usual_shift, BAND_125M, BAND_UHF, BAND_VHF};
+    for r in [Some(Region::LatinAmerica), Some(Region::Philippines)] {
+        assert_eq!(usual_shift(14_570_000, r), -60_000, "{r:?}");
+        assert_eq!(usual_shift(14_700_000, r), 60_000, "{r:?}");
+        assert_eq!(usual_shift(43_900_000, r), 500_000, "{r:?}");
+        assert_eq!(usual_shift(5_250_000, r), -100_000, "{r:?}");
+        assert_eq!(band_shift(BAND_125M, r), 160_000, "{r:?}");
+    }
     assert_eq!(band_shift(BAND_UHF, Some(Region::Europe)), 760_000);
     assert_eq!(usual_shift(43_900_000, Some(Region::Europe)), -760_000);
     assert_eq!(band_shift(BAND_VHF, Some(Region::Europe)), 60_000);
@@ -1420,7 +1429,8 @@ fn scope_centre_on_strongest_and_typed() {
     t.tap(Key::Hash);
     let s = c - 20 * 2500;
     assert!(t.cmds().contains(&RadioCmd::Sweep { centre: s, step: 2500, on: true }));
-    for k in [Key::Digit(4), Key::Digit(4), Key::Digit(6), Key::Star, Key::Digit(0), Key::Digit(0), Key::Digit(0)] {
+    // 0 opens the centre's entry, empty (SCOPE-3), then 446.000
+    for k in [Key::Digit(0), Key::Digit(4), Key::Digit(4), Key::Digit(6), Key::Star, Key::Digit(0), Key::Digit(0), Key::Digit(0)] {
         t.tap(k);
     }
     if matches!(t.app.screen(), Screen::Entry(_)) {
@@ -1458,6 +1468,28 @@ fn burst_and_dtmf_while_keyed() {
 
 /// WATCH-16: unkeying pauses watch for 30 s of quiet (nicFW's MultiWatch does the same); a key press ends the
 /// pause; a longer # pause isn't shortened.
+/// WATCH-16.3 (ferrite#555): after PTT B (A active), a reply on B keeps watch paused, as one on the active slot
+/// does: the pause counts quiet on the slot that transmitted too. Before, only A's squelch renewed it, and the
+/// reply on B went unheard once the 30 s ran out mid-call.
+#[test]
+fn pause_after_ptt_b_waits_for_quiet_on_b() {
+    let mut t = ready();
+    let s = store();
+    t.app.key_down(Key::Ptt(1), t.t, &s);
+    t.t += 50;
+    t.app.tick(t.t, &t.live, &s);
+    t.cmds();
+    t.app.key_up(Key::Ptt(1), t.t, &s);
+    t.t += 50;
+    t.app.tick(t.t, &t.live, &s);
+    assert!(t.cmds().contains(&RadioCmd::PauseWatch(crate::TX_PAUSE_S)), "paused after PTT B");
+    // 26 s on, B receives the reply: the pause is renewed
+    t.t += 26_000;
+    t.live.slots[1].squelch_open = true;
+    t.app.tick(t.t, &t.live, &s);
+    assert!(t.cmds().contains(&RadioCmd::PauseWatch(crate::TX_PAUSE_S)), "a reply on B renews the pause");
+}
+
 #[test]
 fn watch_waits_after_transmit() {
     let mut t = ready();
@@ -1639,9 +1671,11 @@ fn scope_bars_redraw_in_place() {
     let same = |t: &mut T, fb: &mut FrameBuffer, what: &str| {
         t.render(fb);
         let mut fresh = FrameBuffer::new();
+        // The scope's waterfall (on by default, SCOPE-6) holds earlier sweeps: a fresh drawing can't have them.
+        let past = t.app.history_rows().map_or(0..0, |(a, b)| a as i32..b as i32);
         t.app.redraw_all();
         t.render(&mut fresh);
-        for y in 0..320 {
+        for y in (0..320).filter(|y| !past.contains(y)) {
             for x in 0..240 {
                 assert_eq!(fb.at(x, y), fresh.at(x, y), "{what}: stale pixel at {x},{y}");
             }
@@ -1673,6 +1707,37 @@ fn leaving_the_scope_layout_stops_the_sweep() {
     t.app.set.layout = 0;
     t.wait(100);
     assert!(t.cmds().iter().any(|c| matches!(c, RadioCmd::Sweep { on: false, .. })), "back to Watch: the sweep stops");
+}
+
+/// MODE-5.2 (ferrite#104): on the single + scope layout a scan has the receiver: the strip stops while the active
+/// slot scans (a sweep is all the Radio task does, so it held the scan on one step and home's card never moved
+/// on), its box says "Scope off: scanning", and it sweeps again once the scan stops.
+#[test]
+fn scope_layout_strip_waits_for_a_scan() {
+    let mut t = ready();
+    t.app.set.layout = 1;
+    t.wait(700);
+    assert_eq!(t.app.radio.mode, Mode::Strip, "the strip sweeps");
+    t.tap(Key::Side(2));
+    assert!(t.cmds().contains(&RadioCmd::Scan { slot: 0, on: true }));
+    t.live.slots[0] = SlotLive { freq: mhz(146) + 50_000, scanning: true, ..Default::default() };
+    t.wait(100);
+    t.tap(Key::Exit);
+    assert_eq!(t.app.screen(), Screen::Home, "home, the scan going on");
+    t.wait(700);
+    assert_ne!(t.app.radio.mode, Mode::Strip, "no sweep while the slot scans");
+    assert!(!t.cmds().iter().any(|c| matches!(c, RadioCmd::Sweep { on: true, .. })), "home again: the strip not started");
+    assert!(t.app.strip_blocked() && !t.app.strip_pausable());
+    // the scan moves on and the card follows it
+    t.live.slots[0].freq = mhz(146) + 94_000;
+    t.wait(100);
+    assert_eq!(t.app.shown_freq(0, &t.live), mhz(146) + 94_000);
+    assert!(!t.cmds().iter().any(|c| matches!(c, RadioCmd::Sweep { on: true, .. })), "and none started again");
+    // SIDE2 stops the scan: the strip comes back
+    t.tap(Key::Side(2));
+    t.live.slots[0] = SlotLive { freq: t.freq(), ..Default::default() };
+    t.wait(700);
+    assert_eq!(t.app.radio.mode, Mode::Strip, "the strip sweeps again");
 }
 
 /// An exclusive mode's stop command (the Radio task's side of [`App::stop_mode`]).
@@ -1874,9 +1939,11 @@ fn input_first_on_the_scope() {
     assert!(!t.cmds().contains(&RadioCmd::SweepHold), "no sweep: no hold");
     // The drawing: the scope screen, then home's strip, with bars from the Radio task.
     let dev = Device::default();
-    for (m, rows) in [(Mode::Scope, 50..162), (Mode::Strip, 200..234)] {
+    for m in [Mode::Scope, Mode::Strip] {
         let mut t = ready();
         start(&mut t, m);
+        // the bars' rows: the scope's graph stands on a base that depends on the waterfall (SCOPE-6.1)
+        let rows = if m == Mode::Scope { 50..crate::screens::scope::graph_base(t.app.set.scope_wf) } else { 200..234 };
         let mut bars = [0u8; ferrite_core::msg::SCOPE_BARS];
         for (i, b) in bars.iter_mut().enumerate() {
             *b = 40 + (i * 7 % 60) as u8;
@@ -2434,6 +2501,75 @@ fn channel_scan_card_shows_names() {
     assert!(t.app.card_name(0, &t.live, &store()).is_empty(), "a band scan: the frequency");
 }
 
+/// SCAN-28 (ferrite#633, ferrite#589): while a channel list scans, the card's mode and tone are the channel it is
+/// on, as the receiver has them, not the channel the scan started from; stopped, the slot's own again.
+#[test]
+fn channel_scan_card_shows_the_stops_mode_and_tone() {
+    use crate::chan::{channel, Table};
+    use crate::slot::{card_tone, mode_chip, DEFAULT_CFG};
+    static ZONES: [&[u8]; 2] = [b"Local", b"Mixed"];
+    static CHANNELS: [crate::chan::Channel; 2] = [
+        channel(0, 1, 14_652_000, "Calling", DEFAULT_CFG),
+        channel(1, 1, 12_190_000, "Tower", crate::slot::SlotCfg { mode: 2, rx_tone: 885, ..DEFAULT_CFG }),
+    ];
+    let st = Table { zones: &ZONES, channels: &CHANNELS };
+    let mut t = T::new();
+    let chips = |c: &crate::chan::Channel| {
+        let (mut m, mut tn) = (Buf::<16>::new(), Buf::<16>::new());
+        mode_chip(&c.cfg, &mut m);
+        card_tone(&c.cfg, &mut tn);
+        (String::from_utf8_lossy(m.as_bytes()).into_owned(), String::from_utf8_lossy(tn.as_bytes()).into_owned())
+    };
+    let (z, p) = (1, 1);
+    assert_ne!(chips(&st.zone_at(z, 0).unwrap()), chips(&st.zone_at(z, p).unwrap()));
+    t.app.set_channel(0, z, 0, &st);
+    let (own, stop) = (chips(&st.zone_at(z, 0).unwrap()), chips(&st.zone_at(z, p).unwrap()));
+    let card = |t: &T| {
+        let dev = Device::default();
+        let mut l = crate::term::cmd::Line::new();
+        (0..)
+            .map_while(|i| crate::uistate::line(&t.app, &st, &dev, &t.live, i, &mut l).then(|| String::from_utf8_lossy(l.as_bytes()).into_owned()))
+            .find(|l| l.starts_with("card A"))
+            .expect("card A")
+    };
+    let has = |l: &str, (m, tn): &(String, String)| l.contains(&std::format!("mode=\"{m}\"")) && l.contains(&std::format!("tone=\"{tn}\""));
+    assert!(has(&card(&t), &own), "the slot's own: {}", card(&t));
+    t.live.slots[0] = SlotLive { freq: st.zone_at(z, p).unwrap().rx, scanning: true, chan: p + 1, ..Default::default() };
+    let l = card(&t);
+    assert!(has(&l, &stop), "the stop's {stop:?}: {l}");
+    t.live.slots[0] = SlotLive::default();
+    assert!(has(&card(&t), &own), "stopped: the slot's own");
+}
+
+/// SCAN-28, SCAN-5 (a review of Nov 29, 2026): a channel scan with Resume "Stop" that ends itself on a hit leaves the
+/// receiver there with the hit's channel settings: the slot moves onto that channel and is sent, so the slot, its
+/// card and the receiver agree; a scan that ended without a hit moves nothing.
+#[test]
+fn channel_scan_ended_on_a_hit_moves_the_slot() {
+    let mut t = T::new();
+    let (a, b) = on_named_zone(&mut t);
+    assert_eq!(t.app.slot(0).ch.unwrap().num, a.num);
+    t.tap(Key::Side(2));
+    t.live.slots[0] = SlotLive { freq: b.rx, scanning: true, chan: b.num + 1, ..Default::default() };
+    t.wait(100);
+    t.cmds();
+    // the Radio task ends the scan on b: the hit counted, scanning off, the receiver held there
+    t.live.slots[0] = SlotLive { freq: b.rx, scanning: false, held: true, hits: 1, last_hit: b.rx, squelch_open: true, carrier: true, ..Default::default() };
+    t.wait(100);
+    assert_eq!(t.app.slot(0).ch.unwrap().num, b.num, "the slot on the hit's channel");
+    assert!(t.cmds().contains(&RadioCmd::TuneSlot { slot: 0, freq: b.rx }), "and sent");
+    // once only: the next frames change nothing
+    t.wait(100);
+    assert!(!t.cmds().iter().any(|c| matches!(c, RadioCmd::TuneSlot { .. })));
+    // a scan that ends with nothing left: the slot stays where it is
+    t.tap(Key::Side(2));
+    t.live.slots[0] = SlotLive { freq: a.rx, scanning: true, ..Default::default() };
+    t.wait(100);
+    t.live.slots[0] = SlotLive { freq: a.rx, scanning: false, ..Default::default() };
+    t.wait(100);
+    assert_eq!(t.app.slot(0).ch.unwrap().num, b.num);
+}
+
 /// SCAN-23.1: a hit keeps how long its last stop lasted; a new stop starts it again.
 #[test]
 fn scan_hit_length() {
@@ -2548,7 +2684,7 @@ fn bluetooth_icon_on_and_connected() {
         let mut fb = FrameBuffer::new();
         t.app.status_bar(&t.live, dev).draw(&mut fb, None);
         let bg = ferrite_ui::theme::map(BG);
-        (194..210)
+        (184..200) // SBAR-9.2: left of the 26 px battery (it starts at 202)
             .flat_map(|x| (2..18).map(move |y| (x, y)))
             .filter(|&(x, y)| c.map_or(fb.at(x, y) != bg, |c| fb.at(x, y) == ferrite_ui::theme::map(c)))
             .count()
@@ -2644,9 +2780,9 @@ fn system_clock_row() {
         String::from_utf8(b.as_bytes().to_vec()).unwrap()
     };
     assert_eq!(show(&Device::default()), "Not measured", "the simulators");
-    let mut d = Device { mcu: ferrite_core::msg::McuClock { mhz: 24, switches: 1_234, held_us: 180, why: 0 }, ..Default::default() };
+    let mut d = Device { mcu: ferrite_core::msg::McuClock { mhz: 24, switches: 1_234, held_us: 180, why: 0, stuck: 0 }, ..Default::default() };
     assert_eq!(show(&d), "24 MHz \u{b7} 1,234 switches");
-    d.mcu = ferrite_core::msg::McuClock { mhz: 120, switches: 1, held_us: 180, why: 1 };
+    d.mcu = ferrite_core::msg::McuClock { mhz: 120, switches: 1, held_us: 180, why: 1, stuck: 0 };
     assert_eq!(show(&d), "120 MHz \u{b7} 1 switch");
     d.mcu.switches = 1_002_003;
     assert_eq!(show(&d), "120 MHz \u{b7} 1,002,003 switches");
@@ -2722,6 +2858,67 @@ fn card_shows_dtmf_heard() {
     assert!(line_of(&t, "card A").contains("hint=\"Heard 88.5\""));
 }
 
+/// DEC-6.1.1 (Discord report, Dec 4, 2026): DTMF heard on a receiving slot takes the state word, and its card keeps
+/// the green border while the squelch is open; it goes once the carrier does.
+#[test]
+fn dtmf_heard_keeps_the_rx_border() {
+    use ferrite_ui::fb::FrameBuffer;
+    let mut t = T::new();
+    t.app.set_watch(2);
+    t.app.active = 2; // A a small card, its border showing the state
+    t.live.slots[0].squelch_open = true;
+    t.wait(100);
+    let border = |t: &mut T| {
+        let mut fb = FrameBuffer::new();
+        t.app.drawn.screen = None;
+        t.render(&mut fb);
+        let (y, h) = crate::screens::home::card(0, 2);
+        fb.px[((y + h / 2) * 240 + 6) as usize]
+    };
+    let green = ferrite_ui::gfx::GREEN;
+    assert_eq!(border(&mut t), green, "receiving: green");
+    let mut d = ferrite_core::dtmfrx::Heard::NONE;
+    d.push(4);
+    t.live.slots[0].dtmf = d;
+    t.wait(100);
+    assert!(line_of(&t, "card A").contains("hint=\"DTMF 4\""), "{}", line_of(&t, "card A"));
+    assert_eq!(border(&mut t), green, "DTMF shown while receiving: still green");
+    t.live.slots[0].squelch_open = false;
+    t.wait(100);
+    assert_ne!(border(&mut t), green, "the carrier gone: not green");
+}
+
+/// DEC-6.1.1 (ferrite#552): the watch + activity layout's three cards (MENU 0 7 2) the same: a card not active,
+/// receiving with DTMF digits shown, keeps the green border while the squelch is open.
+#[test]
+fn dtmf_heard_keeps_the_rx_border_in_the_activity_layout() {
+    use ferrite_ui::fb::FrameBuffer;
+    let mut t = T::new();
+    t.app.set.layout = 2;
+    t.app.set_watch(2);
+    t.app.active = 2; // A not active: its border shows the state
+    t.live.slots[0].squelch_open = true;
+    t.wait(100);
+    let border = |t: &mut T| {
+        let mut fb = FrameBuffer::new();
+        t.app.drawn.screen = None;
+        t.render(&mut fb);
+        let (y, h) = (25, 76); // card A of the three (layouts::activity)
+        fb.px[((y + h / 2) * 240 + 6) as usize]
+    };
+    let green = ferrite_ui::gfx::GREEN;
+    assert_eq!(border(&mut t), green, "receiving: green");
+    let mut d = ferrite_core::dtmfrx::Heard::NONE;
+    d.push(3);
+    t.live.slots[0].dtmf = d;
+    t.wait(100);
+    assert_eq!(t.app.state(0, &t.live).0, "DTMF");
+    assert_eq!(border(&mut t), green, "DTMF shown while receiving: still green");
+    t.live.slots[0].squelch_open = false;
+    t.wait(100);
+    assert_ne!(border(&mut t), green, "the carrier gone: not green");
+}
+
 /// WATCH-11.2, WATCH-11.3, SBAR-17: when the relay cancels watch (the Radio task marks the watched slots that need
 /// the other relay state), a toast says so once, and the Status page's Watch row says why until watch resumes.
 #[test]
@@ -2760,4 +2957,85 @@ fn slot_change_turns_a_latched_monitor_off() {
     assert_eq!(t.app.monitor, 0, "off with the slot change");
     assert!(t.cmds().contains(&RadioCmd::Monitor { slot: a, on: false }));
     assert!(t.app.toast_up(), "says so");
+}
+
+/// VOX-15.3 (ferrite#506): Mic gain 10 to 12 reaches the Radio task as chosen when the radio-wide settings are sent
+/// again (power on, a restore, a reset); 9 was the old top.
+#[test]
+fn mic_gain_to_12_sent_with_the_radio_settings() {
+    let mut t = ready();
+    for g in 1..=ferrite_core::vox::MIC_MAX {
+        t.app.set.mic_gain = g;
+        t.app.send_radio_settings();
+        assert!(t.cmds().contains(&RadioCmd::MicGain(g, ferrite_core::vox::SPK_DEFAULT)), "gain {g}");
+    }
+}
+
+/// VOX-15.4 (issue #642): 0 8 3 2, Speaker mic gain, a setting of its own: 9 by default (as Mic gain + 1 was), 1-12
+/// on the knob, sent with Mic gain as it changes and with the radio-wide settings; Mic gain leaves it alone. A
+/// record from before it (without its byte at the end) loads 9; a damaged one's out-of-range value goes back to 9.
+#[test]
+fn speaker_mic_gain_is_its_own_setting() {
+    use crate::persist::{Persist, Sink, SliceSource};
+    struct V(Vec<u8>);
+    impl Sink for V {
+        fn put(&mut self, b: &[u8]) {
+            self.0.extend_from_slice(b);
+        }
+    }
+    let mut t = ready();
+    assert_eq!(t.app.set.spk_gain, 9);
+    let mut b = ferrite_ui::text::Buf::<24>::new();
+    crate::screens::groups::wired(&t.app, &Device::default(), &[8, 3, 2], &mut b);
+    assert_eq!(b.as_bytes(), b"9");
+    t.cmds();
+    assert!(crate::screens::groups::change(&mut t.app, &[8, 3, 2], 1));
+    assert!(t.cmds().contains(&RadioCmd::MicGain(8, 10)), "a change tells the Radio task");
+    for _ in 0..5 {
+        crate::screens::groups::change(&mut t.app, &[8, 3, 2], 1);
+    }
+    assert_eq!(t.app.set.spk_gain, ferrite_core::vox::MIC_MAX, "stops at 12");
+    assert!(crate::screens::groups::change(&mut t.app, &[8, 3, 1], -1));
+    assert!(t.cmds().contains(&RadioCmd::MicGain(7, 12)), "Mic gain moves only itself");
+    t.app.send_radio_settings();
+    assert!(t.cmds().contains(&RadioCmd::MicGain(7, 12)));
+    // stored at the record's end; an older record reads the default
+    let mut v = V(Vec::new());
+    t.app.set.save(&mut v);
+    let mut got = crate::settings::Settings::DEFAULT;
+    got.load(&mut SliceSource(&v.0));
+    assert_eq!((got.mic_gain, got.spk_gain), (7, 12));
+    let mut old = crate::settings::Settings::DEFAULT;
+    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::SPK_GAIN_BYTES - crate::persist::BYTES_0915]));
+    assert_eq!((old.mic_gain, old.spk_gain, old.deemph), (7, 9, t.app.set.deemph), "before 0 8 3 2: 9, the rest in place");
+    let mut bad = crate::settings::Settings { spk_gain: 0, ..crate::settings::Settings::DEFAULT };
+    bad.sanitize();
+    assert_eq!(bad.spk_gain, 9);
+    bad.spk_gain = 13;
+    bad.sanitize();
+    assert_eq!(bad.spk_gain, 9);
+}
+
+/// SCAN-3, SCAN-7.1 (ferrite#632): during a channel scan the digits add zones as the zone list and Console number
+/// them: 3 adds zone 3 (the third), 0 adds zone 10, and the toast and the Target row say what was pressed (0.9.14:
+/// 3 added the fourth zone).
+#[test]
+fn scan_digits_add_zones_as_numbered() {
+    let mut t = ready();
+    t.tap(Key::VfoMem); // channel mode
+    assert!(t.app.slot(0).on_channel());
+    t.tap(Key::Side(2));
+    assert!(matches!(t.app.screen(), Screen::Scan(_)));
+    t.tap(Key::Digit(3));
+    assert_eq!(t.app.radio.zones, 1 << 2, "3: zone 3, the third (index 2)");
+    assert!(t.app.toast.is_some_and(|x| x.head.as_bytes() == b"Zone 3 added"), "{:?}", t.app.toast.map(|x| x.head));
+    t.tap(Key::Digit(0));
+    assert_eq!(t.app.radio.zones, 1 << 2 | 1 << 9, "0: zone 10");
+    assert!(t.app.toast.is_some_and(|x| x.head.as_bytes() == b"Zone 10 added"));
+    let mut b = ferrite_ui::text::Buf::<32>::new();
+    crate::screens::scan::target_text(t.app.radio.zones, b"Simplex", false, &mut b);
+    assert!(b.as_bytes().ends_with(b" +30"), "the keys pressed, in zone order: {:?}", core::str::from_utf8(b.as_bytes()));
+    t.tap(Key::Digit(3));
+    assert_eq!(t.app.radio.zones, 1 << 9, "3 again: zone 3 removed");
+    assert!(t.app.toast.is_some_and(|x| x.head.as_bytes() == b"Zone 3 removed"));
 }

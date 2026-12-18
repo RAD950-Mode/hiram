@@ -64,7 +64,8 @@ impl Nor for Flaky {
         }
         self.f.busy()
     }
-    async fn pause() {}
+    fn pause() {}
+    async fn pause_async() {}
 }
 
 /// What other tasks keep: a callsign, a fix, one heard station with a position.
@@ -75,7 +76,7 @@ impl Data for Tasks {
         Some(Buf::from(b"VA7FER-9"))
     }
     fn fix(&self) -> Option<Fix> {
-        Some(Fix { pos: Pos { lat: 454_000_000, lon: -757_000_000 }, three_d: true, alt_m: 70, speed_kmh: 0, heading: 0, hdop_x10: 9, used: 8, age_s: 1, utc_s: 0, phone: false })
+        Some(Fix { pos: Pos { lat: 454_000_000, lon: -757_000_000 }, three_d: true, alt_m: 70, speed_kmh: 0, heading: 0, hdop_x10: 9, used: 8, age_s: 1, utc_s: 0, phone: false, phone_send: false })
     }
     fn stations(&self) -> u16 {
         1
@@ -125,7 +126,7 @@ fn unmount(s: Store) -> SimFlash {
 }
 
 fn ev(n: u32) -> Event {
-    Event { src: Src::Aprs, ago_s: 0, freq: 14_439_000, slot: 0, unread: true, id: n, x: 0, y: 0, pos: None, name: Buf::from(b"VE3KPW-9"), text: Buf::from(b"QSL?") }
+    Event { part: 0, src: Src::Aprs, ago_s: 0, freq: 14_439_000, slot: 0, unread: true, id: n, x: 0, y: 0, pos: None, name: Buf::from(b"VE3KPW-9"), text: Buf::from(b"QSL?") }
 }
 
 fn ch(num: u16, zone: ferrite_app::chan::ZoneId, name: &str) -> Channel {
@@ -145,6 +146,7 @@ fn populated() -> SimFlash {
     assert!(s.add_preset(&RangePreset { name: Buf::from(b"2 m"), start: 14_400_000, end: 14_800_000, step: 10, mode: 0, narrow: true, skips: 0, resume: 0 }));
     assert!(s.request(Op::Dtmf(3, Some(Dtmf { len: 4, d: [0x12, 0x34, 0, 0, 0, 0, 0, 0] }))));
     assert!(s.request(Op::DtmfName(3, Buf::from(b"Gate"))));
+    assert!(s.request(Op::PagerName(2, ferrite_app::pager::PagerName::check(42, b"Gate").ok())));
     let mut cfg = AprsCfg { f5k: 28_878, beacon: 3, power: 1, ssid: 9, ..AprsCfg::DEFAULT };
     cfg.comment[..3].copy_from_slice(b"Hi!");
     assert!(s.request(Op::AprsCfg(cfg)));
@@ -168,6 +170,7 @@ struct Snap {
     presets: Vec<RangePreset>,
     dtmf: Vec<Option<Dtmf>>,
     dtmf_names: Vec<Buf<10>>,
+    pager_names: Vec<Option<(u32, Vec<u8>)>>,
     aprs: AprsCfg,
     quick: Vec<Option<Buf<67>>>,
     events: Vec<(u32, bool)>,
@@ -186,6 +189,7 @@ fn snap(s: &Store) -> Snap {
         presets: (0..s.presets()).filter_map(|i| s.preset(i)).collect(),
         dtmf: (0..10).map(|i| s.dtmf(i)).collect(),
         dtmf_names: (0..10).map(|i| s.dtmf_name(i)).collect(),
+        pager_names: (0..ferrite_app::pager::NAMES).map(|i| s.pager_name(i).map(|n| (n.capcode, n.name.as_bytes().to_vec()))).collect(),
         aprs: s.aprs_cfg(),
         quick: (0..ferrite_app::words::QUICK).map(|i| s.quick(i)).collect(),
         events: (0..s.events()).filter_map(|i| s.event(i)).map(|e| (e.id, e.unread)).collect(),
@@ -210,7 +214,7 @@ fn mount_with_the_chip_gone_at_every_call() {
     let mut failed = 0;
     for k in 0..calls {
         let s = FlashStore::new(Flaky { f: f.clone(), calls: 0, fail_at: Some(k), writes: vec![] }, Tasks);
-        block(s.mount_async());
+        s.mount_now();
         if s.mounted() == Mounted::Failed {
             failed += 1;
             // nothing is read or written while failed
@@ -261,6 +265,7 @@ fn mixed(got: &Snap, before: &Snap, after: &Snap) -> Option<&'static str> {
         (whole(&got.presets, &before.presets, &after.presets), "the presets"),
         (each(&got.dtmf, &before.dtmf, &after.dtmf), "a DTMF memory"),
         (each(&got.dtmf_names, &before.dtmf_names, &after.dtmf_names), "a DTMF name"),
+        (each(&got.pager_names, &before.pager_names, &after.pager_names), "a pager name"),
         (whole(&got.aprs, &before.aprs, &after.aprs) && whole(&got.quick, &before.quick, &after.quick), "the APRS record"),
         (each(&got.events, &before.events, &after.events), "an event"),
         (each(&got.msgs, &before.msgs, &after.msgs), "a message"),
@@ -332,6 +337,9 @@ fn zone_and_preset_changes_with_the_chip_gone() {
     sweep("dtmf", true, &|s| s.request(Op::Dtmf(3, Some(Dtmf { len: 2, d: [0x99, 0, 0, 0, 0, 0, 0, 0] }))));
     sweep("dtmf clear", true, &|s| s.request(Op::Dtmf(3, None)));
     sweep("dtmf name clear", true, &|s| s.request(Op::DtmfName(3, Buf::new())));
+    // DEC-24: a pager name set and cleared
+    sweep("pager name", true, &|s| s.request(Op::PagerName(2, ferrite_app::pager::PagerName::check(1_234_567, b"Fire").ok())));
+    sweep("pager name clear", true, &|s| s.request(Op::PagerName(2, None)));
 }
 
 #[test]
@@ -381,7 +389,7 @@ fn a_format_with_the_chip_gone() {
     let writes = s.nor().writes.clone();
     for at in points(&writes, 0, calls) {
         let s = FlashStore::new(Flaky { f: f.clone(), calls: 0, fail_at: Some(at), writes: vec![] }, Tasks);
-        block(s.mount_async());
+        s.mount_now();
         assert_eq!(s.mounted(), Mounted::Failed, "call {at}");
         let again = mount(unmount(s));
         assert_eq!((again.mounted(), again.count(), again.events()), (Mounted::FirstBoot, 0, 0), "call {at}");

@@ -314,7 +314,7 @@ pub extern "C" fn term_read() -> usize {
     })
 }
 
-/// The pane's size in characters; 80 x 24 at least (TERM-15). The pane can also answer the terminal's own size
+/// The pane's size in characters; 80 x 24 at least. The pane can also answer the terminal's own size
 /// question (ESC [ 6 n) as any terminal does.
 #[no_mangle]
 pub extern "C" fn term_size(cols: u32, rows: u32) {

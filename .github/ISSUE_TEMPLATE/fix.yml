@@ -10,7 +10,7 @@ body:
     id: version
     attributes:
       label: Version
-      description: The version line from About (MENU 0 9 8), as it reads, for example "v0.9.7 1a2b3c4", and whether it says "Unofficial build".
+      description: The version line from About (MENU 0 9 8), as it reads, for example "v0.9.7 1a2b3c4", and whether it says "Unofficial".
     validations:
       required: true
   - type: textarea

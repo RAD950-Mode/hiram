@@ -56,25 +56,31 @@ fn parts_from_files_are_used_and_checked() {
     assert_eq!(part::check(&part::TEXT, ferrite_core::BUILD, &mut read_from(&chip)), None, "a damaged text pack");
 
     // The simulator with the files: every part good.
-    assert_eq!(ferrite_sim::parts::load(&dir), 0b1111);
+    assert_eq!(ferrite_sim::parts::load(&dir), 0b1_1111); // the text, logo, dictionary, names and APRS symbols (APRS-3.3)
     assert!(ferrite_ui::logo::present());
     // Predictive text's words from their part (decision 345).
     assert!(ferrite_app::words::present() && ferrite_app::words::count(b"43") > 0);
     let mut r = Radio::new();
     r.menu("0").expect_text("Watch, resume, priority, ranges, skips.");
     r.menu("0 1").expect_text("Which slots are heard besides the active one.");
-    r.menu("0 9").type_("8").press(ferrite_core::keys::Key::Left).expect_text("4 of 4");
-    // The terminal: its pages (the template part), and `help` from the text pack.
-    r.sim.term_size(80, 24);
+    r.menu("0 9").type_("8").press(ferrite_core::keys::Key::Left).expect_text("5 of 5");
+    // The terminal: the command line, and `help` from the text pack.
     r.sim.term_feed(b"\r");
     r.wait(400);
-    r.sim.term_feed(b"\r");
-    r.wait(400);
-    let menu = plain(&r.sim.term_take());
-    assert!(menu.contains("Channels") && !menu.contains("> "), "the pages: {menu}");
-    r.sim.term_feed(b":help\r");
+    let banner = plain(&r.sim.term_take());
+    assert!(banner.contains("terminal: type a command") && banner.ends_with("> "), "{banner}");
+    r.sim.term_feed(b"help\r");
     r.wait(600);
     let help = plain(&r.sim.term_take());
     assert!(help.contains("Commands: type : then one of these"), "{help}");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ACARS-6, decision 495: the `.ffw`'s airline table is `tools/airlines.csv` packed whole, with its own header.
+#[test]
+fn the_airline_part_is_the_shipped_list() {
+    let air = ferrite_sim::parts::airlines();
+    let lines = include_str!("../../tools/airlines.csv").lines().skip(1).filter(|l| !l.trim().is_empty()).count();
+    assert_eq!(ferrite_core::airlines::check_table(&air).map(usize::from), Some(lines));
+    assert!(air.len() <= ferrite_core::layout::AIRLINES.len());
 }

@@ -12,6 +12,7 @@ use super::shared::*;
 use super::table::{Ctx, Table, Val};
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
 use ferrite_core::keys::Key;
@@ -43,6 +44,8 @@ pub enum Page {
     FinishUpdate,
 }
 
+crate::screens::shared::mix_variants!(Page { About, System, Checks, Help(h), Calibration, AdvSquelch, SsbPatch, SsbConfirm, PowerOff, EmptyBattery, Mailbox, FinishUpdate });
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Info {
     pub page: Page,
@@ -56,7 +59,7 @@ pub(crate) struct PageDef {
     pub rows: &'static [InfoRow],
     /// The note at the foot, in the text pack (UPD-22), or fixed in the MCU's flash (About's licence, SELF-10).
     pub note: Note,
-    hints: &'static [(&'static str, &'static str)],
+    hints: Hints,
 }
 
 fn fixed(b: &mut Buf<40>, s: &str, c: u16) -> u16 {
@@ -109,7 +112,7 @@ fn volts(b: &mut Buf<40>, mv: u16) {
     let _ = uwrite!(b, "{}.{} V", mv / 1000, Zero((mv % 1000 / 10) as u32, 2));
 }
 
-/// SELF-5.1 (decision 466): the version row's label, "Unofficial build" on any build but an official release's.
+/// SELF-5.1 (decisions 466, 518): Hiram unofficial build derived from Ferrite (TRADEMARKS.md).
 const VERSION_LABEL: &str = "Hiram (unofficial)";
 
 const ABOUT: [InfoRow; 9] = [
@@ -263,7 +266,7 @@ const CHECKS: [InfoRow; 7] = [
     ("BK4829 UHF", |Ctx { dev: d, .. }, b| check_row(3, d, b)),
     ("SI4732", |Ctx { dev: d, .. }, b| check_row(4, d, b)),
     ("Calibration", |Ctx { dev: d, .. }, b| check_row(5, d, b)),
-    // UPD-21: the text pack, logo and terminal templates for this build (not a transmit lock)
+    // UPD-21: the text pack, logo, words and name fonts for this build (not a transmit lock)
     ("SPI parts", |_, b| {
         let (ok, all) = ferrite_core::part::count();
         let _ = ufmt::uwrite!(b, "{} of {}", ok, all);
@@ -322,7 +325,7 @@ const MAILBOX: [InfoRow; 4] = [
 const NONE: [InfoRow; 0] = [];
 
 /// HELP-1: About's pages in ◀▶ order; ▶ goes on, ◀ back, round.
-const CYCLE: [Page; 8] = [
+const CYCLE: [Page; 9] = [
     Page::About,
     Page::System,
     Page::Help(Help::Manual),
@@ -330,12 +333,13 @@ const CYCLE: [Page; 8] = [
     Page::Help(Help::SideKeys),
     Page::Help(Help::Digits),
     Page::Help(Help::MenuNos),
+    Page::Help(Help::Leds),
     Page::Checks,
 ];
 
 /// HOME-10: the quick help's pages in #'s order, round, the holds first (Alex: "start with the hold page"); ◀▶
 /// still go through About's ring (KEY-19).
-const HELP_PAGES: [Help; 5] = [Help::Digits, Help::HomeKeys, Help::SideKeys, Help::MenuNos, Help::Manual];
+const HELP_PAGES: [Help; 6] = [Help::Digits, Help::HomeKeys, Help::SideKeys, Help::MenuNos, Help::Leds, Help::Manual];
 
 /// The help page # goes to next.
 fn next_help(h: Help) -> Help {
@@ -343,7 +347,7 @@ fn next_help(h: Help) -> Help {
     HELP_PAGES[(i + 1) % HELP_PAGES.len()]
 }
 
-const BACK_ONLY: [(&str, &str); 1] = [("BACK", "Back")];
+const BACK_ONLY: Hints = hints!("BACK" "Back");
 
 pub(crate) fn def(p: Page) -> PageDef {
     match p {
@@ -352,29 +356,30 @@ pub(crate) fn def(p: Page) -> PageDef {
             rows: &ABOUT,
             // TRADEMARKS.md & LICENSE.md: unofficial build derived from Ferrite, not supported by FerriteFW.
             note: Note::Fixed("Hiram: unofficial HF/weak-signal build from Ferrite (not supported by FerriteFW). Based on Ferrite (Copyright 2026 Alex Harvey), PolyForm Noncommercial 1.0.0."),
-            hints: &[(ARROWS_LR, "System"), ("BACK", "Back")], // HELP-1: the page ▶ goes to
+            hints: hints!(LR "System", "BACK" "Back"), // HELP-1: the page ▶ goes to
         },
         Page::System => PageDef {
             title: "System",
             rows: &SYSTEM,
             note: Note::Txt(txt!("Live: CPU is the share of the last 10 s the MCU was awake; RAM is the statics and the stack's peak since power-on; Clock is the MCU's speed now and its switches.")),
-            hints: &[(ARROWS_LR, "Manual"), ("BACK", "Back")],
+            hints: hints!(LR "Manual", "BACK" "Back"),
         },
         Page::Checks => PageDef {
             title: "Self-test",
             rows: &CHECKS,
             note: Note::Txt(txt!("A failed check never stops receive. Transmit needs the MCU and calibration checks to pass.")),
-            hints: &[(ARROWS_LR, "About"), ("BACK", "Back")],
+            hints: hints!(LR "About", "BACK" "Back"),
         },
         // The hint bar names the page ▶ goes to.
         Page::Help(h) => {
             // HOME-10: # names the help page it goes to; ◀▶ still go round About's pages
-            let (title, hints): (_, &'static [(&str, &str)]) = match h {
-                Help::Digits => ("Holds", &[("#", "Home keys"), ("BACK", "Back")]),
-                Help::HomeKeys => ("Home keys", &[("#", "Side keys"), ("BACK", "Back")]),
-                Help::SideKeys => ("Side keys", &[("#", "Menu numbers"), ("BACK", "Back")]),
-                Help::MenuNos => ("Menu numbers", &[("#", "Manual"), ("BACK", "Back")]),
-                Help::Manual => ("Manual", &[("#", "Holds"), ("BACK", "Back")]),
+            let (title, hints) = match h {
+                Help::Digits => ("Holds", hints!("#" "Home keys", "BACK" "Back")),
+                Help::HomeKeys => ("Home keys", hints!("#" "Side keys", "BACK" "Back")),
+                Help::SideKeys => ("Side keys", hints!("#" "Menu numbers", "BACK" "Back")),
+                Help::MenuNos => ("Menu numbers", hints!("#" "LEDs", "BACK" "Back")),
+                Help::Leds => ("LEDs", hints!("#" "Manual", "BACK" "Back")),
+                Help::Manual => ("Manual", hints!("#" "Holds", "BACK" "Back")),
             };
             PageDef { title, rows: &NONE, note: Note::None, hints }
         }
@@ -382,33 +387,33 @@ pub(crate) fn def(p: Page) -> PageDef {
             title: "Calibrate",
             rows: &CALIBRATION,
             note: Note::Txt(txt!("Read only: Ferrite never writes the factory calibration. A failed check locks transmit on every band.")),
-            hints: &BACK_ONLY,
+            hints: BACK_ONLY,
         },
         Page::AdvSquelch => PageDef {
             title: "Squelch",
             rows: &ADV_SQUELCH,
             note: Note::Txt(txt!("Noise open, ceiling, RSSI open, glitch and hysteresis per band come from the calibration. Editing comes later.")),
-            hints: &BACK_ONLY,
+            hints: BACK_ONLY,
         },
         Page::SsbPatch => PageDef {
             title: "SSB patch",
             rows: &SSB_PATCH,
             note: Note::Txt(txt!("Import it from your own stock firmware with the flasher (--ssb-from) or Ferrite Console. Without it HF mode has AM only.")),
-            hints: &BACK_ONLY,
+            hints: BACK_ONLY,
         },
         Page::SsbConfirm => PageDef {
             title: "SSB patch",
             rows: &NONE,
             note: Note::None,
-            hints: &[("OK", "Use it"), ("BACK", "Not now")],
+            hints: hints!("OK" "Use it", "BACK" "Not now"),
         },
-        Page::PowerOff | Page::EmptyBattery => PageDef { title: "Power", rows: &NONE, note: Note::None, hints: &[] },
-        Page::FinishUpdate => PageDef { title: "Update", rows: &NONE, note: Note::None, hints: &[("BACK", "Use it")] },
+        Page::PowerOff | Page::EmptyBattery => PageDef { title: "Power", rows: &NONE, note: Note::None, hints: Hints::NONE },
+        Page::FinishUpdate => PageDef { title: "Update", rows: &NONE, note: Note::None, hints: hints!("BACK" "Use it") },
         Page::Mailbox => PageDef {
             title: "Mailbox",
             rows: &MAILBOX,
             note: Note::Txt(txt!("Callers connect to your callsign-SSID at 1200 baud to leave and read mail. Settings come with the packet station.")),
-            hints: &BACK_ONLY,
+            hints: BACK_ONLY,
         },
     }
 }
@@ -513,7 +518,7 @@ impl View for Info {
         // CAL-20: OK's action; not while the store couldn't check it (accepting needs the store)
         let t = &cx.dev.selftest;
         app.cal_changed = t.cal == ferrite_core::msg::CalState::CrcMismatch && t.cal_fault != ferrite_core::msg::CalFault::Unchecked;
-        app.new_page(lcd, Mix::new().any(&self.page).get());
+        app.new_page(lcd, Mix::new().h(&self.page).get());
         if let Page::Help(h) = self.page {
             return help::render(app, lcd, h);
         }
@@ -537,7 +542,7 @@ impl View for Info {
             return;
         }
         app.table(lcd, &Table { rows: d.rows, go: &[], y: 22, h: 20, style: w::KV_STATUS }, cx.live, cx.dev, &(), None);
-        if !matches!(d.note, Note::None) && app.dirty(R_HELP, Mix::new().any(&self.page).get()) {
+        if !matches!(d.note, Note::None) && app.dirty(R_HELP, Mix::new().h(&self.page).get()) {
             let y = 30 + 20 * d.rows.len() as i32;
             let h = (292 - y).min(110);
             let note = note_text(self.page, d.note);
@@ -550,8 +555,8 @@ impl View for Info {
 
     fn hints(self, app: &App) -> Hints {
         if self.page == Page::About && app.cal_changed {
-            return Hints::new(&[("OK", "Calibration"), (ARROWS_LR, "System"), ("BACK", "Back")]); // CAL-20
+            return hints!("OK" "Calibration", LR "System", "BACK" "Back"); // CAL-20
         }
-        Hints::new(def(self.page).hints)
+        def(self.page).hints
     }
 }

@@ -116,6 +116,14 @@ pub struct RadioUi {
     pub hf_pick_at: u32,
     /// A seek (hold 3 or 1) is running: the receiver's frequency is taken as it lands.
     pub hf_seeking: bool,
+    /// HF-3, HF-19: the last HF command put the SI4732 in a sideband (USB, LSB, CW), and when a command asked for
+    /// the patch's load (entering a sideband from AM or from off) while no progress has come from the Radio task
+    /// yet: the screen shows the load from that first frame, not the tuned screen for the second before the task
+    /// reports its progress. 0: none. Held until the task's progress has been seen (`hf_patch_seen`) and then its
+    /// end, so a report from before the command (the last load's end, a stale "in") never ends it early.
+    pub hf_ssb: bool,
+    pub hf_patch_seen: bool,
+    pub hf_patch_at: u32,
     pub hf_entry: u32,
     /// A channel scan's list still going out to the Radio task ([`crate::chanscan`]), the store's channel version
     /// it was last sent for, and the channel-scanning slots whose list goes again (the channels changed).
@@ -150,12 +158,16 @@ pub struct RadioUi {
     /// ACARS-3.2: the frequency picked when it is one of your own, as read from the store (0: not read yet).
     pub acars_own_f: Freq10,
     pub lease_drops: u8,
+    /// SAFE-22.1: the relay guard's refusals as last seen ([`LiveAll::relay_held`]).
+    pub relay_held: u8,
     /// BCR-22: the slot playing broadcast FM, and the slots in the broadcast band as last seen (one coming in
     /// takes the broadcast).
     pub bcast: Option<u8>,
     pub bcast_in: u8,
-    /// BCR-5: when the broadcast slot took the broadcast, for the sleep timer.
+    /// BCR-5: when the broadcast slot last started playing (took the broadcast, \* unmuted it, or the sleep
+    /// timer was set), for the sleep timer; and the sleep timer setting as last seen.
     pub bcast_since: u32,
+    pub sleep_seen: u8,
     /// BCR-4: the mute mask the Radio task was last sent ([`App::send_mute`]).
     pub mute_sent: u8,
     /// The broadcast plays on the SI4732: in [`Mode::Fm`] (the FM screen, or a broadcast slot), or beside home's
@@ -194,6 +206,7 @@ impl RadioUi {
             acars_scan: None,
             acars_own_f: 0,
             lease_drops: 0,
+            relay_held: 0,
             zones: 0,
             act: [0; SLOTS],
             act_bucket: 0,
@@ -201,6 +214,9 @@ impl RadioUi {
             hf_pick_at: 0,
             hf_counted: false,
             hf_seeking: false,
+            hf_ssb: false,
+            hf_patch_seen: false,
+            hf_patch_at: 0,
             hf_entry: 0,
             feed: None,
             scan_ver: 0,
@@ -208,6 +224,7 @@ impl RadioUi {
             want_seen: 0,
             bcast: None,
             bcast_since: 0,
+            sleep_seen: 0,
             mute_sent: 0,
             bcast_in: 0,
             fm_on: false,
@@ -492,7 +509,10 @@ impl App {
             Mode::Tone => self.out.push(RadioCmd::ToneSearch { slot: a, on: false }),
             Mode::Counter => self.out.push(RadioCmd::Counter(false)),
             Mode::Fm => {} // the broadcast's stop is the reconciler's (MODE-5)
-            Mode::Hf => self.out.push(RadioCmd::Hf { freq: self.set.hf.freq, mode: self.set.hf.mode, on: false }),
+            Mode::Hf => {
+                (self.radio.hf_ssb, self.radio.hf_patch_seen, self.radio.hf_patch_at) = (false, false, 0); // HF-19: off, so the next sideband loads
+                self.out.push(RadioCmd::Hf { freq: self.set.hf.freq, mode: self.set.hf.mode, on: false })
+            }
             Mode::Sat => {
                 self.out.push(RadioCmd::SatRx(0));
                 // SAT-25: no monitor left latched on home by the satellite screen's open downlink
@@ -558,6 +578,12 @@ impl App {
             self.radio.lease_drops = live.lease_drops;
             (self.radio.mode, self.radio.fm_on) = (Mode::Off, false);
         }
+        // SAFE-22.1 (decision 510): the relay guard refused a switch (more than 10 a minute): the receiver stays on
+        // the old path, so say why it is silent; the user retunes in a moment (nothing retries on its own)
+        if live.relay_held != self.radio.relay_held {
+            self.radio.relay_held = live.relay_held;
+            self.show_toast(b"Relay", b"wait a moment, then retune", false);
+        }
         if self.radio.keyed.is_none() {
             self.radio.dtmf_seen = live.tx.dtmf_sent;
         }
@@ -587,7 +613,15 @@ pub fn txt(b: &[u8]) -> &str {
     core::str::from_utf8(b).unwrap_or("")
 }
 
-/// "2:47" (minutes and seconds).
+/// "2:47" (minutes and seconds), added to `b`. A shim over one formatting copy for every buffer size.
+#[inline]
 pub fn mmss<const N: usize>(s: u32, b: &mut ferrite_ui::text::Buf<N>) {
+    b.push(mmss16(s).as_bytes());
+}
+
+#[inline(never)]
+fn mmss16(s: u32) -> ferrite_ui::text::Buf<16> {
+    let mut b = ferrite_ui::text::Buf::new();
     let _ = ufmt::uwrite!(b, "{}:{}{}", s / 60, (s % 60) / 10, s % 10);
+    b
 }

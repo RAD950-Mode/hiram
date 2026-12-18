@@ -67,19 +67,30 @@ impl<const N: usize> Text<N> {
 }
 
 /// Regions (0 9 4).
-pub const REGION_LIST: [&str; 8] =
-    ["United States", "Canada", "United Kingdom", "Europe", "Australia", "New Zealand", "Japan", "Other"];
+pub const REGION_LIST: [&str; 11] = [
+    "United States",
+    "Canada",
+    "United Kingdom",
+    "Europe",
+    "Australia",
+    "New Zealand",
+    "Japan",
+    "Other",
+    "China",
+    "Latin America",
+    "Philippines",
+];
 
 /// The regions as the lists show them: Canada first, then by name, Other last (Alex, Nov 9, 2026). Each entry is
 /// the stored value (1 + its index in [`REGION_LIST`]), so the order changes nothing saved.
-pub const REGION_ORDER: [u8; 8] = [2, 5, 4, 7, 6, 3, 1, 8];
+pub const REGION_ORDER: [u8; 11] = [2, 5, 9, 4, 7, 10, 6, 11, 3, 1, 8];
 
 /// The stored region shown at `row` of the lists ([`REGION_ORDER`]).
 pub fn region_at(row: u8) -> u8 {
     REGION_ORDER[row as usize % REGION_ORDER.len()]
 }
 
-/// The list row of a stored region (1-8); 0 for one not set.
+/// The list row of a stored region (1-11); 0 for one not set.
 pub fn region_row(region: u8) -> u8 {
     REGION_ORDER.iter().position(|&r| r == region).unwrap_or(0) as u8
 }
@@ -99,30 +110,36 @@ pub const CLOCKS: [&str; 2] = ["24 h", "12 h"];
 pub const AGC_MAX: u8 = 10;
 /// 0 1 3's choices: Off, then every 1 to 5 s (the priority check's period, SCAN).
 pub const SCAN_PRIOS: u8 = 6;
-pub const UNITS: [&str; 3] = ["Metric", "Imperial", "Nautical"];
-pub const LAYOUTS: [&str; 3] = ["Watch", "Single + scope", "Watch + activity"];
-pub const THEMES: [&str; 4] = ["Dark", "Daylight", "Night red", "Cyberpunk"];
+pub const UNITS: ferrite_core::strtab::List = ferrite_core::strtab::List("Metric\0Imperial\0Nautical\0");
+pub const LAYOUTS: ferrite_core::strtab::List = ferrite_core::strtab::List("Watch\0Single + scope\0Watch + activity\0");
+pub const THEMES: ferrite_core::strtab::List = ferrite_core::strtab::List("Dark\0Daylight\0Night red\0Cyberpunk\0Colour\0");
+const _: () = assert!(THEMES.len() as u8 == ferrite_ui::theme::COLOR + 1);
+/// 0 7 1 2's choices (DISP-18.2): the Colour theme's colours, in [`ferrite_ui::theme::COLORS`]' order.
+pub const COLORS: ferrite_core::strtab::List = ferrite_core::strtab::List("Phosphor\0Amber\0Aurora\0Ice\0Plasma\0Neon\0Xenon\0Sodium\0Radium\0Ultraviolet\0");
+const _: () = assert!(COLORS.len() == ferrite_ui::theme::COLORS.len());
 pub const PIN_MODES: [&str; 3] = ["Off", "At power on", "Power on + unlock"];
 pub const ON_OFF: [&str; 2] = ["Off", "On"];
 /// Power-on message (0 7 3 2): what the logo screen shows under the version (BOOT-9).
-pub const POWER_ON: [&str; 3] = ["Off", "Callsign", "Text"];
+pub const POWER_ON: ferrite_core::strtab::List = ferrite_core::strtab::List("Off\0Callsign\0Text\0");
 /// Boot screen (0 7 3 3).
 pub const BOOT_SCREENS: [&str; 2] = ["Logo", "Owner card"];
+/// 0 7 3 4 (VFO-18.3): how the airband's 8.33 kHz channels show: by ICAO channel name, or by frequency.
+pub const AIR_833: [&str; 2] = ["ICAO name", "Frequency"];
 /// The cable port (0 9 2 3, TERM-2): auto picks from the first bytes; the others force one.
-pub const CABLE_PORTS: [&str; 3] = ["Auto", "Link", "Terminal"]; // KISS on the cable is 0 5 8 alone (decision 386)
+pub const CABLE_PORTS: ferrite_core::strtab::List = ferrite_core::strtab::List("Auto\0Link\0Terminal\0"); // KISS on the cable is 0 5 8 alone (decision 386)
 /// 0 5 8's values (KISS-6): which port is the KISS TNC.
 pub const KISS_PORTS: [&str; 3] = ["Off", "Cable", "Bluetooth"];
 /// 0 5 3's values (APRS-29.2): what slot C does for APRS. Off, Tracker (beacons only), On (APRS mode), KISS (a TNC
 /// for an app, on 0 5 8's port).
 /// 0 4 2 5 (DEC-23): the speeds the chip's modem receives.
-pub const PAGER_SPEEDS: [&str; 2] = ["1200", "2400"];
+pub const PAGER_SPEEDS: ferrite_core::strtab::List = ferrite_core::strtab::List("1200\x002400\x00512\0");
 pub const APRS_MODES: [&str; 5] = ["Off", "Tracker", "On", "KISS", "Pager"];
 /// DEC-20: 0 5 3's values as Pager's toast names what it turned off.
 pub const APRS_WAS: [&str; 5] = ["", "Tracker", "APRS", "KISS", ""];
 /// 0 5 8's values (KISS-6.1): the KISS port, by `kiss_port`'s numbers (1 cable, 2 Bluetooth).
 pub const KISS_VIA: [&str; 2] = ["Cable", "Bluetooth"];
 /// 0 5 9 7 (WATCH-17.3, decision 295): who wins a chip shared with the APRS slot. 0, the default, APRS first.
-pub const APRS_SHARE: [&str; 2] = ["APRS first", "A\u{b7}B first"];
+pub const APRS_SHARE: ferrite_core::strtab::List = ferrite_core::strtab::List("APRS first\0A\u{b7}B first\0");
 
 /// SAT-22 (decision 341): the satellite options' minimum elevation, whole degrees: a pass whose highest point is
 /// lower isn't listed. 10° to start.
@@ -137,7 +154,9 @@ pub struct Settings {
     /// 0 8 6 1, capitals (SETUP-12).
     pub callsign: Text<10>,
     /// The owner card (SETUP-11): name, phone, e-mail. Entered on the radio only in setup page 4, then edited
-    /// in the web app only; shown at boot when [`Settings::boot_card`] is on.
+    /// in the web app only; shown at boot when [`Settings::boot_card`] is on. The e-mail goes on in
+    /// [`Settings::email_more`]: read and change the lines with [`Settings::owner_line`] and
+    /// [`Settings::set_owner_line`].
     pub owner: [Text<20>; 3],
     /// 0 7 3 3: the boot screen is the owner card (BOOT_SCREENS[1]), not the logo.
     pub boot_card: bool,
@@ -181,7 +200,7 @@ pub struct Settings {
     pub pocsag_on: bool,
     pub pocsag_freq: Freq10,
     pub pocsag_cap: u32,
-    /// 0 4 2 5 (DEC-23): the pager speed, an index into [`PAGER_SPEEDS`] (1200, DAPNET's, or 2400).
+    /// 0 4 2 5 (DEC-23): the pager speed, an index into [`PAGER_SPEEDS`] (1200, DAPNET's, 2400 or 512).
     pub pocsag_fast: u8,
     /// 0 4 4 (DEC-7): a toast for each decoder hit (pages and the other decoders); off, they only go to the
     /// event log and the inbox count.
@@ -196,7 +215,7 @@ pub struct Settings {
     pub vox: bool,
     pub vox_level: u8,
     pub vox_tail: u8,
-    /// 0 8 3 (VOX-15): Mic gain 1-12 (10 to 12 the pre-emphasis gain, VOX-15.3), 8 (0x3A) the default: 9 (REG_7D's top) left loud talkers on a hot mic
+    /// 0 8 3 1 (VOX-15): Mic gain 1-12 (10 to 12 the pre-emphasis gain, VOX-15.3), 8 (0x3A) the default: 9 (REG_7D's top) left loud talkers on a hot mic
     /// within 2 dB of NFM's limit (clear, Nov 22, 2026; decision 436).
     pub mic_gain: u8,
     /// 0 8 1 (TX-30): the transmit timeout in 30 s steps, 1-20 (30-600 s; stock's TOT counts 30 s too).
@@ -246,8 +265,9 @@ pub struct Settings {
     pub scope_line: u8,
     pub scope_wf: bool,
     pub scope_mode: u8,
-    /// 0 9 9 3: the cable terminal in ANSI colour (TERM-18); off, reverse video and bold only.
-    pub term_colour: bool,
+    /// Unused, kept so the record's length stays: it held 0 9 9 3's Terminal colour until the VT100 pages went
+    /// (Dec 10, 2026, decision 570). Never read; whatever an older record left there has no effect.
+    pub spare_colour: u8,
     /// 0 5 3: APRS mode, slot C as the APRS slot (APRS-15 – APRS-22; the takeover itself comes in milestone 5).
     pub aprs_mode: bool,
     /// Message text is typed predictively (TEXT-10); hold \* switches, and the choice is kept for the next one.
@@ -278,7 +298,7 @@ pub struct Settings {
     pub show_hidden: bool,
     /// 0 9 3 2: channel-only mode (PIN-5): no V/M, MENU 0 or editing; hold # leaves it.
     pub chan_only: bool,
-    /// Cable log (0 9 9 5, TERM-28): the plain log on the cable in the normal build, until a byte arrives. Its
+    /// Cable log (0 9 9 4, TERM-28): the plain log on the cable in the normal build, until a byte arrives. Its
     /// bit was Follow's (0 1 6 2 then, dropped in decision 81), so the saved flag bits after it keep their places.
     pub cable_log: bool,
     /// 0 5 5 4: APRS beacons send the fixed position even with a GPS fix (APRS-31; the bit was Follow return's,
@@ -332,7 +352,7 @@ pub struct Settings {
     pub scan_return_hit: bool,
     /// 0 7 5 6: the message sound's own volume (`tonegen::CHIME_LEVELS`; APRS-6.2).
     pub msg_vol: u8,
-    /// 0 9 9 4: the MCU clock (PWR-26.5): false Dynamic (24 MHz at rest, the build's speed while something needs
+    /// 0 9 9 3: the MCU clock (PWR-26.5): false Dynamic (24 MHz at rest, the build's speed while something needs
     /// it), true Fixed (always the build's speed, as before the governor).
     pub mcu_fixed: bool,
     /// 0 9 5: who decides the squelch: false the chip's own with stock's debounce (the default since SQL-18.7),
@@ -350,6 +370,9 @@ pub struct Settings {
     /// ACARS-4.2 (on trial): the ACARS list shows only messages with text (* on the list). A bit of its own after
     /// scan_tx's: an older record reads all shown.
     pub acars_text: bool,
+    /// 0 4 2 6 Named only (DEC-24.2, decision 514): the pager keeps only the named capcodes' pages (DEC-24). A bit of
+    /// its own after acars_text's: an older record reads Off.
+    pub pocsag_named: bool,
     /// 0.9.4's 0 9 5 (`sq_chip`, true = the chip), kept in its stored place so the fields after it stay put; read
     /// and ignored.
     pub sq_chip_old: bool,
@@ -374,30 +397,87 @@ pub struct Settings {
     /// (home). Set only as the radio turns off, so it costs no write of its own. Stored at the record's end: an
     /// older record reads 0, home.
     pub resume_tool: u8,
+    /// 0 7 1 2 (DISP-18.2): the Colour theme's colour, an index into [`COLORS`]. Stored at the record's end: an
+    /// older record reads 0, Terminal.
+    pub theme_color: u8,
+    /// 0 7 3 4 (VFO-18.3): on the airband with the 8.33 kHz step, show and type the frequency itself (118.008 33)
+    /// instead of the ICAO channel name (118.010, VFO-18.2). Stored at the record's end: an older record reads
+    /// false, the names.
+    pub air_freq: bool,
+    /// SETUP-11 (ferrite#378): the e-mail's characters 21 to 40, used only while `owner[2]` is full. Stored at the
+    /// record's end, so an older record's card loads unchanged (this reads empty).
+    pub email_more: Text<20>,
+    /// 0 7 5 7 (TONE-21): talk permit on (# in its editor); the sequence is kept while it is off.
+    pub permit_on: bool,
+    /// 0 7 5 7 (TONE-21): the talk permit sequence, step by step: pitch (Hz; 0 a silence) and length (ms; 0 ends it).
+    /// Stored at the record's end: an older record reads the defaults.
+    pub permit_hz: [u16; ferrite_core::permit::SLOTS],
+    pub permit_ms: [u16; ferrite_core::permit::SLOTS],
+    /// 0 9 1 4 (KEY-7.7, ferrite#450): what PTT B does, [`PTT_B_MODES`]: 0 keys slot B (as before), 1 nothing. Stored
+    /// at the record's end, as the six below: an older record reads the defaults, which are the behaviour before.
+    pub ptt_b: u8,
+    /// 0 7 4 6 (DISP-15.8, ferrite#346): the backlight time dims the screen ([`crate::lights::DIM_DUTY`]) instead of
+    /// darkening it. Off by default.
+    pub dim: bool,
+    /// 0 7 4 7 (DISP-15.9): with Dim on, the screen goes dark this much later again ([`DIM_OFF_TIMES`] index; 0 never).
+    pub dim_off: u8,
+    /// 0 8 8 6 to 0 8 8 9 (SND-15, ferrite#377): the BK4829's own voice filters, on (stock's) or off: the 300 Hz
+    /// high-pass and pre-emphasis on transmit, the 300 Hz high-pass and de-emphasis on receive (REG_2B bits 2, 0, 10
+    /// and 8). On by default.
+    pub tx_hpf: bool,
+    pub preemph: bool,
+    pub rx_hpf: bool,
+    pub deemph: bool,
+    /// 0 8 3 2 (VOX-15.4, issue #642): Speaker mic gain 1-12, for a key-up through the speaker mic; 9 the default (the
+    /// old Mic gain + 1 at Mic gain's default 8). Its byte is at the record's end: an older record loads 9.
+    pub spk_gain: u8,
+    // ---- 0.9.15 (ferrite#641, ferrite#468/#630): stored at the record's end in this order; an older record reads
+    // the defaults, the behaviour before ----
+    /// 0 7 5 8 (TONE-21.5, ferrite#641): the talk permit's volume, in DAC steps from Beep volume's, stored plus
+    /// [`PERMIT_VOL_ZERO`] (0-10; 5 is Beep volume's own level, the default). Out of range reads the default.
+    pub permit_vol: u8,
+    /// 0 7 5 9 (SND-16, ferrite#468): the BK4829's receive noise gate (REG_28 bit 8) on voice FM; on (stock's) by
+    /// default.
+    pub rx_gate: bool,
+    // ---- end of 0.9.15's block ----
 }
+
+/// TONE-21.5 (0 7 5 8): [`Settings::permit_vol`]'s stored value for no change from Beep volume.
+pub const PERMIT_VOL_ZERO: u8 = (-ferrite_core::permit::VOL_MIN) as u8;
+/// TONE-21.5: [`Settings::permit_vol`]'s highest stored value.
+pub const PERMIT_VOL_TOP: u8 = PERMIT_VOL_ZERO + ferrite_core::permit::VOL_MAX as u8;
+
+/// 0 9 1 4 (KEY-7.7): what PTT B does. Only these two for now; a tool or quick setting may join them later.
+pub const PTT_B_MODES: ferrite_core::strtab::List = ferrite_core::strtab::List("Slot B\0Off\0");
+
+/// 0 7 4 7 (DISP-15.9): how long a dimmed screen stays dimmed before it goes dark, minutes (0 never).
+pub const DIM_OFF_TIMES: [u8; 6] = [0, 1, 5, 15, 30, 60];
+
+/// SETUP-11 (ferrite#378): the owner card's lines' most characters (bytes): name, phone, e-mail.
+pub const OWNER_MAX: [usize; 3] = [20, 20, 40];
 
 /// 0 7 9's choices, seconds (0 never; MENU-28) and names. 30 s by default.
 pub const MENU_TIMEOUTS_S: [u8; 6] = [0, 10, 20, 30, 45, 60];
-pub const MENU_TIMEOUT_NAMES: [&str; 6] = ["Off", "10 s", "20 s", "30 s", "45 s", "60 s"];
+pub const MENU_TIMEOUT_NAMES: ferrite_core::strtab::List = ferrite_core::strtab::List("Off\x0010 s\x0020 s\x0030 s\x0045 s\x0060 s\0");
 /// 0 1 6 1's choices, seconds (WATCH-6) and names. 1 min by default.
 pub const PAUSE_TIMES_S: [u16; 3] = [30, 60, 300];
-pub const PAUSE_TIME_NAMES: [&str; 3] = ["30 s", "1 min", "5 min"];
+pub const PAUSE_TIME_NAMES: ferrite_core::strtab::List = ferrite_core::strtab::List("30 s\x001 min\x005 min\0");
 /// 0 2 4's choices (CHAN-33).
-pub const CHANNEL_DISPLAY: [&str; 3] = ["Name", "Number", "Frequency"];
+pub const CHANNEL_DISPLAY: ferrite_core::strtab::List = ferrite_core::strtab::List("Name\0Number\0Frequency\0");
 
 /// 0 6 8's values (GPS-4, GPS-14).
-pub const GPS_RXTX: [&str; 4] = ["Never", "Receive", "Transmit", "Both"];
+pub const GPS_RXTX: ferrite_core::strtab::List = ferrite_core::strtab::List("Never\0Receive\0Transmit\0Both\0");
 /// The arrival alarm's radii in metres (0 6 7, GPS-12): off, then 50 m to 1 km.
 pub const ARRIVAL_M: [u16; 6] = [0, 50, 100, 200, 500, 1000];
 
 /// 0 8 8 2's values: bit 0 receive, bit 1 transmit.
-pub const TAIL_MODES: [&str; 4] = ["Off", "Receive", "Transmit", "Both"];
+pub const TAIL_MODES: ferrite_core::strtab::List = ferrite_core::strtab::List("Off\0Receive\0Transmit\0Both\0");
 /// 0 8 8 3's values (TONE-5).
-pub const TAIL_PHASES: [&str; 4] = ["55 Hz", "120\u{b0}", "180\u{b0}", "240\u{b0}"];
+pub const TAIL_PHASES: ferrite_core::strtab::List = ferrite_core::strtab::List("55 Hz\x00120\u{b0}\x00180\u{b0}\x00240\u{b0}\0");
 /// 0 8 4's values (TONE-10), as `tonegen::END_TONES`.
-pub const END_TONE_NAMES: [&str; 6] = ["Off", "Beep", "Two-tone up", "Two-tone down", "Chirp", "Quindar"];
+pub const END_TONE_NAMES: ferrite_core::strtab::List = ferrite_core::strtab::List("Off\0Beep\0Two-tone up\0Two-tone down\0Chirp\0Quindar\0");
 /// 0 8 6 2's values (VOX-12).
-pub const CW_ID_MODES: [&str; 3] = ["Off", "Every 10 min", "On unkey"];
+pub const CW_ID_MODES: ferrite_core::strtab::List = ferrite_core::strtab::List("Off\0Every 10 min\0On unkey\0");
 
 /// 0 8 8 1's values (TONE-16).
 /// 0 8 2 3's VOX tails, in 100 ms (VOX-5: 2 s by default, as nicFW's VOX Tail).
@@ -409,7 +489,7 @@ pub const TONE_LEVELS: [&str; 3] = ["Low", "Normal", "High"];
 /// 0 7 4 1's values, seconds (0 never).
 pub const BACKLIGHT_TIMES: [u16; 9] = [0, 5, 10, 15, 30, 60, 120, 300, 600];
 /// 0 7 4 4's values (DISP-15).
-pub const WAKE_ON: [&str; 3] = ["Keys", "Keys and RX", "Keys, RX and TX"];
+pub const WAKE_ON: ferrite_core::strtab::List = ferrite_core::strtab::List("Keys\0Keys and RX\0Keys, RX and TX\0");
 /// The daylight theme's index in [`THEMES`] (HOME-17: the quick menu's PTT B steps to it after night red).
 pub const DAYLIGHT: u8 = 1;
 /// The night red theme's index in [`THEMES`] (DISP-23: its own brightness).
@@ -421,16 +501,16 @@ pub const GPS_OFF: u8 = 0;
 pub const GPS_ON: u8 = 1;
 pub const GPS_AUTO: u8 = 2;
 /// 0 6 1's values in menu order (Off, Auto, On), and the stored value of each.
-pub const GPS_MODES: [&str; 3] = ["Off", "Auto", "On"];
+pub const GPS_MODES: ferrite_core::strtab::List = ferrite_core::strtab::List("Off\0Auto\0On\0");
 pub const GPS_ORDER: [u8; 3] = [GPS_OFF, GPS_AUTO, GPS_ON];
 /// 0 7 7 2 (PWR-24): Low Power Mode.
 pub const LPM_MODES: [&str; 3] = ["Off", "On", "Auto"];
 /// 0 7 7 3 (PWR-24.3): the battery % Auto enters below.
 pub const LPM_BELOW: [u8; 4] = [10, 20, 30, 40];
-pub const KEYPAD_LIGHTS: [&str; 4] = ["Off", "With screen", "On key press", "Always"];
+pub const KEYPAD_LIGHTS: ferrite_core::strtab::List = ferrite_core::strtab::List("Off\0With screen\0On key press\0Always\0");
 /// 0 7 6's values: the heartbeat is the dark-screen flash in the battery's colour. Short enough for the menu's
 /// value column and the terminal's `set` (24 characters).
-pub const LED_MODES: [&str; 3] = ["Off", "RX and TX", "RX, TX, heartbeat"];
+pub const LED_MODES: ferrite_core::strtab::List = ferrite_core::strtab::List("Off\0RX and TX\0RX, TX, heartbeat\0");
 /// 0 7 8's values, minutes (0 off).
 pub const AUTO_OFF_TIMES: [u16; 5] = [0, 30, 60, 120, 240];
 /// 0 9 1 1's values, seconds (0 off).
@@ -460,10 +540,12 @@ impl Lock {
 /// 0 3 1 1's values (SCOPE-9).
 pub const SCOPE_BAR_COUNTS: [u8; 4] = [30, 60, 120, 240];
 /// 0 3 1 4's values (SCOPE-10).
-pub const SCOPE_TRIGGERS: [&str; 3] = ["Off", "Monitor", "Log"];
+pub const SCOPE_TRIGGERS: ferrite_core::strtab::List = ferrite_core::strtab::List("Off\0Monitor\0Log\0");
 
 /// 0 6 3's values.
 pub const COORD_FORMATS: [&str; 4] = ["Decimal", "DDM", "DMS", "Grid square"];
+/// [`COORD_FORMATS`] as the menu and the screens read them (one string).
+pub const COORD_FORMAT_LIST: ferrite_core::strtab::List = ferrite_core::strtab::List("Decimal\0DDM\0DMS\0Grid square\0");
 /// Up to 8 SAME location codes (WX-10).
 pub const SAME_CODES: usize = 8;
 
@@ -570,9 +652,9 @@ impl Settings {
         scope_dwell: 100, // 10 ms a point, stock's (V0.27 0x08023808: one 10 ms tick between tune and RSSI)
         scope_trig: 0,
         scope_line: 0,
-        scope_wf: false,
+        scope_wf: true, // SCOPE-6: on for a fresh setup or a reset; a saved Off stays Off (decision 533)
         scope_mode: 0,
-        term_colour: false,
+        spare_colour: 0,
         aprs_mode: false,
         predictive: true,
         lpm: 2, // PWR-24.1: Auto by default (Alex, Oct 21, 2026)
@@ -616,6 +698,7 @@ impl Settings {
         mic_v2: true,
         acars_freq: 0,
         acars_text: false,
+        pocsag_named: false,
         sq_chip_old: false,
         aprs_mute: true,
         dtmf_rx: true,
@@ -626,6 +709,22 @@ impl Settings {
         tracker: false,
         kiss_via: 2,
         resume_tool: 0,
+        theme_color: 0,
+        air_freq: false,
+        email_more: Text::EMPTY,
+        permit_on: false,
+        permit_hz: [1200, 0, 1800, 0, 0, 0],
+        permit_ms: [60, 20, 80, 0, 0, 0],
+        ptt_b: 0,
+        dim: false,
+        dim_off: 0,
+        tx_hpf: true,
+        preemph: true,
+        rx_hpf: true,
+        deemph: true,
+        spk_gain: ferrite_core::vox::SPK_DEFAULT,
+        permit_vol: PERMIT_VOL_ZERO,
+        rx_gate: true,
     };
 
     /// Values a stored or linked record may hold out of range, brought back in (load_settings, the link's
@@ -669,6 +768,9 @@ impl Settings {
         if !(1..=ferrite_core::vox::MIC_MAX).contains(&self.mic_gain) {
             self.mic_gain = Self::DEFAULT.mic_gain;
         }
+        if !(1..=ferrite_core::vox::MIC_MAX).contains(&self.spk_gain) {
+            self.spk_gain = Self::DEFAULT.spk_gain;
+        }
         if !(1..=20).contains(&self.tx_timeout) {
             self.tx_timeout = Self::DEFAULT.tx_timeout;
         }
@@ -684,9 +786,54 @@ impl Settings {
         if self.sat_min_el as usize >= SAT_MIN_EL.len() {
             self.sat_min_el = SAT_MIN_EL_START; // SAT-22
         }
+        // TONE-21: a damaged record's steps inside the editor's ranges (0 or 300-3000 Hz, 0-500 ms)
+        for i in 0..ferrite_core::permit::SLOTS {
+            self.permit_hz[i] = ferrite_core::permit::pitch(self.permit_hz[i]);
+            self.permit_ms[i] = self.permit_ms[i].min(ferrite_core::permit::MAX_MS);
+        }
+        if self.ptt_b as usize >= PTT_B_MODES.len() {
+            self.ptt_b = 0; // KEY-7.7: a damaged record's PTT B keys slot B, as before
+        }
+        if self.dim_off as usize >= DIM_OFF_TIMES.len() {
+            self.dim_off = 0; // DISP-15.9
+        }
         if !LPM_BELOW.contains(&self.lpm_below) {
             self.lpm_below = Self::DEFAULT.lpm_below; // PWR-24.1: an older record's zero
         }
+        if self.theme_color as usize >= COLORS.len() {
+            self.theme_color = Self::DEFAULT.theme_color; // DISP-18.2
+        }
+        if self.permit_vol > PERMIT_VOL_TOP {
+            self.permit_vol = PERMIT_VOL_ZERO; // TONE-21.5
+        }
+    }
+
+    /// TONE-21.5 (0 7 5 8): the talk permit's volume as steps from Beep volume (-5 to +5).
+    pub fn permit_steps(&self) -> i8 {
+        self.permit_vol.min(PERMIT_VOL_TOP) as i8 - PERMIT_VOL_ZERO as i8
+    }
+
+    /// TONE-21: the talk permit sequence as the Radio task plays it: the steps, or none while it is off.
+    pub fn permit(&self) -> [ferrite_core::permit::Step; ferrite_core::permit::SLOTS] {
+        let mut s = [(0, 0); ferrite_core::permit::SLOTS];
+        if self.permit_on {
+            for (i, x) in s.iter_mut().enumerate() {
+                *x = (self.permit_hz[i], self.permit_ms[i]);
+            }
+        }
+        s
+    }
+
+    /// VOX-15, VOX-15.4: Mic gain (0 8 3 1) and Speaker mic gain (0 8 3 2) for the Radio task, each 1-12.
+    pub fn mic_gains(&self) -> ferrite_core::msg::RadioCmd {
+        use ferrite_core::vox::MIC_MAX;
+        ferrite_core::msg::RadioCmd::MicGain(self.mic_gain.clamp(1, MIC_MAX), self.spk_gain.clamp(1, MIC_MAX))
+    }
+
+    /// SND-15 (0 8 8 6 to 0 8 8 9), SND-16 (0 7 5 9): the BK4829's voice filters and receive noise gate as the Radio
+    /// task takes them.
+    pub fn audio_filters(&self) -> ferrite_core::msg::AudioFilters {
+        ferrite_core::msg::AudioFilters { tx_hpf: self.tx_hpf, preemph: self.preemph, rx_hpf: self.rx_hpf, deemph: self.deemph, rx_gate: self.rx_gate }
     }
 
     /// TX-30: 0 8 1's timeout in seconds, 30-600.
@@ -708,7 +855,7 @@ impl Settings {
 
     /// WATCH-6: the pause as 0 1 6 1 shows it ("30 s", "1 min", "5 min"), for the toast.
     pub fn pause_name(&self) -> &'static str {
-        PAUSE_TIME_NAMES[(self.pause_time as usize).min(PAUSE_TIME_NAMES.len() - 1)]
+        PAUSE_TIME_NAMES.at((self.pause_time as usize).min(PAUSE_TIME_NAMES.len() - 1))
     }
 
     /// APRS-6.2: the message sound's DAC level.
@@ -728,7 +875,7 @@ impl Settings {
     /// The region's name, or "Not set".
     pub fn region_name(&self) -> &'static str {
         match self.region {
-            1..=8 => REGION_LIST[self.region as usize - 1],
+            1..=11 => REGION_LIST[self.region as usize - 1],
             _ => "Not set",
         }
     }
@@ -786,7 +933,40 @@ impl Settings {
     pub fn boot_owner(&self) -> Option<Owner<'_>> {
         let [name, phone, email] = &self.owner;
         let any = !self.callsign.is_empty() || self.owner.iter().any(|t| !t.is_empty());
-        (self.boot_card && any).then(|| Owner { name: name.as_bytes(), phone: phone.as_bytes(), email: email.as_bytes() })
+        (self.boot_card && any).then(|| Owner {
+            name: name.as_bytes(),
+            phone: phone.as_bytes(),
+            email: email.as_bytes(),
+            email_more: self.email_more_bytes(),
+        })
+    }
+
+    /// The e-mail's part past `owner[2]`: empty unless that is full.
+    fn email_more_bytes(&self) -> &[u8] {
+        if self.owner[2].len() == OWNER_MAX[0] { self.email_more.as_bytes() } else { b"" }
+    }
+
+    /// Owner card line `i` (0 name, 1 phone, 2 e-mail) whole (SETUP-11).
+    pub fn owner_line(&self, i: usize) -> Text<40> {
+        let i = i % 3;
+        let mut t = Text::EMPTY;
+        let head = self.owner[i].as_bytes();
+        t.0[..head.len()].copy_from_slice(head);
+        if i == 2 {
+            let more = self.email_more_bytes();
+            t.0[head.len()..head.len() + more.len()].copy_from_slice(more);
+        }
+        t
+    }
+
+    /// Owner card line `i` set to `v`, cut at [`OWNER_MAX`]; the e-mail past 20 characters goes in
+    /// [`Settings::email_more`] (SETUP-11, ferrite#378).
+    pub fn set_owner_line(&mut self, i: usize, v: &[u8]) {
+        let i = i % 3;
+        self.owner[i].set(v);
+        if i == 2 {
+            self.email_more.set(v.get(OWNER_MAX[0]..).unwrap_or(b""));
+        }
     }
 
     /// SAME alerts are on: the setting, in a region that has them.
@@ -809,4 +989,10 @@ pub fn tz_text(q: i8, b: &mut Buf<16>) {
             let _ = uwrite!(b, ":{}", (a % 4) * 15);
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn coord_format_list_matches() {
+    assert!(COORD_FORMAT_LIST.iter().eq(COORD_FORMATS));
 }

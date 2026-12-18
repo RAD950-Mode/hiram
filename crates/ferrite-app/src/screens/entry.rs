@@ -10,7 +10,7 @@
 
 use super::forms::para;
 use super::shared::*;
-use super::{Cx, Hints, View};
+use super::{Cx, HintList, Hints, View};
 use crate::chan::{ChannelStore, MAX_CHANNELS};
 use crate::keys::{KeyEvent, Press};
 use crate::slot::{band_name, band_of, band_near, chan_label, STEPS};
@@ -45,6 +45,8 @@ pub enum EntryFor {
     OffsetAmount,
 }
 
+crate::screens::shared::mix_variants!(EntryFor { Vfo, Channel, ChannelFreq, Repeater, SplitTx, ScopeCentre, Setting(f), OffsetAmount });
+
 /// The settings that hold a frequency, each typed in this one entry box (MENU-31), and by the terminal's `set`
 /// with the same checks (TERM-12).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -57,6 +59,8 @@ pub enum FreqSet {
     RangeStart(u8),
     RangeEnd(u8),
 }
+
+crate::screens::shared::mix_variants!(FreqSet { Aprs, Pager, RangeStart(n), RangeEnd(n) });
 
 impl FreqSet {
     /// The settings among them (not a store's record): [`FreqSet::set`] without the store, for the terminal.
@@ -115,7 +119,7 @@ impl FreqSet {
     /// What it takes, for the entry's row.
     pub fn takes(self) -> &'static str {
         match self {
-            FreqSet::Aprs => "64-300 MHz, 5k",
+            FreqSet::Aprs => "64-300, 430-440 MHz",
             FreqSet::Pager => "136-520 MHz",
             FreqSet::RangeStart(_) | FreqSet::RangeEnd(_) => "18-1300 MHz",
         }
@@ -158,40 +162,40 @@ pub struct Entry {
     pub sign: i8,
 }
 
-/// VFO-21: the hint after \* \* on 100-130: what the fourth MHz digit makes.
-const WIDE: [&str; 31] = [
-    "1000-1009 MHz",
-    "1010-1019 MHz",
-    "1020-1029 MHz",
-    "1030-1039 MHz",
-    "1040-1049 MHz",
-    "1050-1059 MHz",
-    "1060-1069 MHz",
-    "1070-1079 MHz",
-    "1080-1089 MHz",
-    "1090-1099 MHz",
-    "1100-1109 MHz",
-    "1110-1119 MHz",
-    "1120-1129 MHz",
-    "1130-1139 MHz",
-    "1140-1149 MHz",
-    "1150-1159 MHz",
-    "1160-1169 MHz",
-    "1170-1179 MHz",
-    "1180-1189 MHz",
-    "1190-1199 MHz",
-    "1200-1209 MHz",
-    "1210-1219 MHz",
-    "1220-1229 MHz",
-    "1230-1239 MHz",
-    "1240-1249 MHz",
-    "1250-1259 MHz",
-    "1260-1269 MHz",
-    "1270-1279 MHz",
-    "1280-1289 MHz",
-    "1290-1299 MHz",
-    "1300 MHz",
-];
+/// VFO-21: the hint after \* \* on 100-130: what the fourth MHz digit makes ("1000-1009 MHz" to "1290-1299 MHz",
+/// then "1300 MHz"): 13 characters each, written when built into one string (not 31 slices).
+const WIDE: &str = {
+    const B: [u8; 30 * 13] = {
+        let mut b = [0u8; 30 * 13];
+        let mut i = 0;
+        while i < 30 {
+            let t = 100 + i; // the first three MHz digits
+            let r = [b'0' + (t / 100) as u8, b'0' + (t / 10 % 10) as u8, b'0' + (t % 10) as u8];
+            let row = [r[0], r[1], r[2], b'0', b'-', r[0], r[1], r[2], b'9', b' ', b'M', b'H', b'z'];
+            let mut k = 0;
+            while k < 13 {
+                b[i * 13 + k] = row[k];
+                k += 1;
+            }
+            i += 1;
+        }
+        b
+    };
+    match core::str::from_utf8(&B) {
+        Ok(s) => s,
+        Err(_) => panic!("ASCII"),
+    }
+};
+
+fn wide(three: u32) -> &'static str {
+    let i = three.saturating_sub(100) as usize * 13;
+    WIDE.get(i..i + 13).unwrap_or("1300 MHz")
+}
+
+#[test]
+fn wide_ranges() {
+    assert_eq!([wide(100), wide(101), wide(129), wide(130), wide(99)], ["1000-1009 MHz", "1010-1019 MHz", "1290-1299 MHz", "1300 MHz", "1000-1009 MHz"]);
+}
 
 /// VFO-26: the offset amounts hold 8 takes, 10 kHz to 100 MHz (10 Hz units).
 const OFFSET_MIN: Freq10 = 1_000;
@@ -337,8 +341,8 @@ impl Entry {
         let f = self.freq()?;
         let step = step_at(app, f);
         // VFO-18.2: on the 8.33 kHz step, an airband channel name typed with three decimals (118.010) is its
-        // channel (118.00833); 118.020 isn't a name and waits
-        if step == 833 && decimals == 3 {
+        // channel (118.00833); 118.020 isn't a name and waits. VFO-18.3: not while 0 7 3 4 shows frequencies
+        if step == 833 && decimals == 3 && !app.set.air_freq {
             if let Some(c) = ferrite_core::freq::channel_freq(f) {
                 return Some(c);
             }
@@ -472,7 +476,7 @@ impl View for Entry {
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let a = app.active;
         // What is typed, big, with a block cursor.
-        if app.dirty(R_TOP, Mix::new().h(&a).any(&self.to).h(&self.typed()).get()) {
+        if app.dirty(R_TOP, Mix::new().h(&a).h(&self.to).h(&self.typed()).get()) {
             ferrite_ui::canvas::banded(lcd, 0, 21, 240, 92, BG, |lcd| {
                 w::badge(lcd, 8, 26, a, true, BG);
                 let what = self.what();
@@ -506,23 +510,30 @@ impl View for Entry {
     }
 
     fn hints(self, _: &App) -> Hints {
+        Hints::NONE // built by hint_list (Screen::hints)
+    }
+}
+
+impl Entry {
+    /// The hint bar (KEY-9): built at run time, so not a packed set ([`super::Screen::hints`]).
+    pub(crate) fn hint_list(self) -> HintList {
         let back = if self.n == 0 { ("BACK", "Back") } else { ("BACK", "Delete") };
         if self.accepts_star() {
-            Hints::new(&[("*/OK", "Go"), back]) // VFO-24
+            HintList::new(&[("*/OK", "Go"), back]) // VFO-24
         } else if self.wide_next() {
-            Hints::new(&[("*", "again: 4-digit MHz"), back]) // VFO-21: "129." on 100-130
+            HintList::new(&[("*", "again: 4-digit MHz"), back]) // VFO-21: "129." on 100-130
         } else if self.freq_mode() && self.wide && self.n == 3 {
             // VFO-21: "129" after \* \*: the fourth MHz digit's range (130 has only 1300 in reach)
-            let range = WIDE[(self.three() as usize).saturating_sub(100).min(WIDE.len() - 1)];
-            Hints::new(&[(if self.three() == 130 { "0" } else { "0-9" }, range), back])
+            let range = wide(self.three());
+            HintList::new(&[(if self.three() == 130 { "0" } else { "0-9" }, range), back])
         } else if self.to == EntryFor::OffsetAmount && !self.accepts_star() {
-            Hints::new(&[("^v", "+/-"), ("OK", "Go"), back]) // VFO-26.5
+            HintList::new(&[("^v", "+/-"), ("OK", "Go"), back]) // VFO-26.5
         } else if self.n == 0 && self.to == EntryFor::Setting(FreqSet::Aprs) {
-            Hints::new(&[("#", "Region default"), ("OK", "Go"), back]) // APRS-15.1
+            HintList::new(&[("#", "Region default"), ("OK", "Go"), back]) // APRS-15.1
         } else if self.freq_mode() {
-            Hints::new(&[("*", "Point"), ("OK", "Go"), back])
+            HintList::new(&[("*", "Point"), ("OK", "Go"), back])
         } else {
-            Hints::new(&[("0-9", "Number"), ("OK", "Go"), back])
+            HintList::new(&[("0-9", "Number"), ("OK", "Go"), back])
         }
     }
 }
@@ -541,7 +552,7 @@ pub(crate) fn tune_vfo(app: &mut App, slot: u8, f: Freq10) {
         s.cfg.narrow = crate::slot::mode_narrow(s.cfg.mode);
         s.cfg.step = crate::slot::band_step(new, region);
         if s.cfg.offset != 0 && !s.cfg.split {
-            s.cfg.offset = s.cfg.offset.signum() * crate::slot::band_shift(new, region);
+            s.cfg.offset = s.cfg.offset.signum() * crate::slot::shift_at(f, region);
         }
     }
     let from = s.vfo;
@@ -584,7 +595,7 @@ fn commit(e: Entry, app: &mut App, store: &impl ChannelStore) {
     if e.to == EntryFor::OffsetAmount {
         // VFO-26: an amount, not a frequency; a refusal (range, TX-37's relay, a channel's rules) leaves the digits
         if !(OFFSET_MIN..=OFFSET_MAX).contains(&f) {
-            return app.show_toast(b"Offset", b"10 kHz to 100 MHz", false);
+            return app.toast_t(b"Offset", txt!("10 kHz to 100 MHz"));
         }
         if app.set_shift(amount_sign(&e, app) * f as i32) {
             app.back();
@@ -602,10 +613,8 @@ fn commit(e: Entry, app: &mut App, store: &impl ChannelStore) {
             app.go_home();
         }
         EntryFor::ChannelFreq => {
-            if f < crate::chan::HF_TOP {
-                return app.show_toast(b"Below 64 MHz", b"save it in HF mode", false); // CHAN-26
-            }
-            // The channel's own rules (CHAN-22: a TX apart from RX within 64-1000 MHz)
+            // Below 18 MHz [`refuse`] said HF mode's (CHAN-26). The channel's own rules (CHAN-22: a TX apart from RX
+            // within 64-1000 MHz, or 18-64 MHz, CHAN-26.4)
             let ch = app.slots[app.active as usize].ch;
             if let Some(Err(r)) = ch.map(|c| crate::chfield::check_edit(&crate::chan::Channel { rx: f, ..c })) {
                 return app.refusal_toast(r);

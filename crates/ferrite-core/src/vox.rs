@@ -17,7 +17,7 @@ pub const MIC_STOCK: u8 = 0x24;
 /// writes the mic gain again.
 pub const MIC_DATA: u8 = 0x34;
 
-/// VOX-15: REG_7D[5:0] (0.5 dB a step) for Mic gain 1-9 (0 8 3), 2.5 dB a step: 9 is the field's top, 0x3F; 8, the
+/// VOX-15: REG_7D[5:0] (0.5 dB a step) for Mic gain 1-9 (0 8 3 1), 2.5 dB a step: 9 is the field's top, 0x3F; 8, the
 /// default, 0x3A; 5 is 0x2B; 1 is 0x17. With the same 1 kHz tone, black on stock V0.29 (Mic Gain High) gave 75 Hz
 /// deviation, Ferrite on black 77-80 Hz at 0x2B and 259 Hz at 0x3F, another stock radio on High 340 Hz: the radios
 /// differ by about 13 dB (decision 431). Clear at 9, loud speech on NFM, peaked at 2.05 kHz of the 2.5 allowed, so
@@ -46,12 +46,20 @@ pub fn pre_gain(gain: u8) -> u8 {
     }
 }
 
-/// VOX-15.2 (decision 436): a key-up on the speaker mic goes one step above Mic gain (capped at the top,
-/// [`MIC_MAX`]): speaker mics are quieter than the radio's own (Alex's, at the old default, "terrible"), so the
-/// default 8 gives the speaker mic 9. VOX-15.3: REG_7D[5:0] and REG_2C[5:0] for that step.
-pub fn mic_reg_for(gain: u8, speaker_mic: bool) -> (u8, u8) {
+/// VOX-15.4 (decision 579): Speaker mic gain's default (0 8 3 2), one step above Mic gain's default 8: the level a
+/// key-up on the speaker mic had while it went one step above Mic gain (decisions 436, 445), so a radio updated
+/// from then sounds the same.
+pub const SPK_DEFAULT: u8 = 9;
+
+/// VOX-15.2, VOX-15.4: the gain a voice key-up uses: Speaker mic gain (`spk`, 0 8 3 2) through the speaker mic (its
+/// PTT, or VOX or the link with one plugged in, SND-12.7), Mic gain (`mic`, 0 8 3 1) through the radio's own; 1-12.
+pub fn key_up_gain(mic: u8, spk: u8, speaker_mic: bool) -> u8 {
+    (if speaker_mic { spk } else { mic }).clamp(1, MIC_MAX)
+}
+
+/// VOX-15, VOX-15.3: REG_7D[5:0] and REG_2C[5:0] for a gain of 1-12.
+pub fn mic_regs(gain: u8) -> (u8, u8) {
     let g = gain.clamp(1, MIC_MAX);
-    let g = if speaker_mic { (g + 1).min(MIC_MAX) } else { g };
     (mic_reg(g), pre_gain(g))
 }
 
@@ -239,16 +247,19 @@ mod tests {
         assert!(!v.step(799, 5, 2000, false, 9000), "the whistle (49) is below level 5's 61");
     }
 
-    /// VOX-15: 9 writes stock's loudest and a step (0x39), 2.5 dB a step down; 5 (the default) half a dB over stock's
-    /// default.
-    /// VOX-15.2: the speaker mic one step up, to 9 at most; the radio's own mic as set.
+    /// VOX-15.2, VOX-15.4 (issue #642): a key-up on the speaker mic uses Speaker mic gain, its own setting (default 9,
+    /// the old Mic gain + 1 at Mic gain's default 8), and the radio's own mic Mic gain, each whatever the other is.
     #[test]
-    fn speaker_mic_one_step_up() {
-        assert_eq!(mic_reg_for(8, true), (0x3F, PRE_STOCK));
-        assert_eq!(mic_reg_for(9, true), (0x3F, 37), "into the pre-emphasis gain");
-        assert_eq!(mic_reg_for(12, true), (0x3F, 42), "capped at the top");
-        assert_eq!(mic_reg_for(5, true), (mic_reg(6), PRE_STOCK));
-        assert_eq!(mic_reg_for(8, false), (0x3A, PRE_STOCK));
+    fn speaker_mic_has_its_own_gain() {
+        assert_eq!(key_up_gain(8, SPK_DEFAULT, true), 9, "the default: as Mic gain + 1 was");
+        assert_eq!(key_up_gain(8, SPK_DEFAULT, false), 8);
+        assert_eq!(key_up_gain(3, 12, true), 12, "not tied to Mic gain");
+        assert_eq!(key_up_gain(12, 2, true), 2, "nor capped by it");
+        assert_eq!(key_up_gain(5, 12, false), 5, "the radio's mic keeps Mic gain");
+        assert_eq!((key_up_gain(0, 0, true), key_up_gain(200, 200, false)), (1, MIC_MAX), "clamped");
+        assert_eq!(mic_regs(SPK_DEFAULT), (0x3F, PRE_STOCK));
+        assert_eq!(mic_regs(12), (0x3F, 42));
+        assert_eq!(mic_regs(5), (mic_reg(5), PRE_STOCK));
     }
 
     /// VOX-15.3: 10 to 12 keep REG_7D at its top and raise REG_2C by about 2.5 dB a step; 1 to 9 leave it at
@@ -256,8 +267,8 @@ mod tests {
     #[test]
     fn mic_gain_past_9_is_the_pre_emphasis_gain() {
         assert_eq!((1..=MIC_MAX).map(pre_gain).collect::<std::vec::Vec<_>>(), [34, 34, 34, 34, 34, 34, 34, 34, 34, 37, 39, 42]);
-        assert_eq!((mic_reg_for(10, false), mic_reg_for(11, false), mic_reg_for(12, false)), ((0x3F, 37), (0x3F, 39), (0x3F, 42)));
-        assert_eq!((mic_reg_for(0, false), mic_reg_for(200, false)), ((0x17, 34), (0x3F, 42)));
+        assert_eq!((mic_regs(10), mic_regs(11), mic_regs(12)), ((0x3F, 37), (0x3F, 39), (0x3F, 42)));
+        assert_eq!((mic_regs(0), mic_regs(200)), ((0x17, 34), (0x3F, 42)));
     }
 
     #[test]

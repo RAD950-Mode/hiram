@@ -9,7 +9,7 @@ use ferrite_app::sample::Sample;
 use ferrite_app::slot::{band_of, BANDS, DEFAULT_CFG};
 use ferrite_core::freq::{mhz, Freq10};
 use ferrite_core::path::{Cause, Path, Rx, Sel, Steps};
-use ferrite_core::scan::{Range, Resume, Scan};
+use ferrite_core::scan::{Range, Resume, Scan, Tone};
 use ferrite_core::txseq::{self, Kind, Req, TxSeq};
 use ferrite_core::watch::{self, BcastTurn, Watch};
 use ferrite_core::msg::{BroadcastCmd, Device, GpsState, LiveAll, ModeLive, RadioCmd, SlotLive, TxLive, XbLive, SCOPE_BARS, XB_COLS};
@@ -144,6 +144,9 @@ pub struct FakeRadio {
     sq0: u8,
     /// Slots a test puts a carrier on, scanning or not (the crash hunts' squelch events, a scan stopped on a hit).
     pub carrier_on: u8,
+    /// SCAN-20.4: the receive tone the carriers carry (as a channel's `rx_tone`, 0 none); None: whatever tone the
+    /// stop wants, so a toned channel hears its own.
+    pub air_tone: Option<u16>,
     #[cfg(feature = "bench")]
     /// The two BK4829s' registers, for the terminal's `bk` (TERM-21).
     bk: [[u16; 128]; 2],
@@ -229,6 +232,7 @@ impl FakeRadio {
             power: [2; 4],
             sq0: 0,
             carrier_on: 0,
+            air_tone: None,
             #[cfg(feature = "bench")]
             bk: fake_bk(),
             #[cfg(feature = "bench")]
@@ -310,13 +314,13 @@ impl FakeRadio {
         match c {
             RadioCmd::ScanChans { slot, .. } => {
                 let s = &mut self.live.slots[slot as usize % 3];
-                (s.scanning, s.hits, s.skips) = (true, 0, 0);
+                (s.scanning, s.hits, s.skips, s.held) = (true, 0, 0, false);
             }
             RadioCmd::TuneSlot { slot, freq } => {
                 self.hint = self.hint.filter(|h| h.0 != slot); // TSRCH-14
                 let s = &mut self.live.slots[slot as usize % 3];
                 s.freq = freq;
-                s.scanning = false;
+                (s.scanning, s.held) = (false, false);
                 self.chans.off(slot as usize);
                 self.scans[slot as usize % 3].stop();
                 self.rx_path();
@@ -329,7 +333,7 @@ impl FakeRadio {
                 let now = self.ms();
                 let i = slot as usize % 3;
                 let s = &mut self.live.slots[i];
-                s.scanning = on;
+                (s.scanning, s.held) = (on, false);
                 self.chans.off(i); // a band scan, or stopped
                 if on {
                     s.hits = 0;
@@ -373,7 +377,7 @@ impl FakeRadio {
             RadioCmd::SlotParam { slot, param: ferrite_core::msg::Param::Power, value } => self.power[slot as usize % 4] = value.clamp(0, 2) as u8,
             RadioCmd::PauseWatch(secs) => {
                 let now = self.ms();
-                self.watcher.pause(now, secs);
+                self.watcher.pause(now, secs, 1 << (self.live.tx.slot as usize % 3)); // WATCH-16.3
             }
             RadioCmd::Transmit { slot, on: true } => self.key(slot, Kind::Voice),
             RadioCmd::Transmit { on: false, .. } | RadioCmd::TxCut { .. } => self.unkey(),
@@ -437,8 +441,10 @@ impl FakeRadio {
                 }
             }
             RadioCmd::Hf { freq, mode, on } => {
+                // HF-19: the patch streams in again on a sideband on the SI4732 after AM or chip 1, as the radio's does
+                let ssb = |f: Freq10, m: u8| matches!(m, 3..=5) && f < mhz(30);
                 let t0 = match self.mode {
-                    Fake::Hf { t0, .. } => t0,
+                    Fake::Hf { t0, freq: f0, mode: m0 } if !(ssb(freq, mode) && !ssb(f0, m0)) => t0,
                     _ => self.now,
                 };
                 self.set(if on { Fake::Hf { t0, freq, mode } } else { Fake::Off });
@@ -671,7 +677,7 @@ impl FakeRadio {
         }
         s.skips = self.scans[i].skips.max(s.skips);
         if o.ended {
-            s.scanning = false;
+            (s.scanning, s.held) = (false, o.hit.is_some()); // SCAN-28
             self.chans.off(i);
         }
     }
@@ -727,7 +733,7 @@ impl FakeRadio {
                 return (false, 0.0);
             }
             if s.scanning {
-                return (scan_carrier(s.freq), -79.0 + (t * 3.1).sin() * 5.0);
+                return (scan_carrier(s.freq, t), -79.0 + (t * 3.1).sin() * 5.0);
             }
             if sq0 & 1 << i != 0 {
                 return (true, -121.0 + (t * 0.9 + i as f32).sin() * 2.0);
@@ -763,7 +769,10 @@ impl FakeRadio {
             if self.live.slots[i].scanning && out.chip.contains(&Some(i as u8)) {
                 let open = self.on_chip.contains(&Some(i as u8)) && carrier(i, &self.live.slots[i]).0;
                 let o = if self.chans.is_on(i) {
-                    self.chans.tick(i, &mut self.scans[i], now, open)
+                    // SCAN-20.4: the stop's receive tone, heard when the carrier carries it
+                    let want = self.chans.look(i, &self.scans[i]).map_or(0, |l| l.rx_tone);
+                    let tone = Tone::of(want, open && self.air_tone.is_none_or(|a| a == want));
+                    self.chans.tick(i, &mut self.scans[i], now, open, tone)
                 } else {
                     self.scans[i].tick(&range_of(self.preset[i], &self.preset_skips, self.live.slots[i].freq), now, open)
                 };
@@ -812,9 +821,11 @@ fn scan_pos(f: Freq10) -> u16 {
     (f.saturating_sub(r.lo) / SCAN_STEP) as u16
 }
 
-/// Scanned carriers: one every 40 steps of a band (a stop every few seconds of scanning).
-fn scan_carrier(f: Freq10) -> bool {
-    scan_pos(f) % 40 == 20
+/// Scanned carriers: one every 40 steps of a band (a stop every few seconds of scanning), each on 4 s in every 16
+/// (its own phase), so the carrier drops and a timed resume of up to 10 s goes on before it comes back (SCAN-5.1).
+fn scan_carrier(f: Freq10, t: f32) -> bool {
+    let p = scan_pos(f);
+    p % 40 == 20 && (t + (p / 40) as f32 * 5.3) % 16.0 < 4.0
 }
 
 /// The crossband repeater's past in the simulators (shown as 1 h 12 m in): the strip's earlier columns.
@@ -846,11 +857,14 @@ pub fn device_at(secs: u64) -> Device {
         // SBAR-23, SELF-9.1, SELF-9.2: sample numbers, as the radio's (the simulator has no stack to paint or idle to count)
         stack_free: 52_000,
         ram_statics: 30_272,
+        decoder_gap_ms: 0,
         cpu_pct: Some(6),
         cpu_speeds: [None; 3],
         audio: [0; 6],
-        decode: [0; 18],
+        decode: [0; 19],
         restart: [0; 2],
+        hung_at: None,
+        hung_band: 0,
         spkmic: false,
         tx_built: true, // the fake radio transmits (into nothing)
         bench: cfg!(feature = "bench"),

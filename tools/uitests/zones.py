@@ -34,15 +34,20 @@ CHANNELS = [
 
 
 class Fixture:
-    """The test zone and channels, the fixed position; `close` takes them away again."""
+    """The test zone and channels, the fixed position; `close` takes them away again. `chans` (number, name, MHz,
+    extra `ch` words) gives other channels than CHANNELS, for a test that needs a zone of its own (V/M goes only to
+    a channel in a zone; a radio may have none); `placed=False` leaves the fixed position out of it."""
 
-    def __init__(self, t):
+    def __init__(self, t, chans=None, placed=True):
         self.t = t
         self.zone = None
         self.made = []
-        self.fixed_before = t.get("0 6 9")
-        t.need(self.fixed_before == "None", f"a fixed position is set ({self.fixed_before}): not touched")
-        for n in NUMS:
+        if chans is None:
+            chans = [(n, name, mhz, f"pos={pos}" if pos else "") for n, name, mhz, pos, _ in CHANNELS]
+        self.fixed_before = t.get("0 6 9") if placed else None
+        if placed:
+            t.need(self.fixed_before == "None", f"a fixed position is set ({self.fixed_before}): not touched")
+        for n, *_ in chans:
             ok, out = t.cmd_err(f"ch {n}")
             t.need(not ok and "no such channel" in out, f"channel {n} in use: {out.strip()}")
         ok, out = t.cmd_err(f'zone 254 "{ZONE}"')
@@ -51,12 +56,19 @@ class Fixture:
         self.zone = int(m.group(1))
         t.cmd(f'zone {self.zone} "{ZONE}"')
         try:
-            for n, name, mhz, pos, _ in CHANNELS:
-                t.cmd(f'ch {n} "{name}" {mhz} zone={self.zone}' + (f" pos={pos}" if pos else ""))
+            for n, name, mhz, extra in chans:
+                t.cmd(f'ch {n} "{name}" {mhz} zone={self.zone}' + (f" {extra}" if extra else ""))
                 self.made.append(n)
         except Exception:
             self.close()
             raise
+
+    def use(self):
+        """The active slot on the test zone (its first channel), by the zones page's OK (CHAN-27); home."""
+        self.open()
+        u = self.t.keys("MENU")
+        self.t.eq(u.id, "Home", "OK on the test zone: home")
+        return u
 
     def located(self, units="Metric"):
         """No GPS fix, the fixed position standing in (GPS-3)."""
@@ -325,3 +337,39 @@ def zones_local_zone(t):
     finally:
         t.set("0 2 5", "50 km")
         f.close()
+
+
+@test("CHAN-37", where="sim", sim_args=("--no-zones",), pages=("Home", "Zones", "Scan"))
+def zones_none_on_the_radio(t):
+    """A radio with channels and no zones (decision 506; the simulator started with every zone deleted): V/M on a
+    VFO goes to a channel; the zones page lists the one implicit zone, "No zone", with every channel, and OK puts
+    the slot on it; SIDE2 scans it (its target "No zone" is host-tested: the scan screen has no readback rows). Its own
+    simulator: nothing to put back but the scan."""
+    t.cmd("slot A vfo 146.52")
+    t.cmd("slot A active")
+    u = t.home()
+    t.check(u.active.get("head", "").startswith("VFO"), "A on its VFO", u.active)
+    u = t.keys("VM")
+    t.check(re.search(r"\bch \d+", t.slot("A")), "V/M: a channel, though no zone exists", t.slot("A"))
+    t.eq(u.toast, None, "no \"No channels yet\"")
+    t.keys("VM")
+    u = t.keys("MENU 0 2 3")
+    zones = [r for r in u.rows if r.get("kind") == "zone"]
+    t.eq([r["name"] for r in zones], ["No zone"], "one row: the implicit zone")
+    t.check(int(zones[0]["value"]) > 0, "every channel in it", zones[0])
+    t.eq(u["preview"]["args"][0], "NO ZONE", "its preview")
+    while not (u.sel and u.sel.get("kind") == "zone"):
+        u = t.keys("DOWN")
+    u = t.keys("MENU")
+    t.eq(u.id, "Home", "OK on it: home")
+    t.check(re.search(r"\bch \d+", t.slot("A")), "the slot on its first channel", t.slot("A"))
+    t.eq((u.toast or {}).get("body"), "No zone", "the toast names it")
+    try:
+        u = t.keys("SIDE2")
+        t.eq(u.id, "Scan", "SIDE2 scans it")
+        t.check("scanning" in t.slot("A"), "the slot scans its channels", t.slot("A"))
+    finally:
+        t.home()
+        if "scanning" in t.slot("A"):
+            t.keys("SIDE2")
+        t.cmd("slot A vfo 146.52")

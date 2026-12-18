@@ -306,6 +306,9 @@ pub struct App {
     /// HOME-17 (safety): PTT A (bit 0) and PTT B (bit 1) went down while the quick menu was up: dead until let go,
     /// whether or not the menu is still up ([`screens::qmenu::ptt_bit`]).
     pub(crate) ptt_block: u8,
+    /// KEY-7.7: PTT B went down while 0 9 1 4 was Off: its release does nothing either, whatever the setting is by
+    /// then.
+    pub(crate) ptt_b_off: bool,
     /// The theme in use before night red, for the quick menu's PTT B (0 7 1; RAM only). Bit 7 ([`DAY_STEP`]):
     /// daylight is PTT B's step after night red, so the next press goes back to the theme (HOME-17).
     pub(crate) day_theme: u8,
@@ -327,10 +330,19 @@ pub struct App {
     inbox: u8,
     /// DEC-22, INBOX-3.1: unread pages, which count in the mail badge beside the messages ([`App::badge`]).
     pub(crate) pages_unread: u8,
+    /// CHAN-11.1: the channel last used in each of the most recent zones, newest first: (zone, place, channel
+    /// number), the number u16::MAX for none ([`screens::home::ZONE_LAST`]).
+    pub(crate) zone_last: [(crate::chan::ZoneId, u16, u16); screens::home::ZONE_LAST],
+    /// INBOX-6.2: the inbox's pages (DEC-22) counted at a data version: (version, pages, unread pages), so a
+    /// frame or a key looks through the log once per change, not once per row.
+    pub(crate) msg_pages: (u32, u16, u16),
     /// DEC-20.1: the pages heard since power-on and the newest one's capcode and time (ms), for C's pager card
     /// (RAM: the small card is drawn every frame and never reads the store, PWR-26.13).
     pub(crate) pages_boot: u16,
     pub(crate) last_page: (u32, u32),
+    /// DEC-24.1: the newest page's capcode's name as it came in (empty: none), for the card (13 bytes, RAM: the card
+    /// never reads the store).
+    pub(crate) last_page_name: Buf<{ crate::pager::NAME_MAX }>,
     /// DEC-4.3: the pages shown lately, to hide one sent again: a hash of each (capcode, function and text) and
     /// when, in seconds (wrapping), oldest replaced first.
     pub(crate) page_seen: ([u32; crate::pager::SEEN], [u16; crate::pager::SEEN]),
@@ -368,6 +380,8 @@ pub struct App {
     pub(crate) tx_cut: bool,
     /// SAFE-14: the "PTT stuck" popup has shown this power-on.
     pub(crate) stuck_shown: bool,
+    /// UPD-22 (ferrite#470): power on found no text pack; said by the first tick, when the clock is known.
+    pack_notice_due: bool,
     pub(crate) virtual_ptt: bool,
     /// CAL-20: About last drew the calibration as "Changed" (OK asks to use it as it is).
     pub(crate) cal_changed: bool,
@@ -375,6 +389,9 @@ pub struct App {
     /// handled now (it never transmits: [`App::remote_tx_refused`]).
     pub(crate) rkeys: remote::RemoteKeys,
     pub(crate) remote_in: bool,
+    /// TX-52: Console has a link session on the cable (the firmware sets it from the ports each turn): the radio's
+    /// own PTT is refused.
+    pub cable_link: bool,
     /// Refusal beeps sent since power-on (SND-4), wrapping: the refused screen's readback shows it (`beeps=`), as
     /// the 80 ms beep is too short to catch with `gpio` samples over the link.
     pub(crate) refusal_beeps: u8,
@@ -389,6 +406,9 @@ pub struct App {
     pub(crate) cmd_by: u8,
     /// Redraws that changed something, and when the last was (the link's UI readback: LINK-19).
     pub(crate) frames: u32,
+    /// TX-12.6 (ferrite#549): a frame was drawn in this key-up on the speaker mic; the screen then stays still
+    /// until the unkey.
+    pub(crate) tx_still: bool,
     pub(crate) drawn_at: u32,
     pub(crate) local_ptt: u8,
     pub(crate) ptt_cut: u8,
@@ -492,6 +512,8 @@ pub struct App {
     /// The zones page's Nearby row (CHAN-29): the nearest positioned channel, found again only when the fix moved
     /// about 100 m or the channels changed. 12 bytes.
     pub(crate) near: screens::zones::NearCache,
+    /// The active channel's place on home (HOME-19), found again only when the fix, the channel or a record changed.
+    pub(crate) place: screens::home::PlaceCache,
     /// The S-meter's held peak ([`screens::home::MeterPeak`]).
     meter_peak: screens::home::MeterPeak,
     /// The Nearby view's rows (CHAN-15).
@@ -548,6 +570,7 @@ impl App {
             ptt_slot: 0,
             qmenu: None,
             ptt_block: 0,
+            ptt_b_off: false,
             day_theme: 0,
             watch: 1,
             watch_on: 1,
@@ -557,8 +580,11 @@ impl App {
             group_rows: [0; screens::groups::MEMO_BYTES],
             inbox: 0,
             pages_unread: 0,
+            zone_last: [(0, 0, u16::MAX); screens::home::ZONE_LAST],
+            msg_pages: (u32::MAX, 0, 0),
             pages_boot: 0,
             last_page: (0, 0),
+            last_page_name: Buf::new(),
             page_seen: ([0; crate::pager::SEEN], [0; crate::pager::SEEN]),
             pages_hidden: 0,
             log_unread: 0,
@@ -575,15 +601,18 @@ impl App {
             remote_ended: None,
             tx_cut: false,
             stuck_shown: false,
+            pack_notice_due: false,
             virtual_ptt: false,
             cal_changed: false,
             rkeys: remote::RemoteKeys::default(),
             remote_in: false,
+            cable_link: false,
             refusal_beeps: 0,
             timeout_beep: 0,
             cw_sent: 0,
             cmd_by: remote::BY_TERM,
             frames: 0,
+            tx_still: false,
             drawn_at: 0,
             local_ptt: 0,
             ptt_cut: 0,
@@ -635,6 +664,7 @@ impl App {
             contact_call: Buf::new(),
             back: [None; BACK_DEPTH],
             near: screens::zones::NearCache::NONE,
+            place: screens::home::PlaceCache::NONE,
             meter_peak: screens::home::MeterPeak::NONE,
             near_list: screens::zones::NearList::NONE,
             view_count: (0, 0),
@@ -916,10 +946,18 @@ impl App {
         }
     }
 
-    /// The next channel write for the store's owner (the Storage task; the simulator's store). Drained, like
+    /// The next channel write for the store's owner (the store writer; the simulator's store). Drained, like
     /// [`App::pop_cmd`], after every input.
     pub fn pop_write(&mut self) -> Option<ChanWrite> {
         self.write.take()
+    }
+
+    /// CHAN-38: a write the store's queue had no room for, back in front to go on the next pass (a later write of the
+    /// same channel still replaces it).
+    pub fn keep_write(&mut self, w: ChanWrite) {
+        if self.write.is_none() {
+            self.write = Some(w);
+        }
     }
 
     /// Queues a write; a later write of the same channel replaces it (keeping where it came from).
@@ -981,22 +1019,6 @@ impl App {
         }
     }
 
-    /// A channel given another number by the terminal (TERM-14): the record moves, and slots on it and the home
-    /// channel go with it (CHAN-18), as the radio's editor does (EDIT-5).
-    #[cfg_attr(not(feature = "vt100"), allow(dead_code))] // the terminal pages' renumbering
-    pub(crate) fn renumber_channel(&mut self, c: chan::Channel, to: u16) {
-        let n = chan::Channel { num: to, ..c };
-        self.write(ChanWrite::Put { ch: n, from: Some(c.num) });
-        for s in self.slots.iter_mut() {
-            if s.ch.is_some_and(|o| o.num == c.num) {
-                s.ch = Some(n);
-            }
-        }
-        if self.set.home_ch == Some(c.num) {
-            self.set.home_ch = Some(to);
-        }
-    }
-
     /// A channel write is waiting for [`App::pop_write`] (the terminal runs its next line only after it).
     pub fn write_pending(&self) -> bool {
         self.write.is_some()
@@ -1036,7 +1058,7 @@ impl App {
 
     /// CHAN-12.1: zone `z` was deleted (on the radio or over the link): the slots in it, and their copies of its
     /// channels, are in no zone now, so a later edit of the channel doesn't write the old zone back.
-    pub(crate) fn zone_deleted(&mut self, z: ZoneId) {
+    pub fn zone_deleted(&mut self, z: ZoneId) {
         for s in self.slots.iter_mut().filter(|s| s.zone == z) {
             s.zone = chan::NO_ZONE;
             if let Some(c) = &mut s.ch {
@@ -1131,6 +1153,11 @@ impl App {
         match self.zat(store, zone, pos) {
             Some(c) if c.hf_mode_only() => screens::hf::recall(self, &c), // CHAN-26: HF mode's, not a slot's
             Some(c) => {
+                // CHAN-11.1: a slot moved to another zone leaves its channel there remembered
+                let old = self.slots[slot as usize % SLOTS];
+                if let Some(o) = old.ch.filter(|_| old.zone != zone) {
+                    self.remember_zone(old.zone, old.pos, o.num);
+                }
                 let s = &mut self.slots[slot as usize % SLOTS];
                 (s.zone, s.pos, s.ch, s.vfo_mode) = (zone, pos, Some(c), false);
                 self.send_slot(slot);
@@ -1320,14 +1347,20 @@ impl App {
         }
         // WX-10: with location codes set, a warning counts only when one of its areas is in the list; with
         // none set, every warning does.
+        // Every kept area counts, and the screen names the one that matched (ferrite#564: a sixth area once read
+        // past the kept four, and the radio restarted).
         let codes = &self.set.same_codes;
-        if codes.iter().any(|&c| c != 0) && !h.areas[..h.n_areas as usize].iter().any(|a| codes.contains(a)) {
-            return false;
+        let mut shown = h.kept().first().copied().unwrap_or(0);
+        if codes.iter().any(|&c| c != 0) {
+            match h.kept().iter().find(|a| codes.contains(a)) {
+                Some(&m) => shown = m,
+                None => return false,
+            }
         }
         let mut a = AlertInfo::NONE;
         a.event.set(name.as_bytes());
         let mut areas = Buf::<20>::new();
-        let _ = ufmt::uwrite!(areas, "{}", ferrite_ui::text::Zero(h.areas[0], 6));
+        let _ = ufmt::uwrite!(areas, "{}", ferrite_ui::text::Zero(shown, 6));
         if h.n_areas > 1 {
             let _ = ufmt::uwrite!(areas, " +{}", h.n_areas - 1);
         }
@@ -1346,6 +1379,7 @@ impl App {
     pub fn first_boot(&mut self) {
         self.go_home();
         self.screen = Screen::Setup(screens::setup::Setup::new(true));
+        self.pack_notice();
     }
 
     /// At power on, after the self-test: the PIN, if one is set (PIN-1, BOOT-13). Nothing reopens (as after a
@@ -1365,6 +1399,7 @@ impl App {
         } else {
             self.resume_tool();
         }
+        self.pack_notice();
     }
 
     /// BOOT-19: opens the tool due at power on, once, over home. One that refuses (Low Power Mode, PWR-24.4)
@@ -1442,6 +1477,12 @@ impl App {
         self.screen = Screen::Info(screens::info::Info { page: screens::info::Page::EmptyBattery });
     }
 
+    /// HF-19 (the cable log's `ui: hf on sent`): the UI's view of an HF start, as bits: 1 the load shown (asked
+    /// for, no end seen yet), 2 the last HF command was a sideband on the SI4732, 4 an SSB patch held.
+    pub fn hf_load_bits(&self) -> u8 {
+        (self.radio.hf_patch_at != 0) as u8 | (self.radio.hf_ssb as u8) << 1 | (self.radio.ssb_patch as u8) << 2
+    }
+
     /// At boot, an SSB patch in flash that matches no known stock version (D15): ask whether to use it,
     /// over whatever is up (after the PIN, if any).
     pub fn ssb_patch_found(&mut self) {
@@ -1475,6 +1516,7 @@ impl App {
         }
         let ask = screens::confirm::Ask::Reset { armed: false };
         self.screen = Screen::Confirm(screens::confirm::Confirm { ask, boot: true, since: 0 });
+        self.pack_notice();
     }
 
     /// A matrix code went down or up, mapped to a key or not: the key test shows it (KEY-2). The firmware calls
@@ -1524,6 +1566,12 @@ impl App {
     #[inline(never)]
     pub fn key_down(&mut self, key: Key, now: u32, store: &impl ChannelStore) {
         self.tick_keys(now, store);
+        // KEY-7.7 (ferrite#450): PTT B set Off (0 9 1 4) does nothing: no key-up, no wake, no end to a remote
+        // transmission. The quick menu's own PTT B (night red, HOME-17) still works: it never transmits.
+        if key == Key::Ptt(ferrite_core::keys::PTT_B) && self.set.ptt_b == 1 && self.qmenu.is_none() {
+            self.ptt_b_off = true;
+            return;
+        }
         // XB-20.5: a key (not PTT or SIDE1) stops a running crossband repeater, lit or dark, locked or not, and does
         // nothing else: it wakes the screen and its release and holds are ignored, as a waking key's.
         if screens::xb::key_stops(self, key) {
@@ -1587,14 +1635,27 @@ impl App {
             if matches!(self.screen, Screen::Compose(c) if !c.quick_edit_on()) {
                 return screens::msgs::send(self, store);
             }
-            if self.pager_on() && self.aprs_slot(s) {
+            // HF-23.2 (Discord report, 0.9.11): in HF mode no PTT is a slot's: the screen keys HF mode's frequency
+            // ([`screens::hf::transmit`]), so the APRS slot's compose, the pager's Pages and a slot's scan
+            // (paused, HF-6) are left alone. With C the active APRS slot, PTT A opened compose and left HF mode.
+            // SAT-10.1 (Discord report, 0.9.14): likewise a satellite's pass page keys its uplink: with C the active APRS
+            // slot, PTT there opened Send Message.
+            let hf = screens::hf::in_hf(self) || matches!(self.screen, Screen::Sat(s) if s.on_pass());
+            // APRS-18.1 (Discord report, 0.9.12, ferrite#554): locked, a PTT on the APRS or pager slot opens nothing:
+            // compose or Pages couldn't be used or left until unlocked.
+            if !hf && self.locked() && self.aprs_slot(s) {
+                return self.locked_toast();
+            }
+            if !hf && self.pager_on() && self.aprs_slot(s) {
                 return self.open(Dest::Pages); // DEC-21: PTT on the pager slot opens Pages, never transmits
             }
-            if self.aprs_slot(s) {
+            if !hf && self.aprs_slot(s) {
                 return self.open(Dest::Compose);
             }
             self.ptt_slot = s;
-            self.scan_ptt(s, store);
+            if !hf {
+                self.scan_ptt(s, store);
+            }
             self.screen.ptt(self, true);
         }
     }
@@ -1602,6 +1663,9 @@ impl App {
     #[inline(never)]
     pub fn key_up(&mut self, key: Key, now: u32, store: &impl ChannelStore) {
         self.tick_keys(now, store);
+        if key == Key::Ptt(ferrite_core::keys::PTT_B) && core::mem::take(&mut self.ptt_b_off) {
+            return; // KEY-7.7: the press did nothing, nor does its release (a transmission on PTT A keeps going)
+        }
         self.lpm_combo_up(key);
         if self.local_ptt_up(key) {
             return; // LINK-20: the press that ended a remote transmission
@@ -1655,6 +1719,9 @@ impl App {
     pub fn tick(&mut self, now: u32, live: &LiveAll, store: &impl ChannelStore) {
         self.radio.refusals_seen = live.tx.refusals; // TX-50
         self.tick_keys(now, store);
+        if core::mem::take(&mut self.pack_notice_due) {
+            self.show_toast(b"No text pack", b"reinstall the .ffw", false); // UPD-22
+        }
         crate::screens::scan::feed_range(self, store); // SCAN-27
         // Decision 333: the store keeps the member lists of the slots' zones (CHAN-36)
         store.slot_zones([self.slots[0].zone, self.slots[1].zone, self.slots[2].zone]);
@@ -1709,6 +1776,19 @@ impl App {
                 store.used(c.num);
             }
         }
+        // SCAN-28, SCAN-5: a scan that ended itself on a hit (Resume "Stop") leaves the receiver there with that
+        // channel's settings: the slot moves onto it, as SIDE2 on a hit would (SCAN-6), so the slot, its card and
+        // the receiver agree; a hit it can't find puts the slot's own back.
+        for i in 0..SLOTS as u8 {
+            let lv = live.slots[i as usize];
+            if self.scan_mask & 1 << i != 0 && !lv.scanning && lv.held && lv.freq != 0 {
+                self.last_hit[i as usize] = lv.freq;
+                self.scan_move(i, lv.freq, store);
+                if self.slots[i as usize].freq() != lv.freq {
+                    self.send_slot(i);
+                }
+            }
+        }
         if relay != 0 && self.relay_mask == 0 {
             self.show_toast(b"Watch off", b"HF needs the relay", false); // WATCH-11.2
         }
@@ -1738,8 +1818,9 @@ impl App {
         if self.paused_until.is_some_and(|t| after(now, t)) {
             (self.paused_until, self.tx_pause) = (None, false);
         }
-        // WATCH-16: after a transmission, 30 s of quiet on the active slot before watch resumes.
-        if self.tx_pause && self.rx_mask & 1 << self.active != 0 && self.paused_until.is_some_and(|t| t.wrapping_sub(now) < (TX_PAUSE_S as u32 - 5) * 1000) {
+        // WATCH-16: after a transmission, 30 s of quiet on the active slot (WATCH-16.3: and the slot that transmitted,
+        // PTT B's) before watch resumes.
+        if self.tx_pause && self.rx_mask & (1 << self.active | 1 << (self.ptt_slot as usize % SLOTS)) != 0 && self.paused_until.is_some_and(|t| t.wrapping_sub(now) < (TX_PAUSE_S as u32 - 5) * 1000) {
             self.paused_until = Some(now.wrapping_add(TX_PAUSE_S as u32 * 1000));
             self.out.push(RadioCmd::PauseWatch(TX_PAUSE_S));
         }
@@ -1880,8 +1961,23 @@ impl App {
 
     // ---- actions ----
 
+    /// PIN-11 (ferrite#604): the power-on PIN is up, or under a screen that opened over it by itself (an alert):
+    /// the radio is still locked, so no slot is heard and nothing is sent.
+    pub fn pin_locked(&self) -> bool {
+        core::iter::once(&Some(self.screen)).chain(self.back.iter()).flatten().any(|s| matches!(s, Screen::Pin(p) if p.blocks()))
+    }
+
     /// Home, forgetting where BACK would return (HOME-2).
     pub fn go_home(&mut self) {
+        // PIN-1.1: nothing leaves the power-on PIN but the right PIN (Low Power Mode coming on at the first tick, a
+        // timeout, anything else that goes home), nor a screen that opened over it by itself (an alert, WX-4):
+        // home is the PIN again. The PIN screen goes home itself once it's right.
+        let gate = |s: &Screen| matches!(s, Screen::Pin(p) if p.blocks());
+        if let Some(pin) = core::iter::once(&Some(self.screen)).chain(self.back.iter()).flatten().find(|s| gate(s)).copied() {
+            self.screen = pin;
+            self.back = [None; BACK_DEPTH];
+            return;
+        }
         self.screen = Screen::Home;
         self.back = [None; BACK_DEPTH];
         self.group_rows = [0; screens::groups::MEMO_BYTES]; // MENU-24: remembered for one visit to the menu
@@ -1965,6 +2061,19 @@ impl App {
         self.keys.used(Key::Side(1));
         self.keys.used(Key::Side(2));
         self.show_toast(b"Locked:", b"hold # to unlock", false); // KEY-14
+    }
+
+    /// A toast whose body is in the text pack (UPD-22, ferrite#470): without the pack, the head alone. Heads, and
+    /// the bodies of safety and state toasts (locks, transmit, power), stay in the MCU's flash.
+    #[inline(never)]
+    pub(crate) fn toast_t(&mut self, head: &[u8], body: crate::text::Txt) {
+        self.show_toast(head, crate::text::load(body).as_bytes(), false);
+    }
+
+    /// UPD-22 (ferrite#470): at power on, a missing text pack is said once, so blank toast bodies and notes have a
+    /// reason; the self-test page names it too.
+    fn pack_notice(&mut self) {
+        self.pack_notice_due = !crate::text::present();
     }
 
     /// A toast from outside the app (the firmware's bring-up notice at boot).
@@ -2114,12 +2223,13 @@ impl App {
     pub(crate) fn send_radio_settings(&mut self) {
         self.out.push(RadioCmd::ScanTx(self.set.scan_tx));
         self.out.push(RadioCmd::ToneLevel(self.set.tone_level));
-        self.out.push(RadioCmd::BeepVol(self.set.beep_vol.clamp(1, 3)));
-        self.out.push(RadioCmd::MicGain(self.set.mic_gain.clamp(1, 9)));
+        self.out.push(RadioCmd::BeepVol(self.set.beep_vol.clamp(1, 4)));
+        self.out.push(self.set.mic_gains());
         self.out.push(RadioCmd::TxTimeout(self.set.tx_timeout_s() as u16));
         self.send_vox();
         self.send_tx_tones();
         self.send_si_opts();
+        self.out.push(RadioCmd::AudioFilters(self.set.audio_filters())); // SND-15
     }
 
     /// BCR-32, HF-35 (decision 292): the SI4732's receive settings to the Radio task: FM's AGC (0 2 6 2) and
@@ -2128,7 +2238,7 @@ impl App {
         use ferrite_core::msg::SiOpts;
         use ferrite_core::txplan::Region;
         let r = self.set.region();
-        let americas = matches!(r, Some(Region::Us | Region::Canada));
+        let americas = r.is_some_and(Region::americas);
         let mut flags = (self.set.fm_step.min(2)) << 4;
         if !americas {
             flags |= SiOpts::DEEMPH_50 | SiOpts::MW_9K;
@@ -2164,6 +2274,16 @@ impl App {
             self.out.push(RadioCmd::CwCall { chunk, text });
         }
         self.out.push(RadioCmd::DtmfTiming { ms: s.dtmf_ms.clamp(50, 200), delay_10ms: s.dtmf_delay.min(100) });
+        self.send_permit();
+    }
+
+    /// TONE-21: 0 7 5 7's talk permit sequence to the Radio task, a step a command (all 0 ms while it is off), after
+    /// 0 7 5 8's volume (TONE-21.5).
+    pub(crate) fn send_permit(&mut self) {
+        self.out.push(RadioCmd::PermitVol(self.set.permit_steps()));
+        for (i, (hz, ms)) in self.set.permit().into_iter().enumerate() {
+            self.out.push(RadioCmd::PermitStep { i: i as u8, hz, ms });
+        }
     }
 
     /// Each slot's end tone and tail again (0 8 8 2 or 0 8 4 changed, or a channel's own; a slot's full sync
@@ -2337,14 +2457,22 @@ impl App {
 
     /// Why an item can't be changed on the active slot right now (MENU-14, EDIT-7), if it can't.
     /// APRS-31: the position a beacon sends: the fixed one (0 6 9) when 0 5 5 4 says so and one is set, else `gps`
-    /// (the receiver's fix, which already falls back to the fixed position without one, GPS-3).
+    /// (the receiver's fix; the fixed position standing in for one, GPS-3, only while the receiver is off).
     pub fn beacon_fix(&self, gps: Option<data::Fix>) -> Option<data::Fix> {
-        // GPS-3.1 (decision 388): the phone's position is never beaconed: the fixed position, or none
+        // APRS-31: the source Fixed sends the fixed position, fix or not
+        // LINK-72.1 (decision 549): a phone position sent with SEND goes out as it is (Follow the phone)
+        if !(self.set.aprs_fixed && self.set.fixed_on) && gps.is_some_and(|f| f.phone && f.phone_send) {
+            return gps;
+        }
+        // GPS-3.1 (decision 388): another phone position is never beaconed: the fixed position, or none
         if self.set.aprs_fixed && self.set.fixed_on || gps.is_some_and(|f| f.phone) && self.set.fixed_on {
             let s = &self.set;
-            return Some(data::Fix { pos: s.fixed, three_d: false, alt_m: s.fixed_alt as i32, speed_kmh: 0, heading: 0, hdop_x10: 0, used: 0, age_s: gpsdata::FIXED_AGE, utc_s: 0, phone: false });
+            return Some(data::Fix { pos: s.fixed, three_d: false, alt_m: s.fixed_alt as i32, speed_kmh: 0, heading: 0, hdop_x10: 0, used: 0, age_s: gpsdata::FIXED_AGE, utc_s: 0, phone: false, phone_send: false });
         }
-        gps.filter(|f| !f.phone)
+        // APRS-31 (decision 581): the source GPS with the receiver on waits for its fix: the fixed position standing
+        // in for one (GPS-3) isn't sent then (GPS-33 waits, then skips); with the receiver off it stands in as before
+        let gps_on = self.set.gps != settings::GPS_OFF;
+        gps.filter(|f| !f.phone && !(gps_on && f.age_s == gpsdata::FIXED_AGE))
     }
 
     pub fn greyed(&self, item: Item) -> Option<&'static str> {
@@ -2385,7 +2513,7 @@ impl App {
             }
             _ => {
                 let rx = self.slots[a as usize].freq();
-                let shift = crate::slot::band_shift(band_near(rx), self.set.region());
+                let shift = crate::slot::shift_at(rx, self.set.region());
                 let on_ch = self.slots[a as usize].on_channel();
                 let mut v = item.get(self.slots[a as usize].cfg()).0 + d;
                 if item == Item::Mode && on_ch && d.abs() == 1 {

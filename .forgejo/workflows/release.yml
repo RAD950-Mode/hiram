@@ -51,8 +51,12 @@ jobs:
           cargo llvm-cov nextest --no-report -p uradio-bus -p bk4829 -p si4732 -p st7789 -p w25q -p keypad -p nmea \
             --all-features 2>&1 | tee target/ci/driver-tests.log
           cargo nextest run --features ferrite-app/bench,ferrite-radio/bench,ferrite-sim/bench
+          # the reader's and restorer's built-in fonts and logo (BACKUP-13.2)
+          cargo nextest run -p ferrite-ui --features name-fonts,logo-builtin
           # the update file's installer checks (UPD-20 - UPD-24)
           python3 -m unittest tools/test_ffw.py
+          # the 948 KB Ferrite image limit (ferrite#523)
+          python3 -m unittest discover -s tools/tests -p test_size_limit.py
       - name: Lints
         run: |
           cargo clippy -q --all-targets -- -D warnings
@@ -68,7 +72,7 @@ jobs:
       # Every run, by hand too, keeps target/out as a download on the run's page: the update file, the reader image,
       # SHA256SUMS, their signatures and the build report.
       # SELF-5.1 (decision 466): only a published release's image is an official build; a run by hand, like every
-      # local build, says "Unofficial build" on About. Set here only: the tests and the sim run above stay unofficial,
+      # local build, says "Unofficial" on About. Set here only: the tests and the sim run above stay unofficial,
       # as their screenshots expect.
       - name: Images
         env:
@@ -76,7 +80,7 @@ jobs:
         run: |
           tools/mkbtf.sh tx
           # the release's image must say so (the build report reads the same marker)
-          if [ "$FERRITE_OFFICIAL" = 1 ] && grep -q "Unofficial build" target/ferrite-tx.bin; then
+          if [ "$FERRITE_OFFICIAL" = 1 ] && grep -q "Unofficial" target/ferrite-tx.bin; then
             echo "not an official build: FERRITE_OFFICIAL didn't reach the firmware"; exit 1
           fi
           tools/mkbtf.sh reader

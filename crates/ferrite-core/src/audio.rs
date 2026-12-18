@@ -144,6 +144,70 @@ pub fn afsk_tx_at(txdelay_ms: u16, level: u8) -> uafsk::TxConfig {
 pub enum TxBits<'a> {
     Plain(uafsk::hdlc::Framer<'a>),
     Fx25(uafsk::ufx25::Bits<'a>),
+    /// KISS-14: several frames in one key-up, back to back.
+    Burst(BurstBits<'a>),
+}
+
+/// KISS-14 (decision 516): the bytes of frames one key-up carries at most, with a 2-byte length ahead of each
+/// ([`burst_bits`]): the longest frame, or four of 146 bytes (an AX.25 window of 4 at PACLEN 128), about 4.3 s at
+/// 1200 Bd with bit stuffing at worst, after the TX delay.
+pub const BURST_MAX: usize = 600;
+
+/// The flags between two frames of a burst (HDLC needs one; a receiver that lost the frame before finds the next).
+pub const BURST_GAP_FLAGS: u16 = 2;
+
+/// KISS-14: frames back to back in one transmission: `pre` flags, each frame (FCS added) followed by
+/// [`BURST_GAP_FLAGS`] flags, the last by `post`. `buf` holds the frames, each after its length (2 bytes,
+/// little-endian).
+pub struct BurstBits<'a> {
+    rest: &'a [u8],
+    now: Option<uafsk::hdlc::Framer<'a>>,
+    post: u16,
+}
+
+impl<'a> BurstBits<'a> {
+    fn take(rest: &mut &'a [u8], pre: u16, post: u16) -> Option<uafsk::hdlc::Framer<'a>> {
+        let len = u16::from_le_bytes([*rest.first()?, *rest.get(1)?]) as usize;
+        let f = rest.get(2..2 + len)?;
+        *rest = &rest[2 + len..];
+        let last = rest.len() < 2;
+        Some(uafsk::hdlc::Framer::new(f, pre, if last { post } else { BURST_GAP_FLAGS }))
+    }
+}
+
+impl Iterator for BurstBits<'_> {
+    type Item = u8;
+    #[inline]
+    fn next(&mut self) -> Option<u8> {
+        loop {
+            if let Some(b) = self.now.as_mut()?.next() {
+                return Some(b);
+            }
+            self.now = Self::take(&mut self.rest, 0, self.post);
+        }
+    }
+}
+
+/// KISS-14: the frames in `buf` (each after its 2-byte length) as one transmission's bits with `cfg`'s flags; one
+/// frame alone is [`tx_bits`]'s (FX.25 with `check` check bytes when it fits).
+pub fn burst_bits<'a>(buf: &'a [u8], check: u8, cfg: &uafsk::TxConfig, enc: &'a mut Option<uafsk::ufx25::Encoder>) -> TxBits<'a> {
+    let mut rest = buf;
+    let first = BurstBits::take(&mut rest, cfg.preamble.max(1), cfg.postamble.max(1));
+    if rest.len() < 2 {
+        let len = buf.get(..2).map_or(0, |l| u16::from_le_bytes([l[0], l[1]]) as usize);
+        return tx_bits(buf.get(2..2 + len).unwrap_or(&[]), check, cfg, enc);
+    }
+    *enc = None;
+    TxBits::Burst(BurstBits { rest, now: first, post: cfg.postamble.max(1) })
+}
+
+/// KISS-14: `frame` after `buf[..used]` with its length, if it fits in `buf`; the bytes used then.
+pub fn burst_push(buf: &mut [u8], used: usize, frame: &[u8]) -> Option<usize> {
+    let end = used + 2 + frame.len();
+    let out = buf.get_mut(used..end)?;
+    out[..2].copy_from_slice(&(frame.len() as u16).to_le_bytes());
+    out[2..].copy_from_slice(frame);
+    Some(end)
 }
 
 impl Iterator for TxBits<'_> {
@@ -153,6 +217,7 @@ impl Iterator for TxBits<'_> {
         match self {
             TxBits::Plain(b) => b.next(),
             TxBits::Fx25(b) => b.next(),
+            TxBits::Burst(b) => b.next(),
         }
     }
 }

@@ -15,11 +15,28 @@ pub enum Region {
     NewZealand,
     Japan,
     Other,
+    /// After Other: the stored value is 1 + the index in [`Region::ALL`], so a new region goes last (decision 542).
+    China,
+    /// IARU Region 2 outside the US and Canada (decision 557), stored as 10.
+    LatinAmerica,
+    /// Stored as 11 (decision 557).
+    Philippines,
 }
 
 impl Region {
-    pub const ALL: [Region; 8] =
-        [Region::Us, Region::Canada, Region::Uk, Region::Europe, Region::Australia, Region::NewZealand, Region::Japan, Region::Other];
+    pub const ALL: [Region; 11] = [
+        Region::Us,
+        Region::Canada,
+        Region::Uk,
+        Region::Europe,
+        Region::Australia,
+        Region::NewZealand,
+        Region::Japan,
+        Region::Other,
+        Region::China,
+        Region::LatinAmerica,
+        Region::Philippines,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -31,7 +48,15 @@ impl Region {
             Region::NewZealand => "New Zealand",
             Region::Japan => "Japan",
             Region::Other => "this region",
+            Region::China => "China",
+            Region::LatinAmerica => "Latin America",
+            Region::Philippines => "the Philippines",
         }
+    }
+
+    /// The Americas' broadcast plan: FM de-emphasis 75 us (BCR-32) and MW on 10 kHz (HF-34).
+    pub fn americas(self) -> bool {
+        matches!(self, Region::Us | Region::Canada | Region::LatinAmerica)
     }
 
     /// Weather radio and SAME exist only here (WX-1, WX-3).
@@ -54,7 +79,7 @@ const fn b(name: &'static str, lo: Freq10, hi: Freq10) -> TxBand {
 
 /// A region's amateur bands in 18-64 MHz (TX-4), as stock's HF work mode allows transmit on all of 18-64 MHz:
 /// 17 m, 15 m, 12 m and 10 m everywhere, and 6 m by the region's allocation: 50-54 MHz in the Americas, Australia,
-/// New Zealand and Japan, 50-52 MHz in the UK, Europe and elsewhere (IARU Region 1's common part).
+/// New Zealand, Japan, China and the Philippines, 50-52 MHz in the UK, Europe and elsewhere (IARU Region 1's common part).
 pub fn hf(r: Region) -> &'static [TxBand] {
     const HF4: [TxBand; 4] = [
         b("17 m", mhz(18) + 6_800, mhz(18) + 16_800),
@@ -65,7 +90,14 @@ pub fn hf(r: Region) -> &'static [TxBand] {
     const W54: [TxBand; 5] = [HF4[0], HF4[1], HF4[2], HF4[3], b("6 m", mhz(50), mhz(54))];
     const W52: [TxBand; 5] = [HF4[0], HF4[1], HF4[2], HF4[3], b("6 m", mhz(50), mhz(52))];
     match r {
-        Region::Us | Region::Canada | Region::Australia | Region::NewZealand | Region::Japan => &W54,
+        Region::Us
+        | Region::Canada
+        | Region::LatinAmerica
+        | Region::Australia
+        | Region::NewZealand
+        | Region::Japan
+        | Region::China
+        | Region::Philippines => &W54,
         Region::Uk | Region::Europe | Region::Other => &W52,
     }
 }
@@ -76,13 +108,15 @@ pub fn bands(r: Region) -> &'static [TxBand] {
     const CA: [TxBand; 3] = [b("2 m", mhz(144), mhz(148)), b("1.25 m", mhz(219), mhz(225)), b("70 cm", mhz(430), mhz(450))];
     const AU: [TxBand; 2] = [b("2 m", mhz(144), mhz(148)), b("70 cm", mhz(420), mhz(450))];
     const NZ: [TxBand; 2] = [b("2 m", mhz(144), mhz(148)), b("70 cm", mhz(430), mhz(440))];
+    const LA: [TxBand; 3] = [b("2 m", mhz(144), mhz(148)), b("1.25 m", mhz(220), mhz(225)), b("70 cm", mhz(430), mhz(440))];
     const ITU: [TxBand; 2] = [b("2 m", mhz(144), mhz(146)), b("70 cm", mhz(430), mhz(440))];
     match r {
         Region::Us => &US,
         Region::Canada => &CA,
+        Region::LatinAmerica => &LA,
         Region::Australia => &AU,
-        Region::NewZealand => &NZ,
-        Region::Uk | Region::Europe | Region::Japan | Region::Other => &ITU,
+        Region::NewZealand | Region::China => &NZ,
+        Region::Uk | Region::Europe | Region::Japan | Region::Philippines | Region::Other => &ITU,
     }
 }
 
@@ -135,6 +169,8 @@ pub enum Refusal {
     /// The SI4732 is still playing a broadcast at key-up (TX-24: the UI stops it first, BCR-29; the Radio task's
     /// backstop, TX audit F11).
     Broadcast,
+    /// TX-52: Console is connected over the cable (a link session there): the radio's own PTT doesn't key.
+    Cable,
 }
 
 /// TX-37: a pair is allowed only when RX and TX need the band relay in the same state.
@@ -237,7 +273,7 @@ mod tests {
     #[test]
     fn region_names_and_weather() {
         let names: std::vec::Vec<&str> = Region::ALL.iter().map(|r| r.name()).collect();
-        assert_eq!(names, ["the US", "Canada", "the UK", "Europe", "Australia", "New Zealand", "Japan", "this region"]);
+        assert_eq!(names, ["the US", "Canada", "the UK", "Europe", "Australia", "New Zealand", "Japan", "this region", "China", "Latin America", "the Philippines"]);
         let wx: std::vec::Vec<Region> = Region::ALL.into_iter().filter(|r| r.has_weather()).collect();
         assert_eq!(wx, [Region::Us, Region::Canada]);
     }
@@ -249,10 +285,71 @@ mod tests {
         assert_eq!(plan(Region::Australia), [("2 m", mhz(144), mhz(148)), ("70 cm", mhz(420), mhz(450))]);
         assert_eq!(plan(Region::NewZealand), [("2 m", mhz(144), mhz(148)), ("70 cm", mhz(430), mhz(440))]);
         assert_eq!(plan(Region::Other), [("2 m", mhz(144), mhz(146)), ("70 cm", mhz(430), mhz(440))]);
+        // China (decision 542): 2 m 144-148, 70 cm 430-440, 6 m 50-54.
+        assert_eq!(plan(Region::China), [("2 m", mhz(144), mhz(148)), ("70 cm", mhz(430), mhz(440))]);
+        assert_eq!(check(mhz(147), Region::China, false), Ok(()));
+        assert_eq!(check(mhz(440), Region::China, false), Err(Refusal::OutOfBand));
+        assert_eq!(check(mhz(53), Region::China, false), Ok(()), "6 m: 50-54");
         assert_eq!(check(mhz(430), Region::NewZealand, false), Ok(()));
         assert_eq!(check(mhz(440), Region::NewZealand, false), Err(Refusal::OutOfBand));
         assert_eq!(check(mhz(147), Region::Australia, false), Ok(()));
         assert_eq!(nearest(mhz(1), Region::Other).name, "17 m", "below everything: the lowest band");
         assert_eq!(b("x", 1, 2), TxBand { name: "x", lo: 1, hi: 2 });
+    }
+
+    /// TX-1.1, TX-4 (decision 557): Latin America transmits on 6 m 50-54, 2 m 144-148, 1.25 m 220-225 and 70 cm
+    /// 430-440 MHz; the Philippines on 6 m 50-54, 2 m 144-146 and 70 cm 430-440 MHz, no 1.25 m. Both keep 17 m to
+    /// 10 m as every region does.
+    #[test]
+    fn latin_america_and_philippines_plans() {
+        let plan = |r| bands(r).iter().map(|b| (b.name, b.lo, b.hi)).collect::<std::vec::Vec<_>>();
+        let la = Region::LatinAmerica;
+        assert_eq!(plan(la), [("2 m", mhz(144), mhz(148)), ("1.25 m", mhz(220), mhz(225)), ("70 cm", mhz(430), mhz(440))]);
+        for (f, ok) in [
+            (mhz(50), true),
+            (mhz(54) - 1, true),
+            (mhz(54), false),
+            (mhz(144), true),
+            (mhz(148) - 1, true),
+            (mhz(148), false),
+            (mhz(220), true),
+            (mhz(220) - 1, false),
+            (mhz(225) - 1, true),
+            (mhz(225), false),
+            (mhz(430), true),
+            (mhz(430) - 1, false),
+            (mhz(440) - 1, true),
+            (mhz(440), false),
+            (mhz(28) + 40_000, true),
+        ] {
+            assert_eq!(check(f, la, false).is_ok(), ok, "Latin America {f}");
+        }
+        let ph = Region::Philippines;
+        assert_eq!(plan(ph), [("2 m", mhz(144), mhz(146)), ("70 cm", mhz(430), mhz(440))]);
+        for (f, ok) in [
+            (mhz(50), true),
+            (mhz(54) - 1, true),
+            (mhz(54), false),
+            (mhz(144), true),
+            (mhz(146) - 1, true),
+            (mhz(146), false),
+            (mhz(223) + 50_000, false),
+            (mhz(430), true),
+            (mhz(440) - 1, true),
+            (mhz(440), false),
+            (mhz(21) + 20_000, true),
+        ] {
+            assert_eq!(check(f, ph, false).is_ok(), ok, "Philippines {f}");
+        }
+        assert_eq!(nearest(mhz(223), ph).name, "2 m", "no 1.25 m: the nearest band");
+    }
+
+    /// SETUP-3 (decisions 542, 557): a region is stored as 1 + its index in `ALL`, so the order there never changes:
+    /// China 9, Latin America 10, the Philippines 11.
+    #[test]
+    fn stored_order_is_fixed() {
+        let at = |r| Region::ALL.iter().position(|&x| x == r).unwrap() + 1;
+        assert_eq!((at(Region::Us), at(Region::Other), at(Region::China)), (1, 8, 9));
+        assert_eq!((at(Region::LatinAmerica), at(Region::Philippines)), (10, 11));
     }
 }

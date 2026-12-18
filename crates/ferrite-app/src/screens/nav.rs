@@ -70,10 +70,14 @@ pub enum Dest {
     LocationCodes,
     /// A16b: APRS auto reply (MENU 0 5 9 9, APRS-57).
     AutoReply,
+    /// A16c: SmartBeaconing's preset and values (MENU 0 5 6 6, APRS-24.2).
+    SmartBeacon,
     /// A14: DTMF dialer (MENU 0 8 5 1).
     DtmfDialer,
     /// A15: DTMF memories (MENU 0 8 5 2).
     DtmfMemories,
+    /// TONE-21: talk permit (MENU 0 7 5 7; no mock-up).
+    Permit,
     /// A16: APRS message compose.
     Compose,
     /// A16a: the quick messages, from the Messages options (TEXT-7).
@@ -206,6 +210,22 @@ pub enum Dest {
     FinishUpdate,
 }
 
+// By hand: `mix_variants!`'s match of every variant built a jump table (+60 B); only five carry fields, and a
+// variant added with a field must be listed here (`variant` already tells the unit ones apart).
+impl crate::screens::shared::MixIn for Dest {
+    #[inline(never)]
+    fn mix(&self, m: crate::screens::shared::Mix) -> crate::screens::shared::Mix {
+        let m = m.n(crate::screens::shared::variant(self));
+        match self {
+            Dest::Entry(n) | Dest::Group(n) => m.h(n),
+            Dest::Value(i) => m.h(i),
+            Dest::Text(t) => m.h(t),
+            Dest::Sub(g, s) => m.h(g).h(s),
+            _ => m,
+        }
+    }
+}
+
 impl Dest {
     /// OK on a setting: tones have their own picker (A6), everything else the value editor (A5).
     pub fn value(item: Item) -> Dest {
@@ -228,8 +248,10 @@ impl Dest {
             ZoneEdit => ("Zone editor", "10", "A12"),
             LocationCodes => ("Location codes", "23", "A13"),
             AutoReply => ("Auto reply", "25", "A16b"),
+            SmartBeacon => ("Smart beacon", "25", "A16c"),
             DtmfDialer => ("DTMF dialer", "17", "A14"),
             DtmfMemories => ("DTMF memories", "17", "A15"),
+            Permit => ("Talk permit", "17", "P1"),
             Compose => ("Compose message", "25", "A16"),
             QuickMessages => ("Quick messages", "7", "A16a"),
             Contacts => ("Contacts", "25", "C5a"),
@@ -332,23 +354,23 @@ impl Dest {
 }
 
 /// Every destination once (groups and lists by one example each), for tests and the screen inventory.
-pub const ALL: [Dest; 72] = {
+pub const ALL: [Dest; 74] = {
     use Dest::*;
     [
         Entry(1), ChannelEdit, Value(Item::Squelch), Tones, Text(super::text::TextFor::Callsign), PositionEntry, SaveChannel, AddRepeater, RangePreset,
-        ZoneEdit, LocationCodes, DtmfDialer, DtmfMemories, Compose, QuickMessages, Contacts, Pin, Confirm, ExtendTx, Setup, ShortcutMap,
+        ZoneEdit, LocationCodes, DtmfDialer, DtmfMemories, Permit, Compose, QuickMessages, Contacts, Pin, Confirm, ExtendTx, Setup, ShortcutMap,
         Transmit, TxRefused, Emergency, Scan, BandScope, HfMode, ToneSearch, Counter, Alert,
         Crossband, Squelch, EventLog, EventDetail, AprsHeard, AprsStation, AprsSent, AprsMessages, AprsMessage,
         Browse, Zones, RangePresets, SkipList, Waypoints, WaypointGo, GpsPosition, HfRecent, Quick,
         Advanced, Group(5), Sub(9, 1), Status, About, Calibration, KeyTest, AdvSquelch, SsbConfirm, SsbPatch,
         LinkStatus, WriteProgress, PowerOff, EmptyBattery, Mailbox,
-        Group(1), Sub(4, 2), Value(Item::Power), FinishUpdate, Satellites, AutoReply, Sstv, Acars, AprsTraffic,
+        Group(1), Sub(4, 2), Value(Item::Power), FinishUpdate, Satellites, AutoReply, Sstv, Acars, AprsTraffic, SmartBeacon,
     ]
 };
 
 /// MENU 0 paths that open a screen or a third-level list (manual Appendix A). Every other path
 /// is a plain value, edited in its group's list.
-pub const MENU0: [(&[u8], Dest); 62] = [
+pub const MENU0: &[(&[u8], Dest)] = &[
     (&[1, 6], Dest::Sub(1, 6)),
     (&[1, 4], Dest::RangePresets),
     (&[1, 5], Dest::SkipList),
@@ -376,6 +398,7 @@ pub const MENU0: [(&[u8], Dest); 62] = [
     (&[4, 5], Dest::Sub(4, 5)),
     (&[4, 5, 2], Dest::LocationCodes),
     (&[5, 9, 9], Dest::AutoReply),
+    (&[5, 6, 6], Dest::SmartBeacon), // APRS-24.2
     (&[5, 1], Dest::AprsHeard),
     (&[5, 2], Dest::AprsMessages),
     (&[5, 5], Dest::Sub(5, 5)),
@@ -386,11 +409,14 @@ pub const MENU0: [(&[u8], Dest); 62] = [
     (&[6, 7], Dest::Waypoints),
     (&[6, 9], Dest::PositionEntry),
     (&[5, 5, 5], Dest::PositionEntry), // APRS-31: the same fixed position
+    (&[7, 1], Dest::Sub(7, 1)), // DISP-18.2: Theme and the Colour theme's colour
     (&[7, 3], Dest::Sub(7, 3)),
     (&[7, 4], Dest::Sub(7, 4)),
     (&[7, 5], Dest::Sub(7, 5)),
+    (&[7, 5, 7], Dest::Permit), // TONE-21: talk permit
     (&[7, 7], Dest::Sub(7, 7)), // Battery Save, Low Power Mode (PWR-24)
     (&[8, 2], Dest::Sub(8, 2)),
+    (&[8, 3], Dest::Sub(8, 3)), // VOX-15.4: Mic gain for each mic
     (&[8, 8], Dest::Sub(8, 8)), // Advanced: subtone level, tail, Extend TX, Dry TX (TX-48)
     (&[8, 5], Dest::Sub(8, 5)),
     (&[8, 5, 1], Dest::DtmfDialer),
@@ -539,10 +565,12 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         }
         #[cfg(not(target_os = "none"))]
         Dest::AutoReply => Screen::AutoReply(super::autoreply::AutoReply::new()),
+        Dest::SmartBeacon => Screen::SmartBeacon(super::smartbeacon::SmartBeacon { row: 0 }),
         #[cfg(not(target_os = "none"))]
         Dest::DtmfDialer => Screen::Dtmf(super::dtmf::DtmfPad::dialer()),
         #[cfg(not(target_os = "none"))]
         Dest::DtmfMemories => Screen::Dtmf(super::dtmf::DtmfPad::memories()),
+        Dest::Permit => Screen::Permit(super::permit::Permit { row: 0, col: 0 }),
         #[cfg(target_os = "none")]
         Dest::AutoReply | Dest::DtmfDialer | Dest::DtmfMemories | Dest::Alert => {
             app.show_toast(b"Hiram Edition", b"Not in this build", false);
@@ -580,14 +608,15 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
 /// A digit held on home: the shortcut runs at the long press, while still held; the release does nothing (HOME-8,
 /// KEY-3). No page during the hold: a popup in the middle names what ran.
 pub fn hold_digit(app: &mut App, d: u8, store: &impl ChannelStore) {
-    let (before, prev) = (app.screen, app.toast.map(|t| t.until));
+    // home is stateless: a shortcut that opens a screen changes the variant
+    let (before, prev) = (core::mem::discriminant(&app.screen), app.toast.map(|t| t.until));
     shortcut(app, d, store);
     // A popup in the middle names what ran: a toggle's own toast (with its new value) or an error moves there;
     // a shortcut that opens a screen gets just its name.
     match app.toast.filter(|t| !t.center && Some(t.until) != prev) {
         Some(t) => app.show_popup(t.head.as_bytes(), t.body.as_bytes()),
         // a confirm (hold 9's "Copy to VFO?", KEY-23) names itself: no popup over its title
-        None if app.screen != before && !matches!(app.screen, Screen::Confirm(_)) => {
+        None if core::mem::discriminant(&app.screen) != before && !matches!(app.screen, Screen::Confirm(_)) => {
             app.show_popup(super::shortcut::name(app, d).as_bytes(), b"")
         }
         None => {}
@@ -649,7 +678,7 @@ fn home_channel(app: &mut App, store: &impl ChannelStore) {
             crate::slot::chan_label(c.num, &mut l);
             app.show_toast(b"Home channel", l.as_bytes(), false);
         }
-        None => app.show_toast(b"No home channel", b"channel editor", false), // set with its Home field
+        None => app.toast_t(b"No home channel", txt!("channel editor")), // set with its Home field
     }
 }
 

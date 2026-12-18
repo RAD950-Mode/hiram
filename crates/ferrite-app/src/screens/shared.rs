@@ -43,16 +43,24 @@ pub struct Cx<'a, S: ChannelStore> {
 /// The hint bar's key + label pairs (KEY-9): at most three ([`w::HINT_MAX`]; four overflow 240 px at 12 px).
 /// One rule: a screen lists its three most important, in the order they show; what it leaves out first is the
 /// universal (BACK Back, which every screen has), then the least used of its own keys.
+///
+/// A hint set is fixed text: [`hints!`] packs it into one `&'static str` ("OK|Open|BACK|Back|"), so a screen's `hints`
+/// hands back one pointer and length, not six (ferrite#470). The few sets put together at run time (home's, the
+/// entry pads') are a [`HintList`] made by the screen's own `hint_list` ([`super::Screen::hints`]).
 #[derive(Clone, Copy, Debug)]
-pub struct Hints {
+pub struct Hints(&'static str);
+
+/// A hint set as its pairs.
+#[derive(Clone, Copy, Debug)]
+pub struct HintList {
     items: [(&'static str, &'static str); w::HINT_MAX],
     n: u8,
 }
 
-impl Hints {
+impl HintList {
     pub const fn new(items: &[(&'static str, &'static str)]) -> Self {
         assert!(items.len() <= w::HINT_MAX, "at most three hints (KEY-9)");
-        let mut h = Hints { items: [("", ""); w::HINT_MAX], n: 0 };
+        let mut h = HintList { items: [("", ""); w::HINT_MAX], n: 0 };
         while (h.n as usize) < items.len() && (h.n as usize) < w::HINT_MAX {
             h.items[h.n as usize] = items[h.n as usize];
             h.n += 1;
@@ -65,25 +73,161 @@ impl Hints {
     }
 }
 
-pub(crate) const ARROWS_LR: &str = "\x1b\x1a";
-pub(crate) const ARROWS_UD: &str = "\x18\x19";
-pub(crate) const ARROWS_4: &str = "\x1b\x18\x19\x1a";
+/// A packed hint set's separator: never in a key or a label.
+pub(crate) const HINT_SEP: u8 = b'|';
 
-/// FNV-1a, for region hashes.
-struct Fnv(u32);
-impl Hasher for Fnv {
-    fn finish(&self) -> u64 {
-        self.0 as u64
+/// The key as [`hints!`] takes it: `LR`, `UD` and `ARROWS` for the arrow glyphs, else the literal.
+#[macro_export]
+#[doc(hidden)]
+macro_rules! hint_key {
+    (LR) => {
+        "\x1b\x1a"
+    };
+    (UD) => {
+        "\x18\x19"
+    };
+    (ARROWS) => {
+        "\x1b\x18\x19\x1a"
+    };
+    ($k:literal) => {
+        $k
+    };
+}
+
+/// One pair of a packed set: the commonest as one byte ([`HINT_COMMON`]'s index + 1), else "KEY|label|".
+#[macro_export]
+#[doc(hidden)]
+macro_rules! hint_pair {
+    ("BACK" "Back") => {
+        '\x01'
+    };
+    ("BACK" "Cancel") => {
+        '\x02'
+    };
+    ("Knob" "Change") => {
+        '\x03'
+    };
+    (UD "Move") => {
+        '\x04'
+    };
+    ("OK" "Open") => {
+        '\x05'
+    };
+    (UD "Row") => {
+        '\x06'
+    };
+    ("OK" "Keep") => {
+        '\x07'
+    };
+    ("Hold MENU" "More") => {
+        '\x08'
+    };
+    ("SIDE2" "Stop") => {
+        '\x09'
+    };
+    ("BACK" "List") => {
+        '\x0a'
+    };
+    ("BACK" "Done") => {
+        '\x0b'
+    };
+    ("PTT" "Talk") => {
+        '\x0c'
+    };
+    ("OK" "Save") => {
+        '\x0d'
+    };
+    ($k:tt $l:literal) => {
+        concat!($crate::hint_key!($k), "|", $l, "|")
+    };
+}
+
+/// The pairs most hint sets share, each packed as one byte (1 to 13): [`hint_pair!`]'s first rules, in order.
+#[cfg_attr(target_os = "none", link_section = ".slow_rodata")]
+static HINT_COMMON: [(&str, &str); 13] = [
+    ("BACK", "Back"),
+    ("BACK", "Cancel"),
+    ("Knob", "Change"),
+    ("\x18\x19", "Move"),
+    ("OK", "Open"),
+    ("\x18\x19", "Row"),
+    ("OK", "Keep"),
+    ("Hold MENU", "More"),
+    ("SIDE2", "Stop"),
+    ("BACK", "List"),
+    ("BACK", "Done"),
+    ("PTT", "Talk"),
+    ("OK", "Save"),
+];
+
+/// A fixed hint set as one packed string: `hints!("OK" "Open", LR "Freq", "BACK" "Back")` (KEY-9; at most three).
+#[macro_export]
+macro_rules! hints {
+    ($($k:tt $l:tt),+ $(,)?) => {
+        $crate::screens::Hints::packed(const { $crate::screens::Hints::check(concat!($($crate::hint_pair!($k $l)),+)) })
+    };
+}
+
+impl Hints {
+    /// No hints (the power-off pages; a screen whose set is a [`HintList`]).
+    pub const NONE: Hints = Hints("");
+
+    #[inline(always)]
+    pub const fn packed(s: &'static str) -> Self {
+        Hints(s)
     }
-    fn write(&mut self, b: &[u8]) {
-        for &x in b {
-            self.0 = (self.0 ^ x as u32).wrapping_mul(16_777_619);
+
+    /// A [`hints!`] set, checked when the build makes it: whole pairs, at most three (KEY-9).
+    pub const fn check(s: &'static str) -> &'static str {
+        let b = s.as_bytes();
+        let (mut seps, mut pairs) = (0, 0);
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == HINT_SEP {
+                seps += 1;
+                if seps % 2 == 0 {
+                    pairs += 1;
+                }
+            } else if seps % 2 == 0 && (b[i] as usize) >= 1 && (b[i] as usize) <= HINT_COMMON.len() {
+                pairs += 1; // a common pair, only where a key starts
+            }
+            i += 1;
         }
+        assert!(seps % 2 == 0 && pairs <= w::HINT_MAX, "at most three hints (KEY-9)");
+        s
+    }
+
+    /// The pairs, in the order they show.
+    #[inline(never)]
+    pub fn list(self) -> HintList {
+        let mut l = HintList { items: [("", ""); w::HINT_MAX], n: 0 };
+        let mut rest = self.0;
+        while let Some(&c) = rest.as_bytes().first() {
+            let pair = if let Some(&p) = HINT_COMMON.get((c as usize).wrapping_sub(1)) {
+                rest = &rest[1..];
+                p
+            } else {
+                let mut part = || {
+                    let i = rest.bytes().position(|c| c == HINT_SEP).unwrap_or(rest.len());
+                    let p = &rest[..i];
+                    rest = rest.get(i + 1..).unwrap_or("");
+                    p
+                };
+                (part(), part())
+            };
+            if let Some(slot) = l.items.get_mut(l.n as usize) {
+                *slot = pair;
+                l.n += 1;
+            }
+        }
+        l
     }
 }
 
+pub(crate) const ARROWS_LR: &str = "\x1b\x1a";
+
 /// A region's hash mixed value by value (FNV-1a), one small path: `Mix::new().n(f).b(name).get()`. The generic
-/// [`hash`] of a tuple is made again at each call site for its field types; a direct mix is two instructions and a
+/// `Hash` of a tuple is made again at each call site for its field types; a direct mix is two instructions and a
 /// call a value. Numbers go in as u32 (`as u32` for bools, enums and small ints), text as bytes.
 #[derive(Clone, Copy)]
 pub(crate) struct Mix(u32);
@@ -113,10 +257,10 @@ impl Mix {
     pub(crate) fn h<T: MixIn + ?Sized>(self, t: &T) -> Mix {
         t.mix(self)
     }
-    /// A value of a type with only `Hash` (made per type: for the few that aren't [`MixIn`]).
-    #[inline(never)]
-    pub(crate) fn any<T: Hash + ?Sized>(self, t: &T) -> Mix {
-        self.n(hash(t))
+    /// A slice of values that mix: its length, then each in turn.
+    #[inline(always)]
+    pub(crate) fn all<T: MixIn>(self, s: &[T]) -> Mix {
+        s.iter().fold(self.n(s.len() as u32), |m, v| v.mix(m))
     }
     /// Never 0, which means "not drawn".
     pub(crate) fn get(self) -> u32 {
@@ -127,6 +271,74 @@ impl Mix {
 /// How a value goes into a region's [`Mix`]: one call, inlined at the call site.
 pub(crate) trait MixIn {
     fn mix(&self, m: Mix) -> Mix;
+}
+
+/// [`MixIn`] for structs, field by field: `mix_fields!(Cursor { sel, top })`. One copy per type, out of line; the
+/// pattern names every field, so a field added later doesn't build until it's listed (a region that shows it
+/// then redraws when it changes).
+macro_rules! mix_fields {
+    ($($t:ident $(<$l:lifetime>)? { $($f:ident),* $(,)? })*) => {$(
+        impl $crate::screens::shared::MixIn for $t $(<$l>)? {
+            #[inline(never)]
+            fn mix(&self, m: $crate::screens::shared::Mix) -> $crate::screens::shared::Mix {
+                let $t { $($f),* } = self;
+                m$(.h($f))*
+            }
+        }
+    )*};
+}
+pub(crate) use mix_fields;
+
+/// [`MixIn`] for enums without fields: the variant's number.
+macro_rules! mix_enum {
+    ($($t:ty),* $(,)?) => {$(
+        impl $crate::screens::shared::MixIn for $t {
+            #[inline(always)]
+            fn mix(&self, m: $crate::screens::shared::Mix) -> $crate::screens::shared::Mix {
+                m.n(*self as u32)
+            }
+        }
+    )*};
+}
+pub(crate) use mix_enum;
+
+/// [`MixIn`] for enums with fields: the variant's number, then its field. Every variant is listed, so one added
+/// later doesn't build until it's here too.
+macro_rules! mix_variants {
+    ($($t:ident { $($v:ident $(($($p:ident),+))?),* $(,)? })*) => {$(
+        impl $crate::screens::shared::MixIn for $t {
+            #[inline(never)]
+            fn mix(&self, m: $crate::screens::shared::Mix) -> $crate::screens::shared::Mix {
+                let m = m.n($crate::screens::shared::variant(self));
+                match self {
+                    $($t::$v $(($($p),+))? => m $($(.h($p))+)?,)*
+                }
+            }
+        }
+    )*};
+}
+pub(crate) use mix_variants;
+
+/// An enum's variant number (its discriminant), for [`mix_variants`].
+#[inline(always)]
+pub(crate) fn variant<T>(t: &T) -> u32 {
+    struct Take(u32);
+    impl Hasher for Take {
+        fn finish(&self) -> u64 {
+            self.0 as u64
+        }
+        fn write(&mut self, b: &[u8]) {
+            for &x in b {
+                self.0 = self.0.rotate_left(8) ^ x as u32;
+            }
+        }
+        fn write_isize(&mut self, v: isize) {
+            self.0 = v as u32;
+        }
+    }
+    let mut h = Take(0);
+    core::mem::discriminant(t).hash(&mut h);
+    h.0
 }
 
 macro_rules! mix_num {
@@ -202,6 +414,15 @@ macro_rules! mix_tuple {
 mix_tuple!(A 0, B 1);
 mix_tuple!(A 0, B 1, C 2);
 mix_tuple!(A 0, B 1, C 2, D 3);
+mix_tuple!(A 0, B 1, C 2, D 3, E 4);
+mix_tuple!(A 0, B 1, C 2, D 3, E 4, F 5);
+mix_tuple!(A 0, B 1, C 2, D 3, E 4, F 5, G 6);
+impl MixIn for () {
+    #[inline(always)]
+    fn mix(&self, m: Mix) -> Mix {
+        m
+    }
+}
 impl<T: MixIn> MixIn for Option<T> {
     #[inline(always)]
     fn mix(&self, m: Mix) -> Mix {
@@ -210,12 +431,6 @@ impl<T: MixIn> MixIn for Option<T> {
             None => m.n(0),
         }
     }
-}
-
-pub(crate) fn hash<T: Hash + ?Sized>(t: &T) -> u32 {
-    let mut h = Fnv(2_166_136_261);
-    t.hash(&mut h);
-    h.0 | 1 // never 0, which means "not drawn"
 }
 
 /// Off, A+B, A+B+C.
@@ -233,6 +448,12 @@ impl App {
         self.knob_busy()
             || matches!(self.screen, crate::Screen::Home) && self.drawn.popup != 0 && self.toast.is_some_and(|t| t.center)
             || super::qmenu::frozen(self)
+    }
+
+    /// DISP-31: rows (first, end) a fresh repaint can't give back as they were, since they hold the past: the
+    /// band scope's waterfall (SCOPE-6, decision 533). The check leaves them out; None on other screens.
+    pub fn history_rows(&self) -> Option<(u16, u16)> {
+        super::scope::history_rows(self)
     }
 
     pub(crate) fn knob_busy(&self) -> bool {
@@ -278,7 +499,7 @@ impl App {
     /// whose every row draws its own part of the cue (a [`super::table::Table`]) passes no rows: a row's change
     /// then redraws that row only, not the whole cue as well (Oct 13, 2026).
     pub(crate) fn scroll_cue(&mut self, lcd: &mut impl Panel, rows: (usize, usize), y: i32, h: i32, more: bool, top: u32, shown: u32, n: u32) {
-        let under = Mix::new().any(&self.drawn.hash[R_ROW + rows.0..(R_ROW + rows.0 + rows.1).min(R_PAGE)]).get();
+        let under = Mix::new().all(&self.drawn.hash[R_ROW + rows.0..(R_ROW + rows.0 + rows.1).min(R_PAGE)]).get();
         let prev = self.drawn.hash[R_SCROLL];
         // bit 0: the cue is on the screen
         if !self.dirty(R_SCROLL, (Mix::new().h(&under).h(&y).h(&h).h(&more).h(&top).h(&shown).h(&n).get() & !1) | more as u32) {
@@ -299,18 +520,22 @@ impl App {
 
     /// A screen with pages (setup, About, a list and its detail): when the page changes, the content area is
     /// cleared and every region but the hint bar forgotten, as on a screen change. Returns true then.
-    pub(crate) fn page<K: Hash>(&mut self, lcd: &mut impl Panel, key: K) -> bool {
-        if !self.dirty(R_PAGE, Mix::new().any(&key).get() | 1) {
+    #[inline(always)]
+    pub(crate) fn page<K: MixIn>(&mut self, lcd: &mut impl Panel, key: K) -> bool {
+        self.new_page(lcd, Mix::new().h(&key).get())
+    }
+
+    /// [`App::page`] by the page key's [`Mix`].
+    pub(crate) fn new_page(&mut self, lcd: &mut impl Panel, key: u32) -> bool {
+        if !self.dirty(R_PAGE, key | 1) {
             return false;
         }
         lcd.fill(0, w::SBAR_H, 240, w::HINT_Y - w::SBAR_H, BG);
         self.drawn.hash[R_HINT + 1..R_PAGE].fill(0);
+        // DISP-31: the scroll cue went with the fill; kept as drawn, the next page's rows drew their part of a cue
+        // that wasn't there (the Zones list's cue beside the Zone editor's rows)
+        self.drawn.hash[R_SCROLL] = 0;
         true
-    }
-
-    /// [`App::page`] by number.
-    pub(crate) fn new_page(&mut self, lcd: &mut impl Panel, page: u32) -> bool {
-        self.page(lcd, page)
     }
 
     pub(crate) fn status_bar(&self, live: &LiveAll, dev: &Device) -> StatusBar {
@@ -342,10 +567,11 @@ impl App {
             h12: self.set.clock == 1, // SBAR-2.1: MENU 0 6 6's 12 h
             // SBAR-2: the callsign stands in for a clock with no time source.
             call: if dev.clock_min.is_none() { Buf::from(self.set.callsign.as_bytes()) } else { Buf::new() },
-            gps: dev.gps,
+            gps: self.gps_shown(dev), // SBAR-7: follows 0 6 1 at once
             bt_on: self.bt_on(), // SBAR-8 (never in Low Power Mode, PWR-24)
             bt: dev.bt,
             battery: ferrite_core::battery::bars(dev.battery_pct), // SBAR-9: stock's bars, at the thresholds
+            battery_pct: dev.battery_pct, // SBAR-9.2: the number over the icon
             battery_low: dev.battery_low,
             battery_tier: ferrite_core::battery::tier(dev.battery_pct, dev.battery_low || dev.battery_cutoff),
             battery_cutoff: dev.battery_cutoff,
@@ -379,7 +605,7 @@ impl App {
             return; // PWR-24.7: Low Power Mode's home draws its own band
         }
         let h = self.screen.hints(self);
-        if self.dirty(R_HINT, Mix::new().h(&0u8).any(&h.as_slice()).get()) {
+        if self.dirty(R_HINT, Mix::new().h(&0u8).all(h.as_slice()).get()) {
             w::hint_bar(lcd, h.as_slice());
         }
     }
@@ -528,6 +754,19 @@ impl App {
         self.scanned(s, live.slots[s as usize].hit_chan, store).map_or_else(Buf::new, |c| Buf::from(c.name()))
     }
 
+    /// SCAN-28 (ferrite#633): the settings a card shows: while a channel scan runs, the channel it is on (its mode,
+    /// bandwidth and tones, as the receiver has them at each stop); else `own`. The chips followed the channel the
+    /// scan started from, so an AM stop showed FM.
+    pub(crate) fn card_cfg(&self, s: u8, own: crate::slot::SlotCfg, live: &LiveAll, store: &impl ChannelStore) -> crate::slot::SlotCfg {
+        let lv = &live.slots[s as usize];
+        if lv.scanning {
+            if let Some(c) = self.scanned(s, lv.chan, store) {
+                return c.cfg;
+            }
+        }
+        own
+    }
+
     /// The channel at a channel scan's position plus 1 as the Radio task reports it (0: none): the scan list is the
     /// UI's (SCAN-25), so it knows which channel that is.
     fn scanned(&self, s: u8, at: u16, store: &impl ChannelStore) -> Option<crate::chan::Channel> {
@@ -538,7 +777,13 @@ impl App {
     /// f as slot s draws it: on the airband with the 8.33 kHz step, the channel name ("118.010" for 118.00833,
     /// VFO-18.2), tagged [`ferrite_core::freq::NAMED`] for the widgets; else f.
     pub(crate) fn label(&self, s: u8, f: u32) -> u32 {
-        if self.tuned_cfg(s).step == crate::slot::STEP_833 { ferrite_core::freq::shown_833(f) } else { f }
+        self.label_step(self.tuned_cfg(s).step, f)
+    }
+
+    /// f as drawn with the step index `step`: the 8.33 kHz step's channel name on the airband (VFO-18.2), unless
+    /// 0 7 3 4 shows the frequency (VFO-18.3); else f.
+    pub(crate) fn label_step(&self, step: u8, f: u32) -> u32 {
+        if step == crate::slot::STEP_833 && !self.set.air_freq { ferrite_core::freq::shown_833(f) } else { f }
     }
 
     /// The slot's frequency, or the scan's current step while it scans.
@@ -646,3 +891,58 @@ pub(crate) fn heard_text(t: u16, own: u16, b: &mut Buf<24>) {
 
 /// The state field's width for a tone hint (TSRCH-13): 11 characters.
 pub(crate) const HEARD_W: i32 = 80;
+
+#[cfg(test)]
+mod mix_tests {
+    use super::{Mix, MixIn};
+    use crate::screens::confirm::Ask;
+    use crate::screens::lists::{Cursor, Row2};
+    use crate::screens::nav::Dest;
+    use crate::screens::text::TextFor;
+    use crate::slot::Item;
+
+    fn h<T: MixIn + ?Sized>(t: &T) -> u32 {
+        Mix::new().h(t).get()
+    }
+
+    fn distinct(v: &[u32]) {
+        for (i, a) in v.iter().enumerate() {
+            assert!(!v[..i].contains(a), "value {i} mixes as an earlier one");
+        }
+    }
+
+    /// DISP-31 (ferrite#478): the types that went into a region's hash through `Hash` now mix field by field;
+    /// every variant and field still reaches the hash, so a region showing one still redraws when it changes.
+    #[test]
+    fn every_variant_and_field_reaches_the_hash() {
+        let d = [Dest::ChannelEdit, Dest::Tones, Dest::Status, Dest::FinishUpdate, Dest::Entry(1), Dest::Entry(2)];
+        let d2 = [Dest::Group(1), Dest::Sub(1, 2), Dest::Sub(2, 1), Dest::Value(Item::Power), Dest::Value(Item::Step)];
+        let d3 = [Dest::Text(TextFor::Channel(3)), Dest::Text(TextFor::Channel(4)), Dest::Text(TextFor::Callsign)];
+        distinct(&d.iter().chain(&d2).chain(&d3).map(h).collect::<std::vec::Vec<_>>());
+        let a = [Ask::Reset { armed: false }, Ask::Reset { armed: true }, Ask::DeleteChannel(1), Ask::DeleteZone(1)];
+        let a2 = [Ask::ToneTx(1), Ask::DeletePreset(1), Ask::CopyToVfo, Ask::ClearRecent];
+        distinct(&a.iter().chain(&a2).map(h).collect::<std::vec::Vec<_>>());
+        distinct(&[h(&Cursor { sel: 1, top: 2 }), h(&Cursor { sel: 2, top: 1 }), h(&Cursor { sel: 1, top: 1 })]);
+        let base = Row2::default();
+        let rows = [
+            base,
+            Row2 { tag: b"T", ..base },
+            Row2 { title: b"T", ..base },
+            Row2 { big: true, ..base },
+            Row2 { right: b"T", ..base },
+            Row2 { arrow: Some(None), ..base },
+            Row2 { arrow: Some(Some(0)), ..base },
+            Row2 { sub: b"T", ..base },
+            Row2 { sub_right: b"T", ..base },
+            Row2 { sub_c: 1, ..base },
+            Row2 { tag_w: 1, ..base },
+            Row2 { dot: true, ..base },
+            Row2 { selected: true, ..base },
+            Row2 { compact: true, ..base },
+        ];
+        distinct(&rows.iter().map(h).collect::<std::vec::Vec<_>>());
+        // a slice by its length too: one more empty hint is a change
+        let hints = [("a", "b"), ("", "")];
+        distinct(&[Mix::new().all(&hints[..1]).get(), Mix::new().all(&hints).get(), Mix::new().all(&hints[..0]).get()]);
+    }
+}

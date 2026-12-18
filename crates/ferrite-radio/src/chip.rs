@@ -22,6 +22,53 @@ pub struct RxSetup {
     /// APRS-55 (decision 309): the APRS slot's receive data set-up: an FM tune writes [`DATA_RX_AF`] into REG_2B.
     /// REG_28's noise gate and REG_73's AFC are [`rx_data`]'s.
     pub data: bool,
+    /// SND-15 (0 8 8 8, 0 8 8 9): the voice receive filters turned off, as REG_2B bits ([`RX_HPF_OFF`],
+    /// [`RX_DEEMPH_OFF`]; 0 stock's, every filter in). [`rx_af`] decides what of it a set-up takes. SND-16 (0 7 5 9)
+    /// adds [`RX_GATE_OFF`], not a REG_2B bit: REG_28's noise gate off ([`rx_data_bits`]).
+    pub voice_off: u16,
+}
+
+/// REG_2B for an FM receive set-up when it isn't the demodulator's 0x0000 (every filter in): the APRS data set-up
+/// ([`DATA_RX_AF`]), or voice with the filters 0 8 8 8 and 0 8 8 9 turned off (SND-15): de-emphasis whenever, the 300
+/// Hz high-pass only with no receive tone and no tail elimination, since the high-pass is what keeps a CTCSS tone, a
+/// DCS code or a 55 Hz tail out of the speaker. None for AM, whose REG_2B is its own, and for voice with every filter
+/// in.
+pub fn rx_af(s: &RxSetup) -> Option<u16> {
+    if s.am {
+        return None;
+    }
+    if s.data {
+        return Some(DATA_RX_AF);
+    }
+    let mut off = s.voice_off & RX_VOICE_BITS;
+    if s.rx_tone != 0 || s.rx_tail {
+        off &= !RX_HPF_OFF;
+    }
+    (off != 0).then_some(off)
+}
+
+/// SND-15: 0 8 8 8 and 0 8 8 9 as REG_2B's receive bits to turn off on voice ([`RxSetup::voice_off`]); SND-16: 0 7 5
+/// 9's noise gate as [`RX_GATE_OFF`].
+pub fn rx_voice_off(f: &ferrite_core::msg::AudioFilters) -> u16 {
+    ((!f.rx_hpf as u16) * RX_HPF_OFF) | ((!f.deemph as u16) * RX_DEEMPH_OFF) | ((!f.rx_gate as u16) * RX_GATE_OFF)
+}
+
+/// SND-15: 0 8 8 6 and 0 8 8 7 as REG_2B's transmit bits to turn off on voice ([`TxSetup::voice_off`]).
+#[cfg(feature = "tx")]
+pub fn tx_voice_off(f: &ferrite_core::msg::AudioFilters) -> u16 {
+    ((!f.tx_hpf as u16) * TX_HPF_OFF) | ((!f.preemph as u16) * TX_PRE_OFF)
+}
+
+/// 0 8 8 8 or 0 8 8 9 changed on a chip receiving `was` (SND-15.2): only REG_2B's receive voice bits, live (no retune:
+/// no click, a packet not cut), and only where [`rx_af`] changes with them (voice FM); everything else in the
+/// register stays. Returns the set-up as it is now.
+pub fn rx_voice_switch<B: Bus>(bk: &mut Bk4829<B>, was: &RxSetup, voice_off: u16) -> RxSetup {
+    let now = RxSetup { voice_off, ..*was };
+    if rx_af(was) != rx_af(&now) {
+        let r = bk.read(bk4829::reg::AF_FILTERS);
+        bk.write(bk4829::reg::AF_FILTERS, (r & !RX_VOICE_BITS) | rx_af(&now).unwrap_or(0));
+    }
+    now
 }
 
 /// Tune a chip to receive with no settle wait (stock's order): [`wake`], then [`tune_rest`]. The Radio task does
@@ -51,9 +98,9 @@ pub fn tune_rest_sq<B: Bus>(bk: &mut Bk4829<B>, s: &RxSetup, sq: Option<(u16, u1
         squelch(bk, r);
     }
     bk.demod(if s.am { Demod::Am } else { Demod::Fm });
-    if s.data && !s.am {
-        // APRS-55: over demod's FM REG_2B (0x0000), so no read.
-        bk.write(bk4829::reg::AF_FILTERS, DATA_RX_AF);
+    if let Some(af) = rx_af(s) {
+        // APRS-55, SND-15: over demod's FM REG_2B (0x0000), so no read.
+        bk.write(bk4829::reg::AF_FILTERS, af);
     }
     subtone(bk, s.rx_tone, s.rx_tail);
     bk.af_gain_rx(); // REG_48 0xB2BF, stock's receive level (RX-* / SND-2: the knob is the volume)
@@ -93,10 +140,10 @@ pub fn retune_changed<B: Bus>(bk: &mut Bk4829<B>, was: &RxSetup, s: &RxSetup, sq
     if let Some(r) = sq {
         squelch(bk, r);
     }
-    if was.am != s.am || was.data != s.data {
+    if was.am != s.am || was.data != s.data || rx_af(was) != rx_af(s) {
         bk.demod(if s.am { Demod::Am } else { Demod::Fm });
-        if s.data && !s.am {
-            bk.write(bk4829::reg::AF_FILTERS, DATA_RX_AF);
+        if let Some(af) = rx_af(s) {
+            bk.write(bk4829::reg::AF_FILTERS, af);
         }
     }
     subtone(bk, s.rx_tone, s.rx_tail);
@@ -156,17 +203,34 @@ pub fn light_ok(was: &RxSetup, next: &RxSetup) -> bool {
 /// de-emphasis. The 3 kHz low-pass (bit 9) stays on: the chip's fixed receive wall near 3.1 kHz is there either way,
 /// and the recorded-audio study (`ferrite-app/tests/rxaf_study.rs`) decoded the same with or without it.
 pub const DATA_RX_AF: u16 = 1 << 10 | 1 << 8;
+/// REG_2B<10>: the receive 300 Hz high-pass, 1 = off (the register table). SND-15's 0 8 8 8.
+pub const RX_HPF_OFF: u16 = 1 << 10;
+/// REG_2B<8>: receive de-emphasis, 1 = off (the register table). SND-15's 0 8 8 9.
+pub const RX_DEEMPH_OFF: u16 = 1 << 8;
+/// The receive bits a voice set-up may turn off (SND-15); the 3 kHz low-pass (bit 9) is never touched for voice.
+pub const RX_VOICE_BITS: u16 = RX_HPF_OFF | RX_DEEMPH_OFF;
 /// REG_28<8>: the receive AF noise gate, on from the start-up's 0x0B40; stock's flat mode 8 clears it.
 pub const NOISE_GATE: u16 = 1 << 8;
+/// SND-16 (0 7 5 9 Off, decision 583): [`RxSetup::voice_off`]'s flag for REG_28's noise gate off on voice. Not a
+/// REG_2B bit ([`rx_af`] takes only [`RX_VOICE_BITS`] of `voice_off`): [`rx_data_bits`] reads it.
+pub const RX_GATE_OFF: u16 = 1 << 15;
 /// REG_73<4>: AFC, 1 = off. Never written otherwise (reset 0x4682: on, at the widest range); stock's flat mode 8
 /// sets it.
 pub const AFC_OFF: u16 = 1 << 4;
 
-/// APRS-55 (decision 309): REG_28's noise gate off and REG_73's AFC off for the APRS slot's receive (`on`), both back
-/// on for any other; each register's other bits kept, and written only when the bit changes. The Radio task calls
-/// it after [`tune_rest`] when the chip's set-up changes kind (and again after the chip has slept).
-pub fn rx_data<B: Bus>(bk: &mut Bk4829<B>, on: bool) {
-    for (r, bit, set) in [(0x28, NOISE_GATE, !on), (0x73, AFC_OFF, on)] {
+/// What [`rx_data`] writes for a receive set-up: (REG_28's noise gate off, REG_73's AFC off). APRS-55 (decision 309):
+/// both off for the APRS slot's data set-up. SND-16 (decision 583): the gate off too for voice FM with 0 7 5 9 Off
+/// ([`RX_GATE_OFF`] in `voice_off`, which only the home slots' voice set-ups carry); AM keeps it on, as stock.
+pub fn rx_data_bits(s: &RxSetup) -> (bool, bool) {
+    (!s.am && (s.data || s.voice_off & RX_GATE_OFF != 0), s.data && !s.am)
+}
+
+/// APRS-55 (decision 309), SND-16: REG_28's noise gate off (`gate_off`) and REG_73's AFC off (`afc_off`), as
+/// [`rx_data_bits`] says for the set-up, each back on otherwise; each register's other bits kept, and written only
+/// when the bit changes. The Radio task calls it after [`tune_rest`] when what it wrote last differs (and again after
+/// the chip has slept), and when 0 7 5 9 changes on a chip receiving.
+pub fn rx_data<B: Bus>(bk: &mut Bk4829<B>, (gate_off, afc_off): (bool, bool)) {
+    for (r, bit, set) in [(0x28, NOISE_GATE, !gate_off), (0x73, AFC_OFF, afc_off)] {
         let v = bk.read(r);
         let want = if set { v | bit } else { v & !bit };
         if want != v {
@@ -346,7 +410,8 @@ pub static SAME_FSK: Fsk = Fsk {
 };
 
 /// The SAME modem listening for a burst's sync word.
-/// DEC-23: the FSK modem for POCSAG at `baud` (1200 or 2400): FSK 1.2K or 2.4K receive (stock's REG_58 and REG_5C
+/// DEC-23: the FSK modem for POCSAG at `baud` (1200, 2400, or 512 on the 1.2K mode, DEC-23.2: the rate word is the
+/// modem's bit clock, so the same formula sets it): FSK 1.2K or 2.4K receive (stock's REG_58 and REG_5C
 /// for FSK, the chip's CRC off), POCSAG's sync codeword as the 4-byte sync word, up to 30 batches a frame.
 pub fn pager_fsk(baud: u16) -> Fsk {
     use ferrite_core::pagerrx as p;
@@ -416,6 +481,13 @@ pub fn hf_keeps_speaker(si: bool, was_si: bool, up: SiUp, want_ssb: bool) -> boo
     si && was_si && up == if want_ssb { SiUp::Ssb } else { SiUp::Am }
 }
 
+/// PWR-23.5, HF-19: leaving HF mode, whether the SI4732 is powered down (and held in reset): when HF's last tune
+/// was on it (`last_on_si`), or whenever it is up in SSB (only HF mode runs SSB), so it never stays powered after HF
+/// mode and the next sideband streams the patch again (the driver's `patched` goes with the power-down).
+pub fn hf_off_powers_down(last_on_si: bool, up: SiUp) -> bool {
+    last_on_si || up == SiUp::Ssb
+}
+
 /// What the transmitting chip is set to before the path plan keys it (TX-23).
 #[cfg(feature = "tx")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -432,6 +504,31 @@ pub struct TxSetup {
     /// REG_2C[5:0], the pre-emphasis gain (VOX-15.3: `vox::pre_gain`): written only above stock's 34 (Mic gain 10 to
     /// 12), and put back by [`pre_gain_stock`] at the unkey.
     pub pre: u8,
+    /// SND-15 (0 8 8 6, 0 8 8 7): the voice transmit filters turned off, as REG_2B bits ([`TX_HPF_OFF`],
+    /// [`TX_PRE_OFF`]; 0 stock's, every filter in). The high-pass stays in with a sub-tone ([`tx_setup`]).
+    pub voice_off: u16,
+}
+
+/// SND-15: REG_2B's transmit voice bits (2, the 300 Hz high-pass; 0, pre-emphasis) to `off`, the register's other
+/// bits kept; written only when it changes (a read of the chip, no copy kept).
+#[cfg(feature = "tx")]
+pub fn tx_af<B: Bus>(bk: &mut Bk4829<B>, off: u16) {
+    let af = bk.read(bk4829::reg::AF_FILTERS);
+    let want = (af & !TX_VOICE_BITS) | (off & TX_VOICE_BITS);
+    if want != af {
+        bk.write(bk4829::reg::AF_FILTERS, want);
+    }
+}
+
+/// SND-15.1: REG_2B's TX high-pass back in for a sub-tone that comes on while keyed (a satellite's access tone,
+/// SAT-10): the high-pass keeps the voice's low end out of the CTCSS/DCS band, where it makes decoders drop out
+/// (talk-off). Only bit 2; written only when it changes.
+#[cfg(feature = "tx")]
+pub fn tx_hpf_in<B: Bus>(bk: &mut Bk4829<B>) {
+    let af = bk.read(bk4829::reg::AF_FILTERS);
+    if af & TX_HPF_OFF != 0 {
+        bk.write(bk4829::reg::AF_FILTERS, af & !TX_HPF_OFF);
+    }
 }
 
 /// REG_2C as stock writes it at start-up (0x0800A114) and Ferrite's start-up copies: the pre-emphasis gain 34
@@ -448,8 +545,9 @@ pub fn pre_gain_stock<B: Bus>(bk: &mut Bk4829<B>) {
 /// TX audit F1, F2, F7, F14): out of receive (REG_30 0, stock's 50 us), REG_47 0x6142 (stock's AF route while
 /// keyed), the TX frequency, REG_43 with it (0x3028 wide, 0x4008 narrow; 0x0801DE38-0x0801DE52:
 /// with one chip awake at a time, decision 111, a cross-band split's TX chip was last set for another slot, M7),
-/// the sub-tone with the calibration's deviation, the mic gain (REG_7D), then stock's REG_40 deviation
-/// (`(R & 0xF000) | 0x50A`). The chip keeps its last receive mode bits (REG_31 scrambler off).
+/// the sub-tone with the calibration's deviation, REG_2B's transmit voice filters (SND-15, [`TxSetup::voice_off`]:
+/// the high-pass only with no sub-tone), the mic gain (REG_7D), then stock's REG_40 deviation (`(R & 0xF000) | 0x50A`). The chip keeps
+/// its last receive mode bits (REG_31 scrambler off).
 #[cfg(feature = "tx")]
 pub fn tx_setup<B: Bus>(bk: &mut Bk4829<B>, s: &TxSetup) {
     bk.wake(); // SQL-18.9: REG_37 0x9D1F first, as stock's transmit set-up (0x0801EB04); receive leaves 0x9F1F
@@ -469,6 +567,7 @@ pub fn tx_setup<B: Bus>(bk: &mut Bk4829<B>, s: &TxSetup) {
     if s.tone != 0 {
         bk.subtone_gain(s.tone_dev);
     }
+    tx_af(bk, if s.tone != 0 { s.voice_off & !TX_HPF_OFF } else { s.voice_off });
     bk.mic_gain(s.mic);
     if s.pre != ferrite_core::vox::PRE_STOCK {
         bk.write(0x2C, (REG2C_STOCK & !0x3F) | (s.pre as u16 & 0x3F)); // VOX-15.3: Mic gain 10 to 12
@@ -538,10 +637,12 @@ pub fn key_mic<B: Bus>(bk: &mut Bk4829<B>, high: bool, want: &TxExpect) -> Resul
 
 /// While keyed (TONE-13, DTMF-7, DTMF-11): the tone burst or a DTMF symbol on the keyed chip, as stock sends any
 /// internal tone: the generator set, REG_30 to tone transmit (the microphone off) and the sidetone as asked; both
-/// None goes back to the microphone with the key-up's AF route (REG_47 0x6142, F14). `narrow`: the keyed slot's
-/// bandwidth, for stock's REG_30 step (F3). Returns (a tone is sending, the microphone read-back is good).
+/// None goes back to the microphone with the key-up's AF route (REG_47 0x6142, F14). REG_30 switches straight
+/// between 0xC1FE and 0xC3FA ([`Bk4829::tx_source`], TX-46): stock's 0x0200-or-0 step between them takes the chip
+/// out of transmit for 50 us with the PA still biased (ferrite#354). Returns (a tone is sending, the microphone
+/// read-back is good).
 #[cfg(feature = "tx")]
-pub fn keyed_tone<B: Bus>(bk: &mut Bk4829<B>, hz: Option<u16>, dtmf: Option<char>, heard: bool, narrow: bool) -> (bool, bool) {
+pub fn keyed_tone<B: Bus>(bk: &mut Bk4829<B>, hz: Option<u16>, dtmf: Option<char>, heard: bool) -> (bool, bool) {
     use bk4829::tx::Source;
     let sending = match (hz, dtmf) {
         (Some(hz), _) => {
@@ -553,26 +654,49 @@ pub fn keyed_tone<B: Bus>(bk: &mut Bk4829<B>, hz: Option<u16>, dtmf: Option<char
     };
     if sending {
         bk.tone_deviation(true); // TONE-19: the tones' REG_40 while they play
-        bk.tx_on(Source::Tones, !narrow);
+        bk.tx_source(Source::Tones);
         bk.sidetone(heard);
         return (true, true);
     }
     bk.tone_tx(0);
     bk.tone_deviation(false);
     bk.af_out(AfOut::Normal);
-    bk.tx_on(Source::Mic, !narrow);
+    bk.tx_source(Source::Mic);
     (false, bk.read(0x30) == REG30_TX_MIC)
 }
 
+/// TX-30.6 (decision 582): the keyed chip's microphone off while the timeout's warning beep plays on the speaker:
+/// the generator silent, no sidetone, and REG_30 straight to tone transmit ([`Bk4829::tx_source`], TX-46: never
+/// through stock's 0x0200-or-0 step with the PA biased, ferrite#354). The far end hears a quiet carrier meanwhile.
+/// [`keyed_tone`] with neither a tone nor DTMF puts the microphone back, with its read-back.
+#[cfg(feature = "tx")]
+pub fn keyed_quiet<B: Bus>(bk: &mut Bk4829<B>) {
+    bk.tone_tx(0);
+    bk.sidetone(false);
+    bk.tx_source(bk4829::tx::Source::Tones);
+}
+
+/// TONE-21.1: the keyed chip's microphone off before the PA ramps (a talk permit key-up): the generator silent,
+/// the AF output muted (no sidetone) and tone transmit (REG_30 through stock's step: the microphone off). The
+/// key-up's REG_40 is kept. [`keyed_tone`] with neither a tone nor DTMF puts the microphone back, with its read-back.
+#[cfg(feature = "tx")]
+pub fn mic_off<B: Bus>(bk: &mut Bk4829<B>, narrow: bool) {
+    bk.tone_tx(0);
+    bk.af_out(AfOut::Mute);
+    bk.tx_on(bk4829::tx::Source::Tones, !narrow);
+}
+
 /// The generator's silent lead-in before a keyed tone sequence (TONE-10, TONE-19): the tone off, the tones' REG_40,
-/// then tone transmit (REG_30 through stock's step, the microphone off). The first tone after entering tone transmit
-/// swells (time constant about 80 ms, 90 % at about 190 ms; measured Oct 13, 2026), so the caller waits
+/// then tone transmit (REG_30 straight from 0xC1FE to 0xC3FA, [`Bk4829::tx_source`], TX-46; the microphone off).
+/// Not through stock's 0x0200-or-0 step: at the end tone that step dropped the chip out of transmit with the UHF PA
+/// still at High's bias and shut a radio off (ferrite#354). The first tone after entering tone transmit swells (time
+/// constant about 80 ms, 90 % at about 190 ms; measured Oct 13, 2026), so the caller waits
 /// [`ferrite_core::tonegen::TONE_LEAD_MS`] before the first step (decision 141).
 #[cfg(feature = "tx")]
-pub fn tones_begin<B: Bus>(bk: &mut Bk4829<B>, narrow: bool) {
+pub fn tones_begin<B: Bus>(bk: &mut Bk4829<B>) {
     bk.tone_tx(0);
     bk.tone_deviation(true);
-    bk.tx_on(bk4829::tx::Source::Tones, !narrow);
+    bk.tx_source(bk4829::tx::Source::Tones);
 }
 
 /// After a keyed tone sequence: the tone off and REG_40 back to the key-up's (stock's 0x50A). REG_30 stays at tone
@@ -611,6 +735,12 @@ pub const TX_FILTERS_OFF: u16 = 0b111;
 /// (Oct 13, 2026): the pre-emphasis cancels the DAC injection's 6 dB/octave fall, +-1 dB from 250 Hz to 2.5 kHz.
 #[cfg(feature = "tx")]
 pub const TX_HPF_OFF: u16 = 0b100;
+/// REG_2B<0>: transmit pre-emphasis, 1 = off (the register table). SND-15's 0 8 8 7.
+#[cfg(feature = "tx")]
+pub const TX_PRE_OFF: u16 = 0b001;
+/// The transmit bits a voice key-up may turn off (SND-15); LPF1 (bit 1) is never touched for voice.
+#[cfg(feature = "tx")]
+pub const TX_VOICE_BITS: u16 = TX_HPF_OFF | TX_PRE_OFF;
 /// REG_19[15]: MIC AGC, 1 = off (the register table; the BK4819 app note turns it off for DMR).
 #[cfg(feature = "tx")]
 pub const MIC_AGC_OFF: u16 = 1 << 15;
@@ -700,7 +830,7 @@ pub fn tx_test_extra_restore<B: Bus>(bk: &mut Bk4829<B>, r: &ExtraRegs) {
 }
 
 /// TERM-33 `afsk-bk`, on the keyed chip after the key-up's plan: AFSK from the tone generator, as stock sends any
-/// internal tone while keyed (the end tone's path, [`bk4829::Bk4829::tone_tx`] after `tx_on(Tones)`): REG_30 to
+/// internal tone while keyed ([`bk4829::Bk4829::tone_tx`] after REG_30 mode 4; a bench test, Dry TX on): REG_30 to
 /// tone transmit through stock's step (0x0200 wide or 0 narrow, about 50 us, then 0xC3FA: the mic ADC off, so the
 /// mic adds nothing), then tone 1 at `hz` (REG_71), tone 2 off (REG_72 0) and REG_70 tone 1 on at `gain` (bits
 /// 14:8; tone 2 off). BD1EEA's `BK4819_AFSK_BeginTx` writes the same REG_70/71 and the same REG_30 value

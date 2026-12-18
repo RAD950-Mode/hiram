@@ -65,7 +65,7 @@ fn aprs_frequency_setting() {
     entry::open_setting(&mut t.app, FreqSet::Aprs);
     t.draw();
     t.shows("APRS frequency, MHz");
-    t.shows("64-300 MHz, 5k");
+    t.shows("64-300, 430-440 MHz"); // APRS-15.4
     t.shows("144.390");
     t.reads("hints \"#\" \"Region default\" \"OK\" \"Go\"");
     t.tap(Key::Hash);
@@ -118,15 +118,19 @@ fn headings() {
     t.shows("BACK keeps the old shift.");
 }
 
-/// CHAN-26: a channel's frequency below 64 MHz is refused here: it is saved in HF mode.
+/// CHAN-26: a channel's frequency below 18 MHz is refused here: HF mode's. CHAN-26.4: 18-64 MHz is
+/// taken, the channel's shift with it (a 2 m repeater retyped to 10 m keeps its shift, TX still below 64 MHz).
 #[test]
 fn channel_frequency_below_64() {
     let mut t = T::ready();
     let a = t.app.active;
     t.app.set_channel(a, 0, 0, &t.s);
-    t.app.open_screen(Screen::Entry(Entry::with_freq(EntryFor::ChannelFreq, mhz(29) + 60_000)));
+    t.app.open_screen(Screen::Entry(Entry::with_freq(EntryFor::ChannelFreq, mhz(7) + 20_000)));
     t.tap(Key::Menu);
-    assert_eq!(t.toast(), "Below 64 MHz / save it in HF mode");
+    assert_eq!(t.toast(), "< 18 MHz / HF mode, MENU 0 3 3");
+    t.app.open_screen(Screen::Entry(Entry::with_freq(EntryFor::ChannelFreq, mhz(29) + 62_000)));
+    t.tap(Key::Menu);
+    assert_eq!(t.app.slots[a as usize].ch.map(|c| c.rx), Some(mhz(29) + 62_000), "{}", t.toast());
 }
 
 /// VFO-26.5, VFO-26.6: hold 8's ▲ makes the amount +, ▼ makes it -, its Shift and TX rows following; hold 7's

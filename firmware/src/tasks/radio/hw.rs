@@ -54,6 +54,13 @@ impl ferrite_radio::Hw for Radio {
         self.tx.fault = true;
     }
     #[cfg(feature = "tx")]
+    fn mic_off(&mut self, n: u8) {
+        if self.has(n) {
+            let narrow = self.tx.narrow;
+            radio_chip::mic_off(&mut self.chip(n), narrow);
+        }
+    }
+    #[cfg(feature = "tx")]
     fn unkey_chip(&mut self, n: u8) {
         if self.has(n) {
             self.chip(n).tx_off();
@@ -69,7 +76,7 @@ impl ferrite_radio::Hw for Radio {
         let e = self.tx.end[self.tx.slot as usize % 4];
         let t = tonegen::END_TONES.get(e as usize).copied().unwrap_or(&[]);
         self.play_keyed(t.iter().copied()).await;
-        self.tx.end_heard = e; // TONE-8.1: heard here too, once the unkey is done
+        self.tx.end_heard.sent(e); // TONE-8.1: heard here too, once a PTT over's unkey is done
     }
     #[cfg(feature = "tx")]
     async fn cw_id(&mut self) {

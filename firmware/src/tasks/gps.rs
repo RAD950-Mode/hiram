@@ -275,6 +275,7 @@ pub async fn task() {
     // The cable log (TERM-28): sentences and bytes from the module per 5 s while powered, and the fix.
     let (mut sentences, mut bytes, mut log_at) = (0u32, 0u32, 0u32);
     loop {
+        crate::restart::mark_task(ferrite_core::hangmark::task::GPS, ferrite_core::hangmark::WORK); // SAFE-8.4
         if let Some(c) = GPS_CFG.try_take() {
             cfg = c;
         }
@@ -474,6 +475,7 @@ pub async fn task() {
         }
         // PWR-23: every 50 ms while the module is on or wanted, every 500 ms while GPS is off (a key-up's PB10 goes
         // low at once through `pb10_low_now`; the release waits for the next look).
+        crate::restart::mark_task(ferrite_core::hangmark::task::GPS, ferrite_core::hangmark::WAIT);
         Timer::after_millis(if power.powered || cfg.on { POLL_MS } else { OFF_POLL_MS }).await;
     }
 }
@@ -608,7 +610,7 @@ fn arrived(app: &mut ferrite_app::App, store: &crate::store::Store, w: &ferrite_
     app.notify(w.name.as_bytes(), text.as_bytes(), false);
     let mut name = ferrite_ui::text::Buf::<20>::new();
     name.set(w.name.as_bytes());
-    let e = Event { src: Src::Gps, ago_s: 0, freq: 0, slot: 0, unread: true, id: 0, x: 0, y: 0, pos: Some(w.pos), name, text };
+    let e = Event { part: 0, src: Src::Gps, ago_s: 0, freq: 0, slot: 0, unread: true, id: 0, x: 0, y: 0, pos: Some(w.pos), name, text };
     store.log(&e);
     if app.settings().arrival_tone {
         let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::Beep { hz: 880, ms: 400 });

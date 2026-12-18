@@ -1501,12 +1501,14 @@ fn push_acars<F: FnMut(Found)>(d: &mut crate::acarsrx::Demod, block: &[i16], fou
 
 const _: () = assert!(core::mem::size_of::<Decoder>() <= BUDGET);
 
-/// A pager message's characters kept: the event log's text field holds 64.
-pub const PAGE_TEXT: usize = 64;
+/// A pager message's characters kept (DEC-4.5): the event log keeps a long page in up to four records of 64.
+pub const PAGE_TEXT: usize = 240;
+/// What ends a page cut at [`PAGE_TEXT`] (DEC-4.5), in place of the last three characters kept.
+pub const PAGE_CUT: &[u8; 3] = b"...";
 /// The largest capcode: POCSAG addresses are 21 bits.
 pub const CAPCODE_MAX: u32 = (1 << 21) - 1;
 
-/// A decoded page, small enough to cross from the DSP task to the UI task (DEC-4, DEC-7): 72 bytes.
+/// A decoded page, crossing from the Radio task to the UI task (DEC-4, DEC-7): 248 bytes, two at a time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Page {
     /// The 21-bit address (capcode).
@@ -1538,10 +1540,14 @@ impl Page {
         let n = n - pad.min(n); // the trailing padding isn't the message
         let digits = m.numeric().filter(|&c| c != b' ').all(|c| c.is_ascii_digit() || c == b'-' || c == b'.');
         let text = n > 0 && ok * 10 >= n * 9;
+        // DEC-4.5: a character past PAGE_TEXT, other than the spaces numeric pages end padded with, means a cut
+        let mut cut = false;
         let mut put = |c: u8| {
             if (p.len as usize) < PAGE_TEXT {
                 p.text[p.len as usize] = c;
                 p.len += 1;
+            } else {
+                cut |= c != b' ';
             }
         };
         // function 0 is numeric by convention: text only when the digits aren't clean; the others text first
@@ -1550,6 +1556,9 @@ impl Page {
         } else {
             p.numeric = true;
             m.numeric().for_each(&mut put);
+        }
+        if cut {
+            p.text[PAGE_TEXT - PAGE_CUT.len()..].copy_from_slice(PAGE_CUT);
         }
         while p.len > 0 && p.text[p.len as usize - 1] == b' ' {
             p.len -= 1; // numeric pages end padded with spaces
@@ -1638,15 +1647,13 @@ mod tests {
         assert_eq!(hits, 0);
     }
 
-    /// DEC-4: a text page longer than the event log's field keeps its first [`PAGE_TEXT`] characters.
-    #[test]
-    fn long_page_cut_to_the_field() {
+    /// A page of `content` through the codec and back, with the radio's decoder buffer ([`crate::pagerrx::PAGE_BYTES`]).
+    fn round_trip(function: u8, content: upocsag::encode::Content) -> Page {
         extern crate std;
         use std::vec::Vec;
-        let text: Vec<u8> = (0..90u8).map(|i| b'A' + i % 26).collect();
         let mut words = Vec::new();
-        upocsag::encode::encode(42, 3, upocsag::encode::Content::Alpha(&text), |w| words.push(w));
-        let mut d: upocsag::decode::Decoder = upocsag::decode::Decoder::new();
+        upocsag::encode::encode(42, function, content, |w| words.push(w));
+        let mut d: upocsag::decode::Decoder<{ crate::pagerrx::PAGE_BYTES }> = upocsag::decode::Decoder::new();
         d.baud = 1200;
         let mut got = None;
         for w in words {
@@ -1657,9 +1664,38 @@ mod tests {
             }
         }
         d.end(|m| got = got.or(Some(Page::from(m))));
-        let p = got.expect("decoded");
-        assert!(!p.numeric);
-        assert_eq!(p.text(), &text[..PAGE_TEXT]);
+        got.expect("decoded")
+    }
+
+    /// DEC-4.5: text pages of 64, 65, 150 and 240 characters are kept whole, through the radio's decoder buffer.
+    #[test]
+    fn dec_4_5_long_pages_kept_whole() {
+        extern crate std;
+        use std::vec::Vec;
+        for n in [64usize, 65, 150, 240] {
+            let text: Vec<u8> = (0..n).map(|i| if i % 7 == 6 && i + 1 < n { b' ' } else { b'A' + (i % 26) as u8 }).collect();
+            let p = round_trip(3, upocsag::encode::Content::Alpha(&text));
+            assert!(!p.numeric);
+            assert_eq!(p.text(), &text[..], "{n} characters");
+        }
+    }
+
+    /// DEC-4.5: a page longer than [`PAGE_TEXT`] keeps its first 237 characters and ends "...", text or numeric;
+    /// a numeric page of exactly 240 digits is whole (its padding spaces past the end are no cut).
+    #[test]
+    fn dec_4_5_page_past_240_cut_and_marked() {
+        extern crate std;
+        use std::vec::Vec;
+        let text: Vec<u8> = (0..300usize).map(|i| b'A' + (i % 26) as u8).collect();
+        let p = round_trip(3, upocsag::encode::Content::Alpha(&text));
+        assert_eq!(p.len as usize, PAGE_TEXT);
+        assert_eq!(&p.text()[..PAGE_TEXT - 3], &text[..PAGE_TEXT - 3]);
+        assert!(p.text().ends_with(PAGE_CUT));
+        let digits: Vec<u8> = (0..300usize).map(|i| b'0' + (i % 10) as u8).collect();
+        let p = round_trip(0, upocsag::encode::Content::Numeric(&digits));
+        assert!(p.numeric && p.text().ends_with(PAGE_CUT) && p.text().starts_with(&digits[..PAGE_TEXT - 3]));
+        let p = round_trip(0, upocsag::encode::Content::Numeric(&digits[..PAGE_TEXT]));
+        assert_eq!(p.text(), &digits[..PAGE_TEXT]);
     }
 
     #[test]

@@ -27,6 +27,73 @@ static mut REC: MaybeUninit<[u32; 4]> = MaybeUninit::uninit();
 /// when it is unknown); and the restarts in a row.
 pub static RESTARTED: AtomicU32 = AtomicU32::new(0);
 pub static IN_A_ROW: AtomicU32 = AtomicU32::new(0);
+/// SAFE-8.4: where a hang was (`ferrite_core::hangmark`'s four bytes), for the UI task; 0 after any other start.
+pub static HUNG_AT: AtomicU32 = AtomicU32::new(0);
+
+const HERE_MAGIC: u32 = 0x4E1E_AB0C;
+/// HUNG_AT's flag for a place read back (the Radio byte's values stay under 0x80).
+const HUNG_VALID: u32 = 1 << 31;
+/// SAFE-8.4 (decision 547): [HERE_MAGIC, the marks], written as the radio runs and read after a watchdog reset. The
+/// check word is written once at start: a record the bootloader overwrote fails it and reads as nowhere.
+#[link_section = ".uninit.RESTART"]
+static mut HERE: MaybeUninit<[u32; 2]> = MaybeUninit::uninit();
+
+/// SAFE-8.4 (#559): the bands the redraw under way has sent to the panel (`ferrite_ui::canvas`'s band hook), kept
+/// with the marks: a hang at `ui.draw.render` says how far the redraw got. Read only when [`HERE`] checks.
+#[link_section = ".uninit.RESTART"]
+static mut BAND: MaybeUninit<u32> = MaybeUninit::uninit();
+/// SAFE-8.4 (#559): after a hang, [`BAND`] as it was (0 after any other start).
+pub static HUNG_BAND: AtomicU32 = AtomicU32::new(0);
+
+/// SAFE-8.4 (#559): the redraw's bands so far (0 as it starts).
+#[inline(always)]
+pub fn mark_band(n: u32) {
+    // SAFETY: a plain volatile store to a word of our own.
+    unsafe { write_volatile(addr_of_mut!(BAND) as *mut u32, n) }
+}
+
+/// SAFE-8.4 (#559): [`BAND`] now.
+#[inline(always)]
+pub fn band_mark() -> u32 {
+    // SAFETY: as in `mark_band`.
+    unsafe { read_volatile(addr_of!(BAND) as *const u32) }
+}
+
+/// SAFE-8.5: the step byte now (a clock switch puts it back after marking its own parts).
+pub fn step_mark() -> u8 {
+    // SAFETY: a byte of a static, read as `mark_irq` does
+    unsafe { read_volatile((addr_of!(HERE) as *const u8).add(4 + ferrite_core::hangmark::STEP)) }
+}
+
+/// SAFE-8.4: one byte of the marks (`ferrite_core::hangmark::{THREAD, STEP, IRQ, RADIO}`): a single store, so tasks
+/// and interrupts never overwrite each other's bytes.
+#[inline(always)]
+pub fn mark(byte: usize, v: u8) {
+    // SAFETY: a byte inside HERE's second word (byte < 4 at every call site); a plain volatile store.
+    unsafe { write_volatile((addr_of_mut!(HERE) as *mut u8).add(4 + (byte & 3)), v) }
+}
+
+/// SAFE-8.4: a thread task and its step.
+#[inline(always)]
+pub fn mark_task(task: u8, step: u8) {
+    mark(ferrite_core::hangmark::THREAD, task);
+    mark(ferrite_core::hangmark::STEP, step);
+}
+
+/// SAFE-8.4: the Radio task's step.
+#[inline(always)]
+pub fn mark_radio(step: u8) {
+    mark(ferrite_core::hangmark::RADIO, step);
+}
+
+/// SAFE-8.4: the interrupt executor running now; the one it interrupted, to put back after.
+#[inline(always)]
+pub fn mark_irq(e: u8) -> u8 {
+    // SAFETY: as in `mark`.
+    let was = unsafe { read_volatile((addr_of!(HERE) as *const u8).add(4 + ferrite_core::hangmark::IRQ)) };
+    mark(ferrite_core::hangmark::IRQ, e);
+    was
+}
 
 fn check(pc: u32, n: u32) -> u32 {
     MAGIC ^ pc.rotate_left(7) ^ n.rotate_left(19)
@@ -42,6 +109,12 @@ fn read() -> Option<(u32, u32)> {
 fn write(pc: u32, n: u32) {
     // SAFETY: as in `read`.
     unsafe { write_volatile(addr_of_mut!(REC) as *mut [u32; 4], [MAGIC, pc, n, check(pc, n)]) }
+}
+
+/// SAFE-8.4: where this start's hang was, if it was one and the record survived.
+pub fn hung_at() -> Option<u32> {
+    let m = HUNG_AT.load(Relaxed);
+    (m & HUNG_VALID != 0).then_some(m & !HUNG_VALID)
 }
 
 /// The fault path: the address kept with the count; whether to restart (false: the radio stays stopped).
@@ -65,6 +138,16 @@ pub fn at_start(cause: u32) -> bool {
         Some((_, n)) => (0, n),
         None => (0, 0),
     };
+    // SAFE-8.4: a hang's place, then the marks cleared for this run
+    // SAFETY: as in `read`; start-up, before any task runs.
+    let here = unsafe { read_volatile(addr_of!(HERE) as *const [u32; 2]) };
+    if pc == HANG && here[0] == HERE_MAGIC {
+        HUNG_AT.store(here[1] | HUNG_VALID, Relaxed);
+        HUNG_BAND.store(band_mark(), Relaxed);
+    }
+    mark_band(0);
+    // SAFETY: as above.
+    unsafe { write_volatile(addr_of_mut!(HERE) as *mut [u32; 2], [HERE_MAGIC, 0]) };
     write(0, n); // the address is reported once; the count stays until the radio has run a minute
     if pc != 0 {
         RESTARTED.store(pc, Relaxed);

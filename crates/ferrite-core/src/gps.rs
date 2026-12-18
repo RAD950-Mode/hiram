@@ -77,7 +77,8 @@ fn field(body: &[u8], i: usize) -> Option<&[u8]> {
     body.split(|&c| c == b',').nth(i)
 }
 
-/// Unsigned decimal with up to `frac` fractional digits, scaled by 10^frac. None when empty or bad.
+/// Unsigned decimal with up to `frac` fractional digits, scaled by 10^frac. None when empty, bad, or too big for an
+/// i64 once scaled (checked: fifteen digits scaled by 10^5 overflowed, ferrite#534).
 fn fixed(s: &[u8], frac: u32) -> Option<i64> {
     if s.is_empty() || s.len() > 15 {
         return None;
@@ -94,19 +95,21 @@ fn fixed(s: &[u8], frac: u32) -> Option<i64> {
                     }
                     seen += 1;
                 }
-                v = v * 10 + (c - b'0') as i64;
+                v = v.checked_mul(10)?.checked_add((c - b'0') as i64)?;
             }
             _ => return None,
         }
     }
     for _ in seen..frac {
-        v *= 10;
+        v = v.checked_mul(10)?;
     }
     Some(v)
 }
 
-fn num(body: &[u8], idx: usize, frac: u32) -> Option<i64> {
-    field(body, idx).and_then(|f| fixed(f, frac))
+/// Field `idx` as a number (saturated to i32: every NMEA field this reads is far smaller).
+#[inline(never)]
+fn num(body: &[u8], idx: usize, frac: u32) -> Option<i32> {
+    field(body, idx).and_then(|f| fixed(f, frac)).map(|v| v.min(i32::MAX as i64) as i32)
 }
 
 fn fixed_signed(s: &[u8], frac: u32) -> Option<i64> {
@@ -124,7 +127,9 @@ fn coord(s: &[u8], h: &[u8], out: &mut i32) {
     }
     let (deg, min_e5) = (v / 10_000_000, v % 10_000_000);
     let e7 = deg * 10_000_000 + (min_e5 * 10 + 3) / 6; // minutes / 60, rounded
-    *out = if h[0] == b'S' || h[0] == b'W' { -e7 } else { e7 } as i32;
+    // a number past i32 would have wrapped into some other position: refused (as drivers/nmea, #163)
+    let Ok(e7) = i32::try_from(e7) else { return };
+    *out = if h[0] == b'S' || h[0] == b'W' { -e7 } else { e7 };
 }
 
 fn hexval(c: u8) -> Option<u8> {
@@ -291,7 +296,7 @@ impl Nmea {
                     if let (Some(f), Some(g)) = (field(body, 5), field(body, 6)) {
                         coord(f, g, &mut self.lon_e7);
                     }
-                    self.speed_kn10 = num(body, 7, 1).unwrap_or(0).clamp(0, u32::MAX as i64) as u32;
+                    self.speed_kn10 = num(body, 7, 1).unwrap_or(0).max(0) as u32;
                     self.course10 = num(body, 8, 1).unwrap_or(0).clamp(0, 3599) as u16;
                 }
                 if let Some(v) = num(body, 9, 0) {
@@ -437,6 +442,20 @@ mod tests {
         assert_eq!(unix_time(320_126, 0), None);
     }
 
+    /// A number too long for its field is refused and the last good position kept (ferrite#534, as drivers/nmea's
+    /// #163 fix): fifteen digits of latitude scaled to 1e-7 degree overflowed an i64, and a coordinate past i32
+    /// wrapped into some other position.
+    #[test]
+    fn overlong_numbers_are_refused() {
+        let mut n = Nmea::new();
+        feed(&mut n, &["GPRMC,183413.00,A,4900.60000,N,12305.40000,W,0.0,,290926,,,A"]);
+        assert_eq!(n.lat_e7, 490_100_000);
+        feed(&mut n, &["GPRMC,183413.00,A,999999999999999,N,12305.40000,W,0.0,,290926,,,A"]);
+        assert_eq!(n.lat_e7, 490_100_000, "fifteen digits: refused, not overflowed");
+        feed(&mut n, &["GNGGA,000000.00,99968438368563,S,17959.99999,E,2,12,99.9,-420.5,M,,M,,"]);
+        assert_eq!(n.lat_e7, 490_100_000, "past i32: kept, not wrapped");
+    }
+
     #[test]
     fn checksum_and_overlong() {
         let mut n = Nmea::new();
@@ -574,6 +593,15 @@ mod tests {
         feed(&mut n, &["GPRMC,,A"]);
         assert!(n.valid);
         assert_eq!((n.lon_e7, n.speed_kn10, n.course10, n.date_dmy, n.utc_hms), (-756_976_667, 0, 0, 10_126, 10_206));
+    }
+
+    /// A number field too large for any real sentence saturates (the reader works in i32), not wraps.
+    #[test]
+    fn huge_fields_saturate() {
+        let mut n = Nmea::new();
+        feed(&mut n, &["GPRMC,010206,A,4525.0000,N,07541.8600,W,99999999999.9,0.0,010126,,,A"]);
+        assert_eq!(n.speed_kn10, i32::MAX as u32);
+        assert_eq!((n.date_dmy, n.utc_hms), (10_126, 10_206));
     }
 
     /// GPS-18: a BeiDou GSA without NMEA 4.10's system ID is told by its talker; a GSV of an unknown talker,

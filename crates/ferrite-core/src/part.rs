@@ -1,5 +1,5 @@
 //! SPI parts (decision 335, UPD-20 – UPD-23): data the firmware keeps on the SPI flash instead of its own, installed
-//! from the `.ffw` update file with every update (the text pack, the terminal's page templates, the boot logo, predictive text's words).
+//! from the `.ffw` update file with every update (the text pack, the boot logo, predictive text's words, the channel-name fonts).
 //!
 //! Each part starts with a 32-byte header (little-endian):
 //!
@@ -10,7 +10,7 @@
 //!
 //! then its body. The firmware uses a part only when the header is its kind's, the build ID is its own
 //! ([`crate::BUILD`]) and the CRC holds ([`mount`], once at power-on); otherwise every user of it falls back (a
-//! short built-in message, the plain command line, the wordmark without its logo).
+//! short built-in message, the wordmark without its logo).
 //!
 //! Who reads the chip: the firmware sets [`set_reader`] once its store is made (reads straight from the W25Q, a
 //! program or erase suspended meanwhile); the simulator sets one over the part files it was given. With no reader,
@@ -37,14 +37,21 @@ pub struct Kind {
 pub const TEXT: Kind = Kind { magic: *b"FTXT", file: "text-en.bin", slot: crate::layout::TEXT_PACK };
 /// The boot logo's two masks: the first 32 KB of layout 3's boot screens region.
 pub const LOGO: Kind = Kind { magic: *b"FLGO", file: "logo.bin", slot: crate::layout::SCREENS.start..crate::layout::SCREENS.start + 0x8000 };
-/// The terminal's page templates (TERM-47): the next 32 KB of the boot screens region.
-pub const TERM: Kind = Kind { magic: *b"FVTP", file: "term-vt.bin", slot: crate::layout::SCREENS.start + 0x8000..crate::layout::SCREENS.start + 0x1_0000 };
+// The next 32 KB of the boot screens region (0x248000) held the terminal's page templates (`FVTP`, term-vt.bin)
+// until the VT100 pages were removed: left unused. An older `.ffw` that still has the part installs (the slot is
+// inside the boot screens region parts may use); the firmware never reads it.
 
 /// Predictive text's words (decision 345): layout 3's dictionary region (64 KB at 0x0B0000).
 pub const DICT: Kind = Kind { magic: *b"FDIC", file: "words-en.bin", slot: crate::layout::DICTIONARY };
 
+/// The channel-name fonts' pixels (ferrite#463, UPD-31): the first 32 KB of layout 3's fonts region (0x280000).
+pub const NAMES: Kind = Kind { magic: *b"FNMF", file: "names.bin", slot: crate::layout::FONTS.start..crate::layout::FONTS.start + 0x8000 };
+/// APRS-3.3 (ferrite#593): the APRS symbols' icons (tools/aprs-symbols: our own set), the next 32 KB of the fonts
+/// region (0x288000): a header ("APSY", 16 B) and 188 icons of 16x16 4-bit grey, the primary table then the alternate.
+pub const SYMBOLS: Kind = Kind { magic: *b"FSYM", file: "aprs-symbols.bin", slot: crate::layout::FONTS.start + 0x8000..crate::layout::FONTS.start + 0x10000 };
+
 /// Every kind, in the order [`mount`]'s bits and the `.ffw`'s parts list them.
-pub const KINDS: [Kind; 4] = [TEXT, LOGO, TERM, DICT];
+pub const KINDS: [Kind; 5] = [TEXT, LOGO, DICT, NAMES, SYMBOLS];
 
 /// A part's header for `body`, as the packer writes it (`build`: the firmware's build ID, at most 16 bytes).
 pub fn header(kind: &Kind, build: &str, body: &[u8]) -> [u8; HEADER] {
@@ -213,9 +220,9 @@ mod tests {
             true
         };
         assert_eq!(check(&TEXT, "abc1234", &mut rd3), None, "an erased slot");
-        let mut big = header(&TERM, "x", &[0; 4]);
-        big[24..28].copy_from_slice(&(TERM.slot.len() as u32).to_le_bytes());
-        assert_eq!(check_header(&TERM, &big, "x"), None, "a body past the slot");
+        let mut big = header(&LOGO, "x", &[0; 4]);
+        big[24..28].copy_from_slice(&(LOGO.slot.len() as u32).to_le_bytes());
+        assert_eq!(check_header(&LOGO, &big, "x"), None, "a body past the slot");
     }
 
     #[test]
@@ -232,6 +239,8 @@ mod tests {
             assert!(k.slot.start % 4096 == 0 && k.slot.end % 4096 == 0);
         }
         assert!(TEXT.slot == crate::layout::TEXT_PACK);
-        const { assert!(LOGO.slot.end <= TERM.slot.start && TERM.slot.end <= crate::layout::SCREENS.end) };
+        const { assert!(LOGO.slot.end <= crate::layout::SCREENS.end) };
+        // The old terminal pages' slot: an older .ffw still writes its part there (UPD-21), so it stays writable.
+        assert!(crate::layout::writable(LOGO.slot.end, 0x8000) && LOGO.slot.end + 0x8000 <= crate::layout::SCREENS.end);
     }
 }

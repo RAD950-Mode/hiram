@@ -176,7 +176,7 @@ fn ram_is_small() {
     // (DEC-4.3: 16 hashes and their times, 96 bytes) and the pages hidden (DEC-20.1: 2 bytes), 104 with padding, to
     // 2392; an ACARS scan's state (ACARS-12, decision 490: its place and frequency, the frame count and three
     // times, 20 bytes) and your own ACARS frequency picked (ACARS-3.2: 4 bytes; the list stays in flash), 24, to 2416;
-    // plus sol950 RAD950/RFI host pointers and RTCW host state.
+    // plus Hiram RAD950/RFI host pointers, RTCW host state, and upstream 0.9.15 fields.
     assert!(n <= 4096, "App is {n} bytes");
     let s = core::mem::size_of::<crate::settings::Settings>();
     std::println!("Settings: {s} bytes");
@@ -231,6 +231,29 @@ fn channel_mode_steps_and_zones() {
     t.tap(Key::VfoMem); // back to the VFO, unchanged
     assert!(!t.app.slot(0).on_channel());
     assert_eq!(t.freq(), 14_652_000);
+}
+
+/// CHAN-11.1: ◀▶ back to a zone comes back on the channel last used there, not its first; the zone list's OK too.
+#[test]
+fn zone_keeps_its_last_channel() {
+    let mut t = T::new();
+    t.tap(Key::VfoMem);
+    t.tap(Key::Down);
+    assert_eq!(t.app.slot(0).ch.unwrap().name(), b"UHF call");
+    t.tap(Key::Right);
+    assert_eq!(t.app.slot(0).ch.unwrap().name(), b"North hill");
+    t.tap(Key::Left);
+    assert_eq!(t.app.slot(0).zone, 0);
+    assert_eq!(t.app.slot(0).ch.unwrap().name(), b"UHF call", "back where it was, not on Calling");
+    // another slot taken to that zone from the zone list lands there too
+    t.tap(Key::Slot);
+    let z = crate::screens::zones::accept_pos(&t.app, &store(), 0);
+    assert_eq!(z.and_then(|p| store().zone_at(0, p)).map(|c| c.num), t.app.slot(0).ch.map(|c| c.num));
+    // more zones than it keeps: the oldest is forgotten, back to the zone's first
+    for z in 10..10 + super::screens::home::ZONE_LAST as u16 {
+        t.app.remember_zone(z, 0, 1);
+    }
+    assert_eq!(crate::screens::home::last_slot_channel(&t.app, &store(), 0), None);
 }
 
 #[test]
@@ -684,7 +707,7 @@ fn every_destination_draws() {
     use crate::screens::nav::{Dest, ALL, MENU0};
     let mut t = T::new();
     let mut fb = FrameBuffer::new();
-    for dest in ALL.into_iter().chain(MENU0.map(|(_, d)| d)) {
+    for dest in ALL.into_iter().chain(MENU0.iter().map(|&(_, d)| d)) {
         t.hold(Key::Exit);
         t.render(&mut fb);
         t.app.open(dest);
@@ -699,7 +722,7 @@ fn every_destination_draws() {
         }
     }
     let ids: std::collections::BTreeSet<_> = ALL.iter().map(|d| d.info().2).collect();
-    assert_eq!(ids.len(), 68, "one inventory ID per destination (B26 ACARS: decision 454; B25 SSTV: decision 403; B11 FM broadcast: decision 352; groups and lists share D3; B16 weather radio removed: decision 63; C7 sensor reader: decision 75; D18-D20 approvals: decision 104; C5a contacts: decision 226; C3a sent beacons: APRS-53; C3b traffic: APRS-59; C19 FM presets: decision 258; D25 finish the update: decision 333; B22 satellites: chapter 28a; A16b auto reply: APRS-57)");
+    assert_eq!(ids.len(), 70, "one inventory ID per destination ((P1 talk permit: TONE-21; B26 ACARS: decision 454; B25 SSTV: decision 403; B11 FM broadcast: decision 352; groups and lists share D3; B16 weather radio removed: decision 63; C7 sensor reader: decision 75; D18-D20 approvals: decision 104; C5a contacts: decision 226; C3a sent beacons: APRS-53; C3b traffic: APRS-59; C19 FM presets: decision 258; D25 finish the update: decision 333; B22 satellites: chapter 28a; A16b auto reply: APRS-57; A16c smart beacon: APRS-24.2)");
 }
 
 mod group_a;
@@ -846,6 +869,12 @@ fn status_value_change_redraws_its_row_only() {
             assert!(px <= 3 * ROW_PX, "{px} px");
             continue;
         }
+        if row == 14 {
+            // SBAR-9.2: the battery's row and the status bar's number over the icon (its right part, 98 x 19)
+            assert!(wins.iter().all(|w| w.3 < 20 || (w.1 >= y0 && w.3 <= y1)), "row 14 and the status bar only: {wins:?}");
+            assert!(px > 0 && px <= ROW_PX + 98 * 19, "{px} px");
+            continue;
+        }
         if row == 13 {
             // a speaker mic plugged in: its row and the status bar's SPK mark (SBAR-26), nothing else
             assert!(wins.iter().all(|w| w.3 < 20 || (w.1 >= y0 && w.3 <= y1)), "row 13 and the status bar only: {wins:?}");
@@ -959,7 +988,7 @@ fn fonts_have_every_character_the_ui_draws() {
     let mut checked = 0;
     for (file, src) in sources {
         for s in string_literals(src) {
-            for c in s.chars().filter(|c| !('\x18'..='\x1b').contains(c) && *c != '\n') {
+            for c in s.chars().filter(|c| !('\x18'..='\x1b').contains(c) && !['\n', '\0'].contains(c)) {
                 assert!(UI_12.has(c) && UI_12B.has(c), "{file}: {c:?} (U+{:04X}) in {s:?} is not in the text fonts", c as u32);
                 checked += 1;
             }
@@ -1116,8 +1145,19 @@ mod sat;
 mod rad950;
 /// ACARS's screen (chapter 27b, on trial).
 mod acars;
+/// PTT during an SSTV picture going out (SSTV-5.6, TX-24.2).
+mod sstv_ptt;
 /// Power on reopens the tool open at power off (BOOT-19).
 mod resume;
+/// The talk permit's editor and settings (TONE-21).
+mod permit;
+/// PTT B's setting (KEY-7.7).
+mod ptt_b;
+mod hf_ptt;
+/// Dim and Dark after (DISP-15.8, DISP-15.9).
+mod dim;
+/// The BK4829's voice filters (SND-15).
+mod audio_filters;
 /// Property tests: random streams over the exclusive modes, monitors and scans (MODE-1, PWR-24.4, SQL-14.1, SCAN-6).
 mod props_modes;
 

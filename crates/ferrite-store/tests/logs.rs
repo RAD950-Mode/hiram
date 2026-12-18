@@ -20,7 +20,7 @@ impl Data for Tasks {
         Some(Buf::from(b"VA7FER-9"))
     }
     fn fix(&self) -> Option<Fix> {
-        Some(Fix { pos: Pos { lat: 454_000_000, lon: -757_000_000 }, three_d: true, alt_m: 70, speed_kmh: 0, heading: 0, hdop_x10: 9, used: 8, age_s: 1, utc_s: 0, phone: false })
+        Some(Fix { pos: Pos { lat: 454_000_000, lon: -757_000_000 }, three_d: true, alt_m: 70, speed_kmh: 0, heading: 0, hdop_x10: 9, used: 8, age_s: 1, utc_s: 0, phone: false, phone_send: false })
     }
     fn stations(&self) -> u16 {
         1
@@ -62,7 +62,7 @@ fn ev(src: Src, n: u32) -> Event {
     for d in n.to_string().bytes() {
         text.push(&[d]);
     }
-    Event { src, ago_s: 0, freq: 14_439_000 + n, slot: (n % 3) as u8, unread: true, id: n, x: 1, y: 2, pos: n.is_multiple_of(2).then_some(Pos { lat: n as i32, lon: -(n as i32) }), name: Buf::from(b"VE3KPW-9"), text }
+    Event { part: 0, src, ago_s: 0, freq: 14_439_000 + n, slot: (n % 3) as u8, unread: true, id: n, x: 1, y: 2, pos: n.is_multiple_of(2).then_some(Pos { lat: n as i32, lon: -(n as i32) }), name: Buf::from(b"VE3KPW-9"), text }
 }
 
 fn wp(n: u32) -> Waypoint {
@@ -317,7 +317,7 @@ fn aprs_settings_wait_two_seconds_and_quick_messages_are_kept() {
     comment.copy_from_slice(b"Ferrite on the trail, QRV 146.52 simplex");
     let mut custom = [0u8; ferrite_app::aprs::CUSTOM_LEN];
     custom[..7].copy_from_slice(b"WIDE2-2");
-    let cfg = AprsCfg { f5k: 28_878, beacon: 3, power: 1, path: ferrite_app::aprs::PATH_CUSTOM, digi: 0x23, after_voice: true, custom, ssid: 9, fx25: 32, sound: 3, symbol: 4, txdelay: 45, tx_level: 2, comment, ambiguity: 3, mic_e: 5, telemetry: true, text_every: 3, reply: 0x11, reply_to: *b"VE7ABC-9\0", reply_text: { let mut t = [0u8; ferrite_app::aprs::REPLY_TEXT_LEN]; t[..4].copy_from_slice(b"Away"); t }, retries: 2 };
+    let cfg = AprsCfg { f5k: 28_878, beacon: 3, power: 1, path: ferrite_app::aprs::PATH_CUSTOM, digi: 0x23, after_voice: true, custom, ssid: 9, fx25: 32, sound: 3, symbol: 4, txdelay: 45, tx_level: 2, comment, ambiguity: 3, mic_e: 5, telemetry: true, text_every: 3, reply: 0x11, reply_to: *b"VE7ABC-9\0", reply_text: { let mut t = [0u8; ferrite_app::aprs::REPLY_TEXT_LEN]; t[..4].copy_from_slice(b"Away"); t }, retries: 2, sb_preset: 1, sb: ferrite_app::aprs::SB_PRESETS[2] };
     s.autosave(1000, &a);
     assert!(s.request(Op::AprsCfg(cfg)));
     assert!(s.aprs_cfg() == cfg);
@@ -393,7 +393,7 @@ struct Snap {
     msgs: Vec<(Vec<u8>, MsgState)>,
     wps: Vec<Vec<u8>>,
     contacts: Vec<Vec<u8>>,
-    cfg: (u16, u8, u8),
+    cfg: (u32, u8, u8),
     quick: Vec<Option<Vec<u8>>>,
 }
 
@@ -491,7 +491,7 @@ fn power_cuts_leave_before_or_after() {
                 }
             }
             _ => {
-                s.request(Op::AprsCfg(AprsCfg { f5k: n as u16, beacon: 1, power: 2, ..AprsCfg::DEFAULT }));
+                s.request(Op::AprsCfg(AprsCfg { f5k: n, beacon: 1, power: 2, ..AprsCfg::DEFAULT }));
                 s.flush(&app());
                 s.request(Op::Quick((n % 9) as u8, Some(Buf::from(format!("q {n}").as_bytes()))));
             }
@@ -552,7 +552,7 @@ fn r_idx(n: u32, len: u16) -> u16 {
 #[test]
 fn reading_a_message_reads_its_log_entry() {
     let s = mount(SimFlash::new());
-    let entry = |name: &[u8], text: &[u8]| Event { src: Src::Aprs, ago_s: 0, freq: 14_439_000, slot: 2, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(name), text: Buf::from(text) };
+    let entry = |name: &[u8], text: &[u8]| Event { part: 0, src: Src::Aprs, ago_s: 0, freq: 14_439_000, slot: 2, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(name), text: Buf::from(text) };
     s.log(&entry(b"VE7TES-7", b"other"));
     s.message_to_us(b"VE7TES-7", b"hello", b"1", b"");
     s.log(&entry(b"VE7TES-7", b"hello"));
@@ -569,7 +569,7 @@ fn reading_a_message_reads_its_log_entry() {
 #[test]
 fn messages_read_all_and_delete_all() {
     let s = mount(SimFlash::new());
-    let entry = |name: &[u8], text: &[u8]| Event { src: Src::Aprs, ago_s: 0, freq: 14_439_000, slot: 2, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(name), text: Buf::from(text) };
+    let entry = |name: &[u8], text: &[u8]| Event { part: 0, src: Src::Aprs, ago_s: 0, freq: 14_439_000, slot: 2, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(name), text: Buf::from(text) };
     for (n, t) in [(&b"VE7GPL-7"[..], &b"one"[..]), (b"VA7IF-7", b"two")] {
         s.message_to_us(n, t, b"1", b"");
         s.log(&entry(n, t));
@@ -581,6 +581,28 @@ fn messages_read_all_and_delete_all() {
     assert!(s.request(Op::ClearMessages));
     assert_eq!(s.messages(), 0);
     assert_eq!(cycle(s).messages(), 0);
+}
+
+/// LINK-52.1, INBOX-7.1: the link's `MSG_READ` reads every unread message to us from one station (any case) and its
+/// log entry; another station's message and its entry stay unread.
+#[test]
+fn messages_read_from_one_station() {
+    let s = mount(SimFlash::new());
+    let entry = |name: &[u8], text: &[u8]| Event { src: Src::Aprs, ago_s: 0, freq: 14_439_000, slot: 2, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(name), text: Buf::from(text), part: 0 };
+    for (n, t) in [(&b"VE7GPL-7"[..], &b"one"[..]), (b"VA7IF-7", b"two"), (b"VE7GPL-7", b"three")] {
+        s.message_to_us(n, t, b"1", b"");
+        s.log(&entry(n, t));
+    }
+    assert!(s.request(Op::MessagesReadFrom(Buf::from(&b"ve7gpl-7"[..]))));
+    let read = |i: u16| s.message(i).map(|m| (m.peer, m.state == MsgState::Read));
+    for i in 0..s.messages() {
+        let (peer, r) = read(i).unwrap();
+        assert_eq!(r, peer.as_bytes() == b"VE7GPL-7", "{i}");
+    }
+    for i in 0..s.events() {
+        let e = s.event(i).unwrap();
+        assert_eq!(!e.unread, e.name.as_bytes() == b"VE7GPL-7", "log entry {i}");
+    }
 }
 
 /// INBOX-6.1: a record's age is real or unknown, never a guessed date. Stamped this power-on, an event's and a
@@ -689,7 +711,7 @@ fn other_tasks_records_pass_through() {
 }
 
 /// INBOX-3.1: at power-on the mail badge counts the unread messages to us (a read one or ours doesn't count). On
-/// the radio the log entry, the message and the heard row wait in the queue until the Storage task writes them;
+/// the radio the log entry, the message and the heard row wait in the queue until the store writer writes them;
 /// meanwhile there is no room for a link's channel records (LINK-41.1: only channel writes may queue together).
 #[test]
 fn the_radio_queue_and_the_mail_badge() {
@@ -859,14 +881,14 @@ fn heard_shows_every_message_the_log_only_ours() {
         }
         if let Some((from, text)) = rx.inbound.filter(|(f, t)| !s.message_heard(f.as_bytes(), rx.inbound_id.as_bytes(), t.as_bytes())) {
             s.message_to_us(from.as_bytes(), text.as_bytes(), rx.inbound_id.as_bytes(), rx.inbound_to.as_bytes());
-            s.log(&Event { src: Src::Aprs, ago_s: 0, freq: Default::default(), slot: 2, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(from.as_bytes()), text: Buf::from(text.as_bytes()) });
+            s.log(&Event { part: 0, src: Src::Aprs, ago_s: 0, freq: Default::default(), slot: 2, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(from.as_bytes()), text: Buf::from(text.as_bytes()) });
         }
         if let Some((from, to, text)) = rx.notice {
             let mut t = Buf::<64>::from(b"To ");
             t.push(to.as_bytes());
             t.push(b": ");
             t.push(text.as_bytes());
-            s.log(&Event { src: Src::Aprs, ago_s: 0, freq: Default::default(), slot: 2, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(from.as_bytes()), text: t });
+            s.log(&Event { part: 0, src: Src::Aprs, ago_s: 0, freq: Default::default(), slot: 2, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::from(from.as_bytes()), text: t });
         }
     };
     // the station screen's Message line (APRS-28): its station, with the clock at minute 600
@@ -936,4 +958,68 @@ fn aprs_13_8_message_numbers_go_on_after_power_cycle() {
     assert_eq!(send(&s, b"ninety-nine", 20), b":VE3KPW-9 :ninety-nine{99");
     let s = boot(s.into_parts().0);
     assert_eq!(send(&s, b"wrapped", 10), b":VE3KPW-9 :wrapped{1");
+}
+
+/// A long page heard as the radio logs it (DEC-4.5): its first record, then its later parts.
+fn log_long_page(s: &Store, a: &mut App, capcode: u32, text: &[u8]) {
+    use ferrite_core::decoders::{Page, PAGE_TEXT};
+    let mut p = Page { capcode, baud: 1200, function: 3, numeric: false, len: text.len() as u8, text: [0; PAGE_TEXT] };
+    p.text[..text.len()].copy_from_slice(text);
+    let e = a.pager_hit(&p, &ferrite_core::msg::LiveAll::default(), s).expect("shown");
+    assert!(s.log(&e));
+    ferrite_app::pager::log_parts(&e, &p, &mut |c| s.log(c));
+}
+
+/// DEC-4.5: a 240-character page is four records that keep their marks across a power cycle (the flags byte, in
+/// the CRC): the first unread and marked long, three parts read; after a restart the mail badge counts one page,
+/// and its text reads whole. Records without the marks (an event with a position) still read as whole events.
+#[test]
+fn dec_4_5_long_page_stored_as_parts() {
+    use ferrite_app::data::PART_LONG;
+    let s = mount(SimFlash::new());
+    assert!(s.log(&ev(Src::Aprs, 2)));
+    let text: Vec<u8> = (0..240usize).map(|i| b'a' + (i % 26) as u8).collect();
+    log_long_page(&s, &mut app(), 1_234_567, &text);
+    let s = cycle(s);
+    assert_eq!(s.events(), 5);
+    let head = s.event(3).unwrap();
+    assert_eq!((head.part, head.unread, head.text.as_bytes()), (PART_LONG, true, &text[..64]));
+    for i in 0..3u16 {
+        let e = s.event(i).unwrap();
+        assert_eq!((e.part, e.unread, e.id), (3 - i as u8, false, 1_234_567), "part {}", 3 - i);
+    }
+    let old = s.event(4).unwrap();
+    assert!(old.pos.is_some() && old.part == 0, "a position, no part");
+    let mut a = app();
+    s.restore(&mut a);
+    assert_eq!(a.badge(), 1, "one unread page");
+    let mut whole = Buf::new();
+    ferrite_app::pager::page_text(&s, 3, &head, &mut whole);
+    assert_eq!(whole.as_bytes(), &text[..]);
+}
+
+/// DEC-4.5: when the log wraps, a long page's first record can go (its sector is the oldest) while its later
+/// parts stay: they read as parts, never as a page (no first record among them, none unread), and the log screen
+/// and Pages leave them out (`ferrite-app`'s `dec_4_5_orphan_parts_not_shown`).
+#[test]
+fn dec_4_5_orphan_parts_after_the_log_wraps() {
+    let s = mount(SimFlash::new());
+    let cap = (EVENT_LOG.len() as u32 / 4096) * 31;
+    for n in 0..30 {
+        s.log(&ev(Src::Aprs, n));
+    }
+    // seq 30, the first sector's last record; its parts 31 and 32 in the next sector
+    let text: Vec<u8> = (0..150usize).map(|i| b'A' + (i % 26) as u8).collect();
+    log_long_page(&s, &mut app(), 7_777, &text);
+    for n in 33..=cap {
+        s.log(&ev(Src::Aprs, n)); // seq cap: the first sector again, erased
+    }
+    let s = cycle(s);
+    let n = s.events();
+    let pager: Vec<_> = (0..n).filter_map(|i| s.event(i)).filter(|e| e.src == Src::Pocsag).collect();
+    assert_eq!(pager.len(), 2, "the two parts are left");
+    assert!(pager.iter().all(|e| e.is_part() && !e.unread && e.id == 7_777));
+    let mut a = app();
+    s.restore(&mut a);
+    assert_eq!(a.badge(), 0, "no page unread");
 }

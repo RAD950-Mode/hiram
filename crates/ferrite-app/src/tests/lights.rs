@@ -368,3 +368,24 @@ fn an_open_squelch_without_a_carrier_lights_nothing() {
     t.live.slots[0].carrier = true;
     assert!(t.app.leds(&t.live, &dev(90, false)).green, "a carrier: green");
 }
+
+/// DISP-22.2 (decision 507): the keypad light is off while keyed, any key-up (PTT, a beacon: the live transmit
+/// state), whatever 0 7 4 5 says and with the screen held lit (0 7 4 3 on); it comes back at the unkey. Its PWM got
+/// into the transmitted audio.
+#[test]
+fn keypad_light_off_while_keyed() {
+    let mut t = T::new();
+    t.app.set.tx_light = true; // the screen stays lit through a transmission
+    for kl in [1u8, 3] {
+        t.app.set.keypad_light = kl;
+        t.tap(Key::Up);
+        t.wait(100);
+        assert!(t.app.keypad_lit() && t.app.keypad_duty() > 0, "lit before ({kl})");
+        t.live.tx.keyed = true; // a key-up: PTT, VOX or a beacon alike
+        t.wait(100);
+        assert!(!t.app.keypad_lit() && t.app.keypad_duty() == 0, "off while keyed ({kl})");
+        t.live.tx.keyed = false;
+        t.wait(100);
+        assert!(t.app.keypad_lit() && t.app.keypad_duty() > 0, "back after the unkey ({kl})");
+    }
+}

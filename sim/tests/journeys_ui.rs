@@ -341,7 +341,7 @@ fn sat_alarm_picker_stays_whole() {
     };
     let (mut a, mut b) = (Radio::new(), Radio::new());
     for r in [&mut a, &mut b] {
-        r.sim.jump(68);
+        r.sim.jump(ferrite_sim::simcore::jump_names().position(|n| n == "B22 Satellites").expect("the satellites page"));
         r.wait(1000);
         r.press(Key::Menu).wait(800); // the pass page, ISS an hour away
         r.press(Key::Digit(0)).wait(800); // the pointing page: "rises 1h02"

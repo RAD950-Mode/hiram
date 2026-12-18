@@ -13,6 +13,7 @@ use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::{Channel, ChannelStore, FLAG_HIDDEN, NO_ZONE, ZoneId};
 use crate::data::Op;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::slot::{chan_label, shift_text, tone_text, MODES};
 use crate::{App, Screen, MENU_TIMEOUT_MS};
@@ -66,6 +67,8 @@ pub enum Mode {
     Renumber,
 }
 
+crate::screens::shared::mix_variants!(Mode { List, Actions(n), Move, Renumber });
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Browse {
     /// [`PICKER`]: picking a view (C8); 0: a zone's channels; else 1 + an index into VIEWS.
@@ -74,6 +77,8 @@ pub struct Browse {
     pub cur: Cursor,
     pub mode: Mode,
 }
+
+crate::screens::shared::mix_fields!(Browse { view, zone, cur, mode });
 
 impl Browse {
     pub fn new() -> Self {
@@ -253,14 +258,14 @@ impl View for Browse {
                     }
                     5 => {
                         store.data().request(Op::Skip(c.num, !c.skip()));
-                        app.show_toast(c.name(), if c.skip() { b"back in scans" } else { b"skipped in scans" }, false);
+                        app.toast_t(c.name(), if c.skip() { txt!("back in scans") } else { txt!("skipped in scans") });
                         s.mode = Mode::List;
                     }
                     6 => {
                         // Decision 63: hidden from the lists, unless they show hidden ones.
                         let hide = c.flags & FLAG_HIDDEN == 0;
                         store.data().request(Op::Hide(c.num, hide));
-                        app.show_toast(c.name(), if hide { b"hidden from the lists" } else { b"shown in the lists" }, false);
+                        app.toast_t(c.name(), if hide { txt!("hidden from the lists") } else { txt!("shown in the lists") });
                         s.mode = Mode::List;
                     }
                     _ => {
@@ -273,7 +278,7 @@ impl View for Browse {
                 let z = self.cur.top;
                 let Some(c) = ch else { return };
                 if z != c.zone && !store.zone_room(z, c.num) {
-                    app.show_toast(b"Zone full", b"256 channels at most", false); // CHAN-35
+                    app.toast_t(b"Zone full", txt!("256 channels at most")); // CHAN-35
                 } else if z != c.zone && store.data().request(Op::Move(c.num, z)) {
                     app.show_toast(c.name(), zone_name(store, z).as_bytes(), false);
                 }
@@ -391,7 +396,7 @@ impl View for Browse {
                 chan_label(c.num, &mut l);
                 sub.push(l.as_bytes());
                 if let Some((m, _)) = db {
-                    dist_text(m, &mut right);
+                    dist_text(m, app.set.units, &mut right);
                     let _ = uwrite!(sub, " \u{b7} {}", Txt(f.as_bytes()));
                 } else {
                     right.set(f.as_bytes());
@@ -445,12 +450,12 @@ impl View for Browse {
 
     fn hints(self, _: &App) -> Hints {
         match (self.view, self.mode) {
-            (PICKER, _) => Hints::new(&[(ARROWS_UD, "Move"), ("OK", "Open"), ("BACK", "Back")]),
-            (V_BROADCAST, Mode::List) => Hints::new(&[(ARROWS_UD, "Move"), ("OK", "Listen"), ("BACK", "Views")]),
-            (_, Mode::List) => Hints::new(&[(ARROWS_UD, "Move"), ("OK", "Actions"), ("BACK", "Views")]),
-            (_, Mode::Actions(_)) => Hints::new(&[(ARROWS_UD, "Move"), ("OK", "Do it"), ("BACK", "List")]),
-            (_, Mode::Move) => Hints::new(&[("Knob", "Zone"), ("OK", "Move"), ("BACK", "Cancel")]),
-            (_, Mode::Renumber) => Hints::new(&[("Knob", "Number"), (ARROWS_LR, "10"), ("OK", "Set")]),
+            (PICKER, _) => hints!(UD "Move", "OK" "Open", "BACK" "Back"),
+            (V_BROADCAST, Mode::List) => hints!(UD "Move", "OK" "Listen", "BACK" "Views"),
+            (_, Mode::List) => hints!(UD "Move", "OK" "Actions", "BACK" "Views"),
+            (_, Mode::Actions(_)) => hints!(UD "Move", "OK" "Do it", "BACK" "List"),
+            (_, Mode::Move) => hints!("Knob" "Zone", "OK" "Move", "BACK" "Cancel"),
+            (_, Mode::Renumber) => hints!("Knob" "Number", LR "10", "OK" "Set"),
         }
     }
 }
@@ -467,7 +472,7 @@ fn play(app: &mut App, c: Channel) {
     if app.radio.bcast.is_some() {
         app.fm_set(f); // the reconciler retunes (MODE-2)
     } else if app.aprs_slot(app.active) {
-        return app.show_toast(b"APRS slot", b"pick A or B", false);
+        return app.toast_t(b"APRS slot", txt!("pick A or B"));
     } else {
         super::entry::tune_vfo(app, app.active, f as Freq10 * 1000);
     }
@@ -527,7 +532,7 @@ fn picker(app: &mut App, lcd: &mut impl Panel, store: &impl ChannelStore, cur: C
             // a zone as the zones page shows it: chips and count, dimmed when empty (CHAN-27, CHAN-30)
             let r = super::zones::ZoneRow::of(app, store, i);
             let sel = i == cur.sel;
-            if app.dirty(R_ROW + row, Mix::new().h(&2u8).any(&r).h(&sel).get()) {
+            if app.dirty(R_ROW + row, Mix::new().h(&2u8).h(&r).h(&sel).get()) {
                 super::zones::zone_row(lcd, LIST_Y + row as i32 * ROW1_H, ROW1_H, &r, sel, app.cue());
             }
             return;

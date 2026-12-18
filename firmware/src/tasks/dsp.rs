@@ -23,7 +23,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use ferrite_app::aprs_live::FRAME_MAX;
-use ferrite_core::audio::{afsk_tx_at, to_dac, tx_bits, uafsk, Decim, TxBits, BLOCK_DAC, BLOCK_IN, BLOCK_OUT};
+use ferrite_core::audio::{afsk_tx_at, burst_bits, to_dac, uafsk, Decim, TxBits, BLOCK_DAC, BLOCK_IN, BLOCK_OUT, BURST_MAX};
 use ferrite_core::decoders::{Claim, Decoder, Found};
 use ferrite_core::msg::{DecoderKind, DspCmd};
 
@@ -46,6 +46,20 @@ impl Frame {
     }
 }
 
+/// KISS-14 (decision 516): what one key-up sends: one frame (ours, or a KISS client's), or a KISS client's frames
+/// back to back, each after its 2-byte length (`ferrite_core::audio::burst_push`), [`BURST_MAX`] bytes at most.
+#[derive(Clone, Copy)]
+pub struct Burst {
+    pub len: u16,
+    /// The flags ahead of it, in 10 ms (the TX delay: KISS's, or 0 5 9 3's).
+    pub txdelay_10ms: u8,
+    /// FX.25 check bytes (16, 32, 64) for a frame alone, or 0 for plain AX.25 (APRS-45).
+    pub fx25: u8,
+    /// The AFSK level (APRS-49: 0 Low, 1 Mid, 2 High).
+    pub level: u8,
+    pub b: [u8; BURST_MAX],
+}
+
 /// What the decoder heard, for the APRS task: a frame, or an FX.25 block for it to correct (APRS-44: 0.27 to 1.03
 /// M instructions, 3 to 13 ms at 120 MHz, too long for this task's 8 ms halves).
 pub enum Heard {
@@ -59,7 +73,7 @@ pub enum Heard {
 /// Frames heard, to the UI task's APRS task: two deep (a second waits while the first is read; 672 B).
 pub static APRS_RX: Channel<M, Heard, 2> = Channel::new();
 /// A frame to send on the transmission the UI task just keyed, and its "sent" (true) or "not sent" (false).
-pub static AFSK_TX: Signal<M, Frame> = Signal::new();
+pub static AFSK_TX: Signal<M, Burst> = Signal::new();
 pub static AFSK_DONE: Signal<M, bool> = Signal::new();
 /// TERM-33, TERM-34: the transmit test's generator to play now (Some, from the key-up; another Some takes over
 /// seamlessly) or to stop (None, at the release), and the equaliser its samples go through (TERM-33.16).
@@ -205,8 +219,8 @@ impl RawOut {
         RawOut { pack: p, q: [(blank, 0); RAW_QUEUE], head: 0, n: 0, seq: 0 }
     }
 
-    /// A chunk of decoder samples in; the blocks made queued, and as many as fit sent.
-    /// Kept out-of-line so its `MAX_WIRE` frame buffer never overlaps `process_half -> feed`'s stack.
+    /// A chunk of decoder samples in; the blocks made queued, and as many as fit sent. In a frame of its own
+    /// (ferrite#471): inlined, its wire buffer sat in the task's poll frame on every block.
     #[inline(never)]
     fn chunk(&mut self, x: &[i16]) {
         let (q, head, n) = (&mut self.q, &mut self.head, &mut self.n);
@@ -292,6 +306,19 @@ pub fn meter_reset(on: bool) {
     });
 }
 
+/// TERM-44: a capture half through the meter, in a frame of its own (ferrite#471: inlined, the meter's report
+/// copies sat in the DSP task's poll frame on every block).
+#[cfg(feature = "bench")]
+#[inline(never)]
+fn meter_half(m: &mut ferrite_core::rxmeter::Meter, base: usize) {
+    for s in &audio::ADC_BUF[base..base + BLOCK_IN] {
+        if m.push(s.load(Relaxed)) {
+            let r = m.report;
+            METER.lock(|c| c.set(r));
+        }
+    }
+}
+
 /// TERM-44: the meter's last report.
 #[cfg(feature = "bench")]
 pub fn meter_report() -> ferrite_core::rxmeter::Report {
@@ -324,6 +351,12 @@ pub static CAPTURE_MAX_MS: AtomicU32 = AtomicU32::new(0);
 /// squelch, and the demodulator hearing 1200-baud data (each start of its carrier detect). With the squelch's
 /// opens (SQL-19.4), a packet lost shows where: no open, no capture, nothing heard, or heard but not framed.
 pub static CAPTURES: AtomicU32 = AtomicU32::new(0);
+/// APRS-56.7 (ferrite#566): captures found dead (running, but no half for [`CAPTURE_DEAD_MS`]) and started again.
+/// A shared register written back stale (ADC1's CTRL2, the APB clock enables) left the capture running with no
+/// samples, and APRS deaf until a restart; `hal::modify_shared` closes that, and this catches whatever else does it.
+pub static CAPTURE_RESTARTS: AtomicU32 = AtomicU32::new(0);
+/// A capture announces a half every 8 ms; none for this long and it's dead.
+pub const CAPTURE_DEAD_MS: u64 = 100;
 pub static HEARD: AtomicU32 = AtomicU32::new(0);
 /// APRS-56.4: the longest a capture half waited for the DSP task after its interrupt, and the longest the task
 /// spent on one, us since power-on: a half is 8 ms, so their sum over that loses audio (`late`).
@@ -741,9 +774,19 @@ pub async fn task() {
         #[cfg(not(all(feature = "tx", feature = "bench")))]
         let test = core::future::pending::<Option<core::convert::Infallible>>();
         // APRS is evicted on Hiram ARM builds; keep `AFSK_TX` arm pending so the dead 336 B signal &
-        // `Frame` future slot are GC'd for extra interrupt stack headroom.
-        let afsk_tx = core::future::pending::<Frame>();
-        match select4(DSP.receive(), audio::ADC_HALF.wait(), afsk_tx, test).await {
+        // `Burst` future slot are GC'd for extra interrupt stack headroom.
+        let afsk_tx = core::future::pending::<Burst>();
+        // APRS-56.7: while capturing, a half or, after CAPTURE_DEAD_MS without one, None (the capture is dead)
+        let half = async {
+            if !capturing {
+                return Some(audio::ADC_HALF.wait().await);
+            }
+            match embassy_futures::select::select(audio::ADC_HALF.wait(), embassy_time::Timer::after_millis(CAPTURE_DEAD_MS)).await {
+                embassy_futures::select::Either::First(h) => Some(h),
+                embassy_futures::select::Either::Second(()) => None,
+            }
+        };
+        match select4(DSP.receive(), half, afsk_tx, test).await {
             Either4::First(DspCmd::SstvForce(_)) => {}
             Either4::First(cmd @ (DspCmd::Decoder(_) | DspCmd::Audio(_) | DspCmd::Meter(_) | DspCmd::Squelch(_) | DspCmd::Sstv(_) | DspCmd::Acars(_) | DspCmd::Phased { .. })) => {
                 match cmd {
@@ -1011,7 +1054,14 @@ pub async fn task() {
                 }
             }
             Either4::First(DspCmd::Beep { .. }) => {} // beeps are the BK4829's (SND-11)
-            Either4::Second(half) => {
+            Either4::Second(None) => {
+                // APRS-56.7: running with no samples: started again from scratch, and counted
+                audio::capture_stop();
+                adc::init();
+                audio::capture_start();
+                CAPTURE_RESTARTS.fetch_add(1, Relaxed);
+            }
+            Either4::Second(Some(half)) => {
                 // APRS-56.4: the half's wake and work times, bench builds only (decision 363)
                 #[cfg(feature = "bench")]
                 let (t0, mhz) = (crate::hal::time::cycles(), crate::hal::clock::mhz().max(1));
@@ -1101,13 +1151,28 @@ pub async fn task() {
     }
 }
 
+/// ferrite#471 (as the UI task's SBAR-23 wrapper): a future polled from a function never inlined, so its locals (a
+/// burst's encoding, a picture's rows) live in that frame while it plays, not in the task's poll frame on every block
+/// of audio. Here, not shared with the UI task's, so it stays in the zero-wait flash with this task (memory.x).
+struct OwnFrame<F>(F);
+
+impl<F: core::future::Future> core::future::Future for OwnFrame<F> {
+    type Output = F::Output;
+    #[inline(never)]
+    fn poll(self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> core::task::Poll<F::Output> {
+        // SAFETY: a plain projection to the only field, which is never moved out of the pinned wrapper.
+        unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
+    }
+}
+
 /// One frame out of DAC1: both halves filled, then each half refilled as it goes out; mid-scale after the last
 /// sample, and stopped once that has played too.
-async fn play(f: &Frame) {
-    // The TX delay's flags first: the transmitter's key-up fits in them. FX.25 (APRS-45) when the frame asks for it.
+async fn play(f: &Burst) {
+    // The TX delay's flags first: the transmitter's key-up fits in them. FX.25 (APRS-45) when a frame alone asks
+    // for it; KISS-14: a client's frames back to back.
     let cfg = afsk_tx_at(f.txdelay_10ms as u16 * 10, f.level);
     let mut enc = None;
-    let mut m = uafsk::Modulator::from_bits(tx_bits(f.bytes(), f.fx25, &cfg, &mut enc), cfg);
+    let mut m = uafsk::Modulator::from_bits(burst_bits(&f.b[..f.len as usize], f.fx25, &cfg, &mut enc), cfg);
     let fill = |half: usize, m: &mut uafsk::Modulator<TxBits>| -> bool {
         let mut more = true;
         for d in &audio::DAC_BUF[half * BLOCK_DAC..(half + 1) * BLOCK_DAC] {

@@ -3,7 +3,7 @@
 //! range and range rate; Doppler per side (SAT-8); the sun's azimuth and elevation (SAT-19); the bearing on a
 //! magnetic compass (SAT-18).
 
-use super::fmath::{atan2, deg, rad, sin_cos, sqrt, wrap_tau};
+use super::fmath::{atan2, deg, floor, rad, sin_cos, sqrt, wrap_tau};
 use super::sgp4::{Error, Sgp4, State};
 use super::Elements;
 use crate::freq::Freq10;
@@ -87,7 +87,9 @@ impl Observer {
     pub fn sun(&self, unix: u32) -> (f32, f32) {
         let s = unix as i64 - J2000_NOON as i64;
         let (d, f) = (s.div_euclid(86_400), s.rem_euclid(86_400) as f32 / 86_400.0);
-        let turn = |a: f32, r: f32| ((r * d as f32) % 360.0 + r * f + a) % 360.0;
+        // degrees reduced by floor, not `%`: f32 `%` pulls in libm's fmodf (about 400 bytes) for this one place
+        let w360 = |x: f32| x - floor(x * (1.0 / 360.0)) * 360.0;
+        let turn = |a: f32, r: f32| w360(w360(r * d as f32) + r * f + a);
         let l = turn(280.460, 0.985_647_4);
         let g = rad(turn(357.528, 0.985_600_3));
         let (sg, cg) = sin_cos(g);
@@ -179,16 +181,24 @@ pub fn from_sun(sat: (f32, f32), sun: (f32, f32)) -> (i16, i16) {
     (r10(d) as i16, r10(sat.1 - sun.1) as i16)
 }
 
+/// The 16 compass points, three characters each (space-padded): one string instead of a table of slices.
+const POINTS: &str = "N  NNENE ENEE  ESESE SSES  SSWSW WSWW  WNWNW NNW";
+
+fn point(i: i32) -> &'static str {
+    let i = (i & 15) as usize * 3;
+    let p = &POINTS.as_bytes()[i..i + 3];
+    let n = p.iter().position(|&c| c == b' ').unwrap_or(3);
+    POINTS.get(i..i + n).unwrap_or("")
+}
+
 /// SAT-17: the compass point of a bearing, 16 of them ("SSW").
 pub fn point16(deg: f32) -> &'static str {
-    const P: [&str; 16] = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"];
-    P[((deg * (16.0 / 360.0) + 0.5) as i32 & 15) as usize]
+    point((deg * (16.0 / 360.0) + 0.5) as i32)
 }
 
 /// The rise direction for the toast and the plot ("SW"): 8 points.
 pub fn point8(deg: f32) -> &'static str {
-    const P: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-    P[((deg * (8.0 / 360.0) + 0.5) as i32 & 7) as usize]
+    point(((deg * (8.0 / 360.0) + 0.5) as i32 & 7) * 2)
 }
 
 #[cfg(test)]

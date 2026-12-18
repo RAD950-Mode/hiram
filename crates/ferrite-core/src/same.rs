@@ -1,10 +1,11 @@
 //! SAME headers (Specific Area Message Encoding; manual chapter 23, WX-4, WX-5): the decoder's text
 //! `ZCZC-ORG-EEE-PSSCCC-PSSCCC+TTTT-JJJHHMM-LLLLLLLL-` parsed into fixed fields, small enough to cross the
-//! task channel to the UI (which turns it into the alert screen's record). No heap; up to [`AREAS`] location
-//! codes are kept, the count of all of them too.
+//! task channel to the UI (which turns it into the alert screen's record). No heap; every location code a
+//! header may carry is kept (WX-10 matches on any of them, ferrite#564), with their count.
 
-/// Location codes kept (a header may carry 31).
-pub const AREAS: usize = 4;
+/// Location codes kept: all a header may carry (31). Fewer once missed a warning whose matching area came
+/// later in the list, and read past the kept ones (ferrite#564).
+pub const AREAS: usize = 31;
 
 /// One parsed header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,7 +14,8 @@ pub struct SameHeader {
     pub org: [u8; 3],
     /// Event code: TOR, SVR, RWT, ...
     pub event: [u8; 3],
-    /// The first location codes, PSSCCC as a number (039173), and how many the header had.
+    /// The location codes, PSSCCC as a number (039173), and how many the header had (more than [`AREAS`] is not
+    /// valid SAME: only the first [`AREAS`] are kept, use [`SameHeader::kept`]).
     pub areas: [u32; AREAS],
     pub n_areas: u8,
     /// Valid for this long after issue, minutes (+TTTT).
@@ -23,6 +25,13 @@ pub struct SameHeader {
     pub issued_min: u16,
     /// The sender (LLLLLLLL: "KCLE/NWS", "EC/GC/CA"), space padded.
     pub sender: [u8; 8],
+}
+
+impl SameHeader {
+    /// The location codes kept: never more than [`AREAS`], whatever `n_areas` says.
+    pub fn kept(&self) -> &[u32] {
+        &self.areas[..(self.n_areas as usize).min(AREAS)]
+    }
 }
 
 /// A plain loop, no iterator adaptor: the Radio task parses headers from interrupt context, and a generic
@@ -93,40 +102,55 @@ pub fn parse(h: &[u8]) -> Option<SameHeader> {
 }
 
 /// Common event codes (NWS and Environment Canada), with their names. Codes not here show as the code.
-const EVENTS: [(&[u8; 3], &str); 28] = [
-    (b"TOR", "Tornado warning"),
-    (b"TOA", "Tornado watch"),
-    (b"SVR", "Severe thunderstorm warning"),
-    (b"SVA", "Severe thunderstorm watch"),
-    (b"FFW", "Flash flood warning"),
-    (b"FFA", "Flash flood watch"),
-    (b"FLW", "Flood warning"),
-    (b"FLA", "Flood watch"),
-    (b"WSW", "Winter storm warning"),
-    (b"WSA", "Winter storm watch"),
-    (b"BZW", "Blizzard warning"),
-    (b"HWW", "High wind warning"),
-    (b"HUW", "Hurricane warning"),
-    (b"HUA", "Hurricane watch"),
-    (b"TRW", "Tropical storm warning"),
-    (b"SMW", "Special marine warning"),
-    (b"EWW", "Extreme wind warning"),
-    (b"TSW", "Tsunami warning"),
-    (b"TSA", "Tsunami watch"),
-    (b"CEM", "Civil emergency message"),
-    (b"EVI", "Evacuation immediate"),
-    (b"SPW", "Shelter in place warning"),
-    (b"CAE", "Child abduction emergency"),
-    (b"EAN", "Emergency action notification"),
-    (b"SVS", "Severe weather statement"),
-    (b"SPS", "Special weather statement"),
-    (b"RWT", "Required weekly test"),
-    (b"RMT", "Required monthly test"),
-];
+/// One a line: the code, a space, the name (one string, not a table of slices).
+const EVENTS: &str = "\
+    TOR Tornado warning\n\
+    TOA Tornado watch\n\
+    SVR Severe thunderstorm warning\n\
+    SVA Severe thunderstorm watch\n\
+    FFW Flash flood warning\n\
+    FFA Flash flood watch\n\
+    FLW Flood warning\n\
+    FLA Flood watch\n\
+    WSW Winter storm warning\n\
+    WSA Winter storm watch\n\
+    BZW Blizzard warning\n\
+    HWW High wind warning\n\
+    HUW Hurricane warning\n\
+    HUA Hurricane watch\n\
+    TRW Tropical storm warning\n\
+    SMW Special marine warning\n\
+    EWW Extreme wind warning\n\
+    TSW Tsunami warning\n\
+    TSA Tsunami watch\n\
+    CEM Civil emergency message\n\
+    EVI Evacuation immediate\n\
+    SPW Shelter in place warning\n\
+    CAE Child abduction emergency\n\
+    EAN Emergency action notification\n\
+    SVS Severe weather statement\n\
+    SPS Special weather statement\n\
+    RWT Required weekly test\n\
+    RMT Required monthly test";
 
 /// The event's name, if it is a common one.
 pub fn event_name(code: &[u8; 3]) -> Option<&'static str> {
-    EVENTS.iter().find(|(c, _)| *c == code).map(|&(_, n)| n)
+    coded(EVENTS, code)
+}
+
+/// The name for `code` in a table of "CODE name" lines (a three-character code; the app's own tables too).
+#[inline(never)]
+pub fn coded(table: &'static str, code: &[u8]) -> Option<&'static str> {
+    let b = table.as_bytes();
+    let mut i = 0;
+    while i + 4 <= b.len() {
+        let end = b[i..].iter().position(|&c| c == b'\n').map_or(b.len(), |p| i + p);
+        if b[i..i + 3] == *code {
+            return table.get(i + 4..end);
+        }
+        i = end + 1;
+    }
+    None
 }
 
 /// Tests and practice: logged and toasted, never the full-screen alert.
@@ -198,11 +222,11 @@ mod tests {
         assert_eq!(digits(b"4294967296"), None);
     }
 
-    /// WX-5: more areas than are kept still count; a sender longer than 8 is cut; no trailing dash is fine.
+    /// WX-5: six areas, all kept (ferrite#564); a sender longer than 8 is cut; no trailing dash is fine.
     #[test]
     fn many_areas_and_a_long_sender() {
         let h = parse(b"ZCZC-CIV-CEM-000001-000002-000003-000004-000005-000006+0100-0010000-LONGSENDER9").unwrap();
-        assert_eq!((h.n_areas, h.areas), (6, [1, 2, 3, 4]));
+        assert_eq!((h.n_areas, h.kept()), (6, &[1, 2, 3, 4, 5, 6][..]));
         assert_eq!((h.purge_min, h.issued_day, h.issued_min), (60, 1, 0));
         assert_eq!(&h.sender, b"LONGSEND");
         assert_eq!(org_name(&h.org), "Civil authority");
@@ -215,7 +239,7 @@ mod tests {
         let orgs = [b"WXR", b"CIV", b"EAS", b"PEP", b"XYZ"].map(org_name);
         assert_eq!(orgs, ["Weather service", "Civil authority", "Broadcaster", "Primary entry", "Unknown"]);
         assert_eq!(event_name(b"ZZZ"), None);
-        assert!(EVENTS.iter().all(|(c, n)| event_name(c) == Some(*n)), "every code finds its own name");
+        assert!(EVENTS.lines().all(|l| event_name(l.as_bytes()[..3].try_into().unwrap()) == Some(&l[4..])), "every code finds its own name");
         assert!(is_test(b"NPT") && is_test(b"DMO") && is_test(b"RMT"));
     }
 }

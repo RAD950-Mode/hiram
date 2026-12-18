@@ -97,53 +97,78 @@ pub struct MicEStatus {
     pub bits: u8,
     /// The bits are custom (C0 to C6) rather than standard.
     pub custom: bool,
-    /// The sending radio or tracker, from the comment's device codes: an index into [`MIC_E_DEVICES`].
+    /// The sending radio or tracker, from the comment's device codes: an index into [`MIC_E_NAMES`] ([`mic_e_name`]).
     pub device: Option<u8>,
 }
 
-/// Mic-E device codes and the radios they name, from the APRS device identification list (aprs-deviceid's
-/// tocalls.yaml by Hessu, OH7LZB, CC BY-SA 2.0). A comment starting with the type byte `` ` `` or `'` ends with one
-/// of the first group's two-byte suffixes; the legacy Kenwoods start with `>` or `]` and may end with one byte.
-pub const MIC_E_DEVICES: [(&[u8], &str); 32] = [
-    (b"_ ", "Yaesu VX-8"),
-    (b"_\"", "Yaesu FTM-350"),
-    (b"_#", "Yaesu VX-8G"),
-    (b"_$", "Yaesu FT1D"),
-    (b"_(", "Yaesu FT2D"),
-    (b"_0", "Yaesu FT3D"),
-    (b"_3", "Yaesu FT5D"),
-    (b"_1", "Yaesu FTM-300D"),
-    (b"_2", "Yaesu FTM-200D"),
-    (b"_4", "Yaesu FTM-500D"),
-    (b"_5", "Yaesu FTM-510D"),
-    (b"_6", "Yaesu FTX-1"),
-    (b"_7", "Yaesu FTM-310D"),
-    (b"_)", "Yaesu FTM-100D"),
-    (b"_%", "Yaesu FTM-400DR"),
-    (b"(5", "Anytone D578UV"),
-    (b"(8", "Anytone D878UV"),
-    (b"|3", "Byonics TinyTrak3"),
-    (b"|4", "Byonics TinyTrak4"),
-    (b"^A", "APRS Connect"),
-    (b"^v", "HinzTec anyfrog"),
-    (b"*v", "KissOZ Tracker"),
-    (b"*9", "NOR AVRT9"),
-    (b":2", "SQ8L VP-Tracker"),
-    (b" X", "SainSonic AP510"),
-    (b"[1", "APRSdroid"),
+/// Mic-E device codes, from the APRS device identification list (aprs-deviceid's tocalls.yaml by Hessu, OH7LZB,
+/// CC BY-SA 2.0). A comment starting with the type byte `` ` `` or `'` ends with one of the first group's two-byte
+/// suffixes; the legacy Kenwoods start with `>` or `]` and may end with one byte. A one-byte code is 0-padded; the
+/// radios they name are [`MIC_E_NAMES`], in the same order.
+const MIC_E_CODES: [[u8; 2]; 32] = [
+    *b"_ ", // Yaesu VX-8
+    *b"_\"", // Yaesu FTM-350
+    *b"_#", // Yaesu VX-8G
+    *b"_$", // Yaesu FT1D
+    *b"_(", // Yaesu FT2D
+    *b"_0", // Yaesu FT3D
+    *b"_3", // Yaesu FT5D
+    *b"_1", // Yaesu FTM-300D
+    *b"_2", // Yaesu FTM-200D
+    *b"_4", // Yaesu FTM-500D
+    *b"_5", // Yaesu FTM-510D
+    *b"_6", // Yaesu FTX-1
+    *b"_7", // Yaesu FTM-310D
+    *b"_)", // Yaesu FTM-100D
+    *b"_%", // Yaesu FTM-400DR
+    *b"(5", // Anytone D578UV
+    *b"(8", // Anytone D878UV
+    *b"|3", // Byonics TinyTrak3
+    *b"|4", // Byonics TinyTrak4
+    *b"^A", // APRS Connect
+    *b"^v", // HinzTec anyfrog
+    *b"*v", // KissOZ Tracker
+    *b"*9", // NOR AVRT9
+    *b":2", // SQ8L VP-Tracker
+    *b" X", // SainSonic AP510
+    *b"[1", // APRSdroid
     // legacy: the type byte and the suffix byte
-    (b">", "Kenwood TH-D7A"),
-    (b">=", "Kenwood TH-D72"),
-    (b">^", "Kenwood TH-D74"),
-    (b">&", "Kenwood TH-D75"),
-    (b"]", "Kenwood TM-D700"),
-    (b"]=", "Kenwood TM-D710"),
+    [b'>', 0], // Kenwood TH-D7A
+    *b">=", // Kenwood TH-D72
+    *b">^", // Kenwood TH-D74
+    *b">&", // Kenwood TH-D75
+    [b']', 0], // Kenwood TM-D700
+    *b"]=", // Kenwood TM-D710
 ];
 
-/// The Mic-E comment `c` without its device codes, and the device they name ([`MIC_E_DEVICES`]). An unknown
+/// The radios the codes name, NUL-separated (one string, not a table of slices): [`mic_e_name`].
+pub const MIC_E_NAMES: &str = "\
+    Yaesu VX-8\0Yaesu FTM-350\0Yaesu VX-8G\0Yaesu FT1D\0Yaesu FT2D\0Yaesu FT3D\0Yaesu FT5D\0\
+    Yaesu FTM-300D\0Yaesu FTM-200D\0Yaesu FTM-500D\0Yaesu FTM-510D\0Yaesu FTX-1\0Yaesu FTM-310D\0\
+    Yaesu FTM-100D\0Yaesu FTM-400DR\0Anytone D578UV\0Anytone D878UV\0Byonics TinyTrak3\0\
+    Byonics TinyTrak4\0APRS Connect\0HinzTec anyfrog\0KissOZ Tracker\0NOR AVRT9\0SQ8L VP-Tracker\0\
+    SainSonic AP510\0APRSdroid\0Kenwood TH-D7A\0Kenwood TH-D72\0Kenwood TH-D74\0Kenwood TH-D75\0\
+    Kenwood TM-D700\0Kenwood TM-D710";
+
+/// The radio Mic-E device `i` ([`MicEStatus::device`]) names.
+pub fn mic_e_name(i: u8) -> Option<&'static str> {
+    let b = MIC_E_NAMES.as_bytes();
+    let (mut start, mut k) = (0, 0);
+    for j in 0..=b.len() {
+        if b.get(j).is_none_or(|&c| c == 0) {
+            if k == i {
+                return MIC_E_NAMES.get(start..j);
+            }
+            (k, start) = (k + 1, j + 1);
+        }
+    }
+    None
+}
+
+/// The Mic-E comment `c` without its device codes, and the device they name ([`mic_e_name`]). An unknown
 /// suffix after `` ` `` or `'` stays (it may be text); the type byte goes whatever follows.
 pub fn mic_e_device(c: &[u8]) -> (&[u8], Option<u8>) {
-    let find = |code: &[u8]| MIC_E_DEVICES.iter().position(|(k, _)| *k == code).map(|i| i as u8);
+    let find = |code: &[u8]| MIC_E_CODES.iter().position(|k| k[..if k[1] == 0 { 1 } else { 2 }] == *code).map(|i| i as u8);
     match c.split_first() {
         Some((b'`' | b'\'', rest)) => match rest.len().checked_sub(2).map(|n| rest.split_at(n)) {
             Some((text, sfx)) if find(sfx).filter(|&i| (i as usize) < 26).is_some() => (text, find(sfx)),

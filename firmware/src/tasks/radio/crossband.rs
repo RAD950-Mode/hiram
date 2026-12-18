@@ -23,7 +23,14 @@ impl Radio {
         };
         let sides = [cfg.side1 % SLOTS as u8, cfg.side2 % SLOTS as u8];
         let f = sides.map(|s| self.slots[s as usize].freq);
-        if let Err(why) = xb::sides_ok(f, self.path.relay()) {
+        let dst = cfg.rx_only_side().map_or(1, usize::from);
+        let tx_freq = if cfg.one_way() { self.tx.plan.map_or(f[dst], |p| p.0) } else { f[dst] };
+        let mut check_res = xb::sides_ok(f, self.path.relay());
+        if check_res.is_ok() && cfg.one_way() {
+            let src = 1 - dst;
+            check_res = xb::sides_ok([f[src], tx_freq], self.path.relay());
+        }
+        if let Err(why) = check_res {
             self.live.mode = ModeLive::Xb(ferrite_core::msg::XbLive { stopped: why as u8, ..Default::default() });
             log(b"xb refused ", why as u32);
             return;
@@ -35,7 +42,7 @@ impl Radio {
         speaker(false);
         let rep = Repeater::new(cfg, now);
         self.live.mode = ModeLive::Xb(rep.live);
-        self.xb = Some(XbRun { rep, sides, hop: 0, hop_t: now });
+        self.xb = Some(XbRun { rep, sides, tx_freq, hop: 0, downlink_tone_open: false, hop_t: now });
         log(b"xb on, side 1 khz ", f[0] / 100);
     }
 
@@ -83,10 +90,12 @@ impl Radio {
                 self.tune_chip(n, Some((s, self.slots[s as usize].rx_freq()))).await;
             }
         }
+        let rx_only = x.rep.cfg.rx_only_side();
         let listen = match x.rep.from() {
             Some(from) => from,
             None => {
-                if now.wrapping_sub(x.hop_t) >= XB_TURN_MS {
+                // Let a source finish its detect time (ferrite#565) and keep audio on a tone-qualified downlink.
+                if now.wrapping_sub(x.hop_t) >= XB_TURN_MS && !x.rep.pending(x.hop) && !x.downlink_tone_open {
                     (x.hop, x.hop_t) = (x.hop ^ 1, now);
                 }
                 x.hop
@@ -98,6 +107,7 @@ impl Radio {
             self.select_rx(lf, Cause::Auto).await; // never the relay: refused instead (checked at start)
         }
         let mut heard = [None; 2];
+        x.downlink_tone_open = false;
         let n = Sel::rx(lf).chip();
         if self.path.rx_now() == Rx::Bk(Sel::rx(lf)) && self.has(n) && keyed_chip != Some(n) {
             let mut bk = self.chip(n);
@@ -105,6 +115,7 @@ impl Radio {
             let sl = self.slots[ls as usize];
             let gate = x.rep.cfg.flags & ferrite_core::msg::XbCfg::TONE_GATE != 0 && sl.rx_tone != 0;
             let open = st.squelch_open && (!gate || radio_chip::tone_heard(sl.rx_tone, &st));
+            x.downlink_tone_open = rx_only == Some(listen) && gate && open;
             heard[listen as usize] = Some(open);
             self.live.slots[ls as usize].rssi = rssi;
             if x.rep.from() == Some(listen) || x.rep.from().is_none() {
@@ -128,16 +139,22 @@ impl Radio {
             None => {}
         }
         // Audio (XB-15): the passing side's chip always (its audio is what goes out); the speaker per the
-        // setting, or SIDE1's monitor on that side.
+        // setting, or SIDE1's monitor on that side. In one-way mode, the Speaker setting controls only the
+        // target/downlink (rx_only) side so the local handheld's relayed voice is not played back out of
+        // the radio (SIDE1 still monitors either side).
         let from = x.rep.from();
         let spk_set = x.rep.cfg.flags & ferrite_core::msg::XbCfg::SPEAKER != 0;
         let mut heard_slot = None;
+        let mut rx_only_open = false;
         for i in 0..2u8 {
             let s = x.sides[i as usize];
             let n = Sel::rx(self.slots[s as usize].freq).chip();
             let open = from == Some(i) || heard[i as usize] == Some(true);
             if open {
                 heard_slot = Some(s);
+                if rx_only == Some(i) {
+                    rx_only_open = true;
+                }
             }
             if self.has(n) && keyed_chip != Some(n) {
                 self.chip(n).af_out(if open { AfOut::Normal } else { AfOut::Mute });
@@ -146,7 +163,11 @@ impl Radio {
             sl.squelch_open = open;
             sl.carrier = open; // the chip's own decision (SQL-13.1)
         }
-        let spk = heard_slot.is_some_and(|s| spk_set || self.monitor & 1 << s != 0);
+        let spk = if rx_only.is_some() {
+            (rx_only_open && spk_set) || heard_slot.is_some_and(|s| self.monitor & 1 << s != 0)
+        } else {
+            heard_slot.is_some_and(|s| spk_set || self.monitor & 1 << s != 0)
+        };
         if self.path.keyed().is_some() {
             AMP_EN[0].write(true); // the audio stage carries the repeat audio (stock: PB8 on)
             AMP_EN[1].write(spk);
@@ -183,7 +204,7 @@ impl Radio {
         }
         let to = x.sides[1 - from as usize];
         let rx = self.slots[x.sides[from as usize] as usize].freq;
-        let f = self.slots[to as usize].freq;
+        let f = if x.rep.cfg.one_way() { x.tx_freq } else { self.slots[to as usize].freq };
         let power = x.rep.cfg.power.min(1);
         let Some((region, extend)) = self.tx.region else {
             x.rep.refused(now);
@@ -228,7 +249,9 @@ impl Radio {
         self.ldo_on(n);
         // Decision 95: the TX side's own bandwidth (stock takes the receiving channel's).
         let narrow = self.slots[to as usize].narrow;
-        let setup = self.tx_chip_setup(f, narrow, tone, false); // the user's mic gain, as stock's repeater
+        // the user's mic gain, as stock's repeater; stock's filters, never SND-15's (SND-15.3): it passes on received
+        // audio, whose sub-tone the high-pass keeps out
+        let setup = radio_chip::TxSetup { voice_off: 0, ..self.tx_chip_setup(f, narrow, tone, false) };
         self.tx_take(n); // TX-49, TX-49.2: no decoder's tone under the relayed audio, and each set up again after
         radio_chip::tx_setup(&mut self.chip(n), &setup);
         self.rx_set[n as usize] = None; // SQL-18.10: the next receive tune is the full one
@@ -277,6 +300,7 @@ impl Radio {
             self.tuned[n as usize] = None;
         }
         self.tx.data = None;
+        self.tx.end_heard.unkeyed(); // TONE-8.1: a pass's end tone isn't played after a later PTT release
         self.live.tx.keyed = false;
     }
 }

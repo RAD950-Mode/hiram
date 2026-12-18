@@ -260,8 +260,11 @@ pub mod why {
     pub const AUDIO: u16 = 1 << 7;
     /// PWR-26.1, SAT-6: satellite passes being predicted.
     pub const PREDICT: u16 = 1 << 8;
+    /// SAFE-8.4 (#559): a redraw at 24 MHz took over [`super::SLOW_DRAW_MS`] (a whole screen there is about 0.9 s,
+    /// all of it without a turn for the watchdog), held [`super::SLOW_HOLD_MS`] ([`super::slow_holds`]).
+    pub const SLOW: u16 = 1 << 9;
     /// Their names, bit 0 first (the cable log and the readback's `why`).
-    pub const NAMES: [&str; 9] = ["input", "decode", "scan", "mode", "tx", "alert", "link", "audio", "predict"];
+    pub const NAMES: [&str; 10] = ["input", "decode", "scan", "mode", "tx", "alert", "link", "audio", "predict", "slow"];
 }
 
 /// PWR-26.1: a key or the knob keeps the build's speed this long (as Low Power Mode's boost, PWR-24.10).
@@ -278,7 +281,7 @@ pub fn governor(reasons: u16, last_high_ms: u32, now: u32) -> bool {
 }
 
 /// PWR-26: the speed to switch to this turn: Some(true) 24 MHz, Some(false) the build's, None stay as it is.
-/// Audio running (`audio_busy`) never switches (PWR-26.4); Fixed (0 9 9 4) is the build's speed always (PWR-26.5);
+/// Audio running (`audio_busy`) never switches (PWR-26.4); Fixed (0 9 9 3) is the build's speed always (PWR-26.5);
 /// in Low Power Mode its own timing decides (`lpm_wait`, [`lpm_low_in`]: PWR-24.9, PWR-24.10); otherwise the
 /// governor.
 pub fn clock_target(fixed: bool, lpm_wait: Option<u32>, reasons: u16, last_high_ms: u32, now: u32, audio_busy: bool) -> Option<bool> {
@@ -299,9 +302,57 @@ pub fn top_wanted(fixed: bool, lpm_wait: Option<u32>, reasons: u16, audio_busy: 
     !fixed && lpm_wait.is_none() && !audio_busy && reasons & why::PREDICT != 0
 }
 
+/// SAFE-8.4 (#559): a redraw at 24 MHz longer than this raises the clock ([`why::SLOW`]).
+pub const SLOW_DRAW_MS: u32 = 500;
+/// SAFE-8.4 (#559): the slow reason's hold after a slow redraw (then PWR-26.3's second), so a screen that is slow
+/// to draw doesn't flap between the speeds every other pass.
+pub const SLOW_HOLD_MS: u32 = 5000;
+
+/// SAFE-8.4 (#559): a redraw that took `draw_ms` with the core at 24 MHz (`low`) was slow: the governor raises the
+/// clock for the next ones ([`why::SLOW`]).
+pub fn slow_draw(low: bool, draw_ms: u32) -> bool {
+    low && draw_ms > SLOW_DRAW_MS
+}
+
+/// SAFE-8.4 (#559): the slow reason still holds `since` ms after the last slow redraw.
+pub fn slow_holds(since: u32) -> bool {
+    since < SLOW_HOLD_MS
+}
+
 /// PWR-26.1: the input reason: a key or the knob `since_input` ms ago, the screen lit.
 pub fn input_holds(since_input: u32, dark: bool) -> bool {
     !dark && since_input < INPUT_MS
+}
+
+/// SAFE-8.5 (#559): the longest a UART flush waits, however much is queued: well inside the watchdog's 4.4 s.
+pub const FLUSH_MAX_MS: u32 = 250;
+/// SAFE-8.5 (#559): the bytes a flush allows for beyond what is queued: the data register, the shift register, and
+/// one spare.
+pub const FLUSH_SLACK: u32 = 3;
+
+/// SAFE-8.5 (#559): the core cycles a UART flush may wait for the port's TDC at `baud`, with a core of `sysclk` Hz:
+/// `queued` bytes still to hand over plus [`FLUSH_SLACK`], each 12 bit times (a start bit, 8 data, up to 2 stop, one
+/// spare), at most [`FLUSH_MAX_MS`]. A port never started (`baud` 0) counts as 1200 baud.
+pub fn flush_cycles(sysclk: u32, baud: u32, queued: u32) -> u32 {
+    let bits = queued.saturating_add(FLUSH_SLACK) as u64 * 12;
+    let cycles = bits * sysclk as u64 / baud.max(1200) as u64;
+    cycles.min(sysclk as u64 / 1000 * FLUSH_MAX_MS as u64) as u32
+}
+
+/// SAFE-8.5 (#559): polls `done` until it says true or `budget` cycles have gone by on `now` (a wrapping cycle
+/// counter): false when it never came. `done` is asked once more at the end, so a flag set just as time ran out
+/// counts. One copy for every caller (`dyn`): the firmware's UART flushes (`hal::uart::flush`).
+#[inline(never)]
+pub fn wait_cycles(now: &mut dyn FnMut() -> u32, budget: u32, done: &mut dyn FnMut() -> bool) -> bool {
+    let t0 = now();
+    loop {
+        if done() {
+            return true;
+        }
+        if now().wrapping_sub(t0) >= budget {
+            return done();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -332,8 +383,8 @@ mod tests {
         assert!(input_holds(0, false) && input_holds(2_999, false));
         assert!(!input_holds(3_000, false), "3 s on");
         assert!(!input_holds(100, true), "dark screen");
-        assert_eq!(why::NAMES.len(), 9);
-        assert_eq!(why::PREDICT, 1 << (why::NAMES.len() - 1));
+        assert_eq!(why::NAMES.len(), 10);
+        assert_eq!(why::SLOW, 1 << (why::NAMES.len() - 1));
     }
 
     /// PWR-26.4: audio running never switches, whatever else wants; PWR-26.5: Fixed is the build's speed always;
@@ -504,5 +555,59 @@ mod tests {
         let top = Tree::new(30);
         assert_eq!(top.mhz(), 240);
         assert_eq!(top.pll_cfg(), 1 << 31 | 1 << 16 | (29 & 0xF) << 18 | 1 << 29, "x30 is code 29");
+    }
+
+    /// SAFE-8.5 (#559): a flag that never sets ends the wait within its budget, false; one that sets ends it true.
+    #[test]
+    fn bounded_wait_gives_up() {
+        let mut t = 0u32;
+        let mut polls = 0u32;
+        let ok = wait_cycles(&mut || { t = t.wrapping_add(7); t }, 1000, &mut || { polls += 1; false });
+        assert!(!ok, "a flag that never sets");
+        assert!(t <= 1000 + 14, "gave up within its budget (+ a poll): {t}");
+        assert!(polls > 100, "polled meanwhile: {polls}");
+        // across the counter's wrap
+        let mut t = u32::MAX - 50;
+        assert!(!wait_cycles(&mut || { t = t.wrapping_add(10); t }, 500, &mut || false));
+        assert!(t < 500, "stopped after the wrap: {t}");
+        // the flag coming on the fifth poll
+        let mut n = 0;
+        let mut t = 0u32;
+        assert!(wait_cycles(&mut || { t += 1; t }, 1_000_000, &mut || { n += 1; n == 5 }));
+        assert!(t < 10);
+    }
+
+    /// SAFE-8.5 (#559): a flush's budget is a few byte times at the port's rate, at the core's speed; what's queued
+    /// adds to it; never past FLUSH_MAX_MS.
+    #[test]
+    fn flush_budget() {
+        // 115200 at 120 MHz: 3 bytes of 12 bits = 36 bits, 312.5 us = 37_500 cycles
+        assert_eq!(flush_cycles(120_000_000, 115_200, 0), 37_500);
+        assert_eq!(flush_cycles(24_000_000, 115_200, 0), 7_500, "a fifth at 24 MHz");
+        assert_eq!(flush_cycles(24_000_000, 921_600, 0), 937);
+        assert_eq!(flush_cycles(120_000_000, 115_200, 7), 125_000, "ten bytes");
+        assert_eq!(flush_cycles(120_000_000, 0, 0), flush_cycles(120_000_000, 1200, 0), "never started: 1200");
+        assert_eq!(flush_cycles(120_000_000, 9600, u32::MAX), 120_000 * FLUSH_MAX_MS, "capped");
+        assert!(flush_cycles(240_000_000, 1200, 1000) as u64 <= 240_000_000 / 4);
+    }
+
+    /// SAFE-8.4 (#559): a redraw at 24 MHz over half a second raises the clock (the slow reason), held 5 s, then the
+    /// governor's usual second; a slow one at the build's speed, or a quick one at 24 MHz, doesn't.
+    #[test]
+    fn governor_raises_after_slow_draw() {
+        assert!(slow_draw(true, 501) && slow_draw(true, 900), "slow at 24 MHz");
+        assert!(!slow_draw(true, 500) && !slow_draw(true, 30), "quick enough");
+        assert!(!slow_draw(false, 2000), "already at the build's speed");
+        // the UI task: a slow draw at `t`, then each pass's reasons
+        let t = 100_000u32;
+        let why_at = |now: u32| if slow_holds(now.wrapping_sub(t)) { why::SLOW } else { 0 };
+        assert_eq!(clock_target(false, None, why_at(t + 10), t + 10, t + 10, false), Some(false), "raised at once");
+        assert_eq!(clock_target(false, None, why_at(t + 4_999), t + 4_999, t + 4_999, false), Some(false), "held");
+        assert_eq!(why_at(t + 5_000), 0, "the hold over");
+        assert_eq!(clock_target(false, None, why_at(t + 5_500), t + 4_999, t + 5_500, false), Some(false), "PWR-26.3's second");
+        assert_eq!(clock_target(false, None, why_at(t + 6_000), t + 4_999, t + 6_000, false), Some(true), "then 24 MHz");
+        assert_eq!(clock_target(false, None, why::SLOW, 0, 5_000, true), None, "audio running: never (PWR-26.4)");
+        assert_eq!(clock_target(false, Some(100), why::SLOW, 0, 5_000, false), Some(false), "Low Power Mode decides by its own timing");
+        assert_eq!(clock_target(false, Some(0), why::SLOW, 5_000, 5_000, false), Some(true));
     }
 }

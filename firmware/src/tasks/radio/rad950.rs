@@ -53,7 +53,7 @@ impl Radio {
                 if self.bfo.is_some() {
                     self.bfo_stop_sync();
                 }
-                let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+                let _ = self.broadcast(BroadcastCmd::Off).await;
                 self.tuned = [None; 2];
                 self.live.mode = ModeLive::Off;
                 let f = self.slots[self.active as usize].freq;
@@ -71,7 +71,7 @@ impl Radio {
         #[cfg(feature = "tx")]
         if dial >= mhz(30) {
             if self.si.mode().is_some() {
-                let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+                let _ = self.broadcast(BroadcastCmd::Off).await;
             }
             let rx_freq = dial.saturating_add(150); // +1,500 Hz USB audio passband center
             let reg36 = default_bfo_reg36(rx_freq);
@@ -712,6 +712,7 @@ impl Radio {
             rx_tone: 0,
             rx_tail: false,
             data: false,
+            voice_off: 0,
         };
         radio_chip::tune_rest(&mut self.chip(rx_chip), &rx_setup);
         // Stock `AF_GAIN_RX` (gain2=43, dac=15) is calibrated for FM speaker drive and clips the
@@ -836,7 +837,7 @@ impl Radio {
             let _ = self.si.mute(true, &mut BusyDelay);
             let _ = self.si.volume(0, &mut BusyDelay);
         } else if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
-            let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+            let _ = self.broadcast(BroadcastCmd::Off).await;
         }
         speaker(false);
         let n = Sel::tx(freq).chip();
@@ -1028,7 +1029,7 @@ impl Radio {
                 let _ = self.si.mute(true, &mut BusyDelay);
                 let _ = self.si.volume(0, &mut BusyDelay);
             } else if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
-                let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+                let _ = self.broadcast(BroadcastCmd::Off).await;
             }
             self.tx.aux_partial = true;
             crate::chan::AUX_DIG_ACTIVE_GEN.store(gen, core::sync::atomic::Ordering::Release);

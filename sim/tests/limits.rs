@@ -214,3 +214,53 @@ fn full_nearby_from_hold_vm() {
     quiet(r);
     judge(&costs.borrow());
 }
+
+/// INBOX-6.2: the APRS inbox (0 5 2) with the event log full of APRS entries and no pages, and 17 messages: each
+/// frame's reads stay under 100 ms (two users' reports, Dec 5, 2026: on 0.9.10 the inbox turned sluggish and the
+/// watchdog restarted the radio after a few key presses; it read the whole log about five times a key, 675 ms a
+/// frame here before the fix, more at a lowered core clock and with each record's CRC).
+#[test]
+fn full_log_inbox() {
+    let costs: Costs = Rc::default();
+    let step = Rc::new(RefCell::new(String::new()));
+    let r = Radio::with(Stored::Sample);
+    {
+        let s = r.sim.store();
+        let e = ferrite_app::data::Event { src: ferrite_app::data::Src::Aprs, ago_s: 60, freq: 14_439_000, slot: 2, unread: false, id: 0, x: 0, y: 0, pos: None, part: 0, name: ferrite_ui::text::Buf::from(&b"VE3ABC-9"[..]), text: ferrite_ui::text::Buf::from(&b"!4500.00N/07500.00W>"[..]) };
+        for _ in 0..1100 {
+            assert!(s.log(&e));
+        }
+        for i in 0..17 {
+            s.message_in(i % 2 == 0, b"VE3ABC-9", format!("message {i}").as_bytes(), 600);
+        }
+    }
+    let img = r.sim.flash_image();
+    drop(r);
+    let mut r = Radio::with(Stored::Image(img));
+    assert!(r.sim.store().data().events() > 900, "the log full");
+    let (c2, s2) = (costs.clone(), step.clone());
+    let last = Rc::new(RefCell::new((u64::MAX, 0u64)));
+    r.rec = Some(Box::new(move |sim| {
+        let f = sim.store().nor();
+        let mut l = last.borrow_mut();
+        if l.0 != u64::MAX {
+            let ms = ((f.reads - l.0) as f64 * READ_US + (f.read_bytes - l.1) as f64 * BYTE_US) / 1000.0;
+            if ms > 1.0 {
+                c2.borrow_mut().push((sim.screen_name().to_string(), s2.borrow().clone(), ms));
+            }
+        }
+        *l = (f.reads, f.read_bytes);
+    }));
+    *step.borrow_mut() = "open".into();
+    r.menu("0 5 2").wait(400);
+    for i in 0..4 {
+        *step.borrow_mut() = format!("Down {i}");
+        r.press(Key::Down).wait(300);
+    }
+    *step.borrow_mut() = "knob +3".into();
+    r.knob(3).wait(300);
+    quiet(r);
+    judge(&costs.borrow());
+    let worst = costs.borrow().iter().map(|c| c.2).fold(0.0, f64::max);
+    assert!(worst <= 100.0, "the inbox's worst frame on a full log: {worst:.0} ms");
+}

@@ -1,5 +1,5 @@
-//! Writes the SPI parts (decision 335, UPD-20) for a firmware build: the text pack, the boot logo and the terminal's
-//! templates, each with its header (`ferrite_core::part`), and `parts.json` naming each part's place and maximum
+//! Writes the SPI parts (decision 335, UPD-20) for a firmware build: the text pack, the boot logo,
+//! predictive text's words and the channel-name fonts (ferrite#463), each with its header (and the airline table, decision 495, with its own) (`ferrite_core::part`), and `parts.json` naming each part's place and maximum
 //! size, for `tools/ffw.py` to pack into the `.ffw`.
 //!
 //!     cargo run -q -p ferrite-sim --bin ferrite-mkparts -- --build ID OUT_DIR
@@ -25,9 +25,15 @@ fn main() {
     for (i, (k, n, body)) in written.iter().enumerate() {
         let magic = std::str::from_utf8(&k.magic).unwrap();
         let _ = write!(json, "  {{\"file\": \"{}\", \"magic\": \"{magic}\", \"addr\": {}, \"max\": {}}}", k.file, k.slot.start, k.slot.len());
-        json.push_str(if i + 1 < written.len() { ",\n" } else { "\n" });
+        json.push_str(if i + 1 < written.len() { ",\n" } else { "" });
         println!("{}: {n} bytes (body {body}), at 0x{:06X}, {} KB slot", k.file, k.slot.start, k.slot.len() >> 10);
     }
+    // The airline table (decision 495): no build header, the same bytes for every build.
+    let air = ferrite_sim::parts::airlines();
+    let (file, slot) = (ferrite_core::airlines::FILE, ferrite_core::layout::AIRLINES);
+    std::fs::write(out.join(file), &air).unwrap();
+    let _ = write!(json, ",\n  {{\"file\": \"{file}\", \"magic\": \"FAIR\", \"addr\": {}, \"max\": {}}}\n", slot.start, slot.len());
+    println!("{file}: {} bytes ({} airlines), at 0x{:06X}, {} KB slot", air.len(), ferrite_core::airlines::check_table(&air).unwrap_or(0), slot.start, slot.len() >> 10);
     json.push_str("]\n");
     std::fs::write(out.join("parts.json"), json).unwrap();
 }

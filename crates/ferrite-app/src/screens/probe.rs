@@ -16,6 +16,7 @@ use super::scan::ago;
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::slot::tone_text;
 use crate::{App, Screen};
@@ -162,7 +163,7 @@ impl View for ToneSearch {
                 }
                 app.save_channel(self.slot, None);
                 app.back();
-                app.show_toast(b"Tone saved", b"in the channel", false);
+                app.toast_t(b"Tone saved", txt!("in the channel"));
             }
             (Key::Exit, Press::Short, false) => app.back(), // TSRCH-5: tones unchanged
             _ => {}
@@ -236,15 +237,15 @@ impl View for ToneSearch {
     fn hints(self, app: &App) -> Hints {
         let ch = app.slot(self.slot).on_channel();
         if self.ask_tx && ch {
-            Hints::new(&[("OK", "TX too"), ("#", "Save"), ("BACK", "RX only")])
+            hints!("OK" "TX too", "#" "Save", "BACK" "RX only")
         } else if self.ask_tx {
-            Hints::new(&[("OK", "TX too"), ("BACK", "RX only")])
+            hints!("OK" "TX too", "BACK" "RX only")
         } else if app.radio.hits[0].what != 0 && ch {
-            Hints::new(&[("OK", "Apply"), ("#", "Save"), ("BACK", "Cancel")])
+            hints!("OK" "Apply", "#" "Save", "BACK" "Cancel")
         } else if app.radio.hits[0].what != 0 {
-            Hints::new(&[("OK", "Apply"), ("BACK", "Cancel")])
+            hints!("OK" "Apply", "BACK" "Cancel")
         } else {
-            Hints::new(&[("BACK", "Cancel")])
+            hints!("BACK" "Cancel")
         }
     }
 }
@@ -386,6 +387,10 @@ impl View for Counter {
     }
 
     fn hints(self, _: &App) -> Hints {
-        Hints::new(&[("OK", "To VFO"), ("#", if self.hold { "Release" } else { "Hold" }), ("BACK", "Back")])
+        if self.hold {
+            hints!("OK" "To VFO", "#" "Release", "BACK" "Back")
+        } else {
+            hints!("OK" "To VFO", "#" "Hold", "BACK" "Back")
+        }
     }
 }

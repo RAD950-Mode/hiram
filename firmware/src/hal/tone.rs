@@ -1,9 +1,10 @@
 //! Test tone on DAC channel 1 (PA4, the audio DAC): a hardware triangle wave clocked by TMR6, so it costs
-//! no CPU. Channel 2 (PA5, PA drive) is never enabled here, and the DAC goes back into reset when the tone
-//! stops, which is the safe state. Mirrors hal_tone.
+//! no CPU. Channel 2 (PA5, PA drive) is never touched here: once a key-up has turned it on it stays on at 0
+//! (TX-26.1), so a tone's start and stop change channel 1's bits only. When the tone stops the DAC goes back
+//! into reset, the safe state, only while channel 2 is off. Mirrors hal_tone.
 use super::gpio::{pin, Mode, GPIOA};
 use super::regs::*;
-use super::{clock, modify, wr};
+use super::{clock, modify, rd, wr};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 static ACTUAL_HZ: AtomicU32 = AtomicU32::new(0);
@@ -26,7 +27,7 @@ pub fn start(hz: u32, level: u8) {
     ACTUAL_HZ.store(clk / psc / div / (2 * amp), Relaxed);
 
     pin(GPIOA, 4).config(Mode::Analog);
-    modify(CRM_APB1EN, 0, CRM_APB1_TMR6 | CRM_APB1_DAC);
+    super::modify_shared(CRM_APB1EN, 0, CRM_APB1_TMR6 | CRM_APB1_DAC);
     modify(CRM_APB1RST, CRM_APB1_DAC, 0);
     wr(TMR6 + TMR_CTRL1, 0);
     wr(TMR6 + TMR_DIV, psc - 1);
@@ -34,16 +35,22 @@ pub fn start(hz: u32, level: u8) {
     wr(TMR6 + TMR_CTRL2, TMR_CTRL2_PTOS_OVF);
     wr(TMR6 + TMR_SWEVT, 1); // load PR
     wr(DAC_DHR12R1, 2048 - amp / 2); // centre the triangle on mid-scale
-    // Channel 1 only; every channel 2 bit (PA drive) is written as zero.
+    // Channel 1 only; channel 2 (the PA drive, `hal::pa`) left exactly as it is (TX-26.1).
     let ctrl = DAC_CTRL_EN1 | DAC_CTRL_TEN1 | DAC_CTRL_TSEL1_TMR6 | DAC_CTRL_WAVE1_TRIANGLE | level << 8;
-    wr(DAC_CTRL, ctrl & !DAC_CTRL_CH2_MASK);
+    modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, ctrl & !DAC_CTRL_CH2_MASK);
     wr(TMR6 + TMR_CTRL1, 1);
 }
 
 pub fn stop() {
     ASKED.store(0, Relaxed);
     wr(TMR6 + TMR_CTRL1, 0);
-    dac_reset();
+    // TX-26.1: with channel 2 on (the PA drive held at 0 after a key-up), only channel 1 goes off; a reset would
+    // turn channel 2 off too and leave PA5, an analog pin, floating.
+    if rd(DAC_CTRL) & DAC_CTRL_CH2_MASK != 0 {
+        modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, 0);
+    } else {
+        dac_reset();
+    }
     ACTUAL_HZ.store(0, Relaxed);
 }
 
@@ -65,7 +72,7 @@ pub fn start_keep_ch2(hz: u32, level: u8) {
 
     pin(GPIOA, 4).config(Mode::Analog);
     critical_section::with(|_| {
-        modify(CRM_APB1EN, 0, CRM_APB1_TMR6 | CRM_APB1_DAC);
+        super::modify_shared(CRM_APB1EN, 0, CRM_APB1_TMR6 | CRM_APB1_DAC);
         modify(CRM_APB1RST, CRM_APB1_DAC, 0);
         wr(TMR6 + TMR_CTRL1, 0);
         wr(TMR6 + TMR_DIV, psc - 1);
@@ -85,7 +92,7 @@ pub fn stop_keep_ch2() {
     critical_section::with(|_| {
         wr(TMR6 + TMR_CTRL1, 0);
         modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, 0);
-        modify(CRM_APB1EN, CRM_APB1_TMR6, 0);
+        super::modify_shared(CRM_APB1EN, CRM_APB1_TMR6, 0);
     });
     ACTUAL_HZ.store(0, Relaxed);
 }

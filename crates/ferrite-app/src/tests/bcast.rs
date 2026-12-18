@@ -80,6 +80,23 @@ fn japan_band() {
     assert_eq!(t.app.bcast_slot(), None, "80 MHz outside Japan");
 }
 
+/// BCR-32 (decision 557): Latin America takes the Americas' 75 us de-emphasis and 10 kHz MW steps; the Philippines,
+/// in Region 3, 50 us and 9 kHz as everywhere else.
+#[test]
+fn region_si_opts() {
+    use ferrite_core::msg::SiOpts;
+    let mut t = ready();
+    let mut flags = |r| {
+        t.cmds();
+        t.app.set_region(Some(r), false);
+        let f = t.cmds().iter().find_map(|c| if let RadioCmd::SiOpts(o) = c { Some(o.flags) } else { None });
+        f.expect("SiOpts sent") & (SiOpts::DEEMPH_50 | SiOpts::MW_9K)
+    };
+    assert_eq!(flags(Region::LatinAmerica), 0);
+    assert_eq!(flags(Region::Us), 0);
+    assert_eq!(flags(Region::Philippines), SiOpts::DEEMPH_50 | SiOpts::MW_9K);
+}
+
 /// BCR-22: a second slot tuned in takes the broadcast; the first shows "WFM on B" until it is tuned out; when the
 /// broadcast slot leaves, a slot still in the band takes it back.
 #[test]
@@ -457,4 +474,30 @@ fn hold_leaves_broadcast_one_band() {
     t.cmds();
     t.tap(Key::Right);
     assert!(t.cmds().contains(&RadioCmd::Broadcast(BroadcastCmd::Seek { up: true })), "a tap still seeks");
+}
+
+/// BCR-5 (ferrite#495): the sleep timer counts only while the broadcast slot plays. A \* after it fired plays the
+/// broadcast for the whole time again on the first press (it was muted again at once, the count still running from
+/// the last mute: it took a few presses), and a timer set after listening longer than its time doesn't mute at once.
+#[test]
+fn sleep_timer_restarts_on_unmute_and_when_set() {
+    let mut t = ready();
+    tune(&mut t, 0, FM1005);
+    t.wait(40 * 60_000);
+    crate::screens::groups::change(&mut t.app, &[2, 6, 4], 1); // 15 min, after 40 min of listening
+    t.wait(1000);
+    assert_eq!(t.app.mute & 1, 0, "set now: counted from here, not from when the slot took the broadcast");
+    t.wait(15 * 60_000);
+    assert_eq!(t.app.mute & 1, 1, "muted 15 min after it was set");
+    t.wait(20 * 60_000); // asleep: well past the time again
+    t.wake();
+    t.cmds();
+    t.tap(Key::Star);
+    t.wait(1000);
+    assert_eq!(t.app.mute & 1, 0, "the first * plays it again");
+    assert!(!t.cmds().contains(&RadioCmd::Mute(1)), "and it isn't muted again at once");
+    t.wait(14 * 60_000);
+    assert_eq!(t.app.mute & 1, 0, "the whole time again");
+    t.wait(61_000);
+    assert_eq!(t.app.mute & 1, 1, "muted 15 min after the *");
 }

@@ -92,7 +92,10 @@ struct Deframer {
 }
 
 impl Deframer {
-    const NEW: Deframer = Deframer { shift: 0, run: 0, run_bit: false, since_pk: u8::MAX, pk_bit: false, inv: false, state: State::Hunt, nbit: 0, cur: 0, n: 0, end: 0, buf: [0; FRAME_MAX] };
+    /// A new one (built in place, not copied from a 252-byte constant).
+    fn new() -> Deframer {
+        Deframer { shift: 0, run: 0, run_bit: false, since_pk: u8::MAX, pk_bit: false, inv: false, state: State::Hunt, nbit: 0, cur: 0, n: 0, end: 0, buf: [0; FRAME_MAX] }
+    }
 
     /// A data bit (either polarity: the sync says which); true when a frame is complete in `buf[..n]`.
     fn bit(&mut self, d: bool) -> bool {
@@ -325,7 +328,7 @@ impl Demod {
             hist: [(0, 0); HIST],
             at: 0,
             chains,
-            readers: [Deframer::NEW; CHAINS],
+            readers: core::array::from_fn(|_| Deframer::new()),
             held: [0; FRAME_MAX],
             held_n: 0,
             held_ok: false,

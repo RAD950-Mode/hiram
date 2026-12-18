@@ -9,7 +9,7 @@ use crate::{crc16, u16_at, u32_at, SECTOR};
 use ferrite_app::chan::{Channel, Name, ZoneId, NO_ZONE};
 use ferrite_app::data::{Dtmf, Pos, RangePreset, ZoneCfg, DTMF_MEMS};
 use ferrite_app::slot::{band_near, SlotCfg, BANDS, DEFAULT_CFG, SQ_GLOBAL};
-use ferrite_core::layout::{CHANNELS, PRESETS, ZONES};
+use ferrite_core::layout::{CHANNELS, PAGER_NAMES, PRESETS, ZONES};
 use ferrite_ui::text::Buf;
 
 // ---- channels ----
@@ -416,6 +416,36 @@ pub fn acars_own_encode(own: &[u32; ferrite_app::acars::OWN]) -> [u8; ACARS_OWN_
     b
 }
 
+// ---- pager names ----
+
+/// DEC-24 (decision 514): a pager name's record, 32 B: capcode (u32), name (12 bytes, 0-padded), a flags byte held
+/// for later (a capcode's own alert, a maildrop: 0xFF unused), 13 bytes held (0xFF), CRC-16 over the first 30.
+/// Sixteen of them from [`PAGER_NAMES`]' start, the sector to themselves.
+pub const PAGER_NAME_LEN: usize = 32;
+
+pub fn pager_name_addr(i: u8) -> u32 {
+    PAGER_NAMES.start + i as u32 * PAGER_NAME_LEN as u32
+}
+
+/// A name as stored, None when erased, torn (the CRC) or outside the rules (as the radio keeps one).
+pub fn pager_name_decode(b: &[u8]) -> Option<ferrite_app::pager::PagerName> {
+    if b[..4] == [0xFF; 4] || crc16(&b[..30]) != u16_at(b, 30) {
+        return None;
+    }
+    let n = b[4..16].iter().position(|&c| c == 0).unwrap_or(12);
+    ferrite_app::pager::PagerName::check(u32_at(b, 0), &b[4..4 + n]).ok()
+}
+
+pub fn pager_name_encode(n: &ferrite_app::pager::PagerName) -> [u8; PAGER_NAME_LEN] {
+    let mut b = [0xFFu8; PAGER_NAME_LEN];
+    b[..4].copy_from_slice(&n.capcode.to_le_bytes());
+    b[4..16].fill(0);
+    b[4..4 + n.name.len()].copy_from_slice(n.name.as_bytes());
+    let c = crc16(&b[..30]);
+    b[30..].copy_from_slice(&c.to_le_bytes());
+    b
+}
+
 pub fn dtmf_encode(m: &Dtmf) -> [u8; DTMF_LEN] {
     let mut b = [0xFFu8; DTMF_LEN];
     b[0] = m.len;
@@ -587,6 +617,24 @@ mod tests {
         let mut b = acars_own_encode(&own);
         b[0..4].copy_from_slice(&14_652_000u32.to_le_bytes());
         assert_eq!(acars_own_decode(&b)[0], 0, "outside the airband: none");
+    }
+
+    /// DEC-24: sixteen pager names of 32 B in their own sector, clear of its last 32 bytes; round trip; erased, torn
+    /// or out of the rules reads as none.
+    #[test]
+    fn pager_names_round_trip() {
+        use ferrite_app::pager::{PagerName, NAMES};
+        assert_eq!(pager_name_addr(0), PAGER_NAMES.start);
+        assert!(pager_name_addr(NAMES - 1) + PAGER_NAME_LEN as u32 <= PAGER_NAMES.start + SECTOR - 32);
+        let n = PagerName::check(1_234_567, b"Fire hall 3").unwrap();
+        assert!(pager_name_decode(&pager_name_encode(&n)) == Some(n));
+        let full = PagerName::check(2_097_151, b"ABCDEFGHIJKL").unwrap();
+        assert!(pager_name_decode(&pager_name_encode(&full)) == Some(full));
+        assert!(pager_name_decode(&[0xFF; PAGER_NAME_LEN]).is_none());
+        assert!(pager_name_decode(&[0; PAGER_NAME_LEN]).is_none(), "zeros: the CRC doesn't hold");
+        let mut b = pager_name_encode(&n);
+        b[5] ^= 1;
+        assert!(pager_name_decode(&b).is_none(), "torn");
     }
 
     /// Decision 86, TONE-17: end tone and tail in byte 31 round trip; an older record (0 there) and a value out

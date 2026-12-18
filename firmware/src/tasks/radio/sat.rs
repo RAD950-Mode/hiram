@@ -2,7 +2,8 @@
 //! downlink retuned as the UI sends it (once a second, Doppler-corrected, SAT-8), and in the `tx` build the uplink
 //! keyed on the other chip in full duplex (the downlink left receiving, `Path::key_up_fd`) or on a plain key-up in
 //! half duplex (SAT-11), with the access tone (the arming tone first, as the UI sends it, SAT-10). The relay never
-//! moves: both ends are on 2 m and 70 cm (SAT-13, refused by the UI and here by `Cause::Auto`).
+//! moves: a transponder that transmits is on 2 m and 70 cm (SAT-13), a receive-only downlink above HF (SAT-28),
+//! refused at load and here by `Cause::Auto`.
 
 use super::*;
 
@@ -165,6 +166,11 @@ impl Radio {
         }
         let n = Sel::rx(r.down).chip();
         if r.down == ferrite_core::msg::SAT_IDLE || !self.has(n) || self.tx_chip() == Some(n) || self.tuned[n as usize] != Some((SAT_TUNED, r.down)) {
+            // SAT-1 (decision 503): nothing heard with no downlink (the pass list after a pass page: the amp the
+            // pass left on stayed on, as `sat_rx` turns it off only at the mode's start)
+            if !keyed && SPEAKER_ON.load(core::sync::atomic::Ordering::Relaxed) {
+                speaker(false);
+            }
             self.live.mode = ModeLive::Sat { rssi: -127, open: false };
             return;
         }
@@ -253,6 +259,9 @@ impl Radio {
         #[cfg(feature = "tx")]
         if let (Some(n), true) = (self.tx.chip, changed && !linear && self.tx.slot == SAT_SLOT && self.path.keyed().is_some()) {
             self.chip(n).ctcss_tx(tone);
+            if tone != 0 {
+                radio_chip::tx_hpf_in(&mut self.chip(n)); // SND-15.1: the high-pass in with a sub-tone
+            }
         }
         let _ = changed;
     }

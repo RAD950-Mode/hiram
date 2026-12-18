@@ -52,20 +52,20 @@ def stop_scan(t):
 
 def dropped(t, ev, stop):
     """When the carrier left the air: the card closing, when it showed the stop open (`stop`, the readback at the
-    stop), else KEY off plus the 400 ms carrier hold."""
+    stop), else KEY off plus the 100 ms carrier hold (TX-47.7: tail elimination off)."""
     if stop is not None and stop.cards["A"].get("rx") == 1:
         c, ct = t.poll(t.rx, lambda u: u.cards["A"].get("rx") == 0, 1.5)
         if c is not None:
             return ct
-    return ev.t_off + 0.45
+    return ev.t_off + 0.15
 
 
-@test("SCAN-5", "SCAN-20.2", keyups=(4, 4.5, 1.5, 3, 3), idle=40, fast=True)
+@test("SCAN-5", "SCAN-5.1", "SCAN-20.2", keyups=(4, 4.5, 1.5, 3, 3), idle=46, fast=True)
 def resume_rules(t):
     """Each resume rule (0 1 2), the other radio keyed on TR 2M: carrier drop: held while the carrier lasts, on 2 s
-    after it drops (1.6 to 2.6 s); 3 s: on 3 s after the stop with the carrier still there; 5 s with the carrier
-    gone after 1.5 s: on 2 s after the drop, before the 5 s (SCAN-20.2); stop on hit: the scan ends there; the
-    zone's own rule (stop) beats the radio's (3 s)."""
+    after it drops (1.6 to 2.6 s); 3 s: held while the carrier lasts, on 3 s after it drops (SCAN-5.1); 5 s with
+    the carrier gone after 1.5 s: on 5 s after the drop, not 2 s (SCAN-5.1, SCAN-20.2); stop on hit: the scan
+    ends there; the zone's own rule (stop) beats the radio's (3 s)."""
     ch = scan_fixture(t, "Carrier drop")
     tx_on(t, VHF)
     start_scan(t, ch)
@@ -83,18 +83,18 @@ def resume_rules(t):
 
     t.rx.set("0 1 2", "3 s")
     start_scan(t, ch)
-    with t.key(4.5, "resume: 3 s"):
+    with t.key(4.5, "resume: 3 s") as ev:
         u, st = stopped_at(t, "A", VHF, 1.2)
         t.need(u is not None, "the scan never stopped on the carrier")
-        # The scan leaves for only one lap of the zone (~280 ms on the radio) and stops on the same carrier again:
-        # the compact readback's state word ("scanning" while it steps) catches the lap where a frequency read
-        # (left(), ~100 ms a readback) missed it (the two-radio run, Oct 15, 2026).
-        g, gt = t.poll(t.rx, lambda u: state(u, "A") == "scanning", max(0.2, st + 3.8 - t.now()), light=True)
-        t.check(g is not None, "3 s: the scan goes on with the carrier still there", state(t.rx.state(), "A"))
-        if g is not None:
-            t.check(2.5 <= gt - st <= 3.8, "3 s after the stop", f"{gt - st:.2f} s")
-            a, _ = t.poll(t.rx, lambda u: state(u, "A") == "RX", 1.0, light=True)
-            t.check(a is not None, "and stops on the carrier again", state(t.rx.state(), "A"))
+        # The compact readback's state word ("scanning" while it steps) catches a lap of the zone (~280 ms on the
+        # radio) that a frequency read (left(), ~100 ms a readback) can miss (the two-radio run, Oct 15, 2026).
+        g, _ = t.poll(t.rx, lambda u: state(u, "A") == "scanning", max(0.2, ev.t_on + 4.2 - t.now()), light=True)
+        t.check(g is None, "3 s: held while the carrier lasts (SCAN-5.1)", state(t.rx.state(), "A"))
+    ct = dropped(t, ev, u)
+    g, gt = left(t, "A", VHF, 5.0)
+    t.check(g is not None, "3 s: the scan goes on", t.rx.raw().cards["A"])
+    if g is not None:
+        t.check(2.5 <= gt - ct <= 3.8, "on 3 s after the carrier drops", f"{gt - ct:.2f} s")
 
     t.rx.set("0 1 2", "5 s")
     start_scan(t, ch)
@@ -102,10 +102,10 @@ def resume_rules(t):
         u, st = stopped_at(t, "A", VHF, 1.3)
         t.need(u is not None, "the scan never stopped on the carrier")
     ct = dropped(t, ev, u)
-    g, gt = left(t, "A", VHF, 5.0)
+    g, gt = left(t, "A", VHF, 7.0)
     t.check(g is not None, "5 s: the scan goes on", t.rx.raw().cards["A"])
     if g is not None:
-        t.check(1.6 <= gt - ct <= 2.6 and gt - st < 4.6, "on 2 s after the drop, before its 5 s",
+        t.check(4.5 <= gt - ct <= 5.8, "on 5 s after the drop, not 2 s (SCAN-5.1)",
                 f"{gt - ct:.2f} s after the drop, {gt - st:.2f} s after the stop")
 
     t.rx.set("0 1 2", "Stop on hit")
@@ -159,7 +159,7 @@ def ptt_on_a_hit_transmits_there(t):
     with t.key(3, "a hit on TR 70CM"):
         u, _ = stopped_at(t, "A", UHF, 2.5)
         t.need(u is not None, "the scan never stopped on TR 70CM")
-    t.sleep(0.6)  # the carrier's 400 ms hold: now in the resume wait
+    t.sleep(0.6)  # past the carrier's 100 ms hold: now in the resume wait
     with t.rx_keyup(1.5, "PTT on the hit", scan_freqs=ch.tx_freqs()) as ev:
         t.check(ev.accepted, "the receiving radio keyed", ev.refused)
         u = t.rx.raw()

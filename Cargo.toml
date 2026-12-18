@@ -5,7 +5,7 @@ members = ["crates/ferrite-core", "crates/ferrite-ui", "crates/ferrite-app", "cr
 default-members = ["crates/ferrite-core", "crates/ferrite-ui", "crates/ferrite-app", "crates/ferrite-store", "crates/ferrite-checks", "crates/ferrite-fuzzkit", "crates/ferrite-radio", "sim", "drivers/bus", "drivers/bk4829", "drivers/si4732", "drivers/st7789", "drivers/w25q", "drivers/keypad", "drivers/nmea", "digimodes/udsp", "digimodes/ufx25", "digimodes/uafsk", "digimodes/upocsag", "digimodes/udsc", "digimodes/uaprs", "digimodes/usstv", "digimodes/uft8", "digimodes/uwspr", "digimodes/urtcw"]
 
 [workspace.package]
-version = "0.9.8"
+version = "0.9.15"
 edition = "2021"
 license = "PolyForm-Noncommercial-1.0.0"
 repository = "https://github.com/RAD950-Mode/hiram"
@@ -14,7 +14,7 @@ publish = false
 [workspace.dependencies]
 ferrite-core = { path = "crates/ferrite-core" }
 ferrite-ui = { path = "crates/ferrite-ui" }
-ferrite-app = { path = "crates/ferrite-app", default-features = false } # the vt100 pages: each user says
+ferrite-app = { path = "crates/ferrite-app", default-features = false } # the line commands: each user says
 ferrite-store = { path = "crates/ferrite-store", default-features = false }
 ferrite-radio = { path = "crates/ferrite-radio" }
 ferrite-fuzzkit = { path = "crates/ferrite-fuzzkit" } # dev-dependency only: the deterministic fuzz tests

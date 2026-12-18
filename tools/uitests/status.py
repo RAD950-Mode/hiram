@@ -86,14 +86,14 @@ def battery_icon_status_about(t):
 
 @test("HELP-1", "SBAR-5", "SELF-9", pages=("Group", "Info"))
 def about_pages_go_round(t):
-    """◀▶ on About go round its pages: About, System, Manual, Keys, Side+PTT, Holds, Menu nos, Self-test; the hint
+    """◀▶ on About go round its pages: About, System, Manual, Keys, Side+PTT, Holds, Menu nos, LEDs (HELP-6), Self-test; the hint
     bar names the page ▶ goes to; every name fits 8 characters; BACK leaves."""
     u = t.keys("MENU 0 9 8")
     pages = [u]
-    for _ in range(8):
+    for _ in range(9):
         pages.append(t.keys("RIGHT"))
     titles = [p.title for p in pages]
-    t.eq(titles, ["About", "System", "Manual", "Keys", "Side+PTT", "Holds", "Menu nos", "Checks", "About"], "the pages")
+    t.eq(titles, ["About", "System", "Manual", "Keys", "Side+PTT", "Holds", "Menu nos", "LEDs", "Checks", "About"], "the pages")
     t.check(all(len(x) <= 8 for x in titles), "names fit 8 characters", titles)
     odd = []
     for cur, nxt in zip(pages, pages[1:]):

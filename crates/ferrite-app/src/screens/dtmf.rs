@@ -14,6 +14,7 @@ use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
 use crate::data::{Dtmf, Op, DTMF_MEMS};
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen, MENU_TIMEOUT_MS};
 use ferrite_core::keys::Key;
@@ -35,22 +36,24 @@ pub struct DtmfPad {
     pub cur: u8,
     /// What the dialer holds.
     pub digits: Dtmf,
+    /// DTMF-14: the list's last key was 1, so 0-6 next picks memories 10-16.
+    pub one: bool,
 }
 
 impl DtmfPad {
     pub fn dialer() -> Self {
-        DtmfPad { list: false, cur: NONE, digits: Dtmf::default() }
+        DtmfPad { list: false, cur: NONE, digits: Dtmf::default(), one: false }
     }
 
     pub fn memories() -> Self {
-        DtmfPad { list: true, cur: 0, digits: Dtmf::default() }
+        DtmfPad { list: true, cur: 0, digits: Dtmf::default(), one: false }
     }
 }
 
 /// Sends what the dialer holds on the active slot: the transmit checks first (DTMF-1).
 fn send(app: &mut App, d: &Dtmf) {
     if d.len == 0 {
-        return app.show_toast(b"DTMF", b"type digits first", false);
+        return app.toast_t(b"DTMF", txt!("type digits first"));
     }
     let mut t = Buf::<16>::new();
     d.text(&mut t);
@@ -67,8 +70,8 @@ fn keep(app: &mut App, s: DtmfPad, store: &impl ChannelStore) {
             let _ = uwrite!(b, "memory {}", i + 1);
             app.show_toast(b"DTMF saved", b.as_bytes(), false);
         }
-        Some(_) if s.digits.len == 0 => app.show_toast(b"DTMF", b"type digits first", false),
-        _ => app.show_toast(b"DTMF memories", b"all 16 are used", false),
+        Some(_) if s.digits.len == 0 => app.toast_t(b"DTMF", txt!("type digits first")),
+        _ => app.toast_t(b"DTMF memories", txt!("all 16 are used")),
     }
 }
 
@@ -94,24 +97,31 @@ impl View for DtmfPad {
         let mut s = self;
         if s.list {
             let data = store.data();
+            let one = core::mem::take(&mut s.one);
             match (e.key, e.press) {
+                // DTMF-14 (ferrite#486, MENU-5): a digit picks its memory, 0 the 10th; 1 then 0-6 picks 10-16
+                (Key::Digit(d), Short) if one && d <= 6 => s.cur = 9 + d,
+                (Key::Digit(d), Short) => {
+                    s.cur = if d == 0 { 9 } else { d - 1 };
+                    s.one = d == 1;
+                }
                 (Key::Up | Key::Down, Short | Repeat) => {
                     let d = if e.key == Key::Up { DTMF_MEMS - 1 } else { 1 };
                     s.cur = (s.cur + d) % DTMF_MEMS;
                 }
                 (Key::Menu, Short) => {
                     app.open(super::nav::Dest::DtmfDialer);
-                    app.screen = Screen::Dtmf(DtmfPad { list: false, cur: s.cur, digits: data.dtmf(s.cur).unwrap_or_default() });
+                    app.screen = Screen::Dtmf(DtmfPad { list: false, cur: s.cur, digits: data.dtmf(s.cur).unwrap_or_default(), one: false });
                     return;
                 }
                 (Key::Star, Short) if data.dtmf(s.cur).is_some() => {
                     data.request(Op::Dtmf(s.cur, None));
-                    app.show_toast(b"DTMF memory", b"cleared", false);
+                    app.toast_t(b"DTMF memory", txt!("cleared"));
                 }
                 (Key::Hash, Short) if data.dtmf(s.cur).is_some() => {
                     return super::text::open(app, super::text::TextFor::DtmfName(s.cur), store);
                 }
-                (Key::Hash, Short) => return app.show_toast(b"Empty memory", b"type digits first", false),
+                (Key::Hash, Short) => return app.toast_t(b"Empty memory", txt!("type digits first")),
                 (Key::Exit, Short) => return app.back(),
                 _ => return,
             }
@@ -198,9 +208,9 @@ impl View for DtmfPad {
 
     fn hints(self, _: &App) -> Hints {
         if self.list {
-            Hints::new(&[("OK", "Open"), ("#", "Name"), ("*", "Clear")])
+            hints!("OK" "Open", "#" "Name", "*" "Clear")
         } else {
-            Hints::new(&[("0-9 * #", "Type"), ("OK", "Send"), ("BACK", "Delete")])
+            hints!("0-9 * #" "Type", "OK" "Send", "BACK" "Delete")
         }
     }
 }

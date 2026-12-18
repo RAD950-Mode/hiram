@@ -2,14 +2,57 @@
 
 use super::*;
 
+/// DEC-7.2: the longest gap (ms) between the chip decoders' turns since the UI last took it (every 10 s,
+/// `Device::decoder_gap_ms`), while SAME or the pager has a chip.
+pub static DECODER_GAP_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 impl Radio {
+    /// DAC1 isn't free for a beep while keyed (an SSTV picture plays from it then: SSTV-5.6, a refusal beep during
+    /// one stopped the playback's timer and DMA; the refused PTT no longer beeps at all).
+    /// A wait inside a sound (`us` µs) that keeps the decoders reading their chips: in slices of at most
+    /// `pagerrx::SOUND_READ_MS`, the decoders' turn after each (DEC-7.2). Waiting through a whole sound overflowed the
+    /// BK4829's 8-word receive FIFO: pages sent back to back after a page that chimed lost words, a second SAME
+    /// header under the alert screen's beeps was never decoded, and DTMF digits were missed.
+    pub(super) async fn sound_wait(&mut self, us: u64) {
+        let end = Instant::now() + embassy_time::Duration::from_micros(us);
+        let slice = embassy_time::Duration::from_millis(ferrite_core::pagerrx::SOUND_READ_MS as u64);
+        loop {
+            let now = Instant::now();
+            if now >= end {
+                break;
+            }
+            Timer::after((end - now).min(slice)).await;
+            self.decoders_turn(now_ms() as u32, None);
+        }
+    }
+
+    /// DEC-7.2: the chip decoders' reads (SAME, the pager, DTMF), from the tick (`sq`: the squelch it read) and from a
+    /// wait inside a sound (None: each chip's slot's carrier from the last tick; no squelch read, the sound has the
+    /// audio). The longest gap between turns while one of them has a chip goes to [`DECODER_GAP_MS`] for the UI tests.
+    #[inline(never)] // one copy for the tick and the sound waits
+    pub(super) fn decoders_turn(&mut self, now: u32, sq: Option<[bool; 2]>) {
+        // the FIFO decoders (DTMF latches one digit and has no FIFO; its own ticks are 50 ms when alone)
+        let busy = self.same.chip.is_some();
+        if let (true, Some(t)) = (busy, self.decoders_at) {
+            DECODER_GAP_MS.fetch_max(now.wrapping_sub(t), core::sync::atomic::Ordering::Relaxed);
+        }
+        self.decoders_at = busy.then_some(now);
+        self.same_tick(now);
+        let sq = sq.unwrap_or_else(|| [0usize, 1].map(|n| self.tuned[n].is_some_and(|(s, _)| (s as usize) < SLOTS && self.live.slots[s as usize].carrier)));
+        self.dtmf_tick(now, &sq);
+    }
+
+    pub(super) fn dac_taken(&self) -> bool {
+        self.path.keyed().is_some()
+    }
+
     /// SND-11: a local beep from the MCU's DAC1 into the speaker amp, as stock's key beeps. The chips keep
     /// receiving; each tuned one only has its audio muted meanwhile (REG_47, `chip::beep_mute`), put back by the
     /// receive tick: no chip's mode, tone register or modem is touched (SND-11.1), so no decoder needs setting up
     /// again after it. Never while keyed. The task waits through it (at most `tonegen::BEEP_MAX_MS`).
     pub(super) async fn beep(&mut self, hz: u16, ms: u16) {
         let playing = SPEAKER_ON.load(core::sync::atomic::Ordering::Relaxed);
-        if !ferrite_core::audioout::beep_plays(self.path.keyed().is_some(), playing, hz, ferrite_app::ALERT_HZ) {
+        if !ferrite_core::audioout::beep_plays(self.dac_taken(), playing, hz, ferrite_app::ALERT_HZ) {
             return;
         }
         // As stock (V0.27, Oct 12, 2026 trace): key beeps come from the MCU's DAC1 (PA4) into the speaker amp, not
@@ -32,15 +75,15 @@ impl Radio {
             let _ = self.si.mute(true, &mut BusyDelay);
         }
         crate::hal::tone::start(hz as u32, self.beep_level);
-        Timer::after_millis(30).await;
+        self.sound_wait(30_000).await;
         if !playing {
             speaker(true);
         }
-        Timer::after_millis(ms.min(tonegen::BEEP_MAX_MS) as u64).await;
+        self.sound_wait(ms.min(tonegen::BEEP_MAX_MS) as u64 * 1000).await;
         if !playing {
             speaker(false);
         }
-        Timer::after_millis(30).await;
+        self.sound_wait(30_000).await;
         crate::hal::tone::stop();
         if si_playing {
             let _ = self.si.mute(false, &mut BusyDelay);
@@ -52,15 +95,98 @@ impl Radio {
         log(b"beep hz ", hz as u32);
     }
 
+    /// TONE-21: the talk permit sequence from DAC1 to the speaker amplifier. Keyed (TONE-21.1, a voice key-up with
+    /// the BK4829's microphone off): DAC1 through `tone::start`, which leaves channel 2 (the PA drive) as it is
+    /// (TX-26.1), with PC12 (DAC1 into the microphone line) never set, so nothing reaches the transmitter; the
+    /// speaker off with the sequence's end, then [`ferrite_core::permit::GUARD_MS`] of silence before the caller
+    /// opens the microphone. `released` is asked every few ms and true stops it at once (TONE-21.2): the return is
+    /// false then. Not keyed (TONE-21.4, the preview): as a chime, the chips' and the SI4732's audio muted under it,
+    /// and nothing while keyed (SSTV-5.6: a data key-up may hold DAC1). `released` is a plain `fn`, not a generic:
+    /// one copy of this state machine for both callers (-848 B of fast flash).
+    pub(super) async fn permit_play(&mut self, keyed: bool, released: fn() -> bool) -> bool {
+        use ferrite_core::permit;
+        let raw = self.permit;
+        // The preview never while keyed (SSTV-5.6); the key-up's only on the voice key-up just made (the caller's).
+        if !permit::any(&raw) || keyed != self.dac_taken() {
+            return true;
+        }
+        // DAC1 on at `hz`, 0 off (a silence); channel 2 (the PA drive) kept as it is either way (TX-26.1).
+        let tone = |hz: u16, level: u8| crate::hal::tone::start(hz as u32, level);
+        let playing = SPEAKER_ON.load(core::sync::atomic::Ordering::Relaxed);
+        let mut si_playing = false;
+        if !keyed {
+            for n in 0..2u8 {
+                if self.has(n) && self.tuned[n as usize].is_some() {
+                    radio_chip::beep_mute(&mut self.chip(n));
+                }
+            }
+            si_playing = playing && self.si.mode().is_some() && self.hf.map_or(self.si_heard, |h| h.si);
+            if si_playing {
+                let _ = self.si.mute(true, &mut BusyDelay);
+            }
+        }
+        // Waits `ms` in steps of 5, false as soon as `released` says so.
+        async fn hold(ms: u16, released: fn() -> bool) -> bool {
+            let mut left = ms;
+            while left > 0 {
+                if released() {
+                    return false;
+                }
+                let d = left.min(5);
+                Timer::after_millis(d as u64).await;
+                left -= d;
+            }
+            !released()
+        }
+        let level = permit::level(self.beep_level, self.permit_vol); // TONE-21.5
+        speaker(true);
+        let mut held = true;
+        for (hz, ms) in permit::steps(&raw) {
+            tone(hz, level); // 0 Hz: DAC1 off, a silence
+            if !hold(ms, released).await {
+                held = false;
+                break;
+            }
+        }
+        tone(0, level);
+        if keyed {
+            // TONE-21.1: the speaker off with the tone's end, before the guard: DAC1 stopping and PB8 / the amp
+            // switching each step the shared audio line, and the guard lets that settle while the mic is still off
+            // (with the speaker off after the guard, the mic opened on its tail: a pop on air).
+            speaker(false);
+        }
+        held = held && hold(permit::GUARD_MS, released).await;
+        if !keyed && !playing {
+            speaker(false);
+        }
+        if si_playing {
+            let _ = self.si.mute(false, &mut BusyDelay);
+        }
+        if playing && self.hf.is_some_and(|h| !h.si) {
+            self.chip(1).af_out(AfOut::Normal);
+        }
+        log(b"permit ms ", permit::total_ms(&raw) as u32);
+        held
+    }
+
     /// APRS-6.1: a message sound, note by note from DAC1 with the amp on throughout (no amp click between notes).
     /// It sounds over received audio as the alert tone does (SND-13): the chips' and the SI4732's audio are muted
     /// under it and come back after. Never while keyed.
     pub(super) async fn chime(&mut self, i: u8, level: u8) {
         let packet = i == tonegen::CHIME_PACKET;
         let Some(notes) = tonegen::CHIMES.get(i as usize).filter(|n| packet || n[0].1 != 0) else { return };
-        if self.path.keyed().is_some() {
+        if self.dac_taken() {
             return;
         }
+        self.dac_notes(notes, level.clamp(1, 11), packet).await; // 0 7 5 6, its own volume
+        log(b"chime ", i as u32);
+    }
+
+    /// Notes from DAC1 with the amp on throughout (DAC on, 30 ms, amp on; the notes back to back, up to the first of
+    /// 0 ms, Hz 0 a silence; amp off, 30 ms, DAC off): the chips' and the SI4732's audio muted under them and put
+    /// back after (SND-13). `packet`: APRS-6.1's fake 1200 Bd burst first. The caller checks it isn't keyed.
+    #[inline(never)]
+    pub(super) async fn dac_notes(&mut self, notes: &[tonegen::Step], level: u8, packet: bool) {
         let playing = SPEAKER_ON.load(core::sync::atomic::Ordering::Relaxed);
         for n in 0..2u8 {
             if self.has(n) && self.tuned[n as usize].is_some() {
@@ -71,9 +197,8 @@ impl Radio {
         if si_playing {
             let _ = self.si.mute(true, &mut BusyDelay);
         }
-        let level = level.clamp(1, 11); // 0 7 5 6, its own volume
         crate::hal::tone::start(if packet { 1200 } else { notes[0].0.max(1) as u32 }, level);
-        Timer::after_millis(30).await;
+        self.sound_wait(30_000).await;
         if !playing {
             speaker(true);
         }
@@ -82,7 +207,7 @@ impl Radio {
             for _ in 0..tonegen::PACKET_REPEAT {
                 for &(hz, bits) in tonegen::PACKET.iter() {
                     crate::hal::tone::start(hz as u32, level);
-                    Timer::after_micros(bits as u64 * 1000).await;
+                    self.sound_wait(bits as u64 * 1000).await;
                 }
             }
         }
@@ -92,12 +217,12 @@ impl Radio {
             } else {
                 crate::hal::tone::start(hz as u32, level);
             }
-            Timer::after_millis(ms as u64).await;
+            self.sound_wait(ms as u64 * 1000).await;
         }
         if !playing {
             speaker(false);
         }
-        Timer::after_millis(30).await;
+        self.sound_wait(30_000).await;
         crate::hal::tone::stop();
         if si_playing {
             let _ = self.si.mute(false, &mut BusyDelay);
@@ -105,7 +230,6 @@ impl Radio {
         if playing && self.hf.is_some_and(|h| !h.si) {
             self.chip(1).af_out(AfOut::Normal);
         }
-        log(b"chime ", i as u32);
     }
 
     /// BOOT-18: the boot sound under the boot animation that started at `at` (ms since power-on), step by step from
@@ -119,7 +243,7 @@ impl Radio {
         let since = || (now_ms() as u32).wrapping_sub(at);
         let end = tonegen::boot_sound_end();
         let playing = SPEAKER_ON.load(core::sync::atomic::Ordering::Relaxed);
-        if self.path.keyed().is_some() || playing || since() > end.saturating_sub(100) {
+        if self.dac_taken() || playing || since() > end.saturating_sub(100) {
             return;
         }
         for n in 0..2u8 {
@@ -134,7 +258,7 @@ impl Radio {
         let Some((mut i, _)) = tonegen::boot_sound_step(since().max(tonegen::BOOT_SOUND_AT)) else { return };
         let (hz, level, _) = tonegen::BOOT_SOUND[i];
         crate::hal::tone::start(hz as u32, level);
-        Timer::after_millis(30).await;
+        self.sound_wait(30_000).await;
         speaker(true);
         let mut on = (hz, level);
         while let Some((k, until)) = tonegen::boot_sound_step(since()) {
@@ -147,7 +271,7 @@ impl Radio {
             Timer::at(t0 + embassy_time::Duration::from_millis(until as u64)).await;
         }
         speaker(false);
-        Timer::after_millis(30).await;
+        self.sound_wait(30_000).await;
         crate::hal::tone::stop();
         log(b"boot sound to step ", i as u32);
     }

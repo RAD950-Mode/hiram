@@ -132,6 +132,17 @@ fn level(f: f32) -> u8 {
     clamp_u8((f - BLACK_HZ as f32) * 255.0 / (WHITE_HZ - BLACK_HZ) as f32)
 }
 
+/// SSTV-2.5: a sample at the sync's 1200 Hz, for a mode picked by hand until it locks: below black (1500) and no
+/// lower than 900. An open squelch's noise, de-emphasized by the receiver, reads mostly low: as "below black" alone
+/// a picked mode locked onto it (Dec 8, 2026, black: 4-line pictures of nothing). Once locked, anything below black
+/// counts, which keeps a noisy sync.
+fn is_sync(f: f32) -> bool {
+    f < (SYNC_HZ + BLACK_HZ) as f32 / 2.0 && f > SYNC_LOW_HZ
+}
+
+/// [`is_sync`]'s floor: 300 Hz under the sync, as far as black is above it.
+const SYNC_LOW_HZ: f32 = (SYNC_HZ - (BLACK_HZ - SYNC_HZ)) as f32;
+
 fn near(f: f32, hz: u16, tol: f32) -> bool {
     crate::math::abs(f - hz as f32) < tol
 }
@@ -236,7 +247,21 @@ struct Img {
     /// disagreed with the count.
     sep: (f32, u32),
     sep_bad: u8,
+    /// SSTV-2.7: the lock was lost: the frame due next and where it was due (sample), while the next sync is
+    /// looked for anywhere ([`Img::hunt`]).
+    lost: Option<(u16, u32)>,
+    /// Started by [`Decoder::force`], not a VIS: until two syncs are confirmed (the fit has two points; one can be
+    /// the header's tones in a sync window) it gives no lines and gives way to a header (SSTV-2.5).
+    forced: bool,
 }
+
+/// SSTV-2.2: syncs fitted before the line period follows them: three, so a sender's clock off by a percent (1.5 ms
+/// a Robot 36 frame) is followed before its sync leaves the window (four let +0.8 % walk out of it; two fitted a
+/// noisy picture's sync times badly: Dec 8, 2026).
+const FIT_MIN: f32 = 3.0;
+
+/// SSTV-2.7: syncs missed in a row, the line timing known, before the next one is looked for anywhere.
+const RESYNC_MISSES: u16 = 2;
 
 /// The receiver.
 pub struct Decoder {
@@ -298,7 +323,7 @@ impl Decoder {
         // a frame start placed now; the first syncs found put it right (the fit takes over after four)
         self.begin(mode, self.n, sink);
         if let Some(i) = self.img.as_mut() {
-            i.hunt = Some(0);
+            (i.hunt, i.forced) = (Some(0), true);
         }
     }
 
@@ -338,7 +363,10 @@ impl Decoder {
         if self.low_run == 20 && self.vis_at.is_none() && b >= 140 {
             let s = b - 19;
             let lead = (s - 120..s - 20).filter(|&k| near(at(k), LEADER_HZ, 150.0)).count();
-            let busy = self.img.as_ref().is_some_and(|i| i.missed < 3);
+            // SSTV-2.5: a mode picked by hand with no sync confirmed yet isn't busy: the sender's header places the
+            // picture (its start bit, 30 ms of 1200 Hz, otherwise reads as a line's sync and every line after is
+            // misplaced: Bob LB5JJ, Dec 8, 2026)
+            let busy = self.img.as_ref().is_some_and(|i| i.missed < 3 && !(i.forced && i.fit.n < 2.0));
             if lead >= 70 && !busy {
                 self.vis_at = Some(s);
             }
@@ -371,7 +399,7 @@ impl Decoder {
         let per_us = self.rate as f32 / 1e6;
         let start = image_start + (mode.lead_us() as f32 * per_us) as u32;
         let period = mode.frame_us() as f32 * per_us;
-        let mut img = Img { mode, frame: 0, start, frac: 0.0, period, per_us, seg: 0, seg_start: 0.0, seg_end: 0.0, win: (0.0, 0.0), sync_n: 0, sync_sum: 0.0, t0: start, fit: Fit::default(), missed: 0, hunt: None, sep: (0.0, 0), sep_bad: 0 };
+        let mut img = Img { mode, frame: 0, start, frac: 0.0, period, per_us, seg: 0, seg_start: 0.0, seg_end: 0.0, win: (0.0, 0.0), sync_n: 0, sync_sum: 0.0, t0: start, fit: Fit::default(), missed: 0, hunt: None, sep: (0.0, 0), sep_bad: 0, lost: None, forced: false };
         Self::layout(&mut img);
         self.acc.clear();
         self.img = Some(img);
@@ -395,14 +423,44 @@ impl Decoder {
     fn pixel(&mut self, f: f32, sink: &mut impl Sink) {
         let Some(i) = self.img.as_mut() else { return };
         if let Some(run) = i.hunt {
-            // a forced mode: the first sync places the frames
+            // a forced mode: the first sync places the frames; a lost lock (SSTV-2.7): the next sync places them
+            // again, at the frame the time since says
+            if let Some((frame, due)) = i.lost {
+                if self.n.wrapping_sub(due) as f32 > 12.0 * i.period {
+                    // SSTV-2.4: 12 frames' time without a sync: the signal went
+                    self.last = Some((i.mode, i.mode.lines_of(frame.saturating_sub(1)).end, false));
+                    self.img = None;
+                    sink.end(false);
+                    return;
+                }
+            }
             let (at, len) = i.mode.sync();
-            let low = f < (SYNC_HZ + BLACK_HZ) as f32 / 2.0;
+            let low = is_sync(f);
             if low {
                 i.hunt = Some(run + 1);
             } else if run as f32 >= 0.7 * len as f32 * i.per_us {
                 let centre = self.n as f32 - run as f32 / 2.0;
-                let start = centre - (at as f32 + len as f32 / 2.0) * i.per_us + i.period;
+                // the start of the frame this sync belongs to
+                let this = centre - (at as f32 + len as f32 / 2.0) * i.per_us;
+                let mut start = this + i.period;
+                if let Some((frame, due)) = i.lost.take() {
+                    // frames since the one due: this sync's frame, then the next one is decoded
+                    let since = (this - due as f32) / i.period;
+                    let k = if since > -0.5 { (since + 0.5) as u16 } else { 0 };
+                    i.frame = frame.saturating_add(k).saturating_add(1);
+                    if i.frame >= i.mode.frames {
+                        self.last = Some((i.mode, i.mode.lines_of(i.mode.frames - 1).end, false));
+                        self.img = None;
+                        sink.end(false);
+                        return;
+                    }
+                    if k == 0 && since < -0.5 {
+                        start = this; // a slip back: the sync is the due frame's own
+                        i.frame = frame;
+                    }
+                    i.fit = Fit::default();
+                    i.missed = 0;
+                }
                 (i.start, i.frac, i.t0, i.hunt) = (start as u32, start - (start as u32) as f32, start as u32, None);
                 Self::layout(i);
                 self.acc.clear();
@@ -442,7 +500,10 @@ impl Decoder {
                 self.acc.n[s][x] = self.acc.n[s][x].saturating_add(1);
             }
         }
-        if rel >= i.win.0 && rel < i.win.1 && f < (SYNC_HZ + BLACK_HZ) as f32 / 2.0 {
+        // a mode picked by hand, before it is locked, takes only a true sync (noise reads low); after that, anything
+        // below black, which keeps a noisy sync
+        let sync = if i.forced && i.fit.n < 2.0 { is_sync(f) } else { f < (SYNC_HZ + BLACK_HZ) as f32 / 2.0 };
+        if rel >= i.win.0 && rel < i.win.1 && sync {
             i.sync_n += 1;
             i.sync_sum += rel;
         }
@@ -485,12 +546,23 @@ impl Decoder {
                 i.sep_bad = 0;
             }
         }
-        self.emit(&i, sink);
+        if !(i.forced && i.fit.n < 2.0) {
+            self.emit(&i, sink);
+        }
         let next = i.frame + 1;
         // a forced mode's lock that keeps missing (Scottie's starting sync taken for a frame's): hunt again
         if i.missed >= 3 && i.fit.n < 4.0 && next < i.mode.frames {
             (i.frame, i.hunt, i.missed) = (next, Some(0), 0);
             Self::layout(&mut i);
+            self.acc.clear();
+            self.img = Some(i);
+            return;
+        }
+        // SSTV-2.7: the timing known and its syncs missed: a slip (lost samples, a fade); look for the next sync
+        // anywhere instead of where the old timing says
+        if i.missed >= RESYNC_MISSES && i.fit.n >= 4.0 && next < i.mode.frames {
+            let due = i.start.wrapping_add((i.frac + i.period) as u32);
+            (i.lost, i.hunt, i.missed) = (Some((next, due)), Some(0), RESYNC_MISSES.max(3));
             self.acc.clear();
             self.img = Some(i);
             return;
@@ -502,7 +574,7 @@ impl Decoder {
         }
         // where the next frame starts: from the fit, or one period on
         let centre = (at as f32 + len as f32 / 2.0) * self.rate as f32 / 1e6;
-        let rel_next = if i.fit.n >= 4.0 {
+        let rel_next = if i.fit.n >= FIT_MIN {
             let (mut b, a) = i.fit.line();
             if crate::math::abs(b) > 0.015 * nominal {
                 b = 0.0;
@@ -512,8 +584,11 @@ impl Decoder {
             i.per_us = period / i.mode.frame_us() as f32;
             nominal * next as f32 + a + b * next as f32 - centre * period / nominal
         } else if i.fit.n >= 1.0 {
-            // too few to fit: the mean deviation, the nominal period
-            nominal * next as f32 + i.fit.my - centre
+            // too few to fit: the point seen, at the period already known (nominal at first; after a resync the
+            // slant fitted before it, SSTV-2.7)
+            let b = i.period - nominal;
+            let a = i.fit.my - b * i.fit.mx;
+            nominal * next as f32 + a + b * next as f32 - centre * i.period / nominal
         } else {
             rel_start + i.period
         };

@@ -2,6 +2,7 @@
 //! answers that only a rare line reaches.
 
 use super::*;
+use std::format;
 
 /// One command, run as typed: its answer's text, or the refusal's.
 fn run<S: ChannelStore + Apply>(r: &mut Rig<S>, line: &str) -> Result<String, String> {
@@ -113,6 +114,29 @@ fn xb_start_refused_on_a_modal_screen() {
     assert!(r.app.screen().modal(), "{:?}", r.app.screen());
     let e = run(&mut r, "xb start").unwrap_err();
     assert!(e.starts_with("xb start: not now: the radio shows "), "{e}");
+}
+
+/// XB-21: `xb` reports the direction and the output side's transmit frequency.
+#[test]
+fn xb_reports_one_way_direction_and_transmit_frequency() {
+    let mut r = Rig::main();
+    r.app.radio.tx_built = true;
+    r.app.set.set_region(Some(ferrite_core::txplan::Region::Us));
+    r.app.slots[0].vfo = 14_652_000;
+    r.app.slots[1].vfo = 44_348_750;
+    r.app.slots[0].cfg.split = true;
+    r.app.slots[0].cfg.offset = 14_510_000;
+    r.app.slots[1].cfg.offset = -500_000;
+
+    for (dir, path) in [(1, "A RX 146.52000 -> B TX 438.48750"), (2, "B RX 443.48750 -> A TX 145.10000")] {
+        r.app.set.xb.set_dir(dir);
+        assert_eq!(run(&mut r, "xb"), Ok(format!("Crossband: off ({path})")));
+        assert_eq!(run(&mut r, "xb start"), Ok(format!("Crossband started: {path}")));
+        assert_eq!(run(&mut r, "xb"), Ok(format!("Crossband: running, {path}, started by cmd:term")));
+        assert_eq!(run(&mut r, "xb stop"), Ok("Crossband stopped".into()));
+    }
+    r.app.set.xb.set_dir(0);
+    assert_eq!(run(&mut r, "xb"), Ok("Crossband: off (A 146.52000 <-> B 443.48750)".into()));
 }
 
 /// TERM-12: the settings changed list says when everything is at its default.

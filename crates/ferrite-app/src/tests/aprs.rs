@@ -87,7 +87,7 @@ fn aprs_mode_takes_slot_c() {
     assert!(c.contains(&RadioCmd::SlotParam { slot: 2, param: Param::Mode, value: 0 }), "FM");
     assert_eq!(a.app.slot(APRS_SLOT).freq(), own, "C's own VFO is kept aside");
     // The region's frequency, and 0 5 4 over it.
-    for (r, f) in [(Region::Uk, 14_480_000), (Region::Australia, 14_517_500), (Region::NewZealand, 14_457_500), (Region::Japan, 14_464_000)] {
+    for (r, f) in [(Region::Uk, 14_480_000), (Region::Australia, 14_517_500), (Region::NewZealand, 14_457_500), (Region::Japan, 14_464_000), (Region::LatinAmerica, 14_439_000), (Region::Philippines, 14_439_000)] {
         a.app.set.set_region(Some(r));
         assert_eq!(a.app.aprs_freq(), f);
     }
@@ -251,6 +251,32 @@ fn ptt_on_aprs_slot_composes_and_ptt_sends() {
     a.app.key_up(Key::Ptt(1), a.t + 100, &a.s);
 }
 
+/// APRS-18.1 (ferrite#554): with the keypad locked, PTT on the APRS slot opens nothing (compose couldn't be used or
+/// left until unlocked); the locked toast instead, the screen kept, no voice. The pager slot's Pages the same.
+#[test]
+fn locked_ptt_on_aprs_slot_opens_nothing() {
+    for pager in [false, true] {
+        let mut a = A::new();
+        if pager {
+            a.app.set_pager(true);
+        } else {
+            a.mode(true);
+        }
+        a.app.active = 2;
+        a.app.open(crate::screens::nav::Dest::AprsHeard);
+        a.app.lock = Some(crate::settings::Lock::Keypad);
+        a.cmds();
+        let before = a.app.screen().name();
+        a.press(Key::Ptt(0), 100);
+        assert_eq!(a.app.screen().name(), before, "pager {pager}: the screen kept");
+        assert!(!a.cmds().iter().any(|c| matches!(c, RadioCmd::Transmit { on: true, .. })), "no voice");
+        // Unlocked, PTT opens it again (APRS-18, DEC-21).
+        a.app.lock = None;
+        a.press(Key::Ptt(0), 100);
+        assert_ne!(a.app.screen().name(), before, "pager {pager}: unlocked, PTT opens it");
+    }
+}
+
 /// Beacon mode and power (0 5 6 1, 0 5 6 3, APRS-17.1); a mode paused by the old "Beacon on/off" (decision 375
 /// removed it) reads as off.
 #[test]
@@ -314,7 +340,7 @@ fn beacon_modes_in_order() {
 }
 
 fn fix(lat: i32, speed_kmh: u16, heading: u16) -> Option<Fix> {
-    Some(Fix { pos: Pos { lat, lon: -794_000_000 }, three_d: true, alt_m: 0, speed_kmh, heading, hdop_x10: 9, used: 8, age_s: 1, utc_s: 0, phone: false })
+    Some(Fix { pos: Pos { lat, lon: -794_000_000 }, three_d: true, alt_m: 0, speed_kmh, heading, hdop_x10: 9, used: 8, age_s: 1, utc_s: 0, phone: false, phone_send: false })
 }
 
 /// APRS-24: smart beacons on the one curve (decision 271): parked 30 min, a walk every 500 m, 10 km/h on 3 min.
@@ -336,6 +362,81 @@ fn smart_beacons() {
     assert!(beacon_due(&c, last, 40, fix(here, 60, 180)), "a 90 degree turn after 30 s");
     assert!(!beacon_due(&c, last, 20, fix(here, 60, 180)), "not within 30 s of the last");
     assert!(beacon_due(&c, last, 1800, None), "no fix: the slow rate");
+}
+
+/// APRS-24.2: the presets' timing. Walking is the curve above (the default). Cycling: under 5 km/h every 20 min, 25
+/// km/h and up every 2 min, between them every 833 m (15 km/h: 200 s), turns after 20 s. Driving: under 8 km/h every
+/// 30 min, 100 km/h and up every 3 min, between them every 5 km (50 km/h: 6 min), a turn of 28 + 410 / speed degrees
+/// after 15 s.
+#[test]
+fn smart_beacon_presets() {
+    let here = 437_000_000;
+    let last = Some(LastBeacon::new(0, fix(here, 50, 90)));
+    let walk = AprsCfg { beacon: SMART as u8, ..AprsCfg::DEFAULT };
+    assert_eq!(walk.sb_preset, 0, "Walking by default");
+    let bike = AprsCfg { sb_preset: 1, ..walk };
+    assert!(!beacon_due(&bike, last, 1199, fix(here, 4, 90)), "cycling, stopped: 20 min");
+    assert!(beacon_due(&bike, last, 1200, fix(here, 4, 90)));
+    assert!(!beacon_due(&bike, last, 199, fix(here, 15, 90)), "cycling at 15 km/h: 200 s");
+    assert!(beacon_due(&bike, last, 200, fix(here, 15, 90)));
+    assert!(beacon_due(&bike, last, 120, fix(here, 30, 90)), "fast: 2 min");
+    assert!(beacon_due(&bike, last, 20, fix(here, 20, 180)), "a turn after 20 s");
+    assert!(!beacon_due(&bike, last, 19, fix(here, 20, 180)));
+    let car = AprsCfg { sb_preset: 2, ..walk };
+    assert!(!beacon_due(&car, last, 1799, fix(here, 7, 90)), "driving, parked: 30 min");
+    assert!(beacon_due(&car, last, 1800, fix(here, 7, 90)));
+    assert!(!beacon_due(&car, last, 359, fix(here, 50, 90)), "driving at 50 km/h: 6 min");
+    assert!(beacon_due(&car, last, 360, fix(here, 50, 90)));
+    assert!(beacon_due(&walk, last, 180, fix(here, 50, 90)), "where Walking's is 3 min");
+    assert!(beacon_due(&car, last, 180, fix(here, 120, 90)), "fast: 3 min");
+    // at 50 km/h a turn needs 28 + 410 / 50 = 36 degrees
+    assert!(!beacon_due(&car, last, 20, fix(here, 50, 125)), "35 degrees: not yet");
+    assert!(beacon_due(&car, last, 20, fix(here, 50, 126)), "36 degrees, after 15 s");
+    assert!(!beacon_due(&car, last, 14, fix(here, 50, 180)));
+    // Custom: its own values
+    let mine = AprsCfg { sb_preset: crate::aprs::SB_CUSTOM, sb: [2, 10, 40, 6, 45, 0, 60], ..walk };
+    assert!(beacon_due(&mine, last, 600, fix(here, 1, 90)), "under 2 km/h: 10 min");
+    assert!(!beacon_due(&mine, last, 599, fix(here, 1, 90)));
+    assert!(!beacon_due(&mine, last, 119, fix(here, 20, 90)), "20 km/h: 60 s x 40 / 20 = 120 s");
+    assert!(beacon_due(&mine, last, 120, fix(here, 20, 90)));
+    assert!(beacon_due(&mine, last, 60, fix(here, 60, 90)), "40 km/h and up: 60 s");
+    assert!(!beacon_due(&mine, last, 59, fix(here, 60, 135)), "45 degrees, before 60 s");
+    assert!(!beacon_due(&mine, last, 40, fix(here, 30, 134)), "44 degrees: under the angle");
+}
+
+/// APRS-15.4: 0 5 4 takes 2 m and 70 cm: 432.500 (IARU Region 1) and 437.825 MHz (the ISS) are kept, and the knob
+/// crosses the gap; outside 64-300 and 430-440 MHz is refused.
+#[test]
+fn aprs_freq_on_70cm() {
+    use ferrite_core::freq::mhz;
+    let mut a = A::new();
+    for f in [mhz(432) + 50_000, mhz(437) + 82_500] {
+        assert_eq!(a.app.set_aprs_freq(f), Ok(()));
+        assert_eq!(a.app.aprs_freq(), f);
+    }
+    for f in [mhz(301), mhz(350), mhz(429), mhz(441), mhz(470), mhz(63)] {
+        assert!(a.app.set_aprs_freq(f).is_err(), "{f}");
+    }
+    assert_eq!(a.app.aprs_freq(), mhz(437) + 82_500, "unchanged");
+    a.app.set_aprs_freq(mhz(430)).unwrap();
+    a.app.step_aprs_freq(-1);
+    assert_eq!(a.app.aprs_freq(), mhz(300), "down across the gap");
+    a.app.step_aprs_freq(1);
+    assert_eq!(a.app.aprs_freq(), mhz(430), "and up");
+    a.app.set_aprs_freq(mhz(440)).unwrap();
+    a.app.step_aprs_freq(1);
+    assert_eq!(a.app.aprs_freq(), mhz(440), "stops at 440");
+    // APRS-21: on 70 cm C shares chip 1, so A on UHF takes turns with it and B on 2 m doesn't
+    a.app.set_aprs_freq(mhz(437) + 82_500).unwrap();
+    for s in &mut a.app.slots[..2] {
+        s.vfo_mode = true;
+    }
+    (a.app.slots[0].vfo, a.app.slots[1].vfo) = (14_652_000, 44_600_000);
+    a.app.set_watch(0);
+    a.mode(true);
+    assert_eq!(a.app.aprs_shared(), None, "A on 2 m (chip 0)");
+    a.app.set_watch(1);
+    assert_eq!(a.app.aprs_shared(), Some(1), "B on 70 cm, watched");
 }
 
 /// The simulator's APRS task: retries on APRS-13's schedule, an ack from a heard station on the second try,
@@ -957,4 +1058,110 @@ fn kiss_frame_keys_c_and_a_refusal_is_its_own() {
     assert_eq!(data_refused(&tx, 5), Some(Refusal::Hot));
     tx = TxLive { keyed: true, slot: APRS_SLOT, refusals: 5, ..Default::default() };
     assert_eq!(data_refused(&tx, 5), None, "keyed");
+}
+
+/// A UI frame (two addresses, control, PID) with `info`, as a KISS client sends it.
+fn ax25(info: &[u8]) -> Vec<u8> {
+    let mut f = Vec::new();
+    for (call, ssid, last) in [(&b"APRS  "[..], 0u8, false), (b"VE7XYZ", 9, true)] {
+        f.extend(call.iter().map(|c| c << 1));
+        f.push(0x60 | ssid << 1 | last as u8);
+    }
+    f.extend([0x03, 0xF0]);
+    f.extend(info);
+    f
+}
+
+/// KISS-14 (decision 516, ferrite#286): frames a client sends at once (an AX.25 connection's window, a message and
+/// a position) all wait their turn, in order, each with the TX delay it came with; before, one waited and the
+/// others were dropped as they arrived. Three come in one burst of bytes, as the UI task's pass takes them.
+#[test]
+fn kiss_frames_sent_together_all_wait_their_turn() {
+    use crate::aprs_live::{kiss_frame, uaprs::kiss, KissQueue};
+    let frames: Vec<Vec<u8>> = (0..3u8).map(|i| ax25(&[b':', b'0' + i, 0xC0, 0xDB])).collect();
+    let mut wire = Vec::new();
+    kiss::encode(0, &frames[0], |b| wire.push(b));
+    kiss::encode(0, &[20], |b| wire.push(b));
+    let n = wire.len();
+    wire[n - 3] = 0x01; // TXDELAY 200 ms between the first frame and the others
+    kiss::encode(0, &frames[1], |b| wire.push(b));
+    kiss::encode(0, &frames[2], |b| wire.push(b));
+    let (mut dec, mut params) = (kiss::Decoder::<330>::new(), kiss::Params { tx_delay: 30, ..Default::default() });
+    let mut q = KissQueue::<1024>::new();
+    for &b in &wire {
+        if let Some(r) = dec.push(b) {
+            if let Some(d) = kiss_frame(&r, &mut params) {
+                assert!(q.push(d, params.tx_delay));
+            }
+        }
+    }
+    assert_eq!(q.len(), 3, "none dropped");
+    let mut out = [0u8; crate::aprs_live::FRAME_MAX];
+    for (i, f) in frames.iter().enumerate() {
+        let (len, txd) = q.pop(&mut out).unwrap();
+        assert_eq!(&out[..len], &f[..], "frame {i} in order, byte for byte");
+        assert_eq!(txd, if i == 0 { 30 } else { 20 }, "frame {i}: the TX delay it came with");
+    }
+    assert!(q.is_empty() && q.pop(&mut out).is_none());
+    assert_eq!(q.dropped(), 0);
+}
+
+/// KISS-14: a full queue drops the frame that doesn't fit (counted), never one already waiting; KISS-13's drop
+/// takes the front one and the rest move up; room comes back as frames go.
+#[test]
+fn kiss_queue_full_drops_the_newest() {
+    use crate::aprs_live::{KissQueue, FRAME_MAX};
+    let big = |i: u8| ax25(&[b'a' + i; FRAME_MAX - 16]);
+    let mut q = KissQueue::<1024>::new();
+    assert!(q.push(&big(0), 30) && q.push(&big(1), 30) && q.push(&big(2), 30), "three of the longest fit");
+    assert!(!q.push(&ax25(&[b'x'; 40]), 30), "a fourth doesn't");
+    assert_eq!((q.len(), q.dropped()), (3, 1));
+    q.drop_front(); // KISS-13: no clear moment for the first
+    let mut out = [0u8; FRAME_MAX];
+    let (len, _) = q.pop(&mut out).unwrap();
+    assert_eq!(&out[..len], &big(1)[..], "the second is next");
+    assert!(q.push(&ax25(b"y"), 10), "room again");
+    let (len, _) = q.pop(&mut out).unwrap();
+    assert_eq!(&out[..len], &big(2)[..]);
+    let (len, txd) = q.pop(&mut out).unwrap();
+    assert_eq!((&out[..len], txd), (&ax25(b"y")[..], 10));
+    assert!(!q.push(&[0; FRAME_MAX + 1], 30), "longer than any AX.25 frame");
+    q.push(&ax25(b"z"), 30);
+    q.clear();
+    assert!(q.is_empty());
+}
+
+/// KISS-14: the frames waiting go out in one key-up: as many from the front as fit the burst ([`BURST_MAX`]), in
+/// order, with the first one's TX delay; the rest wait for the next. KISS-2.1: a client's TX delay under 100 ms is
+/// raised to it.
+#[test]
+fn kiss_burst_takes_what_fits() {
+    use crate::aprs_live::{kiss_txdelay, KissQueue, KISS_TXDELAY_MIN};
+    use ferrite_core::audio::{burst_bits, BURST_MAX};
+    assert_eq!((kiss_txdelay(0), kiss_txdelay(9), kiss_txdelay(10), kiss_txdelay(50)), (10, 10, 10, 50));
+    assert_eq!(KISS_TXDELAY_MIN, 10, "100 ms, the bottom of 0 5 9 3's range");
+    let mut q = KissQueue::<1024>::new();
+    let frames: Vec<Vec<u8>> = (0..5u8).map(|i| ax25(&[b'a' + i; 130])).collect(); // 146 B each
+    for (i, f) in frames.iter().enumerate() {
+        assert!(q.push(f, if i == 0 { 20 } else { 40 }));
+    }
+    let mut buf = [0u8; BURST_MAX];
+    let (used, n, txd) = q.pop_burst(&mut buf).unwrap();
+    assert_eq!((n, txd, q.len()), (4, 20, 1), "four of 146 B fit, the first's TX delay; one waits");
+    let mut rest = &buf[..used];
+    for f in &frames[..4] {
+        let len = u16::from_le_bytes([rest[0], rest[1]]) as usize;
+        assert_eq!(&rest[2..2 + len], &f[..]);
+        rest = &rest[2 + len..];
+    }
+    assert!(rest.is_empty());
+    let cfg = ferrite_core::audio::afsk_tx(200);
+    assert!(burst_bits(&buf[..used], 0, &cfg, &mut None).count() > 0);
+    let (_, n, txd) = q.pop_burst(&mut buf).unwrap();
+    assert_eq!((n, txd), (1, 40));
+    assert!(q.pop_burst(&mut buf).is_none());
+    // the longest frame always goes, alone
+    q.push(&ax25(&[b'z'; crate::aprs_live::FRAME_MAX - 16]), 30);
+    q.push(&ax25(&[b'z'; crate::aprs_live::FRAME_MAX - 16]), 30);
+    assert_eq!(q.pop_burst(&mut buf).map(|(_, n, _)| n), Some(1));
 }

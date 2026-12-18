@@ -1,62 +1,37 @@
-//! The terminal against a small VT100 model: what a terminal would show after the bytes it was sent.
+//! The command line and dump/load (TERM-12, TERM-13) against a small line terminal: what a terminal would show
+//! after the bytes it was sent (the VT100 pages and their tests are gone).
 
 use ufmt::uwrite;
 use super::*;
+use super::line::{Body, Con};
+use crate::chan::{Channel, ChannelStore, NO_ZONE};
 use crate::sample::Sample;
-use crate::chan::FLAG_PRIORITY;
-use crate::screens::advanced::GROUPS;
-use ferrite_core::msg::GpsState;
+use ferrite_core::msg::{Device, LiveAll};
 use ferrite_core::freq::mhz;
 use std::string::String;
 use std::vec;
 use std::vec::Vec;
 
-/// A VT100 screen: the characters, which cells are reverse video, the cursor; plus every byte, and how much
-/// the sink takes at once.
+/// A scrolling line terminal: the lines so far (CR goes to the line's start, ESC [ K clears to its end), the
+/// cursor's column; plus every byte, and how much the sink takes at once.
 struct Vt {
-    cols: usize,
-    rows: usize,
-    cells: Vec<Vec<u8>>,
-    rev: Vec<Vec<bool>>,
-    cur: (usize, usize),
-    saved: (usize, usize),
-    attr_rev: bool,
+    lines: Vec<Vec<u8>>,
+    col: usize,
     raw: Vec<u8>,
     room: usize,
-    asked_size: bool,
 }
 
 impl Vt {
-    fn new(cols: usize, rows: usize) -> Self {
-        Vt {
-            cols,
-            rows,
-            cells: vec![vec![b' '; cols]; rows],
-            rev: vec![vec![false; cols]; rows],
-            cur: (0, 0),
-            saved: (0, 0),
-            attr_rev: false,
-            raw: Vec::new(),
-            room: 1 << 20,
-            asked_size: false,
-        }
-    }
-
-    fn line(&self, r: usize) -> String {
-        String::from_utf8_lossy(&self.cells[r]).trim_end().into()
+    fn new() -> Self {
+        Vt { lines: vec![Vec::new()], col: 0, raw: Vec::new(), room: 1 << 20 }
     }
 
     fn text(&self) -> String {
-        (0..self.rows).map(|r| self.line(r)).collect::<Vec<_>>().join("\n")
+        self.lines.iter().map(|l| String::from_utf8_lossy(l).trim_end().into()).collect::<Vec<String>>().join("\n")
     }
 
     fn has(&self, s: &str) -> bool {
         self.text().contains(s)
-    }
-
-    /// The row holding `s`.
-    fn row_of(&self, s: &str) -> Option<usize> {
-        (0..self.rows).find(|&r| self.line(r).contains(s))
     }
 
     fn apply(&mut self, b: &[u8]) {
@@ -65,68 +40,33 @@ impl Vt {
             let c = b[i];
             if c == 0x1B {
                 let rest = &b[i + 1..];
-                match rest.first() {
-                    Some(b'7') => {
-                        self.saved = self.cur;
-                        i += 2;
-                        continue;
+                assert_eq!(rest.first(), Some(&b'['), "only CSI sequences");
+                let end = rest.iter().position(|c| c.is_ascii_alphabetic()).expect("a CSI final byte");
+                match rest[end] {
+                    b'K' => {
+                        let col = self.col;
+                        self.lines.last_mut().unwrap().truncate(col);
                     }
-                    Some(b'8') => {
-                        self.cur = self.saved;
-                        i += 2;
-                        continue;
-                    }
-                    Some(b'[') => {
-                        let end = rest.iter().position(|c| c.is_ascii_alphabetic()).expect("a CSI final byte");
-                        let params = core::str::from_utf8(&rest[1..end]).unwrap();
-                        let n: Vec<usize> = params.split(';').map(|p| p.parse().unwrap_or(0)).collect();
-                        match rest[end] {
-                            b'H' => {
-                                let r = n.first().copied().unwrap_or(1).max(1);
-                                let c = n.get(1).copied().unwrap_or(1).max(1);
-                                self.cur = ((r - 1).min(self.rows - 1), (c - 1).min(self.cols - 1));
-                            }
-                            b'J' => {
-                                for r in 0..self.rows {
-                                    self.cells[r].fill(b' ');
-                                    self.rev[r].fill(false);
-                                }
-                            }
-                            b'K' => {
-                                let (r, c) = self.cur;
-                                if c < self.cols {
-                                    self.cells[r][c..].fill(b' ');
-                                    self.rev[r][c..].fill(false);
-                                }
-                            }
-                            b'm' => {
-                                for p in &n {
-                                    match p {
-                                        0 => self.attr_rev = false,
-                                        7 => self.attr_rev = true,
-                                        _ => {}
-                                    }
-                                }
-                            }
-                            b'n' => self.asked_size = true,
-                            other => panic!("unexpected CSI {}", other as char),
-                        }
-                        i += 2 + end;
-                        continue;
-                    }
-                    _ => panic!("unexpected ESC sequence"),
+                    b'm' => {}
+                    other => panic!("unexpected CSI {} on a line terminal", other as char),
                 }
+                i += 2 + end;
+                continue;
             }
             match c {
-                b'\r' => self.cur.1 = 0,
-                b'\n' => self.cur.0 = (self.cur.0 + 1).min(self.rows - 1),
-                0x20..=0x7E => {
-                    let (r, col) = self.cur;
-                    if col < self.cols {
-                        self.cells[r][col] = c;
-                        self.rev[r][col] = self.attr_rev;
-                        self.cur.1 += 1;
+                b'\r' => self.col = 0,
+                b'\n' => {
+                    self.lines.push(Vec::new());
+                    self.col = 0;
+                }
+                0x20..=0x7E | 0x80.. => {
+                    let l = self.lines.last_mut().unwrap();
+                    if self.col < l.len() {
+                        l[self.col] = c;
+                    } else {
+                        l.push(c);
                     }
+                    self.col += 1;
                 }
                 _ => panic!("unexpected byte {c:#x}"),
             }
@@ -173,11 +113,11 @@ impl Rig<Sample> {
         Rig::with(Sample::new())
     }
 
-    /// Started and on the main menu.
+    /// Started: the banner and the prompt.
     fn main() -> Self {
         let mut r = Rig::new();
-        r.send(b"\r\r");
-        assert_eq!(r.term.page(), Page::Main);
+        r.send(b"\r");
+        assert!(r.term.on());
         r
     }
 }
@@ -187,7 +127,7 @@ impl<S: ChannelStore + Apply> Rig<S> {
         let mut app = App::new(crate::tests::set(), crate::tests::alert());
         while app.pop_cmd().is_some() {}
         let dev = Device { battery_mv: 7900, clock_min: Some(14 * 60 + 32), ..Default::default() };
-        Rig { app, store, term: Term::new(), vt: Vt::new(80, 24), dev, live: LiveAll::default(), now: 1000 }
+        Rig { app, store, term: Term::new(), vt: Vt::new(), dev, live: LiveAll::default(), now: 1000 }
     }
 
     fn send(&mut self, b: &[u8]) {
@@ -213,7 +153,7 @@ impl<S: ChannelStore + Apply> Rig<S> {
         while self.app.pop_cmd().is_some() {}
     }
 
-    /// A command typed after `:`, run.
+    /// A command typed (with the `:` the pages wanted, which the line takes too), run.
     fn cmd(&mut self, c: &str) {
         self.send(b":");
         self.send(c.as_bytes());
@@ -222,22 +162,18 @@ impl<S: ChannelStore + Apply> Rig<S> {
         self.poll();
     }
 
-    /// <- -> (or Enter) on the settings item the term has selected, through the program (TERM-7).
-    fn settings_change(&mut self, d: i32) {
-        self.term.go(Page::Settings);
-        let _ = self.term.call(tpl::W_SETTINGS_SCHANGE, d, &mut self.app, &self.store, &self.dev, &self.live);
-    }
-
+    /// The last line of answer: the last line not empty and not the prompt.
     fn bottom(&self) -> String {
-        self.vt.line(self.vt.rows - 1)
+        let t = self.vt.text();
+        t.lines().rev().find(|l| !l.is_empty() && !l.starts_with("> ") && *l != ">").unwrap_or("").into()
     }
 
-    /// Everything after the console started (the raw bytes as text).
+    /// Everything sent (the raw bytes as text).
     fn raw(&self) -> String {
         String::from_utf8_lossy(&self.vt.raw).into()
     }
 
-    /// `:load`, the text line by line (CR LF), then polls until the console is done.
+    /// `load`, the text line by line (CR LF), then polls until the console is done.
     fn load(&mut self, text: &str) {
         self.cmd("load");
         assert!(matches!(self.term.con, Con::Run(Body::Load { .. })), "{:?}", self.term.con);
@@ -248,7 +184,7 @@ impl<S: ChannelStore + Apply> Rig<S> {
         for _ in 0..8 {
             self.poll();
         }
-        assert!(matches!(self.term.con, Con::Done | Con::Off), "the load ended: {:?}", self.term.con);
+        assert!(matches!(self.term.con, Con::Off), "the load ended: {:?}", self.term.con);
     }
 }
 
@@ -263,327 +199,128 @@ fn dump<S: ChannelStore>(app: &App, st: &S, dev: &Device) -> Vec<String> {
     v
 }
 
-/// TERM-2: in auto nothing answers until a typed Enter; then the banner (TERM-20) under the top line (TERM-11).
-#[test]
-fn auto_starts_on_enter_with_the_banner() {
-    let mut r = Rig::new();
-    r.send(b"hello");
-    assert_eq!(r.term.page(), Page::Off);
-    assert!(r.vt.raw.is_empty(), "silent until Enter");
-    r.send(b"\r");
-    assert_eq!(r.term.page(), Page::Splash);
-    assert!(r.vt.asked_size, "asks the terminal's size (TERM-15)");
-    let top = r.vt.line(0);
-    assert!(top.starts_with(" Ferrite 0.9.8") && top.contains("RT-950 Pro") && top.contains("cable 115200"), "{top}");
-    assert!(top.ends_with("14:32"), "the clock at the far right: {top}");
-    assert!(r.vt.rev[0].iter().all(|&v| v), "the top line is reverse video, full width");
-    assert!(r.vt.has("FERRITE 0.9.8 - free firmware for the RT-950 Pro"));
-    assert!(r.vt.has("Press Enter for the menu, ? for help"));
-    assert!(r.vt.line(23).contains("Enter Menu"), "keys on the bottom line");
-    // No ASCII art: nothing but the banner's three lines in the body.
-    let body: Vec<String> = (1..23).map(|i| r.vt.line(i)).filter(|l| !l.is_empty()).collect();
-    assert_eq!(body.len(), 3, "{body:?}");
-}
-
 /// Link and KISS never start the terminal; Terminal starts it on any byte.
 #[test]
 fn cable_port_setting_decides() {
     let mut r = Rig::new();
     r.app.set.cable_port = 1;
     r.send(b"\r\r");
-    assert_eq!(r.term.page(), Page::Off);
+    assert!(!r.term.on());
     r.app.set.cable_port = 3;
     r.send(b"\r");
-    assert_eq!(r.term.page(), Page::Off);
+    assert!(!r.term.on());
     r.app.set.cable_port = 2;
     r.send(b"x");
-    assert_eq!(r.term.page(), Page::Splash);
+    assert!(r.term.on());
 }
 
-/// The main menu with the radio's state; digits jump; Esc back; Ctrl-C leaves and waits for Enter again.
-#[test]
-fn main_menu_and_leaving() {
-    let mut r = Rig::main();
-    assert!(r.vt.has("Ferrite terminal"));
-    let n = r.store.count();
-    assert!(r.vt.has(&std::format!("2  Channels      {n} used of 4000")), "{}", r.vt.text());
-    assert!(r.vt.has("8  About"));
-    assert!(r.vt.has("Radio now"));
-    assert!(r.vt.has("Battery 7.9 V"));
-    let sel = r.vt.row_of("1  Radio").unwrap();
-    assert!(r.vt.rev[sel][2], "the selection is reverse video");
-    r.send(b"\x1b[B"); // down
-    let z = r.vt.row_of("2  Channels").unwrap();
-    assert!(r.vt.rev[z][2] && !r.vt.rev[sel][2]);
-    r.send(b"9");
-    assert_eq!(r.term.page(), Page::Main, "9: no ninth entry since Remote went");
-    r.send(b"8");
-    assert_eq!(r.term.page(), Page::About);
-    r.send(b"\x1b");
-    r.now += 100; // a lone ESC is Esc after a moment
-    r.poll();
-    assert_eq!(r.term.page(), Page::Main);
-    r.send(b"\x03");
-    assert_eq!(r.term.page(), Page::Off);
-    assert!(r.vt.has("Ferrite terminal closed"));
-    r.send(b"\r");
-    assert_eq!(r.term.page(), Page::Splash);
-}
-
-/// TERM-19: nothing is sent again while nothing changed; Ctrl-L sends it all (TERM-16).
-#[test]
-fn only_changed_rows_are_sent() {
-    let mut r = Rig::main();
-    let before = r.vt.raw.len();
-    r.now += 2000; // the refresh checks every row
-    r.poll();
-    assert_eq!(r.vt.raw.len(), before, "unchanged rows are not resent");
-    r.dev.clock_min = Some(14 * 60 + 33);
-    r.now += 2000;
-    r.poll();
-    let sent = r.vt.raw.len() - before;
-    assert!(sent > 0 && sent < 200, "only the top line: {sent} bytes");
-    assert!(r.vt.line(0).ends_with("14:33"));
-    r.send(b"\x0c");
-    assert!(r.vt.raw.len() - before > 1000, "Ctrl-L redraws everything");
-}
-
-/// TERM-47: a run reads its code through a small cache of lines, not the whole page. Every page's run uses at
-/// most all but four lines of the cache (so a redraw reads each line about once, not again and again), and a full
-/// redraw (Ctrl-L) reads few lines from the SPI flash (each about 30 us at 15 MHz).
-#[test]
-fn code_read_through_a_cache() {
-    let mut r = Rig::main();
-    let fills = || tpl::FILLS.with(|f| f.get());
-    for p in super::pages::PAGES {
-        for help in [false, true] {
-            r.term.go(p);
-            if help {
-                r.send(b"?");
-            }
-            tpl::PEAK.with(|p| p.set(0));
-            let n = fills();
-            r.send(b"\x0c");
-            let (draw, peak) = (fills() - n, tpl::PEAK.with(|p| p.get()) as usize);
-            std::println!("{p:?}{}: a full redraw read {draw} lines; a run used at most {peak}", if help { " help" } else { "" });
-            assert!(peak <= tpl::LINES - 4, "{p:?}: a run uses {peak} lines of {}", tpl::LINES);
-            assert!(draw <= 100, "{p:?}: {draw} lines read");
-        }
-    }
-}
-
-/// TERM-4.1: a full sink holds rows back; later polls finish the page.
+/// TERM-4.1: a full sink holds the answer back; later polls send it whole.
 #[test]
 fn never_overfills_the_sink() {
-    let mut r = Rig::new();
-    r.vt.room = 300;
-    r.send(b"\r");
-    for _ in 0..50 {
-        r.vt.room = 300;
-        r.poll();
-    }
-    assert!(!r.term.busy());
-    assert!(r.vt.has("Press Enter for the menu"));
-}
-
-/// TERM-15: a larger terminal is used whole; the reply to the size question sets it.
-#[test]
-fn larger_terminal_from_the_size_report() {
-    let mut r = Rig::new();
-    r.vt = Vt::new(120, 40);
-    r.send(b"\r");
-    r.send(b"\x1b[40;120R");
-    assert_eq!(r.term.size(), (120, 40));
-    assert!(r.vt.line(0).ends_with("14:32") && r.vt.line(0).len() > 100, "{}", r.vt.line(0));
-    assert!(r.vt.line(39).contains("Enter Menu"), "the bottom line on the last row");
-    // Smaller than 80 x 24 counts as 80 x 24.
-    r.send(b"\x1b[10;40R");
-    assert_eq!(r.term.size(), (80, 24));
-}
-
-/// Help on ? and PF1, closed by Esc.
-#[test]
-fn help() {
     let mut r = Rig::main();
-    r.send(b"?");
-    assert!(r.vt.has("Help") && r.vt.has("Ctrl-L redraws"));
-    r.send(b"?");
-    assert!(!r.vt.has("Ctrl-L redraws"));
-    r.send(b"\x1bOP"); // PF1
-    assert!(r.vt.has("Ctrl-L redraws"));
-}
-
-/// Channels: the list with paging, then the editor; changes go through the App (TERM-6, TERM-9) and the
-/// radio's slot on that channel follows.
-#[test]
-fn channels_list_and_edit() {
-    let mut r = Rig::main();
-    r.send(b"2");
-    assert_eq!(r.term.page(), Page::Channels);
-    assert!(r.vt.has("zone All channels"));
-    assert!(r.vt.has("No") && r.vt.has("RX MHz") && r.vt.has("Flags"));
-    let first = r.store.by_number(0).unwrap();
-    let mut name = String::from_utf8_lossy(first.name()).into_owned();
-    name.truncate(16);
-    assert!(r.vt.has(&name), "{}", r.vt.text());
-    // PgDn moves a page; Home comes back.
-    r.send(b"\x1b[6~");
-    assert!(r.term.chan_sel() > 0);
-    r.send(b"\x1b[H");
-    assert_eq!(r.term.chan_sel(), 0);
-    // Edit the first channel: power up one step.
-    r.send(b"\r");
-    assert_eq!(r.term.page(), Page::Edit);
-    assert!(r.vt.has(&std::format!("Channels > {} ", first.num + 1)));
-    for _ in 0..8 {
-        r.send(b"\x1b[B"); // down to Power (past Offset and TX)
-    }
-    assert_eq!(FIELDS[r.term.field() as usize], F::It(Item::Power));
-    r.send(b"\x1b[C");
-    let after = r.store.by_num(first.num).unwrap().0;
-    assert_eq!(after.cfg.power, (first.cfg.power + 1) % 3, "saved in the store");
-    assert!(r.vt.has("Saved"));
-}
-
-/// A typed frequency is checked (CHAN-22, TERM-7); a typed name is saved; Esc cancels typing.
-#[test]
-fn typed_values() {
-    let mut r = Rig::main();
-    r.send(b"2\r");
-    let num = r.term.edit().unwrap().num;
-    // Name: field 0.
-    r.send(b"\r");
-    for _ in 0..20 {
-        r.send(b"\x7f");
-    }
-    r.send(b"Test name\r");
-    assert_eq!(r.store.by_num(num).unwrap().0.name(), b"Test name");
-    // RX: field 2.
-    r.send(b"\x1b[B\x1b[B");
-    r.send(b"\r700\r");
-    assert!(r.vt.has("756-1300 MHz"), "refused");
-    r.send(b"\r146.52\r");
-    assert_eq!(r.store.by_num(num).unwrap().0.rx, 14_652_000);
-    assert!(r.vt.has("146.52000 MHz"));
-    r.send(b"\r147");
-    r.send(b"\x1b");
-    r.now += 100;
+    r.vt.room = 40;
+    r.send(b"get 0 7 1\r");
+    assert!(!r.vt.has("Theme"), "held back: {}", r.vt.text());
+    r.vt.room = 1 << 20;
     r.poll();
-    assert_eq!(r.store.by_num(num).unwrap().0.rx, 14_652_000, "Esc cancels typing");
-    assert_eq!(r.term.page(), Page::Edit);
-}
-
-/// A slot on the edited channel follows at once (TERM-9): the radio's screen shows the change.
-#[test]
-fn the_radio_follows_an_edit() {
-    let mut r = Rig::main();
-    // Put slot A on the first channel, as the radio would.
-    let first = r.store.by_number(0).unwrap();
-    {
-        let s = &mut r.app.slots[0];
-        (s.ch, s.zone, s.vfo_mode) = (Some(first), first.zone, false);
-    }
-    while r.app.pop_cmd().is_some() {}
-    r.send(b"2\r");
-    for _ in 0..9 {
-        r.send(b"\x1b[B"); // Squelch
-    }
-    assert_eq!(FIELDS[r.term.field() as usize], F::It(Item::Squelch));
-    r.send(b"\x1b[C");
-    let next = if first.cfg.squelch >= 9 { crate::slot::SQ_GLOBAL } else { first.cfg.squelch + 1 }; // 9, then Global
-    assert_eq!(r.app.slot(0).cfg().squelch, next, "the slot's copy follows");
-}
-
-/// Zones: every channel, each zone, no zone; Enter lists that zone's channels and Esc comes back.
-#[test]
-fn zones() {
-    let mut r = Rig::main();
-    r.send(b"3");
-    assert_eq!(r.term.page(), Page::Zones);
-    assert!(r.vt.has("All channels"));
-    let z0 = r.store.zone_name(0).unwrap();
-    assert!(r.vt.has(core::str::from_utf8(z0.as_bytes()).unwrap()));
-    r.send(b"\x1b[B\r");
-    assert_eq!(r.term.page(), Page::Channels);
-    assert_eq!(r.term.zone(), 0);
-    r.send(b"\x1b");
-    r.now += 100;
     r.poll();
-    assert_eq!(r.term.page(), Page::Zones);
+    assert!(r.bottom().contains("Theme"), "{}", r.vt.text());
 }
 
-/// Settings: the radio's groups and numbers; a wired setting changes the App (TERM-6); the region and PIN are
-/// left to the radio (TERM-7).
+/// TERM-16: Up brings the last command back (CSI or SS3), Esc clears the line, Ctrl-L prints the banner again; other
+/// keys' sequences are taken whole and dropped; ESC then another byte is Esc, then that byte. The reply to the size
+/// question still sets the size (the prompt's width).
 #[test]
-fn settings_same_numbers_and_validation() {
+fn escape_sequences() {
     let mut r = Rig::main();
-    r.send(b"4");
-    assert!(r.vt.has("1  Watch and scan") && r.vt.has("9  System"));
-    // 0 7 1: theme.
-    r.send(b"7");
-    assert!(r.vt.has("Settings > 0 7 Display, sound, power"));
-    assert!(r.vt.has("Path on the radio: MENU 0 7 1"));
-    let theme = r.app.set.theme;
-    r.send(b"\x1b[C");
-    assert_eq!(r.app.set.theme, (theme + 1) % crate::settings::THEMES.len() as u8, "changed in the App");
-    assert!(r.vt.has("* "), "marked as not the default");
-    r.send(b"#");
-    assert_eq!(r.app.set.theme, theme);
-    // 0 9 4: the region stays on the radio.
-    r.send(b"\x1b");
-    r.now += 100;
-    r.poll();
-    r.send(b"9");
-    let region = r.app.set.region;
+    r.send(b"\x1b[40;132R");
+    assert_eq!(r.term.size(), (132, 40));
+    r.send(b"home 3\r");
+    assert_eq!(r.app.set.home_ch, Some(2));
+    r.app.set.home_ch = None;
+    r.send(b"\x1bOA\r");
+    assert_eq!(r.app.set.home_ch, Some(2), "SS3 Up brought it back");
+    r.app.set.home_ch = None;
+    r.send(b"\x1b[5~\x1b[11~\x1bOP\x1b[Z\x1b[A\r");
+    assert_eq!(r.app.set.home_ch, Some(2), "the others dropped, CSI Up brought it back");
+    r.send(b"xyz\x1bhome 4\r"); // Esc clears the line, then the letters
+    assert_eq!(r.app.set.home_ch, Some(3));
+    r.send(b"\x0c");
+    assert!(r.raw().matches("terminal: type a command").count() == 2, "Ctrl-L: the banner again");
+    r.send(&[0x01, 0x80]);
+    assert!(r.term.on(), "bytes that are no key are ignored");
+}
+
+/// TERM-12: the command line: Backspace takes a character back; Up on an empty line brings the last command back;
+/// Esc clears the line; a load's Ctrl-C stops it.
+#[test]
+fn command_line_editing() {
+    let mut r = Rig::main();
+    r.send(b":home 3x\x7f\r");
+    assert_eq!(r.app.set.home_ch, Some(2), "the x taken back");
+    r.app.set.home_ch = None;
+    r.send(b"\x1b[A\r");
     for _ in 0..3 {
-        r.send(b"\x1b[B");
-    }
-    r.send(b"\x1b[C");
-    assert_eq!(r.app.set.region, region);
-    assert!(r.vt.has("Change this one on the radio"));
-    // 0 9 2 3: the cable port itself.
-    r.send(b"\x1b[A\x1b[A\r");
-    assert!(r.vt.has("Cable port"));
-    for _ in 0..2 {
-        r.send(b"\x1b[B");
-    }
-    r.send(b"\x1b[C");
-    assert_eq!(r.app.set.cable_port, 1);
-    r.send(b"#");
-    assert_eq!(r.app.set.cable_port, 0);
-}
-
-/// Monitor: the event log's decodes one line each, newest at the bottom, and a slot receiving now (TERM-5).
-#[test]
-fn monitor() {
-    let mut r = Rig::main();
-    r.live.slots[1].squelch_open = true;
-    r.live.slots[1].freq = 44_347_500;
-    r.live.slots[1].rssi = -80;
-    r.send(b"7");
-    assert_eq!(r.term.page(), Page::Monitor);
-    assert!(r.vt.has("-- live --"));
-    let newest = r.store.data().event(0).unwrap();
-    let now_row = r.vt.row_of("B 443.475").expect("the slot receiving now");
-    let ev_row = r.vt.row_of(core::str::from_utf8(newest.src.name().as_bytes()).unwrap()).unwrap();
-    assert!(ev_row < now_row, "events above the live slots");
-    assert!(r.vt.line(now_row).trim_start().starts_with("now"));
-}
-
-/// The main page's slot lines show the APRS slot as APRS on the APRS frequency, not the channel it keeps
-/// underneath (daily use, Oct 29: clear in APRS mode read as on an FRS channel).
-#[test]
-fn radio_now_shows_the_aprs_slot() {
-    let mut r = Rig::main();
-    r.app.set_aprs_mode(true);
-    for _ in 0..30 {
         r.poll();
     }
-    let f = super::mhz5(r.app.aprs_freq());
-    let f = core::str::from_utf8(f.as_bytes()).unwrap().trim();
-    let line = r.vt.line(r.vt.row_of("C  APRS").expect("an APRS slot line"));
-    assert!(line.trim_start().starts_with("C  APRS"), "{line}");
-    assert!(line.contains(f), "{line}");
+    assert_eq!(r.app.set.home_ch, Some(2), "Up brought it back");
+    r.send(b"home 9\x1b");
+    r.now += 100;
+    r.poll();
+    r.send(b"\r");
+    assert_eq!(r.app.set.home_ch, Some(2), "Esc cleared the line");
+    r.cmd("load");
+    r.send(b"\x03");
+    for _ in 0..4 {
+        r.poll();
+    }
+    assert_eq!(r.term.con, Con::Off, "{:?}", r.term.con);
+    assert!(r.vt.has("Stopped"), "{}", r.vt.text());
+}
+
+/// LINK-30, LINK-31: over Bluetooth with a PIN set, the terminal asks for it first: digits show as stars,
+/// Backspace takes one back, a wrong one says so, Ctrl-C leaves; the right one opens the command line.
+#[test]
+fn pin_prompt() {
+    let mut r = Rig::new();
+    r.app.set.pin = 1234;
+    r.app.set.pin_len = 4;
+    r.term.set_pin_needed(true);
+    r.send(b"\r");
+    assert!(r.vt.text().ends_with("PIN:"), "{}", r.vt.text());
+    r.send(b"12");
+    assert!(r.vt.text().ends_with("PIN: **"), "{}", r.vt.text());
+    r.send(b"\x7f");
+    assert!(r.vt.text().ends_with("PIN: *"), "{}", r.vt.text());
+    r.send(b"x\r"); // a letter is no digit; Enter checks the one digit
+    assert!(r.vt.has("Wrong PIN"), "{}", r.vt.text());
+    r.send(b"\r"); // nothing typed: nothing checked
+    r.send(b"1234\r");
+    assert!(!r.term.pin_gate());
+    assert!(r.vt.text().ends_with(">"), "the prompt: {}", r.vt.text());
+    // Ctrl-C at the prompt leaves
+    let mut r = Rig::new();
+    r.app.set.pin = 1234;
+    r.app.set.pin_len = 4;
+    r.term.set_pin_needed(true);
+    r.send(b"\r\x03");
+    assert!(!r.term.on());
+}
+
+/// PIN-3, LINK-31: three misses start the wait; the prompt says how long.
+#[test]
+fn pin_prompt_waits_after_misses() {
+    let mut r = Rig::new();
+    r.app.set.pin = 1234;
+    r.app.set.pin_len = 4;
+    r.term.set_pin_needed(true);
+    r.send(b"\r");
+    for _ in 0..3 {
+        r.send(b"9999\r");
+    }
+    r.send(b"1234\r");
+    assert!(r.vt.has("Too many tries: wait"), "{}", r.vt.text());
+    assert!(r.term.pin_gate());
 }
 
 #[test]
@@ -598,23 +335,16 @@ fn frequencies() {
     assert_eq!(mhz5(44_347_500).as_bytes(), b"443.47500");
 }
 
-/// The state is small: no screen buffer (TERM-19); the command line's 255-byte buffer (TERM-12), a debug
-/// command's one answer (64 bytes of memory at most, TERM-22, or a GGA sentence of 80, TERM-30: about 100 bytes)
-/// and the channel list's tools (TERM-14: marks, a bit per channel, 125 bytes; a sorted page of up to 56 channel
-/// numbers, 112 bytes; Oct 6, 2026) on top. The GGA answer added 16 bytes (Oct 13, 2026); 4,000 channels' marks
-/// 375 more (decision 333); `sat add`'s paste 64 more (a name and a TLE's line 1 as read, SAT-3; decision 340); the
-/// pages or the plain command line, chosen at start by whether the template part is there, 16 more (decision 335);
-/// a typed value as long as an APRS message (67 characters, TERM-49) 44 more. Bench builds 32 more: their debug
-/// commands' kinds (a memory read's address and length, 20 bytes) and `bk dump`'s row of eight registers (16), less
-/// 4 of padding (never counted: the release CI's bench test run would have failed, found Nov 4, 2026).
-/// 0.9.8's bench jobs (`dac`'s tone, `fsk`'s framing options, `lcd`'s hardware readback) 16 more (found by the
-/// release CI's bench run, Nov 26, 2026).
+/// The state is small: no screen buffer (TERM-19); the command line's 255-byte buffer (TERM-12), a debug command's
+/// one answer (64 bytes of memory at most, TERM-22, or a GGA sentence of 80, TERM-30) and `sat add`'s paste (SAT-3)
+/// on top. 584 bytes once the VT100 pages went (their marks, sorted page and edits: about 1.1 KB). Bench builds 48
+/// more: their debug commands' kinds and `bk dump`'s row.
 #[test]
 fn small() {
     let n = core::mem::size_of::<Term>();
     std::eprintln!("Term is {n} bytes");
     let bench = if cfg!(feature = "bench") { 48 } else { 0 };
-    assert!(n <= 512 + 256 + 112 + 304 + 16 + 375 + 64 + 16 + 44 + bench, "Term is {n} bytes");
+    assert!(n <= 600 + bench, "Term is {n} bytes");
 }
 
 // ---- The command line and dump/load (TERM-12, TERM-13) ----
@@ -743,29 +473,21 @@ impl Data for Blank {
     }
 }
 
-/// TERM-12, TERM-12.1: `:` opens the command line on the bottom row; set and get use the menu's numbers and values;
+/// TERM-12, TERM-12.1: set and get use the menu's numbers and values;
 /// a page row reads as a page.
 #[test]
 fn command_line_set_and_get() {
     let mut r = Rig::main();
     r.send(b":set 0 7");
-    assert!(r.bottom().starts_with(" :set 0 7_"), "{}", r.bottom());
     r.send(b" 1 night red\r");
     r.poll();
     assert_eq!(r.app.set.theme, 2, "set by the value the radio shows, any case");
-    assert!(r.bottom().contains("0 7 1 Theme: Night red"), "{}", r.bottom());
+    assert!(r.bottom().contains("0 7 1 1 Theme: Night red"), "{}", r.bottom());
     // TERM-12.1: a row that is a page, not a setting, says so rather than an empty value.
     r.cmd("get 0 5 1");
     assert!(r.bottom().contains("0 5 1 Heard: a page on the radio, not a setting"), "{}", r.bottom());
     r.cmd("get 0 7 1");
     assert!(r.bottom().contains("Theme: Night red (not the default)"), "{}", r.bottom());
-    // Up brings the last command back; Esc closes the line without running it.
-    r.send(b":\x1b[A");
-    assert!(r.bottom().contains(":get 0 7 1_"), "{}", r.bottom());
-    r.send(b"\x1b");
-    r.now += 100;
-    r.poll();
-    assert!(!r.term.cmd);
     // Third-level numbers and values with spaces.
     r.cmd("set 0 2 6 1 200 kHz");
     assert_eq!(r.app.set.fm_step, 2);
@@ -845,7 +567,9 @@ fn set_short_forms() {
         ("set 0 7 7 1 3", "0 7 7 1 Battery Save: Level 3"),
         ("set 0 7 7 1 of", "0 7 7 1 Battery Save: Off"),
         ("set 0 7 7 1 level 2", "0 7 7 1 Battery Save: Level 2"),
-        ("set 0 7 1 night", "0 7 1 Theme: Night red"),
+        ("set 0 7 1 co", "0 7 1 1 Theme: Colour"), // DISP-18.2
+        ("set 0 7 1 2 am", "0 7 1 2 Colour: Amber"),
+        ("set 0 7 1 night", "0 7 1 1 Theme: Night red"),
         ("set 0 7 4 2 1", "0 7 4 2 Brightness: 1"),
         ("set 0 7 4 1 1", "0 7 4 1 Timeout: 1 min"),
         ("set 0 7 4 1 15", "0 7 4 1 Timeout: 15 s"),
@@ -856,7 +580,7 @@ fn set_short_forms() {
     assert_eq!(r.app.set.brightness_night, 1, "Night red has its own level");
     let (theme, bs) = (r.app.set.theme, r.app.bsave);
     for (cmd, says) in [
-        ("set 0 7 1 d", "Theme: one of Night red, Cyberpunk, Dark, Daylight"),
+        ("set 0 7 1 d", "Theme: one of Night red, Cyberpunk, Colour, Dark, Daylight"),
         ("set 0 7 7 1 level", "Battery Save: one of"),
         ("set 0 7 7 1 4", "Battery Save: one of"),
         ("set 0 7 4 1 7", "Timeout: one of"),
@@ -901,6 +625,7 @@ fn command_errors() {
     let theme = r.app.set.theme;
     for (c, says) in [
         ("set 0 7 1 purple", "Theme: one of Dark, Daylight, Night red"),
+        ("set 0 7 1 2 red", "Colour: one of Phosphor, Amber, Aurora, Ice, Plasma, Neon, Xenon, Sodium, Radiu"),
         ("set 0 7 1", "set needs a value"),
         ("set 7 1 Dark", "a menu number from MENU"),
         ("set 0 9 4 EU", "changes only on the radio"),
@@ -921,7 +646,6 @@ fn command_errors() {
     ] {
         r.cmd(c);
         assert!(r.bottom().contains(says), "{c}: {}", r.bottom());
-        assert!(r.term.warn, "{c}: shown as a refusal");
     }
     assert_eq!(r.app.set.theme, theme);
     assert_eq!(r.store.count(), 21);
@@ -946,12 +670,10 @@ fn command_channels() {
     assert_eq!(r.store.by_num(300).expect("made").0.cfg.power, 2);
     r.cmd("ch 301 power mid");
     assert_eq!(r.store.by_num(300).unwrap().0.cfg.power, 1);
-    // Show: the console, then Enter goes back to the page.
+    // Show: the line, then the prompt again.
     r.cmd("ch 300");
     assert!(r.raw().contains("ch 300 \"Test\" 146.60000 offset=-0.60000 mode=NFM tone=100.0 power=mid zone=1 squelch=6 skip"), "{}", r.raw());
-    r.send(b"\r");
     assert_eq!(r.term.con, Con::Off);
-    assert!(r.vt.has("Ferrite terminal"), "the page again");
     r.cmd("ch 300 delete");
     assert!(r.store.by_num(299).is_none());
     // Clearing every channel needs their count typed.
@@ -966,14 +688,13 @@ fn command_lists() {
     let mut r = Rig::main();
     r.cmd("help");
     assert!(r.raw().contains("Commands: type : then one of these"));
-    assert!(r.raw().contains("Enter or Esc returns to the menu."));
     r.send(b"\x1b");
     r.now += 100;
     r.poll();
     assert_eq!(r.term.con, Con::Off);
     r.cmd("set 0 7 1 Daylight");
     r.cmd("get");
-    assert!(r.raw().contains("set 0 7 1 Daylight"), "{}", r.raw());
+    assert!(r.raw().contains("set 0 7 1 1 Daylight"), "{}", r.raw());
 }
 
 /// TERM-13: the dump starts with its version, has every section, and ends with `end`.
@@ -981,9 +702,10 @@ fn command_lists() {
 fn dump_format() {
     let r = Rig::main();
     let d = dump(&r.app, &r.store, &r.dev);
-    assert_eq!(d[0], "# Ferrite dump v1, firmware 0.9.8");
+    assert_eq!(d[0], "# Ferrite dump v1, firmware 0.9.15");
     for l in [
-        "set 0 7 1 Dark                    # Theme",
+        "set 0 7 1 1 Dark                  # Theme",
+        "set 0 7 1 2 Phosphor              # Colour",
         "set 0 6 6 24 h, GPS               # Clock",
         "zone 2 \"Repeaters\" scan=on shown=on distance=off resume=radio dwell=radio pri1=12",
         "preset 3 \"Airband\" 118.00000 137.00000 step=25kHz mode=AM resume=carrier",
@@ -1085,7 +807,7 @@ fn load_reports_bad_lines() {
     let mut r = Rig::main();
     let long = "a".repeat(300);
     let text = std::format!(
-        "# a note\n\nset 0 7 1 Daylight\nset 0 9 4 EU\nch 5 \"X\" 146.5 tone=999\nch 6 \"Six\" 223.5 power=high\nch 7 \"Seven\" 146.55 bogus=1\nzone 9 \"Far\"\ndump\n{long}\nch 8 \"Eight\" 146.56 power=high\nend\nch 9 \"after the end\" 146.57"
+        "# a note\n\nset 0 7 1 Daylight\nset 0 9 4 EU\nch 5 \"X\" 146.5 tone=999\nch 6 \"Six\" 223.5 power=high\nch 7 \"Seven\" 146.55 bogus=1\nzone 9 \"Far\"\ndump\n{long}\nch 8 \"Eight\" 146.56 power=high\nend"
     );
     r.load(&text);
     let raw = r.raw();
@@ -1104,7 +826,6 @@ fn load_reports_bad_lines() {
     assert!(r.store.by_num(4).is_none() && r.store.by_num(6).is_none());
     assert_eq!(r.store.by_num(5).expect("1.25 m at high, TX-9").0.cfg.power, 2);
     assert_eq!(r.store.by_num(7).unwrap().0.cfg.power, 2);
-    assert!(r.store.by_num(8).is_none(), "nothing after end");
     assert_eq!(r.app.set.region, crate::tests::set().region);
 }
 
@@ -1126,7 +847,7 @@ fn load_refuses_a_line_with_lost_bytes() {
     for _ in 0..4 {
         r.poll();
     }
-    assert_eq!(r.term.con, Con::Done);
+    assert_eq!(r.term.con, Con::Off);
     let raw = r.raw();
     assert!(raw.contains("line 2: bytes lost on the way"), "{raw}");
     assert!(raw.contains("line 4: bytes lost on the way"), "{raw}");
@@ -1154,7 +875,7 @@ fn load_waits_for_the_store() {
     assert_eq!(r.store.count(), 1);
     r.send(b"\x04");
     r.poll();
-    assert_eq!(r.term.con, Con::Done);
+    assert_eq!(r.term.con, Con::Off);
     assert!(r.raw().contains("Done: 1 lines read, 1 applied, 0 refused."));
 }
 
@@ -1184,29 +905,6 @@ fn command_split_and_global() {
     r.cmd("ch 310 offset=+5");
     let c = r.store.by_num(309).unwrap().0;
     assert!(!c.cfg.split && c.cfg.offset == 500_000, "a shift ends the split");
-}
-
-/// The channel editor: Offset stepped onto Split moves to the TX row to type the frequency.
-#[test]
-fn editor_split() {
-    let mut r = Rig::main();
-    let first = r.store.by_number(0).unwrap();
-    r.send(b"2");
-    r.send(b"\x1b[H");
-    r.send(b"\r");
-    let off = FIELDS.iter().position(|f| *f == F::It(Item::Offset)).unwrap();
-    for _ in 0..off {
-        r.send(b"\x1b[B");
-    }
-    // Simplex -> Split is one step left (the 4th choice wraps).
-    r.send(b"\x1b[D");
-    assert_eq!(FIELDS[r.term.field() as usize], F::Tx, "typing the TX now");
-    r.send(b"144.39\r");
-    r.poll();
-    let c = r.store.by_num(first.num).unwrap().0;
-    assert!(c.cfg.split, "{:?}", c.cfg);
-    assert_eq!(c.cfg.offset, 14_439_000);
-    assert!(r.vt.has("Split 144.390") && r.vt.has("144.39000 MHz, split"), "{}", r.vt.text());
 }
 
 /// The last `ch N` line the console printed.
@@ -1249,39 +947,6 @@ fn ch_field_rules() {
     r.cmd("ch 335 \"RO\" 146.52 rxonly");
     r.cmd("ch 335 power high");
     assert!(r.bottom().contains("power: this channel is RX only"), "{}", r.bottom());
-}
-
-/// CHAN-32, decision 223: the terminal's editor with the radio's rules: # on Squelch is Global (SQL-6, MENU-18), one
-/// Scan row (decision 63), Offset onto Split keeps today's TX and opens the TX row (VFO-16), typed RX checked whole
-/// (CHAN-26: NFM isn't an HF channel's mode).
-#[test]
-fn editor_shared_rules() {
-    let mut r = Rig::main();
-    r.cmd("ch 340 \"Ed\" 146.52 squelch=7");
-    let open = |r: &mut Rig<Sample>, f: F| {
-        r.term.set_edit(r.store.get(339));
-        r.term.set_field(FIELDS.iter().position(|x| *x == f).unwrap() as u8);
-        r.term.go(Page::Edit);
-        r.poll();
-    };
-    open(&mut r, F::It(Item::Squelch));
-    r.send(b"#");
-    assert_eq!(r.store.get(339).unwrap().cfg.squelch, crate::slot::SQ_GLOBAL);
-    open(&mut r, F::Scan);
-    r.send(b"\x1b[C");
-    assert!(r.vt.has("Skip"), "{}", r.vt.text());
-    r.send(b"\x1b[C");
-    assert_eq!(r.store.get(339).unwrap().flags & (FLAG_SKIP | FLAG_PRIORITY), FLAG_PRIORITY);
-    open(&mut r, F::It(Item::Offset));
-    r.send(b"\x1b[D");
-    assert_eq!(FIELDS[r.term.field() as usize], F::Tx, "typing the TX now");
-    r.send(b"\x1b");
-    let c = r.store.get(339).unwrap();
-    assert!(c.cfg.split && c.cfg.offset == c.rx as i32, "split on today's TX: {:?}", c.cfg);
-    open(&mut r, F::Rx);
-    r.send(b"\r7.1\r");
-    assert!(r.vt.has("Mode: an HF channel is AM"), "{}", r.vt.text());
-    assert_eq!(r.store.get(339).unwrap().rx, 14_652_000);
 }
 
 /// TX-37 from the cable: a channel line whose split TX needs the other relay state is refused, typed or loaded.
@@ -1370,7 +1035,7 @@ fn regs(r: DebugReq) -> DebugAns {
         DebugReq::RxAf(set) => DebugAns::RxAf(set.flatten()),
         #[cfg(feature = "bench")]
         DebugReq::RxIf(set) => DebugAns::RxIf(set.flatten()),
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "bench-extra")]
         DebugReq::SynthFsk(_) => DebugAns::SynthFsk(ferrite_core::synthfsk::Report { steps: 57600, write_max_x10: 123, write_avg_x10: 45, late: 2, late_max_us: 31, freq_word: 44_647_500 }),
         #[cfg(feature = "bench")]
         DebugReq::Pin { which, mode } => DebugAns::Pin { which, mode, high: mode == ferrite_core::msg::PinMode::High || mode == ferrite_core::msg::PinMode::PullUp },
@@ -1387,7 +1052,7 @@ fn regs(r: DebugReq) -> DebugAns {
             r.db10[24] = -5;
             DebugAns::Meter(r)
         }
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "bench-extra")]
         DebugReq::Fsk(a) => DebugAns::Fsk(fsk_answer(a)),
         #[cfg(feature = "bench")]
         DebugReq::Bfo(req) => match req {
@@ -1418,7 +1083,7 @@ fn regs(r: DebugReq) -> DebugAns {
 }
 
 /// A made-up `fsk` answer: a receive run with two frames counted, the last frame 3's bytes; a transmit run armed.
-#[cfg(feature = "bench")]
+#[cfg(feature = "bench-extra")]
 fn fsk_answer(a: ferrite_core::fskbench::Ask) -> ferrite_core::fskbench::Report {
     use ferrite_core::fskbench::{payload, Ask, Report, Stats, LEN};
     let off = Report { cfg: None, tx: None, armed: false, chip: None, stats: Stats::default() };
@@ -1504,14 +1169,17 @@ fn debug_bk_rxif_and_meter() {
         assert!(r.bottom().contains("bk hold [REG VALUE|off]"), "{bad}: {}", r.bottom());
     }
     assert!(!super::cmd::writes(b"bk hold") && super::cmd::writes(b"bk hold 73 4692"));
-    // TERM-45: `synthfsk`
-    r.cmd("synthfsk 3000 4 2400 1290 10 40 70 100");
-    assert_eq!(r.serve(4, regs), vec![DebugReq::SynthFsk(ferrite_core::synthfsk::Cfg { cal: false, ms: 3000, sub: 4, shift_hz: 2400, dev: 1290, g: [10, 40, 70, 100] })]);
-    assert!(r.raw().contains("synthfsk 4fsk: 57600 steps at 4 a symbol; gain write 4.5 us avg, 12.3 max; 2 late (worst 31 us)"), "{}", r.raw());
-    r.send(b"\r");
-    r.cmd("synthfsk cal 1800 2400 1290");
-    assert_eq!(r.serve(4, regs), vec![DebugReq::SynthFsk(ferrite_core::synthfsk::Cfg { cal: true, ms: 1800, sub: 1, shift_hz: 2400, dev: 1290, g: [0; 4] })]);
-    r.send(b"\r");
+    // TERM-45: `synthfsk` (TERM-38.1: bench-extra builds only)
+    #[cfg(feature = "bench-extra")]
+    {
+        r.cmd("synthfsk 3000 4 2400 1290 10 40 70 100");
+        assert_eq!(r.serve(4, regs), vec![DebugReq::SynthFsk(ferrite_core::synthfsk::Cfg { cal: false, ms: 3000, sub: 4, shift_hz: 2400, dev: 1290, g: [10, 40, 70, 100] })]);
+        assert!(r.raw().contains("synthfsk 4fsk: 57600 steps at 4 a symbol; gain write 4.5 us avg, 12.3 max; 2 late (worst 31 us)"), "{}", r.raw());
+        r.send(b"\r");
+        r.cmd("synthfsk cal 1800 2400 1290");
+        assert_eq!(r.serve(4, regs), vec![DebugReq::SynthFsk(ferrite_core::synthfsk::Cfg { cal: true, ms: 1800, sub: 1, shift_hz: 2400, dev: 1290, g: [0; 4] })]);
+        r.send(b"\r");
+    }
     // TERM-46: `pin`
     use ferrite_core::msg::PinMode;
     r.cmd("pin PA15 0");
@@ -1543,6 +1211,7 @@ fn debug_bk_rxif_and_meter() {
         r.cmd(bad);
         assert!(r.bottom().contains("dac HZ [LEVEL]"), "{bad}: {}", r.bottom());
     }
+    #[cfg(feature = "bench-extra")]
     for bad in ["synthfsk", "synthfsk cal 50 0 0", "synthfsk 3000 17 0 0 1 2 3 4", "synthfsk 3000 4 0 0 1 2 3 200", "synthfsk 3000 4 0 0 1 2 3"] {
         r.cmd(bad);
         assert!(r.bottom().contains("synthfsk cal MS SHIFT DEV"), "{bad}: {}", r.bottom());
@@ -1577,7 +1246,7 @@ fn debug_bk_rxaf() {
 /// TERM-43: `fsk` shows the run; `fsk rx SPEED [nocrc]` and `fsk tx SPEED N [nocrc]` start one, `fsk off` ends it; the
 /// speeds are 1200, 2400 (any plain FSK rate 300 to 9600), ffsk1800 and ffsk2400; a bad speed, count or word is
 /// refused before anything is sent; `fsk` alone only reads (TERM-25).
-#[cfg(feature = "bench")]
+#[cfg(feature = "bench-extra")]
 #[test]
 fn debug_fsk() {
     use ferrite_core::fskbench::{Ask, Cfg, Mode, Opts, Speed, BASE_FSK};
@@ -2266,7 +1935,7 @@ fn debug_bk_dump() {
     let raw = r.raw();
     assert!(raw.contains("bk1 00: 0000 0101 0202 0303 0404 0505 0606 0707"), "{raw}");
     assert!(raw.contains("bk1 78: 7878 7979 7A7A 7B7B 7C7C 7D7D 7E7E 7F7F"), "{raw}");
-    assert!(raw.contains("Enter or Esc returns"), "{raw}");
+    assert!(raw.ends_with("> ") && r.term.con == Con::Off, "the prompt after the dump: {raw}");
 }
 
 #[cfg(feature = "bench")]
@@ -2358,7 +2027,7 @@ fn debug_no_answer_and_stop() {
     r.term.debug_answer(gga(b"$GNGGA,1", 0));
     r.poll();
     assert!(!r.raw().contains("GGA, 0 s ago"), "stopped: {}", r.raw());
-    assert!(matches!(r.term.con, Con::Done | Con::Off), "{:?}", r.term.con);
+    assert!(matches!(r.term.con, Con::Off), "{:?}", r.term.con);
 }
 
 /// TERM-38 (decision 151): a user build (no `bench` feature) knows the bench commands by name and refuses each,
@@ -2386,6 +2055,29 @@ fn user_build_refuses_bench_commands() {
     assert!(!raw.contains("txtest suite           every transmit test"), "{raw}");
 }
 
+/// TERM-38.1: a bench build without `bench-extra` (the tx-bench image) knows the bench tests no tool calls by name
+/// and refuses each, saying where they are; nothing goes to the firmware, and its help leaves them out.
+#[cfg(all(feature = "bench", not(feature = "bench-extra")))]
+#[test]
+fn bench_build_without_extra_refuses_them() {
+    let mut r = Rig::main();
+    for c in ["fsk", "fsk rx 2400", "synthfsk cal 1000 0 0"] {
+        r.cmd(c);
+        assert!(r.bottom().contains("not in this build: a bench-extra build has it"), "{c}: {}", r.bottom());
+        assert_eq!(r.term.debug_req(), None, "{c}: nothing sent");
+        r.send(b"\r");
+    }
+    let r = Rig::new();
+    let mut help = String::new();
+    let (mut i, mut b) = (0, cmd::Line::new());
+    while cmd::list_line(&r.app, &r.store, &r.dev, &LiveAll::default(), cmd::List::Help, i, &mut b) {
+        help.push_str(&String::from_utf8_lossy(b.as_bytes()));
+        help.push('\n');
+        (i, b) = (i + 1, cmd::Line::new());
+    }
+    assert!(help.contains("txtest suite") && help.contains("crash fault") && !help.contains("fsk rx 2400") && !help.contains("synthfsk 3000"), "{help}");
+}
+
 /// TERM-38: a bench build's help lists the bench commands.
 #[cfg(feature = "bench")]
 #[test]
@@ -2400,216 +2092,22 @@ fn bench_build_lists_bench_commands() {
     assert!(!raw.contains("not in this build"), "{raw}");
 }
 
-// ---- The channel list's tools (TERM-14), the radio's editor (TERM-17), colour (TERM-18) ----
-
-impl Rig<Sample> {
-    /// The channel list, every channel.
-    fn list() -> Self {
-        let mut r = Rig::main();
-        r.send(b"2");
-        assert_eq!(r.term.page(), Page::Channels);
-        r
-    }
-
-    /// Polls until a change to several channels is done.
-    fn settle(&mut self) {
-        for _ in 0..200 {
-            if !self.term.bulk_on() {
-                break;
-            }
-            self.poll();
-        }
-        assert!(!self.term.bulk_on(), "the change finished");
-        self.poll();
-    }
-
-    fn nums(&self) -> Vec<u16> {
-        (0..crate::chan::MAX_CHANNELS).filter(|&n| self.store.get(n).is_some()).collect()
-    }
-}
-
-/// TERM-14: S sorts by the next column, the header says which; the page follows the order.
-#[test]
-fn list_sorts_by_column() {
-    let mut r = Rig::list();
-    assert!(r.vt.has("sort: number"), "{}", r.vt.text());
-    r.send(b"s");
-    assert!(r.vt.has("sort: name"), "{}", r.vt.text());
-    let mut names: Vec<Vec<u8>> = r.nums().iter().map(|&n| r.store.get(n).unwrap().name().to_ascii_lowercase()).collect();
-    names.sort();
-    let first = r.term.selected(&r.store).unwrap();
-    assert_eq!(first.name().to_ascii_lowercase(), names[0], "the first row is the first name");
-    // Down then End then Home move through the sorted list.
-    r.send(b"\x1b[B");
-    assert_eq!(r.term.selected(&r.store).unwrap().name().to_ascii_lowercase(), names[1]);
-    r.send(b"\x1b[F");
-    assert_eq!(r.term.selected(&r.store).unwrap().name().to_ascii_lowercase(), *names.last().unwrap());
-    r.send(b"\x1b[H");
-    assert_eq!(r.term.selected(&r.store).unwrap().name().to_ascii_lowercase(), names[0]);
-    // RX: by frequency.
-    r.send(b"s");
-    assert!(r.vt.has("sort: RX"));
-    let low = r.nums().iter().map(|&n| r.store.get(n).unwrap().rx).min().unwrap();
-    assert_eq!(r.term.selected(&r.store).unwrap().rx, low);
-}
-
-/// TERM-14: / finds part of a name or a frequency, from the row after the selection; Enter alone finds the
-/// same again; no match says so.
-#[test]
-fn list_finds() {
-    let mut r = Rig::list();
-    let target = r.store.get(*r.nums().last().unwrap()).unwrap();
-    let part = std::str::from_utf8(&target.name()[..3]).unwrap().to_lowercase();
-    r.send(b"/");
-    assert!(r.vt.has("Find (name or MHz"), "{}", r.vt.text());
-    r.send(part.as_bytes());
-    r.send(b"\r");
-    assert!(r.term.selected(&r.store).unwrap().name().to_ascii_lowercase().windows(3).any(|w| w == part.as_bytes()));
-    r.send(b"/");
-    r.send(b"zzqq\r");
-    assert!(r.bottom().contains("No channel here matches \"zzqq\""), "{}", r.bottom());
-    // A frequency's start.
-    let f = mhz5(target.rx);
-    r.send(b"/");
-    r.send(&f.as_bytes()[..7]);
-    r.send(b"\r");
-    assert!(mhz5(r.term.selected(&r.store).unwrap().rx).as_bytes().starts_with(&f.as_bytes()[..7]));
-}
-
-/// TERM-14: Space marks (and moves down), the header counts them; D asks with the count, n keeps, y deletes
-/// them one write at a time.
-#[test]
-fn list_marks_and_deletes() {
-    let mut r = Rig::list();
-    let before = r.nums();
-    r.send(b"  ");
-    assert!(r.vt.has("2 marked"), "{}", r.vt.text());
-    assert!(r.term.marked(before[0]) && r.term.marked(before[1]));
-    assert_eq!(r.term.selected(&r.store).unwrap().num, before[2], "Space moves down");
-    r.send(b"d");
-    assert!(r.vt.has("Delete 2 marked channels? y deletes"), "{}", r.vt.text());
-    r.send(b"n");
-    assert!(r.bottom().contains("Nothing deleted"));
-    assert_eq!(r.nums(), before);
-    r.send(b"d");
-    r.send(b"y");
-    r.settle();
-    assert_eq!(r.nums(), before[2..].to_vec(), "the two marked ones are gone");
-    assert!(r.bottom().contains("2 channels deleted"), "{}", r.bottom());
-    assert_eq!(r.term.marks_n(), 0);
-}
-
-/// TERM-14: M moves the selected channel to a zone (by number or name, or none); C copies it to the first
-/// free number.
-#[test]
-fn list_moves_and_copies() {
-    let mut r = Rig::list();
-    let c = r.term.selected(&r.store).unwrap();
-    r.send(b"m");
-    r.send(b"none\r");
-    r.settle();
-    assert_eq!(r.store.get(c.num).unwrap().zone, NO_ZONE);
-    let z1 = r.store.zone_name(0).unwrap();
-    r.send(b"m");
-    r.send(z1.as_bytes());
-    r.send(b"\r");
-    r.settle();
-    assert_eq!(r.store.get(c.num).unwrap().zone, 0, "by name");
-    let free = r.store.free_num(0).unwrap();
-    r.send(b"c\r");
-    r.settle();
-    let copy = r.store.get(free).expect("copied to the first free number");
-    assert_eq!((copy.rx, copy.name()), (c.rx, c.name()));
-    assert!(r.bottom().contains("1 channel copied"), "{}", r.bottom());
-}
-
-/// TERM-14: R renumbers the marked channels from a number, in their order, even over their own old numbers;
-/// a number held by a channel that isn't moving is refused.
-#[test]
-fn list_renumbers() {
-    let mut r = Rig::list();
-    let before = r.nums();
-    let (a, b) = (before[0], before[1]);
-    let (ca, cb) = (r.store.get(a).unwrap(), r.store.get(b).unwrap());
-    // Onto a channel that isn't moving: refused.
-    r.send(b" ");
-    r.send(b"r");
-    r.send(std::format!("{}\r", before[2] + 1).as_bytes());
-    assert!(r.bottom().contains("is taken by a channel that isn't moving"), "{}", r.bottom());
-    // Both, to the first free numbers after the last channel.
-    r.send(b" ");
-    let to = before.last().unwrap() + 1;
-    r.send(b"r");
-    r.send(std::format!("{}\r", to + 1).as_bytes());
-    r.settle();
-    assert_eq!(r.store.get(to).unwrap().name(), ca.name());
-    assert_eq!(r.store.get(to + 1).unwrap().name(), cb.name());
-    assert!(r.store.get(a).is_none() && r.store.get(b).is_none());
-    // Shift the two up by one: each lands where the other was (the order makes it safe).
-    r.send(b"\x1b[F");
-    r.send(b"\x1b[A ");
-    r.send(b" ");
-    assert_eq!(r.term.marks_n(), 2);
-    r.send(b"r");
-    r.send(std::format!("{}\r", to + 2).as_bytes());
-    r.settle();
-    assert_eq!(r.store.get(to + 1).unwrap().name(), ca.name());
-    assert_eq!(r.store.get(to + 2).unwrap().name(), cb.name());
-}
-
-/// TERM-14: N makes a channel at the first free number and opens its editor.
-#[test]
-fn list_new_channel() {
-    let mut r = Rig::list();
-    let free = r.store.free_num(0).unwrap();
-    let n = r.store.count();
-    r.send(b"n");
-    assert_eq!(r.term.page(), Page::Edit);
-    assert_eq!(r.store.count(), n + 1);
-    assert_eq!(r.term.edit().unwrap().num, free);
-    assert!(r.bottom().contains("New channel") || r.vt.has("New channel"), "{}", r.vt.text());
-}
-
-/// TERM-17: a channel open in the radio's editor isn't changed from the terminal (the editor, `ch`, a bulk
-/// change); a setting highlighted in the radio's menu isn't either.
+/// TERM-17: a channel open in the radio's editor isn't changed from the command line (`ch`); a setting highlighted
+/// in the radio's menu isn't either (`set`).
 #[test]
 fn radio_editor_wins() {
-    let mut r = Rig::list();
-    let c = r.term.selected(&r.store).unwrap();
+    let mut r = Rig::main();
+    let c = r.store.by_number(0).unwrap();
     let (z, pos) = (0..r.store.zones()).chain([NO_ZONE]).find_map(|z| (0..r.store.zone_len(z)).find(|&i| r.store.zone_at(z, i).unwrap().num == c.num).map(|i| (z, i))).unwrap();
     r.app.set_channel(r.app.active, z, pos, &r.store);
     r.app.screen = crate::Screen::ChEdit(crate::screens::chedit::ChEdit { cell: 0 });
-    r.send(b"\r");
-    for _ in 0..8 {
-        r.send(b"\x1b[B");
-    }
-    r.send(b"\x1b[C");
-    assert_eq!(r.store.get(c.num).unwrap(), c, "not written");
-    assert!(r.vt.has("Open in the radio's editor"), "{}", r.vt.text());
-    r.send(b"\x1b");
     r.cmd(&std::format!("ch {} power high", c.num + 1));
     assert!(r.bottom().contains("open in the radio's editor"), "{}", r.bottom());
-    r.send(b"d");
-    r.send(b"y");
-    assert!(r.bottom().contains("open in the radio's editor"), "{}", r.bottom());
-    assert!(r.store.get(c.num).is_some());
+    assert_eq!(r.store.get(c.num).unwrap(), c, "not written");
     // A setting: 0 7 1 highlighted in the radio's menu.
     r.app.screen = crate::Screen::Group(crate::screens::groups::Group { g: 7, sub: 0, row: 0 });
     r.cmd("set 0 7 1 Daylight");
     assert!(r.bottom().contains("open on the radio's menu"), "{}", r.bottom());
-}
-
-/// TERM-18: colour is off by default (reverse video and bold only); 0 9 9 3 turns it on.
-#[test]
-fn colour_is_optional() {
-    let mut r = Rig::main();
-    assert!(!r.raw().contains("\x1b[0;97;44m"));
-    r.cmd("set 0 9 9 3 On");
-    assert!(r.app.set.term_colour);
-    r.send(b"\x0c");
-    r.poll();
-    assert!(r.raw().contains("\x1b[0;97;44m"), "the top line in white on blue");
-    assert!(r.raw().contains("\x1b[1;36m"), "headings in cyan");
 }
 
 /// The settings plumbing as the menu and the terminal see it, written out in full and compared with
@@ -2636,33 +2134,13 @@ fn settings_golden() {
             }
         }
     }
-    let strip = |s: &str| {
-        // Escape sequences out, line ends as \n.
-        let mut o = String::new();
-        let mut it = s.chars().peekable();
-        while let Some(c) = it.next() {
-            if c == '\x1b' {
-                if it.peek() == Some(&'[') {
-                    it.next();
-                    for d in it.by_ref() {
-                        if d.is_ascii_alphabetic() {
-                            break;
-                        }
-                    }
-                } else {
-                    it.next();
-                }
-            } else if c != '\r' {
-                o.push(c);
-            }
-        }
-        o
-    };
+    // A command's answer: the lines it printed, without the prompt.
     let said = |r: &mut Rig<Sample>, c: &str| {
-        let n = r.vt.raw.len();
+        let n = r.vt.lines.len() - 1;
         r.cmd(c);
         r.poll();
-        strip(&String::from_utf8_lossy(&r.vt.raw[n..]))
+        let lines: Vec<String> = r.vt.lines[n..].iter().map(|l| String::from_utf8_lossy(l).trim().into()).filter(|l: &String| !l.is_empty() && !l.starts_with('>')).collect();
+        lines.join(" ")
     };
     let state = |app: &App| std::format!("{:?} aprs {:?}", app.set, app.aprs_cfg());
     let mut out = String::new();
@@ -2835,7 +2313,7 @@ fn set_frequency_settings() {
     assert!(r.bottom().contains("0 5 4 Frequency: 145.495"), "{}", r.bottom());
     assert_eq!(r.app.aprs_freq(), ferrite_core::freq::mhz(145) + 49_500);
     r.cmd("set 0 5 4 446.000");
-    assert!(r.bottom().contains("APRS takes 64-300 MHz"), "{}", r.bottom());
+    assert!(r.bottom().contains("APRS takes 64-300 or 430-440 MHz"), "{}", r.bottom()); // APRS-15.4
     assert_eq!(r.app.aprs_freq(), ferrite_core::freq::mhz(145) + 49_500, "a refusal changes nothing");
     r.cmd("set 0 4 2 3 439.9875");
     assert!(r.bottom().contains("0 4 2 3 Frequency: 439.987"), "{}", r.bottom());
@@ -2870,16 +2348,8 @@ fn mic_e_by_name() {
     assert_eq!(r.app.aprs_cfg().mic_e, 0);
 }
 
-/// Keys and pages: escape sequences, the PIN prompt, the lists' movement keys, help per page.
-mod nav;
-/// The channel list at its edges (TERM-14).
-mod list_more;
 /// The command line's refusals and rare answers (TERM-12).
 mod cmd_more;
-/// Every page's bytes for a key script (TERM-11, TERM-16; decision 342).
-mod pages_golden;
-/// The pages that match the radio's own screens (TERM-48 to TERM-52).
-mod parity;
 
 /// TERM-8: every command's usage text fits the answer it goes out in ([`super::cmd::Msg`], 96 characters), so a
 /// refusal is never cut off in the line-mode answer (`gps` lost its "35 s)" once, Oct 28, 2026).
@@ -2925,7 +2395,9 @@ fn quick_messages_in_the_terminal() {
 
 /// TERM-12: every command's answer, byte for byte, kept in `term/golden/` (typical and refused arguments, typed
 /// and in a load), so a rework of the command parser shows any change in what a line says. `UPDATE_GOLDEN=1`
-/// writes the file again (look at the diff).
+/// writes the file again (look at the diff). The bench golden is a bench-extra build's (TERM-38.1: the simulator's
+/// bench build, which the host tests run with); a bench build without it has no golden of its own.
+#[cfg(any(not(feature = "bench"), feature = "bench-extra"))]
 #[test]
 fn command_answers_golden() {
     const LINES: &[&str] = &[
@@ -2938,7 +2410,7 @@ fn command_answers_golden() {
         "set 0 6 9 FN25", "set 0 6 9 45.5 -75.6", "set 0 6 9 north", "set 0 6 9 none", "set 0 7 7 1", "set 0 7 7 x",
         "set 0 7 2 10", "set 0 1 1 Off", "set", "set x",
         "ch", "ch 12", "ch 999", "ch 4001", "ch x", "ch 12 power high", "ch 12 power ultra", "ch 12 tone 100.0",
-        "ch 12 tone 300.0", "ch 12 tone D023I", "ch 12 tone D028N", "ch 12 tone=D023N", "ch 12 rx 700", "ch 12 rx 7", "ch 12 rx 27.185",
+        "ch 12 tone 300.0", "ch 12 tone D023I", "ch 12 tone D028N", "ch 12 tone=D023N", "ch 12 rx 700", "ch 12 rx 7", "ch 12 rx 63", "ch 12 rx 27.185", "ch 12 rx 443.475",
         "ch 12 mode usb", "ch 12 mode am", "ch 12 zone 9", "ch 12 zone 1", "ch 12 \"Name", "ch 12 name \"New one\"",
         "ch 12 name \"Club \\\"north\\\"\"", "ch 12 offset +0.6", "ch 12 offset x", "ch 12 offset off", "ch 12 tx 147.0",
         "ch 12 step 12.5", "ch 12 step 7", "ch 12 squelch 6", "ch 12 squelch 99", "ch 12 squelch global",

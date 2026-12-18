@@ -231,11 +231,14 @@ const BUDGET: &[(&str, u64)] = &[
     ("A13 Location codes", 37000),
     ("A14 DTMF dialer", 10000),
     ("A15 DTMF memories", 37000),
+    // TONE-21: the talk permit editor (a proposed screen; the run's knob turns change a step).
+    ("P1 Talk permit", 45000),
     // The address book on the empty recipient redraws when a message arrives (its Recent group; decision 226).
     ("A16 Compose message", 146000),
     ("A16a Quick messages", 90000),
     // The test's knob turns auto reply on and off: the header, the row and the help line twice (APRS-57).
     ("A16b Auto reply", 105000),
+    ("A16c Smart beacon", 105000),
     ("A17 PIN entry", 10000),
     ("A18 Confirm", 10000),
     ("A19 Extend TX warning", 10000),

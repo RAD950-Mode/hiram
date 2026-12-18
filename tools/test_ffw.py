@@ -67,6 +67,15 @@ class Check(unittest.TestCase):
         self.assertTrue(signed)
         self.assertEqual([(n, a) for n, a, _ in ffw.spi_parts(m, entries)], [("spi/text-en.bin", 0x090000), ("spi/logo.bin", 0x240000)])
 
+    def test_an_older_file_with_the_terminal_pages_installs(self):
+        """The VT100 pages' part (term-vt.bin at 0x248000) went with the pages; a .ffw from before still has it, and
+        installs whole: the slot is in the boot screens region parts may use, left unused by today's firmware."""
+        parts = [("text-en.bin", part(b"FTXT", b"\x01\x00\x00\x00\x08\x00\x00\x02hi"), 0x090000, 0x10000),
+                 ("term-vt.bin", part(b"FVTP", b"\x00" * 300), 0x248000, 0x8000)]
+        b, pub = make(parts)
+        m, entries, _ = ffw.check(b, pubkey_text=pub)
+        self.assertEqual([(n, a) for n, a, _ in ffw.spi_parts(m, entries)], [("spi/text-en.bin", 0x090000), ("spi/term-vt.bin", 0x248000)])
+
     def test_the_pack_tool_makes_a_file_check_takes(self):
         with tempfile.TemporaryDirectory() as d:
             open(os.path.join(d, "x.btf"), "wb").write(b"\0" * 2048)
@@ -143,6 +152,21 @@ class Check(unittest.TestCase):
         b, pub = make(parts=parts)
         self.assertTrue(any("doesn't name this build" in p for p in problems(b, pub)))
 
+    def test_the_airline_table_needs_its_own_header_not_a_builds(self):
+        """ACARS-6, decision 495: airlines.bin at 0x0C0000 is checked by its FAIR header, size and CRC."""
+        rows = b"AAAAL" + b"American Airlines".ljust(24, b"\0") + b"ACACA" + b"Air Canada".ljust(24, b"\0")
+        table = struct.pack("<4sHHI4x", b"FAIR", 1, 2, zlib.crc32(rows)) + rows
+        good = [("airlines.bin", table, 0x0C0000, 0x8000)]
+        b, pub = make(parts=good, build="zzz9999")
+        self.assertEqual(problems(b, pub), [])
+        self.assertEqual(ffw.airline_rows(table), 2)
+        for bad, why in [(table[:-1], "cut"), (table + b"\0", "padded"), (table[:16] + rows[:-1] + b"x", "a changed row"),
+                         (part(b"FAIR", table), "a build header"), (b"FAIR" + table[4:6] + b"\0\0" + table[8:16], "no rows")]:
+            b, pub = make(parts=[("airlines.bin", bad, 0x0C0000, 0x8000)])
+            self.assertTrue(any("not an airline table" in p for p in problems(b, pub)), why)
+        b, pub = make(parts=[("airlines.bin", table, 0x0C8000, 0x1000)])
+        self.assertTrue(any("outside" in p for p in problems(b, pub)), "past the airline table's region")
+
     def test_unlisted_files_and_other_formats_are_refused(self):
         b, pub = make(extra={"spi/evil.bin": b"x"})
         self.assertTrue(any("doesn't list" in p for p in problems(b, pub)))
@@ -208,6 +232,21 @@ class Write(unittest.TestCase):
             self.assertEqual(bytes(r.chip[a:a + len(d)]), d, n)
         self.assertTrue(r.stamped)
         self.assertEqual({a for op, a in r.ops if op == "erase"}, {0x090000, 0x240000})
+
+    def test_one_part_alone(self):
+        """flash.py --parts-only --part airlines.bin: only that part is erased and written, then the stamp."""
+        b, pub = make()
+        m, entries, _ = ffw.check(b, pubkey_text=pub)
+        parts = ffw.spi_parts(m, entries)
+        self.assertEqual(ffw.pick(parts, None), parts)
+        one = ffw.pick(parts, ["logo.bin"])
+        self.assertEqual([n for n, _, _ in one], ["spi/logo.bin"])
+        with self.assertRaises(ffw.Refused):
+            ffw.pick(parts, ["airlines.bin"])
+        r = FakeRadio()
+        ffw.write_parts(r.ask, r.hello, one, say=lambda s: None, clock=Clock())
+        self.assertEqual({a for op, a in r.ops if op == "erase"}, {0x240000})
+        self.assertTrue(r.stamped)
 
     def test_the_writer_refuses_protected_ranges_itself(self):
         r = FakeRadio()

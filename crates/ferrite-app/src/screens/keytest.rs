@@ -6,6 +6,7 @@
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
 use ferrite_core::keys::{self as k, Key};
@@ -205,7 +206,7 @@ impl View for KeyTest {
     }
 
     fn hints(self, _: &App) -> Hints {
-        Hints::new(&[("Any key", "Test"), ("Hold BACK", "Leave")])
+        hints!("Any key" "Test", "Hold BACK" "Leave")
     }
 }
 

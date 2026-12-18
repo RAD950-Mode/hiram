@@ -69,6 +69,16 @@ impl<B: Bus> Bk4829<B> {
         self.write(reg::POWER, if src == Source::Mic { POWER_TX_MIC } else { POWER_TX_TONE });
     }
 
+    /// The modulation source switched on a chip already keyed (by [`Bk4829::tx_on`]): REG_30 straight from one
+    /// transmit value to the other, 0xC1FE (the microphone) or 0xC3FA (the generators and the modem). Stock's mode
+    /// set (0x0801E5CC) steps through 0x0200 or 0, about 50 us, for this too; Ferrite doesn't (ferrite#354): that
+    /// step drops the chip's VCO, PLL and PA drive out of transmit for 50 us and recalibrates the VCO while the
+    /// external PA is still biased for full power, and on UHF High an end tone through it shut a radio off at the
+    /// unkey. Bit 15 (VCO calibration) is set in both values: no 0-to-1 edge, so no new calibration.
+    pub fn tx_source(&mut self, src: Source) {
+        self.write(reg::POWER, if src == Source::Mic { POWER_TX_MIC } else { POWER_TX_TONE });
+    }
+
     /// The start of stock's TX set-up (0x0801E5EA): REG_30 = 0, then about 50 us, before the frequency and the
     /// rest are written.
     pub fn tx_start(&mut self) {
@@ -162,7 +172,7 @@ impl<B: Bus> Bk4829<B> {
         self.write(reg::TONE, t);
     }
 
-    /// A single tone at [`TONE_TX_GAIN`] (`hz` 0: tones off). While keyed, switch with [`Bk4829::tx_on`] to
+    /// A single tone at [`TONE_TX_GAIN`] (`hz` 0: tones off). While keyed, switch with [`Bk4829::tx_source`] to
     /// [`Source::Tones`] first, as stock moves REG_30 to its mode 4 for any internal tone.
     pub fn tone_tx(&mut self, hz: u32) {
         if hz == 0 {

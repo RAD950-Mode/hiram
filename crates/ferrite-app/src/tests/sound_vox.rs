@@ -36,7 +36,18 @@ fn key_beep_and_volume() {
     crate::screens::groups::change(&mut t.app, &[7, 5, 2], 1);
     assert!(t.cmds().contains(&RadioCmd::BeepVol(3)), "Mid to High");
     crate::screens::groups::change(&mut t.app, &[7, 5, 2], 9);
-    assert_eq!(t.app.set.beep_vol, 3, "Low, Mid, High");
+    assert_eq!(t.app.set.beep_vol, 4, "Low, Mid, High, Max (SND-3.1)");
+    assert!(t.cmds().contains(&RadioCmd::BeepVol(4)), "SND-3.1: Max to the Radio task");
+}
+
+/// SND-3.1: 0 7 5 2 reads Max at its top.
+#[test]
+fn snd_3_1_beep_volume_max() {
+    let mut t = T::new();
+    crate::screens::groups::change(&mut t.app, &[7, 5, 2], 9);
+    let mut b = ferrite_ui::text::Buf::<24>::new();
+    crate::screens::groups::wired(&t.app, &Default::default(), &[7, 5, 2], &mut b);
+    assert_eq!(b.as_bytes(), b"Max");
 }
 
 /// SND-6, INBOX-4: an alert sounds its tone each second until OK (MENU) silences it; with alert tones off it

@@ -163,25 +163,6 @@ fn hf_memory_written_on_leaving_not_while_tuning() {
     assert!(r.sim.flash_changed(), "written on leaving");
 }
 
-/// The terminal shows a setting; a change made on the radio is redrawn there without asking (TERM-10).
-#[test]
-fn terminal_redraws_radio_edits() {
-    let mut r = Radio::new();
-    r.sim.term_size(80, 24);
-    r.sim.term_feed(b"\r");
-    r.wait(400);
-    r.sim.term_feed(b"\r"); // past the splash: the menu, with the "Radio now" lines
-    r.wait(400);
-    let menu = plain(&String::from_utf8_lossy(&r.sim.term_take()));
-    assert!(menu.contains("146.52000"), "{menu}");
-    let before = r.sim.app().slot(0).freq();
-    r.home();
-    r.run("type 4462; press OK; wait 3s");
-    assert_ne!(r.sim.app().slot(0).freq(), before);
-    let out = plain(&String::from_utf8_lossy(&r.sim.term_take()));
-    assert!(out.contains("446.20000"), "the terminal redrew the new frequency:\n{out}");
-}
-
 /// A channel flagged Skip is left out of a scan: the UI answers the Radio task's asks for its position in the
 /// scan's list with no frequency (no stop), and gives the others in the zone theirs (SCAN-9, SCAN-25).
 #[test]

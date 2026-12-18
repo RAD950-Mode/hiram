@@ -69,7 +69,7 @@ impl Radio {
                 if self.bfo.is_some() {
                     self.bfo_stop_sync();
                 }
-                let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+                let _ = self.broadcast(BroadcastCmd::Off).await;
                 self.tuned = [None; 2];
                 self.live.mode = ModeLive::Off;
                 crate::chan::SI_RF_ATTEN_LIVE.store(0, Relaxed);
@@ -86,7 +86,7 @@ impl Radio {
         #[cfg(feature = "tx")]
         if dial >= mhz(30) {
             if self.si.mode().is_some() {
-                let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+                let _ = self.broadcast(BroadcastCmd::Off).await;
             }
             // Place BFO at `dial` (`-1500 Hz` below AM center for USB, `+1500 Hz` above AM center for LSB)
             // so the full 0–3.0 kHz panafall & voice/CW passband beat cleanly into `PA2` + speaker.

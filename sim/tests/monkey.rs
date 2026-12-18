@@ -85,6 +85,8 @@ enum Step {
     Term(&'static str),
     /// The clock moved on, minutes (the satellites' passes come and go).
     Clock(u32),
+    /// The event log cleared from outside the screen (Console's link), as the store sees it.
+    ClearLog,
     Wait(u32),
 }
 
@@ -130,6 +132,11 @@ impl Step {
                 r.wait(300);
             }
             Step::Term(l) => crash::term(r, l),
+            Step::ClearLog => {
+                use ferrite_app::chan::ChannelStore as _;
+                r.sim.store().data().request(ferrite_app::data::Op::ClearLog);
+                r.wait(200);
+            }
             Step::Clock(min) => {
                 r.sim.set_clock(1_791_400_000 + r.t as u64 / 1000 + min as u64 * 60);
                 r.wait(200);
@@ -154,6 +161,7 @@ impl Step {
             Step::Jump(i) => format!("jump {i} ({}); wait 300ms", jump_names().nth(i).unwrap_or_default()),
             Step::Term(l) => format!("term {l}"),
             Step::Clock(m) => format!("clock +{m}"),
+            Step::ClearLog => "clear log".into(),
             Step::Wait(ms) => format!("wait {ms}ms"),
         }
     }
@@ -246,7 +254,11 @@ fn shrink(mut steps: Vec<Step>, want: &str) -> Vec<Step> {
 
 /// Seeds whose sessions found a bug not fixed yet: left out of the runs above (the bug would end the session before
 /// it reached anything else) and kept as the `found_*` tests below, ignored until fixed. Shrink this list.
-const FOUND: &[u64] = &[];
+/// 1, 2001: `found_compose_edge_after_aprs_messages`, `found_aprs_message_top_after_power_cycle`. 3002: Home's hint
+/// row (y 300-319) stale at step 159; it shows only with the sampled check, so it does not shrink (replay it with
+/// `FERRITE_MONKEY_SEED=3002`). All three seen once the talk permit's editor joined the jump list; 1's and 2001's
+/// steps fail on 0.9.9 without it too (upstream), 3002 hasn't been reproduced without it.
+const FOUND: &[u64] = &[1, 2001, 3002];
 
 fn monkey(first: u64, count: u64) {
     let only: Option<u64> = std::env::var("FERRITE_MONKEY_SEED").ok().map(|s| s.parse().expect("a seed number"));
@@ -329,6 +341,36 @@ fn found_tx_refused_dialog_after_fm_retune() {
     found(&[Event(E::PowerSwitch), Hold(Key::Digit(1)), Knob(3), Event(E::PowerSwitch), Event(E::FmStation), Down(0), Event(E::FmStation)]);
 }
 
+/// Seed 1 once the talk permit's editor (P1) joined the jump list: Compose message, reached from APRS messages
+/// with a speaker mic in and the clock moved on, leaves 42 px of its right edge stale (DISP-31). Upstream; the same
+/// steps fail on the commit before the talk permit.
+#[test]
+#[ignore = "upstream repaint bug, not fixed yet"]
+fn found_compose_edge_after_aprs_messages() {
+    use ferrite_sim::simcore::Event as E;
+    let msgs = jump_names().position(|n| n == "C5 APRS messages").expect("C5");
+    let k = Key::Digit;
+    found(&[
+        Event(E::Gps), Tap(k(5)), Knob(3), Tap(k(9)), Down(0), Wait(1500), Tap(k(6)), Wait(300), Clock(30), Tap(Key::Slot),
+        Term("set 0 5 3 Tracker"), Tap(Key::VfoMem), Wait(1500), Event(E::Alert), Knob(-3), Refuse(Refusal::Broadcast),
+        Event(E::Layout), Tap(k(0)), Wait(1500), Tap(Key::Right), Tap(k(3)), Wait(300), Carriers(0b110), Jump(msgs), Knob(1),
+        Hold(k(7)), Carriers(0b001), Wait(4000), Knob(3), Hold(Key::Right), Tap(k(9)), Clock(240), Tap(Key::Hash),
+    ]);
+}
+
+/// Seed 2001 once the talk permit's editor (P1) joined the jump list: an APRS message opened after a power cycle
+/// and ◀ leaves its top 92 rows stale (DISP-31). Upstream; the same steps fail on the commit before the talk permit.
+#[test]
+#[ignore = "upstream repaint bug, not fixed yet"]
+fn found_aprs_message_top_after_power_cycle() {
+    use ferrite_sim::simcore::Event as E;
+    let msg = jump_names().position(|n| n == "C6 APRS message").expect("C6");
+    found(&[
+        Event(E::PowerSwitch), Wait(4000), Event(E::PowerSwitch), Up(0), Event(E::Gps), Tap(Key::Left), Knob(1),
+        Tap(Key::Star), Clock(90), Tap(Key::Down), Tap(Key::Slot), Tap(Key::Hash), Carriers(0), Jump(msg), Tap(Key::Left),
+    ]);
+}
+
 #[test]
 fn found_home_card_mark_after_crossband() {
     use ferrite_sim::simcore::Event as E;
@@ -339,4 +381,54 @@ fn found_home_card_mark_after_crossband() {
         Term("slot C 162.55"), Up(0), Tap(Key::Star), Event(E::Crossband), Tap(Key::Exit), Hold(Key::Menu), Tap(k(4)),
         Tap(Key::Down), Knob(-1), Carriers(0b101), Wait(1500), Wait(300), Wait(100), Hold(Key::Exit), Wait(4000),
     ]);
+}
+
+/// Seed 3004 once the smart beacon page (A16c) joined the jump list: the Zone editor opened over the Zones list
+/// (its page changed) drew its rows beside the list's scroll cue, cleared with the page but still counted as on the
+/// screen, so 3 px of cue stayed down the right edge (DISP-31). Upstream: the same steps fail on main.
+#[test]
+fn found_zone_editor_scrollbar_after_power_cycle() {
+    use ferrite_sim::simcore::Event as E;
+    let zones = jump_names().position(|n| n == "C11 Zones").expect("C11");
+    let editor = jump_names().position(|n| n == "A12 Zone editor").expect("A12");
+    found(&[Event(E::PowerSwitch), Wait(1500), Event(E::PowerSwitch), Wait(4000), Jump(zones), Jump(editor)]);
+}
+
+/// Seed 3001 once the smart beacon page (A16c) joined the jump list (shrunk from the sampled check by hand): Event
+/// detail goes from a POCSAG page (four rows) to an APRS message (three) and back; the page's Heard row, unchanged,
+/// wasn't drawn again and the message's text stayed in its place (DISP-31). Upstream: the same steps fail on main.
+#[test]
+fn found_event_detail_after_alert() {
+    use ferrite_sim::simcore::Event as E;
+    let detail = jump_names().position(|n| n == "C2 Event detail").expect("C2");
+    found(&[
+        Event(E::PowerSwitch), Wait(700), Carriers(0b010), Event(E::Alert), Event(E::PowerSwitch), Jump(detail), Knob(-1), Knob(1),
+        Tap(Key::Up), Tap(Key::Side(1)),
+    ]);
+}
+
+
+/// ferrite#508: an open APRS station ages past a minute between clock minutes; its "N min ago" and Message line
+/// are redrawn (DISP-31).
+#[test]
+fn station_page_follows_its_age() {
+    let j = jump_names().position(|n| n.starts_with("C4 ")).expect("C4 APRS station");
+    found(&[Jump(j), Wait(30_000), Wait(31_000), Wait(30_000)]);
+}
+
+/// ferrite#507: the open message goes from under the Messages page (the FM station event, then LEFT to an empty
+/// row); "No such message" is drawn on a fresh page, not over the old header and text (DISP-31).
+#[test]
+fn message_gone_under_the_open_page() {
+    use ferrite_sim::simcore::Event as E;
+    let j = jump_names().position(|n| n.starts_with("C6 ")).expect("C6 APRS message");
+    found(&[Jump(j), Wait(300), Event(E::FmStation), Tap(Key::Left), Wait(300), Tap(Key::Left), Wait(300)]);
+}
+
+/// ferrite#516: the log cleared from outside (Console) while an event's detail was open; "No such event" is drawn on a
+/// fresh page, not over the old event's rows (DISP-31).
+#[test]
+fn event_gone_under_the_detail_page() {
+    let detail = jump_names().position(|n| n == "C2 Event detail").expect("C2");
+    found(&[Jump(detail), Wait(300), ClearLog, Wait(300)]);
 }

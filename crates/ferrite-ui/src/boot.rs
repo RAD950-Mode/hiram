@@ -35,12 +35,25 @@ pub struct Check {
 }
 
 /// The owner card's lines (SETUP-11): user data, any bytes. Characters the fonts lack draw as '?', and a line
-/// too long for the screen is cut.
+/// too long for the screen is cut; the e-mail (up to 40 characters, ferrite#378) takes two lines when it needs them.
 #[derive(Clone, Copy, Default)]
 pub struct Owner<'a> {
     pub name: &'a [u8],
     pub phone: &'a [u8],
+    /// The e-mail's first part and the rest (stored apart), shown as one.
     pub email: &'a [u8],
+    pub email_more: &'a [u8],
+}
+
+impl Owner<'_> {
+    /// The e-mail whole, into `buf`.
+    pub fn email<'b>(&self, buf: &'b mut [u8; 48]) -> &'b [u8] {
+        let (a, b) = (&self.email[..self.email.len().min(48)], self.email_more);
+        let b = &b[..b.len().min(48 - a.len())];
+        buf[..a.len()].copy_from_slice(a);
+        buf[a.len()..a.len() + b.len()].copy_from_slice(b);
+        &buf[..a.len() + b.len()]
+    }
 }
 
 pub struct BootInfo<'a> {
@@ -96,6 +109,22 @@ pub fn frame(lcd: &mut impl Panel, b: &BootInfo, t: u32) {
     if !shows_card(b) {
         anim(lcd, t)
     }
+}
+
+/// BOOT-9: the logo screen shows at least this long, ms.
+pub const LOGO_MS: u32 = 1500;
+/// BOOT-9 (decision 531, #268): the owner card shows at least this long, ms (any key skips it), long enough for a
+/// finder to read it.
+pub const CARD_MS: u32 = 8000;
+/// BOOT-9: a check still pending this long, ms, counts as failed.
+pub const CHECKS_MS: u32 = 5000;
+
+/// BOOT-9: whether the boot screen ends `t` ms in: every check reported (`done`), the screen's least time gone or
+/// a key pressed on the owner card (`skip`), the animation over; or a check still pending at [`CHECKS_MS`]. The
+/// owner card's longer time holds only the screen: the checks still fail at [`CHECKS_MS`].
+pub fn ends(t: u32, card: bool, done: bool, skip: bool, animating: bool) -> bool {
+    let least = if card { CARD_MS } else { LOGO_MS };
+    (done && (t >= least || skip) && !animating) || (!done && t >= CHECKS_MS) || t >= least.max(CHECKS_MS)
 }
 
 /// BOOT-18: the animation's length, ms: the windings fill from 100 ms, 25 ms apart; the flash at [`FLASH_AT`];
@@ -228,11 +257,14 @@ fn card_static(lcd: &mut impl Panel, b: &BootInfo, o: &Owner) {
         lcd.text4(12, 66, fit(&up[..k], &NAME_26, COL), &NAME_26, TEXT, BG); // 13 characters fit (decision 220)
     }
     lcd.text4(12, 93, fit(o.name, &UI_12B, COL), &UI_12B, TEXT, BG);
-    if !o.phone.is_empty() || !o.email.is_empty() {
+    let mut buf = [0u8; 48];
+    let email = o.email(&mut buf);
+    if !o.phone.is_empty() || !email.is_empty() {
         lcd.fill(12, 113, COL, 1, LINE);
         lcd.text4(12, 137, b"IF FOUND, PLEASE CONTACT", &UI_12, SUB, BG);
+        let (e1, e2) = crate::widgets::two_lines(email, &UI_12B, COL);
         let mut y = 155;
-        for line in [o.phone, o.email].into_iter().filter(|l| !l.is_empty()) {
+        for line in [o.phone, e1, e2].into_iter().filter(|l| !l.is_empty()) {
             lcd.text4(12, y, fit(line, &UI_12B, COL), &UI_12B, TEXT, BG);
             y += 17;
         }
@@ -254,11 +286,30 @@ mod tests {
         BootInfo { version: "v0.9.0", callsign: Some(b"va7fer"), line: Some(b"Hello"), owner, checks, note: None }
     }
 
+    /// BOOT-9 (decision 531, #268): the owner card shows at least 8 s, any key skips it; the logo at least 1.5 s;
+    /// a check still pending at 5 s ends the boot screen (it counts as failed) even while the card shows.
+    #[test]
+    fn the_owner_card_shows_8_s_unless_a_key_skips_it() {
+        assert_eq!(CARD_MS, 8000);
+        // The card, every check done: held until 8 s, or ended by a key.
+        assert!(!ends(7999, true, true, false, false));
+        assert!(ends(8000, true, true, false, false));
+        assert!(ends(600, true, true, true, false));
+        // The logo: 1.5 s, not before the animation ends.
+        assert!(!ends(1499, false, true, false, false));
+        assert!(ends(1500, false, true, false, false));
+        assert!(!ends(1500, false, true, false, true));
+        // A check still pending: 5 s, card or not; the card's time doesn't delay the failure.
+        assert!(!ends(4999, true, false, false, false));
+        assert!(ends(5000, true, false, false, false));
+        assert!(ends(5000, false, false, false, true));
+    }
+
     /// BOOT-10: a failed check names itself in red ("failed" when it has no value of its own) with "Any key:
     /// continue" under it, on the logo screen even when the owner card is set.
     #[test]
     fn a_failed_check_shows_in_red_on_the_logo_screen() {
-        let owner = Owner { name: b"Alex", phone: b"", email: b"" };
+        let owner = Owner { name: b"Alex", phone: b"", email: b"", email_more: b"" };
         let bad = [Check { label: "Flash", value: "", state: State::Fail }];
         let b = info(Some(owner), &bad);
         assert!(!shows_card(&b));
@@ -285,12 +336,12 @@ mod tests {
     fn the_owner_card_shows_contact_lines_only_when_set() {
         let mut fb = FrameBuffer::new();
         let ok = [Check { label: "Flash", value: "", state: State::Ok }];
-        let b = info(Some(Owner { name: b"Alex", phone: b"", email: b"" }), &ok);
+        let b = info(Some(Owner { name: b"Alex", phone: b"", email: b"", email_more: b"" }), &ok);
         assert!(shows_card(&b));
         draw(&mut fb, &b);
         assert_eq!(count(&fb, 113, 114, LINE), 0);
         assert_eq!(count(&fb, 130, 190, TEXT) + count(&fb, 130, 190, SUB), 0, "no contact block");
-        draw(&mut fb, &info(Some(Owner { name: b"Alex", phone: b"", email: b"a@example.ca" }), &ok));
+        draw(&mut fb, &info(Some(Owner { name: b"Alex", phone: b"", email: b"a@example.ca", email_more: b"" }), &ok));
         assert_eq!(count(&fb, 113, 114, LINE), COL as usize, "the rule over the contact block");
         assert!(count(&fb, 150, 170, TEXT) > 50, "the email on the first contact line");
         let mut up = [0u8; 16];
@@ -313,7 +364,7 @@ mod tests {
             for col in 0..112 {
                 let i = (row * 112 + col) as usize;
                 let ours = nib(&LOGO112_WIND_RAW, i) >= 8 && nib(&LOGO112_RING_RAW, i) == 0;
-                if ours && bootanim::winding(2 * col + 1 - 112, 2 * row + 1 - 112) == k && fb.at(64 + col, 28 + row) != BG {
+                if ours && crate::bootanim::winding(2 * col + 1 - 112, 2 * row + 1 - 112) == k && fb.at(64 + col, 28 + row) != BG {
                     n += 1;
                 }
             }
@@ -326,7 +377,7 @@ mod tests {
     /// line, never the version under them.
     #[test]
     fn the_animation_ends_on_the_still_screen() {
-        for theme in [crate::theme::DARK, crate::theme::DAYLIGHT, crate::theme::NIGHT_RED, crate::theme::CYBERPUNK] {
+        for theme in [crate::theme::DARK, crate::theme::DAYLIGHT, crate::theme::NIGHT_RED, crate::theme::CYBERPUNK, crate::theme::COLOR] {
             crate::theme::set(theme);
             let b = info(None, &[]);
             let (mut still, mut anim) = (FrameBuffer::new(), FrameBuffer::new());
@@ -413,7 +464,7 @@ mod tests {
     /// BOOT-18.4: the owner card isn't animated: a frame draws nothing on it.
     #[test]
     fn the_owner_card_stays_still() {
-        let b = info(Some(Owner { name: b"Alex", phone: b"", email: b"" }), &[]);
+        let b = info(Some(Owner { name: b"Alex", phone: b"", email: b"", email_more: b"" }), &[]);
         let mut fb = FrameBuffer::new();
         draw(&mut fb, &b);
         let before = fb.writes.clone();

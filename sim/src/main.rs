@@ -18,6 +18,13 @@ mod shots_aprs;
 mod shots_d;
 mod shots_sat;
 mod shots_rad950;
+mod simbar;
+#[cfg(target_os = "macos")]
+mod macmenu;
+#[cfg(target_os = "macos")]
+mod menus;
+#[cfg(target_os = "macos")]
+mod termmenu;
 mod termport;
 mod window;
 
@@ -71,6 +78,10 @@ fn main() {
         if args.iter().any(|a| a == "--no-ssb-patch") {
             sim.device_mut().selftest.ssb_patch = false;
         }
+        // `--no-zones`: a radio with channels and no zones (CHAN-37's UI test).
+        if args.iter().any(|a| a == "--no-zones") {
+            sim.drop_zones();
+        }
         // `--sats N`: N satellites, for the pass list's prediction to take a few seconds (SAT-6's UI test).
         if let Some(n) = arg("--sats").and_then(|s| s.parse::<usize>().ok()) {
             sim.many_sats(n);
@@ -98,8 +109,8 @@ fn main() {
         return;
     }
     if args.iter().any(|a| a == "--window") {
-        // The window: a whole scale (default 1); resizing snaps to whole scales.
-        let scale = arg("--scale").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+        // The window: the panel drawn at a whole scale (default 2), stretched to the window as it is resized.
+        let scale = arg("--scale").and_then(|s| s.parse::<usize>().ok()).unwrap_or(ferrite_sim::simcore::MAX_SCALE);
         let bus = arg("--bus-mbps").and_then(|s| s.parse().ok());
         let tcp = arg("--term-tcp").and_then(|s| s.parse::<u16>().ok());
         window::run(scale, bus, args.iter().any(|a| a == "--owner-card"), tcp, args.iter().any(|a| a == "--fresh"));
@@ -406,7 +417,7 @@ fn main() {
     press(&mut app, Key::Side(1), 100, &mut t);
     shot!(800, "scope-listen");
     press(&mut app, Key::Side(1), 100, &mut t);
-    app.settings_mut().scope_wf = false;
+    app.settings_mut().scope_wf = true; // the default again (SCOPE-6)
     app.settings_mut().scope_line = 0;
     home(&mut app, &mut t);
     // Tone search: MENU 0 3 5, found after 2.5 s.
@@ -559,8 +570,9 @@ fn main() {
     themed(scale);
 }
 
-/// A few screens in night red, daylight and cyberpunk (0 7 1): boot, home, quick settings, transmit, refused, scope
-/// and the shortcut popup, as `<name>-night.png` / `<name>-day.png` / `<name>-cyber.png`.
+/// A few screens in night red, daylight, cyberpunk and Colour in each of its colours (0 7 1 1, 0 7 1 2): boot, home,
+/// quick settings, transmit, refused, scope and the shortcut popup, as `<name>-night.png` / `<name>-day.png` /
+/// `<name>-cyber.png` / `<name>-terminal.png` (and `-amber`, `-teal`, `-ice`, `-purple`, `-pink`, `-white`).
 fn themed(scale: u32) {
     let checks = [
         Check { label: "MCU", value: "AT32F403A", state: State::Ok },
@@ -570,10 +582,16 @@ fn themed(scale: u32) {
         Check { label: "SI4732", value: "not tested", state: State::Off },
         Check { label: "Calibration", value: "", state: State::Pending },
     ];
-    for (theme, suffix) in [(ferrite_ui::theme::NIGHT_RED, "night"), (ferrite_ui::theme::DAYLIGHT, "day"), (ferrite_ui::theme::CYBERPUNK, "cyber")] {
+    use ferrite_ui::theme::{COLOR, CYBERPUNK, DAYLIGHT, NIGHT_RED};
+    let shots = [
+        (NIGHT_RED, 0, "night"), (DAYLIGHT, 0, "day"), (CYBERPUNK, 0, "cyber"), (COLOR, 0, "terminal"), (COLOR, 1, "amber"),
+        (COLOR, 2, "teal"), (COLOR, 3, "ice"), (COLOR, 4, "purple"), (COLOR, 5, "pink"), (COLOR, 6, "white"),
+    ];
+    for (theme, color, suffix) in shots {
         let name = |n: &str| format!("{n}-{suffix}");
         let mut fb = FrameBuffer::new();
         ferrite_ui::theme::set(theme);
+        ferrite_ui::theme::set_color(color);
         boot::draw(&mut fb, &BootInfo { version: VERSION, callsign: Some(b"VA7FER"), line: Some(b"VA7FER"), owner: None, checks: &checks, note: None });
         save(&fb, &name("boot"), scale);
         let store = fake::store();
@@ -585,6 +603,7 @@ fn themed(scale: u32) {
         app.settings_mut().backlight = 0; // shots: the screen never goes dark (lights tested in ferrite-app)
         fake::sample(&mut app, &store, &mut radio);
         app.settings_mut().theme = theme;
+        app.settings_mut().theme_color = color;
         let mut t = 0u32;
         let mut run = |app: &mut App, fb: &mut FrameBuffer, until: u32, t: &mut u32| {
             while *t <= until {
@@ -634,4 +653,5 @@ fn themed(scale: u32) {
         save(&fb, &name("popup"), scale);
     }
     ferrite_ui::theme::set(ferrite_ui::theme::DARK);
+    ferrite_ui::theme::set_color(0);
 }

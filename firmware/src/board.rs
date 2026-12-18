@@ -135,7 +135,8 @@ pub fn safe_state() {
     }
     POWER_HOLD.output(true, Mode::OutPp);
     // SND-14: PC10 (UART4 TX, the side connector's pin 11) high from reset, as stock's init (0x08016660) drives it:
-    // a speaker mic's bias comes from it. Never low; the link task puts it on the UART.
+    // a speaker mic's bias comes from it. Never low; the link task puts it on the UART, and holds it so again while a
+    // speaker mic is in outside a link session (decision 578).
     pin(GPIOC, 10).output(true, Mode::OutPp);
 }
 

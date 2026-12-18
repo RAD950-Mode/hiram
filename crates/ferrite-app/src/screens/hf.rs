@@ -20,12 +20,13 @@ use super::nav::Dest;
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
 use ferrite_core::freq::{mhz, Freq10};
 use ferrite_core::keys::Key;
 use ferrite_core::msg::{LiveAll, ModeLive, RadioCmd};
-use ferrite_core::txplan::Refusal;
+use ferrite_core::txplan::{Refusal, Region};
 use ferrite_ui::assets::*;
 use ferrite_ui::gfx::*;
 use ferrite_ui::panel::Panel;
@@ -62,62 +63,95 @@ pub(crate) const SSB_TOP: Freq10 = mhz(64);
 const TOP: Freq10 = mhz(64);
 const BOTTOM: Freq10 = 15_000; // 150 kHz
 
-/// The HF bands, low to high: name, start, end, where it starts, its mode. ◀▶ walks one of two lists picked by
-/// the mode (HF-32): broadcast or amateur ([`HAM`]).
-const BANDS: [(&str, Freq10, Freq10, Freq10, u8); 19] = [
-    ("LW", 15_300, 27_900, 19_800, AM),
-    ("MW", 53_000, 171_000, 90_900, AM),
-    ("160 m", 180_000, 200_000, 184_000, LSB),
-    ("80 m", 350_000, 400_000, 370_000, LSB),
-    ("49 m", 590_000, 620_000, 597_000, AM),
-    ("40 m", 700_000, 720_000, 707_400, LSB),
-    ("41 m", 720_000, 745_000, 730_000, AM),
-    ("31 m", 940_000, 990_000, 958_000, AM),
-    ("30 m", 1_010_000, 1_015_000, 1_013_600, CW),
-    ("25 m", 1_160_000, 1_210_000, 1_177_000, AM),
-    ("20 m", 1_400_000, 1_435_000, 1_407_400, USB),
-    ("19 m", 1_510_000, 1_580_000, 1_540_000, AM),
-    ("17 m", 1_806_800, 1_816_800, 1_810_000, FM),
-    ("15 m", 2_100_000, 2_145_000, 2_107_400, FM),
-    ("13 m", 2_145_000, 2_185_000, 2_150_000, AM),
-    ("12 m", 2_489_000, 2_499_000, 2_491_500, FM),
-    ("CB", 2_696_500, 2_740_500, 2_718_500, AM),
-    ("10 m", 2_800_000, 2_970_000, 2_960_000, FM),
-    ("6 m", 5_000_000, 5_400_000, 5_012_500, FM),
+/// An HF band: its edges, where it starts, its mode, and whether it is on the amateur list (HF-32: CB with it; the
+/// rest are the broadcast list).
+/// Kept in kHz (every edge and start is a whole kHz): 8 bytes a row, not 16.
+#[derive(Clone, Copy)]
+struct Band {
+    lo_k: u16,
+    hi_k: u16,
+    start_k: u16,
+    mode: u8,
+    ham: bool,
+}
+
+impl Band {
+    /// A row from its frequencies in 10 Hz (checked at compile time: whole kHz, under 65.536 MHz).
+    const fn new(lo: Freq10, hi: Freq10, start: Freq10, mode: u8, ham: bool) -> Band {
+        const fn k(f: Freq10) -> u16 {
+            assert!(f % 100 == 0 && f / 100 <= u16::MAX as u32);
+            (f / 100) as u16
+        }
+        Band { lo_k: k(lo), hi_k: k(hi), start_k: k(start), mode, ham }
+    }
+    fn lo(&self) -> Freq10 {
+        self.lo_k as Freq10 * 100
+    }
+    fn hi(&self) -> Freq10 {
+        self.hi_k as Freq10 * 100
+    }
+    fn start(&self) -> Freq10 {
+        self.start_k as Freq10 * 100
+    }
+}
+
+/// The HF bands, low to high (their names in [`BAND_NAMES`]). ◀▶ walks one of two lists picked by the mode (HF-32):
+/// broadcast or amateur.
+const BANDS: [Band; 19] = [
+    Band::new(15_300, 27_900, 19_800, AM, false), // LW
+    Band::new(53_000, 171_000, 90_900, AM, false), // MW
+    Band::new(180_000, 200_000, 184_000, LSB, true), // 160 m
+    Band::new(350_000, 400_000, 370_000, LSB, true), // 80 m
+    Band::new(590_000, 620_000, 597_000, AM, false), // 49 m
+    Band::new(700_000, 720_000, 707_400, LSB, true), // 40 m
+    Band::new(720_000, 745_000, 730_000, AM, false), // 41 m
+    Band::new(940_000, 990_000, 958_000, AM, false), // 31 m
+    Band::new(1_010_000, 1_015_000, 1_013_600, CW, true), // 30 m
+    Band::new(1_160_000, 1_210_000, 1_177_000, AM, false), // 25 m
+    Band::new(1_400_000, 1_435_000, 1_407_400, USB, true), // 20 m
+    Band::new(1_510_000, 1_580_000, 1_540_000, AM, false), // 19 m
+    Band::new(1_806_800, 1_816_800, 1_810_000, FM, true), // 17 m
+    Band::new(2_100_000, 2_145_000, 2_107_400, FM, true), // 15 m
+    Band::new(2_145_000, 2_185_000, 2_150_000, AM, false), // 13 m
+    Band::new(2_489_000, 2_499_000, 2_491_500, FM, true), // 12 m
+    Band::new(2_696_500, 2_740_500, 2_718_500, AM, true), // CB
+    Band::new(2_800_000, 2_970_000, 2_960_000, FM, true), // 10 m
+    Band::new(5_000_000, 5_400_000, 5_012_500, FM, true), // 6 m
 ];
 
-/// HF-32: the amateur list (CB with it); the rest are the broadcast list.
-const HAM: [bool; BANDS.len()] = [
-    false, false, true, true, false, true, false, false, true, false, true, false, true, true, false, true, true, true, true,
-];
+/// The bands' names, in [`BANDS`]' order, each NUL-ended (one string, not a slice in each row).
+const BAND_NAMES: &str = "LW\0MW\x00160 m\x0080 m\x0049 m\x0040 m\x0041 m\x0031 m\x0030 m\x0025 m\x0020 m\x0019 m\x0017 m\x0015 m\x0013 m\x0012 m\0CB\x0010 m\x006 m\0";
 
-/// Steps in 10 Hz: AM 1, 5, 9, 10 kHz; USB/LSB/CW 10, 50, 100 Hz, 1 kHz; chip 1 FM the home steps.
-const STEPS_AM: [u32; 4] = [100, 500, 900, 1_000];
-const STEPS_SSB: [u32; 4] = [1, 5, 10, 100];
-const STEPS_FM: [u32; 4] = [500, 1_000, 1_250, 2_500];
-const STEP_NAMES: [[&str; 4]; 3] = [
-    ["1 kHz", "5 kHz", "9 kHz", "10 kHz"],
-    ["10 Hz", "50 Hz", "100 Hz", "1 kHz"],
-    ["5 kHz", "10 kHz", "12.5 kHz", "25 kHz"],
-];
-/// Bandwidths: the SI4732's AM and SSB filters; chip 1 wide or narrow.
-const BW_AM: [&str; 4] = ["6 kHz", "4 kHz", "3 kHz", "2 kHz"];
-const BW_SSB: [&str; 4] = ["3 kHz", "2.2 kHz", "1.2 kHz", "0.5 kHz"];
-const BW_FM: [&str; 2] = ["Wide", "Narrow"];
+fn band_name(b: usize) -> &'static str {
+    ferrite_core::strtab::nth(BAND_NAMES, b).unwrap_or("")
+}
+
+/// Steps per receiver: the same count for each, so a mode change never lands past a list's end.
+const N_STEPS: usize = 6;
+/// Steps in 10 Hz: AM 1, 5, 9, 10, 50, 100 kHz; USB/LSB/CW 10, 100, 500 Hz, 1, 10, 100 kHz; chip 1 FM the home
+/// steps, then 50 and 100 kHz. HF-12.4 (ferrite#584): 10 and 100 kHz for moving across a band quickly.
+const STEPS_AM: [u16; N_STEPS] = [100, 500, 900, 1_000, 5_000, 10_000];
+/// HF-12.2 (ferrite#437): 10 Hz, 100 Hz, 500 Hz, 1 kHz; the 25 Hz fine tune (BFO) does finer. HF-12.4: 10, 100 kHz.
+const STEPS_SSB: [u16; N_STEPS] = [1, 10, 50, 100, 1_000, 10_000];
+/// The SSB steps' 100 Hz: the first step in USB, LSB and CW (HF-32.1, HF-34).
+const SSB_100HZ: u8 = 1;
+const STEPS_FM: [u16; N_STEPS] = [500, 1_000, 1_250, 2_500, 5_000, 10_000];
+/// The steps' names, [`N_STEPS`] per receiver (AM, SSB, chip 1 FM), each NUL-ended (one string, as [`BAND_NAMES`]).
+const STEP_NAMES: &str = "1 kHz\x005 kHz\x009 kHz\x0010 kHz\x0050 kHz\x00100 kHz\0\
+    10 Hz\x00100 Hz\x00500 Hz\x001 kHz\x0010 kHz\x00100 kHz\0\
+    5 kHz\x0010 kHz\x0012.5 kHz\x0025 kHz\x0050 kHz\x00100 kHz\0";
+/// Bandwidths: the SI4732's AM filters (in AM_CHANNEL_FILTER's order), its SSB filters, chip 1 wide or narrow; four
+/// names each from items 0 and 4, two from 8, NUL-ended.
+const BW_NAMES: &str = "6 kHz\x004 kHz\x003 kHz\x002 kHz\0\
+    3 kHz\x002.2 kHz\x001.2 kHz\x000.5 kHz\0\
+    Wide\0Narrow\0";
 /// Fine tune (BFO) steps, Hz (SSB, not built yet: HF-35).
 const BFO_STEP: i16 = 25;
 
 /// HF-15: the keys as the screen's grid shows them (decision 349).
-const KEY_GRID: [(&str, &str); 8] = [
-    ("SIDE2", "Mode"),
-    ("SIDE1", "Band"),
-    ("* #", "Filter"),
-    ("0-9", "Freq"),
-    ("hold 3", "Seek"),
-    ("hold 4", "AGC"),
-    ("hold 7", "Recent"),
-    ("hold 9", "Save"),
-];
+/// Each a key, then what it does, NUL-ended.
+const KEY_GRID: &str = "SIDE2\0Mode\0SIDE1\0Band\0* #\0Filter\x000-9\0Freq\0\
+    hold 3\0Seek\0hold 4\0AGC\0hold 7\0Recent\0hold 9\0Save\0";
 /// HF-12: how long SIDE2's mode row shows.
 const PICK_MS: u32 = 1_500;
 
@@ -168,7 +202,8 @@ fn band_strip(lcd: &mut impl Panel, band: Option<usize>, marker: i32) {
             lcd.text4(12, 136, b"Between bands", &UI_12, DIM, BG);
             return;
         };
-        let (name, lo, hi, _, _) = BANDS[b];
+        let (lo, hi) = (BANDS[b].lo(), BANDS[b].hi());
+        let name = band_name(b);
         let x = |f| strip_x(f, lo, hi);
         let (cw_c, data_c, ph_c, bc_c) = (rgb565(0x3B, 0x2F, 0x5E), rgb565(0x24, 0x50, 0x3D), rgb565(0x1F, 0x3B, 0x5C), rgb565(0x24, 0x50, 0x3D));
         let mid: &[u8] = match plan(name) {
@@ -180,7 +215,7 @@ fn band_strip(lcd: &mut impl Panel, band: Option<usize>, marker: i32) {
             }
             None => {
                 lcd.fill(STRIP_X, 122, STRIP_W, 10, bc_c);
-                if HAM[b] { b"" } else { b"broadcast" }
+                if BANDS[b].ham { b"" } else { b"broadcast" }
             }
         };
         lcd.fill(marker - 1, 119, 3, 16, TEXT);
@@ -287,7 +322,7 @@ const USED_MS: u32 = 10_000;
 pub const RECENT: usize = 10;
 
 /// HF mode's VFO, options and recent list (HF-27 to HF-29). Lives with the settings; written to its own SPI
-/// sector (0x084000) on leaving, once the Storage task does that. What changes while tuning (when the
+/// sector (0x084000) on leaving, once the store writer does that. What changes while tuning (when the
 /// frequency was tuned, a frequency being typed) is the App's ([`super::activity::RadioUi`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HfMem {
@@ -302,8 +337,8 @@ pub struct HfMem {
     pub bfo: i16,
     /// Last 10 frequencies used, newest first: frequency | mode << 28 (0 = empty).
     pub recent: [u32; RECENT],
-    /// HF-27: each band's own VFO, as it was left: frequency (23 bits, 10 Hz) | mode << 23 | step << 26 |
-    /// bandwidth << 28; 0 = never visited (the band's start). Its fine tune in 25 Hz units beside it.
+    /// HF-27: each band's own VFO, as it was left: frequency (23 bits, 10 Hz) | mode << 23 | step's low bits << 26 |
+    /// bandwidth << 28 | step's high bit << 30 (HF-12.4: six steps; saved ones from before have it 0); 0 = never visited (the band's start). Its fine tune in 25 Hz units beside it.
     pub bands: [u32; BANDS.len()],
     pub band_bfo: [i8; BANDS.len()],
 }
@@ -325,7 +360,7 @@ impl HfMem {
     /// HF-27: keeps this VFO as its band's (when it is in one).
     fn keep_band(&mut self) {
         if let Some(b) = self.band() {
-            self.bands[b] = self.freq | (self.mode as u32 & 7) << 23 | (self.step as u32 & 3) << 26 | (self.bw as u32 & 3) << 28;
+            self.bands[b] = self.freq | (self.mode as u32 & 7) << 23 | (self.step as u32 & 3) << 26 | (self.bw as u32 & 3) << 28 | (self.step as u32 >> 2 & 1) << 30;
             self.band_bfo[b] = (self.bfo / BFO_STEP) as i8;
         }
     }
@@ -333,7 +368,7 @@ impl HfMem {
     /// HF-27: the band's VFO as it was left, or None the first time.
     fn band_vfo(&self, b: usize) -> Option<(Freq10, u8, u8, u8, i16)> {
         let v = self.bands[b];
-        (v != 0).then(|| (v & 0x7F_FFFF, (v >> 23 & 7) as u8, (v >> 26 & 3) as u8, (v >> 28 & 3) as u8, self.band_bfo[b] as i16 * BFO_STEP))
+        (v != 0).then(|| (v & 0x7F_FFFF, (v >> 23 & 7) as u8, (v >> 26 & 3 | (v >> 30 & 1) << 2) as u8, (v >> 28 & 3) as u8, self.band_bfo[b] as i16 * BFO_STEP))
     }
 
     fn ssb(&self) -> bool {
@@ -365,44 +400,67 @@ impl HfMem {
     }
 
     fn step(&self) -> u32 {
-        [STEPS_AM, STEPS_SSB, STEPS_FM][self.step_group()][self.step as usize % 4]
+        [STEPS_AM, STEPS_SSB, STEPS_FM][self.step_group()][self.step as usize % N_STEPS] as u32
     }
 
-    /// HF-35: the SI4732's AM_CHANNEL_FILTER for the bandwidth ([`BW_AM`] is in its order: 6, 4, 3, 2 kHz).
+    /// HF-35: the SI4732's AM_CHANNEL_FILTER for the bandwidth ([`BW_NAMES`]' first four are in its order: 6, 4, 3, 2 kHz).
     pub(crate) fn am_filter(&self) -> u8 {
         self.bw % 4
     }
 
     fn bw_text(&self) -> &'static str {
-        match self.rx() {
-            0 => BW_AM[self.bw as usize % 4],
-            1 => BW_SSB[self.bw as usize % 4],
-            _ => BW_FM[self.bw as usize % 2],
-        }
+        let rx = self.rx();
+        let i = if rx < 2 { rx * 4 + self.bw as usize % 4 } else { 8 + self.bw as usize % 2 };
+        ferrite_core::strtab::nth(BW_NAMES, i).unwrap_or("")
+    }
+
+    fn step_text(&self) -> &'static str {
+        ferrite_core::strtab::nth(STEP_NAMES, self.rx() * N_STEPS + self.step as usize % N_STEPS).unwrap_or("")
     }
 
     /// HF-32: ◀▶ walks the amateur list in USB, LSB, CW and FM, and in AM inside an amateur band or CB;
     /// otherwise (AM) the broadcast list.
     fn ham_list(&self) -> bool {
-        self.mode != AM || self.band().is_some_and(|b| HAM[b])
+        self.mode != AM || self.band().is_some_and(|b| BANDS[b].ham)
     }
 
-    /// HF-32: the next band in the mode's list up or down from here, wrapping.
+    /// HF-32: the next band in the mode's list up or down from here, wrapping. In USB, LSB and CW the list stops
+    /// at 30 MHz (decision 502: 6 m skipped, SSB can't reach it).
     fn next_band(&self, up: bool) -> usize {
         let ham = self.ham_list();
-        let list = || (0..BANDS.len()).filter(move |&i| HAM[i] == ham);
-        let cur = self.band().filter(|&b| HAM[b] == ham);
+        let ssb = self.ssb();
+        let list = || (0..BANDS.len()).filter(move |&i| BANDS[i].ham == ham && !(ssb && BANDS[i].lo() >= SSB_TOP));
+        let cur = self.band().filter(|&b| BANDS[b].ham == ham);
         let found = match (cur, up) {
             (Some(i), true) => list().find(|&b| b > i),
             (Some(i), false) => list().rfind(|&b| b < i),
-            (None, true) => list().find(|&b| BANDS[b].1 > self.freq),
-            (None, false) => list().rfind(|&b| BANDS[b].2 < self.freq),
+            (None, true) => list().find(|&b| BANDS[b].lo() > self.freq),
+            (None, false) => list().rfind(|&b| BANDS[b].hi() < self.freq),
         };
         found.unwrap_or_else(|| if up { list().next().unwrap_or(0) } else { list().next_back().unwrap_or(0) })
     }
 
+    /// HF-32 (decision 502, ferrite#355): where SIDE1 goes on band `b`: its own VFO as it was left (HF-27), its
+    /// start the first time. From USB, LSB or CW the SI4732 stays in SSB, so the patch stays loaded: CW stays CW,
+    /// else LSB below 10 MHz and USB above (17-10 m too, HF-10.1); the band keeps its frequency, and its step,
+    /// bandwidth and fine tune if it was left in SSB or CW. Left in AM or FM, or never used, it takes the band's
+    /// SSB defaults ([`ssb_defaults`]), never the step and filter in use. Returns the frequency, the mode and the
+    /// step, bandwidth and fine tune.
+    fn side1_vfo(&self, b: usize, region: u8) -> (Freq10, u8, (u8, u8, i16)) {
+        let (f, m, rest) = match self.band_vfo(b) {
+            Some((f, m, step, bw, bfo)) => (f, m, (step, bw, bfo)),
+            None => (BANDS[b].start(), BANDS[b].mode, (first_step(b, region), self.bw, self.bfo)),
+        };
+        if !self.ssb() || f >= SSB_TOP {
+            return (f, m, rest);
+        }
+        let want = if self.mode == CW { CW } else if f < mhz(10) { LSB } else { USB };
+        let rest = if self.band_vfo(b).is_some() && matches!(m, USB | LSB | CW) { rest } else { ssb_defaults(want) };
+        (f, want, rest)
+    }
+
     fn band(&self) -> Option<usize> {
-        BANDS.iter().position(|b| (b.1..=b.2).contains(&self.freq))
+        BANDS.iter().position(|b| (b.lo()..=b.hi()).contains(&self.freq))
     }
 
     /// A mode allowed here: FM from 18 MHz; USB/LSB/CW below 30 MHz with the SI4732 patch,
@@ -482,6 +540,33 @@ fn loading(live: &LiveAll) -> u8 {
     }
 }
 
+/// HF-3: the progress bar's percent: the Radio task's, or 0 before its first report (a report of 100 or more is
+/// the last load's end, or none).
+fn progress(live: &LiveAll) -> u8 {
+    Some(loading(live)).filter(|&p| p < 100).unwrap_or(0)
+}
+
+/// HF-19: a load asked for shows this long at most with no progress from the Radio task (it reports 0 as it
+/// starts the power-up, a few ms after the command), so a load the task didn't start can't hold the screen.
+const PATCH_WAIT_MS: u32 = 3_000;
+
+/// HF-19: the load asked for ([`send`]) holds the screen until the Radio task's progress has been seen and then
+/// its end (a report from before the command, the last load's "in", doesn't end it), or [`PATCH_WAIT_MS`] pass
+/// with no progress seen (a load the task didn't start).
+fn patch_wait(app: &mut App, live: &LiveAll) {
+    let r = &mut app.radio;
+    if r.hf_patch_at == 0 {
+        return;
+    }
+    let streaming = matches!(live.mode, ModeLive::Hf { loading, .. } if loading < 100);
+    r.hf_patch_seen |= streaming;
+    // signed: a command's time a hair past the tick's isn't a wait of 49 days
+    let waited = app.now.wrapping_sub(r.hf_patch_at) as i32;
+    if r.hf_patch_seen && !streaming || !r.hf_patch_seen && waited >= PATCH_WAIT_MS as i32 {
+        r.hf_patch_at = 0;
+    }
+}
+
 /// A seek that has found nothing by this gives up (the receiver stays where it stopped). Longer than the Radio
 /// task's own limit (15 s, then cancelled where it got to, which it reports): giving up first, as at 15 s, missed
 /// that report, so the screen kept the old frequency while the receiver sat elsewhere, and the next seek took
@@ -492,7 +577,7 @@ const SEEK_MS: u32 = 17_000;
 fn seek(app: &mut App, up: bool) {
     let h = app.set.hf;
     if h.mode != AM || h.freq >= CHIP1_FROM {
-        return app.show_toast(b"Seek", b"AM below 18 MHz only", false);
+        return app.toast_t(b"Seek", txt!("AM below 18 MHz only"));
     }
     app.radio.hf_seeking = true;
     app.radio.hf_tuned_at = app.now;
@@ -501,29 +586,48 @@ fn seek(app: &mut App, up: bool) {
 
 pub(crate) fn send(app: &mut App) {
     (app.radio.hf_tuned_at, app.radio.hf_counted) = (app.now, false);
-    let mut freq = app.set.hf.freq;
+    let h = &app.set.hf;
+    let mut freq = h.freq;
     if matches!(app.screen(), Screen::Phased(_)) {
         app.out.push(RadioCmd::HfSpeaker(!app.phased.muted));
         if app.phased.freq != 0 {
             freq = app.phased.freq;
         }
     }
-    app.out.push(RadioCmd::Hf { freq, mode: app.set.hf.mode, on: true });
+    // HF-19: a sideband on the SI4732 (below 30 MHz, HF-10.1) after AM, chip 1 or off streams the patch in; the
+    // screen shows the load from this frame (the Radio task's first progress comes after the command)
+    let ssb = h.ssb() && freq < SSB_TOP;
+    if ssb && !app.radio.hf_ssb && app.radio.ssb_patch {
+        (app.radio.hf_patch_at, app.radio.hf_patch_seen) = (app.now.max(1), false);
+    } else if !ssb {
+        app.radio.hf_patch_at = 0;
+    }
+    app.radio.hf_ssb = ssb;
+    app.out.push(RadioCmd::Hf { freq, mode: h.mode, on: true });
 }
 
 fn tune_to(app: &mut App, f: Freq10, mode: Option<u8>) {
     tune_vfo(app, f, mode, None)
 }
 
-/// A band's step the first time it is tuned (HF-34): MW 10 kHz in the Americas (region 0 US, 1 Canada) and
-/// 9 kHz elsewhere, LW 9 kHz, shortwave broadcast 5 kHz; SSB and CW bands 100 Hz (index 2).
+/// A band's step the first time it is tuned (HF-34): MW 10 kHz in the Americas (the US, Canada, Latin America)
+/// and before a region is set (`region`, the stored value, 0), 9 kHz elsewhere, LW 9 kHz, shortwave broadcast
+/// 5 kHz; SSB and CW bands 100 Hz (index 2).
 fn first_step(b: usize, region: u8) -> u8 {
-    match BANDS[b].0 {
-        "MW" if region <= 1 => 3,
+    let americas = || region == 0 || Region::ALL.get(region as usize - 1).is_some_and(|r| r.americas());
+    match band_name(b) {
+        "MW" if americas() => 3,
         "LW" | "MW" => 2,
-        _ if BANDS[b].4 == AM => 1,
-        _ => 2,
+        _ if BANDS[b].mode == AM => 1,
+        _ => SSB_100HZ,
     }
+}
+
+/// HF-32.1: a band's SSB defaults, taken by SIDE1 in USB, LSB or CW on a band not yet used in SSB or CW: the
+/// 100 Hz step (as HF-34's first step on an amateur band), and the 3 kHz filter in USB and LSB or 0.5 kHz in CW;
+/// no fine tune.
+fn ssb_defaults(mode: u8) -> (u8, u8, i16) {
+    (SSB_100HZ, if mode == CW { 3 } else { 0 }, 0)
 }
 
 /// [`tune_to`], with a band's remembered step, bandwidth and fine tune (HF-27).
@@ -622,7 +726,7 @@ impl Hf {
         let h = &mut app.set.hf;
         let cyc = |v: u8, n: i32| (v as i32 + d).rem_euclid(n) as u8;
         match self.row {
-            0 => h.step = cyc(h.step, 4),
+            0 => h.step = cyc(h.step, N_STEPS as i32),
             1 => h.bw = cyc(h.bw, if h.rx() == 2 { 2 } else { 4 }),
             2 => h.agc = cyc(h.agc, crate::settings::AGC_MAX as i32 + 1),
             _ => {}
@@ -634,7 +738,7 @@ impl Hf {
 /// The options page's values (HF-14), as drawn and read back.
 fn option_values(h: &HfMem) -> [Buf<24>; 4] {
     let mut vals = [Buf::<24>::new(); 4];
-    vals[0].set(STEP_NAMES[h.step_group()][h.step as usize % 4].as_bytes());
+    vals[0].set(h.step_text().as_bytes());
     vals[1].set(h.bw_text().as_bytes());
     agc_text(h.agc, &mut vals[2]);
     let n = h.recent.iter().filter(|&&r| r != 0).count();
@@ -691,15 +795,15 @@ impl Hf {
     }
 
     /// HF-3, HF-19: the patch's progress shows while the Radio task reports it streaming (a sideband after AM, or
-    /// entering on one); entering in AM shows none.
+    /// entering on one), and from the command that asked for it until that first report; entering in AM shows none.
     fn patch_loading(self, app: &App, live: &LiveAll) -> bool {
-        app.radio.ssb_patch && matches!(live.mode, ModeLive::Hf { loading, .. } if loading < 100)
+        app.radio.ssb_patch && (app.radio.hf_patch_at != 0 || matches!(live.mode, ModeLive::Hf { loading, .. } if loading < 100))
     }
 
     /// The screen's values (HF-15) for the readback.
     pub(crate) fn shown(self, app: &App, live: &LiveAll) -> Shown {
         let h = app.set.hf;
-        let pct = loading(live);
+        let pct = progress(live);
         let (rssi, snr) = match live.mode {
             ModeLive::Hf { rssi, snr, .. } => (rssi, snr),
             _ => (-127, 0),
@@ -711,10 +815,10 @@ impl Hf {
         Shown {
             loading: self.patch_loading(app, live).then_some(pct),
             menu: self.menu.then(|| (self.row, option_values(&h))),
-            band: h.band().map_or("", |b| BANDS[b].0),
+            band: h.band().map_or("", |b| band_name(b)),
             rx: if h.chip1() && h.ssb() { "BK-BFO" } else if h.chip1() { "CHIP 1" } else if h.ssb_high() { "SI4732 EXP" } else { "SI4732" },
             mode: mode_name(h.mode),
-            step: STEP_NAMES[h.step_group()][h.step as usize % 4],
+            step: h.step_text(),
             bw: h.bw_text(),
             bfo,
             signal: s_units(rssi, (!h.chip1()).then_some(snr)),
@@ -795,7 +899,7 @@ impl View for Hf {
                 (Key::Menu, Short) | (Key::Star, Short) if e.key == Key::Menu || self.point > 1 => {
                     match self.typed(app.radio.hf_entry) {
                         Some(f) => tune_to(app, f, None),
-                        None => app.show_toast(b"HF mode", b"0.15 to 64 MHz", false),
+                        None => app.toast_t(b"HF mode", txt!("0.15 to 64 MHz")),
                     }
                     Hf { n: 0, point: 0, ..self }.put(app);
                 }
@@ -813,20 +917,14 @@ impl View for Hf {
             // HF-12: ◀ a bigger step, ▶ a smaller, stopping at either end; the tuned digit is underlined
             (Key::Left | Key::Right, Short | Repeat) => {
                 let s = app.set.hf.step as i32 + if e.key == Key::Left { 1 } else { -1 };
-                app.set.hf.step = s.clamp(0, 3) as u8;
+                app.set.hf.step = s.clamp(0, N_STEPS as i32 - 1) as u8;
             }
             // HF-12, HF-32: SIDE1 the next band in the mode's list, held the one before
             (Key::Side(1), Short | Long) => {
-                let b = h.next_band(e.press == Short);
-                // HF-27: the band's own VFO as it was left; its start the first time.
-                match app.set.hf.band_vfo(b) {
-                    Some((f, m, step, bw, bfo)) => tune_vfo(app, f, Some(m), Some((step, bw, bfo))),
-                    None => {
-                        let h = &app.set.hf;
-                        let rest = (first_step(b, app.set.region), h.bw, h.bfo);
-                        tune_vfo(app, BANDS[b].3, Some(BANDS[b].4), Some(rest))
-                    }
-                }
+                // HF-27: the band's own VFO as it was left; its start the first time. In SSB or CW it stays so
+                // (decision 502).
+                let (f, m, rest) = h.side1_vfo(h.next_band(e.press == Short), app.set.region);
+                tune_vfo(app, f, Some(m), Some(rest))
             }
             // HF-12: SIDE2 the next mode the frequency allows, its row shown for a moment
             (Key::Side(2), Short) => {
@@ -834,7 +932,7 @@ impl View for Hf {
                 let patch = app.radio.ssb_patch;
                 let next = (1..=MODE_ORDER.len()).map(|k| MODE_ORDER[(i + k) % MODE_ORDER.len()]).find(|&m| h.allowed(m, patch));
                 if let Some(m) = next {
-                    app.set.hf.step = if matches!(m, USB | LSB | CW) { 2 } else { app.set.hf.step };
+                    app.set.hf.step = if matches!(m, USB | LSB | CW) { SSB_100HZ } else { app.set.hf.step };
                     tune_to(app, h.freq, Some(m));
                 }
                 app.radio.hf_pick_at = app.now.max(1);
@@ -913,7 +1011,8 @@ impl View for Hf {
         } else {
             me.heard = khz;
         }
-        if !self.loaded && !(app.radio.ssb_patch && loading(live) < 100) {
+        patch_wait(app, live);
+        if !self.loaded && !(app.radio.ssb_patch && (loading(live) < 100 || app.radio.hf_patch_at != 0)) {
             me.loaded = true;
             app.radio.hf_tuned_at = app.now;
         }
@@ -927,7 +1026,7 @@ impl View for Hf {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let pct = loading(cx.live);
+        let pct = progress(cx.live);
         let loading = self.patch_loading(app, cx.live);
         app.new_page(lcd, Mix::new().h(&self.menu).get());
         let h = app.set.hf;
@@ -944,7 +1043,7 @@ impl View for Hf {
         }
         // HF-15 (decision 349): the "rig" layout.
         let band_i = h.band();
-        let band = band_i.map_or("", |b| BANDS[b].0);
+        let band = band_i.map_or("", |b| band_name(b));
         let chip1 = h.chip1();
         let mut agc = Buf::<24>::new();
         agc_text(h.agc, &mut agc);
@@ -974,7 +1073,7 @@ impl View for Hf {
             _ => (-127, 0),
         };
         let su = s_units(rssi, (!chip1).then_some(snr));
-        let step = STEP_NAMES[h.step_group()][h.step as usize % 4];
+        let step = h.step_text();
         let exp = h.ssb_high(); // HF-10.1: SSB past 18 MHz (SI4732 exp / Dual-BK4829 BFO)
         if app.dirty(R_INFO, Mix::new().b(step.as_bytes()).h(&chip1).h(&exp).b(su.as_bytes()).get()) {
             let mut t = Buf::<32>::new();
@@ -994,7 +1093,7 @@ impl View for Hf {
         // into it (black, Nov 3, 2026); its going redraws them
         let popup = app.toast.is_some_and(|t| t.center);
         let covered = picking || loading || popup;
-        let marker = band_i.map_or(0, |b| strip_x(h.freq, BANDS[b].1, BANDS[b].2));
+        let marker = band_i.map_or(0, |b| strip_x(h.freq, BANDS[b].lo(), BANDS[b].hi()));
         let shown = if loading { 2 } else { picking as u32 };
         if !popup && app.dirty(R_TOP, Mix::new().h(&shown).h(&h.mode).h(&band_i.map_or(99, |b| b as u32)).h(&marker).get()) {
             if loading {
@@ -1005,7 +1104,7 @@ impl View for Hf {
                 band_strip(lcd, band_i, marker);
                 // the meter's row beside its segments, where the mode row was
                 lcd.fill(0, 158, 12, 8, BG);
-                lcd.fill(12 + w::METER_SEGS as i32 * 10, 158, 228 - w::METER_SEGS as i32 * 10, 8, BG);
+                lcd.fill(12 + w::METER_W, 158, 228 - w::METER_W, 8, BG);
             }
         }
         let lit = w::meter_level(rssi);
@@ -1053,8 +1152,10 @@ impl View for Hf {
         // Every key, in a grid of eight (HF-15): none hidden.
         if app.dirty(R_HELP, 1) {
             ferrite_ui::canvas::banded(lcd, 0, 204, 240, 92, BG, |lcd| {
-                for (i, (k, what)) in KEY_GRID.iter().enumerate() {
-                    let (x, y) = (5 + (i as i32 % 4) * 58, 206 + (i as i32 / 4) * 45);
+                let mut keys = ferrite_core::strtab::items(KEY_GRID);
+                for i in 0..8i32 {
+                    let (k, what) = (keys.next().unwrap_or(""), keys.next().unwrap_or(""));
+                    let (x, y) = (5 + (i % 4) * 58, 206 + (i / 4) * 45);
                     lcd.fill_r(x, y, 56, 42, 3, LINE);
                     lcd.fill_r(x + 1, y + 1, 54, 40, 3, SURFACE);
                     lcd.text4(x + 5, y + 15, k.as_bytes(), &UI_12, DIM, SURFACE);
@@ -1066,15 +1167,15 @@ impl View for Hf {
 
     fn hints(self, _: &App) -> Hints {
         if !self.loaded {
-            Hints::new(&[("BACK", "Cancel")])
+            hints!("BACK" "Cancel")
         } else if self.menu {
-            Hints::new(&[("Knob", "Change"), ("0", "Full menu"), ("BACK", "Back")])
+            hints!("Knob" "Change", "0" "Full menu", "BACK" "Back")
         } else if self.n > 0 && self.point > 1 {
-            Hints::new(&[("*/OK", "Go"), ("BACK", "Cancel")]) // VFO-24
+            hints!("*/OK" "Go", "BACK" "Cancel") // VFO-24
         } else if self.n > 0 {
-            Hints::new(&[("*", "Point"), ("OK", "Go"), ("BACK", "Cancel")])
+            hints!("*" "Point", "OK" "Go", "BACK" "Cancel")
         } else {
-            Hints::new(&[("Knob", "Tune"), (ARROWS_LR, "Step"), ("Hold MENU", "More")])
+            hints!("Knob" "Tune", LR "Step", "Hold MENU" "More")
         }
     }
 }
@@ -1091,8 +1192,8 @@ mod band_list_tests {
         (0..n)
             .map(|_| {
                 let b = h.next_band(up);
-                h.freq = BANDS[b].3;
-                BANDS[b].0
+                h.freq = BANDS[b].start();
+                band_name(b)
             })
             .collect()
     }
@@ -1101,8 +1202,55 @@ mod band_list_tests {
     #[test]
     fn mode_picks_the_list() {
         assert_eq!(walk(at(90_900, AM), true, 8), ["49 m", "41 m", "31 m", "25 m", "19 m", "13 m", "LW", "MW"]);
-        assert_eq!(walk(at(707_400, LSB), true, 11), ["30 m", "20 m", "17 m", "15 m", "12 m", "CB", "10 m", "6 m", "160 m", "80 m", "40 m"]);
+        assert_eq!(walk(at(707_400, LSB), true, 10), ["30 m", "20 m", "17 m", "15 m", "12 m", "CB", "10 m", "160 m", "80 m", "40 m"]);
+        assert_eq!(walk(at(2_960_000, FM), true, 2), ["6 m", "160 m"], "FM keeps 6 m");
         assert_eq!(walk(at(707_400, LSB), false, 2), ["80 m", "160 m"]);
+    }
+
+    /// HF-32, HF-27 (decision 502, ferrite#355): SIDE1 from USB, LSB or CW stays in SSB on the SI4732: CW stays
+    /// CW, else LSB below 10 MHz and USB above (17-10 m, first time FM, in USB); 6 m skipped; a band keeps its
+    /// frequency, and its step and bandwidth when it was left in SSB.
+    #[test]
+    fn side1_keeps_ssb() {
+        let b = |n: &str| (0..BANDS.len()).position(|i| band_name(i) == n).unwrap();
+        let walk = |mut h: HfMem, n: usize| -> std::vec::Vec<(&'static str, u8)> {
+            (0..n)
+                .map(|_| {
+                    let nb = h.next_band(true);
+                    let (f, m, (step, bw, _)) = h.side1_vfo(nb, 0);
+                    (h.freq, h.mode, h.step, h.bw) = (f, m, step, bw);
+                    assert!(h.rx() == 1, "{}: on the SI4732 in SSB", band_name(nb));
+                    (band_name(nb), m)
+                })
+                .collect()
+        };
+        let got = walk(at(707_400, LSB), 10);
+        assert_eq!(
+            got,
+            [("30 m", USB), ("20 m", USB), ("17 m", USB), ("15 m", USB), ("12 m", USB), ("CB", USB), ("10 m", USB), ("160 m", LSB), ("80 m", LSB), ("40 m", LSB)]
+        );
+        assert!(walk(at(1_407_400, CW), 9).iter().all(|&(_, m)| m == CW), "CW stays CW");
+        // remembered: 17 m left in FM keeps its frequency, takes USB and SSB's 100 Hz step; 20 m left in USB at
+        // 1 kHz and 2.2 kHz keeps them
+        let mut h = at(1_812_000, FM);
+        (h.step, h.bw) = (3, 1);
+        h.keep_band();
+        h.freq = 1_420_000;
+        (h.mode, h.step, h.bw) = (USB, 3, 1);
+        h.keep_band();
+        h.freq = 707_400;
+        (h.mode, h.step, h.bw) = (LSB, 1, 2);
+        assert_eq!(h.side1_vfo(b("17 m"), 0), (1_812_000, USB, (SSB_100HZ, 0, 0)), "17 m's SSB defaults: 100 Hz, 3 kHz");
+        assert_eq!(h.side1_vfo(b("20 m"), 0), (1_420_000, USB, (3, 1, 0)));
+        // never used: the band's start and SSB defaults, whatever the filter in use; CW 0.5 kHz
+        let mut h = at(707_400, LSB);
+        (h.step, h.bw) = (0, 2);
+        assert_eq!(h.side1_vfo(b("15 m"), 0), (2_107_400, USB, (SSB_100HZ, 0, 0)));
+        h.mode = CW;
+        assert_eq!(h.side1_vfo(b("15 m"), 0), (2_107_400, CW, (SSB_100HZ, 3, 0)));
+        // not in SSB: the band's own mode, as before
+        let h = at(958_000, AM);
+        assert_eq!(h.side1_vfo(b("17 m"), 0).1, FM);
     }
 
     /// HF-32: AM inside an amateur band or CB keeps the amateur list; AM between bands is broadcast.
@@ -1114,16 +1262,45 @@ mod band_list_tests {
         assert_eq!(walk(at(1_300_000, USB), true, 1), ["20 m"]);
     }
 
+    /// HF-12.4 (ferrite#584): the two biggest steps are 50 or 10 kHz and 100 kHz in every mode, named so, and a
+    /// band's VFO keeps a step past the old four (its high bit at 30), with the bandwidth beside it intact.
+    #[test]
+    fn big_steps_and_the_band_keeps_them() {
+        for (mode, big) in [(AM, [5_000, 10_000]), (USB, [1_000, 10_000])] {
+            for (i, want) in big.iter().enumerate() {
+                let h = HfMem { freq: 710_000, mode, step: 4 + i as u8, ..HfMem::DEFAULT };
+                assert_eq!(h.step(), *want as u32, "mode {mode} step {}", 4 + i);
+            }
+        }
+        let h = HfMem { freq: 710_000, mode: USB, step: 5, ..HfMem::DEFAULT };
+        assert_eq!(h.step_text(), "100 kHz");
+        let mut h = HfMem { freq: 710_000, mode: USB, step: 5, bw: 2, ..HfMem::DEFAULT };
+        let b = h.band().expect("40 m");
+        h.keep_band();
+        let (f, m, step, bw, _) = h.band_vfo(b).unwrap();
+        assert_eq!((f, m, step, bw), (710_000, USB, 5, 2));
+    }
+
     /// HF-34: a band's first step: shortwave broadcast 5 kHz, MW 10 kHz in the Americas and 9 kHz elsewhere.
     #[test]
     fn first_step_by_band() {
-        let b = |n: &str| BANDS.iter().position(|x| x.0 == n).unwrap();
+        let b = |n: &str| (0..BANDS.len()).position(|i| band_name(i) == n).unwrap();
         let khz = |b: usize, r: u8| STEPS_AM[first_step(b, r) as usize] / 100;
         assert_eq!(khz(b("49 m"), 0), 5);
         assert_eq!(khz(b("MW"), 0), 10);
         assert_eq!(khz(b("MW"), 3), 9);
+        // stored values: 2 Canada, 10 Latin America (decision 557) take 10 kHz; 9 China, 11 the Philippines 9 kHz
+        assert_eq!([2, 10, 9, 11].map(|r| khz(b("MW"), r)), [10, 10, 9, 9]);
         assert_eq!(khz(b("LW"), 2), 9);
         assert_eq!(STEPS_SSB[first_step(b("40 m"), 0) as usize], 10);
+        // HF-12.2 (ferrite#437): the SSB steps, 500 Hz among them
+        assert_eq!(STEPS_SSB.map(|s| s as u32 * 10), [10, 100, 500, 1_000, 10_000, 100_000]);
+        assert_eq!(ferrite_core::strtab::nth(STEP_NAMES, N_STEPS + 2), Some("500 Hz"));
+        // The packed name lists: every item in place (HF-14, HF-15).
+        let n = |l: &'static str| ferrite_core::strtab::items(l).count();
+        assert_eq!((n(STEP_NAMES), n(BW_NAMES), n(KEY_GRID)), (3 * N_STEPS, 10, 16));
+        assert_eq!(ferrite_core::strtab::nth(BW_NAMES, 9), Some("Narrow"));
+        assert_eq!(ferrite_core::strtab::nth(KEY_GRID, 15), Some("Save"));
         assert_eq!(STEPS_AM[HfMem::DEFAULT.step as usize], 500);
     }
 }
@@ -1153,6 +1330,6 @@ mod rx_tests {
         assert!(h.allowed(FM, true) && h.allowed(AM, true));
         assert!(mem(mhz(30), AM).allowed(USB, false) && mem(mhz(50), AM).allowed(LSB, false), "6m SSB via Dual-BK4829 BFO");
         assert!(channel_mode_ok(1_420_000, USB) && channel_mode_ok(2_107_400, USB) && channel_mode_ok(mhz(50), USB));
-        assert!(BANDS.iter().all(|b| b.1 < CHIP1_FROM || matches!(b.4, AM | FM)), "every band from 18 MHz starts in AM or FM");
+        assert!(BANDS.iter().all(|b| b.lo() < CHIP1_FROM || matches!(b.mode, AM | FM)), "every band from 18 MHz starts in AM or FM");
     }
 }

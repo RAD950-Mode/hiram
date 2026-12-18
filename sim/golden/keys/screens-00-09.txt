@@ -8,7 +8,7 @@ RIGHT      -> = | TuneSlot { slot: 0, freq: 15680000 }; SlotParam { slot: 0, par
 ABC        -> = | Active(1)
 V/M        -> = | TuneSlot { slot: 0, freq: 14652000 }; SlotParam { slot: 0, param: Mode, value: 1 }; SlotParam { slot: 0, param: Bandwidth, value: 1 }; SlotParam { slot: 0, param: Squelch, value: 4 }; SlotParam { slot: 0, param: RxTone, value: 0 }; SlotParam { slot: 0, param: TxTone, value: 0 }; SlotParam { slot: 0, param: Offset, value: 0 }; SlotParam { slot: 0, param: Power, value: 0 }; SlotParam { slot: 0, param: BusyLock, value: 0 }; SlotParam { slot: 0, param: Reverse, value: 0 }; SlotParam { slot: 0, param: Split, value: 0 }; SlotParam { slot: 0, param: EndTone, value: 0 }; SlotParam { slot: 0, param: Tail, value: 0 }; SlotParam { slot: 0, param: RxOnly, value: 0 }
 STAR       -> = | Mute(1); SlotOff(0); Watch(7) | toast "Slot A muted" "* unmutes, ** off"
-HASH       -> = | PauseWatch(60) | toast "Watch paused" "for 1 min"
+HASH       -> Holds | VoxScreen(false)
 0          -> Frequency entry | VoxScreen(false)
 1          -> Frequency entry | VoxScreen(false)
 2          -> Frequency entry | VoxScreen(false)
@@ -244,7 +244,7 @@ knob +1    -> = | SlotParam { slot: 0, param: TxTone, value: 1035 }
 knob -1    -> = | SlotParam { slot: 0, param: TxTone, value: 974 }
 
 ## 5 A7 Text entry
-MENU       -> Home | TxTones { phase: 0, cw: 0, sidetone: true }; CwCall { chunk: 0, text: [0, 0, 0, 0, 0] }; CwCall { chunk: 1, text: [0, 0, 0, 0, 0] }; DtmfTiming { ms: 100, delay_10ms: 30 }; VoxScreen(true)
+MENU       -> Home | TxTones { phase: 0, cw: 0, sidetone: true }; CwCall { chunk: 0, text: [0, 0, 0, 0, 0] }; CwCall { chunk: 1, text: [0, 0, 0, 0, 0] }; DtmfTiming { ms: 100, delay_10ms: 30 }; PermitVol(0); PermitStep { i: 0, hz: 0, ms: 0 }; PermitStep { i: 1, hz: 0, ms: 0 }; PermitStep { i: 2, hz: 0, ms: 0 }; PermitStep { i: 3, hz: 0, ms: 0 }; PermitStep { i: 4, hz: 0, ms: 0 }; PermitStep { i: 5, hz: 0, ms: 0 }; VoxScreen(true)
 BACK       -> Home | VoxScreen(true)
 UP         -> =
 DOWN       -> =

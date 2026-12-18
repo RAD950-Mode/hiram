@@ -17,6 +17,50 @@ pub const END_TONES: [&[Step]; 6] = [
     &[(2475, 250)],                           // Quindar
 ];
 
+/// TONE-8.1 (ferrite#296): the end tone a PTT over just sent on air, to play again on the radio's own speaker once
+/// receive is back. Only a PTT over's: a crossband pass's end tone (XB) or one from an earlier key-up is never
+/// played after a later release (a review of Nov 29, 2026: a pass left it set, and the next PTT release played it
+/// even on a slot with its end tone off).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EndHeard {
+    /// The end tone the unkey under way sent (an index into [`END_TONES`]), 0 none.
+    sent: u8,
+    /// The one to play locally, 0 none.
+    due: u8,
+}
+
+impl EndHeard {
+    pub const fn new() -> Self {
+        EndHeard { sent: 0, due: 0 }
+    }
+
+    /// A key-up: nothing from an earlier transmission is left to play.
+    pub fn key_up(&mut self) {
+        *self = Self::new();
+    }
+
+    /// The unkey under way sent end tone `e` on air.
+    pub fn sent(&mut self, e: u8) {
+        self.sent = e;
+    }
+
+    /// A PTT over's unkey is done: the end tone it sent, if any, is the one to play.
+    pub fn ptt_unkeyed(&mut self) {
+        self.due = core::mem::take(&mut self.sent);
+    }
+
+    /// Any unkey is done (a PTT over's after [`EndHeard::ptt_unkeyed`], a cut, a crossband pass, a satellite
+    /// uplink): what it sent is forgotten.
+    pub fn unkeyed(&mut self) {
+        self.sent = 0;
+    }
+
+    /// The end tone to play now (taken), 0 none.
+    pub fn take_due(&mut self) -> u8 {
+        core::mem::take(&mut self.due)
+    }
+}
+
 /// CW ID (VOX-12): 700 Hz at 20 wpm.
 pub const CW_HZ: u16 = 700;
 pub const CW_WPM: u16 = 20;
@@ -35,13 +79,30 @@ fn morse(c: u8) -> u16 {
     ];
     const DIGITS: [&[u8]; 10] =
         [b"-----", b".----", b"..---", b"...--", b"....-", b".....", b"-....", b"--...", b"---..", b"----."];
-    let pat: &[u8] = match c.to_ascii_uppercase() {
-        b'A'..=b'Z' => LETTERS[(c.to_ascii_uppercase() - b'A') as usize],
-        b'0'..=b'9' => DIGITS[(c - b'0') as usize],
-        b'/' => b"-..-.",
-        _ => return 0,
+    const fn pack(pat: &[u8]) -> u16 {
+        let (mut v, mut i) = (0, pat.len());
+        while i > 0 {
+            i -= 1;
+            v = v << 2 | if pat[i] == b'-' { 3 } else { 1 };
+        }
+        v
+    }
+    /// A-Z then 0-9, packed when built: the patterns' text never reaches the flash.
+    const PACKED: [u16; 36] = {
+        let mut t = [0; 36];
+        let mut i = 0;
+        while i < 36 {
+            t[i] = pack(if i < 26 { LETTERS[i] } else { DIGITS[i - 26] });
+            i += 1;
+        }
+        t
     };
-    pat.iter().rev().fold(0, |acc, &e| acc << 2 | if e == b'-' { 3 } else { 1 })
+    match c.to_ascii_uppercase() {
+        b'A'..=b'Z' => PACKED[(c.to_ascii_uppercase() - b'A') as usize],
+        b'0'..=b'9' => PACKED[26 + (c - b'0') as usize],
+        b'/' => const { pack(b"-..-.") },
+        _ => 0,
+    }
 }
 
 /// The CW keying of `text`: (key down?, ms) steps, gaps included, at `wpm`. Characters CW can't send are
@@ -169,7 +230,7 @@ const fn pad<const N: usize>(n: [(u16, u16); N]) -> [(u16, u16); CHIME_STEPS] {
 /// APRS-6.1: 0 7 5 6's message volumes as DAC levels (+6 dB a step; 11 is the DAC's full swing), and names. Max
 /// by default: the volume knob after the amp's input still sets how loud it is (SND-2).
 pub const CHIME_LEVELS: [u8; 4] = [8, 9, 10, 11];
-pub const CHIME_VOLUMES: [&str; 4] = ["Low", "Mid", "High", "Max"];
+pub const CHIME_VOLUMES: crate::strtab::List = crate::strtab::List("Low\0Mid\0High\0Max\0");
 
 pub const CHIME_NAMES: [&str; 6] = ["Off", "Ding", "Mail", "Packet", "Droid", "Pager"];
 /// Packet: Alex, Oct 22, 2026 ("default to packet"; decision 244, a default to review before the first release).
@@ -231,6 +292,24 @@ pub const BEEP_GAINS: [u8; 5] = [0x0B, 0x10, 0x17, 0x20, 0x2D];
 /// The tone gain for beep volume `vol` (1-5; out of range clamps).
 pub fn beep_gain(vol: u8) -> u8 {
     BEEP_GAINS[vol.clamp(1, 5) as usize - 1]
+}
+
+/// SND-3 (0 7 5 2): Low, Mid, High and Max as the DAC1 level of the local
+/// sounds (key beeps, alert tones): each level twice the amplitude of the one below, 11 the DAC's
+/// full scale, as Message volume's Max.
+pub const BEEP_LEVELS: [u8; 4] = [5, 7, 9, 11];
+/// The same steps for the DTMF sidetone on the BK4829, which goes on air: on the 1-5 scale of [`BEEP_GAINS`]. Max
+/// keeps High's, so the louder speaker setting changes nothing transmitted (SND-3.1).
+pub const SIDETONE_VOLS: [u8; 4] = [2, 3, 5, 5];
+
+/// The DAC1 level for beep volume `v` (1-4; out of range clamps).
+pub const fn beep_level(v: u8) -> u8 {
+    BEEP_LEVELS[(if v < 1 { 1 } else if v > 4 { 4 } else { v }) as usize - 1]
+}
+
+/// The DTMF sidetone's gain for beep volume `v` (1-4; out of range clamps).
+pub fn sidetone_gain(v: u8) -> u8 {
+    beep_gain(SIDETONE_VOLS[v.clamp(1, 4) as usize - 1])
 }
 
 /// The counter (TSRCH-10): stock (0x08021BC4) takes two frequency-scan readings in a row and keeps them only when
@@ -334,6 +413,39 @@ mod tests {
         assert!(END_TONES.iter().flat_map(|t| t.iter()).all(|s| (300..=3000).contains(&s.0)), "inside the voice band");
     }
 
+    /// TONE-8.1: a PTT over's end tone plays once after its own release; a crossband pass's, or one from an
+    /// earlier key-up, never after a later release (a review of Nov 29, 2026).
+    #[test]
+    fn end_heard_only_after_its_own_ptt_over() {
+        let mut h = EndHeard::new();
+        // a PTT over with Chirp: played once
+        h.key_up();
+        h.sent(4);
+        h.ptt_unkeyed();
+        h.unkeyed();
+        assert_eq!((h.take_due(), h.take_due()), (4, 0));
+        // a crossband pass sends Beep; its unkey isn't a PTT over's
+        h.key_up();
+        h.sent(1);
+        h.unkeyed();
+        // the next PTT over, on a slot with no end tone: nothing to play
+        h.key_up();
+        h.ptt_unkeyed();
+        h.unkeyed();
+        assert_eq!(h.take_due(), 0, "not the crossband pass's");
+        // a pass whose unkey never came (crossband stopped mid-pass), then a PTT over with no end tone
+        h.sent(5);
+        h.key_up();
+        h.ptt_unkeyed();
+        assert_eq!(h.take_due(), 0, "a key-up forgets it");
+        // a re-key before the tone played drops it
+        h.key_up();
+        h.sent(2);
+        h.ptt_unkeyed();
+        h.key_up();
+        assert_eq!(h.take_due(), 0);
+    }
+
     #[test]
     fn cw_at_20_wpm() {
         assert_eq!(dit_ms(CW_WPM), 60);
@@ -405,9 +517,9 @@ mod tests {
         assert_eq!(mic_amp_percent(1100), 100);
         assert_eq!(mic_amp_percent(0xFFFF), 100, "past full scale: full");
         // TX-12.5: the gain applied moves it; Mic gain 9 (0x3F, 34) is the scale's own; silence stays empty
-        use crate::vox::{mic_reg_for, PRE_STOCK};
+        use crate::vox::{mic_regs, PRE_STOCK};
         let at = |amp, g| {
-            let (m, p) = mic_reg_for(g, false);
+            let (m, p) = mic_regs(g);
             super::mic_meter(amp, m, p)
         };
         assert_eq!(at(263, 9), mic_amp_percent(263), "at 9 as before");
@@ -438,6 +550,16 @@ mod tests {
         assert_eq!(beep_gain(3), 0x17);
         assert!(BEEP_GAINS.windows(2).all(|w| w[0] < w[1]));
         assert_eq!((beep_gain(0), beep_gain(9)), (0x0B, 0x2D));
+    }
+
+    /// SND-3, SND-3.1: Low, Mid and High keep levels 5, 7 and 9; Max is 11, the DAC's full scale (12 dB over High);
+    /// the on-air DTMF sidetone at Max stays at High's gain.
+    #[test]
+    fn snd_3_1_max_is_full_scale_and_nothing_on_air_changes() {
+        assert_eq!([1, 2, 3, 4].map(beep_level), [5, 7, 9, 11]);
+        assert_eq!((beep_level(0), beep_level(9)), (5, 11), "out of range clamps");
+        assert_eq!([1, 2, 3].map(sidetone_gain), [beep_gain(2), beep_gain(3), beep_gain(5)], "as before");
+        assert_eq!(sidetone_gain(4), sidetone_gain(3), "Max: the sidetone (on air) as High");
     }
 
     /// Lower-case A-D send as upper case; a speed of 0 counts as 1 wpm (no division by zero); a chime row is its

@@ -90,6 +90,11 @@ impl Pins {
                     assert!(Sel::ALL.iter().all(|s| s.is_tx() || !self.sel[*s as usize] || s.chip() != n), "{what}: the receiving chip keyed");
                     self.chip_tx[n as usize] = true;
                 }
+                Act::MicOff(n) => {
+                    // TONE-21.1: the microphone off on the chip just keyed, before any RF.
+                    assert!(self.chip_tx[n as usize], "{what}: mic off on a chip not keyed");
+                    assert!(!self.pa, "{what}: mic off after the PA is up");
+                }
                 Act::RepeatAudio(on) => {
                     if on {
                         // Stock's PTT state 1: after the TX start, with a chip transmitting and the PA up.
@@ -338,7 +343,7 @@ fn sizes() {
     assert_eq!(size_of::<Steps>(), 33);
     assert_eq!(size_of::<TxSeq>(), 36);
     assert_eq!(size_of::<ferrite_core::watch::Watch>(), 56); // 46 + padding: WATCH-17.3's last look per chip; APRS-21.4's 8
-    assert_eq!(size_of::<ferrite_core::scan::Scan>(), 60);
+    assert_eq!(size_of::<ferrite_core::scan::Scan>(), 56); // 60 before SCAN-5.1 dropped the hit start time
     // The repeater: 168 bytes, 100 of them the running screen's XbLive (the 60-column strip); held only while
     // the repeater runs, in the Radio task's state.
     assert_eq!(size_of::<ferrite_core::xb::Repeater>(), 168);

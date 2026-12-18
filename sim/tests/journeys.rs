@@ -20,7 +20,7 @@ fn first_run_setup() {
     let mut r = Radio::blank();
     r.expect_screen("Setup").expect_text("1 of 8").expect_text("Welcome to Ferrite");
     r.run("press OK; expect text \"2 of 8\"; expect text \"Your callsign\"");
-    r.run("press OK; expect text \"3 of 8\"; expect text \"United States\"; expect text \"Other\"");
+    r.run("press OK; expect text \"3 of 8\"; expect text \"Latin America\"; expect text \"Philippines\""); // nine of eleven shown (SETUP-3)
     r.run("press OK; expect text \"4 of 8\""); // Canada: first in the list
     for page in 5..=8 {
         r.press(Key::Menu);
@@ -280,13 +280,16 @@ fn pocsag_and_popups_settings() {
     r.run("menu 0 4 4; press OK; expect text \"Popups Off\"");
 }
 
-/// GPS: the position page shows the fix; F5 cycles off, searching, fix, and the Status page follows (GPS-15.1,
-/// GPS-15.2, SBAR-14).
+/// GPS: the position page shows the fix; F5 cycles the GPS task's report off, searching, fix, and the Status page
+/// follows (GPS-15.1, GPS-15.2, SBAR-14); with 0 6 1 On an "off" report shows searching, and Off shows off at once
+/// (SBAR-7).
 #[test]
 fn gps_position_and_status() {
     let mut r = Radio::new();
     r.run("menu 0 6 2; expect screen \"GPS position\"; expect text \"3D fix\"; expect text \"Grid\"");
-    r.run("event gps; menu 0 0; expect text \"GPS Off\"");
+    r.run("event gps; menu 0 0; expect text \"GPS Searching\"");
+    r.sim.app_mut().settings_mut().gps = ferrite_app::settings::GPS_OFF;
+    r.run("event gps; event gps; menu 0 0; expect text \"GPS Off\"");
 }
 
 /// HF mode loads the SSB patch, then shows the band, receiver and mode (HF-1, HF-15, HF-19); hold 3 seeks

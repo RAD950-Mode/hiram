@@ -108,9 +108,9 @@ impl View for RfiScr {
     fn hints(self, app: &App) -> Hints {
         let scanning = app.rfi_host().is_some_and(|h| h.state == RfiState::Scanning);
         if scanning {
-            Hints::new(&[("EXIT", "Stop"), ("#", "Band")])
+            crate::hints!("EXIT" "Stop", "#" "Band")
         } else {
-            Hints::new(&[("<>", "Next"), ("^v", "Harm"), ("#", "Band")])
+            crate::hints!("<>" "Next", "^v" "Harm", "#" "Band")
         }
     }
 

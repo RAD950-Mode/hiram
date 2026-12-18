@@ -325,3 +325,46 @@ fn deleting_an_empty_number_frees_nothing() {
     assert!(s.apply(ChanWrite::Delete(2000)));
     assert!(!s.zone_room(0, 999), "still full");
 }
+
+/// CHAN-38: a knob turned through a channel's tones writes the channel at every detent, faster than the store writer
+/// empties its queue (8 writes): the newest write replaces the one still waiting at the queue's end, so the tone the
+/// knob stopped on is the one stored (0.9.14: the writes past 8 were dropped and an earlier tone stayed).
+#[test]
+fn a_channel_written_again_keeps_the_newest() {
+    let s = Store::mount(SimFlash::new(), NoData);
+    zones(&s, 1);
+    assert!(s.apply(ChanWrite::Put { ch: ch(3, 0), from: None }));
+    s.set_deferred(true); // as on the radio: queued, not yet written
+    let mut c = ch(3, 0);
+    for t in 0..12u32 {
+        c = channel(3, 0, 14_400_000 + t * 125, "C", DEFAULT_CFG); // a field changed per detent, as the tone
+        assert!(s.apply(ChanWrite::Put { ch: c, from: None }), "write {t} refused");
+    }
+    assert!(!s.queue_full(), "one queued write, not twelve");
+    while let Some(j) = s.next_job() {
+        ferrite_store::block(s.run(j));
+    }
+    s.set_deferred(false);
+    assert_eq!(s.get(3), Some(c), "the last write is the one stored");
+}
+
+/// CHAN-38: only the write at the queue's end is replaced: one with another write to the same channel behind it keeps
+/// its place, so the writes still land in order.
+#[test]
+fn a_rewrite_never_jumps_a_later_write() {
+    let s = Store::mount(SimFlash::new(), NoData);
+    zones(&s, 1);
+    assert!(s.apply(ChanWrite::Put { ch: ch(3, 0), from: None }));
+    s.set_deferred(true);
+    assert!(s.apply(ChanWrite::Delete(3)));
+    let last = channel(3, 0, 14_500_000, "C", DEFAULT_CFG);
+    assert!(s.apply(ChanWrite::Put { ch: last, from: None }));
+    assert!(s.apply(ChanWrite::Delete(3)));
+    assert!(s.apply(ChanWrite::Put { ch: ch(3, 0), from: None }));
+    assert!(s.apply(ChanWrite::Delete(3)));
+    while let Some(j) = s.next_job() {
+        ferrite_store::block(s.run(j));
+    }
+    s.set_deferred(false);
+    assert_eq!(s.get(3), None, "the last write, a delete, stands: no put moved past it");
+}

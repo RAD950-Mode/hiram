@@ -32,6 +32,8 @@ pub struct Row {
     pub right: Buf<16>,
 }
 
+crate::screens::shared::mix_fields!(Row { call, age, right });
+
 /// The card's texts.
 pub struct AprsCard {
     pub holder: Holder,
@@ -159,7 +161,7 @@ impl App {
         if self.pager_on() && !ab {
             return Some(("Pager first", false)); // DEC-20.1: C's own name for it
         }
-        Some((crate::settings::APRS_SHARE[ab as usize], ab))
+        Some((crate::settings::APRS_SHARE.at(ab as usize), ab))
     }
 
     /// The APRS card's texts while slot C is the APRS slot (APRS-17); None otherwise.
@@ -231,7 +233,8 @@ impl App {
                 self.beacon_mode_text(&mut m);
                 let pos: &str = match fix {
                     Some(f) if f.age_s == crate::gpsdata::FIXED_AGE => "fixed pos",
-                    Some(f) if f.phone => "phone pos (not sent)", // GPS-3.1: never beaconed
+                    Some(f) if f.phone && f.phone_send => "phone pos (sent)", // LINK-72.1: Follow the phone
+                    Some(f) if f.phone => "phone pos (not sent)", // GPS-3.1: not beaconed
                     Some(_) => "GPS fix",
                     None => "no fix",
                 };
@@ -294,6 +297,7 @@ impl App {
             (bottom_warn, fix_note) = (false, false);
             bottom.clear();
             match self.set.pocsag_cap {
+                0 if self.set.pocsag_named => bottom.set(b"Named capcodes"), // DEC-24.2
                 0 => bottom.set(b"Every capcode"),
                 c => {
                     let _ = uwrite!(bottom, "Capcode {}", c);
@@ -349,7 +353,12 @@ impl App {
         let (cap, at) = self.last_page;
         let mut a = Buf::<12>::new();
         age_text(self.now.wrapping_sub(at) / 1000, &mut a);
-        let _ = uwrite!(line, "{} \u{b7} {}", cap, Txt(a.as_bytes()));
+        // DEC-24.1: a named capcode's name in its place
+        let _ = if self.last_page_name.is_empty() {
+            uwrite!(line, "{} \u{b7} {}", cap, Txt(a.as_bytes()))
+        } else {
+            uwrite!(line, "{} \u{b7} {}", Txt(self.last_page_name.as_bytes()), Txt(a.as_bytes()))
+        };
         if hidden > 0 {
             let mut l = *line;
             let _ = uwrite!(l, " \u{b7} {} hidden", hidden);
@@ -359,7 +368,7 @@ impl App {
         }
         if large {
             let n = data.events().min(64);
-            if let Some(e) = (0..n).filter_map(|i| data.event(i)).find(|e| e.src == crate::data::Src::Pocsag && e.id == cap) {
+            if let Some(e) = (0..n).filter_map(|i| data.event(i)).find(|e| e.src == crate::data::Src::Pocsag && e.id == cap && !e.is_part()) {
                 let _ = uwrite!(line, ": {}", Txt(e.text.as_bytes()));
             }
         }

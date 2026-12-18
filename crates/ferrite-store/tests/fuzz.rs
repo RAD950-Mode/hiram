@@ -95,7 +95,7 @@ fn populated() -> &'static SimFlash {
             block(s.run(j));
         }
         for n in 0..5u32 {
-            let e = Event { src: Src::Aprs, ago_s: 0, freq: 14_439_000, slot: 0, unread: n.is_multiple_of(2), id: n, x: 0, y: 0, pos: None, name: Buf::from(b"VE3KPW-9"), text: Buf::from(b"QSL?") };
+            let e = Event { part: 0, src: Src::Aprs, ago_s: 0, freq: 14_439_000, slot: 0, unread: n.is_multiple_of(2), id: n, x: 0, y: 0, pos: None, name: Buf::from(b"VE3KPW-9"), text: Buf::from(b"QSL?") };
             assert!(s.log(&e));
         }
         assert!(s.message_in(true, b"VE3KPW-9", b"QSL?", 0));
@@ -351,7 +351,7 @@ fn run(input: &[u8]) {
         // a change on the damaged chip: done or refused, and the next mount agrees
         let _ = s.apply(ChanWrite::Put { ch: channel(3, 0, 14_550_000, "New", DEFAULT_CFG), from: None });
         let _ = s.add_zone(b"Fuzz", &ZoneCfg::default());
-        let _ = s.log(&Event { src: Src::Aprs, ago_s: 0, freq: 14_439_000, slot: 0, unread: true, id: 77, x: 0, y: 0, pos: None, name: Buf::from(b"X"), text: Buf::from(b"Y") });
+        let _ = s.log(&Event { part: 0, src: Src::Aprs, ago_s: 0, freq: 14_439_000, slot: 0, unread: true, id: 77, x: 0, y: 0, pos: None, name: Buf::from(b"X"), text: Buf::from(b"Y") });
         let _ = s.save(&app());
         drain(&s);
         // what the chip holds, less how this power-on found it (a first boot's chip is set up now)

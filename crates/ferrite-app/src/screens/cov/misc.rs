@@ -125,3 +125,33 @@ fn advanced_recent_and_states() {
     t.shows("2 new");
     t.shows("Searching");
 }
+
+/// TX-12.6 (ferrite#549): keyed on the speaker mic, the Transmit screen is drawn once and then left still (its
+/// meter, mic level and timeout bar redrawing were heard as noise in the speaker mic's audio); on the radio's own
+/// mic it keeps drawing; at the unkey it draws again.
+#[test]
+fn speaker_mic_key_up_keeps_the_screen_still() {
+    use ferrite_core::msg::{MIC_SRC_RADIO, MIC_SRC_SPK};
+    for src in [MIC_SRC_SPK, MIC_SRC_RADIO] {
+        let mut t = T::ready();
+        t.ptt(true);
+        assert!(matches!(t.screen(), Screen::Transmit(_)), "{}", t.name());
+        t.live.tx.keyed = true;
+        t.live.tx.slot = t.app.active;
+        t.live.tx.mic_src = src;
+        t.live.tx.mic = 20;
+        t.draw();
+        let first = t.fb.px.clone();
+        t.live.tx.mic = 95; // the mic level moves
+        t.t += 500;
+        t.app.tick(t.t, &t.live, &t.s);
+        t.draw();
+        let moved = t.fb.px != first;
+        assert_eq!(moved, src == MIC_SRC_RADIO, "src {src}: the screen moved {moved}");
+        // the unkey: drawn again
+        t.live.tx.keyed = false;
+        t.ptt(false);
+        t.draw();
+        assert!(t.fb.px != first, "src {src}: drawn again after the unkey");
+    }
+}

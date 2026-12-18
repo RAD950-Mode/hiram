@@ -5,7 +5,7 @@
 //! none set): the old PIN first if there is one, then the new one twice, its digits shown as typed.
 
 use super::shared::*;
-use super::{Cx, Hints, View};
+use super::{Cx, HintList, Hints, View};
 use crate::chan::ChannelStore;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
@@ -155,14 +155,14 @@ impl Pin {
 
     fn submit(self, app: &mut App) {
         if self.n < MIN {
-            return app.show_toast(b"PIN", b"4 to 6 digits", false);
+            return app.toast_t(b"PIN", txt!("4 to 6 digits"));
         }
         if self.purpose >= AGAIN {
             // The second entry must match the first.
             let first = Pin { digits: self.first, n: self.first_n, ..self };
             if first.value() != self.value() || self.first_n != self.n {
                 Pin::set(self.purpose - AGAIN).put(app);
-                return app.show_toast(b"PINs differ", b"type it again", false);
+                return app.toast_t(b"PINs differ", txt!("type it again"));
             }
             let s = &mut app.set;
             (s.pin, s.pin_len, s.pin_mode) = (self.value(), self.n, self.purpose - AGAIN);
@@ -193,6 +193,7 @@ impl Pin {
                     app.show_toast(b"Channel-only mode", b"off", false);
                 }
                 _ => {
+                    app.screen = Screen::Home; // PIN-1.1: go_home keeps a power-on PIN up; this one is right
                     app.go_home();
                     app.resume_tool(); // BOOT-19: the tool open at power off, after the PIN
                 }
@@ -215,10 +216,14 @@ fn owner_lines(app: &App, lcd: &mut impl Panel) {
         return;
     }
     lcd.fill(10, 186, 220, 1, LINE);
-    lcd.text4_aligned(120, 206, Align::Center, b"IF FOUND, PLEASE CONTACT", &UI_12, SUB, BG);
+    // SETUP-11 (ferrite#378): an e-mail too long for one line takes two; the block moves up 4 px for it.
+    let email = s.owner_line(2);
+    let (e1, e2) = w::two_lines(email.as_bytes(), &UI_12B, 220);
+    let up = if e2.is_empty() { 0 } else { 4 };
+    lcd.text4_aligned(120, 206 - up / 2, Align::Center, b"IF FOUND, PLEASE CONTACT", &UI_12, SUB, BG);
     // PIN-2.1: the name first and larger (what a finder reads), then the callsign, phone and e-mail.
-    let mut y = 228;
-    for (k, line) in [s.owner[0].as_bytes(), s.callsign.as_bytes(), s.owner[1].as_bytes(), s.owner[2].as_bytes()].into_iter().enumerate() {
+    let mut y = 228 - up;
+    for (k, line) in [s.owner[0].as_bytes(), s.callsign.as_bytes(), s.owner[1].as_bytes(), e1, e2].into_iter().enumerate() {
         if line.is_empty() {
             continue;
         }
@@ -421,12 +426,19 @@ impl View for Pin {
         }
         // No "forgot it" hint on the screen (Alex, Oct 15, 2026): the way out (hold MENU at power on, PIN-6) is in the
         // manual only.
-        if self.blocks() && app.dirty(R_HELP, Mix::new().h(&app.set.owner).h(&app.set.callsign).get()) {
+        if self.blocks() && app.dirty(R_HELP, Mix::new().h(&app.set.owner).h(&app.set.email_more).h(&app.set.callsign).get()) {
             owner_lines(app, lcd);
         }
     }
 
     fn hints(self, _: &App) -> Hints {
+        Hints::NONE // built by hint_list (Screen::hints)
+    }
+}
+
+impl Pin {
+    /// The hint bar (KEY-9): built at run time, so not a packed set ([`super::Screen::hints`]).
+    pub(crate) fn hint_list(self) -> HintList {
         let ok = match self.purpose {
             AGAIN.. => "Save",
             SET.. | CHANGE => "Next",
@@ -434,9 +446,9 @@ impl View for Pin {
             _ => "Unlock",
         };
         if self.blocks() {
-            Hints::new(&[("0-9", "Type"), ("OK", ok), ("BACK", "Delete")])
+            HintList::new(&[("0-9", "Type"), ("OK", ok), ("BACK", "Delete")])
         } else {
-            Hints::new(&[("0-9", "Type"), ("OK", ok), ("BACK", "Cancel")])
+            HintList::new(&[("0-9", "Type"), ("OK", ok), ("BACK", "Cancel")])
         }
     }
 }

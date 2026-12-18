@@ -783,109 +783,109 @@ impl View for Rad950Scr {
                     }
                 });
                 if app.rad950_host().is_some_and(|h| h.chat.is_open()) {
-                    Hints::new(&[("OK", "Chat"), ("#", "Menu"), ("0", "Stop")])
+                    crate::hints!("OK" "Chat", "#" "Menu", "0" "Stop")
                 } else if tx_busy {
-                    Hints::new(&[("0", "Stop"), ("#", "Menu"), (ARROWS_LR, "Band")])
+                    crate::hints!("0" "Stop", "#" "Menu", LR "Band")
                 } else if wspr_on {
-                    Hints::new(&[("1", "Bcn"), ("6", "Duty"), ("#", "Menu")])
+                    crate::hints!("1" "Bcn", "6" "Duty", "#" "Menu")
                 } else {
-                    Hints::new(&[("OK", "Answer"), ("1", "CQ"), ("#", "Menu")])
+                    crate::hints!("OK" "Answer", "1" "CQ", "#" "Menu")
                 }
             }
             PAGE_ACTIVE => {
                 if app.rad950_wspr_mode() {
                     let bcn = app.rad950_host().is_some_and(|h| h.wspr.beacon_on);
                     if bcn {
-                        Hints::new(&[("0", "Stop"), ("6", "Duty"), ("BACK", "List")])
+                        crate::hints!("0" "Stop", "6" "Duty", "BACK" "List")
                     } else {
-                        Hints::new(&[("1", "Bcn"), ("6", "Duty"), ("BACK", "List")])
+                        crate::hints!("1" "Bcn", "6" "Duty", "BACK" "List")
                     }
                 } else if app.rad950_ft8_mode() {
                     let ft8_idle = app.rad950_host().is_some_and(|h| h.ft8.stage == crate::ft8::Ft8Stage::Idle);
                     if ft8_idle {
-                        Hints::new(&[("1", "CQ"), ("9", "Txt"), ("BACK", "List")])
+                        crate::hints!("1" "CQ", "9" "Txt", "BACK" "List")
                     } else {
-                        Hints::new(&[("0", "Stop"), ("9", "Txt"), ("BACK", "List")])
+                        crate::hints!("0" "Stop", "9" "Txt", "BACK" "List")
                     }
                 } else {
                     let is_mon = app.rad950_host().is_some_and(|h| matches!(h.engine.mode(), OpMode::Monitor));
                     if app.rad950_host().is_some_and(|h| h.saved_ack && h.last_qso.is_some()) {
                         if is_mon {
-                            Hints::new(&[("2", "Chat"), ("*", "Setup"), ("BACK", "List")])
+                            crate::hints!("2" "Chat", "*" "Setup", "BACK" "List")
                         } else {
-                            Hints::new(&[("2", "Chat"), ("0", "Stop"), ("BACK", "List")])
+                            crate::hints!("2" "Chat", "0" "Stop", "BACK" "List")
                         }
                     } else if app.rad950_host().is_some_and(|h| !h.utc_ready()) {
                         if is_mon {
-                            Hints::new(&[("#", "Menu"), ("*", "Setup"), ("BACK", "List")])
+                            crate::hints!("#" "Menu", "*" "Setup", "BACK" "List")
                         } else {
-                            Hints::new(&[("0", "Stop"), ("#", "Menu"), ("BACK", "List")])
+                            crate::hints!("0" "Stop", "#" "Menu", "BACK" "List")
                         }
                     } else if is_mon {
-                        Hints::new(&[("*", "Setup"), ("#", "Menu"), ("BACK", "List")])
+                        crate::hints!("*" "Setup", "#" "Menu", "BACK" "List")
                     } else {
-                        Hints::new(&[("0", "Stop"), ("*", "Setup"), ("BACK", "List")])
+                        crate::hints!("0" "Stop", "*" "Setup", "BACK" "List")
                     }
                 }
             }
             PAGE_SETUP => match self.sel {
-                0 | 1 | 4 => Hints::new(&[("OK", "Edit"), ("BACK", "Done")]),
-                17 => Hints::new(&[("OK", "Open"), ("BACK", "Done")]),
-                _ => Hints::new(&[(ARROWS_LR, "Change"), ("BACK", "Done")]),
+                0 | 1 | 4 => crate::hints!("OK" "Edit", "BACK" "Done"),
+                17 => crate::hints!("OK" "Open", "BACK" "Done"),
+                _ => crate::hints!(LR "Change", "BACK" "Done"),
             },
-            PAGE_LOG => Hints::new(&[("OK", "Detail"), ("BACK", "Back")]),
-            PAGE_LOG_DETAIL => Hints::new(&[("BACK", "Log")]),
-            PAGE_STATS => Hints::new(&[(ARROWS_LR, "Scope"), ("BACK", "Back")]),
-            PAGE_GRIDS_OVERVIEW => Hints::new(&[("OK", "Zoom+"), ("*", "Band"), ("BACK", "Out")]),
-            PAGE_GRIDS_FIELD => Hints::new(&[("OK", "Log"), ("*", "Band"), ("BACK", "Zoom-")]),
+            PAGE_LOG => crate::hints!("OK" "Detail", "BACK" "Back"),
+            PAGE_LOG_DETAIL => crate::hints!("BACK" "Log"),
+            PAGE_STATS => crate::hints!(LR "Scope", "BACK" "Back"),
+            PAGE_GRIDS_OVERVIEW => crate::hints!("OK" "Zoom+", "*" "Band", "BACK" "Out"),
+            PAGE_GRIDS_FIELD => crate::hints!("OK" "Log", "*" "Band", "BACK" "Zoom-"),
             PAGE_CHAT => {
                 if app.rad950_host().is_some_and(|h| h.chat.phase == ChatPhase::IncomingInvite) {
-                    Hints::new(&[("OK", "Accept"), ("0", "Decline"), ("BACK", "Back")])
+                    crate::hints!("OK" "Accept", "0" "Decline", "BACK" "Back")
                 } else if app.rad950_host().is_some_and(|h| h.chat.phase == ChatPhase::Inviting) {
-                    Hints::new(&[("0", "Cancel"), ("BACK", "Back")])
+                    crate::hints!("0" "Cancel", "BACK" "Back")
                 } else if app.rad950_host().is_some_and(|h| h.chat.pending_end_qsy) {
-                    Hints::new(&[("0", "Exit now"), ("BACK", "Back")])
+                    crate::hints!("0" "Exit now", "BACK" "Back")
                 } else if app.rad950_host().is_some_and(|h| h.chat.phase == ChatPhase::Idle) {
-                    Hints::new(&[("BACK", "Back")])
+                    crate::hints!("BACK" "Back")
                 } else if app.rad950_host().is_some_and(|h| h.chat.pending_offer.is_some()) {
-                    Hints::new(&[("OK", "Accept"), ("1", "Counter"), ("0", "Decline")])
+                    crate::hints!("OK" "Accept", "1" "Counter", "0" "Decline")
                 } else if app.rad950_host().is_some_and(|h| h.chat.active_move.is_some_and(|m| !m.expired && !m.retuned)) {
-                    Hints::new(&[("OK", "Reply"), ("3", "Retune"), ("0", "End")])
+                    crate::hints!("OK" "Reply", "3" "Retune", "0" "End")
                 } else {
-                    Hints::new(&[("OK", "Reply"), ("0", "End"), ("BACK", "Back")])
+                    crate::hints!("OK" "Reply", "0" "End", "BACK" "Back")
                 }
             }
             PAGE_CHAT_REPLY | PAGE_CHAT_PICK | PAGE_CHAT_MORE | PAGE_OPERATE_MENU => {
-                Hints::new(&[("OK", "Select"), ("BACK", "Back")])
+                crate::hints!("OK" "Select", "BACK" "Back")
             }
-            PAGE_CHAT_PREVIEW => Hints::new(&[("OK", "Send"), ("BACK", "Back")]),
+            PAGE_CHAT_PREVIEW => crate::hints!("OK" "Send", "BACK" "Back"),
             PAGE_DISTRESS => {
                 if self.field == 1 {
-                    Hints::new(&[("PTT x3", "Hold"), ("BACK", "Cancel")])
+                    crate::hints!("PTT x3" "Hold", "BACK" "Cancel")
                 } else {
-                    Hints::new(&[(ARROWS_LR, "Change"), ("OK", "Confirm"), ("BACK", "Cancel")])
+                    crate::hints!(LR "Change", "OK" "Confirm", "BACK" "Cancel")
                 }
             }
-            PAGE_RENDEZVOUS => Hints::new(&[("OK", "Toggle"), ("1-4", "Bands"), ("BACK", "Back")]),
-            PAGE_WWV_SYNC => Hints::new(&[("OK", "Freq Cal"), ("PF1", "Mon"), ("BACK", "Back")]),
+            PAGE_RENDEZVOUS => crate::hints!("OK" "Toggle", "1-4" "Bands", "BACK" "Back"),
+            PAGE_WWV_SYNC => crate::hints!("OK" "Freq Cal", "PF1" "Mon", "BACK" "Back"),
             PAGE_AUX_TX => {
                 let tx_on = app.rad950_host().is_some_and(|h| h.aux_tx_active);
                 if tx_on {
-                    Hints::new(&[("2", "Stop"), ("BACK", "Back")])
+                    crate::hints!("2" "Stop", "BACK" "Back")
                 } else {
-                    Hints::new(&[("PTT", "TX"), ("0", "Clear"), ("BACK", "Back")])
+                    crate::hints!("PTT" "TX", "0" "Clear", "BACK" "Back")
                 }
             }
-            PAGE_DOPPLER => Hints::new(&[("1", "Zero"), ("^v", "Stn"), ("BACK", "Back")]),
+            PAGE_DOPPLER => crate::hints!("1" "Zero", "^v" "Stn", "BACK" "Back"),
             PAGE_SCATTER => {
                 let busy = app.rad950_host().is_some_and(|h| h.scatter_tx_armed || h.tx_in_flight);
                 if busy {
-                    Hints::new(&[("2", "Stop"), ("*", "Mode"), ("BACK", "Back")])
+                    crate::hints!("2" "Stop", "*" "Mode", "BACK" "Back")
                 } else {
-                    Hints::new(&[("1", "CQ"), ("*", "Mode"), ("BACK", "Back")])
+                    crate::hints!("1" "CQ", "*" "Mode", "BACK" "Back")
                 }
             }
-            _ => Hints::new(&[("BACK", "Back")]),
+            _ => crate::hints!("BACK" "Back"),
         }
     }
 }

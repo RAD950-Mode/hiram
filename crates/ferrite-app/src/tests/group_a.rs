@@ -51,13 +51,14 @@ fn start_up_sends_every_slot_whole() {
         assert!(v.contains(&RadioCmd::SlotParam { slot: s, param: Param::EndTone, value: 0 }), "slot {s} end tone");
         assert!(v.contains(&RadioCmd::SlotParam { slot: s, param: Param::Tail, value: 0 }), "slot {s} tail");
     }
-    assert!(v.contains(&RadioCmd::MicGain(8)), "VOX-15: the default mic gain");
+    assert!(v.contains(&RadioCmd::MicGain(8, 9)), "VOX-15, VOX-15.4: the default mic gains");
     assert!(v.contains(&RadioCmd::TxTimeout(120)), "TX-30: the default timeout");
-    // Ten radio-wide (the SI4732's settings, BCR-32, twice: the region's start-up and the settings'; with the beep volume, the mic gain, the timeout and VOX: SND-3, VOX-15, TX-30.1, VOX-13), the
-    // tones' four (TxTones, the callsign's two chunks, DTMF timing); per slot: tune, ten parameters (split
+    // Eleven radio-wide (the SI4732's settings, BCR-32, twice: the region's start-up and the settings'; with the beep volume, the mic gain, the timeout, VOX and the audio filters: SND-3, VOX-15, TX-30.1, VOX-13, SND-15), the
+    // tones' four (TxTones, the callsign's two chunks, DTMF timing), the talk permit's volume and six steps (TONE-21.5, TONE-21); per slot: tune, ten parameters (split
     // included), end tone, tail and receive-only (CHAN-4, TX audit F11).
     assert!(v.iter().any(|c| matches!(c, RadioCmd::SiOpts(_))), "BCR-32: the SI4732's receive settings");
-    assert_eq!(v.len(), 15 + 3 * 14);
+    assert!(v.contains(&RadioCmd::AudioFilters(ferrite_core::msg::AudioFilters::STOCK)), "SND-15: every filter on");
+    assert_eq!(v.len(), 17 + ferrite_core::permit::SLOTS + 3 * 14);
     // Stepping through channels faster than the commands drain: the slot goes out once, as it is now.
     let mut t = T::new();
     t.tap(Key::VfoMem);
@@ -461,7 +462,7 @@ fn text_entry_callsign_and_save_name() {
     assert_eq!(t.app.callsign(), b"A7", "the callsign is untouched");
 }
 
-/// VFO-9, CHAN-22, KEY-23: hold 9 saves the VFO as a channel at the first free number; below 64 MHz it can't.
+/// VFO-9, CHAN-22, KEY-23, CHAN-26.4: hold 9 saves the VFO as a channel at the first free number; a 6 m repeater too.
 #[test]
 fn save_as_channel() {
     let mut t = T::new();
@@ -480,13 +481,16 @@ fn save_as_channel() {
     let [ChanWrite::Put { ch, from: None }] = w[..] else { panic!("{w:?}") };
     assert_eq!((ch.num, ch.rx, ch.name(), ch.zone), (2, mhz(146) + 52_000, &b"P"[..], 0));
     assert!(!t.app.slot(0).on_channel(), "stays on the VFO");
-    // 6 m: refused
-    t.digits("52*525");
-    t.tap(Key::Menu);
+    // 6 m (CHAN-26.4): saved too, with the VFO's shift (1 MHz down, VFO-26.1)
+    t.app.slots[0].vfo = mhz(53) + 15_000;
+    t.app.slots[0].cfg.offset = -100_000;
     t.hold(Key::Digit(9));
+    assert!(matches!(t.app.screen(), Screen::Save(_)), "{:?}", t.app.screen());
     t.tap(Key::Up);
     t.tap(Key::Menu);
-    assert!(t.writes().is_empty());
+    let w = t.writes();
+    let [ChanWrite::Put { ch, .. }] = w[..] else { panic!("{w:?}") };
+    assert_eq!((ch.rx, ch.cfg.tx_of(ch.rx)), (mhz(53) + 15_000, mhz(52) + 15_000));
 }
 
 /// MENU-10: Add repeater asks frequency, shift and tone, and ends in the channel editor.
@@ -746,6 +750,10 @@ fn region_steps_on_2m() {
     assert_eq!(band_step(BAND_125M, Some(Region::Canada)), STEP_5K);
     assert_eq!(band_step(BAND_VHF, Some(Region::Uk)), STEP_12K5);
     assert_eq!(band_step(BAND_VHF, None), STEP_12K5);
+    // decision 557: Latin America and the Philippines keep the bands' own steps
+    for r in [Region::LatinAmerica, Region::Philippines] {
+        assert_eq!((band_step(BAND_VHF, Some(r)), band_step(BAND_125M, Some(r))), (STEP_12K5, STEP_12K5), "{r:?}");
+    }
     let mut t = T::new();
     t.app.settings_mut().set_region(Some(Region::Us));
     t.app.slots[0].vfo_mode = true;
@@ -939,6 +947,8 @@ fn region_start_off_us_frequencies() {
         (Region::Japan, 14_550_000, 43_350_000),
         (Region::NewZealand, 14_652_000, 43_350_000),
         (Region::Other, 14_550_000, 43_350_000),
+        (Region::LatinAmerica, 14_652_000, 43_350_000),
+        (Region::Philippines, 14_550_000, 43_350_000),
     ] {
         let mut t = T::new();
         t.app.settings_mut().set_region(Some(r));

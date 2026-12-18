@@ -118,13 +118,15 @@ fn bench_is_a_feature() {
     let line = |name: &str| fw.lines().find(|l| l.starts_with(&format!("{name} = "))).unwrap_or_default().to_string();
     assert!(line("tx-bench").contains("\"bench\"") && line("bringup").contains("\"bench\""), "tx-bench and bringup are bench builds");
     assert!(!line("tx").contains("bench"), "the tx build a user installs has no bench commands");
+    assert!(!line("tx-bench").contains("bench-extra") && !line("bench").contains("bench-extra"), "TERM-38.1: tx-bench leaves bench-extra out");
     let mut on = Vec::new();
     walk(&root(), &mut |p| {
         if p.file_name().is_some_and(|n| n == "Cargo.toml") {
             let m = std::fs::read_to_string(p).unwrap_or_default();
             // Feature lists and dependency lines (`bench = false` on a [[bin]] is cargo's own benchmark switch).
             for l in m.lines().filter(|l| l.contains("bench") && !l.trim_start().starts_with('#') && l.trim() != "bench = false") {
-                let forwarding = l.starts_with("bench = [") || l.starts_with("tx-bench = [") || l.starts_with("bringup = [");
+                // TERM-38.1: `bench-extra` builds on `bench` and is itself only ever asked for by name
+                let forwarding = l.starts_with("bench = [") || l.starts_with("tx-bench = [") || l.starts_with("bringup = [") || l.starts_with("bench-extra = [");
                 if !forwarding || l.trim_start().starts_with("default") {
                     on.push(format!("{}: {l}", p.display()));
                 }
@@ -229,10 +231,13 @@ fn dictionary_is_small() {
 
 /// TONE-12, SND-11: tones that go on air come from the BK4829's generator; only local beeps use DAC1, as stock's
 /// key beeps do (decision 100). The DAC tone (`hal::tone`) is used by the board's reset, the bring-up build and
-/// the Radio task's `beep`, `chime` and `boot_sound` only; the tone code (`ferrite_core::tonegen`) never touches the DAC,
+/// the Radio task's `beep`, `dac_notes` (the chime, TONE-8.1's end tone) and `boot_sound` only; the tone code (`ferrite_core::tonegen`) never touches the DAC,
 /// and the Radio task never uses the audio DAC's DMA path (`audio::`). BOOT-18.2 (decision 321): the boot sound is a
 /// local sound like the key beeps, played once at power-on before anything can key, so it joins them; it is the Radio
 /// task's (not the UI's boot path's) because that task owns the speaker amp, which its tick switches every pass.
+/// TONE-21: the talk permit (`permit_play`) is a local sound too: DAC1 to the speaker with PC12 low, keyed with the
+/// BK4829's microphone off; `tone::start`/`stop` leave DAC channel 2 (the PA drive) as it is (TX-26.1). TX-30.6: the
+/// transmit timeout's warning beep (`tx_warn`) likewise, keyed with the microphone off.
 #[test]
 fn tones_never_use_the_dac() {
     only(files_using("firmware/src", "tone::"), &["firmware/src/board.rs", "firmware/src/bringup.rs", "firmware/src/hal/clock.rs", "firmware/src/hal/audio.rs", RADIO], "the DAC tone");
@@ -246,16 +251,19 @@ fn tones_never_use_the_dac() {
         let at = radio.find(name).expect(name);
         (at, at + radio[at..].find("\n    }\n").expect("its end"))
     };
-    let (beep, chime) = (span("async fn beep"), span("async fn chime")); // APRS-6.1: the message sound
+    // APRS-6.1's message sound and TONE-8.1's local end tone, through `dac_notes`
+    let (beep, chime) = (span("async fn beep"), span("async fn dac_notes"));
     let boot = span("async fn boot_sound"); // BOOT-18.2: the boot sound
+    let permit = span("async fn permit_play"); // TONE-21: the talk permit
+    let warn = span("async fn tx_warn"); // TX-30.6: the timeout's warning beep
     // TERM-54: the bench builds' `dac` command plays the tone on request (debug.rs, `DebugReq::Dac`'s arm).
     let dac = {
         let at = radio.find("DebugReq::Dac {").expect("the dac command's arm");
         let ans = at + radio[at..].find("DebugAns::Dac").expect("its answer");
         (at, ans + radio[ans..].find('\n').expect("the answer's line"))
     };
-    let inside = |i: usize| [beep, chime, boot, dac].iter().any(|s| i > s.0 && i < s.1);
-    assert!(uses.iter().all(|&i| inside(i)), "only the beep, the chime, the boot sound and the bench's dac use the DAC tone");
+    let inside = |i: usize| [beep, chime, boot, permit, warn, dac].iter().any(|s| i > s.0 && i < s.1);
+    assert!(uses.iter().all(|&i| inside(i)), "only the beep, the chime and end tone, the boot sound, the talk permit, the timeout's warning and the bench's dac use the DAC tone");
 }
 
 /// BCR-14: PA7/PC5, the SI4732's input switch, are set only by the Radio task's path state.

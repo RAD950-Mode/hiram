@@ -121,35 +121,47 @@ def knob_steps_and_bands(t):
     t.eq(u.active["head"], h0, "◀: back to the band")
 
 
-@test("NAV-1", "VFO-23", "KEY-23", pages=("Confirm", "Home"))
+# A zone of its own for the V/M tests: V/M goes to a channel in a zone, and a radio may have none (black: one
+# channel, in no zone, says "No channels yet").
+VM_CHANNELS = [(996, "UT VM one", "146.52", ""), (997, "UT VM two", "147.0", "")]
+
+
+@test("NAV-1", "VFO-23", "KEY-23", pages=("Confirm", "Home", "Zones"))
 def channel_mode_and_copy_to_vfo(t):
     """V/M: channel mode (header the channel number, hint "Zone"); knob steps channels; hold 9 on a channel asks
     "Copy to VFO?" (BACK cancels), OK copies it to the VFO ("Copied to VFO") and V/M goes back to the channel
-    untouched."""
-    tune(t)
-    u = t.keys("VM")
-    a = u.active
-    t.check(a["head"][:3].isdigit(), "V/M: a channel", a["head"])
-    t.eq(u.hint("<>"), "Zone", "◀▶ step zones in channel mode")
-    ch0 = a["head"]
-    u = t.knob(+1)
-    t.check(u.active["head"] != ch0 and u.active["head"][:3].isdigit(), "knob: the next channel", u.active["head"])
-    u = t.knob(-1)
-    t.eq(u.active["head"], ch0, "knob back")
-    name, freq, mode = u.active["name"], u.active["freq"], u.active["mode"]
-    u = t.press("9", long=True)
-    t.eq((u.id, u.hint("OK")), ("Confirm", "Copy"), "hold 9 on a channel asks")
-    t.check('ask "Copy to VFO?"' in u.text(), "the question", u.text())
-    u = t.keys("BACK")
-    t.eq((u.id, u.active["head"]), ("Home", ch0), "BACK: still on the channel")
-    u = t.press("9", long=True)
-    u = t.keys("MENU")
-    t.check(u.toast and u.toast["head"] == "Copied to VFO", "the toast", u.toast)
-    t.check(u.active["head"].startswith("VFO"), "the slot is on its VFO", u.active["head"])
-    t.eq((u.active["freq"], u.active["mode"]), (freq, mode), "with the channel's frequency and mode")
-    u = t.keys("VM")
-    t.eq((u.active["head"], u.active["name"]), (ch0, name), "V/M: back to the channel, untouched")
-    t.keys("VM")
+    untouched. On a test zone of two channels (the slot put on it by the zones page), removed after."""
+    from .zones import Fixture
+    f = Fixture(t, VM_CHANNELS, placed=False)
+    try:
+        f.use()
+        tune(t)
+        u = t.keys("VM")
+        a = u.active
+        t.check(a["head"][:3].isdigit(), "V/M: a channel", a["head"])
+        t.eq(u.hint("<>"), "Zone", "◀▶ step zones in channel mode")
+        ch0 = a["head"]
+        u = t.knob(+1)
+        t.check(u.active["head"] != ch0 and u.active["head"][:3].isdigit(), "knob: the next channel", u.active["head"])
+        u = t.knob(-1)
+        t.eq(u.active["head"], ch0, "knob back")
+        name, freq, mode = u.active["name"], u.active["freq"], u.active["mode"]
+        u = t.press("9", long=True)
+        t.eq((u.id, u.hint("OK")), ("Confirm", "Copy"), "hold 9 on a channel asks")
+        t.check('ask "Copy to VFO?"' in u.text(), "the question", u.text())
+        u = t.keys("BACK")
+        t.eq((u.id, u.active["head"]), ("Home", ch0), "BACK: still on the channel")
+        u = t.press("9", long=True)
+        u = t.keys("MENU")
+        t.check(u.toast and u.toast["head"] == "Copied to VFO", "the toast", u.toast)
+        t.check(u.active["head"].startswith("VFO"), "the slot is on its VFO", u.active["head"])
+        t.eq((u.active["freq"], u.active["mode"]), (freq, mode), "with the channel's frequency and mode")
+        u = t.keys("VM")
+        t.eq((u.active["head"], u.active["name"]), (ch0, name), "V/M: back to the channel, untouched")
+        t.keys("VM")
+    finally:
+        tune(t)  # the slot off the test channels before they go
+        f.close()
 
 
 @test("VFO-9", "KEY-23", pages=("Home", "Save"))
@@ -167,20 +179,27 @@ def hold_9_saves_a_vfo(t):
 
 @test("KEY-23", pages=("Home", "Zones"))
 def hold_vm_opens_zones(t):
-    """Hold V/M opens the zone list in VFO mode and in channel mode alike; the slot stays where it was."""
-    tune(t)
-    u = t.press("VM", long=True)
-    t.eq(u.id, "Zones", "hold V/M on a VFO")
-    u = t.home()
-    t.check(u.active["head"].startswith("VFO"), "still on the VFO", u.active["head"])
-    u = t.keys("VM")
-    ch = u.active["head"]
-    t.check(ch[:3].isdigit(), "V/M: a channel", ch)
-    u = t.press("VM", long=True)
-    t.eq(u.id, "Zones", "hold V/M on a channel")
-    u = t.home()
-    t.eq(u.active["head"], ch, "still on the channel")
-    tune(t)
+    """Hold V/M opens the zone list in VFO mode and in channel mode alike; the slot stays where it was. On a test
+    zone (the slot put on it by the zones page), removed after."""
+    from .zones import Fixture
+    f = Fixture(t, VM_CHANNELS, placed=False)
+    try:
+        f.use()
+        tune(t)
+        u = t.press("VM", long=True)
+        t.eq(u.id, "Zones", "hold V/M on a VFO")
+        u = t.home()
+        t.check(u.active["head"].startswith("VFO"), "still on the VFO", u.active["head"])
+        u = t.keys("VM")
+        ch = u.active["head"]
+        t.check(ch[:3].isdigit(), "V/M: a channel", ch)
+        u = t.press("VM", long=True)
+        t.eq(u.id, "Zones", "hold V/M on a channel")
+        u = t.home()
+        t.eq(u.active["head"], ch, "still on the channel")
+    finally:
+        tune(t)  # the slot off the test channels before they go
+        f.close()
 
 
 @test("TX-36", "HF-30", pages=("Home",))
@@ -287,7 +306,7 @@ def band_follows_the_frequency(t):
     header and its default mode (FM, NFM, AM or NAM), and the power chip its level; the same frequency always gives
     the same band."""
     region = t.get("0 9 4")
-    wide = region in ("USA", "Canada", "Americas", "Australia", "New Zealand", "US", "AU", "NZ")
+    wide = region in ("United States", "USA", "Canada", "Latin America", "Americas", "Australia", "New Zealand", "US", "AU", "NZ")
     for f, band, mode in BAND_CASES:
         t.cmd(f"slot A vfo {f}")
         u = t.ui()

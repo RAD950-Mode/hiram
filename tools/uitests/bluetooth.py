@@ -14,7 +14,7 @@ import ferrite_link as fl
 from .core import test
 from .restart import clear_pin_lock, pin_lock, power_on_pin, set_pin_lock, the_pin
 
-# The workspace's version, as the terminal's top line shows it (TERM-4.3).
+# The workspace's version, as the terminal's banner shows it (TERM-4.3).
 VERSION = re.search(r'^version = "([^"]+)"', (Path(__file__).resolve().parents[2] / "Cargo.toml").read_text(), re.M)[1]
 
 HELLO = bytes([fl.PROTOCOL]) + bytes(8) + b"uitest.py bt"
@@ -229,8 +229,8 @@ def bt_until(port, send, want, wait=4.0):
 
 @test("LINK-25", "TERM-4.3", needs=("bt",), pages=("Home", "Scan"))
 def bt_terminal_and_link(t):
-    """HELLO and INFO answer over Bluetooth; Enter there opens the terminal (its header says bluetooth), which
-    runs commands; a scan keeps stepping while the terminal is open (the cable's readback shows the slot moving).
+    """HELLO and INFO answer over Bluetooth; Enter there opens the terminal's command line (its banner), which runs
+    commands; a scan keeps stepping while the terminal is open (the cable's readback shows the slot moving).
     On a bench build `bt stat` shows bytes both ways and no framing errors."""
     t.need(t.get("0 9 3 1") == "Off", "a PIN lock is on")
     raw = t.bt_port()
@@ -240,13 +240,15 @@ def bt_terminal_and_link(t):
         t.keys("SIDE2")
         t.home()  # the scan goes on; home's card shows where it is
     try:
-        want = (f"Ferrite {VERSION}", "bluetooth", "Press Enter for the menu")
-        head = bt_until(raw, b"\x03\r", want)  # the top line names the port; the banner under it (TERM-11, TERM-20)
-        t.check(all(w in head for w in want), "Enter on Bluetooth: the terminal's top line and banner", head[-300:])
+        want = (f"Ferrite {VERSION} terminal: type a command",)
+        head = bt_until(raw, b"\x03\r", want)  # the banner (TERM-20)
+        t.check(all(w in head for w in want), "Enter on Bluetooth: the terminal's banner", head[-300:])
+        # Up to 16 s, done once it has moved: a hit holds the scan (the simulator's carriers are on up to 4 s, then
+        # a timed resume of up to 10 s, SCAN-5.1), and a 4 s window inside one hold saw a single frequency.
         steps = set()
-        end = time.time() + 4
-        while time.time() < end:
-            bt_text(raw, b"\x1b:get 0 7 1\r", wait=0.3)
+        end = time.time() + 16
+        while time.time() < end and len(steps) < 2:
+            bt_text(raw, b"get 0 7 1\r", wait=0.3)
             steps.add(t.ui(0.05).cards["A"]["freq"])
         t.check("scanning" in t.slot("A") and len(steps) >= 2, "the scan steps while the terminal runs commands",
                 sorted(steps))

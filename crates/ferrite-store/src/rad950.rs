@@ -186,12 +186,12 @@ async fn wait_nor<N: Nor>(flash: &mut N) -> Result {
         if !flash.busy()? {
             return Ok(());
         }
-        N::pause().await;
+        N::pause_async().await;
     }
     Err(NorError)
 }
 
-/// Short-lived `Nor` adapter over `&crate::io::Flash<N>` that drops its `RefMut` before every `N::pause().await`.
+/// Short-lived `Nor` adapter over `&crate::io::Flash<N>` that drops its `RefMut` before every `N::pause_async().await`.
 pub struct FlashNor<'a, N: Nor>(pub &'a crate::io::Flash<N>);
 
 impl<N: Nor> Nor for FlashNor<'_, N> {
@@ -211,8 +211,12 @@ impl<N: Nor> Nor for FlashNor<'_, N> {
         self.0.nor().busy()
     }
 
-    async fn pause() {
-        N::pause().await;
+    fn pause() {
+        N::pause();
+    }
+
+    async fn pause_async() {
+        N::pause_async().await;
     }
 }
 
@@ -684,7 +688,7 @@ pub async fn save_cfg(flash: &mut impl Nor, rec: &mut Rad950CfgRecord) -> Result
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
-    use crate::block;
+    use crate::block_on as block;
     use crate::sim::SimFlash;
 
     fn make_contact(peer: &[u8], grid: &[u8; 4], utc_sec: u32, slot: u32, rx: i8, tx: i8) -> Rad950Contact {

@@ -188,6 +188,45 @@ fn channel_step_in_an_empty_zone() {
     assert_eq!(t.toast(), "No channels yet / ");
 }
 
+/// CHAN-37 (decision 506): with no zones, every channel is in the implicit zone: V/M goes to the first channel a
+/// slot can sit on (black, Nov 29, 2026: one channel, no zones, and V/M said "No channels yet"), ▲▼ step every
+/// channel, and ◀▶ takes turns between it and Local.
+#[test]
+fn no_zones_vm_takes_the_channels() {
+    use crate::chan::{channel, Table, NO_ZONE};
+    let chans = [
+        channel(4, NO_ZONE, mhz(7) + 10_000, "40 m", crate::slot::DEFAULT_CFG),
+        channel(9, NO_ZONE, mhz(446) + 625, "PMR 1", crate::slot::DEFAULT_CFG),
+        channel(12, NO_ZONE, mhz(146) + 52_000, "Simplex", crate::slot::DEFAULT_CFG),
+    ];
+    let store = Table { zones: &[], channels: &chans };
+    let mut t = T::ready();
+    let a = t.app.active as usize;
+    t.app.slots[a].vfo_mode = true;
+    t.app.slots[a].ch = None;
+    let press = |t: &mut T, k: Key| {
+        t.app.key_down(k, t.t, &store);
+        t.app.key_up(k, t.t + 100, &store);
+        t.t += 200;
+    };
+    press(&mut t, Key::VfoMem);
+    let s = t.app.slots[a];
+    assert!(s.on_channel(), "V/M goes to a channel");
+    assert_eq!((s.zone, s.ch.map(|c| c.num)), (NO_ZONE, Some(9)), "the first one a slot can sit on (CHAN-26)");
+    press(&mut t, Key::Down);
+    assert_eq!(t.app.slots[a].ch.map(|c| c.num), Some(12));
+    press(&mut t, Key::Down);
+    assert_eq!(t.app.slots[a].ch.map(|c| c.num), Some(9), "round, past the 40 m one (HF mode's)");
+    // ◀▶ with nowhere else to go stays
+    press(&mut t, Key::Right);
+    assert_eq!((t.app.slots[a].zone, t.app.slots[a].ch.map(|c| c.num)), (NO_ZONE, Some(9)));
+    // V/M back to the VFO and again to the channel it was on
+    press(&mut t, Key::VfoMem);
+    assert!(!t.app.slots[a].on_channel());
+    press(&mut t, Key::VfoMem);
+    assert_eq!(t.app.slots[a].ch.map(|c| c.num), Some(9));
+}
+
 /// VFO-18.2: on the airband with the 8.33 kHz step every home layout shows the channel name ("118.010" for
 /// 118.00833) without 10 Hz digits, and 121.500 as itself; with another step, the frequency.
 #[test]
@@ -215,6 +254,33 @@ fn airband_833_names() {
     }
 }
 
+/// VFO-18.3: with 0 7 3 4 on Frequency, the airband's 8.33 kHz channels show as frequencies with their 10 Hz digits
+/// (118.008 33) in every home layout, never the channel name; back on Channel name, the name again (VFO-18.2).
+#[test]
+fn air_833_by_frequency() {
+    for l in 0..3 {
+        let mut t = T::ready();
+        t.app.set_layout(l);
+        t.app.set.air_freq = true;
+        let a = t.app.active;
+        t.app.set_vfo(a, mhz(118) + 833);
+        t.app.slots[a as usize].cfg_mut().step = crate::slot::STEP_833;
+        t.wait(100);
+        t.shows("118.008 33");
+        t.hides("118.010");
+        t.app.set_vfo(a, mhz(118));
+        t.app.slots[a as usize].cfg_mut().step = crate::slot::STEP_833;
+        t.wait(100);
+        t.shows("118.000 00");
+        t.hides("118.005");
+        t.app.set.air_freq = false;
+        t.app.set_vfo(a, mhz(118) + 833);
+        t.app.slots[a as usize].cfg_mut().step = crate::slot::STEP_833;
+        t.wait(100);
+        t.shows("118.010");
+    }
+}
+
 
 /// The held peak's tests: layout `layout` (0 watch, 1 single), A in the VFO on 145 MHz with its squelch open at
 /// -100 dBm (8 segments) long enough to settle, then -73 dBm (17) heard and gone: the peak is held. Returns the
@@ -230,7 +296,7 @@ fn peak_held(layout: u8) -> (T, i32, i32) {
     t.wait(100);
     t.live.slots[a as usize].rssi = -100;
     t.wait(100);
-    let (x, y) = if layout == 0 { (14, crate::screens::home::card(a, a).0 + 109) } else { (8, 170) };
+    let (x, y) = if layout == 0 { (10, crate::screens::home::card(a, a).0 + 109) } else { (8, 170) };
     (t, x, y)
 }
 

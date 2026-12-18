@@ -1,8 +1,9 @@
-//! TERM-47: the terminal without its pages (decision 342), a plain command line: the build without the `vt100`
-//! feature, or one with it whose template part is missing (UPD-21; `NO_VT` here).
+//! The terminal's plain command line (the VT100 pages are gone): Enter, a banner and a prompt; lines run as
+//! commands. A user build (no `line-cmds`) has no terminal: its line is `GONE`.
 #![cfg_attr(not(feature = "line-cmds"), allow(unused))] // helpers for the tests gated on the line commands
 
 use super::*;
+use ferrite_core::msg::{Device, LiveAll};
 use crate::sample::Sample;
 use std::string::String;
 use std::vec::Vec;
@@ -29,7 +30,6 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
-        super::NO_VT.with(|v| v.set(true));
         let mut app = App::new(crate::tests::set(), crate::tests::alert());
         while app.pop_cmd().is_some() {}
         Rig { app, store: Sample::new(), term: Term::new(), out: Out(Vec::new()), dev: Device::default(), now: 1000 }
@@ -63,7 +63,7 @@ impl Rig {
     }
 }
 
-/// TERM-47: Enter starts it with a banner and a prompt; a line runs as a command and its answer follows; a leading `:`
+/// TERM-2, TERM-12: Enter starts it with a banner and a prompt; a line runs as a command and its answer follows; a leading `:`
 /// is taken; lists stream, then the prompt comes back; Ctrl-C leaves.
 #[cfg(feature = "line-cmds")]
 #[test]
@@ -73,7 +73,7 @@ fn command_line_only() {
     assert!(s.contains("terminal: type a command") && s.ends_with("> "), "{s:?}");
     assert!(!s.contains("\x1b[2J"), "no full-screen page");
     let s = r.send(b"set 0 7 1 Daylight\r");
-    assert!(s.contains("  0 7 1 Theme: Daylight\r\n"), "{s:?}");
+    assert!(s.contains("  0 7 1 1 Theme: Daylight\r\n"), "{s:?}");
     let s = r.send(b":frob\r");
     assert!(s.contains("frob: no such command; help lists them"), "{s:?}");
     let s = r.send(b"help\r");
@@ -131,4 +131,15 @@ fn command_line_edges() {
     r.app.scan_mask = 1;
     let s = r.send(b"slot A\r");
     assert!(s.contains(" scanning"), "{s:?}");
+}
+
+/// A user build's cable answers Enter with one line, and that line keeps the mark `tools/btf.py` and Console tell a
+/// Ferrite image by ("Ferrite terminal", FERRITE_MARK); the line build keeps it in its goodbye.
+#[test]
+fn gone_line_keeps_the_ferrite_mark() {
+    assert!(GONE.starts_with(b"Ferrite terminal") && GONE.ends_with(b"\r\n"));
+    assert!(std::str::from_utf8(GONE).unwrap().contains("Ferrite Console"));
+    let mut r = Rig::new();
+    r.send(b"\r");
+    assert!(r.send(b"\x03").contains("Ferrite terminal closed"));
 }

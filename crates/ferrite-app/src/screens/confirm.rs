@@ -4,6 +4,7 @@
 //! then hold # for 3 s. Other screens ask with [`ask`] (the browser's delete, the zones list, tone search's "TX
 //! too?").
 
+use crate::hints;
 use crate::text::Txt;
 use super::forms::para;
 use super::nav::Dest;
@@ -43,6 +44,19 @@ pub enum Ask {
     ClearSkips,
     /// HF-28.1: # on HF mode's recent list clears it all.
     ClearRecent,
+}
+
+impl crate::screens::shared::MixIn for Ask {
+    #[inline(never)]
+    fn mix(&self, m: crate::screens::shared::Mix) -> crate::screens::shared::Mix {
+        let m = m.n(crate::screens::shared::variant(self));
+        match *self {
+            Ask::Reset { armed } => m.n(armed as u32),
+            Ask::DeleteChannel(n) | Ask::DeleteZone(n) | Ask::ToneTx(n) => m.n(n as u32),
+            Ask::DeletePreset(n) => m.n(n as u32),
+            Ask::CopyToVfo | Ask::AcceptCal | Ask::ClearSkips | Ask::ClearRecent => m,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -154,7 +168,7 @@ impl View for Confirm {
                 }
                 Ask::ClearSkips => {
                     store.data().request(Op::ClearSkips);
-                    app.show_toast(b"Skip list", b"cleared", false);
+                    app.toast_t(b"Skip list", txt!("cleared"));
                     app.back();
                     if let Screen::ScanLists(s) = app.screen {
                         app.screen = Screen::ScanLists(super::scanlists::ScanLists { cur: Default::default(), ..s });
@@ -162,7 +176,7 @@ impl View for Confirm {
                 }
                 Ask::ClearRecent => {
                     app.set.hf.recent = [0; super::hf::RECENT];
-                    app.show_toast(b"Recent list", b"cleared", false);
+                    app.toast_t(b"Recent list", txt!("cleared"));
                     app.back();
                     if let Screen::Recall(_) = app.screen {
                         app.screen = Screen::Recall(super::recall::Recall { cur: Default::default() });
@@ -194,7 +208,7 @@ impl View for Confirm {
             (Key::Hash, Press::Short) if matches!(self.ask, Ask::ToneTx(_)) && app.slot(app.active).on_channel() => {
                 app.save_channel(app.active, None);
                 app.back();
-                app.show_toast(b"Tone saved", b"in the channel", false);
+                app.toast_t(b"Tone saved", txt!("in the channel"));
             }
             (Key::Exit, Press::Short) if self.ask == (Ask::Reset { armed: true }) => {
                 app.screen = Screen::Confirm(Confirm { ask: Ask::Reset { armed: false }, since: 0, ..self })
@@ -261,7 +275,7 @@ impl View for Confirm {
             }
             Ask::Reset { .. } | Ask::AcceptCal | Ask::ClearSkips | Ask::ClearRecent => {}
         }
-        if app.dirty(R_TOP, Mix::new().any(&self.ask).h(&what).h(&title).get()) {
+        if app.dirty(R_TOP, Mix::new().h(&self.ask).h(&what).h(&title).get()) {
             lcd.fill(0, 21, 240, 279, BG);
             let col = if matches!(self.ask, Ask::ToneTx(_) | Ask::CopyToVfo) { TEXT } else { AMBER };
             w::field(lcd, 12, 216, 36, 54, 50, title.as_bytes(), &w::st(&UI_12B, col, BG, Align::Left));
@@ -284,17 +298,17 @@ impl View for Confirm {
     fn hints(self, app: &App) -> Hints {
         if matches!(self.ask, Ask::ToneTx(_)) {
             return if app.slot(app.active).on_channel() {
-                Hints::new(&[("OK", "TX too"), ("#", "Save"), ("BACK", "RX only")])
+                hints!("OK" "TX too", "#" "Save", "BACK" "RX only")
             } else {
-                Hints::new(&[("OK", "TX too"), ("BACK", "RX only")])
+                hints!("OK" "TX too", "BACK" "RX only")
             };
         }
         match words(self.ask).3 {
-            "Reset" if self.ask == (Ask::Reset { armed: true }) => Hints::new(&[("Hold #", "Reset"), ("BACK", "Cancel")]),
-            "Reset" => Hints::new(&[("OK", "Next"), ("BACK", "Cancel")]),
-            "Set" => Hints::new(&[("OK", "Set"), ("BACK", "Cancel")]),
-            "Copy" => Hints::new(&[("OK", "Copy"), ("BACK", "Cancel")]),
-            _ => Hints::new(&[("OK", "Delete"), ("BACK", "Cancel")]),
+            "Reset" if self.ask == (Ask::Reset { armed: true }) => hints!("Hold #" "Reset", "BACK" "Cancel"),
+            "Reset" => hints!("OK" "Next", "BACK" "Cancel"),
+            "Set" => hints!("OK" "Set", "BACK" "Cancel"),
+            "Copy" => hints!("OK" "Copy", "BACK" "Cancel"),
+            _ => hints!("OK" "Delete", "BACK" "Cancel"),
         }
     }
 }

@@ -63,8 +63,33 @@ impl Port {
         }
     }
 
+    /// The shell command that connects a terminal program to this cable (the window's Terminal menu runs it).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn connect_command(&self) -> Option<String> {
+        match self {
+            Port::Pty { name, .. } => Some(format!("screen {name} 115200")),
+            Port::Tcp { bt: true, .. } => None,
+            Port::Tcp { port, .. } => Some(format!("stty raw -echo; nc 127.0.0.1 {port}; stty sane")),
+        }
+    }
+
+    /// What `screen` opens for this cable (the window's Terminal menu runs it in Terminal.app).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    pub fn screen_args(&self) -> Option<Vec<String>> {
+        match self {
+            Port::Pty { name, .. } => Some(vec![name.clone(), "115200".into()]),
+            Port::Tcp { bt: true, .. } => None,
+            Port::Tcp { port, .. } => Some(vec!["nc".into(), "127.0.0.1".into(), port.to_string()]),
+        }
+    }
+
     /// What the terminal program typed into the simulator; what the terminal drew out to it.
     pub fn pump(&mut self, sim: &mut SimCore) {
+        self.pump_tap(sim, &mut |_| {});
+    }
+
+    /// As [`Port::pump`], handing `tap` what the radio sent out (the window's Terminal menu records it).
+    pub fn pump_tap(&mut self, sim: &mut SimCore, tap: &mut dyn FnMut(&[u8])) {
         let mut buf = [0u8; 256];
         match self {
             Port::Pty { master, pending, .. } => {
@@ -74,12 +99,18 @@ impl Port {
                     }
                     sim.term_feed(&buf[..n]);
                 }
-                pending.extend(sim.term_take());
+                let out = sim.term_take();
+                tap(&out);
+                pending.extend(out);
                 send(master, pending);
             }
             Port::Tcp { listener, client, pending, bt, .. } => {
                 let bt = *bt;
-                let take = |sim: &mut SimCore| if bt { sim.bt_take() } else { sim.term_take() };
+                let mut take = |sim: &mut SimCore| {
+                    let out = if bt { sim.bt_take() } else { sim.term_take() };
+                    tap(&out);
+                    out
+                };
                 if client.is_none() {
                     if let Ok((c, _)) = listener.accept() {
                         let _ = c.set_nonblocking(true);

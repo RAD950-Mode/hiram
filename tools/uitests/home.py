@@ -77,7 +77,9 @@ def layouts_keep_the_keys(t):
 
 @test("HOME-5", "SBAR-16", pages=("Quick", "Status"))
 def watch_cards_and_bar(t):
-    """Watch A+B+C: TW (watch=3) on home only; A+B: DW (2); Off: nothing; the watched cards show a state."""
+    """Watch A+B+C: TW (watch=3) on home only; A+B: DW (2); Off: nothing; the watched cards show a state. APRS mode
+    off: its C is watched whatever Watch says (APRS-16)."""
+    t.aprs_off()
     for val, n in (("A+B+C", 3), ("A+B", 2), ("Off", 0)):
         t.set("0 1 1", val)
         u = t.home()
@@ -132,9 +134,9 @@ def hash_opens_help(t):
     u = t.keys("HASH")
     t.eq((u.id, u.title), ("Info", "Holds"), "# on home: the quick help, the holds first")
     titles = [u.title]
-    for _ in range(5):
+    for _ in range(6):
         titles.append(t.keys("HASH").title)
-    t.eq(titles, ["Holds", "Keys", "Side+PTT", "Menu nos", "Manual", "Holds"], "# goes round the help pages")
+    t.eq(titles, ["Holds", "Keys", "Side+PTT", "Menu nos", "LEDs", "Manual", "Holds"], "# goes round the help pages (HELP-6)")
     t.eq(t.keys("BACK").id, "Home", "BACK: home")
     st = t.keys("MENU 0 0")
     t.check(st.id == "Status" and st.rows and st.rows[0]["name"] == "Transmit", "Status: MENU 0 0", st.rows[:2])

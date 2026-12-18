@@ -14,8 +14,10 @@ pub fn bodies() -> Vec<(Kind, Vec<u8>)> {
             let body = match &k.magic {
                 b"FTXT" => ferrite_app::text::BODY.to_vec(),
                 b"FLGO" => ferrite_ui::logo::body(),
-                b"FVTP" => ferrite_app::term::template_pack().to_vec(),
                 b"FDIC" => ferrite_app::words::BODY.to_vec(),
+                b"FNMF" => ferrite_ui::names::body(),
+                // APRS-3.3: the icon set as rendered from tools/aprs-symbols (committed: the release job has no Pillow)
+                b"FSYM" => include_bytes!("../../tools/aprs-symbols/aprs-symbols.bin").to_vec(),
                 m => panic!("no body for part {m:?}"),
             };
             (k.clone(), body)
@@ -43,6 +45,16 @@ pub fn write_all(dir: &std::path::Path, build: &str) -> Vec<(Kind, usize, usize)
             (k.clone(), v.len(), body.len())
         })
         .collect()
+}
+
+/// The airline table (ACARS-6, decision 495): `tools/airlines.csv` packed, the `.ffw`'s `airlines.bin` at
+/// [`ferrite_core::layout::AIRLINES`]. Unlike the other parts it has no build header: its own (magic `FAIR`, count,
+/// CRC) is checked, so Console can write a newer list to any build.
+pub fn airlines() -> Vec<u8> {
+    let mut out = vec![0u8; ferrite_core::layout::AIRLINES.len()];
+    let p = ferrite_core::airlines::pack_csv(include_str!("../../tools/airlines.csv"), &mut out).expect("tools/airlines.csv packs");
+    out.truncate(p.len);
+    out
 }
 
 /// The chip's parts: each part's file at its address.

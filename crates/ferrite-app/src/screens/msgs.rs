@@ -9,9 +9,10 @@ use super::log::wrap;
 use super::nav::Dest;
 use super::opts::Of;
 use super::shared::*;
-use super::{Cx, Hints, View};
+use super::{Cx, HintList, Hints, View};
 use crate::chan::ChannelStore;
 use crate::data::{Draft, Message, MsgState, Op};
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
 use ferrite_core::keys::Key;
@@ -30,6 +31,8 @@ pub struct Msgs {
     pub open: bool,
 }
 
+crate::screens::shared::mix_fields!(Msgs { cur, open });
+
 const ALL: fn(u16) -> bool = |_| true;
 
 /// What a list row is: a message to everyone (APRS-6.4, first), then the stored messages and the pages from the
@@ -43,25 +46,35 @@ enum At {
 }
 
 /// DEC-22: walks the messages and the log's pages together by age, from where it was when the row asked for is
-/// further on (the list's rows ask in order), else from the start.
+/// further on (the list's rows ask in order), else from the start. INBOX-6.2: it looks through the log by each
+/// record's head, reads only the pages whole, and stops once it has passed all `pages` of them (none: it reads
+/// nothing of the log).
 struct Walk<'a> {
     d: &'a dyn crate::data::Data,
     /// The rows after the notices walked so far, the next message and the next event to look at.
     pos: u16,
     k: u16,
     j: u16,
+    /// The pages in the log, and those not walked past yet.
+    pages: u16,
+    left: u16,
 }
 
 impl<'a> Walk<'a> {
-    fn new(d: &'a dyn crate::data::Data) -> Self {
-        Walk { d, pos: 0, k: 0, j: 0 }
+    fn new(d: &'a dyn crate::data::Data, pages: u16) -> Self {
+        Walk { d, pos: 0, k: 0, j: 0, pages, left: pages }
     }
 
     /// The next page at or after `j`, with its age.
     fn page(&mut self) -> Option<(u16, u32)> {
+        if self.left == 0 {
+            return None;
+        }
         while self.j < self.d.events() {
-            if let Some(e) = self.d.event(self.j).filter(|e| e.src == crate::data::Src::Pocsag) {
-                return Some((self.j, e.ago_s));
+            if self.d.event_head(self.j).is_some_and(|h| h.src == crate::data::Src::Pocsag && !h.part) {
+                if let Some(e) = self.d.event(self.j) {
+                    return Some((self.j, e.ago_s));
+                }
             }
             self.j += 1;
         }
@@ -72,7 +85,7 @@ impl<'a> Walk<'a> {
         let g = self.d.notices();
         let Some(r) = sel.checked_sub(g) else { return Some(At::Notice(sel)) };
         if r < self.pos {
-            (self.pos, self.k, self.j) = (0, 0, 0);
+            (self.pos, self.k, self.j, self.left) = (0, 0, 0, self.pages);
         }
         loop {
             let m = (self.k < self.d.messages()).then(|| self.d.message(self.k).map_or(crate::data::AGO_UNKNOWN, |m| m.ago_s));
@@ -87,7 +100,7 @@ impl<'a> Walk<'a> {
                 return Some(here);
             }
             match here {
-                At::Page(_) => self.j += 1,
+                At::Page(_) => (self.j, self.left) = (self.j + 1, self.left.saturating_sub(1)),
                 _ => self.k += 1,
             }
             self.pos += 1;
@@ -95,34 +108,54 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// The pages in the event log (DEC-22) and how many are unread.
-fn pages(d: &dyn crate::data::Data) -> (u16, u16) {
-    let (mut n, mut new) = (0, 0);
-    for e in (0..d.events()).filter_map(|i| d.event(i)).filter(|e| e.src == crate::data::Src::Pocsag) {
-        n += 1;
-        new += e.unread as u16;
+/// The pages in the event log (DEC-22) and how many are unread. INBOX-6.2: counted by the records' heads once per
+/// data version, kept in the App between.
+fn pages(app: &mut App, d: &dyn crate::data::Data) -> (u16, u16) {
+    let v = d.version();
+    if app.msg_pages.0 != v {
+        let (mut n, mut new) = (0, 0);
+        for h in (0..d.events()).filter_map(|i| d.event_head(i)).filter(|h| h.src == crate::data::Src::Pocsag && !h.part) {
+            n += 1;
+            new += h.unread as u16;
+        }
+        app.msg_pages = (v, n, new);
     }
-    (n, new)
+    (app.msg_pages.1, app.msg_pages.2)
 }
 
 /// The list's length: the notices, the messages and the pages.
-fn rows_of(d: &dyn crate::data::Data) -> u16 {
-    d.notices() + d.messages() + pages(d).0
+fn rows_of(app: &mut App, d: &dyn crate::data::Data) -> u16 {
+    d.notices() + d.messages() + pages(app, d).0
 }
 
 /// The stored message at list row `sel`, if it is one.
-fn msg_index(sel: u16, d: &dyn crate::data::Data) -> Option<u16> {
-    match Walk::new(d).at(sel) {
+fn msg_index(app: &mut App, sel: u16, d: &dyn crate::data::Data) -> Option<u16> {
+    let n = pages(app, d).0;
+    match Walk::new(d, n).at(sel) {
         Some(At::Msg(k)) => Some(k),
         _ => None,
     }
 }
 
 /// The page at list row `sel` (its event index), if it is one (DEC-22).
-fn page_at(sel: u16, d: &dyn crate::data::Data) -> Option<u16> {
-    match Walk::new(d).at(sel) {
+fn page_at(app: &mut App, sel: u16, d: &dyn crate::data::Data) -> Option<u16> {
+    let n = pages(app, d).0;
+    match Walk::new(d, n).at(sel) {
         Some(At::Page(j)) => Some(j),
         _ => None,
+    }
+}
+
+/// What the Messages screen shows, as its page key (DISP-31): 0 the list, 1 a notice, 2 a message, 3 none there.
+fn open_page(app: &mut App, m: Msgs, d: &dyn crate::data::Data) -> u8 {
+    if !m.open {
+        0
+    } else if notice_at(m.cur.sel, d).is_some() {
+        1
+    } else if msg_index(app, m.cur.sel, d).and_then(|k| d.message(k)).is_some() {
+        2
+    } else {
+        3
     }
 }
 
@@ -194,7 +227,7 @@ fn compose(app: &mut App, store: &impl ChannelStore, to: &[u8]) {
 pub(crate) fn stop_or_resend(app: &mut App, store: &impl ChannelStore, stop: bool) {
     let Screen::Msgs(s) = app.screen else { return };
     let data = store.data();
-    let Some(k) = msg_index(s.cur.sel, data) else { return };
+    let Some(k) = msg_index(app, s.cur.sel, data) else { return };
     let Some(m) = data.message(k) else { return };
     if stop {
         let ok = data.request(Op::StopMessage(k));
@@ -207,17 +240,17 @@ pub(crate) fn stop_or_resend(app: &mut App, store: &impl ChannelStore, stop: boo
         return app.show_toast(b"Not sent", why.as_bytes(), false);
     }
     if !data.callsign().is_some_and(|c| crate::data::ax25_call_ok(c.as_bytes())) {
-        return app.show_toast(b"Not sent", b"MENU 0 8 6 1", false); // APRS-8, SETUP-13.1
+        return app.toast_t(b"Not sent", txt!("MENU 0 8 6 1")); // APRS-8, SETUP-13.1
     }
     if !data.send_room() {
-        return app.show_toast(b"Not sent", b"4 messages sending", false);
+        return app.toast_t(b"Not sent", txt!("4 messages sending"));
     }
     if data.request(Op::ResendMessage(k)) {
         // the new one is the newest: the list's first row
         app.screen = Screen::Msgs(Msgs { cur: Cursor::default(), ..s });
         app.show_toast(b"Message queued", m.peer.as_bytes(), false);
     } else {
-        app.show_toast(b"Not sent", b"try again", false);
+        app.toast_t(b"Not sent", txt!("try again"));
     }
 }
 
@@ -225,15 +258,15 @@ pub(crate) fn stop_or_resend(app: &mut App, store: &impl ChannelStore, stop: boo
 pub(crate) fn delete(app: &mut App, store: &impl ChannelStore) {
     let Screen::Msgs(s) = app.screen else { return };
     let data = store.data();
-    let Some(k) = msg_index(s.cur.sel, data) else { return };
+    let Some(k) = msg_index(app, s.cur.sel, data) else { return };
     let Some(m) = data.message(k) else { return };
     if !data.request(Op::DeleteMessage(k)) {
-        return app.show_toast(b"Not deleted", b"try again", false);
+        return app.toast_t(b"Not deleted", txt!("try again"));
     }
     if m.inbound && m.state == MsgState::Unread {
         app.inbox = app.inbox.saturating_sub(1); // INBOX-3.1: one unread fewer
     }
-    let n = rows_of(data);
+    let n = rows_of(app, data);
     let mut cur = s.cur;
     cur.sel = cur.sel.min(n.saturating_sub(1));
     cur.top = cur.top.min(cur.sel);
@@ -258,7 +291,7 @@ impl View for Msgs {
     fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
         use Press::*;
         let d = store.data();
-        let k = msg_index(self.cur.sel, d);
+        let k = msg_index(app, self.cur.sel, d);
         let m = k.and_then(|k| d.message(k));
         let note = notice_at(self.cur.sel, d);
         match (e.key, e.press) {
@@ -273,8 +306,8 @@ impl View for Msgs {
                 app.open_screen(of.screen());
             }
             // DEC-22: a page opens as the event log's detail, read there (INBOX-7) and in the badge
-            (Key::Menu, Short) if !self.open && page_at(self.cur.sel, d).is_some() => {
-                let Some(j) = page_at(self.cur.sel, d) else { return };
+            (Key::Menu, Short) if !self.open && page_at(app, self.cur.sel, d).is_some() => {
+                let Some(j) = page_at(app, self.cur.sel, d) else { return };
                 d.request(Op::Read(j));
                 if let Some(e) = d.event(j) {
                     app.event_read(&e);
@@ -311,10 +344,10 @@ impl View for Msgs {
 
     fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
         let data = store.data();
-        let cur = self.cur.step(d, rows_of(data), ROWS2, &ALL);
+        let cur = self.cur.step(d, rows_of(app, data), ROWS2, &ALL);
         if self.open && cur.sel != self.cur.sel && notice_at(cur.sel, data).is_some() {
             data.notice_read(cur.sel);
-        } else if let Some(k) = msg_index(cur.sel, data).filter(|_| self.open && cur.sel != self.cur.sel) {
+        } else if let Some(k) = msg_index(app, cur.sel, data).filter(|_| self.open && cur.sel != self.cur.sel) {
             let unread = data.message(k).is_some_and(|m| m.inbound && m.state == MsgState::Unread);
             if data.request(Op::MessageRead(k)) && unread {
                 (app.inbox, app.log_unread) = (app.inbox.saturating_sub(1), app.log_unread.saturating_sub(1)); // INBOX-3.1, INBOX-7.1
@@ -325,7 +358,10 @@ impl View for Msgs {
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let data = cx.store.data();
-        app.page(lcd, self.open);
+        // DISP-31: the list, a notice, a message and "No such message" each draw their own regions, so each is its own
+        // page (ferrite#507: a message gone under the open page left its header and text behind the empty note)
+        let shape = open_page(app, self, data);
+        app.page(lcd, shape);
         if !app.gate((self, data.version(), cx.dev.clock_min)) {
             return;
         }
@@ -335,7 +371,7 @@ impl View for Msgs {
             state_text(m, tries, st)
         };
         if self.open {
-            let k = msg_index(self.cur.sel, data);
+            let k = msg_index(app, self.cur.sel, data);
             if let Some(n) = notice_at(self.cur.sel, data) {
                 return notice_page(app, lcd, cx.dev.clock_min, &n);
             }
@@ -343,9 +379,8 @@ impl View for Msgs {
                 app.empty(lcd, b"No such message", b"");
             }
             if let Some(m) = k.and_then(|k| data.message(k)) {
-                let (mut time, mut st, mut age) = (Buf::<12>::new(), Buf::<16>::new(), Buf::<12>::new());
+                let (mut time, mut st) = (Buf::<12>::new(), Buf::<16>::new());
                 let c = row(&m, &mut time, &mut st);
-                age_text(m.ago_s, &mut age);
                 // APRS-6.5: a message to us says which of our addresses it was sent to (with or without the SSID)
                 let mut to = Buf::<16>::new();
                 if m.inbound && !m.to.is_empty() {
@@ -355,29 +390,19 @@ impl View for Msgs {
                     to.push(if m.inbound { b"Received" } else { b"Sent" });
                 }
                 let top = Row2 { tag: if m.inbound { b"From" } else { b"To" }, title: m.peer.as_bytes(), big: true, right: time.as_bytes(), sub: to.as_bytes(), ..Row2::default() };
-                if app.dirty(R_TOP, Mix::new().any(&top).get()) {
-                    row2(lcd, 22, &top, w::Cue::default());
-                }
-                let mut b = Buf::<40>::new();
                 // The clock time is in the header: here how long ago, and for a sent message its state.
-                let y = app.kv(lcd, 0, 58, 0, &w::KV_DETAIL, b"Age", if m.ago_s == crate::data::AGO_UNKNOWN { &b"Before restart"[..] } else { ferrite_ui::v!(b, "{} ago", Txt(age.as_bytes())) }, TEXT, false);
                 let (l, v): (&[u8], &[u8]) = if m.inbound { (b"", b"") } else { (b"State", st.as_bytes()) };
-                app.kv(lcd, 1, y, 0, &w::KV_DETAIL, l, v, c, false);
-                if app.dirty(R_NOTE, Mix::new().h(&m.text).get()) {
-                    ferrite_ui::canvas::banded(lcd, 0, 100, 240, 196, BG, |b| {
-                        wrap(b, 8, 104, 224, 296, m.text.as_bytes(), TEXT);
-                    });
-                }
+                opened(app, lcd, &top, m.ago_s, (l, v, c), &m.text);
             }
             return;
         }
         let g = data.notices();
-        let (pn, pnew) = pages(data);
+        let (pn, pnew) = pages(app, data);
         let n = g + data.messages() + pn;
         let new = (0..data.messages()).filter(|&i| data.message(i).is_some_and(|m| m.state == MsgState::Unread)).count()
             + (0..g).filter(|&i| data.notice(i).is_some_and(|m| m.unread)).count()
             + pnew as usize;
-        let mut walk = Walk::new(data);
+        let mut walk = Walk::new(data, pn);
         let mut l = Buf::<24>::new();
         let _ = uwrite!(l, "{} {}", n, if n == 1 { "message" } else { "messages" });
         if new > 0 {
@@ -393,14 +418,20 @@ impl View for Msgs {
                 return app.row2(lcd, r, &r2);
             }
             let at = walk.at(i);
-            if let Some(e) = match at {
+            if let Some(mut e) = match at {
                 Some(At::Page(j)) => data.event(j),
                 _ => None,
             } {
-                // DEC-22: a page among the messages: "Page", its capcode for a sender, how long ago, its text
-                let (mut time, mut cap) = (Buf::<12>::new(), Buf::<10>::new());
+                // DEC-22: a page among the messages: "Page", its capcode for a sender (DEC-24.1: or its name), how
+                // long ago, its text
+                crate::pager::page_named(data, &mut e);
+                let (mut time, mut cap) = (Buf::<12>::new(), Buf::<12>::new());
                 clock_text(cx.dev.clock_min, e.ago_s, &mut time);
-                let _ = uwrite!(cap, "{}", e.id);
+                if e.name.is_empty() {
+                    let _ = uwrite!(cap, "{}", e.id);
+                } else {
+                    cap.push(e.name.as_bytes());
+                }
                 let r2 = Row2 { tag: b"Page", title: cap.as_bytes(), big: true, right: time.as_bytes(), sub: e.text.as_bytes(), dot: e.unread, selected: i == self.cur.sel, ..Row2::default() };
                 return app.row2(lcd, r, &r2);
             }
@@ -441,31 +472,37 @@ impl View for Msgs {
 
     fn hints(self, _: &App) -> Hints {
         if self.open {
-            Hints::new(&[("OK", "Reply"), (ARROWS_UD, "Next"), ("BACK", "List")])
+            hints!("OK" "Reply", UD "Next", "BACK" "List")
         } else {
-            Hints::new(&[("OK", "Open"), ("#", "New"), ("Hold MENU", "More")])
+            hints!("OK" "Open", "#" "New", "Hold MENU" "More")
         }
     }
 }
 
 /// APRS-6.4: a message to everyone, opened: as a message to us, its addressee (CQ, QST or ALL) under the sender.
 fn notice_page(app: &mut App, lcd: &mut impl Panel, clock_min: Option<u16>, n: &crate::data::Notice) {
-    let (mut time, mut age) = (Buf::<12>::new(), Buf::<12>::new());
+    let mut time = Buf::<12>::new();
     clock_text(clock_min, n.ago_s, &mut time);
-    age_text(n.ago_s, &mut age);
     let mut sub = Buf::<16>::new();
     sub.push(b"To ");
     sub.push(n.to.as_bytes());
     let top = Row2 { tag: b"From", title: n.from.as_bytes(), big: true, right: time.as_bytes(), sub: sub.as_bytes(), ..Row2::default() };
-    if app.dirty(R_TOP, Mix::new().any(&top).get()) {
-        row2(lcd, 22, &top, w::Cue::default());
+    opened(app, lcd, &top, n.ago_s, (b"", b"", TEXT), &n.text);
+}
+
+/// An opened message or notice's page (APRS-6.4, APRS-6.5): the header row, how long ago, a second detail (a sent
+/// message's state: label, value, colour), the text.
+fn opened(app: &mut App, lcd: &mut impl Panel, top: &Row2, ago_s: u32, (l, v, c): (&[u8], &[u8], u16), text: &Buf<67>) {
+    if app.dirty(R_TOP, Mix::new().h(top).get()) {
+        row2(lcd, 22, top, w::Cue::default());
     }
-    let mut b = Buf::<40>::new();
-    let y = app.kv(lcd, 0, 58, 0, &w::KV_DETAIL, b"Age", ferrite_ui::v!(b, "{} ago", Txt(age.as_bytes())), TEXT, false);
-    app.kv(lcd, 1, y, 0, &w::KV_DETAIL, b"", b"", TEXT, false);
-    if app.dirty(R_NOTE, Mix::new().h(&n.text).get()) {
+    let (mut age, mut b) = (Buf::<12>::new(), Buf::<40>::new());
+    age_text(ago_s, &mut age);
+    let y = app.kv(lcd, 0, 58, 0, &w::KV_DETAIL, b"Age", if ago_s == crate::data::AGO_UNKNOWN { &b"Before restart"[..] } else { ferrite_ui::v!(b, "{} ago", Txt(age.as_bytes())) }, TEXT, false);
+    app.kv(lcd, 1, y, 0, &w::KV_DETAIL, l, v, c, false);
+    if app.dirty(R_NOTE, Mix::new().h(text).get()) {
         ferrite_ui::canvas::banded(lcd, 0, 100, 240, 196, BG, |b| {
-            wrap(b, 8, 104, 224, 296, n.text.as_bytes(), TEXT);
+            wrap(b, 8, 104, 224, 296, text.as_bytes(), TEXT);
         });
     }
 }
@@ -474,8 +511,8 @@ fn notice_page(app: &mut App, lcd: &mut impl Panel, clock_min: Option<u16>, n: &
 
 /// Multi-tap letters per digit (KEY-12); 1 has the punctuation, the same marks as predictive's (TEXT-2.1).
 const TAPS: [&[u8]; 10] = [b" 0", b".,?!'/-@:+1", b"abc2", b"def3", b"ghi4", b"jkl5", b"mno6", b"pqrs7", b"tuv8", b"wxyz9"];
-/// The same key again within this many ms changes the last letter instead of adding one.
-pub const TAP_MS: u32 = 1000;
+// The same key again within text entry's TAP_MS changes the last letter instead of adding one.
+use super::text::TAP_MS;
 /// APRS limits: an addressee of 9, a message of 67 characters.
 const TO_MAX: usize = 9;
 const TEXT_MAX: usize = 67;
@@ -493,7 +530,7 @@ pub struct Compose {
     pub field: u8,
     /// Multi-tap: 0 lower case, 1 capitals, 2 digits (# cycles).
     pub case: u8,
-    /// The last multi-tap key (its digit + 1, 0 none), how often it was tapped, and when (ms / 64).
+    /// The last multi-tap key (its digit + 1, 0 none), the place on it of the letter typed, and when (ms / 64).
     pub key: u8,
     pub taps: u8,
     pub at: u16,
@@ -660,16 +697,21 @@ type Cand = (Buf<16>, bool, usize);
 /// Candidate `i` for `keys` after `head` (TEXT-2, TEXT-4): the dictionary's matches best first, each followed by
 /// its short form, and by a phrase's when the words before it in `head` complete one (see you + later → CUL).
 fn candidate(keys: &[u8], head: &[u8], i: usize) -> Option<Cand> {
-    let mut k = 0;
+    let mut k = i;
     for n in 0.. {
         let w = crate::words::nth(keys, n)?;
+        if k == 0 {
+            return Some((w.text, w.caps, 0));
+        }
+        k -= 1;
+        // the word's short form, then a phrase's, each when there is one; only the one picked is copied out
         let short = crate::words::short(w.text.as_bytes()).map(|s| (s, 0));
         let phrase = crate::words::phrase(head, w.text.as_bytes());
-        for c in [Some((w.text, w.caps, 0)), short.map(|(s, d)| (Buf::from(s), true, d)), phrase.map(|(s, d)| (Buf::from(s), true, d))].into_iter().flatten() {
-            if k == i {
-                return Some(c);
+        for (s, d) in [short, phrase].into_iter().flatten() {
+            if k == 0 {
+                return Some((Buf::from(s), true, d));
             }
-            k += 1;
+            k -= 1;
         }
     }
     None
@@ -714,11 +756,11 @@ fn next_case(t: &[u8], pcase: u8) -> u8 {
 fn refuse_full(app: &mut App, s: Compose) {
     app.beep_refused();
     if s.comment_on() {
-        app.show_toast("40 characters".as_bytes(), "the comment limit".as_bytes(), false);
+        app.toast_t(b"40 characters", txt!("the comment limit"));
     } else if s.reply_on() {
-        app.show_toast("45 characters".as_bytes(), "the reply limit".as_bytes(), false);
+        app.toast_t(b"45 characters", txt!("the reply limit"));
     } else {
-        app.show_toast("67 characters".as_bytes(), "the APRS limit".as_bytes(), false);
+        app.toast_t(b"67 characters", txt!("the APRS limit"));
     }
 }
 
@@ -735,7 +777,7 @@ fn accept(app: &mut App, s: &mut Compose, t: &mut Buf<67>) -> bool {
     let keys = app.text;
     let (w, ok, drop) = pending(keys.as_bytes(), t.as_bytes(), *s);
     if !ok {
-        app.show_toast(b"No word", "# to spell it".as_bytes(), false); // TEXT-3
+        app.toast_t(b"No word", txt!("# to spell it")); // TEXT-3
         return false;
     }
     if t.len() - drop + w.len() > room(*s) {
@@ -903,24 +945,24 @@ pub(crate) fn send(app: &mut App, store: &impl ChannelStore) {
     let d = data.draft();
     // APRS-8: nothing sends without a callsign.
     if data.callsign().is_none() {
-        return app.show_toast("No callsign".as_bytes(), "MENU 0 8 6 1".as_bytes(), false);
+        return app.toast_t(b"No callsign", txt!("MENU 0 8 6 1"));
     }
     if !data.callsign().is_some_and(|c| crate::data::ax25_call_ok(c.as_bytes())) {
-        return app.show_toast("Callsign over 6".as_bytes(), "no APRS".as_bytes(), false); // SETUP-13.1
+        return app.toast_t(b"Callsign over 6", txt!("no APRS")); // SETUP-13.1
     }
     let text = full_of(app, store, s);
     if d.to.is_empty() || text.is_empty() {
-        return app.show_toast("Nothing to send".as_bytes(), if d.to.is_empty() { "add a recipient".as_bytes() } else { "write a message".as_bytes() }, false);
+        return app.toast_t(b"Nothing to send", if d.to.is_empty() { txt!("add a recipient") } else { txt!("write a message") });
     }
     if !data.send_room() {
         // APRS-13.3: four being tried already; the draft stays for later
-        return app.show_toast(b"Not sent", b"4 messages sending", false);
+        return app.toast_t(b"Not sent", txt!("4 messages sending"));
     }
     if data.request(Op::Send) {
         app.back();
         app.show_toast("Message queued".as_bytes(), d.to.as_bytes(), false);
     } else {
-        app.show_toast("Not sent".as_bytes(), "try again".as_bytes(), false);
+        app.toast_t(b"Not sent", txt!("try again"));
     }
 }
 
@@ -1010,23 +1052,20 @@ impl View for Compose {
         s.punct = 0; // 1 starts a new mark after anything else (a BACK, too)
         match (e.key, e.press) {
             (Key::Digit(k), Short) => {
-                let set = TAPS[k as usize];
-                let ch = |taps: u8| {
-                    let c = if s.case == 2 { b'0' + k } else { set[taps as usize % set.len()] };
-                    if s.case == 1 || to { c.to_ascii_uppercase() } else { c }
-                };
-                // the recipient takes capitals, digits and "-" only
-                let ok = |c: u8| !to || c.is_ascii_alphanumeric() || c == b'-';
+                let set = if s.case == 2 { super::text::legend(2, k) } else { TAPS[k as usize % 10] };
                 let again = s.key == k + 1 && now.wrapping_sub(s.at) < (TAP_MS / 64) as u16 && s.case != 2 && !cur.is_empty();
-                s.taps = if again { s.taps.wrapping_add(1) } else { 0 };
-                while !ok(ch(s.taps)) {
-                    s.taps = s.taps.wrapping_add(1);
-                }
+                let caps = s.case == 1 || to;
+                // the recipient takes capitals, digits and "-" only
+                let (i, c) = super::text::letter(set, if again { s.taps as usize + 1 } else { 0 }, &|c| {
+                    let c = if caps { c.to_ascii_uppercase() } else { c };
+                    (!to || c.is_ascii_alphanumeric() || c == b'-').then_some(c)
+                });
+                s.taps = i;
                 if again {
                     pop(&mut cur);
-                    cur.push(&[ch(s.taps)]);
+                    cur.push(&[c]);
                 } else if cur.len() < max {
-                    cur.push(&[ch(s.taps)]);
+                    cur.push(&[c]);
                 } else if !to {
                     refuse_full(app, s);
                 }
@@ -1075,21 +1114,19 @@ impl View for Compose {
                 (s.key, s.tail) = (0, 0);
                 s.case = 0;
             }
-            // APRS-50: the comment as typed is kept; an empty one is none
-            (Key::Menu, Short) if s.comment_on() => {
-                app.back();
-                let gone = app.aprs_cfg().comment_text().is_empty();
-                return app.show_toast("Comment".as_bytes(), if gone { b"cleared" } else { b"kept" }, false);
-            }
-            // APRS-57: the reply as typed; an empty one sends none
-            (Key::Menu, Short) if s.reply_on() => {
-                app.back();
-                let gone = app.aprs_cfg().reply_text().is_empty();
-                return app.show_toast("Auto reply".as_bytes(), if gone { b"cleared" } else { b"kept" }, false);
-            }
+            // APRS-50: the comment as typed is kept, an empty one is none; APRS-57: the reply as typed, an empty
+            // one sends none; a quick message (TEXT-7) is kept
             (Key::Menu, Short) if s.quick_edit_on() => {
                 app.back();
-                return app.show_toast("Quick message".as_bytes(), b"kept", false);
+                let cfg = app.aprs_cfg();
+                let (what, gone): (&str, _) = if s.comment_on() {
+                    ("Comment", cfg.comment_text().is_empty())
+                } else if s.reply_on() {
+                    ("Auto reply", cfg.reply_text().is_empty())
+                } else {
+                    ("Quick message", false)
+                };
+                return app.toast_t(what.as_bytes(), if gone { txt!("cleared") } else { txt!("kept") });
             }
             (Key::Menu, Short) => return send(app, store),
             _ => return,
@@ -1225,8 +1262,9 @@ impl View for Compose {
         }
         let callsign = cx.store.data().callsign();
         let marks = pred && self.field == 1 && keys.is_empty() && self.punct > 0;
-        let strip = (pred, self.field, keys, self.pick, self.pcase, self.case, callsign, quick_list, head, self.list & SVC, (marks, self.punct, full.is_empty()));
-        if app.dirty(R_NOTE, Mix::new().any(&strip).get()) {
+        let strip = Mix::new().h(&pred).h(&self.field).h(&keys).h(&self.pick).h(&self.pcase).h(&self.case).h(&callsign);
+        let strip = strip.h(&quick_list).h(&head).h(&(self.list & SVC)).h(&(marks, self.punct, full.is_empty()));
+        if app.dirty(R_NOTE, strip.get()) {
             let y = 236;
             ferrite_ui::canvas::banded(lcd, 0, y, 240, 60, BG, |lcd| {
                 if pred && self.field == 1 && !keys.is_empty() {
@@ -1277,16 +1315,23 @@ impl View for Compose {
         }
     }
 
-    fn hints(self, app: &App) -> Hints {
+    fn hints(self, _: &App) -> Hints {
+        Hints::NONE // built by hint_list (Screen::hints)
+    }
+}
+
+impl Compose {
+    /// The hint bar (KEY-9): built at run time, so not a packed set ([`super::Screen::hints`]).
+    pub(crate) fn hint_list(self, app: &App) -> HintList {
         let pred = self.pred(app) && self.field == 1;
         if self.field == 0 && self.list & LISTED != 0 {
-            Hints::new(&[("Knob", "Pick"), ("OK", "Use"), (ARROWS_LR, "Group")]) // APRS-38
+            hints!("Knob" "Pick", "OK" "Use", LR "Group").list() // APRS-38
         } else if self.field == 0 {
-            Hints::new(&[("OK", "Next"), ("#", "Case"), ("BACK", "Delete")])
+            hints!("OK" "Next", "#" "Case", "BACK" "Delete").list()
         } else if pred && !app.text.is_empty() {
-            Hints::new(&[("Knob", "Word"), ("*", "Space"), ("#", "abc")]) // TEXT-11
+            hints!("Knob" "Word", "*" "Space", "#" "abc").list() // TEXT-11
         } else if pred && self.list & LISTED != 0 {
-            Hints::new(&[("Knob", "Pick"), ("OK", "Insert"), ("*", "Write")]) // TEXT-6.1
+            hints!("Knob" "Pick", "OK" "Insert", "*" "Write").list() // TEXT-6.1
         } else {
             // TEXT-10: # names the mode it goes to: abc, ABC, 123, T9 (a service's message: back to abc)
             let next = match (pred, self.case) {
@@ -1297,7 +1342,7 @@ impl View for Compose {
                 (false, _) => "T9",
             };
             let ok = if self.quick_edit_on() { ("OK", "Keep") } else { ("OK", "Send") };
-            if pred { Hints::new(&[ok, ("1", "Mark"), ("#", next)]) } else { Hints::new(&[ok, ("#", next), ("BACK", "Delete")]) }
+            if pred { HintList::new(&[ok, ("1", "Mark"), ("#", next)]) } else { HintList::new(&[ok, ("#", next), ("BACK", "Delete")]) }
         }
     }
 }
@@ -1522,6 +1567,8 @@ pub struct QuickMsgs {
     pub cur: Cursor,
 }
 
+crate::screens::shared::mix_fields!(QuickMsgs { cur });
+
 impl View for QuickMsgs {
     fn name(self) -> &'static str {
         "Quick messages"
@@ -1579,6 +1626,6 @@ impl View for QuickMsgs {
     }
 
     fn hints(self, _: &App) -> Hints {
-        Hints::new(&[("OK", "Edit"), ("#", "Factory"), ("BACK", "Back")])
+        hints!("OK" "Edit", "#" "Factory", "BACK" "Back")
     }
 }

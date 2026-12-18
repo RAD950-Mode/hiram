@@ -81,6 +81,20 @@ impl Default for Cfg {
     }
 }
 
+/// TX-30.6 (decision 582, ferrite#537): the warning beep comes this long before the transmit timeout.
+pub const WARN_S: u16 = 30;
+/// TX-30.6: the warning beep's pitch (the alert tone's, TX-30.2) and length: short, as the microphone is off for it.
+pub const WARN_HZ: u16 = 1050;
+pub const WARN_MS: u16 = 150;
+
+/// TX-30.6: the sequencer's pre-alert for 0 8 1's timeout `timeout_s` when the sequencer's own timeout is
+/// `seq_timeout_s` (TX-30.4's backstop, a little after it; the sequencer keeps it within 30-600 s): [`WARN_S`] before
+/// 0 8 1's timeout, and none for a timeout of [`WARN_S`] or less.
+pub const fn prealert_s(timeout_s: u16, seq_timeout_s: u16) -> u8 {
+    let seq = if seq_timeout_s < 30 { 30 } else if seq_timeout_s > 600 { 600 } else { seq_timeout_s };
+    if timeout_s > WARN_S { (seq.saturating_sub(timeout_s) + WARN_S) as u8 } else { 0 }
+}
+
 /// VOX-12: the ID goes at the next unkey once this long has passed since the last one.
 pub const CW_ID_MS: u32 = 10 * 60_000;
 /// TX-31's duty limit (TX-38), a leaky bucket (to confirm on the bench): keyed time fills it, weighted by the power
@@ -191,8 +205,15 @@ impl TxSeq {
 
     /// Key up: the checks, then the path machine's key-up into `out`.
     pub fn key(&mut self, r: &Req, path: &mut Path, now: u32, out: &mut Steps) -> Result<(), Refusal> {
+        self.key_gated(r, false, path, now, out)
+    }
+
+    /// [`TxSeq::key`] with the microphone kept off for a talk permit (TONE-21.1, TONE-21.3: a person's voice key-up
+    /// only; anything else keys as [`TxSeq::key`]). The same checks, in the same order.
+    pub fn key_gated(&mut self, r: &Req, mic_off: bool, path: &mut Path, now: u32, out: &mut Steps) -> Result<(), Refusal> {
+        let mic_off = mic_off && r.person && r.kind == Kind::Voice;
         self.check(r, path, now)?;
-        path.key_up(Sel::tx(r.tx), now, out).map_err(|b| match b {
+        path.key_up_gated(Sel::tx(r.tx), mic_off, now, out).map_err(|b| match b {
             Blocked::Keyed => Refusal::InProgress,
             Blocked::NeedsRelay | Blocked::TooOften => Refusal::RelayMismatch,
         })?;
@@ -253,8 +274,8 @@ impl TxSeq {
 
     /// Unkey (TX-26, TX-47, TONE-8): end tone (voice, unless cut short) → CW ID when due (voice only; never at a
     /// cut) → the audio stage on (stock's PB8 at 0x08024D80) → tail elimination inside stock's 400 ms carrier hold,
-    /// or the hold alone (every unkey but a cut: timeout, duty, battery, a lost remote key-up) → the path machine's
-    /// unkey.
+    /// or with it off a 100 ms hold (TX-47.7; every unkey but a cut: timeout, duty, battery, a lost remote key-up)
+    /// → the path machine's unkey.
     fn unkey(&mut self, cfg: &Cfg, normal: bool, path: &mut Path, now: u32, out: &mut Steps) {
         self.heat(now);
         let Some((_, kind)) = self.since.take() else { return };
@@ -280,9 +301,8 @@ impl TxSeq {
         } else if cfg.tail {
             out.push(Act::TailElim); // inside stock's 400 ms hold (tonegen::TAIL_MS)
         } else if normal {
-            for _ in 0..crate::path::UNKEY_HOLD_MS / 200 {
-                out.push(Act::Wait(200));
-            }
+            // TX-47.7 (decision 563): tail elimination off holds 100 ms, not 400.
+            out.push(Act::Wait(crate::path::UNKEY_HOLD_NO_TAIL_MS));
         }
         path.unkey(now, out);
     }
@@ -383,6 +403,47 @@ mod tests {
         p
     }
 
+    /// TONE-21.1, TONE-21.3: a talk permit key-up keys with the microphone off after the chip's key and read-back,
+    /// before the PA ramp; only a person's voice key-up is gated, and the same checks refuse as for any key-up.
+    #[test]
+    fn permit_keys_with_the_mic_off() {
+        let f = mhz(146) + 52_000;
+        let order = |s: &Steps| {
+            let a = s.as_slice();
+            let at = |x: Act| a.iter().position(|y| *y == x);
+            (at(Act::ChipTx(Sel::tx(f).chip())), at(Act::MicOff(Sel::tx(f).chip())), at(Act::PaRamp))
+        };
+        let (mut t, mut p, mut s) = (TxSeq::new(), rx_on(mhz(146)), Steps::default());
+        t.key_gated(&req(f), true, &mut p, 0, &mut s).unwrap();
+        let (key, off, ramp) = order(&s);
+        assert!(key < off && off < ramp, "key, mic off, PA ramp: {:?}", s.as_slice());
+        // Not asked, or not a person's voice key-up: no gate.
+        for (r, gate) in [(req(f), false), (Req { person: false, ..req(f) }, true), (Req { kind: Kind::Data, ..req(f) }, true)] {
+            let (mut t, mut p, mut s) = (TxSeq::new(), rx_on(mhz(146)), Steps::default());
+            t.key_gated(&r, gate, &mut p, 0, &mut s).unwrap();
+            assert_eq!(order(&s).1, None, "{r:?}");
+        }
+        // The same refusals.
+        let (mut t, mut p, mut s) = (TxSeq::new(), rx_on(mhz(146)), Steps::default());
+        assert_eq!(t.key_gated(&Req { batt_ok: false, ..req(f) }, true, &mut p, 0, &mut s), Err(Refusal::Battery));
+        assert!(s.as_slice().is_empty());
+    }
+
+    /// TONE-21.2: let go during the sequence unkeys as a cut: no end tone, CW ID or carrier hold.
+    #[test]
+    fn permit_released_early_is_a_cut() {
+        let f = mhz(146) + 52_000;
+        let cfg = Cfg { end_tone: true, cw_id: true, ..Cfg::default() };
+        let (mut t, mut p, mut s) = (TxSeq::new(), rx_on(mhz(146)), Steps::default());
+        t.key_gated(&req(f), true, &mut p, 0, &mut s).unwrap();
+        let mut s = Steps::default();
+        t.cut(&cfg, &mut p, 100, &mut s);
+        let a = s.as_slice();
+        assert!(!a.iter().any(|x| matches!(x, Act::EndTone | Act::CwId | Act::TailElim)), "{a:?}");
+        assert!(!a.iter().take_while(|x| **x != Act::PaZero).any(|x| matches!(x, Act::Wait(_))), "no hold: {a:?}");
+        assert!(a.contains(&Act::PaZero) && p.keyed().is_none());
+    }
+
     #[test]
     fn refusals() {
         let mut t = TxSeq::new();
@@ -452,22 +513,25 @@ mod tests {
         assert!(s.is_empty());
     }
 
-    /// TX-47.1, TX-47.4 (TX audit F5): stock's 400 ms carrier hold at every voice unkey, tail or not (the tail plays
-    /// inside it); a cut drops at once. TX-47.6 (decision 296): a data unkey holds nothing, tail on or off.
+    /// TX-47.1, TX-47.4, TX-47.7 (TX audit F5; decision 563): with tail elimination off a voice unkey holds the
+    /// carrier 100 ms (stock's 400 ms is kept for the tail, which plays inside it); a cut drops at once. TX-47.6
+    /// (decision 296): a data unkey holds nothing, tail on or off.
     #[test]
-    fn carrier_held_400_ms_at_every_unkey() {
+    fn carrier_held_100_ms_with_no_tail() {
         let mut t = TxSeq::new();
         let mut p = rx_on(mhz(146));
         let r = req(mhz(146) + 52_000);
-        for (kind, tail) in [(Kind::Voice, false), (Kind::Data, false), (Kind::Data, true)] {
+        for (kind, tail) in [(Kind::Voice, false), (Kind::Voice, true), (Kind::Data, false), (Kind::Data, true)] {
             t.key(&Req { kind, ..r }, &mut p, 0, &mut Steps::default()).unwrap();
             let mut s = Steps::default();
             t.release(&Cfg { tail, ..Cfg::default() }, &mut p, 5_000, &mut s);
             let a = s.as_slice();
             let zero = a.iter().position(|x| *x == Act::PaZero).unwrap();
             let held: u32 = a[..zero].iter().map(|x| if let Act::Wait(ms) = x { *ms as u32 } else { 0 }).sum();
-            let want = if kind == Kind::Data { 0 } else { crate::path::UNKEY_HOLD_MS as u32 };
-            assert_eq!(held, want, "{kind:?}");
+            // With the tail on, the tail itself is the 400 ms hold (the Radio task plays it for TAIL_MS).
+            let want = if kind == Kind::Data || tail { 0 } else { 100 };
+            assert_eq!(held, want, "{kind:?} tail {tail}");
+            assert_eq!(a.contains(&Act::TailElim), kind == Kind::Voice && tail, "{kind:?} tail {tail}");
             assert!(kind == Kind::Voice || !a.contains(&Act::TailElim), "no tail after a data frame");
             assert_eq!(a[zero + 1], Act::Wait(crate::path::UNKEY_WAIT_MS), "then the unkey wait (F4)");
             assert_eq!(a[zero + 2], Act::ChipRx(0), "then the chip out of transmit");
@@ -516,6 +580,36 @@ mod tests {
         assert_eq!(t.key(&r, &mut p, 31_000, &mut Steps::default()), Err(Refusal::ReleasePtt));
         t.release(&cfg, &mut p, 32_000, &mut Steps::default());
         assert_eq!(t.key(&r, &mut p, 33_000, &mut Steps::default()), Ok(()));
+    }
+
+    /// TX-30.6 (decision 582, ferrite#537): with the Radio task's backstop 5 s after 0 8 1's timeout (at 600 s the
+    /// sequencer's ceiling), the pre-alert comes 30 s before 0 8 1's timeout, once; a 30 s timeout has none.
+    #[test]
+    fn tx_30_6_warning_30_s_before_the_timeout() {
+        let backstop = 5;
+        for timeout in [60u16, 120, 600] {
+            let mut t = TxSeq::new();
+            let mut p = rx_on(mhz(446));
+            let cfg = Cfg { timeout_s: timeout + backstop, prealert_s: prealert_s(timeout, timeout + backstop), ..Cfg::default() };
+            t.key(&req(mhz(446)), &mut p, 0, &mut Steps::default()).unwrap();
+            let warn = (timeout - WARN_S) as u32 * 1000;
+            // the duty limit (TX-38) apart: an empty bucket at each tick
+            let mut at = |t: &mut TxSeq, ms: u32| {
+                (t.duty, t.duty_at) = (0, ms);
+                t.tick(&cfg, true, &mut p, ms, &mut Steps::default())
+            };
+            assert_eq!(at(&mut t, warn - 1), None, "{timeout} s");
+            assert_eq!(at(&mut t, warn), Some(Event::PreAlert), "{timeout} s");
+            assert_eq!(at(&mut t, warn + 1000), None, "once");
+        }
+        assert_eq!(prealert_s(30, 30 + backstop), 0, "a 30 s timeout: no warning");
+        let mut t = TxSeq::new();
+        let mut p = rx_on(mhz(446));
+        let cfg = Cfg { timeout_s: 30 + backstop, prealert_s: prealert_s(30, 30 + backstop), ..Cfg::default() };
+        t.key(&req(mhz(446)), &mut p, 0, &mut Steps::default()).unwrap();
+        for ms in (0..35_000).step_by(500) {
+            assert_eq!(t.tick(&cfg, true, &mut p, ms, &mut Steps::default()), None);
+        }
     }
 
     /// TX-32 (TX audit F13): the battery under load cuts only after reading low for BATT_LOW_MS without a break;
@@ -624,8 +718,10 @@ mod tests {
         let mut rep = Repeater::new(XbCfg { hang_ds: 0, flags: 0, ..XbCfg::DEFAULT }, 0);
         assert_eq!(rep.tick(0, [Some(true), None]), None, "side A opens");
         path.rx(Rx::Bk(Sel::rx(f[1])), Cause::Auto, 10, &mut Steps::default()).unwrap(); // the hop to B
-        assert_eq!(rep.tick(10, [None, Some(false)]), None);
-        assert_eq!(rep.tick(DETECT_MS + 10, [None, Some(false)]), Some(Cmd::Key { from: 0 }), "A's open, remembered");
+        // A is still heard open (ferrite#565: a side not listened to has its open dropped, so the hop waits on a
+        // pending side; here the path has moved anyway, the case this test is for).
+        assert_eq!(rep.tick(10, [Some(true), Some(false)]), None);
+        assert_eq!(rep.tick(DETECT_MS + 10, [Some(true), Some(false)]), Some(Cmd::Key { from: 0 }), "A, still open");
         assert_eq!(path.rx_now(), Rx::Bk(Sel::UhfRx), "listening to B, whose chip transmits");
         let r = Req { tx: f[1], rx: f[0], person: false, power: 0, ..req(f[1]) };
         let mut s = Steps::default();

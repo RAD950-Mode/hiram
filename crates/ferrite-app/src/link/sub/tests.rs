@@ -179,9 +179,9 @@ fn aprs_settings_record() {
     b[t] = 4;
     assert_eq!(pc.aprs_write(&b).0, Status::Invalid as u8, "text rate past every 8th");
     b[t] = 2;
-    // APRS-13.6 (0.9.6): message retries, the record's last byte; a record without it (0.9.5's Console) keeps them
+    // APRS-13.6 (0.9.6): message retries; a record without it (0.9.5's Console) keeps them
     let r = crate::link::APRS_RETRIES_AT;
-    assert_eq!((r, b.len()), (t + 1, r + 1));
+    assert_eq!((r, crate::link::APRS_F_HI_AT), (t + 1, r + 1));
     assert_eq!(b[r], crate::aprs::RETRIES_DEFAULT, "four by default");
     b[r] = 0; // off: sent once
     assert_eq!(pc.aprs_write(&b).0, 0);
@@ -192,6 +192,37 @@ fn aprs_settings_record() {
     assert_eq!((pc.app.aprs_cfg().text_every, pc.app.aprs_cfg().retries), (1, 0), "its text rate taken, the retries kept");
     b[r] = 5;
     assert_eq!(pc.aprs_write(&b).0, Status::Invalid as u8, "retries past 4");
+}
+
+/// LINK-43, APRS-15.4, APRS-24.2 (0.9.12): the frequency's top byte (70 cm), then SmartBeaconing's preset and
+/// Custom values, checked as 0 5 4 and 0 5 6 6 check them. A record from before them keeps the radio's values, and
+/// writing back the 16 bits it read keeps a 70 cm frequency whole.
+#[test]
+fn aprs_record_70cm_and_smart_beaconing() {
+    let mut pc = Pc::new(true);
+    let h = crate::link::APRS_F_HI_AT;
+    let mut b = pc.aprs_rec();
+    assert_eq!(b.len(), h + 2 + crate::aprs::SB_N);
+    assert_eq!((b[h], b[h + 1], &b[h + 2..]), (0, 0, &crate::aprs::SB_PRESETS[0][..]), "the region's, Walking");
+    // 437.825 MHz: 87_565 in 5 kHz steps, the top byte 1
+    let f5k = 43_782_500u32 / 500;
+    b[..2].copy_from_slice(&(f5k as u16).to_le_bytes());
+    b[h] = (f5k >> 16) as u8;
+    (b[h + 1], b[h + 2], b[h + 4]) = (crate::aprs::SB_CUSTOM, 6, 80); // Custom: slow 6 km/h, fast 80 km/h
+    assert_eq!(pc.aprs_write(&b).0, 0);
+    let c = *pc.app.aprs_cfg();
+    assert_eq!((pc.app.aprs_freq(), c.sb_preset, c.smart_beacon().slow_speed, c.smart_beacon().fast_speed), (43_782_500, 3, 6, 80));
+    assert_eq!(pc.aprs_rec(), b);
+    // a Console from before writes back what it read: the frequency is kept whole
+    assert_eq!(pc.aprs_write(&b[..h]).0, 0);
+    assert_eq!((pc.app.aprs_freq(), pc.app.aprs_cfg().sb_preset), (43_782_500, 3));
+    // refused: the slow speed not under the fast, a preset past Custom, 470 MHz
+    for (at, v) in [(h + 2, 80), (h + 1, 4), (h, 2)] {
+        let mut x = b.clone();
+        x[at] = v;
+        assert_eq!(pc.aprs_write(&x).0, Status::Invalid as u8, "byte {at} = {v}");
+        assert_eq!(pc.aprs_rec(), b, "unchanged");
+    }
 }
 
 /// LINK-44: the heard list and the messages read in answers that hold whole records, from any index.
@@ -297,7 +328,7 @@ fn aprs_events() {
     pc.aprs_second();
     pc.aprs_second();
     assert!(pc.events(2000).is_empty());
-    assert_eq!(pc.ask(msg::SUBSCRIBE, &[0x40]).0, Status::BadArg as u8);
+    assert_eq!(pc.ask(msg::SUBSCRIBE, &[0x80]).0, Status::BadArg as u8, "a bit nothing uses (64 is ACARS since LINK-77)");
 }
 
 #[derive(Default)]
@@ -406,6 +437,42 @@ fn message_delete() {
     assert!((0..pc.st.messages()).all(|i| pc.st.message(i).is_some_and(|m| m.text.as_bytes() != b"On my way")));
     assert_eq!(pc.ask(msg::MSG_DELETE, &del(true, b"VE3KPW-9", b"On my way")).0, Status::Invalid as u8, "gone");
     assert_eq!(pc.ask(msg::MSG_DELETE, &[1, 3, b'A']).0, Status::BadArg as u8);
+}
+
+/// LINK-52.1, INBOX-7.1: `MSG_READ` reads every unread message to us from that station (any case), as opening it on
+/// the radio does, answered with how many; a state event follows for each (LINK-46); a station with none unread reads
+/// none; an empty station reads them all, as Mark all read does (APRS-46); `bad argument` when malformed.
+#[test]
+fn message_read() {
+    let mut pc = Pc::new(false);
+    pc.app.inbox = 1;
+    let unread = |pc: &Pc| (0..pc.st.messages()).filter(|&i| pc.st.message(i).is_some_and(|m| m.inbound && m.state == MsgState::Unread)).count();
+    assert_eq!(unread(&pc), 1, "the sample's one from VE3KPW-9");
+    assert_eq!(pc.ask(msg::SUBSCRIBE, &[ev::SUB_MSGS]).0, 0);
+    assert_eq!(pc.ask(msg::MSG_READ, &send_payload(b"VA3RTX", b"")[..7]), (0, std::vec![0]), "none unread from it");
+    assert_eq!(pc.ask(msg::MSG_READ, &[5, b'N', b'O', b'O', b'N', b'E']), (0, std::vec![0]), "no such station");
+    assert_eq!(pc.ask(msg::MSG_READ, &[8, b'v', b'e', b'3', b'k', b'p', b'w', b'-', b'9']), (0, std::vec![1]));
+    assert_eq!((unread(&pc), pc.app.inbox), (0, 0), "read, the envelope's count with it (INBOX-3.1)");
+    let e = pc.events(300);
+    assert!(e.iter().any(|e| e[0] == ev::MSG_STATE && e[3] == 1 && &e[11..11 + e[10] as usize] == b"VE3KPW-9"), "{e:?}");
+    assert_eq!(pc.ask(msg::MSG_READ, &[8, b'V', b'E', b'3', b'K', b'P', b'W', b'-', b'9']), (0, std::vec![0]), "read already");
+    // more come in (the sample's APRS task): an empty station reads them all
+    for _ in 0..45 {
+        pc.aprs_second();
+        pc.ask(msg::SUBSCRIBE, &[ev::SUB_MSGS, 0, ev::RENEW]);
+    }
+    let n = unread(&pc);
+    assert!(n >= 1, "a message came in");
+    assert_eq!(pc.ask(msg::MSG_READ, &[0]), (0, std::vec![n as u8]));
+    assert_eq!(unread(&pc), 0);
+    assert_eq!(pc.ask(msg::MSG_READ, &[]).0, Status::BadArg as u8);
+    assert_eq!(pc.ask(msg::MSG_READ, &[3, b'A']).0, Status::BadArg as u8);
+    assert_eq!(pc.ask(msg::MSG_READ, &[10, b'V', b'E', b'3', b'K', b'P', b'W', b'-', b'1', b'0', b'0']).0, Status::BadArg as u8, "over 9");
+    // LINK-30: on Bluetooth with the PIN lock on, refused before AUTH like every other request
+    let mut bt = Pc::new(false);
+    (bt.app.set.pin, bt.app.set.pin_len, bt.app.set.pin_mode) = (1234, 4, 1);
+    assert_eq!(bt.ask(msg::MSG_READ, &[0]).0, Status::NotAuthorised as u8);
+    assert_eq!(unread(&bt), 1, "nothing read");
 }
 
 /// LINK-57, INBOX-11: subscribed to the event log, the session is sent each event logged after the subscription, oldest
@@ -585,4 +652,67 @@ fn phone_position_message() {
     assert_eq!(pc.ask(msg::PHONE_POS, &p[..13]).0, Status::BadArg as u8);
     p[..4].copy_from_slice(&910_000_000i32.to_le_bytes());
     assert_eq!(pc.ask(msg::PHONE_POS, &p).0, Status::Invalid as u8);
+}
+
+/// LINK-77: subscribed to ACARS, a message heard (the list's version moves) is one event with the header as
+/// `ACARS` answers it; nothing while nothing changes, and nothing at the subscription's first look.
+#[test]
+fn acars_events() {
+    use ferrite_core::link::acars as la;
+    let mut pc = Pc::new(false);
+    assert_eq!(pc.ask(msg::SUBSCRIBE, &[ev::SUB_ACARS]).0, 0);
+    assert!(pc.events(1000).is_empty(), "nothing changed");
+    let v0 = pc.st.acars.version();
+    crate::acars::sample::feed(&pc.st.acars, 3, crate::acars::FREQS[0], pc.app.now / 1000);
+    assert_ne!(pc.st.acars.version(), v0);
+    let e = pc.events(1000);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!((e[0][0], e[0].len()), (ev::ACARS, 1 + la::HEAD));
+    let (_, h) = pc.ask(msg::ACARS, &[]);
+    assert_eq!(e[0][1..], h[..], "the header as ACARS gives it");
+    assert!(pc.events(1000).is_empty(), "said once");
+}
+
+/// LINK-44.1 (decision 589): `HEARD` with its fourth byte's 1 gives each station's symbol: flag 8, then the table and
+/// code after the kind; the rest of the record as without. Without the byte, records are as before.
+#[test]
+fn heard_with_symbols() {
+    use ferrite_core::link::{HEARD_SYMBOL, HEARD_SYMBOLS};
+    let mut pc = Pc::new(false);
+    let (_, plain) = pc.ask(msg::HEARD, &[0]);
+    let (s, a) = pc.ask(msg::HEARD, &[0, 0, 0, HEARD_SYMBOLS]);
+    assert_eq!(s, 0);
+    let first = pc.st.station(0).unwrap();
+    let kind = 3 + a[2] as usize;
+    assert_eq!(plain[1] & HEARD_SYMBOL, 0, "not asked: as before");
+    assert_eq!(a[1] & HEARD_SYMBOL, HEARD_SYMBOL);
+    assert_eq!(a[kind], first.sym.kind() as u8);
+    assert_eq!(a[kind + 1..kind + 3], [first.sym.table, first.sym.code]);
+    assert_eq!(a[kind + 3..kind + 9], plain[kind + 1..kind + 7], "then the age and times heard, as without");
+}
+
+/// LINK-44.1: subscribed with `SUBSCRIBE`'s flag 4, a heard event carries the station's symbol; without it, not.
+#[test]
+fn heard_events_with_symbols() {
+    use ferrite_core::link::HEARD_SYMBOL;
+    for with in [false, true] {
+        let mut pc = Pc::new(false);
+        let flags = if with { ev::SYMBOLS } else { 0 };
+        assert_eq!(pc.ask(msg::SUBSCRIBE, &[ev::SUB_HEARD, 0, flags]).0, 0);
+        let mut seen = 0;
+        for _ in 0..12 {
+            pc.aprs_second(); // the sample hears a station at 8 s
+            pc.ask(msg::SUBSCRIBE, &[ev::SUB_HEARD, 0, ev::RENEW | flags]);
+            for e in pc.events(300).iter().filter(|e| e[0] == ev::HEARD) {
+                let s = pc.st.station(0).unwrap();
+                let kind = 4 + e[3] as usize;
+                assert_eq!(e[2] & HEARD_SYMBOL != 0, with);
+                if with {
+                    assert_eq!(e[kind + 1..kind + 3], [s.sym.table, s.sym.code]);
+                }
+                seen += 1;
+            }
+        }
+        assert!(seen >= 1, "a station heard (with {with})");
+    }
 }

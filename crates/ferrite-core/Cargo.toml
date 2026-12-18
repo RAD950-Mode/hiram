@@ -11,6 +11,9 @@ description = "Ferrite's logic, apart from any hardware: messages between tasks,
 # The bench builds' debug commands (decision 151): the transmit test generators (`txtest`, `txsuite`), the readable
 # memory map, the raw chip, GPS and Bluetooth requests between the terminal and the tasks. Off in user builds.
 bench = []
+# TERM-38.1: the bench tests no tool calls (`fsk`, `synthfsk`): their requests and answers. Off in the
+# tx-bench image (it has to fit in 948 KB, ferrite#523); on in the simulator's bench build and the host tests.
+bench-extra = ["bench"]
 
 [dependencies]
 uafsk.workspace = true

@@ -5,6 +5,7 @@
 
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::settings::SAME_CODES;
 use crate::{App, Screen, MENU_TIMEOUT_MS};
@@ -76,7 +77,7 @@ impl View for SameCodes {
             (Key::Menu, Short, false) => (s.edit, s.n) = (true, 0),
             (Key::Star, Short, false) if app.set.same_codes[i] != 0 => {
                 app.set.same_codes[i] = 0;
-                app.show_toast(b"Location code", b"cleared", false);
+                app.toast_t(b"Location code", txt!("cleared"));
             }
             (Key::Exit, Short, false) => return app.back(),
             (Key::Digit(d), Short, true) if s.n < DIGITS => s = s.typed(d),
@@ -87,7 +88,7 @@ impl View for SameCodes {
                 let _ = uwrite!(b, "{}", Zero(s.value(), 6));
                 app.show_toast(b"Location code", b.as_bytes(), false);
             }
-            (Key::Menu, Short, true) => app.show_toast(b"Bad code", b"six digits, not all 0", false),
+            (Key::Menu, Short, true) => app.toast_t(b"Bad code", txt!("six digits, not all 0")),
             (Key::Exit, Short, true) if s.n > 0 => s.n -= 1,
             (Key::Exit, Short, true) => s.edit = false,
             _ => return,
@@ -136,9 +137,9 @@ impl View for SameCodes {
 
     fn hints(self, _: &App) -> Hints {
         if self.edit {
-            Hints::new(&[("0-9", "Type"), ("OK", "Keep"), ("BACK", "Delete")])
+            hints!("0-9" "Type", "OK" "Keep", "BACK" "Delete")
         } else {
-            Hints::new(&[("OK", "Edit"), ("*", "Clear"), ("BACK", "Back")])
+            hints!("OK" "Edit", "*" "Clear", "BACK" "Back")
         }
     }
 }

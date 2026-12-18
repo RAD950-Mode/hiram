@@ -7,6 +7,7 @@ use super::nav::Dest;
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::settings::Text;
 use crate::{App, Screen};
@@ -144,9 +145,9 @@ impl View for Alert {
 
     fn hints(self, _: &App) -> Hints {
         if self.silenced {
-            Hints::new(&[("OK", "Log"), ("BACK", "Back")])
+            hints!("OK" "Log", "BACK" "Back")
         } else {
-            Hints::new(&[("OK", "Silence"), ("BACK", "Back")]) // silenced, OK opens the log
+            hints!("OK" "Silence", "BACK" "Back") // silenced, OK opens the log
         }
     }
 }

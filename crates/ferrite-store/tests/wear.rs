@@ -29,7 +29,7 @@ fn app() -> App {
 fn event(n: u32) -> Event {
     let mut text = Buf::<64>::new();
     text.set(b"wear");
-    Event { src: Src::Pocsag, ago_s: 0, freq: 15_000_000, slot: 0, unread: true, id: n, x: 0, y: 0, pos: None, name: Buf::new(), text }
+    Event { part: 0, src: Src::Pocsag, ago_s: 0, freq: 15_000_000, slot: 0, unread: true, id: n, x: 0, y: 0, pos: None, name: Buf::new(), text }
 }
 
 /// Erases per sector (sector index, count), most first, between two snapshots.
@@ -97,7 +97,7 @@ fn a_heavy_day_on_the_keypad() {
     assert!(scratch <= 3, "a scratch sector took {scratch} erases");
 }
 
-/// A Console bulk write of 1,000 changed channels through the Storage task's queue (8 deep, merged per sector):
+/// A Console bulk write of 1,000 changed channels through the store writer's queue (8 deep, merged per sector):
 /// each channel sector is erased about 63 / 8 times, each scratch sector a few times.
 #[test]
 fn a_console_bulk_write() {
@@ -107,7 +107,7 @@ fn a_console_bulk_write() {
     }
     let before = s.nor().erases.clone();
     s.set_deferred(true);
-    // The link's WRITE_MANY fills the queue; the Storage task takes a job, which merges what is queued behind it.
+    // The link's WRITE_MANY fills the queue; the store writer takes a job, which merges what is queued behind it.
     let mut n = 0u16;
     while n < 1000 || s.has_jobs() {
         while n < 1000 && s.apply(ChanWrite::Put { ch: channel(n, NO_ZONE, 14_400_000 + n as u32 * 125, "New", DEFAULT_CFG), from: None }) {
@@ -178,7 +178,8 @@ fn a_console_position_import() {
 }
 
 /// LINK-54 – LINK-56 (decision 327): Console writing the lists. 256 waypoints (of the 2,032 the store holds) added and 16 DTMF memories with names
-/// set on a blank store are programmed only (no erase); one waypoint replaced, one deleted, one DTMF memory renamed
+/// set on a blank store, and 16 pager names (DEC-24), are programmed only (no erase); one waypoint replaced, one
+/// deleted, one DTMF memory and one pager name renamed
 /// each rewrite one sector once (through the scratch ring); a quick message saves the APRS record (one erase of one
 /// of its two copies), as the radio's own editors do. The link writes nothing for a record as stored.
 #[test]
@@ -193,19 +194,24 @@ fn console_writes_the_lists() {
     for i in 0..16u8 {
         assert!(s.request(Op::Dtmf(i, Dtmf::parse(b"*79#"))));
         assert!(s.request(Op::DtmfName(i, Buf::from(b"Link on"))));
+        // DEC-24, LINK-75: the pager names likewise
+        assert!(s.request(Op::PagerName(i, ferrite_app::pager::PagerName::check(1000 + i as u32, b"Pager").ok())));
     }
     assert_eq!(s.nor().erases, before, "added to blank flash: programmed only");
+    assert_eq!(s.pager_name_of(1015).map(|n| n.as_bytes().to_vec()), Some(b"Pager".to_vec()));
     assert_eq!((s.waypoints(), s.waypoint(0), s.waypoint(255)), (256, Some(wp(255)), Some(wp(0))));
     let before = s.nor().erases.clone();
     assert!(s.request(Op::PutWaypoint(10, wp(1000))));
     assert_eq!((s.waypoint(10), s.waypoint(9), s.waypoint(11), s.waypoints()), (Some(wp(1000)), Some(wp(246)), Some(wp(244)), 256), "in its place");
     assert!(s.request(Op::PutWaypoint(10, wp(1000))), "as stored: nothing to do");
     assert!(s.request(Op::DtmfName(3, Buf::from(b"IRLP 3500"))));
+    assert!(s.request(Op::PagerName(3, ferrite_app::pager::PagerName::check(1003, b"Fire hall").ok())));
     let w = worst(&before, &s.nor().erases);
     let most = w.iter().filter(|(s, _)| region(*s) == "other").map(|x| x.1).max().unwrap_or(0);
     println!("a waypoint replaced and a DTMF name changed: {w:?}");
     assert!(most <= 1, "a list sector took {most} erases: {w:?}");
     assert_eq!(s.dtmf_name(3).as_bytes(), b"IRLP 3500");
+    assert_eq!(s.pager_name(3).map(|n| n.name.as_bytes().to_vec()), Some(b"Fire hall".to_vec()));
     let before = s.nor().erases.clone();
     assert!(s.request(Op::Quick(0, Some(Buf::from(b"At the club")))));
     let n: u32 = worst(&before, &s.nor().erases).iter().filter(|(s, _)| region(*s) != "scratch ring").map(|x| x.1).sum();
@@ -224,7 +230,7 @@ fn console_writes_preset_skips() {
     assert!(s.add_preset(&pr(b"2 m", 14_400_000)) && s.add_preset(&pr(b"70 cm", 43_000_000)));
     let list: Vec<u32> = (0..48).map(|j| 43_000_000 + 2_500 * (j + 1)).collect();
     let before = s.nor().erases.clone();
-    s.set_deferred(true); // as the link queues them for the Storage task
+    s.set_deferred(true); // as the link queues them for the store writer
     for at in (0..48).step_by(SKIP_CHUNK) {
         let mut f = [0; SKIP_CHUNK];
         f.copy_from_slice(&list[at..at + SKIP_CHUNK]);

@@ -562,6 +562,19 @@ fn every_hint_bar_fits() {
     assert!(bad.is_empty(), "hint bars that overflow:\n{}", bad.into_iter().collect::<Vec<_>>().join("\n"));
 }
 
+/// KEY-9 (ferrite#470): a packed hint set gives back its pairs as written, the common pairs (one byte each) and the
+/// arrow keys among them.
+#[test]
+fn packed_hints_read_back_as_written() {
+    let h = crate::hints!("BACK" "Back", LR "Freq", "OK" "Save").list();
+    assert_eq!(h.as_slice(), [("BACK", "Back"), ("\x1b\x1a", "Freq"), ("OK", "Save")]);
+    let h = crate::hints!(UD "Move", "Hold MENU" "More").list();
+    assert_eq!(h.as_slice(), [("\x18\x19", "Move"), ("Hold MENU", "More")]);
+    let h = crate::hints!("0-9 * #" "Type", ARROWS "Pick", "PTT" "Talk").list();
+    assert_eq!(h.as_slice(), [("0-9 * #", "Type"), ("\x1b\x18\x19\x1a", "Pick"), ("PTT", "Talk")]);
+    assert!(crate::screens::Hints::NONE.list().as_slice().is_empty());
+}
+
 #[test]
 fn hints_fit() {
     let mut t = T::new();
@@ -1107,6 +1120,30 @@ fn recent_channels() {
     assert_eq!(t.s.recent(10), None);
 }
 
+/// CHAN-11 (ferrite#494): ◀▶ on home passes over a zone not shown on home (the sample's zone 6), and stops on it
+/// again once it is shown.
+#[test]
+fn hidden_zone_left_out_of_left_and_right() {
+    use crate::data::{Data, Op};
+    let mut t = T::new();
+
+    t.tap(Key::VfoMem);
+    let hidden = 5;
+    assert!(!t.s.zone_cfg(hidden).shown && t.s.zone_len(hidden) > 0, "the sample's zone 6: hidden, with channels");
+    let visit = |t: &mut T| {
+        let mut seen = std::vec::Vec::new();
+        for _ in 0..20 {
+            t.tap(Key::Right);
+            seen.push(t.app.slot(0).zone);
+        }
+        seen
+    };
+    assert!(!visit(&mut t).contains(&hidden), "hidden: never reached");
+    let cfg = crate::data::ZoneCfg { shown: true, ..t.s.zone_cfg(hidden) };
+    assert!(t.s.request(Op::Zone(hidden, cfg)));
+    assert!(visit(&mut t).contains(&hidden), "shown: reached");
+}
+
 /// DTMF-12: # names a DTMF memory (up to 10 characters); clearing the memory clears its name.
 #[test]
 fn dtmf_memory_names() {
@@ -1127,6 +1164,36 @@ fn dtmf_memory_names() {
     assert!(t.s.dtmf(1).is_none() && t.s.dtmf_name(1).is_empty(), "the name goes with the memory");
     t.tap(Key::Hash);
     assert_eq!(t.name(), "DTMF memories", "an empty memory has nothing to name");
+}
+
+/// DTMF-14 (ferrite#486): a number picks a memory in the list, 0 the 10th, 1 then 0-6 the 10th to 16th
+/// (typed at any speed, MENU-5); OK opens the one picked.
+#[test]
+fn dtmf_memories_picked_by_number() {
+    let mut t = T::new();
+    t.open(Dest::DtmfMemories);
+    let cur = |t: &T| match t.app.screen() {
+        Screen::Dtmf(d) => d.cur,
+        s => panic!("{}", s.name()),
+    };
+    t.tap(Key::Digit(5));
+    assert_eq!(cur(&t), 4, "5: the 5th");
+    t.tap(Key::Digit(0));
+    assert_eq!(cur(&t), 9, "0: the 10th");
+    t.tap(Key::Digit(1));
+    assert_eq!(cur(&t), 0, "1: the 1st");
+    t.tap(Key::Digit(6));
+    assert_eq!(cur(&t), 15, "1 6: the 16th");
+    t.tap(Key::Digit(1));
+    t.tap(Key::Digit(7));
+    assert_eq!(cur(&t), 6, "1 7: no 17th, so the 7th");
+    t.tap(Key::Digit(1));
+    t.tap(Key::Down);
+    t.tap(Key::Digit(2));
+    assert_eq!(cur(&t), 1, "an arrow between: 2 is the 2nd");
+    t.tap(Key::Menu);
+    assert_eq!(t.name(), "DTMF dialer");
+    assert!(matches!(t.app.screen(), Screen::Dtmf(d) if d.cur == 1), "the one picked opens");
 }
 
 /// GPS-21: the waypoints' options add one from a grid square, typed as a callsign is (capitals, * for digits).
@@ -1202,7 +1269,57 @@ fn fixed_position_from_the_gps_fix() {
     assert_eq!((b.pos, b.age_s), (was, crate::gpsdata::FIXED_AGE), "Fixed: the fixed position, even with a fix");
     t.app.set.fixed_on = false;
     assert_eq!(t.app.beacon_fix(gps).unwrap().pos, crate::data::Pos { lat: 5, lon: 6 }, "no fixed position: the fix");
+    // APRS-31 (decision 581): the source GPS with the receiver on waits for a real fix: the fixed position standing in
+    // for one (GPS-3) isn't beaconed; with the receiver off it is
+    t.app.set.aprs_fixed = false;
+    t.app.set.fixed_on = true;
+    let standin = Some(crate::data::Fix { age_s: crate::gpsdata::FIXED_AGE, pos: was, ..f });
+    t.app.set.gps = crate::settings::GPS_ON;
+    assert!(t.app.beacon_fix(standin).is_none(), "GPS on, no fix yet: nothing to send");
+    t.app.set.gps = crate::settings::GPS_AUTO;
+    assert!(t.app.beacon_fix(standin).is_none(), "GPS Auto, no fix yet: nothing to send");
+    t.app.set.gps = crate::settings::GPS_OFF;
+    assert_eq!(t.app.beacon_fix(standin).map(|b| b.pos), Some(was), "GPS off: the fixed position stands in");
     assert_eq!(crate::screens::nav::menu0(&[5, 5, 5]), Some(Dest::PositionEntry));
+}
+
+/// GPS-21, GPS-35: the grid and From GPS rows type nothing: digits and * change nothing there, # clears the
+/// fixed position on the grid row only, ▲▼ go round the five rows, BACK leaves.
+#[test]
+fn position_entry_grid_and_gps_rows() {
+    let mut t = T::new();
+    t.open(Dest::PositionEntry);
+    let row = |t: &T| match t.app.screen() {
+        Screen::PosEntry(p) => Some(p.row),
+        _ => None,
+    };
+    t.tap(Key::Up);
+    assert_eq!(row(&t), Some(4), "up from latitude: From GPS");
+    t.app.set.fixed_on = true;
+    let (pos, alt) = (t.app.set.fixed, t.app.set.fixed_alt);
+    let before = t.app.screen();
+    for k in [Key::Digit(5), Key::Star, Key::Hash] {
+        t.tap(k);
+    }
+    assert_eq!(t.app.screen(), before, "From GPS: nothing typed");
+    assert!(t.app.set.fixed_on && t.app.set.fixed == pos && t.app.set.fixed_alt == alt, "and nothing changed");
+    t.tap(Key::Down);
+    assert_eq!(row(&t), Some(0), "down from From GPS: latitude");
+    t.tap(Key::Up);
+    t.tap(Key::Up);
+    assert_eq!(row(&t), Some(3));
+    let before = t.app.screen();
+    t.tap(Key::Digit(5));
+    t.tap(Key::Star);
+    assert_eq!(t.app.screen(), before, "grid: nothing typed");
+    assert!(t.app.set.fixed_on && t.app.set.fixed == pos && t.app.set.fixed_alt == alt, "and nothing changed");
+    t.tap(Key::Hash);
+    assert!(!t.app.set.fixed_on, "# on the grid row clears the fixed position");
+    t.tap(Key::Up);
+    assert_eq!(row(&t), Some(2));
+    t.tap(Key::Down);
+    t.tap(Key::Exit);
+    assert_eq!(row(&t), None, "BACK leaves");
 }
 
 /// APRS-38, APRS-39: an empty recipient lists saved, recent and heard callsigns and the services; ◀▶ go by
@@ -1379,11 +1496,11 @@ fn stub_rows_are_out_of_the_menu() {
     for e in all {
         assert!(!["Background job", "Scan target", "Nearby", "Presets"].contains(&e.name()), "{} is still a row", e.name());
     }
-    assert_eq!(items(1, 0)[1].name(), "Resume");
-    assert_eq!(items(1, 0)[5].name(), "Advanced");
-    assert_eq!(items(1, 6)[0].name(), "Pause time");
-    assert_eq!(items(2, 0)[3].name(), "Channel shows");
-    assert_eq!(items(2, 6)[0].name(), "Step");
+    assert_eq!(items(1, 0).at(1).name(), "Resume");
+    assert_eq!(items(1, 0).at(5).name(), "Advanced");
+    assert_eq!(items(1, 6).at(0).name(), "Pause time");
+    assert_eq!(items(2, 0).at(3).name(), "Channel shows");
+    assert_eq!(items(2, 6).at(0).name(), "Step");
     assert_eq!(crate::screens::nav::menu0(&[1, 4]), Some(Dest::RangePresets));
     assert_eq!(crate::screens::nav::menu0(&[1, 5]), Some(Dest::SkipList));
 }
@@ -1605,7 +1722,7 @@ fn pause_toast_and_refusal_fixes_say_the_truth() {
     let mut t = T::new();
     for (i, name) in crate::settings::PAUSE_TIME_NAMES.iter().enumerate() {
         t.app.set.pause_time = i as u8;
-        assert_eq!(t.app.set.pause_name(), *name);
+        assert_eq!(t.app.set.pause_name(), name);
         assert_eq!(t.app.set.pause_s(), crate::settings::PAUSE_TIMES_S[i]);
     }
     assert_eq!(fix(&t.app, Refusal::Battery).map(|f| (f.0, f.1)), Some(("MENU 0 0", "Status page")));

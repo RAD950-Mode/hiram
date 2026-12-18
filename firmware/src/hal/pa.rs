@@ -1,6 +1,7 @@
 //! The PA drive (APC) on DAC channel 2, PA5: only in the `tx` build, only from the Radio task's path plans
-//! (`Act::PaRamp`, `Act::PaZero`). Off, PA5 is a GPIO driven low and channel 2 disabled, the safe state's own
-//! levels; on, PA5 is analog and channel 2 holds the calibrated 8-bit value (stock's DHR8R2 write, TX-23).
+//! (`Act::PaRamp`, `Act::PaZero`). Until the first key-up, PA5 is the safe state's GPIO driven low (SAFE-7); a
+//! key-up makes it analog with channel 2 holding the calibrated 8-bit value (stock's DHR8R2 write, TX-23), and
+//! from then on channel 2 stays on, at 0 between key-ups, as stock's (TX-26.1).
 use super::gpio::{pin, Mode, GPIOA};
 use super::regs::*;
 use super::{modify, wr};
@@ -15,7 +16,7 @@ pub fn set(v: u8) {
         return zero();
     }
     critical_section::with(|_| {
-        modify(CRM_APB1EN, 0, CRM_APB1_DAC);
+        super::modify_shared(CRM_APB1EN, 0, CRM_APB1_DAC);
         modify(CRM_APB1RST, CRM_APB1_DAC, 0);
         wr(DAC_DHR8R2, v as u32);
         modify(DAC_CTRL, 0, DAC_CTRL_EN2);
@@ -23,7 +24,11 @@ pub fn set(v: u8) {
     pin(GPIOA, 5).config(Mode::Analog);
 }
 
-/// PA drive 0 V: the data 0, channel 2 off, PA5 back to a GPIO driven low.
+/// PA drive 0 V (TX-26.1): the data 0 and nothing else, as stock's unkey (V0.30: one DAC2 = 0 write, then the
+/// 100 ms wait; channel 2 is on from boot to power-off). Channel 2, once on, stays on and holds PA5 at 0 V through
+/// the DAC's output. Switching PA5 to a GPIO driven low here, as before, cut the PA's current in one step at the
+/// unkey, and some radios switched off on UHF High (ferrite#354). Before the first key-up PA5 is still the safe
+/// state's GPIO low; the safe state itself (`board::safe_state`, SAFE-7) still resets the DAC and drives it low.
 pub fn zero() {
     critical_section::with(|_| {
         wr(DAC_DHR8R2, 0);

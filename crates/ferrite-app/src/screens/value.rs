@@ -9,8 +9,9 @@ use super::forms::picker;
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
-use crate::slot::{band_near, Item, QUICK};
+use crate::slot::{Item, QUICK};
 use crate::{App, MENU_TIMEOUT_MS};
 use ferrite_core::keys::Key;
 use ferrite_ui::assets::*;
@@ -62,7 +63,7 @@ pub(crate) fn text_of(app: &App, item: Item, i: i32, b: &mut Buf<16>) {
         Item::Offset if i == 3 => b.set(b"Split"), // VFO-16: its TX frequency is typed (OK)
         _ => {
             let mut c = *app.slots[app.active as usize].cfg();
-            let shift = crate::slot::band_shift(band_near(app.slots[app.active as usize].freq()), app.set.region());
+            let shift = crate::slot::shift_at(app.slots[app.active as usize].freq(), app.set.region());
             item.set(&mut c, i, shift);
             item.text(&c, true, b);
         }
@@ -73,7 +74,7 @@ pub(crate) fn text_of(app: &App, item: Item, i: i32, b: &mut Buf<16>) {
 fn tx_line(app: &App, i: i32, b: &mut Buf<24>) {
     let s = &app.slots[app.active as usize];
     let mut c = *s.cfg();
-    let shift = crate::slot::band_shift(band_near(s.freq()), app.set.region());
+    let shift = crate::slot::shift_at(s.freq(), app.set.region());
     Item::Offset.set(&mut c, i, shift);
     b.set(b"TX ");
     b.push(w::freq3(c.tx_of(s.freq())).as_bytes());
@@ -167,7 +168,7 @@ impl View for Value {
             _ if app.slots[a as usize].on_channel() => b"channel",
             _ => b"VFO",
         });
-        if app.dirty(R_NOTE, Mix::new().any(&item).h(&def).get()) {
+        if app.dirty(R_NOTE, Mix::new().h(&item).h(&def).get()) {
             ferrite_ui::canvas::banded(lcd, 0, 41, 240, BOX_H + 6, BG, |b| {
                 b.frame_r(6, BOX_Y, 228, BOX_H, 3, BLUE);
                 let mut h = Buf::<24>::new();
@@ -250,9 +251,9 @@ impl View for Value {
     fn hints(self, app: &App) -> Hints {
         // Four pairs don't fit at 12 px (see edit.rs); # Default still works.
         if app.undo.is_some() && cur(app, self.item).0 == self.old {
-            Hints::new(&[("Knob", "Change"), ("*", "Undo"), ("BACK", "Back")])
+            hints!("Knob" "Change", "*" "Undo", "BACK" "Back")
         } else {
-            Hints::new(&[("Knob", "Change"), ("OK", "Keep"), ("BACK", "Undo")])
+            hints!("Knob" "Change", "OK" "Keep", "BACK" "Undo")
         }
     }
 }

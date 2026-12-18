@@ -96,3 +96,26 @@ fn mute_in_channel_only_mode() {
     t.tap(Key::Star);
     assert_eq!(mutes(&mut t), [0b001]);
 }
+
+/// PIN-11 (ferrite#604): while the power-on PIN is up every slot is muted and APRS sends nothing, beacons and
+/// APRS mode on or not; the right PIN gives the speaker and APRS back.
+#[test]
+fn power_on_pin_mutes_and_holds_aprs() {
+    use crate::aprs_live::Sending;
+    let mut t = T::new();
+    (t.app.set.pin, t.app.set.pin_len, t.app.set.pin_mode) = (1234, 4, 1);
+    t.app.set.aprs_mode = true;
+    t.app.power_on(true);
+    assert!(matches!(t.app.screen(), Screen::Pin(_)) && t.app.pin_locked());
+    t.wait(100);
+    assert_eq!(mutes(&mut t).last(), Some(&0b111), "every slot muted behind the PIN");
+    assert_eq!(t.app.aprs_sending(), Sending::Nothing);
+    for d in [1, 2, 3, 4] {
+        t.tap(Key::Digit(d));
+    }
+    t.tap(Key::Menu);
+    t.wait(100);
+    assert!(!t.app.pin_locked());
+    assert_eq!(mutes(&mut t).last(), Some(&0), "unmuted once unlocked");
+    assert_eq!(t.app.aprs_sending(), Sending::All);
+}

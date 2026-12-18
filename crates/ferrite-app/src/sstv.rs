@@ -82,19 +82,23 @@ impl SstvState {
     }
 }
 
-/// Every slot's header, read from the flash (an empty slot, or no flash: None).
-pub fn headers(st: &impl ChannelStore) -> [Option<Header>; SLOTS as usize] {
-    let mut out = [None; SLOTS as usize];
-    for (s, h) in out.iter_mut().enumerate() {
-        let mut b = [0xFFu8; HEADER_LEN];
-        if st.data().data_read(sstv::slot_addr(s as u8), &mut b) {
-            *h = Header::decode(&b);
-        }
+/// Slot `s`'s header, read from the flash (an empty slot, one whose kind isn't the slot's: SSTV-4.1, or no flash:
+/// None).
+pub fn header(st: &impl ChannelStore, s: u8) -> Option<Header> {
+    if s >= SLOTS {
+        return None;
     }
-    out
+    let mut b = [0xFFu8; HEADER_LEN];
+    st.data().data_read(sstv::slot_addr(s), &mut b).then(|| Header::decode_slot(s, &b)).flatten()
 }
 
-/// What ◀▶ step through: the received pictures newest first, then the two to send, then the test card.
+/// Every slot's header ([`header`]).
+pub fn headers(st: &impl ChannelStore) -> [Option<Header>; SLOTS as usize] {
+    core::array::from_fn(|s| header(st, s as u8))
+}
+
+/// What ◀▶ step through (SSTV-3): the received pictures newest first, then the pictures to send (an empty send
+/// slot left out; slot 0 alone, empty, when neither holds one, to say where they come from), then the test card.
 pub fn views(hs: &[Option<Header>; SLOTS as usize], out: &mut [u8; SLOTS as usize + 1]) -> usize {
     let mut rx: [(u32, u8); 4] = [(0, 0); 4];
     let mut n = 0;
@@ -110,8 +114,15 @@ pub fn views(hs: &[Option<Header>; SLOTS as usize], out: &mut [u8; SLOTS as usiz
         out[k] = s;
         k += 1;
     }
+    let first = k;
     for s in 0..sstv::FIRST_RX {
-        out[k] = s;
+        if hs[s as usize].is_some() {
+            out[k] = s;
+            k += 1;
+        }
+    }
+    if k == first {
+        out[k] = 0;
         k += 1;
     }
     out[k] = VIEW_CARD;
@@ -192,7 +203,7 @@ impl App {
             return;
         }
         if self.sstv.rx.is_some() {
-            self.sstv_event(Event::End(false), &[0; WIDTH], st);
+            self.sstv_end(false, st);
         }
         self.sstv.open = false;
         self.sstv.prep = false;
@@ -278,42 +289,45 @@ impl App {
                 st.data().picture_row(sstv::row_addr(rx.slot, y), &b);
                 rx.lines = rx.lines.max(y + 1);
             }
-            Event::End(whole) => {
-                self.sstv_release();
-                let Some(rx) = self.sstv.rx.take() else { return };
-                // SSTV-2.5: the decoder is back on Auto (the VIS) once the mode # picked ends; a picture # itself
-                // ended (the next mode picked) leaves the new pick
-                if self.sstv.forced_vis() == Some(rx.vis) {
-                    self.sstv.forced &= PICKED;
-                }
-                if rx.lines == 0 {
-                    // SSTV-2.5: a mode # picked that never found its sync (# again, or the screen closed): no
-                    // picture, no toast; its slot erased again so the older pictures stay
-                    st.data().picture_erase(rx.slot);
-                    // the newest picture received shown again (the erase is queued: that slot's header may still read)
-                    let mut v = [0u8; SLOTS as usize + 1];
-                    let n = views(&headers(st), &mut v);
-                    self.sstv.view = v[..n].iter().copied().find(|&s| (sstv::FIRST_RX..SLOTS).contains(&s) && s != rx.slot).unwrap_or(VIEW_CARD);
-                    self.sstv.ver = self.sstv.ver.wrapping_add(1);
-                    return;
-                }
-                self.sstv.ended = (rx.slot, rx.lines);
-                // SSTV-4.4: the flags and lines programmed over the header written at the start
-                let l = rx.lines.to_le_bytes();
-                let mut bytes = [0xFFu8; ferrite_core::link::data::PROGRAM_MAX];
-                bytes[..5].copy_from_slice(&[if whole { 0xFE } else { 0xFF }, (WIDTH as u16).to_le_bytes()[0], (WIDTH as u16).to_le_bytes()[1], l[0], l[1]]);
-                st.data().picture_write(DataWrite::Program { addr: sstv::slot_addr(rx.slot) + 7, len: 5, bytes });
-                self.sstv.ver = self.sstv.ver.wrapping_add(1);
-                let (head, body) = end_toast(rx.vis, whole);
-                self.show_toast(head, body, false);
-                // the picture just written counts now: the slot after it gets ready
-                let mut hs = headers(st);
-                if hs[rx.slot as usize].is_none() {
-                    hs[rx.slot as usize] = Some(Header::receiving(rx.vis, 0, 0, u32::MAX));
-                }
-                Self::sstv_ready(st, &hs);
-            }
+            Event::End(whole) => self.sstv_end(whole, st),
         }
+    }
+
+    /// A picture's end: the whole of it, or cut short (the screen closed).
+    fn sstv_end(&mut self, whole: bool, st: &impl ChannelStore) {
+        self.sstv_release();
+        let Some(rx) = self.sstv.rx.take() else { return };
+        // SSTV-2.5: the decoder is back on Auto (the VIS) once the mode # picked ends; a picture # itself
+        // ended (the next mode picked) leaves the new pick
+        if self.sstv.forced_vis() == Some(rx.vis) {
+            self.sstv.forced &= PICKED;
+        }
+        if rx.lines == 0 {
+            // SSTV-2.5: a mode # picked that never found its sync (# again, or the screen closed): no
+            // picture, no toast; its slot erased again so the older pictures stay
+            st.data().picture_erase(rx.slot);
+            // the newest picture received shown again (the erase is queued: that slot's header may still read)
+            let mut v = [0u8; SLOTS as usize + 1];
+            let n = views(&headers(st), &mut v);
+            self.sstv.view = v[..n].iter().copied().find(|&s| (sstv::FIRST_RX..SLOTS).contains(&s) && s != rx.slot).unwrap_or(VIEW_CARD);
+            self.sstv.ver = self.sstv.ver.wrapping_add(1);
+            return;
+        }
+        self.sstv.ended = (rx.slot, rx.lines);
+        // SSTV-4.4: the flags and lines programmed over the header written at the start
+        let l = rx.lines.to_le_bytes();
+        let mut bytes = [0xFFu8; ferrite_core::link::data::PROGRAM_MAX];
+        bytes[..5].copy_from_slice(&[if whole { 0xFE } else { 0xFF }, (WIDTH as u16).to_le_bytes()[0], (WIDTH as u16).to_le_bytes()[1], l[0], l[1]]);
+        st.data().picture_write(DataWrite::Program { addr: sstv::slot_addr(rx.slot) + 7, len: 5, bytes });
+        self.sstv.ver = self.sstv.ver.wrapping_add(1);
+        let (head, body) = end_toast(rx.vis, whole);
+        self.show_toast(head, body, false);
+        // the picture just written counts now: the slot after it gets ready
+        let mut hs = headers(st);
+        if hs[rx.slot as usize].is_none() {
+            hs[rx.slot as usize] = Some(Header::receiving(rx.vis, 0, 0, u32::MAX));
+        }
+        Self::sstv_ready(st, &hs);
     }
 
     /// SSTV-5: send the picture shown in mode `vis` on the active slot: refused (a toast) when it's longer than the

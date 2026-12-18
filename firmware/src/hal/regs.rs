@@ -119,7 +119,7 @@ pub const SPI_CTRL1_SWCSEN: u32 = 1 << 9;
 pub const SPI_STS_RDBF: u32 = 1 << 0;
 pub const SPI_STS_TDBE: u32 = 1 << 1;
 
-// DAC (channel 1 = PA4 audio; channel 2 = PA5 PA drive, never enabled by this image)
+// DAC (channel 1 = PA4 audio; channel 2 = PA5 PA drive: `tx` builds only, on from the first key-up, TX-26.1)
 pub const DAC: u32 = 0x4000_7400;
 pub const DAC_CTRL: u32 = DAC;
 pub const DAC_DHR12R1: u32 = DAC + 0x08;

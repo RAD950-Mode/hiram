@@ -7,7 +7,7 @@
 //!   writes are serialised (a `WRITE`, `DELETE` or `BEGIN` from one port while the other is mid-write answers
 //!   `busy`), remote PTT has one keyer at a time (the other port's key-up and keepalives are refused; either may
 //!   send `KEY` off), and the firmware's debug requests go one at a time.
-//! - **One terminal**, held by one port at a time (RAM: a second VT100 screen state isn't worth it; the link's `CMD`
+//! - **One terminal**, held by one port at a time (RAM: a second terminal state isn't worth it; the link's `CMD`
 //!   runs the same command lines on either port). The cable always wins: physical access (LINK-7), and the way
 //!   back if a phone left it open. Bluetooth takes it when the cable's terminal is closed; while the cable has
 //!   it, Bluetooth's terminal bytes are dropped. A link session never takes or blocks the terminal.
@@ -510,6 +510,16 @@ impl Ports {
     /// The link protocol is running on `port` now (TERM-2: for its flow control and the Link status page).
     pub fn link_on(&self, port: Port, now: u32) -> bool {
         self.links[port.i()].active(now)
+    }
+
+    /// The port carries binary bytes now, a link session's frames or KISS (KISS-6.2, decision 517): no XON/XOFF
+    /// goes into it (TERM-13.1, LINK-23), and a 0x11 or 0x13 from it is data.
+    pub fn binary(&self, app: &App, port: Port, now: u32) -> bool {
+        let kiss = match port {
+            Port::Cable => app.set.kiss_on_cable(),
+            Port::Bt => app.set.kiss_on_bt(),
+        };
+        kiss || self.link_on(port, now)
     }
 
     /// A Bluetooth device is connected, as far as the radio can tell: Bluetooth is on and the device has sent

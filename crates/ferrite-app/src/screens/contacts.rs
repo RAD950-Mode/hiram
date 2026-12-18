@@ -10,6 +10,7 @@ use super::text::TextFor;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
 use crate::data::{Contact, Data, Draft, Op};
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
 use ferrite_core::keys::Key;
@@ -151,6 +152,8 @@ pub struct Contacts {
     pub cur: Cursor,
 }
 
+crate::screens::shared::mix_fields!(Contacts { cur });
+
 const ALL: fn(u16) -> bool = |_| true;
 
 /// A message to `call`: compose with it as the recipient.
@@ -223,7 +226,7 @@ impl View for Contacts {
                 let st = heard_at(data, c.call.as_bytes()).and_then(|k| data.station(k));
                 let mut dist = Buf::<12>::new();
                 match (st.and_then(|s| s.pos), fix) {
-                    (Some(p), Some(f)) => dist_text(dist_bearing(f.pos, p).0, &mut dist),
+                    (Some(p), Some(f)) => dist_text(dist_bearing(f.pos, p).0, app.set.units, &mut dist),
                     _ => dist.set(b"-"),
                 }
                 let r2 = Row2 {
@@ -243,7 +246,7 @@ impl View for Contacts {
     }
 
     fn hints(self, _: &App) -> Hints {
-        Hints::new(&[("OK", "Message"), ("#", "New"), ("Hold MENU", "More")])
+        hints!("OK" "Message", "#" "New", "Hold MENU" "More")
     }
 }
 
@@ -282,7 +285,7 @@ pub(crate) fn sel(app: &mut App, s: Sel, store: &impl ChannelStore) {
                 let note: &[u8] = if app.set.aprs_fixed { w.name.as_bytes() } else { b"used when there's no fix" };
                 app.show_toast(b"Fixed position set", note, false);
             }
-            None => app.show_toast(b"Waypoint", b"none selected", false),
+            None => app.toast_t(b"Waypoint", txt!("none selected")),
         },
         (Sel::Waypoint, Screen::Aprs(a)) => super::aprs::save_waypoint(app, d, a.cur.sel),
         // GPS-10.2: the selected waypoint deleted (the list or the one being gone to); back on the list.
@@ -293,9 +296,9 @@ pub(crate) fn sel(app: &mut App, s: Sel, store: &impl ChannelStore) {
                 None => (Buf::from(&b"Waypoint"[..]), false),
             };
             app.screen = Screen::Gps(super::gps::Gps { page: super::gps::Page::Waypoints, ..g });
-            app.show_toast(name.as_bytes(), if done { b"deleted" } else { b"not deleted" }, false);
+            app.toast_t(name.as_bytes(), if done { txt!("deleted") } else { txt!("not deleted") });
         }
-        (_, _) if call.is_none() => app.show_toast(b"Contacts", b"nothing selected", false),
+        (_, _) if call.is_none() => app.toast_t(b"Contacts", txt!("nothing selected")),
         (Sel::Message, _) => write_to(app, d, call.unwrap_or_default().as_bytes()),
         (Sel::Name, _) => {
             app.contact_call.set(call.unwrap_or_default().as_bytes());
@@ -319,7 +322,7 @@ pub(crate) fn typed(app: &mut App, to: TextFor, t: &[u8], store: &impl ChannelSt
     if to == TextFor::ContactCall {
         let ok = t.len() >= 3 && t.iter().all(|&c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-');
         if !ok {
-            return app.show_toast(b"Callsign", b"like VE3KPW-9", false);
+            return app.toast_t(b"Callsign", txt!("like VE3KPW-9"));
         }
         app.contact_call.set(t);
         app.back();
@@ -330,6 +333,6 @@ pub(crate) fn typed(app: &mut App, to: TextFor, t: &[u8], store: &impl ChannelSt
     if store.data().request(Op::SaveContact(c)) {
         app.show_toast(b"Contact saved", c.call.as_bytes(), false);
     } else {
-        app.show_toast(b"1016 contacts", b"delete one first", false);
+        app.toast_t(b"1016 contacts", txt!("delete one first"));
     }
 }

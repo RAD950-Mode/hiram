@@ -77,6 +77,7 @@ pub mod nav;
 pub mod opts;
 pub mod posentry;
 pub mod parts;
+pub mod permit;
 pub mod pin;
 pub mod probe;
 pub mod qgrid;
@@ -86,6 +87,7 @@ pub mod recall;
 pub mod save;
 pub mod samecodes;
 pub mod autoreply;
+pub mod smartbeacon;
 pub mod sat;
 pub mod rad950;
 pub mod rtcw;
@@ -122,13 +124,16 @@ use ferrite_ui::gfx::{Gfx as _, BG};
 use ferrite_ui::panel::Panel;
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
-pub use shared::{Cx, Hints};
+pub use shared::{Cx, HintList, Hints};
 
 /// SAFE-14's popup head: home keeps drawing under it (it lasts as long as PTT is held).
 pub(crate) const STUCK_HEAD: &[u8] = b"PTT stuck";
 
 /// Which screen is up, with its state. One variant per screen module.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// No `PartialEq` outside the tests (ferrite#470: the derived one was built twice, about 3 KB, for a handful of
+/// comparisons): compare a variant with `matches!`.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub enum Screen {
     /// Home (chapter 6): stateless, so a plain variant.
     Home,
@@ -185,7 +190,11 @@ pub enum Screen {
     PosEntry(posentry::PosEntry),
     SameCodes(samecodes::SameCodes),
     AutoReply(autoreply::AutoReply),
+    /// APRS-24.2: SmartBeaconing (MENU 0 5 6 6).
+    SmartBeacon(smartbeacon::SmartBeacon),
     Dtmf(dtmf::DtmfPad),
+    /// TONE-21: talk permit (MENU 0 7 5 7).
+    Permit(permit::Permit),
     /// Satellite mode (chapter 28a): the pass list, pass page and pointing page.
     Sat(sat::SatScr),
     /// SSTV pictures (chapter 27a).
@@ -274,8 +283,10 @@ macro_rules! each {
             Screen::SameCodes($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::AutoReply($s) => $e,
+            Screen::SmartBeacon($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::Dtmf($s) => $e,
+            Screen::Permit($s) => $e,
             Screen::Sat($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::Sstv($s) => $e,
@@ -376,9 +387,14 @@ pub trait View: Copy {
     /// The knob, +1 per click clockwise.
     fn knob(self, _app: &mut App, _d: i32, _store: &impl ChannelStore) {}
 
-    /// PTT down or up. By default, down transmits from home (KEY-7: from any screen, going home first).
+    /// PTT down or up. By default, down transmits from home (KEY-7: from any screen, going home first); in HF mode,
+    /// on a screen over it (the recent list, the Status page), on HF mode's frequency without going home (HF-23.2:
+    /// home first left HF mode and keyed slot B on PTT B, the Discord report).
     fn ptt(self, app: &mut App, down: bool) {
         if down {
+            if hf::in_hf(app) {
+                return hf::transmit(app);
+            }
             nav::transmit(app);
         }
     }
@@ -464,8 +480,16 @@ impl Screen {
         each!(self, s => call(s, app, lcd, cx))
     }
 
-    pub(crate) fn hints(self, app: &App) -> Hints {
-        each!(self, s => s.hints(app))
+    /// The hint bar's pairs (KEY-9): the screen's packed set, or the list the few screens that build theirs make.
+    pub(crate) fn hints(self, app: &App) -> HintList {
+        match self {
+            Screen::Home => home::Home.hint_list(app),
+            Screen::Entry(s) => s.hint_list(),
+            Screen::Text(s) => s.hint_list(app),
+            Screen::Compose(s) => s.hint_list(app),
+            Screen::Pin(s) => s.hint_list(),
+            _ => each!(self, s => s.hints(app)).list(),
+        }
     }
 }
 
@@ -489,8 +513,18 @@ impl App {
     #[inline(never)]
     pub fn render(&mut self, lcd: &mut impl Panel, live: &LiveAll, dev: &Device, store: &impl ChannelStore) {
         // LINK-19's readback counts the redraws that changed something (what was drawn, as the regions record it).
+        // TX-12.6 (ferrite#549, a Discord report): keyed on the speaker mic, the screen is drawn once and then left
+        // still until the unkey. The panel bus's traffic (the meter, mic level and timeout bar redrawing) was heard
+        // as noise in the speaker mic's audio; the radio's own mic isn't affected.
+        let spk = live.tx.keyed && live.tx.mic_src == ferrite_core::msg::MIC_SRC_SPK;
+        if !spk {
+            self.tx_still = false;
+        } else if self.tx_still {
+            return;
+        }
         let before = (self.drawn.screen, self.drawn.sbar, self.drawn.hash, self.drawn.meter, self.toast.is_some());
         self.render_all(lcd, live, dev, store);
+        self.tx_still = spk;
         if before != (self.drawn.screen, self.drawn.sbar, self.drawn.hash, self.drawn.meter, self.toast.is_some()) {
             self.frames = self.frames.wrapping_add(1);
             self.drawn_at = self.now;
@@ -498,9 +532,10 @@ impl App {
     }
 
     fn render_all(&mut self, lcd: &mut impl Panel, live: &LiveAll, dev: &Device, store: &impl ChannelStore) {
-        if ferrite_ui::theme::get() != self.set.theme {
-            // 0 7 1 changed (or the settings were loaded): everything again, in the new colours.
+        if ferrite_ui::theme::get() != self.set.theme || ferrite_ui::theme::color() != self.set.theme_color {
+            // 0 7 1 1 or 0 7 1 2 changed (or the settings were loaded): everything again, in the new colours.
             ferrite_ui::theme::set(self.set.theme);
+            ferrite_ui::theme::set_color(self.set.theme_color);
             self.drawn.screen = None;
             self.drawn.sbar = None;
         }

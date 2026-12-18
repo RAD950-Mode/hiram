@@ -25,6 +25,12 @@ pub type Name = ferrite_ui::text::Buf<16>;
 pub type ZoneId = u16;
 /// This zone number means "no zone" (CHAN-6).
 pub const NO_ZONE: ZoneId = 0xFFFF;
+/// CHAN-37 (decision 506): with no zones on the radio, every channel is in one implicit zone, "No zone"
+/// ([`NO_ZONE`]), for every purpose: V/M, ◀▶ on home, the browser, the zones page and scans. With a zone made,
+/// channels in no zone are reached as before (the browser's All, by number).
+pub fn implicit_zone(store: &(impl ChannelStore + ?Sized)) -> bool {
+    store.zones() == 0 && store.zone_len(NO_ZONE) > 0
+}
 /// How many zones the store holds (CHAN-6): numbers 0 to this - 1.
 pub const MAX_ZONES: ZoneId = 512;
 /// CHAN-35 (decision 333): the most channels a zone holds. "No zone" has no limit.
@@ -67,7 +73,7 @@ pub const FLAG_PRIORITY: u8 = 0x80;
 pub const MAX_CHANNELS: u16 = ferrite_core::scan::MAX_CHANNELS;
 const _: () = assert!(MAX_CHANNELS == 4000, "the screens' and the terminal's texts say 4000 (decision 333)");
 
-/// A change to the stored channels, for whoever owns them (the Storage task; the simulator's RAM store),
+/// A change to the stored channels, for whoever owns them (the store writer; the simulator's RAM store),
 /// from [`crate::App::pop_write`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChanWrite {
@@ -110,8 +116,8 @@ impl Channel {
         &self.name[..n]
     }
 
-    /// An HF channel (CHAN-26): below 64 MHz, on the SI4732 or chip 1 through the relay. No slot scan stops on one
-    /// (SAFE-20: a scan never moves the relay; the SI4732 is HF mode's).
+    /// An HF channel (CHAN-26): below 64 MHz, on the SI4732 or chip 1 through the relay. A scan stops on one only
+    /// from 18 MHz with the relay already energised (CHAN-26.3, SAFE-20; the SI4732 is HF mode's).
     pub fn is_hf(&self) -> bool {
         self.rx < HF_TOP
     }
@@ -223,8 +229,8 @@ pub trait ChannelStore {
         self.get(n).map(|c| c.zone)
     }
 
-    /// The channel with this number, if it exists: the terminal's sorted list reads every channel by number for
-    /// each row it fills (TERM-14), so a store with records by number answers without the zone position.
+    /// The channel with this number, if it exists: read by number (the terminal's `ch`, TERM-12; the link), so a
+    /// store with records by number answers without the zone position.
     fn get(&self, num: u16) -> Option<Channel> {
         self.by_num(num).map(|(c, _)| c)
     }

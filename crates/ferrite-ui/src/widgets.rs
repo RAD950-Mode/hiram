@@ -44,6 +44,21 @@ pub fn fit<'a>(s: &'a [u8], f: &Font4, w: i32) -> &'a [u8] {
     &s[..end]
 }
 
+/// A line too long for `w` split in two for two lines (an e-mail, SETUP-11): before its '@' when both parts fit,
+/// else where the first line is full; the second is cut to `w` too. Short enough: the line and nothing.
+pub fn two_lines<'a>(s: &'a [u8], f: &Font4, w: i32) -> (&'a [u8], &'a [u8]) {
+    let first = fit(s, f, w);
+    if first.len() == s.len() {
+        return (s, b"");
+    }
+    let at = s.iter().rposition(|&c| c == b'@').filter(|&i| i > 0 && i <= first.len());
+    let cut = match at {
+        Some(i) if text4_width(&s[i..], f) <= w => i,
+        _ => first.len(),
+    };
+    (&s[..cut], fit(&s[cut..], f, w))
+}
+
 /// [`fit`] inside a widget: the text the caller gave is cut, which [`crate::clipcheck`] notes (a deliberate cut is
 /// fitted by the caller first).
 fn cut<'a>(s: &'a [u8], f: &Font4, w: i32) -> &'a [u8] {
@@ -81,7 +96,9 @@ pub fn field(lcd: &mut impl Panel, x: i32, w: i32, y0: i32, y1: i32, baseline: i
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "clipcheck", track_caller)]
 fn field_at(lcd: &mut dyn Panel, x: i32, w: i32, y0: i32, y1: i32, baseline: i32, s: &[u8], st: &Style) -> i32 {
-    let (f, fg, bg) = (st.f, st.fg, st.bg);
+    // UPD-31 (ferrite#636): measured, cut and cleared by the font that draws: a name font without its part draws
+    // in UI_15B, narrower, and the box past it kept the end of a longer name
+    let (f, fg, bg) = (crate::names::usable(st.f), st.fg, st.bg);
     clip_site!();
     let s = cut(s, f, w);
     let tw = text4_width(s, f);
@@ -286,6 +303,9 @@ pub fn freq3(f: Freq10) -> Buf<12> {
 /// The S-meter: 20 segments 8 px wide on a 10 px pitch, 8 px tall. Only segments between the old and new
 /// level are drawn (None: all of them).
 pub const METER_SEGS: u8 = 20;
+/// The meter's width: the last segment ends 8 px after its 10 px step (ferrite#430: clearing 200 px cut into the
+/// label beside it).
+pub const METER_W: i32 = (METER_SEGS as i32 - 1) * 10 + 8;
 pub fn meter(lcd: &mut impl Panel, x: i32, y: i32, old: Option<u8>, lit: u8, on: u16, bg: u16) {
     let (a, b) = match old {
         Some(o) => (o.min(lit), o.max(lit)),
@@ -293,7 +313,7 @@ pub fn meter(lcd: &mut impl Panel, x: i32, y: i32, old: Option<u8>, lit: u8, on:
     };
     if old.is_none() {
         // the whole meter in one band: the gaps' background and every segment (DISP-25)
-        crate::canvas::banded(lcd, x, y, METER_SEGS as i32 * 10, 8, bg, |band| meter_segs(band, x, y, 0, METER_SEGS, lit, on));
+        crate::canvas::banded(lcd, x, y, METER_W, 8, bg, |band| meter_segs(band, x, y, 0, METER_SEGS, lit, on));
     } else {
         meter_segs(lcd, x, y, a, b, lit, on);
     }
@@ -307,7 +327,7 @@ pub fn meter(lcd: &mut impl Panel, x: i32, y: i32, old: Option<u8>, lit: u8, on:
 pub fn meter_peak(lcd: &mut impl Panel, x: i32, y: i32, old: Option<(u8, u8)>, now: (u8, u8), on: u16, bg: u16) {
     let on = if crate::theme::outlined(on) { SUB } else { on };
     match old {
-        None => crate::canvas::banded(lcd, x, y, METER_SEGS as i32 * 10, 8, bg, |band| {
+        None => crate::canvas::banded(lcd, x, y, METER_W, 8, bg, |band| {
             for i in 0..METER_SEGS {
                 peak_seg(band, x + i as i32 * 10, y, seg_look(i, now), on);
             }
@@ -725,6 +745,18 @@ pub const KV_DETAIL: KvStyle = KvStyle { vx: 68, right: false, base: 13, line: t
 /// A pair on a card ("Last alert   14:28"): no line, 17 px.
 pub const KV_PAIR: KvStyle = KvStyle { vx: 90, right: false, base: 13, line: false, wrap: false };
 
+/// Clear pixels kept after a label before a value drawn against the right edge.
+const LABEL_GAP: i32 = 8;
+
+/// Where a row's value may start: at the style's column, or for a value against the right edge just past its
+/// label and the gap, however long the label is, so the two never share a pixel.
+fn value_from(st: &KvStyle, label: &[u8]) -> i32 {
+    match st.right {
+        true => 8 + text4_width(label, &UI_12) + LABEL_GAP,
+        false => st.vx as i32,
+    }
+}
+
 /// A row's height: `h`, or for a wrapping style 19 px, 36 for a value on two lines.
 pub fn kv_h(st: &KvStyle, value: &[u8], h: i32) -> i32 {
     if !st.wrap {
@@ -734,6 +766,11 @@ pub fn kv_h(st: &KvStyle, value: &[u8], h: i32) -> i32 {
     } else {
         36
     }
+}
+
+/// The widest value a [`kv`] row shows whole beside `label` (up to x = 232); a wider one is cut.
+pub fn kv_value_w(st: &KvStyle, label: &[u8]) -> i32 {
+    232 - value_from(st, label)
 }
 
 /// A label + value row from y, `h` tall ([`kv_h`]): the label in SUB at x = 8, the value in `vc`; all white on
@@ -752,8 +789,11 @@ pub fn kv(lcd: &mut impl Panel, y: i32, h: i32, st: &KvStyle, label: &[u8], valu
 fn kv_now(lcd: &mut impl Panel, y: i32, h: i32, st: &KvStyle, label: &[u8], value: &[u8], vc: u16, selected: bool) {
     let bg = if selected { BLUE } else { BG };
     let (lc, vc) = if selected { (BLUE_FG, BLUE_FG) } else { (SUB, vc) };
-    // A value against the right edge may use the room a short label leaves (8 px clear of it).
-    let vx = if st.right { (st.vx as i32).min(16 + text4_width(label, &UI_12)) } else { st.vx as i32 };
+    // Label first, then the value in what it leaves: a label stops at the value's column (or the row's right
+    // margin), and a right-aligned value is fitted after the label, never under it.
+    let label_max = if st.right { 224 } else { st.vx as i32 - 8 };
+    let label = cut(label, &UI_12, label_max);
+    let vx = value_from(st, label);
     let vw = 232 - vx;
     let y1 = y + h - st.line as i32;
     let base = y + if st.base == 0 { h / 2 + 5 } else { st.base as i32 };
@@ -939,6 +979,8 @@ pub struct StatusBar {
     pub bt: bool,
     /// 0-4 bars.
     pub battery: u8,
+    /// SBAR-9.2 (ferrite#571): the charge in percent, drawn as a number over the icon.
+    pub battery_pct: u8,
     pub battery_low: bool,
     /// SBAR-9.1: the fill's colour, `ferrite_core::battery::tier`'s (0 green, 1 amber, 2 red).
     pub battery_tier: u8,
@@ -967,8 +1009,8 @@ impl StatusBar {
     }
 
     fn right_eq(&self, o: &Self) -> bool {
-        (self.gps, self.bt_on, self.bt, self.battery, self.battery_low, self.battery_tier, self.battery_cutoff, self.blink_off, self.dry, self.lpm, self.sat)
-            == (o.gps, o.bt_on, o.bt, o.battery, o.battery_low, o.battery_tier, o.battery_cutoff, o.blink_off, o.dry, o.lpm, o.sat)
+        (self.gps, self.bt_on, self.bt, self.battery, self.battery_pct, self.battery_low, self.battery_tier, self.battery_cutoff, self.blink_off, self.dry, self.lpm, self.sat)
+            == (o.gps, o.bt_on, o.bt, o.battery, o.battery_pct, o.battery_low, o.battery_tier, o.battery_cutoff, o.blink_off, o.dry, o.lpm, o.sat)
     }
 
     /// Draws what differs from `old` (everything with None).
@@ -1066,6 +1108,7 @@ impl StatusBar {
     }
 
     fn draw_right(&self, lcd: &mut impl Panel) {
+        const BATT_X: i32 = 202;
         lcd.fill(142, 0, 98, SBAR_H - 1, BG);
         // Battery at the right edge (SBAR-9): body 17 x 10 and a nub.
         // SBAR-9.1: green above 80 %, amber to 31 %, red at 30 % and below; the outline red with it.
@@ -1076,13 +1119,16 @@ impl StatusBar {
             1 => AMBER,
             _ => RED,
         };
+        // SBAR-9.2 (ferrite#571): the percentage over the icon, a body 26 x 15 with a nub (no fill, no setting).
         if !(self.battery_cutoff && self.blink_off) {
-            lcd.frame_r(212, 5, 17, 10, 1, c);
-            lcd.fill(229, 8, 2, 4, c);
-            let bars = if self.battery_cutoff { 1 } else { self.battery.clamp(1, 4) as i32 };
-            lcd.fill(214, 7, bars * 13 / 4, 6, fillc);
+            let mut b = Buf::<4>::new();
+            let _ = ufmt::uwrite!(b, "{}", self.battery_pct.min(100));
+            lcd.frame_r(BATT_X, 3, 26, 15, 1, c);
+            lcd.fill(BATT_X + 26, 7, 2, 7, c);
+            // in the fill's colour (SBAR-9.1's tiers), inside the outline (decided on mock-ups, Dec 13, 2026)
+            field(lcd, BATT_X + 1, 24, 4, 17, 15, b.as_bytes(), &st(&UI_12B, fillc, BG, Align::Center));
         }
-        let mut x = 212;
+        let mut x = BATT_X;
         // SBAR-8: on with nothing connected grey, connected blue; night red has only red, so there connected is the
         // rune cut out of a filled badge and on the rune alone.
         if self.bt_on || self.bt {
@@ -1184,6 +1230,30 @@ mod tests {
         assert_eq!(&v[cut..], "123\u{b0}49.249'W".as_bytes());
     }
 
+    /// A right-aligned value never covers its label: with a label too long for the style's column, the value
+    /// starts past the label's last inked pixel, and a value too long for what is left is cut rather than drawn
+    /// over it. About's version row (SELF-5.1, decision 518) has room for a dirty 0.9.10 build's whole version.
+    #[test]
+    fn kv_right_value_clear_of_a_long_label() {
+        let row = |label: &[u8], value: &[u8]| {
+            let mut fb = FrameBuffer::new();
+            kv(&mut fb, 40, 18, &KV_STATUS, label, value, GREEN, false, Cue::default());
+            fb
+        };
+        let inked = |fb: &FrameBuffer, x: i32, c: u16| (41..57).any(|y| fb.at(x, y) == c);
+        let label: &[u8] = b"Unofficial build";
+        assert!(8 + text4_width(label, &UI_12) > KV_STATUS.vx as i32, "the label runs past the value column");
+        for value in [&b"v0.9.8 abc1234+"[..], b"v0.9.10-rc1 abcdef12+ dirty"] {
+            let fb = row(label, value);
+            let last_label = (0..240).rev().find(|&x| inked(&fb, x, SUB)).expect("the label");
+            let first_value = (0..240).find(|&x| inked(&fb, x, GREEN)).expect("the value");
+            assert!(first_value > last_label, "{:?}: value at {first_value}, label to {last_label}", core::str::from_utf8(value));
+            assert!((first_value..240).all(|x| !inked(&fb, x, SUB)), "no label pixel among the value's");
+        }
+        assert!(text4_width(b"v0.9.10 1234567+", &UI_12) <= kv_value_w(&KV_STATUS, b"Unofficial"));
+        assert_eq!(kv_value_w(&KV_DETAIL, b"Any label at all"), 232 - KV_DETAIL.vx as i32, "a fixed column's room");
+    }
+
     #[test]
     fn meter_levels() {
         assert_eq!(meter_level(-140), 0);
@@ -1200,7 +1270,7 @@ mod tests {
     #[test]
     fn meter_peak_reads_apart_in_every_theme() {
         let row = |fb: &FrameBuffer, seg: i32, y: i32| (0..8).map(|dx| fb.at(10 + seg * 10 + dx, y)).collect::<std::vec::Vec<_>>();
-        for th in [crate::theme::DARK, crate::theme::DAYLIGHT, crate::theme::NIGHT_RED, crate::theme::CYBERPUNK] {
+        for th in [crate::theme::DARK, crate::theme::DAYLIGHT, crate::theme::NIGHT_RED, crate::theme::CYBERPUNK, crate::theme::COLOR] {
             crate::theme::set(th);
             let mut fb = FrameBuffer::new();
             // segments 0-2 lit, 3-5 empty, 6 the peak (a level of 7), 7-19 empty
@@ -1306,7 +1376,7 @@ mod tests {
     /// theme; night red stays red or black (DISP-18).
     #[test]
     fn status_bar_dry_mark() {
-        for t in [crate::theme::DARK, crate::theme::DAYLIGHT, crate::theme::NIGHT_RED, crate::theme::CYBERPUNK] {
+        for t in [crate::theme::DARK, crate::theme::DAYLIGHT, crate::theme::NIGHT_RED, crate::theme::CYBERPUNK, crate::theme::COLOR] {
             crate::theme::set(t);
             let off = StatusBar { gps: GpsState::Fix, bt: true, battery: 4, ..Default::default() };
             let on = StatusBar { dry: true, ..off };
@@ -1348,7 +1418,7 @@ mod tests {
     /// night red stays red or black (DISP-18).
     #[test]
     fn status_bar_vox_mark() {
-        for t in [crate::theme::DARK, crate::theme::DAYLIGHT, crate::theme::NIGHT_RED, crate::theme::CYBERPUNK] {
+        for t in [crate::theme::DARK, crate::theme::DAYLIGHT, crate::theme::NIGHT_RED, crate::theme::CYBERPUNK, crate::theme::COLOR] {
             crate::theme::set(t);
             let off = StatusBar { scan: true, watch: 3, inbox: 12, battery: 4, ..Default::default() };
             let on = StatusBar { vox: true, ..off };
@@ -1375,7 +1445,7 @@ mod tests {
         let (mut a, mut b) = (FrameBuffer::new(), FrameBuffer::new());
         StatusBar { gps: GpsState::Searching, ..Default::default() }.draw(&mut a, None);
         StatusBar { gps: GpsState::Fix, ..Default::default() }.draw(&mut b, None);
-        let x = 212 - 17;
+        let x = 202 - 17; // SBAR-9.2: left of the 26 px battery
         let px = |f: &FrameBuffer, c: u16| (0..SBAR_H).flat_map(|y| (x..x + 12).map(move |x| (x, y))).filter(|&(x, y)| f.at(x, y) == c).count();
         assert!(px(&b, GREEN) > 20 && px(&b, DIM) == 0, "a fix: green");
         assert!(px(&a, DIM) > 0 && px(&a, SUB) == 0 && px(&a, GREEN) == 0, "searching: dim");
@@ -1386,7 +1456,7 @@ mod tests {
     /// inside the right half, with DRY beside it too, in every theme.
     #[test]
     fn status_bar_lpm_mark() {
-        for t in [crate::theme::DARK, crate::theme::DAYLIGHT, crate::theme::NIGHT_RED, crate::theme::CYBERPUNK] {
+        for t in [crate::theme::DARK, crate::theme::DAYLIGHT, crate::theme::NIGHT_RED, crate::theme::CYBERPUNK, crate::theme::COLOR] {
             crate::theme::set(t);
             let off = StatusBar { battery: 2, ..Default::default() };
             for on in [StatusBar { lpm: true, ..off }, StatusBar { lpm: true, dry: true, ..off }] {
@@ -1432,17 +1502,38 @@ mod tests {
     /// it; at cut-off it is red and blinks (gone in the blink's off phase).
     #[test]
     fn status_bar_battery_colours() {
-        let bar = |tier: u8, cutoff: bool, blink_off: bool| {
-            let mut fb = FrameBuffer::new();
-            StatusBar { battery: 4, battery_tier: tier, battery_cutoff: cutoff, blink_off, ..Default::default() }.draw(&mut fb, None);
-            (fb.at(216, 9), fb.at(212, 10))
-        };
+        crate::theme::set(crate::theme::DARK);
         let m = crate::theme::map;
-        assert_eq!(bar(0, false, false), (m(BATT), m(SUB)));
-        assert_eq!(bar(1, false, false), (m(AMBER), m(SUB)));
-        assert_eq!(bar(2, false, false), (m(RED), m(RED)));
-        assert_eq!(bar(0, true, false), (m(RED), m(RED)));
-        assert_eq!(bar(0, true, true), (BG, BG), "the blink's off phase");
+        // (the number's pixels in colour `c` inside the body, the outline's left edge)
+        let bar = |pct: u8, tier: u8, cutoff: bool, blink_off: bool, c: u16| {
+            let mut fb = FrameBuffer::new();
+            StatusBar { battery: 4, battery_pct: pct, battery_tier: tier, battery_cutoff: cutoff, blink_off, ..Default::default() }.draw(&mut fb, None);
+            let n = (5..17).flat_map(|y| (204..226).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) == m(c)).count();
+            (n, fb.at(202, 10))
+        };
+        let lit = |r: (usize, u16)| r.0 > 10;
+        assert!(lit(bar(90, 0, false, false, BATT)) && bar(90, 0, false, false, BATT).1 == m(SUB), "green number, grey outline");
+        assert!(lit(bar(54, 1, false, false, AMBER)) && bar(54, 1, false, false, AMBER).1 == m(SUB));
+        assert!(lit(bar(18, 2, false, false, RED)) && bar(18, 2, false, false, RED).1 == m(RED), "red, the outline too");
+        assert!(lit(bar(90, 0, true, false, RED)) && bar(90, 0, true, false, RED).1 == m(RED), "the cut-off: red");
+        assert_eq!(bar(90, 0, true, true, RED), (0, BG), "the blink's off phase");
+    }
+
+    /// SBAR-9.2 (ferrite#571): the charge as a number over the icon; another value draws other pixels, and 100 fits
+    /// inside the body (nothing on its outline's columns but the outline).
+    #[test]
+    fn status_bar_battery_number() {
+        crate::theme::set(crate::theme::DARK);
+        let draw = |pct: u8| {
+            let mut fb = FrameBuffer::new();
+            StatusBar { battery: 4, battery_pct: pct, ..Default::default() }.draw(&mut fb, None);
+            (4..17).flat_map(|y| (203..227).map(move |x| (x, y))).map(|(x, y)| fb.at(x, y)).collect::<std::vec::Vec<u16>>()
+        };
+        assert_ne!(draw(82), draw(81), "the number follows the charge");
+        let mut fb = FrameBuffer::new();
+        StatusBar { battery: 4, battery_pct: 100, ..Default::default() }.draw(&mut fb, None);
+        let m = crate::theme::map;
+        assert!((4..17).all(|y| fb.at(202, y) == m(SUB) && fb.at(227, y) == m(SUB)), "100 inside the outline");
     }
 
     /// SBAR-2: the clock as hh:mm with Z when it is UTC; with no time, the callsign in its place.

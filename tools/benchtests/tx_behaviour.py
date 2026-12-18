@@ -65,7 +65,7 @@ TONE_LEAD_S = 0.2  # tonegen::TONE_LEAD_MS: the silent lead-in before the end to
 LEDS = "0 7 6"
 SCREEN_TIMEOUT, ON_TRANSMIT, WAKE_ON = "0 7 4 1", "0 7 4 3", "0 7 4 4"
 BATTERY_SAVE = "0 7 7"
-TRIM = "0 9 9 4"  # crystal trim: out of the menu until built (decision 276); 0 9 9 4 is now Terminal colour
+TRIM = "0 9 9 4"  # crystal trim: out of the menu until built (decision 276); 0 9 9 4 is now Cable log (bench builds)
 EXTEND_TX = bench.EXTEND_TX
 # Extend TX changes only on the radio, on its own screen (`set 0 8 8` is refused over the link): a hand step.
 EXTEND_HAND = "Extend TX is off: turn it on on the radio (MENU 0 8 8, its warning, OK) for this test, off after"
@@ -594,7 +594,7 @@ def carrier_s(raw):
 
 def modulation_tail(raw, before_end_s=(1.1, 0.6)):
     """The modulation (rms deviation, Hz) near the key-up's start and just before KEY off (the carrier's end less
-    the 0.5 s unkey hold): (start, end) or None without a carrier."""
+    the 0.2 s unkey hold, TX-47.7): (start, end) or None without a carrier."""
     k = bench._keyed_dev(raw)
     if not k:
         return None
@@ -991,7 +991,7 @@ def session_end_unkeys(r):
 
 @test("txb_key_off_end_tone", {"LINK-20.6": "all"}, 1, 1.5, 8)
 def key_off_end_tone(r):
-    """An end tone set, key then KEY off: KEY off answered; the end tone then about 400 ms of carrier on the SDR."""
+    """An end tone set, key then KEY off: KEY off answered; the end tone then about 200 ms of carrier on the SDR (TX-47.7)."""
     setting, slug_ = bench.ENDTONE_SETTINGS[0]
     r.setup()
     r.set(END_TONE, setting)
@@ -1204,7 +1204,7 @@ def relay_still(r):
         r.sleep(0.5)
         seen += [r.pins(["PC4"])["PC4"] for _ in range(2)]
         r.hold(k)
-    seen.append(r.pins(["PC4"])["PC4"])  # the unkey wait (400 ms hold + 100 ms)
+    seen.append(r.pins(["PC4"])["PC4"])  # the unkey wait (100 ms hold + 100 ms, TX-47.7)
     r.sleep(1.0)
     seen.append(r.pins(["PC4"])["PC4"])
     r.check(k.accepted, "keyed", k.refused)
@@ -1363,7 +1363,7 @@ def _cw_s(call):
 def cw_id(r):
     """CW ID every 10 min (0 8 6 2) with the radio's callsign (0 8 6 1) and the Beep end tone, after a restart
     (REBOOT, not keyed: the ID's timer starts at power-on). The first remote unkey: the end tone, then the
-    callsign's 700 Hz elements (20 wpm), then the carrier drops (the 400 ms hold) with nothing after; the one key-up
+    callsign's 700 Hz elements (20 wpm), then the carrier drops (the 100 ms hold, TX-47.7) with nothing after; the one key-up
     past the 5 s burst (the duty exception). A second key-up straight after: the end tone and no ID."""
     call = r.get(CALLSIGN)
     r.need(call and call != "Empty", "no callsign on the radio (0 8 6 1)")
@@ -1394,7 +1394,7 @@ def cw_id(r):
     r.check(bool(gaps) and abs(min(gaps) - 2 * CW_DIT_S) <= 0.025, "20 wpm: elements 120 ms apart at the closest",
             min(gaps) if gaps else None)
     hold = runs[-1][1] - cw[-1][1] if (runs and cw) else None
-    r.check(hold is not None and 0.3 <= hold <= 0.75, "then the carrier drops (the 400 ms hold, tx-dry 0.5 s)",
+    r.check(hold is not None and 0.1 <= hold <= 0.45, "then the carrier drops (the 100 ms hold, tx-dry 0.2 s)",
             None if hold is None else f"{hold:.2f} s after the last element")
     r.check(len(runs) == 1, "one carrier: the ID inside the key-up, nothing keyed after", runs)
     with r.capture(VHF, 1.0 + 1.0 + tone_s + 0.5 + 1.5, "second unkey: no ID", key_s=1.0, extra_tail=tone_s) as cap2:
@@ -1882,7 +1882,7 @@ class FakeRadio(bench.FakeRadio):
                                  / 1000 if endtone != "Off" else 0.0)
             steps = cw_steps(self.set[CALLSIGN])
             cw_s = sum(x for _, x in steps)
-            self.carriers[-1] = (on, t + seq + cw_s + 0.5, mhz, kind, dict(sig, cw_t0=t - on + seq, cw=steps))
+            self.carriers[-1] = (on, t + seq + cw_s + 0.2, mhz, kind, dict(sig, cw_t0=t - on + seq, cw=steps))
             self.last_id = t
         return r
 

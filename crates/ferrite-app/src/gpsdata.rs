@@ -78,12 +78,13 @@ impl Needs {
 }
 
 /// What needs a position now (GPS-1.5), from the App: `alarm` the arrival alarm armed ([`Arrival::armed`]).
-pub fn needs(app: &crate::App, alarm: bool) -> Needs {
+pub fn needs(app: &crate::App, alarm: bool, phone_send: bool) -> Needs {
     let set = app.settings();
     let c = app.aprs_cfg();
     let rad950 = app.rad950_open();
     Needs {
-        aprs: app.aprs_positions() && (c.mode() != 0 || c.after_voice) && !set.fixed_on,
+        // decision 442: the fixed position stands in; decision 549: so does a phone position beacons may send
+        aprs: app.aprs_positions() && (c.mode() != 0 || c.after_voice) && !set.fixed_on && !phone_send,
         screen: matches!(app.screen(), crate::Screen::Gps(_) | crate::Screen::Phased(_)),
         alarm,
         clock: set.clock_gps,
@@ -138,7 +139,9 @@ impl GpsAuto {
 /// GPS-1.5: Auto's look, once a turn of the UI loop (the firmware's and the simulator's): the needs from the App
 /// and the alarm, a real fix from `data`; [`crate::App::gps_cfg`] then says what the GPS task does.
 pub fn auto_step(app: &mut crate::App, data: &dyn Data, alarm: bool, now: u32) {
-    let n = needs(app, alarm);
+    // LINK-72.1: asked apart from the fix, which hides the phone's behind the radio's own (else, once the module had
+    // a fix, APRS would keep it awake for good)
+    let n = needs(app, alarm, data.phone_send());
     let fix = data.fix().is_some_and(|f| f.age_s != FIXED_AGE && !f.phone); // the radio's own fix (GPS-3.1)
     let (mode, lpm) = (app.settings().gps, app.low_power());
     app.gps_auto.step(now, mode, lpm, n, fix);
@@ -232,6 +235,11 @@ impl GpsData {
     /// GPS-3.1: the phone's position while fresh ([`PHONE_FRESH_MS`]), and its age now (s).
     fn phone_fresh(&self) -> Option<(crate::data::PhonePos, u32)> {
         self.phone.get().map(|(p, at)| (p, self.now.get().wrapping_sub(at))).filter(|&(_, ms)| ms < PHONE_FRESH_MS).map(|(p, ms)| (p, ms / 1000))
+    }
+
+    /// LINK-72.1: a fresh phone position sent with `SEND`, the radio's own fix or not.
+    pub fn phone_send(&self) -> bool {
+        self.phone_fresh().is_some_and(|(p, _)| p.send)
     }
 
     /// The fixed position from the settings (None: none set).
@@ -347,31 +355,12 @@ pub fn local_to_utc(local: u32, tz: u8) -> u32 {
     (local as i64 - q as i64 * 900) as u32
 }
 
-/// Metres between two positions (equirectangular: plenty for the arrival radii of 50 m to 1 km).
+/// Metres between two positions: the lists' flat-earth distance ([`dist_bearing`], within 0.5 % to a few hundred
+/// km; plenty for the arrival radii of 50 m to 1 km). One distance in the firmware, not a float copy beside it.
+///
+/// [`dist_bearing`]: crate::screens::lists::dist_bearing
 pub fn metres(a: Pos, b: Pos) -> u32 {
-    let lat = ((a.lat as f32 + b.lat as f32) * 0.5e-7).to_radians();
-    let dy = (a.lat - b.lat) as f32 * 1e-7;
-    let dx = (a.lon - b.lon) as f32 * 1e-7 * cos(lat);
-    let deg = sqrt(dx * dx + dy * dy);
-    (deg * 111_195.0) as u32
-}
-
-// no_std: the two float helpers the arrival check needs.
-fn cos(x: f32) -> f32 {
-    // Bhaskara-free: a short Taylor series is plenty for |x| <= 90 degrees.
-    let x2 = x * x;
-    1.0 - x2 / 2.0 + x2 * x2 / 24.0 - x2 * x2 * x2 / 720.0
-}
-
-fn sqrt(x: f32) -> f32 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    let mut r = x.max(1e-12);
-    for _ in 0..20 {
-        r = 0.5 * (r + x / r);
-    }
-    r
+    crate::screens::lists::dist_bearing(a, b).0
 }
 
 /// The arrival alarm (GPS-12): fires once when a current fix comes within `radius_m` of the waypoint being
@@ -432,14 +421,15 @@ impl Data for GpsData {
                 age_s: age.min(u16::MAX as u32) as u16,
                 utc_s: self.utc_now().map_or(0, |u| u % 86_400),
                 phone: false,
+                phone_send: false,
             });
         }
-        // GPS-3.1 (decision 388): then the phone's, while fresh, marked as the phone's (never beaconed)
+        // GPS-3.1 (decision 388): then the phone's, while fresh, marked as the phone's (beaconed only if sent so: LINK-72.1)
         if let Some((p, age)) = self.phone_fresh() {
-            return Some(Fix { pos: p.pos, three_d: p.alt_m.is_some(), alt_m: p.alt_m.unwrap_or(0) as i32, speed_kmh: 0, heading: 0, hdop_x10: 0, used: 0, age_s: age.min(u16::MAX as u32 - 1) as u16, utc_s: 0, phone: true });
+            return Some(Fix { pos: p.pos, three_d: p.alt_m.is_some(), alt_m: p.alt_m.unwrap_or(0) as i32, speed_kmh: 0, heading: 0, hdop_x10: 0, used: 0, age_s: age.min(u16::MAX as u32 - 1) as u16, utc_s: 0, phone: true, phone_send: p.send });
         }
         // GPS-3: the fixed position stands in, as an old 2D fix with nothing heard.
-        self.fixed.get().map(|pos| Fix { pos, three_d: false, alt_m: 0, speed_kmh: 0, heading: 0, hdop_x10: 0, used: 0, age_s: FIXED_AGE, utc_s: 0, phone: false })
+        self.fixed.get().map(|pos| Fix { pos, three_d: false, alt_m: 0, speed_kmh: 0, heading: 0, hdop_x10: 0, used: 0, age_s: FIXED_AGE, utc_s: 0, phone: false, phone_send: false })
     }
 
     fn fix_alt_dm(&self) -> Option<i32> {
@@ -516,14 +506,14 @@ mod tests {
         let fixed = Pos { lat: 1, lon: 2 };
         g.set_fixed(Some(fixed));
         let ph = Pos { lat: 491_000_000, lon: -1_231_000_000 };
-        g.set_phone(PhonePos { pos: ph, alt_m: Some(40), acc_m: 8, age_s: 10 });
+        g.set_phone(PhonePos { pos: ph, alt_m: Some(40), acc_m: 8, age_s: 10, send: false });
         let f = g.fix().unwrap();
         assert_eq!((f.pos, f.phone, f.age_s, f.alt_m, f.three_d), (ph, true, 10, 40, true), "the phone's before the fixed");
         g.tick(209_000); // 119 s old
         assert!(g.fix().unwrap().phone);
         g.tick(211_000); // 121 s old: stale
         assert_eq!(g.fix().unwrap().pos, fixed, "stale: the fixed position again");
-        g.set_phone(PhonePos { pos: ph, alt_m: None, acc_m: 8, age_s: 0 });
+        g.set_phone(PhonePos { pos: ph, alt_m: None, acc_m: 8, age_s: 0, send: false });
         g.set_fix(fix_at(211_000));
         g.tick(211_000);
         assert!(!g.fix().unwrap().phone, "the radio's own fix wins");
@@ -534,6 +524,32 @@ mod tests {
         app.set.fixed_on = true;
         app.set.fixed = fixed;
         assert_eq!(app.beacon_fix(phone_fix).map(|f| (f.pos, f.phone)), Some((fixed, false)), "the fixed position instead");
+    }
+
+    /// LINK-72.1 (decision 549): a phone position sent with SEND is beaconed, ahead of the fixed position (APRS-31's
+    /// Fixed source still sends the fixed one), until it goes stale.
+    #[test]
+    fn phone_position_sent_in_beacons() {
+        use crate::data::PhonePos;
+        let g = GpsData::new();
+        g.tick(100_000);
+        let fixed = Pos { lat: 1, lon: 2 };
+        g.set_fixed(Some(fixed));
+        let ph = Pos { lat: 491_000_000, lon: -1_231_000_000 };
+        g.set_phone(PhonePos { pos: ph, alt_m: None, acc_m: 8, age_s: 0, send: true });
+        let f = g.fix().unwrap();
+        assert!(f.phone && f.phone_send);
+        let app = crate::App::new(crate::tests::set(), crate::tests::alert());
+        assert_eq!(app.beacon_fix(Some(f)).map(|f| f.pos), Some(ph), "the phone's, no fixed position");
+        app.set.fixed_on = true;
+        app.set.fixed = fixed;
+        assert_eq!(app.beacon_fix(Some(f)).map(|f| f.pos), Some(ph), "the phone's, ahead of the fixed");
+        app.set.aprs_fixed = true;
+        assert_eq!(app.beacon_fix(Some(f)).map(|f| f.pos), Some(fixed), "APRS-31's Fixed source: the fixed");
+        g.set_fix(fix_at(100_000));
+        assert!(!g.fix().unwrap().phone && g.phone_send(), "the radio's own fix wins, the phone's still counts for GPS-1.5");
+        g.tick(221_000);
+        assert!(!g.phone_send(), "stale");
     }
 
     /// GPS-3: with no current fix, position users take the fixed position, or none; a current fix wins.
@@ -667,7 +683,7 @@ mod tests {
             0
         }
         fn fix(&self) -> Option<Fix> {
-            self.0.then_some(Fix { pos: Pos { lat: 1, lon: 2 }, three_d: true, alt_m: 0, speed_kmh: 0, heading: 0, hdop_x10: 0, used: 6, age_s: 1, utc_s: 0, phone: false })
+            self.0.then_some(Fix { pos: Pos { lat: 1, lon: 2 }, three_d: true, alt_m: 0, speed_kmh: 0, heading: 0, hdop_x10: 0, used: 6, age_s: 1, utc_s: 0, phone: false, phone_send: false })
         }
     }
 
@@ -678,18 +694,21 @@ mod tests {
         let mut app = auto_app();
         let timed = crate::aprs::AprsCfg { beacon: 2 + 3, ..crate::aprs::AprsCfg::DEFAULT };
         app.set_aprs(timed);
-        assert!(!needs(&app, false).any(), "APRS mode off: no need");
+        assert!(!needs(&app, false, false).any(), "APRS mode off: no need");
         app.set_aprs_mode(true);
-        assert!(needs(&app, false).aprs, "timed beacons, no fixed position");
+        assert!(needs(&app, false, false).aprs, "timed beacons, no fixed position");
         auto_step(&mut app, &F(false), false, 0);
         assert!(app.gps_cfg().on, "Auto powers the module (GPS-1.5)");
         app.settings_mut().fixed_on = true;
-        assert!(!needs(&app, false).aprs, "the fixed position stands in (GPS-3)");
+        assert!(!needs(&app, false, false).aprs, "the fixed position stands in (GPS-3)");
+        app.settings_mut().fixed_on = false;
+        assert!(!needs(&app, false, true).aprs, "so does a phone position beacons may send (LINK-72.1)");
+        app.settings_mut().fixed_on = true;
         app.settings_mut().fixed_on = false;
         app.set_aprs(crate::aprs::AprsCfg { beacon: 0, ..timed });
-        assert!(!needs(&app, false).aprs, "beacons off");
+        assert!(!needs(&app, false, false).aprs, "beacons off");
         app.set_aprs(crate::aprs::AprsCfg { beacon: 0, after_voice: true, ..timed });
-        assert!(needs(&app, false).aprs, "a beacon after voice");
+        assert!(needs(&app, false, false).aprs, "a beacon after voice");
     }
 
     /// GPS-1.5 (b), (c): a GPS screen open (position, satellites, waypoints, go to) or the arrival alarm armed
@@ -698,18 +717,18 @@ mod tests {
     fn auto_needs_a_gps_screen_or_the_alarm() {
         use crate::screens::nav::Dest;
         let mut app = auto_app();
-        assert!(!needs(&app, false).any(), "home, nothing needs a position");
+        assert!(!needs(&app, false, false).any(), "home, nothing needs a position");
         for d in [Dest::GpsPosition, Dest::Waypoints] {
             app.open(d);
-            assert!(needs(&app, false).screen);
+            assert!(needs(&app, false, false).screen);
         }
         for p in [crate::screens::gps::Page::Satellites, crate::screens::gps::Page::Go] {
             app.screen = crate::Screen::Gps(crate::screens::gps::Gps::new(p));
-            assert!(needs(&app, false).screen);
+            assert!(needs(&app, false, false).screen);
         }
         app.go_home();
-        assert!(!needs(&app, false).any());
-        assert!(needs(&app, true).alarm, "the arrival alarm armed (Arrival::armed)");
+        assert!(!needs(&app, false, false).any());
+        assert!(needs(&app, true, false).alarm, "the arrival alarm armed (Arrival::armed)");
         let mut a = Arrival::default();
         assert!(!a.armed(100), "no waypoint being gone to: a stored waypoint alone is not a need");
         a.target(Some((0, Pos { lat: 0, lon: 0 })));
@@ -724,14 +743,14 @@ mod tests {
         let mut app = auto_app();
         app.open(Dest::Satellites);
         assert!(app.sat_open());
-        assert!(needs(&app, false).sat, "the tracker, no fixed position");
+        assert!(needs(&app, false, false).sat, "the tracker, no fixed position");
         auto_step(&mut app, &F(false), false, 0);
         assert!(app.gps_cfg().on, "Auto powers the module for the tracker");
         app.settings_mut().fixed_on = true;
-        assert!(!needs(&app, false).sat, "the fixed position stands in (GPS-3)");
+        assert!(!needs(&app, false, false).sat, "the fixed position stands in (GPS-3)");
         app.settings_mut().fixed_on = false;
         app.go_home();
-        assert!(!needs(&app, false).any(), "the tracker closed");
+        assert!(!needs(&app, false, false).any(), "the tracker closed");
     }
 
     /// GPS-1.5 (a), APRS-29.2: Tracker (beacons only, APRS mode itself off) needs a position like APRS mode does,
@@ -741,12 +760,12 @@ mod tests {
         let mut app = auto_app();
         app.set_aprs_select(1);
         assert!(!app.aprs_on() && app.aprs_positions(), "Tracker: APRS mode off, beacons on");
-        assert!(needs(&app, false).aprs, "Tracker's beacons need a position");
+        assert!(needs(&app, false, false).aprs, "Tracker's beacons need a position");
         app.settings_mut().fixed_on = true;
-        assert!(!needs(&app, false).aprs, "the fixed position stands in (GPS-3)");
+        assert!(!needs(&app, false, false).aprs, "the fixed position stands in (GPS-3)");
         app.settings_mut().fixed_on = false;
         app.set_aprs_select(0);
-        assert!(!needs(&app, false).aprs, "Off needs nothing");
+        assert!(!needs(&app, false, false).aprs, "Off needs nothing");
     }
 
     /// GPS-1.5: when the last need ends the module powers off a minute later, and a screen closed and opened

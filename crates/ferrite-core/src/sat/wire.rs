@@ -101,7 +101,7 @@ pub fn decode(b: &[u8]) -> Result<Sat, &'static str> {
         };
         *t = Transponder { up: u32_at(b, o), down: u32_at(b, o + 4), tone: u16_at(b, o + 8), arm: u16_at(b, o + 10), kind };
         if !t.in_band() {
-            return Err("transponders: 144-148 and 430-440 MHz only (SAT-13)");
+            return Err("transponders: 144-148 and 430-440 MHz; receive only, 64-630 or 756-1300 MHz (SAT-13, SAT-28)");
         }
         if t.tone > 2_541 || t.arm > 2_541 {
             return Err("tones: 254.1 Hz at most");
@@ -185,6 +185,9 @@ mod tests {
         let mut s = so50();
         s.tps[0].down = 29_400_000; // 10 m
         assert!(decode(&encode(&s)).unwrap_err().contains("SAT-13"));
+        // SAT-28: a two-way transponder's downlink stays on 2 m or 70 cm
+        s.tps[0].down = 40_100_000;
+        assert!(decode(&encode(&s)).is_err(), "401 MHz with an uplink");
         let mut b = encode(&so50());
         b[8] = 0;
         assert!(decode(&b).is_err(), "no name");
@@ -192,6 +195,27 @@ mod tests {
         b[2] = 6;
         assert!(decode(&b).is_err());
         assert!(decode(&b[..100]).is_err());
+    }
+
+    /// SAT-28: a receive-only transponder (no uplink, or a beacon) may listen anywhere the two chips receive above
+    /// HF: 400-402 MHz, 137 MHz, 1.26 GHz; not HF (the relay), not the 630-756 MHz gap, not past 1300 MHz.
+    #[test]
+    fn receive_only_downlinks_go_where_the_chips_receive() {
+        let rx = |up: u32, down: u32, kind: Kind| {
+            let mut s = so50();
+            s.tps[0] = Transponder { up, down, tone: 0, arm: 0, kind };
+            decode(&encode(&s)).is_ok()
+        };
+        for down in [40_100_000, 13_750_000, 126_000_000, 6_400_000, 63_000_000, 130_000_000] {
+            assert!(rx(0, down, Kind::Beacon), "{down}");
+            assert!(rx(0, down, Kind::Voice), "no uplink: receive only, {down}");
+        }
+        assert!(rx(14_585_000, 40_100_000, Kind::Beacon), "a beacon never transmits; its uplink is still 2 m");
+        assert!(!rx(15_000_000, 40_100_000, Kind::Beacon), "an uplink it names stays on 2 m or 70 cm");
+        for down in [2_940_000, 6_399_999, 70_000_000, 130_000_010] {
+            assert!(!rx(0, down, Kind::Beacon), "{down}");
+        }
+        assert!(super::super::sat_band(14_400_000) && super::super::sat_band(44_000_000) && !super::super::sat_band(40_100_000));
     }
 
     /// SAT-18, SAT-21: the info record; the per-satellite choices.

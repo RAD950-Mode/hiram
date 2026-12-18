@@ -758,7 +758,7 @@ class Modes:
 
     def hold_s(self):
         """TX-47.2: the carrier held past the unkey (0.5 s on tx-dry); the status reads keyed through it."""
-        return self.cfg["sweeps"]["endtones"].get("hold_s", 0.5)
+        return self.cfg["sweeps"]["endtones"].get("hold_s", 0.2)
 
     def vox_planned(self, tone_s, tail):
         """A VOX key-up's longest length: the tone, the envelope's fall, the tail, the unkey's carrier hold and a
@@ -804,7 +804,7 @@ class Modes:
         ok_tail = None
         if runs and t_tone_end:
             drop = ev["t_capture"] + runs[-1][1] - t_tone_end
-            hold = self.cfg["sweeps"]["endtones"]["hold_s"]  # TX-47.2 on tx-dry: the carrier 0.5 s past the unkey
+            hold = self.cfg["sweeps"]["endtones"]["hold_s"]  # TX-47.2, TX-47.7 on tx-dry: the carrier 0.2 s past the unkey
             want = self.tail_s(tail) + (self.cal["decay_s"] or 0) + hold
             ok_tail = abs(drop - want) <= self.mc["vox_tail_tol_s"]
             c.append(_chk(f"carrier ends {tail} after the envelope falls, + the {hold:g} s unkey hold ({want:.2f} s after the tone, "

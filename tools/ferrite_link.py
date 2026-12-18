@@ -27,6 +27,9 @@ the radio's side is ferrite-core's link.rs and ferrite-app's link.rs).
     python3 tools/ferrite_link.py PORT msgs                       # APRS messages in and out, newest first (LINK-44)
     python3 tools/ferrite_link.py PORT msg-send CALL "TEXT"       # queue an APRS message as compose does (LINK-45)
     python3 tools/ferrite_link.py PORT msg-delete in|out CALL "TEXT"  # delete the newest such message (LINK-52)
+    python3 tools/ferrite_link.py PORT msg-read [CALL]  # messages to us from CALL read (all with none; LINK-52.1)
+    python3 tools/ferrite_link.py PORT fixed-pos [LAT LON | none]  # the fixed position, 0 6 9 (LINK-76)
+    python3 tools/ferrite_link.py PORT acars                     # ACARS's messages, newest first (LINK-77)
     python3 tools/ferrite_link.py PORT subscribe [heard,msgs,ui,log] [--seconds N] [--screen]   # print pushed events (log: LINK-57)
     python3 tools/ferrite_link.py PORT audio [SECONDS [FILE.wav]]   # receive audio over the cable to a WAV (LINK-13.4)
     python3 tools/ferrite_link.py PORT audio SECONDS FILE.wav --raw [12000|16000]   # bench builds: the decoders' samples, 12-bit PCM (LINK-13.9)
@@ -92,6 +95,9 @@ Z = 0x7D  # LINK-51: a compressed frame (| 0x80 for an answer): the inner type, 
 LOG_SOURCES = ["APRS", "Pager", "SAME", "DSC", "AIS", "DTMF", "Selcall", "GPS"]  # LINK-42's source byte
 SUBSCRIBE, EVENT, HEARD, MSGS, MSG_SEND, MSG_STOP = 0x50, 0x51, 0x52, 0x53, 0x54, 0x55  # LINK-43 - LINK-49
 MSG_DELETE = 0x59  # LINK-52
+MSG_READ = 0x5A  # LINK-52.1
+FIXED_POS = 0x3A  # LINK-76 (offset from 0x38 in Hiram to preserve CW_SEND = 0x38)
+ACARS = 0x39  # LINK-77
 AUDIO, AUDIO_DATA = 0x56, 0x57  # LINK-13.4: receive audio (the cable only)
 AUDIO_RAW = 0x58  # LINK-13.9: the bench's raw stream
 SETTINGS, CHANNEL, ZONE, PRESET, APRS = 1, 2, 3, 4, 5
@@ -107,7 +113,8 @@ CW_SEND = 0x38  # Hiram CW keyer text send / abort / memory get-set (`0x01` pref
 QUICK, WAYPOINT, DTMF = 8, 9, 10  # LINK-54 - LINK-56: flags + text; name(16) <ii lat, lon, source; len + symbols + name
 WP_ADD = 0xFFFF  # LINK-55: WRITE_MANY's index for a new waypoint
 PRESET_SKIPS = 11  # LINK-58: a range preset's skipped frequencies, <I each (10 Hz), 0-48; b"" clears
-ONE_FRAME = (CHANNEL, ZONE, PRESET, CONTACT, POSITION, QUICK, WAYPOINT, DTMF, PRESET_SKIPS)  # READ_MANY/WRITE_MANY only; READ/WRITE are for SETTINGS and APRS (LINK-21)
+PAGER_NAME = 17  # LINK-75: a pager name, <I capcode + name (12, 0-padded); b"" clears
+ONE_FRAME = (CHANNEL, ZONE, PRESET, CONTACT, POSITION, QUICK, WAYPOINT, DTMF, PRESET_SKIPS, PAGER_NAME)  # READ_MANY/WRITE_MANY only; READ/WRITE are for SETTINGS and APRS (LINK-21)
 # SUBSCRIBE's mask and flags, EVENT's kinds (Appendix G)
 SUB_HEARD, SUB_MSGS, SUB_UI, SUB_LOG, RENEW = 1, 2, 4, 8, 1
 EV_HEARD, EV_MSG, EV_MSG_STATE, EV_UI, EV_LOG = 1, 2, 3, 4, 5
@@ -1165,7 +1172,10 @@ def parse_message(b):
 def aprs_cfg(rec):
     """LINK-43: the APRS record."""
     f5k, beacon, power, path, digi, after, ssid = struct.unpack("<HBBBBBB", rec[:8])
-    return {"freq_mhz": f5k * 0.005 if f5k else "region's", "beacon_mode": beacon & 0x7F, "beacon_paused": bool(beacon & 0x80),
+    if len(rec) > 129:  # APRS-15.4 (0.9.12): the frequency's top byte (70 cm), then smart beaconing (APRS-24.2)
+        f5k |= rec[129] << 16
+    sb = {"smart_preset": ["walking", "cycling", "driving", "custom"][rec[130] & 3], "smart_custom": list(rec[131:138])} if len(rec) >= 138 else {}
+    return sb | {"freq_mhz": f5k * 0.005 if f5k else "region's", "beacon_mode": beacon & 0x7F, "beacon_paused": bool(beacon & 0x80),
             "power": ["low", "mid", "high"][power], "path": path, "digipeater": bool(digi & 1), "digi_mycall": bool(digi & 2),
             "digi_wait_s": digi >> 4 & 7, "beacon_after_voice": bool(after), "ssid": ssid,
             "custom_path": rec[8:24].split(b"\x00")[0].decode("ascii", "replace"),
@@ -1734,6 +1744,49 @@ def run(link, a):
         way, call, body = a.args[0], a.args[1].encode("ascii"), a.args[2].encode("ascii")
         link.ok(MSG_DELETE, bytes([way == "in"]) + bytes([len(call)]) + call + bytes([len(body)]) + body)
         print("deleted")
+    elif a.cmd == "msg-read":
+        # msg-read [CALL]: messages to us from CALL (any case) read on the radio; none given: all (LINK-52.1)
+        call = a.args[0].encode("ascii") if a.args else b""
+        r = link.ok(MSG_READ, bytes([len(call)]) + call)
+        print(f"{r[0]} read")
+    elif a.cmd == "fixed-pos":
+        # fixed-pos LAT LON: the fixed position set (its altitude kept); fixed-pos none: cleared (LINK-76)
+        if a.args and a.args[0] == "none":
+            link.ok(FIXED_POS, bytes([0]))
+            print("fixed position cleared")
+        elif len(a.args) == 2:
+            lat, lon = (round(float(v) * 1e7) for v in a.args)
+            link.ok(FIXED_POS, bytes([1]) + struct.pack("<iih", lat, lon, 0x7FFF))
+            print(f"fixed position {a.args[0]},{a.args[1]}")
+        else:
+            sys.exit("fixed-pos LAT LON, or fixed-pos none")
+    elif a.cmd == "acars":
+        # acars: listening, the frequency, then each message with its whole text, read in steps (LINK-77)
+        def head(r):
+            flags, freq, n, ver = struct.unpack_from("<BIBI", r)
+            return flags & 1, freq * 10, n, ver
+        listening, hz, n, ver = head(link.ok(ACARS))
+        print(f"{'listening' if listening else 'not listening'} on {hz / 1e6:.3f} MHz, {n} messages (version {ver})")
+        for i in range(n):
+            text, fields = b"", None
+            while True:
+                r = link.ok(ACARS, struct.pack("<BH", i, len(text)))[10:]
+                ago, fl = struct.unpack_from("<IB", r)
+                label, freq = r[5:7], struct.unpack_from("<I", r, 13)[0]
+                reg, flight, msgno = (r[17:24], r[24:30], r[30:34])
+                total = struct.unpack_from("<H", r, 34)[0]
+                fields = fields or (ago, fl, label, freq, reg, flight, msgno)
+                text += r[36:]
+                if len(text) >= total or len(r) == 36:
+                    break
+            ago, fl, label, freq, reg, flight, msgno = fields
+            way = "up" if fl & 2 else "down"
+            marks = "".join(m for b, m in ((1, " CRC"), (4, " cut"), (8, " gaps"), (16, " data")) if fl & b)
+            name = lambda b: b.decode("ascii", "replace").strip(". \x00")
+            print(f"{i:2} {ago:5}s ago {freq * 10 / 1e6:.3f} {way:4} {label.decode('ascii', 'replace')} "
+                  f"{name(reg):8} {name(flight):7} {name(msgno):4}{marks}")
+            if text:
+                print("     " + text.decode("ascii", "replace").replace("\r\n", "\n     ").replace("\n", "\n     "))
     elif a.cmd == "subscribe":
         what = (a.args[0] if a.args else "heard,msgs,ui").split(",")
         return subscribe(link, what, a.seconds if a.seconds != 5.0 else 3600, a.screen)

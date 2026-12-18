@@ -36,6 +36,8 @@ pub enum Ev {
     Key(u8),
     Fault(u8),
     Unkey(u8),
+    /// TONE-21.1: the keyed chip's microphone off.
+    MicOff(u8),
     Muted(bool),
     EndTone,
     CwId,
@@ -186,6 +188,9 @@ impl Hw for RecHw {
     }
     fn unkey_chip(&mut self, n: u8) {
         self.rec(Ev::Unkey(n));
+    }
+    fn mic_off(&mut self, n: u8) {
+        self.rec(Ev::MicOff(n));
     }
     async fn end_tone(&mut self) {
         self.rec(Ev::EndTone);

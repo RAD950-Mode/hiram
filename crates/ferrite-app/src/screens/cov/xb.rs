@@ -153,3 +153,44 @@ fn radio_refusals_fit() {
         t.draw();
     }
 }
+
+/// XB-21: the start page checks transmit on the output side's own transmit frequency (its shift or split) in one-way.
+#[test]
+fn one_way_uses_output_offset() {
+    let mut t = start_page();
+    let s2 = t.app.set.xb.side2 as usize;
+    t.app.slots[s2].cfg.offset = -500_000; // -5 MHz repeater shift on side 2
+    // Navigate to Direction (cell 8): Down -> Power (2), Down -> Tone gate (5), Down -> Direction (8)
+    t.taps(&[Key::Down, Key::Down, Key::Down]);
+    t.knob(1); // 1 -> 2
+    assert_eq!(t.app.set.xb.dir(), 1);
+    t.draw();
+    t.shows("1 -> 2");
+    t.shows("One-way TX");
+
+    // Starting sends TxPlan with side 2's offset TX frequency
+    let want_tx = crate::screens::transmit::tx_freq(&t.app, s2 as u8);
+    assert_ne!(want_tx, t.app.slot(s2 as u8).freq());
+    t.cmds();
+    t.tap(Key::Hash);
+    assert!(xb::running(&t.app), "{}", t.toast());
+    let cmds = t.cmds();
+    assert!(cmds.iter().any(|c| matches!(c, RadioCmd::TxPlan { tx, .. } if *tx == want_tx)), "{cmds:?}");
+    t.live.mode = ModeLive::Xb(XbLive::default());
+    t.wait(100);
+    t.shows("listening");
+
+    // Downlink/target side receiving while ready shows green RX tag
+    t.live.slots[s2].squelch_open = true;
+    t.live.slots[s2].rssi = -70;
+    t.wait(100);
+    t.shows("RX");
+
+    // Passing (1 -> 2) shows the actual offset TX frequency on the OUT card
+    t.live.slots[s2].squelch_open = false;
+    t.live.mode = ModeLive::Xb(XbLive { state: 1, pass_s: 5, rssi: -65, ..Default::default() });
+    t.wait(100);
+    let tx_str = crate::screens::w::freq3(want_tx);
+    t.shows(core::str::from_utf8(tx_str.as_bytes()).unwrap());
+    t.shows("TX Low");
+}

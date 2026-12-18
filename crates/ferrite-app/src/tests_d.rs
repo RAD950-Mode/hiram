@@ -195,6 +195,100 @@ fn dry_tx_on_the_transmit_screen() {
     assert!(r.iter().any(|x| x.starts_with("bar") && x.contains(" dry=1")), "{r:?}");
 }
 
+/// DISP-18.3: 0 7 1 2 (the Colour theme's colour) is greyed, "Colour theme only", unless the theme is Colour:
+/// the knob doesn't change it there; with Colour on, it does. The terminal still sets it (its dumps keep the colour).
+#[test]
+fn colour_row_is_greyed_outside_the_colour_theme() {
+    let mut t = T::new();
+    t.app.settings_mut().theme = 0; // Dark
+    assert_eq!(crate::screens::groups::greyed_on_menu(&t.app, &[7, 1, 2]), Some("Colour theme only"));
+    menu0(&mut t, &[7, 1]);
+    t.tap(Key::Down);
+    let before = t.app.settings().theme_color;
+    t.knob(1);
+    assert_eq!(t.app.settings().theme_color, before, "greyed: the knob changes nothing");
+    t.app.settings_mut().theme = ferrite_ui::theme::COLOR;
+    assert_eq!(crate::screens::groups::greyed_on_menu(&t.app, &[7, 1, 2]), None);
+    t.knob(1);
+    assert_ne!(t.app.settings().theme_color, before, "Colour on: the knob picks the colour");
+    assert_eq!(crate::screens::groups::greyed(&t.app, &[7, 1, 2]), None, "never greyed for the terminal");
+}
+
+/// PIN-1.1: Low Power Mode saved as On comes on at the first tick after power on; the PIN stays up until it's
+/// right (it went home: a Discord report, Nov 30, 2026). Auto Low Power Mode on a low battery likewise.
+#[test]
+fn low_power_mode_never_skips_the_power_on_pin() {
+    let mut t = T::new();
+    {
+        let s = t.app.settings_mut();
+        (s.pin, s.pin_len, s.pin_mode, s.lpm) = (1234, 4, 1, 1);
+    }
+    t.app.ask_pin();
+    t.wait(2_000);
+    assert!(t.app.low_power(), "Low Power Mode came on");
+    assert!(matches!(t.app.screen(), Screen::Pin(_)), "the PIN is still asked");
+    t.hold(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::Pin(_)), "hold BACK doesn't skip it");
+    for d in [1, 2, 3, 4] {
+        t.tap(Key::Digit(d));
+    }
+    t.tap(Key::Menu);
+    assert_eq!(t.app.screen(), Screen::Home, "the right PIN goes home");
+    assert!(t.app.low_power());
+}
+
+/// PIN-1.1: a screen that opens by itself over the power-on PIN (an alert, WX-4) doesn't lead past it: hold BACK
+/// or BACK from it comes back to the PIN.
+#[test]
+fn an_alert_over_the_power_on_pin_leads_back_to_it() {
+    let mut t = T::new();
+    {
+        let s = t.app.settings_mut();
+        (s.pin, s.pin_len, s.pin_mode) = (1234, 4, 1);
+    }
+    t.app.ask_pin();
+    t.app.open_alert();
+    assert!(!matches!(t.app.screen(), Screen::Pin(_)), "the alert is up");
+    t.hold(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::Pin(_)), "hold BACK: the PIN, not home");
+    t.app.open_alert();
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::Pin(_)), "BACK: the PIN");
+}
+
+/// PIN-3: three misses at unlock, the 30 s wait, then the right PIN: the next lock and unlock asks with no wait
+/// (a Discord report on 0.9.8 waited about 800 s here: decision 498's fix in 0.9.9).
+#[test]
+fn right_pin_after_a_wait_owes_nothing() {
+    let mut t = T::new();
+    {
+        let s = t.app.settings_mut();
+        (s.pin, s.pin_len, s.pin_mode) = (1234, 4, 2);
+    }
+    let pin = |t: &mut T, ds: [u8; 4]| {
+        for d in ds {
+            t.tap(Key::Digit(d));
+        }
+        t.tap(Key::Menu);
+    };
+    t.hold(Key::Hash); // lock
+    t.hold(Key::Hash); // unlock: the PIN
+    assert!(matches!(t.app.screen(), Screen::Pin(_)));
+    for _ in 0..3 {
+        pin(&mut t, [9, 9, 9, 9]);
+    }
+    assert_eq!(t.app.settings().pin_wait, 30);
+    t.wait(30_500);
+    t.wake();
+    pin(&mut t, [1, 2, 3, 4]);
+    assert_eq!((t.app.settings().pin_misses, t.app.settings().pin_wait), (0, 0), "the right PIN clears both");
+    t.hold(Key::Hash); // lock again
+    t.hold(Key::Hash); // unlock: no wait owed
+    assert!(matches!(t.app.screen(), Screen::Pin(_)));
+    pin(&mut t, [1, 2, 3, 4]);
+    assert!(!matches!(t.app.screen(), Screen::Pin(_)), "unlocked at once");
+}
+
 /// PIN-1 to PIN-3, KEY-16: set a PIN; at power on nothing else works until it's right (hold BACK and PTT
 /// included); three misses wait 30 s.
 #[test]
@@ -392,8 +486,8 @@ fn alert_screen() {
 #[test]
 fn groups_change_values() {
     let mut t = T::new();
-    menu0(&mut t, &[7, 1]);
-    assert_eq!(t.app.screen(), Screen::Group(Group { g: 7, sub: 0, row: 0 }));
+    menu0(&mut t, &[7, 1]); // DISP-18.2: 0 7 1's list, on Theme
+    assert_eq!(t.app.screen(), Screen::Group(Group { g: 7, sub: 1, row: 0 }));
     t.knob(1);
     assert_eq!(t.app.settings().theme, 1);
     t.tap(Key::Hash);
@@ -463,6 +557,23 @@ fn same_header_raises_the_alert() {
     // SAME off (MENU 0 4 5 1): nothing.
     t.app.settings_mut().same = false;
     assert!(!t.app.same_alert(&h, 2, 16_255_000));
+}
+
+/// WX-10 (ferrite#564): with a location code set, a warning listing more than four areas matches on any of them,
+/// the sixth too, and the screen names the matching one; it once read past the four kept areas and the radio
+/// restarted. A code in none of them: no alert.
+#[test]
+fn same_location_code_matches_any_of_many_areas() {
+    use ferrite_core::same::parse;
+    use ferrite_core::txplan::Region;
+    let h = parse(b"ZCZC-WXR-TOR-024001-024003-024005-024009-024011-024013+0045-2761828-KLWX/NWS-").unwrap();
+    let mut t = T::new();
+    t.app.settings_mut().set_region(Some(Region::Us));
+    t.app.settings_mut().same_codes[0] = 24_099;
+    assert!(!t.app.same_alert(&h, 2, 16_255_000), "not one of ours");
+    t.app.settings_mut().same_codes[1] = 24_013;
+    assert!(t.app.same_alert(&h, 2, 16_255_000), "the sixth area is ours");
+    assert_eq!(t.app.alert_info.areas.as_bytes(), b"024013 +5");
 }
 
 /// Location codes: with some set, a warning raises the alert only when one of its areas is in the list;
@@ -647,7 +758,8 @@ fn owner_card_from_setup_to_boot() {
 }
 
 /// D13: the owner card is user data. Fields as long as Settings holds, in characters the fonts lack, stay in
-/// their 12..228 column; a failed check shows the logo screen instead (BOOT-10).
+/// their 12..228 column; a failed check shows the logo screen instead (BOOT-10). SETUP-11, ferrite#378: the
+/// 40-character e-mail takes two lines, all of it shown, inside the column and above the bottom line.
 #[test]
 fn owner_card_clips_and_yields_to_a_failure() {
     use ferrite_ui::boot::{self, BootInfo, Check, State};
@@ -656,7 +768,8 @@ fn owner_card_clips_and_yields_to_a_failure() {
     s.set_callsign(b"WWWWWWWWWWWW"); // more than Text<10> holds: cut at 10
     s.owner[0].set("\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}\u{e9}".as_bytes()); // 20 bytes: 10 '?'
     s.owner[1].set(&[0xFF; 20]);
-    s.owner[2].set(b"MMMMMMMMMMMMMMMMMMMMMMMMMM");
+    s.set_owner_line(2, &[b'M'; 44]); // cut at 40
+    assert_eq!(s.owner_line(2).len(), 40);
     let ok = [Check { label: "MCU", value: "", state: State::Ok }];
     let mut fb = FrameBuffer::new();
     fb.px.fill(0x1234);
@@ -666,6 +779,16 @@ fn owner_card_clips_and_yields_to_a_failure() {
             assert_eq!(fb.at(x, y), BG, "ink outside the column at {x},{y}");
         }
     }
+    assert_eq!(count_px(&fb, 194, 262, |c| c != BG), 0, "nothing between the e-mail and the bottom line");
+    // Both e-mail lines carry M's, and together all 40 of them: each M inks the same pixels.
+    let m = |y0, y1| count_px(&fb, y0, y1, |c| c != BG);
+    let (l1, l2) = (m(160, 177), m(177, 194));
+    assert!(l1 > 0 && l2 > 0, "two e-mail lines: {l1}, {l2}");
+    let mut one = FrameBuffer::new();
+    let o = ferrite_ui::boot::Owner { name: b"", phone: b"x", email: b"M", email_more: b"" };
+    boot::draw(&mut one, &BootInfo { version: "v0.1.0", callsign: None, line: None, owner: Some(o), checks: &ok, note: None });
+    let per = count_px(&one, 160, 177, |c| c != BG);
+    assert_eq!(l1 + l2, 40 * per, "all 40 characters drawn");
     assert!(count_px(&fb, 80, 96, |c| c != BG) > 100, "the unknown characters drew as '?'");
     let fail = [Check { label: "MCU", value: "", state: State::Fail }];
     boot::draw(&mut fb, &BootInfo { version: "v0.1.0", callsign: s.boot_callsign(), line: s.boot_line(), owner: s.boot_owner(), checks: &fail, note: None });

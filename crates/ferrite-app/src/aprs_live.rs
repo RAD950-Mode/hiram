@@ -40,6 +40,118 @@ pub fn kiss_frame<'a>(r: &uaprs::kiss::Received<'a>, params: &mut uaprs::kiss::P
     }
 }
 
+/// KISS-2.1 (decision 516): the shortest TX delay a client's frames go out with, 100 ms (10 ms units; the bottom of
+/// 0 5 9 3's range, APRS-48): with less, the frame starts before most receivers' squelch has opened.
+pub const KISS_TXDELAY_MIN: u8 = 10;
+
+/// KISS-2.1: the client's TX delay (KISS command 1, 10 ms units), raised to [`KISS_TXDELAY_MIN`].
+pub fn kiss_txdelay(asked: u8) -> u8 {
+    asked.max(KISS_TXDELAY_MIN)
+}
+
+/// KISS-14 (decision 516): the bytes [`KissQueue`] holds, frames and their 3-byte headers: three of the longest
+/// frames, or about ten APRS packets.
+pub const KISS_QUEUE: usize = 1024;
+
+/// KISS-14 (decision 516): the client's frames waiting to go, in order, each with the TX delay it was sent with
+/// (KISS-2). A client sends several frames at once (an AX.25 connection's window, a message and a position);
+/// before, one waited and the rest were dropped as they came, so a connected-mode packet session lost frames on
+/// every window and timed out (ferrite#286). Frames sit back to back: a length (2 bytes, little-endian), the TX
+/// delay (10 ms units), the frame. A frame that doesn't fit is dropped and counted ([`KissQueue::dropped`]).
+pub struct KissQueue<const N: usize = KISS_QUEUE> {
+    buf: [u8; N],
+    used: usize,
+    frames: u8,
+    dropped: u32,
+}
+
+impl<const N: usize> Default for KissQueue<N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize> KissQueue<N> {
+    const HEAD: usize = 3;
+
+    pub const fn new() -> Self {
+        KissQueue { buf: [0; N], used: 0, frames: 0, dropped: 0 }
+    }
+
+    /// `frame` (with its TX delay) at the back. False, and counted, when there is no room for it.
+    pub fn push(&mut self, frame: &[u8], txdelay_10ms: u8) -> bool {
+        let need = Self::HEAD + frame.len();
+        if frame.len() > FRAME_MAX || self.used + need > N || self.frames == u8::MAX {
+            self.dropped = self.dropped.wrapping_add(1);
+            return false;
+        }
+        let at = self.used;
+        self.buf[at..at + 2].copy_from_slice(&(frame.len() as u16).to_le_bytes());
+        self.buf[at + 2] = txdelay_10ms;
+        self.buf[at + Self::HEAD..at + need].copy_from_slice(frame);
+        self.used += need;
+        self.frames += 1;
+        true
+    }
+
+    /// The front frame's length, if any.
+    fn front_len(&self) -> Option<usize> {
+        (self.frames > 0).then(|| u16::from_le_bytes([self.buf[0], self.buf[1]]) as usize)
+    }
+
+    /// The front frame into `out` (at least its length): its length and TX delay. The rest move up.
+    pub fn pop(&mut self, out: &mut [u8]) -> Option<(usize, u8)> {
+        let len = self.front_len()?;
+        let txdelay = self.buf[2];
+        out[..len].copy_from_slice(&self.buf[Self::HEAD..Self::HEAD + len]);
+        self.drop_front();
+        Some((len, txdelay))
+    }
+
+    /// KISS-14: as many frames from the front as fit in `buf` ([`ferrite_core::audio::burst_push`]'s layout), for
+    /// one key-up: the bytes used, the frames, and the first frame's TX delay (the burst's).
+    pub fn pop_burst(&mut self, buf: &mut [u8]) -> Option<(usize, usize, u8)> {
+        let txdelay = self.buf.get(2).copied().filter(|_| self.frames > 0)?;
+        let (mut used, mut n) = (0, 0);
+        while let Some(len) = self.front_len() {
+            let Some(end) = ferrite_core::audio::burst_push(buf, used, &self.buf[Self::HEAD..Self::HEAD + len]) else { break };
+            used = end;
+            n += 1;
+            self.drop_front();
+        }
+        (n > 0).then_some((used, n, txdelay))
+    }
+
+    /// The front frame dropped (KISS-13: no clear moment in time).
+    pub fn drop_front(&mut self) {
+        if let Some(len) = self.front_len() {
+            let n = Self::HEAD + len;
+            self.buf.copy_within(n..self.used, 0);
+            self.used -= n;
+            self.frames -= 1;
+        }
+    }
+
+    /// Everything dropped (KISS off, Low Power Mode).
+    pub fn clear(&mut self) {
+        (self.used, self.frames) = (0, 0);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.frames == 0
+    }
+
+    /// Frames waiting.
+    pub fn len(&self) -> usize {
+        self.frames as usize
+    }
+
+    /// Frames dropped for want of room since power on.
+    pub fn dropped(&self) -> u32 {
+        self.dropped
+    }
+}
+
 /// Our messages being tried at once, the acks owed, and the frames remembered for the digipeater's duplicate
 /// check.
 const OUT: usize = 4;
@@ -508,44 +620,63 @@ impl Default for AprsLive {
 }
 
 impl AprsLive {
-    pub const fn new() -> Self {
-        AprsLive {
-            heard: [const { Cell::new(None) }; HEARD_MAX as usize],
-            det: [const { Cell::new(None) }; DET],
-            out: [const { Cell::new(None) }; OUT],
-            next_id: Cell::new(1),
-            acks: [const { Cell::new(None) }; ACKS],
-            seen: [const { Cell::new((0, 0)) }; SEEN],
-            seen_at: Cell::new(0),
-            query: Cell::new(None),
-            general: Cell::new(None),
-            last_general: Cell::new(None),
-            dupes: [const { Cell::new((0, 0)) }; DUPES],
-            dupe_at: Cell::new(0),
-            digi: Cell::new(None),
-            digi_at: Cell::new(0),
-            last_digi: Cell::new(None),
-            last_auto: Cell::new(None),
-            reply_due: Cell::new(None),
-            replied: [const { Cell::new(None) }; REPLIED],
-            replied_at: Cell::new(0),
-            beacon_last: Cell::new(None),
-            beacon_now: Cell::new(false),
-            beacons: Cell::new(0),
-            after_voice: Cell::new(false),
-            waiting: Cell::new(false),
-            fix_wait: Cell::new(None),
-            on_since: Cell::new(None),
-            now_s: Cell::new(0),
-            echo: Cell::new(false),
-            echo_by: Cell::new(Buf::new()),
-            sent: SentLog::new(),
-            sent_key: Cell::new(0),
-            sending: Cell::new(Sending::Nothing),
-            readings: Cell::new((0, None, 0)),
-            notices: [const { Cell::new(None) }; NOTICES],
-            traffic: Traffic::new(),
-            malformed: Cell::new((0, 0)),
+    pub fn new() -> Self {
+        let mut s = core::mem::MaybeUninit::uninit();
+        // SAFETY: `init_at` writes every field (`init_fields!` checks).
+        unsafe {
+            Self::init_at(s.as_mut_ptr());
+            s.assume_init()
+        }
+    }
+
+    /// [`AprsLive::new`] written in place at `p` (SBAR-23: the store holding it is made in its static, never on the
+    /// stack). The arrays are written element by element; the all-zero parts from a constant (a memset).
+    ///
+    /// # Safety
+    /// `p` must be valid for writes and aligned.
+    #[inline(always)]
+    pub unsafe fn init_at(p: *mut Self) {
+        use ferrite_core::inplace::fill;
+        // SAFETY: the caller's.
+        unsafe {
+            ferrite_core::init_fields!(p, AprsLive {
+                heard => |q| fill(q, || Cell::new(None)),
+                det => |q| fill(q, || Cell::new(None)),
+                out => |q| fill(q, || Cell::new(None)),
+                next_id: Cell::new(1),
+                acks => |q| fill(q, || Cell::new(None)),
+                seen => |q| fill(q, || Cell::new((0, 0))),
+                seen_at: Cell::new(0),
+                query: Cell::new(None),
+                general: Cell::new(None),
+                last_general: Cell::new(None),
+                dupes => |q| fill(q, || Cell::new((0, 0))),
+                dupe_at: Cell::new(0),
+                digi: Cell::new(None),
+                digi_at: Cell::new(0),
+                last_digi: Cell::new(None),
+                last_auto: Cell::new(None),
+                reply_due: Cell::new(None),
+                replied => |q| fill(q, || Cell::new(None)),
+                replied_at: Cell::new(0),
+                beacon_last: Cell::new(None),
+                beacon_now: Cell::new(false),
+                beacons: Cell::new(0),
+                after_voice: Cell::new(false),
+                waiting: Cell::new(false),
+                fix_wait: Cell::new(None),
+                on_since: Cell::new(None),
+                now_s: Cell::new(0),
+                echo: Cell::new(false),
+                echo_by: Cell::new(Buf::new()),
+                sent: (const { SentLog::new() }),
+                sent_key: Cell::new(0),
+                sending: Cell::new(Sending::Nothing),
+                readings: Cell::new((0, None, 0)),
+                notices => |q| fill(q, || Cell::new(None)),
+                traffic: (const { Traffic::new() }),
+                malformed: Cell::new((0, 0)),
+            })
         }
     }
 
@@ -714,10 +845,7 @@ impl AprsLive {
     /// with `corrected` bytes repaired: its station says so (the station screen's Path row).
     pub fn note_fx25(&self, frame: &[u8], corrected: u8) {
         let Some(f) = Frame::parse(frame) else { return };
-        let mut call = Buf::<10>::new();
-        f.src.emit(&mut |c| {
-            call.push(&[c]);
-        });
+        let call = call_of(&f.src);
         if let Some(c) = self.det.iter().find(|c| c.get().is_some_and(|o| o.call == call)) {
             let mut d = c.get().unwrap();
             (d.fx25, d.known) = (corrected.saturating_add(1), d.known | DET_FX25);
@@ -953,15 +1081,10 @@ impl AprsLive {
             // APRS-36: our own, digipeated back: the first time after a transmission, who repeated it
             let used = || f.digis().iter().rev().filter(|d| d.repeated);
             let station = used().find(|d| !d.call().starts_with(b"WIDE")).or_else(|| used().next());
-            let mut by = Buf::<10>::new();
-            if let Some(d) = station {
-                d.emit(&mut |c| {
-                    by.push(&[c]);
-                });
-            }
+            let by = station.map_or(Buf::new(), call_of);
             // APRS-53.1: a copy of our last beacon (its information field, unchanged by digipeaters): every
             // digipeater heard repeating it is kept with its Sent entry
-            if station.is_some() && f.info.iter().fold(0xFFFF, |h, &b| crc16(h, b)) == self.sent_key.get() {
+            if station.is_some() && crc_of(f.info) == self.sent_key.get() {
                 rx.changed |= self.sent.heard_by(by.as_bytes());
             }
             if station.is_some() && self.echo.get() {
@@ -979,16 +1102,8 @@ impl AprsLive {
                 }
             }
         }
-        let mut call = Buf::<10>::new();
-        f.src.emit(&mut |c| {
-            call.push(&[c]);
-        });
-        let mut via = Buf::<10>::new();
-        if let Some(d) = f.digis().iter().rev().find(|d| d.repeated) {
-            d.emit(&mut |c| {
-                via.push(&[c]);
-            });
-        }
+        let call = call_of(&f.src);
+        let via = f.digis().iter().rev().find(|d| d.repeated).map_or(Buf::new(), call_of);
         let direct = if via.is_empty() { HEARD_DIRECT } else { 0 };
         let mut h = Heard { call, sym: Sym::Ht, pos: None, at_s: now_s, times: 1, row_at: NO_ROW, row_key: 0, seq: NO_SEQ, flags: HEARD_NOW | direct };
         let mut d = Det { call, known: DET_VIA | DET_FX25, via, course: None, alt_m: None, device: None, mic_e: 0, comment: Buf::new(), fx25: 0 };
@@ -1001,30 +1116,8 @@ impl AprsLive {
             self.drop_malformed(malformed_why(e)); // APRS-59.10: the station is heard, its packet isn't read
         }
         match parsed {
-            Ok(p @ (Packet::Position { pos, comment, .. } | Packet::Object { pos, comment, .. } | Packet::Item { pos, comment, .. })) => {
-                (d.device, d.mic_e) = match p {
-                    Packet::Position { mic_e: Some(m), .. } => (m.device, crate::aprs::mic_e_code(m.bits, m.custom)), // APRS-5.3
-                    _ => (None, 0),
-                };
-                h.pos = Some(Pos { lat: pos.lat.saturating_mul(10), lon: pos.lon.saturating_mul(10) });
-                h.sym = sym(pos.table, pos.code);
-                d.course = pos.course.map(|c| (c, pos.speed.map_or(0, |k| (k as u32 * 1852 / 1000) as u16)));
-                // in i64: `/A=999999` (any 6 digits) times 3048 passes i32 (found by fuzzing, Oct 31)
-                d.alt_m = pos.altitude.map(|ft| (ft as i64 * 3048 / 10_000) as i32);
-                d.known |= DET_COURSE;
-                // APRS-23: a weather report's fields stay at the start of the comment for the station screen.
-                for b in comment.bytes().take(40) {
-                    d.comment.push(&[b]);
-                }
-                if !d.comment.is_empty() {
-                    d.known |= DET_COMMENT;
-                }
-                rx.row = self.hear(h, d);
-                rx.changed = true;
-            }
-            Ok(Packet::Status { text, .. }) => {
-                d.comment = Buf::from(&text[..text.len().min(40)]);
-                d.known |= if d.comment.is_empty() { 0 } else { DET_COMMENT };
+            Ok(p @ (Packet::Position { .. } | Packet::Object { .. } | Packet::Item { .. } | Packet::Status { .. })) => {
+                station_details(&p, &mut h, &mut d);
                 rx.row = self.hear(h, d);
                 rx.changed = true;
             }
@@ -1051,11 +1144,22 @@ impl AprsLive {
             // heard, and a message inside to us (an ack among them) is taken as from its own sender, so messages and
             // acks from APRS-IS stations and services (SMSGTE, EMAIL-2, WXBOT) aren't lost and a message sent to
             // one isn't shown as failed when it was delivered (a review of Nov 20, 2026: these were dropped).
+            // APRS-58.1 (ferrite#577): the station inside is heard too, with its own position, symbol and comment
+            // (or status), the IGate as the one that passed it on; heard last, so its row is the one stored now.
             Ok(Packet::ThirdParty(t)) => {
                 rx.row = self.hear(h, d);
                 rx.changed = true;
                 let inner = third_party_call(t.src);
-                if let (Some(mine), Some(from), Ok(Packet::Message(m))) = (my, inner, parse::parse(t.dest, t.info)) {
+                let ip = parse::parse(t.dest, t.info);
+                if let (Some(from), Ok(p @ (Packet::Position { .. } | Packet::Object { .. } | Packet::Item { .. } | Packet::Status { .. }))) = (inner, &ip) {
+                    let mut ih = Heard { call: from, flags: HEARD_NOW, ..h };
+                    ih.pos = None;
+                    ih.sym = Sym::Ht;
+                    let mut id = Det { call: from, via: call, comment: Buf::new(), course: None, alt_m: None, device: None, mic_e: 0, ..d };
+                    station_details(p, &mut ih, &mut id);
+                    rx.row = self.hear(ih, id);
+                }
+                if let (Some(mine), Some(from), Ok(Packet::Message(m))) = (my, inner, ip) {
                     if to_me(m.addressee, &mine) {
                         self.to_us(&from, m, &f, dupe, now_s, &mut rx);
                         if rx.inbound.is_some() {
@@ -1077,11 +1181,10 @@ impl AprsLive {
     /// replied to in the last [`REPLY_HOLD_S`] (APRS-57.2: two radios replying to each other stop at one each).
     /// One waits at a time: a second station in the delay gets none.
     fn auto_reply(&self, from: &Buf<10>, me: &[u8], now_s: u32, cfg: &AprsCfg) {
-        let base = |c: &[u8]| -> Buf<10> { Buf::from(c.split(|&b| b == b'-').next().unwrap_or(c)) };
         let ok = cfg.reply_on()
             && !cfg.reply_text().is_empty()
             && cfg.reply_matches(from.as_bytes())
-            && !base(from.as_bytes()).as_bytes().eq_ignore_ascii_case(base(me).as_bytes())
+            && !base_call(from.as_bytes()).eq_ignore_ascii_case(base_call(me))
             && crate::screens::contacts::service(from.as_bytes()).is_none()
             && self.reply_due.get().is_none()
             && !self.replied.iter().any(|r| r.get().is_some_and(|(c, at)| c == *from && now_s.wrapping_sub(at) < REPLY_HOLD_S));
@@ -1253,10 +1356,9 @@ impl AprsLive {
     /// an SSID is answered by that station with its own (we sent to VE7GPL, VE7GPL-7 acks), so that counts too
     /// (black and clear, Nov 23, 2026: the sender kept retrying a message the other radio had acked).
     fn acked(&self, from: &Buf<10>, id: &[u8], state: MsgState, rx: &mut Rx) {
-        let base = |c: &[u8]| -> Buf<10> { Buf::from(c.split(|&b| b == b'-').next().unwrap_or(c)) };
         let ours = |peer: &Buf<10>| {
             peer.as_bytes().eq_ignore_ascii_case(from.as_bytes())
-                || (!peer.as_bytes().contains(&b'-') && base(from.as_bytes()).as_bytes().eq_ignore_ascii_case(peer.as_bytes()))
+                || (!peer.as_bytes().contains(&b'-') && base_call(from.as_bytes()).eq_ignore_ascii_case(peer.as_bytes()))
         };
         for c in &self.out {
             if let Some(o) = c.get().filter(|o| ours(&o.peer) && num(o.id).as_bytes() == id) {
@@ -1516,7 +1618,7 @@ impl AprsLive {
         let len = Frame::new(me, dest, &path[..names.len().min(2)], info).and_then(|f| f.write(out)).unwrap_or(0);
         self.echo.set(self.echo.get() || len > 0);
         if what == "Beacon" && len > 0 {
-            self.sent_key.set(info.iter().fold(0xFFFF, |h, &b| crc16(h, b))); // APRS-53.1
+            self.sent_key.set(crc_of(info)); // APRS-53.1
         }
         Tick { len, what, ..t }
     }
@@ -1634,11 +1736,7 @@ fn status_info(info: &mut [u8]) -> Option<usize> {
 /// APRS-33's trace answer (`?APRST`, `?PING?`): the query's path as heard, `FROM>TO,DIGI1,DIGI2*` (the last
 /// digipeater that repeated it marked, as TNC2 text does).
 fn trace(f: &Frame, b: &mut Buf<67>) {
-    let put = |b: &mut Buf<67>, a: &Address| {
-        a.emit(&mut |c| {
-            b.push(&[c]);
-        })
-    };
+    let put = |b: &mut Buf<67>, a: &Address| b.push(call_of(a).as_bytes());
     put(b, &f.src);
     b.push(b">");
     put(b, &f.dest);
@@ -1728,25 +1826,33 @@ fn num(id: u8) -> Buf<5> {
     b
 }
 
-/// The heard list's symbol names (APRS-3) from the APRS symbol table and code, as APRS 1.2's symbol tables
-/// name them (datasheets: APRS_1.2c, chapter 21). `table` is `/` (primary), `\` (alternate) or an overlay's
-/// character, which takes the alternate symbol.
+/// A position's APRS symbol (APRS-3.3): its table and code as sent ([`Sym::new`]).
 fn sym(table: u8, code: u8) -> Sym {
-    let primary = table == b'/';
-    match (primary, code) {
-        (_, b'>') | (true, b'j') | (_, b'v') | (false, b'k') => Sym::Car, // \k: SUV, ATV, 4x4
-        (_, b'-') => Sym::Home,                                           // \-: house (HF)
-        (_, b'#') => Sym::Digi,
-        (_, b'_') => Sym::Wx,
-        (false, b'[') if table == b'\\' => Sym::Wx, // wall cloud; with an overlay a person
-        (_, b'&') => Sym::IGate,
-        (true, b'k') | (_, b'u') => Sym::Truck,
-        (_, b's') | (true, b'Y') => Sym::Boat, // \Y: radios and devices
-        _ => Sym::Ht,                          // \j: work zone
-    }
+    Sym::new(table, code)
 }
 
 /// CRC-16/CCITT, one byte.
+/// A callsign without its SSID (`VE7GPL-7` -> `VE7GPL`).
+fn base_call(c: &[u8]) -> &[u8] {
+    c.split(|&b| b == b'-').next().unwrap_or(c)
+}
+
+/// A station's `CALL-SSID`, from its address (one copy of `Address::emit` for every caller).
+#[inline(never)]
+fn call_of(a: &Address) -> Buf<10> {
+    let mut b = Buf::new();
+    a.emit(&mut |c| {
+        b.push(&[c]);
+    });
+    b
+}
+
+/// APRS-53.1: a beacon's key, the CRC-16 of its information field.
+#[inline(never)]
+fn crc_of(info: &[u8]) -> u16 {
+    info.iter().fold(0xFFFF, |h, &b| crc16(h, b))
+}
+
 fn crc16(mut crc: u16, b: u8) -> u16 {
     crc ^= (b as u16) << 8;
     for _ in 0..8 {
@@ -1783,6 +1889,38 @@ pub fn miss_logged(m: &ferrite_core::audio::uafsk::Miss) -> bool {
     m.addresses
 }
 
+/// What a position, object, item or status report tells about its station: into the heard entry (position,
+/// symbol) and its details (course, altitude, Mic-E, comment). Shared by a station heard on air and one inside
+/// third-party traffic (APRS-58.1).
+fn station_details(p: &Packet, h: &mut Heard, d: &mut Det) {
+    match *p {
+        Packet::Position { pos, comment, .. } | Packet::Object { pos, comment, .. } | Packet::Item { pos, comment, .. } => {
+            (d.device, d.mic_e) = match *p {
+                Packet::Position { mic_e: Some(m), .. } => (m.device, crate::aprs::mic_e_code(m.bits, m.custom)), // APRS-5.3
+                _ => (None, 0),
+            };
+            h.pos = Some(Pos { lat: pos.lat.saturating_mul(10), lon: pos.lon.saturating_mul(10) });
+            h.sym = sym(pos.table, pos.code);
+            d.course = pos.course.map(|c| (c, pos.speed.map_or(0, |k| (k as u32 * 1852 / 1000) as u16)));
+            // in i64: `/A=999999` (any 6 digits) times 3048 passes i32 (found by fuzzing, Oct 31)
+            d.alt_m = pos.altitude.map(|ft| (ft as i64 * 3048 / 10_000) as i32);
+            d.known |= DET_COURSE;
+            // APRS-23: a weather report's fields stay at the start of the comment for the station screen.
+            for b in comment.bytes().take(40) {
+                d.comment.push(&[b]);
+            }
+            if !d.comment.is_empty() {
+                d.known |= DET_COMMENT;
+            }
+        }
+        Packet::Status { text, .. } => {
+            d.comment = Buf::from(&text[..text.len().min(40)]);
+            d.known |= if d.comment.is_empty() { 0 } else { DET_COMMENT };
+        }
+        _ => {}
+    }
+}
+
 /// APRS-58: a third-party packet's own sender as a callsign for the message list and our acks: 1 to 9 capitals,
 /// digits and `-` (an SSID), as APRS-IS stations and services use; anything else (`TCPIP*`, a lower-case name) none.
 fn third_party_call(src: &[u8]) -> Option<Buf<10>> {
@@ -1812,12 +1950,20 @@ mod tests {
             (b'A', b'[', Sym::Ht), (b'/', b'_', Sym::Wx), (b'\\', b'_', Sym::Wx), (b'\\', b'#', Sym::Digi),
             (b'I', b'&', Sym::IGate), (b'/', b'u', Sym::Truck), (b'\\', b's', Sym::Boat),
         ] {
-            assert_eq!(sym(t, c), want, "{}{}", t as char, c as char);
+            assert_eq!(sym(t, c).kind(), want.kind(), "{}{}", t as char, c as char);
+            // APRS-3.3: the symbol itself is kept as sent, for its icon
+            assert_eq!((sym(t, c).table, sym(t, c).code), (t, c));
         }
+        // anything outside APRS's characters is a person, as before
+        assert_eq!(sym(b'/', b' '), Sym::Ht);
+        assert_eq!(sym(b'a', b'>'), Sym::Ht);
+        assert_eq!(sym(b'A', b'['), Sym { table: b'A', code: b'[' });
+        assert_eq!(sym(b'A', b'[').overlay(), Some(b'A'));
+        assert_eq!(sym(b'\\', b'[').overlay(), None);
     }
 
     fn fix() -> Fix {
-        Fix { pos: Pos { lat: 454_252_000, lon: -756_901_000 }, three_d: false, alt_m: 0, speed_kmh: 0, heading: 0, hdop_x10: 10, used: 8, age_s: 0, utc_s: 0, phone: false }
+        Fix { pos: Pos { lat: 454_252_000, lon: -756_901_000 }, three_d: false, alt_m: 0, speed_kmh: 0, heading: 0, hdop_x10: 10, used: 8, age_s: 0, utc_s: 0, phone: false, phone_send: false }
     }
 
     /// APRS-4.5: the details (path, course, altitude, comment, FX.25) stay in RAM for the stations heard most
@@ -1893,7 +2039,7 @@ mod tests {
         a.receive(&f[..n], 0, b"VE3XYZ", &AprsCfg::DEFAULT);
         let s = a.station(0).unwrap();
         assert_eq!((s.comment.as_bytes(), s.device), (&b"146.520"[..], Some(25)));
-        assert_eq!(uaprs::parse::MIC_E_DEVICES[25].1, "APRSdroid");
+        assert_eq!(uaprs::parse::mic_e_name(25), Some("APRSdroid"));
         let (f, n) = frame(b"VE7LSE-9", b"APRS", &[], b">QRT");
         a.receive(&f[..n], 30, b"VE3XYZ", &AprsCfg::DEFAULT);
         assert_eq!(a.station(0).unwrap().device, Some(25));
@@ -2451,6 +2597,30 @@ mod tests {
         assert_eq!(rx.inbound.unwrap().0.as_bytes(), b"VA7NET-9");
         let t = a.tick(100, Sending::All, true, b"VE3XYZ", None, &cfg, &mut out);
         assert_eq!(Frame::parse(&out[..t.len]).unwrap().info, b":VA7NET-9 :ack5");
+    }
+
+    /// APRS-58.1 (ferrite#577, the report's packet): the station inside third-party traffic is heard first, with
+    /// its own position and comment and the IGate as its via; the IGate is heard too, without the inner position.
+    #[test]
+    fn a_third_party_station_is_heard_with_its_own_position() {
+        let a = AprsLive::new();
+        let cfg = AprsCfg::DEFAULT;
+        let (f, n) = frame(b"IR3UGD-15", b"APDW17", &[b"WIDE1-1"], b"}IN3XXX-11>APLRG1,TCPIP,IR3UGD-15*:=L7)^5Q6?k# !GPayload message");
+        let rx = a.receive(&f[..n], 100, b"VE3XYZ", &cfg);
+        assert!(rx.changed);
+        let s = a.station(0).unwrap();
+        assert_eq!(s.call.as_bytes(), b"IN3XXX-11", "the station inside, newest");
+        assert!(s.pos.is_some(), "its own position");
+        assert_eq!(s.comment.as_bytes(), b"Payload message");
+        assert_eq!(s.via.as_bytes(), b"IR3UGD-15*", "passed on by the IGate");
+        let g = a.station(1).unwrap();
+        assert_eq!(g.call.as_bytes(), b"IR3UGD-15", "the IGate, heard on air");
+        assert!(g.pos.is_none() && g.comment.is_empty(), "not the inner station's position or comment");
+        // A third-party message (no position) adds no station of its own.
+        let (f, n) = frame(b"VE3IGT", b"APRS", &[], b"}VA7NET-9>APRS,TCPIP,VE3IGT*::VE3ABC   :Hi{5");
+        a.receive(&f[..n], 110, b"VE3XYZ", &cfg);
+        assert_eq!(a.station(0).unwrap().call.as_bytes(), b"VE3IGT");
+        assert_eq!(a.stations(), 3);
     }
 
     /// APRS-58: a reply-ack inside a third-party message acks ours too (APRS 1.1).

@@ -8,6 +8,7 @@ use super::nav::Dest;
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::slot::{band_name, chan_label, mode_chip, Item, QUICK};
 use crate::{App, Screen, MENU_TIMEOUT_MS};
@@ -159,19 +160,19 @@ impl View for Quick {
     fn hints(self, app: &App) -> Hints {
         if bcast(app) {
             return if self.row == 0 || self.row >= FM_ROWS {
-                Hints::new(&[(ARROWS_UD, "Move"), ("OK", "Open"), ("BACK", "Back")])
+                hints!(UD "Move", "OK" "Open", "BACK" "Back")
             } else {
-                Hints::new(&[(ARROWS_UD, "Move"), ("Knob", "Change"), ("BACK", "Back")])
+                hints!(UD "Move", "Knob" "Change", "BACK" "Back")
             };
         }
         if app.undo.is_some() {
-            Hints::new(&[("Knob", "Change"), ("*", "Undo"), ("BACK", "Back")])
+            hints!("Knob" "Change", "*" "Undo", "BACK" "Back")
         } else if self.row == 9 {
-            Hints::new(&[(ARROWS_UD, "Move"), ("OK", "Open"), ("BACK", "Back")])
+            hints!(UD "Move", "OK" "Open", "BACK" "Back")
         } else if QUICK[self.row as usize] == Item::Tones && heard(app) != 0 {
-            Hints::new(&[(ARROWS_UD, "Move"), ("OK", "Use heard"), ("BACK", "Back")])
+            hints!(UD "Move", "OK" "Use heard", "BACK" "Back")
         } else {
-            Hints::new(&[(ARROWS_UD, "Move"), ("Knob", "Change"), ("BACK", "Back")])
+            hints!(UD "Move", "Knob" "Change", "BACK" "Back")
         }
     }
 }

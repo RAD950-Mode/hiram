@@ -20,6 +20,7 @@ macro_rules! clip_site {
     };
 }
 
+pub mod aprs_sym;
 pub mod assets;
 pub mod boot;
 pub mod bootanim;
@@ -30,11 +31,13 @@ pub mod font4;
 pub mod gfx;
 pub mod home;
 pub mod logo;
+pub mod names;
 pub mod panel;
 pub mod prof;
 pub mod qr;
 pub mod reader;
 pub mod theme;
+mod thunk;
 pub mod text;
 pub mod widgets;
 

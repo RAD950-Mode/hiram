@@ -17,10 +17,10 @@ body:
     id: official
     attributes:
       label: Official or unofficial
-      description: About's top row says "Version" on an official release and "Unofficial build" on any other.
+      description: About's top row says "Version" on an official release and "Unofficial" on any other.
       options:
         - Version (an official release)
-        - Unofficial build
+        - Unofficial
     validations:
       required: true
   - type: textarea

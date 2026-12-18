@@ -168,7 +168,7 @@ DEFAULTS = {
     "duty": {"max_burst_s": 5.0, "rest_factor": 2.0, "window_s": 300.0, "window_frac": 0.25, "unkey_tail_s": 0.5,
              "exceptions": ["suite", "timeout"], "probes_rest": False},
     # --sweep: many values of one thing, a short key-up each on `mhz` (an approved test frequency), the SDR around
-    # each (lead_s before the key-up, tail_s after KEY off: the end tone and the 400 ms hold). Captures are kept
+    # each (lead_s before the key-up, tail_s after KEY off: the end tone and the carrier hold). Captures are kept
     # only for items that fail unless keep_captures. `only`: a list of item labels to run (a partial sweep).
     "sweeps": {
         "mhz": 145.495, "lead_s": 1.0, "tail_s": 1.5, "keep_captures": False,
@@ -185,10 +185,11 @@ DEFAULTS = {
             520.0, 900.0]},
         # each end tone (0 8 4) on a real unkey, wide and NFM: steps, levels (TONE-19.4), lead-in, hold
         "endtones": {"key_s": 1.5, "modes": ["fm", "nfm"], "extra_tail_s": 0.5, "level_tol": 0.12,
-                     # TX-47.2: 400 ms hold, PA drive 0, then the 100 ms unkey wait before the chip leaves transmit.
-                     # On tx-dry the PA drive is 0 throughout, so the SDR sees the chip's leak to the chip's exit:
-                     # 500 ms (measured 0.495-0.505 s on all 10 end tones, Oct 14, 2026).
-                     "hold_s": 0.50, "hold_tol_s": 0.05},
+                     # TX-47.2, TX-47.7: with tail elimination off a 100 ms hold, PA drive 0, then the 100 ms unkey
+                     # wait before the chip leaves transmit. On tx-dry the PA drive is 0 throughout, so the SDR sees
+                     # the chip's leak to the chip's exit: 200 ms (500 ms with the old 400 ms hold, measured
+                     # 0.495-0.505 s on all 10 end tones, Oct 14, 2026).
+                     "hold_s": 0.20, "hold_tol_s": 0.05},
         # Subtone level (0 8 8 1) Low, Normal, High on a CTCSS tone and a DCS code (TONE-16)
         "sublevel": {"key_s": 2.0, "tones": ["100.0", "D023N"], "min_step": 0.05},
         # `txtest afsk data LEVEL` at each level (TERM-33.6): deviation in proportion up to 100 %, rising above
@@ -875,10 +876,11 @@ def tone_word(t):
 # transmits like any band since Oct 21, 2026 (TX-9, TX-10: as stock).
 TX_HF = [(18.068, 18.168), (21.0, 21.45), (24.89, 24.99), (28.0, 29.7)]
 TX_BANDS = {"US": [(144, 148), (222, 225), (420, 450)], "CA": [(144, 148), (219, 225), (430, 450)],
-            "AU": [(144, 148), (420, 450)], "NZ": [(144, 148), (430, 440)], "ITU": [(144, 146), (430, 440)]}
+            "AU": [(144, 148), (420, 450)], "NZ": [(144, 148), (430, 440)], "ITU": [(144, 146), (430, 440)],
+            "CN": [(144, 148), (430, 440)], "LA": [(144, 148), (220, 225), (430, 440)]}
 REGIONS = {0: ("no region set", "ITU"), 1: ("the US", "US"), 2: ("Canada", "CA"), 3: ("the UK", "ITU"),
            4: ("Europe", "ITU"), 5: ("Australia", "AU"), 6: ("New Zealand", "NZ"), 7: ("Japan", "ITU"),
-           8: ("this region", "ITU")}
+           8: ("this region", "ITU"), 9: ("China", "CN"), 10: ("Latin America", "LA"), 11: ("the Philippines", "ITU")}
 
 
 def region_of(byte):
@@ -897,7 +899,8 @@ def tx_expect(mhz, region_byte):
     if mhz10(406.0) - m <= f <= mhz10(406.1) + m or abs(f - mhz10(243.0)) <= m or abs(f - mhz10(121.5)) <= m:
         return "emergency"
     plan = region_of(region_byte)[1]
-    six = (50, 54) if plan in ("US", "CA", "AU", "NZ") or region_byte == 7 else (50, 52)  # 6 m: 50-54 in Japan too
+    # 6 m: 50-54 in Japan and the Philippines too
+    six = (50, 54) if plan in ("US", "CA", "AU", "NZ", "CN", "LA") or region_byte in (7, 11) else (50, 52)
     if not any(r(lo, hi) for lo, hi in TX_BANDS[plan] + TX_HF + [six]):
         return "band plan"
     return None
@@ -2582,11 +2585,11 @@ class FakeRadio:
         self._check()
         if self.key:
             k, t = self.key, self.clock.time()
-            # TX-47: a let-go unkey plays the end tone (a voice key-up, after a 200 ms lead-in), then holds 400 ms
+            # TX-47: a let-go unkey plays the end tone (a voice key-up, after a 200 ms lead-in), then holds 100 ms (TX-47.7)
             seq = 0.0
             if k["kind"] == "carrier" and k["sig"]["endtone"] != "Off":
                 seq = 0.2 + sum(ms for _, ms in dict(END_TONES)[dict(ENDTONE_SETTINGS)[k["sig"]["endtone"]]]) / 1000
-            hold = 0.0 if k["kind"] == "suite" else seq + 0.5  # TX-47.2 on tx-dry: 400 ms hold + 100 ms unkey wait
+            hold = 0.0 if k["kind"] == "suite" else seq + 0.2  # TX-47.2, TX-47.7 on tx-dry: 100 ms hold (tail off) + 100 ms unkey wait
             self.carriers.append((k["on"], t + hold, k["mhz"], k["kind"], dict(k["sig"], t_off=t)))
             self.key = None
         return True

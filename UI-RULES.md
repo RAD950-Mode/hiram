@@ -6,7 +6,7 @@ Ferrite aims to be an opinionated radio that's easy to use: one good way to do e
 
 A branch that breaks one of these isn't merged until it's fixed.
 
-1. **A key means the same thing everywhere.** BACK backs out, hold BACK goes home, MENU is OK and hold MENU opens this screen's options, PTT transmits. No setting changes what a key does, and keys can't be reassigned.
+1. **A key means the same thing everywhere.** BACK backs out, hold BACK goes home, MENU is OK and hold MENU opens this screen's options, PTT transmits. No setting changes what a key does, and keys can't be reassigned. (PTT B can be turned off, 0 9 1 4: that takes its meaning away and gives it no other.)
 2. **Menus never change shape.** A menu number opens the same item in every mode, on every screen. An item that doesn't apply is shown greyed, not hidden. New items go at the end of their group. From 1.0.0, existing numbers stay put until 2.0.
 3. **Lists behave alike.** In every list the knob and ▲▼ move the selection, one row a step, and the list wraps at both ends. A level (volume, brightness, 1–10 and the like) stops at its ends instead.
 4. **Only destructive actions confirm.** Deleting or overwriting (a channel, a zone, the inbox, a reset) asks first on the shared confirm screen (`screens/confirm.rs`), naming what goes and what's kept: OK (MENU) confirms, BACK cancels. Nothing else asks; a change takes effect as it is made.

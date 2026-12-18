@@ -2,7 +2,7 @@
 //! key card's rows fitting one line each.
 
 use super::T;
-use crate::screens::help::{Help, ACTION_W, ACTION_X, HOLD_KEYS, HOME_KEYS, MENU_NOS, SIDE_KEYS};
+use crate::screens::help::{rows_of, Help, ACTION_W, ACTION_X, HOLD_KEYS, HOLD_N, HOME_KEYS, LEDS, MENU_NOS, SIDE_KEYS};
 use crate::screens::info::{Info, Page};
 use crate::screens::nav::Dest;
 use crate::screens::shortcut::SHORTCUTS;
@@ -34,6 +34,7 @@ fn about_pages_go_round() {
         Page::Help(Help::SideKeys),
         Page::Help(Help::Digits),
         Page::Help(Help::MenuNos),
+        Page::Help(Help::Leds),
         Page::Checks,
         Page::About,
     ];
@@ -59,7 +60,7 @@ fn help_pages_draw_and_hints_fit() {
     let mut t = T::new();
     let mut fb = FrameBuffer::new();
     t.open(Dest::About);
-    for _ in 0..8 {
+    for _ in 0..9 {
         t.tap(Key::Right);
         t.render(&mut fb);
         let lit = (21..300).flat_map(|y| (0..240).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) != ferrite_ui::gfx::BG).count();
@@ -107,11 +108,11 @@ fn manual_qr_is_scannable() {
     }
 }
 
-/// HELP-3, HELP-5: every key card row fits its columns on one line at 240 px (texts shortened, never wrapped).
+/// HELP-3, HELP-5, HELP-6: every key card and LED row fits its columns on one line at 240 px (texts shortened, never wrapped).
 #[test]
 fn key_rows_fit_one_line() {
     let mut fb = FrameBuffer::new();
-    for (key, action) in HOME_KEYS.iter().chain(SIDE_KEYS.iter()).chain(MENU_NOS.iter()) {
+    for (key, action) in rows_of(HOME_KEYS).chain(rows_of(SIDE_KEYS)).chain(rows_of(MENU_NOS)).chain(rows_of(LEDS)) {
         if key.is_empty() {
             assert!(text4_width(action.as_bytes(), &UI_12B) <= 224, "heading {action}");
             continue;
@@ -137,8 +138,9 @@ fn help_digits_are_the_shortcut_table() {
         assert!(text4_width(s.as_bytes(), &UI_12) <= ACTION_W, "{s} fits");
     }
     assert_eq!(SHORTCUTS.len(), 10);
-    assert_eq!(HOLD_KEYS.map(|r| r.0), ["ABC", "V/M", "MENU", "BACK", "*", "#"], "the key holds (decision 376)");
-    for (_, a) in HOLD_KEYS {
+    assert_eq!(rows_of(HOLD_KEYS).map(|r| r.0).collect::<std::vec::Vec<_>>(), ["ABC", "V/M", "MENU", "BACK", "*", "#"], "the key holds (decision 376)");
+    assert_eq!(rows_of(HOLD_KEYS).count(), HOLD_N);
+    for (_, a) in rows_of(HOLD_KEYS) {
         assert!(text4_width(a.as_bytes(), &UI_12) <= ACTION_W, "{a} fits");
     }
     assert_eq!(crate::screens::short_title("Holds"), "Holds");
@@ -146,7 +148,7 @@ fn help_digits_are_the_shortcut_table() {
 
 
 /// HOME-10 (decision 376): # on home opens the quick help on the holds; # goes on through the help pages and
-/// round (holds, home keys, side keys, menu numbers, the manual), the hint bar naming the next; BACK goes home.
+/// round (holds, home keys, side keys, menu numbers, the LEDs, the manual), the hint bar naming the next; BACK goes home.
 /// While a watched slot receives, # still pauses watch (WATCH-6). HOME-10.1: home's hint bar starts with Hold ABC
 /// Edit (the SLOT key, as marked).
 #[test]
@@ -155,7 +157,7 @@ fn hash_is_the_quick_help() {
     assert_eq!(t.app.screen().hints(&t.app).as_slice()[0], ("Hold ABC", "Edit"));
     t.tap(Key::Hash);
     assert_eq!(page(&t), Page::Help(Help::Digits), "the holds first");
-    for p in [Help::HomeKeys, Help::SideKeys, Help::MenuNos, Help::Manual, Help::Digits] {
+    for p in [Help::HomeKeys, Help::SideKeys, Help::MenuNos, Help::Leds, Help::Manual, Help::Digits] {
         let h = t.app.screen().hints(&t.app);
         assert_eq!(h.as_slice()[0].0, "#");
         t.tap(Key::Hash);

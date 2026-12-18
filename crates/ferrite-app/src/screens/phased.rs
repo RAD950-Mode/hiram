@@ -179,7 +179,11 @@ impl View for PhasedScr {
     }
 
     fn hints(self, app: &App) -> Hints {
-        Hints::new(&[("BACK", "Exit"), ("SIDE1", "Dim"), ("*", if app.phased.muted { "Unmute" } else { "Mute" })])
+        if app.phased.muted {
+            crate::hints!("BACK" "Exit", "SIDE1" "Dim", "*" "Unmute")
+        } else {
+            crate::hints!("BACK" "Exit", "SIDE1" "Dim", "*" "Mute")
+        }
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {

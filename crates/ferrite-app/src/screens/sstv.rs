@@ -5,12 +5,13 @@
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
-use crate::sstv::{headers, mode_secs, views, SEND_MODES, VIEW_CARD};
+use crate::sstv::{header, headers, mode_secs, views, SEND_MODES, VIEW_CARD};
 use crate::slot::Item;
 use crate::{App, Screen};
 use ferrite_core::keys::Key;
-use ferrite_core::sstv::{self, Header, HEADER_LEN, LINES, ROW_LEN, SLOTS, TEST_CARD, WIDTH};
+use ferrite_core::sstv::{self, LINES, ROW_LEN, SLOTS, TEST_CARD, WIDTH};
 use ferrite_ui::assets::*;
 use ferrite_ui::gfx::*;
 use ferrite_ui::panel::Panel;
@@ -41,15 +42,6 @@ pub fn open(app: &mut App) -> Screen {
     }
     app.sstv_enter();
     Screen::Sstv(Sstv { send: None })
-}
-
-/// The header of slot `s` (None: empty, or the test card).
-fn header(st: &impl ChannelStore, s: u8) -> Option<Header> {
-    if s >= SLOTS {
-        return None;
-    }
-    let mut b = [0xFFu8; HEADER_LEN];
-    st.data().data_read(sstv::slot_addr(s), &mut b).then(|| Header::decode(&b)).flatten()
 }
 
 impl Sstv {
@@ -242,7 +234,7 @@ impl Sstv {
                     }
                 }
                 None if v < sstv::FIRST_RX => {
-                    let _ = ufmt::uwrite!(l1, "To send {}: empty", v + 1);
+                    l1.set(b"Nothing to send yet");
                     l2.set(b"Console writes pictures here");
                 }
                 None => l1.set(b"Nothing received yet"),
@@ -305,6 +297,20 @@ impl View for Sstv {
         }
     }
 
+    /// SSTV-5.6: PTT while a picture keys up or goes out is refused: the picture carries on and the screen stays
+    /// (BACK still stops it); otherwise PTT transmits as from any screen (KEY-7).
+    fn ptt(self, app: &mut App, down: bool) {
+        if app.sstv.tx.is_some() || app.sstv.send.is_some() {
+            if down {
+                app.show_toast(b"Sending SSTV", b"BACK stops it", false);
+            }
+            return;
+        }
+        if down {
+            super::nav::transmit(app);
+        }
+    }
+
     fn knob(self, app: &mut App, d: i32, st: &impl ChannelStore) {
         match self.send {
             Some(i) => app.screen = Screen::Sstv(Sstv { send: Some((i as i32 + d).rem_euclid(SEND_MODES.len() as i32) as u8) }),
@@ -363,11 +369,11 @@ impl View for Sstv {
 
     fn hints(self, app: &App) -> Hints {
         if app.sstv.tx.is_some() || app.sstv.send.is_some() {
-            Hints::new(&[("BACK", "Stop")])
+            hints!("BACK" "Stop")
         } else if self.send.is_some() {
-            Hints::new(&[("Knob", "Mode"), ("OK", "Send"), ("BACK", "Back")])
+            hints!("Knob" "Mode", "OK" "Send", "BACK" "Back")
         } else {
-            Hints::new(&[(ARROWS_LR, "Picture"), ("OK", "Send"), ("#", "Mode")])
+            hints!(LR "Picture", "OK" "Send", "#" "Mode")
         }
     }
 }

@@ -1,6 +1,6 @@
 //! The link protocol's radio side (manual chapter 29, LINK-1 – LINK-11, Appendix "Link protocol v1"): one
 //! session per port, next to the App like the terminal ([`crate::term`]), so it reads and writes through the
-//! same paths (channel writes queued for the Storage task, zones and presets through [`crate::data::Op`]).
+//! same paths (channel writes queued for the store writer, zones and presets through [`crate::data::Op`]).
 //! The wire format is `ferrite_core::link`.
 //!
 //! The caller feeds the port's bytes while [`Session::ready`], and polls: a whole frame is handled when the
@@ -1384,7 +1384,7 @@ impl Session {
                 p[..pl].copy_from_slice(f.payload);
                 (self.last, self.seen) = (now, true);
                 if transfer(ty, &p[..pl]) && self.authorised(app) {
-                    app.link_transfer(now); // DISP-30: the LED flashes
+                    app.link_transfer(now); // DISP-30
                 }
                 if ty == msg::STREAM {
                     // LINK-50: its first frame now; the rest as the port has room (the top of `poll`)
@@ -1477,7 +1477,7 @@ impl Session {
                 (st_, st_ == Status::Ok && next > first && next < end.min(n))
             }
             msg::HEARD => {
-                let (st_, next) = sub::heard_at(st, &s.p[..3], &mut o); // the index, then LINK-70's age
+                let (st_, next) = sub::heard_at(st, &s.p[..4], &mut o); // the index, LINK-70's age, LINK-44.1's options
                 if let Some(i) = next {
                     s.p[0] = i as u8;
                 }
@@ -1501,7 +1501,7 @@ impl Session {
                 // UI: its first frame starts the readback, the rest go on from it (LINK-19's pages)
                 if s.p[4] == 0 {
                     s.p[4] = 1;
-                    self.run = Run::List([List::Ui, List::UiKeys, List::UiStatus, List::UiTexts, List::UiRadio][s.p[0].min(4) as usize], 0);
+                    self.run = Run::List(UI_LISTS[s.p[0].min(4) as usize], 0);
                 }
                 self.more(app, st, dev, live, &mut o);
                 (Status::Ok, o.a[1] == 1)
@@ -1521,7 +1521,7 @@ impl Session {
     /// A `WRITE_MANY`'s next record (LINK-41), and its answer once the last is applied or one is refused.
     fn many_poll<S: ChannelStore>(&mut self, app: &mut App, store: &S, now: u32, out: &mut dyn Sink) {
         self.last = now;
-        app.link_transfer(now); // DISP-30: a long `WRITE_MANY` keeps the LED flashing
+        app.link_transfer(now); // DISP-30: a long `WRITE_MANY` stays a transfer
         let seq = self.many.map_or(0, |m| m.seq);
         let mut ans = [0u8; MAX_PAYLOAD];
         while write_room(app, store, self.many.map_or(0, |m| m.what)) {
@@ -1673,12 +1673,13 @@ impl Session {
                     Status::Ok
                 }
             }
+            msg::FIXED_POS => fixed_pos(app, p, &mut o), // LINK-76
+            msg::ACARS => acars(app, st, live, p, &mut o), // LINK-77
             msg::BEACON if !p.is_empty() => Status::BadArg,
             msg::BEACON => match crate::screens::opts::send_beacon(app, st) {
                 Ok(()) => Status::Ok,
                 Err((_, why)) => {
-                    o.put(why.as_bytes());
-                    Status::Invalid
+                    o.say(why.as_bytes())
                 }
             },
             msg::CMD => self.command(app, st, dev, live, p, &mut o),
@@ -1690,7 +1691,7 @@ impl Session {
             // what=2: the compact one-line status (`ui status`), for a slow link; 4 the radio itself (LINK-19.6).
             msg::UI => match p.first().copied().unwrap_or(0) {
                 w @ (0..=4) => {
-                    self.run = Run::List([List::Ui, List::UiKeys, List::UiStatus, List::UiTexts, List::UiRadio][w as usize], 0);
+                    self.run = Run::List(UI_LISTS[w as usize], 0);
                     self.more(app, st, dev, live, &mut o);
                     Status::Ok
                 }
@@ -1702,6 +1703,7 @@ impl Session {
             msg::MSG_SEND => sub::msg_send(app, st, dev, p, &mut o),
             msg::MSG_STOP => sub::msg_stop(st, p, &mut o),
             msg::MSG_DELETE => sub::msg_delete(st, p, &mut o),
+            msg::MSG_READ => sub::msg_read(app, st, p, &mut o), // LINK-52.1
             // LINK-13.4: receive audio, the cable only (Bluetooth can't carry 4-12 KB/s, research/ble-speed.md)
             msg::AUDIO if self.by != crate::remote::BY_CABLE => Status::Refused,
             msg::AUDIO => match p.first() {
@@ -1776,12 +1778,10 @@ impl Session {
             Ok(Done::Dump) => Run::Dump(DumpPos::default()),
             Ok(Done::Debug(j)) => Run::Debug(j),
             Ok(Done::Load | Done::SatPaste) => {
-                o.put(b"load: not over the link; write the records, or load in the terminal");
-                return Status::Invalid;
+                return o.say(b"load: not over the link; write the records, or load in the terminal");
             }
             Err(m) => {
-                o.put(m.as_bytes());
-                return Status::Invalid;
+                return o.say(m.as_bytes());
             }
         };
         self.run = r;
@@ -1864,12 +1864,10 @@ impl Session {
                 }
                 let want = ferrite_core::ssb::Patch { len, sha: sha.try_into().unwrap() };
                 if want.sha != ferrite_core::ssb::KNOWN_SHA256 {
-                    o.put(b"ssb: not the stock patch Ferrite knows");
-                    return Status::Invalid;
+                    return o.say(b"ssb: not the stock patch Ferrite knows");
                 }
                 if d.layout_found() != 0 {
-                    o.put(b"ssb: finish the update in Ferrite Console first");
-                    return Status::Invalid;
+                    return o.say(b"ssb: finish the update in Ferrite Console first");
                 }
                 if d.ssb() == Some(want) {
                     self.ssb = None;
@@ -2213,7 +2211,7 @@ impl Session {
     /// assembled is dropped.
     fn write_many(&mut self, p: &[u8]) -> Status {
         let Some((&w, recs)) = p.split_first() else { return Status::BadArg };
-        if !matches!(w, what::CHANNEL | what::ZONE | what::PRESET | what::CONTACT | what::POSITION | what::QUICK | what::WAYPOINT | what::DTMF | what::PRESET_SKIPS | what::SAT | what::SAT_INFO) {
+        if !matches!(w, what::CHANNEL | what::ZONE | what::PRESET | what::CONTACT | what::POSITION | what::QUICK | what::WAYPOINT | what::DTMF | what::PAGER_NAME | what::PRESET_SKIPS | what::SAT | what::SAT_INFO) {
             return Status::BadArg; // the settings are one record, larger than a frame: WRITE
         }
         let mut r = recs;
@@ -2311,6 +2309,9 @@ pub fn route(cable_port: u8, link_active: bool, b: u8) -> Route {
 fn le16(b: &[u8]) -> u16 {
     u16::from_le_bytes([b[0], b[1]])
 }
+
+/// LINK-19: `UI`'s what (0-4) as the terminal's `ui` lists.
+static UI_LISTS: [List; 5] = [List::Ui, List::UiKeys, List::UiStatus, List::UiTexts, List::UiRadio];
 
 /// The earliest and latest clock `CLOCK` takes (2020 to 2099).
 const CLOCK_RANGE: core::ops::Range<u32> = 1_577_836_800..4_102_444_800;
@@ -2442,6 +2443,20 @@ struct Out<'a> {
 }
 
 impl Out<'_> {
+    /// `Invalid` and its reason, from the text pack (UPD-22, ferrite#470: as `ZONE_FULL`); without the pack, the
+    /// terminal's line saying it is missing.
+    #[inline(never)]
+    fn invalid(&mut self, why: crate::text::Txt) -> Status {
+        self.say(crate::text::load(why).or(crate::term::cmd::NO_PACK))
+    }
+
+    /// `Invalid` and its reason.
+    #[inline(never)]
+    fn say(&mut self, why: &[u8]) -> Status {
+        self.put(why);
+        Status::Invalid
+    }
+
     #[inline(never)] // one copy, not one at each of its many callers (size review #9)
     fn put(&mut self, b: &[u8]) {
         let k = b.len().min(MAX_PAYLOAD - self.n);
@@ -2475,8 +2490,7 @@ fn key<S: ChannelStore>(app: &mut App, st: &S, by: u8, now: u32, p: &[u8], o: &m
         Err(KeyRefusal::Busy) => Status::Busy,
         Err(KeyRefusal::Invalid("")) => Status::BadArg,
         Err(KeyRefusal::Invalid(why)) => {
-            o.put(why.as_bytes());
-            Status::Invalid
+            o.say(why.as_bytes())
         }
     }
 }
@@ -2507,8 +2521,7 @@ fn remote_ptt<S: ChannelStore>(app: &mut App, st: &S, by: u8, now: u32, p: &[u8]
     match res {
         Ok(()) => Status::Ok,
         Err(why) => {
-            o.put(why.as_bytes());
-            Status::Invalid
+            o.say(why.as_bytes())
         }
     }
 }
@@ -2521,46 +2534,26 @@ fn slot<S: ChannelStore>(app: &mut App, st: &S, p: &[u8], o: &mut Out) -> Status
     let Some(&s) = p.first().filter(|&&s| (s as usize) < ferrite_core::msg::SLOTS) else { return Status::BadArg };
     let mask = p.get(1).copied().unwrap_or(0);
     let mut c = crate::slotctl::SlotChange { vfo: mask & m::VFO != 0, active: mask & m::ACTIVE != 0, ..Default::default() };
+    // the fields the mask names, in this order, little-endian: (its bit, its bytes); the offset is two
+    const FIELDS: [(u8, usize); 7] = [(m::FREQ, 4), (m::MODE, 1), (m::POWER, 1), (m::RX_TONE, 2), (m::TX_TONE, 2), (m::OFFSET, 4), (m::OFFSET, 1)];
+    let mut v = [None; 7];
     let mut f = p.get(2..).unwrap_or(&[]);
-    let mut take = |n: usize| -> Option<u32> {
-        let b = f.get(..n)?;
-        f = &f[n..];
-        Some(b.iter().rev().fold(0u32, |v, &x| v << 8 | x as u32))
-    };
-    if mask & m::FREQ != 0 {
-        let Some(v) = take(4) else { return Status::BadArg };
-        c.freq = Some(v);
-    }
-    if mask & m::MODE != 0 {
-        let Some(v) = take(1) else { return Status::BadArg };
-        c.mode = Some(v as u8);
-    }
-    if mask & m::POWER != 0 {
-        let Some(v) = take(1) else { return Status::BadArg };
-        c.power = Some(v as u8);
-    }
-    if mask & m::RX_TONE != 0 {
-        let Some(v) = take(2) else { return Status::BadArg };
-        c.rx_tone = Some(v as u16);
-    }
-    if mask & m::TX_TONE != 0 {
-        let Some(v) = take(2) else { return Status::BadArg };
-        c.tx_tone = Some(v as u16);
-    }
-    if mask & m::OFFSET != 0 {
-        let (Some(v), Some(split)) = (take(4), take(1)) else { return Status::BadArg };
-        if split > 1 {
-            return Status::BadArg;
+    for (k, &(bit, n)) in FIELDS.iter().enumerate() {
+        if mask & bit != 0 {
+            let Some(b) = f.get(..n) else { return Status::BadArg };
+            v[k] = Some(b.iter().rev().fold(0u32, |v, &x| v << 8 | x as u32));
+            f = &f[n..];
         }
-        c.offset = Some((v as i32, split == 1));
     }
-    if !f.is_empty() {
+    if !f.is_empty() || v[6].is_some_and(|split| split > 1) {
         return Status::BadArg;
     }
+    (c.freq, c.mode, c.power) = (v[0], v[1].map(|x| x as u8), v[2].map(|x| x as u8));
+    (c.rx_tone, c.tx_tone) = (v[3].map(|x| x as u16), v[4].map(|x| x as u16));
+    c.offset = v[5].zip(v[6]).map(|(o, split)| (o as i32, split == 1));
     if !c.is_empty() {
         if let Err(why) = app.slot_apply(s, &c, st) {
-            o.put(why.as_bytes());
-            return Status::Invalid;
+            return o.say(why.as_bytes());
         }
     }
     let g = app.slot_state(s);
@@ -2608,8 +2601,7 @@ fn tune<S: ChannelStore>(app: &mut App, st: &S, p: &[u8], o: &mut Out) -> Status
     };
     let Some(what) = what else { return Status::BadArg };
     if let Err(why) = app.slot_tune(s, what, st) {
-        o.put(why.as_bytes());
-        return Status::Invalid;
+        return o.say(why.as_bytes());
     }
     slot(app, st, &[s], o)
 }
@@ -2629,19 +2621,83 @@ fn info<S: ChannelStore>(app: &App, st: &S, dev: &Device, o: &mut Out) -> Status
     Status::Ok
 }
 
-/// LINK-72 (decision 388): the phone's position, kept for GPS-3.1 (used locally while fresh, never beaconed).
+/// LINK-72 (decision 388): the phone's position, kept for GPS-3.1 (used locally while fresh); LINK-72.1 (decision
+/// 549): beaconed too when its flags byte says `SEND`.
 fn phone_pos<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Status {
-    let [a, b, c, d, e, f, g, h, i, j, k, l, m, n] = *p else { return Status::BadArg };
-    let (lat, lon) = (i32::from_le_bytes([a, b, c, d]), i32::from_le_bytes([e, f, g, h]));
+    let (p, flags) = match p.len() {
+        14 => (p, 0),
+        15 => (&p[..14], p[14]),
+        _ => return Status::BadArg,
+    };
+    let [_, _, _, _, _, _, _, _, i, j, k, l, m, n] = *p else { return Status::BadArg };
     let alt = i16::from_le_bytes([i, j]);
     let (acc_m, age_s) = (u16::from_le_bytes([k, l]), u16::from_le_bytes([m, n]));
-    if lat.unsigned_abs() > 900_000_000 || lon.unsigned_abs() > 1_800_000_000 {
-        o.put(b"position out of range");
-        return Status::Invalid;
-    }
-    let pos = crate::data::Pos { lat, lon };
-    st.data().phone_position(crate::data::PhonePos { pos, alt_m: (alt != 0x7FFF).then_some(alt), acc_m, age_s });
+    let Some(pos) = pos_of(p) else { return o.say(b"position out of range") };
+    let send = flags & ferrite_core::link::phone_pos::SEND != 0;
+    st.data().phone_position(crate::data::PhonePos { pos, alt_m: (alt != 0x7FFF).then_some(alt), acc_m, age_s, send });
     Status::Ok
+}
+
+/// LINK-76 (decision 549): the fixed position (0 6 9, GPS-3) set or cleared, as the menu's editor and `set 0 6 9`
+/// do: in the settings, saved with them; the altitude kept when 0x7FFF.
+fn fixed_pos(app: &mut App, p: &[u8], o: &mut Out) -> Status {
+    match *p {
+        [0] => app.set.fixed_on = false,
+        [1, _, _, _, _, _, _, _, _, i, j] => {
+            let Some(pos) = pos_of(&p[1..]) else { return o.say(b"position out of range") };
+            let alt = i16::from_le_bytes([i, j]);
+            (app.set.fixed, app.set.fixed_on) = (pos, true);
+            if alt != 0x7FFF {
+                app.set.fixed_alt = alt;
+            }
+        }
+        _ => return Status::BadArg,
+    }
+    Status::Ok
+}
+
+/// LINK-77: ACARS's header now ([`ferrite_core::link::acars::head`]): listening, the frequency, the count, the
+/// list's version. A build without ACARS's list says none held.
+#[inline(never)]
+pub(super) fn acars_head<S: ChannelStore>(app: &App, st: &S, live: &LiveAll, out: &mut [u8]) -> usize {
+    let a = st.data().acars();
+    let (count, version) = a.map_or((0, 0), |a| (a.len().min(255) as u8, a.version()));
+    ferrite_core::link::acars::head(app.acars_decoding(live), app.acars_freq(), count, version, out)
+}
+
+/// LINK-77 (decision 588): `ACARS`: the header, and with an index and an offset that message and its text from
+/// there, read where the list keeps it (up to 1760 characters: never copied onto the stack).
+#[inline(never)]
+fn acars<S: ChannelStore>(app: &App, st: &S, live: &LiveAll, p: &[u8], o: &mut Out) -> Status {
+    use ferrite_core::link::acars as la;
+    let want = match *p {
+        [] => None,
+        [i, x, y] => Some((i as u16, u16::from_le_bytes([x, y]) as usize)),
+        _ => return Status::BadArg,
+    };
+    let mut b = [0u8; MAX_PAYLOAD];
+    let n = acars_head(app, st, live, &mut b);
+    let Some((i, at)) = want else {
+        o.put(&b[..n]);
+        return Status::Ok;
+    };
+    let Some(a) = st.data().acars() else { return Status::NotFound };
+    let log = a.log();
+    let Some((m, text)) = log.get(i) else { return Status::NotFound };
+    if at > text.len() {
+        return Status::BadArg;
+    }
+    let ago = (app.now / 1000).wrapping_sub(m.at_s);
+    let k = la::msg(&m, ago, text, at, &mut b[n..]);
+    o.put(&b[..n + k]);
+    Status::Ok
+}
+
+/// A position from its first 8 bytes (latitude, longitude: i32, 1e-7 degree), None past 90 or 180 degrees (CHAN-2).
+#[inline(never)]
+pub(super) fn pos_of(b: &[u8]) -> Option<crate::data::Pos> {
+    let (lat, lon) = (i32::from_le_bytes([b[0], b[1], b[2], b[3]]), i32::from_le_bytes([b[4], b[5], b[6], b[7]]));
+    (lat.unsigned_abs() <= 900_000_000 && lon.unsigned_abs() <= 1_800_000_000).then_some(crate::data::Pos { lat, lon })
 }
 
 /// LINK-71: the lists hash: changes when a channel, zone or range preset stored changes; the same across restarts
@@ -2759,8 +2815,7 @@ fn data_write<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> (Status, bool) 
         }
         [STAMP, v0, v1] => {
             if u16::from_le_bytes([*v0, *v1]) != ferrite_core::layout::LAYOUT_VERSION {
-                o.put(b"layout: this firmware stores layout 3");
-                return (Status::Invalid, false);
+                return (o.say(b"layout: this firmware stores layout 3"), false);
             }
             DataWrite::Stamp
         }
@@ -2775,13 +2830,11 @@ fn data_write<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> (Status, bool) 
     // A write the chip failed is said so, not `busy`. On the radio a write fails after its answer, so the next one
     // tells it (and isn't queued); Console sends that one again for a while, as for `busy` (it once helped).
     if st.data().write_failed() {
-        o.put(b"flash: a write failed");
-        return (Status::Invalid, false);
+        return (o.say(b"flash: a write failed"), false);
     }
     if !if pic { st.data().picture_write(w) } else { st.data().data_write(w) } {
         if st.data().write_failed() {
-            o.put(b"flash: a write failed");
-            return (Status::Invalid, false);
+            return (o.say(b"flash: a write failed"), false);
         }
         return (Status::Busy, false);
     }
@@ -3447,7 +3500,8 @@ fn name_of<const N: usize>(b: &[u8]) -> Option<Buf<N>> {
 }
 
 /// DISP-30: the requests of a big transfer, records read or written (channels, zones, presets, settings, the lists,
-/// APRS heard and messages, the event log, a stock restore), which flash the LED; not the screen readback, keys,
+/// APRS heard and messages, the event log, a stock restore), for the busy note (the LED stays dark, decision 537); not
+/// the screen readback, keys,
 /// commands, events or audio.
 fn transfer(ty: u8, p: &[u8]) -> bool {
     match ty {
@@ -3490,7 +3544,7 @@ fn record<S: ChannelStore>(st: &S, w: u8, idx: u16, win: &mut Window) -> Status 
             }
             None => return Status::NotFound,
         },
-        what::QUICK | what::WAYPOINT | what::DTMF | what::PRESET_SKIPS | what::SAT | what::SAT_INFO => return lists::record(st, w, idx, win), // LINK-54 – LINK-56, LINK-58, LINK-63, LINK-64
+        what::QUICK | what::WAYPOINT | what::DTMF | what::PAGER_NAME | what::PRESET_SKIPS | what::SAT | what::SAT_INFO => return lists::record(st, w, idx, win), // LINK-54 – LINK-56, LINK-58, LINK-63, LINK-64, LINK-75
         // LINK-71: a list sector's hash
         what::LIST_HASH => match st.sector_hash(idx).filter(|_| idx < what::LIST_SECTORS) {
             Some(h) => win.put(&h.to_le_bytes()),
@@ -3549,7 +3603,7 @@ fn held<S: ChannelStore>(st: &S, w: u8, i: u16) -> bool {
         what::ZONE => st.zone_name(i).is_some(),
         what::CONTACT => i < st.data().contacts(),
         what::LIST_HASH => true,
-        what::QUICK | what::WAYPOINT | what::DTMF | what::PRESET_SKIPS | what::SAT | what::SAT_INFO => lists::held(st, w, i),
+        what::QUICK | what::WAYPOINT | what::DTMF | what::PAGER_NAME | what::PRESET_SKIPS | what::SAT | what::SAT_INFO => lists::held(st, w, i),
         _ => st.data().preset(i as u8).is_some(),
     }
 }
@@ -3653,7 +3707,7 @@ fn log_read_at<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> (Status, Optio
 /// One event log record (LINK-42) as `LOG_READ` and the event log's `EVENT` (LINK-57) give it; false (nothing put)
 /// when it doesn't fit.
 fn log_record(o: &mut Out, seq: u32, e: &crate::data::Event) -> bool {
-    use ferrite_core::link::{LOG_FIXED, LOG_POS, LOG_UNREAD};
+    use ferrite_core::link::{LOG_FIXED, LOG_LONG, LOG_PART, LOG_PART_SHIFT, LOG_POS, LOG_UNREAD};
     let (nm, tx) = (e.name.as_bytes(), e.text.as_bytes());
     let k = LOG_FIXED + if e.pos.is_some() { 8 } else { 0 } + 2 + nm.len() + tx.len();
     if o.n + k > MAX_PAYLOAD {
@@ -3661,7 +3715,14 @@ fn log_record(o: &mut Out, seq: u32, e: &crate::data::Event) -> bool {
     }
     o.put(&seq.to_le_bytes());
     o.put(&e.ago_s.to_le_bytes());
-    let flags = if e.unread { LOG_UNREAD } else { 0 } | if e.pos.is_some() { LOG_POS } else { 0 };
+    let mut flags = if e.unread { LOG_UNREAD } else { 0 } | if e.pos.is_some() { LOG_POS } else { 0 };
+    // DEC-4.5: a long page's first record, or one of its later parts and its number
+    if e.part & crate::data::PART_LONG != 0 {
+        flags |= LOG_LONG;
+    }
+    if e.is_part() {
+        flags |= LOG_PART | (e.part & 3) << LOG_PART_SHIFT;
+    }
     o.put(&[e.src as u8, e.slot, flags]);
     o.put(&e.freq.to_le_bytes());
     o.put(&e.id.to_le_bytes());
@@ -3741,8 +3802,7 @@ fn acars_own_apply(app: &mut App, req: &dyn Fn(Op) -> bool, cur: &dyn Fn() -> [u
     }
     let own: [u32; OWN] = core::array::from_fn(|i| le32(&rec[4 * i..]));
     if own.iter().any(|f| *f != 0 && !OWN_RANGE.contains(f)) {
-        o.put(b"ACARS: 118.000 to 137.000 MHz");
-        return Status::Invalid;
+        return o.say(b"ACARS: 118.000 to 137.000 MHz");
     }
     // the same list again costs no erase (a change rewrites the sector: one erase)
     if cur() != own && !req(Op::AcarsOwn(own)) {
@@ -3756,10 +3816,6 @@ fn acars_own_apply(app: &mut App, req: &dyn Fn(Op) -> bool, cur: &dyn Fn() -> [u
 /// same way.
 #[inline(never)] // one copy, not one in `many_step` (flash)
 fn apply<S: ChannelStore>(app: &mut App, st: &S, w: u8, idx: u16, rec: &[u8], o: &mut Out) -> Status {
-    let invalid = |o: &mut Out, why: &[u8]| {
-        o.put(why);
-        Status::Invalid
-    };
     match w {
         what::CHANNEL if idx < MAX_CHANNELS && rec.is_empty() => {
             // LINK-41.2: a record of length 0 deletes the channel (none there: nothing to do)
@@ -3791,26 +3847,26 @@ fn apply<S: ChannelStore>(app: &mut App, st: &S, w: u8, idx: u16, rec: &[u8], o:
             if r.n != rec.len() {
                 return Status::BadArg;
             }
-            let Some(nm) = name_of::<16>(&name) else { return invalid(o, "name: printable ASCII only".as_bytes()) };
+            let Some(nm) = name_of::<16>(&name) else { return o.invalid(txt!("name: printable ASCII only")) };
             c.set_name(nm.as_bytes());
             if c.zone != NO_ZONE && c.zone >= st.zones() {
-                return invalid(o, "zone: no such zone".as_bytes());
+                return o.invalid(txt!("zone: no such zone"));
             }
             if !st.zone_room(c.zone, idx) {
-                return invalid(o, crate::text::load(crate::term::cmd::ZONE_FULL).or(b"zone: full")); // CHAN-35
+                return o.say(crate::text::load(crate::term::cmd::ZONE_FULL).or(b"zone: full")); // CHAN-35
             }
             // LINK-41: the radio's editors' checks: an HF channel (below 64 MHz) takes the modes HF mode has there,
             // USB, LSB and CW included (CHAN-26; Console#50: a CHIRP CSV's SSB channels, even Console's own export,
             // were refused)
             let mode_ok = crate::slot::slot_mode_ok(c.cfg.mode) || c.is_hf() && crate::screens::hf::channel_mode_ok(c.rx, c.cfg.mode);
             if !mode_ok || c.cfg.step as usize >= STEPS.len() {
-                return invalid(o, "mode or step out of range".as_bytes());
+                return o.invalid(txt!("mode or step out of range"));
             }
             if let Some(m) = out_of_range(&c, &name) {
-                return invalid(o, m.as_bytes());
+                return o.say(m.as_bytes());
             }
             if let Err(m) = crate::term::cmd::check(&c) {
-                return invalid(o, m.as_bytes());
+                return o.say(m.as_bytes());
             }
             if crate::term::radio_channel(app) == Some(idx) {
                 return Status::Busy; // open in the radio's editor: the radio wins (TERM-17)
@@ -3826,13 +3882,10 @@ fn apply<S: ChannelStore>(app: &mut App, st: &S, w: u8, idx: u16, rec: &[u8], o:
         what::POSITION if idx < MAX_CHANNELS => {
             let pos = match *rec {
                 [] => None,
-                [a, b, c, d, e, f, g, h] => {
-                    let (lat, lon) = (i32::from_le_bytes([a, b, c, d]), i32::from_le_bytes([e, f, g, h]));
-                    if lat.unsigned_abs() > 900_000_000 || lon.unsigned_abs() > 1_800_000_000 {
-                        return invalid(o, "position: latitude -90 to 90, longitude -180 to 180".as_bytes());
-                    }
-                    Some(crate::data::Pos { lat, lon })
-                }
+                [_, _, _, _, _, _, _, _] => match pos_of(rec) {
+                    None => return o.invalid(txt!("position: latitude -90 to 90, longitude -180 to 180")),
+                    p => p,
+                },
                 _ => return Status::BadArg,
             };
             if st.position(idx) != pos || st.data().busy() {
@@ -3854,13 +3907,13 @@ fn apply<S: ChannelStore>(app: &mut App, st: &S, w: u8, idx: u16, rec: &[u8], o:
             c.dwell.load(&mut r);
             0u8.load(&mut r); // reserved
             c.pri.load(&mut r);
-            let Some(nm) = name_of::<16>(&name).filter(|n| !n.as_bytes().is_empty()) else { return invalid(o, "name: 1 to 16 printable characters".as_bytes()) };
+            let Some(nm) = name_of::<16>(&name).filter(|n| !n.as_bytes().is_empty()) else { return o.invalid(txt!("name: 1 to 16 printable characters")) };
             if c.resume > 12 {
-                return invalid(o, "resume out of range".as_bytes());
+                return o.invalid(txt!("resume out of range"));
             }
             // LINK-41.3 (ferrite#148): a priority channel is a channel number (0-3999), as the zone editor picks it
             if c.pri.iter().flatten().any(|&n| n >= crate::chan::MAX_CHANNELS) {
-                return invalid(o, "priority channel out of range".as_bytes());
+                return o.invalid(txt!("priority channel out of range"));
             }
             request(st, Op::PutZone(idx, nm, c))
         }
@@ -3870,7 +3923,7 @@ fn apply<S: ChannelStore>(app: &mut App, st: &S, w: u8, idx: u16, rec: &[u8], o:
             if !r.take(&mut name) {
                 return Status::BadArg;
             }
-            let Some(nm) = name_of::<12>(&name) else { return invalid(o, "name: printable ASCII only".as_bytes()) };
+            let Some(nm) = name_of::<12>(&name) else { return o.invalid(txt!("name: printable ASCII only")) };
             let mut p = RangePreset { name: nm, start: 0, end: 0, step: 0, mode: 0, narrow: true, skips: 0, resume: 0 };
             p.start.load(&mut r);
             p.end.load(&mut r);
@@ -3879,13 +3932,13 @@ fn apply<S: ChannelStore>(app: &mut App, st: &S, w: u8, idx: u16, rec: &[u8], o:
             p.narrow.load(&mut r);
             p.resume.load(&mut r);
             if p.resume > 12 {
-                return invalid(o, "resume out of range".as_bytes());
+                return o.invalid(txt!("resume out of range"));
             }
             if !(mhz(18)..=mhz(1300)).contains(&p.start) || p.end <= p.start || p.end > mhz(1300) {
-                return invalid(o, "start and end: 18 to 1300 MHz, end above start".as_bytes());
+                return o.invalid(txt!("start and end: 18 to 1300 MHz, end above start"));
             }
             if p.step as usize >= STEPS.len() || !crate::slot::slot_mode_ok(p.mode) {
-                return invalid(o, "step or mode out of range".as_bytes());
+                return o.invalid(txt!("step or mode out of range"));
             }
             if let Some(old) = st.data().preset(idx as u8) {
                 p.skips = old.skips;
@@ -3903,7 +3956,7 @@ fn apply<S: ChannelStore>(app: &mut App, st: &S, w: u8, idx: u16, rec: &[u8], o:
             }
             let call = &rec[..rec[..10].iter().position(|&c| c == 0).unwrap_or(10)];
             if call.len() < 3 || call.len() > 9 || !call.iter().all(|&c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-') {
-                return invalid(o, "callsign: capitals, digits and -, 3 to 9".as_bytes());
+                return o.invalid(txt!("callsign: capitals, digits and -, 3 to 9"));
             }
             let call = Buf::<10>::from(call);
             if rec[22] & 1 != 0 {
@@ -3918,11 +3971,11 @@ fn apply<S: ChannelStore>(app: &mut App, st: &S, w: u8, idx: u16, rec: &[u8], o:
                 return Status::Ok;
             }
             if st.data().contacts() >= crate::screens::contacts::CONTACT_MAX && st.data().contact_of(call.as_bytes()).is_none() {
-                return invalid(o, "1016 contacts".as_bytes());
+                return o.invalid(txt!("1016 contacts"));
             }
             request(st, Op::SaveContact(c))
         }
-        what::QUICK | what::WAYPOINT | what::DTMF | what::PRESET_SKIPS | what::SAT | what::SAT_INFO => lists::apply(st, w, idx, rec, o), // LINK-54 – LINK-56, LINK-58, LINK-63, LINK-64
+        what::QUICK | what::WAYPOINT | what::DTMF | what::PAGER_NAME | what::PRESET_SKIPS | what::SAT | what::SAT_INFO => lists::apply(st, w, idx, rec, o), // LINK-54 – LINK-56, LINK-58, LINK-63, LINK-64, LINK-75
         _ => Status::Refused, // nothing else is written over the link (LINK-3)
     }
 }
@@ -3932,7 +3985,7 @@ pub mod state;
 mod sub;
 pub mod z;
 /// LINK-43: the APRS record's length, for Ferrite Console (which reads its layout from this crate).
-pub use sub::{APRS_REC, APRS_REPLY_AT, APRS_RETRIES_AT, APRS_TEXT_AT};
+pub use sub::{APRS_F_HI_AT, APRS_REC, APRS_REPLY_AT, APRS_RETRIES_AT, APRS_TEXT_AT};
 
 #[cfg(test)]
 pub(crate) mod tests;

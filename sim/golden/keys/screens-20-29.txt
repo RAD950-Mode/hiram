@@ -1,4 +1,53 @@
-## 20 A20 Setup
+## 20 A19 Extend TX warning
+MENU       -> Home | VoxScreen(true) | toast "Extend TX" "on"
+BACK       -> Home | VoxScreen(true)
+UP         -> =
+DOWN       -> =
+LEFT       -> =
+RIGHT      -> =
+ABC        -> =
+V/M        -> =
+STAR       -> =
+HASH       -> =
+0          -> =
+1          -> =
+2          -> =
+3          -> =
+4          -> =
+5          -> =
+6          -> =
+7          -> =
+8          -> =
+9          -> =
+SIDE1      -> = | Monitor { slot: 0, on: true } | toast "Monitor" "on: tap SIDE1 again"
+SIDE2      -> =
+hold MENU  -> = | toast "No options here" ""
+hold BACK  -> Home | VoxScreen(true)
+hold UP    -> =
+hold DOWN  -> =
+hold LEFT  -> =
+hold RIGHT -> =
+hold ABC   -> =
+hold V/M   -> =
+hold STAR  -> =
+hold HASH  -> = | popup "Keypad locked" "* all · 0 all but PTT"
+hold 0     -> =
+hold 1     -> =
+hold 2     -> =
+hold 3     -> =
+hold 4     -> =
+hold 5     -> =
+hold 6     -> =
+hold 7     -> =
+hold 8     -> =
+hold 9     -> =
+hold SIDE1 -> = | Monitor { slot: 0, on: true }; Monitor { slot: 0, on: false }
+hold SIDE2 -> =
+PTT        -> Home | TxPlan { tx: 14592000, region: 1, extend: false, confirmed: false }; Transmit { slot: 0, on: true }; Transmit { slot: 0, on: false }; PauseWatch(30); VoxScreen(true)
+knob +1    -> =
+knob -1    -> =
+
+## 21 A20 Setup
 MENU       -> =
 BACK       -> Home | VoxScreen(true)
 UP         -> =
@@ -47,7 +96,7 @@ PTT        -> Home | TxPlan { tx: 14592000, region: 1, extend: false, confirmed:
 knob +1    -> =
 knob -1    -> =
 
-## 21 B4 Shortcut map
+## 22 B4 Shortcut map
 MENU       -> Home | VoxScreen(true) | popup "No home channel" "channel editor"
 BACK       -> Home | VoxScreen(true)
 UP         -> =
@@ -96,7 +145,7 @@ PTT        -> Home | TxPlan { tx: 14592000, region: 1, extend: false, confirmed:
 knob +1    -> =
 knob -1    -> =
 
-## 22 B6 Transmit
+## 23 B6 Transmit
 MENU       -> =
 BACK       -> =
 UP         -> =
@@ -145,7 +194,7 @@ PTT        -> Home | VoxScreen(true)
 knob +1    -> =
 knob -1    -> =
 
-## 23 B7 Transmit refused
+## 24 B7 Transmit refused
 MENU       -> Settings group
 BACK       -> Home | VoxScreen(true)
 UP         -> =
@@ -194,7 +243,7 @@ PTT        -> Home | TxPlan { tx: 14592000, region: 1, extend: false, confirmed:
 knob +1    -> =
 knob -1    -> =
 
-## 24 B8 Emergency frequency
+## 25 B8 Emergency frequency
 MENU       -> Quick | VoxScreen(false)
 BACK       -> =
 UP         -> = | TuneSlot { slot: 0, freq: 14652500 }
@@ -204,7 +253,7 @@ RIGHT      -> = | TuneSlot { slot: 0, freq: 15680000 }; SlotParam { slot: 0, par
 ABC        -> = | Active(1)
 V/M        -> = | TuneSlot { slot: 0, freq: 14652000 }; SlotParam { slot: 0, param: Mode, value: 1 }; SlotParam { slot: 0, param: Bandwidth, value: 1 }; SlotParam { slot: 0, param: Squelch, value: 4 }; SlotParam { slot: 0, param: RxTone, value: 0 }; SlotParam { slot: 0, param: TxTone, value: 0 }; SlotParam { slot: 0, param: Offset, value: 0 }; SlotParam { slot: 0, param: Power, value: 0 }; SlotParam { slot: 0, param: BusyLock, value: 0 }; SlotParam { slot: 0, param: Reverse, value: 0 }; SlotParam { slot: 0, param: Split, value: 0 }; SlotParam { slot: 0, param: EndTone, value: 0 }; SlotParam { slot: 0, param: Tail, value: 0 }; SlotParam { slot: 0, param: RxOnly, value: 0 }
 STAR       -> = | Mute(1); SlotOff(0); Watch(7) | toast "Slot A muted" "* unmutes, ** off"
-HASH       -> = | PauseWatch(60) | toast "Watch paused" "for 1 min"
+HASH       -> Holds | VoxScreen(false)
 0          -> Frequency entry | VoxScreen(false)
 1          -> Frequency entry | VoxScreen(false)
 2          -> Frequency entry | VoxScreen(false)
@@ -243,7 +292,7 @@ PTT        -> = | TxPlan { tx: 14592000, region: 1, extend: false, confirmed: fa
 knob +1    -> = | TuneSlot { slot: 0, freq: 14652500 }
 knob -1    -> = | TuneSlot { slot: 0, freq: 14651500 }
 
-## 25 B9 Scan
+## 26 B9 Scan
 MENU       -> = | toast "No hits yet" ""
 BACK       -> Home | VoxScreen(true)
 UP         -> = | ScanDir { slot: 0, up: true, resume: false } | toast "Scanning" "up"
@@ -292,7 +341,7 @@ PTT        -> Home | TxPlan { tx: 14592000, region: 1, extend: false, confirmed:
 knob +1    -> =
 knob -1    -> =
 
-## 26 B10 Band scope
+## 27 B10 Band scope
 MENU       -> Home | SweepHold; Sweep { centre: 0, step: 0, on: false }; TuneSlot { slot: 0, freq: 14652000 }; SlotParam { slot: 0, param: Mode, value: 0 }; SlotParam { slot: 0, param: Bandwidth, value: 0 }; SlotParam { slot: 0, param: Squelch, value: 4 }; SlotParam { slot: 0, param: RxTone, value: 0 }; SlotParam { slot: 0, param: TxTone, value: 1000 }; SlotParam { slot: 0, param: Offset, value: -60000 }; SlotParam { slot: 0, param: Power, value: 0 }; SlotParam { slot: 0, param: BusyLock, value: 0 }; SlotParam { slot: 0, param: Reverse, value: 0 }; SlotParam { slot: 0, param: Split, value: 0 }; SlotParam { slot: 0, param: EndTone, value: 0 }; SlotParam { slot: 0, param: Tail, value: 0 }; SlotParam { slot: 0, param: RxOnly, value: 0 }; VoxScreen(true) | toast "Tuned" "146.520"
 BACK       -> Home | SweepHold; Sweep { centre: 0, step: 0, on: false }; VoxScreen(true)
 UP         -> = | SweepHold
@@ -304,15 +353,15 @@ V/M        -> = | SweepHold
 STAR       -> = | SweepHold | toast "Mode" "NFM"
 HASH       -> = | SweepHold; ScopeCfg { bars: 60, dwell: 100, strip: false }; Sweep { centre: 14684500, step: 2500, on: true }
 0          -> Frequency entry | SweepHold
-1          -> Frequency entry | SweepHold
-2          -> Frequency entry | SweepHold
-3          -> Frequency entry | SweepHold
+1          -> = | SweepHold; ScopeCfg { bars: 120, dwell: 100, strip: false }; Sweep { centre: 14652000, step: 2500, on: true } | toast "Bars" "120"
+2          -> = | SweepHold
+3          -> = | SweepHold; ScopeCfg { bars: 60, dwell: 100, strip: false }; Sweep { centre: 14652000, step: 5000, on: true } | toast "Step" "50 kHz"
 4          -> Frequency entry | SweepHold
-5          -> Frequency entry | SweepHold
+5          -> = | SweepHold
 6          -> Frequency entry | SweepHold
 7          -> Frequency entry | SweepHold
 8          -> Frequency entry | SweepHold
-9          -> Frequency entry | SweepHold
+9          -> = | SweepHold
 SIDE1      -> = | SweepHold; ScopeListen { freq: 14652000, mode: 0 }
 SIDE2      -> = | SweepHold; ScopeListen { freq: 14684500, mode: 0 }
 hold MENU  -> Options | SweepHold
@@ -341,7 +390,7 @@ PTT        -> = | SweepHold | toast "Listen first" "SIDE1 at the marker"
 knob +1    -> = | SweepHold; ScopeCfg { bars: 60, dwell: 100, strip: false }; Sweep { centre: 14654500, step: 2500, on: true }
 knob -1    -> = | SweepHold; ScopeCfg { bars: 60, dwell: 100, strip: false }; Sweep { centre: 14649500, step: 2500, on: true }
 
-## 27 B12 HF mode
+## 28 B12 HF mode
 MENU       -> =
 BACK       -> Home | Hf { freq: 958000, mode: 2, on: false }; VoxScreen(true)
 UP         -> =
@@ -390,7 +439,7 @@ PTT        -> Transmit refused
 knob +1    -> =
 knob -1    -> =
 
-## 28 B14 Tone search
+## 29 B14 Tone search
 MENU       -> =
 BACK       -> Home | ToneSearch { slot: 0, on: false }; VoxScreen(true)
 UP         -> =
@@ -436,55 +485,6 @@ hold 9     -> =
 hold SIDE1 -> = | Monitor { slot: 0, on: true }; Monitor { slot: 0, on: false }
 hold SIDE2 -> =
 PTT        -> Home | ToneSearch { slot: 0, on: false }; TxPlan { tx: 14592000, region: 1, extend: false, confirmed: false }; Transmit { slot: 0, on: true }; Transmit { slot: 0, on: false }; PauseWatch(30); VoxScreen(true)
-knob +1    -> =
-knob -1    -> =
-
-## 29 B15 Frequency counter
-MENU       -> = | toast "Nothing heard yet" ""
-BACK       -> Home | Counter(false); VoxScreen(true)
-UP         -> =
-DOWN       -> =
-LEFT       -> =
-RIGHT      -> =
-ABC        -> =
-V/M        -> =
-STAR       -> =
-HASH       -> =
-0          -> =
-1          -> =
-2          -> =
-3          -> =
-4          -> =
-5          -> =
-6          -> =
-7          -> =
-8          -> =
-9          -> =
-SIDE1      -> =
-SIDE2      -> =
-hold MENU  -> = | toast "No options here" ""
-hold BACK  -> Home | Counter(false); VoxScreen(true)
-hold UP    -> =
-hold DOWN  -> =
-hold LEFT  -> =
-hold RIGHT -> =
-hold ABC   -> =
-hold V/M   -> =
-hold STAR  -> =
-hold HASH  -> = | popup "Keypad locked" "* all · 0 all but PTT"
-hold 0     -> =
-hold 1     -> =
-hold 2     -> =
-hold 3     -> =
-hold 4     -> =
-hold 5     -> =
-hold 6     -> =
-hold 7     -> =
-hold 8     -> =
-hold 9     -> =
-hold SIDE1 -> =
-hold SIDE2 -> =
-PTT        -> Home | Counter(false); TxPlan { tx: 14592000, region: 1, extend: false, confirmed: false }; Transmit { slot: 0, on: true }; Transmit { slot: 0, on: false }; PauseWatch(30); VoxScreen(true)
 knob +1    -> =
 knob -1    -> =
 

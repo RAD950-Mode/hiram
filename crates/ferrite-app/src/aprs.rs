@@ -30,8 +30,9 @@ pub const HEARD_MAX: u16 = 50; // 20 until decision 246
 /// The APRS settings kept with the APRS store (0 5 6 1 - 0 5 6 4, 0 5 9 1, 0 5 4, 0 5 9 5, 0 5 7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct AprsCfg {
-    /// The frequency in 5 kHz units; 0 = the region's (APRS-15).
-    pub f5k: u16,
+    /// The frequency in 5 kHz units; 0 = the region's (APRS-15). Above 16 bits for 70 cm (APRS-15.4): the store and
+    /// the link keep the low 16 bits where they always were and the top byte after the rest.
+    pub f5k: u32,
     /// Beacon mode: 0 off, 1 manual, then every [`BEACON_MINS`] minutes, and smart ([`SMART`]; 10-16 were the
     /// distance modes, read as smart since decision 272). Bit 7: off with the mode kept, set by the APRS list's "Beacon on/off" until
     /// 0.8.3 (decision 375 removed it); a saved one still reads as off.
@@ -81,7 +82,32 @@ pub struct AprsCfg {
     pub reply_text: [u8; REPLY_TEXT_LEN],
     /// APRS-13.6: tries after the first while no ack comes, 0 (off: sent once) to 4 ([`RETRIES_DEFAULT`]).
     pub retries: u8,
+    /// APRS-24.2: SmartBeaconing's preset (0 5 6 6), one of [`SB_PRESETS`]: Walking (the default), Cycling,
+    /// Driving, or [`SB_CUSTOM`] (then [`AprsCfg::sb`]'s values).
+    pub sb_preset: u8,
+    /// APRS-24.2: the Custom values, [`SB_N`] of them in [`SB_LIMITS`]' units and order; kept while a preset is in use.
+    pub sb: [u8; SB_N],
 }
+
+/// APRS-24.2: SmartBeaconing's values, as they are set and kept: slow speed (km/h), slow rate (min), fast speed
+/// (km/h), fast rate (10 s), turn angle (degrees), turn slope (5 degrees x km/h), turn time (s).
+pub const SB_N: usize = 7;
+pub const SB_SLOW_KMH: usize = 0;
+pub const SB_SLOW_MIN: usize = 1;
+pub const SB_FAST_KMH: usize = 2;
+pub const SB_FAST_10S: usize = 3;
+pub const SB_ANGLE: usize = 4;
+pub const SB_SLOPE_5: usize = 5;
+pub const SB_TURN_S: usize = 6;
+/// APRS-24.2: each value's lowest, highest and knob step.
+pub const SB_LIMITS: [(u8, u8, u8); SB_N] = [(1, 60, 1), (1, 60, 1), (5, 200, 5), (3, 60, 3), (5, 90, 1), (0, 200, 1), (5, 120, 5)];
+/// APRS-24.2: the presets (decision 564). Walking is the one curve smart beacons had since decision 271 (a walk at
+/// 5 km/h every 500 m, 10 km/h and up every 3 min); Driving is the classic HamHUD SmartBeaconing set in km/h
+/// (5 mph, 60 mph rounded to 100 km/h, 3 and 30 min, 28 degrees, a slope of 255 degrees x mph as 410 x km/h,
+/// 15 s); Cycling sits between them.
+pub const SB_PRESETS: [[u8; SB_N]; 3] = [[3, 30, 10, 18, 28, 51, 30], [5, 20, 25, 12, 28, 51, 20], [8, 30, 100, 18, 28, 82, 15]];
+pub const SB_NAMES: [&str; 4] = ["Walking", "Cycling", "Driving", "Custom"];
+pub const SB_CUSTOM: u8 = 3;
 
 /// APRS-57.1: [`AprsCfg::reply_matches`]'s rule, on the pattern as typed.
 pub fn reply_pattern(pat: &[u8], call: &[u8]) -> bool {
@@ -210,7 +236,50 @@ impl<'a> core::ops::Deref for PathNames<'a> {
 }
 
 impl AprsCfg {
-    pub const DEFAULT: AprsCfg = AprsCfg { f5k: 0, beacon: 0, power: 0, path: PATH_DEFAULT, digi: 0, after_voice: false, custom: [0; CUSTOM_LEN], ssid: SSID_DEFAULT, fx25: FX25_DEFAULT, sound: ferrite_core::tonegen::CHIME_DEFAULT, symbol: 0, txdelay: TXDELAY_DEFAULT, tx_level: 1, comment: [0; COMMENT_LEN], ambiguity: 0, mic_e: 0, telemetry: false, text_every: 0, reply: 0, reply_to: REPLY_TO_DEFAULT, reply_text: [0; REPLY_TEXT_LEN], retries: RETRIES_DEFAULT };
+    pub const DEFAULT: AprsCfg = AprsCfg { f5k: 0, beacon: 0, power: 0, path: PATH_DEFAULT, digi: 0, after_voice: false, custom: [0; CUSTOM_LEN], ssid: SSID_DEFAULT, fx25: FX25_DEFAULT, sound: ferrite_core::tonegen::CHIME_DEFAULT, symbol: 0, txdelay: TXDELAY_DEFAULT, tx_level: 1, comment: [0; COMMENT_LEN], ambiguity: 0, mic_e: 0, telemetry: false, text_every: 0, reply: 0, reply_to: REPLY_TO_DEFAULT, reply_text: [0; REPLY_TEXT_LEN], retries: RETRIES_DEFAULT, sb_preset: 0, sb: SB_PRESETS[0] };
+
+    /// APRS-24.2: the SmartBeaconing values in use: the preset's, or the Custom ones.
+    pub fn sb_values(&self) -> [u8; SB_N] {
+        SB_PRESETS.get(self.sb_preset as usize).copied().unwrap_or(self.sb)
+    }
+
+    /// APRS-24.2: [`AprsCfg::sb_values`] as `uaprs` takes them.
+    pub fn smart_beacon(&self) -> uaprs::beacon::SmartBeacon {
+        let v = self.sb_values();
+        uaprs::beacon::SmartBeacon {
+            slow_speed: v[SB_SLOW_KMH] as u16,
+            slow_rate: v[SB_SLOW_MIN] as u32 * 60,
+            fast_speed: v[SB_FAST_KMH] as u16,
+            fast_rate: v[SB_FAST_10S] as u32 * 10,
+            min_turn_angle: v[SB_ANGLE] as u16,
+            turn_slope: v[SB_SLOPE_5] as u16 * 5,
+            min_turn_time: v[SB_TURN_S] as u32,
+        }
+    }
+
+    /// APRS-24.2: one value changed by `d` knob steps, within its limits; the slow speed stays under the fast one.
+    /// From a preset, its values become the Custom ones first: editing any value makes it Custom.
+    pub fn sb_step(&mut self, i: usize, d: i32) {
+        let mut v = self.sb_values();
+        let (lo, hi, step) = SB_LIMITS[i];
+        v[i] = (v[i] as i32 + d * step as i32).clamp(lo as i32, hi as i32) as u8;
+        if v[SB_SLOW_KMH] >= v[SB_FAST_KMH] {
+            if i == SB_FAST_KMH {
+                v[SB_SLOW_KMH] = v[SB_FAST_KMH] - 1;
+            } else {
+                v[SB_FAST_KMH] = (v[SB_SLOW_KMH] / 5 + 1) * 5;
+            }
+        }
+        if v != self.sb_values() {
+            (self.sb, self.sb_preset) = (v, SB_CUSTOM);
+        }
+    }
+
+    /// APRS-24.2: values the store or the link may keep: each within [`SB_LIMITS`], the slow speed under the fast
+    /// one.
+    pub fn sb_ok(v: &[u8]) -> bool {
+        v.len() == SB_N && v.iter().zip(SB_LIMITS).all(|(&x, (lo, hi, _))| (lo..=hi).contains(&x)) && v[SB_SLOW_KMH] < v[SB_FAST_KMH]
+    }
 
     /// APRS-13.6: how often a message is tried in all: the first, then the retries (0 5 2's options).
     pub fn tries(&self) -> u8 {
@@ -447,15 +516,15 @@ impl LastBeacon {
 
 /// An automatic beacon is due (APRS-24), the first as soon as the mode allows:
 /// - timed: `every` minutes since the last;
-/// - smart: [`uaprs::beacon`]'s SmartBeaconing on one curve from walking to driving (decision 271): 10 km/h and
-///   faster every 3 min, under 3 km/h every 30 min, between them every 500 m, a turn of 28 degrees plus
-///   255 / speed after 30 s; without a fix, the slow rate.
+/// - smart: [`uaprs::beacon`]'s SmartBeaconing with 0 5 6 6's values (APRS-24.2; Walking by default: 10 km/h
+///   and faster every 3 min, under 3 km/h every 30 min, between them every 500 m, a turn of 28 degrees plus
+///   255 / speed after 30 s); without a fix, the slow rate.
 pub fn beacon_due(c: &AprsCfg, last: Option<LastBeacon>, now_s: u32, fix: Option<Fix>) -> bool {
     if let Some(m) = c.every_min() {
         return last.is_none_or(|l| now_s.wrapping_sub(l.at_s) >= m as u32 * 60);
     }
     if c.smart() {
-        let mut b = uaprs::beacon::Beaconer::new(uaprs::beacon::SmartBeacon::default());
+        let mut b = uaprs::beacon::Beaconer::new(c.smart_beacon());
         if let Some(l) = last {
             b.sent(l.at_s, l.heading);
         }
@@ -465,22 +534,31 @@ pub fn beacon_due(c: &AprsCfg, last: Option<LastBeacon>, now_s: u32, fix: Option
     false
 }
 
-/// The region's APRS frequency (APRS-15): US, Canada and Other 144.390, UK and Europe 144.800, Australia
-/// 145.175, New Zealand 144.575, Japan 144.640 MHz. No region chosen yet: 144.390.
+/// The region's APRS frequency (APRS-15): US, Canada, Latin America, the Philippines and Other 144.390, UK and Europe 144.800, Australia
+/// 145.175, New Zealand 144.575, Japan and China 144.640 MHz. No region chosen yet: 144.390.
 pub fn region_freq(r: Option<Region>) -> Freq10 {
     let k = match r {
         Some(Region::Uk | Region::Europe) => 800,
         Some(Region::Australia) => 1175,
         Some(Region::NewZealand) => 575,
-        Some(Region::Japan) => 640,
+        Some(Region::Japan | Region::China) => 640,
         _ => 390,
     };
     mhz(144) + k * 100
 }
 
-/// The frequency's range on 0 5 4: chip 0's (APRS-21).
+/// The frequency's range on 0 5 4: chip 0's (APRS-21), and 70 cm's on chip 1 (APRS-15.4, decision 565).
 pub(crate) const F_MIN: Freq10 = mhz(64);
 pub(crate) const F_MAX: Freq10 = mhz(300);
+pub(crate) const F70_MIN: Freq10 = mhz(430);
+pub(crate) const F70_MAX: Freq10 = mhz(440);
+/// What a refused frequency says (the entry box, the terminal).
+pub(crate) const FREQ_RANGE: &str = "Out of range: APRS takes 64-300 or 430-440 MHz";
+
+/// APRS-15.4: a frequency 0 5 4 takes: 64-300 MHz (chip 0) or 430-440 MHz (70 cm, chip 1).
+pub fn freq_ok(f: Freq10) -> bool {
+    (F_MIN..=F_MAX).contains(&f) || (F70_MIN..=F70_MAX).contains(&f)
+}
 
 const LOADED: u8 = 1;
 const DIRTY: u8 = 2;
@@ -552,6 +630,12 @@ impl App {
         !self.set.aprs_mode && !self.low_power() && !s.vfo_mode && s.ch.is_some_and(|c| c.flags & crate::chan::FLAG_APRS != 0)
     }
 
+    /// The APRS decoder runs (APRS-22): APRS mode, KISS or a channel flagged APRS; never in HF mode (HF-6.1: what
+    /// it heard there was HF mode's audio, not the APRS slot's; the Discord report, 0.9.11).
+    pub fn aprs_decoding(&self) -> bool {
+        (self.aprs_on() || self.kiss_on() || self.aprs_flag_decode()) && !crate::screens::hf::in_hf(self)
+    }
+
     /// Automatic beacons are on (0 5 6 1 timed or smart; APRS-24), and only with 0 5 3 on On or Tracker: 0 5 3 is
     /// the master switch, so beacons never hold C or go out with it Off (APRS-29.1, decision 439; Alex: "if aprs is
     /// off dont beacon", ferrite#101). Manual ("Beacon now" only) doesn't count.
@@ -603,7 +687,9 @@ impl App {
     /// nothing; [`crate::aprs_live::Sending::may_send`] checks a waiting frame against it again (APRS-10.1).
     pub fn aprs_sending(&self) -> crate::aprs_live::Sending {
         use crate::aprs_live::Sending;
-        if self.aprs_on() {
+        if self.pin_locked() {
+            Sending::Nothing // PIN-11 (ferrite#604): no beacon, ack or digipeat before the power-on PIN is right
+        } else if self.aprs_on() {
             Sending::All
         } else if self.beacons_on() {
             Sending::Beacons
@@ -700,7 +786,7 @@ impl App {
     pub fn aprs_freq(&self) -> Freq10 {
         match self.aprs.f5k {
             0 => region_freq(self.set.region()),
-            k => k as Freq10 * 500,
+            k => k * 500,
         }
     }
 
@@ -752,7 +838,7 @@ impl App {
             let _ = uwrite!(b, "C held by {}", h.name());
             self.show_toast(b"APRS mode off", b.as_bytes(), false); // KISS-9, APRS-29
         } else {
-            self.show_toast(b"APRS mode off", b"slot C restored", false);
+            self.toast_t(b"APRS mode off", txt!("slot C restored"));
         }
     }
 
@@ -789,7 +875,7 @@ impl App {
                 self.show_toast(b"Tracker on", b.as_bytes(), false);
             }
             3 => self.show_toast(b"KISS on", crate::settings::KISS_VIA[(port as usize).saturating_sub(1) % 2].as_bytes(), false),
-            0 if was == 4 => self.show_toast(b"Pager off", b"slot C restored", false),
+            0 if was == 4 => self.toast_t(b"Pager off", txt!("slot C restored")),
             4 => {
                 // DEC-20: what Pager took C from
                 let mut b = Buf::<28>::new();
@@ -883,23 +969,28 @@ impl App {
         self.aprs_st |= DIRTY;
     }
 
-    /// 0 5 4 by the knob: 5 kHz steps from where it is, within chip 0's range.
+    /// 0 5 4 by the knob: 5 kHz steps from where it is, within chip 0's range and 70 cm's; past either end of the gap
+    /// between them, to the other side (APRS-15.4).
     pub(crate) fn step_aprs_freq(&mut self, d: i32) {
-        let f = (self.aprs_freq() as i64 + d as i64 * 500).clamp(F_MIN as i64, F_MAX as i64) as Freq10;
+        let f = self.aprs_freq() as i64 + d as i64 * 500;
+        let f = match f {
+            _ if f > F_MAX as i64 && f < F70_MIN as i64 => if d > 0 { F70_MIN } else { F_MAX },
+            _ => f.clamp(F_MIN as i64, F70_MAX as i64) as Freq10,
+        };
         let _ = self.set_aprs_freq(f); // clamped and on the grid already
     }
 
-    /// 0 5 4 typed (MENU-31, TERM-12): 64-300 MHz on the 5 kHz grid it is stored in; the region's own frequency
-    /// is kept as "the region's" (f5k 0), as the knob does.
+    /// 0 5 4 typed (MENU-31, TERM-12): 64-300 or 430-440 MHz (APRS-15.4) on the 5 kHz grid it is stored in; the
+    /// region's own frequency is kept as "the region's" (f5k 0), as the knob does.
     pub(crate) fn set_aprs_freq(&mut self, f: Freq10) -> Result<(), &'static str> {
-        if !(F_MIN..=F_MAX).contains(&f) {
-            return Err("Out of range: APRS takes 64-300 MHz");
+        if !freq_ok(f) {
+            return Err(FREQ_RANGE);
         }
         if !f.is_multiple_of(500) {
             return Err("Off the grid: APRS takes 5 kHz steps");
         }
-        let f5k = if f == region_freq(self.set.region()) { 0 } else { (f / 500) as u16 };
-        self.edit_aprs(f5k as i32, |c, v| c.f5k = v as u16);
+        let f5k = if f == region_freq(self.set.region()) { 0 } else { f / 500 };
+        self.edit_aprs(f5k as i32, |c, v| c.f5k = v as u32);
         Ok(())
     }
 
@@ -930,14 +1021,17 @@ impl App {
         }
     }
 
-    /// APRS-21: the slot that shares chip 0 (64–300 MHz) with the APRS slot, so the two take turns on it: A or B
-    /// when it listens there (active or watched). None when C has the chip to itself, or isn't the APRS slot.
+    /// APRS-21: the slot that shares the APRS slot's chip (chip 0 for 64–300 MHz, chip 1 for 70 cm: APRS-15.4), so
+    /// the two take turns on it: A or B when it listens there (active or watched). None when C has the chip to
+    /// itself, or isn't the APRS slot.
     pub fn aprs_shared(&self) -> Option<u8> {
-        if !self.aprs_c() || ferrite_core::freq::band(self.aprs_freq()).1 != 0 {
+        if !self.aprs_c() {
             return None;
         }
+        let chip = |f| ferrite_core::freq::band(f).1;
+        let mine = chip(self.aprs_freq());
         let listening = (self.watch_mask() | 1 << self.active) & !self.off; // HOME-15.1: an off slot shares nothing
-        (0..APRS_SLOT).find(|&s| listening & 1 << s != 0 && ferrite_core::freq::band(self.tuned_freq(s)).1 == 0)
+        (0..APRS_SLOT).find(|&s| listening & 1 << s != 0 && chip(self.tuned_freq(s)) == mine)
     }
 
     /// APRS-19: the APRS slot can't be changed; the toast names what holds it (KISS-9, APRS-29; decision 181).
@@ -972,7 +1066,7 @@ impl App {
             self.c_follow();
             match self.aprs_holder() {
                 Some(h) => self.show_toast(b"Slot C held by", h.name().as_bytes(), false),
-                None => self.show_toast(b"Slot C", b"restored", false),
+                None => self.toast_t(b"Slot C", txt!("restored")),
             }
         }
         if self.aprs_st & DIRTY != 0 {
@@ -1120,6 +1214,7 @@ mod tests {
         assert!(wx(b"").is_none());
     }
 
+    /// APRS-15: each region's APRS frequency (Latin America and the Philippines 144.390, decision 557).
     #[test]
     fn region_frequencies() {
         assert_eq!(region_freq(Some(Region::Us)), 14_439_000);
@@ -1131,6 +1226,9 @@ mod tests {
         assert_eq!(region_freq(Some(Region::Australia)), 14_517_500);
         assert_eq!(region_freq(Some(Region::NewZealand)), 14_457_500);
         assert_eq!(region_freq(Some(Region::Japan)), 14_464_000);
+        assert_eq!(region_freq(Some(Region::China)), 14_464_000);
+        assert_eq!(region_freq(Some(Region::LatinAmerica)), 14_439_000, "decision 557");
+        assert_eq!(region_freq(Some(Region::Philippines)), 14_439_000, "decision 557");
     }
 
     #[test]

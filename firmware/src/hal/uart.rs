@@ -54,7 +54,11 @@ static RATE: [AtomicU32; UART_COUNT] = [const { AtomicU32::new(0) }; UART_COUNT]
 pub fn init(id: usize, baud: u32) {
     let u = &HW[id];
     irq::disable(u.irq);
-    modify(u.en_reg, 0, u.en_bit);
+    super::modify_shared(u.en_reg, 0, u.en_bit);
+    // SAFE-8.5 (#559): a port that is on finishes its byte first: the reference manual (USART chapter) says not
+    // to disable it before TDC, or the transfer goes wrong (and TDC could stay 0). Bounded; the restart goes ahead
+    // whatever.
+    let _ = drain(id, 0, false);
     wr(u.base + USART_CTRL1, 0);
     RX[id].reset();
     LOST[id].store(false, Relaxed);
@@ -68,16 +72,9 @@ pub fn init(id: usize, baud: u32) {
     irq::enable(u.irq, PRIO);
 }
 
-/// Whether this port reaches `baud` within 2 % from its bus clock (the divisor is 16 at least).
-/// Both APBs run alike, so the port doesn't matter; the check is at the current speed and at Low Power Mode's
-/// (PWR-24.9: a port set up now is re-timed for it).
-pub fn rate_ok(_id: usize, baud: u32) -> bool {
-    clock::tree().baud_ok(baud) && clock::LOW.baud_ok(baud)
-}
-
 /// SND-14: the TX pin a GPIO output held high, the UART still enabled (its receive works; what it shifts out
-/// reaches no pin). Stock holds PC10 so outside programming mode: a speaker mic takes its bias from it. Call after
-/// [`flush`]; [`init`] puts the pin back on the UART, so call again after it. Never low: that would cut the bias.
+/// reaches no pin). Stock holds PC10 so outside a programming session: a speaker mic takes its bias from it. Call
+/// after [`flush`]; [`init`] puts the pin back on the UART, so call again after it. Never low: that would cut the bias.
 pub fn tx_pin_quiet(id: usize) {
     HW[id].tx.output(true, Mode::OutPp);
 }
@@ -87,31 +84,65 @@ pub fn tx_pin_live(id: usize) {
     HW[id].tx.output(true, Mode::AfPp);
 }
 
-/// Until the last byte written has left the pin (before a rate change).
-pub fn flush(id: usize) {
+/// Whether this port reaches `baud` within 2 % from its bus clock (the divisor is 16 at least).
+/// Both APBs run alike, so the port doesn't matter; the check is at the current speed and at Low Power Mode's
+/// (PWR-24.9: a port set up now is re-timed for it).
+pub fn rate_ok(_id: usize, baud: u32) -> bool {
+    clock::tree().baud_ok(baud) && clock::LOW.baud_ok(baud)
+}
+
+/// SAFE-8.5 (#559): until the last byte written has left the pin (TDC), but no longer than its bytes take at the
+/// port's rate ([`flush_cycles`]: `queued` bytes plus a few), timed on the cycle counter at the current core speed:
+/// false if TDC never came. A port that is off is done. `rx`: the bytes coming in meanwhile taken as the interrupt
+/// would (decision 362: interrupts off).
+///
+/// [`flush_cycles`]: ferrite_core::clocktree::flush_cycles
+fn drain(id: usize, queued: u32, rx: bool) -> bool {
     let base = HW[id].base;
-    if rd(base + USART_CTRL1) & USART_CTRL1_UEN != 0 {
-        while rd(base + USART_STS) & USART_STS_TDC == 0 {}
+    if rd(base + USART_CTRL1) & USART_CTRL1_UEN == 0 {
+        return true;
+    }
+    let budget = ferrite_core::clocktree::flush_cycles(clock::sysclk_hz(), RATE[id].load(Relaxed), queued);
+    ferrite_core::clocktree::wait_cycles(&mut super::time::cycles, budget, &mut || {
+        if rx {
+            poll_rx();
+        }
+        rd(base + USART_STS) & USART_STS_TDC != 0
+    })
+}
+
+/// The bytes the transmit interrupt still has to hand to port `id` while it is armed ([`tx_ring`]'s ring or a
+/// [`send_async`]): a flush with interrupts on waits for them too.
+fn queued(id: usize) -> u32 {
+    if rd(HW[id].base + USART_CTRL1) & USART_CTRL1_TDBEIEN == 0 {
+        return 0;
+    }
+    let ring = TX_RING[id].load(Relaxed);
+    if ring.is_null() {
+        TX_TO[id].load(Relaxed).saturating_sub(TX_FROM[id].load(Relaxed))
+    } else {
+        // SAFETY: only `&'static Ring`s are stored ([`tx_ring`]).
+        unsafe { &*ring }.count() as u32
     }
 }
 
-/// Every port that is on, until its last byte has left (before a speed switch, PWR-24.9).
-pub fn flush_all() {
-    for id in 0..UART_COUNT {
-        flush(id);
-    }
+/// Until the last byte written has left the pin (before a rate change). SAFE-8.5 (#559): bounded by its bytes'
+/// time at the port's rate; false if the port never finished (its TDC never came).
+pub fn flush(id: usize) -> bool {
+    drain(id, queued(id), false)
+}
+
+/// Every port that is on, until its last byte has left (before a speed switch, PWR-24.9). SAFE-8.5 (#559): false
+/// as soon as one doesn't finish in its time ([`flush`]): the switch is put off.
+pub fn flush_all() -> bool {
+    (0..UART_COUNT).all(flush)
 }
 
 /// [`flush_all`] for a speed switch, interrupts off: the bytes coming in meanwhile taken as the interrupt would
-/// (decision 362).
-pub(super) fn flush_all_rx() {
-    for u in &HW {
-        if rd(u.base + USART_CTRL1) & USART_CTRL1_UEN != 0 {
-            while rd(u.base + USART_STS) & USART_STS_TDC == 0 {
-                poll_rx();
-            }
-        }
-    }
+/// (decision 362). SAFE-8.5 (#559): bounded as [`flush`] (nothing more is handed over with interrupts off: the
+/// data register and the shift register at most); false if a port didn't finish.
+pub(super) fn flush_all_rx() -> bool {
+    (0..UART_COUNT).all(|id| drain(id, 0, true))
 }
 
 /// Decision 362: each port's waiting byte taken, as its interrupt would, while a speed switch holds interrupts off.
@@ -163,13 +194,15 @@ pub fn clear_rx(id: usize) {
 pub fn deinit(id: usize) {
     let u = &HW[id];
     irq::disable(u.irq);
+    // SAFE-8.5 (#559): the byte under way finished first (bounded), as `init` does
+    let _ = drain(id, 0, false);
     wr(u.base + USART_CTRL1, 0);
     // Analog: no input buffer left on a floating pin.
     u.tx.config(Mode::Analog);
     u.rx.config(Mode::Analog);
     RX[id].clear();
     LOST[id].store(false, Relaxed);
-    modify(u.en_reg, u.en_bit, 0);
+    super::modify_shared(u.en_reg, u.en_bit, 0);
 }
 
 pub fn write(id: usize, data: &[u8]) {
@@ -228,7 +261,7 @@ pub fn stats(id: usize) -> UartStats {
 static TX_RING: [AtomicPtr<Ring<'static>>; UART_COUNT] = [const { AtomicPtr::new(core::ptr::null_mut()) }; UART_COUNT];
 /// Why nothing may leave now, a bit each ([`HOLD_LINK`], [`HOLD_KEYED`]): the interrupt stops at the next byte.
 static TX_HOLD: [AtomicU8; UART_COUNT] = [const { AtomicU8::new(0) }; UART_COUNT];
-/// The Link task's own reasons (TX-43 as it sees it, SND-14's speaker mic, a byte of its own to write).
+/// The Link task's own reasons (TX-43 as it sees it, a byte of its own to write).
 pub const HOLD_LINK: u8 = 1;
 /// TX-43 (decision 290): the Radio task holds the cable the moment it keys (without Dry TX).
 pub const HOLD_KEYED: u8 = 2;

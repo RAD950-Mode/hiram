@@ -10,6 +10,7 @@ use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
 use super::contacts::Sel;
 use crate::data::Op;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen, MENU_TIMEOUT_MS};
 use ferrite_core::keys::Key;
@@ -42,6 +43,8 @@ pub enum Of {
     /// Any other message selected (one to us, or ours acked or rejected): Delete first (APRS-46.1).
     Msg,
 }
+
+crate::screens::shared::mix_enum!(Of);
 
 impl Of {
     pub fn screen(self) -> Screen {
@@ -402,9 +405,9 @@ impl View for Options {
 
     fn hints(self, _: &App) -> Hints {
         if self.confirm {
-            Hints::new(&[("OK", "Confirm"), ("BACK", "Keep")])
+            hints!("OK" "Confirm", "BACK" "Keep")
         } else {
-            Hints::new(&[("OK", "Do it"), ("0", "Full menu"), ("BACK", "Back")])
+            hints!("OK" "Do it", "0" "Full menu", "BACK" "Back")
         }
     }
 }
@@ -480,6 +483,6 @@ pub(crate) fn send_beacon(app: &mut App, store: &impl ChannelStore) -> Result<()
     if !store.data().request(Op::BeaconNow) {
         return Err(("Beacon now", if app.set.callsign.as_bytes().is_empty() { "set a callsign first" } else { "callsign over 6" }));
     }
-    app.show_toast(b"Beacon now", b"done", false);
+    app.toast_t(b"Beacon now", txt!("done"));
     Ok(())
 }
