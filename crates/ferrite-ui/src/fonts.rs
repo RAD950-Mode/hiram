@@ -26,7 +26,7 @@ compile_error!("the RM-08's landscape screen takes ui-rm08");
 #[cfg(not(any(feature = "ui-rm08", feature = "ui-rt950xl")))]
 mod pick {
     pub const UI: &str = "rt950";
-    pub const FLAVOUR: &str = "";
+    pub const FLAVOUR: &str = "hiram";
     pub use crate::assets::{UI_12 as BODY, UI_12B as BODY_B, UI_14 as MENU, UI_15B as TITLE};
     pub const LARGE: bool = false;
     pub const TAG_EXTRA: i32 = 0;

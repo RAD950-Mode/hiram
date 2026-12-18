@@ -112,6 +112,10 @@ if [ "$elf" = ferrite ]; then
     else
         python3 tools/ffw.py pack "target/$name.ffw" --btf "target/$name.btf" --parts "target/parts/$name" \
             --kind "${kind:-rx}" --build "$bid" --version "$ver"
+        # UPD-37: also emit a format-2 Flavour bundle (`ui: hiram`) for Ferrite Console flavour loading
+        python3 tools/ffw.py combine "target/hiram-$name.ffw" --model rt950 "target/$name.btf" "target/parts/$name" \
+            "${kind:-rx}" --release "$bid" --version "$ver" --ui hiram > /dev/null
+        python3 tools/ffw.py check "target/hiram-$name.ffw" --dev-unsigned
     fi
     python3 tools/ffw.py check "target/$name.ffw" --dev-unsigned > /dev/null
 fi
