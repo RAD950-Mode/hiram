@@ -55,10 +55,14 @@ const ITEMS: [HubItem; TILES] = [
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct HiramHubScr {
     pub sel: u8,
+    /// `0` = 2x6 Hub launcher grid, `1..=3` = Hiram Console / Remote / Android App Guide pages.
+    pub help: u8,
 }
 
+const HELP_PAGES: u8 = 3;
+
 pub fn open(_app: &mut App) -> Screen {
-    Screen::HiramHub(HiramHubScr { sel: 0 })
+    Screen::HiramHub(HiramHubScr { sel: 0, help: 0 })
 }
 
 impl View for HiramHubScr {
@@ -67,7 +71,11 @@ impl View for HiramHubScr {
     }
 
     fn title(self, _app: &App, b: &mut Buf<10>) {
-        b.set(b"HIRAM HUB");
+        if self.help != 0 {
+            b.set(b"HIRAM HELP");
+        } else {
+            b.set(b"HIRAM HUB");
+        }
     }
 
     fn own_arrows(self) -> bool {
@@ -76,6 +84,28 @@ impl View for HiramHubScr {
 
     fn key(mut self, app: &mut App, e: KeyEvent, _store: &impl ChannelStore) {
         if !matches!(e.press, Press::Short | Press::Repeat) {
+            return;
+        }
+        if self.help != 0 {
+            match e.key {
+                Key::Right | Key::Down | Key::Menu => {
+                    self.help = (self.help % HELP_PAGES) + 1;
+                    app.screen = Screen::HiramHub(self);
+                }
+                Key::Left | Key::Up => {
+                    self.help = if self.help <= 1 { HELP_PAGES } else { self.help - 1 };
+                    app.screen = Screen::HiramHub(self);
+                }
+                Key::Digit(d @ 1..=3) => {
+                    self.help = d;
+                    app.screen = Screen::HiramHub(self);
+                }
+                Key::Exit | Key::Side(1) | Key::Side(2) => {
+                    self.help = 0;
+                    app.screen = Screen::HiramHub(self);
+                }
+                _ => {}
+            }
             return;
         }
         match e.key {
@@ -106,6 +136,10 @@ impl View for HiramHubScr {
             Key::Digit(0) => {
                 launch_tile(app, 11);
             }
+            Key::Side(1) | Key::Side(2) => {
+                self.help = 1;
+                app.screen = Screen::HiramHub(self);
+            }
             Key::VfoMem => {
                 app.open(Dest::RfiHunter);
             }
@@ -121,7 +155,12 @@ impl View for HiramHubScr {
         if delta == 0 {
             return;
         }
-        self.sel = (self.sel as i32 + delta).rem_euclid(TILES as i32) as u8;
+        if self.help != 0 {
+            let p = ((self.help as i32 - 1 + delta).rem_euclid(HELP_PAGES as i32) + 1) as u8;
+            self.help = p;
+        } else {
+            self.sel = (self.sel as i32 + delta).rem_euclid(TILES as i32) as u8;
+        }
         app.screen = Screen::HiramHub(self);
     }
 
@@ -132,7 +171,11 @@ impl View for HiramHubScr {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, _cx: &Cx<impl ChannelStore>) {
-        app.new_page(lcd, 0);
+        app.new_page(lcd, self.help as u32);
+        if self.help != 0 {
+            draw_help(app, lcd, self.help);
+            return;
+        }
 
         // Hero station banner (`y = 22..48`, 26 px): HIRAM + callsign/grid + SSB/BFO pill
         let mut call_b = Buf::<18>::new();
@@ -191,7 +234,136 @@ impl View for HiramHubScr {
     }
 
     fn hints(self, _app: &App) -> Hints {
-        crate::hints!("1-9" "Open", "V/M" "RFI", "BACK" "FM")
+        if self.help != 0 {
+            crate::hints!(LR "Page", "OK" "Next", "BACK" "Hub")
+        } else {
+            crate::hints!("1-9" "Open", "SIDE1" "Guide", "BACK" "FM")
+        }
+    }
+}
+
+struct HelpCard {
+    head: &'static [u8],
+    l1: &'static [u8],
+    l2: &'static [u8],
+}
+
+#[inline(never)]
+fn draw_help(app: &mut App, lcd: &mut impl Panel, page: u8) {
+    let (title, badge, accent, url, cards): (&[u8], &[u8], u16, &[u8], [HelpCard; 4]) = match page {
+        1 => (
+            b"Web Console",
+            b"1 / 3",
+            BLUE,
+            b"hiramfirmware.org/console",
+            [
+                HelpCard {
+                    head: b"USB Connect",
+                    l1: b"Plug K1 USB cable into Chrome,",
+                    l2: b"Edge or Brave, then click Connect.",
+                },
+                HelpCard {
+                    head: b"Live Rig Control",
+                    l1: b"Tune HF/VHF/UHF, switch modes,",
+                    l2: b"CESSB, AGC, notch & CW speed.",
+                },
+                HelpCard {
+                    head: b"Browser DSP & FreeDV",
+                    l1: b"Enhanced SSB, FreeDV 700D/1600,",
+                    l2: b"FT8+ (-19 dB) & baked TX audio.",
+                },
+                HelpCard {
+                    head: b"Quick Shortcut",
+                    l1: b"Press V/M on Hiram Hub anytime",
+                    l2: b"to open the RFI Hunter scanner.",
+                },
+            ],
+        ),
+        2 => (
+            b"Remote Control",
+            b"2 / 3",
+            GREEN,
+            b"Full audio + TX over internet",
+            [
+                HelpCard {
+                    head: b"Host From Home",
+                    l1: b"Connect radio to a PC in the Web",
+                    l2: b"Console and start Remote Relay.",
+                },
+                HelpCard {
+                    head: b"Operate Anywhere",
+                    l1: b"Open the room link or code on",
+                    l2: b"your phone, tablet, or laptop.",
+                },
+                HelpCard {
+                    head: b"Live Audio & Modes",
+                    l1: b"Streams 12 kHz RX, waterfall,",
+                    l2: b"SSB/FreeDV TX, CW & FT8/WSPR.",
+                },
+                HelpCard {
+                    head: b"USB CAT & Loggers",
+                    l1: b"Supports Kenwood TS-480 CAT",
+                    l2: b"(ID020;) for N1MM+ & WSJT-X.",
+                },
+            ],
+        ),
+        _ => (
+            b"Android App (Soon)",
+            b"3 / 3",
+            AMBER,
+            b"Same full Console on Android",
+            [
+                HelpCard {
+                    head: b"No PC Required",
+                    l1: b"Plug radio into Android with a",
+                    l2: b"USB-OTG cable for field ops.",
+                },
+                HelpCard {
+                    head: b"Full Console Tab",
+                    l1: b"Identical Web Console UI: SSB,",
+                    l2: b"CW, FreeDV, FT8+ & waterfall.",
+                },
+                HelpCard {
+                    head: b"Phased RX & Flash",
+                    l1: b"Built-in multi-radio Phased RX",
+                    l2: b"beamforming & firmware flasher.",
+                },
+                HelpCard {
+                    head: b"Guides & Updates",
+                    l1: b"Visit hiramfirmware.org for docs,",
+                    l2: b"lab data, and app release news.",
+                },
+            ],
+        ),
+    };
+
+    if app.dirty(R_HDR, Mix::new().n(page as u32).get()) {
+        redraw_box!(true, lcd, (0, TOP_Y, W, 50, BG), {
+            let y = TOP_Y + 2;
+            lcd.fill_r(4, y, W - 8, 44, 5, SURFACE);
+            lcd.frame_r(4, y, W - 8, 44, 5, accent);
+            lcd.fill_r(6, y + 4, 3, 36, 1, accent);
+            lcd.text4(14, y + 18, title, &UI_15B, TEXT, SURFACE);
+            let pw = text4_width(badge, &UI_12B) + 10;
+            let px = W - 9 - pw;
+            lcd.fill_r(px, y + 4, pw, 17, 4, accent);
+            lcd.text4(px + 5, y + 16, badge, &UI_12B, BG, accent);
+            lcd.text4(14, y + 36, url, &UI_12B, accent, SURFACE);
+        });
+    }
+
+    for (i, c) in cards.iter().enumerate() {
+        if app.dirty(R_ROW + i, Mix::new().n(page as u32).n(i as u32).get()) {
+            let y = TOP_Y + 54 + (i as i32) * 56;
+            redraw_box!(true, lcd, (0, y, W, 54, BG), {
+                lcd.fill_r(4, y, W - 8, 52, 5, SURFACE);
+                lcd.frame_r(4, y, W - 8, 52, 5, LINE);
+                lcd.fill_r(6, y + 5, 3, 42, 1, accent);
+                lcd.text4(14, y + 16, c.head, &UI_12B, TEXT, SURFACE);
+                lcd.text4(14, y + 31, c.l1, &UI_12, SUB, SURFACE);
+                lcd.text4(14, y + 45, c.l2, &UI_12, SUB, SURFACE);
+            });
+        }
     }
 }
 
