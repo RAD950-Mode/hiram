@@ -273,9 +273,9 @@ fn draw_help(app: &mut App, lcd: &mut impl Panel, page: u8) {
                     l2: b"FT8+ (-19 dB) & baked TX audio.",
                 },
                 HelpCard {
-                    head: b"Quick Shortcut",
-                    l1: b"Press V/M on Hiram Hub anytime",
-                    l2: b"to open the RFI Hunter scanner.",
+                    head: b"Flash & Backup",
+                    l1: b"Back up SPI flash, load the SSB",
+                    l2: b"patch, and update in the browser.",
                 },
             ],
         ),
@@ -308,7 +308,7 @@ fn draw_help(app: &mut App, lcd: &mut impl Panel, page: u8) {
             ],
         ),
         _ => (
-            b"Android App (Soon)",
+            b"Android App",
             b"3 / 3",
             AMBER,
             b"Same full Console on Android",
@@ -331,7 +331,7 @@ fn draw_help(app: &mut App, lcd: &mut impl Panel, page: u8) {
                 HelpCard {
                     head: b"Guides & Updates",
                     l1: b"Visit hiramfirmware.org for docs,",
-                    l2: b"lab data, and app release news.",
+                    l2: b"lab data, and firmware updates.",
                 },
             ],
         ),
