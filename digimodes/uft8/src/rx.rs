@@ -313,10 +313,20 @@ impl Ft8Receiver {
                 if self.sample_count >= FFT_N as u32
                     && (self.sample_count - FFT_N as u32) % (HALF_SYM as u32) == 0
                 {
+                    let step = ((self.sample_count - FFT_N as u32) / (HALF_SYM as u32)) as usize;
+                    // Safety auto-reset if >17 s elapse without an external Ft8Finish/Ft8Reset
+                    // so the receiver and waterfall can never permanently wedge.
+                    if step >= N_ROWS + 44 {
+                        self.reset();
+                    }
                     let row = self.rows as usize;
                     if row < N_ROWS {
-                        self.on_half_symbol(row);
+                        self.on_half_symbol(row, row);
                         self.rows += 1;
+                    } else if step % 3 == 0 {
+                        // Keep live panafall flowing past 13.6 s without overwriting the
+                        // captured 170-row decode spectrogram awaiting Ft8Finish.
+                        self.on_half_symbol(N_ROWS, step);
                     }
                 }
             }
@@ -324,7 +334,7 @@ impl Ft8Receiver {
     }
 
     #[inline(never)]
-    fn on_half_symbol(&mut self, row: usize) {
+    fn on_half_symbol(&mut self, row: usize, wf_step: usize) {
         // 1024-point Sine-windowed (`sin(pi*i/1024)`, ENBW = 1.23 bins, low scalloping loss across all Hz!)
         // real FFT (`6.25 Hz/bin`) inside `self.scratch.fft_z` (zero stack array!).
         let z = unsafe { &mut self.scratch.fft_z };
@@ -381,43 +391,45 @@ impl Ft8Receiver {
         // Non-linear weak-signal 3-bit companding: fine ~1.3 dB steps from -1..+6 dB above local noise
         // for -17..-21 dB weak signals, with adaptive upper ceiling (`q=5..7`) tracking the local zone peak
         // so blazing +5..+25 dB signals stay strictly above their -13 dB window sidelobes!
-        for b in 0..N_BINS {
-            let floor = if b <= 32 {
-                zfloor[0]
-            } else if b >= 224 {
-                zfloor[3]
-            } else {
-                let off = b - 32;
-                let seg = off >> 6; // 0, 1, 2
-                let rem = (off & 63) as i32;
-                zfloor[seg] + ((zfloor[seg + 1] - zfloor[seg]) * rem) / 64
-            };
-            let top = (zmax[b >> 6] - floor).max(48);
-            let t6 = ((top * 55) / 100).max(26);
-            let t7 = ((top * 82) / 100).max(40);
-            let d = self.cur[b] as i32 - floor;
-            let q: u8 = if d < -2 {
-                0
-            } else if d < 4 {
-                1
-            } else if d < 8 {
-                2
-            } else if d < 12 {
-                3
-            } else if d < 17 {
-                4
-            } else if d < t6 {
-                5
-            } else if d < t7 {
-                6
-            } else {
-                7
-            };
-            self.set_cell(row, b, q);
+        if row < N_ROWS {
+            for b in 0..N_BINS {
+                let floor = if b <= 32 {
+                    zfloor[0]
+                } else if b >= 224 {
+                    zfloor[3]
+                } else {
+                    let off = b - 32;
+                    let seg = off >> 6; // 0, 1, 2
+                    let rem = (off & 63) as i32;
+                    zfloor[seg] + ((zfloor[seg + 1] - zfloor[seg]) * rem) / 64
+                };
+                let top = (zmax[b >> 6] - floor).max(48);
+                let t6 = ((top * 55) / 100).max(26);
+                let t7 = ((top * 82) / 100).max(40);
+                let d = self.cur[b] as i32 - floor;
+                let q: u8 = if d < -2 {
+                    0
+                } else if d < 4 {
+                    1
+                } else if d < 8 {
+                    2
+                } else if d < 12 {
+                    3
+                } else if d < 17 {
+                    4
+                } else if d < t6 {
+                    5
+                } else if d < t7 {
+                    6
+                } else {
+                    7
+                };
+                self.set_cell(row, b, q);
+            }
         }
 
         // Emit a 24-bin panafall column every 3 half-symbols (~240 ms)
-        if row % 3 == 0 {
+        if wf_step % 3 == 0 {
             let mut col = [0u8; 12];
             for r in 0..24usize {
                 let lo = r * N_BINS / 24;

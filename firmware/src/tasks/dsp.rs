@@ -920,6 +920,7 @@ pub async fn task() {
                     ft8_finish_sync(&mut slot, js8, my_p, peer_p, meta);
                     if capturing {
                         clock::for_audio().await;
+                        adc::init();
                         dec = decim(listen);
                         audio::capture_start();
                     }
@@ -959,6 +960,7 @@ pub async fn task() {
                     slot.ft8_reset();
                     if capturing {
                         clock::for_audio().await;
+                        adc::init();
                         dec = decim(listen);
                         audio::capture_start();
                     }

@@ -2959,7 +2959,7 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
                         }
                     } else if ft8_on {
                         let cur_slot = sec / 15;
-                        if h.ft8.last_slot != u32::MAX && cur_slot > h.ft8.last_slot {
+                        if h.ft8.last_slot != u32::MAX && cur_slot != h.ft8.last_slot {
                             let _ = crate::chan::DSP.try_send(DspCmd::Ft8Reset);
                         }
                     } else {
@@ -2994,7 +2994,11 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
         let _ = crate::chan::DSP.try_send(DspCmd::Rad950Finish { utc_slot, dial_hz, coop_capture });
     }
     if app.rad950_take_ft8_reset() {
-        let _ = crate::chan::DSP.try_send(DspCmd::Ft8Reset);
+        if crate::chan::DSP.try_send(DspCmd::Ft8Reset).is_err() {
+            if let Some(h) = app.rad950_host_mut() {
+                h.ft8.reset_due = true;
+            }
+        }
     }
     if app.rad950_take_ft8_finish() {
         // Renew the MODE-3 lease right before synchronous DSP decode so the ~600 ms decode never trips WINDOW_MS.
@@ -3022,7 +3026,11 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
             });
             DspCmd::Ft8Finish { my_packed, peer_packed, meta }
         };
-        let _ = crate::chan::DSP.try_send(cmd);
+        if crate::chan::DSP.try_send(cmd).is_err() {
+            if let Some(h) = app.rad950_host_mut() {
+                h.ft8.finish_due = true;
+            }
+        }
     }
     if app.rad950_take_wspr_reset() {
         let _ = crate::chan::DSP.try_send(DspCmd::WsprReset);
