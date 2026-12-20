@@ -110,6 +110,8 @@ pub struct FakeRadio {
     /// The tone hint the fake reports (TSRCH-13): a slot and the tone word heard there, until that slot retunes
     /// or gets a new receive tone.
     pub hint: Option<(u8, u16)>,
+    /// DEC-25.1: CW heard shown on a slot's card (the shots).
+    pub cw: [Option<ferrite_core::cwrx::Heard>; 3],
     /// Beeps asked for (SND-3, SND-6): how many, the last one's tone and length, and the volume (0 7 5 2).
     pub beeps: u32,
     pub last_beep: (u16, u16),
@@ -210,6 +212,7 @@ impl FakeRadio {
             paged_at: 0.0,
             quiet: false,
             hint: None,
+            cw: [None; 3],
             beeps: 0,
             last_beep: (0, 0),
             last_chime: 0,
@@ -791,6 +794,7 @@ impl FakeRadio {
             s.rssi_raw = if on { level as i16 } else { s.rssi }; // SQL-12.1
             s.relay = out.cancelled && self.watch & 1 << i != 0 && relay(s.freq) != active_relay; // WATCH-11
             s.heard_tone = self.hint.filter(|h| h.0 as usize == i).map_or(0, |h| h.1);
+            s.cw = self.cw[i].unwrap_or_default();
         }
     }
 }
@@ -854,6 +858,7 @@ pub fn device_at(secs: u64) -> Device {
         // a fixed supply (the RM-08): 13.8 V, above its sense's range (about 12.3 V), no percentage
         battery_mv: if ferrite_core::model::FIXED_SUPPLY { ferrite_core::model::SUPPLY_ABOVE } else { 7700 },
         battery_pct: if ferrite_core::model::FIXED_SUPPLY { 0 } else { 82 },
+        battery_settling: false,
         battery_low: false,
         battery_cutoff: false,
         mcu_temp: Some(24),

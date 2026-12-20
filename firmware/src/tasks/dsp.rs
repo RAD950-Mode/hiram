@@ -85,6 +85,8 @@ const HALF_MS: u32 = BLOCK_IN as u32 * 1_000 / ferrite_core::audio::ADC_HZ;
 pub static PHASED_IQ: Channel<M, [u8; ferrite_core::phased::PACKET_BYTES], 6> = Channel::new();
 /// Live peak I/Q amplitude (0..=127) for the Phased Node screen's I/Q level bar.
 pub static PHASED_RMS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+/// DEC-25: repeater MCW ID characters (stubbed on Hiram ARM builds; RTCW uses `RTCW_RX_CHAR`).
+pub static CW_RX: Channel<M, u8, 16> = Channel::new();
 /// Inline per-packet node telemetry bitfield stamped onto every outgoing `PHASED_IQ` packet.
 pub static PHASED_META: core::sync::atomic::AtomicU16 = core::sync::atomic::AtomicU16::new(0);
 /// Count of dropped `PHASED_IQ` packets when the channel was full.
@@ -788,9 +790,9 @@ pub async fn task() {
         };
         match select4(DSP.receive(), half, afsk_tx, test).await {
             Either4::First(DspCmd::SstvForce(_)) => {}
-            Either4::First(cmd @ (DspCmd::Decoder(_) | DspCmd::Audio(_) | DspCmd::Meter(_) | DspCmd::Squelch(_) | DspCmd::Sstv(_) | DspCmd::Acars(_) | DspCmd::Phased { .. })) => {
+            Either4::First(cmd @ (DspCmd::Decoder(_) | DspCmd::Audio(_) | DspCmd::Meter(_) | DspCmd::Squelch(_) | DspCmd::Sstv(_) | DspCmd::Acars(_) | DspCmd::Cw(_) | DspCmd::Phased { .. })) => {
                 match cmd {
-                    DspCmd::Sstv(_) | DspCmd::Acars(_) => {}
+                    DspCmd::Sstv(_) | DspCmd::Acars(_) | DspCmd::Cw(_) => {}
                     DspCmd::Phased { center_hz, rate_hz, on } => {
                         phased = if on { Some((center_hz, rate_hz)) } else { None };
                     }

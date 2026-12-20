@@ -15,7 +15,7 @@ use ferrite_core::layout::SETTINGS;
 
 const MAGIC: u16 = 0x4153; // "SA"
 const HEAD: u32 = 8;
-/// The largest payload: the settings' length (2), the settings and the slots (586 bytes now). 1 KB of each 4 KB
+/// The largest payload: the settings' length (2), the settings and the slots (662 bytes now). 1 KB of each 4 KB
 /// copy's sector, so settings can grow for a long while; the RAM it costs is the store's one save buffer (the
 /// store writer writes straight from it). A record over 532 bytes is refused by firmware from before Oct 7, 2026,
 /// which then starts from defaults: a downgrade only.
@@ -24,8 +24,9 @@ pub const MAX_PAYLOAD: usize = 1024;
 /// field a fixed width, so the length never depends on the values). The store's save buffer is this long, not
 /// [`MAX_PAYLOAD`], which stays the most a read accepts (records from other versions; the format is unchanged). A
 /// field added to the settings or the slots fails `save_buffer_fits_the_payload` (tests/store.rs) until this
-/// grows with it.
-pub const SAVE_LEN: usize = 650;
+/// grows with it. Past 670 bytes a 4 KB sector holds five records, not six (head, payload and CRC: 12 + 670 each),
+/// and the sector is erased a fifth more often (`settings_saves_share_a_sector_until_it_is_full`).
+pub const SAVE_LEN: usize = 662;
 const _: () = assert!(SAVE_LEN <= MAX_PAYLOAD);
 const COPIES: [u32; 2] = [SETTINGS.start, SETTINGS.start + crate::SECTOR];
 

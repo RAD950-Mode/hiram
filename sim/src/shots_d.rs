@@ -246,4 +246,19 @@ pub fn run(scale: u32) {
     s.app.raise_alert(&a);
     s.run(100);
     s.save("alert");
+    s.press(Key::Exit, 80); // the alert dismissed
+    s.home();
+
+    // DEC-25.1: a repeater's CW ID on the active slot's card, and the longest text on a small card (B's).
+    let mut h = ferrite_core::cwrx::Heard::NONE;
+    b"PI3UTR".iter().for_each(|&c| h.push(c));
+    s.radio.cw = [Some(h), None, None];
+    s.run(200);
+    s.save("home-cw");
+    let mut l = ferrite_core::cwrx::Heard::NONE;
+    b"VE7RVF/R K".iter().for_each(|&c| l.push(c));
+    s.radio.cw = [Some(h), Some(l), None];
+    s.run(200);
+    s.save("home-cw-long");
+    s.radio.cw = [None; 3];
 }

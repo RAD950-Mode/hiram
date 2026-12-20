@@ -1501,3 +1501,23 @@ fn kiss_port_is_binary() {
     r.app.set.kiss_port = 2;
     assert!(!r.p.binary(&r.app, Port::Cable, r.now) && r.p.binary(&r.app, Port::Bt, r.now), "KISS on Bluetooth");
 }
+
+/// LINK-83, LINK-46: Hybrid mode lasts while its session does: on once the cable subscribes to frames, off (the
+/// radio's own engine back) after 10 s with no request, as every subscription ends; and KISS on either port is the
+/// one engine meanwhile (KISS-10).
+#[test]
+fn hybrid_mode_ends_with_its_session() {
+    use ferrite_core::link::event as ev;
+    let mut r = Rig::new();
+    assert_eq!(r.ask(Port::Cable, msg::SUBSCRIBE, &[ev::SUB_FRAMES]), Status::Ok as u8);
+    r.poll();
+    assert!(r.app.frames_on(), "the app is the engine");
+    r.app.set.kiss_port = 2; // KISS on Bluetooth
+    assert!(!r.app.frames_on(), "KISS is, while it is on");
+    r.app.set.kiss_port = 0;
+    assert!(r.app.frames_on());
+    for _ in 0..1100 {
+        r.poll(); // 11 s, nothing from the cable
+    }
+    assert!(!r.app.frames_on(), "the session went quiet: Hybrid mode ended");
+}

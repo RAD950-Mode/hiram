@@ -84,6 +84,9 @@ if [ "$elf" != ferrite ]; then
     echo "$elf RAM: $used static, $left stack"
 fi
 "$bin/llvm-objcopy" -O binary "target/thumbv7em-none-eabihf/release/$elf" "target/$name.bin"
+# Each build keeps its own ELF beside its image: the builds share cargo's one output, and the build report
+# (tools/buildreport.py) reads each one's flash and RAM from its own (ferrite#674).
+if [ "$elf" = ferrite ]; then cp "target/thumbv7em-none-eabihf/release/$elf" "target/$name.elf"; fi
 # flash.py and Console tell a Ferrite image by "Ferrite terminal" in it (btf.FERRITE_MARK; ferrite_app::term::GONE).
 if [ "$elf" = ferrite ] && ! grep -q "Ferrite terminal" "target/$name.bin"; then
     echo "target/$name.bin: no \"Ferrite terminal\" mark: flash.py and Console would not take it as Ferrite" >&2; exit 1
@@ -99,6 +102,8 @@ if [ "$elf" = ferrite ]; then
     if [ -n "${xl:-}" ]; then
         # (the XL parts: its text pack's wordings; its own target directory, as `just test rt950xl`)
         CARGO_TARGET_DIR=target/rt950xl cargo run -q -p ferrite-sim --features ferrite-ui/ui-rt950xl,ferrite-sim/ui-rt950xl --bin ferrite-mkparts -- --build "$bid" "target/parts/$name" > /dev/null
+        # its own boot logo (ferrite#672, UPD-37): the fatter ring with "XL" on it, only in this part
+        python3 tools/xllogo.py part "$bid" "target/parts/$name/logo.bin"
     else
         cargo run -q -p ferrite-sim --bin ferrite-mkparts -- --build "$bid" "target/parts/$name" > /dev/null
     fi

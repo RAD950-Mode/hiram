@@ -100,11 +100,13 @@ pub const CW_ID_MS: u32 = 10 * 60_000;
 /// TX-31's duty limit (TX-38), a leaky bucket (to confirm on the bench): keyed time fills it, weighted by the power
 /// level (High heats the PA most), idle time drains it at half of High's rate, and a full bucket unkeys and
 /// refuses until it is half empty. Doubled from 120 s with the drain from a quarter (Alex, Nov 24, 2026, ferrite#228:
-/// 2 min on High cut longer QSOs off).
-pub const DUTY_FULL_MS: u32 = 240_000;
+/// 2 min on High cut longer QSOs off); 300 s from 240 s (ferrite#681: 10 W QSOs still reached it).
+pub const DUTY_FULL_MS: u32 = 300_000;
+/// TX-38.1: the warning comes this long before the bucket fills at the keyed power's rate.
+pub const DUTY_WARN_MS: u32 = 30_000;
 pub const DUTY_DRAIN_DIV: u32 = 2;
 /// How fast keyed time fills the bucket per power level, in quarters: Low 1/4, Mid 1/2, High 1 (decided Oct 7,
-/// 2026; weights to confirm on the bench). Continuous transmit from cold: High 4 min, Mid 8 min, Low 16 min.
+/// 2026; weights to confirm on the bench). Continuous transmit from cold: High 5 min, Mid 10 min, Low 20 min.
 /// A `static`: read at key-up by the Radio task, and only named statics stay in the firmware's fast flash.
 pub static DUTY_WEIGHT: [u32; 3] = [1, 2, 4];
 
@@ -123,14 +125,18 @@ pub enum Event {
     Hot,
     /// The battery fell below the under-load threshold (TX-32).
     Battery,
+    /// TX-38.1: the duty limit about [`DUTY_WARN_MS`] away (a warning: still keyed).
+    HotSoon,
 }
 
-/// The sequencer (36 bytes).
+/// The sequencer (40 bytes).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TxSeq {
     /// Keyed since (ms), and what.
     since: Option<(u32, Kind)>,
     alerted: bool,
+    /// TX-38.1's warning given this transmission.
+    duty_warned: bool,
     /// Timed out: PTT must be released before the next key-up.
     held: bool,
     /// The last CW ID (ms).
@@ -148,7 +154,7 @@ pub struct TxSeq {
 
 impl TxSeq {
     pub const fn new() -> Self {
-        TxSeq { since: None, alerted: false, held: false, last_id: None, duty: 0, duty_at: 0, hot: false, weight: 4, batt_low: None }
+        TxSeq { since: None, alerted: false, duty_warned: false, held: false, last_id: None, duty: 0, duty_at: 0, hot: false, weight: 4, batt_low: None }
     }
 
     pub fn keyed(&self) -> bool {
@@ -224,7 +230,7 @@ impl TxSeq {
         }
         self.since = Some((now, r.kind));
         self.weight = DUTY_WEIGHT[r.power.min(2) as usize] as u8;
-        (self.alerted, self.batt_low) = (false, None);
+        (self.alerted, self.duty_warned, self.batt_low) = (false, false, None);
         Ok(())
     }
 
@@ -241,7 +247,7 @@ impl TxSeq {
         })?;
         self.since = Some((now, r.kind));
         self.weight = DUTY_WEIGHT[r.power.min(2) as usize] as u8;
-        (self.alerted, self.batt_low) = (false, None);
+        (self.alerted, self.duty_warned, self.batt_low) = (false, false, None);
         Ok(())
     }
 
@@ -255,7 +261,7 @@ impl TxSeq {
         })?;
         self.since = Some((now, r.kind));
         self.weight = DUTY_WEIGHT[r.power.min(2) as usize] as u8;
-        (self.alerted, self.batt_low) = (false, None);
+        (self.alerted, self.duty_warned, self.batt_low) = (false, false, None);
         Ok(())
     }
 
@@ -352,6 +358,11 @@ impl TxSeq {
             if !self.alerted && cfg.prealert_s > 0 && on + cfg.prealert_s as u32 * 1000 >= limit {
                 self.alerted = true;
                 return Some(Event::PreAlert);
+            }
+            // TX-38.1 (ferrite#681): once a transmission, the bucket within 30 s of full at this power's rate
+            if !self.duty_warned && self.duty.saturating_add(DUTY_WARN_MS * self.weight as u32) >= DUTY_FULL_MS * 4 {
+                self.duty_warned = true;
+                return Some(Event::HotSoon);
             }
             return None;
         };
@@ -639,7 +650,9 @@ mod tests {
         let cfg = Cfg { timeout_s: 600, prealert_s: 0, ..Cfg::default() };
         let r = req(mhz(446));
         t.key(&r, &mut p, 0, &mut Steps::default()).unwrap();
-        assert_eq!(t.tick(&cfg, true, &mut p, DUTY_FULL_MS - 1, &mut Steps::default()), None);
+        assert_eq!(t.tick(&cfg, true, &mut p, DUTY_FULL_MS - DUTY_WARN_MS - 1, &mut Steps::default()), None);
+        assert_eq!(t.tick(&cfg, true, &mut p, DUTY_FULL_MS - DUTY_WARN_MS, &mut Steps::default()), Some(Event::HotSoon), "TX-38.1");
+        assert_eq!(t.tick(&cfg, true, &mut p, DUTY_FULL_MS - 1, &mut Steps::default()), None, "warned once");
         assert_eq!(t.tick(&cfg, true, &mut p, DUTY_FULL_MS, &mut Steps::default()), Some(Event::Hot));
         assert_eq!(t.key(&r, &mut p, DUTY_FULL_MS + 1000, &mut Steps::default()), Err(Refusal::Hot));
         // Half empty: 60 s drained at a quarter rate is 240 s.
@@ -651,15 +664,23 @@ mod tests {
     #[test]
     fn duty_by_power() {
         let cfg = Cfg { timeout_s: 1200, prealert_s: 0, ..Cfg::default() };
-        for (power, full) in [(2u8, DUTY_FULL_MS), (1, DUTY_FULL_MS * 2)] {
-            let mut t = TxSeq::new();
-            let mut p = rx_on(mhz(446));
-            let r = Req { power, ..req(mhz(446)) };
-            t.key(&r, &mut p, 0, &mut Steps::default()).unwrap();
-            assert_eq!(t.tick(&cfg, true, &mut p, full - 4, &mut Steps::default()), None, "power {power}");
-            assert_eq!(t.tick(&cfg, true, &mut p, full, &mut Steps::default()), Some(Event::Hot), "power {power}");
-        }
-        // Low's 16 min is past the longest timeout (10 min, TX-30), so it is reached over key-ups: one of 590 s
+        let (power, full) = (2u8, DUTY_FULL_MS);
+        let mut t = TxSeq::new();
+        let mut p = rx_on(mhz(446));
+        let r = Req { power, ..req(mhz(446)) };
+        t.key(&r, &mut p, 0, &mut Steps::default()).unwrap();
+        // TX-38.1: the warning 30 s before, whatever the power
+        assert_eq!(t.tick(&cfg, true, &mut p, full - DUTY_WARN_MS - 4, &mut Steps::default()), None, "power {power}");
+        assert_eq!(t.tick(&cfg, true, &mut p, full - DUTY_WARN_MS, &mut Steps::default()), Some(Event::HotSoon), "power {power}");
+        assert_eq!(t.tick(&cfg, true, &mut p, full - 4, &mut Steps::default()), None, "power {power}");
+        assert_eq!(t.tick(&cfg, true, &mut p, full, &mut Steps::default()), Some(Event::Hot), "power {power}");
+        // Mid's 10 min is the longest timeout (TX-30), which comes first; its fill is half High's.
+        let mut t = TxSeq::new();
+        let mut p = rx_on(mhz(446));
+        t.key(&Req { power: 1, ..req(mhz(446)) }, &mut p, 0, &mut Steps::default()).unwrap();
+        assert_eq!(t.tick(&cfg, true, &mut p, 100_000, &mut Steps::default()), None);
+        assert_eq!(t.duty, 200_000, "Mid: half a ms a ms (quarter ms units)");
+        // Low's 20 min is past the longest timeout (10 min, TX-30), so it is reached over key-ups: one of 590 s
         // leaves the bucket at a quarter of High's fill, not hot.
         let mut t = TxSeq::new();
         let mut p = rx_on(mhz(446));
@@ -675,7 +696,7 @@ mod tests {
     #[test]
     fn duty_rates_hold_at_any_tick() {
         let cfg = Cfg { timeout_s: 1200, prealert_s: 0, ..Cfg::default() };
-        for (power, full, tick) in [(1u8, DUTY_FULL_MS * 2, 10u32), (1, DUTY_FULL_MS * 2, 13), (2, DUTY_FULL_MS, 7)] {
+        for (power, full, tick) in [(2u8, DUTY_FULL_MS, 10u32), (2, DUTY_FULL_MS, 13), (2, DUTY_FULL_MS, 7)] {
             let mut t = TxSeq::new();
             let mut p = rx_on(mhz(446));
             let r = Req { power, ..req(mhz(446)) };
@@ -683,7 +704,7 @@ mod tests {
             let mut now = 0;
             let hot = loop {
                 now += tick;
-                if let Some(e) = t.tick(&cfg, true, &mut p, now, &mut Steps::default()) {
+                if let Some(e) = t.tick(&cfg, true, &mut p, now, &mut Steps::default()).filter(|&e| e != Event::HotSoon) {
                     break (e, now);
                 }
             };

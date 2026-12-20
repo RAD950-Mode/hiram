@@ -510,7 +510,7 @@ impl Entry {
 
 /// OK: go there (the VFO, a channel), or hand the frequency back to the editor that asked.
 /// A frequency typed for a slot's VFO (VFO-11; the terminal's and the link's `slot`, TERM-35): the slot goes to
-/// its VFO there; a new band brings its mode and step, and the offset's direction kept with its amount (NAV-2).
+/// its VFO there; a new band brings its step and the mode last used on it (VFO-1.1), and the offset's direction kept with its amount (NAV-2).
 /// `f` has passed [`refuse`].
 pub(crate) fn tune_vfo(app: &mut App, slot: u8, f: Freq10) {
     let region = app.set.region();
@@ -518,8 +518,7 @@ pub(crate) fn tune_vfo(app: &mut App, slot: u8, f: Freq10) {
     let (old, new) = (band_near(s.vfo), band_near(f));
     s.mem[old] = s.vfo;
     if old != new {
-        s.cfg.mode = crate::slot::band_mode(new, region);
-        s.cfg.narrow = crate::slot::mode_narrow(s.cfg.mode);
+        s.band_mode_change(old, new, region); // VFO-1.1
         s.cfg.step = crate::slot::band_step(new, region);
         if s.cfg.offset != 0 && !s.cfg.split {
             s.cfg.offset = s.cfg.offset.signum() * crate::slot::shift_at(f, region);

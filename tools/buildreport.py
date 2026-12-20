@@ -1,36 +1,53 @@
 #!/usr/bin/env python3
 """Build report for a release (Alex, Oct 23, 2026): one HTML page (and the same facts as JSON) beside each image.
 
-    python3 tools/buildreport.py tx                      # build ferrite-tx, run the host tests, write the report
-    python3 tools/buildreport.py tx --ui RESULTS.json    # with the sim UI tests' results (tools/uitest.py --sim)
-    python3 tools/buildreport.py tx --no-build --no-tests
+    python3 tools/buildreport.py tx                      # build the tx images (standard and XL), run the host tests
+    python3 tools/buildreport.py tx --ui RESULTS.json --xl-ui XL.json    # with the sim UI runs (tools/uitest.py --sim;
+                                                         #   XL's with --radio rt950xl)
+    python3 tools/buildreport.py tx --rm08 --rm08-ui RM08.json           # the RM-08's build too (held back: never in CI)
+    python3 tools/buildreport.py tx --no-build --no-tests --no-xl
     python3 tools/buildreport.py tx --from-logs HOST.log DRIVERS.log   # tests already run under cargo llvm-cov (CI)
-    python3 tools/buildreport.py tx --sig FILE.ffw                     # the update file's signature (CI)
+    python3 tools/buildreport.py tx --sig FILE.ffw --xl-sig XL.ffw     # the update files' signatures (CI)
 
 --from-logs takes the output of `cargo llvm-cov nextest --no-report` (or `cargo llvm-cov --no-report`) (the workspace, then the drivers with --all-features)
 saved by the caller: the counts come from those logs and the coverage from that run's data, so nothing runs twice.
 
+The builds, side by side (ferrite#674), each from its own image, ELF (target/NAME.elf, kept by mkbtf.sh and
+mkbinx.sh) and update file:
+  - the RT-950 Pro's standard build (tools/mkbtf.sh BUILD): always;
+  - Ferrite XL (tools/mkbtf.sh BUILD xl, ui-rt950xl): unless --no-xl (with --no-build, left out with a note when its
+    image isn't there);
+  - the RM-08 (tools/mkbinx.sh BUILD): only with --rm08, while it's held back from releases. Its SPI parts are its
+    entry in the combined update file (tools/mkffw.sh, target/ferrite-all*.ffw) when that carries this image, else
+    target/parts/NAME as mkbinx.sh wrote it.
+
 What it shows:
   - code coverage: lines the host tests run (cargo llvm-cov), per crate; the headline counts only code that ships on
     the radio (the PC-only simulators are left out); the firmware crate runs only on the radio and isn't measured;
-  - the build: version, commit (and whether the tree had changes), toolchain, image size, CRC-32 and SHA-256;
-  - tests: host tests (workspace, and the drivers with their features), the sim UI tests from --ui (with the
-    commit they ran on), and tools/slowcheck.py;
+  - the build: version, commit (and whether the tree had changes), toolchain; per image its size, CRC-32, SHA-256
+    and whether it carries this commit's build ID;
+  - tests: host tests (workspace, and the drivers with their features), each build's sim UI run (with the commit
+    and radio it ran on), and tools/slowcheck.py on each build's ELF;
   - static RAM: .data and .bss against the 96 KB the MCU has, and what is left for the stack;
-  - MCU flash: the fast part (zero-wait, up to 256 KB from the chip's start) and the slow part, against the 1,012 KB
-    the bootloader leaves us (decision 338);
+  - MCU flash: the fast part (zero-wait, up to 256 KB from the chip's start) and the slow part, against what the
+    radio's bootloader leaves the app (firmware/memory/<radio>.x: 948 KB on the RT-950 Pro, 944 KB on the RM-08);
   - SPI flash: the map, read from crates/ferrite-core/src/layout.rs (each region, its size, who owns it, whether
-    Ferrite may write it).
-Output: target/build-report-<build>.html and .json. Needs arm-none-eabi-nm (as slowcheck.py) and, for coverage,
-cargo-llvm-cov (`cargo install cargo-llvm-cov`; --no-coverage skips it, about 4 minutes).
+    Ferrite may write it; both radios use it), and the parts each build's update file writes there.
+Output: target/build-report-<build>.html and .json. Needs arm-none-eabi-nm, -size and -objcopy (as slowcheck.py)
+and, for coverage, cargo-llvm-cov (`cargo install cargo-llvm-cov`; --no-coverage skips it, about 4 minutes).
 """
 import argparse, base64, datetime, hashlib, html, json, os, re, shutil, subprocess, sys, zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-ELF = os.path.join(ROOT, "target/thumbv7em-none-eabihf/release/ferrite")
+TARGET = os.path.join(ROOT, "target")
+ELF = os.path.join(TARGET, "thumbv7em-none-eabihf/release/ferrite")  # cargo's output: the last build made
 LAYOUT = os.path.join(ROOT, "crates/ferrite-core/src/layout.rs")
 BUILDS = {"rx": ("", "ferrite"), "tx": ("tx", "ferrite-tx"), "tx-bench": ("tx-bench", "ferrite-txbench")}
-APP_BASE, APP_SIZE = 0x0800_3000, 948 * 1024  # firmware/memory.x (ferrite#523; the bootloader takes 1,012 KB, decision 338)
+# Where each radio's app starts and how much flash it has (firmware/memory/<radio>.x). The RT-950 Pro: 948 KB
+# (ferrite#523; the bootloader takes 1,012 KB, decision 338); the RM-08: 944 KB above its 16 KB bootloader.
+RADIOS = {"rt950": dict(name="RT-950 Pro", app_base=0x0800_3000, app_size=948 * 1024),
+          "rm08": dict(name="RM-08", app_base=0x0800_4000, app_size=944 * 1024)}
+APP_BASE, APP_SIZE = RADIOS["rt950"]["app_base"], RADIOS["rt950"]["app_size"]
 FAST_END = 0x0804_0000  # zero-wait flash ends 256 KB into the chip (memory.x)
 RAM_BASE, RAM_SIZE = 0x2000_0000, 96 * 1024
 SPI_SIZE = 4 << 20
@@ -47,20 +64,67 @@ def kb(n):
 
 # ---- the build ------------------------------------------------------------------------------------------------------
 
-def build_info(build):
+def variant(key, build):
+    """One build of the report (`key`: rt950, xl or rm08) for the flavour `build`: its label, radio, image file
+    stem, the command that makes it, the update files that carry its SPI parts (file, model) and its sim's radio."""
     flavour, stem = BUILDS[build]
-    btf, bin_ = (os.path.join(ROOT, "target", stem + ext) for ext in (".btf", ".bin"))
-    img = open(bin_, "rb").read()
+    tail = stem[len("ferrite"):]  # "", "-tx", "-txbench"
+    if key == "rt950":
+        return dict(key=key, label="RT-950 Pro", radio="rt950", sim="rt950", stem=stem, image=stem + ".btf",
+                    make=["tools/mkbtf.sh"] + ([flavour] if flavour else []), ffw=[(stem + ".ffw", "rt950")])
+    if key == "xl":
+        stem = "ferrite-xl" + tail
+        return dict(key=key, label="Ferrite XL", radio="rt950", sim="rt950xl", stem=stem, image=stem + ".btf",
+                    make=["tools/mkbtf.sh", flavour, "xl"], ffw=[(stem + ".ffw", "rt950")])
+    if key == "rm08":
+        stem = "ferrite-rm08" + tail
+        return dict(key=key, label="RM-08", radio="rm08", sim="rm08", stem=stem, image=stem + ".binX",
+                    make=["tools/mkbinx.sh"] + ([flavour] if flavour else []),
+                    ffw=[("ferrite-all.ffw" if build == "rx" else "ferrite-all-tx.ffw", "rm08")])
+    raise ValueError(key)
+
+
+def report_info(build):
+    """What the builds share: the flavour, version, commit, toolchain."""
     commit = os.environ.get("FERRITE_COMMIT") or run("git", "rev-parse", "--short", "HEAD").stdout.strip()
     dirty = bool(run("git", "status", "--porcelain", "--", ".").stdout.strip())
     version = re.search(r'^version = "([^"]+)"', open(os.path.join(ROOT, "Cargo.toml")).read(), re.M).group(1)
-    # SELF-5.1: About's "Unofficial" label is in the image unless the release workflow built it (FERRITE_OFFICIAL=1)
-    official = b"Unofficial" not in img
-    return dict(build=build, version=version, commit=commit, dirty=dirty, official=official,
-                date=datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
-                rustc=run("rustc", "-V").stdout.strip(), image=os.path.basename(btf),
-                image_bytes=os.path.getsize(btf), crc32=f"{zlib.crc32(img):08X}",
-                sha256=hashlib.sha256(open(btf, "rb").read()).hexdigest())
+    return dict(build=build, version=version, commit=commit, dirty=dirty,
+                date=datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), rustc=run("rustc", "-V").stdout.strip())
+
+
+def ffw_module():
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import ffw
+    return ffw
+
+
+def image_info(v):
+    """The packed image (.btf or .binX) and the flat one beside it: sizes, CRC-32 (of the flat image, as mkbtf.sh's
+    first line), SHA-256 (of the packed file), the build ID it carries (None: not this commit's) and SELF-5.1's
+    "Unofficial" label (in the image unless the release workflow built it, FERRITE_OFFICIAL=1)."""
+    packed = open(os.path.join(TARGET, v["image"]), "rb").read()
+    img = open(os.path.join(TARGET, v["stem"] + ".bin"), "rb").read()
+    return dict(image=v["image"], image_bytes=len(packed), crc32=f"{zlib.crc32(img):08X}",
+                sha256=hashlib.sha256(packed).hexdigest(), build_id=ffw_module().build_id(img),
+                official=b"Unofficial" not in img)
+
+
+def elf_for(v):
+    """The build's own ELF (target/NAME.elf, kept by mkbtf.sh / mkbinx.sh), else cargo's last output; used only when
+    its flat image is the build's .bin (arm-none-eabi-objcopy), so a size never comes from another build. None when
+    neither matches."""
+    import tempfile
+    want = open(os.path.join(TARGET, v["stem"] + ".bin"), "rb").read()
+    for elf in (os.path.join(TARGET, v["stem"] + ".elf"), ELF):
+        if not os.path.exists(elf):
+            continue
+        with tempfile.TemporaryDirectory() as d:
+            out = os.path.join(d, "image.bin")
+            if run("arm-none-eabi-objcopy", "-O", "binary", elf, out, check=False).returncode == 0 \
+                    and open(out, "rb").read() == want:
+                return elf
+    return None
 
 
 def signature(path, btf):
@@ -117,13 +181,15 @@ def logged_tests(path):
     return test_counts(text, "test result: FAILED" not in text and "error: test run failed" not in text)
 
 
-def ui_tests(path):
+def ui_tests(path, radio="rt950"):
+    """A sim UI run's results.json (tools/uitest.py): its counts and rules, the commit and radio (--radio) it ran
+    on; `radio` is the one this build's run should be."""
     d = json.load(open(path))
     rules = d.get("rules", {})
     by = lambda r: sorted(k for k, v in rules.items() if v["result"] == r)
-    return dict(counts=d["counts"], commit=d.get("commit", "").split()[0], build=d.get("build"),
-                started=d.get("started"), rules_pass=len(by("pass")), rules_fail=by("fail"),
-                rules_xfail=by("xfail"))
+    return dict(counts=d["counts"], commit=(d.get("commit") or "").split()[0] if d.get("commit") else "",
+                build=d.get("build"), radio=d.get("radio", "rt950"), expected_radio=radio, started=d.get("started"),
+                rules_pass=len(by("pass")), rules_fail=by("fail"), rules_xfail=by("xfail"))
 
 
 PC_ONLY = ("sim", "sim-web")  # host-only crates: left out of the coverage section (kept in the JSON)
@@ -156,23 +222,24 @@ def coverage(ran=False):
 
 # ---- MCU flash and RAM ----------------------------------------------------------------------------------------------
 
-def elf_sizes():
+def elf_sizes(elf=ELF, radio="rt950"):
+    app_base, app_size = RADIOS[radio]["app_base"], RADIOS[radio]["app_size"]
     syms = {}
-    for line in run("arm-none-eabi-nm", ELF).stdout.splitlines():
+    for line in run("arm-none-eabi-nm", elf).stdout.splitlines():
         p = line.split()
         if len(p) == 3:
             syms[p[2]] = int(p[0], 16)
     secs = {}
-    for line in run("arm-none-eabi-size", "-A", ELF).stdout.splitlines():
+    for line in run("arm-none-eabi-size", "-A", elf).stdout.splitlines():
         p = line.split()
         if len(p) == 3 and p[0].startswith(".") and p[1].isdigit() and int(p[1]) and not p[0].startswith((".debug", ".comment", ".ARM")):
             secs[p[0]] = int(p[1])
     flash_secs = {k: v for k, v in secs.items() if k not in (".bss", ".uninit")}
     image = sum(flash_secs.values())
-    fast = syms["__sslow_rodata"] - APP_BASE
+    fast = syms["__sslow_rodata"] - app_base
     data, bss = secs.get(".data", 0), secs.get(".bss", 0) + secs.get(".uninit", 0)
-    return dict(sections=secs, image=image, fast=fast, fast_budget=FAST_END - APP_BASE, slow=image - fast,
-                slow_budget=APP_SIZE - (FAST_END - APP_BASE), app_size=APP_SIZE,
+    return dict(sections=secs, image=image, fast=fast, fast_budget=FAST_END - app_base, slow=image - fast,
+                slow_budget=app_size - (FAST_END - app_base), app_size=app_size,
                 ram_data=data, ram_bss=bss, ram_static=data + bss, ram_size=RAM_SIZE, ram_stack=RAM_SIZE - data - bss)
 
 
@@ -242,22 +309,60 @@ code{font-size:13px}pre{font-size:12px;overflow-x:auto;white-space:pre}@media pr
 """
 
 
-def ffw_parts(build, regions):
-    """The SPI parts this build's update file carries (target/<image>.ffw, as mkbtf.sh packs it): each part's name,
-    address and size, and the map region it lands in with how much of it the part fills. Empty without a .ffw."""
-    import json
-    sys.path.insert(0, os.path.join(ROOT, "tools"))
-    import ffw
-    path = os.path.join(ROOT, "target", BUILDS[build][1] + ".ffw")
-    if not os.path.exists(path):
-        return []
-    manifest, _sig, entries = ffw.read(path)
+def spi_parts(v, regions):
+    """The SPI parts this build's update file carries: each part's name, address and size, and the map region it
+    lands in with how much of it the part fills. From the first of the build's update files whose entry holds this
+    very image (the RT-950 Pro's target/NAME.ffw, the RM-08's entry in the combined file), else the parts directory
+    mkbtf.sh / mkbinx.sh wrote (target/parts/NAME). source: where they came from (None: nowhere)."""
+    ffw = ffw_module()
+    image = open(os.path.join(TARGET, v["image"]), "rb").read()
+    found, source = None, None
+    for name, model in v["ffw"]:
+        path = os.path.join(TARGET, name)
+        if not os.path.exists(path):
+            continue
+        manifest, _sig, entries = ffw.read(path)
+        m = json.loads(manifest)
+        try:
+            plan = ffw.plan(m, entries, model)
+        except ffw.Refused:
+            continue
+        if plan.mcu == image:
+            found, source = [(n, a, len(b)) for n, a, b in plan.parts], name
+            break
+    if found is None and os.path.exists(os.path.join(TARGET, "parts", v["stem"], "parts.json")):
+        found = [("spi/" + f, a, len(b)) for f, b, a, _most in ffw.read_parts_dir(os.path.join(TARGET, "parts", v["stem"]))]
+        source = f"parts/{v['stem']}"
     out = []
-    for name, addr, b in ffw.spi_parts(json.loads(manifest), entries):
+    for name, addr, size in found or []:
         r = next((x for x in regions if x["start"] <= addr < x["end"]), None)
-        out.append(dict(file=name, addr=addr, size=len(b), region=r["name"] if r else "(none)",
+        out.append(dict(file=name, addr=addr, size=size, region=r["name"] if r else "(none)",
                         region_size=r["size"] if r else 0))
-    return out
+    return dict(source=source, parts=out, bytes=sum(p["size"] for p in out))
+
+
+def size_history(stem, last=15):
+    """The image's sizes by merge (tools/size-history.tsv, which mkbtf.sh's sizelog.py keeps on a clean main)."""
+    hist = os.path.join(ROOT, "tools/size-history.tsv")
+    if not os.path.exists(hist):
+        return []
+    keys = open(hist).readline().strip().split("\t")
+    return [dict(zip(keys, l.split("\t"))) for l in open(hist).read().splitlines()[1:]
+            if l.split("\t")[2:3] == [stem]][-last:]
+
+
+def build_entry(v, spi, ui=None, sig=None):
+    """Everything the report says about one build (the JSON's builds[] entry): the same keys for every build."""
+    info = image_info(v)
+    elf = elf_for(v)
+    if elf is None:
+        sys.exit(f"buildreport: no ELF matches target/{v['stem']}.bin: rebuild it ({' '.join(x for x in v['make'] if x)})")
+    slow = run(sys.executable, "tools/slowcheck.py", elf, check=False)
+    return dict(key=v["key"], label=v["label"], radio=v["radio"], **info, elf=os.path.relpath(elf, ROOT),
+                mcu=elf_sizes(elf, v["radio"]), slowcheck=slow.returncode == 0, parts=spi_parts(v, spi["regions"]),
+                ui=ui_tests(ui, v["sim"]) if ui else None,
+                signature=signature(sig, os.path.join(TARGET, v["image"])) if sig else None,
+                history=size_history(v["stem"]))
 
 
 def bar(parts):
@@ -266,110 +371,180 @@ def bar(parts):
 
 
 def page(r):
-    b, t, m, s = r["build"], r["tests"], r["mcu"], r["spi"]
+    rep, bs, t, s = r["report"], r["builds"], r.get("tests"), r["spi"]
     e = html.escape
     res = lambda ok: '<span class="ok">pass</span>' if ok else '<span class="bad">FAIL</span>'
+    pct = lambda a, b: f"{100 * a / b:.0f} %" if b else "-"
+    same_commit = lambda c: bool(c) and (c.startswith(rep["commit"]) or rep["commit"].startswith(c))
+    official = all(b["official"] for b in bs)
     out = [f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-           f"<title>Ferrite {e(b['version'])} {e(b['build'])} build report</title><style>{CSS}</style><main>",
-           f"<h1>Ferrite {e(b['version'])}, {e(b['build'])} build</h1>",
-           f"<p class=sub>{'Official release build' if b.get('official') else 'Unofficial build'} · "
-           f"commit <code>{e(b['commit'])}</code>{' (with uncommitted changes)' if b['dirty'] else ''} · "
-           f"{e(b['date'])} · {e(b['rustc'])}</p>",
-           "<div class=grid>",
-           f"<div class=card>Image<b>{kb(b['image_bytes'])}</b>{e(b['image'])}, image CRC-32 {b['crc32']} (as mkbtf.sh's first line)</div>",
-           f"<div class=card>Fast flash<b>{100 * m['fast'] / m['fast_budget']:.0f} %</b>{kb(m['fast'])} of {kb(m['fast_budget'])}</div>",
-           f"<div class=card>Slow flash<b>{100 * m['slow'] / m['slow_budget']:.0f} %</b>{kb(m['slow'])} of {kb(m['slow_budget'])}</div>",
-           f"<div class=card>Total flash<b>{100 * m['image'] / m['app_size']:.0f} %</b>{kb(m['image'])} of {kb(m['app_size'])}</div>",
-           f"<div class=card>Static RAM<b>{kb(m['ram_static'])}</b>{kb(m['ram_stack'])} left for the stack</div>"]
+           f"<title>Ferrite {e(rep['version'])} {e(rep['build'])} build report</title><style>{CSS}</style><main>",
+           f"<h1>Ferrite {e(rep['version'])}, {e(rep['build'])} build</h1>",
+           f"<p class=sub>{'Official release build' if official else 'Unofficial build'} · "
+           f"commit <code>{e(rep['commit'])}</code>{' (with uncommitted changes)' if rep['dirty'] else ''} · "
+           f"{e(rep['date'])} · {e(rep['rustc'])} · {', '.join(e(b['label']) for b in bs)}</p>"]
+
+    # the headline: the tests and coverage, which every build shares
+    cards = []
     if t:
-        host = t["host"]
-        tot = host["passed"] + t["drivers"]["passed"] + (t["ui"]["counts"]["pass"] if t.get("ui") else 0)
-        bad = host["failed"] + t["drivers"]["failed"] + (t["ui"]["counts"]["fail"] + t["ui"]["counts"]["error"] if t.get("ui") else 0)
-        out.append(f"<div class=card>Tests<b class={'ok' if not bad else 'bad'}>{tot} pass</b>{bad} failed</div>")
+        uis = [b["ui"]["counts"] for b in bs if b.get("ui")]
+        tot = t["host"]["passed"] + t["drivers"]["passed"] + sum(c["pass"] for c in uis)
+        bad = t["host"]["failed"] + t["drivers"]["failed"] + sum(c["fail"] + c["error"] for c in uis)
+        cards.append(f"<div class=card>Tests<b class={'ok' if not bad else 'bad'}>{tot:,} pass</b>{bad} failed</div>")
     cov = r.get("coverage")
     if cov:
-        out.append(f"<div class=card>Code coverage<b>{100 * cov['radio_covered'] / cov['radio_lines']:.1f} %</b>"
-                   f"of the radio's host-tested lines</div>")
-    out.append("</div>")
-    out.append(f"<p class=sub>SHA-256 <code>{b['sha256']}</code></p>")
-    sig = r.get("signature")
-    if sig:
-        state = {True: "<b class=ok>verifies</b> against minisign.pub", False: "<b class=bad>does not verify</b> against "
-                 "minisign.pub", None: "not checked (no minisign tool)"}[sig["verified"]]
-        out.append(f"<p class=sub>Signed with minisign, key ID <code>{sig['key_id']}</code>, trusted comment "
-                   f"“{e(sig['trusted_comment'])}”: {state}. {e(sig['file'])}:</p><pre>{e(sig['text'])}</pre>")
-    else:
+        cards.append(f"<div class=card>Code coverage<b>{100 * cov['radio_covered'] / cov['radio_lines']:.1f} %</b>"
+                     f"of the radio's host-tested lines</div>")
+    if cards:
+        out.append("<div class=grid>" + "".join(cards) + "</div>")
+
+    # the builds side by side: the same rows for each
+    def ui_cell(b):
+        u = b.get("ui")
+        if not u:
+            return "not run"
+        c = u["counts"]
+        warn = []
+        if not same_commit(u["commit"]):
+            warn.append("not this commit")
+        if u["radio"] != u["expected_radio"]:
+            warn.append(f"ran on {u['radio']}")
+        return (f"{res(not c['fail'] and not c['error'])} {c['pass']} pass, {c['fail'] + c['error']} failed"
+                + "".join(f" <span class=bad>({e(w)})</span>" for w in warn))
+
+    def sig_cell(b):
+        g = b.get("signature")
+        if not g:
+            return "not signed"
+        return {True: "<span class=ok>verifies</span>", False: "<span class=bad>does not verify</span>",
+                None: "signed, not checked"}[g["verified"]]
+    rows = [
+        ("Image", lambda b: f"<code>{e(b['image'])}</code>"),
+        ("Image size", lambda b: kb(b["image_bytes"])),
+        ("Fast flash", lambda b: f"{kb(b['mcu']['fast'])} of {kb(b['mcu']['fast_budget'])} · {pct(b['mcu']['fast'], b['mcu']['fast_budget'])}"),
+        ("Slow flash", lambda b: f"{kb(b['mcu']['slow'])} of {kb(b['mcu']['slow_budget'])} · {pct(b['mcu']['slow'], b['mcu']['slow_budget'])}"),
+        ("Total flash", lambda b: f"{kb(b['mcu']['image'])} of {kb(b['mcu']['app_size'])} · {pct(b['mcu']['image'], b['mcu']['app_size'])}"),
+        ("Static RAM", lambda b: f"{kb(b['mcu']['ram_static'])} of {kb(b['mcu']['ram_size'])}"),
+        ("Left for the stack", lambda b: kb(b["mcu"]["ram_stack"])),
+        ("SPI parts", lambda b: f"{len(b['parts']['parts'])} · {kb(b['parts']['bytes'])}" if b["parts"]["source"] else "none found"),
+        ("Build ID", lambda b: f"<code>{e(b['build_id'])}</code>" if b["build_id"] else "<span class=bad>not this commit</span>"),
+        ("Image CRC-32", lambda b: f"<code>{b['crc32']}</code>"),
+        ("Fast-flash check", lambda b: res(b["slowcheck"])),
+        ("Sim UI tests", ui_cell),
+        ("Signature", sig_cell),
+    ]
+    out.append("<h2>Builds</h2><div class=wrap><table><tr><th></th>"
+               + "".join(f"<th>{e(b['label'])}</th>" for b in bs) + "</tr>")
+    for name, f in rows:
+        out.append(f"<tr><th>{name}</th>" + "".join(f"<td>{f(b)}</td>" for b in bs) + "</tr>")
+    out.append("</table></div>")
+    out.append("<p class=sub>The image CRC-32 is mkbtf.sh's first line; SHA-256 of each file as shipped:<br>"
+               + "<br>".join(f"{e(b['label'])} <code>{b['sha256']}</code>" for b in bs) + "</p>")
+    for b in bs:
+        g = b.get("signature")
+        if g:
+            out.append(f"<p class=sub>{e(b['label'])}: signed with minisign, key ID <code>{g['key_id']}</code>, trusted "
+                       f"comment “{e(g['trusted_comment'])}”. {e(g['file'])}:</p><pre>{e(g['text'])}</pre>")
+    if not any(b.get("signature") for b in bs):
         out.append("<p class=sub>Not signed (a local build).</p>")
 
     if t:
         out.append("<h2>Tests</h2><div class=wrap><table><tr><th>Suite</th><th class=n>Passed</th><th class=n>Failed</th><th class=n>Other</th><th>Result</th></tr>")
         for name, x in (("Host tests (workspace)", t["host"]), ("Drivers, all features", t["drivers"])):
-            out.append(f"<tr><td>{name}</td><td class=n>{x['passed']}</td><td class=n>{x['failed']}</td>"
+            out.append(f"<tr><td>{name}</td><td class=n>{x['passed']:,}</td><td class=n>{x['failed']}</td>"
                        f"<td class=n>{x['ignored']} ignored</td><td>{res(x['ok'] and not x['failed'])}</td></tr>")
-        if t.get("ui"):
-            u, c = t["ui"], t["ui"]["counts"]
-            same = u["commit"].startswith(b["commit"]) or b["commit"].startswith(u["commit"])
-            out.append(f"<tr><td>Sim UI tests ({e(u['build'] or '')}, commit <code>{e(u['commit'])}</code>"
-                       f"{'' if same else ', <span class=bad>not this commit</span>'})</td><td class=n>{c['pass']}</td>"
-                       f"<td class=n>{c['fail'] + c['error']}</td><td class=n>{c['skip']} skipped, {c['xfail']} known</td>"
-                       f"<td>{res(not c['fail'] and not c['error'])}</td></tr>")
-        out.append(f"<tr><td>Fast-flash check (slowcheck)</td><td class=n></td><td class=n></td><td class=n></td><td>{res(t['slowcheck'])}</td></tr>")
+        for b in bs:
+            u = b.get("ui")
+            if not u:
+                continue
+            c = u["counts"]
+            out.append(f"<tr><td>Sim UI tests, {e(b['label'])} ({e(u['radio'])} sim, {e(u['build'] or '')}, commit "
+                       f"<code>{e(u['commit'])}</code>{'' if same_commit(u['commit']) else ', <span class=bad>not this commit</span>'})"
+                       f"</td><td class=n>{c['pass']}</td><td class=n>{c['fail'] + c['error']}</td>"
+                       f"<td class=n>{c['skip']} skipped, {c['xfail']} known</td><td>{res(not c['fail'] and not c['error'])}</td></tr>")
+        for b in bs:
+            out.append(f"<tr><td>Fast-flash check (slowcheck), {e(b['label'])}</td><td class=n></td><td class=n></td>"
+                       f"<td class=n></td><td>{res(b['slowcheck'])}</td></tr>")
         out.append("</table></div>")
-        if t.get("ui"):
-            u = t["ui"]
-            out.append(f"<p class=sub>Spec rules covered by the UI tests: {u['rules_pass']} pass"
-                       + (f"; failing: {e(', '.join(u['rules_fail']))}" if u["rules_fail"] else "")
-                       + (f"; known deviations: {e(', '.join(u['rules_xfail']))}" if u["rules_xfail"] else "") + ".</p>")
+        for b in bs:
+            u = b.get("ui")
+            if u:
+                out.append(f"<p class=sub>Spec rules covered by {e(b['label'])}'s UI tests: {u['rules_pass']} pass"
+                           + (f"; failing: {e(', '.join(u['rules_fail']))}" if u["rules_fail"] else "")
+                           + (f"; known deviations: {e(', '.join(u['rules_xfail']))}" if u["rules_xfail"] else "") + ".</p>")
 
     if cov:
-        pct = lambda c, n: f"{100 * c / n:.1f} %" if n else "-"
+        cp = lambda c, n: f"{100 * c / n:.1f} %" if n else "-"
         out.append("<h2>Code coverage</h2>")
         out.append(f"<p class=sub>Lines the host tests run (cargo llvm-cov): {cov['radio_covered']:,} of {cov['radio_lines']:,} "
-                   f"({pct(cov['radio_covered'], cov['radio_lines'])}) in code that ships on the radio (the PC-only simulators "
+                   f"({cp(cov['radio_covered'], cov['radio_lines'])}) in code that ships on the radio (the PC-only simulators "
                    "aren't counted or listed). The firmware crate (Radio task, HAL) "
                    "runs only on the radio and isn't measured: the sim UI and on-radio tests cover it.</p>")
         out.append("<div class=wrap><table><tr><th>Crate</th><th class=n>Lines</th><th class=n>Not run</th><th class=n>Covered</th><th></th></tr>")
         for n, c in sorted(((n, c) for n, c in cov["crates"].items() if n not in PC_ONLY), key=lambda x: -x[1]["lines"]):
             out.append(f"<tr><td>{e(n)}</td><td class=n>{c['lines']:,}</td>"
-                       f"<td class=n>{c['lines'] - c['covered']:,}</td><td class=n>{pct(c['covered'], c['lines'])}</td>"
+                       f"<td class=n>{c['lines'] - c['covered']:,}</td><td class=n>{cp(c['covered'], c['lines'])}</td>"
                        f"<td style='min-width:6rem'>{bar([(c['covered'] / c['lines'] if c['lines'] else 0, '--fast', 'covered')])}</td></tr>")
         out.append("</table></div>")
 
-    hist = r.get("history") or []
-    if hist:
-        out.append("<h2>Image size by merge</h2><div class=wrap><table><tr><th>Date</th><th>Commit</th><th class=n>Image</th>"
-                   "<th class=n>Change</th><th class=n>Fast</th><th class=n>Slow</th></tr>")
-        prev = None
-        for h in hist:
-            ch = "" if prev is None else f"{(int(h['bytes']) - prev) / 1024:+.1f} KB"
-            out.append(f"<tr><td>{e(h['date'])}</td><td><code>{e(h['commit'])}</code></td><td class=n>{kb(int(h['bytes']))}</td>"
-                       f"<td class=n>{ch}</td><td class=n>{kb(int(h['fast']))}</td><td class=n>{kb(int(h['slow']))}</td></tr>")
-            prev = int(h["bytes"])
-        out.append("</table></div><p class=sub>From tools/size-history.tsv: each build on a clean main records itself "
-                   "(tools/sizelog.py, run by mkbtf.sh), which warns past 4 KB of growth.</p>")
+    hb = [b for b in bs if b.get("history")]
+    if hb:
+        # one row a merge, a column a build (each build's change against its own previous record)
+        at, order = {}, []
+        for b in hb:
+            prev = None
+            for h in b["history"]:
+                if h["commit"] not in at:
+                    at[h["commit"]] = dict(date=h["date"])
+                    order.append(h["commit"])
+                n = int(h["bytes"])
+                at[h["commit"]][b["key"]] = kb(n) + ("" if prev is None else f" ({(n - prev) / 1024:+.1f})")
+                prev = n
+        order.sort(key=lambda c: at[c]["date"])
+        out.append("<h2>Image size by merge</h2><div class=wrap><table><tr><th>Date</th><th>Commit</th>"
+                   + "".join(f"<th class=n>{e(b['label'])}</th>" for b in hb) + "</tr>")
+        for c in order[-15:]:
+            out.append(f"<tr><td>{e(at[c]['date'])}</td><td><code>{e(c)}</code></td>"
+                       + "".join(f"<td class=n>{at[c].get(b['key'], '')}</td>" for b in hb) + "</tr>")
+        out.append("</table></div><p class=sub>Image size, and in brackets its change in KB since that build's previous "
+                   "record. From tools/size-history.tsv: each build on a clean main records itself (tools/sizelog.py, "
+                   "run by mkbtf.sh), which warns past 4 KB of growth.</p>")
 
     out.append("<h2>Static RAM</h2>")
-    out.append(bar([(m["ram_data"] / m["ram_size"], "--fast", ".data"), (m["ram_bss"] / m["ram_size"], "--slow", ".bss")]))
-    out.append(f"<div class=key><span style='background:var(--fast);margin-left:0'></span>.data {kb(m['ram_data'])}"
-               f"<span style='background:var(--slow)'></span>.bss {kb(m['ram_bss'])}"
-               f"<span style='background:var(--free)'></span>stack and free {kb(m['ram_stack'])} of {kb(m['ram_size'])}</div>")
+    for b in bs:
+        m = b["mcu"]
+        out.append(f"<p class=sub>{e(b['label'])}</p>")
+        out.append(bar([(m["ram_data"] / m["ram_size"], "--fast", ".data"), (m["ram_bss"] / m["ram_size"], "--slow", ".bss")]))
+        out.append(f"<div class=key><span style='background:var(--fast);margin-left:0'></span>.data {kb(m['ram_data'])}"
+                   f"<span style='background:var(--slow)'></span>.bss {kb(m['ram_bss'])}"
+                   f"<span style='background:var(--free)'></span>stack and free {kb(m['ram_stack'])} of {kb(m['ram_size'])}</div>")
 
     out.append("<h2>MCU flash</h2>")
-    app = m["app_size"]
-    out.append(bar([(m["fast"] / app, "--fast", "fast used"), ((m["fast_budget"] - m["fast"]) / app, "--freec", "fast free"),
-                    (m["slow"] / app, "--slow", "slow used")]))
-    out.append(f"<div class=key><span style='background:var(--fast);margin-left:0'></span>fast {kb(m['fast'])} of {kb(m['fast_budget'])}"
-               f"<span style='background:var(--freec)'></span>fast free {kb(m['fast_budget'] - m['fast'])}"
-               f"<span style='background:var(--slow)'></span>slow {kb(m['slow'])} of {kb(m['slow_budget'])}"
-               f"<span style='background:var(--free)'></span>free {kb(app - m['image'])}</div>")
-    out.append("<div class=wrap><table><tr><th>Section</th><th class=n>Bytes</th><th>Where</th></tr>")
+    for b in bs:
+        m, app = b["mcu"], b["mcu"]["app_size"]
+        out.append(f"<p class=sub>{e(b['label'])}</p>")
+        out.append(bar([(m["fast"] / app, "--fast", "fast used"), ((m["fast_budget"] - m["fast"]) / app, "--freec", "fast free"),
+                        (m["slow"] / app, "--slow", "slow used")]))
+        out.append(f"<div class=key><span style='background:var(--fast);margin-left:0'></span>fast {kb(m['fast'])} of {kb(m['fast_budget'])}"
+                   f"<span style='background:var(--freec)'></span>fast free {kb(m['fast_budget'] - m['fast'])}"
+                   f"<span style='background:var(--slow)'></span>slow {kb(m['slow'])} of {kb(m['slow_budget'])}"
+                   f"<span style='background:var(--free)'></span>free {kb(app - m['image'])}</div>")
     where = {".text": "fast", ".rodata": "fast", ".fast_ui": "fast (drawing)", ".vector_table": "fast", ".slow_text": "slow",
              ".slow_rodata": "slow", ".data": "flash and RAM", ".bss": "RAM", ".uninit": "RAM"}
-    for k, v in m["sections"].items():
-        out.append(f"<tr><td><code>{e(k)}</code></td><td class=n>{v:,}</td><td>{where.get(k, 'fast')}</td></tr>")
+    secs = []
+    for b in bs:
+        secs += [k for k in b["mcu"]["sections"] if k not in secs]
+    out.append("<div class=wrap><table><tr><th>Section</th>" + "".join(f"<th class=n>{e(b['label'])}</th>" for b in bs)
+               + "<th>Where</th></tr>")
+    for k in secs:
+        out.append(f"<tr><td><code>{e(k)}</code></td>"
+                   + "".join(f"<td class=n>{b['mcu']['sections'][k]:,}</td>" if k in b["mcu"]["sections"] else "<td class=n>-</td>"
+                             for b in bs) + f"<td>{where.get(k, 'fast')}</td></tr>")
     out.append("</table></div>")
 
     out.append("<h2>SPI flash (4 MB)</h2>")
+    if any(b["radio"] == "rm08" for b in bs):
+        out.append("<p class=sub>One map for both radios: the RM-08 uses the RT-950 Pro's layout 3.</p>")
     col = {"Ferrite": "--ferrite", "stock": "--stock", "factory": "--factory", "bootloader": "--boot", "free": "--freec",
            "owner's stock firmware": "--stock", "untouched": "--free"}
     out.append(bar([(x["size"] / s["size"], col[x["owner"]], f"{x['name']} {kb(x['size'])}") for x in s["regions"]]))
@@ -384,63 +559,104 @@ def page(r):
                    f"<td class=n>{kb(x['size'])}</td><td>{e(x['owner'])}</td><td>{'yes' if x['writable'] else 'never'}</td>"
                    f"<td>{e(x['note'])}</td></tr>")
     out.append("</table></div>")
-    if r.get("parts"):
-        out.append("<h2>SPI parts in this build's update file</h2>")
-        out.append("<p class=sub>What the .ffw writes to the SPI flash besides the firmware, and where (UPD-21).</p>")
-        out.append("<div class=wrap><table><tr><th>Part</th><th>Start</th><th class=n>Size</th><th>Region</th><th class=n>Of the region</th></tr>")
-        for p in r["parts"]:
-            used = f"{100 * p['size'] / p['region_size']:.0f}%" if p["region_size"] else "?"
-            out.append(f"<tr><td><code>{e(p['file'])}</code></td><td><code>0x{p['addr']:06X}</code></td>"
-                       f"<td class=n>{kb(p['size'])}</td><td>{e(p['region'])}</td><td class=n>{used}</td></tr>")
+
+    pb = [b for b in bs if b["parts"]["parts"]]
+    if pb:
+        out.append("<h2>SPI parts in the update files</h2>")
+        out.append("<p class=sub>What each build's update file writes to the SPI flash besides the firmware, and where "
+                   "(UPD-21): the size, and in brackets how much of its region it fills. From "
+                   + "; ".join(f"{e(b['label'])}: <code>{e(b['parts']['source'])}</code>" for b in pb) + ".</p>")
+        names, info = [], {}
+        for b in pb:
+            for p in b["parts"]["parts"]:
+                if p["file"] not in info:
+                    names.append(p["file"])
+                    info[p["file"]] = p
+        out.append("<div class=wrap><table><tr><th>Part</th><th>Start</th><th>Region</th>"
+                   + "".join(f"<th class=n>{e(b['label'])}</th>" for b in pb) + "</tr>")
+        for n in names:
+            p0 = info[n]
+            cells = []
+            for b in pb:
+                p = next((x for x in b["parts"]["parts"] if x["file"] == n), None)
+                if p is None:
+                    cells.append("<td class=n>-</td>")
+                    continue
+                used = f"{100 * p['size'] / p['region_size']:.0f} %" if p["region_size"] else "?"
+                at_ = "" if p["addr"] == p0["addr"] else f" at <code>0x{p['addr']:06X}</code>"
+                cells.append(f"<td class=n>{kb(p['size'])} ({used}){at_}</td>")
+            out.append(f"<tr><td><code>{e(n)}</code></td><td><code>0x{p0['addr']:06X}</code></td><td>{e(p0['region'])}</td>"
+                       + "".join(cells) + "</tr>")
         out.append("</table></div>")
     out.append("</main>")
     return "\n".join(out)
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("build", choices=list(BUILDS))
-    ap.add_argument("--ui", metavar="RESULTS.json", help="the sim UI tests' results.json (tools/uitest.py --sim)")
-    ap.add_argument("--no-build", action="store_true", help="use the image as last built")
+    ap.add_argument("--ui", metavar="RESULTS.json", help="the standard build's sim UI results.json (tools/uitest.py --sim)")
+    ap.add_argument("--xl-ui", metavar="RESULTS.json", help="Ferrite XL's (tools/uitest.py --sim --radio rt950xl)")
+    ap.add_argument("--no-xl", action="store_true", help="leave Ferrite XL out")
+    ap.add_argument("--rm08", action="store_true", help="add the RM-08's build (held back from releases: not in CI)")
+    ap.add_argument("--rm08-ui", metavar="RESULTS.json", help="the RM-08's (tools/uitest.py --sim --radio rm08)")
+    ap.add_argument("--no-build", action="store_true", help="use the images as last built")
     ap.add_argument("--no-tests", action="store_true", help="skip the host tests")
     ap.add_argument("--no-coverage", action="store_true", help="skip code coverage (cargo llvm-cov, about 4 minutes)")
-    ap.add_argument("--sig", metavar="IMAGE.btf.minisig", help="the image's minisign signature, or the signed .ffw, "
-                    "shown in the report")
+    ap.add_argument("--sig", metavar="IMAGE.btf.minisig", help="the standard image's minisign signature, or its signed "
+                    ".ffw, shown in the report")
+    ap.add_argument("--xl-sig", metavar="XL.ffw", help="Ferrite XL's signed .ffw (or its .btf's .minisig)")
     ap.add_argument("--from-logs", nargs=2, metavar=("HOST.log", "DRIVERS.log"),
                     help="the host and driver tests already run under cargo llvm-cov --no-report: count them from "
                     "these logs and report that run's coverage instead of running anything again")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
+    if a.no_xl and (a.xl_ui or a.xl_sig):
+        ap.error("--xl-ui and --xl-sig need Ferrite XL in the report (no --no-xl)")
+    if a.rm08_ui and not a.rm08:
+        ap.error("--rm08-ui needs --rm08")
+    keys = ["rt950"] + ([] if a.no_xl else ["xl"]) + (["rm08"] if a.rm08 else [])
+    vs = [variant(k, a.build) for k in keys]
     if not a.no_build:
-        run("tools/mkbtf.sh", *([BUILDS[a.build][0]] if BUILDS[a.build][0] else []))
-    slow = run(sys.executable, "tools/slowcheck.py", check=False)
-    r = dict(build=build_info(a.build), mcu=elf_sizes(), spi=spi_map(), tests=None)
-    r["parts"] = ffw_parts(a.build, r["spi"]["regions"])
-    if a.sig:
-        sig = signature(a.sig, os.path.join(ROOT, "target", BUILDS[a.build][1] + ".btf"))
-        if sig:
-            r["signature"] = sig
+        for v in vs:
+            out = run(*v["make"], check=False)
+            if out.returncode:
+                sys.exit(f"buildreport: {' '.join(v['make'])} failed:\n{out.stdout[-2000:]}{out.stderr[-2000:]}")
+    have = []
+    for v in vs:
+        if os.path.exists(os.path.join(TARGET, v["image"])) and os.path.exists(os.path.join(TARGET, v["stem"] + ".bin")):
+            have.append(v)
+        elif v["key"] == "xl" and not (a.xl_ui or a.xl_sig):
+            print(f"buildreport: no target/{v['image']}: Ferrite XL left out ({' '.join(x for x in v['make'] if x)})",
+                  file=sys.stderr)
+        else:
+            sys.exit(f"buildreport: no target/{v['image']}: build it first ({' '.join(x for x in v['make'] if x)})")
+    spi = spi_map()
+    ui = {"rt950": a.ui, "xl": a.xl_ui, "rm08": a.rm08_ui}
+    sig = {"rt950": a.sig, "xl": a.xl_sig}
+    r = dict(report=report_info(a.build), builds=[build_entry(v, spi, ui.get(v["key"]), sig.get(v["key"])) for v in have],
+             tests=None, coverage=None, spi=spi)
     if not a.no_tests:
         if a.from_logs:
             host, drivers = (logged_tests(f) for f in a.from_logs)
         else:
             host, drivers = cargo_tests(), cargo_tests(*sum((["-p", d] for d in DRIVERS), []), "--all-features")
-        r["tests"] = dict(host=host, drivers=drivers, ui=ui_tests(a.ui) if a.ui else None, slowcheck=slow.returncode == 0)
+        r["tests"] = dict(host=host, drivers=drivers)
     if not a.no_coverage:
         r["coverage"] = coverage(ran=bool(a.from_logs))
         if r["coverage"] is None:
             print("coverage: cargo llvm-cov failed or isn't installed (cargo install cargo-llvm-cov)", file=sys.stderr)
-    hist = os.path.join(ROOT, "tools/size-history.tsv")
-    if os.path.exists(hist):
-        keys = open(hist).readline().strip().split("\t")
-        r["history"] = [dict(zip(keys, l.split("\t"))) for l in open(hist).read().splitlines()[1:]
-                        if l.split("\t")[2:3] == [BUILDS[a.build][1]]][-15:]
-    stem = os.path.join(ROOT, "target", f"build-report-{a.build}")
+    stem = os.path.join(TARGET, f"build-report-{a.build}")
     open(stem + ".json", "w").write(json.dumps(r, indent=1))
     open(stem + ".html", "w").write(page(r))
-    m = r["mcu"]
-    print(f"{stem}.html: {r['build']['image']} {r['build']['commit']}, fast {kb(m['fast'])}/{kb(m['fast_budget'])}, "
-          f"slow {kb(m['slow'])}, RAM {kb(m['ram_static'])}/{kb(m['ram_size'])}"
+    print(f"{stem}.html: {r['report']['commit']}"
           + (f", coverage {100 * r['coverage']['radio_covered'] / r['coverage']['radio_lines']:.1f} %" if r.get("coverage") else ""))
+    for b in r["builds"]:
+        m = b["mcu"]
+        print(f"  {b['label']}: {b['image']}, fast {kb(m['fast'])}/{kb(m['fast_budget'])}, slow {kb(m['slow'])}, "
+              f"RAM {kb(m['ram_static'])}/{kb(m['ram_size'])}" + ("" if b["build_id"] else " (not this commit)"))
+    bad = [b["label"] for b in r["builds"] if not b["slowcheck"]]
+    if bad:
+        print(f"  slowcheck failed: {', '.join(bad)}", file=sys.stderr)
 
 
 if __name__ == "__main__":

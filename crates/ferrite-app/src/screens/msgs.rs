@@ -218,7 +218,7 @@ pub fn rejected(app: &mut App, peer: &[u8]) {
 }
 
 /// A draft addressed to `to` (empty: a new message), then compose.
-fn compose(app: &mut App, store: &impl ChannelStore, to: &[u8]) {
+pub(crate) fn compose(app: &mut App, store: &impl ChannelStore, to: &[u8]) {
     let d = store.data();
     let mut t = Buf::<9>::new();
     t.set(to);

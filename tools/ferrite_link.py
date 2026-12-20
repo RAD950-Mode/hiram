@@ -30,7 +30,8 @@ the radio's side is ferrite-core's link.rs and ferrite-app's link.rs).
     python3 tools/ferrite_link.py PORT msg-read [CALL]  # messages to us from CALL read (all with none; LINK-52.1)
     python3 tools/ferrite_link.py PORT fixed-pos [LAT LON | none]  # the fixed position, 0 6 9 (LINK-76)
     python3 tools/ferrite_link.py PORT acars                     # ACARS's messages, newest first (LINK-77)
-    python3 tools/ferrite_link.py PORT subscribe [heard,msgs,ui,log] [--seconds N] [--screen]   # print pushed events (log: LINK-57)
+    python3 tools/ferrite_link.py PORT subscribe [heard,msgs,ui,log,frames] [--seconds N] [--screen]   # print pushed events (log: LINK-57; frames: Hybrid mode, LINK-83)
+    python3 tools/ferrite_link.py PORT frame "N0CALL>APRS,WIDE1-1:>test" [--seconds N]   # Hybrid mode: send one AX.25 frame (TNC2 text or hex), print what is heard (LINK-83)
     python3 tools/ferrite_link.py PORT audio [SECONDS [FILE.wav]]   # receive audio over the cable to a WAV (LINK-13.4)
     python3 tools/ferrite_link.py PORT audio SECONDS FILE.wav --raw [12000|16000]   # bench builds: the decoders' samples, 12-bit PCM (LINK-13.9)
     python3 tools/ferrite_link.py --pin 1234 PORT ...             # Bluetooth while a PIN lock is on (LINK-30)
@@ -111,6 +112,7 @@ STATE, TUNE = 0x34, 0x35  # LINK-67, LINK-68 (decision 373): the radio state rec
 BEACON = 0x36  # LINK-69: a beacon now, as the radio's own
 PHONE_POS = 0x37  # LINK-72: the phone's position (GPS-3.1: used locally, never beaconed)
 CW_SEND = 0x38  # Hiram CW keyer text send / abort / memory get-set (`0x01` prefix)
+FRAME = 0x3B  # LINK-83, Hybrid mode: <HH total, offset, then the AX.25 bytes (no FCS); from the session subscribed to SUB_FRAMES
 SPEAKER = 0x3A  # LINK-82 (the RM-08): b"" reads, b"\x01" speaker off, b"\x00" on; answer 1 off / 0 on; STATE flag 128
 QUICK, WAYPOINT, DTMF = 8, 9, 10  # LINK-54 - LINK-56: flags + text; name(16) <ii lat, lon, source; len + symbols + name
 WP_ADD = 0xFFFF  # LINK-55: WRITE_MANY's index for a new waypoint
@@ -120,6 +122,8 @@ ONE_FRAME = (CHANNEL, ZONE, PRESET, CONTACT, POSITION, QUICK, WAYPOINT, DTMF, PR
 # SUBSCRIBE's mask and flags, EVENT's kinds (Appendix G)
 SUB_HEARD, SUB_MSGS, SUB_UI, SUB_LOG, RENEW = 1, 2, 4, 8, 1
 EV_HEARD, EV_MSG, EV_MSG_STATE, EV_UI, EV_LOG = 1, 2, 3, 4, 5
+SUB_FRAMES, EV_FRAME = 128, 9  # LINK-83: Hybrid mode, the app is the APRS engine; a frame heard, <HH total, offset + bytes
+FRAME_PART = 235  # MAX_PAYLOAD (240) less the event kind and the <HH header
 WHATS = {"channel": CHANNEL, "zone": ZONE, "preset": PRESET}
 # KEY's remote PTT (Appendix G): key 0x80, then the action (0 off, 1 on + slot, 2 keepalive); slot 0xFF: the active one
 PTT, PTT_OFF, PTT_ON, PTT_ALIVE, ACTIVE = 0x80, 0, 1, 2, 0xFF
@@ -1280,10 +1284,92 @@ class LiveView:
         return "".join(line.decode("utf-8", "replace") + "\n" for line in self.lines)
 
 
-def subscribe(link, what, seconds, screen):
-    """LINK-46: subscribe, then print each event for `seconds`, renewing every 5 s; the UI's bytes a second."""
-    mask = sum({"heard": SUB_HEARD, "msgs": SUB_MSGS, "ui": SUB_UI, "log": SUB_LOG}[w] for w in what)
+def ax25_call(b):
+    """One AX.25 address (7 bytes) as text: CALL-SSID, with * when its H bit is set (a digipeater that has repeated)."""
+    call = bytes(c >> 1 for c in b[:6]).decode("ascii", "replace").strip()
+    ssid = (b[6] >> 1) & 15
+    return call + (f"-{ssid}" if ssid else "") + ("*" if b[6] & 0x80 else "")
+
+
+def ax25_text(f):
+    """An AX.25 UI frame (no FCS, as KISS and the link carry it) as TNC2 text: SRC>DEST,PATH:info."""
+    addrs, i = [], 0
+    while i + 7 <= len(f):
+        addrs.append(f[i:i + 7])
+        i += 7
+        if addrs[-1][6] & 1:
+            break
+    if len(addrs) < 2:
+        return f.hex()
+    path = [ax25_call(a) for a in addrs[2:]]
+    src = ax25_call(addrs[1]).rstrip("*")
+    dest = ax25_call(addrs[0]).rstrip("*")
+    return f"{src}>{','.join([dest] + path)}:" + f[i + 2:].decode("latin-1")
+
+
+def ax25_frame(text):
+    """TNC2 text (SRC>DEST,PATH:info) as an AX.25 UI frame without its FCS; hex passes through as bytes."""
+    if ">" not in text:
+        return bytes.fromhex(text)
+    head, info = text.split(":", 1)
+    src, rest = head.split(">", 1)
+    calls = [rest.split(",")[0], src] + rest.split(",")[1:]
+    out = b""
+    for k, c in enumerate(calls):
+        done = c.endswith("*")
+        call, _, ssid = c.rstrip("*").upper().partition("-")
+        last = k == len(calls) - 1
+        ssid_b = 0x60 | (int(ssid or 0) & 15) << 1 | last | (0x80 if done or k == 0 else 0)
+        out += bytes(ord(ch) << 1 for ch in call.ljust(6)[:6]) + bytes([ssid_b])
+    return out + b"\x03\xf0" + info.encode("latin-1")
+
+
+def send_frame(link, f):
+    """LINK-83: one frame in parts; `busy` (the one before still waits) retries the same part."""
+    off = 0
+    while True:
+        part = f[off:off + 230]
+        for _ in range(50):
+            status, rest = link.ask(FRAME, struct.pack("<HH", len(f), off) + part)
+            if status != 7:  # busy
+                break
+            time.sleep(0.1)
+        if status != 0:
+            sys.exit(f"frame: {why(status, rest)}")
+        off = struct.unpack("<H", rest[:2])[0]
+        if off >= len(f):
+            return
+
+
+class FrameJoin:
+    """LINK-83: FRAME events joined by offset; an offset of 0 starts a frame (a half-joined one is dropped)."""
+
+    def __init__(self):
+        self.buf = b""
+
+    def add(self, body):
+        total, off = struct.unpack("<HH", body[:4])
+        if off == 0:
+            self.buf = b""
+        if off != len(self.buf):
+            self.buf = b""
+            return None
+        self.buf += body[4:]
+        if len(self.buf) >= total:
+            f, self.buf = self.buf[:total], b""
+            return f
+        return None
+
+
+def subscribe(link, what, seconds, screen, send=None):
+    """LINK-46: subscribe, then print each event for `seconds`, renewing every 5 s; the UI's bytes a second. `send`:
+    a frame to send first (Hybrid mode, LINK-83)."""
+    mask = sum({"heard": SUB_HEARD, "msgs": SUB_MSGS, "ui": SUB_UI, "log": SUB_LOG, "frames": SUB_FRAMES}[w] for w in what)
     r = link.ok(SUBSCRIBE, bytes([mask]))
+    joiner = FrameJoin()
+    if send is not None:
+        send_frame(link, send)
+        print(f"sent {len(send)} B: {ax25_text(send)}")
     if mask & SUB_UI and r[1] != LV_DICT_VERSION:
         sys.exit(f"Live View dictionary {r[1]}: this tool knows {LV_DICT_VERSION}")
     lv, t0, renew, ui_bytes, ui_n = LiveView(), time.time(), time.time(), 0, 0
@@ -1300,6 +1386,10 @@ def subscribe(link, what, seconds, screen):
                     m, _ = parse_message(body[2:])
                     what_ = "message" if kind == EV_MSG else "message state"
                     print(f"{what_}: {'from' if m['in'] else 'to'} {m['peer']}: {m['text']!r} [{m['state']}]")
+                elif kind == EV_FRAME:
+                    f = joiner.add(body)
+                    if f is not None:
+                        print(f"frame {len(f)} B: {ax25_text(f)}")
                 elif kind == EV_LOG:
                     e, _ = parse_log(body)
                     print(f"log #{e['seq']}: {e['src']} {e['name']} {e['text']!r}")
@@ -1796,25 +1886,31 @@ def run(link, a):
             body, fields = b"", None
             while True:
                 r = link.ok(ACARS, struct.pack("<BH", i, len(body)))[10:]
-                ago, fl = struct.unpack_from("<IB", r)
+                age, fl = struct.unpack_from("<IB", r)
                 label, freq = r[5:7], struct.unpack_from("<I", r, 13)[0]
                 reg, flight, msgno = (r[17:24], r[24:30], r[30:34])
                 total = struct.unpack_from("<H", r, 34)[0]
-                fields = fields or (ago, fl, label, freq, reg, flight, msgno)
+                fields = fields or (age, fl, label, freq, reg, flight, msgno)
                 body += r[36:]
                 if len(body) >= total or len(r) == 36:
                     break
-            ago, fl, label, freq, reg, flight, msgno = fields
+            age, fl, label, freq, reg, flight, msgno = fields
             way = "up" if fl & 2 else "down"
             marks = "".join(m for b, m in ((1, " CRC"), (4, " cut"), (8, " gaps"), (16, " data")) if fl & b)
             name = lambda b: b.decode("ascii", "replace").strip(". \x00")
-            print(f"{i:2} {ago:5}s ago {freq * 10 / 1e6:.3f} {way:4} {label.decode('ascii', 'replace')} "
+            print(f"{i:2} {age:5}s ago {freq * 10 / 1e6:.3f} {way:4} {label.decode('ascii', 'replace')} "
                   f"{name(reg):8} {name(flight):7} {name(msgno):4}{marks}")
             if body:
                 print("     " + body.decode("ascii", "replace").replace("\r\n", "\n     ").replace("\n", "\n     "))
     elif a.cmd == "subscribe":
         what = (a.args[0] if a.args else "heard,msgs,ui").split(",")
         return subscribe(link, what, a.seconds if a.seconds != 5.0 else 3600, a.screen)
+    elif a.cmd == "frame":
+        # Hybrid mode (LINK-83): subscribe to frames, send one, print what is heard for --seconds (the subscription
+        # ending drops a frame still waiting, so it is held that long)
+        if len(a.args) != 1:
+            sys.exit('frame "SRC>DEST,PATH:info" (or the frame in hex)')
+        return subscribe(link, ["frames"], a.seconds, False, send=ax25_frame(a.args[0]))
     elif a.cmd == "audio" and a.raw:
         return raw_audio(link, float(a.args[0]) if a.args else 10.0, a.args[1] if len(a.args) > 1 else "rx-raw.wav", a.raw, [x.split("=") for x in a.poke.split(",")] if a.poke else None)
     elif a.cmd == "audio":

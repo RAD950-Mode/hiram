@@ -54,7 +54,7 @@ const CAL_ACCEPT_END: u32 = SECTOR;
 /// header is left alone until Console finishes the update (UPD-16, decision 339).
 pub use ferrite_core::layout::LAYOUT_VERSION;
 
-/// The largest slots part [`FlashStore::restore`] reads (about 160 bytes now).
+/// The largest slots part [`FlashStore::restore`] reads (about 175 bytes now).
 const STATE_MAX: usize = 512;
 
 /// Saves wait this long after the last change (a turning knob doesn't wear the flash).

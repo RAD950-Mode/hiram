@@ -192,8 +192,10 @@ pub mod msg {
     /// The fixed position (LINK-76, decision 549; MENU 0 6 9, GPS-3): 0 clears it; 1, latitude, longitude (i32 each,
     /// 1e-7 degree), altitude (i16, metres; 0x7FFF keeps the radio's) sets it, as the menu's editor does: saved with
     /// the settings. Out of range `invalid`; any other length `bad argument`.
-    /// (Offset to 0x3B in Hiram so 0x38 remains backwards-compatible with Hiram Web Console CW_SEND.)
-    pub const FIXED_POS: u8 = 0x3B;
+    /// (Offset to 0x3C in Hiram so 0x38 remains CW_SEND and 0x3B remains Hybrid FRAME.)
+    pub const FIXED_POS: u8 = 0x3C;
+    /// Hybrid mode (LINK-83): one AX.25 frame for the radio to send, as KISS data has it (no FCS).
+    pub const FRAME: u8 = 0x3B;
     /// Events this session wants pushed (LINK-46): a [`super::event`] mask (0 ends them), then optionally the UI's
     /// least gap in 100 ms units and flags ([`super::event::RENEW`]). Answer: the mask, the Live View dictionary's
     /// version, the next UI sequence number.
@@ -382,6 +384,10 @@ pub mod event {
     pub const SUB_LISTS: u8 = 32;
     /// ACARS (LINK-77): [`ACARS`] events.
     pub const SUB_ACARS: u8 = 64;
+    /// Hybrid mode (LINK-83): a [`FRAME`] event for each AX.25 frame the radio hears, and `msg::FRAME` to send
+    /// one. Subscribing means the app is the APRS engine, so the radio's own engine goes quiet (KISS-10). One
+    /// session at a time; refused while KISS is on.
+    pub const SUB_FRAMES: u8 = 128;
     /// `SUBSCRIBE`'s flags bit: keep the Live View stream as it is (a keepalive); without it a UI subscription starts
     /// over with the whole state.
     pub const RENEW: u8 = 1;
@@ -411,6 +417,11 @@ pub mod event {
     /// LINK-77: ACARS's header changed (a message heard or repeated, the list cleared, listening started or ended,
     /// the frequency moved): the header as `ACARS` answers it ([`super::acars::HEAD`] bytes).
     pub const ACARS: u8 = 8;
+    /// An AX.25 frame (LINK-83): total length (u16), offset (u16), then the bytes, the same segmentation both
+    /// ways. A frame longer than `MAX_PAYLOAD` - 5 comes in parts, in order, and the app joins them by offset. An
+    /// offset of 0 starts a frame: one joined so far is dropped, because the radio holds one heard frame and a new
+    /// one can cut the last short.
+    pub const FRAME: u8 = 9;
     /// The UI's least gap by default: Bluetooth 500 ms, the cable 200 ms; at least 100 ms.
     pub const UI_GAP_BT_MS: u32 = 500;
     pub const UI_GAP_CABLE_MS: u32 = 200;

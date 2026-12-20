@@ -1158,6 +1158,11 @@ impl Session {
         self.session || self.asm_len > 0 || self.many.is_some()
     }
 
+    /// LINK-83: this session subscribed to frames, so the app is the APRS engine.
+    pub fn frames(&self) -> bool {
+        self.sub.frames()
+    }
+
     /// LINK-28: the other port's session is mid-write (set by [`crate::ports::Ports`] before each poll).
     pub fn set_other_writing(&mut self, w: bool) {
         self.other_writing = w;
@@ -1780,12 +1785,13 @@ impl Session {
                 }
                 _ => Status::BadArg,
             },
-            msg::SUBSCRIBE => self.subscribe(st, now, p, &mut o),
+            msg::SUBSCRIBE => self.subscribe(app, st, now, p, &mut o),
             msg::HEARD => sub::heard(st, p, &mut o),
             msg::MSGS => sub::msgs(st, p, &mut o),
             msg::MSG_SEND => sub::msg_send(app, st, dev, p, &mut o),
             msg::MSG_STOP => sub::msg_stop(st, p, &mut o),
             msg::MSG_DELETE => sub::msg_delete(st, p, &mut o),
+            msg::FRAME => frame(app, self, dev, p, &mut o),
             msg::MSG_READ => sub::msg_read(app, st, p, &mut o), // LINK-52.1
             // LINK-13.4: receive audio, the cable only (Bluetooth can't carry 4-12 KB/s, research/ble-speed.md)
             msg::AUDIO if self.by != crate::remote::BY_CABLE || !link_audio!() => Status::Refused,
@@ -2622,6 +2628,40 @@ fn remote_ptt<S: ChannelStore>(app: &mut App, st: &S, by: u8, now: u32, p: &[u8]
         Err(why) => {
             o.say(why.as_bytes())
         }
+    }
+}
+
+/// `FRAME` (LINK-83, Hybrid mode): one AX.25 frame for the radio to send, in parts as `WRITE` sends a record
+/// (total, offset, bytes), queued when the last arrives. Only from the session that subscribed to frames: the radio's
+/// own engine is quiet only once the app says it is the one sending (KISS-10's reason: never two engines). The
+/// session's access (the PIN on Bluetooth, LINK-30) is checked before any request reaches here.
+#[inline(never)]
+fn frame(app: &mut App, s: &Session, dev: &Device, p: &[u8], o: &mut Out) -> Status {
+    if !dev.tx_built {
+        return o.invalid(txt!("receive-only build: no transmit"));
+    }
+    // KISS-10: one engine. KISS already carries the app's frames, so this path waits for it to go off.
+    if app.set.kiss_on() {
+        return o.invalid(txt!("KISS on: one engine at a time"));
+    }
+    if !s.sub.frames() || !app.link_frames.owns(s.by) {
+        return o.invalid(txt!("Hybrid mode off: subscribe to frames first"));
+    }
+    // PWR-24: nothing goes out in Low Power Mode, so a frame is refused rather than held until the mode's end (the
+    // APRS task drops one that was already queued, as it drops KISS's).
+    if app.low_power() {
+        return o.invalid(txt!("Low Power Mode: nothing is sent"));
+    }
+    if p.len() < 5 {
+        return Status::BadArg;
+    }
+    match app.link_frames.part(le16(p), le16(&p[2..]), &p[4..]) {
+        crate::frames::Part::Have(n) => {
+            o.put(&n.to_le_bytes());
+            Status::Ok
+        }
+        crate::frames::Part::Busy => Status::Busy, // one already waits: the same part again once it has gone
+        crate::frames::Part::Bad => Status::BadArg,
     }
 }
 

@@ -62,6 +62,11 @@ impl View for SameCodes {
         Some(MENU_TIMEOUT_MS)
     }
 
+    /// KEY-24: the knob moves through the codes as ▲▼ do (and nothing while a code is typed).
+    fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
+        super::knob_rows(app, d, store);
+    }
+
     fn key(self, app: &mut App, e: KeyEvent, _: &impl ChannelStore) {
         use Press::*;
         let mut s = self;

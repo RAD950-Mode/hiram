@@ -109,6 +109,7 @@ pub mod link;
 pub(crate) mod lists;
 pub mod log;
 pub mod lowpower;
+pub mod msgcard;
 pub mod msgs;
 pub mod nav;
 pub mod opts;
@@ -144,6 +145,7 @@ pub mod status;
 pub(crate) mod table;
 pub mod text;
 pub mod sstv;
+pub mod fox;
 pub mod tones;
 pub mod transmit;
 pub mod value;
@@ -207,6 +209,8 @@ pub enum Screen {
     Link(link::Link),
     Hf(hf::Hf),
     Alert(alert::Alert),
+    /// APRS-6.6: the message card over home.
+    MsgCard(msgcard::MsgCard),
     /// A screen not built yet: its name and "coming" (any [`nav::Dest`] without its own screen).
     Coming(coming::Coming),
     // Group C: lists and data
@@ -250,6 +254,8 @@ pub enum Screen {
     Rtssb(rtssb::RtssbScr),
     /// Hiram Hub single-screen startup launcher (MENU 0 3 13).
     HiramHub(hiram::HiramHubScr),
+    /// Fox hunt (MENU 0 4 7): the active slot's signal level, big, with its peak and history.
+    Fox(fox::Fox),
 }
 
 /// Runs `$e` with `$s` bound to the screen's state: the one place that lists every variant.
@@ -294,6 +300,7 @@ macro_rules! each {
             Screen::Hf($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::Alert($s) => $e,
+            Screen::MsgCard($s) => $e,
             Screen::Coming($s) => $e,
             Screen::Log($s) => $e,
             Screen::Options($s) => $e,
@@ -309,6 +316,7 @@ macro_rules! each {
             Screen::Compose($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::QuickMsgs($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::Contacts($s) => $e,
             Screen::Gps($s) => $e,
             Screen::Browse($s) => $e,
@@ -320,6 +328,7 @@ macro_rules! each {
             Screen::SameCodes($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::AutoReply($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::SmartBeacon($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::Dtmf($s) => $e,
@@ -329,6 +338,8 @@ macro_rules! each {
             Screen::Sstv($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::Acars($s) => $e,
+            #[cfg(not(target_os = "none"))]
+            Screen::Fox($s) => $e,
             #[cfg(target_os = "none")]
             Screen::Sstv(_)
             | Screen::Acars(_)
@@ -343,7 +354,10 @@ macro_rules! each {
             | Screen::Compose(_)
             | Screen::QuickMsgs(_)
             | Screen::AutoReply(_)
-            | Screen::Dtmf(_) => {
+            | Screen::Dtmf(_)
+            | Screen::Contacts(_)
+            | Screen::SmartBeacon(_)
+            | Screen::Fox(_) => {
                 let $s = home::Home;
                 $e
             }
@@ -444,6 +458,17 @@ pub trait View: Copy {
 
     /// The hint bar (KEY-9), while no toast covers it.
     fn hints(self, app: &App) -> Hints;
+}
+
+/// KEY-19, KEY-24: the knob on a list moves its selection as ▲▼ do, a ▼ press per click clockwise (the next row),
+/// a ▲ per click back, through the screen's own ▲▼ code. For the lists whose keys are ▲▼ alone.
+#[inline(never)]
+pub(crate) fn knob_rows(app: &mut App, d: i32, store: &impl ChannelStore) {
+    let key = if d > 0 { ferrite_core::keys::Key::Down } else { ferrite_core::keys::Key::Up };
+    for _ in 0..d.unsigned_abs().min(5) {
+        let s = app.screen;
+        s.key(app, KeyEvent { key, press: crate::keys::Press::Short }, store);
+    }
 }
 
 impl Screen {

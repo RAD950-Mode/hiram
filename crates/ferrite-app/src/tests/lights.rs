@@ -84,6 +84,13 @@ fn led_heartbeat() {
     assert_eq!(count(&mut t, dev(50, false), 5000), (1, (true, true)), "yellow: both");
     assert_eq!(count(&mut t, dev(10, true), 5000), (1, (true, false)), "red at the low warning");
     assert_eq!(count(&mut t, dev(25, false), 5000), (1, (true, false)), "SBAR-9.1: red at 30 % and below");
+    if !ferrite_core::model::FIXED_SUPPLY {
+        // SBAR-9.3 (#658): the power-up reading climbs from low; until it settles only the warning colours it
+        let settling = Device { battery_settling: true, ..dev(25, false) };
+        assert_eq!(count(&mut t, settling, 5000), (1, (false, true)), "settling: not red from the sagged reading");
+        let warned = Device { battery_settling: true, ..dev(10, true) };
+        assert_eq!(count(&mut t, warned, 5000), (1, (true, false)), "settling: the warning still red");
+    }
     t.app.inbox = 1;
     assert_eq!(count(&mut t, dev(90, false), 2000).0, 3, "three flashes every 2 s while unread");
     let mut seen = std::vec::Vec::new();

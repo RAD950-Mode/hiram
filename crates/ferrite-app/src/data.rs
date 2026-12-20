@@ -44,14 +44,16 @@ pub enum Src {
     Selcall,
     /// Arriving at a waypoint (GPS-12): the waypoint's name, and "Arrived, N m" as the text.
     Gps,
+    /// A callsign heard in CW (DEC-25.3): the callsign as the name, the text heard as the text.
+    Cw,
 }
 
 impl Src {
     /// In the order the log stores them (a record's source byte): new sources go at the end.
-    pub const ALL: [Src; 8] = [Src::Aprs, Src::Pocsag, Src::Same, Src::Dsc, Src::Ais, Src::Dtmf, Src::Selcall, Src::Gps];
+    pub const ALL: [Src; 9] = [Src::Aprs, Src::Pocsag, Src::Same, Src::Dsc, Src::Ais, Src::Dtmf, Src::Selcall, Src::Gps, Src::Cw];
 
     pub fn name(self) -> &'static str {
-        ["APRS", "Pager", "SAME", "DSC", "AIS", "DTMF", "Selcall", "GPS"][self as usize]
+        ["APRS", "Pager", "SAME", "DSC", "AIS", "DTMF", "Selcall", "GPS", "CW"][self as usize]
     }
 }
 
@@ -67,6 +69,7 @@ impl Src {
 /// | AIS | MMSI | course (degrees), speed (0.1 kn) | vessel | |
 /// | DTMF | | | | the sequence |
 /// | Selcall | unit ID | | format | what it sent |
+/// | CW | | | the callsign | the text heard |
 /// An event's or message's `ago_s` when its time isn't known: stored before this power-on without a UTC clock,
 /// or read before the clock is UTC again (INBOX-6.1). Shown as "earlier", never as a guessed date.
 pub const AGO_UNKNOWN: u32 = u32::MAX;
@@ -282,6 +285,8 @@ pub struct Notice {
 pub struct Beacon {
     /// One is due but needs the band relay in the other state (APRS-20): it waits for the active slot.
     pub waiting: bool,
+    /// GPS-33.1: one is due and waits for a fresh fix: the GPS is kept awake for it (`gpsdata::demand`).
+    pub fix_wait: bool,
     /// Seconds to the next timed beacon.
     pub next_s: Option<u32>,
     /// APRS-36: the digipeater last heard repeating one of our frames (empty: none since power-on).

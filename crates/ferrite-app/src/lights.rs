@@ -181,7 +181,8 @@ impl App {
         let tier = if const { ferrite_core::model::FIXED_SUPPLY } {
             ferrite_core::model::MODEL.supply.tier(dev.battery_mv)
         } else {
-            ferrite_core::battery::tier(dev.battery_pct, dev.battery_low || dev.battery_cutoff)
+            // SBAR-9.3: while the reading settles only the warning and the cut-off colour them, as on the bar
+            ferrite_core::battery::tier(if dev.battery_settling { 100 } else { dev.battery_pct }, dev.battery_low || dev.battery_cutoff)
         };
         let (red, green) = match tier {
             0 => (false, true),

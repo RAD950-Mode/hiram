@@ -32,6 +32,12 @@ impl AudioFilters {
     pub const STOCK: Self = AudioFilters { tx_hpf: true, preemph: true, rx_hpf: true, deemph: true, rx_gate: true };
 }
 
+/// SCOPE-3.1: the band scope's mode (a slot mode, as [`RadioCmd::ScopeListen`]) as the chip receives it: (AM,
+/// narrow). NAM is AM through the narrow filter; anything else not listed is wide FM.
+pub const fn scope_rx(mode: u8) -> (bool, bool) {
+    (matches!(mode, 2 | 7), matches!(mode, 1 | 7))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RadioCmd {
     /// Receive on a frequency (the Radio task picks the chip and path from the band).
@@ -159,8 +165,8 @@ pub enum RadioCmd {
     /// A key or knob step while the scope or home's strip sweeps: the sweep waits and its pass starts again, so the
     /// UI handles the input first (SCOPE-14, `ferrite_core::sweephold`).
     SweepHold,
-    /// Band scope: listen on a frequency with the scope's mode (0 FM, 1 NFM, 2 AM), the path set first
-    /// (SCOPE-11); `freq` 0 goes back to sweeping.
+    /// Band scope: listen on a frequency with the scope's mode (a slot mode: 0 FM, 1 NFM, 2 AM, 7 NAM;
+    /// [`scope_rx`]), the path set first (SCOPE-11); `freq` 0 goes back to sweeping.
     ScopeListen { freq: Freq10, mode: u8 },
     /// Tone search on a slot (TSRCH-1).
     ToneSearch { slot: u8, on: bool },
@@ -176,6 +182,8 @@ pub enum RadioCmd {
     Pager(u16),
     /// DEC-6: the BK4829's DTMF detector on (0 4 3).
     DtmfRx(bool),
+    /// DEC-25: CW decode wanted (0 4 6 on, and nothing that needs the audio capture: DEC-25.4).
+    CwRx(bool),
     /// HF mode: enter on a frequency and mode (as [`Param::Mode`]), retune, or leave (HF-3, HF-4). Entering
     /// powers the SI4732 up with the SSB patch and pauses watch, scan, decoders, jobs and beacons; leaving undoes
     /// all of it (HF-8). The receiver follows from frequency and mode (HF-10), and the relay from the receiver:
@@ -394,6 +402,15 @@ pub struct SameDecoded {
     pub freq: Freq10,
 }
 
+/// DEC-25.3: a slot's CW text once finished, 5 s after its last character (the Radio task to the UI task, for the
+/// event log).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CwDone {
+    pub slot: u8,
+    pub freq: Freq10,
+    pub text: crate::cwrx::Heard,
+}
+
 /// To the DSP task: which decoder runs in the shared slot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DspCmd {
@@ -450,7 +467,12 @@ pub enum DspCmd {
     Acars(bool),
     /// Multi-radio phased-array narrowband complex I/Q DDC stream (`500` sps BLE / `1000` sps USB).
     Phased { center_hz: u16, rate_hz: u16, on: bool },
+    /// DEC-25: the slot whose squelch is open, for the repeater MCW ID decoder, or [`CW_NONE`].
+    Cw(u8),
 }
+
+/// [`DspCmd::Cw`]: no slot to decode.
+pub const CW_NONE: u8 = 0xFF;
 
 /// PWR-26.9: how long the AFSK capture runs on after the APRS slot's squelch closes (the frame's last flags).
 pub const SQ_TAIL_MS: u32 = 300;
@@ -535,6 +557,8 @@ pub struct SlotLive {
     pub heard_tone: u16,
     /// DTMF heard on the slot (DEC-6.1): the digits its card shows for a while.
     pub dtmf: crate::dtmfrx::Heard,
+    /// CW heard on the slot (DEC-25.1): the Morse its card shows for a while.
+    pub cw: crate::cwrx::Heard,
 }
 
 /// All three slots, published by the Radio task as one snapshot; [`Live`] stays the single-receiver view.
@@ -1231,6 +1255,9 @@ pub struct Device {
     /// Battery in millivolts and percent.
     pub battery_mv: u16,
     pub battery_pct: u8,
+    /// SBAR-9.3 (#658): no settled reading yet (before the first, and PWR-22.3's window after it): -- in place of
+    /// `battery_pct`, which is still climbing from the low power-up reading.
+    pub battery_settling: bool,
     /// Below the warning level / at the transmit cut-off.
     pub battery_low: bool,
     pub battery_cutoff: bool,
@@ -1436,6 +1463,15 @@ pub struct GpsSky {
 mod tests {
     use super::*;
 
+    /// SCOPE-3.1: NAM reaches the chip as AM through the narrow filter (it was wide FM).
+    #[test]
+    fn scope_modes_as_the_chip_takes_them() {
+        assert_eq!(scope_rx(0), (false, false));
+        assert_eq!(scope_rx(1), (false, true));
+        assert_eq!(scope_rx(2), (true, false));
+        assert_eq!(scope_rx(7), (true, true));
+    }
+
     /// SQL-21: an exclusive mode reading only A leaves B and C closed, carrier-free and with empty meters, whatever
     /// they showed before (C mid-packet: open, a carrier); A's own reading stays.
     #[test]
@@ -1466,8 +1502,8 @@ mod tests {
         // channel numbers (SCAN-19.1, HOME-4.1: 5 bytes a slot, 4 more with the padding, 22 in 24) to 340; the
         // DTMF heard (DEC-6.1: 7 bytes a slot, 12 digits a nibble each) to 364; the slots the watch leaves out
         // (WATCH-16.2) and the APRS squelch's counts (SQL-19.4) to 372; the relay guard's refusals (SAFE-22.1, one
-        // byte, 4 with alignment) to 376.
-        assert!(core::mem::size_of::<LiveAll>() <= 376, "{}", core::mem::size_of::<LiveAll>());
+        // byte, 4 with alignment) to 376; the CW heard (DEC-25.1: 8 bytes a slot, 10 characters of 6 bits) to 400.
+        assert!(core::mem::size_of::<LiveAll>() <= 400, "{}", core::mem::size_of::<LiveAll>());
         // Each reader of the GPS watch keeps a copy of the fix; the sky list only the UI.
         assert!(core::mem::size_of::<GpsFix>() <= 32);
         assert!(core::mem::size_of::<GpsSky>() <= 81);

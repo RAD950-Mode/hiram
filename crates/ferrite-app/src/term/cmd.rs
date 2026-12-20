@@ -1223,17 +1223,39 @@ fn value(app: &App, dev: &Device, p: &[u8], b: &mut Buf<24>) -> bool {
 /// it transmits since Dec 15, 2026, so the same words as the others.
 const _DRY_OFF_RM08: crate::text::Txt = txt!("Dry TX goes off only on the radio", rm08 = "Dry TX goes off only on the radio.");
 
+/// TX-48.2: the PC may turn Dry TX on (it only takes power away), never off: the rest of `set 0 8 8 5 ...`.
+fn dry_on(app: &mut App, t: &mut Toks) -> Result<Done, No> {
+    if same(t.rest(), b"on") {
+        app.set_dry_tx(true);
+        return Ok(Done::Said(msg!("0 8 8 5 Dry TX: On")));
+    }
+    Err(no!(t, "Dry TX goes off only on the radio"))
+}
+
+/// A user build's line (no line commands, decision 347): only `set 0 8 8 5 ...` on a transmit build (TX-48.2,
+/// decision 597: the link can turn Dry TX on in every build, never off); every other line is refused.
+fn user_line(app: &mut App, t: &mut Toks) -> Result<Done, No> {
+    let dry = app.radio.tx_built
+        && [&b"set"[..], b"0", b"8", b"8", b"5"].iter().all(|w| matches!(t.next(), Ok(Some(Tok::Word(x))) if same(x, w)));
+    if dry {
+        return dry_on(app, t);
+    }
+    Err(no!(t, "Line commands: not in this build."))
+}
+
+/// [`run`] as a user build runs it, for the tests of a build with the line commands.
+#[cfg(test)]
+pub(crate) fn run_user(app: &mut App, line: &[u8]) -> Result<Done, Msg> {
+    let mut t = Toks::new(line);
+    user_line(app, &mut t).map_err(|_| t.e)
+}
+
 fn set(app: &mut App, dev: &Device, t: &mut Toks) -> Result<Done, No> {
     let (p, n) = path(t)?;
     let p = &p[..n];
     let name = path_name(p);
     if p == [8, 8, 5] && app.radio.tx_built {
-        // TX-48.2: the PC may turn Dry TX on (it only takes power away), never off.
-        if same(t.rest(), b"on") {
-            app.set_dry_tx(true);
-            return Ok(Done::Said(msg!("0 8 8 5 Dry TX: On")));
-        }
-        return Err(no!(t, "Dry TX goes off only on the radio"));
+        return dry_on(app, t);
     }
     if blocked(p) {
         return Err(no!(t, "{} changes only on the radio", name));
@@ -1717,11 +1739,8 @@ const CMDS: &[(&str, C)] = &[
 pub fn run<S: ChannelStore>(app: &mut App, st: &S, dev: &Device, line: &[u8], loading: bool) -> Result<Done, Msg> {
     let mut t = Toks::new(line);
     // Decision 347: a user build has no line commands (Console uses the records); the compiler drops them.
-    if !cfg!(feature = "line-cmds") {
-        let _ = no!(t, "Line commands: not in this build.");
-        return Err(t.e);
-    }
-    match line_run(app, st, dev, loading, &mut t) {
+    let r = if cfg!(feature = "line-cmds") { line_run(app, st, dev, loading, &mut t) } else { user_line(app, &mut t) };
+    match r {
         Ok(d) => Ok(d),
         Err(No) => Err(t.e),
     }

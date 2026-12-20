@@ -194,7 +194,11 @@ const ROWS: [(&str, Val<()>); 20] = [
             return supply_row(c, b);
         }
         let d = c.dev;
-        let _ = uwrite!(b, "{}%", d.battery_pct); // volts are on About
+        if d.battery_settling {
+            b.set(b"--"); // SBAR-9.3 (#658): the power-up reading is still climbing
+        } else {
+            let _ = uwrite!(b, "{}%", d.battery_pct); // volts are on About
+        }
         if d.battery_cutoff {
             RED
         } else if d.battery_low {

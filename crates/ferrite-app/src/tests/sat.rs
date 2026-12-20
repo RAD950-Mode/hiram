@@ -778,3 +778,264 @@ fn ptt_on_a_pass_keys_with_c_the_aprs_slot() {
     assert_eq!(t.app.radio.keyed, Some(crate::sat::SAT_SLOT), "the uplink keyed");
     t.app.key_up(Key::Ptt(ferrite_core::keys::PTT_A), t.t, &s);
 }
+
+/// The sample's ISS (satellite 0) on its pass page, the clock a minute after its rise: transponder 4 is its APRS
+/// downlink (145.825 MHz), 5 its SSTV one (145.800 MHz, receive only, the SSTV flag; SAT-14.1).
+fn iss_pass() -> T {
+    let p = a_pass(0);
+    let mut t = sat_app(p.aos + 60);
+    t.open(crate::screens::nav::Dest::Satellites);
+    t.wait(3000); // predicted
+    t.app.sat.cur = Some(p);
+    t.app.screen = Screen::Sat(SatScr::pass_of(&p));
+    t.wait(1100);
+    t
+}
+
+/// SAT-14, SAT-14.1: a transponder's downlink decoder runs while its pass page is open and stops on another
+/// transponder, the pass list and home; APRS mode stays paused on a transponder without one (SAT-14).
+#[test]
+fn sat_pass_runs_its_downlink_decoder() {
+    use ferrite_core::sat::Decoder;
+    let mut t = iss_pass();
+    t.app.set.aprs_mode = true;
+    t.wait(200);
+    assert_eq!(t.app.sat_decoder(), None, "the voice transponder carries none");
+    assert!(!t.app.aprs_decoding() && !t.app.aprs_on(), "SAT-14: APRS mode still paused");
+    t.tap(Key::Digit(4));
+    t.wait(200);
+    assert_eq!(t.app.sat_decoder(), Some(Decoder::Aprs), "the APRS transponder, by its kind");
+    assert!(t.app.aprs_decoding() && t.app.sat_aprs() && !t.app.aprs_on(), "the decoder runs, APRS mode doesn't");
+    assert!(!t.app.sstv_wanted());
+    let (_, s, _, pr) = t.app.sat_cur().unwrap();
+    assert_eq!(crate::sat::tp_label(&s, &pr), "APRS");
+    t.tap(Key::Digit(5));
+    t.wait(200);
+    assert_eq!(t.app.sat_decoder(), Some(Decoder::Sstv), "the SSTV transponder, by its flag");
+    assert!(!t.app.aprs_decoding());
+    t.app.sstv_sat_tick(&store());
+    assert!(t.app.sstv_wanted() && t.app.sstv.sat && !t.app.sstv.open, "SSTV's decoder slot, no SSTV screen");
+    let (_, s, _, pr) = t.app.sat_cur().unwrap();
+    assert_eq!(crate::sat::tp_label(&s, &pr), "SSTV", "the pass page names it");
+    let mut l = crate::term::cmd::Line::new();
+    let (dev, live) = (ferrite_core::msg::Device::default(), LiveAll::default());
+    let pass = (0..).map_while(|i| crate::uistate::line(&t.app, &store(), &dev, &live, i, &mut l).then(|| std::string::String::from_utf8_lossy(l.as_bytes()).into_owned())).find(|x| x.starts_with("pass ")).expect("the pass line");
+    assert!(pass.ends_with(" dec=\"SSTV\""), "the readback says so: {pass}");
+    // the pointing page is the same pass
+    t.tap(Key::Digit(0));
+    t.wait(200);
+    assert_eq!(t.app.sat_decoder(), Some(Decoder::Sstv), "the pointing page keeps it");
+    t.tap(Key::Digit(0));
+    // the pass list: none
+    t.tap(Key::Exit);
+    t.wait(200);
+    assert_eq!(t.app.sat_decoder(), None, "the pass list runs none");
+    t.app.sstv_sat_tick(&store());
+    assert!(!t.app.sstv_wanted());
+    // home: none, APRS mode back
+    t.app.screen = Screen::Sat(SatScr::pass_of(&t.app.sat.cur.unwrap()));
+    t.wait(200);
+    assert_eq!(t.app.sat_decoder(), Some(Decoder::Sstv));
+    t.hold(Key::Exit);
+    t.wait(200);
+    assert_eq!(t.app.sat_decoder(), None, "home");
+    assert!(t.app.aprs_on() && t.app.aprs_decoding() && !t.app.sat_aprs(), "APRS mode resumes on BACK (SAT-14)");
+}
+
+/// SAT-14.1, PWR-24.4: no downlink decoder in Low Power Mode, even with the SSTV transponder's pass page up.
+#[test]
+fn sat_decoder_off_in_low_power_mode() {
+    use ferrite_core::sat::Decoder;
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode (13.8 V)
+    }
+    let mut t = iss_pass();
+    t.tap(Key::Digit(5));
+    t.wait(200);
+    assert_eq!(t.app.sat_decoder(), Some(Decoder::Sstv));
+    t.app.lpm = crate::lpm::LPM_ON;
+    t.wait(1100);
+    assert_eq!(t.app.sat_decoder(), None, "Low Power Mode runs no decoder");
+    t.app.sstv_sat_tick(&store());
+    assert!(!t.app.sstv_wanted());
+}
+
+/// A store whose picture writes are kept (SSTV-4), every slot blank to start.
+struct Pics {
+    writes: core::cell::RefCell<Vec<(u32, Vec<u8>)>>,
+    rows: core::cell::Cell<u32>,
+}
+
+impl crate::data::Data for Pics {
+    fn data_read(&self, _addr: u32, buf: &mut [u8]) -> bool {
+        buf.fill(0xFF);
+        true
+    }
+    fn picture_write(&self, w: crate::data::DataWrite) -> bool {
+        if let crate::data::DataWrite::Program { addr, len, bytes } = w {
+            self.writes.borrow_mut().push((addr, bytes[..(len as usize).min(bytes.len())].to_vec()));
+        }
+        true
+    }
+    fn picture_row(&self, _addr: u32, _row: &[u8]) -> bool {
+        self.rows.set(self.rows.get() + 1);
+        true
+    }
+    fn picture_erase(&self, _slot: u8) -> bool {
+        true
+    }
+}
+
+struct PicStore(Pics);
+
+impl crate::chan::ChannelStore for PicStore {
+    fn zones(&self) -> crate::chan::ZoneId {
+        store().zones()
+    }
+    fn zone_name(&self, zone: crate::chan::ZoneId) -> Option<crate::chan::Name> {
+        store().zone_name(zone)
+    }
+    fn zone_len(&self, zone: crate::chan::ZoneId) -> u16 {
+        store().zone_len(zone)
+    }
+    fn zone_at(&self, zone: crate::chan::ZoneId, i: u16) -> Option<Channel> {
+        store().zone_at(zone, i)
+    }
+    fn count(&self) -> u16 {
+        store().count()
+    }
+    fn by_number(&self, i: u16) -> Option<Channel> {
+        store().by_number(i)
+    }
+    fn data(&self) -> &dyn crate::data::Data {
+        &self.0
+    }
+}
+
+/// A Robot 36 picture's events as the DSP task hands them over (its lines' pixels don't matter here).
+fn robot36() -> Vec<ferrite_core::sstv::Event> {
+    use ferrite_core::sstv::Event;
+    use ferrite_core::usstv;
+    struct Collect(Vec<Event>);
+    impl usstv::Sink for Collect {
+        fn start(&mut self, m: &'static usstv::Mode) {
+            self.0.push(Event::Start(m.vis));
+        }
+        fn line(&mut self, y: u16, _px: &[u16; ferrite_core::sstv::WIDTH]) {
+            self.0.push(Event::Line(y, 0));
+        }
+        fn end(&mut self, whole: bool) {
+            self.0.push(Event::End(whole));
+        }
+    }
+    struct Card;
+    impl usstv::Picture for Card {
+        fn rgb(&mut self, x: usize, y: usize) -> (u8, u8, u8) {
+            ferrite_core::sstv::test_card(x, y, b"VA7TST\0\0\0\0")
+        }
+    }
+    let mut e = usstv::Encoder::new(usstv::Mode::by_vis(8).unwrap(), 24_000, 8000);
+    let mut audio = std::vec![0i16; 6000];
+    while let Some(s) = e.next(&mut Card) {
+        audio.push(s);
+    }
+    audio.extend([0i16; 6000]);
+    let mut c = Collect(Vec::new());
+    usstv::Decoder::new(24_000).feed(&audio, &mut c);
+    c.0
+}
+
+/// SAT-14.1, SAT-14.2: a picture from the ISS's SSTV transponder goes into the SSTV store as one received on the
+/// SSTV screen, its frequency the downlink as listed (145.800 MHz, no Doppler), "Picture saved"; one still coming in
+/// when the pass page closes ends there, saved and marked incomplete (SSTV-2.4).
+#[test]
+fn sat_sstv_picture_lands_in_the_store() {
+    use ferrite_core::sstv::{self, Event, Header};
+    let mut t = iss_pass();
+    t.tap(Key::Digit(5));
+    t.wait(200);
+    let st = PicStore(Pics { writes: core::cell::RefCell::new(Vec::new()), rows: core::cell::Cell::new(0) });
+    t.app.sstv_sat_tick(&st);
+    assert!(t.app.sstv.sat);
+    let ev = robot36();
+    let px = [0u16; sstv::WIDTH];
+    for e in &ev {
+        t.app.sstv_event(*e, &px, &st);
+    }
+    let w = st.0.writes.borrow().clone();
+    let slot = sstv::FIRST_RX;
+    let (_, head) = w.iter().find(|(a, _)| *a == sstv::slot_addr(slot)).expect("the header written");
+    let mut b = [0xFFu8; sstv::HEADER_LEN];
+    b[..head.len()].copy_from_slice(head);
+    let h = Header::decode_slot(slot, &b).expect("a received picture's header");
+    assert_eq!((h.vis, h.freq), (8, 14_580_000), "Robot 36, at the downlink as listed");
+    assert!(st.0.rows.get() >= 240, "its rows: {}", st.0.rows.get());
+    assert!(w.iter().any(|(a, b)| *a == sstv::slot_addr(slot) + 7 && b[0] == 0xFE), "ended whole");
+    assert!(t.app.toast.is_some_and(|x| x.head.as_bytes() == b"Picture saved"), "the toast");
+    // the next one cut short by leaving the pass page
+    st.0.writes.borrow_mut().clear();
+    let n = ev.iter().position(|e| matches!(e, Event::Line(20, _))).unwrap();
+    for e in &ev[..n] {
+        t.app.sstv_event(*e, &px, &st);
+    }
+    assert!(t.app.sstv.rx.is_some());
+    t.tap(Key::Exit);
+    t.wait(200);
+    t.app.sstv_sat_tick(&st);
+    assert!(t.app.sstv.rx.is_none() && !t.app.sstv_wanted(), "stopped on the pass list");
+    let w = st.0.writes.borrow();
+    let head = w.first().expect("its header").0; // (this store reads blank: the same slot again)
+    assert!(w.iter().any(|(a, b)| *a == head + 7 && b[0] == 0xFF && b[3] == 20), "saved incomplete, 20 lines: {w:?}");
+}
+
+/// SAT-14.3: APRS heard through a satellite is read as with no callsign set (APRS-8): the station is heard, a
+/// message to us is no inbox message and owes no ack, so nothing is sent then or later; off the satellite the same
+/// frame is ours as ever.
+#[test]
+fn sat_aprs_frames_are_heard_never_answered() {
+    use crate::aprs_live::{AprsLive, Sending};
+    use uaprs::ax25::{Address, Frame};
+    let mut t = iss_pass();
+    t.app.set_callsign(b"VE3XYZ");
+    t.tap(Key::Digit(4));
+    t.wait(200);
+    assert!(t.app.sat_aprs());
+    assert_eq!(t.app.aprs_rx_call().as_bytes(), b"", "no callsign through the satellite");
+    let mut f = [0u8; crate::aprs_live::FRAME_MAX];
+    let n = Frame::new(Address::from_text(b"VE3KPW-9").unwrap(), Address::from_text(b"APRS").unwrap(), &[], b":VE3XYZ   :Hi via ISS{12").unwrap().write(&mut f).unwrap();
+    let cfg = crate::aprs::AprsCfg::DEFAULT;
+    let a = AprsLive::new();
+    let rx = a.receive(&f[..n], 100, t.app.aprs_rx_call().as_bytes(), &cfg);
+    assert!(rx.inbound.is_none() && rx.changed, "heard, not an inbox message");
+    let mut out = [0u8; crate::aprs_live::FRAME_MAX];
+    assert_eq!(a.tick(101, Sending::All, true, b"VE3XYZ", None, &cfg, &mut out).len, 0, "no ack owed, even with APRS mode sending");
+    // home: the same frame is ours
+    t.hold(Key::Exit);
+    t.wait(200);
+    assert_eq!(t.app.aprs_rx_call(), t.app.aprs_call(), "ours, with its SSID");
+    let a = AprsLive::new();
+    assert!(a.receive(&f[..n], 100, t.app.aprs_rx_call().as_bytes(), &cfg).inbound.is_some());
+}
+
+/// SAT-14.3, KISS-4, LINK-83: a frame heard through a satellite reaches neither the KISS client nor Hybrid mode's
+/// app (no app may ack or digipeat through a satellite, as the radio may not); off the APRS transponder both hear
+/// as ever.
+#[test]
+fn sat_aprs_frames_never_reach_the_apps() {
+    let mut t = iss_pass();
+    t.app.set.kiss_port = 1; // KISS on the cable
+    t.wait(200);
+    assert!(!t.app.sat_aprs() && t.app.kiss_hears(), "the voice transponder: KISS hears as ever");
+    t.tap(Key::Digit(4));
+    t.wait(200);
+    assert!(t.app.sat_aprs(), "the APRS transponder's decoder");
+    assert!(!t.app.kiss_hears(), "KISS: nothing heard through the satellite");
+    t.app.set.kiss_port = 0;
+    t.app.link_frames.set_on(true); // Hybrid mode
+    assert!(t.app.frames_on());
+    assert!(!t.app.frame_heard(&[0x82; 20]), "Hybrid mode: refused");
+    assert_eq!(t.app.link_frames.latest(), 0, "nothing held for the session");
+    t.tap(Key::Digit(5)); // the SSTV transponder: no APRS through the satellite
+    t.wait(200);
+    assert!(!t.app.sat_aprs() && t.app.frame_heard(&[0x82; 20]), "off the APRS transponder the app hears again");
+}

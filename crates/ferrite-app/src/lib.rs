@@ -43,8 +43,10 @@ pub mod aprs_traffic;
 pub mod chan;
 pub mod chanscan;
 pub mod chfield;
+pub mod cw;
 pub mod data;
 pub mod drive;
+pub mod frames;
 pub mod gpsdata;
 pub mod keys;
 pub mod lights;
@@ -149,6 +151,11 @@ pub const PAUSE_S: u16 = 60;
 /// After a transmission, watch waits this long with the active slot quiet, or until a key (WATCH-16; nicFW's 30 s).
 pub const TX_PAUSE_S: u16 = 30;
 
+/// A band's kept mode before the VFO has left it once (VFO-1.1): its region default.
+pub const MODE_UNSET: u8 = 0xF;
+/// [`Slot::modes`] with no band left yet.
+pub const MODES_UNSET: u32 = u32::MAX;
+
 /// One slot: a VFO and a channel position; which one it is on.
 #[derive(Clone, Copy, Debug)]
 pub struct Slot {
@@ -158,6 +165,10 @@ pub struct Slot {
     pub cfg: SlotCfg,
     /// The VFO's last frequency on each band (VFO-1).
     pub mem: [Freq10; BANDS.len()],
+    /// The VFO's last mode on each band (VFO-1.1, ferrite#460), a nibble each, band 0 lowest ([`Slot::kept_mode`]);
+    /// [`MODE_UNSET`] on a band not left yet, which comes up in its region default. Nibbles keep the settings record
+    /// at six to a flash sector (decision 377).
+    pub modes: u32,
     pub zone: ZoneId,
     /// Position in the zone.
     pub pos: u16,
@@ -178,7 +189,27 @@ impl Slot {
         let b = &BANDS[band_near(f)];
         cfg.mode = b.mode;
         cfg.step = b.step;
-        Slot { vfo_mode: true, vfo: f, cfg, mem, zone: 0, pos: 0, ch: None, clar: 0 }
+        Slot { vfo_mode: true, vfo: f, cfg, mem, modes: MODES_UNSET, zone: 0, pos: 0, ch: None, clar: 0 }
+    }
+
+    /// The mode kept for band `b` (VFO-1.1): an index into [`crate::slot::MODES`], or [`MODE_UNSET`].
+    pub fn kept_mode(&self, b: usize) -> u8 {
+        (self.modes >> (4 * (b % BANDS.len()))) as u8 & 15
+    }
+
+    pub(crate) fn keep_mode(&mut self, b: usize, m: u8) {
+        let sh = 4 * (b % BANDS.len());
+        self.modes = self.modes & !(15 << sh) | (m as u32 & 15) << sh;
+    }
+
+    /// The VFO goes from band `old` to band `new` (VFO-1.1): the mode it had on `old` is kept for it, and the one
+    /// last used on `new` comes back, its region default on a first visit; the filter follows the mode (VFO-20).
+    #[inline(never)]
+    pub(crate) fn band_mode_change(&mut self, old: usize, new: usize, region: Option<ferrite_core::txplan::Region>) {
+        self.keep_mode(old, self.cfg.mode);
+        let m = self.kept_mode(new);
+        self.cfg.mode = if (m as usize) < crate::slot::MODES.len() { m } else { crate::slot::band_mode(new, region) };
+        self.cfg.narrow = crate::slot::mode_narrow(self.cfg.mode);
     }
 
     pub fn on_channel(&self) -> bool {
@@ -370,6 +401,8 @@ pub struct App {
     /// DEC-4.3: the pages shown lately, to hide one sent again: a hash of each (capcode, function and text) and
     /// when, in seconds (wrapping), oldest replaced first.
     pub(crate) page_seen: ([u32; crate::pager::SEEN], [u16; crate::pager::SEEN]),
+    /// DEC-25.3: the callsign last logged from CW with its frequency (a hash), and when (s of the App's clock; 0 none).
+    pub(crate) cw_logged: (u32, u32),
     /// DEC-20.1: the pages hidden since power-on (DEC-4.2, DEC-4.3), for C's pager card (RAM only).
     pub(crate) pages_hidden: u16,
     /// The event log's unread entries (INBOX-7): the log's own count, not the mail badge's (INBOX-3.1).
@@ -582,6 +615,13 @@ pub struct App {
     pub phased: screens::phased::PhasedState,
     /// SSTV (chapter 27a): the screen's state and a picture coming in or going out.
     pub sstv: sstv::SstvState,
+    /// APRS-6.6: the newest message to you for the message card, and whether it waits for home.
+    pub(crate) card: screens::msgcard::Card,
+    /// The AX.25 frames a link session sends and hears (LINK-83), and whether it is doing APRS: 1 KB, the price
+    /// of the app owning the stack (KISS-8's limit otherwise).
+    pub(crate) link_frames: frames::Frames,
+    /// Fox hunt (MENU 0 4 7): the level's history and its short window.
+    pub(crate) fox: screens::fox::FoxState,
 }
 
 /// Screens remembered for BACK: menu, group, item and one more.
@@ -620,6 +660,7 @@ impl App {
             last_page: (0, 0),
             last_page_name: Buf::new(),
             page_seen: ([0; crate::pager::SEEN], [0; crate::pager::SEEN]),
+            cw_logged: (0, 0),
             pages_hidden: 0,
             log_unread: 0,
             alert: 0,
@@ -722,6 +763,9 @@ impl App {
             rfid: None,
             phased: screens::phased::PhasedState::default(),
             sstv: sstv::SstvState::default(),
+            card: screens::msgcard::Card::NONE,
+            link_frames: frames::Frames::new(),
+            fox: screens::fox::FoxState::default(),
         };
         app.region_steps(); // VFO-18: the region's step on 2 m and 1.25 m (saved slots bring their own)
         for s in 0..SLOTS as u8 {
@@ -1300,9 +1344,19 @@ impl App {
     }
 
     /// A message to us arrived (APRS-32): the mail badge's count (INBOX-3.1) and its log entry's, with a toast.
+    /// APRS-6.6: with Popups on (0 4 4), the message card in place of the toast, on home now or once home is back.
     pub fn notify_message(&mut self, head: &[u8], body: &[u8]) {
         self.inbox = self.inbox.saturating_add(1);
-        self.notify(head, body, false);
+        if self.set.popups {
+            self.log_unread = self.log_unread.saturating_add(1);
+            self.card.from.set(head);
+            self.card.text.set(body);
+            // a newer message replaces the one on the card (it redraws), and waits only when the card isn't up
+            self.card.wait = !matches!(self.screen, Screen::MsgCard(_));
+            self.card_tick();
+        } else {
+            self.notify(head, body, false);
+        }
         // DISP-15.7: the APRS slot's packets don't wake the screen; a message to us does, as receive would.
         if self.set.wake_on >= 1 {
             self.seen = self.now;
@@ -1337,6 +1391,15 @@ impl App {
             a.from.set(head);
             *self.alert_info = a;
             self.open_alert(); // WX-4: over any screen
+        }
+    }
+
+    /// APRS-6.6: a waiting message card opens on home, not keyed and without the quick menu up; a message that came
+    /// in a menu, an editor, another screen or while keyed waits here until then.
+    fn card_tick(&mut self) {
+        if self.card.wait && matches!(self.screen, Screen::Home) && self.qmenu.is_none() && self.radio.keyed.is_none() {
+            self.card.wait = false;
+            self.screen = Screen::MsgCard(screens::msgcard::MsgCard); // over home: BACK goes home
         }
     }
 
@@ -1861,6 +1924,7 @@ impl App {
         if self.alert & ALERT_WAIT != 0 && !screens::xb::running(self) && self.radio.keyed.is_none() {
             self.open_alert();
         }
+        self.card_tick(); // APRS-6.6
         if self.undo.is_some_and(|u| after(now, u.until)) {
             self.undo = None;
         }
@@ -2554,9 +2618,10 @@ impl App {
         let s = &self.slots[self.active as usize];
         match item {
             Item::BatterySave if NO_BSAVE => Some(NO_BSAVE_WHY), // the RM-08: on its supply, no receiver sleep
-            // APRS-19: nothing on the APRS slot changes but its power, which is the APRS power (APRS-19.1)
+            // APRS-19: nothing on the APRS slot changes but its power, which is the APRS power (APRS-19.1), and its
+            // squelch, which is C's own (APRS-19.2)
             Item::Watch | Item::BatterySave | Item::Channel | Item::Advanced => None,
-            Item::Power if self.aprs_slot(self.active) => None,
+            Item::Power | Item::Squelch if self.aprs_slot(self.active) => None,
             _ if self.aprs_slot(self.active) => Some(self.aprs_holds()),
             Item::Step if s.on_channel() => Some("VFO only"), // VFO-8
             Item::Power if self.rx_only(self.active) => Some(chfield::Refusal::RxOnly.why()), // CHAN-4, EDIT-7

@@ -311,7 +311,7 @@ pub fn activity(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>)
             w::badge(lcd, 14, y + 5, s, active, BG);
             let f = if state == "RX" { &BODY_B } else { &BODY };
             // HOME-4.3: the state's own width (40 px to the heard state's, "RX -127 dBm" whole), so a zone name in the header has the rest
-            let sw = if state == "heard" || state == "DTMF" || state.len() > 8 { (text4_width(stt.as_bytes(), &BODY) + 2).max(HEARD_W) } else { (text4_width(stt.as_bytes(), f) + 6).clamp(40, HEARD_W) };
+            let sw = if state == "heard" || state == "DTMF" || state == "CW" || state.len() > 8 { (text4_width(stt.as_bytes(), &BODY) + 2).max(HEARD_W) } else { (text4_width(stt.as_bytes(), f) + 6).clamp(40, HEARD_W) };
             w::field(lcd, 34, W - 48 - sw, y + 4, y + 21, y + 17, w::fit(head.as_bytes(), &BODY, W - 48 - sw), const { &w::st(&BODY, SUB, SURFACE, Align::Left) });
             w::field(lcd, W - 14 - sw, sw, y + 4, y + 21, y + 17, stt.as_bytes(), &w::st(f, sc, SURFACE, Align::Right));
         }

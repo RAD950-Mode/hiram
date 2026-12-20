@@ -365,6 +365,7 @@ impl Radio {
             RadioCmd::Same(on) => self.same_on = on,
             RadioCmd::Pager(_) => {} // POCSAG pager stripped on sol950
             RadioCmd::DtmfRx(on) => self.dtmf_on = on,
+            RadioCmd::CwRx(on) => self.cw_on = on,
             RadioCmd::PermitVol(v) => self.permit_vol = v.clamp(ferrite_core::permit::VOL_MIN, ferrite_core::permit::VOL_MAX),
             RadioCmd::PermitStep { i, hz, ms } => {
                 if let Some(s) = self.permit.get_mut(i as usize) {

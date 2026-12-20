@@ -103,6 +103,9 @@ pub struct Shown {
     pub low: bool,
     /// Below the first: the transmit cut-off (PWR-20).
     pub cutoff: bool,
+    /// PWR-22.3, SBAR-9.3: within the settling window after the first reading: `pct` still climbs from the low
+    /// power-up reading, so the bar and the Status page show -- in its place (#658).
+    pub settling: bool,
 }
 
 /// The averages and what they show; fed every UI pass with the latest PA1 reading.
@@ -171,7 +174,8 @@ impl Battery {
             }
         }
         self.avg?;
-        Some(Shown { raw: ((self.slow + 128) >> 8) as u16, pct: self.pct, low: self.level > 0, cutoff: self.level > 1 })
+        let settling = self.first.is_some_and(|f| now.wrapping_sub(f) < SETTLE_MS);
+        Some(Shown { raw: ((self.slow + 128) >> 8) as u16, pct: self.pct, low: self.level > 0, cutoff: self.level > 1, settling })
     }
 
     /// PWR-22.4: the shown percentage takes one point towards `target` (the slow average's) at a time, and only
@@ -465,6 +469,28 @@ mod tests {
         let before = b.update(&g, real, t, false).unwrap().pct;
         t += 2000;
         assert_eq!(b.update(&g, raw_mv(8100), t, false).unwrap().pct, before, "no rise yet after the window");
+    }
+
+    /// PWR-22.3, SBAR-9.3 (#658: "the battery indicator quickly changes from 77 -> 88 -> 95 -> 100", no charger): the
+    /// power-up reading sags (7.85 V) and the few-second average climbs to the pack's 8.22 V within the settling
+    /// window, through 77, 88 and 95 %, exactly what was reported; every one of those readings is marked settling,
+    /// so none is shown as a number, and the first one not marked is the settled level.
+    #[test]
+    fn power_up_climb_is_marked_settling() {
+        let g = Gauge::defaults();
+        let mut b = Battery::default();
+        let mut seen = std::vec::Vec::new();
+        let mut t = 0;
+        let mut s = b.update(&g, raw_mv(7850), t, false).unwrap();
+        while s.settling {
+            seen.push(s.pct);
+            t += SAMPLE_MS;
+            s = b.update(&g, raw_mv(8220), t, false).unwrap();
+        }
+        assert_eq!(&seen[..4], &[77, 88, 95, 100], "the reported climb, all within the window");
+        assert!((SETTLE_MS..SETTLE_MS + SAMPLE_MS).contains(&t), "settled at the window's end: {t} ms");
+        assert_eq!(s.pct, 100, "the settled level: 8.22 V is over PWR-22.1's 8.1 V");
+        assert!(!b.update(&g, raw_mv(8220), t + 1, false).unwrap().settling, "stays settled");
     }
 
     /// PWR-20: the warning below t1, the cut-off below t0, from the shown reading.

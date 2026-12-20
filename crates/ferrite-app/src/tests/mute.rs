@@ -121,3 +121,29 @@ fn power_on_pin_mutes_and_holds_aprs() {
     assert_eq!(mutes(&mut t).last(), Some(&0), "unmuted once unlocked");
     assert_eq!(t.app.aprs_sending(), Sending::All);
 }
+
+/// HOME-15.3 (ferrite#691): on the APRS slot \* \* within a second turns it off from either state (muted, its
+/// APRS default, or heard), freeing its receiver; \* turns it back on muted or not as it was before.
+#[test]
+fn star_star_turns_the_aprs_slot_off() {
+    let mut t = T::new();
+    t.app.set_aprs_mode(true);
+    t.app.active = crate::aprs::APRS_SLOT;
+    let bit = 1 << crate::aprs::APRS_SLOT;
+    assert!(t.app.aprs_slot(crate::aprs::APRS_SLOT));
+    let muted = t.app.mute & bit != 0;
+    t.tap(Key::Star);
+    t.tap(Key::Star);
+    assert!(t.app.off & bit != 0, "off");
+    assert_eq!(t.app.mute & bit != 0, muted, "its mute as before the first *");
+    assert_eq!(t.app.state(crate::aprs::APRS_SLOT, &t.live).0, "Off");
+    t.wait(1500);
+    t.tap(Key::Star);
+    assert_eq!(t.app.off & bit, 0, "on again");
+    assert_eq!(t.app.mute & bit != 0, muted, "muted or not as it was");
+    // A single * still only toggles the mute.
+    t.tap(Key::Star);
+    t.wait(1500);
+    assert_eq!(t.app.off & bit, 0);
+    assert_eq!(t.app.mute & bit != 0, !muted);
+}

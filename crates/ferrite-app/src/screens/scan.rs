@@ -266,6 +266,14 @@ impl View for Scan {
         true
     }
 
+    /// KEY-24: the hit list (SCAN-23) moves with the knob as with ▲▼; on the scan itself ▲▼ set the direction
+    /// (SCAN-16) and the knob does nothing.
+    fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
+        if self.list {
+            super::knob_rows(app, d, store);
+        }
+    }
+
     fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
         if self.list {
             return list_key(self, app, e, store);

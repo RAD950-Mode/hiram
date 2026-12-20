@@ -311,7 +311,7 @@ fn crossband_sequences_keep_the_rules() {
                 Some(Cmd::Reopen) => path.xb_reopen(&mut s),
                 None => {
                     if let Some(e) = seq.tick(&cfg, true, &mut path, now, &mut s) {
-                        if e != ferrite_core::txseq::Event::PreAlert {
+                        if !matches!(e, ferrite_core::txseq::Event::PreAlert | ferrite_core::txseq::Event::HotSoon) {
                             rep.cut(now);
                         }
                     }
@@ -341,7 +341,7 @@ fn sizes() {
     use core::mem::size_of;
     assert_eq!(size_of::<Path>(), 48);
     assert_eq!(size_of::<Steps>(), 33);
-    assert_eq!(size_of::<TxSeq>(), 36);
+    assert_eq!(size_of::<TxSeq>(), 40); // 36 before TX-38.1's warned flag
     assert_eq!(size_of::<ferrite_core::watch::Watch>(), 56); // 46 + padding: WATCH-17.3's last look per chip; APRS-21.4's 8
     assert_eq!(size_of::<ferrite_core::scan::Scan>(), 56); // 60 before SCAN-5.1 dropped the hit start time
     // The repeater: 168 bytes, 100 of them the running screen's XbLive (the 60-column strip); held only while

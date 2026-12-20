@@ -91,6 +91,7 @@ mod tick;
 mod same;
 pub use beep::DECODER_GAP_MS;
 mod dtmf;
+mod cw;
 mod bcast;
 mod hf;
 mod sat;
@@ -387,6 +388,12 @@ struct Radio {
     /// DEC-7.2: when the chip decoders last had their turn (ms), while SAME or the pager has a chip.
     decoders_at: Option<u32>,
     dtmf: [ferrite_core::dtmfrx::Track; SLOTS],
+    /// DEC-25: CW decode wanted (0 4 6), the slot the DSP task was last told ([`ferrite_core::msg::CW_NONE`]: none)
+    /// and the last slot it decoded, and each slot's text.
+    cw_on: bool,
+    cw_sent: u8,
+    cw_last: u8,
+    cw: [ferrite_core::cwrx::Track; SLOTS],
     same: SameRx,
     /// TX-49.2 (decision 492): who has each chip's tone register, modem and mode now.
     own: Owners,
@@ -1099,6 +1106,10 @@ fn init_radio(bus: I2c) -> &'static mut Radio {
         dtmf_on: false,
         decoders_at: None,
         dtmf: [ferrite_core::dtmfrx::Track::NEW; SLOTS],
+        cw_on: false,
+        cw_sent: ferrite_core::msg::CW_NONE,
+        cw_last: 0,
+        cw: [ferrite_core::cwrx::Track::NEW; SLOTS],
         same: SameRx { chip: None, at: None, asm: Assembler::new(), repeats: Repeats::new() },
         own: Owners::new(),
         #[cfg(feature = "bench")]

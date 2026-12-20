@@ -465,3 +465,30 @@ fn readouts_fit() {
 fn drawn_scale(s: &str) -> &str {
     if scope::SCALE_UNIT { s } else { s.strip_suffix(" dBm").unwrap_or(s) }
 }
+
+/// SCOPE-3.1 (#680): listening starts in the active slot's mode, NAM included (airband played as FM before);
+/// \* steps FM, NFM, AM, NAM from there and listens again in the new mode.
+#[test]
+fn listens_in_the_slots_mode() {
+    let mut t = T::ready();
+    let a = t.app.active as usize;
+    t.app.slots[a].cfg_mut().mode = 7;
+    t.open(Dest::BandScope);
+    assert_eq!(sc(&t).mode, 7);
+    sweep(&mut t, 5, 90, 1, false);
+    t.cmds();
+    t.tap(Key::Side(1));
+    assert!(t.cmds().iter().any(|c| matches!(c, RadioCmd::ScopeListen { freq, mode: 7 } if *freq != 0)), "NAM");
+    t.tap(Key::Star);
+    assert_eq!(sc(&t).mode, 0, "NAM steps to FM");
+    assert!(t.cmds().iter().any(|c| matches!(c, RadioCmd::ScopeListen { freq, mode: 0 } if *freq != 0)), "FM");
+    for want in [1, 2, 7] {
+        t.tap(Key::Star);
+        assert_eq!(sc(&t).mode, want);
+    }
+    // a mode the scope doesn't have (WFM) opens in FM
+    t.tap(Key::Exit);
+    t.app.slots[a].cfg_mut().mode = 6;
+    t.open(Dest::BandScope);
+    assert_eq!(sc(&t).mode, 0);
+}

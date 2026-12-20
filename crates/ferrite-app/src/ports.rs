@@ -281,6 +281,10 @@ impl Ports {
     #[inline(never)]
     pub fn poll<S: ChannelStore>(&mut self, app: &mut App, store: &S, dev: &Device, live: &LiveAll, now: u32, cable: &mut impl Sink, bt: &mut impl Sink) {
         self.now = now;
+        // LINK-83: a session that subscribed to frames means the app is the APRS engine, so the radio's own engine
+        // is suspended while it holds (KISS-10's rule); the subscription ends with the session, as every one does.
+        let frames = self.links.iter().any(|l| l.frames() && l.active(now));
+        app.link_frames.set_on(frames);
         if self.bt_seen && (now.wrapping_sub(self.bt_last) >= BT_IDLE_MS || !app.set.bt) {
             self.bt_seen = false;
             if self.owner == Port::Bt {

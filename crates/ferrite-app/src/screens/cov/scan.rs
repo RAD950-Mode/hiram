@@ -91,6 +91,10 @@ fn hit_list_tunes_the_vfo() {
     t.tap(Key::Up);
     t.tap(Key::Up); // wraps
     assert!(matches!(t.screen(), Screen::Scan(Scan { sel: 1, .. })));
+    t.knob(1); // KEY-24: the knob moves as \u{25bc} does
+    assert!(matches!(t.screen(), Screen::Scan(Scan { sel: 0, .. })));
+    t.knob(-1);
+    assert!(matches!(t.screen(), Screen::Scan(Scan { sel: 1, .. })));
     t.tap(Key::Digit(5)); // nothing
     t.tap(Key::Exit);
     assert!(matches!(t.screen(), Screen::Scan(Scan { list: false, .. })));

@@ -79,3 +79,21 @@ fn elsewhere_none() {
     t.tap(Key::Exit);
     assert_ne!(t.name(), "Location codes");
 }
+
+/// KEY-24: the knob moves through the places as ▲▼ do, clockwise to the next, wrapping; not while a code is typed.
+#[test]
+fn knob_moves_the_places() {
+    let mut t = open(ferrite_core::txplan::Region::Us);
+    let cur = |t: &T| match t.screen() {
+        Screen::SameCodes(s) => s.cur,
+        s => panic!("not the location codes: {}", s.name()),
+    };
+    t.knob(1);
+    assert_eq!(cur(&t), 1);
+    t.knob(-2);
+    assert_eq!(cur(&t), crate::settings::SAME_CODES as u8 - 1, "wraps");
+    t.tap(Key::Menu);
+    t.knob(1);
+    assert_eq!(cur(&t), crate::settings::SAME_CODES as u8 - 1, "typing: the knob stays");
+    t.reads("hints \"0-9\" \"Type\" \"OK\" \"Keep\" \"BACK\" \"Delete\"");
+}

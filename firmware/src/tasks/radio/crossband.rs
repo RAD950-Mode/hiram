@@ -72,7 +72,7 @@ impl Radio {
             let mut st = Steps::default();
             if let Some(e) = self.tx.seq.tick(&cfg, batt, &mut self.path, now, &mut st) {
                 self.run(&st).await;
-                if e != txseq::Event::PreAlert {
+                if !matches!(e, txseq::Event::PreAlert | txseq::Event::HotSoon) {
                     x.rep.cut(now);
                     self.xb_after_unkey(&x);
                     log(b"xb cut by the sequencer ", e as u32);

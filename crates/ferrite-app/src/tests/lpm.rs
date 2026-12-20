@@ -117,6 +117,27 @@ fn side_keys_leave_only() {
 
 /// PWR-24.3: Auto enters below its level (once per crossing), leaves by itself at 80 %; left by the keys it
 /// waits for the battery 10 points above its level; no reading yet does nothing.
+/// PWR-24.3, SBAR-9.3 (#658): while the power-up reading settles (it comes in low and climbs) Auto has no reading:
+/// a sagged first figure below the level doesn't put the mode in; the settled one decides.
+#[test]
+fn auto_waits_for_the_settled_reading() {
+    if ferrite_core::model::FIXED_SUPPLY {
+        return;
+    }
+    let mut t = T::new();
+    t.app.set.lpm = 0;
+    t.app.set_lpm_mode(2);
+    t.app.battery_shown(12, true);
+    t.wait(200);
+    assert!(!t.app.low_power(), "settling: no reading for Auto");
+    t.app.battery_shown(45, false);
+    t.wait(200);
+    assert!(!t.app.low_power(), "settled above the level");
+    t.app.battery_shown(12, false);
+    t.wait(200);
+    assert!(t.app.low_power(), "settled below the level: in");
+}
+
 #[test]
 fn auto_follows_the_battery() {
     if ferrite_core::model::FIXED_SUPPLY {

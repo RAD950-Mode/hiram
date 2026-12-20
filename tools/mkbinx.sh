@@ -68,6 +68,8 @@ else
     echo "$check" | tail -1
 fi
 "$bin/llvm-objcopy" -O binary "$elf" "target/$name.bin"
+# its own ELF beside the image, for the build report (tools/buildreport.py --rm08, ferrite#674)
+case "$1" in reader|restorer) ;; *) cp "$elf" "target/$name.elf" ;; esac
 if [ "$1" = reader ]; then
     python3 tools/reader_check.py "$elf" "target/$name.bin"
 elif [ "$1" = restorer ]; then

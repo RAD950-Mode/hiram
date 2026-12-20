@@ -329,7 +329,7 @@ fn aprs_events() {
     pc.aprs_second();
     pc.aprs_second();
     assert!(pc.events(2000).is_empty());
-    assert_eq!(pc.ask(msg::SUBSCRIBE, &[0x80]).0, Status::BadArg as u8, "a bit nothing uses (64 is ACARS since LINK-77)");
+    assert_eq!(pc.ask(msg::SUBSCRIBE, &[]).0, Status::BadArg as u8, "no mask byte: a SUBSCRIBE needs its bit mask (every bit is used since SUB_FRAMES took 128)");
 }
 
 #[derive(Default)]
@@ -653,6 +653,59 @@ fn phone_position_message() {
     assert_eq!(pc.ask(msg::PHONE_POS, &p[..13]).0, Status::BadArg as u8);
     p[..4].copy_from_slice(&910_000_000i32.to_le_bytes());
     assert_eq!(pc.ask(msg::PHONE_POS, &p).0, Status::Invalid as u8);
+}
+
+/// LINK-83: a frame the radio hears reaches the session that subscribed to frames, in parts (total, offset,
+/// bytes), and a session that did not subscribe hears none of it.
+#[test]
+fn frame_events() {
+    use ferrite_core::link::event as ev;
+    let mut pc = Pc::new(true);
+    let f: Vec<u8> = (0..crate::aprs_live::FRAME_MAX).map(|i| i as u8).collect();
+    assert!(pc.app.frame_heard(&f));
+    assert!(pc.events(500).is_empty(), "nothing subscribed");
+    assert_eq!(pc.ask(msg::SUBSCRIBE, &[ev::SUB_FRAMES]).0, 0);
+    let mut got = Vec::new();
+    for e in pc.events(2000) {
+        if e[0] != ev::FRAME {
+            continue; // APRS mode is off: nothing else is due, but the subscription's own bits may send
+        }
+        assert_eq!(&e[1..3], &(f.len() as u16).to_le_bytes(), "the total");
+        let off = u16::from_le_bytes([e[3], e[4]]) as usize;
+        assert_eq!(off, got.len(), "in order, from the start");
+        got.extend_from_slice(&e[5..]);
+    }
+    assert_eq!(got, f, "every byte, in two parts");
+    // and none is repeated once sent
+    assert!(pc.events(1000).iter().all(|e| e[0] != ev::FRAME));
+}
+
+/// LINK-83: one frame is held, so one heard while the last is still going out cuts it short: the session is sent
+/// the part it got and then the next frame from offset 0, which is how the app knows to drop the half it joined.
+/// Subscribing again (a new mask, so not a renewal) does not send the frame it already had a second time.
+#[test]
+fn frame_cut_short_by_the_next() {
+    use ferrite_core::link::event as ev;
+    let mut pc = Pc::new(true);
+    assert_eq!(pc.ask(msg::SUBSCRIBE, &[ev::SUB_FRAMES]).0, 0);
+    let a: Vec<u8> = (0..crate::aprs_live::FRAME_MAX).map(|i| i as u8).collect();
+    assert!(pc.app.frame_heard(&a));
+    // one call at the cap: the first part of A (235 of 328), not the rest
+    let first: Vec<Vec<u8>> = pc.events(50).into_iter().filter(|e| e[0] == ev::FRAME).collect();
+    assert_eq!(first.len(), 1, "one part so far");
+    assert_eq!(&first[0][1..3], &(a.len() as u16).to_le_bytes(), "A's total");
+    assert_eq!(&first[0][3..5], &0u16.to_le_bytes(), "A from its start");
+    assert!(first[0].len() < a.len() + 5, "and not all of it");
+    // heard before A's rest went out: A stops short, and this one starts at 0
+    let b: Vec<u8> = (0..40).map(|i| 0x80 | i as u8).collect();
+    assert!(pc.app.frame_heard(&b));
+    let rest: Vec<Vec<u8>> = pc.events(1000).into_iter().filter(|e| e[0] == ev::FRAME).collect();
+    assert_eq!(rest.len(), 1, "B alone: A's rest was dropped with it");
+    assert_eq!(&rest[0][1..3], &(b.len() as u16).to_le_bytes(), "B's total");
+    assert_eq!(&rest[0][3..5], &0u16.to_le_bytes(), "from its start, not where A left off");
+    assert_eq!(&rest[0][5..], &b[..]);
+    assert_eq!(pc.ask(msg::SUBSCRIBE, &[ev::SUB_FRAMES | ev::SUB_HEARD]).0, 0);
+    assert!(pc.events(1000).iter().all(|e| e[0] != ev::FRAME), "B is not sent again");
 }
 
 /// LINK-77: subscribed to ACARS, a message heard (the list's version moves) is one event with the header as

@@ -176,8 +176,8 @@ fn ram_is_small() {
     // (DEC-4.3: 16 hashes and their times, 96 bytes) and the pages hidden (DEC-20.1: 2 bytes), 104 with padding, to
     // 2392; an ACARS scan's state (ACARS-12, decision 490: its place and frequency, the frame count and three
     // times, 20 bytes) and your own ACARS frequency picked (ACARS-3.2: 4 bytes; the list stays in flash), 24, to 2416;
-    // plus Hiram RAD950/RFI host pointers, RTCW host state, and upstream 0.9.16 fields.
-    assert!(n <= 4096, "App is {n} bytes");
+    // plus Hiram RAD950/RFI host pointers, RTCW host state, and upstream 0.9.16 fields (Hybrid + FoxHunt + VFO).
+    assert!(n <= 5200, "App is {n} bytes");
     let s = core::mem::size_of::<crate::settings::Settings>();
     std::println!("Settings: {s} bytes");
     assert!(s <= 512, "Settings is {s} bytes");
@@ -742,7 +742,7 @@ fn every_destination_draws() {
         }
     }
     let ids: std::collections::BTreeSet<_> = ALL.iter().map(|d| d.info().2).collect();
-    assert_eq!(ids.len(), 70, "one inventory ID per destination ((P1 talk permit: TONE-21; B26 ACARS: decision 454; B25 SSTV: decision 403; B11 FM broadcast: decision 352; groups and lists share D3; B16 weather radio removed: decision 63; C7 sensor reader: decision 75; D18-D20 approvals: decision 104; C5a contacts: decision 226; C3a sent beacons: APRS-53; C3b traffic: APRS-59; C19 FM presets: decision 258; D25 finish the update: decision 333; B22 satellites: chapter 28a; A16b auto reply: APRS-57; A16c smart beacon: APRS-24.2)");
+    assert_eq!(ids.len(), 71, "one inventory ID per destination ((B27 fox hunt: MENU 0 4 7; P1 talk permit: TONE-21; B26 ACARS: decision 454; B25 SSTV: decision 403; B11 FM broadcast: decision 352; groups and lists share D3; B16 weather radio removed: decision 63; C7 sensor reader: decision 75; D18-D20 approvals: decision 104; C5a contacts: decision 226; C3a sent beacons: APRS-53; C3b traffic: APRS-59; C19 FM presets: decision 258; D25 finish the update: decision 333; B22 satellites: chapter 28a; A16b auto reply: APRS-57; A16c smart beacon: APRS-24.2)");
 }
 
 mod group_a;
@@ -988,6 +988,10 @@ fn fonts_have_every_character_the_ui_draws() {
         ("screens/alert.rs", include_str!("screens/alert.rs")),
         ("ui/rt950/alert.rs", include_str!("ui/rt950/alert.rs")),
         ("ui/rm08/alert.rs", include_str!("ui/rm08/alert.rs")),
+        ("screens/msgcard.rs", include_str!("screens/msgcard.rs")),
+        ("ui/rt950/msgcard.rs", include_str!("ui/rt950/msgcard.rs")),
+        ("ui/rm08/msgcard.rs", include_str!("ui/rm08/msgcard.rs")),
+        ("ui/rt950xl/msgcard.rs", include_str!("ui/rt950xl/msgcard.rs")),
         ("settings.rs", include_str!("settings.rs")),
         ("slot.rs", include_str!("slot.rs")),
         ("chan.rs", include_str!("chan.rs")),
@@ -1128,6 +1132,8 @@ mod lights;
 mod wired;
 /// Low Power Mode (PWR-24).
 mod lpm;
+/// A VFO's mode per band (VFO-1.1).
+mod vfo_band_mode;
 mod aprs;
 mod aprs_card;
 /// Narrow AM and the 8.33 kHz grid (VFO-4.2, VFO-18.1).

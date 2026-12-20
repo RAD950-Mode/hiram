@@ -314,7 +314,7 @@ fn no_csv_in_the_terminal() {
 }
 
 /// HF-17: Ferrite never ships or commits the SSB patch: no binary file in the repository is the size of the
-/// patch (15,832 bytes, or with its 64-byte header), and none is named after it.
+/// patch (15,832 bytes, or with its 64-byte header) but a real PNG picture, and none is named after it.
 #[test]
 fn ssb_patch_never_committed() {
     let mut found = Vec::new();
@@ -326,7 +326,9 @@ fn ssb_patch_never_committed() {
             return;
         }
         let binary = !matches!(p.extension().and_then(|e| e.to_str()), Some("rs" | "md" | "txt" | "toml" | "py" | "svg" | "html" | "json" | "lock" | "sh" | "yml"));
-        if binary && ((15_800..=15_960).contains(&len) || n.contains("ssb") && !n.ends_with(".png")) {
+        // A real PNG (its signature, not just its name) is a picture: a screenshot golden can be the patch's size.
+        let png = || std::fs::read(p).is_ok_and(|b| b.starts_with(b"\x89PNG\r\n\x1a\n"));
+        if binary && ((15_800..=15_960).contains(&len) && !png() || n.contains("ssb") && !n.ends_with(".png")) {
             found.push(p.display().to_string());
         }
     });

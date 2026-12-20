@@ -876,6 +876,177 @@ fn remote_ptt_needs_the_pin_on_bluetooth() {
     assert!(keyed(&bt.cmds()));
 }
 
+// ---- FRAME (LINK-83, Hybrid mode) ----
+
+/// `FRAME`'s payload: total, offset, the bytes.
+fn frame_part(total: u16, off: u16, b: &[u8]) -> Vec<u8> {
+    let mut p = Vec::new();
+    p.extend_from_slice(&total.to_le_bytes());
+    p.extend_from_slice(&off.to_le_bytes());
+    p.extend_from_slice(b);
+    p
+}
+
+impl Pc {
+    /// A transmit build (the link's `Device` too) subscribed to frames: Hybrid mode on.
+    fn hybrid() -> Self {
+        let mut pc = Pc::tx();
+        pc.dev.tx_built = true;
+        assert_eq!(pc.ask(msg::SUBSCRIBE, &[ferrite_core::link::event::SUB_FRAMES]).0, 0);
+        pc
+    }
+
+    /// The frame waiting for the APRS task, taken as it takes it.
+    fn take_frame(&mut self) -> Option<Vec<u8>> {
+        let f = self.app.frame_to_send().map(|f| f.to_vec());
+        if f.is_some() {
+            self.app.frame_sent();
+        }
+        f
+    }
+}
+
+/// LINK-83: `FRAME` hands the radio one AX.25 frame to send, in parts as `WRITE` sends a record: a part out of
+/// order, or a total that is no frame's length, is a bad argument; a frame sent while the one before still waits is
+/// `busy`, and the same part again once it has gone is taken; and without the frames subscription the radio's own
+/// engine is still the one sending, so it is refused.
+#[test]
+fn frame_sent_in_parts() {
+    let mut pc = Pc::tx();
+    pc.dev.tx_built = true;
+    let f: Vec<u8> = (0..crate::aprs_live::FRAME_MAX).map(|i| i as u8).collect();
+    // not subscribed: refused, and nothing queued
+    let (s, why) = pc.ask(msg::FRAME, &frame_part(328, 0, &f[..100]));
+    assert_eq!((s, why.as_slice()), (Status::Invalid as u8, &b"Hybrid mode off: subscribe to frames first"[..]));
+    assert!(pc.take_frame().is_none(), "nothing queued");
+    assert_eq!(pc.ask(msg::SUBSCRIBE, &[ferrite_core::link::event::SUB_FRAMES]).0, 0);
+    // no frame's length (too short for two addresses and a control), a part past its total, no header
+    assert_eq!(pc.ask(msg::FRAME, &frame_part(10, 0, &[0; 5])).0, Status::BadArg as u8, "short");
+    assert_eq!(pc.ask(msg::FRAME, &frame_part(20, 0, &[0; 21])).0, Status::BadArg as u8, "past the total");
+    assert_eq!(pc.ask(msg::FRAME, &[20, 0, 0, 0]).0, Status::BadArg as u8, "no bytes");
+    // a part of one frame, then one that is not where the first left off
+    assert_eq!(pc.ask(msg::FRAME, &frame_part(328, 0, &f[..200])), (0, 200u16.to_le_bytes().to_vec()), "200 of 328");
+    assert_eq!(pc.ask(msg::FRAME, &frame_part(328, 210, &f[210..])).0, Status::BadArg as u8, "a gap");
+    // the rest, which queues it whole
+    assert_eq!(pc.ask(msg::FRAME, &frame_part(328, 200, &f[200..])), (0, 328u16.to_le_bytes().to_vec()));
+    // one waits: the next is busy until the APRS task has it, and then the same part is taken
+    let g: Vec<u8> = (0..40).collect();
+    assert_eq!(pc.ask(msg::FRAME, &frame_part(40, 0, &g)).0, Status::Busy as u8);
+    assert_eq!(pc.take_frame().as_deref(), Some(&f[..]), "the radio has the first, whole");
+    assert_eq!(pc.ask(msg::FRAME, &frame_part(40, 0, &g)).0, 0, "taken once the first has gone");
+    assert_eq!(pc.take_frame().as_deref(), Some(&g[..]));
+    assert!(pc.take_frame().is_none(), "the busy one was not queued twice");
+}
+
+/// LINK-83, KISS-10: one engine. With KISS on, `FRAME` and the frames subscription are refused (nothing queued),
+/// and a subscription made before KISS came on goes quiet: KISS is the engine while it is on.
+#[test]
+fn frame_refused_while_kiss_is_on() {
+    let mut pc = Pc::hybrid();
+    pc.app.set.kiss_port = 1;
+    let (s, why) = pc.ask(msg::FRAME, &frame_part(40, 0, &[0; 40]));
+    assert_eq!((s, why.as_slice()), (Status::Invalid as u8, &b"KISS on: one engine at a time"[..]));
+    assert!(pc.take_frame().is_none(), "nothing queued");
+    assert!(!pc.app.frames_on(), "KISS is the engine");
+    let (s, why) = pc.ask(msg::SUBSCRIBE, &[ferrite_core::link::event::SUB_FRAMES]);
+    assert_eq!((s, why.as_slice()), (Status::Invalid as u8, &b"KISS on: one engine at a time"[..]), "nor the subscription");
+}
+
+/// LINK-83, LINK-45's reason: a receive-only build sends nothing, so `FRAME` is refused; the subscription still
+/// hears the frames.
+#[test]
+fn frame_refused_on_a_receive_build() {
+    let mut pc = Pc::new(true);
+    assert_eq!(pc.ask(msg::SUBSCRIBE, &[ferrite_core::link::event::SUB_FRAMES]).0, 0, "listening is fine");
+    let (s, why) = pc.ask(msg::FRAME, &frame_part(40, 0, &[0; 40]));
+    assert_eq!((s, why.as_slice()), (Status::Invalid as u8, &b"receive-only build: no transmit"[..]));
+    assert!(pc.take_frame().is_none());
+}
+
+/// LINK-83, LINK-30: on Bluetooth with a PIN lock, `FRAME` and the frames subscription wait for `AUTH` as every
+/// request does.
+#[test]
+fn frame_needs_the_pin_on_bluetooth() {
+    let mut bt = Pc::tx();
+    bt.dev.tx_built = true;
+    bt.link = Session::new(false);
+    (bt.app.set.pin, bt.app.set.pin_len, bt.app.set.pin_mode) = (1234, 4, 1);
+    let sub = [ferrite_core::link::event::SUB_FRAMES];
+    assert_eq!(bt.ask(msg::SUBSCRIBE, &sub).0, Status::NotAuthorised as u8);
+    assert_eq!(bt.ask(msg::FRAME, &frame_part(40, 0, &[0; 40])).0, Status::NotAuthorised as u8);
+    assert!(bt.take_frame().is_none() && !bt.app.link_frames.on());
+    assert_eq!(bt.ask(msg::AUTH, b"1234").0, 0);
+    assert_eq!(bt.ask(msg::SUBSCRIBE, &sub).0, 0);
+    assert_eq!(bt.ask(msg::FRAME, &frame_part(40, 0, &[7; 40])).0, 0);
+    assert_eq!(bt.take_frame(), Some(std::vec![7; 40]));
+}
+
+/// LINK-83, KISS-13, TX-43: a frame sent while the radio is keyed is taken and waits in the APRS task's queue, as a
+/// KISS client's does (the task keys only once nothing else transmits, within its 5 s); the answers themselves wait
+/// in the cable's ring while keyed, which the cable driver holds (TX-43).
+#[test]
+fn frame_taken_while_keyed() {
+    let mut pc = Pc::hybrid();
+    assert_eq!(pc.ptt(Ptt::On(key::ACTIVE)).0, 0);
+    assert!(keyed(&pc.cmds()));
+    assert_eq!(pc.ask(msg::FRAME, &frame_part(40, 0, &[3; 40])).0, 0);
+    assert_eq!(pc.take_frame(), Some(std::vec![3; 40]));
+}
+
+/// LINK-83, PWR-24: a frame is refused in Low Power Mode rather than held until the mode ends and sent on waking
+/// (the APRS task drops one that was queued before it, as it drops KISS's).
+#[test]
+fn frame_refused_in_low_power() {
+    let mut pc = Pc::hybrid();
+    let p = frame_part(40, 0, &[0x11; 40]);
+    assert_eq!(pc.ask(msg::FRAME, &p).0, 0, "queued");
+    pc.app.drop_frame(); // what the APRS task does while it is not sending
+    assert!(pc.take_frame().is_none(), "dropped, not left to go out on waking");
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode (13.8 V)
+    }
+    pc.app.set.lpm = 1;
+    pc.app.lpm_tick();
+    assert!(pc.app.low_power());
+    let (s, why) = pc.ask(msg::FRAME, &p);
+    assert_eq!((s, why.as_slice()), (Status::Invalid as u8, &b"Low Power Mode: nothing is sent"[..]));
+    assert!(pc.take_frame().is_none(), "nothing queued");
+}
+
+/// LINK-83, KISS-10: the frames are one engine's. A second session asking for them is refused, and has them once
+/// the first lets go; what the first left half sent goes with it.
+#[test]
+fn frames_are_one_sessions() {
+    let mut pc = Pc::hybrid();
+    let mut bt = Session::new(false);
+    let sub = [ferrite_core::link::event::SUB_FRAMES];
+    let (s, why) = ask_on(&mut bt, &mut pc, msg::SUBSCRIBE, &sub);
+    assert_eq!((s, why.as_slice()), (Status::Invalid as u8, &b"Hybrid mode is on the other port"[..]));
+    assert_eq!(pc.ask(msg::FRAME, &frame_part(300, 0, &[1; 200])).0, 0, "half a frame");
+    // the cable lets the frames go: the Bluetooth session may have them now, and the half frame is gone
+    assert_eq!(pc.ask(msg::SUBSCRIBE, &[0]).0, Status::Ok as u8);
+    assert_eq!(ask_on(&mut bt, &mut pc, msg::SUBSCRIBE, &sub).0, Status::Ok as u8);
+    assert_eq!(ask_on(&mut bt, &mut pc, msg::FRAME, &frame_part(300, 200, &[1; 100])).0, Status::BadArg as u8, "not the cable's half");
+    // and the cable, no longer the owner, can't send
+    assert_eq!(pc.ask(msg::FRAME, &frame_part(40, 0, &[1; 40])).0, Status::Invalid as u8);
+
+    // One request on the other session: (status, the rest of the payload).
+    fn ask_on(bt: &mut Session, pc: &mut Pc, ty: u8, p: &[u8]) -> (u8, Vec<u8>) {
+        let mut w = [0u8; MAX_WIRE];
+        let n = wire::build(ty, 1, p, &mut w).unwrap();
+        for &c in &w[..n] {
+            bt.feed(c, pc.now);
+        }
+        pc.now += 10;
+        let mut out = Wire(Vec::new());
+        bt.poll(&mut pc.app, &pc.st, &pc.dev, &LiveAll::default(), pc.now, &mut out);
+        assert_eq!(out.0.last(), Some(&0), "one delimited answer");
+        let k = out.0.len() - 1;
+        let f = wire::parse(&mut out.0[..k]).unwrap();
+        (f.payload[0], f.payload[1..].to_vec())
+    }
+}
+
 // ---- SLOT (LINK-33) ----
 
 /// LINK-33: `SLOT` reads a slot, changes it through the keypad's paths (as the terminal's `slot`, TERM-35) and
@@ -1150,6 +1321,27 @@ impl Pc {
         }
         Ok(all)
     }
+}
+
+/// TX-48.2 (ferrite#644): the link turns Dry TX on in every build, the user build without the line commands
+/// included (its one line), never off; over Bluetooth only after the PIN (LINK-30).
+#[test]
+fn dry_tx_on_over_the_link_in_every_build() {
+    let mut bt = Pc::new(false);
+    (bt.app.radio.tx_built, bt.dev.tx_built) = (true, true);
+    (bt.app.set.pin, bt.app.set.pin_len, bt.app.set.pin_mode) = (1234, 4, 1);
+    assert_eq!(bt.cmd("set 0 8 8 5 On").unwrap_err().0, Status::NotAuthorised as u8, "the PIN first");
+    assert!(!bt.app.dry_tx());
+    assert_eq!(bt.ask(msg::AUTH, b"1234").0, 0);
+    let (s, why) = bt.cmd("set 0 8 8 5 Off").unwrap_err();
+    assert!(s == Status::Invalid as u8 && why.contains("Dry TX goes off only on the radio"), "{why}");
+    assert!(bt.cmd("set 0 8 8 5 On").unwrap().contains("Dry TX: On"));
+    assert!(bt.app.dry_tx(), "on from the link");
+    let (s, why) = bt.cmd("set 0 8 8 5 Off").unwrap_err();
+    assert!(s == Status::Invalid as u8 && why.contains("Dry TX goes off only on the radio"), "{why}");
+    assert!(bt.app.dry_tx(), "still on: only the radio's keys turn it off");
+    let (_, a) = bt.ask(msg::HELLO, &[PROTOCOL]);
+    assert!(ferrite_core::link::build::dry(a[4 + a[3] as usize]), "HELLO says tx+dry (LINK-35)");
 }
 
 /// LINK-34: a terminal command line over the link runs as in the terminal (TERM-12): its answer line, a list

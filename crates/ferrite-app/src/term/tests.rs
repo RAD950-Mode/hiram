@@ -650,6 +650,36 @@ fn dry_tx_on_from_the_pc_never_off() {
     assert!(!rx.app.dry_tx() && rx.bottom().contains("only on the radio"), "{}", rx.bottom());
 }
 
+/// TX-48.2 (ferrite#644): a user build (no line commands, decision 347) takes the one line `set 0 8 8 5 On` (over
+/// the link) on a transmit build; Off and every other line are refused, and a receive build takes none.
+#[test]
+fn user_build_takes_dry_tx_on_only() {
+    let mut r = Rig::main();
+    r.app.radio.tx_built = true;
+    let says = |res: Result<cmd::Done, cmd::Msg>| match res {
+        Ok(cmd::Done::Said(m)) | Err(m) => String::from_utf8_lossy(m.as_bytes()).into_owned(),
+        Ok(_) => String::from("?"),
+    };
+    for (line, want) in [
+        ("set 0 8 8 5 Off", "Dry TX goes off only on the radio"),
+        ("set 0 8 8 4 On", "Line commands: not in this build."),
+        ("set 0 7 1 Dark", "Line commands: not in this build."),
+        ("get 0 8 8 5", "Line commands: not in this build."),
+        ("set 0 8 8 5 On please", "Dry TX goes off only on the radio"),
+    ] {
+        assert!(says(cmd::run_user(&mut r.app, line.as_bytes())).contains(want), "{line}");
+        assert!(!r.app.dry_tx() && !r.app.set.extend_tx, "{line}");
+    }
+    assert!(says(cmd::run_user(&mut r.app, b"set 0 8 8 5 On")).contains("Dry TX: On"));
+    assert!(r.app.dry_tx(), "on from the link");
+    assert!(says(cmd::run_user(&mut r.app, b"SET 0 8 8 5 off")).contains("Dry TX goes off only on the radio"));
+    assert!(r.app.dry_tx(), "still on");
+    let mut rx = Rig::main();
+    rx.app.radio.tx_built = false;
+    assert!(says(cmd::run_user(&mut rx.app, b"set 0 8 8 5 On")).contains("Line commands: not in this build."));
+    assert!(!rx.app.dry_tx(), "a receive build has no Dry TX");
+}
+
 /// Every refusal says what was wrong and how to put it right; nothing changes.
 #[test]
 fn command_errors() {

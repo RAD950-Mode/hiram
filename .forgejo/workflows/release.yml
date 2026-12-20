@@ -68,7 +68,9 @@ jobs:
           cargo fw-clippy -q --features bench -- -D warnings
           python3 tools/thirdparty.py --check # the release's licence notices match what the image links
       - name: Sim UI tests
-        run: python3 tools/uitest.py --sim auto -j "$(nproc)" --results target/ci-ui
+        run: |
+          python3 tools/uitest.py --sim auto -j "$(nproc)" --results target/ci-ui
+          python3 tools/uitest.py --sim auto --radio rt950xl -j "$(nproc)" --results target/ci-ui-xl # Ferrite XL's
 
       # Every run, by hand too, keeps target/out as a download on the run's page: the update file, the reader image,
       # SHA256SUMS, their signatures and the build report.
@@ -139,8 +141,11 @@ jobs:
       - name: Build report
         run: |
           ui=$(ls -t target/ci-ui/*/ui/results.json | head -1)
+          xlui=$(ls -t target/ci-ui-xl/*/ui/results.json | head -1)
           sig=$(ls target/out/ferrite-*.ffw 2>/dev/null | grep -v /ferrite-xl- | head -1) # the standard file's
-          python3 tools/buildreport.py tx --no-build --ui "$ui" ${sig:+--sig "$sig"} \
+          xlsig=$(ls target/out/ferrite-xl-*.ffw 2>/dev/null | head -1)
+          # the standard and XL builds side by side (ferrite#674); the RM-08 (--rm08) stays out until it ships
+          python3 tools/buildreport.py tx --no-build --ui "$ui" --xl-ui "$xlui" ${sig:+--sig "$sig"} ${xlsig:+--xl-sig "$xlsig"} \
             --from-logs target/ci/host-tests.log target/ci/driver-tests.log
           # Only the tx build ships, so the report drops the build from its name.
           cp target/build-report-tx.html target/out/build-report.html

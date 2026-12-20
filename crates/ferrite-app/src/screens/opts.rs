@@ -435,9 +435,18 @@ pub(crate) fn send_beacon(app: &mut App, store: &impl ChannelStore) -> Result<()
     if app.aprs_holder().is_none() {
         return Err(("Not sent", "APRS and beacons off"));
     }
+    // GPS-33.1: with no position yet it waits for the GPS's fix; with the GPS off there's none to wait for
+    let no_pos = app.beacon_fix(store.data().fix()).is_none();
+    if no_pos && app.set.gps == crate::settings::GPS_OFF {
+        return Err(("Not sent", "no position"));
+    }
     if !store.data().request(Op::BeaconNow) {
         return Err(("Beacon now", if app.set.callsign.as_bytes().is_empty() { "set a callsign first" } else { "callsign over 6" }));
     }
-    app.toast_t(b"Beacon now", txt!("done"));
+    if no_pos {
+        app.toast_t(b"Beacon now", txt!("waiting for GPS fix"));
+    } else {
+        app.toast_t(b"Beacon now", txt!("done"));
+    }
     Ok(())
 }

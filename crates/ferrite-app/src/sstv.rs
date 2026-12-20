@@ -65,6 +65,8 @@ pub struct SstvState {
     /// header's lines are written through the store's queue after its last rows. Slot 0 when none (slot 0 is a
     /// picture to send, never received into).
     pub ended: (u8, u16),
+    /// SAT-14.1, SAT-14.2: the decoder runs for a satellite's SSTV transponder (its pass page open), not the screen.
+    pub sat: bool,
 }
 
 impl SstvState {
@@ -196,6 +198,32 @@ impl App {
         self.sstv_prepare(st);
     }
 
+    /// SSTV wants the DSP task's decoder slot: its screen open, or a satellite's SSTV transponder (SAT-14.1).
+    pub fn sstv_wanted(&self) -> bool {
+        self.sstv.open || self.sstv.sat
+    }
+
+    /// SAT-14.1, SAT-14.2: every turn of the UI task: SSTV's decoder on a satellite's downlink while its SSTV
+    /// transponder's pass page is open (the slots read and the next one made ready as the screen does), and off when
+    /// it closes, a picture still coming in ended there, saved and marked incomplete (SSTV-2.4).
+    pub fn sstv_sat_tick(&mut self, st: &impl ChannelStore) {
+        let want = self.sat_decoder() == Some(ferrite_core::sat::Decoder::Sstv);
+        if want == self.sstv.sat {
+            return;
+        }
+        self.sstv.sat = want;
+        if want {
+            self.sstv.prep = true;
+            self.sstv_prepare(st);
+        } else if !self.sstv.open {
+            if self.sstv.rx.is_some() {
+                self.sstv_end(false, st);
+            }
+            self.sstv.rx = None;
+            self.sstv_release();
+        }
+    }
+
     /// The screen closed: the decoders back, the watch as it was. A picture still coming in ends there, marked
     /// incomplete (SSTV-2.4), so its slot doesn't read as receiving for ever.
     pub fn sstv_close(&mut self, st: &impl ChannelStore) {
@@ -255,7 +283,11 @@ impl App {
                     // not ready (it should have been, SSTV-4.1): erased now, the first rows may be lost meanwhile
                     st.data().picture_erase(slot);
                 }
-                let freq = self.tuned_freq(self.active);
+                // SAT-14.2: from a satellite, its downlink as listed (no Doppler)
+                let freq = match self.sat_cur().filter(|_| self.sstv.sat && !self.sstv.open) {
+                    Some((_, _, t, _)) => t.down,
+                    None => self.tuned_freq(self.active),
+                };
                 let h = Header::receiving(vis, self.sat_now().unwrap_or(0), freq, seq);
                 let mut bytes = [0xFFu8; ferrite_core::link::data::PROGRAM_MAX];
                 bytes.copy_from_slice(&h.encode()[..ferrite_core::link::data::PROGRAM_MAX]);

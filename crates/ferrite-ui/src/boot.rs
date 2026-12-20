@@ -76,11 +76,14 @@ const COL: i32 = W - 24;
 pub const LOGO_X: i32 = W / 2 - bootanim::SIZE / 2;
 /// The logo screen's rows, top to bottom: the logo's top, the wordmark's, the version's and the line's baselines,
 /// the status line's box (top, bottom, baseline). The short (landscape) screen packs them closer: 240 rows hold
-/// the same stack with the foot under it.
-pub const LOGO_Y: i32 = if SHORT { 6 } else { 28 };
-pub const NAME_BASE: i32 = if SHORT { 158 } else { 188 };
+/// the same stack with the foot under it. There each line's box ends before the next line's ink starts (#672: the
+/// line's box once covered the version's lower half): the logo's square at the top (its windings' ends 7 rows
+/// down), the wordmark's box under it, the version's digits clear of the line's box, the line's box above the
+/// status line's.
+pub const LOGO_Y: i32 = if SHORT { 0 } else { 28 };
+pub const NAME_BASE: i32 = if SHORT { 152 } else { 188 };
 const VER_BASE: i32 = NAME_BASE + 21;
-const LINE_BASE: i32 = if SHORT { 197 } else { 243 };
+const LINE_BASE: i32 = if SHORT { 196 } else { 243 };
 const STATUS: (i32, i32, i32) = if SHORT { (202, H - 22, 214) } else { (276, 298, 290) };
 
 /// The callsign in capitals (SETUP-12), at most 16 characters.
@@ -306,6 +309,33 @@ mod tests {
 
     fn info<'a>(owner: Option<Owner<'a>>, checks: &'a [Check]) -> BootInfo<'a> {
         BootInfo { version: "v0.9.0", callsign: Some(b"va7fer"), line: Some(b"Hello"), owner, checks, note: None }
+    }
+
+    /// BOOT-9 (#672): on every screen size the logo screen's lines don't cover each other: adding the line under
+    /// the version (a callsign with descenders' room) and a status note changes only pixels that were the ground,
+    /// so the wordmark, the version and the line each show whole (the RM-08's line box once hid half the version).
+    #[test]
+    fn the_logo_screens_lines_show_whole() {
+        let ok = [Check { label: "Flash", value: "", state: State::Ok }];
+        let bare = BootInfo { line: None, ..info(None, &ok) };
+        let (mut a, mut b) = (FrameBuffer::new(), FrameBuffer::new());
+        draw(&mut a, &bare);
+        draw(&mut b, &BootInfo { line: Some(b"VA7FER gpq"), note: Some(b"Checking GPS"), ..bare });
+        let mut changed = 0;
+        for y in 0..H {
+            for x in 0..W {
+                if a.at(x, y) != b.at(x, y) {
+                    assert_eq!(a.at(x, y), BG, "({x}, {y}): the line or the note drew over the screen's ink");
+                    changed += 1;
+                }
+            }
+        }
+        assert!(changed > 100, "the line and the note drawn");
+        // the version's digits sit below the wordmark's box (the animation redraws it every frame)
+        let mut v = FrameBuffer::new();
+        draw(&mut v, &BootInfo { version: "", ..bare });
+        let first = (0..H).find(|&y| (0..W).any(|x| v.at(x, y) != a.at(x, y))).unwrap();
+        assert!(first >= NAME_Y.1, "the version's top row {first} inside the wordmark's box (to {})", NAME_Y.1);
     }
 
     /// BOOT-9 (decision 531, #268): the owner card shows at least 8 s, any key skips it; the logo at least 1.5 s;

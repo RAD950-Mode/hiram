@@ -189,8 +189,8 @@ impl Radio {
         let slot = match s {
             s if s < SLOTS as u8 => self.slots[s as usize],
             SCOPE_SLOT => {
-                let m = self.scope.as_ref().map_or(0, |sc| sc.mode);
-                SlotRx { freq: f, am: m == 2, narrow: m == 1, ..SlotRx::DEFAULT }
+                let (am, narrow) = ferrite_core::msg::scope_rx(self.scope.as_ref().map_or(0, |sc| sc.mode));
+                SlotRx { freq: f, am, narrow, ..SlotRx::DEFAULT }
             }
             // Satellite mode's downlink (SAT-8): wide FM, the default squelch.
             sat::SAT_TUNED => SlotRx { freq: f, ..SlotRx::DEFAULT },
@@ -323,9 +323,9 @@ impl Radio {
     }
 
     /// The kept slots that are listened to (decision 111): their chip stays awake beside the hop's, and through
-    /// Battery Save's sleep.
+    /// Battery Save's sleep. A slot turned off with \* \* isn't kept (HOME-15.3: the APRS slot off frees its chip).
     pub(super) fn kept(&self) -> u8 {
-        self.keep & (self.watch_set | 1 << self.active) & !self.bcast_off()
+        self.keep & (self.watch_set | 1 << self.active) & !(self.bcast_off() | self.user_off)
     }
 
     /// SCAN-21: the soonest end of a fast scan step on a slot with a chip (`now_ms` time), for the main loop to
@@ -363,7 +363,8 @@ impl Radio {
             .min()
     }
 
-    /// Something running that keeps the engines ticking fast: a slot sharing the chips, or a scan.
+    /// Something running that keeps the engines ticking fast: a slot sharing the chips, or a scan. In satellite mode
+    /// only a key-up (`ferrite_core::scan::fast_tick`, SAT-14.1: none of the others runs there).
     pub(super) fn busy(&self) -> bool {
         let set = self.watch_set | 1 << self.active;
         let xb = {
@@ -381,7 +382,8 @@ impl Radio {
         let xb = xb || self.fsk.is_some();
         // APRS-56.5: the APRS slot's squelch read every tick (10 ms), not every poll (50 ms): a packet's flags may last
         // only 100 ms
-        set.count_ones() > 1 || self.aprs_slots != 0 || self.scans.iter().any(|s| s.running()) || self.path.keyed().is_some() || self.counter.is_some() || self.scope.is_some() || self.seek.is_some() || xb
+        let wanted = set.count_ones() > 1 || self.aprs_slots != 0 || self.scans.iter().any(|s| s.running()) || self.counter.is_some() || self.scope.is_some() || self.seek.is_some() || xb;
+        ferrite_core::scan::fast_tick(self.sat.is_some(), self.path.keyed().is_some(), wanted)
     }
 
     /// A slot's setting from the UI; the chip it is on retunes on the next tick.

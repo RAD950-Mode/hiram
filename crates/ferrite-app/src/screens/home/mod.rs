@@ -338,10 +338,12 @@ impl View for Home {
                 // APRS-17.8: hold V/M on the APRS slot sends a beacon (a hold, so a bump never transmits)
                 (Key::VfoMem, Long) if !app.pager_on() => return super::opts::beacon_now(app, store),
                 // a tap says how (KISS and Pager hold C with no beacons: their refusal, below)
-                (Key::VfoMem, Short) if !matches!(app.aprs_holder(), Some(crate::aprs::Holder::Kiss | crate::aprs::Holder::Pager)) => {
+                (Key::VfoMem, Short) if !matches!(app.aprs_holder(), Some(crate::aprs::Holder::Kiss | crate::aprs::Holder::Frames | crate::aprs::Holder::Pager)) => {
                     app.show_toast(b"Hold V/M", b"to send a beacon", false);
                     return;
                 }
+                // APRS-19.2: SIDE1 + ▲▼ is C's own squelch, which still changes (below)
+                (Key::Up | Key::Down, Short | Repeat) if app.keys.is_held(Key::Side(1)) => {}
                 (Key::Up | Key::Down | Key::Left | Key::Right, Short | Repeat)
                 | (Key::Digit(_), Long)
                 | (Key::VfoMem | Key::Side(2) | Key::Digit(_), Short) => {
@@ -449,11 +451,11 @@ impl View for Home {
     }
 
     fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
+        if app.keys.is_held(Key::Side(1)) {
+            return super::squelch::step(app, d); // on the APRS slot too: C's own squelch (APRS-19.2)
+        }
         if app.aprs_refuse(app.active) {
             return; // APRS-19
-        }
-        if app.keys.is_held(Key::Side(1)) {
-            return super::squelch::step(app, d);
         }
         let big = app.keys.is_held(Key::Side(2));
         if big {
@@ -519,8 +521,9 @@ impl Home {
 
 /// HOME-15, HOME-15.1: \* cycles the active slot Normal, Muted, Off, Normal. Muted: it still receives (state,
 /// S-meter, the green LED), but its audio never reaches the speaker and never holds it from a watched slot. Off: no
-/// chip listens to it at all, so its watch turns go to the other slots. The APRS slot keeps Normal and Muted. RAM
-/// only; each stays with its slot until \* again.
+/// chip listens to it at all, so its watch turns go to the other slots. The APRS slot: \* toggles Muted, \* \* from
+/// either turns it off and \* back on as it was (HOME-15.3, ferrite#691). RAM only; each stays with its slot until
+/// \* again.
 /// HOME-15.1: how quickly a second \* must follow the first to turn the slot off.
 const STAR_OFF_MS: u32 = 1000;
 
@@ -530,12 +533,15 @@ fn quick_mute(app: &mut App) {
     // HOME-15.1: \* \* within a second turns a slot off; a later \* only unmutes
     let quick = app.star_at != 0 && ((app.now as u16).wrapping_sub(app.star_at & !1) as u32) < STAR_OFF_MS;
     app.star_at = 0;
+    let aprs = app.aprs_slot(a);
     let (word, then): (&[u8], &[u8]) = if app.off & bit != 0 {
         app.off &= !bit;
         (b" on", b"")
-    } else if app.mute & bit != 0 && quick && !app.aprs_slot(a) {
-        // muted to off; a latched monitor goes with it
-        (app.mute, app.off) = (app.mute & !bit, app.off | bit);
+    } else if quick && (app.mute & bit != 0 || aprs) {
+        // muted to off; a latched monitor goes with it. HOME-15.3: the APRS slot from either, its mute back as it
+        // was before the first \*, for \* to bring it back so
+        app.mute = if aprs { app.mute ^ bit } else { app.mute & !bit };
+        app.off |= bit;
         if app.monitor & bit != 0 {
             app.monitor &= !bit;
             app.out.push(RadioCmd::Monitor { slot: a, on: false });
@@ -543,11 +549,13 @@ fn quick_mute(app: &mut App) {
         (b" off", b"* turns it back on")
     } else {
         app.mute ^= bit;
-        if app.mute & bit != 0 {
+        if app.mute & bit != 0 || aprs {
             app.star_at = app.now as u16 | 1;
-            (b" muted", if app.aprs_slot(a) { b"* again to hear it".as_slice() } else { b"* unmutes, ** off" })
+        }
+        if app.mute & bit != 0 {
+            (b" muted", b"* unmutes, ** off")
         } else {
-            (b" unmuted", b"")
+            (b" unmuted", if aprs { b"** turns it off".as_slice() } else { b"" })
         }
     };
     quiet_sent(app, a, word, then);
@@ -696,8 +704,7 @@ pub(crate) fn group(app: &mut App, d: i32, store: &impl ChannelStore) {
         s.mem[b] = s.vfo;
         let nb = (b as i32 + d).rem_euclid(BANDS.len() as i32) as usize;
         s.vfo = s.mem[nb];
-        s.cfg.mode = crate::slot::band_mode(nb, region);
-        s.cfg.narrow = crate::slot::mode_narrow(s.cfg.mode);
+        s.band_mode_change(b, nb, region); // VFO-1.1: the mode last used there comes back
         s.cfg.step = crate::slot::band_step(nb, region);
         if s.cfg.offset != 0 && !s.cfg.split {
             s.cfg.offset = s.cfg.offset.signum() * crate::slot::shift_at(s.vfo, region); // a split's TX stays where it is
@@ -739,7 +746,7 @@ fn compact_state<'a>(state: &'a str, clr: &'a Buf<16>, sc: u16, cc: u16) -> (&'a
 /// The green receive border (HOME-15.3, DEC-6.1.1), for the cards of both watch layouts: receiving, muted while
 /// receiving, or DTMF heard (DEC-6.1) or a tone hint (TSRCH-13) holding the state word while the squelch is open.
 pub(crate) fn rx_border(state: &str, squelch_open: bool) -> bool {
-    matches!(state, "RX" | "RX muted") || matches!(state, "DTMF" | "heard") && squelch_open
+    matches!(state, "RX" | "RX muted") || matches!(state, "DTMF" | "CW" | "heard") && squelch_open
 }
 
 /// How wide the header's right side draws (HOME-4.3): the state (a tag on the large card for RX, MON, FM; idle shows

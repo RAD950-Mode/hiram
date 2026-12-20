@@ -78,6 +78,7 @@ impl Radio {
         }
         self.seek_poll(); // HF-31: a seek runs here, never inside a command (MODE-7)
         self.fm_poll();
+        self.cw_tick(now_ms() as u32); // DEC-25: in every mode, so a mode or a key-up stops it
         self.sq_cal(); // SQL-1
         #[cfg(feature = "tx")]
         self.vox_poll();
@@ -163,7 +164,7 @@ impl Radio {
         }
         // Satellite mode owns both chips while its screen is open (SAT-1, SAT-14): no watch, scan or decoders.
         if self.sat.is_some() {
-            self.unread(0); // SQL-21: the downlink is no slot
+            self.unread_slots(0); // SQL-21: the downlink is no slot (its squelch to the DSP task: `sat_tick`, SAT-14.3)
             crate::restart::mark_radio(ferrite_core::hangmark::radio::SAT);
             return self.sat_tick().await;
         }
@@ -460,9 +461,7 @@ impl Radio {
                 aprs_open |= if listening == Some(n) { sq[n as usize] || self.aprs_sq[n as usize].arming() } else { self.kept() & 1 << s != 0 && self.chip(n).status().squelch_open };
             }
         }
-        if aprs_open != self.aprs_open_sent && crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Squelch(aprs_open)).is_ok() {
-            self.aprs_open_sent = aprs_open;
-        }
+        self.aprs_squelch(aprs_open);
         Heard { listening, sq, heard, toned, rise, scan_open, scan_tone }
     }
 
@@ -631,11 +630,22 @@ impl Radio {
     /// mid-packet kept the capture at full clock for the whole mode and its carrier made every beacon "busy".
     #[inline(never)]
     fn unread(&mut self, read: u8) {
+        self.unread_slots(read);
+        self.aprs_squelch(false);
+    }
+
+    /// [`Radio::unread`]'s slots alone: satellite mode sends the downlink's squelch itself (SAT-14.3).
+    fn unread_slots(&mut self, read: u8) {
         self.watcher.unread(read);
         self.carrier &= read;
         self.live.unread(read);
-        if self.aprs_open_sent && crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Squelch(false)).is_ok() {
-            self.aprs_open_sent = false;
+    }
+
+    /// PWR-26.9: the APRS decoder's squelch to the DSP task when it changes (the APRS slot's, or in satellite mode
+    /// the downlink's, SAT-14.3).
+    pub(super) fn aprs_squelch(&mut self, open: bool) {
+        if open != self.aprs_open_sent && crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Squelch(open)).is_ok() {
+            self.aprs_open_sent = open;
         }
     }
 

@@ -396,7 +396,7 @@ fn row_station(r: &crate::aprs_traffic::Rec, heard: impl Fn(&[u8]) -> bool) -> B
     }
 }
 
-fn heard_index(d: &dyn Data, call: &[u8]) -> Option<(u16, Station)> {
+pub(crate) fn heard_index(d: &dyn Data, call: &[u8]) -> Option<(u16, Station)> {
     (0..d.stations()).find_map(|i| d.station_ram(i).filter(|s| s.call.as_bytes() == call).map(|s| (i, s)))
 }
 

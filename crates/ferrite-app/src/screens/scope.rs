@@ -77,6 +77,16 @@ pub struct Scope {
     pub lo: u8,
     pub hi: u8,
     pub floor: u8,
+    /// What listening receives (SCOPE-3.1): a slot mode, one of [`LISTEN_MODES`]; from the active slot's at open.
+    pub mode: u8,
+}
+
+/// SCOPE-3.1: the modes \* steps through while listening, as slot modes: FM, NFM, AM, NAM.
+pub const LISTEN_MODES: [u8; 4] = [0, 1, 2, 7];
+
+/// The scope's mode for a slot's: its own when the scope has it, else FM (WFM, HF mode's).
+pub fn listen_mode(slot_mode: u8) -> u8 {
+    if LISTEN_MODES.contains(&slot_mode) { slot_mode } else { 0 }
 }
 
 /// Bars in a sweep (0 3 1 1, SCOPE-9).
@@ -97,8 +107,9 @@ pub fn step_of(app: &App) -> u16 {
 /// Hold 1 on home, MENU 0 3 1 6 (SCOPE-1): the scope around the active slot's frequency.
 pub fn open(app: &mut App) -> Screen {
     let f = app.slot(app.active).freq();
+    let mode = listen_mode(app.slot(app.active).cfg().mode);
     app.radio.centre = f; // MODE-2: the reconciler starts the sweep here
-    Screen::Scope(Scope { marker: (bars_n(app) / 2) as u8, listen: 0, at: 0, peak: 255, run: 0, seen: 0, heard: false, since: 0, lo: 0, hi: 0, floor: 0 })
+    Screen::Scope(Scope { marker: (bars_n(app) / 2) as u8, listen: 0, at: 0, peak: 255, run: 0, seen: 0, heard: false, since: 0, lo: 0, hi: 0, floor: 0, mode })
 }
 
 /// A new centre or setting while the scope runs; [`App::reconcile_mode`] starts it otherwise (MODE-2).
@@ -168,8 +179,8 @@ pub fn history_rows(app: &App) -> Option<(u16, u16)> {
     (matches!(app.screen, Screen::Scope(_)) && app.set.scope_wf).then_some((WF_Y as u16, (WF_Y + WF_ROWS * WF_ROW) as u16))
 }
 
-fn listen(app: &mut App, f: Freq10) {
-    app.out.push(RadioCmd::ScopeListen { freq: f, mode: app.set.scope_mode % 3 });
+fn listen(app: &mut App, f: Freq10, mode: u8) {
+    app.out.push(RadioCmd::ScopeListen { freq: f, mode });
 }
 
 /// The active slot's VFO on f (OK, PTT while listening).
@@ -183,7 +194,7 @@ fn tune(app: &mut App, f: Freq10) {
 /// A typed centre (SCOPE-3): sweep around it, the marker in the middle.
 pub fn recentre(app: &mut App, s: Scope, f: Freq10) -> Screen {
     if s.listen != 0 {
-        listen(app, 0);
+        listen(app, 0, s.mode);
     }
     sweep(app, f);
     Screen::Scope(Scope { marker: (bars_n(app) / 2) as u8, peak: 255, ..s.sweeping() })
@@ -310,7 +321,7 @@ impl View for Scope {
                     let c = bar_freq(centre, step, n, self.peak as i32);
                     app.radio.centre = c;
                     if self.listen != 0 {
-                        listen(app, 0);
+                        listen(app, 0, self.mode);
                     }
                     sweep(app, c);
                     app.screen = Screen::Scope(Scope { marker: (n / 2) as u8, peak: 255, ..self.sweeping() });
@@ -319,22 +330,24 @@ impl View for Scope {
             (Key::Side(k @ (1 | 2)), Short) => {
                 let which = k;
                 if self.listen == which {
-                    listen(app, 0);
+                    listen(app, 0, self.mode);
                     app.screen = Screen::Scope(self.sweeping());
                 } else {
                     let i = if which == 1 { Some(m as u8) } else { (self.peak != 255).then_some(self.peak) };
                     if let Some(i) = i {
-                        listen(app, bar_freq(centre, step, n, i as i32));
+                        listen(app, bar_freq(centre, step, n, i as i32), self.mode);
                         app.screen = Screen::Scope(Scope { listen: which, at: i, run: 0, ..self });
                     }
                 }
             }
             (Key::Star, Short) => {
-                app.set.scope_mode = (app.set.scope_mode + 1) % 3;
+                let k = LISTEN_MODES.iter().position(|&m| m == self.mode).map_or(0, |k| k + 1);
+                let mode = LISTEN_MODES[k % LISTEN_MODES.len()];
                 if self.listen != 0 {
-                    listen(app, self.freq(app));
+                    listen(app, self.freq(app), mode);
                 }
-                app.show_toast(b"Mode", MODES[app.set.scope_mode as usize].as_bytes(), false);
+                app.screen = Screen::Scope(Scope { mode, ..self });
+                app.show_toast(b"Mode", MODES[mode as usize].as_bytes(), false);
             }
             (Key::Digit(d), Long) => {
                 // The trigger line: 1 low to 9 high, 0 clears it (SCOPE-3).
@@ -349,7 +362,7 @@ impl View for Scope {
             (Key::Digit(9), Short) => app.screen = Screen::Scope(Scope { lo: 0, hi: 0, ..self }),
             (Key::Digit(_), Short) => app.open_screen(Screen::Entry(Entry::new(EntryFor::ScopeCentre, None))),
             (Key::Exit, Short) if self.listen != 0 => {
-                listen(app, 0);
+                listen(app, 0, self.mode);
                 app.screen = Screen::Scope(self.sweeping());
             }
             (Key::Exit, Short) => app.back(),
@@ -362,7 +375,7 @@ impl View for Scope {
         let c = bar_freq(app.radio.centre, step, n, n as i32 / 2 + d);
         app.radio.centre = c;
         if self.listen != 0 {
-            listen(app, 0);
+            listen(app, 0, self.mode);
             app.screen = Screen::Scope(self.sweeping());
         }
         sweep(app, c);
@@ -394,7 +407,7 @@ impl View for Scope {
             if open {
                 s.heard = true;
             } else if s.heard || ((app.now >> 4) as u16).wrapping_sub(s.since) as u32 * 16 > TRIGGER_WAIT_MS {
-                listen(app, 0);
+                listen(app, 0, self.mode);
                 s = s.sweeping();
             }
         } else if s.listen == 0 && sweeps != s.seen {
@@ -405,7 +418,7 @@ impl View for Scope {
             if let (Some(p), 3) = (over.filter(|_| trig != 0), s.run) {
                 let f = bar_freq(centre, step_of(app), n, p as i32);
                 if trig == 1 {
-                    listen(app, f);
+                    listen(app, f, s.mode);
                     s = Scope { listen: 3, at: p, heard: false, since: (app.now >> 4) as u16, ..s };
                 } else {
                     // Log: the event log's store isn't built yet; until then the toast is the record.
@@ -542,7 +555,7 @@ mod floor_tests {
     /// quiet band stands out as much as a strong one over a noisy band.
     #[test]
     fn bars_on_the_floor() {
-        let auto = Scope { marker: 0, listen: 0, at: 0, peak: 255, run: 0, seen: 0, heard: false, since: 0, lo: 0, hi: 0, floor: 0 };
+        let auto = Scope { marker: 0, listen: 0, at: 0, peak: 255, run: 0, seen: 0, heard: false, since: 0, lo: 0, hi: 0, floor: 0, mode: 0 };
         let quiet = [40u8, 41, 40, 0, 46, 40];
         let (floor, pk) = floor_peak(&quiet);
         assert_eq!((floor, pk), (40, Some(4)), "blank points don't set the floor");

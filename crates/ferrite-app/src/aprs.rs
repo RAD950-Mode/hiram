@@ -578,6 +578,8 @@ const HELD: u8 = 0x70;
 pub enum Holder {
     Mode,
     Kiss,
+    /// A link session subscribed to frames (LINK-83): the app is the APRS engine, as with KISS.
+    Frames,
     Beacon,
     /// Pager mode (DEC-20, APRS-29.3): C listens for POCSAG pages on 0 4 2's frequency.
     Pager,
@@ -589,6 +591,7 @@ impl Holder {
         match self {
             Holder::Mode => "APRS mode",
             Holder::Kiss => "KISS",
+            Holder::Frames => "Hybrid mode",
             Holder::Beacon => "Tracker",
             Holder::Pager => "Pager",
         }
@@ -599,6 +602,7 @@ impl Holder {
         match self {
             Holder::Mode => "mode",
             Holder::Kiss => "kiss",
+            Holder::Frames => "hybrid", // LINK-83: the app sends, over the link
             Holder::Beacon => "beacon", // Tracker (APRS-29.2); the word Console's Live View reads, kept
             Holder::Pager => "pager", // DEC-20.2
         }
@@ -609,6 +613,7 @@ impl Holder {
             None => 0,
             Some(Holder::Mode) => 1,
             Some(Holder::Kiss) => 2,
+            Some(Holder::Frames) => 5,
             Some(Holder::Beacon) => 3,
             Some(Holder::Pager) => 4,
         }) << 4
@@ -616,11 +621,48 @@ impl Holder {
 }
 
 impl App {
+    /// LINK-83: a link session subscribed to frames, so the app is the APRS engine and the radio sends nothing of
+    /// its own — KISS-10's rule, whichever way the app sends. Low Power Mode suspends it as it does KISS (PWR-24),
+    /// and so does KISS itself: one engine, and KISS is the one while it is on.
+    pub fn frames_on(&self) -> bool {
+        self.link_frames.on() && !self.low_power() && !self.set.kiss_on()
+    }
+
+    /// LINK-83: a frame the radio heard, for the session subscribed to frames. SAT-14.3: never one heard through a
+    /// satellite (false, nothing held): an app may not ack or digipeat through it, as the radio may not.
+    pub fn frame_heard(&mut self, frame: &[u8]) -> bool {
+        !self.sat_aprs() && self.link_frames.push_rx(frame)
+    }
+
+    /// KISS-4, SAT-14.3: a frame the decoder ends now goes to the KISS client: KISS on, and not heard through a
+    /// satellite (the pass page still shows it; no app acks or digipeats through a satellite).
+    pub fn kiss_hears(&self) -> bool {
+        self.kiss_on() && !self.sat_aprs()
+    }
+
+    /// LINK-83: the whole frame the app asked the radio to send, waiting for the APRS task; it calls
+    /// [`App::frame_sent`] once the frame is in its queue.
+    pub fn frame_to_send(&self) -> Option<&[u8]> {
+        self.link_frames.to_send()
+    }
+
+    /// LINK-83: the APRS task has the frame: the app may send the next.
+    pub fn frame_sent(&mut self) {
+        self.link_frames.sent();
+    }
+
+    /// LINK-83: the frame waiting to go (or half sent) is dropped, as KISS-13 drops a client's when KISS goes off
+    /// (PWR-24).
+    pub fn drop_frame(&mut self) {
+        self.link_frames.drop_tx();
+    }
+
     /// APRS mode is on (0 5 3).
     pub fn aprs_on(&self) -> bool {
-        // PWR-24: no APRS in Low Power Mode. KISS-10: KISS on suspends it (the app does APRS; the setting is kept).
+        // PWR-24: no APRS in Low Power Mode. KISS-10: KISS on suspends it (the app does APRS; the setting is kept),
+        // and so does an app doing APRS over the link (LINK-83).
         // SAT-14: and it pauses while the satellite screen is open.
-        self.set.aprs_mode && !self.low_power() && !self.set.kiss_on() && !self.sat_open()
+        self.set.aprs_mode && !self.low_power() && !self.set.kiss_on() && !self.frames_on() && !self.sat_open()
     }
 
     /// APRS-22: without APRS mode, the active slot is on a channel flagged APRS, so what it receives is decoded
@@ -630,22 +672,40 @@ impl App {
         !self.set.aprs_mode && !self.low_power() && !s.vfo_mode && s.ch.is_some_and(|c| c.flags & crate::chan::FLAG_APRS != 0)
     }
 
-    /// The APRS decoder runs (APRS-22): APRS mode, KISS or a channel flagged APRS; never in HF mode (HF-6.1: what
-    /// it heard there was HF mode's audio, not the APRS slot's; the Discord report, 0.9.11).
+    /// The APRS decoder runs (APRS-22): APRS mode, KISS, Hybrid mode (LINK-83) or a channel flagged APRS; never in HF mode (HF-6.1: what
+    /// it heard there was HF mode's audio, not the APRS slot's; the Discord report, 0.9.11). SAT-14.1: and on a
+    /// satellite's APRS transponder during its pass ([`App::sat_aprs`]), whatever APRS mode is.
     pub fn aprs_decoding(&self) -> bool {
-        (self.aprs_on() || self.kiss_on() || self.aprs_flag_decode()) && !crate::screens::hf::in_hf(self)
+        (self.aprs_on() || self.kiss_on() || self.frames_on() || self.aprs_flag_decode()) && !crate::screens::hf::in_hf(self) || self.sat_aprs()
+    }
+
+    /// SAT-14.1, SAT-14.3: the APRS decoder is on a satellite's downlink: what it hears is taken as with no callsign
+    /// set (APRS-8), so nothing heard through a satellite is acked, answered, digipeated or replied to.
+    pub fn sat_aprs(&self) -> bool {
+        self.sat_decoder() == Some(ferrite_core::sat::Decoder::Aprs)
+    }
+
+    /// The callsign a frame heard now is read against ([`crate::aprs_live::AprsLive::receive`]'s `me`): ours with
+    /// its SSID (APRS-30), or none through a satellite (SAT-14.3: as APRS-8 with no callsign, nothing acked,
+    /// answered, digipeated or replied to).
+    pub fn aprs_rx_call(&self) -> Buf<10> {
+        if self.sat_aprs() { Buf::new() } else { self.aprs_call() }
     }
 
     /// Automatic beacons are on (0 5 6 1 timed or smart; APRS-24), and only with 0 5 3 on On or Tracker: 0 5 3 is
     /// the master switch, so beacons never hold C or go out with it Off (APRS-29.1, decision 439; Alex: "if aprs is
     /// off dont beacon", ferrite#101). Manual ("Beacon now" only) doesn't count.
     pub fn beacons_on(&self) -> bool {
-        (self.set.aprs_mode || self.set.tracker) && self.aprs.beacons_on() && !self.low_power() && !self.set.kiss_on() // KISS-10
+        (self.set.aprs_mode || self.set.tracker) && self.aprs.beacons_on() && !self.low_power() && !self.set.kiss_on() && !self.frames_on() // KISS-10, LINK-83
     }
 
     /// KISS-10: why the radio won't send APRS of its own now (KISS on: the app sends), if so.
     pub fn kiss_holds_aprs(&self) -> Option<&'static str> {
-        self.set.kiss_on().then_some("KISS on: the app sends")
+        if self.set.kiss_on() {
+            Some("KISS on: the app sends")
+        } else {
+            self.frames_on().then_some("Hybrid mode: the app sends")
+        }
     }
 
     /// What holds slot C as the APRS slot, if anything: APRS mode (APRS-15), KISS (KISS-9: its frames go out
@@ -655,6 +715,8 @@ impl App {
             None // PWR-24: Low Power Mode holds nothing on C
         } else if self.set.kiss_on() {
             Some(Holder::Kiss) // KISS-10: first, APRS mode and beacons wait while it is on
+        } else if self.frames_on() {
+            Some(Holder::Frames) // LINK-83: the app sends over the link: C is where its frames go
         } else if self.set.aprs_mode {
             Some(Holder::Mode)
         } else if self.set.pocsag_on {
@@ -698,10 +760,10 @@ impl App {
         }
     }
 
-    /// C has receive priority on its chip (APRS-21.1, decision 181): APRS mode or KISS hold it. Beacons alone
-    /// don't: C is then an ordinary watched slot.
+    /// C has receive priority on its chip (APRS-21.1, decision 181): APRS mode, KISS, the app over the link
+    /// (LINK-83) or Pager hold it. Beacons alone don't: C is then an ordinary watched slot.
     pub fn aprs_prio(&self) -> bool {
-        self.aprs_on() || self.kiss_on() || self.pager_on()
+        self.aprs_on() || self.kiss_on() || self.frames_on() || self.pager_on()
     }
 
     /// Pager mode holds C (DEC-20): 0 5 3 on Pager, not in Low Power Mode (PWR-24).
@@ -730,6 +792,7 @@ impl App {
     pub(crate) fn aprs_holds(&self) -> &'static str {
         match self.aprs_holder() {
             Some(Holder::Kiss) => "Slot C held by KISS",
+            Some(Holder::Frames) => "Slot C held by Hybrid mode",
             Some(Holder::Beacon) => "Slot C held by Tracker",
             Some(Holder::Pager) => "Slot C held by Pager",
             _ => "Slot C held by APRS mode",
@@ -754,7 +817,7 @@ impl App {
     pub(crate) fn c_follow(&mut self) {
         self.c_settled();
         if self.aprs_c() && self.off & 1 << APRS_SLOT != 0 {
-            self.off &= !(1 << APRS_SLOT); // HOME-15.1: the APRS slot is never off
+            self.off &= !(1 << APRS_SLOT); // HOME-15.3: APRS taking C (or its holder changing) turns it on
             self.out.push(RadioCmd::SlotOff(self.off));
         }
         if self.scan_mask & 1 << APRS_SLOT != 0 {

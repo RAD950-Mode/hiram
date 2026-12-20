@@ -156,16 +156,16 @@ ABC        -> =
 V/M        -> =
 STAR       -> =
 HASH       -> = | toast "Empty memory" "type digits first"
-0          -> =
-1          -> =
-2          -> =
-3          -> =
-4          -> =
-5          -> =
-6          -> =
-7          -> =
-8          -> =
-9          -> =
+0          -> DTMF dialer
+1          -> DTMF dialer
+2          -> DTMF dialer
+3          -> DTMF dialer
+4          -> DTMF dialer
+5          -> DTMF dialer
+6          -> DTMF dialer
+7          -> DTMF dialer
+8          -> DTMF dialer
+9          -> DTMF dialer
 SIDE1      -> = | Monitor { slot: 0, on: true } | toast "Monitor" "on: tap P1 again"
 SIDE2      -> =
 hold MENU  -> = | toast "No options here" ""

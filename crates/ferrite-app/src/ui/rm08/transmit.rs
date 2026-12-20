@@ -89,6 +89,9 @@ pub(super) fn render_transmit(this: Transmit, app: &mut App, lcd: &mut impl Pane
         // Fixed slots (HOME-4): the tone being sent is the red chip; power is pinned right, wide enough for
         // "No TX".
         let cy = y + 89;
+        // the 16 px chips (CHIP_H 21) reach into the Mic line's top rows: it draws again after them (DISP-31; seed 4
+        // of the monkey test: a broadcast station's retune changed the chips and left the Mic line cut)
+        app.forget(6, 1);
         if !ferrite_ui::fonts::LARGE {
             w::chip_slot(lcd, w::SLOT_MODE, cy, m.as_bytes(), TEXT, LINE, SURFACE); // Large: no room for the mode
         }

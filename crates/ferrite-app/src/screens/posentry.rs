@@ -219,6 +219,11 @@ impl View for PosEntry {
         Some(MENU_TIMEOUT_MS)
     }
 
+    /// KEY-24: the knob moves between the rows as ▲▼ do, keeping a typed row first.
+    fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
+        super::knob_rows(app, d, store);
+    }
+
     fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
         use Press::*;
         let mut s = self;

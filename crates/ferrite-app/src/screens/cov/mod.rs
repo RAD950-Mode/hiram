@@ -26,6 +26,7 @@ mod ui {
 mod edit;
 mod entry;
 mod fm;
+mod fox;
 mod gps;
 mod groups;
 mod hf;

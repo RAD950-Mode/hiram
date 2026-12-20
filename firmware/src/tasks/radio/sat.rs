@@ -3,7 +3,8 @@
 //! keyed on the other chip in full duplex (the downlink left receiving, `Path::key_up_fd`) or on a plain key-up in
 //! half duplex (SAT-11), with the access tone (the arming tone first, as the UI sends it, SAT-10). The relay never
 //! moves: a transponder that transmits is on 2 m and 70 cm (SAT-13), a receive-only downlink above HF (SAT-28),
-//! refused at load and here by `Cause::Auto`.
+//! refused at load and here by `Cause::Auto`. SAT-14.1: the downlink's audio (EARO) feeds the decoder a satellite's
+//! transponder carries, its squelch sent as the APRS slot's (SAT-14.3).
 
 use super::*;
 
@@ -171,6 +172,7 @@ impl Radio {
             if !keyed && SPEAKER_ON.load(core::sync::atomic::Ordering::Relaxed) {
                 speaker(false);
             }
+            self.aprs_squelch(false);
             self.live.mode = ModeLive::Sat { rssi: -127, open: false };
             return;
         }
@@ -182,6 +184,9 @@ impl Radio {
         let open = st.squelch_open || monitored;
         let hear = open && !(keyed && r.hd) && !self.muted;
         self.chip(n).af_out(if hear { AfOut::Normal } else { AfOut::Mute });
+        // SAT-14.3: the downlink's squelch is the APRS decoder's (a satellite's APRS transponder during its pass;
+        // the DSP task captures for AFSK only while the UI asked for it), never while the uplink is keyed
+        self.aprs_squelch(hear && !keyed);
         if keyed {
             // SAT-11.1 (decision 433): PB8 on silences the radio's own mic (decision 431), so full duplex keeps it as
             // any key-up has it (off, or held for a speaker mic, SND-12) and hears the downlink on PE4 alone.

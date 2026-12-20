@@ -971,6 +971,19 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 q(l, hits.as_bytes());
             }
         }
+        Screen::Fox(fx) => {
+            // fox hunt: the level and peak, the bar's and the graph's scales (bottom,top), the history's length
+            if let Some(l) = d.ln() {
+                use super::screens::fox::{dbm, range};
+                let st = &app.fox;
+                l.push(b"fox");
+                kq(l, "level", dbm(st.cur).as_bytes());
+                kq(l, "peak", dbm(st.peak).as_bytes());
+                kq(l, "bar", range(st.bar_scale(fx.col_ms()), b",").as_bytes());
+                kq(l, "scale", range(st.scale(), b",").as_bytes());
+                kn(l, "length", fx.secs() as u32);
+            }
+        }
         Screen::Counter(c) => {
             // TSRCH-6, TSRCH-11: the frequency (0 while listening) and level shown, live or the last hit's, held
             if let Some(l) = d.ln() {
@@ -2029,7 +2042,7 @@ fn card<S: ChannelStore>(app: &App, cx: &Cx<S>, s: u8, d: &mut Desc) {
         // the stations heard; C's own VFO (AM, say) is put aside meanwhile, so its chips would mislead.
         let data = cx.store.data();
         let mut last = Buf::<80>::new();
-        match app.aprs_card(data).filter(|k| matches!(k.holder, crate::aprs::Holder::Mode | crate::aprs::Holder::Pager)) {
+        match app.aprs_card(data).filter(|k| matches!(k.holder, crate::aprs::Holder::Mode | crate::aprs::Holder::Frames | crate::aprs::Holder::Pager)) {
             // LINK-19.4: APRS mode's bottom line as drawn (the last heard since power-on, APRS-17.2)
             Some(k) => last.push(k.line.as_bytes()),
             None => crate::aprs::last_text(data, &mut last),
@@ -2070,7 +2083,7 @@ fn card<S: ChannelStore>(app: &App, cx: &Cx<S>, s: u8, d: &mut Desc) {
                 crate::aprs::Holder::Beacon => kq(l, "line", k.line.as_bytes()),
                 crate::aprs::Holder::Pager => kn(l, "pages", app.pages_boot as u32), // DEC-20.2
                 // LINK-19.4: which count the small card shows now (APRS-17.2: "14 heard", 1 "3 /hr")
-                crate::aprs::Holder::Mode => kn(l, "turn", 0), // APRS-17.2.1: the small card no longer flips
+                crate::aprs::Holder::Mode | crate::aprs::Holder::Frames => kn(l, "turn", 0), // LINK-83: APRS mode's card // APRS-17.2.1: the small card no longer flips
             }
             if app.aprs_shared().is_some() {
                 // 1 APRS first, 2 A·B first (APRS-21, WATCH-17.3; the header says which, `aprs_card priority=`)
@@ -2143,6 +2156,7 @@ pub fn id(s: Screen) -> &'static str {
         Screen::Tones(_) => "Tones",
         Screen::Sstv(_) => "Sstv",
         Screen::Acars(_) => "Acars",
+        Screen::Fox(_) => "Fox",
         Screen::Text(_) => "Text",
         Screen::Save(_) => "Save",
         Screen::Confirm(_) => "Confirm",
@@ -2166,6 +2180,7 @@ pub fn id(s: Screen) -> &'static str {
         Screen::Link(_) => "Link",
         Screen::Hf(_) => "Hf",
         Screen::Alert(_) => "Alert",
+        Screen::MsgCard(_) => "MsgCard",
         Screen::Coming(_) => "Coming",
         Screen::Log(_) => "Log",
         Screen::Options(_) => "Options",

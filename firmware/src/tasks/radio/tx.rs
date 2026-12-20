@@ -406,8 +406,8 @@ impl Radio {
                 0
             };
             self.run(&st).await;
-            if e == txseq::Event::PreAlert {
-                self.tx_warn().await; // TX-30.6
+            if matches!(e, txseq::Event::PreAlert | txseq::Event::HotSoon) {
+                self.tx_warn().await; // TX-30.6, TX-38.1
             } else {
                 log(b"tx unkeyed by the sequencer ", e as u32);
                 if aux_end != 0 {

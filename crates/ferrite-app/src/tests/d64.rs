@@ -25,13 +25,12 @@ fn mode_follows_the_region() {
     }
 }
 
-/// VFO-2, SETUP-7, NAV-2, VFO-11 (ferrite#460, under discussion): today's spec, pinned. A band change brings the new
-/// band's default mode for the region, whatever mode the slot was in: in the UK the user's wide FM becomes NFM at
-/// ◀▶, and coming back to the first band brings back its frequency (VFO-1) but not the mode. A frequency typed on
-/// another band does the same; one typed on the same band keeps the mode. If #460 settles on a mode remembered per
-/// band, this test changes with the rule.
+/// VFO-2, SETUP-7, NAV-2, VFO-11, VFO-1.1 (ferrite#460, decision 595): a band change brings the mode last used on
+/// the new band, on that VFO, and a band not left yet its default for the region: in the UK the user's wide FM on
+/// 2 m becomes marine's NFM at ◀▶, and coming back to 2 m brings back its frequency (VFO-1) and its FM (VFO-1.1).
+/// A frequency typed on another band does the same; one typed on the same band keeps the mode.
 #[test]
-fn vfo_2_a_band_change_brings_the_regions_default_mode() {
+fn vfo_2_a_band_change_brings_the_mode_last_used_there() {
     let mut t = T::new();
     t.app.set_region(Some(Region::Uk), false);
     let mode = |t: &T| (t.app.slot(0).cfg().mode, t.app.slot(0).cfg().narrow);
@@ -41,16 +40,19 @@ fn vfo_2_a_band_change_brings_the_regions_default_mode() {
     let here = t.freq();
     t.tap(Key::Right);
     assert_eq!(crate::slot::band_name(t.freq()), "Marine");
-    assert_eq!(mode(&t), (1, true), "◀▶: the band's default for the region, not the user's FM");
+    assert_eq!(mode(&t), (1, true), "◀▶ to a band not left yet: its default for the region");
     t.tap(Key::Left);
     assert_eq!(t.freq(), here, "VFO-1: the frequency comes back");
-    assert_eq!(mode(&t), (1, true), "the mode doesn't (ferrite#460)");
-    t.app.change(crate::slot::Item::Mode, -1);
-    assert_eq!(mode(&t), (0, false));
+    assert_eq!(mode(&t), (0, false), "VFO-1.1: and so does the mode (ferrite#460)");
     crate::screens::entry::tune_vfo(&mut t.app, 0, here + 2_500);
     assert_eq!(mode(&t), (0, false), "a frequency on the same band keeps the mode");
     crate::screens::entry::tune_vfo(&mut t.app, 0, mhz(446));
-    assert_eq!(mode(&t), (1, true), "a frequency on another band: its default");
+    assert_eq!(mode(&t), (1, true), "a frequency on a band not left yet: its default");
+    t.app.change(crate::slot::Item::Mode, -1);
+    crate::screens::entry::tune_vfo(&mut t.app, 0, here);
+    assert_eq!(mode(&t), (0, false), "back on 2 m: its FM");
+    crate::screens::entry::tune_vfo(&mut t.app, 0, mhz(446));
+    assert_eq!(mode(&t), (0, false), "and 70 cm's FM picked there");
 }
 
 /// TSRCH-9: on a channel # saves the found tone into the record.

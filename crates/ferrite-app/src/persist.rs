@@ -182,7 +182,7 @@ macro_rules! settings_fields {
             scope_mode, spare_colour, aprs_mode, predictive, lpm, lpm_below, spare_tokens, backlight,
             keypad_light, leds, auto_off, auto_lock, dtmf_sidetone, arrival_tone,
         } bits {
-            show_hidden, chan_only, cable_log, aprs_fixed, scan_tx, acars_text, pocsag_named,
+            show_hidden, chan_only, cable_log, aprs_fixed, scan_tx, acars_text, pocsag_named, cw_rx,
         } then {
             pon, pon_text, tone_level, scan_resume, scan_prio, tail_mode, tail_phase, end_tone, dtmf_ms,
             dtmf_delay, cw_id, gps, gps_rxtx, arrival, kiss_port, pocsag_on, pocsag_freq, pocsag_cap,
@@ -439,7 +439,7 @@ pub const STATE_VERSION: u8 = 2;
 
 impl App {
     /// The App's part of what survives a power cycle: the active slot, watch, Battery Save and each slot (VFO or
-    /// channel mode, its VFO, the VFO's settings and band memories, its zone and position, the channel it is
+    /// channel mode, its VFO, the VFO's settings and band memories (frequency and mode, VFO-1), its zone and position, the channel it is
     /// on). The radio-wide [`Settings`] are saved apart, as the boot screen needs them before the App exists.
     pub fn save_state(&self, s: &mut dyn Sink) {
         STATE_VERSION.save(s);
@@ -455,6 +455,11 @@ impl App {
             sl.zone.save(s);
             sl.pos.save(s);
             sl.ch.map(|c| c.num).save(s);
+        }
+        // VFO-1.1: each VFO's mode per band, after the slots, so a record from before (and a reader from before,
+        // which stops at the slots) still works: bands with no byte come up in their region default
+        for sl in &self.slots {
+            sl.modes.save(s);
         }
     }
 
@@ -505,6 +510,9 @@ impl App {
             } else {
                 sl.vfo_mode = true;
             }
+        }
+        for sl in &mut self.slots {
+            sl.modes.load(r); // VFO-1.1: a record from before 0.9.17 has none (MODE_UNSET stays)
         }
         for s in 0..SLOTS as u8 {
             self.send_slot(s);

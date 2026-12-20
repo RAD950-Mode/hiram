@@ -188,6 +188,9 @@ pub struct Watch {
     after_tx: Option<u32>,
     /// WATCH-17.5: each chip's squelch rising ([`Watch::rising`]).
     rising: [bool; 2],
+    /// WATCH-8.1 (#615): the slot each chip was on when its slots were turned off (Battery Save's sleep), plus one,
+    /// a nibble per chip (0: none): it has the chip back first when they return.
+    parked: u8,
 }
 
 fn after(now: u32, t: u32) -> bool {
@@ -196,7 +199,7 @@ fn after(now: u32, t: u32) -> bool {
 
 impl Watch {
     pub const fn new() -> Self {
-        Watch { on: [None; 2], since: [0; 2], open: 0, closed_at: [0; SLOTS], recent: 0, pause_until: 0, pause_keep: 0, listening: [false; 2], got: [0; 2], last: [0; 2], after_tx: None, rising: [false; 2] }
+        Watch { on: [None; 2], since: [0; 2], open: 0, closed_at: [0; SLOTS], recent: 0, pause_until: 0, pause_keep: 0, listening: [false; 2], got: [0; 2], last: [0; 2], after_tx: None, rising: [false; 2], parked: 0 }
     }
 
     /// Pause for `secs` (WATCH-6, WATCH-16); 0 resumes now.
@@ -352,8 +355,9 @@ impl Watch {
                 }
                 // Open: it keeps the chip (a muted slot only for its dwell, HOME-15).
                 Some(s) if open & !c.muted & 1 << s != 0 => Some(s),
-                // WATCH-17.5: its squelch rising: the turn waits for the count
-                Some(s) if self.rising[n as usize] && listened[n as usize] && c.muted & 1 << s == 0 => Some(s),
+                // WATCH-17.5: its squelch rising: the turn waits for the count; the priority slot's muted or not
+                // (APRS-21.1: its decoder; ferrite#573: a muted Pager C lost each page's start)
+                Some(s) if self.rising[n as usize] && listened[n as usize] && (c.muted & 1 << s == 0 || p == Some(s)) => Some(s),
                 Some(s) => {
                     if now.wrapping_sub(self.since[n as usize]) < dwell(Some(s), active, prio, p.is_none() && prio & listen != 0, c.first) {
                         Some(s)
@@ -380,8 +384,20 @@ impl Watch {
                         }
                     }
                 }
-                None => (0..SLOTS as u8).map(|i| (active + i) % SLOTS as u8).find(|&x| mine(x)),
+                // WATCH-8.1 (#615): back from Battery Save's sleep, the slot whose turn it was goes on; then the
+                // active slot first.
+                None => {
+                    let p = (self.parked >> (4 * n) & 0xF).checked_sub(1).filter(|&x| mine(x));
+                    p.or_else(|| (0..SLOTS as u8).map(|i| (active + i) % SLOTS as u8).find(|&x| mine(x)))
+                }
             };
+            // WATCH-8.1 (#615): a chip whose slots are turned off (Battery Save's sleep leaves only the kept ones)
+            // keeps its place in the round; starting again from the active slot at every wake, a watched slot
+            // sharing the chip never had a turn inside the short on-phases beside APRS mode's C.
+            let off = self.on[n as usize].filter(|&s| next.is_none() && (c.set | 1 << active) & c.off & 1 << s != 0);
+            if next.is_some() || off.is_some() {
+                self.parked = self.parked & !(0xF << (4 * n)) | off.map_or(0, |s| s + 1) << (4 * n);
+            }
             if next != self.on[n as usize] {
                 self.since[n as usize] = now;
                 self.got[n as usize] = now; // retuned to another slot: reacquiring
@@ -632,6 +648,33 @@ pub fn listened(watch_set: u8, active: u8, tuned: &[Option<u8>; 2]) -> u8 {
 mod tests {
     use super::*;
     use crate::freq::mhz;
+
+    /// WATCH-8.1, PWR-19 (#615): Battery Save on, watch A+B with A (438.600, active) and B (439.000) sharing the UHF
+    /// chip, APRS mode's C (144.800) kept on the VHF chip. Run as the Radio task does (10 ms ticks; asleep, only C is
+    /// listened to; the squelch read on the chip the path had): past the 10 s hold, in the 300/300 ms cycle, B still
+    /// has turns with the receive path. It had none: every wake gave the UHF chip back to A, and A's look plus C's
+    /// turn filled the on-phase.
+    #[test]
+    fn battery_save_keeps_the_watched_slot_turns() {
+        use crate::rxsleep::{Level, RxSleep};
+        let mut c = Cfg { set: 0b111, active: 0, freq: [mhz(438) + 60_000, mhz(439), mhz(144) + 80_000], prio: 0b100, aprs: 0b100, first: true, ..Cfg::default() };
+        let (mut w, mut h, mut save) = (Watch::new(), Hop::new(), RxSleep::new(Level::L1, 0));
+        let mut heard = [0u32; SLOTS];
+        for t in (0..60_000u32).step_by(10) {
+            save.tick(t as u64, false);
+            c.off = if save.asleep() { !0b100 } else { 0 };
+            let listened = [h.chip() == Some(0), h.chip() == Some(1)];
+            let out = w.turn(t, &c, [false; 2], listened, false);
+            let path = h.next(t, &out, c.active);
+            if let Some(s) = path.and_then(|n| out.chip[n as usize]) {
+                if t >= 11_000 && !save.asleep() {
+                    heard[s as usize] += 10;
+                }
+            }
+        }
+        assert!(heard[0] > 2_000 && heard[2] > 2_000, "{heard:?}");
+        assert!(heard[1] > 2_000, "B never listened to between Battery Save's sleeps: {heard:?}");
+    }
 
     /// SQL-21: C open when an exclusive mode starts (a packet under way) is closed by it, A (the mode's slot) kept;
     /// no hang time follows, and the watch's turns after the mode leave C closed until it is heard open again.
@@ -959,6 +1002,23 @@ mod tests {
             w.rising([false; 2]);
             assert_eq!(w.turn(t + WATCHED_DWELL_MS + 30, &c, [false; 2], [true; 2], false).chip[0], Some(0), "cleared");
         }
+    }
+
+    /// WATCH-17.5 with APRS-21.1 (ferrite#573): the priority slot (APRS, KISS, Pager mode on C) whose squelch is
+    /// rising keeps its chip muted or not, as an open one does: a muted Pager C lost each page's start to A's turn.
+    #[test]
+    fn a_muted_priority_slot_waits_for_its_rising_squelch() {
+        let c = Cfg { set: 0b101, prio: 0b100, muted: 0b100, ..cfg() }; // A and C on chip 0, C muted
+        let mut w = Watch::new();
+        let mut t = 0;
+        while w.turn(t, &c, [false; 2], [true; 2], false).chip[0] != Some(2) {
+            t += 10;
+            assert!(t < 1_000);
+        }
+        w.rising([true, false]);
+        assert_eq!(w.turn(t + 400, &c, [false; 2], [true; 2], false).chip[0], Some(2), "past its turn, still rising");
+        w.rising([false; 2]);
+        assert_eq!(w.turn(t + 410, &c, [false; 2], [true; 2], false).chip[0], Some(0), "cleared: A's turn");
     }
 
     /// PWR-21.2: the chip the hop turns to by the next tick is named a tick early, never while a chip is heard or

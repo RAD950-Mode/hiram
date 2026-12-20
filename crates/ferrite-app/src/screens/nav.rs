@@ -128,6 +128,8 @@ pub enum Dest {
     Rtssb,
     /// Hiram Hub startup launcher (MENU 0 3 13).
     HiramHub,
+    /// Fox hunt (MENU 0 4 7): the active slot's signal level, big, with its peak and history.
+    FoxHunt,
     /// B15: frequency counter (MENU 0 3 2).
     Counter,
     /// B17: an alert (SAME, DSC distress).
@@ -282,6 +284,7 @@ impl Dest {
             Phased => ("Phased node", "20f", "B30"),
             Rtssb => ("SSB", "20g", "B31"),
             HiramHub => ("Hiram Hub", "20h", "B32"),
+            FoxHunt => ("Fox hunt", "-", "B27"),
             Counter => ("Frequency counter", "22", "B15"),
             Alert => ("Alert", "23", "B17"),
             Crossband => ("Crossband repeater", "19", "B18"),
@@ -364,7 +367,7 @@ impl Dest {
 }
 
 /// Every destination once (groups and lists by one example each), for tests and the screen inventory.
-pub const ALL: [Dest; 74] = {
+pub const ALL: [Dest; 75] = {
     use Dest::*;
     [
         Entry(1), ChannelEdit, Value(Item::Squelch), Tones, Text(super::text::TextFor::Callsign), PositionEntry, SaveChannel, AddRepeater, RangePreset,
@@ -374,7 +377,7 @@ pub const ALL: [Dest; 74] = {
         Browse, Zones, RangePresets, SkipList, Waypoints, WaypointGo, GpsPosition, HfRecent, Quick,
         Advanced, Group(5), Sub(9, 1), Status, About, Calibration, KeyTest, AdvSquelch, SsbConfirm, SsbPatch,
         LinkStatus, WriteProgress, PowerOff, EmptyBattery, Mailbox,
-        Group(1), Sub(4, 2), Value(Item::Power), FinishUpdate, Satellites, AutoReply, Sstv, Acars, AprsTraffic, SmartBeacon,
+        Group(1), Sub(4, 2), Value(Item::Power), FinishUpdate, Satellites, AutoReply, Sstv, Acars, AprsTraffic, SmartBeacon, FoxHunt,
     ]
 };
 
@@ -402,6 +405,7 @@ pub const MENU0: &[(&[u8], Dest)] = &[
     (&[4, 2, 1], Dest::Pages), // DEC-22
     (&[4, 5], Dest::Sub(4, 5)),
     (&[4, 5, 2], Dest::LocationCodes),
+    (&[4, 7], Dest::FoxHunt),
     (&[5, 9, 9], Dest::AutoReply),
     (&[5, 6, 6], Dest::SmartBeacon), // APRS-24.2
     (&[5, 1], Dest::AprsHeard),
@@ -602,7 +606,7 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         #[cfg(not(target_os = "none"))]
         Dest::Acars => super::acars::open(app),
         #[cfg(target_os = "none")]
-        Dest::Acars => {
+        Dest::Acars | Dest::FoxHunt => {
             app.show_toast(b"Hiram Edition", b"Not in this build", false);
             app.screen
         }
@@ -612,6 +616,8 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::Phased => phased::open(app),
         Dest::Rtssb => super::rtssb::open(app),
         Dest::HiramHub => super::hiram::open(app),
+        #[cfg(not(target_os = "none"))]
+        Dest::FoxHunt => super::fox::open(app),
         #[cfg(not(target_os = "none"))]
         Dest::Alert => Screen::Alert(super::alert::Alert { silenced: false }),
         // Every destination has its own screen now; a new one shows the placeholder until it is built.

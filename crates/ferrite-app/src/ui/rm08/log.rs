@@ -175,6 +175,10 @@ fn detail(app: &mut App, lcd: &mut impl Panel, e: &Event, i: u16, cx: &Cx<impl C
             add("Waypoint", e.name.as_bytes());
             add("Arrival", e.text.as_bytes());
         }
+        Src::Cw => {
+            add("Heard", e.text.as_bytes()); // DEC-25.3: the callsign is the title
+            add("Slot", &[w::LETTERS[e.slot as usize % 3]]);
+        }
     }
     if let Some(p) = e.pos {
         let mut pb = Buf::<32>::new();

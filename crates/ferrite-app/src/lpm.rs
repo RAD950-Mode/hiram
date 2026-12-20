@@ -54,6 +54,12 @@ impl App {
         self.batt = pct;
     }
 
+    /// [`App::battery`] from the gauge's shown level: while it settles (SBAR-9.3, PWR-22.3: the power-up reading
+    /// comes in low and climbs, #658) Auto has no reading, so a sagged first figure can't put it in.
+    pub fn battery_shown(&mut self, pct: u8, settling: bool) {
+        self.battery(if settling { BATT_UNKNOWN } else { pct });
+    }
+
     /// 0 7 7 2 set (the menu, `set`, #): Off leaves, On enters, Auto looks at the battery from now (a hold from
     /// leaving by the keys is forgotten).
     pub(crate) fn set_lpm_mode(&mut self, m: u8) {
@@ -264,7 +270,9 @@ impl App {
         if live.slots.iter().any(|s| s.scanning) {
             r |= why::SCAN;
         }
-        if live.mode != ModeLive::Off {
+        // Fox hunt (MENU 0 4 7) as the exclusive modes: its graph scrolls a column every 22-267 ms and redraws whole each
+        // time (a third of the screen, about 0.3 s at 24 MHz: under SAFE-8.4's 0.5 s, so the slow reason never steps in)
+        if live.mode != ModeLive::Off || matches!(self.screen, Screen::Fox(_)) {
             r |= why::MODE;
         }
         if live.tx.keyed || self.radio.keyed.is_some() || matches!(self.screen, Screen::Transmit(_) | Screen::Emergency(_)) {

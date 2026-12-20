@@ -1231,6 +1231,7 @@ fn setup_ui_boot(
             });
         }
     }
+    dev.battery_settling = true;
     dev.ram_statics = crate::hal::sys::statics(); // SELF-9.2
     // About and Self-test (SELF-5 to SELF-7): what the boot checks found. The BK4829s from the Radio task's
     // snapshot below; the SI4732 isn't tested at boot; the SSB patch's state is the store's (kept up below:
@@ -1416,8 +1417,8 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             } else {
                 let mv = ferrite_core::txcal::battery_mv(raw) as i32 + dev.selftest.battery_trim as i32 * 10;
                 dev.battery_mv = mv.max(0) as u16;
-                (dev.battery_pct, dev.battery_low, dev.battery_cutoff) = (s.pct, s.low, s.cutoff);
-                app.battery(s.pct); // PWR-24.3: Low Power Mode's Auto
+                (dev.battery_pct, dev.battery_low, dev.battery_cutoff, dev.battery_settling) = (s.pct, s.low, s.cutoff, s.settling);
+                app.battery_shown(s.pct, s.settling); // PWR-24.3: Low Power Mode's Auto
             }
             // The cable log (TERM-28): the battery every 10 s (no charger-detect input is known on this board):
             // the reading now, the averaged one the % comes from, and the %.

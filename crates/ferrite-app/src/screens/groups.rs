@@ -195,6 +195,8 @@ const G4: Items = items!(
     "DTMF decode|On|", txtc!("DTMF digits heard, on the slot's card."),
     "Popups|On|", txtc!("A 3 s toast for each decode."),
     "Weather alerts|On|", txtc!("SAME and your location codes."),
+    "CW decode|Off|", txtc!("A repeater's Morse ID, on the slot's card. Uses more battery."),
+    "Fox hunt||", txtc!("The signal level, big, with its peak and history."),
 );
 const G5: Items = items!(
     "Heard||", txtc!("Stations heard, newest first."),
@@ -504,7 +506,7 @@ pub(crate) const DRY_ONLY_WHY: &str = "always on";
 pub(crate) fn greyed(app: &App, p: &[u8]) -> Option<&'static str> {
     match p {
         [4, 5, ..] if !app.set.wx_region() => Some("US/CA only"), // WX-3
-        [5, 6, 1] if app.set.kiss_on() => app.kiss_holds_aprs(), // KISS-10 (0 5 3 stays open: it turns KISS off)
+        [5, 6, 1] if app.kiss_holds_aprs().is_some() => app.kiss_holds_aprs(), // KISS-10, LINK-83 (0 5 3 stays open)
         [7, 7, 1] if crate::NO_BSAVE => Some(crate::NO_BSAVE_WHY), // Battery Save: the RM-08 has none (13.8 V)
         [7, 7, 2 | 3] if ferrite_core::model::NO_LPM => Some(crate::NO_BSAVE_WHY), // Low Power Mode: none on the RM-08
         [8, 8, 5] if !app.radio.tx_built => Some("not in this build"), // TX-48
@@ -699,7 +701,7 @@ pub(crate) fn all_values() -> std::vec::Vec<([u8; 3], std::vec::Vec<std::string:
 /// that change only on the radio: PIN, region, Extend TX), and for most of them all the menu needs. A new
 /// setting is one row here (and its field, default and place in `persist.rs`).
 #[cfg_attr(target_os = "none", link_section = ".slow_rodata")]
-static SETTINGS: [Setting; 113 + cfg!(feature = "bench") as usize + 3 * cfg!(feature = "bt-audio") as usize + cfg!(feature = "drive-view") as usize] = [
+static SETTINGS: [Setting; 114 + cfg!(feature = "bench") as usize + 3 * cfg!(feature = "bt-audio") as usize + cfg!(feature = "drive-view") as usize] = [
     field!([1, 1, 0], special),
     field!([1, 2, 0], special),
     field!([1, 3, 0], scan_prio: u8, Kind::Round(SCAN_PRIOS, prio_text), Nothing),
@@ -727,6 +729,7 @@ static SETTINGS: [Setting; 113 + cfg!(feature = "bench") as usize + 3 * cfg!(fea
     field!([4, 3, 0], dtmf_rx: bool, Kind::Flip(&ON_OFF), Nothing), // DEC-6
     field!([4, 4, 0], popups: bool, Kind::Flip(&ON_OFF), Nothing),
     field!([4, 5, 1], same: bool, Kind::Flip(&ON_OFF), Nothing),
+    field!([4, 6, 0], cw_rx: bool, Kind::Flip(&ON_OFF), Nothing), // DEC-25
     field!([5, 3, 0], special),
     field!([5, 4, 0], special), // MENU-31: typed as a frequency
     field!([5, 5, 1], special), // APRS-30

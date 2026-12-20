@@ -34,6 +34,9 @@ pub static INPUT: Channel<M, Input, 16> = Channel::new();
 /// Alerts the decoders heard (SAME headers), to the UI task: it raises the alert screen (`App::same_alert`).
 /// Two deep: a second header (SAME repeats each three times) waits while the first is shown.
 pub static ALERTS: Channel<M, SameDecoded, 2> = Channel::new();
+/// DEC-25.3: a slot's CW text, finished 5 s after its last character (the Radio task to the UI task, which logs a
+/// callsign).
+pub static CW_DONE: Channel<M, ferrite_core::msg::CwDone, 2> = Channel::new();
 
 /// RAD950 decoded frames from the DSP task (`DspCmd::Rad950Finish`) to the UI task.
 pub static RAD950_RX: Channel<M, ferrite_core::rad950::urad950::Decoded, 8> = Channel::new();

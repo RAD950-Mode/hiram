@@ -65,9 +65,10 @@ fn a_later_star_only_unmutes() {
     assert_eq!(toast(&t).0, "Slot A unmuted");
 }
 
-/// HOME-15.1, APRS-2: the APRS slot keeps Normal and Muted: \* on C in APRS mode never turns it off.
+/// HOME-15.3, APRS-2: \* alone on C in APRS mode only toggles its mute; its off needs \* \* within a second
+/// (`star_star_turns_the_aprs_slot_off`).
 #[test]
-fn aprs_slot_is_never_off() {
+fn aprs_slot_star_alone_only_mutes() {
     let mut t = T::new();
     t.app.set_aprs_mode(true);
     if crate::C_DATA_ONLY {
@@ -79,6 +80,7 @@ fn aprs_slot_is_never_off() {
     let muted = t.app.mute & 0b100 != 0;
     for _ in 0..3 {
         t.tap(Key::Star);
+        t.wait(1500); // past HOME-15.1's second
         assert_eq!(t.app.off, 0);
     }
     assert_ne!(t.app.mute & 0b100 != 0, muted, "three presses: flipped three times");

@@ -71,7 +71,12 @@ impl App {
             if BANDS[b].mode == 0 && s.cfg.mode <= 1 {
                 s.cfg.mode = crate::slot::band_mode(b, region);
                 s.cfg.narrow = crate::slot::mode_narrow(s.cfg.mode);
-                s.cfg.narrow = crate::slot::mode_narrow(s.cfg.mode);
+            }
+            // ...and so does the mode kept for each other FM band (VFO-1.1): it comes back as the region's
+            for (k, d) in BANDS.iter().enumerate() {
+                if d.mode == 0 && s.kept_mode(k) <= 1 {
+                    s.keep_mode(k, crate::MODE_UNSET);
+                }
             }
             if s.cfg != was && s.vfo_mode {
                 self.send_slot(i as u8);
@@ -87,8 +92,7 @@ impl App {
         let s = &mut self.slots[a];
         let b = band_near(f);
         if band_near(s.vfo) != b || !s.vfo_mode {
-            s.cfg.mode = crate::slot::band_mode(b, region);
-                s.cfg.narrow = crate::slot::mode_narrow(s.cfg.mode);
+            s.band_mode_change(band_near(s.vfo), b, region); // VFO-1.1 (the same band: its own mode stays)
             s.cfg.step = band_step(b, region);
             (s.cfg.offset, s.cfg.split) = (0, false);
         }

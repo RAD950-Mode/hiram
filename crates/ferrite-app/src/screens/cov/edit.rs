@@ -87,3 +87,19 @@ fn memories_full() {
     t.tap(Key::Slot); // nothing in the list
     assert!(matches!(t.screen(), Screen::Dtmf(_)));
 }
+
+/// KEY-24, DTMF-14: the knob moves through the memory list as ▲▼ do, clockwise to the next, wrapping.
+#[test]
+fn knob_moves_the_memories() {
+    let mut t = T::new();
+    t.open(Dest::DtmfMemories);
+    let cur = |t: &T| match t.screen() {
+        Screen::Dtmf(d) => d.cur,
+        s => panic!("not DTMF: {}", s.name()),
+    };
+    assert_eq!(cur(&t), 0);
+    t.knob(2);
+    assert_eq!(cur(&t), 2);
+    t.knob(-3);
+    assert_eq!(cur(&t), crate::data::DTMF_MEMS - 1, "wraps");
+}

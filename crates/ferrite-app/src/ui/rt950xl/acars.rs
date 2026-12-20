@@ -1,5 +1,5 @@
-//! ACARS's drawing in Ferrite XL (`ui-rt950xl`): the RT-950's pages as they are, in its 12 px text (a follow-up: their
-//! 16 px layout), the strip under XL's taller status bar.
+//! ACARS's drawing in Ferrite XL (`ui-rt950xl`): a message on two pages (ACARS-7.2): its rows, then its text in 16 px;
+//! the heading in the RT-950's 12 px, the strip under XL's taller status bar.
 
 use crate::screens::acars::*;
 use crate::screens::Cx;
@@ -153,31 +153,51 @@ pub(crate) fn render_detail(this: Acars, app: &mut App, lcd: &mut impl Panel, cx
             rows[k].2 = TEXT;
         }
     }
-    // the text, wrapped, from the line scrolled to; its scroll cue first, so the rows never draw another page's
-    let ty = 90 + rows.iter().map(|r| w::kv_h(&w::KV_DETAIL, r.1.as_bytes(), 0)).sum::<i32>() + 6;
-    let shown = ((w::HINT_Y - 2 - ty) / 17).max(1);
-    let total = lines(text, 220, &mut |_, _| {});
-    let max = (total - shown).clamp(0, 255) as u8;
+    // Two pages (the 16 px rows fill the screen): `line` 0 is the rows, with a cue to the text under them; from 1
+    // the text, wrapped and drawn in BODY, scrolled a line a click from `line - 1`. ▼ from the rows goes to the text,
+    // ▲ at the text's top back (ACARS-7.2).
+    let total = lines(text, 224, &mut |_, _| {});
+    let (ty, step) = (96, BODY_LINE);
+    let shown = ((w::HINT_Y - 2 - ty) / step).max(1);
+    // no text: no second page
+    let max = if text.is_empty() { 0 } else { (1 + (total - shown).max(0)).clamp(1, 255) as u8 };
     if this.line > max {
         app.screen = Screen::Acars(Acars { line: max, ..this });
     }
-    app.scroll_cue(lcd, (0, 0), ty, shown * 17, total > shown, this.line.min(max) as u32, shown as u32, total as u32);
-    let mut y = 90;
-    for (k, (l, v, c)) in rows.iter().enumerate() {
-        y = app.kv(lcd, k, y, 0, &w::KV_DETAIL, l, v.as_bytes(), *c, false);
-    }
-    let skip = this.line.min(max) as i32;
-    if app.dirty(R_NOTE, Mix::new().h(&text).h(&ty).h(&skip).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, ty - 6, 240, w::HINT_Y - ty + 6, BG, |lcd| {
-            if text.is_empty() {
-                lcd.text4(8, ty + 13, b"No text", &UI_12, DIM, BG);
-            }
-            lines(text, 220, &mut |k, s| {
-                if (skip..skip + shown).contains(&k) {
-                    lcd.text4(8, ty + 13 + (k - skip) * 17, s, &UI_12, TEXT, BG);
+    let line = this.line.min(max);
+    if line == 0 {
+        app.scroll_cue(lcd, (0, 0), 90, 0, false, 0, 0, 0);
+        let mut y = 90;
+        for (k, (l, v, c)) in rows.iter().enumerate() {
+            y = app.kv(lcd, k, y, 0, &w::KV_DETAIL, l, v.as_bytes(), *c, false);
+        }
+        if app.dirty(R_NOTE, Mix::new().h(&y).h(&text.is_empty()).get()) {
+            ferrite_ui::canvas::banded(lcd, 0, y, 240, w::HINT_Y - y, BG, |lcd| {
+                if y + step <= w::HINT_Y - 2 {
+                    let cue: &[u8] = if text.is_empty() { b"No text" } else { b"The text: next page" };
+                    lcd.text4(8, y + 4 + BODY_ASC, cue, &BODY, if text.is_empty() { DIM } else { SUB }, BG);
                 }
             });
-        });
+        }
+    } else {
+        // the rows' regions marked as not drawn, so they draw again on the way back
+        for k in 0..rows.len() {
+            app.dirty(R_ROW + k, 0);
+        }
+        let skip = line as i32 - 1;
+        app.scroll_cue(lcd, (0, 0), ty, shown * step, total > shown, skip as u32, shown as u32, total as u32);
+        if app.dirty(R_NOTE, Mix::new().h(&text).h(&skip).h(&1u8).get()) {
+            ferrite_ui::canvas::banded(lcd, 0, 90, 240, w::HINT_Y - 90, BG, |lcd| {
+                if text.is_empty() {
+                    lcd.text4(8, ty + BODY_ASC, b"No text", &BODY, DIM, BG);
+                }
+                lines(text, 224, &mut |k, s| {
+                    if (skip..skip + shown).contains(&k) {
+                        lcd.text4(8, ty + BODY_ASC + (k - skip) * step, s, &BODY, TEXT, BG);
+                    }
+                });
+            });
+        }
     }
 }
 

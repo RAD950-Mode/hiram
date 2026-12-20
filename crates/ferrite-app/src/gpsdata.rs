@@ -141,7 +141,8 @@ impl GpsAuto {
 pub fn auto_step(app: &mut crate::App, data: &dyn Data, alarm: bool, now: u32) {
     // LINK-72.1: asked apart from the fix, which hides the phone's behind the radio's own (else, once the module had
     // a fix, APRS would keep it awake for good)
-    let n = needs(app, alarm, data.phone_send());
+    let mut n = needs(app, alarm, data.phone_send());
+    n.aprs |= app.aprs_positions() && data.beacon().fix_wait; // GPS-33.1: Beacon now waiting powers Auto too
     let fix = data.fix().is_some_and(|f| f.age_s != FIXED_AGE && !f.phone); // the radio's own fix (GPS-3.1)
     let (mode, lpm) = (app.settings().gps, app.low_power());
     app.gps_auto.step(now, mode, lpm, n, fix);
@@ -154,14 +155,17 @@ pub fn auto_step(app: &mut crate::App, data: &dyn Data, alarm: bool, now: u32) {
 pub fn demand(app: &crate::App, data: &dyn Data, alarm: bool, now_ms: u32) -> GpsDemand {
     use crate::screens::gps::Page;
     let phased = matches!(app.screen(), crate::Screen::Phased(_));
-    let watch = alarm || matches!(app.screen(), crate::Screen::Gps(_)) || phased || app.rad950_open();
+    let mut watch = alarm || matches!(app.screen(), crate::Screen::Gps(_)) || phased || app.rad950_open();
     let sky = matches!(app.screen(), crate::Screen::Gps(g) if matches!(g.page, Page::Position | Page::Satellites));
     let (mut track, mut beacon_at) = (false, None);
     if app.aprs_positions() {
         let c = data.aprs_cfg();
+        let b = data.beacon();
         track = c.smart();
+        // GPS-33.1: a beacon waiting for a fresh fix keeps the module awake (a wake now, not the next planned one)
+        watch |= b.fix_wait;
         // Due now or overdue (waiting for a fix, the relay or a callsign) holds nothing: the minute wakes bring the fix.
-        beacon_at = data.beacon().next_s.filter(|&s| s > 0).map(|s| now_ms.wrapping_add(s.saturating_mul(1000)));
+        beacon_at = b.next_s.filter(|&s| s > 0).map(|s| now_ms.wrapping_add(s.saturating_mul(1000)));
     }
     GpsDemand { on: app.gps_cfg().on, watch, track, beacon_at, sky, stationary: phased }
 }
@@ -618,7 +622,7 @@ mod tests {
     /// timed beacon (APRS mode on only); GPS-34.3: the position or satellites page asks for GSV every fix.
     #[test]
     fn demand_from_the_app() {
-        struct D(crate::aprs::AprsCfg, Option<u32>);
+        struct D(crate::aprs::AprsCfg, Option<u32>, bool);
         impl Data for D {
             fn version(&self) -> u32 {
                 0
@@ -627,18 +631,22 @@ mod tests {
                 self.0
             }
             fn beacon(&self) -> crate::data::Beacon {
-                crate::data::Beacon { waiting: false, next_s: self.1, ..Default::default() }
+                crate::data::Beacon { waiting: false, next_s: self.1, fix_wait: self.2, ..Default::default() }
             }
         }
         let mut app = crate::App::new(crate::tests::set(), crate::tests::alert());
         app.settings_mut().gps = crate::settings::GPS_ON; // Auto by default (GPS-1.4)
-        let timed = D(crate::aprs::AprsCfg { beacon: 2 + 3, ..crate::aprs::AprsCfg::DEFAULT }, Some(400)); // 10 minutes
+        let timed = D(crate::aprs::AprsCfg { beacon: 2 + 3, ..crate::aprs::AprsCfg::DEFAULT }, Some(400), false); // 10 minutes
         let d = demand(&app, &timed, false, 1000);
         assert_eq!(d, GpsDemand { on: true, watch: false, track: false, beacon_at: None, sky: false, stationary: false }, "APRS mode off: no beacon");
         app.set_aprs_mode(true);
         assert_eq!(demand(&app, &timed, false, 1000).beacon_at, Some(401_000));
         assert!(demand(&app, &timed, true, 1000).watch, "the arrival alarm");
-        let smart = D(crate::aprs::AprsCfg { beacon: crate::aprs::SMART as u8, ..crate::aprs::AprsCfg::DEFAULT }, None);
+        // GPS-33.1: a beacon waiting for a fresh fix keeps the module awake
+        let waiting = D(crate::aprs::AprsCfg { beacon: 2 + 3, ..crate::aprs::AprsCfg::DEFAULT }, Some(0), true);
+        assert!(demand(&app, &waiting, false, 1000).watch, "a beacon waiting for a fix");
+        assert!(!demand(&app, &timed, false, 1000).watch);
+        let smart = D(crate::aprs::AprsCfg { beacon: crate::aprs::SMART as u8, ..crate::aprs::AprsCfg::DEFAULT }, None, false);
         assert!(demand(&app, &smart, false, 0).track);
         app.open(crate::screens::nav::Dest::GpsPosition);
         assert!(demand(&app, &smart, false, 0).watch, "the GPS screen");
@@ -766,6 +774,27 @@ mod tests {
         app.settings_mut().fixed_on = false;
         app.set_aprs_select(0);
         assert!(!needs(&app, false, false).aprs, "Off needs nothing");
+    }
+
+    /// GPS-33.1: with beacons Off (no GPS-1.5 need), a Beacon now waiting for a fresh fix powers Auto's module.
+    #[test]
+    fn auto_powers_for_a_beacon_waiting() {
+        struct W;
+        impl Data for W {
+            fn version(&self) -> u32 {
+                0
+            }
+            fn beacon(&self) -> crate::data::Beacon {
+                crate::data::Beacon { fix_wait: true, ..Default::default() }
+            }
+        }
+        let mut app = auto_app();
+        app.set_aprs(crate::aprs::AprsCfg { beacon: 0, ..crate::aprs::AprsCfg::DEFAULT });
+        app.set_aprs_mode(true);
+        auto_step(&mut app, &F(false), false, 0);
+        assert!(!app.gps_cfg().on, "beacons off: no need");
+        auto_step(&mut app, &W, false, 1_000);
+        assert!(app.gps_cfg().on, "a beacon waiting for a fix");
     }
 
     /// GPS-1.5: when the last need ends the module powers off a minute later, and a screen closed and opened

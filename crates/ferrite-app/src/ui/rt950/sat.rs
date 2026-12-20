@@ -412,7 +412,7 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, s: SatScr, live: &L
     }
     // the transponder, arming tone, trim, duplex and the elements' age (SAT-9, SAT-10, SAT-11)
     let mut info = Buf::<48>::new();
-    info.set(t.kind.name().as_bytes());
+    info.set(crate::sat::tp_label(&sat, &pr).as_bytes()); // SAT-14.1: "SSTV" for one carrying SSTV
     if t.arm != 0 && !up {
         let mut a = Buf::<12>::new();
         tone(t.arm, &mut a);

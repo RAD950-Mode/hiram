@@ -621,7 +621,7 @@ mod tx {
                         let mut s = Steps::default();
                         let ev = seq.tick(&cfg, batt_ok, &mut path, t, &mut s);
                         pins.run(&s, dry, level).map_err(|m| at(&m))?;
-                        if let Some(ev) = ev.filter(|&x| x != Event::PreAlert) {
+                        if let Some(ev) = ev.filter(|&x| !matches!(x, Event::PreAlert | Event::HotSoon)) {
                             cuts[ev as usize] += 1;
                             timed_out |= ev == Event::Timeout;
                         }

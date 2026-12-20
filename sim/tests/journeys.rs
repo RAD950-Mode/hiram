@@ -646,7 +646,8 @@ fn layout_change_on_home_leaves_nothing_behind() {
 }
 
 /// A VFO set to FM where the region's default is NFM (Europe) stays FM through a slot switch and a power cycle
-/// (PWR-17.1); only a band change brings the new band's mode (NAV-2, VFO-4). From a Discord report (ferrite#97).
+/// (PWR-17.1), and comes back on 2 m after a band change, power cycle included (VFO-1.1, ferrite#460); a band not
+/// left yet brings the region's mode (NAV-2, VFO-4). From a Discord report (ferrite#97).
 #[test]
 fn vfo_fm_survives_slot_switch_and_power_cycle() {
     use ferrite_core::txplan::Region;
@@ -673,8 +674,18 @@ fn vfo_fm_survives_slot_switch_and_power_cycle() {
     r.expect_screen("Home");
     assert_eq!(mode(&r), (true, 0), "a power cycle keeps FM");
     assert_eq!(r.sim.app().slot(0).vfo, mhz(145) + 50_000);
-    r.run("press RIGHT; wait 300ms; press LEFT; wait 500ms");
-    assert_eq!(mode(&r), (true, 1), "a band change brings the band's NFM (NAV-2)");
+    r.run("press RIGHT; wait 500ms");
+    assert_eq!(mode(&r), (true, 1), "marine, not left yet: the region's NFM (VFO-1.1)");
+    r.run("press LEFT; wait 500ms");
+    assert_eq!(mode(&r), (true, 0), "back on 2 m: its FM comes back (VFO-1.1, ferrite#460)");
+    r.run("press RIGHT; wait 3s");
+    r.event(Event::PowerSwitch);
+    r.wait(3000);
+    r.event(Event::PowerSwitch);
+    r.wait(4000);
+    r.expect_screen("Home");
+    r.run("press LEFT; wait 500ms");
+    assert_eq!(mode(&r), (true, 0), "2 m's FM survives a power cycle on another band (VFO-1.1)");
 }
 
 /// The scope strip's edge label ("+112k" on the RT-950's 240 px, "+152k" on the RM-08's 320): (W - 16) / 4 bars of

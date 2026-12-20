@@ -144,7 +144,7 @@ fn is_distress(e: &Event) -> bool {
 fn title(e: &Event, b: &mut Buf<24>, row: bool) {
     b.clear();
     match e.src {
-        Src::Aprs | Src::Ais | Src::Gps => b.push(e.name.as_bytes()),
+        Src::Aprs | Src::Ais | Src::Gps | Src::Cw => b.push(e.name.as_bytes()),
         Src::Pocsag if !e.name.is_empty() => b.push(e.name.as_bytes()),
         Src::Pocsag => {
             let _ = if row { uwrite!(b, "{}", e.id) } else { uwrite!(b, "Capcode {}", e.id) };
@@ -260,6 +260,7 @@ impl Event {
             Src::Dtmf => b"DTMF sequence",
             Src::Selcall => b"Selcall",
             Src::Gps => b"Waypoint arrival",
+            Src::Cw => b"CW ID",
         }
     }
 }

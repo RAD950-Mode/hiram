@@ -184,15 +184,15 @@ fn typing_a_frequency() {
     assert!(matches!(t.screen(), Screen::Hf(Hf { n: 0, .. })));
 }
 
-/// HF-14: the options page: step, bandwidth and AGC turn with \u{25c0}\u{25b6} or OK; the recent list opens with OK
-/// and # clears it; 0 is the full menu.
+/// HF-14: the options page: step, bandwidth and AGC turn with \u{25c0}\u{25b6} or OK, and the knob moves the selection as
+/// \u{25b2}\u{25bc} do (KEY-24.1); the recent list opens with OK and # clears it; 0 is the full menu.
 #[test]
 fn options_page() {
     let mut t = open(255);
     t.hold(Key::Menu);
     assert!(matches!(t.screen(), Screen::Hf(Hf { menu: true, row: 0, .. })));
     t.shows("Full menu");
-    t.reads("hints \"Knob\" \"Change\" \"0\" \"Full menu\" \"BACK\" \"Back\"");
+    t.reads("hints \"<>\" \"Change\" \"0\" \"Full menu\" \"BACK\" \"Back\"");
     let h0 = t.app.set.hf;
     t.tap(Key::Menu); // the step, one on
     assert_eq!(t.app.set.hf.step, (h0.step + 1) % 4);
@@ -200,9 +200,14 @@ fn options_page() {
     t.tap(Key::Right);
     assert_eq!(t.app.set.hf.bw, (h0.bw + 1) % 4);
     t.shows("4 kHz");
-    t.tap(Key::Digit(3));
-    t.knob(1);
+    t.knob(1); // KEY-24.1: the knob moves to AGC, changing nothing
+    assert!(matches!(t.screen(), Screen::Hf(Hf { row: 2, .. })));
+    assert_eq!(t.app.set.hf.agc, h0.agc);
+    t.tap(Key::Right);
     assert_eq!(t.app.set.hf.agc, (h0.agc + 1) % (crate::settings::AGC_MAX + 1));
+    t.knob(-1);
+    assert!(matches!(t.screen(), Screen::Hf(Hf { row: 1, .. })));
+    t.knob(1);
     t.tap(Key::Up);
     t.tap(Key::Up);
     t.tap(Key::Up); // wraps to the recent list

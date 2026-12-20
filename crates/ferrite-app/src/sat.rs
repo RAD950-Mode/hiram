@@ -9,7 +9,7 @@ use ferrite_core::msg::RadioCmd;
 use ferrite_core::sat::data::{Prefs, SatData, State};
 use ferrite_core::sat::look::{Look, Observer};
 use ferrite_core::sat::pass::Pass;
-use ferrite_core::sat::{Sat, Transponder};
+use ferrite_core::sat::{Decoder, Sat, Transponder};
 
 /// The slot number satellite mode transmits as (the Radio task's key-up with the uplink chip, SAT-11).
 pub const SAT_SLOT: u8 = 4;
@@ -67,11 +67,13 @@ pub struct SatUi {
     ///
     /// [`AWAKE_S`]: crate::screens::sat::AWAKE_S
     pub awake_until: u32,
+    /// SAT-14.1: the decoder the open pass page's transponder carries, running now (None: none, or no pass page).
+    pub dec: Option<Decoder>,
 }
 
 impl SatUi {
     pub const fn new() -> SatUi {
-        SatUi { utc: None, by_gps: false, here: None, lead: LEAD_START, alarm_lead: 0, fired: false, toast_at: 0, cur: None, armed: 0, arm_until: 0, sent: (0, 0, 0, false, 0), sent_s: 0, awake_until: 0 }
+        SatUi { utc: None, by_gps: false, here: None, lead: LEAD_START, alarm_lead: 0, fired: false, toast_at: 0, cur: None, armed: 0, arm_until: 0, sent: (0, 0, 0, false, 0), sent_s: 0, awake_until: 0, dec: None }
     }
 }
 
@@ -88,6 +90,17 @@ pub fn corrected(t: &Transponder, l: &Look, p: &Prefs) -> (Freq10, Freq10) {
         up_base
     };
     ((down as i32 + p.trim as i32) as Freq10, up)
+}
+
+/// The transponder the pass page works: the one picked, or the first when the satellite holds fewer now (as
+/// [`App::sat_cur`] falls back).
+pub fn tp_index(s: &Sat, pr: &Prefs) -> u8 {
+    if s.tp(pr.tp).is_some() { pr.tp } else { 0 }
+}
+
+/// SAT-14.1: what the pass page calls its transponder ("SSTV" for one carrying SSTV, else its kind's name).
+pub fn tp_label(s: &Sat, pr: &Prefs) -> &'static str {
+    s.tp_name(tp_index(s, pr))
 }
 
 impl App {
@@ -168,6 +181,7 @@ impl App {
             d.set_min_el(min);
             d.tick(now, obs, open, BUDGET);
         }
+        self.sat.dec = self.sat_dec_now(open);
         let Some(now) = now else { return };
         self.alarm_tick(now);
         if open && self.radio.mode == crate::screens::activity::Mode::Sat {
@@ -264,6 +278,22 @@ impl App {
         let pr = d.prefs(p.sat);
         let t = *s.tp(pr.tp).or(s.tp(0))?;
         Some((p, s, t, pr))
+    }
+
+    /// SAT-14.1: the decoder that runs now: the open pass page's transponder's (SSTV or APRS), with satellite mode
+    /// running and the SSTV screen not open over it; None otherwise. Kept by [`App::sat_tick`].
+    pub fn sat_decoder(&self) -> Option<Decoder> {
+        self.sat.dec.filter(|_| !self.sstv.open)
+    }
+
+    /// SAT-14.1: the decoder for this tick (the satellite's record read once a tick, as the retune reads it). None
+    /// in Low Power Mode (PWR-24.4: the decoders off; satellite mode is closed there too).
+    fn sat_dec_now(&self, open: bool) -> Option<Decoder> {
+        if !open || self.low_power() || self.radio.mode != crate::screens::activity::Mode::Sat || !self.sat_on_pass() {
+            return None;
+        }
+        let (_, s, _, pr) = self.sat_cur()?;
+        s.decoder(tp_index(&s, &pr))
     }
 
     /// SAT-8: the downlink retuned once a second; the uplink and tone sent with it (the Radio task uses them at
@@ -376,7 +406,8 @@ impl App {
 }
 
 /// The simulator's and bench builds' satellites: data.ferritefw.dev's fixture (CelesTrak elements of Oct 31,
-/// 2026, SatNOGS transponders; CC BY-SA 4.0), as Console would send them; SO-50's arming tone added (SAT-10).
+/// 2026, SatNOGS transponders; CC BY-SA 4.0), as Console would send them; SO-50's arming tone added (SAT-10), the
+/// ISS's SSTV downlink on 145.800 MHz (SAT-14.1).
 pub fn sample() -> [Sat; 4] {
     use ferrite_core::sat::{tle, Kind, Transponder as T};
     let el = |a: &[u8], b: &[u8]| tle::parse(a, b).unwrap_or_default();
@@ -400,9 +431,12 @@ pub fn sample() -> [Sat; 4] {
                 tp(14_449_000, 14_580_000, 0, Kind::Voice),
                 tp(14_520_000, 14_580_000, 0, Kind::Voice),
                 tp(14_582_500, 14_582_500, 0, Kind::Aprs),
-                tp(43_782_500, 43_782_500, 0, Kind::Aprs),
+                // SAT-14.1: the ARISS SSTV downlink (receive only, the SSTV flag), in place of the rarely-on 70 cm
+                // APRS test, as data.ferritefw.dev's file gave its place to the 437.550 MHz SSTV one (ferrite#266)
+                tp(0, 14_580_000, 0, Kind::Beacon),
             ],
             ntp: 5,
+            flags: Sat::SSTV0 << 4,
             ..Default::default()
         },
         Sat {

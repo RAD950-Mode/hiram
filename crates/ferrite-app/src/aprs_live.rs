@@ -26,6 +26,10 @@ use uaprs::parse::{self, MessageKind, Packet};
 /// less the FCS).
 pub const FRAME_MAX: usize = 328;
 
+/// The shortest frame that is one: a destination's address, a source's and the control as KISS-2 has it — the same
+/// floor `FRAME` puts on a frame the link carries (LINK-83).
+pub const FRAME_MIN: usize = 15;
+
 /// KISS-11, KISS-12: what the KISS TNC does with a frame its decoder ends: the AX.25 frame to send (port 0,
 /// command 0, 15 bytes up to [`FRAME_MAX`]), or nothing (a setting applied to `params`, a hardware command
 /// ignored, another port, a length out of range). The firmware's KISS port (cable or Bluetooth) feeds each byte
@@ -35,7 +39,7 @@ pub fn kiss_frame<'a>(r: &uaprs::kiss::Received<'a>, params: &mut uaprs::kiss::P
         return None; // KISS-11: one port, port 0
     }
     match params.apply(r) {
-        uaprs::kiss::Command::Data(d) if (15..=FRAME_MAX).contains(&d.len()) => Some(d),
+        uaprs::kiss::Command::Data(d) if (FRAME_MIN..=FRAME_MAX).contains(&d.len()) => Some(d),
         _ => None,
     }
 }
@@ -1037,7 +1041,7 @@ impl AprsLive {
             Some(l) => (l.at_s + m as u32 * 60).saturating_sub(self.now_s.get()),
             None => 0,
         });
-        Beacon { waiting: self.waiting.get(), next_s: next_s.filter(|_| self.on_since.get().is_some()), digi: self.echo_by.get() }
+        Beacon { waiting: self.waiting.get(), fix_wait: self.fix_wait.get().is_some(), next_s: next_s.filter(|_| self.on_since.get().is_some()), digi: self.echo_by.get() }
     }
 
     /// APRS-53: the beacon framed last went out (the APRS task calls this as it plays it): a Sent entry. APRS-9.2
@@ -1572,15 +1576,15 @@ impl AprsLive {
         let beacon = beacon || self.after_voice.get() && auto_ok && cfg.mode() != 0;
         if beacon && (auto_ok || self.beacon_now.get()) {
             // GPS-33: never a fix older than the beacon interval as current (the fixed position stands in as
-            // itself, GPS-3). An automatic beacon waits for a fresh fix, then is skipped (the caller logs it); one
-            // asked for now is refused at once.
+            // itself, GPS-3). A beacon, Beacon now too (GPS-33.1), waits for a fresh fix (the GPS kept awake for it,
+            // [`Beacon::fix_wait`]), then is skipped (the caller logs it).
             let Some(f) = fresh(fix, cfg) else {
+                let since = *self.fix_wait.get().get_or_insert(now_s);
+                self.fix_wait.set(Some(since));
+                if now_s.wrapping_sub(since) < FIX_WAIT_S {
+                    return Tick { what: "Beacon: waiting for a fix", ..t };
+                }
                 if !self.beacon_now.get() {
-                    let since = *self.fix_wait.get().get_or_insert(now_s);
-                    self.fix_wait.set(Some(since));
-                    if now_s.wrapping_sub(since) < FIX_WAIT_S {
-                        return Tick { what: "Beacon: waiting for a fix", ..t };
-                    }
                     self.beacon_last.set(Some(LastBeacon { at_s: now_s, ..self.beacon_last.get().unwrap_or_default() }));
                 }
                 self.fix_wait.set(None);
@@ -2776,14 +2780,17 @@ mod tests {
             other => panic!("{other:?}"),
         }
         a.beacon_now();
-        assert_eq!(a.tick(2, Sending::All, true, b"VE3XYZ", None, &cfg, &mut out).what, "Beacon: no position");
+        assert_eq!(a.tick(2, Sending::All, true, b"VE3XYZ", None, &cfg, &mut out).what, "Beacon: waiting for a fix", "GPS-33.1");
+        assert!(a.beacon(&cfg).fix_wait, "GPS-33.1: the GPS kept awake for it");
+        assert_eq!(a.tick(2 + FIX_WAIT_S, Sending::All, true, b"VE3XYZ", None, &cfg, &mut out).what, "Beacon: no position");
+        assert!(!a.beacon(&cfg).fix_wait);
         a.beacon_now();
         assert_eq!(a.tick(3, Sending::All, true, b"", Some(fix()), &cfg, &mut out).len, 0, "APRS-8: no callsign, nothing sent");
     }
 
     /// GPS-33: a timed beacon with a fix older than its interval waits up to 2 minutes for a fresh one and goes on
     /// it; with none it is skipped (once, for the caller to log) and the next comes by the schedule. Beacon now
-    /// with an old fix is refused at once.
+    /// with an old fix waits too (GPS-33.1), and goes on the fresh one.
     /// APRS-9.2 (decision 443): a timed beacon held back (framed at 100, sent at 200: an SSTV picture under way,
     /// TX-24.2) puts the next one a whole interval after it went out, not straight after it.
     #[test]
@@ -2821,7 +2828,8 @@ mod tests {
         let fixed = Some(Fix { age_s: crate::gpsdata::FIXED_AGE, ..fix() });
         assert_eq!(a.tick(401, Sending::All, true, b"VE3XYZ", fixed, &cfg, &mut out).what, "Beacon");
         a.beacon_now();
-        assert_eq!(a.tick(440, Sending::All, true, b"VE3XYZ", old, &cfg, &mut out).what, "Beacon: old fix", "beacon now: at once");
+        assert_eq!(a.tick(440, Sending::All, true, b"VE3XYZ", old, &cfg, &mut out).what, "Beacon: waiting for a fix", "beacon now waits (GPS-33.1)");
+        assert_eq!(a.tick(441, Sending::All, true, b"VE3XYZ", Some(fix()), &cfg, &mut out).what, "Beacon", "and goes on the fresh fix");
     }
 
     const DIGI: AprsCfg = AprsCfg { digi: crate::aprs::DIGI_ON, ..AprsCfg::DEFAULT };

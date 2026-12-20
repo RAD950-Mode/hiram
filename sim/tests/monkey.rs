@@ -328,6 +328,15 @@ fn found_quick_rows_after_fm_retune() {
     found(&[Jump(quick), Wait(300), Event(ferrite_sim::simcore::Event::FmStation)]);
 }
 
+/// Seed 4 once Fox hunt (B27) joined the jump list, on the RM-08: Transmit open, then an FM station moves the slot
+/// into the broadcast band; the mode and tone chips (21 px in its 16 px text) redrew over the Mic line's top rows
+/// (y 131-135) and left them cut (DISP-31).
+#[test]
+fn found_transmit_after_fm_station() {
+    let tx = jump_names().position(|n| n == "B6 Transmit").expect("B6");
+    found(&[Jump(tx), Wait(300), Event(ferrite_sim::simcore::Event::FmStation)]);
+}
+
 #[test]
 fn found_transmit_header_after_fm_retune() {
     use ferrite_sim::simcore::Event as E;

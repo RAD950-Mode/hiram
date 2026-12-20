@@ -447,7 +447,7 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, s: SatScr, live: &L
     }
     // the transponder, arming tone, trim, duplex and the elements' age (SAT-9, SAT-10, SAT-11)
     let mut info = Buf::<48>::new();
-    info.set(t.kind.name().as_bytes());
+    info.set(crate::sat::tp_label(&sat, &pr).as_bytes()); // SAT-14.1: "SSTV" for one carrying SSTV
     if t.arm != 0 && !up {
         let mut a = Buf::<12>::new();
         tone(t.arm, &mut a);
@@ -460,7 +460,7 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, s: SatScr, live: &L
     let age = sat.el.age_days(now);
     let lvl = sat.age_level(now);
     if w::SHORT && !LARGE && app.dirty(6, Mix::new().b(info.as_bytes()).n(pr.hd as u32 | (lvl as u32) << 1 | (pr.power as u32) << 3).n(age).get()) {
-        short_info(lcd, &t, &info, pr.hd, pr.power, age, lvl);
+        short_info(lcd, crate::sat::tp_label(&sat, &pr), &info, pr.hd, pr.power, age, lvl);
     }
     if w::SHORT {
         return short_timeline(app, lcd, &p, now);
@@ -510,11 +510,11 @@ fn pass_column_large(lcd: &mut impl Panel, head: &[u8], secs: u32, c: u16, lines
 /// The short screen's info (SAT-9 to SAT-11), in the room between the plot and the countdown: the transponder,
 /// the arming tone or trim, duplex and the uplink power, the elements' age.
 #[inline(always)]
-fn short_info(lcd: &mut impl Panel, t: &ferrite_core::sat::Transponder, info: &Buf<48>, hd: bool, power: u8, age: u32, lvl: u8) {
+fn short_info(lcd: &mut impl Panel, name: &str, info: &Buf<48>, hd: bool, power: u8, age: u32, lvl: u8) {
     const X: i32 = PLOT.0 + PLOT.2 + 8;
     const IW: i32 = W - 108 - 6 - X;
     ferrite_ui::canvas::banded(lcd, X, 24, IW, 120, BG, |lcd| {
-        let name = t.kind.name().as_bytes();
+        let name = name.as_bytes();
         lcd.text4(X, 38, w::fit(name, &BODY, IW), &BODY, SUB, BG);
         // the arming tone or trim, after the name's " · "
         let rest = info.as_bytes().get(name.len() + 4..).unwrap_or(b"");

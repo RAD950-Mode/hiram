@@ -335,6 +335,23 @@ fn quick_menu_matches_its_goldens() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// BOOT-9, BOOT-18 (#672): the still logo screen, its logo the standard part's (the simulator's own). Not on
+/// Ferrite XL: its logo is only in its update file's part (tools/xllogo.py), which the simulator doesn't draw.
+#[cfg(not(feature = "ui-rt950xl"))]
+#[test]
+fn boot_screen_matches_its_golden() {
+    use ferrite_ui::boot::{draw, BootInfo, Check, State};
+    let checks = [Check { label: "MCU", value: "AT32F403A", state: State::Ok }];
+    let info = BootInfo { version: "v1.0.0", callsign: None, line: Some(b"VA7FER"), owner: None, checks: &checks, note: None };
+    let mut fb = ferrite_ui::fb::FrameBuffer::new();
+    ferrite_ui::widgets::clip_frame(); // a frame of its own: the boot screen has no hint bar
+    draw(&mut fb, &info);
+    let px: Vec<u32> = (0..H as i32).flat_map(|y| (0..W as i32).map(move |x| (x, y))).map(|(x, y)| ferrite_sim::simcore::rgb565_to_rgb(fb.at(x, y))).collect();
+    if let Some(f) = check("boot", &px) {
+        panic!("{f}");
+    }
+}
+
 /// The same screen drawn twice from scratch is the same: the goldens can only change when the code does.
 #[test]
 fn shots_are_deterministic() {
@@ -455,6 +472,20 @@ fn wfm_mode_and_refusal_match_their_goldens() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// APRS-6.6: the message card over home (Popups on): the sender, its distance and direction from the heard list, and
+/// a full-length message wrapped.
+#[test]
+fn message_card_matches_its_golden() {
+    let mut r = Radio::new();
+    r.home();
+    r.wait(500);
+    r.sim.app_mut().notify_message(b"VE3KPW-9", b"Are you on the net tonight? I can bring a spare mast for Field Day");
+    r.wait(1000);
+    assert_eq!(r.sim.screen_name(), "Message");
+    let failures: Vec<String> = check("msg-card", &r.sim.screen_rgb()).into_iter().collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// DEC-20.1: C's pager card, small (A active) and large (C active), after the fake system's first page; DEC-21's
 /// hint bar says "OK Pages".
 #[test]
@@ -495,6 +526,13 @@ fn acars_matches_its_goldens() {
     r.press(Key::Menu);
     r.wait(1000);
     failures.extend(check("acars-message", &r.sim.screen_rgb()));
+    // ACARS-7.2: Ferrite XL's second page, the text in 16 px (▼ from the rows); ◀ below starts the next at its rows
+    #[cfg(feature = "ui-rt950xl")]
+    {
+        r.press(Key::Down);
+        r.wait(1000);
+        failures.extend(check("acars-message-text", &r.sim.screen_rgb()));
+    }
     r.press(Key::Left);
     r.press(Key::Left);
     r.wait(1000);

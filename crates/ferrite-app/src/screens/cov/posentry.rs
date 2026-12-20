@@ -183,3 +183,15 @@ fn sign_while_typing_a_first_position() {
     t.tap(Key::Menu);
     assert_eq!(t.app.set.fixed_alt, -12);
 }
+
+/// KEY-24, GPS-3: the knob moves between the rows as ▲▼ do (clockwise down), keeping a typed row on the way.
+#[test]
+fn knob_moves_the_rows() {
+    let mut t = open(0);
+    digits(&mut t, &[4, 5, 4, 2, 1, 0, 0]);
+    t.knob(1);
+    assert_eq!(row(&t), 1);
+    assert_eq!(t.app.set.fixed.lat, 454_210_000, "the typed row kept");
+    t.knob(-2);
+    assert_eq!(row(&t), 4, "wraps");
+}

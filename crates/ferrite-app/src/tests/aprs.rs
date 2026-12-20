@@ -229,6 +229,25 @@ fn beacons_need_aprs_mode() {
     assert_eq!(a.app.aprs_holder(), Some(Holder::Kiss));
 }
 
+/// LINK-83, decision 111: the app over the link holds C as KISS does, so C's chip stays awake for its frames.
+#[test]
+fn frames_keep_c_awake() {
+    use crate::aprs::Holder;
+    let mut a = A::new();
+    a.app.set_watch(0);
+    a.cmds();
+    a.app.link_frames.set_on(true);
+    a.tick();
+    assert_eq!(a.app.aprs_holder(), Some(Holder::Frames));
+    let c = a.cmds();
+    assert!(c.contains(&RadioCmd::Awake(0b100)), "the app sends: C's chip stays awake ({c:?})");
+    assert!(c.contains(&RadioCmd::AprsSlot(0b100)), "and C is the APRS slot ({c:?})");
+    a.app.link_frames.set_on(false);
+    a.tick();
+    assert_eq!(a.app.aprs_holder(), None);
+    assert!(a.cmds().contains(&RadioCmd::Awake(0)), "the app done: C is an ordinary watched slot");
+}
+
 /// APRS-18: with the APRS slot (C) active, PTT A opens compose from any screen without keying; in compose PTT
 /// sends. PTT B keys B as ever.
 #[test]
@@ -784,6 +803,114 @@ fn a_message_to_you_plays_the_message_sound() {
         }
     };
     assert!(CHIMES[0][0].1 == 0 && (1..CHIMES.len()).all(|i| (100..=600).contains(&ms(i))), "short sounds");
+}
+
+/// APRS-6.6: with Popups on (0 4 4), a message to you on home shows the message card (the sender and the text) in
+/// place of the toast; it counts in the envelope and the log as before and isn't read by the card.
+#[test]
+fn message_card_on_home() {
+    let mut a = A::new();
+    assert!(a.app.set.popups, "Popups on by default");
+    let inbox = a.app.badge();
+    a.app.notify_message(b"VE7GPL-9", b"Meet at the trailhead at noon, bring the spare battery please");
+    a.wait(200);
+    assert!(matches!(a.app.screen(), Screen::MsgCard(_)), "the card: {:?}", a.app.screen());
+    assert!(!a.app.toast_up(), "the card in place of the toast");
+    assert_eq!(a.app.card.from.as_bytes(), b"VE7GPL-9");
+    assert_eq!(a.app.card.text.as_bytes(), b"Meet at the trailhead at noon, bring the spare battery please");
+    assert_eq!(a.app.badge(), inbox + 1, "still unread: the envelope's count");
+    a.wait(30_000);
+    assert!(matches!(a.app.screen(), Screen::MsgCard(_)), "stays until a key");
+}
+
+/// APRS-6.6: with Popups off, a message to you is the toast, as before; no card.
+#[test]
+fn message_toast_with_popups_off() {
+    let mut a = A::new();
+    a.app.set.popups = false;
+    a.app.notify_message(b"VE7GPL", b"hello");
+    a.wait(200);
+    assert!(matches!(a.app.screen(), Screen::Home));
+    assert!(a.app.toast_up());
+    a.wait(5000);
+    assert!(matches!(a.app.screen(), Screen::Home), "no card later either");
+}
+
+/// APRS-6.6: a message arriving in a menu waits until home is back; one arriving while keyed waits for the unkey.
+#[test]
+fn message_card_waits_for_home() {
+    let mut a = A::new();
+    a.tap(Key::Menu); // quick settings
+    assert!(!matches!(a.app.screen(), Screen::Home));
+    a.app.notify_message(b"VE7GPL", b"hello");
+    a.wait(1000);
+    assert!(!matches!(a.app.screen(), Screen::MsgCard(_)), "not over a menu");
+    a.tap(Key::Exit);
+    a.wait(200);
+    assert!(matches!(a.app.screen(), Screen::MsgCard(_)), "home again: the card: {:?}", a.app.screen());
+    a.tap(Key::Exit);
+    assert!(matches!(a.app.screen(), Screen::Home));
+    // keyed on home (VOX, say): waits for the unkey
+    a.app.radio.keyed = Some(0);
+    a.wait(300);
+    a.app.notify_message(b"VE7ABC", b"again");
+    a.wait(300);
+    assert!(!matches!(a.app.screen(), Screen::MsgCard(_)), "not while keyed");
+    a.app.radio.keyed = None;
+    a.wait(500);
+    assert!(matches!(a.app.screen(), Screen::MsgCard(_)), "after the unkey: {:?}", a.app.screen());
+    assert_eq!(a.app.card.from.as_bytes(), b"VE7ABC");
+}
+
+/// APRS-6.6: OK on the card opens the message editor to the sender (as Messages' OK Reply); BACK from it is home.
+#[test]
+fn message_card_ok_replies() {
+    let mut a = A::new();
+    a.app.notify_message(b"VE7GPL-9", b"hello");
+    a.wait(200);
+    a.tap(Key::Menu);
+    assert!(matches!(a.app.screen(), Screen::Compose(_)), "{:?}", a.app.screen());
+    assert_eq!(a.s.draft().to.as_bytes(), b"VE7GPL-9", "to the sender");
+    a.tap(Key::Exit);
+    a.wait(200);
+    assert!(!matches!(a.app.screen(), Screen::MsgCard(_)), "the card went with OK");
+}
+
+/// APRS-6.6: hold MENU on the card opens Messages.
+#[test]
+fn message_card_hold_menu_opens_messages() {
+    let mut a = A::new();
+    a.app.notify_message(b"VE7GPL", b"hello");
+    a.wait(200);
+    a.press(Key::Menu, 1500);
+    assert!(matches!(a.app.screen(), Screen::Msgs(_)), "{:?}", a.app.screen());
+}
+
+/// APRS-6.6: BACK closes the card, back to home, and it doesn't come back by itself.
+#[test]
+fn message_card_back_closes() {
+    let mut a = A::new();
+    a.app.notify_message(b"VE7GPL", b"hello");
+    a.wait(200);
+    a.tap(Key::Exit);
+    assert!(matches!(a.app.screen(), Screen::Home));
+    a.wait(2000);
+    assert!(matches!(a.app.screen(), Screen::Home));
+}
+
+/// APRS-6.6: a newer message replaces the card's content (the newest shows); BACK then closes it once.
+#[test]
+fn message_card_newer_replaces() {
+    let mut a = A::new();
+    a.app.notify_message(b"VE7GPL", b"first");
+    a.wait(200);
+    a.app.notify_message(b"VE7ABC-7", b"second");
+    a.wait(200);
+    assert!(matches!(a.app.screen(), Screen::MsgCard(_)));
+    assert_eq!((a.app.card.from.as_bytes(), a.app.card.text.as_bytes()), (&b"VE7ABC-7"[..], &b"second"[..]));
+    a.tap(Key::Exit);
+    a.wait(1000);
+    assert!(matches!(a.app.screen(), Screen::Home), "closed once: no second card");
 }
 
 /// APRS-17.8: hold V/M on the APRS slot sends a beacon; a tap sends nothing (a bump never transmits) and says
