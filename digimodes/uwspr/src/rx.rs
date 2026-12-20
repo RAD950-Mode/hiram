@@ -340,10 +340,20 @@ impl WsprReceiver {
                 self.iq_pos = if p + 1 == FFT_N { 0 } else { (p + 1) as u16 };
                 self.sample_count = self.sample_count.wrapping_add(1);
                 if self.sample_count >= FFT_N as u32 && (self.sample_count - FFT_N as u32) % HALF_SYM as u32 == 0 {
+                    let step = ((self.sample_count - FFT_N as u32) / HALF_SYM as u32) as usize;
+                    // Safety auto-reset if >125 s elapse without an external WsprFinish/WsprReset
+                    // so the receiver and waterfall can never permanently wedge.
+                    if step >= N_ROWS + 32 {
+                        self.reset();
+                    }
                     let row = self.rows as usize;
                     if row < N_ROWS {
-                        self.on_half_symbol(row);
+                        self.on_half_symbol(row, row);
                         self.rows += 1;
+                    } else if (step & 1) == 0 {
+                        // Keep live panafall flowing past 114.7 s without overwriting the
+                        // captured 336-row decode spectrogram awaiting WsprFinish.
+                        self.on_half_symbol(N_ROWS, step);
                     }
                 }
             }
@@ -351,7 +361,7 @@ impl WsprReceiver {
     }
 
     #[inline(never)]
-    fn on_half_symbol(&mut self, row: usize) {
+    fn on_half_symbol(&mut self, row: usize, wf_step: usize) {
         // 256-pt Sine-windowed complex FFT (`1.46484375 Hz/bin`) on small 1 KB stack buffer
         let mut z = [0i16; FFT_N * 2];
         let ring = unsafe { &self.iq_fano.iq_ring };
@@ -394,61 +404,63 @@ impl WsprReceiver {
         // - Weak/moderate signals (`lpk - floor <= 35`): pure noise-floor companding (`0.376 dB` resolution at `-26 dB`).
         // - Strong local/bench signals (`+15..+60 dB`): top-down ceiling relative to the local `±3`-bin peak prevents
         //   all 4 adjacent WSPR tone bins from clipping to `q=7`, while leaving distant weak DX spots untouched.
-        for b in 0..N_BINS {
-            let lo = b.saturating_sub(3);
-            let hi = (b + 3).min(N_BINS - 1);
-            let mut lpk = self.cur[b];
-            for &v in &self.cur[lo..=hi] {
-                if v > lpk {
-                    lpk = v;
+        if row < N_ROWS {
+            for b in 0..N_BINS {
+                let lo = b.saturating_sub(3);
+                let hi = (b + 3).min(N_BINS - 1);
+                let mut lpk = self.cur[b];
+                for &v in &self.cur[lo..=hi] {
+                    if v > lpk {
+                        lpk = v;
+                    }
                 }
-            }
-            let d = self.cur[b] as i32 - floor;
-            let q_weak: u8 = if d < -2 {
-                0
-            } else if d < 4 {
-                1
-            } else if d < 8 {
-                2
-            } else if d < 12 {
-                3
-            } else if d < 17 {
-                4
-            } else if d < 23 {
-                5
-            } else if d < 31 {
-                6
-            } else {
-                7
-            };
-            let q = if lpk as i32 - floor > 35 {
-                let below = (lpk - self.cur[b]) as i32;
-                let q_top: u8 = if below <= 4 {
-                    7
-                } else if below <= 12 {
-                    6
-                } else if below <= 22 {
-                    5
-                } else if below <= 34 {
-                    4
-                } else if below <= 50 {
-                    3
-                } else if below <= 70 {
-                    2
-                } else if below <= 95 {
-                    1
-                } else {
+                let d = self.cur[b] as i32 - floor;
+                let q_weak: u8 = if d < -2 {
                     0
+                } else if d < 4 {
+                    1
+                } else if d < 8 {
+                    2
+                } else if d < 12 {
+                    3
+                } else if d < 17 {
+                    4
+                } else if d < 23 {
+                    5
+                } else if d < 31 {
+                    6
+                } else {
+                    7
                 };
-                q_weak.min(q_top)
-            } else {
-                q_weak
-            };
-            self.set_cell(row, b, q);
+                let q = if lpk as i32 - floor > 35 {
+                    let below = (lpk - self.cur[b]) as i32;
+                    let q_top: u8 = if below <= 4 {
+                        7
+                    } else if below <= 12 {
+                        6
+                    } else if below <= 22 {
+                        5
+                    } else if below <= 34 {
+                        4
+                    } else if below <= 50 {
+                        3
+                    } else if below <= 70 {
+                        2
+                    } else if below <= 95 {
+                        1
+                    } else {
+                        0
+                    };
+                    q_weak.min(q_top)
+                } else {
+                    q_weak
+                };
+                self.set_cell(row, b, q);
+            }
         }
 
         // Emit a 24-bin panafall column every 2 half-symbols (~683 ms)
-        if (row & 1) == 0 {
+        if (wf_step & 1) == 0 {
             let mut col = [0u8; 12];
             for r in 0..24usize {
                 let lo = r * N_BINS / 24;

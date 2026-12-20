@@ -880,6 +880,7 @@ pub async fn task() {
                     }
                     if capturing {
                         clock::for_audio().await;
+                        adc::init();
                         dec = decim(listen);
                         audio::capture_start();
                     }
@@ -898,6 +899,7 @@ pub async fn task() {
                     slot.rad950_reset();
                     if capturing {
                         clock::for_audio().await;
+                        adc::init();
                         dec = decim(listen);
                         audio::capture_start();
                     }
@@ -934,6 +936,7 @@ pub async fn task() {
                     ft4_finish_sync(&mut slot);
                     if capturing {
                         clock::for_audio().await;
+                        adc::init();
                         dec = decim(listen);
                         audio::capture_start();
                     }
@@ -947,6 +950,7 @@ pub async fn task() {
                     slot.ft4_reset();
                     if capturing {
                         clock::for_audio().await;
+                        adc::init();
                         dec = decim(listen);
                         audio::capture_start();
                     }
@@ -974,6 +978,7 @@ pub async fn task() {
                     wspr_finish_sync(&mut slot, band_tag);
                     if capturing {
                         clock::for_audio().await;
+                        adc::init();
                         dec = decim(listen);
                         audio::capture_start();
                     }
@@ -987,6 +992,7 @@ pub async fn task() {
                     slot.wspr_reset();
                     if capturing {
                         clock::for_audio().await;
+                        adc::init();
                         dec = decim(listen);
                         audio::capture_start();
                     }
@@ -1031,6 +1037,7 @@ pub async fn task() {
                     }
                     if capturing {
                         clock::for_audio().await;
+                        adc::init();
                         dec = decim(listen);
                         audio::capture_start();
                     }
@@ -1050,6 +1057,7 @@ pub async fn task() {
                     slot.scatter_reset();
                     if capturing {
                         clock::for_audio().await;
+                        adc::init();
                         dec = decim(listen);
                         audio::capture_start();
                     }

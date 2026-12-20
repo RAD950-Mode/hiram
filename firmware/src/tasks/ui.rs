@@ -2954,7 +2954,7 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
                 if src == ClockSource::None {
                     if wspr_on {
                         let cur_slot = sec / 120;
-                        if h.wspr.last_slot != u32::MAX && cur_slot > h.wspr.last_slot {
+                        if h.wspr.last_slot != u32::MAX && cur_slot != h.wspr.last_slot {
                             let _ = crate::chan::DSP.try_send(DspCmd::WsprReset);
                         }
                     } else if ft8_on {
@@ -2964,7 +2964,7 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
                         }
                     } else {
                         let cur_slot = sec / 10;
-                        if h.last_slot != u32::MAX && cur_slot > h.last_slot {
+                        if h.last_slot != u32::MAX && cur_slot != h.last_slot {
                             // Start the new 10.35 s search slot with a clean DSP capture buffer
                             let _ = crate::chan::DSP.try_send(DspCmd::Rad950Reset);
                         }
@@ -2984,14 +2984,26 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     }
 
     if app.rad950_take_reset() {
-        let _ = crate::chan::DSP.try_send(DspCmd::Rad950Reset);
+        if crate::chan::DSP.try_send(DspCmd::Rad950Reset).is_err() {
+            if let Some(h) = app.rad950_host_mut() {
+                h.reset_due = true;
+            }
+        }
     }
     if app.rad950_take_subslot() {
-        let _ = crate::chan::DSP.try_send(DspCmd::Rad950Subslot);
+        if crate::chan::DSP.try_send(DspCmd::Rad950Subslot).is_err() {
+            if let Some(h) = app.rad950_host_mut() {
+                h.subslot_due = true;
+            }
+        }
     }
 
     if let Some((utc_slot, dial_hz, coop_capture)) = app.rad950_take_finish() {
-        let _ = crate::chan::DSP.try_send(DspCmd::Rad950Finish { utc_slot, dial_hz, coop_capture });
+        if crate::chan::DSP.try_send(DspCmd::Rad950Finish { utc_slot, dial_hz, coop_capture }).is_err() {
+            if let Some(h) = app.rad950_host_mut() {
+                h.finish_due = true;
+            }
+        }
     }
     if app.rad950_take_ft8_reset() {
         if crate::chan::DSP.try_send(DspCmd::Ft8Reset).is_err() {
@@ -3033,15 +3045,27 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
         }
     }
     if app.rad950_take_wspr_reset() {
-        let _ = crate::chan::DSP.try_send(DspCmd::WsprReset);
+        if crate::chan::DSP.try_send(DspCmd::WsprReset).is_err() {
+            if let Some(h) = app.rad950_host_mut() {
+                h.wspr.reset_due = true;
+            }
+        }
     }
     if app.rad950_take_wspr_finish() {
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
         let btag = app.rad950_host().map_or(0, |h| h.wspr.dial_idx);
-        let _ = crate::chan::DSP.try_send(DspCmd::WsprFinish(btag));
+        if crate::chan::DSP.try_send(DspCmd::WsprFinish(btag)).is_err() {
+            if let Some(h) = app.rad950_host_mut() {
+                h.wspr.finish_due = true;
+            }
+        }
     }
     if app.rad950_take_scatter_reset() {
-        let _ = crate::chan::DSP.try_send(DspCmd::ScatterReset);
+        if crate::chan::DSP.try_send(DspCmd::ScatterReset).is_err() {
+            if let Some(h) = app.rad950_host_mut() {
+                h.scatter_reset_due = true;
+            }
+        }
     }
     // Free-running 15 s ISCAT-A/B decode cadence when UTC clock is not yet locked (works indoors with no GPS/USB!)
     static LAST_FREE_ISCAT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
@@ -3068,7 +3092,11 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
         }
     }
     if app.rad950_take_ft4_reset() {
-        let _ = crate::chan::DSP.try_send(DspCmd::Ft4Reset);
+        if crate::chan::DSP.try_send(DspCmd::Ft4Reset).is_err() {
+            if let Some(h) = app.rad950_host_mut() {
+                h.ft4_reset_due = true;
+            }
+        }
     }
     static LAST_FREE_FT4: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(u32::MAX);
     let free_ft4_due = if open && aux_rx_mode == Some(0)
@@ -3083,11 +3111,19 @@ fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_on: &mut boo
     };
     if app.rad950_take_ft4_finish() || free_ft4_due {
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
-        let _ = crate::chan::DSP.try_send(DspCmd::Ft4Finish);
+        if crate::chan::DSP.try_send(DspCmd::Ft4Finish).is_err() {
+            if let Some(h) = app.rad950_host_mut() {
+                h.ft4_finish_due = true;
+            }
+        }
     }
     if app.rad950_take_scatter_finish() || free_iscat_due {
         let _ = crate::chan::RADIO.try_send(RadioCmd::Lease);
-        let _ = crate::chan::DSP.try_send(DspCmd::ScatterFinish);
+        if crate::chan::DSP.try_send(DspCmd::ScatterFinish).is_err() {
+            if let Some(h) = app.rad950_host_mut() {
+                h.scatter_finish_due = true;
+            }
+        }
     }
 
     #[cfg(feature = "tx")]

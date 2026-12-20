@@ -234,8 +234,9 @@ impl WsprState {
         }
         let slot = utc_sec / 120;
         let sec_in_slot = utc_sec % 120;
-        // Finish RX decode at +115.5 s (all 336 half-symbols finish by +114.69 s, leaving 4.5 s before next even min!)
-        if sec_in_slot == 115 && ms_in_sec >= 500 && self.finish_sent_slot != slot {
+        // Finish RX decode at +115.5 s (all 336 half-symbols finish by +114.69 s, leaving 4.5 s before next even min!);
+        // keep the window open through sec_in_slot == 116..119 so a busy UI pass never misses a 2-min decode.
+        if ((sec_in_slot == 115 && ms_in_sec >= 500) || sec_in_slot >= 116) && self.finish_sent_slot != slot {
             self.finish_sent_slot = slot;
             if !tx_in_flight {
                 self.finish_due = true;

@@ -2310,8 +2310,7 @@ impl Rad950Host {
             let finish_sec = if sub == 3 { 50 } else { period_s - 1 };
             if !self.tx_in_flight
                 && matches!(sub, 1 | 2 | 3)
-                && sec_in == finish_sec
-                && ms_in_sec >= 400
+                && ((sec_in == finish_sec && ms_in_sec >= 400) || sec_in > finish_sec)
                 && self.finish_sent_slot != slot
             {
                 self.finish_sent_slot = slot;
