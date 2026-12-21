@@ -19,9 +19,19 @@ pub const RING: usize = 0;
 pub const WIND: usize = 1;
 
 /// The masks as built in: host builds (the packer, tests and the simulators without parts) and `logo-builtin`.
-#[cfg(any(not(target_os = "none"), feature = "logo-builtin"))]
+#[cfg(all(any(not(target_os = "none"), feature = "logo-builtin"), not(all(feature = "flavour-hiram", not(target_os = "none")))))]
 fn builtin() -> [&'static [u8]; 2] {
     [crate::assets::LOGO112_RING.bits, crate::assets::LOGO112_WIND.bits]
+}
+
+/// Hiram flavour host builds (simulator & host tests without an SPI reader): Hiram Percy Maxim portrait medallion
+/// from `tools/hiramlogo/logo-hiram.body`. On ARM (`target_os = "none"`), the firmware reads `part::LOGO` from SPI flash.
+#[cfg(all(feature = "flavour-hiram", not(target_os = "none")))]
+fn builtin() -> [&'static [u8]; 2] {
+    static BODY: &[u8] = include_bytes!("../../../tools/hiramlogo/logo-hiram.body");
+    let lr = u16::from_le_bytes([BODY[0], BODY[1]]) as usize;
+    let lw = u16::from_le_bytes([BODY[2], BODY[3]]) as usize;
+    [&BODY[4..4 + lr], &BODY[4 + lr..4 + lr + lw]]
 }
 
 /// The part's body (host builds: the packer writes it).
@@ -108,7 +118,8 @@ impl Rows {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::assets::{LOGO112_RING, LOGO112_WIND};
+    #[cfg(feature = "logo-builtin")]
+    use crate::assets::LOGO112_WIND;
     use crate::font4::MaskRows;
 
     /// BACKUP-13.2: with `logo-builtin` (the restorer) the logo draws from the image's own masks, even with an SPI
@@ -130,8 +141,10 @@ mod tests {
     /// UPD-23: the streamed rows (here the built-in masks) are the masks' own rows.
     #[test]
     fn rows_are_the_masks() {
-        for (which, m) in [(RING, &LOGO112_RING), (WIND, &LOGO112_WIND)] {
-            let (mut a, mut b) = (Rows::new(which), MaskRows::new(m));
+        let masks = builtin();
+        for which in [RING, WIND] {
+            let m = crate::font4::Mask4 { w: SIZE as u8, h: SIZE as u8, bits: masks[which], rle: true };
+            let (mut a, mut b) = (Rows::new(which), MaskRows::new(&m));
             for _ in 0..SIZE {
                 let (mut x, mut y) = ([0u8; SIZE], [0u8; SIZE]);
                 a.next_row(&mut x);

@@ -1,5 +1,4 @@
-#![allow(dead_code)]
-//! The boot screen: Hiram wordmark, version and callsign (Ferrite logo omitted per TRADEMARKS.md).
+//! The boot screen: logo, wordmark, version and callsign, nothing else while the start-up is quick (BOOT-9,
 //! decision 215: no progress bar, no "Self-test n of m"); a step that takes long gets one line naming it ([`BootInfo::note`]).
 //! A failed check shows on the same screen, in red, naming the check; the radio then waits for a key (BOOT-10).
 //! With the boot screen set to the owner card (MENU 0 7 3 3, SETUP-11), the card fills the screen instead and
@@ -13,9 +12,16 @@
 //! from [`ANIM_MS`] on both are the still screen's pixels. The owner card doesn't animate.
 use crate::assets::*;
 use crate::fonts::*;
+#[cfg(not(feature = "flavour-hiram"))]
+use crate::bootanim::{self, Logo, Name, WINDINGS};
+#[cfg(feature = "flavour-hiram")]
 use crate::bootanim::{self, WINDINGS};
-use crate::gfx::{Align, Gfx, BG, BLUE, LINE, RED, SUB, TEXT};
+#[cfg(not(feature = "flavour-hiram"))]
+use crate::gfx::{blend, text4_ink, text4_width, Align, Gfx, BG, BLUE, LINE, RED, SUB, TEXT};
+#[cfg(feature = "flavour-hiram")]
+use crate::gfx::{blend, Align, Gfx, BG, BLUE, LINE, RED, SUB, TEXT};
 use crate::panel::{Panel, H, W};
+use crate::theme::{ink_on, map, map_bg};
 use crate::text::Buf;
 use crate::v;
 use crate::widgets::{fit, hint_bar, HINT_Y, SHORT};
@@ -80,10 +86,22 @@ pub const LOGO_X: i32 = W / 2 - bootanim::SIZE / 2;
 /// line's box once covered the version's lower half): the logo's square at the top (its windings' ends 7 rows
 /// down), the wordmark's box under it, the version's digits clear of the line's box, the line's box above the
 /// status line's.
+#[cfg(not(feature = "flavour-hiram"))]
 pub const LOGO_Y: i32 = if SHORT { 0 } else { 28 };
+#[cfg(feature = "flavour-hiram")]
+pub const LOGO_Y: i32 = if SHORT { 0 } else { 18 };
+#[cfg(not(feature = "flavour-hiram"))]
 pub const NAME_BASE: i32 = if SHORT { 152 } else { 188 };
+#[cfg(feature = "flavour-hiram")]
+pub const NAME_BASE: i32 = if SHORT { 142 } else { 160 };
+#[cfg(not(feature = "flavour-hiram"))]
 const VER_BASE: i32 = NAME_BASE + 21;
+#[cfg(feature = "flavour-hiram")]
+const VER_BASE: i32 = if SHORT { 182 } else { 218 };
+#[cfg(not(feature = "flavour-hiram"))]
 const LINE_BASE: i32 = if SHORT { 196 } else { 243 };
+#[cfg(feature = "flavour-hiram")]
+const LINE_BASE: i32 = if SHORT { 196 } else { 248 };
 const STATUS: (i32, i32, i32) = if SHORT { (202, H - 22, 214) } else { (276, 298, 290) };
 
 /// The callsign in capitals (SETUP-12), at most 16 characters.
@@ -149,40 +167,53 @@ const FILL_AT: u32 = 100;
 /// One winding to the next, ms.
 const FILL_MS: u32 = 25;
 /// A winding's fade in, ms.
+#[cfg(not(feature = "flavour-hiram"))]
 const FILL_RISE: u32 = 90;
 /// The flash: the last winding filled, then a 180 ms pause.
 pub const FLASH_AT: u32 = FILL_AT + WINDINGS as u32 * FILL_MS + 180;
 /// The flash's strength (0-255) every 10 ms from [`FLASH_AT`]: a 60 ms rise, then the preview's decay
 /// (e^(-t/260 ms)) scaled to reach 0 at [`ANIM_MS`] so the last frame is the still one. Read once a frame: a
 /// `const`, in the slow flash.
+#[cfg(not(feature = "flavour-hiram"))]
 const FLASH: [u8; 68] = [
     0, 42, 85, 128, 170, 207, 198, 190, 182, 174, 167, 160, 153, 146, 140, 134, 128, 123, 117, 112, 107, 102, 97, 93,
     89, 85, 81, 77, 73, 69, 66, 63, 60, 57, 54, 51, 48, 46, 43, 41, 38, 36, 34, 32, 30, 28, 26, 24, 23, 21, 19, 18,
     16, 15, 14, 12, 11, 10, 9, 8, 6, 5, 4, 3, 3, 2, 1, 0,
 ];
-/// The wordmark's line box: its top and bottom rows (the version's box starts 8 px under the wordmark's baseline).
+/// The wordmark's line box: its top and bottom rows (the version's box starts under the wordmark/tagline).
+#[cfg(not(feature = "flavour-hiram"))]
 const NAME_Y: (i32, i32) = (NAME_BASE - 40, NAME_BASE - 40 + 48);
+#[cfg(all(test, feature = "flavour-hiram"))]
+const NAME_Y: (i32, i32) = (NAME_BASE - 28, NAME_BASE + 40);
 /// How far the wordmark's glow reaches past its core box, px; the core box is the ink's, less this much each side
 /// and between these rows.
+#[cfg(not(feature = "flavour-hiram"))]
 const NAME_REACH: i32 = 15;
+#[cfg(not(feature = "flavour-hiram"))]
 const NAME_IN: i32 = 10;
+#[cfg(not(feature = "flavour-hiram"))]
 const NAME_CORE_Y: (i32, i32) = (NAME_BASE - 20, NAME_BASE - 8);
 /// The halos' strongest levels (of 15) at the flash's peak: about the preview's glow seen through its blur.
+#[cfg(not(feature = "flavour-hiram"))]
 const LOGO_HALO: u32 = 6;
+#[cfg(not(feature = "flavour-hiram"))]
 const NAME_HALO: u32 = 6;
 
 /// x/den eased out (cubic) as 0-256; x past den is 256.
+#[cfg(not(feature = "flavour-hiram"))]
 fn ease(x: u32, den: u32) -> u32 {
     let k = 256 - x.min(den) * 256 / den;
     256 - k * k * k / 65536
 }
 
 /// 0-256 as a blend level 0-15.
+#[cfg(not(feature = "flavour-hiram"))]
 fn level(a: u32) -> u8 {
     ((a * 15 + 128) >> 8).min(15) as u8
 }
 
 /// The flash's strength `t` ms in (0-255).
+#[cfg(not(feature = "flavour-hiram"))]
 fn flash(t: u32) -> u32 {
     if t < FLASH_AT {
         return 0;
@@ -190,19 +221,132 @@ fn flash(t: u32) -> u32 {
     FLASH.get(((t - FLASH_AT) / 10) as usize).map_or(0, |&f| f as u32)
 }
 
-/// Draws the Hiram boot wordmark (Ferrite logo omitted per TRADEMARKS.md).
+/// One frame: the logo and the wordmark as they are `t` ms in. Worked out here once a frame; the pixels are
+/// `bootanim`'s.
+#[cfg(not(feature = "flavour-hiram"))]
 #[inline(never)]
-fn hiram_splash(lcd: &mut dyn Panel) {
-    lcd.text4_aligned(W / 2, 128, Align::Center, b"HIRAM", &NAME_26, TEXT, BG);
-    lcd.text4_aligned(W / 2, 156, Align::Center, b"HF / WEAK-SIGNAL", &UI_15B, BLUE, BG);
-    lcd.fill(44, 172, 152, 1, LINE);
+fn anim(lcd: &mut dyn Panel, t: u32) {
+    let t = t.min(ANIM_MS);
+    let bg = map_bg(BG);
+    let (ring, wind, hi) = (ink_on(map(SUB), bg), ink_on(map(BLUE), bg), ink_on(map(TEXT), bg));
+    let f = flash(t);
+    let flashed = t >= FLASH_AT;
+    let mut halo = [0u16; 16];
+    for (a, c) in halo.iter_mut().enumerate() {
+        *c = blend(bg, wind, a as u8);
+    }
+    // The ring: up to a third while the windings fill, then full in 120 ms from the flash.
+    let ring_a = if flashed { 82 + 174 * ease(t - FLASH_AT, 120) / 256 } else { 82 * ease(t, 200) / 256 };
+    let ring = match level(ring_a) {
+        15 => ring,
+        a => blend(bg, ring, a),
+    };
+    // Each winding: dim (0.37) in 90 ms from its turn; from the flash full, tinted toward white by the flash.
+    let tint = blend(wind, hi, level(230 * f / 255));
+    let wind: [(u16, u8); WINDINGS] = core::array::from_fn(|i| {
+        let at = FILL_AT + i as u32 * FILL_MS;
+        if flashed {
+            (tint, 15)
+        } else {
+            (wind, level(95 * ease(t.saturating_sub(at), FILL_RISE) * (t >= at) as u32 / 256))
+        }
+    });
+    let peak = |k: u32| ((k * f + 127) / 255) as u8;
+    if crate::logo::present() {
+        // UPD-23: no logo part, the wordmark alone
+        bootanim::logo(lcd, LOGO_X, LOGO_Y, &Logo { bg, ring, wind, halo, peak: peak(LOGO_HALO) });
+    }
+    if !flashed {
+        return; // the wordmark's line stays as drawn: empty
+    }
+    // The wordmark in 90 ms from the flash, as the still screen places it (text4_aligned, centred on its ink).
+    let s = b"FERRITE";
+    let w = text4_width(s, &WORD_40);
+    let (l, r) = text4_ink(s, &WORD_40).unwrap_or((0, w));
+    let x = W / 2 - (l + r) / 2;
+    let core = (x + l + NAME_IN, x + r - NAME_IN, NAME_CORE_Y.0, NAME_CORE_Y.1);
+    let area = (x.min(x + l - NAME_REACH), (x + w).max(x + r + NAME_REACH), NAME_Y.0, NAME_Y.1);
+    let name = Name { bg, fg: hi, alpha: level(ease(t - FLASH_AT, 90)), halo, peak: peak(NAME_HALO), core, reach: NAME_REACH };
+    bootanim::name(lcd, s, &WORD_40, x, NAME_BASE, area, &name);
 }
 
-#[allow(dead_code)]
-fn anim(lcd: &mut dyn Panel, _t: u32) {
+/// The still logo (the animation's last frame: the ring and the windings at full), when the logo part is there
+/// (UPD-23); the wordmark alone otherwise.
+#[cfg(not(feature = "flavour-hiram"))]
+#[inline(never)]
+fn still_logo(lcd: &mut dyn Panel) {
+    if crate::logo::present() {
+        let bg = map_bg(BG);
+        let (ring, wind) = (ink_on(map(SUB), bg), ink_on(map(BLUE), bg));
+        bootanim::logo(lcd, LOGO_X, LOGO_Y, &Logo { bg, ring, wind: [(wind, 15); WINDINGS], halo: [bg; 16], peak: 0 });
+    }
+}
+
+/// Hiram flavour splash: 112x112 Hiram Percy Maxim portrait medallion (from SPI `logo.bin` part) + wordmark &
+/// two-line tagline ("A Ferrite flavour" / "Experimental & HF"). Keeps a positive portrait in every theme.
+#[cfg(feature = "flavour-hiram")]
+#[inline(never)]
+fn hiram_portrait(lcd: &mut dyn Panel, x: i32, y: i32) {
+    use crate::logo::{Rows, RING, WIND};
+    if !crate::logo::present() {
+        return;
+    }
+    let bg = map_bg(BG);
+    let ring_col = ink_on(map(BLUE), bg);
+    let light_bg = ((bg >> 11) as u32 + (((bg >> 5) & 63) as u32) / 2 + (bg & 31) as u32) > 48;
+    let (p_bg, p_fg) = if light_bg {
+        (crate::gfx::rgb565(0x12, 0x16, 0x1D), crate::gfx::rgb565(0xF2, 0xF5, 0xFA))
+    } else {
+        (bg, ink_on(map(TEXT), bg))
+    };
+    const S: i32 = bootanim::SIZE;
+    lcd.window(x, y, x + S - 1, y + S - 1);
+    lcd.mask_hint(x, y, x + S - 1, y + S - 1, p_fg);
+    if lcd.text_only() {
+        return;
+    }
+    let (mut r1, mut r2) = (Rows::new(RING), Rows::new(WIND));
+    let (mut a1, mut a2) = ([0u8; S as usize], [0u8; S as usize]);
+    let mut line = [0u16; S as usize];
+    for row in 0..S {
+        r1.next_row(&mut a1);
+        r2.next_row(&mut a2);
+        let dy = 2 * row + 1 - S;
+        for (col, px) in line.iter_mut().enumerate() {
+            let dx = 2 * col as i32 + 1 - S;
+            let inside = light_bg && (dx * dx + dy * dy <= 106 * 106);
+            let mut c = if inside { p_bg } else { bg };
+            if a1[col] != 0 {
+                c = blend(c, p_fg, a1[col]);
+            }
+            if a2[col] != 0 {
+                c = blend(c, ring_col, a2[col]);
+            }
+            *px = c;
+        }
+        lcd.push_buf(&line);
+    }
+}
+
+#[cfg(feature = "flavour-hiram")]
+#[inline(never)]
+fn hiram_splash(lcd: &mut dyn Panel) {
+    hiram_portrait(lcd, LOGO_X, LOGO_Y);
+    lcd.text4_aligned(W / 2, NAME_BASE, Align::Center, b"HIRAM", &NAME_26, TEXT, BG);
+    lcd.text4_aligned(W / 2, NAME_BASE + 18, Align::Center, b"A Ferrite flavour", &UI_12, SUB, BG);
+    lcd.text4_aligned(W / 2, NAME_BASE + 34, Align::Center, b"Experimental & HF", &UI_12B, BLUE, BG);
+}
+
+#[cfg(feature = "flavour-hiram")]
+#[inline(never)]
+fn anim(lcd: &mut dyn Panel, t: u32) {
+    if t == 0 {
+        return;
+    }
     hiram_splash(lcd);
 }
 
+#[cfg(feature = "flavour-hiram")]
 #[inline(never)]
 fn still_logo(lcd: &mut dyn Panel) {
     hiram_splash(lcd);
@@ -225,6 +369,8 @@ fn paint_at(lcd: &mut impl Panel, b: &BootInfo, full: bool, t: Option<u32>) {
             anim(lcd, t);
         } else {
             still_logo(lcd);
+            #[cfg(not(feature = "flavour-hiram"))]
+            lcd.text4_aligned(W / 2, NAME_BASE, Align::Center, b"FERRITE", &WORD_40, TEXT, BG);
         }
         lcd.text4_aligned(W / 2, VER_BASE, Align::Center, b.version.as_bytes(), &BODY, SUB, BG);
         if let Some(l) = b.line {
@@ -252,7 +398,8 @@ fn card(lcd: &mut impl Panel, b: &BootInfo, o: &Owner, done: i32, n: i32, full: 
         card_static(lcd, b, o);
     }
     // The bottom line: wordmark and version, the self-test on the right (the version gives way); the bar.
-    let x = 12 + crate::gfx::text4_width(b"HIRAM", &BODY_B);
+    let brand: &[u8] = if cfg!(feature = "flavour-hiram") { b"HIRAM" } else { b"FERRITE" };
+    let x = 12 + crate::gfx::text4_width(brand, &BODY_B);
     // A slow step's note on the right (the version gives way); nothing while the start-up is quick (decision 215).
     let _ = (done, n);
     let status: &[u8] = b.note.unwrap_or(b"");
@@ -294,7 +441,8 @@ fn card_static(lcd: &mut impl Panel, b: &BootInfo, o: &Owner) {
             y += if TWO { BODY_STEP } else { 17 };
         }
     }
-    lcd.text4(12, HINT_Y - 23, b"HIRAM", &BODY_B, TEXT, BG);
+    let brand: &[u8] = if cfg!(feature = "flavour-hiram") { b"HIRAM" } else { b"FERRITE" };
+    lcd.text4(12, HINT_Y - 23, brand, &BODY_B, TEXT, BG);
     hint_bar(lcd, &[("Any key", "skip"), ("", "Set in Console")]);
 }
 
@@ -406,18 +554,20 @@ mod tests {
         fb.px[(y0 * W) as usize..(y1 * W) as usize].to_vec()
     }
 
+    #[cfg(not(feature = "flavour-hiram"))]
     fn nib(raw: &[u8], i: usize) -> u8 {
         if i.is_multiple_of(2) { raw[i / 2] >> 4 } else { raw[i / 2] & 15 }
     }
 
     /// The pixels of winding `k` off the ring (by the logo's masks) that differ from the ground.
+    #[cfg(not(feature = "flavour-hiram"))]
     fn lit(fb: &FrameBuffer, k: usize) -> usize {
         let mut n = 0;
         for row in 0..112 {
             for col in 0..112 {
                 let i = (row * 112 + col) as usize;
                 let ours = nib(&LOGO112_WIND_RAW, i) >= 8 && nib(&LOGO112_RING_RAW, i) == 0;
-                if ours && crate::bootanim::winding(2 * col + 1 - 112, 2 * row + 1 - 112) == k && fb.at(LOGO_X + col, LOGO_Y + row) != BG {
+                if ours && bootanim::winding(2 * col + 1 - 112, 2 * row + 1 - 112) == k && fb.at(LOGO_X + col, LOGO_Y + row) != BG {
                     n += 1;
                 }
             }
@@ -470,6 +620,7 @@ mod tests {
     }
 
     /// BOOT-18.1: the windings fill in turn, 25 ms apart from 100 ms, dim; the wordmark only from the flash.
+    #[cfg(not(feature = "flavour-hiram"))]
     #[test]
     fn the_windings_fill_in_turn() {
         let b = info(None, &[]);
@@ -495,6 +646,7 @@ mod tests {
 
     /// BOOT-18.1: at the flash the logo and the wordmark light together, brighter than the still screen, with a
     /// glow past the ring (where the still screen has the ground); it settles back by [`ANIM_MS`].
+    #[cfg(not(feature = "flavour-hiram"))]
     #[test]
     fn the_flash_lights_logo_and_name_together() {
         let b = info(None, &[]);
