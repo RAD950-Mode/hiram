@@ -57,10 +57,7 @@ pub(super) fn render(this: Info, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
 pub(crate) fn def(p: Page) -> PageDef {
     match p {
         Page::About => PageDef {
-            #[cfg(not(feature = "flavour-hiram"))]
             title: "About",
-            #[cfg(feature = "flavour-hiram")]
-            title: "About Hiram",
             rows: &ABOUT,
             #[cfg(not(feature = "flavour-hiram"))]
             // SELF-10: the licence and the copyright holder, with the update hint.

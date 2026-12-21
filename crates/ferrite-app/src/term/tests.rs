@@ -2343,7 +2343,24 @@ fn settings_golden() {
 fn per_screen(s: &str) -> String {
     if ferrite_ui::panel::W < ferrite_ui::panel::H {
         // Ferrite XL: home's OK says "Qck" (the 16 px hint bar's room), the golden the RT-950's "Quick"
-        return if ferrite_ui::fonts::LARGE { s.replace("\"OK\" \"Qck\"", "\"OK\" \"Quick\"") } else { String::from(s) };
+        let s = if ferrite_ui::fonts::LARGE { s.replace("\"OK\" \"Qck\"", "\"OK\" \"Quick\"") } else { String::from(s) };
+        if !cfg!(feature = "flavour-hiram") {
+            return s;
+        }
+        // Hiram flavour: brightness defaults to 10 (not 7), and MENU 0 3 7 / 3 8 are ACARS / Hiram Hub (SSTV evicted).
+        let mut out = String::new();
+        for l in s.lines().filter(|l| {
+            !l.contains("0 7 4 2") && !l.contains("[7, 4, 2]") && !l.contains("0 3 7 ") && !l.contains("0 3 8 ")
+        }) {
+            let mut l = String::from(l);
+            if let Some(at) = l.find("brightness: ") {
+                let end = at + 12 + l[at + 12..].find(',').unwrap_or(0);
+                l.replace_range(at..end, "brightness: _");
+            }
+            out.push_str(&l);
+            out.push('\n');
+        }
+        return out;
     }
     if !ferrite_core::model::FIXED_SUPPLY {
         return s.lines().filter(|l| !l.contains("0 7 3 5")).flat_map(|l| [l, "\n"]).collect();

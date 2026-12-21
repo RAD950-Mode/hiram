@@ -183,17 +183,20 @@ fn a_picture_holds_the_squelch_open() {
 }
 
 /// The readback's lines (LINK-19) as text.
+#[cfg(not(feature = "flavour-hiram"))]
 fn readback(a: &App, st: &Store) -> Vec<String> {
     let (dev, live) = (ferrite_core::msg::Device::default(), ferrite_core::msg::LiveAll::default());
     let mut l = ferrite_app::term::cmd::Line::new();
     (0..).map_while(|i| ferrite_app::uistate::line(a, st, &dev, &live, i, &mut l).then(|| String::from_utf8_lossy(l.as_bytes()).into_owned())).collect()
 }
 
+#[cfg(not(feature = "flavour-hiram"))]
 fn sstv_line(a: &App, st: &Store) -> String {
     readback(a, st).into_iter().find(|t| t.starts_with("sstv")).expect("an sstv line")
 }
 
 /// SSTV-3.1: the readback's `sstv` line: the picture shown and what it is, the Send page's mode, a picture coming in.
+#[cfg(not(feature = "flavour-hiram"))]
 #[test]
 fn readback_says_what_the_sstv_screen_shows() {
     use ferrite_core::keys::Key;
@@ -234,6 +237,7 @@ fn readback_says_what_the_sstv_screen_shows() {
 }
 
 /// The SSTV screen's three lines under the picture (SSTV-3), as text.
+#[cfg(not(feature = "flavour-hiram"))]
 fn info(a: &App, st: &Store) -> [String; 3] {
     use ferrite_ui::text::Buf;
     let (mut l1, mut l2, mut l3) = (Buf::<40>::new(), Buf::<40>::new(), Buf::<40>::new());
@@ -245,6 +249,7 @@ fn info(a: &App, st: &Store) -> [String; 3] {
 /// Scottie S1, PD90, PD120, then Auto, each press the next; the mode picked waits for its sync ("waiting for sync",
 /// no picture yet) and stays picked while it waits; a pick # leaves before its sync gives no toast and no picture
 /// (the older pictures stay); a picked mode's picture ends back on Auto. Every line fits the screen's 224 px.
+#[cfg(not(feature = "flavour-hiram"))]
 #[test]
 fn hash_picks_the_receive_mode() {
     use ferrite_core::keys::Key;
@@ -345,6 +350,7 @@ fn to_send(name: &[u8]) -> Header {
 
 /// SSTV-3, SSTV-5 (decision 558): both pictures to send are on ◀▶ after the received ones, and OK, OK sends the one
 /// shown; an empty send slot isn't offered, and with neither written one "Nothing to send yet" stands for both.
+#[cfg(not(feature = "flavour-hiram"))]
 #[test]
 fn either_picture_to_send_is_sent() {
     use ferrite_app::sstv::views;

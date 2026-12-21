@@ -3109,7 +3109,7 @@ impl App {
     /// Return from WWV/CHU Sync to Operate and display a lock confirmation toast.
     pub fn rad950_wwv_locked(&mut self) {
         self.screen = Screen::Rad950(crate::screens::rad950::Rad950Scr::OPERATE);
-        self.show_toast(b"WWV/CHU Locked", b"UTC minute aligned", false);
+        self.show_toast(b"WWV Locked", b"UTC minute aligned", false);
     }
 
     /// Auto-open the RAD950 Chat screen when an incoming Chat Invite arrives on Operate/Active.

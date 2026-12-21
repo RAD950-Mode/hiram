@@ -789,8 +789,8 @@ fn owner_card_from_setup_to_boot() {
     t.tap(Key::Hash);
     assert!(!t.app.settings().boot_card, "# resets to the logo");
     let fb = draw(t.app.settings());
-    if ferrite_ui::panel::W > ferrite_ui::panel::H {
-        // landscape: the logo starts near the top, centred; nothing where the card's first line was, at the left
+    if ferrite_ui::panel::W > ferrite_ui::panel::H || cfg!(feature = "flavour-hiram") {
+        // landscape (and Hiram's portrait medallion): the logo starts near the top, centred; nothing where the card's first line was, at the left
         let left = (22..34).flat_map(|y| (0..60).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) != BG).count();
         assert_eq!(left, 0, "the logo screen: nothing at the top left");
     } else {
@@ -848,7 +848,7 @@ fn owner_card_clips_and_yields_to_a_failure() {
     // (landscape: the logo reaches the top rows; the card's first line is at the left)
     let left = (22..34).flat_map(|y| (0..60).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) != BG).count();
     assert_eq!(left, 0, "a failure: the logo screen, not the card");
-    if ferrite_ui::panel::W <= ferrite_ui::panel::H {
+    if ferrite_ui::panel::W <= ferrite_ui::panel::H && !cfg!(feature = "flavour-hiram") {
         assert_eq!(count_px(&fb, 22, 34, |c| c != BG), 0, "a failure: the logo screen, not the card");
     }
 }

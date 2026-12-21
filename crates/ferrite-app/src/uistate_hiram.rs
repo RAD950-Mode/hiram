@@ -400,6 +400,10 @@ pub(super) fn sat_emit_pass_detail<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &m
         kn(l, "hd", pr.hd as u32);
         let _ = uwrite!(l, " trim={}", pr.trim as i32 * 10);
         kns(l, "tp power uhf_only up_now max", &[pr.tp as u32 + 1, pr.power as u32, pr.uhf_only as u32, p.up(now) as u32, p.max_el as u32]);
+        // SAT-14.1: the downlink decoder running, if any
+        if let Some(dc) = app.sat_decoder() {
+            l.push(if dc == ferrite_core::sat::Decoder::Sstv { b" dec=\"SSTV\"" } else { b" dec=\"APRS\"" });
+        }
     }
     let at = if p.up(now) || now > p.los() { now } else { p.aos };
     let lk = app.sat_data().look(p.sat, at).unwrap_or_default();

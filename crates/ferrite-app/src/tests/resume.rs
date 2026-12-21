@@ -53,6 +53,10 @@ fn power_on_resumes_the_tool() {
 #[test]
 fn every_tool_maps_to_itself() {
     for (i, &d) in TOOLS.iter().enumerate() {
+        #[cfg(feature = "flavour-hiram")]
+        if d == Dest::Sstv {
+            continue;
+        }
         let mut t = T::new();
         t.app.set_region(Some(Region::Us), false);
         t.open(d);

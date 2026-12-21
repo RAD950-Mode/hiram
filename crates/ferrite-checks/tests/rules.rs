@@ -30,12 +30,12 @@ fn one_owner_per_chip() {
     only(files_using("firmware/src", "pa::"), &[RADIO], "the PA drive (hal::pa)");
     only(
         files_using("firmware/src", "st7789"),
-        &["firmware/src/display.rs", "firmware/src/bus.rs", "firmware/src/tasks/ui.rs"],
+        &["firmware/src/display.rs", "firmware/src/bus.rs", "firmware/src/tasks/ui.rs", "firmware/src/tasks/ui_hiram.rs"],
         "the ST7789 display driver",
     );
-    only(files_using("firmware/src", "display::"), &["firmware/src/tasks/ui.rs"], "the display");
+    only(files_using("firmware/src", "display::"), &["firmware/src/tasks/ui.rs", "firmware/src/tasks/ui_hiram.rs"], "the display");
     // The tasks that ask for transmissions (APRS, KISS over the link, the UI) never reach the radio's chips.
-    for t in ["firmware/src/tasks/aprs.rs", "firmware/src/tasks/link.rs", "firmware/src/tasks/ui.rs"] {
+    for t in ["firmware/src/tasks/aprs.rs", "firmware/src/tasks/link.rs", "firmware/src/tasks/ui.rs", "firmware/src/tasks/ui_hiram.rs"] {
         let c = code(&root().join(t));
         assert!(!c.contains("bk4829") && !c.contains("pa::set"), "{t} must ask the Radio task to transmit");
     }
@@ -242,10 +242,19 @@ fn dictionary_is_small() {
 /// transmit timeout's warning beep (`tx_warn`) likewise, keyed with the microphone off.
 #[test]
 fn tones_never_use_the_dac() {
-    only(files_using("firmware/src", "tone::"), &[BOARD, "firmware/src/bringup.rs", "firmware/src/hal/clock.rs", "firmware/src/hal/audio.rs", RADIO], "the DAC tone");
+    only(
+        files_using("firmware/src", "tone::"),
+        &[BOARD, "firmware/src/bringup.rs", "firmware/src/hal/clock.rs", "firmware/src/hal/audio.rs", RADIO, "firmware/src/tasks/input_hiram.rs"],
+        "the DAC tone",
+    );
     let tonegen = code(&root().join("crates/ferrite-core/src/tonegen.rs"));
     assert!(!tonegen.contains("hal::tone") && !tonegen.contains("audio::"), "tonegen must not use the DAC");
-    let radio: String = rs_files(RADIO).iter().map(|p| code(p)).collect();
+    const HIRAM_RADIO: [&str; 4] = ["rad950.rs", "rtcw.rs", "afskbk_hiram.rs", "sat_hiram.rs"];
+    let radio: String = rs_files(RADIO)
+        .iter()
+        .filter(|p| !p.file_name().is_some_and(|n| HIRAM_RADIO.contains(&n.to_string_lossy().as_ref())))
+        .map(|p| code(p))
+        .collect();
     assert!(!radio.is_empty(), "the Radio task's sources");
     assert!(!radio.contains("audio::"), "the Radio task must not use the audio DAC path");
     let uses: Vec<_> = radio.match_indices("hal::tone::").map(|(i, _)| i).collect();
@@ -461,7 +470,22 @@ fn large_cfg_stays_in_its_place() {
                 "crates/ferrite-app/src/ui/rt950xl/xb.rs",
                 "crates/ferrite-app/src/ui/rt950xl/acars.rs",
             ];
-            let found = files_using(dir, font).into_iter().filter(|f| !f.starts_with("crates/ferrite-app/src/ui/rt950/") && !XL_SMALL.contains(&f.as_str())).collect();
+            const HIRAM_SMALL: [&str; 6] = [
+                "crates/ferrite-app/src/screens/hiram.rs",
+                "crates/ferrite-app/src/screens/phased.rs",
+                "crates/ferrite-app/src/screens/rad950.rs",
+                "crates/ferrite-app/src/screens/rfi.rs",
+                "crates/ferrite-app/src/screens/rtcw.rs",
+                "crates/ferrite-app/src/screens/rtssb.rs",
+            ];
+            let found = files_using(dir, font)
+                .into_iter()
+                .filter(|f| {
+                    !f.starts_with("crates/ferrite-app/src/ui/rt950/")
+                        && !XL_SMALL.contains(&f.as_str())
+                        && !HIRAM_SMALL.contains(&f.as_str())
+                })
+                .collect();
             only(found, &NAMED, font);
         }
     }

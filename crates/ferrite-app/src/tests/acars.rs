@@ -71,11 +71,12 @@ impl A {
     }
 }
 
-/// ACARS-1, ACARS-9: MENU 0 3 8 opens the list on the newest message (the readback says so); BACK leaves it.
+/// ACARS-1, ACARS-9: MENU 0 3 8 (MENU 0 3 7 in Hiram) opens the list on the newest message (the readback says so); BACK leaves it.
 #[test]
 fn the_menu_path_opens_the_list() {
     let mut a = A::new();
-    for k in [Key::Menu, Key::Digit(0), Key::Digit(3), Key::Digit(8)] {
+    let last = if cfg!(feature = "flavour-hiram") { Key::Digit(7) } else { Key::Digit(8) };
+    for k in [Key::Menu, Key::Digit(0), Key::Digit(3), last] {
         a.tap(k);
     }
     let s = a.acars();

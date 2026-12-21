@@ -115,7 +115,7 @@ fn volts(b: &mut Buf<40>, mv: u16) {
 #[cfg(not(feature = "flavour-hiram"))]
 const VERSION_LABEL: &str = if ferrite_core::OFFICIAL { "Version" } else { "Unofficial" };
 #[cfg(feature = "flavour-hiram")]
-const VERSION_LABEL: &str = if ferrite_core::OFFICIAL { "Hiram" } else { "Hiram (unofficial)" };
+const VERSION_LABEL: &str = if ferrite_core::OFFICIAL { "Hiram" } else { "Unofficial" };
 
 const ABOUT: [InfoRow; 9] = [
     // SELF-5: version and build (the git commit; "+" built from uncommitted changes); SELF-5.1: amber when unofficial.

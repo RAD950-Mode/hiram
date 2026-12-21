@@ -305,11 +305,11 @@ impl App {
     pub(crate) fn rtssb_self_cal(&mut self) {
         let f = self.rtssb.freq10;
         if f < 1_800_000 || f >= 3_000_000 {
-            self.show_toast(b"Self-Cal HF only", b"Use 17m-10m band", false);
+            self.show_toast(b"Self-Cal", b"Use 17m-10m band", false);
             return;
         }
         self.rtssb.cal_pending = true;
-        self.show_toast(b"Self-Cal running", b"PA-off 1.5s sweep", false);
+        self.show_toast(b"Self-Cal", b"PA-off 1.5s sweep", false);
     }
 
     /// Take pending RTSSB self-cal target RF frequency (`dial + 1,500 Hz` for USB or `dial - 1,500 Hz` for LSB).

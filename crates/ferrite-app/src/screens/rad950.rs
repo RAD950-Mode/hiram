@@ -228,11 +228,11 @@ fn start_wspr_beacon(app: &mut App) -> bool {
     }
     match err {
         1 => { app.show_toast(b"Set callsign", b"Press * -> Setup", false); false }
-        2 => { app.show_toast(b"RX Only Band", b"10m-17m TX only on RT-950", false); false }
+        2 => { app.show_toast(b"RX Only", b"10m-17m TX only", false); false }
         3 => { app.show_toast(b"Set grid", b"GPS or * -> Setup grid", false); false }
         _ => {
             if need_utc {
-                app.show_toast(b"Need UTC to TX", b"GPS, WWV, OTA, or Console", false);
+                app.show_toast(b"Need UTC", b"GPS, WWV, OTA or USB", false);
             }
             true
         }
@@ -249,7 +249,7 @@ fn open_ft8_free_text(app: &mut App, store: &impl ChannelStore) {
         return;
     }
     if app.rad950_host().is_some_and(|h| !crate::rad950::is_tx_allowed_dial(h.active_dial())) {
-        app.show_toast(b"RX Only Band", b"20m/40m RX-only on RT-950", false);
+        app.show_toast(b"RX Only", b"20m/40m RX-only", false);
         return;
     }
     super::text::open(app, super::text::TextFor::Ft8FreeText, store);
@@ -1168,13 +1168,13 @@ impl Rad950Scr {
                         let _ = uwrite!(sub, "{}Hz {}dBm {}dB", r.audio_dhz / 10, r.dbm, r.snr_db);
                         app.show_toast(head.as_bytes(), sub.as_bytes(), false);
                     } else {
-                        app.show_toast(b"No WSPR spots", b"Listening on 2m slots", false);
+                        app.show_toast(b"No WSPR", b"Listening 2m slots", false);
                     }
                     return;
                 }
                 if ft8 {
                     if n == 0 || (self.sel as usize) >= n {
-                        app.show_toast(b"No FT8 stations", b"Listening on 15s slots", false);
+                        app.show_toast(b"No FT8", b"Listening 15s slots", false);
                         return;
                     }
                     let mut err_kind = 0u8; // 1=no call, 2=rx-only, 3=free-text, 4=same call
@@ -1198,16 +1198,16 @@ impl Rad950Scr {
                     }
                     match err_kind {
                         1 => app.show_toast(b"Set callsign", b"Press * -> Setup", false),
-                        2 => app.show_toast(b"RX Only Band", b"20m/40m RX-only on RT-950", false),
+                        2 => app.show_toast(b"RX Only", b"20m/40m RX-only", false),
                         3 => app.show_toast(b"Free-text row", b"Pick a callsign", false),
-                        4 => app.show_toast(b"Same Callsign", b"Need 2 diff calls to QSO", false),
+                        4 => app.show_toast(b"Same Call", b"Need 2 diff calls", false),
                         _ if ok_ans => {
                             if need_utc {
-                                app.show_toast(b"Need UTC to TX", b"GPS, WWV, OTA, or Console", false);
+                                app.show_toast(b"Need UTC", b"GPS, WWV, OTA or USB", false);
                             }
                             app.screen = Screen::Rad950(Rad950Scr::ACTIVE);
                         }
-                        _ => app.show_toast(b"No FT8 stations", b"Listening on 15s slots", false),
+                        _ => app.show_toast(b"No FT8", b"Listening 15s slots", false),
                     }
                     return;
                 }
@@ -1230,15 +1230,15 @@ impl Rad950Scr {
                         }
                     }
                     if rx_only_band {
-                        app.show_toast(b"RX Only Band", b"20m/40m RX-only on RT-950", false);
+                        app.show_toast(b"RX Only", b"20m/40m RX-only", false);
                         return;
                     }
                     if same_call {
-                        app.show_toast(b"Same Callsign", b"Need 2 diff calls to QSO", false);
+                        app.show_toast(b"Same Call", b"Need 2 diff calls", false);
                         return;
                     }
                     if need_utc {
-                        app.show_toast(b"Need UTC to TX", b"GPS, WWV, OTA, or Console", false);
+                        app.show_toast(b"Need UTC", b"GPS, WWV, OTA or USB", false);
                     }
                     app.screen = Screen::Rad950(Rad950Scr::ACTIVE);
                     return;
@@ -1290,11 +1290,11 @@ impl Rad950Scr {
                     return;
                 }
                 if rx_only_band {
-                    app.show_toast(b"RX Only Band", b"20m/40m RX-only on RT-950", false);
+                    app.show_toast(b"RX Only", b"20m/40m RX-only", false);
                     return;
                 }
                 if need_utc {
-                    app.show_toast(b"Need UTC to TX", b"GPS, WWV, OTA, or Console", false);
+                    app.show_toast(b"Need UTC", b"GPS, WWV, OTA or USB", false);
                 }
                 app.screen = Screen::Rad950(Rad950Scr::ACTIVE);
                 return;
@@ -1369,8 +1369,8 @@ impl Rad950Scr {
             Key::Digit(8) => {
                 let ok = app.rad950_host_mut().is_some_and(|h| h.start_self_cal());
                 app.show_toast(
-                    b"HF Self-Cal",
-                    if ok { b"Measuring RX/TX offset..." } else { b"TX-allowed band only" },
+                    b"Self-Cal",
+                    if ok { b"Measuring offset..." } else { b"TX-allowed band only" },
                     false,
                 );
             }
@@ -1472,8 +1472,8 @@ impl Rad950Scr {
                 }
                 match err_kind {
                     1 => app.show_toast(b"Set callsign", b"Press * -> Setup", false),
-                    2 => app.show_toast(b"RX Only Band", b"20m/40m RX-only on RT-950", false),
-                    _ if need_utc => app.show_toast(b"Need UTC to TX", b"GPS, WWV, OTA, or Console", false),
+                    2 => app.show_toast(b"RX Only", b"20m/40m RX-only", false),
+                    _ if need_utc => app.show_toast(b"Need UTC", b"GPS, WWV, OTA or USB", false),
                     _ => {}
                 }
             }
@@ -4336,8 +4336,8 @@ impl Rad950Scr {
                         8 => {
                             let ok = app.rad950_host_mut().is_some_and(|h| h.start_self_cal());
                             app.show_toast(
-                                b"HF Self-Cal",
-                                if ok { b"Measuring RX/TX offset..." } else { b"TX-allowed band only" },
+                                b"Self-Cal",
+                                if ok { b"Measuring offset..." } else { b"TX-allowed band only" },
                                 false,
                             );
                             app.screen = Screen::Rad950(Rad950Scr::OPERATE);
@@ -4539,7 +4539,7 @@ impl Rad950Scr {
                     let _ = uwrite!(msg, "RX trim: {} ppm", ppm);
                     app.show_toast(b"Freq Cal Saved", msg.as_bytes(), false);
                 } else {
-                    app.show_toast(b"No Carrier Lock", b"Wait for carrier lock", false);
+                    app.show_toast(b"No Lock", b"Wait for carrier", false);
                 }
             }
             Key::Up | Key::Down => {
@@ -4974,8 +4974,8 @@ impl Rad950Scr {
             Key::Digit(8) => {
                 let ok = app.rad950_host_mut().is_some_and(|h| h.start_self_cal());
                 app.show_toast(
-                    b"HF Self-Cal",
-                    if ok { b"Measuring RX/TX offset..." } else { b"HF 17m-10m only" },
+                    b"Self-Cal",
+                    if ok { b"Measuring offset..." } else { b"HF 17m-10m only" },
                     false,
                 );
             }
@@ -5370,7 +5370,7 @@ impl Rad950Scr {
                 self.sel = 0;
                 retune(app);
                 if need_patch {
-                    app.show_toast(b"10m Needs Patch", b"6m/2m/70cm use BFO", false);
+                    app.show_toast(b"10m Patch", b"6m/2m/70cm use BFO", false);
                 }
                 app.screen = Screen::Rad950(self);
             }
@@ -5387,8 +5387,8 @@ impl Rad950Scr {
             Key::Digit(8) => {
                 let ok = app.rad950_host_mut().is_some_and(|h| h.start_self_cal());
                 app.show_toast(
-                    b"HF Self-Cal",
-                    if ok { b"Measuring RX/TX offset..." } else { b"HF 10m band only" },
+                    b"Self-Cal",
+                    if ok { b"Measuring offset..." } else { b"HF 10m band only" },
                     false,
                 );
                 app.screen = Screen::Rad950(self);
@@ -5407,7 +5407,7 @@ impl Rad950Scr {
                     }
                 }
                 if immediate {
-                    app.show_toast(b"Scatter TX", b"One-shot burst (no UTC)", false);
+                    app.show_toast(b"Scatter TX", b"One-shot (no UTC)", false);
                 }
                 app.screen = Screen::Rad950(self);
             }
@@ -5460,7 +5460,7 @@ impl Rad950Scr {
                         let _ = uwrite!(sub, "{}Hz {}dB T+{}.{}s", r.audio_hz, r.snr_db, r.dt_ds / 10, r.dt_ds.unsigned_abs() % 10);
                         app.show_toast(&r.text[..r.text_len as usize], sub.as_bytes(), false);
                     } else {
-                        app.show_toast(b"Scatter Watch", b"1:CQ  PTT:Burst  *:Mode", false);
+                        app.show_toast(b"Scatter", b"1:CQ PTT:Tx *:Mode", false);
                     }
                 }
             }

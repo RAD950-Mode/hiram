@@ -333,8 +333,8 @@ fn hiram_portrait(lcd: &mut dyn Panel, x: i32, y: i32) {
 fn hiram_splash(lcd: &mut dyn Panel) {
     hiram_portrait(lcd, LOGO_X, LOGO_Y);
     lcd.text4_aligned(W / 2, NAME_BASE, Align::Center, b"HIRAM", &NAME_26, TEXT, BG);
-    lcd.text4_aligned(W / 2, NAME_BASE + 18, Align::Center, b"A Ferrite flavour", &UI_12, SUB, BG);
-    lcd.text4_aligned(W / 2, NAME_BASE + 34, Align::Center, b"Experimental & HF", &UI_12B, BLUE, BG);
+    lcd.text4_aligned(W / 2, NAME_BASE + 18, Align::Center, b"A Ferrite flavour", &BODY, SUB, BG);
+    lcd.text4_aligned(W / 2, NAME_BASE + 34, Align::Center, b"Experimental & HF", &BODY_B, BLUE, BG);
 }
 
 #[cfg(feature = "flavour-hiram")]

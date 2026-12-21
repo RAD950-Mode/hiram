@@ -1083,7 +1083,10 @@ mod band_list_tests {
     #[test]
     fn mode_picks_the_list() {
         assert_eq!(walk(at(90_900, AM), true, 8), ["49 m", "41 m", "31 m", "25 m", "19 m", "13 m", "LW", "MW"]);
+        #[cfg(not(feature = "flavour-hiram"))]
         assert_eq!(walk(at(707_400, LSB), true, 10), ["30 m", "20 m", "17 m", "15 m", "12 m", "CB", "10 m", "160 m", "80 m", "40 m"]);
+        #[cfg(feature = "flavour-hiram")]
+        assert_eq!(walk(at(707_400, LSB), true, 11), ["30 m", "20 m", "17 m", "15 m", "12 m", "CB", "10 m", "6 m", "160 m", "80 m", "40 m"]);
         assert_eq!(walk(at(2_960_000, FM), true, 2), ["6 m", "160 m"], "FM keeps 6 m");
         assert_eq!(walk(at(707_400, LSB), false, 2), ["80 m", "160 m"]);
     }
@@ -1100,16 +1103,30 @@ mod band_list_tests {
                     let nb = h.next_band(true);
                     let (f, m, (step, bw, _)) = h.side1_vfo(nb, 0);
                     (h.freq, h.mode, h.step, h.bw) = (f, m, step, bw);
+                    #[cfg(not(feature = "flavour-hiram"))]
                     assert!(h.rx() == 1, "{}: on the SI4732 in SSB", band_name(nb));
+                    #[cfg(feature = "flavour-hiram")]
+                    assert!(h.rx() == if h.freq >= SI_SSB_TOP { 2 } else { 1 }, "{}: rx chip in SSB", band_name(nb));
                     (band_name(nb), m)
                 })
                 .collect()
         };
-        let got = walk(at(707_400, LSB), 10);
-        assert_eq!(
-            got,
-            [("30 m", USB), ("20 m", USB), ("17 m", USB), ("15 m", USB), ("12 m", USB), ("CB", USB), ("10 m", USB), ("160 m", LSB), ("80 m", LSB), ("40 m", LSB)]
-        );
+        #[cfg(not(feature = "flavour-hiram"))]
+        {
+            let got = walk(at(707_400, LSB), 10);
+            assert_eq!(
+                got,
+                [("30 m", USB), ("20 m", USB), ("17 m", USB), ("15 m", USB), ("12 m", USB), ("CB", USB), ("10 m", USB), ("160 m", LSB), ("80 m", LSB), ("40 m", LSB)]
+            );
+        }
+        #[cfg(feature = "flavour-hiram")]
+        {
+            let got = walk(at(707_400, LSB), 11);
+            assert_eq!(
+                got,
+                [("30 m", USB), ("20 m", USB), ("17 m", USB), ("15 m", USB), ("12 m", USB), ("CB", USB), ("10 m", USB), ("6 m", USB), ("160 m", LSB), ("80 m", LSB), ("40 m", LSB)]
+            );
+        }
         assert!(walk(at(1_407_400, CW), 9).iter().all(|&(_, m)| m == CW), "CW stays CW");
         // remembered: 17 m left in FM keeps its frequency, takes USB and SSB's 100 Hz step; 20 m left in USB at
         // 1 kHz and 2.2 kHz keeps them

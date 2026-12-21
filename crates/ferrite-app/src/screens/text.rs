@@ -564,7 +564,7 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
         #[cfg(feature = "flavour-hiram")]
         TextFor::Ft8FreeText => {
             if t.as_bytes().is_empty() {
-                return app.show_toast(b"FT8 free text", b"Enter up to 13 chars", false);
+                return app.show_toast(b"FT8 text", b"Up to 13 chars", false);
             }
             let (ok, need_utc) = if let Some(h) = app.rad950_host_mut() {
                 let cur = h.utc_sec / 15;
@@ -573,10 +573,10 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
                 (false, false)
             };
             if !ok {
-                return app.show_toast(b"FT8 free text", b"Use A-Z 0-9 + - . / ?", false);
+                return app.show_toast(b"FT8 text", b"A-Z 0-9 + - . / ?", false);
             }
             if need_utc {
-                app.show_toast(b"Need UTC to TX", b"GPS, WWV, OTA, or Console", false);
+                app.show_toast(b"Need UTC", b"GPS, WWV, OTA or USB", false);
             }
             app.back();
             app.screen = Screen::Rad950(super::rad950::Rad950Scr::ACTIVE);

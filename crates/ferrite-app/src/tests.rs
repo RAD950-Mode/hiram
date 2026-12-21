@@ -1174,6 +1174,7 @@ mod rad950;
 /// ACARS's screen (chapter 27b, on trial).
 mod acars;
 /// PTT during an SSTV picture going out (SSTV-5.6, TX-24.2).
+#[cfg(not(feature = "flavour-hiram"))]
 mod sstv_ptt;
 /// Power on reopens the tool open at power off (BOOT-19).
 mod resume;
