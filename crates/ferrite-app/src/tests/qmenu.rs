@@ -57,7 +57,7 @@ fn hold_star_opens_the_quick_menu() {
     assert_eq!(t.app.slot(0).cfg().reverse, rev);
     assert!(!t.cmds().iter().any(|c| matches!(c, RadioCmd::Mute(_) | RadioCmd::SlotParam { .. })));
     assert_eq!(shown(&t, 0), "off");
-    assert_eq!(shown(&t, 4), "10");
+    assert_eq!(shown(&t, 4), if ferrite_core::model::MODEL.id == 2 || cfg!(feature = "flavour-hiram") { "10" } else { "7" });
     assert!(t.app.toast.is_none(), "no toast: the box is the feedback");
 }
 

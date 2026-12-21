@@ -35,6 +35,8 @@ bt-audio = ["ferrite-core/bt-audio"]
 usb-head = []
 # The drive view (0 7 3 5, `drive.rs`): home drawn for driving on a landscape screen. On with radio-rm08 only.
 drive-view = []
+# Hiram flavour: experimental & HF weak-signal/CW/SSB build profile for the RT-950 Pro.
+flavour-hiram = ["ferrite-core/flavour-hiram", "ferrite-ui/flavour-hiram"]
 
 [dependencies]
 ufmt.workspace = true

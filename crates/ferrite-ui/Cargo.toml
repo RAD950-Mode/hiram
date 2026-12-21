@@ -26,6 +26,8 @@ radio-rm08 = ["ferrite-core/radio-rm08", "ui-rm08"]
 ui-rt950 = []
 ui-rm08 = []
 ui-rt950xl = []
+# Hiram flavour: experimental & HF weak-signal/CW/SSB build profile on the RT-950 Pro's 12 px UI.
+flavour-hiram = ["ferrite-core/flavour-hiram"]
 # The channel-name fonts' pixels built in on the radio (ferrite#463): the reader and restorer images, which run
 # without Ferrite's SPI parts. The firmware reads them from the SPI flash (`names`).
 name-fonts = []

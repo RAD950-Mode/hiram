@@ -1,8 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["crates/ferrite-core", "crates/ferrite-ui", "crates/ferrite-app", "crates/ferrite-store", "crates/ferrite-checks", "crates/ferrite-fuzzkit", "crates/ferrite-radio", "firmware", "reader", "restorer", "sim", "sim-web", "drivers/bus", "drivers/bk4829", "drivers/si4732", "drivers/st7789", "drivers/w25q", "drivers/keypad", "drivers/nmea", "drivers/at32-usbd", "digimodes/udsp", "digimodes/ufx25", "digimodes/uafsk", "digimodes/upocsag", "digimodes/udsc", "digimodes/uaprs", "digimodes/usstv", "digimodes/uft8", "digimodes/uwspr", "digimodes/urtcw", "explore"]
+members = ["crates/ferrite-core", "crates/ferrite-ui", "crates/ferrite-app", "crates/ferrite-store", "crates/ferrite-checks", "crates/ferrite-fuzzkit", "crates/ferrite-radio", "firmware", "reader", "restorer", "sim", "sim-web", "drivers/bus", "drivers/bk4829", "drivers/si4732", "drivers/st7789", "drivers/w25q", "drivers/keypad", "drivers/nmea", "drivers/at32-usbd", "digimodes/udsp", "digimodes/ufx25", "digimodes/uafsk", "digimodes/upocsag", "digimodes/udsc", "digimodes/uaprs", "digimodes/usstv", "digimodes/uft8", "digimodes/uwspr", "digimodes/urtcw", "digimodes/urad950", "explore"]
 # Plain `cargo test` / `cargo clippy` cover what runs on the PC; the firmware builds with `cargo fw` (radio only).
-default-members = ["crates/ferrite-core", "crates/ferrite-ui", "crates/ferrite-app", "crates/ferrite-store", "crates/ferrite-checks", "crates/ferrite-fuzzkit", "crates/ferrite-radio", "sim", "drivers/bus", "drivers/bk4829", "drivers/si4732", "drivers/st7789", "drivers/w25q", "drivers/keypad", "drivers/nmea", "drivers/at32-usbd", "digimodes/udsp", "digimodes/ufx25", "digimodes/uafsk", "digimodes/upocsag", "digimodes/udsc", "digimodes/uaprs", "digimodes/usstv", "digimodes/uft8", "digimodes/uwspr", "digimodes/urtcw"]
+default-members = ["crates/ferrite-core", "crates/ferrite-ui", "crates/ferrite-app", "crates/ferrite-store", "crates/ferrite-checks", "crates/ferrite-fuzzkit", "crates/ferrite-radio", "sim", "drivers/bus", "drivers/bk4829", "drivers/si4732", "drivers/st7789", "drivers/w25q", "drivers/keypad", "drivers/nmea", "drivers/at32-usbd", "digimodes/udsp", "digimodes/ufx25", "digimodes/uafsk", "digimodes/upocsag", "digimodes/udsc", "digimodes/uaprs", "digimodes/usstv", "digimodes/uft8", "digimodes/uwspr", "digimodes/urtcw", "digimodes/urad950"]
 
 [workspace.package]
 version = "0.9.17"
@@ -38,7 +38,7 @@ uaprs = { path = "digimodes/uaprs", default-features = false }
 usstv = { path = "digimodes/usstv" }
 uft8 = { path = "digimodes/uft8" }
 uwspr = { path = "digimodes/uwspr" }
-urad950 = { path = "../rad950/crates/urad950" }
+urad950 = { path = "digimodes/urad950" }
 urtcw = { path = "digimodes/urtcw" }
 
 [profile.release]

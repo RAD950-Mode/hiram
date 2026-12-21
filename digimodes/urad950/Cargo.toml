@@ -1,0 +1,17 @@
+[package]
+name = "urad950"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "no_std RAD950 v1 and RAD950-60 weak-signal 4-FSK protocol, LDPC(184,78), and receiver"
+
+[dependencies]
+
+[[example]]
+name = "handheld_replay"
+test = true
+
+[lints]
+workspace = true

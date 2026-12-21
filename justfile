@@ -61,7 +61,7 @@ test *args:
 # for the RT-950 Pro, the default. A new UI is one arm here; `just test <ui>` and `just golden <ui>` then take it.
 [private]
 _radio_features radio:
-    @case "{{radio}}" in rt950) ;; rm08) echo "--features ferrite-core/radio-rm08,ferrite-ui/radio-rm08,ferrite-app/radio-rm08,ferrite-sim/radio-rm08" ;; rt950xl) echo "--features ferrite-ui/ui-rt950xl,ferrite-sim/ui-rt950xl" ;; *) echo "unknown radio {{radio}}: rt950, rm08 or rt950xl (Ferrite XL: the RT-950 Pro in 16 px text)" >&2; exit 1 ;; esac
+    @case "{{radio}}" in rt950) ;; rm08) echo "--features ferrite-core/radio-rm08,ferrite-ui/radio-rm08,ferrite-app/radio-rm08,ferrite-sim/radio-rm08" ;; rt950xl) echo "--features ferrite-ui/ui-rt950xl,ferrite-sim/ui-rt950xl" ;; hiram) echo "--features ferrite-sim/flavour-hiram" ;; *) echo "unknown radio {{radio}}: rt950, rm08, rt950xl or hiram" >&2; exit 1 ;; esac
 
 # Each radio's own target dir, so switching radios never rebuilds the other: target/ for the RT-950 Pro
 [private]

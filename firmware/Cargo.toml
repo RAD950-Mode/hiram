@@ -23,6 +23,8 @@ tx = ["bk4829/tx", "ferrite-radio/tx"]
 # The RM-08 (ferrite_core::model): `cargo fw --features radio-rm08`. Not buildable yet: its board is plan step 4.
 # Ferrite XL: the RT-950 Pro in 16 px text (ferrite_ui `ui-rt950xl`).
 ui-rt950xl = ["ferrite-ui/ui-rt950xl"]
+# Hiram flavour: experimental & HF weak-signal/CW/SSB build profile for the RT-950 Pro.
+flavour-hiram = ["ferrite-core/flavour-hiram", "ferrite-ui/flavour-hiram", "ferrite-app/flavour-hiram", "ferrite-store/flavour-hiram", "ferrite-radio/flavour-hiram"]
 radio-rm08 = ["ferrite-core/radio-rm08", "ferrite-ui/radio-rm08", "ferrite-app/radio-rm08", "ferrite-app/pixel-mirror", "dep:at32-usbd", "usb-audio", "usb-cat", "screen-mirror", "bt-audio"]
 # The RM-08's USB sound card (LINK-78): the DSP task's receive tap. On with radio-rm08 only; a feature of its own so
 # the shared DSP task names no radio (the RT-950 Pro's images never see it).

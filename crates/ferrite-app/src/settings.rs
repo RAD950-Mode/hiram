@@ -662,7 +662,8 @@ impl Settings {
         mic_gain: 8,
         tx_timeout: 4,
         fm_sleep: 0,
-        brightness: 10,
+        // The RM-08 (mobile in a lit cab) and Hiram flavour start at full (10); the standard RT-950 Pro at 7.
+        brightness: if ferrite_core::model::MODEL.id == 2 || cfg!(feature = "flavour-hiram") { 10 } else { 7 },
         brightness_night: 3,
         tx_light: true,
         wake_on: 1,

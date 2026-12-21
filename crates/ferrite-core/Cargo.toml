@@ -21,6 +21,8 @@ bt-audio = []
 # TERM-38.1: the bench tests no tool calls (`fsk`, `synthfsk`): their requests and answers. Off in the
 # tx-bench image (it has to fit in 948 KB, ferrite#523); on in the simulator's bench build and the host tests.
 bench-extra = ["bench"]
+# Hiram flavour: experimental & HF weak-signal/CW/SSB build profile for the RT-950 Pro.
+flavour-hiram = []
 
 [dependencies]
 uafsk.workspace = true

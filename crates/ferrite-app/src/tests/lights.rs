@@ -277,8 +277,9 @@ fn brightness_levels() {
     use crate::lights::BRIGHTNESS;
     let mut t = T::new();
     t.app.set.backlight = 3;
-    assert_eq!(Settings::DEFAULT.brightness, 10);
-    assert_eq!(t.app.backlight_duty(), BRIGHTNESS[9]);
+    let want_def = if ferrite_core::model::MODEL.id == 2 || cfg!(feature = "flavour-hiram") { 10 } else { 7 };
+    assert_eq!(Settings::DEFAULT.brightness, want_def);
+    assert_eq!(t.app.backlight_duty(), BRIGHTNESS[want_def as usize - 1]);
     assert!(BRIGHTNESS.windows(2).all(|w| w[0] < w[1]) && BRIGHTNESS[9] == 1000 && BRIGHTNESS[0] == 45);
     // Roughly geometric: each step between 1.3 and 1.5 times the last.
     assert!(BRIGHTNESS.windows(2).all(|w| (130..=150).contains(&(w[1] as u32 * 100 / w[0] as u32))));

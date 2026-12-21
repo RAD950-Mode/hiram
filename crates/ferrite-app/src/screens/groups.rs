@@ -341,7 +341,7 @@ pub(crate) const SUBS: [((u8, u8), Items); 24 + cfg!(feature = "bt-audio") as us
     )),
     ((7, 4), items!(
         "Timeout|1 min|", txtc!("Backlight off after this."),
-        "Brightness|10|", txtc!("1-10; night red keeps its own."),
+        "Brightness|7|", txtc!("1-10; night red keeps its own."),
         "On transmit|On|", txtc!("Light up while transmitting."),
         "Wake on|Keys and RX|", txtc!("What wakes the screen."),
         "Key light|With screen|", txtc!("Off, with the screen, on key press, always."),

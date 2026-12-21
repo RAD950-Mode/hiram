@@ -33,6 +33,8 @@ bench = ["ferrite-core/bench", "ferrite-app/bench", "ferrite-app/bench-extra"]
 # The RM-08 (ferrite_core::model): its 320 x 240 screen.
 # Ferrite XL: the RT-950 Pro in 16 px text (ferrite_ui `ui-rt950xl`).
 ui-rt950xl = ["ferrite-ui/ui-rt950xl"]
+# Hiram flavour: experimental & HF weak-signal/CW/SSB build profile for the RT-950 Pro.
+flavour-hiram = ["ferrite-core/flavour-hiram", "ferrite-ui/flavour-hiram", "ferrite-app/flavour-hiram", "ferrite-store/flavour-hiram"]
 radio-rm08 = ["ferrite-core/radio-rm08", "ferrite-ui/radio-rm08", "ferrite-app/radio-rm08", "bt-audio"]
 # The dual-mode Bluetooth audio module (the RM-08's): the fake radio answers its terminal requests.
 bt-audio = ["ferrite-app/bt-audio"]

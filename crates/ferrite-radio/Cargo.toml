@@ -15,6 +15,8 @@ bench = ["ferrite-core/bench"]
 # The chip owner simulator (`chipsim`, TX-49.2 to TX-49.5): the Radio task's use of the two chips on the register
 # model, for the host tests and the `chip_owner` fuzz target. Never in the firmware.
 sim = ["tx"]
+# Hiram flavour: experimental & HF weak-signal/CW/SSB build profile for the RT-950 Pro.
+flavour-hiram = ["ferrite-core/flavour-hiram"]
 
 [dependencies]
 ferrite-core.workspace = true
