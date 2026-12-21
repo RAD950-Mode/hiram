@@ -8,7 +8,7 @@ Ships in Hiram's update file as its `logo.bin` SPI part (32 KB slot at 0x240000,
 Body format is identical to `tools/xllogo.py` and `crates/ferrite-ui/src/logo.rs`:
   ring_len: u16 LE, wind_len: u16 LE, ring_rle, wind_rle (each 112x112 4-bit RLE).
   - Mask 0 (`RING`, drawn in `TEXT`): 16-level grayscale portrait of Hiram Percy Maxim with soft circular vignette.
-  - Mask 1 (`WIND`, drawn in `BLUE`): crisp 2 px circular accent medallion ring framing the portrait.
+  - Mask 1 (`WIND`): empty (kept for `logo.bin` two-mask format compatibility; no border ring).
 """
 import math
 import os
@@ -54,10 +54,8 @@ def render_masks(src_path):
 
     cx = (SIZE - 1) / 2.0
     cy = (SIZE - 1) / 2.0
-    r_inner = 48.0   # portrait stays full strength inside r=48
-    r_fade = 52.5    # smoothly fades to 0 before the medallion ring
-    r_ring_in = 51.8
-    r_ring_out = 54.4
+    r_inner = 46.0   # portrait stays full strength inside r=46
+    r_fade = 55.0    # smoothly vignettes into the background with no border ring
 
     ring = [0] * (SIZE * SIZE)
     wind = [0] * (SIZE * SIZE)
@@ -68,10 +66,9 @@ def render_masks(src_path):
             dy = y - cy
             r = math.hypot(dx, dy)
 
-            # Mask 0: Portrait inside circular vignette
+            # Mask 0: Portrait inside soft circular vignette (no border ring)
             if r < r_fade:
                 g = raw[y * SIZE + x] / 255.0
-                # Soft edge fade into background between r_inner and r_fade
                 if r > r_inner:
                     t = (r_fade - r) / (r_fade - r_inner)
                     vig = t * t * (3.0 - 2.0 * t)
@@ -82,19 +79,6 @@ def render_masks(src_path):
                 dither = (BAYER4[y & 3][x & 3] / 15.0 - 0.5) * 0.7
                 q = int(round(val + dither))
                 ring[y * SIZE + x] = max(0, min(15, q))
-
-            # Mask 1: Crisp anti-aliased circular medallion ring
-            if r_ring_in - 1.0 <= r <= r_ring_out + 1.0:
-                if r < r_ring_in:
-                    a = max(0.0, 1.0 - (r_ring_in - r))
-                elif r > r_ring_out:
-                    a = max(0.0, 1.0 - (r - r_ring_out))
-                else:
-                    a = 1.0
-                wind[y * SIZE + x] = max(0, min(15, int(round(a * 15.0))))
-                # Clear portrait pixels behind the outer ring so ring stays pure accent color
-                if a > 0.5:
-                    ring[y * SIZE + x] = 0
 
     return ring, wind
 

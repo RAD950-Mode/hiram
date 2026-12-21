@@ -287,12 +287,11 @@ fn still_logo(lcd: &mut dyn Panel) {
 #[cfg(feature = "flavour-hiram")]
 #[inline(never)]
 fn hiram_portrait(lcd: &mut dyn Panel, x: i32, y: i32) {
-    use crate::logo::{Rows, RING, WIND};
+    use crate::logo::{Rows, RING};
     if !crate::logo::present() {
         return;
     }
     let bg = map_bg(BG);
-    let ring_col = ink_on(map(BLUE), bg);
     let light_bg = ((bg >> 11) as u32 + (((bg >> 5) & 63) as u32) / 2 + (bg & 31) as u32) > 48;
     let (p_bg, p_fg) = if light_bg {
         (crate::gfx::rgb565(0x12, 0x16, 0x1D), crate::gfx::rgb565(0xF2, 0xF5, 0xFA))
@@ -305,22 +304,30 @@ fn hiram_portrait(lcd: &mut dyn Panel, x: i32, y: i32) {
     if lcd.text_only() {
         return;
     }
-    let (mut r1, mut r2) = (Rows::new(RING), Rows::new(WIND));
-    let (mut a1, mut a2) = ([0u8; S as usize], [0u8; S as usize]);
+    let mut r1 = Rows::new(RING);
+    let mut a1 = [0u8; S as usize];
     let mut line = [0u16; S as usize];
     for row in 0..S {
         r1.next_row(&mut a1);
-        r2.next_row(&mut a2);
         let dy = 2 * row + 1 - S;
         for (col, px) in line.iter_mut().enumerate() {
-            let dx = 2 * col as i32 + 1 - S;
-            let inside = light_bg && (dx * dx + dy * dy <= 106 * 106);
-            let mut c = if inside { p_bg } else { bg };
+            let mut c = if light_bg {
+                let dx = 2 * col as i32 + 1 - S;
+                let d2 = dx * dx + dy * dy;
+                // Softly anti-aliased dark circular backdrop on light themes (r = 54..55 px).
+                if d2 <= 108 * 108 {
+                    p_bg
+                } else if d2 < 110 * 110 {
+                    let a = ((110 * 110 - d2) * 15 / (110 * 110 - 108 * 108)) as u8;
+                    blend(bg, p_bg, a)
+                } else {
+                    bg
+                }
+            } else {
+                bg
+            };
             if a1[col] != 0 {
                 c = blend(c, p_fg, a1[col]);
-            }
-            if a2[col] != 0 {
-                c = blend(c, ring_col, a2[col]);
             }
             *px = c;
         }
@@ -517,7 +524,10 @@ mod tests {
         draw(&mut fb, &b);
         assert!(count(&fb, STATUS.0, STATUS.1, RED) > 50, "the check's line in red");
         assert!((H - 22..H).flat_map(|y| (0..W).map(move |x| (x, y))).any(|(x, y)| fb.at(x, y) != BG), "any key: continue");
+        #[cfg(not(feature = "flavour-hiram"))]
         assert!(count(&fb, LOGO_Y, LOGO_Y + 112, BLUE) > 100, "the logo");
+        #[cfg(feature = "flavour-hiram")]
+        assert!((LOGO_Y..LOGO_Y + 112).flat_map(|y| (0..W).map(move |x| (x, y))).filter(|&(x, y)| fb.at(x, y) != BG).count() > 1000, "the logo");
     }
 
     /// BOOT-9.1: with every check fine, the logo screen's foot says "Press # for help" (a line of text there).
