@@ -104,7 +104,7 @@ type Vector = unsafe extern "C" fn();
 static __INTERRUPTS: [Vector; 96] = {
     let mut v: [Vector; 96] = [stray; 96];
     v[hal::time_driver::IRQ as usize] = tmr3;
-    #[cfg(feature = "tx")]
+    #[cfg(all(feature = "tx", any(feature = "bench", feature = "flavour-hiram")))]
     {
         v[hal::edge::IRQ as usize] = tmr5;
     }
@@ -129,8 +129,8 @@ extern "C" fn stray() {
 extern "C" fn tmr3() {
     hal::time_driver::on_interrupt()
 }
-/// TMR5 bit/symbol timer (`afsk-bk` in bench builds; RAD950 PLL symbol stepping in `tx` builds).
-#[cfg(feature = "tx")]
+/// TMR5 bit/symbol timer (`afsk-bk` in bench builds; RAD950 PLL symbol stepping in Hiram `tx` builds).
+#[cfg(all(feature = "tx", any(feature = "bench", feature = "flavour-hiram")))]
 extern "C" fn tmr5() {
     tasks::radio::afskbk::on_interrupt()
 }

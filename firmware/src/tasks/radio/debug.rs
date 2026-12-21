@@ -215,12 +215,12 @@ impl Radio {
     /// Tunes the band's RX chip in AM mode (flat `REG_2B = 0x0500`, speaker on) while running the OTHER
     /// BK4829 strictly as an internal VCO/PA-leakage BFO (`DAC2 = 0 V`, zero TX path selects raised,
     /// BFO chip AF muted). Leaves `PA2` live so `af`, `meter`, and `PHASED_IQ` can inspect the beat!
-    #[cfg(not(feature = "tx"))]
+    #[cfg(all(feature = "flavour-hiram", not(feature = "tx")))]
     pub(super) async fn bfo_bench(&mut self, _req: ferrite_core::msg::BfoReq) -> DebugAns {
         DebugAns::Refused("bfo needs a tx-bench build")
     }
 
-    #[cfg(feature = "tx")]
+    #[cfg(all(feature = "flavour-hiram", feature = "tx"))]
     pub(super) async fn bfo_bench(&mut self, req: ferrite_core::msg::BfoReq) -> DebugAns {
         use ferrite_core::msg::{BfoReq, BfoStatus};
         let off_status = BfoStatus {

@@ -178,6 +178,19 @@ const G2: Items = items!(
     "Local zone|50 km|", txtc!("A zone of the channels within this range of you, nearest first. Needs a GPS fix or the fixed position (0 6 9)."),
     "FM broadcast||", txtc!("Step, AGC, radio monitor, sleep timer."),
 );
+#[cfg(not(feature = "flavour-hiram"))]
+const G3: Items = items!(
+    "Band scope|60 bars|", txtc!("Bars, step, speed, trigger, waterfall."),
+    "Frequency counter||", txtc!("Find a nearby transmitter's frequency."),
+    "HF mode||", txtc!("Below 64 MHz. Everything else pauses."),
+    "Crossband repeater||", txtc!("Repeat one slot's band on another's."),
+    "Tone search||", txtc!("Find the CTCSS or DCS in use."),
+    "Satellites||", txtc!("Passes, pointing and Doppler for FM satellites."),
+    "SSTV||", txtc!("Receive and send pictures."),
+    "ACARS||", txtc!("Aircraft data messages (on trial)."),
+    ; bt_row!() // the RM-08's Bluetooth module (UI-RULES rule 13: the radio's own group)
+);
+#[cfg(feature = "flavour-hiram")]
 const G3: Items = items!(
     "Band scope|60 bars|", txtc!("Bars, step, speed, trigger, waterfall."),
     "Frequency counter||", txtc!("Find a nearby transmitter's frequency."),

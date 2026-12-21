@@ -37,6 +37,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        #[cfg(feature = "flavour-hiram")]
         link::voice_tx_test_reset();
         crate::link::radio::as_rt950(); // the write and audio paths, on every radio's tests
         let mut app = App::new(crate::tests::set(), crate::tests::alert());
@@ -571,17 +572,22 @@ fn raw_audio_bench_only() {
     use ferrite_core::rawaudio::{BLOCK, MODE_12K, MODE_16K};
     let mut r = Rig::new();
     assert_eq!(r.ask(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0]), 0);
-    // MODE_12K (12 kHz 12-bit linear PCM) is allowed in all builds
+    // MODE_12K (12 kHz 12-bit linear PCM) is allowed in bench and Hiram builds
     let (s12, rest12) = r.ask_full(Port::Cable, msg::AUDIO, &[MODE_12K]);
-    let mut want12 = 12_000u16.to_le_bytes().to_vec();
-    want12.extend_from_slice(&(BLOCK as u16).to_le_bytes());
-    assert_eq!((s12, rest12), (0, want12));
-    assert_eq!(r.p.audio_wanted(r.now), MODE_12K);
-    r.p.audio(&[0; ferrite_core::rxaudio::BLOCK], &LiveAll::default(), r.now + 2000, &mut r.cable);
-    assert!(r.cable.0.is_empty(), "no µ-law keep-alive in a raw mode");
+    if cfg!(any(feature = "bench", feature = "flavour-hiram")) {
+        let mut want12 = 12_000u16.to_le_bytes().to_vec();
+        want12.extend_from_slice(&(BLOCK as u16).to_le_bytes());
+        assert_eq!((s12, rest12), (0, want12));
+        assert_eq!(r.p.audio_wanted(r.now), MODE_12K);
+        r.p.audio(&[0; ferrite_core::rxaudio::BLOCK], &LiveAll::default(), r.now + 2000, &mut r.cable);
+        assert!(r.cable.0.is_empty(), "no µ-law keep-alive in a raw mode");
+        assert_eq!(r.ask(Port::Cable, msg::AUDIO, &[0]), 0);
+    } else {
+        assert_eq!(s12, Status::Refused as u8);
+        assert_eq!(r.p.audio_wanted(r.now), 0);
+    }
 
-    // Reset back to off, then check MODE_16K (bench-only)
-    assert_eq!(r.ask(Port::Cable, msg::AUDIO, &[0]), 0);
+    // Check MODE_16K (bench-only)
     let (s16, rest16) = r.ask_full(Port::Cable, msg::AUDIO, &[MODE_16K]);
     if cfg!(feature = "bench") {
         let mut want16 = 16_000u16.to_le_bytes().to_vec();
@@ -886,6 +892,7 @@ fn fuzz_ports_recover() {
 }
 
 /// Helper: parse the 76-byte `PHASED_IQ [22, 0]` frozen diagnostic snapshot into 19 little-endian u32 words.
+#[cfg(feature = "flavour-hiram")]
 fn parse_vdiag(b: &[u8]) -> [u32; 19] {
     assert_eq!(b.len(), link::VOICE_DIAG_BYTES);
     let mut w = [0u32; 19];
@@ -895,6 +902,7 @@ fn parse_vdiag(b: &[u8]) -> [u32; 19] {
     w
 }
 
+#[cfg(feature = "flavour-hiram")]
 fn ref_fnv1a(data: &[u8]) -> u32 {
     let mut h = 0x811C_9DC5u32;
     for &b in data {
@@ -909,6 +917,7 @@ fn ref_fnv1a(data: &[u8]) -> u32 {
 ///   erasing the frozen snapshot
 /// - Two consecutive max-size (239 B) browser-framed packets (`0x00` leading + trailing delimiter) split across
 ///   63 B `TERM_IN` handoffs with withheld output (TX-43), queued abort `[9, 0]`, malformed CRC, and simultaneous BT
+#[cfg(feature = "flavour-hiram")]
 #[test]
 fn voice_tx_diagnostics_and_transport_stress() {
     let mut r = Rig::new();
@@ -1045,6 +1054,7 @@ fn voice_tx_diagnostics_and_transport_stress() {
 /// and busy store, single-layer CRC counting, blocked status ahead of stop, production & pre-freeze shutdown
 /// accounting, timeout preservation, active `[13]` Busy guard, overlap-guarded arm & explicit cancel, unarmed
 /// run isolation, link-level sequence tracking across wraps, active low watermark, and initial service gap).
+#[cfg(feature = "flavour-hiram")]
 #[test]
 fn voice_tx_audit_regressions() {
     fn snap() -> [u32; 19] {
@@ -1483,7 +1493,9 @@ fn voice_tx_audit_regressions() {
     }
 }
 
+#[cfg(feature = "flavour-hiram")]
 struct VecSinkZero;
+#[cfg(feature = "flavour-hiram")]
 impl crate::term::Sink for VecSinkZero {
     fn room(&self) -> usize { 0 }
     fn put(&mut self, _: &[u8]) {}

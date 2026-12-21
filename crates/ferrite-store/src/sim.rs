@@ -12,9 +12,15 @@
 //! refuses writes (a link's raw write there fails in the simulator).
 
 use crate::{Nor, NorError, Result, SECTOR};
+#[cfg(not(feature = "flavour-hiram"))]
+use ferrite_core::layout::{AIRLINES, EVENT_LOG, LANGUAGES, MAILBOX, SCRATCH_RING, SCREENS, SSTV, WRITABLE};
+#[cfg(feature = "flavour-hiram")]
 use ferrite_core::layout::{AIRLINES, EVENT_LOG, LANGUAGES, RAD950_CFG, SCRATCH_RING, SCREENS, SSTV, WRITABLE};
 
-/// The low part: the chip from 0 to the end of the RAD950 profile (`0x0D_A000`).
+/// The low part: the chip from 0 to the end of the packet mailbox (or RAD950 profile under Hiram).
+#[cfg(not(feature = "flavour-hiram"))]
+pub const LOW: usize = MAILBOX.end as usize;
+#[cfg(feature = "flavour-hiram")]
 pub const LOW: usize = RAD950_CFG.end as usize;
 /// The high part, after it in `mem`: the event log, then the scratch ring.
 pub const HIGH: core::ops::Range<u32> = EVENT_LOG.start..SCRATCH_RING.end;
@@ -263,6 +269,9 @@ mod tests {
         assert!(SimFlash::from_image(&[0; 300]).mem.iter().all(|&b| b == 0xFF), "an image from another layout");
         let mut b = [0u8; 2];
         assert!(f.read(0x10_0000, &mut b).is_ok() && b == [0xFF; 2]);
+        #[cfg(not(feature = "flavour-hiram"))]
+        assert!(f.start_erase(0x0D_0000).is_err() && f.start_program(0x0D_0000, &[0]).is_err());
+        #[cfg(feature = "flavour-hiram")]
         assert!(f.start_erase(0x0D_A000).is_err() && f.start_program(0x0D_A000, &[0]).is_err());
     }
 
@@ -278,6 +287,9 @@ mod tests {
         assert!(f.read(LANGUAGES.start, &mut a).is_ok() && f.read(LANGUAGES.end - 4, &mut b).is_ok());
         assert_eq!((&a, b), (b"FLNG", [1, 2, 3, 4]));
         assert_eq!(SimFlash::at(LANGUAGES.end - 1) + 1, SIZE, "the last region held");
+        #[cfg(not(feature = "flavour-hiram"))]
+        assert_eq!(SimFlash::at(LANGUAGES.start), SimFlash::at(AIRLINES.end - 1) + 1);
+        #[cfg(feature = "flavour-hiram")]
         assert_eq!(SimFlash::at(LANGUAGES.start), LANG_AT);
     }
 

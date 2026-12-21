@@ -327,7 +327,10 @@ impl Radio {
                 self.tx.test_playing = true;
                 crate::tasks::dsp::TXTEST.signal(Some((g, t.eq)));
             } else {
+                #[cfg(feature = "flavour-hiram")]
                 self.bk_test_start(n, &t);
+                #[cfg(not(feature = "flavour-hiram"))]
+                self.afsk_bk_start(n, t.level);
             }
             log(b"txtest playing ", t.signal as u32 + 1);
         }
@@ -392,6 +395,7 @@ impl Radio {
         let mut st = Steps::default();
         let cfg = self.tx_cfg();
         if let Some(e) = self.tx.seq.tick(&cfg, batt, &mut self.path, now, &mut st) {
+            #[cfg(feature = "flavour-hiram")]
             let aux_end = if e != txseq::Event::PreAlert && self.aux_dig_active_flea().is_some() {
                 let end = match e {
                     txseq::Event::Hot => 6,
@@ -405,14 +409,22 @@ impl Radio {
             } else {
                 0
             };
+            #[cfg(not(feature = "flavour-hiram"))]
+            let aux_end: u8 = 0;
             self.run(&st).await;
             if matches!(e, txseq::Event::PreAlert | txseq::Event::HotSoon) {
                 self.tx_warn().await; // TX-30.6, TX-38.1
             } else {
                 log(b"tx unkeyed by the sequencer ", e as u32);
+                #[cfg(feature = "flavour-hiram")]
                 if aux_end != 0 {
                     self.aux_dig_tx_finish(aux_end).await;
                 } else {
+                    self.unkeyed();
+                }
+                #[cfg(not(feature = "flavour-hiram"))]
+                {
+                    let _ = aux_end;
                     self.unkeyed();
                 }
                 self.live.tx.refusals = self.live.tx.refusals.wrapping_add(1); // TX-50

@@ -866,7 +866,7 @@ pub fn afsk_bk_end<B: Bus>(bk: &mut Bk4829<B>) {
 }
 
 /// Registers saved by [`rad950_bk_prime`] and restored at unkey by [`rad950_bk_end`].
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 #[derive(Clone, Copy)]
 pub struct Rad950Saved {
     pub regs: [(u8, u16); 9],
@@ -876,7 +876,7 @@ pub struct Rad950Saved {
 
 /// Start RAD950 carrier-stepping on the keyed BK4829: saves modified registers and initial frequency
 /// `base_hz`, enters `Source::Tones` (`REG_30 = 0xC3FA`, mic off, Tone 1 off).
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 pub fn rad950_bk_prime<B: Bus>(bk: &mut Bk4829<B>, _dev: u16, _g0: u8, narrow: bool) -> Rad950Saved {
     let regs = [0x38u8, 0x39, 0x70, 0x71, 0x47, 0x7E, 0x29, 0x2B, 0x40].map(|r| (r, bk.read(r)));
     let base_hz = bk.freq();
@@ -887,7 +887,7 @@ pub fn rad950_bk_prime<B: Bus>(bk: &mut Bk4829<B>, _dev: u16, _g0: u8, narrow: b
 
 /// Set RAD950 frequency step (`hz` absolute), latching via VCO bit-15 toggle (`bit15_only = true`:
 /// `0x43FA -> 0xC3FA`) or full `tx_on` (`0x0200 -> 50 us -> 0xC3FA`).
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 pub fn rad950_bk_freq<B: Bus>(bk: &mut Bk4829<B>, hz: u32, bit15_only: bool, narrow: bool) {
     bk.set_freq(hz);
     if bit15_only {
@@ -899,7 +899,7 @@ pub fn rad950_bk_freq<B: Bus>(bk: &mut Bk4829<B>, hz: u32, bit15_only: bool, nar
 }
 
 /// Restore all registers saved by [`rad950_bk_prime`] before unkey completes.
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 pub fn rad950_bk_end<B: Bus>(bk: &mut Bk4829<B>, saved: &Rad950Saved) {
     for &(r, v) in &saved.regs {
         bk.write(r, v);
@@ -907,7 +907,7 @@ pub fn rad950_bk_end<B: Bus>(bk: &mut Bk4829<B>, saved: &Rad950Saved) {
 }
 
 /// BK4829 registers saved before FT8 CDCSS all-ones sub-Hz GFSK transmission and restored on unkey.
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 #[derive(Clone, Copy)]
 pub struct Ft8Saved {
     regs: [(u8, u16); 4],
@@ -916,7 +916,7 @@ pub struct Ft8Saved {
 /// Prime BK4829 for sub-Hz phase-continuous 8-GFSK via DC-coupled CDCSS all-ones (`0x7FFFFF`)
 /// + `REG_40` (`exp = 2`) mantissa modulation (`0.3612 Hz/LSB`, `+91.1..+183.2 Hz` measured on RT-950 Pro).
 /// Zero ramp delay, zero DC-filter drift, and zero in-band audio filter interaction.
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 pub fn ft8_bk_prime<B: Bus>(bk: &mut Bk4829<B>, m0: u8, narrow: bool) -> Ft8Saved {
     let regs = [0x40u8, 0x51, 0x07, 0x70].map(|r| (r, bk.read(r)));
     bk.tx_on(bk4829::tx::Source::Tones, !narrow);
@@ -930,7 +930,7 @@ pub fn ft8_bk_prime<B: Bus>(bk: &mut Bk4829<B>, m0: u8, narrow: bool) -> Ft8Save
 }
 
 /// Update `REG_40` deviation mantissa (`exp = 2`, ~0.3612 Hz/LSB with CDCSS gain 64) during FT8 GFSK modulation.
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 #[inline]
 pub fn ft8_bk_set_m<B: Bus>(bk: &mut Bk4829<B>, m: u8) {
     bk.write(0x40, 0x3200 | (m as u16));
@@ -938,14 +938,14 @@ pub fn ft8_bk_set_m<B: Bus>(bk: &mut Bk4829<B>, m: u8) {
 
 /// Update `REG_40` deviation exponent (`0..=15`) and mantissa (`0..=255`) with CDCSS all-ones active.
 /// `exp=2` (~0.36 Hz/LSB: FT8/WSPR/BPSK31/FT4/QRSS), `exp=3` (~0.72 Hz/LSB: FM-Hell/RTTY), `exp=6` (~5.78 Hz/LSB: Polar SSB).
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 #[inline]
 pub fn ft8_bk_set_m_exp<B: Bus>(bk: &mut Bk4829<B>, exp: u8, m: u8) {
     bk.write(0x40, 0x3000 | (((exp & 0x0F) as u16) << 8) | (m as u16));
 }
 
 /// Restore all BK4829 registers saved by [`ft8_bk_prime`] (CDCSS off first).
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 pub fn ft8_bk_end<B: Bus>(bk: &mut Bk4829<B>, saved: &Ft8Saved) {
     bk.write(0x51, saved.regs[1].1);
     bk.write(0x07, saved.regs[2].1);

@@ -117,16 +117,22 @@ pub enum Dest {
     /// B26: ACARS messages (MENU 0 3 8; on trial).
     Acars,
     /// RAD950 HF weak-signal mode (MENU 0 3 9).
+    #[cfg(feature = "flavour-hiram")]
     Rad950,
     /// RTCW ("Radtel CW") HF CW transceiver mode (MENU 0 3 10).
+    #[cfg(feature = "flavour-hiram")]
     Rtcw,
     /// HF/VHF RFI Hunter mode (MENU 0 3 10).
+    #[cfg(feature = "flavour-hiram")]
     RfiHunter,
     /// Phased-Array Receiver Node mode (MENU 0 3 11).
+    #[cfg(feature = "flavour-hiram")]
     Phased,
     /// RTSSB ("Radtel SSB") transceiver mode (MENU 0 3 12).
+    #[cfg(feature = "flavour-hiram")]
     Rtssb,
     /// Hiram Hub startup launcher (MENU 0 3 13).
+    #[cfg(feature = "flavour-hiram")]
     HiramHub,
     /// Fox hunt (MENU 0 4 7): the active slot's signal level, big, with its peak and history.
     FoxHunt,
@@ -278,11 +284,17 @@ impl Dest {
             Satellites => ("Satellites", "28a", "B22"),
             Sstv => ("SSTV", "27a", "B25"),
             Acars => ("ACARS", "27b", "B26"),
+            #[cfg(feature = "flavour-hiram")]
             Rad950 => ("RAD950", "20b", "B27"),
+            #[cfg(feature = "flavour-hiram")]
             Rtcw => ("CW", "20c", "B28"),
+            #[cfg(feature = "flavour-hiram")]
             RfiHunter => ("RFI hunter", "20e", "B29"),
+            #[cfg(feature = "flavour-hiram")]
             Phased => ("Phased node", "20f", "B30"),
+            #[cfg(feature = "flavour-hiram")]
             Rtssb => ("SSB", "20g", "B31"),
+            #[cfg(feature = "flavour-hiram")]
             HiramHub => ("Hiram Hub", "20h", "B32"),
             FoxHunt => ("Fox hunt", "-", "B27"),
             Counter => ("Frequency counter", "22", "B15"),
@@ -398,7 +410,13 @@ pub const MENU0: &[(&[u8], Dest)] = &[
     (&[3, 4], Dest::Crossband),
     (&[3, 5], Dest::ToneSearch),
     (&[3, 6], Dest::Satellites), // SAT-1
+    #[cfg(not(feature = "flavour-hiram"))]
+    (&[3, 7], Dest::Sstv), // SSTV-1
+    #[cfg(not(feature = "flavour-hiram"))]
+    (&[3, 8], Dest::Acars), // ACARS-1
+    #[cfg(feature = "flavour-hiram")]
     (&[3, 7], Dest::Acars), // ACARS-1
+    #[cfg(feature = "flavour-hiram")]
     (&[3, 8], Dest::HiramHub),
     (&[4, 1], Dest::EventLog),
     (&[4, 2], Dest::Sub(4, 2)),
@@ -488,18 +506,18 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         }
         Dest::Emergency => Screen::Emergency(transmit::Emergency { slot: a, aprs: false }),
         Dest::Scan => Screen::Scan(scan::Scan { slot: a, list: false, sel: 0 }),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::BandScope => scope::open(app),
-        #[cfg(target_os = "none")]
+        #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
         Dest::BandScope => {
             app.show_toast(b"Hiram Edition", b"Not in this build", false);
             app.screen
         }
         Dest::ToneSearch => probe::open_tone(app),
         Dest::Counter => probe::open_counter(app),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::Crossband => Screen::Crossband(xb::Crossband { cell: 0 }),
-        #[cfg(target_os = "none")]
+        #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
         Dest::Crossband => {
             app.show_toast(b"Hiram Edition", b"Not in this build", false);
             app.screen
@@ -509,26 +527,26 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::EventLog => Screen::Log(super::log::Log::new()),
         Dest::Pages => Screen::Log(super::log::Log::pages()), // DEC-22: the log on its pager filter
         Dest::EventDetail => Screen::Log(super::log::Log { detail: true, ..super::log::Log::new() }),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::AprsHeard => Screen::Aprs(super::aprs::Aprs { cur: Default::default(), station: false, call: 0 }),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::AprsStation => Screen::Aprs(super::aprs::Aprs { cur: Default::default(), station: true, call: 0 }),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::AprsSent => Screen::AprsSent(super::aprs::Sent { cur: Default::default() }),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::AprsTraffic => Screen::AprsTraffic(super::aprs::Traffic { cur: Default::default(), at: None }),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::AprsMessages => Screen::Msgs(super::msgs::Msgs { cur: Default::default(), open: false }),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::AprsMessage => Screen::Msgs(super::msgs::Msgs { cur: Default::default(), open: true }),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::Compose => {
             app.text.clear(); // the keys of a predicted word (TEXT-2)
             Screen::Compose(super::msgs::Compose::new())
         }
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::QuickMessages => Screen::QuickMsgs(super::msgs::QuickMsgs { cur: Default::default() }),
-        #[cfg(target_os = "none")]
+        #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
         Dest::AprsHeard
         | Dest::AprsStation
         | Dest::AprsSent
@@ -571,22 +589,22 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::FinishUpdate => Screen::Info(Info { page: Page::FinishUpdate }),
         Dest::KeyTest => Screen::KeyTest(super::keytest::KeyTest::new()),
         Dest::PositionEntry => Screen::PosEntry(super::posentry::PosEntry::new()),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::LocationCodes => Screen::SameCodes(super::samecodes::SameCodes::new()),
-        #[cfg(target_os = "none")]
+        #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
         Dest::LocationCodes => {
             app.show_toast(b"Hiram Edition", b"Not in this build", false);
             app.screen
         }
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::AutoReply => Screen::AutoReply(super::autoreply::AutoReply::new()),
         Dest::SmartBeacon => Screen::SmartBeacon(super::smartbeacon::SmartBeacon { row: 0 }),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::DtmfDialer => Screen::Dtmf(super::dtmf::DtmfPad::dialer()),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::DtmfMemories => Screen::Dtmf(super::dtmf::DtmfPad::memories()),
         Dest::Permit => Screen::Permit(super::permit::Permit { row: 0, col: 0 }),
-        #[cfg(target_os = "none")]
+        #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
         Dest::AutoReply | Dest::DtmfDialer | Dest::DtmfMemories | Dest::Alert => {
             app.show_toast(b"Hiram Edition", b"Not in this build", false);
             app.screen
@@ -599,26 +617,35 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::WriteProgress => Screen::Link(Link::new(LinkPage::Progress)),
         Dest::HfMode => hf::open(app),
         Dest::Satellites => sat::open(app),
+        #[cfg(not(feature = "flavour-hiram"))]
+        Dest::Sstv => super::sstv::open(app),
+        #[cfg(feature = "flavour-hiram")]
         Dest::Sstv => {
             app.show_toast(b"Hiram Edition", b"Not in this build", false);
             app.screen
         }
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::Acars => super::acars::open(app),
-        #[cfg(target_os = "none")]
+        #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
         Dest::Acars | Dest::FoxHunt => {
             app.show_toast(b"Hiram Edition", b"Not in this build", false);
             app.screen
         }
+        #[cfg(feature = "flavour-hiram")]
         Dest::Rad950 => rad950::open(app),
+        #[cfg(feature = "flavour-hiram")]
         Dest::Rtcw => rtcw::open(app),
+        #[cfg(feature = "flavour-hiram")]
         Dest::RfiHunter => rfi::open(app),
+        #[cfg(feature = "flavour-hiram")]
         Dest::Phased => phased::open(app),
+        #[cfg(feature = "flavour-hiram")]
         Dest::Rtssb => super::rtssb::open(app),
+        #[cfg(feature = "flavour-hiram")]
         Dest::HiramHub => super::hiram::open(app),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::FoxHunt => super::fox::open(app),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::Alert => Screen::Alert(super::alert::Alert { silenced: false }),
         // Every destination has its own screen now; a new one shows the placeholder until it is built.
         #[allow(unreachable_patterns)]

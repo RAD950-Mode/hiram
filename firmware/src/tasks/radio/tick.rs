@@ -88,14 +88,20 @@ impl Radio {
         let xb = self.xb.is_some();
         #[cfg(not(feature = "tx"))]
         let xb = false;
-        #[cfg(feature = "tx")]
+        #[cfg(not(feature = "flavour-hiram"))]
+        if self.hf.is_some() || self.sat.is_some() || self.acars.is_some() || xb || self.scope.is_some() || self.counter.is_some() || self.tsearch.is_some() {
+            self.pager_park(); // DEC-23.1: the modem off while another mode has the chips
+        }
+        #[cfg(feature = "flavour-hiram")]
+        let _ = xb;
+        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
         if let Some(flea) = self.aux_dig_active_flea() {
             if !flea && self.path.keyed().is_some() {
                 self.tx_tick(now_ms() as u32).await;
             }
             return;
         }
-        #[cfg(feature = "tx")]
+        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
         if let Some(s) = self.subhz {
             let now = now_ms() as u32;
             if !s.flea {
@@ -109,7 +115,7 @@ impl Radio {
             }
             return;
         }
-        #[cfg(feature = "tx")]
+        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
         if let Some(b) = self.bfo {
             if self.path.keyed().is_none() {
                 let rssi_on = self.chip(b.rx_chip).rssi_dbm();
@@ -120,6 +126,7 @@ impl Radio {
                 return;
             }
         }
+        #[cfg(feature = "flavour-hiram")]
         if self.rad950.is_some() {
             #[cfg(feature = "tx")]
             if self.path.keyed().is_some() {
@@ -130,6 +137,7 @@ impl Radio {
             self.rad950_poll();
             return;
         }
+        #[cfg(feature = "flavour-hiram")]
         if self.rtcw.is_some() {
             #[cfg(feature = "tx")]
             if self.rtcw.is_some_and(|c| c.tx_active) {
@@ -167,6 +175,12 @@ impl Radio {
             self.unread_slots(0); // SQL-21: the downlink is no slot (its squelch to the DSP task: `sat_tick`, SAT-14.3)
             crate::restart::mark_radio(ferrite_core::hangmark::radio::SAT);
             return self.sat_tick().await;
+        }
+        // ACARS-11: likewise ACARS, with the VHF chip while its screen is open.
+        #[cfg(not(feature = "flavour-hiram"))]
+        if self.acars.is_some() {
+            crate::restart::mark_radio(ferrite_core::hangmark::radio::ACARS);
+            return self.acars_tick().await;
         }
         // The crossband repeater owns both chips while it runs (XB-13: no watch, scan or Battery Save); local PTT
         // holds it (XB-14), and that transmission runs as any other.

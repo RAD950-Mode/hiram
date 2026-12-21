@@ -685,6 +685,9 @@ impl AprsLive {
     }
 
     /// Initialize `AprsLive` in place without putting a ~10 KB temporary on the caller's stack.
+    ///
+    /// # Safety
+    /// `dst` must point to valid, aligned, writable storage for `Self`.
     #[inline(never)]
     pub unsafe fn init_in_place(dst: *mut Self) {
         use core::ptr::addr_of_mut;

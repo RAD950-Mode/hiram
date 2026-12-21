@@ -90,16 +90,20 @@ pub enum Signal {
     /// TERM-33.17: 9600 Bd G3RUH (scrambled PRBS9).
     G3ruh,
     /// RAD950 110-symbol `CQ NQ6N FN31` reference burst via BK4829 PLL stepping (`REG_38/39` + VCO toggle, TMR5).
+    #[cfg(feature = "flavour-hiram")]
     Rad950,
     /// RAD950 BK4829 PLL calibration staircase (`+500 Hz`/step every 500 ms, TMR5).
+    #[cfg(feature = "flavour-hiram")]
     Rad950Cal,
 }
 
 /// Default `REG_40` 12-bit deviation scale for `txtest rad950` / `rad950-cal`.
+#[cfg(feature = "flavour-hiram")]
 pub const RAD950_DEV_DEFAULT: u16 = 180;
 
 /// Locked 110-symbol `CQ NQ6N FN31` (`tx_pwr = 10`) tone sequence (`docs/rad950-design-v2.md` §3).
 /// Kept as a named `static` so the Radio task reads it from zero-wait fast flash (`firmware/memory.x`).
+#[cfg(feature = "flavour-hiram")]
 pub static RAD950_REF_TONES: [u8; 110] = [
     0, 3, 0, 1, 3, 2, 0, 1, 0, 3, 3, 0, 0, 0, 3, 3, 2, 1, 3, 0, 3, 2, 0, 1, 1, 0, 0, 0, 1, 2, 0, 1, 3, 0, 0, 3, 0, 1,
     0, 0, 3, 1, 3, 2, 1, 3, 0, 3, 3, 3, 2, 0, 2, 3, 0, 1, 0, 3, 2, 2, 1, 3, 2, 2, 2, 0, 3, 1, 2, 1, 0, 1, 0, 0, 3, 0,
@@ -107,17 +111,20 @@ pub static RAD950_REF_TONES: [u8; 110] = [
 ];
 
 /// RAD950 `REG_70` tone-1 gains (`0..=127`) for tones `0..=3`, scaled by `level` (`100 %` -> `[16, 48, 80, 112]`).
+#[cfg(feature = "flavour-hiram")]
 pub fn rad950_gains(level: u8) -> [u8; 4] {
     [0u32, 1, 2, 3].map(|t| (((16 + 32 * t) * level as u32 + 50) / 100).min(127) as u8)
 }
 
 /// Non-blocking `1.25 ms` (`800 Hz`) substep schedule for `txtest rad950` and `txtest rad950-cal`.
+#[cfg(feature = "flavour-hiram")]
 #[derive(Clone, Copy, Debug)]
 pub struct Rad950Bk {
     cal: bool,
     gains: [u8; 4],
 }
 
+#[cfg(feature = "flavour-hiram")]
 impl Rad950Bk {
     /// Substep period in Hz (`64` substeps per `80 ms` symbol = `800 Hz`, i.e., `1,500` `TMR5` ticks at `1.2 MHz`).
     pub const STEP_HZ: u32 = 800;
@@ -151,6 +158,18 @@ impl Rad950Bk {
 }
 
 impl Signal {
+    #[cfg(not(feature = "flavour-hiram"))]
+    pub const ALL: [Signal; 8] = [
+        Signal::Fsk4,
+        Signal::Sweep,
+        Signal::Afsk,
+        Signal::AfskBk,
+        Signal::Suite,
+        Signal::Fsk,
+        Signal::Gmsk,
+        Signal::G3ruh,
+    ];
+    #[cfg(feature = "flavour-hiram")]
     pub const ALL: [Signal; 10] = [
         Signal::Fsk4,
         Signal::Sweep,
@@ -175,7 +194,9 @@ impl Signal {
             Signal::Fsk => "fsk",
             Signal::Gmsk => "gmsk",
             Signal::G3ruh => "g3ruh",
+            #[cfg(feature = "flavour-hiram")]
             Signal::Rad950 => "rad950",
+            #[cfg(feature = "flavour-hiram")]
             Signal::Rad950Cal => "rad950-cal",
         }
     }
@@ -186,6 +207,7 @@ impl Signal {
     }
 
     /// Whether this is one of the BK4829 frozen-tone RAD950 signals (`Arm.baud` carries `REG_40` `dev`).
+    #[cfg(feature = "flavour-hiram")]
     pub fn is_rad950(self) -> bool {
         matches!(self, Signal::Rad950 | Signal::Rad950Cal)
     }
@@ -196,6 +218,7 @@ impl Signal {
             Signal::Fsk => 1200,
             Signal::Gmsk => 4800,
             Signal::G3ruh => G3RUH_BAUD,
+            #[cfg(feature = "flavour-hiram")]
             Signal::Rad950 | Signal::Rad950Cal => RAD950_DEV_DEFAULT,
             _ => 0,
         }
@@ -204,12 +227,22 @@ impl Signal {
     /// Played from DAC1 by the DSP task as one signal from the key-up to the release (all but `afsk-bk` / `rad950*`,
     /// which use the BK4829's tone generator on the Radio task, and `suite`).
     pub fn dac(self) -> bool {
-        !matches!(self, Signal::AfskBk | Signal::Suite | Signal::Rad950 | Signal::Rad950Cal)
+        match self {
+            Signal::AfskBk | Signal::Suite => false,
+            #[cfg(feature = "flavour-hiram")]
+            Signal::Rad950 | Signal::Rad950Cal => false,
+            _ => true,
+        }
     }
 
     /// Takes a FILTERS word and a LEVEL (the DAC signals and `afsk-bk` / `rad950`'s LEVEL; `suite` and `rad950-cal` do not).
     pub fn takes_level(self) -> bool {
-        !matches!(self, Signal::Suite | Signal::Rad950Cal)
+        match self {
+            Signal::Suite => false,
+            #[cfg(feature = "flavour-hiram")]
+            Signal::Rad950Cal => false,
+            _ => true,
+        }
     }
 
     /// A word as typed, any case.
@@ -220,10 +253,11 @@ impl Signal {
     /// The filters when none are named: `data` for the DAC signals; `afsk-bk` and `rad950*` leave the key-up's
     /// voice settings (`rad950*` saves and restores its own BK4829 TX registers).
     pub fn default_filters(self) -> Filters {
-        if matches!(self, Signal::AfskBk | Signal::Rad950 | Signal::Rad950Cal) {
-            Filters::Voice
-        } else {
-            Filters::Data
+        match self {
+            Signal::AfskBk => Filters::Voice,
+            #[cfg(feature = "flavour-hiram")]
+            Signal::Rad950 | Signal::Rad950Cal => Filters::Voice,
+            _ => Filters::Data,
         }
     }
 }
@@ -864,7 +898,9 @@ impl Gen {
             Signal::Fsk => Gen::Nrz(Nrz::new(Bits::new(false), baud, rc, scaled(dev_amp(FSK2_DEV_HZ), level))),
             Signal::Gmsk => Gen::Nrz(Nrz::new(Bits::new(false), baud, Shape::Gauss, scaled(dev_amp(baud as i32 / 4), level))),
             Signal::G3ruh => Gen::Nrz(Nrz::new(Bits::new(true), G3RUH_BAUD, Shape::RaisedCosine, scaled(dev_amp(FSK2_DEV_HZ), level))),
-            Signal::AfskBk | Signal::Suite | Signal::Rad950 | Signal::Rad950Cal => return None,
+            Signal::AfskBk | Signal::Suite => return None,
+            #[cfg(feature = "flavour-hiram")]
+            Signal::Rad950 | Signal::Rad950Cal => return None,
         })
     }
 
@@ -1024,25 +1060,33 @@ mod tests {
         assert_eq!(Signal::ALL.map(Signal::default_filters)[..5], [Filters::Data, Filters::Data, Filters::Data, Filters::Voice, Filters::Data]);
         assert!(Signal::ALL[5..8].iter().all(|s| s.default_filters() == Filters::Data && s.dac() && s.takes_level()));
         assert_eq!(Signal::ALL.map(Signal::takes_baud)[5..8], [true, true, false]);
+        #[cfg(feature = "flavour-hiram")]
         assert!(Signal::ALL[8..].iter().all(|s| s.is_rad950() && !s.dac() && s.default_filters() == Filters::Voice));
         assert_eq!(Signal::parse(b"AFSK-BK"), Some(Signal::AfskBk));
-        assert_eq!(Signal::parse(b"RAD950"), Some(Signal::Rad950));
-        assert_eq!(Signal::parse(b"rad950-cal"), Some(Signal::Rad950Cal));
+        #[cfg(feature = "flavour-hiram")]
+        {
+            assert_eq!(Signal::parse(b"RAD950"), Some(Signal::Rad950));
+            assert_eq!(Signal::parse(b"rad950-cal"), Some(Signal::Rad950Cal));
+        }
         assert_eq!(Signal::parse(b"Suite"), Some(Signal::Suite));
         assert_eq!(Signal::ALL.map(Signal::dac)[..5], [true, true, true, false, false]);
         assert_eq!(Signal::ALL.map(Signal::takes_level)[..5], [true, true, true, true, false]);
         assert!(Gen::new(Signal::AfskBk, 100).is_none(), "the DSP task never plays afsk-bk");
+        #[cfg(feature = "flavour-hiram")]
         assert!(Gen::new(Signal::Rad950, 100).is_none(), "the DSP task never plays rad950");
         assert!(Gen::new(Signal::Suite, 100).is_none(), "the suite's DAC parts come step by step");
 
         // Verify RAD950_REF_TONES matches `CQ NQ6N FN31 (tx_pwr = 10)` from `urad950::encode_tones`.
-        let nq6n = urad950::Callsign::encode(b"NQ6N").unwrap();
-        let fn31 = urad950::frame::encode_grid4(b"FN31").unwrap();
-        let want = urad950::encode_tones(urad950::Frame::Cq { sender: nq6n, grid4: fn31, tx_pwr: 10, reserved: 0 });
-        assert_eq!(RAD950_REF_TONES, want);
-        let sched = Rad950Bk::new(false, 100);
-        assert_eq!(sched.gain_at(0), 16);
-        assert_eq!(sched.gain_at(Rad950Bk::LEAD_STEPS + 64 + 8), 112); // symbol 1 (`S0[1] = 3`), after 8-step ramp
+        #[cfg(feature = "flavour-hiram")]
+        {
+            let nq6n = urad950::Callsign::encode(b"NQ6N").unwrap();
+            let fn31 = urad950::frame::encode_grid4(b"FN31").unwrap();
+            let want = urad950::encode_tones(urad950::Frame::Cq { sender: nq6n, grid4: fn31, tx_pwr: 10, reserved: 0 });
+            assert_eq!(RAD950_REF_TONES, want);
+            let sched = Rad950Bk::new(false, 100);
+            assert_eq!(sched.gain_at(0), 16);
+            assert_eq!(sched.gain_at(Rad950Bk::LEAD_STEPS + 64 + 8), 112); // symbol 1 (`S0[1] = 3`), after 8-step ramp
+        }
     }
 
     /// TERM-33.2: 4FSK polarity. The DAC-to-air chain inverts, so the generator sends +3 as a negative swing: the

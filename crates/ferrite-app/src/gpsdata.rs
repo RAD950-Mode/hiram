@@ -64,8 +64,10 @@ pub struct Needs {
     /// (d) The clock from GPS (0 6 6): one fix after power-on ([`GpsAuto`] drops it once taken).
     pub clock: bool,
     /// (e) RAD950 needs GPS UTC time discipline while active.
+    #[cfg(feature = "flavour-hiram")]
     pub rad950_time: bool,
     /// (f) RAD950 needs an onboard GPS position fix while active with GPS grid enabled.
+    #[cfg(feature = "flavour-hiram")]
     pub rad950_pos: bool,
     /// (g) The satellite screens open (or under their options) with no fixed position: passes need one.
     pub sat: bool,
@@ -73,7 +75,11 @@ pub struct Needs {
 
 impl Needs {
     pub fn any(&self) -> bool {
-        self.aprs || self.screen || self.alarm || self.clock || self.rad950_time || self.rad950_pos || self.sat
+        #[cfg(feature = "flavour-hiram")]
+        let hiram = self.rad950_time || self.rad950_pos;
+        #[cfg(not(feature = "flavour-hiram"))]
+        let hiram = false;
+        self.aprs || self.screen || self.alarm || self.clock || hiram || self.sat
     }
 }
 
@@ -81,14 +87,21 @@ impl Needs {
 pub fn needs(app: &crate::App, alarm: bool, phone_send: bool) -> Needs {
     let set = app.settings();
     let c = app.aprs_cfg();
+    #[cfg(feature = "flavour-hiram")]
     let rad950 = app.rad950_open();
+    #[cfg(feature = "flavour-hiram")]
+    let phased = matches!(app.screen(), crate::Screen::Phased(_));
+    #[cfg(not(feature = "flavour-hiram"))]
+    let phased = false;
     Needs {
         // decision 442: the fixed position stands in; decision 549: so does a phone position beacons may send
         aprs: app.aprs_positions() && (c.mode() != 0 || c.after_voice) && !set.fixed_on && !phone_send,
-        screen: matches!(app.screen(), crate::Screen::Gps(_) | crate::Screen::Phased(_)),
+        screen: matches!(app.screen(), crate::Screen::Gps(_)) || phased,
         alarm,
         clock: set.clock_gps,
+        #[cfg(feature = "flavour-hiram")]
         rad950_time: rad950,
+        #[cfg(feature = "flavour-hiram")]
         rad950_pos: rad950 && app.rad950_wants_gps_grid(),
         sat: app.sat_open() && !set.fixed_on,
     }
@@ -154,8 +167,12 @@ pub fn auto_step(app: &mut crate::App, data: &dyn Data, alarm: bool, now: u32) {
 /// satellites page is open, the two that show satellites in view (from GSV and GSA).
 pub fn demand(app: &crate::App, data: &dyn Data, alarm: bool, now_ms: u32) -> GpsDemand {
     use crate::screens::gps::Page;
+    #[cfg(feature = "flavour-hiram")]
     let phased = matches!(app.screen(), crate::Screen::Phased(_));
+    #[cfg(feature = "flavour-hiram")]
     let mut watch = alarm || matches!(app.screen(), crate::Screen::Gps(_)) || phased || app.rad950_open();
+    #[cfg(not(feature = "flavour-hiram"))]
+    let mut watch = alarm || matches!(app.screen(), crate::Screen::Gps(_));
     let sky = matches!(app.screen(), crate::Screen::Gps(g) if matches!(g.page, Page::Position | Page::Satellites));
     let (mut track, mut beacon_at) = (false, None);
     if app.aprs_positions() {
@@ -167,7 +184,15 @@ pub fn demand(app: &crate::App, data: &dyn Data, alarm: bool, now_ms: u32) -> Gp
         // Due now or overdue (waiting for a fix, the relay or a callsign) holds nothing: the minute wakes bring the fix.
         beacon_at = b.next_s.filter(|&s| s > 0).map(|s| now_ms.wrapping_add(s.saturating_mul(1000)));
     }
-    GpsDemand { on: app.gps_cfg().on, watch, track, beacon_at, sky, stationary: phased }
+    GpsDemand {
+        on: app.gps_cfg().on,
+        watch,
+        track,
+        beacon_at,
+        sky,
+        #[cfg(feature = "flavour-hiram")]
+        stationary: phased,
+    }
 }
 
 /// The arrival alarm's radius in metres, 0 when off (0 6 7, GPS-12).
@@ -638,7 +663,19 @@ mod tests {
         app.settings_mut().gps = crate::settings::GPS_ON; // Auto by default (GPS-1.4)
         let timed = D(crate::aprs::AprsCfg { beacon: 2 + 3, ..crate::aprs::AprsCfg::DEFAULT }, Some(400), false); // 10 minutes
         let d = demand(&app, &timed, false, 1000);
-        assert_eq!(d, GpsDemand { on: true, watch: false, track: false, beacon_at: None, sky: false, stationary: false }, "APRS mode off: no beacon");
+        assert_eq!(
+            d,
+            GpsDemand {
+                on: true,
+                watch: false,
+                track: false,
+                beacon_at: None,
+                sky: false,
+                #[cfg(feature = "flavour-hiram")]
+                stationary: false,
+            },
+            "APRS mode off: no beacon"
+        );
         app.set_aprs_mode(true);
         assert_eq!(demand(&app, &timed, false, 1000).beacon_at, Some(401_000));
         assert!(demand(&app, &timed, true, 1000).watch, "the arrival alarm");

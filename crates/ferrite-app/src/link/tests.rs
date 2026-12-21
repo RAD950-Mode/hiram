@@ -169,6 +169,7 @@ fn hello_and_info() {
 
 /// LINK-73: the Cooperative RX host gets a complete, slot-bound binary report only after the radio is explicitly
 /// placed in Bluetooth capture mode. A full report occupies 127 payload bytes after the status byte.
+#[cfg(feature = "flavour-hiram")]
 #[test]
 fn cooperative_rx_report_is_bounded_and_armed() {
     use crate::rad950::{CoopLink, CoopRxMode, Rad950Host};
@@ -2199,14 +2200,22 @@ fn hf_channels_in_ssb_are_written() {
         out.truncate(k);
         (n, out)
     };
-    for (rx, mode) in [(817_600u32, 3u8), (714_000, 4), (1_405_000, 5), (2_807_400, 3), (5_012_500, 3)] {
+    #[cfg(not(feature = "flavour-hiram"))]
+    let ok_cases: &[(u32, u8)] = &[(817_600, 3), (714_000, 4), (1_405_000, 5), (2_807_400, 3)];
+    #[cfg(feature = "flavour-hiram")]
+    let ok_cases: &[(u32, u8)] = &[(817_600, 3), (714_000, 4), (1_405_000, 5), (2_807_400, 3), (5_012_500, 3)];
+    for &(rx, mode) in ok_cases {
         let r = rec(base, rx, mode);
         let (s, a) = pc.write_many(what::CHANNEL, core::slice::from_ref(&r));
         assert_eq!((s, a.as_slice()), (0, &[1u8][..]), "{rx} mode {mode} accepted");
         let back = pc.read(what::CHANNEL, base).unwrap();
         assert_eq!((&back[4..8], back[24]), (&r.1[4..8], mode), "{rx}: frequency and mode read back (the step is the radio's for HF)");
     }
-    for (rx, mode) in [(14_652_000u32, 3u8)] {
+    #[cfg(not(feature = "flavour-hiram"))]
+    let bad_cases: &[(u32, u8)] = &[(14_652_000, 3), (5_012_500, 3)];
+    #[cfg(feature = "flavour-hiram")]
+    let bad_cases: &[(u32, u8)] = &[(14_652_000, 3)];
+    for &(rx, mode) in bad_cases {
         let (s, a) = pc.write_many(what::CHANNEL, &[rec(base + 1, rx, mode)]);
         assert_eq!(s, Status::Invalid as u8, "{rx} mode {mode} refused");
         assert_eq!(std::str::from_utf8(&a[1..]).unwrap(), "mode or step out of range");
@@ -2669,6 +2678,7 @@ fn radio_record_reads_and_writes() {
     assert_eq!(&buf[12..14], &[0xFF, 0xFF]);
 }
 
+#[cfg(feature = "flavour-hiram")]
 #[test]
 fn phased_pnt_reports_3d_2d_and_nofix() {
     let mut pc = Pc::new(true);

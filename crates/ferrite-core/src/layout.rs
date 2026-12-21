@@ -67,10 +67,16 @@ pub const DICTIONARY: Range<u32> = 0x0B_0000..0x0C_0000;
 /// every update file (`airlines.bin`), refreshed by Console from data.ferritefw.dev. The first 32 KB of what was free.
 pub const AIRLINES: Range<u32> = 0x0C_0000..0x0C_8000;
 /// RAD950 durable append-only contact journal: 16 sectors (64 KiB) of 64 B records (1,008 contacts, non-overwriting).
+#[cfg(feature = "flavour-hiram")]
 pub const RAD950_LOG: Range<u32> = 0x0C_8000..0x0D_8000;
 /// RAD950 station profile & settings (copies A and B, 4 KiB each).
+#[cfg(feature = "flavour-hiram")]
 pub const RAD950_CFG: Range<u32> = 0x0D_8000..0x0D_A000;
 /// Free (what goes here is for a later decision).
+#[cfg(not(feature = "flavour-hiram"))]
+pub const FREE: Range<u32> = 0x0C_8000..0x0E_0000;
+/// Free (what goes here is for a later decision).
+#[cfg(feature = "flavour-hiram")]
 pub const FREE: Range<u32> = 0x0D_A000..0x0E_0000;
 /// The stock bootloader's fonts (decision 404): its update screen draws "UPDATE" and its messages with the GB2312
 /// glyphs from 0x0E0000 (75 bytes each, to 0x15BED0) and the ASCII ones at 0x15C000 (39 bytes each), read from here
@@ -117,6 +123,43 @@ pub static WRITABLE: [Range<u32>; 3] =
 pub const DATA: Range<u32> = 0..UPDATE_AREA.start;
 
 /// Every region in address order, with its name as the developer page and the build report show it.
+#[cfg(not(feature = "flavour-hiram"))]
+pub const REGIONS: [(&str, Range<u32>); 31] = [
+    ("Layout header", LAYOUT_HEADER),
+    ("Settings and slots", SETTINGS),
+    ("User trims", TRIMS),
+    ("Range presets and DTMF memories", PRESETS),
+    ("HF state (planned)", HF_STATE),
+    ("Satellites", SATELLITES),
+    ("SSB patch", SSB_PATCH),
+    ("Pager names", PAGER_NAMES),
+    ("Free: config growth", CONFIG_FREE),
+    ("Migration mark", MIGRATE_MARK),
+    ("Factory calibration", CALIBRATION),
+    ("Channels", CHANNELS),
+    ("Zones", ZONES),
+    ("APRS settings and quick messages", APRS),
+    ("APRS contacts", CONTACTS),
+    ("APRS heard list", HEARD),
+    ("APRS messages", MESSAGES),
+    ("GPS waypoints", WAYPOINTS),
+    ("Text pack", TEXT_PACK),
+    ("Packet mailbox (held)", MAILBOX),
+    ("Dictionary", DICTIONARY),
+    ("Airline table (ACARS)", AIRLINES),
+    ("Free", FREE),
+    ("Stock bootloader's fonts (kept)", BOOT_FONTS),
+    ("SSTV pictures", SSTV),
+    ("Language packs", LANGUAGES),
+    ("Boot animation and screens", SCREENS),
+    ("Fonts", FONTS),
+    ("Event log", EVENT_LOG),
+    ("Scratch ring", SCRATCH_RING),
+    ("Update area", UPDATE_AREA),
+];
+
+/// Every region in address order, with its name as the developer page and the build report show it.
+#[cfg(feature = "flavour-hiram")]
 pub const REGIONS: [(&str, Range<u32>); 33] = [
     ("Layout header", LAYOUT_HEADER),
     ("Settings and slots", SETTINGS),
@@ -213,8 +256,13 @@ mod tests {
         assert_eq!((sectors(&CONTACTS) * 127, sectors(&WAYPOINTS) * 127), (1016, 2032));
         assert_eq!((sectors(&HEARD) * 31, sectors(&MESSAGES) * 31, sectors(&EVENT_LOG) * 31), (496, 496, 992));
         assert_eq!(sectors(&SCRATCH_RING), 32);
-        assert_eq!(sectors(&RAD950_LOG) * 63, 1008);
-        assert_eq!((SSB_PATCH.len(), LANGUAGES.len(), RAD950_LOG.len() + RAD950_CFG.len() + FREE.len()), (16 << 10, 192 << 10, 96 << 10));
+        #[cfg(not(feature = "flavour-hiram"))]
+        assert_eq!((SSB_PATCH.len(), LANGUAGES.len(), FREE.len()), (16 << 10, 192 << 10, 96 << 10));
+        #[cfg(feature = "flavour-hiram")]
+        {
+            assert_eq!(sectors(&RAD950_LOG) * 63, 1008);
+            assert_eq!((SSB_PATCH.len(), LANGUAGES.len(), RAD950_LOG.len() + RAD950_CFG.len() + FREE.len()), (16 << 10, 192 << 10, 96 << 10));
+        }
         assert_eq!((AIRLINES.start, AIRLINES.len()), (0x0C_0000, 32 << 10), "ACARS-6: 32 KB at the start of what was free");
         assert!(sectors(&SSTV) >= 4 * 41, "SSTV-4: four pictures of 41 sectors");
         assert!(!overlaps(&V2_HEADER, &LAYOUT_HEADER) && CHANNELS.contains(&V2_HEADER.start), "layout 2's header sits where channels go now");

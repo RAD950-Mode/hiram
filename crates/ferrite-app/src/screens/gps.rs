@@ -269,6 +269,7 @@ fn near_text(m: u32, deg: u16, units: u8) -> Buf<16> {
 
 /// The position page for the UI readback (LINK-19): the status line and age; with a fix the position's two
 /// lines, the six tiles and the nearest waypoint (its name, "1.2 km NE" and the bearing), as drawn.
+#[allow(dead_code)]
 pub(crate) struct PosShown {
     pub status: Buf<40>,
     pub age: Buf<12>,
@@ -276,6 +277,7 @@ pub(crate) struct PosShown {
     pub near: Option<(Buf<16>, Buf<16>, u16)>,
 }
 
+#[allow(dead_code)]
 pub(crate) fn position_shown(app: &App, data: &dyn Data, dev: &Device) -> PosShown {
     let fix = data.fix().filter(|_| dev.gps == GpsState::Fix);
     let (status, age) = status_line(dev.gps, fix, data.sats());
@@ -294,6 +296,7 @@ pub(crate) fn position_shown(app: &App, data: &dyn Data, dev: &Device) -> PosSho
 /// Streaming variant of [`position_shown`] that avoids holding a 450 B `PosShown` on the UI stack.
 /// Calls `emit(kind, a, b, deg)` with `kind`: 0=status/age, 1=pos(a,b), 2=tile(name,val), 3=near(name,dist,deg), 4=no-near.
 #[inline(never)]
+#[allow(clippy::type_complexity)]
 pub(crate) fn visit_position_shown(
     app: &App,
     data: &dyn Data,
@@ -325,6 +328,7 @@ pub(crate) fn visit_position_shown(
 }
 
 /// The tiles' labels.
+#[allow(dead_code)]
 pub(crate) fn tile_names() -> impl Iterator<Item = &'static [u8]> {
     TILES.iter().map(|t| t.0)
 }

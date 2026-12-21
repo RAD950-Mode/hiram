@@ -7,6 +7,7 @@ pub mod fake;
 pub mod fakegps;
 pub mod parts;
 pub mod simcore;
+#[cfg(feature = "flavour-hiram")]
 pub mod rad950_wf;
 
 /// The simulator's output folder for this build's radio (`ferrite_core::model`): `target/sim/` for the RT-950 Pro,

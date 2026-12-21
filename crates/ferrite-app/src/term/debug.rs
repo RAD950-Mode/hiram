@@ -119,7 +119,7 @@ pub enum Kind {
     #[cfg(feature = "bench-extra")]
     /// `fsk ...`: the BK4829's FSK modem test (TERM-43).
     Fsk(ferrite_core::fskbench::Ask),
-    #[cfg(feature = "bench")]
+    #[cfg(all(feature = "bench", feature = "flavour-hiram"))]
     /// `bfo [FREQ [OFF_HZ [REG36_HEX]] | off]`: Dual-BK4829 internal-BFO bench test.
     Bfo(ferrite_core::msg::BfoReq),
 }
@@ -235,7 +235,7 @@ impl Job {
             Kind::Meter(set) => DebugReq::Meter(set),
             #[cfg(feature = "bench-extra")]
             Kind::Fsk(a) => DebugReq::Fsk(a),
-            #[cfg(feature = "bench")]
+            #[cfg(all(feature = "bench", feature = "flavour-hiram"))]
             Kind::Bfo(req) => DebugReq::Bfo(req),
         })
     }
@@ -411,7 +411,7 @@ impl Job {
                 self.st = St::Over;
                 Step::Line
             }
-            #[cfg(feature = "bench")]
+            #[cfg(all(feature = "bench", feature = "flavour-hiram"))]
             (Kind::Bfo(_), DebugAns::Bfo(s)) => {
                 if !s.active {
                     out.push(b"  bfo: off");
@@ -693,10 +693,17 @@ impl Job {
                 use ferrite_core::txtest::{Eq, Signal};
                 if self.line == 0 {
                     let rc = if a.shaped && a.signal == Signal::Fsk { " rc" } else { "" };
+                    #[cfg(feature = "flavour-hiram")]
+                    if a.signal.is_rad950() {
+                        put!(out, "  txtest: {} (dev {}) at {} % armed for the next PTT key-up; once", a.signal.name(), a.baud, a.level);
+                    } else if a.signal.takes_baud() {
+                        put!(out, "  txtest: {} {}{} at {} % armed for the next PTT key-up, from the key-up to the release; once", a.signal.name(), a.baud, rc, a.level);
+                    } else {
+                        put!(out, "  txtest: {} at {} % armed for the next PTT key-up, from the key-up to the release; once", a.signal.name(), a.level);
+                    }
+                    #[cfg(not(feature = "flavour-hiram"))]
                     if a.signal.takes_baud() {
                         put!(out, "  txtest: {} {}{} at {} % armed for the next PTT key-up, from the key-up to the release; once", a.signal.name(), a.baud, rc, a.level);
-                    } else if a.signal.is_rad950() {
-                        put!(out, "  txtest: {} (dev {}) at {} % armed for the next PTT key-up; once", a.signal.name(), a.baud, a.level);
                     } else {
                         put!(out, "  txtest: {} at {} % armed for the next PTT key-up, from the key-up to the release; once", a.signal.name(), a.level);
                     }
@@ -728,6 +735,7 @@ impl Job {
                         self.line += 1;
                         return Step::Line;
                     }
+                    #[cfg(feature = "flavour-hiram")]
                     if a.signal.is_rad950() {
                         put!(out, "  {}: BK4829 PLL REG_38/39 (50 Hz/tone; cal +500 Hz steps), REG_30 VCO toggle, TMR5 1.25 ms; restored at unkey", a.signal.name());
                         self.st = St::Over;

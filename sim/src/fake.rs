@@ -73,6 +73,7 @@ enum Fake {
     /// Satellite mode (SAT-1): the downlink heard, and the uplink a key-up goes out on.
     Sat { up: Freq10 },
     /// RAD950 weak-signal HF mode (SI4732 USB RX / BK4829 direct-PLL 4-FSK TX).
+    #[cfg(feature = "flavour-hiram")]
     Rad950 { tx: bool },
     /// ACARS (ACARS-11): the VHF chip on this frequency.
     Acars(Freq10),
@@ -491,17 +492,21 @@ impl FakeRadio {
                     *up = f;
                 }
             }
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::Rad950Rx { on: false, .. } => self.set(Fake::Off),
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::Rad950Rx { on: true, .. } => {
                 if !matches!(self.mode, Fake::Rad950 { .. }) {
                     self.set(Fake::Rad950 { tx: false });
                 }
             }
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::Rad950Tx { .. } => {
                 if let Fake::Rad950 { tx } = &mut self.mode {
                     *tx = true;
                 }
             }
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::Rad950Abort => {
                 if let Fake::Rad950 { tx } = &mut self.mode {
                     *tx = false;
@@ -660,6 +665,7 @@ impl FakeRadio {
                 let rssi = -97 + ((t * 0.9).sin() * 9.0) as i16;
                 ModeLive::Sat { rssi, open: rssi > -100 }
             }
+            #[cfg(feature = "flavour-hiram")]
             Fake::Rad950 { tx } => ModeLive::Rad950 { rx_ready: true, tx_active: tx, rssi: -108, loading: 100 },
             Fake::Acars(freq) => ModeLive::Acars { freq, rssi: -110, open: false },
         };
@@ -1050,7 +1056,11 @@ impl FakeRadio {
             DebugReq::Mic(_) => DebugAns::Mic(ferrite_core::vox::MicCapture::from_samples(&[0; ferrite_core::vox::MIC_SAMPLES], 32_000)),
             // TERM-42 - TERM-46: register overrides, the meter, FSK tests and the audio pins act on real chips and pins
             #[cfg(feature = "bench")]
-            DebugReq::RxAf(_) | DebugReq::RxIf(_) | DebugReq::Hold(_) | DebugReq::Swap(_) | DebugReq::Meter(_) | DebugReq::Fsk(_) | DebugReq::SynthFsk(_) | DebugReq::Pin { .. } | DebugReq::Dac { .. } | DebugReq::Bfo(_) => {
+            DebugReq::RxAf(_) | DebugReq::RxIf(_) | DebugReq::Hold(_) | DebugReq::Swap(_) | DebugReq::Meter(_) | DebugReq::Fsk(_) | DebugReq::SynthFsk(_) | DebugReq::Pin { .. } | DebugReq::Dac { .. } => {
+                DebugAns::Refused("a bench test of the radio's chips and pins: not in the simulator")
+            }
+            #[cfg(all(feature = "bench", feature = "flavour-hiram"))]
+            DebugReq::Bfo(_) => {
                 DebugAns::Refused("a bench test of the radio's chips and pins: not in the simulator")
             }
         }

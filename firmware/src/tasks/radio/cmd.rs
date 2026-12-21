@@ -85,6 +85,7 @@ impl Radio {
                 }
             }
             RadioCmd::Hf { freq, mode, on } => self.hf(freq, mode, on).await,
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::HfSpeaker(on) => {
                 self.hf_spk_muted = !on;
                 #[cfg(feature = "tx")]
@@ -95,21 +96,23 @@ impl Radio {
                     speaker(on && !self.muted);
                 }
             }
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::Rad950Rx { dial, rx_corr_hz, on } => self.rad950_rx(dial, rx_corr_hz, on).await,
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::Rad950Bw(bw) => self.rad950_set_bw(bw),
-            #[cfg(feature = "tx")]
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::Rad950Tx { freq, power, hold_path } => self.rad950_tx(freq, power, hold_path).await,
-            #[cfg(feature = "tx")]
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::Ft8Tx { freq, power, m0 } => self.ft8_tx(freq, power, m0).await,
-            #[cfg(feature = "tx")]
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::WsprTx { freq, power, m0 } => self.wspr_tx(freq, power, m0).await,
-            #[cfg(feature = "tx")]
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::HfSelfCal { freq } => self.hf_self_cal(freq).await,
-            #[cfg(feature = "tx")]
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::Bfo { freq, on } => self.bfo_cmd(freq, on).await,
-            #[cfg(feature = "tx")]
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::SubHzTx { freq, m, gain_flea, pa } => self.subhz_tx(freq, m, gain_flea, pa).await,
-            #[cfg(feature = "tx")]
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::AuxDigTx(gen) => {
                 if self.aux_dig_tx(gen).await {
                     if !self.afsk_bk_on() && ferrite_app::link::voice_tx_is_pending_start() {
@@ -123,7 +126,7 @@ impl Radio {
                     );
                 }
             }
-            #[cfg(not(feature = "tx"))]
+            #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
             RadioCmd::Rad950Tx { .. }
             | RadioCmd::Ft8Tx { .. }
             | RadioCmd::WsprTx { .. }
@@ -131,8 +134,11 @@ impl Radio {
             | RadioCmd::Bfo { .. }
             | RadioCmd::SubHzTx { .. }
             | RadioCmd::AuxDigTx { .. } => {}
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::Rad950Abort => self.rad950_abort().await,
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::Rad950Monitor(on) => self.rad950_monitor(on),
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::RtcwRx { dial, rx_corr_hz, bw_on } => {
                 if bw_on == 0 {
                     self.rtcw_rx(dial, rx_corr_hz, 0, 0, 0, false, false).await
@@ -142,9 +148,9 @@ impl Radio {
                     self.rtcw_rx(dial, rx_corr_hz, v % 6, (v / 6) % 3, (v / 18).min(3), lsb, true).await
                 }
             }
-            #[cfg(feature = "tx")]
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::RtcwTx { freq, power, on } => self.rtcw_tx(freq, power, on).await,
-            #[cfg(not(feature = "tx"))]
+            #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
             RadioCmd::RtcwTx { .. } => {}
             RadioCmd::Shutdown => {
                 // TX-33: power off while keyed (a pass of the repeater too) unkeys first: PA drive 0, the chip out
@@ -186,6 +192,9 @@ impl Radio {
             #[cfg(feature = "tx")]
             RadioCmd::Crossband(c) => self.crossband(c).await,
             RadioCmd::SatRx(f) => self.sat_rx(f).await,
+            #[cfg(not(feature = "flavour-hiram"))]
+            RadioCmd::AcarsRx(f) => self.acars_rx(f).await,
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::AcarsRx(_) => {}
             RadioCmd::SatUp(f) => self.sat_up(f).await,
             #[cfg(feature = "tx")]
@@ -363,7 +372,10 @@ impl Radio {
             }
             RadioCmd::Lease => {} // MODE-3: renewed above (`Lease::note`)
             RadioCmd::Same(on) => self.same_on = on,
-            RadioCmd::Pager(_) => {} // POCSAG pager stripped on sol950
+            #[cfg(not(feature = "flavour-hiram"))]
+            RadioCmd::Pager(baud) => self.pager.baud = baud, // DEC-23
+            #[cfg(feature = "flavour-hiram")]
+            RadioCmd::Pager(_) => {} // POCSAG pager stripped on Hiram
             RadioCmd::DtmfRx(on) => self.dtmf_on = on,
             RadioCmd::CwRx(on) => self.cw_on = on,
             RadioCmd::PermitVol(v) => self.permit_vol = v.clamp(ferrite_core::permit::VOL_MIN, ferrite_core::permit::VOL_MAX),

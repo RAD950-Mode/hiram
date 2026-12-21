@@ -436,7 +436,11 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &
     if app.dirty(6, Mix::new().b(info.as_bytes()).n(pr.hd as u32 | (lvl as u32) << 1 | (pr.power as u32) << 3).n(age).get()) {
         ferrite_ui::canvas::banded(lcd, 0, 219, 240, 18, BG, |lcd| {
             let wd = lcd.text4(8, 232, info.as_bytes(), &UI_12, SUB, BG);
-            let tag: &[u8] = if t.kind == ferrite_core::sat::Kind::Linear {
+            #[cfg(feature = "flavour-hiram")]
+            let linear = t.kind == ferrite_core::sat::Kind::Linear;
+            #[cfg(not(feature = "flavour-hiram"))]
+            let linear = false;
+            let tag: &[u8] = if linear {
                 if pr.hd { b"* CW" } else { b"* SSB" }
             } else if pr.hd {
                 b"* HD"

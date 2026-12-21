@@ -28,10 +28,15 @@ pub mod clocktree;
 pub mod cmdq;
 pub mod screenpwm;
 pub mod sha256;
+#[cfg(feature = "flavour-hiram")]
 pub mod rad950;
+#[cfg(feature = "flavour-hiram")]
 pub use uft8;
+#[cfg(feature = "flavour-hiram")]
 pub use uwspr;
+#[cfg(feature = "flavour-hiram")]
 pub use urtcw;
+#[cfg(feature = "flavour-hiram")]
 pub mod wwv;
 pub mod ssb;
 pub mod strtab;
@@ -67,6 +72,7 @@ pub mod msg;
 pub mod name;
 pub mod part;
 pub mod pagerrx;
+#[cfg(feature = "flavour-hiram")]
 pub mod phased;
 pub mod path;
 pub mod rawaudio;
@@ -117,7 +123,8 @@ pub const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 
 /// The build (SELF-5): the git commit, short, "+" when built from uncommitted changes (build.rs).
 pub const BUILD: &str = env!("FERRITE_BUILD");
-/// The pinned sibling `rad950` (`urad950`) git commit this firmware was built against (build.rs).
+/// The vendored `urad950` build commit (build.rs).
+#[cfg(feature = "flavour-hiram")]
 pub const RAD950_BUILD: &str = env!("RAD950_BUILD");
 
 /// SELF-5.1 (decision 466): built by FerriteFW's release workflow, the only build that sets `FERRITE_OFFICIAL=1`

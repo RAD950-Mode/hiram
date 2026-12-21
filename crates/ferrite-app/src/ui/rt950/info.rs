@@ -57,8 +57,15 @@ pub(super) fn render(this: Info, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
 pub(crate) fn def(p: Page) -> PageDef {
     match p {
         Page::About => PageDef {
+            #[cfg(not(feature = "flavour-hiram"))]
+            title: "About",
+            #[cfg(feature = "flavour-hiram")]
             title: "About Hiram",
             rows: &ABOUT,
+            #[cfg(not(feature = "flavour-hiram"))]
+            // SELF-10: the licence and the copyright holder, with the update hint.
+            note: Note::Fixed("Copyright 2026 Alex Harvey. Free for any noncommercial use: PolyForm Noncommercial 1.0.0. To update, hold PF1 + PF2 while switching on."),
+            #[cfg(feature = "flavour-hiram")]
             // TRADEMARKS.md & LICENSE.md: unofficial build derived from Ferrite, not supported by FerriteFW.
             note: Note::Fixed("Hiram: unofficial HF/weak-signal build from Ferrite (not supported by FerriteFW). Based on Ferrite (Copyright 2026 Alex Harvey), PolyForm Noncommercial 1.0.0."),
             hints: hints!(LR "System", "BACK" "Back"), // HELP-1: the page ▶ goes to

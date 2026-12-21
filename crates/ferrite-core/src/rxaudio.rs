@@ -157,6 +157,7 @@ impl Packer {
     /// Same 24 kHz -> 12 kHz half-band decimation as [`Packer::push`], applying [`RxDsp`]
     /// (Adaptive Auto-Notch heterodyne killer and/or Narrow CW Audio Peaking Filter) at 12 kHz
     /// before G.711 µ-law coding.
+    #[cfg(feature = "flavour-hiram")]
     #[inline]
     pub fn push_dsp(&mut self, x: i16, dsp: &mut RxDsp, mode: u8, pitch_hz: u16, mut out: impl FnMut(&Block)) {
         self.at = if self.at as usize + 1 == HB_TAPS { 0 } else { self.at + 1 };
@@ -189,12 +190,14 @@ impl Packer {
 
 /// Fast-flash `2 * r * cos(2*pi*f/12000)` in Q15 (`r = 125/128 = 0.9765625`, ~90 Hz `-3 dB` width)
 /// for CW APF `400..=900 Hz` (50 Hz steps).
+#[cfg(feature = "flavour-hiram")]
 #[cfg_attr(target_os = "none", link_section = ".rodata.rxdsp")]
 static APF_A1_Q15: [i32; 11] = [
     62601, 62232, 61819, 61364, 60868, 60329, 59749, 59128, 58467, 57765, 57024,
 ];
 
 /// Fast-flash `cos(2*pi*f/12000)` in Q15 for `f = 200..=3400 Hz` in 200 Hz steps (17 points, for `notch_hz()`).
+#[cfg(feature = "flavour-hiram")]
 #[cfg_attr(target_os = "none", link_section = ".rodata.rxdsp")]
 static COS12K_200HZ: [i16; 17] = [
     32588, 32051, 31164, 29935, 28378, 26510, 24351, 21926, 19261,
@@ -202,7 +205,9 @@ static COS12K_200HZ: [i16; 17] = [
 ];
 
 /// `RxDsp` mode bits (`RX_DSP_MODE` atomic):
+#[cfg(feature = "flavour-hiram")]
 pub const RXDSP_NOTCH: u8 = 1;
+#[cfg(feature = "flavour-hiram")]
 pub const RXDSP_APF: u8 = 2;
 
 /// Fixed-point 12 kHz RX audio DSP:
@@ -212,6 +217,7 @@ pub const RXDSP_APF: u8 = 2;
 /// - **Narrow CW Audio Peaking Filter** (`RXDSP_APF`): 2nd-order constant-0dB-peak resonator centered on live
 ///   `pitch_hz` (`400..=900 Hz`, ~90 Hz `-3 dB` width, `>19 dB` off-pitch rejection).
 /// Zero floats, zero 64-bit divisions, zero slow-flash calls.
+#[cfg(feature = "flavour-hiram")]
 pub struct RxDsp {
     // Auto-notch state (`a_q23 = cos(w0) * 2^23`; `r = 31/32 = 31744/32768`, `r^2 = 30752/32768`)
     a_q23: i32,
@@ -228,12 +234,14 @@ pub struct RxDsp {
     last_mode: u8,
 }
 
+#[cfg(feature = "flavour-hiram")]
 impl Default for RxDsp {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[cfg(feature = "flavour-hiram")]
 impl RxDsp {
     pub const fn new() -> Self {
         Self {
@@ -504,6 +512,7 @@ mod tests {
         assert!(v[0].iter().all(|&u| ulaw_decode(u) == 0));
     }
 
+    #[cfg(feature = "flavour-hiram")]
     #[test]
     fn rxdsp_auto_notch_crushes_heterodynes_and_tracks_freq() {
         for &hz in &[650.0f64, 1350.0, 2250.0] {
@@ -525,6 +534,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "flavour-hiram")]
     #[test]
     fn rxdsp_cw_apf_unity_passband_and_rejects_adjacent() {
         let mut dsp = RxDsp::new();

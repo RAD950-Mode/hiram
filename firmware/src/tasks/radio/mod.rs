@@ -89,13 +89,23 @@ mod tune;
 pub(crate) mod shadow;
 mod tick;
 mod same;
+#[cfg(not(feature = "flavour-hiram"))]
+mod pager;
 pub use beep::DECODER_GAP_MS;
 mod dtmf;
 mod cw;
 mod bcast;
 mod hf;
+#[cfg(not(feature = "flavour-hiram"))]
+mod acars;
+#[cfg(not(feature = "flavour-hiram"))]
 mod sat;
+#[cfg(feature = "flavour-hiram")]
+#[path = "sat_hiram.rs"]
+mod sat;
+#[cfg(feature = "flavour-hiram")]
 mod rad950;
+#[cfg(feature = "flavour-hiram")]
 mod rtcw;
 mod beep;
 mod counter;
@@ -103,10 +113,9 @@ mod scope;
 mod hw;
 #[cfg(feature = "tx")]
 mod tx;
-#[cfg(feature = "tx")]
-#[cfg(not(feature = "flavour-hiram"))]
+#[cfg(all(feature = "tx", feature = "bench", not(feature = "flavour-hiram")))]
 pub mod afskbk;
-#[cfg(feature = "flavour-hiram")]
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 #[path = "afskbk_hiram.rs"]
 pub mod afskbk;
 #[cfg(all(feature = "tx", feature = "bench"))]
@@ -369,9 +378,14 @@ struct Radio {
     hf_resume: bool,
     /// Satellite mode (SAT-1), while the satellite screen is open.
     sat: Option<sat::SatRun>,
+    /// ACARS-11: the frequency the VHF chip listens on for the decoder while the ACARS screen is open.
+    #[cfg(not(feature = "flavour-hiram"))]
+    acars: Option<Freq10>,
     /// RAD950 10 m weak-signal mode, while the RAD950 screen is open.
+    #[cfg(feature = "flavour-hiram")]
     rad950: Option<rad950::Rad950Run>,
     /// RTCW ("Radtel CW") mode, while the RTCW screen is open.
+    #[cfg(feature = "flavour-hiram")]
     rtcw: Option<rtcw::RtcwRun>,
     /// HF-31, BCR-18: an SI4732 seek running (HF mode's or FM broadcast's), polled by the tick (MODE-7: no command
     /// waits for it).
@@ -399,6 +413,9 @@ struct Radio {
     cw_last: u8,
     cw: [ferrite_core::cwrx::Track; SLOTS],
     same: SameRx,
+    /// DEC-23: POCSAG on slot C's chip.
+    #[cfg(not(feature = "flavour-hiram"))]
+    pager: pager::PagerState,
     /// TX-49.2 (decision 492): who has each chip's tone register, modem and mode now.
     own: Owners,
     /// TERM-42 (decision 305): `bk rxaf`'s REG_2B bits 10:8, written after every FM tune; None off. RAM only.
@@ -414,10 +431,10 @@ struct Radio {
     #[cfg(feature = "bench-extra")]
     fsk: Option<fskbench::FskRun>,
     /// Dual-BK4829 internal-BFO bench/VHF-UHF RX state.
-    #[cfg(feature = "tx")]
+    #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
     bfo: Option<BfoRun>,
     /// Sub-Hz CDCSS+`REG_40` continuous carrier / electronic phase shifter (`PHASED_IQ` subcmd 8).
-    #[cfg(feature = "tx")]
+    #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
     subhz: Option<SubHzRun>,
     #[cfg(feature = "tx")]
     tx: Tx,
@@ -427,7 +444,7 @@ struct Radio {
 }
 
 /// Dual-BK4829 internal-BFO state: one chip receiving AM, the other supplying internal BFO leakage.
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 struct BfoRun {
@@ -440,7 +457,7 @@ struct BfoRun {
 }
 
 /// Active sub-Hz CDCSS+`REG_40` carrier / electronic phase shifter (`PHASED_IQ` subcmd 8).
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 #[derive(Clone, Copy)]
 struct SubHzRun {
     chip: u8,
@@ -625,6 +642,7 @@ struct Tx {
     narrow: bool,
     /// Set while `aux_dig_tx` has touched RF/audio/LDO hardware before `aux_dig_live_start` completes,
     /// so a mid-key-up cancellation unwinds through the single `aux_dig_tx_finish` release path.
+    #[cfg(feature = "flavour-hiram")]
     aux_partial: bool,
     /// TERM-33: the test signal armed for the next PTT key-up (a bench build's, TERM-38); while one plays, or an
     /// APRS burst (every build), the chip whose registers the `flat` or `data` set-up changed (and what they were),
@@ -637,13 +655,17 @@ struct Tx {
     test_extra: Option<(u8, radio_chip::ExtraRegs)>,
     #[cfg(feature = "bench")]
     test_playing: bool,
-    /// TMR5 BK4829 tone/PLL step run (`afsk-bk` in bench builds, RAD950 live TX in `tx` builds).
+    /// TMR5 BK4829 tone/PLL step run (`afsk-bk` in bench builds, RAD950 live TX in Hiram `tx` builds).
+    #[cfg(any(feature = "bench", feature = "flavour-hiram"))]
     bk: Option<afskbk::BkRun>,
     /// Streaming Hilbert FIR Polar EER SSB modulator (`AUX_POLAR_SSB` / `AUX_POLAR_MIC`, 48 B).
+    #[cfg(feature = "flavour-hiram")]
     polar_ssb: ferrite_core::uft8::PolarSsbMod,
     /// Live microphone DC-blocker + MOSFET PA linearization front-end (`AUX_POLAR_MIC`, 24 B).
+    #[cfg(feature = "flavour-hiram")]
     polar_mic: ferrite_core::uft8::PolarMicFrontEnd,
     /// 1st-order sigma-delta phase-error accumulator (`1e-4 Hz`) eliminating `exp=7` REG_40 quantization rasp.
+    #[cfg(feature = "flavour-hiram")]
     polar_err_1e4: i32,
     /// TERM-34 `txtest suite` while it runs (`suite`).
     #[cfg(feature = "bench")]
@@ -661,7 +683,7 @@ struct Dial {
 }
 
 /// What woke the main loop for a timed BK4829 TX run (`afsk-bk`/RAD950 TMR5 edge, or bench `txtest suite`).
-#[cfg_attr(not(feature = "tx"), allow(dead_code))]
+#[cfg_attr(not(all(feature = "tx", any(feature = "bench", feature = "flavour-hiram"))), allow(dead_code))]
 enum TestEv {
     /// TMR5 made a tone/symbol step.
     Edge,
@@ -867,7 +889,11 @@ fn si_apply(si: &mut Si4732<SiBus>, o: SiOpts) -> Result<(), si4732::Error> {
         // HF-19: SSB's bandwidth from the same filter setting; then the AM settings stock also gives SSB
         Some(SiMode::Ssb) => {
             let audio_bw = ferrite_core::ssb::audio_bw(o.am_filter);
-            let cfg = si4732::SsbConfig { audio_bw, sideband_cutoff: ferrite_core::ssb::sideband_cutoff(audio_bw), avc_divider: 0, avc: true, soft_mute_snr: false, afc_off: true };
+            #[cfg(feature = "flavour-hiram")]
+            let sideband_cutoff = ferrite_core::ssb::sideband_cutoff(audio_bw);
+            #[cfg(not(feature = "flavour-hiram"))]
+            let sideband_cutoff = 1;
+            let cfg = si4732::SsbConfig { audio_bw, sideband_cutoff, avc_divider: 0, avc: true, soft_mute_snr: false, afc_off: true };
             si.set_property(prop::SSB_MODE, cfg.bits(), d)?;
             si.set_property(prop::AM_AVC_MAX_GAIN, 0x7800, d)?;
             si.set_property(prop::AM_SOFT_MUTE_MAX_ATTENUATION, 0, d)?;
@@ -917,27 +943,38 @@ impl Radio {
     #[inline(never)]
     fn tick_at(&self, started: u64, ticked: u64) -> (u64, Option<u64>) {
         let bfo_or_subhz = {
-            #[cfg(feature = "tx")]
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             {
                 self.subhz.is_some() || self.bfo.is_some()
             }
-            #[cfg(not(feature = "tx"))]
+            #[cfg(not(all(feature = "tx", feature = "flavour-hiram")))]
             {
                 false
             }
         };
+        #[cfg(feature = "flavour-hiram")]
+        let hiram_mode = self.rad950.is_some() || self.rtcw.is_some();
+        #[cfg(not(feature = "flavour-hiram"))]
+        let hiram_mode = false;
+        #[cfg(not(feature = "flavour-hiram"))]
+        let acars_on = self.acars.is_some();
+        #[cfg(feature = "flavour-hiram")]
+        let acars_on = false;
         let mut at = self
             .save
             .deadline()
-            .filter(|_| self.hf.is_none() && self.rad950.is_none() && self.rtcw.is_none() && !bfo_or_subhz)
+            .filter(|_| self.hf.is_none() && !hiram_mode && !bfo_or_subhz)
             .unwrap_or(u64::MAX);
+        #[cfg(feature = "flavour-hiram")]
         let rtcw_tx_fast = self.rtcw.is_some_and(|c| c.tx_active && c.pa_target > 0);
+        #[cfg(not(feature = "flavour-hiram"))]
+        let rtcw_tx_fast = false;
         let tick_at = (!self.save.asleep()
             || self.kept() != 0
             || self.hf.is_some()
             || self.sat.is_some()
-            || self.rad950.is_some()
-            || self.rtcw.is_some()
+            || acars_on
+            || hiram_mode
             || self.fm.is_some()
             || self.seek.is_some()
             || bfo_or_subhz)
@@ -997,14 +1034,18 @@ impl Radio {
         let dry = crate::chan::DRY_TX.load(core::sync::atomic::Ordering::Relaxed);
         crate::hal::uart::tx_hold(crate::report::UART_CPS, crate::hal::uart::HOLD_KEYED, snap.tx.keyed && !dry);
         let open = core::array::from_fn(|i| snap.slots[i].squelch_open);
-        #[cfg(feature = "tx")]
+        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
         let bfo_on = self.bfo.is_some();
-        #[cfg(not(feature = "tx"))]
+        #[cfg(not(all(feature = "tx", feature = "flavour-hiram")))]
         let bfo_on = false;
+        #[cfg(feature = "flavour-hiram")]
+        let hiram_hf = self.rad950.is_some() || self.rtcw.is_some();
+        #[cfg(not(feature = "flavour-hiram"))]
+        let hiram_hf = false;
         crate::chan::heard_now(
             open,
             self.bcast_slot.filter(|_| self.si_heard),
-            self.hf.is_some() || self.rad950.is_some() || self.rtcw.is_some() || bfo_on,
+            self.hf.is_some() || hiram_hf || bfo_on,
         );
         LIVE.sender().send_if_modified(|v| {
             let changed = v.as_ref() != Some(snap);
@@ -1109,7 +1150,11 @@ pub async fn task() {
         hf_spk_muted: false,
         hf_resume: false,
         sat: None,
+        #[cfg(not(feature = "flavour-hiram"))]
+        acars: None,
+        #[cfg(feature = "flavour-hiram")]
         rad950: None,
+        #[cfg(feature = "flavour-hiram")]
         rtcw: None,
         seek: None,
         counter: None,
@@ -1126,6 +1171,8 @@ pub async fn task() {
         cw_last: 0,
         cw: [ferrite_core::cwrx::Track::NEW; SLOTS],
         same: SameRx { chip: None, at: None, asm: Assembler::new(), repeats: Repeats::new() },
+        #[cfg(not(feature = "flavour-hiram"))]
+        pager: pager::PagerState::new(),
         own: Owners::new(),
         #[cfg(feature = "bench")]
         rxaf: None,
@@ -1135,9 +1182,9 @@ pub async fn task() {
         holds: [(0, 0); ferrite_core::msg::HOLDS],
         #[cfg(feature = "bench-extra")]
         fsk: None,
-        #[cfg(feature = "tx")]
+        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
         bfo: None,
-        #[cfg(feature = "tx")]
+        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
         subhz: None,
         #[cfg(feature = "tx")]
         tx: Tx {
@@ -1179,6 +1226,7 @@ pub async fn task() {
             meter_gain: (0x3F, ferrite_core::vox::PRE_STOCK),
             timeout_s: 120,
             narrow: false,
+            #[cfg(feature = "flavour-hiram")]
             aux_partial: false,
             #[cfg(feature = "bench")]
             test: None,
@@ -1187,9 +1235,13 @@ pub async fn task() {
             test_extra: None,
             #[cfg(feature = "bench")]
             test_playing: false,
+            #[cfg(any(feature = "bench", feature = "flavour-hiram"))]
             bk: None,
+            #[cfg(feature = "flavour-hiram")]
             polar_ssb: ferrite_core::uft8::PolarSsbMod::new(true),
+            #[cfg(feature = "flavour-hiram")]
             polar_mic: ferrite_core::uft8::PolarMicFrontEnd::new(10, 10),
+            #[cfg(feature = "flavour-hiram")]
             polar_err_1e4: 0,
             #[cfg(feature = "bench")]
             suite: None,
@@ -1225,9 +1277,31 @@ pub async fn task() {
         // MODE-3: a held exclusive mode is checked by its lease's end at the latest.
         r.lease_check().await;
         let wake = r.wake_at(at);
-        #[cfg(all(feature = "tx", feature = "bench"))]
+        #[cfg(all(feature = "tx", feature = "bench", not(feature = "flavour-hiram")))]
+        let (bk_on, suite_at) = (r.afsk_bk_on(), r.suite_due());
+        #[cfg(all(feature = "tx", feature = "bench", not(feature = "flavour-hiram")))]
+        let test = async {
+            let edge = async {
+                if bk_on {
+                    afskbk::EDGE.wait().await
+                } else {
+                    core::future::pending().await
+                }
+            };
+            match suite_at {
+                Some(at) => match embassy_futures::select::select(edge, Timer::at(Instant::from_millis(at))).await {
+                    embassy_futures::select::Either::First(()) => TestEv::Edge,
+                    embassy_futures::select::Either::Second(()) => TestEv::Step,
+                },
+                None => {
+                    edge.await;
+                    TestEv::Edge
+                }
+            }
+        };
+        #[cfg(all(feature = "tx", feature = "bench", feature = "flavour-hiram"))]
         let suite_at = r.suite_due();
-        #[cfg(all(feature = "tx", feature = "bench"))]
+        #[cfg(all(feature = "tx", feature = "bench", feature = "flavour-hiram"))]
         let test = async {
             let edge = async {
                 if crate::chan::AUX_DIG_STOP_REQ.load(core::sync::atomic::Ordering::Acquire)
@@ -1248,7 +1322,7 @@ pub async fn task() {
                 }
             }
         };
-        #[cfg(all(feature = "tx", not(feature = "bench")))]
+        #[cfg(all(feature = "tx", not(feature = "bench"), feature = "flavour-hiram"))]
         let test = async {
             if crate::chan::AUX_DIG_STOP_REQ.load(core::sync::atomic::Ordering::Acquire)
                 == crate::chan::AUX_DIG_STOP_ACK.load(core::sync::atomic::Ordering::Relaxed)
@@ -1257,7 +1331,7 @@ pub async fn task() {
             }
             TestEv::Edge
         };
-        #[cfg(not(feature = "tx"))]
+        #[cfg(not(all(feature = "tx", any(feature = "bench", feature = "flavour-hiram"))))]
         let test = core::future::pending::<TestEv>();
         // The terminal's requests to this task are all bench commands (TERM-38): a user build never waits on them.
         #[cfg(feature = "bench")]
@@ -1270,7 +1344,18 @@ pub async fn task() {
         crate::restart::mark_radio(ferrite_core::hangmark::radio::WAIT); // SAFE-8.4
         match select4(test, RADIO.receive(), Timer::at(wake), debug).await {
             Either4::First(_ev) => {
-                #[cfg(feature = "tx")]
+                #[cfg(all(feature = "tx", feature = "bench", not(feature = "flavour-hiram")))]
+                match _ev {
+                    TestEv::Edge => {
+                        r.afsk_bk_edge();
+                        continue;
+                    }
+                    TestEv::Step => {
+                        r.suite_next();
+                        continue;
+                    }
+                }
+                #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
                 match _ev {
                     TestEv::Edge => {
                         let stop_pend = crate::chan::AUX_DIG_STOP_REQ.load(core::sync::atomic::Ordering::Acquire)
@@ -1323,6 +1408,7 @@ pub async fn task() {
             Either4::Fourth(d) => {
                 let a = match d {
                     DebugReq::RxBoth(on) => r.rx_both(on).await,
+                    #[cfg(feature = "flavour-hiram")]
                     DebugReq::Bfo(req) => r.bfo_bench(req).await,
                     // SAFE-8.1: the bench's restart test; neither returns
                     DebugReq::Crash(true) => cortex_m::asm::udf(),

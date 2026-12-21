@@ -373,6 +373,6 @@ fn retime(t: Tree) {
     super::audio::retime(t);
     super::tone::retime();
     super::backlight::retime(t);
-    #[cfg(feature = "tx")]
+    #[cfg(all(feature = "tx", any(feature = "bench", feature = "flavour-hiram")))]
     super::edge::retime(t);
 }

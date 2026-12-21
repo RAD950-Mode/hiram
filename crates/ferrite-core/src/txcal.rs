@@ -352,11 +352,14 @@ impl TxCal {
             130..=199 => p[VHF][(((mhz - 130) / 3) as usize).min(15)],
             18..=63 => {
                 let idx = (((mhz - 15) / 5) as usize).min(11);
+                #[cfg(feature = "flavour-hiram")]
                 if level == 1 {
                     self.hf[1][idx].min(self.hf[0][idx])
                 } else {
                     self.hf[level][idx]
                 }
+                #[cfg(not(feature = "flavour-hiram"))]
+                self.hf[level][idx]
             }
             // Below 18 MHz and 64-130 MHz: stock takes entry 0 of the High VHF row whatever the level; refused here.
             _ => return None,

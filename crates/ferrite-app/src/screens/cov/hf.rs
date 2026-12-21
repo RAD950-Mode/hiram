@@ -266,14 +266,23 @@ fn ssb_past_18_mhz_is_the_si4732_experiment() {
     patch_in(&mut t); // HF-19: the SI4732 in a sideband after chip 1
     t.shows("SI4732 exp");
     t.reads("SI4732 EXP");
-    // 1 MHz steps up (SIDE2 held, the knob) to 30 MHz: USB stays available via Dual-BK4829 Internal BFO
+    // 1 MHz steps up (SIDE2 held, the knob) to 30 MHz: USB drops to FM on standard Ferrite, or stays USB via BK-BFO on Hiram
     t.app.key_down(Key::Side(2), t.t, &t.s);
     t.knob(9);
     t.app.key_up(Key::Side(2), t.t, &t.s);
     assert!(t.app.set.hf.freq >= mhz(30));
-    assert_eq!(t.app.set.hf.mode, hf::USB);
-    t.wait(100);
-    t.reads("BK-BFO");
+    #[cfg(not(feature = "flavour-hiram"))]
+    {
+        assert_eq!(t.app.set.hf.mode, hf::FM);
+        t.wait(100);
+        t.reads("CHIP 1");
+    }
+    #[cfg(feature = "flavour-hiram")]
+    {
+        assert_eq!(t.app.set.hf.mode, hf::USB);
+        t.wait(100);
+        t.reads("BK-BFO");
+    }
 }
 
 /// NAV-3: SIDE2 held, the knob steps 1 MHz in HF mode too.

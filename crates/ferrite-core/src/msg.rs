@@ -196,41 +196,55 @@ pub enum RadioCmd {
     /// frequency it stops on comes back in [`ModeLive::Hf`].
     HfSeek { up: bool },
     /// HF / Phased-Node speaker amplifier gate (`false` = silence speaker PA while keeping SI4732 audio into ADC).
+    #[cfg(feature = "flavour-hiram")]
     HfSpeaker(bool),
     /// RAD950 10 m receive mode: enter/retune SI4732 USB at `dial` with `AVC ON` (`0x9012`) and signed BFO
     /// offset `rx_corr_hz`, or leave (`on = false`) and restore prior radio state.
+    #[cfg(feature = "flavour-hiram")]
     Rad950Rx { dial: Freq10, rx_corr_hz: i16, on: bool },
     /// Set SI4732 SSB hardware filter bandwidth for RAD950 modes (`0 = 2.2 kHz`, `1 = 3.0 kHz`, `2 = 4.0 kHz`).
+    #[cfg(feature = "flavour-hiram")]
     Rad950Bw(u8),
     /// RAD950 10 m BK4829 PLL TX: key `freq` at `power` (0 low, 1 mid, 2 high) using the frame staged in `RAD950_TX`.
     /// When `hold_path` is true (`RAD950-60` sub-bursts `0..=3`), keep the HF band relay on `Rx::Bk(Sel::HfRx)`
     /// across the 0.6 s inter-burst gap so one 60 s TX minute switches the mechanical relay only twice (not 10x).
+    #[cfg(feature = "flavour-hiram")]
     Rad950Tx { freq: Freq10, power: u8, hold_path: bool },
     /// FT8 BK4829 sub-Hz GFSK TX: key `freq` at `power` (0..=2) with base `REG_40` mantissa `m0` using `FT8_TX` tones.
+    #[cfg(feature = "flavour-hiram")]
     Ft8Tx { freq: Freq10, power: u8, m0: u8 },
     /// WSPR-2 BK4829 sub-Hz 4-FSK TX: key `freq` at `power` (0..=2) with base `REG_40` mantissa `m0` using `WSPR_TX` tones.
+    #[cfg(feature = "flavour-hiram")]
     WsprTx { freq: Freq10, power: u8, m0: u8 },
     /// Automatic BK4829 -> Si4732 leakage self-calibration: key chip 1 at low PA drive (`0x40`) for ~900 ms at `freq`
     /// while Si4732 remains unmuted so DSP `ToneCal` measures the exact RX/TX frequency offset to < 0.5 Hz.
+    #[cfg(feature = "flavour-hiram")]
     HfSelfCal { freq: Freq10 },
     /// Dual-BK4829 internal-BFO receive (`PHASED_IQ` subcmd 6): tune band's RX chip in AM while running the other
     /// BK4829 as an internal VCO/PA-leakage BFO (`DAC2 = 0 V`, zero TX path selects); params in `chan::BFO_PARAMS`.
+    #[cfg(feature = "flavour-hiram")]
     Bfo { freq: Freq10, on: bool },
     /// Sub-Hz CDCSS+`REG_40` continuous carrier / electronic phase shifter (`PHASED_IQ` subcmd 8):
     /// `freq == 0` stops; otherwise `gain_flea` carries `gain` in bits `0..=6` and `flea_only` in bit 7.
     /// Supports ~30 us glitch-free live `REG_40`/`REG_51`/`PA` updates when already keyed on `freq`.
+    #[cfg(feature = "flavour-hiram")]
     SubHzTx { freq: Freq10, m: u8, gain_flea: u8, pa: u8 },
     /// Unified auxiliary sub-Hz/polar digital TX (`PHASED_IQ` subcmd 9, single atomic transaction
     /// staged in `chan::AUX_DIG_BUF` under monotonic generation `gen: u32` carrying plan + payload).
+    #[cfg(feature = "flavour-hiram")]
     AuxDigTx(u32),
     /// Abort any active RAD950 transmission cleanly and return to SI4732 RX.
+    #[cfg(feature = "flavour-hiram")]
     Rad950Abort,
     /// RAD950 passband speaker monitor toggle (`true` = unmute speaker during RX; always muted while TX).
+    #[cfg(feature = "flavour-hiram")]
     Rad950Monitor(bool),
     /// RTCW (Radtel CW) receive mode: enter/retune SI4732 USB at `dial` with signed BFO offset `rx_corr_hz`
     /// and `bw_on` (`0` = off, `1..=6` = on with `bw_idx = bw_on - 1`).
+    #[cfg(feature = "flavour-hiram")]
     RtcwRx { dial: Freq10, rx_corr_hz: i16, bw_on: u8 },
     /// RTCW semi-break-in TX hold: latch BK4829 on `freq` at `power` (`on = true`) or release back to SI4732 RX (`on = false`).
+    #[cfg(feature = "flavour-hiram")]
     RtcwTx { freq: Freq10, power: u8, on: bool },
     /// A short tone from the BK4829's tone generator to the speaker (SND-11), e.g. a key refused at a limit
     /// (TEXT-5).
@@ -290,6 +304,7 @@ pub enum RadioCmd {
 /// [`RadioCmd::SatRx`]: satellite mode on with nothing tuned (no pass open yet).
 pub const SAT_IDLE: Freq10 = 1;
 /// High bit on [`RadioCmd::SatTone::power`]: select Dual-BK4829 Internal BFO RX + CW TX for `Kind::Linear`.
+#[cfg(feature = "flavour-hiram")]
 pub const SAT_POWER_LINEAR: u8 = 0x80;
 
 /// The crossband repeater's settings (manual chapter 19): small enough to ride in a [`RadioCmd`].
@@ -431,32 +446,45 @@ pub enum DspCmd {
     /// frames on `RAD950_RX`, reset the receiver, and resume capture for the next 10 s slot. `utc_slot` and
     /// `dial_hz` were captured at the slot start. `coop_capture` keeps reports from slots before Capture was armed
     /// out of the browser Cooperative RX transport.
+    #[cfg(feature = "flavour-hiram")]
     Rad950Finish { utc_slot: u32, dial_hz: u32, coop_capture: bool },
     /// RAD950 post-TX slot reset: stop capture, reset the `urad950::Receiver` without running LDPC decode
     /// (discarding muted TX-slot audio), and resume capture cleanly at the next 10 s RX slot boundary.
+    #[cfg(feature = "flavour-hiram")]
     Rad950Reset,
     /// `RAD950-60` sub-slot boundary (`:10, :20, :30, :40`): reset per-10 s sample counter inside `Receiver60`
     /// while preserving the accumulated 5-sub-burst folded spectrogram.
+    #[cfg(feature = "flavour-hiram")]
     Rad950Subslot,
     /// FT4 end-of-slot decode (7.5 s UTC slot): run 4-Costas + LDPC(174, 91) + OSD decode and reset.
+    #[cfg(feature = "flavour-hiram")]
     Ft4Finish,
     /// FT4 post-TX slot reset: discard muted TX audio cleanly without decoding.
+    #[cfg(feature = "flavour-hiram")]
     Ft4Reset,
     /// FT8 end-of-slot decode (`+14.1 s` of a 15 s UTC slot): run Costas + LDPC(174, 91) + AP + multi-slot decode and reset.
+    #[cfg(feature = "flavour-hiram")]
     Ft8Finish { my_packed: u32, peer_packed: u32, meta: u16 },
     /// JS8Call Normal end-of-slot decode (`+13.8 s` of a 15 s UTC slot): JS8 v2 Costas + LDPC + CRC-12 decode.
+    #[cfg(feature = "flavour-hiram")]
     Js8Finish,
     /// FT8 post-TX reset: discard muted TX-slot audio cleanly for the next 15 s RX slot.
+    #[cfg(feature = "flavour-hiram")]
     Ft8Reset,
     /// WSPR-2 end-of-slot decode (`+115.5 s` of a 2-minute UTC slot): run Sync + Drift + Fano + SIC + multi-slot persistence (`band_tag`).
+    #[cfg(feature = "flavour-hiram")]
     WsprFinish(u8),
     /// WSPR-2 post-TX reset: discard muted TX-slot audio cleanly for the next 2-minute RX slot.
+    #[cfg(feature = "flavour-hiram")]
     WsprReset,
     /// Finish BK4829 -> Si4732 leakage self-calibration tone measurement and publish `TONE_CAL_DONE`.
+    #[cfg(feature = "flavour-hiram")]
     ToneCalFinish,
     /// Finish a Scatter RX slot (ISCAT-A/B overlay decode) and reset cleanly for the next slot.
+    #[cfg(feature = "flavour-hiram")]
     ScatterFinish,
     /// Post-TX reset for Scatter RX (MSK144 / ISCAT-A / ISCAT-B).
+    #[cfg(feature = "flavour-hiram")]
     ScatterReset,
     /// SSTV-1: the SSTV screen is open: the decoder slot is SSTV's, the capture runs (the other decoders wait).
     Sstv(bool),
@@ -466,6 +494,7 @@ pub enum DspCmd {
     /// receiver's, the capture runs (the other decoders wait).
     Acars(bool),
     /// Multi-radio phased-array narrowband complex I/Q DDC stream (`500` sps BLE / `1000` sps USB).
+    #[cfg(feature = "flavour-hiram")]
     Phased { center_hz: u16, rate_hz: u16, on: bool },
     /// DEC-25: the slot whose squelch is open, for the repeater MCW ID decoder, or [`CW_NONE`].
     Cw(u8),
@@ -485,23 +514,40 @@ pub enum DecoderKind {
     Off,
     Afsk,
     Dsc,
+    #[cfg(feature = "flavour-hiram")]
     Rad950,
+    #[cfg(feature = "flavour-hiram")]
     Rad950_60,
+    #[cfg(feature = "flavour-hiram")]
     Ft8,
+    #[cfg(feature = "flavour-hiram")]
     Wspr,
+    #[cfg(feature = "flavour-hiram")]
     ToneCal,
+    #[cfg(feature = "flavour-hiram")]
     Wwv,
     Cw,
+    #[cfg(feature = "flavour-hiram")]
     Sstv,
+    #[cfg(feature = "flavour-hiram")]
     Acars,
+    #[cfg(feature = "flavour-hiram")]
     Phased,
+    #[cfg(feature = "flavour-hiram")]
     ScatterMsk,
+    #[cfg(feature = "flavour-hiram")]
     ScatterIscatA,
+    #[cfg(feature = "flavour-hiram")]
     ScatterIscatB,
+    #[cfg(feature = "flavour-hiram")]
     ScatterJt4,
+    #[cfg(feature = "flavour-hiram")]
     Ft4,
+    #[cfg(feature = "flavour-hiram")]
     Rtty,
+    #[cfg(feature = "flavour-hiram")]
     Bpsk31,
+    #[cfg(feature = "flavour-hiram")]
     FmHell,
 }
 
@@ -740,14 +786,14 @@ pub enum DebugReq {
     #[cfg(feature = "bench-extra")]
     /// TERM-43 (decision 305, a bench test): the BK4829's FSK modem. Answered with [`DebugAns::Fsk`].
     Fsk(crate::fskbench::Ask),
-    #[cfg(feature = "bench")]
+    #[cfg(all(feature = "bench", feature = "flavour-hiram"))]
     /// Dual-BK4829 internal-BFO bench test (zero external PA drive, all TX path selects off).
     Bfo(BfoReq),
 }
 
 /// Dual-BK4829 internal-BFO bench request: tune one chip in AM RX and run the other chip as an
 /// internal VCO/PA-leakage BFO (`DAC2 = 0`, no TX RF path selected).
-#[cfg(feature = "bench")]
+#[cfg(all(feature = "bench", feature = "flavour-hiram"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BfoReq {
     Query,
@@ -756,7 +802,7 @@ pub enum BfoReq {
 }
 
 /// Dual-BK4829 internal-BFO bench status/measurement.
-#[cfg(feature = "bench")]
+#[cfg(all(feature = "bench", feature = "flavour-hiram"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BfoStatus {
     pub active: bool,
@@ -961,7 +1007,7 @@ pub enum DebugAns {
     #[cfg(feature = "bench-extra")]
     /// TERM-43: the FSK modem test's state and counts.
     Fsk(crate::fskbench::Report),
-    #[cfg(feature = "bench")]
+    #[cfg(all(feature = "bench", feature = "flavour-hiram"))]
     /// Dual-BK4829 internal-BFO bench status and RSSI measurement.
     Bfo(BfoStatus),
     /// Not done, and why.
@@ -1083,8 +1129,10 @@ pub enum ModeLive {
     /// Satellite mode: the downlink's level (dBm) and squelch.
     Sat { rssi: i16, open: bool },
     /// RAD950 10 m digital mode: SI4732 RX readiness, active BK4829 PLL TX, signal level (dBm), and SSB patch load (255 = ready).
+    #[cfg(feature = "flavour-hiram")]
     Rad950 { rx_ready: bool, tx_active: bool, rssi: i16, loading: u8 },
     /// RTCW (Radtel CW) mode: SI4732 RX readiness, semi-break-in TX hold, signal level (dBm), and SSB patch load (255 = ready).
+    #[cfg(feature = "flavour-hiram")]
     Rtcw { rx_ready: bool, tx_active: bool, rssi: i16, loading: u8 },
     /// ACARS (ACARS-11): the frequency the VHF chip listens on (0: none can: no VHF chip, or keyed), its level (dBm)
     /// and squelch.

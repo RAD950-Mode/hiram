@@ -1725,8 +1725,8 @@ const CMDS: &[(&str, C)] = &[
     ("crash", C::Bench(8)),
     #[cfg(feature = "bench")]
     ("dac", C::Bench(9)),
-    #[cfg(feature = "bench")]
-    ("bfo", C::Bench(12)),
+    #[cfg(all(feature = "bench", feature = "flavour-hiram"))]
+    ("bfo", C::Bench(10)),
     #[cfg(feature = "bench")]
     ("acars", C::Acars),
     #[cfg(feature = "bench")]
@@ -1798,7 +1798,9 @@ fn line_run<S: ChannelStore>(app: &mut App, st: &S, dev: &Device, loading: bool,
         C::Mem(words) => mem(t, words),
         #[cfg(feature = "bench")]
         C::Job(j) => Ok(Done::Debug(Job::new([Kind::Gpio, Kind::Mic(false), Kind::Mic(true)][j as usize]))),
-        #[cfg(feature = "bench")]
+        #[cfg(all(feature = "bench", not(feature = "flavour-hiram")))]
+        C::Bench(b) => [txtest, bk, meter, pin, si, bt, rx, lcd, crash, dac][b as usize](t),
+        #[cfg(all(feature = "bench", feature = "flavour-hiram"))]
         C::Bench(b) => [txtest, bk, meter, pin, si, bt, rx, lcd, crash, dac, bfo][b as usize](t),
         #[cfg(feature = "bench-extra")]
         C::Extra(b) => [fsk, synthfsk][b as usize](t),
@@ -1980,6 +1982,9 @@ use super::debug::{BK_REGS, MEM_MAX};
 /// TERM-38 (decision 151): the bench builds' commands (bring-up and tx-bench, the `bench` cargo feature). A receive
 /// or tx build compiles them out but knows their names, so it can say where they are; `gps` alone (the last fix)
 /// is in every build, its `query`, `nmea` and `standby` are the bench's.
+#[cfg(not(feature = "flavour-hiram"))]
+pub const BENCH_ONLY: [&str; 18] = ["dac", "pin", "mem", "mem32", "gpio", "bk", "si", "bt", "rx", "mic", "af", "txtest", "lcd", "fsk", "meter", "synthfsk", "crash", "acars"];
+#[cfg(feature = "flavour-hiram")]
 pub const BENCH_ONLY: [&str; 19] = ["dac", "pin", "mem", "mem32", "gpio", "bk", "si", "bt", "rx", "mic", "af", "txtest", "lcd", "fsk", "meter", "synthfsk", "crash", "acars", "bfo"];
 
 /// TERM-38.1: the bench tests no tool in `tools/` calls, in `bench-extra` builds only (the `bench-extra` cargo
@@ -2350,6 +2355,7 @@ fn txtest(t: &mut Toks) -> Result<Done, No> {
         Some(Tok::Word(w)) => {
             let signal = Signal::parse(w).ok_or_else(|| t.say_t(USAGE))?;
             let mut arm = Arm::new(signal);
+            #[cfg(feature = "flavour-hiram")]
             if signal.is_rad950() {
                 if let Some(tok) = t.next()? {
                     let Tok::Word(d) = tok else { return Err(t.say_t(USAGE)) };
@@ -2598,7 +2604,7 @@ fn settle(t: &mut Toks) -> Result<Done, No> {
     Ok(Done::Debug(Job::new(Kind::Settle(set))))
 }
 
-#[cfg(feature = "bench")]
+#[cfg(all(feature = "bench", feature = "flavour-hiram"))]
 /// Dual-BK4829 internal-BFO bench test: `bfo FREQ [OFF_HZ [REG36_HEX]]`, `bfo off`, or `bfo` to read live RSSI.
 fn bfo(t: &mut Toks) -> Result<Done, No> {
     use ferrite_core::msg::BfoReq;

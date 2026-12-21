@@ -274,14 +274,19 @@ pub struct SimCore {
     /// write is a power cut: what the store writer hadn't done yet is lost (the stamp, when Console sent it last).
     cut_restart: bool,
     /// Simulated 8.8 s RAD950 TX burst end timestamp (ms) and the frame being transmitted.
+    #[cfg(feature = "flavour-hiram")]
     rad950_tx_end_ms: Option<(u32, ferrite_core::rad950::urad950::Frame)>,
     /// Last TX frame completed in the simulator (used to generate realistic peer replies on the next RX slot).
+    #[cfg(feature = "flavour-hiram")]
     rad950_last_tx: Option<ferrite_core::rad950::urad950::Frame>,
     /// Counter for rotating simulated RAD950 stations in the interactive simulator.
+    #[cfg(feature = "flavour-hiram")]
     rad950_sim_idx: u8,
     /// Last 200 ms panafall tick pushed to `Rad950Host::wf`.
+    #[cfg(feature = "flavour-hiram")]
     rad950_wf_tick: u32,
     /// Pre-synthesized authentic `urad950::Receiver` waterfall sequence (lazily generated on first RAD950 open).
+    #[cfg(feature = "flavour-hiram")]
     rad950_wf_seq: Vec<([u8; 12], bool)>,
 }
 
@@ -463,10 +468,15 @@ impl SimCore {
             gps: None,
             gps_off: false,
             cut_restart: false,
+            #[cfg(feature = "flavour-hiram")]
             rad950_tx_end_ms: None,
+            #[cfg(feature = "flavour-hiram")]
             rad950_last_tx: None,
+            #[cfg(feature = "flavour-hiram")]
             rad950_sim_idx: 0,
+            #[cfg(feature = "flavour-hiram")]
             rad950_wf_tick: 0,
+            #[cfg(feature = "flavour-hiram")]
             rad950_wf_seq: Vec::new(),
         };
         if owner_card {
@@ -691,35 +701,37 @@ impl SimCore {
             let sat_t = if secs < 1_700_000_000 { ferrite_app::sat::SIM_T0 + now / 1000 } else { secs as u32 };
             let here = store.extra.fix.get().map(|f| (f.pos.lat, f.pos.lon, f.alt_m));
             app.sat_clock(Some(sat_t), true, here);
-            let sol_open = app.rad950_open();
-            if let Some(h) = app.rad950_host_mut() {
-                let gps_grid = here.map(|(lat, lon, _)| ferrite_app::gpsdata::pos_to_grid4(lat, lon));
-                h.update_clock(sat_t, (now % 1000) as u16, 40, ferrite_app::rad950::ClockSource::Gps, gps_grid);
-                let wf_tick = now / 200;
-                if sol_open && !h.tx_in_flight && wf_tick != self.rad950_wf_tick {
-                    self.rad950_wf_tick = wf_tick;
-                    if self.rad950_wf_seq.is_empty() {
-                        self.rad950_wf_seq = crate::rad950_wf::sample_panafall();
-                    }
-                    let (col, edge) = self.rad950_wf_seq[(wf_tick as usize) % self.rad950_wf_seq.len()];
-                    h.wf.push(col, edge, false);
-                }
-            }
-            if let Some((rf_freq, power, frame)) = app.rad950_take_tx() {
-                send(radio, ferrite_core::msg::RadioCmd::Rad950Tx { freq: rf_freq, power, hold_path: false });
-                self.rad950_tx_end_ms = Some((now.saturating_add(8_800), frame));
-            }
-            if let Some((end, frame)) = self.rad950_tx_end_ms {
-                if now >= end {
-                    self.rad950_tx_end_ms = None;
-                    self.rad950_last_tx = Some(frame);
-                    send(radio, ferrite_core::msg::RadioCmd::Rad950Abort);
-                    if let Some(h) = app.rad950_host_mut() {
-                        h.on_tx_done(true);
+            #[cfg(feature = "flavour-hiram")]
+            {
+                let sol_open = app.rad950_open();
+                if let Some(h) = app.rad950_host_mut() {
+                    let gps_grid = here.map(|(lat, lon, _)| ferrite_app::gpsdata::pos_to_grid4(lat, lon));
+                    h.update_clock(sat_t, (now % 1000) as u16, 40, ferrite_app::rad950::ClockSource::Gps, gps_grid);
+                    let wf_tick = now / 200;
+                    if sol_open && !h.tx_in_flight && wf_tick != self.rad950_wf_tick {
+                        self.rad950_wf_tick = wf_tick;
+                        if self.rad950_wf_seq.is_empty() {
+                            self.rad950_wf_seq = crate::rad950_wf::sample_panafall();
+                        }
+                        let (col, edge) = self.rad950_wf_seq[(wf_tick as usize) % self.rad950_wf_seq.len()];
+                        h.wf.push(col, edge, false);
                     }
                 }
-            }
-            if app.rad950_take_finish().is_some() && app.rad950_open() {
+                if let Some((rf_freq, power, frame)) = app.rad950_take_tx() {
+                    send(radio, ferrite_core::msg::RadioCmd::Rad950Tx { freq: rf_freq, power, hold_path: false });
+                    self.rad950_tx_end_ms = Some((now.saturating_add(8_800), frame));
+                }
+                if let Some((end, frame)) = self.rad950_tx_end_ms {
+                    if now >= end {
+                        self.rad950_tx_end_ms = None;
+                        self.rad950_last_tx = Some(frame);
+                        send(radio, ferrite_core::msg::RadioCmd::Rad950Abort);
+                        if let Some(h) = app.rad950_host_mut() {
+                            h.on_tx_done(true);
+                        }
+                    }
+                }
+                if app.rad950_take_finish().is_some() && app.rad950_open() {
                 use ferrite_core::rad950::urad950::frame::encode_grid4;
                 use ferrite_core::rad950::urad950::{Callsign, Decoded, Frame};
                 const ROSTER: [(&[u8], [u8; 4], i8, u16); 4] = [
@@ -846,8 +858,10 @@ impl SimCore {
                     }
                 }
             }
+            }
             app.tick(now, &radio.live, store);
             while let Some(c) = app.pop_cmd() {
+                #[cfg(feature = "flavour-hiram")]
                 if matches!(c, ferrite_core::msg::RadioCmd::Rad950Abort) && self.rad950_tx_end_ms.take().is_some() {
                     if let Some(h) = app.rad950_host_mut() {
                         h.on_tx_done(false);
@@ -1545,6 +1559,7 @@ fn power_on(store: &Store, radio: &mut FakeRadio) -> App {
     let st: &'static Store = unsafe { &*(store as *const Store) };
     let sats = ferrite_core::sat::data::Live::new(ferrite_store::sats::StoreSats(st));
     app.sat_attach(Box::leak(Box::new(sats)));
+    #[cfg(feature = "flavour-hiram")]
     app.rad950_attach(Box::leak(Box::new(ferrite_app::rad950::Rad950Host::new())));
     store.restore(&mut app);
     while let Some(c) = app.pop_cmd() {
@@ -1723,6 +1738,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "flavour-hiram")]
     #[test]
     fn rad950_qso_to_chat_workflow_works_in_sim() {
         use ferrite_app::rad950_chat::{ChatDelivery, ChatPhase};
@@ -1740,8 +1756,8 @@ mod tests {
             *t += 80;
         };
 
-        // 1. Open RAD950 via MENU 0 3 7
-        for k in [Key::Menu, Key::Digit(0), Key::Digit(3), Key::Digit(7)] {
+        // 1. Open RAD950 via MENU 0 3 8 (Hiram Hub) -> # (RAD950 Mesh QSO)
+        for k in [Key::Menu, Key::Digit(0), Key::Digit(3), Key::Digit(8), Key::Hash] {
             tap(&mut s, k, &mut t);
         }
         assert!(s.app.rad950_open(), "RAD950 should be open: {}", s.screen_name());
@@ -1834,8 +1850,15 @@ mod tests {
         }
         assert!(delivered, "StationCard should transmit and become Delivered in simulator");
 
-        // 7. Press 0 (End chat) and verify auto-return to the 28.078 MHz calling frequency!
+        // 7. Press 0 (End chat) and step until ChatCtrl::End finishes TX and returns to the 28.078 MHz calling dial!
         tap(&mut s, Key::Digit(0), &mut t);
+        for _ in 0..1000 {
+            if s.app.rad950_host().unwrap().active_dial() == 2_807_800 {
+                break;
+            }
+            t += 20;
+            s.step(t);
+        }
         assert_eq!(s.app.rad950_host().unwrap().active_dial(), 2_807_800, "ending chat should return to calling dial");
     }
 }

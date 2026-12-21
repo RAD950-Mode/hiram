@@ -46,6 +46,7 @@ fn is_fault_safe_control(ty: u8, payload: &[u8]) -> bool {
         wire::msg::HELLO => payload.first() == Some(&wire::PROTOCOL),
         wire::msg::KEY => wire::Ptt::decode(payload) == Some(wire::Ptt::Off),
         wire::msg::UI => payload == [2],
+        #[cfg(feature = "flavour-hiram")]
         wire::msg::PHASED_IQ => matches!(payload, [9, 0] | [13] | [22] | [22, 0] | [22, 2]),
         _ => false,
     }
@@ -234,7 +235,7 @@ impl<S: Sink> Sink for ZOut<'_, S> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "flavour-hiram"))]
 mod tests {
     use super::*;
     use std::vec::Vec;

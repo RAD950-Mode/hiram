@@ -101,6 +101,7 @@ pub enum Kind {
     /// Receive only: never transmits (SAT-13).
     Beacon = 2,
     /// Inverting CW/SSB linear transponder (Dual-BK4829 Internal BFO RX + CW TX).
+    #[cfg(feature = "flavour-hiram")]
     Linear = 3,
 }
 
@@ -110,6 +111,7 @@ impl Kind {
             Kind::Voice => "Voice",
             Kind::Aprs => "APRS",
             Kind::Beacon => "Beacon",
+            #[cfg(feature = "flavour-hiram")]
             Kind::Linear => "Linear",
         }
     }

@@ -38,8 +38,12 @@ pub static ALERTS: Channel<M, SameDecoded, 2> = Channel::new();
 /// callsign).
 pub static CW_DONE: Channel<M, ferrite_core::msg::CwDone, 2> = Channel::new();
 
-/// RAD950 decoded frames from the DSP task (`DspCmd::Rad950Finish`) to the UI task.
-pub static RAD950_RX: Channel<M, ferrite_core::rad950::urad950::Decoded, 8> = Channel::new();
+#[cfg(feature = "flavour-hiram")]
+pub mod hiram_chan {
+    use super::*;
+
+    /// RAD950 decoded frames from the DSP task (`DspCmd::Rad950Finish`) to the UI task.
+    pub static RAD950_RX: Channel<M, ferrite_core::rad950::urad950::Decoded, 8> = Channel::new();
 /// Latest 24-bin packed 4-bit RAD950 waterfall slice (`200 ms` cadence) from DSP to UI.
 pub static RAD950_WF: Signal<M, [u8; 12]> = Signal::new();
 /// Latest WWV/CHU time-signal sync status (1 Hz + immediate `:00` minute lock) from DSP to UI.
@@ -217,6 +221,9 @@ pub static BFO_CENTER_HZ: AtomicU16 = AtomicU16::new(1500);
 pub static BFO_STAT0: AtomicU32 = AtomicU32::new(0);
 /// Dual-BK4829 internal-BFO status word 1: `(rssi_base as u16) | ((rssi_on as u16) << 16)`.
 pub static BFO_STAT1: AtomicU32 = AtomicU32::new(0);
+}
+#[cfg(feature = "flavour-hiram")]
+pub use hiram_chan::*;
 
 /// The Radio task's snapshot of all three slots (one copy, 308 B: the UI keeps its own).
 pub static LIVE: Watch<M, LiveAll, 2> = Watch::new();
@@ -242,6 +249,7 @@ pub static GPS_PHASE: AtomicU32 = AtomicU32::new(0);
 pub static RF_STATE: AtomicU8 = AtomicU8::new(0);
 pub const RF_BUSY_KEYED: u8 = 1;
 /// Set while RAD950 is keyed on HF TX so the input task suppresses RF-induced phantom keypad/side/accessory reads.
+#[cfg(feature = "flavour-hiram")]
 pub static RAD950_KEYED: AtomicBool = AtomicBool::new(false);
 /// Dry TX (TX-48): the PA drive held at 0 on every key-up of a `tx` build. Written only by the UI task, from the
 /// App's switch, before it hands the Radio task any command ([`crate::tasks::ui`]'s `to_radio`); read by
@@ -329,6 +337,7 @@ pub static LINK_ON: AtomicBool = AtomicBool::new(false);
 /// Keeps `link::task` on its bounded 1 ms service cadence without affecting unrelated TX modes or idle.
 pub static VOICE_TX_STREAMING: AtomicBool = AtomicBool::new(false);
 /// Count of bounded backpressure waits in `ui_loop` when bytes sit in `TERM_IN` while `!ports.ready_for(Cable)`.
+#[cfg(feature = "flavour-hiram")]
 pub static CABLE_STALLS: AtomicU32 = AtomicU32::new(0);
 /// SND-14 (decision 578): a link session on the cable (a valid frame within its time): with a speaker mic in, the
 /// Link task puts PC10 on the UART only while this holds.

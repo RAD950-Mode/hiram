@@ -84,11 +84,14 @@ pub fn corrected(t: &Transponder, l: &Look, p: &Prefs) -> (Freq10, Freq10) {
     let uhf = |f: Freq10| f >= 30_000_000;
     let down = if p.uhf_only && !uhf(t.down) { t.down } else { (t.down as i32 + l.down_shift(t.down)) as Freq10 };
     let up_base = if t.up == 0 || p.uhf_only && !uhf(t.up) { t.up } else { (t.up as i32 + l.up_shift(t.up)) as Freq10 };
+    #[cfg(feature = "flavour-hiram")]
     let up = if t.up != 0 && t.kind == ferrite_core::sat::Kind::Linear {
         (up_base as i32 - p.trim as i32).max(1) as Freq10
     } else {
         up_base
     };
+    #[cfg(not(feature = "flavour-hiram"))]
+    let up = up_base;
     ((down as i32 + p.trim as i32) as Freq10, up)
 }
 
@@ -115,6 +118,7 @@ impl App {
         self.sat.utc = utc.map(|u| (u, self.now));
         self.sat.by_gps = by_gps;
         self.sat.here = here;
+        #[cfg(feature = "flavour-hiram")]
         if let (Some((lat, lon, _)), Some(h)) = (here, self.rad950d.as_deref_mut()) {
             h.chat.distress.update_gps_pos(lat, lon, by_gps);
         }
@@ -311,8 +315,14 @@ impl App {
         let (down, up) = corrected(&t, &l, &pr);
         let was = self.sat.sent;
         self.sat.sent_s = now;
+        #[cfg(feature = "flavour-hiram")]
         let linear = t.kind == ferrite_core::sat::Kind::Linear;
+        #[cfg(not(feature = "flavour-hiram"))]
+        let linear = false;
+        #[cfg(feature = "flavour-hiram")]
         let power_wire = pr.power | if linear { ferrite_core::msg::SAT_POWER_LINEAR } else { 0 };
+        #[cfg(not(feature = "flavour-hiram"))]
+        let power_wire = pr.power;
         let step = if linear { 1 } else { DOWN_STEP }; // 10 Hz continuous Doppler for Linear BFO; 1 kHz for FM
         // SAT-8.2: only past `step` of drift (a key, or the first tune from SAT_IDLE, always)
         let down = if force || was.0 == ferrite_core::msg::SAT_IDLE || down.abs_diff(was.0) >= step { down } else { was.0 };

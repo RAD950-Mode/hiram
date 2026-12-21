@@ -57,9 +57,12 @@ pub fn mode_name(m: u8) -> &'static str {
 
 /// Chip 1 takes over from 18 MHz in AM and FM (HF-9, HF-10; decision 322: as stock and nicFW).
 pub(crate) const CHIP1_FROM: Freq10 = mhz(18);
-/// SI4732 SSB/CW stops here; from 30 MHz up, USB/LSB/CW use Dual-BK4829 Internal BFO.
+/// SI4732 SSB/CW stops here; from 30 MHz up, Hiram allows USB/LSB/CW via Dual-BK4829 Internal BFO.
 const SI_SSB_TOP: Freq10 = mhz(30);
-/// Upper edge for SSB/CW in HF mode (6m included via Dual-BK4829 Internal BFO).
+/// Upper edge for SSB/CW in HF mode (30 MHz standard Ferrite; 64 MHz on Hiram via Dual-BK4829 Internal BFO).
+#[cfg(not(feature = "flavour-hiram"))]
+pub(crate) const SSB_TOP: Freq10 = mhz(30);
+#[cfg(feature = "flavour-hiram")]
 pub(crate) const SSB_TOP: Freq10 = mhz(64);
 const TOP: Freq10 = mhz(64);
 const BOTTOM: Freq10 = 15_000; // 150 kHz
@@ -472,7 +475,10 @@ impl HfMem {
     pub(crate) fn allowed(&self, m: u8, patch: bool) -> bool {
         match m {
             FM => self.freq >= CHIP1_FROM,
+            #[cfg(feature = "flavour-hiram")]
             USB | LSB | CW => (self.freq >= SI_SSB_TOP || patch) && self.freq < SSB_TOP,
+            #[cfg(not(feature = "flavour-hiram"))]
+            USB | LSB | CW => patch && self.freq < SSB_TOP,
             _ => true,
         }
     }
@@ -591,7 +597,11 @@ fn seek(app: &mut App, up: bool) {
 pub(crate) fn send(app: &mut App) {
     (app.radio.hf_tuned_at, app.radio.hf_counted) = (app.now, false);
     let h = &app.set.hf;
+    #[cfg(feature = "flavour-hiram")]
     let mut freq = h.freq;
+    #[cfg(not(feature = "flavour-hiram"))]
+    let freq = h.freq;
+    #[cfg(feature = "flavour-hiram")]
     if matches!(app.screen(), Screen::Phased(_)) {
         app.out.push(RadioCmd::HfSpeaker(!app.phased.muted));
         if app.phased.freq != 0 {
@@ -1199,8 +1209,16 @@ mod rx_tests {
         assert!(h.allowed(USB, true) && h.allowed(LSB, true) && h.allowed(CW, true), "15 m: SSB on the SI4732 (HF-10.1)");
         assert!(!h.allowed(USB, false), "still only with the patch");
         assert!(h.allowed(FM, true) && h.allowed(AM, true));
-        assert!(mem(mhz(30), AM).allowed(USB, false) && mem(mhz(50), AM).allowed(LSB, false), "6m SSB via Dual-BK4829 BFO");
-        assert!(channel_mode_ok(1_420_000, USB) && channel_mode_ok(2_107_400, USB) && channel_mode_ok(mhz(50), USB));
+        #[cfg(not(feature = "flavour-hiram"))]
+        {
+            assert!(!mem(mhz(30), AM).allowed(USB, true) && !mem(mhz(50), AM).allowed(LSB, true), "no SSB from 30 MHz");
+            assert!(channel_mode_ok(1_420_000, USB) && channel_mode_ok(2_107_400, USB) && !channel_mode_ok(mhz(50), USB));
+        }
+        #[cfg(feature = "flavour-hiram")]
+        {
+            assert!(mem(mhz(30), AM).allowed(USB, false) && mem(mhz(50), AM).allowed(LSB, false), "6m SSB via Dual-BK4829 BFO");
+            assert!(channel_mode_ok(1_420_000, USB) && channel_mode_ok(2_107_400, USB) && channel_mode_ok(mhz(50), USB));
+        }
         assert!(BANDS.iter().all(|b| b.lo() < CHIP1_FROM || matches!(b.mode, AM | FM)), "every band from 18 MHz starts in AM or FM");
     }
 }

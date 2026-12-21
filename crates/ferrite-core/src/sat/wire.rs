@@ -96,6 +96,7 @@ pub fn decode(b: &[u8]) -> Result<Sat, &'static str> {
             0 => Kind::Voice,
             1 => Kind::Aprs,
             2 => Kind::Beacon,
+            #[cfg(feature = "flavour-hiram")]
             3 => Kind::Linear,
             _ => return Err("transponder kind: 0 voice, 1 APRS, 2 beacon"),
         };

@@ -9,6 +9,8 @@ use crate::chan::{TERM_IN, TERM_OUT};
 use crate::store::{self, Store};
 use embassy_futures::block_on;
 use embassy_time::{block_for, Duration};
+#[cfg(not(feature = "flavour-hiram"))]
+use embassy_time::Timer;
 use ferrite_core::link::{self as wire, msg, Status, MAX_PAYLOAD, MAX_WIRE};
 use ferrite_app::lights::{xfer_flash, XFER_LINGER_MS};
 use ferrite_core::VERSION;
@@ -42,11 +44,18 @@ fn send(ty: u8, seq: u8, ans: &[u8]) {
 }
 
 /// Serves the restore from the accepted `START` (its seq) on; never returns.
-/// Kept synchronous (`#[inline(never)]`) so its 3+ KiB wire buffers do not inflate `ui::task`'s
-/// async state machine or steady-state poll stack frame; caller drains `store.idle()` first.
-/// `leds`: 0 7 6 isn't Off, so the green LED flashes while frames come (DISP-30).
+#[cfg(not(feature = "flavour-hiram"))]
+pub async fn run(store: &'static Store, lcd: &mut impl Panel, seq: u8, leds: bool) -> ! {
+    while !store.idle() {
+        Timer::after_millis(10).await;
+    }
+    run_sync(store, lcd, seq, leds)
+}
+
+/// Synchronous restore core (`#[inline(never)]`) so its wire buffers never inflate `ui::task`'s
+/// async state machine; caller drains `store.idle()` first.
 #[inline(never)]
-pub fn run(store: &'static Store, lcd: &mut impl Panel, seq: u8, leds: bool) -> ! {
+pub fn run_sync(store: &'static Store, lcd: &mut impl Panel, seq: u8, leds: bool) -> ! {
     screen(lcd, b"Restoring: keep the cable in");
     let (chip, ranges, uid) = (store.nor().size(), store::WRITE_OK, crate::hal::sys::uid());
     let mut ans = [0u8; MAX_PAYLOAD];

@@ -8,21 +8,21 @@
 //! radio says it listens there ([`App::acars_decoding`]), and the UI task hands each frame to [`App::acars_heard`]
 //! and calls [`App::acars_tick`] each turn.
 
-#[cfg(not(target_os = "none"))]
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 use core::cell::RefCell;
-#[cfg(not(target_os = "none"))]
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 use ferrite_core::acars::{self, Frame, Log, Msg};
-#[cfg(target_os = "none")]
+#[cfg(all(target_os = "none", feature = "flavour-hiram"))]
 use ferrite_core::acars::{self, Msg};
 use ferrite_core::freq::Freq10;
 
 /// Messages kept (newest first) and the bytes of text they share: about 3.1 KB of RAM with the two messages being
 /// joined ([`ferrite_core::acars::JOIN_MAX`] each).
-#[cfg(not(target_os = "none"))]
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 pub const KEEP: usize = 16;
-#[cfg(not(target_os = "none"))]
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 pub const POOL: usize = 2400;
-#[cfg(not(target_os = "none"))]
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 pub type AcarsLog = Log<KEEP, POOL>;
 
 /// ACARS-3: the frequencies ◀▶ step through (10 Hz units), the first the default: 131.550 worldwide, then North
@@ -117,13 +117,13 @@ pub fn step(own: &[u32; OWN], cur: u8, d: i32) -> u8 {
     list[(at + d).rem_euclid(n as i32) as usize]
 }
 
-/// The messages heard since power-on (zero-sized stub on `target_os = "none"` where ACARS is evicted).
-#[cfg(not(target_os = "none"))]
+/// The messages heard since power-on (zero-sized stub on Hiram ARM builds where ACARS is evicted).
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 pub struct AcarsLive {
     log: RefCell<AcarsLog>,
 }
 
-#[cfg(target_os = "none")]
+#[cfg(all(target_os = "none", feature = "flavour-hiram"))]
 pub struct AcarsLive;
 
 impl Default for AcarsLive {
@@ -132,7 +132,7 @@ impl Default for AcarsLive {
     }
 }
 
-#[cfg(not(target_os = "none"))]
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 impl AcarsLive {
     pub const fn new() -> Self {
         AcarsLive { log: RefCell::new(Log::new()) }
@@ -194,17 +194,17 @@ impl AcarsLive {
     }
 }
 
-#[cfg(target_os = "none")]
+#[cfg(all(target_os = "none", feature = "flavour-hiram"))]
 pub struct AcarsLogStub;
 
-#[cfg(target_os = "none")]
+#[cfg(all(target_os = "none", feature = "flavour-hiram"))]
 impl AcarsLogStub {
     pub fn get(&self, _i: u16) -> Option<(Msg, &[u8])> {
         None
     }
 }
 
-#[cfg(target_os = "none")]
+#[cfg(all(target_os = "none", feature = "flavour-hiram"))]
 impl AcarsLive {
     pub const fn new() -> Self {
         AcarsLive

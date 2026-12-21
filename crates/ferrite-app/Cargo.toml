@@ -52,3 +52,7 @@ ufx25.workspace = true
 
 [lints]
 workspace = true
+
+[[example]]
+name = "rad950_net_sim"
+required-features = ["flavour-hiram"]

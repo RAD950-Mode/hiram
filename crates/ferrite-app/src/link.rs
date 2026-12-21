@@ -19,7 +19,9 @@ use crate::term::Sink;
 use crate::App;
 use ferrite_core::freq::mhz;
 
+#[cfg(feature = "flavour-hiram")]
 mod hiram;
+#[cfg(feature = "flavour-hiram")]
 pub use hiram::*;
 use ferrite_core::link::{self as wire, msg, what, Ptt, Status, MAX_PAYLOAD, MAX_WIRE, PROTOCOL};
 use crate::remote::RemoteEnd;
@@ -141,6 +143,7 @@ pub struct Session {
     /// A terminal command's output still to send (LINK-34), and the time for its debug requests.
     run: Run,
     /// Sequence number of the request currently being dispatched (for voice-stream gap tracking).
+    #[cfg(feature = "flavour-hiram")]
     rx_seq: u8,
     now: u32,
     /// A `WRITE_MANY` being applied (LINK-41).
@@ -160,26 +163,36 @@ pub struct Session {
     /// LINK-73: the SSB patch this session began writing (`SSB_WRITE` `BEGIN`): its length and hash, until `FINISH`.
     ssb: Option<ferrite_core::ssb::Patch>,
     /// Multi-radio phased-array narrowband I/Q stream request: `Some((on, center_hz, rate_hz))`.
+    #[cfg(feature = "flavour-hiram")]
     phased: Option<(bool, u16, u16)>,
     /// Dynamic Bluetooth 115200-baud TX pacer override for low-CI hosts (`PHASED_IQ` subcmd 5, RAM only).
+    #[cfg(feature = "flavour-hiram")]
     bt_pace: Option<ferrite_core::link::BtPace>,
     /// Dual-BK4829 internal-BFO request (`PHASED_IQ` subcmd 6): `(freq_hz, off_hz, reg36, on)`.
+    #[cfg(feature = "flavour-hiram")]
     bfo_req: Option<(u32, i16, u16, bool)>,
     /// Sub-Hz CDCSS+`REG_40` carrier / phase-shifter request (`PHASED_IQ` subcmd 8): `(freq_hz, packed)`.
+    #[cfg(feature = "flavour-hiram")]
     subhz_req: Option<(u32, u32)>,
     /// Unified auxiliary digital TX request (`PHASED_IQ` subcmd 9: BPSK31, FT4, FM-Hell, RTTY, QRSS, Polar SSB).
+    #[cfg(feature = "flavour-hiram")]
     aux_dig_req: Option<AuxDigReq>,
     /// Pre-reserved `AUX_DIG_OWNER_GEN` generation paired with a non-zero `aux_dig_req` (`0` for stops/none).
+    #[cfg(feature = "flavour-hiram")]
     aux_dig_reserved_gen: u32,
     /// PA-off HF leakage pre-align pulse request (`PHASED_IQ` subcmd 10, 18-30 MHz).
+    #[cfg(feature = "flavour-hiram")]
     hf_prealign_hz: Option<u32>,
     /// WSPR PA thermal drift pre-compensation slope override in mHz/min (`PHASED_IQ` subcmd 11 write).
+    #[cfg(feature = "flavour-hiram")]
     wspr_drift_req: Option<i16>,
     /// On-radio `DecoderKind::ToneCal` live Doppler toggle (`PHASED_IQ` subcmd 12).
+    #[cfg(feature = "flavour-hiram")]
     tone_cal_req: Option<bool>,
 }
 
 /// Staged request for `PHASED_IQ` subcmd 9 (`AUX_DIG_TX`).
+#[cfg(feature = "flavour-hiram")]
 #[derive(Clone, Copy, Debug)]
 pub struct AuxDigReq {
     pub freq_hz: u32,
@@ -251,6 +264,7 @@ impl Session {
             closed: None,
             other_writing: false,
             run: Run::Off,
+            #[cfg(feature = "flavour-hiram")]
             rx_seq: 0,
             now: 0,
             many: None,
@@ -261,14 +275,23 @@ impl Session {
             audio: 0,
             audio_seq: 0,
             ssb: None,
+            #[cfg(feature = "flavour-hiram")]
             phased: None,
+            #[cfg(feature = "flavour-hiram")]
             bt_pace: None,
+            #[cfg(feature = "flavour-hiram")]
             bfo_req: None,
+            #[cfg(feature = "flavour-hiram")]
             subhz_req: None,
+            #[cfg(feature = "flavour-hiram")]
             aux_dig_req: None,
+            #[cfg(feature = "flavour-hiram")]
             aux_dig_reserved_gen: 0,
+            #[cfg(feature = "flavour-hiram")]
             hf_prealign_hz: None,
+            #[cfg(feature = "flavour-hiram")]
             wspr_drift_req: None,
+            #[cfg(feature = "flavour-hiram")]
             tone_cal_req: None,
         }
     }
@@ -330,6 +353,7 @@ impl Session {
             if self.rn > 0 && !self.overflow {
                 self.have = true;
             } else {
+                #[cfg(feature = "flavour-hiram")]
                 if self.overflow && !self.lz && self.by == crate::remote::BY_CABLE {
                     voice_tx_note_plain_crc_err();
                 }
@@ -398,35 +422,42 @@ impl Session {
     }
 
     /// `PHASED_IQ` start/stop request, once.
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_phased(&mut self) -> Option<(bool, u16, u16)> {
         self.phased.take()
     }
 
     /// `PHASED_IQ` subcmd 5 (`SET_BT_PACE`) override, once.
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_bt_pace(&mut self) -> Option<ferrite_core::link::BtPace> {
         self.bt_pace.take()
     }
 
     /// `PHASED_IQ` subcmd 6 (`BFO_SET`) request, once.
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_bfo(&mut self) -> Option<(u32, i16, u16, bool)> {
         self.bfo_req.take()
     }
 
     /// `PHASED_IQ` subcmd 8 (`SUBHZ_TX`) request, once.
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_subhz_tx(&mut self) -> Option<(u32, u32)> {
         self.subhz_req.take()
     }
 
     /// `PHASED_IQ` subcmd 9 (`AUX_DIG_TX`) request and its pre-reserved owner generation, once.
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_aux_dig_tx_reserved(&mut self) -> Option<(AuxDigReq, u32)> {
         self.aux_dig_req.take().map(|r| (r, core::mem::take(&mut self.aux_dig_reserved_gen)))
     }
 
     /// `PHASED_IQ` subcmd 9 (`AUX_DIG_TX`) request, once.
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_aux_dig_tx(&mut self) -> Option<AuxDigReq> {
         self.take_aux_dig_tx_reserved().map(|(r, _)| r)
     }
 
+    #[cfg(feature = "flavour-hiram")]
     #[inline(never)]
     fn set_aux_dig_abort_reason(&mut self, reason: u8) {
         let prev_gen = core::mem::take(&mut self.aux_dig_reserved_gen);
@@ -444,6 +475,7 @@ impl Session {
         });
     }
 
+    #[cfg(feature = "flavour-hiram")]
     #[inline(never)]
     fn set_aux_dig(&mut self, freq_hz: u32, mode: u8, power_flea: u8, m0: u8, param: u16, rest: &[u8], reserved_gen: u32) {
         let mut text = [0u8; 32];
@@ -462,16 +494,19 @@ impl Session {
     }
 
     /// `PHASED_IQ` subcmd 10 (`HF_PREALIGN`) request, once.
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_hf_prealign(&mut self) -> Option<u32> {
         self.hf_prealign_hz.take()
     }
 
     /// `PHASED_IQ` subcmd 11 (`WSPR_DRIFT_MHPM`) write request, once.
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_wspr_drift(&mut self) -> Option<i16> {
         self.wspr_drift_req.take()
     }
 
     /// `PHASED_IQ` subcmd 12 (`TONE_CAL_LIVE`) toggle request, once.
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_tone_cal(&mut self) -> Option<bool> {
         self.tone_cal_req.take()
     }
@@ -524,10 +559,13 @@ impl Session {
         // `KEY` and `PHASED_IQ` (USB voice TX push/abort while keyed under TX-43) never wait for the store or
         // for `MAX_WIRE` room in `TERM_OUT`: while keyed, TX-43 holds UART TX, so held ACKs may fill `TERM_OUT`
         // and must be dropped cleanly by `frame_out` without stalling incoming voice frames or unkey `[9, 0]`.
+        #[cfg(feature = "flavour-hiram")]
         let key = self.many.is_none()
             && self.rn >= 2
             && self.rx[0] >= 2
             && (self.rx[1] == msg::KEY || self.rx[1] == msg::PHASED_IQ);
+        #[cfg(not(feature = "flavour-hiram"))]
+        let key = self.many.is_none() && self.rn >= 2 && self.rx[0] >= 2 && self.rx[1] == msg::KEY;
         // LINK-41.1: a `WRITE_MANY` waits only for room in the App's and the store's queues, so a frame's records
         // reach the store together (and same-sector ones merge, decision 227); everything else waits for the store
         // to be idle, so what it reads includes every write before it.
@@ -543,6 +581,7 @@ impl Session {
         // keyed traffic/stop controls (`KEY`, `PHASED_IQ`, `HELLO`, read-only `UI [2]`) execute without reply
         // room or store wait. Any other request (e.g. `AUDIO [1]`, `WRITE`, `DELETE`) is explicitly rejected
         // with `Status::Busy` without mutating state so it neither mutates silently nor hides a stop behind it.
+        #[cfg(feature = "flavour-hiram")]
         if self.many.is_none() {
             let n = self.rn as usize;
             match check_wire(&self.rx[..n]) {
@@ -570,6 +609,10 @@ impl Session {
         } else if !key && (out.room() < MAX_WIRE || waits) {
             return;
         }
+        #[cfg(not(feature = "flavour-hiram"))]
+        if !key && (out.room() < MAX_WIRE || waits) {
+            return;
+        }
         if self.many.is_some() {
             self.many_poll(app, store, now, out); // LINK-41: the frame was taken already; `have` holds the port
             return;
@@ -578,6 +621,7 @@ impl Session {
         let n = self.rn as usize;
         let (ty, seq, len) = match wire::parse(&mut self.rx[..n]) {
             Err(e) => {
+                #[cfg(feature = "flavour-hiram")]
                 if !self.lz && self.by == crate::remote::BY_CABLE {
                     voice_tx_note_plain_crc_err();
                 }
@@ -586,9 +630,12 @@ impl Session {
             }
             Ok(f) => {
                 let (ty, seq) = (f.ty, f.seq);
-                self.rx_seq = seq;
-                if self.by == crate::remote::BY_CABLE {
-                    voice_tx_note_link_seq(seq);
+                #[cfg(feature = "flavour-hiram")]
+                {
+                    self.rx_seq = seq;
+                    if self.by == crate::remote::BY_CABLE {
+                        voice_tx_note_link_seq(seq);
+                    }
                 }
                 let mut p = [0u8; MAX_PAYLOAD];
                 let pl = f.payload.len();
@@ -654,6 +701,7 @@ impl Session {
                 // While keyed in real RF under TX-43 (UART4 TX held), USB Polar voice push chunks
                 // (`PHASED_IQ` subcmd 13 with sample bytes) are fire-and-forget: skip writing a held
                 // reply into `TERM_OUT` so `TERM_OUT` stays completely empty for instant `[9, 0]` unkey!
+                #[cfg(feature = "flavour-hiram")]
                 if ty == msg::PHASED_IQ && pl > 1 && p[0] == 13 && live.tx.keyed {
                     (self.have, self.rn) = (false, 0);
                     return;
@@ -781,15 +829,18 @@ impl Session {
                 // cut (no keepalive wait, no 400 ms hold), and the keys it holds are let go.
                 app.remote_session_closed(self.by, now, st);
                 self.unsubscribe(); // LINK-46
-                self.phased = Some((false, 0, 0));
-                if self.by == crate::remote::BY_CABLE {
-                    if voice_tx_request_close(3) {
-                        // Active/pending/closing run: request durable Radio abort and retain ownership
-                        // until Radio stops TMR5 and captures real missed ticks & hardware counters!
-                        self.set_aux_dig_abort_reason(3);
-                    } else if voice_tx_armed_idle() {
-                        // Never-started preload (no [9,6] ever issued): safe to cancel locally.
-                        voice_tx_finish_and_clear(0, 3);
+                #[cfg(feature = "flavour-hiram")]
+                {
+                    self.phased = Some((false, 0, 0));
+                    if self.by == crate::remote::BY_CABLE {
+                        if voice_tx_request_close(3) {
+                            // Active/pending/closing run: request durable Radio abort and retain ownership
+                            // until Radio stops TMR5 and captures real missed ticks & hardware counters!
+                            self.set_aux_dig_abort_reason(3);
+                        } else if voice_tx_armed_idle() {
+                            // Never-started preload (no [9,6] ever issued): safe to cancel locally.
+                            voice_tx_finish_and_clear(0, 3);
+                        }
                     }
                 }
                 self.hello(app, st, dev, p, &mut o)
@@ -834,9 +885,13 @@ impl Session {
                 data_read(st, p, &mut o)
             }
             msg::CLOCK => clock(app, p, &mut o), // LINK-65
+            #[cfg(feature = "flavour-hiram")]
             msg::COOP_RX => coop_rx(app, p, &mut o),
+            #[cfg(feature = "flavour-hiram")]
             msg::RAD950_TX if self.by != crate::remote::BY_CABLE => Status::Refused,
+            #[cfg(feature = "flavour-hiram")]
             msg::RAD950_TX => rad950_tx_link(app, p),
+            #[cfg(feature = "flavour-hiram")]
             msg::PHASED_IQ => self.handle_phased_iq(app, st, live.tx.keyed, p, &mut o),
             // LINK-60: raw writes from the cable only, not while the other port writes
             msg::DATA_WRITE if self.by != crate::remote::BY_CABLE => Status::Refused,
@@ -882,6 +937,7 @@ impl Session {
             // LINK-69: a beacon now, as the radio's own; transmits, so a PIN lock's Bluetooth needs AUTH first
             // (LINK-30, as every request)
             msg::PHONE_POS => phone_pos(st, p, &mut o), // LINK-72
+            #[cfg(feature = "flavour-hiram")]
             msg::CW_SEND => {
                 if p.is_empty() {
                     app.rtcw.keyer.abort_macro();
@@ -1222,6 +1278,7 @@ impl Session {
         (self.session, self.cancelled, self.asm_len) = (false, false, 0);
     }
 
+    #[cfg(feature = "flavour-hiram")]
     #[inline(never)]
     fn handle_phased_iq<S: ChannelStore>(&mut self, app: &mut App, st: &S, keyed: bool, p: &[u8], o: &mut Out) -> Status {
         match p {
@@ -1586,7 +1643,10 @@ fn clock(app: &mut App, p: &[u8], o: &mut Out) -> Status {
             if !CLOCK_RANGE.contains(&t) {
                 return Status::BadArg;
             }
+            #[cfg(feature = "flavour-hiram")]
             app.set_clock_by_link(t);
+            #[cfg(not(feature = "flavour-hiram"))]
+            app.set_clock_by_hand(t);
             (t, 2)
         }
         _ => return Status::BadArg,
@@ -1599,6 +1659,7 @@ fn clock(app: &mut App, p: &[u8], o: &mut Out) -> Status {
 /// `COOP_RX` (`LINK-73`): a browser's local cooperative receiver host polls the result of the last completed
 /// RAD950 receive slot. The payload has no caller-controlled sizes and remains below the Link frame limit even
 /// with all eight decoded frames plus the 92-byte four-bit LLR candidate.
+#[cfg(feature = "flavour-hiram")]
 fn coop_rx(app: &App, p: &[u8], o: &mut Out) -> Status {
     if !p.is_empty() {
         return Status::BadArg;
@@ -1664,6 +1725,7 @@ fn coop_rx(app: &App, p: &[u8], o: &mut Out) -> Status {
 /// `RAD950_TX` (`0x65`, cable-only): stage an immediate 110-symbol RAD950 4-FSK burst from a USB-connected
 /// `rad950-node --backend rt950` host. Payload: `rf_freq_10hz: u32 LE` + `power: u8` (`0..=2`, `0xFF` = radio
 /// default) + 28 bytes of packed 2-bit tones (LSB-first, 110 symbols).
+#[cfg(feature = "flavour-hiram")]
 fn rad950_tx_link(app: &mut App, p: &[u8]) -> Status {
     const PACKED_TONES: usize = ferrite_core::rad950::urad950::N_SYMBOLS.div_ceil(4); // 28 bytes
     if p.len() != 5 + PACKED_TONES {

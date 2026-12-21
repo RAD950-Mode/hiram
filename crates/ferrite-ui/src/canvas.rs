@@ -13,7 +13,10 @@ use crate::gfx::Gfx;
 use crate::panel::Panel;
 use crate::thunk::Draw;
 
-/// Pixels in one band: 240 x 3 (1.4 KB on stack, leaving ample stack headroom on Hiram).
+/// Pixels in one band: 240 x 8 (1920); on the RM-08 (`SMALL_STACK`) 320 x 3 (960); on Hiram 240 x 3 (720, 1.4 KB stack).
+#[cfg(not(feature = "flavour-hiram"))]
+pub const BAND_PX: usize = if ferrite_core::model::SMALL_STACK { 960 } else { 1920 };
+#[cfg(feature = "flavour-hiram")]
 pub const BAND_PX: usize = 720;
 
 /// One band: what the drawing code sees as the panel. Pixels outside the band are dropped; on the host's pass for
@@ -512,7 +515,7 @@ fn replay(rec: &[u8], p: &mut dyn Panel, bands: bool, at: &mut RleCache) {
                 out(y0.max(top), y1.min(top + f.line_h as i32))
             }
             Op::Mask(_, y, m1, ..) => out(y, y + m1.h as i32),
-            Op::Icon(_, y, ..) => out(y, y + crate::aprs_sym::SIZE as i32),
+            Op::Icon(_, y, ..) => out(y, y + crate::aprs_sym::SIZE),
         };
         if skip {
             continue;

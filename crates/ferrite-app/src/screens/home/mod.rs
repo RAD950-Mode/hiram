@@ -472,6 +472,7 @@ impl View for Home {
             // HOME-17: hold \* is the quick menu (reverse is its PTT A); not while the active slot scans (KEY-18)
             (Key::Star, Long) if app.scan_mask & 1 << app.active != 0 => {}
             (Key::Star, Long) => super::qmenu::open(app),
+            #[cfg(feature = "flavour-hiram")]
             (Key::Exit, Short) if app.hiram_boot || app.back.iter().flatten().any(|s| matches!(s, Screen::HiramHub(_))) => {
                 app.screen = Screen::HiramHub(super::hiram::HiramHubScr::default());
                 app.back = [None; crate::BACK_DEPTH];

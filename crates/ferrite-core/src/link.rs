@@ -176,6 +176,7 @@ pub mod msg {
     /// (firmware before 0.9.12 takes 14 only); out of range `invalid`.
     pub const PHONE_POS: u8 = 0x37;
     /// Queue CW text to key on RTCW (`empty` payload aborts active CW macro).
+    #[cfg(feature = "flavour-hiram")]
     pub const CW_SEND: u8 = 0x38;
     /// ACARS's messages for the phone and Console (LINK-77, decision 588; chapter 27b): empty, the [`super::acars`]
     /// header alone (listening, the frequency, the count, the list's version); the message's index (u8, 0 the
@@ -192,7 +193,10 @@ pub mod msg {
     /// The fixed position (LINK-76, decision 549; MENU 0 6 9, GPS-3): 0 clears it; 1, latitude, longitude (i32 each,
     /// 1e-7 degree), altitude (i16, metres; 0x7FFF keeps the radio's) sets it, as the menu's editor does: saved with
     /// the settings. Out of range `invalid`; any other length `bad argument`.
-    /// (Offset to 0x3C in Hiram so 0x38 remains CW_SEND and 0x3B remains Hybrid FRAME.)
+    #[cfg(not(feature = "flavour-hiram"))]
+    pub const FIXED_POS: u8 = 0x38;
+    /// The fixed position (LINK-76): offset to 0x3C in Hiram so 0x38 remains CW_SEND and 0x3B remains Hybrid FRAME.
+    #[cfg(feature = "flavour-hiram")]
     pub const FIXED_POS: u8 = 0x3C;
     /// Hybrid mode (LINK-83): one AX.25 frame for the radio to send, as KISS data has it (no FCS).
     pub const FRAME: u8 = 0x3B;
@@ -256,13 +260,16 @@ pub mod msg {
     pub const SSB_WRITE: u8 = 0x64;
     /// Cooperative RX result for the just-finished RAD950 slot. Empty request, versioned fixed-width response.
     /// This carries decoded frames and one failed-CRC soft candidate to a local host over cable or Bluetooth.
+    #[cfg(feature = "flavour-hiram")]
     pub const COOP_RX: u8 = 0x65;
     /// Immediate RAD950 4-FSK transmit over the cable: `rf_freq_10hz (u32 LE)` + `power (u8: 0..=2, 0xFF = radio default)`
     /// + 28 bytes of packed 2-bit tones (110 symbols, LSB-first). Requires RAD950 mode open and TX build.
+    #[cfg(feature = "flavour-hiram")]
     pub const RAD950_TX: u8 = 0x66;
     /// Narrowband complex I/Q phased-array streaming & PNT control (works over Bluetooth BLE or USB cable):
     /// `[0]` stops streaming; `[1, c0, c1, r0, r1]` starts streaming; `[2, ...]` atomic tune + stream;
     /// `[3, ...]` pushes host ref-beacon status; `[4]` requests 18-byte 3D PNT fix (`kind, sats, hdop_x10, lat, lon, alt_dm, age_s`).
+    #[cfg(feature = "flavour-hiram")]
     pub const PHASED_IQ: u8 = 0x67;
 }
 

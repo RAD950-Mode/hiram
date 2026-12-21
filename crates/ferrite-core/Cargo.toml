@@ -22,7 +22,7 @@ bt-audio = []
 # tx-bench image (it has to fit in 948 KB, ferrite#523); on in the simulator's bench build and the host tests.
 bench-extra = ["bench"]
 # Hiram flavour: experimental & HF weak-signal/CW/SSB build profile for the RT-950 Pro.
-flavour-hiram = []
+flavour-hiram = ["dep:urad950", "dep:urtcw", "dep:uft8", "dep:uwspr"]
 
 [dependencies]
 uafsk.workspace = true
@@ -30,10 +30,10 @@ upocsag.workspace = true
 udsc.workspace = true
 udsp.workspace = true
 usstv.workspace = true
-urad950.workspace = true
-urtcw.workspace = true
-uft8.workspace = true
-uwspr.workspace = true
+urad950 = { workspace = true, optional = true }
+urtcw = { workspace = true, optional = true }
+uft8 = { workspace = true, optional = true }
+uwspr = { workspace = true, optional = true }
 
 [dev-dependencies]
 ferrite-fuzzkit.workspace = true

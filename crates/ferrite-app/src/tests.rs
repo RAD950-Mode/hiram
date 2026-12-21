@@ -176,8 +176,12 @@ fn ram_is_small() {
     // (DEC-4.3: 16 hashes and their times, 96 bytes) and the pages hidden (DEC-20.1: 2 bytes), 104 with padding, to
     // 2392; an ACARS scan's state (ACARS-12, decision 490: its place and frequency, the frame count and three
     // times, 20 bytes) and your own ACARS frequency picked (ACARS-3.2: 4 bytes; the list stays in flash), 24, to 2416;
-    // plus Hiram RAD950/RFI host pointers, RTCW host state, and upstream 0.9.17 fields (Hybrid + FoxHunt + VFO mode/step).
-    assert!(n <= 5200, "App is {n} bytes");
+    let most = if cfg!(feature = "flavour-hiram") {
+        5200
+    } else {
+        2664 + 680 + 240 + if cfg!(feature = "bt-audio") { 352 } else { 0 } + if ferrite_core::model::MODEL.id == 2 { 8 } else { 0 }
+    };
+    assert!(n <= most, "App is {n} bytes (limit {most})");
     let s = core::mem::size_of::<crate::settings::Settings>();
     std::println!("Settings: {s} bytes");
     assert!(s <= 512, "Settings is {s} bytes");
@@ -1165,6 +1169,7 @@ mod remote_edges;
 mod aprs_text;
 /// Satellite mode's radio commands, alarm and mark (chapter 28a).
 mod sat;
+#[cfg(feature = "flavour-hiram")]
 mod rad950;
 /// ACARS's screen (chapter 27b, on trial).
 mod acars;

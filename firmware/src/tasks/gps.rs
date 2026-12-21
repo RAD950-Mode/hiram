@@ -68,7 +68,9 @@ static GPS_SYNC_GEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU
 static GPS_SYNC_UNIX: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static GPS_SYNC_TICK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 /// Hand-set or Ferrite Link (`CLOCK 0x63`) UTC anchor `(unix_sec, 2 kHz tick)` for indoor RAD950 use.
+#[cfg(feature = "flavour-hiram")]
 static MANUAL_UTC_UNIX: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+#[cfg(feature = "flavour-hiram")]
 static MANUAL_UTC_TICK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
 #[inline(always)] // called from `usart3` ISR (fast flash)
@@ -95,6 +97,7 @@ fn latch_sync_pair(unix: u32) {
 }
 
 /// Read the latest matched `(unix_sec, pps_tick)` pair (`None` until first valid `$GNRMC` fix).
+#[cfg(feature = "flavour-hiram")]
 pub fn latest_utc_sync() -> Option<(u32, u32)> {
     for _ in 0..3 {
         let g1 = GPS_SYNC_GEN.load(core::sync::atomic::Ordering::Acquire);
@@ -113,6 +116,7 @@ pub fn latest_utc_sync() -> Option<(u32, u32)> {
 
 /// Record a sub-second-aligned Ferrite Link (`CLOCK 0x63`) UTC anchor immediately on packet receipt.
 /// Passing `0` clears the manual/link anchor so off-grid OTA/WWV sync can take over.
+#[cfg(feature = "flavour-hiram")]
 pub fn set_link_utc(u: u32) {
     if u == 0 {
         MANUAL_UTC_UNIX.store(0, Relaxed);
@@ -124,6 +128,7 @@ pub fn set_link_utc(u: u32) {
 }
 
 /// Read the latest Ferrite Link (`CLOCK 0x63`) UTC anchor `(unix_sec, 2 kHz tick)`.
+#[cfg(feature = "flavour-hiram")]
 pub fn latest_manual_utc() -> Option<(u32, u32)> {
     let u = MANUAL_UTC_UNIX.load(Relaxed);
     let t = MANUAL_UTC_TICK.load(Relaxed);
@@ -265,6 +270,7 @@ pub async fn task() {
     let (mut mgr, mut demand) = (GpsManager::new(), GpsDemand::default());
     let mut phase = GpsPhase::Off;
     let mut set = NmeaSet::new();
+    #[cfg(feature = "flavour-hiram")]
     let mut nav_stationary: Option<bool> = None;
     let (mut fix_at, mut sky_at) = (0u32, 0u32);
     let mut last_state = (false, 0u8);
@@ -345,7 +351,10 @@ pub async fn task() {
                     bench.off();
                 }
                 nmea.reset();
-                nav_stationary = None;
+                #[cfg(feature = "flavour-hiram")]
+                {
+                    nav_stationary = None;
+                }
                 // GPS on but powered off for a while (GPS-4, the power cycle): the last fix stays, with its age.
                 tx.send(GpsFix { on: cfg.on, at_ms: now, ..GpsFix::default() });
                 sky.send(GpsSky::default());
@@ -380,13 +389,19 @@ pub async fn task() {
         if powered && !held {
             if let Some(sky) = set.step(now, demand.sky, mgr.awake(), keyed) {
                 send_casic(CAS_NMEA, 1 + sky as u16);
-                // Hiram PNT: enable tri-constellation (GPS+BeiDou+GLONASS) and Stationary/Portable Kalman dynamics.
-                send_casic(4, 7);
-                send_casic(11, if demand.stationary { 1 } else { 3 });
-                nav_stationary = Some(demand.stationary);
-            } else if mgr.awake() && !keyed && nav_stationary != Some(demand.stationary) {
-                send_casic(11, if demand.stationary { 1 } else { 3 });
-                nav_stationary = Some(demand.stationary);
+                #[cfg(feature = "flavour-hiram")]
+                {
+                    // Hiram PNT: enable tri-constellation (GPS+BeiDou+GLONASS) and Stationary/Portable Kalman dynamics.
+                    send_casic(4, 7);
+                    send_casic(11, if demand.stationary { 1 } else { 3 });
+                    nav_stationary = Some(demand.stationary);
+                }
+            } else {
+                #[cfg(feature = "flavour-hiram")]
+                if mgr.awake() && !keyed && nav_stationary != Some(demand.stationary) {
+                    send_casic(11, if demand.stationary { 1 } else { 3 });
+                    nav_stationary = Some(demand.stationary);
+                }
             }
         }
         let mut fresh = false;

@@ -1768,10 +1768,14 @@ fn stops(m: Mode, c: &RadioCmd) -> bool {
         Mode::Tone => matches!(c, RadioCmd::ToneSearch { on: false, .. }),
         Mode::Counter => matches!(c, RadioCmd::Counter(false)),
         Mode::Fm => matches!(c, RadioCmd::Broadcast(BroadcastCmd::Off)),
-        Mode::Hf | Mode::Rfi => matches!(c, RadioCmd::Hf { on: false, .. }),
+        Mode::Hf => matches!(c, RadioCmd::Hf { on: false, .. }),
+        #[cfg(feature = "flavour-hiram")]
+        Mode::Rfi => matches!(c, RadioCmd::Hf { on: false, .. }),
         Mode::Xb => matches!(c, RadioCmd::Crossband(None)),
         Mode::Sat => matches!(c, RadioCmd::SatRx(0)),
+        #[cfg(feature = "flavour-hiram")]
         Mode::Rad950 => matches!(c, RadioCmd::Rad950Rx { on: false, .. }),
+        #[cfg(feature = "flavour-hiram")]
         Mode::Rtcw | Mode::Rtssb => matches!(c, RadioCmd::RtcwRx { bw_on: 0, .. }),
         Mode::Acars => matches!(c, RadioCmd::AcarsRx(0)),
         Mode::Off => false,
@@ -1799,10 +1803,14 @@ fn start(t: &mut T, m: Mode) {
             t.tap(Key::Hash);
         }
         Mode::Sat => t.open(Dest::Satellites),
+        #[cfg(feature = "flavour-hiram")]
         Mode::Rad950 => t.open(Dest::Rad950),
+        #[cfg(feature = "flavour-hiram")]
         Mode::Rtcw => t.open(Dest::Rtcw),
+        #[cfg(feature = "flavour-hiram")]
         Mode::Rtssb => t.open(Dest::Rtssb),
         Mode::Acars => t.open(Dest::Acars),
+        #[cfg(feature = "flavour-hiram")]
         Mode::Rfi => t.open(Dest::RfiHunter),
         Mode::Off => {}
     }
@@ -2097,7 +2105,9 @@ fn random_use_keeps_modes_in_step() {
         Hf,
         Xb,
         Sat,
+        #[cfg(feature = "flavour-hiram")]
         Rad950,
+        #[cfg(feature = "flavour-hiram")]
         Rtcw,
         Acars,
     }
@@ -2108,10 +2118,14 @@ fn random_use_keeps_modes_in_step() {
             Mode::Scope | Mode::Strip => Some(Kind::Sweep),
             Mode::Tone => Some(Kind::Tone),
             Mode::Counter => Some(Kind::Counter),
-            Mode::Hf | Mode::Rfi => Some(Kind::Hf),
+            Mode::Hf => Some(Kind::Hf),
+            #[cfg(feature = "flavour-hiram")]
+            Mode::Rfi => Some(Kind::Hf),
             Mode::Xb => Some(Kind::Xb),
             Mode::Sat => Some(Kind::Sat),
+            #[cfg(feature = "flavour-hiram")]
             Mode::Rad950 => Some(Kind::Rad950),
+            #[cfg(feature = "flavour-hiram")]
             Mode::Rtcw | Mode::Rtssb => Some(Kind::Rtcw),
             Mode::Acars => Some(Kind::Acars),
         }
@@ -2126,6 +2140,7 @@ fn random_use_keeps_modes_in_step() {
             RadioCmd::Hf { on, .. } => (Kind::Hf, *on),
             RadioCmd::Crossband(x) => (Kind::Xb, x.is_some()),
             RadioCmd::SatRx(f) => (Kind::Sat, *f != 0),
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::RtcwRx { bw_on, .. } => (Kind::Rtcw, *bw_on != 0),
             RadioCmd::AcarsRx(f) => (Kind::Acars, *f != 0),
             _ => return None,

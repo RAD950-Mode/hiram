@@ -26,6 +26,7 @@ pub mod restore;
 pub mod sats;
 pub mod scratch;
 pub mod settings;
+#[cfg(feature = "flavour-hiram")]
 pub mod rad950;
 pub mod ssb;
 pub mod store;

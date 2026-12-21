@@ -60,15 +60,25 @@ pub mod radio_data;
 pub mod remote;
 pub mod sample;
 pub mod sat;
+#[cfg(feature = "flavour-hiram")]
 pub mod rad950_chat;
+#[cfg(feature = "flavour-hiram")]
 pub mod rad950_rdv;
+#[cfg(feature = "flavour-hiram")]
 pub mod rad950;
+#[cfg(feature = "flavour-hiram")]
 pub mod ft8;
+#[cfg(feature = "flavour-hiram")]
 pub mod wspr;
+#[cfg(feature = "flavour-hiram")]
 pub mod cat_hiram;
+#[cfg(feature = "flavour-hiram")]
 pub mod rtcw;
+#[cfg(feature = "flavour-hiram")]
 pub mod rtssb;
+#[cfg(feature = "flavour-hiram")]
 pub mod rfi;
+#[cfg(feature = "flavour-hiram")]
 pub mod world_map;
 pub mod sstv;
 pub mod acars;
@@ -548,6 +558,7 @@ pub struct App {
     clock_set: Option<u32>,
     /// Sub-second-aligned UTC clock set over Ferrite Link (`CLOCK 0x63`), taken immediately by the UI loop
     /// so RAD950 gets sub-50 ms timing without waiting for the 1 Hz GPS poll (and distinct from minute-only `0 6 6`).
+    #[cfg(feature = "flavour-hiram")]
     clock_link_set: Option<u32>,
     /// From the last snapshot: slots receiving, scanning, skipped by the relay rule.
     rx_mask: u8,
@@ -623,16 +634,22 @@ pub struct App {
     satd: Option<&'static mut dyn ferrite_core::sat::data::SatData>,
     pub(crate) sat: sat::SatUi,
     /// RAD950 10 m weak-signal mode: platform-owned runtime host (`Engine`, profile, UTC sync).
+    #[cfg(feature = "flavour-hiram")]
     rad950d: Option<&'static mut rad950::Rad950Host>,
     /// RTCW ("Radtel CW") runtime state (VFO, iambic keyer, RX/TX buffers, paddle state).
+    #[cfg(feature = "flavour-hiram")]
     pub rtcw: rtcw::RtcwHost,
     /// RTSSB ("Radtel SSB") runtime state (VFO, sideband, passband, CESSB+ Polar EER TX).
+    #[cfg(feature = "flavour-hiram")]
     pub rtssb: rtssb::RtssbState,
     /// True on ARM firmware builds that boot into `Screen::HiramHub` (keeps host tests on `Screen::Home`).
+    #[cfg(feature = "flavour-hiram")]
     pub hiram_boot: bool,
     /// HF/VHF RFI Hunter runtime state (platform-owned static host, 0 B stack).
+    #[cfg(feature = "flavour-hiram")]
     pub(crate) rfid: Option<&'static mut rfi::RfiHost>,
     /// Phased-array receiver node screen telemetry (`MENU 0 3 11` / `PHASED_IQ`).
+    #[cfg(feature = "flavour-hiram")]
     pub phased: screens::phased::PhasedState,
     /// SSTV (chapter 27a): the screen's state and a picture coming in or going out.
     pub sstv: sstv::SstvState,
@@ -743,6 +760,7 @@ impl App {
             strip_paused: false,
             want_reset: false,
             clock_set: None,
+            #[cfg(feature = "flavour-hiram")]
             clock_link_set: None,
             rx_mask: 0,
             scan_mask: 0,
@@ -778,11 +796,17 @@ impl App {
             link_answer: None,
             satd: None,
             sat: sat::SatUi::new(),
+            #[cfg(feature = "flavour-hiram")]
             rad950d: None,
+            #[cfg(feature = "flavour-hiram")]
             rtcw: rtcw::RtcwHost::new(),
+            #[cfg(feature = "flavour-hiram")]
             rtssb: rtssb::RtssbState::new(),
+            #[cfg(feature = "flavour-hiram")]
             hiram_boot: false,
+            #[cfg(feature = "flavour-hiram")]
             rfid: None,
+            #[cfg(feature = "flavour-hiram")]
             phased: screens::phased::PhasedState::default(),
             sstv: sstv::SstvState::default(),
             card: screens::msgcard::Card::NONE,
@@ -901,6 +925,7 @@ impl App {
             addr_of_mut!((*dst).contact_call).write(Buf::new());
             addr_of_mut!((*dst).back).write([None; BACK_DEPTH]);
             addr_of_mut!((*dst).near).write(screens::zones::NearCache::NONE);
+            addr_of_mut!((*dst).place).write(screens::home::PlaceCache::NONE);
             addr_of_mut!((*dst).meter_peak).write(screens::home::MeterPeak::NONE);
             addr_of_mut!((*dst).near_list).write(screens::zones::NearList::NONE);
             addr_of_mut!((*dst).view_count).write((0, 0));
@@ -913,13 +938,20 @@ impl App {
             addr_of_mut!((*dst).link_answer).write(None);
             addr_of_mut!((*dst).satd).write(None);
             addr_of_mut!((*dst).sat).write(sat::SatUi::new());
-            addr_of_mut!((*dst).rad950d).write(None);
-            addr_of_mut!((*dst).rtcw).write(rtcw::RtcwHost::new());
-            addr_of_mut!((*dst).rtssb).write(rtssb::RtssbState::new());
-            addr_of_mut!((*dst).hiram_boot).write(false);
-            addr_of_mut!((*dst).rfid).write(None);
-            addr_of_mut!((*dst).phased).write(screens::phased::PhasedState::default());
+            #[cfg(feature = "flavour-hiram")]
+            {
+                addr_of_mut!((*dst).clock_link_set).write(None);
+                addr_of_mut!((*dst).rad950d).write(None);
+                addr_of_mut!((*dst).rtcw).write(rtcw::RtcwHost::new());
+                addr_of_mut!((*dst).rtssb).write(rtssb::RtssbState::new());
+                addr_of_mut!((*dst).hiram_boot).write(false);
+                addr_of_mut!((*dst).rfid).write(None);
+                addr_of_mut!((*dst).phased).write(screens::phased::PhasedState::default());
+            }
             addr_of_mut!((*dst).sstv).write(sstv::SstvState::default());
+            addr_of_mut!((*dst).card).write(screens::msgcard::Card::NONE);
+            addr_of_mut!((*dst).link_frames).write(frames::Frames::new());
+            addr_of_mut!((*dst).fox).write(screens::fox::FoxState::default());
             let app = &mut *dst;
             app.region_steps();
             for s in 0..SLOTS as u8 {
@@ -1314,6 +1346,7 @@ impl App {
 
     /// The clock set over Ferrite Link (`CLOCK 0x63`): updates both the display clock (`clock_set`)
     /// and the sub-second RAD950 UTC anchor (`clock_link_set`), clearing any synthetic OTA epoch.
+    #[cfg(feature = "flavour-hiram")]
     pub(crate) fn set_clock_by_link(&mut self, utc: u32) {
         self.clock_set = Some(utc);
         self.clock_link_set = Some(utc);
@@ -1323,6 +1356,7 @@ impl App {
     }
 
     /// Clear the Ferrite Link UTC anchor (`0` sentinel taken by UI task) so off-grid OTA / WWV sync can run.
+    #[cfg(feature = "flavour-hiram")]
     pub(crate) fn clear_clock_link(&mut self) {
         self.clock_link_set = Some(0);
     }
@@ -1333,6 +1367,7 @@ impl App {
     }
 
     /// A clock set via Ferrite Link (`CLOCK 0x63`) since the last call.
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_clock_link_set(&mut self) -> Option<u32> {
         self.clock_link_set.take()
     }
@@ -1551,7 +1586,9 @@ impl App {
         let i = match self.screen {
             Screen::Scope(_) => 0,
             Screen::Counter(_) => 1,
-            Screen::Hf(_) | Screen::Phased(_) => 2,
+            Screen::Hf(_) => 2,
+            #[cfg(feature = "flavour-hiram")]
+            Screen::Phased(_) => 2,
             Screen::Crossband(_) => 3,
             Screen::ToneSearch(_) => 4,
             Screen::Sat(_) => 5,
@@ -1565,6 +1602,7 @@ impl App {
     /// Atomic Phased-Array Node start/retune from Ferrite Link `PHASED_IQ` (`0x67` subcommand 2):
     /// configures SI4732 HF USB (`< 30 MHz`) or Dual-BK4829 Internal BFO (`>= 30 MHz`), opens `Screen::Phased`,
     /// and updates node telemetry.
+    #[cfg(feature = "flavour-hiram")]
     pub fn phased_atomic_tune(&mut self, freq_hz: u32, center_hz: u16, rate_hz: u16, agc: u8, muted: bool, over_bt: bool) {
         let f10 = (freq_hz / 10).clamp(15_000, 52_000_000);
         if f10 < 3_000_000 {

@@ -1,7 +1,9 @@
 //! The six tasks (`docs/firmware-design.md`, "Software architecture"), each the only owner of its hardware, plus
 //! the input sampler that feeds the UI.
 
+#[cfg(not(feature = "flavour-hiram"))]
 pub mod aprs;
+#[cfg(not(feature = "flavour-hiram"))]
 pub mod decode;
 #[cfg(not(feature = "flavour-hiram"))]
 pub mod dsp;
@@ -12,7 +14,13 @@ pub mod gps;
 // The input sampler and the link are the board's: the RM-08 has no keypad matrix and no cable (its UART4 is the mic),
 // so its own files stand in for them, picked by path as `mod board` is (the module paths stay `tasks::input` and
 // `tasks::link` on every radio).
-#[cfg_attr(feature = "radio-rm08", path = "../board/rm08_input.rs")]
+#[cfg(all(not(feature = "radio-rm08"), not(feature = "flavour-hiram")))]
+pub mod input;
+#[cfg(all(not(feature = "radio-rm08"), feature = "flavour-hiram"))]
+#[path = "input_hiram.rs"]
+pub mod input;
+#[cfg(feature = "radio-rm08")]
+#[path = "../board/rm08_input.rs"]
 pub mod input;
 #[cfg_attr(feature = "radio-rm08", path = "../board/rm08_link.rs")]
 pub mod link;
@@ -28,6 +36,10 @@ pub mod acars;
 pub mod sstv;
 #[cfg(feature = "flavour-hiram")]
 pub(crate) mod hiram_ui;
+#[cfg(not(feature = "flavour-hiram"))]
+pub mod ui;
+#[cfg(feature = "flavour-hiram")]
+#[path = "ui_hiram.rs"]
 pub mod ui;
 
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};

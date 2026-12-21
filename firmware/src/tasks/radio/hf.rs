@@ -37,13 +37,13 @@ impl Radio {
     /// 30 MHz (HF-10.1); chip 1 through the energised relay from 18 MHz otherwise (decision 322, as stock and nicFW). Watch, scan and the other chip pause meanwhile (HF-8).
     pub(super) async fn hf(&mut self, freq: Freq10, mode: u8, on: bool) {
         self.seek_cancel(); // HF-31: a retune or off ends a seek
-        #[cfg(feature = "tx")]
+        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
         if self.subhz.is_some() {
             self.subhz_stop().await;
         }
         if !on {
             self.hf_spk_muted = false;
-            #[cfg(feature = "tx")]
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             if self.bfo.is_some() {
                 self.bfo_stop_sync();
             }
@@ -66,7 +66,7 @@ impl Radio {
         // Dual-BK4829 Internal BFO for coherent VHF/UHF/6m SSB/CW/I-Q receive (>= 30 MHz):
         // places BFO at `f_dial` (`freq`) and RX AM center at `f_dial ± center_hz` so USB signals
         // at `f_dial + f_audio` beat directly to `f_audio` (matching SI4732 USB & Hiram DDC).
-        #[cfg(feature = "tx")]
+        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
         if freq >= mhz(30) && matches!(mode, MODE_USB | MODE_LSB | MODE_CW) {
             if self.hf.is_some_and(|h| h.si) {
                 let _ = self.broadcast(BroadcastCmd::Off).await;
@@ -84,7 +84,7 @@ impl Radio {
             self.hf_poll();
             return;
         }
-        #[cfg(feature = "tx")]
+        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
         if self.bfo.is_some() {
             self.bfo_stop_sync();
         }
@@ -184,6 +184,7 @@ impl Radio {
     /// with the rest on the BFO; a move within the same kHz and sideband only sets the BFO.
     async fn si_ssb(&mut self, freq: Freq10, mode: u8) -> Result<(), si4732::Error> {
         let was_ssb = self.si.mode() == Some(SiMode::Ssb);
+        #[cfg(feature = "flavour-hiram")]
         let (khz, usb, bfo) = ferrite_core::ssb::tune_sliding(
             if was_ssb { self.ssb_at } else { None },
             freq,
@@ -191,6 +192,8 @@ impl Radio {
             mode == MODE_CW,
             0,
         );
+        #[cfg(not(feature = "flavour-hiram"))]
+        let (khz, usb, bfo) = ferrite_core::ssb::tune(freq, mode == MODE_USB, mode == MODE_CW);
         self.si_ssb_power_up(freq, 0).await?;
         let d = &mut BusyDelay;
         if !was_ssb {
@@ -240,7 +243,9 @@ impl Radio {
                 if off % 1024 == 0 {
                     let loading = (off as u64 * 100 / p.len as u64) as u8;
                     self.live.mode = match dest {
+                        #[cfg(feature = "flavour-hiram")]
                         1 => ModeLive::Rad950 { rx_ready: false, tx_active: false, rssi: -127, loading },
+                        #[cfg(feature = "flavour-hiram")]
                         2 => ModeLive::Rtcw { rx_ready: false, tx_active: false, rssi: -127, loading },
                         _ => ModeLive::Hf { freq, rssi: -127, snr: 0, si4732: true, loading },
                     };
@@ -269,9 +274,9 @@ impl Radio {
                 Err(_) => (-127, 0),
             }
         } else {
-            #[cfg(feature = "tx")]
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             let chip = self.bfo.map_or(1, |b| b.rx_chip);
-            #[cfg(not(feature = "tx"))]
+            #[cfg(not(all(feature = "tx", feature = "flavour-hiram")))]
             let chip = 1;
             (self.chip(chip).rssi_dbm(), 0)
         };

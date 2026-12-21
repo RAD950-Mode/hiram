@@ -36,8 +36,10 @@ use crate::chan::ChannelStore;
 use crate::screens::{self, shared::Cx};
 use crate::slot::{card_tone, mode_chip, shift_chip, QUICK};
 use crate::term::cmd::Line;
+#[cfg(feature = "flavour-hiram")]
 #[path = "uistate_hiram.rs"]
 mod hiram;
+#[cfg(feature = "flavour-hiram")]
 use hiram::*;
 use crate::{App, Screen};
 use ferrite_core::freq::Freq10;
@@ -405,10 +407,14 @@ fn keyed_remote_mode(app: &App, live: &LiveAll, l: &mut Line) {
         Mode::Hf => b"hf",
         Mode::Xb => b"xb",
         Mode::Sat => b"sat",
+        #[cfg(feature = "flavour-hiram")]
         Mode::Rad950 => b"rad950",
+        #[cfg(feature = "flavour-hiram")]
         Mode::Rtcw => b"rtcw",
+        #[cfg(feature = "flavour-hiram")]
         Mode::Rtssb => b"rtssb",
         Mode::Acars => b"acars",
+        #[cfg(feature = "flavour-hiram")]
         Mode::Rfi => b"rfi",
     });
 }
@@ -443,6 +449,7 @@ pub fn status_line(app: &App, live: &LiveAll, l: &mut Line) {
         _ if screens::xb::running(app) => l.push(b" xb=1,0,0"),
         _ => l.push(b" xb=0"),
     }
+    #[cfg(feature = "flavour-hiram")]
     if let Some(h) = app.rad950_host() {
         let _ = uwrite!(l, " dial={}", h.profile.dial() * 10);
     }
@@ -834,7 +841,9 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         }
         Screen::Hf(h) => hf_lines(app, cx, h, d),
         Screen::Sat(s) => sat_lines(app, cx, &s, d),
+        #[cfg(feature = "flavour-hiram")]
         Screen::Rad950(s) => rad950_lines(app, s, d),
+        #[cfg(feature = "flavour-hiram")]
         Screen::Rfi(_) => {
             if let Some(h) = app.rfi_host() {
                 if let Some(l) = d.ln() {
@@ -860,6 +869,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 }
             }
         }
+        #[cfg(feature = "flavour-hiram")]
         Screen::Rtcw(_) => {
             let r = &app.rtcw;
             if let Some(l) = d.ln() {
@@ -898,6 +908,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 }
             }
         }
+        #[cfg(feature = "flavour-hiram")]
         Screen::Rtssb(_) => {
             let r = &app.rtssb;
             if let Some(l) = d.ln() {
@@ -923,17 +934,19 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 );
             }
         }
+        #[cfg(feature = "flavour-hiram")]
         Screen::HiramHub(h) => {
             if let Some(l) = d.ln() {
                 let _ = ufmt::uwrite!(l, "hiram_hub sel={}", h.sel);
             }
         }
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Sstv(s) => sstv_lines(app, cx, &s, d),
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Acars(a) => acars_lines(app, cx, &a, d),
-        #[cfg(target_os = "none")]
+        #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
         Screen::Sstv(_) | Screen::Acars(_) => {}
+        #[cfg(feature = "flavour-hiram")]
         Screen::Phased(_) => {
             if let Some(l) = d.ln() {
                 let p = &app.phased;
@@ -1024,7 +1037,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 kq(l, "floor", sq.floor_text(lv.rssi, lv.squelch_open).as_bytes());
             }
         }
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Scope(sc) => {
             if let Some(l) = d.ln() {
                 l.push(b"scope centre=");
@@ -1068,7 +1081,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 help(d, b"summary", note.as_bytes());
             }
         }
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Compose(c) => {
             if let Some(l) = d.ln() {
                 let (to, count, text, field) = c.shown(app, cx.store);
@@ -1134,7 +1147,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         }
         // APRS-59.8: the Traffic page's rows on the page, as the screen says them, uncut:
         // `traffic "VE7GPL-1 > TEST" "\"6\"" "4 min"`, with ` sel` on the selected one
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::AprsTraffic(st) => {
             let data = cx.store.data();
             let t = data.traffic();
@@ -1152,7 +1165,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
             });
         }
         // APRS-53: the Sent page's rows on the page: `row 0 "4 min ago" "by VE3RSB-1"`, `grey` when not heard back
-        #[cfg(not(target_os = "none"))]
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::AprsSent(st) => {
             let data = cx.store.data();
             st.cur.rows(data.beacons_sent(), screens::lists::ROWS2, &|_| true, |_, i| {
@@ -1171,7 +1184,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
 /// message's page also its fields: ` flight="AC0115" reg="C-FIUA" label="H1" up=0 crc=1 blocks=2 data=0 line=0`
 /// (data: a data report, ACARS-4.3), and on a ground station's squitter ` airport="YVR CYVR"` (ACARS-7.1: the
 /// IATA and ICAO codes; `-` when its text doesn't decode).
-#[cfg(not(target_os = "none"))]
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 fn acars_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::acars::Acars, d: &mut Desc) {
     let Some(l) = d.ln() else { return };
     let live = cx.store.data().acars();
@@ -1224,7 +1237,7 @@ fn acars_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::acars::Acars
 /// mode, lines and whether it came in whole, from its header; `page=send send="Martin M1"` on the Send page; then while
 /// one comes in ` rx="Robot 36" rx_slot=2 rx_lines=20` (lines so far), while one goes out ` tx="PD90" frame=12`, a mode
 /// started by hand ` forced="PD90"`, and ` held=1` while a picture holds the squelch open (SSTV-2.6).
-#[cfg(not(target_os = "none"))]
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 fn sstv_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::sstv::Sstv, d: &mut Desc) {
     use crate::sstv::{headers, SEND_MODES, VIEW_CARD};
     let st = &app.sstv;
@@ -1290,12 +1303,17 @@ fn sat_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::sat::SatScr, d
             State::NoClock => b"no-clock",
         };
         kq(l, "state", st);
-        kn(l, "done", sh.done as u32);
-        kn(l, "all", sh.all as u32);
-        kn(l, "passes", sh.rows as u32);
-        kn(l, "alarm", app.sat.alarm_lead as u32);
-        kn(l, "picker", s.picker as u32);
-        kn(l, "min_el", app.min_el() as u32);
+        #[cfg(not(feature = "flavour-hiram"))]
+        kns(l, "done all passes alarm picker", &[sh.done as u32, sh.all as u32, sh.rows as u32, app.sat.alarm_lead as u32, s.picker as u32]);
+        #[cfg(feature = "flavour-hiram")]
+        {
+            kn(l, "done", sh.done as u32);
+            kn(l, "all", sh.all as u32);
+            kn(l, "passes", sh.rows as u32);
+            kn(l, "alarm", app.sat.alarm_lead as u32);
+            kn(l, "picker", s.picker as u32);
+            kn(l, "min_el", app.min_el() as u32);
+        }
     }
     // SAT-22: the satellite's options, as the options pages give theirs
     if s.opt != 0 {
@@ -1314,11 +1332,39 @@ fn sat_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::sat::SatScr, d
                 row(d, i as u8 + 1, n.as_bytes(), v.as_bytes(), i == sh.sel as usize, false, false);
             }
         }
+        #[cfg(feature = "flavour-hiram")]
         sat_emit_passes(app, d, None);
         return;
     }
-    let cur = sat_emit_pass_detail(app, cx, d);
-    sat_emit_passes(app, d, cur);
+    #[cfg(feature = "flavour-hiram")]
+    {
+        let cur = sat_emit_pass_detail(app, cx, d);
+        sat_emit_passes(app, d, cur);
+    }
+    #[cfg(not(feature = "flavour-hiram"))]
+    {
+        let _ = cx;
+        let Some((p, sat, t, pr)) = app.sat_cur() else { return };
+        let now = app.sat_now().unwrap_or(0);
+        if let Some(l) = d.ln() {
+            l.push(b"pass ");
+            q(l, sat.name());
+            if let Some((down, up)) = screens::sat::pass_freqs(app) {
+                l.push(b" down=");
+                mhz(l, down);
+                l.push(b" up=");
+                mhz(l, up);
+            }
+            let _ = uwrite!(l, " tone={}.{}", t.tone / 10, t.tone % 10);
+            kn(l, "hd", pr.hd as u32);
+            let _ = uwrite!(l, " trim={}", pr.trim as i32 * 10);
+            kns(l, "tp power uhf_only up_now max", &[pr.tp as u32 + 1, pr.power as u32, pr.uhf_only as u32, p.up(now) as u32, p.max_el as u32]);
+            // SAT-14.1: the downlink decoder running, if any
+            if let Some(dc) = app.sat_decoder() {
+                l.push(if dc == ferrite_core::sat::Decoder::Sstv { b" dec=\"SSTV\"" } else { b" dec=\"APRS\"" });
+            }
+        }
+    }
 }
 
 fn hf_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, h: screens::hf::Hf, d: &mut Desc) {
@@ -1754,11 +1800,17 @@ pub fn id(s: Screen) -> &'static str {
         Screen::SmartBeacon(_) => "SmartBeacon",
         Screen::Dtmf(_) => "Dtmf",
         Screen::Sat(s) => screens::sat::page_id(&s),
+        #[cfg(feature = "flavour-hiram")]
         Screen::Rad950(s) => screens::rad950::page_id(&s),
+        #[cfg(feature = "flavour-hiram")]
         Screen::Rtcw(_) => "rtcw",
+        #[cfg(feature = "flavour-hiram")]
         Screen::Rfi(_) => "rfi",
+        #[cfg(feature = "flavour-hiram")]
         Screen::Phased(_) => "Phased",
+        #[cfg(feature = "flavour-hiram")]
         Screen::Rtssb(_) => "rtssb",
+        #[cfg(feature = "flavour-hiram")]
         Screen::HiramHub(_) => "HiramHub",
     }
 }

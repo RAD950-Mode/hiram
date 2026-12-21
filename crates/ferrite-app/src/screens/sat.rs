@@ -95,6 +95,7 @@ fn nth(app: &App, s: SatScr, i: usize) -> Option<Pass> {
 }
 
 /// Pass `i` in the unfiltered pass list above `min_el` (used by Web Remote direct pass picker & readback).
+#[cfg(feature = "flavour-hiram")]
 pub(crate) fn shown_all_nth(app: &App, i: usize) -> Option<Pass> {
     shown(app, ALL).nth(i)
 }
@@ -368,7 +369,10 @@ impl View for SatScr {
         let tx = s.page & TX;
         let mut pr = app.sat_data().prefs(s.sat);
         let ntp = app.sat_data().sat(s.sat).map_or(0, |x| x.ntp);
+        #[cfg(feature = "flavour-hiram")]
         let linear = app.sat_data().sat(s.sat).is_some_and(|x| x.tp(pr.tp).is_some_and(|t| t.kind == ferrite_core::sat::Kind::Linear));
+        #[cfg(not(feature = "flavour-hiram"))]
+        let linear = false;
         let lim = if linear { 3000i16 } else { 500i16 };
         match e.key {
             Key::Left | Key::Right => pr.trim = (pr.trim + if e.key == Key::Right { 10 } else { -10 }).clamp(-lim, lim),
@@ -551,7 +555,10 @@ pub(crate) fn opt_value(app: &App, sat: u8, i: u8, b: &mut Buf<16>) {
         1 => b.set(if pr.uhf_only { b"70 cm only" } else { b"Both sides" }),
         2 => b.set(POWER[pr.power.min(2) as usize].as_bytes()),
         3 => {
+            #[cfg(feature = "flavour-hiram")]
             let linear = app.sat_data().sat(sat).is_some_and(|s| s.tp(pr.tp).is_some_and(|t| t.kind == ferrite_core::sat::Kind::Linear));
+            #[cfg(not(feature = "flavour-hiram"))]
+            let linear = false;
             b.set(if linear {
                 if pr.hd { b"CW" } else { b"SSB" }
             } else if pr.hd {

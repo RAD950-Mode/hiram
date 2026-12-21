@@ -23,13 +23,18 @@ pub enum Held {
     /// Satellite mode (SAT-1).
     Sat,
     /// RAD950 10 m weak-signal mode.
+    #[cfg(feature = "flavour-hiram")]
     Rad950,
     /// RTCW (Radtel CW) mode.
+    #[cfg(feature = "flavour-hiram")]
     Rtcw,
     /// ACARS (ACARS-11).
     Acars,
 }
 
+#[cfg(not(feature = "flavour-hiram"))]
+const HELD: [Held; 8] = [Held::Scope, Held::Counter, Held::Broadcast, Held::Hf, Held::Crossband, Held::ToneSearch, Held::Sat, Held::Acars];
+#[cfg(feature = "flavour-hiram")]
 const HELD: [Held; 10] = [Held::Scope, Held::Counter, Held::Broadcast, Held::Hf, Held::Crossband, Held::ToneSearch, Held::Sat, Held::Rad950, Held::Rtcw, Held::Acars];
 
 impl Held {
@@ -43,7 +48,9 @@ impl Held {
             Held::Crossband => RadioCmd::Crossband(None),
             Held::ToneSearch => RadioCmd::ToneSearch { slot: 0, on: false },
             Held::Sat => RadioCmd::SatRx(0),
+            #[cfg(feature = "flavour-hiram")]
             Held::Rad950 => RadioCmd::Rad950Rx { dial: 0, rx_corr_hz: 0, on: false },
+            #[cfg(feature = "flavour-hiram")]
             Held::Rtcw => RadioCmd::RtcwRx { dial: 0, rx_corr_hz: 0, bw_on: 0 },
             Held::Acars => RadioCmd::AcarsRx(0),
         }
@@ -96,9 +103,13 @@ impl Lease {
             RadioCmd::ToneSearch { on: false, .. } => self.stop(Held::ToneSearch),
             RadioCmd::SatRx(0) => self.stop(Held::Sat),
             RadioCmd::SatRx(_) => self.start(Held::Sat, now),
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::Rad950Rx { on: true, .. } => self.start(Held::Rad950, now),
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::Rad950Rx { on: false, .. } => self.stop(Held::Rad950),
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::RtcwRx { bw_on: 0, .. } => self.stop(Held::Rtcw),
+            #[cfg(feature = "flavour-hiram")]
             RadioCmd::RtcwRx { .. } => self.start(Held::Rtcw, now),
             RadioCmd::AcarsRx(0) => self.stop(Held::Acars),
             RadioCmd::AcarsRx(_) => self.start(Held::Acars, now),

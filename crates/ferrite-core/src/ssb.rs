@@ -83,6 +83,7 @@ pub const CW_PITCH_HZ: u32 = 700;
 /// (well within SI4732's `±16,383 Hz` property range and leaving `±6 kHz` headroom for crystal
 /// `rx_corr_hz` + RIT shift) allows 20 kHz of continuous VFO tuning with zero `AM_TUNE_FREQ`
 /// PLL retune mute/"chuff" across 1 kHz boundaries.
+#[cfg(feature = "flavour-hiram")]
 pub const BFO_WINDOW_HZ: i32 = 10_000;
 
 /// HF-19.1: how far SSB_BFO moves the chip from its tune (Hz): the chip stays on a grid twice this wide and
@@ -113,6 +114,7 @@ pub fn audio_bw(filter: u8) -> u8 {
 /// `SSB_BFO = (cur_khz * 1000 - dial_hz) + rx_corr_hz` stays within `±BFO_WINDOW_HZ`, keep `cur_khz`
 /// parked so the caller only sends a single sub-millisecond `SSB_BFO` property write (zero mute/chuff!).
 /// Otherwise re-center `khz` cleanly on `round(dial_hz / 1000)`.
+#[cfg(feature = "flavour-hiram")]
 pub fn tune_sliding(
     cur: Option<(u16, bool)>,
     freq: crate::freq::Freq10,
@@ -138,6 +140,7 @@ pub fn tune_sliding(
 
 /// AN332 `SBCUTFLT` recommendation: `0` (sharp band-pass skirt) for narrow CW/data filters
 /// (`500 Hz = 4`, `1.0 kHz = 5`, `1.2 kHz = 0`), `1` (low-pass) for wide SSB voice (`2.2/3.0/4.0 kHz`).
+#[cfg(feature = "flavour-hiram")]
 #[inline]
 pub const fn sideband_cutoff(audio_bw: u8) -> u8 {
     match audio_bw {
@@ -152,6 +155,7 @@ pub const fn sideband_cutoff(audio_bw: u8) -> u8 {
 ///   keeping full S1 sensitivity on weak signals.
 /// - Audio volume responds to `AUDIO_CLIPS` / `AUDIO_PEAK` so `SI4732 AVC ON` never clips `PA2 ADC1`
 ///   even on loud band noise or S9+40 signals.
+#[cfg(feature = "flavour-hiram")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SiAgcCtrl {
     atten_db: u8,
@@ -164,6 +168,7 @@ pub struct SiAgcCtrl {
     seeded: bool,
 }
 
+#[cfg(feature = "flavour-hiram")]
 impl SiAgcCtrl {
     /// Nominal SI4732 SSB/CW output volume (`48 / 63`): keeps `AVC ON` peaks cleanly below `PA2 ADC1` rail.
     pub const NOMINAL_VOL: u8 = 48;
@@ -385,6 +390,7 @@ mod tests {
         assert!(!records_ok(&p[8..]), "starts with a 0x15");
     }
 
+    #[cfg(feature = "flavour-hiram")]
     #[test]
     fn sliding_bfo_crosses_1khz_without_retune_and_recenters_past_window() {
         // Initial tune to 28.0600 MHz USB with -1050 Hz crystal trim -> parks at 28060 kHz, BFO -1050
@@ -416,6 +422,7 @@ mod tests {
         assert_eq!(sideband_cutoff(3), 1); // 4.0 kHz
     }
 
+    #[cfg(feature = "flavour-hiram")]
     #[test]
     fn si_agc_ctrl_attacks_hangs_and_decays_smoothly() {
         let mut c = SiAgcCtrl::new();

@@ -141,9 +141,9 @@ pub enum Job {
 /// and the UI task hands over every row the DSP task holds (its `SSTV_ROWS`, four) in one turn. Four rows keep
 /// every row through a settings save that erases at the datasheet's slowest (300 ms Zbit, 400 ms Winbond); two or
 /// three lose one there (ferrite#521, `tests/sstv_rows.rs`).
-#[cfg(not(target_os = "none"))]
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 const PIC_RING: usize = 4;
-#[cfg(target_os = "none")]
+#[cfg(all(target_os = "none", feature = "flavour-hiram"))]
 const PIC_RING: usize = 0; // SSTV evicted on Hiram ARM builds; frees 2,560 B static RAM (+2,560 B stack room)
 
 /// The APRS record: the settings (4), the quick messages (each a length, 0xFF for the factory text, and 67
@@ -818,6 +818,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
     }
 
     /// Borrow a `Nor` adapter over the underlying flash that drops its `RefMut` before every async pause.
+    #[cfg(feature = "flavour-hiram")]
     pub fn rad950_nor(&self) -> crate::rad950::FlashNor<'_, N> {
         crate::rad950::FlashNor(&self.f)
     }

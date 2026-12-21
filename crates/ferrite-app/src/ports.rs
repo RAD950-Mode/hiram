@@ -19,6 +19,7 @@
 //!   nothing about connects (it is a transparent bridge, LINK-25), so silence is the only sign the phone left.
 //!   Its terminal closes, its link session starts over, and the PIN it gave ends with it.
 
+#[cfg(feature = "flavour-hiram")]
 use crate::cat_hiram::Cat;
 use crate::chan::ChannelStore;
 use crate::link::{self, Route, Session};
@@ -59,6 +60,7 @@ pub enum To {
     /// The KISS TNC has this port (KISS-6): the caller's KISS decoder.
     Kiss,
     /// Optional Kenwood TS-480 ASCII CAT on the USB cable (for N1MM+, Hamlib, etc.).
+    #[cfg(feature = "flavour-hiram")]
     Cat,
     /// The cable holds the terminal: a Bluetooth terminal byte, dropped.
     Drop,
@@ -98,6 +100,7 @@ pub struct Ports {
     audio_at: u32,
     audio_noroom: u32,
     /// Optional Kenwood TS-480 ASCII CAT parser on the USB cable.
+    #[cfg(feature = "flavour-hiram")]
     cat: Cat,
 }
 
@@ -114,10 +117,30 @@ impl Ports {
     pub const fn new() -> Self {
         let mut bt = Session::new(false);
         bt.set_max_baud(0); // LINK-15.1: Bluetooth's `BAUD` takes only the module's two rates
-        Ports { term: Term::new(), links: [Session::new(true), bt], owner: Port::Cable, bt_last: 0, bt_seen: false, cable_last: None, dropped: 0, dbg: None, now: 0, ui: ferrite_core::liveview::Track::new(), ui_owner: None, z: link::z::Zip::new(), audio_at: 0, audio_noroom: 0, cat: Cat::new() }
+        Ports {
+            term: Term::new(),
+            links: [Session::new(true), bt],
+            owner: Port::Cable,
+            bt_last: 0,
+            bt_seen: false,
+            cable_last: None,
+            dropped: 0,
+            dbg: None,
+            now: 0,
+            ui: ferrite_core::liveview::Track::new(),
+            ui_owner: None,
+            z: link::z::Zip::new(),
+            audio_at: 0,
+            audio_noroom: 0,
+            #[cfg(feature = "flavour-hiram")]
+            cat: Cat::new(),
+        }
     }
 
     /// Initialize `Ports` directly in static `.bss` storage (avoids ~8.4 KB of `.data` in flash).
+    ///
+    /// # Safety
+    /// `dst` must point to valid, aligned, writable `'static` storage for `Self`.
     #[inline(never)]
     pub unsafe fn init_in_place(dst: *mut Self) -> &'static mut Self {
         use core::ptr::addr_of_mut;
@@ -133,6 +156,7 @@ impl Ports {
             addr_of_mut!((*dst).ui).write(ferrite_core::liveview::Track::new());
             addr_of_mut!((*dst).ui_owner).write(None);
             addr_of_mut!((*dst).z).write(link::z::Zip::new());
+            #[cfg(feature = "flavour-hiram")]
             addr_of_mut!((*dst).cat).write(Cat::new());
             &mut *dst
         }
@@ -239,13 +263,16 @@ impl Ports {
         match link::route(mode, self.links[port.i()].active(now), b) {
             Route::Link => To::Link(port),
             Route::Term => {
-                let cat_match = match app.rtcw.cat_port {
-                    crate::rtcw::CatPort::Off => false,
-                    crate::rtcw::CatPort::Usb => port == Port::Cable,
-                    crate::rtcw::CatPort::Bt => port == Port::Bt,
-                };
-                if cat_match {
-                    return To::Cat;
+                #[cfg(feature = "flavour-hiram")]
+                {
+                    let cat_match = match app.rtcw.cat_port {
+                        crate::rtcw::CatPort::Off => false,
+                        crate::rtcw::CatPort::Usb => port == Port::Cable,
+                        crate::rtcw::CatPort::Bt => port == Port::Bt,
+                    };
+                    if cat_match {
+                        return To::Cat;
+                    }
                 }
                 if port != self.owner {
                     if port == Port::Bt && self.term.on() {
@@ -270,6 +297,7 @@ impl Ports {
                 self.z.take(b, &mut |c| s.feed(c, now)); // LINK-51: decoded, then the session's as ever
             }
             To::Link(p) => self.links[p.i()].feed(b, now),
+            #[cfg(feature = "flavour-hiram")]
             To::Cat => self.cat.feed(app, live, b),
             To::Kiss | To::Drop => {}
         }
@@ -297,6 +325,7 @@ impl Ports {
             Port::Cable => self.term.poll(app, store, dev, live, now, cable),
             Port::Bt => self.term.poll(app, store, dev, live, now, bt),
         }
+        #[cfg(feature = "flavour-hiram")]
         match app.rtcw.cat_port {
             crate::rtcw::CatPort::Bt => self.cat.drain(bt),
             _ => self.cat.drain(cable),
@@ -314,8 +343,11 @@ impl Ports {
         for i in 0..2 {
             self.links[i].lz_free = self.z.owner.is_none_or(|o| o == i);
         }
-        let (zcrc, zlz) = self.z.diag_counts();
-        link::voice_tx_update_proto_diag(zcrc, zlz, self.z.faulted());
+        #[cfg(feature = "flavour-hiram")]
+        {
+            let (zcrc, zlz) = self.z.diag_counts();
+            link::voice_tx_update_proto_diag(zcrc, zlz, self.z.faulted());
+        }
         let z = &mut self.z;
         if z.owner == Some(0) {
             self.links[0].poll(app, store, dev, live, now, &mut link::z::ZOut { z, inner: cable });
@@ -419,6 +451,7 @@ impl Ports {
     }
 
     /// Pending phased-array I/Q stream request from either port (cable or Bluetooth).
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_phased(&mut self) -> Option<(Port, bool, u16, u16)> {
         if let Some((on, c, r)) = self.links[0].take_phased() {
             return Some((Port::Cable, on, c, r));
@@ -427,47 +460,56 @@ impl Ports {
     }
 
     /// Pending dynamic Bluetooth 115200-baud TX pacer override (`PHASED_IQ` subcmd 5, RAM only).
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_bt_pace(&mut self) -> Option<ferrite_core::link::BtPace> {
         self.links[1].take_bt_pace().or_else(|| self.links[0].take_bt_pace())
     }
 
     /// Pending Dual-BK4829 internal-BFO request (`PHASED_IQ` subcmd 6).
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_bfo(&mut self) -> Option<(u32, i16, u16, bool)> {
         self.links[1].take_bfo().or_else(|| self.links[0].take_bfo())
     }
 
     /// Pending Sub-Hz CDCSS+`REG_40` carrier / phase-shifter request (`PHASED_IQ` subcmd 8).
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_subhz_tx(&mut self) -> Option<(u32, u32)> {
         self.links[1].take_subhz_tx().or_else(|| self.links[0].take_subhz_tx())
     }
 
     /// Pending unified auxiliary digital TX request (`PHASED_IQ` subcmd 9) and pre-reserved owner generation.
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_aux_dig_tx_reserved(&mut self) -> Option<(link::AuxDigReq, u32)> {
         self.links[1].take_aux_dig_tx_reserved().or_else(|| self.links[0].take_aux_dig_tx_reserved())
     }
 
     /// Pending unified auxiliary digital TX request (`PHASED_IQ` subcmd 9).
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_aux_dig_tx(&mut self) -> Option<link::AuxDigReq> {
         self.take_aux_dig_tx_reserved().map(|(r, _)| r)
     }
 
     /// Pending PA-off HF leakage pre-align pulse request (`PHASED_IQ` subcmd 10).
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_hf_prealign(&mut self) -> Option<u32> {
         self.links[1].take_hf_prealign().or_else(|| self.links[0].take_hf_prealign())
     }
 
     /// Pending WSPR PA thermal drift pre-compensation slope write (`PHASED_IQ` subcmd 11).
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_wspr_drift(&mut self) -> Option<i16> {
         self.links[1].take_wspr_drift().or_else(|| self.links[0].take_wspr_drift())
     }
 
     /// Pending on-radio `ToneCal` live Doppler toggle (`PHASED_IQ` subcmd 12).
+    #[cfg(feature = "flavour-hiram")]
     pub fn take_tone_cal(&mut self) -> Option<bool> {
         self.links[1].take_tone_cal().or_else(|| self.links[0].take_tone_cal())
     }
 
     /// Push one 74-byte phased-array `IqPacket` as a Ferrite Link `EVENT` frame (`[0x67, ...74 B]`)
     /// on `port` (honoring LZ compression if active on that port).
+    #[cfg(feature = "flavour-hiram")]
     #[inline(never)]
     pub fn push_phased(&mut self, port: Port, pkt: &[u8; ferrite_core::phased::PACKET_BYTES], cable: &mut impl Sink, bt: &mut impl Sink) {
         use ferrite_core::link::{build, msg, MAX_WIRE};

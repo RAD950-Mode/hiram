@@ -76,7 +76,8 @@ def main():
                 continue
             what = f"{ms:g} ms" if ms is not None else "a length that isn't a literal"
             bad.append(f"  {f.relative_to(ROOT)}:{i} in {fn}(): {what}: {line.strip()}")
-    stale = [f"  {k[0]} {k[1]}(): no wait there any more" for k in ALLOWED if k not in used]
+    stale = [f"  {k[0]} {k[1]}(): no wait there any more" for k in ALLOWED
+             if k not in used and (k[0] not in ("rad950.rs", "rtcw.rs") or (DIR / k[0]).exists())]
     if bad or stale:
         print(f"stallcheck: waits in the Radio task over {BUDGET_MS} ms or of a variable length (DEC-7.2):")
         print("\n".join(bad + stale))

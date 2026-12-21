@@ -1116,7 +1116,7 @@ fn regs(r: DebugReq) -> DebugAns {
         }
         #[cfg(feature = "bench-extra")]
         DebugReq::Fsk(a) => DebugAns::Fsk(fsk_answer(a)),
-        #[cfg(feature = "bench")]
+        #[cfg(all(feature = "bench", feature = "flavour-hiram"))]
         DebugReq::Bfo(req) => match req {
             ferrite_core::msg::BfoReq::Off | ferrite_core::msg::BfoReq::Query => DebugAns::Bfo(ferrite_core::msg::BfoStatus {
                 active: false, rx_chip: 0, bfo_chip: 1, freq: 0, off_hz: 0, reg36: 0, rssi_base: -120, rssi_on: -120,
@@ -1463,7 +1463,7 @@ fn debug_crash() {
     }
 }
 
-#[cfg(feature = "bench")]
+#[cfg(all(feature = "bench", feature = "flavour-hiram"))]
 #[test]
 fn debug_bfo() {
     use ferrite_core::msg::BfoReq;
@@ -1683,7 +1683,7 @@ fn debug_txtest_suite() {
     assert!(r.raw().contains("refused: the suite runs 60 s"), "{}", r.raw());
 }
 
-#[cfg(feature = "bench")]
+#[cfg(all(feature = "bench", feature = "flavour-hiram"))]
 #[test]
 fn debug_txtest_rad950() {
     use ferrite_core::txtest::{Arm, Ask, Signal, RAD950_DEV_DEFAULT};
@@ -2107,6 +2107,9 @@ fn debug_no_answer_and_stop() {
 fn user_build_refuses_bench_commands() {
     let mut r = Rig::main();
     for c in ["mem 20000000 16", "mem32 40010808", "gpio", "bk 0 30", "bk 1 47 6142", "bk 0 dump", "bk settle 2", "si 10 00", "bt AT+VERS?", "rx both", "rx", "mic", "af", "meter", "meter on", "synthfsk cal 1000 0 0", "pin pa15 0", "pin pc9 u", "txtest suite", "txtest", "TXTEST 4fsk", "gps query 1", "gps nmea off", "gps standby 60 quiet", "lcd bl 30", "bk rxaf 700", "fsk", "fsk rx 2400", "fsk tx ffsk1800 5", "crash fault", "crash hang", "acars feed 3", "dac 1000", "bfo 144.200"] {
+        if !cfg!(feature = "flavour-hiram") && c.starts_with("bfo ") {
+            continue;
+        }
         if cfg!(feature = "bt-audio") && c.starts_with("bt ") {
             continue; // the RM-08's `bt` is its own module's, in every build with the line commands
         }
@@ -2114,7 +2117,7 @@ fn user_build_refuses_bench_commands() {
         assert!(r.bottom().contains("not in this build: a bench build has it"), "{c}: {}", r.bottom());
         assert_eq!(r.term.debug_req(), None, "{c}: nothing sent");
     }
-    assert_eq!(super::cmd::BENCH_ONLY.len(), 19);
+    assert_eq!(super::cmd::BENCH_ONLY.len(), if cfg!(feature = "flavour-hiram") { 19 } else { 18 });
     r.cmd("gps");
     assert_eq!(r.serve(4, regs), vec![DebugReq::Gga], "gps alone is every build's");
     r.send(b"\r");

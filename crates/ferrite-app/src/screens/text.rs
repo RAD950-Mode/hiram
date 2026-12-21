@@ -50,16 +50,25 @@ pub enum TextFor {
     /// 0 5 9 9: who auto reply answers (APRS-57.1): capitals, digits and `-`, * typing the wildcard.
     ReplyTo,
     /// RAD950 Setup & Chat: base callsign (up to 6 chars), optional prefix (up to 4), manual grid (4), short chat message (up to 40).
+    #[cfg(feature = "flavour-hiram")]
     Rad950Call,
+    #[cfg(feature = "flavour-hiram")]
     Rad950Prefix,
+    #[cfg(feature = "flavour-hiram")]
     Rad950Grid,
+    #[cfg(feature = "flavour-hiram")]
     Rad950Chat,
     /// 13-character standard FT8 free-text message (`i3=0, n3=0`, WSJT-X compatible).
+    #[cfg(feature = "flavour-hiram")]
     Ft8FreeText,
     /// Custom CW memory slot (`0..9` -> keys `1..=9`); supports `$M`, `$C`, `$G` tokens.
+    #[cfg(feature = "flavour-hiram")]
     CwMemory(u8),
 }
 
+#[cfg(not(feature = "flavour-hiram"))]
+crate::screens::shared::mix_variants!(TextFor { ChannelName, Channel(n), SaveName, Zone(z), Preset(n), Callsign, PowerOn, DtmfName(n), GridFixed, GridWaypoint, Capcode, Clock, AprsPath, ContactCall, ContactName, ReplyTo });
+#[cfg(feature = "flavour-hiram")]
 crate::screens::shared::mix_variants!(TextFor {
     ChannelName,
     Channel(n),
@@ -114,11 +123,17 @@ impl TextFor {
             TextFor::ContactCall => "Contact callsign",
             TextFor::ContactName => "Contact name",
             TextFor::ReplyTo => "Reply to",
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Rad950Call => "RAD950 call",
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Rad950Prefix => "RAD950 prefix",
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Rad950Grid => "RAD950 grid",
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Rad950Chat => "Chat message",
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Ft8FreeText => "FT8 free text",
+            #[cfg(feature = "flavour-hiram")]
             TextFor::CwMemory(_) => "CW memory",
         }
     }
@@ -130,10 +145,15 @@ impl TextFor {
             TextFor::ContactCall | TextFor::ReplyTo => 9,
             TextFor::DtmfName(_) => 10,
             TextFor::GridFixed | TextFor::GridWaypoint => 6,
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Rad950Call => 6,
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Rad950Prefix | TextFor::Rad950Grid => 4,
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Rad950Chat => 40,
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Ft8FreeText => 13,
+            #[cfg(feature = "flavour-hiram")]
             TextFor::CwMemory(_) => 16,
             TextFor::Capcode => 7,
             TextFor::Clock => 12,
@@ -165,24 +185,26 @@ impl TextFor {
             TextFor::ReplyTo => Buf::from(app.aprs_cfg().reply_to_text()),
             TextFor::ContactCall => Buf::from(app.contact_call.as_bytes()),
             TextFor::ContactName => store.data().contact_of(app.contact_call.as_bytes()).map_or(Buf::new(), |c| Buf::from(c.name.as_bytes())),
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Rad950Call => app.rad950_host().map_or(Buf::new(), |h| Buf::from(h.profile.base_call_bytes())),
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Rad950Prefix => app.rad950_host().map_or(Buf::new(), |h| Buf::from(&h.profile.prefix[..h.profile.prefix_len as usize])),
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Rad950Grid => app.rad950_host().map_or(Buf::new(), |h| Buf::from(&h.profile.manual_grid)),
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Rad950Chat => Buf::new(),
+            #[cfg(feature = "flavour-hiram")]
             TextFor::Ft8FreeText => app.rad950_host().map_or(Buf::new(), |h| Buf::from(&h.ft8.free_text[..h.ft8.free_text_len as usize])),
+            #[cfg(feature = "flavour-hiram")]
             TextFor::CwMemory(slot) => Buf::from(app.rtcw.memory_template(slot + 1)),
         }
     }
 
     fn kind(self) -> Kind {
         match self {
-            TextFor::Callsign
-            | TextFor::GridFixed
-            | TextFor::GridWaypoint
-            | TextFor::ContactCall
-            | TextFor::Rad950Call
-            | TextFor::Rad950Prefix
-            | TextFor::Rad950Grid => Kind::Caps,
+            TextFor::Callsign | TextFor::GridFixed | TextFor::GridWaypoint | TextFor::ContactCall => Kind::Caps,
+            #[cfg(feature = "flavour-hiram")]
+            TextFor::Rad950Call | TextFor::Rad950Prefix | TextFor::Rad950Grid => Kind::Caps,
             TextFor::Capcode | TextFor::Clock => Kind::Digits,
             TextFor::AprsPath => Kind::Path,
             TextFor::ReplyTo => Kind::Pattern,
@@ -238,7 +260,9 @@ impl Text {
             (_, Kind::Name, 3) => 4,
             // the capitals of a callsign, grid square or path: their own key 1 (APRS-37, SETUP-12)
             (TextFor::Callsign, _, 0) => 6,
-            (TextFor::GridFixed | TextFor::GridWaypoint | TextFor::Rad950Call | TextFor::Rad950Prefix | TextFor::Rad950Grid, _, 0) => 7,
+            (TextFor::GridFixed | TextFor::GridWaypoint, _, 0) => 7,
+            #[cfg(feature = "flavour-hiram")]
+            (TextFor::Rad950Call | TextFor::Rad950Prefix | TextFor::Rad950Grid, _, 0) => 7,
             (_, Kind::Caps | Kind::Path | Kind::Pattern, 0) => 5,
             (_, _, m) => m,
         }
@@ -395,7 +419,10 @@ impl Text {
     /// The hint bar (KEY-9): built at run time, so not a packed set ([`super::Screen::hints`]).
     pub(crate) fn hint_list(self, app: &App) -> HintList {
         let back = if app.text.is_empty() { ("BACK", "Back") } else { ("BACK", "Delete") };
+        #[cfg(feature = "flavour-hiram")]
         let ok = if self.to == TextFor::Rad950Chat { ("OK", "Preview") } else { ("OK", "Keep") };
+        #[cfg(not(feature = "flavour-hiram"))]
+        let ok = ("OK", "Keep");
         if self.to.kind() == Kind::Digits {
             return HintList::new(&[ok, back]);
         }
@@ -489,6 +516,7 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
             }
             return;
         }
+        #[cfg(feature = "flavour-hiram")]
         TextFor::Rad950Call => {
             if !t.is_empty() && ferrite_core::rad950::urad950::Callsign::encode(t.as_bytes()).is_err() {
                 return app.show_toast(b"RAD950 call", b"like NQ6N or W1AW", false);
@@ -499,6 +527,7 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
                 h.sync_engine_config();
             }
         }
+        #[cfg(feature = "flavour-hiram")]
         TextFor::Rad950Prefix => {
             if let Some(h) = app.rad950_host_mut() {
                 h.profile.set_prefix(t.as_bytes());
@@ -506,6 +535,7 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
                 h.sync_engine_config();
             }
         }
+        #[cfg(feature = "flavour-hiram")]
         TextFor::Rad950Grid => {
             let b = t.as_bytes();
             let valid = b.len() == 4
@@ -519,6 +549,7 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
                 h.sync_engine_config();
             }
         }
+        #[cfg(feature = "flavour-hiram")]
         TextFor::Rad950Chat => {
             if t.as_bytes().is_empty() {
                 return app.show_toast(b"Chat message", b"Enter a message", false);
@@ -530,6 +561,7 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
             app.screen = Screen::Rad950(super::rad950::Rad950Scr::CHAT_PREVIEW);
             return;
         }
+        #[cfg(feature = "flavour-hiram")]
         TextFor::Ft8FreeText => {
             if t.as_bytes().is_empty() {
                 return app.show_toast(b"FT8 free text", b"Enter up to 13 chars", false);
@@ -550,6 +582,7 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
             app.screen = Screen::Rad950(super::rad950::Rad950Scr::ACTIVE);
             return;
         }
+        #[cfg(feature = "flavour-hiram")]
         TextFor::CwMemory(slot) => {
             app.rtcw.set_custom_memory(slot as usize, t.as_bytes());
             if t.as_bytes().is_empty() {

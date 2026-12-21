@@ -39,7 +39,7 @@ const WAKE_FAST_MS: u32 = 1_000;
 /// A port's output for the terminal and the link: its transmit ring, emptied by the Link task (the cable's
 /// `TERM_OUT`, Bluetooth's `BT_OUT`). `Out(ring, false)`: held (the cable while its log has it, TERM-28): no
 /// room, so nothing is written and the cable's terminal and session wait.
-pub(super) struct Out(pub(super) &'static crate::ring::Ring<'static>, pub(super) bool);
+struct Out(&'static crate::ring::Ring<'static>, bool);
 
 impl Sink for Out {
     fn room(&self) -> usize {
@@ -70,7 +70,7 @@ impl Sink for Out {
 /// BOOT-18: the boot animation's frame period, ms (30 a second).
 const FRAME_MS: u64 = 33;
 
-pub(super) fn now_ms() -> u32 {
+fn now_ms() -> u32 {
     Instant::now().as_millis() as u32
 }
 
@@ -100,7 +100,6 @@ struct BtQuery {
 /// MODE-6: the App's commands to the Radio task, as many as its channel has room for, without waiting; the one
 /// refused is kept in `held` and goes first next time (the Radio task ignores what it doesn't run yet).
 /// TX-48: Dry TX's switch goes to the PA's choke point first, so no key-up reaches the Radio task ahead of it.
-#[inline(never)]
 fn to_radio(app: &mut App, held: &mut Option<RadioCmd>) {
     crate::chan::DRY_TX.store(app.dry_tx(), core::sync::atomic::Ordering::SeqCst);
     while let Some(c) = held.take().or_else(|| app.pop_cmd()) {
@@ -121,39 +120,10 @@ fn to_radio(app: &mut App, held: &mut Option<RadioCmd>) {
 /// MODE-6, TX-33: power off and reboot: what is waiting, then Shutdown, given at most 1 s (the Radio task takes a
 /// command at least every half second, MODE-7); the power goes regardless.
 /// PWR-17, TX-33: a power-off step in the cable log: `power off: saving at 123456 ms`.
-#[inline(never)]
 fn power_log(what: &str) {
     bringup::linef(|b| {
         let _ = ufmt::uwrite!(b, "power off: {} at {} ms", what, now_ms());
     });
-}
-
-/// Wake reason returned by [`wait_ui_event`] without carrying a 416 B `LiveAll` temporary inside `ui_loop`'s stack frame.
-enum UiWake {
-    Input(Input),
-    Live,
-    Tick,
-    Alert,
-}
-
-async fn wait_ui_event(
-    deadline: Instant,
-    live_rx: &mut embassy_sync::watch::Receiver<'_, embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, LiveAll, 2>,
-    live: &mut LiveAll,
-) -> UiWake {
-    loop {
-        let wait = select(Timer::at(deadline), TERM_WAKE.wait());
-        match select4(INPUT.receive(), live_rx.changed(), wait, ALERTS.ready_to_receive()).await {
-            Either4::Second(l) if l.levels_only(live) => *live = l,
-            Either4::Second(l) => {
-                *live = l;
-                return UiWake::Live;
-            }
-            Either4::First(inp) => return UiWake::Input(inp),
-            Either4::Third(_) => return UiWake::Tick,
-            Either4::Fourth(()) => return UiWake::Alert,
-        }
-    }
 }
 
 async fn send_shutdown(app: &mut App, held: &mut Option<RadioCmd>) {
@@ -289,23 +259,6 @@ fn read_calibration(store: &store::Store, flash: bool, cal_ok: bool, mcu_ok: boo
     if read { Gauge::parse(&b) } else { Gauge::defaults() }
 }
 
-/// SBAR-23: a future polled from a function never inlined, so its locals (a start-up step's buffers) live in that
-/// frame while it runs, not in the UI task's frame for the whole power-on.
-pub(crate) struct OwnFrame<F>(F);
-
-impl<F: core::future::Future> core::future::Future for OwnFrame<F> {
-    type Output = F::Output;
-    #[inline(never)]
-    fn poll(self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> core::task::Poll<F::Output> {
-        // SAFETY: a plain projection to the only field, which is never moved out of the pinned wrapper.
-        unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
-    }
-}
-
-pub(crate) fn own_frame<F: core::future::Future>(f: F) -> OwnFrame<F> {
-    OwnFrame(f)
-}
-
 /// DISP-27: the ST7789's wait after sleep out before drawing, and between sleep in and sleep out.
 const PANEL_SLEEP_MS: u32 = 120;
 /// DISP-32: how often an awake panel's mode registers (colour format, orientation, inversion), with sleep out and
@@ -344,20 +297,78 @@ static WAKES: [core::sync::atomic::AtomicU32; 4] = [const { core::sync::atomic::
 #[cfg(feature = "bench")]
 static UI_CYCLES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 
-struct BootOut {
-    flash: Option<(u32, u32)>,
-    store: &'static store::Store,
-    set: &'static mut ferrite_app::settings::Settings,
-    gauge: ferrite_core::txcal::Gauge,
-    ssb_ok: bool,
-    cal_ok: bool,
-    mcu_ok: bool,
-    checks_failed: bool,
-    menu_held: bool,
-    key_seen: bool,
+/// The Radio task's snapshots, as the UI task holds them.
+type LiveRx = embassy_sync::watch::Receiver<'static, embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, LiveAll, 2>;
+
+/// SAFE-8.3 (Hiram's finding, Dec 2026): what woke the UI task. The snapshot itself goes straight into the task's
+/// `live`: carried in the select's result (400 B), it sized temporaries in the task's frame under every pass.
+enum Wake {
+    Input(Input),
+    Live,
+    Tick,
+    Alert,
 }
 
-async fn boot_sequence(lcd: &mut Screen) -> BootOut {
+/// The UI task's wait (KEY-25, PWR-26.15, SBAR-23): input first; a snapshot where only the levels moved is kept,
+/// not a pass; the timer or bytes for the terminal; an alert waiting (taken in its handler, never carried here).
+async fn wake(deadline: Instant, live_rx: &mut LiveRx, live: &mut LiveAll) -> Wake {
+    loop {
+        let wait = select(Timer::at(deadline), TERM_WAKE.wait());
+        match select4(INPUT.receive(), live_rx.changed(), wait, ALERTS.ready_to_receive()).await {
+            Either4::Second(l) => {
+                let levels = l.levels_only(live);
+                *live = l;
+                if !levels {
+                    return Wake::Live;
+                }
+            }
+            Either4::First(i) => return Wake::Input(i),
+            Either4::Third(_) => return Wake::Tick,
+            Either4::Fourth(()) => return Wake::Alert,
+        }
+    }
+}
+
+/// SAFE-8.3: a future polled from a function never inlined, so its temporaries (the wait's snapshot) live in that
+/// frame while it is polled, not in the UI task's (as the DSP task's own `OwnFrame`, which stays in fast flash).
+struct OwnFrame<F>(F);
+
+impl<F: core::future::Future> core::future::Future for OwnFrame<F> {
+    type Output = F::Output;
+    #[inline(never)]
+    fn poll(self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> core::task::Poll<F::Output> {
+        // SAFETY: a plain projection to the only field, which is never moved out of the pinned wrapper.
+        unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
+    }
+}
+
+/// The latest snapshot into `live`, if there is one. SAFE-8.3: out of the UI task's frame (a 400 B temporary).
+#[inline(never)]
+fn live_now(live_rx: &mut LiveRx, live: &mut LiveAll) {
+    if let Some(l) = live_rx.try_get() {
+        *live = l;
+    }
+}
+
+/// Bring-up: the receiver on the cable log when it changed. SAFE-8.3: out of the UI task's frame, as [`live_now`].
+#[inline(never)]
+fn log_live_changed(live_rx: &mut LiveRx, logged: &mut (LiveAll, Instant)) {
+    if let Some(l) = live_rx.try_get() {
+        if l != logged.0 {
+            log_live(&l);
+            logged.0 = l;
+        }
+    }
+    logged.1 = Instant::now();
+}
+
+#[embassy_executor::task]
+pub async fn task() {
+    ferrite_ui::prof::set_clock(crate::hal::time::cycles); // bench builds: the drawing profile
+    ferrite_ui::canvas::set_band_hook(band_done); // decision 360, #559
+    let mut lcd = Screen::new();
+    #[cfg(feature = "usb-cat")]
+    let mut cat = ferrite_core::cat::Cat::new(); // LINK-81
     // Start-up as awaited steps (up to 150 ms each), then black, then the panel on.
     // the radio's orientation; the RT-950 Pro's is the driver's own sequence
     let startup: &[st7789::Step] = if crate::display::MADCTL[0] == st7789::MADCTL_RT950 { st7789::STARTUP } else { &crate::display::STARTUP };
@@ -492,14 +503,14 @@ async fn boot_sequence(lcd: &mut Screen) -> BootOut {
         let now = (boot::shows_card(&info), states);
         let ms = start.elapsed().as_millis() as u32;
         match shown {
-            Some((card_shown, _)) if card_shown == now.0 && shown != Some(now) => boot::update(lcd, &info),
+            Some((card_shown, _)) if card_shown == now.0 && shown != Some(now) => boot::update(&mut lcd, &info),
             Some(_) if shown == Some(now) => {}
-            _ if animating => boot::draw_at(lcd, &info, ms),
-            _ => boot::draw(lcd, &info),
+            _ if animating => boot::draw_at(&mut lcd, &info, ms),
+            _ => boot::draw(&mut lcd, &info),
         }
         // BOOT-18: the next frame (the last one, at ANIM_MS or after, is the still screen's logo and wordmark).
         if animating && shown.is_some() {
-            boot::frame(lcd, &info, ms);
+            boot::frame(&mut lcd, &info, ms);
             animating = ms < boot::ANIM_MS;
         }
         shown = Some(now);
@@ -531,7 +542,7 @@ async fn boot_sequence(lcd: &mut Screen) -> BootOut {
     }
     if checks.iter().any(|c| c.state == State::Fail) {
         // The failed check stays on screen until a key.
-        boot::draw(lcd, &BootInfo { version: VERSION, callsign: set.boot_callsign(), line: set.boot_line(), owner: None, checks: &checks, note: None });
+        boot::draw(&mut lcd, &BootInfo { version: VERSION, callsign: set.boot_callsign(), line: set.boot_line(), owner: None, checks: &checks, note: None });
         while !matches!(INPUT.receive().await, Input::Key(keypad::Event::Press(_))) {}
     }
 
@@ -574,7 +585,7 @@ async fn boot_sequence(lcd: &mut Screen) -> BootOut {
                     let failed = checks.iter().any(|c| c.state == State::Fail);
                     let owner = if failed { None } else { set.boot_owner() };
                     let note = Some(b"Installing SSB patch".as_slice());
-                    boot::update(lcd, &BootInfo { version: VERSION, callsign: set.boot_callsign(), line: set.boot_line(), owner, checks: &checks, note });
+                    boot::update(&mut lcd, &BootInfo { version: VERSION, callsign: set.boot_callsign(), line: set.boot_line(), owner, checks: &checks, note });
                     install.await
                 }
             };
@@ -598,287 +609,20 @@ async fn boot_sequence(lcd: &mut Screen) -> BootOut {
         // UPD-16: another layout's data, left alone for Console (the App shows D25 from its first tick)
         (false, ferrite_store::store::Mounted::Update(_)) => b"store: another layout's data: finish the update in Ferrite Console",
     });
-    let checks_failed = checks.iter().any(|c| c.state == State::Fail);
-    BootOut { flash, store, set, gauge, ssb_ok, cal_ok, mcu_ok, checks_failed, menu_held, key_seen }
-}
-
-#[embassy_executor::task]
-pub async fn task() {
-    ferrite_ui::prof::set_clock(crate::hal::time::cycles); // bench builds: the drawing profile
-    ferrite_ui::canvas::set_band_hook(band_done); // decision 360, #559
-    let mut lcd = Screen::new();
-    let boot = own_frame(boot_sequence(&mut lcd)).await;
-    own_frame(ui_loop(&mut lcd, boot)).await;
-}
-
-#[inline(never)]
-fn drain_writes(app: &mut App, store: &crate::store::Store) {
-    while let Some(w) = app.pop_write() {
-        store.apply(w);
+    // TERM-28: after the boot report the normal build logs only with Cable log on (0 9 9 4); the bring-up build
+    // always. Either way the first byte from the PC ends it.
+    let mut cable_log = cfg!(feature = "bringup") || set.cable_log;
+    if !cable_log {
+        bringup::ON.store(false, Relaxed);
     }
-}
 
-#[inline(never)]
-fn init_live_snapshot(
-    live_rx: &mut embassy_sync::watch::Receiver<'static, embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, LiveAll, 2>,
-    live: &mut LiveAll,
-) {
-    if let Some(l) = live_rx.try_get() {
-        *live = l;
-    }
-}
-
-#[inline(never)]
-fn poll_log_live(
-    live_rx: &mut embassy_sync::watch::Receiver<'static, embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex, LiveAll, 2>,
-    logged: &mut (LiveAll, Instant),
-) {
-    if let Some(l) = live_rx.try_get() {
-        if l != logged.0 {
-            log_live(&l);
-            logged.0 = l;
-        }
-    }
-    logged.1 = Instant::now();
-}
-
-#[inline(never)]
-fn step_ports_in(
-    ports: &mut Ports,
-    app: &mut App,
-    store: &crate::store::Store,
-    dev: &Device,
-    live: &LiveAll,
-    bt_busy: bool,
-) -> bool {
-    let mut fed = false;
-    #[cfg(feature = "tx")]
-    ferrite_app::link::aux_dig_set_radio_full(crate::chan::RADIO.is_full());
-    for (port, ring) in [(Port::Cable, &TERM_IN), (Port::Bt, &BT_IN)] {
-        // While a `bt` query waits, the module's bytes are its answer, not a session's.
-        let held = port == Port::Cable && bringup::ON.load(Relaxed) || port == Port::Bt && bt_busy;
-        while !held && ports.ready_for(port) {
-            let Some(b) = ring.get() else { break };
-            fed = true;
-            if port == Port::Bt
-                && app.rtcw_open()
-                && !ports.bt_link_active(now_ms())
-                && app.rtcw.feed_bt_byte(b, now_ms())
-            {
-                continue;
-            }
-            match ports.route(app, port, b, now_ms()) {
-                ferrite_app::ports::To::Kiss => {} // APRS/KISS evicted on Hiram ARM build
-                to => ports.feed(app, store, dev, live, to, b, now_ms()),
-            }
-            drain_writes(app, store);
-        }
-    }
-    fed
-}
-
-#[inline(never)]
-fn log_ten_sec(
-    dev: &mut Device,
-    s: ferrite_core::battery::Shown,
-    raw: u16,
-    idle_mark: &mut (u32, Instant),
-    idle_low_mark: &mut u32,
-    low_us: &mut u64,
-    speed_at: &mut Instant,
-) {
-    // SBAR-23: the stack's high-water mark (a walk of up to its whole size, so only every 10 s).
-    dev.stack_free = crate::hal::sys::stack_free();
-    // SELF-9.1: CPU = the share of these 10 s the thread executor wasn't asleep (the interrupt executors
-    // and handlers run in its waking time, so they count as busy).
-    let idle = crate::IDLE_US.load(Relaxed);
-    let us = idle_mark.1.elapsed().as_micros().max(1) as u32;
-    let asleep = idle.wrapping_sub(idle_mark.0).min(us);
-    dev.cpu_pct = Some((100 - asleep as u64 * 100 / us as u64) as u8);
-    *idle_mark = (idle, Instant::now());
-    // SELF-9.3: awake at each speed, and the share of the window at 24 MHz
-    if crate::hal::clock::is_low() {
-        *low_us += speed_at.elapsed().as_micros();
-        *speed_at = Instant::now();
-    }
-    let low = (*low_us as u32).min(us);
-    let idle_low = crate::IDLE_LOW_US.load(Relaxed);
-    let asleep_low = idle_low.wrapping_sub(*idle_low_mark).min(low).min(asleep);
-    let pct = |slept: u32, of: u32| (of >= 100_000).then(|| (100 - slept as u64 * 100 / of as u64) as u8);
-    dev.cpu_speeds = [pct(asleep_low, low), pct(asleep - asleep_low, us - low), Some((low as u64 * 100 / us as u64) as u8)];
-    (*idle_low_mark, *low_us) = (idle_low, 0);
-    bringup::linef(|b| {
-        let _ = ufmt::uwrite!(b, "stack free {} B, cpu {}%", dev.stack_free, dev.cpu_pct.unwrap_or(0));
+    // Hand-off: the whole screen cleared, then the app draws everything once (HOME-2).
+    lcd.0.fill(0, 0, W as u16, H as u16, BG);
+    // SAFE-8.3: made in a frame of its own and kept in a static (`emplace`), not built in this task's frame.
+    let app = super::emplace(cortex_m::singleton!(: core::mem::MaybeUninit<App> = core::mem::MaybeUninit::uninit()).unwrap(), || {
+        App::new(set, store::last_alert())
     });
-    // SELF-9.4 (bench builds): who used it, ms of these 10 s (the thread's includes interrupts in it)
-    #[cfg(feature = "bench")]
-    {
-        use core::sync::atomic::AtomicU32;
-        static LAST: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
-        let now = [&crate::RADIO_CYCLES, &crate::DSP_CYCLES, &crate::INPUT_CYCLES, &crate::THREAD_CYCLES, &UI_CYCLES].map(|a| a.load(Relaxed));
-        let ms = |i: usize| now[i].wrapping_sub(LAST[i].swap(now[i], Relaxed)) / (crate::hal::clock::mhz() * 1000);
-        let wk = WAKES.each_ref().map(|w| w.swap(0, Relaxed));
-        bringup::linef(|b| {
-            let _ = ufmt::uwrite!(b, "cpu ms/10s: radio {} dsp {} input {} thread {} (ui {}), at {} MHz", ms(0), ms(1), ms(2), ms(3), ms(4), crate::hal::clock::mhz());
-        });
-        bringup::linef(|b| {
-            let _ = ufmt::uwrite!(b, "ui woke: input {} live {} timer {} alert {}", wk[0], wk[1], wk[2], wk[3]);
-        });
-        if crate::tasks::dsp::RAD950_SYM_BLOCKS.load(Relaxed) != 0
-            || crate::tasks::dsp::RAD950_DIAG[0].load(Relaxed) != 0
-        {
-            use crate::tasks::dsp::{
-                RAD950_DIAG, RAD950_FINISH_MAX_US, RAD950_FINISH_MHZ,
-                RAD950_FINISH_OVERRUNS, RAD950_FINISH_US, RAD950_INGEST_OVERRUNS,
-                RAD950_STATS, RAD950_WORK_MAX_US_24M, RAD950_WORK_MAX_US_HI,
-            };
-            let st = RAD950_STATS.each_ref().map(|a| a.load(Relaxed));
-            bringup::linef(|b| {
-                let _ = ufmt::uwrite!(
-                    b,
-                    "rad950-60: work24={}us workHi={}us lateIn={} lateFin={} | fin={}ms max={}ms @{}MHz n={} p={}/{}/{} c={}/{}/{} | ram={}B stack={}B",
-                    RAD950_WORK_MAX_US_24M.load(Relaxed),
-                    RAD950_WORK_MAX_US_HI.load(Relaxed),
-                    RAD950_INGEST_OVERRUNS.load(Relaxed),
-                    RAD950_FINISH_OVERRUNS.load(Relaxed),
-                    RAD950_FINISH_US.load(Relaxed) / 1000,
-                    RAD950_FINISH_MAX_US.load(Relaxed) / 1000,
-                    RAD950_FINISH_MHZ.load(Relaxed),
-                    RAD950_DIAG[0].load(Relaxed),
-                    st[0], st[1], st[2],
-                    st[3], st[4], st[5],
-                    crate::hal::sys::statics(),
-                    dev.stack_free,
-                );
-            });
-        }
-        // PWR-26.16: the BK4829 bus's reads, writes and writes skipped by the shadow, in these 10 s
-        static BK_LAST: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
-        let bk = core::array::from_fn::<u32, 3, _>(|i| {
-            let n = crate::tasks::radio::shadow::COUNTS[i].load(Relaxed);
-            n.wrapping_sub(BK_LAST[i].swap(n, Relaxed))
-        });
-        bringup::linef(|b| {
-            let _ = ufmt::uwrite!(b, "bk bus /10s: reads {} writes {} skipped {}", bk[0], bk[1], bk[2]);
-        });
-        let ps = PASS.each_ref().map(|a| a.swap(0, Relaxed) / (crate::hal::clock::mhz() * 1000));
-        bringup::linef(|b| {
-            let _ = ufmt::uwrite!(b, "ui pass ms/10s: in {} link {} aprs {} store {} gps {} draw {} rest {} tick {}", ps[0], ps[1], ps[2], ps[3], ps[4], ps[5], ps[6], ps[7]);
-        });
-    }
-    bringup::linef(|b| {
-        let avg = ferrite_core::txcal::battery_mv(s.raw);
-        let _ = ufmt::uwrite!(b, "battery {} mV, avg {} mV, {}%, PA1 {} avg {}", ferrite_core::txcal::battery_mv(raw), avg, s.pct, raw, s.raw);
-    });
-    // SBAR-20: the MCU temperature's raw counts and what they give.
-    let t = crate::chan::MCU_TEMP.load(Relaxed);
-    let r = crate::chan::MCU_TEMP_RAW.load(Relaxed);
-    if t != i16::MIN {
-        bringup::linef(|b| {
-            let (s, a) = (if t < 0 { "-" } else { "" }, t.unsigned_abs());
-            let _ = ufmt::uwrite!(b, "mcu temp {}{}.{} C, TS {}, VREFINT {}", s, a / 10, a % 10, r >> 16, r & 0xFFFF);
-        });
-    }
-}
-
-#[inline(never)]
-fn log_clock_switch(why: u16) {
-    let (mhz, us) = (crate::hal::clock::mhz(), crate::hal::clock::LAST_SWITCH_US.load(Relaxed));
-    bringup::linef(|b| {
-        let _ = ufmt::uwrite!(b, "clock: {} MHz (interrupts held {} us", mhz, us);
-        for (i, n) in ferrite_core::clocktree::why::NAMES.iter().enumerate() {
-            if why & 1 << i != 0 {
-                b.push(b", ");
-                b.push(n.as_bytes());
-            }
-        }
-        b.push(b")");
-    });
-}
-
-#[inline(never)]
-fn log_draw_slow(app: &App, c0: u32, b0: u32, i0: u32) {
-    // Redraw timing (Oct 12, 2026: large redraws were slow): total, and how many bytes went to the panel.
-    let mhz = crate::hal::clock::mhz();
-    let us = crate::hal::time::cycles().wrapping_sub(c0) / mhz;
-    if us >= 5_000 {
-        let n = crate::bus::LCD_BYTES.load(Relaxed).wrapping_sub(b0);
-        // DISP-29: and how much of it the interrupt executors had, at which clock
-        let irq = crate::IRQ_CYCLES.load(Relaxed).wrapping_sub(i0) / mhz;
-        bringup::linef(|b| {
-            let _ = ufmt::uwrite!(b, "draw {} ms, {} KB to the panel, {}, interrupts {} ms, {} MHz", us / 1000, n / 1024, app.screen().name(), irq / 1000, mhz);
-        });
-        #[cfg(feature = "bench")]
-        {
-            // the drawing profile (ferrite_ui::prof), in tenths of a ms; the bus is in text and masks
-            // drawn straight to the panel, and alone in the bands
-            let p = ferrite_ui::prof::take();
-            let t = |i: usize| p[i] / (mhz * 100);
-            bringup::linef(|b| {
-                let _ = ufmt::uwrite!(b, "  prof /10ms: rec {} big {} text {} mask {} cover {}; rows {}/{}",
-                    t(ferrite_ui::prof::REC), t(ferrite_ui::prof::BIG), t(ferrite_ui::prof::TEXT), t(ferrite_ui::prof::MASK),
-                    t(ferrite_ui::prof::COVER), p[ferrite_ui::prof::ROWS_DECODED], p[ferrite_ui::prof::ROWS_DRAWN]);
-            });
-            bringup::linef(|b| {
-                let _ = ufmt::uwrite!(b, "  prof2 /10ms: fill {} push {} bands {}", t(ferrite_ui::prof::FILL), t(ferrite_ui::prof::PUSH), t(ferrite_ui::prof::BANDS));
-            });
-            bringup::linef(|b| {
-                let c = ferrite_ui::prof::CARD;
-                let _ = ufmt::uwrite!(b, "  prof3 /10ms: sbar {} screen {} (cards {} {} {}, aprs {}) hint {}", t(ferrite_ui::prof::SBAR),
-                    t(ferrite_ui::prof::SCREEN), t(c), t(c + 1), t(c + 2), t(ferrite_ui::prof::APRS), t(ferrite_ui::prof::HINT));
-            });
-        }
-    }
-}
-
-#[inline(never)]
-fn handle_ui_wake(woke: UiWake, app: &mut App, store: &crate::store::Store, down: &mut u32, urgent: &mut bool) {
-    match woke {
-        UiWake::Live => {}
-        // WX-4: a decoded SAME header opens the alert over any screen.
-        UiWake::Alert => {
-            *urgent = true;
-            super::decode::Decode::take_alert(app, store)
-        }
-        UiWake::Input(Input::Key(keypad::Event::Press(code))) => {
-            *urgent = true;
-            log_input(&Input::Key(keypad::Event::Press(code)));
-            app.raw_key(code, true); // every code, mapped or not: the key test names them (KEY-2)
-            if let Some(k) = keys::key(code) {
-                *down |= 1 << code;
-                app.key_down(k, now_ms(), store);
-            }
-        }
-        UiWake::Input(Input::Key(keypad::Event::Release(code))) => {
-            *urgent = true;
-            log_input(&Input::Key(keypad::Event::Release(code)));
-            app.raw_key(code, false);
-            if let Some(k) = keys::key(code) {
-                *down &= !(1 << code);
-                app.key_up(k, now_ms(), store);
-            }
-        }
-        UiWake::Input(Input::Key(_)) => {} // the sampler's own long press and repeat are off
-        UiWake::Input(Input::Knob(d)) => {
-            *urgent = true;
-            log_input(&Input::Knob(d));
-            app.knob(d, now_ms(), store)
-        }
-        UiWake::Tick => {} // the tick, or bytes for the terminal
-    }
-}
-
-#[inline(never)]
-fn setup_ui_boot(
-    app: &mut App,
-    store: &'static crate::store::Store,
-    dev: &mut Device,
-    flash: Option<(u32, u32)>,
-    ssb_ok: bool,
-    checks_failed: bool,
-    menu_held: bool,
-    key_seen: bool,
-) {
+    app.sat_attach(crate::sat::data(store)); // chapter 28a: the satellites (the store's, SAT-2) and their passes
     // The slots as they were saved (frequencies, VFO settings, the channel each is on, watch, Battery Save).
     store.restore(app);
     // After the self-test: setup on first boot (BOOT-12); MENU held: the settings reset (PIN-6, BOOT-14), which
@@ -895,7 +639,8 @@ fn setup_ui_boot(
     } else if menu_held {
         app.power_on_reset();
     } else {
-        app.power_on(!checks_failed && crate::restart::RESTARTED.load(Relaxed) == 0);
+        let failed = checks.iter().any(|c| c.state == State::Fail);
+        app.power_on(!failed && crate::restart::RESTARTED.load(Relaxed) == 0);
     }
     app.redraw_all();
     if cfg!(all(feature = "tx", feature = "bench")) {
@@ -925,8 +670,16 @@ fn setup_ui_boot(
             });
         }
     }
-    dev.battery_settling = true;
+    // Radio-wide state for the status bar and Status page; GPS, battery and the link fill it in later.
+    let mut dev = Device { tx_built: cfg!(feature = "tx"), bench: cfg!(feature = "bench"), battery_pct: 100, battery_settling: true, ..Default::default() };
     dev.ram_statics = crate::hal::sys::statics(); // SELF-9.2
+    // SELF-9.1: the idle time counted by the thread executor's sleep, and when it was last read.
+    let mut idle_mark = (crate::IDLE_US.load(Relaxed), Instant::now());
+    // SELF-9.3: the same at 24 MHz: its sleep's mark, the time at 24 MHz this window, and when the speed last changed
+    let mut idle_low_mark = crate::IDLE_LOW_US.load(Relaxed);
+    let (mut low_us, mut speed_at) = (0u64, Instant::now());
+    let mut bat_logged = 0u32;
+    let mut battery = ferrite_core::battery::Battery::default();
     // About and Self-test (SELF-5 to SELF-7): what the boot checks found. The BK4829s from the Radio task's
     // snapshot below; the SI4732 isn't tested at boot; the SSB patch's state is the store's (kept up below:
     // the link's SSB_WRITE changes it).
@@ -952,57 +705,11 @@ fn setup_ui_boot(
         t.cal = cal_state(); // CAL-20: the gate's verdict, not only "not blank"
         (t.cal_fault, t.cal_at) = cal_fault(); // CAL-20.4
     }
-}
-
-#[inline(never)]
-fn log_xb(app: &mut App) {
-    if let Some(e) = app.take_xb_log() {
-        // XB-20.6: every crossband start and stop, with who and why, in the cable log
-        bringup::linef(|b| {
-            b.push(b"xb: ");
-            e.text(b);
-        });
-    }
-}
-
-async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
-    let BootOut { flash, store, set, gauge, ssb_ok, cal_ok, mcu_ok, checks_failed, menu_held, key_seen } = boot;
-    // TERM-28: after the boot report the normal build logs only with Cable log on (0 9 9 5); the bring-up build
-    // always. Either way the first byte from the PC ends it.
-    let mut cable_log = cfg!(feature = "bringup") || set.cable_log;
-    let mut cable_burst: u8 = 0;
-    if !cable_log {
-        bringup::ON.store(false, Relaxed);
-    }
-
-    // Hand-off: the whole screen cleared, then the app draws everything once (HOME-2).
-    lcd.0.fill(0, 0, 240, 320, BG);
-    let mut app = init_app(set);
-    app.sat_attach(crate::sat::data(store)); // chapter 28a: the satellites (the store's, SAT-2) and their passes
-    #[cfg(feature = "flavour-hiram")]
-    let mut rad950_journal = {
-        app.rad950_attach(super::hiram_ui::rad950_host()); // RAD950 10 m weak-signal mode host
-        app.rfi_attach(super::hiram_ui::rfi_host()); // HF/VHF RFI Hunter static host (0 B stack)
-        super::hiram_ui::rad950_mount_flash(store, app)
-    };
-    #[cfg(feature = "flavour-hiram")]
-    let mut rad950_dec_on = false;
-    #[cfg(feature = "flavour-hiram")]
-    let mut rtcw_dec_on = false;
-    // Radio-wide state for the status bar and Status page; GPS, battery and the link fill it in later.
-    let UiState { dev, live, logged, gps } = init_ui_state();
-    setup_ui_boot(&mut app, store, dev, flash, ssb_ok, checks_failed, menu_held, key_seen);
-    #[cfg(feature = "flavour-hiram")]
-    app.start_hiram_hub();
-    // SELF-9.1: the idle time counted by the thread executor's sleep, and when it was last read.
-    let mut idle_mark = (crate::IDLE_US.load(Relaxed), Instant::now());
-    // SELF-9.3: the same at 24 MHz: its sleep's mark, the time at 24 MHz this window, and when the speed last changed
-    let mut idle_low_mark = crate::IDLE_LOW_US.load(Relaxed);
-    let (mut low_us, mut speed_at) = (0u64, Instant::now());
-    let mut bat_logged = 0u32;
-    let mut battery = ferrite_core::battery::Battery::default();
     let mut live_rx = LIVE.receiver().unwrap();
-    init_live_snapshot(&mut live_rx, live);
+    let mut live = LiveAll::default();
+    live_now(&mut live_rx, &mut live);
+    // GPS (roadmap 5a): the fix into the store's GPS data, the status bar's GPS and clock, the arrival alarm.
+    let mut gps = crate::tasks::gps::GpsUi::new();
     // Key codes down (mapped ones only): the app is ticked often while any is held.
     let mut down = 0u32;
     #[cfg(feature = "bench")]
@@ -1018,10 +725,17 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     // ... and over Bluetooth (roadmap 3d): one terminal, held by one port at a time, and a link session on each
     // port (LINK-28). The link protocol on the cable (chapter 29) is trusted as the cable is (LINK-7); TERM-2
     // routes the bytes.
-    let ports = init_ports();
+    let ports = super::emplace(cortex_m::singleton!(: core::mem::MaybeUninit<Ports> = core::mem::MaybeUninit::uninit()).unwrap(), Ports::new); // SAFE-8.3, as `app`
     let fastest = ferrite_core::link::RATES.iter().copied().filter(|&r| crate::hal::uart::rate_ok(crate::report::UART_CPS, r)).max();
     ports.set_cable_max_baud(fastest.unwrap_or(115_200));
-    // APRS and SAME/pager decoders evicted on Hiram ARM builds.
+    // Bring-up: the receiver on the cable log once a second while it changes.
+    let mut logged = (LiveAll::default(), Instant::now());
+    // The APRS task (chapter 25): it feeds the App and the store, so it runs here.
+    let mut aprs = super::aprs::Aprs::new();
+    // SAME and the pager decoder (roadmap 6b).
+    let mut decode = super::decode::Decode::new();
+    let mut sstv = super::sstv::Sstv::new();
+    let mut acars = super::acars::Acars::new();
     // MODE-6: the command taken from the App that the Radio task's channel had no room for; it goes first.
     let mut held: Option<RadioCmd> = None;
     // LINK-38: when the screen was last drawn, and whether input since wants it drawn now.
@@ -1051,8 +765,6 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     let mut predict_at: Option<(u32, u64)> = None;
     // LINK-13.4: the DSP task codes receive audio for the PC (the cable's session listens).
     let mut listening = 0u8;
-    // Phased-array I/Q stream target port (Cable or Bluetooth) while active.
-    let mut phased_port: Option<Port> = None;
     loop {
         #[cfg(feature = "bench")]
         let pass_c0 = crate::hal::time::cycles();
@@ -1082,13 +794,14 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             bringup::ON.store(false, Relaxed);
         }
         if bringup::ON.load(Relaxed) && logged.1.elapsed() >= Duration::from_secs(1) {
-            poll_log_live(&mut live_rx, logged);
+            log_live_changed(&mut live_rx, &mut logged);
         }
         // PWR-26.15: the housekeeping's turn, once a second
         let house = now_ms().wrapping_sub(house_at) >= HOUSE_MS;
         if house {
             house_at = now_ms();
         }
+        let mut fed = false;
         // A whole line waits until the store has caught up (TERM-13): the bytes after it stay in the ring.
         // The cable first, then Bluetooth (its bytes only while 0 9 2 1 has the module on). The cable's wait while
         // its log has it (TERM-28: the first byte ends the log, above); Bluetooth's never do.
@@ -1097,7 +810,45 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         #[cfg(not(feature = "bench"))]
         let (bt_forced, bt_busy) = (false, false);
         BT_ON.store(app.bt_on() || bt_forced, Relaxed); // PWR-24: off in Low Power Mode
-        let fed = step_ports_in(ports, &mut app, store, dev, live, bt_busy);
+        for (port, ring) in [(Port::Cable, &TERM_IN), (Port::Bt, &BT_IN)] {
+            // While a `bt` query waits, the module's bytes are its answer, not a session's.
+            let held = port == Port::Cable && bringup::ON.load(Relaxed) || port == Port::Bt && bt_busy;
+            while !held && ports.ready_for(port) {
+                let Some(b) = ring.get() else { break };
+                fed = true;
+                match ports.route(app, port, b, now_ms()) {
+                    ferrite_app::ports::To::Kiss => aprs.kiss_in(b), // KISS has this port (chapter 26)
+                    to => ports.feed(app, store, &dev, &live, to, b, now_ms()),
+                }
+                while let Some(w) = app.pop_write() {
+                    if !store.apply(w) && store.queue_full() {
+                        app.keep_write(w); // CHAN-38: tried again, never dropped
+                        break;
+                    }
+                }
+            }
+        }
+        // LINK-81: the USB serial port's CAT commands, through the App as the link's (nothing here transmits)
+        #[cfg(feature = "usb-cat")]
+        {
+            use crate::tasks::link::{cat_kick, CAT_IN, CAT_OUT};
+            let mut said = false;
+            while let Some(b) = CAT_IN.get() {
+                fed = true;
+                ferrite_app::cat::feed(&mut cat, app, store, &live, b, &mut |a| {
+                    for &c in a {
+                        CAT_OUT.put(c);
+                    }
+                    said = true;
+                });
+                while let Some(w) = app.pop_write() {
+                    store.apply(w);
+                }
+            }
+            if said {
+                cat_kick();
+            }
+        }
         // Every pass, bring-up log or not (inside the `!bringup::ON` branch they never updated About). PWR-20: the battery from the Radio task's PA1 reading, with the user trim (10 mV steps).
         let raw = crate::chan::BATTERY_RAW.load(Relaxed);
         // PWR-22: the percentage on this radio's gauge, averaged, held while keyed and after, slow to rise
@@ -1124,7 +875,72 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             // the reading now, the averaged one the % comes from, and the %.
             if now_ms().wrapping_sub(bat_logged) >= 10_000 {
                 bat_logged = now_ms();
-                log_ten_sec(dev, s, raw, &mut idle_mark, &mut idle_low_mark, &mut low_us, &mut speed_at);
+                // SBAR-23: the stack's high-water mark (a walk of up to its whole size, so only every 10 s).
+                dev.stack_free = crate::hal::sys::stack_free();
+                // DEC-7.2: the chip decoders' longest gap between turns in these 10 s
+                dev.decoder_gap_ms = crate::tasks::radio::DECODER_GAP_MS.swap(0, core::sync::atomic::Ordering::Relaxed);
+                // SELF-9.1: CPU = the share of these 10 s the thread executor wasn't asleep (the interrupt executors
+                // and handlers run in its waking time, so they count as busy).
+                let idle = crate::IDLE_US.load(Relaxed);
+                let us = idle_mark.1.elapsed().as_micros().max(1) as u32;
+                let asleep = idle.wrapping_sub(idle_mark.0).min(us);
+                dev.cpu_pct = Some((100 - asleep as u64 * 100 / us as u64) as u8);
+                idle_mark = (idle, Instant::now());
+                // SELF-9.3: awake at each speed, and the share of the window at 24 MHz
+                if crate::hal::clock::is_low() {
+                    low_us += speed_at.elapsed().as_micros();
+                    speed_at = Instant::now();
+                }
+                let low = (low_us as u32).min(us);
+                let idle_low = crate::IDLE_LOW_US.load(Relaxed);
+                let asleep_low = idle_low.wrapping_sub(idle_low_mark).min(low).min(asleep);
+                let pct = |slept: u32, of: u32| (of >= 100_000).then(|| (100 - slept as u64 * 100 / of as u64) as u8);
+                dev.cpu_speeds = [pct(asleep_low, low), pct(asleep - asleep_low, us - low), Some((low as u64 * 100 / us as u64) as u8)];
+                (idle_low_mark, low_us) = (idle_low, 0);
+                bringup::linef(|b| {
+                    let _ = ufmt::uwrite!(b, "stack free {} B, cpu {}%", dev.stack_free, dev.cpu_pct.unwrap_or(0));
+                });
+                // SELF-9.4 (bench builds): who used it, ms of these 10 s (the thread's includes interrupts in it)
+                #[cfg(feature = "bench")]
+                {
+                    use core::sync::atomic::AtomicU32;
+                    static LAST: [AtomicU32; 5] = [const { AtomicU32::new(0) }; 5];
+                    let now = [&crate::RADIO_CYCLES, &crate::DSP_CYCLES, &crate::INPUT_CYCLES, &crate::THREAD_CYCLES, &UI_CYCLES].map(|a| a.load(Relaxed));
+                    let ms = |i: usize| now[i].wrapping_sub(LAST[i].swap(now[i], Relaxed)) / (crate::hal::clock::mhz() * 1000);
+                    let wk = WAKES.each_ref().map(|w| w.swap(0, Relaxed));
+                    bringup::linef(|b| {
+                        let _ = ufmt::uwrite!(b, "cpu ms/10s: radio {} dsp {} input {} thread {} (ui {}), at {} MHz", ms(0), ms(1), ms(2), ms(3), ms(4), crate::hal::clock::mhz());
+                    });
+                    bringup::linef(|b| {
+                        let _ = ufmt::uwrite!(b, "ui woke: input {} live {} timer {} alert {}", wk[0], wk[1], wk[2], wk[3]);
+                    });
+                    // PWR-26.16: the BK4829 bus's reads, writes and writes skipped by the shadow, in these 10 s
+                    static BK_LAST: [AtomicU32; 3] = [const { AtomicU32::new(0) }; 3];
+                    let bk = core::array::from_fn::<u32, 3, _>(|i| {
+                        let n = crate::tasks::radio::shadow::COUNTS[i].load(Relaxed);
+                        n.wrapping_sub(BK_LAST[i].swap(n, Relaxed))
+                    });
+                    bringup::linef(|b| {
+                        let _ = ufmt::uwrite!(b, "bk bus /10s: reads {} writes {} skipped {}", bk[0], bk[1], bk[2]);
+                    });
+                    let ps = PASS.each_ref().map(|a| a.swap(0, Relaxed) / (crate::hal::clock::mhz() * 1000));
+                    bringup::linef(|b| {
+                        let _ = ufmt::uwrite!(b, "ui pass ms/10s: in {} link {} aprs {} store {} gps {} draw {} rest {} tick {}", ps[0], ps[1], ps[2], ps[3], ps[4], ps[5], ps[6], ps[7]);
+                    });
+                }
+                bringup::linef(|b| {
+                    let avg = ferrite_core::txcal::battery_mv(s.raw);
+                    let _ = ufmt::uwrite!(b, "battery {} mV, avg {} mV, {}%, PA1 {} avg {}", ferrite_core::txcal::battery_mv(raw), avg, s.pct, raw, s.raw);
+                });
+                // SBAR-20: the MCU temperature's raw counts and what they give.
+                let t = crate::chan::MCU_TEMP.load(Relaxed);
+                let r = crate::chan::MCU_TEMP_RAW.load(Relaxed);
+                if t != i16::MIN {
+                    bringup::linef(|b| {
+                        let (s, a) = (if t < 0 { "-" } else { "" }, t.unsigned_abs());
+                        let _ = ufmt::uwrite!(b, "mcu temp {}{}.{} C, TS {}, VREFINT {}", s, a / 10, a % 10, r >> 16, r & 0xFFFF);
+                    });
+                }
             }
         }
         sec!(0); // ports in, battery
@@ -1151,55 +967,8 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             // Decisions 290, 331: the DSP task, which preempts this one, puts its audio frames into TERM_OUT only while
             // no frame of the session's is half written: `Out` holds the flag for each frame's copy, not the poll.
             // PWR-26.15: an idle link (no bytes, no session, nothing waiting) once a second
-            if fed || house || ports.busy() || ports.live(&app, now_ms()) {
-                let (fe, ov) = crate::hal::uart::errors(crate::report::UART_CPS);
-                let ust = crate::hal::uart::stats(crate::report::UART_CPS);
-                ferrite_app::link::voice_tx_update_hw_diag(
-                    fe,
-                    ov,
-                    ust.line_errors,
-                    ust.dropped,
-                    crate::hal::uart::lost_marks(crate::report::UART_CPS),
-                    crate::chan::CABLE_STALLS.load(Relaxed),
-                );
-                ports.poll(&mut app, store, &dev, &live, now_ms(), &mut Out(&TERM_OUT, cable_free), &mut Out(&BT_OUT, true));
-                // Stamp sub-second `CLOCK 0x63` anchor immediately on receipt (zero 1 Hz `GpsUi::poll` lag!).
-                if let Some(u) = app.take_clock_link_set() {
-                    crate::tasks::gps::set_link_utc(u);
-                }
-            }
-            if fed
-                && cable_free
-                && crate::hal::uart::rx_count(crate::report::UART_CPS) > 0
-                && TERM_IN.room() > 0
-                && ports.ready_for(Port::Cable)
-            {
-                crate::chan::CABLE_SPACE.signal(());
-            }
-            // Bounded fast-ingress loop during USB polar voice streaming: lets Link refill TERM_IN
-            // (preserving strict SPSC ownership) and completes straddling frames without running a full
-            // UI/render/housekeeping pass per fragment. Caps turns & wall time, yields on keys or backpressure.
-            let mut fast_turns = 0u8;
-            let fast_t0 = now_ms();
-            while fast_turns < 4
-                && now_ms().wrapping_sub(fast_t0) < 2
-                && crate::chan::VOICE_TX_STREAMING.load(Relaxed)
-                && cable_free
-                && INPUT.is_empty()
-                && ports.ready_for(Port::Cable)
-                && (TERM_IN.count() > 0 || crate::hal::uart::rx_count(crate::report::UART_CPS) > 0)
-            {
-                fast_turns += 1;
-                if crate::hal::uart::rx_count(crate::report::UART_CPS) > 0 && TERM_IN.room() > 0 {
-                    crate::chan::CABLE_SPACE.signal(());
-                    embassy_futures::yield_now().await;
-                }
-                let got_more = step_ports_in(ports, &mut app, store, dev, live, bt_busy);
-                if got_more || ports.busy() {
-                    ports.poll(&mut app, store, &dev, &live, now_ms(), &mut Out(&TERM_OUT, cable_free), &mut Out(&BT_OUT, true));
-                } else {
-                    break;
-                }
+            if fed || house || ports.busy() || ports.live(app, now_ms()) {
+                ports.poll(app, store, &dev, &live, now_ms(), &mut Out(&TERM_OUT, cable_free), &mut Out(&BT_OUT, true));
             }
             if cable_free {
                 crate::hal::uart::tx_ring(crate::report::UART_CPS, &TERM_OUT); // decision 290: the interrupt sends it
@@ -1230,8 +999,6 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                 }
                 dev.decode[18] = CAPTURE_RESTARTS.load(Relaxed); // APRS-56.7: in every build
             }
-            #[cfg(feature = "flavour-hiram")]
-            super::hiram_ui::step_phased_iq(ports, &mut app, store, dev, live, &mut phased_port, cable_free);
             if let Some(r) = ports.take_baud() {
                 LINK_BAUD.signal(r); // the Link task switches once this answer has gone (LINK-11)
             }
@@ -1240,11 +1007,8 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             }
             // BACKUP-7 (decision 261): the way back to stock has the cable from here until it resets.
             if let Some(seq) = ports.take_restore() {
-                send_shutdown(&mut app, &mut held).await;
-                while !store.idle() {
-                    Timer::after_millis(10).await;
-                }
-                super::restore::run(store, lcd, seq, app.settings().leds != 0); // DISP-30: LEDs per 0 7 6
+                send_shutdown(app, &mut held).await;
+                super::restore::run(store, &mut lcd, seq, app.settings().leds != 0).await; // DISP-30: LEDs per 0 7 6
             }
             if ports.take_reboot() {
                 // LINK-24: the radio quiet, everything written (at most 3 s; 15 s after raw writes, whose queue
@@ -1391,8 +1155,24 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             }
         }
         sec!(1); // link poll
-        // APRS + SAME/DTMF/POCSAG decoders evicted on Hiram ARM builds to free ~80 KB flash.
-        app.rfi_tick(&live);
+        // TERM-28.1: only the bring-up build (no store) holds them; the normal build's cable log never does.
+        if !(cfg!(feature = "bringup") && bringup::ON.load(Relaxed)) {
+            // PWR-26.15: once a second, or at once when a frame or a page waits
+            if house || aprs.due() {
+                aprs.poll(app, store, &live, &dev, now_ms());
+            }
+            if house || !super::dsp::PAGES.is_empty() {
+                decode.poll(app, store, &live);
+            }
+            // SSTV (chapter 27a): every turn while its screen is open or a picture goes out
+            if house || sstv.due(app) {
+                sstv.poll(app, store, &live, now_ms());
+            }
+            // ACARS-11: every turn while it decodes, or a frame waits
+            if house || acars.due(app, &live) {
+                acars.poll(app, store, &live);
+            }
+        }
         sec!(2); // aprs, decode
         // PWR-26.1: a key just in raises the clock here, before its commands go: its beep, started by the Radio task
         // at once, holds any switch until it ends (PWR-26.4), so the governor below found audio busy and the key's
@@ -1410,8 +1190,13 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         // `held`), in order, and goes on the next turn (every 10 ms meanwhile).
         to_radio(app, &mut held);
         // Channel writes (save as channel, the channel editor, the browser) and the settings and slots (2 s after
-        // their last change) queue for the Storage task.
-        drain_writes(&mut app, store);
+        // their last change) queue for the store writer.
+        while let Some(w) = app.pop_write() {
+            if !store.apply(w) && store.queue_full() {
+                app.keep_write(w); // CHAN-38: tried again on the next pass, never dropped
+                break;
+            }
+        }
         if house {
             store.autosave(now_ms(), app); // PWR-26.15: its 2 s delay doesn't need more
         }
@@ -1428,8 +1213,8 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                 // "shutdown" lines carry the same clock), so the order and the 3 s can be judged off the radio.
                 power_log(if auto_off { "auto off" } else { "switch off" });
                 app.power_off();
-                app.render(lcd, &live, &dev, store);
-                send_shutdown(&mut app, &mut held).await;
+                app.render(&mut lcd, &live, &dev, store);
+                send_shutdown(app, &mut held).await;
                 power_log("radio told");
                 // TX-33: power is released only after the safe state; the Radio task clears its keyed flag when
                 // its unkey is done (at most 1 s: the unkey wait is far shorter).
@@ -1473,17 +1258,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         }
         sec!(3); // radio cmds, store
         if house {
-            gps.step(&mut app, store, dev); // PWR-26.15: fixes come once a second
-        }
-        #[cfg(feature = "flavour-hiram")]
-        {
-            if store.idle() && !cfg!(feature = "bringup")
-                && app.rad950_host().is_some_and(|h| h.profile_dirty || h.pending_save.is_some())
-            {
-                own_frame(super::hiram_ui::rad950_flash_step(&mut app, store, &mut rad950_journal)).await;
-            }
-            super::hiram_ui::rad950_sync_step(&mut app, store, &mut rad950_dec_on);
-            super::hiram_ui::rtcw_step(&mut app, &mut rtcw_dec_on);
+            gps.step(app, store, &mut dev); // PWR-26.15: fixes come once a second
         }
         sec!(4); // gps
         ui_mark(ferrite_core::hangmark::ui::DRAW_PANEL); // SAFE-8.4 (#559): the draw section by part
@@ -1541,20 +1316,14 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         let now = now_ms();
         lpm_since = if app.low_power() { Some(lpm_since.unwrap_or(now)) } else { None };
         let since_input = now.wrapping_sub(app.last_input());
-        // RAD950, RTCW, and RTSSB run real-time HF DSP + waterfalls; never throttle to 24 MHz while open.
-        let hf_dsp_on = app.rad950_open() || app.rtcw_open() || app.rtssb_open();
-        let lpm_wait = if hf_dsp_on {
-            None
-        } else {
-            lpm_since.map(|t| ferrite_core::clocktree::lpm_low_in(now.wrapping_sub(t), since_input, panel_asleep, LPM_CLOCK_MS, LPM_BOOST_MS))
-        };
+        let lpm_wait = lpm_since.map(|t| ferrite_core::clocktree::lpm_low_in(now.wrapping_sub(t), since_input, panel_asleep, LPM_CLOCK_MS, LPM_BOOST_MS));
         let fixed = app.settings().mcu_fixed;
         let audio = crate::hal::audio::busy();
         let mut why = app.clock_reasons(&live, now);
         if ports.live(app, now) {
             why |= ferrite_core::clocktree::why::LINK;
         }
-        if audio || hf_dsp_on || phased_port.is_some() || crate::hal::clock::AUDIO_WAITING.load(Relaxed) != 0 {
+        if audio || crate::hal::clock::AUDIO_WAITING.load(Relaxed) != 0 {
             why |= ferrite_core::clocktree::why::AUDIO;
         }
         // PWR-26.1: the panel just woke (a key, or a signal with 0 7 4 4's wake on receive): its whole redraw at full
@@ -1575,15 +1344,8 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         }
         crate::hal::clock::AUDIO_RAISES.store(!fixed && lpm_wait.is_none(), Relaxed);
         let target = ferrite_core::clocktree::clock_target(fixed, lpm_wait, why, clock_high_at, now, audio);
-        // PWR-26.8: satellite passes & real-time Polar EER OLA-128 SSB (RTSSB / USB voice TX) run at 240 MHz
-        // (APBs at /4 so every timer, UART, ADC, and DAC runs identically to 120 MHz while giving 2x DSP margin).
-        let polar_voice_top = app.rtssb_open()
-            || ferrite_app::link::voice_tx_armed_idle()
-            || ferrite_app::link::voice_tx_is_pending_start()
-            || ferrite_app::link::voice_tx_consuming()
-            || crate::chan::VOICE_TX_STREAMING.load(Relaxed);
-        let top = ferrite_core::clocktree::top_wanted(fixed, lpm_wait, why, audio)
-            || (!fixed && lpm_wait.is_none() && !audio && polar_voice_top);
+        // PWR-26.8: satellite passes predicted at the top clock
+        let top = ferrite_core::clocktree::top_wanted(fixed, lpm_wait, why, audio);
         if let Some(low) = target {
             // The RM-08, a mobile on a fixed supply: never the 24 MHz step, its build speed (240 MHz) always (the user, Dec 7, 2026:
             // "48 and up"; a home redraw took 36 ms at 24 MHz, 6 ms at 120, and the first key after idle met it)
@@ -1608,7 +1370,17 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                 speed_at = Instant::now();
             }
             if switched && bringup::ON.load(Relaxed) {
-                log_clock_switch(why);
+                let (mhz, us) = (crate::hal::clock::mhz(), crate::hal::clock::LAST_SWITCH_US.load(Relaxed));
+                bringup::linef(|b| {
+                    let _ = ufmt::uwrite!(b, "clock: {} MHz (interrupts held {} us", mhz, us);
+                    for (i, n) in ferrite_core::clocktree::why::NAMES.iter().enumerate() {
+                        if why & 1 << i != 0 {
+                            b.push(b", ");
+                            b.push(n.as_bytes());
+                        }
+                    }
+                    b.push(b")");
+                });
             }
         }
         // PWR-26.6: for System and the readback.
@@ -1659,7 +1431,21 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         if draw {
             crate::restart::mark_band(0); // #559: its bands counted from here (`band_done`)
             let (r0, low) = (now_ms(), crate::hal::clock::is_low());
-            app.render(lcd, &live, &dev, store);
+            #[cfg(feature = "screen-mirror")]
+            {
+                lcd.1.dark = panel_asleep;
+            }
+            app.render(&mut lcd, &live, &dev, store);
+            #[cfg(feature = "screen-mirror")]
+            {
+                lcd.1.dark = false;
+                if mirror.strip {
+                    crate::display::Mirror::strip(&mut lcd, |l| {
+                        app.redraw_all();
+                        app.render(l, &live, &dev, store);
+                    });
+                }
+            }
             (last_draw, urgent) = (now_ms(), false);
             // bench builds: each screen's redraw times, for the terminal's `draws`
             #[cfg(feature = "bench")]
@@ -1687,7 +1473,37 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             bringup::ON.store(cable_log, Relaxed);
         }
         if bringup::ON.load(Relaxed) {
-            log_draw_slow(&app, c0, b0, i0);
+            // Redraw timing (Oct 12, 2026: large redraws were slow): total, and how many bytes went to the panel.
+            let mhz = crate::hal::clock::mhz();
+            let us = crate::hal::time::cycles().wrapping_sub(c0) / mhz;
+            if us >= 5_000 {
+                let n = crate::bus::LCD_BYTES.load(Relaxed).wrapping_sub(b0);
+                // DISP-29: and how much of it the interrupt executors had, at which clock
+                let irq = crate::IRQ_CYCLES.load(Relaxed).wrapping_sub(i0) / mhz;
+                bringup::linef(|b| {
+                    let _ = ufmt::uwrite!(b, "draw {} ms, {} KB to the panel, {}, interrupts {} ms, {} MHz", us / 1000, n / 1024, app.screen().name(), irq / 1000, mhz);
+                });
+                #[cfg(feature = "bench")]
+                {
+                    // the drawing profile (ferrite_ui::prof), in tenths of a ms; the bus is in text and masks
+                    // drawn straight to the panel, and alone in the bands
+                    let p = ferrite_ui::prof::take();
+                    let t = |i: usize| p[i] / (mhz * 100);
+                    bringup::linef(|b| {
+                        let _ = ufmt::uwrite!(b, "  prof /10ms: rec {} big {} text {} mask {} cover {}; rows {}/{}",
+                            t(ferrite_ui::prof::REC), t(ferrite_ui::prof::BIG), t(ferrite_ui::prof::TEXT), t(ferrite_ui::prof::MASK),
+                            t(ferrite_ui::prof::COVER), p[ferrite_ui::prof::ROWS_DECODED], p[ferrite_ui::prof::ROWS_DRAWN]);
+                    });
+                    bringup::linef(|b| {
+                        let _ = ufmt::uwrite!(b, "  prof2 /10ms: fill {} push {} bands {}", t(ferrite_ui::prof::FILL), t(ferrite_ui::prof::PUSH), t(ferrite_ui::prof::BANDS));
+                    });
+                    bringup::linef(|b| {
+                        let c = ferrite_ui::prof::CARD;
+                        let _ = ufmt::uwrite!(b, "  prof3 /10ms: sbar {} screen {} (cards {} {} {}, aprs {}) hint {}", t(ferrite_ui::prof::SBAR),
+                            t(ferrite_ui::prof::SCREEN), t(c), t(c + 1), t(c + 2), t(ferrite_ui::prof::APRS), t(ferrite_ui::prof::HINT));
+                    });
+                }
+            }
         }
         // The lights (decision 63): screen and keypad, and the LEDs with their next change.
         #[cfg(not(feature = "bench"))]
@@ -1707,14 +1523,6 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         if !draw && !asleep {
             period = period.min(frame_min.saturating_sub(since).max(1) as u64); // the frame held back, drawn on time
         }
-        if let Some(w) = app.rad950_next_wake_ms() {
-            period = period.min(w as u64);
-        }
-        if app.rtcw_open() {
-            period = period.min(2);
-        } else if app.rtssb_open() {
-            period = period.min(40);
-        }
         if leds.next_ms != 0 {
             period = period.min(leds.next_ms as u64);
         }
@@ -1724,34 +1532,19 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         if held.is_some() {
             period = period.min(10); // MODE-6: commands waiting for room on the Radio task's channel
         }
+        // LINK-80: a round of strips is not a reason for the top clock: a switch each round cost the bulk endpoint a
+        // bus error (a damaged transfer, the remote head's resync; Dec 10, 2026)
+        #[cfg(feature = "screen-mirror")]
+        if lcd.1.end() {
+            // LINK-80: a round of strips under way: the next once the ring empties (the interrupt wakes this task
+            // then; this is the fallback)
+            period = period.min(50);
+        }
+        if aprs.busy() {
+            period = period.min(20); // keying or playing an APRS frame: its unkey on time
+        }
         if app.sat_busy() {
             period = period.min(1); // SAT-6: the next slice of the prediction at once
-        }
-        // Bounded cable drain rescheduling: if bytes remain in TERM_IN after polling a frame and the
-        // cable port can advance (`ready_for`), reschedule promptly (with a bounded burst quota while
-        // keeping `yield_now` and `wait_ui_event` priority for keys, live state, alerts and aborts).
-        // If blocked by backpressure (store busy or output full), count the stall and use a bounded
-        // 5 ms timed wake rather than spinning or sleeping 250-1000 ms.
-        let cable_waiting = !bringup::ON.load(Relaxed) && TERM_IN.count() > 0;
-        let cable_backlog = !bringup::ON.load(Relaxed)
-            && (TERM_IN.count() > 0 || crate::hal::uart::rx_count(crate::report::UART_CPS) > 0);
-        if cable_backlog && ports.ready_for(Port::Cable) {
-            if crate::hal::uart::rx_count(crate::report::UART_CPS) > 0 && TERM_IN.room() > 0 {
-                crate::chan::CABLE_SPACE.signal(());
-            }
-            if cable_burst < 8 {
-                cable_burst += 1;
-                period = 0;
-            } else {
-                cable_burst = 0;
-                period = period.min(1);
-            }
-        } else if cable_waiting {
-            cable_burst = 0;
-            crate::chan::CABLE_STALLS.fetch_add(1, Relaxed);
-            period = period.min(5);
-        } else {
-            cable_burst = 0;
         }
         #[cfg(feature = "bench")]
         if bt_q.is_some() {
@@ -1777,11 +1570,43 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         // PWR-26.15: a snapshot where only the levels moved (nothing open, scanning or keyed) is kept, not a pass:
         // the levels draw on the next timed pass. Before, RSSI jitter woke 3-4 passes a second at rest.
         let deadline = Instant::now() + Duration::from_millis(period);
-        let woke = own_frame(wait_ui_event(deadline, &mut live_rx, live)).await;
+        let woke = OwnFrame(wake(deadline, &mut live_rx, &mut live)).await;
         ui_mark(ferrite_core::hangmark::ui::INPUT);
         #[cfg(feature = "bench")]
-        WAKES[match woke { UiWake::Input(_) => 0, UiWake::Live => 1, UiWake::Tick => 2, UiWake::Alert => 3 }].fetch_add(1, Relaxed);
-        handle_ui_wake(woke, &mut app, store, &mut down, &mut urgent);
+        WAKES[match woke { Wake::Input(_) => 0, Wake::Live => 1, Wake::Tick => 2, Wake::Alert => 3 }].fetch_add(1, Relaxed);
+        match woke {
+            Wake::Live => {} // already in `live`
+            // WX-4: a decoded SAME header opens the alert over any screen.
+            Wake::Alert => {
+                urgent = true;
+                super::decode::Decode::take_alert(app, store)
+            }
+            Wake::Input(Input::Key(keypad::Event::Press(code))) => {
+                urgent = true;
+                log_input(&Input::Key(keypad::Event::Press(code)));
+                app.raw_key(code, true); // every code, mapped or not: the key test names them (KEY-2)
+                if let Some(k) = keys::key(code) {
+                    down |= 1 << code;
+                    app.key_down(k, now_ms(), store);
+                }
+            }
+            Wake::Input(Input::Key(keypad::Event::Release(code))) => {
+                urgent = true;
+                log_input(&Input::Key(keypad::Event::Release(code)));
+                app.raw_key(code, false);
+                if let Some(k) = keys::key(code) {
+                    down &= !(1 << code);
+                    app.key_up(k, now_ms(), store);
+                }
+            }
+            Wake::Input(Input::Key(_)) => {} // the sampler's own long press and repeat are off
+            Wake::Input(Input::Knob(d)) => {
+                urgent = true;
+                log_input(&Input::Knob(d));
+                app.knob(d, now_ms(), store)
+            }
+            Wake::Tick => {} // the tick, or bytes for the terminal
+        }
         // PWR-26.11: a squelch opening or closing on any slot draws at once; at rest still at 24 MHz (receiving is
         // common, the speed costs battery): before, it waited for PWR-26.10's 250 ms cap, so RX showed late.
         let m = live.slots.iter().enumerate().fold(0u8, |m, (i, s)| m | (s.squelch_open as u8) << i);
@@ -1815,7 +1640,13 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         } else if let Some(at) = predict_at.take() {
             sat_log(app, now_ms().wrapping_sub(at.0), at.1);
         }
-        log_xb(&mut app);
+        if let Some(e) = app.take_xb_log() {
+            // XB-20.6: every crossband start and stop, with who and why, in the cable log
+            bringup::linef(|b| {
+                b.push(b"xb: ");
+                e.text(b);
+            });
+        }
     }
 }
 
@@ -1825,7 +1656,6 @@ const SAT_SLICE_US: u32 = 8_000;
 
 /// SAT-6: the prediction's speed in the cable log: satellites, propagations, the time it took and the time it ran
 /// (the on-radio check of SAT-6's estimate).
-#[inline(never)]
 fn sat_log(app: &ferrite_app::App, ms: u32, busy_us: u64) {
     let (sats, props) = app.sat_stats();
     let each = if props == 0 { 0 } else { (busy_us * 10 / props as u64) as u32 };
@@ -1836,7 +1666,6 @@ fn sat_log(app: &ferrite_app::App, ms: u32, busy_us: u64) {
 }
 
 /// Bring-up log: a key code down or up (with the key it maps to, if any), or a knob step.
-#[inline(never)]
 fn log_input(i: &Input) {
     bringup::linef(|b| match *i {
         Input::Key(keypad::Event::Press(c) | keypad::Event::Release(c)) => {
@@ -1860,7 +1689,6 @@ fn log_input(i: &Input) {
 }
 
 /// Bring-up log: the receivers' snapshot, a line per slot.
-#[inline(never)]
 fn log_live(l: &LiveAll) {
     for (i, s) in l.slots.iter().enumerate() {
         bringup::linef(|b| {
@@ -1951,7 +1779,7 @@ fn ssb_bundle() -> Option<(ferrite_core::ssb::Patch, &'static [u8])> {
     // Linker symbols: only their addresses are used.
     let end = core::ptr::addr_of!(__sidata) as u32 + (core::ptr::addr_of!(__edata) as u32 - core::ptr::addr_of!(__sdata) as u32);
     let top = end.div_ceil(1024) * 1024;
-    for at in (0..8).map(|k| top + 4096 - 1024 * k) {
+    for at in (0..4).map(|k| top - 1024 * k) {
         let h = crate::hal::sys::mcu_flash(at, ferrite_core::ssb::HEADER as u32)?;
         if let Some(p) = ferrite_core::ssb::bundle(h.try_into().ok()?) {
             return Some((p, crate::hal::sys::mcu_flash(at + ferrite_core::ssb::HEADER as u32, p.len)?));
@@ -1992,54 +1820,6 @@ fn linkz_bench() -> [u32; 11] {
         (v[5], v[6], v[7]) = (v[5] + n as u32, v[6] + c1.wrapping_sub(c0), v[7] + c2.wrapping_sub(c1));
     }
     v
-}
-
-/// Static storage for `App` (initialized once at boot out-of-line so `App::new`'s return temporary
-/// does not inflate `ui::task`'s steady-state stack frame).
-#[inline(never)]
-fn init_app(set: &'static mut ferrite_app::settings::Settings) -> &'static mut App {
-    use core::mem::MaybeUninit;
-    use core::sync::atomic::AtomicBool;
-    static TAKEN: AtomicBool = AtomicBool::new(false);
-    static mut APP: MaybeUninit<App> = MaybeUninit::uninit();
-    assert!(!TAKEN.swap(true, Relaxed));
-    unsafe { App::init_in_place(core::ptr::addr_of_mut!(APP) as *mut App, set, store::last_alert()) }
-}
-
-/// Static storage for `Ports`, `Aprs`, and `Decode` so their construction temporaries
-/// do not stay in `ui::task`'s steady-state poll stack frame.
-#[inline(never)]
-fn init_ports() -> &'static mut Ports {
-    use core::mem::MaybeUninit;
-    use core::sync::atomic::AtomicBool;
-    static TAKEN: AtomicBool = AtomicBool::new(false);
-    static mut PORTS: MaybeUninit<Ports> = MaybeUninit::uninit();
-    assert!(!TAKEN.swap(true, Relaxed));
-    unsafe { Ports::init_in_place(core::ptr::addr_of_mut!(PORTS) as *mut Ports) }
-}
-
-struct UiState {
-    dev: Device,
-    live: LiveAll,
-    logged: (LiveAll, Instant),
-    gps: crate::tasks::gps::GpsUi,
-}
-
-#[inline(never)]
-fn init_ui_state() -> &'static mut UiState {
-    use core::mem::MaybeUninit;
-    use core::sync::atomic::AtomicBool;
-    static TAKEN: AtomicBool = AtomicBool::new(false);
-    static mut STATE: MaybeUninit<UiState> = MaybeUninit::uninit();
-    assert!(!TAKEN.swap(true, Relaxed));
-    unsafe {
-        (*core::ptr::addr_of_mut!(STATE)).write(UiState {
-            dev: Device { tx_built: cfg!(feature = "tx"), bench: cfg!(feature = "bench"), battery_pct: 100, ..Default::default() },
-            live: LiveAll::default(),
-            logged: (LiveAll::default(), Instant::now()),
-            gps: crate::tasks::gps::GpsUi::new(),
-        })
-    }
 }
 
 /// The canvas's band hook (`ferrite_ui::canvas::set_band_hook`): after each band reaches the panel. SAFE-8.4 (#559):
