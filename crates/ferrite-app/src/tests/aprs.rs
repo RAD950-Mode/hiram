@@ -805,12 +805,12 @@ fn a_message_to_you_plays_the_message_sound() {
     assert!(CHIMES[0][0].1 == 0 && (1..CHIMES.len()).all(|i| (100..=600).contains(&ms(i))), "short sounds");
 }
 
-/// APRS-6.6: with Popups on (0 4 4), a message to you on home shows the message card (the sender and the text) in
+/// APRS-6.6: with Message card on (0 4 8), a message to you on home shows the message card (the sender and the text) in
 /// place of the toast; it counts in the envelope and the log as before and isn't read by the card.
 #[test]
 fn message_card_on_home() {
     let mut a = A::new();
-    assert!(a.app.set.popups, "Popups on by default");
+    assert!(a.app.set.msg_card, "APRS-6.7: Message card on by default");
     let inbox = a.app.badge();
     a.app.notify_message(b"VE7GPL-9", b"Meet at the trailhead at noon, bring the spare battery please");
     a.wait(200);
@@ -823,17 +823,51 @@ fn message_card_on_home() {
     assert!(matches!(a.app.screen(), Screen::MsgCard(_)), "stays until a key");
 }
 
-/// APRS-6.6: with Popups off, a message to you is the toast, as before; no card.
+/// APRS-6.7: with Message card off (0 4 8), a message to you is the toast, as before; no card.
 #[test]
-fn message_toast_with_popups_off() {
+fn message_toast_with_message_card_off() {
     let mut a = A::new();
-    a.app.set.popups = false;
+    a.app.set.msg_card = false;
     a.app.notify_message(b"VE7GPL", b"hello");
     a.wait(200);
     assert!(matches!(a.app.screen(), Screen::Home));
     assert!(a.app.toast_up());
     a.wait(5000);
     assert!(matches!(a.app.screen(), Screen::Home), "no card later either");
+}
+
+/// APRS-6.7: Popups (0 4 4) is the decoders' toasts only: off, a message to you still shows the card, and a page
+/// shows nothing (DEC-7).
+#[test]
+fn popups_off_keeps_the_message_card() {
+    let mut a = A::new();
+    a.app.set.popups = false;
+    a.app.notify_message(b"VE7GPL", b"hello");
+    a.wait(200);
+    assert!(matches!(a.app.screen(), Screen::MsgCard(_)), "the card: {:?}", a.app.screen());
+    a.tap(Key::Exit);
+    a.app.notify_decode(b"Pager", b"a page");
+    a.wait(200);
+    assert!(!a.app.toast_up(), "DEC-7: no toast for a page");
+}
+
+/// APRS-6.7: MENU 0 4 8 is Message card, beside Popups (0 4 4); OK turns it off, and then a message is a toast.
+#[test]
+fn message_card_from_its_path() {
+    use crate::screens::groups::{items, Group};
+    assert_eq!(items(4, 0).iter().nth(7).map(|e| e.name()), Some("Message card"));
+    let mut a = A::new();
+    a.press(Key::Menu, 1500);
+    for d in [4, 8] {
+        a.tap(Key::Digit(d));
+    }
+    assert!(matches!(a.app.screen(), Screen::Group(Group { g: 4, sub: 0, row: 7 })), "{:?}", a.app.screen());
+    a.tap(Key::Menu);
+    assert!(!a.app.set.msg_card, "OK turns it off");
+    a.press(Key::Exit, 1500);
+    a.app.notify_message(b"VE7GPL", b"hello");
+    a.wait(200);
+    assert!(matches!(a.app.screen(), Screen::Home) && a.app.toast_up(), "{:?}", a.app.screen());
 }
 
 /// APRS-6.6: a message arriving in a menu waits until home is back; one arriving while keyed waits for the unkey.
@@ -1306,4 +1340,27 @@ fn kiss_burst_takes_what_fits() {
     q.push(&ax25(&[b'z'; crate::aprs_live::FRAME_MAX - 16]), 30);
     q.push(&ax25(&[b'z'; crate::aprs_live::FRAME_MAX - 16]), 30);
     assert_eq!(q.pop_burst(&mut buf).map(|(_, n, _)| n), Some(1));
+}
+
+/// APRS-6.7: Message card's byte is at the settings record's end: kept through a save, and an older record (from
+/// before 0.9.17) loads On, the card, as 0.9.16 showed with Popups at its default.
+#[test]
+fn message_card_is_stored_and_an_older_record_loads_on() {
+    use crate::persist::{Persist, SliceSource, Sink};
+    use crate::settings::Settings;
+    struct V(Vec<u8>);
+    impl Sink for V {
+        fn put(&mut self, b: &[u8]) {
+            self.0.extend_from_slice(b);
+        }
+    }
+    let s = Settings { msg_card: false, ..Settings::DEFAULT };
+    let mut v = V(Vec::new());
+    s.save(&mut v);
+    let mut back = Settings::DEFAULT;
+    back.load(&mut SliceSource(&v.0));
+    assert!(!back.msg_card, "kept");
+    let mut old = Settings::DEFAULT;
+    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::BYTES_0917]));
+    assert!(old.msg_card, "an older record: on");
 }

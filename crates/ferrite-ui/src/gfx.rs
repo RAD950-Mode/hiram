@@ -234,10 +234,11 @@ pub(crate) fn text_row(line: &mut [u16], lut: &[u16; 16], s: &[u8], f: &Font4, x
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn text_rows_part(line: &mut [u16], lut: &[u16; 16], s: &[u8], f: &Font4, (x, x0, baseline): (i32, i32, i32), (y0, y1): (i32, i32), at: &mut RleAt, push: &mut dyn FnMut(&[u16])) {
-    let mut win = Win::default();
+    let mut slot = core::mem::MaybeUninit::uninit();
+    let win = Win::zeroed_in(&mut slot);
     for row in y0..y1 {
         win.rows = (y1 - row) as u16;
-        text_row(line, lut, s, f, x, x0, baseline, row, at, Some(&mut win));
+        text_row(line, lut, s, f, x, x0, baseline, row, at, Some(&mut *win));
         push(line);
     }
 }

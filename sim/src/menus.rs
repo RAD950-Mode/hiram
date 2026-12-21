@@ -11,6 +11,7 @@ const RADIO: &[Option<(&str, Event)>] = &[
     Some(("Beacon: an Automatic Transmit (B)", Event::Beacon)),
     Some(("Station With Another Tone (T)", Event::ToneHint)),
     Some(("Broadcast FM on the Active Slot (R)", Event::FmStation)),
+    Some(("Hidden Transmitter to Hunt (H)", Event::FoxHunt)),
     None,
     Some(("GPS: Off, Searching, Fix (F5)", Event::Gps)),
     Some(("Bluetooth On/Off (F6)", Event::Bluetooth)),

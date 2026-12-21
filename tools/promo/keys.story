@@ -5,9 +5,8 @@
 kind: intro
 title: Keys worth knowing
 left: # for help, hold * for the quick menu, * to mute a slot or turn it off, and hold # to lock the keys.
-seconds: 4
-music: music/chiptune3.wav
-key_gap: 450
+seconds: 5
+key_gap: 900
 ---
 title: # on home: help
 layout: right
@@ -20,11 +19,11 @@ script:
   wait 1200ms
   press #
   wait 6000ms
-hold: 1
+hold: 2.5
 ---
 title: # again pages on
 layout: right
-left: Each # goes on through the help: the home keys, the side keys and PTT, the menu numbers most often wanted, and the manual.
+left: Each # goes on through the help: the home keys, the side keys and PTT, the menu numbers most often wanted, what the LEDs mean, and the manual.
 right: ◀ ▶ page too. BACK goes home.
 script:
   press #
@@ -32,12 +31,14 @@ script:
   press #
   wait 4500ms
   press #
-  wait 5500ms
+  wait 4500ms
+  press #
+  wait 4000ms
   press #
   wait 3500ms
   press BACK
   wait 1500ms
-hold: 1
+hold: 2.5
 ---
 title: Hold * on home: the quick menu
 layout: left
@@ -52,17 +53,19 @@ script:
   wait 1500ms
   knob 2
   wait 1500ms
-hold: 0.5
+hold: 2.5
 ---
 title: Night red, reverse, Bluetooth
 layout: left
-left: PTT B switches to night red and back. PTT A reverses the active slot. PF2 turns Bluetooth on or off, and PF1 steps GPS through Off, Auto and On.
+left: PTT B steps night red, then daylight, then back to your theme. PTT A reverses the active slot. PF2 turns Bluetooth on or off, and PF1 steps GPS through Off, Auto and On.
 right: BACK, * again or 5 seconds without a key closes it.
 script:
   press PTTB
-  wait 2200ms
+  wait 2000ms
   press PTTB
-  wait 1600ms
+  wait 2000ms
+  press PTTB
+  wait 1500ms
   press PTTA
   wait 1800ms
   press PTTA
@@ -79,7 +82,7 @@ script:
   wait 1600ms
   press BACK
   wait 1500ms
-hold: 1
+hold: 2.5
 ---
 title: Tap *: mute
 layout: right
@@ -92,9 +95,10 @@ script:
   wait 4500ms
   press *
   wait 3500ms
-hold: 1
+hold: 2.5
 ---
 title: * * : turn a slot off
+key_gap: 300
 layout: right
 left: Two taps within a second turn the slot off: no chip listens to it, and its watch turns go to the other slots.
 right: * turns it back on. While it is off, transmit on it is refused, with a note saying why.
@@ -105,7 +109,7 @@ script:
   wait 6000ms
   press *
   wait 4000ms
-hold: 1
+hold: 2.5
 ---
 title: Hold #: lock the keys
 layout: right
@@ -119,9 +123,9 @@ script:
   wait 3000ms
   hold #
   wait 3000ms
-hold: 1
+hold: 2.5
 ---
 kind: outro
 title: ferritefw.dev
 left: The user guide has every key: MENU 0 9 8, or the QR code on the Manual page.
-seconds: 5
+seconds: 6

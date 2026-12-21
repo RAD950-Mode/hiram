@@ -195,6 +195,8 @@ macro_rules! settings_fields {
             tx_hpf, preemph, rx_hpf, deemph, spk_gain,
             // 0.9.15's block (TONE-21.5's 0 7 5 8, SND-16's 0 7 5 9): new bytes go after it
             permit_vol, rx_gate,
+            // 0.9.17's (APRS-6.7's 0 4 8): new bytes go after it
+            msg_card,
         } }
     };
 }
@@ -421,7 +423,7 @@ pub(crate) const PERMIT_BYTES: usize = 1 + 4 * ferrite_core::permit::SLOTS;
 /// time, then 0 8 8 6 to 0 8 8 9's four filters), a byte each, and the bytes after them ([`SPK_GAIN_BYTES`], then [`BYTES_0915`]): a test
 /// that cuts a record to an older one's length cuts these too.
 #[cfg(test)]
-pub(crate) const KEYS_DIM_AF_BYTES: usize = 7 + SPK_GAIN_BYTES + BYTES_0915;
+pub(crate) const KEYS_DIM_AF_BYTES: usize = 7 + SPK_GAIN_BYTES + BYTES_0915 + BYTES_0917;
 
 /// VOX-15.4: 0 8 3 2's Speaker mic gain, a byte after the audio filters (0.9.15's block follows).
 #[cfg(test)]
@@ -431,6 +433,10 @@ pub(crate) const SPK_GAIN_BYTES: usize = 1;
 /// the filters (counted in [`KEYS_DIM_AF_BYTES`] too, so a test that cuts back to the talk permit cuts them).
 #[cfg(test)]
 pub(crate) const BYTES_0915: usize = 2;
+
+/// 0.9.17's byte: 0 4 8's Message card (APRS-6.7), after 0.9.15's block (counted in [`KEYS_DIM_AF_BYTES`] too).
+#[cfg(test)]
+pub(crate) const BYTES_0917: usize = 1;
 
 /// The format of [`App::save_state`]; a reader of a different one keeps the defaults. 2 (decision 333): a slot's
 /// zone is 2 bytes; version 1's one byte (255 no zone, 254 Local) still reads, so a settings record copied over

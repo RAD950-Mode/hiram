@@ -813,6 +813,13 @@ impl Radio {
             let _ = self.si.rds_on(d); // BCR-2: station name and radio text
         }
         si_apply(&mut self.si, self.si_opts)?;
+        // BCR-6 (ferrite#679): the chip powers up unmuted (RX_HARD_MUTE 0), so it starts hard-muted, as stock mutes
+        // it whenever it isn't heard; `bcast_audio` unmutes it on its next tick if it plays. Without this a muted
+        // broadcast slot left it playing, and each time another slot or the key-up's end opened the speaker the
+        // broadcast came through with it.
+        self.si.mute(true, d)?;
+        self.si_heard = false;
+        self.live.bcast_heard = false;
     }
     if let Some(f) = freq {
         self.si.tune_start(f, Sideband::Usb, d)?;
@@ -1000,18 +1007,17 @@ impl Radio {
     }
 }
 
-/// Static backing store for the Radio task's state so constructing `Radio` (~1.8 KB) never bloats
-/// `radio::task::poll`'s interrupt stack frame on every preemption (SAFE-8.3).
-#[inline(never)]
-fn init_radio(bus: I2c) -> &'static mut Radio {
-    use core::mem::MaybeUninit;
-    use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
-    static TAKEN: AtomicBool = AtomicBool::new(false);
-    static mut MEM: MaybeUninit<Radio> = MaybeUninit::uninit();
-    assert!(!TAKEN.swap(true, Relaxed));
-    // SAFETY: called once at startup by the sole Radio task before entering its loop.
-    unsafe {
-        (*core::ptr::addr_of_mut!(MEM)).write(Radio {
+#[embassy_executor::task]
+pub async fn task() {
+    for p in AMP_EN {
+        p.output(false, Mode::OutPp);
+    }
+    let bus = I2c { scl: SI_SCL, sda: SI_SDA, half_us: 5 }; // about 50 kHz
+    bus.init();
+    // SAFE-8.3: made in a frame of its own and kept in a static (`emplace`), not built in this task's frame and
+    // moved into the task (as the UI task's App; Hiram's finding, Dec 2026).
+    let slot = cortex_m::singleton!(: core::mem::MaybeUninit<Radio> = core::mem::MaybeUninit::uninit()).unwrap();
+    let r = super::emplace(slot, || Radio {
         si: Si4732::new(SiBus(bus), SI4732_ADDR),
         wire: ThreeWire::new(Out(BK_SCK), Io(BK_SDA), BusyDelay),
         cs: [Out(BK_CS[0]), Out(BK_CS[1])],
@@ -1181,18 +1187,7 @@ fn init_radio(bus: I2c) -> &'static mut Radio {
         },
         #[cfg(feature = "tx")]
         xb: None,
-        })
-    }
-}
-
-#[embassy_executor::task]
-pub async fn task() {
-    for p in AMP_EN {
-        p.output(false, Mode::OutPp);
-    }
-    let bus = I2c { scl: SI_SCL, sda: SI_SDA, half_us: 5 }; // about 50 kHz
-    bus.init();
-    let r = init_radio(bus);
+    });
     // Start from the safe state: every path low, the relay released (board start-up set them low already).
     let mut s = Steps::default();
     r.path.safe(now_ms() as u32, &mut s);

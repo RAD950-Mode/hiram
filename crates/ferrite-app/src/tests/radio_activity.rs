@@ -2234,7 +2234,7 @@ fn random_use_keeps_modes_in_step() {
             seen.insert(std::format!("{m:?}"));
             assert_eq!(m, t.app.wanted_mode(), "seed {seed} step {step} ({what}): reconciled");
             assert_eq!(radio, (kind(m), t.app.radio.fm_on), "seed {seed} step {step} ({what}): the Radio task runs what the app thinks");
-            let fm = m == Mode::Fm || m == Mode::Strip && t.app.bcast_slot().is_some();
+            let fm = m == Mode::Fm || m == Mode::Strip && t.app.bcast_plays(); // BCR-6.1: not an off slot
             assert_eq!(t.app.radio.fm_on, fm, "seed {seed} step {step} ({what}): the broadcast plays in FM, or beside the strip");
             if radio == (Some(Kind::Sweep), true) {
                 beside += 1;
@@ -2243,7 +2243,7 @@ fn random_use_keeps_modes_in_step() {
             }
             let mode_screen = |s: &Screen| matches!(s, Screen::Scope(_) | Screen::ToneSearch(_) | Screen::Counter(_) | Screen::Hf(_) | Screen::Crossband(_) | Screen::Sat(_) | Screen::Acars(_));
             if t.app.screen() == Screen::Home && t.app.set.layout == 0 && !t.app.back.iter().flatten().any(mode_screen) {
-                let want = if t.app.bcast_slot().is_some() && t.app.radio.keyed.is_none() { Mode::Fm } else { Mode::Off };
+                let want = if t.app.bcast_plays() && t.app.radio.keyed.is_none() { Mode::Fm } else { Mode::Off };
                 assert_eq!(m, want, "seed {seed} step {step} ({what}): home is normal receive, or the broadcast slot's");
             }
             if let Some(b) = t.app.bcast_slot() {
@@ -3095,7 +3095,7 @@ fn speaker_mic_gain_is_its_own_setting() {
     got.load(&mut SliceSource(&v.0));
     assert_eq!((got.mic_gain, got.spk_gain), (7, 12));
     let mut old = crate::settings::Settings::DEFAULT;
-    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::SPK_GAIN_BYTES - crate::persist::BYTES_0915]));
+    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::SPK_GAIN_BYTES - crate::persist::BYTES_0915 - crate::persist::BYTES_0917]));
     assert_eq!((old.mic_gain, old.spk_gain, old.deemph), (7, 9, t.app.set.deemph), "before 0 8 3 2: 9, the rest in place");
     let mut bad = crate::settings::Settings { spk_gain: 0, ..crate::settings::Settings::DEFAULT };
     bad.sanitize();

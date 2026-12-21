@@ -1480,6 +1480,33 @@ impl Session {
                     self.stream_frame(app, store, dev, live, out);
                     return;
                 }
+                // SAFE-8.3: handle `MORE` and `UI` before `Session::handle` so its 800+ B frame never sits under
+                // `uistate::line_all` -> `App::render_texts` (the UI task's deepest link path).
+                if matches!(ty, msg::MORE | msg::UI) {
+                    let mut o = Out { a: &mut ans, n: 1 };
+                    let s = if !self.authorised(app) {
+                        Status::NotAuthorised
+                    } else if ty == msg::MORE {
+                        self.more(app, store, dev, live, &mut o);
+                        Status::Ok
+                    } else {
+                        match p[..pl].first().copied().unwrap_or(0) {
+                            #[cfg(feature = "pixel-mirror")]
+                            0 | 3 => Status::Refused,
+                            w @ (0..=4) => {
+                                self.run = Run::List(UI_LISTS[w as usize], 0);
+                                self.more(app, store, dev, live, &mut o);
+                                Status::Ok
+                            }
+                            _ => Status::BadArg,
+                        }
+                    };
+                    o.a[0] = s as u8;
+                    let len = o.n;
+                    (self.have, self.rn) = (false, 0);
+                    self.send(ty, seq, &ans[..len], out);
+                    return;
+                }
                 let len = self.handle(app, store, dev, live, now, ty, &p[..pl], &mut ans);
                 // While keyed in real RF under TX-43 (UART4 TX held), USB Polar voice push chunks
                 // (`PHASED_IQ` subcmd 13 with sample bytes) are fire-and-forget: skip writing a held
@@ -1768,23 +1795,7 @@ impl Session {
                 }
             },
             msg::CMD => self.command(app, st, dev, live, p, &mut o),
-            msg::MORE => {
-                self.more(app, st, dev, live, &mut o);
-                Status::Ok
-            }
-            // LINK-19: what the screen shows, as the terminal's `ui` (or `ui keys`) prints it.
-            // what=2: the compact one-line status (`ui status`), for a slow link; 4 the radio itself (LINK-19.6).
-            msg::UI => match p.first().copied().unwrap_or(0) {
-                // LINK-80: the RM-08 mirrors its screen as pixels over USB; the screen's description isn't built
-                #[cfg(feature = "pixel-mirror")]
-                0 | 3 => Status::Refused,
-                w @ (0..=4) => {
-                    self.run = Run::List(UI_LISTS[w as usize], 0);
-                    self.more(app, st, dev, live, &mut o);
-                    Status::Ok
-                }
-                _ => Status::BadArg,
-            },
+            msg::MORE | msg::UI => Status::BadArg, // handled in `poll` above `Session::handle`'s frame (SAFE-8.3)
             msg::SUBSCRIBE => self.subscribe(app, st, now, p, &mut o),
             msg::HEARD => sub::heard(st, p, &mut o),
             msg::MSGS => sub::msgs(st, p, &mut o),

@@ -352,6 +352,7 @@ fn event(s: &str) -> Event {
         "fm" => Event::FmStation,
         "spkmic" => Event::SpeakerMic,
         "tonehint" => Event::ToneHint,
+        "fox" => Event::FoxHunt,
         _ => panic!("no event {s:?}"),
     }
 }

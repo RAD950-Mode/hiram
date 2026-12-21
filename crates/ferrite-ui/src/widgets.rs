@@ -300,15 +300,20 @@ pub fn freq_centred(
     fg_small: u16,
     bg: u16,
 ) -> i32 {
-    let mut b = [0u8; 16];
-    let n = freq::format(f & !freq::NAMED, &mut b);
-    let split = n.saturating_sub(3);
-    let tail = if f & freq::NAMED == 0 { &b[split + 1..n] } else { &[] };
-    let w = text4_width(&b[..split], big) + 4 + text4_width(tail, small);
+    let w = freq_width(f, big, small);
     let sx = (x + (x_end - x - w) / 2).max(x);
     let (y0, y1) = (baseline - digit_h(big), baseline + 1);
     lcd.fill(x, y0, sx - x, y1 - y0, bg);
     self::freq(lcd, sx, x_end, baseline, f, big, small, fg, fg_small, bg)
+}
+
+/// How wide [`freq`] draws `f` when its small digits fit: "146.520", 4 px, "00".
+pub fn freq_width(f: Freq10, big: &'static Font4, small: &'static Font4) -> i32 {
+    let mut b = [0u8; 16];
+    let n = freq::format(f & !freq::NAMED, &mut b);
+    let split = n.saturating_sub(3);
+    let tail = if f & freq::NAMED == 0 { &b[split + 1..n] } else { &[] };
+    text4_width(&b[..split], big) + 4 + text4_width(tail, small)
 }
 
 /// Height of a digit above the baseline.

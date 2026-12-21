@@ -2107,6 +2107,10 @@ fn card<S: ChannelStore>(app: &App, cx: &Cx<S>, s: u8, d: &mut Desc) {
     let pl = screens::home::place_now(app, s, cx.live, cx.store);
     let fits = match app.home_layout() {
         2 if const { ferrite_ui::panel::W <= ferrite_ui::panel::H } => screens::layouts::place_fits(pl.as_bytes(), t.as_bytes(), crate::screens::transmit::power_name(app, s).as_bytes()),
+        // the watch layout's big card: after a split's TX frequency where it fits (ferrite#682)
+        0 if const { ferrite_ui::panel::W <= ferrite_ui::panel::H } && s == app.active => {
+            !name.is_empty() && screens::home::place_beside(app.label(s, app.shown_freq(s, cx.live)), screens::home::split_tx(&cfg, lv.scanning).as_bytes(), pl.as_bytes(), ferrite_ui::panel::W - 14)
+        }
         0..=2 => !name.is_empty(),
         _ => false,
     };
@@ -2361,4 +2365,22 @@ pub fn radio_line<S: ChannelStore>(app: &App, st: &S, dev: &Device, i: u16, l: &
         _ => return false,
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrite_ui::panel::Panel;
+
+    /// SAFE-8.3: the readback's text listener is off the screen, so the regions drawn for it go straight through and
+    /// no band buffer (3.75 KB) is made under `App::render_texts`. `tools/stackcheck.py` leaves the bands out of that
+    /// path on this account (its `NOT_UNDER`): were the listener on the screen, the readback would stack a band on
+    /// the link's frames.
+    #[test]
+    fn readback_panel_is_offscreen() {
+        let mut out = Line::new();
+        let mut d = Desc { want: 0, n: 0, out: &mut out, got: false, bare: true };
+        let l = Listener { d: &mut d, k: 0, row: None, open: false, on: false, style: (0, 0, 0), win: (0, 0, 0, 0), bg: 0 };
+        assert!(l.offscreen());
+    }
 }

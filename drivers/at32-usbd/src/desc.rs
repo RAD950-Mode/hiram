@@ -53,6 +53,37 @@ pub static DEVICE_AUDIO: [u8; 18] = [
     0x12, 0x01, 0x00, 0x02, 0xEF, 0x02, 0x01, 0x40, 0x3C, 0x2E, 0x45, 0x57, 0x00, 0x02, 0x01, 0x02, 0x03, 0x01,
 ];
 
+/// The whole composite's device (LINK-80): [`DEVICE_AUDIO`] with bcdUSB 2.01, so Windows reads the BOS descriptor
+/// ([`BOS`]) and from it the MS OS 2.0 set ([`MS_OS_20`]) that binds WinUSB to the screen mirror's vendor interface
+/// 6. Without it Windows lists that interface with a driver error (code 28; the RM-08 on Windows 11, Dec 20, 2026).
+/// macOS and Linux ignore both.
+pub static DEVICE_FULL: [u8; 18] = [
+    0x12, 0x01, 0x01, 0x02, 0xEF, 0x02, 0x01, 0x40, 0x3C, 0x2E, 0x45, 0x57, 0x00, 0x02, 0x01, 0x02, 0x03, 0x01,
+];
+
+/// The vendor request that reads [`MS_OS_20`] (bmRequestType 0xC0, this bRequest, wIndex 7), named in [`BOS`].
+pub const MS_VENDOR_CODE: u8 = 0x20;
+/// MS OS 2.0's wIndex for the descriptor set.
+pub const MS_OS_20_INDEX: u16 = 7;
+
+/// The BOS descriptor (type 0x0F): one platform capability, Microsoft's OS 2.0 UUID
+/// {D8DD60DF-4589-4CC7-9CD2-659D9E648A9F}, Windows 8.1 and later, the set's length and [`MS_VENDOR_CODE`].
+pub static BOS: [u8; 33] = [
+    0x05, 0x0F, 0x21, 0x00, 0x01, // BOS: 33 bytes, one capability
+    0x1C, 0x10, 0x05, 0x00, // platform capability, 28 bytes
+    0xDF, 0x60, 0xDD, 0xD8, 0x89, 0x45, 0xC7, 0x4C, 0x9C, 0xD2, 0x65, 0x9D, 0x9E, 0x64, 0x8A, 0x9F, // the UUID
+    0x00, 0x00, 0x03, 0x06, // Windows 8.1
+    MS_OS_20.len() as u8, 0x00, MS_VENDOR_CODE, 0x00, // the set's length, its vendor code, no alternate enumeration
+];
+
+/// The MS OS 2.0 descriptor set: configuration 0, the function from interface [`MIRROR_IF`], compatible ID "WINUSB".
+pub static MS_OS_20: [u8; 46] = [
+    0x0A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x06, 46, 0x00, // set header: Windows 8.1, 46 bytes
+    0x08, 0x00, 0x01, 0x00, 0x00, 0x00, 36, 0x00, // configuration subset: index 0, 36 bytes
+    0x08, 0x00, 0x02, 0x00, MIRROR_IF, 0x00, 28, 0x00, // function subset: interface 6, 28 bytes
+    0x14, 0x00, 0x03, 0x00, b'W', b'I', b'N', b'U', b'S', b'B', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, // compatible ID
+];
+
 /// The audio function's endpoints: 0x82 IN (radio to PC) and 0x03 OUT (PC to radio), isochronous, a packet each
 /// frame of up to [`AUDIO_PACKET`] bytes (17 16-bit samples: 16 kHz is 16 a frame, one more for an asynchronous
 /// source catching up).

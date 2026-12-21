@@ -9,7 +9,6 @@ use crate::screens::Cx;
 use crate::chan::ChannelStore;
 use crate::slot::{self, card_tone, mode_chip, shift_chip, shift_text};
 use crate::App;
-use ferrite_core::freq::Freq10;
 use ferrite_core::msg::{LiveAll, SLOTS};
 use ferrite_ui::canvas;
 use ferrite_ui::panel::Panel;
@@ -505,13 +504,19 @@ fn draw_card(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>, 
     let mut head = Buf::<32>::new();
     app.head_text(s, live, cx.store, &mut head);
     let cfg = app.card_cfg(s, *app.slots[s as usize].cfg(), live, cx.store);
-    if big && cfg.split && !lv.scanning {
-        // A split's TX frequency takes the band's place in the header: its chip slot only says SPLIT.
+    // Channel mode puts the name first, the frequency small under it (HOME-4); a VFO, a scan or a channel
+    // without a name shows the frequency large.
+    let name = app.card_name(s, live, cx.store);
+    // A split's TX frequency (its chip slot only says SPLIT): beside the small frequency under a channel's name, so
+    // the header keeps the zone as the compact cards' do (ferrite#682); in the band's place in the header where the
+    // frequency is large (a VFO, a channel without a name), which leaves no room beside it.
+    let tx = if big { split_tx(&cfg, lv.scanning) } else { Buf::new() };
+    if !tx.is_empty() && name.is_empty() {
         let n = head.as_bytes().iter().position(|&c| c == b' ').unwrap_or(head.len());
         let mut h = Buf::<32>::new();
         h.push(&head.as_bytes()[..n]);
-        h.push(" \u{b7} TX ".as_bytes());
-        h.push(slot::mhz3(cfg.offset.max(0) as Freq10).as_bytes());
+        h.push(" \u{b7} ".as_bytes());
+        h.push(tx.as_bytes());
         head = h;
     }
     // Header rows: y+7..y+24 on the big card, y+5..y+22 on the compact ones (their digits start at y+25).
@@ -618,19 +623,16 @@ fn draw_card(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>, 
         return;
     }
     if kind == 2 {
-        let name = app.card_name(s, live, cx.store); // BCR-26.9: a saved channel's name, as other cards
+        // BCR-26.9: a saved channel's name, as other cards
         bcast_card(app, lcd, live, s, y, big, &name);
         return;
     }
     let f = app.shown_freq(s, live);
     let fl = app.label(s, f); // VFO-18.2
-    // Channel mode puts the name first, the frequency small under it (HOME-4); a VFO, a scan or a channel
-    // without a name shows the frequency large.
-    let name = app.card_name(s, live, cx.store);
     if big {
         // HOME-19: the channel's distance and direction right of the small frequency (only under a name)
         let pl = if name.is_empty() { Buf::new() } else { place(app, s, live, cx.store) };
-        if let Some(clear) = app.dirty_shape(R_FREQ + p, Mix::new().h(&fl).h(&name).h(&pl).get(), name.is_empty()) {
+        if let Some(clear) = app.dirty_shape(R_FREQ + p, Mix::new().h(&fl).h(&name).h(&pl).h(&tx).get(), name.is_empty()) {
             redraw_box!(clear, lcd, (15, y + 28, 211, 49, SURFACE), {
                 if name.is_empty() {
                     w::freq(lcd, 15, 226, y + 67, fl, &DIG_46, &DIG_28, FREQ, SUB, SURFACE);
@@ -639,8 +641,7 @@ fn draw_card(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>, 
                     let nb = name.as_bytes();
                     let (font, base) = if text4_width(nb, &NAME_26) <= 211 { (&NAME_26, y + 54) } else { (&NAME_22, y + 52) };
                     w::field(lcd, 15, 211, y + 29, y + 60, base, w::fit(nb, font, 211), &w::st(font, TEXT, SURFACE, Align::Left));
-                    let pw = place_field(lcd, 226, y + 61, y + 77, y + 75, pl.as_bytes(), SURFACE);
-                    w::freq(lcd, 15, 226 - pw, y + 75, fl, &DIG_17, &DIG_17, SUB, SUB, SURFACE);
+                    name_freq_line(lcd, 226, (y + 61, y + 77, y + 75), y + 75, fl, tx.as_bytes(), pl.as_bytes()); // "TX 144.510" beside a split's frequency
                 }
             });
         }

@@ -208,16 +208,24 @@ pub fn deinit(id: usize) {
     super::modify_shared(u.en_reg, u.en_bit, 0);
 }
 
+/// Each byte of `data` out of port `id` as its data register frees. SAFE-8.7: each byte's wait is bounded by a few
+/// byte times at the port's rate ([`flush_cycles`]); a port that stops taking them ends the send, the rest dropped.
+///
+/// [`flush_cycles`]: ferrite_core::clocktree::flush_cycles
 pub fn write(id: usize, data: &[u8]) {
     let base = HW[id].base;
     if rd(base + USART_CTRL1) & USART_CTRL1_UEN == 0 {
         return;
     }
-    TX_BYTES[id].fetch_add(data.len() as u32, Relaxed);
-    for &b in data {
-        while rd(base + USART_STS) & USART_STS_TDBE == 0 {}
-        wr(base + USART_DT, b as u32);
-    }
+    let budget = ferrite_core::clocktree::flush_cycles(clock::sysclk_hz(), RATE[id].load(Relaxed), 0);
+    let sent = ferrite_core::clocktree::send_bounded(
+        data,
+        &mut super::time::cycles,
+        budget,
+        &mut || rd(base + USART_STS) & USART_STS_TDBE != 0,
+        &mut |b| wr(base + USART_DT, b as u32),
+    );
+    TX_BYTES[id].fetch_add(sent as u32, Relaxed);
 }
 
 /// The transmit data register is free: a byte written now goes without waiting. Bluetooth's 9600 baud takes about

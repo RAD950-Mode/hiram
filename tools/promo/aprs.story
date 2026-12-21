@@ -6,13 +6,13 @@
 kind: intro
 title: APRS on Ferrite
 left: Position, messages and a decoder that holds its own, on the radio itself.
-seconds: 4
-music: music/chiptune3.wav
-key_gap: 350
+seconds: 5
+key_gap: 900
 ---
 title: APRS on slot C
+hold: 2.5
 layout: right
-left: MENU 0 5 3 puts APRS mode on slot C.
+left: MENU 0 5 3 puts APRS mode on slot C, on 2 m or 70 cm.
 right: A and B stay yours: listen, scan and talk as usual while C watches the APRS frequency, on its small card.
 setup: home
 script:
@@ -26,41 +26,50 @@ script:
 ---
 title: The APRS card
 layout: left
-left: SLOT to C and the card grows: stations heard, and in the last hour; the newest two with their age, distance and bearing.
-right: Unread messages take the second row. The header says Muted while packets are decoded, not heard, and who gets the VHF chip first.
+left: SLOT to C and the card grows: stations heard and the rate per hour, the newest with its age, distance and bearing.
+right: Unread messages take the next row, then the digipeater that repeated your last beacon. || OK opens the heard list; hold MENU the APRS list.
 setup: wait 20s
 script:
   wait 800ms
   press SLOT
   wait 300ms
   press SLOT
-  wait 7000ms
-hold: 2
+  wait 6000ms
+hold: 3
 ---
-title: Beacons, and who heard them
+title: Who's around
 layout: right
-left: Every 5 minutes (0 5 6 1): the first goes at once, and the card counts down to the next. Beacon now is OK 4 OK.
-right: The card names the digipeater that repeated your last beacon; the Sent page (OK 3) lists your last 20 and who repeated each.
+left: The heard list: each station with its own symbol, its distance and direction, and the path it came by.
+right: OK opens one: position, course, Mic-E status, comment and its last message, with an arrow pointing to it. # saves it as a waypoint.
 setup: wait 300ms
 script:
-  wait 600ms
-  menu 0 5 6 1
-  wait 700ms
-  knob 4
-  wait 900ms
-  home
-  wait 3500ms
+  wait 800ms
   press OK
-  wait 300ms
-  press 3
   wait 2500ms
-hold: 2
+  press OK
+  wait 3500ms
+hold: 3
+---
+title: Beacons, and who heard them
+layout: left
+left: Timed (0 5 6 1) or smart, paced by your speed, with walking, cycling and driving presets. Hold V/M on the APRS card to send one now.
+right: The card names the digipeater that repeated your last beacon; the Sent page (hold MENU, 3) lists your last 20 and who repeated each.
+setup: press BACK; press BACK; home
+script:
+  wait 800ms
+  hold VM
+  wait 3000ms
+  hold MENU
+  wait 900ms
+  press 3
+  wait 3000ms
+hold: 3
 ---
 title: Telemetry in the comment
 layout: right
 left: 0 5 6 4 adds the battery, the radio's temperature and the beacon power in watts to the end of your comment.
 right: One ordinary position report that every map and radio shows as it is: no extra packets.
-setup: menu 0 5 5 3; type 66; press HASH; type 843; press HASH; type 7623; press OK; home
+setup: home; press SLOT; menu 0 5 5 3; type 66; press STAR; type 843; press STAR; type 7623; press OK; home
 script:
   wait 600ms
   menu 0 5 5
@@ -69,7 +78,7 @@ script:
   wait 600ms
   knob 1
   wait 3500ms
-hold: 2.5
+hold: 3.5
 # The packet as the firmware builds it for the sample radio (VA7FER, SSID 7, the default path and Person symbol,
 # the sample's 3D fix at 74 m, 7.7 V and 24 C from the simulator, Low = 0.5 W, comment "On the road"): printed by a
 # throwaway test calling aprs_live.rs's beacon (tick) with these inputs, and the comment as uaprs's parser reads it
@@ -105,20 +114,18 @@ script:
   press DOWN
   press OK
   wait 2000ms
-hold: 2
+hold: 3
 ---
 title: Messages
 layout: right
-left: OK 1 on the APRS card: your messages and where each stands, new, pending, acked, retrying or failed.
+left: Messages (0 5 2): your conversations and where each stands: new, pending, acked, retrying or failed.
 right: # writes one. Predictive text, quick messages and punctuation on 1: Hello, see you!
 # Typing reads better quicker than menu steps.
-key_gap: 150
+key_gap: 500
 setup: home
 script:
   wait 600ms
-  press OK
-  wait 300ms
-  press 1
+  menu 0 5 2
   wait 1800ms
   press HASH
   wait 900ms
@@ -128,12 +135,13 @@ script:
   wait 300ms
   press 1
   press 1
-  wait 500ms
-  press HASH
+  wait 900ms
+  press STAR
   type 733
-  press HASH
+  wait 900ms
+  press STAR
   type 968
-  wait 300ms
+  wait 900ms
   press 1
   press 1
   press 1
@@ -141,13 +149,38 @@ script:
   wait 900ms
   press PTT
   wait 2200ms
-hold: 2
+hold: 2.5
+---
+title: A message to you
+layout: left
+left: A message to you shows as a card on home: who sent it, how far away and which way, and the whole text.
+right: It waits until you're back on home and stays until a key. OK replies.
+setup: home
+script:
+  wait 800ms
+  event message
+  wait 3500ms
+hold: 2.5
+---
+title: Traffic
+layout: right
+left: Traffic (hold MENU, 8 on the APRS card): every packet heard lately, of every kind, newest first.
+right: Messages between other stations, acks, positions, weather, telemetry, objects and IGate traffic, a row each.
+setup: press BACK; home; press SLOT; press SLOT
+script:
+  wait 800ms
+  hold MENU
+  wait 900ms
+  press 8
+  wait 3500ms
+hold: 3
 ---
 title: And more
+hold: 2.5
 layout: left
-left: Mic-E beacons with a status (0 5 5 7), a digipeater, and a KISS TNC over Bluetooth or the cable.
-right: It answers station queries, and sends a beacon after you talk if you want one.
-setup: home
+left: Mic-E beacons with a status (0 5 5 7), a digipeater, a KISS TNC over Bluetooth or the cable, and Hybrid mode for apps that run their own APRS.
+right: Auto reply, answers to station queries, and APRS from satellites while a pass page is open.
+setup: press BACK; press BACK; home; press SLOT
 script:
   wait 600ms
   menu 0 5 5 7
@@ -158,14 +191,14 @@ script:
 kind: intro
 title: 411 packets, off the air
 left: 45 minutes of real APRS, through the radio's own receive path: 411 packets. Dire Wolf 1.8.1 on its default settings: 353. A second recording: 394 against 367. In about 1.7 KB of RAM.
-seconds: 7
+seconds: 8
 ---
 kind: intro
 title: 1,011 and 1,007 packets
 left: The WA8LMF TNC Test CD, tracks 1 and 2. Dire Wolf 1.8.1, default: 1,005 and 982. The best ESP32 decoder: 1,006 and 997. The KPC-3+ hardware TNC: 989 and 925.
-seconds: 7
+seconds: 8
 ---
 kind: outro
 title: ferritefw.dev
 left: Free and Source Included.
-seconds: 5
+seconds: 6

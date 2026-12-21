@@ -169,6 +169,10 @@ pub struct Slot {
     /// [`MODE_UNSET`] on a band not left yet, which comes up in its region default. Nibbles keep the settings record
     /// at six to a flash sector (decision 377).
     pub modes: u32,
+    /// The step last used on each band (VFO-1.2, ferrite#650), a nibble each like [`Slot::modes`], [`MODE_UNSET`]
+    /// on a band not left yet. Kept while the radio is on, not saved (the settings record has no room for it):
+    /// after a power cycle the other bands come up on their region default step.
+    pub steps: u32,
     pub zone: ZoneId,
     /// Position in the zone.
     pub pos: u16,
@@ -189,7 +193,7 @@ impl Slot {
         let b = &BANDS[band_near(f)];
         cfg.mode = b.mode;
         cfg.step = b.step;
-        Slot { vfo_mode: true, vfo: f, cfg, mem, modes: MODES_UNSET, zone: 0, pos: 0, ch: None, clar: 0 }
+        Slot { vfo_mode: true, vfo: f, cfg, mem, modes: MODES_UNSET, steps: MODES_UNSET, zone: 0, pos: 0, ch: None, clar: 0 }
     }
 
     /// The mode kept for band `b` (VFO-1.1): an index into [`crate::slot::MODES`], or [`MODE_UNSET`].
@@ -202,14 +206,28 @@ impl Slot {
         self.modes = self.modes & !(15 << sh) | (m as u32 & 15) << sh;
     }
 
-    /// The VFO goes from band `old` to band `new` (VFO-1.1): the mode it had on `old` is kept for it, and the one
-    /// last used on `new` comes back, its region default on a first visit; the filter follows the mode (VFO-20).
+    /// The step kept for band `b` (VFO-1.2): an index into [`crate::slot::STEPS`], or [`MODE_UNSET`].
+    pub fn kept_step(&self, b: usize) -> u8 {
+        (self.steps >> (4 * (b % BANDS.len()))) as u8 & 15
+    }
+
+    pub(crate) fn keep_step(&mut self, b: usize, st: u8) {
+        let sh = 4 * (b % BANDS.len());
+        self.steps = self.steps & !(15 << sh) | (st as u32 & 15) << sh;
+    }
+
+    /// The VFO goes from band `old` to band `new` (VFO-1.1, VFO-1.2): the mode and step it had on `old` are kept for
+    /// it, and the ones last used on `new` come back, its region defaults on a first visit; the filter follows the
+    /// mode (VFO-20).
     #[inline(never)]
     pub(crate) fn band_mode_change(&mut self, old: usize, new: usize, region: Option<ferrite_core::txplan::Region>) {
         self.keep_mode(old, self.cfg.mode);
+        self.keep_step(old, self.cfg.step);
         let m = self.kept_mode(new);
         self.cfg.mode = if (m as usize) < crate::slot::MODES.len() { m } else { crate::slot::band_mode(new, region) };
         self.cfg.narrow = crate::slot::mode_narrow(self.cfg.mode);
+        let st = self.kept_step(new);
+        self.cfg.step = if (st as usize) < crate::slot::STEPS.len() { st } else { crate::slot::band_step(new, region) };
     }
 
     pub fn on_channel(&self) -> bool {
@@ -361,6 +379,9 @@ pub struct App {
     /// KEY-7.7: PTT B went down while 0 9 1 4 was Off: its release does nothing either, whatever the setting is by
     /// then.
     pub(crate) ptt_b_off: bool,
+    /// KEY-7.7: PTT B keyed (or found keyed) with 0 9 1 4 at Tone burst: the burst is on until it is let go, whatever
+    /// the setting is by then.
+    pub(crate) ptt_b_burst: bool,
     /// The theme in use before night red, for the quick menu's PTT B (0 7 1; RAM only). Bit 7 ([`DAY_STEP`]):
     /// daylight is PTT B's step after night red, so the next press goes back to the theme (HOME-17).
     pub(crate) day_theme: u8,
@@ -643,6 +664,7 @@ impl App {
             qmenu: None,
             ptt_block: 0,
             ptt_b_off: false,
+            ptt_b_burst: false,
             day_theme: 0,
             watch: 1,
             watch_on: 1,
@@ -1181,7 +1203,8 @@ impl App {
     /// VFO), so the transmission goes out on the hit; otherwise on the frequency the scan started from.
     /// The slot a PTT keys (KEY-7): PTT B keys slot B; PTT A and the side connector's key the active slot.
     pub(crate) fn ptt_target(&self, k: u8) -> u8 {
-        if k == ferrite_core::keys::PTT_B { 1 } else { self.active }
+        // KEY-7.7: PTT B at Tone burst keys the active slot, as PTT A
+        if k == ferrite_core::keys::PTT_B && self.set.ptt_b != settings::PTT_B_BURST { 1 } else { self.active }
     }
 
     fn scan_ptt(&mut self, slot: u8, store: &impl ChannelStore) {
@@ -1344,10 +1367,11 @@ impl App {
     }
 
     /// A message to us arrived (APRS-32): the mail badge's count (INBOX-3.1) and its log entry's, with a toast.
-    /// APRS-6.6: with Popups on (0 4 4), the message card in place of the toast, on home now or once home is back.
+    /// APRS-6.6, APRS-6.7: with Message card on (0 4 8), the card in place of the toast, on home now or once home is
+    /// back; Popups (0 4 4) doesn't change it.
     pub fn notify_message(&mut self, head: &[u8], body: &[u8]) {
         self.inbox = self.inbox.saturating_add(1);
-        if self.set.popups {
+        if self.set.msg_card {
             self.log_unread = self.log_unread.saturating_add(1);
             self.card.from.set(head);
             self.card.text.set(body);
@@ -1679,7 +1703,7 @@ impl App {
         self.tick_keys(now, store);
         // KEY-7.7 (ferrite#450): PTT B set Off (0 9 1 4) does nothing: no key-up, no wake, no end to a remote
         // transmission. The quick menu's own PTT B (night red, HOME-17) still works: it never transmits.
-        if key == Key::Ptt(ferrite_core::keys::PTT_B) && self.set.ptt_b == 1 && self.qmenu.is_none() {
+        if key == Key::Ptt(ferrite_core::keys::PTT_B) && self.set.ptt_b == settings::PTT_B_OFF && self.qmenu.is_none() {
             self.ptt_b_off = true;
             return;
         }
@@ -1773,6 +1797,12 @@ impl App {
                 self.scan_ptt(s, store);
             }
             self.screen.ptt(self, true);
+            // KEY-7.7: PTT B at Tone burst sends the burst once something is keyed (TONE-13, as PTT + SIDE2). The
+            // Radio task takes commands in order, so it starts once the key-up is done; a refused key-up drops it.
+            if k == ferrite_core::keys::PTT_B && self.set.ptt_b == settings::PTT_B_BURST && self.radio.keyed.is_some() {
+                self.ptt_b_burst = true;
+                self.out.push(RadioCmd::ToneBurst { on: true });
+            }
         }
     }
 
@@ -1781,6 +1811,9 @@ impl App {
         self.tick_keys(now, store);
         if key == Key::Ptt(ferrite_core::keys::PTT_B) && core::mem::take(&mut self.ptt_b_off) {
             return; // KEY-7.7: the press did nothing, nor does its release (a transmission on PTT A keeps going)
+        }
+        if key == Key::Ptt(ferrite_core::keys::PTT_B) && core::mem::take(&mut self.ptt_b_burst) {
+            self.out.push(RadioCmd::ToneBurst { on: false }); // KEY-7.7: the burst ends before the unkey
         }
         self.lpm_combo_up(key);
         if self.local_ptt_up(key) {

@@ -585,3 +585,33 @@ fn noise_makes_no_packet_misses() {
     assert!(got.is_empty());
     assert!(miss.iter().all(|m| !m.addresses), "{miss:?}");
 }
+
+/// `Demodulator::init` (written in place, Ferrite's SAFE-8.3) decodes as `Demodulator::new` does, repair and FX.25
+/// on: the slot is filled with junk first, so a field `init` missed would show here.
+#[test]
+fn init_in_place_decodes_as_new() {
+    let mut rng = Rng(0x1A17);
+    let frames: Vec<Vec<u8>> = (0..12).map(|i| frame(&mut rng, 20 + i * 7)).collect();
+    let audio = audio(&frames, 24_000, 3.0, 1800.0, &mut rng);
+    let mut cfg = Config::new(24_000);
+    cfg.repair = 4;
+    cfg.fx25 = true;
+    let run = |d: &mut Demodulator| {
+        let mut got = Vec::new();
+        for &x in &audio {
+            d.push(x, |f| got.push(f.to_vec()));
+            if d.pending_fx25().is_some() {
+                got.push(b"fx25".to_vec());
+                d.release_fx25();
+            }
+        }
+        (got, d.take_miss().is_some())
+    };
+    let a = run(&mut Box::new(Demodulator::new(cfg)));
+    let mut slot = Box::new(core::mem::MaybeUninit::<Demodulator>::uninit());
+    // SAFETY: bytes into a MaybeUninit, which holds any bytes.
+    unsafe { slot.as_mut_ptr().cast::<u8>().write_bytes(0xA5, core::mem::size_of::<Demodulator>()) };
+    let b = run(Demodulator::init(&mut slot, cfg));
+    assert!(a.0.len() >= 6, "the reference decoded {} frames", a.0.len());
+    assert_eq!(a, b);
+}

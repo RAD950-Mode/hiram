@@ -12,7 +12,7 @@
 //!   brings a dimmed one back to full brightness, the waking key too (it only wakes).
 //! - **Brightness:** 0 7 4 2's level for the theme (night red its own), as a PWM duty: [`App::backlight_duty`]
 //!   (DISP-16, DISP-23).
-//! - **LEDs:** red while transmitting, green while a slot receives; while the screen is dark, a heartbeat in the
+//! - **LEDs:** red while transmitting, green while a slot receives; while the screen is dark or dimmed, a heartbeat in the
 //!   battery's colour (green above 80 %, yellow = both between the low warning and 80 %, red at or below it):
 //!   one short flash every 5 s, or a double flash every 2 s while a message or alert is unread. A big link transfer
 //!   is tracked (the update's busy note) but lights nothing; only the stock restore flashes green (DISP-30).
@@ -171,7 +171,8 @@ impl App {
         }
         // DISP-30 (decision 537): a link transfer lights nothing. Pocket's catch-up after power-on looked like a
         // fault; only the stock restore, which has its own screen, still flashes (`firmware/src/tasks/restore.rs`).
-        if mode < 2 || !self.dark() {
+        // DISP-15.8: a dimmed screen beats as a dark one does (it stands in for dark).
+        if mode < 2 || !(self.dark() || self.dimmed()) {
             return Leds::default();
         }
         // The heartbeat: one flash in the battery's colour every 5 s, or, while something is unread (DISP-21.1), red,

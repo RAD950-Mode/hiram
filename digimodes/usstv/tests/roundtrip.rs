@@ -413,3 +413,21 @@ fn picked_mode_ignores_open_squelch_noise() {
         }
     }
 }
+
+/// `Decoder::init` (written in place, Ferrite's SAFE-8.3) decodes as `Decoder::new` does: the slot is filled with
+/// junk first, so a field `init` missed would show here; the picture's lines and its end are the same, in noise.
+#[test]
+fn init_in_place_decodes_as_new() {
+    let mode = MODES.iter().find(|m| m.name == "Robot 36").unwrap_or(&MODES[0]);
+    let audio = air(mode, 24_000, 0.05, true);
+    let mut a = Got::default();
+    Decoder::new(24_000).feed(&audio, &mut a);
+    let mut slot = Box::new(core::mem::MaybeUninit::<Decoder>::uninit());
+    // SAFETY: bytes into a MaybeUninit, which holds any bytes.
+    unsafe { slot.as_mut_ptr().cast::<u8>().write_bytes(0xA5, core::mem::size_of::<Decoder>()) };
+    let mut b = Got::default();
+    Decoder::init(&mut slot, 24_000).feed(&audio, &mut b);
+    assert!(a.lines.len() > 100, "the reference decoded {} lines", a.lines.len());
+    assert_eq!((a.mode, a.starts, &a.ended, a.end), (b.mode, b.starts, &b.ended, b.end));
+    assert!(a.lines == b.lines, "the lines differ");
+}

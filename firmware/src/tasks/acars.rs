@@ -24,7 +24,7 @@ impl Acars {
     }
 
     /// One turn of the UI task's loop.
-    #[inline(never)]
+    #[inline(never)] // its buffers (an SSTV line is 640 B) in its own stack frame, not the UI task's (SAFE-8.3)
     pub fn poll(&mut self, app: &App, store: &Store, live: &LiveAll) {
         let want = app.acars_decoding(live);
         if self.on != Some(want) && DSP.try_send(DspCmd::Acars(want)).is_ok() {

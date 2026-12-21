@@ -370,7 +370,7 @@ impl App {
         let rested = self.radio.seen_freq.is_some() && self.now.wrapping_sub(self.radio.freq_at) >= STRIP_REST_MS;
         if matches!(self.screen, Screen::Home) && self.set.layout == 1 && rested && !self.strip_blocked() && !self.strip_paused {
             Mode::Strip
-        } else if self.radio.bcast.is_some() {
+        } else if self.bcast_plays() {
             Mode::Fm
         } else {
             Mode::Off
@@ -402,7 +402,7 @@ impl App {
         let want = self.wanted_mode();
         // The broadcast: in its own mode, or beside the strip (MODE-5). Stopped before, started after the mode's
         // change (MODE-2's order), and left playing while the strip comes and goes.
-        let fm = want == Mode::Fm || want == Mode::Strip && self.radio.bcast.is_some();
+        let fm = want == Mode::Fm || want == Mode::Strip && self.bcast_plays();
         if !fm && self.radio.fm_on {
             self.radio.fm_on = false;
             self.out.push(RadioCmd::Broadcast(BroadcastCmd::Off));

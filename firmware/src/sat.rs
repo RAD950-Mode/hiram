@@ -8,18 +8,23 @@ use ferrite_core::sat::data::SatData;
 use ferrite_store::sats::StoreSats;
 
 /// The App's satellite data, once at start-up, on the store (a singleton: the store is only read through it).
-#[inline(never)]
+/// SAFE-8.3: made in this frame and `emplace`d into its static, never in the UI task's: `singleton!` with the value
+/// built it there and moved it in, held in the task's frame under every pass (Dec 21, 2026; Hiram's finding).
 #[allow(clippy::mut_from_ref)]
+#[inline(never)]
 pub fn data(store: &'static Store) -> &'static mut dyn SatData {
+    use core::mem::MaybeUninit;
     let sats = StoreSats(store);
     #[cfg(feature = "sat-predict")]
     {
         use ferrite_core::sat::data::Live;
-        cortex_m::singleton!(: Live<StoreSats<'static, crate::store::Chip, ferrite_app::radio_data::RadioData>> = Live::new(sats)).unwrap()
+        let slot = cortex_m::singleton!(: MaybeUninit<Live<StoreSats<'static, crate::store::Chip, ferrite_app::radio_data::RadioData>>> = MaybeUninit::uninit()).unwrap();
+        crate::tasks::emplace(slot, || Live::new(sats))
     }
     #[cfg(not(feature = "sat-predict"))]
     {
         use ferrite_core::sat::track::{NoTracks, Tracks};
-        cortex_m::singleton!(: Tracks<StoreSats<'static, crate::store::Chip, ferrite_app::radio_data::RadioData>, NoTracks> = Tracks::new(sats, NoTracks)).unwrap()
+        let slot = cortex_m::singleton!(: MaybeUninit<Tracks<StoreSats<'static, crate::store::Chip, ferrite_app::radio_data::RadioData>, NoTracks>> = MaybeUninit::uninit()).unwrap();
+        crate::tasks::emplace(slot, || Tracks::new(sats, NoTracks))
     }
 }

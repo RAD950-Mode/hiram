@@ -764,7 +764,7 @@ fn command_lists() {
 fn dump_format() {
     let r = Rig::main();
     let d = dump(&r.app, &r.store, &r.dev);
-    assert_eq!(d[0], "# Ferrite dump v1, firmware 0.9.16");
+    assert_eq!(d[0], "# Ferrite dump v1, firmware 0.9.17");
     for l in [
         "set 0 7 1 1 Dark                  # Theme",
         "set 0 7 1 2 Phosphor              # Colour",

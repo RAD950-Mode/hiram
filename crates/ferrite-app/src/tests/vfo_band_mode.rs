@@ -1,5 +1,6 @@
 //! A VFO's mode per band (VFO-1.1, ferrite#460): ◀▶ and typed entry bring back the mode last used on a band, on
-//! that VFO, as they bring back its frequency; a band not left yet comes up in its region default.
+//! that VFO, as they bring back its frequency; a band not left yet comes up in its region default. The step too
+//! (VFO-1.2, ferrite#650), kept until power off.
 
 use super::*;
 use crate::persist::{Sink, SliceSource};
@@ -91,4 +92,63 @@ fn vfo_band_modes_saved_and_old_record_loads() {
     for s in &w.app.slots {
         assert_eq!(s.modes, crate::MODES_UNSET, "no modes: the region defaults");
     }
+}
+
+fn step(t: &T) -> &'static str {
+    crate::slot::STEPS[t.app.slots[0].cfg.step as usize].1
+}
+
+/// VFO-1.2 (ferrite#650): 8.33 kHz picked on the airband (MENU 6) survives ◀▶ to 2 m and back, and a frequency
+/// typed on 2 m then on the airband; 2 m keeps its own step meanwhile, and a band not left yet has its default.
+#[test]
+fn vfo_step_comes_back_per_band() {
+    let mut t = T::new();
+    t.app.set_region(Some(Region::Canada), false);
+    t.tap(Key::Left);
+    assert_eq!((band(&t), step(&t)), (BAND_AIR, "25 kHz"), "the airband's default");
+    t.tap(Key::Menu);
+    t.tap(Key::Digit(6));
+    for _ in 0..3 {
+        t.knob(-1);
+    }
+    t.tap(Key::Menu);
+    t.hold(Key::Exit);
+    assert_eq!(step(&t), "8.33 kHz", "picked on MENU 6");
+    t.tap(Key::Right);
+    assert_eq!((band(&t), step(&t)), (BAND_VHF, "5 kHz"), "2 m: Canada's default");
+    t.tap(Key::Left);
+    assert_eq!((band(&t), step(&t)), (BAND_AIR, "8.33 kHz"), "back on the airband: the step picked there");
+    // a frequency typed on another band, then back on the airband (VFO-11)
+    for k in [1u8, 4, 6] {
+        t.tap(Key::Digit(k));
+    }
+    t.tap(Key::Star);
+    for k in [5u8, 2, 0] {
+        t.tap(Key::Digit(k));
+    }
+    assert_eq!((band(&t), step(&t)), (BAND_VHF, "5 kHz"));
+    for k in [1u8, 1, 8] {
+        t.tap(Key::Digit(k));
+    }
+    t.tap(Key::Star);
+    for k in [0u8, 0, 0] {
+        t.tap(Key::Digit(k));
+    }
+    assert_eq!((band(&t), step(&t)), (BAND_AIR, "8.33 kHz"), "typed: the step picked there");
+    t.tap(Key::Right);
+    t.tap(Key::Right);
+    assert_eq!((band(&t), step(&t)), (MARINE, "25 kHz"), "marine, not left yet: its default");
+}
+
+/// VFO-1.2: the kept steps aren't saved (no room in the settings record); the band the VFO is on keeps its step,
+/// as it always has, and the others come back on their defaults.
+#[test]
+fn vfo_steps_kept_until_power_off() {
+    let mut t = T::new();
+    t.app.slots[0].keep_step(BAND_AIR, crate::slot::STEP_833);
+    let mut v = V(Vec::new());
+    t.app.save_state(&mut v);
+    let mut u = T::new();
+    u.app.restore_state(&mut SliceSource(&v.0), &store());
+    assert_eq!(u.app.slots[0].steps, crate::MODES_UNSET);
 }

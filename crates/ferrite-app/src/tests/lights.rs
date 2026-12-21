@@ -305,8 +305,9 @@ fn keypad_light_dims_with_the_screen() {
     t.app.set.backlight = 3;
     t.app.set.keypad_light = 1;
     assert_eq!(t.app.keypad_duty(), half(t.app.backlight_duty()));
-    assert!(crate::screens::groups::change(&mut t.app, &[7, 4, 2], -6));
-    assert_eq!((t.app.keypad_duty(), t.app.backlight_duty()), (half(BRIGHTNESS[3]), BRIGHTNESS[3]));
+    assert!(crate::screens::groups::change(&mut t.app, &[7, 4, 2], -3));
+    let i = t.app.set.brightness as usize - 1;
+    assert_eq!((t.app.keypad_duty(), t.app.backlight_duty()), (half(BRIGHTNESS[i]), BRIGHTNESS[i]));
     t.app.set.theme = crate::settings::NIGHT_RED;
     assert_eq!(t.app.keypad_duty(), half(BRIGHTNESS[t.app.set.brightness_night as usize - 1]));
     t.app.set.theme = 0;

@@ -355,8 +355,40 @@ pub fn wait_cycles(now: &mut dyn FnMut() -> u32, budget: u32, done: &mut dyn FnM
     }
 }
 
+/// SAFE-8.7: a polled send: each byte of `data` handed to `put` once `ready` says the port's data register is free,
+/// waiting at most `budget` cycles of `now` for it per byte. Returns the bytes handed over: fewer than `data.len()`
+/// when the port stopped taking them (the rest dropped), so the caller can count it. One copy for every caller.
+#[inline(never)]
+pub fn send_bounded(data: &[u8], now: &mut dyn FnMut() -> u32, budget: u32, ready: &mut dyn FnMut() -> bool, put: &mut dyn FnMut(u8)) -> usize {
+    for (i, &b) in data.iter().enumerate() {
+        if !wait_cycles(now, budget, ready) {
+            return i;
+        }
+        put(b);
+    }
+    data.len()
+}
+
 #[cfg(test)]
 mod tests {
+    /// SAFE-8.7: a port whose data register never frees ends the send within a byte's budget, nothing handed over;
+    /// one that takes the bytes gets them all, in order; one that stops part way ends it there.
+    #[test]
+    fn polled_send_gives_up() {
+        let (mut buf, mut k) = ([0u8; 8], 0usize);
+        let mut t = 0u32;
+        let n = send_bounded(b"$PCAS", &mut || { t = t.wrapping_add(5); t }, 1000, &mut || false, &mut |b| { buf[k] = b; k += 1 });
+        assert_eq!((n, k), (0, 0), "never ready: nothing sent");
+        assert!(t <= 1000 + 10, "gave up within one byte's budget: {t}");
+        let (mut buf, mut k) = ([0u8; 8], 0usize);
+        let mut t = 0u32;
+        assert_eq!(send_bounded(b"$PCAS", &mut || { t += 1; t }, 1000, &mut || true, &mut |b| { buf[k] = b; k += 1 }), 5);
+        assert_eq!(&buf[..k], b"$PCAS");
+        let (mut buf, mut k) = ([0u8; 8], 0usize);
+        let (mut t, mut polls) = (0u32, 0u32);
+        let n = send_bounded(b"$PCAS", &mut || { t += 3; t }, 300, &mut || { polls += 1; polls <= 2 }, &mut |b| { buf[k] = b; k += 1 });
+        assert_eq!((n, &buf[..k]), (2, &b"$P"[..]), "stopped after two bytes");
+    }
 
     /// PWR-24.10: a key or the knob holds full speed for the boost; the dark screen or the boost's end gives 24 MHz.
     #[test]

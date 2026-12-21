@@ -75,3 +75,27 @@ fn disp_15_8_dimmed_never_holds_the_clock() {
     t.app.last_input = t.t; // as if a key had come just now, without waking
     assert_eq!(t.app.clock_reasons(&t.live, t.t) & ferrite_core::clocktree::why::INPUT, 0);
 }
+
+/// DISP-15.8: a dimmed screen gets the LED heartbeat as a dark one does; full brightness stops it.
+#[test]
+fn disp_15_8_dimmed_heartbeat() {
+    let mut t = ready();
+    t.app.set.dim = true;
+    let dev = Device { battery_pct: 90, ..Device::default() };
+    let beats = |t: &mut T| {
+        let mut on = 0;
+        for _ in 0..50 {
+            t.wait(100); // a whole 5 s period
+            let l = t.app.leds(&t.live, &dev);
+            on += (l.red || l.green) as u32;
+        }
+        on
+    };
+    assert_eq!(beats(&mut t), 0, "lit: no heartbeat");
+    t.wait(16_000);
+    assert!(t.app.dimmed());
+    assert!(beats(&mut t) > 0, "dimmed: the heartbeat");
+    t.tap(Key::Exit);
+    assert!(!t.app.dimmed());
+    assert_eq!(beats(&mut t), 0, "woken: none again");
+}

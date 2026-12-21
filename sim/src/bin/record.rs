@@ -19,6 +19,10 @@ fn main() {
     assert!(args.len() >= 3 && args.len() % 2 == 1, "usage: ferrite-sim-record OUT_DIR SETUP SCRIPT [SETUP SCRIPT ...]");
     let out = std::path::PathBuf::from(&args[0]);
     std::fs::create_dir_all(&out).unwrap();
+    // The SPI parts as on a radio with its update installed (the APRS icons, APRS-3.3, are only drawn with theirs).
+    let parts = out.join("parts");
+    ferrite_sim::parts::write_all(&parts, ferrite_core::BUILD);
+    ferrite_sim::parts::load(&parts);
     let mut r = common::Radio::new();
     for (k, pair) in args[1..].chunks(2).enumerate() {
         let setup = std::fs::read_to_string(&pair[0]).unwrap();

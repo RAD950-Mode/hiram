@@ -285,6 +285,34 @@ pub struct Decoder {
 }
 
 impl Decoder {
+    /// [`Decoder::new`] written into `slot` where it lives, field by field, the big arrays zeroed there: built by
+    /// value, the decoder (8 KB) was put together on the stack and copied over, whatever the caller did (ferrite's
+    /// SAFE-8.3, its decoder slot; the copy sat on top of any frame the DSP task's interrupt preempted).
+    pub fn init(slot: &mut core::mem::MaybeUninit<Decoder>, rate: u32) -> &mut Decoder {
+        use core::ptr::addr_of_mut;
+        let p = slot.as_mut_ptr();
+        // SAFETY: every field is written once below before `assume_init_mut`; the arrays are integers, valid as zero
+        // bytes; each pointer is to a field of `slot`, which we hold exclusively.
+        unsafe {
+            addr_of_mut!((*p).rate).write(rate);
+            addr_of_mut!((*p).demod).write(Demod::new(rate));
+            addr_of_mut!((*p).n).write(0);
+            addr_of_mut!((*p).bin_len).write(rate / 1000);
+            addr_of_mut!((*p).bin_acc).write(0.0);
+            addr_of_mut!((*p).bin_cnt).write(0);
+            addr_of_mut!((*p).bins).write_bytes(0, 1);
+            addr_of_mut!((*p).nb).write(0);
+            addr_of_mut!((*p).low_run).write(0);
+            addr_of_mut!((*p).vis_at).write(None);
+            addr_of_mut!((*p).img).write(None);
+            addr_of_mut!((*p).acc).write_bytes(0, 1);
+            addr_of_mut!((*p).keep_y).write_bytes(0, 1);
+            addr_of_mut!((*p).keep_ry).write_bytes(0, 1);
+            addr_of_mut!((*p).last).write(None);
+            slot.assume_init_mut()
+        }
+    }
+
     pub fn new(rate: u32) -> Decoder {
         Decoder {
             rate,

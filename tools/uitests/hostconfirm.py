@@ -127,7 +127,8 @@ def installed_image_matches_its_btf(t):
 BUILT = {fl.HELLO, fl.INFO, fl.AUTH, fl.READ, fl.WRITE, fl.DELETE, fl.BEGIN, fl.END, fl.SLOT, fl.BAUD, fl.REBOOT,
          fl.KEY, fl.CMD, fl.MORE, fl.UI, fl.USED, fl.READ_MANY, fl.WRITE_MANY, fl.LOG_READ,
          fl.SUBSCRIBE, fl.HEARD, fl.MSGS, fl.MSG_SEND, fl.MSG_STOP, fl.MSG_DELETE, fl.MSG_READ, fl.AUDIO, fl.STREAM, fl.Z,
-         0x60, fl.DATA_READ, fl.DATA_WRITE, fl.CLOCK, fl.STATE, fl.TUNE, fl.BEACON, fl.PHONE_POS, fl.FIXED_POS, fl.SSB_WRITE, fl.ACARS}
+         0x60, fl.DATA_READ, fl.DATA_WRITE, fl.CLOCK, fl.STATE, fl.TUNE, fl.BEACON, fl.PHONE_POS, fl.FIXED_POS, fl.SSB_WRITE, fl.ACARS,
+         fl.FRAME}
 # EVENT (0x51): radio to PC only. 0x60 STOCK_RESTORE (decision 261): calibration and the update area are refused by
 # ferrite_core::restore::allowed (host-tested), and it is cable only (refused here). DATA_READ and DATA_WRITE (LINK-59,
 # LINK-60, decision 333): calibration and the update area refused by ferrite_core::link::data::allowed, checked below.
@@ -136,6 +137,8 @@ BUILT = {fl.HELLO, fl.INFO, fl.AUTH, fl.READ, fl.WRITE, fl.DELETE, fl.BEGIN, fl.
 # PHONE_POS (LINK-72): the phone's position, kept in RAM for GPS-3.1; it writes nothing.
 # FIXED_POS (LINK-76): the fixed position (0 6 9), a settings write as the menu's editor makes; nothing else.
 # CLOCK (LINK-65, decision 340): the clock only, never a store write.
+# FRAME (LINK-83, Hybrid mode): an app's AX.25 frame for the APRS task to send; it writes nothing (refused from a
+# session that hasn't subscribed to frames, and on a receive-only build).
 # SSB_WRITE (LINK-73, decision 457): the SI4732's SSB patch into its own region (HF-18) only, and only the known stock
 # patch's hash; never calibration or the update area.
 

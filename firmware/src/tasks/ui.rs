@@ -1549,14 +1549,14 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                 // LINK-24: the radio quiet, everything written (at most 3 s; 15 s after raw writes, whose queue
                 // can hold 8 erases and the stamp: LINK-62, decision 339), the answer out, then a system reset: the
                 // stock bootloader listens for the updater first, as after hwtest's `reboot`.
-                send_shutdown(&mut app, &mut held).await;
-                store.flush(&app);
+                send_shutdown(app, &mut held).await;
+                store.flush(app);
                 let t = Instant::now();
                 let most = Duration::from_secs(if store.raw() { 15 } else { 3 });
                 // PWR-17.1: a save already under way made the flush wait: flushed again once it is done
-                while (!store.idle() || store.unsaved(&app)) && t.elapsed() < most {
-                    if store.unsaved(&app) {
-                        store.flush(&app);
+                while (!store.idle() || store.unsaved(app)) && t.elapsed() < most {
+                    if store.unsaved(app) {
+                        store.flush(app);
                     }
                     Timer::after_millis(10).await;
                 }
@@ -1566,15 +1566,15 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             LINK_HELLOS.store(ports.hellos(), Relaxed);
             crate::chan::BT_HELLOS.store(ports.bt_hellos(), Relaxed);
             // KISS-6.2: no XON/XOFF into a link's frames or KISS
-            LINK_ON.store(ports.binary(&app, Port::Cable, now_ms()), Relaxed);
-            BT_LINK_ON.store(ports.binary(&app, Port::Bt, now_ms()), Relaxed);
-            dev.bt = ports.bt_connected(&app, now_ms());
+            LINK_ON.store(ports.binary(app, Port::Cable, now_ms()), Relaxed);
+            BT_LINK_ON.store(ports.binary(app, Port::Bt, now_ms()), Relaxed);
+            dev.bt = ports.bt_connected(app, now_ms());
             // The RM-08's module: where it is, and its audio connected (the status bar's Bluetooth connected).
             #[cfg(feature = "bt-audio")]
             {
                 let s = super::bt08::status();
                 (dev.bt08, dev.bt) = (s.phase, s.audio);
-                super::bt08::ui_turn(&mut app);
+                super::bt08::ui_turn(app);
             }
             dev.link = ferrite_core::msg::LinkLive {
                 cable: ports.link_on(Port::Cable, now_ms()),
@@ -1707,12 +1707,12 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         }
         // MODE-6: never waiting on the Radio task: what its channel has no room for waits in the App's queue (and
         // `held`), in order, and goes on the next turn (every 10 ms meanwhile).
-        to_radio(&mut app, &mut held);
+        to_radio(app, &mut held);
         // Channel writes (save as channel, the channel editor, the browser) and the settings and slots (2 s after
         // their last change) queue for the Storage task.
         drain_writes(&mut app, store);
         if house {
-            store.autosave(now_ms(), &app); // PWR-26.15: its 2 s delay doesn't need more
+            store.autosave(now_ms(), app); // PWR-26.15: its 2 s delay doesn't need more
         }
         // PWR-17: the power switch off (PE0 high, twice 50 ms apart): "Saving...", the radio off, the pending
         // writes, then the power hold released; if the switch is back on by then, a reset, as stock does.
@@ -1740,18 +1740,18 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                     power_log("radio unkeyed");
                 }
                 // Everything queued, then the settings, written before the power goes (at most 3 s).
-                store.flush(&app);
+                store.flush(app);
                 power_log("saving");
                 let t = Instant::now();
                 // PWR-17.1: a save already under way refused the flush (the settings changed since, in the last
                 // seconds before the switch went off): flushed again once it is done, within the same 3 s
-                while (!store.idle() || store.unsaved(&app)) && t.elapsed() < Duration::from_secs(3) {
-                    if store.unsaved(&app) {
-                        store.flush(&app);
+                while (!store.idle() || store.unsaved(app)) && t.elapsed() < Duration::from_secs(3) {
+                    if store.unsaved(app) {
+                        store.flush(app);
                     }
                     Timer::after_millis(10).await;
                 }
-                power_log(if store.idle() && !store.unsaved(&app) { "saved" } else { "save cut at 3 s" });
+                power_log(if store.idle() && !store.unsaved(app) { "saved" } else { "save cut at 3 s" });
                 power_log("off");
                 if bringup::ON.load(Relaxed) {
                     Timer::after_millis(20).await; // the last lines out on the cable before the power goes
@@ -1847,7 +1847,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         let fixed = app.settings().mcu_fixed;
         let audio = crate::hal::audio::busy();
         let mut why = app.clock_reasons(&live, now);
-        if ports.live(&app, now) {
+        if ports.live(app, now) {
             why |= ferrite_core::clocktree::why::LINK;
         }
         if audio || hf_dsp_on || phased_port.is_some() || crate::hal::clock::AUDIO_WAITING.load(Relaxed) != 0 {
@@ -2102,14 +2102,14 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             let busy = app.sat_work(&mut || crate::hal::time::cycles().wrapping_sub(c0) < SAT_SLICE_US * mhz);
             at.1 += (crate::hal::time::cycles().wrapping_sub(c0) / mhz) as u64;
             if !busy {
-                sat_log(&app, now_ms().wrapping_sub(at.0), at.1);
+                sat_log(app, now_ms().wrapping_sub(at.0), at.1);
                 predict_at = None;
                 // The finished list drawn now: a last slice within FRAME_MIN_MS of a draw had no draw of its own, and
                 // with nothing else to wake it the screen kept the half-filled list until a key (black, Nov 3, 2026).
                 urgent = true;
             }
         } else if let Some(at) = predict_at.take() {
-            sat_log(&app, now_ms().wrapping_sub(at.0), at.1);
+            sat_log(app, now_ms().wrapping_sub(at.0), at.1);
         }
         log_xb(&mut app);
     }

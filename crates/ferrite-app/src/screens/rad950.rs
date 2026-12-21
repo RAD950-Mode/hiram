@@ -366,6 +366,217 @@ fn draw_band_pills(lcd: &mut impl Panel, y: i32, active_sel: u8) {
     }
 }
 
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn blit_grids_world(
+    lcd: &mut impl Panel,
+    mx0: i32,
+    my0: i32,
+    mw: usize,
+    mh: usize,
+    mask: &[u32; 11],
+    home_field: Option<u16>,
+    sel_lon: usize,
+    sel_lat: usize,
+    accent: u16,
+) {
+    use crate::world_map::{is_coast, is_land, MAP_H, MAP_W};
+    const OCEAN: u16 = 0x000A;
+    const LAND: u16 = 0x19C4;
+    const COAST: u16 = 0x3A68;
+    const GRID_O: u16 = 0x0863;
+    const GRID_L: u16 = 0x2A26;
+    let (ry0, ry1) = lcd.rows();
+    let py_start = (ry0 - my0).clamp(0, mh as i32) as usize;
+    let py_end = (ry1 - my0).clamp(0, mh as i32) as usize;
+    if py_start >= py_end {
+        return;
+    }
+    lcd.window(mx0, my0 + py_start as i32, mx0 + mw as i32 - 1, my0 + py_end as i32 - 1);
+    let mut line = [OCEAN; 216];
+    for py in py_start..py_end {
+        let lat_f = 17 - (py / 9).min(17);
+        let fy_in = py % 9;
+        let my = (py * MAP_H) / mh;
+        for (px, dst) in line.iter_mut().enumerate() {
+            let lon_f = (px / 12).min(17);
+            let fx_in = px % 12;
+            let mx = (px * MAP_W) / mw;
+            let land = is_land(mx, my);
+            let mut c = if land {
+                if is_coast(mx, my) { COAST } else { LAND }
+            } else {
+                OCEAN
+            };
+            if fx_in == 0 || fy_in == 0 {
+                c = if land { GRID_L } else { GRID_O };
+            }
+            let idx = lon_f * 18 + lat_f;
+            let worked = (mask[idx / 32] & (1u32 << (idx % 32))) != 0;
+            if worked && (2..=9).contains(&fx_in) && (2..=6).contains(&fy_in) {
+                c = accent;
+            }
+            if home_field == Some(idx as u16) && (5..=6).contains(&fx_in) && (4..=5).contains(&fy_in) {
+                c = WHITE;
+            }
+            if lon_f == sel_lon && lat_f == sel_lat {
+                if fx_in == 0 || fx_in == 11 || fy_in == 0 || fy_in == 8 {
+                    c = AMBER;
+                } else if fx_in == 1 || fx_in == 10 || fy_in == 1 || fy_in == 7 {
+                    c = WHITE;
+                }
+            }
+            *dst = c;
+        }
+        lcd.push_buf(&line);
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn blit_grids_region(
+    lcd: &mut impl Panel,
+    app: &App,
+    mx0: i32,
+    my0: i32,
+    mw: usize,
+    mh: usize,
+    band_opt: Option<u8>,
+    start_lon: usize,
+    start_lat: usize,
+    sel_lon: usize,
+    sel_lat: usize,
+    accent: u16,
+) {
+    use crate::world_map::{is_coast, is_land, MAP_H, MAP_W};
+    const OCEAN: u16 = 0x000A;
+    const LAND: u16 = 0x19C4;
+    const COAST: u16 = 0x3A68;
+    const GRID_O: u16 = 0x0863;
+    const GRID_L: u16 = 0x2A26;
+    let (ry0, ry1) = lcd.rows();
+    let py_start = (ry0 - my0).clamp(0, mh as i32) as usize;
+    let py_end = (ry1 - my0).clamp(0, mh as i32) as usize;
+    if py_start >= py_end {
+        return;
+    }
+    let mut sq_worked = [[0u32; 4]; 36];
+    if let Some(host) = app.rad950_host() {
+        for dl in 0..6usize {
+            for db in 0..6usize {
+                let fi = ((start_lon + dl) * 18 + (start_lat + db)) as u16;
+                let sqs = host.store.field_squares_for_band(fi, band_opt);
+                for (s, &cnt) in sqs.iter().enumerate() {
+                    if cnt > 0 {
+                        sq_worked[dl * 6 + db][s / 32] |= 1u32 << (s % 32);
+                    }
+                }
+            }
+        }
+    }
+    lcd.window(mx0, my0 + py_start as i32, mx0 + mw as i32 - 1, my0 + py_end as i32 - 1);
+    let mut line = [OCEAN; 216];
+    for py in py_start..py_end {
+        let row_f = 5 - (py / 27).min(5);
+        let lat_f = start_lat + row_f;
+        let fy_in = py % 27;
+        let lat_s = 9 - ((fy_in * 10) / 27).min(9);
+        let my = (((17 - lat_f) * 4 * 27 + fy_in * 4) / 27).min(MAP_H - 1);
+        for (px, dst) in line.iter_mut().enumerate() {
+            let col_f = (px / 36).min(5);
+            let lon_f = start_lon + col_f;
+            let fx_in = px % 36;
+            let lon_s = ((fx_in * 10) / 36).min(9);
+            let mx = ((lon_f * 8 * 36 + fx_in * 8) / 36).min(MAP_W - 1);
+            let land = is_land(mx, my);
+            let mut c = if land {
+                if is_coast(mx, my) { COAST } else { LAND }
+            } else {
+                OCEAN
+            };
+            if fx_in == 0 || fy_in == 0 {
+                c = if land { GRID_L } else { GRID_O };
+            }
+            let sq_i = lon_s * 10 + lat_s;
+            if (sq_worked[col_f * 6 + row_f][sq_i / 32] & (1u32 << (sq_i % 32))) != 0 {
+                c = accent;
+            }
+            if lon_f == sel_lon && lat_f == sel_lat {
+                if fx_in <= 1 || fx_in >= 34 || fy_in <= 1 || fy_in >= 25 {
+                    c = AMBER;
+                } else if fx_in == 2 || fx_in == 33 || fy_in == 2 || fy_in == 24 {
+                    c = WHITE;
+                }
+            }
+            *dst = c;
+        }
+        lcd.push_buf(&line);
+    }
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn blit_grids_field(
+    lcd: &mut impl Panel,
+    gx: i32,
+    gy: i32,
+    mw: usize,
+    mh: usize,
+    field: u16,
+    sqs: &[u16; 100],
+    sel_sq: usize,
+    accent: u16,
+) {
+    use crate::world_map::{is_coast, is_land, MAP_H, MAP_W};
+    const OCEAN: u16 = 0x000A;
+    const LAND: u16 = 0x19C4;
+    const COAST: u16 = 0x3A68;
+    const GRID_O: u16 = 0x0863;
+    const GRID_L: u16 = 0x2A26;
+    let lon_f = (field / 18).min(17) as usize;
+    let lat_f = (field % 18).min(17) as usize;
+    let (ry0, ry1) = lcd.rows();
+    let py_start = (ry0 - gy).clamp(0, mh as i32) as usize;
+    let py_end = (ry1 - gy).clamp(0, mh as i32) as usize;
+    if py_start >= py_end {
+        return;
+    }
+    lcd.window(gx, gy + py_start as i32, gx + mw as i32 - 1, gy + py_end as i32 - 1);
+    let mut line = [OCEAN; 200];
+    for py in py_start..py_end {
+        let bs = 9 - (py / 16).min(9);
+        let sy_in = py % 16;
+        let my = (((17 - lat_f) * 4 * mh + py * 4) / mh).min(MAP_H - 1);
+        for (px, dst) in line.iter_mut().enumerate() {
+            let ls = (px / 20).min(9);
+            let sx_in = px % 20;
+            let mx = ((lon_f * 8 * mw + px * 8) / mw).min(MAP_W - 1);
+            let land = is_land(mx, my);
+            let mut c = if land {
+                if is_coast(mx, my) { COAST } else { LAND }
+            } else {
+                OCEAN
+            };
+            if sx_in == 0 || sy_in == 0 {
+                c = if land { GRID_L } else { GRID_O };
+            }
+            let idx = ls * 10 + bs;
+            if sqs[idx] > 0 && (3..=16).contains(&sx_in) && (3..=12).contains(&sy_in) {
+                c = accent;
+            }
+            if idx == sel_sq {
+                if sx_in == 0 || sx_in == 19 || sy_in == 0 || sy_in == 15 {
+                    c = AMBER;
+                } else if sx_in == 1 || sx_in == 18 || sy_in == 1 || sy_in == 14 {
+                    c = WHITE;
+                }
+            }
+            *dst = c;
+        }
+        lcd.push_buf(&line);
+    }
+}
+
 fn draw_tx_flag(lcd: &mut impl Panel, x: i32, y: i32) {
     lcd.fill(x, y, 28, 16, RED);
     lcd.text4(x + 6, y + 12, b"TX", &UI_12B, WHITE, RED);
@@ -1451,6 +1662,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[inline(never)]
     fn draw_operate(self, app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
         let (rx_ready, tx_active, rssi, loading) = match live.mode {
             ModeLive::Rad950 { rx_ready, tx_active, rssi, loading } => (rx_ready, tx_active, rssi, loading),
@@ -2243,6 +2455,7 @@ impl Rad950Scr {
         }
     }
 
+    #[inline(never)]
     fn draw_active(self, app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
         if app.rad950_wspr_mode() {
             let ssb_ok = app.radio.ssb_patch;
@@ -2608,6 +2821,7 @@ impl Rad950Scr {
         self.draw_panafall_at(app, lcd, TOP_Y + 174);
     }
 
+    #[inline(never)]
     fn draw_setup(self, app: &mut App, lcd: &mut impl Panel) {
         let Some(h) = app.rad950_host() else { return };
         let prof = h.profile;
@@ -2906,6 +3120,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[inline(never)]
     fn draw_log(self, app: &mut App, lcd: &mut impl Panel) {
         let mut page = [None; LOG_ROWS];
         let (n, count, cached, full, filter) = if let Some(h) = app.rad950_host() {
@@ -2974,6 +3189,7 @@ impl Rad950Scr {
         }
     }
 
+    #[inline(never)]
     fn draw_log_detail(self, app: &mut App, lcd: &mut impl Panel) {
         let mut one = [None; 1];
         let rec: Option<SavedContact> = app.rad950_host().and_then(|h| {
@@ -3021,6 +3237,7 @@ impl Rad950Scr {
         }
     }
 
+    #[inline(never)]
     fn draw_stats(self, app: &mut App, lcd: &mut impl Panel) {
         let today_mode = (self.sel & 1) != 0;
         let (st, utc_known) = if let Some(h) = app.rad950_host() {
@@ -3082,12 +3299,7 @@ impl Rad950Scr {
 
     #[inline(never)]
     fn draw_grids_overview(self, app: &mut App, lcd: &mut impl Panel) {
-        use crate::world_map::{is_coast, is_land, MAP_H, MAP_W};
-        const OCEAN: u16 = 0x000A;
         const LAND: u16 = 0x19C4;
-        const COAST: u16 = 0x3A68;
-        const GRID_O: u16 = 0x0863;
-        const GRID_L: u16 = 0x2A26;
 
         let band_opt = grid_band_opt(self.sel);
         let accent = grid_band_color(self.sel);
@@ -3119,23 +3331,6 @@ impl Rad950Scr {
             let sel_lat = (self.field % 18).min(17) as usize;
             let start_lon = (sel_lon as i32 - 3).clamp(0, 12) as usize;
             let start_lat = (sel_lat as i32 - 2).clamp(0, 12) as usize;
-            // Pre-fetch worked 10x10 square bitmasks ONCE (not per canvas band!) when in 3x Region mode.
-            let mut sq_worked = [[0u32; 4]; 36];
-            if zoom_region {
-                if let Some(host) = app.rad950_host() {
-                    for dl in 0..6usize {
-                        for db in 0..6usize {
-                            let fi = ((start_lon + dl) * 18 + (start_lat + db)) as u16;
-                            let sqs = host.store.field_squares_for_band(fi, band_opt);
-                            for (s, &cnt) in sqs.iter().enumerate() {
-                                if cnt > 0 {
-                                    sq_worked[dl * 6 + db][s / 32] |= 1u32 << (s % 32);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
             lcd.fill(0, y0, W, 268, BG);
             redraw_box!(false, lcd, (0, y0, W, 268, BG), {
                 let mut hdr = Buf::<32>::new();
@@ -3153,92 +3348,10 @@ impl Rad950Scr {
                 let my0 = y0 + 48;
                 let mw = 216usize;
                 let mh = 162usize;
-                let (ry0, ry1) = lcd.rows();
-                let py_start = (ry0 - my0).clamp(0, mh as i32) as usize;
-                let py_end = (ry1 - my0).clamp(0, mh as i32) as usize;
-
-                if py_start < py_end {
-                    lcd.window(mx0, my0 + py_start as i32, mx0 + mw as i32 - 1, my0 + py_end as i32 - 1);
-                    let mut line = [OCEAN; 216];
-                    if !zoom_region {
-                        // 1x World Map: 18x18 Maidenhead fields (12x9 px each) over 144x72 coastline map.
-                        for py in py_start..py_end {
-                            let lat_f = 17 - (py / 9).min(17);
-                            let fy_in = py % 9;
-                            let my = (py * MAP_H) / mh;
-                            for (px, dst) in line.iter_mut().enumerate() {
-                                let lon_f = (px / 12).min(17);
-                                let fx_in = px % 12;
-                                let mx = (px * MAP_W) / mw;
-                                let land = is_land(mx, my);
-                                let mut c = if land {
-                                    if is_coast(mx, my) { COAST } else { LAND }
-                                } else {
-                                    OCEAN
-                                };
-                                if fx_in == 0 || fy_in == 0 {
-                                    c = if land { GRID_L } else { GRID_O };
-                                }
-                                let idx = lon_f * 18 + lat_f;
-                                let worked = (mask[idx / 32] & (1u32 << (idx % 32))) != 0;
-                                if worked && (2..=9).contains(&fx_in) && (2..=6).contains(&fy_in) {
-                                    c = accent;
-                                }
-                                if home_field == Some(idx as u16) && (5..=6).contains(&fx_in) && (4..=5).contains(&fy_in) {
-                                    c = WHITE;
-                                }
-                                if lon_f == sel_lon && lat_f == sel_lat {
-                                    if fx_in == 0 || fx_in == 11 || fy_in == 0 || fy_in == 8 {
-                                        c = AMBER;
-                                    } else if fx_in == 1 || fx_in == 10 || fy_in == 1 || fy_in == 7 {
-                                        c = WHITE;
-                                    }
-                                }
-                                *dst = c;
-                            }
-                            lcd.push_buf(&line);
-                        }
-                    } else {
-                        // 3x Region Map: 6x6 Maidenhead fields (36x27 px each) centered on selected field,
-                        // showing actual 10x10 worked 4-char grid squares directly over the continents!
-                        for py in py_start..py_end {
-                            let row_f = 5 - (py / 27).min(5);
-                            let lat_f = start_lat + row_f;
-                            let fy_in = py % 27;
-                            let lat_s = 9 - ((fy_in * 10) / 27).min(9);
-                            // Map pixel to 144x72 world mask (each field = 8x4 world pixels)
-                            let my = (((17 - lat_f) * 4 * 27 + fy_in * 4) / 27).min(MAP_H - 1);
-                            for (px, dst) in line.iter_mut().enumerate() {
-                                let col_f = (px / 36).min(5);
-                                let lon_f = start_lon + col_f;
-                                let fx_in = px % 36;
-                                let lon_s = ((fx_in * 10) / 36).min(9);
-                                let mx = ((lon_f * 8 * 36 + fx_in * 8) / 36).min(MAP_W - 1);
-                                let land = is_land(mx, my);
-                                let mut c = if land {
-                                    if is_coast(mx, my) { COAST } else { LAND }
-                                } else {
-                                    OCEAN
-                                };
-                                if fx_in == 0 || fy_in == 0 {
-                                    c = if land { GRID_L } else { GRID_O };
-                                }
-                                let sq_i = lon_s * 10 + lat_s;
-                                if (sq_worked[col_f * 6 + row_f][sq_i / 32] & (1u32 << (sq_i % 32))) != 0 {
-                                    c = accent;
-                                }
-                                if lon_f == sel_lon && lat_f == sel_lat {
-                                    if fx_in <= 1 || fx_in >= 34 || fy_in <= 1 || fy_in >= 25 {
-                                        c = AMBER;
-                                    } else if fx_in == 2 || fx_in == 33 || fy_in == 2 || fy_in == 24 {
-                                        c = WHITE;
-                                    }
-                                }
-                                *dst = c;
-                            }
-                            lcd.push_buf(&line);
-                        }
-                    }
+                if !zoom_region {
+                    blit_grids_world(lcd, mx0, my0, mw, mh, &mask, home_field, sel_lon, sel_lat, accent);
+                } else {
+                    blit_grids_region(lcd, app, mx0, my0, mw, mh, band_opt, start_lon, start_lat, sel_lon, sel_lat, accent);
                 }
 
                 // Bottom legend bar
@@ -3255,12 +3368,6 @@ impl Rad950Scr {
 
     #[inline(never)]
     fn draw_grids_field(self, app: &mut App, lcd: &mut impl Panel) {
-        use crate::world_map::{is_coast, is_land, MAP_H, MAP_W};
-        const OCEAN: u16 = 0x000A;
-        const LAND: u16 = 0x19C4;
-        const COAST: u16 = 0x3A68;
-        const GRID_O: u16 = 0x0863;
-        const GRID_L: u16 = 0x2A26;
 
         let band_opt = grid_band_opt(self.sel);
         let accent = grid_band_color(self.sel);
@@ -3297,47 +3404,7 @@ impl Rad950Scr {
                 let gy = y0 + 48;
                 let mw = 200usize;
                 let mh = 160usize;
-                let lon_f = (self.field / 18).min(17) as usize;
-                let lat_f = (self.field % 18).min(17) as usize;
-                let (ry0, ry1) = lcd.rows();
-                let py_start = (ry0 - gy).clamp(0, mh as i32) as usize;
-                let py_end = (ry1 - gy).clamp(0, mh as i32) as usize;
-                if py_start < py_end {
-                    lcd.window(gx, gy + py_start as i32, gx + mw as i32 - 1, gy + py_end as i32 - 1);
-                    let mut line = [OCEAN; 200];
-                    for py in py_start..py_end {
-                        let bs = 9 - (py / 16).min(9);
-                        let sy_in = py % 16;
-                        let my = (((17 - lat_f) * 4 * mh + py * 4) / mh).min(MAP_H - 1);
-                        for (px, dst) in line.iter_mut().enumerate() {
-                            let ls = (px / 20).min(9);
-                            let sx_in = px % 20;
-                            let mx = ((lon_f * 8 * mw + px * 8) / mw).min(MAP_W - 1);
-                            let land = is_land(mx, my);
-                            let mut c = if land {
-                                if is_coast(mx, my) { COAST } else { LAND }
-                            } else {
-                                OCEAN
-                            };
-                            if sx_in == 0 || sy_in == 0 {
-                                c = if land { GRID_L } else { GRID_O };
-                            }
-                            let idx = ls * 10 + bs;
-                            if sqs[idx] > 0 && (3..=16).contains(&sx_in) && (3..=12).contains(&sy_in) {
-                                c = accent;
-                            }
-                            if idx == sel_sq {
-                                if sx_in == 0 || sx_in == 19 || sy_in == 0 || sy_in == 15 {
-                                    c = AMBER;
-                                } else if sx_in == 1 || sx_in == 18 || sy_in == 1 || sy_in == 14 {
-                                    c = WHITE;
-                                }
-                            }
-                            *dst = c;
-                        }
-                        lcd.push_buf(&line);
-                    }
-                }
+                blit_grids_field(lcd, gx, gy, mw, mh, self.field, &sqs, sel_sq, accent);
 
                 let ly = gy + mh as i32 + 16;
                 lcd.text4(20, ly, b"OK Open log for grid", &UI_12, DIM, BG);
@@ -3886,6 +3953,7 @@ impl Rad950Scr {
         self.draw_panafall_at(app, lcd, TOP_Y + 174);
     }
 
+    #[inline(never)]
     fn draw_chat_reply(self, app: &mut App, lcd: &mut impl Panel) {
         let has_out = app.rad950_host().is_some_and(|h| h.chat.has_outgoing());
         let labels: [&[u8]; 7] = if has_out {
@@ -3911,6 +3979,7 @@ impl Rad950Scr {
         }
     }
 
+    #[inline(never)]
     fn draw_chat_more(self, app: &mut App, lcd: &mut impl Panel) {
         use ferrite_core::rad950::urad950::chat::wx_cond_name;
         let Some(h) = app.rad950_host() else { return };
@@ -3970,6 +4039,7 @@ impl Rad950Scr {
         }
     }
 
+    #[inline(never)]
     fn draw_chat_pick(self, app: &mut App, lcd: &mut impl Panel) {
         use ferrite_core::rad950::urad950::chat::{PHRASES, QUESTIONS};
         let items: &[&str] = if self.sub == 0 { PHRASES } else { QUESTIONS };
@@ -3991,6 +4061,7 @@ impl Rad950Scr {
         }
     }
 
+    #[inline(never)]
     fn draw_chat_preview(self, app: &mut App, lcd: &mut impl Panel) {
         let Some(h) = app.rad950_host() else { return };
         let mut buf = [0u8; 64];
@@ -4075,6 +4146,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[inline(never)]
     fn draw_distress(self, app: &mut App, lcd: &mut impl Panel) {
         use ferrite_core::rad950::urad950::distress::DistressLocSource;
         let Some(h) = app.rad950_host() else { return };
@@ -4316,6 +4388,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[inline(never)]
     fn draw_operate_menu(self, app: &mut App, lcd: &mut impl Panel) {
         const MENU_VISIBLE: usize = 8;
         let (chat_open, mon_on, auto_ans, mode60, ft8_on, js8_on, wspr_on, wspr_duty, cal_done) = app.rad950_host().map_or(

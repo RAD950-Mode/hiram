@@ -79,6 +79,17 @@ impl Default for Win {
 }
 
 impl Win {
+    /// [`Win::default`] in `slot`, zeroed where it lives (SAFE-8.3): `let w = Win::default()` cleared a temporary and
+    /// copied its 1 KB over, two windows in the text's frame (2.2 KB) under the deepest drawing path (Dec 21, 2026).
+    pub fn zeroed_in(slot: &mut core::mem::MaybeUninit<Win>) -> &mut Win {
+        // SAFETY: every field is an integer or an array of them, so all-zero bytes are a valid Win, and the very
+        // value `Default` gives (no glyph bytes held, no rows).
+        unsafe {
+            slot.as_mut_ptr().write_bytes(0, 1);
+            slot.assume_init_mut()
+        }
+    }
+
     pub const SLOTS: usize = 16;
     /// (half on a small-stack radio, the RM-08: its bands are half as tall, so a band reads half a glyph)
     pub const BYTES: usize = if ferrite_core::model::SMALL_STACK { 32 } else { 64 };
@@ -190,6 +201,15 @@ pub fn rle_row(bits: &[u8], pos: &mut usize, w: usize, out: &mut [u8]) {
 
 #[cfg(test)]
 mod tests {
+    /// SAFE-8.3: the window zeroed in place is the default one.
+    #[test]
+    fn win_zeroed_in_is_the_default() {
+        let d = super::Win::default();
+        let mut slot = core::mem::MaybeUninit::uninit();
+        let z = super::Win::zeroed_in(&mut slot);
+        assert_eq!((z.buf, z.base, z.n, z.rows), (d.buf, d.base, d.n, d.rows));
+    }
+
     use crate::assets::*;
 
     /// Every font's runs cover its glyphs one for one, in order: each run's characters find their own glyphs, the

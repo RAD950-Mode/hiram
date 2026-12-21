@@ -50,6 +50,7 @@ impl Sstv {
     }
 
     /// One turn of the UI task's loop.
+    #[inline(never)] // its buffers (an SSTV line is 640 B) in its own stack frame, not the UI task's (SAFE-8.3)
     pub fn poll(&mut self, app: &mut App, store: &Store, live: &LiveAll, now_ms: u32) {
         // SSTV-1: the screen gone (BACK, or something took its place) and nothing going out: the decoders back
         if app.sstv.open && !matches!(app.screen(), Screen::Sstv(_)) && matches!(self.tx, Tx::Idle) && app.sstv.send.is_none() {

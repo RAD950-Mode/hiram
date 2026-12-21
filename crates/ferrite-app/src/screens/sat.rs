@@ -472,6 +472,7 @@ impl View for SatScr {
         }
         match self.page() {
             LIST => layout::list(app, lcd, self),
+            _ if self.page & TX != 0 => layout::keyed(app, lcd, cx.live),
             POINT => layout::point(app, lcd, self, cx.live),
             _ => layout::pass_page(app, lcd, self, cx.live),
         }

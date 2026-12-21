@@ -35,6 +35,13 @@ impl App {
         !self.aprs_slot(s) && (lo..=hi).contains(&self.tuned_freq(s))
     }
 
+    /// BCR-6.1 (ferrite#679): the broadcast slot is on, so the SI4732 runs for it. Turned off (HOME-15.1) the
+    /// broadcast stops and the chip is powered down, as when tuned out, so nothing of it can reach the shared
+    /// speaker when another slot opens it; \* turns the slot on and the broadcast starts again.
+    pub(crate) fn bcast_plays(&self) -> bool {
+        self.radio.bcast.is_some_and(|s| self.off & 1 << s == 0)
+    }
+
     /// The slot playing broadcast FM (BCR-22), if any.
     pub fn bcast_slot(&self) -> Option<u8> {
         self.radio.bcast

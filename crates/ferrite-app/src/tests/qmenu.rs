@@ -123,7 +123,7 @@ fn ptt_b_is_night_then_day() {
     assert_eq!(shown(&t, 1).as_str(), "day");
     press(&mut t);
     assert_eq!(t.app.set.theme, 0, "back to dark");
-    assert_eq!((shown(&t, 1).as_str(), shown(&t, 4).as_str()), ("off", "10"));
+    assert_eq!((shown(&t, 1).as_str(), shown(&t, 4).as_str()), ("off", "7"));
     assert!(!keyed(&t.cmds()));
     // Daylight in use: night red, then back to daylight (no second daylight step).
     t.app.set.theme = crate::settings::DAYLIGHT;

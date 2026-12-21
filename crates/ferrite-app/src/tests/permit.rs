@@ -176,7 +176,7 @@ fn tone_21_5_permit_volume() {
     back.load(&mut SliceSource(&v.0));
     assert_eq!(back.permit_steps(), 2, "kept");
     let mut old = Settings::DEFAULT;
-    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::BYTES_0915]));
+    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::BYTES_0915 - crate::persist::BYTES_0917]));
     assert_eq!(old.permit_steps(), 0, "an older record: +0");
     s.permit_vol = 200;
     s.sanitize();

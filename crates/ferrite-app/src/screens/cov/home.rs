@@ -112,7 +112,7 @@ fn scanning_small_card() {
     assert!(!card(&t).contains("lasthit="), "{}", card(&t));
 }
 
-/// HOME-4: a split's TX frequency takes the band's place in the active card's header.
+/// HOME-4: a split's TX frequency takes the band's place in the header of an active card whose frequency is large (a VFO).
 #[test]
 fn split_header() {
     let mut t = T::ready();
@@ -121,6 +121,24 @@ fn split_header() {
     t.app.slots[a].cfg.offset = (mhz(147) + 30_000) as i32;
     t.wait(100);
     t.shows(if LAND { "TX 147.300" } else { "\u{b7} TX 147.300" }); // (the RM-08: the TX frequency in the shift's place)
+}
+
+/// HOME-4 (ferrite#682, decision 596): on a channel with a name the header keeps the zone, as the watched cards'
+/// do, and the split's TX frequency goes beside the small frequency under the name.
+#[test]
+fn split_channel_keeps_its_zone() {
+    if LAND {
+        return; // the RM-08's cards: the TX frequency in the shift's place, no header band (split_header)
+    }
+    let mut t = T::ready();
+    let a = t.app.active;
+    t.app.set_channel(a, 0, 0, &t.s); // "Calling 2 m" in Simplex
+    let c = &mut t.app.slots[a as usize].ch.as_mut().unwrap().cfg;
+    (c.split, c.offset) = (true, (mhz(147) + 30_000) as i32);
+    t.wait(100);
+    t.shows("\u{b7} Simplex");
+    t.shows("TX 147.300");
+    t.hides("\u{b7} TX");
 }
 
 /// VFO-22: SIDE1 + \u{25c0}\u{25b6} move the clarifier; the active card shows it, in amber, beside the state.

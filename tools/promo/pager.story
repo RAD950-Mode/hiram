@@ -5,12 +5,13 @@
 kind: intro
 title: Pager mode
 left: POCSAG pages on slot C, decoded by the radio itself.
-seconds: 4
-key_gap: 350
+seconds: 5
+key_gap: 900
 ---
 title: Pager on slot C
+hold: 2.5
 layout: right
-left: MENU 0 5 3 has a fifth choice, Pager. Slot C listens for POCSAG pages, 1200 or 2400 baud, on the radio's own modem.
+left: MENU 0 5 3 has a fifth choice, Pager. Slot C listens for POCSAG pages, 512, 1200 or 2400 baud, on the radio's own modem.
 right: A and B stay yours: listen, scan and talk as usual while C listens for pages.
 setup: home
 script:
@@ -25,15 +26,15 @@ script:
 title: The pager card
 layout: left
 left: SLOT to C: the card says Pager, the frequency and the pages heard since power-on.
-right: Its line is the newest page: the capcode and how long ago.
-setup: wait 300ms
+right: Its line is the newest page: the capcode, how long ago and its text. Empty, tone-only and repeated pages are left out, and counted.
+setup: wait 9s
 script:
   wait 800ms
   press SLOT
   wait 400ms
   press SLOT
-  wait 21000ms
-hold: 2
+  wait 12000ms
+hold: 3
 ---
 title: Read the pages
 layout: right
@@ -46,7 +47,7 @@ script:
   wait 1200ms
   press OK
   wait 3500ms
-hold: 2
+hold: 3
 ---
 title: In Messages too
 layout: left
@@ -57,20 +58,20 @@ script:
   wait 800ms
   menu 0 5 2
   wait 3500ms
-hold: 2
+hold: 3
 ---
 title: Only your capcode
 layout: right
 left: The capcode filter (MENU 0 4 2 4) keeps one capcode and drops the rest; # clears it.
-right: The frequency is MENU 0 4 2 3, the speed MENU 0 4 2 5.
+right: Name up to 16 capcodes in Ferrite Console: the name shows in place of the number, and Named only (MENU 0 4 2 6) keeps just those. || The frequency is MENU 0 4 2 3, the speed MENU 0 4 2 5.
 setup: home
 script:
   wait 800ms
   menu 0 4 2 4
   wait 3500ms
-hold: 2
+hold: 3
 ---
 kind: outro
 title: ferritefw.dev
 left: Free and Source Included.
-seconds: 5
+seconds: 6

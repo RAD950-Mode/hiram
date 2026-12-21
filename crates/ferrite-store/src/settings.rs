@@ -26,7 +26,7 @@ pub const MAX_PAYLOAD: usize = 1024;
 /// field added to the settings or the slots fails `save_buffer_fits_the_payload` (tests/store.rs) until this
 /// grows with it. Past 670 bytes a 4 KB sector holds five records, not six (head, payload and CRC: 12 + 670 each),
 /// and the sector is erased a fifth more often (`settings_saves_share_a_sector_until_it_is_full`).
-pub const SAVE_LEN: usize = 662;
+pub const SAVE_LEN: usize = 663;
 const _: () = assert!(SAVE_LEN <= MAX_PAYLOAD);
 const COPIES: [u32; 2] = [SETTINGS.start, SETTINGS.start + crate::SECTOR];
 

@@ -31,6 +31,63 @@ FADE = 0.4
 HOLD = 1.5
 # Where the screen goes, by the block's layout: captions on both sides (center), all on the right, or all on the left.
 SCREEN_AT = {"center": ((1920 - SW) // 2, 190), "right": (330, 190), "left": (1920 - 330 - SW, 190)}
+# The frame: 1920 x 1080, or 1080 x 1920 for a story with `format: short` (a YouTube Short, set_format).
+VW, VH = 1920, 1080
+# The clips' pixel format: 4:2:0 for landscape (sent out as is), 4:4:4 for a Short (scaled up at the end).
+PIXFMT = "yuv420p"
+SHORT = False
+CHIP_K = 1.0  # the key chips' size
+# A Short's card: the captions centred above the screen, bigger type for a phone (added to card.html's style).
+SHORT_CSS = """
+html, body { width: 1080px; height: 1920px; }
+.col { text-align: center; align-items: center; gap: 22px; }
+h1 { font-size: 84px; }
+p { font-size: 42px; line-height: 1.3; color: #c3cad3; }
+.n { font-size: 20px; bottom: auto; top: 44px; }
+.center { padding: 0 70px; gap: 40px; }
+.center h1 { font-size: 112px; line-height: 1.05; }
+.center p { max-width: 920px; font-size: 48px; }
+.logo { width: 220px; height: 220px; }
+"""
+
+
+def set_format(short):
+    """`format: short`: a vertical 1080 x 1920 video, the screen at 4x (even: crisp edges) near the top, the
+    captions above it and the keys under it. Landscape stories keep the module's defaults untouched."""
+    global VW, VH, SHORT, SCALE, SW, SH, SCREEN_AT, CHIP_K, PIXFMT
+    if not short:
+        return
+    VW, VH, SHORT, SCALE, CHIP_K, PIXFMT = 1080, 1920, True, 4, 1.5, "yuv444p"
+    SW, SH = SCR[0] * SCALE, SCR[1] * SCALE
+    at = ((VW - SW) // 2, 420)
+    SCREEN_AT = {"center": at, "right": at, "left": at}
+
+# The radio a story shows (`radio:` on any block): its screen (the simulator's frames), where the screen goes, and
+# the simulator built for it. The RT-950 Pro is the default; the RM-08's landscape screen sits lower and further out,
+# so its text columns keep their width.
+SCR = (240, 320)
+# An `images` block (`kind: images`, `images: a.png; b.png`, `seconds:` each): screenshots of another screen (Ferrite
+# Touch's 1024 x 600) shown 1:1, never scaled, at the right, with the captions at the left and `footer:` under them.
+IMG_W, IMG_H = 1024, 600
+IMG_AT = (1920 - 110 - IMG_W, 230)
+LABEL = "RT-950 PRO"
+RADIOS = {
+    "rt950": {"label": "RT-950 PRO", "screen": (240, 320), "at": None, "features": [], "target": "target"},
+    "rm08": {"label": "RM-08", "screen": (320, 240), "at": {"center": (640, 250), "right": (250, 250), "left": (1030, 250)},
+             "features": ["--features", "radio-rm08"], "target": "target/rm08"},
+}
+
+
+def use_radio(name):
+    """Sets the screen size and places for the story's radio (the RT-950 Pro's are the module's defaults)."""
+    global SCR, SW, SH, SCREEN_AT, LABEL
+    r = RADIOS[name]
+    LABEL = r["label"]
+    SCR = r["screen"]
+    SW, SH = SCR[0] * SCALE, SCR[1] * SCALE
+    if r["at"]:
+        SCREEN_AT = r["at"]
+    return r
 
 
 def parse(path):
@@ -59,14 +116,23 @@ def paras(text):
 def card(b, n, total, out):
     logo = (HERE / "logo.svg").read_text()
     kind = b.get("kind", "")
-    if kind in ("intro", "outro"):
+    if kind == "images":
+        x, y = IMG_AT
+        bezel = f'<div class="bezel" style="left:{x - PAD}px;top:{y - PAD}px;width:{IMG_W + 2 * PAD}px;height:{IMG_H + 2 * PAD}px"></div>'
+        w = x - PAD - 80 - 120
+        cols = f'<div class="col al" style="left:120px;width:{w}px"><h1>{html.escape(b.get("title", ""))}</h1>{paras(b.get("left", ""))}{paras(b.get("right", ""))}</div>'
+        body = bezel + cols + f'<div class="n">{html.escape(b.get("footer", ""))}</div>'
+    elif kind in ("intro", "outro"):
         body = f'<div class="center">{logo.replace("<svg", "<svg class=\"logo\"", 1)}<h1>{html.escape(b.get("title", ""))}</h1>{paras(b.get("left", ""))}</div>'
     else:
         lay = b.get("layout", "center")
         x, y = SCREEN_AT[lay]
         title = f'<h1>{html.escape(b.get("title", ""))}</h1>'
         bezel = f'<div class="bezel" style="left:{x - PAD}px;top:{y - PAD}px;width:{SW + 2 * PAD}px;height:{SH + 2 * PAD}px"></div>'
-        if lay == "center":
+        if SHORT:
+            # All the captions centred above the screen (a Short's top, under the phone's own buttons).
+            cols = f'<div class="col" style="top:110px;bottom:{VH - (y - PAD - 30)}px;left:60px;width:{VW - 120}px">{title}{paras(b.get("left", ""))}{paras(b.get("right", ""))}</div>'
+        elif lay == "center":
             cols = (f'<div class="col al" style="left:110px;width:{x - PAD - 190}px">{title}{paras(b.get("left", ""))}</div>'
                     f'<div class="col" style="left:{x + SW + PAD + 80}px;width:{1920 - x - SW - PAD - 190}px">{paras(b.get("right", ""))}</div>')
         elif lay == "right":
@@ -78,17 +144,26 @@ def card(b, n, total, out):
             w = x - PAD - 120 - 160
             low = f"bottom:{1080 - (y + SH - 240)}px;" if b.get("packet") else ""
             cols = f'<div class="col al" style="{low}left:160px;width:{w}px">{title}{paras(b.get("left", ""))}{paras(b.get("right", ""))}</div>'
-        body = bezel + cols + '<div class="n">RT-950 PRO · SIMULATOR, THE FIRMWARE\'S OWN SCREENS</div>'
+        body = bezel + cols + f'<div class="n">{LABEL} · SIMULATOR, THE FIRMWARE\'S OWN SCREENS</div>'
     page = (HERE / "card.html").read_text().replace("{{FONTS}}", "file://" + str(ROOT / "fonts")).replace("{{BODY}}", body)
+    if SHORT:
+        page = page.replace("</style>", SHORT_CSS + "</style>", 1)
     src = out.with_suffix(".html")
     src.write_text(page)
     # Its own throwaway profile (a running Chrome's can hang a headless one), and a timeout with retries.
     for attempt in range(3):
         try:
             subprocess.run([CHROME, "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-                            f"--user-data-dir={WORK / 'chrome'}", "--window-size=1920,1080",
+                            "--run-all-compositor-stages-before-draw",
+                            f"--user-data-dir={WORK / 'chrome'}", f"--window-size={VW},{VH}",
                             f"--screenshot={out}", f"file://{src}"], check=True, capture_output=True, timeout=60)
-            return
+            # Chrome sometimes takes the shot before the page's bottom rows are drawn (white there, Dec 20, 2026):
+            # every card is dark at its corners, so a white corner means draw it again.
+            from PIL import Image
+            if Image.open(out).convert("RGB").getpixel((4, 1075)) != (255, 255, 255):
+                return
+            print(f"  card {out.name}: drawn part white, trying again ({attempt + 1})")
+            continue
         except subprocess.TimeoutExpired:
             print(f"  card {out.name}: Chrome timed out, trying again ({attempt + 1})")
     sys.exit(f"Chrome couldn't draw {out.name}")
@@ -165,18 +240,19 @@ def key_events(path):
 def chip_png(tokens, out):
     """A row of keycaps (dark text on light caps) and words, on a dark rounded bar."""
     from PIL import Image, ImageDraw, ImageFont
-    f = ImageFont.truetype(str(ROOT / "fonts" / "JetBrainsMono-Bold.ttf"), 30)
-    pad, cap_pad, h = 18, 10, 64
+    k = CHIP_K
+    f = ImageFont.truetype(str(ROOT / "fonts" / "JetBrainsMono-Bold.ttf"), round(30 * k))
+    pad, cap_pad, h = round(18 * k), round(10 * k), round(64 * k)
     draw0 = ImageDraw.Draw(Image.new("RGBA", (10, 10)))
     widths = [draw0.textlength(t, font=f) + (2 * cap_pad if k else 0) for t, k in tokens]
     w = int(sum(widths) + 2 * pad)
     im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, w - 1, h - 1), 14, fill=(22, 26, 32, 235), outline=(70, 78, 90, 255), width=2)
+    d.rounded_rectangle((0, 0, w - 1, h - 1), round(14 * k), fill=(22, 26, 32, 235), outline=(70, 78, 90, 255), width=2)
     x = pad
     for (t, k), wd in zip(tokens, widths):
         if k:
-            d.rounded_rectangle((x, 12, x + wd, h - 12), 7, fill=(236, 233, 225, 255))
+            d.rounded_rectangle((x, round(12 * k), x + wd, h - round(12 * k)), round(7 * k), fill=(236, 233, 225, 255))
             d.text((x + cap_pad, h / 2), t, font=f, fill=(20, 22, 26, 255), anchor="lm")
         else:
             d.text((x, h / 2), t, font=f, fill=(201, 205, 211, 255), anchor="lm")
@@ -252,8 +328,11 @@ def main():
     if not shutil.which("ffmpeg") or not os.path.exists(CHROME):
         sys.exit("needs ffmpeg and Google Chrome")
     blocks = parse(Path(a.story))
+    radio = use_radio(next((b["radio"] for b in blocks if b.get("radio")), "rt950"))
+    # `format: short` (any block): a vertical YouTube Short.
+    set_format(any(b.get("format") == "short" for b in blocks))
     WORK.mkdir(parents=True, exist_ok=True)
-    shows = [i for i, b in enumerate(blocks) if b.get("kind") not in ("intro", "outro")]
+    shows = [i for i, b in enumerate(blocks) if b.get("kind") not in ("intro", "outro", "images")]
     picked = [a.only] if a.only is not None else list(range(len(blocks)))
 
     # `key_gap:` (ms; any block sets the story's, a block can set its own): a pause between key presses.
@@ -262,7 +341,8 @@ def main():
     # The recorder: one radio, every picked radio block's setup and script in turn.
     rec = [i for i in picked if i in shows]
     if rec:
-        subprocess.run(["cargo", "build", "-q", "--release", "-p", "ferrite-sim", "--bin", "ferrite-sim-record"], cwd=ROOT, check=True)
+        subprocess.run(["cargo", "build", "-q", "--release", "-p", "ferrite-sim", "--bin", "ferrite-sim-record", *radio["features"],
+                        "--target-dir", str(ROOT / radio["target"])], cwd=ROOT, check=True)
         args = [str(WORK / "frames")]
         for i in rec:
             for part in ("setup", "script"):
@@ -271,7 +351,7 @@ def main():
                 gap = blocks[i].get("key_gap", story_gap)
                 f.write_text(paced(text, int(gap)) if part == "script" and gap else text)
                 args.append(str(f))
-        subprocess.run([str(ROOT / "target" / "release" / "ferrite-sim-record"), *args], cwd=ROOT, check=True)
+        subprocess.run([str(ROOT / radio["target"] / "release" / "ferrite-sim-record"), *args], cwd=ROOT, check=True)
 
     clips = []
     for i in picked:
@@ -284,10 +364,10 @@ def main():
             raw = WORK / "frames" / f"{rec.index(i):02}.rgb"
             x, y = SCREEN_AT[b.get("layout", "center")]
             hold = float(b.get("hold", HOLD))
-            secs = raw.stat().st_size / (240 * 320 * 3) / FPS + hold
+            secs = raw.stat().st_size / (SCR[0] * SCR[1] * 3) / FPS + hold
             # The keys pressed, as chips under the screen (`keys: off` hides them).
             chips = [] if b.get("keys", "on") == "off" else key_events(WORK / "frames" / f"{rec.index(i):02}.keys")
-            inputs, chain = [], f"[1]tpad=stop_mode=clone:stop_duration={hold},scale={240 * SCALE}:{320 * SCALE}:flags=neighbor[s];[0][s]overlay={x}:{y}:shortest=1[v0]"
+            inputs, chain = [], f"[1]tpad=stop_mode=clone:stop_duration={hold},scale={SW}:{SH}:flags=neighbor[s];[0][s]overlay={x}:{y}:shortest=1[v0]"
             for c, (t0, t1, toks) in enumerate(chips):
                 cp = WORK / f"chip{i:02}_{c:02}.png"
                 cw, _ = chip_png(toks, cp)
@@ -303,15 +383,27 @@ def main():
                 inputs += ["-loop", "1", "-framerate", str(FPS), "-i", str(pp)]
                 chain += f";[{last}][{len(chips) + 2}]overlay={col}:{y + SH - ph}:shortest=1:enable='gte(t,{float(b.get('packet_at', 0)):.2f})'[vp]"
                 last = "vp"
-            chain += f";[{last}]fade=t=in:st=0:d={FADE},fade=t=out:st={secs - FADE:.2f}:d={FADE},format=yuv420p"
+            chain += f";[{last}]fade=t=in:st=0:d={FADE},fade=t=out:st={secs - FADE:.2f}:d={FADE},format={PIXFMT}"
             ffmpeg("-loop", "1", "-framerate", str(FPS), "-i", str(png),
-                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", "240x320", "-framerate", str(FPS), "-i", str(raw),
+                   "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{SCR[0]}x{SCR[1]}", "-framerate", str(FPS), "-i", str(raw),
                    *inputs, "-filter_complex", chain,
+                   "-r", str(FPS), "-c:v", "libx264", "-crf", "12", "-tune", "animation", "-preset", "slow", str(clip))
+        elif b.get("kind") == "images":
+            per = float(b.get("seconds", "3"))
+            imgs = [str(Path(a.story).resolve().parent / f.strip()) for f in b["images"].split(";") if f.strip()]
+            secs = per * len(imgs)
+            ins, chain, last = [], "", "0"
+            for k, f in enumerate(imgs):
+                ins += ["-loop", "1", "-framerate", str(FPS), "-i", f]
+                chain += f"[{last}][{k + 1}]overlay={IMG_AT[0]}:{IMG_AT[1]}:enable='between(t,{k * per:.2f},{(k + 1) * per:.2f})'[i{k}];"
+                last = f"i{k}"
+            chain += f"[{last}]fade=t=in:st=0:d={FADE},fade=t=out:st={secs - FADE:.2f}:d={FADE},format=yuv420p"
+            ffmpeg("-loop", "1", "-framerate", str(FPS), "-i", str(png), *ins, "-t", f"{secs:.2f}", "-filter_complex", chain,
                    "-r", str(FPS), "-c:v", "libx264", "-crf", "12", "-tune", "animation", "-preset", "slow", str(clip))
         else:
             secs = float(b.get("seconds", "3"))
             ffmpeg("-loop", "1", "-framerate", str(FPS), "-i", str(png), "-t", str(secs),
-                   "-vf", f"fade=t=in:st=0:d={FADE},fade=t=out:st={secs - FADE:.2f}:d={FADE},format=yuv420p",
+                   "-vf", f"fade=t=in:st=0:d={FADE},fade=t=out:st={secs - FADE:.2f}:d={FADE},format={PIXFMT}",
                    "-r", str(FPS), "-c:v", "libx264", "-crf", "12", "-tune", "animation", "-preset", "slow", str(clip))
         clips.append(clip)
         print(f"block {i}: {b.get('title', '')} ({secs:.1f} s)")
@@ -321,6 +413,14 @@ def main():
     out = Path(a.out) if a.only is None else WORK / f"block{a.only:02}.mp4"
     silent = WORK / "silent.mp4"
     ffmpeg("-f", "concat", "-safe", "0", "-i", str(lst), "-c", "copy", str(silent))
+    if SHORT:
+        # A Short is drawn at 1080 x 1920 in 4:4:4 (no colour bleed on the screen's pixels), then doubled to
+        # 2160 x 3840 pixel for pixel and sent out as 4:2:0: the colour keeps full 1080 resolution, and YouTube gives
+        # a 4K upload a far higher bit rate than a 1080p one, so the radio's pixels stay crisp after its re-encode.
+        big = WORK / "silent-4k.mp4"
+        ffmpeg("-i", str(silent), "-vf", "scale=iw*2:ih*2:flags=neighbor,format=yuv420p", "-c:v", "libx264", "-crf", "14",
+               "-tune", "animation", "-preset", "slow", str(big))
+        silent = big
     # Music: a `music:` file from the storyboard (relative to it), licensed for this use; none: a silent video.
     length = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(silent)],
                                   capture_output=True, text=True, check=True).stdout)

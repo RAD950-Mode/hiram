@@ -185,6 +185,7 @@ impl<N: Nor, D: Data> crate::FlashStore<N, D> {
     }
 
     /// The store writer's side of the satellite requests.
+    #[inline(never)]
     pub(crate) fn sat_perform(&self, op: Op) -> Result {
         match op {
             Op::PutSat(k) => {

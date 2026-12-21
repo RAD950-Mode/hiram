@@ -28,7 +28,7 @@ impl Decode {
     }
 
     /// One turn of the UI task's loop.
-    #[inline(never)]
+    #[inline(never)] // its buffers (an SSTV line is 640 B) in its own stack frame, not the UI task's (SAFE-8.3)
     pub fn poll(&mut self, app: &mut App, _store: &Store, _live: &LiveAll) {
         let same = app.same_wanted(); // PWR-24: off in Low Power Mode
         if self.same != Some(same) && RADIO.try_send(RadioCmd::Same(same)).is_ok() {

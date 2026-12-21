@@ -4,11 +4,12 @@
 
 kind: intro
 title: Low Power Mode
+key_gap: 900
 left: When the battery matters more than features.
-seconds: 4
-music: music/chiptune3.wav
+seconds: 5
 ---
 title: One switch
+hold: 2.5
 layout: right
 left: MENU 0 7 7 2 turns it on.
 right: The radio drops to one VFO and an unmistakable screen. || Scan, watch, APRS, GPS and Bluetooth go quiet.
@@ -22,9 +23,10 @@ script:
   wait 3500ms
 ---
 title: Or by itself
+hold: 2.5
 layout: left
-left: Set it to Auto and it comes on below 10, 20, 30 or 40 % battery.
-right: It goes off again by itself on the charger.
+left: On Auto, the default, it comes on by itself when the battery falls below 20 % (or 10, 30 or 40: MENU 0 7 7 3).
+right: It goes off again by itself on the charger, at 80 %.
 setup: down SIDE1; down SIDE2; wait 1300ms; up SIDE2; up SIDE1; wait 600ms; menu 0 7 7 2; knob 1; press BACK; press BACK; press BACK; home; wait 600ms
 script:
   wait 1500ms
@@ -32,6 +34,7 @@ script:
   wait 4000ms
 ---
 title: Still a radio
+hold: 2.5
 layout: right
 left: Tune, change channels and edit the VFO or channel as usual.
 right: Receive and transmit on the one VFO, at any power.
@@ -52,6 +55,7 @@ script:
   wait 1500ms
 ---
 title: Out with one hold
+hold: 2.5
 layout: left
 left: Hold SIDE1 and SIDE2 together.
 right: Everything comes back exactly as it was.
@@ -68,9 +72,9 @@ script:
 kind: intro
 title: About 107 hours at rest
 left: On the stock battery pack, listening on a quiet channel: the processor runs at 24 MHz until something needs it.
-seconds: 6
+seconds: 7
 ---
 kind: outro
 title: ferritefw.dev
 left: Free and Source Included.
-seconds: 5
+seconds: 6

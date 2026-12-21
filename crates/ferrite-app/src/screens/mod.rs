@@ -300,6 +300,7 @@ macro_rules! each {
             Screen::Hf($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::Alert($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::MsgCard($s) => $e,
             Screen::Coming($s) => $e,
             Screen::Log($s) => $e,
@@ -347,6 +348,7 @@ macro_rules! each {
             | Screen::SameCodes(_)
             | Screen::Scope(_)
             | Screen::Alert(_)
+            | Screen::MsgCard(_)
             | Screen::Aprs(_)
             | Screen::AprsSent(_)
             | Screen::AprsTraffic(_)
@@ -471,6 +473,12 @@ pub(crate) fn knob_rows(app: &mut App, d: i32, store: &impl ChannelStore) {
     }
 }
 
+/// One screen's drawing, never inlined into [`Screen::render`]'s dispatch (SAFE-8.3).
+#[inline(never)]
+fn view_render<V: View>(s: V, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
+    s.render(app, lcd, cx)
+}
+
 impl Screen {
     pub fn name(self) -> &'static str {
         each!(self, s => s.name())
@@ -532,14 +540,11 @@ impl Screen {
         each!(self, s => s.tick(app, live))
     }
 
-    #[inline(never)]
+    /// SAFE-8.3 (Hiram's finding, Dec 2026): each screen drawn in a frame of its own ([`view_render`]), this one only
+    /// the dispatch. With the screens inlined here its frame was the largest screen's (1.5 KB, 1.8 KB in Ferrite XL),
+    /// held under every screen's drawing, home's too: the UI task's deepest path.
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        // Keep each screen's render out-of-line so Screen::render never sums multiple variants' stack frames.
-        #[inline(never)]
-        fn call<V: View, P: Panel, S: ChannelStore>(s: V, app: &mut App, lcd: &mut P, cx: &Cx<S>) {
-            s.render(app, lcd, cx);
-        }
-        each!(self, s => call(s, app, lcd, cx))
+        each!(self, s => view_render(s, app, lcd, cx))
     }
 
     /// The hint bar's pairs (KEY-9): the screen's packed set, or the list the few screens that build theirs make.
@@ -569,6 +574,21 @@ impl App {
         let screen = self.screen;
         screen.render(self, &mut ferrite_ui::canvas::direct(lcd), &cx);
         self.drawn = before;
+    }
+
+    /// The status bar where it changed. SAFE-8.3: out of [`App::render_all`]'s frame, so the bar as drawn and as
+    /// now (192 B each) aren't held under the screen's drawing, the UI task's deepest path (Dec 21, 2026).
+    #[inline(never)]
+    fn render_sbar(&mut self, lcd: &mut impl Panel, live: &LiveAll, dev: &Device) {
+        if self.screen.bar() && !self.lpm_home() {
+            let sb = self.status_bar(live, dev);
+            if self.drawn.sbar != Some(sb) {
+                sb.draw(lcd, self.drawn.sbar.as_ref());
+                self.drawn.sbar = Some(sb);
+            }
+        } else {
+            self.drawn.sbar = None; // the screen draws its own; the status bar comes back whole
+        }
     }
 
     /// Draws what changed since the last call: the status bar, the screen, then the hint bar or a toast.
@@ -621,15 +641,7 @@ impl App {
         }
         self.note_device(dev);
         let t0 = ferrite_ui::prof::now();
-        if self.screen.bar() && !self.lpm_home() {
-            let sb = self.status_bar(live, dev);
-            if self.drawn.sbar != Some(sb) {
-                sb.draw(lcd, self.drawn.sbar.as_ref());
-                self.drawn.sbar = Some(sb);
-            }
-        } else {
-            self.drawn.sbar = None; // the screen draws its own; the status bar comes back whole
-        }
+        self.render_sbar(lcd, live, dev);
         ferrite_ui::prof::add(ferrite_ui::prof::SBAR, t0);
         let popup_gone = self.drawn.popup_gone;
         if popup_gone {

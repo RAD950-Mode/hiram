@@ -141,7 +141,10 @@ pub enum Job {
 /// and the UI task hands over every row the DSP task holds (its `SSTV_ROWS`, four) in one turn. Four rows keep
 /// every row through a settings save that erases at the datasheet's slowest (300 ms Zbit, 400 ms Winbond); two or
 /// three lose one there (ferrite#521, `tests/sstv_rows.rs`).
+#[cfg(not(target_os = "none"))]
 const PIC_RING: usize = 4;
+#[cfg(target_os = "none")]
+const PIC_RING: usize = 0; // SSTV evicted on Hiram ARM builds; frees 2,560 B static RAM (+2,560 B stack room)
 
 /// The APRS record: the settings (4), the quick messages (each a length, 0xFF for the factory text, and 67
 /// bytes), then the settings added later (path, digipeater, beacon after voice with telemetry as its bit 1
@@ -658,6 +661,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
     /// CAL-20: the owner's "use the calibration as it is now" after CAL-7 locked transmit for a changed sector.
     /// Only a sector that passes every CAL-6 check is accepted (a corrupted one stays locked); its CRC is appended
     /// to the accepted list. False when it isn't accepted.
+    #[inline(never)]
     pub fn accept_cal(&self) -> bool {
         if !matches!(self.mounted.get(), Mounted::Ok | Mounted::FirstBoot) {
             return false;
@@ -701,6 +705,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
     /// LINK-60, LINK-62: one raw write. The stamp programs only (decision 339): this layout's header must be in
     /// place already (the begin wrote it), and the migration mark is cleared, its bytes programmed to zero; each
     /// read back. A cut in it leaves the mark (a restart waits for Console) or the header and all the data (Ok).
+    #[inline(never)] // rare, with its buffers: out of `run`'s frame, which every write runs under (SAFE-8.3)
     fn data_job(&self, w: DataWrite) -> Result {
         match w {
             DataWrite::Erase(a) => self.f.erase(a),
@@ -724,6 +729,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
 
     /// LINK-73: one step of the SSB patch's write, the boot install's own steps (`ssb.rs`): the region erased, bytes
     /// programmed, the header written once they check. The patch counts as held again only after that.
+    #[inline(never)] // rare, with its buffers: out of `run`'s frame, which every write runs under (SAFE-8.3)
     fn ssb_job(&self, w: SsbWrite) -> Result {
         match w {
             SsbWrite::Begin => {
@@ -745,6 +751,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
     /// header at 0x000000, unless a good one is there (the sector erased first if anything else is); each read back.
     /// The writes that follow can then take anything, layout 2's header sector included, and the stamp only clears
     /// the mark.
+    #[inline(never)] // rare, with its buffers: out of `run`'s frame, which every write runs under (SAFE-8.3)
     fn data_begin(&self, from: u16) -> Result {
         if mark_at(&self.f)?.is_none() {
             let mut at = None;
@@ -1014,10 +1021,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
                 self.write_err.set(self.write_err.get() || !ok);
                 ok
             }
-            Job::PicRow { addr, i } => {
-                let row = self.pic_rows.borrow()[i as usize % PIC_RING];
-                self.f.program(addr, &row).is_ok()
-            }
+            Job::PicRow { addr, i } => self.pic_row_job(addr, i),
             Job::Ssb(w) => self.ssb_job(w).is_ok(),
             Job::PicErase(slot) => {
                 let mut ok = slot < ferrite_core::sstv::SLOTS;
@@ -1032,6 +1036,16 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         };
         self.bump();
         ok
+    }
+
+    /// SSTV picture row write, kept out of `run_job`'s frame so its 640 B row copy never sits under channel rewrites (SAFE-8.6).
+    #[inline(never)]
+    fn pic_row_job(&self, addr: u32, i: u8) -> bool {
+        if PIC_RING == 0 {
+            return false;
+        }
+        let row = self.pic_rows.borrow()[i as usize % PIC_RING];
+        self.f.program(addr, &row).is_ok()
     }
 
     /// The log rings' and lists' writes (`run_job`'s), out of its frame: their records are built here, so the
@@ -1255,6 +1269,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
     // The save buffer's borrow is held across the flash writes on purpose: the only other borrow is
     // `FlashStore::save`'s, which returns before borrowing while `saving` is set (until this ends).
     #[allow(clippy::await_holding_refcell_ref)]
+    #[inline(never)]
     fn save_now(&self, crc: u32, len: usize, seed: Option<Region>) -> bool {
         // Straight from the save buffer, no second copy: the UI leaves it alone while `saving` is set
         // ([`FlashStore::save`] returns at once), so the borrow held across the writes is the only one.
@@ -1533,6 +1548,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         self.ok() && self.submit(Job::Write(w))
     }
 
+    #[inline(never)]
     fn apply_write(&self, w: ChanWrite) -> Result {
         match w {
             ChanWrite::Put { ch, from } => self.put_channel(ch, from),
@@ -1677,6 +1693,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
     /// CHAN-36: the zones waiting for their count get it written, a sector at a time: up to [`ZCACHE`] of a
     /// sector's zones counted (those not counted in RAM by a pass), then one rewrite; a zone changed meanwhile
     /// stays marked for the next time.
+    #[inline(never)]
     fn write_counts(&self) -> Result {
         while let Some(z) = self.first_dirty() {
             let sector = zone_addr(z) - zone_addr(z) % SECTOR;
@@ -1726,6 +1743,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
     /// The reset (BOOT-14, [`Op::Wipe`]): every record area erased but the settings (the App saves its defaults)
     /// and never the SSB patch or calibration; then a first boot again, so setup's save seeds presets and the WX
     /// zone as on a new radio.
+    #[inline(never)]
     fn wipe(&self) -> Result {
         self.zones.set(0);
         for r in [CHANNELS, ZONES, PRESETS, APRS, EVENT_LOG, TRIMS, WAYPOINTS, CONTACTS, HEARD, MESSAGES, SATELLITES, PAGER_NAMES] {
@@ -1871,6 +1889,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         })
     }
 
+    #[inline(never)]
     fn perform(&self, op: Op) -> Result {
         let edit = |num: u16, f: &dyn Fn(&mut Channel)| -> Result {
             let b = self.raw_ch(num)?;
@@ -2871,7 +2890,7 @@ impl<N: Nor, D: Data> Data for FlashStore<N, D> {
     }
 
     fn picture_row(&self, addr: u32, row: &[u8]) -> bool {
-        if self.mounted.get() == Mounted::Failed || self.raw.get() || row.len() != ferrite_core::sstv::ROW_LEN {
+        if PIC_RING == 0 || self.mounted.get() == Mounted::Failed || self.raw.get() || row.len() != ferrite_core::sstv::ROW_LEN {
             return false;
         }
         // a ring slot no queued row still needs: at most PIC_RING rows wait

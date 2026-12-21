@@ -251,6 +251,7 @@ kbd { font: 12px var(--f-mono); color: var(--sub); border: 1px solid var(--line)
     [13, 'Wrong tone on the active slot: tone hint (again: clears)', 'T'],
     [14, 'Broadcast FM: active slot to 100.5 (again: 99.1)', 'R'],
     [15, 'Speaker mic plugged in / taken out', 'K'],
+    [16, 'Hidden transmitter to hunt (fox hunt screen; again: off)', 'H'],
   ];
   const KEYS = {
     Digit0: 0, Digit1: 1, Digit2: 2, Digit3: 3, Digit4: 4, Digit5: 5, Digit6: 6, Digit7: 7, Digit8: 8, Digit9: 9,
@@ -258,7 +259,7 @@ kbd { font: 12px var(--f-mono); color: var(--sub); border: 1px solid var(--line)
     Comma: 10, Period: 11, Enter: 12, NumpadEnter: 12, KeyS: 13, KeyV: 14, Escape: 15,
     ArrowUp: 16, ArrowDown: 17, ArrowLeft: 18, ArrowRight: 19, KeyQ: 20, KeyW: 21, Space: 22,
   };
-  const EVENT_KEYS = { KeyM: 0, KeyN: 1, F5: 2, F6: 3, F7: 4, F8: 5, F9: 6, F10: 7, F11: 8, KeyX: 9, KeyL: 10, KeyB: 11, KeyD: 12, KeyT: 13, KeyR: 14, KeyK: 15 };
+  const EVENT_KEYS = { KeyM: 0, KeyN: 1, F5: 2, F6: 3, F7: 4, F8: 5, F9: 6, F10: 7, F11: 8, KeyX: 9, KeyL: 10, KeyB: 11, KeyD: 12, KeyT: 13, KeyR: 14, KeyK: 15, KeyH: 16 };
 
   let x;
   try {

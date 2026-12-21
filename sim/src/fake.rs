@@ -110,6 +110,9 @@ pub struct FakeRadio {
     /// The tone hint the fake reports (TSRCH-13): a slot and the tone word heard there, until that slot retunes
     /// or gets a new receive tone.
     pub hint: Option<(u8, u16)>,
+    /// A hidden transmitter to hunt (the simulators' H, for the fox hunt screen, FOX-1): a carrier on this slot from
+    /// this time (s), its level rising and falling as a directional antenna turns toward it ([`fox_level`]).
+    pub fox: Option<(u8, f32)>,
     /// DEC-25.1: CW heard shown on a slot's card (the shots).
     pub cw: [Option<ferrite_core::cwrx::Heard>; 3],
     /// Beeps asked for (SND-3, SND-6): how many, the last one's tone and length, and the volume (0 7 5 2).
@@ -212,6 +215,7 @@ impl FakeRadio {
             paged_at: 0.0,
             quiet: false,
             hint: None,
+            fox: None,
             cw: [None; 3],
             beeps: 0,
             last_beep: (0, 0),
@@ -696,6 +700,11 @@ impl FakeRadio {
         }
     }
 
+    /// The fake's time (s), as last stepped.
+    pub fn now(&self) -> f32 {
+        self.now
+    }
+
     pub fn step(&mut self, t: f32, active: u8) {
         self.last_step = t;
         self.same_step(t);
@@ -728,7 +737,12 @@ impl FakeRadio {
         let quiet = self.quiet;
         let sq0 = self.sq0;
         let forced = self.carrier_on;
+        let fox = self.fox;
         let carrier = |i: usize, s: &SlotLive| -> (bool, f32) {
+            if let Some((_, t0)) = fox.filter(|f| f.0 as usize == i) {
+                let level = fox_level(t - t0);
+                return (level > FOX_OPEN, level); // squelch opens on the stronger part of each pass
+            }
             if forced & 1 << i != 0 {
                 return (true, -70.0);
             }
@@ -792,11 +806,29 @@ impl FakeRadio {
             s.carrier = s.squelch_open && on; // SQL-13.1: a carrier, not level 0 or monitor
             s.rssi = if s.squelch_open { level as i16 } else if quiet { -121 } else { -121 + ((t * 0.9 + i as f32).sin() * 2.0) as i16 };
             s.rssi_raw = if on { level as i16 } else { s.rssi }; // SQL-12.1
+            if fox.is_some_and(|f| f.0 as usize == i) {
+                s.rssi_raw = level as i16; // the hunted carrier reads below squelch too
+            }
             s.relay = out.cancelled && self.watch & 1 << i != 0 && relay(s.freq) != active_relay; // WATCH-11
             s.heard_tone = self.hint.filter(|h| h.0 as usize == i).map_or(0, |h| h.1);
             s.cw = self.cw[i].unwrap_or_default();
         }
     }
+}
+
+/// The hunted carrier's squelch: open above this level (dBm).
+const FOX_OPEN: f32 = -100.0;
+
+/// The hunted transmitter's level (dBm) `dt` s after it came on, as a directional antenna turned slowly round
+/// reads it: a 20 s loop of a weak floor in the -110s with a little fading, a first pass with its side lobes peaking
+/// near -68, then a second, stronger one near -57 (walked closer).
+pub fn fox_level(dt: f32) -> f32 {
+    let x = dt.max(0.0) % 20.0;
+    let lobe = |c: f32, w: f32, h: f32| h * (-((x - c) / w).powi(2)).exp();
+    let floor = -113.0 + (dt * 2.1).sin() * 1.5 + (dt * 5.3).sin() * 0.8;
+    let pass1 = lobe(4.0, 1.0, 45.0) + lobe(1.9, 0.45, 7.0) + lobe(6.1, 0.45, 9.0);
+    let pass2 = lobe(13.0, 1.2, 56.0) + lobe(10.6, 0.5, 11.0) + lobe(15.4, 0.5, 13.0);
+    floor + pass1 + pass2
 }
 
 /// The fake's transmit settings: the longest timeout (the app shows its own).

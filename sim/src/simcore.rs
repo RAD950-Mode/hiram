@@ -164,6 +164,10 @@ pub enum Event {
     FmStation,
     /// K: a speaker mic plugged into the side connector, or taken out (SND-12): the Status page's row.
     SpeakerMic,
+    /// H: a hidden transmitter on the active slot, for the fox hunt screen (FOX-1, MENU 0 4 7): its level sweeps from
+    /// the -110s to a peak near -68 dBm and a second, stronger one near -57 every 20 s, as a turned directional
+    /// antenna reads it ([`fake::fox_level`]); H again takes it off.
+    FoxHunt,
 }
 
 /// A recent redraw region and when it was drawn (ms), for the redraw flash.
@@ -1277,6 +1281,10 @@ impl SimCore {
             Event::ToneHint if live => {
                 let a = app.active();
                 self.radio.hint = if self.radio.hint.is_some() { None } else { Some((a, 885)) };
+            }
+            Event::FoxHunt if live => {
+                let a = app.active();
+                self.radio.fox = if self.radio.fox.is_some() { None } else { Some((a, self.radio.now())) };
             }
             Event::ScreenOff if live => {
                 self.radio.quiet = !self.radio.quiet;

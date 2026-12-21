@@ -307,20 +307,29 @@ fn plot(app: &mut App, lcd: &mut impl Panel, p: &Pass, now: u32, g: (i32, i32, i
 }
 
 #[inline(never)]
-pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, s: SatScr, live: &LiveAll) {
+pub(super) fn keyed(app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
     let Some((p, sat, t, pr)) = app.sat_cur() else {
         return pass_gone(app, lcd);
     };
     let now = app.sat_now().unwrap_or(0);
     let l = app.sat_data().look(p.sat, now).unwrap_or_default();
-    let keyed = s.page & TX != 0;
+    let up = p.up(now);
+    let at = if up || now > p.los() { l } else { app.sat_data().look(p.sat, p.aos).unwrap_or_default() };
+    let (down, upl) = crate::sat::corrected(&t, &at, &pr);
+    keyed_page(app, lcd, &p, &sat, &t, &pr, now, &l, (down, upl), live);
+}
+
+#[inline(never)]
+pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &LiveAll) {
+    let Some((p, sat, t, pr)) = app.sat_cur() else {
+        return pass_gone(app, lcd);
+    };
+    let now = app.sat_now().unwrap_or(0);
+    let l = app.sat_data().look(p.sat, now).unwrap_or_default();
     let up = p.up(now);
     // SAT-8: the frequencies as corrected now, or at the rise before it
     let at = if up || now > p.los() { l } else { app.sat_data().look(p.sat, p.aos).unwrap_or_default() };
     let (down, upl) = crate::sat::corrected(&t, &at, &pr);
-    if keyed {
-        return keyed_page(app, lcd, &p, &sat, &t, &pr, now, &l, (down, upl), live);
-    }
     plot(app, lcd, &p, now, PLOT, 5);
     // the right column: the countdown and where it is
     let mut lines: [Buf<24>; 4] = [Buf::new(), Buf::new(), Buf::new(), Buf::new()];
@@ -610,10 +619,7 @@ fn big_angle(lcd: &mut impl Panel, y: i32, label: &[u8], deg: u32, side: &[u8], 
 }
 
 #[inline(never)]
-pub(super) fn point(app: &mut App, lcd: &mut impl Panel, s: SatScr, live: &LiveAll) {
-    if s.page & TX != 0 {
-        return pass_page(app, lcd, s, live);
-    }
+pub(super) fn point(app: &mut App, lcd: &mut impl Panel, _s: SatScr, _live: &LiveAll) {
     let Some((p, _, t, pr)) = app.sat_cur() else {
         return pass_gone(app, lcd);
     };

@@ -281,6 +281,10 @@ impl Control {
         match (s.request_type & 0x60, s.request) {
             (0x00, _) => self.standard(s, fx),
             (0x20, _) => self.class(s),
+            // MS OS 2.0's descriptor set (LINK-80), asked by Windows after the BOS descriptor names it
+            (0x40, desc::MS_VENDOR_CODE) if self.cdc && s.is_in() && s.index == desc::MS_OS_20_INDEX => {
+                self.send(Src::Static(&desc::MS_OS_20), s.length)
+            }
             _ => Action::Stall,
         }
     }
@@ -412,6 +416,7 @@ impl Control {
     fn descriptor(&mut self, s: Setup) -> Action {
         let (ty, idx) = ((s.value >> 8) as u8, s.value as u8);
         let src = match (ty, idx) {
+            (1, 0) if self.cdc => Src::Static(&desc::DEVICE_FULL),
             (1, 0) if self.audio => Src::Static(&desc::DEVICE_AUDIO),
             (1, 0) => Src::Static(&desc::DEVICE),
             (2, 0) => Src::Static(self.config_desc()),
@@ -422,6 +427,7 @@ impl Control {
             (3, 3) => Src::Serial,
             (0x21, 0) => Src::Static(&self.config_desc()[desc::HID_OFFSET..desc::HID_OFFSET + 9]),
             (0x22, 0) => Src::Static(&desc::REPORT),
+            (0x0F, 0) if self.cdc => Src::Static(&desc::BOS),
             _ => return Action::Stall,
         };
         self.send(src, s.length)
@@ -639,13 +645,51 @@ mod tests {
         assert_eq!(get(&mut s, 2, 0, 0xFF), desc::CONFIG);
     }
 
+    /// LINK-80: the whole composite says USB 2.01 and answers the BOS descriptor and MS OS 2.0's set, which gives
+    /// the screen mirror's vendor interface WinUSB (Windows listed it with driver error 28 before). Stock's device and
+    /// the audio-only one stay USB 2.00 and answer neither.
+    #[test]
+    fn winusb_for_the_mirror_interface() {
+        let mut c = Control::new_full(desc::serial([1, 2, 3]));
+        let dev = get(&mut c, 1, 0, 18);
+        assert_eq!(&dev[2..4], &[0x01, 0x02], "bcdUSB 2.01");
+        assert_eq!(&dev[4..], &desc::DEVICE_AUDIO[4..], "the rest as the audio device's");
+        // BOS: its own total length, the platform capability's length and the set's length and vendor code
+        let bos = get(&mut c, 0x0F, 0, 5);
+        assert_eq!(bos, &desc::BOS[..5]);
+        let bos = get(&mut c, 0x0F, 0, 0xFF);
+        assert_eq!(bos.len(), u16::from_le_bytes([bos[2], bos[3]]) as usize);
+        assert_eq!(bos[5] as usize, bos.len() - 5);
+        assert_eq!(&bos[29..33], &[desc::MS_OS_20.len() as u8, 0, desc::MS_VENDOR_CODE, 0]);
+        // the set by its vendor request: every header's length adds up, interface 6, "WINUSB"
+        let mut fx = Effects::default();
+        let a = c.setup(&[0xC0, desc::MS_VENDOR_CODE, 0, 0, 7, 0, 0xFF, 0], &mut fx);
+        assert_eq!(a, Action::In(Chunk { len: 46 }));
+        let set = c.chunk().to_vec();
+        assert_eq!(set, desc::MS_OS_20);
+        assert_eq!(u16::from_le_bytes([set[8], set[9]]) as usize, set.len());
+        assert_eq!(u16::from_le_bytes([set[16], set[17]]) as usize, set.len() - 10);
+        assert_eq!(set[22], desc::MIRROR_IF);
+        assert_eq!(u16::from_le_bytes([set[24], set[25]]) as usize, set.len() - 18);
+        assert_eq!(&set[30..38], b"WINUSB\0\0");
+        // another wIndex or vendor code: stalled
+        assert_eq!(c.setup(&[0xC0, desc::MS_VENDOR_CODE, 0, 0, 8, 0, 0xFF, 0], &mut fx), Action::Stall);
+        assert_eq!(c.setup(&[0xC0, 0x21, 0, 0, 7, 0, 0xFF, 0], &mut fx), Action::Stall);
+        // stock's device and the audio-only one: USB 2.00, no BOS, no set
+        for mut c in [ctl(), Control::new_audio(desc::serial([1, 2, 3]))] {
+            assert_eq!(&get(&mut c, 1, 0, 18)[2..4], &[0x00, 0x02]);
+            assert_eq!(c.setup(&[0x80, GET_DESCRIPTOR, 0, 0x0F, 0, 0, 5, 0], &mut fx), Action::Stall);
+            assert_eq!(c.setup(&[0xC0, desc::MS_VENDOR_CODE, 0, 0, 7, 0, 0xFF, 0], &mut fx), Action::Stall);
+        }
+    }
+
     /// LINK-79: the whole composite's descriptors and the ACM requests; the CDC endpoints' halt; stock's and the
     /// audio-only device answer none of it.
     #[test]
     fn cdc_requests() {
         let mut c = Control::new_full(desc::serial([1, 2, 3]));
         assert_eq!(get(&mut c, 2, 0, 0xFFFF), desc::CONFIG_FULL);
-        assert_eq!(get(&mut c, 1, 0, 18), desc::DEVICE_AUDIO);
+        assert_eq!(get(&mut c, 1, 0, 18), desc::DEVICE_FULL);
         let mut fx = Effects::default();
         c.setup(&[0x00, SET_CONFIGURATION, 1, 0, 0, 0, 0, 0], &mut fx);
         // GET_LINE_CODING: the default; SET_LINE_CODING kept and read back

@@ -173,6 +173,42 @@ const TAKEOVER_BITS: u16 = 16;
 
 impl<const S: usize, const C: usize> Demodulator<S, C> {
     /// `cfg.rate_hz` must give 8 to 40 samples per bit (9600 to 48000 samples/s).
+    /// [`Demodulator::new`] written into `slot` where it lives, a part at a time: built by value, the whole
+    /// demodulator (3.5 KB in Ferrite's decoder slot) was put together on the stack and copied over, whatever the
+    /// caller did. Here the largest thing on the stack is one part (a deframer, the FX.25 block).
+    pub fn init(slot: &mut core::mem::MaybeUninit<Self>, cfg: Config) -> &mut Self {
+        use core::ptr::addr_of_mut;
+        const { assert!(S * C <= 8, "at most 8 slicers in all") };
+        let p = slot.as_mut_ptr();
+        // SAFETY: every field is written once below, each array element by element, before `assume_init_mut`;
+        // each pointer is to a field (or an element of one) of `slot`, which we hold exclusively.
+        unsafe {
+            addr_of_mut!((*p).fsk).write(Fsk::new(cfg, BELL202));
+            let d = addr_of_mut!((*p).deframers).cast::<Deframer>();
+            for i in 0..S * C {
+                d.add(i).write(Deframer::new());
+                (*d.add(i)).set_repair(cfg.repair);
+            }
+            addr_of_mut!((*p).last_mark).write([[false; S]; C]);
+            addr_of_mut!((*p).last).write(None);
+            addr_of_mut!((*p).age).write(0);
+            addr_of_mut!((*p).fx_on).write(cfg.fx25);
+            addr_of_mut!((*p).spb).write((cfg.rate_hz / BELL202.baud) as u16);
+            let h = addr_of_mut!((*p).hunters).cast::<Hunter>();
+            for i in 0..S * C {
+                h.add(i).write(Hunter::new());
+            }
+            addr_of_mut!((*p).owner).write(0);
+            addr_of_mut!((*p).skipped).write(0);
+            addr_of_mut!((*p).fx.plain).write(None);
+            addr_of_mut!((*p).fx.rx).write(Collector::new());
+            addr_of_mut!((*p).good_at).write(0);
+            addr_of_mut!((*p).pend).write(None);
+            addr_of_mut!((*p).ready).write(None);
+            slot.assume_init_mut()
+        }
+    }
+
     pub fn new(cfg: Config) -> Self {
         const { assert!(S * C <= 8, "at most 8 slicers in all") };
         Demodulator {

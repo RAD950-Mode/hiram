@@ -2862,6 +2862,7 @@ const HEAD: [&str; 3] = [
 ];
 
 /// The dump's next line into `out`; false once it is over (TERM-13: streamed, never held whole).
+#[inline(never)]
 pub fn dump_line<S: ChannelStore>(app: &App, st: &S, dev: &Device, p: &mut DumpPos, out: &mut Line) -> bool {
     out.clear();
     let settable = groups::settable().count();
@@ -2939,6 +2940,7 @@ pub fn dump_line<S: ChannelStore>(app: &App, st: &S, dev: &Device, p: &mut DumpP
 }
 
 /// The console's lists: help, the settings not at their defaults, one channel.
+#[inline(never)]
 pub fn list_line<S: ChannelStore>(app: &App, st: &S, dev: &Device, live: &ferrite_core::msg::LiveAll, l: List, i: u16, out: &mut Line) -> bool {
     out.clear();
     if !cfg!(feature = "line-cmds") && !matches!(l, List::Ui | List::UiKeys | List::UiStatus | List::UiTexts | List::UiRadio) {

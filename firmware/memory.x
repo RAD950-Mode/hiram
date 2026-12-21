@@ -124,6 +124,11 @@ SECTIONS
     *(.text.*10ferrite_ui?*);
     *(.text.*13ferrite_store?*);
     *(.text.*7ferrite5tasks2ui*);
+    /* The UI task's pumps for SSTV, ACARS and SAME/pager decoding: out of its frame (SAFE-8.3), not out of the slow
+     * flash; the DSP task's side of each is in tasks::dsp. */
+    *(.text.*7ferrite5tasks4sstv*);
+    *(.text.*7ferrite5tasks5acars*);
+    *(.text.*7ferrite5tasks6decode*);
     /* The APRS task (run by the UI task) and the APRS library it parses and builds frames with; the modem
      * (uafsk) stays fast: the DSP task runs it. `5uaprs?*`, not `5uaprs*`: a core generic made for uaprs ends in
      * `5uaprs` (its crate suffix) and LLVM's function merging can hand that one copy to fast callers (the Radio and

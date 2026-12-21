@@ -47,6 +47,15 @@ pub static SI_REV: [AtomicU8; 5] = [const { AtomicU8::new(0) }; 5];
 pub static CHECK_STATE: [AtomicU8; CHECKS] = [const { AtomicU8::new(PENDING) }; CHECKS];
 
 
+/// SAFE-8.3: `make`'s value built in this function's frame, once, and written to `slot` (a static). Built in a
+/// task's body instead, a value the task keeps is made on the stack and then moved into the task: that temporary
+/// stayed in the task's frame, under every pass and every interrupt level nested on it (the UI task's App and
+/// ports: tx-bench's stack check over by 2.3 KB, Dec 20, 2026).
+#[inline(never)]
+pub fn emplace<T>(slot: &'static mut core::mem::MaybeUninit<T>, make: impl FnOnce() -> T) -> &'static mut T {
+    slot.write(make())
+}
+
 /// A boot check result, kept for the boot screen ([`CHECK_STATE`]).
 pub fn check(index: u8, ok: bool) {
     CHECK_STATE[index as usize].store(if ok { PASSED } else { FAILED }, Relaxed);

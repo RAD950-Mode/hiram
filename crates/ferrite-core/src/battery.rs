@@ -5,8 +5,8 @@
 //! come from a few seconds' average, so they aren't slowed.
 //!
 //! The six thresholds (t0 the transmit cut-off .. t5 stock's full icon) keep the percentages a 2S Li-ion pack has
-//! at stock's default voltages (6.2, 6.5, 6.8, 7.1, 7.3, 7.7 V), and 8.1 V is 100 % (a full pack at rest under the
-//! receiver's load: the charger stops at 8.4 V, but the pack settles to about 8.14 V within minutes); between knots
+//! at stock's default voltages (6.2, 6.5, 6.8, 7.1, 7.3, 7.7 V), and 8.15 V is 100 % (a full pack at rest under the
+//! receiver's load: the charger stops at 8.4 V, but the pack settles to about 8.15 V within minutes); between knots
 //! the percentage is linear. So a radio whose calibration moved its thresholds moves its curve with them, about
 //! 7.4 V reads half, and the icon's steps (stock's bars, [`bars`]) fall exactly on the thresholds.
 
@@ -15,8 +15,9 @@ use crate::txcal::Gauge;
 /// The percentage at t0..t5, then at [`FULL_MV`].
 pub const KNOT_PCT: [u8; 7] = [0, 5, 15, 30, 45, 65, 100];
 /// A full 2S Li-ion pack at rest under the receiver's load, mV (Alex measured 8.14 V on a full charge, Oct 16, 2026;
-/// decision 199). The charger's 8.4 V cut-off isn't where a full pack sits, so it would never read 100.
-pub const FULL_MV: u32 = 8100;
+/// decision 199). The charger's 8.4 V cut-off isn't where a full pack sits, so it would never read 100. 8.1 V until
+/// 0.9.17: packs that weren't full read 100 (ferrite#658), so 8.15 V (decision 601), to be checked in the field.
+pub const FULL_MV: u32 = 8150;
 /// The reading for [`FULL_MV`] on the 12-bit PA1 scale (48.2 mV per step of the reading >> 4).
 const FULL_RAW: u32 = FULL_MV * 160 / 482;
 /// PWR-22.2: the 65 % knot (t5) sits at least this far below full: some calibrations (both our radios' factory
@@ -47,7 +48,7 @@ pub const RISE_STEP_MS: u32 = 120_000;
 /// reads low, and the slow rise then held it there (black, Oct 28, 2026: red at power-up at 51 %).
 pub const SETTLE_MS: u32 = 15_000;
 
-/// The percentage for a 12-bit PA1 reading on this gauge: 0 at or below the cut-off, 100 at 8.1 V and over.
+/// The percentage for a 12-bit PA1 reading on this gauge: 0 at or below the cut-off, 100 at 8.15 V and over.
 pub fn percent(g: &Gauge, raw: u16) -> u8 {
     let raw = raw as u32;
     let mut x = [0u32; 7];
@@ -224,8 +225,8 @@ mod tests {
         (mv * 160 / 482) as u16
     }
 
-    /// PWR-22, PWR-22.1: the knots sit on the calibrated thresholds; 0 at the cut-off, about half at 7.4 V, 100 at 8.1 V
-    /// (a full pack at rest, 8.14 V, reads 100) and flat above; the percentage never falls as the voltage rises.
+    /// PWR-22, PWR-22.1: the knots sit on the calibrated thresholds; 0 at the cut-off, about half at 7.4 V, 100 at 8.15 V
+    /// (#658: 8.1 V until 0.9.17, which packs short of full reached) and flat above; the percentage never falls as the voltage rises.
     #[test]
     fn percent_on_the_thresholds() {
         let g = Gauge::defaults();
@@ -234,8 +235,9 @@ mod tests {
         }
         assert_eq!(percent(&g, raw_mv(6000)), 0);
         assert_eq!(percent(&g, raw_mv(8400)), 100);
-        assert_eq!(percent(&g, raw_mv(8140)), 100, "Alex's full pack at rest");
-        assert!(percent(&g, raw_mv(8000)) < 100, "below 8.1 V isn't full");
+        assert_eq!(percent(&g, raw_mv(8150)), 100, "a full pack at rest (PWR-22.1)");
+        assert!(percent(&g, raw_mv(8110)) < 100, "#658: 8.11 V isn't full (it was, at 8.1 V for 100)");
+        assert!(percent(&g, raw_mv(8000)) < 100, "below 8.15 V isn't full");
         assert_eq!(percent(&g, raw_mv(9000)), 100);
         let half = percent(&g, raw_mv(7400));
         assert!((45..=55).contains(&half), "7.4 V: {half}");
@@ -260,14 +262,14 @@ mod tests {
     }
 
     /// PWR-22.2: a calibration whose full-icon threshold (t5) is above where a full pack rests (both our radios'
-    /// template: 0xAA, 8.19 V) still reads a full pack, 8.14 V, as 100 % and four bars; t5 is capped at 7.95 V, and
+    /// template: 0xAA, 8.19 V) still reads a full pack, 8.15 V, as 100 % and four bars; t5 is capped at 8.0 V, and
     /// the warning and cut-off stay on the calibrated thresholds.
     #[test]
     fn a_high_full_threshold_still_reads_full() {
         let g = Gauge([0x7F, 0x85, 0x91, 0x9A, 0xA2, 0xAA, 0xFF]);
-        assert_eq!(percent(&g, raw_mv(8140)), 100);
-        assert_eq!(bars(percent(&g, raw_mv(8140))), 4);
-        assert_eq!(percent(&g, raw_mv(7950)), 65, "the capped t5");
+        assert_eq!(percent(&g, raw_mv(8150)), 100);
+        assert_eq!(bars(percent(&g, raw_mv(8150))), 4);
+        assert_eq!(percent(&g, raw_mv(8000)), 65, "the capped t5");
         assert!(percent(&g, raw_mv(7900)) < 65 && percent(&g, raw_mv(7900)) > 45);
         assert_eq!(percent(&g, (0xA2u16) << 4), 45, "t4 as calibrated");
         let mut last = 0;
@@ -473,7 +475,7 @@ mod tests {
 
     /// PWR-22.3, SBAR-9.3 (#658: "the battery indicator quickly changes from 77 -> 88 -> 95 -> 100", no charger): the
     /// power-up reading sags (7.85 V) and the few-second average climbs to the pack's 8.22 V within the settling
-    /// window, through 77, 88 and 95 %, exactly what was reported; every one of those readings is marked settling,
+    /// window, through 77, 88 and 95 % as was reported (75 to 99 % since 8.15 V); every one of those readings is marked settling,
     /// so none is shown as a number, and the first one not marked is the settled level.
     #[test]
     fn power_up_climb_is_marked_settling() {
@@ -487,9 +489,10 @@ mod tests {
             t += SAMPLE_MS;
             s = b.update(&g, raw_mv(8220), t, false).unwrap();
         }
-        assert_eq!(&seen[..4], &[77, 88, 95, 100], "the reported climb, all within the window");
+        // 77, 88, 95, 100 with 0.9.16's 8.1 V for 100 (the report); 75, 85, 92, 96, 99, 100 with 8.15 V
+        assert_eq!(&seen[..6], &[75, 85, 92, 96, 99, 100], "the climb, all within the window");
         assert!((SETTLE_MS..SETTLE_MS + SAMPLE_MS).contains(&t), "settled at the window's end: {t} ms");
-        assert_eq!(s.pct, 100, "the settled level: 8.22 V is over PWR-22.1's 8.1 V");
+        assert_eq!(s.pct, 100, "the settled level: 8.22 V is over PWR-22.1's 8.15 V");
         assert!(!b.update(&g, raw_mv(8220), t + 1, false).unwrap().settling, "stays settled");
     }
 
