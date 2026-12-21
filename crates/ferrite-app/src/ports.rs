@@ -19,7 +19,7 @@
 //!   nothing about connects (it is a transparent bridge, LINK-25), so silence is the only sign the phone left.
 //!   Its terminal closes, its link session starts over, and the PIN it gave ends with it.
 
-use crate::cat::Cat;
+use crate::cat_hiram::Cat;
 use crate::chan::ChannelStore;
 use crate::link::{self, Route, Session};
 use crate::term::{Sink, Term};

@@ -110,6 +110,7 @@ SECTIONS
     *(.rodata..Lswitch.table.*11ferrite_app*);
     *(.rodata..Lswitch.table.*10ferrite_ui*);
     *(.rodata..Lswitch.table.*7ferrite5tasks2ui*);
+    *(.rodata..Lswitch.table.*7ferrite5tasks8hiram_ui*);
     . = ALIGN(4);
     __eslow_rodata = .;
   } > FLASH
@@ -124,6 +125,7 @@ SECTIONS
     *(.text.*10ferrite_ui?*);
     *(.text.*13ferrite_store?*);
     *(.text.*7ferrite5tasks2ui*);
+    *(.text.*7ferrite5tasks8hiram_ui*);
     /* The UI task's pumps for SSTV, ACARS and SAME/pager decoding: out of its frame (SAFE-8.3), not out of the slow
      * flash; the DSP task's side of each is in tasks::dsp. */
     *(.text.*7ferrite5tasks4sstv*);

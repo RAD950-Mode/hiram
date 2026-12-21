@@ -65,7 +65,7 @@ pub mod rad950_rdv;
 pub mod rad950;
 pub mod ft8;
 pub mod wspr;
-pub mod cat;
+pub mod cat_hiram;
 pub mod rtcw;
 pub mod rtssb;
 pub mod rfi;

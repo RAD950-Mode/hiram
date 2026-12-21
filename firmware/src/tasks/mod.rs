@@ -3,6 +3,10 @@
 
 pub mod aprs;
 pub mod decode;
+#[cfg(not(feature = "flavour-hiram"))]
+pub mod dsp;
+#[cfg(feature = "flavour-hiram")]
+#[path = "dsp_hiram.rs"]
 pub mod dsp;
 pub mod gps;
 // The input sampler and the link are the board's: the RM-08 has no keypad matrix and no cable (its UART4 is the mic),
@@ -18,7 +22,12 @@ pub mod link;
 pub mod bt08;
 pub mod radio;
 pub mod restore;
-// Hiram Edition: sstv stripped; storage moved into main loop upstream.
+#[cfg(not(feature = "flavour-hiram"))]
+pub mod acars;
+#[cfg(not(feature = "flavour-hiram"))]
+pub mod sstv;
+#[cfg(feature = "flavour-hiram")]
+pub(crate) mod hiram_ui;
 pub mod ui;
 
 use core::sync::atomic::{AtomicU8, Ordering::Relaxed};

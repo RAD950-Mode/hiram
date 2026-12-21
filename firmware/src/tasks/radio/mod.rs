@@ -104,6 +104,10 @@ mod hw;
 #[cfg(feature = "tx")]
 mod tx;
 #[cfg(feature = "tx")]
+#[cfg(not(feature = "flavour-hiram"))]
+pub mod afskbk;
+#[cfg(feature = "flavour-hiram")]
+#[path = "afskbk_hiram.rs"]
 pub mod afskbk;
 #[cfg(all(feature = "tx", feature = "bench"))]
 mod suite;

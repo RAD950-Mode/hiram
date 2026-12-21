@@ -163,8 +163,13 @@ fn audio_on_and_bad() {
     assert!(!pc.link.listening());
     assert_eq!(pc.ask(msg::AUDIO, &[1]).0, 0);
     assert!(pc.link.listening());
-    #[cfg(not(feature = "bench"))]
+    #[cfg(not(any(feature = "bench", feature = "flavour-hiram")))]
     assert_eq!(pc.ask(msg::AUDIO, &[2]).0, Status::Refused as u8);
+    #[cfg(all(not(feature = "bench"), feature = "flavour-hiram"))]
+    {
+        assert_eq!(pc.ask(msg::AUDIO, &[2]).0, 0);
+        assert_eq!(pc.ask(msg::AUDIO, &[3]).0, Status::Refused as u8);
+    }
     assert_eq!(pc.ask(msg::AUDIO, &[9]).0, Status::BadArg as u8);
     assert_eq!(pc.ask(msg::AUDIO, &[0]).0, 0);
     assert!(!pc.link.listening());

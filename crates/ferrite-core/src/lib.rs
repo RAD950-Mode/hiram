@@ -37,6 +37,10 @@ pub mod ssb;
 pub mod strtab;
 pub mod stuck;
 pub mod dcs;
+#[cfg(not(feature = "flavour-hiram"))]
+pub mod decoders;
+#[cfg(feature = "flavour-hiram")]
+#[path = "decoders_hiram.rs"]
 pub mod decoders;
 pub mod cwrx;
 pub mod dtmfrx;
