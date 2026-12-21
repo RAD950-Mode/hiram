@@ -1712,6 +1712,14 @@ fn hf_19_leaving_powers_the_si4732_down() {
     assert!(!down(false, SiUp::Other), "chip 1's range, the SI4732 already off: nothing");
 }
 
+/// BCR-6.1, HF-19: the broadcast's start leaves the SI4732 hard-muted for the broadcast's tick to unmute, but not
+/// HF mode's AM, which nothing else unmutes (silent in 0.9.17).
+#[test]
+fn hf_am_starts_the_si4732_unmuted() {
+    assert!(chip::si_starts_muted(false), "the broadcast: muted until it is heard");
+    assert!(!chip::si_starts_muted(true), "HF mode's AM: heard at once");
+}
+
 /// DEC-23.2: 512 baud is the 1.2K mode (REG_58 0x00C1 with the enable bit) with the bit clock (REG_72, tone 2's
 /// word) set for 512, as 1200 and 2400 set theirs.
 #[test]

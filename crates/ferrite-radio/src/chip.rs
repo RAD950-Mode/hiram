@@ -488,6 +488,14 @@ pub fn hf_off_powers_down(last_on_si: bool, up: SiUp) -> bool {
     last_on_si || up == SiUp::Ssb
 }
 
+/// BCR-6.1, HF-19: whether the SI4732 is left hard-muted after a start or tune in FM or AM. The broadcast starts
+/// muted and the broadcast's tick unmutes it once it is heard; HF mode's AM has no such tick (HF mode plays the chip
+/// at once, with the speaker), so it is unmuted, also on a chip the broadcast already had up in AM. 0.9.17 muted it
+/// in both, and HF's AM was silent.
+pub fn si_starts_muted(hf: bool) -> bool {
+    !hf
+}
+
 /// What the transmitting chip is set to before the path plan keys it (TX-23).
 #[cfg(feature = "tx")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

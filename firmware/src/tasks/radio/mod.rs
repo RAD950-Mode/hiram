@@ -821,6 +821,11 @@ impl Radio {
         self.si_heard = false;
         self.live.bcast_heard = false;
     }
+    // HF-19: HF mode's AM starts here too (from power-up, or on a chip the broadcast already had in AM, muted or not),
+    // and no tick unmutes it in HF mode, so it plays at once (it was silent in 0.9.17)
+    if !radio_chip::si_starts_muted(self.hf.is_some()) {
+        self.si.mute(false, d)?;
+    }
     if let Some(f) = freq {
         self.si.tune_start(f, Sideband::Usb, d)?;
     }
