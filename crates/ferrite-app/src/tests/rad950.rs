@@ -1085,3 +1085,38 @@ fn self_cal_persists_rx_ppm_and_works_on_scatter_10m() {
     assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::ArmDsp);
     assert_eq!(t.app.rad950_take_self_cal_tx(), Some(2_819_650));
 }
+
+#[test]
+fn self_cal_rejects_overlap_and_ignores_band_change_result() {
+    use crate::ft8::{FT8_DIALS, SelfCalPhase};
+
+    let mut t = T::new();
+    t.app.radio.ssb_patch = true;
+    let host = std::boxed::Box::leak(std::boxed::Box::new(crate::rad950::Rad950Host::new()));
+    host.profile.set_base_call(b"W1LAB");
+    t.app.rad950_attach(host);
+    t.app.start_hiram_hub();
+
+    // Open FT8 directly (Key 3) on 10m (28.074 MHz) -> auto Self-Cal arms DSP.
+    t.tap(Key::Digit(3));
+    assert_eq!(t.app.rad950_host().unwrap().active_dial(), FT8_DIALS[0]);
+    assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::ArmDsp);
+
+    // Advance into Pulsing (simulating RadioCmd::HfSelfCal in flight).
+    assert_eq!(t.app.rad950_take_self_cal_tx(), Some(FT8_DIALS[0] + 150));
+    assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::Pulsing);
+
+    // Stepping to another uncalibrated TX band (12m) while Pulsing must NOT overwrite Pulsing
+    // with ArmDsp or queue a second overlapping HfSelfCal!
+    t.tap(Key::Right);
+    assert_eq!(t.app.rad950_host().unwrap().active_dial(), FT8_DIALS[1]);
+    assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::Pulsing);
+    assert_eq!(t.app.rad950_take_self_cal_tx(), None);
+
+    // When the in-flight 10m calibration completes after QSY to 12m, cal_phase returns to Idle
+    // cleanly without applying a mismatched-band rx_ppm!
+    let res = ferrite_core::uft8::CalResult { freq_dhz: 16_040, snr_db: 20, blocks: 6, slope_1e4: 3_612 };
+    assert!(!t.app.rad950_host_mut().unwrap().on_self_cal_result(Some(res)));
+    assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::Idle);
+    assert_eq!(t.app.rad950_host().unwrap().profile.rx_ppm, 0);
+}

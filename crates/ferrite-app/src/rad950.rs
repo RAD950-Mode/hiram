@@ -1754,7 +1754,15 @@ impl Rad950Host {
     /// Start automatic BK4829 -> Si4732 leakage self-calibration for the current dial (SI4732 TX-allowed HF bands only).
     pub fn start_self_cal(&mut self) -> bool {
         let d = self.active_dial();
-        if self.tx_in_flight || self.wwv_active || !is_tx_allowed_dial(d) || d >= 3_000_000 {
+        if self.tx_in_flight
+            || self.wwv_active
+            || !is_tx_allowed_dial(d)
+            || d >= 3_000_000
+            || matches!(
+                self.ft8.cal_phase,
+                crate::ft8::SelfCalPhase::Pulsing | crate::ft8::SelfCalPhase::Measuring
+            )
+        {
             return false;
         }
         self.ft8.cal_dial = d;
@@ -1766,6 +1774,9 @@ impl Rad950Host {
     /// Apply a completed `ToneCal` leakage frequency measurement (`f_expected = 1500.1 Hz = 15001 dHz`).
     pub fn on_self_cal_result(&mut self, res: Option<ferrite_core::uft8::CalResult>) -> bool {
         self.ft8.cal_phase = crate::ft8::SelfCalPhase::Idle;
+        if self.active_dial() != self.ft8.cal_dial {
+            return false;
+        }
         let Some(r) = res else {
             self.set_notice(b"Self-Cal: no signal");
             return false;

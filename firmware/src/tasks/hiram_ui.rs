@@ -599,7 +599,9 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
             }
         }
     }
+    static CAL_STARTED_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
     if !open {
+        CAL_STARTED_MS.store(0, Relaxed);
         return;
     }
     // Sync standalone Aux Digital TX, WSPR thermal drift, REG_40 slope, and live Ionospheric Doppler samples.
@@ -621,39 +623,80 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
     }
 
     // Automatic BK4829 -> Si4732 leakage self-calibration handoff (`ArmDsp` -> `HfSelfCal` -> `ToneCalFinish` -> retune).
+    // Strictly state-gated so a stale/late signal from an earlier band or exited session can never
+    // flip `Idle -> Measuring` and wedge DSP in `ToneCal` (which freezes panafall & stops FT8 decode).
     if let Some(cal_ok) = crate::chan::HF_CAL_DONE.try_take() {
-        if cal_ok {
-            if let Some(h) = app.rad950_host_mut() {
-                h.ft8.cal_phase = ferrite_app::ft8::SelfCalPhase::Measuring;
+        let pulsing = app
+            .rad950_host()
+            .is_some_and(|h| h.ft8.cal_phase == ferrite_app::ft8::SelfCalPhase::Pulsing);
+        if pulsing {
+            if cal_ok {
+                if crate::chan::DSP.try_send(DspCmd::ToneCalFinish).is_ok() {
+                    if let Some(h) = app.rad950_host_mut() {
+                        h.ft8.cal_phase = ferrite_app::ft8::SelfCalPhase::Measuring;
+                    }
+                } else {
+                    // DSP channel momentarily full: re-signal so we retry on the next 20 ms tick.
+                    crate::chan::HF_CAL_DONE.signal(true);
+                }
+            } else if let Some(h) = app.rad950_host_mut() {
+                h.on_self_cal_result(None);
+                CAL_STARTED_MS.store(0, Relaxed);
             }
-            let _ = crate::chan::DSP.try_send(DspCmd::ToneCalFinish);
-        } else if let Some(h) = app.rad950_host_mut() {
-            h.on_self_cal_result(None);
         }
     }
     if let Some(cal_res) = crate::chan::TONE_CAL_DONE.try_take() {
-        let mut cal_retune: Option<(ferrite_core::freq::Freq10, i16)> = None;
-        if let Some(h) = app.rad950_host_mut() {
-            if h.on_self_cal_result(cal_res) {
-                cal_retune = Some((h.active_dial(), h.active_rx_corr_hz()));
+        let measuring = app
+            .rad950_host()
+            .is_some_and(|h| h.ft8.cal_phase == ferrite_app::ft8::SelfCalPhase::Measuring);
+        if measuring {
+            CAL_STARTED_MS.store(0, Relaxed);
+            let mut cal_retune: Option<(ferrite_core::freq::Freq10, i16)> = None;
+            if let Some(h) = app.rad950_host_mut() {
+                if h.on_self_cal_result(cal_res) {
+                    cal_retune = Some((h.active_dial(), h.active_rx_corr_hz()));
+                }
             }
-        }
-        if let Some((dial, rx_corr_hz)) = cal_retune {
-            let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::Rad950Rx {
-                dial,
-                rx_corr_hz,
-                on: true,
-            });
+            if let Some((dial, rx_corr_hz)) = cal_retune {
+                let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::Rad950Rx {
+                    dial,
+                    rx_corr_hz,
+                    on: true,
+                });
+            }
         }
     }
     #[cfg(feature = "tx")]
-    if cal_on && LAST_DEC_TAG.load(Relaxed) == 4 {
+    if cal_on && LAST_DEC_TAG.load(Relaxed) == 4 && crate::chan::RADIO.len() + 2 <= crate::chan::RADIO.capacity() {
         if let Some(cal_freq) = app.rad950_take_self_cal_tx() {
+            // Clear any stale completion latched before this calibration pulse starts.
+            let _ = crate::chan::HF_CAL_DONE.try_take();
+            let _ = crate::chan::TONE_CAL_DONE.try_take();
             let region = app.settings().region;
             let extend = app.settings().extend_tx;
             let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: cal_freq, region, extend, confirmed: false });
-            let _ = crate::chan::RADIO.try_send(RadioCmd::HfSelfCal { freq: cal_freq });
+            if crate::chan::RADIO.try_send(RadioCmd::HfSelfCal { freq: cal_freq }).is_err() {
+                if let Some(h) = app.rad950_host_mut() {
+                    h.ft8.cal_phase = ferrite_app::ft8::SelfCalPhase::ArmDsp;
+                }
+            }
         }
+    }
+    // Hard safety watchdog: if Self-Cal ever stays non-Idle for > 9 s (covers 3.5 s SI4732 patch load
+    // + 1.55 s leakage pulse with ample margin), abort back to Idle so DSP always returns to FT8/WSPR.
+    if app.rad950_tone_cal_active() {
+        let now = now_ms().max(1);
+        let started = CAL_STARTED_MS.load(Relaxed);
+        if started == 0 {
+            CAL_STARTED_MS.store(now, Relaxed);
+        } else if now.wrapping_sub(started) > 9_000 {
+            CAL_STARTED_MS.store(0, Relaxed);
+            if let Some(h) = app.rad950_host_mut() {
+                h.on_self_cal_result(None);
+            }
+        }
+    } else {
+        CAL_STARTED_MS.store(0, Relaxed);
     }
 
     // Drain decoded FT8 / Scatter messages from the DSP task (lock OTA FT8 slot clock only in FT8 mode!).
@@ -916,12 +959,7 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
                         if h.wspr.last_slot != u32::MAX && cur_slot != h.wspr.last_slot {
                             let _ = crate::chan::DSP.try_send(DspCmd::WsprReset);
                         }
-                    } else if ft8_on {
-                        let cur_slot = sec / 15;
-                        if h.ft8.last_slot != u32::MAX && cur_slot != h.ft8.last_slot {
-                            let _ = crate::chan::DSP.try_send(DspCmd::Ft8Reset);
-                        }
-                    } else {
+                    } else if !ft8_on {
                         let cur_slot = sec / 10;
                         if h.last_slot != u32::MAX && cur_slot != h.last_slot {
                             // Start the new 10.35 s search slot with a clean DSP capture buffer
@@ -1120,6 +1158,8 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     use ferrite_core::urtcw::{KeyerMode, PaddleSource};
 
     static SSB_CAL_ON: AtomicBool = AtomicBool::new(false);
+    static SSB_CAL_STARTED_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    static SSB_NEED_CW_DEC: AtomicBool = AtomicBool::new(false);
     static LAST_SEND_SEQ: AtomicU16 = AtomicU16::new(0);
     static LAST_ABORT_SEQ: AtomicU16 = AtomicU16::new(0);
     static MACRO_SEEN_BUSY: AtomicBool = AtomicBool::new(false);
@@ -1133,6 +1173,11 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     let cw_open = app.rtcw_open();
     let ssb_open = app.rtssb_open();
     let open = cw_open || ssb_open;
+    if !ssb_open {
+        SSB_CAL_ON.store(false, Relaxed);
+        SSB_CAL_STARTED_MS.store(0, Relaxed);
+        SSB_NEED_CW_DEC.store(false, Relaxed);
+    }
     if !cw_open && crate::chan::RTCW_KEYER_ACTIVE.load(Relaxed) {
         crate::chan::RTCW_KEYER_ACTIVE.store(false, Release);
         crate::chan::RTCW_TX_READY.store(false, Release);
@@ -1207,31 +1252,58 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
 
     // RTSSB PA-off leakage self-cal handoff (`9: Self-Cal` -> ToneCal -> HfSelfCal -> retune -> Cw panafall).
     if ssb_open && !cw_open {
+        if SSB_NEED_CW_DEC.load(Relaxed) && crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::Cw)).is_ok() {
+            SSB_NEED_CW_DEC.store(false, Relaxed);
+        }
         #[cfg(feature = "tx")]
-        if let Some(cal_freq) = app.rtssb_take_self_cal() {
-            if crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::ToneCal)).is_ok() {
-                SSB_CAL_ON.store(true, Relaxed);
-                let region = app.settings().region;
-                let extend = app.settings().extend_tx;
-                let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: cal_freq, region, extend, confirmed: false });
-                let _ = crate::chan::RADIO.try_send(RadioCmd::HfSelfCal { freq: cal_freq });
+        if !SSB_CAL_ON.load(Relaxed) && crate::chan::RADIO.len() + 2 <= crate::chan::RADIO.capacity() {
+            if let Some(cal_freq) = app.rtssb_take_self_cal() {
+                if crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::ToneCal)).is_ok() {
+                    let _ = crate::chan::HF_CAL_DONE.try_take();
+                    let _ = crate::chan::TONE_CAL_DONE.try_take();
+                    SSB_CAL_ON.store(true, Relaxed);
+                    SSB_CAL_STARTED_MS.store(now_ms().max(1), Relaxed);
+                    let region = app.settings().region;
+                    let extend = app.settings().extend_tx;
+                    let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: cal_freq, region, extend, confirmed: false });
+                    if crate::chan::RADIO.try_send(RadioCmd::HfSelfCal { freq: cal_freq }).is_err() {
+                        SSB_CAL_ON.store(false, Relaxed);
+                        SSB_CAL_STARTED_MS.store(0, Relaxed);
+                        SSB_NEED_CW_DEC.store(true, Relaxed);
+                        app.rtssb_on_self_cal(None);
+                    }
+                }
             }
         }
         if SSB_CAL_ON.load(Relaxed) {
             if let Some(cal_ok) = crate::chan::HF_CAL_DONE.try_take() {
                 if cal_ok {
-                    let _ = crate::chan::DSP.try_send(DspCmd::ToneCalFinish);
+                    if crate::chan::DSP.try_send(DspCmd::ToneCalFinish).is_err() {
+                        crate::chan::HF_CAL_DONE.signal(true);
+                    }
                 } else {
                     SSB_CAL_ON.store(false, Relaxed);
-                    let _ = crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::Cw));
+                    SSB_CAL_STARTED_MS.store(0, Relaxed);
+                    SSB_NEED_CW_DEC.store(true, Relaxed);
                     app.rtssb_on_self_cal(None);
                 }
             }
             if let Some(res) = crate::chan::TONE_CAL_DONE.try_take() {
                 SSB_CAL_ON.store(false, Relaxed);
-                let _ = crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::Cw));
+                SSB_CAL_STARTED_MS.store(0, Relaxed);
+                SSB_NEED_CW_DEC.store(true, Relaxed);
                 app.rtssb_on_self_cal(res);
             }
+            let started = SSB_CAL_STARTED_MS.load(Relaxed);
+            if started != 0 && now_ms().max(1).wrapping_sub(started) > 9_000 {
+                SSB_CAL_ON.store(false, Relaxed);
+                SSB_CAL_STARTED_MS.store(0, Relaxed);
+                SSB_NEED_CW_DEC.store(true, Relaxed);
+                app.rtssb_on_self_cal(None);
+            }
+        }
+        if SSB_NEED_CW_DEC.load(Relaxed) && crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::Cw)).is_ok() {
+            SSB_NEED_CW_DEC.store(false, Relaxed);
         }
         if let Some(wf_col) = crate::chan::RAD950_WF.try_take() {
             app.rtcw.push_wf(wf_col, app.rtssb.tx_active);

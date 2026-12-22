@@ -1039,9 +1039,13 @@ pub async fn task() {
                     crate::chan::TONE_CAL_DONE.signal(res);
                     if capturing {
                         clock::for_audio().await;
+                        adc::init();
                         dec = decim(listen);
                         audio::capture_start();
                     }
+                } else {
+                    // Never leave UI hanging in `SelfCalPhase::Measuring` if a late `ToneCalFinish` arrives.
+                    crate::chan::TONE_CAL_DONE.signal(None);
                 }
             }
             Either4::First(DspCmd::ScatterFinish) => {
