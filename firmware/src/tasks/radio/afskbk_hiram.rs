@@ -274,12 +274,14 @@ impl Radio {
             if usb_voice && ferrite_app::link::voice_tx_is_closing() {
                 return false;
             }
-            use_ola = cessb;
+            // 6-iter PolarOla128 requires 240 MHz (`clock::TOP`); fall back to lightweight Hilbert CESSB+
+            // if the MCU clock ever failed to raise so `radio::task` can never starve `ui::task` or watchdog.
+            use_ola = cessb && crate::hal::clock::mhz() >= 200;
             if use_ola {
                 // SAFETY: `POLAR_OLA` is accessed exclusively from the Radio task (`aux_dig_live_start` / `afsk_bk_edge`).
                 unsafe { (*core::ptr::addr_of_mut!(POLAR_OLA)).reset(!lsb) };
             } else {
-                self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new_cessb(!lsb, false);
+                self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new_cessb(!lsb, cessb);
             }
             self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(gain, gate);
             self.tx.polar_err_1e4 = 0;

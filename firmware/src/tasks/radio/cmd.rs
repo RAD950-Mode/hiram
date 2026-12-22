@@ -353,6 +353,10 @@ impl Radio {
             // SND-12, from the input task: as stock, PE1 follows the speaker mic and PB8 goes on with it. Removed,
             // PB8 stays as it is (it may carry receive or repeat audio now) until the next speaker change clears it.
             RadioCmd::Accessory(on) => {
+                #[cfg(feature = "flavour-hiram")]
+                if crate::chan::POLAR_MIC_ACTIVE.load(core::sync::atomic::Ordering::Relaxed) {
+                    return None;
+                }
                 ACC_ROUTE.write(on);
                 if on {
                     AMP_EN[0].write(true);

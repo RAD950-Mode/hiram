@@ -1145,7 +1145,21 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     if open != *dec_on {
         if open {
             crate::hal::clock::AUDIO_RAISES.store(!app.settings().mcu_fixed, Relaxed);
-            if crate::hal::clock::is_low() && !crate::hal::audio::busy() {
+            if ssb_open && crate::hal::clock::tree() != crate::hal::clock::TOP && crate::hal::clock::STUCK.load(Relaxed) == 0 {
+                // Real-time 6-iter PolarOla128 CESSB+ requires 240 MHz (`clock::TOP`, APBs /4 = identical
+                // timer/UART/ADC/DAC rates to 120 MHz). Raise BEFORE starting panafall audio capture so
+                // `audio::busy()` never locks RTSSB at 120 MHz and starves `ui::task` / watchdog on PTT.
+                if crate::hal::audio::busy() {
+                    let _ = crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::Off));
+                    return;
+                }
+                if !crate::hal::clock::set_tree(crate::hal::clock::TOP)
+                    && crate::hal::clock::tree() != crate::hal::clock::TOP
+                    && crate::hal::clock::STUCK.load(Relaxed) == 0
+                {
+                    return;
+                }
+            } else if crate::hal::clock::is_low() && !crate::hal::audio::busy() {
                 crate::hal::clock::set_tree(crate::hal::clock::NORMAL);
             }
             LAST_SEND_SEQ.store(app.rtcw.keyer.send_seq, Relaxed);

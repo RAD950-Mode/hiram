@@ -1583,7 +1583,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             || ferrite_app::link::voice_tx_consuming()
             || crate::chan::VOICE_TX_STREAMING.load(Relaxed);
         let top = ferrite_core::clocktree::top_wanted(fixed, lpm_wait, why, audio)
-            || (!fixed && lpm_wait.is_none() && !audio && polar_voice_top);
+            || (lpm_wait.is_none() && !audio && polar_voice_top);
         if let Some(low) = target {
             // The RM-08, a mobile on a fixed supply: never the 24 MHz step, its build speed (240 MHz) always (the user, Dec 7, 2026:
             // "48 and up"; a home redraw took 36 ms at 24 MHz, 6 ms at 120, and the first key after idle met it)
