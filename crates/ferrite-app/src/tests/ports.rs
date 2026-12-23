@@ -891,6 +891,36 @@ fn fuzz_ports_recover() {
     );
 }
 
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn polar_test_profiles_are_validated_before_reservation_and_status_reports_loss() {
+    let mut r = Rig::new();
+    assert_eq!(r.ask(Port::Cable, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
+    let mut pkt = std::vec![9, 5, 0x80];
+    pkt.extend_from_slice(&28_400_000u32.to_le_bytes());
+    pkt.extend_from_slice(&[0, 0xa0, 0x0f]); // auto center, 4000 half-ms units
+    for bad in [&[][..], &[6], &[0x40], &[3, 0]] {
+        let mut invalid = pkt.clone();
+        invalid.extend_from_slice(bad);
+        assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &invalid), Status::BadArg as u8);
+        assert_eq!(link::aux_dig_owner_load(), 0);
+    }
+    pkt.push(0x34); // LSB, CESSB+, 700 + 1900
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &pkt), 0);
+    let req = r.p.take_aux_dig_tx().unwrap();
+    assert_eq!((req.mode, req.param, req.text[0]), (5, 4000, 0x34));
+    let (_, prev) = r.ask_full(Port::Cable, msg::PHASED_IQ, &[23]);
+    let serial = prev[0].wrapping_add(1);
+    link::polar_test_start(0x34);
+    assert_eq!(r.ask_full(Port::Cable, msg::PHASED_IQ, &[23]).1, [serial, 0x74, 0, 0]);
+    link::polar_test_end(true, 3);
+    assert_eq!(r.ask_full(Port::Cable, msg::PHASED_IQ, &[23]).1, [serial, 0xb4, 3, 0]);
+    link::polar_test_start(1);
+    link::polar_test_end(false, 70000);
+    assert_eq!(r.ask_full(Port::Cable, msg::PHASED_IQ, &[23]).1, [serial.wrapping_add(1), 1, 255, 255]);
+    link::aux_dig_release_owner(link::aux_dig_owner_load());
+}
+
 /// Helper: parse the 76-byte `PHASED_IQ [22, 0]` frozen diagnostic snapshot into 19 little-endian u32 words.
 #[cfg(feature = "flavour-hiram")]
 fn parse_vdiag(b: &[u8]) -> [u32; 19] {

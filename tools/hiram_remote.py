@@ -3234,8 +3234,13 @@ class RadioBackend:
             flea = True if self.flea_only else bool(msg.get("flea", True))
             power = 0 if flea else max(0, min(2, int(msg.get("power") or 0)))
             text = str(msg.get("text") or "").encode("ascii", errors="ignore")[:48]
-            param = max(0, min(255, int(msg.get("param") or 0)))
-            profile = max(0, min(2, int(msg.get("profile") or 0)))
+            param = int(msg.get("param") or 0)
+            profile = int(msg.get("profile") or 0)
+            if AUX_MODES[mode_name] == 5:
+                if not 0 <= param <= 65535 or not 0 <= profile <= 2:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": "Invalid polar test duration or profile"}
+            else:
+                param = max(0, min(255, param))
             if self.demo:
                 self.demo_freq_hz = freq
                 return {
@@ -3246,7 +3251,7 @@ class RadioBackend:
                 }
             mode_id = AUX_MODES[mode_name]
             pf = (power & 3) | (0x80 if flea else 0)
-            m0 = 0 if mode_id == 6 else (128 if mode_id == 5 else (100 if mode_id == 0 else (30 if mode_id == 7 else (20 if mode_id in (8, 9) else 10))))
+            m0 = 0 if mode_id in (5, 6) else (100 if mode_id == 0 else (30 if mode_id == 7 else (20 if mode_id in (8, 9) else 10)))
             # Match firmware USB dial -> RF carrier offsets (`crates/ferrite-app/src/rad950.rs`)
             offset_hz = {
                 "polar-ssb": 0, "polar-mic": 0,
@@ -3260,6 +3265,10 @@ class RadioBackend:
                 payload_text = bytes([0, 10, 10, 0, 4])
                 param_u16 = param or 60_000
             elif mode_id == 5:
+                # Require the 6 kHz firmware before using its automatic center.
+                _, status, _ = struct.unpack("<BBH", self.link.ok(PHASED_IQ, bytes([23])))
+                if status & 0x40:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": "Polar test already running"}
                 payload_text = bytes([profile])
                 param_u16 = param or 4_000
             elif mode_name == "iscat-b":

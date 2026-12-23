@@ -356,11 +356,8 @@ pub fn encode_js8_tones(bits75: &[u8; 10]) -> [u8; N_SYMBOLS] {
 // Experimental Polar EER SSB Voice Modulator (Hilbert FIR -> DAC2 + REG_40)
 // ---------------------------------------------------------------------------
 
-/// 15-tap odd-symmetric equiripple (Parks-McClellan) Hilbert FIR optimized for `350..2650 Hz` @ `fs = 6 kHz`
-/// (`-36.42 dB` worst-case image rejection across `350..2150 Hz` vs `-25.60 dB` for Hann; same 4 multiplies).
-/// Only the 4 non-zero positive odd taps `h[1], h[3], h[5], h[7]` are stored (`h[-k] = -h[k]`, Q15).
 /// 31-tap Blackman-windowed odd-symmetric Hilbert FIR coefficients (`k = 1, 3, 5, 7, 9, 11, 13, 15` in Q15).
-/// Yields >60 dB opposite-sideband suppression across `300..2,700 Hz` at `fs = 6 kHz` (only 8 MACs/sample).
+/// The passband is deliberately used away from its 300/2700 Hz transition regions. It uses 8 MACs/sample.
 const HILBERT_ODD_Q15: [i32; 8] = [
     20_533, // k = 1
      6_024, // k = 3
@@ -402,8 +399,8 @@ fn ola128_win(i: usize) -> i32 {
 /// Replaces the 7-tap hard-clipped live CESSB+ path with:
 /// 1. Causal 2nd-order Butterworth `350 Hz` HPF (strips mic rumble before analysis).
 /// 2. Causal fast-attack / slow-release syllabic AGC + soft pause noise gate.
-/// 3. Paced 7-iteration `APC-85` envelope alternating projection inside `[375..2109 Hz]` USB
-///    spread across ticks `0..=16` of each `64`-tick (`10.67 ms`) hop, plus COLA `sqrt(Hann)` OLA.
+/// 3. Six alternating projections between a fixed, soft-limited envelope and the USB passband
+///    on ticks `8..=61` of each 64-sample hop, then square-root Hann overlap-add.
 pub struct PolarOla128 {
     /// Two 64-sample input halves (`256 B`): `in_buf[0..64]` and `in_buf[64..128]` alternate oldest/current.
     in_buf: [i16; 128],
@@ -413,7 +410,7 @@ pub struct PolarOla128 {
     out_cur: [i16; 128],
     /// Overlap-add tail / staged next 64 complex `(re, im)` samples (`256 B`).
     out_ovl: [i16; 128],
-    /// Normalized `0..=255` smoothed APC envelope between `apc_mag_smooth` and `apc_rescale` ticks (`128 B`).
+    /// Fixed envelope target for all six projections of the current block.
     mag_q8: [u8; 128],
     /// Block-floating-point scale factor (`true_value = fft_z * frame_scale`).
     frame_scale: f32,
@@ -622,10 +619,10 @@ impl PolarOla128 {
         self.fft_chunk(2, 2, true);
     }
 
-    /// Pure integer APC-85 Step 1: compute soft-knee compressed envelope normalized to `0..=255` and run
-    /// the edge-clamped 2-pass 25-sample triangular smoother into `self.mag_q8` (`~18 us` @ 120 MHz).
+    /// Set the envelope target once from the initial analytic signal. Reapplying the soft
+    /// knee and smoothing after each band limit amplifies in-band mixing products.
     #[inline(never)]
-    fn apc_mag_smooth(&mut self) {
+    fn apc_target(&mut self) {
         const CEIL: f32 = 25_600.0;
         const KNEE: f32 = 14_080.0; // 0.55 * CEIL
         const BOX_HALF: isize = 12; // 25-sample 2-pass triangular smoother (~85 Hz cutoff, matches Browser Live Mic)
@@ -653,6 +650,7 @@ impl PolarOla128 {
             self.mag_q8[i] = ((mc * inv_ceil_q16 + 32_768) >> 16).min(255) as u8;
         }
 
+        let compressed = self.mag_q8;
         // Two-pass in-place 25-sample edge-clamped O(N) boxcar smoother using a 16-entry circular delay line.
         for _ in 0..2 {
             let first = self.mag_q8[0] as u32;
@@ -673,9 +671,16 @@ impl PolarOla128 {
                 self.mag_q8[i as usize] = out_val;
             }
         }
+        // Blend in 1/4 of the slow contour. Limit upward gain to 1.5x so a local
+        // null stays a null even when its neighbours are near full scale.
+        for (target, raw) in self.mag_q8.iter_mut().zip(compressed.iter()) {
+            let raw = u16::from(*raw);
+            let blended = (3 * raw + u16::from(*target) + 2) >> 2;
+            *target = blended.min(raw + (raw >> 1)) as u8;
+        }
     }
 
-    /// Pure integer APC-85 Step 2: rescale `fft_z` to match smoothed `self.mag_q8` (`~16 us` @ 120 MHz).
+    /// Rescale the current analytic signal to the target without changing its phase.
     #[inline(never)]
     fn apc_rescale(&mut self) {
         const CEIL: f32 = 25_600.0;
@@ -717,12 +722,15 @@ impl PolarOla128 {
         let _ = self.renorm_fft_z();
     }
 
+    // Shared by both halves. Leave overlap headroom before the final guard
+    // to avoid regenerating the opposite sideband after the last FFT mask.
+    const OUT_MAKEUP: f32 = 1.10;
+
     /// Tick 62: add synthesized first half `fft_z[0..64] * win` into `out_ovl` (ready to play next hop).
     #[inline(never)]
     fn finalize_first_half(&mut self) {
-        const OUT_MAKEUP: f32 = 1.24;
         const GUARD: f32 = 26_800.0;
-        let sc = self.frame_scale * OUT_MAKEUP;
+        let sc = self.frame_scale * Self::OUT_MAKEUP;
         for i in 0..64usize {
             let w = (ola128_win(i) as f32) * (1.0 / 32_768.0);
             let mut re = (self.out_ovl[2 * i] as f32) + (self.fft_z[2 * i] as f32) * sc * w;
@@ -741,9 +749,8 @@ impl PolarOla128 {
     /// End of hop (tick 63): swap `out_ovl -> out_cur` and seed new `out_ovl` from `fft_z[64..128] * win`.
     #[inline(never)]
     fn commit_hop(&mut self) {
-        const OUT_MAKEUP: f32 = 1.24;
         self.out_cur.copy_from_slice(&self.out_ovl);
-        let sc = self.frame_scale * OUT_MAKEUP;
+        let sc = self.frame_scale * Self::OUT_MAKEUP;
         for i in 0..64usize {
             let w = (ola128_win(64 + i) as f32) * (1.0 / 32_768.0);
             let re = (self.fft_z[2 * (64 + i)] as f32) * sc * w;
@@ -789,7 +796,9 @@ impl PolarOla128 {
                 }
                 8..=61 => match (p - 8) % 9 {
                     0 => {
-                        self.apc_mag_smooth();
+                        if p == 8 {
+                            self.apc_target();
+                        }
                         self.apc_rescale();
                     }
                     1 | 5 => self.fft_chunk(2, 4, true),
@@ -829,7 +838,9 @@ impl PolarOla128 {
             if u > 1.0 { 1.0 } else { u }
         };
         let denom = if self.env_agc > 2000.0 { self.env_agc } else { 2000.0 };
-        let gain = ((25_600.0 * 1.9) / denom).clamp(1.0, 6.0);
+        // Leave headroom for syllabic peaks in the real input. Intentional peak
+        // compression belongs after the analytic filter, where phase is available.
+        let gain = (20_480.0 / denom).clamp(1.0, 6.0);
         let scaled = (y * gain * gate).clamp(-32_767.0, 32_767.0) as i16;
         let cur_base = (self.in_half as usize) * 64;
         self.in_buf[cur_base + p] = scaled;
@@ -874,7 +885,7 @@ impl PolarOla128 {
 /// Streaming `no_std` Polar EER SSB modulator with optional W9GR **CESSB+** (Controlled Envelope SSB)
 /// soft-knee complex envelope compressor + post-clipper complex LPF + 2nd-stage overshoot guard (`< 140 B` RAM).
 ///
-/// Decomposes microphone PCM `x[n]` via a 15-tap Hilbert FIR into analytic signal `I[n] + j*Q[n]`,
+/// Decomposes microphone PCM `x[n]` via a 31-tap Hilbert FIR into analytic signal `I[n] + j*Q[n]`,
 /// optionally runs CESSB+ in the complex analytic domain (+4–6 dB average talk power with zero opposite-sideband
 /// foldback), then outputs `(env_q8: u8, df_hz: i16)` per sample for `DAC2` and `REG_40`.
 pub struct PolarSsbMod {
@@ -1381,7 +1392,10 @@ fn sqrt_f32(x: f32) -> f32 {
     }
 }
 
-/// Fast `no_std` `atan2(y, x)` minimax rational approximation (`< 0.004 rad` error across all quadrants).
+/// Fast `no_std` `atan2(y, x)` approximation on octants.
+///
+/// The seventh-order minimax polynomial has < 0.0001 rad error on `0..=pi/4`,
+/// keeping a 1 kHz tone at 6 kHz within 0.1 Hz before `REG_40` quantization.
 #[inline]
 fn atan2_f32(y: f32, x: f32) -> f32 {
     const PI: f32 = core::f32::consts::PI;
@@ -1393,10 +1407,12 @@ fn atan2_f32(y: f32, x: f32) -> f32 {
     let abs_x = if x < 0.0 { -x } else { x };
     let a = if abs_y <= abs_x {
         let z = abs_y / abs_x;
-        z / (1.0 + 0.28125 * z * z)
+        let z2 = z * z;
+        z * (0.999_135_9 + z2 * (-0.320_366_86 + z2 * (0.144_291_28 - 0.037_662_193 * z2)))
     } else {
         let z = abs_x / abs_y;
-        HALF_PI - z / (1.0 + 0.28125 * z * z)
+        let z2 = z * z;
+        HALF_PI - z * (0.999_135_9 + z2 * (-0.320_366_86 + z2 * (0.144_291_28 - 0.037_662_193 * z2)))
     };
     let ang = if x < 0.0 { PI - a } else { a };
     if y < 0.0 { -ang } else { ang }
@@ -1543,6 +1559,23 @@ mod tests {
             final_pa = fe.pa_dac(180, 0);
         }
         assert_eq!(final_pa, 0, "expected PA to gate back to 0 during silence");
+    }
+
+    #[test]
+    fn polar_ssb_single_tone_frequency_is_unbiased() {
+        let mut ssb = PolarSsbMod::new(true);
+        let fs = 6_000.0f64;
+        let tone = 1_000.0f64;
+        let mut sum = 0i64;
+        for i in 0..1_024usize {
+            let pcm = (18_000.0 * (2.0 * core::f64::consts::PI * tone * i as f64 / fs).sin()) as i16;
+            let (_, df) = ssb.step_6k(pcm);
+            if i >= 64 {
+                sum += df as i64;
+            }
+        }
+        let mean = sum as f64 / (1_024 - 64) as f64;
+        assert!((mean - tone).abs() <= 0.25, "1 kHz tone estimated as {mean:.3} Hz");
     }
 
     #[test]
@@ -1901,7 +1934,7 @@ mod tests {
 
         for usb in [true, false] {
             let lsb = !usb;
-            let m0 = if lsb { 215u8 } else { 40u8 };
+            let m0 = if lsb { 216u8 } else { 40u8 };
             let mut ssb = PolarSsbMod::new(usb);
             let mut err_1e4 = 0i32;
             let mut ph = 0.0f64;
@@ -1970,5 +2003,98 @@ mod tests {
         assert_eq!(mic.delay_df(400), 0);
         assert_eq!(mic.delay_df(500), 100);
         assert_eq!(mic.delay_df(600), 200);
+    }
+
+    #[test]
+    fn polar_ola_two_tone_tracks_both_wanted_frequencies() {
+        // Exercise the normal CESSB+ engine, phase-delay queue, production LSB m0,
+        // and a narrow plus wide pair. This is a control-path regression, not a PA
+        // or RF IMD claim.
+        const FS: f64 = 6_000.0;
+        const SLOPE: u16 = 3_612;
+        const STEP_HZ: f64 = (SLOPE as f64) * 32.0 / 10_000.0;
+        for (usb, f1, f2) in [
+            (true, 700.0, 900.0),
+            (true, 700.0, 1900.0),
+            (false, 700.0, 900.0),
+            (false, 700.0, 1900.0),
+        ] {
+            let lsb = !usb;
+            let m0 = if lsb { 216 } else { 40 };
+            let mut ola = PolarOla128::new(usb);
+            let mut mic = PolarMicFrontEnd::new(10, 0);
+            // Ideal matched envelope lag for the four-sample phase delay.
+            let mut env_delay = [0u8; 4];
+            let mut err = 0;
+            let mut phase = 0.0;
+            let n = 1_200usize;
+            let mut rf_re = [0.0f64; 1_200];
+            let mut rf_im = [0.0f64; 1_200];
+            for i in 0..(n + 512) {
+                let t = (i as f64) / FS;
+                let pcm = (12_000.0
+                    * ((2.0 * core::f64::consts::PI * f1 * t).sin()
+                        + (2.0 * core::f64::consts::PI * f2 * t).sin())) as i16;
+                let (env, df) = ola.step_6k(pcm);
+                let env = core::mem::replace(&mut env_delay[i % 4], env);
+                let m = polar_reg40_step_6k_phase(mic.delay_df(df), lsb, m0, SLOPE, &mut err, None);
+                phase += 2.0 * core::f64::consts::PI * ((m as i32 - m0 as i32) as f64) * STEP_HZ / FS;
+                if i >= 512 {
+                    let k = i - 512;
+                    let a = (env as f64) / 255.0;
+                    rf_re[k] = a * phase.cos();
+                    rf_im[k] = a * phase.sin();
+                }
+            }
+            let dft = |freq: f64| -> f64 {
+                let (mut re, mut im) = (0.0, 0.0);
+                for k in 0..n {
+                    let w = 0.5 * (1.0 - (2.0 * core::f64::consts::PI * k as f64 / n as f64).cos());
+                    let a = -2.0 * core::f64::consts::PI * freq * k as f64 / FS;
+                    let (s, c) = (a.sin(), a.cos());
+                    re += w * (rf_re[k] * c - rf_im[k] * s);
+                    im += w * (rf_re[k] * s + rf_im[k] * c);
+                }
+                re * re + im * im
+            };
+            let s = if usb { 1.0 } else { -1.0 };
+            let p1 = dft(s * f1);
+            let p2 = dft(s * f2);
+            let center = dft(s * ((f1 + f2) * 0.5));
+            let ref_p = p1.max(p2);
+            let tilt = 10.0 * (p1 / p2).log10();
+            let center_db = 10.0 * (center / ref_p).log10();
+            assert!(tilt.abs() < 5.0, "usb={usb} {f1}/{f2} tone tilt {tilt:.1} dB");
+            assert!(center_db < -20.0, "usb={usb} {f1}/{f2} center slip {center_db:.1} dBc");
+            // The previous compressor passed both checks but generated a 1700 Hz line
+            // almost as strong as the 1900 Hz tone. Scan both sidebands, excluding
+            // the Hann main lobes and a bin of frequency rounding on either side.
+            let bin_hz = FS / n as f64;
+            for bin in -(n as i32 / 2)..n as i32 / 2 {
+                let f = bin as f64 * bin_hz;
+                if (f - f1).abs().min((f - f2).abs()) <= 3.0 * bin_hz {
+                    continue;
+                }
+                let dbc = 10.0 * (dft(s * f) / ref_p).log10();
+                let limit = if f == 1700.0 && f2 == 1900.0 { -30.0 } else { -15.0 };
+                assert!(dbc < limit, "usb={usb} {f1}/{f2} unwanted {f} Hz at {dbc:.1} dBc");
+            }
+        }
+    }
+
+    #[test]
+    fn atan2_f32_octant_accuracy() {
+        for i in -1_000..=1_000 {
+            let y = (i as f32) * 0.001;
+            for j in -1_000..=1_000 {
+                let x = (j as f32) * 0.001;
+                if x == 0.0 && y == 0.0 {
+                    continue;
+                }
+                let got = atan2_f32(y, x);
+                let want = (y as f64).atan2(x as f64) as f32;
+                assert!((got - want).abs() < 0.000_1, "x={x} y={y} got={got} want={want}");
+            }
+        }
     }
 }

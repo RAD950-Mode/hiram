@@ -405,4 +405,5 @@ pub static BT_PACE_FAST: AtomicU32 = AtomicU32::new(ferrite_core::link::BtPace::
 pub static BT_PACE: AtomicU32 = AtomicU32::new(ferrite_core::link::BtPace::DEFAULT.pack());
 /// Set while Live Microphone Polar EER SSB (`AUX_POLAR_MIC`) is actively sampling `PA2` at 6 kHz on the Radio
 /// task, so the higher-priority DSP task yields DMA halves immediately without preempting the real-time loop.
+#[cfg(feature = "flavour-hiram")]
 pub static POLAR_MIC_ACTIVE: AtomicBool = AtomicBool::new(false);

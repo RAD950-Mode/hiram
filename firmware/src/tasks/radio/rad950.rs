@@ -971,7 +971,7 @@ impl Radio {
         if crate::chan::aux_dig_cancelled(gen) {
             return false;
         }
-        let Some((freq, power_flea, mode, m0, region, extend, len, param, lsb, inj_hz_10, flags_lvl)) =
+        let Some((freq, power_flea, mode, m0, region, extend, len, param, polar_config)) =
             crate::chan::AUX_DIG_BUF.lock(|b| {
                 let mut g = b.borrow_mut();
                 if g.gen == gen && g.len > 0 && !crate::chan::aux_dig_cancelled(gen) {
@@ -986,9 +986,7 @@ impl Radio {
                         g.extend,
                         len,
                         g.param,
-                        g.data[0] != 0,
-                        g.data[3],
-                        g.data[4],
+                        [g.data[0], g.data[1], g.data[2], g.data[3], g.data[4]],
                     ))
                 } else {
                     None
@@ -999,13 +997,20 @@ impl Radio {
         };
         let flea = (power_flea & 0x80) != 0;
         let power = (power_flea & 0x03).min(2);
+        let [side, _, _, inj_hz_10, flags_lvl] = polar_config;
+        let lsb = side != 0;
         let polar_mic = mode == afskbk::AUX_POLAR_MIC;
+        let polar = polar_mic || mode == afskbk::AUX_POLAR_SSB;
         if freq < mhz(18) || freq > mhz(520) {
             return true;
         }
-        if polar_mic && (flags_lvl & 0x40) == 0 && self.chips != 0b11 {
+        let clock_locked = polar && flags_lvl & 0x80 == 0 && crate::hal::clock::mhz() < 200;
+        let codec_unavailable = polar_mic && flags_lvl & 0x40 == 0 && self.chips != 0b11;
+        if clock_locked || codec_unavailable {
             if self.rad950.is_some() {
-                signal_tx_done(9);
+                signal_tx_done(if clock_locked { 7 } else { 9 });
+            } else if self.rtcw.is_some() {
+                self.refuse(super::rtcw::RTCW_SLOT, Refusal::Locked);
             }
             return true;
         }
@@ -1045,14 +1050,15 @@ impl Radio {
             // Pre-shift PLL down by exact `(246 + eff_m0) * mult * slope` for high-exponent modes
             // (`exp=5..7`: Live Mic Polar SSB, MSK144, ISCAT-A/B, JT4F/G) so Tone 0 / suppressed carrier
             // lands dead-on `freq` (`±10 Hz`) with zero RIT needed!
-            let eff_m0 = if polar_mic && m0 == 0 {
+            // The legacy test center (128 at exp=6) now selects voice's asymmetric exp=7 window.
+            let eff_m0 = if polar && (m0 == 0 || (!polar_mic && m0 == 128)) {
                 if lsb { 216 } else { 40 }
             } else {
                 m0
             };
-            let high_exp_mult: u64 = if polar_mic {
+            let high_exp_mult: u64 = if polar {
                 32
-            } else if mode == afskbk::AUX_MSK144 || mode == afskbk::AUX_POLAR_SSB {
+            } else if mode == afskbk::AUX_MSK144 {
                 16
             } else if mode == afskbk::AUX_ISCAT {
                 if (param & 0x8000) != 0 { 32 } else { 16 }
@@ -1145,7 +1151,7 @@ impl Radio {
                 }
                 // Keep PA bias at 0 V during key-up for Polar EER SSB (`AUX_POLAR_SSB` / `AUX_POLAR_MIC`) so
                 // `ft8_bk_prime` + `exp=6/7` settle cleanly with ZERO key-up chirp at `f_pll` (`-2.17 kHz`) or `0 Hz`!
-                let key_pa = if polar_mic || mode == afskbk::AUX_POLAR_SSB { 0 } else { pa };
+                let key_pa = if polar { 0 } else { pa };
                 let reg = Region::ALL.get(region as usize).copied().unwrap_or(Region::Other);
                 if let Err((code, why)) = self.key_bk_data(n, f, f, key_pa, power, reg, extend, gen).await {
                     if polar_mic {
@@ -1173,7 +1179,7 @@ impl Radio {
             if polar_mic && (flags_lvl & 0x40) == 0 {
                 self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
             }
-            if !self.aux_dig_live_start(gen, n, mode, eff_m0, pa_live, flea, len, param, saved) {
+            if !self.aux_dig_live_start(gen, n, mode, eff_m0, pa_live, flea, len, param, polar_config, saved) {
                 self.bk_mute_tx(n);
                 radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
                 break 'tx true;

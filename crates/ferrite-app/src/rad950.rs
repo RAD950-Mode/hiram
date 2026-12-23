@@ -1961,10 +1961,8 @@ impl Rad950Host {
         };
         let pwr = self.aux_pwr % 4;
         let power_flea = if pwr == 0 { 0x80 } else { (pwr - 1).min(2) };
-        let m0 = if wire_m == 6 {
+        let m0 = if matches!(wire_m, 5 | 6) {
             0 // firmware auto-selects 40 (USB) / 216 (LSB) + exact zero-beat PLL pre-shift
-        } else if wire_m == 5 {
-            128
         } else if wire_m == 0 {
             100 // symmetric ±86 LSB Polar BPSK31 phase flips around center mantissa
         } else {

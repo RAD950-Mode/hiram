@@ -212,10 +212,13 @@ fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reser
                 }
             }
             5 => {
-                buf.data[0] = text.first().copied().unwrap_or(0);
-                buf.len = 1;
-                if buf.param == 0 {
-                    buf.param = 4_000;
+                // Same sideband, gain, gate and processor fields as mode 6.
+                // Byte 3 holds the test profile instead of a codec injection frequency.
+                if let [profile] = text {
+                    if let Some(test) = ferrite_core::polar_test::PolarTest::decode(*profile) {
+                        buf.data[..5].copy_from_slice(&[test.lsb() as u8, 10, 0, *profile, if test.cessb() { 0 } else { 0x80 }]);
+                        buf.len = 5;
+                    }
                 }
             }
             6 => {
@@ -297,6 +300,10 @@ fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reser
         return;
     }
     let usb_voice = req.mode == 6 && text.get(4).is_some_and(|&fl| (fl & 0x40) != 0);
+    // The Radio executor can preempt the UI immediately on enqueue, before the next governor pass.
+    if matches!(req.mode, 5 | 6) && !crate::hal::audio::busy() && crate::hal::clock::mhz() < 200 {
+        crate::hal::clock::set_tree(crate::hal::clock::TOP);
+    }
     // Single atomic 1-slot transaction carrying `gen` (RF plan + payload bound together in `AUX_DIG_BUF`):
     // a higher-priority producer (e.g. `input::Accessory`) can never split plan from start.
     if crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::AuxDigTx(gen)).is_err() {

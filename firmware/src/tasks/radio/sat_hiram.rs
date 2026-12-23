@@ -289,6 +289,12 @@ impl Radio {
         if !self.ptt_seen_released() {
             return self.refuse(SAT_SLOT, Refusal::PttAtBoot);
         }
+        let polar_ssb = r.linear && !r.hd && self.chips == 0b11;
+        if polar_ssb && (crate::hal::clock::mhz() < 200
+            || crate::chan::AUX_DIG_OWNER_GEN.load(core::sync::atomic::Ordering::Acquire) != 0)
+        {
+            return self.refuse(SAT_SLOT, Refusal::Locked);
+        }
         if r.linear && self.bfo.is_some() {
             self.bfo_stop_sync();
         }
@@ -326,10 +332,6 @@ impl Radio {
         }
         crate::chan::RF_STATE.fetch_or(crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
         crate::tasks::gps::pb10_low_now();
-        let polar_ssb = r.linear && !r.hd && self.chips == 0b11;
-        if polar_ssb && crate::chan::AUX_DIG_OWNER_GEN.load(core::sync::atomic::Ordering::Acquire) != 0 {
-            return self.refuse(SAT_SLOT, Refusal::Locked);
-        }
         if !fd {
             speaker(false);
         }
@@ -373,19 +375,15 @@ impl Radio {
         self.live.tx.keyed = true;
         if polar_ssb {
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), sat_m0, false);
-            crate::chan::AUX_DIG_BUF.lock(|b| {
-                let mut g = b.borrow_mut();
-                g.data[0] = 1;  // LSB uplink for inverting linear transponder
-                g.data[1] = 10; // digital mic gain
-                g.data[2] = 12; // silence noise gate
-                g.data[3] = 0;  // live mic (no DAC1 injection)
-                g.data[4] = 4;  // CESSB+ ON (bit 7 = 0)
-                g.len = 5;
-                g.param = 0;
-                g.gen = 0;
-            });
+            // Pass the satellite plan directly. It does not own the auxiliary staging buffer.
+            let polar_config = [1, 10, 12, 0, 4]; // LSB, gain, gate, no injection, CESSB+
             self.start_polar_mic_codec(n, 0, 0).await;
-            let _ = self.aux_dig_live_start(0, n, afskbk::AUX_POLAR_MIC, sat_m0, pa, false, 5, 0, saved);
+            if !self.aux_dig_live_start(0, n, afskbk::AUX_POLAR_MIC, sat_m0, pa, false, 5, 0, polar_config, saved) {
+                self.bk_mute_tx(n);
+                radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
+                self.sat_unkey().await;
+                return self.refuse(SAT_SLOT, Refusal::Locked);
+            }
         } else if r.linear {
             let m_mid = ((500_000 + slope / 2) / slope).clamp(10, 245) as u8;
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), m_mid, false);

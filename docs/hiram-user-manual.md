@@ -138,8 +138,8 @@ Powered by the RT-950 Pro's **100% constant-envelope `REG_40` TX** (full Class-C
 
 Modeled after **CW**, **SSB** turns the RT-950 Pro into a dedicated SSB transceiver across **10 amateur bands** (`80m / 40m / 20m` RX-only via SI4732; **`17m / 15m / 12m / 10m`** TX+RX via SI4732 + Polar EER; **`6m / 2m / 70cm`** TX+RX via adaptive Dual-BK4829 Internal BFO + Polar EER):
 - **Receive Engine:** Glitchless `±10 kHz` sliding-window SI4732 BFO tuning (zero mute/chuff across 1 kHz boundaries), dynamic cross-band `rx_ppm` crystal scaling, dual closed-loop anti-clip leveling + RF Hang-AGC (plus manual `6–36 dB` RF Atten), `+32 dB` Adaptive Auto-Notch heterodyne killer (`#`), and adaptive Dual-BK4829 BFO above 30 MHz.
-- **Live Voice Engine:** The idle BK4829 runs as a zero-RF microphone codec (`REG_30 = 0x0306`, hardware 300–3000 Hz voice filter + MIC AGC into `PA2`). The MCU runs a **6 kHz 15-tap Hilbert FIR + W9GR CESSB+** (soft-knee complex envelope compressor + 7-tap complex LPF + overshoot guard, adding `+2.1 dB` measured average talk power at equal PEP while maintaining `~19 dB` over-the-air opposite-sideband suppression and `33.5 dB` suppressed-carrier silence gate).
-- Instantaneous frequency drives `REG_40 (exp=7)` with 1st-order sigma-delta phase-error feedback and calibrated zero-beat carrier trim, while instantaneous envelope drives the Class-C PA bias (`DAC2`).
+- **Live voice** uses the idle BK4829 as a microphone codec feeding PA2. At 6 kHz, linear mode uses a 31-tap Hilbert filter and CESSB+ uses 128-sample overlap-add processing. CESSB+ requires the fast MCU clock.
+- DAC2 controls the PA envelope. The phase tracker delays frequency commands by four samples to align them with the filtered envelope, then feeds back the phase error from rounding, register limits and shared SPI writes.
 
 | SSB Operate (10m USB RX + Panafall + Auto-Notch) | SSB Live CESSB+ Polar TX (PTT Held) | SSB Settings (`MENU`) |
 |---|---|---|
@@ -159,6 +159,26 @@ Modeled after **CW**, **SSB** turns the RT-950 Pro into a dedicated SSB transcei
    - The screen switches to the red **`ON AIR · CESSB+ USB`** banner with a live green/gold/red **MIC level bar**.
    - **Release PTT** to immediately unkey and return to SSB receive on the exact tuned frequency.
    - *(Tip: Unplug any USB cable when using the internal electret mic on the air — USB's 1 kHz SOF frame rate can couple slight hum into the mic line while plugged into a computer.)*
+
+### Checking SSB with test tones
+
+Connect a suitable dummy load before testing. The built-in source feeds PCM to the same 6 kHz modulator as voice. It bypasses the microphone codec and USB audio transport. Use linear mode first, then repeat with `--test-cessb` or `--lsb`. Profile 2 always selects LSB.
+
+| Profile | Tone frequencies (Hz) |
+|---|---|
+| 0 / 2 | 700 / 700 LSB |
+| 1 | 500 + 900 |
+| 3 | 700 + 900 |
+| 4 | 700 + 1900 |
+| 5 | 1000 |
+
+```bash
+python3 tools/aux_dig_tx.py --port "$PORT" --mode polar-ssb --freq 28400000 --profile 3 --param 4000 --flea
+```
+
+`--param` counts half milliseconds in this mode (default 2 s, minimum 100 ms). `--flea` keeps the external PA bias at zero and leaves the external TX selects off. Leakage is possible. For a loaded low-power measurement replace `--flea` with `--power 0`. The tool checks firmware support before starting and rejects aborted runs and missed ticks. A timing pass alone cannot establish RF quality.
+
+For streamed test clips, keep the sender's JSON and matching `.diag76` together and run `python3 tools/voice_tx_verify.py --source clip.ulaw capture.json`. Check receiver clipping and lost samples separately. During USB voice playback the display waits until streaming ends to redraw.
 
 ### Companion CLI & Internal Electrical Loopback Test (`aux_dig_tx.py`)
 ```bash

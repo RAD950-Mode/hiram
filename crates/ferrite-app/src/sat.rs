@@ -363,6 +363,13 @@ impl App {
         core::iter::once(&self.screen).chain(self.back.iter().flatten()).any(|s| matches!(s, Screen::Sat(x) if x.on_pass()))
     }
 
+    /// The most recently sent pass plan calls for polar SSB (linear, voice rather than CW).
+    #[cfg(feature = "flavour-hiram")]
+    pub fn sat_polar_voice(&self) -> bool {
+        let (_, _, _, cw, power) = self.sat.sent;
+        power & ferrite_core::msg::SAT_POWER_LINEAR != 0 && !cw && self.sat_on_pass()
+    }
+
     /// SAT-1 (decision 503): the pass list: both chips kept with nothing tuned, once, unkeyed; the next pass page
     /// tunes its downlink at once.
     fn sat_idle(&mut self) {

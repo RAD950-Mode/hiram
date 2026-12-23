@@ -1178,11 +1178,13 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             }
             // Bounded fast-ingress loop during USB polar voice streaming: lets Link refill TERM_IN
             // (preserving strict SPSC ownership) and completes straddling frames without running a full
-            // UI/render/housekeeping pass per fragment. Caps turns & wall time, yields on keys or backpressure.
+            // UI/render/housekeeping pass per fragment.  A 512-byte UART ring covers only about
+            // 22 ms at 230400 baud, so leave enough turns to accept a small burst before returning
+            // to normal work.  The loop remains bounded and yields on keys or backpressure.
             let mut fast_turns = 0u8;
             let fast_t0 = now_ms();
-            while fast_turns < 4
-                && now_ms().wrapping_sub(fast_t0) < 2
+            while fast_turns < 12
+                && now_ms().wrapping_sub(fast_t0) < 6
                 && crate::chan::VOICE_TX_STREAMING.load(Relaxed)
                 && cable_free
                 && INPUT.is_empty()
@@ -1542,7 +1544,14 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         lpm_since = if app.low_power() { Some(lpm_since.unwrap_or(now)) } else { None };
         let since_input = now.wrapping_sub(app.last_input());
         // RAD950, RTCW, and RTSSB run real-time HF DSP + waterfalls; never throttle to 24 MHz while open.
-        let hf_dsp_on = app.rad950_open() || app.rtcw_open() || app.rtssb_open();
+        #[cfg(feature = "tx")]
+        let polar_aux = app.sat_polar_voice()
+            || crate::chan::POLAR_MIC_ACTIVE.load(Relaxed)
+            || (ferrite_app::link::aux_dig_owner_load() != 0
+                && crate::chan::AUX_DIG_BUF.lock(|b| matches!(b.borrow().mode, 5 | 6)));
+        #[cfg(not(feature = "tx"))]
+        let polar_aux = false;
+        let hf_dsp_on = app.rad950_open() || app.rtcw_open() || app.rtssb_open() || polar_aux;
         let lpm_wait = if hf_dsp_on {
             None
         } else {
@@ -1577,7 +1586,8 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         let target = ferrite_core::clocktree::clock_target(fixed, lpm_wait, why, clock_high_at, now, audio);
         // PWR-26.8: satellite passes & real-time Polar EER OLA-128 SSB (RTSSB / USB voice TX) run at 240 MHz
         // (APBs at /4 so every timer, UART, ADC, and DAC runs identically to 120 MHz while giving 2x DSP margin).
-        let polar_voice_top = app.rtssb_open()
+        let polar_voice_top = polar_aux
+            || app.rtssb_open()
             || ferrite_app::link::voice_tx_armed_idle()
             || ferrite_app::link::voice_tx_is_pending_start()
             || ferrite_app::link::voice_tx_consuming()
@@ -1641,7 +1651,12 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         let asleep = panel_asleep && !mirror.live;
         #[cfg(not(feature = "screen-mirror"))]
         let asleep = panel_asleep;
-        let draw = !asleep && (urgent && !keys_wait || since >= frame_min);
+        // USB voice RX has a 512-byte UART ingress ring (about 22 ms at 230400 baud).  A complete
+        // render is not pre-emptible, so defer presentation while real-time samples are arriving;
+        // the pending urgent/frame request is coalesced and drawn as soon as streaming stops.  Link,
+        // keys, LEDs, and control parsing still run normally.
+        let voice_streaming = crate::chan::VOICE_TX_STREAMING.load(Relaxed);
+        let draw = !voice_streaming && !asleep && (urgent && !keys_wait || since >= frame_min);
         // a strip for the viewer follows a draw in the same pass, so the panel shows the App's state before the
         // strip's whole redraw (for the viewer alone) marks everything drawn
         #[cfg(feature = "screen-mirror")]
@@ -1651,7 +1666,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             if !hold {
                 mirror_hold_at = None;
             }
-            draw && !hold || mirror.strip
+            !voice_streaming && (draw && !hold || mirror.strip)
         };
         let (c0, b0, i0) = (crate::hal::time::cycles(), crate::bus::LCD_BYTES.load(Relaxed), crate::IRQ_CYCLES.load(Relaxed));
         ferrite_ui::prof::take(); // bench builds: this draw's profile alone

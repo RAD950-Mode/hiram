@@ -385,7 +385,12 @@ impl Radio {
         let batt = self.battery_ok();
         // TX-12's mic meter: the keyed chip's voice amplitude (REG_64), whichever mic is in use (decision 430; PA0,
         // decision 76's tap, never hears the speaker mic).
-        if !crate::chan::POLAR_MIC_ACTIVE.load(core::sync::atomic::Ordering::Relaxed) {
+        // Polar modulation owns the SPI slot and supplies its own meter. Mode 5 has no mic codec.
+        #[cfg(feature = "flavour-hiram")]
+        let polar = self.polar_active() || crate::chan::POLAR_MIC_ACTIVE.load(core::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(feature = "flavour-hiram"))]
+        let polar = false;
+        if !polar {
             if let Some(n) = self.tx.chip.filter(|&n| self.has(n)) {
                 // TX-12.5 (ferrite#180): with the gain applied, as REG_64 reads before it
                 let (mic, pre) = self.tx.meter_gain;

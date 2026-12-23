@@ -71,9 +71,13 @@ impl Radio {
         #[cfg(feature = "tx")]
         self.ptt_seen_released();
         // Defer informational multi-conversion ADC status averages (2 s PA1 avg-8, 10 s TEMP/VREF)
-        // while 6 kHz USB polar voice streams; tx_tick()'s single-conversion battery_ok() safety
-        // check keeps running every 10 ms and the first eligible idle tick refreshes overdue readings.
-        if !crate::chan::VOICE_TX_STREAMING.load(core::sync::atomic::Ordering::Relaxed) {
+        // during 6 kHz polar modulation. The single-conversion battery_ok() safety check
+        // in tx_tick() is unchanged. The first eligible tick refreshes overdue readings.
+        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+        let defer_averages = self.polar_active();
+        #[cfg(not(all(feature = "tx", feature = "flavour-hiram")))]
+        let defer_averages = false;
+        if !defer_averages {
             self.mcu_temp();
         }
         self.seek_poll(); // HF-31: a seek runs here, never inside a command (MODE-7)

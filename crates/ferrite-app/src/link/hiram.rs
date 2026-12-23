@@ -119,6 +119,22 @@ impl VoiceTxState {
 static VOICE_TX_DATA: [AtomicU8; VOICE_TX_CAP] = [const { AtomicU8::new(0xFF) }; VOICE_TX_CAP];
 #[cfg(not(test))]
 static VT: VoiceTxState = VoiceTxState::new();
+/// Mode 5 status, single writer (Radio). Bytes: run serial, profile | active/complete,
+/// saturated little-endian missed-edge count. No completion bit on early unkey.
+pub(super) static POLAR_TEST_STATUS: AtomicU32 = AtomicU32::new(0);
+
+pub fn polar_test_start(profile: u8) {
+    let serial = (POLAR_TEST_STATUS.load(Ordering::Relaxed) as u8).wrapping_add(1);
+    POLAR_TEST_STATUS.store(u32::from_le_bytes([serial, profile | 0x40, 0, 0]), Ordering::Relaxed);
+}
+
+pub fn polar_test_end(complete: bool, missed: u32) {
+    let [serial, status, ..] = POLAR_TEST_STATUS.load(Ordering::Relaxed).to_le_bytes();
+    let [lo, hi] = (missed.min(u32::from(u16::MAX)) as u16).to_le_bytes();
+    let flags = (status & 0x3f) | if complete { 0x80 } else { 0 };
+    POLAR_TEST_STATUS.store(u32::from_le_bytes([serial, flags, lo, hi]), Ordering::Relaxed);
+}
+
 /// Monotonic auxiliary TX start generation (`0` = none staged yet; wraps skipping `0`).
 #[cfg(not(test))]
 pub static AUX_DIG_GEN: AtomicU32 = AtomicU32::new(0);

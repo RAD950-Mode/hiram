@@ -31,6 +31,8 @@ pub mod sha256;
 #[cfg(feature = "flavour-hiram")]
 pub mod rad950;
 #[cfg(feature = "flavour-hiram")]
+pub mod polar_test;
+#[cfg(feature = "flavour-hiram")]
 pub use uft8;
 #[cfg(feature = "flavour-hiram")]
 pub use uwspr;

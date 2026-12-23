@@ -13,6 +13,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
 use embassy_sync::signal::Signal;
 #[cfg(feature = "bench")]
 use ferrite_core::txtest::{bk_gain, bk_tone, Arm, BkFlags, Signal as TxSig, Rad950Bk};
+use ferrite_core::polar_test::PolarTest;
 use ferrite_radio::chip::{Ft8Saved, Rad950Saved};
 
 /// Latched when `AUX_POLAR_MIC` hits its `max_ms` schedule ceiling so `afsk_bk_halt_mode` records abort_reason=2.
@@ -128,6 +129,13 @@ pub fn on_interrupt() {
 }
 
 #[derive(Clone, Copy)]
+enum PolarInput {
+    Mic,
+    Usb,
+    Test(PolarTest),
+}
+
+#[derive(Clone, Copy)]
 enum RunMode {
     #[cfg(feature = "bench")]
     Afsk,
@@ -166,6 +174,8 @@ enum RunMode {
         drv_state: u8,
         /// When true (`cessb` enabled on `AUX_POLAR_MIC`), route 6 kHz PCM through `PolarOla128` (`21.3 ms`).
         use_ola: bool,
+        input: PolarInput,
+        lsb: bool,
         len: u16,
         param: u16,
         saved: Ft8Saved,
@@ -243,6 +253,7 @@ impl Radio {
         flea: bool,
         len: u16,
         param: u16,
+        polar_config: [u8; 5],
         saved: Ft8Saved,
     ) -> bool {
         if gen != 0 && crate::chan::aux_dig_cancelled(gen) {
@@ -254,8 +265,7 @@ impl Radio {
             AUX_FMHELL => (9_796, 3),      // 8.163 ms/px (122.5 px/s, 105 Hz shift on exp=3)
             AUX_RTTY => (13_200, 3),       // 11.000 ms/half-bit (45.45 baud 1.5-stop, 170 Hz shift on exp=3)
             AUX_QRSS => (30_000, 2),       // 25.000 ms/tick (param * 40 ticks/unit, 4 Hz shift on exp=2)
-            AUX_POLAR_SSB => (600, 6),     // 2.000 kHz (0.500 ms/tick, ~5.78 Hz/LSB on exp=6)
-            AUX_POLAR_MIC => (200, 7),     // 6.000 kHz (166.7 us/tick, ~11.56 Hz/LSB on exp=7, full voice band)
+            AUX_POLAR_SSB | AUX_POLAR_MIC => (200, 7), // 6 kHz, ~11.56 Hz/LSB
             AUX_MSK144 => (600, 6),        // exact 2,000.000 bps (500 us/bit, ±500 Hz = 1000 Hz shift on exp=6)
             AUX_ISCAT => (27_864, if (param & 0x8000) != 0 { 7 } else { 6 }), // 23.220 ms/tick (ISCAT-B 1x, ISCAT-A 2x)
             AUX_JT4 => (27_429, match param { 0 => 2, 1 => 5, _ => 6 }), // 22.8575 ms/tick (10x = 228.575 ms = 4.375 baud)
@@ -263,28 +273,38 @@ impl Radio {
             _ => (2_400, 2),
         };
         let mut use_ola = false;
-        if mode == AUX_POLAR_SSB {
-            let prof = crate::chan::AUX_DIG_BUF.lock(|b| b.borrow().data[0]);
-            self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new(prof != 2);
-        } else if mode == AUX_POLAR_MIC {
-            let (lsb, gain, gate, cessb, usb_voice) = crate::chan::AUX_DIG_BUF.lock(|b| {
-                let d = &b.borrow().data;
-                (d[0] != 0, d[1], d[2], (d[4] & 0x80) == 0, (d[4] & 0x40) != 0)
-            });
-            if usb_voice && ferrite_app::link::voice_tx_is_closing() {
+        let polar = matches!(mode, AUX_POLAR_SSB | AUX_POLAR_MIC);
+        let mut input = PolarInput::Mic;
+        let mut lsb = false;
+        if polar {
+            let [side, gain, gate, profile, flags] = polar_config;
+            lsb = side != 0;
+            let usb_voice = mode == AUX_POLAR_MIC && flags & 0x40 != 0;
+            if mode == AUX_POLAR_SSB {
+                let Some(test) = PolarTest::decode(profile) else { return false };
+                input = PolarInput::Test(test);
+            } else if usb_voice {
+                if ferrite_app::link::voice_tx_is_closing() {
+                    return false;
+                }
+                input = PolarInput::Usb;
+            }
+            use_ola = flags & 0x80 == 0;
+            // Recheck after asynchronous key-up. Never silently change the requested processor.
+            if use_ola && crate::hal::clock::mhz() < 200 {
                 return false;
             }
-            // 6-iter PolarOla128 requires 240 MHz (`clock::TOP`); fall back to lightweight Hilbert CESSB+
-            // if the MCU clock ever failed to raise so `radio::task` can never starve `ui::task` or watchdog.
-            use_ola = cessb && crate::hal::clock::mhz() >= 200;
             if use_ola {
                 // SAFETY: `POLAR_OLA` is accessed exclusively from the Radio task (`aux_dig_live_start` / `afsk_bk_edge`).
                 unsafe { (*core::ptr::addr_of_mut!(POLAR_OLA)).reset(!lsb) };
             } else {
-                self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new_cessb(!lsb, cessb);
+                self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new_cessb(!lsb, false);
             }
             self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(gain, gate);
             self.tx.polar_err_1e4 = 0;
+            if mode == AUX_POLAR_SSB {
+                ferrite_app::link::polar_test_start(profile);
+            }
             VOICE_TX_TIMEOUT_HIT.store(false, Relaxed);
             crate::chan::VOICE_TX_STREAMING.store(usb_voice, Relaxed);
             if usb_voice {
@@ -294,7 +314,7 @@ impl Radio {
         let reg30 = self.chip(n).read(bk4829::reg::POWER);
         let reg36 = self.chip(n).read(bk4829::reg::PA);
         let mut drv_state = 0u8;
-        if mode == AUX_POLAR_MIC && !flea {
+        if polar && !flea {
             // Keep VCO/PLL locked and preserve exact `reg30` (`Source::Tones`, mic ADC off) while clearing
             // only PA_ENABLE (bit 14) + RF_TX_BUF (bit 3) during leading silence until active speech starts.
             // `drv_state`: 0=live, 1=REG_36 muted (REG_30+REG_40 ready), 2=REG_30 just restored (pre-REG_40), 3=both muted.
@@ -313,13 +333,15 @@ impl Radio {
                 exp,
                 last_m: m0,
                 base_pa,
-                last_pa: if flea || mode == AUX_POLAR_MIC || mode == AUX_POLAR_SSB { 0 } else { base_pa },
+                last_pa: if flea || polar { 0 } else { base_pa },
                 flea,
                 reg30,
                 reg36,
                 pause_ticks: 0,
                 drv_state,
                 use_ola,
+                input,
+                lsb,
                 len,
                 param,
                 saved,
@@ -502,6 +524,8 @@ impl Radio {
                     pause_ticks,
                     drv_state,
                     use_ola,
+                    input,
+                    lsb,
                     len,
                     param,
                     ..
@@ -598,65 +622,23 @@ impl Radio {
                                 finished = true;
                             }
                         }
-                        AUX_POLAR_SSB => {
-                            let total = (*param).max(200) as u32; // 0.5 ms ticks (e.g. 4000 = 2.0 s)
-                            if step < total {
-                                // Advance 4 samples of 8 kHz test audio through `PolarSsbMod` Hilbert FIR!
-                                // profile: 0 = 700 Hz single-tone USB, 1 = 500+900 Hz two-tone USB, 2 = 700 Hz LSB
-                                let prof = read_byte(0);
-                                let (mut env, mut df_hz) = (0u8, 0i16);
-                                for k in 0..4u32 {
-                                    let idx = step * 4 + k;
-                                    let pcm = if prof == 1 {
-                                        (sin16_8k(idx, 500) as i32 + sin16_8k(idx, 900) as i32) as i16 / 2
-                                    } else {
-                                        sin16_8k(idx, 700)
-                                    };
-                                    (env, df_hz) = self.tx.polar_ssb.step(pcm);
-                                }
-                                // exp=6 -> 16x slope_1e4 per LSB (~5.78 Hz/LSB): m0 = 128 centers ±735 Hz!
-                                let step_1e4 = (slope as i32) * 16;
-                                let dm = ((df_hz as i32) * 10_000 + if df_hz >= 0 { step_1e4 / 2 } else { -step_1e4 / 2 }) / step_1e4;
-                                let m = (*m0 as i32 + dm).clamp(0, 255) as u8;
-                                if m != *last_m {
-                                    *last_m = m;
-                                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
-                                    run.writes += 1;
-                                }
-                                if !*flea {
-                                    let pa = if env <= 8 || *base_pa == 0 {
-                                        0
-                                    } else {
-                                        let floor = ((*base_pa as u16) * 35 / 100) as u8;
-                                        let span = (*base_pa).saturating_sub(floor) as u16;
-                                        (floor as u16 + (span * env as u16 + 127) / 255).min(*base_pa as u16) as u8
-                                    };
-                                    if pa != *last_pa {
-                                        *last_pa = pa;
-                                        if pa == 0 {
-                                            crate::hal::pa::zero();
-                                        } else {
-                                            crate::hal::pa::set(pa);
-                                        }
-                                    }
-                                }
-                            } else {
-                                finished = true;
-                            }
-                        }
-                        AUX_POLAR_MIC => {
-                            // Live Microphone Polar EER SSB voice (`fs = 6,000 Hz`, idle BK4829 mic codec -> PA2):
-                            // `param` = max duration in ms (`0` -> 60 s backstop; PTT release aborts immediately).
-                            let max_steps = if *param == 0 { 360_000u32 } else { (*param as u32) * 6 };
+                        AUX_POLAR_SSB | AUX_POLAR_MIC => {
+                            // Test duration uses half-ms units. Live voice uses ms with a 60 s backstop.
+                            let max_steps = match *input {
+                                PolarInput::Test(_) => PolarTest::steps(*param),
+                                _ if *param == 0 => 360_000,
+                                _ => u32::from(*param) * 6,
+                            };
                             if step < max_steps {
-                                let usb_voice = (read_byte(4) & 0x40) != 0;
-                                let pcm = if usb_voice {
-                                    ferrite_app::link::voice_tx_pop()
+                                let pcm = match *input {
+                                    PolarInput::Test(test) => test.pcm(step),
+                                    PolarInput::Usb => ferrite_app::link::voice_tx_pop()
                                         .map(ferrite_core::rxaudio::ulaw_decode)
-                                        .unwrap_or(0)
-                                } else {
-                                    let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2);
-                                    self.tx.polar_mic.sample_pcm(raw)
+                                        .unwrap_or(0),
+                                    PolarInput::Mic => {
+                                        let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2);
+                                        self.tx.polar_mic.sample_pcm(raw)
+                                    }
                                 };
                                 let (env, df_hz) = if *use_ola {
                                     // SAFETY: single-threaded Radio task access only.
@@ -664,7 +646,6 @@ impl Radio {
                                 } else {
                                     self.tx.polar_ssb.step_6k(pcm)
                                 };
-                                let lsb = read_byte(0) != 0;
                                 let pa = self.tx.polar_mic.pa_dac(*base_pa, env);
                                 // Guarantee AT MOST ONE BK4829 SPI write per 167 us 6 kHz edge (0 missed ticks):
                                 //   Mute:   tick 24 (4.0 ms) -> REG_36=0 (state 1), tick 25 -> REG_30 mute (state 3).
@@ -723,7 +704,7 @@ impl Radio {
                                 let df_aligned = self.tx.polar_mic.delay_df(df_hz);
                                 let m = ferrite_core::uft8::polar_reg40_step_6k_phase(
                                     df_aligned,
-                                    lsb,
+                                    *lsb,
                                     *m0,
                                     slope,
                                     &mut self.tx.polar_err_1e4,
@@ -742,7 +723,9 @@ impl Radio {
                                     crate::chan::TONE_CAL_LIVE_DHZ.store(sw, Relaxed);
                                 }
                             } else {
-                                VOICE_TX_TIMEOUT_HIT.store(true, Relaxed);
+                                if matches!(input, PolarInput::Usb) {
+                                    VOICE_TX_TIMEOUT_HIT.store(true, Relaxed);
+                                }
                                 finished = true;
                             }
                         }
@@ -894,6 +877,9 @@ impl Radio {
         crate::hal::edge::stop();
         critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = None);
         EDGE.reset();
+        if let RunMode::AuxDigLive { input: PolarInput::Test(_), param, .. } = run.mode {
+            ferrite_app::link::polar_test_end(run.sent > PolarTest::steps(param), run.missed);
+        }
         if was_voice {
             let reason = if VOICE_TX_TIMEOUT_HIT.swap(false, Relaxed) { 2 } else { abort_reason };
             finalize_voice_tx(run.missed, reason);
@@ -911,6 +897,14 @@ impl Radio {
         self.tx.bk.is_some()
     }
 
+    /// Every 6 kHz source has the same 167 us servicing deadline, including PA-off tests.
+    pub(super) fn polar_active(&self) -> bool {
+        matches!(self.tx.bk, Some(BkRun {
+            mode: RunMode::AuxDigLive { mode: AUX_POLAR_SSB | AUX_POLAR_MIC, .. },
+            ..
+        }))
+    }
+
     /// Whether the active `TMR5` BK4829 run is an auxiliary digital burst (`AuxDigTx`), and whether it is flea-only.
     pub(super) fn aux_dig_active_flea(&self) -> Option<bool> {
         match self.tx.bk {
@@ -918,29 +912,4 @@ impl Radio {
             _ => None,
         }
     }
-}
-
-/// Compact 64-entry linearly interpolated quarter-wave sine generator at `fs = 8 kHz` (`idx` = sample index, `hz` = tone freq).
-fn sin16_8k(idx: u32, hz: u32) -> i16 {
-    static Q: [i16; 17] = [
-        0, 3_211, 6_392, 9_512, 12_539, 15_446, 18_204, 20_787, 23_170,
-        25_330, 27_245, 28_898, 30_273, 31_357, 32_138, 32_610, 32_767,
-    ];
-    let sample = |p: u32| -> i32 {
-        let quad = (p >> 4) & 3;
-        let off = (p & 15) as usize;
-        match quad {
-            0 => Q[off] as i32,
-            1 => Q[16 - off] as i32,
-            2 => -(Q[off] as i32),
-            _ => -(Q[16 - off] as i32),
-        }
-    };
-    // Full circle = 64 steps × 16 fractional sub-steps = 1024 (0.35° resolution -> < -55 dBc phase quantization noise!)
-    let ph = ((idx.wrapping_mul(hz) % 8_000) * 1024) / 8_000;
-    let p0 = (ph >> 4) & 63;
-    let frac = (ph & 15) as i32;
-    let v0 = sample(p0);
-    let v1 = sample((p0 + 1) & 63);
-    ((v0 + (((v1 - v0) * frac) >> 4)) / 2) as i16
 }

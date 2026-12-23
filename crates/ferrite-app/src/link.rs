@@ -1393,7 +1393,10 @@ impl Session {
                 let is_usb_voice = *mode == 6 && rest.get(4).is_some_and(|&fl| (fl & 0x40) != 0);
                 if !flea && self.by != crate::remote::BY_CABLE && !self.trusted {
                     Status::Refused
-                } else if *mode > 10 || !(18_000_000..=520_000_000).contains(&freq_hz) {
+                } else if *mode > 10
+                    || !(18_000_000..=520_000_000).contains(&freq_hz)
+                    || (*mode == 5 && !matches!(rest, [p] if ferrite_core::polar_test::PolarTest::decode(*p).is_some()))
+                {
                     Status::BadArg
                 } else if keyed
                     || voice_tx_consuming()
@@ -1462,6 +1465,10 @@ impl Session {
             [19, op, rest @ ..] => sync_ctl(app, *op, rest, o),
             [20, pwr] => rad950_tx_pwr_ctl(app, *pwr, o),
             [21, bw] => rad950_rx_bw_ctl(app, *bw, o),
+            [23] => {
+                o.put(&POLAR_TEST_STATUS.load(core::sync::atomic::Ordering::Relaxed).to_le_bytes());
+                Status::Ok
+            }
             [22] | [22, 0] => {
                 let mut snap = [0u8; VOICE_DIAG_BYTES];
                 voice_tx_diag_read(&mut snap);
