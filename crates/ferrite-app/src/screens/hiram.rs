@@ -18,7 +18,7 @@ use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 
-const CYAN: u16 = 0x07FF;
+const CYAN: u16 = BLUE;
 const TOP_Y: i32 = w::SBAR_H;
 const GRID_Y: i32 = TOP_Y + 32; // 52
 const TILE_W: i32 = 114;

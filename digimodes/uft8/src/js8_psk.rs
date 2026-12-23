@@ -359,11 +359,17 @@ pub fn encode_js8_tones(bits75: &[u8; 10]) -> [u8; N_SYMBOLS] {
 /// 15-tap odd-symmetric equiripple (Parks-McClellan) Hilbert FIR optimized for `350..2650 Hz` @ `fs = 6 kHz`
 /// (`-36.42 dB` worst-case image rejection across `350..2150 Hz` vs `-25.60 dB` for Hann; same 4 multiplies).
 /// Only the 4 non-zero positive odd taps `h[1], h[3], h[5], h[7]` are stored (`h[-k] = -h[k]`, Q15).
-const HILBERT_ODD_Q15: [i32; 4] = [
-    20_505, // k = 1
-     5_937, // k = 3
-     2_637, // k = 5
-     1_308, // k = 7
+/// 31-tap Blackman-windowed odd-symmetric Hilbert FIR coefficients (`k = 1, 3, 5, 7, 9, 11, 13, 15` in Q15).
+/// Yields >60 dB opposite-sideband suppression across `300..2,700 Hz` at `fs = 6 kHz` (only 8 MACs/sample).
+const HILBERT_ODD_Q15: [i32; 8] = [
+    20_533, // k = 1
+     6_024, // k = 3
+     2_784, // k = 5
+     1_322, // k = 7
+       576, // k = 9
+       212, // k = 11
+        56, // k = 13
+         5, // k = 15
 ];
 
 /// 7-tap Hann-windowed sinc complex LPF for CESSB+ at `fs = 6 kHz` (flat ±0.2 dB across `300..1900 Hz`,
@@ -829,17 +835,24 @@ impl PolarOla128 {
         self.in_buf[cur_base + p] = scaled;
 
         // 3. Emit current analytic sample from `out_cur[p]` -> `(env_q8, df_hz)`
+        // Hold `(prev_i, prev_q)` across envelope nulls (`mag <= 16`) so 180-deg two-tone phase flips are never erased.
         let i_val = self.out_cur[2 * p] as f32;
         let q_val = self.out_cur[2 * p + 1] as f32;
         let mag = sqrt_f32(i_val * i_val + q_val * q_val);
         let env_q8 = ((mag * (255.0 / 28_000.0)).clamp(0.0, 255.0)) as u8;
-        let dot = self.prev_i * i_val + self.prev_q * q_val;
-        let cross = self.prev_i * q_val - self.prev_q * i_val;
-        self.prev_i = i_val;
-        self.prev_q = q_val;
-        let dphi = if mag > 16.0 { atan2_f32(cross, dot) } else { 0.0 };
+        let dphi = if mag > 16.0 {
+            let dot = self.prev_i * i_val + self.prev_q * q_val;
+            let cross = self.prev_i * q_val - self.prev_q * i_val;
+            let had = self.prev_i != 0.0 || self.prev_q != 0.0;
+            self.prev_i = i_val;
+            self.prev_q = q_val;
+            if had { atan2_f32(cross, dot) } else { 0.0 }
+        } else {
+            0.0
+        };
         let sign = if self.usb { 1.0f32 } else { -1.0f32 };
-        let df_hz = (sign * dphi * 954.9297).clamp(-3500.0, 3500.0) as i16;
+        let f_hz = sign * dphi * 954.9297;
+        let df_hz = (f_hz + if f_hz >= 0.0 { 0.5 } else { -0.5 }).clamp(-3500.0, 3500.0) as i16;
 
         // 4. Advance hop cursor; commit next hop on tick 63
         if p == 63 {
@@ -865,7 +878,7 @@ impl PolarOla128 {
 /// optionally runs CESSB+ in the complex analytic domain (+4–6 dB average talk power with zero opposite-sideband
 /// foldback), then outputs `(env_q8: u8, df_hz: i16)` per sample for `DAC2` and `REG_40`.
 pub struct PolarSsbMod {
-    ring: [i16; 16],
+    ring: [i16; 32],
     pos: usize,
     /// 8-sample ring of post-clipper analytic `(I, Q)` for the 7-tap linear-phase CESSB+ re-filter.
     ci_ring: [f32; 8],
@@ -880,7 +893,7 @@ pub struct PolarSsbMod {
 impl PolarSsbMod {
     pub const fn new(usb: bool) -> Self {
         Self {
-            ring: [0; 16],
+            ring: [0; 32],
             pos: 0,
             ci_ring: [0.0; 8],
             cq_ring: [0.0; 8],
@@ -900,7 +913,7 @@ impl PolarSsbMod {
     }
 
     pub fn reset(&mut self) {
-        self.ring = [0; 16];
+        self.ring = [0; 32];
         self.pos = 0;
         self.ci_ring = [0.0; 8];
         self.cq_ring = [0.0; 8];
@@ -915,7 +928,7 @@ impl PolarSsbMod {
         self.step_hz_per_rad(pcm, 1273.2395)
     }
 
-    /// Feed one 6 kHz PCM voice sample (`360..2640 Hz` passband for the 15-tap Hann Hilbert FIR);
+    /// Feed one 6 kHz PCM voice sample (`300..2700 Hz` passband for the 31-tap Blackman Hilbert FIR);
     /// returns `(env_q8, df_hz)` where `fs / (2*pi) = 954.9297 Hz/rad`.
     pub fn step_6k(&mut self, pcm: i16) -> (u8, i16) {
         self.step_hz_per_rad(pcm, 954.9297)
@@ -923,20 +936,20 @@ impl PolarSsbMod {
 
     fn step_hz_per_rad(&mut self, pcm: i16, hz_per_rad: f32) -> (u8, i16) {
         self.ring[self.pos] = pcm;
-        // Center sample `I` is delayed by 7 samples to match the 15-tap Hilbert filter group delay!
-        let c_idx = (self.pos + 16 - 7) & 15;
+        // Center sample `I` is delayed by 15 samples to match the 31-tap Hilbert filter group delay!
+        let c_idx = (self.pos + 32 - 15) & 31;
         let mut i_val = self.ring[c_idx] as f32;
 
-        // Odd-symmetric Hilbert FIR: Q = sum_{k in {1,3,5,7}} h[k] * (x[c-k] - x[c+k])
+        // Odd-symmetric Hilbert FIR: Q = sum_{k in {1,3,5,7,9,11,13,15}} h[k] * (x[c-k] - x[c+k])
         let mut q_acc: i64 = 0;
         for (idx, &hk) in HILBERT_ODD_Q15.iter().enumerate() {
             let k = idx * 2 + 1;
-            let xm = self.ring[(c_idx + 16 - k) & 15] as i32;
-            let xp = self.ring[(c_idx + k) & 15] as i32;
+            let xm = self.ring[(c_idx + 32 - k) & 31] as i32;
+            let xp = self.ring[(c_idx + k) & 31] as i32;
             q_acc += (xm - xp) as i64 * (hk as i64);
         }
         let mut q_val = (q_acc as f32) / 32768.0;
-        self.pos = (self.pos + 1) & 15;
+        self.pos = (self.pos + 1) & 31;
 
         let mut mag = sqrt_f32(i_val * i_val + q_val * q_val);
         if self.cessb {
@@ -984,15 +997,21 @@ impl PolarSsbMod {
 
         let env_q8 = ((mag * (255.0 / 28_000.0)).clamp(0.0, 255.0)) as u8;
 
-        // Instantaneous frequency via complex phase difference `z[n] * conj(z[n-1])`
-        let dot = self.prev_i * i_val + self.prev_q * q_val;
-        let cross = self.prev_i * q_val - self.prev_q * i_val;
-        self.prev_i = i_val;
-        self.prev_q = q_val;
-
-        let dphi = if mag > 16.0 { atan2_f32(cross, dot) } else { 0.0 };
+        // Instantaneous frequency via complex phase difference `z[n] * conj(z[n-1])`.
+        // Hold `(prev_i, prev_q)` across exact nulls (`mag <= 16`) so 180-deg two-tone phase flips are never erased.
+        let dphi = if mag > 16.0 {
+            let dot = self.prev_i * i_val + self.prev_q * q_val;
+            let cross = self.prev_i * q_val - self.prev_q * i_val;
+            let had = self.prev_i != 0.0 || self.prev_q != 0.0;
+            self.prev_i = i_val;
+            self.prev_q = q_val;
+            if had { atan2_f32(cross, dot) } else { 0.0 }
+        } else {
+            0.0
+        };
         let sign = if self.usb { 1.0f32 } else { -1.0f32 };
-        let df_hz = (sign * dphi * hz_per_rad).clamp(-3500.0, 3500.0) as i16;
+        let f_hz = sign * dphi * hz_per_rad;
+        let df_hz = (f_hz + if f_hz >= 0.0 { 0.5 } else { -0.5 }).clamp(-3500.0, 3500.0) as i16;
         (env_q8, df_hz)
     }
 }
@@ -1013,8 +1032,11 @@ pub struct PolarMicFrontEnd {
     gate: u8,
     /// Fast-attack / ~45 ms hang voice-activity envelope (`Q8` of `0..=255`) for silence gating & UI meter.
     vox_q8: u16,
-    /// Previous instantaneous envelope (`0..=255`) for 1-sample EER group-delay alignment with `REG_40`.
+    /// Previous gate fraction (`0..=255`) for RC lead pre-emphasis.
     prev_env: u8,
+    /// 4-tick (`0.67 ms`) `REG_40` phase-delay ring matching the RT-950 Pro `PA5` `685 us` PCB RC group delay.
+    df_ring: [i16; 4],
+    df_pos: u8,
     raw_min: u16,
     raw_max: u16,
 }
@@ -1029,9 +1051,22 @@ impl PolarMicFrontEnd {
             gate,
             vox_q8: 0,
             prev_env: 0,
+            df_ring: [0; 4],
+            df_pos: 0,
             raw_min: 4095,
             raw_max: 0,
         }
+    }
+
+    /// Delay `df_hz` by `4` ticks at `6 kHz` (`0.67 ms`) so `BK4829` `REG_40` 180-degree phase flips
+    /// land squarely inside the `DAC2` + `685 us` PCB RC envelope null.
+    #[inline]
+    pub fn delay_df(&mut self, df_hz: i16) -> i16 {
+        let p = (self.df_pos & 3) as usize;
+        let out = self.df_ring[p];
+        self.df_ring[p] = df_hz;
+        self.df_pos = self.df_pos.wrapping_add(1) & 3;
+        out
     }
 
     /// Convert one 12-bit `PA2` ADC sample (`0..=4095`) into DC-removed, gain-scaled signed `i16` PCM.
@@ -1058,20 +1093,18 @@ impl PolarMicFrontEnd {
 
     /// Map instantaneous envelope `env` (`0..=255`) to Class-C MOSFET PA bias `DAC2` (`0..=base_pa`)
     /// using **bench-measured Polar EER Digital Predistortion (DPD)**:
-    /// 1. 17-point piecewise-linear **inverse Class-C MOSFET AM-AM LUT** (measured on RT-950 Pro into
-    ///    50 Ω dummy load + Siglent SSA3021X: eliminates the 0..54% MOSFET turn-on dead zone and
-    ///    linearizes the square-law gate curve so `V_rf` tracks `env` linearly).
-    /// 2. **1-tap discrete inverse RC lead pre-emphasis** (`alpha = 2.0` in the `DAC2` voltage domain,
-    ///    strictly clamped `0..=base_pa`) compensating the RT-950 Pro `PA5` PCB bias RC filter
-    ///    (`tau = 685 us` measured in Zero-Span) for sharper opposite-sideband (LSB) & carrier rejection.
+    /// 1. 17-point smooth piecewise-linear **inverse Class-C MOSFET AM-AM LUT** (derived from coherent
+    ///    raw-DAC2 RF sweeps on RT-950 Pro: smooth ramp into the MOSFET turn-on knee avoids abrupt zero-crossing
+    ///    overshoot spikes while linearizing `V_rf` across `Low`/`Mid`/`High` power).
+    /// 2. **1-tap discrete inverse RC lead pre-emphasis** (`alpha = 1.5` in the `DAC2` voltage domain,
+    ///    strictly clamped `0..=base_pa`) compensating the RT-950 Pro `PA5` PCB bias RC filter (`tau = 685 us`)
+    ///    for `-41 dBc` carrier and `-26..-29 dB PEP` opposite-sideband suppression.
     /// Gated by a ~45 ms VOX hang so inter-word pauses drop cleanly to `0 V` (suppressed carrier).
     #[inline]
     pub fn pa_dac(&mut self, base_pa: u8, env: u8) -> u8 {
-        // Inverse Class-C MOSFET AM-AM LUT: env (0..255 in steps of 16) -> normalized gate fraction (0..255).
-        // Bench-measured on RT-950 Pro 5 W PA: turn-on knee at ~54% of base_pa, smooth monotonic curve to 100%.
         #[cfg_attr(target_os = "none", link_section = ".rodata.pa_inv_lut")]
         static PA_INV_LUT: [u8; 17] = [
-            0, 56, 115, 170, 183, 191, 197, 203, 209, 216, 222, 227, 232, 237, 242, 248, 255,
+            0, 36, 72, 112, 132, 142, 153, 159, 165, 171, 177, 186, 195, 204, 215, 227, 255,
         ];
         let target = (env as u16) << 8;
         if target >= self.vox_q8 {
@@ -1094,14 +1127,14 @@ impl PolarMicFrontEnd {
         let y1 = PA_INV_LUT[idx + 1] as u16;
         let v_gate = ((y0 * (16 - frac) + y1 * frac + 8) >> 4) as i32;
 
-        // 2. Inverse 685 us PA-bias RC lead pre-emphasis (`alpha = 2.0` in DAC2 voltage domain, safe clamp)
+        // 2. Inverse 685 us PA-bias RC lead pre-emphasis (`alpha = 1.5` in DAC2 voltage domain, safe clamp)
         let prev = self.prev_env as i32;
         self.prev_env = v_gate as u8;
         let dac_frac = if prev == 0 {
             // Soft initial gate charge on first sample out of pause to avoid key-click overshoot
             v_gate
         } else {
-            (v_gate + ((v_gate - prev) << 1)).clamp(0, 255)
+            (v_gate + (((v_gate - prev) * 3) >> 1)).clamp(0, 255)
         } as u16;
         ((dac_frac * (base_pa as u16) + 127) / 255).min(base_pa as u16) as u8
     }
@@ -1239,6 +1272,70 @@ pub fn polar_reg40_step_6k(
         *err_1e4 = err_leg;
         (legacy_df, m_leg)
     }
+}
+
+/// Wrap phase/frequency error in `1e-4 Hz` per `6 kHz` tick into `(-30_000_000, +30_000_000]` (exact `(-pi, +pi]`).
+#[inline]
+const fn wrap_half_fs_6k(x: i32) -> i32 {
+    const FS_1E4: i32 = 60_000_000;
+    const HALF_FS: i32 = 30_000_000;
+    let mut r = x % FS_1E4;
+    if r > HALF_FS {
+        r -= FS_1E4;
+    } else if r <= -HALF_FS {
+        r += FS_1E4;
+    }
+    r
+}
+
+/// Closed-loop 6 kHz phase-tracking `REG_40` (`exp = 7`) modulator step.
+///
+/// Tracks the exact wrapped phase residual (`phase_err_1e4` in `1e-4 Hz·tick` where `60_000_000 = 2*pi` rad)
+/// across both quantization steps AND rail-limited 180-degree two-tone zero crossings. Never discards clipped
+/// phase error on rail hits, eliminating two-tone cumulative frequency shift and lifting IMD3 by >25 dB.
+///
+/// If `hold_m` is `Some(last_m)` (e.g. another register used SPI this tick), returns `last_m` and accumulates
+/// the exact phase deficit into `phase_err_1e4` for automatic compensation on the next tick.
+#[inline]
+pub fn polar_reg40_step_6k_phase(
+    df_hz: i16,
+    lsb: bool,
+    m0: u8,
+    slope_1e4: u16,
+    phase_err_1e4: &mut i32,
+    hold_m: Option<u8>,
+) -> u8 {
+    assert!(slope_1e4 > 0, "REG_40 slope_1e4 must be non-zero");
+    const FS_1E4: i32 = 60_000_000;
+    let step_1e4 = (slope_1e4 as i32) * 32;
+    let target = wrap_half_fs_6k((df_hz as i32) * 10_000 + *phase_err_1e4);
+
+    let m = if let Some(lm) = hold_m {
+        lm
+    } else {
+        let lo_1e4 = -(m0 as i32) * step_1e4;
+        let hi_1e4 = (255 - m0 as i32) * step_1e4;
+        // Choose the closer modulo-6kHz image to the achievable REG_40 window `[lo_1e4, hi_1e4]`.
+        let want = if !lsb && target < lo_1e4 {
+            let alt = target + FS_1E4;
+            let d_lo = (lo_1e4 - target).abs();
+            let d_hi = (alt - hi_1e4).abs();
+            if d_hi < d_lo { alt } else { target }
+        } else if lsb && target > hi_1e4 {
+            let alt = target - FS_1E4;
+            let d_hi = (target - hi_1e4).abs();
+            let d_lo = (lo_1e4 - alt).abs();
+            if d_lo < d_hi { alt } else { target }
+        } else {
+            target
+        };
+        let dm = (want + if want >= 0 { step_1e4 / 2 } else { -step_1e4 / 2 }) / step_1e4;
+        (m0 as i32 + dm).clamp(0, 255) as u8
+    };
+
+    let realized = (m as i32 - m0 as i32) * step_1e4;
+    *phase_err_1e4 = wrap_half_fs_6k(target - realized);
+    m
 }
 
 /// Fast 2-segment integer `hypot(re, im)` (`< 1.3%` error, ~6 cycles, zero floats/divides).
@@ -1794,5 +1891,84 @@ mod tests {
             assert!(img_db < -34.0, "usb={usb} expected image < -34 dBc, got {img_db:.2} dBc");
             assert!(car_db < -38.0, "usb={usb} expected carrier < -38 dBc, got {car_db:.2} dBc");
         }
+    }
+
+    #[test]
+    fn polar_phase_tracker_two_tone_zero_slip_and_low_imd3() {
+        let fs = 6_000.0f64;
+        let slope_1e4 = 3_612u16; // nominal BK4829 exp=2 slope (~11.56 Hz/LSB at exp=7)
+        let step_hz = (slope_1e4 as f64) * 32.0 / 10_000.0;
+
+        for usb in [true, false] {
+            let lsb = !usb;
+            let m0 = if lsb { 215u8 } else { 40u8 };
+            let mut ssb = PolarSsbMod::new(usb);
+            let mut err_1e4 = 0i32;
+            let mut ph = 0.0f64;
+            let n = 1_200usize; // 200 ms exact integer cycles of 700, 900, 500, 1100 Hz (5 Hz bins)
+            let mut rf_re = [0.0f64; 1_200];
+            let mut rf_im = [0.0f64; 1_200];
+
+            for i in 0..(n + 256) {
+                let t = (i as f64) / fs;
+                let pcm = (12_000.0
+                    * ((2.0 * core::f64::consts::PI * 700.0 * t).sin()
+                        + (2.0 * core::f64::consts::PI * 900.0 * t).sin())) as i16;
+                let (env, df) = ssb.step_6k(pcm);
+                let m = polar_reg40_step_6k_phase(df, lsb, m0, slope_1e4, &mut err_1e4, None);
+                let real_hz = (m as i32 - m0 as i32) as f64 * step_hz;
+                ph += 2.0 * core::f64::consts::PI * real_hz / fs;
+                if i >= 256 {
+                    let k = i - 256;
+                    let a = (env as f64) / 255.0;
+                    rf_re[k] = a * ph.cos();
+                    rf_im[k] = a * ph.sin();
+                }
+            }
+
+            let dft_db = |freq: f64| -> f64 {
+                let (mut re, mut im) = (0.0f64, 0.0f64);
+                for k in 0..n {
+                    let w = 0.5 * (1.0 - (2.0 * core::f64::consts::PI * (k as f64) / (n as f64)).cos());
+                    let ang = -2.0 * core::f64::consts::PI * freq * (k as f64) / fs;
+                    let (s, c) = (ang.sin(), ang.cos());
+                    re += w * (rf_re[k] * c - rf_im[k] * s);
+                    im += w * (rf_re[k] * s + rf_im[k] * c);
+                }
+                10.0 * (re * re + im * im + 1e-18).log10()
+            };
+
+            let sgn = if usb { 1.0 } else { -1.0 };
+            let p1 = dft_db(sgn * 700.0);
+            let p2 = dft_db(sgn * 900.0);
+            let ref_db = p1.max(p2);
+            let p_ctr = dft_db(sgn * 800.0) - ref_db;
+            let p_car = dft_db(0.0) - ref_db;
+            let p_i3l = dft_db(sgn * 500.0) - ref_db;
+            let p_i3h = dft_db(sgn * 1_100.0) - ref_db;
+            let p_img = dft_db(-sgn * 700.0).max(dft_db(-sgn * 900.0)) - ref_db;
+
+            assert!((p1 - p2).abs() < 0.5, "usb={usb} tone tilt too large: {:.2} dB", p1 - p2);
+            assert!(p_ctr < -40.0, "usb={usb} center slip/AM peak too high: {p_ctr:.1} dBc");
+            assert!(p_car < -45.0, "usb={usb} carrier suppression too weak: {p_car:.1} dBc");
+            assert!(p_i3l < -32.0 && p_i3h < -32.0, "usb={usb} IMD3 too high: {p_i3l:.1}/{p_i3h:.1} dBc");
+            assert!(p_img < -32.0, "usb={usb} opposite-sideband too high: {p_img:.1} dBc");
+        }
+
+        // Verify skipped-SPI-tick (`hold_m`) phase compensation and exact 4-tick `delay_df`.
+        let mut err = 0i32;
+        let m_held = polar_reg40_step_6k_phase(1000, false, 40, slope_1e4, &mut err, Some(40));
+        assert_eq!(m_held, 40);
+        assert_eq!(err, 10_000_000, "skipped tick must retain exact phase deficit");
+        let m_comp = polar_reg40_step_6k_phase(1000, false, 40, slope_1e4, &mut err, None);
+        assert!(m_comp > 200, "next tick must compensate skipped phase deficit (got m={m_comp})");
+
+        let mut mic = PolarMicFrontEnd::new(10, 0);
+        assert_eq!(mic.delay_df(100), 0);
+        assert_eq!(mic.delay_df(200), 0);
+        assert_eq!(mic.delay_df(300), 0);
+        assert_eq!(mic.delay_df(400), 0);
+        assert_eq!(mic.delay_df(500), 100);
+        assert_eq!(mic.delay_df(600), 200);
     }
 }

@@ -665,16 +665,6 @@ impl Radio {
                                     self.tx.polar_ssb.step_6k(pcm)
                                 };
                                 let lsb = read_byte(0) != 0;
-                                // Circular 6 kHz phase-rate limiting + 1st-order sigma-delta `REG_40` (`exp = 7`):
-                                // wraps extreme excursions onto the nearest achievable point on the 6 kHz circle
-                                // while preserving calibrated slope scaling, rail bounds, and error feedback.
-                                let (_, m) = ferrite_core::uft8::polar_reg40_step_6k(
-                                    df_hz,
-                                    lsb,
-                                    *m0,
-                                    slope,
-                                    &mut self.tx.polar_err_1e4,
-                                );
                                 let pa = self.tx.polar_mic.pa_dac(*base_pa, env);
                                 // Guarantee AT MOST ONE BK4829 SPI write per 167 us 6 kHz edge (0 missed ticks):
                                 //   Mute:   tick 24 (4.0 ms) -> REG_36=0 (state 1), tick 25 -> REG_30 mute (state 3).
@@ -727,6 +717,18 @@ impl Radio {
                                         }
                                     }
                                 }
+                                // Closed-loop 6 kHz phase tracker + 1st-order phase sigma-delta (`REG_40`, `exp = 7`):
+                                // align `df_hz` to the `DAC2` PCB RC group delay (`4` ticks = `0.67 ms`) and preserve
+                                // exact phase across zero-crossing rail clips and skipped SPI ticks.
+                                let df_aligned = self.tx.polar_mic.delay_df(df_hz);
+                                let m = ferrite_core::uft8::polar_reg40_step_6k_phase(
+                                    df_aligned,
+                                    lsb,
+                                    *m0,
+                                    slope,
+                                    &mut self.tx.polar_err_1e4,
+                                    if spi_used { Some(*last_m) } else { None },
+                                );
                                 if !spi_used && m != *last_m {
                                     *last_m = m;
                                     radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
