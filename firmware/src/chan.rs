@@ -96,9 +96,38 @@ pub static RTCW_MACRO_BUSY: AtomicBool = AtomicBool::new(false);
 pub static RTCW_TX_ECHO: AtomicU8 = AtomicU8::new(0);
 /// Latest failed-CRC 92-byte soft candidate exported at end of slot for Cooperative RX capture.
 pub static RAD950_SOFT: Signal<M, ferrite_core::rad950::urad950::SoftCandidate> = Signal::new();
-/// A complete RAD950 receive slot, kept together so an external Cooperative RX host never joins a candidate to
-/// decoded frames from another UTC slot.
-pub static RAD950_COOP: Signal<M, ferrite_core::rad950::CoopRxReport> = Signal::new();
+/// Single static `CoopRxReport` slot shared between `dsp::task` (prio 6) and `ui::task` (thread mode),
+/// avoiding duplicate 304 B static staging buffers.
+static mut RAD950_COOP_SLOT: ferrite_core::rad950::CoopRxReport = ferrite_core::rad950::CoopRxReport::EMPTY;
+static RAD950_COOP_READY: AtomicBool = AtomicBool::new(false);
+
+/// Borrow the shared `CoopRxReport` buffer exclusively from `dsp::task` (cannot be preempted by `ui::task`).
+///
+/// # Safety
+/// Must only be called from `dsp::task` (interrupt priority 6), and the returned reference must not be
+/// held across any point where `dsp::task` yields to thread mode while `RAD950_COOP_READY` is true.
+pub unsafe fn rad950_coop_slot_dsp() -> &'static mut ferrite_core::rad950::CoopRxReport {
+    RAD950_COOP_READY.store(false, core::sync::atomic::Ordering::Release);
+    &mut *core::ptr::addr_of_mut!(RAD950_COOP_SLOT)
+}
+
+pub fn rad950_coop_publish_dsp() {
+    RAD950_COOP_READY.store(true, core::sync::atomic::Ordering::Release);
+}
+
+pub fn rad950_coop_take() -> Option<ferrite_core::rad950::CoopRxReport> {
+    if !RAD950_COOP_READY.load(core::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    critical_section::with(|_| {
+        if RAD950_COOP_READY.swap(false, core::sync::atomic::Ordering::AcqRel) {
+            // SAFETY: interrupts are disabled inside the critical section, so `dsp::task` cannot preempt.
+            Some(unsafe { *core::ptr::addr_of!(RAD950_COOP_SLOT) })
+        } else {
+            None
+        }
+    })
+}
 /// RAD950 transmit completion from the Radio task to the UI task (`0` = burst sent, non-zero = error/refusal code).
 #[cfg(feature = "tx")]
 pub static RAD950_TX_DONE: Signal<M, u8> = Signal::new();

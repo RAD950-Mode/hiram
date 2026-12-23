@@ -1739,11 +1739,9 @@ fn rad950_tx_link(app: &mut App, p: &[u8]) -> Status {
     }
     let rf_freq = u32::from_le_bytes([p[0], p[1], p[2], p[3]]);
     let power = if p[4] == 0xFF { h.profile.tx_power } else { p[4].min(2) };
-    let mut tones = [0u8; ferrite_core::rad950::urad950::N_SYMBOLS];
-    for (i, t) in tones.iter_mut().enumerate() {
-        *t = (p[5 + (i >> 2)] >> ((i & 3) * 2)) & 0x03;
-    }
-    h.pending_link_tx = Some((rf_freq, power, tones));
+    let mut packed = [0u8; crate::rad950::RAD950_PACKED_TONES];
+    packed.copy_from_slice(&p[5..5 + PACKED_TONES]);
+    h.pending_link_tx = Some((rf_freq, power, packed));
     Status::Ok
 }
 

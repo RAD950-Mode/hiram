@@ -982,7 +982,7 @@ impl Decoder {
             }
             DecoderKind::Wwv => {
                 unsafe {
-                    core::ptr::addr_of_mut!(self.inner.wwv).write(ManuallyDrop::new(WwvReceiver::new()));
+                    WwvReceiver::init_in_place(core::ptr::addr_of_mut!(self.inner.wwv) as *mut WwvReceiver);
                 }
                 self.kind = DecoderKind::Wwv;
             }
@@ -1038,19 +1038,19 @@ impl Decoder {
             }
             DecoderKind::Rtty => {
                 unsafe {
-                    core::ptr::addr_of_mut!(self.inner.rtty).write(ManuallyDrop::new(RttyReceiver::new()));
+                    RttyReceiver::init_in_place(core::ptr::addr_of_mut!(self.inner.rtty) as *mut RttyReceiver);
                 }
                 self.kind = DecoderKind::Rtty;
             }
             DecoderKind::Bpsk31 => {
                 unsafe {
-                    core::ptr::addr_of_mut!(self.inner.bpsk31).write(ManuallyDrop::new(Bpsk31Receiver::new()));
+                    Bpsk31Receiver::init_in_place(core::ptr::addr_of_mut!(self.inner.bpsk31) as *mut Bpsk31Receiver);
                 }
                 self.kind = DecoderKind::Bpsk31;
             }
             DecoderKind::FmHell => {
                 unsafe {
-                    core::ptr::addr_of_mut!(self.inner.fmhell).write(ManuallyDrop::new(FmHellReceiver::new()));
+                    FmHellReceiver::init_in_place(core::ptr::addr_of_mut!(self.inner.fmhell) as *mut FmHellReceiver);
                 }
                 self.kind = DecoderKind::FmHell;
             }

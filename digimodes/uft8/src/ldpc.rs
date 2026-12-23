@@ -91,11 +91,13 @@ impl BpScratch {
 pub struct OsdScratch {
     /// `91 x 174`-bit generator matrix rows in natural bit order `0..174` (MSB-first per `u32`).
     g: [[u32; 6]; K_BITS],
+    /// Selected 91 Most Reliable Basis bit positions (kept off the DSP interrupt stack).
+    mrb: [u8; K_BITS],
 }
 
 impl OsdScratch {
     pub const fn new() -> Self {
-        Self { g: [[0; 6]; K_BITS] }
+        Self { g: [[0; 6]; K_BITS], mrb: [0; K_BITS] }
     }
 }
 
@@ -118,11 +120,11 @@ fn cw_extract_a91(cw: &[u32; 6], js8: bool) -> Option<[u8; 12]> {
 }
 
 #[inline]
-fn cw_non_mrb_metric(cw: &[u32; 6], llr: &[i8; N_BITS], is_mrb: &[bool; N_BITS]) -> (i32, u8) {
+fn cw_non_mrb_metric(cw: &[u32; 6], llr: &[i8; N_BITS], is_mrb: &[u32; 6]) -> (i32, u8) {
     let mut d = 0i32;
     let mut errs = 0u8;
     for v in 0..N_BITS {
-        if is_mrb[v] {
+        if (is_mrb[v >> 5] & (1u32 << (31 - (v & 31)))) != 0 {
             continue;
         }
         let bit = ((cw[v >> 5] >> (31 - (v & 31))) & 1) != 0;
@@ -192,7 +194,6 @@ pub fn decode_osd_mode(post: &[i16; N_BITS], llr: &[i8; N_BITS], osd: &mut OsdSc
     }
 
     // 3. Gaussian elimination (RREF) picking the 91 most-reliable linearly independent columns.
-    let mut mrb = [0u8; K_BITS];
     let mut rank = 0usize;
     for &col_u8 in &perm {
         if rank == K_BITS {
@@ -220,7 +221,7 @@ pub fn decode_osd_mode(post: &[i16; N_BITS], llr: &[i8; N_BITS], osd: &mut OsdSc
                 }
             }
         }
-        mrb[rank] = col_u8;
+        osd.mrb[rank] = col_u8;
         rank += 1;
     }
     if rank != K_BITS {
@@ -228,11 +229,11 @@ pub fn decode_osd_mode(post: &[i16; N_BITS], llr: &[i8; N_BITS], osd: &mut OsdSc
     }
 
     // 4. Form Order-0 codeword `cw0` from minimum-syndrome BP hard decisions on the 91 MRB columns.
-    let mut is_mrb = [false; N_BITS];
+    let mut is_mrb = [0u32; 6];
     let mut cw0 = [0u32; 6];
     for i in 0..K_BITS {
-        let col = mrb[i] as usize;
-        is_mrb[col] = true;
+        let col = osd.mrb[i] as usize;
+        is_mrb[col >> 5] |= 1u32 << (31 - (col & 31));
         if post[col] < 0 {
             for k in 0..6 {
                 cw0[k] ^= osd.g[i][k];
@@ -245,7 +246,7 @@ pub fn decode_osd_mode(post: &[i16; N_BITS], llr: &[i8; N_BITS], osd: &mut OsdSc
     // pure-noise false alarms > 4.3 sigma out -> < 10^-9 per candidate!).
     let mut non_mrb_sum = 0i32;
     for v in 0..N_BITS {
-        if !is_mrb[v] {
+        if (is_mrb[v >> 5] & (1u32 << (31 - (v & 31)))) == 0 {
             non_mrb_sum += (llr[v] as i32).abs();
         }
     }

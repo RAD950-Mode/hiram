@@ -93,35 +93,51 @@ impl RfiRange {
         }
     }
 
-    /// Fill `out` with the frequencies (`Freq10`) to scan for this range, returning the count.
-    pub fn fill_freqs(self, out: &mut [Freq10; MAX_SCAN_PTS]) -> usize {
-        let mut n = 0usize;
-        let mut push_range = |start_khz: u32, end_khz: u32, step_khz: u32| {
-            let mut f = start_khz;
-            while f <= end_khz && n < MAX_SCAN_PTS {
-                out[n] = khz(f);
-                n += 1;
-                f += step_khz;
-            }
-        };
+    /// Sub-ranges `(start_khz, end_khz, step_khz)` covered by this scan range.
+    const fn segments(self) -> &'static [(u32, u32, u32)] {
         match self {
-            Self::WideSw => push_range(2_000, 18_000, 100),
-            Self::HfHam => {
-                push_range(1_800, 2_000, 40); // 160m (6)
-                push_range(3_500, 4_000, 50); // 80m (11)
-                push_range(7_000, 7_300, 20); // 40m (16)
-                push_range(10_100, 10_150, 25); // 30m (3)
-                push_range(14_000, 14_350, 25); // 20m (15)
-                push_range(18_068, 18_168, 25); // 17m (5)
-                push_range(21_000, 21_450, 45); // 15m (11)
-                push_range(24_890, 24_990, 50); // 12m (3)
-                push_range(28_000, 29_700, 100); // 10m (18)
-            }
-            Self::Band40m => push_range(7_000, 7_300, 5),
-            Self::Band20m => push_range(14_000, 14_350, 5),
-            Self::VhfLow => push_range(28_000, 54_000, 400),
+            Self::WideSw => &[(2_000, 18_000, 100)],
+            Self::HfHam => &[
+                (1_800, 2_000, 40),   // 160m (6)
+                (3_500, 4_000, 50),   // 80m (11)
+                (7_000, 7_300, 20),   // 40m (16)
+                (10_100, 10_150, 25), // 30m (3)
+                (14_000, 14_350, 25), // 20m (15)
+                (18_068, 18_168, 25), // 17m (5)
+                (21_000, 21_450, 45), // 15m (11)
+                (24_890, 24_990, 50), // 12m (3)
+                (28_000, 29_700, 100), // 10m (18)
+            ],
+            Self::Band40m => &[(7_000, 7_300, 5)],
+            Self::Band20m => &[(14_000, 14_350, 5)],
+            Self::VhfLow => &[(28_000, 54_000, 400)],
         }
-        n
+    }
+
+    /// Number of frequency points in this range (capped at [`MAX_SCAN_PTS`]).
+    pub fn scan_len(self) -> usize {
+        let mut n = 0usize;
+        for &(start, end, step) in self.segments() {
+            if end >= start {
+                n += ((end - start) / step) as usize + 1;
+            }
+        }
+        n.min(MAX_SCAN_PTS)
+    }
+
+    /// Frequency (`Freq10`) at index `idx` within this range.
+    pub fn freq_at(self, idx: usize) -> Freq10 {
+        let mut rem = idx;
+        for &(start, end, step) in self.segments() {
+            if end >= start {
+                let count = ((end - start) / step) as usize + 1;
+                if rem < count {
+                    return khz(start + rem as u32 * step);
+                }
+                rem -= count;
+            }
+        }
+        mhz(7)
     }
 }
 
@@ -151,8 +167,7 @@ pub enum RfiState {
 pub struct RfiHost {
     pub state: RfiState,
     pub range: RfiRange,
-    pub scan_freqs: [Freq10; MAX_SCAN_PTS],
-    pub scan_rssi: [i16; MAX_SCAN_PTS],
+    pub scan_rssi: [i8; MAX_SCAN_PTS],
     pub scan_snr: [u8; MAX_SCAN_PTS],
     pub scan_len: usize,
     pub scan_idx: usize,
@@ -171,7 +186,7 @@ pub struct RfiHost {
     pub live_snr: u8,
     pub live_si4732: bool,
     pub peak_rssi: i16,
-    pub history: [i16; HIST_LEN],
+    pub history: [i8; HIST_LEN],
     pub hist_len: usize,
     pub last_hist_ms: u32,
     pub jitter_acc: u16,
@@ -182,7 +197,6 @@ impl RfiHost {
         Self {
             state: RfiState::Scanning,
             range: RfiRange::WideSw,
-            scan_freqs: [0; MAX_SCAN_PTS],
             scan_rssi: [-127; MAX_SCAN_PTS],
             scan_snr: [0; MAX_SCAN_PTS],
             scan_len: 0,
@@ -232,7 +246,7 @@ impl RfiHost {
 
     /// Begin a fresh scan of `self.range`.
     pub fn start_scan(&mut self, now_ms: u32) -> Freq10 {
-        self.scan_len = self.range.fill_freqs(&mut self.scan_freqs);
+        self.scan_len = self.range.scan_len();
         self.scan_idx = 0;
         self.count = 0;
         self.idx = 0;
@@ -241,7 +255,7 @@ impl RfiHost {
         self.state = RfiState::Scanning;
         self.step_at_ms = now_ms;
         self.reset_meter();
-        let f = if self.scan_len > 0 { self.scan_freqs[0] } else { mhz(7) };
+        let f = if self.scan_len > 0 { self.range.freq_at(0) } else { mhz(7) };
         self.live_freq = f;
         f
     }
@@ -255,7 +269,7 @@ impl RfiHost {
     /// Current tuned frequency (`base_freq * harmonic + fine_khz`), clamped to `150 kHz..=64 MHz`.
     pub fn target_freq(&self) -> Freq10 {
         if self.state == RfiState::Scanning {
-            return if self.scan_idx < self.scan_len { self.scan_freqs[self.scan_idx] } else { self.live_freq };
+            return if self.scan_idx < self.scan_len { self.range.freq_at(self.scan_idx) } else { self.live_freq };
         }
         let base = if self.count > 0 { self.culprits[self.idx].freq } else { mhz(7) };
         let h_freq = (base as u64).saturating_mul(self.harmonic.max(1) as u64);
@@ -358,12 +372,13 @@ impl RfiHost {
                 let d = (rssi - prev).unsigned_abs();
                 self.jitter_acc = (self.jitter_acc * 3 / 4).saturating_add(d * 4);
             }
+            let r8 = rssi.clamp(-127, 127) as i8;
             if self.hist_len < HIST_LEN {
-                self.history[self.hist_len] = rssi;
+                self.history[self.hist_len] = r8;
                 self.hist_len += 1;
             } else {
                 self.history.copy_within(1..HIST_LEN, 0);
-                self.history[HIST_LEN - 1] = rssi;
+                self.history[HIST_LEN - 1] = r8;
             }
         }
     }
@@ -379,7 +394,7 @@ impl RfiHost {
         }
 
         // 1. Median noise floor (simple insertion sort on stack copy)
-        let mut sorted = [-127i16; MAX_SCAN_PTS];
+        let mut sorted = [-127i8; MAX_SCAN_PTS];
         sorted[..n].copy_from_slice(&self.scan_rssi[..n]);
         for i in 1..n {
             let v = sorted[i];
@@ -390,13 +405,13 @@ impl RfiHost {
             }
             sorted[j] = v;
         }
-        let floor = sorted[n / 2];
+        let floor = sorted[n / 2] as i16;
         self.floor_dbm = floor;
 
         // 2. Collect candidate indices sorted by RSSI descending
-        let mut order = [0u16; MAX_SCAN_PTS];
+        let mut order = [0u8; MAX_SCAN_PTS];
         for i in 0..n {
-            order[i] = i as u16;
+            order[i] = i as u8;
         }
         for i in 1..n {
             let idx = order[i];
@@ -414,15 +429,16 @@ impl RfiHost {
         let mut out_n = 0usize;
         for &oi in &order[..n] {
             let i = oi as usize;
-            let f = self.scan_freqs[i];
-            let rssi = self.scan_rssi[i];
+            let f = self.range.freq_at(i);
+            let rssi_i8 = self.scan_rssi[i];
+            let rssi = rssi_i8 as i16;
             let snr = self.scan_snr[i];
             if rssi <= -126 {
                 continue;
             }
             // Prefer local maxima if we have neighbors and haven't fallen back yet
-            let is_local_max = (i == 0 || rssi >= self.scan_rssi[i - 1])
-                && (i + 1 == n || rssi >= self.scan_rssi[i + 1]);
+            let is_local_max = (i == 0 || rssi_i8 >= self.scan_rssi[i - 1])
+                && (i + 1 == n || rssi_i8 >= self.scan_rssi[i + 1]);
             if !is_local_max && out_n > 0 {
                 continue;
             }
@@ -450,9 +466,9 @@ impl RfiHost {
         // Fallback: if local-max filter left 0 culprits, take strongest single point
         if out_n == 0 {
             let i = order[0] as usize;
-            let rssi = self.scan_rssi[i];
+            let rssi = self.scan_rssi[i] as i16;
             self.culprits[0] = RfiCulprit {
-                freq: self.scan_freqs[i],
+                freq: self.range.freq_at(i),
                 rssi,
                 above_floor: rssi.saturating_sub(floor),
                 snr: self.scan_snr[i],
@@ -607,15 +623,15 @@ impl App {
                     h.live_rssi = rssi;
                     h.live_snr = snr;
                     h.live_si4732 = si4732;
-                    let target = if h.scan_idx < h.scan_len { h.scan_freqs[h.scan_idx] } else { 0 };
+                    let target = if h.scan_idx < h.scan_len { h.range.freq_at(h.scan_idx) } else { 0 };
                     let elapsed = now.wrapping_sub(h.step_at_ms);
                     let settled = (freq == target && elapsed >= SCAN_SETTLE_MS) || elapsed >= SCAN_TIMEOUT_MS;
                     if settled && h.scan_idx < h.scan_len {
-                        h.scan_rssi[h.scan_idx] = rssi;
+                        h.scan_rssi[h.scan_idx] = rssi.clamp(-127, 127) as i8;
                         h.scan_snr[h.scan_idx] = snr;
                         h.scan_idx += 1;
                         if h.scan_idx < h.scan_len {
-                            let next_f = h.scan_freqs[h.scan_idx];
+                            let next_f = h.range.freq_at(h.scan_idx);
                             h.live_freq = next_f;
                             h.step_at_ms = now;
                             need_retune = Some((next_f, MODE_AM));
@@ -648,14 +664,14 @@ mod tests {
     fn ranks_strongest_first_and_detects_61khz_smps_comb() {
         let mut h = RfiHost::new();
         h.range = RfiRange::Band40m;
-        h.scan_len = h.range.fill_freqs(&mut h.scan_freqs);
+        h.scan_len = h.range.scan_len();
         for i in 0..h.scan_len {
             h.scan_rssi[i] = -100;
             h.scan_snr[i] = 0;
         }
         // Inject a 60 kHz SMPS comb (7.060, 7.120, 7.180, 7.240 MHz) with different strengths
-        let set_peak = |h: &mut RfiHost, f_khz: u32, rssi: i16| {
-            let pos = h.scan_freqs[..h.scan_len].iter().position(|&f| f == khz(f_khz)).unwrap();
+        let set_peak = |h: &mut RfiHost, f_khz: u32, rssi: i8| {
+            let pos = (0..h.scan_len).position(|i| h.range.freq_at(i) == khz(f_khz)).unwrap();
             h.scan_rssi[pos] = rssi;
         };
         set_peak(&mut h, 7_060, -68);

@@ -774,8 +774,9 @@ impl Ft8Receiver {
     }
 
     /// Combine weak failed candidate LLRs with a prior same-parity slot at matching `(f0, start_row)`.
+    /// Returns `(decoded, retry_ap_slot)` so `decode_pass` can run `try_ap_decode` after this frame pops.
     #[inline(never)]
-    fn try_persist_combine(&mut self, start_row: u8, f0: u16, ap: &ApContext, allow_store: bool) -> Option<[u8; 12]> {
+    fn try_persist_combine(&mut self, start_row: u8, f0: u16, ap: &ApContext, allow_store: bool) -> (Option<[u8; 12]>, Option<usize>) {
         let par = ap.parity & 1;
         let mut match_idx: Option<usize> = None;
         for i in 0..PERSIST_CAP {
@@ -787,45 +788,37 @@ impl Ft8Receiver {
         }
         if let Some(mi) = match_idx {
             let cnt = self.persist[mi].count() as i32;
-            let mut comb = [0i8; N_BITS];
             let mut sum_abs = 0i32;
             for b in 0..N_BITS {
                 let v = (self.persist[mi].llr[b] as i32 * cnt + self.llr[b] as i32) / (cnt + 1);
-                comb[b] = v.clamp(-100, 100) as i8;
-                sum_abs += (comb[b] as i32).abs();
+                let c = v.clamp(-100, 100) as i8;
+                self.llr[b] = c;
+                sum_abs += (c as i32).abs();
             }
             let den = sum_abs.max(1);
             for b in 0..N_BITS {
-                comb[b] = ((comb[b] as i32 * (28 * N_BITS as i32)) / den).clamp(-100, 100) as i8;
+                self.llr[b] = ((self.llr[b] as i32 * (28 * N_BITS as i32)) / den).clamp(-100, 100) as i8;
             }
+            let llr = &self.llr;
             let bp = unsafe { &mut *self.scratch.bp };
-            let r = decode_bp_mode(&comb, bp, 22, false);
+            let r = decode_bp_mode(llr, bp, 22, false);
             let r = if r.is_some() {
                 r
             } else if bp.best_errs() <= 26 {
                 let osd = unsafe { &mut *self.pcm_osd.osd };
-                decode_osd_mode(bp.best_post(), &comb, osd, false)
+                decode_osd_mode(bp.best_post(), llr, osd, false)
             } else {
                 None
             };
             if let Some(a91) = r {
                 self.persist[mi] = PersistEntry::EMPTY;
-                return Some(a91);
+                return (Some(a91), None);
             }
-            // Try AP on the combined multi-slot LLR too!
-            let saved = self.llr;
-            self.llr = comb;
-            let ap_r = self.try_ap_decode(ap);
-            self.llr = saved;
-            if let Some(a91) = ap_r {
-                self.persist[mi] = PersistEntry::EMPTY;
-                return Some(a91);
-            }
-            self.persist[mi].llr = comb;
+            self.persist[mi].llr = self.llr;
             self.persist[mi].f0 = f0;
             self.persist[mi].start_row = start_row;
             self.persist[mi].set_meta(par, (cnt as u8).saturating_add(1).min(3), 0);
-            return None;
+            return (None, Some(mi));
         }
         if allow_store {
             // Find an empty slot, else replace the oldest slot
@@ -846,7 +839,7 @@ impl Ft8Receiver {
             self.persist[dst].start_row = start_row;
             self.persist[dst].set_meta(par, 1, 0);
         }
-        None
+        (None, None)
     }
 
     /// Run one Costas + LDPC(BP + OSD-1/2 + AP + Multi-Slot LLR) decode pass, appending unique messages to `out`.
@@ -961,9 +954,17 @@ impl Ft8Receiver {
                         if decoded_a91.is_none() && allow_persist {
                             self.extract_llrs(start_row as usize, f0 as usize, pref_half, false, false);
                             let can_store = persist_stored < 2 && score >= 950;
-                            decoded_a91 = self.try_persist_combine(start_row, f0, ap_ctx, can_store);
-                            if decoded_a91.is_none() && can_store {
-                                persist_stored += 1;
+                            let (pers_r, ap_slot) = self.try_persist_combine(start_row, f0, ap_ctx, can_store);
+                            decoded_a91 = pers_r;
+                            if decoded_a91.is_none() {
+                                if let Some(mi) = ap_slot {
+                                    if let Some(a91) = self.try_ap_decode(ap_ctx) {
+                                        self.persist[mi] = PersistEntry::EMPTY;
+                                        decoded_a91 = Some(a91);
+                                    }
+                                } else if can_store {
+                                    persist_stored += 1;
+                                }
                             }
                         }
                     }

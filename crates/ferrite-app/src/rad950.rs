@@ -1251,6 +1251,25 @@ impl OtaSlotSync {
     }
 }
 
+/// Packed 2-bit RAD950 symbol buffer (`110` 4-FSK tones × 2 bits = `28` bytes).
+pub const RAD950_PACKED_TONES: usize = ferrite_core::rad950::urad950::N_SYMBOLS.div_ceil(4);
+
+fn pack_rad950_tones(tones: &[u8; ferrite_core::rad950::urad950::N_SYMBOLS]) -> [u8; RAD950_PACKED_TONES] {
+    let mut out = [0u8; RAD950_PACKED_TONES];
+    for (i, &t) in tones.iter().enumerate() {
+        out[i >> 2] |= (t & 0x03) << ((i & 3) * 2);
+    }
+    out
+}
+
+fn unpack_rad950_tones(packed: &[u8; RAD950_PACKED_TONES]) -> [u8; ferrite_core::rad950::urad950::N_SYMBOLS] {
+    let mut out = [0u8; ferrite_core::rad950::urad950::N_SYMBOLS];
+    for (i, dst) in out.iter_mut().enumerate() {
+        *dst = (packed[i >> 2] >> ((i & 3) * 2)) & 0x03;
+    }
+    out
+}
+
 /// Platform-owned RAD950 runtime state attached to [`App`] via [`App::rad950_attach`].
 pub struct Rad950Host {
     pub engine: Engine,
@@ -1321,8 +1340,8 @@ pub struct Rad950Host {
     pub last_tx_err: u8,
     /// Next frame staged by `Engine::on_slot_start` for the platform to hand to `RAD950_TX` + `RadioCmd::Rad950Tx`.
     pub pending_tx: Option<(Freq10, u8, Frame)>,
-    /// Immediate 110-symbol tone burst staged over the USB cable (`msg::RAD950_TX`) by `rad950-node --backend rt950`.
-    pub pending_link_tx: Option<(Freq10, u8, [u8; ferrite_core::rad950::urad950::N_SYMBOLS])>,
+    /// Immediate 110-symbol 2-bit packed tone burst staged over the USB cable (`msg::RAD950_TX`) by `rad950-node --backend rt950`.
+    pub pending_link_tx: Option<(Freq10, u8, [u8; RAD950_PACKED_TONES])>,
     /// True when the platform should send `DspCmd::Rad950Finish` at the end of the active RX slot.
     pub finish_due: bool,
     /// True when the platform should send `DspCmd::Rad950Reset` to clear muted TX-slot samples before RX.
@@ -1358,9 +1377,9 @@ pub struct Rad950Host {
     pub diag: [u32; 4],
     /// Live right-to-left scrolling passband panafall (`224 x 48 px`).
     pub wf: Rad950Waterfall,
-    /// Active TX burst subchannel (Hz), encoded 110-symbol tone sequence, and last 200 ms TX waterfall tick.
+    /// Active TX burst subchannel (Hz), 2-bit packed 110-symbol tone sequence, and last 200 ms TX waterfall tick.
     tx_subch_hz: u16,
-    tx_tones: [u8; ferrite_core::rad950::urad950::phy::N_SYMBOLS],
+    tx_tones: [u8; RAD950_PACKED_TONES],
     tx_wf_tick: u32,
     /// Most recent failed-CRC soft candidate `(slot, SoftCandidate)` for Cooperative RX host capture.
     pub last_soft: Option<(u32, SoftCandidate)>,
@@ -1538,7 +1557,7 @@ impl Rad950Host {
             diag: [0; 4],
             wf: Rad950Waterfall::new(),
             tx_subch_hz: 1100,
-            tx_tones: [0; ferrite_core::rad950::urad950::phy::N_SYMBOLS],
+            tx_tones: [0; RAD950_PACKED_TONES],
             tx_wf_tick: u32::MAX,
             last_soft: None,
             last_coop: None,
@@ -2385,8 +2404,9 @@ impl Rad950Host {
             if tick != self.tx_wf_tick {
                 self.tx_wf_tick = tick;
                 let sym = (slot_ms / 80) as usize;
-                let col = if sym < self.tx_tones.len() {
-                    tx_wf_col(self.tx_subch_hz, self.tx_tones[sym])
+                let col = if sym < ferrite_core::rad950::urad950::phy::N_SYMBOLS {
+                    let tone = (self.tx_tones[sym >> 2] >> ((sym & 3) * 2)) & 0x03;
+                    tx_wf_col(self.tx_subch_hz, tone)
                 } else {
                     [0; WF_COL_BYTES]
                 };
@@ -2429,7 +2449,7 @@ impl Rad950Host {
                                 let subchannel_hz = if is_distress { 1300u16 } else { self.chat.subch_hz() };
                                 let rf_freq = tx_dial.saturating_add(subchannel_hz as u32 / 10);
                                 self.tx_subch_hz = subchannel_hz;
-                                self.tx_tones = ferrite_core::rad950::urad950::encode_tones(frame);
+                                self.tx_tones = pack_rad950_tones(&ferrite_core::rad950::urad950::encode_tones(frame));
                                 self.tx_frame_kind = 4;
                                 self.pending_tx = Some((rf_freq, self.profile.tx_power, frame));
                                 self.tx60_min = minute;
@@ -2447,7 +2467,7 @@ impl Rad950Host {
                         if utc_ok && !self.tx_in_flight {
                             let rf_freq = window.saturating_add(subchannel_hz as u32 / 10);
                             self.tx_subch_hz = subchannel_hz;
-                            self.tx_tones = ferrite_core::rad950::urad950::encode_tones(frame);
+                            self.tx_tones = pack_rad950_tones(&ferrite_core::rad950::urad950::encode_tones(frame));
                             self.tx_frame_kind = Self::frame_kind(frame);
                             self.pending_tx = Some((rf_freq, self.profile.tx_power, frame));
                             self.tx60_min = minute;
@@ -2510,7 +2530,7 @@ impl Rad950Host {
                         let subchannel_hz = if is_distress { 1300u16 } else { self.chat.subch_hz() };
                         let rf_freq = tx_dial.saturating_add(subchannel_hz as u32 / 10);
                         self.tx_subch_hz = subchannel_hz;
-                        self.tx_tones = ferrite_core::rad950::urad950::encode_tones(frame);
+                        self.tx_tones = pack_rad950_tones(&ferrite_core::rad950::urad950::encode_tones(frame));
                         self.tx_frame_kind = 4;
                         self.pending_tx = Some((rf_freq, self.profile.tx_power, frame));
                         self.finish_sent_slot = slot; // TX slot: never fire spurious RX finish at +9.55 s
@@ -2542,7 +2562,7 @@ impl Rad950Host {
                 if utc_ok && !self.tx_in_flight {
                     let rf_freq = window.saturating_add(subchannel_hz as u32 / 10);
                     self.tx_subch_hz = subchannel_hz;
-                    self.tx_tones = ferrite_core::rad950::urad950::encode_tones(frame);
+                    self.tx_tones = pack_rad950_tones(&ferrite_core::rad950::urad950::encode_tones(frame));
                     self.tx_frame_kind = Self::frame_kind(frame);
                     self.pending_tx = Some((rf_freq, self.profile.tx_power, frame));
                     self.finish_sent_slot = slot; // TX slot: never fire spurious RX finish at +9.55 s
@@ -2568,7 +2588,7 @@ impl Rad950Host {
                         };
                         let rf_freq = self.profile.dial().saturating_add(subch_hz as u32 / 10);
                         self.tx_subch_hz = subch_hz;
-                        self.tx_tones = ferrite_core::rad950::urad950::encode_tones(frame);
+                        self.tx_tones = pack_rad950_tones(&ferrite_core::rad950::urad950::encode_tones(frame));
                         self.tx_frame_kind = 1;
                         self.pending_tx = Some((rf_freq, self.profile.tx_power, frame));
                         self.finish_sent_slot = slot;
@@ -2941,13 +2961,13 @@ impl App {
     /// as ready-to-key `(rf_freq, power, hold_path, tones)`.
     pub fn rad950_take_tx_tones(&mut self) -> Option<(Freq10, u8, bool, [u8; ferrite_core::rad950::urad950::N_SYMBOLS])> {
         let h = self.rad950d.as_deref_mut()?;
-        if let Some((rf_freq, power, tones)) = h.pending_link_tx.take() {
+        if let Some((rf_freq, power, packed)) = h.pending_link_tx.take() {
             if !is_tx_allowed_dial(rf_freq) {
                 return None;
             }
             h.tx_in_flight = true;
-            h.tx_tones = tones;
-            return Some((h.profile.apply_tx_ppm(rf_freq), power, false, tones));
+            h.tx_tones = packed;
+            return Some((h.profile.apply_tx_ppm(rf_freq), power, false, unpack_rad950_tones(&packed)));
         }
         let (rf_freq, power, frame) = h.pending_tx.take()?;
         if !is_tx_allowed_dial(rf_freq) {
@@ -3049,13 +3069,13 @@ impl App {
     /// Take a staged WSPR-2 162-symbol 4-FSK TX burst `(pll_10hz, power, m0, tones)`.
     pub fn rad950_take_wspr_tx(&mut self) -> Option<(Freq10, u8, u8, [u8; ferrite_core::uwspr::N_SYMBOLS])> {
         let h = self.rad950d.as_deref_mut()?;
-        let (pll_10hz, power, m0, tones) = h.wspr.pending_tx.take()?;
+        let (pll_10hz, power, m0, packed) = h.wspr.pending_tx.take()?;
         if !is_tx_allowed_dial(pll_10hz) {
             return None;
         }
         h.tx_in_flight = true;
         h.last_tx_err = 0;
-        Some((h.profile.apply_tx_ppm(pll_10hz), power, m0, tones))
+        Some((h.profile.apply_tx_ppm(pll_10hz), power, m0, crate::wspr::unpack_wspr_tones(&packed)))
     }
 
     /// Whether automatic BK4829 -> Si4732 leakage self-calibration is currently active (`DecoderKind::ToneCal`).

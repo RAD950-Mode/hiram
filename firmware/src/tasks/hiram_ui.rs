@@ -815,7 +815,7 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
             h.last_soft = Some((slot, sc));
         }
     }
-    if let Some(report) = crate::chan::RAD950_COOP.try_take() {
+    if let Some(report) = crate::chan::rad950_coop_take() {
         if let Some(h) = app.rad950_host_mut() {
             h.last_coop = Some(report);
         }

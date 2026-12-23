@@ -102,6 +102,15 @@ pub struct WwvReceiver {
 }
 
 impl WwvReceiver {
+    /// Zero-initialize in-place without a large stack temporary.
+    ///
+    /// # Safety
+    /// `dst` must be valid for writes and properly aligned for `WwvReceiver`.
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self) {
+        core::ptr::write_bytes(dst, 0, 1);
+    }
+
     pub const fn new() -> Self {
         Self {
             comb: [0; BINS_PER_SEC],

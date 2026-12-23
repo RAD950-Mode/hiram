@@ -95,7 +95,7 @@ impl Radio {
             // HF-3, HF-19: a load is coming (the power-up, the patch, the crystal's wait): its progress at 0 now, so
             // the screen shows the load through the power-up, not the tuned screen until the first records go
             self.live.mode = ModeLive::Hf { freq, rssi: -127, snr: 0, si4732: true, loading: 0 };
-            LIVE.sender().send(self.live);
+            self.send_live_copy();
         }
         for n in 0..2u8 {
             if !(n == 1 && !si) {
@@ -215,6 +215,14 @@ impl Radio {
         self.si.bfo(bfo, d)
     }
 
+    #[inline(never)]
+    pub(super) fn send_live_copy(&self) {
+        LIVE.sender().send_if_modified(|v| {
+            *v = Some(self.live);
+            true
+        });
+    }
+
     /// HF-3, HF-19: the stored patch (SPI, `layout::SSB_PATCH`, checked at boot) to the chip, 8 bytes a record,
     /// read in 64-byte pieces; the progress goes to the screen as it goes (`dest`: `0=Hf`, `1=Rad950`, `2=Rtcw/Rtssb`).
     pub(super) async fn ssb_patch(&mut self, freq: Freq10, dest: u8) -> Result<(), si4732::Error> {
@@ -224,7 +232,6 @@ impl Radio {
         let p = ssb::stored(&h).ok_or(si4732::Error::Rejected)?;
         let at = SSB_PATCH.start + ssb::HEADER as u32;
         let mut buf = [0u8; 64];
-        let live = LIVE.sender();
         let t0 = now_ms();
         // The download only on a faster clock (1 us half periods against the usual 5), within the chip's
         // 400 kHz and gentle on SDA's internal pull-up; back to the usual after, whatever happened.
@@ -249,7 +256,7 @@ impl Radio {
                         2 => ModeLive::Rtcw { rx_ready: false, tx_active: false, rssi: -127, loading },
                         _ => ModeLive::Hf { freq, rssi: -127, snr: 0, si4732: true, loading },
                     };
-                    live.send(self.live);
+                    self.send_live_copy();
                 }
                 // This task runs above the UI and the link: after PATCH_BUSY_MS of streaming they get 3 ms (ferrite#548).
                 if now_ms().wrapping_sub(busy_from) >= PATCH_BUSY_MS {

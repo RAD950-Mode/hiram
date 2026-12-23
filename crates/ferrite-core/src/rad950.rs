@@ -108,6 +108,28 @@ pub enum SlotPlan {
     },
 }
 
+/// Compact `Option<u32>` using `u32::MAX` as sentinel (`4 B` instead of `8 B`, saving ~404 B across `Engine`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OptSlot(u32);
+
+impl OptSlot {
+    const NONE: Self = Self(u32::MAX);
+    #[inline]
+    const fn some(v: u32) -> Self { Self(v) }
+    #[inline]
+    const fn is_some(self) -> bool { self.0 != u32::MAX }
+    #[inline]
+    const fn is_none(self) -> bool { self.0 == u32::MAX }
+    #[inline]
+    const fn get(self) -> Option<u32> {
+        if self.0 == u32::MAX { None } else { Some(self.0) }
+    }
+    #[inline]
+    fn is_some_and(self, f: impl FnOnce(u32) -> bool) -> bool {
+        self.0 != u32::MAX && f(self.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct PeerSession {
     active: bool,
@@ -119,18 +141,18 @@ struct PeerSession {
     rcvd_snr: Option<i8>,
     last_seen_slot: u32,
     /// Timestamp (slot) when a valid `RX(..., ack = false)` addressed to `my_call` was decoded from `peer`.
-    rx_r0_at: Option<u32>,
+    rx_r0_at: OptSlot,
     /// Timestamp (slot) when a valid `R+RX(..., ack = true)` addressed to `my_call` was decoded from `peer`
     /// *after* our own `tx_r0_done_at`.
-    rx_r1_at: Option<u32>,
+    rx_r1_at: OptSlot,
     /// Timestamp (slot) when our initial `RX(..., ack = false)` addressed to `peer` finished TX and unkeyed.
-    tx_r0_done_at: Option<u32>,
+    tx_r0_done_at: OptSlot,
     /// Timestamp (slot) when our confirmed `R+RX(..., ack = true)` addressed to `peer` finished TX and unkeyed.
-    tx_r1_done_at: Option<u32>,
+    tx_r1_done_at: OptSlot,
     /// Slot of our most recent completed TX to `peer` (for retry pacing).
-    last_tx_slot: Option<u32>,
+    last_tx_slot: OptSlot,
     /// Slot when this QSO was logged (write-once per cooldown window).
-    logged_at: Option<u32>,
+    logged_at: OptSlot,
     tries: u8,
     cool_retries: u8,
     /// Immediate reply owed: `Some(false)` -> send `RX(ACK=0)`, `Some(true)` -> send `R+RX(ACK=1)`.
@@ -148,12 +170,12 @@ impl PeerSession {
             last_heard_snr: 0,
             rcvd_snr: None,
             last_seen_slot: 0,
-            rx_r0_at: None,
-            rx_r1_at: None,
-            tx_r0_done_at: None,
-            tx_r1_done_at: None,
-            last_tx_slot: None,
-            logged_at: None,
+            rx_r0_at: OptSlot::NONE,
+            rx_r1_at: OptSlot::NONE,
+            tx_r0_done_at: OptSlot::NONE,
+            tx_r1_done_at: OptSlot::NONE,
+            last_tx_slot: OptSlot::NONE,
+            logged_at: OptSlot::NONE,
             tries: 0,
             cool_retries: 0,
             owed_reply: None,
@@ -174,11 +196,11 @@ pub struct Engine {
     win_idx: u8,
     dwell_used: u8,
     /// Window lock while working an active session (`Some(until_slot)`).
-    lock_until: Option<u32>,
+    lock_until: OptSlot,
     /// Mandatory Post-Completion Linger after sending `ACK=1` (`Some(until_slot)`).
-    linger_until: Option<u32>,
+    linger_until: OptSlot,
     /// Recent completed TX slots (for `SAFE-22` `<= 3 TX / 60 s` check and consecutive-slot guard).
-    tx_slots: [Option<u32>; MAX_TX_PER_MIN],
+    tx_slots: [OptSlot; MAX_TX_PER_MIN],
     pending_tx: Option<PendingTx>,
     peers: [PeerSession; MAX_PEERS],
     logs: [Option<QsoRecord>; MAX_LOG_RECENT],
@@ -192,9 +214,9 @@ impl Engine {
             cfg,
             win_idx: 0,
             dwell_used: 0,
-            lock_until: None,
-            linger_until: None,
-            tx_slots: [None; MAX_TX_PER_MIN],
+            lock_until: OptSlot::NONE,
+            linger_until: OptSlot::NONE,
+            tx_slots: [OptSlot::NONE; MAX_TX_PER_MIN],
             pending_tx: None,
             peers: [PeerSession::empty(); MAX_PEERS],
             logs: [None; MAX_LOG_RECENT],
@@ -251,7 +273,7 @@ impl Engine {
         if p.owed_reply != Some(true) {
             p.owed_reply = Some(p.rx_r0_at.is_some());
         }
-        self.lock_until = Some(slot + EXPIRY_SLOTS);
+        self.lock_until = OptSlot::some(slot + EXPIRY_SLOTS);
         true
     }
 
@@ -259,8 +281,8 @@ impl Engine {
     pub fn stop_session(&mut self) {
         self.cfg.mode = OpMode::Monitor;
         self.pending_tx = None;
-        self.lock_until = None;
-        self.linger_until = None;
+        self.lock_until = OptSlot::NONE;
+        self.linger_until = OptSlot::NONE;
         for p in &mut self.peers {
             p.owed_reply = None;
         }
@@ -379,27 +401,27 @@ impl Engine {
         };
         let idx = self.find_peer(recipient, pending.window)?;
         let p = &mut self.peers[idx];
-        p.last_tx_slot = Some(slot);
+        p.last_tx_slot = OptSlot::some(slot);
         p.owed_reply = None;
 
         if p.logged_at.is_some() {
             // Bounded cooldown repeat of `ACK=1`: never writes a duplicate log entry, resets 2-slot linger.
             p.cool_retries = p.cool_retries.saturating_add(1);
             if ack {
-                self.linger_until = Some(slot + LINGER_SLOTS);
+                self.linger_until = OptSlot::some(slot + LINGER_SLOTS);
             }
             return None;
         }
 
         p.tries = p.tries.saturating_add(1);
         if ack {
-            p.tx_r1_done_at = Some(slot);
+            p.tx_r1_done_at = OptSlot::some(slot);
             // Mandatory 2-slot Post-Completion Linger on this window so if Slot `slot` faded, we are still here
             // on `slot + 1` to hear the peer's retry!
-            self.linger_until = Some(slot + LINGER_SLOTS);
+            self.linger_until = OptSlot::some(slot + LINGER_SLOTS);
         } else {
-            p.tx_r0_done_at = Some(slot);
-            self.lock_until = Some(slot + EXPIRY_SLOTS);
+            p.tx_r0_done_at = OptSlot::some(slot);
+            self.lock_until = OptSlot::some(slot + EXPIRY_SLOTS);
         }
 
         self.try_complete_log(idx, slot)
@@ -430,7 +452,7 @@ impl Engine {
                         if p.owed_reply != Some(true) && p.tx_r0_done_at.is_none() && p.tx_r1_done_at.is_none() {
                             p.owed_reply = Some(false);
                         }
-                        self.lock_until = Some(slot + 6);
+                        self.lock_until = OptSlot::some(slot + 6);
                     }
                 }
                 Frame::Rx { sender, recipient, snr_db, ack, .. } => {
@@ -453,7 +475,7 @@ impl Engine {
                         // Already logged within cooldown: if peer is still sending `ACK=0`, our `ACK=1` faded!
                         if !ack && p.cool_retries < MAX_COOL_RETRIES && self.cfg.mode != OpMode::Monitor {
                             p.owed_reply = Some(true);
-                            self.linger_until = Some(slot + LINGER_SLOTS);
+                            self.linger_until = OptSlot::some(slot + LINGER_SLOTS);
                         }
                         continue;
                     }
@@ -469,19 +491,19 @@ impl Engine {
                             continue;
                         }
                         p.rcvd_snr = Some(snr_db);
-                        p.rx_r1_at = Some(slot);
+                        p.rx_r1_at = OptSlot::some(slot);
                     } else {
                         p.rcvd_snr = Some(snr_db);
-                        p.rx_r0_at = Some(slot);
+                        p.rx_r0_at = OptSlot::some(slot);
                         if self.cfg.mode != OpMode::Monitor {
                             p.owed_reply = Some(true);
-                            self.lock_until = Some(slot + 6);
+                            self.lock_until = OptSlot::some(slot + 6);
                         }
                     }
 
                     if let Some(rec) = self.try_complete_log(idx, slot) {
                         if ack && self.peers[idx].owed_reply.is_none() {
-                            self.lock_until = None;
+                            self.lock_until = OptSlot::NONE;
                         }
                         if n_logged < out_logs.len() {
                             out_logs[n_logged] = Some(rec);
@@ -502,14 +524,14 @@ impl Engine {
         }
         // Two valid causal completion chains within `EXPIRY_SLOTS`:
         // 1. Responder chain: we completed `RX(ACK=0)` at `t0`, then decoded `R+RX(ACK=1)` at `r1 > t0`.
-        let responder_ok = match (p.tx_r0_done_at, p.rx_r1_at) {
+        let responder_ok = match (p.tx_r0_done_at.get(), p.rx_r1_at.get()) {
             (Some(t0), Some(r1)) => {
                 r1 > t0 && slot.saturating_sub(t0) <= EXPIRY_SLOTS && slot.saturating_sub(r1) <= EXPIRY_SLOTS
             }
             _ => false,
         };
         // 2. Caller chain: we decoded `RX(ACK=0)` at `r0`, then completed `R+RX(ACK=1)` at `t1 > r0`.
-        let caller_ok = match (p.rx_r0_at, p.tx_r1_done_at) {
+        let caller_ok = match (p.rx_r0_at.get(), p.tx_r1_done_at.get()) {
             (Some(r0), Some(t1)) => {
                 t1 > r0 && slot.saturating_sub(r0) <= EXPIRY_SLOTS && slot.saturating_sub(t1) <= EXPIRY_SLOTS
             }
@@ -519,7 +541,7 @@ impl Engine {
             return None;
         }
 
-        p.logged_at = Some(slot);
+        p.logged_at = OptSlot::some(slot);
         p.owed_reply = None;
         let rec = QsoRecord {
             peer: p.peer,
@@ -537,16 +559,16 @@ impl Engine {
 
     fn expire(&mut self, slot: u32) {
         if self.lock_until.is_some_and(|u| slot >= u) {
-            self.lock_until = None;
+            self.lock_until = OptSlot::NONE;
         }
         if self.linger_until.is_some_and(|u| slot > u) {
-            self.linger_until = None;
+            self.linger_until = OptSlot::NONE;
         }
         for p in &mut self.peers {
             if !p.active {
                 continue;
             }
-            if let Some(log_slot) = p.logged_at {
+            if let Some(log_slot) = p.logged_at.get() {
                 if slot.saturating_sub(log_slot) >= COOLDOWN_SLOTS {
                     *p = PeerSession::empty();
                 }
@@ -580,7 +602,7 @@ impl Engine {
 
     fn can_tx_in_slot(&self, slot: u32) -> bool {
         // Never transmit in two consecutive slots (keeps TX/RX parity alternating and structurally <= 3 TX / 60 s).
-        for &prev in self.tx_slots.iter().flatten() {
+        for prev in self.tx_slots.iter().filter_map(|s| s.get()) {
             if prev + 1 == slot {
                 return false;
             }
@@ -591,15 +613,15 @@ impl Engine {
         let recent = self
             .tx_slots
             .iter()
-            .flatten()
-            .filter(|&&t| t <= slot && slot - t < ROLLING_MIN_SLOTS)
+            .filter_map(|s| s.get())
+            .filter(|&t| t <= slot && slot - t < ROLLING_MIN_SLOTS)
             .count();
         recent < MAX_TX_PER_MIN
     }
 
     fn record_tx_slot(&mut self, slot: u32) {
         self.tx_slots.copy_within(1.., 0);
-        self.tx_slots[MAX_TX_PER_MIN - 1] = Some(slot);
+        self.tx_slots[MAX_TX_PER_MIN - 1] = OptSlot::some(slot);
     }
 
     fn pick_peer_to_answer(&self, slot: u32, window: Freq10) -> Option<(usize, bool)> {

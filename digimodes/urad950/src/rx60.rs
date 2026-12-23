@@ -6,6 +6,7 @@
 //! (`10,875` bytes) using 70 ms steady-hold rectangular FFTs and integer `log2_q8`
 //! passband-normalized excess power.
 
+use core::mem::ManuallyDrop;
 use crate::dsp::{cfft, log2_q8, lowpass, real_power, Decimator};
 use crate::frame::Frame;
 use crate::ldpc::{self, BpScratch, N_BITS};
@@ -48,6 +49,13 @@ static NOMINAL_HALF_BINS: [usize; COMPACT_CHANNELS] = {
 /// Decimation low-pass filter (`24 kHz -> 6 kHz`, identical to `urad950::rx`).
 static LP_24K_TO_6K: [i16; 31] = lowpass::<31>(2_550.0 / 24_000.0);
 
+/// Scratch union sharing `pcm_ring` (`960 B`, used during streaming RX) with `BpScratch`
+/// (`894 B`, used only during `finish_minute_impl`) for zero extra RAM and minimal DSP stack.
+union PcmOrBp {
+    pcm: [i16; SYM_SAMPLES],
+    bp: ManuallyDrop<BpScratch>,
+}
+
 /// Streaming `RAD950-60` receiver.
 /// - `Receiver60` (`COMPACT_BYTES = 0, HALF_BYTES = 0`): single-phase 5-bit fold for desktop passes.
 /// - `CompactReceiver60` (`COMPACT_SECONDARY_BYTES, HALF_FOLD_BYTES`): Layout B handheld receiver
@@ -55,7 +63,7 @@ static LP_24K_TO_6K: [i16; 31] = lowpass::<31>(2_550.0 / 24_000.0);
 ///   (`21,864 B` total) to eliminate the half-symbol clock-skew dead zone.
 pub struct MinuteReceiver<const COMPACT_BYTES: usize, const HALF_BYTES: usize> {
     decim: Decimator<31>,
-    pcm_ring: [i16; SYM_SAMPLES],
+    pcm_bp: PcmOrBp,
     pcm_pos: u16,
     decim_count: u32,
     subslot: u8,
@@ -202,7 +210,7 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
     const fn blank() -> Self {
         Self {
             decim: Decimator::new(),
-            pcm_ring: [0; SYM_SAMPLES],
+            pcm_bp: PcmOrBp { pcm: [0; SYM_SAMPLES] },
             pcm_pos: 0,
             decim_count: 0,
             subslot: 0,
@@ -219,7 +227,7 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
     /// Reset for a brand-new 60-second RX minute (clears folded spectrogram and sub-slot counter).
     pub fn reset(&mut self) {
         self.decim.reset();
-        self.pcm_ring.fill(0);
+        unsafe { self.pcm_bp.pcm.fill(0) };
         self.pcm_pos = 0;
         self.decim_count = 0;
         self.subslot = 0;
@@ -233,7 +241,7 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
     /// keeping the accumulated folded spectrogram intact.
     pub fn start_subslot(&mut self) {
         self.decim.reset();
-        self.pcm_ring.fill(0);
+        unsafe { self.pcm_bp.pcm.fill(0) };
         self.pcm_pos = 0;
         self.decim_count = 0;
         self.subslot = self.subslot.saturating_add(1);
@@ -468,7 +476,7 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
         let origin_half = (FOLD_ORIGIN_SYMS * SYM_SAMPLES + SYM_SAMPLES / 2) as u32;
         for &s in samples {
             if let Some(y) = self.decim.push(s, &LP_24K_TO_6K, 4) {
-                self.pcm_ring[self.pcm_pos as usize] = y;
+                unsafe { self.pcm_bp.pcm[self.pcm_pos as usize] = y };
                 self.pcm_pos = if self.pcm_pos as usize + 1 == SYM_SAMPLES {
                     0
                 } else {
@@ -502,7 +510,7 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
         let mut idx = (self.pcm_pos as usize + RAMP_SAMPLES_6K) % SYM_SAMPLES;
         let steady_n = SYM_SAMPLES - RAMP_SAMPLES_6K; // 420 samples = 70 ms
         for sample in z.iter_mut().take(steady_n) {
-            *sample = self.pcm_ring[idx];
+            *sample = unsafe { self.pcm_bp.pcm[idx] };
             idx = if idx + 1 == SYM_SAMPLES { 0 } else { idx + 1 };
         }
         let shift = cfft(&mut z, FFT_M);
@@ -600,15 +608,8 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
         self.sample_tone_q4_phase(sym, f0_half, tone, false)
     }
 
-    fn decode_compact_iters(
-        &self,
-        channel: usize,
-        start_sym: u8,
-        scratch: &mut BpScratch,
-    ) -> (Option<Frame>, u8) {
-        if COMPACT_BYTES < COMPACT_SECONDARY_BYTES {
-            return (None, 0);
-        }
+    #[inline(never)]
+    fn compact_llrs(&self, channel: usize, start_sym: u8) -> [i8; N_BITS] {
         let f0_half = NOMINAL_HALF_BINS[channel];
         let mut interleaved = [0i8; N_BITS];
         for dibit in 0..N_DATA_SYMS {
@@ -634,17 +635,22 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
         for value in &mut deinterleaved {
             *value = (i16::from(*value) * 60 / i16::from(scale)) as i8;
         }
+        deinterleaved
+    }
+
+    #[inline(never)]
+    fn decode_compact_iters(&mut self, channel: usize, start_sym: u8) -> (Option<Frame>, u8) {
+        if COMPACT_BYTES < COMPACT_SECONDARY_BYTES {
+            return (None, 0);
+        }
+        let deinterleaved = self.compact_llrs(channel, start_sym);
+        let scratch = unsafe { &mut *self.pcm_bp.bp };
         let (bits, iters) = ldpc::decode_bp_iters(&deinterleaved, scratch, 35);
         (bits.and_then(|b| Frame::from_bits78(&b)), iters)
     }
 
-    fn decode_compact(
-        &self,
-        channel: usize,
-        start_sym: u8,
-        scratch: &mut BpScratch,
-    ) -> Option<Frame> {
-        self.decode_compact_iters(channel, start_sym, scratch).0
+    fn decode_compact(&mut self, channel: usize, start_sym: u8) -> Option<Frame> {
+        self.decode_compact_iters(channel, start_sym).0
     }
 
     /// Extract the normalized `i8` deinterleaved LLRs used by the primary pass at
@@ -653,6 +659,7 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
         self.primary_llrs_phase(start_sym, f0_half, false)
     }
 
+    #[inline(never)]
     fn primary_llrs_phase(&self, start_sym: u8, f0_half: u16, half: bool) -> [i8; N_BITS] {
         let mut inter_llr = [0i16; N_BITS];
         let mut max_abs = 1i32;
@@ -676,34 +683,20 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
         llr_i8
     }
 
-    fn decode_phase_iters(
-        &self,
-        start_sym: u8,
-        f0_half: u16,
-        half: bool,
-        scratch: &mut BpScratch,
-    ) -> (Option<Frame>, u8) {
+    #[inline(never)]
+    fn decode_phase_iters(&mut self, start_sym: u8, f0_half: u16, half: bool) -> (Option<Frame>, u8) {
         let llr_i8 = self.primary_llrs_phase(start_sym, f0_half, half);
+        let scratch = unsafe { &mut *self.pcm_bp.bp };
         let (bits, iters) = ldpc::decode_bp_iters(&llr_i8, scratch, 35);
         (bits.and_then(|b| Frame::from_bits78(&b)), iters)
     }
 
-    fn decode_primary_iters(
-        &self,
-        start_sym: u8,
-        f0_half: u16,
-        scratch: &mut BpScratch,
-    ) -> (Option<Frame>, u8) {
-        self.decode_phase_iters(start_sym, f0_half, false, scratch)
+    fn decode_primary_iters(&mut self, start_sym: u8, f0_half: u16) -> (Option<Frame>, u8) {
+        self.decode_phase_iters(start_sym, f0_half, false)
     }
 
-    fn decode_primary(
-        &self,
-        start_sym: u8,
-        f0_half: u16,
-        scratch: &mut BpScratch,
-    ) -> Option<Frame> {
-        self.decode_primary_iters(start_sym, f0_half, scratch).0
+    fn decode_primary(&mut self, start_sym: u8, f0_half: u16) -> Option<Frame> {
+        self.decode_primary_iters(start_sym, f0_half).0
     }
 
     /// Run blind `S0 + S1 + S2` stacked-sync acquisition and `(184, 78)` LDPC + CRC-14 decoding
@@ -904,7 +897,6 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
             }
         }
 
-        let mut scratch = BpScratch::new();
         let mut stats = FinishStats::default();
         let mut n_out = 0usize;
         for (cand_idx, &(score, start_sym, f0_half)) in best.iter().take(n_best).enumerate() {
@@ -924,7 +916,7 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
                 }
             }
             stats.primary_attempts = stats.primary_attempts.saturating_add(1);
-            let (decoded_frame, iters) = self.decode_primary_iters(start_sym, f0_half, &mut scratch);
+            let (decoded_frame, iters) = self.decode_primary_iters(start_sym, f0_half);
             stats.primary_iters = stats.primary_iters.saturating_add(u16::from(iters));
             if let Some(frame) = decoded_frame {
                 let packed = frame.pack_u64();
@@ -994,7 +986,7 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
                     }
                     stats.compact_attempts = stats.compact_attempts.saturating_add(1);
                     let (decoded_frame, iters) =
-                        self.decode_compact_iters(channel, start_sym, &mut scratch);
+                        self.decode_compact_iters(channel, start_sym);
                     stats.compact_iters = stats.compact_iters.saturating_add(u16::from(iters));
                     if let Some(frame) = decoded_frame {
                         let is_dup = out[..n_out].iter().any(|decoded| decoded.frame == frame);
@@ -1095,7 +1087,7 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
                 }
                 stats.primary_attempts = stats.primary_attempts.saturating_add(1);
                 let (decoded_frame, iters) =
-                    self.decode_phase_iters(start_sym, f0_half, true, &mut scratch);
+                    self.decode_phase_iters(start_sym, f0_half, true);
                 stats.primary_iters = stats.primary_iters.saturating_add(u16::from(iters));
                 if let Some(frame) = decoded_frame {
                     let packed = frame.pack_u64();
@@ -1123,17 +1115,18 @@ impl<const COMPACT_BYTES: usize, const HALF_BYTES: usize>
             attr.returned_expected = out[..n_out]
                 .iter()
                 .any(|d| d.frame == probe.expected_frame);
-            if let Some(frame) = self.decode_primary(attr.start_sym, attr.f0_half, &mut scratch) {
+            if let Some(frame) = self.decode_primary(attr.start_sym, attr.f0_half) {
                 attr.primary_oracle_decoded_expected = frame == probe.expected_frame;
             }
             if COMPACT_BYTES == COMPACT_SECONDARY_BYTES && attr.start_sym >= 1 {
                 if let Some(frame) =
-                    self.decode_compact(attr.nearest_channel as usize, attr.start_sym, &mut scratch)
+                    self.decode_compact(attr.nearest_channel as usize, attr.start_sym)
                 {
                     attr.compact_oracle_decoded_expected = frame == probe.expected_frame;
                 }
             }
         }
+        unsafe { self.pcm_bp.pcm.fill(0) };
         stats
     }
 }

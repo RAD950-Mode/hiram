@@ -3,11 +3,19 @@
 use super::*;
 
 impl Radio {
+    #[inline(never)]
+    fn same_emit(&mut self, now_s: u32, slot: u8, freq: Freq10) {
+        if let Some(header) = self.same.repeats.take(self.same.asm.text(), now_s) {
+            let _ = ALERTS.try_send(SameDecoded { header, slot, freq });
+        }
+    }
+
     /// SAME (DEC-19, WX-4): the BK4829's own receiver on the chip of a slot tuned to a weather channel, as
     /// long as alerts are on. Each burst's FIFO words go through [`Assembler`]; the first that parses raises
     /// the alert, through the UI task ([`ALERTS`]), and the same text again within `REPEAT_S` doesn't (the
     /// header's other two bursts). The modem is set up when the owner table gives SAME the chip (TX-49.2), and
     /// again whenever its chip retunes or wakes (Battery Save keeps its cycle, WX-11) and after each burst.
+    #[inline(never)]
     pub(super) fn same_tick(&mut self, now: u32) {
         // TERM-43: the bench's FSK modem test has the modem meanwhile; SAME sets up again after it.
         #[cfg(feature = "bench-extra")]
@@ -41,9 +49,7 @@ impl Radio {
             match self.same.asm.push(w) {
                 Step::More => continue,
                 Step::Done => {
-                    if let Some(header) = self.same.repeats.take(self.same.asm.text(), now / 1000) {
-                        let _ = ALERTS.try_send(SameDecoded { header, slot, freq });
-                    }
+                    self.same_emit(now / 1000, slot, freq);
                     self.own.again(n, Use::Same); // listen for the next burst
                 }
                 Step::Bad => self.own.again(n, Use::Same),

@@ -737,30 +737,11 @@ impl Receiver {
         self.tracks[4 + q / N_BITS].llr_zero[q % N_BITS] = sp as i8;
     }
 
-    #[inline]
-    fn expand_half_bins(bins: &[u8; N_BINS]) -> [u8; N_BINS * 2] {
-        let mut h = [0u8; N_BINS * 2];
-        for b in 0..N_BINS {
-            let v0 = bins[b] as u16;
-            h[b * 2] = v0 as u8;
-            h[b * 2 + 1] = if b + 1 < N_BINS {
-                ((v0 + bins[b + 1] as u16 + 1) >> 1) as u8
-            } else {
-                v0 as u8
-            };
-        }
-        h
-    }
-
     /// Score one `(s, phase)` pair against all `q0 in 0..n_q` in 60-bin tiles (240 B accumulators on stack).
     #[inline(never)]
     fn acquire_step(&mut self, s: usize, phase: usize) {
         let max_q0 = ((N_BINS - 2) * 2).saturating_sub(self.tone_q_off[3] as usize) as u16;
         let n_q = (max_q0 as usize + 1).min(300);
-        let o0 = self.tone_q_off[0] as usize;
-        let o1 = self.tone_q_off[1] as usize;
-        let o2 = self.tone_q_off[2] as usize;
-        let o3 = self.tone_q_off[3] as usize;
         let sp = ((s as u8) << 1) | (phase as u8);
         const TILE: usize = 60;
         let mut q_base = 0usize;
@@ -769,31 +750,31 @@ impl Receiver {
             let mut contrast = [0i16; TILE];
             let mut raw_sum = [0u16; TILE];
             for (k, &w) in S0.iter().enumerate() {
-                let b0 = self.read_ring_bins((s + k) % RING_SYMS, phase);
-                let row = Self::expand_half_bins(&b0);
+                let sym_mod = (s + k) % RING_SYMS;
+                let wi = (w as usize) & 3;
                 for i in 0..len {
-                    let q0 = q_base + i;
-                    let e0 = row[q0 + o0] as i32;
-                    let e1 = row[q0 + o1] as i32;
-                    let e2 = row[q0 + o2] as i32;
-                    let e3 = row[q0 + o3] as i32;
+                    let q0 = (q_base + i) as u16;
+                    let e0 = self.sample_ring_tone(sym_mod, phase, q0, 0);
+                    let e1 = self.sample_ring_tone(sym_mod, phase, q0, 1);
+                    let e2 = self.sample_ring_tone(sym_mod, phase, q0, 2);
+                    let e3 = self.sample_ring_tone(sym_mod, phase, q0, 3);
                     let arr = [e0, e1, e2, e3];
-                    let want = arr[(w as usize) & 3];
+                    let want = arr[wi];
                     contrast[i] += (4 * want - (e0 + e1 + e2 + e3)).clamp(-48, 48) as i16;
                     raw_sum[i] += want as u16;
                 }
             }
             for (k, &w) in S1.iter().enumerate() {
-                let b1 = self.read_ring_bins((s + 18 + k) % RING_SYMS, phase);
-                let row = Self::expand_half_bins(&b1);
+                let sym_mod = (s + 18 + k) % RING_SYMS;
+                let wi = (w as usize) & 3;
                 for i in 0..len {
-                    let q0 = q_base + i;
-                    let e0 = row[q0 + o0] as i32;
-                    let e1 = row[q0 + o1] as i32;
-                    let e2 = row[q0 + o2] as i32;
-                    let e3 = row[q0 + o3] as i32;
+                    let q0 = (q_base + i) as u16;
+                    let e0 = self.sample_ring_tone(sym_mod, phase, q0, 0);
+                    let e1 = self.sample_ring_tone(sym_mod, phase, q0, 1);
+                    let e2 = self.sample_ring_tone(sym_mod, phase, q0, 2);
+                    let e3 = self.sample_ring_tone(sym_mod, phase, q0, 3);
                     let arr = [e0, e1, e2, e3];
-                    let want = arr[(w as usize) & 3];
+                    let want = arr[wi];
                     contrast[i] += (4 * want - (e0 + e1 + e2 + e3)).clamp(-48, 48) as i16;
                     raw_sum[i] += want as u16;
                 }
@@ -811,38 +792,37 @@ impl Receiver {
     }
 
     #[inline(never)]
+    fn backfill_track_sym(&mut self, chosen_n: usize, rel: usize, sym_mod: usize, ph_usize: usize) {
+        let bins = self.read_ring_bins(sym_mod, ph_usize);
+        self.feed_track_symbol(chosen_n, rel, &bins);
+    }
+
+    #[inline(never)]
     fn acquire_finish(&mut self) {
         let max_q0 = ((N_BINS - 2) * 2).saturating_sub(self.tone_q_off[3] as usize) as u16;
         let n_q = (max_q0 as usize + 1).min(300);
-        let mut best_score = [i16::MIN; 300];
-        let mut best_sp = [0u8; 300];
-        for q in 0..n_q {
-            best_score[q] = self.acq_get_score(q);
-            best_sp[q] = self.tracks[4 + q / N_BITS].llr_zero[q % N_BITS] as u8;
-        }
-        for t in &mut self.tracks {
-            *t = Track::empty();
-        }
-
-        let mut chosen_n = 0usize;
+        // Select up to `MAX_TRACKS` distinct peaks directly from `self.tracks` acquisition storage
+        // BEFORE clearing `self.tracks` (saves 900 B of `best_score`/`best_sp` stack arrays).
+        let mut picked: [(u16, u8); MAX_TRACKS] = [(0, 0); MAX_TRACKS];
+        let mut picked_n = 0usize;
         for slot in 0..MAX_TRACKS {
             let min_sep: usize = if slot < MAX_TRACKS - 2 { 8 } else { 32 };
             let mut pick_q = None;
             let mut pick_sc = 288i16;
             for q0 in 0..n_q {
-                let sc = best_score[q0];
+                let sc = self.acq_get_score(q0);
                 if sc <= pick_sc {
                     continue;
                 }
-                if q0 > 0 && best_score[q0 - 1] > sc {
+                if q0 > 0 && self.acq_get_score(q0 - 1) > sc {
                     continue;
                 }
-                if q0 + 1 < n_q && best_score[q0 + 1] >= sc {
+                if q0 + 1 < n_q && self.acq_get_score(q0 + 1) >= sc {
                     continue;
                 }
                 let mut too_close = false;
-                for prev in &self.tracks[..chosen_n] {
-                    if (prev.q0 as usize).abs_diff(q0) < min_sep {
+                for &(pq, _) in &picked[..picked_n] {
+                    if (pq as usize).abs_diff(q0) < min_sep {
                         too_close = true;
                         break;
                     }
@@ -852,17 +832,24 @@ impl Receiver {
                     pick_q = Some(q0);
                 }
             }
-            let Some(q0) = pick_q else {
-                continue;
-            };
-            let sp = best_sp[q0];
+            if let Some(q0) = pick_q {
+                let sp = self.tracks[4 + q0 / N_BITS].llr_zero[q0 % N_BITS] as u8;
+                picked[picked_n] = (q0 as u16, sp);
+                picked_n += 1;
+            }
+        }
+        for t in &mut self.tracks {
+            *t = Track::empty();
+        }
+
+        for (chosen_n, &(q_u16, sp)) in picked[..picked_n].iter().enumerate() {
             let start_sym = sp >> 1;
             let phase = sp & 1;
             self.tracks[chosen_n] = Track {
                 active: true,
                 start_sym,
                 phase,
-                q0: q0 as u16,
+                q0: q_u16,
                 ..Track::empty()
             };
             let s_usize = start_sym as usize;
@@ -879,7 +866,6 @@ impl Receiver {
                 }
                 acc as f32
             };
-            let q_u16 = q0 as u16;
             let df_q2 = if q_u16 >= 2 && (q_u16 as usize + 2) < n_q {
                 let ym = sync_log_sum(s_usize, ph_usize, q_u16 - 2);
                 let y0 = sync_log_sum(s_usize, ph_usize, q_u16);
@@ -921,8 +907,7 @@ impl Receiver {
             for sym in s_usize..=ACQUIRE_AT_SYM {
                 let rel = sym - s_usize;
                 if rel < N_SYMBOLS {
-                    let bins = self.read_ring_bins(sym % RING_SYMS, ph_usize);
-                    self.feed_track_symbol(chosen_n, rel, &bins);
+                    self.backfill_track_sym(chosen_n, rel, sym % RING_SYMS, ph_usize);
                 }
             }
             // Upgrade early backfilled data symbols (`rel <= ACQUIRE_AT_SYM - start_sym`) to `ln I_0`
@@ -957,7 +942,6 @@ impl Receiver {
                     self.tracks[chosen_n].llr_zero[2 * d + 1] = (r1 as i32).clamp(-120, 120) as i8;
                 }
             }
-            chosen_n += 1;
         }
 
         // Transition `self.work` from the acquisition spectrogram to the streaming PCM ring + Goertzel store.

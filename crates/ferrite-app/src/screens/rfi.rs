@@ -451,11 +451,12 @@ impl View for RfiScr {
             lcd.fill(sx, spark_y, sw, spark_h, CARD);
             let col_w = (sw / HIST_LEN as i32).max(2);
             for i in 0..hist_len {
-                let h_px = rssi_to_px(history[i], spark_h - 4).max(1);
+                let h_val = history[i] as i16;
+                let h_px = rssi_to_px(h_val, spark_h - 4).max(1);
                 let cx = sx + i as i32 * col_w;
-                let col = if history[i] >= -65 {
+                let col = if h_val >= -65 {
                     RED_BAR
-                } else if history[i] >= -80 {
+                } else if h_val >= -80 {
                     ORANGE_BAR
                 } else {
                     CYAN

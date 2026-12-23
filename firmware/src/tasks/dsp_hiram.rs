@@ -21,68 +21,22 @@ use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use embassy_futures::select::{select4, Either4};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
 use embassy_sync::channel::Channel;
+#[cfg(all(feature = "tx", feature = "bench"))]
 use embassy_sync::signal::Signal;
-use ferrite_app::aprs_live::FRAME_MAX;
-use ferrite_core::audio::{afsk_tx_at, burst_bits, to_dac, uafsk, Decim, TxBits, BLOCK_DAC, BLOCK_IN, BLOCK_OUT, BURST_MAX};
+use ferrite_core::audio::{uafsk, Decim, BLOCK_IN, BLOCK_OUT};
+#[cfg(all(feature = "tx", feature = "bench"))]
+use ferrite_core::audio::{to_dac, BLOCK_DAC};
 use ferrite_core::decoders::{Claim, Decoder, Found};
 use ferrite_core::msg::{DecoderKind, DspCmd};
 
-/// An AX.25 frame without its FCS, as the demodulator gives it and the modulator takes it.
-#[derive(Clone, Copy)]
-pub struct Frame {
-    pub len: u16,
-    /// Transmit: the flags ahead of it, in 10 ms (KISS's TX delay; 30 = 300 ms, KISS-2's default).
-    pub txdelay_10ms: u8,
-    /// Transmit: FX.25 check bytes (16, 32, 64), or 0 for plain AX.25 (APRS-45).
-    pub fx25: u8,
-    /// Transmit: the AFSK level (APRS-49: 0 Low, 1 Mid, 2 High).
-    pub level: u8,
-    pub b: [u8; FRAME_MAX],
-}
-
-impl Frame {
-    pub fn bytes(&self) -> &[u8] {
-        &self.b[..self.len as usize]
-    }
-}
-
-/// KISS-14 (decision 516): what one key-up sends: one frame (ours, or a KISS client's), or a KISS client's frames
-/// back to back, each after its 2-byte length (`ferrite_core::audio::burst_push`), [`BURST_MAX`] bytes at most.
-#[derive(Clone, Copy)]
-pub struct Burst {
-    pub len: u16,
-    /// The flags ahead of it, in 10 ms (the TX delay: KISS's, or 0 5 9 3's).
-    pub txdelay_10ms: u8,
-    /// FX.25 check bytes (16, 32, 64) for a frame alone, or 0 for plain AX.25 (APRS-45).
-    pub fx25: u8,
-    /// The AFSK level (APRS-49: 0 Low, 1 Mid, 2 High).
-    pub level: u8,
-    pub b: [u8; BURST_MAX],
-}
-
-/// What the decoder heard, for the APRS task: a frame, or an FX.25 block for it to correct (APRS-44: 0.27 to 1.03
-/// M instructions, 3 to 13 ms at 120 MHz, too long for this task's 8 ms halves).
-pub enum Heard {
-    Frame(Frame),
-    Fx25(uafsk::Fx25Block),
-    /// APRS-56: a packet heard but not decoded (bad FCS on every slicer) and the audio's peak (0-32767) then, for
-    /// the decode log.
-    Miss(uafsk::Miss, u16),
-}
-
-/// Frames heard, to the UI task's APRS task: two deep (a second waits while the first is read; 672 B).
-pub static APRS_RX: Channel<M, Heard, 2> = Channel::new();
-/// A frame to send on the transmission the UI task just keyed, and its "sent" (true) or "not sent" (false).
-pub static AFSK_TX: Signal<M, Burst> = Signal::new();
-pub static AFSK_DONE: Signal<M, bool> = Signal::new();
 /// TERM-33, TERM-34: the transmit test's generator to play now (Some, from the key-up; another Some takes over
 /// seamlessly) or to stop (None, at the release), and the equaliser its samples go through (TERM-33.16).
 #[cfg(all(feature = "tx", feature = "bench"))]
 pub static TXTEST: Signal<M, Option<(ferrite_core::txtest::Gen, ferrite_core::txeq::Eq)>> = Signal::new();
 /// One capture half, ms (the blocks [`audio::ADC_HALF`] marks: 8 ms, decision 358).
 const HALF_MS: u32 = BLOCK_IN as u32 * 1_000 / ferrite_core::audio::ADC_HZ;
-/// Multi-radio phased-array narrowband complex I/Q packets (74 B each, 2 deep = 152 B).
-pub static PHASED_IQ: Channel<M, [u8; ferrite_core::phased::PACKET_BYTES], 6> = Channel::new();
+/// Multi-radio phased-array narrowband complex I/Q packets (74 B each, 3 deep = 244 B).
+pub static PHASED_IQ: Channel<M, [u8; ferrite_core::phased::PACKET_BYTES], 3> = Channel::new();
 /// Live peak I/Q amplitude (0..=127) for the Phased Node screen's I/Q level bar.
 pub static PHASED_RMS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 /// DEC-25: repeater MCW ID characters (stubbed on Hiram ARM builds; RTCW uses `RTCW_RX_CHAR`).
@@ -644,20 +598,10 @@ fn signal_rad950_soft(sc: &ferrite_core::rad950::urad950::SoftCandidate) {
 }
 
 #[inline(never)]
-fn signal_rad950_coop(rep: &ferrite_core::rad950::CoopRxReport) {
-    crate::chan::RAD950_COOP.signal(*rep);
-}
-
-#[inline(never)]
 fn rad950_finish_sync(slot: &mut Decoder, utc_slot: u32, dial_hz: u32, coop_capture: bool, captured: bool) {
-    use ferrite_core::rad950::CoopRxReport;
-    // SAFETY: `rad950_finish_sync` is called only from the single-threaded `dsp::task` executor;
-    // keeping the scratch report static avoids holding `CoopRxReport` + signal temporaries on the DSP
-    // interrupt stack simultaneously with `finish_minute_with_stats`.
-    static mut RAD950_FIN_REP: CoopRxReport = CoopRxReport::EMPTY;
     let (d_syms, d_trk, _d_acq) = slot.rad950_diag();
-    // SAFETY: single-threaded access from `dsp::task`; reference does not escape this function.
-    let rep = unsafe { &mut *core::ptr::addr_of_mut!(RAD950_FIN_REP) };
+    // SAFETY: called synchronously from `dsp::task` (prio 6); thread-mode `ui::task` reads only inside a critical section.
+    let rep = unsafe { crate::chan::rad950_coop_slot_dsp() };
     rep.utc_slot = utc_slot;
     rep.dial_hz = dial_hz;
     rep.decoded_len = 0;
@@ -671,7 +615,7 @@ fn rad950_finish_sync(slot: &mut Decoder, utc_slot: u32, dial_hz: u32, coop_capt
         signal_rad950_soft(sc);
     }
     if coop_capture && captured {
-        signal_rad950_coop(rep);
+        crate::chan::rad950_coop_publish_dsp();
     }
     RAD950_DIAG[0].fetch_add(1, Relaxed);
     RAD950_DIAG[1].store(d_syms as u32, Relaxed);
@@ -800,9 +744,9 @@ pub async fn task() {
         let test = TXTEST.wait();
         #[cfg(not(all(feature = "tx", feature = "bench")))]
         let test = core::future::pending::<Option<core::convert::Infallible>>();
-        // APRS is evicted on Hiram ARM builds; keep `AFSK_TX` arm pending so the dead 336 B signal &
-        // `Burst` future slot are GC'd for extra interrupt stack headroom.
-        let afsk_tx = core::future::pending::<Burst>();
+        // APRS is evicted on Hiram ARM builds; use `Infallible` so neither `Burst` nor `play()`
+        // is allocated inside `dsp::task`'s static future (~1.5 KB RAM reclaimed).
+        let afsk_tx = core::future::pending::<core::convert::Infallible>();
         // APRS-56.7: while capturing, a half or, after CAPTURE_DEAD_MS without one, None (the capture is dead)
         let half = async {
             if !capturing {
@@ -1165,85 +1109,16 @@ pub async fn task() {
                     audio::capture_start();
                 }
             }
-            Either4::Third(frame) => {
-                if capturing {
-                    audio::capture_stop();
-                }
-                dsp_own_frame(play(&frame)).await;
-                // PWR-26.9.1: a digipeater's copy comes back before the squelch's open reaches here (Alex, Nov 4,
-                // clear: the speaker broke squelch on the echo, nothing framed): capture now, whatever the squelch.
-                if running == DecoderKind::Afsk {
-                    tail = tail.max(ferrite_core::msg::AFTER_TX_MS / HALF_MS);
-                }
-                let want = capturing || running == DecoderKind::Afsk;
-                if want {
-                    clock::for_audio().await;
-                    if !capturing {
-                        adc::init();
-                    }
-                    dec = decim(listen);
-                    audio::capture_start();
-                }
-                capturing = want;
-                AFSK_DONE.signal(true);
-                crate::chan::TERM_WAKE.signal(()); // the UI task's APRS unkeys now, not at its next 20 ms pass
-            }
+            Either4::Third(never) => match never {},
         }
     }
 }
 
-/// ferrite#471 (as the UI task's SBAR-23 wrapper): a future polled from a function never inlined, so its locals (a
-/// burst's encoding, a picture's rows) live in that frame while it plays, not in the task's poll frame on every block
-/// of audio. Here, not shared with the UI task's, so it stays in the zero-wait flash with this task (memory.x).
-struct OwnFrame<F>(F);
-
-impl<F: core::future::Future> core::future::Future for OwnFrame<F> {
-    type Output = F::Output;
-    #[inline(never)]
-    fn poll(self: core::pin::Pin<&mut Self>, cx: &mut core::task::Context<'_>) -> core::task::Poll<F::Output> {
-        // SAFETY: a plain projection to the only field, which is never moved out of the pinned wrapper.
-        unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
-    }
-}
-
-/// One frame out of DAC1: both halves filled, then each half refilled as it goes out; mid-scale after the last
-/// sample, and stopped once that has played too.
-async fn play(f: &Burst) {
-    // The TX delay's flags first: the transmitter's key-up fits in them. FX.25 (APRS-45) when a frame alone asks
-    // for it; KISS-14: a client's frames back to back.
-    let cfg = afsk_tx_at(f.txdelay_10ms as u16 * 10, f.level);
-    let mut enc = None;
-    let mut m = uafsk::Modulator::from_bits(burst_bits(&f.b[..f.len as usize], f.fx25, &cfg, &mut enc), cfg);
-    let fill = |half: usize, m: &mut uafsk::Modulator<TxBits>| -> bool {
-        let mut more = true;
-        for d in &audio::DAC_BUF[half * BLOCK_DAC..(half + 1) * BLOCK_DAC] {
-            let s = if more { m.next() } else { None };
-            more &= s.is_some();
-            d.store(to_dac(s.unwrap_or(0)), Relaxed);
-        }
-        more
-    };
-    let mut more = fill(0, &mut m) && fill(1, &mut m);
-    clock::for_audio().await; // PWR-26.4
-    audio::DAC_HALF.reset();
-    audio::play_start();
-    // After the modulator ends: one half of silence written, then wait for it to play.
-    let mut tail = 2;
-    while tail > 0 {
-        let half = audio::DAC_HALF.wait().await as usize;
-        if more {
-            more = fill(half, &mut m);
-        } else {
-            fill(half, &mut m);
-            tail -= 1;
-        }
-    }
-    audio::play_stop();
-}
-
-/// Non-inlined future wrapper local to `tasks::dsp` so interrupt-executor `play`/`play_test` frames stay in fast flash.
+/// Non-inlined future wrapper local to `tasks::dsp` so interrupt-executor `play_test` frames stay in fast flash.
+#[cfg(all(feature = "tx", feature = "bench"))]
 struct DspOwnFrame<F>(F);
 
+#[cfg(all(feature = "tx", feature = "bench"))]
 impl<F: core::future::Future> core::future::Future for DspOwnFrame<F> {
     type Output = F::Output;
     #[inline(never)]
@@ -1253,6 +1128,7 @@ impl<F: core::future::Future> core::future::Future for DspOwnFrame<F> {
     }
 }
 
+#[cfg(all(feature = "tx", feature = "bench"))]
 fn dsp_own_frame<F: core::future::Future>(f: F) -> DspOwnFrame<F> {
     DspOwnFrame(f)
 }

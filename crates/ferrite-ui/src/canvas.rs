@@ -13,10 +13,8 @@ use crate::gfx::Gfx;
 use crate::panel::Panel;
 use crate::thunk::Draw;
 
-/// Pixels in one band: 240 x 8 (1920); on the RM-08 (`SMALL_STACK`) 320 x 3 (960); on Hiram ARM 240 x 3 (720, 1.4 KB stack).
-pub const BAND_PX: usize = if cfg!(all(target_os = "none", feature = "flavour-hiram")) {
-    720
-} else if ferrite_core::model::SMALL_STACK {
+/// Pixels in one band: 240 x 8 (1920); on the RM-08 (`SMALL_STACK`) 320 x 3 (960).
+pub const BAND_PX: usize = if ferrite_core::model::SMALL_STACK {
     960
 } else {
     1920
@@ -657,7 +655,7 @@ fn band_out(lcd: &mut dyn Panel, x: i32, y: i32, w: i32, h: i32, bg: u16, mut dr
 /// UI task's deepest point; on the RM-08, whose 96 KB leave the stack ~24 KB under the Radio and DSP tasks'
 /// interrupts, half its band (1 row of 320 at least, more for narrower regions), for more, shorter bands of the nested
 /// regions only (the sound card's stream crashed the radio there, Dec 9, 2026).
-const NESTED_PX: usize = if ferrite_core::model::SMALL_STACK || cfg!(all(target_os = "none", feature = "flavour-hiram")) { BAND_PX / 2 } else { BAND_PX };
+const NESTED_PX: usize = if ferrite_core::model::SMALL_STACK { BAND_PX / 2 } else { BAND_PX };
 
 /// A recorded region onto the panel, in bands of its own.
 #[inline(never)]

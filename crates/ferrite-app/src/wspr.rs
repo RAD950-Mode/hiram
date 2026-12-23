@@ -100,6 +100,25 @@ impl WsprRow {
     }
 }
 
+/// Packed 2-bit WSPR symbol buffer (`162` tones × 2 bits = `41` bytes, saving 124 B vs `[u8; 162]`).
+pub const WSPR_PACKED_LEN: usize = N_SYMBOLS.div_ceil(4);
+
+pub fn pack_wspr_tones(tones: &[u8; N_SYMBOLS]) -> [u8; WSPR_PACKED_LEN] {
+    let mut out = [0u8; WSPR_PACKED_LEN];
+    for (i, &t) in tones.iter().enumerate() {
+        out[i >> 2] |= (t & 0x03) << ((i & 3) * 2);
+    }
+    out
+}
+
+pub fn unpack_wspr_tones(packed: &[u8; WSPR_PACKED_LEN]) -> [u8; N_SYMBOLS] {
+    let mut out = [0u8; N_SYMBOLS];
+    for (i, dst) in out.iter_mut().enumerate() {
+        *dst = (packed[i >> 2] >> ((i & 3) * 2)) & 0x03;
+    }
+    out
+}
+
 pub struct WsprState {
     pub dial_idx: u8,
     pub tx_audio_hz: u16,
@@ -115,7 +134,7 @@ pub struct WsprState {
     pub tx_slot: u32,
     pub finish_due: bool,
     pub reset_due: bool,
-    pub pending_tx: Option<(Freq10, u8, u8, [u8; N_SYMBOLS])>,
+    pub pending_tx: Option<(Freq10, u8, u8, [u8; WSPR_PACKED_LEN])>,
 }
 
 impl WsprState {
@@ -261,7 +280,7 @@ impl WsprState {
             return;
         };
         let (pll_10hz, m0) = plan_tx_pll_m0(self.dial(), self.tx_audio_hz);
-        self.pending_tx = Some((pll_10hz, tx_power, m0, tones));
+        self.pending_tx = Some((pll_10hz, tx_power, m0, pack_wspr_tones(&tones)));
         self.finish_sent_slot = slot;
         self.tx_slot = slot;
         self.slots_until_tx = self.duty.gap();

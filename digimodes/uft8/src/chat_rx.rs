@@ -389,6 +389,21 @@ pub struct RttyReceiver {
 }
 
 impl RttyReceiver {
+    /// Initialize in-place without constructing a large temporary on the DSP interrupt stack.
+    ///
+    /// # Safety
+    /// `dst` must be valid for writes and properly aligned for `RttyReceiver`.
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self) {
+        core::ptr::write_bytes(dst, 0, 1);
+        let r = &mut *dst;
+        r.best_pair = 5;
+        r.last_mark = true;
+        for i in 0..RTTY_BINS {
+            r.coeff[i] = goertzel_coeff(8_000 + (i as u32) * 425, 12_000);
+        }
+    }
+
     pub fn new() -> Self {
         let mut r = Self {
             decim_phase: false,
@@ -581,6 +596,20 @@ pub struct Bpsk31Receiver {
 }
 
 impl Bpsk31Receiver {
+    /// Initialize in-place without constructing a large temporary on the DSP interrupt stack.
+    ///
+    /// # Safety
+    /// `dst` must be valid for writes and properly aligned for `Bpsk31Receiver`.
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self) {
+        core::ptr::write_bytes(dst, 0, 1);
+        let r = &mut *dst;
+        r.nco_step = ((1_000u64 << 32) / 6_000) as u32;
+        for i in 0..PSK_SCAN_BINS {
+            r.coeff[i] = goertzel_coeff(PSK_BASE_DHZ + ((i as u32) * 15625) / 100, 6_000);
+        }
+    }
+
     pub fn new() -> Self {
         let mut r = Self {
             decim_cnt: 0,
@@ -920,6 +949,20 @@ pub struct FmHellReceiver {
 }
 
 impl FmHellReceiver {
+    /// Initialize in-place without constructing a large temporary on the DSP interrupt stack.
+    ///
+    /// # Safety
+    /// `dst` must be valid for writes and properly aligned for `FmHellReceiver`.
+    #[inline(never)]
+    pub unsafe fn init_in_place(dst: *mut Self) {
+        core::ptr::write_bytes(dst, 0, 1);
+        let r = &mut *dst;
+        r.best_pair = 5;
+        for i in 0..HELL_BINS {
+            r.coeff[i] = goertzel_coeff(8_400 + (i as u32) * 350, 12_000);
+        }
+    }
+
     pub fn new() -> Self {
         let mut r = Self {
             decim_phase: false,
