@@ -41,6 +41,7 @@ pub mod wwv;
 pub mod ssb;
 pub mod strtab;
 pub mod stuck;
+pub mod counttone;
 pub mod dcs;
 #[cfg(not(feature = "flavour-hiram"))]
 pub mod decoders;

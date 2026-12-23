@@ -330,8 +330,8 @@ pub fn page_id(s: &Rad950Scr) -> &'static str {
     }
 }
 
-const CYAN: u16 = 0x07FF;
-const MAGENTA: u16 = 0xF81F;
+const CYAN: u16 = BLUE;
+const MAGENTA: u16 = VIOLET;
 
 fn grid_band_opt(sel: u8) -> Option<u8> {
     match sel % 5 {
@@ -359,8 +359,8 @@ fn draw_band_pills(lcd: &mut impl Panel, y: i32, active_sel: u8) {
     for (i, &tag) in TAGS.iter().enumerate() {
         let bx = 8 + i as i32 * 45;
         let on = i == cur;
-        let pbg = if on { grid_band_color(i as u8) } else { LINE };
-        let pfg = if on { BG } else { DIM };
+        let pbg = if on { grid_band_color(i as u8) } else { SURFACE };
+        let pfg = if on { BLUE_FG } else { SUB };
         lcd.fill(bx, y, 42, 17, pbg);
         lcd.text4(bx + 8, y + 13, tag, &UI_12B, pfg, pbg);
     }
@@ -579,7 +579,7 @@ fn blit_grids_field(
 
 fn draw_tx_flag(lcd: &mut impl Panel, x: i32, y: i32) {
     lcd.fill(x, y, 28, 16, RED);
-    lcd.text4(x + 6, y + 12, b"TX", &UI_12B, WHITE, RED);
+    lcd.text4(x + 6, y + 12, b"TX", &UI_12B, BLUE_FG, RED);
 }
 
 fn draw_mon_flag(lcd: &mut impl Panel, x: i32, y: i32) {
@@ -1745,7 +1745,7 @@ impl Rad950Scr {
                     let cs = core::str::from_utf8(&cb[..cn]).unwrap_or("?");
                     let mut l1 = Buf::<32>::new();
                     let _ = uwrite!(l1, "DISTRESS {} [{}]", cs, inc.alert.category.label());
-                    lcd.text4(8, y0 + 16, l1.as_bytes(), &UI_12B, WHITE, RED);
+                    lcd.text4(8, y0 + 16, l1.as_bytes(), &UI_12B, BLUE_FG, RED);
                     let mut l2 = Buf::<34>::new();
                     match inc.status {
                         DistressRxStatus::AlertReceived => {
@@ -1765,7 +1765,7 @@ impl Rad950Scr {
                             let _ = uwrite!(l2, "Alert ok (pos conflict)");
                         }
                     }
-                    lcd.text4(8, y0 + 35, l2.as_bytes(), &UI_12, WHITE, RED);
+                    lcd.text4(8, y0 + 35, l2.as_bytes(), &UI_12, BLUE_FG, RED);
                     lcd.fill(0, y0 + 42, W, 1, RULE);
                 } else {
                     let mut line1 = Buf::<32>::new();
@@ -1857,8 +1857,8 @@ impl Rad950Scr {
             .get();
         if app.dirty(R_HELP, ba_h) {
             let y = 144i32;
-            lcd.fill(0, y, W, 14, 0x18E5);
-            redraw_box!(false, lcd, (0, y, W, 14, 0x18E5), {
+            lcd.fill(0, y, W, 14, SURFACE);
+            redraw_box!(false, lcd, (0, y, W, 14, SURFACE), {
                 let hdr: &[u8] = if wspr_mode {
                     b"WSPR SPOTS"
                 } else if ft8_mode {
@@ -1866,10 +1866,10 @@ impl Rad950Scr {
                 } else {
                     b"BAND ACTIVITY"
                 };
-                lcd.text4(6, y + 11, hdr, &UI_12, CYAN, 0x18E5);
+                lcd.text4(6, y + 11, hdr, &UI_12, CYAN, SURFACE);
                 let mut rb = Buf::<10>::new();
                 let _ = uwrite!(rb, "RX:{}", act_n);
-                lcd.text4(W - 42, y + 11, rb.as_bytes(), &UI_12, DIM, 0x18E5);
+                lcd.text4(W - 42, y + 11, rb.as_bytes(), &UI_12, DIM, SURFACE);
             });
         }
 
@@ -2173,8 +2173,8 @@ impl Rad950Scr {
             let y = 228i32;
             lcd.fill(0, y, W, 54, BG);
             redraw_box!(false, lcd, (0, y, W, 54, BG), {
-                lcd.fill(0, y, W, 14, 0x18E5);
-                lcd.text4(6, y + 11, b"MY ACTIVITY", &UI_12, AMBER, 0x18E5);
+                lcd.fill(0, y, W, 14, SURFACE);
+                lcd.text4(6, y + 11, b"MY ACTIVITY", &UI_12, AMBER, SURFACE);
                 let mut mb = Buf::<18>::new();
                 if wspr_mode {
                     let _ = uwrite!(
@@ -2191,7 +2191,7 @@ impl Rad950Scr {
                         core::str::from_utf8(mode_tag).unwrap_or("MON")
                     );
                 }
-                lcd.text4(W - 84, y + 11, mb.as_bytes(), &UI_12, if tx_now { RED } else { TEXT }, 0x18E5);
+                lcd.text4(W - 84, y + 11, mb.as_bytes(), &UI_12, if tx_now { RED } else { TEXT }, SURFACE);
 
                 // Line 1: Active notice or current Chat/TX/CQ/Monitor state
                 if notice_len > 0 {
@@ -4183,7 +4183,7 @@ impl Rad950Scr {
                     y0 + 17,
                     if ft8_mode { b"SEND FT8 SOS BEACON" } else { b"SEND DISTRESS ALERT" },
                     &UI_14,
-                    WHITE,
+                    BLUE_FG,
                     RED,
                 );
 
@@ -4246,8 +4246,8 @@ impl Rad950Scr {
                     } else {
                         let _ = uwrite!(p, "Press PTT 3x, hold 3rd ({}/3)", self.top);
                     }
-                    lcd.text4(8, y0 + 168, p.as_bytes(), &UI_12B, WHITE, RED);
-                    lcd.text4(8, y0 + 183, b"BACK to cancel", &UI_12, WHITE, RED);
+                    lcd.text4(8, y0 + 168, p.as_bytes(), &UI_12B, BLUE_FG, RED);
+                    lcd.text4(8, y0 + 183, b"BACK to cancel", &UI_12, BLUE_FG, RED);
                 } else {
                     lcd.text4(8, y0 + 170, "OK to confirm · BACK to cancel".as_bytes(), &UI_12, AMBER, BG);
                 }
@@ -5516,18 +5516,18 @@ impl Rad950Scr {
             lcd.fill(0, y0, W, 174, BG);
             redraw_box!(false, lcd, (0, y0, W, 174, BG), {
                 // Header strip: mode pill + band/dial + EVEN/ODD + TX/MON
-                lcd.fill(0, y0, W, 24, LINE);
+                lcd.fill(0, y0, W, 24, SURFACE);
                 lcd.fill(4, y0 + 3, 62, 18, CYAN);
-                lcd.text4(8, y0 + 16, mode_lbl, &UI_12B, BG, CYAN);
+                lcd.text4(8, y0 + 16, mode_lbl, &UI_12B, BLUE_FG, CYAN);
                 let mut fb = Buf::<20>::new();
                 let mhz_i = dial / 100_000;
                 let khz_i = (dial % 100_000) / 100;
                 let _ = uwrite!(fb, "{} {}.", band, mhz_i);
                 let k3 = [b'0' + (khz_i / 100 % 10) as u8, b'0' + (khz_i / 10 % 10) as u8, b'0' + (khz_i % 10) as u8];
                 fb.push(&k3);
-                lcd.text4(72, y0 + 16, fb.as_bytes(), &UI_12B, TEXT, LINE);
+                lcd.text4(72, y0 + 16, fb.as_bytes(), &UI_12B, TEXT, SURFACE);
                 let seq_lbl: &[u8] = if odd { b"ODD" } else { b"EVN" };
-                lcd.text4(W - 68, y0 + 16, seq_lbl, &UI_12, AMBER, LINE);
+                lcd.text4(W - 68, y0 + 16, seq_lbl, &UI_12, AMBER, SURFACE);
                 if tx_active {
                     draw_tx_flag(lcd, W - 34, y0 + 4);
                 } else if spk_mon {
@@ -5581,7 +5581,7 @@ impl Rad950Scr {
                         let r = &rows_copy[i];
                         let ry = y0 + 70 + (i as i32) * 24;
                         let active = start + i == sel;
-                        let bg = if active { LINE } else { BG };
+                        let bg = if active { FOCUS } else { BG };
                         if active {
                             lcd.fill(2, ry, W - 4, 22, bg);
                         }

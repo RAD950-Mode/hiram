@@ -183,6 +183,7 @@ pub(crate) mod dtmf {
 }
 
 /// screens/coming.rs
+#[cfg(not(target_os = "none"))]
 pub(crate) mod coming {
     /// The note under a placeholder's chapter ("Digits follow the menu path"): its lines.
     pub(crate) const NOTE_LINES: i32 = 2;
@@ -207,8 +208,21 @@ pub(crate) mod qgrid {
 pub(crate) mod posentry {
     #[allow(unused_imports)]
     use ferrite_ui::widgets as w;
-    /// The help box (top, height): under the five rows, three lines down to the hint bar.
-    pub(crate) const HELP: (i32, i32) = (w::HINT_Y - 2 - 68, 68);
+    /// The help box (top, height): under the five rows, four lines down to the hint bar (the longest note, with its
+    /// path).
+    pub(crate) const HELP: (i32, i32) = (w::HINT_Y - 2 - 85, 85);
+}
+
+/// screens/link.rs
+pub(crate) mod link {
+    /// The status page's help box (top, height): under the four rows, the note's three lines of the 16 px text.
+    pub(crate) const HELP: (i32, i32) = (160, 66);
+}
+
+/// screens/autoreply.rs
+pub(crate) mod autoreply {
+    /// The help box (top, height): four lines down to the hint bar (a note's three and its path).
+    pub(crate) const HELP: (i32, i32) = (ferrite_ui::widgets::HINT_Y - 2 - 85, 85);
 }
 
 /// screens/fox.rs

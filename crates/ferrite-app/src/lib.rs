@@ -1585,12 +1585,11 @@ impl App {
     fn tool_open(&self) -> u8 {
         let i = match self.screen {
             Screen::Scope(_) => 0,
-            Screen::Counter(_) => 1,
+            Screen::Probe(p) => if p.count { 1 } else { 4 },
             Screen::Hf(_) => 2,
             #[cfg(feature = "flavour-hiram")]
             Screen::Phased(_) => 2,
             Screen::Crossband(_) => 3,
-            Screen::ToneSearch(_) => 4,
             Screen::Sat(_) => 5,
             Screen::Sstv(_) => 6,
             Screen::Acars(_) => 7,

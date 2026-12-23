@@ -13,7 +13,7 @@ pub(super) fn render(this: Entry, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
     let a = app.active;
     // What is typed, big, with a block cursor.
     if app.dirty(R_TOP, Mix::new().h(&a).h(&this.to).h(&this.typed()).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, 21, 240, 92, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, 21, 240, 92, BG, move |lcd| {
             w::badge(lcd, 8, 26, a, true, BG);
             let what = this.what();
             w::field(lcd, 28, 204, 24, 41, 37, what, const { &w::st(&UI_12, SUB, BG, Align::Left) });

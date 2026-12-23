@@ -89,12 +89,12 @@ mod tests {
         let ui: [&[u8]; 9] = [TITLE, SMALL[0], SMALL[1], WAIT_SMALL[0], WAIT_SMALL[1], DONE, b"Reading 0123456789%", b"Checking", b" "];
         for s in ui {
             for &c in s {
-                assert!(UI_15B.glyph(c as u32).is_some_and(|g| g.adv != 0), "UI_15B lacks {:?}", c as char);
+                assert!(UI_15B.glyph(c as u32).is_some_and(|g| g.adv() != 0), "UI_15B lacks {:?}", c as char);
             }
         }
         for s in BIG.iter().chain(WAIT_BIG.iter()) {
             for &c in *s {
-                assert!(NAME_26.glyph(c as u32).is_some_and(|g| g.adv != 0), "NAME_26 lacks {:?}", c as char);
+                assert!(NAME_26.glyph(c as u32).is_some_and(|g| g.adv() != 0), "NAME_26 lacks {:?}", c as char);
             }
         }
     }

@@ -472,6 +472,7 @@ impl App {
     /// The saved state back, at power on before the first draw. A slot on a channel reads that channel from the
     /// store again (edits not saved to it are gone, as on the radio); a channel that no longer exists leaves the
     /// slot on its VFO. Then the radio gets every slot again.
+    #[inline(never)]
     pub fn restore_state(&mut self, r: &mut dyn Source, store: &impl ChannelStore) {
         let (mut ver, mut n) = (0u8, 0u8);
         ver.load(r);

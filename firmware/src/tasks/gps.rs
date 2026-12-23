@@ -156,7 +156,7 @@ fn send(b: &[u8]) {
     let mut t = [0u8; 56];
     let n = shown(b, &mut t);
     crate::bringup::linef(|l| {
-        let _ = ufmt::uwrite!(l, "gps: > {} ({} bytes)", core::str::from_utf8(&t[..n]).unwrap_or("?"), b.len());
+        let _ = ufmt::uwrite!(l, "gps: > {} ({} bytes)", ferrite_core::strtab::utf8(&t[..n]).unwrap_or("?"), b.len());
     });
 }
 
@@ -540,6 +540,8 @@ impl GpsUi {
         g.tick(now);
         let set = app.settings();
         g.set_fixed(set.fixed_on.then_some(set.fixed));
+        // GPS-25: the last fix stays while the module sleeps (Auto, GPS-4); GPS Off or Low Power Mode drops it
+        g.set_enabled(set.gps != ferrite_app::settings::GPS_OFF && !app.low_power());
         // GPS-1.5: Auto powers the module while something needs a position (and a minute after); the arrival
         // alarm armed is one of those needs, as it keeps the module running (GPS-28).
         let alarm = self.arrival.armed(ferrite_app::gpsdata::arrival_radius_m(app.settings()));

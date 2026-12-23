@@ -82,7 +82,7 @@ pub(super) fn render(this: Scope, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         }
         let x0 = g as i32 * 40;
         // The group drawn off-screen and sent once (DISP-25): blanking it before the bars flickered on the radio.
-        ferrite_ui::canvas::banded(lcd, x0, TOP - 8, 40, gh + 8, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, x0, TOP - 8, 40, gh + 8, BG, move |lcd| {
             for (k, &v) in r.iter().enumerate() {
                 let i = a + k;
                 let bx = x0 + k as i32 * bw;
@@ -161,7 +161,7 @@ pub(super) fn render(this: Scope, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
     if app.dirty(11, Mix::new().h(&label).h(&f).h(&st.as_bytes()).get()) {
         // The box whole in bands, with the line under the marker (DISP-25).
         let y = BOX_Y;
-        ferrite_ui::canvas::banded(lcd, 6, y, 228, 44, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 6, y, 228, 44, BG, move |lcd| {
             lcd.fill_r(6, y, 228, 44, 3, SURFACE);
             lcd.frame_r(6, y, 228, 44, 3, lab_c);
             lcd.text4_rows(15, y + 20, label, &UI_12, lab_c, SURFACE, y + 4, y + 24);

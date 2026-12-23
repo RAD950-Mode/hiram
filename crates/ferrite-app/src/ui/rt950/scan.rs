@@ -48,7 +48,7 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
         w::badge(lcd, 14, y + 8, s, true, SURFACE);
         w::field(lcd, 34, 120, y + 7, y + 24, y + 20, head.as_bytes(), const { &w::st(&UI_12, SUB, SURFACE, Align::Left) });
         if state == "RX" {
-            ferrite_ui::canvas::banded(lcd, 154, y + 6, 74, 18, SURFACE, |lcd| {
+            ferrite_ui::canvas::banded(lcd, 154, y + 6, 74, 18, SURFACE, move |lcd| {
                 w::tag(lcd, 226, y + 7, b"RX", GREEN, SURFACE);
             });
         } else {

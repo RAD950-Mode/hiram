@@ -8,6 +8,17 @@ def tune(t, f="146.52", rest="fm low tone 100.0 offset -0.6"):
     return t.home()
 
 
+def set_step(t, name):
+    """The active slot's step, set in the quick menu (OK 6) with the knob."""
+    u = t.keys("OK 6")
+    for d in [-1] * 16 + [+1] * 16:
+        if u.sel["value"] == name:
+            break
+        u = t.knob(d)
+    t.eq(u.sel["value"], name, "the step set")
+    return t.home()
+
+
 @test("VFO-11", "VFO-24", "VFO-19", smoke=True, pages=("Entry", "Home"))
 def star_enters_a_frequency(t):
     """A digit opens entry; * is the point; 146 * 52 * tunes 146.520 (the * after a decimal is OK); # does
@@ -108,7 +119,8 @@ def four_digit_mhz_hints(t):
 @test("NAV-2", "VFO-5", pages=("Home",))
 def knob_steps_and_bands(t):
     """VFO: knob and ▲▼ step by the step; ◀▶ step bands and come back."""
-    u = tune(t)
+    tune(t)
+    u = set_step(t, "5 kHz")  # a test before it on the same radio (setup's region, say) can leave another
     u = t.knob(+2)
     t.eq(u.active["freq"], "146.53000", "knob +2 at 5 kHz")
     u = t.keys("UP")

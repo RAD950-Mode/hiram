@@ -49,7 +49,8 @@ pub(super) fn render(this: Tones, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
     // (on the short screen the values at the left, the note beside them)
     if app.dirty(R_INFO, Mix::new().h(&page).h(&m).get()) {
         let names: [&[u8]; 4] = MODE_NAMES.map(|n| n.as_bytes());
-        ferrite_ui::canvas::banded(lcd, 8, CY, W - 16, w::CHIP_H, BG, |lcd| w::chips_sel(lcd, 8, CY, W - 16, &names, Some(m as usize), BG));
+        // (from x 4: the four chips are 232 px in the 16 px text, and chips_sel leaves out one that doesn't fit)
+        ferrite_ui::canvas::banded(lcd, 4, CY, W - 8, w::CHIP_H, BG, |lcd| w::chips_sel(lcd, 4, CY, W - 8, &names, Some(m as usize), BG));
     }
     if app.dirty(R_SUB, Mix::new().h(&page).h(&t).get()) {
         // (the short screen's starts under the modes' chips, which end 3 px under PY - 6)

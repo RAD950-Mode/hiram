@@ -31,8 +31,9 @@ def build(key, ui=None):
                 mcu=mcu(v["radio"], 150_000, 600_000), slowcheck=True,
                 parts=dict(source=v["ffw"][0][0], bytes=4096,
                            parts=[dict(file="spi/text.bin", addr=0x90000, size=4096, region="TEXT", region_size=0x10000)]),
-                ui=ui, signature=None, history=[dict(date="2026-12-18", commit="abc1234", image=v["stem"],
-                                                     bytes="750000", fast="150000", slow="600000")])
+                ui=ui, signature=None, history=[
+                    dict(version=v, date=d, build=key, bytes=n, fast=150_000, slow=n - 150_000, ram=61_000)
+                    for v, d, n in (("0.9.14", "2026-12-14", 740_240), ("0.9.15", "2026-12-16", 770_480))])
 
 
 def ui(radio, expected, commit="abc1234"):
@@ -91,6 +92,32 @@ class Page(unittest.TestCase):
         p = br.page(report([build("rt950")]))
         self.assertNotIn("Ferrite XL", p)
         self.assertIn("not run", builds_table(p))
+
+
+    def test_size_by_release_ends_at_this_build(self):
+        """The table by merge skipped releases, jumped by 80 KB and never showed the build being reported."""
+        p = br.page(report([build("rt950"), build("xl")]))
+        t = p.split("<h2>Size by release</h2>", 1)[1].split("<h2>", 1)[0]
+        self.assertEqual(t.count("<table>"), 2)
+        rows = re.findall(r"<tr><t[dh]>([^<]+)</t[dh]><td>[^<]+</td><td class=n>([^<]+)</td>", t)[:3]
+        self.assertEqual(rows, [("0.9.14", "722.9 KB"), ("0.9.15", "752.4 KB (+29.5)"),
+                                ("0.9.16 (this build)", "732.4 KB (-20.0)")])
+        self.assertIn("flash -20.0 KB, RAM 0 KB (from 0.9.15)", builds_table(p))
+
+    def test_history_is_the_releases_so_far(self):
+        h = br.size_history("rt950", "0.9.10", last=3)
+        self.assertEqual([r["version"] for r in h], ["0.9.8", "0.9.9", "0.9.10"])
+        self.assertEqual(br.size_history("xl", "0.9.16"), [])
+
+    def test_a_published_page_reads_back(self):
+        import releasesizes
+        got = releasesizes.parse(br.page(report([build("rt950"), build("xl")])))
+        self.assertEqual(sorted(got), ["rt950", "xl"])
+        self.assertAlmostEqual(got["xl"]["bytes"], 750_000, delta=60)
+        self.assertAlmostEqual(got["xl"]["ram"], 61_000, delta=60)
+        old = "Fast flash<b>53 %</b>130.1 KB of 244.0 KB<div>Slow flash<b>77 %</b>592.0 KB of 768.0 KB<div>Total " \
+              "flash<b>71 %</b>722.1 KB of 1012.0 KB<div>Static RAM<b>46.3 KB</b>49.7 KB left"
+        self.assertEqual(releasesizes.parse(old)["rt950"]["bytes"], round(722.1 * 1024))
 
 
 class Cli(unittest.TestCase):

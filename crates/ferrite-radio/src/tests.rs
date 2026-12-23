@@ -483,6 +483,20 @@ fn heard_tone_decodes() {
     assert_eq!(chip::heard_tone(Some(885), Some(inv), &CT, &DC), Some(0x8000 | 0x4000 | 0o023), "D023I");
 }
 
+/// TSRCH-3, TSRCH-13: the scan detector's counts as measured from exact tones (bladeRF, Dec 22, 2026), the lowest and
+/// highest of each tone's reads, come out as that tone; so do the clear radio's 88.5 Hz reads of Oct 15 (1803, 1826).
+#[test]
+fn measured_scan_counts_are_their_tones() {
+    let ct = &ferrite_app_ctcss();
+    for (count, tone) in [
+        (0x567, 670), (1803, 885), (1813, 885), (1826, 885), (1832, 885), (1840, 885), // (1840: read as 91.5 before)
+        (2047, 1000), (2052, 1000), (2086, 1000), (2526, 1230), (2548, 1230), (0xC36, 1514),
+        (0x1064, 2035), (0x106E, 2035), (0x1194, 2181), (0x119B, 2181),
+    ] {
+        assert_eq!(chip::heard_tone(Some(bk4829::scan_dhz(count)), None, ct, &[]), Some(tone), "{count}");
+    }
+}
+
 /// TSRCH-3, TSRCH-13 (decision 179): the reading wanders about ±1.4 % carrier to carrier, so a CTCSS reading snaps
 /// to the nearest table tone: the clear radio's 88.5 read "T 87.3" and "T 89.6", both 88.5; refused only in the
 /// middle fifth between two tones. Past the ends the inner gap counts.
@@ -1839,4 +1853,15 @@ fn snd_15_1_hpf_back_in_for_a_sub_tone_while_keyed() {
     let mut b = bk();
     chip::tx_hpf_in(&mut b);
     assert_eq!(b.release().first(reg::AF_FILTERS), None, "already in: no write");
+}
+
+/// HF-10.2 (ferrite#757): AM and FM changed in HF mode on chip 1 with the frequency the same is a new tune (it was
+/// skipped: the screen said AM, the chip demodulated FM); the same mode again, the first tune and a tune coming from
+/// the SI4732 (chip 1 slept) need nothing more.
+#[test]
+fn hf_mode_change_tunes_chip_1_again() {
+    use chip::hf_mode_retunes as again;
+    assert!(again(Some((false, 0)), 2) && again(Some((false, 2)), 0), "AM and FM");
+    assert!(!again(Some((false, 2)), 2), "the same mode");
+    assert!(!again(None, 2) && !again(Some((true, 2)), 0), "nothing on chip 1 before");
 }

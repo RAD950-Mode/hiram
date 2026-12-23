@@ -4,14 +4,48 @@
 //! draws), as runs of consecutive code points beside the glyphs (four bytes a run, not two a character: ASCII is
 //! one run). Lookup walks the runs (ASCII first); a character the font lacks draws as '?'.
 
+/// A glyph in six bytes: about 600 of them are built in. Its pixels are cut to its ink (`tools/fontgen.py`): no
+/// blank row or column on any side, `x` and `y` saying where they go from the pen on the baseline.
 pub struct Glyph4 {
     /// Offset of the glyph's pixels in `bits` (two pixels per byte).
     pub off: u16,
-    pub w: u8,
-    pub h: u8,
-    pub x: i8,
-    pub y: i8,
-    pub adv: u8,
+    /// Width (6 bits), height (6 bits), x (4 bits, signed)
+    whx: u16,
+    /// Advance (6 bits), y (7 bits, signed)
+    ay: u16,
+}
+
+impl Glyph4 {
+    /// (`assets.rs` builds every glyph with this at compile time: one that doesn't fit its bits doesn't build)
+    pub const fn new(off: u16, w: u8, h: u8, x: i8, y: i8, adv: u8) -> Self {
+        assert!(w < 64 && h < 64 && adv < 64 && x >= -8 && x < 8 && y >= -64 && y < 64, "a glyph outside its bits");
+        Glyph4 { off, whx: w as u16 | (h as u16) << 6 | (x as u16) << 12, ay: adv as u16 | ((y as u16) & 127) << 6 }
+    }
+
+    #[inline(always)]
+    pub fn w(&self) -> i32 {
+        (self.whx & 63) as i32
+    }
+
+    #[inline(always)]
+    pub fn h(&self) -> i32 {
+        (self.whx >> 6 & 63) as i32
+    }
+
+    #[inline(always)]
+    pub fn x(&self) -> i32 {
+        (self.whx as i16 >> 12) as i32
+    }
+
+    #[inline(always)]
+    pub fn y(&self) -> i32 {
+        ((self.ay << 3) as i16 >> 9) as i32
+    }
+
+    #[inline(always)]
+    pub fn adv(&self) -> i32 {
+        (self.ay & 63) as i32
+    }
 }
 
 pub struct Font4 {
@@ -38,6 +72,7 @@ pub struct SpiBits {
 
 impl Font4 {
     /// The glyph for a code point, if the font has it.
+    #[cfg_attr(target_os = "none", optimize(speed))] // a hot loop, kept out of the outliner (ferrite#765)
     pub fn glyph(&self, c: u32) -> Option<&Glyph4> {
         self.glyphs.get(self.index(c)?)
     }
@@ -155,6 +190,7 @@ impl<'a> MaskRows<'a> {
     }
 
     /// The next row's pixels (0-15) into out[..w].
+    #[cfg_attr(target_os = "none", optimize(speed))] // a hot loop, kept out of the outliner (ferrite#765)
     pub fn next_row(&mut self, out: &mut [u8]) {
         let w = (self.m.w as usize).min(out.len());
         let bits = self.m.bits;
@@ -172,6 +208,7 @@ impl<'a> MaskRows<'a> {
 
 /// One run-length encoded row (the format [`Mask4`] names) from `bits` at byte `pos` into out[..w], `pos` moved
 /// to the next row. Damaged data reads as empty pixels.
+#[cfg_attr(target_os = "none", optimize(speed))] // a hot loop, kept out of the outliner (ferrite#765)
 pub fn rle_row(bits: &[u8], pos: &mut usize, w: usize, out: &mut [u8]) {
     let nib = |k: usize| bits.get(k >> 1).map_or(0, |&b| if k & 1 == 0 { b >> 4 } else { b & 15 });
     let mut x = 0;
@@ -232,5 +269,30 @@ mod tests {
         }
         assert_eq!((UI_12.index(' ' as u32), UI_12.index('~' as u32), UI_12.index('\u{2605}' as u32)), (Some(0), Some(94), Some(98)));
         assert!(UI_15B.has('\u{b1}') && !UI_15B.has('\u{2605}') && DIG_46.has('-') && !DIG_46.has(','));
+    }
+
+    /// Every glyph is cut to its ink ([`super::Glyph4`]), which is what [`crate::gfx::text4_ink`] goes by: each edge has a lit pixel.
+    #[test]
+    fn glyphs_are_cut_to_their_ink() {
+        use crate::assets::*;
+        for f in [&UI_12, &UI_12B, &UI_14, &UI_15B, &UI_16, &UI_16B, &UI_18B, &UI_20B, &NAME_26, &NAME_22, &DIG_17, &DIG_26, &DIG_28, &DIG_46, &DIG_58, &WORD_40] {
+            for (i, g) in f.glyphs.iter().enumerate().filter(|(_, g)| g.w() != 0 || g.h() != 0) {
+                let (w, h) = (g.w() as usize, g.h() as usize);
+                let (mut px, mut pos) = (std::vec::Vec::new(), 0);
+                for y in 0..h {
+                    let mut row = [0u8; 64];
+                    let bits = &f.bits[g.off as usize..];
+                    if f.rle {
+                        super::rle_row(bits, &mut pos, w, &mut row);
+                    } else {
+                        (0..w).for_each(|x| row[x] = bits[(y * w + x) / 2] >> (4 * (1 - (y * w + x) % 2)) & 15);
+                    }
+                    px.push(row);
+                }
+                let col = |x: usize| px.iter().any(|r| r[x] != 0);
+                assert!(w > 0 && h > 0 && col(0) && col(w - 1), "glyph {i}: a blank column");
+                assert!(px[0].iter().any(|&p| p != 0) && px[h - 1].iter().any(|&p| p != 0), "glyph {i}: a blank row");
+            }
+        }
     }
 }

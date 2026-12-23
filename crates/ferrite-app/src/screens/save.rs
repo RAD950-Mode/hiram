@@ -257,7 +257,7 @@ fn change(mut s: Save, app: &App, store: &impl ChannelStore, d: i32) -> Save {
 /// in the channel editor (MENU-10).
 fn save(s: Save, app: &mut App, store: &impl ChannelStore) {
     if let Some(why) = s.refuse(app) {
-        return app.show_toast(b"Not saved:", why.split(':').next().unwrap_or(why).as_bytes(), false);
+        return app.show_toast(b"Not saved:", ferrite_core::strtab::cut(why, ":").map_or(why, |(a, _)| a).as_bytes(), false);
     }
     if !store.zone_room(s.zone, s.num) {
         return app.toast_t(b"Not saved:", txt!("zone full (256)")); // CHAN-35

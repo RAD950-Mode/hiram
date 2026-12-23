@@ -60,6 +60,8 @@ pub struct Nmea {
     /// hhmmss and ddmmyy; `date_dmy` 0 until an RMC has a date.
     pub utc_hms: u32,
     pub date_dmy: u32,
+    /// The hhmmss of the RMC that gave `date_dmy`: the time the date belongs to ([`Nmea::fix`]).
+    date_hms: u32,
     pub speed_kn10: u32,
     pub course10: u16,
     /// PRNs used in the fix from GSA, bit n = PRN n (1-63): GPS and the rest, and BeiDou.
@@ -184,6 +186,7 @@ impl Nmea {
             lon_e7: 0,
             utc_hms: 0,
             date_dmy: 0,
+            date_hms: 0,
             speed_kn10: 0,
             course10: 0,
             used_gps: 0,
@@ -301,6 +304,7 @@ impl Nmea {
                 }
                 if let Some(v) = num(body, 9, 0) {
                     self.date_dmy = v as u32;
+                    self.date_hms = self.utc_hms;
                 }
             }
             b"GSA" => {
@@ -386,9 +390,22 @@ impl Nmea {
             speed_kn10: self.speed_kn10.min(u16::MAX as u32) as u16,
             course10: self.course10,
             hdop10: self.hdop10,
-            unix: if self.date_dmy != 0 { unix_time(self.date_dmy, self.utc_hms).unwrap_or(0) } else { 0 },
+            unix: if self.date_dmy != 0 { self.unix().unwrap_or(0) } else { 0 },
             at_ms,
         }
+    }
+
+    /// GPS-7: UTC from the date and the latest time. Only RMC has the date and GGA's time comes first each second, so
+    /// the date is taken with its own RMC's time and the seconds since added: at 00:00:00 the GGA before its RMC is
+    /// the old date's 23:59:59 plus one, not the old date at 00:00:00, a day back.
+    fn unix(&self) -> Option<u32> {
+        let secs = |hms: u32| (hms / 10_000 * 3600 + hms / 100 % 100 * 60 + hms % 100) as i32;
+        unix_time(self.date_dmy, self.utc_hms)?; // an impossible time is none, as before
+        let at = unix_time(self.date_dmy, self.date_hms)?;
+        // time only goes on from the RMC that gave the date (a standby's gap too, across midnight or not); a step
+        // back of a few seconds stays a step back, not a day on
+        let d = (secs(self.utc_hms) - secs(self.date_hms) + 10).rem_euclid(86_400) - 10;
+        Some(at.wrapping_add_signed(d))
     }
 
     /// The satellites in view for the sky plot: used ones first, then by signal, 16 at most.
@@ -506,6 +523,28 @@ mod tests {
         assert_eq!(f.fix, 0);
         assert_eq!(f.unix, 1_791_383_400, "the clock can be set before a position fix (GPS-7)");
         assert_eq!(n.sky().n, 3);
+    }
+
+    /// GPS-7: the clock never steps back a day at UTC midnight. The module sends each second's GGA first and its RMC
+    /// last ([`FIX_SECOND`]), and only RMC has the date: between the two at 00:00:00 the time is the new day's and
+    /// the date still the old one's. 31 Dec 2026 23:59:59 UTC is 1,798,761,599 (20,819 days to 1 Jan 2027).
+    #[test]
+    fn midnight_between_gga_and_rmc() {
+        let mut n = Nmea::new();
+        feed(&mut n, &["GNGGA,235959.000,4525.2950,N,07541.8600,W,1,09,0.9,71.2,M,-34.0,M,,", "GNRMC,235959.000,A,4525.2950,N,07541.8600,W,0.0,0.0,311226,,,A,V"]);
+        assert_eq!(n.fix(0).unix, 1_798_761_599);
+        // the next second's GGA, its RMC not here yet
+        feed(&mut n, &["GNGGA,000000.000,4525.2950,N,07541.8600,W,1,09,0.9,71.2,M,-34.0,M,,"]);
+        assert_eq!(n.fix(0).unix, 1_798_761_600, "midnight, not 31 Dec 00:00:00 (1,798,675,200)");
+        feed(&mut n, &["GNRMC,000000.000,A,4525.2950,N,07541.8600,W,0.0,0.0,010127,,,A,V"]);
+        assert_eq!(n.fix(0).unix, 1_798_761_600);
+        // an ordinary second: GGA a second ahead of the last RMC
+        feed(&mut n, &["GNGGA,000001.000,4525.2950,N,07541.8600,W,1,09,0.9,71.2,M,-34.0,M,,"]);
+        assert_eq!(n.fix(0).unix, 1_798_761_601);
+        // a standby (GPS-26) from 14:00 to 00:10 the next day: the first GGA after it, before its RMC
+        let mut n = Nmea::new();
+        feed(&mut n, &["GNRMC,140000.000,A,4525.2950,N,07541.8600,W,0.0,0.0,311226,,,A,V", "GNGGA,001000.000,4525.2950,N,07541.8600,W,1,09,0.9,71.2,M,-34.0,M,,"]);
+        assert_eq!(n.fix(0).unix, 1_798_761_600 + 600);
     }
 
     #[test]

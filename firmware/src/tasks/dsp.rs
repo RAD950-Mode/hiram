@@ -17,7 +17,6 @@
 
 use crate::chan::DSP;
 use crate::hal::{adc, audio, clock};
-use core::cell::RefCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use embassy_futures::select::{select, select4, Either, Either4};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
@@ -82,10 +81,8 @@ pub static AFSK_DONE: Signal<M, bool> = Signal::new();
 pub static TXTEST: Signal<M, Option<(ferrite_core::txtest::Gen, ferrite_core::txeq::Eq)>> = Signal::new();
 /// One capture half, ms (the blocks [`audio::ADC_HALF`] marks: 8 ms, decision 358).
 const HALF_MS: u32 = BLOCK_IN as u32 * 1_000 / ferrite_core::audio::ADC_HZ;
-/// SSTV-2: received rows for the UI task, a ring of four (it takes each within a few ms; rows come 75 ms apart at
-/// the soonest), and the events naming them (`ferrite_core::sstv::Event`).
-pub static SSTV_ROWS: embassy_sync::blocking_mutex::Mutex<M, RefCell<[[u16; ferrite_core::sstv::WIDTH]; 4]>> =
-    embassy_sync::blocking_mutex::Mutex::new(RefCell::new([[0; ferrite_core::sstv::WIDTH]; 4]));
+/// SSTV-2: received rows for the UI task are in `ferrite_core::sstv::ROW_RING`, each held until the store has written
+/// it (they come 75 ms apart at the soonest); the events name them (`ferrite_core::sstv::Event`).
 pub static SSTV_EV: Channel<M, ferrite_core::sstv::Event, 8> = Channel::new();
 /// SSTV-5: a picture to send on the transmission the UI task just keyed; stop it (SSTV-5.4); its end (true: all of
 /// it); and the frame being sent.
@@ -490,18 +487,22 @@ fn acars_found(b: &[u8]) {
 #[inline(never)]
 fn sstv_found(f: Found) {
     use ferrite_core::sstv::Event;
-    static NEXT: AtomicU32 = AtomicU32::new(0);
     let ev = match f {
         Found::SstvStart(vis) => Event::Start(vis),
         Found::SstvEnd(whole) => Event::End(whole),
-        Found::SstvLine(y, px) => {
-            let i = NEXT.fetch_add(1, Relaxed) % 4;
-            SSTV_ROWS.lock(|r| r.borrow_mut()[i as usize] = *px);
-            Event::Line(y, i as u8)
-        }
+        Found::SstvLine(y, px) => match ferrite_core::sstv::ROW_RING.put(px) {
+            Some(i) => Event::Line(y, i),
+            None => {
+                DROPPED.fetch_add(1, Relaxed); // every place still waiting for its write
+                return;
+            }
+        },
         _ => return,
     };
     if SSTV_EV.try_send(ev).is_err() {
+        if let Event::Line(_, i) = ev {
+            ferrite_core::sstv::ROW_RING.free(i);
+        }
         DROPPED.fetch_add(1, Relaxed);
     }
 }
@@ -845,8 +846,10 @@ struct FlashPic {
     /// (Robot 36's 240 from the middle of 256).
     lines: u16,
     skip: u16,
-    rows: [[u8; ferrite_core::sstv::ROW_LEN]; 4],
+    /// The rows kept in `ferrite_core::sstv::ROW_RING` while the picture goes out (nothing is received then).
     tag: [u16; 4],
+    /// The test card's row going out, and its number.
+    card: (u16, ferrite_core::sstv::CardRow),
 }
 
 impl FlashPic {
@@ -859,7 +862,7 @@ impl FlashPic {
         }
         // SSTV-5.3: the picture's own middle (a 256-line one sent in Robot 36 loses 8 at each end; a 240-line one none).
         let skip = lines.saturating_sub(mode.lines) / 2;
-        FlashPic { src: s.src, call: s.call, lines, skip, rows: [[0x80; ferrite_core::sstv::ROW_LEN]; 4], tag: [u16::MAX; 4] }
+        FlashPic { src: s.src, call: s.call, lines, skip, tag: [u16::MAX; 4], card: (0, ferrite_core::sstv::CardRow::new(0, &s.call)) }
     }
 
     fn row_of(&self, y: usize) -> u16 {
@@ -887,7 +890,8 @@ impl FlashPic {
                 continue;
             }
             let Some(k) = (0..4).find(|&k| !want.clone().any(|w| self.row_of(w as usize) == self.tag[k])) else { return };
-            if crate::store::part_read(ferrite_core::sstv::row_addr(self.src, r), &mut self.rows[k]) {
+            self.tag[k] = u16::MAX;
+            if ferrite_core::sstv::ROW_RING.sending(k, |b| crate::store::part_read(ferrite_core::sstv::row_addr(self.src, r), b)) {
                 self.tag[k] = r;
             }
         }
@@ -897,11 +901,15 @@ impl FlashPic {
 impl usstv::Picture for FlashPic {
     fn rgb(&mut self, x: usize, y: usize) -> (u8, u8, u8) {
         if self.src == ferrite_core::sstv::TEST_CARD {
-            return ferrite_core::sstv::test_card(x, self.row_of(y) as usize, &self.call);
+            let r = self.row_of(y);
+            if self.card.0 != r {
+                self.card = (r, ferrite_core::sstv::CardRow::new(r as usize, &self.call));
+            }
+            return self.card.1.px(x);
         }
         let r = self.row_of(y);
         match self.tag.iter().position(|&t| t == r) {
-            Some(k) => usstv::color::from565(u16::from_le_bytes([self.rows[k][2 * x], self.rows[k][2 * x + 1]])),
+            Some(k) => usstv::color::from565(ferrite_core::sstv::ROW_RING.px(k, x)),
             None => (128, 128, 128), // not read in time: grey
         }
     }

@@ -282,7 +282,7 @@ fn running_large(app: &mut App, lcd: &mut impl Panel, x: &XbLive, slots: &[ferri
         let _ = uwrite!(t, "{}h {}m", m / 60, m % 60);
     }
     if app.dirty(1, Mix::new().h(&x.state).h(&t).get()) {
-        let (border, fill) = if passing { (GREEN, rgb565(0x10, 0x22, 0x16)) } else { (LINE, SURFACE) };
+        let (border, fill) = if passing { (GREEN, ferrite_ui::theme::PASS_FILL) } else { (LINE, SURFACE) };
         ferrite_ui::canvas::banded(lcd, 6, 22 + w::TOP_DY, W - 12, 24, BG, |lcd| {
             lcd.fill_r(6, 22 + w::TOP_DY, W - 12, 24, 2, fill);
             lcd.frame_r(6, 22 + w::TOP_DY, W - 12, 24, 2, border);
@@ -436,7 +436,7 @@ pub(super) fn render_running(app: &mut App, lcd: &mut impl Panel, x: &XbLive, sl
         let _ = uwrite!(t, "{}h {}m", m / 60, m % 60);
     }
     if app.dirty(1, Mix::new().h(&x.state).h(&t).get()) {
-        let (border, fill) = if passing { (GREEN, rgb565(0x10, 0x22, 0x16)) } else { (LINE, SURFACE) };
+        let (border, fill) = if passing { (GREEN, ferrite_ui::theme::PASS_FILL) } else { (LINE, SURFACE) };
         ferrite_ui::canvas::banded(lcd, 6, 25, W - 12, 22, BG, |lcd| {
             lcd.fill_r(6, 25, W - 12, 22, 2, fill);
             lcd.frame_r(6, 25, W - 12, 22, 2, border);

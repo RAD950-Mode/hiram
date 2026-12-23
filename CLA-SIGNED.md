@@ -15,3 +15,4 @@ Everyone below agreed to the contributor agreement in [CLA.md](CLA.md), which co
 | DK1DA | [DK1DA](https://github.com/DK1DA) | Dec 16, 2026 | 1 | [ferrite#34](https://github.com/FerriteFW/ferrite/issues/34#issuecomment-7760744845) |
 | mmmurf | [mmmurf](https://github.com/mmmurf) | Dec 16, 2026 | 1 | [ferrite#651](https://github.com/FerriteFW/ferrite/issues/651#issuecomment-7785584241) |
 | Olgierd | [olgierd](https://github.com/olgierd) | Dec 20, 2026 | 1 | [ferrite#693](https://github.com/FerriteFW/ferrite/pull/693#issuecomment-7885857959) |
+| cmiami | [cmiami](https://github.com/cmiami) | Dec 22, 2026 | 1 | [ferrite#773](https://github.com/FerriteFW/ferrite/pull/773) |

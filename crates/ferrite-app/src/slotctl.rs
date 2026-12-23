@@ -36,6 +36,11 @@ pub struct SlotChange {
     /// The repeater shift or split, as the slot's record keeps it: (signed shift in 10 Hz, 0 simplex; false) or
     /// (the TX frequency; true), as MENU 5 sets it ([`App::set_shift`], [`App::set_split`]).
     pub offset: Option<(i32, bool)>,
+    /// The squelch level, 0-9, as SIDE1 + knob sets it (SQL-3): a channel on Global moves the slot's level and stays
+    /// on Global.
+    pub squelch: Option<u8>,
+    /// The VFO's step, a position in [`crate::slot::STEPS`] (VFO-8: a VFO's only).
+    pub step: Option<u8>,
     /// To the slot's VFO, as V/M from a channel (the VFO keeps its own frequency unless `freq` is given).
     pub vfo: bool,
     /// Make it the active slot, as the SLOT key.
@@ -127,6 +132,15 @@ impl App {
         if ch.power.is_some_and(|p| p > 2) {
             return Err("power: low, mid or high");
         }
+        if ch.squelch.is_some_and(|l| l > 9) {
+            return Err("sql: 0 to 9");
+        }
+        if ch.step.is_some_and(|i| i as usize >= crate::slot::STEPS.len()) {
+            return Err("step: one of the radio's steps");
+        }
+        if ch.step.is_some() && !ch.vfo && self.slots[s as usize].on_channel() {
+            return Err("step: VFO only; add vfo (VFO-8)");
+        }
         if ch.touches_slot() {
             if self.radio.keyed.is_some() {
                 return Err("transmitting: nothing changes while keyed (TX-22)");
@@ -200,6 +214,14 @@ impl App {
         if let Some(t) = ch.rx_tone {
             tones::set(self, true, t);
         }
+        if let Some(i) = ch.step {
+            // after the frequency and the mode: a new band brings its own (NAV-2)
+            let d = i as i32 - self.slots[s as usize].cfg().step as i32;
+            self.change(Item::Step, d);
+        }
+        if let Some(l) = ch.squelch {
+            self.step_squelch(l as i32 - self.sq_level(s) as i32);
+        }
         self.active = was;
         if ch.active && self.active != s {
             self.active = s; // NAV-5, the SLOT key
@@ -221,6 +243,7 @@ impl App {
 
     /// LINK-68: tunes slot `s` as home's keys would with it active, or refuses with the reason (nothing changed).
     /// The active slot stays as it was, except for a scan's start: the scanned slot becomes the active one.
+    #[inline(never)]
     pub fn slot_tune(&mut self, s: u8, t: Tune, store: &impl ChannelStore) -> Result<(), &'static str> {
         use crate::screens::home;
         if s as usize >= SLOTS {

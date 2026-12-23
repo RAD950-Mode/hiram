@@ -66,6 +66,8 @@ pub(super) struct T {
     pub fb: FrameBuffer,
     pub live: LiveAll,
     pub dev: Device,
+    /// Every state drawn, drawn again in every theme: text under its contrast floor fails the test (DISP-8).
+    pub audit: crate::tests::contrast::Audit,
 }
 
 #[allow(dead_code)]
@@ -78,7 +80,7 @@ impl T {
             dev.battery_mv = 13_800; // the RM-08's supply
         }
         ferrite_ui::clipcheck::start(); // text cut off fails the test (Drop below)
-        T { app, t: 1000, s: Sample::new(), fb: FrameBuffer::new(), live: LiveAll::default(), dev }
+        T { app, t: 1000, s: Sample::new(), fb: FrameBuffer::new(), live: LiveAll::default(), dev, audit: Default::default() }
     }
 
     pub fn press(&mut self, k: Key, hold: u32) {
@@ -181,6 +183,7 @@ impl T {
     pub fn draw(&mut self) {
         ferrite_ui::clipcheck::context(self.name());
         self.app.render(&mut self.fb, &self.live, &self.dev, &self.s);
+        self.audit.check(&mut self.app, &self.live, &self.dev, &self.s);
     }
 
     pub fn name(&self) -> &'static str {
@@ -289,6 +292,7 @@ impl T {
 /// also a check of the screens and states it draws.
 impl Drop for T {
     fn drop(&mut self) {
+        self.audit.finish();
         let clips = ferrite_ui::clipcheck::take();
         if !clips.is_empty() && !std::thread::panicking() {
             panic!("text cut off (shorten it, widen its field, or w::fit it when the cut is meant):\n{}", ferrite_ui::clipcheck::report(&clips));

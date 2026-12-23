@@ -49,6 +49,10 @@ use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
+/// The structured lines of the screens other than home (`row`, `sat`, `setup`, ...) are for the PC's UI tests: bench
+/// builds and the simulator have them. A user build's Live View reads the drawn texts (LINK-19.5), so it leaves them out.
+const SCREEN_LINES: bool = cfg!(any(feature = "bench", not(target_os = "none")));
+
 /// Line `i` of the description into `out`; false past the last.
 #[cfg(not(feature = "pixel-mirror"))]
 pub fn line<S: ChannelStore>(app: &App, st: &S, dev: &Device, live: &LiveAll, i: u16, out: &mut Line) -> bool {
@@ -597,10 +601,10 @@ fn describe<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         }
     }
     if !d.bare {
-        if matches!(app.screen, screens::Screen::Home) {
-            body_home(app, cx, d);
-        } else {
+        if SCREEN_LINES {
             body(app, cx, d);
+        } else if matches!(app.screen, Screen::Home) {
+            home_lines(app, cx, d);
         }
     }
     if let Some(l) = d.ln() {
@@ -649,7 +653,7 @@ fn table<S: ChannelStore>(app: &App, cx: &Cx<S>, t: &screens::table::Table<()>, 
 }
 
 #[inline(never)]
-fn body_home<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
+fn home_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
     for s in 0..SLOTS as u8 {
         card(app, cx, s, d);
         bcast_line(app, cx, s, d);
@@ -663,7 +667,7 @@ fn body_home<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
 fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
     use screens::*;
     match app.screen {
-        Screen::Home => {}
+        Screen::Home => home_lines(app, cx, d),
         Screen::Quick(qk) => {
             if quick::fm_rows(app) {
                 // BCR-28, BCR-31: FM's own rows, then the saved stations and More
@@ -780,6 +784,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 kq(l, "kept", crate::text::load(kept).as_bytes());
             }
         }
+        #[cfg(not(target_os = "none"))]
         Screen::Coming(c) => {
             if let Some(l) = d.ln() {
                 let mut h = Buf::<32>::new();
@@ -963,11 +968,11 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 kq(l, "note", note.as_bytes());
             }
         }
-        Screen::ToneSearch(ts) => {
+        Screen::Probe(ts) if !ts.count => {
             // TSRCH-2: the tone found ("" while searching), the slot's signal, the question, the last hits
             if let Some(l) = d.ln() {
                 let mut t = Buf::<16>::new();
-                crate::slot::tone_text(ts.shown(app, cx.live), &mut t);
+                crate::slot::tone_text(ts.shown(app, cx.live).tone, &mut t);
                 l.push(b"tsearch");
                 slot_word(l, ts.slot);
                 kq(l, "found", t.as_bytes());
@@ -1000,14 +1005,25 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 kn(l, "length", fx.secs() as u32);
             }
         }
-        Screen::Counter(c) => {
-            // TSRCH-6, TSRCH-11: the frequency (0 while listening) and level shown, live or the last hit's, held
+        Screen::Probe(c) => {
+            // TSRCH-6, TSRCH-11: the frequency (0 while listening) and level shown, live or the last hit's, held;
+            // TSRCH-18: its tone ("" not known, "none"), and whether it asks about TX
             if let Some(l) = d.ln() {
-                let (f, rssi, now) = c.shown(app, cx.live);
+                let sh = c.shown(app, cx.live);
+                let (f, rssi, now) = (sh.f, sh.rssi, sh.now);
                 l.push(b"counter freq=");
                 mhz(l, f);
                 kq(l, "s", if f == 0 { Buf::new() } else { w::s_text(rssi) }.as_bytes());
                 kns(l, "meter live hold", &[if f == 0 { 0 } else { w::meter_level(rssi) as u32 }, now as u32, c.hold as u32]);
+                let mut t = Buf::<16>::new();
+                match sh.word() {
+                    Some(w) => crate::slot::tone_text(w, &mut t),
+                    None if sh.tone != 0 => t.set(b"none"),
+                    None => {}
+                }
+                kq(l, "tone", t.as_bytes());
+                kn(l, "ask", c.ask_tx as u32);
+                kn(l, "raw", c.measured(cx.live)); // as measured, 10 Hz units (0: nothing live, or held)
             }
         }
         Screen::Permit(p) => {
@@ -1452,6 +1468,7 @@ fn xb_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, c: screens::xb::Crossband, d
 /// The zones page (CHAN-27 to CHAN-30): `head`, the Nearby row and the zone rows on the page (`row 0 "name" "value"`
 /// with `kind=nearby` or `kind=zone` and `chips="A SCAN HID"`), the preview (`preview "NAME" "state"`, a `pvrow
 /// "name" "place" "freq"` per channel, `pvfoot "..."`); the zone editor's rows as a list's.
+#[inline(never)]
 fn zones_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, z: screens::zones::Zones, d: &mut Desc) {
     use screens::zones::*;
     let st = cx.store;
@@ -1764,8 +1781,7 @@ pub fn id(s: Screen) -> &'static str {
         Screen::Emergency(_) => "Emergency",
         Screen::Scan(_) => "Scan",
         Screen::Scope(_) => "Scope",
-        Screen::ToneSearch(_) => "ToneSearch",
-        Screen::Counter(_) => "Counter",
+        Screen::Probe(p) => if p.count { "Counter" } else { "ToneSearch" },
         Screen::Crossband(_) => "Crossband",
         Screen::Squelch(_) => "Squelch",
         Screen::Permit(_) => "Permit",
@@ -1779,6 +1795,7 @@ pub fn id(s: Screen) -> &'static str {
         Screen::Hf(_) => "Hf",
         Screen::Alert(_) => "Alert",
         Screen::MsgCard(_) => "MsgCard",
+        #[cfg(not(target_os = "none"))]
         Screen::Coming(_) => "Coming",
         Screen::Log(_) => "Log",
         Screen::Options(_) => "Options",
@@ -1874,6 +1891,7 @@ pub fn key_line(i: u16, out: &mut Line) -> bool {
 /// Console's debug info: the build, the MCU, the SPI flash and the store's mount, calibration, the chips, what is
 /// stored, power, GPS, Bluetooth and the last restart. No callsign, position or other personal data. False past the
 /// last line.
+#[inline(never)]
 pub fn radio_line<S: ChannelStore>(app: &App, st: &S, dev: &Device, i: u16, l: &mut Line) -> bool {
     use ferrite_core::msg::{CalFault, CalState};
     let t = &dev.selftest;

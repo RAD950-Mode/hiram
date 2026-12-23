@@ -313,11 +313,11 @@ impl View for PosEntry {
         }
         app.row1(lcd, 4, b"From GPS", f.as_bytes(), false, self.row == 4, false);
         let note = if self.row == 4 {
-            txt!("OK keeps the current GPS fix as the fixed position.", rm08 = "Push or MENU keeps the current GPS fix as the fixed position.")
+            txt!("OK keeps the current GPS fix as the fixed position.", rm08 = "Push keeps the GPS fix.")
         } else if self.row == 3 {
-            txt!("OK types a grid square: its centre is used. # clears it.", rm08 = "Push or MENU types a grid square: its centre is used. # clears it.")
+            txt!("OK types a grid square: its centre is used. # clears it.", rm08 = "Push types a grid square.")
         } else {
-            txt!("Used when there is no GPS fix (APRS, Nearby). # clears it.")
+            txt!("Used when there is no GPS fix (APRS, Nearby). # clears it.", rm08 = "Used if no GPS fix. # clears")
         };
         app.help_txt(lcd, crate::screens::geometry::posentry::HELP.0, crate::screens::geometry::posentry::HELP.1, note, b"MENU 0 6 9");
     }

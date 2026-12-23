@@ -28,7 +28,7 @@ pub(super) fn render(this: Sstv, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
         // what a shorter picture (or none) leaves, cleared
         if height < H || target < height {
             let top = if total == 0 { 0 } else { target };
-            ferrite_ui::canvas::banded(lcd, 0, TOP + top, 240, H - top, BG, |lcd| {
+            ferrite_ui::canvas::banded(lcd, 0, TOP + top, 240, H - top, BG, move |lcd| {
                 if total == 0 {
                     w::field(lcd, 8, 224, TOP + 80, TOP + 104, TOP + 97, b"No picture", const { &w::st(&UI_12, DIM, BG, Align::Center) });
                 }
@@ -42,17 +42,17 @@ pub(super) fn render(this: Sstv, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
     let (mut l1, mut l2, mut l3) = (Buf::<40>::new(), Buf::<40>::new(), Buf::<40>::new());
     Sstv::info(app, st, this.send, &mut l1, &mut l2, &mut l3);
     if app.dirty(R_INFO, Mix::new().h(&l1).h(&this.send.is_some()).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, 218, 240, 24, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, 218, 240, 24, BG, move |lcd| {
             w::field(lcd, 8, 224, 220, 240, 235, l1.as_bytes(), const { &w::st(&UI_12B, TEXT, BG, Align::Left) });
         });
     }
     if app.dirty(R_SUB, Mix::new().h(&l2).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, 242, 240, 22, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, 242, 240, 22, BG, move |lcd| {
             w::field(lcd, 8, 224, 244, 262, 257, l2.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
         });
     }
     if app.dirty(R_NOTE, Mix::new().h(&l3).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, 266, 240, 22, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, 266, 240, 22, BG, move |lcd| {
             w::field(lcd, 8, 224, 268, 286, 281, l3.as_bytes(), const { &w::st(&UI_12, DIM, BG, Align::Left) });
         });
     }
@@ -83,7 +83,7 @@ pub(crate) fn render_tx(app: &mut App, lcd: &mut impl Panel, st: &impl ChannelSt
     let mut title = Buf::<40>::new();
     let _ = ufmt::uwrite!(title, "Sending {}", sstv::mode_name(t.vis));
     if app.dirty(R_INFO, Mix::new().h(&0x55u8).h(&title).h(&f).h(&side).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, TOP + TX_H + 4, 240, 62, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, TOP + TX_H + 4, 240, 62, BG, move |lcd| {
             let y = TOP + TX_H + 4;
             lcd.text4(8, y + 18, title.as_bytes(), &UI_15B, TEXT, BG);
             let sw = text4_width(side.as_bytes(), &UI_12);
@@ -96,7 +96,7 @@ pub(crate) fn render_tx(app: &mut App, lcd: &mut impl Panel, st: &impl ChannelSt
     let left = mode_secs(t.vis).saturating_sub(app.now.wrapping_sub(t.at_ms) / 1000);
     if app.dirty(R_SUB, Mix::new().h(&line).h(&frames).h(&left).get()) {
         let y = TOP + TX_H + 70;
-        ferrite_ui::canvas::banded(lcd, 0, y, 240, 40, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, y, 240, 40, BG, move |lcd| {
             lcd.fill_r(8, y + 2, 224, 8, 4, LINE);
             let wd = (224 * line as i32 / frames as i32).clamp(8, 224);
             lcd.fill_r(8, y + 2, wd, 8, 4, BLUE);

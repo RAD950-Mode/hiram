@@ -17,6 +17,7 @@ use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
 /// [`Transmit`]'s screen: the keyed slot's card, its mic and timeout bars, the other slots.
+#[inline(never)]
 pub(super) fn render_transmit(this: Transmit, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let live = cx.live;
     let s = this.slot;

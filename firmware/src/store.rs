@@ -25,6 +25,7 @@ use embassy_sync::once_lock::OnceLock;
 use embassy_sync::signal::Signal;
 use embassy_time::Timer;
 use ferrite_app::radio_data::RadioData;
+use ferrite_radio::flash::{self, sus_of, Sus, Wire};
 use ferrite_store::{FlashStore, Nor, NorError};
 use uradio_bus::{Delay, Spi};
 use w25q::W25q;
@@ -35,32 +36,7 @@ const SECTOR_ERASE: u8 = 0x20;
 const WRITE_ENABLE: u8 = 0x06;
 const READ_STATUS1: u8 = 0x05;
 const READ_STATUS2: u8 = 0x35;
-const SUSPEND: u8 = 0x75;
 const RESUME: u8 = 0x7A;
-/// tSUS: the longest a suspend takes (Winbond and Zbit alike).
-const T_SUS_US: u32 = 20;
-
-/// SAFE-1.3: how a maker's chip shows a suspend, and how long after a resume the next suspend may come.
-#[derive(Clone, Copy)]
-pub(crate) struct Sus {
-    /// Status 2's suspend bits.
-    mask: u8,
-    /// tRS: the least time from a resume to the next suspend.
-    t_rs_us: u32,
-}
-
-/// SAFE-1.3: the chips whose suspend we know, by JEDEC maker byte. Winbond keeps one SUS bit, status 2's bit 7, for
-/// both; Zbit has two, SUS1 (bit 7) for an erase and SUS2 (bit 2) for a program, and wants 200 us from a resume to
-/// the next suspend (ZB25VQ32D sections 6.2.8 and 8.5; Winbond's is 20 us). Zbit is every one of Alex's radios.
-pub(crate) fn sus_of(maker: u8) -> Option<Sus> {
-    match maker {
-        0xEF => Some(Sus { mask: 0x80, t_rs_us: 20 }),
-        0x5E => Some(Sus { mask: 0x84, t_rs_us: 200 }),
-        _ => None,
-    }
-}
-/// The longest a read waits for a program or erase it can't suspend (several times a slow sector erase).
-const WAIT_READ_US: u32 = 2_000_000;
 
 /// Nothing is ever written to the SPI flash, and the store is never mounted (the settings are the defaults, in RAM for
 /// the power-on): the bring-up build.
@@ -104,20 +80,6 @@ impl Chip {
         s
     }
 
-    /// SAFE-1.3: until the chip's program or erase ends (busy-polled, as stock does), or [`WAIT_READ_US`].
-    fn wait_idle(spi: &mut Flash) -> ferrite_store::Result {
-        let mut t = 0;
-        while Self::status(spi, READ_STATUS1) & 1 != 0 {
-            if t >= WAIT_READ_US {
-                return Err(NorError);
-            }
-            BusyDelay.delay_us(20);
-            t += 20;
-        }
-        ferrite_core::flashstats::add(&ferrite_core::flashstats::WAIT_US, t);
-        Ok(())
-    }
-
     fn start(&mut self, op: u8, addr: u32, data: &[u8]) -> ferrite_store::Result {
         // A read-only build (bring-up) never programs or erases, whatever asks (the store isn't even mounted there).
         if READ_ONLY {
@@ -138,51 +100,44 @@ impl Chip {
     }
 }
 
+/// The chip on its bus, for the read's rules (`ferrite_radio::flash`, host-tested).
+struct OnSpi<'a>(&'a mut Flash);
+
+impl Wire for OnSpi<'_> {
+    fn command(&mut self, op: u8) {
+        Chip::command(self.0, op);
+    }
+
+    fn status(&mut self, op: u8) -> u8 {
+        Chip::status(self.0, op)
+    }
+
+    fn data(&mut self, addr: u32, buf: &mut [u8]) {
+        self.0.select(true);
+        Chip::command_addr(self.0, READ, addr);
+        self.0.read(buf);
+        self.0.select(false);
+    }
+
+    fn delay_us(&mut self, us: u32) {
+        BusyDelay.delay_us(us);
+    }
+}
+
 impl Nor for Chip {
     fn read(&mut self, addr: u32, buf: &mut [u8]) -> ferrite_store::Result {
         if addr.checked_add(buf.len() as u32).is_none_or(|e| e > self.size) {
             return Err(NorError);
         }
-        let active = self.active;
         let spi = self.spi.as_mut().ok_or(NorError)?;
-        let busy = active && Self::status(spi, READ_STATUS1) & 1 != 0;
-        // SAFE-1.3: another maker's chip: wait for the program or erase to end (stock's way), then read.
-        if busy && self.sus.is_none() {
-            Self::wait_idle(spi)?;
-            self.active = false;
-        }
-        // A program or erase running on a Winbond or Zbit chip: suspend it for the read (its own bytes are never read
-        // meanwhile). Once a suspend is sent a resume always follows, whatever the status bits said: a chip that
-        // finished by itself ignores it, and one whose suspend bit we misread is never left suspended.
-        let sus = self.sus.filter(|_| busy);
-        if let Some(k) = sus {
-            Self::command(spi, SUSPEND);
-            let mut t = 0;
-            while Self::status(spi, READ_STATUS2) & k.mask == 0 && Self::status(spi, READ_STATUS1) & 1 != 0 && t < 4 * T_SUS_US {
-                BusyDelay.delay_us(2);
-                t += 2;
-            }
-            // The suspend didn't take: never read a busy chip (it answers 0xFF or garbage); wait for it instead.
-            if Self::status(spi, READ_STATUS1) & 1 != 0 {
-                Self::wait_idle(spi)?;
-                self.active = false;
-            }
-        }
-        spi.select(true);
-        Self::command_addr(spi, READ, addr);
-        spi.read(buf);
-        spi.select(false);
-        {
-            use ferrite_core::flashstats::*;
-            add(&READS, 1);
-            add(&READ_BYTES, buf.len() as u32);
-            if sus.is_some() {
-                add(&SUSPENDS, 1);
-            }
-        }
-        if let Some(k) = sus {
-            Self::command(spi, RESUME);
-            BusyDelay.delay_us(k.t_rs_us);
+        // SAFE-1.3: a program or erase under way is suspended or waited for (its own bytes are never read meanwhile)
+        let did = flash::read(&mut OnSpi(spi), self.sus, &mut self.active, addr, buf).ok_or(NorError)?;
+        use ferrite_core::flashstats::*;
+        add(&READS, 1);
+        add(&READ_BYTES, buf.len() as u32);
+        add(&WAIT_US, did.waited_us);
+        if did.suspended {
+            add(&SUSPENDS, 1);
         }
         Ok(())
     }
@@ -249,7 +204,7 @@ pub fn make() -> (Option<(u32, u32)>, &'static Store) {
     let mut flash = Flash::new();
     Chip::command(&mut flash, 0xAB);
     BusyDelay.delay_us(50);
-    let _ = Chip::wait_idle(&mut flash);
+    let _ = flash::wait_idle(&mut OnSpi(&mut flash));
     let (spi, id) = match W25q::new(flash, &mut BusyDelay, WRITE_OK) {
         Ok(mut f) => {
             let id = (f.jedec_id(), f.size());
@@ -260,7 +215,7 @@ pub fn make() -> (Option<(u32, u32)>, &'static Store) {
                 if Chip::status(&mut spi, READ_STATUS2) & k.mask != 0 {
                     Chip::command(&mut spi, RESUME);
                     BusyDelay.delay_us(k.t_rs_us);
-                    let _ = Chip::wait_idle(&mut spi);
+                    let _ = flash::wait_idle(&mut OnSpi(&mut spi));
                 }
             }
             (Some(spi), Some(id))

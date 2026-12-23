@@ -413,7 +413,7 @@ pub fn label(code: [u8; 2]) -> Label {
 fn labels() -> impl Iterator<Item = Label> {
     crate::strtab::items(LABELS).filter_map(|r| {
         let b = r.as_bytes();
-        let (tag, meaning) = r.get(3..)?.split_once(' ')?;
+        let (tag, meaning) = crate::strtab::cut(r.get(3..)?, " ")?;
         Some(Label { code: [*b.first()?, *b.get(1)?], tag, meaning })
     })
 }

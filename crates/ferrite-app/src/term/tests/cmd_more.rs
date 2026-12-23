@@ -162,3 +162,113 @@ fn slot_line_gone_channel_and_scanning() {
     let s = String::from_utf8_lossy(l.as_bytes()).into_owned();
     assert!(s.starts_with("A* ch 10 "), "{s}");
 }
+
+/// Every line `choices` answers with.
+fn choices<S: ChannelStore + Apply>(r: &mut Rig<S>, p: &str) -> Vec<String> {
+    let l = match cmd::run(&mut r.app, &r.store, &r.dev, format!("choices {p}").as_bytes(), false) {
+        Ok(cmd::Done::List(l)) => l,
+        r => panic!("{p}: {:?}", r.map(|_| ()).map_err(|m| String::from_utf8_lossy(m.as_bytes()).into_owned())),
+    };
+    let mut b = cmd::Line::new();
+    (0..400).map_while(|i| cmd::list_line(&r.app, &r.store, &r.dev, &r.live, l, i, &mut b).then(|| String::from_utf8_lossy(b.as_bytes()).into_owned())).collect()
+}
+
+/// TERM-55 (ferrite#816): `choices` lists exactly the values the knob reaches, for every setting, in the states that
+/// change a list (Tracker, a custom path, a boot text of the owner's), with the one in use marked; and nothing on
+/// the radio is changed, sent or written by asking.
+#[test]
+fn choices_are_what_the_knob_reaches() {
+    use crate::screens::groups;
+    for state in 0..3 {
+        let mut r = Rig::main();
+        match state {
+            1 => r.app.set_aprs_select(1),
+            2 => {
+                r.app.set_aprs_custom_path(b"WIDE2-2");
+                r.app.set.pon_text.set(b"HELLO");
+            }
+            _ => {}
+        }
+        while r.app.pop_cmd().is_some() {}
+        while r.app.pop_write().is_some() {}
+        let mut listed = 0;
+        for p in groups::settable() {
+            let path: Vec<String> = core::iter::once(0u8).chain(p.iter().copied()).map(|x| format!("{x}")).collect();
+            let path = path.join(" ");
+            if super::super::blocked(p) {
+                assert!(run(&mut r, &format!("choices {path}")).is_err(), "{path}: changes only on the radio");
+                continue;
+            }
+            let set = *r.app.set;
+            let got = choices(&mut r, &path);
+            assert!(*r.app.set == set && r.app.pop_cmd().is_none() && r.app.pop_write().is_none(), "{path}: asking changed something");
+            let text = |r: &Rig<_>| {
+                let mut b = Buf::<24>::new();
+                groups::wired(&r.app, &r.dev, p, &mut b);
+                String::from_utf8_lossy(b.as_bytes()).into_owned()
+            };
+            assert!(got[0].starts_with(&format!("{path} ")) && got[0].ends_with(&format!(": {}", text(&r))), "{path}: {}", got[0]);
+            if groups::typed(p).is_some() {
+                assert!(got.len() == 2 && got[1].starts_with("typed: "), "{path}: {got:?}");
+                continue;
+            }
+            assert_eq!(got[1..].iter().filter(|l| l.starts_with("* ")).count(), 1, "{path}: the one in use: {got:?}");
+            let mut want = std::collections::BTreeSet::new();
+            for d in [1, -1] {
+                for _ in 0..80 {
+                    want.insert(text(&r).replace("Auto: on", "Auto"));
+                    groups::change(&mut r.app, p, d);
+                }
+            }
+            if groups::refusal(&r.app, p).is_none() {
+                let have: std::collections::BTreeSet<_> = got[1..].iter().map(|l| String::from(&l[2..])).collect();
+                assert_eq!(have, want, "{path}");
+                assert_eq!(have.len(), got.len() - 1, "{path}: a value twice");
+            }
+            listed += 1;
+            while r.app.pop_cmd().is_some() {}
+            while r.app.pop_write().is_some() {}
+            // as it was, for the next
+            r = Rig::main();
+            match state {
+                1 => r.app.set_aprs_select(1),
+                2 => {
+                    r.app.set_aprs_custom_path(b"WIDE2-2");
+                    r.app.set.pon_text.set(b"HELLO");
+                }
+                _ => {}
+            }
+            while r.app.pop_cmd().is_some() {}
+            while r.app.pop_write().is_some() {}
+        }
+        assert!(listed > 90, "{listed}");
+    }
+}
+
+/// TERM-55: a page, a setting changed only on the radio and a number that isn't one are refused; asking is a read
+/// (TERM-25).
+#[test]
+fn choices_refusals() {
+    let mut r = Rig::main();
+    for p in ["0 5 1", "0 9 3 1", "0 9 4", "0 8 8 5"] {
+        assert!(run(&mut r, &format!("choices {p}")).unwrap_err().contains("not a setting changed from here"), "{p}");
+    }
+    assert!(run(&mut r, "choices").is_err() && run(&mut r, "choices 0 7 1 9").is_err());
+    assert!(!cmd::writes(b"choices 0 7 1 1"));
+}
+
+/// TERM-55 (ferrite#816): `set` with a value the setting doesn't have says what it can be and touches nothing: it
+/// stepped the live setting through every value, each sent to the radio.
+#[test]
+fn a_wrong_value_changes_nothing() {
+    use crate::screens::groups;
+    for p in groups::settable().filter(|p| !super::super::blocked(p) && groups::typed(p).is_none()) {
+        let mut r = Rig::main();
+        while r.app.pop_cmd().is_some() {}
+        while r.app.pop_write().is_some() {}
+        let set = *r.app.set;
+        let path: Vec<String> = p.iter().map(|x| format!("{x}")).collect();
+        assert!(run(&mut r, &format!("set 0 {} ?", path.join(" "))).is_err(), "{p:?}");
+        assert!(*r.app.set == set && r.app.pop_cmd().is_none() && r.app.pop_write().is_none(), "{p:?}: changed by a wrong value");
+    }
+}

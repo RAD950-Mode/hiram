@@ -58,7 +58,7 @@ impl App {
 pub(crate) fn field_box(lcd: &mut impl Panel, x: i32, y: i32, w_: i32, h: i32, label: &[u8], value: &[u8], focused: bool, cursor: bool) {
     let (bg, border) = if focused { (FOCUS, BLUE) } else { (BG, LINE) };
     let lc = if focused { BLUE } else { SUB };
-    ferrite_ui::canvas::banded(lcd, x, y, w_, h, BG, |lcd| {
+    ferrite_ui::canvas::banded(lcd, x, y, w_, h, BG, move |lcd| {
         lcd.fill_r(x, y, w_, h, 2, bg);
         let two = h >= 36 && !label.is_empty();
         let (vx, vb) = if two {
@@ -94,7 +94,7 @@ pub(crate) fn picker(lcd: &mut impl Panel, x: i32, y: i32, w_: i32, rows: i32, r
         text((cur + k).rem_euclid(n), &mut b);
         let base = ry + rh / 2 + BODY_MID;
         if k == 0 {
-            ferrite_ui::canvas::banded(lcd, x, ry, w_, rh, bg, |lcd| {
+            ferrite_ui::canvas::banded(lcd, x, ry, w_, rh, bg, move |lcd| {
                 lcd.fill_r(x, ry, w_, rh, 1, BLUE);
                 w::field(lcd, x + 8, w_ - 16, ry + 1, ry + rh - 1, base, b.as_bytes(), const { &w::st(&BODY_B, BLUE_FG, BLUE, Align::Center) });
             });

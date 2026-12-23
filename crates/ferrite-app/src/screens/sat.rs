@@ -66,11 +66,15 @@ impl SatScr {
     }
 }
 
-/// MENU 0 3 6 (SAT-1): the pass list; refused while transmitting or repeating, as HF mode.
+/// MENU 0 3 6 (SAT-1): the pass list; refused while transmitting or repeating, as HF mode,
+/// and with the active slot on 18-64 MHz.
 pub fn open(app: &mut App) -> Screen {
     if app.radio.keyed.is_some() || app.radio.mode == super::activity::Mode::Xb {
         app.show_toast(b"Satellites", if app.radio.keyed.is_some() { b"not keyed" } else { b"stop repeater first" }, false);
         return app.screen;
+    }
+    if app.relay_refuses(super::activity::Mode::Sat) {
+        return app.screen; // SAT-1.1
     }
     Screen::Sat(SatScr::LIST)
 }

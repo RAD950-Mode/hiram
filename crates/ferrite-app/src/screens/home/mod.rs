@@ -462,6 +462,8 @@ impl View for Home {
             (Key::Menu, Short) => app.screen = Screen::Quick(super::quick::Quick { row: 0 }), // MENU-1
             (Key::Menu, Long) => app.screen = Screen::Advanced(super::advanced::Advanced { row: 0, from_quick: false }), // MENU-2
             (Key::Side(2), Short) => super::scan::side2(app, store), // SCAN-1
+            // SCAN-1.1: BACK returns to a running scan's screen, without stopping it (it does nothing otherwise)
+            (Key::Exit, Short) if super::scan::reopen(app) => {}
             // KEY-22: SIDE2 held alone opens the frequency counter when it comes up; SIDE2 + knob or ▲▼ (big
             // steps) never does, whenever the knob turns.
             (Key::Side(2), LongUp) => app.open(Dest::Counter),

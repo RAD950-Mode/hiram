@@ -15,7 +15,7 @@ pub(crate) fn big_title(y: i32) -> (&'static ferrite_ui::font4::Font4, i32) {
 pub(crate) fn head_at(lcd: &mut impl Panel, y: i32, left: &[u8], right: &[u8]) {
     let rw = text4_width(right, &BODY);
     // in bands: the old line goes straight to the new (DISP-25)
-    ferrite_ui::canvas::banded(lcd, 0, y, W, 21, BG, |lcd| {
+    ferrite_ui::canvas::banded(lcd, 0, y, W, 21, BG, move |lcd| {
         lcd.text4_rows(8, y + 14, w::fit(left, &BODY, W - 16 - rw - 12), &BODY, SUB, BG, y, y + 20);
         w::field(lcd, W - 8 - rw, rw + 8, y, y + 20, y + 14, right, const { &w::st(&BODY, SUB, BG, Align::Left) });
         lcd.fill(0, y + 20, W, 1, LINE);

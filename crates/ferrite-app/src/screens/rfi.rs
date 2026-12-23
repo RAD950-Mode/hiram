@@ -24,8 +24,8 @@ use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
-const CARD: u16 = 0x18E5;
-const CYAN: u16 = 0x07FF;
+const CARD: u16 = SURFACE;
+const CYAN: u16 = BLUE;
 const MUTED: u16 = 0x9CF3;
 const BAR_BG: u16 = 0x1082;
 const GREEN_BAR: u16 = 0x2688;

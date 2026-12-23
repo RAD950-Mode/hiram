@@ -603,7 +603,13 @@ class Link:
         raise TimeoutError("the radio is still asking its owner")
 
     def ok(self, ty, payload=b""):
-        s, rest = self.ask(ty, payload)
+        """A request that must succeed; `busy` (LINK-38.1: the store at long work) is asked again for 3 s."""
+        end = time.time() + 3
+        while True:
+            s, rest = self.ask(ty, payload)
+            if s != 7 or time.time() > end:
+                break
+            time.sleep(0.05)
         if s != 0:
             why = rest.decode("ascii", "replace") if s == 9 else ""
             sys.exit(f"0x{ty:02X}: {STATUS[s] if s < len(STATUS) else s} {why}".strip())
@@ -760,14 +766,10 @@ class Link:
             frame += item
         if len(frame) > 1:
             frames.append(bytes(frame))
-        if self.window <= 1:
+        if self.window <= 1 or what in (WAYPOINT, CONTACT):  # those aren't safe to send twice, so never two in flight
             sent = 0
             for fr in frames:
-                s, rest = self.ask(WRITE_MANY, fr)
-                if s != 0:
-                    done = rest[0] if rest and s in (7, 9, 10) else 0
-                    sys.exit(f"WRITE_MANY: {sent + done} written, then {why(s, rest[1:])}")
-                sent += rest[0]
+                sent += self._write_frame(fr, sent)
             return sent
         # LINK-41.1: `window` frames in flight; the radio takes the next from its UART's ring as it answers each, so
         # the store never waits for a round trip. In order: a refusal stops it (frames after it may have gone).
@@ -799,11 +801,45 @@ class Link:
                 continue
             s, rest = got
             flight.pop(0)
+            if s == 7:
+                # LINK-38.1: the store is at long work. The frames behind it are let finish, then this one goes again
+                # from its first record not written, and the ones after it (written again, they change nothing)
+                at = frames[k - len(flight) - 1]
+                end = time.time() + timeout
+                while time.time() < end and any(q not in early for q, _ in flight):
+                    early.update({q: (st, r) for t, q, st, r in self.answers() if t == WRITE_MANY | 0x80})
+                k, flight = k - len(flight), []
+                early.clear()
+                sent += self._write_frame(self._rest(at, rest[0] if rest else 0), sent) + (rest[0] if rest else 0)
+                continue
             if s != 0:
-                done = rest[0] if rest and s in (7, 9, 10) else 0
+                done = rest[0] if rest and s in (9, 10) else 0
                 sys.exit(f"WRITE_MANY: {sent + done} written, then {why(s, rest[1:])}")
             sent += rest[0]
         return sent
+
+    @staticmethod
+    def _rest(frame, done):
+        """A WRITE_MANY frame without its first `done` records."""
+        at = 1
+        for _ in range(done):
+            at += 3 + frame[at + 2]
+        return frame[:1] + frame[at:]
+
+    def _write_frame(self, frame, before=0):
+        """One WRITE_MANY, `busy` asked again for 3 s from the first record not written; how many records it wrote."""
+        done, end = 0, time.time() + 3
+        while True:
+            s, rest = self.ask(WRITE_MANY, frame)
+            n = rest[0] if rest and s in (0, 7, 9, 10) else 0
+            done += n
+            if s == 0:
+                return done
+            if s != 7 or time.time() > end:
+                sys.exit(f"WRITE_MANY: {before + done} written, then {why(s, rest[1:])}")
+            if n:
+                frame, end = self._rest(frame, n), time.time() + 3
+            time.sleep(0.05)
 
     def delete_many(self, what, idxs):
         """LINK-41.2: channels deleted several to a WRITE_MANY (records of length 0) when the radio says it can;

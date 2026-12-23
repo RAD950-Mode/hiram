@@ -153,7 +153,8 @@ impl View for Link {
         match self.page {
             LinkPage::Status => {
                 app.table(lcd, &STATUS, cx.live, dev, &(), None);
-                app.help_txt(lcd, 160, 48, txt!("Ferrite Console connects by cable or Bluetooth."), b"");
+                let (y, h) = crate::screens::geometry::link::HELP;
+                app.help_txt(lcd, y, h, txt!("Ferrite Console connects by cable or Bluetooth."), b"");
             }
             LinkPage::Progress => {
                 let pct = dev.link.write_pct.unwrap_or(100);

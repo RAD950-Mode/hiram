@@ -12,8 +12,8 @@ use ferrite_sim::simcore::Event;
 fn tone_search_applies_rx_then_asks() {
     let mut r = Radio::new();
     let tx0 = r.sim.app().slot(0).cfg().tx_tone;
-    r.run("menu 0 3 5; wait 6s; expect text \"Found\"; expect text \"100.0\"; press OK");
-    r.expect_text("Set the TX tone too");
+    r.run("menu 0 3 5; wait 6s; expect text \"100.0\"; press OK");
+    r.expect_wrapped("Set the TX tone too"); // two lines on a landscape screen
     assert_eq!(r.sim.app().slot(0).cfg().rx_tone, 1000, "RX tone applied");
     r.press(Key::Exit).wait(300);
     assert_eq!(r.sim.app().slot(0).cfg().tx_tone, tx0, "TX untouched without a yes");

@@ -62,6 +62,12 @@ def kb(n):
     return f"{n / 1024:.1f} KB"
 
 
+def change(n):
+    """A size change in KB with its sign, "0" when it rounds to nothing (never "-0.0")."""
+    t = f"{n / 1024:+.1f}"
+    return "0" if t in ("+0.0", "-0.0") else t
+
+
 # ---- the build ------------------------------------------------------------------------------------------------------
 
 def variant(key, build):
@@ -301,10 +307,10 @@ body{background:var(--bg);color:var(--fg);font:15px/1.5 system-ui,sans-serif;mar
 main{max-width:860px;margin:auto}h1{font-size:26px;margin:0 0 4px}h2{font-size:18px;margin:28px 0 8px}
 .sub{color:var(--muted)}table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}
 td,th{padding:5px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{color:var(--muted);font-weight:600}
-td.n{text-align:right;white-space:nowrap}.wrap{overflow-x:auto}.bar{display:flex;height:22px;border-radius:4px;overflow:hidden;margin:8px 0;background:var(--free)}
+td.n,th.n{text-align:right;white-space:nowrap}h3{font-size:15px;margin:16px 0 4px}.wrap{overflow-x:auto}.bar{display:flex;height:22px;border-radius:4px;overflow:hidden;margin:8px 0;background:var(--free)}
 .bar i{display:block;height:100%}.ok{color:var(--ok);font-weight:600}.bad{color:var(--bad);font-weight:600}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px}.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
-.card b{display:block;font-size:22px}.key span{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 12px}
+.card b{display:block;font-size:22px}.bar+.key{margin-bottom:12px}.key span{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 12px}
 code{font-size:13px}pre{font-size:12px;overflow-x:auto;white-space:pre}@media print{body{background:#fff;color:#000}}
 """
 
@@ -341,17 +347,15 @@ def spi_parts(v, regions):
     return dict(source=source, parts=out, bytes=sum(p["size"] for p in out))
 
 
-def size_history(stem, last=15):
-    """The image's sizes by merge (tools/size-history.tsv, which mkbtf.sh's sizelog.py keeps on a clean main)."""
-    hist = os.path.join(ROOT, "tools/size-history.tsv")
-    if not os.path.exists(hist):
-        return []
-    keys = open(hist).readline().strip().split("\t")
-    return [dict(zip(keys, l.split("\t"))) for l in open(hist).read().splitlines()[1:]
-            if l.split("\t")[2:3] == [stem]][-last:]
+def size_history(key, version, last=12):
+    """The build's sizes in the published releases up to `version` (tools/release-sizes.tsv, from their own reports). A release's own
+    report is made before its row exists; a build made after it still carries its version, and compares with it."""
+    import releasesizes
+    num = lambda v: [int(x) for x in re.findall(r"\d+", v)]
+    return [r for r in releasesizes.load() if r["build"] == key and num(r["version"]) <= num(version)][-last:]
 
 
-def build_entry(v, spi, ui=None, sig=None):
+def build_entry(v, spi, version, ui=None, sig=None):
     """Everything the report says about one build (the JSON's builds[] entry): the same keys for every build."""
     info = image_info(v)
     elf = elf_for(v)
@@ -362,7 +366,7 @@ def build_entry(v, spi, ui=None, sig=None):
                 mcu=elf_sizes(elf, v["radio"]), slowcheck=slow.returncode == 0, parts=spi_parts(v, spi["regions"]),
                 ui=ui_tests(ui, v["sim"]) if ui else None,
                 signature=signature(sig, os.path.join(TARGET, v["image"])) if sig else None,
-                history=size_history(v["stem"]))
+                history=size_history(v["key"], version))
 
 
 def bar(parts):
@@ -418,12 +422,20 @@ def page(r):
             return "not signed"
         return {True: "<span class=ok>verifies</span>", False: "<span class=bad>does not verify</span>",
                 None: "signed, not checked"}[g["verified"]]
+
+    def since(b):
+        if not b.get("history"):
+            return "no earlier release"
+        h, m = b["history"][-1], b["mcu"]
+        return (f"flash {change(m['image'] - h['bytes'])} KB, RAM {change(m['ram_static'] - h['ram'])} KB "
+                f"(from {e(h['version'])})")
     rows = [
         ("Image", lambda b: f"<code>{e(b['image'])}</code>"),
         ("Image size", lambda b: kb(b["image_bytes"])),
         ("Fast flash", lambda b: f"{kb(b['mcu']['fast'])} of {kb(b['mcu']['fast_budget'])} · {pct(b['mcu']['fast'], b['mcu']['fast_budget'])}"),
         ("Slow flash", lambda b: f"{kb(b['mcu']['slow'])} of {kb(b['mcu']['slow_budget'])} · {pct(b['mcu']['slow'], b['mcu']['slow_budget'])}"),
         ("Total flash", lambda b: f"{kb(b['mcu']['image'])} of {kb(b['mcu']['app_size'])} · {pct(b['mcu']['image'], b['mcu']['app_size'])}"),
+        ("Since the last release", since),
         ("Static RAM", lambda b: f"{kb(b['mcu']['ram_static'])} of {kb(b['mcu']['ram_size'])}"),
         ("Left for the stack", lambda b: kb(b["mcu"]["ram_stack"])),
         ("SPI parts", lambda b: f"{len(b['parts']['parts'])} · {kb(b['parts']['bytes'])}" if b["parts"]["source"] else "none found"),
@@ -487,28 +499,26 @@ def page(r):
                        f"<td style='min-width:6rem'>{bar([(c['covered'] / c['lines'] if c['lines'] else 0, '--fast', 'covered')])}</td></tr>")
         out.append("</table></div>")
 
-    hb = [b for b in bs if b.get("history")]
-    if hb:
-        # one row a merge, a column a build (each build's change against its own previous record)
-        at, order = {}, []
-        for b in hb:
+    # each build's releases, oldest first, ending at the build this report is about: every row against the one above
+    if any(b.get("history") for b in bs):
+        out.append("<h2>Size by release</h2><p class=sub>Flash is everything the MCU holds; in brackets, the change in KB "
+                   "from the row above. The last row is this build. The earlier rows are from each release's own report.</p>")
+        for b in bs:
+            if not b.get("history"):
+                continue
+            m = b["mcu"]
+            now = dict(version=f"{rep['version']} (this build)", date=rep["date"][:10], bytes=m["image"], fast=m["fast"],
+                       slow=m["slow"], ram=m["ram_static"])
+            out.append(f"<h3>{e(b['label'])}</h3><div class=wrap><table><tr><th>Release</th><th>Date</th><th class=n>Flash</th>"
+                       "<th class=n>Fast</th><th class=n>Slow</th><th class=n>Static RAM</th></tr>")
             prev = None
-            for h in b["history"]:
-                if h["commit"] not in at:
-                    at[h["commit"]] = dict(date=h["date"])
-                    order.append(h["commit"])
-                n = int(h["bytes"])
-                at[h["commit"]][b["key"]] = kb(n) + ("" if prev is None else f" ({(n - prev) / 1024:+.1f})")
-                prev = n
-        order.sort(key=lambda c: at[c]["date"])
-        out.append("<h2>Image size by merge</h2><div class=wrap><table><tr><th>Date</th><th>Commit</th>"
-                   + "".join(f"<th class=n>{e(b['label'])}</th>" for b in hb) + "</tr>")
-        for c in order[-15:]:
-            out.append(f"<tr><td>{e(at[c]['date'])}</td><td><code>{e(c)}</code></td>"
-                       + "".join(f"<td class=n>{at[c].get(b['key'], '')}</td>" for b in hb) + "</tr>")
-        out.append("</table></div><p class=sub>Image size, and in brackets its change in KB since that build's previous "
-                   "record. From tools/size-history.tsv: each build on a clean main records itself (tools/sizelog.py, "
-                   "run by mkbtf.sh), which warns past 4 KB of growth.</p>")
+            for h in b["history"] + [now]:
+                cell = lambda k: kb(h[k]) + ("" if prev is None else f" ({change(h[k] - prev[k])})")
+                tag = "th" if h is now else "td"
+                out.append(f"<tr><{tag}>{e(h['version'])}</{tag}><td>{e(h['date'])}</td>"
+                           + "".join(f"<td class=n>{cell(k)}</td>" for k in ("bytes", "fast", "slow", "ram")) + "</tr>")
+                prev = h
+            out.append("</table></div>")
 
     out.append("<h2>Static RAM</h2>")
     for b in bs:
@@ -633,7 +643,8 @@ def main(argv=None):
     spi = spi_map()
     ui = {"rt950": a.ui, "xl": a.xl_ui, "rm08": a.rm08_ui}
     sig = {"rt950": a.sig, "xl": a.xl_sig}
-    r = dict(report=report_info(a.build), builds=[build_entry(v, spi, ui.get(v["key"]), sig.get(v["key"])) for v in have],
+    info = report_info(a.build)
+    r = dict(report=info, builds=[build_entry(v, spi, info["version"], ui.get(v["key"]), sig.get(v["key"])) for v in have],
              tests=None, coverage=None, spi=spi)
     if not a.no_tests:
         if a.from_logs:

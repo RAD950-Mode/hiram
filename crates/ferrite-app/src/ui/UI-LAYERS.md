@@ -254,7 +254,7 @@ How XL is drawn:
   one, or a `txt!` in a test, renumbers the RT-950's pack). Policy: a text too long for its line wraps whole rather
   than being reworded.
 - **12 px kept** (`ferrite-checks` rules.rs, `XL_SMALL`): help (the key tables), sat, hf, xb and acars keep the
-  RT-950's 12 px in their dense tables; their boxes and cells are drawn at 12 px too (the shared 16 px ones didn't fit).
+  RT-950's 12 px in their dense tables, and scope for the marker box's "dBm"; their boxes and cells are drawn at 12 px too (the shared 16 px ones didn't fit).
 - **Tests.** Shared tests that measured RT-950 pixels read the UI's own numbers (`tests::ui::home::{STRIP_ROWS,
   COUNTDOWN_AT, PRIO_BESIDE_MUTED, PLACE_ON_ACTIVITY}`, `cov::ui::home::{meter_pitch, HEAD_DROPS_VFO}`,
   `layout_setup::RESPONSIBLE`, `layout_groups::REASON_ON_ROW`); the overdraw test has XL budgets (`BUDGET_XL`) where

@@ -109,7 +109,8 @@ impl View for AutoReply {
         } else {
             txt!("One reply per station, then none for 30 min.")
         };
-        app.help_txt(lcd, ferrite_ui::widgets::HINT_Y - 52, 48, help, b"MENU 0 5 9 9");
+        let (y, h) = crate::screens::geometry::autoreply::HELP;
+        app.help_txt(lcd, y, h, help, b"MENU 0 5 9 9");
     }
 
     fn hints(self, _: &App) -> Hints {

@@ -637,13 +637,13 @@ fn refused_text(app: &App, cx: &Cx<impl ChannelStore>, why: Refusal, f: Freq10) 
         let _ = uwrite!(a, "TX refused (code {})", why as u8); // UPD-22: the pack is missing
     } else if why == Refusal::OutOfBand {
         fn s(b: &[u8]) -> &str {
-            core::str::from_utf8(b).unwrap_or("")
+            ferrite_core::strtab::utf8(b).unwrap_or("")
         }
         fmt_into(&mut a, t.as_str(), &[Arg::S(s(fq.as_bytes())), Arg::S(band), Arg::S(app.set.tx_region().name()), Arg::S(s(lo.as_bytes())), Arg::S(s(hi.as_bytes()))]);
     } else {
         // the frequency (NotCalibrated) or the failed check (Locked), where the text has a {}
         let x = if why == Refusal::NotCalibrated { fq.as_bytes() } else { check.as_bytes() };
-        fmt_into(&mut a, t.as_str(), &[Arg::S(core::str::from_utf8(x).unwrap_or(""))]);
+        fmt_into(&mut a, t.as_str(), &[Arg::S(ferrite_core::strtab::utf8(x).unwrap_or(""))]);
     }
     (a, more.map_or(crate::text::Text::EMPTY, crate::text::load))
 }

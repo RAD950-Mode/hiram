@@ -25,7 +25,7 @@ pub(super) fn render(this: Tones, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
             let y = 46 + i as i32 * 36;
             let (bg, border) = if f { (FOCUS, BLUE) } else { (BG, LINE) };
             // 33 px: the 9 px capitals centre (DISP-19)
-            ferrite_ui::canvas::banded(lcd, 6, y, 228, 33, BG, |lcd| {
+            ferrite_ui::canvas::banded(lcd, 6, y, 228, 33, BG, move |lcd| {
                 lcd.fill_r(6, y, 228, 33, 2, bg);
                 let mut b = Buf::<16>::new();
                 text(t, &mut b);
@@ -46,10 +46,10 @@ pub(super) fn render(this: Tones, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
     let m = mode_of(t);
     if app.dirty(R_INFO, Mix::new().h(&page).h(&m).get()) {
         let names: [&[u8]; 4] = MODE_NAMES.map(|n| n.as_bytes());
-        ferrite_ui::canvas::banded(lcd, 8, 122, 224, 17, BG, |lcd| w::chips_sel(lcd, 8, 122, 224, &names, Some(m as usize), BG));
+        ferrite_ui::canvas::banded(lcd, 8, 122, 224, 17, BG, move |lcd| w::chips_sel(lcd, 8, 122, 224, &names, Some(m as usize), BG));
     }
     if app.dirty(R_SUB, Mix::new().h(&page).h(&t).get()) {
-        ferrite_ui::canvas::banded(lcd, 40, 140, 160, 72, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 40, 140, 160, 72, BG, move |lcd| {
             if m == 0 {
                 w::field(lcd, 40, 160, 146, 200, 177, b"No tone", const { &w::st(&UI_12, DIM, BG, Align::Center) });
             } else {
@@ -80,7 +80,7 @@ pub(crate) fn render_ch(this: Tones, app: &mut App, lcd: &mut impl Panel, _cx: &
         if app.dirty(R_ROW + i, Mix::new().h(&1u8).h(&v).h(&f).get()) {
             let y = 46 + i as i32 * 36;
             let (bg, border) = if f { (FOCUS, BLUE) } else { (BG, LINE) };
-            ferrite_ui::canvas::banded(lcd, 6, y, 228, 33, BG, |lcd| {
+            ferrite_ui::canvas::banded(lcd, 6, y, 228, 33, BG, move |lcd| {
                 lcd.fill_r(6, y, 228, 33, 2, bg);
                 w::field(lcd, 14, 70, y + 2, y + 30, y + 21, label.as_bytes(), &w::st(&UI_12, if f { BLUE } else { SUB }, bg, Align::Left));
                 w::field(lcd, 84, 150, y + 2, y + 30, y + 21, name.as_bytes(), &w::st(&UI_12B, TEXT, bg, Align::Left));

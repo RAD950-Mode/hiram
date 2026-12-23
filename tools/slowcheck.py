@@ -82,6 +82,12 @@ NUMBER_TABLES = re.compile(r"^(udsp::trig::(SIN|COS)|ferrite_core::stuck::NAMES|
 # The tasks run by the interrupt executors (main.rs).
 IRQ_TASKS = re.compile(r"TaskStorage.*7ferrite5tasks(5radio|3dsp|5input)11___task_task.*4poll")
 
+def outlined_by_addr(dis):
+    """The machine outliner numbers its fragments per codegen unit, so one image has several OUTLINED_FUNCTION_344:
+    each gets its address in its name, or a call to one counts as a call to all of them (Dec 22, 2026)."""
+    return re.sub(r"\b0*([0-9a-f]+) <(OUTLINED_FUNCTION_\d+)>", r"\1 <\2@\1>", dis)
+
+
 def run(*a):
     return subprocess.run(a, capture_output=True, text=True, check=True).stdout
 
@@ -121,6 +127,7 @@ def main(elf, verbose):
 
     code = [".text", ".slow_text"] + [s for s in (".fast_gap1", ".fast_gap2", ".fast_ui") if s in sec]
     dis = run("arm-none-eabi-objdump", "-d", "--no-show-raw-insn", *[x for s in code for x in ("-j", s)], elf)
+    dis = outlined_by_addr(dis)
     start, edges, lits, cur = {}, collections.defaultdict(set), collections.defaultdict(set), None
     pool, pc_loads = {}, []
     # A tbb/tbh's table follows it as data (objdump shows its offset bytes as .word): never pointers. Its bytes once

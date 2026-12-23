@@ -13,7 +13,7 @@
 //! zones in its picker (CHAN-14). Screens that step through a slot's zone ask the App ([`App::zlen`],
 //! [`App::zat`]) rather than the store, which knows nothing of it.
 
-use crate::chan::{Channel, ChannelStore, ZoneId, MAX_CHANNELS, NO_ZONE};
+use crate::chan::{Channel, ChannelStore, ZoneId, NO_ZONE};
 use crate::data::Pos;
 use crate::App;
 
@@ -156,24 +156,27 @@ fn find<S: ChannelStore>(store: &S, here: Pos, km: u16, ver: u32, old: &Local) -
     let kept = |num: u16| old.state == State::Ready && old.km == km && old.has(num);
     let mut l = Local { state: State::Ready, km, at: here, ver, ..Local::OFF };
     let mut dist = [0u32; LOCAL_MAX];
-    for num in 0..MAX_CHANNELS {
-        // one look at an empty number, one record read for a channel (decision 333: no zone map to skip by)
-        let Some((_, p)) = store.located(num) else { continue };
+    let reach = crate::screens::lists::Reach::metres(out);
+    store.each_located(&mut |c, p| {
+        if reach.past(here, p) {
+            return;
+        }
+        let num = c.num;
         let m = crate::screens::lists::dist_bearing(here, p).0;
         if m > out || m > range && !kept(num) {
-            continue;
+            return;
         }
         let n = l.n as usize;
         let i = (0..n).find(|&i| (m, num) < (dist[i], l.nums[i])).unwrap_or(n);
         if i >= LOCAL_MAX {
-            continue;
+            return;
         }
         for j in (i + 1..=n.min(LOCAL_MAX - 1)).rev() {
             (dist[j], l.nums[j]) = (dist[j - 1], l.nums[j - 1]);
         }
         (dist[i], l.nums[i]) = (m, num);
         l.n = (n + 1).min(LOCAL_MAX) as u8;
-    }
+    });
     l
 }
 
@@ -219,7 +222,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chan::ChanWrite;
+    use crate::chan::{ChanWrite, MAX_CHANNELS};
     use crate::data::Fix;
     use crate::sample::{Sample, HERE};
     use crate::screens::lists::dist_bearing;

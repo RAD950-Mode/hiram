@@ -3,6 +3,9 @@
 //! would hold the UI task too long fails (users' reports, Nov 17, 2026: Nearby with a few hundred channels with
 //! positions ran until the watchdog restarted the radio; the sample's 20 channels never showed it).
 //!
+//! The GPS sends all the while (CHAN-29.2; Dec 22, 2026: each sentence had the zone list search all 4000 channels
+//! again, and a few presses of DOWN ran until the watchdog).
+//!
 //! The cost model is the SPI bus's: [`READ_US`] for each read (command, address, chip select, the driver) and
 //! [`BYTE_US`] for each byte read. Work that reads nothing (sorting in RAM) isn't counted; on the radio it follows
 //! the reads closely, as every pass over the channels is a record read each.
@@ -18,8 +21,9 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
-/// A flash read's fixed cost on the radio, µs: 4 command bytes at 15 MHz, chip select, the driver's call.
-const READ_US: f64 = 8.0;
+/// A flash read's fixed cost on the radio, µs: measured on a full radio (black, Dec 22, 2026: 3,549 reads of 9 KB, a
+/// step on the zone list, in 0.23 s, the drawing included).
+const READ_US: f64 = 50.0;
 /// Each byte read, µs: 15 MHz SPI, polled a byte at a time.
 const BYTE_US: f64 = 1.0;
 /// The longest a frame's reads may take on the radio. The watchdog restarts it after 4.4 s at the least (SAFE-8,
@@ -76,6 +80,7 @@ fn full_radio(costs: &Costs, step: &Rc<RefCell<String>>) -> Radio {
     let (costs, step) = (costs.clone(), step.clone());
     let last = Rc::new(RefCell::new((u64::MAX, 0u64)));
     r.rec = Some(Box::new(move |sim| {
+        sim.store().extra.gps_sentence(); // CHAN-29.2: the GPS on, its data new each frame
         let f = sim.store().nor();
         let mut l = last.borrow_mut();
         if l.0 != u64::MAX {
@@ -241,6 +246,7 @@ fn full_log_inbox() {
     let (c2, s2) = (costs.clone(), step.clone());
     let last = Rc::new(RefCell::new((u64::MAX, 0u64)));
     r.rec = Some(Box::new(move |sim| {
+        sim.store().extra.gps_sentence(); // CHAN-29.2: the GPS on, its data new each frame
         let f = sim.store().nor();
         let mut l = last.borrow_mut();
         if l.0 != u64::MAX {

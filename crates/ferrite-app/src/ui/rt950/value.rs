@@ -45,7 +45,7 @@ pub(super) fn render(this: Value, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         _ => b"VFO",
     });
     if app.dirty(R_NOTE, Mix::new().h(&item).h(&def).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, 41, W, BOX_H + 6, BG, |b| {
+        ferrite_ui::canvas::banded(lcd, 0, 41, W, BOX_H + 6, BG, move |b| {
             b.frame_r(6, BOX_Y, W - 12, BOX_H, 3, BLUE);
             let mut h = Buf::<24>::new();
             if let Some(i) = qi {
@@ -72,7 +72,7 @@ pub(super) fn render(this: Value, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         let (y0, y1) = (BOX_Y + 28, BOX_Y + 70);
         // Squelch's level bars start at BOX_Y + 68: the band stops above them, as they draw only when they change.
         let bot = if item == Item::Squelch { BOX_Y + 68 } else { y1 };
-        ferrite_ui::canvas::banded(lcd, 12, y0, W - 24, bot - y0, BG, |b| {
+        ferrite_ui::canvas::banded(lcd, 12, y0, W - 24, bot - y0, BG, move |b| {
             let col = if grey.is_some() { DIM } else { TEXT };
             let numeric = vt.as_bytes().iter().all(|c| c.is_ascii_digit());
             let tw = if numeric {
@@ -98,7 +98,7 @@ pub(super) fn render(this: Value, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         let y = BOX_Y + 74;
         match grey {
             Some(why) => {
-                ferrite_ui::canvas::banded(lcd, 12, y, W - 24, 82, BG, |b| {
+                ferrite_ui::canvas::banded(lcd, 12, y, W - 24, 82, BG, move |b| {
                     w::field(b, 14, W - 28, y + 4, y + 21, y + 17, why.as_bytes(), const { &w::st(&BODY, AMBER, BG, Align::Center) });
                 });
             }
@@ -130,7 +130,7 @@ fn squelch(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>, v: i
     // the levels and the bar keep their size, centred in the box
     const OX: i32 = (W - 240) / 2;
     if app.dirty(R_SUB, Mix::new().h(&v).get()) {
-        ferrite_ui::canvas::banded(lcd, 11, y, W - 20, 41, BG, |b| {
+        ferrite_ui::canvas::banded(lcd, 11, y, W - 20, 41, BG, move |b| {
             for i in 0..10 {
                 let x = OX + 15 + i * 22;
                 b.fill_r(x, y, 14, 5, 1, if i <= v { BLUE } else { LINE });
@@ -146,7 +146,7 @@ fn squelch(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>, v: i
     let st = w::s_text(rssi);
     if app.dirty(R_INFO, Mix::new().h(&level).h(&open).h(&st).get()) {
         let by = y + 42;
-        ferrite_ui::canvas::banded(lcd, 12, by - 2, W - 24, 14, BG, |b| {
+        ferrite_ui::canvas::banded(lcd, 12, by - 2, W - 24, 14, BG, move |b| {
             b.fill_r(OX + 15, by, 210, 10, 1, LINE);
             if level > 3 {
                 b.fill_r(OX + 15, by, level, 10, 1, SUB);

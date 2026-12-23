@@ -502,18 +502,12 @@ fn power_cuts_leave_before_or_after() {
         } else if got == after {
             new += 1;
         } else {
-            // The only other outcomes allowed: a waypoint delete cut midway leaves one waypoint twice and none
-            // lost; the APRS record's settings and its quick message are two writes, so one may land alone.
+            // The only other outcomes allowed (a waypoint delete has none since ferrite#779): the APRS record's settings and its quick message are two writes, so one may land alone.
             let mut ok = false;
             if k <= 1 {
                 // A cut while entering the oldest sector: its records go (as the append would drop them), the
                 // new event isn't there yet.
                 ok = got.events.as_slice() == &after.events[1..] && got.msgs == before.msgs && got.wps == before.wps;
-            }
-            if k == 6 {
-                let mut g = got.wps.clone();
-                g.dedup();
-                ok = got.wps.len() == before.wps.len() && (g == after.wps || g.len() == got.wps.len() - 1);
             }
             if k == 7 {
                 ok = got.events == before.events && got.msgs == before.msgs && got.wps == before.wps;

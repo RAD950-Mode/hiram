@@ -1008,7 +1008,10 @@ pub async fn task() {
             // BACKUP-7 (decision 261): the way back to stock has the cable from here until it resets.
             if let Some(seq) = ports.take_restore() {
                 send_shutdown(app, &mut held).await;
-                super::restore::run(store, &mut lcd, seq, app.settings().leds != 0).await; // DISP-30: LEDs per 0 7 6
+                // It ends in a reset, so its 1.2 KB of state goes where the ports' was (nothing uses them again), not
+                // into this task's future, where every other wait would carry its room.
+                let run = super::restore::run(store, &mut lcd, seq, app.settings().leds != 0); // DISP-30: LEDs per 0 7 6
+                super::last(ports, run).await;
             }
             if ports.take_reboot() {
                 // LINK-24: the radio quiet, everything written (at most 3 s; 15 s after raw writes, whose queue

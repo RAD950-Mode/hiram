@@ -306,6 +306,7 @@ pub(crate) fn row2(lcd: &mut impl Panel, y: i32, r: &Row2, cue: w::Cue) {
     });
 }
 
+#[inline(never)]
 fn row2_now(lcd: &mut impl Panel, y: i32, r: &Row2) {
     // (a UI that draws its own: Ferrite XL's 16 px lines need the second line's room)
     if layout::OWN_ROW2 {
@@ -457,7 +458,7 @@ pub(crate) fn head(lcd: &mut impl Panel, left: &[u8], right: &[u8]) {
 pub(crate) struct Txt<'a>(pub &'a [u8]);
 impl ufmt::uDisplay for Txt<'_> {
     fn fmt<W: ufmt::uWrite + ?Sized>(&self, f: &mut ufmt::Formatter<'_, W>) -> Result<(), W::Error> {
-        f.write_str(core::str::from_utf8(self.0).unwrap_or("?"))
+        f.write_str(ferrite_core::strtab::utf8(self.0).unwrap_or("?"))
     }
 }
 
@@ -564,14 +565,49 @@ pub fn isqrt(v: u64) -> u64 {
 
 // ---- numbers ----
 
-/// Distance in metres and bearing in degrees from a to b (flat-earth: within 0.5 % to a few hundred km).
+/// Distance in metres and bearing in degrees from a to b (flat-earth: within 0.5 % to a few hundred km), the short
+/// way round in longitude: 179.9 E to 179.9 W is 0.2 degrees east, across the date line.
 pub fn dist_bearing(a: Pos, b: Pos) -> (u32, u16) {
-    let mid = ((a.lat as i64 + b.lat as i64) / 2 / 1_000_000) as i32; // tenths of a degree
-    let dy = (b.lat as i64 - a.lat as i64).clamp(-2_000_000_000, 2_000_000_000);
-    let dx = ((b.lon as i64 - a.lon as i64) * cos10(mid) as i64 / 4096).clamp(-2_000_000_000, 2_000_000_000);
+    let (dx, dy) = delta(a, b);
     let d = isqrt((dx * dx) as u64 + (dy * dy) as u64);
-    let m = (d * 111_195 / 10_000_000) as u32;
+    let m = (d * M_NUM / M_DEN) as u32;
     (m, atan2_deg(dx, dy))
+}
+
+/// Metres in 1e-7 degree: [`M_NUM`] / [`M_DEN`].
+const M_NUM: u64 = 111_195;
+const M_DEN: u64 = 10_000_000;
+
+/// From a to b, east and north, in 1e-7 degree of latitude, the short way round in longitude.
+fn delta(a: Pos, b: Pos) -> (i64, i64) {
+    let mid = a.lat.saturating_add(b.lat) / 2_000_000; // tenths of a degree
+    let dy = (b.lat as i64 - a.lat as i64).clamp(-2_000_000_000, 2_000_000_000);
+    const TURN: i64 = 3_600_000_000;
+    let dlon = (b.lon as i64 - a.lon as i64 + TURN / 2).rem_euclid(TURN) - TURN / 2;
+    let dx = (dlon * cos10(mid) as i64 / 4096).clamp(-2_000_000_000, 2_000_000_000);
+    (dx, dy)
+}
+
+/// A distance to compare with, for a search over many places (CHAN-29.2): [`Reach::past`] says a place is farther
+/// than it without the root and the arctangent, which cost 0.4 ms a place on the radio (1.7 s for 4000 channels).
+#[derive(Clone, Copy)]
+pub struct Reach(u64);
+
+impl Reach {
+    /// Nothing is past it.
+    pub const ALL: Reach = Reach(u64::MAX);
+
+    pub fn metres(m: u32) -> Reach {
+        // the least distance [`dist_bearing`] gives more than `m` for, squared
+        let d = ((m as u64 + 1) * M_DEN).div_ceil(M_NUM);
+        Reach(d.saturating_mul(d))
+    }
+
+    /// Whether [`dist_bearing`]'s distance from `a` to `b` is more than this one.
+    pub fn past(self, a: Pos, b: Pos) -> bool {
+        let (dx, dy) = delta(a, b);
+        (dx * dx) as u64 + (dy * dy) as u64 >= self.0
+    }
 }
 
 /// Degrees clockwise from north of the vector (east, north).
@@ -835,6 +871,27 @@ mod tests {
     use super::*;
     use crate::sample::HERE;
 
+    /// GPS-11, CHAN-28: distance and bearing across the date line take the short way round, as the APRS footprint's
+    /// distance does (APRS-35): 179.9 E and 179.9 W on the equator are 0.2 degrees apart, 22.2 km, due east one way
+    /// and due west the other; on Taveuni (Fiji, 16.8 S), which the 180th meridian crosses, 0.02 degrees is 2.1 km.
+    #[test]
+    fn geo_across_the_date_line() {
+        let (e, w) = (Pos { lat: 0, lon: 1_799_000_000 }, Pos { lat: 0, lon: -1_799_000_000 });
+        let (m, b) = dist_bearing(e, w);
+        assert!((22_100..22_400).contains(&m), "{m}");
+        assert_eq!(b, 90, "east across the line");
+        let (m, b) = dist_bearing(w, e);
+        assert!((22_100..22_400).contains(&m), "{m}");
+        assert_eq!(b, 270, "and west back");
+        let (m, b) = dist_bearing(Pos { lat: -168_000_000, lon: 1_799_900_000 }, Pos { lat: -168_000_000, lon: -1_799_900_000 });
+        assert!((2_100..2_160).contains(&m), "{m}");
+        assert_eq!(compass_name(b), "E");
+        // the line itself, written either way, is one place
+        assert_eq!(dist_bearing(Pos { lat: 0, lon: 1_800_000_000 }, Pos { lat: 0, lon: -1_800_000_000 }).0, 0);
+        // and half the way round stays half the way round
+        assert!(dist_bearing(Pos { lat: 0, lon: 0 }, Pos { lat: 0, lon: 1_799_000_000 }).0 > 19_000_000);
+    }
+
     #[test]
     fn geo() {
         // The sample's VE3KPW-9: 4.2 km at 48 degrees.
@@ -851,6 +908,24 @@ mod tests {
         for d in (0..3600).step_by(37) {
             let s = sin10(d) as f64 / 4096.0;
             assert!((s - (d as f64 / 10.0).to_radians().sin()).abs() < 0.003, "{d}");
+        }
+    }
+
+    /// CHAN-29.2: the quick "farther than" agrees with the distance itself, at every edge.
+    #[test]
+    fn reach_agrees_with_the_distance() {
+        let mut x = 0x02F6_E2B1_u32;
+        for k in 0..200_000 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let span = [2_000, 200_000, 20_000_000, 900_000_000][k % 4];
+            let y = x.rotate_left(11);
+            let p = Pos { lat: (HERE.lat as i64 + (x % (2 * span)) as i64 - span as i64).clamp(-900_000_000, 900_000_000) as i32, lon: (HERE.lon as i64 + (y % (2 * span)) as i64 - span as i64).clamp(-1_800_000_000, 1_800_000_000) as i32 };
+            let m = dist_bearing(HERE, p).0;
+            assert!(!Reach::metres(m).past(HERE, p), "{p:?}: {m} m");
+            assert!(m == 0 || Reach::metres(m - 1).past(HERE, p), "{p:?}: {m} m");
+            assert!(!Reach::ALL.past(HERE, p));
         }
     }
 

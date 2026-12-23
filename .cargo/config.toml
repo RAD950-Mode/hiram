@@ -1,16 +1,20 @@
 # The radio: every size option (nightly, pinned in rust-toolchain.toml): core rebuilt at opt-level z, no panic
 # location strings, panics as a trap (HardFault -> safe state), identical-code folding. Only the radio target
 # gets these, so the host crates build and test with plain `cargo test`.
-# The machine outliner is off: its shared OUTLINED_FUNCTION_* fragments match no name pattern in memory.x, so all of
-# them sat in the fast flash (10.5 KB, 8.7 KB of it used only by slow UI code), and they can't be moved by name
-# because interrupt code uses some of them. Off, the fast code is a little bigger but makes fewer calls, and the
-# slow UI code grows instead (fast-flash audit, Oct 13, 2026).
+# The machine outliner is on (ferrite#765, Dec 22, 2026: 13.7 KB) and machine LICM off (4.4 KB). The outliner's shared
+# OUTLINED_FUNCTION_* fragments match no name pattern in memory.x, so all of them sit in the fast flash, whoever uses
+# them: it was off for that from Oct 13, 2026, when fast flash was short. Its numbers repeat between codegen units, so
+# the checks tell the fragments apart by address (tools/slowcheck.py).
 # MIR optimisation at level 1 (less MIR inlining, LLVM still inlines) and core's `optimize_for_size` feature (the
 # aliases below) save 3.7 KB together (size review, Oct 20, 2026).
+# The linker folds identical constants too, not only code (--ignore-data-address-equality, 396 B): safe where nothing
+# tells two constants with the same bytes apart by address, and nothing here does.
+# Constants promoted into the literal pools, no load PRE and spill code split for size save 7.7 KB together (tx-bench;
+# 2.6 KB of it fast). Timed on a radio (Dec 22, 2026): every screen within 1 ms, the interrupts' share the same.
 [target.thumbv7em-none-eabihf]
 rustflags = ["-C", "link-arg=-Tlink.x", "-C", "target-cpu=cortex-m4", "-Zlocation-detail=none",
-             "-Zunstable-options", "-Cpanic=immediate-abort", "-C", "link-arg=--icf=all",
-             "-Zmir-opt-level=1"]
+             "-Zunstable-options", "-Cpanic=immediate-abort", "-C", "link-arg=--icf=all", "-C", "link-arg=--ignore-data-address-equality",
+             "-C", "llvm-args=-disable-machine-licm -arm-promote-constant -enable-load-pre=false -split-spill-mode=size", "-Zmir-opt-level=1"]
 
 [alias]
 # The firmware image: target/thumbv7em-none-eabihf/release/ferrite

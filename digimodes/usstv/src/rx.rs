@@ -271,7 +271,9 @@ pub struct Decoder {
     bin_len: u32,
     bin_acc: f32,
     bin_cnt: u32,
-    bins: [i16; BINS],
+    /// The last 1 ms bins' frequencies in 10 Hz steps (a byte each: half a KB less of the decoder; the VIS's
+    /// tones are 100 Hz off its threshold, and a bit is the mean of 20).
+    bins: [u8; BINS],
     nb: u32,
     low_run: u32,
     vis_at: Option<u32>,
@@ -379,9 +381,9 @@ impl Decoder {
 
     fn bin(&mut self, m: f32, sink: &mut impl Sink) {
         let b = self.nb;
-        self.bins[b as usize % BINS] = m as i16;
+        self.bins[b as usize % BINS] = (m / 10.0) as u8; // saturates: under 0 and over 2550 Hz are no VIS tone
         self.nb = b.wrapping_add(1);
-        let at = |k: u32| self.bins[k as usize % BINS] as f32;
+        let at = |k: u32| self.bins[k as usize % BINS] as f32 * 10.0 + 5.0;
         if near(m, SYNC_HZ, 120.0) {
             self.low_run += 1;
         } else {
@@ -486,9 +488,18 @@ impl Decoder {
                         start = this; // a slip back: the sync is the due frame's own
                         i.frame = frame;
                     }
-                    i.fit = Fit::default();
                     i.missed = 0;
+                    // The slant fitted before the slip is kept only while it holds: a lock lost again before
+                    // its own syncs were fitted had the wrong one (a slip among a picture's first syncs reads
+                    // as slant, up to a percent; kept, it walked every new lock out of the sync window in two
+                    // frames, short of the three a fit needs, for the rest of the picture: ferrite#173).
+                    if i.fit.n < FIT_MIN {
+                        i.period = i.mode.frame_us() as f32 * self.rate as f32 / 1e6;
+                        i.per_us = self.rate as f32 / 1e6;
+                    }
                 }
+                // the sync times are counted from the new start: the points fitted before it aren't its
+                i.fit = Fit::default();
                 (i.start, i.frac, i.t0, i.hunt) = (start as u32, start - (start as u32) as f32, start as u32, None);
                 Self::layout(i);
                 self.acc.clear();
@@ -578,8 +589,9 @@ impl Decoder {
             self.emit(&i, sink);
         }
         let next = i.frame + 1;
-        // a forced mode's lock that keeps missing (Scottie's starting sync taken for a frame's): hunt again
-        if i.missed >= 3 && i.fit.n < 4.0 && next < i.mode.frames {
+        // a forced mode's lock that keeps missing (Scottie's starting sync taken for a frame's): hunt again. Its
+        // frames are counted from the first sync found, so the count goes on from here.
+        if i.forced && i.missed >= 3 && i.fit.n < 4.0 && next < i.mode.frames {
             (i.frame, i.hunt, i.missed) = (next, Some(0), 0);
             Self::layout(&mut i);
             self.acc.clear();
@@ -587,8 +599,12 @@ impl Decoder {
             return;
         }
         // SSTV-2.7: the timing known and its syncs missed: a slip (lost samples, a fade); look for the next sync
-        // anywhere instead of where the old timing says
-        if i.missed >= RESYNC_MISSES && i.fit.n >= 4.0 && next < i.mode.frames {
+        // anywhere instead of where the old timing says. The timing is known from four fitted syncs, or, before
+        // them, from the header (ferrite#173: a slip in a picture's first three frames went the forced mode's way
+        // above, which kept the fit's points from before the slip against a new origin and counted no frame for
+        // the time lost: lines many frames apart, every later line a few frames early, no end at the last line).
+        let known = i.fit.n >= 4.0 || !i.forced && i.missed >= 3;
+        if i.missed >= RESYNC_MISSES && known && next < i.mode.frames {
             let due = i.start.wrapping_add((i.frac + i.period) as u32);
             (i.lost, i.hunt, i.missed) = (Some((next, due)), Some(0), RESYNC_MISSES.max(3));
             self.acc.clear();

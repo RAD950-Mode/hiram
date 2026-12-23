@@ -21,7 +21,7 @@ pub(super) fn render(this: Zones, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
     let s = app.slot(app.active);
     let at = (app.active, s.on_channel().then_some(s.zone));
     let fix = here(store).map(|p| (p.lat / 10_000, p.lon / 10_000));
-    if !app.gate((this, data.version(), fix, at, app.set.units, app.set.show_hidden, app.local)) {
+    if !app.gate((this, store.records_version(), fix, at, app.set.units, app.set.show_hidden, app.local)) {
         return;
     }
     let z = this.cur.sel;

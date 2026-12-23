@@ -24,10 +24,10 @@ use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
-const CARD: u16 = 0x18E5; // dark slate card background (RGB565)
-const CYAN: u16 = 0x07FF;
-const BANNER_BG: u16 = 0xFE42; // vivid high-contrast amber-yellow (#FACC15)
-const SLICE_BG: u16 = 0x0967; // subtle cyan-slate passband tint
+const CARD: u16 = SURFACE;
+const CYAN: u16 = BLUE;
+const BANNER_BG: u16 = AMBER;
+const SLICE_BG: u16 = SURFACE;
 const TOP_Y: i32 = w::SBAR_H;
 
 const PAGE_OPERATE: u8 = 0;
@@ -1010,8 +1010,8 @@ impl RtcwScr {
                 PICK_POWER => b"TX POWER",
                 _ => b"SELECT",
             };
-            lcd.fill(bx, by, bw, 22, 0x0967);
-            lcd.text4(bx + 10, by + 16, title, &UI_14, CYAN, 0x0967);
+            lcd.fill(bx, by, bw, 22, SLICE_BG);
+            lcd.text4(bx + 10, by + 16, title, &UI_14, CYAN, SLICE_BG);
 
             match self.picker {
                 PICK_BAND => {

@@ -87,10 +87,8 @@ const SAVE: [(&str, &str, crate::text::Txt); 4] = [
 ];
 /// Owner card fields.
 const OWNER: [&str; 3] = ["Name", "Phone", "E-mail"];
-/// The owner card's multi-tap letters per digit key (KEY-12); the digit itself comes last. The callsign's are text
-/// entry's station callsign layout (capitals, digits, - and /: SETUP-12).
-const TAPS: [&[u8]; 10] = [b" 0", b".-/@1", b"ABC2", b"DEF3", b"GHI4", b"JKL5", b"MNO6", b"PQRS7", b"TUV8", b"WXYZ9"];
-/// Text entry's layouts ([`super::text::legend`]): the digits, the station callsign's capitals.
+/// Text entry's layouts ([`super::text::legend`]): the digits, the station callsign's capitals (capitals, digits, -
+/// and /: SETUP-12). The owner card's is `OWNER_KEYS`.
 const DIGIT_KEYS: u8 = 2;
 const CALL_KEYS: u8 = 6;
 
@@ -184,7 +182,7 @@ impl Setup {
         // Callsigns: capitals, digits, - and / only (SETUP-12).
         let set = match (digits, owner) {
             (true, _) => super::text::legend(DIGIT_KEYS, d),
-            (false, true) => TAPS[d as usize % 10],
+            (false, true) => super::text::legend(super::text::OWNER_KEYS, d),
             (false, false) => super::text::legend(CALL_KEYS, d),
         };
         let lower = self.flags & LOWER != 0;

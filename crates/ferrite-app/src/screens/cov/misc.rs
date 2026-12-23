@@ -68,6 +68,7 @@ fn link_pages() {
     assert_eq!(t.name(), "Link status");
     t.shows("Connected");
     t.shows("Writing, 40 %");
+    t.shows("connects by cable or Bluetooth."); // the note whole
     t.ptt(true);
     assert!(matches!(t.screen(), Screen::Transmit(_)), "{}", t.name());
     t.ptt(false);
@@ -170,5 +171,38 @@ fn speaker_mic_key_up_keeps_the_screen_still() {
         t.ptt(false);
         t.draw();
         assert!(t.fb.px != first, "src {src}: drawn again after the unkey");
+    }
+}
+
+/// SAT-1.1, ACARS-11.3 (ferrite#758): with the active slot on 18-64 MHz the band relay is on the HF side and these two
+/// would hear nothing: refused, saying why, and nothing is sent. With the slot on 2 m they open; the slot going to
+/// 18-64 MHz under one closes it the same way.
+#[test]
+fn no_satellites_or_acars_on_the_hf_side_of_the_relay() {
+    use ferrite_core::freq::mhz;
+    for (d, name, on, off) in [
+        (Dest::Satellites, "Satellites", RadioCmd::SatRx(ferrite_core::msg::SAT_IDLE), RadioCmd::SatRx(0)),
+        (Dest::Acars, "ACARS", RadioCmd::AcarsRx(13_155_000), RadioCmd::AcarsRx(0)),
+    ] {
+        for hf in [mhz(18), 2_840_000, mhz(64) - 500] {
+            let mut t = T::ready();
+            t.tune(hf);
+            t.cmds();
+            t.open(d);
+            t.wait(200);
+            assert_eq!(t.screen(), Screen::Home, "{name} at {hf}");
+            assert_eq!(t.toast(), std::format!("{name} / {}", by_radio!("slot is under 64 MHz", rm08 = "slot under 64 MHz")));
+            assert!(!t.cmds().contains(&on), "{name} at {hf}: not started");
+        }
+        let mut t = T::ready();
+        t.tune(mhz(145));
+        t.open(d);
+        t.wait(200);
+        assert!(t.cmds().contains(&on), "{name} starts on 2 m");
+        t.app.set_vfo(t.app.active, 2_840_000);
+        t.wait(200);
+        assert_eq!(t.screen(), Screen::Home, "{name}: closed under it");
+        assert_eq!(t.toast(), std::format!("{name} / {}", by_radio!("slot is under 64 MHz", rm08 = "slot under 64 MHz")));
+        assert!(t.cmds().contains(&off), "{name} stopped");
     }
 }

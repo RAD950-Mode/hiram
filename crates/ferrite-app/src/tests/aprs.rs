@@ -1364,3 +1364,33 @@ fn message_card_is_stored_and_an_older_record_loads_on() {
     old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::BYTES_0917]));
     assert!(old.msg_card, "an older record: on");
 }
+
+/// APRS-6.6 (ferrite#739, Discord): OK (reply) and hold MENU (Messages) on the card read the message, as opening it
+/// in Messages does: the stored message is read and the inbox has one fewer; BACK leaves it unread.
+#[test]
+fn message_card_reply_or_messages_reads_it() {
+    use crate::data::MsgState;
+    fn card_state(keys: &[(Key, u32)]) -> (MsgState, u8, u8) {
+        let mut a = A::new();
+        let k = (0..a.s.data().messages()).find(|&i| a.s.data().message(i).is_some_and(|m| m.inbound && m.text.as_bytes() == b"On my way")).unwrap();
+        assert_eq!(a.s.data().message(k).unwrap().state, MsgState::Unread, "the sample's unread message");
+        a.app.inbox = 1;
+        a.app.notify_message(b"VE3KPW-9", b"On my way");
+        a.wait(200);
+        assert!(matches!(a.app.screen(), Screen::MsgCard(_)), "{:?}", a.app.screen());
+        let inbox = a.app.inbox;
+        for &(key, ms) in keys {
+            a.press(key, ms);
+        }
+        (a.s.data().message(k).unwrap().state, inbox, a.app.inbox)
+    }
+    let (st, before, after) = card_state(&[(Key::Menu, 50)]);
+    assert_eq!(st, MsgState::Read, "OK (reply): read");
+    assert_eq!(after, before - 1, "OK: one fewer in the inbox");
+    let (st, before, after) = card_state(&[(Key::Menu, 1500)]);
+    assert_eq!(st, MsgState::Read, "hold MENU (Messages): read");
+    assert_eq!(after, before - 1);
+    let (st, before, after) = card_state(&[(Key::Exit, 50)]);
+    assert_eq!(st, MsgState::Unread, "BACK: still unread");
+    assert_eq!(after, before);
+}

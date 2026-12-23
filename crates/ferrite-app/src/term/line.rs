@@ -244,6 +244,7 @@ impl Term {
         self.byte(app, b, now)
     }
 
+    #[inline(never)]
     fn byte(&mut self, app: &mut App, b: u8, now: u32) {
         if !self.open {
             // TERM-2: auto starts on a typed Enter; terminal on any byte; link and KISS never.
@@ -438,6 +439,7 @@ impl Term {
     }
 
     /// Runs the line in the buffer: a typed command, or a load's next line (its result and the count go out).
+    #[inline(never)]
     fn exec<S: ChannelStore>(&mut self, app: &mut App, store: &S, dev: &Device, out: &mut impl Sink) {
         let n = self.clen as usize;
         self.clen = if self.con == Con::Off { self.clen } else { 0 };
@@ -492,6 +494,7 @@ impl Term {
     }
 
     /// The console: lines while the sink has room; then the prompt again.
+    #[inline(never)]
     fn console<S: ChannelStore>(&mut self, app: &mut App, store: &S, dev: &Device, live: &LiveAll, out: &mut impl Sink) {
         const LINE_ROOM: usize = 300;
         match self.con {

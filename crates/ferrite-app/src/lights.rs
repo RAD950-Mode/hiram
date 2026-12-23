@@ -157,6 +157,7 @@ impl App {
     }
 
     /// The LEDs (0 7 6).
+    #[inline(never)]
     pub fn leds(&self, live: &LiveAll, dev: &Device) -> Leds {
         let mode = self.set.leds;
         if mode == 0 {

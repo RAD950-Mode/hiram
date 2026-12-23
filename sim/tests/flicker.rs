@@ -258,7 +258,8 @@ const BUDGET: &[(&str, u64)] = &[
     ("B25 SSTV", 130000),
     // the list drawn whole on opening (72,000 px measured Nov 24, 2026); the rows only when a message comes
     ("B26 ACARS", 90000),
-    ("B15 Frequency counter", 142000),
+    // the tone's part (240 x 44) and the reading as measured change with each carrier and each look (TSRCH-18)
+    ("B15 Frequency counter", if cfg!(feature = "ui-rt950xl") { 250000 } else { 200000 }),
     // fox hunt: a live meter, every reading (the fake radio's change each 50 ms poll) redraws the level's digits and
     // the bar, and the graph scrolls a column every 10 s / 224, each column drawn whole (its bar and the background
     // above it): measured Dec 20, 2026, a quarter on

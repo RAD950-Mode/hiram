@@ -415,19 +415,19 @@ impl Canvas<'_> {
         for ch in s.chars() {
             let code = ch as u32;
             let Some(g) = f.glyph(code) else { continue };
-            for gy in 0..g.h as i32 {
-                for gx in 0..g.w as i32 {
-                    let k = (gy * g.w as i32 + gx) as usize;
+            for gy in 0..g.h() {
+                for gx in 0..g.w() {
+                    let k = (gy * g.w() + gx) as usize;
                     let b = f.bits[g.off as usize + k / 2];
                     let a = if k & 1 == 0 { b >> 4 } else { b & 15 } as u32;
-                    let (px, py) = (pen + g.x as i32 + gx, base + g.y as i32 + gy);
+                    let (px, py) = (pen + g.x() + gx, base + g.y() + gy);
                     if a > 0 && px >= 0 && px < self.w && py >= 0 && py < self.h {
                         let i = (py * self.w + px) as usize;
                         self.px[i] = mix(self.px[i], fg, a);
                     }
                 }
             }
-            pen += g.adv as i32;
+            pen += g.adv();
         }
     }
 }

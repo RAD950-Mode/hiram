@@ -721,7 +721,8 @@ fn group_a_strings_are_in_the_fonts() {
     let mut n = 0;
     for src in sources {
         for s in string_literals(src) {
-            for c in s.chars().filter(|c| !('\x18'..='\x1b').contains(c) && *c != '\n') {
+            // (NUL parts a packed table's entries, `strtab::nth`: never drawn)
+            for c in s.chars().filter(|c| !('\x18'..='\x1b').contains(c) && *c != '\n' && *c != '\0') {
                 assert!(BODY.has(c) && BODY_B.has(c), "{c:?} in {s:?}");
                 n += 1;
             }

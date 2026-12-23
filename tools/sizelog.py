@@ -5,8 +5,8 @@
 
 Prints the image, fast and slow flash against the last recorded build of the same name, and warns when the image
 grew more than WARN_KB since then. On main with a clean tree it records the build in tools/size-history.tsv (one row
-per commit and image), so every merge leaves its sizes behind and the build report can show the trend. Commit that
-file with the merge. Sizes come from the release ELF as buildreport.py reads them.
+per commit and image), so every merge leaves its sizes behind. Commit that file with the merge. (The build report's
+table by release is tools/releasesizes.py's.) Sizes come from the release ELF as buildreport.py reads them.
 """
 import datetime, os, subprocess, sys
 
@@ -16,7 +16,7 @@ HEAD = "date\tcommit\timage\tbytes\tfast\tslow"
 WARN_KB = 4
 
 sys.path.insert(0, os.path.join(ROOT, "tools"))
-from buildreport import elf_sizes, kb, run  # noqa: E402
+from buildreport import change, elf_sizes, kb, run  # noqa: E402
 
 
 def rows():
@@ -37,7 +37,7 @@ def main():
     if last:
         d = m["image"] - int(last["bytes"])
         df, ds = m["fast"] - int(last["fast"]), m["slow"] - int(last["slow"])
-        line += f", {d / 1024:+.1f} KB since {last['commit']} (fast {df / 1024:+.1f}, slow {ds / 1024:+.1f})"
+        line += f", {change(d)} KB since {last['commit']} of {last['date']} (fast {change(df)}, slow {change(ds)})"
         print(line)
         if d > WARN_KB * 1024:
             print(f"SIZE WARNING: {name} grew {d / 1024:.1f} KB since {last['commit']}. Find why before merging: "

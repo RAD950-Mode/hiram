@@ -183,10 +183,12 @@ pub fn outlined(c: u16) -> bool {
     matches!(c, LINE | DIM) && get() == NIGHT_RED
 }
 
-/// The alert screen's dark red ground and the crossband "passing" card's dark green fill (screens' own tints).
-const ALERT_BG: u16 = rgb565(0x1A, 0x0E, 0x10);
-const ALERT_TONE: u16 = rgb565(0xF2, 0x8B, 0x8E);
-const PASS_FILL: u16 = rgb565(0x10, 0x22, 0x16);
+/// The alert screen's dark red ground and its "Tone sounding" line, and the crossband "passing" card's dark green
+/// fill (screens' own tints; the satellite list's row of a pass that is up uses the fill too, SAT-1). Tokens: every
+/// theme maps them (DISP-9), so a screen names them here instead of drawing their RGB.
+pub const ALERT_BG: u16 = rgb565(0x1A, 0x0E, 0x10);
+pub const ALERT_TONE: u16 = rgb565(0xF2, 0x8B, 0x8E);
+pub const PASS_FILL: u16 = rgb565(0x10, 0x22, 0x16);
 
 /// The daylight palette: high contrast for sun, from the daylight boards.
 pub fn day(c: u16) -> u16 {
@@ -199,8 +201,10 @@ pub fn day(c: u16) -> u16 {
         DIM => rgb565(0x7A, 0x83, 0x8E),
         BLUE => rgb565(0x00, 0x57, 0xC2),
         BLUE_FG => WHITE,
-        GREEN => rgb565(0x0E, 0x7A, 0x2A),
-        AMBER => rgb565(0x9A, 0x67, 0x00),
+        // 4.5:1 on the cards, toasts and the RM-08's selected row (DISP-8.1, the contrast audit: #0E7A2A was 4.4:1 on
+        // a toast, #9A6700 3.9:1)
+        GREEN => rgb565(0x0D, 0x73, 0x27),
+        AMBER => rgb565(0x87, 0x5A, 0x00),
         RED => rgb565(0xC2, 0x1A, 0x1F),
         VIOLET => rgb565(0x6A, 0x3F, 0xD1),
         FOCUS => rgb565(0xE1, 0xEC, 0xFA),
@@ -253,14 +257,26 @@ fn mono(c: u16) -> u8 {
     }
 }
 
-/// The lowest level each colour of [`COLORS`] draws secondary text (SUB) and AMBER at: a dark colour (Ice,
-/// Plasma, Neon, Ultraviolet) needs them brighter to keep 4.5:1 on black (DISP-8); the others keep [`mono`]'s levels.
-const SUB_FLOOR: [u8; COLORS.len()] = [0, 0, 0, 0xC0, 0xE0, 0xE0, 0, 0, 0, 0xCC];
+/// The lowest level each colour of [`COLORS`] draws its coloured text at (secondary text SUB, AMBER, the accent
+/// BLUE and slot C's VIOLET): a dark colour needs them brighter to keep 4.5:1 (DISP-8) on black and on the grounds
+/// it lights (the selected row's FOCUS, a toast, the alert's and the passing card's tints), and for black text on a
+/// VIOLET fill (slot C's badge); the others keep [`mono`]'s levels. Worked out by the screens' contrast audit (Dec
+/// 22, 2026; it was SUB and AMBER only, on black only: Plasma's selected row was 4.1:1, its slot C letter 2.4:1).
+const SUB_FLOOR: [u8; COLORS.len()] = [0, 0xB0, 0, 0xD3, 0xF3, 0xE8, 0, 0xC8, 0, 0xD8];
+
+/// The lowest level each colour draws greyed text (DIM) at: 2:1 on its grounds, where grey stops reading as text
+/// (`ferrite_ui::contrast::DIM_FLOOR`); Plasma's was 1.5:1.
+const DIM_FLOOR: [u8; COLORS.len()] = [0, 0, 0, 0x7A, 0x8D, 0x88, 0, 0x78, 0, 0x80];
 
 /// The Colour theme in colour `i` of [`COLORS`]: that colour on black only, each token at its own level.
 pub fn mono_in(i: u8, c: u16) -> u16 {
     let v = mono(c);
-    let v = if matches!(c, SUB | AMBER) { v.max(SUB_FLOOR[i as usize % SUB_FLOOR.len()]) } else { v };
+    let k = i as usize % COLORS.len();
+    let v = match c {
+        SUB | AMBER | BLUE | VIOLET => v.max(SUB_FLOOR[k]),
+        DIM => v.max(DIM_FLOOR[k]),
+        _ => v,
+    };
     tint(i, v)
 }
 
@@ -433,6 +449,40 @@ mod tests {
         }
         assert_eq!(night(TEXT), NIGHT_INK, "night red: text at full red");
         assert_eq!((night(SUB), night(DIM)), (NIGHT_INK, NIGHT_INK), "night red: secondary text too (DISP-18)");
+    }
+
+    /// DISP-8 on the grounds text is drawn on besides the screen's (the cards, the selected row, a toast, the
+    /// screens' tints), for the coloured text the screens' contrast audit found under 4.5:1 there (Dec 22, 2026):
+    /// daylight's AMBER and GREEN, and in every colour of the Colour theme SUB, AMBER, BLUE and VIOLET (and black on
+    /// VIOLET, slot C's badge), greyed text (DIM) at 2:1 at least (`contrast::DIM_FLOOR`).
+    #[test]
+    fn coloured_text_on_every_ground() {
+        let grounds = [BG, SURFACE, FOCUS, TOAST, ALERT_BG, PASS_FILL];
+        // the RM-08's selected row in daylight (`ui/rm08/home/land.rs` DAY_SEL, daylight's own colour)
+        let day_sel = rgb565(0xD3, 0xDC, 0xE7);
+        for g in grounds.map(day) {
+            for f in [TEXT, SUB, BLUE, GREEN, AMBER, RED, VIOLET] {
+                assert!(contrast(day(f), g) >= 4.5, "daylight: {f:04x} on {g:04x} is {:.2}", contrast(day(f), g));
+            }
+        }
+        // on the RM-08's selected row: the colours its rows draw there (a slot's letter, its state); RED there is
+        // 4.4:1, but a transmitting row is drawn red, not selected (the screens' audit checks what is drawn)
+        for f in [TEXT, SUB, BLUE, GREEN, AMBER] {
+            assert!(contrast(day(f), day_sel) >= 4.5, "daylight: {f:04x} on the RM-08's selected row is {:.2}", contrast(day(f), day_sel));
+        }
+        for g in grounds {
+            for i in 0..COLORS.len() as u8 {
+                for f in [SUB, AMBER, BLUE, VIOLET] {
+                    let (a, b) = (mono_in(i, f), mono_in(i, g));
+                    assert!(contrast(a, b) >= 4.5, "colour {i}: {f:04x} on {g:04x} is {:.2}", contrast(a, b));
+                }
+                let (a, b) = (mono_in(i, DIM), mono_in(i, g));
+                assert!(contrast(a, b) >= 2.0, "colour {i}: DIM on {g:04x} is {:.2}", contrast(a, b));
+            }
+        }
+        for i in 0..COLORS.len() as u8 {
+            assert!(contrast(BLACK, mono_in(i, VIOLET)) >= 4.5, "colour {i}: black on slot C's badge");
+        }
     }
 
     /// DISP-8 on the screens' own tints: text on the alert screen's ground and on the crossband "passing" card,

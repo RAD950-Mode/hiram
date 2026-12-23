@@ -219,19 +219,30 @@ impl TextFor {
     }
 }
 
-/// Multi-tap: what each key types in each mode (KEY-12). Mode 2 (digits) types the digit itself.
-pub(crate) const UPPER: [&[u8]; 10] = [b"0", b".-/1", b"ABC2", b"DEF3", b"GHI4", b"JKL5", b"MNO6", b"PQRS7", b"TUV8", b"WXYZ9"];
-pub(crate) const LOWER: [&[u8]; 10] = [b"0", b".-/1", b"abc2", b"def3", b"ghi4", b"jkl5", b"mno6", b"pqrs7", b"tuv8", b"wxyz9"];
-const SYMBOLS: [&[u8]; 10] = [b"0", b".,?!", b"-/_'", b"()&+", b"@#*=", b":;%\"", b"<>[]", b"$^~|", b"{}\\`", b"0123"];
-/// A channel name's symbols (CHAN-31): only those the name set has, on the keys that type them in [`SYMBOLS`].
-const NAME_SYMBOLS: [&[u8]; 10] = [b"0", b".!", b"-/_'", b"()&+", b"#", b"5", b"6", b"7", b"8", b"9"];
-const DIGITS: [&[u8]; 10] = [b"0", b"1", b"2", b"3", b"4", b"5", b"6", b"7", b"8", b"9"];
-/// Callsigns' capitals (APRS-37, SETUP-12): an APRS callsign, pattern or path takes only "-" besides capitals and
-/// digits (AX.25: `VE7XYZ-9`, `WIDE1-1`); the station callsign (0 8 6 1) "-" and "/" (`VE7XYZ-7`, `VE7XYZ/P`), as setup's page; a grid
-/// square none.
-const APRS_CALL: [&[u8]; 10] = [b"0", b"-1", b"ABC2", b"DEF3", b"GHI4", b"JKL5", b"MNO6", b"PQRS7", b"TUV8", b"WXYZ9"];
-const STATION_CALL: [&[u8]; 10] = [b"0", b"-/1", b"ABC2", b"DEF3", b"GHI4", b"JKL5", b"MNO6", b"PQRS7", b"TUV8", b"WXYZ9"];
-const GRID: [&[u8]; 10] = [b"0", b"1", b"ABC2", b"DEF3", b"GHI4", b"JKL5", b"MNO6", b"PQRS7", b"TUV8", b"WXYZ9"];
+/// Multi-tap: what each key types (KEY-12), keys 0-9 of each layout in turn ([`legend`]), one string and not a table of
+/// 100 slices. The first four are [`MODES`]; the digits layout types the digit itself.
+const LEGENDS: &str = concat!(
+    "0\0.-/1\0ABC2\0DEF3\0GHI4\0JKL5\0MNO6\0PQRS7\0TUV8\0WXYZ9\0",
+    "0\0.-/1\0abc2\0def3\0ghi4\0jkl5\0mno6\0pqrs7\0tuv8\0wxyz9\0",
+    "0\x001\x002\x003\x004\x005\x006\x007\x008\x009\0",
+    "0\0.,?!\0-/_'\0()&+\0@#*=\0:;%\"\0<>[]\0$^~|\0{}\\`\x000123\0",
+    // 4, a channel name's symbols (CHAN-31): only those the name set has, on the keys that type them above
+    "0\0.!\0-/_'\0()&+\0#\x005\x006\x007\x008\x009\0",
+    // callsigns' capitals (APRS-37, SETUP-12). 5, an APRS callsign, pattern or path: only "-" besides capitals and
+    // digits (AX.25: `VE7XYZ-9`, `WIDE1-1`)
+    "0\0-1\0ABC2\0DEF3\0GHI4\0JKL5\0MNO6\0PQRS7\0TUV8\0WXYZ9\0",
+    // 6, the station callsign (0 8 6 1): "-" and "/" (`VE7XYZ-7`, `VE7XYZ/P`), as setup's page
+    "0\0-/1\0ABC2\0DEF3\0GHI4\0JKL5\0MNO6\0PQRS7\0TUV8\0WXYZ9\0",
+    // 7, a grid square: none
+    "0\x001\0ABC2\0DEF3\0GHI4\0JKL5\0MNO6\0PQRS7\0TUV8\0WXYZ9\0",
+    // OWNER_KEYS, setup's owner lines
+    " 0\0.-/@1\0ABC2\0DEF3\0GHI4\0JKL5\0MNO6\0PQRS7\0TUV8\0WXYZ9\0",
+    // MESSAGE_KEYS, a message's letters (Compose)
+    " 0\0.,?!'/-@:+1\0abc2\0def3\0ghi4\0jkl5\0mno6\0pqrs7\0tuv8\0wxyz9\0",
+);
+/// [`legend`]'s layouts for setup's owner lines and for Compose.
+pub(crate) const OWNER_KEYS: u8 = 8;
+pub(crate) const MESSAGE_KEYS: u8 = 9;
 pub(crate) const MODES: [&str; 4] = ["ABC", "abc", "123", "Sym"];
 /// A key tapped again within this steps through its letters.
 pub(crate) const TAP_MS: u32 = 1000;
@@ -287,16 +298,11 @@ pub(crate) fn open(app: &mut App, to: TextFor, store: &impl ChannelStore) {
     app.open(super::nav::Dest::Text(to));
 }
 
-/// The characters key d types in a mode (4: a channel name's symbols, CHAN-31; 5-7 the capitals of an APRS
-/// callsign, the station callsign and a grid square).
+/// The characters key d types in a layout ([`LEGENDS`]).
+#[inline(never)]
 pub(crate) fn legend(mode: u8, d: u8) -> &'static [u8] {
-    LEGENDS[mode as usize % 8][d as usize % 10]
+    ferrite_core::strtab::nth(LEGENDS, mode as usize * 10 + d as usize % 10).unwrap_or("0").as_bytes()
 }
-
-/// The layouts [`legend`] reads: one table in flash, not the eight copied to the stack on every call. Slow flash:
-/// a key press reads it.
-#[cfg_attr(target_os = "none", link_section = ".slow_rodata")]
-static LEGENDS: [[&[u8]; 10]; 8] = [UPPER, LOWER, DIGITS, SYMBOLS, NAME_SYMBOLS, APRS_CALL, STATION_CALL, GRID];
 
 /// Multi-tap's step (KEY-12), shared by every text entry (this screen, Compose, setup's callsign and owner card):
 /// the first letter of a key's `set` from index `from` on (wrapping round) that `map` takes, as `map` gives it
@@ -607,6 +613,23 @@ mod tests {
 
     /// CHAN-31: a channel name's symbols page types only the name set's symbols, every one of them; other text
     /// (a zone's name, the power-on message) keeps the full symbols page.
+    /// KEY-12: [`LEGENDS`] has every layout's ten keys, the letters ones ending in their digit.
+    #[test]
+    fn every_layout_has_ten_keys() {
+        assert_eq!(LEGENDS.matches('\0').count(), 100);
+        let keys = |m: u8| (0..10).map(|d| core::str::from_utf8(legend(m, d)).unwrap()).collect::<std::vec::Vec<_>>().join(" ");
+        assert_eq!(keys(0), "0 .-/1 ABC2 DEF3 GHI4 JKL5 MNO6 PQRS7 TUV8 WXYZ9");
+        assert_eq!(keys(1), "0 .-/1 abc2 def3 ghi4 jkl5 mno6 pqrs7 tuv8 wxyz9");
+        assert_eq!(keys(2), "0 1 2 3 4 5 6 7 8 9");
+        assert_eq!(keys(3), "0 .,?! -/_' ()&+ @#*= :;%\" <>[] $^~| {}\\` 0123");
+        assert_eq!(keys(4), "0 .! -/_' ()&+ # 5 6 7 8 9");
+        assert_eq!(keys(5), "0 -1 ABC2 DEF3 GHI4 JKL5 MNO6 PQRS7 TUV8 WXYZ9");
+        assert_eq!(keys(6), "0 -/1 ABC2 DEF3 GHI4 JKL5 MNO6 PQRS7 TUV8 WXYZ9");
+        assert_eq!(keys(7), "0 1 ABC2 DEF3 GHI4 JKL5 MNO6 PQRS7 TUV8 WXYZ9");
+        assert_eq!(keys(OWNER_KEYS), " 0 .-/@1 ABC2 DEF3 GHI4 JKL5 MNO6 PQRS7 TUV8 WXYZ9");
+        assert_eq!(keys(MESSAGE_KEYS), " 0 .,?!'/-@:+1 abc2 def3 ghi4 jkl5 mno6 pqrs7 tuv8 wxyz9");
+    }
+
     #[test]
     fn chan_31_name_symbols() {
         use ferrite_core::name::{name_char, NAME_SYMBOLS};

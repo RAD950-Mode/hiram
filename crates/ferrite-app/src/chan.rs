@@ -184,6 +184,11 @@ pub trait ChannelStore {
     fn zones(&self) -> ZoneId;
     /// A zone's name, None if it doesn't exist. By value: the firmware's store reads it from SPI flash.
     fn zone_name(&self, zone: ZoneId) -> Option<Name>;
+    /// Whether zone `zone` exists, without reading its record (CHAN-29.2): a list asks it of every zone, many times a
+    /// redraw.
+    fn has_zone(&self, zone: ZoneId) -> bool {
+        zone < self.zones()
+    }
     /// A zone's name for display: `none` for no zone, `missing` when it doesn't exist.
     fn zone_label(&self, zone: ZoneId, none: &[u8], missing: &[u8]) -> Name {
         match self.zone_name(zone) {
@@ -270,6 +275,12 @@ pub trait ChannelStore {
     fn chan_version(&self) -> u32 {
         self.data().version()
     }
+    /// A number that changes whenever a stored record may have (CHAN-29.2): the lists of channels and zones redraw on
+    /// it. The default is [`Data::version`]; the firmware's store leaves out what is only in RAM (the GPS moves that
+    /// one several times a second).
+    fn records_version(&self) -> u32 {
+        self.data().version()
+    }
 
     /// LINK-71: a hash of each list as stored (the channels, the zones, the range presets): it changes when the
     /// list does and is the same across restarts when nothing was written. A store without them says the lists
@@ -289,6 +300,12 @@ pub trait ChannelStore {
     fn located(&self, num: u16) -> Option<(Channel, Pos)> {
         let p = self.position(num)?;
         Some((self.get(num)?, p))
+    }
+
+    /// Every channel with a position, in number order. A store that knows its count stops at the last channel, not
+    /// at the last number (4,000 looks, most of them at empty numbers).
+    fn each_located(&self, f: &mut dyn FnMut(Channel, Pos)) {
+        (0..MAX_CHANNELS).filter_map(|n| self.located(n)).for_each(|(c, p)| f(c, p));
     }
 
     /// Recent (CHAN-25): the number of the r-th channel used, newest first; a store without the list has none.

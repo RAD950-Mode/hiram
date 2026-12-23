@@ -12,7 +12,7 @@ pub(crate) type Row = (&'static str, &'static str);
 
 /// A table's rows: "key|action" items, each ended by a NUL (one string, not a table of slice pairs).
 pub(crate) fn rows_of(t: &'static str) -> impl Iterator<Item = Row> + Clone {
-    ferrite_core::strtab::items(t).map(|r| r.split_once('|').unwrap_or(("", r)))
+    ferrite_core::strtab::items(t).map(|r| ferrite_core::strtab::cut(r, "|").unwrap_or(("", r)))
 }
 
 const ROW_H: i32 = 18;

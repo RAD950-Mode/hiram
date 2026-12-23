@@ -72,7 +72,8 @@ pub(super) fn render(this: Tones, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
             w::field(lcd, 8, W - 16, 216, 233, 229, s, &w::st(&BODY, if typed.is_empty() { DIM } else { TEXT }, BG, Align::Center));
         }
     }
-    let help = if rows(app) == 4 { txt!("RX and TX apart; further down, end tone and tail.") } else { txt!("RX and TX are set apart: any cross mode is a pair.") };
+    // (one line, 28 characters: the box has no second)
+    let help = if rows(app) == 4 { txt!("Below: end tone and tail.") } else { txt!("RX and TX are set apart.") };
     app.help_txt(lcd, HELP.0, HELP.1, help, b"MENU 4");
 }
 

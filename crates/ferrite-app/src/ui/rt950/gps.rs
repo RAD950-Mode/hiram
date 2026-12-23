@@ -66,7 +66,7 @@ pub(crate) fn position(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, fix
     // The position, large (GPS-15): latitude and longitude in the 0 6 3 format; as a grid square, the square
     // large and the coordinates small under it.
     if app.dirty(R_ROW, Mix::new().h(&f.pos).h(&fmt).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, 42, 240, 64, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, 42, 240, 64, BG, move |lcd| {
             let (big, small) = position_lines(f, fmt);
             if fmt == 3 {
                 lcd.text4(10, 72, big.as_bytes(), &NAME_26, TEXT, BG);
@@ -114,6 +114,7 @@ pub(crate) fn position(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, fix
 const SKY: (i32, i32, i32) = (120, 117, 70);
 
 /// C17: where the satellites are (a sky plot, north up) and how strong (bars), used ones coloured.
+#[inline(never)]
 pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, fix: Option<Fix>) {
     let n = data.sats().min(12);
     let mut l = Buf::<32>::new();
@@ -135,7 +136,7 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
     let sky = (0..n).filter_map(|i| data.sat(i)).fold(0u32, |h, s| h.wrapping_mul(31).wrapping_add(s.prn as u32 * 7 + s.elev as u32 * 3 + s.azim as u32 + s.used as u32));
     if app.dirty(R_ROW, sky) {
         let (cx, cy, rr) = SKY;
-        ferrite_ui::canvas::banded(lcd, 0, cy - rr - 4, 240, 2 * rr + 9, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, cy - rr - 4, 240, 2 * rr + 9, BG, move |lcd| {
             ring(lcd, cx, cy, rr, 1, LINE);
             ring(lcd, cx, cy, rr * 2 / 3, 1, LINE);
             ring(lcd, cx, cy, rr / 3, 1, LINE);
@@ -178,7 +179,7 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
         }
         let x = 8 + i as i32 * bw;
         let h = (s.snr.min(50) as i32 * (base - top) / 50).max(2);
-        ferrite_ui::canvas::banded(lcd, x, top, bw, base - top + 21, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, x, top, bw, base - top + 21, BG, move |lcd| {
             lcd.fill_r(x + 2, base - h, bw - 4, h, 1, match (s.used, s.beidou) {
                 (false, _) => DIM,
                 (true, false) => BLUE,

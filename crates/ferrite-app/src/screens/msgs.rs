@@ -505,7 +505,7 @@ fn opened(app: &mut App, lcd: &mut impl Panel, top: &Row2, ago_s: u32, (l, v, c)
     let y = app.kv(lcd, 0, DETAIL_Y, 0, &w::KV_DETAIL, b"Age", if ago_s == crate::data::AGO_UNKNOWN { &b"Before restart"[..] } else { ferrite_ui::v!(b, "{} ago", Txt(age.as_bytes())) }, TEXT, false);
     app.kv(lcd, 1, y, 0, &w::KV_DETAIL, l, v, c, false);
     if app.dirty(R_NOTE, Mix::new().h(text).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, TEXT_Y0, W, w::HINT_Y - TEXT_Y, BG, |b| {
+        ferrite_ui::canvas::banded(lcd, 0, TEXT_Y0, W, w::HINT_Y - TEXT_Y, BG, move |b| {
             wrap(b, 8, TEXT_Y, W - 16, w::HINT_Y - 4, text.as_bytes(), TEXT);
         });
     }
@@ -513,9 +513,8 @@ fn opened(app: &mut App, lcd: &mut impl Panel, top: &Row2, ago_s: u32, (l, v, c)
 
 // ---- compose (A16) ----
 
-/// Multi-tap letters per digit (KEY-12); 1 has the punctuation, the same marks as predictive's (TEXT-2.1).
-const TAPS: [&[u8]; 10] = [b" 0", b".,?!'/-@:+1", b"abc2", b"def3", b"ghi4", b"jkl5", b"mno6", b"pqrs7", b"tuv8", b"wxyz9"];
-// The same key again within text entry's TAP_MS changes the last letter instead of adding one.
+// Multi-tap letters per digit (KEY-12): text entry's `MESSAGE_KEYS` layout; 1 has the punctuation, the same marks as
+// predictive's (TEXT-2.1). The same key again within text entry's TAP_MS changes the last letter instead of adding one.
 use super::text::TAP_MS;
 /// APRS limits: an addressee of 9, a message of 67 characters.
 const TO_MAX: usize = 9;
@@ -799,6 +798,7 @@ fn accept(app: &mut App, s: &mut Compose, t: &mut Buf<67>) -> bool {
 
 impl Compose {
     /// Predictive keys on the message text (TEXT-2 to TEXT-6). True when the key was taken.
+    #[inline(never)]
     fn pred_key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) -> bool {
         use Press::*;
         let mut s = self;
@@ -1056,7 +1056,7 @@ impl View for Compose {
         s.punct = 0; // 1 starts a new mark after anything else (a BACK, too)
         match (e.key, e.press) {
             (Key::Digit(k), Short) => {
-                let set = if s.case == 2 { super::text::legend(2, k) } else { TAPS[k as usize % 10] };
+                let set = super::text::legend(if s.case == 2 { 2 } else { super::text::MESSAGE_KEYS }, k);
                 let again = s.key == k + 1 && now.wrapping_sub(s.at) < (TAP_MS / 64) as u16 && s.case != 2 && !cur.is_empty();
                 let caps = s.case == 1 || to;
                 // the recipient takes capitals, digits and "-" only
@@ -1216,7 +1216,7 @@ fn quick_rows(app: &mut App, store: &impl ChannelStore, lcd: &mut impl Panel, y:
         }
         let ry = y + 2 + k as i32 * 19;
         let (fg, rb) = if on { (BLUE_FG, BLUE) } else { (TEXT, bg) };
-        ferrite_ui::canvas::banded(lcd, 10, ry, W - 20, 19, bg, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 10, ry, W - 20, 19, bg, move |lcd| {
             if on {
                 lcd.fill_r(10, ry, W - 20, 19, 1, BLUE);
             }
@@ -1260,7 +1260,7 @@ pub(crate) fn marks() -> &'static [u8] {
 
 #[cfg(test)]
 pub(crate) fn taps() -> [&'static [u8]; 10] {
-    TAPS
+    core::array::from_fn(|d| super::text::legend(super::text::MESSAGE_KEYS, d as u8))
 }
 
 /// While 1 cycles the marks (TEXT-2.1): every mark, the one in the text highlighted.

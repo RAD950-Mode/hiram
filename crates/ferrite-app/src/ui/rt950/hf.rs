@@ -84,11 +84,11 @@ pub(super) fn render(this: Hf, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl
     let shown = if loading { 2 } else { picking as u32 };
     if !popup && app.dirty(R_TOP, Mix::new().h(&shown).h(&h.mode).h(&band_i.map_or(99, |b| b as u32)).h(&marker).get()) {
         if loading {
-            patch_box(lcd);
+            patch_box(lcd, PATCH_BAR_Y);
         } else if picking {
             mode_row(lcd, &h, app.radio.ssb_patch);
         } else {
-            band_strip(lcd, band_i, marker);
+            band_strip(lcd, band_i, marker, &BODY);
             // the meter's row beside its segments, where the mode row was
             lcd.fill(0, 158, 12, 8, BG);
             lcd.fill(12 + w::METER_W, 158, 228 - w::METER_W, 8, BG);
@@ -96,7 +96,7 @@ pub(super) fn render(this: Hf, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl
     }
     let lit = w::meter_level(rssi);
     if loading && !popup && app.dirty(R_SUB, Mix::new().h(&pct).get()) {
-        patch_progress(lcd, pct); // only the bar and the percent change as it goes
+        patch_progress(lcd, PATCH_BAR_Y, pct); // only the bar and the percent change as it goes
     }
     if !covered && app.dirty(R_SUB, Mix::new().h(&lit).get()) {
         w::meter(lcd, 12, 158, None, lit, GREEN, BG);
@@ -151,3 +151,6 @@ pub(super) fn render(this: Hf, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl
         });
     }
 }
+
+/// The top of the SSB patch box's progress bar (HF-19).
+const PATCH_BAR_Y: i32 = 154;

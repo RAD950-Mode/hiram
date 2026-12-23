@@ -6,7 +6,7 @@ use crate::chan::ChannelStore;
 use crate::data::DataWrite;
 use crate::App;
 use ferrite_core::msg::RadioCmd;
-use ferrite_core::sstv::{self, Event, Header, HEADER_LEN, ROW_LEN, SLOTS, WIDTH};
+use ferrite_core::sstv::{self, Event, Header, HEADER_LEN, SLOTS, WIDTH};
 
 /// The modes a picture is sent in (SSTV-5.1), their VIS codes in the Send page's order.
 pub const SEND_MODES: [u8; 4] = [8, 44, 60, 99];
@@ -273,8 +273,9 @@ impl App {
         self.sstv.force = Some(self.sstv.forced_vis().unwrap_or(0));
     }
 
-    /// The DSP task's news (the UI task passes it on, a row with each [`Event::Line`]).
-    pub fn sstv_event(&mut self, ev: Event, row: &[u16; WIDTH], st: &impl ChannelStore) {
+    /// The DSP task's news (the UI task passes it on; a row with each [`Event::Line`], freed here or by the store once written).
+    #[inline(never)]
+    pub fn sstv_event(&mut self, ev: Event, st: &impl ChannelStore) {
         match ev {
             Event::Start(vis) => {
                 let hs = headers(st);
@@ -309,17 +310,15 @@ impl App {
                 self.sstv.view = slot;
                 self.sstv.ver = self.sstv.ver.wrapping_add(1);
             }
-            Event::Line(y, _) => {
-                let Some(rx) = self.sstv.rx.as_mut() else { return };
-                if y as usize >= sstv::LINES {
-                    return;
+            Event::Line(y, i) => {
+                let ok = (y as usize) < sstv::LINES
+                    && self.sstv.rx.as_mut().is_some_and(|rx| {
+                        rx.lines = rx.lines.max(y + 1);
+                        st.data().picture_row(sstv::row_addr(rx.slot, y), i)
+                    });
+                if !ok {
+                    sstv::ROW_RING.free(i);
                 }
-                let mut b = [0u8; ROW_LEN];
-                for (x, c) in row.iter().enumerate() {
-                    b[2 * x..2 * x + 2].copy_from_slice(&c.to_le_bytes());
-                }
-                st.data().picture_row(sstv::row_addr(rx.slot, y), &b);
-                rx.lines = rx.lines.max(y + 1);
             }
             Event::End(whole) => self.sstv_end(whole, st),
         }

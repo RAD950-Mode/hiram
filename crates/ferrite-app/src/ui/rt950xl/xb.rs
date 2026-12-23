@@ -130,7 +130,7 @@ pub(super) fn render_running(app: &mut App, lcd: &mut impl Panel, x: &XbLive, sl
         let _ = uwrite!(t, "{}h {}m", m / 60, m % 60);
     }
     if app.dirty(1, Mix::new().h(&x.state).h(&t).get()) {
-        let (border, fill) = if passing { (GREEN, rgb565(0x10, 0x22, 0x16)) } else { (LINE, SURFACE) };
+        let (border, fill) = if passing { (GREEN, ferrite_ui::theme::PASS_FILL) } else { (LINE, SURFACE) };
         ferrite_ui::canvas::banded(lcd, 6, 25, 228, 22, BG, |lcd| {
             lcd.fill_r(6, 25, 228, 22, 2, fill);
             lcd.frame_r(6, 25, 228, 22, 2, border);
@@ -262,7 +262,10 @@ pub(super) fn render_running(app: &mut App, lcd: &mut impl Panel, x: &XbLive, sl
     let cells = CELLS.iter().zip(v.iter().map(|b| b.as_bytes()));
     for (i, (l, val)) in cells.enumerate() {
         let (col, row) = (i as i32 % 2, i as i32 / 2);
-        app.grid_cell(lcd, 7 + i, 6 + col * 116, 210 + row * 34, 112, 30, l, val, false, false);
+        // (cell12: `grid_cell` draws the 16 px text's two lines, 40 px tall, and these cells are 30)
+        if app.dirty(R_ROW + 7 + i, Mix::new().h(l).h(&val).get()) {
+            cell12(lcd, 6 + col * 116, 210 + row * 34, 112, 30, l, val, false);
+        }
     }
 }
 

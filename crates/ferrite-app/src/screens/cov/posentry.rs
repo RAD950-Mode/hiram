@@ -36,7 +36,7 @@ fn row(t: &T) -> u8 {
 #[test]
 fn decimal_latitude() {
     let mut t = open(0);
-    t.shows("Used when there is no GPS fix");
+    t.shows(by_radio!("Used when there is no GPS fix", rm08 = "Used if no GPS fix. # clears"));
     t.reads("hints \"0-9\" \"Type\" \"*\" \"N/S\" \"OK\" \"Save\"");
     digits(&mut t, &[4, 5, 4]);
     t.shows("45.4____\u{b0}");
@@ -117,13 +117,22 @@ fn altitude_and_clear() {
     assert_eq!(t.screen(), Screen::Home, "BACK with nothing typed leaves");
 }
 
+/// GPS-35: the help box is under the page's fifth row, "From GPS" (on the RM-08 it covered most of it).
+#[test]
+fn help_clear_of_the_last_row() {
+    use crate::screens::geometry::lists::{LIST_Y, ROW1_H};
+    let (y, h) = crate::screens::geometry::posentry::HELP;
+    assert!(y >= LIST_Y + 5 * ROW1_H, "the help box starts at {y}, inside the fifth row");
+    assert!(y + h <= ferrite_ui::widgets::HINT_Y);
+}
+
 /// GPS-21, GPS-35: the grid row types a square, # clears; From GPS keeps the fix, refused without one.
 #[test]
 fn grid_and_from_gps_rows() {
     let mut t = open(1);
     t.taps(&[Key::Up, Key::Up]); // grid square
     assert_eq!(row(&t), 3);
-    t.shows(by_radio!("OK types a grid square", rm08 = "Push or MENU types a grid square"));
+    t.shows(by_radio!("OK types a grid square", rm08 = "Push types a grid square."));
     t.reads("hints \"^v\" \"Row\" \"OK\" \"Type it\" \"#\" \"Clear\"");
     t.app.set.fixed_on = true;
     t.tap(Key::Hash);
@@ -132,7 +141,7 @@ fn grid_and_from_gps_rows() {
     t.tap(Key::Down); // From GPS
     assert_eq!(row(&t), 4);
     t.shows("3D fix");
-    t.shows(by_radio!("OK keeps the current GPS fix", rm08 = "Push or MENU keeps the current GPS fix"));
+    t.shows(by_radio!("OK keeps the current GPS fix", rm08 = "Push keeps the GPS fix."));
     t.reads("hints \"^v\" \"Row\" \"OK\" \"Use fix\"");
     t.tap(Key::Menu);
     assert!(t.app.set.fixed_on);

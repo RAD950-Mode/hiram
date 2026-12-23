@@ -17,10 +17,12 @@
   | 
   |   set 0 7 1 Dark         a setting, by its number in the radio's menu
   |   get 0 7 1   get        one setting; every setting not at its default
+  |   choices 0 7 1          what a setting can be, one value a line; changes nothing
   |   ch 12                  channel 12, as its ch line
   |   slot, slot A           the slots now; slot A 146.52 nfm high tone 100.0, slot A vfo,
   |                          slot B active, slot A offset off|-0.6, slot A split 446.0:
   |                          as the keys would (a channel slot: add vfo)
+  |                          slot A sql 4, slot A step 12.5kHz: its squelch, its VFO's step
   |   ch 12 power high       one field: name rx offset tx mode bw tone rxtone txtone
   |                          power zone step squelch busy reverse skip aprs rxonly hidden priority
   |   ch 12 "Name" 146.52 offset=+0.6 tone=100.0 ...   a whole channel
@@ -77,10 +79,12 @@
   | 
   |   set 0 7 1 Dark         a setting, by its number in the radio's menu
   |   get 0 7 1   get        one setting; every setting not at its default
+  |   choices 0 7 1          what a setting can be, one value a line; changes nothing
   |   ch 12                  channel 12, as its ch line
   |   slot, slot A           the slots now; slot A 146.52 nfm high tone 100.0, slot A vfo,
   |                          slot B active, slot A offset off|-0.6, slot A split 446.0:
   |                          as the keys would (a channel slot: add vfo)
+  |                          slot A sql 4, slot A step 12.5kHz: its squelch, its VFO's step
   |   ch 12 power high       one field: name rx offset tx mode bw tone rxtone txtone
   |                          power zone step squelch busy reverse skip aprs rxonly hidden priority
   |   ch 12 "Name" 146.52 offset=+0.6 tone=100.0 ...   a whole channel
@@ -137,10 +141,12 @@
   | 
   |   set 0 7 1 Dark         a setting, by its number in the radio's menu
   |   get 0 7 1   get        one setting; every setting not at its default
+  |   choices 0 7 1          what a setting can be, one value a line; changes nothing
   |   ch 12                  channel 12, as its ch line
   |   slot, slot A           the slots now; slot A 146.52 nfm high tone 100.0, slot A vfo,
   |                          slot B active, slot A offset off|-0.6, slot A split 446.0:
   |                          as the keys would (a channel slot: add vfo)
+  |                          slot A sql 4, slot A step 12.5kHz: its squelch, its VFO's step
   |   ch 12 power high       one field: name rx offset tx mode bw tone rxtone txtone
   |                          power zone step squelch busy reverse skip aprs rxonly hidden priority
   |   ch 12 "Name" 146.52 offset=+0.6 tone=100.0 ...   a whole channel
@@ -232,7 +238,7 @@
   = 0 7 1 1 Theme: Night red
 > set 0 7 1 purple
   writes true
-  ! Theme: one of Night red, Cyberpunk, Colour, Dark, Daylight
+  ! Theme: one of Dark, Daylight, Night red, Cyberpunk, Colour
 > set 0 7 1
   writes true
   ! set needs a value, e.g. set 0 7 1 Dark
@@ -587,63 +593,76 @@
 > slot
   writes false
   list Slots
-  | A* vfo 146.52000 mode=FM power=low tone=off
-  | B  vfo 443.47500 mode=FM power=low tone=off
-  | C  vfo 118.95000 mode=AM power=low tone=off
+  | A* vfo 146.52000 mode=FM power=low tone=off sql=4 step=12.5kHz
+  | B  vfo 443.47500 mode=FM power=low tone=off sql=4 step=12.5kHz
+  | C  vfo 118.95000 mode=AM power=low tone=off sql=4 step=25kHz
 > slot A
   writes false
-  = A* vfo 146.52000 mode=FM power=low tone=off
+  list Slot(0)
+  | A* vfo 146.52000 mode=FM power=low tone=off sql=4 step=12.5kHz
 > slot B
   writes false
-  = B  vfo 443.47500 mode=FM power=low tone=off
+  list Slot(1)
+  | B  vfo 443.47500 mode=FM power=low tone=off sql=4 step=12.5kHz
 > slot C
   writes false
-  = C  vfo 118.95000 mode=AM power=low tone=off
+  list Slot(2)
+  | C  vfo 118.95000 mode=AM power=low tone=off sql=4 step=25kHz
 > slot D
   writes false
-  ! slot A|B|C [vfo] [FREQ] [MODE] [POWER] [tone|rxtone|txtone T] [offset N] [split TX] [active]
+  ! slot A|B|C [vfo] [FREQ] [MODE] [POWER] [tone T] [offset N] [split TX] [sql N] [step S] [active]
 > slot A 146.52 nfm high tone 100.0
   writes true
-  = A* vfo 146.52000 mode=NFM power=high tone=100.0
+  list Slot(0)
+  | A* vfo 146.52000 mode=NFM power=high tone=100.0 sql=4 step=12.5kHz
 > slot A vfo
   writes true
-  = A* vfo 146.52000 mode=NFM power=high tone=100.0
+  list Slot(0)
+  | A* vfo 146.52000 mode=NFM power=high tone=100.0 sql=4 step=12.5kHz
 > slot B active
   writes true
-  = B* vfo 443.47500 mode=FM power=low tone=off
+  list Slot(1)
+  | B* vfo 443.47500 mode=FM power=low tone=off sql=4 step=12.5kHz
 > slot A offset -0.6
   writes true
-  = A  vfo 146.52000 mode=NFM power=high tone=100.0 offset=-0.60000
+  list Slot(0)
+  | A  vfo 146.52000 mode=NFM power=high tone=100.0 offset=-0.60000 sql=4 step=12.5kHz
 > slot A offset off
   writes true
-  = A  vfo 146.52000 mode=NFM power=high tone=100.0
+  list Slot(0)
+  | A  vfo 146.52000 mode=NFM power=high tone=100.0 sql=4 step=12.5kHz
 > slot A split 446.0
   writes true
-  = A  vfo 146.52000 mode=NFM power=high tone=100.0 tx=446.00000
+  list Slot(0)
+  | A  vfo 146.52000 mode=NFM power=high tone=100.0 tx=446.00000 sql=4 step=12.5kHz
 > slot A 9999
   writes true
   ! slot: the frequency in MHz, e.g. 146.52: MHz from 0.15 to 1300, e.g. 146.52
 > slot A frob
   writes true
-  ! frob: not a slot word; slot A|B|C [vfo] [FREQ] [MODE] [POWER] [tone|rxtone|txtone T] [offset N] 
+  ! frob: not a slot word; slot A|B|C [vfo] [FREQ] [MODE] [POWER] [tone T] [offset N] [split TX] [sq
 > slot A rxtone ctcss 88.5
   writes true
-  = A  vfo 146.52000 mode=NFM power=high txtone=100.0 rxtone=88.5 tx=446.00000
+  list Slot(0)
+  | A  vfo 146.52000 mode=NFM power=high txtone=100.0 rxtone=88.5 tx=446.00000 sql=4 step=12.5kHz
 > slot A txtone dcs-i 023
   writes true
-  = A  vfo 146.52000 mode=NFM power=high txtone=D023I rxtone=88.5 tx=446.00000
+  list Slot(0)
+  | A  vfo 146.52000 mode=NFM power=high txtone=D023I rxtone=88.5 tx=446.00000 sql=4 step=12.5kHz
 > slot A am
   writes true
-  = A  vfo 146.52000 mode=AM power=high txtone=D023I rxtone=88.5 tx=446.00000
+  list Slot(0)
+  | A  vfo 146.52000 mode=AM power=high txtone=D023I rxtone=88.5 tx=446.00000 sql=4 step=12.5kHz
 > slot A low
   writes true
-  = A  vfo 146.52000 mode=AM power=low txtone=D023I rxtone=88.5 tx=446.00000
+  list Slot(0)
+  | A  vfo 146.52000 mode=AM power=low txtone=D023I rxtone=88.5 tx=446.00000 sql=4 step=12.5kHz
 > slot
   writes false
   list Slots
-  | A  vfo 146.52000 mode=AM power=low txtone=D023I rxtone=88.5 tx=446.00000
-  | B* vfo 443.47500 mode=FM power=low tone=off
-  | C  vfo 118.95000 mode=AM power=low tone=off
+  | A  vfo 146.52000 mode=AM power=low txtone=D023I rxtone=88.5 tx=446.00000 sql=4 step=12.5kHz
+  | B* vfo 443.47500 mode=FM power=low tone=off sql=4 step=12.5kHz
+  | C  vfo 118.95000 mode=AM power=low tone=off sql=4 step=25kHz
 > ui
   writes true
   list Ui
@@ -744,7 +763,7 @@
 > dump
   writes false
   dump
-  | # Ferrite dump v1, firmware 0.9.17
+  | # Ferrite dump v1, firmware 0.9.18
   | # One command per line, as typed after : in the terminal; :load reads it back. # starts a note.
   | # Channels and zones are merged by number: lines replace what they name, nothing else is deleted.
   | # Settings, by their numbers in the radio's menu
@@ -1020,7 +1039,7 @@
 > dump
   writes false
   dump
-  | # Ferrite dump v1, firmware 0.9.17
+  | # Ferrite dump v1, firmware 0.9.18
   | # One command per line, as typed after : in the terminal; :load reads it back. # starts a note.
   | # Channels and zones are merged by number: lines replace what they name, nothing else is deleted.
   | # Settings, by their numbers in the radio's menu

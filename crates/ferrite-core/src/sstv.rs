@@ -121,12 +121,89 @@ pub fn next_rx(headers: &[Option<Header>; SLOTS as usize]) -> (u8, u32) {
     (slot, seq)
 }
 
+/// The one buffer of picture rows (RAM review, Dec 22, 2026): received rows from the DSP task to the store's write, and
+/// the rows of a picture being sent. A row not held belongs to the DSP task (it fills it, receiving, or keeps the
+/// sent picture's in it); a held one to thread mode (the UI task and the store's write) until it is freed. Before,
+/// three rings of four rows (2.5 KB each) each held the same rows on their way.
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+pub const ROWS: usize = 4;
+#[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+pub const ROWS: usize = 0; // SSTV evicted on Hiram ARM builds; frees 2,560 B static RAM
+
+pub struct Rows {
+    px: [core::cell::UnsafeCell<[u16; WIDTH]>; ROWS],
+    held: core::sync::atomic::AtomicU8,
+}
+
+// SAFETY: a row is touched by one side at a time, by its `held` bit (above): `put` and `sending` (the DSP task alone)
+// only while it's clear, `bytes` only while it's set, with release and acquire on the hand-over.
+unsafe impl Sync for Rows {}
+
+pub static ROW_RING: Rows = Rows::new();
+
+impl Rows {
+    pub const fn new() -> Self {
+        Rows { px: [const { core::cell::UnsafeCell::new([0; WIDTH]) }; ROWS], held: core::sync::atomic::AtomicU8::new(0) }
+    }
+
+    fn is_held(&self, i: u8) -> bool {
+        self.held.load(core::sync::atomic::Ordering::Acquire) & 1 << i != 0
+    }
+
+    /// The DSP task: a received row kept in a free place, now thread mode's; None: none free (the row is lost).
+    pub fn put(&self, px: &[u16; WIDTH]) -> Option<u8> {
+        let i = (0..ROWS as u8).find(|&i| !self.is_held(i))?;
+        // SAFETY: not held: the DSP task's (one caller, the decoder's sink).
+        unsafe { *self.px[i as usize].get() = *px };
+        self.held.fetch_or(1 << i, core::sync::atomic::Ordering::Release);
+        Some(i)
+    }
+
+    /// Thread mode: held row `i` as the bytes its slot in flash gets (little-endian, as the radio's memory).
+    pub fn bytes<R>(&self, i: u8, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
+        if i as usize >= ROWS || !self.is_held(i) {
+            return None;
+        }
+        // SAFETY: held: thread mode's until `free`; u16s read as their bytes.
+        Some(f(unsafe { core::slice::from_raw_parts(self.px[i as usize].get().cast::<u8>(), ROW_LEN) }))
+    }
+
+    /// Thread mode: done with row `i`.
+    pub fn free(&self, i: u8) {
+        if (i as usize) < ROWS {
+            self.held.fetch_and(!(1 << i), core::sync::atomic::Ordering::Release);
+        }
+    }
+
+    /// The DSP task, sending: place `k` filled by `f`; false: still held, or `f` failed.
+    pub fn sending(&self, k: usize, f: impl FnOnce(&mut [u8]) -> bool) -> bool {
+        // SAFETY: not held: the DSP task's.
+        k < ROWS && !self.is_held(k as u8) && f(unsafe { core::slice::from_raw_parts_mut(self.px[k].get().cast::<u8>(), ROW_LEN) })
+    }
+
+    /// The DSP task, sending: a pixel of place `k` ([`Rows::sending`] filled it).
+    #[inline(always)]
+    pub fn px(&self, k: usize, x: usize) -> u16 {
+        if k >= ROWS {
+            return 0;
+        }
+        // SAFETY: the DSP task's while it sends (nothing is received then, so no place becomes held).
+        unsafe { (*self.px[k].get())[x] }
+    }
+}
+
+impl Default for Rows {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// What the DSP task's decoder says, for the UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A picture started (its VIS code).
     Start(u8),
-    /// Line `y` is in the line ring at [`Event::Line::1`]: (y, ring index).
+    /// Line `y` is held in [`ROW_RING`] at the index given, to be freed once it is written.
     Line(u16, u8),
     /// The picture ended: whole, or the signal went.
     End(bool),
@@ -205,19 +282,6 @@ fn glyph(c: u8) -> [u8; 7] {
     GLYPHS.iter().find(|g| g.0 == c).map_or([0; 7], |g| g.1)
 }
 
-/// Whether text at (x0, y0), `scale` pixels a dot (6 dots a character), covers (x, y).
-fn text_at(text: &[u8], x0: i32, y0: i32, scale: i32, x: i32, y: i32) -> bool {
-    let (dx, dy) = (x - x0, y - y0);
-    if dx < 0 || dy < 0 || dy >= 7 * scale {
-        return false;
-    }
-    let (ci, col) = ((dx / scale) / 6, (dx / scale) % 6);
-    if ci as usize >= text.len() || col == 5 {
-        return false;
-    }
-    glyph(text[ci as usize])[(dy / scale) as usize] >> (4 - col) & 1 != 0
-}
-
 /// The test card (SSTV-6), 320 x 256: colour bars over the top, the callsign large in white on black, "FERRITE"
 /// and a grey ramp under it. `call` is 0-padded ("NO CALL" when empty).
 /// The test card's tables: named statics, as the DSP task reads them for every sample (slowcheck).
@@ -225,31 +289,67 @@ static BARS: [(u8, u8, u8); 8] = [(255, 255, 255), (255, 255, 0), (0, 255, 255),
 static NO_CALL: [u8; 7] = *b"NO CALL";
 static FERRITE: [u8; 7] = *b"FERRITE";
 
-pub fn test_card(x: usize, y: usize, call: &[u8]) -> (u8, u8, u8) {
-    let (xi, yi) = (x as i32, y as i32);
-    match y {
-        0..=63 => BARS[x * 8 / WIDTH],
-        64..=191 => {
-            let n = call.iter().position(|&c| c == 0).unwrap_or(call.len());
-            let call: &[u8] = if n == 0 { &NO_CALL } else { &call[..n] };
+/// One row of the test card, worked out once: its text's dots here, so a pixel is only a look-up.
+#[derive(Clone, Copy)]
+pub struct CardRow {
+    y: u16,
+    /// Of the text on this row: where it starts, pixels a dot, its colour, its characters and their dots.
+    x0: i16,
+    scale: u8,
+    rgb: (u8, u8, u8),
+    n: u8,
+    bits: [u8; 10],
+}
+
+impl CardRow {
+    pub fn new(y: usize, call: &[u8]) -> CardRow {
+        let mut r = CardRow { y: y as u16, x0: 0, scale: 1, rgb: (255, 255, 255), n: 0, bits: [0; 10] };
+        let n = call.iter().position(|&c| c == 0).unwrap_or(call.len()).min(r.bits.len());
+        let call: &[u8] = if n == 0 { &NO_CALL } else { &call[..n] };
+        let (text, y0, scale) = match y {
             // as big as fits: 6 dots a character at up to 6 pixels a dot
-            let scale = (WIDTH as i32 - 16) / (6 * call.len() as i32).max(1);
-            let scale = scale.clamp(2, 6);
-            let w = call.len() as i32 * 6 * scale - scale;
-            if text_at(call, (WIDTH as i32 - w) / 2, 80, scale, xi, yi) {
-                return (255, 255, 255);
+            80..=159 => (call, 80, ((WIDTH - 16) / (6 * call.len())).clamp(2, 6)),
+            160..=191 => {
+                r.rgb = (255, 140, 0);
+                (&FERRITE[..], 160, 3)
             }
-            let f = &FERRITE;
-            if text_at(f, (WIDTH as i32 - (f.len() as i32 * 18 - 3)) / 2, 160, 3, xi, yi) {
-                return (255, 140, 0);
+            _ => return r,
+        };
+        let dy = (y - y0) / scale;
+        if dy < 7 {
+            let w = text.len() * 6 * scale - scale;
+            (r.x0, r.scale, r.n) = (((WIDTH - w) / 2) as i16, scale as u8, text.len() as u8);
+            for (b, &c) in r.bits.iter_mut().zip(text) {
+                *b = glyph(c)[dy];
             }
-            (0, 0, 0)
         }
-        _ => {
-            let v = (x * 255 / (WIDTH - 1)) as u8;
-            (v, v, v)
+        r
+    }
+
+    #[inline]
+    pub fn px(&self, x: usize) -> (u8, u8, u8) {
+        match self.y {
+            0..=63 => BARS[x * 8 / WIDTH],
+            64..=191 => {
+                let dx = x as i32 - self.x0 as i32;
+                if dx < 0 {
+                    return (0, 0, 0);
+                }
+                let dot = dx as usize / self.scale as usize;
+                let (ci, col) = (dot / 6, dot % 6);
+                if ci < self.n as usize && col < 5 && self.bits[ci] >> (4 - col) & 1 != 0 { self.rgb } else { (0, 0, 0) }
+            }
+            _ => {
+                let v = (x * 255 / (WIDTH - 1)) as u8;
+                (v, v, v)
+            }
         }
     }
+}
+
+/// One pixel of the test card; a row at a time is [`CardRow`].
+pub fn test_card(x: usize, y: usize, call: &[u8]) -> (u8, u8, u8) {
+    CardRow::new(y, call).px(x)
 }
 
 #[cfg(test)]

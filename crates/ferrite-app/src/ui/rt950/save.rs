@@ -15,7 +15,7 @@ pub(super) fn render(this: Save, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
     let s = this.ready(app, cx.store);
     let f = s.freq_of(app);
     if app.dirty(R_TOP, Mix::new().h(&s.kind).h(&f).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, 21, 240, 72, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, 21, 240, 72, BG, move |lcd| {
             let head: &[u8] = match s.kind {
                 Kind::Repeater => b"Add a repeater",
                 Kind::Hf => b"Save this HF frequency",

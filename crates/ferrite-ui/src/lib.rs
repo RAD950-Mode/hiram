@@ -27,6 +27,8 @@ pub mod bootanim;
 pub mod canvas;
 #[cfg(feature = "clipcheck")]
 pub mod clipcheck;
+#[cfg(feature = "contrast")]
+pub mod contrast;
 pub mod font4;
 pub mod fonts;
 pub mod gfx;

@@ -53,7 +53,7 @@ fn rows_change_and_type() {
     t.tap(Key::Menu);
     assert_eq!(t.toast(), "Auto reply / kept");
     assert!(!t.app.aprs_cfg().reply_text().is_empty());
-    t.shows("One reply per station");
+    t.shows("One reply per station, then none for 30 min."); // the note whole
 }
 
 /// APRS-57: the menu row shows on or off, the knob turns it on and off, and the reset (#) turns it off keeping

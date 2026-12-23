@@ -50,7 +50,7 @@ pub(crate) fn render_detail(this: Acars, app: &mut App, lcd: &mut impl Panel, cx
     let meaning = if m.is_data() && data_text(&m, text, &mut kind) { kind.as_bytes() } else { lab.meaning.as_bytes() };
     let _ = uwrite!(chip, "{} \u{b7} {}", Txt(&label_text(m.label)), Txt(meaning));
     if app.dirty(R_TOP, Mix::new().h(&title).h(&who).h(&chip).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, 20, 240, 70, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, 20, 240, 70, BG, move |lcd| {
             lcd.text4(8, 42, title, &UI_15B, if m.crc_ok() { TEXT } else { RED }, BG);
             lcd.text4(8, 61, w::fit(who.as_bytes(), &UI_12, 224), &UI_12, SUB, BG);
             lcd.fill(0, 89, 240, 1, LINE);
@@ -167,7 +167,7 @@ pub(crate) fn render_detail(this: Acars, app: &mut App, lcd: &mut impl Panel, cx
     }
     let skip = this.line.min(max) as i32;
     if app.dirty(R_NOTE, Mix::new().h(&text).h(&ty).h(&skip).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, ty - 6, 240, w::HINT_Y - ty + 6, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, ty - 6, 240, w::HINT_Y - ty + 6, BG, move |lcd| {
             if text.is_empty() {
                 lcd.text4(8, ty + 13, b"No text", &UI_12, DIM, BG);
             }

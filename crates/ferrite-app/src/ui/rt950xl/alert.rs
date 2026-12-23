@@ -63,7 +63,7 @@ pub(super) fn render(this: Alert, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         y += h;
     }
     if app.dirty(R_HELP, Mix::new().h(&this.silenced).get()) {
-        let (c, t): (u16, &[u8]) = if this.silenced { (SUB, "Tone off \u{b7} in the event log".as_bytes()) } else { (rgb565(0xF2, 0x8B, 0x8E), b"Tone sounding") };
+        let (c, t): (u16, &[u8]) = if this.silenced { (SUB, "Tone off \u{b7} in the event log".as_bytes()) } else { (ferrite_ui::theme::ALERT_TONE, b"Tone sounding") };
         // (two lines where it needs them, above the frame's bottom)
         ferrite_ui::canvas::banded(lcd, 7, w::HINT_Y - 44, W - 14, 38, ALERT_BG, |lcd| {
             w::bell(lcd, 16, w::HINT_Y - 40, c, ALERT_BG, this.silenced);

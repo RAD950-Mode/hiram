@@ -81,3 +81,16 @@ pub fn emplace<T>(slot: &'static mut core::mem::MaybeUninit<T>, make: impl FnOnc
 pub fn check(index: u8, ok: bool) {
     CHECK_STATE[index as usize].store(if ok { PASSED } else { FAILED }, Relaxed);
 }
+
+/// `run` (which never ends) in `room`, whose own value is given up: a task's last act doesn't size its future.
+pub fn last<'a, T, F: core::future::Future<Output = !> + 'a>(room: &'static mut T, run: F) -> core::pin::Pin<&'a mut F> {
+    const { assert!(size_of::<F>() + align_of::<F>() <= size_of::<T>()) };
+    let p = (room as *mut T).cast::<u8>();
+    let p = p.wrapping_add(p.align_offset(align_of::<F>())).cast::<F>();
+    // SAFETY: `room` is ours for good and holds F with room to align it; its T is forgotten, never dropped or read again;
+    // the future is written before it is used and never moves.
+    unsafe {
+        p.write(run);
+        core::pin::Pin::new_unchecked(&mut *p)
+    }
+}

@@ -3,12 +3,12 @@
 //! - **Receive:** while the SSTV screen is open, or a satellite's SSTV transponder's pass page (SAT-14.1), the DSP
 //!   task's decoder slot is SSTV's ([`DspCmd::Sstv`]); a mode
 //!   started by hand goes as [`DspCmd::SstvForce`]. Each line it decodes comes back through `SSTV_EV` (the row in
-//!   `SSTV_ROWS`) and goes to the App, which writes it to the picture's slot and draws it.
+//!   `ferrite_core::sstv::ROW_RING`) and goes to the App, which writes it to the picture's slot and draws it.
 //! - **Send:** the App's picture to send keys the active slot as a data transmission ([`transmit::sstv_key`]);
 //!   once the Radio task says it's keyed, the picture goes to the DSP task ([`SSTV_TX`]), and when it's out
 //!   ([`SSTV_DONE`]) the slot unkeys. BACK stops it ([`SSTV_STOP`]).
 
-use super::dsp::{SSTV_DONE, SSTV_EV, SSTV_FRAME, SSTV_ROWS, SSTV_STOP, SSTV_TX};
+use super::dsp::{SSTV_DONE, SSTV_EV, SSTV_FRAME, SSTV_STOP, SSTV_TX};
 use crate::chan::DSP;
 use crate::store::Store;
 use core::sync::atomic::Ordering::Relaxed;
@@ -68,11 +68,7 @@ impl Sstv {
             }
         }
         while let Ok(ev) = SSTV_EV.try_receive() {
-            let row = match ev {
-                ferrite_core::sstv::Event::Line(_, i) => SSTV_ROWS.lock(|r| r.borrow()[i as usize % 4]),
-                _ => [0; ferrite_core::sstv::WIDTH],
-            };
-            app.sstv_event(ev, &row, store);
+            app.sstv_event(ev, store);
         }
         match self.tx {
             Tx::Idle => {

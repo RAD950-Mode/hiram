@@ -12,6 +12,11 @@ fn run(app: &mut App, line: &str) -> Result<Done, std::string::String> {
 fn said(app: &mut App, line: &str) -> std::string::String {
     match run(app, line) {
         Ok(Done::Said(m)) => std::string::String::from_utf8_lossy(m.as_bytes()).into(),
+        Ok(Done::List(l @ List::Slot(_))) => {
+            let mut b = Line::new();
+            assert!(cmd::list_line(app, &store(), &Device::default(), &ferrite_core::msg::LiveAll::default(), l, 0, &mut b));
+            std::string::String::from_utf8_lossy(b.as_bytes()).into()
+        }
         r => panic!("{line}: {:?}", r.map(|_| ())),
     }
 }
@@ -175,4 +180,79 @@ fn slot_refusals() {
     assert!(refused(&mut t.app, "slot B nfm").contains("transmitting"));
     t.app.radio.keyed = None;
     assert!(drain(&mut t.app).1.is_empty());
+}
+
+/// TERM-35.3 (ferrite#816): `sql` sets the squelch of any slot, the active one or not, as SIDE1 and the knob do, and
+/// the slot's line shows it; 0 to 9 only.
+#[test]
+fn slot_sql_any_slot() {
+    let mut t = T::new();
+    for (s, l) in [(0u8, "A"), (1, "B"), (2, "C")] {
+        drain(&mut t.app);
+        let to = if t.app.sq_level(s) == 7 { 6 } else { 7 };
+        let line = said(&mut t.app, &format!("slot {l} sql {to}"));
+        assert!(line.contains(&format!(" sql={to}")), "{line}");
+        assert_eq!((t.app.sq_level(s), t.app.active), (to, 0), "the active slot stays");
+        let (cmds, writes) = drain(&mut t.app);
+        assert_eq!(cmds, [RadioCmd::SlotParam { slot: s, param: Param::Squelch, value: to as i32 }]);
+        assert!(writes.is_empty());
+    }
+    for bad in ["10", "x", "-1", "global"] {
+        assert_eq!(refused(&mut t.app, &format!("slot A sql {bad}")), "sql: 0 to 9");
+    }
+    assert!(cmd::writes(b"slot A sql 3") && cmd::writes(b"slot A step 5kHz"));
+}
+
+/// TERM-35.3: on a channel set to Global the slot's own level moves and the channel stays on Global, as the knob
+/// does (SQL-3); a channel with its own level keeps the change in the channel.
+#[test]
+fn slot_sql_on_a_channel() {
+    use crate::slot::SQ_GLOBAL;
+    let mut t = T::new();
+    let mut c = (0..200).filter_map(|n| store().get(n)).find(|c| c.rx > mhz(100)).expect("a channel");
+    c.cfg.squelch = SQ_GLOBAL;
+    t.app.set_channel_rec(1, c);
+    drain(&mut t.app);
+    assert!(said(&mut t.app, "slot B sql 8").contains(" sql=8"));
+    assert_eq!(t.app.slots[1].cfg().squelch, SQ_GLOBAL, "still on Global");
+    let (cmds, writes) = drain(&mut t.app);
+    assert_eq!(cmds, [RadioCmd::SlotParam { slot: 1, param: Param::Squelch, value: 8 }]);
+    assert!(writes.is_empty(), "the channel isn't written: {writes:?}");
+    assert_eq!(refused(&mut t.app, "slot B step 5kHz"), "slot B: step: VFO only; add vfo (VFO-8)");
+    assert!(!said(&mut t.app, "slot B").contains(" step="), "a channel has no step");
+}
+
+/// TERM-35.3: `step` sets a VFO's step, spelled as `ch` spells it, after the frequency's own (a new band brings its
+/// step, NAV-2); every step reads back as it was written.
+#[test]
+fn slot_step_words() {
+    let mut t = T::new();
+    for (i, s) in crate::slot::STEPS.iter().enumerate() {
+        let w = s.1.replace(' ', "");
+        let line = said(&mut t.app, &format!("slot B step {w}"));
+        assert!(line.contains(&format!(" step={w}")), "{line}");
+        assert_eq!(t.app.slots[1].cfg().step as usize, i);
+    }
+    assert!(said(&mut t.app, "slot A 446.0 step 50kHz sql 2").contains(" sql=2 step=50kHz"));
+    assert!(refused(&mut t.app, "slot A step 7kHz").starts_with("step: one of"));
+}
+
+/// TERM-35.3: nothing changes while transmitting, as for the slot's other words.
+#[test]
+fn slot_sql_and_step_refused_while_keyed() {
+    let mut t = T::new();
+    t.app.radio.keyed = Some(0);
+    let was = (t.app.sq_level(0), t.app.slots[0].cfg().step);
+    for l in ["slot A sql 9", "slot A step 100kHz"] {
+        assert!(refused(&mut t.app, l).contains("TX-22"), "{l}");
+    }
+    assert_eq!((t.app.sq_level(0), t.app.slots[0].cfg().step), was);
+}
+
+/// TERM-35: a slot's line whole, whatever its length: it was cut at 96 characters.
+#[test]
+fn slot_line_is_not_cut() {
+    let mut t = T::new();
+    let line = said(&mut t.app, "slot A 146.52 nfm high rxtone D023N txtone D754I offset +12.34567 sql 5 step 12.5kHz");
+    assert!(line.len() > 96 && line.ends_with(" sql=5 step=12.5kHz"), "{line}");
 }

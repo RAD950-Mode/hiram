@@ -1,15 +1,15 @@
 //! The message card (APRS-6.6): with Popups on (0 4 4), a message to you shows on a card over home in place of the
 //! toast: "Message", the sender, its distance and direction when the heard list has its position (as Traffic's rows,
 //! APRS-59.1) and the text whole, wrapped. It opens only on home ([`App::notify_message`] keeps it waiting until home
-//! is back, and until the unkey) and stays until a key: OK replies, hold MENU opens Messages, BACK closes it. It
-//! never marks the message read.
+//! is back, and until the unkey) and stays until a key: OK replies, hold MENU opens Messages, BACK closes it. OK
+//! and hold MENU mark the message read, as opening it in Messages does; BACK leaves it unread (ferrite#739).
 
 use super::lists::{compass_name, dist_bearing, dist_text, Txt};
 use super::nav::Dest;
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
-use crate::data::Data;
+use crate::data::{Data, MsgState, Op};
 use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::settings::Text;
@@ -54,6 +54,20 @@ pub(crate) fn where_from(app: &App, d: &dyn Data) -> Buf<16> {
 // The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render(app, lcd, at)`, `at` from [`where_from`].
 super::layout!("msgcard");
 
+/// APRS-6.6 (ferrite#739): the card's message read, as opening it in Messages reads it (INBOX-3.1, INBOX-7.1: one
+/// fewer in the inbox, its log entry read with it): the newest unread message to us from the card's sender with its
+/// text. Nothing when it is read already (in Messages, or over the link).
+#[inline(never)]
+fn read_it(app: &mut App, d: &dyn Data) {
+    let (from, text) = (app.card.from, app.card.text);
+    let k = (0..d.messages()).rev().find(|&i| {
+        d.message(i).is_some_and(|m| m.inbound && m.state == MsgState::Unread && m.peer.as_bytes() == from.as_bytes() && m.text.as_bytes() == text.as_bytes())
+    });
+    if k.is_some_and(|k| d.request(Op::MessageRead(k))) {
+        (app.inbox, app.log_unread) = (app.inbox.saturating_sub(1), app.log_unread.saturating_sub(1));
+    }
+}
+
 impl View for MsgCard {
     fn own_hold_menu(self) -> bool {
         true
@@ -68,10 +82,12 @@ impl View for MsgCard {
             // OK: the reply, as Messages' OK Reply; BACK from it comes home, as the card has gone
             (Key::Menu, Press::Short) => {
                 let to = app.card.from;
+                read_it(app, store.data());
                 app.go_home();
                 super::msgs::compose(app, store, to.as_bytes());
             }
             (Key::Menu, Press::Long) => {
+                read_it(app, store.data());
                 app.go_home();
                 app.open(Dest::AprsMessages);
             }

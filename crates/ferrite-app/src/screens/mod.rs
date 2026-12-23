@@ -53,6 +53,7 @@ pub mod aprs;
 pub mod contacts;
 pub mod browse;
 pub mod chedit;
+#[cfg(not(target_os = "none"))]
 pub mod coming;
 pub mod confirm;
 pub mod dtmf;
@@ -202,8 +203,7 @@ pub enum Screen {
     Emergency(transmit::Emergency),
     Scan(scan::Scan),
     Scope(scope::Scope),
-    ToneSearch(probe::ToneSearch),
-    Counter(probe::Counter),
+    Probe(probe::Probe),
     Crossband(xb::Crossband),
     Squelch(squelch::Squelch),
     Group(groups::Group),
@@ -217,7 +217,9 @@ pub enum Screen {
     Alert(alert::Alert),
     /// APRS-6.6: the message card over home.
     MsgCard(msgcard::MsgCard),
-    /// A screen not built yet: its name and "coming" (any [`nav::Dest`] without its own screen).
+    /// A screen not built yet: its name and "coming" (any [`nav::Dest`] without its own screen). Host builds only:
+    /// every destination has a screen now, and on the radio its code could never run (2.7 KB of flash, with the chapters and IDs it names).
+    #[cfg(not(target_os = "none"))]
     Coming(coming::Coming),
     // Group C: lists and data
     Log(log::Log),
@@ -297,8 +299,7 @@ macro_rules! each {
             Screen::Scan($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Scope($s) => $e,
-            Screen::ToneSearch($s) => $e,
-            Screen::Counter($s) => $e,
+            Screen::Probe($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Crossband($s) => $e,
             Screen::Squelch($s) => $e,
@@ -314,6 +315,7 @@ macro_rules! each {
             Screen::Alert($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::MsgCard($s) => $e,
+            #[cfg(not(target_os = "none"))]
             Screen::Coming($s) => $e,
             Screen::Log($s) => $e,
             Screen::Options($s) => $e,
@@ -497,6 +499,13 @@ fn view_render<V: View>(s: V, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl 
     s.render(app, lcd, cx)
 }
 
+/// One screen's keys, in a frame of its own as [`view_render`]: inlined into one [`Screen::key`] they were a 38 KB
+/// function, its registers spilled and its constants out of the short loads' reach.
+#[inline(never)]
+fn view_key<V: View>(s: V, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
+    s.key(app, e, store)
+}
+
 impl Screen {
     pub fn name(self) -> &'static str {
         each!(self, s => s.name())
@@ -515,7 +524,7 @@ impl Screen {
     }
 
     pub(crate) fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
-        each!(self, s => s.key(app, e, store))
+        each!(self, s => view_key(s, app, e, store))
     }
 
     pub(crate) fn options(self, app: &mut App) -> bool {
@@ -734,6 +743,26 @@ impl App {
             self.drawn.popup = 0;
         }
         ferrite_ui::prof::add(ferrite_ui::prof::HINT, t0);
+    }
+}
+
+#[cfg(test)]
+impl App {
+    /// Host tests (`tests::contrast`): the screen as it stands drawn whole in theme `theme` (the Colour theme in
+    /// colour `color`) into `lcd`, then the app's drawing state put back, so its next render goes on from what it
+    /// drew last, as if this never happened.
+    pub(crate) fn render_in_theme(&mut self, theme: u8, color: u8, lcd: &mut impl Panel, live: &LiveAll, dev: &Device, store: &impl ChannelStore) {
+        let keep = (self.drawn, self.frames, self.drawn_at, self.tx_still, self.set.theme, self.set.theme_color);
+        let was = (ferrite_ui::theme::get(), ferrite_ui::theme::color());
+        self.set.theme = theme;
+        self.set.theme_color = color;
+        self.redraw_all();
+        self.drawn.popup_gone = false;
+        self.drawn.qmenu_gone = false;
+        self.render_all(lcd, live, dev, store);
+        (self.drawn, self.frames, self.drawn_at, self.tx_still, self.set.theme, self.set.theme_color) = keep;
+        ferrite_ui::theme::set(was.0);
+        ferrite_ui::theme::set_color(was.1);
     }
 }
 

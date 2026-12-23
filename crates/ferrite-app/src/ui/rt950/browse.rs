@@ -16,7 +16,7 @@ pub(super) fn render(this: Browse, app: &mut App, lcd: &mut impl Panel, cx: &Cx<
     let list = this.mode == Mode::List;
     app.page(lcd, (this.view != PICKER, list));
     // the fix only moves Nearby's rows: in another view a new fix redrew the list, and a full radio's count with it
-    if !app.gate((this, data.version(), data.fix().map(|f| f.pos).filter(|_| this.view == V_NEARBY))) {
+    if !app.gate((this, store.records_version(), data.fix().map(|f| f.pos).filter(|_| this.view == V_NEARBY))) {
         return;
     }
     if this.view == PICKER {

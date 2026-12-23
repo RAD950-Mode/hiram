@@ -174,13 +174,13 @@ wired [9, 6]: Some(false) Not installed
 wired [9, 7]: None 
 wired [9, 7, 1]: None 
 wired [9, 7, 2]: None 
-wired [9, 8]: Some(false) v0.9.17
+wired [9, 8]: Some(false) v0.9.18
 wired [9, 9]: None 
 wired [9, 9, 1]: None 
 wired [9, 9, 2]: Some(false) Not checked
 wired [9, 9, 3]: Some(false) Dynamic
 -- dump
-# Ferrite dump v1, firmware 0.9.17
+# Ferrite dump v1, firmware 0.9.18
 # One command per line, as typed after : in the terminal; :load reads it back. # starts a note.
 # Channels and zones are merged by number: lines replace what they name, nothing else is deleted.
 # Settings, by their numbers in the radio's menu
@@ -478,7 +478,7 @@ a menu number from MENU, e.g. 0 7 1 (Theme)
 a menu number from MENU, e.g. 0 7 1 (Theme)
 0 9 7 1 Run setup again: a page on the radio, not a setting
 0 9 7 2 Reset: a page on the radio, not a setting
-0 9 8 About: v0.9.17
+0 9 8 About: v0.9.18
 a menu number from MENU, e.g. 0 7 1 (Theme)
 0 9 9 1 Advanced squelch: a page on the radio, not a setting
 0 9 9 2 Calibration: Not checked
@@ -1709,12 +1709,12 @@ change [9, 7, 2] -2: false None  [] Home
 change [9, 7, 2] 3: false None  [] Home
 change [9, 7, 2] 0: false None  [] Home
 reset [9, 7, 2]: [] Settings { callsign: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), owner: [Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], boot_card: false, pon: 1, pon_text: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), region: 9, extend_tx: false, extend_warned: false, tz: 14, clock: 0, clock_gps: true, units: 0, layout: 0, theme: 0, pin_mode: 0, pin: 0, pin_len: 0, pin_misses: 0, pin_wait: 0, bt: false, cable_port: 0, kiss_port: 0, same: true, pocsag_on: false, pocsag_freq: 43998750, pocsag_cap: 0, pocsag_fast: 0, popups: true, key_beep: true, beep_vol: 2, alert_tones: true, vox: false, vox_level: 5, vox_tail: 3, mic_gain: 8, tx_timeout: 4, fm_sleep: 0, brightness: 7, brightness_night: 3, tx_light: true, wake_on: 1, spare_temp: 0, fm_freq: 10110, fm_step: 1, fm_agc: 0, fm_monitor: true, setup_done: false, home_ch: None, xb: XbCfg { side1: 0, side2: 1, power: 0, timeout_10s: 18, hang_ds: 10, flags: 1 }, hf: HfMem { freq: 958000, mode: 2, step: 1, bw: 0, agc: 0, lna: false, bfo: 0, recent: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], band_bfo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, coord_fmt: 1, fixed_on: false, fixed: Pos { lat: 0, lon: 0 }, fixed_alt: 0, same_codes: [0, 0, 0, 0, 0, 0, 0, 0], scope_bars: 1, scope_step: 11, scope_dwell: 100, scope_trig: 0, scope_line: 0, scope_wf: true, scope_mode: 0, spare_colour: 0, aprs_mode: false, predictive: true, lpm: 2, lpm_below: 20, spare_tokens: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], backlight: 5, keypad_light: 1, leds: 2, auto_off: 0, auto_lock: 0, dtmf_sidetone: true, arrival_tone: true, show_hidden: false, chan_only: true, cable_log: false, aprs_fixed: false, scan_tx: false, tone_level: 1, scan_resume: 5, scan_prio: 2, tail_mode: 0, tail_phase: 0, end_tone: 0, dtmf_ms: 100, dtmf_delay: 30, cw_id: 0, gps: 2, gps_rxtx: 0, arrival: 0, menu_timeout: 3, pause_time: 1, spare_lock: 0, busy_default: false, smeter_dbm: false, ch_display: 0, scan_down: false, scan_return_hit: true, msg_vol: 3, mcu_fixed: false, sq_soft: false, mic_v2: true, acars_freq: 0, acars_text: false, pocsag_named: false, sq_chip_old: false, aprs_mute: true, dtmf_rx: true, cw_rx: false, aprs_share: 0, local: 4, sat_min_el: 2, decode_log: false, tracker: false, kiss_via: 2, resume_tool: 0, theme_color: 0, air_freq: false, email_more: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), permit_on: false, permit_hz: [1200, 0, 1800, 0, 0, 0], permit_ms: [60, 20, 80, 0, 0, 0], ptt_b: 0, dim: false, dim_off: 0, tx_hpf: true, preemph: true, rx_hpf: true, deemph: true, spk_gain: 9, permit_vol: 5, rx_gate: true, msg_card: true } aprs AprsCfg { f5k: 0, beacon: 0, power: 0, path: 2, digi: 0, after_voice: false, custom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ssid: 7, fx25: 16, sound: 3, symbol: 0, txdelay: 30, tx_level: 1, comment: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ambiguity: 0, mic_e: 0, telemetry: false, text_every: 0, reply: 0, reply_to: [42, 0, 0, 0, 0, 0, 0, 0, 0], reply_text: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], retries: 4, sb_preset: 0, sb: [3, 30, 10, 18, 28, 51, 30] }
-change [9, 8] 1: false Some(false) v0.9.17 [] Home
-change [9, 8] -1: false Some(false) v0.9.17 [] Home
-change [9, 8] 2: false Some(false) v0.9.17 [] Home
-change [9, 8] -2: false Some(false) v0.9.17 [] Home
-change [9, 8] 3: false Some(false) v0.9.17 [] Home
-change [9, 8] 0: false Some(false) v0.9.17 [] Home
+change [9, 8] 1: false Some(false) v0.9.18 [] Home
+change [9, 8] -1: false Some(false) v0.9.18 [] Home
+change [9, 8] 2: false Some(false) v0.9.18 [] Home
+change [9, 8] -2: false Some(false) v0.9.18 [] Home
+change [9, 8] 3: false Some(false) v0.9.18 [] Home
+change [9, 8] 0: false Some(false) v0.9.18 [] Home
 reset [9, 8]: [] Settings { callsign: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), owner: [Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], boot_card: false, pon: 1, pon_text: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), region: 9, extend_tx: false, extend_warned: false, tz: 14, clock: 0, clock_gps: true, units: 0, layout: 0, theme: 0, pin_mode: 0, pin: 0, pin_len: 0, pin_misses: 0, pin_wait: 0, bt: false, cable_port: 0, kiss_port: 0, same: true, pocsag_on: false, pocsag_freq: 43998750, pocsag_cap: 0, pocsag_fast: 0, popups: true, key_beep: true, beep_vol: 2, alert_tones: true, vox: false, vox_level: 5, vox_tail: 3, mic_gain: 8, tx_timeout: 4, fm_sleep: 0, brightness: 7, brightness_night: 3, tx_light: true, wake_on: 1, spare_temp: 0, fm_freq: 10110, fm_step: 1, fm_agc: 0, fm_monitor: true, setup_done: false, home_ch: None, xb: XbCfg { side1: 0, side2: 1, power: 0, timeout_10s: 18, hang_ds: 10, flags: 1 }, hf: HfMem { freq: 958000, mode: 2, step: 1, bw: 0, agc: 0, lna: false, bfo: 0, recent: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], band_bfo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, coord_fmt: 1, fixed_on: false, fixed: Pos { lat: 0, lon: 0 }, fixed_alt: 0, same_codes: [0, 0, 0, 0, 0, 0, 0, 0], scope_bars: 1, scope_step: 11, scope_dwell: 100, scope_trig: 0, scope_line: 0, scope_wf: true, scope_mode: 0, spare_colour: 0, aprs_mode: false, predictive: true, lpm: 2, lpm_below: 20, spare_tokens: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], backlight: 5, keypad_light: 1, leds: 2, auto_off: 0, auto_lock: 0, dtmf_sidetone: true, arrival_tone: true, show_hidden: false, chan_only: true, cable_log: false, aprs_fixed: false, scan_tx: false, tone_level: 1, scan_resume: 5, scan_prio: 2, tail_mode: 0, tail_phase: 0, end_tone: 0, dtmf_ms: 100, dtmf_delay: 30, cw_id: 0, gps: 2, gps_rxtx: 0, arrival: 0, menu_timeout: 3, pause_time: 1, spare_lock: 0, busy_default: false, smeter_dbm: false, ch_display: 0, scan_down: false, scan_return_hit: true, msg_vol: 3, mcu_fixed: false, sq_soft: false, mic_v2: true, acars_freq: 0, acars_text: false, pocsag_named: false, sq_chip_old: false, aprs_mute: true, dtmf_rx: true, cw_rx: false, aprs_share: 0, local: 4, sat_min_el: 2, decode_log: false, tracker: false, kiss_via: 2, resume_tool: 0, theme_color: 0, air_freq: false, email_more: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), permit_on: false, permit_hz: [1200, 0, 1800, 0, 0, 0], permit_ms: [60, 20, 80, 0, 0, 0], ptt_b: 0, dim: false, dim_off: 0, tx_hpf: true, preemph: true, rx_hpf: true, deemph: true, spk_gain: 9, permit_vol: 5, rx_gate: true, msg_card: true } aprs AprsCfg { f5k: 0, beacon: 0, power: 0, path: 2, digi: 0, after_voice: false, custom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ssid: 7, fx25: 16, sound: 3, symbol: 0, txdelay: 30, tx_level: 1, comment: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ambiguity: 0, mic_e: 0, telemetry: false, text_every: 0, reply: 0, reply_to: [42, 0, 0, 0, 0, 0, 0, 0, 0], reply_text: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], retries: 4, sb_preset: 0, sb: [3, 30, 10, 18, 28, 51, 30] }
 change [9, 9] 1: false None  [] Home
 change [9, 9] -1: false None  [] Home
@@ -1745,34 +1745,34 @@ change [9, 9, 3] 3: true Some(true) Fixed [] Home
 change [9, 9, 3] 0: true Some(false) Dynamic [] Home
 reset [9, 9, 3]: [] Settings { callsign: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), owner: [Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], boot_card: false, pon: 1, pon_text: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), region: 9, extend_tx: false, extend_warned: false, tz: 14, clock: 0, clock_gps: true, units: 0, layout: 0, theme: 0, pin_mode: 0, pin: 0, pin_len: 0, pin_misses: 0, pin_wait: 0, bt: false, cable_port: 0, kiss_port: 0, same: true, pocsag_on: false, pocsag_freq: 43998750, pocsag_cap: 0, pocsag_fast: 0, popups: true, key_beep: true, beep_vol: 2, alert_tones: true, vox: false, vox_level: 5, vox_tail: 3, mic_gain: 8, tx_timeout: 4, fm_sleep: 0, brightness: 7, brightness_night: 3, tx_light: true, wake_on: 1, spare_temp: 0, fm_freq: 10110, fm_step: 1, fm_agc: 0, fm_monitor: true, setup_done: false, home_ch: None, xb: XbCfg { side1: 0, side2: 1, power: 0, timeout_10s: 18, hang_ds: 10, flags: 1 }, hf: HfMem { freq: 958000, mode: 2, step: 1, bw: 0, agc: 0, lna: false, bfo: 0, recent: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], band_bfo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, coord_fmt: 1, fixed_on: false, fixed: Pos { lat: 0, lon: 0 }, fixed_alt: 0, same_codes: [0, 0, 0, 0, 0, 0, 0, 0], scope_bars: 1, scope_step: 11, scope_dwell: 100, scope_trig: 0, scope_line: 0, scope_wf: true, scope_mode: 0, spare_colour: 0, aprs_mode: false, predictive: true, lpm: 2, lpm_below: 20, spare_tokens: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], backlight: 5, keypad_light: 1, leds: 2, auto_off: 0, auto_lock: 0, dtmf_sidetone: true, arrival_tone: true, show_hidden: false, chan_only: true, cable_log: false, aprs_fixed: false, scan_tx: false, tone_level: 1, scan_resume: 5, scan_prio: 2, tail_mode: 0, tail_phase: 0, end_tone: 0, dtmf_ms: 100, dtmf_delay: 30, cw_id: 0, gps: 2, gps_rxtx: 0, arrival: 0, menu_timeout: 3, pause_time: 1, spare_lock: 0, busy_default: false, smeter_dbm: false, ch_display: 0, scan_down: false, scan_return_hit: true, msg_vol: 3, mcu_fixed: false, sq_soft: false, mic_v2: true, acars_freq: 0, acars_text: false, pocsag_named: false, sq_chip_old: false, aprs_mute: true, dtmf_rx: true, cw_rx: false, aprs_share: 0, local: 4, sat_min_el: 2, decode_log: false, tracker: false, kiss_via: 2, resume_tool: 0, theme_color: 0, air_freq: false, email_more: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), permit_on: false, permit_hz: [1200, 0, 1800, 0, 0, 0], permit_ms: [60, 20, 80, 0, 0, 0], ptt_b: 0, dim: false, dim_off: 0, tx_hpf: true, preemph: true, rx_hpf: true, deemph: true, spk_gain: 9, permit_vol: 5, rx_gate: true, msg_card: true } aprs AprsCfg { f5k: 0, beacon: 0, power: 0, path: 2, digi: 0, after_voice: false, custom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ssid: 7, fx25: 16, sound: 3, symbol: 0, txdelay: 30, tx_level: 1, comment: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ambiguity: 0, mic_e: 0, telemetry: false, text_every: 0, reply: 0, reply_to: [42, 0, 0, 0, 0, 0, 0, 0, 0], reply_text: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], retries: 4, sb_preset: 0, sb: [3, 30, 10, 18, 28, 51, 30] }
 -- set
-Watch: one of A+B, A+B+C, Off
-Watch: one of A+B, A+B+C, Off
+Watch: one of Off, A+B, A+B+C
+Watch: one of Off, A+B, A+B+C
 0 1 1 Watch: Off
 Watch: one of Off, A+B, A+B+C
 Watch: one of Off, A+B, A+B+C
 Watch: one of Off, A+B, A+B+C
 Watch: one of Off, A+B, A+B+C
-Resume: one of 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit, 1 s, 2 s, 3 s, 4 s
-Resume: one of 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit, 1 s, 2 s, 3 s, 4 s
-Resume: one of 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit, 1 s, 2 s, 3 s, 4 s
+Resume: one of 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit
+Resume: one of 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit
+Resume: one of 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit
 0 1 2 Resume: 1 s
 0 1 2 Resume: 2 s
 0 1 2 Resume: 10 s
-Resume: one of 10 s, Carrier drop, Stop on hit, 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s
-Priority check: one of Every 2 s, Every 3 s, Every 4 s, Every 5 s, Off, Every 1 s
-Priority check: one of Every 2 s, Every 3 s, Every 4 s, Every 5 s, Off, Every 1 s
+Resume: one of 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit
+Priority check: one of Off, Every 1 s, Every 2 s, Every 3 s, Every 4 s, Every 5 s
+Priority check: one of Off, Every 1 s, Every 2 s, Every 3 s, Every 4 s, Every 5 s
 0 1 3 Priority check: Off
 0 1 3 Priority check: Every 1 s
 0 1 3 Priority check: Every 2 s
-Priority check: one of Every 2 s, Every 3 s, Every 4 s, Every 5 s, Off, Every 1 s
-Priority check: one of Every 2 s, Every 3 s, Every 4 s, Every 5 s, Off, Every 1 s
-Pause time: one of 1 min, 5 min, 30 s
-Pause time: one of 1 min, 5 min, 30 s
-Pause time: one of 1 min, 5 min, 30 s
+Priority check: one of Off, Every 1 s, Every 2 s, Every 3 s, Every 4 s, Every 5 s
+Priority check: one of Off, Every 1 s, Every 2 s, Every 3 s, Every 4 s, Every 5 s
+Pause time: one of 30 s, 1 min, 5 min
+Pause time: one of 30 s, 1 min, 5 min
+Pause time: one of 30 s, 1 min, 5 min
 0 1 6 1 Pause time: 1 min
-Pause time: one of 1 min, 5 min, 30 s
-Pause time: one of 1 min, 5 min, 30 s
-Pause time: one of 1 min, 5 min, 30 s
+Pause time: one of 30 s, 1 min, 5 min
+Pause time: one of 30 s, 1 min, 5 min
+Pause time: one of 30 s, 1 min, 5 min
 Direction: one of Up, Down
 Direction: one of Up, Down
 Direction: one of Up, Down
@@ -1787,13 +1787,13 @@ Scan inputs: one of Off, On
 Scan inputs: one of Off, On
 Scan inputs: one of Off, On
 Scan inputs: one of Off, On
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
 Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
@@ -1801,28 +1801,28 @@ Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
-Local zone: one of 50 km, 80 km, Off, 10 km, 20 km, 30 km
-Local zone: one of 50 km, 80 km, Off, 10 km, 20 km, 30 km
+Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
+Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
 0 2 5 Local zone: Off
 Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
 Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
 0 2 5 Local zone: 10 km
-Local zone: one of 10 km, 20 km, 30 km, 50 km, 80 km, Off
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
+Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
 AGC: one of Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed 8, Fixed
 AGC: one of Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed 8, Fixed
 AGC: one of Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed 8, Fixed
 0 2 6 2 AGC: Fixed 1
 0 2 6 2 AGC: Fixed 2
 0 2 6 2 AGC: Fixed 10
-AGC: one of Fixed 10, Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed
-Radio monitor: one of On, Off
+AGC: one of Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed 8, Fixed
+Radio monitor: one of Off, On
 0 2 6 3 Radio monitor: On
 0 2 6 3 Radio monitor: Off
 Radio monitor: one of Off, On
@@ -1836,27 +1836,27 @@ Sleep timer: one of Off, 15 min, 30 min, 45 min, 60 min, 90 min, 120 min
 Sleep timer: one of Off, 15 min, 30 min, 45 min, 60 min, 90 min, 120 min
 Sleep timer: one of Off, 15 min, 30 min, 45 min, 60 min, 90 min, 120 min
 Sleep timer: one of Off, 15 min, 30 min, 45 min, 60 min, 90 min, 120 min
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
 0 3 1 2 Step: 10 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
 Trigger: one of Off, Monitor, Log
 Trigger: one of Off, Monitor, Log
 0 3 1 4 Trigger: Off
@@ -1864,7 +1864,7 @@ Trigger: one of Off, Monitor, Log
 Trigger: one of Off, Monitor, Log
 Trigger: one of Off, Monitor, Log
 Trigger: one of Off, Monitor, Log
-Waterfall row: one of On, Off
+Waterfall row: one of Off, On
 0 3 1 5 Waterfall row: On
 0 3 1 5 Waterfall row: Off
 Waterfall row: one of Off, On
@@ -1906,14 +1906,14 @@ Named only: one of Off, On
 Named only: one of Off, On
 Named only: one of Off, On
 Named only: one of Off, On
-DTMF decode: one of On, Off
+DTMF decode: one of Off, On
 0 4 3 DTMF decode: On
 0 4 3 DTMF decode: Off
 DTMF decode: one of Off, On
 DTMF decode: one of Off, On
 DTMF decode: one of Off, On
 DTMF decode: one of Off, On
-Popups: one of On, Off
+Popups: one of Off, On
 0 4 4 Popups: On
 0 4 4 Popups: Off
 Popups: one of Off, On
@@ -1934,7 +1934,7 @@ CW decode: one of Off, On
 CW decode: one of Off, On
 CW decode: one of Off, On
 CW decode: one of Off, On
-Message card: one of On, Off
+Message card: one of Off, On
 0 4 8 Message card: On
 0 4 8 Message card: Off
 Message card: one of Off, On
@@ -1955,13 +1955,13 @@ Frequency: Out of range: APRS takes 64-300 or 430-440 MHz
 Frequency: Out of range: APRS takes 64-300 or 430-440 MHz
 Frequency: Out of range: APRS takes 64-300 or 430-440 MHz
 Frequency: a frequency in MHz, e.g. 145.495
-SSID: one of 7 Handheld, 8 Boat/RV, 9 Mobile, 10 I-Gate/net, 11 Balloon/air, 12 Tracker, 13 Weat
-SSID: one of 7 Handheld, 8 Boat/RV, 9 Mobile, 10 I-Gate/net, 11 Balloon/air, 12 Tracker, 13 Weat
-SSID: one of 7 Handheld, 8 Boat/RV, 9 Mobile, 10 I-Gate/net, 11 Balloon/air, 12 Tracker, 13 Weat
+SSID: one of 0 Primary, 1 Generic, 2 Generic, 3 Generic, 4 Generic, 5 Phone/net, 6 Special, 7 Ha
+SSID: one of 0 Primary, 1 Generic, 2 Generic, 3 Generic, 4 Generic, 5 Phone/net, 6 Special, 7 Ha
+SSID: one of 0 Primary, 1 Generic, 2 Generic, 3 Generic, 4 Generic, 5 Phone/net, 6 Special, 7 Ha
 0 5 5 1 SSID: 1 Generic
 0 5 5 1 SSID: 2 Generic
 0 5 5 1 SSID: 10 I-Gate/net
-SSID: one of 10 I-Gate/net, 11 Balloon/air, 12 Tracker, 13 Weather, 14 Truck, 15 Generic, 0 Prim
+SSID: one of 0 Primary, 1 Generic, 2 Generic, 3 Generic, 4 Generic, 5 Phone/net, 6 Special, 7 Ha
 Symbol: one of Person, Car, Jeep, Truck, Van, RV, Motorcycle, Bicycle, House, Boat
 Symbol: one of Person, Car, Jeep, Truck, Van, RV, Motorcycle, Bicycle, House, Boat
 Symbol: one of Person, Car, Jeep, Truck, Van, RV, Motorcycle, Bicycle, House, Boat
@@ -1983,27 +1983,27 @@ Position source: one of GPS, Fixed
 Position source: one of GPS, Fixed
 Position source: one of GPS, Fixed
 Position source: one of GPS, Fixed
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
 0 5 5 6 Ambiguity: 1 digit
 0 5 5 6 Ambiguity: 2 digits
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
 0 5 5 7 Mic-E: Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
 Mode: one of Off, Manual, Every 1 min, Every 2 min, Every 5 min, Every 10 min, Every 15 min, Eve
 Mode: one of Off, Manual, Every 1 min, Every 2 min, Every 5 min, Every 10 min, Every 15 min, Eve
 0 5 6 1 Mode: Off
 0 5 6 1 Mode: Every 1 min
 0 5 6 1 Mode: Every 2 min
 0 5 6 1 Mode: Every 10 min
-Mode: one of Every 10 min, Every 15 min, Every 20 min, Every 30 min, Every 60 min, Smart, Off, M
+Mode: one of Off, Manual, Every 1 min, Every 2 min, Every 5 min, Every 10 min, Every 15 min, Eve
 After voice TX: one of Off, On
 0 5 6 2 After voice TX: On
 0 5 6 2 After voice TX: Off
@@ -2058,21 +2058,21 @@ Wait: one of 0 s, 1 s, 2 s, 3 s, 4 s, 5 s
 Wait: one of 0 s, 1 s, 2 s, 3 s, 4 s, 5 s
 0 5 7 3 Wait: 1 s
 0 5 7 3 Wait: 2 s
-Wait: one of 2 s, 3 s, 4 s, 5 s, 0 s, 1 s
-Wait: one of 2 s, 3 s, 4 s, 5 s, 0 s, 1 s
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
+Wait: one of 0 s, 1 s, 2 s, 3 s, 4 s, 5 s
+Wait: one of 0 s, 1 s, 2 s, 3 s, 4 s, 5 s
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
 0 5 9 1 Path: None
 0 5 9 2 Custom path: XYZZY
 0 5 9 2 Custom path: ON
@@ -2081,28 +2081,28 @@ Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
 0 5 9 2 Custom path: 2
 0 5 9 2 Custom path: 10
 0 5 9 2 Custom path: None
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-FX.25 on TX: one of 16 bytes, 32 bytes, 64 bytes, Off
-FX.25 on TX: one of 16 bytes, 32 bytes, 64 bytes, Off
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
+FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
 0 5 9 5 FX.25 on TX: Off
 FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
 FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
 FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
 FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
-Mute speaker: one of On, Off
+Mute speaker: one of Off, On
 0 5 9 6 Mute speaker: On
 0 5 9 6 Mute speaker: Off
 Mute speaker: one of Off, On
@@ -2130,20 +2130,20 @@ Auto reply: one of Off, On
 Auto reply: one of Off, On
 Auto reply: one of Off, On
 Auto reply: one of Off, On
-GPS: one of Auto, On, Off
+GPS: one of Off, Auto, On
 0 6 1 GPS: On
 0 6 1 GPS: Off
 GPS: one of Off, Auto, On
 GPS: one of Off, Auto, On
 GPS: one of Off, Auto, On
 GPS: one of Off, Auto, On
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
 Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
@@ -2151,13 +2151,13 @@ Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
 Clock: one of 24 h, GPS, 24 h, 12 h, GPS, 12 h
 Clock: one of 24 h, GPS, 24 h, 12 h, GPS, 12 h
 Clock: one of 24 h, GPS, 24 h, 12 h, GPS, 12 h
@@ -2200,8 +2200,8 @@ S-meter: one of Bars, dBm
 S-meter: one of Bars, dBm
 S-meter: one of Bars, dBm
 S-meter: one of Bars, dBm
-Power-on text: one of Callsign, Text, Off
-Power-on text: one of Callsign, Text, Off
+Power-on text: one of Off, Callsign, Text
+Power-on text: one of Off, Callsign, Text
 0 7 3 2 Power-on text: Off
 Power-on text: one of Off, Callsign, Text
 Power-on text: one of Off, Callsign, Text
@@ -2221,35 +2221,35 @@ Airband 8.33: one of ICAO name, Frequency
 Airband 8.33: one of ICAO name, Frequency
 Airband 8.33: one of ICAO name, Frequency
 Airband 8.33: one of ICAO name, Frequency
-Timeout: one of 1 min, 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s
-Timeout: one of 1 min, 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s
-Timeout: one of 1 min, 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
 0 7 4 1 Timeout: 1 min
 0 7 4 1 Timeout: 2 min
-Timeout: one of 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s, 1 min
-Timeout: one of 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s, 1 min
-Brightness: one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Brightness: one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Brightness: one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
+Brightness: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+Brightness: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+Brightness: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
 0 7 4 2 Brightness: 1
 0 7 4 2 Brightness: 2
 0 7 4 2 Brightness: 10
-Brightness: one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-On transmit: one of On, Off
+Brightness: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+On transmit: one of Off, On
 0 7 4 3 On transmit: On
 0 7 4 3 On transmit: Off
 On transmit: one of Off, On
 On transmit: one of Off, On
 On transmit: one of Off, On
 On transmit: one of Off, On
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Key light: one of With screen, On key press, Always, Off
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Key light: one of Off, With screen, On key press, Always
 0 7 4 5 Key light: On key press
 0 7 4 5 Key light: Off
 Key light: one of Off, With screen, On key press, Always
@@ -2270,48 +2270,48 @@ Dark after: Dim is off
 Dark after: Dim is off
 Dark after: Dim is off
 Dark after: Dim is off
-Key beep: one of On, Off
+Key beep: one of Off, On
 0 7 5 1 Key beep: On
 0 7 5 1 Key beep: Off
 Key beep: one of Off, On
 Key beep: one of Off, On
 Key beep: one of Off, On
 Key beep: one of Off, On
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Alert tones: one of On, Off
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Alert tones: one of Off, On
 0 7 5 3 Alert tones: On
 0 7 5 3 Alert tones: Off
 Alert tones: one of Off, On
 Alert tones: one of Off, On
 Alert tones: one of Off, On
 Alert tones: one of Off, On
-Arrival tone: one of On, Off
+Arrival tone: one of Off, On
 0 7 5 4 Arrival tone: On
 0 7 5 4 Arrival tone: Off
 Arrival tone: one of Off, On
 Arrival tone: one of Off, On
 Arrival tone: one of Off, On
 Arrival tone: one of Off, On
-Message sound: one of Packet, Droid, Pager, Off, Ding, Mail
-Message sound: one of Packet, Droid, Pager, Off, Ding, Mail
+Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
+Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
 0 7 5 5 Message sound: Off
 Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
 Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
 Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
 Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
 Talk permit: one of Off, On
 0 7 5 7 Talk permit: On
 0 7 5 7 Talk permit: Off
@@ -2319,69 +2319,69 @@ Talk permit: one of Off, On
 Talk permit: one of Off, On
 Talk permit: one of Off, On
 Talk permit: one of Off, On
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-RX noise gate: one of On, Off
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+RX noise gate: one of Off, On
 0 7 5 9 RX noise gate: On
 0 7 5 9 RX noise gate: Off
 RX noise gate: one of Off, On
 RX noise gate: one of Off, On
 RX noise gate: one of Off, On
 RX noise gate: one of Off, On
-LEDs: one of RX, TX, heartbeat, Off, RX and TX
-LEDs: one of RX, TX, heartbeat, Off, RX and TX
+LEDs: one of Off, RX and TX, RX, TX, heartbeat
+LEDs: one of Off, RX and TX, RX, TX, heartbeat
 0 7 6 LEDs: Off
 LEDs: one of Off, RX and TX, RX, TX, heartbeat
 LEDs: one of Off, RX and TX, RX, TX, heartbeat
 LEDs: one of Off, RX and TX, RX, TX, heartbeat
 LEDs: one of Off, RX and TX, RX, TX, heartbeat
-Battery Save: one of Level 1, Level 2, Level 3, Off
-Battery Save: one of Level 1, Level 2, Level 3, Off
+Battery Save: one of Off, Level 1, Level 2, Level 3
+Battery Save: one of Off, Level 1, Level 2, Level 3
 0 7 7 1 Battery Save: Off
 0 7 7 1 Battery Save: Level 1
 0 7 7 1 Battery Save: Level 2
-Battery Save: one of Level 2, Level 3, Off, Level 1
-Battery Save: one of Level 2, Level 3, Off, Level 1
-Low Power Mode: one of Auto, On, Off
+Battery Save: one of Off, Level 1, Level 2, Level 3
+Battery Save: one of Off, Level 1, Level 2, Level 3
+Low Power Mode: one of Off, On, Auto
 0 7 7 2 Low Power Mode: On
 0 7 7 2 Low Power Mode: Off
-Low Power Mode: one of Off, Auto, On
-Low Power Mode: one of Off, Auto, On
-Low Power Mode: one of Off, Auto, On
-Low Power Mode: one of Off, Auto, On
-Auto below: one of 40 %, 30 %, 20 %, 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
+Low Power Mode: one of Off, On, Auto
+Low Power Mode: one of Off, On, Auto
+Low Power Mode: one of Off, On, Auto
+Low Power Mode: one of Off, On, Auto
+Auto below: one of 10 %, 20 %, 30 %, 40 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
 0 7 7 3 Auto below: 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
 Auto power off: one of Off, 30 min, 1 h, 2 h, 4 h
 Auto power off: one of Off, 30 min, 1 h, 2 h, 4 h
 0 7 8 Auto power off: Off
 0 7 8 Auto power off: 1 h
 0 7 8 Auto power off: 2 h
-Auto power off: one of 2 h, 4 h, Off, 30 min, 1 h
-Auto power off: one of 2 h, 4 h, Off, 30 min, 1 h
-Menu timeout: one of 30 s, 45 s, 60 s, Off, 10 s, 20 s
-Menu timeout: one of 30 s, 45 s, 60 s, Off, 10 s, 20 s
+Auto power off: one of Off, 30 min, 1 h, 2 h, 4 h
+Auto power off: one of Off, 30 min, 1 h, 2 h, 4 h
+Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
+Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
 0 7 9 Menu timeout: Off
 Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
 Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
 0 7 9 Menu timeout: 10 s
-Menu timeout: one of 10 s, 20 s, 30 s, 45 s, 60 s, Off
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
+Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
 VOX: one of Off, On
 0 8 2 1 VOX: On
 0 8 2 1 VOX: Off
@@ -2389,34 +2389,34 @@ VOX: one of Off, On
 VOX: one of Off, On
 VOX: one of Off, On
 VOX: one of Off, On
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
 0 8 2 2 Level: 1
 0 8 2 2 Level: 2
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
 0 8 2 3 Tail: 1 s
 0 8 2 3 Tail: 2 s
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
-Radio mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Radio mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Radio mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
+Radio mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Radio mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Radio mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 0 8 3 1 Radio mic: 1
 0 8 3 1 Radio mic: 2
 0 8 3 1 Radio mic: 10
-Radio mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Speaker mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Speaker mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Speaker mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
+Radio mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Speaker mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Speaker mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Speaker mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 0 8 3 2 Speaker mic: 1
 0 8 3 2 Speaker mic: 2
 0 8 3 2 Speaker mic: 10
-Speaker mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
+Speaker mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 0 8 4 End tone: Off
@@ -2424,27 +2424,27 @@ End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Sidetone: one of On, Off
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Sidetone: one of Off, On
 0 8 5 4 Sidetone: On
 0 8 5 4 Sidetone: Off
 Sidetone: one of Off, On
 Sidetone: one of Off, On
 Sidetone: one of Off, On
 Sidetone: one of Off, On
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
 CW ID: set a callsign first
 CW ID: set a callsign first
 0 8 6 2 CW ID: Off
@@ -2459,13 +2459,13 @@ Busy lockout default: one of Off, On
 Busy lockout default: one of Off, On
 Busy lockout default: one of Off, On
 Busy lockout default: one of Off, On
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
 Tail removal: one of Off, Receive, Transmit, Both
 Tail removal: one of Off, Receive, Transmit, Both
 0 8 8 2 Tail removal: Off
@@ -2494,14 +2494,14 @@ Pre-emphasis: receive only
 Pre-emphasis: receive only
 Pre-emphasis: receive only
 Pre-emphasis: receive only
-RX high-pass: one of On, Off
+RX high-pass: one of Off, On
 0 8 8 8 RX high-pass: On
 0 8 8 8 RX high-pass: Off
 RX high-pass: one of Off, On
 RX high-pass: one of Off, On
 RX high-pass: one of Off, On
 RX high-pass: one of Off, On
-De-emphasis: one of On, Off
+De-emphasis: one of Off, On
 0 8 8 9 De-emphasis: On
 0 8 8 9 De-emphasis: Off
 De-emphasis: one of Off, On
@@ -2513,15 +2513,15 @@ Auto lock: one of Off, 30 s, 1 min, 2 min, 5 min
 0 9 1 1 Auto lock: Off
 0 9 1 1 Auto lock: 1 min
 0 9 1 1 Auto lock: 2 min
-Auto lock: one of 2 min, 5 min, Off, 30 s, 1 min
-Auto lock: one of 2 min, 5 min, Off, 30 s, 1 min
+Auto lock: one of Off, 30 s, 1 min, 2 min, 5 min
+Auto lock: one of Off, 30 s, 1 min, 2 min, 5 min
 PTT B: one of Slot B, Off, Tone burst
 PTT B: one of Slot B, Off, Tone burst
 0 9 1 4 PTT B: Off
-PTT B: one of Off, Tone burst, Slot B
-PTT B: one of Off, Tone burst, Slot B
-PTT B: one of Off, Tone burst, Slot B
-PTT B: one of Off, Tone burst, Slot B
+PTT B: one of Slot B, Off, Tone burst
+PTT B: one of Slot B, Off, Tone burst
+PTT B: one of Slot B, Off, Tone burst
+PTT B: one of Slot B, Off, Tone burst
 Bluetooth: one of Off, On
 0 9 2 1 Bluetooth: On
 0 9 2 1 Bluetooth: Off
@@ -2727,13 +2727,13 @@ wired [9, 6]: Some(false) Not installed
 wired [9, 7]: None 
 wired [9, 7, 1]: None 
 wired [9, 7, 2]: None 
-wired [9, 8]: Some(false) v0.9.17
+wired [9, 8]: Some(false) v0.9.18
 wired [9, 9]: None 
 wired [9, 9, 1]: None 
 wired [9, 9, 2]: Some(false) Not checked
 wired [9, 9, 3]: Some(false) Dynamic
 -- dump
-# Ferrite dump v1, firmware 0.9.17
+# Ferrite dump v1, firmware 0.9.18
 # One command per line, as typed after : in the terminal; :load reads it back. # starts a note.
 # Channels and zones are merged by number: lines replace what they name, nothing else is deleted.
 # Settings, by their numbers in the radio's menu
@@ -3092,7 +3092,7 @@ a menu number from MENU, e.g. 0 7 1 (Theme)
 a menu number from MENU, e.g. 0 7 1 (Theme)
 0 9 7 1 Run setup again: a page on the radio, not a setting
 0 9 7 2 Reset: a page on the radio, not a setting
-0 9 8 About: v0.9.17
+0 9 8 About: v0.9.18
 a menu number from MENU, e.g. 0 7 1 (Theme)
 0 9 9 1 Advanced squelch: a page on the radio, not a setting
 0 9 9 2 Calibration: Not checked
@@ -4323,12 +4323,12 @@ change [9, 7, 2] -2: false None  [] Home
 change [9, 7, 2] 3: false None  [] Home
 change [9, 7, 2] 0: false None  [] Home
 reset [9, 7, 2]: [] Settings { callsign: Text([78, 48, 67, 65, 76, 76, 0, 0, 0, 0]), owner: [Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], boot_card: false, pon: 1, pon_text: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), region: 4, extend_tx: false, extend_warned: false, tz: 14, clock: 0, clock_gps: true, units: 0, layout: 0, theme: 0, pin_mode: 2, pin: 0, pin_len: 4, pin_misses: 0, pin_wait: 0, bt: false, cable_port: 0, kiss_port: 0, same: true, pocsag_on: false, pocsag_freq: 43998750, pocsag_cap: 0, pocsag_fast: 0, popups: true, key_beep: true, beep_vol: 2, alert_tones: true, vox: false, vox_level: 5, vox_tail: 3, mic_gain: 8, tx_timeout: 4, fm_sleep: 0, brightness: 7, brightness_night: 3, tx_light: true, wake_on: 1, spare_temp: 0, fm_freq: 10110, fm_step: 1, fm_agc: 0, fm_monitor: true, setup_done: false, home_ch: None, xb: XbCfg { side1: 0, side2: 1, power: 0, timeout_10s: 18, hang_ds: 10, flags: 1 }, hf: HfMem { freq: 958000, mode: 2, step: 1, bw: 0, agc: 0, lna: false, bfo: 0, recent: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], band_bfo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, coord_fmt: 1, fixed_on: false, fixed: Pos { lat: 0, lon: 0 }, fixed_alt: 0, same_codes: [12345, 0, 0, 0, 0, 0, 0, 0], scope_bars: 1, scope_step: 11, scope_dwell: 100, scope_trig: 0, scope_line: 0, scope_wf: true, scope_mode: 0, spare_colour: 0, aprs_mode: false, predictive: true, lpm: 2, lpm_below: 20, spare_tokens: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], backlight: 5, keypad_light: 1, leds: 2, auto_off: 0, auto_lock: 0, dtmf_sidetone: true, arrival_tone: true, show_hidden: false, chan_only: true, cable_log: false, aprs_fixed: false, scan_tx: false, tone_level: 1, scan_resume: 5, scan_prio: 2, tail_mode: 0, tail_phase: 0, end_tone: 0, dtmf_ms: 100, dtmf_delay: 30, cw_id: 0, gps: 2, gps_rxtx: 0, arrival: 0, menu_timeout: 3, pause_time: 1, spare_lock: 0, busy_default: false, smeter_dbm: false, ch_display: 0, scan_down: false, scan_return_hit: true, msg_vol: 3, mcu_fixed: false, sq_soft: false, mic_v2: true, acars_freq: 0, acars_text: false, pocsag_named: false, sq_chip_old: false, aprs_mute: true, dtmf_rx: true, cw_rx: false, aprs_share: 0, local: 4, sat_min_el: 2, decode_log: false, tracker: false, kiss_via: 2, resume_tool: 0, theme_color: 0, air_freq: false, email_more: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), permit_on: false, permit_hz: [1200, 0, 1800, 0, 0, 0], permit_ms: [60, 20, 80, 0, 0, 0], ptt_b: 0, dim: false, dim_off: 0, tx_hpf: true, preemph: true, rx_hpf: true, deemph: true, spk_gain: 9, permit_vol: 5, rx_gate: true, msg_card: true } aprs AprsCfg { f5k: 0, beacon: 0, power: 0, path: 2, digi: 0, after_voice: false, custom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ssid: 7, fx25: 16, sound: 3, symbol: 0, txdelay: 30, tx_level: 1, comment: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ambiguity: 0, mic_e: 0, telemetry: false, text_every: 0, reply: 0, reply_to: [42, 0, 0, 0, 0, 0, 0, 0, 0], reply_text: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], retries: 4, sb_preset: 0, sb: [3, 30, 10, 18, 28, 51, 30] }
-change [9, 8] 1: false Some(false) v0.9.17 [] Home
-change [9, 8] -1: false Some(false) v0.9.17 [] Home
-change [9, 8] 2: false Some(false) v0.9.17 [] Home
-change [9, 8] -2: false Some(false) v0.9.17 [] Home
-change [9, 8] 3: false Some(false) v0.9.17 [] Home
-change [9, 8] 0: false Some(false) v0.9.17 [] Home
+change [9, 8] 1: false Some(false) v0.9.18 [] Home
+change [9, 8] -1: false Some(false) v0.9.18 [] Home
+change [9, 8] 2: false Some(false) v0.9.18 [] Home
+change [9, 8] -2: false Some(false) v0.9.18 [] Home
+change [9, 8] 3: false Some(false) v0.9.18 [] Home
+change [9, 8] 0: false Some(false) v0.9.18 [] Home
 reset [9, 8]: [] Settings { callsign: Text([78, 48, 67, 65, 76, 76, 0, 0, 0, 0]), owner: [Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], boot_card: false, pon: 1, pon_text: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), region: 4, extend_tx: false, extend_warned: false, tz: 14, clock: 0, clock_gps: true, units: 0, layout: 0, theme: 0, pin_mode: 2, pin: 0, pin_len: 4, pin_misses: 0, pin_wait: 0, bt: false, cable_port: 0, kiss_port: 0, same: true, pocsag_on: false, pocsag_freq: 43998750, pocsag_cap: 0, pocsag_fast: 0, popups: true, key_beep: true, beep_vol: 2, alert_tones: true, vox: false, vox_level: 5, vox_tail: 3, mic_gain: 8, tx_timeout: 4, fm_sleep: 0, brightness: 7, brightness_night: 3, tx_light: true, wake_on: 1, spare_temp: 0, fm_freq: 10110, fm_step: 1, fm_agc: 0, fm_monitor: true, setup_done: false, home_ch: None, xb: XbCfg { side1: 0, side2: 1, power: 0, timeout_10s: 18, hang_ds: 10, flags: 1 }, hf: HfMem { freq: 958000, mode: 2, step: 1, bw: 0, agc: 0, lna: false, bfo: 0, recent: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], band_bfo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, coord_fmt: 1, fixed_on: false, fixed: Pos { lat: 0, lon: 0 }, fixed_alt: 0, same_codes: [12345, 0, 0, 0, 0, 0, 0, 0], scope_bars: 1, scope_step: 11, scope_dwell: 100, scope_trig: 0, scope_line: 0, scope_wf: true, scope_mode: 0, spare_colour: 0, aprs_mode: false, predictive: true, lpm: 2, lpm_below: 20, spare_tokens: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], backlight: 5, keypad_light: 1, leds: 2, auto_off: 0, auto_lock: 0, dtmf_sidetone: true, arrival_tone: true, show_hidden: false, chan_only: true, cable_log: false, aprs_fixed: false, scan_tx: false, tone_level: 1, scan_resume: 5, scan_prio: 2, tail_mode: 0, tail_phase: 0, end_tone: 0, dtmf_ms: 100, dtmf_delay: 30, cw_id: 0, gps: 2, gps_rxtx: 0, arrival: 0, menu_timeout: 3, pause_time: 1, spare_lock: 0, busy_default: false, smeter_dbm: false, ch_display: 0, scan_down: false, scan_return_hit: true, msg_vol: 3, mcu_fixed: false, sq_soft: false, mic_v2: true, acars_freq: 0, acars_text: false, pocsag_named: false, sq_chip_old: false, aprs_mute: true, dtmf_rx: true, cw_rx: false, aprs_share: 0, local: 4, sat_min_el: 2, decode_log: false, tracker: false, kiss_via: 2, resume_tool: 0, theme_color: 0, air_freq: false, email_more: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), permit_on: false, permit_hz: [1200, 0, 1800, 0, 0, 0], permit_ms: [60, 20, 80, 0, 0, 0], ptt_b: 0, dim: false, dim_off: 0, tx_hpf: true, preemph: true, rx_hpf: true, deemph: true, spk_gain: 9, permit_vol: 5, rx_gate: true, msg_card: true } aprs AprsCfg { f5k: 0, beacon: 0, power: 0, path: 2, digi: 0, after_voice: false, custom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ssid: 7, fx25: 16, sound: 3, symbol: 0, txdelay: 30, tx_level: 1, comment: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ambiguity: 0, mic_e: 0, telemetry: false, text_every: 0, reply: 0, reply_to: [42, 0, 0, 0, 0, 0, 0, 0, 0], reply_text: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], retries: 4, sb_preset: 0, sb: [3, 30, 10, 18, 28, 51, 30] }
 change [9, 9] 1: false None  [] Home
 change [9, 9] -1: false None  [] Home
@@ -4359,34 +4359,34 @@ change [9, 9, 3] 3: true Some(true) Fixed [] Home
 change [9, 9, 3] 0: true Some(false) Dynamic [] Home
 reset [9, 9, 3]: [] Settings { callsign: Text([78, 48, 67, 65, 76, 76, 0, 0, 0, 0]), owner: [Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], boot_card: false, pon: 1, pon_text: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), region: 4, extend_tx: false, extend_warned: false, tz: 14, clock: 0, clock_gps: true, units: 0, layout: 0, theme: 0, pin_mode: 2, pin: 0, pin_len: 4, pin_misses: 0, pin_wait: 0, bt: false, cable_port: 0, kiss_port: 0, same: true, pocsag_on: false, pocsag_freq: 43998750, pocsag_cap: 0, pocsag_fast: 0, popups: true, key_beep: true, beep_vol: 2, alert_tones: true, vox: false, vox_level: 5, vox_tail: 3, mic_gain: 8, tx_timeout: 4, fm_sleep: 0, brightness: 7, brightness_night: 3, tx_light: true, wake_on: 1, spare_temp: 0, fm_freq: 10110, fm_step: 1, fm_agc: 0, fm_monitor: true, setup_done: false, home_ch: None, xb: XbCfg { side1: 0, side2: 1, power: 0, timeout_10s: 18, hang_ds: 10, flags: 1 }, hf: HfMem { freq: 958000, mode: 2, step: 1, bw: 0, agc: 0, lna: false, bfo: 0, recent: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], band_bfo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, coord_fmt: 1, fixed_on: false, fixed: Pos { lat: 0, lon: 0 }, fixed_alt: 0, same_codes: [12345, 0, 0, 0, 0, 0, 0, 0], scope_bars: 1, scope_step: 11, scope_dwell: 100, scope_trig: 0, scope_line: 0, scope_wf: true, scope_mode: 0, spare_colour: 0, aprs_mode: false, predictive: true, lpm: 2, lpm_below: 20, spare_tokens: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], backlight: 5, keypad_light: 1, leds: 2, auto_off: 0, auto_lock: 0, dtmf_sidetone: true, arrival_tone: true, show_hidden: false, chan_only: true, cable_log: false, aprs_fixed: false, scan_tx: false, tone_level: 1, scan_resume: 5, scan_prio: 2, tail_mode: 0, tail_phase: 0, end_tone: 0, dtmf_ms: 100, dtmf_delay: 30, cw_id: 0, gps: 2, gps_rxtx: 0, arrival: 0, menu_timeout: 3, pause_time: 1, spare_lock: 0, busy_default: false, smeter_dbm: false, ch_display: 0, scan_down: false, scan_return_hit: true, msg_vol: 3, mcu_fixed: false, sq_soft: false, mic_v2: true, acars_freq: 0, acars_text: false, pocsag_named: false, sq_chip_old: false, aprs_mute: true, dtmf_rx: true, cw_rx: false, aprs_share: 0, local: 4, sat_min_el: 2, decode_log: false, tracker: false, kiss_via: 2, resume_tool: 0, theme_color: 0, air_freq: false, email_more: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), permit_on: false, permit_hz: [1200, 0, 1800, 0, 0, 0], permit_ms: [60, 20, 80, 0, 0, 0], ptt_b: 0, dim: false, dim_off: 0, tx_hpf: true, preemph: true, rx_hpf: true, deemph: true, spk_gain: 9, permit_vol: 5, rx_gate: true, msg_card: true } aprs AprsCfg { f5k: 0, beacon: 0, power: 0, path: 2, digi: 0, after_voice: false, custom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ssid: 7, fx25: 16, sound: 3, symbol: 0, txdelay: 30, tx_level: 1, comment: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ambiguity: 0, mic_e: 0, telemetry: false, text_every: 0, reply: 0, reply_to: [42, 0, 0, 0, 0, 0, 0, 0, 0], reply_text: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], retries: 4, sb_preset: 0, sb: [3, 30, 10, 18, 28, 51, 30] }
 -- set
-Watch: one of A+B, A+B+C, Off
-Watch: one of A+B, A+B+C, Off
+Watch: one of Off, A+B, A+B+C
+Watch: one of Off, A+B, A+B+C
 0 1 1 Watch: Off
 Watch: one of Off, A+B, A+B+C
 Watch: one of Off, A+B, A+B+C
 Watch: one of Off, A+B, A+B+C
 Watch: one of Off, A+B, A+B+C
-Resume: one of 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit, 1 s, 2 s, 3 s, 4 s
-Resume: one of 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit, 1 s, 2 s, 3 s, 4 s
-Resume: one of 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit, 1 s, 2 s, 3 s, 4 s
+Resume: one of 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit
+Resume: one of 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit
+Resume: one of 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit
 0 1 2 Resume: 1 s
 0 1 2 Resume: 2 s
 0 1 2 Resume: 10 s
-Resume: one of 10 s, Carrier drop, Stop on hit, 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s
-Priority check: one of Every 2 s, Every 3 s, Every 4 s, Every 5 s, Off, Every 1 s
-Priority check: one of Every 2 s, Every 3 s, Every 4 s, Every 5 s, Off, Every 1 s
+Resume: one of 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit
+Priority check: one of Off, Every 1 s, Every 2 s, Every 3 s, Every 4 s, Every 5 s
+Priority check: one of Off, Every 1 s, Every 2 s, Every 3 s, Every 4 s, Every 5 s
 0 1 3 Priority check: Off
 0 1 3 Priority check: Every 1 s
 0 1 3 Priority check: Every 2 s
-Priority check: one of Every 2 s, Every 3 s, Every 4 s, Every 5 s, Off, Every 1 s
-Priority check: one of Every 2 s, Every 3 s, Every 4 s, Every 5 s, Off, Every 1 s
-Pause time: one of 1 min, 5 min, 30 s
-Pause time: one of 1 min, 5 min, 30 s
-Pause time: one of 1 min, 5 min, 30 s
+Priority check: one of Off, Every 1 s, Every 2 s, Every 3 s, Every 4 s, Every 5 s
+Priority check: one of Off, Every 1 s, Every 2 s, Every 3 s, Every 4 s, Every 5 s
+Pause time: one of 30 s, 1 min, 5 min
+Pause time: one of 30 s, 1 min, 5 min
+Pause time: one of 30 s, 1 min, 5 min
 0 1 6 1 Pause time: 1 min
-Pause time: one of 1 min, 5 min, 30 s
-Pause time: one of 1 min, 5 min, 30 s
-Pause time: one of 1 min, 5 min, 30 s
+Pause time: one of 30 s, 1 min, 5 min
+Pause time: one of 30 s, 1 min, 5 min
+Pause time: one of 30 s, 1 min, 5 min
 Direction: one of Up, Down
 Direction: one of Up, Down
 Direction: one of Up, Down
@@ -4401,13 +4401,13 @@ Scan inputs: one of Off, On
 Scan inputs: one of Off, On
 Scan inputs: one of Off, On
 Scan inputs: one of Off, On
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
 Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
@@ -4415,28 +4415,28 @@ Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
-Local zone: one of 50 km, 80 km, Off, 10 km, 20 km, 30 km
-Local zone: one of 50 km, 80 km, Off, 10 km, 20 km, 30 km
+Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
+Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
 0 2 5 Local zone: Off
 Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
 Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
 0 2 5 Local zone: 10 km
-Local zone: one of 10 km, 20 km, 30 km, 50 km, 80 km, Off
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
+Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
 AGC: one of Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed 8, Fixed
 AGC: one of Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed 8, Fixed
 AGC: one of Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed 8, Fixed
 0 2 6 2 AGC: Fixed 1
 0 2 6 2 AGC: Fixed 2
 0 2 6 2 AGC: Fixed 10
-AGC: one of Fixed 10, Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed
-Radio monitor: one of On, Off
+AGC: one of Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed 8, Fixed
+Radio monitor: one of Off, On
 0 2 6 3 Radio monitor: On
 0 2 6 3 Radio monitor: Off
 Radio monitor: one of Off, On
@@ -4450,27 +4450,27 @@ Sleep timer: one of Off, 15 min, 30 min, 45 min, 60 min, 90 min, 120 min
 Sleep timer: one of Off, 15 min, 30 min, 45 min, 60 min, 90 min, 120 min
 Sleep timer: one of Off, 15 min, 30 min, 45 min, 60 min, 90 min, 120 min
 Sleep timer: one of Off, 15 min, 30 min, 45 min, 60 min, 90 min, 120 min
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
 0 3 1 2 Step: 10 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
 Trigger: one of Off, Monitor, Log
 Trigger: one of Off, Monitor, Log
 0 3 1 4 Trigger: Off
@@ -4478,7 +4478,7 @@ Trigger: one of Off, Monitor, Log
 Trigger: one of Off, Monitor, Log
 Trigger: one of Off, Monitor, Log
 Trigger: one of Off, Monitor, Log
-Waterfall row: one of On, Off
+Waterfall row: one of Off, On
 0 3 1 5 Waterfall row: On
 0 3 1 5 Waterfall row: Off
 Waterfall row: one of Off, On
@@ -4520,14 +4520,14 @@ Named only: one of Off, On
 Named only: one of Off, On
 Named only: one of Off, On
 Named only: one of Off, On
-DTMF decode: one of On, Off
+DTMF decode: one of Off, On
 0 4 3 DTMF decode: On
 0 4 3 DTMF decode: Off
 DTMF decode: one of Off, On
 DTMF decode: one of Off, On
 DTMF decode: one of Off, On
 DTMF decode: one of Off, On
-Popups: one of On, Off
+Popups: one of Off, On
 0 4 4 Popups: On
 0 4 4 Popups: Off
 Popups: one of Off, On
@@ -4548,7 +4548,7 @@ CW decode: one of Off, On
 CW decode: one of Off, On
 CW decode: one of Off, On
 CW decode: one of Off, On
-Message card: one of On, Off
+Message card: one of Off, On
 0 4 8 Message card: On
 0 4 8 Message card: Off
 Message card: one of Off, On
@@ -4569,13 +4569,13 @@ Frequency: Out of range: APRS takes 64-300 or 430-440 MHz
 Frequency: Out of range: APRS takes 64-300 or 430-440 MHz
 Frequency: Out of range: APRS takes 64-300 or 430-440 MHz
 Frequency: a frequency in MHz, e.g. 145.495
-SSID: one of 7 Handheld, 8 Boat/RV, 9 Mobile, 10 I-Gate/net, 11 Balloon/air, 12 Tracker, 13 Weat
-SSID: one of 7 Handheld, 8 Boat/RV, 9 Mobile, 10 I-Gate/net, 11 Balloon/air, 12 Tracker, 13 Weat
-SSID: one of 7 Handheld, 8 Boat/RV, 9 Mobile, 10 I-Gate/net, 11 Balloon/air, 12 Tracker, 13 Weat
+SSID: one of 0 Primary, 1 Generic, 2 Generic, 3 Generic, 4 Generic, 5 Phone/net, 6 Special, 7 Ha
+SSID: one of 0 Primary, 1 Generic, 2 Generic, 3 Generic, 4 Generic, 5 Phone/net, 6 Special, 7 Ha
+SSID: one of 0 Primary, 1 Generic, 2 Generic, 3 Generic, 4 Generic, 5 Phone/net, 6 Special, 7 Ha
 0 5 5 1 SSID: 1 Generic
 0 5 5 1 SSID: 2 Generic
 0 5 5 1 SSID: 10 I-Gate/net
-SSID: one of 10 I-Gate/net, 11 Balloon/air, 12 Tracker, 13 Weather, 14 Truck, 15 Generic, 0 Prim
+SSID: one of 0 Primary, 1 Generic, 2 Generic, 3 Generic, 4 Generic, 5 Phone/net, 6 Special, 7 Ha
 Symbol: one of Person, Car, Jeep, Truck, Van, RV, Motorcycle, Bicycle, House, Boat
 Symbol: one of Person, Car, Jeep, Truck, Van, RV, Motorcycle, Bicycle, House, Boat
 Symbol: one of Person, Car, Jeep, Truck, Van, RV, Motorcycle, Bicycle, House, Boat
@@ -4597,27 +4597,27 @@ Position source: one of GPS, Fixed
 Position source: one of GPS, Fixed
 Position source: one of GPS, Fixed
 Position source: one of GPS, Fixed
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
 0 5 5 6 Ambiguity: 1 digit
 0 5 5 6 Ambiguity: 2 digits
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
 0 5 5 7 Mic-E: Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
 Mode: one of Off, Manual, Every 1 min, Every 2 min, Every 5 min, Every 10 min, Every 15 min, Eve
 Mode: one of Off, Manual, Every 1 min, Every 2 min, Every 5 min, Every 10 min, Every 15 min, Eve
 0 5 6 1 Mode: Off
 0 5 6 1 Mode: Every 1 min
 0 5 6 1 Mode: Every 2 min
 0 5 6 1 Mode: Every 10 min
-Mode: one of Every 10 min, Every 15 min, Every 20 min, Every 30 min, Every 60 min, Smart, Off, M
+Mode: one of Off, Manual, Every 1 min, Every 2 min, Every 5 min, Every 10 min, Every 15 min, Eve
 After voice TX: one of Off, On
 0 5 6 2 After voice TX: On
 0 5 6 2 After voice TX: Off
@@ -4672,21 +4672,21 @@ Wait: one of 0 s, 1 s, 2 s, 3 s, 4 s, 5 s
 Wait: one of 0 s, 1 s, 2 s, 3 s, 4 s, 5 s
 0 5 7 3 Wait: 1 s
 0 5 7 3 Wait: 2 s
-Wait: one of 2 s, 3 s, 4 s, 5 s, 0 s, 1 s
-Wait: one of 2 s, 3 s, 4 s, 5 s, 0 s, 1 s
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
+Wait: one of 0 s, 1 s, 2 s, 3 s, 4 s, 5 s
+Wait: one of 0 s, 1 s, 2 s, 3 s, 4 s, 5 s
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
 0 5 9 1 Path: None
 0 5 9 2 Custom path: XYZZY
 0 5 9 2 Custom path: ON
@@ -4695,28 +4695,28 @@ Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
 0 5 9 2 Custom path: 2
 0 5 9 2 Custom path: 10
 0 5 9 2 Custom path: None
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-FX.25 on TX: one of 16 bytes, 32 bytes, 64 bytes, Off
-FX.25 on TX: one of 16 bytes, 32 bytes, 64 bytes, Off
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
+FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
 0 5 9 5 FX.25 on TX: Off
 FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
 FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
 FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
 FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
-Mute speaker: one of On, Off
+Mute speaker: one of Off, On
 0 5 9 6 Mute speaker: On
 0 5 9 6 Mute speaker: Off
 Mute speaker: one of Off, On
@@ -4744,20 +4744,20 @@ Auto reply: one of Off, On
 Auto reply: one of Off, On
 Auto reply: one of Off, On
 Auto reply: one of Off, On
-GPS: one of Auto, On, Off
+GPS: one of Off, Auto, On
 0 6 1 GPS: On
 0 6 1 GPS: Off
 GPS: one of Off, Auto, On
 GPS: one of Off, Auto, On
 GPS: one of Off, Auto, On
 GPS: one of Off, Auto, On
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
 Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
@@ -4765,13 +4765,13 @@ Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
 Clock: one of 24 h, GPS, 24 h, 12 h, GPS, 12 h
 Clock: one of 24 h, GPS, 24 h, 12 h, GPS, 12 h
 Clock: one of 24 h, GPS, 24 h, 12 h, GPS, 12 h
@@ -4814,8 +4814,8 @@ S-meter: one of Bars, dBm
 S-meter: one of Bars, dBm
 S-meter: one of Bars, dBm
 S-meter: one of Bars, dBm
-Power-on text: one of Callsign, Text, Off
-Power-on text: one of Callsign, Text, Off
+Power-on text: one of Off, Callsign, Text
+Power-on text: one of Off, Callsign, Text
 0 7 3 2 Power-on text: Off
 Power-on text: one of Off, Callsign, Text
 Power-on text: one of Off, Callsign, Text
@@ -4835,35 +4835,35 @@ Airband 8.33: one of ICAO name, Frequency
 Airband 8.33: one of ICAO name, Frequency
 Airband 8.33: one of ICAO name, Frequency
 Airband 8.33: one of ICAO name, Frequency
-Timeout: one of 1 min, 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s
-Timeout: one of 1 min, 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s
-Timeout: one of 1 min, 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
 0 7 4 1 Timeout: 1 min
 0 7 4 1 Timeout: 2 min
-Timeout: one of 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s, 1 min
-Timeout: one of 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s, 1 min
-Brightness: one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Brightness: one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Brightness: one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
+Brightness: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+Brightness: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+Brightness: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
 0 7 4 2 Brightness: 1
 0 7 4 2 Brightness: 2
 0 7 4 2 Brightness: 10
-Brightness: one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-On transmit: one of On, Off
+Brightness: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+On transmit: one of Off, On
 0 7 4 3 On transmit: On
 0 7 4 3 On transmit: Off
 On transmit: one of Off, On
 On transmit: one of Off, On
 On transmit: one of Off, On
 On transmit: one of Off, On
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Key light: one of With screen, On key press, Always, Off
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Key light: one of Off, With screen, On key press, Always
 0 7 4 5 Key light: On key press
 0 7 4 5 Key light: Off
 Key light: one of Off, With screen, On key press, Always
@@ -4884,48 +4884,48 @@ Dark after: Dim is off
 Dark after: Dim is off
 Dark after: Dim is off
 Dark after: Dim is off
-Key beep: one of On, Off
+Key beep: one of Off, On
 0 7 5 1 Key beep: On
 0 7 5 1 Key beep: Off
 Key beep: one of Off, On
 Key beep: one of Off, On
 Key beep: one of Off, On
 Key beep: one of Off, On
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Alert tones: one of On, Off
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Alert tones: one of Off, On
 0 7 5 3 Alert tones: On
 0 7 5 3 Alert tones: Off
 Alert tones: one of Off, On
 Alert tones: one of Off, On
 Alert tones: one of Off, On
 Alert tones: one of Off, On
-Arrival tone: one of On, Off
+Arrival tone: one of Off, On
 0 7 5 4 Arrival tone: On
 0 7 5 4 Arrival tone: Off
 Arrival tone: one of Off, On
 Arrival tone: one of Off, On
 Arrival tone: one of Off, On
 Arrival tone: one of Off, On
-Message sound: one of Packet, Droid, Pager, Off, Ding, Mail
-Message sound: one of Packet, Droid, Pager, Off, Ding, Mail
+Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
+Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
 0 7 5 5 Message sound: Off
 Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
 Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
 Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
 Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
 Talk permit: one of Off, On
 0 7 5 7 Talk permit: On
 0 7 5 7 Talk permit: Off
@@ -4933,69 +4933,69 @@ Talk permit: one of Off, On
 Talk permit: one of Off, On
 Talk permit: one of Off, On
 Talk permit: one of Off, On
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-RX noise gate: one of On, Off
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+RX noise gate: one of Off, On
 0 7 5 9 RX noise gate: On
 0 7 5 9 RX noise gate: Off
 RX noise gate: one of Off, On
 RX noise gate: one of Off, On
 RX noise gate: one of Off, On
 RX noise gate: one of Off, On
-LEDs: one of RX, TX, heartbeat, Off, RX and TX
-LEDs: one of RX, TX, heartbeat, Off, RX and TX
+LEDs: one of Off, RX and TX, RX, TX, heartbeat
+LEDs: one of Off, RX and TX, RX, TX, heartbeat
 0 7 6 LEDs: Off
 LEDs: one of Off, RX and TX, RX, TX, heartbeat
 LEDs: one of Off, RX and TX, RX, TX, heartbeat
 LEDs: one of Off, RX and TX, RX, TX, heartbeat
 LEDs: one of Off, RX and TX, RX, TX, heartbeat
-Battery Save: one of Level 1, Level 2, Level 3, Off
-Battery Save: one of Level 1, Level 2, Level 3, Off
+Battery Save: one of Off, Level 1, Level 2, Level 3
+Battery Save: one of Off, Level 1, Level 2, Level 3
 0 7 7 1 Battery Save: Off
 0 7 7 1 Battery Save: Level 1
 0 7 7 1 Battery Save: Level 2
-Battery Save: one of Level 2, Level 3, Off, Level 1
-Battery Save: one of Level 2, Level 3, Off, Level 1
-Low Power Mode: one of On, Auto: on, Off, On, Auto: on, Off, On, Auto: on, Off, On, Auto: on, Of
+Battery Save: one of Off, Level 1, Level 2, Level 3
+Battery Save: one of Off, Level 1, Level 2, Level 3
+Low Power Mode: one of Off, On, Auto
 0 7 7 2 Low Power Mode: On
 0 7 7 2 Low Power Mode: Off
-Low Power Mode: one of Off, Auto, On
-Low Power Mode: one of Off, Auto, On
-Low Power Mode: one of Off, Auto, On
-Low Power Mode: one of Off, Auto, On
-Auto below: one of 40 %, 30 %, 20 %, 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
+Low Power Mode: one of Off, On, Auto
+Low Power Mode: one of Off, On, Auto
+Low Power Mode: one of Off, On, Auto
+Low Power Mode: one of Off, On, Auto
+Auto below: one of 10 %, 20 %, 30 %, 40 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
 0 7 7 3 Auto below: 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
 Auto power off: one of Off, 30 min, 1 h, 2 h, 4 h
 Auto power off: one of Off, 30 min, 1 h, 2 h, 4 h
 0 7 8 Auto power off: Off
 0 7 8 Auto power off: 1 h
 0 7 8 Auto power off: 2 h
-Auto power off: one of 2 h, 4 h, Off, 30 min, 1 h
-Auto power off: one of 2 h, 4 h, Off, 30 min, 1 h
-Menu timeout: one of 30 s, 45 s, 60 s, Off, 10 s, 20 s
-Menu timeout: one of 30 s, 45 s, 60 s, Off, 10 s, 20 s
+Auto power off: one of Off, 30 min, 1 h, 2 h, 4 h
+Auto power off: one of Off, 30 min, 1 h, 2 h, 4 h
+Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
+Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
 0 7 9 Menu timeout: Off
 Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
 Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
 0 7 9 Menu timeout: 10 s
-Menu timeout: one of 10 s, 20 s, 30 s, 45 s, 60 s, Off
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
+Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
 VOX: one of Off, On
 0 8 2 1 VOX: On
 0 8 2 1 VOX: Off
@@ -5003,34 +5003,34 @@ VOX: one of Off, On
 VOX: one of Off, On
 VOX: one of Off, On
 VOX: one of Off, On
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
 0 8 2 2 Level: 1
 0 8 2 2 Level: 2
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
 0 8 2 3 Tail: 1 s
 0 8 2 3 Tail: 2 s
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
-Radio mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Radio mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Radio mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
+Radio mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Radio mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Radio mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 0 8 3 1 Radio mic: 1
 0 8 3 1 Radio mic: 2
 0 8 3 1 Radio mic: 10
-Radio mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Speaker mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Speaker mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Speaker mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
+Radio mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Speaker mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Speaker mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Speaker mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 0 8 3 2 Speaker mic: 1
 0 8 3 2 Speaker mic: 2
 0 8 3 2 Speaker mic: 10
-Speaker mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
+Speaker mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 0 8 4 End tone: Off
@@ -5038,34 +5038,34 @@ End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Sidetone: one of On, Off
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Sidetone: one of Off, On
 0 8 5 4 Sidetone: On
 0 8 5 4 Sidetone: Off
 Sidetone: one of Off, On
 Sidetone: one of Off, On
 Sidetone: one of Off, On
 Sidetone: one of Off, On
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
 CW ID: one of Off, Every 10 min, On unkey
 0 8 6 2 CW ID: On unkey
 0 8 6 2 CW ID: Off
 CW ID: one of Off, Every 10 min, On unkey
 CW ID: one of Off, Every 10 min, On unkey
 0 8 6 2 CW ID: Every 10 min
-CW ID: one of Every 10 min, On unkey, Off
+CW ID: one of Off, Every 10 min, On unkey
 Busy lockout default: one of Off, On
 0 8 7 Busy lockout default: On
 0 8 7 Busy lockout default: Off
@@ -5073,13 +5073,13 @@ Busy lockout default: one of Off, On
 Busy lockout default: one of Off, On
 Busy lockout default: one of Off, On
 Busy lockout default: one of Off, On
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
 Tail removal: one of Off, Receive, Transmit, Both
 Tail removal: one of Off, Receive, Transmit, Both
 0 8 8 2 Tail removal: Off
@@ -5108,14 +5108,14 @@ Pre-emphasis: receive only
 Pre-emphasis: receive only
 Pre-emphasis: receive only
 Pre-emphasis: receive only
-RX high-pass: one of On, Off
+RX high-pass: one of Off, On
 0 8 8 8 RX high-pass: On
 0 8 8 8 RX high-pass: Off
 RX high-pass: one of Off, On
 RX high-pass: one of Off, On
 RX high-pass: one of Off, On
 RX high-pass: one of Off, On
-De-emphasis: one of On, Off
+De-emphasis: one of Off, On
 0 8 8 9 De-emphasis: On
 0 8 8 9 De-emphasis: Off
 De-emphasis: one of Off, On
@@ -5127,15 +5127,15 @@ Auto lock: one of Off, 30 s, 1 min, 2 min, 5 min
 0 9 1 1 Auto lock: Off
 0 9 1 1 Auto lock: 1 min
 0 9 1 1 Auto lock: 2 min
-Auto lock: one of 2 min, 5 min, Off, 30 s, 1 min
-Auto lock: one of 2 min, 5 min, Off, 30 s, 1 min
+Auto lock: one of Off, 30 s, 1 min, 2 min, 5 min
+Auto lock: one of Off, 30 s, 1 min, 2 min, 5 min
 PTT B: one of Slot B, Off, Tone burst
 PTT B: one of Slot B, Off, Tone burst
 0 9 1 4 PTT B: Off
-PTT B: one of Off, Tone burst, Slot B
-PTT B: one of Off, Tone burst, Slot B
-PTT B: one of Off, Tone burst, Slot B
-PTT B: one of Off, Tone burst, Slot B
+PTT B: one of Slot B, Off, Tone burst
+PTT B: one of Slot B, Off, Tone burst
+PTT B: one of Slot B, Off, Tone burst
+PTT B: one of Slot B, Off, Tone burst
 Bluetooth: one of Off, On
 0 9 2 1 Bluetooth: On
 0 9 2 1 Bluetooth: Off
@@ -5341,13 +5341,13 @@ wired [9, 6]: Some(false) Not installed
 wired [9, 7]: None 
 wired [9, 7, 1]: None 
 wired [9, 7, 2]: None 
-wired [9, 8]: Some(false) v0.9.17
+wired [9, 8]: Some(false) v0.9.18
 wired [9, 9]: None 
 wired [9, 9, 1]: None 
 wired [9, 9, 2]: Some(false) Not checked
 wired [9, 9, 3]: Some(false) Dynamic
 -- dump
-# Ferrite dump v1, firmware 0.9.17
+# Ferrite dump v1, firmware 0.9.18
 # One command per line, as typed after : in the terminal; :load reads it back. # starts a note.
 # Channels and zones are merged by number: lines replace what they name, nothing else is deleted.
 # Settings, by their numbers in the radio's menu
@@ -5678,7 +5678,7 @@ a menu number from MENU, e.g. 0 7 1 (Theme)
 a menu number from MENU, e.g. 0 7 1 (Theme)
 0 9 7 1 Run setup again: a page on the radio, not a setting
 0 9 7 2 Reset: a page on the radio, not a setting
-0 9 8 About: v0.9.17
+0 9 8 About: v0.9.18
 a menu number from MENU, e.g. 0 7 1 (Theme)
 0 9 9 1 Advanced squelch: a page on the radio, not a setting
 0 9 9 2 Calibration: Not checked
@@ -6909,12 +6909,12 @@ change [9, 7, 2] -2: false None  [] Home
 change [9, 7, 2] 3: false None  [] Home
 change [9, 7, 2] 0: false None  [] Home
 reset [9, 7, 2]: [] Settings { callsign: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), owner: [Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], boot_card: false, pon: 1, pon_text: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), region: 9, extend_tx: false, extend_warned: false, tz: 14, clock: 0, clock_gps: true, units: 0, layout: 0, theme: 0, pin_mode: 0, pin: 0, pin_len: 0, pin_misses: 0, pin_wait: 0, bt: false, cable_port: 0, kiss_port: 0, same: true, pocsag_on: false, pocsag_freq: 43998750, pocsag_cap: 0, pocsag_fast: 0, popups: true, key_beep: true, beep_vol: 2, alert_tones: true, vox: false, vox_level: 5, vox_tail: 3, mic_gain: 8, tx_timeout: 4, fm_sleep: 0, brightness: 7, brightness_night: 99, tx_light: true, wake_on: 1, spare_temp: 0, fm_freq: 10110, fm_step: 1, fm_agc: 0, fm_monitor: true, setup_done: false, home_ch: None, xb: XbCfg { side1: 0, side2: 1, power: 0, timeout_10s: 18, hang_ds: 10, flags: 1 }, hf: HfMem { freq: 958000, mode: 2, step: 1, bw: 0, agc: 0, lna: false, bfo: 0, recent: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], band_bfo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, coord_fmt: 1, fixed_on: false, fixed: Pos { lat: 0, lon: 0 }, fixed_alt: 0, same_codes: [0, 0, 0, 0, 0, 0, 0, 0], scope_bars: 1, scope_step: 11, scope_dwell: 100, scope_trig: 0, scope_line: 0, scope_wf: true, scope_mode: 0, spare_colour: 0, aprs_mode: false, predictive: true, lpm: 2, lpm_below: 20, spare_tokens: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], backlight: 5, keypad_light: 1, leds: 2, auto_off: 0, auto_lock: 0, dtmf_sidetone: true, arrival_tone: true, show_hidden: false, chan_only: true, cable_log: false, aprs_fixed: false, scan_tx: false, tone_level: 1, scan_resume: 5, scan_prio: 2, tail_mode: 0, tail_phase: 0, end_tone: 0, dtmf_ms: 100, dtmf_delay: 30, cw_id: 0, gps: 2, gps_rxtx: 0, arrival: 0, menu_timeout: 3, pause_time: 1, spare_lock: 0, busy_default: false, smeter_dbm: false, ch_display: 0, scan_down: false, scan_return_hit: true, msg_vol: 3, mcu_fixed: false, sq_soft: false, mic_v2: true, acars_freq: 0, acars_text: false, pocsag_named: false, sq_chip_old: false, aprs_mute: true, dtmf_rx: true, cw_rx: false, aprs_share: 0, local: 4, sat_min_el: 2, decode_log: false, tracker: false, kiss_via: 2, resume_tool: 0, theme_color: 0, air_freq: false, email_more: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), permit_on: false, permit_hz: [1200, 0, 1800, 0, 0, 0], permit_ms: [60, 20, 80, 0, 0, 0], ptt_b: 0, dim: false, dim_off: 0, tx_hpf: true, preemph: true, rx_hpf: true, deemph: true, spk_gain: 9, permit_vol: 5, rx_gate: true, msg_card: true } aprs AprsCfg { f5k: 0, beacon: 0, power: 0, path: 2, digi: 0, after_voice: false, custom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ssid: 7, fx25: 16, sound: 3, symbol: 0, txdelay: 30, tx_level: 1, comment: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ambiguity: 0, mic_e: 0, telemetry: false, text_every: 0, reply: 0, reply_to: [42, 0, 0, 0, 0, 0, 0, 0, 0], reply_text: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], retries: 4, sb_preset: 0, sb: [3, 30, 10, 18, 28, 51, 30] }
-change [9, 8] 1: false Some(false) v0.9.17 [] Home
-change [9, 8] -1: false Some(false) v0.9.17 [] Home
-change [9, 8] 2: false Some(false) v0.9.17 [] Home
-change [9, 8] -2: false Some(false) v0.9.17 [] Home
-change [9, 8] 3: false Some(false) v0.9.17 [] Home
-change [9, 8] 0: false Some(false) v0.9.17 [] Home
+change [9, 8] 1: false Some(false) v0.9.18 [] Home
+change [9, 8] -1: false Some(false) v0.9.18 [] Home
+change [9, 8] 2: false Some(false) v0.9.18 [] Home
+change [9, 8] -2: false Some(false) v0.9.18 [] Home
+change [9, 8] 3: false Some(false) v0.9.18 [] Home
+change [9, 8] 0: false Some(false) v0.9.18 [] Home
 reset [9, 8]: [] Settings { callsign: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), owner: [Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], boot_card: false, pon: 1, pon_text: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), region: 9, extend_tx: false, extend_warned: false, tz: 14, clock: 0, clock_gps: true, units: 0, layout: 0, theme: 0, pin_mode: 0, pin: 0, pin_len: 0, pin_misses: 0, pin_wait: 0, bt: false, cable_port: 0, kiss_port: 0, same: true, pocsag_on: false, pocsag_freq: 43998750, pocsag_cap: 0, pocsag_fast: 0, popups: true, key_beep: true, beep_vol: 2, alert_tones: true, vox: false, vox_level: 5, vox_tail: 3, mic_gain: 8, tx_timeout: 4, fm_sleep: 0, brightness: 7, brightness_night: 99, tx_light: true, wake_on: 1, spare_temp: 0, fm_freq: 10110, fm_step: 1, fm_agc: 0, fm_monitor: true, setup_done: false, home_ch: None, xb: XbCfg { side1: 0, side2: 1, power: 0, timeout_10s: 18, hang_ds: 10, flags: 1 }, hf: HfMem { freq: 958000, mode: 2, step: 1, bw: 0, agc: 0, lna: false, bfo: 0, recent: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], band_bfo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, coord_fmt: 1, fixed_on: false, fixed: Pos { lat: 0, lon: 0 }, fixed_alt: 0, same_codes: [0, 0, 0, 0, 0, 0, 0, 0], scope_bars: 1, scope_step: 11, scope_dwell: 100, scope_trig: 0, scope_line: 0, scope_wf: true, scope_mode: 0, spare_colour: 0, aprs_mode: false, predictive: true, lpm: 2, lpm_below: 20, spare_tokens: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], backlight: 5, keypad_light: 1, leds: 2, auto_off: 0, auto_lock: 0, dtmf_sidetone: true, arrival_tone: true, show_hidden: false, chan_only: true, cable_log: false, aprs_fixed: false, scan_tx: false, tone_level: 1, scan_resume: 5, scan_prio: 2, tail_mode: 0, tail_phase: 0, end_tone: 0, dtmf_ms: 100, dtmf_delay: 30, cw_id: 0, gps: 2, gps_rxtx: 0, arrival: 0, menu_timeout: 3, pause_time: 1, spare_lock: 0, busy_default: false, smeter_dbm: false, ch_display: 0, scan_down: false, scan_return_hit: true, msg_vol: 3, mcu_fixed: false, sq_soft: false, mic_v2: true, acars_freq: 0, acars_text: false, pocsag_named: false, sq_chip_old: false, aprs_mute: true, dtmf_rx: true, cw_rx: false, aprs_share: 0, local: 4, sat_min_el: 2, decode_log: false, tracker: false, kiss_via: 2, resume_tool: 0, theme_color: 0, air_freq: false, email_more: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), permit_on: false, permit_hz: [1200, 0, 1800, 0, 0, 0], permit_ms: [60, 20, 80, 0, 0, 0], ptt_b: 0, dim: false, dim_off: 0, tx_hpf: true, preemph: true, rx_hpf: true, deemph: true, spk_gain: 9, permit_vol: 5, rx_gate: true, msg_card: true } aprs AprsCfg { f5k: 0, beacon: 0, power: 0, path: 2, digi: 0, after_voice: false, custom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ssid: 7, fx25: 16, sound: 3, symbol: 0, txdelay: 30, tx_level: 1, comment: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ambiguity: 0, mic_e: 0, telemetry: false, text_every: 0, reply: 0, reply_to: [42, 0, 0, 0, 0, 0, 0, 0, 0], reply_text: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], retries: 4, sb_preset: 0, sb: [3, 30, 10, 18, 28, 51, 30] }
 change [9, 9] 1: false None  [] Home
 change [9, 9] -1: false None  [] Home
@@ -6945,34 +6945,34 @@ change [9, 9, 3] 3: true Some(true) Fixed [] Home
 change [9, 9, 3] 0: true Some(false) Dynamic [] Home
 reset [9, 9, 3]: [] Settings { callsign: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), owner: [Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])], boot_card: false, pon: 1, pon_text: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), region: 9, extend_tx: false, extend_warned: false, tz: 14, clock: 0, clock_gps: true, units: 0, layout: 0, theme: 0, pin_mode: 0, pin: 0, pin_len: 0, pin_misses: 0, pin_wait: 0, bt: false, cable_port: 0, kiss_port: 0, same: true, pocsag_on: false, pocsag_freq: 43998750, pocsag_cap: 0, pocsag_fast: 0, popups: true, key_beep: true, beep_vol: 2, alert_tones: true, vox: false, vox_level: 5, vox_tail: 3, mic_gain: 8, tx_timeout: 4, fm_sleep: 0, brightness: 7, brightness_night: 99, tx_light: true, wake_on: 1, spare_temp: 0, fm_freq: 10110, fm_step: 1, fm_agc: 0, fm_monitor: true, setup_done: false, home_ch: None, xb: XbCfg { side1: 0, side2: 1, power: 0, timeout_10s: 18, hang_ds: 10, flags: 1 }, hf: HfMem { freq: 958000, mode: 2, step: 1, bw: 0, agc: 0, lna: false, bfo: 0, recent: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0], bands: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], band_bfo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }, coord_fmt: 1, fixed_on: false, fixed: Pos { lat: 0, lon: 0 }, fixed_alt: 0, same_codes: [0, 0, 0, 0, 0, 0, 0, 0], scope_bars: 1, scope_step: 11, scope_dwell: 100, scope_trig: 0, scope_line: 0, scope_wf: true, scope_mode: 0, spare_colour: 0, aprs_mode: false, predictive: true, lpm: 2, lpm_below: 20, spare_tokens: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], backlight: 5, keypad_light: 1, leds: 2, auto_off: 0, auto_lock: 0, dtmf_sidetone: true, arrival_tone: true, show_hidden: false, chan_only: true, cable_log: false, aprs_fixed: false, scan_tx: false, tone_level: 1, scan_resume: 5, scan_prio: 2, tail_mode: 0, tail_phase: 0, end_tone: 0, dtmf_ms: 100, dtmf_delay: 30, cw_id: 0, gps: 2, gps_rxtx: 0, arrival: 0, menu_timeout: 3, pause_time: 1, spare_lock: 0, busy_default: false, smeter_dbm: false, ch_display: 0, scan_down: false, scan_return_hit: true, msg_vol: 3, mcu_fixed: false, sq_soft: false, mic_v2: true, acars_freq: 0, acars_text: false, pocsag_named: false, sq_chip_old: false, aprs_mute: true, dtmf_rx: true, cw_rx: false, aprs_share: 0, local: 4, sat_min_el: 2, decode_log: false, tracker: false, kiss_via: 2, resume_tool: 0, theme_color: 0, air_freq: false, email_more: Text([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]), permit_on: false, permit_hz: [1200, 0, 1800, 0, 0, 0], permit_ms: [60, 20, 80, 0, 0, 0], ptt_b: 0, dim: false, dim_off: 0, tx_hpf: true, preemph: true, rx_hpf: true, deemph: true, spk_gain: 9, permit_vol: 5, rx_gate: true, msg_card: true } aprs AprsCfg { f5k: 0, beacon: 0, power: 0, path: 2, digi: 0, after_voice: false, custom: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ssid: 7, fx25: 16, sound: 3, symbol: 0, txdelay: 30, tx_level: 1, comment: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], ambiguity: 0, mic_e: 0, telemetry: false, text_every: 0, reply: 0, reply_to: [42, 0, 0, 0, 0, 0, 0, 0, 0], reply_text: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], retries: 4, sb_preset: 0, sb: [3, 30, 10, 18, 28, 51, 30] }
 -- set
-Watch: one of A+B, A+B+C, Off
-Watch: one of A+B, A+B+C, Off
+Watch: one of Off, A+B, A+B+C
+Watch: one of Off, A+B, A+B+C
 0 1 1 Watch: Off
 Watch: one of Off, A+B, A+B+C
 Watch: one of Off, A+B, A+B+C
 Watch: one of Off, A+B, A+B+C
 Watch: one of Off, A+B, A+B+C
-Resume: one of 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit, 1 s, 2 s, 3 s, 4 s
-Resume: one of 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit, 1 s, 2 s, 3 s, 4 s
-Resume: one of 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit, 1 s, 2 s, 3 s, 4 s
+Resume: one of 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit
+Resume: one of 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit
+Resume: one of 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit
 0 1 2 Resume: 1 s
 0 1 2 Resume: 2 s
 0 1 2 Resume: 10 s
-Resume: one of 10 s, Carrier drop, Stop on hit, 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s
-Priority check: one of Every 2 s, Every 3 s, Every 4 s, Every 5 s, Off, Every 1 s
-Priority check: one of Every 2 s, Every 3 s, Every 4 s, Every 5 s, Off, Every 1 s
+Resume: one of 1 s, 2 s, 3 s, 4 s, 5 s, 6 s, 7 s, 8 s, 9 s, 10 s, Carrier drop, Stop on hit
+Priority check: one of Off, Every 1 s, Every 2 s, Every 3 s, Every 4 s, Every 5 s
+Priority check: one of Off, Every 1 s, Every 2 s, Every 3 s, Every 4 s, Every 5 s
 0 1 3 Priority check: Off
 0 1 3 Priority check: Every 1 s
 0 1 3 Priority check: Every 2 s
-Priority check: one of Every 2 s, Every 3 s, Every 4 s, Every 5 s, Off, Every 1 s
-Priority check: one of Every 2 s, Every 3 s, Every 4 s, Every 5 s, Off, Every 1 s
-Pause time: one of 1 min, 5 min, 30 s
-Pause time: one of 1 min, 5 min, 30 s
-Pause time: one of 1 min, 5 min, 30 s
+Priority check: one of Off, Every 1 s, Every 2 s, Every 3 s, Every 4 s, Every 5 s
+Priority check: one of Off, Every 1 s, Every 2 s, Every 3 s, Every 4 s, Every 5 s
+Pause time: one of 30 s, 1 min, 5 min
+Pause time: one of 30 s, 1 min, 5 min
+Pause time: one of 30 s, 1 min, 5 min
 0 1 6 1 Pause time: 1 min
-Pause time: one of 1 min, 5 min, 30 s
-Pause time: one of 1 min, 5 min, 30 s
-Pause time: one of 1 min, 5 min, 30 s
+Pause time: one of 30 s, 1 min, 5 min
+Pause time: one of 30 s, 1 min, 5 min
+Pause time: one of 30 s, 1 min, 5 min
 Direction: one of Up, Down
 Direction: one of Up, Down
 Direction: one of Up, Down
@@ -6987,13 +6987,13 @@ Scan inputs: one of Off, On
 Scan inputs: one of Off, On
 Scan inputs: one of Off, On
 Scan inputs: one of Off, On
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
-Return to: one of Last hit, Start
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
+Return to: one of Start, Last hit
 Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
@@ -7001,28 +7001,28 @@ Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
 Channel shows: one of Name, Number, Frequency
-Local zone: one of 50 km, 80 km, Off, 10 km, 20 km, 30 km
-Local zone: one of 50 km, 80 km, Off, 10 km, 20 km, 30 km
+Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
+Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
 0 2 5 Local zone: Off
 Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
 Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
 0 2 5 Local zone: 10 km
-Local zone: one of 10 km, 20 km, 30 km, 50 km, 80 km, Off
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
-Step: one of 100 kHz, 200 kHz, 50 kHz
+Local zone: one of Off, 10 km, 20 km, 30 km, 50 km, 80 km
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
+Step: one of 50 kHz, 100 kHz, 200 kHz
 AGC: one of Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed 8, Fixed
 AGC: one of Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed 8, Fixed
 AGC: one of Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed 8, Fixed
 0 2 6 2 AGC: Fixed 1
 0 2 6 2 AGC: Fixed 2
 0 2 6 2 AGC: Fixed 10
-AGC: one of Fixed 10, Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed
-Radio monitor: one of On, Off
+AGC: one of Auto, Fixed 1, Fixed 2, Fixed 3, Fixed 4, Fixed 5, Fixed 6, Fixed 7, Fixed 8, Fixed
+Radio monitor: one of Off, On
 0 2 6 3 Radio monitor: On
 0 2 6 3 Radio monitor: Off
 Radio monitor: one of Off, On
@@ -7036,27 +7036,27 @@ Sleep timer: one of Off, 15 min, 30 min, 45 min, 60 min, 90 min, 120 min
 Sleep timer: one of Off, 15 min, 30 min, 45 min, 60 min, 90 min, 120 min
 Sleep timer: one of Off, 15 min, 30 min, 45 min, 60 min, 90 min, 120 min
 Sleep timer: one of Off, 15 min, 30 min, 45 min, 60 min, 90 min, 120 min
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Bars: one of 60, 120, 240, 30
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Bars: one of 30, 60, 120, 240
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
 0 3 1 2 Step: 10 kHz
-Step: one of 100 kHz, 50 kHz, 25 kHz, 12.5 kHz, 10 kHz, 8.33 kHz, 6.25 kHz, 5 kHz
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
-Sweep speed: one of 10.0 ms, 9.0 ms, 8.0 ms, 7.0 ms, 6.0 ms, 5.0 ms, 4.0 ms, 3.0 ms, 2.0 ms, 1.0
+Step: one of 5 kHz, 6.25 kHz, 8.33 kHz, 10 kHz, 12.5 kHz, 25 kHz, 50 kHz, 100 kHz
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
+Sweep speed: one of 0.1 ms, 0.2 ms, 0.3 ms, 0.4 ms, 0.5 ms, 0.6 ms, 0.7 ms, 0.8 ms, 0.9 ms, 1.0
 Trigger: one of Off, Monitor, Log
 Trigger: one of Off, Monitor, Log
 0 3 1 4 Trigger: Off
@@ -7064,7 +7064,7 @@ Trigger: one of Off, Monitor, Log
 Trigger: one of Off, Monitor, Log
 Trigger: one of Off, Monitor, Log
 Trigger: one of Off, Monitor, Log
-Waterfall row: one of On, Off
+Waterfall row: one of Off, On
 0 3 1 5 Waterfall row: On
 0 3 1 5 Waterfall row: Off
 Waterfall row: one of Off, On
@@ -7106,14 +7106,14 @@ Named only: one of Off, On
 Named only: one of Off, On
 Named only: one of Off, On
 Named only: one of Off, On
-DTMF decode: one of On, Off
+DTMF decode: one of Off, On
 0 4 3 DTMF decode: On
 0 4 3 DTMF decode: Off
 DTMF decode: one of Off, On
 DTMF decode: one of Off, On
 DTMF decode: one of Off, On
 DTMF decode: one of Off, On
-Popups: one of On, Off
+Popups: one of Off, On
 0 4 4 Popups: On
 0 4 4 Popups: Off
 Popups: one of Off, On
@@ -7134,7 +7134,7 @@ CW decode: one of Off, On
 CW decode: one of Off, On
 CW decode: one of Off, On
 CW decode: one of Off, On
-Message card: one of On, Off
+Message card: one of Off, On
 0 4 8 Message card: On
 0 4 8 Message card: Off
 Message card: one of Off, On
@@ -7155,13 +7155,13 @@ Frequency: Out of range: APRS takes 64-300 or 430-440 MHz
 Frequency: Out of range: APRS takes 64-300 or 430-440 MHz
 Frequency: Out of range: APRS takes 64-300 or 430-440 MHz
 Frequency: a frequency in MHz, e.g. 145.495
-SSID: one of 7 Handheld, 8 Boat/RV, 9 Mobile, 10 I-Gate/net, 11 Balloon/air, 12 Tracker, 13 Weat
-SSID: one of 7 Handheld, 8 Boat/RV, 9 Mobile, 10 I-Gate/net, 11 Balloon/air, 12 Tracker, 13 Weat
-SSID: one of 7 Handheld, 8 Boat/RV, 9 Mobile, 10 I-Gate/net, 11 Balloon/air, 12 Tracker, 13 Weat
+SSID: one of 0 Primary, 1 Generic, 2 Generic, 3 Generic, 4 Generic, 5 Phone/net, 6 Special, 7 Ha
+SSID: one of 0 Primary, 1 Generic, 2 Generic, 3 Generic, 4 Generic, 5 Phone/net, 6 Special, 7 Ha
+SSID: one of 0 Primary, 1 Generic, 2 Generic, 3 Generic, 4 Generic, 5 Phone/net, 6 Special, 7 Ha
 0 5 5 1 SSID: 1 Generic
 0 5 5 1 SSID: 2 Generic
 0 5 5 1 SSID: 10 I-Gate/net
-SSID: one of 10 I-Gate/net, 11 Balloon/air, 12 Tracker, 13 Weather, 14 Truck, 15 Generic, 0 Prim
+SSID: one of 0 Primary, 1 Generic, 2 Generic, 3 Generic, 4 Generic, 5 Phone/net, 6 Special, 7 Ha
 Symbol: one of Person, Car, Jeep, Truck, Van, RV, Motorcycle, Bicycle, House, Boat
 Symbol: one of Person, Car, Jeep, Truck, Van, RV, Motorcycle, Bicycle, House, Boat
 Symbol: one of Person, Car, Jeep, Truck, Van, RV, Motorcycle, Bicycle, House, Boat
@@ -7183,27 +7183,27 @@ Position source: one of GPS, Fixed
 Position source: one of GPS, Fixed
 Position source: one of GPS, Fixed
 Position source: one of GPS, Fixed
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
 0 5 5 6 Ambiguity: 1 digit
 0 5 5 6 Ambiguity: 2 digits
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
-Ambiguity: one of 4 digits, 3 digits, 2 digits, 1 digit, Exact
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
+Ambiguity: one of Exact, 1 digit, 2 digits, 3 digits, 4 digits
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
 0 5 5 7 Mic-E: Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
-Mic-E: one of Priority, Special, Committed, Returning, In service, En route, Off duty, Off
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
+Mic-E: one of Off, Off duty, En route, In service, Returning, Committed, Special, Priority
 Mode: one of Off, Manual, Every 1 min, Every 2 min, Every 5 min, Every 10 min, Every 15 min, Eve
 Mode: one of Off, Manual, Every 1 min, Every 2 min, Every 5 min, Every 10 min, Every 15 min, Eve
 0 5 6 1 Mode: Off
 0 5 6 1 Mode: Every 1 min
 0 5 6 1 Mode: Every 2 min
 0 5 6 1 Mode: Every 10 min
-Mode: one of Every 10 min, Every 15 min, Every 20 min, Every 30 min, Every 60 min, Smart, Off, M
+Mode: one of Off, Manual, Every 1 min, Every 2 min, Every 5 min, Every 10 min, Every 15 min, Eve
 After voice TX: one of Off, On
 0 5 6 2 After voice TX: On
 0 5 6 2 After voice TX: Off
@@ -7258,21 +7258,21 @@ Wait: one of 0 s, 1 s, 2 s, 3 s, 4 s, 5 s
 Wait: one of 0 s, 1 s, 2 s, 3 s, 4 s, 5 s
 0 5 7 3 Wait: 1 s
 0 5 7 3 Wait: 2 s
-Wait: one of 2 s, 3 s, 4 s, 5 s, 0 s, 1 s
-Wait: one of 2 s, 3 s, 4 s, 5 s, 0 s, 1 s
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-KISS port: one of Bluetooth, Cable
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
-Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
+Wait: one of 0 s, 1 s, 2 s, 3 s, 4 s, 5 s
+Wait: one of 0 s, 1 s, 2 s, 3 s, 4 s, 5 s
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+KISS port: one of Cable, Bluetooth
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
+Path: one of None, WIDE1-1, WIDE1-1,WIDE2-1, APRSAT, ARISS
 0 5 9 1 Path: None
 0 5 9 2 Custom path: XYZZY
 0 5 9 2 Custom path: ON
@@ -7281,28 +7281,28 @@ Path: one of WIDE1-1,WIDE2-1, APRSAT, ARISS, None, WIDE1-1
 0 5 9 2 Custom path: 2
 0 5 9 2 Custom path: 10
 0 5 9 2 Custom path: None
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-TX delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550 ms
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-Deviation: one of High, Mid, Low
-FX.25 on TX: one of 16 bytes, 32 bytes, 64 bytes, Off
-FX.25 on TX: one of 16 bytes, 32 bytes, 64 bytes, Off
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+TX delay: one of 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms, 500 ms, 550 ms,
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+Deviation: one of Low, Mid, High
+FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
+FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
 0 5 9 5 FX.25 on TX: Off
 FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
 FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
 FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
 FX.25 on TX: one of Off, 16 bytes, 32 bytes, 64 bytes
-Mute speaker: one of On, Off
+Mute speaker: one of Off, On
 0 5 9 6 Mute speaker: On
 0 5 9 6 Mute speaker: Off
 Mute speaker: one of Off, On
@@ -7330,20 +7330,20 @@ Auto reply: one of Off, On
 Auto reply: one of Off, On
 Auto reply: one of Off, On
 Auto reply: one of Off, On
-GPS: one of Auto, On, Off
+GPS: one of Off, Auto, On
 0 6 1 GPS: On
 0 6 1 GPS: Off
 GPS: one of Off, Auto, On
 GPS: one of Off, Auto, On
 GPS: one of Off, Auto, On
 GPS: one of Off, Auto, On
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
-Coordinates: one of DDM, DMS, Grid square, Decimal
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
+Coordinates: one of Decimal, DDM, DMS, Grid square
 Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
@@ -7351,13 +7351,13 @@ Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
 Units: one of Metric, Imperial, Nautical
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
-Time zone: one of UTC, UTC+1, UTC+2, UTC+3, UTC+3:30, UTC+4, UTC+4:30, UTC+5, UTC+5:30, UTC+5:45
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
+Time zone: one of UTC-12, UTC-11, UTC-10, UTC-9:30, UTC-9, UTC-8, UTC-7, UTC-6, UTC-5, UTC-4, UT
 Clock: one of 24 h, GPS, 24 h, 12 h, GPS, 12 h
 Clock: one of 24 h, GPS, 24 h, 12 h, GPS, 12 h
 Clock: one of 24 h, GPS, 24 h, 12 h, GPS, 12 h
@@ -7400,8 +7400,8 @@ S-meter: one of Bars, dBm
 S-meter: one of Bars, dBm
 S-meter: one of Bars, dBm
 S-meter: one of Bars, dBm
-Power-on text: one of Callsign, Text, Off
-Power-on text: one of Callsign, Text, Off
+Power-on text: one of Off, Callsign, Text
+Power-on text: one of Off, Callsign, Text
 0 7 3 2 Power-on text: Off
 Power-on text: one of Off, Callsign, Text
 Power-on text: one of Off, Callsign, Text
@@ -7421,35 +7421,35 @@ Airband 8.33: one of ICAO name, Frequency
 Airband 8.33: one of ICAO name, Frequency
 Airband 8.33: one of ICAO name, Frequency
 Airband 8.33: one of ICAO name, Frequency
-Timeout: one of 1 min, 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s
-Timeout: one of 1 min, 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s
-Timeout: one of 1 min, 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
 0 7 4 1 Timeout: 1 min
 0 7 4 1 Timeout: 2 min
-Timeout: one of 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s, 1 min
-Timeout: one of 2 min, 5 min, 10 min, Never, 5 s, 10 s, 15 s, 30 s, 1 min
-Brightness: one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Brightness: one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Brightness: one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
+Timeout: one of Never, 5 s, 10 s, 15 s, 30 s, 1 min, 2 min, 5 min, 10 min
+Brightness: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+Brightness: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+Brightness: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
 0 7 4 2 Brightness: 1
 0 7 4 2 Brightness: 2
 0 7 4 2 Brightness: 10
-Brightness: one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-On transmit: one of On, Off
+Brightness: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+On transmit: one of Off, On
 0 7 4 3 On transmit: On
 0 7 4 3 On transmit: Off
 On transmit: one of Off, On
 On transmit: one of Off, On
 On transmit: one of Off, On
 On transmit: one of Off, On
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Wake on: one of Keys and RX, Keys, RX and TX, Keys
-Key light: one of With screen, On key press, Always, Off
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Wake on: one of Keys, Keys and RX, Keys, RX and TX
+Key light: one of Off, With screen, On key press, Always
 0 7 4 5 Key light: On key press
 0 7 4 5 Key light: Off
 Key light: one of Off, With screen, On key press, Always
@@ -7470,48 +7470,48 @@ Dark after: Dim is off
 Dark after: Dim is off
 Dark after: Dim is off
 Dark after: Dim is off
-Key beep: one of On, Off
+Key beep: one of Off, On
 0 7 5 1 Key beep: On
 0 7 5 1 Key beep: Off
 Key beep: one of Off, On
 Key beep: one of Off, On
 Key beep: one of Off, On
 Key beep: one of Off, On
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Beep volume: one of Max, High, Mid, Low
-Alert tones: one of On, Off
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Beep volume: one of Low, Mid, High, Max
+Alert tones: one of Off, On
 0 7 5 3 Alert tones: On
 0 7 5 3 Alert tones: Off
 Alert tones: one of Off, On
 Alert tones: one of Off, On
 Alert tones: one of Off, On
 Alert tones: one of Off, On
-Arrival tone: one of On, Off
+Arrival tone: one of Off, On
 0 7 5 4 Arrival tone: On
 0 7 5 4 Arrival tone: Off
 Arrival tone: one of Off, On
 Arrival tone: one of Off, On
 Arrival tone: one of Off, On
 Arrival tone: one of Off, On
-Message sound: one of Packet, Droid, Pager, Off, Ding, Mail
-Message sound: one of Packet, Droid, Pager, Off, Ding, Mail
+Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
+Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
 0 7 5 5 Message sound: Off
 Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
 Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
 Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
 Message sound: one of Off, Ding, Mail, Packet, Droid, Pager
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
-Message volume: one of Max, Low, Mid, High
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
+Message volume: one of Low, Mid, High, Max
 Talk permit: one of Off, On
 0 7 5 7 Talk permit: On
 0 7 5 7 Talk permit: Off
@@ -7519,69 +7519,69 @@ Talk permit: one of Off, On
 Talk permit: one of Off, On
 Talk permit: one of Off, On
 Talk permit: one of Off, On
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-Permit volume: one of +5, +4, +3, +2, +1, +0, -1, -2, -3, -4, -5
-RX noise gate: one of On, Off
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+Permit volume: one of -5, -4, -3, -2, -1, +0, +1, +2, +3, +4, +5
+RX noise gate: one of Off, On
 0 7 5 9 RX noise gate: On
 0 7 5 9 RX noise gate: Off
 RX noise gate: one of Off, On
 RX noise gate: one of Off, On
 RX noise gate: one of Off, On
 RX noise gate: one of Off, On
-LEDs: one of RX, TX, heartbeat, Off, RX and TX
-LEDs: one of RX, TX, heartbeat, Off, RX and TX
+LEDs: one of Off, RX and TX, RX, TX, heartbeat
+LEDs: one of Off, RX and TX, RX, TX, heartbeat
 0 7 6 LEDs: Off
 LEDs: one of Off, RX and TX, RX, TX, heartbeat
 LEDs: one of Off, RX and TX, RX, TX, heartbeat
 LEDs: one of Off, RX and TX, RX, TX, heartbeat
 LEDs: one of Off, RX and TX, RX, TX, heartbeat
-Battery Save: one of Level 1, Level 2, Level 3, Off
-Battery Save: one of Level 1, Level 2, Level 3, Off
+Battery Save: one of Off, Level 1, Level 2, Level 3
+Battery Save: one of Off, Level 1, Level 2, Level 3
 0 7 7 1 Battery Save: Off
 0 7 7 1 Battery Save: Level 1
 0 7 7 1 Battery Save: Level 2
-Battery Save: one of Level 2, Level 3, Off, Level 1
-Battery Save: one of Level 2, Level 3, Off, Level 1
-Low Power Mode: one of Auto, On, Off
+Battery Save: one of Off, Level 1, Level 2, Level 3
+Battery Save: one of Off, Level 1, Level 2, Level 3
+Low Power Mode: one of Off, On, Auto
 0 7 7 2 Low Power Mode: On
 0 7 7 2 Low Power Mode: Off
-Low Power Mode: one of Off, Auto, On
-Low Power Mode: one of Off, Auto, On
-Low Power Mode: one of Off, Auto, On
-Low Power Mode: one of Off, Auto, On
-Auto below: one of 40 %, 30 %, 20 %, 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
+Low Power Mode: one of Off, On, Auto
+Low Power Mode: one of Off, On, Auto
+Low Power Mode: one of Off, On, Auto
+Low Power Mode: one of Off, On, Auto
+Auto below: one of 10 %, 20 %, 30 %, 40 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
 0 7 7 3 Auto below: 10 %
-Auto below: one of 40 %, 30 %, 20 %, 10 %
+Auto below: one of 10 %, 20 %, 30 %, 40 %
 Auto power off: one of Off, 30 min, 1 h, 2 h, 4 h
 Auto power off: one of Off, 30 min, 1 h, 2 h, 4 h
 0 7 8 Auto power off: Off
 0 7 8 Auto power off: 1 h
 0 7 8 Auto power off: 2 h
-Auto power off: one of 2 h, 4 h, Off, 30 min, 1 h
-Auto power off: one of 2 h, 4 h, Off, 30 min, 1 h
-Menu timeout: one of 30 s, 45 s, 60 s, Off, 10 s, 20 s
-Menu timeout: one of 30 s, 45 s, 60 s, Off, 10 s, 20 s
+Auto power off: one of Off, 30 min, 1 h, 2 h, 4 h
+Auto power off: one of Off, 30 min, 1 h, 2 h, 4 h
+Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
+Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
 0 7 9 Menu timeout: Off
 Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
 Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
 0 7 9 Menu timeout: 10 s
-Menu timeout: one of 10 s, 20 s, 30 s, 45 s, 60 s, Off
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
-Timeout: one of 600 s, 570 s, 540 s, 510 s, 480 s, 450 s, 420 s, 390 s, 360 s, 330 s, 300 s, 270
+Menu timeout: one of Off, 10 s, 20 s, 30 s, 45 s, 60 s
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
+Timeout: one of 30 s, 60 s, 90 s, 120 s, 150 s, 180 s, 210 s, 240 s, 270 s, 300 s, 330 s, 360 s,
 VOX: one of Off, On
 0 8 2 1 VOX: On
 0 8 2 1 VOX: Off
@@ -7589,34 +7589,34 @@ VOX: one of Off, On
 VOX: one of Off, On
 VOX: one of Off, On
 VOX: one of Off, On
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
 0 8 2 2 Level: 1
 0 8 2 2 Level: 2
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
-Level: one of 9, 8, 7, 6, 5, 4, 3, 2, 1
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+Level: one of 1, 2, 3, 4, 5, 6, 7, 8, 9
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
 0 8 2 3 Tail: 1 s
 0 8 2 3 Tail: 2 s
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
-Tail: one of 2 s, 3 s, 5 s, 0.5 s, 1 s, 1.5 s
-Radio mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Radio mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Radio mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
+Tail: one of 0.5 s, 1 s, 1.5 s, 2 s, 3 s, 5 s
+Radio mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Radio mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Radio mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 0 8 3 1 Radio mic: 1
 0 8 3 1 Radio mic: 2
 0 8 3 1 Radio mic: 10
-Radio mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Speaker mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Speaker mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
-Speaker mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
+Radio mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Speaker mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Speaker mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+Speaker mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 0 8 3 2 Speaker mic: 1
 0 8 3 2 Speaker mic: 2
 0 8 3 2 Speaker mic: 10
-Speaker mic: one of 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1
+Speaker mic: one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 0 8 4 End tone: Off
@@ -7624,27 +7624,27 @@ End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
 End tone: one of Off, Beep, Two-tone up, Two-tone down, Chirp, Quindar
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Speed: one of 200 ms, 190 ms, 180 ms, 170 ms, 160 ms, 150 ms, 140 ms, 130 ms, 120 ms, 110 ms, 10
-Sidetone: one of On, Off
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Speed: one of 50 ms, 60 ms, 70 ms, 80 ms, 90 ms, 100 ms, 110 ms, 120 ms, 130 ms, 140 ms, 150 ms,
+Sidetone: one of Off, On
 0 8 5 4 Sidetone: On
 0 8 5 4 Sidetone: Off
 Sidetone: one of Off, On
 Sidetone: one of Off, On
 Sidetone: one of Off, On
 Sidetone: one of Off, On
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
-Start delay: one of 1000 ms, 950 ms, 900 ms, 850 ms, 800 ms, 750 ms, 700 ms, 650 ms, 600 ms, 550
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
+Start delay: one of 0 ms, 50 ms, 100 ms, 150 ms, 200 ms, 250 ms, 300 ms, 350 ms, 400 ms, 450 ms,
 CW ID: set a callsign first
 CW ID: set a callsign first
 0 8 6 2 CW ID: Off
@@ -7659,13 +7659,13 @@ Busy lockout default: one of Off, On
 Busy lockout default: one of Off, On
 Busy lockout default: one of Off, On
 Busy lockout default: one of Off, On
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
-Subtone level: one of High, Normal, Low
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
+Subtone level: one of Low, Normal, High
 Tail removal: one of Off, Receive, Transmit, Both
 Tail removal: one of Off, Receive, Transmit, Both
 0 8 8 2 Tail removal: Off
@@ -7694,14 +7694,14 @@ Pre-emphasis: receive only
 Pre-emphasis: receive only
 Pre-emphasis: receive only
 Pre-emphasis: receive only
-RX high-pass: one of On, Off
+RX high-pass: one of Off, On
 0 8 8 8 RX high-pass: On
 0 8 8 8 RX high-pass: Off
 RX high-pass: one of Off, On
 RX high-pass: one of Off, On
 RX high-pass: one of Off, On
 RX high-pass: one of Off, On
-De-emphasis: one of On, Off
+De-emphasis: one of Off, On
 0 8 8 9 De-emphasis: On
 0 8 8 9 De-emphasis: Off
 De-emphasis: one of Off, On
@@ -7713,15 +7713,15 @@ Auto lock: one of Off, 30 s, 1 min, 2 min, 5 min
 0 9 1 1 Auto lock: Off
 0 9 1 1 Auto lock: 1 min
 0 9 1 1 Auto lock: 2 min
-Auto lock: one of 2 min, 5 min, Off, 30 s, 1 min
-Auto lock: one of 2 min, 5 min, Off, 30 s, 1 min
+Auto lock: one of Off, 30 s, 1 min, 2 min, 5 min
+Auto lock: one of Off, 30 s, 1 min, 2 min, 5 min
 PTT B: one of Slot B, Off, Tone burst
 PTT B: one of Slot B, Off, Tone burst
 0 9 1 4 PTT B: Off
-PTT B: one of Off, Tone burst, Slot B
-PTT B: one of Off, Tone burst, Slot B
-PTT B: one of Off, Tone burst, Slot B
-PTT B: one of Off, Tone burst, Slot B
+PTT B: one of Slot B, Off, Tone burst
+PTT B: one of Slot B, Off, Tone burst
+PTT B: one of Slot B, Off, Tone burst
+PTT B: one of Slot B, Off, Tone burst
 Bluetooth: one of Off, On
 0 9 2 1 Bluetooth: On
 0 9 2 1 Bluetooth: Off

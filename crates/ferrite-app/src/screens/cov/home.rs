@@ -198,6 +198,28 @@ fn aprs_card_large_rows() {
     t.shows("Beacon in");
 }
 
+/// APRS-17.2.2: the large card's station row draws a nine-character call whole ("VE3OTW-10", never "VE3OTW-1":
+/// that is another station's call).
+#[test]
+fn aprs_card_large_call_whole() {
+    if LAND {
+        return; // the RM-08: C is never a row
+    }
+    let mut t = T::ready();
+    t.app.set_aprs_mode(true);
+    t.wait(100);
+    while t.app.active() != APRS_SLOT {
+        t.tap(Key::Slot);
+    }
+    // a minute of the simulated APRS task: VE3OTW-10 the newest station
+    for s in 1..=70 {
+        t.s.aprs_tick(s, true, true);
+        t.wait(1000);
+    }
+    assert_eq!(t.app.aprs_card(&t.s).unwrap().rows[0].call.as_bytes(), b"VE3OTW-10");
+    t.shows("VE3OTW-10");
+}
+
 /// NAV-1: \u{25b2}\u{25bc} on a channel slot step the zone's channels; a zone with none does nothing.
 #[test]
 fn channel_step_in_an_empty_zone() {

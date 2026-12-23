@@ -17,7 +17,7 @@ pub(super) fn render(this: Squelch, app: &mut App, lcd: &mut impl Panel, cx: &Cx
     if app.dirty(1, Mix::new().h(&a).h(&sq).get()) {
         w::badge(lcd, 8, 30, a, true, BG);
         w::field(lcd, 28, 200, 28, 46, 41, b"Squelch, active slot", const { &w::st(&UI_12, SUB, BG, Align::Left) });
-        ferrite_ui::canvas::banded(lcd, 0, 52, 240, 60, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, 52, 240, 60, BG, move |lcd| {
             lcd.text4_rows(100, 104, &[b'0' + sq], &DIG_46, TEXT, BG, 60, 106);
             // 0-9: the level's segments.
             for i in 0..10 {

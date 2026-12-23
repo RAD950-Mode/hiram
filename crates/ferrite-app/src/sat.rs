@@ -418,6 +418,7 @@ impl App {
 /// The simulator's and bench builds' satellites: data.ferritefw.dev's fixture (CelesTrak elements of Oct 31,
 /// 2026, SatNOGS transponders; CC BY-SA 4.0), as Console would send them; SO-50's arming tone added (SAT-10), the
 /// ISS's SSTV downlink on 145.800 MHz (SAT-14.1).
+#[inline(never)]
 pub fn sample() -> [Sat; 4] {
     use ferrite_core::sat::{tle, Kind, Transponder as T};
     let el = |a: &[u8], b: &[u8]| tle::parse(a, b).unwrap_or_default();

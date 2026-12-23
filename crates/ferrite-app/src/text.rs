@@ -31,7 +31,7 @@ impl Text {
     }
 
     pub fn as_str(&self) -> &str {
-        core::str::from_utf8(self.as_bytes()).unwrap_or("")
+        ferrite_core::strtab::utf8(self.as_bytes()).unwrap_or("")
     }
 
     pub fn is_empty(&self) -> bool {
@@ -94,7 +94,7 @@ pub fn load(t: Txt) -> Text {
     if read(4 + 4 * t.0 as u32, &mut e) {
         let v = u32::from_le_bytes(e);
         let n = (v >> 24) as usize;
-        if read(v & 0xFF_FFFF, &mut out.b[..n]) && core::str::from_utf8(&out.b[..n]).is_ok() {
+        if read(v & 0xFF_FFFF, &mut out.b[..n]) && ferrite_core::strtab::utf8(&out.b[..n]).is_some() {
             out.n = n as u8;
         }
     }

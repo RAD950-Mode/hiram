@@ -1115,7 +1115,8 @@ pub enum ModeLive {
     /// or relay state, SCOPE-5), else dBm + 160, averaged with the last sweep (SCOPE-4). While listening,
     /// `listen` is the frequency and `open` its squelch; the bars hold still.
     Scope { centre: Freq10, bars: [u8; SCOPE_BARS], n: u8, sweeps: u8, listen: Freq10, open: bool },
-    /// Tone search: the tone word found (0 = searching); counter: the strongest frequency (0 = none) and level.
+    /// Tone search: the tone word found (0 = searching); counter: the strongest frequency as read (0 = none),
+    /// its level, and its tone (0 not known yet, `counttone::NONE` none heard: TSRCH-18).
     Probe { freq: Freq10, rssi: i16, tone: u16 },
     /// FM broadcast: frequency (10 kHz), RDS station name and the last complete radio text (all 64 characters,
     /// NUL-padded: BCR-30), level (dBuV), SNR (dB), the stereo pilot, and whether it is on the speaker now (no

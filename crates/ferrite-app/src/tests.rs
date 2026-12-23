@@ -36,13 +36,15 @@ struct T {
     app: App,
     t: u32,
     live: LiveAll,
+    /// Every state drawn, drawn again in every theme: text under its contrast floor fails the test (`contrast`).
+    audit: contrast::Audit,
 }
 
 impl T {
     fn new() -> Self {
         let mut app = App::new(crate::tests::set(), crate::tests::alert());
         while app.pop_cmd().is_some() {}
-        T { app, t: 1000, live: LiveAll::default() }
+        T { app, t: 1000, live: LiveAll::default(), audit: contrast::Audit::default() }
     }
 
     fn press(&mut self, k: Key, hold: u32) {
@@ -108,6 +110,14 @@ impl T {
     fn render(&mut self, fb: &mut FrameBuffer) {
         let dev = Device { clock_min: Some(14 * 60 + 32), gps: GpsState::Fix, battery_pct: 80, ..Default::default() };
         self.app.render(fb, &self.live, &dev, &store());
+        self.audit.check(&mut self.app, &self.live, &dev, &store());
+    }
+}
+
+/// DISP-8: every state a test drew stood out in every theme (`contrast`).
+impl Drop for T {
+    fn drop(&mut self) {
+        self.audit.finish();
     }
 }
 
@@ -749,6 +759,11 @@ fn every_destination_draws() {
     assert_eq!(ids.len(), 71, "one inventory ID per destination ((B27 fox hunt: MENU 0 4 7; P1 talk permit: TONE-21; B26 ACARS: decision 454; B25 SSTV: decision 403; B11 FM broadcast: decision 352; groups and lists share D3; B16 weather radio removed: decision 63; C7 sensor reader: decision 75; D18-D20 approvals: decision 104; C5a contacts: decision 226; C3a sent beacons: APRS-53; C3b traffic: APRS-59; C19 FM presets: decision 258; D25 finish the update: decision 333; B22 satellites: chapter 28a; A16b auto reply: APRS-57; A16c smart beacon: APRS-24.2)");
 }
 
+/// DISP-8: text contrast in every theme, as drawn (the harnesses' audit, its random walks and named states).
+pub(crate) mod contrast;
+mod contrast_walk;
+/// DISP-9: no raw colours in the UI's drawing code but the ones allowed with a reason.
+mod raw_colours;
 mod group_a;
 mod watch_heard;
 mod ports;

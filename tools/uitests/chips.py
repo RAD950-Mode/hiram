@@ -355,6 +355,16 @@ def hf_mode_relay_and_si(t):
             # HF-19, BCR-6.1: HF mode's AM unmuted (RX_HARD_MUTE 0); 0.9.17 left the broadcast's hard mute on: silent
             ok, out = t.cmd_err("si prop 4001")
             t.check(ok and out.split()[-2:] == ["00", "00"], "HF mode's AM: the SI4732 not hard-muted", out)
+            if t.build in ("tx-dry", "tx+dry"):
+                # a refused transmit beeps (AM can't key), muting the SI4732 under the tone and back after: still heard
+                import ferrite_link as fl
+                t.r.link.ask(fl.KEY, bytes([fl.PTT, fl.PTT_ON, fl.ACTIVE]), timeout=1.0)
+                t.r.link.ask(fl.KEY, bytes([fl.PTT, fl.PTT_OFF]))
+                time.sleep(1.0)
+                ok, out = t.cmd_err("si prop 4001")
+                t.check(ok and out.split()[-2:] == ["00", "00"], "HF AM after a refused key-up's beep: not hard-muted", out)
+                if t.ui(0).id == "TxRefused":
+                    t.press("BACK")  # the refusal's screen (TX-3) closed, back to HF mode for the rest
             t.eq(t.pin("PC4"), 0, "the SI4732 in use: the relay released")
             hf_type(t, 28.4)
             if hf_mode(t, "FM") is not None:

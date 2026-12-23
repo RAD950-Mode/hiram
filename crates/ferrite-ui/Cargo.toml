@@ -16,6 +16,8 @@ std = []
 prof = []
 # Host tests: text the drawing cut off without being asked to ([`clipcheck`]); never in the radio's image.
 clipcheck = ["std"]
+# Host tests: each text's and icon's colours as the theme shows them ([`contrast`]); never in the radio's image.
+contrast = ["std"]
 # The radio this build is for (ferrite_core::model). Without it: the RT-950 Pro. Only the top-level binaries turn
 # it on (firmware, reader, restorer, sim, sim-web); a library never does, so a build is for one radio throughout.
 # It also picks the text roles' sizes (`fonts`): the RM-08's text is never under 16 px.

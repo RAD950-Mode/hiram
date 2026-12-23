@@ -21,6 +21,7 @@ fn tx(t: &T) -> u16 {
 fn modes_and_kinds() {
     let mut t = T::new();
     open(&mut t);
+    t.shows(by_radio!("RX and TX are set apart", rm08 = "RX and TX are set apart.")); // the RM-08's one line, whole
     t.tap(Key::Right); // CTCSS
     t.shows("CTCSS");
     for d in [1, 2, 3, 4] {
@@ -33,6 +34,7 @@ fn modes_and_kinds() {
     t.shows("DCS normal");
     t.tap(Key::Right); // DCS-I
     t.shows("DCS inverted");
+    t.shows("DCS-I"); // TONE-2.1: all four modes' chips
     t.wait(1600);
     t.tap(Key::Digit(8)); // not octal: nothing
     assert_eq!(tones::mode_of(tx(&t)), 3);

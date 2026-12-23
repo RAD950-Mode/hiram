@@ -37,6 +37,9 @@ use ferrite_ui::text::Buf;
 pub const RECORD_MAX: usize = 512;
 /// A port stays in link mode this long after its last frame (TERM-2), then the first bytes decide again.
 pub const ACTIVE_MS: u32 = 10_000;
+/// LINK-38.1: a request the store has kept waiting this long is answered `busy`: Console listens for 2 s on the cable,
+/// and asks a `busy` one again for 3 s.
+pub const WAIT_MS: u32 = 1_400;
 /// A write session with no frame for this long ends by itself (its progress screen closes).
 pub const SESSION_MS: u32 = 5_000;
 
@@ -571,6 +574,10 @@ impl Session {
         // to be idle, so what it reads includes every write before it.
         let many = self.many.is_some() || self.rn >= 2 && self.rx[0] >= 2 && self.rx[1] == msg::WRITE_MANY;
         let waits = if many { !write_room(app, store, self.many.map_or(what::CHANNEL, |m| m.what)) } else { app.write_pending() || store.data().busy() };
+        // LINK-38.1: a request the store keeps waiting is told so while its client still listens; it asks again. Not a
+        // `HELLO`, whose answer starts the session over, a `STREAM`, which Console asks again when nothing comes and
+        // takes `busy` for a refusal, nor a `WRITE_MANY` begun.
+        let late = waits && !key && self.many.is_none() && self.rn >= 2 && !matches!(self.rx[1], msg::HELLO | msg::STREAM) && now.wrapping_sub(self.last) >= WAIT_MS;
         if !self.have {
             return;
         }
@@ -601,16 +608,16 @@ impl Session {
                         self.send(ty, seq, &ans, out);
                         return;
                     }
-                    if !immediate && (out.room() < MAX_WIRE || waits) {
+                    if !immediate && (out.room() < MAX_WIRE || waits && !late) {
                         return;
                     }
                 }
             }
-        } else if !key && (out.room() < MAX_WIRE || waits) {
+        } else if !key && (out.room() < MAX_WIRE || waits && !late) {
             return;
         }
         #[cfg(not(feature = "flavour-hiram"))]
-        if !key && (out.room() < MAX_WIRE || waits) {
+        if !key && (out.room() < MAX_WIRE || waits && !late) {
             return;
         }
         if self.many.is_some() {
@@ -641,6 +648,11 @@ impl Session {
                 let pl = f.payload.len();
                 p[..pl].copy_from_slice(f.payload);
                 (self.last, self.seen) = (now, true);
+                if late {
+                    let none = [Status::Busy as u8, 0]; // a `WRITE_MANY`'s with how many records it wrote
+                    self.send(ty, seq, &none[..1 + (ty == msg::WRITE_MANY) as usize], out);
+                    return;
+                }
                 if transfer(ty, &p[..pl]) && self.authorised(app) {
                     app.link_transfer(now); // DISP-30
                 }
@@ -1548,10 +1560,25 @@ impl Session {
     fn many_step<S: ChannelStore>(&mut self, app: &mut App, st: &S, a: &mut [u8; MAX_PAYLOAD]) -> Option<usize> {
         let mut m = self.many?;
         let mut o = Out { a, n: 2 };
+        let at = m.at as usize;
+        let run = if self.cancelled || !matches!(m.what, what::CONTACT | what::WAYPOINT) {
+            Ok(None)
+        } else if st.data().busy() {
+            return None; // a frame's first record (channel writes before it): an index means the list with them done
+        } else {
+            lists::deletes(st, m.what, &self.asm[at..m.len as usize])
+        };
         let s = if self.cancelled {
             Status::Cancelled
+        } else if let Err(s) = run {
+            s
+        } else if let Ok(Some((n, used))) = run {
+            (m.done, m.at) = (m.done + n, m.at + used as u8);
+            if self.session {
+                self.done = self.done.saturating_add(n as u16);
+            }
+            Status::Ok
         } else {
-            let at = m.at as usize;
             let (idx, l) = (le16(&self.asm[at..]), self.asm[at + 2] as usize);
             let s = apply(app, st, m.what, idx, &self.asm[at + 3..at + 3 + l], &mut o);
             if s == Status::Ok {
@@ -2450,7 +2477,7 @@ fn held<S: ChannelStore>(st: &S, w: u8, i: u16) -> bool {
     match w {
         // LINK-53: a stored channel; whether it has a position is its record's (read by `READ_MANY` only)
         what::CHANNEL | what::POSITION => st.zone_of(i).is_some(),
-        what::ZONE => st.zone_name(i).is_some(),
+        what::ZONE => st.has_zone(i),
         what::CONTACT => i < st.data().contacts(),
         what::LIST_HASH => true,
         what::QUICK | what::WAYPOINT | what::DTMF | what::PAGER_NAME | what::PRESET_SKIPS | what::SAT | what::SAT_INFO => lists::held(st, w, i),
@@ -2662,6 +2689,17 @@ fn acars_own_apply(app: &mut App, req: &dyn Fn(Op) -> bool, cur: &dyn Fn() -> [u
     Status::Ok
 }
 
+/// APRS-42: contact record `rec`'s callsign, if it can be one.
+fn contact_call(rec: &[u8]) -> Option<&[u8]> {
+    let call = &rec[..rec[..10].iter().position(|&c| c == 0).unwrap_or(10)];
+    ((3..=9).contains(&call.len()) && call.iter().all(|&c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-')).then_some(call)
+}
+
+/// APRS-42: the callsign contact record `rec` deletes, if it is a delete.
+fn contact_gone(rec: &[u8]) -> Option<&[u8]> {
+    (rec.len() == 23 && rec[22] & 1 != 0).then(|| contact_call(rec))?
+}
+
 /// A channel, zone or preset written (`WRITE_MANY`): checked like the radio's own editors (LINK-5), then saved the
 /// same way.
 #[inline(never)] // one copy, not one in `many_step` (flash)
@@ -2804,10 +2842,7 @@ fn apply<S: ChannelStore>(app: &mut App, st: &S, w: u8, idx: u16, rec: &[u8], o:
             if rec.len() != 23 {
                 return Status::BadArg;
             }
-            let call = &rec[..rec[..10].iter().position(|&c| c == 0).unwrap_or(10)];
-            if call.len() < 3 || call.len() > 9 || !call.iter().all(|&c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == b'-') {
-                return o.invalid(txt!("callsign: capitals, digits and -, 3 to 9"));
-            }
+            let Some(call) = contact_call(rec) else { return o.invalid(txt!("callsign: capitals, digits and -, 3 to 9")) };
             let call = Buf::<10>::from(call);
             if rec[22] & 1 != 0 {
                 return if st.data().contact_of(call.as_bytes()).is_some() { request(st, Op::DeleteContact(call)) } else { Status::NotFound };

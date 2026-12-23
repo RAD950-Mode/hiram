@@ -127,6 +127,9 @@ impl Radio {
             if was.is_some_and(|h| h.si) {
                 let _ = self.broadcast(BroadcastCmd::Off).await;
             }
+            if radio_chip::hf_mode_retunes(was.as_ref().map(|h| (h.si, h.mode)), mode) {
+                self.tuned[1] = None; // the same frequency in another mode is a new tune (ferrite#757)
+            }
             self.tune_chip(1, Some((HF_SLOT, freq))).await;
             self.chip(1).af_out(AfOut::Normal);
             speaker(!self.muted && !self.hf_spk_muted);

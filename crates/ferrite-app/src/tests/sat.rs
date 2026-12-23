@@ -188,6 +188,7 @@ fn list_key_to_screen_model() {
         }
     }
     let mut t = T::new();
+    t.audit.off(); // it counts the records each redraw reads: the audit's extra draws would read more
     t.app.set.backlight = 0;
     t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(Ref(src)))));
     t.app.sat_clock(Some(crate::sat::SIM_T0), true, Some(HERE));
@@ -877,7 +878,8 @@ impl crate::data::Data for Pics {
         }
         true
     }
-    fn picture_row(&self, _addr: u32, _row: &[u8]) -> bool {
+    fn picture_row(&self, _addr: u32, i: u8) -> bool {
+        ferrite_core::sstv::ROW_RING.free(i);
         self.rows.set(self.rows.get() + 1);
         true
     }
@@ -960,7 +962,7 @@ fn sat_sstv_picture_lands_in_the_store() {
     let ev = robot36();
     let px = [0u16; sstv::WIDTH];
     for e in &ev {
-        t.app.sstv_event(*e, &px, &st);
+        t.app.sstv_event(if let Event::Line(y, _) = *e { Event::Line(y, sstv::ROW_RING.put(&px).unwrap()) } else { *e }, &st);
     }
     let w = st.0.writes.borrow().clone();
     let slot = sstv::FIRST_RX;
@@ -976,7 +978,7 @@ fn sat_sstv_picture_lands_in_the_store() {
     st.0.writes.borrow_mut().clear();
     let n = ev.iter().position(|e| matches!(e, Event::Line(20, _))).unwrap();
     for e in &ev[..n] {
-        t.app.sstv_event(*e, &px, &st);
+        t.app.sstv_event(if let Event::Line(y, _) = *e { Event::Line(y, sstv::ROW_RING.put(&px).unwrap()) } else { *e }, &st);
     }
     assert!(t.app.sstv.rx.is_some());
     t.tap(Key::Exit);
@@ -1038,4 +1040,23 @@ fn sat_aprs_frames_never_reach_the_apps() {
     t.tap(Key::Digit(5)); // the SSTV transponder: no APRS through the satellite
     t.wait(200);
     assert!(!t.app.sat_aprs() && t.app.frame_heard(&[0x82; 20]), "off the APRS transponder the app hears again");
+}
+
+/// ferrite#761, DISP-8.1, DISP-9: the list's row of a pass that is up, with the selection on another row, stands out
+/// in every theme (the harness's audit draws it in each). Its fill was a raw dark green that no theme mapped: in
+/// daylight near-black text on dark green, unseen for seven weeks because the screenshots run in dark with the up
+/// row selected.
+#[test]
+fn pass_up_row_unselected_in_every_theme() {
+    let p = a_pass(1);
+    let mut t = sat_app(p.aos + (p.los() - p.aos) / 2);
+    let mut fb = FrameBuffer::new();
+    t.open(crate::screens::nav::Dest::Satellites);
+    t.wait(3000);
+    t.render(&mut fb);
+    t.tap(Key::Down);
+    t.render(&mut fb);
+    // the rows' left edges: green on a pass that is up, blue on the selected row when it isn't up
+    let edge = |c: u16| (40..ferrite_ui::panel::H).any(|y| fb.at(1, y) == c);
+    assert!(edge(ferrite_ui::gfx::GREEN) && edge(ferrite_ui::gfx::BLUE), "a pass up, the selection on another row");
 }

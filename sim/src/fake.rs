@@ -622,7 +622,9 @@ impl FakeRadio {
             Fake::Counter { t0 } => {
                 let p = (t - t0) % 6.0;
                 let (freq, rssi) = if p < 1.0 { (0, -127) } else if p < 3.0 { (mhz(147) + 15_000, -42) } else if p < 4.5 { (mhz(446) + 6_250, -51) } else { (mhz(146) + 94_000, -58) };
-                ModeLive::Probe { freq, rssi, tone: 0 }
+                // the first is off its channel by a transmitter's error, with a tone after a second's look (TSRCH-18)
+                let (off, tone) = if (1.0..3.0).contains(&p) { (27, if p < 2.0 { 0 } else { 1000 }) } else { (0, ferrite_core::counttone::NONE) };
+                ModeLive::Probe { freq: if freq == 0 { 0 } else { freq + off }, rssi, tone: if freq == 0 { 0 } else { tone } }
             }
             Fake::Fm { t0 } => {
                 let st = STATIONS.iter().find(|s| s.0 == self.fm);

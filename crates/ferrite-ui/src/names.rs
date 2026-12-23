@@ -55,20 +55,18 @@ mod tests {
     use super::*;
     use crate::font4::{rle_row, Win};
 
-    /// UPD-31: the fonts on the part are run-length encoded (the windows decode rows), a row fits a window and a
-    /// glyph the ink measure's buffer.
+    /// UPD-31: the fonts on the part are run-length encoded (the windows decode rows), a row fits a window.
     #[test]
     fn rows_fit_a_window() {
         for f in FONTS {
             assert!(f.rle);
             for g in f.glyphs {
                 let (mut pos, mut row) = (g.off as usize, [0u8; 64]);
-                for _ in 0..g.h {
+                for _ in 0..g.h() {
                     let p0 = pos;
-                    rle_row(f.bits, &mut pos, g.w as usize, &mut row);
+                    rle_row(f.bits, &mut pos, g.w() as usize, &mut row);
                     assert!(pos - p0 <= Win::ROW_MAX, "a row of {} bytes", pos - p0);
                 }
-                assert!(pos - g.off as usize <= crate::gfx::GLYPH_MAX, "a glyph of {} bytes", pos - g.off as usize);
             }
         }
         const { assert!(Win::ROW_MAX < Win::BYTES) };

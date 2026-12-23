@@ -363,6 +363,56 @@ fn keeps_going_after_a_slip() {
     }
 }
 
+/// SSTV-2.7 in a picture's first lines (ferrite#173: receive stopped at line 4 to 8 with the signal still heard):
+/// a slip before four syncs are fitted, in any of the first three frames. The picture goes on as after a later
+/// slip: the lines after it in their places (not a few frames late for the rest of the picture), no wait of many
+/// frames between lines, and, started by its header, it ends whole at its last line. A mode picked by hand
+/// (SSTV-2.5) counts its frames from the first sync it finds, so it is held to the lines and the wait only.
+#[test]
+fn keeps_going_after_a_slip_in_its_first_lines() {
+    for &m in MODES.iter() {
+        for vis in [true, false] {
+            let per = (m.frame_us() as u64 * 24_000 / 1_000_000) as usize;
+            let audio = air(m, 24_000, 300.0, vis);
+            // the first frame's start: the silence, the header, the mode's lead
+            let head = if vis { usstv::mode::VIS_US as u64 } else { 0 };
+            let img0 = 12_000 + ((head + m.lead_us() as u64) * 24_000 / 1_000_000) as usize;
+            for frame in 0..3 {
+                for (what, cut, gap) in [("37 ms lost", 24 * 37, 0), ("10 ms lost", 24 * 10, 0), ("5 ms more", 0, 24 * 5)] {
+                    let at = img0 + frame * per + per / 2;
+                    let mut a: Vec<i16> = audio[..at].to_vec();
+                    a.extend(std::iter::repeat_n(0i16, gap));
+                    a.extend_from_slice(&audio[at + cut..]);
+                    let mut d = Decoder::new(24_000);
+                    let mut got = Got::default();
+                    if !vis {
+                        d.force(m, &mut got);
+                    }
+                    // a frame's samples at a time: the longest wait between lines once they come, in frames
+                    let (mut n, mut last_at, mut wait) = (0, None::<usize>, 0);
+                    for (k, c) in a.chunks(per).enumerate() {
+                        d.feed(c, &mut got);
+                        if got.lines.len() != n {
+                            wait = wait.max(last_at.map_or(0, |l| k - l));
+                            (n, last_at) = (got.lines.len(), Some(k));
+                        }
+                    }
+                    let (mean, _) = score(m, &got);
+                    let last = got.lines.iter().map(|l| l.0).max().unwrap_or(0);
+                    let case = format!("{} {}, frame {frame}, {what}", m.name, if vis { "by its header" } else { "picked by hand" });
+                    println!("{case}: {} lines, the last {last}, longest wait {wait} frames, mean error {mean:.1}, end {:?}", got.lines.len(), got.end);
+                    if vis {
+                        assert_eq!(got.end, Some(true), "{case}: not ended at its last line ({} lines, the last {last})", got.lines.len());
+                    }
+                    assert!(got.lines.len() + if vis { 16 } else { 20 } >= m.lines as usize, "{case}: {} lines", got.lines.len());
+                    assert!(wait <= if vis { 6 } else { 8 }, "{case}: {wait} frames with no line");
+                    assert!(mean < 16.0, "{case}: mean {mean}");
+                }
+            }
+        }
+    }
+}
+
 /// SSTV-2.5 with a header: the mode picked by hand, then a sender that sends its VIS anyway (Bob LB5JJ, Dec 8,
 /// 2026: Scottie S1 picked stopped after 4-6 lines, Auto decoded it).
 #[test]

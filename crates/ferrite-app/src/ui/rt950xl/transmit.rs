@@ -267,7 +267,7 @@ fn dialog2(lcd: &mut impl Panel, y: i32, h: i32, title: &[u8], c: u16) {
         parts::card(lcd, 10, y, W - 20, h + extra, c);
         lcd.fill_r(11, y + 1, W - 22, 24 + extra, 2, c);
         lcd.fill(11, y + 14, W - 22, 11 + extra, c);
-        w::wrap(lcd, DLG_X + 4, DLG_W - 4, y + 2, y + 25 + extra, y + 19, BODY_STEP, title, &BODY_B, WHITE, c);
+        w::wrap(lcd, DLG_X + 4, DLG_W - 4, y + 2, y + 25 + extra, y + 19, BODY_STEP, title, &BODY_B, parts::title_ink(c), c);
     });
 }
 

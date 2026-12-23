@@ -76,6 +76,7 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
     // SCAN-7: target, resume, position, hits, skips.
     let mut target = Buf::<32>::new();
     let mut pos = Buf::<28>::new();
+    let mut pos_l: &[u8] = b"Position";
     if sl.on_channel() {
         target_text(app.radio.zones, cx.store.zone_label(sl.zone, crate::screens::zones::NO_ZONE_NAME, b"?").as_bytes(), sl.zone == crate::chan::NO_ZONE, &mut target);
         let n = app.zlen(cx.store, sl.zone);
@@ -90,7 +91,9 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
         let b = &BANDS[band_near(lv.freq)];
         target.push(b"Band ");
         target.push(b.name.as_bytes());
-        let _ = uwrite!(pos, "{} to {} MHz", b.lo / 100_000, b.hi / 100_000);
+        // (as "Range": beside "Position" the half row had no room for the unit)
+        pos_l = b"Range";
+        let _ = uwrite!(pos, "{}-{} MHz", b.lo / 100_000, b.hi / 100_000);
     }
     let mut hits = Buf::<28>::new();
     let _ = uwrite!(hits, "{}", lv.hits);
@@ -103,7 +106,7 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
     let rows: [(&[u8], &[u8]); 5] = [
         (TARGET, target.as_bytes()),
         (b"Resume", resume.as_bytes()),
-        (b"Position", pos.as_bytes()),
+        (pos_l, pos.as_bytes()),
         (b"Hits", hits.as_bytes()),
         (b"Skips", skips.as_bytes()),
     ];
@@ -216,10 +219,12 @@ const HIT_H: i32 = if LARGE { 40 } else { 28 };
 /// A label + value row in the short screen's left half, [`HALF_H`] px, a line under it.
 #[inline(always)]
 fn half_kv(lcd: &mut impl Panel, y: i32, l: &[u8], v: &[u8]) {
-    const VW: i32 = HALF_VW;
+    // the value has the room the label leaves
+    let lw = HALF_LW.min(text4_width(l, &BODY) + 8);
+    let vw = HX - 12 - lw;
     const H: i32 = HALF_H - 1;
-    w::field(lcd, 8, HALF_LW, y, y + H, y + H - 5 - LARGE as i32, l, const { &w::st(&BODY, SUB, BG, Align::Left) });
-    w::field(lcd, 8 + HALF_LW, VW, y, y + H, y + H - 5 - LARGE as i32, w::fit(v, &BODY, VW), const { &w::st(&BODY, TEXT, BG, Align::Right) });
+    w::field(lcd, 8, lw, y, y + H, y + H - 5 - LARGE as i32, l, const { &w::st(&BODY, SUB, BG, Align::Left) });
+    w::field(lcd, 8 + lw, vw, y, y + H, y + H - 5 - LARGE as i32, w::fit(v, &BODY, vw), const { &w::st(&BODY, TEXT, BG, Align::Right) });
     lcd.fill(0, y + H, HX - 4, 1, LINE);
 }
 

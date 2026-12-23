@@ -44,8 +44,11 @@ pub struct Acars {
 
 crate::screens::shared::mix_fields!(Acars { cur, detail, strip, line, air });
 
-/// ACARS-1: the list, on the newest message.
-pub fn open(_app: &mut App) -> Screen {
+/// ACARS-1: the list, on the newest message; refused with the active slot on 18-64 MHz (ACARS-11.3).
+pub fn open(app: &mut App) -> Screen {
+    if app.relay_refuses(super::activity::Mode::Acars) {
+        return app.screen;
+    }
     Screen::Acars(Acars { cur: Cursor::default(), detail: false, strip: false, line: 0, air: UNCHECKED })
 }
 
@@ -163,7 +166,7 @@ impl Acars {
         // (R_HELP: the list's gate is R_LINE's number)
         if app.dirty(R_HELP, Mix::new().h(&t).h(&state).h(&c).get()) {
             let y = HEAD_Y;
-            ferrite_ui::canvas::banded(lcd, 0, y, W, STRIP_H, SURFACE, |lcd| {
+            ferrite_ui::canvas::banded(lcd, 0, y, W, STRIP_H, SURFACE, move |lcd| {
                 w::badge(lcd, 8, y + 6, s, false, SURFACE);
                 lcd.text4(28, y + 17, t.as_bytes(), &BODY_B, TEXT, SURFACE);
                 let sw = text4_width(state.as_bytes(), &BODY);
@@ -174,6 +177,7 @@ impl Acars {
     }
 
     /// ACARS-4: the list.
+    #[inline(never)]
     fn render_list(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let st = cx.store;
         let n = count(st);

@@ -151,7 +151,6 @@ pub(super) fn render(this: Scope, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
     } else {
         let _ = uwrite!(st, "{}", lv as i16 - 160);
     }
-    st.push(b" dBm");
     let mut p = Buf::<40>::new();
     if this.listen != 0 {
         p.push(if open { b"Signal" } else { b"Quiet " });
@@ -170,10 +169,14 @@ pub(super) fn render(this: Scope, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         ferrite_ui::canvas::banded(lcd, 6, y, W - 12, BOX_H, BG, |lcd| {
             lcd.fill_r(6, y, W - 12, BOX_H, 3, SURFACE);
             lcd.frame_r(6, y, W - 12, BOX_H, 3, lab_c);
-            lcd.text4_rows(15, y + 20, label, &BODY, lab_c, SURFACE, y + 3, y + 25);
-            // the level ("-90 dBm") from BOX_LV, the frequency ending there
-            w::freq(lcd, 74, BOX_LV, y + 20, f, &DIG_17, &DIG_17, TEXT, SUB, SURFACE);
-            w::field(lcd, BOX_LV, W - 14 - BOX_LV, y + 3, y + 25, y + 20, st.as_bytes(), const { &w::st(&BODY_B, TEXT, SURFACE, Align::Right) });
+            // The label, the frequency and the level ("-90 dBm") each clear of the next, on 23 cm too ("Marker
+            // 1296.000 -123 dBm"): the frequency 4 px past the label, the level against the right edge, its unit
+            // in the 12 px text (all in 16 px they are wider than the box).
+            let fx = 19 + lcd.text4_rows(15, y + 20, label, &BODY, lab_c, SURFACE, y + 3, y + 25);
+            lcd.text4_rows(fx, y + 20, w::freq3(f).as_bytes(), &DIG_17, TEXT, SURFACE, y + 3, y + 25);
+            let ux = W - 14 - text4_width(b"dBm", &UI_12);
+            lcd.text4_rows(ux - 4 - text4_width(st.as_bytes(), &BODY_B), y + 20, st.as_bytes(), &BODY_B, TEXT, SURFACE, y + 3, y + 25);
+            lcd.text4_rows(ux, y + 20, b"dBm", &UI_12, TEXT, SURFACE, y + 3, y + 25);
             w::wrap(lcd, 15, W - 29, BOX_Y + 24, BOX_Y + BOX_H - 2, BOX_Y + 41, BODY_STEP, p.as_bytes(), &BODY, SUB, SURFACE);
         });
     } else if line {
@@ -214,9 +217,6 @@ pub(crate) const WF_ROW: i32 = 3;
 
 /// (The RT-950's graph: 112 px from TOP.)
 pub(crate) const BASE: i32 = 162;
-
-/// Where the marker box's level ("-90 dBm") starts in 16 px bold: the frequency ends there.
-const BOX_LV: i32 = 144;
 
 /// The scale readout says dBm (SCOPE-15); not in 16 px on this screen, where it doesn't fit.
 pub(crate) const SCALE_UNIT: bool = false;

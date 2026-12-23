@@ -155,10 +155,10 @@ impl ferrite_app::persist::Sink for Crc32 {
 pub fn crc16(data: &[u8]) -> u16 {
     let mut c: u16 = 0xFFFF;
     for &b in data {
-        c ^= (b as u16) << 8;
-        for _ in 0..8 {
-            c = if c & 0x8000 != 0 { (c << 1) ^ 0x1021 } else { c << 1 };
-        }
+        // a byte at a time, no table (CHAN-29.2: every record read runs it, 4000 of them for a nearest channel)
+        let mut x = (c >> 8) ^ b as u16;
+        x ^= x >> 4;
+        c = (c << 8) ^ (x << 12) ^ (x << 5) ^ x;
     }
     c
 }
@@ -225,5 +225,24 @@ mod tests {
             if n < 3 { core::task::Poll::Pending } else { core::task::Poll::Ready(n * 10) }
         }));
         assert_eq!(v, 30);
+    }
+}
+
+#[cfg(test)]
+mod crc_tests {
+    /// CHAN-29.2: the checksum a byte at a time is the one the records were written with, a bit at a time.
+    #[test]
+    fn crc16_by_bytes_is_the_one_by_bits() {
+        assert_eq!(super::crc16(b"123456789"), 0x29B1, "CRC-16/CCITT-FALSE's check value");
+        let bits = |data: &[u8]| {
+            data.iter().fold(0xFFFFu16, |c, &b| (0..8).fold(c ^ (b as u16) << 8, |c, _| if c & 0x8000 != 0 { (c << 1) ^ 0x1021 } else { c << 1 }))
+        };
+        let mut d = [0u8; 62];
+        for k in 0..20_000u32 {
+            for (i, b) in d.iter_mut().enumerate() {
+                *b = (k.wrapping_mul(2_654_435_761).rotate_left(i as u32) >> 3) as u8 ^ i as u8;
+            }
+            assert_eq!(super::crc16(&d), bits(&d));
+        }
     }
 }

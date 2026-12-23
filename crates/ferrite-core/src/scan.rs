@@ -116,6 +116,17 @@ impl List for Range<'_> {
     }
 }
 
+/// SCAN-4.1 (ferrite#735): a VFO's band scan at the slot's own step: the band `f` is in ([`band_range`]'s edges)
+/// walked at `step` (10 Hz units; [`STEP_833`] on the 8.33 kHz grid), its last position the last one inside the band.
+/// A step under 2.5 kHz keeps the band's usual step: 2 m at 10 Hz would take hours a pass.
+pub fn band_range_at(f: Freq10, step: Freq10) -> Range<'static> {
+    let b = band_range(f);
+    if step < 250 || step == b.step {
+        return b;
+    }
+    Range { lo: b.lo, hi: b.hi + b.step - 1, step, skipped: &[] }
+}
+
 /// The band a range scan walks when it isn't given a preset: the band `f` is in, at its usual step (the Radio
 /// task's band scan, as the simulators' fake radio scans). Outside these, a window of 1 MHz each side at 12.5 kHz.
 pub fn band_range(f: Freq10) -> Range<'static> {
@@ -1550,6 +1561,24 @@ mod tests {
         }
         s.tick(&Chans, t, true);
         assert_eq!((s.pos(), s.hits), (7, 2));
+    }
+
+    /// SCAN-4.1 (ferrite#735): the airband at 8.33 kHz walks its grid to the band's top (118.00833, not 118.00830;
+    /// the last 136.99167); at 25 kHz it is the band's own range; a 10 Hz step keeps the band's.
+    #[test]
+    fn band_scan_at_the_slots_step() {
+        let r = band_range_at(mhz(121) + 50_000, STEP_833);
+        assert_eq!((r.lo, r.step), (mhz(108), STEP_833));
+        assert_eq!((r.at(1), r.at(2), r.at(3)), (Some(mhz(108) + 833), Some(mhz(108) + 1_667), Some(mhz(108) + 2_500)));
+        assert_eq!(r.len(), 29 * 120, "three channels in each 25 kHz, 108 to 137 MHz");
+        assert_eq!(r.at(r.len() - 1), Some(mhz(137) - 833), "the last inside the band");
+        assert_eq!(r.at(range_pos(&r, mhz(121) + 50_833)), Some(mhz(121) + 50_833), "starts where the VFO is");
+        let own = band_range_at(mhz(121), 2_500);
+        assert_eq!((own.lo, own.hi, own.step), (mhz(108), mhz(137) - 2_500, 2_500), "the band's own step: its range");
+        let fine = band_range_at(mhz(146), 1);
+        assert_eq!(fine.step, 500, "under 2.5 kHz: the band's step");
+        let r = band_range_at(mhz(446), 625);
+        assert_eq!((r.lo, r.step, r.at(r.len() - 1)), (mhz(400), 625, Some(mhz(520) - 625)), "6.25 kHz on UHF");
     }
 
     #[test]

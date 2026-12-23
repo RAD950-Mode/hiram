@@ -36,22 +36,26 @@ def hint_bars_and_names_fit(t):
 @test("KEY-5", pages=("More", "Entry", "Home", "Quick"))
 def back_is_one_level(t):
     """A short BACK goes back one level (on home it does nothing); in entry it deletes a digit first."""
-    u = t.keys("BACK")
-    t.eq(u.id, "Home", "BACK on home")
-    u = t.keys("OK 0")
-    t.eq(u.id, "More", "quick, then 0")
-    u = t.keys("BACK")
-    t.eq(u.id, "Quick", "BACK: back to quick settings (where it was opened from)")
-    u = t.keys("BACK")
-    t.eq(u.id, "Home", "BACK again: home")
-    u = t.keys("1 4 6")
-    t.eq(u["entry"]["args"][0], "146", "entry")
-    u = t.keys("BACK")
-    t.eq((u.id, u["entry"]["args"][0]), ("Entry", "14"), "BACK deletes a digit first")
-    u = t.keys("BACK BACK")
-    t.check(u.id in ("Entry", "Home"), "BACK past the digits", u.id)
-    u = t.keys("BACK")
-    t.eq(u.id, "Home", "and then home")
+    stopped = t.stop_scans()  # SCAN-1.1: BACK on home reopens a running scan (the simulator's demo scans C)
+    try:
+        u = t.keys("BACK")
+        t.eq(u.id, "Home", "BACK on home")
+        u = t.keys("OK 0")
+        t.eq(u.id, "More", "quick, then 0")
+        u = t.keys("BACK")
+        t.eq(u.id, "Quick", "BACK: back to quick settings (where it was opened from)")
+        u = t.keys("BACK")
+        t.eq(u.id, "Home", "BACK again: home")
+        u = t.keys("1 4 6")
+        t.eq(u["entry"]["args"][0], "146", "entry")
+        u = t.keys("BACK")
+        t.eq((u.id, u["entry"]["args"][0]), ("Entry", "14"), "BACK deletes a digit first")
+        u = t.keys("BACK BACK")
+        t.check(u.id in ("Entry", "Home"), "BACK past the digits", u.id)
+        u = t.keys("BACK")
+        t.eq(u.id, "Home", "and then home")
+    finally:
+        t.put_back(stopped)  # the slots as at the start (stopping moved C to its last hit, SCAN-6), then the scans
 
 
 @test("SQL-11", "KEY-14.1", pages=("Home",))

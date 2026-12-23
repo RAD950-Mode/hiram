@@ -53,6 +53,8 @@ pub struct SimFlash {
     /// Reads so far, and the bytes they read (what a pass over the records costs on the radio's SPI bus).
     pub reads: u64,
     pub read_bytes: u64,
+    /// Program commands so far (a page each at most).
+    pub programs: u64,
     rng: u64,
     /// SSTV-4: the picture slots, made the first time one is written (empty, they read erased): a megabyte the
     /// power-cut sweeps' copies don't carry.
@@ -79,7 +81,7 @@ impl SimFlash {
 
     /// A blank chip, as after installing (only calibration, which this never touches, would be left).
     pub fn new() -> Self {
-        SimFlash { mem: vec![0xFF; SIZE], ops: 0, cut_at: None, dead: false, dirty: false, erases: vec![0; CHIP / SECTOR as usize], reads: 0, read_bytes: 0, rng: 0x9E37_79B9_7F4A_7C15, pics: Vec::new() }
+        SimFlash { mem: vec![0xFF; SIZE], ops: 0, cut_at: None, dead: false, dirty: false, erases: vec![0; CHIP / SECTOR as usize], reads: 0, read_bytes: 0, programs: 0, rng: 0x9E37_79B9_7F4A_7C15, pics: Vec::new() }
     }
 
     /// A chip holding `bytes` at chip address `at` (what the simulated chip holds of it), blank elsewhere.
@@ -181,6 +183,7 @@ impl Nor for SimFlash {
         }
         assert!(addr / crate::PAGE == (addr + data.len() as u32 - 1) / crate::PAGE, "program at {addr:#x} crosses a page");
         Self::writable(addr, data.len() as u32);
+        self.programs += 1;
         if Self::place(addr).is_none() {
             if !SSTV.contains(&addr) {
                 return Err(NorError);

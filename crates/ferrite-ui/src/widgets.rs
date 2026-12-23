@@ -145,7 +145,7 @@ fn field_at(lcd: &mut dyn Panel, x: i32, w: i32, y0: i32, y1: i32, baseline: i32
 
 /// The 14 x 14 slot letter: filled for the active slot, outlined for the others.
 pub fn badge(lcd: &mut impl Panel, x: i32, y: i32, slot: u8, filled: bool, bg: u16) {
-    crate::canvas::banded(lcd, x, y, BADGE + 1, BADGE + 1, bg, |b| badge_now(b, x, y, slot, filled, bg));
+    crate::canvas::banded(lcd, x, y, BADGE + 1, BADGE + 1, bg, move |b| badge_now(b, x, y, slot, filled, bg));
 }
 
 fn badge_now(lcd: &mut impl Panel, x: i32, y: i32, slot: u8, filled: bool, bg: u16) {
@@ -172,7 +172,7 @@ pub fn tag(lcd: &mut impl Panel, x_right: i32, y: i32, s: &[u8], c: u16, bg: u16
     let w = text4_width(s, &BODY_B) + 10;
     let x = x_right - w;
     let night = crate::theme::get() == crate::theme::NIGHT_RED;
-    crate::canvas::banded(lcd, x, y, w, TAG_H + 1, bg, |b| {
+    crate::canvas::banded(lcd, x, y, w, TAG_H + 1, bg, move |b| {
         let back = if night { c } else { bg };
         field(b, x, w, y, y + TAG_H, y + TAG_H - 3 - crate::fonts::LARGE as i32, s, &st(&BODY_B, c, back, Align::Center));
         b.frame_r(x, y, w, TAG_H, 1, c);
@@ -216,7 +216,7 @@ pub const SLOT_POWER: (i32, i32) = if crate::fonts::LARGE { (W - 70, 56) } else 
 #[cfg_attr(feature = "clipcheck", track_caller)]
 pub fn chip_slot(lcd: &mut impl Panel, slot: (i32, i32), y: i32, s: &[u8], fg: u16, frame: u16, bg: u16) {
     clip_site!();
-    crate::canvas::banded(lcd, slot.0, y, slot.1, CHIP_H, bg, |b| chip_slot_now(b, slot, y, s, fg, frame, bg));
+    crate::canvas::banded(lcd, slot.0, y, slot.1, CHIP_H, bg, move |b| chip_slot_now(b, slot, y, s, fg, frame, bg));
 }
 
 fn chip_slot_now(lcd: &mut impl Panel, slot: (i32, i32), y: i32, s: &[u8], fg: u16, frame: u16, bg: u16) {
@@ -318,7 +318,7 @@ pub fn freq_width(f: Freq10, big: &'static Font4, small: &'static Font4) -> i32 
 
 /// Height of a digit above the baseline.
 pub fn digit_h(f: &Font4) -> i32 {
-    f.glyph('0' as u32).map_or(f.ascent as i32, |g| -(g.y as i32))
+    f.glyph('0' as u32).map_or(f.ascent as i32, |g| -g.y())
 }
 
 /// "146.520" (three decimals), for compact lines; an 8.33 kHz channel name ([`freq::NAMED`]) as it is.
@@ -341,7 +341,7 @@ pub fn meter(lcd: &mut impl Panel, x: i32, y: i32, old: Option<u8>, lit: u8, on:
     };
     if old.is_none() {
         // the whole meter in one band: the gaps' background and every segment (DISP-25)
-        crate::canvas::banded(lcd, x, y, METER_W, 8, bg, |band| meter_segs(band, x, y, 0, METER_SEGS, lit, on));
+        crate::canvas::banded(lcd, x, y, METER_W, 8, bg, move |band| meter_segs(band, x, y, 0, METER_SEGS, lit, on));
     } else {
         meter_segs(lcd, x, y, a, b, lit, on);
     }
@@ -355,7 +355,7 @@ pub fn meter(lcd: &mut impl Panel, x: i32, y: i32, old: Option<u8>, lit: u8, on:
 pub fn meter_peak(lcd: &mut impl Panel, x: i32, y: i32, old: Option<(u8, u8)>, now: (u8, u8), on: u16, bg: u16) {
     let on = if crate::theme::outlined(on) { SUB } else { on };
     match old {
-        None => crate::canvas::banded(lcd, x, y, METER_W, 8, bg, |band| {
+        None => crate::canvas::banded(lcd, x, y, METER_W, 8, bg, move |band| {
             for i in 0..METER_SEGS {
                 peak_seg(band, x + i as i32 * 10, y, seg_look(i, now), on);
             }
@@ -367,7 +367,7 @@ pub fn meter_peak(lcd: &mut impl Panel, x: i32, y: i32, old: Option<(u8, u8)>, n
                     // DISP-25: off-screen, sent once: a lit segment becoming the peak showed its empty colour
                     // under the peak's mark for a moment (ferrite#294's sim runs)
                     let sx = x + i as i32 * 10;
-                    crate::canvas::banded(lcd, sx, y, 8, 8, bg, |band| peak_seg(band, sx, y, look, on));
+                    crate::canvas::banded(lcd, sx, y, 8, 8, bg, move |band| peak_seg(band, sx, y, look, on));
                 }
             }
         }
@@ -382,7 +382,7 @@ pub fn meter_peak_sized(lcd: &mut impl Panel, x: i32, y: i32, seg: i32, old: Opt
     let on = if crate::theme::outlined(on) { SUB } else { on };
     let pitch = seg + 2;
     match old {
-        None => crate::canvas::banded(lcd, x, y, METER_SEGS as i32 * pitch, 8, bg, |band| {
+        None => crate::canvas::banded(lcd, x, y, METER_SEGS as i32 * pitch, 8, bg, move |band| {
             for i in 0..METER_SEGS {
                 sized_seg(band, x + i as i32 * pitch, y, seg, seg_look(i, now), on);
             }
@@ -392,7 +392,7 @@ pub fn meter_peak_sized(lcd: &mut impl Panel, x: i32, y: i32, seg: i32, old: Opt
                 let look = seg_look(i, now);
                 if look != seg_look(i, was) {
                     let sx = x + i as i32 * pitch;
-                    crate::canvas::banded(lcd, sx, y, seg, 8, bg, |band| sized_seg(band, sx, y, seg, look, on));
+                    crate::canvas::banded(lcd, sx, y, seg, 8, bg, move |band| sized_seg(band, sx, y, seg, look, on));
                 }
             }
         }
@@ -596,7 +596,7 @@ pub fn hint_bar(lcd: &mut impl Panel, items: &[(&str, &str)]) {
     #[cfg(feature = "clipcheck")]
     let _own = crate::clipcheck::HintArea::new();
     // Off-screen, sent once (DISP-25): the key boxes were drawn over their own blank.
-    crate::canvas::banded(lcd, 0, HINT_Y, W, HINT_H, BG, |b| hint_bar_now(b, items));
+    crate::canvas::banded(lcd, 0, HINT_Y, W, HINT_H, BG, move |b| hint_bar_now(b, items));
 }
 
 fn hint_bar_now(lcd: &mut impl Panel, items: &[(&str, &str)]) {
@@ -780,7 +780,7 @@ pub fn popup(lcd: &mut impl Panel, head: &[u8], body: &[u8]) {
     let (x, _, w, _) = POPUP_BOX;
     let (y, h) = if body.is_empty() { (POPUP_MID - 22, 44) } else { (POPUP_BOX.1, POPUP_H) };
     // Off-screen: the box keeps whatever was under its rounded corners (DISP-25).
-    crate::canvas::banded_over(lcd, x, y, w, h, |b| popup_now(b, head, body));
+    crate::canvas::banded_over(lcd, x, y, w, h, move |b| popup_now(b, head, body));
 }
 
 fn popup_now(lcd: &mut impl Panel, head: &[u8], body: &[u8]) {
@@ -859,9 +859,9 @@ pub fn toast(lcd: &mut impl Panel, head: &[u8], body: &[u8], icon: bool) {
     #[cfg(feature = "clipcheck")]
     let _own = crate::clipcheck::HintArea::new();
     if toast_tall(head, body, icon) {
-        return crate::canvas::banded(lcd, 0, HINT_Y - TOAST_UP, W, HINT_H + TOAST_UP, TOAST, |b| toast_two(b, head, body, icon));
+        return crate::canvas::banded(lcd, 0, HINT_Y - TOAST_UP, W, HINT_H + TOAST_UP, TOAST, move |b| toast_two(b, head, body, icon));
     }
-    crate::canvas::banded(lcd, 0, HINT_Y, W, HINT_H, TOAST, |b| toast_now(b, head, body, icon));
+    crate::canvas::banded(lcd, 0, HINT_Y, W, HINT_H, TOAST, move |b| toast_now(b, head, body, icon));
 }
 
 /// Ferrite XL ([`crate::fonts::TOAST_TALL`]): the rows a toast too long for the hint bar's one line takes above it
@@ -974,7 +974,7 @@ pub struct Row<'a> {
 #[cfg_attr(feature = "clipcheck", track_caller)]
 pub fn list_row(lcd: &mut impl Panel, y: i32, h: i32, r: &Row, cue: Cue, big: bool) {
     clip_site!();
-    crate::canvas::banded(lcd, 0, y, W, h, BG, |b| {
+    crate::canvas::banded(lcd, 0, y, W, h, BG, move |b| {
         list_row_now(b, y, h, r, big);
         cue.draw(b);
     });
@@ -986,7 +986,7 @@ pub fn list_row(lcd: &mut impl Panel, y: i32, h: i32, r: &Row, cue: Cue, big: bo
 #[cfg_attr(feature = "clipcheck", track_caller)]
 pub fn list_row_in(lcd: &mut impl Panel, x0: i32, wd: i32, y: i32, h: i32, r: &Row, big: bool) {
     clip_site!();
-    crate::canvas::banded(lcd, x0, y, wd, h, BG, |lcd| {
+    crate::canvas::banded(lcd, x0, y, wd, h, BG, move |lcd| {
         let bg = if r.selected { BLUE } else { BG };
         let (fg, sub) = if r.selected { (BLUE_FG, BLUE_FG) } else { (if r.grey { DIM } else { TEXT }, SUB) };
         let nf: &Font4 = if big { &MENU } else { &BODY };
@@ -1144,7 +1144,7 @@ pub fn kv_value_w(st: &KvStyle, label: &[u8]) -> i32 {
 #[cfg_attr(feature = "clipcheck", track_caller)]
 pub fn kv(lcd: &mut impl Panel, y: i32, h: i32, st: &KvStyle, label: &[u8], value: &[u8], vc: u16, selected: bool, cue: Cue) {
     clip_site!();
-    crate::canvas::banded(lcd, 0, y, W, h, BG, |b| {
+    crate::canvas::banded(lcd, 0, y, W, h, BG, move |b| {
         kv_now(b, y, h, st, label, value, vc, selected);
         cue.draw(b);
     });
@@ -1197,10 +1197,13 @@ fn kv_large(lcd: &mut impl Panel, y: i32, h: i32, st: &KvStyle, label: &[u8], va
     let vx = value_from(st, label);
     let vw = W - 8 - vx;
     let y1 = y + h - st.line as i32;
-    let base = y + if st.base == 0 { h / 2 + BODY_MID } else { st.base as i32 + (BODY_ASC - 13) };
+    let mut v = fit(value, &BODY, vw);
+    // a centred style's value on two lines: the first centred in the row's first line (in the whole row, the
+    // second's baseline was past the row's end and only the tops of its letters showed)
+    let mid = if st.wrap && v.len() < value.len() { h.min(KV_LINE) } else { h };
+    let base = y + if st.base == 0 { mid / 2 + BODY_MID } else { st.base as i32 + (BODY_ASC - 13) };
     lcd.fill(0, y, W, y1 - y, bg);
     lcd.text4_rows(8, base, label, &BODY, lc, bg, y, y1);
-    let mut v = fit(value, &BODY, vw);
     let mut rest: &[u8] = b"";
     if crate::fonts::KV_WORDS && st.wrap && v.len() < value.len() {
         match kv_words(value, vw, vw).or_else(|| kv_words(value, vw, W - 32).map(|b| b | 1 << 15)) {
@@ -1306,14 +1309,14 @@ impl Cue {
 
 pub fn scroll_cue(lcd: &mut impl Panel, cue: Cue) {
     // Track and thumb off-screen, sent once (DISP-25); the corners keep the background.
-    crate::canvas::banded_over(lcd, CUE_X, cue.y as i32, 3, cue.h as i32, |b| cue.draw(b));
+    crate::canvas::banded_over(lcd, CUE_X, cue.y as i32, 3, cue.h as i32, move |b| cue.draw(b));
 }
 
 /// The help line at the foot of a menu (MENU-15): a rounded box, the text wrapped on words, then the path.
 #[cfg_attr(feature = "clipcheck", track_caller)]
 pub fn help_box(lcd: &mut impl Panel, y: i32, h: i32, text: &[u8], path: &[u8]) {
     clip_site!();
-    crate::canvas::banded(lcd, 0, y, W, h, BG, |b| help_box_now(b, y, h, text, path));
+    crate::canvas::banded(lcd, 0, y, W, h, BG, move |b| help_box_now(b, y, h, text, path));
 }
 
 fn help_box_now(lcd: &mut impl Panel, y: i32, h: i32, text: &[u8], path: &[u8]) {
@@ -1397,7 +1400,7 @@ fn help_box_large(lcd: &mut impl Panel, y: i32, h: i32, text: &[u8], path: &[u8]
 #[cfg_attr(feature = "clipcheck", track_caller)]
 pub fn edit_cell(lcd: &mut impl Panel, x: i32, y: i32, w: i32, h: i32, label: &[u8], value: &[u8], focused: bool, grey: bool) {
     clip_site!();
-    crate::canvas::banded(lcd, x, y, w, h, BG, |b| edit_cell_now(b, x, y, w, h, label, value, focused, grey));
+    crate::canvas::banded(lcd, x, y, w, h, BG, move |b| edit_cell_now(b, x, y, w, h, label, value, focused, grey));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1523,9 +1526,9 @@ impl StatusBar {
         if old.is_none_or(|o| !self.left_eq(o)) {
             if crate::fonts::SBAR_SQUEEZE {
                 let me = self.squeeze_left();
-                crate::canvas::banded(lcd, 0, 0, W / 2 - CLOCK_HALF, SBAR_H - 1, BG, |b| me.draw_left(b));
+                crate::canvas::banded(lcd, 0, 0, W / 2 - CLOCK_HALF, SBAR_H - 1, BG, move |b| me.draw_left(b));
             } else {
-                crate::canvas::banded(lcd, 0, 0, W / 2 - CLOCK_HALF, SBAR_H - 1, BG, |b| self.draw_left(b));
+                crate::canvas::banded(lcd, 0, 0, W / 2 - CLOCK_HALF, SBAR_H - 1, BG, move |b| self.draw_left(b));
             }
         }
         if old.is_none_or(|o| (o.clock, o.utc, o.h12, o.call) != (self.clock, self.utc, self.h12, self.call)) {
@@ -1545,7 +1548,7 @@ impl StatusBar {
             field(lcd, W / 2 - CLOCK_HALF, 2 * CLOCK_HALF, 0, SBAR_H - 1, SBAR_BASE, t, const { &st(&BODY_B, KEYS, BG, Align::Center) });
         }
         if old.is_none_or(|o| !self.right_eq(o)) {
-            crate::canvas::banded(lcd, W / 2 + CLOCK_HALF, 0, W / 2 - CLOCK_HALF, SBAR_H - 1, BG, |b| self.draw_right(b));
+            crate::canvas::banded(lcd, W / 2 + CLOCK_HALF, 0, W / 2 - CLOCK_HALF, SBAR_H - 1, BG, move |b| self.draw_right(b));
         }
     }
 
@@ -1845,7 +1848,7 @@ impl StatusBar {
             lcd.fill(0, SBAR_H - 1, W, 1, RULE);
         }
         if old.is_none_or(|o| !self.left_eq(o)) {
-            crate::canvas::banded(lcd, 0, 0, LCLOCK.0, SBAR_H - 1, BG, |b| self.draw_left_land(b));
+            crate::canvas::banded(lcd, 0, 0, LCLOCK.0, SBAR_H - 1, BG, move |b| self.draw_left_land(b));
         }
         if old.is_none_or(|o| (o.clock, o.utc, o.h12, o.call) != (self.clock, self.utc, self.h12, self.call)) {
             let mut b = Buf::<8>::new();
@@ -1863,7 +1866,7 @@ impl StatusBar {
         }
         if old.is_none_or(|o| !self.right_eq(o)) {
             let x0 = LCLOCK.0 + LCLOCK.1;
-            crate::canvas::banded(lcd, x0, 0, W - x0, SBAR_H - 1, BG, |b| self.draw_right_land(b));
+            crate::canvas::banded(lcd, x0, 0, W - x0, SBAR_H - 1, BG, move |b| self.draw_right_land(b));
         }
     }
 
@@ -2034,6 +2037,23 @@ mod tests {
         // (Ferrite XL's About lays a long value under its label: ui/rt950xl/info.rs)
         assert!(crate::fonts::SBAR_SQUEEZE || text4_width(b"v0.9.10 1234567+", &BODY) <= kv_value_w(&KV_STATUS, b"Unofficial"));
         assert_eq!(kv_value_w(&KV_DETAIL, b"Any label at all"), W - 8 - KV_DETAIL.vx as i32, "a fixed column's room");
+    }
+
+    /// A centred row's value on two lines (Ferrite XL's Status page, "Scan  C: 120.150 \u{b7} Airband") has its second
+    /// line whole: the capitals end above the row's rule.
+    #[test]
+    fn kv_centred_second_line_whole() {
+        if !crate::fonts::LARGE {
+            return; // (kv_large's rows)
+        }
+        let st = KvStyle { wrap: true, ..KV_STATUS };
+        let value: &[u8] = b"C: 120.150 MHZ AIRBAND AND MORE";
+        let h = kv_h(&st, value, 20);
+        assert_eq!(h, KV_LINE2);
+        let mut fb = FrameBuffer::new();
+        kv(&mut fb, 40, h, &st, b"Scan", value, GREEN, false, Cue::default());
+        assert!((0..W).any(|x| fb.at(x, 40 + h - 6) == GREEN), "the second line");
+        assert!((0..W).all(|x| fb.at(x, 40 + h - 2) == BG), "the second line runs into the rule");
     }
 
     #[test]

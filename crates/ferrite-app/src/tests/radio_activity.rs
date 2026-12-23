@@ -521,7 +521,7 @@ fn band_scope() {
 fn tone_search() {
     let mut t = T::new();
     t.open(Dest::ToneSearch);
-    assert!(matches!(t.app.screen(), Screen::ToneSearch(_)));
+    assert!(matches!(t.app.screen(), Screen::Probe(p) if !p.count));
     assert!(t.cmds().contains(&RadioCmd::ToneSearch { slot: 0, on: true }));
     t.tap(Key::Exit); // nothing found: BACK leaves
     assert_eq!(t.app.screen(), Screen::Home);
@@ -565,7 +565,7 @@ fn tone_search_on_a_channel_is_not_saved() {
 fn frequency_counter() {
     let mut t = T::new();
     menu0(&mut t, &[3, 2]);
-    assert!(matches!(t.app.screen(), Screen::Counter(_)));
+    assert!(matches!(t.app.screen(), Screen::Probe(p) if p.count));
     assert!(t.cmds().contains(&RadioCmd::Counter(true)));
     t.live.mode = ModeLive::Probe { freq: mhz(147) + 15_000, rssi: -40, tone: 0 };
     t.wait(100);
@@ -573,6 +573,66 @@ fn frequency_counter() {
     assert_eq!(t.app.screen(), Screen::Home);
     assert_eq!(t.freq(), mhz(147) + 15_000);
     assert!(t.cmds().contains(&RadioCmd::Counter(false)), "TSRCH-8: it only ever received");
+}
+
+/// TSRCH-17 (ferrite#775): a reading a few hundred Hz off shows, lists and copies as its channel.
+#[test]
+fn counter_copies_the_channel() {
+    let mut t = T::new();
+    menu0(&mut t, &[3, 2]);
+    for off in [27, 31, 24] {
+        t.live.mode = ModeLive::Probe { freq: mhz(146) + 52_000 + off, rssi: -40, tone: 0 };
+        t.wait(100);
+    }
+    assert_eq!((t.app.radio.hits[0].what, t.app.radio.hits[1].what), (mhz(146) + 52_000, 0), "one hit, on the channel");
+    assert!(line_of(&t, "counter ").starts_with("counter freq=146.52000"));
+    assert!(line_of(&t, "counter ").ends_with(" raw=14652024"), "as measured: {}", line_of(&t, "counter "));
+    t.tap(Key::Menu);
+    assert_eq!(t.freq(), mhz(146) + 52_000);
+}
+
+/// TSRCH-7, TSRCH-18 (ferrite#775): with a tone heard, OK sets the frequency and the RX tone, then asks about TX;
+/// BACK there leaves TX. The tone stays with its frequency after the signal goes; another frequency has none.
+#[test]
+fn counter_copies_the_tone() {
+    let mut t = T::new();
+    let probe = |f: u32, tone: u16| ModeLive::Probe { freq: f, rssi: -40, tone };
+    for tx in [false, true] {
+        menu0(&mut t, &[3, 2]);
+        t.live.mode = probe(mhz(446) + 9_375, 885);
+        t.wait(100);
+        assert!(line_of(&t, "counter ").contains(" tone=\"T 88.5\" ask=0"), "{}", line_of(&t, "counter "));
+        t.live.mode = probe(mhz(146) + 52_027, 0);
+        t.wait(100);
+        assert!(line_of(&t, "counter ").contains(" tone=\"\""), "another carrier: not known yet");
+        t.live.mode = probe(mhz(146) + 52_027, 1000);
+        t.wait(100);
+        t.live.mode = probe(0, 0); // unkeyed
+        t.wait(100);
+        t.tap(Key::Menu);
+        assert!(line_of(&t, "counter ").contains(" tone=\"T 100.0\" ask=1"), "{}", line_of(&t, "counter "));
+        assert_eq!((t.freq(), t.app.slot(0).cfg().rx_tone, t.app.slot(0).cfg().tx_tone), (mhz(146) + 52_000, 1000, 0));
+        t.live.mode = probe(mhz(446) + 9_375, 885); // another radio keyed meanwhile changes nothing here
+        t.wait(100);
+        t.tap(if tx { Key::Menu } else { Key::Exit });
+        assert_eq!(t.app.screen(), Screen::Home);
+        assert_eq!(t.app.slot(0).cfg().tx_tone, if tx { 1000 } else { 0 });
+        assert_eq!(t.freq(), mhz(146) + 52_000);
+    }
+}
+
+/// TSRCH-7, TSRCH-18: looked for and none heard: OK copies the frequency and leaves the VFO's tones.
+#[test]
+fn counter_without_a_tone_leaves_the_tones() {
+    let mut t = T::new();
+    t.app.slots[0].cfg_mut().rx_tone = 885;
+    menu0(&mut t, &[3, 2]);
+    t.live.mode = ModeLive::Probe { freq: mhz(147) + 15_000, rssi: -40, tone: ferrite_core::counttone::NONE };
+    t.wait(100);
+    assert!(line_of(&t, "counter ").contains(" tone=\"none\""), "{}", line_of(&t, "counter "));
+    t.tap(Key::Menu);
+    assert_eq!(t.app.screen(), Screen::Home);
+    assert_eq!((t.freq(), t.app.slot(0).cfg().rx_tone), (mhz(147) + 15_000, 885));
 }
 
 /// TSRCH-10.1, TSRCH-10.2, TSRCH-11: only 64–1300 MHz outside 630–756 counts; # freezes the reading while the list
@@ -589,7 +649,7 @@ fn counter_range_and_hold() {
     t.live.mode = ModeLive::Probe { freq: mhz(1_296), rssi: -60, tone: 0 };
     t.wait(100);
     t.tap(Key::Hash);
-    assert!(matches!(t.app.screen(), Screen::Counter(c) if c.hold && c.held == mhz(1_296)));
+    assert!(matches!(t.app.screen(), Screen::Probe(c) if c.hold && c.held == mhz(1_296)));
     t.live.mode = ModeLive::Probe { freq: mhz(446) + 6_250, rssi: -40, tone: 0 };
     t.wait(100);
     assert_eq!(t.app.radio.hits[0].what, mhz(446) + 6_250, "held, it keeps listening");
@@ -1041,7 +1101,7 @@ fn side2_held_alone_is_the_counter() {
     t.app.key_down(Key::Side(2), t0, &s);
     t.app.tick(t0 + 800, &t.live, &s);
     t.app.key_up(Key::Side(2), t0 + 900, &s);
-    assert!(matches!(t.app.screen(), Screen::Counter(_)), "{}", t.app.screen().name());
+    assert!(matches!(t.app.screen(), Screen::Probe(p) if p.count), "{}", t.app.screen().name());
     t.app.key_down(Key::Exit, t0 + 1000, &s);
     t.app.key_up(Key::Exit, t0 + 1050, &s);
     assert!(matches!(t.app.screen(), Screen::Home), "{}", t.app.screen().name());
@@ -2256,7 +2316,7 @@ fn random_use_keeps_modes_in_step() {
                 assert_eq!(m, Mode::Strip, "seed {seed} step {step} ({what}): only home's strip sweeps beside a broadcast");
                 assert!(!t.app.in_bcast_band(t.app.active), "seed {seed} step {step} ({what}): not with the broadcast slot active (HOME-14)");
             }
-            let mode_screen = |s: &Screen| matches!(s, Screen::Scope(_) | Screen::ToneSearch(_) | Screen::Counter(_) | Screen::Hf(_) | Screen::Crossband(_) | Screen::Sat(_) | Screen::Acars(_));
+            let mode_screen = |s: &Screen| matches!(s, Screen::Scope(_) | Screen::Probe(_) | Screen::Hf(_) | Screen::Crossband(_) | Screen::Sat(_) | Screen::Acars(_));
             if t.app.screen() == Screen::Home && t.app.set.layout == 0 && !t.app.back.iter().flatten().any(mode_screen) {
                 let want = if t.app.bcast_plays() && t.app.radio.keyed.is_none() { Mode::Fm } else { Mode::Off };
                 assert_eq!(m, want, "seed {seed} step {step} ({what}): home is normal receive, or the broadcast slot's");
@@ -2385,7 +2445,7 @@ fn counter_readback() {
     t.tap(Key::Hash);
     t.live.mode = ModeLive::Probe { freq: mhz(446) + 6_250, rssi: -40, tone: 0 };
     t.wait(100);
-    assert!(line_of(&t, "counter ").starts_with("counter freq=147.15000") && line_of(&t, "counter ").ends_with("hold=1"));
+    assert!(line_of(&t, "counter ").starts_with("counter freq=147.15000") && line_of(&t, "counter ").contains(" hold=1 "));
 }
 
 /// TSRCH-13, LINK-19: a card showing a tone hint says what it reads ("Heard 88.5", TONE-20.5's two forms).

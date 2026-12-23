@@ -356,6 +356,13 @@ impl CounterPair {
         Some(f)
     }
 
+    /// Chip `chip` was away reading a tone (TSRCH-18): its reading counts as just made, so it stays on screen.
+    pub fn touch(&mut self, chip: u8, now: u32) {
+        if let Some(k) = &mut self.kept[(chip & 1) as usize] {
+            k.2 = now;
+        }
+    }
+
     /// What the screen shows at `now`: the strongest reading kept in the last [`COUNTER_SHOW_MS`] (frequency, dBm).
     pub fn shown(&self, now: u32) -> Option<(Freq10, i16)> {
         self.kept

@@ -34,6 +34,17 @@ pub struct Scan {
     pub sel: u8,
 }
 
+/// SCAN-1.1: BACK on home, while a scan runs, opens its scan screen again (BACK there left it running): the active
+/// slot's scan, else the first slot scanning. False when nothing scans (BACK on home does nothing then).
+pub fn reopen(app: &mut App) -> bool {
+    let a = app.active;
+    let Some(slot) = (app.scan_mask & 1 << a != 0).then_some(a).or_else(|| (0..3u8).find(|&s| app.scan_mask & 1 << s != 0)) else {
+        return false;
+    };
+    app.screen = crate::Screen::Scan(Scan { slot, list: false, sel: 0 });
+    true
+}
+
 /// SIDE2 on home (SCAN-1): start a scan on the active slot and show it, or stop the one running. A slot on a
 /// channel scans its zone (and the zones added with digits) in the Radio task, which asks for the channels'
 /// frequencies as it goes ([`crate::chanscan`]); a VFO scans its band, with the radio's resume rule.
@@ -65,12 +76,29 @@ pub fn side2(app: &mut App, store: &impl ChannelStore) {
         }
     } else {
         app.out.push(RadioCmd::ScanResume { slot: a, code: crate::chanscan::preset_resume(app, 0) });
+        band_at_step(app, a);
         app.out.push(RadioCmd::Scan { slot: a, on: true });
     }
     if app.set.scan_down {
         app.out.push(RadioCmd::ScanDir { slot: a, up: false, resume: false }); // SCAN-26: 0 1 6 2
     }
     app.screen = crate::Screen::Scan(Scan { slot: a, list: false, sel: 0 });
+}
+
+/// SCAN-4.1 (ferrite#735): a VFO's band scan at the slot's step (8.33 kHz on the airband, say), sent as the range
+/// presets send theirs; nothing when it is the band's own step (the Radio task scans the band at that).
+fn band_at_step(app: &mut App, a: u8) {
+    use ferrite_core::msg::{RANGE_HI, RANGE_LO, RANGE_STEP};
+    use ferrite_core::scan::{band_range, band_range_at};
+    let f = app.slot(a).freq();
+    let step = crate::slot::STEPS[app.slot(a).cfg.step as usize % crate::slot::STEPS.len()].0;
+    let r = band_range_at(f, step);
+    if r.step == band_range(f).step {
+        return;
+    }
+    app.out.push(RadioCmd::ScanRangeSet { slot: a, what: RANGE_LO, f: r.lo });
+    app.out.push(RadioCmd::ScanRangeSet { slot: a, what: RANGE_HI, f: r.hi });
+    app.out.push(RadioCmd::ScanRangeSet { slot: a, what: RANGE_STEP, f: r.step });
 }
 
 /// SCAN-3 (ferrite#632): the zone index a digit key adds or removes during a scan: 1-9 for zones 1-9 (indexes

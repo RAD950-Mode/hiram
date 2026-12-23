@@ -409,6 +409,7 @@ impl<'a> Rd<'a> {
     }
 
     /// The next primitive (None at the end, or at the end of a nested region).
+    #[cfg_attr(target_os = "none", optimize(speed))] // a hot loop, kept out of the outliner (ferrite#765)
     fn op(&mut self) -> Option<Op<'a>> {
         if self.0.is_empty() {
             return None;
@@ -450,6 +451,7 @@ impl<'a> Rd<'a> {
 
 /// Draw a recording ([`Rec`]) into an active band (never spawns nested `band_rec` buffers on the stack).
 #[inline(never)]
+#[cfg_attr(target_os = "none", optimize(speed))] // a hot loop, kept out of the outliner (ferrite#765)
 fn replay_flat(rec: &[u8], p: &mut dyn Panel, at: &mut RleCache) {
     let (r0, r1) = p.rows();
     let out = |a: i32, b: i32| b <= r0 || a >= r1;
@@ -582,11 +584,19 @@ impl RleCache {
 /// region in absolute coordinates, as it would on the panel (anything it leaves unpainted shows as `bg`). It runs
 /// once, recorded, and the recording is replayed into each band (DISP-29); a drawing too big to record runs once
 /// per band. On the host (`std`) a last pass hands the text hints to the panel, for the simulator's screen reading.
+///
+/// A drawing that takes small values from around it is usually smaller as a `move` closure: it holds the values, not
+/// an address for each and the stack slot behind it (1.9 KB over all the callers; where it isn't, it was measured).
 #[inline]
 pub fn banded<P: Panel, F: FnMut(&mut Band)>(lcd: &mut P, x: i32, y: i32, w: i32, h: i32, bg: u16, mut draw: F) {
-    region(lcd, x, y, w, h, bg, Draw::new(&mut draw));
+    region_of(lcd, x, y, w, h, bg, Draw::new(&mut draw));
 }
 
+/// [`region`] for one type of panel: its vtable's address is named here, not at each of the 150-odd call sites.
+#[inline(never)]
+fn region_of<P: Panel>(lcd: &mut P, x: i32, y: i32, w: i32, h: i32, bg: u16, draw: Draw) {
+    region(lcd, x, y, w, h, bg, draw);
+}
 
 /// [`banded`] for part of the screen drawn again (a box gone, the screen under it repainted): the drawing covers
 /// more than the region, and is meant to be cut at its edges. The same as [`banded`] on the radio; the host's
@@ -688,6 +698,7 @@ fn band_hook() {
 
 /// The region in bands of `px`, each sent to `lcd` once; on the host a last pass for the text hints.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(target_os = "none", optimize(speed))] // a hot loop, kept out of the outliner (ferrite#765)
 fn bands(lcd: &mut dyn Panel, px: &mut [u16], x: i32, y: i32, w: i32, h: i32, bg: u16, mut src: Src) {
     let w = w.min(px.len() as i32);
     let rows = (px.len() as i32 / w).max(1);

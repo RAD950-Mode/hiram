@@ -6,7 +6,7 @@
 
 use super::{name_of, request, Out, Window};
 use crate::chan::ChannelStore;
-use crate::data::{Dtmf, Op, Waypoint, WpSrc, DTMF_MEMS, SKIP_CHUNK};
+use crate::data::{Dtmf, Op, Waypoint, WpSrc, DELETE_CHUNK, DTMF_MEMS, SKIP_CHUNK};
 use crate::persist::Sink as PSink;
 use crate::words::QUICK;
 use ferrite_core::link::{what, Status, ADD, PRESET_SKIPS_MAX, QUICK_OWN, SATS_MAX, SAT_INFO_LEN, SAT_LEN, WAYPOINT_LEN};
@@ -108,9 +108,10 @@ pub(super) fn record<S: ChannelStore>(st: &S, w: u8, idx: u16, win: &mut Window)
 /// LINK-58.1: preset `i`'s skipped frequencies as stored, each to `put`, blank entries (erased flash's 0xFFFFFFFF, or
 /// 0: never a frequency) left out; how many went.
 fn preset_skips(d: &dyn crate::data::Data, i: u8, mut put: impl FnMut(u32)) -> usize {
-    let n = d.preset(i).map_or(0, |p| p.skips.min(PRESET_SKIPS_MAX as u8));
+    let mut list = [0; PRESET_SKIPS_MAX];
+    let n = d.preset_skip_list(i, &mut list);
     let mut k = 0;
-    for f in (0..n).filter_map(|j| d.preset_skip(i, j)).filter(|&f| f != u32::MAX && f != 0) {
+    for &f in list[..n].iter().filter(|&&f| f != u32::MAX && f != 0) {
         put(f);
         k += 1;
     }
@@ -120,6 +121,69 @@ fn preset_skips(d: &dyn crate::data::Data, i: u8, mut put: impl FnMut(u32)) -> u
 /// Printable ASCII but `|`, `~` and `{` (APRS-7: what a message can carry, as `MSG_SEND` checks, LINK-45).
 fn aprs_text(t: &[u8]) -> bool {
     t.iter().all(|&c| (0x20..0x7F).contains(&c) && !b"|~{".contains(&c))
+}
+
+/// The most deletes a `WRITE_MANY` frame holds: waypoints', 3 bytes each after the `what`.
+const DELETES_MAX: usize = (ferrite_core::link::MAX_PAYLOAD - 1) / 3;
+
+/// ferrite#779: the waypoint or contact deletes in a row at the start of `recs` (a `WRITE_MANY`'s records), all asked of
+/// the store at once, so they are one rewrite of the list: how many, and their bytes; Err when the store can't take
+/// them. None when there is nothing to put together: fewer than two of them, or the next can't be done (an index past
+/// the end by then, a callsign not there or deleted by one before it), so it goes by itself and is answered as such.
+/// Each index means the list as the ones before it left it (LINK-55).
+#[inline(never)] // its places' buffer in its own frame
+pub(super) fn deletes<S: ChannelStore>(st: &S, w: u8, recs: &[u8]) -> Result<Option<(u8, usize)>, Status> {
+    let contacts = match w {
+        what::CONTACT => true,
+        what::WAYPOINT => false,
+        _ => return Ok(None),
+    };
+    let d = st.data();
+    let len = d.waypoints();
+    // where they are in the list as it is now, lowest first
+    let mut at = [0u16; DELETES_MAX];
+    let (mut n, mut used) = (0, 0);
+    while let Some(&[a, b, l, ref rest @ ..]) = recs.get(used..) {
+        let Some(rec) = rest.get(..l as usize) else { break };
+        let mut i = if contacts {
+            let Some(i) = super::contact_gone(rec).and_then(|c| d.contact_at(c)) else { break };
+            i
+        } else {
+            u16::from_le_bytes([a, b])
+        };
+        let mut k = 0;
+        if contacts {
+            k = at[..n].partition_point(|&x| x < i);
+            if at[..n].get(k) == Some(&i) {
+                break;
+            }
+        } else {
+            if l != 0 || i as usize + n >= len as usize {
+                break;
+            }
+            while k < n && at[k] <= i {
+                (i, k) = (i + 1, k + 1);
+            }
+        }
+        if n == DELETES_MAX {
+            break;
+        }
+        at.copy_within(k..n, k + 1);
+        at[k] = i;
+        (n, used) = (n + 1, used + 3 + l as usize);
+    }
+    if n < 2 {
+        return Ok(None);
+    }
+    // the highest first
+    for c in at[..n].rchunks(DELETE_CHUNK) {
+        let mut op = [0; DELETE_CHUNK];
+        op.iter_mut().zip(c.iter().rev()).for_each(|(o, &i)| *o = i);
+        if request(st, Op::DeleteMany { contacts, n: c.len() as u8, at: op }) != Status::Ok {
+            return Err(Status::Busy);
+        }
+    }
+    Ok(Some((n as u8, used)))
 }
 
 /// A record of `w` written (`WRITE_MANY`): checked as the radio's editors check it; nothing is written when it is as
@@ -225,7 +289,8 @@ pub(super) fn apply<S: ChannelStore>(st: &S, w: u8, idx: u16, rec: &[u8], o: &mu
             if (0..n).any(|j| (0..j).any(|k| f(k) == f(j))) {
                 return o.invalid(txt!("skip: each frequency once"));
             }
-            if p.skips as usize == n && (0..n).all(|j| d.preset_skip(idx as u8, j as u8) == Some(f(j))) {
+            let mut list = [0; PRESET_SKIPS_MAX];
+            if p.skips as usize == n && d.preset_skip_list(idx as u8, &mut list) == n && (0..n).all(|j| list[j] == f(j)) {
                 return Status::Ok;
             }
             let mut at = 0;

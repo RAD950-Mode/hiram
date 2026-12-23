@@ -79,6 +79,7 @@ fn running_ready() {
     t.shows("Last");
     t.shows("1 min ago");
     t.shows("3 \u{b7} 2 min");
+    t.shows("Duty, 10 min"); // XB-17: the cells' labels whole
     t.reads("hints \"Any key\" \"Stop\" \"SIDE1\" \"Listen\"");
     let f = t.app.set.xb.timeout_10s;
     t.knob(1);

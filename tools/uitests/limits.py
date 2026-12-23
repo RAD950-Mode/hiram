@@ -129,22 +129,26 @@ def backlight_timeout_and_wake(t):
     wakes it and tunes too (decision 162: the PC can't see the screen is dark, so a key from the link acts);
     "Never" (always on) never goes dark. A key on the radio that only wakes it can't be driven from here: a hand
     check (the host tests have it)."""
-    t.set("0 7 4 1", "10 s")
-    t.set("0 7 4 4", "Keys")  # nothing heard wakes it meanwhile (the simulator's slots hear a lot)
-    t.home()
-    u = t.wait(lambda u: u.state.get("dark") == 1, timeout=16, what="dark after 10 s", every=1.0)
-    u = t.keys("BACK")
-    t.eq((u.state["dark"], u.id), (0, "Home"), "a remote key wakes it")
-    u = t.wait(lambda u: u.state.get("dark") == 1, timeout=16, what="dark again", every=1.0)
-    f0 = u.active["freq"]
-    u = t.knob(1)
-    t.eq(u.state["dark"], 0, "a remote knob step wakes it")
-    t.check(u.active["freq"] != f0, "and tunes, as from the link (decision 162)", (f0, u.active["freq"]))
-    t.knob(-1)
-    t.set("0 7 4 1", "Never")
-    t.home()
-    time.sleep(13)
-    t.eq(t.ui().state["dark"], 0, "Never: never dark")
+    stopped = t.stop_scans()  # SCAN-1.1: BACK on home reopens a running scan (the simulator's demo scans C)
+    try:
+        t.set("0 7 4 1", "10 s")
+        t.set("0 7 4 4", "Keys")  # nothing heard wakes it meanwhile (the simulator's slots hear a lot)
+        t.home()
+        u = t.wait(lambda u: u.state.get("dark") == 1, timeout=16, what="dark after 10 s", every=1.0)
+        u = t.keys("BACK")
+        t.eq((u.state["dark"], u.id), (0, "Home"), "a remote key wakes it")
+        u = t.wait(lambda u: u.state.get("dark") == 1, timeout=16, what="dark again", every=1.0)
+        f0 = u.active["freq"]
+        u = t.knob(1)
+        t.eq(u.state["dark"], 0, "a remote knob step wakes it")
+        t.check(u.active["freq"] != f0, "and tunes, as from the link (decision 162)", (f0, u.active["freq"]))
+        t.knob(-1)
+        t.set("0 7 4 1", "Never")
+        t.home()
+        time.sleep(13)
+        t.eq(t.ui().state["dark"], 0, "Never: never dark")
+    finally:
+        t.put_back(stopped)  # the slots as at the start (stopping moved C to its last hit, SCAN-6), then the scans
 
 
 @test("SELF-6", pages=("Group", "Info"), sim_args=("--no-ssb-patch",))

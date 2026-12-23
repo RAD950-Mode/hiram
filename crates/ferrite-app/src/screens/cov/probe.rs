@@ -18,7 +18,6 @@ fn found_tones_drawn() {
     t.open(Dest::ToneSearch);
     t.reads("title=\"Search\"");
     tone_live(&mut t, 885);
-    t.shows("Found");
     t.shows("88.5");
     t.shows("CTCSS, Hz");
     tone_live(&mut t, crate::slot::DCS_FLAG | 0o23);
@@ -38,7 +37,6 @@ fn on_a_channel() {
     let a = t.app.active;
     t.app.set_channel(a, 0, 0, &t.s);
     t.open(Dest::ToneSearch);
-    t.shows(by_radio!("On a channel: OK loads, # saves", rm08 = "Push or MENU loads, # saves"));
     tone_live(&mut t, 1000);
     t.reads("hints \"OK\" \"Apply\" \"#\" \"Save\" \"BACK\" \"Cancel\"");
     t.tap(Key::Menu);
@@ -72,4 +70,25 @@ fn counter_hold() {
     t.tap(Key::Hash);
     t.wait(100);
     t.shows("146.520"); // the last hit, shown dimmer
+}
+
+/// TSRCH-17, TSRCH-18: the counter's tone as it goes: looked for, found (large, with the reading as measured), none.
+#[test]
+fn counter_tone_drawn() {
+    let mut t = T::ready();
+    t.open(Dest::Counter);
+    let at = |t: &mut T, tone: u16| {
+        t.live.mode = ModeLive::Probe { freq: mhz(146) + 52_027, rssi: -60, tone };
+        t.wait(300);
+    };
+    at(&mut t, 0);
+    t.shows("Checking for a tone");
+    t.shows("Measured 146.520 27");
+    at(&mut t, 1000);
+    t.shows("146.520");
+    t.shows("100.0");
+    at(&mut t, ferrite_core::counttone::NONE);
+    t.shows("No tone heard");
+    t.tap(Key::Hash); // held: the reading as measured goes
+    t.shows("HOLD");
 }

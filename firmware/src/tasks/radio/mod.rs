@@ -552,6 +552,8 @@ struct Counter {
     since: u32,
     last: Option<Freq10>,
     pair: tonegen::CounterPair,
+    /// The tone on the carrier counted (TSRCH-18).
+    tone: ferrite_core::counttone::Follow,
 }
 
 /// The BK4829's SAME receiver (DEC-19): on the chip of a slot tuned to a weather channel, the burst being put

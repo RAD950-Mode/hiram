@@ -129,3 +129,19 @@ fn activity_cards() {
     t.shows("Some text");
     t.shows("STEREO");
 }
+
+/// BCR-26.3: the RM-08's single layout has two lines of the radio text (its 34 rows under the frequency hold two).
+#[test]
+fn single_radio_text_two_lines() {
+    if ferrite_ui::panel::W < ferrite_ui::panel::H {
+        return;
+    }
+    let mut t = layout(1);
+    let a = t.app.active;
+    fm_live(&mut t, a);
+    if let ModeLive::Fm { rt, .. } = &mut t.live.mode {
+        rt[..45].copy_from_slice(b"Now playing: Harvest Moon by Neil Young, live");
+    }
+    t.wait(200);
+    t.shows("Now playing: Harvest Moon by Neil Young, live");
+}

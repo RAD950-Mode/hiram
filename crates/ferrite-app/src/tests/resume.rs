@@ -24,7 +24,7 @@ fn cycle(t: &mut T) -> T {
     set.load(&mut SliceSource(&v.0));
     let mut app = App::new(set, crate::tests::alert());
     while app.pop_cmd().is_some() {}
-    T { app, t: 1000, live: LiveAll::default() }
+    T { app, t: 1000, live: LiveAll::default(), audit: Default::default() }
 }
 
 /// BOOT-19: the band scope, HF mode and ACARS open again at power on, each starting its radio mode; HF mode sends

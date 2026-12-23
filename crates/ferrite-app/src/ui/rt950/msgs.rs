@@ -10,6 +10,7 @@ use ferrite_ui::text::Buf;
 use ufmt::uwrite;
 
 /// [`Compose`]'s drawing.
+#[inline(never)]
 pub(super) fn render_compose(this: Compose, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let d = cx.store.data().draft();
     let me = this.resolved(cx.store);
@@ -34,7 +35,7 @@ pub(super) fn render_compose(this: Compose, app: &mut App, lcd: &mut impl Panel,
     // the recipient, or which quick message this is
     if app.dirty(R_TOP, Mix::new().h(&d.to).h(&this.field).h(&(pending_tap && this.field == 0)).h(&this.edit).get()) {
         if this.quick_edit_on() {
-            ferrite_ui::canvas::banded(lcd, 0, 24, 240, 60, BG, |lcd| {
+            ferrite_ui::canvas::banded(lcd, 0, 24, 240, 60, BG, move |lcd| {
                 let mut b = Buf::<40>::new();
                 if this.comment_on() {
                     b.push(b"Beacon comment"); // APRS-50
@@ -75,7 +76,7 @@ pub(super) fn render_compose(this: Compose, app: &mut App, lcd: &mut impl Panel,
         let boxed = app.dirty(R_LIST_BOX, if quick_list { Mix::new().h(&2u8).h(&this.field).get() } else { Mix::new().h(&9u8).h(&key).get() });
         let full_box = boxed || !quick_list;
         if app.dirty(R_ROW, key) || boxed {
-            ferrite_ui::canvas::banded(lcd, 0, y, 240, if full_box { h + 24 } else { 18 }, BG, |lcd| {
+            ferrite_ui::canvas::banded(lcd, 0, y, 240, if full_box { h + 24 } else { 18 }, BG, move |lcd| {
                 let label = if quick_list {
                     "Quick messages".as_bytes()
                 } else if this.comment_on() {
@@ -119,7 +120,7 @@ pub(super) fn render_compose(this: Compose, app: &mut App, lcd: &mut impl Panel,
     let strip = strip.h(&quick_list).h(&head).h(&(this.list & SVC)).h(&(marks, this.punct, full.is_empty()));
     if app.dirty(R_NOTE, strip.get()) {
         let y = 236;
-        ferrite_ui::canvas::banded(lcd, 0, y, 240, 60, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, y, 240, 60, BG, move |lcd| {
             if pred && this.field == 1 && !keys.is_empty() {
                 candidate_strip(lcd, y + 2, keys.as_bytes(), head.as_bytes(), this);
             } else if marks {
@@ -178,7 +179,7 @@ fn book_rows(app: &mut App, lcd: &mut impl Panel, d: &dyn crate::data::Data, b: 
     let sel = sel.min(n - 1);
     let (g, from, len) = b.group(sel);
     if app.dirty(R_ROW, Mix::new().h(&3u8).h(&sel).h(&from).h(&len).h(&g).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, y, 240, 18, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, y, 240, 18, BG, move |lcd| {
             lcd.text4(8, y + 12, "Address book".as_bytes(), &UI_12, SUB, BG);
             let mut c = Buf::<20>::new();
             let _ = uwrite!(c, "{}/{} {}", sel - from + 1, len, crate::screens::contacts::GROUPS[g]);
@@ -187,7 +188,7 @@ fn book_rows(app: &mut App, lcd: &mut impl Panel, d: &dyn crate::data::Data, b: 
         });
     }
     if app.dirty(R_LIST_BOX, Mix::new().h(&3u8).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, y + 18, 240, h + 6, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, y + 18, 240, h + 6, BG, move |lcd| {
             lcd.fill_r(8, y + 18, 224, h, 2, focus_fill());
             lcd.frame_r(8, y + 18, 224, h, 2, BLUE);
         });
@@ -203,7 +204,7 @@ fn book_rows(app: &mut App, lcd: &mut impl Panel, d: &dyn crate::data::Data, b: 
         }
         let ry = y + 22 + k as i32 * 19;
         let (fg, dim, rb) = if on { (BLUE_FG, BLUE_FG, BLUE) } else { (TEXT, SUB, focus_fill()) };
-        ferrite_ui::canvas::banded(lcd, 10, ry, 220, 19, focus_fill(), |lcd| {
+        ferrite_ui::canvas::banded(lcd, 10, ry, 220, 19, focus_fill(), move |lcd| {
             let Some((g, call, sub)) = (i < n).then(|| b.row(d, i)).flatten() else { return };
             if on {
                 lcd.fill_r(10, ry, 220, 19, 1, BLUE);
@@ -221,7 +222,7 @@ fn book_rows(app: &mut App, lcd: &mut impl Panel, d: &dyn crate::data::Data, b: 
 
 /// A one-line field: label, a box with the value, a hint when empty.
 fn field_box(lcd: &mut impl Panel, y: i32, h: i32, label: &[u8], v: &[u8], focus: bool, pending: bool, empty: &[u8]) {
-    ferrite_ui::canvas::banded(lcd, 0, y, 240, h + 26, BG, |lcd| {
+    ferrite_ui::canvas::banded(lcd, 0, y, 240, h + 26, BG, move |lcd| {
         lcd.text4(8, y + 12, label, &UI_12, SUB, BG);
         let bg = if focus { focus_fill() } else { SURFACE };
         lcd.fill_r(8, y + 18, 224, h, 2, bg);

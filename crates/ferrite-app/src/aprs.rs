@@ -1070,6 +1070,21 @@ impl App {
         self.edit_aprs(m as i32, |c, v| c.beacon = v as u8);
     }
 
+    /// TERM-55: the `i`-th mode [`Self::step_beacon`] can reach now, as [`Self::beacon_mode_text`] shows it.
+    pub(crate) fn beacon_choice(&self, i: usize, b: &mut Buf<24>) -> bool {
+        let i = i + if self.set.aprs_select() == 1 { TIMED } else { 0 }; // APRS-29.2: Tracker always beacons
+        match (i, BEACON_MINS.get(i.wrapping_sub(TIMED))) {
+            (0, _) => b.set(b"Off"),
+            (1, _) => b.set(b"Manual"),
+            (_, Some(m)) => {
+                let _ = uwrite!(b, "Every {} min", m);
+            }
+            (DROPPED, _) => b.set(b"Smart"),
+            _ => return false,
+        }
+        true
+    }
+
     /// "Off", "Manual", "Every 10 min", "Smart".
     pub(crate) fn beacon_mode_text<const N: usize>(&self, b: &mut Buf<N>) {
         b.clear();

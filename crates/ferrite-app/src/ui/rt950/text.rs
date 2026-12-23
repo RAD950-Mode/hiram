@@ -24,7 +24,7 @@ pub(super) fn render(this: Text, app: &mut App, lcd: &mut impl Panel) {
         let mut c = Buf::<16>::new();
         let _ = uwrite!(c, "{}/{}", t.len(), this.to.max());
         w::field(lcd, 8, 100, 78, 95, 91, c.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
-        ferrite_ui::canvas::banded(lcd, 108, 78, 132, 17, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 108, 78, 132, 17, BG, move |lcd| {
             w::tag(lcd, 232, 78, MODES[this.mode as usize % 4].as_bytes(), BLUE, BG);
         });
     }

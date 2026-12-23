@@ -555,7 +555,7 @@ fn commit(e: Entry, app: &mut App, store: &impl ChannelStore) {
         return match fs.set(app, store, f) {
             Ok(()) => app.back(),
             Err(why) => {
-                let (head, body) = why.split_once(": ").unwrap_or((why, ""));
+                let (head, body) = ferrite_core::strtab::cut(why, ": ").unwrap_or((why, ""));
                 app.show_toast(head.as_bytes(), body.as_bytes(), false)
             }
         };
@@ -572,7 +572,7 @@ fn commit(e: Entry, app: &mut App, store: &impl ChannelStore) {
     }
     if let Some(why) = refuse(f) {
         // VFO-21: the entry stays open with its digits, so they can be fixed
-        let (head, body) = why.split_once(": ").unwrap_or((why, ""));
+        let (head, body) = ferrite_core::strtab::cut(why, ": ").unwrap_or((why, ""));
         return app.show_toast(head.as_bytes(), body.as_bytes(), false);
     }
     match e.to {

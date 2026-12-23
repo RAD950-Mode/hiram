@@ -53,7 +53,7 @@ pub(super) fn render(this: Alert, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         }
     }
     if app.dirty(R_HELP, Mix::new().h(&this.silenced).get()) {
-        let (c, t): (u16, &[u8]) = if this.silenced { (SUB, "Tone off \u{b7} in the event log".as_bytes()) } else { (rgb565(0xF2, 0x8B, 0x8E), b"Tone sounding") };
+        let (c, t): (u16, &[u8]) = if this.silenced { (SUB, "Tone off \u{b7} in the event log".as_bytes()) } else { (ferrite_ui::theme::ALERT_TONE, b"Tone sounding") };
         w::bell(lcd, 16, w::HINT_Y - 28 + LARGE as i32 * 2, c, ALERT_BG, this.silenced);
         w::field(lcd, 32, W - 44, w::HINT_Y - 32 + LARGE as i32 * 2, w::HINT_Y - 14 + 2 * LARGE as i32, w::HINT_Y - 18 + LARGE as i32 * 3, t, &w::st(&BODY, c, ALERT_BG, Align::Left));
     }

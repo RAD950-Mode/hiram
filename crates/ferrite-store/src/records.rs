@@ -192,8 +192,13 @@ pub fn ch_zone(b: &[u8; CH_LEN]) -> ZoneId {
 
 /// A channel's position, if its record has one (CHAN-2, CHAN-15).
 pub fn ch_position(b: &[u8; CH_LEN]) -> Option<Pos> {
+    ch_valid(b).then(|| ch_position_of_valid(b))?
+}
+
+/// [`ch_position`] of a record known to be valid (just decoded): its checksum isn't run again.
+pub(crate) fn ch_position_of_valid(b: &[u8; CH_LEN]) -> Option<Pos> {
     let (lat, lon) = (u32_at(b, 20) as i32, u32_at(b, 24) as i32);
-    (ch_valid(b) && u16_at(b, 16) & HAS_POS != 0 && lat != NO_POS).then_some(Pos { lat, lon })
+    (u16_at(b, 16) & HAS_POS != 0 && lat != NO_POS).then_some(Pos { lat, lon })
 }
 
 /// A record with a position set (the terminal's `pos=`, the link's positions: LINK-53; the simulator's sample).

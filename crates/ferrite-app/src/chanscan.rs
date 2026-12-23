@@ -79,7 +79,7 @@ fn tunable(c: &Channel, relay: bool) -> bool {
 
 /// The band relay's state as a scan finds it: energised while the active slot is on 18-64 MHz (SAFE-20: only the
 /// active slot moves it).
-fn relay(app: &App) -> bool {
+pub(crate) fn relay(app: &App) -> bool {
     ferrite_core::path::Sel::rx(app.tuned_freq(app.active)).relay()
 }
 

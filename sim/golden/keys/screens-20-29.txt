@@ -245,7 +245,7 @@ knob -1    -> =
 
 ## 25 B8 Emergency frequency
 MENU       -> Quick | VoxScreen(false)
-BACK       -> =
+BACK       -> Scan | VoxScreen(false)
 UP         -> = | TuneSlot { slot: 0, freq: 14652500 }
 DOWN       -> = | TuneSlot { slot: 0, freq: 14651500 }
 LEFT       -> = | TuneSlot { slot: 0, freq: 11895000 }; SlotParam { slot: 0, param: Mode, value: 7 }; SlotParam { slot: 0, param: Bandwidth, value: 1 }; SlotParam { slot: 0, param: Squelch, value: 4 }; SlotParam { slot: 0, param: RxTone, value: 0 }; SlotParam { slot: 0, param: TxTone, value: 1000 }; SlotParam { slot: 0, param: Offset, value: 0 }; SlotParam { slot: 0, param: Power, value: 0 }; SlotParam { slot: 0, param: BusyLock, value: 0 }; SlotParam { slot: 0, param: Reverse, value: 0 }; SlotParam { slot: 0, param: Split, value: 0 }; SlotParam { slot: 0, param: EndTone, value: 0 }; SlotParam { slot: 0, param: Tail, value: 0 }; SlotParam { slot: 0, param: RxOnly, value: 0 }

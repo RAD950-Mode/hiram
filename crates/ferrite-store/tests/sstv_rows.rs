@@ -82,6 +82,11 @@ fn row_bytes(y: u16, pass: u32) -> [u8; ROW_LEN] {
     core::array::from_fn(|i| (i as u32 ^ (y as u32 * 7 + pass * 13)) as u8)
 }
 
+fn row_px(y: u16, pass: u32) -> [u16; sstv::WIDTH] {
+    let b = row_bytes(y, pass);
+    core::array::from_fn(|x| u16::from_le_bytes([b[2 * x], b[2 * x + 1]]))
+}
+
 /// When each row of a Robot 36 picture reaches the UI task, µs from its start (the decoder's own timing).
 fn robot36() -> Vec<(u64, u16)> {
     let m = &usstv::mode::ROBOT36;
@@ -119,16 +124,22 @@ fn picture(r: &Run, pass: u32) -> (Vec<u16>, u32) {
     let rows = robot36();
     let (mut next, mut refused, mut next_save) = (0, Vec::new(), t0 + r.save_at);
     let mut erasing_saves = 0;
+    // the DSP task's rows, kept in the ring at their own time, and their events waiting for the UI task
+    let mut events: Vec<(u16, u8)> = Vec::new();
     let mut ui = || {
+        while next < rows.len() && t0 + rows[next].0 <= now() {
+            let y = rows[next].1;
+            match sstv::ROW_RING.put(&row_px(y, pass)) {
+                Some(i) => events.push((y, i)),
+                None => refused.push(y),
+            }
+            next += 1;
+        }
         if r.ui_waits_erase && now() < ERASE_END.with(|e| e.get()) {
             return;
         }
-        while next < rows.len() && t0 + rows[next].0 <= now() {
-            let y = rows[next].1;
-            if !st.data().picture_row(sstv::row_addr(slot, y), &row_bytes(y, pass)) {
-                refused.push(y);
-            }
-            next += 1;
+        for (y, i) in events.drain(..) {
+            assert!(st.data().picture_row(sstv::row_addr(slot, y), i), "the queue has room");
         }
         if now() >= next_save && st.save(&a) {
             next_save += r.save_every;

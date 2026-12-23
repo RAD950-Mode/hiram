@@ -191,14 +191,16 @@ pub(crate) fn render(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelSt
         let items = hints.as_slice();
         let n = items.len();
         let colours = (LP_BLACK, LP_BLACK, LP_AMBER);
+        let last = items.last().map_or(232, |(k, l)| 232 - w::key_label_in(lcd, 0, 0, k, l, colours, false));
+        let mut end = 8;
         for (i, (k, l)) in items.iter().enumerate() {
-            let width = w::key_label_in(lcd, 0, 0, k, l, colours, false);
             let x = match i {
                 0 => 8,
-                _ if i == n - 1 => 232 - width,
-                _ => (240 - width) / 2,
+                _ if i == n - 1 => last,
+                // between its neighbours: centred on the screen, "PTT Talk" began inside "Hold ABC Edit"
+                _ => end + (last - end - w::key_label_in(lcd, 0, 0, k, l, colours, false)) / 2,
             };
-            w::key_label_in(lcd, x, 312, k, l, colours, true);
+            end = x + w::key_label_in(lcd, x, 312, k, l, colours, true);
         }
     }
     // Leaving: the box over the frequency, its bar filling over the second; when it goes, what was under it again.

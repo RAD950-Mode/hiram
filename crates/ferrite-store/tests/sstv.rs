@@ -62,6 +62,14 @@ fn decoded(vis: u8) -> Collect {
     c
 }
 
+/// The DSP task's side: a line's row held in the ring, as `Event::Line` names it.
+fn held(ev: Event, px: &[u16; WIDTH]) -> Event {
+    match ev {
+        Event::Line(y, _) => Event::Line(y, sstv::ROW_RING.put(px).expect("every row freed once written")),
+        e => e,
+    }
+}
+
 fn row(st: &Store, slot: u8, y: u16) -> [u8; ROW_LEN] {
     let mut b = [0u8; ROW_LEN];
     assert!(st.data().data_read(sstv::row_addr(slot, y), &mut b));
@@ -77,7 +85,7 @@ fn received_picture_is_saved() {
     assert_eq!(a.sstv.view, VIEW_CARD, "nothing received yet: the test card");
     let c = decoded(44);
     for (ev, px) in c.0.iter().zip(&c.1) {
-        a.sstv_event(*ev, px, &st);
+        a.sstv_event(held(*ev, px), &st);
     }
     let hs = headers(&st);
     assert_eq!((hs[0], hs[1]), (None, None), "the send slots untouched");
@@ -90,7 +98,7 @@ fn received_picture_is_saved() {
     assert_eq!(u16::from_le_bytes([r[638], r[639]]), px[319]);
     // a second picture goes into the next slot, numbered after
     for (ev, px) in c.0.iter().zip(&c.1) {
-        a.sstv_event(*ev, px, &st);
+        a.sstv_event(held(*ev, px), &st);
     }
     let hs = headers(&st);
     assert_eq!(hs[3].map(|h| h.seq), Some(2));
@@ -108,7 +116,7 @@ fn oldest_received_is_written_over() {
     a.sstv_open(&st);
     for _ in 0..5 {
         for (ev, px) in c.0.iter().zip(&c.1) {
-            a.sstv_event(*ev, px, &st);
+            a.sstv_event(held(*ev, px), &st);
             }
     }
     let seqs: Vec<_> = headers(&st).iter().map(|h| h.map(|h| h.seq)).collect();
@@ -148,7 +156,7 @@ fn old_bytes_in_a_slot_are_erased_first() {
     a.sstv_open(&st);
     let c = decoded(8);
     for (ev, px) in c.0.iter().zip(&c.1) {
-        a.sstv_event(*ev, px, &st);
+        a.sstv_event(held(*ev, px), &st);
     }
     let h = headers(&st)[2].expect("the picture in slot 2");
     assert_eq!((h.vis, h.lines, h.complete), (8, Some(240), true));
@@ -170,7 +178,7 @@ fn a_picture_holds_the_squelch_open() {
     let mut on = false;
     let mut off = false;
     for (ev, px) in c.0.iter().zip(&c.1) {
-        a.sstv_event(*ev, px, &st);
+        a.sstv_event(held(*ev, px), &st);
         while let Some(cmd) = a.pop_cmd() {
             match cmd {
                 RadioCmd::Monitor { slot: 0, on: true } => on = true,
@@ -219,13 +227,13 @@ fn readback_says_what_the_sstv_screen_shows() {
     let c = decoded(8);
     let n = c.0.iter().position(|e| matches!(e, Event::Line(19, _))).unwrap();
     for (ev, px) in c.0.iter().zip(&c.1).take(n + 1) {
-        a.sstv_event(*ev, px, &st);
+        a.sstv_event(held(*ev, px), &st);
     }
     let t = sstv_line(&a, &st);
     assert!(t.contains("view=2 slot=\"rx\" mode=\"Robot 36\" lines=\"open\""), "{t}");
     assert!(t.contains(" rx=\"Robot 36\" rx_slot=2 rx_lines=20") && t.contains(" held=1"), "{t}");
     for (ev, px) in c.0.iter().zip(&c.1).skip(n + 1) {
-        a.sstv_event(*ev, px, &st);
+        a.sstv_event(held(*ev, px), &st);
     }
     let t = sstv_line(&a, &st);
     assert!(t.contains("lines=240 complete=1") && !t.contains(" rx=") && !t.contains("held"), "{t}");
@@ -270,7 +278,7 @@ fn hash_picks_the_receive_mode() {
     // a picture received first (slot 2), so a pick # leaves has one to keep
     let c = decoded(8);
     for (ev, px) in c.0.iter().zip(&c.1) {
-        a.sstv_event(*ev, px, &st);
+        a.sstv_event(held(*ev, px), &st);
     }
     assert_eq!(a.sstv.view, 2);
     let fits = |l: &[String; 3]| {
@@ -286,7 +294,7 @@ fn hash_picks_the_receive_mode() {
     // picture waiting for its sync
     press(&mut a, Key::Hash);
     assert_eq!(a.sstv.force.take(), Some(8));
-    a.sstv_event(Event::Start(8), &[0; WIDTH], &st);
+    a.sstv_event(Event::Start(8), &st);
     let l = info(&a, &st);
     fits(&l);
     assert_eq!(l[0], "Robot 36, waiting for sync", "{l:?}");
@@ -296,12 +304,12 @@ fn hash_picks_the_receive_mode() {
     // # again: Martin M1; the Robot 36 wait the decoder ends has no lines: no toast, no picture, the older one shown
     press(&mut a, Key::Hash);
     assert_eq!(a.sstv.force.take(), Some(44));
-    a.sstv_event(Event::End(false), &[0; WIDTH], &st);
+    a.sstv_event(Event::End(false), &st);
     let lost = |a: &App| readback(a, &st).iter().any(|l| l.contains("Signal lost"));
     assert!(!lost(&a), "no \"Signal lost\" for a wait that never started");
     assert_eq!(headers(&st)[3], None, "the wait's slot erased again");
     assert_eq!(a.sstv.view, 2, "the picture received shown again");
-    a.sstv_event(Event::Start(44), &[0; WIDTH], &st);
+    a.sstv_event(Event::Start(44), &st);
     let l = info(&a, &st);
     assert_eq!((l[0].as_str(), l[2].as_str()), ("Martin M1, waiting for sync", "Mode: Martin M1 (# next)"));
     assert_eq!(headers(&st)[2].map(|h| h.vis), Some(8), "the older picture kept");
@@ -309,8 +317,8 @@ fn hash_picks_the_receive_mode() {
     for (vis, name) in [(60, "Scottie S1"), (99, "PD90"), (95, "PD120")] {
         press(&mut a, Key::Hash);
         assert_eq!(a.sstv.force.take(), Some(vis));
-        a.sstv_event(Event::End(false), &[0; WIDTH], &st);
-        a.sstv_event(Event::Start(vis), &[0; WIDTH], &st);
+        a.sstv_event(Event::End(false), &st);
+        a.sstv_event(Event::Start(vis), &st);
         let l = info(&a, &st);
         fits(&l);
         assert_eq!(l[2], format!("Mode: {name} (# next)"));
@@ -318,7 +326,7 @@ fn hash_picks_the_receive_mode() {
     }
     press(&mut a, Key::Hash);
     assert_eq!(a.sstv.force.take(), Some(0), "Auto: the decoder stopped");
-    a.sstv_event(Event::End(false), &[0; WIDTH], &st);
+    a.sstv_event(Event::End(false), &st);
     assert!(!lost(&a));
     let l = info(&a, &st);
     assert_eq!(l[2], "Mode: Auto (# next)");
@@ -327,7 +335,7 @@ fn hash_picks_the_receive_mode() {
     press(&mut a, Key::Hash);
     assert_eq!(a.sstv.force.take(), Some(8));
     for (ev, px) in c.0.iter().zip(&c.1) {
-        a.sstv_event(*ev, px, &st);
+        a.sstv_event(held(*ev, px), &st);
     }
     assert_eq!(a.sstv.forced_vis(), None);
     assert_eq!(info(&a, &st)[2], "Mode: Auto (# next)");
@@ -421,7 +429,7 @@ fn old_received_picture_in_slot_1() {
     // a new picture: slot 2, numbered after the kept one; slot 1 left alone
     let c = decoded(8);
     for (ev, px) in c.0.iter().zip(&c.1) {
-        a.sstv_event(*ev, px, &st);
+        a.sstv_event(held(*ev, px), &st);
     }
     let hs = headers(&st);
     assert_eq!(hs[2].map(|h| h.seq), Some(7));

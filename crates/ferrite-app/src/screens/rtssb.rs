@@ -23,10 +23,10 @@ use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
-const CARD: u16 = 0x18E5;
-const CYAN: u16 = 0x07FF;
-const BANNER_BG: u16 = 0xFE42;
-const SLICE_BG: u16 = 0x0967;
+const CARD: u16 = SURFACE;
+const CYAN: u16 = BLUE;
+const BANNER_BG: u16 = AMBER;
+const SLICE_BG: u16 = SURFACE;
 const TOP_Y: i32 = w::SBAR_H;
 
 const PAGE_OPERATE: u8 = 0;

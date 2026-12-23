@@ -35,6 +35,9 @@ frame per level, against the room less a margin; it fails when the sum is over. 
 """
 import os, re, subprocess, sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import slowcheck  # noqa: E402
+
 ELF = "target/thumbv7em-none-eabihf/release/ferrite"
 # The DSP task's interrupt preempts the UI task at any depth (ferrite#73): its share is kept small.
 DSP_STEADY_MAX = 6 * 1024
@@ -106,6 +109,7 @@ def regs(args):
 
 def functions(elf):
     out = subprocess.run(["arm-none-eabi-objdump", "-d", "--no-show-raw-insn", elf], capture_output=True, text=True, check=True).stdout
+    out = slowcheck.outlined_by_addr(out)
     funcs, cur = {}, None
     for line in out.splitlines():
         m = HDR.match(line)

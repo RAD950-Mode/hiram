@@ -186,7 +186,7 @@ pub(super) fn list(app: &mut App, lcd: &mut impl Panel, s: SatScr) {
         // the name only for a row drawn (a record read from the SPI flash on the radio)
         let nm = p.map_or(Buf::new(), |p| name_of(app, p.sat));
         let low = p.is_some_and(|p| p.max_el < 10);
-        let bg = if sel { FOCUS } else if up { rgb565(0x12, 0x32, 0x1D) } else { BG };
+        let bg = if sel { FOCUS } else if up { ferrite_ui::theme::PASS_FILL } else { BG }; // a theme token, so daylight, night red and Colour map it (a raw dark green stayed dark in daylight)
         let fg = if low { DIM } else { TEXT };
         // the rows stop short of the scroll cue's column (DISP-24), which draws itself
         let rw = w::CUE_X - 2;
@@ -523,9 +523,9 @@ fn keyed_page(app: &mut App, lcd: &mut impl Panel, p: &Pass, sat: &ferrite_core:
             let mut n = Buf::<20>::new();
             n.set(b"TX \xc2\xb7 ");
             n.push(sat.name());
-            w::field(lcd, 8, 100, 0, 20, 15, n.as_bytes(), const { &w::st(&UI_12B, BLACK, RED, Align::Left) });
-            w::field(lcd, 108, 44, 0, 20, 15, tt.as_bytes(), const { &w::st(&UI_12B, BLACK, RED, Align::Center) });
-            w::field(lcd, 152, 80, 0, 20, 15, crate::sat::POWER_NAMES[pr.power.min(2) as usize].as_bytes(), const { &w::st(&UI_12B, BLACK, RED, Align::Right) });
+            w::field(lcd, 8, 100, 0, 20, 15, n.as_bytes(), const { &w::st(&UI_12B, BLUE_FG, RED, Align::Left) });
+            w::field(lcd, 108, 44, 0, 20, 15, tt.as_bytes(), const { &w::st(&UI_12B, BLUE_FG, RED, Align::Center) });
+            w::field(lcd, 152, 80, 0, 20, 15, crate::sat::POWER_NAMES[pr.power.min(2) as usize].as_bytes(), const { &w::st(&UI_12B, BLUE_FG, RED, Align::Right) });
         });
         lcd.fill(0, w::SBAR_H, 2, w::HINT_Y - w::SBAR_H, RED);
         lcd.fill(238, w::SBAR_H, 2, w::HINT_Y - w::SBAR_H, RED);
@@ -556,12 +556,12 @@ fn keyed_page(app: &mut App, lcd: &mut impl Panel, p: &Pass, sat: &ferrite_core:
     }
     let pw = crate::sat::POWER_BARS[pr.power.min(2) as usize];
     if app.dirty(3, Mix::new().b(f.as_bytes()).b(sh.as_bytes()).n(pw as u32).get()) {
-        let bg = rgb565(0x2A, 0x0F, 0x0F);
+        let bg = ferrite_ui::theme::ALERT_BG; // a theme token: a raw dark red stayed dark under daylight's near-black text (DISP-9)
         ferrite_ui::canvas::banded(lcd, 4, 117, 232, 54, BG, |lcd| {
             lcd.fill_r(6, 118, 228, 34, 4, bg);
             arrow(lcd, 12, 128, true, RED);
             let wd = lcd.text4(30, 146, f.as_bytes(), &DIG_26, TEXT, bg);
-            lcd.text4(36 + wd, 145, sh.as_bytes(), &UI_12, rgb565(0xFF, 0xB3, 0xB3), bg);
+            lcd.text4(36 + wd, 145, sh.as_bytes(), &UI_12, ferrite_ui::theme::ALERT_TONE, bg);
             lcd.text4(30, 166, b"power", &UI_12, SUB, BG);
             bars(lcd, 76, 158, 150, 6, 5, pw, RED);
         });

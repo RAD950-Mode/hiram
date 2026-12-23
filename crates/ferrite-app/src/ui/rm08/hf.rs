@@ -89,11 +89,11 @@ pub(super) fn render(this: Hf, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl
     let shown = if loading { 2 } else { picking as u32 };
     if !popup && app.dirty(R_TOP, Mix::new().h(&shown).h(&h.mode).h(&band_i.map_or(99, |b| b as u32)).h(&marker).get()) {
         if loading {
-            patch_box(lcd);
+            patch_box(lcd, PATCH_BAR_Y);
         } else if picking {
             mode_row(lcd, &h, app.radio.ssb_patch);
         } else {
-            band_strip(lcd, band_i, marker);
+            band_strip(lcd, band_i, marker, &BODY);
             // the meter's row beside its segments, where the mode row was
             lcd.fill(0, 158, 12, 8, BG);
             lcd.fill(12 + w::METER_W, 158, W - 12 - w::METER_W, 8, BG);
@@ -101,7 +101,7 @@ pub(super) fn render(this: Hf, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl
     }
     let lit = w::meter_level(rssi);
     if loading && !popup && app.dirty(R_SUB, Mix::new().h(&pct).get()) {
-        patch_progress(lcd, pct); // only the bar and the percent change as it goes
+        patch_progress(lcd, PATCH_BAR_Y, pct); // only the bar and the percent change as it goes
     }
     if !covered && app.dirty(R_SUB, Mix::new().h(&lit).get()) {
         w::meter(lcd, 12, 158, None, lit, GREEN, BG);
@@ -219,8 +219,9 @@ fn grid(i: usize) -> (&'static str, &'static str) {
 #[inline(always)]
 fn head_large(lcd: &mut impl Panel, name: &[u8], c: u16, band: &[u8], bw_t: &[u8], agc: &[u8]) {
     let bw = text4_width(name, &BODY_B) + 12;
-    lcd.fill_r(10, 23, bw, 18, 3, c);
-    lcd.text4_rows(16, 37, name, &BODY_B, BG, c, 23, 41);
+    // (inside the row, 24-43: from 23 the badge lost its top and the letters touched it)
+    lcd.fill_r(10, 25, bw, 18, 3, c);
+    lcd.text4_rows(16, 40, name, &BODY_B, BG, c, 25, 43);
     let left = W - 10 - w::tag(lcd, W - 10, 25, band, TEXT, BG);
     w::chips(lcd, 16 + bw, 24, left - 22 - bw, &[bw_t, agc], BG);
 }
@@ -230,11 +231,14 @@ fn head_large(lcd: &mut impl Panel, name: &[u8], c: u16, band: &[u8], bw_t: &[u8
 fn held_line(lcd: &mut impl Panel) {
     // (166-180, the Recent line 182-196 and the keys 198-215: the three over the RM-08's 24 px hint bar)
     ferrite_ui::canvas::banded(lcd, 0, 166, W, 15, BG, |lcd| {
-        let mut x = 12 + lcd.text4(12, 178, b"Hold", &BODY, DIM, BG) + 6;
+        let mut x = 12 + lcd.text4(12, 180, b"Hold", &BODY, DIM, BG) + 6;
         for (k, what) in (4..8).map(grid) {
             let d = &k.as_bytes()[k.len() - 1..];
-            x += lcd.text4(x, 178, d, &BODY, DIM, BG) + 4;
-            x += lcd.text4(x, 178, what.as_bytes(), &BODY_B, TEXT, BG) + 8;
+            x += lcd.text4(x, 180, d, &BODY, DIM, BG) + 4;
+            x += lcd.text4(x, 180, what.as_bytes(), &BODY_B, TEXT, BG) + 8;
         }
     });
 }
+
+/// The top of the SSB patch box's progress bar (HF-19): clear of the 16 px line under it.
+const PATCH_BAR_Y: i32 = 149;

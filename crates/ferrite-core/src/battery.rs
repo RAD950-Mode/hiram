@@ -125,6 +125,8 @@ pub struct Battery {
     step: Option<(i8, u32)>,
     /// When the first reading came (PWR-22.3's settling window).
     first: Option<u32>,
+    /// The settling window has passed: it comes once, not again when the ms clock wraps back onto `first` (49.7 days).
+    settled: bool,
     /// 1 at the warning, 2 at the cut-off (PWR-20), from the few seconds' average.
     level: u8,
     /// Since when the few seconds' average has been above what `level` says.
@@ -149,8 +151,8 @@ impl Battery {
         }
         if raw != 0 && !held && (self.avg.is_none() || now.wrapping_sub(self.last) >= SAMPLE_MS) {
             self.last = now;
-            let first = *self.first.get_or_insert(now);
-            let settling = now.wrapping_sub(first) < SETTLE_MS;
+            self.first.get_or_insert(now);
+            let settling = self.settling(now);
             let r = (raw as u32) << 4;
             // a few seconds' average: each reading moves it a third of the way (about 5 s at one per 2 s)
             let a = self.avg.map_or(r, |a| (2 * a + r) / 3);
@@ -175,8 +177,14 @@ impl Battery {
             }
         }
         self.avg?;
-        let settling = self.first.is_some_and(|f| now.wrapping_sub(f) < SETTLE_MS);
+        let settling = self.settling(now);
         Some(Shown { raw: ((self.slow + 128) >> 8) as u16, pct: self.pct, low: self.level > 0, cutoff: self.level > 1, settling })
+    }
+
+    /// PWR-22.3: within the 15 s after the first reading; once past, never again.
+    fn settling(&mut self, now: u32) -> bool {
+        self.settled |= self.first.is_some_and(|f| now.wrapping_sub(f) >= SETTLE_MS);
+        self.first.is_some() && !self.settled
     }
 
     /// PWR-22.4: the shown percentage takes one point towards `target` (the slow average's) at a time, and only
@@ -494,6 +502,21 @@ mod tests {
         assert!((SETTLE_MS..SETTLE_MS + SAMPLE_MS).contains(&t), "settled at the window's end: {t} ms");
         assert_eq!(s.pct, 100, "the settled level: 8.22 V is over PWR-22.1's 8.15 V");
         assert!(!b.update(&g, raw_mv(8220), t + 1, false).unwrap().settling, "stays settled");
+    }
+
+    /// PWR-22.3, SBAR-9.3: the settling window is the 15 s after the first reading and never again: a radio left on
+    /// for 49.7 days (the ms clock wraps to where the first reading was) keeps its number and doesn't show -- again.
+    #[test]
+    fn settles_once_across_the_clock_wrap() {
+        let g = Gauge::defaults();
+        let (mut b, mut t) = settled(&g, 7400);
+        let pct = b.update(&g, raw_mv(7400), t, false).unwrap().pct;
+        for _ in 0..u32::MAX / SAMPLE_MS + 20 {
+            t = t.wrapping_add(SAMPLE_MS);
+            let s = b.update(&g, raw_mv(7400), t, false).unwrap();
+            assert!(!s.settling, "settling again at {t} ms, a clock wrap after power-on");
+            assert_eq!(s.pct, pct);
+        }
     }
 
     /// PWR-20: the warning below t1, the cut-off below t0, from the shown reading.

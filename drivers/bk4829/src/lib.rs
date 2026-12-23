@@ -663,12 +663,14 @@ impl<B: Bus> Bk4829<B> {
     }
 }
 
-/// REG_68's CTCSS reading (bits 0-12) in tenths of a Hz, rounded. The BK4819's scale (20.64888 per Hz, the CTC1
-/// word's) read 1.3 % low on the BK4829: the clear radio's 88.5 Hz came back as 87.3 (TSRCH-3, Oct 15, 2026), so the
-/// scan detector counts at about 20.38 per Hz. Bench-confirm across the table (67.0 and 250.3 at least).
+/// REG_68's CTCSS reading (bits 0-12) in tenths of a Hz, rounded. The scale is the BK4819's (20.64888 per Hz, the
+/// CTC1 word's): 487 reads of exact tones at 88.5, 100.0 and 123.0 Hz averaged 20.65, and 67.0 to 218.1 Hz agree
+/// (black radio and bladeRF, Dec 22, 2026). A read wanders about 1 % either way. (From Oct 15 it was 20.38, taken from
+/// one radio's 88.5 Hz read as 87.3: every tone came out 1.3 % high, and 88.5 could read as 91.5.) The scan doesn't
+/// lock on 233.6 Hz and up.
 pub fn scan_dhz(reg68: u16) -> u16 {
     (((reg68 as u32 & 0x1FFF) * 10_000 + SCAN_PER_HZ_X1000 / 2) / SCAN_PER_HZ_X1000) as u16
 }
 
 /// The scan detector's counts per Hz, times 1000 (see [`scan_dhz`]).
-pub const SCAN_PER_HZ_X1000: u32 = 20_380;
+pub const SCAN_PER_HZ_X1000: u32 = 20_649;

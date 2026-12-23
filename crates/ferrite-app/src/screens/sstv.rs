@@ -86,8 +86,9 @@ impl Sstv {
         for d in from.max(r0 - TOP)..to.min(r1 - TOP + 1) {
             let sy = (d * SCALE.1 / SCALE.0) as u16;
             if v == VIEW_CARD {
+                let card = sstv::CardRow::new(sy as usize, call);
                 for (x, p) in px.iter_mut().enumerate() {
-                    let (r, g, b) = sstv::test_card(x * SCALE.1 as usize / SCALE.0 as usize, sy as usize, call);
+                    let (r, g, b) = card.px(x * SCALE.1 as usize / SCALE.0 as usize);
                     *p = ferrite_core::usstv::color::rgb565(r, g, b);
                 }
             } else {
@@ -115,8 +116,9 @@ impl Sstv {
         for d in from.max(r0 - TOP)..to.min(r1 - TOP + 1) {
             let sy = (d * 2) as u16;
             if v == VIEW_CARD {
+                let card = sstv::CardRow::new(sy as usize, call);
                 for (x, p) in px.iter_mut().enumerate() {
-                    let (r, g, b) = sstv::test_card(x * 2, sy as usize, call);
+                    let (r, g, b) = card.px(x * 2);
                     *p = ferrite_core::usstv::color::rgb565(r, g, b);
                 }
             } else {

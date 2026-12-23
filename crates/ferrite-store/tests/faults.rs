@@ -158,6 +158,8 @@ fn populated() -> SimFlash {
     assert!(s.message_in(false, b"VA3RTX", b"Net at 8?", 0)); // ours, still pending: failed at the next mount
     assert!(s.heard_row(&station(b"VE3OCB-7")));
     assert!(s.add_waypoint(&Waypoint { name: Buf::from(b"Camp"), pos: Pos { lat: 1, lon: 2 }, src: WpSrc::Link }));
+    assert!(s.add_waypoint(&Waypoint { name: Buf::from(b"Lake"), pos: Pos { lat: 3, lon: 2 }, src: WpSrc::Link }));
+    assert!(s.add_waypoint(&Waypoint { name: Buf::from(b"Hill"), pos: Pos { lat: 5, lon: 2 }, src: WpSrc::Link }));
     assert!(s.request(Op::SaveContact(Contact { call: Buf::from(b"VE3KPW-9"), name: Buf::from(b"Pat") })));
     unmount(s)
 }
@@ -357,6 +359,9 @@ fn log_and_aprs_changes_with_the_chip_gone() {
     sweep("clear heard", true, &|s| s.request(Op::ClearHeard));
     sweep("waypoint", true, &|s| s.request(Op::MarkHere));
     sweep("delete waypoint", true, &|s| s.request(Op::DeleteWaypoint(0)));
+    let mut at = [0; ferrite_app::data::DELETE_CHUNK];
+    at[0] = 1;
+    sweep("delete waypoints", true, &|s| s.request(Op::DeleteMany { contacts: false, n: 2, at }));
     sweep("contact", true, &|s| s.request(Op::SaveContact(Contact { call: Buf::from(b"VA3AAA"), name: Buf::from(b"Al") })));
     sweep("delete contact", true, &|s| s.request(Op::DeleteContact(Buf::from(b"VE3KPW-9"))));
     sweep("quick", true, &|s| s.request(Op::Quick(0, Some(Buf::from(b"CQ")))));

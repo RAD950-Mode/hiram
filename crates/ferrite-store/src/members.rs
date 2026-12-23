@@ -3,12 +3,13 @@
 //! shared by slots on the same zone), built by one pass over the channel records when a slot takes a zone no list
 //! has, and kept right by every channel write after that. Everything else pages through flash:
 //!
-//! - A zone's channel count is in its zone record (bytes 24-25). A write that moves a channel in or out of a zone
-//!   changes the count held in RAM for a few zones ([`ZCACHE`]) and marks the zone; the marked zones' records are
-//!   rewritten with their counts once the writes have stopped for [`crate::store::SAVE_DELAY_MS`] (and at power
-//!   off), so a link writing 4,000 channels rewrites each zone's sector a few times, not once a channel.
-//! - The mount counts every zone in one pass (a table on the stack, gone after) and marks those whose stored count
-//!   is wrong, so a count a power cut left behind is put right.
+//! - Every zone's channel count is in RAM ([`Counts`], 576 bytes, CHAN-36.1), so no channel write counts a zone by
+//!   a pass over the records, whatever order the zones come in (ferrite#780: 3,490 passes, about 3 minutes, for 4,000
+//!   channels in 510 zones). It is in the zone's record too (bytes 24-25): a write that moves a channel in or out
+//!   of a zone marks the zone's sector, and the marked sectors are rewritten with their zones' counts, once each,
+//!   when the writes have stopped for [`crate::store::SAVE_DELAY_MS`] (and at power off).
+//! - The mount counts every zone in one pass and marks the sectors that hold a wrong count, so one a power cut left
+//!   behind is put right.
 //! - The i-th channel of a zone with no list, of no zone, or of all channels ([`FlashStore::nth`]) is found by
 //!   walking the records from a cursor kept per kind (the last one found), so a list drawn row by row, or stepped
 //!   one at a time, reads only the records between. Each record is first looked at by its zone's low byte and its
@@ -17,6 +18,7 @@
 use crate::records::*;
 use crate::store::FlashStore;
 use crate::{Nor, Result};
+use core::cell::Cell;
 use ferrite_app::chan::{ZoneId, MAX_CHANNELS, MAX_ZONES, NO_ZONE, ZONE_CAP};
 use ferrite_app::data::Data;
 
@@ -24,10 +26,53 @@ use ferrite_app::data::Data;
 pub const ALL: ZoneId = 0xFFFD;
 /// A list no zone has, and a record with no channel.
 pub const FREE: ZoneId = 0xFFFC;
-/// Zone counts held in RAM while their records wait to be rewritten.
-pub const ZCACHE: usize = 8;
-/// Words of the marked-zones bitmap.
-pub const DIRTY_WORDS: usize = (MAX_ZONES as usize).div_ceil(32);
+
+/// Every zone's channel count, 9 bits each (a zone holds up to 256, CHAN-35): the low 8, then the ninths, a bit a
+/// zone. [`Counts::MANY`] stands for itself and anything above (a zone a damaged or foreign image overfilled): it
+/// stays until the next mount, and that zone is counted by a pass when asked.
+pub struct Counts {
+    lo: [Cell<u8>; MAX_ZONES as usize],
+    hi: [Cell<u8>; MAX_ZONES as usize / 8],
+}
+
+impl Counts {
+    pub const MANY: u16 = 0x1FF;
+
+    pub const fn new() -> Counts {
+        Counts { lo: [const { Cell::new(0) }; MAX_ZONES as usize], hi: [const { Cell::new(0) }; MAX_ZONES as usize / 8] }
+    }
+
+    /// Zone `z`'s count (a zone there can be).
+    pub fn get(&self, z: ZoneId) -> u16 {
+        let z = z as usize;
+        self.lo[z].get() as u16 | ((self.hi[z / 8].get() >> (z % 8)) as u16 & 1) << 8
+    }
+
+    pub fn set(&self, z: ZoneId, n: u16) {
+        let (z, n) = (z as usize, n.min(Self::MANY));
+        let (h, bit) = (&self.hi[z / 8], 1 << (z % 8));
+        self.lo[z].set(n as u8);
+        h.set(if n > 0xFF { h.get() | bit } else { h.get() & !bit });
+    }
+
+    /// A channel in (`true`) or out.
+    fn step(&self, z: ZoneId, more: bool) {
+        let n = self.get(z);
+        if n != Self::MANY {
+            self.set(z, if more { n + 1 } else { n.saturating_sub(1) });
+        }
+    }
+
+    pub fn clear(&self) {
+        self.lo.iter().chain(&self.hi).for_each(|c| c.set(0));
+    }
+}
+
+impl Default for Counts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// One slot zone's channel numbers, in number order. `over`: the zone had more than [`ZONE_CAP`] (only "no zone"
 /// can), so the list isn't used and that zone pages through flash like any other.
@@ -121,11 +166,19 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         self.peek(num)[1] == 0xFF
     }
 
+    /// Few of the channel slots hold one, so a pass over them all looks before it reads a record; with most of them
+    /// held the look is only a second read each (CHAN-29.2).
+    pub(crate) fn sparse(&self) -> bool {
+        self.count.get() < MAX_CHANNELS / 4
+    }
+
     /// Channel `num`'s record, if it holds a channel under `key` (a zone, no zone, or [`ALL`]).
     pub(crate) fn member(&self, key: ZoneId, num: u16) -> Option<[u8; CH_LEN]> {
-        let [lo, sq] = self.peek(num);
-        if sq == 0xFF || key != ALL && lo != key as u8 {
-            return None;
+        if key != ALL || self.sparse() {
+            let [lo, sq] = self.peek(num);
+            if sq == 0xFF || key != ALL && lo != key as u8 {
+                return None;
+            }
         }
         let b = self.read_ch(num);
         (ch_valid(&b) && (key == ALL || zkey(ch_zone(&b)) == key)).then_some(b)
@@ -140,33 +193,10 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         if ch_valid(&b) { zkey(ch_zone(&b)) } else { FREE }
     }
 
-    /// Channels under `key` by one pass over the records (a zone's when its count isn't known).
+    /// Channels under `key` by one pass over the records (a zone of [`Counts::MANY`] or more).
     pub(crate) fn tally(&self, key: ZoneId) -> u16 {
         ferrite_core::flashstats::add(&ferrite_core::flashstats::PASSES, 1);
         (0..MAX_CHANNELS).filter(|&n| self.member(key, n).is_some()).count() as u16
-    }
-
-    /// CHAN-36.1: the counts of up to [`ZCACHE`] zones (`keys`, [`FREE`] for none) by one pass over the records, not
-    /// one pass each: a bulk write leaves hundreds of zones to count (one pass reads all 4,000 channel slots).
-    #[inline(never)]
-    pub(crate) fn tally_many(&self, keys: &[ZoneId; ZCACHE]) -> [u16; ZCACHE] {
-        ferrite_core::flashstats::add(&ferrite_core::flashstats::PASSES, 1);
-        let mut n = [0u16; ZCACHE];
-        for num in 0..MAX_CHANNELS {
-            let [lo, sq] = self.peek(num);
-            if sq == 0xFF || !keys.iter().any(|&k| k != FREE && k as u8 == lo) {
-                continue;
-            }
-            let b = self.read_ch(num);
-            if !ch_valid(&b) {
-                continue;
-            }
-            let z = zkey(ch_zone(&b));
-            if let Some(i) = keys.iter().position(|&k| k == z) {
-                n[i] += 1;
-            }
-        }
-        n
     }
 
     /// The list holding `zone`, if one does.
@@ -232,119 +262,34 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         (0..num).filter(|&n| self.member(key, n).is_some()).count() as u16
     }
 
-    /// How many channels are under `key`: [`ALL`], no zone, or a zone (its list, its count in RAM, its record, or
-    /// a pass when none of those knows).
-    /// [`Self::zone_len_of`] where it needs no pass (a list, the cache or a clean stored count); None otherwise.
-    pub(crate) fn known_len(&self, key: ZoneId) -> Option<u16> {
-        if key >= MAX_ZONES {
-            return Some(self.zone_len_of(key));
-        }
-        if let Some(k) = self.list_of(key) {
-            return Some(self.lists.borrow()[k].n);
-        }
-        if let Some(&(_, n)) = self.zcache.get().iter().find(|e| e.0 == key) {
-            return Some(n);
-        }
-        if !self.dirty(key) {
-            return self.stored_count(key);
-        }
-        None
-    }
-
+    /// How many channels are under `key`: [`ALL`], no zone, or a zone.
     pub(crate) fn zone_len_of(&self, key: ZoneId) -> u16 {
         match key {
-            ALL => return self.count.get(),
-            NO_ZONE => return self.loose.get(),
-            k if k >= MAX_ZONES => return 0,
-            _ => {}
+            ALL => self.count.get(),
+            NO_ZONE => self.loose.get(),
+            k if k >= MAX_ZONES => 0,
+            k => match self.counts.get(k) {
+                Counts::MANY => self.tally(k),
+                n => n,
+            },
         }
-        if let Some(k) = self.list_of(key) {
-            return self.lists.borrow()[k].n;
-        }
-        if let Some(&(_, n)) = self.zcache.get().iter().find(|e| e.0 == key) {
-            return n;
-        }
-        if !self.dirty(key) {
-            if let Some(n) = self.stored_count(key) {
-                return n;
-            }
-        }
-        let n = self.tally(key);
-        self.cache_count(key, n);
-        n
     }
 
-    /// The count zone `z`'s record holds (None: no record, or written before counts).
-    pub(crate) fn stored_count(&self, z: ZoneId) -> Option<u16> {
-        if z >= self.zones.get() || !self.ok() {
-            return None;
-        }
-        let mut b = [0xFFu8; ZONE_LEN];
-        self.f.read(zone_addr(z), &mut b).ok()?;
-        zone_count(&b)
+    /// Zone `z`'s sector waits for its zones' counts to be written.
+    fn mark_zone(&self, z: ZoneId) {
+        self.dirty.set(self.dirty.get() | 1 << (z as u32 / ZONES_PER_SECTOR));
     }
 
-    pub(crate) fn cache_count(&self, z: ZoneId, n: u16) {
-        let mut c = self.zcache.get();
-        match c.iter_mut().find(|e| e.0 == z) {
-            Some(e) => e.1 = n,
-            None => {
-                let k = self.zcache_next.get() as usize % ZCACHE;
-                c[k] = (z, n);
-                self.zcache_next.set(((k + 1) % ZCACHE) as u8);
-            }
-        }
-        self.zcache.set(c);
-    }
-
-    pub(crate) fn dirty(&self, z: ZoneId) -> bool {
-        (z as usize) < MAX_ZONES as usize && self.dirty.get()[z as usize / 32] & 1 << (z % 32) != 0
-    }
-
-    pub(crate) fn set_dirty(&self, z: ZoneId, on: bool) {
-        if z >= MAX_ZONES {
-            return;
-        }
-        let mut d = self.dirty.get();
-        if on {
-            d[z as usize / 32] |= 1 << (z % 32);
-        } else {
-            d[z as usize / 32] &= !(1 << (z % 32));
-        }
-        self.dirty.set(d);
-    }
-
-    /// The first zone whose record waits for its count.
-    pub(crate) fn first_dirty(&self) -> Option<ZoneId> {
-        let d = self.dirty.get();
-        d.iter().enumerate().find(|(_, w)| **w != 0).map(|(i, w)| (i * 32) as ZoneId + w.trailing_zeros() as ZoneId)
-    }
-
-    /// One zone's count moved by `d` (a channel in or out): in RAM now, in its record later.
-    fn count_moves(&self, z: ZoneId, d: i32) {
-        if z >= MAX_ZONES {
-            return;
-        }
-        let known = self.zcache.get().iter().find(|e| e.0 == z).map(|e| e.1).or_else(|| if self.dirty(z) { None } else { self.stored_count(z) });
-        match known {
-            Some(n) => self.cache_count(z, (n as i32 + d).clamp(0, u16::MAX as i32) as u16),
-            // not known (marked, and its RAM count let go): counted again when asked
-            None => {
-                let mut c = self.zcache.get();
-                c.iter_mut().filter(|e| e.0 == z).for_each(|e| e.0 = FREE);
-                self.zcache.set(c);
-            }
-        }
-        self.set_dirty(z, true);
+    /// A channel in or out of zone `z`: its count in RAM now, in its record later.
+    fn count_moves(&self, z: ZoneId, more: bool) {
+        self.counts.step(z, more);
+        self.mark_zone(z);
         self.counts_at.set(Some(self.now_ms.get()));
     }
 
     /// A channel record changed from zone key `old` to `new` ([`FREE`]: no channel): the totals, the zones' counts,
     /// the slot lists and the cursors follow.
     pub(crate) fn note(&self, num: u16, old: ZoneId, new: ZoneId) {
-        if new < MAX_ZONES && new >= self.zones.get() {
-            self.orphans.set(true); // CHAN-36.1
-        }
         self.at_all.set(At::NONE);
         self.at_zone.set(At::NONE);
         self.cver.set(self.cver.get().wrapping_add(1));
@@ -373,10 +318,10 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         }
         drop(lists);
         if old < MAX_ZONES {
-            self.count_moves(old, -1);
+            self.count_moves(old, false);
         }
         if new < MAX_ZONES {
-            self.count_moves(new, 1);
+            self.count_moves(new, true);
         }
     }
 
@@ -416,16 +361,13 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
             }
         }
         self.lists.borrow_mut()[k] = l;
-        if z < MAX_ZONES && !l.over {
-            self.cache_count(z, l.n);
-        }
     }
 
-    /// The mount's count (see the module comment): the totals, and the zones whose stored count is wrong marked.
-    /// The table of counts is on the stack only for this pass.
+    /// The mount's count (see the module comment): the totals, each zone's, and the sectors with a wrong stored count
+    /// marked.
     #[inline(never)]
     pub(crate) fn mount_counts(&self) -> Result {
-        let mut per = [0u16; MAX_ZONES as usize];
+        self.counts.clear();
         let (mut all, mut loose) = (0u16, 0u16);
         let mut b = [0u8; CH_LEN];
         // LINK-71: each channel sector's hash from the same reads (as `rehash` makes it: `ch_held`)
@@ -445,7 +387,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
             all += 1;
             match zkey(ch_zone(&b)) {
                 NO_ZONE => loose += 1,
-                z => per[z as usize] += 1,
+                z => self.counts.step(z, true),
             }
         }
         self.count.set(all);
@@ -453,27 +395,27 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         // CHAN-12.2 (ferrite#170): a zone whose record is damaged or erased still owns its channels: the zone count
         // reaches the highest zone a channel names, so that zone lists them (unnamed) instead of hiding them in no
         // list at all. Nothing is written: renaming the zone writes its record, deleting it moves them to no zone.
-        if let Some(top) = per.iter().rposition(|&n| n > 0).map(|t| t as ZoneId + 1) {
-            if top > self.zones.get() {
-                self.zones.set(top);
-            }
+        if let Some(top) = (self.zones.get()..MAX_ZONES).rev().find(|&z| self.counts.get(z) > 0) {
+            self.zones.set(top + 1);
         }
-        // CHAN-36.1: a channel naming a zone past the last one
-        self.orphans.set(per[self.zones.get().min(MAX_ZONES) as usize..].iter().any(|&n| n > 0));
         self.hashes.borrow_mut()[..CH_SECTORS].copy_from_slice(&h);
         self.f.fresh((1u128 << CH_SECTORS) - 1);
-        self.dirty.set([0; DIRTY_WORDS]);
+        self.dirty.set(0);
         let mut r = [0u8; ZONE_LEN];
         for z in 0..self.zones.get() {
             self.f.raw_read(zone_addr(z), &mut r)?;
             // A deleted zone's empty record holds no count, and the rewrite skips it: marking it would rewrite
             // the sector at every mount.
-            if zone_decode(&r).is_some() && zone_count(&r) != Some(per[z as usize]) {
-                self.set_dirty(z, true);
-                self.cache_count(z, per[z as usize]);
+            if self.count_wrong(z, &r) {
+                self.mark_zone(z);
             }
         }
         Ok(())
+    }
+
+    /// Zone `z`'s record `r` holds a zone, and not its count as it is now.
+    pub(crate) fn count_wrong(&self, z: ZoneId, r: &[u8; ZONE_LEN]) -> bool {
+        zone_decode(r).is_some() && zone_count(r) != Some(self.counts.get(z))
     }
 
     /// CHAN-35: room in `zone` for channel `num` (it is there already, or the zone has fewer than 256).
@@ -485,6 +427,26 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CHAN-36.1: a count keeps 0 to 256 and more, its neighbours untouched; past what it holds it stays at the most.
+    #[test]
+    fn counts_hold_nine_bits() {
+        let c = Counts::new();
+        for n in 1..=600u16 {
+            c.step(9, true);
+            assert_eq!((c.get(8), c.get(9), c.get(10)), (0, n.min(Counts::MANY), 0));
+        }
+        c.step(9, false);
+        assert_eq!(c.get(9), Counts::MANY, "not known below it: counted at the next mount");
+        c.set(9, 256);
+        c.step(9, false);
+        assert_eq!(c.get(9), 255);
+        c.set(511, 256);
+        c.step(0, false);
+        assert_eq!((c.get(511), c.get(0)), (256, 0));
+        c.clear();
+        assert_eq!((c.get(9), c.get(511)), (0, 0));
+    }
 
     /// A list keeps its numbers in order, once each; a 257th makes it over (no zone only: CHAN-35).
     #[test]

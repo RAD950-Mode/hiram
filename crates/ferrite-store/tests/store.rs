@@ -426,6 +426,38 @@ fn renumber_carries_the_position() {
     let _ = s.version();
 }
 
+/// CHAN-29: the pass for Nearby and Local finds every channel with a position, and stops at the last channel
+/// stored instead of looking at all 4,000 numbers.
+#[test]
+fn chan_29_pass_stops_at_the_last_channel() {
+    use ferrite_app::data::Pos;
+    let s = mount(seeded());
+    let p = Pos { lat: 454_215_000, lon: -756_972_000 };
+    let c = s.by_num(11).unwrap().0;
+    assert!(s.apply(ChanWrite::PutPos { ch: c, pos: Some(p) }));
+    let found = |s: &Store| {
+        let mut v = Vec::new();
+        s.each_located(&mut |c, p| v.push((c.num, p)));
+        v
+    };
+    let all: Vec<_> = (0..MAX_CHANNELS).filter_map(|n| s.located(n).map(|(c, p)| (c.num, p))).collect();
+    assert_eq!(found(&s), all);
+    assert!(all.contains(&(11, p)));
+    let last = (0..MAX_CHANNELS).filter(|&n| s.get(n).is_some()).max().unwrap() as u64;
+    let reads = |f: SimFlash, pass: bool| {
+        let before = f.reads;
+        let s = mount(f);
+        if pass {
+            found(&s);
+        }
+        let f = unmount(s);
+        (f.reads - before, f)
+    };
+    let (mount_only, f) = reads(unmount(s), false);
+    let pass = reads(f, true).0 - mount_only;
+    assert!(pass <= 3 * (last + 1), "{pass} reads for channels up to {last}");
+}
+
 /// CHAN-2, CHAN-29: a channel written with its position (the terminal's `ch N pos=`), then without: the record
 /// keeps the rest, `located` answers from the one record, and a plain write keeps the position.
 #[test]

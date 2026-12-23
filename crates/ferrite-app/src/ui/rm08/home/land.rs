@@ -483,16 +483,20 @@ fn single(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>) {
     }
     // The settings, label over value (HOME-4): tone, step, offset, squelch; a broadcast's RDS text instead.
     if app.dirty(13, Mix::new().h(&bcast).get()) {
-        lcd.fill(0, CELLS, W, MY - 6 - CELLS, BG);
+        lcd.fill(0, CELLS, W, 34, BG);
         app.drawn.hash[3..9].fill(0);
     }
     if bcast {
         let text = crate::bcast::rds_text(&ps, &rt);
         if app.dirty(3, Mix::new().h(&text).h(&2u8).get()) {
-            canvas::banded(lcd, 8, CELLS, W - 16, MY - 6 - CELLS, BG, |lcd| {
-                let t: &[u8] = if text.is_empty() { b"No RDS" } else { text };
-                let t = crate::screens::land::wrap_prefix(t, &BODY, W - 16, (MY - 6 - CELLS) / BODY_STEP);
-                w::wrap(lcd, 8, W - 16, CELLS, MY - 6, CELLS + BODY_ASC, BODY_STEP, t, &BODY, if text.is_empty() { DIM } else { TEXT }, BG);
+            canvas::banded(lcd, 8, CELLS, W - 16, 34, BG, |lcd| {
+                // two lines in the cells' 34 rows, 17 px each (at BODY_STEP, 19 px, only one fits)
+                let mut rest: &[u8] = if text.is_empty() { b"No RDS" } else { text };
+                for y in [CELLS, CELLS + 17] {
+                    let l = crate::screens::land::wrap_prefix(rest, &BODY, W - 16, 1);
+                    w::field(lcd, 8, W - 16, y, y + 17, y + 13, l, &w::st(&BODY, if text.is_empty() { DIM } else { TEXT }, BG, Align::Left));
+                    rest = rest[l.len()..].trim_ascii_start();
+                }
             });
         }
     } else {

@@ -495,7 +495,7 @@ pub fn strip(app: &mut App, lcd: &mut impl Panel, region: usize, y: i32, h: i32,
     if clear {
         // Off-screen, sent once: blanked on the panel first, the axis flickered as the strip came back after
         // being off (DISP-25, MODE-5.2).
-        ferrite_ui::canvas::banded(lcd, 0, y, W, h + 18, BG, |b| {
+        ferrite_ui::canvas::banded(lcd, 0, y, W, h + 18, BG, move |b| {
             b.fill(X0, y + h, W - 16, 1, LINE);
             strip_body(b, y, h, centre, step, bars);
         });
@@ -535,7 +535,7 @@ pub fn strip_off(app: &mut App, lcd: &mut impl Panel, region: usize, y: i32, h: 
     }
     // Off-screen, sent once: a blank before the frame and the note showed as flicker (DISP-25), seen once a scan
     // turned the strip off under live updates (MODE-5.2).
-    ferrite_ui::canvas::banded(lcd, 0, y, W, h + 18, BG, |b| {
+    ferrite_ui::canvas::banded(lcd, 0, y, W, h + 18, BG, move |b| {
         b.fill(X0, y, W - 16, 1, LINE);
         b.fill(X0, y + h, W - 16, 1, LINE);
         b.fill(X0, y + 1, 1, h - 1, LINE);

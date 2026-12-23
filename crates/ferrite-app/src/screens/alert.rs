@@ -18,8 +18,8 @@ use ferrite_ui::panel::Panel;
 use ferrite_ui::text::{Buf, Zero};
 use ufmt::uwrite;
 
-/// The alert's dark red fill.
-const ALERT_BG: u16 = rgb565(0x1A, 0x0E, 0x10);
+/// The alert's dark red fill: a theme token (DISP-9).
+use ferrite_ui::theme::ALERT_BG;
 /// The border flashes at this half-period (WX-6).
 const FLASH_MS: u32 = 500;
 /// No time.

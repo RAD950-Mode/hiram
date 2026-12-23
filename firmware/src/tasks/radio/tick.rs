@@ -179,6 +179,7 @@ impl Radio {
         // ACARS-11: likewise ACARS, with the VHF chip while its screen is open.
         #[cfg(not(feature = "flavour-hiram"))]
         if self.acars.is_some() {
+            self.unread(0); // SQL-21: ACARS reads no slot
             crate::restart::mark_radio(ferrite_core::hangmark::radio::ACARS);
             return self.acars_tick().await;
         }

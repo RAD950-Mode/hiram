@@ -210,6 +210,9 @@ pub struct GpsData {
     now: Cell<u32>,
     /// The fixed position (0 6 9), used when there is no fix (GPS-3).
     fixed: Cell<Option<Pos>>,
+    /// GPS-25: the GPS is on or Auto (not Off, not Low Power Mode): the last fix is kept while the module is
+    /// powered down (Auto's sleep, GPS-4's), and dropped only when this goes false.
+    enabled: Cell<bool>,
     /// GPS-3.1: the phone's last position and when it was taken (the [`GpsData::now`] clock).
     phone: Cell<Option<(crate::data::PhonePos, u32)>>,
     ver: Cell<u32>,
@@ -229,18 +232,31 @@ impl GpsData {
             sky: Cell::new(GpsSky { n: 0, sat: [ferrite_core::msg::SkySat { prn: 0, snr: 0, elev: 0, azim_2: 0, flags: 0 }; 16] }),
             now: Cell::new(0),
             fixed: Cell::new(None),
+            enabled: Cell::new(true),
             phone: Cell::new(None),
             ver: Cell::new(0),
         }
     }
 
-    /// A new fix from the GPS task.
+    /// A new fix from the GPS task. The module powered down (`on` false) keeps the last fix (GPS-25: Auto's sleep
+    /// too, ferrite#749; until 0.9.18 Auto's sleep dropped it, and Beacon now had to wake the module for a fix
+    /// seconds old); [`GpsData::set_enabled`] drops it.
     pub fn set_fix(&self, f: GpsFix) {
         if f != self.fix.get() {
             self.fix.set(f);
             if f.has_fix() {
                 self.good.set(Some(f));
-            } else if !f.on {
+            }
+            self.bump();
+        }
+    }
+
+    /// GPS-25: whether the GPS is on or Auto (from the settings, each turn of the UI loop): off (GPS Off, or Low
+    /// Power Mode) drops the last fix.
+    pub fn set_enabled(&self, on: bool) {
+        if on != self.enabled.get() {
+            self.enabled.set(on);
+            if !on {
                 self.good.set(None);
             }
             self.bump();
@@ -299,7 +315,7 @@ impl GpsData {
 
     /// The last fix while it is recent (GPS-25): reported within [`RECENT_MS`].
     fn recent(&self) -> Option<GpsFix> {
-        self.good.get().filter(|f| self.fix.get().on && self.now.get().wrapping_sub(f.at_ms) < RECENT_MS)
+        self.good.get().filter(|f| self.enabled.get() && self.now.get().wrapping_sub(f.at_ms) < RECENT_MS)
     }
 
     /// Whether there is a recent fix (what a tick watches change).
@@ -520,8 +536,33 @@ mod tests {
         g.tick(182_000);
         assert!(g.fix().is_some());
         g.set_fix(GpsFix::default()); // GPS off
+        g.set_enabled(false);
         assert!(g.fix().is_none());
         assert_eq!(g.state().0, GpsState::Off);
+    }
+
+    /// GPS-25 (ferrite#749, Discord): Auto powering the module down (nothing needs it) keeps the last fix current
+    /// for its 3 minutes, so Beacon now sends it at once rather than waiting to wake the module; the icon goes, as
+    /// GPS-6 has Auto's show only while the module is powered. GPS Off (or Low Power Mode) drops the fix.
+    #[test]
+    fn auto_sleep_keeps_the_fix() {
+        let g = GpsData::new();
+        g.set_fix(fix_at(1000));
+        g.tick(5000);
+        g.set_fix(GpsFix { on: false, at_ms: 5000, ..GpsFix::default() }); // Auto: the module off
+        g.tick(30_000);
+        let f = g.fix().expect("the fix 29 s old, kept");
+        assert_eq!(f.age_s, 29);
+        assert_eq!(g.position(), Some(Pos { lat: f.pos.lat, lon: f.pos.lon }));
+        assert_eq!(g.state().0, GpsState::Off, "GPS-6: Auto's icon only while powered");
+        g.tick(182_000);
+        assert!(g.fix().is_none(), "past 3 minutes: no longer current");
+        g.set_fix(fix_at(190_000));
+        g.tick(191_000);
+        g.set_enabled(false);
+        assert!(g.fix().is_none(), "GPS Off drops it");
+        g.set_enabled(true);
+        assert!(g.fix().is_none(), "and it stays dropped");
     }
 
     /// GPS-3.1 (decision 388): the phone's position comes after the radio's own fix and before the fixed position,
@@ -641,6 +682,18 @@ mod tests {
         assert_eq!(a.check(near, 0), None, "radius off");
         let east = Pos { lat: wp.lat, lon: wp.lon + 10_000 }; // 0.001 deg at 45.4 N is about 78 m
         assert!((74..=82).contains(&metres(wp, east)), "{}", metres(wp, east));
+    }
+
+    /// GPS-12: the alarm fires for a waypoint just across the date line (Taveuni, Fiji: the 180th meridian crosses
+    /// the island): 0.0002 degrees of longitude at 16.8 S is about 21 m, not most of the way round the world.
+    #[test]
+    fn arrival_across_the_date_line() {
+        let wp = Pos { lat: -168_000_000, lon: 1_799_999_000 };
+        let mut a = Arrival::default();
+        a.target(Some((3, wp)));
+        let (i, d) = a.check(Pos { lat: -168_000_000, lon: -1_799_999_000 }, 50).expect("within 50 m");
+        assert_eq!(i, 3);
+        assert!((19..=23).contains(&d), "{d}");
     }
 
     /// GPS-26 to GPS-28: who needs the module: GPS off, a GPS screen or the alarm, smart beaconing, the next

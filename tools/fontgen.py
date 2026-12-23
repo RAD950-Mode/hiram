@@ -19,6 +19,43 @@ import sys
 from PIL import Image, ImageDraw, ImageFont
 
 
+def crop(adv, x, y, a, w, h):
+    """A glyph cut to its ink (FreeType's box takes in the whole advance): the same pixels drawn, fewer stored."""
+    cols = [i for i in range(w) if any(a[i::w])]
+    rows = [j for j in range(h) if any(a[j * w:(j + 1) * w])]
+    if not cols:
+        return adv, 0, 0, b"", 0, 0
+    l, r, t, b = cols[0], cols[-1] + 1, rows[0], rows[-1] + 1
+    return adv, x + l, y + t, b"".join(a[j * w + l:j * w + r] for j in range(t, b)), r - l, b - t
+
+
+def pack4(a):
+    """4-bit pixels, two a byte, high nibble first."""
+    return bytes(a[i] << 4 | (a[i + 1] if i + 1 < len(a) else 0) for i in range(0, len(a), 2))
+
+
+def overlap(parts):
+    """One run of bytes holding every part: a part inside another isn't stored again, and one's end that is another's
+    start is shared (greedy, the longest overlap first; ties by order, so the output never changes by itself)."""
+    keep = []
+    for p in sorted(dict.fromkeys(parts), key=len, reverse=True):
+        if p and not any(p in k for k in keep):
+            keep.append(p)
+    while len(keep) > 1:
+        best, bi, bj = 0, 0, 1
+        for i, p in enumerate(keep):
+            for j, q in enumerate(keep):
+                for k in range(min(len(p), len(q)) - 1, best, -1) if i != j else ():
+                    if p.endswith(q[:k]):
+                        best, bi, bj = k, i, j
+                        break
+        if not best:
+            break
+        joined = keep[bi] + keep[bj][best:]
+        keep = [k for n, k in enumerate(keep) if n not in (bi, bj)] + [joined]
+    return b"".join(keep)
+
+
 class Font:
     def __init__(self, ttf, px, chars=None, tabular=False, latin1=False):
         self.ttf, self.px = ttf, px
@@ -105,25 +142,28 @@ class Font:
         only with the `name-fonts` feature (the reader and restorer images). `codes_of`: an earlier font with the same
         code points, whose `_CODES` table this one shares (ferrite#470: one copy)."""
         codes = self.codes()
-        bits, recs = bytearray(), []
+        packed, recs = [], []
         for ch in codes:
-            adv, x, y, a, w, h = self.glyphs[ch]
-            off = len(bits)
-            if rle:
-                if w:
-                    bits += rle(a, w, h)
-            else:
-                for i in range(0, len(a), 2):
-                    bits.append(a[i] << 4 | (a[i + 1] if i + 1 < len(a) else 0))
-            recs.append((off, w, h, x, y, adv))
-        assert not rle or max(r[1] for r in recs) <= 64, f"{name}: run-length glyphs must be at most 64 px wide"
+            adv, x, y, a, w, h = crop(*self.glyphs[ch])
+            data = b"" if not w else rle(a, w, h) if rle else pack4(a)
+            packed.append(data)
+            recs.append((w, h, x, y, adv))
+        if not rle:
+            bits = overlap(packed)
+            offs = [bits.index(d) for d in packed]
+        else:  # one after another, in order: an SPI font's window reads up to the next glyph's start (font4.rs)
+            bits, offs = b"".join(packed), []
+            for d in packed:
+                offs.append(offs[-1] + len(prev) if offs else 0)
+                prev = d
+        recs = [(o, *r) for o, r in zip(offs, recs)]
         assert len(bits) < 65536, f"{name}: glyph offsets must fit u16"
         assert max(ord(c) for c in codes) < 65536, f"{name}: code points must fit u16"
         up = name.upper()
         self.bits_len = len(bits)
         attr = [f'#[cfg_attr(target_os = "none", link_section = "{section}")]'] if section else []
         rows = [", ".join(f"0x{b:02X}" for b in bits[i:i + 16]) + "," for i in range(0, len(bits), 16)]
-        g = [f"    Glyph4 {{ off: {o}, w: {w}, h: {h}, x: {x}, y: {y}, adv: {a} }}, // {ch!r}"
+        g = [f"    Glyph4::new({o}, {w}, {h}, {x}, {y}, {a}), // {ch!r}"
              for (o, w, h, x, y, a), ch in zip(recs, codes)]
         runs = []  # the code points as runs: first, count (the font's `_CODES` table, font4.rs Font4::codes)
         for c in map(ord, codes):

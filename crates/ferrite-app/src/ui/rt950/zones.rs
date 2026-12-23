@@ -21,7 +21,7 @@ pub(super) fn render(this: Zones, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
     let s = app.slot(app.active);
     let at = (app.active, s.on_channel().then_some(s.zone));
     let fix = here(store).map(|p| (p.lat / 10_000, p.lon / 10_000));
-    if !app.gate((this, data.version(), fix, at, app.set.units, app.set.show_hidden, app.local)) {
+    if !app.gate((this, store.records_version(), fix, at, app.set.units, app.set.show_hidden, app.local)) {
         return;
     }
     let z = this.cur.sel;
@@ -98,7 +98,7 @@ pub(crate) fn pv_columns(r: &PvRow, dist_col: bool) -> (&[u8], i32, i32) {
 }
 
 pub(crate) fn pv_row_draw(lcd: &mut impl Panel, y: i32, r: Option<&PvRow>, dist_col: bool) {
-    ferrite_ui::canvas::banded(lcd, 0, y, 240, PV_ROW_H, SURFACE, |b| {
+    ferrite_ui::canvas::banded(lcd, 0, y, 240, PV_ROW_H, SURFACE, move |b| {
         b.fill(0, y, 240, PV_ROW_H, SURFACE);
         let Some(r) = r else { return };
         let base = y + 13;
@@ -117,7 +117,7 @@ pub(crate) fn preview(this: &mut App, lcd: &mut impl Panel, p: &Preview) {
     if this.dirty(R_PV, Mix::new().h(&p.head).h(&p.state).get()) {
         // A filled band (decision 178): the list (BG) above it and the channels (SURFACE) under it can't be
         // mistaken for each other; a DIM rule on its top edge ends the list.
-        ferrite_ui::canvas::banded(lcd, 0, PV_Y, 240, PV_HEAD_H, PV_BAND, |b| {
+        ferrite_ui::canvas::banded(lcd, 0, PV_Y, 240, PV_HEAD_H, PV_BAND, move |b| {
             b.fill(0, PV_Y, 240, PV_HEAD_H, PV_BAND);
             b.fill(0, PV_Y, 240, 2, DIM);
             let sw = text4_width(p.state.as_bytes(), &UI_12);
@@ -134,7 +134,7 @@ pub(crate) fn preview(this: &mut App, lcd: &mut impl Panel, p: &Preview) {
     }
     let fy = PV_Y + PV_HEAD_H + PV_ROWS as i32 * PV_ROW_H;
     if this.dirty(R_PV + 1 + PV_ROWS, Mix::new().h(&p.foot).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, fy, 240, w::HINT_Y - fy, SURFACE, |b| {
+        ferrite_ui::canvas::banded(lcd, 0, fy, 240, w::HINT_Y - fy, SURFACE, move |b| {
             b.fill(0, fy, 240, w::HINT_Y - fy, SURFACE);
             b.text4_rows(8, fy + 14, w::fit(p.foot.as_bytes(), &UI_12, 224), &UI_12, DIM, SURFACE, fy, w::HINT_Y);
         });

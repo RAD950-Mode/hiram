@@ -463,12 +463,13 @@ fn large_cfg_stays_in_its_place() {
         for dir in ["crates", "firmware/src", "reader/src", "restorer/src", "sim/src", "sim-web/src"] {
             // the RT-950's drawing (`ui/rt950/`) is the 12 px UI's own: it may name them; so may Ferrite XL's pages it
             // keeps in them for now (ui/UI-LAYERS.md, "Ferrite XL")
-            const XL_SMALL: [&str; 5] = [
+            const XL_SMALL: [&str; 6] = [
                 "crates/ferrite-app/src/ui/rt950xl/help.rs",
                 "crates/ferrite-app/src/ui/rt950xl/sat.rs",
                 "crates/ferrite-app/src/ui/rt950xl/hf.rs",
                 "crates/ferrite-app/src/ui/rt950xl/xb.rs",
                 "crates/ferrite-app/src/ui/rt950xl/acars.rs",
+                "crates/ferrite-app/src/ui/rt950xl/scope.rs",
             ];
             const HIRAM_SMALL: [&str; 6] = [
                 "crates/ferrite-app/src/screens/hiram.rs",
@@ -561,4 +562,17 @@ fn rm08_transmit_enable_follows_the_tx_select() {
     assert!(set.contains("DRY_LOW") && set.find("DRY_LOW") < set.find("GPIO_SCR"), "Pin::set checks DRY_LOW first: {set}");
     only(files_using("firmware/src", "TX_EN"), &["firmware/src/board/rm08.rs"], "the RM-08's transmit enable");
     only(files_using("firmware/src", "tx_enable("), &["firmware/src/board/rm08.rs", "firmware/src/board/rt950.rs", "firmware/src/tasks/radio/hw.rs"], "the transmit enable");
+}
+
+/// SQL-21 (ferrite#132, ferrite#759): the modes that take the chips and return early from the Radio task's tick (HF
+/// mode, satellites, ACARS) first mark the slots as not read. ACARS didn't: a slot receiving when it opened stayed
+/// receiving for as long as it ran.
+#[test]
+fn exclusive_modes_unread_the_slots() {
+    let src = std::fs::read_to_string(root().join(RADIO).join("tick.rs")).unwrap();
+    for m in ["hf", "sat", "acars"] {
+        let at = src.find(&format!("\n        if self.{m}.is_some() {{\n")).unwrap_or_else(|| panic!("{m}: its branch in tick()"));
+        let first = src[at + 1..].lines().nth(1).unwrap().trim();
+        assert!(first.starts_with("self.unread(0)") || first.starts_with("self.unread_slots(0)"), "{m} reads no slot, its branch starts: {first}");
+    }
 }

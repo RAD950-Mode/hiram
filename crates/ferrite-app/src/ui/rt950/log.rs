@@ -231,7 +231,7 @@ fn long_page(app: &mut App, lcd: &mut impl Panel, d: &dyn crate::data::Data, i: 
 /// The detail's message, wrapped from `y` down to the hint bar.
 fn note(app: &mut App, lcd: &mut impl Panel, body: &[u8], y: i32) {
     if app.dirty(R_NOTE, Mix::new().h(&body).h(&y).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, y - 6, 240, w::HINT_Y - y + 6, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, y - 6, 240, w::HINT_Y - y + 6, BG, move |lcd| {
             wrap(lcd, 8, y, 224, w::HINT_Y - 2, body, TEXT);
         });
     }

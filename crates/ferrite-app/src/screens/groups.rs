@@ -122,8 +122,8 @@ macro_rules! bt_row {
 
 impl Entry {
     fn parts(self) -> (&'static str, &'static str, &'static str) {
-        let (name, rest) = self.0.split_once('|').unwrap_or((self.0, ""));
-        let (value, help) = rest.split_once('|').unwrap_or((rest, ""));
+        let (name, rest) = ferrite_core::strtab::cut(self.0, "|").unwrap_or((self.0, ""));
+        let (value, help) = ferrite_core::strtab::cut(rest, "|").unwrap_or((rest, ""));
         (name, value, help)
     }
 
@@ -690,6 +690,114 @@ macro_rules! offset {
         }
         core::mem::offset_of!(Settings, $f) as u16
     }};
+}
+
+/// TERM-55: the `i`-th value setting `p` can take, as [`wired`] shows it, read from its table: nothing is changed or
+/// tried. False past the last one, for a typed setting ([`typed`]) and for what isn't a setting.
+#[inline(never)]
+pub(crate) fn choice(app: &App, p: &[u8], i: u8, b: &mut Buf<24>) -> bool {
+    use crate::aprs;
+    *b = Buf::new();
+    let Some(r) = row(p) else { return false };
+    let n = i as usize;
+    let list = |b: &mut Buf<24>, l: &[&str]| l.get(n).map(|t| b.set(t.as_bytes())).is_some();
+    match r.kind {
+        // 0 7 3 2: the owner's own text stands for "Text"
+        Kind::Pick(_) if p == [7, 3, 2] && i == 2 && !app.set.pon_text.is_empty() => b.set(app.set.pon_text.as_bytes()),
+        Kind::Flip(l) => return list(b, l),
+        Kind::Pick(l) if n < l.len() => b.set(l.at(n).as_bytes()),
+        Kind::Round(top, text) if i < top => text(i, b),
+        Kind::Level(lo, hi, step, text) => {
+            let v = lo as u32 + n as u32 * step.max(1) as u32;
+            if v > hi as u32 {
+                return false;
+            }
+            text(v as u8, b);
+        }
+        Kind::Special => match p {
+            [1, 1] => return list(b, &WATCH_TEXT),
+            [1, 2] if i < 12 => resume_text(b, i + 1),
+            // 0.1 ms steps up to 1 ms, then whole ones
+            [3, 1, 3] if i < 19 => {
+                let d = if i < 10 { i + 1 } else { (i - 8) * 10 };
+                let _ = uwrite!(b, "{}.{} ms", d / 10, d % 10);
+            }
+            [4, 2, 2] | [5, 6, 2] | [5, 6, 4] | [5, 7, 1] => return list(b, &ON_OFF),
+            [5, 9, 9] => return list(b, &ON_OFF),
+            [5, 3] => return list(b, &crate::settings::APRS_MODES),
+            [5, 8] => return list(b, &crate::settings::KISS_VIA),
+            [5, 5, 1] if i < 16 => {
+                let _ = uwrite!(b, "{} ", i);
+                b.push(aprs::SSID_NAMES[n].as_bytes());
+            }
+            [5, 5, 2] => match aprs::SYMBOLS.get(n) {
+                Some(s) => b.set(s.0.as_bytes()),
+                None => return false,
+            },
+            [5, 5, 4] => return list(b, &["GPS", "Fixed"]),
+            [5, 5, 6] => return list(b, &aprs::AMBIGUITY_NAMES),
+            [5, 5, 7] => return list(b, &aprs::MIC_E_NAMES),
+            [5, 6, 1] => return app.beacon_choice(n, b),
+            [5, 6, 3] => return list(b, &aprs::POWERS),
+            [5, 6, 5] => return list(b, &aprs::TEXT_EVERY),
+            [5, 6, 6] => return list(b, &aprs::SB_NAMES),
+            [5, 7, 2] => return list(b, &aprs::DIGI_ALIASES),
+            [5, 7, 3] if i <= aprs::DIGI_WAIT_MAX => {
+                let _ = uwrite!(b, "{} s", i);
+            }
+            [5, 9, 1] => match (0..=u8::MAX).filter(|&v| app.aprs_cfg().path_ok(v)).nth(n) {
+                Some(v) => {
+                    let mut c = *app.aprs_cfg();
+                    c.path = v;
+                    b.set(c.path_name());
+                }
+                None => return false,
+            },
+            [5, 9, 3] => {
+                let v = aprs::TXDELAY_MIN as u32 + n as u32 * 5;
+                if v > aprs::TXDELAY_MAX as u32 {
+                    return false;
+                }
+                let _ = uwrite!(b, "{} ms", v * 10);
+            }
+            [5, 9, 4] => return list(b, &aprs::TX_LEVELS),
+            [5, 9, 5] => return list(b, &aprs::FX25_NAMES),
+            [6, 6] if i < 4 => {
+                b.set(CLOCKS[n / 2].as_bytes());
+                if i.is_multiple_of(2) {
+                    b.push(b", GPS");
+                }
+            }
+            [7, 4, 2] if i < 10 => {
+                let _ = uwrite!(b, "{}", i + 1);
+            }
+            [7, 5, 5] => return list(b, &ferrite_core::tonegen::CHIME_NAMES),
+            // (the RM-08 has no Battery Save: it reads Off)
+            [7, 7, 1] if i < if crate::NO_BSAVE { 1 } else { 4 } => {
+                if i == 0 {
+                    b.set(b"Off");
+                } else {
+                    let _ = uwrite!(b, "Level {}", i);
+                }
+            }
+            [7, 7, 2] => return list(b, &LPM_MODES),
+            [8, 8, 1] => return list(b, &crate::settings::TONE_LEVELS),
+            _ => return false,
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// TERM-55: what a setting with no list of values takes, typed.
+pub(crate) fn typed(p: &[u8]) -> Option<&'static str> {
+    Some(match p {
+        [4, 2, 3] | [5, 4] => "a frequency in MHz",
+        [4, 2, 4] => "a capcode up to 2097151, or None",
+        [5, 5, 3] => "up to 40 characters, or None",
+        [5, 9, 2] => "one or two entries like WIDE1-1,WIDE2-1, or None",
+        _ => return None,
+    })
 }
 
 /// Every value each setting can show, with its menu path (tests: the menus' widths).

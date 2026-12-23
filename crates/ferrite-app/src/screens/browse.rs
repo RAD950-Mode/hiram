@@ -95,6 +95,8 @@ struct ViewOf<'a, S: ChannelStore> {
     hidden: bool,
     /// Nearby's rows (the App's, found when the fix or the records changed).
     near: NearList,
+    /// A band with nothing to show ([`shown`], counted once): no list, so nothing searches every channel for a row (CHAN-29.2).
+    empty: bool,
 }
 
 // The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
@@ -104,6 +106,7 @@ use layout::{PICK_ROWS};
 impl<S: ChannelStore> ViewOf<'_, S> {
     fn n(&self) -> u16 {
         match self.view {
+            _ if self.empty => 0,
             0 => self.store.zone_len(self.zone),
             V_RECENT => (0..RECENT_MAX).take_while(|&r| self.recent(r).is_some()).count() as u16,
             V_NEARBY if self.store.data().fix().is_none() => 0,
@@ -113,15 +116,17 @@ impl<S: ChannelStore> ViewOf<'_, S> {
     }
 
     fn keep(&self, i: u16) -> bool {
-        let band = match self.view {
-            2..=V_BANDS => {
-                let (lo, hi) = BAND_VIEWS[self.view as usize - 2];
-                self.store.by_number(i).is_some_and(|c| c.rx >= lo && c.rx < hi)
-            }
-            _ => true,
-        };
+        let band = matches!(self.view, 2..=V_BANDS).then(|| BAND_VIEWS[self.view as usize - 2]);
         // A hidden channel is left out of the lists unless they show hidden ones; Recent lists what was used.
-        band && (self.hidden || self.view == V_RECENT || !self.at(i).is_some_and(|c| c.flags & FLAG_HIDDEN != 0))
+        let all = self.hidden || self.view == V_RECENT;
+        if all && band.is_none() {
+            return true;
+        }
+        // one read for both questions: a pass asks them of every channel (CHAN-29.2)
+        match self.at(i) {
+            Some(c) => band.is_none_or(|(lo, hi)| c.rx >= lo && c.rx < hi) && (all || c.flags & FLAG_HIDDEN == 0),
+            None => band.is_none(),
+        }
     }
 
     fn at(&self, i: u16) -> Option<Channel> {
@@ -174,13 +179,15 @@ fn opened(store: &impl ChannelStore, view: u8, hidden: bool) -> Browse {
 fn view_of<'a, S: ChannelStore>(store: &'a S, b: &Browse, app: &mut App) -> ViewOf<'a, S> {
     let hidden = app.set.show_hidden;
     let near = if b.view == V_NEARBY { app.near_list.fresh(store, hidden) } else { NearList::NONE };
-    ViewOf { store, view: b.view, zone: b.zone, hidden, near }
+    let mut v = ViewOf { store, view: b.view, zone: b.zone, hidden, near, empty: false };
+    v.empty = (2..=V_BANDS).contains(&v.view) && shown(app, &v) == 0;
+    v
 }
 
 /// A view other than Nearby, without the App.
 fn plain_view<'a, S: ChannelStore>(store: &'a S, b: &Browse, hidden: bool) -> ViewOf<'a, S> {
     debug_assert!(b.view != V_NEARBY);
-    ViewOf { store, view: b.view, zone: b.zone, hidden, near: NearList::NONE }
+    ViewOf { store, view: b.view, zone: b.zone, hidden, near: NearList::NONE, empty: false }
 }
 
 /// The picker's rows: the zones that exist, then the views.
@@ -189,7 +196,7 @@ fn picker_n(store: &impl ChannelStore) -> u16 {
 }
 
 fn picker_keep(store: &impl ChannelStore, i: u16) -> bool {
-    i >= store.zones() || store.zone_name(i).is_some()
+    i < picker_n(store)
 }
 
 impl View for Browse {
@@ -340,7 +347,7 @@ impl View for Browse {
                 let mut i = if z == NO_ZONE { n - 1 } else { z as i32 };
                 for _ in 0..n {
                     i = (i + d.signum()).rem_euclid(n);
-                    if i == n - 1 || store.zone_name(i as ZoneId).is_some() {
+                    if i == n - 1 || store.has_zone(i as ZoneId) {
                         break;
                     }
                 }
@@ -401,7 +408,7 @@ fn shown<S: ChannelStore>(app: &mut App, v: &ViewOf<'_, S>) -> u16 {
     if !((2..=V_BANDS).contains(&v.view) || !v.hidden) {
         return n;
     }
-    let key = Mix::new().h(&v.view).h(&v.zone).h(&v.store.data().version()).h(&v.hidden).get() | 1;
+    let key = Mix::new().h(&v.view).h(&v.zone).h(&v.store.chan_version()).h(&v.hidden).get() | 1;
     if app.view_count.0 != key {
         app.view_count = (key, (0..n).filter(|&i| v.keep(i)).count() as u16);
     }
@@ -412,7 +419,7 @@ fn shown<S: ChannelStore>(app: &mut App, v: &ViewOf<'_, S>) -> u16 {
 /// picker counted each band view with a pass of its own on every redraw, 1.6 s a move on a full radio
 /// (sim/tests/limits.rs).
 fn band_counts(app: &mut App, store: &impl ChannelStore) -> [u16; BAND_VIEWS.len()] {
-    let key = store.data().version() | 1 << 31;
+    let key = store.chan_version() | 1 << 31;
     if app.band_counts.0 != key {
         let mut n = [0u16; BAND_VIEWS.len()];
         for c in (0..store.count()).filter_map(|i| store.by_number(i)) {

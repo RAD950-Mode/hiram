@@ -520,13 +520,13 @@ fn command_line_set_and_get() {
     assert!(r.bottom().contains("Timeout: 10 s"), "{}", r.bottom());
     let bl = r.app.set.backlight;
     r.cmd("set 0 7 4 1 7 s");
-    assert!(r.bottom().contains("one of 10 s, 15 s"), "{}", r.bottom());
+    assert!(r.bottom().contains("one of Never, 5 s, 10 s, 15 s"), "{}", r.bottom());
     assert_eq!(r.app.set.backlight, bl, "a refused value changes nothing");
 }
 
 /// TERM-12, DISP-15.1, DISP-16.1, DISP-22, DISP-23, DISP-26, DISP-17.3: every light setting takes `set` by the value
 /// the radio shows (0 7 4 1 to 0 7 4 5 and 0 7 6), for testing the lights over the cable. Brightness stops at 1
-/// and 10, so `set` walks it both ways; a refused level lists 10 to 1 and changes nothing.
+/// and 10, so `set` walks it both ways; a refused level lists 1 to 10 and changes nothing.
 #[test]
 fn set_every_light_setting() {
     let mut r = Rig::main();
@@ -548,7 +548,7 @@ fn set_every_light_setting() {
     let s = &r.app.set;
     assert_eq!((s.backlight, s.brightness, s.tx_light, s.wake_on, s.keypad_light, s.leds), (4, 4, false, 2, 2, 1));
     r.cmd("set 0 7 4 2 11");
-    assert!(r.bottom().contains("one of 10, 9, 8, 7, 6, 5, 4, 3, 2, 1"), "{}", r.bottom());
+    assert!(r.bottom().contains("one of 1, 2, 3, 4, 5, 6, 7, 8, 9, 10"), "{}", r.bottom());
     assert_eq!(r.app.set.brightness, 4, "a refused level changes nothing");
     // Night red: 0 7 4 2 is its own level.
     r.cmd("set 0 7 1 night red");
@@ -583,7 +583,7 @@ fn set_short_forms() {
     assert_eq!(r.app.set.brightness_night, 1, "Night red has its own level");
     let (theme, bs) = (r.app.set.theme, r.app.bsave);
     for (cmd, says) in [
-        ("set 0 7 1 d", "Theme: one of Night red, Cyberpunk, Colour, Dark, Daylight"),
+        ("set 0 7 1 d", "Theme: one of Dark, Daylight, Night red, Cyberpunk, Colour"),
         ("set 0 7 7 1 level", "Battery Save: one of"),
         ("set 0 7 7 1 4", "Battery Save: one of"),
         ("set 0 7 4 1 7", "Timeout: one of"),
@@ -764,7 +764,7 @@ fn command_lists() {
 fn dump_format() {
     let r = Rig::main();
     let d = dump(&r.app, &r.store, &r.dev);
-    assert_eq!(d[0], "# Ferrite dump v1, firmware 0.9.17");
+    assert_eq!(d[0], "# Ferrite dump v1, firmware 0.9.18");
     for l in [
         "set 0 7 1 1 Dark                  # Theme",
         "set 0 7 1 2 Phosphor              # Colour",

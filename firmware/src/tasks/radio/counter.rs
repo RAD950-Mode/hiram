@@ -21,7 +21,7 @@ impl Radio {
         self.tuned = [None; 2]; // the counter, or the engines afterwards, tune them again
         let first = (0..2u8).find(|&n| self.has(n)).unwrap_or(0);
         let both = self.has(0) && self.has(1);
-        self.counter = on.then_some(Counter { both, held: false, chip: first, since: 0, last: None, pair: Default::default() });
+        self.counter = on.then_some(Counter { both, held: false, chip: first, since: 0, last: None, pair: Default::default(), tone: Default::default() });
         self.live.mode = if on { ModeLive::Probe { freq: 0, rssi: -127, tone: 0 } } else { ModeLive::Off };
         speaker(false);
         log(b"counter ", on as u32);
@@ -33,6 +33,9 @@ impl Radio {
     /// `Cause::Auto`: the relay never moves (SAFE-20). If the hold is refused, or with one chip, they take turns.
     pub(super) async fn counter_tick(&mut self, now: u32) {
         let Some(mut c) = self.counter else { return };
+        if c.tone.look().is_some() {
+            return self.counter_look(c, now).await;
+        }
         if c.both {
             if self.tuned[0].is_none() || self.tuned[1].is_none() {
                 self.tune_chip(0, Some((COUNTER_SLOT, COUNTER_TUNE[0]))).await;
@@ -69,10 +72,8 @@ impl Radio {
                     self.chip(n).freq_scan(true);
                 }
             }
-            self.live.mode = match c.pair.shown(now) {
-                Some((freq, rssi)) => ModeLive::Probe { freq, rssi, tone: 0 },
-                None => ModeLive::Probe { freq: 0, rssi: -127, tone: 0 },
-            };
+            let got = c.pair.shown(now);
+            self.counter_shows(&mut c, got, now).await;
             self.counter = Some(c);
             return;
         }
@@ -94,16 +95,18 @@ impl Radio {
                 let rssi = bk.rssi_dbm();
                 if tonegen::counter_chip(got) == Some(n) {
                     if let Some(freq) = c.last.and_then(|l| tonegen::counter_agree(l, got)) {
-                        self.live.mode = ModeLive::Probe { freq, rssi, tone: 0 };
                         log(b"counter khz ", freq / 100);
                         c.since = now; // TSRCH-10.3: only a kept reading holds the turn
+                        self.counter_shows(&mut c, Some((freq, rssi)), now).await;
                     }
                     c.last = Some(got);
                 }
-                self.chip(n).freq_scan(true);
+                if c.tone.look().is_none() {
+                    self.chip(n).freq_scan(true);
+                }
             } else if now.wrapping_sub(c.since) > COUNTER_TURN_MS {
                 bk.freq_scan(false);
-                self.live.mode = ModeLive::Probe { freq: 0, rssi: -127, tone: 0 };
+                self.counter_shows(&mut c, None, now).await;
                 let other = 1 - n;
                 if self.has(other) {
                     self.tune_chip(n, None).await;
@@ -113,6 +116,55 @@ impl Radio {
             }
         }
         self.counter = Some(c);
+    }
+
+    /// What the counter shows (the strongest reading, or nothing) goes to the screen with its tone; a carrier whose
+    /// tone isn't known yet starts a look (TSRCH-18): both chips stop counting and its chip tunes to the channel.
+    /// The band receive selects stay as the counter set them (never the relay, SAFE-20).
+    async fn counter_shows(&mut self, c: &mut Counter, got: Option<(Freq10, i16)>, now: u32) {
+        let Some((freq, rssi)) = got else {
+            c.tone.quiet(now);
+            self.live.mode = ModeLive::Probe { freq: 0, rssi: -127, tone: 0 };
+            return;
+        };
+        if let Some(l) = c.tone.counted(freq, rssi, now) {
+            for n in 0..2u8 {
+                if self.has(n) {
+                    self.chip(n).freq_scan(false);
+                }
+            }
+            self.tune_chip(l.chip, Some((COUNTER_SLOT, l.ch))).await;
+            self.chip(l.chip).af_out(AfOut::Mute);
+            self.chip(l.chip).subtone_off(); // on once the chip has settled (counter_look)
+        }
+        self.live.mode = ModeLive::Probe { freq, rssi, tone: c.tone.tone(freq) };
+    }
+
+    /// A tick of the counter's look for a tone (TSRCH-18), as tone search's; over, the chips count again.
+    async fn counter_look(&mut self, mut c: Counter, now: u32) {
+        let Some(l) = c.tone.look() else { return };
+        if c.tone.settled(now) {
+            radio_chip::tone_probe(&mut self.chip(l.chip));
+        }
+        let (open, word) = self.tone_read(l.chip, &mut c.tone.search);
+        if c.tone.step(open, word, now) {
+            log(b"counter tone ", c.tone.tone(l.raw) as u32);
+            c.pair.touch(l.chip, now);
+            (c.since, c.last) = (now, None);
+            self.tuned = [None; 2]; // both set up to count again on the next tick
+        }
+        self.live.mode = ModeLive::Probe { freq: l.raw, rssi: l.rssi, tone: c.tone.tone(l.raw) };
+        self.counter = Some(c);
+    }
+
+    /// Chip `n`'s noise squelch and what its scanning sub-tone detectors read, a CTCSS reading as the mean of four
+    /// (TSRCH-3.1).
+    fn tone_read(&mut self, n: u8, srch: &mut ferrite_core::tonesearch::Search) -> (bool, Option<u16>) {
+        let mut bk = self.chip(n);
+        let open = bk.status().squelch_open;
+        let (c, d) = bk.subtone_scan();
+        let c = srch.average(open, c);
+        (open, radio_chip::heard_tone(c, d, &ferrite_app::slot::CTCSS, &ferrite_app::slot::DCS))
     }
 
     /// Tone search on or off (TSRCH-1, TSRCH-3): an exclusive mode like the counter; watch and scans pause. Off,
@@ -148,16 +200,13 @@ impl Radio {
             radio_chip::tone_probe(&mut self.chip(n));
             return;
         }
-        let mut bk = self.chip(n);
-        let (rssi, st) = (bk.rssi_dbm(), bk.status());
-        let (c, d) = bk.subtone_scan();
-        let c = srch.average(st.squelch_open, c); // TSRCH-3.1: CTCSS snapped from the mean of four reads
-        let word = radio_chip::heard_tone(c, d, &ferrite_app::slot::CTCSS, &ferrite_app::slot::DCS);
-        if srch.step(st.squelch_open, word) {
+        let rssi = self.chip(n).rssi_dbm();
+        let (open, word) = self.tone_read(n, &mut srch);
+        if srch.step(open, word) {
             log(b"tone found ", srch.found as u32);
         }
         let sl = &mut self.live.slots[s as usize];
-        (sl.rssi, sl.squelch_open) = (rssi, st.squelch_open); // the level, open or closed
+        (sl.rssi, sl.squelch_open) = (rssi, open); // the level, open or closed
         self.live.mode = ModeLive::Probe { freq: f, rssi, tone: srch.found };
         self.tsearch = Some((s, srch));
     }

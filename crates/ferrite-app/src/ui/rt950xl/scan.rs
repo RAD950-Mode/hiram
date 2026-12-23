@@ -111,7 +111,8 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
         let b = &BANDS[band_near(lv.freq)];
         target.push(b"Band ");
         target.push(b.name.as_bytes());
-        let _ = uwrite!(pos, "{} to {} MHz", b.lo / 100_000, b.hi / 100_000);
+        // ("137 to 156 MHz" is a character too long beside "Position" in the 16 px text)
+        let _ = uwrite!(pos, "{}-{} MHz", b.lo / 100_000, b.hi / 100_000);
     }
     let mut hits = Buf::<28>::new();
     let _ = uwrite!(hits, "{}", lv.hits);
