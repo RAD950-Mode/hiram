@@ -213,22 +213,34 @@ fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reser
             }
             5 => {
                 // Same sideband, gain, gate and processor fields as mode 6.
-                // Byte 3 holds the test profile instead of a codec injection frequency.
-                if let [profile] = text {
-                    if let Some(test) = ferrite_core::polar_test::PolarTest::decode(*profile) {
-                        buf.data[..5].copy_from_slice(&[test.lsb() as u8, 10, 0, *profile, if test.cessb() { 0 } else { 0x80 }]);
-                        buf.len = 5;
+                // Byte 3 holds the test profile; optional bytes 5..6 hold bench `cap_sub` and `profile_override`.
+                if let Some(&profile) = text.first() {
+                    if let Some(test) = ferrite_core::polar_test::PolarTest::decode(profile) {
+                        buf.data[..7].copy_from_slice(&[
+                            test.lsb() as u8,
+                            10,
+                            0,
+                            profile,
+                            if test.cessb() { 0 } else { 0x80 },
+                            text.get(1).copied().unwrap_or(0),
+                            text.get(2).copied().unwrap_or(0),
+                        ]);
+                        buf.len = 7;
                     }
                 }
             }
             6 => {
-                // Live Mic Polar EER SSB: data[0]=lsb, data[1]=gain, data[2]=gate, data[3]=inj_hz/10, data[4]=flags|lvl
+                // Live Mic / USB Polar EER SSB:
+                // data[0]=lsb, data[1]=gain, data[2]=gate, data[3]=inj_hz/10, data[4]=flags|lvl,
+                // data[5]=cap_sub (optional), data[6]=profile_override (optional: 0=default, 1=W1Lab, 2=Midpoint, 0xEE=exp8_probe)
                 buf.data[0] = text.first().copied().unwrap_or(0);
                 buf.data[1] = text.get(1).copied().unwrap_or(10);
                 buf.data[2] = text.get(2).copied().unwrap_or(10);
                 buf.data[3] = text.get(3).copied().unwrap_or(0);
                 buf.data[4] = text.get(4).copied().unwrap_or(4);
-                buf.len = 5;
+                buf.data[5] = text.get(5).copied().unwrap_or(0);
+                buf.data[6] = text.get(6).copied().unwrap_or(0);
+                buf.len = 7;
             }
             7 => {
                 // MSK144 meteor scatter: parse standard `TO DE EXTRA` (e.g. `CQ NQ6N EM10`) or free text -> 18-byte FSK tones

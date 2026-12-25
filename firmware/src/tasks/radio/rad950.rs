@@ -986,7 +986,15 @@ impl Radio {
                         g.extend,
                         len,
                         g.param,
-                        [g.data[0], g.data[1], g.data[2], g.data[3], g.data[4]],
+                        [
+                            g.data[0],
+                            g.data[1],
+                            g.data[2],
+                            g.data[3],
+                            g.data[4],
+                            if len >= 6 { g.data[5] } else { 0 },
+                            if len >= 7 { g.data[6] } else { 0 },
+                        ],
                     ))
                 } else {
                     None
@@ -997,14 +1005,14 @@ impl Radio {
         };
         let flea = (power_flea & 0x80) != 0;
         let power = (power_flea & 0x03).min(2);
-        let [side, _, _, inj_hz_10, flags_lvl] = polar_config;
-        let lsb = side != 0;
+        let [_side, _, _, inj_hz_10, flags_lvl, _, _] = polar_config;
         let polar_mic = mode == afskbk::AUX_POLAR_MIC;
         let polar = polar_mic || mode == afskbk::AUX_POLAR_SSB;
         if freq < mhz(18) || freq > mhz(520) {
             return true;
         }
-        let clock_locked = polar && flags_lvl & 0x80 == 0 && crate::hal::clock::mhz() < 200;
+        // 12 kHz Polar EER Physics-DPD (both Linear and DX Voice) requires 240 MHz (`clock::TOP`).
+        let clock_locked = polar && crate::hal::clock::mhz() < 200;
         let codec_unavailable = polar_mic && flags_lvl & 0x40 == 0 && self.chips != 0b11;
         if clock_locked || codec_unavailable {
             if self.rad950.is_some() {
@@ -1047,44 +1055,41 @@ impl Radio {
                 refused = true;
                 break 'tx false;
             }
-            // Pre-shift PLL down by exact `(246 + eff_m0) * mult * slope` for high-exponent modes
-            // (`exp=5..7`: Live Mic Polar SSB, MSK144, ISCAT-A/B, JT4F/G) so Tone 0 / suppressed carrier
-            // lands dead-on `freq` (`±10 Hz`) with zero RIT needed!
-            // The legacy test center (128 at exp=6) now selects voice's asymmetric exp=7 window.
-            let eff_m0 = if polar && (m0 == 0 || (!polar_mic && m0 == 128)) {
-                if lsb { 216 } else { 40 }
+            // Pre-shift PLL down so Tone 0 / suppressed carrier lands dead-on `freq` (`±10 Hz`).
+            // 12 kHz Polar EER SSB uses centered `exp = 8, m0 = 128` with the reconciled silicon law
+            // `(256 + m0) * 62.48% * 100 * slope_1e4` (`22.567 Hz/LSB` at `slope = 3612`).
+            let eff_m0 = if polar { 128 } else { m0 };
+            let slope = crate::chan::REG40_SLOPE_1E4
+                .load(core::sync::atomic::Ordering::Relaxed)
+                .clamp(2_500, 5_000);
+            let shift_10hz: u32 = if polar {
+                ferrite_core::uft8::polar_phys::polar_exp8_shift_10hz(eff_m0, slope)
             } else {
-                m0
-            };
-            let high_exp_mult: u64 = if polar {
-                32
-            } else if mode == afskbk::AUX_MSK144 {
-                16
-            } else if mode == afskbk::AUX_ISCAT {
-                if (param & 0x8000) != 0 { 32 } else { 16 }
-            } else if mode == afskbk::AUX_JT4 {
-                match param {
-                    0 => 0,
-                    1 => 8,
-                    _ => 16,
+                let high_exp_mult: u64 = if mode == afskbk::AUX_MSK144 {
+                    16
+                } else if mode == afskbk::AUX_ISCAT {
+                    if (param & 0x8000) != 0 { 32 } else { 16 }
+                } else if mode == afskbk::AUX_JT4 {
+                    match param {
+                        0 => 0,
+                        1 => 8,
+                        _ => 16,
+                    }
+                } else {
+                    0
+                };
+                if high_exp_mult != 0 {
+                    // Bench-measured REG_40 pedestal: 246 at exp=7 (32x), 248 at exp=6 (16x)
+                    let ped: u64 = if high_exp_mult == 16 { 248 } else { 246 };
+                    let off_hz = ((ped + eff_m0 as u64) * high_exp_mult * (slope as u64) + 5_000) / 10_000;
+                    ((off_hz + 5) / 10) as u32
+                } else {
+                    0
                 }
-            } else {
-                0
-            };
-            let shift_10hz: u32 = if high_exp_mult != 0 {
-                let slope = crate::chan::REG40_SLOPE_1E4
-                    .load(core::sync::atomic::Ordering::Relaxed)
-                    .clamp(2_500, 5_000) as u64;
-                // Bench-measured REG_40 pedestal: 246 at exp=7 (32x), 248 at exp=6 (16x) -> ±15 Hz accuracy!
-                let ped: u64 = if high_exp_mult == 16 { 248 } else { 246 };
-                let off_hz = ((ped + eff_m0 as u64) * high_exp_mult * slope + 5_000) / 10_000;
-                ((off_hz + 5) / 10) as u32
-            } else {
-                0
             };
             let now = now_ms() as u32;
 
-            let (pa_live, saved) = if flea {
+            let (pa_live, high_pa, saved) = if flea {
                 // Flea-power bench mode: DAC2 = 0 V, zero external TX selects raised.
                 crate::hal::pa::zero();
                 let mut st = Steps::default();
@@ -1117,7 +1122,7 @@ impl Radio {
                     bk.write(0x50, radio_chip::REG50_TX);
                     bk.write(bk4829::reg::PA, 0xFFBF);
                 }
-                (0u8, radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, false))
+                (0u8, 0u8, radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, false))
             } else {
                 if let Some(c) = crate::chan::TX_CAL.try_take() {
                     (self.tx.cal, self.tx.gauge) = c;
@@ -1174,12 +1179,13 @@ impl Radio {
                     break 'tx true;
                 }
                 let narrow = self.tx.narrow;
-                (pa, radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, narrow))
+                let hi_pa = self.tx.cal.and_then(|c| c.dac(f, 2)).unwrap_or(pa);
+                (pa, hi_pa, radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, narrow))
             };
             if polar_mic && (flags_lvl & 0x40) == 0 {
                 self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
             }
-            if !self.aux_dig_live_start(gen, n, mode, eff_m0, pa_live, flea, len, param, polar_config, saved) {
+            if !self.aux_dig_live_start(gen, n, mode, eff_m0, pa_live, high_pa, flea, len, param, polar_config, saved) {
                 self.bk_mute_tx(n);
                 radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
                 break 'tx true;

@@ -583,6 +583,16 @@ fn describe<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         l.push(b" call=");
         q(l, b.call.as_bytes());
     }
+    #[cfg(feature = "flavour-hiram")]
+    {
+        let run = ferrite_core::uft8::polar_phys::PHYS_RUN.load(core::sync::atomic::Ordering::Relaxed);
+        if run != 0 {
+            if let Some(l) = d.ln() {
+                l.push(b"physdpd");
+                kn(l, "run", run);
+            }
+        }
+    }
     if let Some(t) = app.toast {
         if let Some(l) = d.ln() {
             l.push(if t.center { b"popup ".as_slice() } else { b"toast " });

@@ -18,9 +18,9 @@ use ferrite_radio::chip::{Ft8Saved, Rad950Saved};
 
 /// Latched when `AUX_POLAR_MIC` hits its `max_ms` schedule ceiling so `afsk_bk_halt_mode` records abort_reason=2.
 static VOICE_TX_TIMEOUT_HIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-/// Radio-task-owned `21.33 ms` real-time short-lookahead `PolarOla128` (`i16` SIMD `udsp::fft::cfft`)
-/// for live microphone / live CESSB Polar EER SSB (`1,328 B` `.bss`, 0 B stack frame in `init_radio`).
-static mut POLAR_OLA: ferrite_core::uft8::PolarOla128 = ferrite_core::uft8::PolarOla128::new_zeroed();
+/// Radio-task-owned 12 kHz Physics-DPD Polar EER SSB state (`~640 B` `.bss`, `0 B` stack frame in `init_radio`).
+static mut POLAR_PHYS: ferrite_core::uft8::polar_phys::PolarPhysDpd =
+    ferrite_core::uft8::polar_phys::PolarPhysDpd::new_zeroed();
 /// Active digital-TX tone buffer (RAD950 110 / FT8 79 / WSPR 162 symbols), accessed exclusively from the Radio task.
 /// Kept out of `RunMode` so `BkRun` stays ~44 B instead of ~208 B (saves ~164 B stack & 400 B/tick copies in `afsk_bk_edge`).
 static mut LIVE_TONES: [u8; ferrite_core::uwspr::N_SYMBOLS] = [0; ferrite_core::uwspr::N_SYMBOLS];
@@ -170,12 +170,11 @@ enum RunMode {
         reg30: u16,
         reg36: u16,
         pause_ticks: u8,
-        /// BK4829 internal TX driver mute state for `AUX_POLAR_MIC`: 0=live, 1=REG_36 muted, 2=REG_36+REG_30 muted.
+        /// BK4829 internal TX driver mute state for Polar EER SSB: 0=live, 1=REG_36 muted, 2=REG_30 pre-REG_40, 3=both muted.
         drv_state: u8,
-        /// When true (`cessb` enabled on `AUX_POLAR_MIC`), route 6 kHz PCM through `PolarOla128` (`21.3 ms`).
-        use_ola: bool,
+        /// Bench 5-mantissa settled `REG_40 exp = 8` frequency probe (`polar_config[6] == 0xEE`).
+        exp8_probe: bool,
         input: PolarInput,
-        lsb: bool,
         len: u16,
         param: u16,
         saved: Ft8Saved,
@@ -250,10 +249,11 @@ impl Radio {
         mode: u8,
         m0: u8,
         base_pa: u8,
+        high_pa: u8,
         flea: bool,
         len: u16,
         param: u16,
-        polar_config: [u8; 5],
+        polar_config: [u8; 7],
         saved: Ft8Saved,
     ) -> bool {
         if gen != 0 && crate::chan::aux_dig_cancelled(gen) {
@@ -265,20 +265,21 @@ impl Radio {
             AUX_FMHELL => (9_796, 3),      // 8.163 ms/px (122.5 px/s, 105 Hz shift on exp=3)
             AUX_RTTY => (13_200, 3),       // 11.000 ms/half-bit (45.45 baud 1.5-stop, 170 Hz shift on exp=3)
             AUX_QRSS => (30_000, 2),       // 25.000 ms/tick (param * 40 ticks/unit, 4 Hz shift on exp=2)
-            AUX_POLAR_SSB | AUX_POLAR_MIC => (200, 7), // 6 kHz, ~11.56 Hz/LSB
+            AUX_POLAR_SSB | AUX_POLAR_MIC => (100, 8), // exact 12,000 Hz (83.33 us/tick), exp=8 (~22.57 Hz/LSB)
             AUX_MSK144 => (600, 6),        // exact 2,000.000 bps (500 us/bit, ±500 Hz = 1000 Hz shift on exp=6)
             AUX_ISCAT => (27_864, if (param & 0x8000) != 0 { 7 } else { 6 }), // 23.220 ms/tick (ISCAT-B 1x, ISCAT-A 2x)
             AUX_JT4 => (27_429, match param { 0 => 2, 1 => 5, _ => 6 }), // 22.8575 ms/tick (10x = 228.575 ms = 4.375 baud)
             AUX_HSCW => (if (param & 0x8000) != 0 { 3_600 } else { 7_200 }, 2), // 3 ms (2000 lpm) or 6 ms (1000 lpm) dits
             _ => (2_400, 2),
         };
-        let mut use_ola = false;
         let polar = matches!(mode, AUX_POLAR_SSB | AUX_POLAR_MIC);
         let mut input = PolarInput::Mic;
-        let mut lsb = false;
+        let mut exp8_probe = false;
+        let mut eff_base_pa = base_pa;
         if polar {
-            let [side, gain, gate, profile, flags] = polar_config;
-            lsb = side != 0;
+            use ferrite_core::uft8::polar_phys::{PolarMode, PolarProfile, PHYS_RUN};
+            let [side, gain, gate, profile, flags, cap_sub, prof_ovr] = polar_config;
+            let lsb = side != 0;
             let usb_voice = mode == AUX_POLAR_MIC && flags & 0x40 != 0;
             if mode == AUX_POLAR_SSB {
                 let Some(test) = PolarTest::decode(profile) else { return false };
@@ -289,17 +290,29 @@ impl Radio {
                 }
                 input = PolarInput::Usb;
             }
-            use_ola = flags & 0x80 == 0;
-            // Recheck after asynchronous key-up. Never silently change the requested processor.
-            if use_ola && crate::hal::clock::mhz() < 200 {
+            // Recheck after asynchronous key-up. Never silently run 12 kHz Polar DPD below 200 MHz.
+            if crate::hal::clock::mhz() < 200 {
                 return false;
             }
-            if use_ola {
-                // SAFETY: `POLAR_OLA` is accessed exclusively from the Radio task (`aux_dig_live_start` / `afsk_bk_edge`).
-                unsafe { (*core::ptr::addr_of_mut!(POLAR_OLA)).reset(!lsb) };
-            } else {
-                self.tx.polar_ssb = ferrite_core::uft8::PolarSsbMod::new_cessb(!lsb, false);
+            let p_mode = if flags & 0x80 == 0 { PolarMode::DxVoice } else { PolarMode::Linear };
+            let p_prof = PolarProfile::from_override(prof_ovr);
+            exp8_probe = mode == AUX_POLAR_MIC && prof_ovr == 0xEE;
+            let cap_pa = if flea { 0 } else { base_pa.saturating_sub(cap_sub) };
+            eff_base_pa = cap_pa;
+            // Verified 128/128 PASS down to 400 ns on both W1LAB & rt950-5; always restored to WRITE_NS on halt.
+            self.wire.set_fast_write_ns(600);
+            // SAFETY: `POLAR_PHYS` is accessed exclusively from the Radio task (`aux_dig_live_start` / `afsk_bk_edge`).
+            unsafe {
+                (*core::ptr::addr_of_mut!(POLAR_PHYS)).reset(p_mode, p_prof, !lsb, gate, cap_pa, high_pa);
             }
+            PHYS_RUN.store(
+                (p_mode as u32)
+                    | ((p_prof as u32) << 4)
+                    | (u32::from(cap_pa) << 8)
+                    | (u32::from(high_pa) << 16)
+                    | (u32::from(exp8_probe) << 24),
+                Relaxed,
+            );
             self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(gain, gate);
             self.tx.polar_err_1e4 = 0;
             if mode == AUX_POLAR_SSB {
@@ -332,16 +345,15 @@ impl Radio {
                 m0,
                 exp,
                 last_m: m0,
-                base_pa,
-                last_pa: if flea || polar { 0 } else { base_pa },
+                base_pa: eff_base_pa,
+                last_pa: if flea || polar { 0 } else { eff_base_pa },
                 flea,
                 reg30,
                 reg36,
                 pause_ticks: 0,
                 drv_state,
-                use_ola,
+                exp8_probe,
                 input,
-                lsb,
                 len,
                 param,
                 saved,
@@ -523,9 +535,8 @@ impl Radio {
                     reg36,
                     pause_ticks,
                     drv_state,
-                    use_ola,
+                    exp8_probe,
                     input,
-                    lsb,
                     len,
                     param,
                     ..
@@ -623,38 +634,16 @@ impl Radio {
                             }
                         }
                         AUX_POLAR_SSB | AUX_POLAR_MIC => {
-                            // Test duration uses half-ms units. Live voice uses ms with a 60 s backstop.
-                            let max_steps = match *input {
-                                PolarInput::Test(_) => PolarTest::steps(*param),
-                                _ if *param == 0 => 360_000,
-                                _ => u32::from(*param) * 6,
-                            };
-                            if step < max_steps {
-                                let pcm = match *input {
-                                    PolarInput::Test(test) => test.pcm(step),
-                                    PolarInput::Usb => ferrite_app::link::voice_tx_pop()
-                                        .map(ferrite_core::rxaudio::ulaw_decode)
-                                        .unwrap_or(0),
-                                    PolarInput::Mic => {
-                                        let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2);
-                                        self.tx.polar_mic.sample_pcm(raw)
-                                    }
-                                };
-                                let (env, df_hz) = if *use_ola {
-                                    // SAFETY: single-threaded Radio task access only.
-                                    unsafe { (*core::ptr::addr_of_mut!(POLAR_OLA)).step_6k(pcm) }
-                                } else {
-                                    self.tx.polar_ssb.step_6k(pcm)
-                                };
-                                let pa = self.tx.polar_mic.pa_dac(*base_pa, env);
-                                // Guarantee AT MOST ONE BK4829 SPI write per 167 us 6 kHz edge (0 missed ticks):
-                                //   Mute:   tick 24 (4.0 ms) -> REG_36=0 (state 1), tick 25 -> REG_30 mute (state 3).
-                                //   Unmute: tick 0 -> REG_30 restore (state 2), tick 1 -> REG_40 frequency (state 1),
-                                //           tick 2 -> REG_36 restore + DAC2 pa (state 0, zero 0 Hz onset thump!).
-                                let mut spi_used = false;
-                                if !*flea {
-                                    if pa > 0 {
-                                        *pause_ticks = 0;
+                            if *exp8_probe {
+                                // Bench-only 5-mantissa settled REG_40 exp=8 calibration probe (0.90 s @ 12 kHz):
+                                // 6 x 150 ms blocks: exp=8 m={16, 64, 128, 192, 240}, then exp=7 m=101 reference.
+                                const BLOCKS: [(u8, u8); 6] = [(8, 16), (8, 64), (8, 128), (8, 192), (8, 240), (7, 101)];
+                                const BLOCK_TICKS: u32 = 1_800; // 150 ms @ 12 kHz
+                                let total = (BLOCKS.len() as u32) * BLOCK_TICKS;
+                                if step < total {
+                                    let pa12 = ((u16::from(*base_pa) << 4) * 3) / 4;
+                                    let mut spi_used = false;
+                                    if !*flea {
                                         match *drv_state {
                                             3 => {
                                                 *drv_state = 2;
@@ -663,70 +652,126 @@ impl Radio {
                                             }
                                             2 => {
                                                 *drv_state = 1;
-                                                // Let the `REG_40` write below park frequency before `REG_36` turns on.
                                             }
                                             1 => {
                                                 *drv_state = 0;
                                                 self.chip(chip).write(bk4829::reg::PA, *reg36);
-                                                *last_pa = pa;
-                                                crate::hal::pa::set(pa);
+                                                crate::hal::pa::set12(pa12, false);
                                                 spi_used = true;
                                             }
-                                            _ => {
-                                                if pa != *last_pa {
-                                                    *last_pa = pa;
-                                                    crate::hal::pa::set(pa);
+                                            _ => {}
+                                        }
+                                    }
+                                    if !spi_used {
+                                        let blk = (step / BLOCK_TICKS) as usize;
+                                        let (be, bm) = BLOCKS[blk];
+                                        if be != *exp || bm != *last_m {
+                                            *exp = be;
+                                            *last_m = bm;
+                                            radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), be, bm);
+                                            run.writes += 1;
+                                        }
+                                    }
+                                } else {
+                                    finished = true;
+                                }
+                            } else {
+                                // Test duration uses half-ms units (6 kHz steps * 2 = 12 kHz steps).
+                                // Live voice uses ms with a 60 s backstop (`12` ticks/ms @ 12 kHz).
+                                let max_steps = match *input {
+                                    PolarInput::Test(_) => PolarTest::steps(*param) * 2,
+                                    _ if *param == 0 => 720_000,
+                                    _ => u32::from(*param) * 12,
+                                };
+                                if step < max_steps {
+                                    let odd_tick = (step & 1) != 0;
+                                    let pcm = if odd_tick {
+                                        0
+                                    } else {
+                                        match *input {
+                                            PolarInput::Test(test) => test.pcm(step >> 1),
+                                            PolarInput::Usb => ferrite_app::link::voice_tx_pop()
+                                                .map(ferrite_core::rxaudio::ulaw_decode)
+                                                .unwrap_or(0),
+                                            PolarInput::Mic => {
+                                                let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2);
+                                                self.tx.polar_mic.sample_pcm(raw)
+                                            }
+                                        }
+                                    };
+                                    // SAFETY: single-threaded Radio task access only.
+                                    let (pa12, df_comp, muted) =
+                                        unsafe { (*core::ptr::addr_of_mut!(POLAR_PHYS)).step_pcm(pcm, odd_tick) };
+                                    // Guarantee AT MOST ONE BK4829 SPI write per 83.3 us 12 kHz edge (0 missed ticks):
+                                    //   Mute:   tick 48 (4.0 ms) -> REG_36=0 (state 1), tick 49 -> REG_30 mute (state 3).
+                                    //   Unmute: tick 0 -> REG_30 restore (state 2), tick 1 -> REG_40 park (state 1),
+                                    //           tick 2 -> REG_36 restore + continuous 12-bit DAC2 (state 0, zero onset thump).
+                                    let mut spi_used = false;
+                                    if !*flea {
+                                        if !muted {
+                                            *pause_ticks = 0;
+                                            match *drv_state {
+                                                3 => {
+                                                    *drv_state = 2;
+                                                    self.chip(chip).write(bk4829::reg::POWER, *reg30);
+                                                    spi_used = true;
+                                                }
+                                                2 => {
+                                                    *drv_state = 1;
+                                                }
+                                                1 => {
+                                                    *drv_state = 0;
+                                                    self.chip(chip).write(bk4829::reg::PA, *reg36);
+                                                    crate::hal::pa::set12(pa12, false);
+                                                    spi_used = true;
+                                                }
+                                                _ => {
+                                                    // Continuous 12-bit DAC2 (`EN2=1, D2OBDIS=0`; never toggles PA5 to OutPp)
+                                                    crate::hal::pa::set12(pa12, false);
+                                                }
+                                            }
+                                        } else {
+                                            crate::hal::pa::set12(0, false);
+                                            if *drv_state < 3 {
+                                                *pause_ticks = pause_ticks.saturating_add(1);
+                                                if *drv_state == 0 && *pause_ticks >= 48 {
+                                                    *drv_state = 1;
+                                                    self.chip(chip).write(bk4829::reg::PA, 0x0000);
+                                                    spi_used = true;
+                                                } else if (*drv_state == 1 || *drv_state == 2) && *pause_ticks >= 49 {
+                                                    *drv_state = 3;
+                                                    self.chip(chip).write(bk4829::reg::POWER, *reg30 & !0x4008);
+                                                    spi_used = true;
                                                 }
                                             }
                                         }
-                                    } else {
-                                        if *last_pa != 0 {
-                                            *last_pa = 0;
-                                            crate::hal::pa::zero();
-                                        }
-                                        if *drv_state < 3 {
-                                            *pause_ticks = pause_ticks.saturating_add(1);
-                                            if *drv_state == 0 && *pause_ticks >= 24 {
-                                                *drv_state = 1;
-                                                self.chip(chip).write(bk4829::reg::PA, 0x0000);
-                                                spi_used = true;
-                                            } else if (*drv_state == 1 || *drv_state == 2) && *pause_ticks >= 25 {
-                                                *drv_state = 3;
-                                                self.chip(chip).write(bk4829::reg::POWER, *reg30 & !0x4008);
-                                                spi_used = true;
-                                            }
-                                        }
                                     }
+                                    let m = ferrite_core::uft8::polar_phys::polar_reg40_step_12k_exp8(
+                                        df_comp,
+                                        *m0,
+                                        slope,
+                                        &mut self.tx.polar_err_1e4,
+                                        if spi_used { Some(*last_m) } else { None },
+                                    );
+                                    if !spi_used && m != *last_m {
+                                        *last_m = m;
+                                        radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
+                                        run.writes += 1;
+                                    }
+                                    if (step & 255) == 0 {
+                                        self.live.tx.mic =
+                                            unsafe { (*core::ptr::addr_of!(POLAR_PHYS)).level() } >> 1;
+                                    }
+                                    if (step & 511) == 511 {
+                                        let sw = self.tx.polar_mic.take_swing();
+                                        crate::chan::TONE_CAL_LIVE_DHZ.store(sw, Relaxed);
+                                    }
+                                } else {
+                                    if matches!(input, PolarInput::Usb) {
+                                        VOICE_TX_TIMEOUT_HIT.store(true, Relaxed);
+                                    }
+                                    finished = true;
                                 }
-                                // Closed-loop 6 kHz phase tracker + 1st-order phase sigma-delta (`REG_40`, `exp = 7`):
-                                // align `df_hz` to the `DAC2` PCB RC group delay (`4` ticks = `0.67 ms`) and preserve
-                                // exact phase across zero-crossing rail clips and skipped SPI ticks.
-                                let df_aligned = self.tx.polar_mic.delay_df(df_hz);
-                                let m = ferrite_core::uft8::polar_reg40_step_6k_phase(
-                                    df_aligned,
-                                    *lsb,
-                                    *m0,
-                                    slope,
-                                    &mut self.tx.polar_err_1e4,
-                                    if spi_used { Some(*last_m) } else { None },
-                                );
-                                if !spi_used && m != *last_m {
-                                    *last_m = m;
-                                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(chip), *exp, m);
-                                    run.writes += 1;
-                                }
-                                if (step & 127) == 0 {
-                                    self.live.tx.mic = self.tx.polar_mic.level() >> 1;
-                                }
-                                if (step & 255) == 255 {
-                                    let sw = self.tx.polar_mic.take_swing();
-                                    crate::chan::TONE_CAL_LIVE_DHZ.store(sw, Relaxed);
-                                }
-                            } else {
-                                if matches!(input, PolarInput::Usb) {
-                                    VOICE_TX_TIMEOUT_HIT.store(true, Relaxed);
-                                }
-                                finished = true;
                             }
                         }
                         AUX_MSK144 => {
@@ -877,8 +922,9 @@ impl Radio {
         crate::hal::edge::stop();
         critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = None);
         EDGE.reset();
+        self.wire.set_speeds(bk4829::wire::READ_NS, bk4829::wire::WRITE_NS);
         if let RunMode::AuxDigLive { input: PolarInput::Test(_), param, .. } = run.mode {
-            ferrite_app::link::polar_test_end(run.sent > PolarTest::steps(param), run.missed);
+            ferrite_app::link::polar_test_end(run.sent > PolarTest::steps(param) * 2, run.missed);
         }
         if was_voice {
             let reason = if VOICE_TX_TIMEOUT_HIT.swap(false, Relaxed) { 2 } else { abort_reason };

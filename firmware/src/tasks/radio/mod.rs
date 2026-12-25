@@ -660,13 +660,10 @@ struct Tx {
     /// TMR5 BK4829 tone/PLL step run (`afsk-bk` in bench builds, RAD950 live TX in Hiram `tx` builds).
     #[cfg(any(feature = "bench", feature = "flavour-hiram"))]
     bk: Option<afskbk::BkRun>,
-    /// Streaming Hilbert FIR Polar EER SSB modulator (`AUX_POLAR_SSB` / `AUX_POLAR_MIC`, 48 B).
-    #[cfg(feature = "flavour-hiram")]
-    polar_ssb: ferrite_core::uft8::PolarSsbMod,
-    /// Live microphone DC-blocker + MOSFET PA linearization front-end (`AUX_POLAR_MIC`, 24 B).
+    /// Live microphone DC-blocker + ADC gain front-end (`AUX_POLAR_MIC`, 24 B).
     #[cfg(feature = "flavour-hiram")]
     polar_mic: ferrite_core::uft8::PolarMicFrontEnd,
-    /// 1st-order sigma-delta phase-error accumulator (`1e-4 Hz`) eliminating `exp=7` REG_40 quantization rasp.
+    /// Closed-loop wrapped `REG_40` phase-error accumulator (`1e-4 Hz`, `12 kHz exp = 8`).
     #[cfg(feature = "flavour-hiram")]
     polar_err_1e4: i32,
     /// TERM-34 `txtest suite` while it runs (`suite`).
@@ -962,16 +959,23 @@ impl Radio {
         let acars_on = self.acars.is_some();
         #[cfg(feature = "flavour-hiram")]
         let acars_on = false;
+        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+        let polar_tx = self.polar_active()
+            || (crate::chan::VOICE_TX_STREAMING.load(core::sync::atomic::Ordering::Relaxed)
+                && self.path.keyed().is_some());
+        #[cfg(not(all(feature = "tx", feature = "flavour-hiram")))]
+        let polar_tx = false;
         let mut at = self
             .save
             .deadline()
-            .filter(|_| self.hf.is_none() && !hiram_mode && !bfo_or_subhz)
+            .filter(|_| !polar_tx && self.hf.is_none() && !hiram_mode && !bfo_or_subhz)
             .unwrap_or(u64::MAX);
         #[cfg(feature = "flavour-hiram")]
         let rtcw_tx_fast = self.rtcw.is_some_and(|c| c.tx_active && c.pa_target > 0);
         #[cfg(not(feature = "flavour-hiram"))]
         let rtcw_tx_fast = false;
-        let tick_at = (!self.save.asleep()
+        let tick_at = (polar_tx
+            || !self.save.asleep()
             || self.kept() != 0
             || self.hf.is_some()
             || self.sat.is_some()
@@ -1114,7 +1118,6 @@ fn init_radio_in_place(
             #[cfg(feature = "bench")] test_extra: _,
             #[cfg(feature = "bench")] test_playing: _,
             #[cfg(any(feature = "bench", feature = "flavour-hiram"))] bk: _,
-            #[cfg(feature = "flavour-hiram")] polar_ssb: _,
             #[cfg(feature = "flavour-hiram")] polar_mic: _,
             #[cfg(feature = "flavour-hiram")] polar_err_1e4: _,
             #[cfg(feature = "bench")] suite: _,
@@ -1300,8 +1303,6 @@ fn init_radio_in_place(
             addr_of_mut!((*tx).test_playing).write(false);
             #[cfg(any(feature = "bench", feature = "flavour-hiram"))]
             addr_of_mut!((*tx).bk).write(None);
-            #[cfg(feature = "flavour-hiram")]
-            addr_of_mut!((*tx).polar_ssb).write(ferrite_core::uft8::PolarSsbMod::new(true));
             #[cfg(feature = "flavour-hiram")]
             addr_of_mut!((*tx).polar_mic).write(ferrite_core::uft8::PolarMicFrontEnd::new(10, 10));
             #[cfg(feature = "flavour-hiram")]

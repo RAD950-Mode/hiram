@@ -338,12 +338,11 @@ impl Radio {
         self.ldo_on(n);
         self.tuned[n as usize] = Some((SAT_SLOT, f));
         self.tx_take(n); // TX-49.2: DTMF detection, SAME or the pager on the uplink's chip off
-        let slope = crate::chan::REG40_SLOPE_1E4.load(core::sync::atomic::Ordering::Relaxed).clamp(2_500, 5_000) as u64;
-        // Inverting linear transponders (RS-44, FO-29, AO-7B, CAS-4) use LSB uplink (`eff_m0 = 216`).
-        let sat_m0: u8 = 216;
+        let slope = crate::chan::REG40_SLOPE_1E4.load(core::sync::atomic::Ordering::Relaxed).clamp(2_500, 5_000);
+        // Inverting linear transponders (RS-44, FO-29, AO-7B, CAS-4) use LSB uplink (`exp = 8, m0 = 128`).
+        let sat_m0: u8 = 128;
         let tx_f = if polar_ssb {
-            let off_hz = ((246 + sat_m0 as u64) * 32 * slope + 5_000) / 10_000;
-            f.saturating_sub(((off_hz + 5) / 10) as u32)
+            f.saturating_sub(ferrite_core::uft8::polar_phys::polar_exp8_shift_10hz(sat_m0, slope))
         } else if r.linear {
             f.saturating_sub(5)
         } else {
@@ -375,17 +374,18 @@ impl Radio {
         self.live.tx.keyed = true;
         if polar_ssb {
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), sat_m0, false);
+            let high_pa = self.tx.cal.and_then(|c| c.dac(f, 2)).unwrap_or(pa);
             // Pass the satellite plan directly. It does not own the auxiliary staging buffer.
-            let polar_config = [1, 10, 12, 0, 4]; // LSB, gain, gate, no injection, CESSB+
+            let polar_config = [1, 10, 12, 0, 4, 0, 0]; // LSB, gain, gate, live mic, DX Voice (V11), cap_sub=0, default profile
             self.start_polar_mic_codec(n, 0, 0).await;
-            if !self.aux_dig_live_start(0, n, afskbk::AUX_POLAR_MIC, sat_m0, pa, false, 5, 0, polar_config, saved) {
+            if !self.aux_dig_live_start(0, n, afskbk::AUX_POLAR_MIC, sat_m0, pa, high_pa, false, 7, 0, polar_config, saved) {
                 self.bk_mute_tx(n);
                 radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
                 self.sat_unkey().await;
                 return self.refuse(SAT_SLOT, Refusal::Locked);
             }
         } else if r.linear {
-            let m_mid = ((500_000 + slope / 2) / slope).clamp(10, 245) as u8;
+            let m_mid = ((500_000u64 + slope as u64 / 2) / slope as u64).clamp(10, 245) as u8;
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), m_mid, false);
             if let Some(sr) = self.sat.as_mut() {
                 sr.subhz_base = tx_f;
