@@ -71,6 +71,13 @@ impl<K: OutPin, S: IoPin, D: Delay> ThreeWire<K, S, D> {
         (self.rd, self.wr) = (rd.max(1000), wr.max(1000));
     }
 
+    /// Lower the write half-period (`wr >= 250 ns`) for high-rate write-only modulation bursts (e.g. 12 kHz
+    /// Polar EER `REG_40` updates, verified down to 400 ns); callers must restore [`WRITE_NS`] via [`set_speeds`]
+    /// on burst halt. Read half-period is unchanged.
+    pub fn set_fast_write_ns(&mut self, wr: u32) {
+        self.wr = wr.max(250);
+    }
+
     fn address(&mut self, out: u8) {
         self.sda.drive(true);
         for i in (0..8).rev() {

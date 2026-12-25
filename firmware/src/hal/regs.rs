@@ -132,6 +132,10 @@ pub const DAC_CTRL_CH2_MASK: u32 = 0xFFFF_0000;
 #[cfg(feature = "tx")]
 pub const DAC_CTRL_EN2: u32 = 1 << 16;
 #[cfg(feature = "tx")]
+pub const DAC_CTRL_D2OBDIS: u32 = 1 << 17;
+#[cfg(feature = "tx")]
+pub const DAC_DHR12R2: u32 = DAC + 0x14;
+#[cfg(feature = "tx")]
 pub const DAC_DHR8R2: u32 = DAC + 0x1C;
 
 // Timers (STM32F1 TIM layout): TMR2-5 general purpose, TMR6 / TMR7 basic, TMR8 advanced

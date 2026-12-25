@@ -24,6 +24,24 @@ pub fn set(v: u8) {
     pin(GPIOA, 5).config(Mode::Analog);
 }
 
+/// 12-bit continuous PA drive (`0..=4095`) on DAC2 (`PA5`) WITHOUT disabling `DAC_CTRL_EN2` or
+/// toggling `PA5` to digital `OutPp` when `v12 == 0`. Honors `DRY_TX`.
+pub fn set12(v12: u16, obdis: bool) {
+    if crate::chan::DRY_TX.load(core::sync::atomic::Ordering::SeqCst) {
+        return zero();
+    }
+    let v12 = v12.min(4095);
+    critical_section::with(|_| {
+        super::modify_shared(CRM_APB1EN, 0, CRM_APB1_DAC);
+        modify(CRM_APB1RST, CRM_APB1_DAC, 0);
+        wr(DAC_DHR12R2, v12 as u32);
+        let set_bits = DAC_CTRL_EN2 | if obdis { DAC_CTRL_D2OBDIS } else { 0 };
+        let clr_bits = if obdis { 0 } else { DAC_CTRL_D2OBDIS };
+        modify(DAC_CTRL, clr_bits, set_bits);
+    });
+    pin(GPIOA, 5).config(Mode::Analog);
+}
+
 /// PA drive 0 V (TX-26.1): the data 0 and nothing else, as stock's unkey (V0.30: one DAC2 = 0 write, then the
 /// 100 ms wait; channel 2 is on from boot to power-off). Channel 2, once on, stays on and holds PA5 at 0 V through
 /// the DAC's output. Switching PA5 to a GPIO driven low here, as before, cut the PA's current in one step at the
