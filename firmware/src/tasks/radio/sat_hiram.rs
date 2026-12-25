@@ -237,7 +237,15 @@ impl Radio {
                     self.tuned[n as usize] = Some((SAT_SLOT, f));
                     return;
                 }
-                let w = self.tx.cal.map_or(f, |c| c.tx_word(f));
+                let pll_f = if self.polar_active() {
+                    let slope = crate::chan::REG40_SLOPE_1E4
+                        .load(core::sync::atomic::Ordering::Relaxed)
+                        .clamp(2_500, 5_000);
+                    ferrite_core::uft8::polar_phys::polar_exp8_pll_freq(f, 128, slope)
+                } else {
+                    f
+                };
+                let w = self.tx.cal.map_or(pll_f, |c| c.tx_word(pll_f));
                 self.chip(n).set_freq(w * 10);
                 self.tuned[n as usize] = Some((SAT_SLOT, f));
             }
@@ -342,7 +350,7 @@ impl Radio {
         // Inverting linear transponders (RS-44, FO-29, AO-7B, CAS-4) use LSB uplink (`exp = 8, m0 = 128`).
         let sat_m0: u8 = 128;
         let tx_f = if polar_ssb {
-            f.saturating_sub(ferrite_core::uft8::polar_phys::polar_exp8_shift_10hz(sat_m0, slope))
+            ferrite_core::uft8::polar_phys::polar_exp8_pll_freq(f, sat_m0, slope)
         } else if r.linear {
             f.saturating_sub(5)
         } else {

@@ -707,6 +707,14 @@ pub const fn polar_exp8_shift_10hz(m0: u8, slope_1e4: u16) -> u32 {
     ((off_hz + 5) / 10) as u32
 }
 
+/// Exact BK4829 PLL target frequency (`Freq10`) for a desired suppressed carrier `rf_freq10`
+/// while `REG_40` (`exp = 8, m0`) modulation is active. Used identically on initial key-up and
+/// on keyed satellite Doppler retunes so PLL updates never jump by `+8.67 kHz`.
+#[inline]
+pub const fn polar_exp8_pll_freq(rf_freq10: u32, m0: u8, slope_1e4: u16) -> u32 {
+    rf_freq10.saturating_sub(polar_exp8_shift_10hz(m0, slope_1e4))
+}
+
 /// Wrap `x` (`1e-4 Hz` per tick) into `(-fs_1e4/2, +fs_1e4/2]`.
 #[inline]
 const fn wrap_half_fs(x: i32, fs_1e4: i32) -> i32 {
@@ -894,6 +902,15 @@ mod tests {
         assert!((step_1e4 - 225_678).abs() <= 20, "step_1e4={step_1e4}");
         // At m0 = 128: (256 + 128) * 22.5678 = 8,666.0 Hz -> 867 * 10 Hz
         assert_eq!(polar_exp8_shift_10hz(128, slope), 867);
+        // Keyed satellite Doppler retune invariant: PLL frequency moves by exact Doppler delta, never +8.67 kHz.
+        let f0 = 14_592_000u32; // 145.92000 MHz (2m linear transponder uplink)
+        let pll0 = polar_exp8_pll_freq(f0, 128, slope);
+        assert_eq!(f0 - pll0, 867);
+        for delta in [-40i32, -15, 1, 15, 30, 300] {
+            let f_next = (f0 as i32 + delta) as u32;
+            let pll_next = polar_exp8_pll_freq(f_next, 128, slope);
+            assert_eq!(pll_next as i32 - pll0 as i32, delta, "Doppler step {delta} broke PLL shift invariant");
+        }
 
         let mut err = 0i32;
         let step_hz = (step_1e4 as f64) / 10_000.0;

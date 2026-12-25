@@ -232,7 +232,7 @@ fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reser
             6 => {
                 // Live Mic / USB Polar EER SSB:
                 // data[0]=lsb, data[1]=gain, data[2]=gate, data[3]=inj_hz/10, data[4]=flags|lvl,
-                // data[5]=cap_sub (optional), data[6]=profile_override (optional: 0=default, 1=W1Lab, 2=Midpoint, 0xEE=exp8_probe)
+                // data[5]=cap_sub (optional), data[6]=profile_override (optional: 0=default, 1=W1Lab, 2=Midpoint)
                 buf.data[0] = text.first().copied().unwrap_or(0);
                 buf.data[1] = text.get(1).copied().unwrap_or(10);
                 buf.data[2] = text.get(2).copied().unwrap_or(10);
