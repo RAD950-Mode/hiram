@@ -11,6 +11,7 @@ pub mod crc;
 pub mod js8_psk;
 pub mod ldpc;
 pub mod msg;
+pub mod polar_phys;
 pub mod rx;
 pub mod scatter;
 pub mod tables;
