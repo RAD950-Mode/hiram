@@ -420,6 +420,7 @@ impl Radio {
             self.rtcw_tx_stop().await;
             return;
         }
+        self.lab_stop_sync();
         let Some(run) = self.rtcw else { return };
         if run.tx_active {
             return;

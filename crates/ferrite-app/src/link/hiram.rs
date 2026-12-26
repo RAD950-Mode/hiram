@@ -195,10 +195,11 @@ pub fn lab_pool_try_start(needs_pool: bool) -> bool {
     })
 }
 
-/// Release Hiram Lab ownership of `SHARED_512` (`POOL_LAB_RUNNING | POOL_LAB_HOLDING -> POOL_FREE`).
-pub fn lab_pool_release() {
+/// Release Hiram Lab ownership ONLY when already holding completed data (`POOL_LAB_HOLDING -> POOL_FREE`).
+/// Leaves `POOL_LAB_RUNNING` locked until the Radio task finishes writing and processes `Idle`.
+pub fn lab_pool_release_holding() {
     with_pool_owner!(|owner| {
-        ferrite_core::lab::pool_release_lab_on(owner);
+        ferrite_core::lab::pool_release_lab_holding_on(owner);
     })
 }
 

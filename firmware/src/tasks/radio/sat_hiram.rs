@@ -500,6 +500,7 @@ impl Radio {
             if self.path.keyed().is_some() {
                 return;
             }
+            self.lab_stop_sync();
             if let Some(c) = crate::chan::TX_CAL.try_take() {
                 (self.tx.cal, self.tx.gauge) = c;
             }

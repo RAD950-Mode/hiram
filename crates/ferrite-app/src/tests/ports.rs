@@ -1739,7 +1739,11 @@ fn hiram_lab_usb_link_subcmd_24() {
     assert_eq!(req.mode, LabModSrc::Reg40Sine as u8);
     assert_eq!(req.freq, 14_420_000);
 
-    // [24, 6] Stop releases pool cleanly back to POOL_FREE
+    // [24, 6] Stop while Lab is RUNNING must NOT prematurely release POOL_LAB_RUNNING before Radio finishes!
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[24, 6]), 0);
+    assert_eq!(link::lab_pool_owner(), POOL_LAB_RUNNING);
+    // Once Radio finishes (POOL_LAB_HOLDING), [24, 6] Stop releases cleanly back to POOL_FREE.
+    link::lab_pool_finish_for_test(true);
     assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[24, 6]), 0);
     assert_eq!(link::lab_pool_owner(), POOL_FREE);
 }

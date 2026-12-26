@@ -126,7 +126,7 @@ impl Radio {
         ((sum + 4) / 8) as u16
     }
 
-    /// Synchronous 6 kHz ModScope capture + DC-centering + DSP analysis (0 B async state-machine overhead).
+    /// Synchronous 6 kHz / 12 kHz ModScope capture + DC-centering + DSP analysis (0 B async state-machine overhead).
     #[inline(never)]
     fn lab_capture_pass(
         &mut self,
@@ -134,24 +134,67 @@ impl Radio {
         pass: u8,
         src: LabModSrc,
         exp: u8,
+        fs_hz: u32,
+        upd_12k: bool,
+        phase_8: u8,
         mod_hz: u16,
-        dev: i32,
+        dev_word: u16,
         sum: &mut LabSummary,
     ) {
-        let pre: usize = if src == LabModSrc::Reg40Sine { 24 } else { 0 };
-        let df = mod_hz as f32 / LAB_PCM_FS_HZ as f32;
-        // Exact DWT cycle-counter pacing (4-8 ns resolution; avoids 2 kHz embassy-time 500 us ZOH staircase).
-        let cyc_per_samp: u32 = (crate::hal::clock::mhz() as u32).saturating_mul(1_000_000) / LAB_PCM_FS_HZ;
+        let pre: usize = if src == LabModSrc::Reg40Sine {
+            if fs_hz > LAB_PCM_FS_HZ { 48 } else { 24 }
+        } else {
+            0
+        };
+        let dev = (dev_word & 0xFF).clamp(1, 120) as i32;
+        let phi0 = (phase_8 & 7) as f32 * 0.125;
+        let df = mod_hz as f32 / fs_hz as f32;
+        let reg30_on = self.chip(tx).read(bk4829::reg::POWER);
+        // For `Reg30Blank`: mod_hz lo = blank_ticks (0..=48), hi = signed flip_off (-128..=127);
+        // dev_word lo = pulse_dev (0 = REG_30 blank alone), hi = pulse_ticks (0 -> 4, 0xFF -> step).
+        let blank_ticks = (mod_hz & 0xFF) as usize;
+        let flip_off = ((mod_hz >> 8) as u8) as i8 as isize;
+        let flip_at = ((LAB_STEP_AT as isize) + flip_off).max(4) as usize;
+        let pulse_dev = (dev_word & 0xFF) as i32;
+        let pulse_hi = (dev_word >> 8) as u8;
+        let pulse_ticks: usize = if pulse_hi == 0 { 4 } else { pulse_hi as usize };
+
+        // Exact DWT cycle-counter pacing (4-8 ns resolution).
+        let cyc_per_samp: u32 = (crate::hal::clock::mhz() as u32).saturating_mul(1_000_000) / fs_hz;
         let t0 = crate::hal::time::cycles();
         let mut dc_sum = 0i32;
         for k in 0..(pre + LAB_PCM_LEN) {
             let target = t0.wrapping_add((k as u32).wrapping_mul(cyc_per_samp));
             while (crate::hal::time::cycles().wrapping_sub(target) as i32) < 0 {}
-            if src == LabModSrc::Reg40Sine {
-                let m = (128 + (dev as f32 * sin_turns(k as f32 * df)) as i32).clamp(1, 254) as u8;
-                radio_chip::ft8_bk_set_m_exp(&mut self.chip(tx), exp, m);
-            } else if src == LabModSrc::Reg40Step && k == LAB_STEP_AT {
-                radio_chip::ft8_bk_set_m_exp(&mut self.chip(tx), exp, (128 + dev).clamp(1, 254) as u8);
+            match src {
+                LabModSrc::Reg40Sine => {
+                    // When capturing ADC at 12 kHz (`fs_hz == 12_000`) with `upd_12k == false`,
+                    // update `REG_40` on even ticks only (`6 kHz` DAC/REG_40 rate, `12 kHz` ADC).
+                    if fs_hz == LAB_PCM_FS_HZ || upd_12k || (k & 1) == 0 {
+                        let m = (128 + (dev as f32 * sin_turns(k as f32 * df + phi0)) as i32).clamp(1, 254) as u8;
+                        radio_chip::ft8_bk_set_m_exp(&mut self.chip(tx), exp, m);
+                    }
+                }
+                LabModSrc::Reg40Step if k == LAB_STEP_AT => {
+                    radio_chip::ft8_bk_set_m_exp(&mut self.chip(tx), exp, (128 + dev).clamp(1, 254) as u8);
+                }
+                LabModSrc::Reg30Blank => {
+                    if blank_ticks > 0 {
+                        if k == LAB_STEP_AT {
+                            self.chip(tx).write(bk4829::reg::POWER, reg30_on & !0x0008);
+                        } else if k == LAB_STEP_AT + blank_ticks {
+                            self.chip(tx).write(bk4829::reg::POWER, reg30_on);
+                        }
+                    }
+                    if pulse_dev > 0 {
+                        if k == flip_at {
+                            radio_chip::ft8_bk_set_m_exp(&mut self.chip(tx), exp, (128 + pulse_dev).clamp(1, 254) as u8);
+                        } else if pulse_hi != 0xFF && k == flip_at + pulse_ticks {
+                            radio_chip::ft8_bk_set_m_exp(&mut self.chip(tx), exp, 128);
+                        }
+                    }
+                }
+                _ => {}
             }
             if k >= pre {
                 let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2) as i16;
@@ -159,12 +202,16 @@ impl Radio {
                 dc_sum += raw as i32;
             }
         }
+        if src == LabModSrc::Reg30Blank {
+            self.chip(tx).write(bk4829::reg::POWER, reg30_on);
+            radio_chip::ft8_bk_set_m_exp(&mut self.chip(tx), exp, 128);
+        }
         let dc = (dc_sum / LAB_PCM_LEN as i32) as i16;
         for i in 0..LAB_PCM_LEN {
             write_pcm(pass, i, read_pcm(pass, i).saturating_sub(dc));
         }
-        if src == LabModSrc::Reg40Step {
-            let st = analyze_stored_step(pass, LAB_PCM_FS_HZ, LAB_STEP_AT);
+        if matches!(src, LabModSrc::Reg40Step | LabModSrc::Reg30Blank) {
+            let st = analyze_stored_step(pass, fs_hz, LAB_STEP_AT);
             if pass == 0 {
                 sum.a1_1f_x10 = st.amp_x10;
                 sum.step_rise_us = st.rise_us;
@@ -177,7 +224,7 @@ impl Radio {
                 }
             }
         } else {
-            let m = analyze_stored_sine(pass, LAB_PCM_FS_HZ, mod_hz);
+            let m = analyze_stored_sine(pass, fs_hz, mod_hz);
             if pass == 0 {
                 sum.a1_1f_x10 = m.a1_x10;
                 sum.snr_1f_db10 = m.snr_db10;
@@ -380,28 +427,34 @@ impl Radio {
             LabKind::ModScope => {
                 let f_tx = req.freq.clamp(mhz(18), mhz(520));
                 let src = LabModSrc::from_u8(req.mode);
-                let mod_hz = if req.mod_hz == 0 { 1_000 } else { req.mod_hz.clamp(150, 2_500) };
-                let exp: u8 = match req.count { 1 => 7, 2 => 6, _ => 8 };
-                // Reconciled BK4829 floating-point REG_40 pedestal (`(256 + m0) * 62.48% * 100 * slope_1e4`,
-                // matching `polar_phys::polar_exp8_shift_10hz` and honoring live `REG40_SLOPE_1E4`):
-                // at default slope=3612, m0=128 -> exp=8: +8,666 Hz (867), exp=7: +4,333 Hz (434), exp=6: +2,167 Hz (217).
+                let exp: u8 = match req.count & 0x03 { 1 => 7, 2 => 6, _ => 8 };
+                let phase_8 = (req.count >> 2) & 0x07;
+                let fs_12k = (req.count & 0x80) != 0;
+                let upd_12k = (req.count & 0x40) != 0;
+                let fs_hz = if fs_12k { LAB_PCM_FS_HZ * 2 } else { LAB_PCM_FS_HZ };
+                let mod_hz = if src == LabModSrc::Reg30Blank {
+                    req.mod_hz
+                } else if req.mod_hz == 0 {
+                    1_000
+                } else {
+                    req.mod_hz.clamp(150, if fs_12k { 4_500 } else { 2_500 })
+                };
+                // Reconciled BK4829 floating-point REG_40 pedestal (`(256 + 128) * step_1e4 >> shift`),
+                // scaled BEFORE rounding to 10 Hz (`exp=8 -> 867`, `exp=7 -> 433`, `exp=6 -> 217` at slope=3612).
                 let slope = crate::chan::REG40_SLOPE_1E4
                     .load(Ordering::Relaxed)
                     .clamp(2_500, 5_000);
-                let ped8 = ferrite_core::uft8::polar_phys::polar_exp8_shift_10hz(128, slope);
-                let ped: u32 = match exp {
-                    8 => ped8,
-                    7 => (ped8 + 1) >> 1,
-                    6 => (ped8 + 2) >> 2,
-                    _ => ped8,
-                };
+                let step_1e4 = ferrite_core::uft8::polar_phys::polar_exp8_step_1e4(slope) as u64;
+                let shift: u32 = match exp { 7 => 1, 6 => 2, _ => 0 };
+                let off_hz = (((256u64 + 128) * step_1e4) >> shift).saturating_add(5_000) / 10_000;
+                let ped: u32 = ((off_hz + 5) / 10) as u32;
                 let harm_hi: u32 = if f_tx <= mhz(415) { 3 } else { 2 };
                 let saved_7d = self.chip(rx).read(0x7D);
                 crate::hal::adc::init();
                 crate::hal::adc::fast_ch2();
                 self.lab_tx_flea(tx, f_tx, reg36);
 
-                let is_reg40 = matches!(src, LabModSrc::Reg40Sine | LabModSrc::Reg40Step);
+                let is_reg40 = matches!(src, LabModSrc::Reg40Sine | LabModSrc::Reg40Step | LabModSrc::Reg30Blank);
                 let saved_ft8 = if is_reg40 {
                     let s = radio_chip::ft8_bk_prime(&mut self.chip(tx), 128, false);
                     radio_chip::ft8_bk_set_m_exp(&mut self.chip(tx), exp, 128);
@@ -412,7 +465,7 @@ impl Radio {
                     bk.write(0x70, 0x8000 | (((req.dev_word as u8).clamp(1, 127) as u16) << 8));
                     None
                 };
-                let dev = req.dev_word.clamp(1, 120) as i32;
+                let dev = (req.dev_word & 0xFF).clamp(1, 120) as i32;
 
                 for pass in 0..2u8 {
                     let harm = if pass == 0 { 1 } else { harm_hi };
@@ -421,14 +474,19 @@ impl Radio {
                     sum.reg7d_hi = self.lab_apply_rx_agc_7d(rx, req.agc_idx, req.reg7d_hi, saved_7d);
                     if src == LabModSrc::Reg40Step {
                         radio_chip::ft8_bk_set_m_exp(&mut self.chip(tx), exp, (128 - dev).clamp(1, 254) as u8);
-                    } else if src == LabModSrc::Reg40Sine {
-                        radio_chip::ft8_bk_set_m_exp(&mut self.chip(tx), exp, 128);
+                    } else if is_reg40 {
+                        let m0 = if src == LabModSrc::Reg30Blank && (req.dev_word >> 8) == 0xFF {
+                            (128 - (req.dev_word & 0xFF) as i32).clamp(1, 254) as u8
+                        } else {
+                            128
+                        };
+                        radio_chip::ft8_bk_set_m_exp(&mut self.chip(tx), exp, m0);
                     }
                     // Full AF DAC & discriminator settle (two <=35 ms waits stay inside stallcheck 40 ms budget)
                     Timer::after_millis(35).await;
                     Timer::after_millis(35).await;
                     sum.reg13_last = self.chip(rx).read(0x13);
-                    self.lab_capture_pass(tx, pass, src, exp, mod_hz, dev, &mut sum);
+                    self.lab_capture_pass(tx, pass, src, exp, fs_hz, upd_12k, phase_8, mod_hz, req.dev_word, &mut sum);
                 }
 
                 if let Some(s) = saved_ft8 {

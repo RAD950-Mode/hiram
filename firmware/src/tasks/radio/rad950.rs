@@ -294,6 +294,7 @@ impl Radio {
         extend: bool,
         cancel_gen: u32,
     ) -> Result<(), (u8, Option<Refusal>)> {
+        self.lab_stop_sync();
         let mut st = Steps::default();
         if self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now_ms() as u32, &mut st).is_err() {
             return Err((7, Some(Refusal::Locked)));
@@ -653,6 +654,7 @@ impl Radio {
     /// Supports sub-ms in-band retuning when already active on the same RF path & `reg36`.
     pub(super) async fn bfo_on(&mut self, freq: Freq10, off_hz: i16, reg36: u16, spk_on: bool) -> Result<(BfoRun, i16), &'static str> {
         use core::sync::atomic::Ordering::Relaxed;
+        self.lab_stop_sync();
         if self.chips != 0b11 {
             return Err("bfo needs both BK4829 chips alive");
         }
@@ -779,6 +781,7 @@ impl Radio {
     /// Sub-Hz CDCSS+`REG_40` continuous carrier / electronic phase shifter (`PHASED_IQ` subcmd 8).
     /// When already keyed on `(freq, flea)`, updates `REG_51`/`REG_40`/`PA` in ~30 us with zero PLL glitch.
     pub(super) async fn subhz_tx(&mut self, freq: Freq10, m: u8, gain_flea: u8, pa_req: u8) {
+        self.lab_stop_sync();
         let gain = gain_flea & 0x7F;
         let flea = (gain_flea & 0x80) != 0;
         if freq < mhz(18) || freq > mhz(520) {
@@ -1335,6 +1338,7 @@ impl Radio {
 
             let (pa_live, high_pa, saved) = if flea {
                 // Flea-power bench mode: DAC2 = 0 V, zero external TX selects raised.
+                self.lab_stop_sync();
                 crate::hal::pa::zero();
                 let mut st = Steps::default();
                 if self.path.rx(Rx::Bk(Sel::rx(freq)), Cause::HfReceiver, now, &mut st).is_err() {

@@ -3097,7 +3097,7 @@ impl App {
         use ferrite_core::lab::LabKind;
         let kind = LabKind::from_u8(req.kind);
         if kind == LabKind::Idle {
-            crate::link::lab_pool_release();
+            crate::link::lab_pool_release_holding();
             let gen = ferrite_core::lab::stage_req(req);
             self.out.push(RadioCmd::HiramLab(gen));
             return gen;

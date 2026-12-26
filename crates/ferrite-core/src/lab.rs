@@ -91,6 +91,8 @@ pub enum LabModSrc {
     Cw = 3,
     /// Experimental dual-tone (both BK0 and BK1 flea-power drivers active simultaneously).
     DualTone = 4,
+    /// Joint `REG_30[3]` RF buffer blanking + `REG_40` phase-reversal pulse characterization.
+    Reg30Blank = 5,
 }
 
 impl LabModSrc {
@@ -101,6 +103,7 @@ impl LabModSrc {
             2 => Self::Reg40Step,
             3 => Self::Cw,
             4 => Self::DualTone,
+            5 => Self::Reg30Blank,
             _ => Self::Tone1,
         }
     }
@@ -264,7 +267,14 @@ pub fn pool_finish_lab_on(owner: &AtomicU8, hold_data: bool) {
     let _ = owner.compare_exchange(POOL_LAB_RUNNING, next, Ordering::AcqRel, Ordering::Acquire);
 }
 
-/// Release any Lab ownership (`POOL_LAB_RUNNING | POOL_LAB_HOLDING -> POOL_FREE`). Never disturbs `POOL_VOICE`.
+/// Release Lab ownership ONLY when already idle/holding (`POOL_LAB_HOLDING -> POOL_FREE`).
+/// Never releases `POOL_LAB_RUNNING` while the Radio task is still actively writing `SHARED_512`.
+pub fn pool_release_lab_holding_on(owner: &AtomicU8) {
+    let _ = owner.compare_exchange(POOL_LAB_HOLDING, POOL_FREE, Ordering::AcqRel, Ordering::Acquire);
+}
+
+/// Release any Lab ownership (`POOL_LAB_RUNNING | POOL_LAB_HOLDING -> POOL_FREE`).
+/// Called exclusively by the Radio task once no sweep/capture is writing `SHARED_512`.
 pub fn pool_release_lab_on(owner: &AtomicU8) {
     loop {
         let cur = owner.load(Ordering::Acquire);
@@ -911,6 +921,13 @@ mod tests {
         pool_release_lab_on(&owner);
         assert_eq!(owner.load(Ordering::Acquire), POOL_VOICE);
         pool_release_voice_on(&owner);
+        assert_eq!(owner.load(Ordering::Acquire), POOL_FREE);
+        // Holding-only release must NOT clear POOL_LAB_RUNNING prematurely before Radio finishes
+        assert!(pool_try_acquire_lab_on(&owner));
+        pool_release_lab_holding_on(&owner);
+        assert_eq!(owner.load(Ordering::Acquire), POOL_LAB_RUNNING);
+        pool_finish_lab_on(&owner, true);
+        pool_release_lab_holding_on(&owner);
         assert_eq!(owner.load(Ordering::Acquire), POOL_FREE);
     }
 }

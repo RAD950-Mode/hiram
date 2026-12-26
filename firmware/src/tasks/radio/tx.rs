@@ -220,6 +220,8 @@ impl Radio {
             self.unkeyed();
             return;
         }
+        #[cfg(feature = "flavour-hiram")]
+        self.lab_stop_sync();
         self.tx.end_heard.key_up(); // TONE-8.1: nothing from an earlier transmission plays after this one
         self.fresh_cal();
         let Some((f, region, extend, confirmed)) = self.tx.plan.take() else {
