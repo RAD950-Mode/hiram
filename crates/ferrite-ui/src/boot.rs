@@ -294,7 +294,7 @@ fn hiram_portrait(lcd: &mut dyn Panel, x: i32, y: i32) {
     let bg = map_bg(BG);
     let light_bg = ((bg >> 11) as u32 + (((bg >> 5) & 63) as u32) / 2 + (bg & 31) as u32) > 48;
     let (p_bg, p_fg) = if light_bg {
-        (crate::gfx::rgb565(0x12, 0x16, 0x1D), crate::gfx::rgb565(0xF2, 0xF5, 0xFA))
+        (crate::gfx::SURFACE, TEXT)
     } else {
         (bg, ink_on(map(TEXT), bg))
     };
