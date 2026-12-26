@@ -1060,3 +1060,78 @@ fn pass_up_row_unselected_in_every_theme() {
     let edge = |c: u16| (40..ferrite_ui::panel::H).any(|y| fb.at(1, y) == c);
     assert!(edge(ferrite_ui::gfx::GREEN) && edge(ferrite_ui::gfx::BLUE), "a pass up, the selection on another row");
 }
+
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn companion_fsk_two_radio_fdx_sync_and_ptt() {
+    use ferrite_core::sat::companion::{CompanionRole, SyncPacket, CMD_BURST_NOW, CMD_FDX_RX, CMD_FDX_TX};
+    let mut rx = iss_pass();
+    rx.app.sat_comp_set_uid(b"MASTER_RX_RADIO");
+    rx.app.set.set_callsign(b"NQ6N");
+    // Open a clean second radio (no GPS clock, no TLEs needed!) as FDX TX companion.
+    let mut tx = T::new();
+    tx.app.radio.tx_built = true;
+    tx.app.set.extend_tx = true;
+    tx.app.sat_comp_set_uid(b"COMPANION_TX_RADIO");
+    tx.open(crate::screens::nav::Dest::Satellites);
+    tx.wait(100);
+    tx.tap(Key::Star); // enter FDX TX companion mode from pass list
+    assert_eq!(tx.app.sat.comp.role, CompanionRole::FdxTx);
+    assert!(tx.cmds().contains(&RadioCmd::SatComp(CMD_FDX_TX)));
+
+    // Enable FDX RX on the Master radio (press 6 on pass page).
+    rx.cmds();
+    rx.tap(Key::Digit(6));
+    assert_eq!(rx.app.sat.comp.role, CompanionRole::FdxRx);
+    let rx_cmds = rx.cmds();
+    assert!(rx_cmds.contains(&RadioCmd::SatComp(CMD_FDX_RX)));
+    assert!(rx_cmds.contains(&RadioCmd::SatComp(CMD_BURST_NOW)));
+    let words = rx.app.sat_comp_take_tx().expect("master staged initial FSK burst");
+    let pkt = SyncPacket::decode_words(&words).expect("valid CRC-16 FSK packet");
+    assert_eq!(pkt.call_str(), b"NQ6N");
+
+    // PTT on FDX RX radio must be blocked safely!
+    let store = store();
+    rx.app.key_down(Key::Ptt(ferrite_core::keys::PTT_A), rx.t, &store);
+    assert_eq!(rx.app.radio.keyed, None, "FDX RX radio must never key PTT");
+    rx.app.key_up(Key::Ptt(ferrite_core::keys::PTT_A), rx.t, &store);
+
+    // Deliver the over-the-air FSK packet to the TX companion radio -> discovers peer!
+    tx.app.sat_comp_on_rx(words, -54);
+    assert_eq!(tx.app.sat.comp.peers.count(), 1);
+    assert_eq!(tx.app.sat.comp.peers.locked, 0);
+
+    // Render peer picker cleanly and press OK to lock onto Master NQ6N.
+    let mut fb = FrameBuffer::new();
+    tx.render(&mut fb);
+    tx.tap(Key::Menu);
+    assert_eq!(tx.app.sat.comp.peers.locked, pkt.sender_id);
+    assert_eq!(tx.app.sat.sent.1, pkt.up_freq);
+    tx.render(&mut fb);
+
+    // Spin the knob (Right x 3) on Master RX -> after 300 ms debounce, fires fresh FSK burst!
+    rx.tap(Key::Right);
+    rx.tap(Key::Right);
+    rx.tap(Key::Right);
+    assert!(rx.app.sat_comp_take_tx().is_none(), "debounced while spinning");
+    rx.wait(350);
+    let words2 = rx.app.sat_comp_take_tx().expect("debounced FSK burst fired");
+    let pkt2 = SyncPacket::decode_words(&words2).unwrap();
+    assert_eq!(pkt2.trim, 30);
+
+    // TX companion receives update and immediately updates synced trim!
+    tx.app.sat_comp_on_rx(words2, -52);
+    assert_eq!(tx.app.sat.comp.peers.locked_peer().unwrap().pkt.trim, 30);
+
+    // Press PTT on TX companion -> keys synced uplink cleanly!
+    tx.app.radio.tx_built = true;
+    tx.cmds();
+    tx.app.key_down(Key::Ptt(ferrite_core::keys::PTT_A), tx.t, &store);
+    assert_eq!(tx.app.radio.keyed, Some(crate::sat::SAT_SLOT), "screen={:?} toast={} locked={} up={}", tx.app.screen(), tx.app.toast.is_some(), tx.app.sat.comp.peers.locked, tx.app.sat.sent.1);
+    let tx_cmds = tx.cmds();
+    assert!(tx_cmds.iter().any(|c| matches!(c, RadioCmd::TxPlan { .. })));
+    assert!(tx_cmds.iter().any(|c| matches!(c, RadioCmd::Transmit { slot, on: true } if *slot == crate::sat::SAT_SLOT)));
+    tx.render(&mut fb);
+    tx.app.key_up(Key::Ptt(ferrite_core::keys::PTT_A), tx.t, &store);
+    assert_eq!(tx.app.radio.keyed, None);
+}

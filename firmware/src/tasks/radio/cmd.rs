@@ -210,6 +210,8 @@ impl Radio {
             #[cfg(feature = "flavour-hiram")]
             RadioCmd::AcarsRx(_) => {}
             RadioCmd::SatUp(f) => self.sat_up(f).await,
+            #[cfg(feature = "flavour-hiram")]
+            RadioCmd::SatComp(c) => self.sat_comp(c).await,
             #[cfg(feature = "tx")]
             RadioCmd::Transmit { slot: sat::SAT_SLOT, on } if self.sat.is_some() => {
                 if on {

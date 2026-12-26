@@ -390,6 +390,11 @@ impl Radio {
         // APRS-56.5: the APRS slot's squelch read every tick (10 ms), not every poll (50 ms): a packet's flags may last
         // only 100 ms
         let wanted = set.count_ones() > 1 || self.aprs_slots != 0 || self.scans.iter().any(|s| s.running()) || self.counter.is_some() || self.scope.is_some() || self.seek.is_some() || xb;
+        // Hiram FDX TX companion listens in BK4829 2400 bps FSK RX: drain 8-word FIFO every 10 ms tick!
+        #[cfg(feature = "flavour-hiram")]
+        if self.sat.is_some_and(|s| s.comp_role == ferrite_core::sat::companion::CMD_FDX_TX) {
+            return true;
+        }
         ferrite_core::scan::fast_tick(self.sat.is_some(), self.path.keyed().is_some(), wanted)
     }
 

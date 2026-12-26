@@ -29,6 +29,8 @@ use ufmt::uwrite;
 const LIST: u8 = 0;
 const PASS: u8 = 1;
 const POINT: u8 = 2;
+#[cfg(feature = "flavour-hiram")]
+const COMP_TX: u8 = 3;
 /// `page`'s bit while keyed (the keyed layout, the red bar for the status bar).
 const TX: u8 = 0x80;
 /// No satellite filter.
@@ -62,7 +64,16 @@ impl SatScr {
     /// A pass open (its page, pointing page, keyed, or their options): the downlink tuned (SAT-8). The list and its
     /// alarm picker or options tune none (SAT-1, decision 503).
     pub(crate) fn on_pass(self) -> bool {
+        #[cfg(feature = "flavour-hiram")]
+        if self.page() == COMP_TX {
+            return false;
+        }
         self.page() != LIST
+    }
+
+    #[cfg(feature = "flavour-hiram")]
+    pub(crate) fn is_comp_tx(self) -> bool {
+        self.page() == COMP_TX
     }
 }
 
@@ -268,6 +279,11 @@ impl View for SatScr {
     }
 
     fn title(self, app: &App, b: &mut Buf<10>) {
+        #[cfg(feature = "flavour-hiram")]
+        if self.page() == COMP_TX {
+            b.set(b"FDX TX");
+            return;
+        }
         if self.page() == LIST {
             b.set(b"Passes");
         } else {
@@ -287,10 +303,33 @@ impl View for SatScr {
     fn key(self, app: &mut App, e: KeyEvent, _: &impl ChannelStore) {
         // SAT-22.1: hold 2 on the pass or pointing page cycles the satellite's uplink power, as hold 2 cycles TX
         // power on home (KEY-11); the same value as the options page's, used from the next key-up.
+        #[cfg(feature = "flavour-hiram")]
+        if e.press == Press::Long && e.key == Key::Digit(2) && self.page() == COMP_TX {
+            if app.sat.comp.peers.locked != 0 {
+                let next = match app.sat.comp.tx_power_ovr {
+                    None => Some(0),
+                    Some(0) => Some(1),
+                    Some(1) => Some(2),
+                    _ => None,
+                };
+                app.sat.comp.tx_power_ovr = next;
+                app.sat_comp_push_locked(true);
+                let label: &[u8] = match next {
+                    None => b"Auto (Master)",
+                    Some(0) => b"Low",
+                    Some(1) => b"Mid",
+                    _ => b"High",
+                };
+                app.show_popup(b"FDX TX power", label);
+            }
+            return;
+        }
         if e.press == Press::Long && e.key == Key::Digit(2) && self.opt == 0 && self.picker == 0 && self.page() != LIST {
             let mut pr = app.sat_data().prefs(self.sat);
             pr.power = (pr.power + 1) % 3;
             set_prefs(app, self.sat, pr);
+            #[cfg(feature = "flavour-hiram")]
+            app.sat_comp_mark_dirty();
             let name = POWER[pr.power as usize % 3].as_bytes();
             let body: &[u8] = if self.page & TX != 0 { b"from the next key-up" } else { name };
             let head: &[u8] = if self.page & TX != 0 { [&b"Uplink: Low"[..], b"Uplink: Mid", b"Uplink: High"][pr.power as usize] } else { b"Uplink power" };
@@ -301,6 +340,36 @@ impl View for SatScr {
             return;
         }
         let mut s = self;
+        #[cfg(feature = "flavour-hiram")]
+        if s.page() == COMP_TX {
+            let tx = s.page & TX;
+            if tx != 0 {
+                return;
+            }
+            if app.sat.comp.peers.locked == 0 {
+                let n = app.sat.comp.peers.count();
+                match e.key {
+                    Key::Up if app.sat.comp.peers.sel > 0 => app.sat.comp.peers.sel -= 1,
+                    Key::Down if (app.sat.comp.peers.sel as usize) + 1 < n => app.sat.comp.peers.sel += 1,
+                    Key::Digit(d @ 1..=4) if (d as usize) <= n => app.sat.comp.peers.sel = d - 1,
+                    Key::Menu if n > 0 => {
+                        if app.sat.comp.peers.lock_selected().is_some() {
+                            app.sat_comp_push_locked(true);
+                        }
+                    }
+                    Key::Exit => {
+                        app.sat_comp_set_role(ferrite_core::sat::companion::CompanionRole::Off);
+                        s.page = LIST;
+                        app.screen = Screen::Sat(s);
+                    }
+                    _ => {}
+                }
+            } else if e.key == Key::Exit {
+                app.sat.comp.peers.unlock();
+                app.sat.comp.tx_power_ovr = None;
+            }
+            return;
+        }
         if s.opt != 0 {
             return opts_key(app, s, e.key);
         }
@@ -367,6 +436,12 @@ impl View for SatScr {
                         return;
                     }
                 }
+                #[cfg(feature = "flavour-hiram")]
+                Key::Star => {
+                    app.sat_comp_set_role(ferrite_core::sat::companion::CompanionRole::FdxTx);
+                    app.screen = Screen::Sat(SatScr { page: COMP_TX, ..s });
+                    return;
+                }
                 // BACK on one satellite's passes: all of them again, the selection kept (Alex, Nov 3); then home
                 Key::Exit if s.filter != ALL => s.filter = ALL,
                 Key::Exit => return app.back(),
@@ -385,11 +460,45 @@ impl View for SatScr {
         let linear = false;
         let lim = if linear { 3000i16 } else { 500i16 };
         match e.key {
-            Key::Left | Key::Right => pr.trim = (pr.trim + if e.key == Key::Right { 10 } else { -10 }).clamp(-lim, lim),
-            Key::Digit(d @ 1..=5) if d <= ntp => pr.tp = d - 1,
-            Key::Star => pr.hd = !pr.hd, // SAT-11: even keyed
+            Key::Left | Key::Right => {
+                pr.trim = (pr.trim + if e.key == Key::Right { 10 } else { -10 }).clamp(-lim, lim);
+                #[cfg(feature = "flavour-hiram")]
+                app.sat_comp_mark_dirty();
+            }
+            Key::Digit(d @ 1..=5) if d <= ntp => {
+                pr.tp = d - 1;
+                #[cfg(feature = "flavour-hiram")]
+                app.sat_comp_mark_dirty();
+            }
+            #[cfg(feature = "flavour-hiram")]
+            Key::Digit(6) if tx == 0 => {
+                use ferrite_core::sat::companion::CompanionRole;
+                if app.sat.comp.role == CompanionRole::FdxRx {
+                    app.sat_comp_set_role(CompanionRole::Off);
+                    app.show_toast(b"FDX RX off", b"Single-radio mode", false);
+                } else {
+                    app.sat_comp_set_role(CompanionRole::FdxRx);
+                    app.show_toast(b"FDX RX active", b"433.920 FSK sync on", false);
+                }
+            }
+            #[cfg(feature = "flavour-hiram")]
+            Key::Digit(9) if tx == 0 && app.sat.comp.role == ferrite_core::sat::companion::CompanionRole::FdxRx => {
+                app.sat_comp_queue_burst();
+                app.show_toast(b"FDX Sync", b"Sent to TX radio", false);
+            }
+            Key::Star => {
+                pr.hd = !pr.hd; // SAT-11: even keyed
+                #[cfg(feature = "flavour-hiram")]
+                app.sat_comp_mark_dirty();
+            }
             Key::Digit(0) => s.page = if s.page() == POINT { PASS } else { POINT } | tx,
-            Key::Exit if tx == 0 => s.page = LIST,
+            Key::Exit if tx == 0 => {
+                #[cfg(feature = "flavour-hiram")]
+                if app.sat.comp.role == ferrite_core::sat::companion::CompanionRole::FdxRx {
+                    app.sat_comp_set_role(ferrite_core::sat::companion::CompanionRole::Off);
+                }
+                s.page = LIST;
+            }
             _ => {}
         }
         set_prefs(app, s.sat, pr);
@@ -399,6 +508,10 @@ impl View for SatScr {
     /// SAT-22: hold MENU on the pass list, a pass page, the pointing page or the alarm picker (closing it) opens
     /// the satellite's options; not while keyed (a toast says so).
     fn options(self, app: &mut App) -> bool {
+        #[cfg(feature = "flavour-hiram")]
+        if self.page() == COMP_TX {
+            return false;
+        }
         if self.page & TX != 0 {
             app.show_toast(b"Options", b"after you release PTT", false);
             return true;
@@ -410,7 +523,11 @@ impl View for SatScr {
 
     fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
         // the list and the options: a row; the pages: the trim (as ◀▶)
-        let key = match (self.page() == LIST || self.opt != 0, d > 0) {
+        #[cfg(feature = "flavour-hiram")]
+        let list_like = self.page() == LIST || self.page() == COMP_TX || self.opt != 0;
+        #[cfg(not(feature = "flavour-hiram"))]
+        let list_like = self.page() == LIST || self.opt != 0;
+        let key = match (list_like, d > 0) {
             (true, true) => Key::Down,
             (true, false) => Key::Up,
             (false, true) => Key::Right,
@@ -424,10 +541,27 @@ impl View for SatScr {
     }
 
     fn ptt(self, app: &mut App, down: bool) {
+        #[cfg(feature = "flavour-hiram")]
+        if self.page() == COMP_TX {
+            if down {
+                app.sat_comp_ptt();
+                if app.radio.keyed == Some(SAT_SLOT) {
+                    if let Screen::Sat(s) = &mut app.screen {
+                        s.page |= TX;
+                    }
+                }
+            }
+            return;
+        }
         if !down || self.page() == LIST {
             if down {
                 super::nav::transmit(app); // KEY-7 from the list: home, as any screen
             }
+            return;
+        }
+        #[cfg(feature = "flavour-hiram")]
+        if app.sat.comp.role == ferrite_core::sat::companion::CompanionRole::FdxRx {
+            app.show_toast(b"FDX RX active", b"Key on TX radio", false);
             return;
         }
         app.sat_ptt();
@@ -439,7 +573,13 @@ impl View for SatScr {
     }
 
     fn tick(self, app: &mut App, live: &LiveAll) {
-        if self.page() != LIST {
+        #[cfg(feature = "flavour-hiram")]
+        let on_comp_tx = self.page() == COMP_TX;
+        #[cfg(not(feature = "flavour-hiram"))]
+        let on_comp_tx = false;
+        if on_comp_tx {
+            // FDX TX companion never follows local pass predictions.
+        } else if self.page() != LIST {
             app.sat_follow(self);
         } else if self.opt == 0 {
             // SAT-6: the selection is a pass, not a row: once there is one, rows arriving above it don't move it
@@ -490,6 +630,8 @@ impl View for SatScr {
         }
         match self.page() {
             LIST => layout::list(app, lcd, self),
+            #[cfg(feature = "flavour-hiram")]
+            COMP_TX => comp_tx_render(app, lcd, self.page & TX != 0, cx.live),
             _ if self.page & TX != 0 => layout::keyed(app, lcd, cx.live),
             POINT => layout::point(app, lcd, self, cx.live),
             _ => layout::pass_page(app, lcd, self, cx.live),
@@ -509,11 +651,34 @@ impl View for SatScr {
             }
         } else if self.picker != 0 {
             hints!("OK" "Set", UD "Choose", "BACK" "Cancel")
+        } else if cfg!(feature = "flavour-hiram") && {
+            #[cfg(feature = "flavour-hiram")]
+            { self.page() == COMP_TX }
+            #[cfg(not(feature = "flavour-hiram"))]
+            { false }
+        } {
+            #[cfg(feature = "flavour-hiram")]
+            {
+                if keyed {
+                    hints!("PTT" "Release", "2" "Power")
+                } else if app.sat.comp.peers.locked != 0 {
+                    hints!("PTT" "Talk", "2" "Power", "BACK" "Peers")
+                } else {
+                    hints!("OK" "Pair", UD "Peer", "BACK" "Back")
+                }
+            }
+            #[cfg(not(feature = "flavour-hiram"))]
+            {
+                hints!("BACK" "Back")
+            }
         } else if self.page() == LIST {
             if self.filter != ALL {
                 hints!("OK" "Open", LR "Satellite", "BACK" "All")
             } else {
-                hints!("OK" "Open", "#" "Alarm", LR "Satellite")
+                #[cfg(feature = "flavour-hiram")]
+                { hints!("OK" "Open", "*" "FDX TX", "#" "Alarm") }
+                #[cfg(not(feature = "flavour-hiram"))]
+                { hints!("OK" "Open", "#" "Alarm", LR "Satellite") }
             }
         } else if keyed {
             if app.sat_data().prefs(self.sat).hd {
@@ -691,9 +856,239 @@ pub(crate) fn page_id(s: &SatScr) -> &'static str {
         _ if s.opt != 0 => "SatOptions",
         _ if s.picker != 0 => "SatAlarm",
         LIST => "SatList",
+        #[cfg(feature = "flavour-hiram")]
+        COMP_TX => if s.page & TX != 0 { "SatCompKeyed" } else { "SatCompTx" },
         _ if s.page & TX != 0 => "SatKeyed",
         POINT => "SatPoint",
         _ => "SatPass",
+    }
+}
+
+#[cfg(feature = "flavour-hiram")]
+fn hex4(v: u16, b: &mut Buf<6>) {
+    const H: &[u8; 16] = b"0123456789ABCDEF";
+    b.push(&[b'#', H[((v >> 12) & 0xF) as usize], H[((v >> 8) & 0xF) as usize], H[((v >> 4) & 0xF) as usize], H[(v & 0xF) as usize]]);
+}
+
+#[cfg(feature = "flavour-hiram")]
+fn comp_sat_name(app: &App, norad: u32, b: &mut Buf<16>) {
+    let d = app.sat_data();
+    for i in 0..d.sats() {
+        if let Some(s) = d.sat(i) {
+            if s.id == norad {
+                b.set(s.name());
+                return;
+            }
+        }
+    }
+    let _ = uwrite!(b, "SAT {}", norad);
+}
+
+/// Companion `FDX TX` screen: peer picker (unpaired), live TX dashboard (locked), or red keyed view (`TX`).
+#[cfg(feature = "flavour-hiram")]
+#[inline(never)]
+fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveAll) {
+    use ferrite_ui::widgets as w;
+    let locked = app.sat.comp.peers.locked;
+    if locked == 0 {
+        let count = app.sat.comp.peers.count();
+        let sel = app.sat.comp.peers.sel as usize;
+        let rssi_now = match live.mode {
+            ModeLive::Sat { rssi, .. } => rssi,
+            _ => -127,
+        };
+        if app.dirty(1, Mix::new().n(count as u32).n((rssi_now as i32 + 200) as u32).get()) {
+            ferrite_ui::canvas::banded(lcd, 0, 22, 240, 40, BG, |lcd| {
+                lcd.text4(8, 38, b"FDX TX COMPANION", &UI_12B, GREEN, BG);
+                let mut sub = Buf::<32>::new();
+                let _ = uwrite!(sub, "433.920 FSK \u{b7} {} peer{}", count, if count == 1 { "" } else { "s" });
+                lcd.text4(8, 55, sub.as_bytes(), &UI_12, SUB, BG);
+                lcd.fill(6, 60, 228, 1, LINE);
+            });
+        }
+        let mut h = Mix::new().n(count as u32).n(sel as u32);
+        for i in 0..count {
+            if let Some(p) = app.sat.comp.peers.nth(i) {
+                h = h.n(p.pkt.sender_id as u32).n(p.pkt.seq as u32).n((p.rssi as i32 + 200) as u32).n(p.pkt.down_freq);
+            }
+        }
+        if app.dirty(2, h.get()) {
+            ferrite_ui::canvas::banded(lcd, 0, 64, 240, 228, BG, |lcd| {
+                if count == 0 {
+                    lcd.text4(12, 116, b"Listening for FDX RX radio...", &UI_12B, TEXT, BG);
+                    lcd.text4(12, 138, b"On your RX radio:", &UI_12, SUB, BG);
+                    lcd.text4(12, 156, b"1. Open any satellite pass", &UI_12, SUB, BG);
+                    lcd.text4(12, 174, b"2. Press 6 to enable FDX RX", &UI_12, SUB, BG);
+                    lcd.text4(12, 198, b"Zero cables \xc2\xb7 flea-power FSK", &UI_12, DIM, BG);
+                    return;
+                }
+                for i in 0..count {
+                    let Some(p) = app.sat.comp.peers.nth(i) else { continue };
+                    let y = 68 + i as i32 * 52;
+                    let bg = if i == sel { SURFACE } else { BG };
+                    lcd.fill_r(6, y, 228, 46, 4, bg);
+                    if i == sel {
+                        lcd.frame_r(6, y, 228, 46, 4, GREEN);
+                    }
+                    let mut top = Buf::<28>::new();
+                    let call = p.pkt.call_str();
+                    if call.is_empty() {
+                        top.set(b"HIRAM");
+                    } else {
+                        top.set(call);
+                    }
+                    top.push(b" ");
+                    let mut idb = Buf::<6>::new();
+                    hex4(p.pkt.sender_id, &mut idb);
+                    top.push(idb.as_bytes());
+                    lcd.text4(14, y + 19, top.as_bytes(), &UI_12B, TEXT, bg);
+                    let mut rb = Buf::<12>::new();
+                    let _ = uwrite!(rb, "{} dBm", p.rssi);
+                    w::field(lcd, 152, 76, y + 4, y + 22, y + 19, rb.as_bytes(), &w::st(&UI_12, GREEN, bg, Align::Right));
+
+                    let mut bot = Buf::<32>::new();
+                    let mut sn = Buf::<16>::new();
+                    comp_sat_name(app, p.pkt.norad, &mut sn);
+                    bot.set(sn.as_bytes());
+                    bot.push(b" \xc2\xb7 ");
+                    let mut df = Buf::<12>::new();
+                    mhz(p.pkt.down_freq, false, &mut df);
+                    bot.push(df.as_bytes());
+                    lcd.text4(14, y + 38, bot.as_bytes(), &UI_12, SUB, bg);
+                    let mode_s: &[u8] = if p.pkt.linear() {
+                        if p.pkt.cw() { b"CW" } else { b"SSB" }
+                    } else {
+                        b"FM"
+                    };
+                    w::field(lcd, 184, 44, y + 24, y + 42, y + 38, mode_s, &w::st(&UI_12B, AMBER, bg, Align::Right));
+                }
+            });
+        }
+        return;
+    }
+
+    let Some(peer) = app.sat.comp.peers.locked_peer().copied() else { return };
+    let elapsed_ms = app.now.wrapping_sub(peer.last_ms);
+    let age_s = elapsed_ms / 1000;
+    let up = peer.pkt.extrapolated_up(elapsed_ms);
+    let pwr = app.sat.comp.tx_power_ovr.unwrap_or(peer.pkt.power()).min(2);
+    let mode_s: &[u8] = if peer.pkt.linear() {
+        if peer.pkt.cw() { b"LINEAR CW" } else { b"POLAR SSB" }
+    } else {
+        b"FM SAT"
+    };
+    let mut sn = Buf::<16>::new();
+    comp_sat_name(app, peer.pkt.norad, &mut sn);
+
+    if keyed {
+        let secs = app.now.wrapping_sub(app.radio.t0) / 1000;
+        let to = app.settings().tx_timeout_s().saturating_sub(secs);
+        if app.dirty(1, Mix::new().n(secs).n(up).n(pwr as u32).b(sn.as_bytes()).get()) {
+            let bg = ferrite_ui::theme::ALERT_BG;
+            ferrite_ui::canvas::banded(lcd, 0, 0, 240, 296, BG, |lcd| {
+                lcd.frame_r(2, 2, 236, 292, 4, RED);
+                lcd.fill(4, 4, 232, 28, RED);
+                lcd.text4(12, 23, b"ON AIR \xc2\xb7 FDX TX", &UI_12B, BG, RED);
+                let mut tmb = Buf::<8>::new();
+                mmss_after(&mut tmb, secs);
+                w::field(lcd, 160, 70, 6, 28, 23, tmb.as_bytes(), &w::st(&UI_12B, BG, RED, Align::Right));
+
+                lcd.text4(12, 58, sn.as_bytes(), &UI_12B, TEXT, BG);
+                w::field(lcd, 120, 108, 42, 62, 58, mode_s, &w::st(&UI_12B, AMBER, BG, Align::Right));
+
+                lcd.fill_r(8, 72, 224, 58, 4, bg);
+                let mut uf = Buf::<12>::new();
+                mhz(up, true, &mut uf);
+                lcd.text4(16, 106, uf.as_bytes(), &DIG_26, TEXT, bg);
+                let mut sub = Buf::<28>::new();
+                let _ = uwrite!(sub, "Power: {}  \u{b7}  {} Hz/s", POWER[pwr as usize], peer.pkt.up_rate / 10);
+                lcd.text4(16, 124, sub.as_bytes(), &UI_12, ferrite_ui::theme::ALERT_TONE, bg);
+
+                let mut df = Buf::<12>::new();
+                mhz(peer.pkt.down_freq, true, &mut df);
+                let mut dn = Buf::<32>::new();
+                dn.set(b"RX radio: ");
+                dn.push(df.as_bytes());
+                lcd.text4(12, 160, dn.as_bytes(), &UI_12, GREEN, BG);
+                lcd.text4(12, 180, b"Listen to yourself on RX radio", &UI_12, SUB, BG);
+
+                let mut tb = Buf::<28>::new();
+                tb.set(b"Timeout ");
+                mmss_after(&mut tb, to);
+                lcd.text4(12, 276, tb.as_bytes(), &UI_12, SUB, BG);
+            });
+        }
+        return;
+    }
+
+    // Locked standby dashboard
+    if app.dirty(
+        3,
+        Mix::new()
+            .n(up)
+            .n(peer.pkt.down_freq)
+            .n(peer.pkt.trim as u16 as u32)
+            .n(age_s)
+            .n(pwr as u32)
+            .n((peer.rssi as i32 + 200) as u32)
+            .n(peer.pkt.flags as u32)
+            .get(),
+    ) {
+        ferrite_ui::canvas::banded(lcd, 0, 22, 240, 274, BG, |lcd| {
+            let mut hdr = Buf::<28>::new();
+            hdr.set(b"LOCKED ");
+            let call = peer.pkt.call_str();
+            hdr.push(if call.is_empty() { b"HIRAM" } else { call });
+            hdr.push(b" ");
+            let mut idb = Buf::<6>::new();
+            hex4(peer.pkt.sender_id, &mut idb);
+            hdr.push(idb.as_bytes());
+            lcd.text4(8, 38, hdr.as_bytes(), &UI_12B, GREEN, BG);
+
+            let mut link = Buf::<20>::new();
+            let _ = uwrite!(link, "{}s \u{b7} {}dB", age_s.min(999), peer.rssi);
+            let lcol = if age_s <= 15 { GREEN } else { AMBER };
+            w::field(lcd, 146, 86, 22, 42, 38, link.as_bytes(), &w::st(&UI_12, lcol, BG, Align::Right));
+            lcd.fill(6, 44, 228, 1, LINE);
+
+            lcd.text4(8, 66, sn.as_bytes(), &UI_12B, TEXT, BG);
+            w::field(lcd, 120, 112, 50, 70, 66, mode_s, &w::st(&UI_12B, AMBER, BG, Align::Right));
+
+            lcd.fill_r(6, 78, 228, 68, 4, SURFACE);
+            lcd.text4(14, 94, b"UPLINK (DOPPLER TRACKED)", &UI_12, SUB, SURFACE);
+            let mut uf = Buf::<12>::new();
+            mhz(up, true, &mut uf);
+            lcd.text4(14, 124, uf.as_bytes(), &DIG_26, FREQ, SURFACE);
+            let mut rate_b = Buf::<28>::new();
+            let mut tr = Buf::<12>::new();
+            khz(peer.pkt.trim as i32, &mut tr);
+            let _ = uwrite!(rate_b, "Trim {}  \u{b7}  {} Hz/s", crate::screens::lists::Txt(tr.as_bytes()), peer.pkt.up_rate / 10);
+            lcd.text4(14, 141, rate_b.as_bytes(), &UI_12, SUB, SURFACE);
+
+            let mut df = Buf::<12>::new();
+            mhz(peer.pkt.down_freq, true, &mut df);
+            let mut dline = Buf::<32>::new();
+            dline.set(b"Downlink: ");
+            dline.push(df.as_bytes());
+            lcd.text4(10, 170, dline.as_bytes(), &UI_12, GREEN, BG);
+
+            let mut pline = Buf::<32>::new();
+            let _ = uwrite!(pline, "TX Power: {} {}", POWER[pwr as usize], if app.sat.comp.tx_power_ovr.is_some() { "(local)" } else { "(sync)" });
+            lcd.text4(10, 192, pline.as_bytes(), &UI_12, TEXT, BG);
+
+            if peer.pkt.tone != 0 {
+                let mut tn = Buf::<12>::new();
+                tone(peer.pkt.tone, &mut tn);
+                let mut tline = Buf::<24>::new();
+                tline.set(b"Tone: ");
+                tline.push(tn.as_bytes());
+                tline.push(b" Hz");
+                lcd.text4(10, 214, tline.as_bytes(), &UI_12, SUB, BG);
+            } else {
+                lcd.text4(10, 214, b"Press PTT to transmit uplink", &UI_12, SUB, BG);
+            }
+            lcd.text4(10, 236, b"Hold 2: TX power \xc2\xb7 BACK: Peers", &UI_12, DIM, BG);
+        });
     }
 }
 

@@ -103,6 +103,11 @@ struct BtQuery {
 #[inline(never)]
 fn to_radio(app: &mut App, held: &mut Option<RadioCmd>) {
     crate::chan::DRY_TX.store(app.dry_tx(), core::sync::atomic::Ordering::SeqCst);
+    #[cfg(feature = "flavour-hiram")]
+    if let Some(words) = app.sat_comp_take_tx() {
+        crate::chan::SAT_COMP_TX_PKT.lock(|slot| *slot.borrow_mut() = words);
+        crate::chan::SAT_COMP_TX_GEN.fetch_add(1, Relaxed);
+    }
     while let Some(c) = held.take().or_else(|| app.pop_cmd()) {
         if RADIO.try_send(c).is_err() {
             *held = Some(c);
@@ -980,6 +985,17 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     let mut app = init_app(set);
     app.sat_attach(crate::sat::data(store)); // chapter 28a: the satellites (the store's, SAT-2) and their passes
     #[cfg(feature = "flavour-hiram")]
+    {
+        let u = crate::hal::sys::uid();
+        let mut ub = [0u8; 12];
+        for (i, w) in u.iter().enumerate() {
+            ub[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        app.sat_comp_set_uid(&ub);
+    }
+    #[cfg(feature = "flavour-hiram")]
+    let mut comp_rx_seen = crate::chan::SAT_COMP_RX_GEN.load(Relaxed);
+    #[cfg(feature = "flavour-hiram")]
     let mut rad950_journal = {
         app.rad950_attach(super::hiram_ui::rad950_host()); // RAD950 10 m weak-signal mode host
         app.rfi_attach(super::hiram_ui::rfi_host()); // HF/VHF RFI Hunter static host (0 B stack)
@@ -1097,6 +1113,15 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         #[cfg(not(feature = "bench"))]
         let (bt_forced, bt_busy) = (false, false);
         BT_ON.store(app.bt_on() || bt_forced, Relaxed); // PWR-24: off in Low Power Mode
+        #[cfg(feature = "flavour-hiram")]
+        {
+            let rx_gen = crate::chan::SAT_COMP_RX_GEN.load(core::sync::atomic::Ordering::Acquire);
+            if rx_gen != comp_rx_seen {
+                comp_rx_seen = rx_gen;
+                let (words, rssi) = crate::chan::SAT_COMP_RX_PKT.lock(|slot| *slot.borrow());
+                app.sat_comp_on_rx(words, rssi);
+            }
+        }
         let fed = step_ports_in(ports, &mut app, store, dev, live, bt_busy);
         // Every pass, bring-up log or not (inside the `!bringup::ON` branch they never updated About). PWR-20: the battery from the Radio task's PA1 reading, with the user trim (10 mV steps).
         let raw = crate::chan::BATTERY_RAW.load(Relaxed);

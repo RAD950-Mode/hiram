@@ -910,6 +910,13 @@ impl Decoder {
         d
     }
 
+    #[cfg(not(target_os = "none"))]
+    pub fn dsc() -> Self {
+        let mut d = Self::off();
+        d.switch(DecoderKind::Dsc);
+        d
+    }
+
     pub fn rad950() -> Self {
         let mut d = Self::off();
         d.switch(DecoderKind::Rad950);

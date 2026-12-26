@@ -278,6 +278,14 @@ pub static BFO_CENTER_HZ: AtomicU16 = AtomicU16::new(1500);
 pub static BFO_STAT0: AtomicU32 = AtomicU32::new(0);
 /// Dual-BK4829 internal-BFO status word 1: `(rssi_base as u16) | ((rssi_on as u16) << 16)`.
 pub static BFO_STAT1: AtomicU32 = AtomicU32::new(0);
+/// Flea-power FSK satellite companion TX packet staged by UI (`16` big-endian FIFO words) + monotonic gen.
+pub static SAT_COMP_TX_PKT: embassy_sync::blocking_mutex::Mutex<M, core::cell::RefCell<[u16; ferrite_core::sat::companion::WORDS]>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new([0; ferrite_core::sat::companion::WORDS]));
+pub static SAT_COMP_TX_GEN: AtomicU32 = AtomicU32::new(0);
+/// Flea-power FSK satellite companion RX packet decoded by Radio (`16` words + RSSI dBm) + monotonic gen.
+pub static SAT_COMP_RX_PKT: embassy_sync::blocking_mutex::Mutex<M, core::cell::RefCell<([u16; ferrite_core::sat::companion::WORDS], i16)>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(([0; ferrite_core::sat::companion::WORDS], -127)));
+pub static SAT_COMP_RX_GEN: AtomicU32 = AtomicU32::new(0);
 }
 #[cfg(feature = "flavour-hiram")]
 pub use hiram_chan::*;

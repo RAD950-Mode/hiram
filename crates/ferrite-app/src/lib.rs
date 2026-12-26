@@ -1900,6 +1900,9 @@ impl App {
             // (paused, HF-6) are left alone. With C the active APRS slot, PTT A opened compose and left HF mode.
             // SAT-10.1 (Discord report, 0.9.14): likewise a satellite's pass page keys its uplink: with C the active APRS
             // slot, PTT there opened Send Message.
+            #[cfg(feature = "flavour-hiram")]
+            let hf = screens::hf::in_hf(self) || matches!(self.screen, Screen::Sat(s) if s.on_pass() || s.is_comp_tx());
+            #[cfg(not(feature = "flavour-hiram"))]
             let hf = screens::hf::in_hf(self) || matches!(self.screen, Screen::Sat(s) if s.on_pass());
             // APRS-18.1 (Discord report, 0.9.12, ferrite#554): locked, a PTT on the APRS or pager slot opens nothing:
             // compose or Pages couldn't be used or left until unlocked.

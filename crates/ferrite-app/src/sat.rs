@@ -69,11 +69,78 @@ pub struct SatUi {
     pub awake_until: u32,
     /// SAT-14.1: the decoder the open pass page's transponder carries, running now (None: none, or no pass page).
     pub dec: Option<Decoder>,
+    /// Flea-power FSK two-radio companion FDX state (Hiram flavour).
+    #[cfg(feature = "flavour-hiram")]
+    pub comp: SatCompUi,
+}
+
+#[cfg(feature = "flavour-hiram")]
+#[derive(Clone, Copy, Debug)]
+pub struct SatCompUi {
+    pub role: ferrite_core::sat::companion::CompanionRole,
+    pub my_id: u16,
+    pub seq: u8,
+    /// Debounced burst trigger timestamp (ms; 0 = none pending).
+    pub tx_dirty_at: u32,
+    /// Last burst timestamp (ms).
+    pub last_tx_at: u32,
+    /// Periodic discovery beacon end timestamp (ms; 0 = quiet after initial discovery).
+    pub beacon_until: u32,
+    /// Pending 16-word FSK payload waiting for `ui_hiram` to stage into `chan::SAT_COMP_TX_PKT`.
+    pub tx_words: Option<[u16; ferrite_core::sat::companion::WORDS]>,
+    /// Nearby Master radios discovered while in `FdxTx`.
+    pub peers: ferrite_core::sat::companion::PeerTable,
+    /// Optional local TX power override (`None` = follow Master's power).
+    pub tx_power_ovr: Option<u8>,
+    /// Last second we pushed extrapolated `SatUp` to Radio in `FdxTx`.
+    pub last_extrap_s: u32,
+}
+
+#[cfg(feature = "flavour-hiram")]
+impl Default for SatCompUi {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "flavour-hiram")]
+impl SatCompUi {
+    pub const fn new() -> Self {
+        Self {
+            role: ferrite_core::sat::companion::CompanionRole::Off,
+            my_id: 0x4849,
+            seq: 0,
+            tx_dirty_at: 0,
+            last_tx_at: 0,
+            beacon_until: 0,
+            tx_words: None,
+            peers: ferrite_core::sat::companion::PeerTable::new(),
+            tx_power_ovr: None,
+            last_extrap_s: 0,
+        }
+    }
 }
 
 impl SatUi {
     pub const fn new() -> SatUi {
-        SatUi { utc: None, by_gps: false, here: None, lead: LEAD_START, alarm_lead: 0, fired: false, toast_at: 0, cur: None, armed: 0, arm_until: 0, sent: (0, 0, 0, false, 0), sent_s: 0, awake_until: 0, dec: None }
+        SatUi {
+            utc: None,
+            by_gps: false,
+            here: None,
+            lead: LEAD_START,
+            alarm_lead: 0,
+            fired: false,
+            toast_at: 0,
+            cur: None,
+            armed: 0,
+            arm_until: 0,
+            sent: (0, 0, 0, false, 0),
+            sent_s: 0,
+            awake_until: 0,
+            dec: None,
+            #[cfg(feature = "flavour-hiram")]
+            comp: SatCompUi::new(),
+        }
     }
 }
 
@@ -186,10 +253,24 @@ impl App {
             d.tick(now, obs, open, BUDGET);
         }
         self.sat.dec = self.sat_dec_now(open);
+        #[cfg(feature = "flavour-hiram")]
+        if open && self.radio.mode == crate::screens::activity::Mode::Sat {
+            self.sat_comp_tick(now);
+        } else if self.sat.comp.role != ferrite_core::sat::companion::CompanionRole::Off {
+            self.sat.comp.role = ferrite_core::sat::companion::CompanionRole::Off;
+            self.sat.comp.tx_dirty_at = 0;
+            self.sat.comp.beacon_until = 0;
+        }
         let Some(now) = now else { return };
         self.alarm_tick(now);
         if open && self.radio.mode == crate::screens::activity::Mode::Sat {
-            if self.sat_on_pass() {
+            #[cfg(feature = "flavour-hiram")]
+            let comp_tx = self.sat.comp.role == ferrite_core::sat::companion::CompanionRole::FdxTx;
+            #[cfg(not(feature = "flavour-hiram"))]
+            let comp_tx = false;
+            if comp_tx {
+                // FDX TX companion is driven by `sat_comp_tick`, never local downlink tuning.
+            } else if self.sat_on_pass() {
                 self.sat_retune(now, false);
             } else {
                 self.sat_idle(); // SAT-1: the list tunes no downlink (decision 503)
@@ -366,8 +447,194 @@ impl App {
     /// The most recently sent pass plan calls for polar SSB (linear, voice rather than CW).
     #[cfg(feature = "flavour-hiram")]
     pub fn sat_polar_voice(&self) -> bool {
+        if self.sat.comp.role == ferrite_core::sat::companion::CompanionRole::FdxTx {
+            return self.sat.comp.peers.locked_peer().is_some_and(|p| p.pkt.linear() && !p.pkt.cw());
+        }
         let (_, _, _, cw, power) = self.sat.sent;
         power & ferrite_core::msg::SAT_POWER_LINEAR != 0 && !cw && self.sat_on_pass()
+    }
+
+    /// Derive this radio's compact 16-bit companion sender ID from its MCU unique ID.
+    #[cfg(feature = "flavour-hiram")]
+    pub fn sat_comp_set_uid(&mut self, uid: &[u8]) {
+        self.sat.comp.my_id = ferrite_core::sat::companion::sender_id_from_bytes(uid);
+    }
+
+    /// Take the staged 16-word FSK companion TX burst (called by `ui_hiram::to_radio` right before sending `RadioCmd`).
+    #[cfg(feature = "flavour-hiram")]
+    pub fn sat_comp_take_tx(&mut self) -> Option<[u16; ferrite_core::sat::companion::WORDS]> {
+        self.sat.comp.tx_words.take()
+    }
+
+    /// Deliver a decoded 16-word FSK companion packet from the Radio task into the peer table.
+    #[cfg(feature = "flavour-hiram")]
+    pub fn sat_comp_on_rx(&mut self, words: [u16; ferrite_core::sat::companion::WORDS], rssi: i16) {
+        use ferrite_core::sat::companion::{CompanionRole, SyncPacket};
+        if self.sat.comp.role != CompanionRole::FdxTx {
+            return;
+        }
+        let Some(pkt) = SyncPacket::decode_words(&words) else { return };
+        if pkt.sender_id == self.sat.comp.my_id {
+            return;
+        }
+        let updated_locked = self.sat.comp.peers.observe(pkt, rssi, self.now);
+        if updated_locked {
+            self.sat_comp_push_locked(true);
+        }
+    }
+
+    /// Switch companion role (`Off`, `FdxRx`, `FdxTx`) and inform the Radio task.
+    #[cfg(feature = "flavour-hiram")]
+    pub(crate) fn sat_comp_set_role(&mut self, role: ferrite_core::sat::companion::CompanionRole) {
+        use ferrite_core::sat::companion::{self as sc, CompanionRole};
+        self.sat.comp.role = role;
+        self.sat.comp.tx_dirty_at = 0;
+        self.sat.comp.beacon_until = 0;
+        match role {
+            CompanionRole::Off => {
+                self.out.push(RadioCmd::SatComp(sc::CMD_OFF));
+            }
+            CompanionRole::FdxRx => {
+                self.out.push(RadioCmd::SatComp(sc::CMD_FDX_RX));
+                // Gentle 4 s discovery beacons for 24 s so the TX radio finds us automatically on startup.
+                self.sat.comp.beacon_until = self.now.wrapping_add(24_000).max(1);
+                self.sat_comp_queue_burst();
+            }
+            CompanionRole::FdxTx => {
+                self.sat.comp.peers.clear();
+                self.sat.comp.tx_power_ovr = None;
+                self.sat.comp.last_extrap_s = 0;
+                self.sat.sent = (ferrite_core::msg::SAT_IDLE, 0, 0, false, 0);
+                self.out.push(RadioCmd::SatComp(sc::CMD_FDX_TX));
+            }
+        }
+    }
+
+    /// Schedule a debounced (300 ms) flea-power FSK sync burst after a trim/mode/power change in `FDX RX`.
+    #[cfg(feature = "flavour-hiram")]
+    pub(crate) fn sat_comp_mark_dirty(&mut self) {
+        if self.sat.comp.role == ferrite_core::sat::companion::CompanionRole::FdxRx {
+            self.sat.comp.tx_dirty_at = self.now.wrapping_add(300).max(1);
+        }
+    }
+
+    /// Immediately build and queue one 32-byte flea-power FSK sync packet from the open pass (`FDX RX`).
+    #[cfg(feature = "flavour-hiram")]
+    pub(crate) fn sat_comp_queue_burst(&mut self) {
+        use ferrite_core::sat::companion::{self as sc, CompanionRole, SyncPacket};
+        if self.sat.comp.role != CompanionRole::FdxRx {
+            return;
+        }
+        let Some((p, s, t, pr)) = self.sat_cur() else { return };
+        let now = self.sat_now().unwrap_or(p.aos);
+        let l0 = self.sat_data().look(p.sat, now).unwrap_or_default();
+        let l2 = self.sat_data().look(p.sat, now.wrapping_add(2)).unwrap_or(l0);
+        let (down_freq, up_freq) = corrected(&t, &l0, &pr);
+        let (_, up2) = corrected(&t, &l2, &pr);
+        // `Freq10` = 10 Hz; over 2 s -> `(df * 10 / 2) * 10 = df * 50` in 0.1 Hz/s.
+        let up_rate = ((up2 as i64 - up_freq as i64) * 50).clamp(i16::MIN as i64, i16::MAX as i64) as i16;
+        let linear = t.kind == ferrite_core::sat::Kind::Linear;
+        self.sat.comp.seq = self.sat.comp.seq.wrapping_add(1);
+        let pkt = SyncPacket {
+            sender_id: self.sat.comp.my_id,
+            call: SyncPacket::pack_call(self.set.callsign.as_bytes()),
+            norad: s.id,
+            up_freq,
+            down_freq,
+            trim: pr.trim,
+            tone: t.tone,
+            flags: SyncPacket::pack_flags(linear, pr.hd, pr.power, pr.tp, pr.uhf_only),
+            seq: self.sat.comp.seq,
+            up_rate,
+        };
+        self.sat.comp.tx_words = Some(pkt.encode_words());
+        self.sat.comp.tx_dirty_at = 0;
+        self.sat.comp.last_tx_at = self.now.max(1);
+        self.out.push(RadioCmd::SatComp(sc::CMD_BURST_NOW));
+    }
+
+    /// Push the locked Master's Doppler-extrapolated uplink + mode/power to the Radio task (`FDX TX`).
+    #[cfg(feature = "flavour-hiram")]
+    pub(crate) fn sat_comp_push_locked(&mut self, force: bool) {
+        let Some(peer) = self.sat.comp.peers.locked_peer().copied() else { return };
+        let elapsed = self.now.wrapping_sub(peer.last_ms);
+        let up = peer.pkt.extrapolated_up(elapsed);
+        let pwr = self.sat.comp.tx_power_ovr.unwrap_or(peer.pkt.power()).min(2);
+        let linear = peer.pkt.linear();
+        let power_wire = pwr | if linear { ferrite_core::msg::SAT_POWER_LINEAR } else { 0 };
+        let was = self.sat.sent;
+        if force || peer.pkt.tone != was.2 || peer.pkt.cw() != was.3 || power_wire != was.4 {
+            self.out.push(RadioCmd::SatTone { tone: peer.pkt.tone, hd: peer.pkt.cw(), power: power_wire });
+        }
+        if force || up != was.1 {
+            self.out.push(RadioCmd::SatUp(up));
+        }
+        self.sat.sent = (peer.pkt.down_freq, up, peer.pkt.tone, peer.pkt.cw(), power_wire);
+    }
+
+    /// Periodic companion tick (runs inside `sat_tick` even without GPS clock).
+    #[cfg(feature = "flavour-hiram")]
+    fn sat_comp_tick(&mut self, _now_utc: Option<u32>) {
+        use ferrite_core::sat::companion::CompanionRole;
+        match self.sat.comp.role {
+            CompanionRole::Off => {}
+            CompanionRole::FdxRx => {
+                if self.sat.comp.tx_dirty_at != 0 && self.now.wrapping_sub(self.sat.comp.tx_dirty_at) < 0x8000_0000 {
+                    self.sat_comp_queue_burst();
+                } else if self.sat.comp.beacon_until != 0 {
+                    if self.now.wrapping_sub(self.sat.comp.beacon_until) < 0x8000_0000 {
+                        self.sat.comp.beacon_until = 0;
+                    } else if self.now.wrapping_sub(self.sat.comp.last_tx_at) >= 4_000 {
+                        self.sat_comp_queue_burst();
+                    }
+                }
+            }
+            CompanionRole::FdxTx => {
+                self.sat.comp.peers.prune(self.now);
+                let sec = self.now / 1000;
+                if sec != self.sat.comp.last_extrap_s {
+                    self.sat.comp.last_extrap_s = sec;
+                    self.sat_comp_push_locked(false);
+                }
+            }
+        }
+    }
+
+    /// PTT on the `FDX TX` companion screen: keys the locked Master's Doppler-extrapolated uplink!
+    #[cfg(feature = "flavour-hiram")]
+    pub(crate) fn sat_comp_ptt(&mut self) {
+        use crate::screens::transmit;
+        use ferrite_core::txplan::{self, Refusal};
+        let Some(peer) = self.sat.comp.peers.locked_peer().copied() else {
+            self.show_toast(b"FDX TX", b"Pair with RX radio first", false);
+            return;
+        };
+        if peer.pkt.up_freq == 0 {
+            return transmit::refuse(self, SAT_SLOT, Refusal::ReceiveOnlyHere);
+        }
+        if self.qmenu.is_some() || self.remote_tx_refused() {
+            return;
+        }
+        let up = peer.pkt.extrapolated_up(self.now.wrapping_sub(peer.last_ms));
+        let refusal = if self.radio.keyed.is_some() {
+            Some(Refusal::InProgress)
+        } else if !self.radio.tx_built {
+            Some(Refusal::RxOnlyBuild)
+        } else if self.radio.batt_cut {
+            Some(Refusal::Battery)
+        } else {
+            txplan::check(up, self.set.tx_region(), self.set.extend_tx).err()
+        };
+        if let Some(r) = refusal {
+            return transmit::refuse(self, SAT_SLOT, r);
+        }
+        self.sat_comp_push_locked(true);
+        self.radio.keyed = Some(SAT_SLOT);
+        self.radio.refusals_at_key = self.radio.refusals_seen;
+        self.radio.t0 = self.now;
+        let region = txplan::Region::ALL.iter().position(|&r| r == self.set.tx_region()).unwrap_or(0) as u8;
+        self.out.push(RadioCmd::TxPlan { tx: up, region, extend: self.set.extend_tx, confirmed: false });
+        self.out.push(RadioCmd::Transmit { slot: SAT_SLOT, on: true });
     }
 
     /// SAT-1 (decision 503): the pass list: both chips kept with nothing tuned, once, unkeyed; the next pass page

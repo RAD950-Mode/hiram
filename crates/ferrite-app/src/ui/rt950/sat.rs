@@ -435,7 +435,11 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &
     }
     let age = sat.el.age_days(now);
     let lvl = sat.age_level(now);
-    if app.dirty(6, Mix::new().b(info.as_bytes()).n(pr.hd as u32 | (lvl as u32) << 1 | (pr.power as u32) << 3).n(age).get()) {
+    #[cfg(feature = "flavour-hiram")]
+    let fdx_rx_bit = (app.sat.comp.role == ferrite_core::sat::companion::CompanionRole::FdxRx) as u32;
+    #[cfg(not(feature = "flavour-hiram"))]
+    let fdx_rx_bit = 0u32;
+    if app.dirty(6, Mix::new().b(info.as_bytes()).n(pr.hd as u32 | (lvl as u32) << 1 | (pr.power as u32) << 3 | fdx_rx_bit << 6).n(age).get()) {
         ferrite_ui::canvas::banded(lcd, 0, 219, 240, 18, BG, |lcd| {
             let mut a = Buf::<8>::new();
             let _ = uwrite!(a, "{} d", age);
@@ -446,14 +450,21 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &
             let linear = t.kind == ferrite_core::sat::Kind::Linear;
             #[cfg(not(feature = "flavour-hiram"))]
             let linear = false;
-            let tag: &[u8] = if linear {
+            #[cfg(feature = "flavour-hiram")]
+            let fdx_rx = app.sat.comp.role == ferrite_core::sat::companion::CompanionRole::FdxRx;
+            #[cfg(not(feature = "flavour-hiram"))]
+            let fdx_rx = false;
+            let tag: &[u8] = if fdx_rx {
+                b"6 FDX-RX"
+            } else if linear {
                 if pr.hd { b"* CW" } else { b"* SSB" }
             } else if pr.hd {
                 b"* HD"
             } else {
                 b"* FD"
             };
-            let mut x = lcd.text4(14 + wd, 232, tag, &UI_12B, TEXT, BG) + 14 + wd;
+            let tag_col = if fdx_rx { GREEN } else { TEXT };
+            let mut x = lcd.text4(14 + wd, 232, tag, &UI_12B, tag_col, BG) + 14 + wd;
             // SAT-22.1: hold 2's hint, the uplink power, when it fits before the age (a long mode line leaves it off)
             let pw = POWER[pr.power as usize % 3].as_bytes();
             let need = ferrite_ui::gfx::text4_width(b"2", &UI_12B) + 4 + ferrite_ui::gfx::text4_width(pw, &UI_12);

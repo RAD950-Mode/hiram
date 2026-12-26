@@ -31,6 +31,50 @@ pub(super) struct SatRun {
     pub subhz_base: Freq10,
     #[cfg(feature = "tx")]
     pub subhz_saved: Option<radio_chip::Ft8Saved>,
+    /// Flea-power FSK companion role (`0` Off, `1` FDX RX Master, `2` FDX TX Follower).
+    pub comp_role: u8,
+    /// True while BK4829 hardware FSK RX is armed on the UHF chip (`FDX TX` idle listener).
+    pub comp_fsk_on: bool,
+    /// Partial 16-word BK4829 FSK RX buffer and current word count.
+    pub comp_rx_buf: [u16; ferrite_core::sat::companion::WORDS],
+    pub comp_rx_len: u8,
+}
+
+const COMP_FLEA_REG36: u16 = 0x807F;
+
+fn comp_fsk_cfg() -> bk4829::Fsk {
+    use ferrite_core::sat::companion as sc;
+    bk4829::Fsk {
+        mode: sc::FSK_REG58,
+        tone_word: sc::FSK_RATE_WORD,
+        tone_gain: sc::FSK_TONE_GAIN,
+        preamble: sc::FSK_PREAMBLE,
+        sync: sc::FSK_SYNC,
+        sync4: true,
+        crc: sc::FSK_REG5C,
+        scramble: false,
+        rx_invert: false,
+        len: sc::LEN as u16,
+    }
+}
+
+fn sat_run_default() -> SatRun {
+    SatRun {
+        down: 0,
+        up: 0,
+        tone: 0,
+        hd: false,
+        power: 0,
+        linear: false,
+        #[cfg(feature = "tx")]
+        subhz_base: 0,
+        #[cfg(feature = "tx")]
+        subhz_saved: None,
+        comp_role: 0,
+        comp_fsk_on: false,
+        comp_rx_buf: [0; ferrite_core::sat::companion::WORDS],
+        comp_rx_len: 0,
+    }
 }
 
 impl Radio {
@@ -42,7 +86,13 @@ impl Radio {
             if self.path.keyed().is_some() && self.tx.slot == SAT_SLOT {
                 self.sat_unkey().await;
             }
-            if self.sat.take().is_some() {
+            if let Some(old) = self.sat.take() {
+                if old.comp_fsk_on {
+                    let c = Sel::rx(ferrite_core::sat::companion::SYNC_FREQ).chip();
+                    if self.has(c) {
+                        self.chip(c).fsk_off();
+                    }
+                }
                 #[cfg(feature = "tx")]
                 if self.bfo.is_some() {
                     self.bfo_stop_sync();
@@ -58,18 +108,7 @@ impl Radio {
         }
         let was = self.sat.replace(SatRun {
             down: f,
-            ..self.sat.unwrap_or(SatRun {
-                down: 0,
-                up: 0,
-                tone: 0,
-                hd: false,
-                power: 0,
-                linear: false,
-                #[cfg(feature = "tx")]
-                subhz_base: 0,
-                #[cfg(feature = "tx")]
-                subhz_saved: None,
-            })
+            ..self.sat.unwrap_or_else(sat_run_default)
         });
         if was.is_none() {
             // SAT-14: Battery Save's receivers awake (the tick steps it as busy); watch and scans don't run.
@@ -94,6 +133,12 @@ impl Radio {
 
     /// The downlink's chip on it, the other chip asleep unless keyed; the receive path to it.
     async fn sat_tune(&mut self) {
+        if self.sat.is_some_and(|r| r.comp_role == ferrite_core::sat::companion::CMD_FDX_TX) {
+            if self.path.keyed().is_none() {
+                self.sat_comp_fsk_ensure().await;
+            }
+            return;
+        }
         let Some(r) = self.sat.filter(|r| r.down != ferrite_core::msg::SAT_IDLE) else {
             // the pass list: both chips taken, asleep
             #[cfg(feature = "tx")]
@@ -150,6 +195,15 @@ impl Radio {
         let _ = now;
         if !keyed {
             self.sat_tune().await; // back after an unkey (the unkey cleared `tuned`)
+        }
+        if self.sat.is_some_and(|s| s.comp_role == ferrite_core::sat::companion::CMD_FDX_TX) {
+            if !keyed {
+                self.sat_comp_rx_poll();
+            }
+            let c = Sel::rx(ferrite_core::sat::companion::SYNC_FREQ).chip();
+            let rssi = if !keyed && self.has(c) { self.chip(c).rssi_dbm() } else { -127 };
+            self.live.mode = ModeLive::Sat { rssi, open: false };
+            return;
         }
         #[cfg(feature = "tx")]
         if r.linear {
@@ -278,6 +332,248 @@ impl Radio {
         }
         let _ = changed;
     }
+
+    /// Flea-power FSK companion control (`CMD_OFF`, `CMD_FDX_RX`, `CMD_FDX_TX`, `CMD_BURST_NOW`).
+    pub(super) async fn sat_comp(&mut self, cmd: u8) {
+        use ferrite_core::sat::companion as sc;
+        match cmd {
+            sc::CMD_OFF => {
+                if let Some(r) = self.sat.as_mut() {
+                    let was_fsk = r.comp_fsk_on;
+                    r.comp_role = sc::CMD_OFF;
+                    r.comp_fsk_on = false;
+                    r.comp_rx_len = 0;
+                    if was_fsk {
+                        let c = Sel::rx(sc::SYNC_FREQ).chip();
+                        if self.has(c) {
+                            self.chip(c).fsk_off();
+                        }
+                    }
+                }
+                if self.path.keyed().is_none() {
+                    self.sat_tune().await;
+                }
+            }
+            sc::CMD_FDX_RX => {
+                if let Some(r) = self.sat.as_mut() {
+                    let was_fsk = r.comp_fsk_on;
+                    r.comp_role = sc::CMD_FDX_RX;
+                    r.comp_fsk_on = false;
+                    r.comp_rx_len = 0;
+                    if was_fsk {
+                        let c = Sel::rx(sc::SYNC_FREQ).chip();
+                        if self.has(c) {
+                            self.chip(c).fsk_off();
+                        }
+                    }
+                }
+                if self.path.keyed().is_none() {
+                    self.sat_tune().await;
+                }
+            }
+            sc::CMD_FDX_TX => {
+                let mut sr = self.sat.unwrap_or_else(sat_run_default);
+                if sr.down == 0 {
+                    sr.down = ferrite_core::msg::SAT_IDLE;
+                }
+                sr.comp_role = sc::CMD_FDX_TX;
+                sr.comp_fsk_on = false;
+                sr.comp_rx_len = 0;
+                self.sat = Some(sr);
+                #[cfg(feature = "tx")]
+                if self.bfo.is_some() {
+                    self.bfo_stop_sync();
+                }
+                speaker(false);
+                if self.path.keyed().is_none() {
+                    self.sat_comp_fsk_ensure().await;
+                }
+            }
+            sc::CMD_BURST_NOW => {
+                if self.path.keyed().is_none() && self.sat.is_some() {
+                    self.sat_comp_burst().await;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Ensure the UHF chip is silently listening in BK4829 2400 bps FSK RX on `SYNC_FREQ` (`FDX TX` follower).
+    async fn sat_comp_fsk_ensure(&mut self) {
+        use ferrite_core::sat::companion as sc;
+        let c = Sel::rx(sc::SYNC_FREQ).chip();
+        if !self.has(c) {
+            return;
+        }
+        if self.sat.is_some_and(|r| r.comp_fsk_on) && self.tuned[c as usize] == Some((SAT_TUNED, sc::SYNC_FREQ)) {
+            return;
+        }
+        speaker(false);
+        #[cfg(feature = "tx")]
+        if self.bfo.is_some() {
+            self.bfo_stop_sync();
+        }
+        // Sleep the other chip so nothing leaks into our FSK receiver.
+        if self.tx_chip() != Some(c ^ 1) {
+            self.tune_chip(c ^ 1, None).await;
+        }
+        self.select_rx(sc::SYNC_FREQ, Cause::Auto).await;
+        self.tune_chip(c, Some((SAT_TUNED, sc::SYNC_FREQ))).await;
+        let fsk = comp_fsk_cfg();
+        {
+            let bk = self.chip(c);
+            bk.af_out(AfOut::Mute);
+            bk.fsk_setup(&fsk);
+            bk.fsk_rx(&fsk);
+        }
+        if let Some(r) = self.sat.as_mut() {
+            r.comp_fsk_on = true;
+            r.comp_rx_len = 0;
+        }
+    }
+
+    /// Poll BK4829 FSK RX FIFO during `FDX TX` idle tick (called every 10 ms).
+    fn sat_comp_rx_poll(&mut self) {
+        use bk4829::int;
+        use ferrite_core::sat::companion as sc;
+        if !self.sat.is_some_and(|r| r.comp_fsk_on) {
+            return;
+        }
+        let c = Sel::rx(sc::SYNC_FREQ).chip();
+        if !self.has(c) {
+            return;
+        }
+        let flags = self.chip(c).interrupts();
+        if flags == 0 {
+            return;
+        }
+        let mut buf = self.sat.map_or([0u16; sc::WORDS], |r| r.comp_rx_buf);
+        let mut len = self.sat.map_or(0usize, |r| r.comp_rx_len as usize);
+        if flags & int::FSK_SYNC != 0 {
+            len = 0;
+        }
+        if flags & int::FSK_FIFO_FULL != 0 {
+            let take = (sc::WORDS.saturating_sub(len)).min(4);
+            for _ in 0..take {
+                buf[len] = self.chip(c).fsk_read();
+                len += 1;
+            }
+        }
+        let mut decoded = None;
+        if flags & int::FSK_RX_DONE != 0 {
+            let take = (sc::WORDS.saturating_sub(len)).min(8);
+            for _ in 0..take {
+                buf[len] = self.chip(c).fsk_read();
+                len += 1;
+            }
+            let magic = u16::from_be_bytes([sc::MAGIC0, sc::MAGIC1]);
+            if len == sc::WORDS && buf[0] == magic {
+                let rssi = self.chip(c).rssi_dbm();
+                decoded = Some((buf, rssi));
+            }
+            let fsk = comp_fsk_cfg();
+            self.chip(c).fsk_rx(&fsk);
+            len = 0;
+        }
+        if let Some(r) = self.sat.as_mut() {
+            r.comp_rx_buf = buf;
+            r.comp_rx_len = len as u8;
+        }
+        if let Some((words, rssi)) = decoded {
+            crate::chan::SAT_COMP_RX_PKT.lock(|slot| *slot.borrow_mut() = (words, rssi));
+            crate::chan::SAT_COMP_RX_GEN.fetch_add(1, core::sync::atomic::Ordering::Release);
+            log(b"sat comp rx, rssi ", rssi as i32 as u32);
+        }
+    }
+
+    /// Transmit ONE 32-byte flea-power 2400 bps FSK companion sync burst on `SYNC_FREQ` (`433.920 MHz`).
+    /// Routes Chip 1 (UHF) through the solid-state UHF PIN-diode TX path with `DAC2 = 0 V` (`pa = 0`: external PA
+    /// completely off, zero mechanical relay movement) so `433.920 MHz` exits cleanly through the 70 cm filter at
+    /// sub-milliwatt / flea power, then immediately restores BFO/FM downlink RX.
+    async fn sat_comp_burst(&mut self) {
+        #[cfg(not(feature = "tx"))]
+        return;
+        #[cfg(feature = "tx")]
+        {
+            use bk4829::int;
+            use ferrite_core::sat::companion as sc;
+            if self.path.keyed().is_some() {
+                return;
+            }
+            if let Some(c) = crate::chan::TX_CAL.try_take() {
+                (self.tx.cal, self.tx.gauge) = c;
+            }
+            let words = crate::chan::SAT_COMP_TX_PKT.lock(|slot| *slot.borrow());
+            if words[0] != u16::from_be_bytes([sc::MAGIC0, sc::MAGIC1]) {
+                return;
+            }
+            let tx_sel = Sel::tx(sc::SYNC_FREQ);
+            let tx_chip = tx_sel.chip();
+            if !self.has(tx_chip) {
+                return;
+            }
+            if self.bfo.is_some() {
+                self.bfo_stop_sync();
+            }
+            speaker(false);
+            crate::hal::pa::zero();
+            self.ldo_on(tx_chip);
+            Timer::after_millis(15).await;
+            self.tx_take(tx_chip);
+            self.tuned[tx_chip as usize] = Some((SAT_SLOT, sc::SYNC_FREQ));
+            let setup = self.tx_chip_setup(sc::SYNC_FREQ, false, 0, true);
+            radio_chip::tx_setup(&mut self.chip(tx_chip), &setup);
+            self.rx_set[tx_chip as usize] = None;
+            self.tx.pa = 0; // Flea power: DAC2 = 0 V (external PA off)
+            self.tx.fault = false;
+            (self.tx.data, self.tx.slot, self.tx.dialled) = (Some(0), SAT_SLOT, false);
+
+            let mut st = Steps::default();
+            if self.path.key_up(tx_sel, now_ms() as u32, &mut st).is_err() {
+                self.unkeyed();
+                self.sat_tune().await;
+                return;
+            }
+            self.run(&st).await;
+            if self.tx.fault {
+                let mut st = Steps::default();
+                self.path.unkey(now_ms() as u32, &mut st);
+                self.run(&st).await;
+                self.unkeyed();
+                self.sat_tune().await;
+                return;
+            }
+
+            let fsk = comp_fsk_cfg();
+            {
+                let bk = self.chip(tx_chip);
+                bk.write(0x36, COMP_FLEA_REG36);
+                bk.tx_on(bk4829::tx::Source::Tones, true);
+                bk.fsk_setup(&fsk);
+                bk.fsk_send(&fsk, &words);
+            }
+            // 32 bytes + 6 preamble + 4 sync @ 2400 bps = ~140 ms; poll every 5 ms (capped 250 ms).
+            for _ in 0..50u8 {
+                Timer::after_millis(5).await;
+                if self.chip(tx_chip).interrupts() & int::FSK_TX_DONE != 0 {
+                    break;
+                }
+            }
+            {
+                let bk = self.chip(tx_chip);
+                bk.fsk_tx_end(&fsk);
+                bk.fsk_off();
+                bk.write(0x36, 0);
+            }
+            let mut st = Steps::default();
+            self.path.unkey(now_ms() as u32, &mut st);
+            self.run(&st).await;
+            self.tx.data = None;
+            self.unkeyed();
+            self.sat_tune().await;
+            log(b"sat comp tx burst", 1);
+        }
+    }
 }
 
 #[cfg(feature = "tx")]
@@ -306,11 +602,23 @@ impl Radio {
         if r.linear && self.bfo.is_some() {
             self.bfo_stop_sync();
         }
+        if r.comp_fsk_on {
+            let c = Sel::rx(ferrite_core::sat::companion::SYNC_FREQ).chip();
+            if self.has(c) {
+                self.chip(c).fsk_off();
+            }
+            if let Some(sr) = self.sat.as_mut() {
+                sr.comp_fsk_on = false;
+                sr.comp_rx_len = 0;
+            }
+        }
         let n = Sel::tx(f).chip();
-        let fd = !r.hd && !r.linear && n != Sel::rx(r.down).chip();
+        let comp_tx = r.comp_role == ferrite_core::sat::companion::CMD_FDX_TX;
+        let fd = !r.hd && !r.linear && !comp_tx && n != Sel::rx(r.down).chip();
+        let rx_check = if r.down >= 10_000_000 { r.down } else { f };
         let req = Req {
             tx: f,
-            rx: r.down,
+            rx: rx_check,
             kind: if r.linear { TxKind::Data } else { TxKind::Voice },
             person: true,
             confirmed: false,

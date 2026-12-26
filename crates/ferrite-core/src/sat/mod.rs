@@ -4,6 +4,8 @@
 //! pass prediction in slices ([`pass`], SAT-6). No storage and no screens: the App keeps the passes and draws
 //! them, and the satellites come from a source the platform gives it.
 
+#[cfg(feature = "flavour-hiram")]
+pub mod companion;
 pub mod data;
 pub mod fmath;
 pub mod look;
