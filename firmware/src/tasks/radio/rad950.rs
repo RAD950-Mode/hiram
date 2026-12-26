@@ -940,15 +940,24 @@ impl Radio {
                 mbk.write(bk4829::reg::POWER, 0);
                 mbk.write(bk4829::reg::TONE, 0);
                 mbk.write(bk4829::reg::SUBTONE, 0);
+                // Disable BK4829 TX FM +6 dB/oct pre-emphasis (`REG_2B` bit 0 = `TX_PRE_OFF`) while keeping
+                // TX 300 Hz HPF (bit 2 = 0) and TX 3 kHz anti-aliasing LPF1 (bit 1 = 0) active so the spare
+                // mic codec feeds flat, natural SSB voice audio into `PA2` (`ADC1 CH2`).
+                let r2b = mbk.read(bk4829::reg::AF_FILTERS);
+                let want2b = (r2b & !radio_chip::TX_FILTERS_OFF) | radio_chip::TX_PRE_OFF;
+                if want2b != r2b {
+                    mbk.write(bk4829::reg::AF_FILTERS, want2b);
+                }
                 mbk.af_out(if af_mute { AfOut::Mute } else { AfOut::Normal });
                 if af_hot {
-                    mbk.af_gain(47, 15); // 0xB3FF (+8 dB boost)
+                    mbk.af_gain(47, 15); // 0xB2FF (+2 dB boost)
                 } else {
                     mbk.af_gain(43, 15); // 0xB2BF (stock clean AF gain)
                 }
                 mbk.mic_gain(0x3F); // full mic sensitivity (31.5 dB)
                 mbk.write(bk4829::reg::POWER, 0x0306);
             }
+            self.rx_set[mic_chip as usize] = None;
         }
         if inj_hz_10 > 0 {
             let lvl = (flags_lvl & 0x0F).clamp(1, 11);

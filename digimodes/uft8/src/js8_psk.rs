@@ -1098,8 +1098,9 @@ impl PolarMicFrontEnd {
         // ~7.5 Hz 1-pole DC blocker at 6 kHz (`alpha = 1/128`)
         self.dc_q8 += (x_q8 - self.dc_q8) >> 7;
         let ac = (x_q8 - self.dc_q8) >> 8;
-        // Scale `ac` (`±512` typical codec swing) by `gain * 4` into full-scale `i16`
-        (ac * self.gain * 4).clamp(-32767, 32767) as i16
+        // Scale `ac` (`±140` typical flat codec swing with `TX_PRE_OFF`) by `gain * 12` so default
+        // `gain = 10` (`120x`) drives full-scale `i16` cleanly across `CESSB+`, `LINEAR`, and Sat SSB.
+        (ac * self.gain * 12).clamp(-32767, 32767) as i16
     }
 
     /// Map instantaneous envelope `env` (`0..=255`) to Class-C MOSFET PA bias `DAC2` (`0..=base_pa`)

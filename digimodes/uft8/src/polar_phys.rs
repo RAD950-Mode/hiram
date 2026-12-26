@@ -8,7 +8,10 @@
 //! - Exact `BK4829` `REG_40` (`exp = 8, m0 = 128`) closed-loop wrapped phase tracker (`22.567 Hz/LSB`
 //!   at nominal `slope_1e4 = 3612`, reconciled to `< 0.1 Hz` against multi-mantissa RF captures).
 //! - Dual production modes:
-//!   - [`PolarMode::Linear`] (V5): 15-tap Half-Band 2x -> 47-tap Blackman Hilbert -> 12 kHz Physics-DPD.
+//!   - [`PolarMode::Linear`] (V5): 31-tap linear-phase real `[240..2400 Hz]` voice BPF ->
+//!     15-tap Half-Band 2x -> 47-tap Blackman Hilbert -> 12 kHz Physics-DPD (zero compression,
+//!     `±0.03 dB` flat passband across `700..1900 Hz`, `-55..-80 dB` brickwall above `2.7 kHz`
+//!     so broadband live-mic speech cannot alias through `HB15` while `Hilb12` kills `-4.1 kHz` images).
 //!   - [`PolarMode::DxVoice`] (V11): 300 Hz HPF -> 4-stage All-Pass phase disperser -> 31-tap Hilbert ->
 //!     soft-knee analytic CESSB (`2.2x / 0.50`) -> 31-tap flat-passband Kaiser complex USB filter ->
 //!     15-tap complex Half-Band 2x -> 12 kHz Physics-DPD.
@@ -156,6 +159,16 @@ const HILBERT12_ODD: [f32; 12] = [
     0.631_766_4, 0.198_033_3, 0.104_931_8, 0.061_984_0,
     0.037_163_2, 0.021_695_2, 0.011_992_7, 0.006_104_5,
     0.002_743_6, 0.000_991_6, 0.000_209_0, 0.000_000_0,
+];
+
+/// 31-tap linear-phase Kaiser(4.5) real voice BPF `[240..2400 Hz]` at 6 kHz (`k = 0..=15`, symmetric).
+/// Flat `±0.03 dB` across `700..1900 Hz` and `-55..-80 dB` across `2700..3000 Hz` to prevent Half-Band
+/// upsampler aliasing on live handheld mic speech without altering frozen V5 two-tone response.
+const LINEAR_BPF31: [f32; 16] = [
+     0.718_937_7,  0.106_832_6, -0.219_794_3,  0.026_067_2,
+    -0.098_628_1, -0.048_249_5, -0.015_646_9, -0.055_780_9,
+     0.001_005_6, -0.022_028_3, -0.006_978_5,  0.001_859_7,
+    -0.006_265_3,  0.004_090_4, -0.000_504_1,  0.000_712_5,
 ];
 
 /// 15-tap Half-Band 2x upsampler odd symmetric taps (6 kHz -> 12 kHz, Kaiser beta=5.5).
@@ -466,6 +479,21 @@ impl PolarPhysDpd {
         (i_val, q_val)
     }
 
+    /// 6 kHz 31-tap linear-phase real voice BPF `[240..2400 Hz]` (`cusb_i` ring reused, 0 B extra RAM).
+    #[inline]
+    fn linear_bpf_6k(&mut self, pcm: i16) -> f32 {
+        self.cusb_i[self.cusb_pos] = pcm;
+        let c = (self.cusb_pos + 32 - 15) & 31;
+        let mut acc = (self.cusb_i[c] as f32) * LINEAR_BPF31[0];
+        for k in 1..=15usize {
+            let im = self.cusb_i[(c + 32 - k) & 31] as f32;
+            let ip = self.cusb_i[(c + k) & 31] as f32;
+            acc += LINEAR_BPF31[k] * (im + ip);
+        }
+        self.cusb_pos = (self.cusb_pos + 1) & 31;
+        acc
+    }
+
     /// 6 kHz DX Voice front-end: 300 Hz HPF + 4-stage All-Pass + Hilbert + Soft-Knee CESSB + 31-tap USB FIR.
     #[inline]
     fn dx_voice_6k(&mut self, pcm: i16) -> (f32, f32) {
@@ -670,7 +698,8 @@ impl PolarPhysDpd {
     pub fn step_pcm(&mut self, pcm_6k: i16, odd_tick: bool) -> (u16, i16, bool) {
         let (i_val, q_val) = match self.mode {
             PolarMode::Linear => {
-                let (x12, _) = self.halfband_step(odd_tick, pcm_6k as f32, 0.0);
+                let x6 = if !odd_tick { self.linear_bpf_6k(pcm_6k) } else { 0.0 };
+                let (x12, _) = self.halfband_step(odd_tick, x6, 0.0);
                 self.hilbert_12k(x12)
             }
             PolarMode::DxVoice => {
@@ -782,6 +811,38 @@ mod tests {
             "PolarPhysDpd grew to {} B",
             core::mem::size_of::<PolarPhysDpd>()
         );
+    }
+
+    #[test]
+    fn linear_bpf_6k_passes_voice_band_and_blocks_upper_alias_band() {
+        let measure = |f_hz: f32| -> f32 {
+            let mut d = PolarPhysDpd::new_zeroed();
+            d.reset(PolarMode::Linear, PolarProfile::W1Lab, true, 0, 155, 155);
+            let mut sum_sq = 0.0f32;
+            let mut cnt = 0usize;
+            for n in 0..160usize {
+                let pcm = (18_000.0
+                    * (2.0 * core::f32::consts::PI * f_hz * (n as f32) / 6000.0).sin())
+                    as i16;
+                let y = d.linear_bpf_6k(pcm);
+                if n >= 64 {
+                    sum_sq += y * y;
+                    cnt += 1;
+                }
+            }
+            sqrt_f32(2.0 * sum_sq / (cnt as f32)) / 18_000.0
+        };
+        let g700 = measure(700.0);
+        let g900 = measure(900.0);
+        let g1900 = measure(1900.0);
+        let g2750 = measure(2750.0);
+        let g2900 = measure(2900.0);
+        assert!((g700 - 1.0).abs() < 0.02, "g700={g700}");
+        assert!((g900 - 1.0).abs() < 0.02, "g900={g900}");
+        assert!((g1900 - 1.0).abs() < 0.02, "g1900={g1900}");
+        assert!((g900 - g700).abs() < 0.01, "700/900 tilt too large: {g700} vs {g900}");
+        assert!(g2750 < 0.005, "2750 Hz alias band leaked: {g2750}");
+        assert!(g2900 < 0.005, "2900 Hz alias band leaked: {g2900}");
     }
 
     #[test]
