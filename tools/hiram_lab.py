@@ -69,8 +69,8 @@ def parse_summary(raw: bytes) -> dict:
         "a1_3f": a1_3f_x10 / 10.0,
         "snr_1f_db": snr_1f_db10 / 10.0,
         "snr_3f_db": snr_3f_db10 / 10.0,
-        "thd_1f_pct": thd_1f_x100 / 100.0,
-        "thd_3f_pct": thd_3f_x100 / 100.0,
+        "thd_1f_pct": None if thd_1f_x100 == 0xFFFF else thd_1f_x100 / 100.0,
+        "thd_3f_pct": None if thd_3f_x100 == 0xFFFF else thd_3f_x100 / 100.0,
         "ratio": ratio_x100 / 100.0,
         "step_rise_us": step_rise_us,
         "step_settle_us": step_settle_us,
@@ -304,10 +304,15 @@ def main():
             )
             s = res["summary"]
             h = s["n_pts"]
+            def fmt_thd(v):
+                if v is None:
+                    return "   N/A"
+                suffix = "% (H2)" if args.mod_hz >= 960 else "%"
+                return f"{v:5.2f}{suffix}"
             print(f"ModScope {args.src} @ {args.freq:.3f} MHz (exp={args.exp}, mod={args.mod_hz} Hz, dev={args.dev}, AGC={args.agc}, REG_13=0x{s['reg13_last']:04X})")
-            print(f"  1f : amp={s['a1_1f']:6.1f}  SNR={s['snr_1f_db']:5.1f} dB  THD={s['thd_1f_pct']:5.2f}%")
-            print(f"  {h}f : amp={s['a1_3f']:6.1f}  SNR={s['snr_3f_db']:5.1f} dB  THD={s['thd_3f_pct']:5.2f}%")
-            print(f"  {h}f/1f ratio = {s['ratio']:.2f}x  |  step rise = {s['step_rise_us']} us, settle = {s['step_settle_us']} us")
+            print(f"  1f : amp={s['a1_1f']:6.1f}  NB-SNR={s['snr_1f_db']:5.1f} dB  THD={fmt_thd(s['thd_1f_pct'])}")
+            print(f"  {h}f : amp={s['a1_3f']:6.1f}  NB-SNR={s['snr_3f_db']:5.1f} dB  THD={fmt_thd(s['thd_3f_pct'])}")
+            print(f"  {h}f/1f ratio = {s['ratio']:.2f}x  |  e2e peak = {s['step_rise_us']} us, settle = {s['step_settle_us']} us")
             if args.json:
                 with open(args.json, "w") as fp:
                     json.dump(res, fp, indent=2)
@@ -335,7 +340,8 @@ def main():
             print(f"  444MHz notch: min={out['notch_425_449']['summary']['min_dbm']:.1f} dBm @ {out['notch_425_449']['points'][out['notch_425_449']['summary']['min_idx']]['freq_mhz']:.3f} MHz")
             for k in ("mod_tone1_144", "mod_reg40_sine_e8", "mod_reg40_sine_e7", "mod_reg40_step_e8"):
                 s = out[k]["summary"]
-                print(f"  {k:20s}: 1f={s['a1_1f']:5.1f} 3f={s['a1_3f']:5.1f} ratio={s['ratio']:.2f}x SNR3={s['snr_3f_db']:.1f}dB THD3={s['thd_3f_pct']:.2f}% rise={s['step_rise_us']}us settle={s['step_settle_us']}us")
+                t3 = "N/A" if s["thd_3f_pct"] is None else f"{s['thd_3f_pct']:.2f}%"
+                print(f"  {k:20s}: 1f={s['a1_1f']:5.1f} 3f={s['a1_3f']:5.1f} ratio={s['ratio']:.2f}x NB-SNR3={s['snr_3f_db']:.1f}dB THD3={t3} peak={s['step_rise_us']}us settle={s['step_settle_us']}us")
             if args.json:
                 with open(args.json, "w") as fp:
                     json.dump(out, fp, indent=2)

@@ -3091,14 +3091,27 @@ impl App {
     }
 
     /// Stage a Hiram Lab v1 flea-power instrument request (`DAC2 = 0 V`) and notify the Radio task.
+    /// Returns `0` (busy) without disturbing hardware or `SHARED_512` if USB Voice TX or another Lab run owns the pool.
     #[cfg(feature = "flavour-hiram")]
     pub fn lab_run(&mut self, req: ferrite_core::lab::LabReq) -> u8 {
+        use ferrite_core::lab::LabKind;
+        let kind = LabKind::from_u8(req.kind);
+        if kind == LabKind::Idle {
+            crate::link::lab_pool_release();
+            let gen = ferrite_core::lab::stage_req(req);
+            self.out.push(RadioCmd::HiramLab(gen));
+            return gen;
+        }
+        let needs_pool = matches!(kind, LabKind::Sweep | LabKind::ModScope | LabKind::RxDiag);
+        if !crate::link::lab_pool_try_start(needs_pool) {
+            return 0;
+        }
         let gen = ferrite_core::lab::stage_req(req);
         self.out.push(RadioCmd::HiramLab(gen));
         gen
     }
 
-    /// Stop any active Hiram Lab v1 generator and restore idle BK4829 state.
+    /// Stop any active Hiram Lab v1 generator, release Lab pool ownership, and restore idle BK4829 state.
     #[cfg(feature = "flavour-hiram")]
     pub fn lab_stop(&mut self) {
         let _ = self.lab_run(ferrite_core::lab::LabReq::default());

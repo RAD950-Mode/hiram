@@ -153,11 +153,60 @@ macro_rules! with_vt {
     }};
 }
 
+#[cfg(not(test))]
+macro_rules! with_pool_owner {
+    (|$owner:ident| $body:block) => {{
+        let $owner: &AtomicU8 = &ferrite_core::lab::SHARED_OWNER;
+        $body
+    }};
+}
+
 #[cfg(test)]
 std::thread_local! {
     static TEST_VOICE_TX_DATA: [AtomicU8; VOICE_TX_CAP] = const { [const { AtomicU8::new(0xFF) }; VOICE_TX_CAP] };
     static TEST_VT: VoiceTxState = const { VoiceTxState::new() };
+    static TEST_POOL_OWNER: AtomicU8 = const { AtomicU8::new(ferrite_core::lab::POOL_FREE) };
     static TEST_PUSH_HOOK: core::cell::Cell<Option<fn(u8)>> = const { core::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+macro_rules! with_pool_owner {
+    (|$owner:ident| $body:block) => {
+        TEST_POOL_OWNER.with(|$owner| $body)
+    };
+}
+
+/// Current mutual-exclusion owner of `SHARED_512` (`POOL_FREE / POOL_VOICE / POOL_LAB_RUNNING / POOL_LAB_HOLDING`).
+#[inline]
+pub fn lab_pool_owner() -> u8 {
+    with_pool_owner!(|owner| { owner.load(Ordering::Acquire) })
+}
+
+/// Try to claim `SHARED_512` for a Hiram Lab command (`needs_pool = true` for Sweep/ModScope/RxDiag;
+/// `false` for RfGen, which still refuses while Voice owns the pool or another Lab run is in flight).
+pub fn lab_pool_try_start(needs_pool: bool) -> bool {
+    with_pool_owner!(|owner| {
+        if needs_pool {
+            ferrite_core::lab::pool_try_acquire_lab_on(owner)
+        } else {
+            let cur = owner.load(Ordering::Acquire);
+            cur != ferrite_core::lab::POOL_VOICE && cur != ferrite_core::lab::POOL_LAB_RUNNING
+        }
+    })
+}
+
+/// Release Hiram Lab ownership of `SHARED_512` (`POOL_LAB_RUNNING | POOL_LAB_HOLDING -> POOL_FREE`).
+pub fn lab_pool_release() {
+    with_pool_owner!(|owner| {
+        ferrite_core::lab::pool_release_lab_on(owner);
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn lab_pool_finish_for_test(hold_data: bool) {
+    with_pool_owner!(|owner| {
+        ferrite_core::lab::pool_finish_lab_on(owner, hold_data);
+    })
 }
 
 #[cfg(test)]
@@ -379,6 +428,22 @@ pub(super) fn voice_tx_note_link_seq(seq: u8) {
 /// overlapping arm while armed (`1`), consuming (`2`/`4`), pending start (`5`), or closing (`6`) without
 /// disturbing samples, counters, or the active run ID. Preserves any prior frozen snapshot until freeze.
 pub fn voice_tx_arm(run_id: u32, expected_n: u32, flags: u8) -> bool {
+    let can_arm = with_vt!(|vt, _d| {
+        let st = vt.state.load(Ordering::Acquire);
+        st == 0 || st == 3
+    });
+    if !can_arm {
+        return false;
+    }
+    let (ok, reclaimed) = with_pool_owner!(|owner| {
+        ferrite_core::lab::pool_try_acquire_voice_on(owner, true)
+    });
+    if !ok {
+        return false;
+    }
+    if reclaimed {
+        ferrite_core::lab::invalidate_lab_summary();
+    }
     with_vt!(|vt, _d| {
         let st = vt.state.load(Ordering::Acquire);
         if st != 0 && st != 3 {
@@ -428,6 +493,15 @@ pub fn voice_tx_cancel_arm() -> bool {
 /// USB voice start is accepted. Rejects overlapping starts while already consuming (`2`/`4`),
 /// pending (`5`/`8`), or closing (`6`/`7`), while preserving any prior frozen snapshot on unarmed starts.
 pub fn voice_tx_mark_pending_start() -> bool {
+    let (ok, reclaimed) = with_pool_owner!(|owner| {
+        ferrite_core::lab::pool_try_acquire_voice_on(owner, true)
+    });
+    if !ok {
+        return false;
+    }
+    if reclaimed {
+        ferrite_core::lab::invalidate_lab_summary();
+    }
     with_vt!(|vt, _d| {
         match vt.state.load(Ordering::Acquire) {
             0 | 3 => {
@@ -542,28 +616,75 @@ pub fn voice_tx_is_closing() -> bool {
 /// - During unarmed state (`4`): clears the ring without touching any prior frozen snapshot.
 #[inline(always)]
 pub fn voice_tx_clear() {
-    with_vt!(|vt, _d| {
+    let idle = with_vt!(|vt, _d| {
         let st = vt.state.load(Ordering::Acquire);
         let w = vt.w_gen.load(Ordering::Acquire) & W_MASK;
         let r = vt.r.swap(w, Ordering::AcqRel) & W_MASK;
         let cleared = w.wrapping_sub(r) & W_MASK;
-        if cleared == 0 {
-            return;
-        }
-        if matches!(st, 1 | 2 | 5 | 6) {
-            vt.discarded.fetch_add(cleared, Ordering::Relaxed);
-        } else if st == 3 {
-            let s = vt.frozen_seq.load(Ordering::Relaxed);
-            if s != 0 && (s & 1) == 0 {
-                vt.frozen_seq.store(s.wrapping_add(1), Ordering::Release);
-                let rem = vt.frozen_words[7].load(Ordering::Relaxed);
-                let moved = cleared.min(rem);
-                vt.frozen_words[7].store(rem - moved, Ordering::Relaxed);
-                vt.frozen_words[8].fetch_add(moved, Ordering::Relaxed);
-                vt.frozen_seq.store(s.wrapping_add(2), Ordering::Release);
+        if cleared != 0 {
+            if matches!(st, 1 | 2 | 5 | 6) {
+                vt.discarded.fetch_add(cleared, Ordering::Relaxed);
+            } else if st == 3 {
+                let s = vt.frozen_seq.load(Ordering::Relaxed);
+                if s != 0 && (s & 1) == 0 {
+                    vt.frozen_seq.store(s.wrapping_add(1), Ordering::Release);
+                    let rem = vt.frozen_words[7].load(Ordering::Relaxed);
+                    let moved = cleared.min(rem);
+                    vt.frozen_words[7].store(rem - moved, Ordering::Relaxed);
+                    vt.frozen_words[8].fetch_add(moved, Ordering::Relaxed);
+                    vt.frozen_seq.store(s.wrapping_add(2), Ordering::Release);
+                }
             }
         }
+        st == 0 || st == 3
     });
+    if idle {
+        with_pool_owner!(|owner| {
+            ferrite_core::lab::pool_release_voice_on(owner);
+        });
+    }
+}
+
+/// Clear voice buffer from USB link `[13]`: refuses if voice is active or Hiram Lab is running;
+/// if Hiram Lab is holding completed capture data, releases and invalidates Lab so a new voice session can proceed.
+pub(super) fn voice_tx_clear_for_link() -> bool {
+    if voice_tx_consuming() {
+        return false;
+    }
+    let (ok, was_lab_holding) = with_pool_owner!(|owner| {
+        let cur = owner.load(Ordering::Acquire);
+        if cur == ferrite_core::lab::POOL_LAB_RUNNING {
+            (false, false)
+        } else if cur == ferrite_core::lab::POOL_LAB_HOLDING {
+            ferrite_core::lab::pool_release_lab_on(owner);
+            (true, true)
+        } else {
+            (true, false)
+        }
+    });
+    if !ok {
+        return false;
+    }
+    if was_lab_holding {
+        ferrite_core::lab::invalidate_lab_summary();
+    }
+    voice_tx_clear();
+    true
+}
+
+/// Push 6 kHz µ-law voice bytes from USB link `[13, samples..]`: returns `None` (`Status::Busy`) if
+/// Hiram Lab owns `SHARED_512` (either running or holding completed capture data for retrieval).
+#[inline(never)]
+pub(super) fn voice_tx_push_checked(src: &[u8], now_ms: Option<u32>) -> Option<u16> {
+    if !src.is_empty() {
+        let ok = with_pool_owner!(|owner| {
+            ferrite_core::lab::pool_try_acquire_voice_on(owner, false).0
+        });
+        if !ok {
+            return None;
+        }
+    }
+    Some(voice_tx_push_meta(src, now_ms))
 }
 
 /// Push 6 kHz µ-law voice bytes from USB link into the TX ring buffer; returns queued byte count.
@@ -704,88 +825,96 @@ pub fn voice_tx_finish_and_clear(missed_ticks: u32, abort_reason: u8) {
 
 #[inline(always)]
 fn voice_tx_consumer_freeze_inner(missed_ticks: u32, abort_reason: u8, clear_ring: bool) {
-    with_vt!(|vt, _d| {
+    let release_pool = with_vt!(|vt, _d| {
         let st = vt.state.load(Ordering::Acquire);
         if st == 0 || st == 3 {
             if clear_ring {
                 let w = vt.w_gen.load(Ordering::Acquire) & W_MASK;
                 vt.r.swap(w, Ordering::AcqRel);
             }
-            return;
-        }
-        // Close the run generation atomically against any concurrent producer commit.
-        // Adding `1 << GEN_SHIFT` wraps cleanly inside bits 21..32 without touching bits 0..20.
-        let wg = vt.w_gen.fetch_add(1 << GEN_SHIFT, Ordering::AcqRel);
-        let w = wg & W_MASK;
-        let r = if clear_ring {
-            vt.r.swap(w, Ordering::AcqRel);
-            w
+            clear_ring
         } else {
-            vt.r.load(Ordering::Acquire) & W_MASK
-        };
-        if st == 4 || st == 7 || st == 8 {
-            vt.state.store(if vt.frozen_seq.load(Ordering::Acquire) >= 2 { 3 } else { 0 }, Ordering::Release);
-            return;
+            // Close the run generation atomically against any concurrent producer commit.
+            // Adding `1 << GEN_SHIFT` wraps cleanly inside bits 21..32 without touching bits 0..20.
+            let wg = vt.w_gen.fetch_add(1 << GEN_SHIFT, Ordering::AcqRel);
+            let w = wg & W_MASK;
+            let r = if clear_ring {
+                vt.r.swap(w, Ordering::AcqRel);
+                w
+            } else {
+                vt.r.load(Ordering::Acquire) & W_MASK
+            };
+            if st == 4 || st == 7 || st == 8 {
+                vt.state.store(if vt.frozen_seq.load(Ordering::Acquire) >= 2 { 3 } else { 0 }, Ordering::Release);
+                clear_ring || w == r
+            } else {
+                let slot = ((wg >> REJ_SLOT_SHIFT) & 1) as usize;
+                let accepted = w.wrapping_sub(vt.run_w0.load(Ordering::Relaxed)) & W_MASK;
+                let rejected = vt.rej_total[slot].load(Ordering::Acquire);
+                let rem = w.wrapping_sub(r) & W_MASK;
+                let consumed = vt.consumed.load(Ordering::Relaxed);
+                let discarded = accepted.saturating_sub(consumed).saturating_sub(rem);
+                let expected = vt.expected_n.load(Ordering::Relaxed);
+                let open = (vt.arm_flags.load(Ordering::Relaxed) & 1) != 0;
+                let truncated = !open && expected > 0 && consumed < expected;
+                let clean_done = !open && expected > 0 && consumed == expected && rem == 0 && discarded == 0;
+                let eff_abort = if abort_reason == 1 {
+                    let pend = vt.pending_abort_reason.load(Ordering::Relaxed);
+                    if pend != 0 { pend } else { 1 }
+                } else {
+                    abort_reason
+                };
+                let reason = if eff_abort == 1 && clean_done { 0 } else { eff_abort };
+
+                let s = vt.frozen_seq.load(Ordering::Relaxed);
+                let odd = (s.wrapping_add(1)) | 1;
+                vt.frozen_seq.store(odd, Ordering::Release);
+
+                let mut i = 0usize;
+                while i < 4 {
+                    let d0 = vt.cur_errs[i * 2].load(Ordering::Relaxed).wrapping_sub(vt.base_errs[i * 2].load(Ordering::Relaxed)).min(0xFFFF);
+                    let d1 = vt.cur_errs[i * 2 + 1].load(Ordering::Relaxed).wrapping_sub(vt.base_errs[i * 2 + 1].load(Ordering::Relaxed)).min(0xFFFF);
+                    vt.frozen_words[15 + i].store(d0 | (d1 << 16), Ordering::Relaxed);
+                    i += 1;
+                }
+                let drop_or_mark = (vt.frozen_words[16].load(Ordering::Relaxed) >> 16) != 0
+                    || (vt.frozen_words[17].load(Ordering::Relaxed) & 0xFFFF) != 0;
+                let mut flags: u8 = 1;
+                if truncated { flags |= 1 << 1; }
+                if open { flags |= 1 << 2; }
+                if vt.lz_faulted.load(Ordering::Relaxed) { flags |= 1 << 3; }
+                if drop_or_mark { flags |= 1 << 4; }
+                let min_wm = vt.min_wm.load(Ordering::Relaxed);
+                let min_wm = if min_wm == u16::MAX { 0 } else { min_wm as u32 };
+
+                vt.frozen_words[0].store((VOICE_DIAG_VER as u32) | ((flags as u32) << 8) | ((reason as u32) << 16), Ordering::Relaxed);
+                vt.frozen_words[1].store(vt.run_id.load(Ordering::Relaxed), Ordering::Relaxed);
+                vt.frozen_words[2].store(expected, Ordering::Relaxed);
+                vt.frozen_words[3].store(accepted.wrapping_add(rejected), Ordering::Relaxed);
+                vt.frozen_words[4].store(accepted, Ordering::Relaxed);
+                vt.frozen_words[5].store(rejected, Ordering::Relaxed);
+                vt.frozen_words[6].store(consumed, Ordering::Relaxed);
+                vt.frozen_words[7].store(rem, Ordering::Relaxed);
+                vt.frozen_words[8].store(discarded, Ordering::Relaxed);
+                vt.frozen_words[9].store(vt.empty_clip.load(Ordering::Relaxed), Ordering::Relaxed);
+                vt.frozen_words[10].store(vt.empty_tail.load(Ordering::Relaxed), Ordering::Relaxed);
+                vt.frozen_words[11].store(missed_ticks, Ordering::Relaxed);
+                vt.frozen_words[12].store(vt.fnv32.load(Ordering::Relaxed), Ordering::Relaxed);
+                vt.frozen_words[13].store(min_wm | ((vt.max_wm.load(Ordering::Relaxed) as u32) << 16), Ordering::Relaxed);
+                vt.frozen_words[14].store((vt.max_gap_ms.load(Ordering::Relaxed) as u32) | ((vt.seq_gaps.load(Ordering::Relaxed) as u32) << 16), Ordering::Relaxed);
+
+                vt.frozen_seq.store(odd.wrapping_add(1), Ordering::Release);
+                vt.pending_abort_reason.store(0, Ordering::Relaxed);
+                vt.state.store(3, Ordering::Release);
+                clear_ring || rem == 0
+            }
         }
-        let slot = ((wg >> REJ_SLOT_SHIFT) & 1) as usize;
-        let accepted = w.wrapping_sub(vt.run_w0.load(Ordering::Relaxed)) & W_MASK;
-        let rejected = vt.rej_total[slot].load(Ordering::Acquire);
-        let rem = w.wrapping_sub(r) & W_MASK;
-        let consumed = vt.consumed.load(Ordering::Relaxed);
-        let discarded = accepted.saturating_sub(consumed).saturating_sub(rem);
-        let expected = vt.expected_n.load(Ordering::Relaxed);
-        let open = (vt.arm_flags.load(Ordering::Relaxed) & 1) != 0;
-        let truncated = !open && expected > 0 && consumed < expected;
-        let clean_done = !open && expected > 0 && consumed == expected && rem == 0 && discarded == 0;
-        let eff_abort = if abort_reason == 1 {
-            let pend = vt.pending_abort_reason.load(Ordering::Relaxed);
-            if pend != 0 { pend } else { 1 }
-        } else {
-            abort_reason
-        };
-        let reason = if eff_abort == 1 && clean_done { 0 } else { eff_abort };
-
-        let s = vt.frozen_seq.load(Ordering::Relaxed);
-        let odd = (s.wrapping_add(1)) | 1;
-        vt.frozen_seq.store(odd, Ordering::Release);
-
-        let mut i = 0usize;
-        while i < 4 {
-            let d0 = vt.cur_errs[i * 2].load(Ordering::Relaxed).wrapping_sub(vt.base_errs[i * 2].load(Ordering::Relaxed)).min(0xFFFF);
-            let d1 = vt.cur_errs[i * 2 + 1].load(Ordering::Relaxed).wrapping_sub(vt.base_errs[i * 2 + 1].load(Ordering::Relaxed)).min(0xFFFF);
-            vt.frozen_words[15 + i].store(d0 | (d1 << 16), Ordering::Relaxed);
-            i += 1;
-        }
-        let drop_or_mark = (vt.frozen_words[16].load(Ordering::Relaxed) >> 16) != 0
-            || (vt.frozen_words[17].load(Ordering::Relaxed) & 0xFFFF) != 0;
-        let mut flags: u8 = 1;
-        if truncated { flags |= 1 << 1; }
-        if open { flags |= 1 << 2; }
-        if vt.lz_faulted.load(Ordering::Relaxed) { flags |= 1 << 3; }
-        if drop_or_mark { flags |= 1 << 4; }
-        let min_wm = vt.min_wm.load(Ordering::Relaxed);
-        let min_wm = if min_wm == u16::MAX { 0 } else { min_wm as u32 };
-
-        vt.frozen_words[0].store((VOICE_DIAG_VER as u32) | ((flags as u32) << 8) | ((reason as u32) << 16), Ordering::Relaxed);
-        vt.frozen_words[1].store(vt.run_id.load(Ordering::Relaxed), Ordering::Relaxed);
-        vt.frozen_words[2].store(expected, Ordering::Relaxed);
-        vt.frozen_words[3].store(accepted.wrapping_add(rejected), Ordering::Relaxed);
-        vt.frozen_words[4].store(accepted, Ordering::Relaxed);
-        vt.frozen_words[5].store(rejected, Ordering::Relaxed);
-        vt.frozen_words[6].store(consumed, Ordering::Relaxed);
-        vt.frozen_words[7].store(rem, Ordering::Relaxed);
-        vt.frozen_words[8].store(discarded, Ordering::Relaxed);
-        vt.frozen_words[9].store(vt.empty_clip.load(Ordering::Relaxed), Ordering::Relaxed);
-        vt.frozen_words[10].store(vt.empty_tail.load(Ordering::Relaxed), Ordering::Relaxed);
-        vt.frozen_words[11].store(missed_ticks, Ordering::Relaxed);
-        vt.frozen_words[12].store(vt.fnv32.load(Ordering::Relaxed), Ordering::Relaxed);
-        vt.frozen_words[13].store(min_wm | ((vt.max_wm.load(Ordering::Relaxed) as u32) << 16), Ordering::Relaxed);
-        vt.frozen_words[14].store((vt.max_gap_ms.load(Ordering::Relaxed) as u32) | ((vt.seq_gaps.load(Ordering::Relaxed) as u32) << 16), Ordering::Relaxed);
-
-        vt.frozen_seq.store(odd.wrapping_add(1), Ordering::Release);
-        vt.pending_abort_reason.store(0, Ordering::Relaxed);
-        vt.state.store(3, Ordering::Release);
     });
+    if release_pool {
+        with_pool_owner!(|owner| {
+            ferrite_core::lab::pool_release_voice_on(owner);
+        });
+    }
 }
 
 /// Read the latest frozen post-unkey diagnostic snapshot (76 bytes LE) coherently via seqlock.
@@ -1425,6 +1554,9 @@ pub(super) fn hiram_lab_ctl(app: &mut App, allowed: bool, op: u8, rest: &[u8], o
             if rest.len() < 2 {
                 return Status::BadArg;
             }
+            if lab_pool_owner() != ferrite_core::lab::POOL_LAB_HOLDING {
+                return Status::Busy;
+            }
             let start = rest[0] as usize;
             let n = (rest[1] as usize).min(32);
             let end = (start + n).min(LAB_SWEEP_MAX);
@@ -1439,6 +1571,9 @@ pub(super) fn hiram_lab_ctl(app: &mut App, allowed: bool, op: u8, rest: &[u8], o
         5 => {
             if rest.len() < 3 {
                 return Status::BadArg;
+            }
+            if lab_pool_owner() != ferrite_core::lab::POOL_LAB_HOLDING {
+                return Status::Busy;
             }
             let pass = rest[0];
             let start = rest[1] as usize;
@@ -1469,6 +1604,9 @@ pub(super) fn hiram_lab_ctl(app: &mut App, allowed: bool, op: u8, rest: &[u8], o
                 reg7d_hi: 0xFF,
                 count: 0,
             });
+            if gen == 0 {
+                return Status::Busy;
+            }
             o.put(&[gen]);
             Status::Ok
         }
@@ -1492,6 +1630,9 @@ pub(super) fn hiram_lab_ctl(app: &mut App, allowed: bool, op: u8, rest: &[u8], o
                 mod_hz: 0,
                 dev_word: 0,
             });
+            if gen == 0 {
+                return Status::Busy;
+            }
             o.put(&[gen]);
             Status::Ok
         }
@@ -1515,6 +1656,9 @@ pub(super) fn hiram_lab_ctl(app: &mut App, allowed: bool, op: u8, rest: &[u8], o
                 reg36: u16_at(rest, 13),
                 param_u32: 0,
             });
+            if gen == 0 {
+                return Status::Busy;
+            }
             o.put(&[gen]);
             Status::Ok
         }
@@ -1546,6 +1690,9 @@ pub(super) fn hiram_lab_ctl(app: &mut App, allowed: bool, op: u8, rest: &[u8], o
                 mod_hz: 0,
                 dev_word: 0,
             });
+            if gen == 0 {
+                return Status::Busy;
+            }
             o.put(&[gen]);
             Status::Ok
         }

@@ -1444,10 +1444,9 @@ impl Session {
                 Status::Ok
             }
             [13] => {
-                if voice_tx_consuming() {
+                if !voice_tx_clear_for_link() {
                     Status::Busy
                 } else {
-                    voice_tx_clear();
                     o.put(&0u16.to_le_bytes());
                     Status::Ok
                 }
@@ -1455,10 +1454,11 @@ impl Session {
             [13, samples @ ..] => {
                 if self.by != crate::remote::BY_CABLE && !self.trusted {
                     Status::Refused
-                } else {
-                    let used = voice_tx_push_meta(samples, Some(self.now));
+                } else if let Some(used) = voice_tx_push_checked(samples, Some(self.now)) {
                     o.put(&used.to_le_bytes());
                     Status::Ok
+                } else {
+                    Status::Busy
                 }
             }
             [14, op, rest @ ..] => ft8_remote_ctl(app, *op, rest, o),

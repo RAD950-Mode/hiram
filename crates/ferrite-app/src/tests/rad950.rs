@@ -1301,6 +1301,7 @@ fn hiram_lab_ui_navigation_and_render() {
     assert_eq!(req.freq, 42_500_000);
 
     // Publish synthetic sweep + PCM data and render Sweeper + 3x Scope cleanly
+    crate::link::lab_pool_finish_for_test(true);
     write_sweep_pt(0, 195, 199, 0x033A);
     write_sweep_pt(1, 135, 199, 0x033A);
     write_pcm(1, 0, -250);

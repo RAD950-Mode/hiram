@@ -1644,13 +1644,26 @@ fn the_screens_pixels_come_as_events() {
 #[test]
 fn hiram_lab_usb_link_subcmd_24() {
     use ferrite_core::lab::{
-        publish_summary, read_req, write_pcm, write_sweep_pt, LabKind, LabModSrc, LabStatus, LabSummary,
+        publish_summary, read_req, write_pcm, write_sweep_pt, LabKind, LabModSrc, LabStatus,
+        LabSummary, POOL_FREE, POOL_LAB_HOLDING, POOL_LAB_RUNNING, POOL_VOICE,
     };
     let mut r = Rig::new();
+    // Simulate a completed Lab run holding sweep + PCM results in SHARED_512
+    assert!(link::lab_pool_try_start(true));
+    assert_eq!(link::lab_pool_owner(), POOL_LAB_RUNNING);
     write_sweep_pt(0, 195, 199, 0x033A);
     write_sweep_pt(1, 135, 199, 0x033A);
     write_pcm(1, 0, -250);
     write_pcm(1, 1, 250);
+    // While Lab is RUNNING, readback and Voice TX arm/push/clear are all Busy
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[24, 4, 0, 2]), wire::Status::Busy as u8);
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[24, 5, 1, 0, 2]), wire::Status::Busy as u8);
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[22, 1, 1, 0, 0, 0, 8, 0, 0, 0, 0]), wire::Status::Busy as u8);
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[13, 0xAA, 0xBB]), wire::Status::Busy as u8);
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[13]), wire::Status::Busy as u8);
+
+    link::lab_pool_finish_for_test(true);
+    assert_eq!(link::lab_pool_owner(), POOL_LAB_HOLDING);
     publish_summary(&LabSummary {
         seq: 77,
         kind: LabKind::Sweep as u8,
@@ -1678,7 +1691,8 @@ fn hiram_lab_usb_link_subcmd_24() {
     assert_eq!(LabSummary::decode(&ans[..44]).unwrap().seq, 77);
     assert_eq!(u16::from_le_bytes([ans[44], ans[45]]), 0x033A);
 
-    // [24, 4, 0, 2] -> 2 sweep points (12 B)
+    // [24, 4, 0, 2] -> 2 sweep points (12 B), protected from stray unarmed voice pushes
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[13, 0x11, 0x22]), wire::Status::Busy as u8);
     let (st, ans) = r.ask_full(Port::Cable, msg::PHASED_IQ, &[24, 4, 0, 2]);
     assert_eq!(st, 0);
     assert_eq!(ans.len(), 12);
@@ -1692,7 +1706,13 @@ fn hiram_lab_usb_link_subcmd_24() {
     assert_eq!(i16::from_le_bytes([ans[0], ans[1]]), -250);
     assert_eq!(i16::from_le_bytes([ans[2], ans[3]]), 250);
 
-    // [24, 3, ...] -> start REG_40 Sine ModScope
+    // Explicit voice arm [22, 1] cleanly reclaims POOL_LAB_HOLDING -> POOL_VOICE and invalidates Lab reads
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[22, 1, 9, 0, 0, 0, 8, 0, 0, 0, 0]), 0);
+    assert_eq!(link::lab_pool_owner(), POOL_VOICE);
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[24, 4, 0, 2]), wire::Status::Busy as u8);
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[13, 0x55, 0x66]), 0); // voice preload succeeds
+
+    // While voice is armed/preloading, Lab ModScope start is rejected with Busy (protects preloaded audio!)
     let mut body = [0u8; 17];
     body[0] = 24;
     body[1] = 3;
@@ -1705,11 +1725,21 @@ fn hiram_lab_usb_link_subcmd_24() {
     body[11..13].copy_from_slice(&500u16.to_le_bytes());
     body[13..15].copy_from_slice(&32u16.to_le_bytes());
     body[15..17].copy_from_slice(&0x0057u16.to_le_bytes());
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &body), wire::Status::Busy as u8);
+
+    // Cancel armed voice [22, 2] -> releases POOL_VOICE -> POOL_FREE, now ModScope starts cleanly!
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[22, 2]), 0);
+    assert_eq!(link::lab_pool_owner(), POOL_FREE);
     let (st, ans) = r.ask_full(Port::Cable, msg::PHASED_IQ, &body);
     assert_eq!(st, 0);
     assert_eq!(ans.len(), 1);
+    assert_eq!(link::lab_pool_owner(), POOL_LAB_RUNNING);
     let (_, req) = read_req();
     assert_eq!(req.kind, LabKind::ModScope as u8);
     assert_eq!(req.mode, LabModSrc::Reg40Sine as u8);
     assert_eq!(req.freq, 14_420_000);
+
+    // [24, 6] Stop releases pool cleanly back to POOL_FREE
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[24, 6]), 0);
+    assert_eq!(link::lab_pool_owner(), POOL_FREE);
 }

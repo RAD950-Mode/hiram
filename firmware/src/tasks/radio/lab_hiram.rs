@@ -11,9 +11,10 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use embassy_time::Timer;
 use ferrite_core::freq::mhz;
 use ferrite_core::lab::{
-    analyze_stored_sine, analyze_stored_step, fixed_agc_word, publish_summary, read_pcm, read_req,
-    set_status, sin_turns, write_pcm, write_sweep_pt, LabKind, LabModSrc, LabStatus, LabSummary,
-    BK_AGC_DEFAULT, LAB_PCM_FS_HZ, LAB_PCM_LEN, LAB_STEP_AT, LAB_SWEEP_MAX,
+    analyze_stored_sine, analyze_stored_step, fixed_agc_word, pool_finish_lab, pool_owner,
+    pool_release_lab, publish_summary, read_pcm, read_req, set_status, sin_turns, write_pcm,
+    write_sweep_pt, LabKind, LabModSrc, LabStatus, LabSummary, BK_AGC_DEFAULT, LAB_PCM_FS_HZ,
+    LAB_PCM_LEN, LAB_STEP_AT, LAB_SWEEP_MAX, POOL_LAB_RUNNING, POOL_VOICE,
 };
 use ferrite_core::path::{Cause, Rx, Sel, Steps};
 use ferrite_radio::chip as radio_chip;
@@ -217,15 +218,11 @@ impl Radio {
     pub(super) async fn hiram_lab_cmd(&mut self, _gen: u8) {
         let (_g, req) = read_req();
         let kind = LabKind::from_u8(req.kind);
-        crate::hal::pa::zero();
-        self.lab_stop_sync();
-
         let next_seq = || LAB_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        if kind == LabKind::Idle {
-            publish_summary(&LabSummary { seq: next_seq(), ..LabSummary::default() });
-            return;
-        }
-        if self.chips != 0b11 || self.path.keyed().is_some() || self.afsk_bk_on() {
+
+        // 1. Check busy/keyed state FIRST before touching PA, chips, or any active TX!
+        if self.path.keyed().is_some() || self.afsk_bk_on() {
+            pool_finish_lab(false);
             publish_summary(&LabSummary {
                 seq: next_seq(),
                 kind: req.kind,
@@ -235,6 +232,34 @@ impl Radio {
             return;
         }
 
+        // 2. Safe to tear down any prior Lab flea-power generator now that no other TX owns the radio.
+        self.lab_stop_sync();
+
+        if kind == LabKind::Idle {
+            pool_release_lab();
+            publish_summary(&LabSummary { seq: next_seq(), ..LabSummary::default() });
+            return;
+        }
+
+        // 3. Verify both chips are alive and `SHARED_512` is not owned by USB Voice preload/TX.
+        let needs_pool = matches!(kind, LabKind::Sweep | LabKind::ModScope | LabKind::RxDiag);
+        let pool_bad = if needs_pool {
+            pool_owner() != POOL_LAB_RUNNING
+        } else {
+            pool_owner() == POOL_VOICE
+        };
+        if self.chips != 0b11 || pool_bad {
+            pool_finish_lab(false);
+            publish_summary(&LabSummary {
+                seq: next_seq(),
+                kind: req.kind,
+                status: LabStatus::Error as u8,
+                ..LabSummary::default()
+            });
+            return;
+        }
+
+        crate::hal::pa::zero();
         self.subhz_stop().await;
         if self.bfo.is_some() {
             self.bfo_stop_sync();
@@ -357,9 +382,19 @@ impl Radio {
                 let src = LabModSrc::from_u8(req.mode);
                 let mod_hz = if req.mod_hz == 0 { 1_000 } else { req.mod_hz.clamp(150, 2_500) };
                 let exp: u8 = match req.count { 1 => 7, 2 => 6, _ => 8 };
-                // Bench-measured BK4829 floating-point REG_40 pedestal at m0=128 (implicit ~246 + 128 = 374):
-                // exp=8: +8,646 Hz (865 x10Hz); exp=7: +4,323 Hz (432); exp=6: +2,173 Hz (217).
-                let ped: u32 = match exp { 8 => 865, 7 => 432, 6 => 217, _ => 865 };
+                // Reconciled BK4829 floating-point REG_40 pedestal (`(256 + m0) * 62.48% * 100 * slope_1e4`,
+                // matching `polar_phys::polar_exp8_shift_10hz` and honoring live `REG40_SLOPE_1E4`):
+                // at default slope=3612, m0=128 -> exp=8: +8,666 Hz (867), exp=7: +4,333 Hz (434), exp=6: +2,167 Hz (217).
+                let slope = crate::chan::REG40_SLOPE_1E4
+                    .load(Ordering::Relaxed)
+                    .clamp(2_500, 5_000);
+                let ped8 = ferrite_core::uft8::polar_phys::polar_exp8_shift_10hz(128, slope);
+                let ped: u32 = match exp {
+                    8 => ped8,
+                    7 => (ped8 + 1) >> 1,
+                    6 => (ped8 + 2) >> 2,
+                    _ => ped8,
+                };
                 let harm_hi: u32 = if f_tx <= mhz(415) { 3 } else { 2 };
                 let saved_7d = self.chip(rx).read(0x7D);
                 crate::hal::adc::init();
@@ -441,6 +476,9 @@ impl Radio {
             LabKind::Idle => {}
         }
 
+        if needs_pool {
+            pool_finish_lab(true);
+        }
         sum.seq = next_seq();
         publish_summary(&sum);
     }

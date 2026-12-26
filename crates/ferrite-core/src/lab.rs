@@ -17,6 +17,14 @@ pub const LAB_PCM_FS_HZ: u32 = 6_000;
 pub const LAB_STEP_AT: usize = 40;
 /// Wire length of [`LabSummary::encode`].
 pub const LAB_SUMMARY_LEN: usize = 44;
+/// Sentinel value in `thd_1f_x100` / `thd_3f_x100` when H2 (`2 * f_mod`) exceeds Nyquist and THD is unmeasurable.
+pub const LAB_THD_NA: u16 = u16::MAX;
+
+/// Exclusive ownership states for [`SHARED_512`] (overlaid between USB Polar Voice TX and Hiram Lab v1).
+pub const POOL_FREE: u8 = 0;
+pub const POOL_VOICE: u8 = 1;
+pub const POOL_LAB_RUNNING: u8 = 2;
+pub const POOL_LAB_HOLDING: u8 = 3;
 
 /// Default BK4829 AGC table (`REG_10..=REG_14`, matching `drivers/bk4829/src/lib.rs`).
 pub const BK_AGC_DEFAULT: [u16; 5] = [0x0318, 0x033A, 0x03DB, 0x03DF, 0x0210];
@@ -229,9 +237,112 @@ impl LabSummary {
 const SUMMARY_WORDS: usize = LAB_SUMMARY_LEN / 4; // 11 u32s = 44 B
 
 /// Shared 512-byte RAM pool (`[AtomicU8; 512]` in `.bss`): overlaid between USB Polar Voice TX ring
-/// (`AUX_POLAR_MIC`) and Hiram Lab v1 (which never runs while `afsk_bk_on()` is active).
+/// (`AUX_POLAR_MIC`) and Hiram Lab v1 with explicit lock-free mutual-exclusion ownership ([`SHARED_OWNER`]).
 /// Holds either 64 sweep triplets (`3 x 64 = 192 u16` = `384 B`) or 2 x 128 (`1f` + `3f`) PCM samples (`512 B`).
 pub static SHARED_512: [AtomicU8; 512] = [const { AtomicU8::new(0) }; 512];
+/// Explicit mutual-exclusion owner of [`SHARED_512`] (`POOL_FREE` / `POOL_VOICE` / `POOL_LAB_RUNNING` / `POOL_LAB_HOLDING`).
+pub static SHARED_OWNER: AtomicU8 = AtomicU8::new(POOL_FREE);
+
+/// Try to claim `owner` for a Lab run (`POOL_FREE | POOL_LAB_HOLDING -> POOL_LAB_RUNNING`).
+/// Refuses if `POOL_VOICE` (preloading, active, or closing) or already `POOL_LAB_RUNNING`.
+pub fn pool_try_acquire_lab_on(owner: &AtomicU8) -> bool {
+    loop {
+        let cur = owner.load(Ordering::Acquire);
+        if cur != POOL_FREE && cur != POOL_LAB_HOLDING {
+            return false;
+        }
+        if owner.compare_exchange(cur, POOL_LAB_RUNNING, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            return true;
+        }
+    }
+}
+
+/// Complete a Lab run on `owner`: transitions `POOL_LAB_RUNNING -> POOL_LAB_HOLDING` (if `hold_data`)
+/// or `POOL_FREE` (if `!hold_data`). Never disturbs `POOL_VOICE`.
+pub fn pool_finish_lab_on(owner: &AtomicU8, hold_data: bool) {
+    let next = if hold_data { POOL_LAB_HOLDING } else { POOL_FREE };
+    let _ = owner.compare_exchange(POOL_LAB_RUNNING, next, Ordering::AcqRel, Ordering::Acquire);
+}
+
+/// Release any Lab ownership (`POOL_LAB_RUNNING | POOL_LAB_HOLDING -> POOL_FREE`). Never disturbs `POOL_VOICE`.
+pub fn pool_release_lab_on(owner: &AtomicU8) {
+    loop {
+        let cur = owner.load(Ordering::Acquire);
+        if cur != POOL_LAB_RUNNING && cur != POOL_LAB_HOLDING {
+            return;
+        }
+        if owner.compare_exchange(cur, POOL_FREE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+            return;
+        }
+    }
+}
+
+/// Try to claim `owner` for USB Voice TX (`POOL_VOICE`).
+/// Returns `(acquired, reclaimed_lab_holding)`.
+/// - Always refuses while `POOL_LAB_RUNNING`.
+/// - When `allow_reclaim_holding` is `false` (stray unarmed voice push), also refuses `POOL_LAB_HOLDING`
+///   so completed Lab sweep/PCM captures cannot be clobbered during retrieval.
+/// - When `allow_reclaim_holding` is `true` (explicit `voice_tx_arm` or `pending_start`), reclaims
+///   `POOL_LAB_HOLDING -> POOL_VOICE` and signals caller to invalidate the Lab summary.
+pub fn pool_try_acquire_voice_on(owner: &AtomicU8, allow_reclaim_holding: bool) -> (bool, bool) {
+    loop {
+        let cur = owner.load(Ordering::Acquire);
+        match cur {
+            POOL_VOICE => return (true, false),
+            POOL_FREE => {
+                if owner.compare_exchange(POOL_FREE, POOL_VOICE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    return (true, false);
+                }
+            }
+            POOL_LAB_HOLDING if allow_reclaim_holding => {
+                if owner.compare_exchange(POOL_LAB_HOLDING, POOL_VOICE, Ordering::AcqRel, Ordering::Acquire).is_ok() {
+                    return (true, true);
+                }
+            }
+            _ => return (false, false),
+        }
+    }
+}
+
+/// Release Voice ownership (`POOL_VOICE -> POOL_FREE`) once idle and empty. Never disturbs Lab.
+pub fn pool_release_voice_on(owner: &AtomicU8) {
+    let _ = owner.compare_exchange(POOL_VOICE, POOL_FREE, Ordering::AcqRel, Ordering::Acquire);
+}
+
+/// Current target-wide owner of [`SHARED_512`].
+#[inline]
+pub fn pool_owner() -> u8 {
+    SHARED_OWNER.load(Ordering::Acquire)
+}
+
+#[inline]
+pub fn pool_try_acquire_lab() -> bool {
+    pool_try_acquire_lab_on(&SHARED_OWNER)
+}
+
+#[inline]
+pub fn pool_finish_lab(hold_data: bool) {
+    pool_finish_lab_on(&SHARED_OWNER, hold_data);
+}
+
+#[inline]
+pub fn pool_release_lab() {
+    pool_release_lab_on(&SHARED_OWNER);
+}
+
+/// Invalidate any cached Lab summary when Voice reclaims [`SHARED_512`] from `POOL_LAB_HOLDING`,
+/// preventing UI or USB readers from interpreting voice bytes as sweep/PCM data.
+pub fn invalidate_lab_summary() {
+    let cur = read_summary();
+    if cur.n_pts != 0 || cur.status == LabStatus::Done as u8 {
+        publish_summary(&LabSummary {
+            seq: cur.seq.wrapping_add(1),
+            kind: LabKind::Idle as u8,
+            status: LabStatus::Idle as u8,
+            ..LabSummary::default()
+        });
+    }
+}
 
 #[inline]
 fn pool_store_u16(slot: usize, v: u16) {
@@ -566,7 +677,8 @@ pub fn analyze_sine_fn(n: usize, sample: impl Fn(usize) -> i16, fs_hz: u32, f_hz
             }
         }
     }
-    let a2 = if 2.0 * best_f < nyq { dft_mag_fn(n, &sample, fs_hz, 2.0 * best_f) } else { 0.0 };
+    let h2_in_band = 2.0 * best_f < nyq;
+    let a2 = if h2_in_band { dft_mag_fn(n, &sample, fs_hz, 2.0 * best_f) } else { 0.0 };
     let a3 = if 3.0 * best_f < nyq { dft_mag_fn(n, &sample, fs_hz, 3.0 * best_f) } else { 0.0 };
 
     let probes = [270.0f32, 630.0, 1170.0, 1630.0, 2170.0, 2630.0];
@@ -584,11 +696,13 @@ pub fn analyze_sine_fn(n: usize, sample: impl Fn(usize) -> i16, fs_hz: u32, f_hz
     }
     let nf = if nf_n > 0 { nf_sum / nf_n as f32 } else { 0.1 };
     let snr_db10 = ratio_db10(a1, nf);
-    let thd_x100 = if a1 > 1e-3 {
+    let thd_x100 = if !h2_in_band {
+        LAB_THD_NA
+    } else if a1 > 1e-3 {
         let pct = 100.0 * sqrt_f32(a2 * a2 + a3 * a3) / a1;
-        (pct * 100.0).min(65535.0) as u16
+        (pct * 100.0).min((LAB_THD_NA - 1) as f32) as u16
     } else {
-        0
+        LAB_THD_NA
     };
     SineMetrics {
         a1_x10: (a1 * 10.0).min(65535.0) as u16,
@@ -761,5 +875,42 @@ mod tests {
         assert_eq!(m.amp_x10, 4000);
         assert!(m.rise_us >= 300 && m.rise_us <= 700, "rise_us={}", m.rise_us);
         assert!(m.settle_us >= 500 && m.settle_us <= 900, "settle_us={}", m.settle_us);
+    }
+
+    #[test]
+    fn sine_analyzer_marks_out_of_band_thd_unavailable() {
+        let mut pcm = [0i16; LAB_PCM_LEN];
+        for (i, s) in pcm.iter_mut().enumerate() {
+            let t = i as f32 * 1500.0 / LAB_PCM_FS_HZ as f32;
+            *s = (300.0 * sin_turns(t)) as i16;
+        }
+        let m = analyze_sine_pcm(&pcm, LAB_PCM_FS_HZ, 1500);
+        assert!(m.a1_x10 > 2800, "a1_x10={}", m.a1_x10);
+        assert_eq!(m.thd_x100, LAB_THD_NA, "H2=3000 Hz >= Nyquist must report LAB_THD_NA, not 0.00%");
+    }
+
+    #[test]
+    fn shared_pool_ownership_is_mutually_exclusive() {
+        let owner = AtomicU8::new(POOL_FREE);
+        // Voice preload blocks Lab
+        assert_eq!(pool_try_acquire_voice_on(&owner, false), (true, false));
+        assert!(!pool_try_acquire_lab_on(&owner));
+        // Voice release allows Lab
+        pool_release_voice_on(&owner);
+        assert!(pool_try_acquire_lab_on(&owner));
+        // Lab running blocks BOTH stray voice push AND explicit voice arm
+        assert_eq!(pool_try_acquire_voice_on(&owner, false), (false, false));
+        assert_eq!(pool_try_acquire_voice_on(&owner, true), (false, false));
+        // Lab done -> holding: stray voice push is still blocked, explicit arm reclaims & flags invalidation
+        pool_finish_lab_on(&owner, true);
+        assert_eq!(owner.load(Ordering::Acquire), POOL_LAB_HOLDING);
+        assert_eq!(pool_try_acquire_voice_on(&owner, false), (false, false));
+        assert_eq!(pool_try_acquire_voice_on(&owner, true), (true, true));
+        assert_eq!(owner.load(Ordering::Acquire), POOL_VOICE);
+        // Lab release never steals from Voice
+        pool_release_lab_on(&owner);
+        assert_eq!(owner.load(Ordering::Acquire), POOL_VOICE);
+        pool_release_voice_on(&owner);
+        assert_eq!(owner.load(Ordering::Acquire), POOL_FREE);
     }
 }

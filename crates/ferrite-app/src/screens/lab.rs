@@ -13,7 +13,7 @@ use ferrite_core::freq::{mhz, Freq10};
 use ferrite_core::keys::Key;
 use ferrite_core::lab::{
     read_pcm, read_summary, read_sweep_pt, LabKind, LabModSrc, LabReq, LabStatus, LabSummary,
-    LAB_PCM_LEN,
+    LAB_PCM_LEN, LAB_THD_NA, POOL_LAB_HOLDING,
 };
 use ferrite_ui::assets::*;
 use ferrite_ui::gfx::*;
@@ -292,7 +292,10 @@ impl HiramLabScr {
                 let (gx, gy, gw, gh) = (8, by + 44, W - 16, 112);
                 lcd.fill_r(gx, gy, gw, gh, 4, SURFACE);
                 lcd.frame_r(gx, gy, gw, gh, 4, LINE);
-                if sum.kind == LabKind::Sweep as u8 && sum.n_pts >= 2 {
+                if sum.kind == LabKind::Sweep as u8
+                    && sum.n_pts >= 2
+                    && crate::link::lab_pool_owner() == POOL_LAB_HOLDING
+                {
                     let n = (sum.n_pts as usize).min(64);
                     let map_y = |r: u16| gy + gh - 6 - (((r as i32).clamp(40, 240) - 40) * (gh - 12)) / 200;
                     for i in 0..n {
@@ -332,7 +335,10 @@ impl HiramLabScr {
                 lcd.frame_r(gx, gy, gw, gh, 4, LINE);
                 let mid = gy + gh / 2;
                 lcd.fill(gx + 2, mid, gw - 4, 1, LINE);
-                if sum.kind == LabKind::ModScope as u8 && sum.status == LabStatus::Done as u8 {
+                if sum.kind == LabKind::ModScope as u8
+                    && sum.status == LabStatus::Done as u8
+                    && crate::link::lab_pool_owner() == POOL_LAB_HOLDING
+                {
                     let mut pk = 32i32;
                     for i in 0..LAB_PCM_LEN {
                         let a = (read_pcm(1, i) as i32).abs();
@@ -351,15 +357,19 @@ impl HiramLabScr {
                     let mut b2 = Buf::<32>::new();
                     let _ = uwrite!(b2, "Ratio {}.", sum.ratio_x100 / 100);
                     push_d2(&mut b2, sum.ratio_x100 % 100);
-                    let _ = uwrite!(b2, "x  THD {}.", sum.thd_3f_x100 / 100);
-                    push_d2(&mut b2, sum.thd_3f_x100 % 100);
-                    b2.push(b"%");
+                    if sum.thd_3f_x100 == LAB_THD_NA {
+                        b2.push(b"x  THD N/A");
+                    } else {
+                        let _ = uwrite!(b2, "x  THD {}.", sum.thd_3f_x100 / 100);
+                        push_d2(&mut b2, sum.thd_3f_x100 % 100);
+                        b2.push(b"%");
+                    }
                     lcd.text4(12, sy + 44, b2.as_bytes(), &UI_12B, AMBER, SURFACE);
                     let mut b3 = Buf::<32>::new();
                     if sum.mode == LabModSrc::Reg40Step as u8 {
-                        let _ = uwrite!(b3, "Rise {}us  Settle {}us", sum.step_rise_us, sum.step_settle_us);
+                        let _ = uwrite!(b3, "Peak {}us  Settle {}us", sum.step_rise_us, sum.step_settle_us);
                     } else {
-                        let _ = uwrite!(b3, "SNR 1f:{} 3f:{} (x0.1dB)", sum.snr_1f_db10, sum.snr_3f_db10);
+                        let _ = uwrite!(b3, "NB-SNR 1f:{} 3f:{} (x.1)", sum.snr_1f_db10, sum.snr_3f_db10);
                     }
                     lcd.text4(12, sy + 68, b3.as_bytes(), &UI_12, SUB, SURFACE);
                 } else {
@@ -369,7 +379,10 @@ impl HiramLabScr {
             PAGE_RXDIAG => {
                 card(lcd, 4, by, W - 8, 192, LINE, BLUE);
                 lcd.text4(12, by + 18, b"AGC  0xE9 dBm  0x00 dBm  dB", &UI_12B, BLUE, SURFACE);
-                if sum.kind == LabKind::RxDiag as u8 && sum.n_pts >= 10 {
+                if sum.kind == LabKind::RxDiag as u8
+                    && sum.n_pts >= 10
+                    && crate::link::lab_pool_owner() == POOL_LAB_HOLDING
+                {
                     for i in 0..5usize {
                         let d1 = (read_sweep_pt(i).0 as i32) / 2 - 160;
                         let d2 = (read_sweep_pt(i + 5).0 as i32) / 2 - 160;
