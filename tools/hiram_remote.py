@@ -2639,7 +2639,9 @@ class RadioBackend:
                     pass
             pf = (power & 3) | (0x80 if flea else 0)
             flags_lvl = (0x40 | 4) if cessb else (0xC0 | 4)  # bit 6 = USB_VOICE, bit 7 = !cessb
-            payload_text = bytes([lsb, 10, gate, 0, flags_lvl])
+            blank_prof = max(0, min(2, int(msg.get("blank_prof") or 0)))
+            voice_byte = (blank_prof & 3) << 6
+            payload_text = bytes([lsb, 10, gate, 0, flags_lvl, 0, 0, voice_byte])
             pkt = struct.pack("<BBBIBH", 9, 6, pf, freq, 0, dur_ms & 0xFFFF) + payload_text
             self.link.ok(PHASED_IQ, pkt)
             self.voice_tx_start_ts = time.monotonic()
@@ -3167,6 +3169,162 @@ class RadioBackend:
                 self.link.ok(PHASED_IQ, bytes([17, 6, on]))
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "Satellite Uplink KEYED" if on else "Satellite Uplink RELEASED"}
             return {"type": "ack", "ok": False, "cmd": cmd, "error": "Unsupported Satellite command"}
+
+        if cmd == "lab_cmd":
+            SUBCMD_LAB = 24
+            KIND_NAMES = {0: "Idle", 1: "RfGen", 2: "Sweep", 3: "ModScope", 4: "RxDiag"}
+            STATUS_NAMES = {0: "Idle", 1: "Running", 2: "Done", 3: "Error"}
+            SRC_MAP = {"tone1": 0, "reg40-sine": 1, "reg40-step": 2, "cw": 3, "dual": 4, "reg30-blank": 5}
+            action = str(msg.get("action") or "status").lower()
+            mhz_to_f10 = lambda m: round(float(m or 0) * 100000)
+
+            def parse_lab_summary(raw: bytes) -> dict:
+                if not raw or len(raw) < 44:
+                    raise RuntimeError(f"Short LabSummary ({len(raw) if raw else 0} B)")
+                seq, kind, status, tx_chip, rx_chip, agc_idx, reg7d_hi, n_pts, min_idx, max_idx, mode = struct.unpack_from("<IBBBBBBBBBB", raw, 0)
+                min_rssi, max_rssi, start_freq, step_10hz, a1_1f_x10, a1_3f_x10, snr_1f_db10, snr_3f_db10, thd_1f_x100, thd_3f_x100, ratio_x100, step_rise_us, step_settle_us = struct.unpack_from("<HHIIHHhhHHHHH", raw, 14)
+                reg13_last = struct.unpack_from("<H", raw, 44)[0] if len(raw) >= 46 else 0
+                return {
+                    "seq": seq, "kind": kind, "kind_name": KIND_NAMES.get(kind, str(kind)),
+                    "status": status, "status_name": STATUS_NAMES.get(status, str(status)),
+                    "tx_chip": tx_chip, "rx_chip": rx_chip, "agc_idx": agc_idx, "reg7d_hi": reg7d_hi,
+                    "n_pts": n_pts, "min_idx": min_idx, "max_idx": max_idx, "mode": mode,
+                    "min_dbm": min_rssi / 2.0 - 160.0, "max_dbm": max_rssi / 2.0 - 160.0,
+                    "start_freq": start_freq, "step_10hz": step_10hz,
+                    "a1_1f": a1_1f_x10 / 10.0, "a1_3f": a1_3f_x10 / 10.0,
+                    "snr_1f_db": snr_1f_db10 / 10.0, "snr_3f_db": snr_3f_db10 / 10.0,
+                    "thd_1f_pct": None if thd_1f_x100 == 0xFFFF else thd_1f_x100 / 100.0,
+                    "thd_3f_pct": None if thd_3f_x100 == 0xFFFF else thd_3f_x100 / 100.0,
+                    "ratio": ratio_x100 / 100.0,
+                    "step_rise_us": step_rise_us, "step_settle_us": step_settle_us, "reg13_last": reg13_last,
+                }
+
+            def get_lab_status() -> dict:
+                return parse_lab_summary(self.link.ok(PHASED_IQ, bytes([SUBCMD_LAB, 0])))
+
+            def wait_lab_done(prev_seq: int, timeout_s: float = 10.0) -> dict:
+                deadline = time.monotonic() + timeout_s
+                while time.monotonic() < deadline:
+                    s = get_lab_status()
+                    if s["seq"] != prev_seq and s["status"] in (2, 3):
+                        return s
+                    time.sleep(0.055)
+                raise TimeoutError(f"Hiram Lab timed out waiting for seq > {prev_seq}")
+
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "action": action, "demo": True, "summary": {"seq": 1, "kind": 0, "kind_name": "Idle", "status": 0, "status_name": "Idle"}, "message": "[DEMO] Hiram Lab"}
+
+            if action == "status":
+                summary = get_lab_status()
+                return {"type": "ack", "ok": True, "cmd": cmd, "action": action, "summary": summary, "message": f"Lab {summary['kind_name']}: {summary['status_name']}"}
+
+            if action == "stop":
+                prev = get_lab_status()["seq"]
+                self.link.ok(PHASED_IQ, bytes([SUBCMD_LAB, 6]))
+                deadline = time.monotonic() + 3.0
+                summary = get_lab_status()
+                while time.monotonic() < deadline and not (summary["seq"] != prev and summary["status"] == 0):
+                    time.sleep(0.05)
+                    summary = get_lab_status()
+                return {"type": "ack", "ok": True, "cmd": cmd, "action": action, "summary": summary, "message": "Hiram Lab stopped (DAC2 = 0 V)"}
+
+            if action == "gen":
+                prev = get_lab_status()["seq"]
+                src_key = str(msg.get("mode") or "cw").lower()
+                src_code = SRC_MAP.get(src_key, 3)
+                f1 = mhz_to_f10(msg.get("freq_mhz") or 144.2)
+                f2 = mhz_to_f10(msg.get("freq2_mhz")) if msg.get("freq2_mhz") else 0
+                mod_hz = max(0, min(65535, int(msg.get("mod_hz", 1000))))
+                dev = max(0, min(255, int(msg.get("dev", 25))))
+                tx_chip = int(msg["tx_chip"]) if msg.get("tx_chip") in (0, 1) else 0xFF
+                pkt = struct.pack("<BBBBIIHHH", SUBCMD_LAB, 1, tx_chip, src_code, f1, f2, mod_hz, dev, 0x0057)
+                self.link.ok(PHASED_IQ, pkt)
+                summary = wait_lab_done(prev, 3.5)
+                return {"type": "ack", "ok": summary["status"] == 2, "cmd": cmd, "action": action, "summary": summary, "message": f"Flea RF Gen {src_key.upper()} @ {float(msg.get('freq_mhz') or 144.2):.3f} MHz (0 V PA)"}
+
+            if action == "sweep":
+                prev = get_lab_status()["seq"]
+                start_f10 = mhz_to_f10(msg.get("start_mhz") or 425.0)
+                step_f10 = max(100, mhz_to_f10(msg.get("step_mhz") or 0.5))
+                count = max(2, min(64, int(msg.get("count") or 49)))
+                tx_chip = 0 if msg.get("tx_chip") == 0 else 1
+                agc = max(0, min(5, int(msg.get("agc", 3))))
+                harm = max(0, min(2, int(msg.get("harm", 1))))
+                pkt = struct.pack("<BBBBBBBIIH", SUBCMD_LAB, 2, tx_chip, harm & 0x7F, agc, 0xFF, count, start_f10, step_f10, 0x0057)
+                self.link.ok(PHASED_IQ, pkt)
+                summary = wait_lab_done(prev, 12.0)
+                points = []
+                idx = 0
+                while idx < summary["n_pts"]:
+                    chunk = min(32, summary["n_pts"] - idx)
+                    raw = self.link.ok(PHASED_IQ, bytes([SUBCMD_LAB, 4, idx, chunk]))
+                    n = len(raw) // 6
+                    for j in range(n):
+                        f1, h2, r13 = struct.unpack_from("<HHH", raw, j * 6)
+                        f_mhz = (start_f10 + (idx + j) * step_f10) / 100000.0
+                        points.append({
+                            "idx": idx + j, "freq_mhz": round(f_mhz, 4),
+                            "f1_dbm": f1 / 2.0 - 160.0,
+                            "h2_dbm": (h2 / 2.0 - 160.0) if h2 > 0 else None,
+                            "reg13": r13,
+                        })
+                    idx += chunk
+                return {"type": "ack", "ok": summary["status"] == 2, "cmd": cmd, "action": action, "summary": summary, "points": points, "message": f"Sweep complete ({len(points)} pts, AGC {agc})"}
+
+            if action == "scope":
+                prev = get_lab_status()["seq"]
+                src_key = str(msg.get("src") or "reg40-sine").lower()
+                src_code = SRC_MAP.get(src_key, 1)
+                exp = int(msg.get("exp", 8))
+                exp_flag = 1 if exp == 7 else (2 if exp == 6 else 0)
+                count_byte = exp_flag & 0x03
+                if msg.get("fs12k"):
+                    count_byte |= 0x80
+                if msg.get("upd12k"):
+                    count_byte |= 0xC0
+                fs_hz = 12000 if (msg.get("fs12k") or msg.get("upd12k")) else 6000
+                f10 = mhz_to_f10(msg.get("freq_mhz") or 144.2)
+                mod_hz = max(50, min(4000, int(msg.get("mod_hz", 500))))
+                dev = max(1, min(127, int(msg.get("dev", 32))))
+                agc = max(0, min(5, int(msg.get("agc", 3))))
+                tx_chip = 1 if msg.get("tx_chip") == 1 else 0
+                pkt = struct.pack("<BBBBBBBIHHH", SUBCMD_LAB, 3, tx_chip, src_code, agc, 0xFF, count_byte, f10, mod_hz, dev, 0x0057)
+                self.link.ok(PHASED_IQ, pkt)
+                summary = wait_lab_done(prev, 7.0)
+
+                def read_pcm(pass_idx: int) -> list:
+                    out = []
+                    idx = 0
+                    while idx < 128:
+                        chunk = min(64, 128 - idx)
+                        raw = self.link.ok(PHASED_IQ, bytes([SUBCMD_LAB, 5, pass_idx, idx, chunk]))
+                        n = len(raw) // 2
+                        out.extend(struct.unpack_from(f"<{n}h", raw, 0))
+                        idx += chunk
+                    return out
+
+                pcm_1f = read_pcm(0)
+                pcm_3f = read_pcm(1)
+                return {"type": "ack", "ok": summary["status"] == 2, "cmd": cmd, "action": action, "summary": summary, "pcm_1f": pcm_1f, "pcm_3f": pcm_3f, "fs_hz": fs_hz, "message": f"3x Phase Scope done (ratio {summary['ratio']:.2f}x)"}
+
+            if action == "rxdiag":
+                prev = get_lab_status()["seq"]
+                f10 = mhz_to_f10(msg.get("freq_mhz") or 144.2)
+                tx_chip = 1 if msg.get("tx_chip") == 1 else 0
+                pkt = struct.pack("<BBBIH", SUBCMD_LAB, 7, tx_chip, f10, 0x0057)
+                self.link.ok(PHASED_IQ, pkt)
+                summary = wait_lab_done(prev, 7.0)
+                raw = self.link.ok(PHASED_IQ, bytes([SUBCMD_LAB, 4, 0, 10]))
+                rows = []
+                for i in range(len(raw) // 6):
+                    rssi, rms10, r13 = struct.unpack_from("<HHH", raw, i * 6)
+                    rows.append({
+                        "agc": (i % 5) + 1, "reg7d_hi": "0xE9" if i < 5 else "0x00",
+                        "rssi_dbm": rssi / 2.0 - 160.0, "pa2_rms": rms10 / 10.0, "reg13": r13,
+                    })
+                return {"type": "ack", "ok": summary["status"] == 2, "cmd": cmd, "action": action, "summary": summary, "rows": rows, "message": f"RX Gain & REG_7D diag complete ({len(rows)} rows)"}
+
+            return {"type": "ack", "ok": False, "cmd": cmd, "action": action, "error": f"Unknown Lab action: {action}"}
 
         if cmd == "clock_sync":
             action = str(msg.get("action") or "usb_now").lower()
