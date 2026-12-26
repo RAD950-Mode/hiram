@@ -1097,9 +1097,10 @@ pub(super) fn sat_remote_ctl(app: &mut App, may_tx: bool, op: u8, rest: &[u8], o
             let Some((p, _, t, mut pr)) = app.sat_cur() else {
                 return Status::BadArg;
             };
-            let lim = if t.kind == ferrite_core::sat::Kind::Linear { 3000i16 } else { 500i16 };
+            let lim = if t.kind == ferrite_core::sat::Kind::Linear { 5000i16 } else { 500i16 };
             pr.trim = i16::from_le_bytes([rest[0], rest[1]]).clamp(-lim, lim);
             crate::screens::sat::set_prefs(app, p.sat, pr);
+            app.sat_comp_mark_dirty();
             o.put(&pr.trim.to_le_bytes());
             app.redraw_all();
             Status::Ok

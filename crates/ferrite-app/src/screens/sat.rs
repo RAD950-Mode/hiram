@@ -458,11 +458,17 @@ impl View for SatScr {
         let linear = app.sat_data().sat(s.sat).is_some_and(|x| x.tp(pr.tp).is_some_and(|t| t.kind == ferrite_core::sat::Kind::Linear));
         #[cfg(not(feature = "flavour-hiram"))]
         let linear = false;
-        let lim = if linear { 3000i16 } else { 500i16 };
+        let lim = if linear { 5000i16 } else { 500i16 };
         match e.key {
             Key::Left | Key::Right => {
                 pr.trim = (pr.trim + if e.key == Key::Right { 10 } else { -10 }).clamp(-lim, lim);
                 #[cfg(feature = "flavour-hiram")]
+                app.sat_comp_mark_dirty();
+            }
+            #[cfg(feature = "flavour-hiram")]
+            Key::Up | Key::Down if linear => {
+                // Coarse ±1 kHz passband jump across inverting linear transponders (up to ±50 kHz = 100 kHz).
+                pr.trim = (pr.trim + if e.key == Key::Up { 100 } else { -100 }).clamp(-lim, lim);
                 app.sat_comp_mark_dirty();
             }
             Key::Digit(d @ 1..=5) if d <= ntp => {
@@ -689,6 +695,10 @@ impl View for SatScr {
         } else if self.page() == POINT {
             hints!("PTT" "Talk", "0" "Plot", "BACK" "Back")
         } else if app.sat.cur.zip(app.sat_now()).is_some_and(|(p, n)| p.up(n)) {
+            #[cfg(feature = "flavour-hiram")]
+            if app.sat_cur().is_some_and(|(_, _, t, _)| t.kind == ferrite_core::sat::Kind::Linear) {
+                return hints!("PTT" "Talk", LR "100Hz", UD "1kHz");
+            }
             hints!("PTT" "Talk", LR "Trim", "1-5" "Mode")
         } else {
             let on = app.sat.cur.is_some_and(|p| alarmed(app, &p));

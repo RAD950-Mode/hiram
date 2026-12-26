@@ -149,7 +149,11 @@ pub fn prefs_encode(p: &Prefs) -> [u8; 6] {
 }
 
 pub fn prefs_decode(b: &[u8; 6]) -> Prefs {
-    Prefs { trim: i16::from_le_bytes([b[0], b[1]]).clamp(-500, 500), hd: b[2] & 1 != 0, uhf_only: b[2] & 2 != 0, tp: b[3].min(TPS as u8 - 1), power: b[4].min(2) }
+    #[cfg(feature = "flavour-hiram")]
+    const TRIM_MAX: i16 = 5_000;
+    #[cfg(not(feature = "flavour-hiram"))]
+    const TRIM_MAX: i16 = 500;
+    Prefs { trim: i16::from_le_bytes([b[0], b[1]]).clamp(-TRIM_MAX, TRIM_MAX), hd: b[2] & 1 != 0, uhf_only: b[2] & 2 != 0, tp: b[3].min(TPS as u8 - 1), power: b[4].min(2) }
 }
 
 #[cfg(test)]
@@ -292,5 +296,10 @@ mod tests {
         assert!(Info::decode(&b).is_err());
         let p = Prefs { trim: -40, hd: true, uhf_only: false, tp: 2, power: 1 };
         assert_eq!(prefs_decode(&prefs_encode(&p)), p);
+        #[cfg(feature = "flavour-hiram")]
+        {
+            let lin = Prefs { trim: -4800, hd: false, uhf_only: false, tp: 0, power: 1 };
+            assert_eq!(prefs_decode(&prefs_encode(&lin)), lin);
+        }
     }
 }

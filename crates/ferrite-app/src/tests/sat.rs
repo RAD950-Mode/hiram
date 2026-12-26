@@ -1135,3 +1135,56 @@ fn companion_fsk_two_radio_fdx_sync_and_ptt() {
     tx.app.key_up(Key::Ptt(ferrite_core::keys::PTT_A), tx.t, &store);
     assert_eq!(tx.app.radio.keyed, None);
 }
+
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn linear_passband_100khz_coarse_and_fine_tuning() {
+    use ferrite_core::sat::{Kind, Transponder};
+    let mut list = crate::sat::sample();
+    // Convert slot 0 into an inverting 100 kHz linear transponder (FO-29 style).
+    list[0].tps[0] = Transponder { up: 14_595_000, down: 43_585_000, tone: 0, arm: 0, kind: Kind::Linear };
+    list[0].ntp = 1;
+    let p = a_pass(0);
+    let mut t = T::new();
+    t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(crate::sat::SimSats::new(list)))));
+    t.app.sat_clock(Some(p.aos + 60), true, Some(HERE));
+    t.open(crate::screens::nav::Dest::Satellites);
+    t.wait(3000);
+    // Open the linear pass (slot 0).
+    let mut opened = false;
+    for _ in 0..8 {
+        t.tap(Key::Menu);
+        if t.app.sat_cur().is_some_and(|(_, _, tp, _)| tp.kind == Kind::Linear) {
+            opened = true;
+            break;
+        }
+        t.tap(Key::Exit);
+        t.tap(Key::Down);
+    }
+    assert!(opened, "failed to open linear satellite pass");
+    let (_, _, tp, pr0) = t.app.sat_cur().unwrap();
+    assert_eq!(pr0.trim, 0);
+    let look = ferrite_core::sat::look::Look { rate: 0.0, ..Default::default() };
+    let (d0, u0) = crate::sat::corrected(&tp, &look, &pr0);
+
+    // UP jumps +1 kHz (+100 in 10 Hz units), RIGHT fine-tunes +100 Hz (+10).
+    t.tap(Key::Up);
+    t.tap(Key::Right);
+    let pr1 = t.app.sat_cur().unwrap().3;
+    assert_eq!(pr1.trim, 110);
+    let (d1, u1) = crate::sat::corrected(&tp, &look, &pr1);
+    assert_eq!(d1, d0 + 110, "downlink moves +1.1 kHz");
+    assert_eq!(u1, u0 - 110, "inverting uplink moves -1.1 kHz");
+
+    // 55 UP presses clamp cleanly at +50 kHz (+5000 = full 100 kHz passband).
+    for _ in 0..55 {
+        t.tap(Key::Up);
+    }
+    assert_eq!(t.app.sat_cur().unwrap().3.trim, 5000);
+
+    // 110 DOWN presses clamp cleanly at -50 kHz (-5000).
+    for _ in 0..110 {
+        t.tap(Key::Down);
+    }
+    assert_eq!(t.app.sat_cur().unwrap().3.trim, -5000);
+}
