@@ -97,6 +97,8 @@ static SCHED: Mutex<RefCell<Option<(SchedKind, u16)>>> = Mutex::new(RefCell::new
 static CHANGES: AtomicU32 = AtomicU32::new(0);
 /// A step was made: the Radio task's wake.
 pub(crate) static EDGE: Signal<M, ()> = Signal::new();
+/// Active High/Mid DX Voice `REG_30[3]` null-blanking state (`0` = live, `1` = bit-3 blanked).
+static POLAR_BLANK_STATE: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 /// Single fast-flash finalizer for USB Polar voice TX: captures live UART/stall hardware counters
 /// right after TMR5 stops, then freezes & clears the diagnostic record in one shared call site.
@@ -328,6 +330,7 @@ impl Radio {
             }
             let p_mode = if flags & 0x80 == 0 { PolarMode::DxVoice } else { PolarMode::Linear };
             let p_prof = PolarProfile::from_override(prof_ovr);
+            POLAR_BLANK_STATE.store(0, Relaxed);
             let cap_pa = if flea { 0 } else { base_pa.saturating_sub(cap_sub) };
             eff_base_pa = cap_pa;
             // Verified 128/128 PASS down to 400 ns on both W1LAB & rt950-5; always restored to WRITE_NS on halt.
@@ -717,10 +720,25 @@ impl Radio {
                                             _ => {
                                                 // Continuous 12-bit DAC2 (`EN2=1, D2OBDIS=0`; never toggles PA5 to OutPp)
                                                 crate::hal::pa::set12(pa12, false);
+                                                let want = if unsafe {
+                                                    (*core::ptr::addr_of!(POLAR_PHYS)).smart_blank_bit3()
+                                                } {
+                                                    1u8
+                                                } else {
+                                                    0u8
+                                                };
+                                                if want != POLAR_BLANK_STATE.load(Relaxed) {
+                                                    let w30 = if want == 1 { *reg30 & !0x0008 } else { *reg30 };
+                                                    self.chip(chip).write(bk4829::reg::POWER, w30);
+                                                    POLAR_BLANK_STATE.store(want, Relaxed);
+                                                    spi_used = true;
+                                                    run.writes += 1;
+                                                }
                                             }
                                         }
                                     } else {
                                         crate::hal::pa::set12(0, false);
+                                        POLAR_BLANK_STATE.store(0, Relaxed);
                                         if *drv_state < 3 {
                                             *pause_ticks = pause_ticks.saturating_add(1);
                                             if *drv_state == 0 && *pause_ticks >= 48 {

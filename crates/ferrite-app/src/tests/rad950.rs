@@ -1153,7 +1153,16 @@ fn rtssb_pa_cal_voice_setup_reset_and_render() {
     t.tap(Key::Right);
     assert_eq!(t.app.rtssb.voice_cfg.eq_prof, 1);
 
-    // Row 13 = Voice Setup -> OK opens PAGE_VOICE_SETUP (state 0 = ready)
+    // Row 13 = RF Blank (Smart -> Gentle -> Off -> Smart)
+    t.tap(Key::Down);
+    t.tap(Key::Right);
+    assert_eq!(t.app.rtssb.voice_cfg.blank_prof, 1);
+    t.tap(Key::Right);
+    assert_eq!(t.app.rtssb.voice_cfg.blank_prof, 2);
+    t.tap(Key::Right);
+    assert_eq!(t.app.rtssb.voice_cfg.blank_prof, 0);
+
+    // Row 14 = Voice Setup -> OK opens PAGE_VOICE_SETUP (state 0 = ready)
     t.tap(Key::Down);
     t.tap(Key::Menu);
     t.render(&mut fb);
@@ -1178,7 +1187,7 @@ fn rtssb_pa_cal_voice_setup_reset_and_render() {
         ok: true,
         mic_gain: 14,
         gate: 8,
-        cfg: SsbVoiceCfg { ap_prof: 0, eq_prof: 1, drive_prof: 2 },
+        cfg: SsbVoiceCfg { ap_prof: 0, eq_prof: 1, drive_prof: 2, blank_prof: 0 },
         snr_db: 26,
         crest_db10: 118,
     };
@@ -1232,7 +1241,7 @@ fn rtssb_pa_cal_voice_setup_reset_and_render() {
         all_lines.push('\n');
     }
     assert!(all_lines.contains("rtssb freq10=2840000"), "{all_lines}");
-    assert!(all_lines.contains("ssbcal knee=65 cap=155 ap=0 eq=1 dr=2 vcal=1"), "{all_lines}");
+    assert!(all_lines.contains("ssbcal knee=65 cap=155 ap=0 eq=1 dr=2 bl=0 vcal=1"), "{all_lines}");
 
     // Exit Settings back to Operate and press PTT -> packs voice_cfg + pa_knee + pa_cap
     t.tap(Key::Exit);
@@ -1245,9 +1254,9 @@ fn rtssb_pa_cal_voice_setup_reset_and_render() {
     t.app.rtssb_ptt(false);
     let _ = t.app.take_rtssb_tx_req();
 
-    // Open Settings -> Row 15 (Reset SSB Cal) -> OK resets cleanly to factory defaults
+    // Open Settings -> Row 16 (Reset SSB Cal) -> OK resets cleanly to factory defaults
     t.tap(Key::Menu);
-    for _ in 0..15 {
+    for _ in 0..16 {
         t.tap(Key::Down);
     }
     t.render(&mut fb);

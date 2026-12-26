@@ -35,7 +35,7 @@ const PAGE_BAND_PICK: u8 = 2;
 const PAGE_VOICE_SETUP: u8 = 3;
 const PAGE_PA_CAL: u8 = 4;
 
-const SETTINGS_ROWS: usize = 16;
+const SETTINGS_ROWS: usize = 17;
 
 // Dirty regions (never use 0: shared::R_HINT = 0).
 const R_HDR: usize = 1;
@@ -387,21 +387,25 @@ impl RtssbScr {
                         app.rtssb.voice_cfg.eq_prof = (app.rtssb.voice_cfg.eq_prof as i32 + dir).rem_euclid(3) as u8;
                         save_prof = true;
                     }
-                    13 if key == Key::Menu => {
+                    13 => {
+                        app.rtssb.voice_cfg.blank_prof = (app.rtssb.voice_cfg.blank_prof as i32 + dir).rem_euclid(3) as u8;
+                        save_prof = true;
+                    }
+                    14 if key == Key::Menu => {
                         app.rtssb.voice_state = 0;
                         app.rtssb.voice_res = None;
                         self.page = PAGE_VOICE_SETUP;
                         app.screen = Screen::Rtssb(self);
                         return;
                     }
-                    14 if key == Key::Menu => {
+                    15 if key == Key::Menu => {
                         app.rtssb.pa_cal_state = 0;
                         app.rtssb.pa_cal_res = None;
                         self.page = PAGE_PA_CAL;
                         app.screen = Screen::Rtssb(self);
                         return;
                     }
-                    15 if key == Key::Menu => {
+                    16 if key == Key::Menu => {
                         app.rtssb_reset_cal();
                     }
                     _ => {}
@@ -898,6 +902,7 @@ impl RtssbScr {
         let auto_notch = s.auto_notch;
         let ap_lbl = s.ap_label();
         let eq_lbl = s.eq_label();
+        let blank_lbl = s.blank_label();
         let voice_cal = s.voice_cal_saved;
         let (pa_knee, _pa_cap) = s.active_pa_cal();
 
@@ -968,10 +973,14 @@ impl RtssbScr {
                     b"Voice EQ"
                 }
                 13 => {
+                    let _ = uwrite!(vb, "{}", core::str::from_utf8(blank_lbl).unwrap_or("Smart"));
+                    b"RF Blank"
+                }
+                14 => {
                     let _ = uwrite!(vb, "{}", if voice_cal { "SAVED >" } else { "No RF >" });
                     b"Voice Setup"
                 }
-                14 => {
+                15 => {
                     if pa_knee > 0 {
                         let _ = uwrite!(vb, "K:{} >", pa_knee);
                     } else {

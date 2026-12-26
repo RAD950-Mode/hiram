@@ -165,6 +165,15 @@ impl RtssbState {
         }
     }
 
+    /// Short label for the active High/Mid DX Voice RF null-blanking profile.
+    pub fn blank_label(&self) -> &'static [u8] {
+        match self.voice_cfg.blank_prof {
+            1 => b"Gentle",
+            2 => b"Off",
+            _ => b"Smart",
+        }
+    }
+
     /// Active band's calibrated `(dac_knee, cap_lin)` (`0` = uncalibrated factory default).
     pub fn active_pa_cal(&self) -> (u8, u8) {
         if let Some(idx) = ssb_pa_band_idx(self.freq10) {
@@ -549,9 +558,10 @@ impl App {
 
     pub(crate) fn rtssb_apply_voice_setup(&mut self) {
         if let Some(r) = self.rtssb.voice_res.filter(|x| x.ok) {
+            let prev_blank = self.rtssb.voice_cfg.blank_prof;
             self.rtssb.mic_gain = r.mic_gain.clamp(2, 20);
             self.rtssb.gate = r.gate.min(30);
-            self.rtssb.voice_cfg = r.cfg;
+            self.rtssb.voice_cfg = SsbVoiceCfg { blank_prof: prev_blank, ..r.cfg };
             self.rtssb.voice_cal_saved = true;
             self.rtssb_save_profile();
             self.show_toast(b"Voice saved", b"Personal profile on", false);

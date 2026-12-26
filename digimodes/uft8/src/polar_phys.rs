@@ -209,14 +209,20 @@ pub struct SsbVoiceCfg {
     pub eq_prof: u8,
     /// CESSB+ compression drive: `0` = Normal (2.2x / 0.50), `1` = Mild (1.6x / 0.58), `2` = DX (2.8x / 0.42).
     pub drive_prof: u8,
+    /// High/Mid DX Voice `REG_30[3]` RF null blanking: `0` = Smart (default), `1` = Gentle, `2` = Off.
+    /// Always disabled automatically on QRP Low (`u_cap < 0.80`) and in `Linear` mode.
+    pub blank_prof: u8,
 }
 
 impl SsbVoiceCfg {
-    pub const DEFAULT: Self = Self { ap_prof: 0, eq_prof: 0, drive_prof: 0 };
+    pub const DEFAULT: Self = Self { ap_prof: 0, eq_prof: 0, drive_prof: 0, blank_prof: 0 };
 
     #[inline]
     pub const fn pack(self) -> u8 {
-        (self.ap_prof & 3) | ((self.eq_prof & 3) << 2) | ((self.drive_prof & 3) << 4)
+        (self.ap_prof & 3)
+            | ((self.eq_prof & 3) << 2)
+            | ((self.drive_prof & 3) << 4)
+            | ((self.blank_prof & 3) << 6)
     }
 
     #[inline]
@@ -224,10 +230,12 @@ impl SsbVoiceCfg {
         let ap = b & 3;
         let eq = (b >> 2) & 3;
         let dr = (b >> 4) & 3;
+        let bl = (b >> 6) & 3;
         Self {
             ap_prof: if ap > 2 { 0 } else { ap },
             eq_prof: if eq > 2 { 0 } else { eq },
             drive_prof: if dr > 2 { 0 } else { dr },
+            blank_prof: if bl > 2 { 0 } else { bl },
         }
     }
 }
@@ -456,6 +464,9 @@ pub struct PolarPhysDpd {
     // Phase delay ring (`df_hz` in 0.25 Hz Q2 units, `±8191 Hz` -> 64 B)
     df_ring: [i16; 32],
     df_pos: usize,
+    // Delayed envelope ring (`0..=255`) + last twin output for High/Mid DX Voice `REG_30[3]` Smart-Blank
+    env_ring: [u8; 32],
+    last_u_est: f32,
     /// Per-unit calibrated MOSFET knee shift relative to W1LAB reference (`-0.18..=+0.18`).
     knee_delta_u: f32,
     /// Active personal voice configuration (`ap_prof`, `eq_prof`, `drive_prof`).
@@ -504,6 +515,8 @@ impl PolarPhysDpd {
             prev_pm_rad: W1LAB_AMPM_RAD[0],
             df_ring: [0; 32],
             df_pos: 0,
+            env_ring: [0; 32],
+            last_u_est: 0.0,
             knee_delta_u: 0.0,
             voice_cfg: SsbVoiceCfg::DEFAULT,
         }
@@ -569,6 +582,8 @@ impl PolarPhysDpd {
         self.prev_pm_rad = p.ampm_rad[0];
         self.df_ring.fill(0);
         self.df_pos = 0;
+        self.env_ring.fill(0);
+        self.last_u_est = 0.0;
         self.knee_delta_u = 0.0;
         self.voice_cfg = SsbVoiceCfg::DEFAULT;
     }
@@ -591,6 +606,33 @@ impl PolarPhysDpd {
     #[inline]
     pub fn level(&self) -> u8 {
         (self.vox * 255.0).clamp(0.0, 255.0) as u8
+    }
+
+    /// High/Mid DX Voice `REG_30[3]` RF null-blanking decision.
+    ///
+    /// Active ONLY in `PolarMode::DxVoice` at High/Mid power (`u_cap >= 0.80`) where the PA has
+    /// full analog dynamic range above the MOSFET Miller shelf. Automatically returns `false` on
+    /// QRP Low (`u_cap < 0.80`), in `Linear` mode, and when the operator selects `RF Blank = Off`.
+    #[inline]
+    pub fn smart_blank_bit3(&self) -> bool {
+        if self.mode != PolarMode::DxVoice || self.u_cap < 0.80 || self.voice_cfg.blank_prof >= 2 {
+            return false;
+        }
+        let p = profile_params(self.profile);
+        let idx = (self.df_pos + 32 - 1 - p.delay_ticks) & 31;
+        let env_d = (self.env_ring[idx] as f32) * (1.0 / 255.0);
+        let vox = self.vox.max(0.05);
+        if self.voice_cfg.blank_prof == 1 {
+            // Gentle: blank only deep syllable/formant nulls
+            return env_d < 0.26 * vox && env_d < 0.14;
+        }
+        // Smart (default `0xD2`): sharpest real-human-voice punch & skirt suppression on High/Mid
+        if env_d >= 0.36 * vox {
+            return false;
+        }
+        let u_rel = (self.last_u_est / self.u_cap.max(0.05)).clamp(0.0, 1.0);
+        let hi_thr = if u_rel > 0.68 { 0.28 } else { 0.21 };
+        env_d < hi_thr
     }
 
     /// Active power-ceiling ratio `cap_pa / high_pa` (`0.0..=1.0`) for diagnostics and tests.
@@ -852,9 +894,11 @@ impl PolarPhysDpd {
         let y2 = p.p0 * y1 + self.tw_p1;
         self.tw_p1 = p.p0 * y1 - p.pa1 * y2;
         let u_est = y2.clamp(0.0, 1.0);
+        self.last_u_est = u_est;
 
         // Phase delay alignment matching PA5 group delay (0.25 Hz Q2 precision)
         self.df_ring[self.df_pos] = (df_hz * 4.0).clamp(-32_767.0, 32_767.0) as i16;
+        self.env_ring[self.df_pos] = (env_01 * 255.0).clamp(0.0, 255.0) as u8;
         let read_idx = (self.df_pos + 32 - p.delay_ticks) & 31;
         let mut df_out = (self.df_ring[read_idx] as f32) * 0.25;
         self.df_pos = (self.df_pos + 1) & 31;
@@ -1356,7 +1400,7 @@ impl VoiceSetupAnalyzer {
         SsbVoiceResult {
             mic_gain,
             gate,
-            cfg: SsbVoiceCfg { ap_prof: best_ap, eq_prof, drive_prof },
+            cfg: SsbVoiceCfg { ap_prof: best_ap, eq_prof, drive_prof, blank_prof: 0 },
             crest_db10: (crest_db * 10.0 + 0.5) as u8,
             snr_db,
             ok: true,
@@ -1706,5 +1750,51 @@ mod tests {
         assert!(r_bal.mic_gain >= 8 && r_bal.mic_gain <= 14, "normal voice gain: {:?}", r_bal);
         assert_eq!(r_bal.cfg.eq_prof, 0, "balanced voice should stay Flat: {:?}", r_bal);
         assert!(core::mem::size_of::<VoiceSetupAnalyzer>() <= 512);
+    }
+
+    #[test]
+    fn voice_cfg_blank_prof_roundtrip_and_power_mode_guards() {
+        for ap in 0..=2u8 {
+            for eq in 0..=2u8 {
+                for dr in 0..=2u8 {
+                    for bl in 0..=2u8 {
+                        let c = SsbVoiceCfg { ap_prof: ap, eq_prof: eq, drive_prof: dr, blank_prof: bl };
+                        assert_eq!(SsbVoiceCfg::unpack(c.pack()), c);
+                    }
+                }
+            }
+        }
+        // Invalid top bits fall back safely to 0 (Smart)
+        assert_eq!(SsbVoiceCfg::unpack(0xC0).blank_prof, 0);
+
+        let run_blank_count = |mode: PolarMode, cap: u8, bl: u8| -> usize {
+            let mut d = PolarPhysDpd::new_zeroed();
+            d.reset(mode, PolarProfile::W1Lab, true, 0, cap, 155);
+            d.set_cal(60, SsbVoiceCfg { blank_prof: bl, ..SsbVoiceCfg::DEFAULT });
+            let mut n_blank = 0usize;
+            for n in 0..2400usize {
+                // Two-tone-like modulated speech burst with deep envelope troughs
+                let t = (n >> 1) as f32 / 6000.0;
+                let s = (9000.0 * (2.0 * core::f32::consts::PI * 700.0 * t).sin()
+                    + 9000.0 * (2.0 * core::f32::consts::PI * 1300.0 * t).sin()) as i16;
+                let _ = d.step_pcm(s, (n & 1) != 0);
+                if n >= 300 && d.smart_blank_bit3() {
+                    n_blank += 1;
+                }
+            }
+            n_blank
+        };
+
+        let hi_smart = run_blank_count(PolarMode::DxVoice, 155, 0);
+        let hi_gentle = run_blank_count(PolarMode::DxVoice, 155, 1);
+        let hi_off = run_blank_count(PolarMode::DxVoice, 155, 2);
+        let low_smart = run_blank_count(PolarMode::DxVoice, 120, 0);
+        let lin_smart = run_blank_count(PolarMode::Linear, 155, 0);
+
+        assert!(hi_smart > 0, "High DX Smart should blank deep nulls");
+        assert!(hi_gentle > 0 && hi_gentle <= hi_smart, "Gentle should be <= Smart: {hi_gentle} vs {hi_smart}");
+        assert_eq!(hi_off, 0, "Off must never blank");
+        assert_eq!(low_smart, 0, "QRP Low (u_cap < 0.80) must never blank");
+        assert_eq!(lin_smart, 0, "Linear mode must never blank");
     }
 }

@@ -952,12 +952,13 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 let (kn, cp) = r.active_pa_cal();
                 let _ = ufmt::uwrite!(
                     l,
-                    "ssbcal knee={} cap={} ap={} eq={} dr={} vcal={} pst={} vst={}",
+                    "ssbcal knee={} cap={} ap={} eq={} dr={} bl={} vcal={} pst={} vst={}",
                     kn,
                     cp,
                     r.voice_cfg.ap_prof,
                     r.voice_cfg.eq_prof,
                     r.voice_cfg.drive_prof,
+                    r.voice_cfg.blank_prof,
                     r.voice_cal_saved as u8,
                     r.pa_cal_state,
                     r.voice_state
