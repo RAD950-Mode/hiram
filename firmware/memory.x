@@ -239,6 +239,9 @@ SECTIONS
     /* Stock-firmware restore (BACKUP-7): runs solely from thread-mode ui_loop before sys_reset(). */
     *(.text.*7ferrite5tasks7restore*);
     *(.text.*12ferrite_core7restore*);
+    /* Hiram Lab v1 exclusive instrument mode (sweep/modscope/gen/rxdiag): runs on demand, never per audio sample. */
+    *(.text.*12ferrite_core3lab*);
+    *(.text.*7ferrite5tasks5radio9lab_hiram*);
     . = ALIGN(4);
     __eslow_text = .;
   } > FLASH

@@ -223,6 +223,9 @@ pub enum RadioCmd {
     /// Zero-RF (`0 mW`) 5-second live-mic Personal Voice Setup (`on = true` starts capture, `false` cancels).
     #[cfg(feature = "flavour-hiram")]
     SsbVoiceSetup { on: bool },
+    /// Hiram Lab v1 dual-BK4829 internal RF instrument command (`0` = stop, non-zero = run staged `chan::LAB_REQ`).
+    #[cfg(feature = "flavour-hiram")]
+    HiramLab(u8),
     /// Dual-BK4829 internal-BFO receive (`PHASED_IQ` subcmd 6): tune band's RX chip in AM while running the other
     /// BK4829 as an internal VCO/PA-leakage BFO (`DAC2 = 0 V`, zero TX path selects); params in `chan::BFO_PARAMS`.
     #[cfg(feature = "flavour-hiram")]

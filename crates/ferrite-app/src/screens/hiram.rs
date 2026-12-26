@@ -136,9 +136,12 @@ impl View for HiramHubScr {
             Key::Digit(0) => {
                 launch_tile(app, 11);
             }
-            Key::Side(1) | Key::Side(2) => {
+            Key::Side(1) => {
                 self.help = 1;
                 app.screen = Screen::HiramHub(self);
+            }
+            Key::Side(2) => {
+                app.open(Dest::HiramLab);
             }
             Key::VfoMem => {
                 app.open(Dest::RfiHunter);
@@ -237,7 +240,7 @@ impl View for HiramHubScr {
         if self.help != 0 {
             crate::hints!(LR "Page", "OK" "Next", "BACK" "Hub")
         } else {
-            crate::hints!("1-9" "Open", "SIDE1" "Guide", "BACK" "FM")
+            crate::hints!("1-9" "Open", "SIDE1" "Help", "SIDE2" "Lab")
         }
     }
 }

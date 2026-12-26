@@ -1267,3 +1267,68 @@ fn rtssb_pa_cal_voice_setup_reset_and_render() {
     assert_eq!(t.app.rtssb.voice_cfg, SsbVoiceCfg::DEFAULT);
     assert!(!t.app.rtssb.voice_cal_saved);
 }
+
+#[test]
+fn hiram_lab_ui_navigation_and_render() {
+    use ferrite_core::lab::{
+        publish_summary, read_req, write_pcm, write_sweep_pt, LabKind, LabStatus, LabSummary,
+    };
+    use ferrite_core::msg::RadioCmd;
+
+    let mut t = T::new();
+    t.app.start_hiram_hub();
+    // SIDE2 from Hiram Hub opens Hiram Lab v1 cleanly
+    t.tap(Key::Side(2));
+    assert!(matches!(t.app.screen(), Screen::HiramLab(s) if s.page == 0));
+
+    let mut fb = ferrite_ui::fb::FrameBuffer::new();
+    t.render(&mut fb);
+
+    // Press 2 -> Tracking Sweeper, OK stages fixed-AGC sweep request
+    t.tap(Key::Digit(2));
+    assert!(matches!(t.app.screen(), Screen::HiramLab(s) if s.page == 2 && s.agc == 3));
+    t.tap(Key::Menu);
+    let mut saw_lab = false;
+    while let Some(c) = t.app.pop_cmd() {
+        if matches!(c, RadioCmd::HiramLab(_)) {
+            saw_lab = true;
+        }
+    }
+    assert!(saw_lab, "Sweeper OK must emit RadioCmd::HiramLab");
+    let (_, req) = read_req();
+    assert_eq!(req.kind, LabKind::Sweep as u8);
+    assert_eq!(req.agc_idx, 3);
+    assert_eq!(req.freq, 42_500_000);
+
+    // Publish synthetic sweep + PCM data and render Sweeper + 3x Scope cleanly
+    write_sweep_pt(0, 195, 199, 0x033A);
+    write_sweep_pt(1, 135, 199, 0x033A);
+    write_pcm(1, 0, -250);
+    write_pcm(1, 1, 250);
+    publish_summary(&LabSummary {
+        seq: 42,
+        kind: LabKind::Sweep as u8,
+        status: LabStatus::Done as u8,
+        tx_chip: 1,
+        rx_chip: 0,
+        agc_idx: 3,
+        reg7d_hi: 0xE9,
+        n_pts: 2,
+        min_idx: 1,
+        max_idx: 0,
+        mode: 1,
+        min_rssi: 135,
+        max_rssi: 195,
+        start_freq: 42_500_000,
+        step_10hz: 50_000,
+        reg13_last: 0x033A,
+        ..LabSummary::default()
+    });
+    t.render(&mut fb);
+    t.tap(Key::Exit);
+    t.tap(Key::Digit(3)); // 3x Phase Scope
+    t.render(&mut fb);
+    t.tap(Key::Exit);
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::HiramHub(_)));
+}

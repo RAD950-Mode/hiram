@@ -1473,6 +1473,9 @@ impl Session {
                 o.put(&POLAR_TEST_STATUS.load(core::sync::atomic::Ordering::Relaxed).to_le_bytes());
                 Status::Ok
             }
+            [24, op, rest @ ..] => {
+                hiram_lab_ctl(app, self.by == crate::remote::BY_CABLE || self.trusted, *op, rest, o)
+            }
             [22] | [22, 0] => {
                 let mut snap = [0u8; VOICE_DIAG_BYTES];
                 voice_tx_diag_read(&mut snap);

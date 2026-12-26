@@ -135,6 +135,9 @@ pub enum Dest {
     /// Hiram Hub startup launcher (MENU 0 3 13).
     #[cfg(feature = "flavour-hiram")]
     HiramHub,
+    /// Hiram Lab v1 dual-BK4829 internal RF laboratory.
+    #[cfg(feature = "flavour-hiram")]
+    HiramLab,
     /// Fox hunt (MENU 0 4 7): the active slot's signal level, big, with its peak and history.
     FoxHunt,
     /// B15: frequency counter (MENU 0 3 2).
@@ -301,6 +304,8 @@ impl Dest {
             Rtssb => ("SSB", "20g", "B31"),
             #[cfg(feature = "flavour-hiram")]
             HiramHub => ("Hiram Hub", "20h", "B32"),
+            #[cfg(feature = "flavour-hiram")]
+            HiramLab => ("Hiram Lab", "20i", "B33"),
             FoxHunt => ("Fox hunt", "-", "B27"),
             Counter => ("Frequency counter", "22", "B15"),
             Alert => ("Alert", "23", "B17"),
@@ -425,6 +430,8 @@ pub const MENU0: &[(&[u8], Dest)] = &[
     (&[3, 7], Dest::Acars), // ACARS-1
     #[cfg(feature = "flavour-hiram")]
     (&[3, 8], Dest::HiramHub),
+    #[cfg(feature = "flavour-hiram")]
+    (&[3, 9], Dest::HiramLab),
     (&[4, 1], Dest::EventLog),
     (&[4, 2], Dest::Sub(4, 2)),
     (&[4, 2, 1], Dest::Pages), // DEC-22
@@ -679,6 +686,8 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::Rtssb => super::rtssb::open(app),
         #[cfg(feature = "flavour-hiram")]
         Dest::HiramHub => super::hiram::open(app),
+        #[cfg(feature = "flavour-hiram")]
+        Dest::HiramLab => super::lab::open(app),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::FoxHunt => super::fox::open(app),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]

@@ -116,8 +116,6 @@ impl VoiceTxState {
 }
 
 #[cfg(not(test))]
-static VOICE_TX_DATA: [AtomicU8; VOICE_TX_CAP] = [const { AtomicU8::new(0xFF) }; VOICE_TX_CAP];
-#[cfg(not(test))]
 static VT: VoiceTxState = VoiceTxState::new();
 /// Mode 5 status, single writer (Radio). Bytes: run serial, profile | active/complete,
 /// saturated little-endian missed-edge count. No completion bit on early unkey.
@@ -149,7 +147,7 @@ static AUX_DIG_RADIO_FULL: AtomicBool = AtomicBool::new(false);
 macro_rules! with_vt {
     (|$vt:ident, $data:ident| $body:block) => {{
         let $vt: &VoiceTxState = &VT;
-        let $data: &[AtomicU8; VOICE_TX_CAP] = &VOICE_TX_DATA;
+        let $data: &[AtomicU8; VOICE_TX_CAP] = &ferrite_core::lab::SHARED_512;
         let _ = $data;
         $body
     }};
@@ -1396,5 +1394,162 @@ pub(super) fn phased_pnt(app: &App, fix: Option<crate::data::Fix>, alt_dm: Optio
     o.put(&alt.to_le_bytes());
     o.put(&age.to_le_bytes());
     Status::Ok
+}
+
+/// `PHASED_IQ` (`0x67`) subcommand `[24, op, ...]` (`HIRAM_LAB`): USB Instrument API for Hiram Lab v1.
+/// All operations enforce `DAC2 = 0 V` flea-power hardware safety inside `radio::lab_hiram`.
+/// - `op = 0`: read 46-byte summary (`LabSummary::encode()` + `reg13_last: u16 LE`)
+/// - `op = 1`: start `RfGen` (`[tx_chip, mode, freq(u32), param_u32(u32), mod_hz(u16), dev_word(u16), reg36(u16)]`)
+/// - `op = 2`: start `Sweep` (`[tx_chip, harm, agc_idx, reg7d_hi, count, start_freq(u32), step_10hz(u32), reg36(u16)]`)
+/// - `op = 3`: start `ModScope` (`[tx_chip, src, agc_idx, reg7d_hi, exp_flag, freq(u32), mod_hz(u16), dev_word(u16), reg36(u16)]`)
+/// - `op = 4`: read sweep points `[start_idx, n]` -> up to 32 points x 6 B (`f1, h2, r13` u16 LE)
+/// - `op = 5`: read ModScope PCM `[pass, start_idx, n]` -> up to 96 samples x 2 B (`i16` LE)
+/// - `op = 6`: stop active Lab generator
+/// - `op = 7`: start `RxDiag` (`[tx_chip, freq(u32), reg36(u16)]`)
+#[inline(never)]
+pub(super) fn hiram_lab_ctl(app: &mut App, allowed: bool, op: u8, rest: &[u8], o: &mut Out) -> Status {
+    use ferrite_core::lab::{
+        read_pcm, read_summary, read_sweep_pt, LabKind, LabReq, LAB_PCM_LEN, LAB_SWEEP_MAX,
+    };
+    let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+    let u32_at = |b: &[u8], i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+
+    match op {
+        0 => {
+            let s = read_summary();
+            o.put(&s.encode());
+            o.put(&s.reg13_last.to_le_bytes());
+            Status::Ok
+        }
+        4 => {
+            if rest.len() < 2 {
+                return Status::BadArg;
+            }
+            let start = rest[0] as usize;
+            let n = (rest[1] as usize).min(32);
+            let end = (start + n).min(LAB_SWEEP_MAX);
+            for i in start..end {
+                let (f1, h2, r13) = read_sweep_pt(i);
+                o.put(&f1.to_le_bytes());
+                o.put(&h2.to_le_bytes());
+                o.put(&r13.to_le_bytes());
+            }
+            Status::Ok
+        }
+        5 => {
+            if rest.len() < 3 {
+                return Status::BadArg;
+            }
+            let pass = rest[0];
+            let start = rest[1] as usize;
+            let n = (rest[2] as usize).min(96);
+            let end = (start + n).min(LAB_PCM_LEN);
+            for i in start..end {
+                o.put(&read_pcm(pass, i).to_le_bytes());
+            }
+            Status::Ok
+        }
+        1 => {
+            if !allowed {
+                return Status::Refused;
+            }
+            if rest.len() < 16 {
+                return Status::BadArg;
+            }
+            let gen = app.lab_run(LabReq {
+                kind: LabKind::RfGen as u8,
+                tx_chip: rest[0],
+                mode: rest[1],
+                freq: u32_at(rest, 2),
+                param_u32: u32_at(rest, 6),
+                mod_hz: u16_at(rest, 10),
+                dev_word: u16_at(rest, 12),
+                reg36: u16_at(rest, 14),
+                agc_idx: 0,
+                reg7d_hi: 0xFF,
+                count: 0,
+            });
+            o.put(&[gen]);
+            Status::Ok
+        }
+        2 => {
+            if !allowed {
+                return Status::Refused;
+            }
+            if rest.len() < 15 {
+                return Status::BadArg;
+            }
+            let gen = app.lab_run(LabReq {
+                kind: LabKind::Sweep as u8,
+                tx_chip: rest[0],
+                mode: rest[1],
+                agc_idx: rest[2],
+                reg7d_hi: rest[3],
+                count: rest[4],
+                freq: u32_at(rest, 5),
+                param_u32: u32_at(rest, 9),
+                reg36: u16_at(rest, 13),
+                mod_hz: 0,
+                dev_word: 0,
+            });
+            o.put(&[gen]);
+            Status::Ok
+        }
+        3 => {
+            if !allowed {
+                return Status::Refused;
+            }
+            if rest.len() < 15 {
+                return Status::BadArg;
+            }
+            let gen = app.lab_run(LabReq {
+                kind: LabKind::ModScope as u8,
+                tx_chip: rest[0],
+                mode: rest[1],
+                agc_idx: rest[2],
+                reg7d_hi: rest[3],
+                count: rest[4],
+                freq: u32_at(rest, 5),
+                mod_hz: u16_at(rest, 9),
+                dev_word: u16_at(rest, 11),
+                reg36: u16_at(rest, 13),
+                param_u32: 0,
+            });
+            o.put(&[gen]);
+            Status::Ok
+        }
+        6 => {
+            if !allowed {
+                return Status::Refused;
+            }
+            app.lab_stop();
+            o.put(&[1]);
+            Status::Ok
+        }
+        7 => {
+            if !allowed {
+                return Status::Refused;
+            }
+            if rest.len() < 7 {
+                return Status::BadArg;
+            }
+            let gen = app.lab_run(LabReq {
+                kind: LabKind::RxDiag as u8,
+                tx_chip: rest[0],
+                freq: u32_at(rest, 1),
+                reg36: u16_at(rest, 5),
+                mode: 0,
+                agc_idx: 0,
+                reg7d_hi: 0xFF,
+                count: 10,
+                param_u32: 0,
+                mod_hz: 0,
+                dev_word: 0,
+            });
+            o.put(&[gen]);
+            Status::Ok
+        }
+        _ => Status::BadArg,
+    }
 }
 

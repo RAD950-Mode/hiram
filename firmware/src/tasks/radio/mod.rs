@@ -105,6 +105,8 @@ mod sat;
 mod sat;
 #[cfg(feature = "flavour-hiram")]
 mod rad950;
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+mod lab_hiram;
 #[cfg(feature = "flavour-hiram")]
 mod rtcw;
 mod beep;
@@ -434,6 +436,9 @@ struct Radio {
     /// Sub-Hz CDCSS+`REG_40` continuous carrier / electronic phase shifter (`PHASED_IQ` subcmd 8).
     #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
     subhz: Option<SubHzRun>,
+    /// Bitmask of BK4829 chips currently held active by Hiram Lab `RfGen` (`DAC2 = 0 V`).
+    #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+    lab_gen_mask: u8,
     #[cfg(feature = "tx")]
     tx: Tx,
     /// The crossband repeater while it runs (168 + 8 bytes).
@@ -1202,6 +1207,8 @@ fn make(slot: &'static mut core::mem::MaybeUninit<Radio>, bus: I2c) -> &'static 
             bfo: None,
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             subhz: None,
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+            lab_gen_mask: 0,
             #[cfg(feature = "tx")]
             tx => |q: *mut Tx| init_fields!(q, Tx {
                 seq: TxSeq::new(),

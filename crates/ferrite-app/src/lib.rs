@@ -3090,6 +3090,20 @@ impl App {
         }
     }
 
+    /// Stage a Hiram Lab v1 flea-power instrument request (`DAC2 = 0 V`) and notify the Radio task.
+    #[cfg(feature = "flavour-hiram")]
+    pub fn lab_run(&mut self, req: ferrite_core::lab::LabReq) -> u8 {
+        let gen = ferrite_core::lab::stage_req(req);
+        self.out.push(RadioCmd::HiramLab(gen));
+        gen
+    }
+
+    /// Stop any active Hiram Lab v1 generator and restore idle BK4829 state.
+    #[cfg(feature = "flavour-hiram")]
+    pub fn lab_stop(&mut self) {
+        let _ = self.lab_run(ferrite_core::lab::LabReq::default());
+    }
+
     fn is_default(&self, item: Item) -> bool {
         match item {
             Item::Watch => self.watch == 1,

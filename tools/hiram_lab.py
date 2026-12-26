@@ -1,0 +1,347 @@
+#!/usr/bin/env python3
+"""Hiram Lab v1 USB Instrument Controller (`PHASED_IQ` 0x67 subcommand 24).
+
+All Hiram Lab v1 instruments run strictly at internal flea power (`DAC2 = 0 V`,
+external PA off, T/R relay unmoved), safe with or without an antenna.
+
+Examples:
+    python3 tools/hiram_lab.py /dev/cu.usbserial-2110 status
+    python3 tools/hiram_lab.py /dev/cu.usbserial-2110 sweep --start 425.0 --step 0.5 --count 49 --tx-chip 1 --agc 3 --repeats 5
+    python3 tools/hiram_lab.py /dev/cu.usbserial-2110 scope --freq 144.200 --src reg40-sine --exp 8 --mod-hz 500 --dev 32
+    python3 tools/hiram_lab.py /dev/cu.usbserial-2110 scope --freq 144.200 --src reg40-step --exp 8 --dev 32
+    python3 tools/hiram_lab.py /dev/cu.usbserial-2110 rxdiag --freq 144.200
+    python3 tools/hiram_lab.py /dev/cu.usbserial-2110 gen --freq 144.200 --mode cw
+    python3 tools/hiram_lab.py /dev/cu.usbserial-2110 stop
+    python3 tools/hiram_lab.py /dev/cu.usbserial-2110 fingerprint --json fp.json
+"""
+import argparse
+import json
+import math
+import os
+import statistics
+import struct
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ferrite_link as fl  # noqa: E402
+
+PHASED_IQ = 0x67
+SUBCMD_LAB = 24
+
+KIND_NAMES = {0: "Idle", 1: "RfGen", 2: "Sweep", 3: "ModScope", 4: "RxDiag"}
+STATUS_NAMES = {0: "Idle", 1: "Running", 2: "Done", 3: "Error"}
+SRC_MAP = {"tone1": 0, "reg40-sine": 1, "reg40-step": 2, "cw": 3, "dual": 4}
+SRC_NAMES = {0: "Tone1", 1: "Reg40Sine", 2: "Reg40Step", 3: "CW", 4: "DualTone"}
+
+
+def parse_summary(raw: bytes) -> dict:
+    if len(raw) < 44:
+        raise ValueError(f"short LabSummary ({len(raw)} B)")
+    (
+        seq, kind, status, tx_chip, rx_chip, agc_idx, reg7d_hi, n_pts, min_idx, max_idx, mode,
+        min_rssi, max_rssi, start_freq, step_10hz,
+        a1_1f_x10, a1_3f_x10, snr_1f_db10, snr_3f_db10,
+        thd_1f_x100, thd_3f_x100, ratio_x100, step_rise_us, step_settle_us,
+    ) = struct.unpack("<IBBBBBBBBBBHHIIHHhhHHHHH", raw[:44])
+    reg13_last = struct.unpack("<H", raw[44:46])[0] if len(raw) >= 46 else 0
+    return {
+        "seq": seq,
+        "kind": kind,
+        "kind_name": KIND_NAMES.get(kind, str(kind)),
+        "status": status,
+        "status_name": STATUS_NAMES.get(status, str(status)),
+        "tx_chip": tx_chip,
+        "rx_chip": rx_chip,
+        "agc_idx": agc_idx,
+        "reg7d_hi": reg7d_hi,
+        "n_pts": n_pts,
+        "min_idx": min_idx,
+        "max_idx": max_idx,
+        "mode": mode,
+        "min_rssi": min_rssi,
+        "max_rssi": max_rssi,
+        "min_dbm": min_rssi / 2.0 - 160.0,
+        "max_dbm": max_rssi / 2.0 - 160.0,
+        "start_freq": start_freq,
+        "step_10hz": step_10hz,
+        "a1_1f": a1_1f_x10 / 10.0,
+        "a1_3f": a1_3f_x10 / 10.0,
+        "snr_1f_db": snr_1f_db10 / 10.0,
+        "snr_3f_db": snr_3f_db10 / 10.0,
+        "thd_1f_pct": thd_1f_x100 / 100.0,
+        "thd_3f_pct": thd_3f_x100 / 100.0,
+        "ratio": ratio_x100 / 100.0,
+        "step_rise_us": step_rise_us,
+        "step_settle_us": step_settle_us,
+        "reg13_last": reg13_last,
+    }
+
+
+def parse_chip(val: str) -> int:
+    if val == "auto":
+        return 0xFF
+    return int(val)
+
+
+def mhz_to_f10(mhz: float) -> int:
+    return int(round(mhz * 100_000.0))
+
+
+class HiramLab:
+    def __init__(self, link: fl.Link):
+        self.link = link
+
+    def status(self) -> dict:
+        return parse_summary(self.link.ok(PHASED_IQ, bytes([SUBCMD_LAB, 0])))
+
+    def wait_done(self, prev_seq: int, timeout: float = 10.0) -> dict:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            s = self.status()
+            if s["seq"] != prev_seq and s["status"] in (2, 3):
+                return s
+            time.sleep(0.05)
+        raise TimeoutError(f"Lab instrument timed out waiting for seq > {prev_seq}")
+
+    def stop(self) -> dict:
+        prev = self.status()["seq"]
+        self.link.ok(PHASED_IQ, bytes([SUBCMD_LAB, 6]))
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            s = self.status()
+            if s["seq"] != prev and s["status"] == 0:
+                return s
+            time.sleep(0.05)
+        raise TimeoutError(f"Lab stop timed out waiting for seq > {prev}")
+
+    def gen(self, freq_mhz: float, mode: str = "cw", freq2_mhz: float = 0.0,
+            mod_hz: int = 1000, dev: int = 25, tx_chip: int = 0xFF, reg36: int = 0x0057) -> dict:
+        prev = self.status()["seq"]
+        payload = struct.pack(
+            "<BBBBIIHHH",
+            SUBCMD_LAB, 1, tx_chip, SRC_MAP[mode],
+            mhz_to_f10(freq_mhz), mhz_to_f10(freq2_mhz) if freq2_mhz > 0 else 0,
+            mod_hz, dev, reg36,
+        )
+        self.link.ok(PHASED_IQ, payload)
+        return self.wait_done(prev, timeout=3.0)
+
+    def sweep(self, start_mhz: float, step_mhz: float, count: int, tx_chip: int = 1,
+              harm: int = 1, agc: int = 3, reg7d_hi: int = 0xFF, reg36: int = 0x0057,
+              rx_path: bool = False) -> dict:
+        prev = self.status()["seq"]
+        start_f10 = mhz_to_f10(start_mhz)
+        step_f10 = max(100, mhz_to_f10(step_mhz))
+        mode_byte = (harm & 0x7F) | (0x80 if rx_path else 0)
+        payload = struct.pack(
+            "<BBBBBBBIIH",
+            SUBCMD_LAB, 2, tx_chip, mode_byte, agc, reg7d_hi, count, start_f10, step_f10, reg36,
+        )
+        self.link.ok(PHASED_IQ, payload)
+        s = self.wait_done(prev, timeout=10.0)
+        pts = []
+        idx = 0
+        while idx < s["n_pts"]:
+            chunk = min(32, s["n_pts"] - idx)
+            raw = self.link.ok(PHASED_IQ, bytes([SUBCMD_LAB, 4, idx, chunk]))
+            for j in range(len(raw) // 6):
+                f1, h2, r13 = struct.unpack("<HHH", raw[j * 6 : j * 6 + 6])
+                f_mhz = (start_f10 + (idx + j) * step_f10) / 100_000.0
+                pts.append({
+                    "idx": idx + j,
+                    "freq_mhz": round(f_mhz, 6),
+                    "f1_raw": f1,
+                    "f1_dbm": f1 / 2.0 - 160.0,
+                    "h2_raw": h2,
+                    "h2_dbm": (h2 / 2.0 - 160.0) if h2 > 0 else None,
+                    "reg13": r13,
+                })
+            idx += chunk
+        return {"summary": s, "points": pts}
+
+    def scope(self, freq_mhz: float, src: str = "reg40-sine", exp: int = 8, mod_hz: int = 500,
+              dev: int = 32, tx_chip: int = 0, agc: int = 3, reg7d_hi: int = 0xFF,
+              reg36: int = 0x0057, read_pcm: bool = True) -> dict:
+        prev = self.status()["seq"]
+        exp_flag = {8: 0, 7: 1, 6: 2}.get(exp, 0)
+        payload = struct.pack(
+            "<BBBBBBBIHHH",
+            SUBCMD_LAB, 3, tx_chip, SRC_MAP[src], agc, reg7d_hi, exp_flag,
+            mhz_to_f10(freq_mhz), mod_hz, dev, reg36,
+        )
+        self.link.ok(PHASED_IQ, payload)
+        s = self.wait_done(prev, timeout=6.0)
+        res = {"summary": s}
+        if read_pcm:
+            for pass_idx, key in ((0, "pcm_1f"), (1, "pcm_3f")):
+                samples = []
+                idx = 0
+                while idx < 128:
+                    chunk = min(64, 128 - idx)
+                    raw = self.link.ok(PHASED_IQ, bytes([SUBCMD_LAB, 5, pass_idx, idx, chunk]))
+                    samples.extend(struct.unpack(f"<{len(raw) // 2}h", raw))
+                    idx += chunk
+                res[key] = samples
+        return res
+
+    def rxdiag(self, freq_mhz: float = 144.200, tx_chip: int = 0, reg36: int = 0x0057) -> dict:
+        prev = self.status()["seq"]
+        payload = struct.pack("<BBBIH", SUBCMD_LAB, 7, tx_chip, mhz_to_f10(freq_mhz), reg36)
+        self.link.ok(PHASED_IQ, payload)
+        s = self.wait_done(prev, timeout=6.0)
+        raw = self.link.ok(PHASED_IQ, bytes([SUBCMD_LAB, 4, 0, 10]))
+        rows = []
+        for i in range(len(raw) // 6):
+            rssi, rms10, r13 = struct.unpack("<HHH", raw[i * 6 : i * 6 + 6])
+            rows.append({
+                "agc": (i % 5) + 1,
+                "reg7d_hi": "0xE9" if i < 5 else "0x00",
+                "rssi_raw": rssi,
+                "rssi_dbm": rssi / 2.0 - 160.0,
+                "pa2_rms": rms10 / 10.0,
+                "reg13": r13,
+            })
+        return {"summary": s, "rows": rows}
+
+
+def open_lab(port: str):
+    radio = fl.Radio(port, name=b"hiram_lab.py")
+    return radio, HiramLab(radio.link)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Hiram Lab v1 USB Instrument Controller")
+    ap.add_argument("port", help="Serial port (e.g. /dev/cu.usbserial-2110) or tcp:HOST:PORT")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("status", help="Read current LabSummary")
+    sub.add_parser("stop", help="Stop active flea-power RF generator")
+
+    p_gen = sub.add_parser("gen", help="Start flea-power RF generator (DAC2=0V)")
+    p_gen.add_argument("--freq", type=float, default=144.200)
+    p_gen.add_argument("--freq2", type=float, default=0.0)
+    p_gen.add_argument("--mode", choices=["cw", "tone1", "dual"], default="cw")
+    p_gen.add_argument("--mod-hz", type=int, default=1000)
+    p_gen.add_argument("--dev", type=int, default=25)
+    p_gen.add_argument("--tx-chip", default="auto")
+    p_gen.add_argument("--reg36", type=lambda x: int(x, 0), default=0x0057)
+
+    p_sw = sub.add_parser("sweep", help="Synchronized fixed-gain coupling & notch sweep")
+    p_sw.add_argument("--start", type=float, default=425.0)
+    p_sw.add_argument("--step", type=float, default=0.5)
+    p_sw.add_argument("--count", type=int, default=49)
+    p_sw.add_argument("--tx-chip", default="1")
+    p_sw.add_argument("--harm", type=int, default=1)
+    p_sw.add_argument("--agc", type=int, default=3)
+    p_sw.add_argument("--reg7d-hi", type=lambda x: int(x, 0), default=0xFF)
+    p_sw.add_argument("--reg36", type=lambda x: int(x, 0), default=0x0057)
+    p_sw.add_argument("--rx-path", action="store_true", help="Enable RX front-end path (antenna/filter coupled interferometer)")
+    p_sw.add_argument("--repeats", type=int, default=1)
+    p_sw.add_argument("--json", default=None)
+
+    p_sc = sub.add_parser("scope", help="Modulation analyzer & 3x harmonic phase microscope")
+    p_sc.add_argument("--freq", type=float, default=144.200)
+    p_sc.add_argument("--src", choices=["reg40-sine", "reg40-step", "tone1"], default="reg40-sine")
+    p_sc.add_argument("--exp", type=int, choices=[6, 7, 8], default=8)
+    p_sc.add_argument("--mod-hz", type=int, default=500)
+    p_sc.add_argument("--dev", type=int, default=32)
+    p_sc.add_argument("--tx-chip", default="0")
+    p_sc.add_argument("--agc", type=int, default=3)
+    p_sc.add_argument("--reg7d-hi", type=lambda x: int(x, 0), default=0xFF)
+    p_sc.add_argument("--reg36", type=lambda x: int(x, 0), default=0x0057)
+    p_sc.add_argument("--json", default=None)
+
+    p_rx = sub.add_parser("rxdiag", help="Receiver fixed-AGC ladder & REG_7D attenuator diag")
+    p_rx.add_argument("--freq", type=float, default=144.200)
+    p_rx.add_argument("--tx-chip", default="0")
+    p_rx.add_argument("--reg36", type=lambda x: int(x, 0), default=0x0057)
+    p_rx.add_argument("--json", default=None)
+
+    p_fp = sub.add_parser("fingerprint", help="Run full internal RF characterization fingerprint")
+    p_fp.add_argument("--json", default=None)
+
+    args = ap.parse_args()
+    port, lab = open_lab(args.port)
+    try:
+        if args.cmd == "status":
+            print(json.dumps(lab.status(), indent=2))
+        elif args.cmd == "stop":
+            print(json.dumps(lab.stop(), indent=2))
+        elif args.cmd == "gen":
+            s = lab.gen(
+                args.freq, args.mode, args.freq2, args.mod_hz, args.dev,
+                parse_chip(args.tx_chip), args.reg36,
+            )
+            print(json.dumps(s, indent=2))
+        elif args.cmd == "sweep":
+            runs = []
+            for r in range(args.repeats):
+                runs.append(lab.sweep(
+                    args.start, args.step, args.count, parse_chip(args.tx_chip),
+                    args.harm, args.agc, args.reg7d_hi, args.reg36, args.rx_path,
+                ))
+            pts0 = runs[0]["points"]
+            r13_set = sorted({f"0x{p['reg13']:04X}" for run in runs for p in run["points"]})
+            print(f"Sweep {args.start:.3f} MHz + {args.count}x{args.step:.3f} MHz | TX=BK{runs[0]['summary']['tx_chip']} -> RX=BK{runs[0]['summary']['rx_chip']} | AGC={args.agc} | REG_13={r13_set} | repeats={args.repeats}")
+            print(f"{'Freq MHz':>9}  {'1f mean':>8} {'1f sd':>6}  {'2f mean':>8} {'2f sd':>6}  {'1f-2f':>7}  {'REG_13':>6}")
+            for i, p0 in enumerate(pts0):
+                f1s = [run["points"][i]["f1_dbm"] for run in runs]
+                h2s = [run["points"][i]["h2_dbm"] for run in runs if run["points"][i]["h2_dbm"] is not None]
+                m1 = statistics.mean(f1s)
+                s1 = statistics.stdev(f1s) if len(f1s) > 1 else 0.0
+                m2 = statistics.mean(h2s) if h2s else float("nan")
+                s2 = statistics.stdev(h2s) if len(h2s) > 1 else 0.0
+                diff = m1 - m2 if h2s else float("nan")
+                print(f"{p0['freq_mhz']:9.3f}  {m1:8.2f} {s1:6.3f}  {m2:8.2f} {s2:6.3f}  {diff:7.2f}  0x{p0['reg13']:04X}")
+            if args.json:
+                with open(args.json, "w") as fp:
+                    json.dump(runs, fp, indent=2)
+        elif args.cmd == "scope":
+            res = lab.scope(
+                args.freq, args.src, args.exp, args.mod_hz, args.dev,
+                parse_chip(args.tx_chip), args.agc, args.reg7d_hi, args.reg36, True,
+            )
+            s = res["summary"]
+            h = s["n_pts"]
+            print(f"ModScope {args.src} @ {args.freq:.3f} MHz (exp={args.exp}, mod={args.mod_hz} Hz, dev={args.dev}, AGC={args.agc}, REG_13=0x{s['reg13_last']:04X})")
+            print(f"  1f : amp={s['a1_1f']:6.1f}  SNR={s['snr_1f_db']:5.1f} dB  THD={s['thd_1f_pct']:5.2f}%")
+            print(f"  {h}f : amp={s['a1_3f']:6.1f}  SNR={s['snr_3f_db']:5.1f} dB  THD={s['thd_3f_pct']:5.2f}%")
+            print(f"  {h}f/1f ratio = {s['ratio']:.2f}x  |  step rise = {s['step_rise_us']} us, settle = {s['step_settle_us']} us")
+            if args.json:
+                with open(args.json, "w") as fp:
+                    json.dump(res, fp, indent=2)
+        elif args.cmd == "rxdiag":
+            res = lab.rxdiag(args.freq, parse_chip(args.tx_chip), args.reg36)
+            print(f"RX Gain & REG_7D Diag @ {args.freq:.3f} MHz (TX=BK{res['summary']['tx_chip']} -> RX=BK{res['summary']['rx_chip']})")
+            print(f"{'AGC':>3}  {'0xE9 dBm':>9} {'PA2 rms':>8}  {'0x00 dBm':>9} {'PA2 rms':>8}  {'Delta dB':>9}  {'REG_13':>6}")
+            rows = res["rows"]
+            for i in range(5):
+                a, b = rows[i], rows[i + 5]
+                print(f"{a['agc']:3d}  {a['rssi_dbm']:9.1f} {a['pa2_rms']:8.1f}  {b['rssi_dbm']:9.1f} {b['pa2_rms']:8.1f}  {b['rssi_dbm']-a['rssi_dbm']:9.1f}  0x{a['reg13']:04X}")
+            if args.json:
+                with open(args.json, "w") as fp:
+                    json.dump(res, fp, indent=2)
+        elif args.cmd == "fingerprint":
+            out = {
+                "notch_425_449": lab.sweep(425.0, 0.5, 49, tx_chip=1, agc=3),
+                "mod_tone1_144": lab.scope(144.200, "tone1", 8, 500, 25, tx_chip=0, agc=3, read_pcm=False),
+                "mod_reg40_sine_e8": lab.scope(144.200, "reg40-sine", 8, 500, 32, tx_chip=0, agc=3, read_pcm=True),
+                "mod_reg40_sine_e7": lab.scope(144.200, "reg40-sine", 7, 500, 64, tx_chip=0, agc=3, read_pcm=True),
+                "mod_reg40_step_e8": lab.scope(144.200, "reg40-step", 8, 500, 32, tx_chip=0, agc=3, read_pcm=True),
+                "rxdiag_144": lab.rxdiag(144.200, tx_chip=0),
+            }
+            print("Hiram Lab v1 Fingerprint complete:")
+            print(f"  444MHz notch: min={out['notch_425_449']['summary']['min_dbm']:.1f} dBm @ {out['notch_425_449']['points'][out['notch_425_449']['summary']['min_idx']]['freq_mhz']:.3f} MHz")
+            for k in ("mod_tone1_144", "mod_reg40_sine_e8", "mod_reg40_sine_e7", "mod_reg40_step_e8"):
+                s = out[k]["summary"]
+                print(f"  {k:20s}: 1f={s['a1_1f']:5.1f} 3f={s['a1_3f']:5.1f} ratio={s['ratio']:.2f}x SNR3={s['snr_3f_db']:.1f}dB THD3={s['thd_3f_pct']:.2f}% rise={s['step_rise_us']}us settle={s['step_settle_us']}us")
+            if args.json:
+                with open(args.json, "w") as fp:
+                    json.dump(out, fp, indent=2)
+    finally:
+        port.close()
+
+
+if __name__ == "__main__":
+    main()

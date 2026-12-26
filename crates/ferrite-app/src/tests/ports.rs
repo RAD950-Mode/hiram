@@ -1639,3 +1639,77 @@ fn the_screens_pixels_come_as_events() {
     };
     assert!(!r.p.screen(1000, true, &mut get, &mut out) && !r.p.screen_wanted().0, "unsubscribed");
 }
+
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn hiram_lab_usb_link_subcmd_24() {
+    use ferrite_core::lab::{
+        publish_summary, read_req, write_pcm, write_sweep_pt, LabKind, LabModSrc, LabStatus, LabSummary,
+    };
+    let mut r = Rig::new();
+    write_sweep_pt(0, 195, 199, 0x033A);
+    write_sweep_pt(1, 135, 199, 0x033A);
+    write_pcm(1, 0, -250);
+    write_pcm(1, 1, 250);
+    publish_summary(&LabSummary {
+        seq: 77,
+        kind: LabKind::Sweep as u8,
+        status: LabStatus::Done as u8,
+        tx_chip: 1,
+        rx_chip: 0,
+        agc_idx: 3,
+        reg7d_hi: 0xE9,
+        n_pts: 2,
+        min_idx: 1,
+        max_idx: 0,
+        mode: 1,
+        min_rssi: 135,
+        max_rssi: 195,
+        start_freq: 42_500_000,
+        step_10hz: 50_000,
+        reg13_last: 0x033A,
+        ..LabSummary::default()
+    });
+
+    // [24, 0] -> 46-byte summary (44 B + reg13_last u16)
+    let (st, ans) = r.ask_full(Port::Cable, msg::PHASED_IQ, &[24, 0]);
+    assert_eq!(st, 0);
+    assert_eq!(ans.len(), 46);
+    assert_eq!(LabSummary::decode(&ans[..44]).unwrap().seq, 77);
+    assert_eq!(u16::from_le_bytes([ans[44], ans[45]]), 0x033A);
+
+    // [24, 4, 0, 2] -> 2 sweep points (12 B)
+    let (st, ans) = r.ask_full(Port::Cable, msg::PHASED_IQ, &[24, 4, 0, 2]);
+    assert_eq!(st, 0);
+    assert_eq!(ans.len(), 12);
+    assert_eq!(u16::from_le_bytes([ans[0], ans[1]]), 195);
+    assert_eq!(u16::from_le_bytes([ans[6], ans[7]]), 135);
+
+    // [24, 5, 1, 0, 2] -> 2 PCM samples (4 B)
+    let (st, ans) = r.ask_full(Port::Cable, msg::PHASED_IQ, &[24, 5, 1, 0, 2]);
+    assert_eq!(st, 0);
+    assert_eq!(ans.len(), 4);
+    assert_eq!(i16::from_le_bytes([ans[0], ans[1]]), -250);
+    assert_eq!(i16::from_le_bytes([ans[2], ans[3]]), 250);
+
+    // [24, 3, ...] -> start REG_40 Sine ModScope
+    let mut body = [0u8; 17];
+    body[0] = 24;
+    body[1] = 3;
+    body[2] = 0; // BK0 TX
+    body[3] = LabModSrc::Reg40Sine as u8;
+    body[4] = 3; // Fixed AGC 3
+    body[5] = 0xFF;
+    body[6] = 0; // exp=8
+    body[7..11].copy_from_slice(&14_420_000u32.to_le_bytes());
+    body[11..13].copy_from_slice(&500u16.to_le_bytes());
+    body[13..15].copy_from_slice(&32u16.to_le_bytes());
+    body[15..17].copy_from_slice(&0x0057u16.to_le_bytes());
+    let (st, ans) = r.ask_full(Port::Cable, msg::PHASED_IQ, &body);
+    assert_eq!(st, 0);
+    assert_eq!(ans.len(), 1);
+    let (_, req) = read_req();
+    assert_eq!(req.kind, LabKind::ModScope as u8);
+    assert_eq!(req.mode, LabModSrc::Reg40Sine as u8);
+    assert_eq!(req.freq, 14_420_000);
+}

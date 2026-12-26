@@ -138,6 +138,8 @@ pub mod rtcw;
 pub mod rtssb;
 #[cfg(feature = "flavour-hiram")]
 pub mod hiram;
+#[cfg(feature = "flavour-hiram")]
+pub mod lab;
 pub mod acars;
 #[cfg(feature = "flavour-hiram")]
 pub mod rfi;
@@ -276,6 +278,9 @@ pub enum Screen {
     /// Hiram Hub single-screen startup launcher (MENU 0 3 13).
     #[cfg(feature = "flavour-hiram")]
     HiramHub(hiram::HiramHubScr),
+    /// Hiram Lab v1 dual-BK4829 internal RF laboratory (SIDE2 on Hub / MENU 0 3 9).
+    #[cfg(feature = "flavour-hiram")]
+    HiramLab(lab::HiramLabScr),
     /// Fox hunt (MENU 0 4 7): the active slot's signal level, big, with its peak and history.
     Fox(fox::Fox),
 }
@@ -400,6 +405,8 @@ macro_rules! each {
             Screen::Rtssb($s) => $e,
             #[cfg(feature = "flavour-hiram")]
             Screen::HiramHub($s) => $e,
+            #[cfg(feature = "flavour-hiram")]
+            Screen::HiramLab($s) => $e,
         }
     };
 }

@@ -47,6 +47,9 @@ SLOW_CALLS = {
     "urtcw::morse::decode_pattern": "CW Morse character lookup: once per decoded character (~10 Hz), never per 24 kHz sample",
     "input::cw_keyer_tick": "CW iambic keyer state step: once per 1 ms input tick (~4 us), never per 24 kHz sample",
     "ferrite_core::same::": "a SAME header parsed, once per finished burst (DEC-19)",
+    "Radio>::hiram_lab_cmd": "Hiram Lab v1 exclusive instrument mode (sweep/modscope/gen/rxdiag), never per audio sample",
+    "Radio>::lab_": "Hiram Lab v1 exclusive instrument helpers, never per audio sample",
+    "ferrite_core::lab::": "Hiram Lab v1 shared atomic store and post-capture DSP analyzer, never per audio sample",
 }
 # Slow tables that interrupt context reads on purpose: none of them per sample or per tick. Each entry is (regex,
 # (min, max) size or None, reason). The regex is matched against the reading function and the functions inlined at
@@ -67,6 +70,8 @@ SLOW_TABLES = [
      "the Radio task's start-up state: once at power-on"),
     (r"urad950::rx60::MinuteReceiver<.*>::on_symbol\b", (0, 160),
      "RAD950 60s symbol classifier table in pinned urad950: once per 80 ms symbol (12.5 Hz), never per sample"),
+    (r"(ferrite_core::lab::|radio::lab_hiram::)", None,
+     "Hiram Lab v1 AGC table and post-capture DFT probe frequencies: exclusive instrument mode, never per audio sample"),
 ]
 # Constant tables that hold numbers only: never scanned for function pointers, since two neighbouring samples can
 # happen to look like one (Oct 24, 2026: two of udsp's sine values read as uaprs::build::message's address, a false

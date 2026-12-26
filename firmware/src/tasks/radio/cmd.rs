@@ -160,12 +160,18 @@ impl Radio {
             RadioCmd::RtcwTx { freq, power, on } => self.rtcw_tx(freq, power, on).await,
             #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
             RadioCmd::RtcwTx { .. } => {}
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+            RadioCmd::HiramLab(gen) => self.hiram_lab_cmd(gen).await,
+            #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
+            RadioCmd::HiramLab(_) => {}
             RadioCmd::Shutdown => {
                 // TX-33: power off while keyed (a pass of the repeater too) unkeys first: PA drive 0, the chip out
                 // of transmit, the unkey wait, every select off, before any chip sleeps or the SI4732 is touched
                 // (TX audit M6). Stock unkeys nothing at power off (PE0, the save, then PA11 cleared).
                 // Each step in the cable log at its time (ms since boot, as the UI's "power off" lines).
                 log(b"shutdown: start at ms ", now_ms() as u32);
+                #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+                self.lab_stop_sync();
                 #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
                 if self.voice_setup_active() {
                     crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);

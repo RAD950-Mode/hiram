@@ -469,7 +469,7 @@ impl Radio {
     }
 
     #[inline(never)]
-    fn sleep_both_bk(&mut self, tx_off: bool) {
+    pub(super) fn sleep_both_bk(&mut self, tx_off: bool) {
         for n in 0..2u8 {
             if !tx_off || self.has(n) {
                 if tx_off {
