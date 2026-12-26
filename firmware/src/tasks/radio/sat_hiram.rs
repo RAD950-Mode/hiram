@@ -603,6 +603,7 @@ impl Radio {
         if r.linear && self.bfo.is_some() {
             self.bfo_stop_sync();
         }
+        self.lab_stop_sync();
         if r.comp_fsk_on {
             let c = Sel::rx(ferrite_core::sat::companion::SYNC_FREQ).chip();
             if self.has(c) {

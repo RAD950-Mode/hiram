@@ -166,6 +166,13 @@ impl Radio {
         for k in 0..(pre + LAB_PCM_LEN) {
             let target = t0.wrapping_add((k as u32).wrapping_mul(cyc_per_samp));
             while (crate::hal::time::cycles().wrapping_sub(target) as i32) < 0 {}
+            // Read ADC at a fixed DWT cycle offset BEFORE any conditional SPI write so even/odd
+            // 12 kHz ADC / 6 kHz REG_40 ticks never experience alternating SPI-jitter skew.
+            if k >= pre {
+                let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2) as i16;
+                write_pcm(pass, k - pre, raw);
+                dc_sum += raw as i32;
+            }
             match src {
                 LabModSrc::Reg40Sine => {
                     // When capturing ADC at 12 kHz (`fs_hz == 12_000`) with `upd_12k == false`,
@@ -195,11 +202,6 @@ impl Radio {
                     }
                 }
                 _ => {}
-            }
-            if k >= pre {
-                let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2) as i16;
-                write_pcm(pass, k - pre, raw);
-                dc_sum += raw as i32;
             }
         }
         if src == LabModSrc::Reg30Blank {
