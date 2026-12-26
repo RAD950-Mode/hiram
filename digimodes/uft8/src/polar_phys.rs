@@ -75,7 +75,7 @@ struct ProfileParams {
 }
 
 /// 33-point W1LAB measured inverse AM-AM LUT (`v_abs` in `0.0..=1.0` -> `DAC2` fraction `0..=4095`).
-const W1LAB_INV_AMAM_Q12: [u16; 33] = [
+static W1LAB_INV_AMAM_Q12: [u16; 33] = [
        0,  268,  535,  803, 1070, 1338, 1459, 1577,
     1901, 2186, 2380, 2511, 2681, 2978, 3092, 3180,
     3266, 3341, 3412, 3479, 3544, 3603, 3656, 3709,
@@ -84,7 +84,7 @@ const W1LAB_INV_AMAM_Q12: [u16; 33] = [
 ];
 
 /// 33-point W1LAB measured static AM-PM LUT (`u_filt` in `0.0..=1.0` -> PA phase shift in radians).
-const W1LAB_AMPM_RAD: [f32; 33] = [
+static W1LAB_AMPM_RAD: [f32; 33] = [
     0.36386, 0.36386, 0.36386, 0.36386, 0.36386, 0.36386,
     0.36386, 0.39270, 0.47365, 0.57400, 0.68030, 0.83793,
     1.01763, 1.10588, 1.10306, 1.01966, 0.82324, 0.59513,
@@ -94,7 +94,7 @@ const W1LAB_AMPM_RAD: [f32; 33] = [
 ];
 
 /// 33-point dual-radio (`W1LAB` + `rt950-5`) midpoint inverse AM-AM LUT (`0..=4095`).
-const MID_INV_AMAM_Q12: [u16; 33] = [
+static MID_INV_AMAM_Q12: [u16; 33] = [
        0,  300,  600,  900, 1199, 1479, 1603, 1852,
     1951, 2231, 2340, 2439, 2636, 2748, 2835, 3079,
     3168, 3250, 3323, 3394, 3459, 3526, 3592, 3648,
@@ -103,7 +103,7 @@ const MID_INV_AMAM_Q12: [u16; 33] = [
 ];
 
 /// 33-point dual-radio (`W1LAB` + `rt950-5`) midpoint static AM-PM LUT (radians).
-const MID_AMPM_RAD: [f32; 33] = [
+static MID_AMPM_RAD: [f32; 33] = [
     0.57825, 0.57825, 0.57825, 0.57825, 0.57825, 0.57825,
     0.57815, 0.58186, 0.60420, 0.66400, 0.76418, 0.88991,
     1.01127, 1.07198, 0.98150, 0.73974, 0.48544, 0.29324,
@@ -112,7 +112,7 @@ const MID_AMPM_RAD: [f32; 33] = [
     -0.04489, -0.02094, 0.00000,
 ];
 
-const PROFILE_W1LAB: ProfileParams = ProfileParams {
+static PROFILE_W1LAB: ProfileParams = ProfileParams {
     inv_amam_q12: &W1LAB_INV_AMAM_Q12,
     ampm_rad: &W1LAB_AMPM_RAD,
     b0: 1.094_818_2e-3,
@@ -126,7 +126,7 @@ const PROFILE_W1LAB: ProfileParams = ProfileParams {
     ampm_k: 1.0,
 };
 
-const PROFILE_MIDPOINT: ProfileParams = ProfileParams {
+static PROFILE_MIDPOINT: ProfileParams = ProfileParams {
     inv_amam_q12: &MID_INV_AMAM_Q12,
     ampm_rad: &MID_AMPM_RAD,
     b0: 1.984_268_7e-3,
@@ -149,13 +149,13 @@ const fn profile_params(profile: PolarProfile) -> &'static ProfileParams {
 }
 
 /// 31-tap Blackman Hilbert odd taps at 6 kHz (`k = 1, 3, ..., 15`).
-const HILBERT6_ODD: [f32; 8] = [
+static HILBERT6_ODD: [f32; 8] = [
     0.628_286_9, 0.188_925_0, 0.090_313_0, 0.045_488_5,
     0.021_240_9, 0.008_175_2, 0.002_028_0, 0.000_000_0,
 ];
 
 /// 47-tap Blackman Hilbert odd taps at 12 kHz (`k = 1, 3, ..., 23`).
-const HILBERT12_ODD: [f32; 12] = [
+static HILBERT12_ODD: [f32; 12] = [
     0.631_766_4, 0.198_033_3, 0.104_931_8, 0.061_984_0,
     0.037_163_2, 0.021_695_2, 0.011_992_7, 0.006_104_5,
     0.002_743_6, 0.000_991_6, 0.000_209_0, 0.000_000_0,
@@ -164,7 +164,7 @@ const HILBERT12_ODD: [f32; 12] = [
 /// 31-tap linear-phase Kaiser(4.5) real voice BPF `[240..2400 Hz]` at 6 kHz (`k = 0..=15`, symmetric).
 /// Flat `±0.03 dB` across `700..1900 Hz` and `-55..-80 dB` across `2700..3000 Hz` to prevent Half-Band
 /// upsampler aliasing on live handheld mic speech without altering frozen V5 two-tone response.
-const LINEAR_BPF31: [f32; 16] = [
+static LINEAR_BPF31: [f32; 16] = [
      0.718_937_7,  0.106_832_6, -0.219_794_3,  0.026_067_2,
     -0.098_628_1, -0.048_249_5, -0.015_646_9, -0.055_780_9,
      0.001_005_6, -0.022_028_3, -0.006_978_5,  0.001_859_7,
@@ -172,28 +172,28 @@ const LINEAR_BPF31: [f32; 16] = [
 ];
 
 /// 15-tap Half-Band 2x upsampler odd symmetric taps (6 kHz -> 12 kHz, Kaiser beta=5.5).
-const HB15_ODD: [f32; 4] = [0.604_547_7, -0.131_632_1, 0.029_580_9, -0.002_128_6];
+static HB15_ODD: [f32; 4] = [0.604_547_7, -0.131_632_1, 0.029_580_9, -0.002_128_6];
 
 /// 4-stage IIR All-Pass phase disperser banks `(a1, r^2)` at 6 kHz:
 /// - `0` (V12A default): `[260, 480, 860, 1480 Hz]` — lowers vowel glottal crest factor by 0.5-0.7 dB
 ///   across both male & female voices with cleaner outer skirts and preferred listening quality.
 /// - `1` (V11 classic): `[420, 760, 1280, 1950 Hz]` — v0.9.18 reference bank.
 /// - `2` (Gentle): `[420, 850, 1450, 2050 Hz, r=0.68..0.70]` — lightest phase dispersion.
-const AP4_V12A_COEFFS: [(f32, f32); 4] = [
+static AP4_V12A_COEFFS: [(f32, f32); 4] = [
     (-1.618_113_1, 0.705_600_0),
     (-1.489_721_4, 0.722_500_0),
     (-1.043_528_3, 0.705_600_0),
     (-0.034_345_6, 0.672_400_0),
 ];
 
-const AP4_V11_COEFFS: [(f32, f32); 4] = [
+static AP4_V11_COEFFS: [(f32, f32); 4] = [
     (-1.447_723_3, 0.640_000_0),
     (-1.147_447_9, 0.672_400_0),
     (-0.374_495_4, 0.672_400_0),
     ( 0.726_384_8, 0.640_000_0),
 ];
 
-const AP4_GENTLE_COEFFS: [(f32, f32); 4] = [
+static AP4_GENTLE_COEFFS: [(f32, f32); 4] = [
     (-1.230_564_8, 0.462_400_0),
     (-0.881_048_5, 0.490_000_0),
     (-0.073_270_3, 0.490_000_0),
@@ -318,7 +318,7 @@ pub const fn polar_low_linear_floor(cal_low: u8, cal_mid: u8, dac_knee: u8) -> u
 
 /// 31-tap flat-passband Kaiser(3.5) complex USB bandpass filter `[225..2475 Hz]` @ 6 kHz
 /// (`k = 0..=15`; conjugate symmetric `h[-k] = conj(h[+k])`, `-49.8 dB` image stopband).
-const CESSB_USB31: [(f32, f32); 16] = [
+static CESSB_USB31: [(f32, f32); 16] = [
     ( 0.375_808_9,  0.000_000_0),
     ( 0.045_802_6,  0.289_186_2),
     (-0.104_482_4,  0.033_948_4),
@@ -469,8 +469,13 @@ pub struct PolarPhysDpd {
     last_u_est: f32,
     /// Per-unit calibrated MOSFET knee shift relative to W1LAB reference (`-0.18..=+0.18`).
     knee_delta_u: f32,
-    /// Active personal voice configuration (`ap_prof`, `eq_prof`, `drive_prof`).
+    /// Active personal voice configuration (`ap_prof`, `eq_prof`, `drive_prof`, `blank_prof`).
     voice_cfg: SsbVoiceCfg,
+    /// Active lookahead coherent blanking state (`0` = idle, `1` = adaptive Hold kick, `2` = coherent sub-floor exit).
+    plan_kind: u8,
+    plan_rem: u8,
+    plan_m1: u8,
+    plan_refrac: u8,
 }
 
 impl PolarPhysDpd {
@@ -519,6 +524,10 @@ impl PolarPhysDpd {
             last_u_est: 0.0,
             knee_delta_u: 0.0,
             voice_cfg: SsbVoiceCfg::DEFAULT,
+            plan_kind: 0,
+            plan_rem: 0,
+            plan_m1: 128,
+            plan_refrac: 0,
         }
     }
 
@@ -586,6 +595,18 @@ impl PolarPhysDpd {
         self.last_u_est = 0.0;
         self.knee_delta_u = 0.0;
         self.voice_cfg = SsbVoiceCfg::DEFAULT;
+        self.plan_kind = 0;
+        self.plan_rem = 0;
+        self.plan_m1 = 128;
+        self.plan_refrac = 0;
+    }
+
+    /// Reset transient coherent blanking plan state (e.g. when entering pause mute).
+    #[inline]
+    pub fn reset_blank_plan(&mut self) {
+        self.plan_kind = 0;
+        self.plan_rem = 0;
+        self.plan_refrac = 0;
     }
 
     /// Apply per-radio onboard PA knee calibration (`dac_knee == 0` keeps W1LAB factory reference)
@@ -608,31 +629,183 @@ impl PolarPhysDpd {
         (self.vox * 255.0).clamp(0.0, 255.0) as u8
     }
 
-    /// High/Mid DX Voice `REG_30[3]` RF null-blanking decision.
+    /// Scan `env_ring[cur + j]` for `j in lo..=hi`, returning `true` if any sample satisfies `< thr`
+    /// (`want_lt == true`) or `>= thr` (`want_lt == false`). Reuses the existing 22-tick `PA5` delay ring.
+    #[inline(never)]
+    fn env_scan(&self, cur: usize, lo: i32, hi: i32, thr: u8, want_lt: bool) -> bool {
+        let mut j = lo;
+        while j <= hi {
+            let e = self.env_ring[((cur as i32 + j) & 31) as usize];
+            if if want_lt { e < thr } else { e >= thr } {
+                return true;
+            }
+            j += 1;
+        }
+        false
+    }
+
+    /// Evaluate an `L`-tick predictive phase-coherent `Hold` blanking plan in `i32` (`1e-2 Hz`),
+    /// returning `(m_kick, err_1e2, exc_from_m_post)`.
+    #[inline(never)]
+    fn eval_hold_plan(
+        &self,
+        cur: usize,
+        l_ticks: u8,
+        df_comp: i16,
+        last_m: u8,
+        m0: u8,
+        step_1e2: i32,
+        phase_err_1e4: i32,
+    ) -> (u8, i32, u8) {
+        let li = l_ticks as i32;
+        let df_post = (self.df_ring[((cur as i32 + li) & 31) as usize] as i32) * 25;
+        let m_post = (m0 as i32 + df_post / step_1e2).clamp(0, 255) as u8;
+        let mut sum_1e2 = (phase_err_1e4 / 100) + (df_comp as i32) * 100;
+        let mut j = 1;
+        while j <= li {
+            sum_1e2 += (self.df_ring[((cur as i32 + j) & 31) as usize] as i32) * 25;
+            j += 1;
+        }
+        let phi_need = wrap_half_fs_1e2(sum_1e2 - (last_m as i32 - m0 as i32) * step_1e2);
+        let (m_kick, err) = choose_optimal_kick_1e2(phi_need, l_ticks, m0, step_1e2, m_post);
+        (m_kick, err, m_kick.abs_diff(m_post))
+    }
+
+    /// Zero-latency predictive phase-coherent `REG_30[3]` + `REG_40` blanking scheduler (strictly
+    /// `<= 1` SPI write per `83.3 us` tick, reusing the existing 22-tick `PA5` delay rings).
     ///
-    /// Active ONLY in `PolarMode::DxVoice` at High/Mid power (`u_cap >= 0.80`) where the PA has
-    /// full analog dynamic range above the MOSFET Miller shelf. Automatically returns `false` on
-    /// QRP Low (`u_cap < 0.80`), in `Linear` mode, and when the operator selects `RF Blank = Off`.
-    #[inline]
-    pub fn smart_blank_bit3(&self) -> bool {
+    /// Active ONLY in `PolarMode::DxVoice` at High/Mid power (`u_cap >= 0.80`):
+    /// - `blank_prof == 0` (`Smart`, default): `H3` Coherent Hybrid (adaptive `2–3` tick phase-reversal
+    ///   `Hold` + hysteresis-bridged relative-VOX sub-floor mute + 2-tick phase-aligned unblank exit).
+    /// - `blank_prof == 1` (`Gentle`): `H6` Soft-Edge Coherent Hybrid (amplitude-gated sub-floor entry
+    ///   `pa_est <= -11.7 dB`, 2-tick early coherent exit, 6-tick/3-bridge anti-chatter filter).
+    /// - `blank_prof >= 2` (`Off`), `Linear` mode, or QRP Low (`u_cap < 0.80`): always `(false, None)`.
+    ///
+    /// Returns `(want_blank, force_m)`:
+    /// - If `want_blank != cur_blank`: caller toggles `REG_30[3]` and holds `last_m`.
+    /// - Else if `Some(fm)`: caller forces `REG_40 = fm` (0 SPI writes if unchanged) and tracks phase.
+    /// - Else: caller runs normal closed-loop `polar_reg40_step_12k_exp8`.
+    #[inline(never)]
+    pub fn step_blank_plan(
+        &mut self,
+        df_comp: i16,
+        cur_blank: bool,
+        last_m: u8,
+        m0: u8,
+        slope_1e4: u16,
+        phase_err_1e4: i32,
+    ) -> (bool, Option<u8>) {
         if self.mode != PolarMode::DxVoice || self.u_cap < 0.80 || self.voice_cfg.blank_prof >= 2 {
-            return false;
+            self.reset_blank_plan();
+            return (false, None);
         }
-        let p = profile_params(self.profile);
-        let idx = (self.df_pos + 32 - 1 - p.delay_ticks) & 31;
-        let env_d = (self.env_ring[idx] as f32) * (1.0 / 255.0);
-        let vox = self.vox.max(0.05);
-        if self.voice_cfg.blank_prof == 1 {
-            // Gentle: blank only deep syllable/formant nulls
-            return env_d < 0.26 * vox && env_d < 0.14;
+        if self.plan_refrac > 0 {
+            self.plan_refrac -= 1;
         }
-        // Smart (default `0xD2`): sharpest real-human-voice punch & skirt suppression on High/Mid
-        if env_d >= 0.36 * vox {
-            return false;
+        if self.plan_kind != 0 {
+            self.plan_rem -= 1;
+            if self.plan_rem > 0 {
+                return (true, Some(self.plan_m1));
+            }
+            self.plan_kind = 0;
+            return (false, None);
         }
-        let u_rel = (self.last_u_est / self.u_cap.max(0.05)).clamp(0.0, 1.0);
-        let hi_thr = if u_rel > 0.68 { 0.28 } else { 0.21 };
-        env_d < hi_thr
+
+        let delay = if matches!(self.profile, PolarProfile::Midpoint) { 20 } else { 22 };
+        let cur = (self.df_pos + 32 - 1 - delay) & 31;
+        let vox_u8 = ((self.vox * 255.0) as u32).clamp(13, 255) as u8;
+        let step_1e2 = (polar_exp8_step_1e4(slope_1e4) + 50) / 100;
+
+        // `0` = Smart (`H3`: min=3, bridge=2, exit_off=2); `1` = Gentle (`H6`: min=6, bridge=3, soft-edge)
+        let soft = self.voice_cfg.blank_prof == 1;
+        let (vm, hi, sub_min, sub_bridge): (u16, u16, i32, i32) = if soft {
+            (77, 46, 6, 3)
+        } else {
+            (72, 41, 3, 2)
+        };
+        let sub_thr = ((((vox_u8 as u16) * vm) >> 8).min(hi)) as u8;
+        let u_u8 = ((self.last_u_est * 255.0) as i32).clamp(0, 255);
+        let pa_est = if u_u8 <= 88 { 36 } else { 36 + (((u_u8 - 88) * 131) >> 7).min(219) };
+
+        // 1. Inside sub-floor mute: look ahead for sustained bright return -> 2-tick coherent pre-parked exit
+        if cur_blank {
+            let exit_off = if soft { 4 } else { 2 };
+            if !self.env_scan(cur, exit_off, exit_off + sub_bridge, sub_thr, true) {
+                let df2 = (self.df_ring[(cur + 2) & 31] as i32) * 25;
+                let m_post = (m0 as i32 + df2 / step_1e2).clamp(0, 255) as u8;
+                let phi_sum = (phase_err_1e4 / 100)
+                    + (df_comp as i32) * 100
+                    + (self.df_ring[(cur + 1) & 31] as i32) * 25;
+                let phi_need = wrap_half_fs_1e2(phi_sum - (m_post as i32 - m0 as i32) * step_1e2);
+                let (m_kick, _) = choose_optimal_kick_1e2(phi_need, 1, m0, step_1e2, m_post);
+                self.plan_kind = 2;
+                self.plan_rem = 2;
+                self.plan_m1 = m_post;
+                return (true, Some(m_kick));
+            }
+            return (self.env_scan(cur, 0, sub_bridge, sub_thr, true), None);
+        }
+
+        // 2. Sustained sub-floor entry (suppressed until PA5 decays <= -11.7 dB in Gentle/H6 soft-edge mode)
+        if (!soft || pa_est <= 66) && !self.env_scan(cur, 0, sub_min - 1, sub_thr, false) {
+            return (true, None);
+        }
+
+        // 3. Predictive phase-reversal / complex zero-crossing detector centered at `off = +1`
+        if self.plan_refrac == 0 {
+            let e_0 = self.env_ring[(cur + 1) & 31];
+            let max_env = (((vox_u8 as u16) * 108) >> 8) as u8;
+            if e_0 <= self.env_ring[cur]
+                && e_0 <= self.env_ring[(cur + 2) & 31]
+                && e_0 < self.env_ring[(cur + 31) & 31].max(self.env_ring[(cur + 3) & 31])
+                && e_0 <= max_env
+            {
+                let f_base = (self.df_ring[(cur + 29) & 31] as i32
+                    + self.df_ring[(cur + 30) & 31] as i32
+                    + self.df_ring[(cur + 4) & 31] as i32
+                    + self.df_ring[(cur + 5) & 31] as i32)
+                    >> 2;
+                let mut sum_q2 = 0i32;
+                let mut peak_q2 = 0i32;
+                let mut j = -1i32;
+                while j <= 3 {
+                    let d = (self.df_ring[((cur as i32 + j) & 31) as usize] as i32) - f_base;
+                    sum_q2 += d;
+                    peak_q2 = peak_q2.max(d.abs());
+                    j += 1;
+                }
+                let mut rem = sum_q2 % 48_000;
+                if rem > 24_000 {
+                    rem -= 48_000;
+                } else if rem < -24_000 {
+                    rem += 48_000;
+                }
+                let adphi = (rem.abs() * 3) / 400;
+                let pa_lag = pa_est - e_0 as i32;
+
+                if vox_u8 >= 36
+                    && (adphi >= 55 || peak_q2 >= 4800)
+                    && pa_lag >= 41
+                    && !(e_0 > 51 && adphi < 110)
+                {
+                    let (m3, _, _) =
+                        self.eval_hold_plan(cur, 3, df_comp, last_m, m0, step_1e2, phase_err_1e4);
+                    let (m2, err2, exc2) =
+                        self.eval_hold_plan(cur, 2, df_comp, last_m, m0, step_1e2, phase_err_1e4);
+                    let (chosen_l, chosen_m) = if err2 <= 33_333 && exc2 <= 55 {
+                        (2u8, m2)
+                    } else {
+                        (3u8, m3)
+                    };
+                    self.plan_kind = 1;
+                    self.plan_rem = chosen_l;
+                    self.plan_m1 = chosen_m;
+                    self.plan_refrac = 6;
+                    return (true, None);
+                }
+            }
+        }
+        (false, None)
     }
 
     /// Active power-ceiling ratio `cap_pa / high_pa` (`0.0..=1.0`) for diagnostics and tests.
@@ -1016,6 +1189,52 @@ const fn wrap_half_fs(x: i32, fs_1e4: i32) -> i32 {
         r += fs_1e4;
     }
     r
+}
+
+/// 32-bit wrap into `(-600_000, +600_000]` (`±180°` at `12 kHz` in `1e-2 Hz`).
+#[inline]
+const fn wrap_half_fs_1e2(x: i32) -> i32 {
+    const FS: i32 = 1_200_000;
+    const HALF: i32 = 600_000;
+    let mut r = x % FS;
+    if r > HALF {
+        r -= FS;
+    } else if r <= -HALF {
+        r += FS;
+    }
+    r
+}
+
+/// Choose optimal constant `REG_40` mantissa `m_kick` in `0..=255` held for `k_ticks` ticks
+/// minimizing wrapped residual phase error from `phi_need_1e2` (`1e-2 Hz`), checking windings `-1, 0, +1`.
+#[inline(never)]
+fn choose_optimal_kick_1e2(
+    phi_need_1e2: i32,
+    k_ticks: u8,
+    m0: u8,
+    step_1e2: i32,
+    m_pref: u8,
+) -> (u8, i32) {
+    let denom = (k_ticks as i32) * step_1e2;
+    let mut best_err = i32::MAX;
+    let mut best_m = m_pref;
+    let mut tot = phi_need_1e2 - 1_200_000;
+    let mut i = 0u8;
+    while i < 3 {
+        let dm = (tot + if tot >= 0 { denom >> 1 } else { -(denom >> 1) }) / denom;
+        let m_c = (m0 as i32 + dm).clamp(0, 255) as u8;
+        let realized = (k_ticks as i32) * (m_c as i32 - m0 as i32) * step_1e2;
+        let err = wrap_half_fs_1e2(phi_need_1e2 - realized).abs();
+        if err < best_err.saturating_sub(50)
+            || ((err - best_err).abs() <= 50 && m_c.abs_diff(m_pref) < best_m.abs_diff(m_pref))
+        {
+            best_err = err;
+            best_m = m_c;
+        }
+        tot += 1_200_000;
+        i += 1;
+    }
+    (best_m, best_err)
 }
 
 /// Closed-loop wrapped phase-tracking `REG_40` modulator at `12 kHz` (`exp = 8`, `m0 = 128`).
@@ -1767,32 +1986,56 @@ mod tests {
         // Invalid top bits fall back safely to 0 (Smart)
         assert_eq!(SsbVoiceCfg::unpack(0xC0).blank_prof, 0);
 
-        let run_blank_count = |mode: PolarMode, cap: u8, bl: u8| -> usize {
+        let run_blank_count = |mode: PolarMode, usb: bool, cap: u8, bl: u8| -> (usize, i32) {
             let mut d = PolarPhysDpd::new_zeroed();
-            d.reset(mode, PolarProfile::W1Lab, true, 0, cap, 155);
+            d.reset(mode, PolarProfile::W1Lab, usb, 0, cap, 155);
             d.set_cal(60, SsbVoiceCfg { blank_prof: bl, ..SsbVoiceCfg::DEFAULT });
+            let mut cur_b = false;
+            let mut last_m = 128u8;
+            let mut err = 0i32;
             let mut n_blank = 0usize;
-            for n in 0..2400usize {
-                // Two-tone-like modulated speech burst with deep envelope troughs
+            for n in 0..3600usize {
                 let t = (n >> 1) as f32 / 6000.0;
-                let s = (9000.0 * (2.0 * core::f32::consts::PI * 700.0 * t).sin()
-                    + 9000.0 * (2.0 * core::f32::consts::PI * 1300.0 * t).sin()) as i16;
-                let _ = d.step_pcm(s, (n & 1) != 0);
-                if n >= 300 && d.smart_blank_bit3() {
+                let s = (11_000.0 * (2.0 * core::f32::consts::PI * 700.0 * t).sin()
+                    + 11_000.0 * (2.0 * core::f32::consts::PI * 1900.0 * t).sin()) as i16;
+                let (_, df_comp, muted) = d.step_pcm(s, (n & 1) != 0);
+                let mut spi_used = false;
+                let mut force_m = None;
+                if !muted {
+                    let (wb, fm) = d.step_blank_plan(df_comp, cur_b, last_m, 128, 3612, err);
+                    if wb != cur_b {
+                        cur_b = wb;
+                        spi_used = true;
+                    } else {
+                        force_m = fm;
+                    }
+                } else {
+                    cur_b = false;
+                    d.reset_blank_plan();
+                }
+                let hold = if spi_used { Some(last_m) } else { force_m };
+                let m = polar_reg40_step_12k_exp8(df_comp, 128, 3612, &mut err, hold);
+                if !spi_used {
+                    last_m = m;
+                }
+                if n >= 600 && cur_b {
                     n_blank += 1;
                 }
             }
-            n_blank
+            (n_blank, err)
         };
 
-        let hi_smart = run_blank_count(PolarMode::DxVoice, 155, 0);
-        let hi_gentle = run_blank_count(PolarMode::DxVoice, 155, 1);
-        let hi_off = run_blank_count(PolarMode::DxVoice, 155, 2);
-        let low_smart = run_blank_count(PolarMode::DxVoice, 120, 0);
-        let lin_smart = run_blank_count(PolarMode::Linear, 155, 0);
+        let (hi_smart_usb, err_usb) = run_blank_count(PolarMode::DxVoice, true, 155, 0);
+        let (hi_smart_lsb, err_lsb) = run_blank_count(PolarMode::DxVoice, false, 155, 0);
+        let (hi_gentle, _) = run_blank_count(PolarMode::DxVoice, true, 155, 1);
+        let (hi_off, _) = run_blank_count(PolarMode::DxVoice, true, 155, 2);
+        let (low_smart, _) = run_blank_count(PolarMode::DxVoice, true, 120, 0);
+        let (lin_smart, _) = run_blank_count(PolarMode::Linear, true, 155, 0);
 
-        assert!(hi_smart > 0, "High DX Smart should blank deep nulls");
-        assert!(hi_gentle > 0 && hi_gentle <= hi_smart, "Gentle should be <= Smart: {hi_gentle} vs {hi_smart}");
+        assert!(hi_smart_usb > 550 && hi_smart_usb < 1000, "High DX Smart (H3): {hi_smart_usb}");
+        assert!(hi_smart_lsb > 500 && hi_smart_lsb < 1000, "High DX Smart LSB: {hi_smart_lsb}");
+        assert!(hi_gentle > 550 && hi_gentle < 1000, "High DX Gentle (H6): {hi_gentle}");
+        assert!(err_usb.abs() <= 60_000_000 && err_lsb.abs() <= 60_000_000);
         assert_eq!(hi_off, 0, "Off must never blank");
         assert_eq!(low_smart, 0, "QRP Low (u_cap < 0.80) must never blank");
         assert_eq!(lin_smart, 0, "Linear mode must never blank");

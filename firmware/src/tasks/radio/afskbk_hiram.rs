@@ -701,6 +701,7 @@ impl Radio {
                                 //   Unmute: tick 0 -> REG_30 restore (state 2), tick 1 -> REG_40 park (state 1),
                                 //           tick 2 -> REG_36 restore + continuous 12-bit DAC2 (state 0, zero onset thump).
                                 let mut spi_used = false;
+                                let mut force_m: Option<u8> = None;
                                 if !*flea {
                                     if !muted {
                                         *pause_ticks = 0;
@@ -722,25 +723,35 @@ impl Radio {
                                             _ => {
                                                 // Continuous 12-bit DAC2 (`EN2=1, D2OBDIS=0`; never toggles PA5 to OutPp)
                                                 crate::hal::pa::set12(pa12, false);
-                                                let want = if unsafe {
-                                                    (*core::ptr::addr_of!(POLAR_PHYS)).smart_blank_bit3()
-                                                } {
-                                                    1u8
-                                                } else {
-                                                    0u8
+                                                let cur_b = POLAR_BLANK_STATE.load(Relaxed) != 0;
+                                                let (want_b, fm) = unsafe {
+                                                    (*core::ptr::addr_of_mut!(POLAR_PHYS)).step_blank_plan(
+                                                        df_comp,
+                                                        cur_b,
+                                                        *last_m,
+                                                        *m0,
+                                                        slope,
+                                                        self.tx.polar_err_1e4,
+                                                    )
                                                 };
+                                                let want = if want_b { 1u8 } else { 0u8 };
                                                 if want != POLAR_BLANK_STATE.load(Relaxed) {
                                                     let w30 = if want == 1 { *reg30 & !0x0008 } else { *reg30 };
                                                     self.chip(chip).write(bk4829::reg::POWER, w30);
                                                     POLAR_BLANK_STATE.store(want, Relaxed);
                                                     spi_used = true;
                                                     run.writes += 1;
+                                                } else {
+                                                    force_m = fm;
                                                 }
                                             }
                                         }
                                     } else {
                                         crate::hal::pa::set12(0, false);
                                         POLAR_BLANK_STATE.store(0, Relaxed);
+                                        unsafe {
+                                            (*core::ptr::addr_of_mut!(POLAR_PHYS)).reset_blank_plan();
+                                        }
                                         if *drv_state < 3 {
                                             *pause_ticks = pause_ticks.saturating_add(1);
                                             if *drv_state == 0 && *pause_ticks >= 48 {
@@ -755,12 +766,13 @@ impl Radio {
                                         }
                                     }
                                 }
+                                let hold_arg = if spi_used { Some(*last_m) } else { force_m };
                                 let m = ferrite_core::uft8::polar_phys::polar_reg40_step_12k_exp8(
                                     df_comp,
                                     *m0,
                                     slope,
                                     &mut self.tx.polar_err_1e4,
-                                    if spi_used { Some(*last_m) } else { None },
+                                    hold_arg,
                                 );
                                 if !spi_used && m != *last_m {
                                     *last_m = m;
