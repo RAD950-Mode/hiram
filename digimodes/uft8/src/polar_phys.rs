@@ -744,6 +744,42 @@ pub const fn polar_exp8_pll_freq(rf_freq10: u32, m0: u8, slope_1e4: u16) -> u32 
     rf_freq10.saturating_sub(polar_exp8_shift_10hz(m0, slope_1e4))
 }
 
+/// Linear PA ceiling (`DAC2` 8-bit) for HF Polar EER SSB across the 5 MHz factory calibration
+/// slots (`18..=63 MHz`, `idx = (mhz - 15) / 5`). Matches factory-trimmed RT-950 Pro units
+/// (`W1LAB`, `rt950-3/4/5`, `K2LAB`) with zero count reduction, while preventing untrimmed
+/// all-`250` factory HF batches (e.g. `NQ6N`, `rt950-6`) and `17m` (`18 MHz`) from saturating
+/// the PA MOSFET against the drain rail (`-14 dB` clipped IMD3 vs `-30..-37 dB` linear at `155`).
+const HF_POLAR_LINEAR_CEIL: [u8; 10] = [
+    155, // 18-19 MHz (17m; untrimmed 250 on all units)
+    145, // 20-24 MHz (15m / 12m)
+    155, // 25-29 MHz (10m)
+    172, // 30-34 MHz
+    190, // 35-39 MHz
+    165, // 40-44 MHz
+    145, // 45-49 MHz
+    110, // 50-54 MHz (6m)
+    105, // 55-59 MHz
+    155, // 60-63 MHz
+];
+
+/// Clamp an HF Polar EER SSB `DAC2` ceiling strictly at or below both the radio's own factory
+/// calibration `cal_dac` and the HF PA linear envelope ceiling (`18..=63 MHz`). Leaves VHF/UHF
+/// (`>= 64 MHz`), non-polar modes, and factory-trimmed HF units completely untouched.
+#[inline]
+pub const fn polar_hf_linear_cap(freq_10hz: u32, cal_dac: u8) -> u8 {
+    let mhz = freq_10hz / 100_000;
+    if mhz < 18 || mhz > 63 {
+        return cal_dac;
+    }
+    let idx = ((mhz - 15) / 5) as usize;
+    if idx < HF_POLAR_LINEAR_CEIL.len() {
+        let ceil = HF_POLAR_LINEAR_CEIL[idx];
+        if cal_dac > ceil { ceil } else { cal_dac }
+    } else {
+        cal_dac
+    }
+}
+
 /// Wrap `x` (`1e-4 Hz` per tick) into `(-fs_1e4/2, +fs_1e4/2]`.
 #[inline]
 const fn wrap_half_fs(x: i32, fs_1e4: i32) -> i32 {
@@ -1002,5 +1038,41 @@ mod tests {
             }
         }
         assert!(max_err < 120.0, "halfband interpolation error too high: {max_err}");
+    }
+
+    #[test]
+    fn hf_polar_linear_cap_preserves_trimmed_and_clamps_untrimmed_250() {
+        // Factory-trimmed HF High values (W1LAB, rt950-3/4/5, K2LAB) remain 100% untouched.
+        let trimmed: [(u32, u8); 8] = [
+            (2_120_000, 145), // 15m
+            (2_495_000, 145), // 12m
+            (2_840_000, 155), // 10m
+            (3_200_000, 172),
+            (3_700_000, 186),
+            (4_200_000, 165),
+            (4_700_000, 145),
+            (5_012_500, 110), // 6m
+        ];
+        for (f, d) in trimmed {
+            assert_eq!(polar_hf_linear_cap(f, d), d, "trimmed unit altered at {f}");
+            // Lower Mid/Low power values are never raised above factory cal.
+            assert_eq!(polar_hf_linear_cap(f, 100), 100);
+            assert_eq!(polar_hf_linear_cap(f, 0), 0);
+        }
+        // Untrimmed 250-cal batches (NQ6N, rt950-6) and 17m (18 MHz) clamp to linear ceiling.
+        assert_eq!(polar_hf_linear_cap(1_813_000, 250), 155); // 17m
+        assert_eq!(polar_hf_linear_cap(2_120_000, 250), 145); // 15m
+        assert_eq!(polar_hf_linear_cap(2_840_000, 250), 155); // 10m
+        assert_eq!(polar_hf_linear_cap(5_012_500, 250), 110); // 6m High
+        assert_eq!(polar_hf_linear_cap(5_012_500, 150), 110); // 6m Mid on untrimmed unit
+        // VHF / UHF untouched (2m / 70cm).
+        assert_eq!(polar_hf_linear_cap(14_420_000, 224), 224);
+        assert_eq!(polar_hf_linear_cap(43_210_000, 250), 250);
+        // Hard invariant: never exceeds factory cal across any frequency or value.
+        for mhz in [18u32, 21, 24, 28, 35, 50, 62, 144, 435] {
+            for d in [0u8, 60, 100, 145, 150, 155, 200, 250] {
+                assert!(polar_hf_linear_cap(mhz * 100_000, d) <= d);
+            }
+        }
     }
 }

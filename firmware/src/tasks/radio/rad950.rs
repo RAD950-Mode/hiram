@@ -1189,7 +1189,15 @@ impl Radio {
                 }
                 let narrow = self.tx.narrow;
                 let hi_pa = self.tx.cal.and_then(|c| c.dac(f, 2)).unwrap_or(pa);
-                (pa, hi_pa, radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, narrow))
+                let (pa_eff, hi_eff) = if polar {
+                    (
+                        ferrite_core::uft8::polar_phys::polar_hf_linear_cap(f, pa),
+                        ferrite_core::uft8::polar_phys::polar_hf_linear_cap(f, hi_pa),
+                    )
+                } else {
+                    (pa, hi_pa)
+                };
+                (pa_eff, hi_eff, radio_chip::ft8_bk_prime(&mut self.chip(n), eff_m0, narrow))
             };
             if polar_mic && (flags_lvl & 0x40) == 0 {
                 self.start_polar_mic_codec(n, inj_hz_10, flags_lvl).await;
