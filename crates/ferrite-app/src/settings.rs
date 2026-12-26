@@ -554,7 +554,7 @@ pub const LOCK_MODES: [&str; 3] = ["Keypad", "All but PTT", "All"];
 /// What the key lock covers (KEY-14), chosen as it locks (KEY-13).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lock {
-    /// KEY-14.1: the front keys and the tuning knob; PTT and the side keys work.
+    /// KEY-14.1: the front keys, SIDE2 and the tuning knob; PTT and SIDE1 (the monitor) work.
     Keypad,
     /// KEY-14.2: every key and the knob, the side keys too; PTT works.
     AllButPtt,

@@ -176,9 +176,10 @@ fn quick_menu_on_hold_star() {
     r.home();
     let keyed = |r: &mut Radio| r.take_cmds().iter().any(|c| matches!(c, RadioCmd::Transmit { on: true, .. }));
     r.hold(Key::Star);
-    // the RM-08 names its own keys: one PTT (PTT A's), no PTT B, P1 and P2
-    let keys = if ferrite_core::model::MODEL.id == 2 { ["PTT", "Night/day", "P1", "P2"] } else { ["PTT A", "PTT B", "PF1", "PF2"] };
-    for t in keys.into_iter().chain(["Reverse", "Night/day", "GPS", "Bluetooth", "Knob", "Brightness"]) {
+    // the RM-08 names its own keys: one PTT (PTT A's), P1 and P2; no PTT B, so no Night/day
+    let rm08 = ferrite_core::model::MODEL.id == 2;
+    let keys = if rm08 { ["PTT", "Reverse", "P1", "P2"] } else { ["PTT A", "PTT B", "PF1", "PF2"] };
+    for t in keys.into_iter().chain(["Reverse", if rm08 { "GPS" } else { "Night/day" }, "GPS", "Bluetooth", "Knob", "Brightness"]) {
         r.expect_text(t);
     }
     let rows = |r: &mut Radio| {
@@ -194,22 +195,29 @@ fn quick_menu_on_hold_star() {
         v.into_iter().map(|t| t.s).collect::<Vec<_>>()
     };
     // brightness starts at 7 on the RT-950 Pro, at 10 (the top) on the RM-08
-    let rm08 = ferrite_core::model::MODEL.id == 2;
-    assert_eq!(rows(&mut r), [if rm08 { "10" } else { "7" }, "off", "off", "on", "off"], "brightness, reverse, night red, GPS, Bluetooth (HOME-17.1)");
+    let same = |got: Vec<String>, mut want: Vec<&str>| {
+        if rm08 {
+            want.remove(2); // no Night/day row
+        }
+        assert_eq!(got, want, "brightness, reverse, night red, GPS, Bluetooth (HOME-17.1)");
+    };
+    same(rows(&mut r), vec![if rm08 { "10" } else { "7" }, "off", "off", "on", "off"]);
     r.take_cmds();
     r.down(Key::Ptt(ferrite_core::keys::PTT_A)).wait(1500);
     r.expect_screen("Home");
     assert!(!keyed(&mut r), "PTT A in the menu never keys");
     r.up(Key::Ptt(ferrite_core::keys::PTT_A)).wait(100);
     r.press(Key::Side(1)).press(Key::Side(2)).knob(2).wait(300);
-    assert_eq!(rows(&mut r), [if rm08 { "10" } else { "9" }, "on", "off", "off", "on"]);
+    same(rows(&mut r), vec![if rm08 { "10" } else { "9" }, "on", "off", "off", "on"]);
     // PTT B: night red, then daylight, then back (HOME-17).
-    r.down(Key::Ptt(ferrite_core::keys::PTT_B)).wait(300);
-    assert_eq!(r.sim.app().settings().theme, 2, "night red");
-    r.up(Key::Ptt(ferrite_core::keys::PTT_B)).press(Key::Ptt(ferrite_core::keys::PTT_B)).wait(300);
-    assert_eq!(r.sim.app().settings().theme, 1, "daylight");
-    r.press(Key::Ptt(ferrite_core::keys::PTT_B)).wait(300);
-    assert_eq!(r.sim.app().settings().theme, 0);
+    if !rm08 {
+        r.down(Key::Ptt(ferrite_core::keys::PTT_B)).wait(300);
+        assert_eq!(r.sim.app().settings().theme, 2, "night red");
+        r.up(Key::Ptt(ferrite_core::keys::PTT_B)).press(Key::Ptt(ferrite_core::keys::PTT_B)).wait(300);
+        assert_eq!(r.sim.app().settings().theme, 1, "daylight");
+        r.press(Key::Ptt(ferrite_core::keys::PTT_B)).wait(300);
+        assert_eq!(r.sim.app().settings().theme, 0);
+    }
     assert!(!keyed(&mut r));
     // BACK closes it and does nothing else; the card shows the reverse.
     r.press(Key::Exit).wait(300);

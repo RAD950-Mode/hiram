@@ -261,6 +261,8 @@ pub struct SimCore {
     /// (tests): every difference, as stale pixels the incremental drawing left.
     pub repaint_misses: Vec<RepaintMiss>,
     repaint: bool,
+    /// The tests' leftover check, after every render.
+    pub left: Option<LeftCheck>,
     /// The screen the last watched pass drew.
     last_screen: &'static str,
     last_page: u32,
@@ -288,6 +290,25 @@ pub struct SimCore {
     /// Pre-synthesized authentic `urad950::Receiver` waterfall sequence (lazily generated on first RAD950 open).
     #[cfg(feature = "flavour-hiram")]
     rad950_wf_seq: Vec<([u8; 12], bool)>,
+    /// The real radio this simulator stands beside ([`SimCore::beside`]): its world over the fake radio's.
+    twin: Option<crate::twin::Twin>,
+}
+
+/// Rows of the panel (first, end), if any.
+pub type Rows = Option<(u16, u16)>;
+
+/// DISP-31 after every render, at the cost of a hash: ferrite-ui's `overlap` has the screen as drawn from blank already
+/// (its functions, given by the tests: the simulators are built without them).
+#[derive(Clone, Copy)]
+pub struct LeftCheck {
+    /// `overlap::forget`: a render that draws nothing has no frame of its own.
+    pub forget: fn(),
+    /// `overlap::drew`: this render had one.
+    pub drew: fn() -> bool,
+    /// `overlap::differs`: the panel isn't that screen, but for the rows given.
+    pub differs: fn(&[u16], Rows) -> bool,
+    /// `overlap::left`: notes what an earlier frame left there.
+    pub left: fn(&[u16], Rows),
 }
 
 /// One render whose screen differed from a fresh repaint of the same state ([`SimCore::check_repaint`]).
@@ -392,24 +413,62 @@ impl SimCore {
 
     /// A radio switched on now with the flash holding `stored` (see [`Stored`]).
     pub fn with_flash(scale: usize, owner_card: bool, stored: Stored) -> Self {
+        Self::made(scale, owner_card, stored, None)
+    }
+
+    /// A simulator beside a real radio ([`crate::twin`]): the flash as `img` read from it, none of the sample's data,
+    /// no stations on the air but what [`SimCore::twin_read`] says the radio hears.
+    pub fn beside(img: Vec<u8>) -> Self {
+        let s = Self::made(1, false, Stored::Image(img), Some(crate::twin::Twin::default()));
+        s.heard_again(0);
+        s
+    }
+
+    /// What the radio beside this simulator reads back now ([`crate::twin::Twin::read`]).
+    pub fn twin_read(&mut self, text: &str) {
+        if let Some(t) = &mut self.twin {
+            t.read(text);
+        }
+    }
+
+    /// APRS-4: beside a radio, the heard list from its stored rows, as the firmware does at power-on and again when the
+    /// time is first known.
+    fn heard_again(&self, now_s: u32) {
+        if let Some(h) = &self.store.extra.heard {
+            self.store.heard_rows(ferrite_app::aprs::HEARD_MAX as usize, &mut |s, seq| h.restore(&s, seq, now_s));
+        }
+    }
+
+    /// The records the flash doesn't hold: the sample's, or none beside a real radio.
+    fn extra(twin: bool) -> Sample {
+        if twin { Sample::bare() } else { Sample::new() }
+    }
+
+    /// The fake radio: with its stations, or silent beside a real one.
+    fn air(twin: bool) -> FakeRadio {
+        if twin { FakeRadio::idle() } else { FakeRadio::new() }
+    }
+
+    fn made(scale: usize, owner_card: bool, stored: Stored, twin: Option<crate::twin::Twin>) -> Self {
         let scale = scale.clamp(1, MAX_SCALE);
         let mut nor = match &stored {
+            Stored::Image(img) if twin.is_some() => SimFlash::from_radio(img), // with its SSTV pictures
             Stored::Image(img) if img.len() == ferrite_store::sim::IMAGE_LEN => SimFlash::from_image(img),
             _ => SimFlash::new(),
         };
         // a kept image from another layout (its length): the sample, as if none was kept
-        let sample = matches!(&stored, Stored::Sample) || matches!(&stored, Stored::Image(img) if !img.is_empty() && img.len() != ferrite_store::sim::IMAGE_LEN);
+        let sample = matches!(&stored, Stored::Sample) || twin.is_none() && matches!(&stored, Stored::Image(img) if !img.is_empty() && img.len() != ferrite_store::sim::IMAGE_LEN);
         let stored = if sample { Stored::Sample } else { stored };
         // ACARS-6: the airline table's test fixture, as Console would write it (the kept image doesn't hold it)
         let mut air = [0u8; ferrite_core::airlines::HEADER + ferrite_core::airlines::FIXTURE.len() * ferrite_core::airlines::ROW];
         ferrite_core::airlines::fixture(&mut air);
         let at = SimFlash::at(ferrite_core::layout::AIRLINES.start);
         nor.mem[at..at + air.len()].copy_from_slice(&air);
-        let store = Box::new(FlashStore::mount(nor, Sample::new()));
+        let store = Box::new(FlashStore::mount(nor, Self::extra(twin.is_some())));
         if matches!(stored, Stored::Sample) && store.first_boot() {
             seed(&store);
         }
-        let mut radio = FakeRadio::new();
+        let mut radio = Self::air(twin.is_some());
         let app = power_on(&store, &mut radio);
         if matches!(stored, Stored::Sample) {
             // The mock-ups' C: scanning airband, a few hits in.
@@ -462,6 +521,7 @@ impl SimCore {
             watch: false,
             repaint_misses: Vec::new(),
             repaint: false,
+            left: None,
             last_screen: "",
             last_page: 0,
             last_theme: 0,
@@ -478,6 +538,7 @@ impl SimCore {
             rad950_wf_tick: 0,
             #[cfg(feature = "flavour-hiram")]
             rad950_wf_seq: Vec::new(),
+            twin,
         };
         if owner_card {
             ferrite_app::sample::owner_card(s.app.settings_mut());
@@ -534,6 +595,7 @@ impl SimCore {
     pub fn set_clock(&mut self, utc_secs: u64) {
         self.clock0 = utc_secs.saturating_sub(self.now as u64 / 1000);
         self.store.set_time(utc_secs as u32); // the log's and messages' times in UTC from now
+        self.heard_again(self.now / 1000); // their real ages
     }
 
     pub fn scale(&self) -> usize {
@@ -615,6 +677,14 @@ impl SimCore {
                 store.apply(w);
             }
             radio.step(now as f32 / 1000.0, app.active());
+            if let Some(t) = &self.twin {
+                t.live(&mut radio.live);
+                if t.dry && !app.dry_tx() {
+                    app.dry_at_boot();
+                }
+                // the APRS task signs as the settings' callsign (APRS-8), as the firmware's UI task copies it
+                store.extra.call.set(Some(app.aprs_call()).filter(|c| !c.is_empty()).map(|c| ferrite_ui::text::Buf::from(c.as_bytes())));
+            }
             if let Some(a) = radio.take_same() {
                 app.same_alert(&a.header, a.slot, a.freq); // WX-4: the decoder's alert, over any screen
                 let name = ferrite_core::same::event_name(&a.header.event).unwrap_or("Alert");
@@ -641,7 +711,7 @@ impl SimCore {
             // The APRS task, once a second (APRS-15 to APRS-20): arrivals notify, packets key C for a moment.
             // TX-51, HF-6.1: none of it while HF mode, the scope, the counter, tone search or the satellite screen
             // runs (nothing heard, beacons and messages wait), as the firmware's APRS task skips its tick.
-            if now / 1000 != self.aprs_s && app.auto_tx_paused() {
+            if self.twin.is_some() || now / 1000 != self.aprs_s && app.auto_tx_paused() {
                 self.aprs_s = now / 1000;
             } else if now / 1000 != self.aprs_s {
                 self.aprs_s = now / 1000;
@@ -676,19 +746,27 @@ impl SimCore {
             ferrite_app::gpsdata::auto_step(app, store.data(), false, now);
             let gps_on = ferrite_app::gpsdata::cfg(app.settings(), app.gps_auto().powered()).on;
             let set = app.settings();
-            if !gps_on {
+            // GPS-3: with no fix the fixed position stands in, GPS on or off (the sample's module always has one)
+            let searching = self.twin.is_some() && dev.gps != ferrite_core::msg::GpsState::Fix;
+            if !gps_on || searching {
                 let fix = set.fixed_on.then_some(ferrite_app::data::Fix { pos: set.fixed, three_d: false, alt_m: 0, speed_kmh: 0, heading: 0, hdop_x10: 0, used: 0, age_s: ferrite_app::gpsdata::FIXED_AGE, utc_s: 0, phone: false, phone_send: false });
                 if store.extra.fix.get() != fix {
                     store.extra.fix.set(fix);
                 }
                 self.gps_off = true;
             } else if self.gps_off {
-                store.extra.fix.set(Sample::sample_fix());
+                store.extra.fix.set(Sample::sample_fix().filter(|_| self.twin.is_none()));
                 self.gps_off = false;
             }
             // As the firmware's GPS task: local time by 0 6 3's zone, `Z` when that is UTC (SBAR-2, GPS-8).
             let (min, utc) = ferrite_app::gpsdata::local_clock(secs as u32, app.settings().tz);
             (dev.clock_min, dev.utc) = (Some(min), utc);
+            if let Some(t) = &self.twin {
+                t.device(dev);
+                if let Some(r) = &t.recent {
+                    app.set_recent(r.iter().map(String::as_str));
+                }
+            }
             // As the firmware's UI task: Low Power Mode's Auto (PWR-24.3) gets the battery once there is a reading.
             if dev.battery_mv != 0 {
                 if ferrite_core::model::FIXED_SUPPLY {
@@ -860,6 +938,8 @@ impl SimCore {
             }
             }
             app.tick(now, &radio.live, store);
+            app.sstv_sat_tick(store); // as the UI task does every turn (firmware/src/tasks/sstv.rs)
+            app.sstv_prepare(store); // SSTV-1: the picture slots read once the screen opened
             while let Some(c) = app.pop_cmd() {
                 #[cfg(feature = "flavour-hiram")]
                 if matches!(c, ferrite_core::msg::RadioCmd::Rad950Abort) && self.rad950_tx_end_ms.take().is_some() {
@@ -884,7 +964,17 @@ impl SimCore {
                 self.lcd.fb.begin_pass();
             }
             ferrite_ui::widgets::clip_frame();
+            let left = self.left.filter(|_| !self.watch); // (its second render isn't the radio's)
+            if let Some(l) = left {
+                (l.forget)();
+            }
             app.render(&mut self.lcd, &radio.live, dev, store);
+            if let Some(l) = left.filter(|l| (l.drew)() && !app.redraw_deferred() && !app.page_under_waits()) {
+                if (l.differs)(&self.lcd.fb.px, app.history_rows()) {
+                    app.render(&mut self.lcd, &radio.live, dev, store); // some parts redraw a frame later
+                    (l.left)(&self.lcd.fb.px, app.history_rows());
+                }
+            }
             if self.repaint && !app.redraw_deferred() {
                 // DISP-31: the same state drawn from scratch must give the same screen.
                 let before: Vec<u16> = (0..H).flat_map(|y| (0..W).map(move |x| (x, y))).map(|(x, y)| self.lcd.fb.at(x, y)).collect();
@@ -923,7 +1013,7 @@ impl SimCore {
                 }
                 (self.last_screen, self.last_page, self.last_theme) = (screen, page, theme);
             }
-            dev.bt = self.ports.bt_connected(app, now);
+            dev.bt = self.ports.bt_connected(app, now) || self.twin.is_some() && dev.bt;
             self.ports.poll(app, store, dev, &radio.live, now, &mut TermBuf(&mut self.term_out), &mut TermBuf(&mut self.bt_out));
             // LINK-13.4: receive audio while the cable's session listens (the fake radio's: a tone)
             if self.ports.audio_wanted(now) != 0 {
@@ -1201,8 +1291,8 @@ impl SimCore {
         if self.off {
             // On: RAM is gone, so the app starts again from what the flash kept.
             let flash = std::mem::replace(&mut *self.store, FlashStore::mount(SimFlash::new(), Sample::new())).into_parts().0;
-            *self.store = FlashStore::mount(flash, Sample::new()); // the same place: the App's satellite source reads it
-            self.radio = FakeRadio::new();
+            *self.store = FlashStore::mount(flash, Self::extra(self.twin.is_some())); // the same place: the App's satellite source reads it
+            self.radio = Self::air(self.twin.is_some());
             self.app = power_on(&self.store, &mut self.radio);
             (self.off, self.boot_end) = (false, self.now + BOOT_MS);
             self.ports = Ports::new(); // the cable and Bluetooth start over too: Enter opens the terminal again
@@ -1242,8 +1332,8 @@ impl SimCore {
             self.cut_restart = false;
         }
         let flash = std::mem::replace(&mut *self.store, FlashStore::mount(SimFlash::new(), Sample::new())).into_parts().0;
-        *self.store = FlashStore::mount(flash, Sample::new()); // the same place: the App's satellite source reads it
-        self.radio = FakeRadio::new();
+        *self.store = FlashStore::mount(flash, Self::extra(self.twin.is_some())); // the same place: the App's satellite source reads it
+        self.radio = Self::air(self.twin.is_some());
         self.app = power_on(&self.store, &mut self.radio);
         (self.off, self.off_at, self.booting, self.boot_end) = (false, None, true, self.now + BOOT_MS);
         self.ports = Ports::new();
@@ -1529,6 +1619,21 @@ impl SimCore {
         unsafe { core::slice::from_raw_parts((&self.app as *const ferrite_app::App).cast::<u8>(), core::mem::size_of::<ferrite_app::App>()) }.to_vec()
     }
 
+    /// The panel's pixels as its memory holds them (RGB565, row by row); `fresh`: the same state drawn again from
+    /// scratch, where a stale pixel shows as a difference (the panel itself is drawn whole again on the next step).
+    pub fn panel(&mut self, fresh: bool) -> Vec<u16> {
+        let held = |l: &Counting| -> Vec<u16> { (0..H).flat_map(|y| (0..W).map(move |x| (x, y))).map(|(x, y)| l.fb.at(x, y)).collect() };
+        if !fresh || !self.live() {
+            return held(&self.lcd);
+        }
+        let mut other = Counting::new();
+        self.app.redraw_all();
+        ferrite_ui::widgets::clip_frame();
+        self.app.render(&mut other, &self.radio.live, &self.dev, &*self.store);
+        self.app.redraw_all(); // the App's record of what is drawn is the other panel's now
+        held(&other)
+    }
+
     /// The screen alone, 240 x 320, 0xRRGGBB (not dimmed when dark): for the goldens.
     pub fn screen_rgb(&self) -> Vec<u32> {
         let mut v = Vec::with_capacity((W * H) as usize);
@@ -1654,6 +1759,78 @@ mod tests {
         for t in (from..=to).step_by(20) {
             s.step(t);
         }
+    }
+
+    /// LINK-19.6: a simulator beside a real radio starts from the radio's flash and takes its world from the radio's
+    /// readback: the battery and a slot's signal as read, none of the sample's stations, the same picture each time.
+    #[test]
+    fn beside_a_radio_only_its_readback_is_heard() {
+        let img = SimCore::new(1, false).flash_image();
+        let go = |lines: &str| {
+            let mut s = SimCore::beside(img.clone());
+            s.twin_read(lines);
+            s.set_clock(1_798_000_000);
+            run(&mut s, 0, 6000);
+            s
+        };
+        let quiet = "power mv=7400 pct=37 low=0 cutoff=0 spkmic=0\ngps state=searching sats=0 clock=1 bt_on=0 bt=0\n\
+                     card A active=1 s=\"-121 dBm\" meter=1 rx=0 scan=0 kind=slot\n\
+                     card B active=0 s=\"-121 dBm\" meter=1 rx=0 scan=0 kind=slot\n";
+        let mut s = go(quiet);
+        assert_eq!(s.dev.battery_pct, 37);
+        assert!(s.radio.live.slots.iter().all(|l| !l.squelch_open), "no station of the sample's is on the air");
+        assert!(go(quiet).panel(false) == s.panel(false), "two runs, one picture");
+        let before = s.panel(false);
+        s.twin_read("card A active=1 s=\"S9\" meter=17 rx=1 scan=0 kind=slot\n");
+        run(&mut s, 6000, 7000);
+        assert!(s.radio.live.slots[0].squelch_open);
+        assert!(s.panel(false) != before, "the radio hears a station: so does the picture");
+        assert!(s.panel(false) == s.panel(true), "nothing stale: the same drawn from scratch");
+    }
+
+    /// GPS-3: beside a radio whose GPS is on and searching, the fixed position (0 6 9) stands in as on the radio (found by
+    /// the camera walk, Dec 23, 2026: the zones page said "no position" where the radio's said "within 50 km").
+    #[test]
+    fn beside_a_searching_radio_the_fixed_position_stands_in() {
+        let mut s = SimCore::beside(SimCore::new(1, false).flash_image());
+        s.twin_read("gps state=searching sats=0 clock=1 bt_on=0 bt=0\n");
+        run(&mut s, 0, 1000);
+        let here = ferrite_app::data::Pos { lat: 49_266_670, lon: -123_116_670 };
+        s.app.settings_mut().fixed_on = false;
+        run(&mut s, 1000, 2000);
+        assert_eq!(s.store.data().fix().map(|f| f.pos), None);
+        let set = s.app.settings_mut();
+        (set.fixed_on, set.fixed) = (true, here);
+        run(&mut s, 2000, 3000);
+        assert_eq!(s.store.data().fix().map(|f| f.pos), Some(here));
+    }
+
+    /// APRS-4, SSTV-1, SSTV-4: beside a radio, the stations it has stored are heard here too, their ages known once the
+    /// time is, and its SSTV screen opens on the newest picture it received (the camera walk, Dec 23, 2026: the
+    /// simulator showed "No stations heard yet" and the test card).
+    #[test]
+    fn a_radios_stored_stations_and_pictures_show_beside_it() {
+        use ferrite_core::{layout::SSTV, sstv};
+        let s = SimCore::new(1, false);
+        let mut st = ferrite_app::sample::Sample::new().station(0).unwrap();
+        for call in [&b"VA7E01"[..], b"VA7E02"] {
+            st.call = ferrite_ui::text::Buf::from(call);
+            assert!(s.store.heard_row(&st));
+        }
+        let mut img = s.flash_image();
+        let mut pics = vec![0xFFu8; SSTV.len()];
+        let at = (sstv::slot_addr(sstv::FIRST_RX) - SSTV.start) as usize;
+        let head = sstv::Header { complete: true, lines: Some(240), ..sstv::Header::receiving(8, 1_797_000_000, 44_647_500, 1) };
+        pics[at..at + sstv::HEADER_LEN].copy_from_slice(&head.encode());
+        img.extend(pics);
+        let mut s = SimCore::beside(img);
+        s.set_clock(1_798_000_000);
+        run(&mut s, 0, 3000);
+        assert_eq!(s.store.data().stations(), 2);
+        assert_eq!(s.store.data().station(0).unwrap().call.as_bytes(), b"VA7E02");
+        s.app.open(ferrite_app::screens::nav::Dest::Sstv);
+        run(&mut s, 3000, 3100);
+        assert_eq!(s.app.sstv.view, sstv::FIRST_RX);
     }
 
     /// LINK-58.1: the seeded sample's range presets hold their skipped frequencies, each within its range: none

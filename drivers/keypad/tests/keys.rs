@@ -59,6 +59,36 @@ fn matrix(b: &B) -> Matrix<Row, Col, Direct, 4, 4, 2> {
     )
 }
 
+/// The event kept, and taken.
+fn took(ev: &mut Vec<Event>, e: Event) -> bool {
+    ev.push(e);
+    true
+}
+
+/// KEY-25.1: a release (a PTT let go) the queue had no room for is offered on every tick until it is taken, once; a
+/// press after it waits its turn; a tap that came and went while the queue was full is neither pressed nor released.
+#[test]
+fn a_refused_release_is_offered_again() {
+    let mut k = Keys::new(2, 0, 0);
+    let mut ev = Vec::new();
+    (0..2).for_each(|_| k.tick(1 << 9, |e| took(&mut ev, e)));
+    assert_eq!(std::mem::take(&mut ev), [Event::Press(9)]);
+    let mut offered = 0;
+    for _ in 0..5 {
+        k.tick(1 << 3, |e| {
+            assert_eq!(e, Event::Release(9), "the release first");
+            offered += 1;
+            false
+        });
+    }
+    assert_eq!((offered, k.down()), (4, 1 << 9), "each tick from the second on; still down for the reader");
+    (0..3).for_each(|_| k.tick(1 << 3, |e| took(&mut ev, e)));
+    assert_eq!(std::mem::take(&mut ev), [Event::Release(9), Event::Press(3)], "then both, once");
+    (0..3).for_each(|_| k.tick(1 << 3 | 1 << 5, |_| false));
+    (0..3).for_each(|_| k.tick(1 << 3, |e| took(&mut ev, e)));
+    assert!(ev.is_empty() && k.down() == 1 << 3, "{ev:?}");
+}
+
 #[test]
 fn every_key_scans_to_its_code() {
     let b: B = Rc::new(RefCell::new(Board { direct: vec![false, false], ..Default::default() }));
@@ -89,27 +119,27 @@ fn debounce_long_press_and_repeat() {
     let mut k = Keys::new(2, 50, 10);
     let mut ev = Vec::new();
     // A one-tick glitch: ignored.
-    k.tick(1 << 5, |e| ev.push(e));
-    k.tick(0, |e| ev.push(e));
+    k.tick(1 << 5, |e| took(&mut ev, e));
+    k.tick(0, |e| took(&mut ev, e));
     assert!(ev.is_empty());
     // Press: reported on the second agreeing scan.
-    k.tick(1 << 5, |e| ev.push(e));
-    k.tick(1 << 5, |e| ev.push(e));
+    k.tick(1 << 5, |e| took(&mut ev, e));
+    k.tick(1 << 5, |e| took(&mut ev, e));
     assert_eq!(ev, vec![Event::Press(5)]);
     ev.clear();
     for _ in 0..80 {
-        k.tick(1 << 5, |e| ev.push(e));
+        k.tick(1 << 5, |e| took(&mut ev, e));
     }
     // Long at 50 ticks held, then repeats every 10.
     assert_eq!(ev, vec![Event::Long(5), Event::Repeat(5), Event::Repeat(5), Event::Repeat(5)]);
     ev.clear();
-    k.tick(0, |e| ev.push(e));
-    k.tick(0, |e| ev.push(e));
+    k.tick(0, |e| took(&mut ev, e));
+    k.tick(0, |e| took(&mut ev, e));
     assert_eq!(ev, vec![Event::Release(5)]);
     // Two keys together: presses, but no long press for a chord.
     ev.clear();
     for _ in 0..100 {
-        k.tick(1 << 1 | 1 << 2, |e| ev.push(e));
+        k.tick(1 << 1 | 1 << 2, |e| took(&mut ev, e));
     }
     assert_eq!(ev, vec![Event::Press(1), Event::Press(2)]);
 }
@@ -163,15 +193,15 @@ fn zero_debounce_no_long_no_repeat() {
     let mut k = Keys::new(0, 0, 0);
     let mut ev = Vec::new();
     assert_eq!(k.down(), 0);
-    k.tick(1 << 7, |e| ev.push(e));
+    k.tick(1 << 7, |e| took(&mut ev, e));
     assert_eq!(ev, vec![Event::Press(7)]);
     assert_eq!(k.down(), 1 << 7);
     for _ in 0..200 {
-        k.tick(1 << 7, |e| ev.push(e));
+        k.tick(1 << 7, |e| took(&mut ev, e));
     }
     assert_eq!(ev, vec![Event::Press(7)]);
     // A change of keys in one scan: the release comes before the press.
-    k.tick(1 << 2, |e| ev.push(e));
+    k.tick(1 << 2, |e| took(&mut ev, e));
     assert_eq!(ev[1..], [Event::Release(7), Event::Press(2)]);
     assert_eq!(k.down(), 1 << 2);
 }
@@ -182,7 +212,7 @@ fn long_press_without_repeat() {
     let mut k = Keys::new(1, 5, 0);
     let mut ev = Vec::new();
     for _ in 0..50 {
-        k.tick(1 << 0, |e| ev.push(e));
+        k.tick(1 << 0, |e| took(&mut ev, e));
     }
     assert_eq!(ev, vec![Event::Press(0), Event::Long(0)]);
 }

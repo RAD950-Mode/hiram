@@ -209,11 +209,14 @@ impl View for Contacts {
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let data = cx.store.data();
-        app.page(lcd, 0u8);
-        if !app.gate((self, data.version())) {
+        let n = data.contacts();
+        // DISP-31: the last contact deleted took its row and the heading with it
+        app.page(lcd, n == 0);
+        // (the distances: the fix to ~100 m, the units)
+        let fix = data.fix().map(|f| (f.pos.lat / 10_000, f.pos.lon / 10_000));
+        if !app.gate((self, data.version(), fix, app.set.units)) {
             return;
         }
-        let n = data.contacts();
         if n == 0 {
             return app.empty(lcd, b"No contacts", b"# adds one");
         }

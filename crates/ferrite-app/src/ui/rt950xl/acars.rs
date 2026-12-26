@@ -117,7 +117,7 @@ pub(crate) fn render_detail(this: Acars, app: &mut App, lcd: &mut impl Panel, cx
     // Heard: the clock time (else how long ago) and the frequency
     let (mut when, mut f) = (Buf::<12>::new(), Buf::<16>::new());
     if cx.dev.clock_min.is_some() {
-        clock_text(cx.dev.clock_min, age, &mut when);
+        clock_text(cx.dev.clock_min, app.clock_age(m.at_s), &mut when);
     } else {
         age_text(age, &mut when);
         when.push(b" ago");

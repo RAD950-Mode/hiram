@@ -134,6 +134,8 @@ pub enum Event {
 pub struct TxSeq {
     /// Keyed since (ms), and what.
     since: Option<(u32, Kind)>,
+    /// The repeater keyed it ([`TxSeq::key_xb`]): no PTT to let go after its timeout.
+    relay: bool,
     alerted: bool,
     /// TX-38.1's warning given this transmission.
     duty_warned: bool,
@@ -154,7 +156,7 @@ pub struct TxSeq {
 
 impl TxSeq {
     pub const fn new() -> Self {
-        TxSeq { since: None, alerted: false, duty_warned: false, held: false, last_id: None, duty: 0, duty_at: 0, hot: false, weight: 4, batt_low: None }
+        TxSeq { since: None, relay: false, alerted: false, duty_warned: false, held: false, last_id: None, duty: 0, duty_at: 0, hot: false, weight: 4, batt_low: None }
     }
 
     pub fn keyed(&self) -> bool {
@@ -219,16 +221,24 @@ impl TxSeq {
     pub fn key_gated(&mut self, r: &Req, mic_off: bool, path: &mut Path, now: u32, out: &mut Steps) -> Result<(), Refusal> {
         let mic_off = mic_off && r.person && r.kind == Kind::Voice;
         self.check(r, path, now)?;
-        path.key_up_gated(Sel::tx(r.tx), mic_off, now, out).map_err(|b| match b {
-            Blocked::Keyed => Refusal::InProgress,
-            Blocked::NeedsRelay | Blocked::TooOften => Refusal::RelayMismatch,
-        })?;
+        let k = path.key_up_gated(Sel::tx(r.tx), mic_off, now, out);
+        self.begun(r, k, now)?;
         // TX audit F6: a data burst (APRS, KISS: AFSK from DAC1) with the audio stage on, as stock sets PB8 before
         // its AFSK (0x080091BC); it stays on to the unkey.
         if r.kind == Kind::Data {
             out.push(Act::Stage);
         }
-        self.since = Some((now, r.kind));
+        Ok(())
+    }
+
+    /// What the path machine said to a key-up: the refusal it is to the user, or the transmission begun.
+    #[inline(never)]
+    fn begun(&mut self, r: &Req, k: Result<(), Blocked>, now: u32) -> Result<(), Refusal> {
+        k.map_err(|b| match b {
+            Blocked::Keyed => Refusal::InProgress,
+            Blocked::NeedsRelay | Blocked::TooOften => Refusal::RelayMismatch,
+        })?;
+        (self.since, self.relay) = (Some((now, r.kind)), false);
         self.weight = DUTY_WEIGHT[r.power.min(2) as usize] as u8;
         (self.alerted, self.duty_warned, self.batt_low) = (false, false, None);
         Ok(())
@@ -241,13 +251,9 @@ impl TxSeq {
     /// repeater asks for it, and is refused on an emergency frequency.
     pub fn key_xb(&mut self, r: &Req, path: &mut Path, now: u32, out: &mut Steps) -> Result<(), Refusal> {
         self.check(r, path, now)?;
-        path.key_up_xb(Sel::rx(r.rx), Sel::tx(r.tx), now, out).map_err(|b| match b {
-            Blocked::Keyed => Refusal::InProgress,
-            Blocked::NeedsRelay | Blocked::TooOften => Refusal::RelayMismatch,
-        })?;
-        self.since = Some((now, r.kind));
-        self.weight = DUTY_WEIGHT[r.power.min(2) as usize] as u8;
-        (self.alerted, self.duty_warned, self.batt_low) = (false, false, None);
+        let k = path.key_up_xb(Sel::rx(r.rx), Sel::tx(r.tx), now, out);
+        self.begun(r, k, now)?;
+        self.relay = true;
         Ok(())
     }
 
@@ -255,14 +261,8 @@ impl TxSeq {
     /// the downlink's chip left receiving (`r.rx`, its receiver selected first). A person's voice key-up.
     pub fn key_fd(&mut self, r: &Req, path: &mut Path, now: u32, out: &mut Steps) -> Result<(), Refusal> {
         self.check(r, path, now)?;
-        path.key_up_fd(Sel::rx(r.rx), Sel::tx(r.tx), now, out).map_err(|b| match b {
-            Blocked::Keyed => Refusal::InProgress,
-            Blocked::NeedsRelay | Blocked::TooOften => Refusal::RelayMismatch,
-        })?;
-        self.since = Some((now, r.kind));
-        self.weight = DUTY_WEIGHT[r.power.min(2) as usize] as u8;
-        (self.alerted, self.duty_warned, self.batt_low) = (false, false, None);
-        Ok(())
+        let k = path.key_up_fd(Sel::rx(r.rx), Sel::tx(r.tx), now, out);
+        self.begun(r, k, now)
     }
 
     /// Every PTT input released (TX-25): unkey if keyed, and a timed-out PTT may key again.
@@ -348,7 +348,8 @@ impl TxSeq {
         let on = now.wrapping_sub(t0);
         let limit = cfg.timeout_s.clamp(30, 600) as u32 * 1000;
         let ev = if on >= limit {
-            self.held = true;
+            // the repeater's side waits for its squelch to close instead (XB-9, `Repeater::cut`)
+            self.held = !self.relay;
             Event::Timeout
         } else if self.hot {
             Event::Hot
@@ -758,6 +759,23 @@ mod tests {
         t.release(&cfg, &mut path, now, &mut Steps::default());
         assert!(path.keyed().is_none() && rep.from().is_none());
         assert_eq!(path.rx(Rx::Bk(Sel::rx(f[1])), Cause::Auto, now, &mut Steps::default()), Ok(()), "hopping resumes");
+    }
+
+    /// XB-9: a pass the engine's own limit ends (the repeater's timeout at 10 min is the same 600 s) doesn't wait for a
+    /// PTT nobody holds: the next pass keys. A person's timed-out PTT still has to be let go (TX-30).
+    #[test]
+    fn a_timed_out_pass_doesnt_stop_the_repeater() {
+        let f = [mhz(145) + 49_500, mhz(446) + 47_500];
+        let cfg = Cfg { timeout_s: 600, prealert_s: 0, end_tone: false, cw_id: false, cw_each: true, tail: false };
+        for relay in [true, false] {
+            let (mut path, mut t) = (rx_on(f[0]), TxSeq::new());
+            let r = Req { tx: f[1], rx: f[0], person: !relay, power: 0, ..req(f[1]) };
+            let key = |t: &mut TxSeq, path: &mut Path, now| if relay { t.key_xb(&r, path, now, &mut Steps::default()) } else { t.key(&r, path, now, &mut Steps::default()) };
+            key(&mut t, &mut path, 0).unwrap();
+            assert_eq!(t.tick(&cfg, true, &mut path, 600_000, &mut Steps::default()), Some(Event::Timeout));
+            let again = key(&mut t, &mut path, 700_000);
+            assert_eq!(again, if relay { Ok(()) } else { Err(Refusal::ReleasePtt) }, "relay {relay}");
+        }
     }
 
     /// XB-6: a crossband key-up with both sides on one chip passes the checks but not the path: refused as

@@ -89,7 +89,7 @@ impl View for AutoReply {
     fn render(self, app: &mut App, lcd: &mut impl Panel, _: &Cx<impl ChannelStore>) {
         app.page(lcd, 0u8);
         let c = *app.aprs_cfg();
-        app.list_head(lcd, b"Answers messages to you", b"");
+        app.list_head(lcd, crate::screens::geometry::autoreply::HEAD, b"");
         let to: &[u8] = match c.reply_to_text() {
             b"" | b"*" => b"Everyone (*)",
             t => t,

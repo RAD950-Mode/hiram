@@ -80,7 +80,8 @@ fn owner_lines(app: &App, lcd: &mut impl Panel) {
             continue;
         }
         let (f, step) = if k == 0 { (&TITLE, 21) } else { (&BODY_B, 19) };
-        lcd.text4_aligned(W / 2, y, Align::Center, w::fit(line, f, W - 20), f, TEXT, BG);
+        // (17 rows up: the title's line box would cut the heading's comma)
+        w::field(lcd, 10, W - 20, y - 17, y + 4, y, w::fit(line, f, W - 20), &w::st(f, TEXT, BG, Align::Center));
         y += step;
     }
 }

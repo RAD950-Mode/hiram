@@ -126,7 +126,8 @@ fn entry_four_mhz_digits_and_the_ends() {
     type_in(&mut t, "129");
     assert_eq!(hints(&t)[0], ("*", "Point"));
     type_in(&mut t, "*");
-    assert_eq!(hints(&t)[0], ("*", "again: 4-digit MHz"));
+    let xl = ferrite_ui::fonts::LARGE && ferrite_ui::panel::W < 320; // (Ferrite XL's bar: a shorter word, no room for the range)
+    assert_eq!(hints(&t)[0], ("*", if xl { "4 digits" } else { "again: 4-digit MHz" }));
     let fits = |t: &mut T| {
         let h = hints(t);
         let w = ferrite_ui::widgets::hint_width(&mut ferrite_ui::fb::FrameBuffer::new(), &h);
@@ -134,7 +135,7 @@ fn entry_four_mhz_digits_and_the_ends() {
     };
     fits(&mut t);
     type_in(&mut t, "*");
-    assert_eq!(hints(&t)[0], ("0-9", "1290-1299 MHz"));
+    assert_eq!(hints(&t)[0], if xl { ("BACK", "Del") } else { ("0-9", "1290-1299 MHz") });
     fits(&mut t);
     type_in(&mut t, "6");
     assert_eq!(hints(&t)[0], ("*", "Point"));

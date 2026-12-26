@@ -11,7 +11,7 @@ pub(super) fn render(this: SmartBeacon, app: &mut App, lcd: &mut impl Panel) {
     app.page(lcd, 0u8);
     let c = *app.aprs_cfg();
     let v = c.sb_values();
-    app.list_head(lcd, b"Smart beacons", if c.smart() { b"" } else { b"not in use" });
+    app.list_head(lcd, b"Smart beacons", if c.smart() { b"" } else { if const { ferrite_ui::fonts::LARGE } { b"unused" } else { b"not in use" } });
     app.row1(lcd, 0, b"Preset", SB_NAMES[c.sb_preset as usize % SB_NAMES.len()].as_bytes(), c.sb_preset != 0, this.row == 0, false);
     let mut b = Buf::<40>::new();
     for (i, name) in NAMES.iter().enumerate() {

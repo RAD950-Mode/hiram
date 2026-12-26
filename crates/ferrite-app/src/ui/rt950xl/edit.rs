@@ -21,7 +21,7 @@ pub(super) fn render(this: Edit, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
         let hw = W - 8 - tw - 8 - 29;
         w::badge(lcd, 7, 26, a, true, BG);
         w::field(lcd, 7 + w::BADGE, 29 - 7 - w::BADGE, 24, 46, 41, b"", const { &w::st(&BODY, SUB, BG, Align::Left) });
-        w::field(lcd, 29, hw, 24, 46, 41, w::fit(head.as_bytes(), &BODY, hw), const { &w::st(&BODY, SUB, BG, Align::Left) }); // HOME-4.3
+        w::field(lcd, 29, hw, 24, 46, 41, w::fit_name(crate::screens::xl::no_lead(head.as_bytes(), &BODY, hw), &BODY, hw), const { &w::st(&BODY, SUB, BG, Align::Left) }); // HOME-4.3
         w::tag(lcd, W - 8, 25, b"EDIT", BLUE, BG); // EDIT-1
     }
     let f = app.label(a, app.shown_freq(a, live)); // VFO-18.2: the 8.33 kHz channel name
@@ -54,7 +54,9 @@ pub(super) fn render(this: Edit, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
                 b.push(GRID[cell as usize].label().as_bytes());
                 b.push(b": ");
                 b.push(t.as_bytes());
-                w::field(lcd, 7, W - 14, NOTE_Y, NOTE_Y + 22, NOTE_Y + 17, w::fit(b.as_bytes(), &BODY, W - 14), const { &w::st(&BODY, AMBER, BG, Align::Left) });
+                // (a long reason without the setting's name: the cell is the focused one)
+                let b = if text4_width(b.as_bytes(), &BODY) > W - 14 { t.as_bytes() } else { b.as_bytes() };
+                w::field(lcd, 7, W - 14, NOTE_Y, NOTE_Y + 22, NOTE_Y + 17, w::fit_name(b, &BODY, W - 14), const { &w::st(&BODY, AMBER, BG, Align::Left) });
             }
             None if vfo => w::key_line(lcd, 7, W - 7, NOTE_Y + 17, "Hold 9", "save it", BG),
             None => w::key_line(lcd, 7, W - 7, NOTE_Y + 17, "Hold 0", "home channel", BG),

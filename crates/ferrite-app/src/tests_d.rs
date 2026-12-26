@@ -892,6 +892,28 @@ fn pin_change_and_off() {
     assert_eq!(t.app.settings().pin_mode, 0);
 }
 
+/// EDIT-4: \* puts back the channel it was, whatever its number (4,000 of them, CHAN-1): the undo record kept 10 bits,
+/// so a change undone on number 3456 was saved to 384, over whatever was there, with other tones' bits set.
+#[test]
+fn undo_keeps_a_high_channel_number() {
+    let mut t = T::new();
+    let st = store();
+    let z = (0..16).find(|&z| st.zone_at(z, 0).is_some_and(|c| !c.is_hf())).unwrap();
+    t.app.set_channel(0, z, 0, &st);
+    let ch = t.app.slots[0].ch.as_mut().unwrap();
+    ch.num = 3456;
+    let was = *ch;
+    t.open(Dest::Tones);
+    t.tap(Key::Down); // from TX to the end tone
+    t.knob(6);
+    assert_eq!(t.app.slot(0).ch.unwrap().end_tone(), 6);
+    while t.app.pop_write().is_some() {}
+    t.tap(Key::Star);
+    let c = t.app.slot(0).ch.unwrap();
+    assert_eq!((c.num, c.tones, c.flags), (3456, was.tones, was.flags));
+    assert!(matches!(t.app.pop_write(), Some(crate::chan::ChanWrite::Put { ch, from: None }) if ch.num == 3456), "saved where it was");
+}
+
 /// Decision 86: on a channel the tone picker goes on to the channel's end tone and tail; the knob sets them, the
 /// channel is saved with them, \* undoes, and # is Global.
 #[test]

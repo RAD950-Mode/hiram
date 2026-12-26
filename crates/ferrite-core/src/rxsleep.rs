@@ -168,9 +168,41 @@ impl RxSleep {
     }
 }
 
+/// Decision 163: when the Radio task wakes for Battery Save's `deadline` or its tick (`tick`, None while asleep), in
+/// its ms clock. A deadline at or before the last tick's start (`started`) is one that tick didn't step (it returned
+/// early: HF mode, keyed, the counter, the strip held on a call), so waiting on it again would fire at once and run a
+/// whole tick every 1 ms above the UI; the tick's own time stands then. Asleep with no tick, the deadline always
+/// counts: it's what wakes the receiver.
+pub fn wake(started: u64, deadline: Option<u64>, tick: Option<u64>) -> u64 {
+    match (deadline, tick) {
+        (Some(d), Some(t)) if d > started => d.min(t),
+        (_, Some(t)) => t,
+        (d, None) => d.unwrap_or(u64::MAX),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Decision 163: a tick that never steps Battery Save (keyed from home, the counter, the strip held on a call)
+    /// keeps its own 10 ms period after the 10 s hold runs out; one that does wakes on the deadline.
+    #[test]
+    fn a_stale_deadline_is_not_waited_on() {
+        let s = RxSleep::new(Level::L1, 0);
+        let (mut started, mut ticked, mut ticks) = (0u64, 0u64, 0u32);
+        while ticked < HOLD_MS + 10_000 {
+            // the firmware's floor: never sooner than 1 ms from now
+            started = wake(started, s.deadline(), Some(ticked + 10)).max(ticked + 1);
+            ticked = started + 1;
+            ticks += 1;
+        }
+        assert!(ticks as u64 <= (HOLD_MS + 10_000) / 11 + 2, "{ticks} ticks in 20 s: spinning");
+        assert_eq!(wake(100, Some(105), Some(110)), 105, "still ahead: waited on");
+        assert_eq!(wake(100, Some(100), Some(110)), 110, "reached and not moved: the tick");
+        assert_eq!(wake(100, Some(90), None), 90, "asleep: always");
+        assert_eq!(wake(100, None, None), u64::MAX);
+    }
 
     /// Runs `ms` of time in 10 ms ticks; returns the ms spent awake.
     fn run(s: &mut RxSleep, from: u64, ms: u64, busy: bool) -> u64 {

@@ -31,7 +31,7 @@ pub(crate) fn editor_head(app: &mut App, lcd: &mut impl Panel, _cx: &Cx<impl Cha
         w::field(lcd, EH.3 - 4, 4, EH.0, EH.1, EH.2, b"", const { &w::st(&BODY, SUB, BG, Align::Left) });
         // the frequency right after the head, whose width varies: "VFO · Airband" is 91 px (ferrite#144: a
         // fixed 66 cut it); "1300.000 00" still fits before the mode
-        let fx = EH.3 + text4_width(head.as_bytes(), &BODY).clamp(HC.0, HC.1) + HEAD_PAD;
+        let fx = EH.3 + (text4_width(head.as_bytes(), &BODY) + 7).clamp(HC.0, HC.1) + HEAD_PAD;
         w::field(lcd, EH.3, fx - EH.3, EH.0, EH.1, EH.2, head.as_bytes(), const { &w::st(&BODY, SUB, BG, Align::Left) });
         let mut fb = [0u8; 16];
         let n = ferrite_core::freq::format(f, &mut fb);

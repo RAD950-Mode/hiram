@@ -53,7 +53,7 @@ fn init_once() {
     while rd(ADC_CTRL2) & ADC_CTRL2_ADCAL != 0 {}
 }
 
-/// One conversion, 12 bits, ~65 us; 0 if the ADC does not answer within 1 s. Through the preempted group, so it
+/// One conversion, 12 bits, ~65 us; 0 if the ADC does not answer within 10 ms. Through the preempted group, so it
 /// works the same while the audio capture owns the ordinary group (`super::audio`).
 pub fn read(ch: u32) -> u16 {
     super::audio::read_preempted(ch)

@@ -222,10 +222,13 @@ def quick_menu(t):
     """Hold * on home: the quick menu (PTT A Reverse, PTT B Night/day, PF1 GPS, PF2 Bluetooth, Knob
     Brightness); the knob changes the brightness, PF1 steps GPS (off, auto, on); BACK closes it. Not while scanning."""
     u = t.press("STAR", long=True)
-    t.eq([q[:2] for q in u.qmenu], [["Knob", "Brightness"], ["PTT A", "Reverse"], ["PTT B", "Night/day"],
-                                     ["PF1", "GPS"], ["PF2", "Bluetooth"]], "the quick menu, the knob first (HOME-17.1)")
+    rows = [["Knob", "Brightness"], ["PTT A", "Reverse"], ["PTT B", "Night/day"], ["PF1", "GPS"], ["PF2", "Bluetooth"]]
+    if t.radio == "rm08":
+        del rows[2]  # it has no PTT B
+    t.eq([q[:2] for q in u.qmenu], rows, "the quick menu, the knob first (HOME-17.1)")
+    gps = rows.index(["PF1", "GPS"])
     b0 = int(u.qmenu[0][2])
-    g0 = u.qmenu[3][2]
+    g0 = u.qmenu[gps][2]
     u = t.knob(-1)
     t.eq(int(u.qmenu[0][2]), b0 - 1, "the knob: brightness")
     t.eq(t.get("0 7 4 2"), str(b0 - 1), "the setting follows")
@@ -233,12 +236,12 @@ def quick_menu(t):
     t.eq(int(u.qmenu[0][2]), b0, "and back")
     # GPS-1: PF1 steps 0 6 1 through Off, Auto and On, so three presses come back.
     u = t.keys("SIDE1")
-    t.check(u.qmenu and u.qmenu[3][2] != g0, "PF1 stepped GPS", u.qmenu)
-    t.check(u.qmenu[3][2] in ("off", "auto", "on"), "PF1: off, auto or on", u.qmenu)
+    t.check(u.qmenu and u.qmenu[gps][2] != g0, "PF1 stepped GPS", u.qmenu)
+    t.check(u.qmenu[gps][2] in ("off", "auto", "on"), "PF1: off, auto or on", u.qmenu)
     u = t.keys("SIDE1")
-    t.check(u.qmenu[3][2] not in (g0, ""), "PF1 again: the third state", u.qmenu)
+    t.check(u.qmenu[gps][2] not in (g0, ""), "PF1 again: the third state", u.qmenu)
     u = t.keys("SIDE1")
-    t.eq(u.qmenu[3][2], g0, "PF1 a third time: GPS back")
+    t.eq(u.qmenu[gps][2], g0, "PF1 a third time: GPS back")
     u = t.keys("BACK")
     t.eq(u.qmenu, [], "BACK closes it")
     t.eq(u.id, "Home", "still home")

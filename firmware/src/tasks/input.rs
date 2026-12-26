@@ -87,9 +87,9 @@ pub async fn task() {
                     raw |= 1 << code;
                 }
             }
-            keys.tick(raw, |e| {
-                let _ = INPUT.try_send(Input::Key(e));
-            });
+            // KEY-25.1: a full queue (the UI busy, the knob spun) is tried again on the next poll: a PTT release is
+            // never lost
+            keys.tick(raw, |e| INPUT.try_send(Input::Key(e)).is_ok());
             acc_poll(&mut acc, &mut told);
         }
         let step = if slow { DARK_MS } else { KNOB_MS };

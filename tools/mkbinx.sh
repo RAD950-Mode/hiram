@@ -1,8 +1,8 @@
 #!/bin/sh
 # Build and pack a Ferrite image for the RM-08's stock bootloader (.binX, Radtel's USB HID flasher's file), the sibling
-# of tools/mkbtf.sh (the RT-950 Pro's .btf). The RM-08's transmit builds are dry only (TX-48,
-# `ferrite_core::model::DRY_ONLY`): the whole transmit flow runs, but the transmit enable (PE6) and the TX selects
-# never go high and no BK4829 enters transmit (`ferrite_radio::dry`, `hal::gpio::Pin::set`). Nothing radiates.
+# of tools/mkbtf.sh (the RT-950 Pro's .btf). The RM-08's tx build TRANSMITS
+# (since Dec 15, 2026). Only tx-ui is dry (TX-48, `ferrite_core::model::DRY_ONLY`): there the whole transmit flow runs,
+# but the transmit enable (PE6) and the TX selects never go high and no BK4829 enters transmit.
 #
 #   tools/mkbinx.sh            # target/ferrite-rm08.binX, the receive build (`cargo fw --no-default-features --features
 #                              # radio-rm08,sat-predict`: no vt100 pages on the RM-08, decided Dec 8, 2026, for flash)
@@ -15,11 +15,13 @@
 #                              # SPI data and the clean install's erase, over USB HID); checked by
 #                              # tools/restorer_check.py (SPI writes only behind the guard over WRITABLE, no MCU flash
 #                              # write, no UART), and under the stock app's end as the reader
-#   tools/mkbinx.sh tx         # target/ferrite-rm08-tx.binX: the transmit build, dry only (Dry TX always on)
-#   tools/mkbinx.sh tx-bench   # target/ferrite-rm08-txbench.binX: the RM-08's tx-bench, dry only: the transmit build
+#   tools/mkbinx.sh tx         # target/ferrite-rm08-tx.binX: the transmit build: it transmits
+#   tools/mkbinx.sh tx-bench   # target/ferrite-rm08-txbench.binX: the RM-08's tx-bench: the transmit build
 #                              # with the cable log on USB's console (the key-up's steps, the path selects held back).
 #                              # The full bench set (`tx-bench`: the bench commands, line commands) is 76 KB past the
 #                              # RM-08's 944 KB, so it carries the cable log only (6.8 KB spare, Dec 8, 2026)
+#   tools/mkbinx.sh tx-ui      # target/ferrite-rm08-txui.binX: the screen test build: tx with the screen's readback for
+#                              # tools/camera.py and tools/uitest.py, never able to transmit (dry only, TX-48)
 #   just image receive rm08    # the same through just (`just image bringup rm08`, `just image reader rm08`)
 #
 # Every RM-08 build writes the SPI flash only inside ferrite_core::layout::WRITABLE (the RT-950 Pro's layout 3; the
@@ -53,7 +55,8 @@ case "$1" in
             elf=target/thumbv7em-none-eabihf/release/ferrite-restorer ;;
     tx) name=ferrite-rm08-tx build="fw --features tx,$rm08" ;;
     tx-bench) name=ferrite-rm08-txbench build="fw --features tx,cable-log,$rm08" ;;
-    *) echo "usage: $0 [receive | bringup | tx | tx-bench | reader | restorer]" >&2; exit 2 ;;
+    tx-ui) name=ferrite-rm08-txui build="fw --features tx,screen-test,$rm08" ;;
+    *) echo "usage: $0 [receive | bringup | tx | tx-bench | tx-ui | reader | restorer]" >&2; exit 2 ;;
 esac
 cargo $build
 bin=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/host: //p')/bin

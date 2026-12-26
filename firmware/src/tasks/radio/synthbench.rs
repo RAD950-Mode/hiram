@@ -25,7 +25,7 @@ impl Radio {
             return DebugAns::Refused("that chip isn't transmit's: key up first, then synthfsk");
         }
         let wide = !self.tx.narrow;
-        let mut bk = self.chip(n);
+        let bk = self.chip(n);
         let f0 = bk.freq();
         let saved = [0x70u8, 0x71, 0x47, 0x7E, 0x29, 0x2B, 0x40].map(|r| (r, bk.read(r)));
         let get = |r: u8| saved.iter().find(|s| s.0 == r).map_or(0, |s| s.1);

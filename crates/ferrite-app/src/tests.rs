@@ -186,10 +186,32 @@ fn ram_is_small() {
     // (DEC-4.3: 16 hashes and their times, 96 bytes) and the pages hidden (DEC-20.1: 2 bytes), 104 with padding, to
     // 2392; an ACARS scan's state (ACARS-12, decision 490: its place and frequency, the frame count and three
     // times, 20 bytes) and your own ACARS frequency picked (ACARS-3.2: 4 bytes; the list stays in flash), 24, to 2416;
+    // the newest page's capcode's name for C's card (DEC-24.1: 13 bytes; the names stay in flash), 24 with padding,
+    // to 2440; the active channel's place on home, found once, not per frame (HOME-19: 12 bytes), 16 with padding,
+    // to 2456; the channel last used in the 8 most recent zones (CHAN-11.1: 6 bytes each), to 2504; the inbox's
+    // pages counted once per data version (INBOX-6.2: 8 bytes), to 2512; the APRS settings' 70 cm frequency
+    // (APRS-15.4: 2 bytes) and smart beaconing's preset and values (APRS-24.2: 8 bytes), 16 with padding, to 2528;
+    // 0 7 3 5's Auto (the RM-08's drive view: moving or not, and since when, 4 bytes) and Speaker mic gain in the
+    // settings (VOX-15.4: 1 byte), 8 with padding, to 2536; the help card's page in a split help (HELP-3: Ferrite
+    // XL's 16 px help over pages, 1 byte), 8 with padding, to 2544; the message card's message and its wait for
+    // home (APRS-6.6: the sender, 10 bytes, the text, 67, and a flag), 80 with padding, to 2624; each VFO's mode per
+    // band (VFO-1.1: 4 bytes a slot), 16 with padding, to 2640; Hybrid mode's AX.25 frames (LINK-83: one frame each
+    // way, 328 bytes each, with its length and which frame it is), 680, to 3320; the callsign last logged from CW and
+    // when (DEC-25.3: a hash and a time, 8), to 3328; each VFO's step per band, kept until power off (VFO-1.2: 4 bytes
+    // a slot), 16 with padding, to 3344
+    // APRS chat (APRS-61: which of the 496 messages are each station's newest and which are in the open conversation, 62
+    // bytes each, the counts and the station, 48): 160 with the pages' newest one.
+    // The RM-08's Bluetooth group (`bt-audio`): the module's state and the ten devices a search found (352 bytes).
+    // The RM-08's keys: when home was last left, for short EXIT's A/B on a settled home (4 bytes), 8 with padding.
+    // Fox hunt (MENU 0 4 7): its history (one byte a graph column, 224) and the rest (the column filling, the peak,
+    // the level now, two times: 13): 240 with padding.
+    // The nearest waypoint kept per fix (GPS-15.4: 14 bytes), 8 more with the padding there was.
+    // The link's band scope (LINK-84.1: a head's step and bars, 4 bytes): 8 with padding on the RM-08, in what padding
+    // there was elsewhere.
     let most = if cfg!(feature = "flavour-hiram") {
-        5200
+        5400
     } else {
-        2664 + 680 + 240 + if cfg!(feature = "bt-audio") { 352 } else { 0 } + if ferrite_core::model::MODEL.id == 2 { 8 } else { 0 }
+        2664 + 680 + 240 + 160 + 8 + if cfg!(feature = "bt-audio") { 352 } else { 0 } + if ferrite_core::model::MODEL.id == 2 { 16 } else { 0 }
     };
     assert!(n <= most, "App is {n} bytes (limit {most})");
     let s = core::mem::size_of::<crate::settings::Settings>();
@@ -756,7 +778,7 @@ fn every_destination_draws() {
         }
     }
     let ids: std::collections::BTreeSet<_> = ALL.iter().map(|d| d.info().2).collect();
-    assert_eq!(ids.len(), 71, "one inventory ID per destination ((B27 fox hunt: MENU 0 4 7; P1 talk permit: TONE-21; B26 ACARS: decision 454; B25 SSTV: decision 403; B11 FM broadcast: decision 352; groups and lists share D3; B16 weather radio removed: decision 63; C7 sensor reader: decision 75; D18-D20 approvals: decision 104; C5a contacts: decision 226; C3a sent beacons: APRS-53; C3b traffic: APRS-59; C19 FM presets: decision 258; D25 finish the update: decision 333; B22 satellites: chapter 28a; A16b auto reply: APRS-57; A16c smart beacon: APRS-24.2)");
+    assert_eq!(ids.len(), 72, "one inventory ID per destination ((B27 fox hunt: MENU 0 4 7; P1 talk permit: TONE-21; B26 ACARS: decision 454; B25 SSTV: decision 403; B11 FM broadcast: decision 352; groups and lists share D3; B16 weather radio removed: decision 63; C7 sensor reader: decision 75; D18-D20 approvals: decision 104; C5a contacts: decision 226; C3a sent beacons: APRS-53; C3b traffic: APRS-59; C3c map: APRS-60; C19 FM presets: decision 258; D25 finish the update: decision 333; B22 satellites: chapter 28a; A16b auto reply: APRS-57; A16c smart beacon: APRS-24.2)");
 }
 
 /// DISP-8: text contrast in every theme, as drawn (the harnesses' audit, its random walks and named states).
@@ -772,6 +794,7 @@ mod sound_vox;
 mod slotctl;
 /// DISP-29: what redraws cost.
 mod redraw_cost;
+mod screen_commands;
 
 fn count_px(fb: &FrameBuffer, y0: i32, y1: i32, f: impl Fn(u16) -> bool) -> usize {
     (y0..y1).flat_map(|y| (0..ferrite_ui::panel::W).map(move |x| (x, y))).filter(|&(x, y)| f(fb.at(x, y))).count()
@@ -1424,8 +1447,9 @@ fn arrows_are_the_knob() {
     assert_ne!(a.app.slot(0).freq(), b.app.slot(0).freq(), "home: ◀▶ step the band, the knob the frequency");
 }
 
-/// An expected readback text with its `hints "KEY" "label" ...` keys as this radio's screen prints them
-/// (`ferrite_ui::widgets::shown_key`; the readback's `<>` is the arrows' key): tests write the RT-950's names.
+/// An expected readback text with its `hints "KEY" "label" ...` as this radio's screen prints them: its keys
+/// (`ferrite_ui::widgets::shown_key`), and in Ferrite Large's bar its shorter words and the pairs with room
+/// (`screens::hintplan`, so a test gives a set whole): tests write the RT-950's.
 pub(crate) fn shown_hints(text: &str) -> std::string::String {
     // a `hints` line, or a text of its pairs alone (`"OK" "Turn off"`)
     let at = match text.find("hints ") {
@@ -1434,24 +1458,17 @@ pub(crate) fn shown_hints(text: &str) -> std::string::String {
         None => return text.into(),
     };
     let (head, tail) = text.split_at(at);
-    let mut out = std::string::String::from(head);
-    let mut rest = tail;
-    let mut n = 0;
-    while let Some(open) = rest.find('"') {
-        let Some(close) = rest[open + 1..].find('"') else { break };
-        let s = &rest[open + 1..open + 1 + close];
-        out.push_str(&rest[..open + 1]);
-        let k = if n % 2 == 0 {
-            if s == "<>" { ferrite_ui::widgets::shown_key("\x1b\x1a").replace("\x1b\x1a", "<>") } else { ferrite_ui::widgets::shown_key(s).into() }
-        } else {
-            s.into()
-        };
-        out.push_str(&k);
-        out.push('"');
-        rest = &rest[open + 1 + close + 1..];
-        n += 1;
-    }
-    out.push_str(rest);
-    out
+    let (tail, after) = tail.split_at(tail.find('\n').unwrap_or(tail.len()));
+    // (the readback writes the arrows as <^v>)
+    const ARROWS: [(&str, &str); 4] = [("<^v>", "\x1b\x18\x19\x1a"), ("<>", "\x1b\x1a"), ("^v", "\x18\x19"), ("v", "\x19")];
+    let words: std::vec::Vec<&'static str> = tail.split('"').skip(1).step_by(2).map(|s| &*std::string::String::from(s).leak()).collect();
+    let pairs: std::vec::Vec<_> = words.chunks(2).map(|p| (ARROWS.iter().find(|a| a.0 == p[0]).map_or(p[0], |a| a.1), *p.get(1).unwrap_or(&"\0"))).collect();
+    let pairs = if at > 0 && pairs.len() <= ferrite_ui::widgets::HINT_MAX { crate::screens::hintplan::shown(&pairs) } else { pairs };
+    let one = |(k, l): &(&'static str, &'static str)| {
+        let k = ferrite_ui::widgets::shown_key(k);
+        let k = ARROWS.iter().find(|a| a.1 == k).map_or(k, |a| a.0);
+        if *l == "\0" { std::format!("\"{k}\"") } else { std::format!("\"{k}\" \"{l}\"") }
+    };
+    std::format!("{head}{}{after}", pairs.iter().map(one).collect::<std::vec::Vec<_>>().join(" "))
 }
 

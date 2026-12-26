@@ -21,7 +21,7 @@ pub(super) fn render(this: Edit, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
     if app.dirty(R_TOP, Mix::new().h(&a).h(&head).get()) {
         w::badge(lcd, 7, 26, a, true, BG);
         w::field(lcd, 21, 6, 25, 42, 38, b"", const { &w::st(&BODY, SUB, BG, Align::Left) });
-        w::field(lcd, 27, W - 80, 25, 42, 38, w::fit(head.as_bytes(), &BODY, W - 80), const { &w::st(&BODY, SUB, BG, Align::Left) }); // HOME-4.3
+        w::field(lcd, 27, W - 80, 25, 42, 38, w::fit_name(head.as_bytes(), &BODY, W - 80), const { &w::st(&BODY, SUB, BG, Align::Left) }); // HOME-4.3
         w::tag(lcd, W - 8, 25, b"EDIT", BLUE, BG); // EDIT-1
     }
     let f = app.label(a, app.shown_freq(a, live)); // VFO-18.2: the 8.33 kHz channel name
@@ -90,7 +90,7 @@ fn land(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>, cell: u
             b.fill(0, TOP, W, HEAD_H, BG);
             w::badge(b, 8, TOP + 8, a, true, BG);
             let fw = 150;
-            b.text4_rows(30, TOP + 23, w::fit(head.as_bytes(), &UI_16B, W - 30 - fw - 8), &UI_16B, SUB, BG, TOP + 2, TOP + HEAD_H - 2);
+            b.text4_rows(30, TOP + 23, w::fit_name(head.as_bytes(), &UI_16B, W - 30 - fw - 8), &UI_16B, SUB, BG, TOP + 2, TOP + HEAD_H - 2);
             w::freq(b, W - 8 - fw, W - 8, TOP + 27, f, &DIG_28, &DIG_17, TEXT, SUB, BG);
             b.fill(0, TOP + HEAD_H - 1, W, 1, LINE);
         });

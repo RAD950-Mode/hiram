@@ -273,10 +273,12 @@ const BUDGET: &[(&str, u64)] = &[
     ("C3a APRS sent", 75000),
     // two-line rows drawn whole on opening (71,944 px measured Nov 25, 2026)
     ("C3b APRS traffic", 75000),
+    // the strips a turn or a step changes, most of the rings' for the scale (276,248 px measured Dec 22, 2026)
+    ("C3c Map", 300000),
     ("C4 APRS station", 293000),
     ("C5 APRS messages", 87000),
     ("C5a Contacts", 9300),
-    ("C6 APRS message", 306000),
+    ("C6 APRS chat", 51000),
     ("C8 Channel browser", 68000),
     // CHAN-27 (decision 155): each move redraws two lines and the preview (its header, four rows and footer, about
     // 27,000 px), four moves in the run
@@ -317,8 +319,11 @@ const BUDGET: &[(&str, u64)] = &[
 const BUDGET_WIDE: &[(&str, u64)] = &[
     // the same rows as the RT-950's (145,648 px there, a budget with no headroom), between the same 12 px margins:
     // 296 px wide against 216, x 1.37 (200,048 px measured Dec 1, 2026; 202,104 under the bezel's taller bars,
-    // Dec 8, 2026)
-    ("A5 Value editor", 203000),
+    // Dec 8, 2026). Since Dec 24, 2026 the run's ▼ and ▲ step the value too on the RM-08 (MENU-17), two more redraws of
+    // the knob's size: 292,720 px, the second one (power) 141,632, and SSTV's two more pictures 203,896
+    ("A5 Value editor", 296000),
+    ("A5 Value editor #2", 144000),
+    ("B25 SSTV", 207000),
     // the RM-08's 16 px rows (24 px, the preset's seven) and its help column: 79,156 px measured Dec 7, 2026; 81,344
     // under the bezel's taller bars, Dec 8, 2026
     ("A11 Range preset", 82000),
@@ -363,6 +368,8 @@ const BUDGET_XL: &[(&str, u64)] = &[
     ("C12 Range presets", 94000),
     ("C13 Skip list", 94000),
     ("B26 ACARS", 94000),
+    // a page of whole messages, taller than the RT-950's: 57,600 px measured Dec 22, 2026
+    ("C6 APRS chat", 60000),
     ("C14 Waypoints", 149000),
     ("B6 Transmit", 17000),
     ("B14 Tone search", 71000),

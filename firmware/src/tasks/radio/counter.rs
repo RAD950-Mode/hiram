@@ -61,7 +61,7 @@ impl Radio {
                 return;
             }
             for n in 0..2u8 {
-                let mut bk = self.chip(n);
+                let bk = self.chip(n);
                 if let Some(hz) = bk.freq_scan_result() {
                     bk.freq_scan(false);
                     let got = hz / 10;
@@ -88,7 +88,7 @@ impl Radio {
             }
             (c.since, c.last) = (now, None);
         } else {
-            let mut bk = self.chip(n);
+            let bk = self.chip(n);
             if let Some(hz) = bk.freq_scan_result() {
                 bk.freq_scan(false);
                 let got = hz / 10;
@@ -144,7 +144,7 @@ impl Radio {
     async fn counter_look(&mut self, mut c: Counter, now: u32) {
         let Some(l) = c.tone.look() else { return };
         if c.tone.settled(now) {
-            radio_chip::tone_probe(&mut self.chip(l.chip));
+            radio_chip::tone_probe(self.chip(l.chip));
         }
         let (open, word) = self.tone_read(l.chip, &mut c.tone.search);
         if c.tone.step(open, word, now) {
@@ -160,7 +160,7 @@ impl Radio {
     /// Chip `n`'s noise squelch and what its scanning sub-tone detectors read, a CTCSS reading as the mean of four
     /// (TSRCH-3.1).
     fn tone_read(&mut self, n: u8, srch: &mut ferrite_core::tonesearch::Search) -> (bool, Option<u16>) {
-        let mut bk = self.chip(n);
+        let bk = self.chip(n);
         let open = bk.status().squelch_open;
         let (c, d) = bk.subtone_scan();
         let c = srch.average(open, c);
@@ -197,7 +197,7 @@ impl Radio {
             self.tune_chip(n, Some((s, f))).await;
             self.select_rx(f, Cause::ActiveSlot).await;
             self.chip(n).af_out(AfOut::Mute);
-            radio_chip::tone_probe(&mut self.chip(n));
+            radio_chip::tone_probe(self.chip(n));
             return;
         }
         let rssi = self.chip(n).rssi_dbm();

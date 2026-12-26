@@ -31,10 +31,7 @@ impl View for Coming {
     fn title(self, _: &App, b: &mut Buf<10>) {
         let mut h = Buf::<32>::new();
         self.dest.heading(&mut h);
-        let s = h.as_bytes();
-        // Whole words only: up to the last space that fits.
-        let cut = if s.len() <= 10 { s.len() } else { s[..11].iter().rposition(|&c| c == b' ').unwrap_or(10) };
-        b.set(&s[..cut]);
+        b.set(super::bar_title(h.as_bytes()));
     }
 
     fn timeout(self) -> Option<u32> {

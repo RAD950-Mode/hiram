@@ -176,7 +176,7 @@ impl View for DtmfPad {
                 }
                 app.row1(lcd, k as usize, name.as_bytes(), v.as_bytes(), false, i == self.cur, false);
             }
-            app.help_txt(lcd, MEM_HELP.0, MEM_HELP.1, txt!("OK opens one; # names it; * clears it.", rm08 = "Push or MENU opens one; # names it; * clears it."), b"MENU 0 8 5 2");
+            app.help_txt(lcd, MEM_HELP.0, MEM_HELP.1, txt!("OK opens one; # names it; * clears it.", rm08 = "Push: open, # name, * clear"), b"MENU 0 8 5 2");
             return;
         }
         // Dialer: what's typed, large; the slot it goes out on; how A-D are typed.

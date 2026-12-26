@@ -125,8 +125,10 @@ impl Keys {
         self.stable
     }
 
-    /// One tick's scan in, events out (through `out`, in order: releases, then presses, then held).
-    pub fn tick(&mut self, raw: u32, mut out: impl FnMut(Event)) {
+    /// One tick's scan in, events out (through `out`, in order: releases, then presses, then held). `out` says whether
+    /// it took the event: a press or a release it didn't (a full queue) is offered again on the next tick, so none is
+    /// lost while the key stays as it is.
+    pub fn tick(&mut self, raw: u32, mut out: impl FnMut(Event) -> bool) {
         if raw == self.candidate {
             self.count = self.count.saturating_add(1);
         } else {
@@ -134,20 +136,18 @@ impl Keys {
             self.count = 1;
         }
         if self.count >= self.need && self.candidate != self.stable {
-            let (old, new) = (self.stable, self.candidate);
-            for code in 0..32 {
-                if old & !new & 1 << code != 0 {
-                    out(Event::Release(code));
-                }
-            }
-            for code in 0..32 {
-                if new & !old & 1 << code != 0 {
-                    out(Event::Press(code));
-                }
-            }
-            self.stable = new;
             self.held = 0;
             self.long_sent = false;
+            for (gone, bits) in [(true, self.stable & !self.candidate), (false, self.candidate & !self.stable)] {
+                for code in 0..32 {
+                    if bits & 1 << code != 0 {
+                        if !out(if gone { Event::Release(code) } else { Event::Press(code) }) {
+                            return;
+                        }
+                        self.stable ^= 1 << code;
+                    }
+                }
+            }
             return;
         }
         // Long press and repeat: only for a single key held alone (chords are the UI's business).

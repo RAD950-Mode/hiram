@@ -44,6 +44,10 @@ pub(crate) fn render_detail(this: Acars, app: &mut App, lcd: &mut impl Panel, cx
         }
         who.push(m.reg());
     }
+    // (the aircraft is never cut: the airline has a row of its own under the chip)
+    if w::SHORT && text4_width(who.as_bytes(), &BODY) > TX - 22 {
+        who.set(if m.flight().is_empty() { b"" } else { m.reg() });
+    }
     let mut chip = Buf::<40>::new();
     let mut kind = Buf::<32>::new();
     let meaning = if m.is_data() && data_text(&m, text, &mut kind) { kind.as_bytes() } else { lab.meaning.as_bytes() };
@@ -54,14 +58,10 @@ pub(crate) fn render_detail(this: Acars, app: &mut App, lcd: &mut impl Panel, cx
         ferrite_ui::canvas::banded(lcd, 0, 20 + w::TOP_DY, HW, 70, BG, |lcd| {
             lcd.text4(8, 42 + w::TOP_DY, title, &TITLE, if m.crc_ok() { TEXT } else { RED }, BG);
             lcd.text4(8, 61 + w::TOP_DY, w::fit(who.as_bytes(), &BODY, HW - 16), &BODY, SUB, BG);
-            lcd.fill(0, 89 + w::TOP_DY, HW, 1, LINE);
+            lcd.fill(0, 88 + w::TOP_DY, HW, 1, LINE);
         });
-        // a meaning too long for the column ends at its last whole word ("To the cock" was a cut "To the cockpit")
-        let fit = w::fit(chip.as_bytes(), &BODY_B, HW - 30);
-        let fit = match fit.iter().rposition(|&c| c == b' ') {
-            Some(i) if fit.len() < chip.len() && i > 5 => &fit[..i],
-            _ => fit,
-        };
+        // a meaning too long beside its label's code has the chip alone ("To the cockpit"), or its first whole words
+        let fit = if text4_width(chip.as_bytes(), &BODY_B) <= HW - 30 { chip.as_bytes() } else { w::fit_name(meaning, &BODY_B, HW - 30) };
         crate::screens::parts::path_chip(lcd, 8, 67 + w::TOP_DY, fit, BG);
     }
     // the rows: label, value, colour (each a line, two for a long airline name)
@@ -86,7 +86,7 @@ pub(crate) fn render_detail(this: Acars, app: &mut App, lcd: &mut impl Panel, cx
             Some(k) => {
                 let mut f = Buf::<16>::new();
                 mhz_text(k * 100, &mut f);
-                let _ = uwrite!(b, "{} MHz", Txt(f.as_bytes()));
+                b.set(f.as_bytes()); // (its unit was alone on the next line)
             }
             None if s.rest.is_empty() => b.set(b"-"),
             // its first line, on one line of the row
@@ -123,7 +123,7 @@ pub(crate) fn render_detail(this: Acars, app: &mut App, lcd: &mut impl Panel, cx
     // Heard: the clock time (else how long ago) and the frequency
     let (mut when, mut f) = (Buf::<12>::new(), Buf::<16>::new());
     if cx.dev.clock_min.is_some() {
-        clock_text(cx.dev.clock_min, age, &mut when);
+        clock_text(cx.dev.clock_min, app.clock_age(m.at_s), &mut when);
     } else {
         age_text(age, &mut when);
         when.push(b" ago");
@@ -208,8 +208,11 @@ fn short_detail(s: Acars, app: &mut App, lcd: &mut impl Panel, rows: &[(&[u8], B
         app.screen = Screen::Acars(Acars { line: max, ..s });
     }
     app.scroll_cue(lcd, (0, 0), TY, shown * 17, total > shown, s.line.min(max) as u32, shown as u32, total as u32);
-    let mut y = 92;
-    for (k, (l, v, c)) in rows.iter().enumerate() {
+    let mut y = 90 + w::TOP_DY; // under the header's line
+    // what is wrong with it first: under the other rows a bad CRC was off the page
+    let bad = rows[4].2 != TEXT;
+    for k in [4, 0, 1, 2, 3, 4].into_iter().skip(!bad as usize).take(5) {
+        let (l, v, c) = &rows[k];
         let n = crate::screens::parts::lines(v.as_bytes(), &BODY, VW, 3);
         let h = 1 + 16 * n.max(1);
         if y + h > w::HINT_Y {
@@ -235,7 +238,9 @@ fn short_detail(s: Acars, app: &mut App, lcd: &mut impl Panel, rows: &[(&[u8], B
             }
             lines(text, TW, &mut |k, t| {
                 if (skip..skip + shown).contains(&k) {
-                    lcd.text4(TX, TY + 13 + (k - skip) * 17, t, &BODY, TEXT, BG);
+                    // (its own rows: the 16 px line box would cut the line above)
+                    let base = TY + 13 + (k - skip) * 17;
+                    lcd.text4_rows(TX, base, t, &BODY, TEXT, BG, base - 13, base + 4);
                 }
             });
         });

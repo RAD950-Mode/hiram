@@ -16,6 +16,7 @@ mod browse;
 mod chedit;
 mod coming;
 mod confirm;
+mod crowded;
 mod drive;
 /// The UI's own cov tests of its layouts (`screens/<screen>/<ui>_cov.rs`, build.rs): only this build's UI's.
 mod ui {
@@ -30,6 +31,7 @@ mod fox;
 mod gps;
 mod groups;
 mod hf;
+mod hfmem;
 mod info;
 mod home;
 mod keytest;
@@ -37,6 +39,7 @@ mod layouts;
 mod log;
 mod misc;
 mod lowpower;
+mod map;
 mod msgs;
 mod opts;
 mod pin;
@@ -54,6 +57,7 @@ mod setup;
 mod status;
 mod text;
 mod tones;
+mod walk;
 mod transmit;
 mod xb;
 mod zones;
@@ -66,6 +70,8 @@ pub(super) struct T {
     pub fb: FrameBuffer,
     pub live: LiveAll,
     pub dev: Device,
+    /// Nothing is drawn (the walk looking for states).
+    pub blind: bool,
     /// Every state drawn, drawn again in every theme: text under its contrast floor fails the test (DISP-8).
     pub audit: crate::tests::contrast::Audit,
 }
@@ -80,7 +86,7 @@ impl T {
             dev.battery_mv = 13_800; // the RM-08's supply
         }
         ferrite_ui::clipcheck::start(); // text cut off fails the test (Drop below)
-        T { app, t: 1000, s: Sample::new(), fb: FrameBuffer::new(), live: LiveAll::default(), dev, audit: Default::default() }
+        T { app, t: 1000, s: Sample::new(), fb: FrameBuffer::new(), live: LiveAll::default(), dev, blind: false, audit: Default::default() }
     }
 
     pub fn press(&mut self, k: Key, hold: u32) {
@@ -181,8 +187,19 @@ impl T {
 
     /// Draws, as the UI task does after every input (renders must never panic).
     pub fn draw(&mut self) {
+        if self.blind {
+            return;
+        }
         ferrite_ui::clipcheck::context(self.name());
+        ferrite_ui::overlap::forget(); // a render that draws nothing has no frame of its own to compare
         self.app.render(&mut self.fb, &self.live, &self.dev, &self.s);
+        if !self.app.redraw_deferred() {
+            // DISP-31: nothing of an earlier frame left on the panel (what redraws a frame later has its frame)
+            if ferrite_ui::overlap::differs(&self.fb.px, self.app.history_rows()) {
+                self.app.render(&mut self.fb, &self.live, &self.dev, &self.s);
+            }
+            let _ = ferrite_ui::overlap::left(&self.fb.px, self.app.history_rows());
+        }
         self.audit.check(&mut self.app, &self.live, &self.dev, &self.s);
     }
 
@@ -228,6 +245,12 @@ impl T {
         let mut rec = Texts(Vec::new());
         self.app.render_texts(&mut rec, &self.live, &self.dev, store);
         rec.0.join(" ")
+    }
+
+    /// Drawn with another store, as [`T::draw`]: the checks see it ([`T::texts_in`] only lists the words).
+    pub fn draw_in(&mut self, store: &impl crate::chan::ChannelStore) {
+        ferrite_ui::clipcheck::context(self.name());
+        self.app.render(&mut self.fb, &self.live, &self.dev, store);
     }
 
     /// A tap with another store, drawn with it.

@@ -46,6 +46,24 @@ fn recent_view() {
     t.shows(&String::from_utf8_lossy(c.name()));
 }
 
+/// CHAN-25: another channel used and back on the first between two frames: the front is the same, the list isn't.
+#[test]
+fn recent_under_the_same_front() {
+    let mut t = T::new();
+    view(&mut t, 6);
+    t.tap(Key::Menu);
+    let (a, b) = (t.s.zone_at(0, 1).unwrap(), t.s.zone_at(0, 2).unwrap());
+    t.s.used(a.num);
+    t.draw();
+    t.s.used(b.num);
+    t.s.used(a.num);
+    t.draw();
+    let shown = t.fb.px.to_vec();
+    t.app.redraw_all();
+    t.draw();
+    assert!(shown == t.fb.px.to_vec(), "the second row drawn when the list grew behind its front");
+}
+
 /// CHAN-29: Nearby with a fix but no channel with a position says how they are set (the terminal, the link: LINK-53).
 #[test]
 fn nearby_without_positions() {

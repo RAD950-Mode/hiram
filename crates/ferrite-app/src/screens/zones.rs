@@ -66,6 +66,7 @@ impl Zones {
 
 /// The list: one-line rows of 21 px from [`LIST_Y`], as many as fit above the preview: seven on the RT-950 (six
 /// zones under the Nearby row).
+#[allow(dead_code)] // (Ferrite XL's rows are ZH)
 pub(crate) const ZROW_H: i32 = 21;
 pub(crate) const PV_HEAD_H: i32 = 20;
 /// The preview's header band (CHAN-27, decision 178): LINE, the theme's strongest neutral fill, between the list's
@@ -107,10 +108,11 @@ impl NearCache {
 /// The Nearby view's rows (CHAN-15): the numbers of the nearest [`NEAR_MAX`] listed channels with a position,
 /// nearest first, and what they were found for ([`near_key`]). Found in one pass when the key changes, never per
 /// draw: the view read its rows again on every redraw, a pass over the channels each, and a full radio (4000
-/// channels with positions) spent seconds a frame (sim/tests/limits.rs). 72 bytes.
+/// channels with positions) spent seconds a frame (sim/tests/limits.rs). The browser's
+/// band views and HF memories keep their few rows' indexes in it the same way (`browse::count`). 72 bytes.
 #[derive(Clone, Copy, Debug)]
 pub struct NearList {
-    key: u32,
+    pub(crate) key: u32,
     pub n: u8,
     pub nums: [u16; NEAR_MAX],
 }
@@ -124,12 +126,27 @@ impl NearList {
     /// The list for the fix and records now, found again only when they changed.
     pub(crate) fn fresh(&mut self, store: &impl ChannelStore, hidden: bool) -> NearList {
         let Some(here) = here(store) else { return NearList::NONE };
-        let key = near_key(here, store, hidden);
+        self.at(near_key(here, store, hidden), here, store, hidden)
+    }
+
+    /// [`Self::fresh`] for the map (APRS-60.7), which stays up while driving: found again when the fix moved about
+    /// 1 km, not 100 m (a pass over 4000 channels every few seconds); the rows' own positions are read as drawn.
+    pub(crate) fn fresh_km(&mut self, store: &impl ChannelStore, hidden: bool) -> NearList {
+        let Some(at) = here(store) else { return NearList::NONE };
+        let km = Pos { lat: at.lat / 100_000 * 100_000, lon: at.lon / 100_000 * 100_000 };
+        self.at(near_key(km, store, hidden) ^ 1, at, store, hidden)
+    }
+
+    fn at(&mut self, key: u32, here: Pos, store: &impl ChannelStore, hidden: bool) -> NearList {
         if self.key != key {
             *self = Self::find(store, here, hidden);
             self.key = key;
         }
         *self
+    }
+
+    pub(crate) fn nums(&self) -> &[u16] {
+        &self.nums[..self.n as usize]
     }
 
     #[inline(never)]
@@ -191,28 +208,18 @@ pub(crate) fn nearest(store: &impl ChannelStore, here: Pos, hidden: bool, out: &
 }
 
 /// The Nearby row (CHAN-29): the nearest listed channel with a position, with a fix; None hides the row. Found
-/// again only when [`near_key`] changed.
-pub(crate) fn nearby(app: &mut App, store: &impl ChannelStore) -> Option<Near> {
+/// again only when [`near_key`] changed, whoever asks: the readback asks once a line, so Live View on this page
+/// searched every channel for each of its lines (12 s on a full radio, a watchdog restart: found by the soak).
+pub(crate) fn nearby(app: &App, store: &impl ChannelStore) -> Option<Near> {
     let here = here(store)?;
     let key = near_key(here, store, app.set.show_hidden);
-    if app.near.key != key {
+    if app.near.get().key != key {
         let mut one = [None];
         nearest(store, here, app.set.show_hidden, &mut one);
         let n = one[0].unwrap_or(Near { num: u16::MAX, m: 0, deg: 0 });
-        app.near = NearCache { key, m: n.m, num: n.num, deg: n.deg };
+        app.near.set(NearCache { key, m: n.m, num: n.num, deg: n.deg });
     }
-    app.near.near()
-}
-
-/// [`nearby`] without the App's cache (the readback, LINK-19): the cached answer when it is current.
-pub(crate) fn nearby_now(app: &App, store: &impl ChannelStore) -> Option<Near> {
-    let here = here(store)?;
-    if app.near.key == near_key(here, store, app.set.show_hidden) {
-        return app.near.near();
-    }
-    let mut one = [None];
-    nearest(store, here, app.set.show_hidden, &mut one);
-    one[0]
+    app.near.get().near()
 }
 
 // ---- the list's rows ----
@@ -285,17 +292,19 @@ fn chip_w(c: Chip) -> i32 {
 /// colour with a dot ("● A"); SCAN is amber, HID dim, outlined. On a selected row they take the row's dark text.
 fn chip(lcd: &mut impl Panel, x: i32, y: i32, c: Chip, selected: bool, bg: u16) -> i32 {
     let wd = chip_w(c);
-    let (cy, h) = (y + 3, 15);
+    // (17 px around the 16 px text's 12 px capitals, which touched a 15 px frame)
+    let (cy, h) = (y + CHIP_BOX.0, CHIP_BOX.1);
+    let base = cy + h - 3;
     match c {
         Chip::Slot(s) => {
             let (fill, fg) = if selected { (BLUE_FG, w::slot_colour(s)) } else { (w::slot_colour(s), BLUE_FG) };
             lcd.fill_r(x, cy, wd, h, 2, fill);
-            lcd.fill_r(x + 4, cy + 5, 6, 6, 3, fg);
-            lcd.text4_rows(x + 13, cy + 12, c.text().as_bytes(), &BODY_B, fg, fill, cy + 1, cy + h - 1);
+            lcd.fill_r(x + 4, base - 7, 6, 6, 3, fg);
+            lcd.text4_rows(x + 13, base, c.text().as_bytes(), &BODY_B, fg, fill, cy + 1, cy + h - 1);
         }
         _ => {
             let fg = if selected { BLUE_FG } else if c == Chip::Scan { AMBER } else { DIM };
-            lcd.text4_rows(x + 4, cy + 12, c.text().as_bytes(), &BODY_B, fg, bg, cy + 1, cy + h - 1);
+            lcd.text4_rows(x + 4, base, c.text().as_bytes(), &BODY_B, fg, bg, cy + 1, cy + h - 1);
             lcd.frame_r(x, cy, wd, h, 2, fg);
         }
     }
@@ -320,17 +329,18 @@ pub(crate) fn zone_row(lcd: &mut impl Panel, y: i32, h: i32, r: &ZoneRow, select
         // the chips keep their room; the name is clipped to what is left
         let chips: i32 = r.chips.iter().flatten().map(|&c| chip_w(c) + 4).sum();
         let room = W - 8 - cw - 8 - 8 - chips;
-        let name = w::fit(r.name.as_bytes(), &BODY, room);
+        let name = w::fit_name(r.name.as_bytes(), &BODY, room);
         let mut x = 8 + b.text4_rows(8, base, name, &BODY, fg, bg, y, y + h) + 6;
         for &c in r.chips.iter().flatten() {
-            x += chip(b, x, y + (h - ZROW_H) / 2, c, selected, bg) + 4;
+            x += chip(b, x, base + 3 - CHIP_BOX.0 - CHIP_BOX.1, c, selected, bg) + 4; // on the name's baseline
         }
         cue.draw(b);
     });
 }
 
 /// The Nearby row (CHAN-29): the GPS mark in green, "Nearby", and only the nearest channel's place at the right.
-fn nearby_row(lcd: &mut impl Panel, y: i32, place: &[u8], selected: bool, cue: w::Cue) {
+/// Never beside the scroll cue, which starts at the zones under it: `_cue` may still be the one of before the fix came.
+fn nearby_row(lcd: &mut impl Panel, y: i32, place: &[u8], selected: bool, _cue: w::Cue) {
     // the list's column and row height (the whole width, 21 px, on the RT-950)
     const W: i32 = ZW;
     const ZROW_H: i32 = ZH;
@@ -343,7 +353,6 @@ fn nearby_row(lcd: &mut impl Panel, y: i32, place: &[u8], selected: bool, cue: w
         b.text4_rows(24, base, b"Nearby", &BODY, fg, bg, y, y + ZROW_H);
         let pw = text4_width(place, &BODY);
         b.text4_rows(W - 8 - pw, base, place, &BODY, sub, bg, y, y + ZROW_H);
-        cue.draw(b);
     });
 }
 
@@ -504,7 +513,7 @@ fn preview_local(app: &App, store: &impl ChannelStore) -> Preview {
         crate::local::State::Ready => _ = uwrite!(p.state, "within {} km", km),
         _ => {
             p.state.set(b"no position");
-            p.foot.set(b"Needs a GPS fix, or set 0 6 9");
+            p.foot.set(if ferrite_ui::fonts::UI == "rt950xl" { b"GPS fix or MENU 0 6 9" } else { b"Needs a GPS fix, or set 0 6 9".as_slice() });
             return p;
         }
     }
@@ -517,9 +526,10 @@ fn preview_local(app: &App, store: &impl ChannelStore) -> Preview {
         filled += 1;
     }
     if filled > PV_ROWS {
-        let _ = uwrite!(p.foot, "+{} more \u{b7} nearest first", filled - PV_ROWS);
+        let more = if ferrite_ui::fonts::UI == "rt950xl" { "" } else { " more" }; // (16 px: "nearest first" whole)
+        let _ = uwrite!(p.foot, "+{}{} \u{b7} nearest first", filled - PV_ROWS, more);
     } else if filled == 0 {
-        let _ = uwrite!(p.foot, "No channel with a position within {} km", km);
+        let _ = uwrite!(p.foot, "None with a position in {} km", km);
     } else {
         p.foot.set(b"nearest first");
     }

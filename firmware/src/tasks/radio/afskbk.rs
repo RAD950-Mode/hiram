@@ -53,7 +53,7 @@ impl Radio {
     /// After the key-up's plan: the chip to tone transmit on the space tone at LEVEL's gain, then the timer.
     pub(super) fn afsk_bk_start(&mut self, n: u8, level: u8) {
         let narrow = self.tx.narrow;
-        radio_chip::afsk_bk_begin(&mut self.chip(n), bk_tone(0), bk_gain(level), narrow);
+        radio_chip::afsk_bk_begin(self.chip(n), bk_tone(0), bk_gain(level), narrow);
         self.afsk_bk_timer(n);
         log(b"txtest afsk-bk gain ", bk_gain(level) as u32);
     }
@@ -82,7 +82,7 @@ impl Radio {
         run.sent = n;
         let chip = run.chip;
         if self.has(chip) {
-            radio_chip::afsk_bk_tone(&mut self.chip(chip), bk_tone(n));
+            radio_chip::afsk_bk_tone(self.chip(chip), bk_tone(n));
         }
     }
 
@@ -91,7 +91,7 @@ impl Radio {
     pub(super) fn afsk_bk_stop(&mut self) {
         let Some(chip) = self.afsk_bk_halt() else { return };
         if self.has(chip) {
-            radio_chip::afsk_bk_end(&mut self.chip(chip));
+            radio_chip::afsk_bk_end(self.chip(chip));
         }
     }
 

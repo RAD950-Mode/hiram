@@ -1999,7 +1999,7 @@ mod tests {
         assert_eq!(tuned, [f(1), f(1) + 60_000, f(0)], "0 is simplex: no input of its own");
         cs.tx = false;
         assert_eq!(cs.walk(0).priority(0), Some(1));
-        assert_eq!(cs.cmd(&C::Tune(f(0)), &mut scans, t), None, "not a scan command");
+        assert_eq!(cs.cmd(&C::Activity, &mut scans, t), None, "not a scan command");
         cs.off(0);
         assert!(!cs.is_on(0));
         assert_eq!(cs.want(&scans), None);

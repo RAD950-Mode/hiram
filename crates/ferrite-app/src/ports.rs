@@ -396,6 +396,30 @@ impl Ports {
         }
     }
 
+    /// LINK-80.1: Bluetooth's session wants the screen's pixels; the second, from their start (once).
+    #[cfg(any(feature = "pixel-mirror", test))]
+    pub fn screen_wanted(&mut self) -> (bool, bool) {
+        (self.links[1].ui_wanted(), self.links[1].screen_start())
+    }
+
+    /// LINK-80.2: Bluetooth's session wants it as pixels, not commands.
+    #[cfg(any(feature = "pixel-mirror", test))]
+    pub fn screen_pixels(&self) -> bool {
+        self.links[1].screen_pixels()
+    }
+
+    /// LINK-80.1: the mirror stream's next bytes to Bluetooth's session (`Session::screen_event`), through its
+    /// compression when it has it (LINK-51). True once an event went.
+    #[cfg(any(feature = "pixel-mirror", test))]
+    pub fn screen(&mut self, now: u32, start: bool, get: &mut dyn FnMut() -> Option<u8>, bt: &mut impl Sink) -> bool {
+        let z = &mut self.z;
+        if z.owner == Some(1) {
+            self.links[1].screen_event(now, start, get, &mut link::z::ZOut { z, inner: bt })
+        } else {
+            self.links[1].screen_event(now, start, get, bt)
+        }
+    }
+
     /// A debug command's next request for the firmware (TERM-21), from the terminal or from a command run over
     /// either link session (LINK-34): one in flight at a time. Answer with [`Ports::debug_answer`].
     pub fn debug_req(&mut self) -> Option<DebugReq> {

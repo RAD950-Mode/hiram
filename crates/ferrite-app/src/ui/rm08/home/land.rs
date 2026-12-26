@@ -23,6 +23,7 @@ use crate::screens::Cx;
 use crate::aprs::Holder;
 use crate::aprs_card::AprsCard;
 use crate::chan::ChannelStore;
+use crate::screens::land::fit_whole;
 use crate::slot::{self, card_tone, mode_chip, shift_chip, shift_text, STEPS};
 use crate::App;
 use ferrite_core::freq::Freq10;
@@ -350,7 +351,7 @@ fn strip(b: &mut canvas::Band, y: i32, s: u8, hd: &Head, name: &Buf<16>, fm: Opt
     let hx = 28 + ww + 10;
     let room = W - 10 - sw - 10 - hx;
     if room > 0 {
-        w::field(b, hx, room, y + 4, y + 21, y + 17, w::fit(rest, &BODY, room), const { &w::st(&BODY, SUB, BG, Align::Left) });
+        w::field(b, hx, room, y + 4, y + 21, y + 17, fit_whole(rest, &BODY, room), const { &w::st(&BODY, SUB, BG, Align::Left) });
     }
 }
 
@@ -393,7 +394,7 @@ fn aprs_line(b: &mut canvas::Band, y: i32, s: u8, hd: &Head, k: &AprsCard, activ
         if text4_width(l, &BODY) > room {
             l = l.strip_prefix(b"Last ").unwrap_or(l);
         }
-        w::field(b, hx, room, y + 4, y + 21, y + 17, w::fit(l, &BODY, room), &w::st(&BODY, lc, BG, Align::Left));
+        w::field(b, hx, room, y + 4, y + 21, y + 17, fit_whole(l, &BODY, room), &w::st(&BODY, lc, BG, Align::Left));
     }
 }
 
@@ -430,7 +431,7 @@ fn single(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>) {
             let r: &[u8] = if !ht.is_empty() { ht.as_bytes() } else if state == "idle" { b"" } else { state.as_bytes() };
             let rw = text4_width(r, &BODY_B) + 10 + if state == "RX muted" { 40 } else { 0 };
             let hw = W - 8 - rw - 8 - HEAD_X;
-            w::field(lcd, HEAD_X, hw, 22 + w::TOP_DY, HEAD_BASE + 4, HEAD_BASE, w::fit(h.as_bytes(), &BODY, hw), const { &w::st(&BODY, SUB, BG, Align::Left) });
+            w::field(lcd, HEAD_X, hw, 22 + w::TOP_DY, HEAD_BASE + 4, HEAD_BASE, w::fit_name(h.as_bytes(), &BODY, hw), const { &w::st(&BODY, SUB, BG, Align::Left) });
             if !ht.is_empty() {
                 w::field(lcd, HEAD_X + hw, W - 8 - HEAD_X - hw, 22 + w::TOP_DY, HEAD_BASE + 4, HEAD_BASE, ht.as_bytes(), &w::st(&BODY, sc, BG, Align::Right));
             } else if matches!(state, "RX" | "TX" | "MON" | "WFM" | "RX muted") {
@@ -467,7 +468,7 @@ fn single(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>) {
             } else {
                 let nb = name.as_bytes();
                 let font = if text4_width(nb, &NAME_26) <= mw { &NAME_26 } else { &NAME_22 };
-                w::field(lcd, 8, mw, 46, 76, 72, w::fit(nb, font, mw), &w::st(font, TEXT, BG, Align::Left));
+                w::field(lcd, 8, mw, 46, 76, 70, w::fit(nb, font, mw), &w::st(font, TEXT, BG, Align::Left));
                 w::freq(lcd, 8, 8 + 110, 93, fl, &DIG_17, &DIG_17, SUB, SUB, BG);
                 crate::screens::home::place_field(lcd, RIGHT_X - 4, 79, 95, 93, pl.as_bytes(), BG);
             }
@@ -493,7 +494,7 @@ fn single(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>) {
                 // two lines in the cells' 34 rows, 17 px each (at BODY_STEP, 19 px, only one fits)
                 let mut rest: &[u8] = if text.is_empty() { b"No RDS" } else { text };
                 for y in [CELLS, CELLS + 17] {
-                    let l = crate::screens::land::wrap_prefix(rest, &BODY, W - 16, 1);
+                    let l = crate::screens::land::wrap_start(rest, &BODY, W - 16, 1);
                     w::field(lcd, 8, W - 16, y, y + 17, y + 13, l, &w::st(&BODY, if text.is_empty() { DIM } else { TEXT }, BG, Align::Left));
                     rest = rest[l.len()..].trim_ascii_start();
                 }
@@ -516,6 +517,9 @@ fn single(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>) {
         shift_text(&cfg, false, &mut v[2]);
         if v[2].is_empty() {
             v[2].set(b"Simplex");
+        }
+        if text4_width(v[2].as_bytes(), &BODY_B) > (W - 16) / 4 - 4 {
+            v[2].set(b"Split"); // "TX 145.920" is wider than the cell, as in the slot's editor (VFO-26.6)
         }
         let mut sq = Buf::<16>::new();
         app.item_text(crate::slot::Item::Squelch, false, &mut sq);
@@ -623,9 +627,19 @@ fn single(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>) {
         if !app.held(11 + i) && app.dirty(11 + i, Mix::new().h(&o).h(&t).h(&st).get()) {
             canvas::banded(lcd, x, OTHERS, W / 2, 20, BG, |lcd| {
                 w::badge(lcd, x + 8, OTHERS + 3, o, false, BG);
-                let sw = if st == "idle" { 0 } else { text4_width(st.as_bytes(), &BODY) };
+                // the frequency is never cut: where the state leaves it no room, the state's short form, or none
+                let f = &t.as_bytes()[..t.as_bytes().iter().position(|&c| c == b' ').unwrap_or(t.len())];
+                let most = W / 2 - 28 - 12 - text4_width(f, &BODY);
+                let st = match st {
+                    "idle" => "",
+                    "scanning" => "scan",
+                    "RX muted" => "muted",
+                    _ => st,
+                };
+                let sw = text4_width(st.as_bytes(), &BODY);
+                let (st, sw) = if sw <= most { (st, sw) } else { ("", 0) };
                 let tw = W / 2 - 28 - sw - 12;
-                w::field(lcd, x + 28, tw, OTHERS, OTHERS + 19, OTHERS + 15, w::fit(t.as_bytes(), &BODY, tw), const { &w::st(&BODY, TEXT, BG, Align::Left) });
+                w::field(lcd, x + 28, tw, OTHERS, OTHERS + 19, OTHERS + 15, fit_whole(t.as_bytes(), &BODY, tw), const { &w::st(&BODY, TEXT, BG, Align::Left) });
                 if sw > 0 {
                     w::field(lcd, x + W / 2 - 8 - sw, sw, OTHERS, OTHERS + 19, OTHERS + 15, st.as_bytes(), &w::st(&BODY, c, BG, Align::Right));
                 }
@@ -842,7 +856,8 @@ fn m_gather(app: &mut App, cx: &Cx<impl ChannelStore>, s: u8, a: u8) -> MRow {
     if values && lv.scanning {
         // a scan's hits in power's place (HOME-4.1), its last hit at the right
         power.clear();
-        let _ = ufmt::uwrite!(power, "{} hits", lv.hits);
+        // (the column holds six characters)
+        let _ = if lv.hits < 10 { ufmt::uwrite!(power, "{} hits", lv.hits) } else { ufmt::uwrite!(power, "{}x", lv.hits) };
         let mut last = Buf::<24>::new();
         if lv.hits > 0 && lv.last_hit != shown {
             last.push(b"last ");
@@ -1078,7 +1093,7 @@ fn m_freq_col(b: &mut impl Gfx, y: i32, r: &MRow) {
     if !r.big.is_empty() {
         // the name, from the tab, in 26 px: a longer one scrolls ([`name_shown`])
         let f: &'static Font4 = &NAME_26;
-        let nb = w::fit(r.big.as_bytes(), f, M_NAME_ROOM);
+        let nb = w::start_of(r.big.as_bytes(), f, M_NAME_ROOM); // (it scrolls: the rest comes)
         let base = y + M_NAME_BASE;
         b.text4_rows(M_DIGITS.0 + 1, base, nb, f, fg, bg, y + M_DIGITS.1, y + M_DIGITS.1 + M_DIGITS.3);
     } else if let Some(full) = r.full {
@@ -1115,7 +1130,7 @@ fn m_col(b: &mut impl Gfx, y: i32, r: &MRow) {
 }
 
 /// The second line's rows: from its top, how many.
-const M_LINE: (i32, i32) = (M_BASE.3 - 14, 19);
+const M_LINE: (i32, i32) = (M_BASE.3 - 15, 20);
 
 /// A row's second line, its rows whole (the selection bar's part too): the lead in the slot's colour, the name, the
 /// values (or the state) at the right.
@@ -1140,7 +1155,7 @@ fn m_line(b: &mut impl Gfx, y: i32, r: &MRow) {
     b.text4_rows(M_RIGHT - iw, base, r.info.as_bytes(), &UI_18B, ic, bg, y0, y1);
     let room = M_RIGHT - iw - 12 - x;
     if room > 0 {
-        x += b.text4_rows(x, base, w::fit(r.text.as_bytes(), &UI_18B, room), &UI_18B, sub, bg, y0, y1);
+        x += b.text4_rows(x, base, fit_whole(r.text.as_bytes(), &UI_18B, room), &UI_18B, sub, bg, y0, y1);
     }
     let _ = x;
     m_frame(b, y, r);
@@ -1382,10 +1397,10 @@ pub(crate) fn c_strip(app: &mut App, lcd: &mut impl ferrite_ui::panel::Panel, cx
         let rw = text4_width(right.as_bytes(), &UI_16B);
         b.text4_rows(W - 8 - rw, base, right.as_bytes(), &UI_16B, if msg { BG } else { rc }, bg, y0, y1);
         let end = W - 8 - rw - if rw > 0 { 10 } else { 0 };
-        let l = w::fit(left.as_bytes(), &UI_16B, end - x);
+        let l = fit_whole(left.as_bytes(), &UI_16B, end - x);
         x += b.text4_rows(x, base, l, &UI_16B, lc, bg, y0, y1) + 10;
         if end - x > 20 {
-            let m = w::fit(more.as_bytes(), &UI_16B, end - x);
+            let m = fit_whole(more.as_bytes(), &UI_16B, end - x);
             b.text4_rows(x, base, m, &UI_16B, if msg { BG } else { SUB }, bg, y0, y1);
         }
     };

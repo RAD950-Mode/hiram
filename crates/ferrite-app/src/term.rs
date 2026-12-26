@@ -74,16 +74,10 @@ fn mhz5(f: Freq10) -> Buf<12> {
 use crate::screens::Screen;
 
 /// The channel open in one of the radio's editors (TERM-17): the active slot's channel while its channel
-/// editor, or an editor opened from it, is on the radio's screen.
+/// editor, or an editor opened from it, is on the radio's screen; a stored channel's own (EDIT-8).
 pub(crate) fn radio_channel(app: &App) -> Option<u16> {
-    let from_editor = app.back.iter().flatten().any(|s| matches!(s, Screen::ChEdit(_)));
-    let open = match app.screen {
-        Screen::ChEdit(_) => true,
-        Screen::Value(_) | Screen::Tones(_) | Screen::Text(_) | Screen::Entry(_) => from_editor,
-        _ => false,
-    };
     let s = &app.slots[app.active as usize];
-    s.ch.filter(|_| open && s.on_channel()).map(|c| c.num)
+    crate::screens::chedit::open_editor(app)?.num.or_else(|| s.ch.filter(|_| s.on_channel()).map(|c| c.num))
 }
 
 /// The setting highlighted in the radio's menu (TERM-17): the knob changes it there at once (MENU-16).

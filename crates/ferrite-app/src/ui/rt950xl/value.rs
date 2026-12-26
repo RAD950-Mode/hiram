@@ -115,7 +115,7 @@ pub(super) fn render(this: Value, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
                     w::wrap(b, 14, W - 28, y + 4, y + 5 * PICK_H, y + 4 + BODY_ASC, BODY_STEP, why.as_bytes(), &BODY, AMBER, BG);
                 });
             }
-            None => picker(lcd, 40, y, W - 80, 5, PICK_H, v, n, |i, b| text_of(app, item, i, b), BG),
+            None => picker(lcd, 40, y, W - 80, 5, PICK_H, v, n, &|i, b| text_of(app, item, i, b), BG),
         }
     }
     // The next quick rows, under the box (the mock-up's 2-5), as many as fit.

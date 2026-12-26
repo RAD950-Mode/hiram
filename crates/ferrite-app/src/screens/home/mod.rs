@@ -425,7 +425,7 @@ impl View for Home {
                 app.out.push(RadioCmd::Active(app.active));
                 app.monitor_off_leaving(old); // SQL-14.1
             }
-            (Key::Slot, Long) if app.slots[app.active as usize].on_channel() => app.screen = Screen::ChEdit(super::chedit::ChEdit { cell: 0 }), // EDIT-2
+            (Key::Slot, Long) if app.slots[app.active as usize].on_channel() => app.screen = Screen::ChEdit(super::chedit::ChEdit::slot(0)), // EDIT-2
             (Key::Slot, Long) => app.screen = Screen::Edit(super::edit::Edit { cell: 0 }), // EDIT-1
             (Key::VfoMem, Short) => toggle_vfo(app, store),
             (Key::VfoMem, Long) => app.open(Dest::Zones), // KEY-26: the zone list, in VFO and channel mode alike
@@ -630,8 +630,8 @@ fn quiet_sent(app: &mut App, s: u8, word: &[u8], then: &[u8]) {
     app.send_mute();
     app.out.push(RadioCmd::SlotOff(app.off));
     app.out.push(RadioCmd::Watch(app.watch_mask())); // WATCH-2.1: an off slot's turns go to the others
-    if s == crate::aprs::APRS_SLOT && app.set.aprs_mode {
-        app.set.aprs_mute = app.mute & 1 << s != 0; // APRS-2: \* on C in APRS mode is 0 5 9 6
+    if s == crate::aprs::APRS_SLOT && app.c_packets() {
+        app.set.aprs_mute = app.mute & 1 << s != 0; // APRS-2: \* on C held for packets is 0 5 9 6
     }
     let mut t = Buf::<16>::new();
     t.set(b"Slot ");
@@ -673,7 +673,8 @@ pub(crate) fn step(app: &mut App, d: i32, big: bool, store: &impl ChannelStore) 
         } else {
             s.vfo as i32 + d * step
         };
-        let f = to.clamp(mhz(1) as i32 + 80_000, mhz(1300) as i32) as Freq10;
+        // VFO-14, VFO-21: from 18 MHz (below is HF mode's), over the gap no chip receives
+        let f = ferrite_core::freq::over_gap(to.clamp(mhz(18) as i32, mhz(1300) as i32) as Freq10, d > 0);
         let from = s.vfo;
         (s.vfo, s.clar) = (f, 0); // VFO-22: a retune clears the clarifier
         s.mem[band_near(f)] = f;
@@ -740,7 +741,8 @@ pub(crate) fn group(app: &mut App, d: i32, store: &impl ChannelStore) {
         let (b, from) = (band_near(s.vfo), s.vfo);
         s.mem[b] = s.vfo;
         let nb = (b as i32 + d).rem_euclid(BANDS.len() as i32) as usize;
-        s.vfo = s.mem[nb];
+        // VFO-14: a place kept below 18 MHz (releases up to 0.9.18 tuned there) isn't home's: the band's start
+        s.vfo = if ferrite_core::freq::receivable(s.mem[nb]) { s.mem[nb] } else { BANDS[nb].start };
         s.band_mode_change(b, nb, region); // VFO-1.1, VFO-1.2: the mode and step last used there come back
         if s.cfg.offset != 0 && !s.cfg.split {
             s.cfg.offset = s.cfg.offset.signum() * crate::slot::shift_at(s.vfo, region); // a split's TX stays where it is

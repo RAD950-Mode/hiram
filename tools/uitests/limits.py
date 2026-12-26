@@ -1,5 +1,6 @@
 """Settings' ranges, help lines and what the screens say about them (chapters 12, 15, 18, 31, 33, 35, 36): walked
 with the knob on their menu rows and read back. The runner puts every setting back after each test (`dump`)."""
+import re
 import time
 
 from .core import test
@@ -64,19 +65,27 @@ def s_meter_styles(t):
 def squelch_screen_floor(t):
     """SIDE1 + knob on a quiet channel: the squelch screen shows the level, the live signal and, once read, the
     noise floor beside it ("Noise floor -125 dBm"), smoothed: two readings a moment apart stay close."""
+    def floor(sq):  # "Noise floor -125 dBm"; with a signal up "Floor -125 dBm, signal +40 dB"
+        return int(re.search(r"loor (-?\d+) dBm", sq["floor"]).group(1))
+
     stopped = t.stop_scans()
     t.cmd("slot A vfo 146.55")
     t.down("SIDE1")
     try:
         t.r.knob(1)
         t.r.knob(-1)
-        u = t.wait(lambda u: (u["squelch"] or {}).get("floor"), timeout=5, what="the noise floor read")
-        f1 = int(u["squelch"]["floor"].split()[2])
-        time.sleep(1.0)
-        u = t.ui()
-        sq = u["squelch"]
-        t.eq(u.id, "Squelch", "SIDE1 held: the squelch screen")
-        f2 = int(sq["floor"].split()[2])
+        t.wait(lambda u: (u["squelch"] or {}).get("floor"), timeout=5, what="the noise floor read")
+        # a signal coming up in that second moves it, rightly (the simulator's slot A has one for 3 s in every 10): a
+        # quiet second is found within the next ones
+        for _ in range(8):
+            f1 = floor(t.ui()["squelch"])
+            time.sleep(1.0)
+            u = t.ui()
+            sq = u["squelch"]
+            t.eq(u.id, "Squelch", "SIDE1 held: the squelch screen")
+            f2 = floor(sq)
+            if abs(f2 - f1) <= 6:
+                break
         t.check(abs(f2 - f1) <= 6, "the floor moves smoothly (an eighth of each reading)", (f1, f2))
         t.check(sq["s"], "the live signal beside it", sq)
         t.note(f"floor {f1} then {f2} dBm, signal {sq['s']}")
@@ -161,7 +170,11 @@ def about_without_the_patch(t):
     t.home()
     u = t.keys("OK 0 9 6 OK")
     h = " ".join((u["help"] or {}).get("args", []))
-    t.check("--ssb-from" in h and "Ferrite Console" in h, "the page names the way to install it", h)
+    if t.radio == "rm08":  # (no --ssb-from in its tool, and its stock file is a .binX, not a .BTF)
+        t.check("Ferrite Console" in h and "stock backup" in h and "ssb-from" not in h, "the page names the way to install it", h)
+        t.eq(u.row("Source")["value"], "Your stock file", "the RM-08 has no .BTF file")
+    else:
+        t.check("--ssb-from" in h and "Ferrite Console" in h, "the page names the way to install it", h)
 
 
 @test("SELF-7", pages=("Group", "Info"))

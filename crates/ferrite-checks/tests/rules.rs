@@ -451,7 +451,9 @@ fn large_cfg_stays_in_its_place() {
         only(files_using(dir, "feature = \"ui-large\""), &[], "a Large feature (the radio picks the sizes)");
     }
     // (names.rs, font4.rs: their tests name the fonts, the ones kept off the name-font part and the code tables)
-    const NAMED: [&str; 6] = [
+    // (tee.rs: the fonts' numbers in the RM-08's screen stream, LINK-80.1; it picks none)
+    const NAMED: [&str; 7] = [
+        "crates/ferrite-ui/src/tee.rs",
         "crates/ferrite-ui/src/fonts.rs",
         "crates/ferrite-ui/src/assets.rs",
         "crates/ferrite-ui/src/reader.rs",

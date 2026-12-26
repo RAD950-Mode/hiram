@@ -38,6 +38,12 @@ pub fn receivable(f: Freq10) -> bool {
     RX_RANGES.iter().any(|&(lo, hi)| f >= lo && f <= hi)
 }
 
+/// `f` reached by a step up or down: past 630-756 MHz, which no chip receives, to its far end (VFO-21, CHAN-22).
+pub fn over_gap(f: Freq10, up: bool) -> Freq10 {
+    let (lo, hi) = (RX_RANGES[0].1, RX_RANGES[1].0);
+    if f > lo && f < hi { if up { hi } else { lo } } else { f }
+}
+
 /// Whether `f` needs the band relay (PC4) switched to the HF path: chip 1 below 64 MHz ([`band`]'s HF).
 pub fn needs_relay(f: Freq10) -> bool {
     band(f).0 == Band::Hf

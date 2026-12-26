@@ -77,7 +77,7 @@ CI on Forgejo (`.forgejo/workflows/release.yml`) runs all of these on a release,
 | --- | --- |
 | [`firmware/`](firmware) | The image: start-up and the safe state, the HAL, the board's pins, the tasks |
 | [`crates/ferrite-core`](crates/ferrite-core) | Plain logic, tested on the PC: messages, frequencies, the transmit checks, the flash map, the link protocol |
-| [`crates/ferrite-ui`](crates/ferrite-ui) | The drawing layer and the widgets screens are made of |
+| [`crates/ferrite-ui`](crates/ferrite-ui) | The drawing layer and the widgets screens are made of; [the screen stream](crates/ferrite-ui/SCREEN-STREAM.md), for showing a radio's screen in your own app |
 | [`crates/ferrite-app`](crates/ferrite-app) | The screens and the UI state machine, run by the firmware and the simulators; the terminal (`src/term/`) |
 | [`crates/ferrite-radio`](crates/ferrite-radio) | The chips' recipes: tuning, modes, squelch, transmit sequences |
 | [`crates/ferrite-store`](crates/ferrite-store) | The SPI-flash store, safe against a power cut at any byte |

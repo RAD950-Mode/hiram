@@ -83,3 +83,27 @@ fn ptt_during_a_data_key_up_is_refused_before_the_radio() {
     t.app.key_down(Key::PTT, t.t, &s);
     assert!(matches!(t.app.screen(), Screen::Transmit(_)), "{:?}", t.app.screen());
 }
+
+/// SSTV-1, KEY-5: hold BACK goes home from the SSTV screen and closes it: the watch comes back and the decoder stops
+/// (found by tools/camera.py's walk, Dec 23, 2026: the watch stayed paused until SSTV was opened and left by BACK). A
+/// screen over SSTV that goes back to it doesn't close it.
+#[test]
+fn hold_back_closes_sstv() {
+    let mut t = T::new();
+    t.app.set_watch(2);
+    let watch = t.app.watch_mask();
+    t.open(Dest::Sstv);
+    t.app.sstv_sat_tick(&store());
+    assert!(t.app.sstv_wanted() && t.app.watch_mask() != watch, "SSTV open, the watch paused");
+    t.open(Dest::About);
+    t.app.sstv_sat_tick(&store());
+    assert!(t.app.sstv_wanted(), "About over it: BACK goes back to SSTV");
+    t.tap(Key::Exit);
+    t.cmds();
+    t.press(Key::Exit, 900);
+    assert_eq!(t.app.screen(), Screen::Home);
+    t.app.sstv_sat_tick(&store());
+    assert!(!t.app.sstv_wanted(), "the decoder stops");
+    assert_eq!(t.app.watch_mask(), watch, "the watch as it was");
+    assert!(t.cmds().iter().any(|c| matches!(c, RadioCmd::Watch(m) if *m == watch)), "and the Radio task told");
+}

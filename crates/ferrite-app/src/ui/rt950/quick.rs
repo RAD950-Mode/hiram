@@ -38,7 +38,7 @@ pub(super) fn render(this: Quick, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         w::badge(lcd, 8, 23, a, true, BG);
         w::field(lcd, 22, 4, 21, 39, 35, b"", const { &w::st(&UI_12, SUB, BG, Align::Left) });
         // a longer head ("VFO · 1.25 m") moves the frequency right: it has room to spare
-        let hw = ferrite_ui::gfx::text4_width(head.as_bytes(), &UI_12).max(66);
+        let hw = (ferrite_ui::gfx::text4_width(head.as_bytes(), &UI_12) + 7).max(66);
         w::field(lcd, 26, hw, 21, 39, 35, head.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
         let mut fb = [0u8; 16];
         let n = ferrite_core::freq::format(f, &mut fb);

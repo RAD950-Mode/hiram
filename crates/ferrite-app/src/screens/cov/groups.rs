@@ -152,3 +152,43 @@ fn disp_15_9_dark_after_greyed_without_dim() {
     t.knob(1);
     assert_eq!(t.app.set.dim_off, 1, "1 min");
 }
+
+/// SBAR-5: with one unread message in the bar, every screen's title is whole, or a short form of its own: never the
+/// start of a word ("My statio") and never missing.
+#[test]
+fn titles_fit_beside_the_mail_badge() {
+    use crate::slot::Item::{self, *};
+    use ferrite_ui::fonts::{BODY_B, SBAR_GAP, SBAR_SQUEEZE};
+    use ferrite_ui::gfx::text4_width;
+    use ferrite_ui::widgets::{CLOCK_HALF, squeeze_name};
+    const W: i32 = ferrite_ui::panel::W;
+    let gap = if SBAR_SQUEEZE { SBAR_GAP } else { 2 };
+    // (the RM-08's landscape bar: `draw_left_land`'s marks, 7 px apart)
+    let mail = if W > ferrite_ui::panel::H { 15 + text4_width(b"2", &ferrite_ui::assets::UI_16B) + 7 + 7 } else { 14 + text4_width(b"2", &BODY_B) + SBAR_GAP + gap };
+    let room = W / 2 - CLOCK_HALF - 8 - mail;
+    let mut to: Vec<Dest> = crate::screens::nav::ALL.to_vec();
+    to.extend((1..=9).flat_map(|g| (1..=9).map(move |k| (g, k))).filter(|&(g, k)| !groups::items(g, k).is_empty()).map(|(g, k)| Dest::Sub(g, k)));
+    let items: [Item; 13] = [Squelch, Power, RxTone, Tones, Offset, Step, Watch, Channel, BatterySave, Advanced, Mode, BusyLock, Reverse];
+    to.extend(items.map(Dest::Value));
+    let mut bad = std::collections::BTreeSet::new();
+    for d in to {
+        let mut t = T::new();
+        t.app.open(d);
+        let mut b = Buf::<10>::new();
+        t.app.screen.title(&t.app, &mut b);
+        let name = b.as_bytes();
+        if name.is_empty() {
+            continue; // home
+        }
+        let whole = match d {
+            Dest::Sub(g, k) => groups::items(g, 0).get(k as usize - 1).map_or("", |e| e.name()),
+            Dest::Value(i) => i.label(),
+            _ => "",
+        };
+        let cut = whole.as_bytes().strip_prefix(name).is_some_and(|r| r.first().is_some_and(|&c| c != b' '));
+        if cut || squeeze_name(name, room).is_empty() {
+            bad.insert(std::format!("{:?}: {:?}", d, String::from_utf8_lossy(name)));
+        }
+    }
+    assert!(bad.is_empty(), "{room} px: {bad:#?}");
+}

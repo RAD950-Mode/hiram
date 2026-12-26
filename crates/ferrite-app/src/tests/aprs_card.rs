@@ -510,7 +510,7 @@ fn frames_suspend_the_radios_own_aprs() {
 fn one_aprs_list_from_c_and_heard() {
     use crate::screens::opts::{rows, Of};
     let names: Vec<&str> = rows(Of::AprsCard).iter().map(|r| r.0).collect();
-    assert_eq!(names, ["Messages", "Heard", "Sent", "Beacon now", "Event log", "Clear the heard list", "APRS settings", "Traffic"]);
+    assert_eq!(names, ["Messages", "Heard", "Sent", "Beacon now", "Event log", "Clear the heard list", "APRS settings", "Traffic", "Map"]);
     assert!(core::ptr::eq(rows(Of::AprsCard), rows(Of::Heard)), "one list");
     let mut a = A::new();
     a.app.set_aprs_mode(true);

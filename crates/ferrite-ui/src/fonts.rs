@@ -100,7 +100,7 @@ mod pick {
     pub const SBAR_H: i32 = 23;
     pub const SBAR_BASE: i32 = 17;
     pub const HINT_H: i32 = 24;
-    pub const HINT_BASE: i32 = 14;
+    pub const HINT_BASE: i32 = 17; // (its capitals halfway between the bar's rule and the screen's end)
     pub const BODY_LINE: i32 = 22;
     pub const BODY_ASC: i32 = 17;
     pub const BODY_ADV: i32 = 10;

@@ -15,7 +15,7 @@ import time
 from . import jobs
 from .core import test
 
-QUIET_VHF, QUIET_UHF = "146.55", "446.10"
+QUIET_VHF, QUIET_UHF = "147.35", "446.10"  # the bench has a carrier on 145.95 and 146.55 (Dec 23, 2026)
 AWAKE = 0xBFF1
 
 

@@ -33,7 +33,7 @@ usb-audio = []
 # the panel's calls coded onto the USB link). On with radio-rm08 only, features of their own so the shared UI task
 # and display name no radio.
 usb-cat = []
-screen-mirror = []
+screen-mirror = ["ferrite-ui/tee"]
 # The dual-mode Bluetooth audio module (the RM-08's, on USART1): its task (board/rm08_bt.rs, ferrite_core::rm08bt),
 # its menu group and its terminal `bt`. On with radio-rm08 only; a feature of its own so the shared code names
 # no radio (as usb-audio).
@@ -59,6 +59,9 @@ bench = ["ferrite-core/bench", "ferrite-app/bench", "ferrite-radio/bench", "ferr
 bench-extra = ["bench", "ferrite-core/bench-extra", "ferrite-app/bench-extra"]
 # The line commands (decision 347): bench builds only; a user build's Console uses the binary records.
 line-cmds = ["ferrite-app/line-cmds"]
+# The RM-08's screen test build (tools/mkbinx.sh tx-ui): the screen's readback for tools/camera.py and tools/uitest.py,
+# and never able to transmit (`dry-only`: TX-48). Never for a user.
+screen-test = ["ferrite-app/screen-readback", "ferrite-core/dry-only"]
 # The cable log (TERM-28): bench builds only (Alex, Nov 3, 2026); without it `bringup::line`/`linef` compile to
 # nothing. A fault's report (`bringup::fault`) prints in every build.
 cable-log = []

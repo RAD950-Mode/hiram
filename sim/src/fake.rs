@@ -265,6 +265,15 @@ impl FakeRadio {
         }
     }
 
+    /// A radio with nothing on the air and no scan running: what stands beside a real radio (`crate::twin`).
+    pub fn idle() -> Self {
+        let mut r = Self::new();
+        r.quiet = true;
+        r.scans = [Scan::new(); 3];
+        r.live.slots[2] = SlotLive { freq: r.live.slots[2].freq, rssi: r.live.slots[2].rssi, ..Default::default() };
+        r
+    }
+
     fn ms(&self) -> u32 {
         (self.now * 1000.0) as u32
     }

@@ -21,7 +21,7 @@ pub(super) struct SuiteRun {
 impl Radio {
     /// After the key-up's plan, on the keyed chip `n`: its registers kept, the sub-tone off, and the first step.
     pub(super) fn suite_start(&mut self, n: u8, setup: &radio_chip::TxSetup) {
-        let regs = radio_chip::suite_begin(&mut self.chip(n), setup.tone, setup.tone_dev);
+        let regs = radio_chip::suite_begin(self.chip(n), setup.tone, setup.tone_dev);
         let now = now_ms();
         self.tx.suite = Some(SuiteRun { chip: n, next: 0, due: Some(now), regs });
         self.tx.test_playing = true;
@@ -60,7 +60,7 @@ impl Radio {
             let t = next.src.subtone();
             let dev = self.tx.cal.map_or(0, |c| c.tone_dev(t, 1)); // the calibration's byte for its kind (F7)
             let narrow = self.tx.narrow;
-            radio_chip::suite_step(&mut self.chip(n), &run.regs, prev.as_ref(), &next, narrow, dev);
+            radio_chip::suite_step(self.chip(n), &run.regs, prev.as_ref(), &next, narrow, dev);
             if next.src == Src::BkFlags {
                 self.afsk_bk_timer(n);
             }
@@ -86,7 +86,7 @@ impl Radio {
         let Some(run) = self.tx.suite.take() else { return };
         self.afsk_bk_halt();
         if self.has(run.chip) {
-            radio_chip::suite_end(&mut self.chip(run.chip), &run.regs);
+            radio_chip::suite_end(self.chip(run.chip), &run.regs);
         }
         log(b"txtest suite ended at step ", run.next as u32);
     }

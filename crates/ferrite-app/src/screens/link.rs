@@ -44,9 +44,9 @@ pub enum LinkAnswer {
 const ROWS: [(&str, Val<()>); 4] = [
     // The RM-08's module (its Bluetooth task): off, starting, on, audio connected, or not answering.
     #[cfg(feature = "bt-audio")]
-    ("Bluetooth", |Ctx { dev: d, .. }, b| {
+    ("Bluetooth", |Ctx { app: a, dev: d, .. }, b| {
         if d.bt {
-            b.set(b"Audio connected");
+            b.set(if a.bt.st.audio { b"Audio connected" } else { b"Connected" });
             return BLUE;
         }
         b.set(d.bt08.word());
@@ -150,6 +150,8 @@ impl View for Link {
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let dev = cx.dev;
+        // (a write that starts while the link's status is up: its rows stayed around the progress page)
+        app.page(lcd, self.page == LinkPage::Progress);
         match self.page {
             LinkPage::Status => {
                 app.table(lcd, &STATUS, cx.live, dev, &(), None);

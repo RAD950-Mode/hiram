@@ -47,7 +47,7 @@ const GRID: [&str; 6] = ["Power", "Timeout", "Hang", "Tone gate", "ID", "Speaker
 fn grid_value(c: &XbCfg, i: usize, b: &mut Buf<16>) {
     b.clear();
     match i {
-        0 => b.set(if c.power == 0 { b"Low" } else { b"Mid" }),
+        0 => b.set(if c.level() == 0 { b"Low" } else { b"Mid" }),
         1 => {
             let s = c.timeout_10s as u32 * 10;
             if s < 60 {
@@ -59,7 +59,7 @@ fn grid_value(c: &XbCfg, i: usize, b: &mut Buf<16>) {
         2 => {
             let _ = uwrite!(b, "{}.{} s", c.hang_ds / 10, c.hang_ds % 10);
         }
-        3 => b.set(if c.flags & XbCfg::TONE_GATE != 0 { b"On" } else { b"Off (carrier)" }),
+        3 => b.set(if c.flags & XbCfg::TONE_GATE != 0 { b"On" } else { b"Off" }),
         4 => b.set(if c.flags & XbCfg::ID != 0 { b"CW 10 m" } else { b"Off" }),
         _ => b.set(if c.flags & XbCfg::SPEAKER != 0 { b"On" } else { b"Off" }),
     }
@@ -95,7 +95,7 @@ fn change(app: &mut App, cell: u8, d: i32) {
             }
             *mine = s as u8;
         }
-        2 => c.power = (c.power as i32 + d).clamp(0, 1) as u8, // XB-3: never above mid
+        2 => c.power = (c.level() as i32 + d).clamp(0, ferrite_core::model::XB_TOP_POWER as i32) as u8, // XB-3
         3 => c.timeout_10s = step_in(&TIMEOUTS, c.timeout_10s, d),
         4 => c.hang_ds = step_in(&HANGS, c.hang_ds, d),
         5 => c.flags ^= XbCfg::TONE_GATE,
@@ -149,9 +149,32 @@ fn checks(app: &App, batt: u8, out: &mut [(Check, Buf<40>); 4]) -> Option<usize>
     }
     // Simplex only in Both mode (XB-18); one-way mode allows the transmitting side's configured TX offset/split.
     let tx_at = |f| app.radio.tx_built && txplan::check(f, app.set.tx_region(), app.set.extend_tx).is_ok();
+    // XB-2: what the Radio task would refuse every pass for, said before the start: the side that would transmit is a
+    // receive-only channel, on AM, or on an emergency frequency (TX-3: only a person's second PTT goes there).
+    let never = |side: usize, f: ferrite_core::freq::Freq10| -> Option<&'static [u8]> {
+        let s = slots[side];
+        if app.rx_only(s) {
+            Some(b"receive only")
+        } else if crate::slot::mode_am(app.slot(s).cfg().mode) {
+            Some(b"AM, receive only")
+        } else if txplan::emergency(f) {
+            Some(b"emergency frequency")
+        } else {
+            None
+        }
+    };
+    let blocked = match one_way {
+        Some((side, tx)) => never(side, tx).map(|w| (side, w)),
+        None => never(0, f1).map(|w| (0, w)).or_else(|| never(1, f2).map(|w| (1, w))),
+    };
     if !app.radio.tx_built {
         // Decision 93: the repeater keys only in the `tx` build.
         put(1, Check::Fail, ferrite_core::xb::Stop::NoTx.text().as_bytes(), &mut fail);
+    } else if let Some((side, why)) = blocked {
+        b.clear();
+        let _ = uwrite!(b, "Side {}: ", side + 1);
+        b.push(why);
+        put(1, Check::Fail, b.as_bytes(), &mut fail);
     } else if let Some((side, tx)) = one_way {
         if !tx_at(tx) {
             b.clear();
@@ -195,15 +218,15 @@ fn checks(app: &App, batt: u8, out: &mut [(Check, Buf<40>); 4]) -> Option<usize>
     b.clear();
     if const { ferrite_core::model::FIXED_SUPPLY } {
         if batt == ferrite_core::model::DV_ABOVE {
-            b.set(b"Supply OK: runs unattended"); // above the supply sense's range: no number
+            b.set(b"Supply OK, runs unattended"); // above the supply sense's range: no number
         } else {
-            let _ = uwrite!(b, "Supply {}.{} V: runs unattended", batt / 10, batt % 10);
+            let _ = uwrite!(b, "Supply {}.{} V, unattended", batt / 10, batt % 10);
         }
         put(3, Check::Warn, b.as_bytes(), &mut fail);
         return fail;
     }
-    let hours = batt as u32 * if c.power == 0 { 40 } else { 25 } / 1000;
-    let _ = uwrite!(b, "Battery {}%: about {} h at {}", batt, hours.max(1), if c.power == 0 { "Low" } else { "Mid" });
+    let hours = batt as u32 * if c.level() == 0 { 40 } else { 25 } / 1000;
+    let _ = uwrite!(b, "Battery {}%, ~{} h at {}", batt, hours.max(1), if c.level() == 0 { "Low" } else { "Mid" });
     // Always a warning: it runs unattended.
     put(3, Check::Warn, b.as_bytes(), &mut fail);
     fail
@@ -441,6 +464,21 @@ pub(crate) fn send_start(app: &mut App) {
     app.out.push(RadioCmd::Crossband(Some(app.set.xb)));
 }
 
+/// A side card's band beside its tag. Where the card hasn't its `room`: "Air" for "Airband", else "VHF" or "UHF" ("1.25 m",
+/// "Marine").
+#[allow(dead_code)] // (not every UI's card)
+fn card_band(f: crate::Freq10, room: i32, font: &ferrite_ui::font4::Font4) -> &'static str {
+    let name = crate::slot::band_name(f);
+    if text4_width(name.as_bytes(), font) <= room {
+        return name;
+    }
+    match name {
+        "Airband" => "Air",
+        _ if f < mhz(300) => "VHF",
+        _ => "UHF",
+    }
+}
+
 // The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render_start`, `render_running`.
 super::layout!("xb");
 
@@ -450,7 +488,9 @@ pub(crate) const CELLS: [&[u8]; 4] = [b"Passes", b"Duty, 10 min", b"Next ID", b"
 pub(crate) fn cells(c: &XbCfg, x: &XbLive) -> [Buf<16>; 4] {
     let passing = matches!(x.state, 1 | 2);
     let mut v = [Buf::<16>::new(), Buf::<16>::new(), Buf::<16>::new(), Buf::<16>::new()];
-    let _ = uwrite!(v[0], "{} \u{b7} {} min", x.passes, x.busy_s / 60);
+    // (hours from ten of them: "65535 \u{b7} 18 h")
+    let (n, unit) = if x.busy_s < 36_000 { (x.busy_s / 60, "min") } else { (x.busy_s / 3600, "h") };
+    let _ = uwrite!(v[0], "{} \u{b7} {} {}", x.passes, n, unit);
     let _ = uwrite!(v[1], "{}% of {}%", x.duty, DUTY_LIMIT);
     if c.flags & XbCfg::ID != 0 {
         let _ = uwrite!(v[2], "CW in {} min", x.next_id_s.div_ceil(60));

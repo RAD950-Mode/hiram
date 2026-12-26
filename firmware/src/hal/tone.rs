@@ -4,7 +4,7 @@
 //! into reset, the safe state, only while channel 2 is off. Mirrors hal_tone.
 use super::gpio::{pin, Mode, GPIOA};
 use super::regs::*;
-use super::{clock, modify, rd, wr};
+use super::{clock, rd, wr};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 static ACTUAL_HZ: AtomicU32 = AtomicU32::new(0);
@@ -28,7 +28,7 @@ pub fn start(hz: u32, level: u8) {
 
     pin(GPIOA, 4).config(Mode::Analog);
     super::modify_shared(CRM_APB1EN, 0, CRM_APB1_TMR6 | CRM_APB1_DAC);
-    modify(CRM_APB1RST, CRM_APB1_DAC, 0);
+    super::modify_shared(CRM_APB1RST, CRM_APB1_DAC, 0);
     wr(TMR6 + TMR_CTRL1, 0);
     wr(TMR6 + TMR_DIV, psc - 1);
     wr(TMR6 + TMR_PR, div - 1);
@@ -37,7 +37,7 @@ pub fn start(hz: u32, level: u8) {
     wr(DAC_DHR12R1, 2048 - amp / 2); // centre the triangle on mid-scale
     // Channel 1 only; channel 2 (the PA drive, `hal::pa`) left exactly as it is (TX-26.1).
     let ctrl = DAC_CTRL_EN1 | DAC_CTRL_TEN1 | DAC_CTRL_TSEL1_TMR6 | DAC_CTRL_WAVE1_TRIANGLE | level << 8;
-    modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, ctrl & !DAC_CTRL_CH2_MASK);
+    super::modify_shared(DAC_CTRL, !DAC_CTRL_CH2_MASK, ctrl & !DAC_CTRL_CH2_MASK);
     wr(TMR6 + TMR_CTRL1, 1);
 }
 
@@ -47,9 +47,9 @@ pub fn stop() {
     // TX-26.1: with channel 2 on (the PA drive held at 0 after a key-up), only channel 1 goes off; a reset would
     // turn channel 2 off too and leave PA5, an analog pin, floating.
     if rd(DAC_CTRL) & DAC_CTRL_CH2_MASK != 0 {
-        modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, 0);
+        super::modify_shared(DAC_CTRL, !DAC_CTRL_CH2_MASK, 0);
     } else {
-        dac_reset();
+        super::modify_shared(CRM_APB1RST, 0, CRM_APB1_DAC);
     }
     ACTUAL_HZ.store(0, Relaxed);
 }
@@ -71,35 +71,32 @@ pub fn start_keep_ch2(hz: u32, level: u8) {
     ACTUAL_HZ.store(clk / psc / div / (2 * amp), Relaxed);
 
     pin(GPIOA, 4).config(Mode::Analog);
-    critical_section::with(|_| {
-        super::modify_shared(CRM_APB1EN, 0, CRM_APB1_TMR6 | CRM_APB1_DAC);
-        modify(CRM_APB1RST, CRM_APB1_DAC, 0);
-        wr(TMR6 + TMR_CTRL1, 0);
-        wr(TMR6 + TMR_DIV, psc - 1);
-        wr(TMR6 + TMR_PR, div - 1);
-        wr(TMR6 + TMR_CTRL2, TMR_CTRL2_PTOS_OVF);
-        wr(TMR6 + TMR_SWEVT, 1);
-        wr(DAC_DHR12R1, 2048 - amp / 2);
-        let ctrl = DAC_CTRL_EN1 | DAC_CTRL_TEN1 | DAC_CTRL_TSEL1_TMR6 | DAC_CTRL_WAVE1_TRIANGLE | (level << 8);
-        modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, ctrl);
-        wr(TMR6 + TMR_CTRL1, 1);
-    });
+    super::modify_shared(CRM_APB1EN, 0, CRM_APB1_TMR6 | CRM_APB1_DAC);
+    super::modify_shared(CRM_APB1RST, CRM_APB1_DAC, 0);
+    wr(TMR6 + TMR_CTRL1, 0);
+    wr(TMR6 + TMR_DIV, psc - 1);
+    wr(TMR6 + TMR_PR, div - 1);
+    wr(TMR6 + TMR_CTRL2, TMR_CTRL2_PTOS_OVF);
+    wr(TMR6 + TMR_SWEVT, 1);
+    wr(DAC_DHR12R1, 2048 - amp / 2);
+    let ctrl = DAC_CTRL_EN1 | DAC_CTRL_TEN1 | DAC_CTRL_TSEL1_TMR6 | DAC_CTRL_WAVE1_TRIANGLE | (level << 8);
+    super::modify_shared(DAC_CTRL, !DAC_CTRL_CH2_MASK, ctrl);
+    wr(TMR6 + TMR_CTRL1, 1);
 }
 
 /// Stop DAC1 hardware tone WITHOUT resetting DAC channel 2 (`PA_BIAS`).
 pub fn stop_keep_ch2() {
     ASKED.store(0, Relaxed);
-    critical_section::with(|_| {
-        wr(TMR6 + TMR_CTRL1, 0);
-        modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, 0);
-        super::modify_shared(CRM_APB1EN, CRM_APB1_TMR6, 0);
-    });
+    wr(TMR6 + TMR_CTRL1, 0);
+    super::modify_shared(DAC_CTRL, !DAC_CTRL_CH2_MASK, 0);
+    super::modify_shared(CRM_APB1EN, CRM_APB1_TMR6, 0);
     ACTUAL_HZ.store(0, Relaxed);
 }
 
 /// DAC held in reset: its outputs cannot override the GPIO safe state of PA4 / PA5.
+/// The safe state's alone (interrupts off, maybe before RAM is set up), so not through `modify_shared`.
 pub fn dac_reset() {
-    modify(CRM_APB1RST, 0, CRM_APB1_DAC);
+    wr(CRM_APB1RST, rd(CRM_APB1RST) | CRM_APB1_DAC);
 }
 
 /// 0 when off; the actual (rounded) frequency.

@@ -13,6 +13,7 @@ use super::nav::{self, Dest};
 use super::setup::ExtendTx;
 use super::shared::*;
 use super::{Cx, Hints, View};
+use crate::aprs::AprsCfg;
 use crate::chan::ChannelStore;
 use crate::hints;
 use crate::keys::{KeyEvent, Press};
@@ -175,7 +176,7 @@ const G2: Items = items!(
     "Add repeater||", txtc!("Frequency, shift, tone, name."),
     "Zones||", txtc!("Name, scan options, priority channels."),
     "Channel shows|Name|", txtc!("Name, number or frequency on home."),
-    "Local zone|50 km|", txtc!("A zone of the channels within this range of you, nearest first. Needs a GPS fix or the fixed position (0 6 9)."),
+    "Local zone|50 km|", txtc!("Channels this near to you, nearest first (GPS or 0 6 9)."),
     "FM broadcast||", txtc!("Step, AGC, radio monitor, sleep timer."),
 );
 #[cfg(not(feature = "flavour-hiram"))]
@@ -208,9 +209,9 @@ const G4: Items = items!(
     "DTMF decode|On|", txtc!("DTMF digits heard, on the slot's card."),
     "Popups|On|", txtc!("A 3 s toast for each decode."),
     "Weather alerts|On|", txtc!("SAME and your location codes."),
-    "CW decode|Off|", txtc!("A repeater's Morse ID, on the slot's card. Uses more battery."),
+    "CW decode|Off|", txtc!("A repeater's Morse ID on the card. Uses more battery."),
     "Fox hunt||", txtc!("The signal level, big, with its peak and history."),
-    "Message card|On|", txtc!("An APRS message to you: a card over home, or a 3 s toast."),
+    "Message card|On|", txtc!("APRS messages to you: a card over home, or a 3 s toast."),
 );
 const G5: Items = items!(
     "Heard||", txtc!("Stations heard, newest first."),
@@ -232,7 +233,7 @@ const G6: Items = items!(
     "Time zone|UTC|", txtc!("The clock's offset from UTC."),
     "Clock|24 h|", txtc!("12 or 24 h, from GPS; OK sets it by hand.", rm08 = "12 or 24 h, from GPS; Push or MENU sets it by hand."),
     "Waypoints||", txtc!("Marked places; go to one."),
-    "GPS off during|Never|", txtc!("Turn the GPS off while receiving, transmitting or both."),
+    "GPS off during|Never|", txtc!("GPS off while receiving, transmitting or both."),
     "Fixed position|None|", txtc!("Used when there is no fix."),
 );
 const G7: Items = items!(
@@ -321,7 +322,7 @@ pub(crate) const SUBS: [((u8, u8), Items); 24 + cfg!(feature = "bt-audio") as us
         "Power|Low|", txtc!("Beacon and message power."),
         "Telemetry|Off|", txtc!("Battery, temperature, power in the comment."),
         "Text rate|All|", txtc!("How often timed beacons carry your beacon text."),
-        "Smart beacon|Walking|", txtc!("Walking, cycling, driving, or your own speeds, rates and turns. OK opens it."),
+        "Smart beacon|Walking|", txtc!("Walking, cycling, driving or your own speeds. OK opens it."),
     )),
     ((5, 7), items!(
         "Digipeat|Off|", txtc!("Relay others' packets."),
@@ -334,10 +335,10 @@ pub(crate) const SUBS: [((u8, u8), Items); 24 + cfg!(feature = "bt-audio") as us
         "TX delay|300 ms|", txtc!("Carrier before data."),
         "Deviation|Mid|", txtc!("How wide your packets swing; power is 0 5 6 3."),
         "FX.25 on TX|16 bytes|", txtc!("Error correction on what you send."),
-        "Mute speaker|On|", txtc!("Mute packets on the speaker."),
-        "Shared VHF|APRS first|", txtc!("When A or B shares C's VHF chip: APRS first gives C long turns and A and B short looks; A·B first gives A and B their usual turns, and C misses more packets."),
-        "Decode log|Off|", txtc!("Packets heard but not decoded (bad checksum) go to the event log, with the sender's best guess. For finding missed packets."),
-        "Auto reply|Off|", txtc!("Answer messages while you're away: who, after how long, and what. OK opens it.", rm08 = "Answer messages while you're away: who, after how long, and what. Push or MENU opens it."),
+        "Mute speaker|On|", txtc!("Mute packets and pages on the speaker."),
+        "Shared VHF|APRS first|", txtc!("Who gets more time when A or B shares C's VHF chip."),
+        "Decode log|Off|", txtc!("Logs packets that failed to decode, with a likely sender."),
+        "Auto reply|Off|", txtc!("Replies while you're away. OK opens it: who, when and what.", rm08 = "Replies while you're away. Push opens it: who, when and what."),
     )),
     // DISP-18.2: the Colour theme's colour beside the theme
     ((7, 1), items!(
@@ -349,7 +350,7 @@ pub(crate) const SUBS: [((u8, u8), Items); 24 + cfg!(feature = "bt-audio") as us
         "Power-on text|Callsign|", txtc!("Off, callsign or text."),
         "Boot screen|Logo|", txtc!("Logo, or the owner card."),
         // VFO-18.3: at the group's end, so the numbers above keep theirs
-        "Airband 8.33|ICAO name|", txtc!("At 8.33 kHz on the airband: ICAO channel names (118.010) or the frequency (118.008 33)."),
+        "Airband 8.33|ICAO name|", txtc!("8.33 kHz airband as ICAO name 118.010 or frequency 118.008."),
         ; drive_row!()
     )),
     ((7, 4), items!(
@@ -369,8 +370,8 @@ pub(crate) const SUBS: [((u8, u8), Items); 24 + cfg!(feature = "bt-audio") as us
         "Message sound|Packet|", txtc!("Sound for a message to you."),
         "Message volume|Max|", txtc!("How loud the message sound is."),
         "Talk permit|Off|", txtc!("Tones on your speaker as you key up; never sent."),
-        "Permit volume|+0|", txtc!("Talk permit louder or quieter than Beep volume, about 6 dB a step."),
-        "RX noise gate|On|", txtc!("Off: no gate on received FM voice; less pumping, a little more hiss."),
+        "Permit volume|+0|", txtc!("Talk permit, relative to Beep volume, about 6 dB a step."),
+        "RX noise gate|On|", txtc!("Off: received FM isn't gated: less pumping, some more hiss."),
     )),
     ((7, 7), items!(
         "Battery Save|Level 1|", txtc!("Receiver sleep: longer life, slower."),
@@ -384,7 +385,7 @@ pub(crate) const SUBS: [((u8, u8), Items); 24 + cfg!(feature = "bt-audio") as us
     )),
     // VOX-15, VOX-15.4: each mic's gain
     ((8, 3), items!(
-        "Radio mic|8|", txtc!("Higher is louder on air: 1-12. 10-12 are for quiet mics."),
+        "Radio mic|8|", txtc!("1-12, higher is louder on air (10-12 for quiet mics)."),
         "Speaker mic|9|", txtc!("A speaker mic's own gain: 1-12, higher is louder."),
     )),
     ((8, 5), items!(
@@ -567,6 +568,10 @@ enum Tell {
     Permit,
     /// SND-15, SND-16: the BK4829's voice filters and receive noise gate.
     AudioFilters,
+    /// TONE-16: the subtone's level.
+    ToneLevel,
+    /// An APRS setting: kept with the APRS store, and slot C sent.
+    Aprs,
     /// TONE-21.5: the talk permit's volume, then the sequence on the speaker (as Message volume's chime).
     PermitVol,
 }
@@ -578,6 +583,10 @@ enum Kind {
     Flip(&'static [&'static str; 2]),
     /// One of a list's values, round and round. A thin pointer to the list, so a `Kind` is 8 bytes, not 12.
     Pick(&'static List),
+    /// One of a plain table's values, round and round.
+    Names(&'static &'static [&'static str]),
+    /// One of a plain table's values, stopping at the ends.
+    Stops(&'static &'static [&'static str]),
     /// 0 to n - 1, round and round, shown by the function.
     Round(u8, fn(u8, &mut Buf<24>)),
     /// lo to hi in steps, stopping at the ends, shown by the function.
@@ -607,9 +616,14 @@ enum At {
     Bool(u16),
     /// GPS-1: Off, Auto, On in menu order (stored 0, 2, 1: the old on/off byte reads as it was, GPS-1.4).
     Gps,
+    /// A `u8` field of the APRS settings ([`AprsCfg`]), at this offset (`aprs!`).
+    Aprs(u16),
+    /// A `bool` field of the APRS settings.
+    AprsBool(u16),
     /// A `Kind::Special` row: nothing here.
     None,
-    /// The RM-08's Bluetooth levels (0 3 9 5, 0 3 9 6): 0 BT volume, 1 BT mic gain, in the spare bytes
+    /// The RM-08's Bluetooth levels (0 3 9 5, 0 3 9 6): 0 BT volume, 1 BT mic gain, 2 what it is for (0 3 9 7)
+    /// and 3 a headset's PTT (0 3 9 8), in the spare bytes
     /// ([`crate::z_bluetooth`]).
     #[cfg(feature = "bt-audio")]
     Bt(u8),
@@ -623,19 +637,25 @@ impl Setting {
         &self.path[..if self.path[2] == 0 { 2 } else { 3 }]
     }
 
-    /// The setting's number in `s` (a bool is 0 or 1).
+    /// The setting's number in `s`, or in `a` for an APRS setting (a bool is 0 or 1).
     #[inline(never)]
-    fn get(&self, s: &Settings) -> u8 {
+    fn get(&self, s: &Settings, a: &AprsCfg) -> u8 {
         match self.at {
             // SAFETY: `field!` made the offset with `offset_of!` from a `u8` or `bool` field of `Settings`, so it
             // is in bounds and the byte there is initialized; a bool's byte is 0 or 1.
             At::Byte(o) | At::Bool(o) => unsafe { *(s as *const Settings as *const u8).add(o as usize) },
             At::Gps => crate::settings::GPS_ORDER.iter().position(|&m| m == s.gps).unwrap_or(1) as u8,
+            // SAFETY: the same, by `aprs!`, for `AprsCfg`.
+            At::Aprs(o) | At::AprsBool(o) => unsafe { *(a as *const AprsCfg as *const u8).add(o as usize) },
             At::None => 0,
             #[cfg(feature = "bt-audio")]
             At::Bt(0) => crate::z_bluetooth::vol(s),
             #[cfg(feature = "bt-audio")]
-            At::Bt(_) => crate::z_bluetooth::mic(s),
+            At::Bt(1) => crate::z_bluetooth::mic(s),
+            #[cfg(feature = "bt-audio")]
+            At::Bt(2) => crate::z_bluetooth::use_byte(s),
+            #[cfg(feature = "bt-audio")]
+            At::Bt(_) => crate::z_bluetooth::ptt_byte(s),
             #[cfg(feature = "drive-view")]
             At::Drive => s.drive(),
         }
@@ -643,18 +663,26 @@ impl Setting {
 
     /// Sets the number (a bool: `v != 0`).
     #[inline(never)]
-    fn set(&self, s: &mut Settings, v: u8) {
+    fn set(&self, s: &mut Settings, a: &mut AprsCfg, v: u8) {
         let p = s as *mut Settings as *mut u8;
+        let q = a as *mut AprsCfg as *mut u8;
         match self.at {
             // SAFETY: as in `get`; a `u8` field takes any byte, a `bool` field only 0 or 1, as written here.
             At::Byte(o) => unsafe { *p.add(o as usize) = v },
             At::Bool(o) => unsafe { *p.add(o as usize) = (v != 0) as u8 },
             At::Gps => s.gps = crate::settings::GPS_ORDER[v as usize % 3],
+            // SAFETY: the same, by `aprs!`, for `AprsCfg`.
+            At::Aprs(o) => unsafe { *q.add(o as usize) = v },
+            At::AprsBool(o) => unsafe { *q.add(o as usize) = (v != 0) as u8 },
             At::None => {}
             #[cfg(feature = "bt-audio")]
             At::Bt(0) => crate::z_bluetooth::set_vol(s, v),
             #[cfg(feature = "bt-audio")]
-            At::Bt(_) => crate::z_bluetooth::set_mic(s, v),
+            At::Bt(1) => crate::z_bluetooth::set_mic(s, v),
+            #[cfg(feature = "bt-audio")]
+            At::Bt(2) => crate::z_bluetooth::set_use(s, v),
+            #[cfg(feature = "bt-audio")]
+            At::Bt(_) => crate::z_bluetooth::set_ptt(s, v),
             #[cfg(feature = "drive-view")]
             At::Drive => s.set_drive(v),
         }
@@ -682,6 +710,22 @@ macro_rules! field {
     };
 }
 
+/// An APRS setting's row, as `field!`: `aprs!([5, 6, 3], power: u8, Kind::Names(..))`.
+macro_rules! aprs {
+    ($path:expr, $f:ident: u8, $kind:expr) => {
+        aprs!($path, $f, u8, $kind, Aprs)
+    };
+    ($path:expr, $f:ident: bool, $kind:expr) => {
+        aprs!($path, $f, bool, $kind, AprsBool)
+    };
+    ($path:expr, $f:ident, $t:ty, $kind:expr, $at:ident) => {{
+        const fn _is(c: &AprsCfg) -> &$t {
+            &c.$f
+        }
+        Setting { path: $path, kind: $kind, at: At::$at(core::mem::offset_of!(AprsCfg, $f) as u16), tell: Tell::Aprs }
+    }};
+}
+
 /// A `Settings` field's offset, once its type is checked as `$t`.
 macro_rules! offset {
     ($f:ident: $t:ty) => {{
@@ -705,6 +749,7 @@ pub(crate) fn choice(app: &App, p: &[u8], i: u8, b: &mut Buf<24>) -> bool {
         // 0 7 3 2: the owner's own text stands for "Text"
         Kind::Pick(_) if p == [7, 3, 2] && i == 2 && !app.set.pon_text.is_empty() => b.set(app.set.pon_text.as_bytes()),
         Kind::Flip(l) => return list(b, l),
+        Kind::Names(l) | Kind::Stops(l) => return list(b, l),
         Kind::Pick(l) if n < l.len() => b.set(l.at(n).as_bytes()),
         Kind::Round(top, text) if i < top => text(i, b),
         Kind::Level(lo, hi, step, text) => {
@@ -722,25 +767,11 @@ pub(crate) fn choice(app: &App, p: &[u8], i: u8, b: &mut Buf<24>) -> bool {
                 let d = if i < 10 { i + 1 } else { (i - 8) * 10 };
                 let _ = uwrite!(b, "{}.{} ms", d / 10, d % 10);
             }
-            [4, 2, 2] | [5, 6, 2] | [5, 6, 4] | [5, 7, 1] => return list(b, &ON_OFF),
+            [4, 2, 2] | [5, 7, 1] => return list(b, &ON_OFF),
             [5, 9, 9] => return list(b, &ON_OFF),
             [5, 3] => return list(b, &crate::settings::APRS_MODES),
             [5, 8] => return list(b, &crate::settings::KISS_VIA),
-            [5, 5, 1] if i < 16 => {
-                let _ = uwrite!(b, "{} ", i);
-                b.push(aprs::SSID_NAMES[n].as_bytes());
-            }
-            [5, 5, 2] => match aprs::SYMBOLS.get(n) {
-                Some(s) => b.set(s.0.as_bytes()),
-                None => return false,
-            },
-            [5, 5, 4] => return list(b, &["GPS", "Fixed"]),
-            [5, 5, 6] => return list(b, &aprs::AMBIGUITY_NAMES),
-            [5, 5, 7] => return list(b, &aprs::MIC_E_NAMES),
             [5, 6, 1] => return app.beacon_choice(n, b),
-            [5, 6, 3] => return list(b, &aprs::POWERS),
-            [5, 6, 5] => return list(b, &aprs::TEXT_EVERY),
-            [5, 6, 6] => return list(b, &aprs::SB_NAMES),
             [5, 7, 2] => return list(b, &aprs::DIGI_ALIASES),
             [5, 7, 3] if i <= aprs::DIGI_WAIT_MAX => {
                 let _ = uwrite!(b, "{} s", i);
@@ -753,14 +784,6 @@ pub(crate) fn choice(app: &App, p: &[u8], i: u8, b: &mut Buf<24>) -> bool {
                 }
                 None => return false,
             },
-            [5, 9, 3] => {
-                let v = aprs::TXDELAY_MIN as u32 + n as u32 * 5;
-                if v > aprs::TXDELAY_MAX as u32 {
-                    return false;
-                }
-                let _ = uwrite!(b, "{} ms", v * 10);
-            }
-            [5, 9, 4] => return list(b, &aprs::TX_LEVELS),
             [5, 9, 5] => return list(b, &aprs::FX25_NAMES),
             [6, 6] if i < 4 => {
                 b.set(CLOCKS[n / 2].as_bytes());
@@ -781,10 +804,10 @@ pub(crate) fn choice(app: &App, p: &[u8], i: u8, b: &mut Buf<24>) -> bool {
                 }
             }
             [7, 7, 2] => return list(b, &LPM_MODES),
-            [8, 8, 1] => return list(b, &crate::settings::TONE_LEVELS),
             _ => return false,
         },
-        _ => return false,
+        // past the last one (every kind named: a new one must say its values here, or `set` steps through them live)
+        Kind::Pick(_) | Kind::Round(..) => return false,
     }
     true
 }
@@ -800,6 +823,25 @@ pub(crate) fn typed(p: &[u8]) -> Option<&'static str> {
     })
 }
 
+/// How many values setting `p` takes ([`choice`]).
+#[cfg(test)]
+pub(crate) fn choices(app: &App, p: &[u8]) -> u8 {
+    (0..u8::MAX).find(|&i| !choice(app, p, i, &mut Buf::new())).unwrap_or(u8::MAX)
+}
+
+/// Setting `p` on its `i`-th value (tests: every value drawn). A `Special` one is turned there from where it is.
+#[cfg(test)]
+pub(crate) fn put_choice(app: &mut App, p: &[u8], i: u8) {
+    let Some(r) = row(p) else { return };
+    match r.kind {
+        Kind::Special => (0..i).for_each(|_| {
+            change(app, p, 1);
+        }),
+        Kind::Level(lo, _, step, _) => r.set(app.set, &mut app.aprs, lo + i * step),
+        _ => r.set(app.set, &mut app.aprs, i),
+    }
+}
+
 /// Every value each setting can show, with its menu path (tests: the menus' widths).
 #[cfg(test)]
 pub(crate) fn all_values() -> std::vec::Vec<([u8; 3], std::vec::Vec<std::string::String>)> {
@@ -810,6 +852,7 @@ pub(crate) fn all_values() -> std::vec::Vec<([u8; 3], std::vec::Vec<std::string:
             let v: std::vec::Vec<std::string::String> = match st.kind {
                 Kind::Flip(l) => l.iter().map(|x| std::string::String::from(*x)).collect(),
                 Kind::Pick(l) => l.iter().map(std::string::String::from).collect(),
+                Kind::Names(l) | Kind::Stops(l) => l.iter().map(|x| std::string::String::from(*x)).collect(),
                 Kind::Round(n, f) => (0..n).map(|i| { let mut b = Buf::new(); f(i, &mut b); text(&b) }).collect(),
                 Kind::Level(lo, hi, step, f) => (lo..=hi).step_by(step.max(1) as usize).map(|i| { let mut b = Buf::new(); f(i, &mut b); text(&b) }).collect(),
                 _ => std::vec::Vec::new(),
@@ -823,7 +866,7 @@ pub(crate) fn all_values() -> std::vec::Vec<([u8; 3], std::vec::Vec<std::string:
 /// that change only on the radio: PIN, region, Extend TX), and for most of them all the menu needs. A new
 /// setting is one row here (and its field, default and place in `persist.rs`).
 #[cfg_attr(target_os = "none", link_section = ".slow_rodata")]
-static SETTINGS: [Setting; 115 + cfg!(feature = "bench") as usize + 3 * cfg!(feature = "bt-audio") as usize + cfg!(feature = "drive-view") as usize] = [
+static SETTINGS: [Setting; 115 + cfg!(feature = "bench") as usize + 5 * cfg!(feature = "bt-audio") as usize + cfg!(feature = "drive-view") as usize] = [
     field!([1, 1, 0], special),
     field!([1, 2, 0], special),
     field!([1, 3, 0], scan_prio: u8, Kind::Round(SCAN_PRIOS, prio_text), Nothing),
@@ -855,26 +898,28 @@ static SETTINGS: [Setting; 115 + cfg!(feature = "bench") as usize + 3 * cfg!(fea
     field!([4, 8, 0], msg_card: bool, Kind::Flip(&ON_OFF), Nothing), // APRS-6.7
     field!([5, 3, 0], special),
     field!([5, 4, 0], special), // MENU-31: typed as a frequency
-    field!([5, 5, 1], special), // APRS-30
-    field!([5, 5, 2], special), // APRS-47: the symbol
+    aprs!([5, 5, 1], ssid: u8, Kind::Round(16, ssid_text)), // APRS-30
+    aprs!([5, 5, 2], symbol: u8, Kind::Round(crate::aprs::SYMBOLS.len() as u8, symbol_text)), // APRS-47
     field!([5, 5, 3], special), // APRS-50: the comment
-    field!([5, 5, 4], special), // APRS-31
-    field!([5, 5, 6], special), // APRS-51: ambiguity
-    field!([5, 5, 7], special), // APRS-52: Mic-E
+    field!([5, 5, 4], aprs_fixed: bool, Kind::Flip(&["GPS", "Fixed"]), Nothing), // APRS-31: the beacon's position; 0 5 5 5 is 0 6 9's
+    // APRS-51: Exact, then 1-4 digits dropped, stopping at the ends
+    aprs!([5, 5, 6], ambiguity: u8, Kind::Stops(&(&crate::aprs::AMBIGUITY_NAMES as &[&str]))),
+    // APRS-52: Off, then the seven statuses, stopping at the ends
+    aprs!([5, 5, 7], mic_e: u8, Kind::Stops(&(&crate::aprs::MIC_E_NAMES as &[&str]))),
     field!([5, 6, 1], special),
-    field!([5, 6, 2], special),
-    field!([5, 6, 3], special),
-    field!([5, 6, 4], special), // APRS-54: telemetry
-    field!([5, 6, 5], special), // APRS-50.1: the beacon text's rate
-    field!([5, 6, 6], special), // APRS-24.2: smart beaconing's preset; its values on its page
+    aprs!([5, 6, 2], after_voice: bool, Kind::Flip(&ON_OFF)),
+    aprs!([5, 6, 3], power: u8, Kind::Names(&(&crate::aprs::POWERS as &[&str]))),
+    aprs!([5, 6, 4], telemetry: bool, Kind::Flip(&ON_OFF)), // APRS-54
+    aprs!([5, 6, 5], text_every: u8, Kind::Names(&(&crate::aprs::TEXT_EVERY as &[&str]))), // APRS-50.1: the beacon text's rate
+    aprs!([5, 6, 6], sb_preset: u8, Kind::Names(&(&crate::aprs::SB_NAMES as &[&str]))), // APRS-24.2: smart beaconing's preset; its values on its page (# keeps them)
     field!([5, 7, 1], special),
     field!([5, 7, 2], special),
     field!([5, 7, 3], special),
     field!([5, 8, 0], special), // KISS-6.1: the port; KISS itself is 0 5 3's
     field!([5, 9, 1], special),
     field!([5, 9, 2], special),
-    field!([5, 9, 3], special), // APRS-48: TX delay
-    field!([5, 9, 4], special), // APRS-49: Deviation
+    aprs!([5, 9, 3], txdelay: u8, Kind::Level(crate::aprs::TXDELAY_MIN, crate::aprs::TXDELAY_MAX, 5, txdelay_text)), // APRS-48
+    aprs!([5, 9, 4], tx_level: u8, Kind::Stops(&(&crate::aprs::TX_LEVELS as &[&str]))), // APRS-49: Deviation
     field!([5, 9, 5], special), // APRS-45
     field!([5, 9, 6], aprs_mute: bool, Kind::Flip(&ON_OFF), AprsMute), // APRS-2
     field!([5, 9, 7], aprs_share: u8, pick!(crate::settings::APRS_SHARE), Nothing), // WATCH-17.3
@@ -938,7 +983,7 @@ static SETTINGS: [Setting; 115 + cfg!(feature = "bench") as usize + 3 * cfg!(fea
     field!([8, 5, 5], dtmf_delay: u8, Kind::Level(0, 100, 5, dtmf_delay_text), TxTones),
     field!([8, 6, 2], cw_id: u8, pick!(CW_ID_MODES), TxTones),
     field!([8, 7, 0], busy_default: bool, Kind::Flip(&ON_OFF), BusyDefault),
-    field!([8, 8, 1], special),
+    field!([8, 8, 1], tone_level: u8, Kind::Stops(&(&crate::settings::TONE_LEVELS as &[&str])), ToneLevel),
     field!([8, 8, 2], tail_mode: u8, pick!(TAIL_MODES), SlotTones),
     field!([8, 8, 3], tail_phase: u8, pick!(TAIL_PHASES), TxTones),
     field!([8, 8, 6], tx_hpf: bool, Kind::Flip(&ON_OFF), AudioFilters), // SND-15
@@ -960,6 +1005,10 @@ static SETTINGS: [Setting; 115 + cfg!(feature = "bench") as usize + 3 * cfg!(fea
     Setting { path: [3, 9, 5], kind: Kind::Level(0, 4, 1, level_text), at: At::Bt(0), tell: Tell::Nothing },
     #[cfg(feature = "bt-audio")]
     Setting { path: [3, 9, 6], kind: Kind::Level(0, 5, 1, level_text), at: At::Bt(1), tell: Tell::Nothing },
+    #[cfg(feature = "bt-audio")]
+    Setting { path: [3, 9, 7], kind: Kind::Pick(&crate::z_bluetooth::USES), at: At::Bt(2), tell: Tell::Nothing },
+    #[cfg(feature = "bt-audio")]
+    Setting { path: [3, 9, 8], kind: Kind::Flip(&ON_OFF), at: At::Bt(3), tell: Tell::Nothing },
 ];
 
 /// 0 3 9 5, 0 3 9 6: stock's levels 0-4 / 0-5 shown from 1, as stock's menu.
@@ -1005,6 +1054,8 @@ fn tell(app: &mut App, t: Tell) {
     match t {
         Tell::Nothing => {}
         Tell::ScanTx => app.out.push(RadioCmd::ScanTx(app.set.scan_tx)),
+        Tell::ToneLevel => app.out.push(RadioCmd::ToneLevel(app.set.tone_level)),
+        Tell::Aprs => app.edit_aprs(0, |_, _| {}),
         Tell::BeepVol => app.out.push(RadioCmd::BeepVol(app.set.beep_vol)),
         Tell::Vox => app.send_vox(),
         Tell::MicGain => app.out.push(app.set.mic_gains()),
@@ -1029,6 +1080,20 @@ fn prio_text(v: u8, b: &mut Buf<24>) {
     } else {
         let _ = uwrite!(b, "Every {} s", v);
     }
+}
+
+/// APRS-30: the number and its conventional name.
+fn ssid_text(v: u8, b: &mut Buf<24>) {
+    let _ = uwrite!(b, "{} ", v);
+    b.push(crate::aprs::SSID_NAMES[v as usize % 16].as_bytes());
+}
+
+fn symbol_text(v: u8, b: &mut Buf<24>) {
+    b.set(crate::aprs::SYMBOLS[v as usize % crate::aprs::SYMBOLS.len()].0.as_bytes());
+}
+
+fn txdelay_text(v: u8, b: &mut Buf<24>) {
+    let _ = uwrite!(b, "{} ms", v.clamp(crate::aprs::TXDELAY_MIN, crate::aprs::TXDELAY_MAX) as u16 * 10);
 }
 
 fn fm_step_text(v: u8, b: &mut Buf<24>) {
@@ -1136,11 +1201,6 @@ pub(crate) fn wired(app: &App, dev: &Device, p: &[u8], b: &mut Buf<24>) -> Optio
             resume_text(b, s.scan_resume);
             s.scan_resume != Settings::DEFAULT.scan_resume
         }
-        // APRS-31: the beacon's position source; 0 5 5 5 is 0 6 9's fixed position
-        [5, 5, 4] => {
-            b.set(if s.aprs_fixed { b"Fixed" } else { b"GPS" });
-            s.aprs_fixed
-        }
         [6, 9] | [5, 5, 5] => {
             if s.fixed_on {
                 b.set(&super::lists::grid(s.fixed));
@@ -1230,34 +1290,6 @@ pub(crate) fn wired(app: &App, dev: &Device, p: &[u8], b: &mut Buf<24>) -> Optio
             app.beacon_mode_text(b);
             app.aprs_cfg().beacon != 0
         }
-        [5, 5, 1] => {
-            // APRS-30: the number and its conventional name
-            let n = app.aprs_cfg().ssid;
-            let _ = uwrite!(b, "{} ", n);
-            b.push(crate::aprs::SSID_NAMES[n as usize % 16].as_bytes());
-            n != crate::aprs::SSID_DEFAULT
-        }
-        [5, 6, 3] => {
-            pick(b, &crate::aprs::POWERS, app.aprs_cfg().power);
-            app.aprs_cfg().power != 0
-        }
-        [5, 6, 2] => {
-            pick(b, &ON_OFF, app.aprs_cfg().after_voice as u8);
-            app.aprs_cfg().after_voice
-        }
-        [5, 6, 4] => {
-            pick(b, &ON_OFF, app.aprs_cfg().telemetry as u8);
-            app.aprs_cfg().telemetry
-        }
-        [5, 6, 5] => {
-            pick(b, &crate::aprs::TEXT_EVERY, app.aprs_cfg().text_every);
-            app.aprs_cfg().text_every != 0
-        }
-        // APRS-24.2: the preset; its values are on its page
-        [5, 6, 6] => {
-            pick(b, &crate::aprs::SB_NAMES, app.aprs_cfg().sb_preset);
-            app.aprs_cfg().sb_preset != 0
-        }
         // The group rows show their setting too (APRS-26).
         [5, 9, 1] => {
             b.set(app.aprs_cfg().path_name());
@@ -1294,10 +1326,6 @@ pub(crate) fn wired(app: &App, dev: &Device, p: &[u8], b: &mut Buf<24>) -> Optio
             pick(b, &ferrite_core::tonegen::CHIME_NAMES, app.aprs_cfg().sound);
             app.aprs_cfg().sound != ferrite_core::tonegen::CHIME_DEFAULT
         }
-        [5, 5, 2] => {
-            pick(b, &crate::aprs::SYMBOLS.map(|s| s.0), app.aprs_cfg().symbol);
-            app.aprs_cfg().symbol != 0
-        }
         // APRS-50: the comment, its start when long
         [5, 5, 3] => {
             let c = app.aprs_cfg();
@@ -1311,22 +1339,6 @@ pub(crate) fn wired(app: &App, dev: &Device, p: &[u8], b: &mut Buf<24>) -> Optio
                 }
             }
             !t.is_empty()
-        }
-        [5, 5, 6] => {
-            pick(b, &crate::aprs::AMBIGUITY_NAMES, app.aprs_cfg().ambiguity);
-            app.aprs_cfg().ambiguity != 0
-        }
-        [5, 5, 7] => {
-            pick(b, &crate::aprs::MIC_E_NAMES, app.aprs_cfg().mic_e);
-            app.aprs_cfg().mic_e != 0
-        }
-        [5, 9, 3] => {
-            let _ = uwrite!(b, "{} ms", app.aprs_cfg().txdelay_10ms() as u16 * 10);
-            app.aprs_cfg().txdelay_10ms() != crate::aprs::TXDELAY_DEFAULT
-        }
-        [5, 9, 4] => {
-            pick(b, &crate::aprs::TX_LEVELS, app.aprs_cfg().tx_level);
-            app.aprs_cfg().tx_level != 1
         }
         [5, 9, 5] => {
             pick(b, &crate::aprs::FX25_NAMES, app.aprs_cfg().fx25_index());
@@ -1431,10 +1443,6 @@ pub(crate) fn wired(app: &App, dev: &Device, p: &[u8], b: &mut Buf<24>) -> Optio
             b.set(app.aprs_call().as_bytes());
             false
         }
-        [8, 8, 1] => {
-            pick(b, &crate::settings::TONE_LEVELS, s.tone_level);
-            s.tone_level != 1
-        }
         [9, 3, 2] => {
             pick(b, &ON_OFF, s.chan_only as u8);
             s.chan_only
@@ -1449,14 +1457,15 @@ pub(crate) fn wired(app: &App, dev: &Device, p: &[u8], b: &mut Buf<24>) -> Optio
         }
         _ => {
             let r = row(p)?;
-            let v = r.get(s);
+            let v = r.get(s, app.aprs_cfg());
             match r.kind {
                 Kind::Flip(l) => pick(b, l, v),
+                Kind::Names(l) | Kind::Stops(l) => pick(b, l, v),
                 Kind::Pick(l) => b.set(l.at(v as usize % l.len()).as_bytes()),
                 Kind::Round(_, text) | Kind::Level(_, _, _, text) => text(v, b),
                 Kind::Special => return None,
             }
-            v != r.get(&Settings::DEFAULT)
+            v != r.get(&Settings::DEFAULT, &AprsCfg::DEFAULT)
         }
     };
     Some(d)
@@ -1470,10 +1479,6 @@ pub(crate) fn change(app: &mut App, p: &[u8], d: i32) -> bool {
         [1, 1] => app.change(Item::Watch, d),
         // 1-10 s, carrier drop, stop on hit (SCAN-5); the next scan takes it
         [1, 2] => s.scan_resume = 1 + cycle(s.scan_resume.clamp(1, 12) - 1, d, 12),
-        [8, 8, 1] => {
-            s.tone_level = (s.tone_level as i32 + d).clamp(0, 2) as u8;
-            app.out.push(RadioCmd::ToneLevel(app.set.tone_level));
-        }
         [7, 7] if crate::NO_BSAVE => return false, // the RM-08: turned in its list (0 7 7 2)
         [7, 7] | [7, 7, 1] => app.change(Item::BatterySave, d),
         [7, 7, 2] => {
@@ -1524,13 +1529,6 @@ pub(crate) fn change(app: &mut App, p: &[u8], d: i32) -> bool {
             }
         }
         [5, 6, 1] => app.step_beacon(d),
-        [5, 5, 1] => app.edit_aprs(d, |c, d| c.ssid = cycle(c.ssid, d, 16)),
-        [5, 5, 4] => s.aprs_fixed = !s.aprs_fixed,
-        [5, 6, 3] => app.edit_aprs(d, |c, d| c.power = cycle(c.power, d, 3)),
-        [5, 6, 2] => app.edit_aprs(d, |c, _| c.after_voice = !c.after_voice),
-        [5, 6, 4] => app.edit_aprs(d, |c, _| c.telemetry = !c.telemetry),
-        [5, 6, 5] => app.edit_aprs(d, |c, d| c.text_every = cycle(c.text_every, d, 4)),
-        [5, 6, 6] => app.edit_aprs(d, |c, d| c.sb_preset = cycle(c.sb_preset, d, crate::aprs::SB_NAMES.len())), // APRS-24.2
         [5, 9, 1] => app.edit_aprs(d, |c, d| c.path = c.path_step(d)),
         [5, 7, 1] => app.edit_aprs(d, |c, _| c.digi ^= crate::aprs::DIGI_ON),
         [5, 7, 2] => app.edit_aprs(d, |c, _| c.digi ^= crate::aprs::DIGI_MYCALL),
@@ -1544,15 +1542,6 @@ pub(crate) fn change(app: &mut App, p: &[u8], d: i32) -> bool {
             app.edit_aprs(d, |c, d| c.sound = cycle(c.sound, d, ferrite_core::tonegen::CHIMES.len()));
             app.out.push(ferrite_core::msg::RadioCmd::Chime { sound: app.aprs.sound, level: app.set.msg_level() });
         }
-        [5, 5, 2] => app.edit_aprs(d, |c, d| c.symbol = cycle(c.symbol, d, crate::aprs::SYMBOLS.len())),
-        // APRS-51: Exact, then 1-4 digits dropped, stopping at the ends
-        [5, 5, 6] => app.edit_aprs(d, |c, d| c.ambiguity = (c.ambiguity as i32 + d).clamp(0, 4) as u8),
-        // APRS-52: Off, then the seven statuses, stopping at the ends
-        [5, 5, 7] => app.edit_aprs(d, |c, d| c.mic_e = (c.mic_e as i32 + d).clamp(0, crate::aprs::MIC_E_NAMES.len() as i32 - 1) as u8),
-        [5, 9, 3] => app.edit_aprs(d, |c, d| {
-            c.txdelay = (c.txdelay_10ms() as i32 + d * 5).clamp(crate::aprs::TXDELAY_MIN as i32, crate::aprs::TXDELAY_MAX as i32) as u8;
-        }),
-        [5, 9, 4] => app.edit_aprs(d, |c, d| c.tx_level = (c.tx_level as i32 + d).clamp(0, 2) as u8),
         [5, 9, 5] => app.edit_aprs(d, |c, d| c.fx25 = crate::aprs::FX25_CHECKS[cycle(c.fx25_index(), d, crate::aprs::FX25_CHECKS.len()) as usize]),
         // APRS-57: the knob turns auto reply on and off; OK opens its page
         [5, 9, 9] => app.edit_aprs(d, |c, _| c.reply ^= 1),
@@ -1587,15 +1576,17 @@ pub(crate) fn change(app: &mut App, p: &[u8], d: i32) -> bool {
         }
         _ => {
             let Some(r) = row(p) else { return false };
-            let v = r.get(s);
+            let v = r.get(s, &app.aprs);
             let v = match r.kind {
                 Kind::Flip(_) => (v == 0) as u8,
                 Kind::Pick(l) => cycle(v, d, l.len()),
+                Kind::Names(l) => cycle(v, d, l.len()),
+                Kind::Stops(l) => (v as i32 + d).clamp(0, l.len() as i32 - 1) as u8,
                 Kind::Round(n, _) => cycle(v, d, n as usize),
                 Kind::Level(lo, hi, step, _) => (v.clamp(lo, hi) as i32 + d * step as i32).clamp(lo as i32, hi as i32) as u8,
                 Kind::Special => return false,
             };
-            r.set(s, v);
+            r.set(app.set, &mut app.aprs, v);
             tell(app, r.tell);
         }
     }
@@ -1612,12 +1603,7 @@ pub(crate) fn reset(app: &mut App, p: &[u8]) {
         [7, 7] | [7, 7, 1] => app.change(Item::BatterySave, crate::BSAVE_DEFAULT as i32 - app.bsave as i32),
         [7, 7, 2] => app.set_lpm_mode(d.lpm),
         [1, 2] => s.scan_resume = d.scan_resume,
-        [8, 8, 1] => {
-            s.tone_level = d.tone_level;
-            app.out.push(RadioCmd::ToneLevel(d.tone_level));
-        }
         [6, 9] | [5, 5, 5] => s.fixed_on = false,
-        [5, 5, 4] => s.aprs_fixed = false,
         [6, 6] => (s.clock, s.clock_gps) = (d.clock, d.clock_gps),
         [8, 8, 4] => s.extend_tx = false,
         [8, 8, 5] if ferrite_core::model::DRY_ONLY => {} // always on
@@ -1632,24 +1618,13 @@ pub(crate) fn reset(app: &mut App, p: &[u8]) {
             }
         }
         [5, 6, 1] => app.edit_aprs(0, |c, _| c.beacon = 0),
-        [5, 5, 1] => app.edit_aprs(0, |c, _| c.ssid = crate::aprs::SSID_DEFAULT),
-        [5, 6, 3] => app.edit_aprs(0, |c, _| c.power = 0),
-        [5, 6, 2] => app.edit_aprs(0, |c, _| c.after_voice = false),
-        [5, 6, 4] => app.edit_aprs(0, |c, _| c.telemetry = false),
-        [5, 6, 5] => app.edit_aprs(0, |c, _| c.text_every = 0),
-        [5, 6, 6] => app.edit_aprs(0, |c, _| c.sb_preset = 0), // APRS-24.2: Walking; the Custom values kept
         [5, 9, 1] => app.edit_aprs(0, |c, _| c.path = crate::aprs::PATH_DEFAULT),
         [5, 7, 1] => app.edit_aprs(0, |c, _| c.digi &= !crate::aprs::DIGI_ON),
         [5, 7, 2] => app.edit_aprs(0, |c, _| c.digi &= !crate::aprs::DIGI_MYCALL),
         [5, 7, 3] => app.edit_aprs(0, |c, _| c.digi &= 0x0F),
         [5, 4] => app.edit_aprs(0, |c, _| c.f5k = 0),
         [7, 5, 5] => app.edit_aprs(0, |c, _| c.sound = ferrite_core::tonegen::CHIME_DEFAULT),
-        [5, 5, 2] => app.edit_aprs(0, |c, _| c.symbol = 0),
         [5, 5, 3] => app.set_aprs_comment(b""),
-        [5, 5, 6] => app.edit_aprs(0, |c, _| c.ambiguity = 0),
-        [5, 5, 7] => app.edit_aprs(0, |c, _| c.mic_e = 0),
-        [5, 9, 3] => app.edit_aprs(0, |c, _| c.txdelay = crate::aprs::TXDELAY_DEFAULT),
-        [5, 9, 4] => app.edit_aprs(0, |c, _| c.tx_level = 1),
         [5, 9, 5] => app.edit_aprs(0, |c, _| c.fx25 = crate::aprs::FX25_DEFAULT),
         [5, 9, 9] => app.edit_aprs(0, |c, _| c.reply &= !1), // APRS-57: off, the rest kept
         [4, 2, 2] => app.set_pager(false),
@@ -1674,7 +1649,7 @@ pub(crate) fn reset(app: &mut App, p: &[u8]) {
         [7, 1] => reset(app, &[7, 1, 1]), // DISP-18.2
         _ => {
             if let Some(r) = row(p).filter(|r| !matches!(r.kind, Kind::Special)) {
-                r.set(s, r.get(&d));
+                r.set(s, &mut app.aprs, r.get(&d, &AprsCfg::DEFAULT));
                 tell(app, r.tell);
             }
         }
@@ -1791,9 +1766,7 @@ impl View for Group {
             b.set(SHORT[(self.g as usize).clamp(1, 9) - 1].as_bytes());
         } else {
             // The list's own name, whole words that fit.
-            let n = items(self.g, 0).get(self.sub as usize - 1).map_or("", |e| e.name()).as_bytes();
-            let cut = if n.len() <= 10 { n.len() } else { n[..11].iter().rposition(|&c| c == b' ').unwrap_or(10) };
-            b.set(&n[..cut]);
+            b.set(super::bar_title(items(self.g, 0).get(self.sub as usize - 1).map_or("", |e| e.name()).as_bytes()));
         }
     }
 
@@ -2024,32 +1997,35 @@ mod shape_tests {
     /// field's, a change changes that field alone, and a bool reads back as 0 or 1.
     #[test]
     fn setting_rows_read_and_write_their_own_field() {
-        let d = Settings::DEFAULT;
-        assert_eq!(row(&[7, 1, 1]).unwrap().get(&d), d.theme);
-        assert_eq!(row(&[1, 6, 3]).unwrap().get(&d), d.scan_tx as u8);
+        let (d, da) = (Settings::DEFAULT, AprsCfg::DEFAULT);
+        assert_eq!(row(&[7, 1, 1]).unwrap().get(&d, &da), d.theme);
+        assert_eq!(row(&[1, 6, 3]).unwrap().get(&d, &da), d.scan_tx as u8);
         for r in SETTINGS.iter().filter(|r| !matches!(r.kind, Kind::Special)) {
             for v in [1u8, 0, 2] {
-                let mut s = Settings::DEFAULT;
-                r.set(&mut s, v);
+                let (mut s, mut a) = (Settings::DEFAULT, AprsCfg::DEFAULT);
+                r.set(&mut s, &mut a, v);
                 let want = match r.at {
-                    At::Bool(_) => (v != 0) as u8,
+                    At::Bool(_) | At::AprsBool(_) => (v != 0) as u8,
                     _ => v,
                 };
-                assert_eq!(r.get(&s), want, "{:?} set to {v}", r.path());
-                r.set(&mut s, r.get(&d));
+                assert_eq!(r.get(&s, &a), want, "{:?} set to {v}", r.path());
+                r.set(&mut s, &mut a, r.get(&d, &da));
                 // (the RM-08's Bluetooth levels: a spare byte's 0 reads as stock's level, which is stored as itself)
                 if matches!(r.path(), [3, 9, _]) {
                     s.spare_tokens = d.spare_tokens;
                 }
-                assert!(s == d, "{:?}: only its own field changed", r.path());
+                assert!(s == d && a == da, "{:?}: only its own field changed", r.path());
             }
         }
-        let mut s = Settings::DEFAULT;
-        row(&[1, 6, 3]).unwrap().set(&mut s, 7);
+        let (mut s, mut a) = (Settings::DEFAULT, AprsCfg::DEFAULT);
+        row(&[1, 6, 3]).unwrap().set(&mut s, &mut a, 7);
         assert!(s.scan_tx);
-        row(&[7, 1, 1]).unwrap().set(&mut s, 2);
+        row(&[7, 1, 1]).unwrap().set(&mut s, &mut a, 2);
         assert_eq!(s.theme, 2);
-        row(&[6, 1]).unwrap().set(&mut s, 0);
+        row(&[5, 6, 2]).unwrap().set(&mut s, &mut a, 7);
+        row(&[5, 9, 4]).unwrap().set(&mut s, &mut a, 2);
+        assert!(a.after_voice && a.tx_level == 2);
+        row(&[6, 1]).unwrap().set(&mut s, &mut a, 0);
         assert_eq!(s.gps, crate::settings::GPS_ORDER[0]);
     }
 

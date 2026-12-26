@@ -174,6 +174,21 @@ impl Panel for Band<'_> {
             _ => None,
         }
     }
+
+    #[cfg(feature = "tee")]
+    fn tee(&mut self) -> Option<&mut dyn Record> {
+        match &mut self.fwd {
+            Some(p) if self.thru => p.tee(),
+            _ => None,
+        }
+    }
+
+    #[cfg(feature = "tee")]
+    fn tee_mute(&mut self, on: bool) {
+        if let Some(p) = self.fwd.as_mut().filter(|_| self.thru) {
+            p.tee_mute(on);
+        }
+    }
 }
 
 /// Inside another canvas's band: draw straight into it (a second band on the stack would cost 3.75 KB more).
@@ -256,6 +271,17 @@ pub trait Record {
     fn put(&mut self, b: &[u8]);
     /// Give the recording up.
     fn fail(&mut self);
+    /// The next op begins, with its byte.
+    #[inline(always)]
+    fn op(&mut self, op: u8) {
+        self.put(&[op]);
+    }
+    /// These ops go to a viewer (LINK-80.1): fonts and masks by number, an icon with its pixels.
+    #[cfg(feature = "tee")]
+    #[inline(always)]
+    fn wire(&self) -> bool {
+        false
+    }
 }
 
 const OP_FILL: u8 = 0;
@@ -268,6 +294,11 @@ const OP_BAND: u8 = 5;
 const OP_END: u8 = 6;
 /// APRS-3.3: an APRS symbol's icon (x, y, alternate, code, colour, bg), read from its part again on replay.
 const OP_ICON: u8 = 7;
+/// A 1 px circle (x, y, radius, colour).
+const OP_CIRCLE: u8 = 8;
+/// LINK-80.1: a region drawn over what is there (x, y, w, h), to its [`OP_END`]: a viewer's alone.
+#[cfg(feature = "tee")]
+const OP_OVER: u8 = 11;
 const PTR: usize = core::mem::size_of::<usize>();
 
 impl Record for Rec<'_> {
@@ -296,35 +327,68 @@ impl dyn Record + '_ {
     }
 
     pub(crate) fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: u16) {
-        self.put(&[OP_FILL]);
+        #[cfg(feature = "clipcheck")]
+        if crate::overlap::recording() {
+            return crate::overlap::fill(x, y, w, h, c);
+        }
+        self.op(OP_FILL);
         self.put_i(&[x, y, w, h]);
         self.put(&c.to_le_bytes());
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn rounded(&mut self, frame: bool, x: i32, y: i32, w: i32, h: i32, r: i32, c: u16) {
-        self.put(&[if frame { OP_FRAME_R } else { OP_FILL_R }]);
+        #[cfg(feature = "clipcheck")]
+        if crate::overlap::recording() {
+            return crate::overlap::rounded(frame, x, y, w, h, r, c);
+        }
+        self.op(if frame { OP_FRAME_R } else { OP_FILL_R });
         self.put_i(&[x, y, w, h, r]);
         self.put(&c.to_le_bytes());
     }
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn text(&mut self, x: i32, baseline: i32, s: &[u8], f: &'static Font4, fg: u16, bg: u16, y0: i32, y1: i32) {
+        #[cfg(feature = "clipcheck")]
+        if crate::overlap::recording() {
+            return crate::overlap::text(x, baseline, s, f, fg, bg, y0, y1);
+        }
         let Ok(len) = u8::try_from(s.len()) else {
             return self.fail();
         };
-        self.put(&[OP_TEXT]);
+        self.op(OP_TEXT);
         self.put_i(&[x, baseline, y0.clamp(-32768, 32767), y1.clamp(-32768, 32767)]);
         self.put(&fg.to_le_bytes());
         self.put(&bg.to_le_bytes());
-        self.put(&(f as *const Font4 as usize).to_ne_bytes());
+        #[cfg(feature = "tee")]
+        let wire = self.wire();
+        #[cfg(not(feature = "tee"))]
+        let wire = false;
+        if wire {
+            #[cfg(feature = "tee")]
+            self.put(&[crate::tee::font_id(f)]);
+        } else {
+            self.put(&(f as *const Font4 as usize).to_ne_bytes());
+        }
         self.put(&[len]);
         self.put(s);
     }
 
     pub(crate) fn mask(&mut self, x: i32, y: i32, m1: &'static Mask4, c1: u16, m2: Option<(&'static Mask4, u16)>, bg: u16) {
-        self.put(&[OP_MASK]);
+        #[cfg(feature = "clipcheck")]
+        if crate::overlap::recording() {
+            return crate::overlap::mask(x, y, m1, c1, m2, bg);
+        }
+        self.op(OP_MASK);
         self.put_i(&[x, y]);
+        #[cfg(feature = "tee")]
+        if self.wire() {
+            self.put(&[crate::tee::mask_id(m1)]);
+            self.put(&c1.to_le_bytes());
+            self.put(&[m2.map_or(255, |(m, _)| crate::tee::mask_id(m))]);
+            self.put(&m2.map_or(0, |(_, c)| c).to_le_bytes());
+            return self.put(&bg.to_le_bytes());
+        }
         self.put(&(m1 as *const Mask4 as usize).to_ne_bytes());
         self.put(&c1.to_le_bytes());
         let (p2, c2) = m2.map_or((0, 0), |(m, c)| (m as *const Mask4 as usize, c));
@@ -334,15 +398,43 @@ impl dyn Record + '_ {
     }
 
     pub(crate) fn icon(&mut self, x: i32, y: i32, alternate: bool, code: u8, c: u16, bg: u16) {
-        self.put(&[OP_ICON]);
+        #[cfg(feature = "clipcheck")]
+        if crate::overlap::recording() {
+            return crate::overlap::icon(x, y, alternate, code, c, bg);
+        }
+        self.op(OP_ICON);
         self.put_i(&[x, y]);
+        #[cfg(feature = "tee")]
+        if self.wire() {
+            self.put(&c.to_le_bytes());
+            self.put(&bg.to_le_bytes());
+            let mut px = [0u8; crate::aprs_sym::ICON];
+            if !crate::aprs_sym::read(alternate, code, &mut px) {
+                return self.fail();
+            }
+            return self.put(&px);
+        }
         self.put(&[alternate as u8, code]);
         self.put(&c.to_le_bytes());
         self.put(&bg.to_le_bytes());
     }
 
+    pub(crate) fn circle(&mut self, x: i32, y: i32, r: i32, c: u16) {
+        #[cfg(feature = "clipcheck")]
+        if crate::overlap::recording() {
+            return crate::overlap::circle(x, y, r, c);
+        }
+        self.op(OP_CIRCLE);
+        self.put_i(&[x, y, r]);
+        self.put(&c.to_le_bytes());
+    }
+
     fn band(&mut self, x: i32, y: i32, w: i32, h: i32, bg: u16) {
-        self.put(&[OP_BAND]);
+        #[cfg(feature = "clipcheck")]
+        if crate::overlap::recording() {
+            return crate::overlap::region(x, y, w, h, bg);
+        }
+        self.op(OP_BAND);
         self.put_i(&[x, y, w, h]);
         self.put(&bg.to_le_bytes());
     }
@@ -381,6 +473,7 @@ enum Op<'a> {
     Band(i32, i32, i32, i32, u16, &'a [u8]),
     /// APRS-3.3: an APRS symbol's icon.
     Icon(i32, i32, bool, u8, u16, u16),
+    Circle(i32, i32, i32, u16),
 }
 
 /// Reads a recording back in order.
@@ -436,6 +529,7 @@ impl<'a> Rd<'a> {
                 let (x, y, alt, code) = (self.i(), self.i(), self.u8() != 0, self.u8());
                 Op::Icon(x, y, alt, code, self.u16(), self.u16())
             }
+            OP_CIRCLE => Op::Circle(self.i(), self.i(), self.i(), self.u16()),
             OP_BAND => {
                 let (x, y, w, h, bg) = (self.i(), self.i(), self.i(), self.i(), self.u16());
                 let start = self.0;
@@ -465,6 +559,7 @@ fn replay_flat(rec: &[u8], p: &mut dyn Panel, at: &mut RleCache) {
             }
             Op::Mask(_, y, m1, ..) => out(y, y + m1.h as i32),
             Op::Icon(_, y, ..) => out(y, y + crate::aprs_sym::SIZE),
+            Op::Circle(_, y, r, _) => out(y - r, y + r + 1),
         };
         if skip {
             continue;
@@ -494,6 +589,7 @@ fn replay_flat(rec: &[u8], p: &mut dyn Panel, at: &mut RleCache) {
             },
             Op::Mask(x, y, m1, c1, m2, bg) => p.mask4(x, y, m1, c1, m2, bg),
             Op::Icon(x, y, alt, code, c, bg) => p.sym_icon(x, y, alt, code, c, bg),
+            Op::Circle(x, y, r, c) => p.circle(x, y, r, c),
             Op::Band(x, y, w, h, bg, inner) => {
                 p.fill(x, y, w, h, bg);
                 replay_flat(inner, p, at);
@@ -519,6 +615,7 @@ fn replay(rec: &[u8], p: &mut dyn Panel, bands: bool, at: &mut RleCache) {
             }
             Op::Mask(_, y, m1, ..) => out(y, y + m1.h as i32),
             Op::Icon(_, y, ..) => out(y, y + crate::aprs_sym::SIZE),
+            Op::Circle(_, y, r, _) => out(y - r, y + r + 1),
         };
         if skip {
             continue;
@@ -548,6 +645,7 @@ fn replay(rec: &[u8], p: &mut dyn Panel, bands: bool, at: &mut RleCache) {
             },
             Op::Mask(x, y, m1, c1, m2, bg) => p.mask4(x, y, m1, c1, m2, bg),
             Op::Icon(x, y, alt, code, c, bg) => p.sym_icon(x, y, alt, code, c, bg),
+            Op::Circle(x, y, r, c) => p.circle(x, y, r, c),
             Op::Band(x, y, w, h, bg, inner) => band_rec(p, x, y, w, h, bg, inner),
         }
     }
@@ -620,13 +718,25 @@ fn region(lcd: &mut dyn Panel, x: i32, y: i32, w: i32, h: i32, bg: u16, mut draw
         r.band(x, y, w, h, bg);
         draw.run(&mut thru(lcd));
         if let Some(r) = lcd.rec() {
-            r.put(&[OP_END]);
+            r.op(OP_END);
         }
         return;
     }
     if lcd.offscreen() {
         Gfx::fill(lcd, x, y, w, h, bg);
         return draw.run(&mut thru(lcd));
+    }
+    #[cfg(feature = "tee")]
+    if let Some(r) = lcd.tee() {
+        // LINK-80.1: the region to the viewer, then its pixels to the panel alone
+        r.band(x, y, w, h, bg);
+        let mut only = crate::tee::Only(r, false);
+        draw.run(&mut thru(&mut only));
+        let px = only.1;
+        r.op(OP_END);
+        lcd.tee_mute(!px);
+        band_out(lcd, x, y, w, h, bg, draw);
+        return lcd.tee_mute(false);
     }
     band_out(lcd, x, y, w, h, bg, draw);
 }
@@ -673,6 +783,22 @@ fn band_rec(lcd: &mut dyn Panel, x: i32, y: i32, w: i32, h: i32, bg: u16, rec: &
     if w <= 0 || h <= 0 {
         return;
     }
+    #[cfg(feature = "tee")]
+    if let Some(r) = lcd.rec() {
+        // LINK-80.1: to the viewer: the region, its drawing, its end
+        r.band(x, y, w, h, bg);
+        replay(rec, lcd, true, &mut RleCache::default());
+        if let Some(r) = lcd.rec() {
+            r.op(OP_END);
+        }
+        return;
+    }
+    band_px(lcd, x, y, w, h, bg, rec);
+}
+
+/// [`band_rec`]'s bands: the buffer lives in this frame alone.
+#[inline(never)]
+fn band_px(lcd: &mut dyn Panel, x: i32, y: i32, w: i32, h: i32, bg: u16, rec: &[u8]) {
     let mut buf = [0u16; NESTED_PX];
     bands(lcd, &mut buf, x, y, w, h, bg, Src::Rec(rec));
 }
@@ -766,10 +892,19 @@ pub fn fresh(lcd: &mut dyn Panel, x: i32, y: i32, w: i32, h: i32, bg: u16, draw:
         return false;
     }
     let rec = &buf[..n];
+    #[cfg(feature = "tee")]
+    if let Some(r) = lcd.tee() {
+        // LINK-80.1: the viewer gets the page and its recording as commands
+        r.fill(x, y, w, h, bg);
+        replay(rec, &mut crate::tee::Only(r, false), true, &mut RleCache::default());
+        lcd.tee_mute(true);
+    }
     let t0 = crate::prof::now();
     cover(lcd, rec, x, y, w, h, bg);
     crate::prof::add(crate::prof::COVER, t0);
     replay(rec, lcd, true, &mut RleCache::default());
+    #[cfg(feature = "tee")]
+    lcd.tee_mute(false);
     true
 }
 
@@ -821,7 +956,7 @@ fn cover(lcd: &mut dyn Panel, rec: &[u8], x: i32, y: i32, w: i32, h: i32, bg: u1
                     mark(ax + rad, ay, aw - 2 * rad, ah);
                     mark(ax, ay + rad, aw, ah - 2 * rad);
                 }
-                Op::Rounded(true, ..) => {}
+                Op::Rounded(true, ..) | Op::Circle(..) => {}
                 Op::Text(tx, baseline, s, f, _, _, ty0, ty1) => {
                     let top = baseline - f.ascent as i32;
                     let (a, b) = (ty0.max(top), ty1.min(top + f.line_h as i32));
@@ -883,11 +1018,31 @@ pub fn banded_over<P: Panel, F: FnMut(&mut Band)>(lcd: &mut P, x: i32, y: i32, w
 /// [`banded_over`]'s body, one copy for every caller (as [`region`]).
 #[inline(never)]
 fn over(lcd: &mut dyn Panel, x: i32, y: i32, w: i32, h: i32, mut draw: Draw) {
+    #[cfg(feature = "clipcheck")]
+    let _cover = crate::overlap::Cover::new();
     if w <= 0 || h <= 0 {
         return;
     }
     if lcd.offscreen() {
         return draw.run(&mut thru(lcd));
+    }
+    #[cfg(feature = "tee")]
+    {
+        let alone = lcd.rec().is_some(); // a strip, for the viewer alone
+        if let Some(r) = if alone { lcd.rec() } else { lcd.tee() } {
+            r.op(OP_OVER);
+            r.put_i(&[x, y, w, h]);
+            let mut only = crate::tee::Only(r, false);
+            draw.run(&mut thru(&mut only));
+            let px = only.1;
+            r.op(OP_END);
+            if !alone {
+                lcd.tee_mute(!px);
+                band_over(lcd, x, y, w, h, draw);
+                lcd.tee_mute(false);
+            }
+            return;
+        }
     }
     band_over(lcd, x, y, w, h, draw);
 }

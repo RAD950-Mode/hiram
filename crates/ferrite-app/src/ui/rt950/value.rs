@@ -52,11 +52,16 @@ pub(super) fn render(this: Value, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
                 let _ = uwrite!(h, "{} ", (i + 1) % 10);
             }
             h.push(item.name().as_bytes());
-            let hw = w::field(b, 14, 120, BOX_Y + 6, BOX_Y + 24, BOX_Y + 19, h.as_bytes(), const { &w::st(&BODY_B, TEXT, BG, Align::Left) });
+            let hw = w::field(b, 14, by_radio!(120, rm08 = 150), BOX_Y + 6, BOX_Y + 24, BOX_Y + 19, h.as_bytes(), const { &w::st(&BODY_B, TEXT, BG, Align::Left) });
             // "default " goes when the whole doesn't fit beside the name ("5 Offset" with "default Simplex ·
             // channel" was 175 px in 148): the value and whose still read as the default there
             let d = def.as_bytes();
-            let d = if text4_width(d, &BODY) > W - 36 - hw { d.strip_prefix(b"default ".as_slice()).unwrap_or(d) } else { d };
+            let d = if text4_width(d, &BODY) > W - 36 - hw {
+                // (the RM-08 keeps "default": "Simplex" alone read as the value now; whose it is goes)
+                by_radio!(d.strip_prefix(b"default ".as_slice()).unwrap_or(d), rm08 = &d[..8 + dt.len()])
+            } else {
+                d
+            };
             w::field(b, 22 + hw, W - 36 - hw, BOX_Y + 6, BOX_Y + 24, BOX_Y + 19, d, const { &w::st(&BODY, SUB, BG, Align::Right) });
         });
         for r in [R_FREQ, R_SUB, R_INFO] {
@@ -84,7 +89,7 @@ pub(super) fn render(this: Value, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
                 text4_width(vt.as_bytes(), &BODY_B)
             };
             if !txl.is_empty() {
-                w::field(b, W / 2 - 80, 160, y0 + 30, y0 + 42, y0 + 40, txl.as_bytes(), const { &w::st(&BODY, SUB, BG, Align::Center) });
+                w::field(b, W / 2 - 80, 160, y0 + 30 - ferrite_ui::fonts::LARGE as i32, y0 + 42, y0 + 40 + ferrite_ui::fonts::LARGE as i32, txl.as_bytes(), const { &w::st(&BODY, SUB, BG, Align::Center) });
             }
             let ax = (tw / 2 + 22).min(96);
             b.tri(W / 2 - ax - 10, y0 + 14, 12, 2, SUB);
@@ -102,7 +107,7 @@ pub(super) fn render(this: Value, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
                     w::field(b, 14, W - 28, y + 4, y + 21, y + 17, why.as_bytes(), const { &w::st(&BODY, AMBER, BG, Align::Center) });
                 });
             }
-            None => picker(lcd, W / 2 - 80, y, 160, 5, 16, v, n, |i, b| text_of(app, item, i, b), BG),
+            None => picker(lcd, W / 2 - 80, y - by_radio!(0, rm08 = 5), 160, 5, by_radio!(16, rm08 = 18), v, n, &|i, b| text_of(app, item, i, b), BG),
         }
     }
     // The next quick rows, under the box (the mock-up's 2-5).
@@ -141,7 +146,8 @@ fn squelch(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>, v: i
     }
     let rssi = cx.live.slots[app.active as usize].rssi_raw; // SQL-12.1, SQL-12.4: the level as read, open or closed
     // Where audio opens: the levels spread over the bar (the level table has no values yet: SQL-1).
-    let open = OX + 15 + 10 + v * 19;
+    // (the RM-08: under its level's own number)
+    let open = by_radio!(OX + 15 + 10 + v * 19, rm08 = OX + 15 + 6 + v * 22);
     let level = (w::meter_level(rssi) as i32 * 210 / w::METER_SEGS as i32).clamp(0, 210);
     let st = w::s_text(rssi);
     if app.dirty(R_INFO, Mix::new().h(&level).h(&open).h(&st).get()) {

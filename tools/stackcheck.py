@@ -38,6 +38,10 @@ import os, re, subprocess, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import slowcheck  # noqa: E402
 
+# The screens' code, picked from a table of addresses by the screen that is up (ferrite_app::screens::Screen): (the
+# picker, what its table holds), as names. The walk follows these as if the picker called each directly: the UI task's
+# deepest path is a screen's drawing.
+PICKS = [("6Screen6render", "11view_render"), ("6Screen3key", "8view_key"), ("6Screen4knob", "9view_knob")]
 ELF = "target/thumbv7em-none-eabihf/release/ferrite"
 # The DSP task's interrupt preempts the UI task at any depth (ferrite#73): its share is kept small.
 DSP_STEADY_MAX = 6 * 1024
@@ -134,6 +138,13 @@ def functions(elf):
                 cur["calls"].add(int(m2.group(1), 16))
     for f in funcs.values():
         f["calls"] = {t for t in f["calls"] if t in funcs and t != f["addr"]}
+    for picker, picked in PICKS:
+        to = {a for a, f in funcs.items() if picked in f["name"]}
+        by = [f for f in funcs.values() if picker in f["name"]]
+        if to and not by:
+            sys.exit(f"stackcheck: {picked}'s functions are here but {picker} isn't: the deepest paths would miss them")
+        for f in by:
+            f["calls"] |= to
     return funcs
 
 

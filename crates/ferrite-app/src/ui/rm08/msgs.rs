@@ -9,6 +9,9 @@ use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
+/// The quick messages' heading (TEXT-7).
+pub(crate) const QUICK_HEAD: &[u8] = b"On an empty message";
+
 /// [`Compose`]'s drawing.
 pub(super) fn render_compose(this: Compose, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let d = cx.store.data().draft();
@@ -89,11 +92,11 @@ pub(super) fn render_compose(this: Compose, app: &mut App, lcd: &mut impl Panel,
                 } else {
                     b"Message".as_slice()
                 };
-                lcd.text4(8, y + 12, label, &BODY, SUB, BG);
+                lcd.text4(8, y + 13, label, &BODY, SUB, BG);
                 let mut c = Buf::<12>::new();
                 let _ = uwrite!(c, "{}/{}", full.len() - drop + word.len(), this.max()); // TEXT-5, APRS-50
                 let cw = text4_width(c.as_bytes(), &BODY);
-                lcd.text4(W - 8 - cw, y + 12, c.as_bytes(), &BODY, SUB, BG);
+                lcd.text4(W - 8 - cw, y + 13, c.as_bytes(), &BODY, SUB, BG);
                 if !full_box {
                     return;
                 }
@@ -104,10 +107,13 @@ pub(super) fn render_compose(this: Compose, app: &mut App, lcd: &mut impl Panel,
                     all.push(word.as_bytes());
                     let at = all.len();
                     all.push(&full.as_bytes()[head.len().min(full.len())..]);
-                    wrap_in(lcd, 14, y + 22, W - 28, y + 18 + h - 4, all.as_bytes(), bg);
+                    // TEXT-12: the box holds a line or two, so it shows the one the cursor is on, not always the first
+                    let from = from_line(all.as_bytes(), at, W - 28, ((h - 8) / 17).max(1));
+                    let (shown, at) = (&all.as_bytes()[from..], at - from);
+                    wrap_in(lcd, 14, y + 22, W - 28, y + 18 + h - 4, shown, bg);
                     if focus {
                         let under = if !word.is_empty() { text4_width(word.as_bytes(), &BODY) } else if pending_tap { 7 } else { 0 };
-                        caret(lcd, all.as_bytes(), at, 14, y + 22, W - 28, under, if matched { BLUE } else { AMBER });
+                        caret(lcd, shown, at, 14, y + 22, W - 28, under, if matched { BLUE } else { AMBER });
                     }
                 }
             });
@@ -150,10 +156,10 @@ pub(super) fn render_compose(this: Compose, app: &mut App, lcd: &mut impl Panel,
                 Some(c) if !this.quick_edit_on() => {
                     let mut f = Buf::<40>::new();
                     let _ = uwrite!(f, "From {}", Txt(c.as_bytes()));
-                    lcd.text4(8, y + 37, f.as_bytes(), &BODY, SUB, BG);
+                    lcd.text4_rows(8, y + 38, f.as_bytes(), &BODY, SUB, BG, y + 25, y + 42); // under the chips
                 }
                 None if !this.quick_edit_on() => {
-                    lcd.text4(8, y + 37, "No callsign: set one to send".as_bytes(), &BODY, AMBER, BG);
+                    lcd.text4_rows(8, y + 38, "No callsign: set one to send".as_bytes(), &BODY, AMBER, BG, y + 25, y + 42);
                 }
                 _ => {}
             }
@@ -167,9 +173,9 @@ pub(super) fn render_compose(this: Compose, app: &mut App, lcd: &mut impl Panel,
             } else if pred && this.field == 1 {
                 b"* space   hold a digit: digit"
             } else {
-                b"1 . , ? ! ' / - @ : +   * space"
+                b"1 . , ? ! ' / - @ : +  * space"
             };
-            lcd.text4(8, y + 55, help, &BODY, DIM, BG);
+            lcd.text4_rows(8, y + 55, help, &BODY, DIM, BG, y + 42, y + 60);
         });
     }
 }
@@ -191,11 +197,13 @@ fn book_rows(app: &mut App, lcd: &mut impl Panel, d: &dyn crate::data::Data, b: 
     let (g, from, len) = b.group(sel);
     if app.dirty(R_ROW, Mix::new().h(&3u8).h(&sel).h(&from).h(&len).h(&g).get()) {
         ferrite_ui::canvas::banded(lcd, 0, y, W, 18, BG, |lcd| {
-            lcd.text4(8, y + 12, "Address book".as_bytes(), &BODY, SUB, BG);
             let mut c = Buf::<20>::new();
             let _ = uwrite!(c, "{}/{} {}", sel - from + 1, len, crate::screens::contacts::GROUPS[g]);
             let cw = text4_width(c.as_bytes(), &BODY);
-            lcd.text4(W - 8 - cw, y + 12, c.as_bytes(), &BODY, SUB, BG);
+            // ("Address" alone beside the longest group and count: "12/14 Services")
+            let head: &[u8] = if text4_width(b"Address book", &BODY) + 4 + cw <= W - 16 { b"Address book" } else { b"Address" };
+            lcd.text4(8, y + 13, w::fit(head, &BODY, W - 16 - 4 - cw), &BODY, SUB, BG);
+            lcd.text4(W - 8 - cw, y + 13, c.as_bytes(), &BODY, SUB, BG);
         });
     }
     if app.dirty(R_LIST_BOX, Mix::new().h(&3u8).get()) {
@@ -210,13 +218,16 @@ fn book_rows(app: &mut App, lcd: &mut impl Panel, d: &dyn crate::data::Data, b: 
     for k in 0..LIST_VIS {
         let i = top + k as u16;
         let on = i == sel;
-        if !app.dirty(R_LIST_ROW + k, Mix::new().h(&i).h(&on).h(&ver).h(&(i < n)).get()) {
+        // (keyed by its text, the age in it too)
+        let r = (i < n).then(|| b.row(d, i)).flatten();
+        let text = r.as_ref().map_or(0, |(g, call, sub)| Mix::new().h(g).b(call.as_bytes()).b(sub.as_bytes()).get());
+        if !app.dirty(R_LIST_ROW + k, Mix::new().h(&i).h(&on).h(&ver).h(&text).get()) {
             continue;
         }
         let ry = y + 22 + k as i32 * 19;
         let (fg, dim, rb) = if on { (BLUE_FG, BLUE_FG, BLUE) } else { (TEXT, SUB, focus_fill()) };
         ferrite_ui::canvas::banded(lcd, 10, ry, W - 20, 19, focus_fill(), |lcd| {
-            let Some((g, call, sub)) = (i < n).then(|| b.row(d, i)).flatten() else { return };
+            let Some((g, call, sub)) = r else { return };
             if on {
                 lcd.fill_r(10, ry, W - 20, 19, 1, BLUE);
             }
@@ -245,16 +256,16 @@ fn field_box(lcd: &mut impl Panel, y: i32, h: i32, label: &[u8], v: &[u8], focus
         if v.is_empty() {
             lcd.text4(16, base, empty, &BODY, DIM, bg);
             if focus {
-                lcd.fill(16, base - 13, 1, 16, BLUE);
+                lcd.fill(14, base - 13, 1, 16, BLUE);
             }
         } else {
-            let wv = lcd.text4(16, base - 1, v, &TITLE, TEXT, bg);
+            let wv = lcd.text4_rows(16, base + 1, v, &TITLE, TEXT, bg, y + 20, y + 17 + h); // inside the frame
             if focus {
                 if pending {
                     let lw = text4_width(&v[v.len() - 1..], &TITLE);
-                    lcd.fill(16 + wv - lw, base + 2, lw, 2, BLUE);
+                    lcd.fill(16 + wv - lw, base + 6, lw, 2, BLUE); // clear of a Q's tail
                 } else {
-                    lcd.fill(16 + wv + 1, base - 15, 1, 18, BLUE);
+                    lcd.fill(16 + wv + 2, base - 14, 1, 18, BLUE);
                 }
             }
         }
@@ -276,4 +287,23 @@ const LAND_TO: (i32, i32) = (w::SBAR_H + 2, 26);
 fn relayout(app: &mut App, lcd: &mut impl Panel) {
     lcd.fill(0, w::SBAR_H, W, w::HINT_Y - w::SBAR_H, BG);
     app.drawn.hash[R_HINT + 1..R_PAGE].fill(0);
+}
+
+/// Where the first line shown starts, for the line the cursor (`at`) is on to be one of the `n` in the box.
+fn from_line(text: &[u8], at: usize, w_: i32, n: i32) -> usize {
+    let mut from = 0;
+    loop {
+        // the end of the n lines from here, and of the first of them
+        let (mut end, mut first) = (from, from);
+        for i in 0..n {
+            end += cut_line(&text[end..], w_);
+            if i == 0 {
+                first = end;
+            }
+        }
+        if at < end || end >= text.len() || first == from {
+            return from;
+        }
+        from = first;
+    }
 }

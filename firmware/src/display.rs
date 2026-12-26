@@ -22,6 +22,12 @@ pub struct Mirror {
     live: bool,
     /// The panel left alone: the calls go to the viewer only (a strip, or a draw while the panel sleeps).
     pub dark: bool,
+    /// A strip is being drawn: what of it is lost, [`at32_usbd::screen::Strips::done`] sends again.
+    strip: bool,
+    /// LINK-80.1: the viewer is on Bluetooth: the drawing goes as commands, and only what is drawn pixel by pixel as
+    /// pixels.
+    cmds: bool,
+    tee: ferrite_ui::tee::Tee,
 }
 
 /// What [`Mirror::pass`] found for this pass of the UI task.
@@ -40,7 +46,7 @@ pub struct MirrorPass {
 #[cfg(feature = "screen-mirror")]
 impl Mirror {
     const fn new() -> Self {
-        Mirror { coder: at32_usbd::screen::Coder::new(), strips: at32_usbd::screen::Strips::new(H), live: false, dark: false }
+        Mirror { coder: at32_usbd::screen::Coder::new(), strips: at32_usbd::screen::Strips::new(H), live: false, dark: false, strip: false, cmds: false, tee: ferrite_ui::tee::Tee::new() }
     }
 
     /// The start of a UI pass, before its drawing: `start`, a viewer's start (the link's `mirror_take_repaint`).
@@ -50,22 +56,22 @@ impl Mirror {
         if !self.live {
             self.strips.stop();
             self.coder.drop_all();
+            self.cmds = false;
             return MirrorPass { live: false, strip: false, hold: false };
         }
+        self.cmds = link::mirror_cmds();
         if start {
             // the ring was emptied under the coder: the whole screen again, from a SYNC
             self.coder.drop_all();
             self.strips.start();
-        } else if self.coder.lost() {
-            self.strips.lost();
         }
         let strip = !self.strips.idle() && link::mirror_empty();
         if self.coder.lost() && !strip {
             // the drawing in a round goes on for the rows already sent, from a SYNC (the caches may differ)
-            self.coder.sync(&mut link::mirror_put);
+            self.sync();
         }
         let (y0, y1) = self.strips.sent_rows();
-        self.coder.rows(y0, y1);
+        self.rows(y0, y1);
         self.coder.count();
         // on the bulk endpoint a round's strips fill the ring far past its size while it drains: a draw meanwhile
         // found it full, lost an op and started another round, round after round (the remote head, Dec 10, 2026)
@@ -78,24 +84,26 @@ impl Mirror {
     pub fn strip(screen: &mut Screen, draw: impl FnOnce(&mut Screen)) {
         use crate::tasks::link;
         let Some((y0, y1)) = screen.1.strips.strip() else { return };
-        if screen.1.coder.lost() {
-            screen.1.strips.lost(); // the pass's own drawing didn't fit: another round after this one
-        }
-        screen.1.coder.rows(y0, y1);
+        screen.1.flush(true); // the pass's own drawing
+        screen.1.rows(y0, y1);
         screen.1.coder.count();
-        screen.1.coder.sync(&mut link::mirror_put);
-        screen.1.dark = true;
+        if screen.1.coder.lost() {
+            screen.1.sync();
+        }
+        (screen.1.dark, screen.1.strip) = (true, true);
         draw(screen);
-        screen.1.dark = false;
+        screen.1.flush(true);
+        (screen.1.dark, screen.1.strip) = (false, false);
         let m = &mut screen.1;
         let bytes = m.coder.count();
         m.strips.done(!m.coder.lost(), bytes, link::mirror_size());
         let (y0, y1) = m.strips.sent_rows();
-        m.coder.rows(y0, y1);
+        m.rows(y0, y1);
     }
 
     /// The pass's drawing is done: what it coded goes now; a round still under way wants a quick next pass.
     pub fn end(&mut self) -> bool {
+        self.flush(true);
         crate::tasks::link::mirror_kick();
         let more = self.live && !self.strips.idle();
         if more {
@@ -108,9 +116,75 @@ impl Mirror {
         more
     }
 
+    fn sync(&mut self) {
+        self.coder.sync(&mut crate::tasks::link::mirror_put);
+        self.tee.synced();
+    }
+
+    fn rows(&mut self, y0: i32, y1: i32) {
+        self.coder.rows(y0, y1);
+        self.tee.rows(y0, y1);
+    }
+
+    /// LINK-80.1: the waiting command goes; what of the panel's own drawing the viewer doesn't get goes in a round.
+    #[inline(never)]
+    fn flush(&mut self, all: bool) {
+        let coder = &mut self.coder;
+        let out = &mut |o: &[u8]| coder.raw(o, &mut crate::tasks::link::mirror_put);
+        let Some((y0, y1)) = (if all { self.tee.finish(out) } else { self.tee.flush(out) }) else { return };
+        if !self.strip {
+            self.strips.drew(y0, y1);
+            if self.coder.lost() {
+                self.strips.missed(y0, y1);
+            }
+        }
+    }
+
+    /// A window of the panel's own drawing: what of it the viewer doesn't get goes in a round.
+    fn window(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
+        if self.cmds {
+            if self.tee.muted() {
+                return; // it went as a command
+            }
+            self.flush(true);
+        }
+        self.coder.window(x0, y0, x1, y1);
+        if !self.strip {
+            self.strips.drew(y0, y1 + 1);
+        }
+        self.missed();
+    }
+
+    /// After an op of the panel's own drawing: lost, the window's rows go again.
+    #[inline(always)]
+    fn missed(&mut self) {
+        if self.coder.lost() && !self.strip {
+            let (y0, y1) = self.coder.window_rows();
+            self.strips.missed(y0, y1);
+        }
+    }
+
     #[inline(always)]
     fn on(&self) -> bool {
-        self.live && !self.coder.lost()
+        self.live && !self.coder.lost() && !self.tee.muted()
+    }
+}
+
+/// LINK-80.1: the drawing's commands, one op at a time.
+#[cfg(feature = "screen-mirror")]
+impl ferrite_ui::canvas::Record for Mirror {
+    fn op(&mut self, op: u8) {
+        self.flush(false);
+        self.tee.put(&[ferrite_ui::tee::BASE + op]);
+    }
+    fn put(&mut self, b: &[u8]) {
+        self.tee.put(b);
+    }
+    fn fail(&mut self) {
+        self.tee.fail();
+    }
+    fn wire(&self) -> bool {
+        true
     }
 }
 
@@ -145,13 +219,13 @@ impl Panel for Screen {
         // The drawing layer clips before it gets here.
         #[cfg(feature = "screen-mirror")]
         if self.1.dark {
-            self.1.coder.window(x0, y0, x1, y1);
+            self.1.window(x0, y0, x1, y1);
             return;
         }
         self.0.window(x0 as u16, y0 as u16, (x1 - x0 + 1) as u16, (y1 - y0 + 1) as u16);
         #[cfg(feature = "screen-mirror")]
         if self.1.live {
-            self.1.coder.window(x0, y0, x1, y1);
+            self.1.window(x0, y0, x1, y1);
         }
     }
     fn push(&mut self, color: u16, count: u32) {
@@ -164,6 +238,7 @@ impl Panel for Screen {
         #[cfg(feature = "screen-mirror")]
         if self.1.on() {
             self.1.coder.push(color, count, &mut crate::tasks::link::mirror_put);
+            self.1.missed();
         }
     }
     fn push_buf(&mut self, px: &[u16]) {
@@ -176,7 +251,34 @@ impl Panel for Screen {
         #[cfg(feature = "screen-mirror")]
         if self.1.on() {
             self.1.coder.pixels(px, &mut crate::tasks::link::mirror_put);
+            self.1.missed();
         }
+    }
+    /// LINK-80.1: a strip for Bluetooth's viewer is a recording: drawn once, not a band at a time.
+    #[cfg(feature = "screen-mirror")]
+    fn offscreen(&self) -> bool {
+        self.1.dark && self.1.cmds
+    }
+    /// LINK-80.1: drawn for Bluetooth's viewer alone: the commands, and no pixels at all.
+    #[cfg(feature = "screen-mirror")]
+    fn rec(&mut self) -> Option<&mut dyn ferrite_ui::canvas::Record> {
+        if self.1.dark && self.1.cmds {
+            Some(&mut self.1)
+        } else {
+            None
+        }
+    }
+    #[cfg(feature = "screen-mirror")]
+    fn tee(&mut self) -> Option<&mut dyn ferrite_ui::canvas::Record> {
+        if self.1.cmds && !self.1.dark && !self.1.tee.muted() {
+            Some(&mut self.1)
+        } else {
+            None
+        }
+    }
+    #[cfg(feature = "screen-mirror")]
+    fn tee_mute(&mut self, on: bool) {
+        self.1.tee.mute(on);
     }
     /// SCOPE-14: a key or knob step waiting in the input channel. (Never in a strip for the mirror: a strip is
     /// drawn whole.)

@@ -39,7 +39,8 @@ fn up(t: &mut T, k: Key) {
 /// The state the box shows for key `i` (0 PTT A, 1 PTT B, 2 PF1, 3 PF2, 4 the knob), whose row is one lower
 /// (HOME-17.1: the knob's row is first).
 fn shown(t: &T, i: usize) -> String {
-    String::from_utf8(lines(&t.app)[(i + 1) % 5].2.as_bytes().to_vec()).unwrap()
+    let row = if i == 4 { 0 } else { i + 1 - (NO_PTT_B && i > 1) as usize };
+    String::from_utf8(lines(&t.app)[row].2.as_bytes().to_vec()).unwrap()
 }
 
 fn keyed(c: &[RadioCmd]) -> bool {
@@ -102,10 +103,16 @@ fn reverse_retunes_the_receiver_to_the_input() {
     assert_eq!(tunes(&t.cmds()), [rx], "back on the output");
 }
 
+/// The RM-08: one PTT, so no Night/day row.
+const NO_PTT_B: bool = ferrite_core::model::MODEL.id == 2;
+
 /// HOME-17, DISP-18: PTT B steps the theme in use, night red, daylight, then back to the theme in use; daylight
 /// is skipped when it is the theme in use. The brightness row follows night red's own level (DISP-23).
 #[test]
 fn ptt_b_is_night_then_day() {
+    if NO_PTT_B {
+        return; // the RM-08 has no PTT B, nor the row
+    }
     let press = |t: &mut T| {
         down(t, Key::Ptt(PTT_B));
         up(t, Key::Ptt(PTT_B));
@@ -519,7 +526,7 @@ fn a_shortcut_popup_goes_when_the_box_opens() {
 fn knob_row_first() {
     let t = T::new();
     let keys: std::vec::Vec<&str> = lines(&t.app).iter().map(|l| l.0).collect();
-    assert_eq!(keys, ["Knob", "PTT A", "PTT B", "PF1", "PF2"]);
+    assert_eq!(keys, if NO_PTT_B { &["Knob", "PTT A", "PF1", "PF2"][..] } else { &["Knob", "PTT A", "PTT B", "PF1", "PF2"] });
 }
 
 /// HOME-8, DISP-25: a shortcut's popup over home's cards goes with nothing flickering, only what it covered drawn

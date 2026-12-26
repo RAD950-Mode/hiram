@@ -9,16 +9,19 @@ use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
+/// A fix's kind on the status line (GPS-15).
+pub(crate) const FIX: [&str; 2] = ["2D fix", "3D fix"];
+
 /// The position page's tiles: their height, the first row's top and the rows' pitch.
 const TILE_H: i32 = 41;
 const TILE_Y: i32 = 108;
-const TILE_DY: i32 = 45;
+const TILE_DY: i32 = 44;
 
 /// Tiles: two columns of three, 112 x 41 (on the RT-950); on the short screen three columns of two, 100 wide, and
 /// the nearest waypoint as one line under them.
 const TILE_W: i32 = if w::SHORT { (W - 16) / 3 } else { (W - 16) / 2 };
 
-pub(crate) const NEAR_Y: i32 = if w::SHORT { TILE_Y + 2 * TILE_DY - 2 } else { 246 };
+pub(crate) const NEAR_Y: i32 = if w::SHORT { TILE_Y + 2 * TILE_DY - 1 } else { 246 };
 
 /// A labelled value in a box: the label small, the value in 15 px bold.
 fn tile(lcd: &mut impl Panel, k: i32, label: &[u8], value: &[u8], c: u16) {
@@ -97,7 +100,7 @@ pub(crate) fn position(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, fix
         }
     }
     // The nearest waypoint (GPS-15): name, distance and bearing, a small arrow.
-    let near = nearest(data, f);
+    let near = nearest(app, data, f);
     let key = near.map(|((m, d), wp)| (m, d, wp.name));
     if app.dirty(R_NOTE, Mix::new().h(&key).h(&units).get()) {
         let y = NEAR_Y;
@@ -154,6 +157,7 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
     if app.dirty(R_ROW, sky) {
         let (cx, cy, rr) = SKY;
         ferrite_ui::canvas::banded(lcd, 0, cy - rr - 4, if w::SHORT { BARS.0 - 4 } else { W }, 2 * rr + 9, BG, |lcd| {
+            let _plot = w::overlap_ok(); // the satellites and the letters over the plot's rings
             ring(lcd, cx, cy, rr, 1, LINE);
             ring(lcd, cx, cy, rr * 2 / 3, 1, LINE);
             ring(lcd, cx, cy, rr / 3, 1, LINE);
@@ -228,7 +232,8 @@ pub(crate) fn go(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, fix: Opti
     let course = fix.filter(|f| f.speed_kmh >= MOVING_KMH).map(|f| (f.heading, f.speed_kmh));
     if app.dirty(R_TOP, Mix::new().h(&wp).h(&where_).get()) {
         ferrite_ui::canvas::banded(lcd, 0, 20 + w::TOP_DY, W, 50, BG, |lcd| {
-            lcd.text4(8, 42 + w::TOP_DY, wp.name.as_bytes(), &BODY_B, TEXT, BG);
+            // (each in its own rows: the name's descenders reach the coordinates' first)
+            lcd.text4_rows(8, 41 + w::TOP_DY, wp.name.as_bytes(), &BODY_B, TEXT, BG, 24 + w::TOP_DY, 46 + w::TOP_DY);
             // the position page's coordinate format (deg-min under a grid square), not the lists' compact one
             let fmt = if app.set.coord_fmt == 3 { 1 } else { app.set.coord_fmt };
             let (mut la, mut lo) = (Buf::<24>::new(), Buf::<24>::new());
@@ -238,7 +243,7 @@ pub(crate) fn go(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, fix: Opti
             b.push(la.as_bytes());
             b.push(b"  ");
             b.push(lo.as_bytes());
-            lcd.text4(8, 60 + w::TOP_DY, w::fit(b.as_bytes(), &BODY, W - 16), &BODY, SUB, BG);
+            lcd.text4_rows(8, 60 + w::TOP_DY, w::fit(b.as_bytes(), &BODY, W - 16), &BODY, SUB, BG, 46 + w::TOP_DY, 66 + w::TOP_DY);
         });
     }
     if app.dirty(R_NOTE, Mix::new().h(&where_).h(&course).get()) {
@@ -336,7 +341,8 @@ fn near_line(lcd: &mut impl Panel, near: Option<((u32, u16), crate::data::Waypoi
             Some(((m, deg), wp)) => {
                 let d = near_text(m, deg, units);
                 let dw = text4_width(d.as_bytes(), &BODY_B);
-                lcd.text4_rows(x, base, w::fit(wp.name.as_bytes(), &TITLE, W - 44 - dw - 8 - x), &TITLE, TEXT, BG, Y + 1, Y + NH - 1);
+                let nf = if LARGE { &BODY_B } else { &TITLE }; // (the 20 px title is taller than the frame's inside)
+                lcd.text4_rows(x, base, w::fit(wp.name.as_bytes(), nf, W - 44 - dw - 8 - x), nf, TEXT, BG, Y + 1, Y + NH - 1);
                 lcd.text4_rows(W - 36 - dw, base, d.as_bytes(), &BODY_B, TEXT, BG, Y + 1, Y + NH - 1);
                 arrow(lcd, W - 21, Y + NH / 2, 7, deg as i32, BLUE, BG);
             }

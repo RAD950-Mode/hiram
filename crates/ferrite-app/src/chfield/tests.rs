@@ -4,7 +4,7 @@ use super::*;
 use crate::chan::channel;
 use crate::slot::{DEFAULT_CFG, SQ_GLOBAL};
 
-const CX: Ctx<'static> = Ctx { zones: 3, region: None, room: &crate::chfield::any_room };
+const CX: Ctx<'static> = Ctx { hf: false, zones: 3, region: None, room: &crate::chfield::any_room };
 
 fn ch(rx: Freq10) -> Channel {
     channel(7, 0, rx, "Test", DEFAULT_CFG)
@@ -281,5 +281,10 @@ fn cb_channel_modes() {
     assert_eq!(back, [0, 2, 1], "and back the other way, over WFM and NAM");
     let mut low = ch(mhz(7) + 10_000);
     low.cfg.mode = 2;
-    assert_eq!(step(ChField::It(Item::Mode), low, 1), Err(Refusal::HfMode), "below 18 MHz: HF mode's AM, no NFM");
+    let mut seen = std::vec::Vec::new();
+    for _ in 0..4 {
+        low = step(ChField::It(Item::Mode), low, 1).unwrap();
+        seen.push(low.cfg.mode);
+    }
+    assert_eq!(seen, [3, 4, 5, 2], "CHAN-26.5: below 18 MHz HF mode's USB, LSB, CW, AM, no FM");
 }

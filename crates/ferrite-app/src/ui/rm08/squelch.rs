@@ -10,6 +10,9 @@ use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use crate::screens::parts;
 
+/// The signal over the floor (SQL-12.2) on a line of its own.
+pub(super) const TWO_LINES: bool = false;
+
 /// [`Squelch`]'s drawing.
 pub(super) fn render(this: Squelch, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let a = app.active;
@@ -36,15 +39,22 @@ pub(super) fn render(this: Squelch, app: &mut App, lcd: &mut impl Panel, cx: &Cx
     }
     // The live signal: what the level lets through (SQL-7).
     let lit = w::meter_level(lv.rssi_raw); // SQL-12.1: the signal under the threshold too
-    if app.dirty(2, Mix::new().h(&lit).h(&lv.squelch_open).get()) {
+    if app.dirty(2, Mix::new().h(&lit).h(&lv.squelch_open).h(&w::s_text(lv.rssi)).get()) {
         lcd.fill(0, 170 - DY, W, 1, LINE);
         let (t, c): (&[u8], u16) = if lv.squelch_open { (b"Open: you hear it", GREEN) } else { (b"Closed", SUB) };
-        w::field(lcd, 8, 160, 178 - DY, 196 - DY, 191 - DY, t, &w::st(&BODY_B, c, BG, Align::Left));
-        w::field(lcd, W - 72, 64, 178 - DY, 196 - DY, 191 - DY, w::s_text(lv.rssi).as_bytes(), const { &w::st(&BODY_B, TEXT, BG, Align::Right) });
+        w::field(lcd, 8, W - 70, 178 - DY, 196 - DY, 191 - DY, t, &w::st(&BODY_B, c, BG, Align::Left));
+        w::field(lcd, W - 60, 52, 178 - DY, 196 - DY, 191 - DY, w::s_text(lv.rssi).as_bytes(), const { &w::st(&BODY_B, TEXT, BG, Align::Right) });
         w::meter(lcd, W / 2 - 100, 204 - DY, None, lit, if lv.squelch_open { GREEN } else { DIM }, BG);
     }
     // SQL-12: the floor and how far the signal is above it
-    let fl = this.floor_text(lv.rssi, lv.squelch_open);
+    // ("Noise floor -123 dBm, signal +76 dB", `floor_text`, is wider than the screen in 16 px)
+    let mut fl = Buf::<40>::new();
+    if this.floor != 0 {
+        let _ = ufmt::uwrite!(fl, "Floor {} dBm", this.floor);
+        if lv.squelch_open && lv.rssi > this.floor {
+            let _ = ufmt::uwrite!(fl, ", signal +{} dB", lv.rssi - this.floor);
+        }
+    }
     if app.dirty(4, Mix::new().h(&fl).get()) {
         // (the short screen's last two lines spread over the room under the meter)
         const FDY: i32 = if w::SHORT { 58 } else { 0 };

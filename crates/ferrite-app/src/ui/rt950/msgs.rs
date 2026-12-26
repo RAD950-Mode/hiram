@@ -9,6 +9,9 @@ use ferrite_ui::panel::Panel;
 use ferrite_ui::text::Buf;
 use ufmt::uwrite;
 
+/// The quick messages' heading (TEXT-7).
+pub(crate) const QUICK_HEAD: &[u8] = b"Shown on an empty message";
+
 /// [`Compose`]'s drawing.
 #[inline(never)]
 pub(super) fn render_compose(this: Compose, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
@@ -199,13 +202,16 @@ fn book_rows(app: &mut App, lcd: &mut impl Panel, d: &dyn crate::data::Data, b: 
     for k in 0..LIST_VIS {
         let i = top + k as u16;
         let on = i == sel;
-        if !app.dirty(R_LIST_ROW + k, Mix::new().h(&i).h(&on).h(&ver).h(&(i < n)).get()) {
+        // (its age is in the key: a row that stays when the pick moves showed the old one)
+        let row = (i < n).then(|| b.row(d, i)).flatten();
+        let age = row.as_ref().map_or(0, |(_, _, sub)| Mix::new().h(sub).get());
+        if !app.dirty(R_LIST_ROW + k, Mix::new().h(&i).h(&on).h(&ver).h(&(i < n)).h(&age).get()) {
             continue;
         }
         let ry = y + 22 + k as i32 * 19;
         let (fg, dim, rb) = if on { (BLUE_FG, BLUE_FG, BLUE) } else { (TEXT, SUB, focus_fill()) };
         ferrite_ui::canvas::banded(lcd, 10, ry, 220, 19, focus_fill(), move |lcd| {
-            let Some((g, call, sub)) = (i < n).then(|| b.row(d, i)).flatten() else { return };
+            let Some((g, call, sub)) = row else { return };
             if on {
                 lcd.fill_r(10, ry, 220, 19, 1, BLUE);
             }
@@ -231,16 +237,16 @@ fn field_box(lcd: &mut impl Panel, y: i32, h: i32, label: &[u8], v: &[u8], focus
         if v.is_empty() {
             lcd.text4(16, base, empty, &UI_12, DIM, bg);
             if focus {
-                lcd.fill(16, base - 13, 1, 16, BLUE);
+                lcd.fill(14, base - 13, 1, 16, BLUE);
             }
         } else {
             let wv = lcd.text4(16, base - 1, v, &UI_15B, TEXT, bg);
             if focus {
                 if pending {
                     let lw = text4_width(&v[v.len() - 1..], &UI_15B);
-                    lcd.fill(16 + wv - lw, base + 2, lw, 2, BLUE);
+                    lcd.fill(16 + wv - lw, base + 4, lw, 2, BLUE);
                 } else {
-                    lcd.fill(16 + wv + 1, base - 15, 1, 18, BLUE);
+                    lcd.fill(16 + wv + 2, base - 15, 1, 18, BLUE);
                 }
             }
         }

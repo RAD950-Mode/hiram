@@ -435,7 +435,8 @@ fn tune_sets_the_subtone_detector() {
     assert_eq!(tail.last(reg::CTC), Some(0x21CD), "stock's 55 Hz tail word");
 }
 
-/// TSRCH-12: the tone hint's probe switches the detectors to scan (REG_51 51, CTC1 the DCS bit rate) without
+/// TSRCH-3, TSRCH-12: the tone hint's probe switches the detectors to scan (CTCSS mode and wide thresholds, or tones
+/// from 203.5 Hz up aren't found, ferrite#812; CTC1 the DCS bit rate) without
 /// touching the frequency, filters or audio; putting the slot's tone back writes what tuning wrote (CTCSS, DCS,
 /// none with REG_07 then unused, the 55 Hz tail).
 #[test]
@@ -443,7 +444,7 @@ fn tone_probe_and_restore() {
     let mut b = bk();
     chip::tone_probe(&mut b);
     let bus = b.release();
-    assert_eq!(bus.writes, [(reg::SUBTONE, 51), (reg::CTC, 0x0AD7)], "only the detector registers");
+    assert_eq!(bus.writes, [(reg::SUBTONE, 0x1033), (reg::CTCSS_THRESH, 0x149A), (reg::CTC, 0x0AD7)], "only the detector registers");
     for (rx_tone, rx_tail) in [(1000, false), (0x8000 | 0o23, false), (0x8000 | 0x4000 | 0o754, false), (0, false), (0, true)] {
         let mut t = bk();
         chip::tune(&mut t, &RxSetup { freq: VHF, narrow: false, am: false, rx_tone, rx_tail, data: false, voice_off: 0 });
@@ -455,6 +456,9 @@ fn tone_probe_and_restore() {
         for reg_ in [reg::SUBTONE, reg::CTC, reg::CDCSS, reg::CTCSS_THRESH] {
             if reg_ == reg::CTC && rx_tone == 0 && !rx_tail {
                 continue; // detector off (REG_51 0): REG_07 is unused
+            }
+            if reg_ == reg::CTCSS_THRESH && (rx_tone == 0 && !rx_tail || rx_tone & 0x8000 != 0) {
+                continue; // no CTCSS detector: REG_52 is unused
             }
             assert_eq!(restored.regs[reg_ as usize], tuned.regs[reg_ as usize], "REG_{reg_:02X} for {rx_tone:#x}");
         }

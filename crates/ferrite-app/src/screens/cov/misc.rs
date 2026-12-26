@@ -206,3 +206,16 @@ fn no_satellites_or_acars_on_the_hf_side_of_the_relay() {
         assert!(t.cmds().contains(&off), "{name} stopped");
     }
 }
+
+/// ACARS-3.1, ACARS-4.2: on the active slot's frequency with only the messages with text, the heading is the longest it
+/// gets: what is shown of it is whole.
+#[test]
+fn acars_heading_on_the_slot_with_text_only() {
+    let mut t = T::ready();
+    t.tune(14_653_500);
+    t.app.set.acars_freq = crate::acars::SLOT;
+    t.app.set.acars_text = true;
+    t.open(Dest::Acars);
+    t.draw();
+    t.shows("Slot A 146.535 AM");
+}

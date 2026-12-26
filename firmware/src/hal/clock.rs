@@ -249,6 +249,7 @@ pub fn set_tree(to: Tree) -> bool {
             FLUSH_TIMEOUTS.fetch_add(1, Relaxed); // SAFE-8.5 (#559): put off, tried again later
             false
         }
+        Some(Switch::Audio) => false, // the governor asks again once it's over
         Some(Switch::Again) => false, // not returned (the loop goes round)
         None => {
             STUCK.store(ferrite_core::hangmark::ui::CLOCK as u32, Relaxed);
@@ -269,6 +270,8 @@ enum Switch {
     Again,
     /// SAFE-8.5 (#559): nothing done: a UART didn't finish sending in its time; the old tree kept, TMR3 moved on.
     Busy,
+    /// PWR-26.4: nothing done: audio started since the caller asked; not slowed under it.
+    Audio,
     /// SAFE-8.5: SYSCLK never moved to the crystal: put back on the PLL, the old tree kept, [`STUCK`] set.
     Stuck,
 }
@@ -285,6 +288,12 @@ fn resume(c0: u32, cnt: u16, from: Tree) {
 /// [`set_low`]'s work, interrupts off ([`Switch`] says what came of it; the caller waits for the next tick after
 /// [`Switch::Again`]).
 fn switch(seen: u16, from: Tree, to: Tree) -> Switch {
+    // PWR-26.4: the governor asked before the ports' flush and the tick wait, both with interrupts on: the DSP task
+    // may have started the capture since, at the old speed (`for_audio` saw no 24 MHz to wait out). Slowed under it,
+    // the decoders' work no longer fits and the governor can't raise it again while it runs.
+    if to.sysclk() < from.sysclk() && super::audio::busy() {
+        return Switch::Audio;
+    }
     let c0 = super::time::cycles();
     let Some(cnt) = super::time_driver::freeze(seen) else {
         return Switch::Again;

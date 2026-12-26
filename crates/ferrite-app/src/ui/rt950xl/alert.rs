@@ -48,29 +48,36 @@ pub(super) fn render(this: Alert, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         rows[3].push(w::freq3(a.freq).as_bytes());
     }
     // Each row on its line, its value beside the label; one too long for that ("Slot C · 162.550") under it.
-    let mut y = AR.0;
-    for (i, (label, v)) in ["Issued", "Until", "From", "Heard"].iter().zip(&rows).enumerate() {
+    let labels = ["Issued", "Until", "From", "Heard"];
+    let under = |i: usize| 15 + text4_width(labels[i].as_bytes(), &BODY) + 8 + text4_width(rows[i].as_bytes(), &BODY) > W - 14;
+    // (two such rows: six lines, set closer so the tone's two still fit under them)
+    let tight = (0..rows.len()).filter(|&i| under(i)).count() > 1;
+    let (mut y, step) = if tight { AR_TIGHT } else { AR };
+    for (i, (label, v)) in labels.iter().zip(&rows).enumerate() {
         let lw = text4_width(label.as_bytes(), &BODY) + 8;
-        let under = 15 + lw + text4_width(v.as_bytes(), &BODY) > W - 14;
-        let h = if under { 2 * AR.1 } else { AR.1 };
+        let under = under(i);
+        let h = if under { 2 * step } else { step };
         if app.dirty(R_ROW + i, Mix::new().h(&v).h(&y).get()) {
             ferrite_ui::canvas::banded(lcd, 7, y, W - 14, h, ALERT_BG, |lcd| {
-                lcd.text4_rows(15, y + AR.1 - 4, label.as_bytes(), &BODY, SUB, ALERT_BG, y, y + AR.1);
-                let (vx, vy) = if under { (31, y + AR.1) } else { (15 + lw, y) };
-                lcd.text4_rows(vx, vy + AR.1 - 4, w::fit(v.as_bytes(), &BODY, W - 14 - vx), &BODY, TEXT, ALERT_BG, vy, vy + AR.1);
+                lcd.text4_rows(15, y + step - 4, label.as_bytes(), &BODY, SUB, ALERT_BG, y, y + step);
+                let (vx, vy) = if under { (31, y + step) } else { (15 + lw, y) };
+                lcd.text4_rows(vx, vy + step - 4, w::fit(v.as_bytes(), &BODY, W - 14 - vx), &BODY, TEXT, ALERT_BG, vy, vy + step);
             });
         }
         y += h;
     }
-    if app.dirty(R_HELP, Mix::new().h(&this.silenced).get()) {
+    if app.dirty(R_HELP, Mix::new().h(&this.silenced).h(&tight).get()) {
         let (c, t): (u16, &[u8]) = if this.silenced { (SUB, "Tone off \u{b7} in the event log".as_bytes()) } else { (ferrite_ui::theme::ALERT_TONE, b"Tone sounding") };
         // (two lines where it needs them, above the frame's bottom)
-        ferrite_ui::canvas::banded(lcd, 7, w::HINT_Y - 44, W - 14, 38, ALERT_BG, |lcd| {
-            w::bell(lcd, 16, w::HINT_Y - 40, c, ALERT_BG, this.silenced);
-            w::wrap(lcd, 32, W - 44, w::HINT_Y - 44, w::HINT_Y - 6, w::HINT_Y - 30, BODY_STEP, t, &BODY, c, ALERT_BG);
+        let ty = if tight { y } else { w::HINT_Y - 44 };
+        ferrite_ui::canvas::banded(lcd, 7, ty, W - 14, w::HINT_Y - 6 - ty, ALERT_BG, |lcd| {
+            w::bell(lcd, 16, ty + 4, c, ALERT_BG, this.silenced);
+            w::wrap(lcd, 32, W - 44, ty, w::HINT_Y - 6, ty + 14 - tight as i32, BODY_STEP, t, &BODY, c, ALERT_BG);
         });
     }
 }
 
 /// The rows (Issued, Until, From, Heard): the first's top and a line's height.
 const AR: (i32, i32) = (148, 20);
+/// The same with two values under their labels.
+const AR_TIGHT: (i32, i32) = (146, 18);

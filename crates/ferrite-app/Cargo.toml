@@ -12,6 +12,8 @@ default = ["line-cmds"]
 # The RM-08 (LINK-18): the screen goes to a PC as pixels over USB, so the readback's description of it (`uistate`) and
 # the Live View built on it are left out (the link refuses them). Only the RM-08's firmware turns it on.
 pixel-mirror = []
+# The test build that keeps the readback beside the pixel mirror: tools/camera.py and tools/uitest.py need it on the RM-08.
+screen-readback = []
 # The terminal's bench commands (decision 151): `txtest`, `bk`, `si`, `mem`, `gpio`, `rx`, `mic`, `bt` and the raw
 # `gps` sends. Without it they are known by name only and refused ("not in this build").
 bench = ["ferrite-core/bench", "line-cmds"]
@@ -45,7 +47,8 @@ ferrite-ui.workspace = true
 uaprs.workspace = true # smart beaconing (APRS-24)
 
 [dev-dependencies]
-ferrite-ui = { workspace = true, features = ["std", "clipcheck", "contrast"] }
+ferrite-ui = { workspace = true, features = ["std", "clipcheck", "contrast", "tee"] }
+at32-usbd = { path = "../../drivers/at32-usbd" }
 ferrite-fuzzkit.workspace = true
 uafsk.workspace = true
 ufx25.workspace = true

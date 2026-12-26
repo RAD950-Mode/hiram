@@ -89,14 +89,19 @@ pub fn listen_mode(slot_mode: u8) -> u8 {
     if LISTEN_MODES.contains(&slot_mode) { slot_mode } else { 0 }
 }
 
-/// Bars in a sweep (0 3 1 1, SCOPE-9).
+/// Bars in a sweep (0 3 1 1, SCOPE-9), or a remote head's (LINK-84.1).
 pub fn bars_n(app: &App) -> usize {
-    SCOPE_BAR_COUNTS[app.set.scope_bars as usize % SCOPE_BAR_COUNTS.len()] as usize
+    SCOPE_BAR_COUNTS[bars_ix(app)] as usize
 }
 
-/// The scope's step (0 3 1 2) as an index in the tuning step list: one under 5 kHz is 5 kHz here (SCOPE-9).
+fn bars_ix(app: &App) -> usize {
+    app.link_scope_over(0, app.set.scope_bars) as usize % SCOPE_BAR_COUNTS.len()
+}
+
+/// The scope's step (0 3 1 2) as an index in the tuning step list: one under 5 kHz is 5 kHz here (SCOPE-9); or a remote
+/// head's (LINK-84.1).
 pub fn step_ix(app: &App) -> usize {
-    (app.set.scope_step as usize % STEPS.len()).max(STEP_MIN)
+    (app.link_scope_over(1, app.set.scope_step) as usize % STEPS.len()).max(STEP_MIN)
 }
 
 /// The step between bars (0 3 1 2), 10 Hz units.
@@ -205,11 +210,13 @@ pub fn recentre(app: &mut App, s: Scope, f: Freq10) -> Screen {
 fn next_setting(app: &mut App, s: Scope, bars: bool) {
     let mut v = Buf::<40>::new();
     if bars {
-        app.set.scope_bars = (app.set.scope_bars + 1) % SCOPE_BAR_COUNTS.len() as u8;
+        app.set.scope_bars = ((bars_ix(app) + 1) % SCOPE_BAR_COUNTS.len()) as u8;
+        app.link_scope_set[0] = [255; 2]; // the radio's own from here on
         let _ = uwrite!(v, "{}", bars_n(app));
     } else {
         let i = step_ix(app) + 1;
         app.set.scope_step = if i < STEPS.len() { i } else { STEP_MIN } as u8;
+        app.link_scope_set[1] = [255; 2];
         v.push(STEPS[step_ix(app)].1.as_bytes());
     }
     app.screen = recentre(app, s, app.radio.centre);
@@ -381,7 +388,8 @@ impl View for Scope {
         sweep(app, c);
     }
 
-    /// SCOPE-12: PTT transmits only while listening, on the frequency being listened to.
+    /// SCOPE-12: PTT transmits only while listening, on the frequency being listened to; LINK-84.4: on a scope a remote
+    /// head opened, it leaves it and transmits as from home.
     fn ptt(self, app: &mut App, down: bool) {
         if !down {
             return;
@@ -389,6 +397,8 @@ impl View for Scope {
         if self.listen != 0 {
             tune(app, self.freq(app));
             app.send_slot(app.active); // the transmit's way home stops the scope (MODE-1)
+            super::nav::transmit(app);
+        } else if app.link_scope_opened() {
             super::nav::transmit(app);
         } else {
             app.toast_t(b"Listen first", txt!("SIDE1 at the marker", rm08 = "P1 at the marker"));

@@ -10,8 +10,8 @@
 //!   keys (`+IM_DEVKEY_CH+/-`) are only counted ([`Status`]), where stock keys the transmitter and moves the channel.
 //! - **Nothing that changes how the module talks or what it runs.** [`Cmd`] has no `AT+BAUD`, `AT+OTAEN`, `AT+RST`,
 //!   `AT+PAIRCLR` (stock sends it before every search: Ferrite doesn't), `AT+TXPTT`, `AT+RXTRG`, `+++` or `ATO`.
-//!   The role ([`Cmd::Role`], which the module keeps) is sent only when asked by hand, never at start-up; stock's
-//!   `AT+BLE=` and `AT+SLEEP=0` at start-up are left out.
+//!   The roles ([`Cmd::Role`], [`Cmd::Ble`]; the module keeps them) are sent as stock does: at start-up, when the
+//!   ones it reports aren't those of the use picked ([`Use`], MENU 0 3 9 7).
 //! - The module stays off until 0 9 2 1 turns it on ([`Bt::poll`]'s `want`).
 
 /// The longest line kept from the module (stock's buffer is 64); longer ones are dropped whole.
@@ -62,7 +62,26 @@ pub enum Role {
     Receiver,
 }
 
-/// The module's BLE role (only reported: Ferrite never sets it).
+/// What the module is for (MENU 0 3 9 7): it can't be both at once. Stock's two modes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Use {
+    /// A phone or a PC over the data pipe (stock's "Bluetooth Data": classic receiver, BLE slave).
+    #[default]
+    Data,
+    /// Headsets and speakers (stock's "Bluetooth Audio": classic emitter, BLE master).
+    Headset,
+}
+
+impl Use {
+    fn roles(self) -> (Role, BleRole) {
+        match self {
+            Use::Data => (Role::Receiver, BleRole::Slave),
+            Use::Headset => (Role::Emitter, BleRole::Master),
+        }
+    }
+}
+
+/// The module's BLE role.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BleRole {
     Master,
@@ -75,9 +94,15 @@ pub enum BleRole {
 pub enum Cmd {
     /// `AT+GMR`: the module's firmware version (`+VERSION:`). Read only.
     Version,
+    /// `AT+NAME?`: the module's name, if it knows the question (stock never asks). Read only.
+    Name,
     /// `AT+BT=EMITTER` / `AT+BT=RECEIVER`. The module keeps it (it reports its role at every power-up): sent only
-    /// when asked by hand.
+    /// when it is another one.
     Role(Role),
+    /// `AT+BLE=MASTER` / `AT+BLE=SLAVE`, the same.
+    Ble(BleRole),
+    /// `AT+SLEEP=0`: stock's, at each start for headsets.
+    SleepOff,
     /// `AT+SCANATCN=0`: stock's step before every search (no connecting by itself while searching, by its name).
     /// Always 0, as stock.
     ScanAutoConnOff,
@@ -106,6 +131,10 @@ impl Cmd {
         let mut num = [0u8; 3];
         match *self {
             Cmd::Version => put(b"GMR"),
+            Cmd::Name => put(b"NAME?"),
+            Cmd::Ble(BleRole::Master) => put(b"BLE=MASTER"),
+            Cmd::Ble(BleRole::Slave) => put(b"BLE=SLAVE"),
+            Cmd::SleepOff => put(b"SLEEP=0"),
             Cmd::Role(Role::Emitter) => put(b"BT=EMITTER"),
             Cmd::Role(Role::Receiver) => put(b"BT=RECEIVER"),
             Cmd::ScanAutoConnOff => put(b"SCANATCN=0"),
@@ -133,7 +162,10 @@ impl Cmd {
     pub fn name(&self) -> &'static str {
         match self {
             Cmd::Version => "AT+GMR",
+            Cmd::Name => "AT+NAME?",
             Cmd::Role(_) => "AT+BT",
+            Cmd::Ble(_) => "AT+BLE",
+            Cmd::SleepOff => "AT+SLEEP",
             Cmd::ScanAutoConnOff => "AT+SCANATCN",
             Cmd::Scan => "AT+SCAN",
             Cmd::ScanStop => "AT+SCAN=0",
@@ -236,6 +268,88 @@ pub enum Msg<'a> {
     /// `+VERSION:` and the text after it.
     Version(&'a [u8]),
     Other,
+}
+
+/// The module's own words in the data pipe ([`Bt::data`]): a line that starts `+IM_` (as it reports a connection) is
+/// taken out, or a terminal would read it as typed. Everything else passes. Bytes that may still turn into one wait
+/// at most [`PIPE_HOLD_MS`].
+pub struct Pipe {
+    /// Bytes of [`PIPE_TAG`] seen and held.
+    held: u8,
+    since: u32,
+    /// In one of the module's lines: dropped to its LF.
+    skip: bool,
+    /// The last byte passed ended a line, or none came for a while.
+    fresh: bool,
+    last: u32,
+}
+
+const PIPE_TAG: &[u8] = b"+IM_";
+/// The module's last words after a command have come by then.
+pub const PIPE_AFTER_MS: u32 = 100;
+/// The module sends a line's bytes back to back (87 us each): a held start older than this isn't its.
+pub const PIPE_HOLD_MS: u32 = 30;
+/// A module's line is at most this long in time: past it the rest passes again.
+const PIPE_SKIP_MS: u32 = 100;
+
+impl Default for Pipe {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Pipe {
+    pub const fn new() -> Self {
+        Pipe { held: 0, since: 0, skip: false, fresh: true, last: 0 }
+    }
+
+    /// One byte at `now`; `out` gets what passes, at most [`PIPE_TAG`]'s length of it.
+    pub fn push(&mut self, b: u8, now: u32, out: &mut impl FnMut(u8)) {
+        self.idle(now, out);
+        if now.wrapping_sub(self.last) >= PIPE_HOLD_MS {
+            self.fresh = true;
+        }
+        self.last = now;
+        if self.skip {
+            if b == b'\n' {
+                (self.skip, self.fresh) = (false, true);
+            }
+            return;
+        }
+        if (self.held > 0 || self.fresh) && b == PIPE_TAG[self.held as usize] {
+            if self.held == 0 {
+                self.since = now;
+            }
+            self.held += 1;
+            if self.held as usize == PIPE_TAG.len() {
+                (self.held, self.skip, self.since) = (0, true, now);
+            }
+            return;
+        }
+        self.let_go(out);
+        self.fresh = b == b'\n';
+        out(b);
+    }
+
+    /// No byte now: a start held too long passes.
+    pub fn idle(&mut self, now: u32, out: &mut impl FnMut(u8)) {
+        let old = now.wrapping_sub(self.since);
+        if self.held > 0 && old >= PIPE_HOLD_MS {
+            self.let_go(out);
+        }
+        if self.skip && old >= PIPE_SKIP_MS {
+            self.skip = false;
+        }
+    }
+
+    fn let_go(&mut self, out: &mut impl FnMut(u8)) {
+        for &b in &PIPE_TAG[..self.held as usize] {
+            out(b);
+        }
+        if self.held > 0 {
+            (self.held, self.fresh) = (0, false);
+        }
+    }
 }
 
 /// What a line says. Stock skips to the first `+`; its event words sit 4 characters in (after `+IM_`, it seems,
@@ -342,6 +456,9 @@ pub struct Status {
     pub ble: Option<BleRole>,
     /// Classic audio connected (`BT_CONN`): the audio route is the module's.
     pub audio: bool,
+    /// A link, terminal or KISS session runs over the module's BLE data pipe ([`Bt::data`]): no command goes to the
+    /// module meanwhile (it would go to the other end as data).
+    pub link: bool,
     /// A BLE PTT button connected (`BLEPTT_CONN`). Its presses never key the radio.
     pub ble_ptt: bool,
     /// A search runs.
@@ -372,6 +489,7 @@ impl Status {
         role: None,
         ble: None,
         audio: false,
+        link: false,
         ble_ptt: false,
         searching: false,
         found: 0,
@@ -405,6 +523,7 @@ pub struct Out {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Req {
     Version,
+    Name,
     Search,
     StopSearch,
     /// Connect to the found device with this index.
@@ -420,7 +539,11 @@ pub fn refused(st: &Status, r: Req) -> Option<&'static str> {
     if st.phase != Phase::Ready {
         return Some("the module isn't on (0 9 2 1), or isn't answering");
     }
+    if st.link {
+        return Some("a Bluetooth link is using the module");
+    }
     match r {
+        Req::Search | Req::Connect(_) | Req::ConnectAddr(_) if st.role == Some(Role::Receiver) => Some("set 0 3 9 7 to Headset"),
         Req::Connect(i) if i >= st.found => Some("no such device: bt search, then bt list"),
         Req::Disconnect if !st.audio => Some("nothing is connected"),
         Req::StopSearch if !st.searching => Some("no search runs"),
@@ -452,10 +575,32 @@ pub struct Bt {
     search_until: u32,
     /// The module's PTT lines as last seen (PC8, PC7 pressed).
     ptt: (bool, bool),
+    /// Which PTT lines have read released since an accessory connected ([`Bt::ptt_keys`]).
+    ptt_ok: (bool, bool),
     /// The address of the last `AT+CONN=` asked, until its `BT_CONN` (or its failure).
     connecting: Option<[u8; ADDR_LEN]>,
     /// `AT+MICGAIN=` and `AT+DACGAIN=` at each connect.
     gains: (u8, u8),
+    /// When the module last wasn't a pipe ([`Bt::data`]).
+    not_pipe: u32,
+    /// What the module is for, and whether that changed since it was started.
+    uses: Use,
+    changed: bool,
+}
+
+/// Whether the radio holds PC8 low: for a key-up with its own mic while a headset has the audio, as stock.
+#[derive(Default)]
+pub struct PttHold {
+    /// The key-up is the headset's own press.
+    theirs: bool,
+}
+
+impl PttHold {
+    /// One turn: the radio keyed for voice, the headset has the audio, and [`Bt::ptt_keys`].
+    pub fn turn(&mut self, keyed: bool, routed: bool, ptt: u8) -> bool {
+        self.theirs = ptt != 0 || self.theirs && keyed;
+        keyed && routed && !self.theirs
+    }
 }
 
 impl Default for Bt {
@@ -475,8 +620,12 @@ impl Bt {
             pause_until: None,
             search_until: 0,
             ptt: (false, false),
+            ptt_ok: (false, false),
             connecting: None,
             gains: (MIC_GAIN, DAC_GAIN),
+            not_pipe: 0,
+            uses: Use::Data,
+            changed: false,
         }
     }
 
@@ -513,6 +662,7 @@ impl Bt {
         }
         match r {
             Req::Version => self.push(Job::Send(Cmd::Version)),
+            Req::Name => self.push(Job::Send(Cmd::Name)),
             Req::Search => {
                 // Stock's search (0x08009E20, sub-step 2), without its AT+PAIRCLR (it wipes the module's pairings).
                 if self.st.searching {
@@ -554,6 +704,35 @@ impl Bt {
         self.connecting = Some(a);
     }
 
+    /// The roles stock's data mode needs: classic receiver, BLE slave (it advertises and takes one connection).
+    fn pipe_roles(&self) -> bool {
+        self.st.role == Some(Role::Receiver) && self.st.ble == Some(BleRole::Slave)
+    }
+
+    /// The module is a plain pipe now, as in stock's data mode (state 1): what the BLE end writes to FFE1 comes in on
+    /// USART1, and what goes out there is notified to it. Never with a command out or waiting, a search, or audio, nor for
+    /// [`PIPE_AFTER_MS`] after: the `OK` that ends `AT+GMR`'s answer isn't data (it opened a terminal, and showed
+    /// Bluetooth as connected with nobody there).
+    pub fn data(&mut self, now: u32) -> bool {
+        let pipe = self.st.phase == Phase::Ready && self.pipe_roles() && self.out.is_none() && self.queue[0].is_none() && self.pause_until.is_none() && !self.st.searching && !self.st.audio;
+        if !pipe {
+            self.not_pipe = now;
+        }
+        pipe && now.wrapping_sub(self.not_pipe) >= PIPE_AFTER_MS
+    }
+
+    /// MENU 0 3 9 7. Another use starts the module again, as stock does: with a phone connected a command would go to
+    /// the phone, and the module takes its roles before anyone connects.
+    pub fn set_use(&mut self, u: Use) {
+        self.changed |= u != self.uses;
+        self.uses = u;
+    }
+
+    /// Whether a session runs over the pipe (the UI task knows): [`Status::link`].
+    pub fn set_link(&mut self, on: bool) {
+        self.st.link = on && self.st.phase == Phase::Ready;
+    }
+
     /// The gains to send at each connect (`AT+MICGAIN=`, `AT+DACGAIN=` values); while connected, sent now when
     /// they change (the menu's BT volume and mic gain).
     pub fn set_gains(&mut self, mic: u8, dac: u8) {
@@ -572,7 +751,7 @@ impl Bt {
     }
 
     /// The module's PTT lines (PC8 "PTT 1", PC7 "PTT 2", true = pulled low): a press is counted while the module
-    /// is on, and that is all (stock keys the transmitter on them).
+    /// is on; [`Bt::ptt_keys`] says whether it keys the radio.
     pub fn ptt_lines(&mut self, pc8: bool, pc7: bool) {
         if self.st.phase == Phase::Off {
             self.ptt = (false, false);
@@ -582,12 +761,30 @@ impl Bt {
             self.st.ptt_presses = self.st.ptt_presses.wrapping_add(1);
         }
         self.ptt = (pc8, pc7);
+        // the module moves these lines with nothing connected too (bench, Dec 24, 2026): only a press that starts
+        // with an accessory there is one
+        let there = self.st.audio || self.st.ble_ptt;
+        self.ptt_ok = (there && (self.ptt_ok.0 || !pc8), there && (self.ptt_ok.1 || !pc7));
+    }
+
+    /// LINK-36.4: the PTTs an accessory holds now ([`crate::stuck::PTT_A`] for PTT 1, [`crate::stuck::PTT_B`] for
+    /// PTT 2, as stock), with MENU 0 3 9 8 on (`allow`). None once it is gone: a lost headset lets go.
+    pub fn ptt_keys(&self, allow: bool) -> u8 {
+        if !allow || self.uses != Use::Headset || self.st.phase != Phase::Ready || !(self.st.audio || self.st.ble_ptt) {
+            return 0;
+        }
+        (if self.ptt.0 && self.ptt_ok.0 { crate::stuck::PTT_A } else { 0 }) | (if self.ptt.1 && self.ptt_ok.1 { crate::stuck::PTT_B } else { 0 })
     }
 
     /// One turn at `now` (ms): `want` is 0 9 2 1 (the module on), `line` a line just received, if any.
     pub fn poll(&mut self, now: u32, want: bool, line: Option<&[u8]>) -> Out {
         let mut o = Out::default();
         let since = |t: u32| now.wrapping_sub(t);
+        if core::mem::take(&mut self.changed) && want && self.st.phase != Phase::Off {
+            self.power_off(&mut o);
+            (self.st.phase, self.st.restarts, self.st.found, self.at) = (Phase::Restarting, 0, 0, now);
+            return o;
+        }
         // On and off.
         match (want, self.st.phase) {
             (false, Phase::Off) => return o,
@@ -611,7 +808,13 @@ impl Bt {
             _ => {}
         }
         if let Some(l) = line {
-            self.line(now, parse(l), &mut o);
+            let m = parse(l);
+            if m == Msg::Other && !l.is_empty() && self.out.is_some_and(|x| x.0 == Cmd::Name) {
+                // the answer's form isn't known: kept as it came, where `bt` shows the version
+                self.text(l);
+                self.done();
+            }
+            self.line(now, m, &mut o);
         }
         if o.power.is_some() {
             return o;
@@ -636,6 +839,11 @@ impl Bt {
             }
             // Nothing in TRIES: the module isn't answering (stock: power cycled).
             self.st.refused = self.st.refused.wrapping_add(1);
+            if c == Cmd::Version && self.pipe_roles() {
+                // It gave its boot lines, and a phone that connected at once has the pipe: the query went to it.
+                self.done();
+                return o;
+            }
             self.restart(now, &mut o);
             return o;
         }
@@ -676,7 +884,7 @@ impl Bt {
         }
         (self.st.audio, self.st.ble_ptt, self.st.searching, self.st.peer) = (false, false, false, None);
         self.connecting = None;
-        self.ptt = (false, false);
+        (self.ptt, self.ptt_ok) = ((false, false), (false, false));
     }
 
     /// The module stopped answering: off, and on again after [`RESTART_OFF_MS`], or given up.
@@ -687,10 +895,27 @@ impl Bt {
         self.at = now;
     }
 
-    /// Started: the version asked once (read only).
+    /// Started: the roles of the use picked, those that aren't the module's already, then the version once (read
+    /// only).
     fn ready(&mut self) {
         self.st.phase = Phase::Ready;
+        let (role, ble) = self.uses.roles();
+        if self.st.role != Some(role) {
+            self.push(Job::Send(Cmd::Role(role)));
+        }
+        if self.st.ble != Some(ble) {
+            self.push(Job::Send(Cmd::Ble(ble)));
+        }
+        if self.uses == Use::Headset {
+            self.push(Job::Send(Cmd::SleepOff));
+        }
         self.push(Job::Send(Cmd::Version));
+    }
+
+    fn text(&mut self, v: &[u8]) {
+        let n = v.len().min(VERSION_MAX);
+        self.st.version[..n].copy_from_slice(&v[..n]);
+        self.st.version_n = n as u8;
     }
 
     fn done(&mut self) {
@@ -712,6 +937,10 @@ impl Bt {
                 }
                 Some(Cmd::Role(r)) => {
                     self.st.role = Some(r);
+                    self.done();
+                }
+                Some(Cmd::Ble(b)) => {
+                    self.st.ble = Some(b);
                     self.done();
                 }
                 Some(Cmd::Disconnect) => {
@@ -737,9 +966,7 @@ impl Bt {
                 }
             }
             Msg::Version(v) => {
-                let n = v.len().min(VERSION_MAX);
-                self.st.version[..n].copy_from_slice(&v[..n]);
-                self.st.version_n = n as u8;
+                self.text(v);
                 if out == Some(Cmd::Version) {
                     self.done();
                 }
@@ -762,7 +989,10 @@ impl Bt {
                     self.st.peer = None;
                 }
             }
-            Msg::BlePtt(on) => self.st.ble_ptt = on,
+            Msg::BlePtt(on) => {
+                self.st.ble_ptt = on;
+                self.ptt_ok = (false, false); // LINK-36.4: a new press is needed
+            }
             Msg::ChKey(_) => self.st.ch_keys = self.st.ch_keys.wrapping_add(1),
             Msg::Role(r) => self.st.role = Some(r),
             Msg::Ble(b) => {
@@ -798,6 +1028,9 @@ impl Bt {
     }
 
     fn audio(&mut self, on: bool, o: &mut Out) {
+        if self.st.audio != on {
+            self.ptt_ok = (false, false); // LINK-36.4: a new press is needed
+        }
         if on != self.st.audio {
             self.st.audio = on;
             o.route = Some(on);
@@ -851,6 +1084,9 @@ pub fn status_line(st: &Status, devs: &[Dev], list: bool, i: u8, out: &mut [u8; 
             } else {
                 put(b"not connected");
             }
+            if st.link {
+                put(b", link in use");
+            }
             if st.searching {
                 put(b", searching");
             }
@@ -862,7 +1098,7 @@ pub fn status_line(st: &Status, devs: &[Dev], list: bool, i: u8, out: &mut [u8; 
             put(if st.ble_ptt { b"connected" } else { b"none" });
         }
         4 => {
-            put(b"  ignored: PTT ");
+            put(b"  pressed: PTT ");
             put(decimal(st.ptt_presses.min(255) as u8, &mut num));
             put(b", channel keys ");
             put(decimal(st.ch_keys.min(255) as u8, &mut num));

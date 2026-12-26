@@ -69,7 +69,7 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
     }
     let st = if lv.squelch_open { w::s_text(lv.rssi) } else { Buf::new() };
     if app.dirty(4, Mix::new().h(&name).h(&st).get()) {
-        w::field(lcd, 15, 170, y + 70, y + 88, y + 84, name.as_bytes(), const { &w::st(&UI_12, TEXT, SURFACE, Align::Left) });
+        w::field(lcd, 15, 170, y + 70, y + 88, y + 84, w::fit_name(name.as_bytes(), &UI_12, 170), const { &w::st(&UI_12, TEXT, SURFACE, Align::Left) });
         w::field(lcd, 185, 41, y + 70, y + 88, y + 84, st.as_bytes(), const { &w::st(&UI_12B, GREEN, SURFACE, Align::Right) });
     }
     // SCAN-7: target, resume, position, hits, skips.
@@ -135,7 +135,7 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
         let y = 232 + 18 * i as i32;
         if app.dirty(11 + i, Mix::new().h(&a).h(&what).h(&len).h(&sig).get()) {
             w::field(lcd, 8, 46, y, y + 18, y + 13, a.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
-            w::field(lcd, 54, 104, y, y + 18, y + 13, w::fit(what.as_bytes(), &UI_12, 104), const { &w::st(&UI_12, TEXT, BG, Align::Left) });
+            w::field(lcd, 54, 104, y, y + 18, y + 13, w::fit_name(what.as_bytes(), &UI_12, 104), const { &w::st(&UI_12, TEXT, BG, Align::Left) });
             w::field(lcd, 158, 40, y, y + 18, y + 13, len.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Right) });
             w::field(lcd, 200, 32, y, y + 18, y + 13, sig.as_bytes(), const { &w::st(&UI_12B, GREEN, BG, Align::Right) });
         }

@@ -1,5 +1,5 @@
-//! The SPI parts in the simulator (decision 335, UPD-20 – UPD-23). By default none is set up: the host build's own
-//! parts are read, as on a radio with its update installed. `--parts DIR` loads the part files `ferrite-mkparts`
+//! The SPI parts in the simulator (decision 335, UPD-20 – UPD-23). By default every one is on the chip, as on a radio
+//! with its update installed ([`installed`]: the camera walk found the APRS symbols' icons missing, APRS-3.3). `--parts DIR` loads the part files `ferrite-mkparts`
 //! wrote (as the radio reads them from its SPI flash, each checked by its header, build ID and CRC);
 //! `--no-parts` gives a chip without them, so every user of a part shows its fallback.
 
@@ -83,6 +83,13 @@ pub fn load(dir: &std::path::Path) -> u8 {
     part::mount()
 }
 
+/// Every part on the chip, for this build: a radio with its update installed.
+pub fn installed() -> u8 {
+    let _ = CHIP.set(bodies().iter().map(|(k, body)| (k.slot.start, file(k, ferrite_core::BUILD, body))).collect());
+    part::set_reader(read);
+    part::mount()
+}
+
 /// No parts: an erased chip where they go.
 pub fn none() -> u8 {
     let _ = CHIP.set(Vec::new());
@@ -90,12 +97,14 @@ pub fn none() -> u8 {
     part::mount()
 }
 
-/// `--parts DIR` or `--no-parts`, if given.
+/// `--parts DIR` or `--no-parts` if given, else all of them.
 pub fn from_args(args: &[String]) {
     if let Some(dir) = args.iter().position(|a| a == "--parts").and_then(|i| args.get(i + 1)) {
         let ok = load(std::path::Path::new(dir));
         eprintln!("parts from {dir}: {} of {} good for this build", ok.count_ones(), part::KINDS.len());
     } else if args.iter().any(|a| a == "--no-parts") {
         none();
+    } else {
+        installed();
     }
 }

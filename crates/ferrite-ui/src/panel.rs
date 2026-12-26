@@ -52,4 +52,14 @@ pub trait Panel {
     fn rec(&mut self) -> Option<&mut dyn crate::canvas::Record> {
         None
     }
+    /// The drawing goes to a viewer as commands too, besides the panel's pixels (LINK-80.1, [`crate::tee`]): a
+    /// primitive or a region says itself here, then draws as ever with this off ([`Panel::tee_mute`]).
+    #[cfg(feature = "tee")]
+    #[inline(always)]
+    fn tee(&mut self) -> Option<&mut dyn crate::canvas::Record> {
+        None
+    }
+    #[cfg(feature = "tee")]
+    #[inline(always)]
+    fn tee_mute(&mut self, _on: bool) {}
 }

@@ -12,12 +12,12 @@ use ferrite_fuzzkit::{mutate, Fuzz, Rng};
 use std::sync::OnceLock;
 use std::vec::Vec;
 
-const TYPES: [u8; 43] = [
+const TYPES: [u8; 44] = [
     msg::HELLO, msg::INFO, msg::AUTH, msg::READ, msg::WRITE, msg::DELETE, msg::BEGIN, msg::END, msg::USED, msg::READ_MANY,
     msg::WRITE_MANY, msg::STREAM, msg::STREAM_MORE, msg::LOG_READ, msg::SLOT, msg::BAUD, msg::REBOOT, msg::CMD, msg::MORE,
     msg::KEY, msg::UI, msg::STATE, msg::TUNE, msg::BEACON, msg::PHONE_POS, msg::FIXED_POS, msg::ACARS, msg::SUBSCRIBE, msg::EVENT, msg::HEARD,
     msg::MSGS, msg::MSG_SEND, msg::MSG_STOP, msg::MSG_DELETE, msg::MSG_READ, msg::AUDIO, msg::STOCK_RESTORE, msg::DATA_READ,
-    msg::DATA_WRITE, msg::CLOCK, msg::SSB_WRITE, msg::FRAME, 0x7F,
+    msg::DATA_WRITE, msg::CLOCK, msg::SSB_WRITE, msg::FRAME, msg::SCOPE, 0x7F,
 ];
 
 /// Words a `CMD` (LINK-34) may carry.
@@ -303,6 +303,25 @@ fn request(r: &mut Rng) -> (u8, Vec<u8>) {
                 _ => {
                     let n = r.len(8);
                     r.bytes(n)
+                }
+            }
+        }
+        msg::SCOPE => {
+            // LINK-84: read, stop, a start with values at and past their edges, or a wrong length
+            use ferrite_core::link::scope::{START, STOP};
+            match r.below(6) {
+                0 => Vec::new(),
+                1 => std::vec![STOP],
+                2 => {
+                    let n = r.len(10);
+                    r.bytes(n)
+                }
+                _ => {
+                    let mut p = std::vec![START];
+                    p.extend_from_slice(&r.pick(&[0u32, 1, 1_800_000, 14_652_000, 44_600_000, 63_000_000, 130_000_000, 130_000_001, u32::MAX]).to_le_bytes());
+                    p.extend_from_slice(&r.pick(&[0u16, 250, 500, 1250, 2500, u16::MAX]).to_le_bytes());
+                    p.push(*r.pick(&[0u8, 30, 60, 120, 240, 61, 255]));
+                    p
                 }
             }
         }

@@ -30,9 +30,11 @@ use crate::screens::geometry::qmenu::*;
 
 /// The box (x, y, w, h): five rows in the middle of the content area, 32 px from each side (32, 102, 176, 116 on
 /// the RT-950's 240 x 320).
-pub(crate) const BOX: (i32, i32, i32, i32) = (BOX_X, (w::SBAR_H + w::HINT_Y) / 2 - 58, W - 2 * BOX_X, 116);
+pub(crate) const BOX: (i32, i32, i32, i32) = (BOX_X, (w::SBAR_H + w::HINT_Y) / 2 - BOX_H / 2, W - 2 * BOX_X, BOX_H);
+const BOX_H: i32 = 16 + ROWS as i32 * ROW_H;
 const ROW_H: i32 = 20;
-const ROWS: usize = 5;
+/// (The RM-08 has no PTT B, so no Night/day row: a row without its key was no use. 0 7 1 has the themes.)
+const ROWS: usize = if ferrite_core::model::MODEL.id == 2 { 4 } else { 5 };
 /// Where each row's columns start: the key (bold), the feature; the state is right-aligned to the box's edge.
 const KEY_X: i32 = BOX.0 + 10;
 const VAL_R: i32 = BOX.0 + BOX.2 - 10;
@@ -172,13 +174,14 @@ pub(crate) fn lines(app: &App) -> [Line; ROWS] {
     let mut b = Buf::<4>::new();
     let _ = uwrite!(b, "{}", level);
     // HOME-17.1: the knob's row first (it sits on top of the radio), then the side keys top to bottom
-    [
+    let all = [
         ("Knob", "Brightness", b, TEXT, level),
         ("PTT A", "Reverse", rev.0, rev.1, rev.2),
         ("PTT B", "Night/day", night.0, night.1, night.2),
         ("PF1", "GPS", gps.0, gps.1, gps.2),
         ("PF2", "Bluetooth", bt.0, bt.1, bt.2),
-    ]
+    ];
+    core::array::from_fn(|i| all[if ROWS < 5 && i > 1 { i + 1 } else { i }])
 }
 
 /// Row `i`'s band: (y, h).

@@ -1,5 +1,6 @@
 //! The zones screen's drawing on the RM-08 (`ui-rm08`), and Ferrite XL's until it has its own (build.rs, FALLBACK).
 
+use crate::screens::land::fit_whole;
 use crate::screens::zones::*;
 use crate::screens::Cx;
 use crate::chan::ChannelStore;
@@ -83,6 +84,8 @@ pub(super) fn render(this: Zones, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         if app.dirty(R_SCROLL, Mix::new().h(&more).h(&cur.top).h(&n).h(&first).get() | 1) {
             let (y, h) = (LIST_Y + first as i32 * ZH, vis as i32 * ZH);
             let c = w::Cue::new(y, h, cur.top as u32, vis as u32, n as u32);
+            // (over it, Nearby's row: no cue there; a fix coming left the old cue's top beside it)
+            lcd.fill(ZW, LIST_Y, 3, y - LIST_Y, BG);
             lcd.fill(ZW, y, 3, h, if more { LINE } else { BG });
             if more {
                 lcd.fill(ZW, c.ty as i32, 3, c.th as i32, SUB);
@@ -147,7 +150,8 @@ fn pv_row_land(lcd: &mut impl Panel, y: i32, r: Option<&PvRow>) {
         const L: (i32, i32, i32) = if LARGE { (15, 18, 33) } else { (13, 16, 28) };
         b.text4_rows(PV_X + 8, y + L.0, name, &BODY, TEXT, SURFACE, y, y + L.1);
         if !r.place.is_empty() {
-            let place = w::fit(r.place.as_bytes(), &BODY, fx - GAP - dx);
+            // whole or not at all: "SE 3.1km" cut to "S" was another bearing
+            let place = if text4_width(r.place.as_bytes(), &BODY) <= fx - GAP - dx { r.place.as_bytes() } else { b"" };
             b.text4_rows(dx, y + L.2, place, &BODY, GREEN, SURFACE, y + L.1, y + PV_ROW_H);
         }
         b.text4_rows(fx, y + L.2, r.freq.as_bytes(), &BODY, SUB, SURFACE, y + L.1, y + PV_ROW_H);
@@ -159,7 +163,7 @@ fn pv_row_land(lcd: &mut impl Panel, y: i32, r: Option<&PvRow>) {
 #[inline(always)]
 fn pv_columns_land(r: &PvRow) -> (&[u8], i32, i32) {
     let fw = text4_width(r.freq.as_bytes(), &BODY);
-    (w::fit(r.name.as_bytes(), &BODY, PV_R - PV_X - 8), PV_X + 8, PV_R - fw)
+    (fit_whole(r.name.as_bytes(), &BODY, PV_R - PV_X - 8), PV_X + 8, PV_R - fw)
 }
 
 /// The preview panel (CHAN-27): each part redrawn when it changed.
@@ -171,11 +175,16 @@ pub(crate) fn preview(this: &mut App, lcd: &mut impl Panel, p: &Preview) {
             b.fill(PV_X, PV_Y, W - PV_X, PV_HEAD_H, PV_BAND);
             b.fill(PV_X, PV_Y, W - PV_X, 2, DIM);
             // (the RM-08's narrower preview: the state fitted to what the zone's name leaves)
-            let state = if LARGE { w::fit(p.state.as_bytes(), &BODY, W - 16 - PV_X - 50) } else { p.state.as_bytes() };
+            let nw = text4_width(p.head.as_bytes(), &BODY_B);
+            // whole or not at all ("wit" of "within 50 km"); of the bands, the ones that fit
+            let state = if LARGE { fit_whole(p.state.as_bytes(), &BODY, (W - 24 - PV_X - nw).max(0)) } else { p.state.as_bytes() };
+            let next = p.state.as_bytes().get(state.len()..).unwrap_or(&[]);
+            let state = if next.is_empty() || next.starts_with(" \u{b7}".as_bytes()) { state } else { b"" };
+            // (to the band's last row but one, a descender clear of it: night red outlines the band)
             let sw = text4_width(state, &BODY);
-            b.text4_rows(W - 8 - sw, PV_Y + 16, state, &BODY, SUB, PV_BAND, PV_Y + 2, PV_Y + PV_HEAD_H);
-            let name = w::fit(p.head.as_bytes(), &BODY_B, W - 8 - sw - 8 - 8 - PV_X);
-            b.text4_rows(PV_X + 8, PV_Y + 16, name, &BODY_B, TEXT, PV_BAND, PV_Y + 2, PV_Y + PV_HEAD_H);
+            b.text4_rows(W - 8 - sw, PV_Y + 15, state, &BODY, SUB, PV_BAND, PV_Y + 2, PV_Y + PV_HEAD_H - 1);
+            let name = fit_whole(p.head.as_bytes(), &BODY_B, W - 8 - sw - if sw > 0 { 8 } else { 0 } - 8 - PV_X);
+            b.text4_rows(PV_X + 8, PV_Y + 15, name, &BODY_B, TEXT, PV_BAND, PV_Y + 2, PV_Y + PV_HEAD_H - 1);
         });
     }
     let dist = p.dist_col();
@@ -191,10 +200,17 @@ pub(crate) fn preview(this: &mut App, lcd: &mut impl Panel, p: &Preview) {
             if const { W > H } {
                 // two lines in the column: "+N more", then the rest ("★ NAME", "nearest first")
                 let f = p.foot.as_bytes();
-                let cut = f.windows(4).position(|x| x == " \u{b7} ".as_bytes()).unwrap_or(f.len());
-                let rest = f.get(cut + 4..).unwrap_or(&[]);
-                b.text4_rows(PV_X + 8, fy + 13, w::fit(&f[..cut], &BODY, PV_R - PV_X - 8), &BODY, DIM, SURFACE, fy, fy + 15);
-                b.text4_rows(PV_X + 8, fy + 28, w::fit(rest, &BODY, PV_R - PV_X - 8), &BODY, DIM, SURFACE, fy + 15, w::HINT_Y);
+                let (cut, rest) = match f.windows(4).position(|x| x == " \u{b7} ".as_bytes()) {
+                    Some(i) => (i, &f[i + 4..]),
+                    // one sentence: its words over both lines, to a comma at most ("Needs a / GPS fix")
+                    None => {
+                        let f = f.split(|&c| c == b',').next().unwrap_or(f);
+                        let i = fit_whole(f, &BODY, PV_R - PV_X - 8).len();
+                        (i, f[i..].trim_ascii_start())
+                    }
+                };
+                b.text4_rows(PV_X + 8, fy + 13, fit_whole(&f[..cut], &BODY, PV_R - PV_X - 8), &BODY, DIM, SURFACE, fy, fy + 15);
+                b.text4_rows(PV_X + 8, fy + 28, fit_whole(rest, &BODY, PV_R - PV_X - 8), &BODY, DIM, SURFACE, fy + 15, w::HINT_Y);
                 return;
             }
             b.text4_rows(PV_X + 8, fy + 14, w::fit(p.foot.as_bytes(), &BODY, W - 16 - PV_X), &BODY, DIM, SURFACE, fy, w::HINT_Y);

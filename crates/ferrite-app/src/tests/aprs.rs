@@ -992,6 +992,7 @@ fn stop_sending_and_send_again() {
     assert!(a.s.request(Op::Send));
     a.app.open(crate::screens::nav::Dest::AprsMessages);
     a.tick();
+    a.tap(Key::Menu); // the conversation with it
     a.press(Key::Menu, 800);
     assert!(matches!(a.app.screen(), Screen::Options(o) if o.of == Of::MsgSending), "Stop sending offered");
     a.tap(Key::Menu);
@@ -1003,8 +1004,7 @@ fn stop_sending_and_send_again() {
     assert_eq!(a.s.message(0).map(|m| (m.state, m.peer)), Some((MsgState::Pending, Buf::from(&b"VE3KPW"[..]))), "a new one");
     assert_eq!(a.s.message(1).map(|m| m.state), Some(MsgState::Cancelled), "the old one kept");
     // A message to us has neither: Delete leads its options (APRS-46.1).
-    let k = (0..a.s.messages()).find(|&i| a.s.message(i).is_some_and(|m| m.inbound)).unwrap();
-    a.app.screen = Screen::Msgs(crate::screens::msgs::Msgs { cur: crate::screens::lists::Cursor { sel: k, top: 0 }, open: false });
+    crate::screens::msgs::open_chat(&mut a.app, a.s.data(), b"VE3KPW-9");
     a.press(Key::Menu, 800);
     assert!(matches!(a.app.screen(), Screen::Options(o) if o.of == Of::Msg));
 }
@@ -1365,8 +1365,7 @@ fn message_card_is_stored_and_an_older_record_loads_on() {
     assert!(old.msg_card, "an older record: on");
 }
 
-/// APRS-6.6 (ferrite#739, Discord): OK (reply) and hold MENU (Messages) on the card read the message, as opening it
-/// in Messages does: the stored message is read and the inbox has one fewer; BACK leaves it unread.
+/// APRS-6.6 (ferrite#739, Discord): OK (reply) and hold MENU (its conversation) on the card read the message: the stored message is read and the inbox has one fewer; BACK leaves it unread.
 #[test]
 fn message_card_reply_or_messages_reads_it() {
     use crate::data::MsgState;
@@ -1388,7 +1387,7 @@ fn message_card_reply_or_messages_reads_it() {
     assert_eq!(st, MsgState::Read, "OK (reply): read");
     assert_eq!(after, before - 1, "OK: one fewer in the inbox");
     let (st, before, after) = card_state(&[(Key::Menu, 1500)]);
-    assert_eq!(st, MsgState::Read, "hold MENU (Messages): read");
+    assert_eq!(st, MsgState::Read, "hold MENU (its conversation): read");
     assert_eq!(after, before - 1);
     let (st, before, after) = card_state(&[(Key::Exit, 50)]);
     assert_eq!(st, MsgState::Unread, "BACK: still unread");

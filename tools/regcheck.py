@@ -3,7 +3,8 @@
 
 ADC1's CTRL2 and the APB1 and APB2 clock enables (and a UART's enable register, `u.en_reg`) are changed by the DSP
 task (priority 6, the capture), the Radio task (7, the sensors, the tone) and thread mode (the backlight, the
-UARTs). A plain `modify` (read, change, write) interrupted by a higher priority's change writes the old value back:
+UARTs). DAC_CTRL and the APB1 resets likewise: the DSP task's playback (channel 1) against the Radio task's PA
+drive and beeps. A plain `modify` (read, change, write) interrupted by a higher priority's change writes the old value back:
 the capture's trigger or its timer's clock undone, APRS deaf until a restart. This fails on any plain `modify` of
 them in firmware/src; `modify_shared` holds interrupts off between the read and the write.
 
@@ -15,7 +16,7 @@ import sys
 
 ROOT = pathlib.Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else pathlib.Path(__file__).resolve().parent.parent
 SRC = ROOT / "firmware/src"
-SHARED = ("ADC_CTRL2", "CRM_APB1EN", "CRM_APB2EN", "u.en_reg")
+SHARED = ("ADC_CTRL2", "CRM_APB1EN", "CRM_APB1RST", "CRM_APB2EN", "DAC_CTRL", "u.en_reg")
 PLAIN = re.compile(r"(?<![a-z_])modify\(\s*(" + "|".join(re.escape(r) for r in SHARED) + r")\b")
 
 

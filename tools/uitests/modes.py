@@ -5,7 +5,10 @@ the `mode=`/`fm=` the state line gives (MODE-1: which exclusive mode runs).
 HF mode keeps its own VFO (the settings record, not in `dump`): every HF test puts the frequency and mode back
 (`HfVfo`).
 """
+import struct
 import time
+
+import ferrite_link as fl
 
 from .core import test
 
@@ -45,6 +48,13 @@ def hf_loaded(t):
     """The screen once HF mode's SSB patch is in (HF-19: a change from AM to a sideband streams it, a few seconds on
     the radio; `hf loading=N` meanwhile, with no mode)."""
     return t.wait(hf_ready, timeout=20, what="HF loaded (the SSB patch streamed in)")
+
+
+def need_patch(t):
+    """The tests that go to a sideband need the SSB patch in the radio (without it: no_patch_no_ssb_modes)."""
+    patch = t.keys("OK 0 9 8").row("SSB patch")["value"]
+    t.home()
+    t.need(patch == "Installed", f"no SSB patch in the radio ({patch!r}): AM only")
 
 
 def hf_mode(t, want, tries=6):
@@ -144,6 +154,7 @@ def hf_no_ssb_from_18_mhz(t):
     """From 18 MHz chip 1 receives AM and FM, AM on 6 m included (HF-10, decision 322: chip 1 has no SSB; as
     stock). USB stays on the SI4732 up to 30 MHz, marked as an experiment, and isn't offered from 30 MHz (HF-10.1,
     decision 446)."""
+    need_patch(t)
     vfo = HfVfo(t)
     try:
         hf_type(t, 50.4)
@@ -179,6 +190,7 @@ def hf_keys(t):
     """HF mode's keys (decision 349): knob and ▲▼ tune by the step, SIDE2 + knob by 1 MHz, ◀▶ the step, SIDE1 the
     next band, SIDE2 the mode, * # the filter, digits a frequency (* point, OK enters), hold 7 the recent list, hold
     MENU the options (0 there the full menu); hold # stays key lock."""
+    need_patch(t)
     vfo = HfVfo(t)
 
     def key(seq):  # a key, then the screen once loaded: a band or mode change may stream the SSB patch in (HF-19)
@@ -547,6 +559,62 @@ def scope_pauses_watch_and_scan(t):
     t.eq((u.bar["watch"], u.bar["scan"]), (0, 0), "the scope open: watch and scan paused")
     u = t.home()
     u = t.wait(lambda u: u.bar["watch"] == w0, timeout=5, what="home: watch resumes")
+
+
+@test("LINK-84", "LINK-84.1", "LINK-84.2", "LINK-84.4", pages=("More", "Home", "Scan", "Scope"))
+def scope_by_the_link(t):
+    """A remote head's scope: SCOPE start opens the radio's own scope at the centre asked for, its sweeps arrive as
+    events with every bar in them, a new centre moves it, and stop goes back home; opened again, BACK on the radio
+    leaves it and the head is told; a start from a menu is refused."""
+    link = t.r.link
+    start = lambda mhz: link.ask(fl.SCOPE, struct.pack("<BIHB", fl.SCOPE_START, round(mhz * 1e5), 0, 0))
+    read = lambda: fl.parse_scope(link.ok(fl.SCOPE))
+
+    def sweep(h0, what):
+        join, end = fl.ScopeJoin(), time.time() + 10
+        while time.time() < end:
+            link.answers()
+            while link.events:
+                _, p = link.events.pop(0)
+                if p[0] == fl.EV_SCOPE:
+                    h = fl.parse_scope(p[1:])
+                    if h["centre"] != h0["centre"]:
+                        continue  # a sweep of the centre before, on its way when it moved
+                    whole = h["sweep"] and join.add(h)
+                    if whole:
+                        t.eq((h["centre"], h["bars"]), (h0["centre"], h0["bars"]), what)
+                        return whole["sweep"]
+            time.sleep(0.05)
+        t.check(False, f"{what}: a sweep within 10 s")
+
+    stopped = t.stop_scans()
+    try:
+        t.home()
+        t.check(not read()["running"], "off at home")
+        s, rest = start(145.0)
+        t.eq(s, 0, "started")
+        h = fl.parse_scope(rest)
+        t.eq((h["running"], h["yours"], h["centre"]), (True, True, 145_000_000), "it runs, this session's")
+        u = t.wait(lambda u: u.id == "Scope" and u.state.get("mode") == "scope", timeout=5, what="the radio's scope is up")
+        _, per, _, levels = sweep(h, "145 MHz")
+        t.eq(len(levels) * per, h["bars"], "every bar")
+        h = fl.parse_scope(start(146.0)[1])
+        t.eq(h["centre"], 146_000_000, "moved")
+        sweep(h, "146 MHz")
+        t.check(not fl.parse_scope(link.ok(fl.SCOPE, bytes([fl.SCOPE_STOP])))["running"], "stopped")
+        t.wait(lambda u: u.id == "Home", timeout=3, what="back home")
+        start(145.0)
+        link.events.clear()
+        u = t.keys("BACK")
+        t.eq(u.id, "Home", "BACK leaves it")
+        t.check(not read()["running"], "and the head knows")
+        t.keys("OK 0")
+        s, rest = start(145.0)
+        t.eq((s, bytes(rest)), (9, b"the radio is in a menu: home first"), "refused from a menu")
+    finally:
+        link.ask(fl.SCOPE, bytes([fl.SCOPE_STOP]))
+        t.home()
+        t.put_back(stopped)
 
 
 @test("SCOPE-3", "SCOPE-8", "SCOPE-15", pages=("Home", "Scope"))

@@ -118,7 +118,7 @@ impl KeyTest {
     fn keys_land(self, lcd: &mut impl Panel, now: Option<usize>) {
         lcd.text4(8, 78, b"Front panel", &BODY, DIM, BG);
         lcd.text4(LAND_MIC_X, 78, b"Mic keys", &BODY, DIM, BG);
-        lcd.fill(LAND_MIC_X - 9, 70, 1, w::HINT_Y - 74, LINE);
+        lcd.fill(LAND_MIC_X - 9, 82, 1, w::HINT_Y - 86, LINE); // under the headings: "Front panel" reaches past it
         for (i, &(label, key)) in LAND.iter().enumerate() {
             // the printed name where the label is empty (the mic's EXIT is printed as the front panel's)
             let label = if !label.is_empty() {

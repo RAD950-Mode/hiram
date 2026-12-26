@@ -58,7 +58,7 @@ impl Radio {
         match acts[n as usize] {
             Act::SetUp(_) => {
                 self.pager.left = 0;
-                return radio_chip::pager_arm(&mut self.chip(n), baud);
+                return radio_chip::pager_arm(self.chip(n), baud);
             }
             Act::Keep => {}
             _ => return, // someone else has it: set up when it comes free
@@ -82,14 +82,14 @@ impl Radio {
             // the transmission ended inside the frame (no sync where the next batch's belongs): receive off and on
             // doesn't end a frame (bench, Nov 24, 2026), the modem off and set up again does
             self.pager.left = 0;
-            let mut bk = self.chip(n);
+            let bk = self.chip(n);
             bk.fsk_off();
-            radio_chip::pager_arm(&mut bk, baud);
+            radio_chip::pager_arm(bk, baud);
         } else if flags & int::FSK_RX_DONE != 0 && self.pager.left == 0 {
-            radio_chip::pager_rearm(&mut self.chip(n), baud);
+            radio_chip::pager_rearm(self.chip(n), baud);
         } else if self.pager.left == 0 {
             // no frame: keep the FIFO empty for the next one's sync
-            radio_chip::pager_clear(&mut self.chip(n), baud);
+            radio_chip::pager_clear(self.chip(n), baud);
             if now.wrapping_sub(self.pager.last) > ferrite_core::pagerrx::gap_ms(self.pager.rx.baud()) {
                 self.pager_end();
                 self.pager.last = now;
@@ -116,7 +116,7 @@ impl Radio {
         if let Some(n) = self.own.chip_of(Use::Pager) {
             let awake = self.tuned[n as usize].is_some();
             if let Some(off) = self.own.release(n, Use::Pager, awake).filter(|_| self.has(n)) {
-                radio_chip::own_off(&mut self.chip(n), off);
+                radio_chip::own_off(self.chip(n), off);
             }
         }
         self.own.park();

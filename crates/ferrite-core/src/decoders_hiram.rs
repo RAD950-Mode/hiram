@@ -910,12 +910,6 @@ impl Decoder {
         d
     }
 
-    pub fn dsc() -> Self {
-        let mut d = Self::off();
-        d.switch(DecoderKind::Dsc);
-        d
-    }
-
     pub fn rad950() -> Self {
         let mut d = Self::off();
         d.switch(DecoderKind::Rad950);
@@ -949,6 +943,7 @@ impl Decoder {
             }
             #[cfg(target_os = "none")]
             DecoderKind::Afsk => {}
+            #[cfg(not(target_os = "none"))]
             DecoderKind::Dsc => {}
             DecoderKind::Rad950 => {
                 unsafe {
@@ -1414,6 +1409,7 @@ impl Decoder {
             DecoderKind::Afsk => push_afsk(unsafe { &mut *self.inner.afsk }, block, &mut found),
             #[cfg(target_os = "none")]
             DecoderKind::Afsk => {}
+            #[cfg(not(target_os = "none"))]
             DecoderKind::Dsc => {}
             DecoderKind::Rad950 => unsafe { (*self.inner.rad950).push_samples(block) },
             DecoderKind::Rad950_60 => unsafe { (*self.inner.rad950_60).push_samples(block) },

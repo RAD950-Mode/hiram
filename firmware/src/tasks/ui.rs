@@ -351,6 +351,7 @@ fn live_now(live_rx: &mut LiveRx, live: &mut LiveAll) {
 }
 
 /// Bring-up: the receiver on the cable log when it changed. SAFE-8.3: out of the UI task's frame, as [`live_now`].
+#[cfg(feature = "cable-log")]
 #[inline(never)]
 fn log_live_changed(live_rx: &mut LiveRx, logged: &mut (LiveAll, Instant)) {
     if let Some(l) = live_rx.try_get() {
@@ -484,7 +485,7 @@ pub async fn task() {
         let mut note = ferrite_ui::text::Buf::<31>::new();
         if start.elapsed() >= Duration::from_millis(500) {
             if let Some(c) = checks.iter().find(|c| c.state == State::Pending) {
-                let _ = ufmt::uwrite!(note, "Checking {}\u{2026}", c.label);
+                boot::check_note(&mut note, c.label);
             }
         }
         let info = BootInfo {
@@ -729,6 +730,7 @@ pub async fn task() {
     let fastest = ferrite_core::link::RATES.iter().copied().filter(|&r| crate::hal::uart::rate_ok(crate::report::UART_CPS, r)).max();
     ports.set_cable_max_baud(fastest.unwrap_or(115_200));
     // Bring-up: the receiver on the cable log once a second while it changes.
+    #[cfg(feature = "cable-log")]
     let mut logged = (LiveAll::default(), Instant::now());
     // The APRS task (chapter 25): it feeds the App and the store, so it runs here.
     let mut aprs = super::aprs::Aprs::new();
@@ -753,6 +755,8 @@ pub async fn task() {
     // panel for a viewer that stopped reading)
     #[cfg(feature = "screen-mirror")]
     let mut mirror_hold_at: Option<u32> = None;
+    #[cfg(feature = "screen-mirror")]
+    let mut mirror_first = false; // LINK-80.1: Bluetooth's next event is the stream's first
     let mut house_at = 0u32; // PWR-26.15
     // SAFE-8.4 (#559): when a redraw at 24 MHz was last slow (the governor's slow reason), and the switches put off
     // by a port still sending, last seen.
@@ -793,6 +797,7 @@ pub async fn task() {
             bringup::line(b"log off: the terminal has the cable");
             bringup::ON.store(false, Relaxed);
         }
+        #[cfg(feature = "cable-log")]
         if bringup::ON.load(Relaxed) && logged.1.elapsed() >= Duration::from_secs(1) {
             log_live_changed(&mut live_rx, &mut logged);
         }
@@ -970,6 +975,15 @@ pub async fn task() {
             if fed || house || ports.busy() || ports.live(app, now_ms()) {
                 ports.poll(app, store, &dev, &live, now_ms(), &mut Out(&TERM_OUT, cable_free), &mut Out(&BT_OUT, true));
             }
+            // LINK-80.1: the RM-08's screen to a viewer on Bluetooth: what the last draw left in the mirror's ring
+            #[cfg(feature = "screen-mirror")]
+            {
+                let (want, start) = ports.screen_wanted();
+                mirror_first |= crate::tasks::link::mirror_bt(want, start, ports.screen_pixels());
+                if ports.screen(now_ms(), mirror_first, &mut crate::tasks::link::mirror_bt_get, &mut Out(&BT_OUT, true)) {
+                    mirror_first = false;
+                }
+            }
             if cable_free {
                 crate::hal::uart::tx_ring(crate::report::UART_CPS, &TERM_OUT); // decision 290: the interrupt sends it
             }
@@ -1041,7 +1055,8 @@ pub async fn task() {
             #[cfg(feature = "bt-audio")]
             {
                 let s = super::bt08::status();
-                (dev.bt08, dev.bt) = (s.phase, s.audio);
+                super::bt08::LINK.store(dev.bt, Relaxed);
+                (dev.bt08, dev.bt) = (s.phase, dev.bt || s.audio);
                 super::bt08::ui_turn(app);
             }
             dev.link = ferrite_core::msg::LinkLive {
@@ -1692,6 +1707,7 @@ fn log_input(i: &Input) {
 }
 
 /// Bring-up log: the receivers' snapshot, a line per slot.
+#[cfg(feature = "cable-log")]
 fn log_live(l: &LiveAll) {
     for (i, s) in l.slots.iter().enumerate() {
         bringup::linef(|b| {

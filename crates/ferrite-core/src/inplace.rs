@@ -23,16 +23,16 @@ pub unsafe fn fill<T, const N: usize>(p: *mut [T; N], f: impl Fn() -> T) {
 /// Writes every field of the struct at `p` (a `*mut` to memory for it, uninitialized) in place, one by one:
 /// `init_fields!(p, Name { a: expr, b: expr })`. A field named `name => f` is made by `f(field_ptr)` instead (a
 /// nested struct made in place the same way). Every field must be named: a field added to the struct and not
-/// here fails to build. Call it inside `unsafe`: `p` must be valid for writes and aligned.
+/// here fails to build; one with a `#[cfg]` keeps it here. Call it inside `unsafe`: `p` must be valid for writes and aligned.
 #[macro_export]
 macro_rules! init_fields {
-    ($p:expr, $ty:ident { $($f:ident $(: $e:expr)? $(=> $g:expr)?),* $(,)? }) => {{
+    ($p:expr, $ty:ident { $($(#[$a:meta])* $f:ident $(: $e:expr)? $(=> $g:expr)?),* $(,)? }) => {{
         let p = $p;
-        $( $crate::init_fields!(@one p, $f $(: $e)? $(=> $g)?); )*
+        $( $(#[$a])* { $crate::init_fields!(@one p, $f $(: $e)? $(=> $g)?); } )*
         #[allow(unreachable_code, clippy::diverging_sub_expression)]
         if false {
             // Every field is named (never run: the fields are not all written yet where this is checked).
-            let $ty { $($f: _),* } = &*p;
+            let $ty { $($(#[$a])* $f: _),* } = &*p;
         }
     }};
     (@one $p:ident, $f:ident: $e:expr) => {

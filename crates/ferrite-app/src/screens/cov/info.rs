@@ -116,7 +116,7 @@ fn accepting_a_changed_calibration() {
     t.dev.selftest.cal = CalState::CrcMismatch;
     let s = page(&mut t, Page::About);
     assert!(s.contains("Changed: TX locked") && s.contains("Locked: calibration"), "{s}");
-    t.reads("hints \"OK\" \"Calibration\"");
+    t.reads("hints \"OK\" \"Calibration\" \"<>\" \"System\" \"BACK\" \"Back\"");
     t.tap(Key::Menu);
     assert!(matches!(t.app.screen, Screen::Confirm(Confirm { ask: Ask::AcceptCal, .. })));
     t.draw();

@@ -21,7 +21,7 @@ fn every_key_named() {
     }
     let mut t = open();
     for (k, name) in [
-        (Key::Menu, "MENU/OK"),
+        (Key::Menu, by_radio!("MENU/OK", rm08 = "MENU")),
         (Key::Exit, "BACK"),
         (Key::Up, "Up"),
         (Key::Down, "Down"),
@@ -89,7 +89,7 @@ fn every_rm08_key_named() {
         (Key::Band, "BAND"),
         (Key::Dash, "-"),
         (Key::Aprs, "APRS"),
-        (Key::Menu, "MENU/OK"),
+        (Key::Menu, by_radio!("MENU/OK", rm08 = "MENU")),
         (Key::Exit, "EXIT"),
         (Key::Up, "Up"),
         (Key::Down, "Down"),

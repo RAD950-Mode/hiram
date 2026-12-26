@@ -229,7 +229,7 @@ def main(argv=None):
     ap.add_argument("--scale", type=int, default=2)
     ap.add_argument("--wait", type=float, default=10.0, help="--png: seconds to wait for the whole screen")
     a = ap.parse_args(argv)
-    v = Viewer(rm08.HidTransport(a.path))
+    v = Viewer(rm08.hid_transport(a.path))
     v.start()
     try:
         if a.png:

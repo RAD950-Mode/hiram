@@ -337,6 +337,21 @@ fn found_transmit_after_fm_station() {
     found(&[Jump(tx), Wait(300), Event(ferrite_sim::simcore::Event::FmStation)]);
 }
 
+/// Seed 15004, the long run of Dec 23, 2026: a second alert while one is up cleared the first one's rows, and the lines
+/// the two have in common ("Tone sounding") weren't drawn again. On every radio.
+#[test]
+fn found_alert_after_an_alert() {
+    let alert = jump_names().position(|n| n == "B17 Alert").expect("B17");
+    found(&[Jump(alert), Wait(300), Event(ferrite_sim::simcore::Event::Alert)]);
+}
+
+/// Seed 29003 of the same run: Add repeater's rows stayed under Save as channel's.
+#[test]
+fn found_save_after_add_repeater() {
+    let at = |s| jump_names().position(|n| n == s).expect("a jump");
+    found(&[Jump(at("A10 Add repeater")), Wait(300), Jump(at("A9 Save as channel")), Wait(300)]);
+}
+
 #[test]
 fn found_transmit_header_after_fm_retune() {
     use ferrite_sim::simcore::Event as E;
@@ -373,7 +388,7 @@ fn found_compose_edge_after_aprs_messages() {
 #[ignore = "upstream repaint bug, not fixed yet"]
 fn found_aprs_message_top_after_power_cycle() {
     use ferrite_sim::simcore::Event as E;
-    let msg = jump_names().position(|n| n == "C6 APRS message").expect("C6");
+    let msg = jump_names().position(|n| n == "C6 APRS chat").expect("C6");
     found(&[
         Event(E::PowerSwitch), Wait(4000), Event(E::PowerSwitch), Up(0), Event(E::Gps), Tap(Key::Left), Knob(1),
         Tap(Key::Star), Clock(90), Tap(Key::Down), Tap(Key::Slot), Tap(Key::Hash), Carriers(0), Jump(msg), Tap(Key::Left),
@@ -430,8 +445,16 @@ fn station_page_follows_its_age() {
 #[test]
 fn message_gone_under_the_open_page() {
     use ferrite_sim::simcore::Event as E;
-    let j = jump_names().position(|n| n.starts_with("C6 ")).expect("C6 APRS message");
+    let j = jump_names().position(|n| n.starts_with("C6 ")).expect("C6 APRS chat");
     found(&[Jump(j), Wait(300), Event(E::FmStation), Tap(Key::Left), Wait(300), Tap(Key::Left), Wait(300)]);
+}
+
+/// Seed 1002 once the map (C3c) joined the jump list: * on ACARS leaves a list that fits, and clearing its scroll cue
+/// cut the rows' right edge (DISP-31). An older bug, not the map's.
+#[test]
+fn acars_filter_clears_the_cue_not_the_rows() {
+    let acars = jump_names().position(|n| n == "B26 ACARS").expect("B26");
+    found(&[Jump(acars), Wait(300), Tap(Key::Star), Wait(300), Tap(Key::Star), Wait(300)]);
 }
 
 /// ferrite#516: the log cleared from outside (Console) while an event's detail was open; "No such event" is drawn on a

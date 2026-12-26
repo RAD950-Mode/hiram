@@ -30,17 +30,17 @@ pub(super) fn render_transmit(this: Transmit, app: &mut App, lcd: &mut impl Pane
         parts::card(lcd, 6, y, W - 12, h, RED);
         lcd.fill_r(7, y + 1, W - 14, 20, 2, RED);
         lcd.fill(7, y + 12, W - 14, 9, RED);
-        lcd.text4_rows(15, y + 15, b"TRANSMIT", &BODY_B, WHITE, RED, y + 2, y + 20);
+        lcd.text4_rows(15, y + 17, b"TRANSMIT", &BODY_B, WHITE, RED, y + 2, y + 20);
         // LINK-20: keyed over the link, small beside the title.
         if remote {
             let x = 15 + text4_width(b"TRANSMIT", &BODY_B) + 8;
-            lcd.text4_rows(x, y + 15, b"Remote", &BODY, WHITE, RED, y + 2, y + 20);
+            lcd.text4_rows(x, y + 17, b"Remote", &BODY, WHITE, RED, y + 2, y + 20);
         }
     }
     let mut t = Buf::<16>::new();
     mmss(secs, &mut t);
     if app.dirty(2, Mix::new().h(&t).get()) {
-        w::field(lcd, W - 80, 66, y + 2, y + 20, y + 15, t.as_bytes(), const { &w::st(&BODY_B, WHITE, RED, Align::Right) });
+        w::field(lcd, W - 80, 66, y + 2, y + 20, y + 17, t.as_bytes(), const { &w::st(&BODY_B, WHITE, RED, Align::Right) });
     }
     // Slot, VFO/channel and band; what it receives on.
     let f = tx_freq(app, s);
@@ -65,11 +65,11 @@ pub(super) fn render_transmit(this: Transmit, app: &mut App, lcd: &mut impl Pane
     r.push(w::freq3(rx).as_bytes());
     if app.dirty(3, Mix::new().h(&head).h(&r).get()) {
         if hf {
-            lcd.fill(15, y + 26, 14, 14, SURFACE);
+            lcd.fill(15, y + BADGE_DY, w::BADGE + 1, w::BADGE + 1, SURFACE);
         } else {
-            w::badge(lcd, 15, y + 26, s, true, SURFACE);
+            w::badge(lcd, 15, y + BADGE_DY, s, true, SURFACE);
         }
-        w::field(lcd, 35, W - 130 - RX_EXTRA, y + 24, y + 42, y + 38, w::fit(head.as_bytes(), &BODY, W - 132 - RX_EXTRA), const { &w::st(&BODY, SUB, SURFACE, Align::Left) });
+        w::field(lcd, 35, W - 130 - RX_EXTRA, y + 24, y + 42, y + 38, w::fit_name(head.as_bytes(), &BODY, W - 132 - RX_EXTRA), const { &w::st(&BODY, SUB, SURFACE, Align::Left) });
         w::field(lcd, W - 95 - RX_EXTRA, 80 + RX_EXTRA, y + 24, y + 42, y + 38, r.as_bytes(), const { &w::st(&BODY, SUB, SURFACE, Align::Right) });
     }
     if app.dirty(4, Mix::new().h(&f).get()) {
@@ -88,16 +88,13 @@ pub(super) fn render_transmit(this: Transmit, app: &mut App, lcd: &mut impl Pane
     if app.dirty(5, Mix::new().h(&m).h(&tone).h(&pw).get()) {
         // Fixed slots (HOME-4): the tone being sent is the red chip; power is pinned right, wide enough for
         // "No TX".
-        let cy = y + 89;
-        // the 16 px chips (CHIP_H 21) reach into the Mic line's top rows: it draws again after them (DISP-31; seed 4
-        // of the monkey test: a broadcast station's retune changed the chips and left the Mic line cut)
-        app.forget(6, 1);
+        let cy = y + CHIPS_Y;
         if !ferrite_ui::fonts::LARGE {
             w::chip_slot(lcd, w::SLOT_MODE, cy, m.as_bytes(), TEXT, LINE, SURFACE); // Large: no room for the mode
         }
         w::chip_slot(lcd, w::SLOT_TONE, cy, tone.as_bytes(), RED, RED, SURFACE);
-        lcd.fill(w::SLOT_TONE.0 + w::SLOT_TONE.1, cy, W - 104 - w::SLOT_TONE.0 - w::SLOT_TONE.1, 17, SURFACE);
-        lcd.fill(W - 104, cy, 90, 17, SURFACE);
+        lcd.fill(w::SLOT_TONE.0 + w::SLOT_TONE.1, cy, W - 104 - w::SLOT_TONE.0 - w::SLOT_TONE.1, w::CHIP_H, SURFACE);
+        lcd.fill(W - 104, cy, 90, w::CHIP_H, SURFACE);
         let pwd = text4_width(pw.as_bytes(), &BODY) + 10;
         w::chip_slot(lcd, (W - 14 - pwd, pwd), cy, pw.as_bytes(), if pw.len() > 4 { AMBER } else { TEXT }, LINE, SURFACE);
     }
@@ -224,8 +221,9 @@ pub(super) fn render_refused(this: TxRefused, app: &mut App, lcd: &mut impl Pane
     let n = parts::lines(a.as_bytes(), &BODY, DLG_W, 4);
     let m = parts::lines(more, &BODY, DLG_W, 2);
     let fixes = fx.is_some();
-    let h = 38 + DLG_STEP.0 * n + if m > 0 { DLG_STEP.1 * m + 4 } else { 0 } + if fixes { 26 } else { 0 };
-    let y = (w::SBAR_H + w::HINT_Y) / 2 - 10 - h / 2;
+    let h = 38 + DLG_STEP.0 * n + if m > 0 { DLG_STEP.1 * m + 4 } else { 0 } + if fixes { 26 + 8 * LARGE as i32 } else { 0 };
+    // (a long one keeps clear of the status bar)
+    let y = ((w::SBAR_H + w::HINT_Y) / 2 - 10 - h / 2).max(w::SBAR_H + 1);
     parts::dialog(lcd, y, h, b"Can't transmit", RED);
     wrap(lcd, 19, DLG_W, y + 45, DLG_STEP.0, n, a.as_bytes(), &BODY, TEXT, SURFACE);
     let mut ty = y + 45 + DLG_STEP.0 * n + 4;
@@ -235,7 +233,7 @@ pub(super) fn render_refused(this: TxRefused, app: &mut App, lcd: &mut impl Pane
     }
     if fixes {
         let wd = parts::path_chip(lcd, 19, ty, path.as_bytes(), SURFACE);
-        lcd.text4_rows(19 + wd + 6, ty + 13, name.as_bytes(), &BODY, TEXT, SURFACE, ty, ty + 18);
+        lcd.text4_rows(19 + wd + 6, ty + parts::PATH_CHIP_B, name.as_bytes(), &BODY, TEXT, SURFACE, ty, ty + 20);
     }
 }
 
@@ -259,7 +257,7 @@ pub(super) fn render_emergency(this: Emergency, app: &mut App, lcd: &mut impl Pa
     let left = app.radio.t0.wrapping_sub(app.now).min(EMERGENCY_MS);
     let s = left.div_ceil(1000);
     if app.dirty(2, Mix::new().h(&(left / 100)).get()) {
-        parts::bar(lcd, 19, y + EM_BAR, 170, 6, left, EMERGENCY_MS, AMBER, SURFACE);
+        parts::bar(lcd, 19, y + EM_BAR, 170, 6, left / 100, EMERGENCY_MS / 100, AMBER, SURFACE);
         let mut b = Buf::<8>::new();
         let _ = uwrite!(b, "{} s", s);
         w::field(lcd, 192, EM_SW, y + EM_S0, y + EM_S1, y + EM_SB, b.as_bytes(), const { &w::st(&BODY, SUB, SURFACE, Align::Right) });
@@ -268,12 +266,16 @@ pub(super) fn render_emergency(this: Emergency, app: &mut App, lcd: &mut impl Pa
 
 const TOP: i32 = 25; // (both radios: under the RM-08's 23 px bar too)
 const CARD_H: i32 = 164;
+/// The slot's letter, beside its line: the 16 px one's 17 px box ends clear of the digits under it.
+const BADGE_DY: i32 = if LARGE { 24 } else { 26 };
+/// The chips' top: the 16 px ones (CHIP_H 22) end above the Mic line's rows.
+const CHIPS_Y: i32 = if LARGE { 85 } else { 89 };
 /// The card's three lines under the chips (Mic, TOT, the supply), below the card's top; the RM-08's 16 px lines 19
 /// apart (6 px higher in its card, 6 px shorter since the bars grew for the bezel, Dec 8, 2026).
 /// (Each a whole offset: the firmware checks overflow, so `y + a + b` isn't `y + c`.) The Mic line's top, bottom,
 /// baseline and its segments' top; TOT's top, bottom, baseline and its bar's top; the supply line's top, bottom,
 /// baseline.
-const MIC_Y0: i32 = if LARGE { 106 } else { 110 };
+const MIC_Y0: i32 = if LARGE { 107 } else { 110 };
 const MIC_Y1: i32 = if LARGE { 125 } else { 127 };
 const MIC_B: i32 = if LARGE { 121 } else { 123 };
 const MIC_SEG: i32 = if LARGE { 112 } else { 115 };
@@ -285,7 +287,7 @@ const SUP_Y0: i32 = 144;
 const SUP_Y1: i32 = if LARGE { 163 } else { 161 };
 const SUP_B: i32 = if LARGE { 159 } else { 157 };
 /// The right-hand fields (RX, the mic, the timeout) grow left for the 16 px text.
-const RX_EXTRA: i32 = if LARGE { 20 } else { 0 };
+const RX_EXTRA: i32 = if LARGE { 32 } else { 0 };
 const ROW_H: i32 = 23;
 const GAP: i32 = 6;
 
@@ -346,9 +348,12 @@ fn short_row(lcd: &mut impl Panel, bx: i32, bw: i32, o: u8, t: &[u8], st: &[u8])
         const R: (i32, i32, i32, i32, i32) = if LARGE { (1, 21, 17, 24, 3) } else { (3, 20, 16, 22, 5) };
         let ry = BY + R.0;
         w::badge(lcd, bx + 5 - LARGE as i32, BY + R.4, o, false, BG);
+        // (the state goes before the frequency is cut: "1240." was no frequency)
+        let first = t.split(|&c| c == b' ').next().unwrap_or_default();
+        let st = if LARGE && text4_width(first, &BODY) > bw - R.3 - 8 - text4_width(st, &BODY) { b"" } else { st };
         let sw = text4_width(st, &BODY) + 4;
         let tw = bw - R.3 - 4 - sw;
-        w::field(lcd, bx + R.3, tw, ry, BY + R.1, BY + R.2, w::fit(t, &BODY, tw), const { &w::st(&BODY, DIM, BG, Align::Left) });
+        w::field(lcd, bx + R.3, tw, ry, BY + R.1, BY + R.2, if LARGE { crate::screens::land::fit_whole(t, &BODY, tw) } else { w::fit(t, &BODY, tw) }, const { &w::st(&BODY, DIM, BG, Align::Left) });
         w::field(lcd, bx + bw - 4 - sw, sw, ry, BY + R.1, BY + R.2, st, const { &w::st(&BODY, DIM, BG, Align::Right) });
     });
 }

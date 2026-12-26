@@ -304,9 +304,9 @@ pub(crate) struct SetUndo {
 
 #[derive(Clone, Copy)]
 struct ChUndo {
-    /// The number (0-999, 10 bits) and, above it, the end tone and tail byte (5 bits, decision 86): one u16
-    /// keeps the undo record 8 bytes.
     num: u16,
+    /// The end tone and tail byte (decision 86).
+    tones: u8,
     zone: ZoneId,
     flags: u8,
     rx: Freq10,
@@ -421,7 +421,9 @@ pub struct App {
     pub(crate) zone_last: [(crate::chan::ZoneId, u16, u16); screens::home::ZONE_LAST],
     /// INBOX-6.2: the inbox's pages (DEC-22) counted at a data version: (version, pages, unread pages), so a
     /// frame or a key looks through the log once per change, not once per row.
-    pub(crate) msg_pages: (u32, u16, u16),
+    pub(crate) msg_pages: (u32, (u16, u16, u16)),
+    /// APRS-61: the messages gathered by station.
+    pub(crate) chat: screens::chat::Chat,
     /// DEC-20.1: the pages heard since power-on and the newest one's capcode and time (ms), for C's pager card
     /// (RAM: the small card is drawn every frame and never reads the store, PWR-26.13).
     pub(crate) pages_boot: u16,
@@ -486,6 +488,11 @@ pub struct App {
     /// TX-52: Console has a link session on the cable (the firmware sets it from the ports each turn): the radio's
     /// own PTT is refused.
     pub cable_link: bool,
+    /// LINK-84: the link session that has the band scope, and whether it opened it ([`link`]'s `scope`); 0 none.
+    pub(crate) link_scope: u8,
+    /// LINK-84.1: that session's bars and step (indexes) over the radio's settings, each with the setting it stands over;
+    /// nothing is saved, and it ends with the session's scope ([`App::link_scope_over`]).
+    pub(crate) link_scope_set: [[u8; 2]; 2],
     /// Refusal beeps sent since power-on (SND-4), wrapping: the refused screen's readback shows it (`beeps=`), as
     /// the 80 ms beep is too short to catch with `gpio` samples over the link.
     pub(crate) refusal_beeps: u8,
@@ -598,6 +605,8 @@ pub struct App {
     /// The channel write for the store's owner ([`App::pop_write`]): one, as every input makes at most one and
     /// the owner drains after every input.
     write: Option<ChanWrite>,
+    /// EDIT-8: `write` is with the store already and stays here only for the editor of a stored channel ([`App::latest`]).
+    write_sent: bool,
     /// The text being typed (A7): a channel name, a callsign; shared by the text entry and the forms that
     /// open it, as only one text is edited at a time.
     text: Buf<16>,
@@ -608,7 +617,9 @@ pub struct App {
     pub(crate) drawn: Drawn,
     /// The zones page's Nearby row (CHAN-29): the nearest positioned channel, found again only when the fix moved
     /// about 100 m or the channels changed. 12 bytes.
-    pub(crate) near: screens::zones::NearCache,
+    pub(crate) near: core::cell::Cell<screens::zones::NearCache>,
+    /// The nearest waypoint (GPS-15.4), found once per fix.
+    pub(crate) near_wp: core::cell::Cell<screens::gps::NearWp>,
     /// The active channel's place on home (HOME-19), found again only when the fix, the channel or a record changed.
     pub(crate) place: screens::home::PlaceCache,
     /// The S-meter's held peak ([`screens::home::MeterPeak`]).
@@ -694,7 +705,8 @@ impl App {
             inbox: 0,
             pages_unread: 0,
             zone_last: [(0, 0, u16::MAX); screens::home::ZONE_LAST],
-            msg_pages: (u32::MAX, 0, 0),
+            msg_pages: (u32::MAX, (0, 0, 0)),
+            chat: screens::chat::Chat::NONE,
             pages_boot: 0,
             last_page: (0, 0),
             last_page_name: Buf::new(),
@@ -724,6 +736,8 @@ impl App {
             #[cfg(feature = "usb-head")]
             speaker_off: false,
             cable_link: false,
+            link_scope: 0,
+            link_scope_set: [[255; 2]; 2],
             refusal_beeps: 0,
             timeout_beep: 0,
             cw_sent: 0,
@@ -779,10 +793,12 @@ impl App {
             star_at: 0,
             out: Outbox { q: ferrite_core::cmdq::CmdRing::new(), sync: 0, cur: NO_SLOT, step: 0 },
             write: None,
+            write_sent: false,
             text: Buf::new(),
             contact_call: Buf::new(),
             back: [None; BACK_DEPTH],
-            near: screens::zones::NearCache::NONE,
+            near: core::cell::Cell::new(screens::zones::NearCache::NONE),
+            near_wp: core::cell::Cell::new(screens::gps::NearWp::NONE),
             place: screens::home::PlaceCache::NONE,
             meter_peak: screens::home::MeterPeak::NONE,
             near_list: screens::zones::NearList::NONE,
@@ -830,128 +846,153 @@ impl App {
     /// `dst` must point to valid, aligned, uninitialized storage for `App` that outlives `'static`.
     #[inline(never)]
     pub unsafe fn init_in_place(dst: *mut Self, set: &'static mut Settings, alert: &'static mut AlertInfo) -> &'static mut Self {
-        use core::ptr::addr_of_mut;
         let mute = ((set.aprs_mode && set.aprs_mute) as u8) << aprs::APRS_SLOT;
         unsafe {
-            addr_of_mut!((*dst).screen).write(Screen::Home);
-            addr_of_mut!((*dst).slots).write([Slot::new(mhz(146) + 52_000), Slot::new(mhz(443) + 47_500), Slot::new(mhz(118) + 95_000)]);
-            addr_of_mut!((*dst).active).write(0);
-            addr_of_mut!((*dst).ptt_slot).write(0);
-            addr_of_mut!((*dst).qmenu).write(None);
-            addr_of_mut!((*dst).ptt_block).write(0);
-            addr_of_mut!((*dst).day_theme).write(0);
-            addr_of_mut!((*dst).watch).write(1);
-            addr_of_mut!((*dst).watch_on).write(1);
-            addr_of_mut!((*dst).bsave).write(1);
-            addr_of_mut!((*dst).lock).write(None);
-            addr_of_mut!((*dst).lock_ask).write(0);
-            addr_of_mut!((*dst).group_rows).write([0; screens::groups::MEMO_BYTES]);
-            addr_of_mut!((*dst).inbox).write(0);
-            addr_of_mut!((*dst).pages_unread).write(0);
-            addr_of_mut!((*dst).pages_boot).write(0);
-            addr_of_mut!((*dst).last_page).write((0, 0));
-            addr_of_mut!((*dst).page_seen).write(([0; crate::pager::SEEN], [0; crate::pager::SEEN]));
-            addr_of_mut!((*dst).pages_hidden).write(0);
-            addr_of_mut!((*dst).log_unread).write(0);
-            addr_of_mut!((*dst).alert).write(0);
-            addr_of_mut!((*dst).vox_on).write(false);
-            addr_of_mut!((*dst).dry_tx).write(false);
-            addr_of_mut!((*dst).resume_due).write(0);
-            addr_of_mut!((*dst).lpm).write(0);
-            addr_of_mut!((*dst).batt).write(lpm::BATT_UNKNOWN);
-            addr_of_mut!((*dst).lpm_at).write(0);
-            addr_of_mut!((*dst).gps_auto).write(gpsdata::GpsAuto::new());
-            addr_of_mut!((*dst).vox_bits).write(0);
-            addr_of_mut!((*dst).remote).write(None);
-            addr_of_mut!((*dst).remote_ended).write(None);
-            addr_of_mut!((*dst).tx_cut).write(false);
-            addr_of_mut!((*dst).stuck_shown).write(false);
-            addr_of_mut!((*dst).virtual_ptt).write(false);
-            addr_of_mut!((*dst).cal_changed).write(false);
-            addr_of_mut!((*dst).rkeys).write(remote::RemoteKeys::default());
-            addr_of_mut!((*dst).remote_in).write(false);
-            addr_of_mut!((*dst).refusal_beeps).write(0);
-            addr_of_mut!((*dst).timeout_beep).write(0);
-            addr_of_mut!((*dst).cw_sent).write(0);
-            addr_of_mut!((*dst).cmd_by).write(remote::BY_TERM);
-            addr_of_mut!((*dst).frames).write(0);
-            addr_of_mut!((*dst).drawn_at).write(0);
-            addr_of_mut!((*dst).local_ptt).write(0);
-            addr_of_mut!((*dst).ptt_cut).write(0);
-            addr_of_mut!((*dst).alert_beep).write(0);
-            addr_of_mut!((*dst).toast).write(None);
-            addr_of_mut!((*dst).undo).write(None);
-            addr_of_mut!((*dst).set_undo).write(None);
-            addr_of_mut!((*dst).recent).write([None; 3]);
-            addr_of_mut!((*dst).keys).write(KeyTracker::new());
-            addr_of_mut!((*dst).now).write(0);
-            addr_of_mut!((*dst).pin_wait_at).write(0);
-            addr_of_mut!((*dst).last_input).write(0);
-            addr_of_mut!((*dst).knob_at).write(None);
-            addr_of_mut!((*dst).paused_until).write(None);
-            addr_of_mut!((*dst).tx_pause).write(false);
-            addr_of_mut!((*dst).seen).write(0);
-            addr_of_mut!((*dst).awake).write(0);
-            addr_of_mut!((*dst).pressed).write(0);
-            addr_of_mut!((*dst).xfer).write(0);
-            addr_of_mut!((*dst).update_part).write((0, 0));
-            addr_of_mut!((*dst).update_checking).write(false);
-            addr_of_mut!((*dst).lit).write(0);
-            addr_of_mut!((*dst).aprs).write(aprs::AprsCfg::DEFAULT);
-            addr_of_mut!((*dst).aprs_st).write(0);
-            addr_of_mut!((*dst).tracker_was).write(None);
-            addr_of_mut!((*dst).pager_was).write(None);
-            addr_of_mut!((*dst).strip_paused).write(false);
-            addr_of_mut!((*dst).want_reset).write(false);
-            addr_of_mut!((*dst).clock_set).write(None);
-            addr_of_mut!((*dst).rx_mask).write(0);
-            addr_of_mut!((*dst).scan_mask).write(0);
-            addr_of_mut!((*dst).update_told).write(false);
-            addr_of_mut!((*dst).last_hit).write([0; SLOTS]);
-            addr_of_mut!((*dst).range_feed).write(None);
-            addr_of_mut!((*dst).range_scan).write(None);
-            addr_of_mut!((*dst).relay_mask).write(0);
-            addr_of_mut!((*dst).scan_hit).write([0; SLOTS]);
-            addr_of_mut!((*dst).heard).write([0; SLOTS]);
-            addr_of_mut!((*dst).last_rx).write((0xFF, 0, 0, i16::MIN));
-            addr_of_mut!((*dst).monitor).write(0);
-            addr_of_mut!((*dst).mon_held).write(0);
-            addr_of_mut!((*dst).mute).write(mute);
-            addr_of_mut!((*dst).off).write(0);
-            addr_of_mut!((*dst).star_at).write(0);
-            addr_of_mut!((*dst).out).write(Outbox { q: ferrite_core::cmdq::CmdRing::new(), sync: 0, cur: NO_SLOT, step: 0 });
-            addr_of_mut!((*dst).write).write(None);
-            addr_of_mut!((*dst).text).write(Buf::new());
-            addr_of_mut!((*dst).contact_call).write(Buf::new());
-            addr_of_mut!((*dst).back).write([None; BACK_DEPTH]);
-            addr_of_mut!((*dst).near).write(screens::zones::NearCache::NONE);
-            addr_of_mut!((*dst).place).write(screens::home::PlaceCache::NONE);
-            addr_of_mut!((*dst).meter_peak).write(screens::home::MeterPeak::NONE);
-            addr_of_mut!((*dst).near_list).write(screens::zones::NearList::NONE);
-            addr_of_mut!((*dst).view_count).write((0, 0));
-            addr_of_mut!((*dst).band_counts).write((0, [0; 5]));
-            addr_of_mut!((*dst).local).write(local::Local::OFF);
-            addr_of_mut!((*dst).drawn).write(Drawn { screen: None, sbar: None, hash: [0; REGIONS], meter: [None; SLOTS], card: [0; SLOTS], cue: ferrite_ui::widgets::Cue { y: 0, h: 0, ty: 0, th: 0 }, popup_gone: false, qmenu_gone: false, table_end: 0, popup: 0 });
-            addr_of_mut!((*dst).radio).write(screens::activity::RadioUi::new());
-            addr_of_mut!((*dst).set).write(set);
-            addr_of_mut!((*dst).alert_info).write(alert);
-            addr_of_mut!((*dst).link_answer).write(None);
-            addr_of_mut!((*dst).satd).write(None);
-            addr_of_mut!((*dst).sat).write(sat::SatUi::new());
-            #[cfg(feature = "flavour-hiram")]
-            {
-                addr_of_mut!((*dst).clock_link_set).write(None);
-                addr_of_mut!((*dst).rad950d).write(None);
-                addr_of_mut!((*dst).rtcw).write(rtcw::RtcwHost::new());
-                addr_of_mut!((*dst).rtssb).write(rtssb::RtssbState::new());
-                addr_of_mut!((*dst).hiram_boot).write(false);
-                addr_of_mut!((*dst).rfid).write(None);
-                addr_of_mut!((*dst).phased).write(screens::phased::PhasedState::default());
-            }
-            addr_of_mut!((*dst).sstv).write(sstv::SstvState::default());
-            addr_of_mut!((*dst).card).write(screens::msgcard::Card::NONE);
-            addr_of_mut!((*dst).link_frames).write(frames::Frames::new());
-            addr_of_mut!((*dst).fox).write(screens::fox::FoxState::default());
+            ferrite_core::init_fields!(dst, App {
+                screen: Screen::Home,
+                slots: [Slot::new(mhz(146) + 52_000), Slot::new(mhz(443) + 47_500), Slot::new(mhz(118) + 95_000)],
+                active: 0,
+                ptt_slot: 0,
+                qmenu: None,
+                ptt_block: 0,
+                ptt_b_off: false,
+                ptt_b_burst: false,
+                day_theme: 0,
+                watch: 1,
+                watch_on: 1,
+                bsave: BSAVE_DEFAULT,
+                lock: None,
+                lock_ask: 0,
+                group_rows: [0; screens::groups::MEMO_BYTES],
+                #[cfg(feature = "bt-audio")]
+                bt: z_bluetooth::BtUi::default(),
+                inbox: 0,
+                pages_unread: 0,
+                zone_last: [(0, 0, u16::MAX); screens::home::ZONE_LAST],
+                msg_pages: (u32::MAX, (0, 0, 0)),
+                chat: screens::chat::Chat::NONE,
+                pages_boot: 0,
+                last_page: (0, 0),
+                last_page_name: Buf::new(),
+                page_seen: ([0; crate::pager::SEEN], [0; crate::pager::SEEN]),
+                cw_logged: (0, 0),
+                pages_hidden: 0,
+                log_unread: 0,
+                alert: 0,
+                vox_on: false,
+                dry_tx: false,
+                resume_due: 0,
+                lpm: 0,
+                batt: lpm::BATT_UNKNOWN,
+                lpm_at: 0,
+                gps_auto: gpsdata::GpsAuto::new(),
+                vox_bits: 0,
+                remote: None,
+                remote_ended: None,
+                tx_cut: false,
+                stuck_shown: false,
+                pack_notice_due: false,
+                virtual_ptt: false,
+                cal_changed: false,
+                help_part: 0,
+                rkeys: remote::RemoteKeys::default(),
+                remote_in: false,
+                #[cfg(feature = "usb-head")]
+                speaker_off: false,
+                cable_link: false,
+                link_scope: 0,
+                link_scope_set: [[255; 2]; 2],
+                refusal_beeps: 0,
+                timeout_beep: 0,
+                cw_sent: 0,
+                cmd_by: remote::BY_TERM,
+                frames: 0,
+                tx_still: false,
+                drawn_at: 0,
+                local_ptt: 0,
+                ptt_cut: 0,
+                alert_beep: 0,
+                toast: None,
+                undo: None,
+                set_undo: None,
+                recent: [None; 3],
+                keys: KeyTracker::new(),
+                now: 0,
+                pin_wait_at: 0,
+                last_input: 0,
+                knob_at: None,
+                drive: drive::Drive::DEFAULT,
+                paused_until: None,
+                tx_pause: false,
+                seen: 0,
+                awake: 0,
+                pressed: 0,
+                xfer: 0,
+                update_part: (0, 0),
+                update_checking: false,
+                lit: 0,
+                aprs: aprs::AprsCfg::DEFAULT,
+                aprs_st: 0,
+                tracker_was: None,
+                pager_was: None,
+                strip_paused: false,
+                want_reset: false,
+                clock_set: None,
+                #[cfg(feature = "flavour-hiram")]
+                clock_link_set: None,
+                rx_mask: 0,
+                scan_mask: 0,
+                update_told: false,
+                last_hit: [0; SLOTS],
+                range_feed: None,
+                range_scan: None,
+                relay_mask: 0,
+                scan_hit: [0; SLOTS],
+                heard: [0; SLOTS],
+                last_rx: (0xFF, 0, 0, i16::MIN),
+                monitor: 0,
+                mon_held: 0,
+                mute: mute,
+                off: 0,
+                star_at: 0,
+                out: Outbox { q: ferrite_core::cmdq::CmdRing::new(), sync: 0, cur: NO_SLOT, step: 0 },
+                write: None,
+                write_sent: false,
+                text: Buf::new(),
+                contact_call: Buf::new(),
+                back: [None; BACK_DEPTH],
+                near: core::cell::Cell::new(screens::zones::NearCache::NONE),
+                near_wp: core::cell::Cell::new(screens::gps::NearWp::NONE),
+                place: screens::home::PlaceCache::NONE,
+                meter_peak: screens::home::MeterPeak::NONE,
+                near_list: screens::zones::NearList::NONE,
+                view_count: (0, 0),
+                band_counts: (0, [0; 5]),
+                local: local::Local::OFF,
+                drawn: Drawn { screen: None, sbar: None, hash: [0; REGIONS], meter: [None; SLOTS], card: [0; SLOTS], cue: ferrite_ui::widgets::Cue { y: 0, h: 0, ty: 0, th: 0 }, popup_gone: false, qmenu_gone: false, table_end: 0, popup: 0 },
+                radio: screens::activity::RadioUi::new(),
+                set: set,
+                alert_info: alert,
+                link_answer: None,
+                satd: None,
+                sat: sat::SatUi::new(),
+                #[cfg(feature = "flavour-hiram")]
+                rad950d: None,
+                #[cfg(feature = "flavour-hiram")]
+                rtcw: rtcw::RtcwHost::new(),
+                #[cfg(feature = "flavour-hiram")]
+                rtssb: rtssb::RtssbState::new(),
+                #[cfg(feature = "flavour-hiram")]
+                hiram_boot: false,
+                #[cfg(feature = "flavour-hiram")]
+                rfid: None,
+                #[cfg(feature = "flavour-hiram")]
+                phased: screens::phased::PhasedState::default(),
+                sstv: sstv::SstvState::default(),
+                card: screens::msgcard::Card::NONE,
+                link_frames: frames::Frames::new(),
+                fox: screens::fox::FoxState::default(),
+            });
             let app = &mut *dst;
             app.region_steps();
             for s in 0..SLOTS as u8 {
@@ -1092,28 +1133,49 @@ impl App {
     }
 
     /// The next channel write for the store's owner (the store writer; the simulator's store). Drained, like
-    /// [`App::pop_cmd`], after every input.
+    /// [`App::pop_cmd`], after every input. While a stored channel's editor is up, a copy stays: the store writes it a
+    /// moment later, and the knob's next step goes from it (EDIT-8).
     pub fn pop_write(&mut self) -> Option<ChanWrite> {
-        self.write.take()
+        let editing = matches!(self.screen, Screen::ChEdit(e) if e.num.is_some());
+        if self.write_sent {
+            if !editing {
+                (self.write, self.write_sent) = (None, false);
+            }
+            return None;
+        }
+        let w = self.write.take();
+        if let (true, Some(ChanWrite::Put { ch, .. })) = (editing, w) {
+            (self.write, self.write_sent) = (Some(ChanWrite::Put { ch, from: None }), true);
+        }
+        w
+    }
+
+    /// Channel `num` as last written, the store's own copy not caught up yet included (EDIT-8).
+    pub(crate) fn latest(&self, num: u16, store: &impl chan::ChannelStore) -> Option<chan::Channel> {
+        match self.write {
+            Some(ChanWrite::Put { ch, .. }) if ch.num == num => Some(ch),
+            _ => store.get(num),
+        }
     }
 
     /// CHAN-38: a write the store's queue had no room for, back in front to go on the next pass (a later write of the
     /// same channel still replaces it).
     pub fn keep_write(&mut self, w: ChanWrite) {
-        if self.write.is_none() {
-            self.write = Some(w);
+        if self.write.is_none() || self.write_sent {
+            (self.write, self.write_sent) = (Some(w), false);
         }
     }
 
     /// Queues a write; a later write of the same channel replaces it (keeping where it came from).
     pub(crate) fn write(&mut self, w: ChanWrite) {
+        let sent = core::mem::take(&mut self.write_sent);
         if let (Some(ChanWrite::Put { ch: c, from: f }), ChanWrite::Put { ch, from }) = (self.write, w) {
             if c.num == ch.num || Some(c.num) == from {
                 self.write = Some(ChanWrite::Put { ch, from: f.or(from).filter(|&n| n != ch.num) });
                 return;
             }
         }
-        debug_assert!(self.write.is_none(), "one channel write per input: {:?} then {:?}", self.write, w);
+        debug_assert!(self.write.is_none() || sent, "one channel write per input: {:?} then {:?}", self.write, w);
         self.write = Some(w);
     }
 
@@ -1145,6 +1207,11 @@ impl App {
         }
     }
 
+    /// EDIT-8: [`App::put_channel`] for a channel moved here from number `from`.
+    pub(crate) fn put_channel_from(&mut self, c: chan::Channel, from: Option<u16>) {
+        self.put_channel_as(c, ChanWrite::Put { ch: c, from });
+    }
+
     fn put_channel_as(&mut self, c: chan::Channel, w: ChanWrite) {
         self.write(w);
         self.channel_put(c);
@@ -1166,7 +1233,7 @@ impl App {
 
     /// A channel write is waiting for [`App::pop_write`] (the terminal runs its next line only after it).
     pub fn write_pending(&self) -> bool {
-        self.write.is_some()
+        self.write.is_some() && !self.write_sent
     }
 
     /// Deletes a channel (CHAN-13): slots on it go to VFO, and it stops being the home channel (CHAN-18).
@@ -1406,7 +1473,9 @@ impl App {
     /// back; Popups (0 4 4) doesn't change it.
     pub fn notify_message(&mut self, head: &[u8], body: &[u8]) {
         self.inbox = self.inbox.saturating_add(1);
-        if self.set.msg_card {
+        if self.in_chat(head) {
+            self.log_unread = self.log_unread.saturating_add(1); // APRS-61.6: it shows in the open conversation
+        } else if self.set.msg_card {
             self.log_unread = self.log_unread.saturating_add(1);
             self.card.from.set(head);
             self.card.text.set(body);
@@ -1423,6 +1492,20 @@ impl App {
         if self.aprs.sound != 0 {
             self.out.push(RadioCmd::Chime { sound: self.aprs.sound, level: self.set.msg_level() }); // APRS-6.1, APRS-6.2
         }
+    }
+
+    /// `n` messages to us from `from` were read: as many fewer in the mail badge, their log entries read with them
+    /// (INBOX-3.1, INBOX-7.1), and one still waiting for its card has none any more ([`App::card_done`]).
+    pub(crate) fn mail_read(&mut self, n: u8, from: &[u8], text: Option<&[u8]>) {
+        (self.inbox, self.log_unread) = (self.inbox.saturating_sub(n), self.log_unread.saturating_sub(n));
+        self.card_done(from, text);
+    }
+
+    /// APRS-6.6: the message waiting for its card was read or is gone, so it has no card. `from`: from this station,
+    /// empty: any; `text`: with this text, None: any.
+    pub(crate) fn card_done(&mut self, from: &[u8], text: Option<&[u8]>) {
+        let c = &mut self.card;
+        c.wait &= !((from.is_empty() || from.eq_ignore_ascii_case(c.from.as_bytes())) && text.is_none_or(|t| t == c.text.as_bytes()));
     }
 
     /// APRS-6.4: a message to everyone (`to`: CQ, QST or ALL) from `from`: logged like any decode (a toast and the
@@ -1469,7 +1552,7 @@ impl App {
             self.alert |= ALERT_WAIT;
             let event = self.alert_info.event;
             let room = ferrite_ui::widgets::toast_room(b"ALERT", true); // the event cut on purpose, as in notify
-            self.show_toast(b"ALERT", ferrite_ui::widgets::fit(event.as_bytes(), &ferrite_ui::fonts::BODY, room), true);
+            self.show_toast(b"ALERT", ferrite_ui::widgets::fit_name(event.as_bytes(), &ferrite_ui::fonts::BODY, room), true);
         } else {
             self.alert &= !ALERT_WAIT;
             self.open(Dest::Alert);
@@ -1827,6 +1910,10 @@ impl App {
                 return self.open(Dest::Pages); // DEC-21: PTT on the pager slot opens Pages, never transmits
             }
             if !hf && self.aprs_slot(s) {
+                // APRS-61.7: in a conversation, to its station
+                if let Some(to) = screens::msgs::ptt_to(self, store.data()) {
+                    return screens::msgs::compose(self, store, to.as_bytes());
+                }
                 return self.open(Dest::Compose);
             }
             self.ptt_slot = s;
@@ -1873,7 +1960,7 @@ impl App {
         match self.keys.release(key, now) {
             Some(e) if e.press == Press::Short => self.on_key(e, store),
             // The release after a long press: only the screen hears it (the shortcut map runs its shortcut).
-            Some(e) if !self.locked() || self.lock_sides() && matches!(e.key, Key::Side(_)) => {
+            Some(e) if !self.locked() || self.lock_side1() && e.key == Key::Side(1) => {
                 if let keys::Mapped::Key(e) = keys::logical(e) {
                     self.screen.key(self, e, store)
                 }
@@ -1893,7 +1980,7 @@ impl App {
         self.pressed = now;
         self.out.push(RadioCmd::Activity);
         self.sweep_hold();
-        if self.locked() && !(self.lock_sides() && self.side1_squelch()) {
+        if self.locked() && !(self.lock_side1() && self.side1_squelch()) {
             return self.locked_toast(); // KEY-14; with the keypad's lock SIDE1 + knob, the squelch, works (SQL-11)
         }
         if screens::qmenu::knob(self, d as i32) {
@@ -2023,7 +2110,7 @@ impl App {
         // MENU-28: a menu's timeout is 0 7 9's (Off never); other screens keep their own (EDIT-6)
         let timeout = self.screen.timeout().and_then(|t| if t == MENU_TIMEOUT_MS { self.set.menu_timeout_ms() } else { Some(t) });
         if timeout.is_some_and(|t| now.wrapping_sub(self.last_input) >= t) {
-            self.go_home();
+            self.home_or_hf();
         }
         if const { ferrite_ui::panel::W > ferrite_ui::panel::H } {
             self.drive.step(now, store.data().fix().map(|f| f.speed_kmh)); // 0 7 3 5's Auto (a constant: not on the RT-950)
@@ -2125,10 +2212,11 @@ impl App {
             _ => {}
         }
         if self.locked() {
-            // KEY-14, SQL-11: PTT goes through key_down/key_up. The keypad's lock (KEY-14.1) lets the side keys
-            // through (SIDE1 monitor, SIDE2 scan and counter: the screen's own) and SIDE1 + ▲▼ (squelch, as SIDE1 +
-            // knob: [`App::knob`]); SIDE1 + ◀▶ (the clarifier, a retune) and SIDE2 + ▲▼ (a tuning step) stay locked.
-            let sides = self.lock_sides();
+            // KEY-14, SQL-11: PTT goes through key_down/key_up. The keypad's lock (KEY-14.1) lets SIDE1
+            // through (the monitor) and SIDE1 + ▲▼ (squelch, as SIDE1 + knob: [`App::knob`]); SIDE1 + ◀▶ (the
+            // clarifier, a retune) and SIDE2 (a scan or the counter, started by a bump: ferrite#833) stay locked. The
+            // tone burst (PTT + SIDE2) goes by the transmit screen's raw keys and works.
+            let side1 = self.lock_side1();
             let asking = self.lock_asking();
             match (e.key, e.press) {
                 (Key::Ptt(_), _) => {}
@@ -2139,9 +2227,9 @@ impl App {
                     self.lock_toast();
                 }
                 // SQL-11, SQL-9.3: SIDE1 is the monitor key while locked too, wherever it has no job of its own
-                (Key::Side(1), Short | Long) if sides && !self.screen.own_side1() => self.monitor_key(e.press),
-                (Key::Side(_), _) if sides => self.screen.key(self, e, store),
-                (Key::Up | Key::Down, Short | Repeat) if sides && self.side1_squelch() => self.screen.key(self, e, store),
+                (Key::Side(1), Short | Long) if side1 && !self.screen.own_side1() => self.monitor_key(e.press),
+                (Key::Side(1), _) if side1 => self.screen.key(self, e, store),
+                (Key::Up | Key::Down, Short | Repeat) if side1 && self.side1_squelch() => self.screen.key(self, e, store),
                 _ => self.locked_toast(),
             }
             return;
@@ -2191,6 +2279,23 @@ impl App {
         self.back = [None; BACK_DEPTH];
         self.group_rows = [0; screens::groups::MEMO_BYTES]; // MENU-24: remembered for one visit to the menu
         self.reconcile_mode(); // MODE-1: a scope, search or repeater stops with its screen, before what follows
+    }
+
+    /// Home, or in HF mode its screen (HF-4: only BACK and hold BACK leave HF mode): an idle screen's timeout, and a
+    /// channel recalled or copied to a slot.
+    pub(crate) fn home_or_hf(&mut self) {
+        if matches!(self.screen, Screen::Hf(_)) && screens::hf::in_hf(self) {
+            return;
+        }
+        match self.back.iter().rposition(|s| matches!(s, Some(Screen::Hf(_)))) {
+            Some(i) if screens::hf::in_hf(self) => {
+                if let Some(Screen::Hf(h)) = self.back[i] {
+                    self.screen = Screen::Hf(screens::hf::Hf { menu: false, ..h });
+                }
+                self.back[i..].fill(None);
+            }
+            _ => self.go_home(),
+        }
     }
 
     /// Opens a screen by where it is in the manual ([`Dest`]), remembering this one for BACK. Screens not built
@@ -2259,8 +2364,8 @@ impl App {
         }
     }
 
-    /// Locked with the keypad's lock (KEY-14.1): the side keys still work.
-    fn lock_sides(&self) -> bool {
+    /// Locked with the keypad's lock (KEY-14.1): SIDE1, the monitor, still works.
+    fn lock_side1(&self) -> bool {
         self.lock == Some(settings::Lock::Keypad)
     }
 
@@ -2650,7 +2755,7 @@ impl App {
             .unwrap_or(v)
     }
 
-    /// A channel field's refusal as a toast: its label and why ("Offset", "TX outside 64 to 1000 MHz"); TX-37's
+    /// A channel field's refusal as a toast: its label and why ("Offset", "TX 64-1000 MHz only"); TX-37's
     /// as [`App::relay_toast`].
     pub(crate) fn refusal_toast(&mut self, r: chfield::Refusal) {
         match r.field() {
@@ -2779,6 +2884,16 @@ impl App {
         }
     }
 
+    /// The settings last changed, newest first (More's Recent row), by their labels: the simulator's beside a radio
+    /// (its readback's `recent` line), whose own may be older than it.
+    pub fn set_recent<'a>(&mut self, labels: impl Iterator<Item = &'a str>) {
+        self.recent = [None; 3];
+        let items = slot::QUICK.iter().chain(&slot::GRID);
+        for (r, l) in self.recent.iter_mut().zip(labels) {
+            *r = items.clone().find(|i| i.label() == l).copied();
+        }
+    }
+
     /// # on a setting: back to its default (MENU-18).
     fn reset(&mut self, item: Item) {
         let cur = match item {
@@ -2828,7 +2943,7 @@ impl App {
         let a = self.active;
         if self.undo.is_none() {
             let s = &self.slots[a as usize];
-            let ch = s.ch.filter(|_| s.on_channel()).map(|c| ChUndo { num: c.num | (c.tones as u16) << 10, zone: c.zone, flags: c.flags, rx: c.rx });
+            let ch = s.ch.filter(|_| s.on_channel()).map(|c| ChUndo { num: c.num, tones: c.tones, zone: c.zone, flags: c.flags, rx: c.rx });
             self.undo = Some(Undo { slot: a, cfg: *s.cfg(), ch, home: self.set.home_ch, watch: self.watch, bsave: self.bsave, until: 0 });
         }
         if let Some(u) = &mut self.undo {
@@ -2924,9 +3039,9 @@ impl App {
             let s = &mut self.slots[u.slot as usize];
             match u.ch {
                 Some(old) if s.on_channel() => {
-                    let from = s.ch.map(|c| c.num).filter(|&n| n != old.num & 0x3FF);
+                    let from = s.ch.map(|c| c.num).filter(|&n| n != old.num);
                     if let Some(c) = &mut s.ch {
-                        (c.num, c.zone, c.flags, c.tones, c.rx, c.cfg) = (old.num & 0x3FF, old.zone, old.flags, (old.num >> 10) as u8, old.rx, u.cfg);
+                        (c.num, c.zone, c.flags, c.tones, c.rx, c.cfg) = (old.num, old.zone, old.flags, old.tones, old.rx, u.cfg);
                         s.zone = old.zone;
                     }
                     self.set.home_ch = u.home;
@@ -3002,6 +3117,9 @@ pub(crate) const NO_BSAVE: bool = ferrite_core::model::MODEL.id == 2;
 /// The RM-08: C is its data receiver (APRS, the pager), not a third slot to tune. Home shows A and B as its rows and
 /// C as a strip, and the A/B key toggles A and B; C keeps its settings in the APRS and pager menus.
 pub const C_DATA_ONLY: bool = ferrite_core::model::MODEL.id == 2;
+/// No sideways arrows on this radio: the RM-08's mic has UP and DOWN only. Where the knob is ◀▶'s job alone
+/// (KEY-19) and ▲▼ have none (a setting's value editor, the SSTV pictures), ▲▼ step it there too.
+pub(crate) const UD_ONLY: bool = ferrite_core::model::MODEL.id == 2;
 /// Why 0 7 7 1 Battery Save is greyed where there is none.
 pub(crate) const NO_BSAVE_WHY: &str = "RT-950 only";
 /// Battery Save's default level: 1 on the RT-950 Pro, off where there is none.

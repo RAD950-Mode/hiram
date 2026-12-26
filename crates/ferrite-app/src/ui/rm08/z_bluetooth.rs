@@ -9,11 +9,11 @@
 //! records): byte 0 BT volume + 1, byte 1 BT mic gain + 1 (0: stock's default level, 3), byte 2 the saved devices
 //! (at most [`SAVED`]), then their addresses, 6 bytes each, the newest first. Stock keeps up to 10 with names at SPI
 //! 0x7F000, inside Ferrite's messages area: Ferrite keeps its own, 4, without names (the name shows while a search
-//! has it).
+//! has it). Byte [`USE_BYTE`]: what the module is for; [`PTT_BYTE`]: a headset's PTT.
 
 use crate::screens::groups::Items;
 use crate::settings::Settings;
-use ferrite_core::rm08bt::{Dev, Req, Status, ADDR_LEN, DAC_GAINS, DEVICES, MIC_GAINS};
+use ferrite_core::rm08bt::{Dev, Req, Status, Use, ADDR_LEN, DAC_GAINS, DEVICES, MIC_GAINS};
 
 /// MENU 0 3 9, the group's row in Tools: a whole item for `items!`'s tail.
 macro_rules! row {
@@ -31,7 +31,41 @@ pub(crate) const ITEMS: Items = Items(concat!(
     "Disconnect||", txtc!("Drop the connected headset or speaker."), "\0",
     "BT volume|4|", txtc!("The headset's level: 1 to 5."), "\0",
     "BT mic gain|4|", txtc!("The headset mic's level: 1 to 6."), "\0",
+    "Use for|Phone / PC|", txtc!("One at a time: a phone or PC app, or a headset or speaker."), "\0",
+    "Headset PTT|Off|", txtc!("On: a connected headset's PTT button transmits."), "\0",
 ));
+
+/// 0 3 9 7's choices.
+pub const USES: ferrite_core::strtab::List = ferrite_core::strtab::List("Phone / PC\0Headset\0");
+const USE_BYTE: usize = 28;
+
+/// 0 3 9 7: what the module is for (a phone or PC on a fresh record, and for a damaged byte).
+pub fn uses(s: &Settings) -> Use {
+    if use_byte(s) == 1 { Use::Headset } else { Use::Data }
+}
+
+pub fn use_byte(s: &Settings) -> u8 {
+    s.spare_tokens[USE_BYTE]
+}
+
+pub fn set_use(s: &mut Settings, v: u8) {
+    s.spare_tokens[USE_BYTE] = v;
+}
+
+const PTT_BYTE: usize = 27;
+
+/// 0 3 9 8 (LINK-36.4): a headset's PTT keys the radio. Off on a fresh record, and for a damaged byte.
+pub fn ptt(s: &Settings) -> bool {
+    ptt_byte(s) == 1
+}
+
+pub fn ptt_byte(s: &Settings) -> u8 {
+    s.spare_tokens[PTT_BYTE]
+}
+
+pub fn set_ptt(s: &mut Settings, v: u8) {
+    s.spare_tokens[PTT_BYTE] = v;
+}
 
 /// Saved devices kept.
 pub const SAVED: usize = 4;

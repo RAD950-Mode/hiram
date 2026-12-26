@@ -195,11 +195,18 @@ pub mod msg {
     /// the settings. Out of range `invalid`; any other length `bad argument`.
     #[cfg(not(feature = "flavour-hiram"))]
     pub const FIXED_POS: u8 = 0x38;
-    /// The fixed position (LINK-76): offset to 0x3C in Hiram so 0x38 remains CW_SEND and 0x3B remains Hybrid FRAME.
+    /// The fixed position (LINK-76): offset to 0x3D in Hiram so 0x38 remains CW_SEND, 0x3B remains Hybrid FRAME, and 0x3C remains SCOPE.
     #[cfg(feature = "flavour-hiram")]
-    pub const FIXED_POS: u8 = 0x3C;
+    pub const FIXED_POS: u8 = 0x3D;
     /// Hybrid mode (LINK-83): one AX.25 frame for the radio to send, as KISS data has it (no FCS).
     pub const FRAME: u8 = 0x3B;
+    /// The band scope for a remote head (LINK-84; [`super::scope`]): empty, how it stands; [`super::scope::STOP`]; or
+    /// [`super::scope::START`], the centre (u32, 10 Hz), the step (u16, 10 Hz) and the bars (u8), each 0 to keep it:
+    /// the radio's own scope screen opens, or changes when it is up. The answer every way is [`super::scope::Head`].
+    /// The session that started it is pushed [`super::event::SCOPE`] events until it stops the scope, ends, unsubscribes
+    /// (`SUBSCRIBE` 0) or is quiet for [`super::event::QUIET_MS`]; the scope it opened then closes. `invalid` and the
+    /// reason when it can't.
+    pub const SCOPE: u8 = 0x3C;
     /// Events this session wants pushed (LINK-46): a [`super::event`] mask (0 ends them), then optionally the UI's
     /// least gap in 100 ms units and flags ([`super::event::RENEW`]). Answer: the mask, the Live View dictionary's
     /// version, the next UI sequence number.
@@ -402,6 +409,9 @@ pub mod event {
     pub const TEXTS: u8 = 2;
     /// `SUBSCRIBE`'s flags bit (LINK-44.1, 0.9.15): heard events carry each station's APRS symbol ([`HEARD_SYMBOL`]).
     pub const SYMBOLS: u8 = 4;
+    /// `SUBSCRIBE`'s flags bit (LINK-80.2): the RM-08's screen as pixels ([`SCREEN`]), for a viewer that can't draw
+    /// this radio's commands.
+    pub const PIXELS: u8 = 8;
     /// Kinds: a station heard (the count, then the station as `HEARD` gives it).
     pub const HEARD: u8 = 1;
     /// A new message, in or out (the count, then the message as `MSGS` gives it).
@@ -429,6 +439,20 @@ pub mod event {
     /// offset of 0 starts a frame: one joined so far is dropped, because the radio holds one heard frame and a new
     /// one can cut the last short.
     pub const FRAME: u8 = 9;
+    /// The band scope (LINK-84.2), to the session that started it (`msg::SCOPE`, no mask bit): [`super::scope::Head`]
+    /// alone when something about it changed, or the head and a sweep's levels ([`super::scope::levels`]).
+    pub const SCOPE: u8 = 10;
+    /// The RM-08's screen over Bluetooth (LINK-80.1), in place of [`UI`]: flags (bit 0, [`SCREEN_START`]), then the
+    /// next bytes of the screen mirror's stream, as its USB reports carry it (`at32_usbd::screen`). An op can go on
+    /// in the next event. A lost event: subscribe again without [`RENEW`], and the whole screen comes.
+    pub const SCREEN: u8 = 11;
+    /// [`SCREEN`]'s flag: the stream starts over here, from a SYNC; what was left of an op before it is void.
+    pub const SCREEN_START: u8 = 1;
+    /// [`SCREEN`] events on their way at most: more overfill the RM-08's module, which then loses bytes. The viewer
+    /// says what it has with a [`RENEW`] whose fourth byte is the last event's counter, every second event or so;
+    /// unheard for [`SCREEN_WAIT_MS`], the radio goes on.
+    pub const SCREEN_WINDOW: u8 = 4;
+    pub const SCREEN_WAIT_MS: u32 = 1000;
     /// The UI's least gap by default: Bluetooth 500 ms, the cable 200 ms; at least 100 ms.
     pub const UI_GAP_BT_MS: u32 = 500;
     pub const UI_GAP_CABLE_MS: u32 = 200;
@@ -581,6 +605,89 @@ pub mod state {
     pub const LOCAL: u16 = 0xFFFE;
     pub const NO_POS: i32 = i32::MAX;
     pub const NO_SIGNAL: i16 = i16::MIN;
+}
+
+/// `SCOPE`'s ops, its answer and its events (LINK-84), all little-endian.
+///
+/// The head ([`HEAD`] bytes): flags (u8: [`RUNNING`] ...), the centre (u32, 10 Hz), the step (u16, 10 Hz), the bars in
+/// a sweep (u8), the time on each (u8, 0.1 ms), the frequency listened to (u32, 10 Hz; 0 while it sweeps). Not running:
+/// what it would start with (the centre 0: the active slot's).
+///
+/// A sweep's levels follow the head in an event ([`levels`]): the sweep's count (u8, wrapping), the bars in a group
+/// (u8), the first group here (u8), then a level a group, to the payload's end: the strongest of its bars as dBm + 160,
+/// 0 for one the sweep can't reach (SCOPE-5). Bar `i` is at centre + (i - bars / 2) x step; group `g` is bars
+/// g x (bars in a group) on. More than one event for a sweep of 240 bars sent whole.
+pub mod scope {
+    use super::MAX_PAYLOAD;
+
+    pub const STOP: u8 = 0;
+    pub const START: u8 = 1;
+    /// `START`'s length: the op, the centre, the step, the bars.
+    pub const START_LEN: usize = 8;
+
+    /// The scope runs.
+    pub const RUNNING: u8 = 1;
+    /// It listens to one frequency instead of sweeping (SCOPE-11).
+    pub const LISTENING: u8 = 2;
+    /// That frequency's squelch is open.
+    pub const OPEN: u8 = 4;
+    /// This session has it: the events come here.
+    pub const YOURS: u8 = 8;
+
+    pub const HEAD: usize = 13;
+    /// An event's bytes before its levels: the kind, the head, the count, the bars in a group, the first group.
+    pub const FIXED: usize = 1 + HEAD + 3;
+    /// Levels one event carries at most.
+    pub const LEVELS: usize = MAX_PAYLOAD - FIXED;
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct Head {
+        pub flags: u8,
+        pub centre: u32,
+        pub step: u16,
+        pub bars: u8,
+        pub dwell: u8,
+        pub listen: u32,
+    }
+
+    impl Head {
+        pub fn bytes(&self) -> [u8; HEAD] {
+            let (c, s, l) = (self.centre.to_le_bytes(), self.step.to_le_bytes(), self.listen.to_le_bytes());
+            [self.flags, c[0], c[1], c[2], c[3], s[0], s[1], self.bars, self.dwell, l[0], l[1], l[2], l[3]]
+        }
+
+        /// For a client: the head an answer or an event starts with.
+        pub fn parse(b: &[u8]) -> Option<Head> {
+            let &[flags, c0, c1, c2, c3, s0, s1, bars, dwell, l0, l1, l2, l3] = b.first_chunk::<HEAD>()?;
+            Some(Head { flags, centre: u32::from_le_bytes([c0, c1, c2, c3]), step: u16::from_le_bytes([s0, s1]), bars, dwell, listen: u32::from_le_bytes([l0, l1, l2, l3]) })
+        }
+    }
+
+    /// LINK-84.3: the most levels a sweep is sent as and the least time between two, for what the port carries: a
+    /// sweep's 83 bytes a second of slow Bluetooth's 200 at most, 278 of 1000 unlocked, 1400 of the cable's 4000.
+    pub const fn pace(cable: bool, fast: bool) -> (u8, u32) {
+        match (cable, fast) {
+            (true, _) => (240, 200),
+            (false, true) => (120, 500),
+            (false, false) => (60, 1000),
+        }
+    }
+
+    /// The bars in a group so `n` bars make at most `max` levels.
+    pub const fn group(n: u8, max: u8) -> u8 {
+        if n <= max { 1 } else { n.div_ceil(max) }
+    }
+
+    /// The levels of `bars` in groups of `per`, from group `first` on, into `out` as far as it holds them: each group's
+    /// strongest, so a signal one bar wide is never lost between two others (LINK-84.3). How many.
+    pub fn levels(bars: &[u8], per: u8, first: usize, out: &mut [u8]) -> usize {
+        let mut n = 0;
+        for (o, g) in out.iter_mut().zip(bars.chunks(per.max(1) as usize).skip(first)) {
+            *o = g.iter().fold(0, |m, &v| m.max(v));
+            n += 1;
+        }
+        n
+    }
 }
 
 /// `TUNE`'s ops (LINK-68, decision 373), each as the keypad does it on home with the slot active, then the slot
@@ -1303,5 +1410,54 @@ mod tests {
         for bad in [&[][..], &[0x80], &[0x80, 1], &[0x80, 1, 3], &[0x80, 7], &[0x10, 1, 0]] {
             assert_eq!(Ptt::decode(bad), None, "{bad:?}");
         }
+    }
+
+    /// LINK-84.3: a sweep thinned for the port: every bar on the cable, at most 120 levels on unlocked Bluetooth and 60
+    /// at 9600; a signal one bar wide keeps its level wherever it falls; a group is blank only when all its bars are.
+    #[test]
+    fn scope_levels_keep_a_lone_peak() {
+        for n in [30u8, 60, 120, 240, 255] {
+            for (cable, fast) in [(true, false), (false, true), (false, false)] {
+                let (max, _) = scope::pace(cable, fast);
+                let per = scope::group(n, max);
+                let groups = n.div_ceil(per) as usize;
+                assert!(groups <= max as usize, "{n} bars: {groups} levels of {max}");
+                assert!(per == 1 || n > max, "{n}: thinned only when it has to be");
+                for at in 0..n as usize {
+                    let mut bars = [40u8; 255];
+                    bars[at] = 120;
+                    let mut out = [0u8; 255];
+                    assert_eq!(scope::levels(&bars[..n as usize], per, 0, &mut out), groups);
+                    for (g, &v) in out[..groups].iter().enumerate() {
+                        assert_eq!(v, if g == at / per as usize { 120 } else { 40 }, "{n} bars, peak at {at}, group {g}");
+                    }
+                }
+            }
+        }
+        let mut out = [9u8; 4];
+        assert_eq!(scope::levels(&[0, 0, 0, 0, 0, 33, 0], 2, 0, &mut out), 4);
+        assert_eq!(out, [0, 0, 33, 0], "blank only when every bar of it is (SCOPE-5)");
+        assert_eq!(scope::levels(&[1, 2, 3, 4, 5], 1, 3, &mut out), 2, "from a group on");
+        assert_eq!(out[..2], [4, 5]);
+    }
+
+    /// LINK-84.2, LINK-16: the head's bytes as Appendix G gives them, read back; the fullest event fits a frame, and a
+    /// whole sweep of 240 bars goes in two.
+    #[test]
+    fn scope_head_and_sizes() {
+        use scope::*;
+        let h = Head { flags: RUNNING | YOURS, centre: 14_652_000, step: 2500, bars: 60, dwell: 100, listen: 0 };
+        assert_eq!(h.bytes(), [9, 0x60, 0x92, 0xDF, 0, 0xC4, 0x09, 60, 100, 0, 0, 0, 0]);
+        assert_eq!(Head::parse(&h.bytes()), Some(h));
+        assert_eq!(Head::parse(&h.bytes()[..HEAD - 1]), None);
+        assert_eq!(FIXED + LEVELS, MAX_PAYLOAD);
+        assert_eq!(crate::msg::SCOPE_BARS.div_ceil(LEVELS), 2);
+        // LINK-36: at 9600 a sweep's event, framed, leaves over half of the events' rate for the others
+        let (max, gap) = pace(false, false);
+        assert!(((FIXED + max as usize + 6) as u32 * 1000 / gap) * 2 < event::RATE_BT);
+        let (max, gap) = pace(false, true);
+        assert!(((FIXED + max as usize + 6) as u32 * 1000 / gap) * 2 < event::RATE_BT_FAST);
+        let (max, gap) = pace(true, false);
+        assert!(((2 * (FIXED + 6) + max as usize) as u32 * 1000 / gap) * 2 < event::RATE_CABLE_LISTEN);
     }
 }

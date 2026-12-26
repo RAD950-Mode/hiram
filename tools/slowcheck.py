@@ -54,7 +54,7 @@ SLOW_CALLS = {
 SLOW_TABLES = [
     (r"si4732::Si4732<", None, "SI4732 command bytes: sent over the bit-banged I2C bus, far slower than the flash"),
     (r"ferrite_core::tonegen::", None, "beep gains and tone sequences: read once per setting or once per tone step"),
-    (r">::end_tone(_heard)?\b", None, "the end tone's step list: once per unkey (on air, then heard on the radio, TONE-8.1)"),
+    (r">::(end_tone(_heard)?|cw_id)\b", None, "the end tone's step list, and the CW ID's steps (a vtable): once per unkey (on air, then heard on the radio, TONE-8.1)"),
     (r"ferrite_core::txplan::", None, "the transmit plan's band tables: once per key-up"),
     (r"uafsk::fsk::Fsk<.*>::new\b", None, "the AFSK demodulator's set-up: once when a decoder starts"),
     (r"upocsag::demod::Receiver.*>::(new|batch)\b", None, "POCSAG set-up, and the baud of a batch: once per batch"),

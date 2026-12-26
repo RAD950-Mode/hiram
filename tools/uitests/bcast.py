@@ -69,6 +69,7 @@ def broadcast_ignores_watch_and_drops_relay_slots(t):
     try:
         t.cmd("slot A vfo 98.1")
         t.cmd("slot B vfo 28.4")
+        t.cmd("slot C sql 9")  # C with its squelch open would have the speaker (BCR-24)
         t.set("0 1 1", "Off")
         # A slot heard just before has the speaker for 2 s more (BCR-24): wait for the broadcast to play.
         u = t.wait(lambda u: u.cards["A"]["state"] == "WFM", timeout=5, what="watch off: A plays")
@@ -95,7 +96,7 @@ def knob_tunes_and_arrows_seek_the_broadcast_card(t):
     t.cmd("slot A vfo 98.5")
     u = t.home()
     t.eq(u.active["kind"], "broadcast", "A in the band")
-    t.eq(u.hint(t.hk("LEFT_RIGHT")), "Seek", "the hint bar: ◀▶ seek")
+    t.hinted(u, t.hk("LEFT_RIGHT"), "Seek", "the hint bar: ◀▶ seek")
     f0 = mhz_of_slot(t, "A")
     t.knob(+1)
     t.check(abs(mhz_of_slot(t, "A") - (f0 + khz / 1000)) < 1e-4, f"knob +1: one {step} step up", t.slot("A"))

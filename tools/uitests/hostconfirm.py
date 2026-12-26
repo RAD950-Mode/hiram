@@ -128,7 +128,7 @@ BUILT = {fl.HELLO, fl.INFO, fl.AUTH, fl.READ, fl.WRITE, fl.DELETE, fl.BEGIN, fl.
          fl.KEY, fl.CMD, fl.MORE, fl.UI, fl.USED, fl.READ_MANY, fl.WRITE_MANY, fl.LOG_READ,
          fl.SUBSCRIBE, fl.HEARD, fl.MSGS, fl.MSG_SEND, fl.MSG_STOP, fl.MSG_DELETE, fl.MSG_READ, fl.AUDIO, fl.STREAM, fl.Z,
          0x60, fl.DATA_READ, fl.DATA_WRITE, fl.CLOCK, fl.STATE, fl.TUNE, fl.BEACON, fl.PHONE_POS, fl.FIXED_POS, fl.SSB_WRITE, fl.ACARS,
-         fl.FRAME}
+         fl.SCOPE, fl.FRAME}
 # EVENT (0x51): radio to PC only. 0x60 STOCK_RESTORE (decision 261): calibration and the update area are refused by
 # ferrite_core::restore::allowed (host-tested), and it is cable only (refused here). DATA_READ and DATA_WRITE (LINK-59,
 # LINK-60, decision 333): calibration and the update area refused by ferrite_core::link::data::allowed, checked below.

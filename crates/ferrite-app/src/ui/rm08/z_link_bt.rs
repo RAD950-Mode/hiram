@@ -73,6 +73,10 @@ pub(crate) fn render(l: Link, app: &mut App, lcd: &mut impl Panel) {
                     v.set(b"Connected");
                 } else {
                     colons(&d.addr, &mut v);
+                    if d.name_n > 0 {
+                        // beside a name, the address's end: what tells two of a kind apart (whole, it was cut)
+                        v = Buf::from(&v.as_bytes()[9..]);
+                    }
                 }
                 nm(if d.name_n > 0 { d.name() } else { b"(no name)" })
             }

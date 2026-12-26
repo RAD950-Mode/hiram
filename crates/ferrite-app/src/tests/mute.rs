@@ -118,7 +118,7 @@ fn power_on_pin_mutes_and_holds_aprs() {
     t.tap(Key::Menu);
     t.wait(100);
     assert!(!t.app.pin_locked());
-    assert_eq!(mutes(&mut t).last(), Some(&0), "unmuted once unlocked");
+    assert_eq!(mutes(&mut t).last(), Some(&0b100), "unmuted once unlocked, C as Mute speaker says (APRS-15.2)");
     assert_eq!(t.app.aprs_sending(), Sending::All);
 }
 

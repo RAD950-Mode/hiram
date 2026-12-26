@@ -91,7 +91,7 @@ fn channel_page() {
     assert!(matches!(t.screen(), Screen::Tones(Tones { row: 2, .. })));
     t.shows("End tone");
     t.shows("Global: the radio's, MENU 0 8 4"); // End tone's own path; Tail removal's is 0 8 8 2
-    t.shows_start("This channel's end tone and tail removal.");
+    t.shows_start(by_radio!("This channel's end tone and tail", rm08 = "Its end tone and tail"));
     t.tap(Key::Right);
     t.shows("Off");
     t.knob(1);

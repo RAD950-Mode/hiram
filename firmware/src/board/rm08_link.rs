@@ -65,7 +65,7 @@
 //! endpoints, none here), 42 (USB wake-up, EXINT 18: not enabled) and 72 (the ACC: its interrupts left off) stay
 //! disabled and on the fault path, as every line Ferrite doesn't use.
 
-use crate::chan::{BT_OUT, LINK_BAUD, TERM_IN, TERM_OUT, TERM_WAKE};
+use crate::chan::{LINK_BAUD, TERM_IN, TERM_OUT, TERM_WAKE};
 use crate::ring::Ring;
 use at32_usbd::{at32, AudioHooks, Pipe, Usbd};
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering::Relaxed};
@@ -180,6 +180,11 @@ pub static MIRROR: Ring<'static> = Ring::new(&MIRROR_BUF);
 pub static MIRROR_ON: AtomicBool = AtomicBool::new(false);
 /// The stream goes on the bulk endpoint (EP6, the 's' request's argument 3), not in 's' reports.
 static MIRROR_BULK: AtomicBool = AtomicBool::new(false);
+/// LINK-80.1: the viewer is on Bluetooth: the UI task empties [`MIRROR`] itself, into the link's events, and the USB
+/// interrupt leaves it alone. A USB viewer comes first: its start takes the mirror, and Bluetooth's comes back after.
+static MIRROR_BT: AtomicBool = AtomicBool::new(false);
+/// LINK-80.2: Bluetooth's viewer asked for pixels.
+static MIRROR_PX: AtomicBool = AtomicBool::new(false);
 /// A start: the UI task sends the whole screen again, from a SYNC ([`mirror_take_repaint`]).
 static MIRROR_REPAINT: AtomicBool = AtomicBool::new(false);
 /// The UI task waits for [`MIRROR`] to empty (a round of strips, `at32_usbd::screen::Strips`): the interrupt wakes
@@ -194,6 +199,46 @@ pub const MIRROR_STALL_MS: u64 = 1000;
 /// A start asked for since the last call: the UI task sends the whole screen again.
 pub fn mirror_take_repaint() -> bool {
     MIRROR_REPAINT.swap(false, Relaxed)
+}
+
+/// LINK-80.1, each UI pass: `want`, Bluetooth's session wants the screen; `start`, from its start. True when the
+/// stream (re)starts here: its next event says so.
+pub fn mirror_bt(want: bool, start: bool, pixels: bool) -> bool {
+    critical_section::with(|_| {
+        let (on, bt) = (MIRROR_ON.load(Relaxed), MIRROR_BT.load(Relaxed));
+        if !want {
+            if bt {
+                MIRROR_BT.store(false, Relaxed);
+                MIRROR_ON.store(false, Relaxed);
+                MIRROR.clear();
+            }
+            return false;
+        }
+        if on && !(bt && start) {
+            return false; // it flows already, or USB has it
+        }
+        MIRROR.clear();
+        MIRROR_BULK.store(false, Relaxed);
+        MIRROR_BT.store(true, Relaxed);
+        MIRROR_PX.store(pixels, Relaxed);
+        MIRROR_ON.store(true, Relaxed);
+        MIRROR_REPAINT.store(true, Relaxed);
+        true
+    })
+}
+
+/// LINK-80.1: the stream is drawing commands: the viewer is on Bluetooth and didn't ask for pixels.
+pub fn mirror_cmds() -> bool {
+    MIRROR_BT.load(Relaxed) && !MIRROR_PX.load(Relaxed)
+}
+
+/// LINK-80.1: the stream's next byte for Bluetooth's event; None when none waits or the stream isn't Bluetooth's.
+pub fn mirror_bt_get() -> Option<u8> {
+    if MIRROR_BT.load(Relaxed) {
+        MIRROR.get()
+    } else {
+        None
+    }
 }
 
 /// One op of the stream into [`MIRROR`], whole, or false at once if it doesn't fit (or the mirror is off): never a
@@ -247,6 +292,13 @@ pub fn mirror_empty() -> bool {
 
 /// What the UI task drew for the mirror goes now (the interrupt sends its first report at once).
 pub fn mirror_kick() {
+    if MIRROR_BT.load(Relaxed) {
+        // the UI task's next pass sends it; with an event still going out, the Bluetooth task wakes it (its ring empty)
+        if MIRROR.count() > 0 && crate::chan::BT_OUT.count() < super::bt08::LOW {
+            TERM_WAKE.signal(());
+        }
+        return;
+    }
     if MIRROR_ON.load(Relaxed) && MIRROR.count() > 0 {
         pend_usb();
     }
@@ -256,9 +308,11 @@ pub fn mirror_kick() {
 /// wait, or (the host asked with argument 3) a bulk packet on EP6 whenever it is free, each burst ended by a short one.
 fn screen_pump(u: &mut Usb) {
     match u.con.take_screen() {
-        Some(0) => MIRROR_ON.store(false, Relaxed),
+        Some(0) if !MIRROR_BT.load(Relaxed) => MIRROR_ON.store(false, Relaxed),
         // 1 a start; 2 keep on (a start if off); 3 a start on the bulk endpoint, or keep on there
-        Some(a) if a == 1 || !MIRROR_ON.load(Relaxed) || a == 3 && !MIRROR_BULK.load(Relaxed) => {
+        Some(a) if a == 1 || !MIRROR_ON.load(Relaxed) || a == 3 && !MIRROR_BULK.load(Relaxed)
+            || a > 0 && MIRROR_BT.load(Relaxed) => {
+            MIRROR_BT.store(false, Relaxed); // LINK-80.1: USB first
             MIRROR.clear(); // the viewer reads from the SYNC the restart begins with
             MIRROR_BULK.store(a == 3, Relaxed);
             MIRROR_ON.store(true, Relaxed);
@@ -268,7 +322,7 @@ fn screen_pump(u: &mut Usb) {
         }
         _ => {}
     }
-    if !MIRROR_ON.load(Relaxed) {
+    if !MIRROR_ON.load(Relaxed) || MIRROR_BT.load(Relaxed) {
         return;
     }
     if MIRROR_BULK.load(Relaxed) {
@@ -515,7 +569,9 @@ fn turn(u: &mut Usb) -> Turn {
     if u.dev.seen.resets != u.resets {
         u.resets = u.dev.seen.resets;
         u.con.reset();
-        MIRROR_ON.store(false, Relaxed); // a new host asks again
+        if !MIRROR_BT.load(Relaxed) {
+            MIRROR_ON.store(false, Relaxed); // a new host asks again
+        }
     }
     let host = u.dev.configured() && u.con.connected;
     // Host -> UI, as much as TERM_IN has room for (the rest waits in the pipe, then in the endpoint).
@@ -539,7 +595,7 @@ fn turn(u: &mut Usb) -> Turn {
     u.dev.pump(&mut u.con);
     t.got |= cdc_pump(u);
     screen_pump(u);
-    t.busy = host && TERM_OUT.count() > 0 || MIRROR_ON.load(Relaxed) && MIRROR.count() > 0;
+    t.busy = host && TERM_OUT.count() > 0 || MIRROR_ON.load(Relaxed) && !MIRROR_BT.load(Relaxed) && MIRROR.count() > 0;
     if u.con.boot_asked() {
         t.boot = Some(u.con.pending() == 0 && u.dev.can_send());
     }
@@ -565,7 +621,7 @@ pub async fn task() {
     let mut mirror_at = (0u32, Instant::now());
     loop {
         let sent = MIRROR_SENT.load(Relaxed);
-        if MIRROR.count() == 0 || sent != mirror_at.0 || !MIRROR_ON.load(Relaxed) {
+        if MIRROR.count() == 0 || sent != mirror_at.0 || !MIRROR_ON.load(Relaxed) || MIRROR_BT.load(Relaxed) {
             mirror_at = (sent, Instant::now());
         } else if mirror_at.1.elapsed() >= Duration::from_millis(MIRROR_STALL_MS) {
             MIRROR_ON.store(false, Relaxed); // the host stopped reading
@@ -586,7 +642,6 @@ pub async fn task() {
         }
         // No rate on USB: `BAUD`'s agreement is taken and nothing changes (the host's side doesn't either).
         let _ = LINK_BAUD.try_take();
-        while BT_OUT.get().is_some() {}
         if let Some(gone) = t.boot {
             let at = *boot_at.get_or_insert_with(Instant::now);
             if gone || at.elapsed() >= ACK_WAIT {

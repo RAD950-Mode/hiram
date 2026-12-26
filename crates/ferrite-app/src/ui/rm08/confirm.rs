@@ -57,17 +57,18 @@ pub(super) fn render(this: Confirm, app: &mut App, lcd: &mut impl Panel, cx: &Cx
     if app.dirty(R_TOP, Mix::new().h(&this.ask).h(&what).h(&title).get()) {
         lcd.fill(0, w::SBAR_H + 1, W, w::HINT_Y - w::SBAR_H - 1, BG); // (21 on the RT-950)
         let col = if matches!(this.ask, Ask::ToneTx(_) | Ask::CopyToVfo) { TEXT } else { AMBER };
-        w::field(lcd, 12, W - 24, 36, 54, 50, title.as_bytes(), &w::st(&BODY_B, col, BG, Align::Left));
-        let mut y = 64;
+        // (from the top: the reset's list takes five lines, and all of it has to be read)
+        w::field(lcd, 12, W - 24, 27, 45, 41, title.as_bytes(), &w::st(&BODY_B, col, BG, Align::Left));
+        let mut y = 50;
         if !what.is_empty() {
             lcd.fill_r(8, y, W - 16, 30, 2, SURFACE);
-            w::field(lcd, 16, W - 32, y + 6, y + 24, y + 20, what.as_bytes(), const { &w::st(&BODY_B, TEXT, SURFACE, Align::Left) });
+            w::field(lcd, 12, W - 24, y + 6, y + 24, y + 20, what.as_bytes(), const { &w::st(&BODY_B, TEXT, SURFACE, Align::Left) });
             y += 40;
         }
         if let Some(goes) = goes {
             w::field(lcd, 12, W - 24, y, y + 17, y + 13, b"Goes", const { &w::st(&BODY_B, SUB, BG, Align::Left) });
-            y += 18 + 17 * para(lcd, 12, y + 18, W - 24, 4, 17, crate::text::load(goes).as_bytes(), &BODY, TEXT, BG);
-            y += 8;
+            y += 18 + 17 * para(lcd, 12, y + 18, W - 24, 5, 17, crate::text::load(goes).as_bytes(), &BODY, TEXT, BG);
+            y += 6;
         }
         w::field(lcd, 12, W - 24, y, y + 17, y + 13, b"Kept", const { &w::st(&BODY_B, SUB, BG, Align::Left) });
         para(lcd, 12, y + 18, W - 24, if w::SHORT { ((w::HINT_Y - y - 18) / 17).clamp(0, 4) } else { 4 }, 17, crate::text::load(kept).as_bytes(), &BODY, TEXT, BG);

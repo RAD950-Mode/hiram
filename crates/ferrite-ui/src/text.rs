@@ -1,5 +1,5 @@
 //! Text formatting without `core::fmt`: a fixed buffer that `ufmt::uwrite!` writes into, and the few
-//! printf conversions ufmt lacks (decimal widths, `%+d`, `%-5s`). Hex with zero padding is ufmt's `{:04X}`.
+//! printf conversions ufmt lacks (decimal widths, `%+d`, `%-5s`). Hex is [`Hex`].
 use core::convert::Infallible;
 use core::mem::MaybeUninit;
 use ufmt::{uDisplay, uWrite, Formatter};
@@ -54,6 +54,13 @@ fn push(b: &mut [MaybeUninit<u8>], n: &mut usize, s: &[u8]) {
     // SAFETY: at + take <= b.len() and take <= s.len(); u8 and MaybeUninit<u8> share a layout; s cannot overlap b
     // (s is shared, b is borrowed mutably).
     unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), b.as_mut_ptr().add(at).cast::<u8>(), take) };
+    // (host tests: a buffer too small for what it holds, drawn as it is: "012 \u{b7} Repeate")
+    #[cfg(feature = "clipcheck")]
+    if take < s.len() {
+        // SAFETY: b[..at] is written (the invariant).
+        let had = unsafe { core::slice::from_raw_parts(b.as_ptr().cast::<u8>(), at) };
+        crate::overlap::rules::cut(&[had, s].concat(), &[had, &s[..take]].concat(), false);
+    }
     *n = at + take;
 }
 
@@ -93,11 +100,26 @@ impl<const N: usize> Buf<N> {
     }
 }
 
-impl<const N: usize> uWrite for Buf<N> {
+/// A [`Buf`] as `ufmt` writes to it. Not `Buf` itself: `uwrite!` reaches a writer through [`ufmt::UnstableDoAsFormatter`],
+/// whose blanket implementation the compiler inlines or not as it finds a call site's size, 50 bytes a time.
+#[repr(transparent)]
+pub struct Writer<const N: usize>(Buf<N>);
+
+impl<const N: usize> uWrite for Writer<N> {
     type Error = Infallible;
+    #[inline(always)]
     fn write_str(&mut self, s: &str) -> Result<(), Infallible> {
-        self.push(s.as_bytes());
+        self.0.push(s.as_bytes());
         Ok(())
+    }
+}
+
+impl<const N: usize> ufmt::UnstableDoAsFormatter for Buf<N> {
+    type Writer = Writer<N>;
+    #[inline(always)]
+    fn do_as_formatter(&mut self, f: impl FnOnce(&mut Formatter<'_, Writer<N>>) -> Result<(), Infallible>) -> Result<(), Infallible> {
+        // SAFETY: `Writer` is `repr(transparent)` over `Buf`.
+        f(&mut Formatter::new(unsafe { &mut *(self as *mut Self).cast::<Writer<N>>() }))
     }
 }
 
@@ -111,28 +133,59 @@ macro_rules! v {
     }};
 }
 
-fn pad<W: uWrite + ?Sized>(f: &mut Formatter<'_, W>, n: usize, c: char) -> Result<(), W::Error> {
+fn pad<W: uWrite + ?Sized>(f: &mut Formatter<'_, W>, n: usize) -> Result<(), W::Error> {
     for _ in 0..n {
-        f.write_char(c)?;
+        f.write_str(" ")?;
     }
     Ok(())
 }
 
-fn digits(mut v: u32) -> usize {
-    let mut n = 1;
-    while v >= 10 {
-        v /= 10;
-        n += 1;
+/// The longest number [`digits`] makes.
+const DIGITS: usize = 16;
+
+/// v in `base` (10, or 16 with capitals), at least w wide ([`DIGITS`] at most) with `fill` in front, each character
+/// or'ed with `case` (0x20: hex in small letters; it is in every digit and the fills already): the one body of every
+/// number conversion below, whose own `fmt` is compiled once for each buffer size.
+#[inline(never)]
+fn digits(mut v: u32, base: u32, w: usize, fill: u8, case: u8, b: &mut [u8; DIGITS]) -> &str {
+    let mut at = DIGITS;
+    while at > 0 {
+        at -= 1;
+        b[at] = b"0123456789ABCDEF"[(v % base) as usize & 15] | case;
+        v /= base;
+        if v == 0 {
+            break;
+        }
     }
-    n
+    while at > DIGITS.saturating_sub(w) {
+        at -= 1;
+        b[at] = fill;
+    }
+    // SAFETY: ASCII digits and the fill.
+    unsafe { core::str::from_utf8_unchecked(&b[at..]) }
 }
 
 /// `%0Nu`
 pub struct Zero(pub u32, pub usize);
 impl uDisplay for Zero {
     fn fmt<W: uWrite + ?Sized>(&self, f: &mut Formatter<'_, W>) -> Result<(), W::Error> {
-        pad(f, self.1.saturating_sub(digits(self.0)), '0')?;
-        self.0.fmt(f)
+        f.write_str(digits(self.0, 10, self.1, b'0', 0, &mut [0; DIGITS]))
+    }
+}
+
+/// `%0NX`, or `%x` ([`Hex::small`]) (`ufmt`'s own hex, with its prefix, case and padding options, is 0.5 KB over two buffer sizes)
+pub struct Hex(pub u32, pub usize, u8);
+impl Hex {
+    pub const fn caps(v: u32, w: usize) -> Hex {
+        Hex(v, w, 0)
+    }
+    pub const fn small(v: u32) -> Hex {
+        Hex(v, 1, 0x20)
+    }
+}
+impl uDisplay for Hex {
+    fn fmt<W: uWrite + ?Sized>(&self, f: &mut Formatter<'_, W>) -> Result<(), W::Error> {
+        f.write_str(digits(self.0, 16, self.1, b'0', self.2, &mut [0; DIGITS]))
     }
 }
 
@@ -159,8 +212,7 @@ impl uDisplay for Clock {
 pub struct Wide(pub u32, pub usize);
 impl uDisplay for Wide {
     fn fmt<W: uWrite + ?Sized>(&self, f: &mut Formatter<'_, W>) -> Result<(), W::Error> {
-        pad(f, self.1.saturating_sub(digits(self.0)), ' ')?;
-        self.0.fmt(f)
+        f.write_str(digits(self.0, 10, self.1, b' ', 0, &mut [0; DIGITS]))
     }
 }
 
@@ -169,7 +221,7 @@ pub struct Plus(pub i32);
 impl uDisplay for Plus {
     fn fmt<W: uWrite + ?Sized>(&self, f: &mut Formatter<'_, W>) -> Result<(), W::Error> {
         if self.0 >= 0 {
-            f.write_char('+')?;
+            f.write_str("+")?;
         }
         self.0.fmt(f)
     }
@@ -191,7 +243,7 @@ pub struct Left<'a>(pub &'a str, pub usize);
 impl uDisplay for Left<'_> {
     fn fmt<W: uWrite + ?Sized>(&self, f: &mut Formatter<'_, W>) -> Result<(), W::Error> {
         f.write_str(self.0)?;
-        pad(f, self.1.saturating_sub(self.0.len()), ' ')
+        pad(f, self.1.saturating_sub(self.0.len()))
     }
 }
 
@@ -199,7 +251,7 @@ impl uDisplay for Left<'_> {
 pub struct Right<'a>(pub &'a str, pub usize);
 impl uDisplay for Right<'_> {
     fn fmt<W: uWrite + ?Sized>(&self, f: &mut Formatter<'_, W>) -> Result<(), W::Error> {
-        pad(f, self.1.saturating_sub(self.0.len()), ' ')?;
+        pad(f, self.1.saturating_sub(self.0.len()))?;
         f.write_str(self.0)
     }
 }
@@ -231,9 +283,11 @@ mod tests {
         assert_eq!(v!(b, "{}", Clock(5, false)), b"00:05");
         assert_eq!(v!(b, "{} {} {}", Plus(12), Plus(-12), Plus(0)), b"+12 -12 +0");
         assert_eq!(v!(b, "{}", i32::MIN), b"-2147483648");
-        assert_eq!(v!(b, "{:x} {:04x} {:06X}", 255u32, 255u32, 0xEF4015u32), b"ff 00ff EF4015");
+        assert_eq!(v!(b, "{} {} {}", Hex::small(255), Hex::caps(255, 4), Hex::caps(0xEF4015, 6)), b"ff 00FF EF4015");
+        assert_eq!(v!(b, "{} {} {}", Hex::small(0), Hex::small(u32::MAX), Hex::caps(0, 8)), b"0 ffffffff 00000000");
+        assert_eq!(v!(b, "{} {} {} {}", Zero(u32::MAX, 3), Zero(0, 0), Wide(0, 3), Wide(1234, 2)), b"4294967295 0   0 1234");
         assert_eq!(v!(b, "{}|{}|", Left("ab", 4), Right("ab", 4)), b"ab  |  ab|");
-        assert_eq!(v!(b, "{:08X}", 0x1234_ABCDu32), b"1234ABCD");
+        assert_eq!(v!(b, "{}", Hex::caps(0x1234_ABCD, 8)), b"1234ABCD");
         assert_eq!(v!(b, "{}{}", Bytes(b"P\xFFx"), Ch(b'C')), b"P?xC");
         let mut small = Buf::<4>::new();
         assert_eq!(v!(small, "{}", "abcdefgh"), b"abcd"); // truncation

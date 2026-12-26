@@ -6,6 +6,7 @@
 //! The same op keeps a dry-only radio's chips out of transmit (`ferrite_radio::dry::Held`, zero-sized elsewhere).
 
 use bk4829::{reg, Bus};
+use uradio_bus::Delay;
 
 /// The registers kept: settings only, whose value is all a write does. REG_47, the audio route, is written for
 /// each tuned chip on every receive tick (10 ms): about 75 us a write on the bus at its fixed speed.
@@ -33,13 +34,29 @@ fn count(i: usize) {
 #[cfg(not(feature = "bench"))]
 fn count(_: usize) {}
 
-/// A chip's bus through its shadow.
-pub(super) struct Shadowed<'a, B: Bus> {
-    pub(super) bus: B,
-    pub(super) shadow: &'a mut Shadow,
+/// One chip's bus through its shadow. The wires are one pair for both chips, but each chip has its own `ThreeWire`
+/// (the same pins; the speed and the read alignment are all it keeps), so a chip is one pointer wherever the task
+/// passes it, not three put together at each of its 90 uses.
+pub(super) struct ChipBus {
+    pub(super) wire: super::Wire,
+    pub(super) cs: super::Out,
+    pub(super) shadow: Shadow,
 }
 
-impl<B: Bus> Bus for Shadowed<'_, B> {
+impl ChipBus {
+    /// Both chips on `wire`, not found yet.
+    pub(super) fn both(wire: super::Wire) -> [bk4829::Bk4829<Self>; 2] {
+        let chip = |wire, n: usize| bk4829::Bk4829::new(ChipBus { wire, cs: super::Out(super::BK_CS[n]), shadow: Shadow::default() });
+        [chip(wire.clone(), 0), chip(wire, 1)]
+    }
+
+    /// The chip looked for ([`super::ThreeWire::detect`]): it answered.
+    pub(super) fn detect(&mut self) -> bool {
+        self.wire.detect(&mut self.cs).is_some()
+    }
+}
+
+impl Bus for ChipBus {
     fn write(&mut self, r: u8, value: u16) {
         // A dry-only radio (the RM-08): REG_30's transmit enables never reach the chip (`ferrite_radio::dry`). Every
         // register write, the Radio task's and the bench's, comes through here. Nothing on a radio that keys.
@@ -54,17 +71,17 @@ impl<B: Bus> Bus for Shadowed<'_, B> {
             self.shadow.0[i] = Some(value);
         }
         count(1);
-        self.bus.write(r, value)
+        self.wire.write(&mut self.cs, r, value)
     }
     fn read(&mut self, r: u8) -> u16 {
         count(0);
-        let v = self.bus.read(r);
+        let v = self.wire.read(&mut self.cs, r);
         if ferrite_radio::dry::ON {
             return self.shadow.1.read(r, v);
         }
         v
     }
     fn delay_us(&mut self, us: u32) {
-        self.bus.delay_us(us)
+        super::BusyDelay.delay_us(us)
     }
 }

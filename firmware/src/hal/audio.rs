@@ -116,6 +116,7 @@ fn reload(hz: u32) -> u32 {
 /// been through [`super::adc::init`].
 pub fn capture_start() {
     CAPTURING.store(true, Relaxed);
+    crate::board::capture_gate(); // the RM-08's audio gate (nothing on the RT-950)
     pin(GPIOA, 2).config(Mode::Analog);
     critical_section::with(|_| modify(CRM_AHBEN, 0, CRM_AHB_DMA1)); // beside DMA2's users (`dma2_use`)
     super::modify_shared(CRM_APB1EN, 0, CRM_APB1_TMR4);
@@ -149,6 +150,7 @@ pub fn capture_start() {
 /// Capture off: the timer stopped, ADC1 back to software triggers, DMA off.
 pub fn capture_stop() {
     CAPTURING.store(false, Relaxed);
+    crate::board::capture_gate();
     wr(TMR4 + TMR_CTRL1, 0);
     irq::disable(IRQ_ADC_DMA);
     modify(ch(DMA1, 1) + CH_CTRL, DMA_EN, 0);
@@ -195,7 +197,7 @@ pub fn play_start() {
     pin(GPIOA, 4).config(Mode::Analog);
     dma2_use(DMA2_PLAY, true);
     super::modify_shared(CRM_APB1EN, 0, CRM_APB1_TMR6 | CRM_APB1_DAC);
-    modify(CRM_APB1RST, CRM_APB1_DAC, 0);
+    super::modify_shared(CRM_APB1RST, CRM_APB1_DAC, 0);
     let c = ch(DMA2, 3);
     wr(c + CH_CTRL, 0);
     wr(DMA2 + DMA_CLR, flags(3));
@@ -205,7 +207,7 @@ pub fn play_start() {
     wr(c + CH_CTRL, DMA_DTD_M2P | DMA_MINCM | DMA_LM | DMA_PWIDTH_16 | DMA_MWIDTH_16 | DMA_CHPL_HIGH | DMA_HDTIEN | DMA_FDTIEN);
     modify(c + CH_CTRL, 0, DMA_EN);
     // DAC1: channel 2 (the PA drive, `hal::pa`) left exactly as it is.
-    modify(DAC_CTRL, !DAC_CTRL_CH2_MASK, DAC_CTRL_EN1 | DAC_CTRL_TEN1 | DAC_CTRL_TSEL1_TMR6 | DAC_CTRL_D1OBDIS | DAC_CTRL_D1DMAEN);
+    super::modify_shared(DAC_CTRL, !DAC_CTRL_CH2_MASK, DAC_CTRL_EN1 | DAC_CTRL_TEN1 | DAC_CTRL_TSEL1_TMR6 | DAC_CTRL_D1OBDIS | DAC_CTRL_D1DMAEN);
     wr(TMR6 + TMR_CTRL1, 0);
     wr(TMR6 + TMR_DIV, 0);
     wr(TMR6 + TMR_PR, reload(DAC_HZ) - 1);
@@ -225,7 +227,7 @@ pub fn play_stop() {
     // PWR-23: DAC channel 1 off (it was left on at mid-scale); channel 2, the PA drive (`hal::pa`), untouched.
     // DMA2 off unless the screen light's dither still uses it; TMR6 was stopped above (a beep starts it, clock
     // included, again).
-    modify(DAC_CTRL, DAC_CTRL_D1DMAEN | DAC_CTRL_TEN1 | DAC_CTRL_EN1, 0);
+    super::modify_shared(DAC_CTRL, DAC_CTRL_D1DMAEN | DAC_CTRL_TEN1 | DAC_CTRL_EN1, 0);
     dma2_use(DMA2_PLAY, false);
     super::modify_shared(CRM_APB1EN, CRM_APB1_TMR6, 0);
 }
@@ -237,18 +239,20 @@ pub fn dac_isr() {
     DAC_HALF.signal(if sts & half_flag(3) != 0 { 0 } else { 1 });
 }
 
+/// The longest a software conversion is waited for: it takes about 65 us (one capture sample's more).
+const READ_MS: u32 = 10;
+
 /// One conversion through the preempted group (software read while the capture runs): 12 bits, 0 if the ADC
-/// doesn't answer within about 1 s.
+/// doesn't answer within [`READ_MS`] (SAFE-8.5: was 1 s a read, and the Radio task's temperature and battery reads,
+/// eight and more in a row above thread mode, then outlasted the watchdog).
 pub fn read_preempted(chan: u32) -> u16 {
     wr(ADC_PSQ, (chan & 0x1F) << 15);
     super::modify_shared(ADC_CTRL2, 7 << 12, ADC_CTRL2_PCTESEL_SW | ADC_CTRL2_PCTEN);
     modify(ADC_STS, ADC_STS_PCCE, 0);
     super::modify_shared(ADC_CTRL2, 0, ADC_CTRL2_PCSWTRG);
-    let start = super::time::cycles();
-    while rd(ADC_STS) & ADC_STS_PCCE == 0 {
-        if super::time::cycles().wrapping_sub(start) > super::clock::sysclk_hz() {
-            return 0;
-        }
+    let budget = super::clock::sysclk_hz() / 1000 * READ_MS;
+    if !ferrite_core::clocktree::wait_cycles(&mut super::time::cycles, budget, &mut || rd(ADC_STS) & ADC_STS_PCCE != 0) {
+        return 0;
     }
     modify(ADC_STS, ADC_STS_PCCE, 0);
     (rd(ADC_PDT1) & 0xFFF) as u16

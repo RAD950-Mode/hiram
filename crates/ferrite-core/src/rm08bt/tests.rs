@@ -16,7 +16,9 @@ struct Bench {
 
 impl Bench {
     fn new() -> Self {
-        Bench { bt: Bt::new(), now: 1_000, sent: vec![], powered: false, route: false, want: true }
+        let mut bt = Bt::new();
+        bt.set_use(Use::Headset);
+        Bench { bt, now: 1_000, sent: vec![], powered: false, route: false, want: true }
     }
     fn apply(&mut self, o: Out) {
         if let Some(p) = o.power {
@@ -62,6 +64,9 @@ impl Bench {
         assert!(b.powered);
         b.rx(b"+IM_BT_EMITTER\r\n+IM_BLE_MASTER\r\n");
         b.run(10);
+        assert_eq!(b.last(), b"AT+SLEEP=0\r\n", "as stock, and no role: they are right");
+        b.rx(b"OK\r\n");
+        b.run(20);
         assert_eq!(b.last(), b"AT+GMR\r\n");
         b.rx(b"+VERSION:KDH_BT_V1.2\r\nOK\r\n");
         b.run(20);
@@ -145,6 +150,7 @@ fn stays_off_until_asked() {
 #[test]
 fn start_up_sends_only_the_version() {
     let mut b = Bench::new();
+    b.bt.set_use(Use::Data);
     b.run(10);
     assert!(b.powered);
     assert_eq!(b.bt.status().phase, Phase::Starting);
@@ -153,7 +159,7 @@ fn start_up_sends_only_the_version() {
     assert!(b.sent.is_empty());
     b.rx(b"+IM_BT_RECEIVER\r\n+IM_BLE_SLAVE\r\n");
     b.run(10);
-    // A receiver + slave module is left as it is: no AT+BT=, no AT+BLE=, no AT+SLEEP=.
+    // A receiver + slave module is left as it is: no AT+BT=, no AT+BLE=, and AT+SLEEP= is for headsets.
     assert_eq!(b.take(), vec![b"AT+GMR\r\n".to_vec()]);
     b.rx(b"+VERSION:KDH V1.2\r\nOK\r\n");
     b.run(2_000);
@@ -168,7 +174,8 @@ fn start_up_without_boot_lines() {
     let mut b = Bench::new();
     b.run(BOOT_MS + 20);
     assert_eq!(b.bt.status().phase, Phase::Ready);
-    assert_eq!(b.take(), vec![b"AT+GMR\r\n".to_vec()]);
+    // its roles aren't known: they are set
+    assert_eq!(b.take(), vec![b"AT+BT=EMITTER\r\n".to_vec()]);
 }
 
 #[test]
@@ -232,7 +239,7 @@ fn search_while_connected_disconnects_first_and_never_clears_pairings() {
 }
 
 #[test]
-fn role_only_by_hand() {
+fn role_by_hand() {
     let mut b = Bench::started();
     b.bt.ask(Req::Role(Role::Receiver), b.now).unwrap();
     b.run(10);
@@ -309,7 +316,7 @@ fn turned_off_powers_down_and_drops_the_route() {
 /// command from the read-only / audio set, and the audio route; Bluetooth PTT, BLE PTT buttons and accessory keys
 /// are counted and nothing else.
 #[test]
-fn bluetooth_ptt_never_keys() {
+fn bluetooth_ptt_sends_nothing_to_the_module() {
     let mut b = Bench::started();
     let mut outs = vec![];
     let feed = |b: &mut Bench, outs: &mut Vec<Out>, text: &[u8]| {
@@ -416,4 +423,203 @@ fn saved_device_connect_counts_and_gains() {
     b.rx(b"OK\r\n+IM_BT_DISCN\r\n");
     b.run(10);
     assert_eq!(b.take(), vec![b"AT+DISCN\r\n".to_vec(), b"AT+CONN=001122334455\r\n".to_vec()]);
+}
+
+/// The module as a data pipe (stock's data mode): only as classic receiver and BLE slave, with nothing asked of it;
+/// no request while a link uses it.
+#[test]
+fn data_pipe_only_as_receiver_and_slave() {
+    assert!(!Bench::started().bt.data(500), "emitter and master: headsets");
+    let mut bt = Bt::new();
+    bt.poll(0, true, None);
+    assert!(!bt.data(0), "starting");
+    bt.poll(10, true, Some(b"+IM_BT_RECEIVER"));
+    let o = bt.poll(20, true, Some(b"+IM_BLE_SLAVE"));
+    assert_eq!(o.send, Some(Cmd::Version));
+    assert!(!bt.data(20), "the version query is out");
+    bt.poll(30, true, Some(b"+VERSION:X"));
+    assert!(!bt.data(30), "its OK is still to come");
+    bt.poll(32, true, Some(b"OK"));
+    assert!(!bt.data(40) && bt.data(20 + PIPE_AFTER_MS));
+    bt.set_link(true);
+    assert!(refused(bt.status(), Req::Version).is_some() && refused(bt.status(), Req::Search).is_some());
+    bt.set_link(false);
+    bt.ask(Req::Version, 40).unwrap();
+    assert!(!bt.data(200), "a command waits");
+}
+
+/// A phone that connects at once has the pipe before the version query: no answer, and the module isn't restarted.
+#[test]
+fn unanswered_version_leaves_the_pipe_on() {
+    let mut bt = Bt::new();
+    bt.poll(0, true, None);
+    bt.poll(10, true, Some(b"+IM_BT_RECEIVER"));
+    bt.poll(20, true, Some(b"+IM_BLE_SLAVE"));
+    let mut sent = 1;
+    for t in (30..4000).step_by(10) {
+        let o = bt.poll(t, true, None);
+        assert_eq!(o.power, None);
+        sent += o.send.is_some() as u32;
+    }
+    assert_eq!((sent, bt.status().restarts, bt.data(4000)), (TRIES as u32, 0, true));
+}
+
+/// The pipe takes out the module's own lines and nothing else.
+#[test]
+fn pipe_drops_only_the_modules_lines() {
+    let run = |parts: &[(u32, &[u8])]| {
+        let (mut p, mut got) = (Pipe::new(), Vec::new());
+        let mut end = 0;
+        for &(t, bytes) in parts {
+            for &b in bytes {
+                p.push(b, t, &mut |b| got.push(b));
+            }
+            end = t;
+        }
+        p.idle(end + PIPE_HOLD_MS, &mut |b| got.push(b));
+        got
+    };
+    assert_eq!(run(&[(0, b"+IM_BLE_CONN\r\nhello")]), b"hello");
+    assert_eq!(run(&[(0, b"abc+IM_x\r\n")]), b"abc+IM_x\r\n", "in the middle of data: not the module's");
+    assert_eq!(run(&[(0, b"+5\r+I")]), b"+5\r+I");
+    assert_eq!(run(&[(0, b"+IM"), (50, b"_x")]), b"+IM_x", "typed slowly");
+    assert_eq!(run(&[(0, b"+IM_BLE"), (200, b"data")]), b"data", "a cut line doesn't swallow what follows");
+    let all: Vec<u8> = (0..=255).collect();
+    assert_eq!(run(&[(0, &all)]), all);
+}
+
+/// LINK-36.3: MENU 0 3 9 7. A module left as a phone's data pipe becomes a headset's transmitter, and back: started again
+/// (never a command into a phone's connection), its roles set only where they differ, as stock.
+#[test]
+fn another_use_restarts_and_sets_the_roles() {
+    let mut b = Bench::new();
+    b.bt.set_use(Use::Data);
+    b.run(10);
+    b.rx(b"+IM_BT_RECEIVER\r\n+IM_BLE_SLAVE\r\n");
+    b.run(20);
+    assert_eq!(b.take(), vec![b"AT+GMR\r\n".to_vec()], "right already: no role goes");
+    b.rx(b"+VERSION:V1\r\nOK\r\n");
+    b.run(200);
+    assert!(b.bt.data(b.now));
+    assert_eq!(b.bt.ask(Req::Search, b.now), Err("set 0 3 9 7 to Headset"));
+    b.bt.set_link(true);
+
+    b.bt.set_use(Use::Headset);
+    b.run(10);
+    assert!(!b.powered && !b.bt.data(b.now), "off first: the phone is let go");
+    b.run(600);
+    assert!(b.powered);
+    assert!(b.take().is_empty(), "nothing went to the phone");
+    b.bt.set_link(false);
+    b.rx(b"+IM_BT_RECEIVER\r\n+IM_BLE_SLAVE\r\n");
+    for want in [&b"AT+BT=EMITTER\r\n"[..], b"AT+BLE=MASTER\r\n", b"AT+SLEEP=0\r\n", b"AT+GMR\r\n"] {
+        b.run(20);
+        assert_eq!(b.take(), vec![want.to_vec()]);
+        b.rx(b"OK\r\n");
+    }
+    b.run(20);
+    assert_eq!((b.bt.status().role, b.bt.status().ble), (Some(Role::Emitter), Some(BleRole::Master)));
+    assert!(b.bt.ask(Req::Search, b.now).is_ok());
+    assert_eq!(b.bt.status().restarts, 0, "not counted as a module that stopped answering");
+    b.run(1000);
+    assert!(!b.bt.data(b.now), "no pipe while it is for headsets");
+
+    b.bt.set_use(Use::Data);
+    b.run(700);
+    b.take();
+    b.rx(b"+IM_BT_EMITTER\r\n+IM_BLE_MASTER\r\n");
+    for want in [&b"AT+BT=RECEIVER\r\n"[..], b"AT+BLE=SLAVE\r\n", b"AT+GMR\r\n"] {
+        b.run(20);
+        assert_eq!(b.take(), vec![want.to_vec()]);
+        b.rx(b"OK\r\n");
+    }
+    b.run(200);
+    assert!(b.bt.data(b.now), "a pipe again");
+}
+
+/// Picked while the module is off: nothing starts, and the next start has the roles.
+#[test]
+fn another_use_while_off_starts_nothing() {
+    let mut b = Bench::new();
+    b.want = false;
+    b.bt.set_use(Use::Data);
+    b.run(2000);
+    assert!(!b.powered && b.sent.is_empty());
+}
+
+/// `bt name`: whatever the module says to `AT+NAME?` is shown as it came.
+#[test]
+fn the_name_question() {
+    let mut b = Bench::started();
+    b.bt.ask(Req::Name, b.now).unwrap();
+    b.run(10);
+    assert_eq!(b.take(), vec![b"AT+NAME?\r\n".to_vec()]);
+    b.rx(b"+NAME:walkie-talkie\r\nOK\r\n");
+    assert_eq!(b.bt.status().version(), b"+NAME:walkie-talkie");
+    b.run(3000);
+    assert!(b.take().is_empty());
+}
+
+/// LINK-36.4: a headset's PTT keys the radio only with 0 3 9 8 on, a headset there, and a press that began after it
+/// connected; a headset that goes away, or the module off or for a phone, lets go at once.
+#[test]
+fn a_headsets_ptt_keys_only_when_allowed() {
+    use crate::stuck::{PTT_A, PTT_B};
+    let mut b = Bench::started();
+    b.bt.ptt_lines(true, true);
+    assert_eq!(b.bt.ptt_keys(true), 0, "nothing connected: the lines mean nothing");
+    b.rx(b"+IM_BT_CONN\r\n");
+    b.bt.ptt_lines(true, true);
+    assert_eq!(b.bt.ptt_keys(true), 0, "low since before it connected: not a press");
+    b.bt.ptt_lines(false, false);
+    assert_eq!(b.bt.ptt_keys(true), 0);
+    b.bt.ptt_lines(true, false);
+    assert_eq!((b.bt.ptt_keys(true), b.bt.ptt_keys(false)), (PTT_A, 0));
+    b.bt.ptt_lines(false, true);
+    assert_eq!((b.bt.ptt_keys(true), b.bt.ptt_keys(false)), (PTT_B, 0));
+    b.rx(b"+IM_BT_DISCN\r\n");
+    assert_eq!(b.bt.ptt_keys(true), 0, "out of range while held: let go");
+    b.rx(b"+IM_BT_CONN\r\n");
+    b.bt.ptt_lines(false, true);
+    assert_eq!(b.bt.ptt_keys(true), 0, "back, still held: a new press is needed");
+
+    // A PTT button without audio (BLE) counts as stock has it.
+    let mut b = Bench::started();
+    b.rx(b"+IM_BLEPTT_CONN\r\n");
+    b.bt.ptt_lines(false, false);
+    b.bt.ptt_lines(true, false);
+    assert_eq!(b.bt.ptt_keys(true), PTT_A);
+    // Switched to a phone while held.
+    b.bt.set_use(Use::Data);
+    assert_eq!(b.bt.ptt_keys(true), 0);
+
+    let mut b = Bench::started();
+    b.rx(b"+IM_BT_CONN\r\n");
+    b.bt.ptt_lines(false, false);
+    b.bt.ptt_lines(true, false);
+    assert_eq!(b.bt.ptt_keys(true), PTT_A);
+    b.want = false;
+    b.run(20);
+    b.bt.ptt_lines(true, false);
+    assert_eq!(b.bt.ptt_keys(true), 0, "Bluetooth off");
+}
+
+/// LINK-36.4: PC8 is the headset's PTT line and, for a key-up with the hand mic, the radio's own output: never driven
+/// for a transmission the headset started, or its release would never be seen.
+#[test]
+fn the_ptt_line_is_never_held_over_the_headsets_own_press() {
+    let mut h = PttHold::default();
+    // the hand mic, headset connected: held for the whole key-up
+    assert!(!h.turn(false, true, 0));
+    assert!(h.turn(true, true, 0));
+    assert!(!h.turn(false, true, 0));
+    // no headset audio: never
+    assert!(!h.turn(true, false, 0));
+    assert!(!h.turn(false, false, 0));
+    // the headset's press: not held, nor in the moment between its release and the unkey
+    assert!(!h.turn(false, true, 1));
+    assert!(!h.turn(true, true, 1));
+    assert!(!h.turn(true, true, 0));
+    assert!(!h.turn(false, true, 0));
+    assert!(h.turn(true, true, 0), "the next one is the hand mic's");
 }

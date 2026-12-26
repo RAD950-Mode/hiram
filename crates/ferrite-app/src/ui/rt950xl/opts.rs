@@ -27,7 +27,7 @@ pub(super) fn render(this: Options, app: &mut App, lcd: &mut impl Panel, cx: &Cx
             _ => b"",
         }
     };
-    options_page(app, lcd, all.iter().map(|(l, a, _)| (l.as_bytes(), right(a))), this.row);
+    options_page(app, lcd, &mut all.iter().map(|(l, a, _)| (l.as_bytes(), right(a))), this.row);
     let (label, _, help) = all[this.row as usize % all.len()];
     if this.confirm {
         let mut q = Buf::<32>::new();
@@ -40,7 +40,7 @@ pub(super) fn render(this: Options, app: &mut App, lcd: &mut impl Panel, cx: &Cx
         p.push(b" MENU");
         // under the rows and "0 Full menu": six or seven rows push it down
         // under the rows and "0 Full menu", reaching down to the hint bar
-        let y = (w::SBAR_H + ROW_H * (all.len() as i32 + 1) + 3).max(opts_help_y(5));
+        let y = (w::SBAR_H + row_h(all.len()) * (all.len() as i32 + 1) + 3).max(opts_help_y(5));
         let h = w::HINT_Y - 2 - y;
         match all[this.row as usize % all.len()].1 {
             Act::Open(Dest::AprsTraffic) if bad.0 > 0 => {
@@ -55,16 +55,21 @@ pub(super) fn render(this: Options, app: &mut App, lcd: &mut impl Panel, cx: &Cx
 
 /// An options page's rows, the one style (MENU-25): numbered 1-n with their values, the selected one
 /// highlighted, then "0 Full menu".
-pub(crate) fn options_page<'a>(app: &mut App, lcd: &mut impl Panel, rows: impl Iterator<Item = (&'a [u8], &'a [u8])>, sel: u8) {
+#[inline(never)]
+pub(crate) fn options_page<'a>(app: &mut App, lcd: &mut impl Panel, rows: &mut dyn ExactSizeIterator<Item = (&'a [u8], &'a [u8])>, sel: u8) {
+    let h = row_h(rows.len());
     let mut n = 0;
     for (i, (name, value)) in rows.enumerate() {
         let r = Row { num: Some(i as u8 + 1), name, value, dot: false, selected: i as u8 == sel, grey: false };
-        app.menu_row(lcd, i, w::SBAR_H + ROW_H * i as i32, ROW_H, &r);
+        app.menu_row(lcd, i, w::SBAR_H + h * i as i32, h, &r);
         n = i + 1;
     }
     let r = Row { num: Some(0), name: b"Full menu", value: b">", dot: false, selected: false, grey: false };
-    app.menu_row(lcd, n, w::SBAR_H + ROW_H * n as i32, ROW_H, &r);
+    app.menu_row(lcd, n, w::SBAR_H + h * n as i32, h, &r);
 }
 
-/// An options page's rows: 22 px (the RT-950's 25), so the help under nine has two lines.
-const ROW_H: i32 = 22;
+/// The height of a page's `rows` rows and "0 Full menu": 22 px (the RT-950's 25), and 20 with nine (the APRS list), so
+/// the help under them keeps its two lines and the page's path.
+fn row_h(rows: usize) -> i32 {
+    if rows > 8 { 20 } else { 22 }
+}

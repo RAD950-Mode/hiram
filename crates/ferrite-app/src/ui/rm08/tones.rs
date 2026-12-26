@@ -13,6 +13,9 @@ use ferrite_ui::widgets as w;
 
 /// [`Tones`]'s drawing.
 pub(super) fn render(this: Tones, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
+    // the two pages' rows, pickers and notes are in different places: a page starts from blank (the other's showed
+    // around this one's)
+    app.new_page(lcd, this.row as u32 / 2 + 1);
     app.editor_head(lcd, cx);
     let (rx, tx) = (get(app, true), get(app, false));
     let page = this.row / 2;
@@ -53,10 +56,10 @@ pub(super) fn render(this: Tones, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         // (the short screen's starts under the modes' chips, which end 3 px under PY - 6)
         ferrite_ui::canvas::banded(lcd, PX, PY - if w::SHORT { 3 } else { 6 }, 160, if LARGE { 61 } else if w::SHORT { 59 } else { 72 }, BG, |lcd| {
             if m == 0 {
-                w::field(lcd, PX, 160, PY, PY + 3 * PH, PY + 31, b"No tone", const { &w::st(&BODY, DIM, BG, Align::Center) });
+                w::field(lcd, PX, 160, PY, PY + 3 * PH, PY + 34, b"No tone", const { &w::st(&BODY, DIM, BG, Align::Center) });
             } else {
                 let (lo, n) = mode_range(m);
-                picker(lcd, PX, PY, 160, 3, PH, tone_index(t) - lo, n, |i, b| text(tone_at(lo + i), b), BG);
+                picker(lcd, PX, PY, 160, 3, PH, tone_index(t) - lo, n, &|i, b| text(tone_at(lo + i), b), BG);
             }
         });
     }
@@ -105,7 +108,7 @@ pub(crate) const VX: (i32, i32, i32) = if LARGE { (104, 74, 124) } else { (84, 5
 #[inline(always)]
 pub(crate) fn side_note(lcd: &mut impl Panel, s: &[u8], c: u16) {
     ferrite_ui::canvas::banded(lcd, SIDE_X, PY - 2, W - 8 - SIDE_X, 50 + 10 * LARGE as i32, BG, |lcd| {
-        crate::screens::parts::wrap(lcd, SIDE_X, W - 8 - SIDE_X, PY + 12 + 2 * LARGE as i32, 16 + 3 * LARGE as i32, 3, s, &BODY, c, BG);
+        crate::screens::parts::wrap(lcd, SIDE_X, W - 8 - SIDE_X, PY + 12 + 3 * LARGE as i32, 16 + 3 * LARGE as i32, 3, s, &BODY, c, BG);
     });
 }
 
@@ -122,7 +125,7 @@ pub(crate) fn render_ch(this: Tones, app: &mut App, lcd: &mut impl Panel, _cx: &
             ferrite_ui::canvas::banded(lcd, 6, y, W - 12, RH, BG, |lcd| {
                 lcd.fill_r(6, y, W - 12, RH, 2, bg);
                 w::field(lcd, 14, VX.0 - 14, y + 2, y + RH - 3, y + RH / 2 + BODY_MID, label.as_bytes(), &w::st(&BODY, if f { BLUE } else { SUB }, bg, Align::Left));
-                w::field(lcd, VX.0, W - 6 - VX.0, y + 2, y + RH - 3, y + RH / 2 + BODY_MID, name.as_bytes(), &w::st(&BODY_B, TEXT, bg, Align::Left));
+                w::field(lcd, VX.0 + 8, W - 14 - VX.0, y + 2, y + RH - 3, y + RH / 2 + BODY_MID, name.as_bytes(), &w::st(&BODY_B, TEXT, bg, Align::Left));
                 if f {
                     w::knob_mark(lcd, 14 + text4_width(label.as_bytes(), &BODY) + 4, y + RH / 2 - 7, BLUE, bg);
                 }
@@ -133,7 +136,7 @@ pub(crate) fn render_ch(this: Tones, app: &mut App, lcd: &mut impl Panel, _cx: &
     let (v, n) = ch_value(app, this.row);
     let end = this.row == 2;
     if app.dirty(R_SUB, Mix::new().h(&1u8).h(&this.row).h(&v).get()) {
-        picker(lcd, PX, CY, 160, if w::SHORT { 3 } else { 5 }, PH, v as i32, n as i32, |i, b| b.set(if end { END_TONES[i as usize] } else { TAILS[i as usize] }.as_bytes()), BG);
+        picker(lcd, PX, CY, 160, if w::SHORT { 3 } else { 5 }, PH, v as i32, n as i32, &|i, b| b.set(if end { END_TONES[i as usize] } else { TAILS[i as usize] }.as_bytes()), BG);
     }
     if app.dirty(R_NOTE, Mix::new().h(&1u8).h(&end).get()) {
         // the radio's own setting for this row: End tone 0 8 4, Tail removal 0 8 8 2
@@ -144,5 +147,5 @@ pub(crate) fn render_ch(this: Tones, app: &mut App, lcd: &mut impl Panel, _cx: &
             w::field(lcd, 8, W - 16, 216, 233, 229, note, const { &w::st(&BODY, DIM, BG, Align::Center) });
         }
     }
-    app.help_txt(lcd, HELP.0, HELP.1, txt!("This channel's end tone and tail removal."), b"MENU 4");
+    app.help_txt(lcd, HELP.0, HELP.1, txt!("This channel's end tone and tail removal.", rm08 = "Its end tone and tail.", xl = "This channel's end tone and tail."), b"MENU 4");
 }

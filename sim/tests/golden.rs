@@ -95,11 +95,29 @@ fn check(name: &str, px: &[u32]) -> Option<String> {
     Some(format!("{name}: {changed} pixels differ (see {})", out.display()))
 }
 
-/// A screen of the jump list on a fresh radio, a second after it opened.
+/// A screen of the jump list on a fresh radio, a second after it opened. Four of them need more than opening: the
+/// emergency prompt (TX-3) lasts 5 s from a refused PTT, the squelch (SQL-10) as long as SIDE1 is held, the alert
+/// (WX-5) is about a warning heard, and HF mode loads its patch first.
 fn shot_jump(i: usize) -> Vec<u32> {
     let mut r = Radio::new();
-    r.sim.jump(i);
-    r.wait(1000);
+    let name = jump_names().nth(i).unwrap();
+    let is = |n: &str| name.split_once(' ').is_some_and(|(_, t)| t == n);
+    if is("Emergency frequency") {
+        // simplex, and Extend TX on: a distress beacon's 406.025 asks instead of being refused as out of band
+        r.run("hold 7; knob -2; press OK; wait 300ms");
+        r.sim.app_mut().set_region(Some(ferrite_core::txplan::Region::Canada), true);
+        r.sim.app_mut().set_vfo(0, 40_602_500);
+        r.run("home; wait 500ms; down PTT; wait 100ms; up PTT; wait 1s; expect screen \"Emergency frequency\"");
+    } else if is("Squelch") {
+        // B, idle: the noise floor read (with a station on it: `squelch_with_a_station_fits`)
+        r.run("press SLOT; down SIDE1; wait 300ms; knob 1; wait 1s; expect screen \"Squelch\"");
+    } else if is("Alert") {
+        r.event(Event::Alert);
+        r.wait(1000).expect_screen("Alert");
+    } else {
+        r.sim.jump(i);
+        r.wait(if is("HF mode") { 9000 } else { 1000 });
+    }
     r.sim.screen_rgb()
 }
 
@@ -115,6 +133,38 @@ fn shot_home(layout: u8, theme: u8, color: u8) -> Vec<u32> {
     r.home();
     r.wait(1000);
     r.sim.screen_rgb()
+}
+
+/// Every file in this UI's golden folder is one a test here writes: a renamed or dropped picture otherwise stays, and is
+/// reviewed as if it were the screen. The names come from this file's own calls of [`check`], a `{..}` in them any text.
+#[test]
+fn every_golden_has_its_test() {
+    let me = include_str!("golden.rs");
+    let mut known: Vec<String> = jump_names().enumerate().map(|(i, n)| format!("{:03}-{}", i, slug(&n))).collect();
+    let mut globs: Vec<Vec<&str>> = Vec::new();
+    for line in me.lines().filter(|l| l.contains("check(") || l.contains("let name = ")) {
+        for lit in line.split('"').skip(1).step_by(2) {
+            if !lit.contains('{') {
+                known.push(lit.to_string());
+            } else if !lit.starts_with('{') {
+                globs.push(lit.split(['{', '}']).step_by(2).collect());
+            }
+        }
+    }
+    let fits = |n: &str, g: &[&str]| {
+        let Some(mut rest) = n.strip_prefix(g[0]) else { return false };
+        for part in &g[1..] {
+            let Some(at) = rest.find(part) else { return false };
+            rest = &rest[at + part.len()..];
+        }
+        g.last().is_none_or(|l| n.ends_with(l))
+    };
+    let stray: Vec<String> = std::fs::read_dir(golden_dir())
+        .unwrap()
+        .filter_map(|e| e.unwrap().file_name().into_string().unwrap().strip_suffix(".png").map(str::to_string))
+        .filter(|n| !known.contains(n) && !globs.iter().any(|g| fits(n, g)))
+        .collect();
+    assert!(stray.is_empty(), "goldens no test writes (delete them): {stray:?}");
 }
 
 /// Setup's pages (MENU 0 9 7 1, OK through them): each as reviewed, the owner card's (page 4) and the summary's
@@ -139,9 +189,16 @@ fn setup_pages_match_their_goldens() {
 fn every_screen_matches_its_golden() {
     let names: Vec<String> = jump_names().collect();
     let mut failures = Vec::new();
+    let home = shot_jump(0);
     for (i, n) in names.iter().enumerate() {
         let name = format!("{:03}-{}", i, slug(n));
-        failures.extend(check(&name, &shot_jump(i)));
+        let px = shot_jump(i);
+        // a screen that closed again before its picture: a golden of home says nothing about it
+        if i > 0 && px == home {
+            failures.push(format!("{name}: the picture is home, not the screen"));
+            continue;
+        }
+        failures.extend(check(&name, &px));
     }
     assert!(failures.is_empty(), "{} of {} screens changed:\n{}", failures.len(), names.len(), failures.join("\n"));
 }
@@ -194,9 +251,9 @@ fn no_text_is_cut_off() {
 fn help_pages_match_their_goldens() {
     let about = jump_names().position(|n| n.ends_with("About")).expect("About in the jump list");
     let mut failures = Vec::new();
-    // Ferrite XL: the key cards take pages in 16 px (◀▶ go through each card's parts): every page from System to
+    // the RM-08 and Ferrite XL: the key cards take pages in 16 px (◀▶ go through each card's parts): every page from System to
     // the self-test by its title, a part after the first numbered ("help-home-keys-2")
-    if ferrite_ui::fonts::LARGE && ferrite_ui::panel::W < ferrite_ui::panel::H {
+    if ferrite_ui::fonts::LARGE {
         let mut r = Radio::new();
         r.sim.jump(about);
         r.wait(200);
@@ -217,11 +274,7 @@ fn help_pages_match_their_goldens() {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
         return;
     }
-    let pages: &[&str] = if ferrite_core::model::MODEL.id == 2 {
-        &["system", "manual", "home-keys", "side-keys", "shortcuts", "menu-numbers"]
-    } else {
-        &["system", "manual", "home-keys", "side-keys", "shortcuts", "menu-numbers", "leds"]
-    };
+    let pages = ["system", "manual", "home-keys", "side-keys", "shortcuts", "menu-numbers", "leds"];
     for (i, name) in pages.iter().enumerate() {
         let mut r = Radio::new();
         r.sim.jump(about);
@@ -289,7 +342,11 @@ fn strip_beside_broadcast_matches_its_golden() {
     let mut r = Radio::new();
     r.event(Event::Layout);
     r.press(Key::Slot).event(Event::FmStation).wait(1000);
-    r.press(Key::Slot).press(Key::Slot).wait(2000);
+    // (back to A: over C, or straight there on a radio whose key goes round two slots)
+    while r.sim.app().active() != 0 {
+        r.press(Key::Slot);
+    }
+    r.wait(2000);
     if let Some(f) = check("bcast-strip", &r.sim.screen_rgb()) {
         panic!("{f}");
     }
@@ -355,9 +412,10 @@ fn boot_screen_matches_its_golden() {
 /// The same screen drawn twice from scratch is the same: the goldens can only change when the code does.
 #[test]
 fn shots_are_deterministic() {
-    assert_eq!(shot_jump(0), shot_jump(0));
-    let n = jump_names().count();
-    assert_eq!(shot_jump(n / 2), shot_jump(n / 2));
+    let names: Vec<_> = jump_names().collect();
+    for i in [0, names.len() / 2] {
+        assert_eq!(shot_jump(i), shot_jump(i));
+    }
 }
 
 /// CHAN-27 to CHAN-30: the zones page with location (B active on Repeaters: its chip, the places in the preview),
@@ -385,6 +443,38 @@ fn zones_page_matches_its_goldens() {
     failures.extend(check("zones-no-fix", &r.sim.screen_rgb()));
     r.press(Key::Up).press(Key::Up).wait(1000);
     failures.extend(check("zones-local-no-position", &r.sim.screen_rgb()));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// APRS-60: the map: both (the APRS list's Map), a channel picked, APRS alone from the heard list, the rings turned in
+/// so the one picked is beyond them, the channels, night red, crowded, and without a position; the APRS list with its row.
+#[test]
+fn map_matches_its_goldens() {
+    use ferrite_core::keys::Key;
+    let mut failures = Vec::new();
+    let mut r = Radio::new();
+    r.home();
+    r.menu("0 5 1").wait(1000);
+    r.hold(Key::Menu).press(Key::Up).wait(1000); // round to Map, the last row
+    failures.extend(check("map-list", &r.sim.screen_rgb()));
+    r.press(Key::Menu).wait(1000);
+    failures.extend(check("map-both", &r.sim.screen_rgb()));
+    r.press(Key::Right).press(Key::Right).press(Key::Right).press(Key::Right).wait(1000);
+    failures.extend(check("map-channel", &r.sim.screen_rgb()));
+    r.sim.app_mut().settings_mut().theme = ferrite_ui::theme::NIGHT_RED;
+    r.wait(1000);
+    failures.extend(check("map-night", &r.sim.screen_rgb()));
+    r.sim.app_mut().settings_mut().theme = ferrite_ui::theme::DAYLIGHT;
+    r.wait(1000);
+    failures.extend(check("map-daylight", &r.sim.screen_rgb()));
+    r.sim.app_mut().settings_mut().theme = ferrite_ui::theme::DARK;
+    r.press(Key::Exit).press(Key::Hash).knob(3).press(Key::Left).press(Key::Left).press(Key::Left).wait(1000);
+    failures.extend(check("map-beyond", &r.sim.screen_rgb()));
+    r.press(Key::Hash).wait(1000);
+    failures.extend(check("map-channels", &r.sim.screen_rgb()));
+    r.sim.app_mut().settings_mut().gps = ferrite_app::settings::GPS_OFF;
+    r.wait(1000);
+    failures.extend(check("map-no-position", &r.sim.screen_rgb()));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -486,6 +576,49 @@ fn message_card_matches_its_golden() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// APRS-61: Messages with the longest of everything: a 9-character callsign with a 12-character contact name, 67-character
+/// texts with and without spaces, each state of ours; the list, the conversation at its end, further up with a new
+/// message below, its options, and Delete chat asking.
+#[test]
+fn aprs_chat_matches_its_goldens() {
+    use ferrite_app::data::{Contact, Data, MsgState, Op};
+    use ferrite_core::keys::Key;
+    use ferrite_ui::text::Buf;
+    let mut failures = Vec::new();
+    let mut r = Radio::new();
+    let them = b"VE3ABC-10";
+    let long = b"Are you on the net tonight? I can bring a spare mast for Field Day!";
+    let solid = b"https://www.example.com/a/very/long/link/with/no/space/in/it/67char";
+    assert_eq!((long.len(), solid.len()), (67, 67));
+    {
+        let s = r.sim.store();
+        assert!(s.request(Op::SaveContact(Contact { call: Buf::from(them), name: Buf::from(b"Christopher.") })));
+        assert!(s.message_in(true, them, b"Hello from the hill", 9000));
+        assert!(s.message_in(false, them, b"Copy", 8000) && s.message_state(them, b"Copy", MsgState::Acked));
+        assert!(s.message_in(true, them, solid, 5000));
+        assert!(s.message_in(false, them, b"No link here, too long", 4000) && s.message_state(them, b"No link here, too long", MsgState::Failed));
+        assert!(s.message_in(true, them, long, 600));
+        assert!(s.message_in(true, b"VE7GPL-7", b"QRV on the island", 300) && s.message_in(true, b"VE7GPL-7", b"Until 4", 240));
+        assert!(s.message_in(false, them, long, 60) && s.message_state(them, long, MsgState::Retrying(5)));
+    }
+    r.menu("0 5 2").wait(500);
+    failures.extend(check("chat-list", &r.sim.screen_rgb()));
+    r.press(Key::Menu).wait(500);
+    assert_eq!(r.sim.screen_name(), "APRS chat");
+    failures.extend(check("chat-end", &r.sim.screen_rgb()));
+    r.press(Key::Up).wait(300);
+    r.press(Key::Up).wait(300);
+    assert!(r.sim.store().message_in(true, them, b"73", 0));
+    r.sim.app_mut().notify_message(them, b"73");
+    r.wait(500);
+    failures.extend(check("chat-new-below", &r.sim.screen_rgb()));
+    r.hold(Key::Menu).wait(500);
+    failures.extend(check("chat-options", &r.sim.screen_rgb()));
+    r.press(Key::Digit(3)).press(Key::Menu).wait(500);
+    failures.extend(check("chat-delete", &r.sim.screen_rgb()));
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// DEC-20.1: C's pager card, small (A active) and large (C active), after the fake system's first page; DEC-21's
 /// hint bar says "OK Pages".
 #[test]
@@ -551,6 +684,176 @@ fn acars_matches_its_goldens() {
     r.wait(1000);
     failures.extend(check("acars-squitter", &r.sim.screen_rgb()));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// States a person meets that opening a screen from the jump list doesn't show: warnings, errors, a long name, an empty
+/// list, a mode running. HOME-9 (a toast), KEY-14 (locked), SBAR-9 (the battery or supply low), TX-1.1 (half a minute
+/// into a transmission), SQL-9.2 (monitor), XB-2 and XB-19 (the crossband repeater refused, passing, and an alert's
+/// banner on it), SCAN-1 (a scan on a hit), CHAN-5 (a 16-character name in each layout and the browser), HF-14 and
+/// HF-20 (HF options; no SSB patch), HF-37 (HF mode's memories, one's editor, none), LINK-9 (a write part way), GPS-3 (no fix), APRS-18 (typing a message), SAT-17.1
+/// (a pass, before and while it's up), and empty lists on a radio just installed.
+#[test]
+fn states_match_their_goldens() {
+    use ferrite_app::chan::ChannelStore;
+    use ferrite_core::keys::Key;
+    let sat = jump_names().position(|n| n.ends_with("Satellites")).unwrap();
+    let gps = jump_names().position(|n| n.ends_with("GPS position")).unwrap();
+    let mut failures = Vec::new();
+    let mut shot = |name: &str, r: &Radio| failures.extend(check(&format!("state-{name}"), &r.sim.screen_rgb()));
+
+    for (name, script) in [
+        ("toast", "press SLOT; hold 9; press OK"),
+        ("locked", "hold HASH; wait 4s; press OK; wait 300ms"),
+        ("battery-low", "event battery; wait 1s"),
+        ("transmit-30s", "down PTT; wait 30s; expect screen \"Transmit\""),
+        ("monitor", "press SIDE1; wait 1s"),
+        ("crossband-passing", "event crossband; press HASH; wait 2s"),
+        ("crossband-alert", "event crossband; press HASH; wait 2s; event alert; wait 1s"),
+        ("crossband-one-chip", "press SLOT; press VM; type 14694; press OK; wait 500ms; event crossband; wait 1s"),
+        ("channel-editor", "press SLOT; hold SLOT; wait 1s; expect screen \"Channel editor\""),
+        ("hf-options", "menu 0 3 3; wait 9s; hold OK; wait 1s"),
+    ] {
+        let mut r = Radio::new();
+        r.run(script);
+        shot(name, &r);
+        if name == "transmit-30s" {
+            r.run("up PTT; wait 500ms");
+        }
+    }
+
+    let mut r = Radio::new();
+    r.run("press SIDE2; wait 500ms; expect screen \"Scan\"");
+    while !r.sim.radio().live.slots[0].squelch_open {
+        r.wait(20);
+    }
+    r.wait(500);
+    shot("scan-hit", &r);
+
+    let mut r = Radio::new();
+    r.sim.term_feed(b"\x1b"); // the terminal, from its menu
+    r.wait(200);
+    r.sim.term_feed(b"\r:ch 50 \"Westside Repeat1\" 146.94 zone=1\r");
+    r.wait(500).home();
+    r.press(Key::VfoMem).wait(300);
+    r.run("type 50; press OK; wait 1s");
+    for l in 0..3 {
+        shot(&format!("long-name-layout{l}"), &r);
+        r.event(Event::Layout);
+        r.home().wait(1000);
+    }
+    r.run("menu 0 2 1; press OK; wait 300ms");
+    for _ in 0..40 {
+        if r.has("Westside") {
+            break;
+        }
+        r.press(Key::Down);
+    }
+    r.wait(500);
+    shot("long-name-browser", &r);
+
+    // HF-37, EDIT-8: HF mode's memories on V/M, one's editor from ABC, and the list with none
+    let mut r = Radio::new();
+    r.run("menu 0 3 3; wait 9s; press VM; wait 500ms; expect screen \"Channel browser\"");
+    for n in (0..r.sim.store().count()).filter_map(|i| r.sim.store().by_number(i)).filter(|c| c.is_hf()).map(|c| c.num).collect::<Vec<_>>() {
+        assert!(r.sim.store().data().request(ferrite_app::data::Op::DeleteChannel(n)));
+    }
+    r.wait(500).expect_text("No HF memories");
+    shot("hf-memories-none", &r);
+    for (num, zone, rx, mode, name) in [(100, 0, 707_400, 3, "FT8 40 m"), (101, 1, 1_000_000, 2, "WWV"), (102, 1, 2_718_500, 1, "CB 19"), (103, 0, 2_960_000, 0, "10 m calling")] {
+        let mut c = ferrite_app::chan::channel(num, zone, rx, name, ferrite_app::slot::DEFAULT_CFG);
+        (c.cfg.mode, c.cfg.narrow) = (mode, mode == 1);
+        assert!(r.sim.store().put_with_position(c, None));
+    }
+    r.run("wait 500ms; press DOWN; press DOWN; wait 500ms");
+    shot("hf-memories", &r);
+    r.run("press SLOT; press OK; wait 500ms; expect screen \"Channel editor\"");
+    shot("hf-memory-editor", &r);
+
+    let mut r = Radio::new();
+    r.sim.device_mut().selftest.ssb_patch = false;
+    r.run("menu 0 3 3; wait 9s; expect screen \"HF mode\"");
+    shot("hf-no-ssb-patch", &r);
+
+    let mut r = Radio::new();
+    r.event(Event::LinkWrite).wait(400); // the fake link's 2 % a frame
+    r.expect_screen("Writing");
+    shot("writing-part-way", &r);
+
+    let mut r = Radio::new();
+    r.event(Event::Gps).event(Event::Gps); // fix, off, searching
+    r.sim.jump(gps);
+    r.wait(1000);
+    shot("gps-searching", &r);
+
+    let mut r = Radio::new();
+    r.run("menu 0 5 3; press OK; home; wait 3s");
+    r.sim.app_mut().select_slot(2);
+    r.run("down PTT; wait 300ms; up PTT; wait 300ms; expect screen \"Compose message\"; type 43; press DOWN; type 43; wait 1s");
+    shot("compose-typed", &r);
+
+    let mut r = Radio::new();
+    r.sim.jump(sat);
+    r.wait(1000).press(Key::Menu).wait(1000);
+    shot("sat-pass", &r);
+    r.press(Key::Exit).wait(500);
+    r.wait(64 * 60_000).press(Key::Menu).wait(1000); // the ISS up
+    shot("sat-pass-up", &r);
+    r.press(Key::Digit(0)).wait(1000);
+    shot("sat-pointing", &r);
+
+    #[cfg(feature = "radio-rm08")]
+    {
+        // MENU 0 7 3 5: the drive view, on
+        let mut r = Radio::new();
+        r.menu("0 7 3 5").knob(1).wait(300);
+        r.expect_text("Always").home().wait(1000);
+        shot("drive-view", &r);
+        // SBAR-9.4: the supply very low, in red (the RT-950's battery is in Low Power Mode by then)
+        let mut r = Radio::new();
+        r.event(Event::Battery).event(Event::Battery).wait(1000);
+        shot("supply-very-low", &r);
+    }
+
+    let mut r = Radio::blank();
+    r.run("press HASH; press OK; wait 1s; home; wait 4s");
+    shot("new-radio-home", &r);
+    for (name, title) in [("empty-zones", "Zones"), ("empty-messages", "APRS messages"), ("empty-event-log", "Event log"), ("empty-waypoints", "Waypoints")] {
+        r.sim.jump(jump_names().position(|n| n.ends_with(title)).unwrap());
+        r.wait(1000);
+        shot(name, &r);
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// SQL-12: squelch from home while a station is heard: "Noise floor -121 dBm, signal +28 dB" and "Open: you hear it"
+/// fit whole (the drop checks the cuts).
+#[test]
+fn squelch_with_a_station_fits() {
+    let mut r = Radio::new();
+    r.run("press SLOT; wait 15s; down SIDE1; wait 300ms; knob 1");
+    while !r.sim.radio().live.slots[1].squelch_open {
+        r.wait(20);
+    }
+    r.wait(1000).expect_screen("Squelch");
+    if let Some(f) = check("state-squelch-open", &r.sim.screen_rgb()) {
+        panic!("{f}");
+    }
+}
+
+/// BOOT-9: the boot screen with a check that failed and its note (not on Ferrite XL: see the boot golden).
+#[cfg(not(feature = "ui-rt950xl"))]
+#[test]
+fn boot_screen_with_a_failed_check_matches_its_golden() {
+    use ferrite_ui::boot::{draw, BootInfo, Check, State};
+    let checks = [Check { label: "MCU", value: "AT32F403A", state: State::Ok }, Check { label: "BK4829 UHF", value: "no answer", state: State::Fail }];
+    let info = BootInfo { version: "v1.0.0", callsign: None, line: None, owner: None, checks: &checks, note: None };
+    let mut fb = ferrite_ui::fb::FrameBuffer::new();
+    ferrite_ui::widgets::clip_frame();
+    draw(&mut fb, &info);
+    let px: Vec<u32> = (0..H as i32).flat_map(|y| (0..W as i32).map(move |x| (x, y))).map(|(x, y)| ferrite_sim::simcore::rgb565_to_rgb(fb.at(x, y))).collect();
+    if let Some(f) = check("boot-failed-check", &px) {
+        panic!("{f}");
+    }
 }
 
 /// The RM-08's Bluetooth group (MENU 0 3 9) and its device pages, with the module on and two devices found and one

@@ -10,7 +10,7 @@ use crate::App;
 use ferrite_core::msg::LiveAll;
 use crate::screens::nav::{Dest, ALL, MENU0};
 use crate::term::cmd::Line;
-use crate::uistate::{self, id, key_code, key_line, key_name, line, line_all, status_line};
+use crate::uistate::{self, each_line, id, key_code, key_line, key_name, line, line_all, status_line};
 use ferrite_core::keys::Key;
 use ferrite_core::msg::{Device, GpsState};
 use std::string::String;
@@ -46,6 +46,15 @@ fn ui_texts(t: &mut T, texts: bool) -> Vec<String> {
         i += 1;
         assert!(i < 200, "the readback never ends");
     }
+    // LINK-47: Live View's one description gives the same lines (read again: the screen's first draw above can
+    // settle something, as compose's address book does)
+    let mut again = Vec::new();
+    while line_all(&mut t.app, &s, &dev, &t.live, texts, again.len() as u16, &mut l) {
+        again.push(String::from_utf8_lossy(l.as_bytes()).into_owned());
+    }
+    let mut all = Vec::new();
+    each_line(&mut t.app, &s, &dev, &t.live, texts, &mut l, &mut |x| all.push(String::from_utf8_lossy(x).into_owned()));
+    assert_eq!(all, again);
     v
 }
 
@@ -269,7 +278,7 @@ fn quick_menu_rows() {
     };
     assert_eq!(q[0], b);
     assert_eq!(q[1], r#"qmenu "PTT A" "Reverse" "off""#);
-    assert_eq!(q.len(), 5, "{q:?}");
+    assert_eq!(q.len(), if ferrite_core::model::MODEL.id == 2 { 4 } else { 5 }, "{q:?}"); // (the RM-08 has no PTT B)
 }
 
 /// LINK-19: More's recent settings line names the last setting changed, and its selection when ▼ goes past the
@@ -331,7 +340,7 @@ fn coming_emergency_and_editors() {
     assert_eq!(find(&ui(&t), "aprs"), "aprs slot=HF");
     t.app.screen = crate::Screen::Edit(crate::screens::edit::Edit { cell: 0 });
     assert!(ui(&t)[0].starts_with("screen Edit "));
-    t.app.screen = crate::Screen::ChEdit(crate::screens::chedit::ChEdit { cell: 0 });
+    t.app.screen = crate::Screen::ChEdit(crate::screens::chedit::ChEdit::slot(0));
     assert!(ui(&t)[0].starts_with("screen ChEdit "));
 }
 
@@ -546,10 +555,10 @@ fn readback_lines_pinned() {
     let want = if ferrite_core::model::MODEL.id == 2 {
         PINNED
             .replace("battery=81 low=1 cutoff=0", "supply=7900 tier=2")
-            .replace(r#"hints "Hold ABC" "Edit" "OK" "Quick" "<>" "Band""#, r#"hints "Hold A/B" "Edit" "Push" "Quick" "BAND" "Band""#)
+            .replace(r#"hints "Hold ABC" "Edit" "OK" "Quick" "<>" "Band""#, r#"hints "Hold A/B" "Edit" "Push" "Quick""#)
     } else if ferrite_ui::fonts::LARGE {
-        // Ferrite XL: home's OK says "Qck" (its 16 px hint bar's room)
-        PINNED.replace(r#""OK" "Quick""#, r#""OK" "Qck""#)
+        // Ferrite XL: home's OK says "Qck" (its 16 px hint bar's room), with no room for the arrows
+        PINNED.replace(r#""OK" "Quick" "<>" "Band""#, r#""OK" "Qck""#)
     } else {
         PINNED.to_owned()
     };

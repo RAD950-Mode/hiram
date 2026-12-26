@@ -80,7 +80,7 @@ pub(crate) fn words(ask: Ask) -> (&'static str, Option<Txt>, Txt, &'static str) 
     match ask {
         Ask::Reset { armed } => (
             if armed { "Hold # for 3 s to reset" } else { "Reset the radio?" },
-            Some(txt!("Every setting and the PIN, channels, zones, range presets, the home channel, messages, the event log, waypoints. Setup runs again.")),
+            Some(txt!("Every setting and the PIN, channels, zones, range presets, the home channel, messages, the event log, waypoints. Setup runs again.", rm08 = "Settings, PIN, channels, zones, ranges, messages, event log, home channel, waypoints. Setup runs again.", xl = "Every setting and the PIN, channels, zones, ranges, home channel, messages, event log, waypoints. Setup runs again.")),
             txt!("Calibration, the SSB patch, the bootloader."),
             "Reset",
         ),
@@ -93,13 +93,13 @@ pub(crate) fn words(ask: Ask) -> (&'static str, Option<Txt>, Txt, &'static str) 
         Ask::AcceptCal => (
             "Use the calibration as it is?",
             Some(txt!("Ferrite's record of it. It changed since Ferrite first read it: another firmware may have written it.", xl = "Ferrite's record of it: another firmware may have changed it since.")),
-            txt!("The calibration, read only. Each value is checked first: it is used only if all of them pass.", xl = "The calibration, read only, used only if every value passes its check."),
+            txt!("The calibration, read only. Each value is checked first: it is used only if all of them pass.", rm08 = "The calibration, read only, used only if all checks pass.", xl = "The calibration, read only, used only if every value passes its check."),
             "Use it",
         ),
         Ask::CopyToVfo => (
             "Copy to VFO?",
             Some(txt!("The VFO's frequency and settings: the channel's take their place.")),
-            txt!("The channel, untouched: V/M goes back to it."),
+            txt!("The channel, untouched: V/M goes back to it.", rm08 = "The channel; V/M: back to it."),
             "Copy",
         ),
     }
@@ -269,6 +269,7 @@ pub(crate) fn reset_all(app: &mut App, store: &impl ChannelStore) {
         app.send_slot(s);
     }
     (app.inbox, app.log_unread, app.alert, app.pages_unread) = (0, 0, 0, 0);
+    app.card_done(b"", None);
     app.reset_aprs();
     app.first_boot();
     app.show_toast(b"Reset done", b"", false);

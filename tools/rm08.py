@@ -170,6 +170,54 @@ class Timeout(Exception):
     pass
 
 
+class HidrawTransport:
+    """Linux without the `hid` module: the kernel's own /dev/hidraw node (whole reports, the report ID first)."""
+
+    def __init__(self, path):
+        self.path = path.decode() if isinstance(path, bytes) else path
+        self.fd = os.open(self.path, os.O_RDWR | os.O_NONBLOCK)
+
+    def write(self, report):
+        assert len(report) == REPORT_LEN and report[0] == REPORT_ID
+        os.write(self.fd, bytes(report))
+
+    def read(self, timeout_ms):
+        import select
+        if not select.select([self.fd], [], [], timeout_ms / 1000)[0]:
+            raise Timeout()
+        return os.read(self.fd, REPORT_LEN)
+
+    def close(self):
+        os.close(self.fd)
+
+
+def hidraw_devices():
+    """The RM-08s under /sys/class/hidraw (Linux), as `list_devices` gives them."""
+    out = []
+    for ue in sorted(glob.glob("/sys/class/hidraw/hidraw*/device/uevent")):
+        with open(ue) as f:
+            m = dict(l.rstrip("\n").split("=", 1) for l in f if "=" in l)
+        ids = m.get("HID_ID", "").split(":")
+        if len(ids) == 3 and (int(ids[1], 16), int(ids[2], 16)) == (VID, PID):
+            out.append({"path": ("/dev/" + ue.split("/")[4]).encode(), "vendor_id": VID, "product_id": PID,
+                        "product_string": m.get("HID_NAME", ""), "serial_number": m.get("HID_UNIQ", ""), "interface_number": -1})
+    return out
+
+
+def hid_transport(path=None):
+    """The radio's HID: hidapi where Python has it, else Linux's hidraw."""
+    try:
+        import hid  # noqa: F401
+    except ImportError:
+        if not os.path.isdir("/sys/class/hidraw"):
+            raise SystemExit("needs hidapi for Python: pip install hid (or hidapi), and the hidapi library")
+        devs = hidraw_devices()
+        if path is None and len(devs) != 1:
+            raise SystemExit(f"{len(devs) or 'no'} {VID:04X}:{PID:04X} devices: " + ("pick one with --path" if devs else "is the radio on and its USB-C DATA port connected?"))
+        return HidrawTransport(path or devs[0]["path"])
+    return HidTransport(path)
+
+
 class HidTransport:
     """hidapi through the `hid` module: pyhidapi (`hid.Device`) or cython-hidapi (`hid.device`)."""
 
@@ -274,6 +322,8 @@ def list_devices():
     try:
         import hid
     except ImportError:
+        if os.path.isdir("/sys/class/hidraw"):
+            return hidraw_devices()
         raise SystemExit("needs hidapi for Python: pip install hid (or hidapi), and the hidapi library")
     return [dict(d) for d in hid.enumerate(VID, PID)]
 
@@ -840,7 +890,7 @@ class UsbPort:
 def usb_port(path=None):
     """ferrite_link's `usb:` port: the one RM-08 (or `path`), its session opened."""
     # (a ws:// path: the remote head's bridge to the radio's USB, as `--path` takes it)
-    radio = Radio(WsTransport(path) if path and path.startswith(("ws://", "wss://")) else HidTransport(path))
+    radio = Radio(WsTransport(path) if path and path.startswith(("ws://", "wss://")) else hid_transport(path))
     kind, f = identify(radio)
     if kind != "ferrite":
         raise SystemExit(f"not Ferrite on the RM-08's USB ({kind}); the link needs our image")
@@ -1421,7 +1471,7 @@ def open_transport(args):
         return FakeRM08(args.fake)
     if args.path and args.path.startswith(("ws://", "wss://")):
         return WsTransport(args.path)
-    return HidTransport(args.path)
+    return hid_transport(args.path)
 
 
 def cmd_probe(args):

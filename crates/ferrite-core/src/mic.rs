@@ -151,12 +151,54 @@ impl Parser {
     }
 }
 
+/// A second down frame for the key already down, within this long of its last frame, is the same press sent twice.
+pub const SAME_PRESS_MS: u32 = 100;
+
+/// What a key's down frame is, with the key still held (as far as its frames said) and when its last frame came.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Down {
+    /// A press, no key held.
+    Press,
+    /// A press, and this key's up frame never came: let it go first.
+    After(u8),
+    /// The same press again: nothing new.
+    Same,
+}
+
+/// KEY-25.2: on quick taps the mic often sends no up frame between two downs of a key (8 of 92 presses, measured
+/// Dec 24, 2026; the downs 200 ms and more apart), so a down for a held key is a new press, unless it comes at once.
+pub fn down(held: Option<(u8, u32)>, code: u8, ms: u32) -> Down {
+    match held {
+        None => Down::Press,
+        Some((h, at)) if h == code && ms.wrapping_sub(at) < SAME_PRESS_MS => Down::Same,
+        Some((h, _)) => Down::After(h),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn frame(t: u8, c: u8) -> [u8; 4] {
         [START, t, c, START.wrapping_add(t).wrapping_add(c)]
+    }
+
+    /// KEY-25.2: quick taps of one key whose up frames never come are each a press (the times are a bench log's);
+    /// the same frame twice at once is one press; another key lets the held one go.
+    #[test]
+    fn quick_taps_without_ups_all_count() {
+        let (mut held, mut presses) = (None, 0);
+        for ms in [0, 236, 510, 780] {
+            match down(held, 15, ms) {
+                Down::Press => assert_eq!(ms, 0),
+                d => assert_eq!(d, Down::After(15)),
+            }
+            (held, presses) = (Some((15, ms)), presses + 1);
+        }
+        assert_eq!(presses, 4);
+        assert_eq!(down(held, 15, 790), Down::Same);
+        assert_eq!(down(held, 16, 790), Down::After(15));
+        assert_eq!(down(Some((15, u32::MAX - 100)), 15, 120), Down::After(15), "over the clock's wrap");
     }
 
     /// Stock's wire table, code by code (keypad.md).

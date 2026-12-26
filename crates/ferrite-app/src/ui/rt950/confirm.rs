@@ -66,7 +66,7 @@ pub(super) fn render(this: Confirm, app: &mut App, lcd: &mut impl Panel, cx: &Cx
         }
         if let Some(goes) = goes {
             w::field(lcd, 12, 216, y, y + 17, y + 13, b"Goes", const { &w::st(&UI_12B, SUB, BG, Align::Left) });
-            y += 18 + 17 * para(lcd, 12, y + 18, 216, 4, 17, crate::text::load(goes).as_bytes(), &UI_12, TEXT, BG);
+            y += 18 + 17 * para(lcd, 12, y + 18, 216, 5, 17, crate::text::load(goes).as_bytes(), &UI_12, TEXT, BG);
             y += 8;
         }
         w::field(lcd, 12, 216, y, y + 17, y + 13, b"Kept", const { &w::st(&UI_12B, SUB, BG, Align::Left) });

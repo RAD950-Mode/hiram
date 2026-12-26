@@ -353,6 +353,7 @@ fn log_and_aprs_changes_with_the_chip_gone() {
     sweep("message", true, &|s| s.message_to_us(b"VE3KPW-9", b"73", b"AB1", b"VE3XYZ"));
     sweep("message read", false, &|s| s.request(Op::MessageRead(1)));
     sweep("messages read all", false, &|s| s.request(Op::MessagesReadAll));
+    sweep("delete conversation", true, &|s| s.request(Op::DeleteFrom(Buf::from(b"VE3KPW-9"))));
     sweep("clear messages", true, &|s| s.request(Op::ClearMessages));
     sweep("message state", true, &|s| s.message_in(false, b"VA3RTX", b"Again", 0) && s.message_state(b"VA3RTX", b"Again", MsgState::Failed));
     sweep("heard", true, &|s| s.heard_row(&station(b"VE3NEW")));

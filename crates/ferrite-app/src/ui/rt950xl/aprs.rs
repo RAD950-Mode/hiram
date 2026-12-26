@@ -47,14 +47,18 @@ pub(super) fn station(app: &mut App, lcd: &mut impl Panel, s: &Station, data: &d
                     let mut d = Buf::<12>::new();
                     dist_text(m, app.set.units, &mut d);
                     let (num, unit) = d.as_bytes().split_at(d.as_bytes().iter().position(|&c| c == b' ').unwrap_or(d.len()));
-                    let x = 8 + lcd.text4(8, 96, num, &DIG_28, TEXT, BG);
+                    let x = 8 + lcd.text4_rows(8, 96, num, &DIG_28, TEXT, BG, 70, 104);
                     let x = x + 4 + lcd.text4(x + 4, 96, unit.trim_ascii_start(), &BODY_B, TEXT, BG);
                     let mut b = Buf::<12>::new();
                     let _ = uwrite!(b, "{} {}\u{b0}", compass_name(deg), deg);
-                    lcd.text4(x + 8, 96, w::fit(b.as_bytes(), &BODY_B, HEAD_W - 8 - x - 8), &BODY_B, TEXT, BG);
+                    // (the degrees alone where both don't fit)
+                    let (t, room) = (b.as_bytes(), HEAD_W - 8 - x - 8);
+                    let t = if text4_width(t, &BODY_B) > room { &t[t.iter().position(|&c| c == b' ').map_or(0, |i| i + 1)..] } else { t };
+                    // (nor those: the compass beside it shows the way)
+                    lcd.text4(x + 8, 96, if text4_width(t, &BODY_B) > room { b"" } else { t }, &BODY_B, TEXT, BG);
                 }
                 None => {
-                    let x = 8 + lcd.text4(8, 96, b"-", &DIG_28, SUB, BG);
+                    let x = 8 + lcd.text4_rows(8, 96, b"-", &DIG_28, SUB, BG, 70, 104);
                     lcd.text4(x + 8, 96, if s.pos.is_none() { b"No position".as_slice() } else { b"No fix" }, &BODY, SUB, BG);
                 }
             }

@@ -39,8 +39,18 @@ pub(super) fn render(this: Advanced, app: &mut App, lcd: &mut impl Panel, cx: &C
     if app.dirty(R_TOP, Mix::new().h(&recent).h(&sel).get()) {
         w::field(lcd, 0, CHIPS_X, HEAD.0, HEAD.1, HEAD.2, b"", const { &w::st(&BODY, SUB, BG, Align::Left) });
         w::field(lcd, 8, CHIPS_X - 8, HEAD.0, HEAD.1, HEAD.2, b"Recent", &w::st(&BODY, if sel.is_some() { BLUE } else { SUB }, BG, Align::Left));
-        let names: [&[u8]; 3] = recent.map(|r| r.map_or(b"".as_slice(), |i| i.label().as_bytes()));
-        if names[0].is_empty() {
+        let mut names: [&[u8]; 3] = recent.map(|r| r.map_or(b"".as_slice(), |i| i.label().as_bytes()));
+        // the ones that fit; the picked one always, those before it making room (a third chip could be picked unseen)
+        for i in 0..3 {
+            let used: i32 = names[..=i].iter().filter(|n| !n.is_empty()).map(|n| text4_width(n, &BODY) + 14).sum();
+            if used - 4 > W - 8 - CHIPS_X {
+                match sel {
+                    Some(s) if s >= i => names[..i].fill(b""),
+                    _ => names[i] = b"",
+                }
+            }
+        }
+        if recent[0].is_none() {
             w::field(lcd, CHIPS_X, W - 8 - CHIPS_X, HEAD.0, HEAD.1, HEAD.2, b"nothing yet", const { &w::st(&BODY, DIM, BG, Align::Left) });
         } else {
             w::chips_sel(lcd, CHIPS_X, HEAD.0, W - 8 - CHIPS_X, &names, sel, BG);
@@ -53,6 +63,8 @@ pub(super) fn render(this: Advanced, app: &mut App, lcd: &mut impl Panel, cx: &C
         if i as u8 == row && !fits(name.as_bytes(), v.as_bytes()) {
             gone.set(v.as_bytes());
         }
+        // (its last letters ended in the margin: the comma's three characters are its room)
+        let name = if i == 3 { "Decoders, alerts" } else { name };
         let r = Row { num: Some(i as u8 + 1), name: name.as_bytes(), value: v.as_bytes(), dot: false, selected: i as u8 == row, grey: false };
         app.menu_row(lcd, k, ROWS_Y + ROW_H * k as i32, ROW_H, &r);
     }

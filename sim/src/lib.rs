@@ -9,6 +9,7 @@ pub mod parts;
 pub mod simcore;
 #[cfg(feature = "flavour-hiram")]
 pub mod rad950_wf;
+pub mod twin;
 
 /// The simulator's output folder for this build's radio (`ferrite_core::model`): `target/sim/` for the RT-950 Pro,
 /// `target/sim-<radio>/` for the others, so the two builds' screens and flash files don't mix.

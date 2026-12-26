@@ -8,6 +8,8 @@ publish.workspace = true
 description = "Ferrite's logic, apart from any hardware: messages between tasks, frequencies, keys, the SPI flash map, the decoder slot"
 
 [features]
+# TX-48, dry only (ferrite_core::model::DRY_ONLY): this build can never transmit. The RM-08's screen test build only.
+dry-only = []
 # The bench builds' debug commands (decision 151): the transmit test generators (`txtest`, `txsuite`), the readable
 # memory map, the raw chip, GPS and Bluetooth requests between the terminal and the tasks. Off in user builds.
 bench = []

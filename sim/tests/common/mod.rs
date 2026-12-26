@@ -59,7 +59,12 @@ impl Radio {
         sim.log_cmds(true);
         let mut r = Radio { sim, t: 0, rec: None };
         #[cfg(test)] // the tests, not the video recorder (tools/promo), which builds this file without clipcheck
-        ferrite_ui::clipcheck::start(); // text cut off fails the test (Drop below)
+        {
+            use ferrite_ui::overlap::{ages_wait, differs, drew, forget, left};
+            ages_wait();
+            ferrite_ui::clipcheck::start(); // text cut off fails the test (Drop below)
+            r.sim.left = Some(ferrite_sim::simcore::LeftCheck { forget, drew, differs, left: |px, skip| { left(px, skip); } });
+        }
         r.wait(3000);
         r
     }

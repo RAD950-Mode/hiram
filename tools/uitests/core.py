@@ -30,6 +30,7 @@ radio the run is on (uitest.py --radio, checked against the simulator it starts)
 A test that needs a key or part only some radios have says so in needs= (jobs.FEATURES: "left_key", ...) and is
 skipped, saying why, on the others.
 """
+import os
 import re
 import time
 
@@ -145,14 +146,37 @@ def test(*rules, where="both", slow=False, needs=None, smoke=False, xfail=None, 
     return deco
 
 
+def short_hints():
+    """The shorter words of a 16 px hint bar (hintplan.rs's SHORT): the word as the tests write it -> as shown."""
+    src = open(os.path.join(os.path.dirname(__file__), "../../crates/ferrite-app/src/screens/hintplan.rs")).read()
+    return dict(re.findall(r'\("([^"]+)", "([^"]+)"\)', src.split("const SHORT")[1].split("];")[0]))
+
+
+class HintWord(str):
+    """A hint's word as a 16 px bar shows it: equal to the word it stands for too ("Mark": "Marker"; BACK's, which goes
+    first where the bar is full: any)."""
+    short = None
+
+    def __eq__(self, o):
+        HintWord.short = HintWord.short or short_hints()
+        return str(self) in ("", o, HintWord.short.get(o, o))
+
+    def __ne__(self, o):
+        return not self == o
+
+    __hash__ = str.__hash__
+
+
 class U:
     """One readback of the screen (ferrite_link.parse_ui's dict) with short names."""
 
-    def __init__(self, d):
+    def __init__(self, d, radio="rt950"):
         self.d = d
         sc = d.get("screen", {})
         self.id, self.name, self.title = sc.get("id", ""), sc.get("name", ""), sc.get("title", "")
         self.rows, self.sel, self.hints = d["rows"], d["sel"], d["hints"]
+        if radio != "rt950":
+            self.hints = [(k, HintWord(v)) for k, v in self.hints]
         self.toast, self.popup, self.qmenu = d["toast"], d["popup"], d["qmenu"]
         self.bar, self.state = d.get("bar", {}), d.get("state", {})
         self.cards = {c["slot"]: c for c in d["cards"]}
@@ -238,6 +262,8 @@ class T:
         self.last = self.stable()
         if not self._homing and self.last.id:
             self.visited.add(self.last.id)
+        if hasattr(self.r, "seen"):  # uitest.py --camera: this screen photographed beside the simulator's
+            self.r.seen(self.last)
         return self.last
 
     def stable(self, timeout=STABLE_S):
@@ -250,7 +276,7 @@ class T:
         prev = None
         while True:
             t0 = time.time()
-            u = U(self.r.ui())
+            u = U(self.r.ui(), self.radio)
             self._rb_s = 0.8 * self._rb_s + 0.2 * min(time.time() - t0, 0.1)
             if u.whole and prev is not None and u.settled == prev.settled:
                 return u
@@ -290,6 +316,11 @@ class T:
     def hk(self, job):
         """A job's key in the hint bar as this radio prints it and the readback names it (jobs.PRINTED, jobs.HINT)."""
         return jobs.hint_key(job, self.radio)
+
+    def hinted(self, u, key, label, why):
+        """The hint bar has `key` with `label`; Ferrite XL's and the RM-08's may have no room for the pair."""
+        if self.radio == "rt950" or u.hint(key) is not None:
+            self.eq(u.hint(key), label, why)
 
     def next_page(self, key, u):
         """`key` until the title changes: (the last screen of this page, the next page's first). A page may come in
@@ -483,7 +514,7 @@ class T:
         reopened, last = False, None
         while True:
             try:
-                u = U(self.r.ui())
+                u = U(self.r.ui(), self.radio)
                 if u.id not in ("", "Boot") and u.whole:
                     return self.ui()
                 last = f"screen {u.id or '?'}"

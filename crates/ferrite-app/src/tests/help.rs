@@ -67,7 +67,7 @@ fn about_pages_go_round() {
     t.tap(Key::Left);
     // (where the cards take pages, ◀ comes to a card's last part)
     let leds = Page::Help(Help::Leds);
-    assert_eq!(t.app.help_part + 1, crate::screens::help::parts(Help::Leds), "◀ comes to the card's last part");
+    assert_eq!(t.app.help_part + 1, crate::screens::help::parts(if rm08 { Help::MenuNos } else { Help::Leds }), "◀ comes to the card's last part");
     assert_eq!(page(&t), if rm08 { Page::Help(Help::MenuNos) } else { leds }, "◀ again: the LEDs page (none on the RM-08)");
     t.tap(Key::Exit);
     assert!(!matches!(t.app.screen(), Screen::Info(_)), "BACK leaves");

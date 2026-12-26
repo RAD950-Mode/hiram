@@ -111,7 +111,7 @@ fn ch_value(app: &App, row: u8) -> (u8, usize) {
 }
 
 fn set_ch(app: &mut App, row: u8, v: u8) {
-    super::chedit::edit(app, |c| if row == 2 { c.set_end_tone(v) } else { c.set_tail(v) });
+    super::chedit::edit(app, &mut |c| if row == 2 { c.set_end_tone(v) } else { c.set_tail(v) });
     app.send_slot_tones(); // the Radio task sends what this channel now says (TONE-7, TONE-10)
 }
 
@@ -240,7 +240,7 @@ impl View for Tones {
                 set(app, true, self.old.0);
                 set(app, false, self.old.1);
                 if channel(app).is_some_and(|c| c.tones != self.old_ch) {
-                    super::chedit::edit(app, |c| c.tones = self.old_ch);
+                    super::chedit::edit(app, &mut |c| c.tones = self.old_ch);
                 }
                 app.undo = None;
                 return app.back();

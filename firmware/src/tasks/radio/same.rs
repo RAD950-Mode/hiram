@@ -31,7 +31,7 @@ impl Radio {
         let acts = self.own_step(Use::Same, [chip == Some(0), chip == Some(1)]);
         let (Some(n), Some((slot, freq))) = (chip, at) else { return };
         match acts[n as usize] {
-            Act::SetUp(_) => return radio_chip::same_arm(&mut self.chip(n)),
+            Act::SetUp(_) => return radio_chip::same_arm(self.chip(n)),
             Act::Keep => {}
             _ => return, // someone else has it: set up when it comes free
         }

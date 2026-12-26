@@ -37,6 +37,18 @@ pub const CHIP_OPEN_MS: u16 = 30;
 /// stock's ten closed polls in a row (its counter reloaded to 10 by any open poll, V0.27 0x0801D578), on top of
 /// the chip's close delay: a weak, fluttering signal rides through.
 pub const CHIP_CLOSE_MS: u16 = 100;
+/// SQL-18.11: the same below 100 MHz on the RM-08, whose stock takes one reading in eight there and ends receive on the
+/// third closed one (V0.14 0x0801E8D0; its loop taken as 10 ms): a fading HF signal isn't chopped.
+pub const CHIP_CLOSE_HF_MS: u16 = 240;
+
+/// The closing time for a slot on `f` (10 Hz units): stock's, which only the RM-08's has two of.
+pub const fn chip_close_ms(f: u32) -> u16 {
+    if crate::model::MODEL.id == 2 && f < 10_000_000 {
+        CHIP_CLOSE_HF_MS
+    } else {
+        CHIP_CLOSE_MS
+    }
+}
 /// SQL-18.8: how long a CTCSS or DCS match must stay lost, at least [`MIN_READS`] readings, before an open
 /// squelch mutes for the tone: stock holds through a missed detection (a count of 10 at its 10 ms loop, V0.27
 /// 0x0801CDA4), so a lone missed reading doesn't drop the audio.
@@ -63,8 +75,8 @@ impl ChipSq {
     }
 
     /// The next decision from the chip's bit, `dt_ms` after the reading before. `fast` (a scan step, a priority
-    /// look): open on the first reading the chip calls open.
-    pub fn step(&mut self, chip_open: bool, fast: bool, dt_ms: u16) -> bool {
+    /// look): open on the first reading the chip calls open. `close_ms`: [`chip_close_ms`].
+    pub fn step(&mut self, chip_open: bool, fast: bool, dt_ms: u16, close_ms: u16) -> bool {
         if chip_open != self.open {
             self.n = self.n.saturating_add(1);
             self.ms = self.ms.saturating_add(dt_ms);
@@ -72,7 +84,7 @@ impl ChipSq {
             (self.n, self.ms) = (0, 0);
         }
         let flip = if self.open {
-            self.n >= MIN_READS && self.ms >= CHIP_CLOSE_MS
+            self.n >= MIN_READS && self.ms >= close_ms
         } else {
             fast && self.n >= 1 || self.n >= MIN_READS && self.ms >= CHIP_OPEN_MS
         };
@@ -369,21 +381,34 @@ mod tests {
     #[test]
     fn chip_sq_opens_on_three_closes_on_ten() {
         let mut c = ChipSq::default();
-        assert!(!c.step(true, false, 10));
-        assert!(!c.step(true, false, 10));
-        assert!(c.step(true, false, 10), "third");
+        assert!(!c.step(true, false, 10, CHIP_CLOSE_MS));
+        assert!(!c.step(true, false, 10, CHIP_CLOSE_MS));
+        assert!(c.step(true, false, 10, CHIP_CLOSE_MS), "third");
         for i in 0..9 {
-            assert!(c.step(false, false, 10), "closed reading {i}: held");
+            assert!(c.step(false, false, 10, CHIP_CLOSE_MS), "closed reading {i}: held");
         }
-        assert!(c.step(true, false, 10), "open again: the count restarts");
+        assert!(c.step(true, false, 10, CHIP_CLOSE_MS), "open again: the count restarts");
         for _ in 0..9 {
-            assert!(c.step(false, false, 10));
+            assert!(c.step(false, false, 10, CHIP_CLOSE_MS));
         }
-        assert!(!c.step(false, false, 10), "the tenth closed reading in a row ends it");
+        assert!(!c.step(false, false, 10, CHIP_CLOSE_MS), "the tenth closed reading in a row ends it");
         // a lone open reading between closed ones never opens
         for o in [true, false, true, false, true, false] {
-            assert!(!c.step(o, false, 10));
+            assert!(!c.step(o, false, 10, CHIP_CLOSE_MS));
         }
+    }
+
+    /// SQL-18.11: below 100 MHz the RM-08 rides through a 200 ms fade, as its stock; every other band and the RT-950 Pro
+    /// close in 100 ms.
+    #[test]
+    fn chip_sq_holds_a_fade_on_rm08_hf() {
+        let hf = if crate::model::MODEL.id == 2 { CHIP_CLOSE_HF_MS } else { CHIP_CLOSE_MS };
+        assert_eq!([2_718_500, 14_652_000, 44_600_000].map(chip_close_ms), [hf, CHIP_CLOSE_MS, CHIP_CLOSE_MS]);
+        let mut c = ChipSq { open: true, ..ChipSq::DEFAULT };
+        for _ in 0..23 {
+            assert!(c.step(false, false, 10, CHIP_CLOSE_HF_MS), "held");
+        }
+        assert!(!c.step(false, false, 10, CHIP_CLOSE_HF_MS), "240 ms");
     }
 
     /// SQL-18.7: at a lone slot's 50 ms poll: two readings open (100 ms), two closed readings close (100 ms); a
@@ -391,16 +416,16 @@ mod tests {
     #[test]
     fn chip_sq_at_50_ms_and_fast() {
         let mut c = ChipSq::default();
-        assert!(!c.step(true, false, 50));
-        assert!(c.step(true, false, 50));
-        assert!(c.step(false, false, 50), "one closed: held");
-        assert!(!c.step(false, false, 50), "two: 100 ms");
+        assert!(!c.step(true, false, 50, CHIP_CLOSE_MS));
+        assert!(c.step(true, false, 50, CHIP_CLOSE_MS));
+        assert!(c.step(false, false, 50, CHIP_CLOSE_MS), "one closed: held");
+        assert!(!c.step(false, false, 50, CHIP_CLOSE_MS), "two: 100 ms");
         let mut f = ChipSq::default();
-        assert!(f.step(true, true, 10), "fast");
+        assert!(f.step(true, true, 10, CHIP_CLOSE_MS), "fast");
         let mut z = ChipSq::default();
-        assert!(!z.step(true, false, 0), "a reading with no time can't open alone");
+        assert!(!z.step(true, false, 0, CHIP_CLOSE_MS), "a reading with no time can't open alone");
         assert!(z.rising(), "WATCH-17.5: counting");
-        z.step(false, false, 10);
+        z.step(false, false, 10, CHIP_CLOSE_MS);
         assert!(!z.rising());
     }
 

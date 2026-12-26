@@ -95,9 +95,14 @@ pub(super) fn render(this: Zones, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
 /// 232; none overlaps, whatever the name's length (it is clipped) or the frequency's.
 pub(crate) fn pv_columns(r: &PvRow, dist_col: bool) -> (&[u8], i32, i32) {
     let fw = text4_width(r.freq.as_bytes(), &BODY);
+    if dist_col && text4_width(r.name.as_bytes(), &BODY) > W - 8 - fw.max(FREQ_W) - 2 * GAP - DIST_W - 8 {
+        // the whole name and where it is, without the frequency ("Nort" was "North hill")
+        let dx = W - 8 - text4_width(r.place.as_bytes(), &BODY);
+        return (w::fit_name(r.name.as_bytes(), &BODY, dx - GAP - 8), dx, W);
+    }
     let fx = W - 8 - fw.max(FREQ_W);
     let dx = if dist_col { fx - GAP - DIST_W } else { fx };
-    (w::fit(r.name.as_bytes(), &BODY, dx - GAP - 8), dx, W - 8 - fw)
+    (w::fit_name(r.name.as_bytes(), &BODY, dx - GAP - 8), dx, W - 8 - fw)
 }
 
 pub(crate) fn pv_row_draw(lcd: &mut impl Panel, y: i32, r: Option<&PvRow>, dist_col: bool) {
@@ -108,10 +113,12 @@ pub(crate) fn pv_row_draw(lcd: &mut impl Panel, y: i32, r: Option<&PvRow>, dist_
         let (name, dx, fx) = pv_columns(r, dist_col);
         b.text4_rows(8, base, name, &BODY, TEXT, SURFACE, y, y + PV_ROW_H);
         if dist_col && !r.place.is_empty() {
-            let place = w::fit(r.place.as_bytes(), &BODY, fx - GAP - dx);
+            let place = w::fit_name(r.place.as_bytes(), &BODY, fx.min(W - 8 + GAP) - GAP - dx);
             b.text4_rows(dx, base, place, &BODY, GREEN, SURFACE, y, y + PV_ROW_H);
         }
-        b.text4_rows(fx, base, r.freq.as_bytes(), &BODY, SUB, SURFACE, y, y + PV_ROW_H);
+        if fx < W {
+            b.text4_rows(fx, base, r.freq.as_bytes(), &BODY, SUB, SURFACE, y, y + PV_ROW_H);
+        }
     });
 }
 
@@ -123,10 +130,14 @@ pub(crate) fn preview(this: &mut App, lcd: &mut impl Panel, p: &Preview) {
         ferrite_ui::canvas::banded(lcd, 0, PV_Y, W, PV_HEAD_H, PV_BAND, |b| {
             b.fill(0, PV_Y, W, PV_HEAD_H, PV_BAND);
             b.fill(0, PV_Y, W, 2, DIM);
-            let sw = text4_width(p.state.as_bytes(), &BODY);
-            b.text4_rows(W - 8 - sw, PV_Y + 17, p.state.as_bytes(), &BODY, SUB, PV_BAND, PV_Y + 2, PV_Y + PV_HEAD_H);
-            let name = w::fit(p.head.as_bytes(), &BODY_B, W - 8 - sw - 8 - 8);
-            b.text4_rows(8, PV_Y + 17, name, &BODY_B, TEXT, PV_BAND, PV_Y + 2, PV_Y + PV_HEAD_H);
+            // the zone's name first, then as many of the state's parts as fit beside it (to the band's last row but
+            // one: night red outlines the band)
+            let nw = text4_width(p.head.as_bytes(), &BODY_B).min(W / 2);
+            let state = w::fit_name(p.state.as_bytes(), &BODY, W - 32 - nw);
+            let sw = text4_width(state, &BODY);
+            b.text4_rows(W - 8 - sw, PV_Y + 15, state, &BODY, SUB, PV_BAND, PV_Y + 2, PV_Y + PV_HEAD_H - 1);
+            let name = w::fit_name(p.head.as_bytes(), &BODY_B, W - 8 - sw - 8 - 8);
+            b.text4_rows(8, PV_Y + 15, name, &BODY_B, TEXT, PV_BAND, PV_Y + 2, PV_Y + PV_HEAD_H - 1);
         });
     }
     let dist = p.dist_col();
@@ -139,7 +150,7 @@ pub(crate) fn preview(this: &mut App, lcd: &mut impl Panel, p: &Preview) {
     if this.dirty(R_PV + 1 + PV_ROWS, Mix::new().h(&p.foot).get()) {
         ferrite_ui::canvas::banded(lcd, 0, fy, W, w::HINT_Y - fy, SURFACE, |b| {
             b.fill(0, fy, W, w::HINT_Y - fy, SURFACE);
-            b.text4_rows(8, fy + 19, w::fit(p.foot.as_bytes(), &BODY, W - 16), &BODY, DIM, SURFACE, fy, w::HINT_Y);
+            b.text4_rows(8, fy + 19, w::fit_name(p.foot.as_bytes(), &BODY, W - 16), &BODY, DIM, SURFACE, fy, w::HINT_Y);
         });
     }
 }

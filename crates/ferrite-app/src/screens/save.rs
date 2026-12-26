@@ -135,7 +135,7 @@ impl Save {
     /// Why it can't be saved, if it can't.
     fn refuse(self, app: &App) -> Option<&'static str> {
         if self.kind == Kind::Repeater && self.freq_of(app) < super::hf::CHIP1_FROM {
-            Some("Below 18 MHz: save it from HF mode (hold 9 there).") // CHAN-26, CHAN-26.4
+            Some("Below 18 MHz: save it in HF mode (hold 9).") // CHAN-26, CHAN-26.4
         } else if self.num >= MAX_CHANNELS {
             Some("No free number: all 4000 channels are used.")
         } else {
@@ -196,6 +196,7 @@ impl View for Save {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
+        app.page(lcd, self.kind); // DISP-31: from Add repeater straight to Save as channel, its rows go
         layout::render(self, app, lcd, cx);
     }
 
@@ -272,8 +273,8 @@ fn save(s: Save, app: &mut App, store: &impl ChannelStore) {
             (c.mode, c.offset, c.tx_tone, c.busy) = (mode, s.offset, s.tone, app.set.busy_default as u8); // TX-21.1
             c
         }
-        // CHAN-26: the frequency and mode; HF mode keeps its own step, bandwidth and AGC
-        Kind::Hf => SlotCfg { mode: app.set.hf.mode, narrow: false, step: BANDS[band_near(f)].step, busy: app.set.busy_default as u8, ..DEFAULT_CFG },
+        // CHAN-26: the frequency and mode (narrow FM as NFM); HF mode keeps its own step, SI4732 bandwidth and AGC
+        Kind::Hf => SlotCfg { mode: app.set.hf.full_mode(), narrow: app.set.hf.full_mode() == 1, step: BANDS[band_near(f)].step, busy: app.set.busy_default as u8, ..DEFAULT_CFG },
         Kind::Vfo => app.slots[a].cfg,
     };
     let cfg = SlotCfg { squelch: SQ_GLOBAL, ..cfg }; // a new channel follows the slot's level (CHAN-14)
@@ -301,7 +302,7 @@ fn save(s: Save, app: &mut App, store: &impl ChannelStore) {
     if s.repeater() {
         app.slots[a].vfo_mode = false;
         app.send_slot(a as u8);
-        app.screen = Screen::ChEdit(ChEdit { cell: 0 });
+        app.screen = Screen::ChEdit(ChEdit::slot(0));
     } else {
         app.back();
     }

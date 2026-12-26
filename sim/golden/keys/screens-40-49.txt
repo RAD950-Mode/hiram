@@ -1,4 +1,4 @@
-## 40 C6 APRS message
+## 40 C6 APRS chat
 MENU       -> Compose message
 BACK       -> APRS messages
 UP         -> =

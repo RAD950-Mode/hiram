@@ -158,7 +158,7 @@ fn side_card_short(app: &App, lcd: &mut impl Panel, x: i32, y: i32, slot: u8, bo
         lcd.text4_rows(x + 24, y + 18, band_name(f).as_bytes(), &BODY, SUB, fill, y + 4, y + 22);
         w::field(lcd, x + (CARD_W - 54), 48, y + 4, y + 22, y + 18, tag.0, &w::st(&BODY_B, tag.1, fill, Align::Right));
         let fq = w::freq3(f);
-        w::field(lcd, x + 6, wd - 10, y + 20, y + 42, y + 40, fq.as_bytes(), &w::st(&DIG_26, TEXT, fill, Align::Left));
+        w::field(lcd, x + 6, wd - 10, y + 21, y + 42, y + 40, fq.as_bytes(), &w::st(&DIG_26, TEXT, fill, Align::Left));
         let mut t = Buf::<16>::new();
         tone_text(app.slot(slot).cfg().tx_tone, &mut t);
         if t.is_empty() {
@@ -210,19 +210,20 @@ fn side_card_large(app: &App, lcd: &mut impl Panel, x: i32, y: i32, slot: u8, f:
     ferrite_ui::canvas::banded(lcd, x, y, wd, h, BG, |lcd| {
         lcd.fill_r(x, y, wd, h, 3, fill);
         lcd.frame_r(x, y, wd, h, 3, border);
-        w::badge(lcd, x + 5, y + 4, slot, true, fill);
-        lcd.text4_rows(x + 27, y + 18, band_name(f).as_bytes(), &BODY, SUB, fill, y + 3, y + 22);
-        w::field(lcd, x + CARD_W - 68, 62, y + 3, y + 22, y + 18, tag.0, &w::st(&BODY_B, tag.1, fill, Align::Right));
+        w::badge(lcd, x + 5, y + 1, slot, true, fill);
+        let tw = text4_width(tag.0, &BODY_B); // the tag's own width: the band's name is beside it
+        lcd.text4_rows(x + 27, y + 15, card_band(f, wd - 39 - tw, &BODY).as_bytes(), &BODY, SUB, fill, y + 1, y + 19);
+        w::field(lcd, x + wd - 6 - tw, tw, y + 1, y + 19, y + 15, tag.0, &w::st(&BODY_B, tag.1, fill, Align::Right));
         let fq = w::freq3(f);
-        w::field(lcd, x + 6, wd - 10, y + 22, y + 42, y + 41, fq.as_bytes(), &w::st(&DIG_26, TEXT, fill, Align::Left));
+        w::field(lcd, x + 6, wd - 10, y + 20, y + 41, y + 40, fq.as_bytes(), &w::st(&DIG_26, TEXT, fill, Align::Left));
         let mut t = Buf::<16>::new();
         tone_text(app.slot(slot).cfg().tx_tone, &mut t);
         if t.is_empty() {
             t.set(b"no tone");
         }
-        w::field(lcd, x + 6, wd - 10, y + 42, y + 57, y + 56, t.as_bytes(), &w::st(&BODY, TEXT, fill, Align::Left));
+        w::field(lcd, x + 6, wd - 10, y + 41, y + 57, y + 54, t.as_bytes(), &w::st(&BODY, TEXT, fill, Align::Left));
         if !last.is_empty() {
-            w::field(lcd, x + 6, wd - 10, y + 57, y + 73, y + 71, w::fit(last, &BODY, wd - 10), &w::st(&BODY, SUB, fill, Align::Left));
+            w::field(lcd, x + 6, wd - 10, y + 57, y + 73, y + 69, w::fit(last, &BODY, wd - 10), &w::st(&BODY, SUB, fill, Align::Left));
         }
     });
 }
@@ -329,10 +330,9 @@ fn running_large(app: &mut App, lcd: &mut impl Panel, x: &XbLive, slots: &[ferri
             (LINE, (b"", SUB))
         };
         let mut last = Buf::<16>::new();
-        let mut col = SUB;
         if is_out {
             if x.reduced {
-                (last, col) = (Buf::from(b"Power reduced"), AMBER);
+                last.set(b" "); // its place: "Power reduced" in amber below
             } else {
                 last.set(b"TX ");
                 let mut l = Buf::<16>::new();
@@ -354,12 +354,11 @@ fn running_large(app: &mut App, lcd: &mut impl Panel, x: &XbLive, slots: &[ferri
                 last.push(tn.as_bytes());
             }
         }
-        let _ = col;
         side_card_large(app, lcd, px, 49, slot, freq, border, tag, last.as_bytes(), SURFACE);
         if is_in || is_rx {
-            parts::segs(lcd, px + 20, 49 + 61, 8, lit, 6, 8, 6, GREEN, SURFACE);
+            parts::segs(lcd, px + 20, 49 + 60, 8, lit, 6, 8, 6, GREEN, SURFACE);
         } else if is_out && x.reduced {
-            w::field(lcd, px + 6, CARD_W - 10, 49 + 57, 49 + 73, 49 + 71, b"Power reduced", const { &w::st(&BODY, AMBER, SURFACE, Align::Left) });
+            w::field(lcd, px + 6, CARD_W - 10, 49 + 57, 49 + 73, 49 + 69, b"Power reduced", const { &w::st(&BODY, AMBER, SURFACE, Align::Left) });
         }
     }
     if app.dirty(4, Mix::new().h(&passing).h(&(x.state == 2)).h(&c.dir()).get()) {
@@ -391,7 +390,7 @@ fn running_large(app: &mut App, lcd: &mut impl Panel, x: &XbLive, slots: &[ferri
     } else {
         line.set(b"No passes yet");
     }
-    const LY: (i32, i32, i32) = (123, 141, 137);
+    const LY: (i32, i32, i32) = (125, 143, 139); // clear of the cards
     if app.dirty(5, Mix::new().h(&line).get()) {
         ferrite_ui::canvas::banded(lcd, 0, LY.0, W, LY.1 - LY.0, BG, |lcd| {
             if passing {
@@ -412,7 +411,7 @@ fn running_large(app: &mut App, lcd: &mut impl Panel, x: &XbLive, slots: &[ferri
     let v = cells(&c, x);
     for (i, (l, val)) in CELLS.iter().zip(v.iter().map(|b| b.as_bytes())).enumerate() {
         if app.dirty(R_ROW + 7 + i, Mix::new().h(l).h(&val).get()) {
-            let y = 142 + 18 * i as i32; // (the last row ends at 214, above the hint bar)
+            let y = 143 + 18 * i as i32; // (the last row ends at 215, above the hint bar)
             let lw = text4_width(l, &BODY) + 10;
             w::field(lcd, 8, lw, y, y + 18, y + 14, l, const { &w::st(&BODY, SUB, BG, Align::Left) });
             w::field(lcd, 8 + lw, W - 16 - lw, y, y + 18, y + 14, val, const { &w::st(&BODY, TEXT, BG, Align::Right) });

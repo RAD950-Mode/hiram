@@ -37,10 +37,10 @@ pub(super) fn render(this: Info, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
             // A bar that moves while writes finish (PWR-17) or the update is written (UPD-16.1).
             let pct = ((app.now / 40) % 100) as u8;
             if app.dirty(R_NOTE, Mix::new().h(&pct).get()) {
-                w::progress(lcd, W / 2 - 60, 240, 120, 4, pct, BLUE);
+                w::progress(lcd, W / 2 - 60, BAR_Y, 120, 4, pct, BLUE);
             }
         } else if app.dirty(R_NOTE, 1) {
-            lcd.fill(W / 2 - 60, 240, 120, 4, BG); // the writes stopped: no bar left behind
+            lcd.fill(W / 2 - 60, BAR_Y, 120, 4, BG); // the writes stopped: no bar left behind
         }
         return;
     }
@@ -66,13 +66,13 @@ pub(crate) fn def(p: Page) -> PageDef {
             title: "About",
             rows: &ABOUT_XL,
             // SELF-10: the licence and the copyright holder, with the update hint.
-            note: Note::Fixed("Copyright 2026 Alex Harvey. Free for any noncommercial use: PolyForm Noncommercial 1.0.0. To update, hold PF1 + PF2 while switching on."),
+            note: Note::Fixed("Copyright 2026 Alex Harvey. PolyForm Noncommercial 1.0.0. Update: PF1 + PF2 at power-on."),
             hints: hints!(LR "System", "BACK" "Back"), // HELP-1: the page ▶ goes to
         },
         Page::System => PageDef {
             title: "System",
             rows: &SYSTEM,
-            note: Note::Txt(txt!("Live: CPU is the share of the last 10 s the MCU was awake; RAM is the statics and the stack's peak since power-on; Clock is the MCU's speed now and its switches.")),
+            note: Note::Txt(txt!("CPU: the last 10 s. RAM: the most since power-on. Clock: its speed now, its switches.")),
             hints: hints!(LR "Manual", "BACK" "Back"),
         },
         Page::Checks => PageDef {
@@ -133,3 +133,6 @@ pub(crate) fn def(p: Page) -> PageDef {
 /// About in Ferrite XL: what matters first (the version, whether it transmits, the calibration and self-test, the
 /// ID), the parts' rows (MCU, SPI flash, SI4732, SSB patch) after them, where the licence leaves room.
 const ABOUT_XL: [InfoRow; 9] = [ABOUT[0], ABOUT[5], ABOUT[4], ABOUT[6], ABOUT[2], ABOUT[1], ABOUT[3], ABOUT[7], ABOUT[8]];
+
+/// The moving bar's row: between the message's line and its text, whose last lines reach the hint bar.
+const BAR_Y: i32 = 118;

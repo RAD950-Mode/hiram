@@ -406,7 +406,7 @@ fn hit_list(s: Scan, app: &mut App, lcd: &mut impl Panel, store: &impl ChannelSt
         }
         app.row1(lcd, k as usize, name.as_bytes(), v.as_bytes(), false, h.what != 0 && i == s.sel as usize, false);
     }
-    let help = if app.slot(s.slot).on_channel() { txt!("OK goes to that channel.", rm08 = "Push or MENU: go there.") } else { txt!("OK tunes the VFO there; hold 9 saves it.", rm08 = "Push or MENU: VFO; hold 9 saves.") };
+    let help = if app.slot(s.slot).on_channel() { txt!("OK goes to that channel.", rm08 = "Push or MENU: go there.") } else { txt!("OK tunes the VFO there; hold 9 saves it.", rm08 = "Push: VFO; hold 9 saves it.") };
     app.help_txt(lcd, layout::HIT_HELP.0, layout::HIT_HELP.1, help, b"");
 }
 

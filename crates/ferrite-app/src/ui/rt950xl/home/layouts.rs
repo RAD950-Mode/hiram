@@ -20,7 +20,8 @@ use ferrite_ui::widgets as w;
 
 /// Single + scope: the header's rows (top, bottom, baseline), as the editors' slot line; the settings' first row;
 /// the S-meter's bars (its peak above, its scale under); the scope strip's top; the other slots' lines.
-const HY: (i32, i32, i32) = crate::screens::xl::HEAD;
+/// (its baseline the slot letter's and the RX tag's)
+const HY: (i32, i32, i32) = (crate::screens::xl::HEAD.0, 43, crate::screens::xl::HEAD.0 + 15);
 const SET_Y: i32 = 98;
 const METER_Y: i32 = 182;
 const STRIP_Y: i32 = 211;
@@ -59,7 +60,7 @@ pub(crate) fn single(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelSt
         // the header and the state in one band, the tag's rows whole (DISP-31: a tag moved by SLOT left its top and
         // bottom rows where the header now starts)
         canvas::banded(lcd, 30, HY.0 - 1, W - 30, w::TAG_H + 1, BG, |lcd| {
-            w::field(lcd, 30, hx - 30, HY.0, HY.1, HY.2, w::fit(h.as_bytes(), &BODY, hx - 34), const { &w::st(&BODY, SUB, BG, Align::Left) });
+            w::field(lcd, 30, hx - 30, HY.0, HY.1, HY.2, w::fit_name(crate::screens::xl::no_lead(h.as_bytes(), &BODY, hx - 34), &BODY, hx - 34), const { &w::st(&BODY, SUB, BG, Align::Left) });
             if !ht.is_empty() {
                 w::field(lcd, W - 8 - ww, ww, HY.0, HY.1, HY.2, ht.as_bytes(), &w::st(&BODY, sc, BG, Align::Right));
             } else if state == "RX muted" {
@@ -116,13 +117,18 @@ pub(crate) fn single(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelSt
     let mut sq = Buf::<16>::new();
     app.item_text(Item::Squelch, false, &mut sq);
     v[5] = sq;
-    const LABELS: [&str; 6] = ["Mode", "Tone", "Power", "Step", "Offset", "Squelch"];
+    const LABELS: [&str; 6] = ["Mode", "Tone", "Power", "Step", "Offset", "SQL"];
     let bcast = crate::screens::home::card_kind(app, a) == 2;
     // BCR-26: the broadcast slot's report (signal in dBuV, SNR, stereo pilot, RDS) while it plays.
     let (ps, rt, rssi, snr, stereo) = match live.mode {
         ModeLive::Fm { ps, rt, rssi, snr, stereo, .. } if bcast && app.bcast_slot() == Some(a) && app.radio.fm_on => (ps, rt, rssi, snr, stereo),
         _ => ([b' '; 8], [0; 64], 0, 0, false),
     };
+    if app.dirty(13, Mix::new().h(&bcast).get()) {
+        // the broadcast's rows or the settings gone whole: neither covers all of the other
+        lcd.fill(0, SET_Y, W, 80, BG);
+        app.drawn.hash[3..9].fill(0);
+    }
     if bcast {
         // The signal and SNR with the stereo pilot under the frequency, as the cards and the FM screen show them;
         // then the RDS text wrapped in the settings' place (three lines hold the 64 characters).
@@ -143,7 +149,7 @@ pub(crate) fn single(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelSt
         if app.dirty(3, Mix::new().h(&text).h(&2u8).get()) {
             // two lines of it under the stereo tag: a radio text longer than they hold ends at its last whole word
             canvas::banded(lcd, 8, SET_Y + 42, W - 16, 38, BG, |lcd| {
-                let t: &[u8] = if text.is_empty() { b"No RDS" } else { crate::screens::xl::wrap_prefix(text, &BODY, W - 16, 2) };
+                let t: &[u8] = if text.is_empty() { b"No RDS" } else { crate::screens::xl::wrap_start(text, &BODY, W - 16, 2) };
                 w::wrap(lcd, 8, W - 16, SET_Y + 42, SET_Y + 80, SET_Y + 42 + BODY_ASC - 2, BODY_STEP, t, &BODY, if text.is_empty() { DIM } else { TEXT }, BG);
             });
         }
@@ -151,19 +157,17 @@ pub(crate) fn single(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelSt
             app.dirty(i, Mix::new().h(&2u8).get()); // drawn again when the slot leaves the band
         }
     }
-    if app.dirty(13, Mix::new().h(&bcast).get()) && !bcast {
-        lcd.fill(8, SET_Y, W - 16, 80, BG); // the broadcast's rows gone whole, gaps between the fields too
-    }
     // the columns as wide as what they hold: the middle one the widest (Offset's "TX 145.920", 100 px), the left
-    // one Step's "100 Hz", the right one "Squelch"
-    // (6 px margins here: "100 Hz", "TX 145.920" and "Squelch" need 230 of the 240 px)
-    const COLS: [(i32, i32); 3] = [(6, 60), (66, 100), (166, W - 4 - 166)];
+    // one Step's "100 Hz", the right one "Power"
+    const COLS: [(i32, i32); 3] = [(8, 60), (72, 102), (178, W - 4 - 178)];
     for (i, l) in LABELS.iter().enumerate() {
         let (x, cw) = COLS[i % 3];
         let y = SET_Y + (i as i32 / 3) * 40;
         if !bcast && app.dirty(3 + i, Mix::new().h(&v[i]).get()) {
             w::field(lcd, x, cw, y, y + 20, y + 16, l.as_bytes(), const { &w::st(&BODY, SUB, BG, Align::Left) });
-            w::field(lcd, x, cw, y + 20, y + 40, y + 36, v[i].as_bytes(), const { &w::st(&BODY_B, TEXT, BG, Align::Left) });
+            // (23 cm's "TX 1303.725" is a digit wider than the column: without the space)
+            let t = crate::screens::layouts::tight_tx(&v[i], &BODY_B, cw);
+            w::field(lcd, x, cw, y + 20, y + 40, y + 36, t.as_bytes(), const { &w::st(&BODY_B, TEXT, BG, Align::Left) });
         }
     }
     // S-meter with its scale. A broadcast slot's is the SI4732's signal on the FM screen's scale (0-70 dBuV, as
@@ -264,7 +268,7 @@ pub(crate) fn single(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelSt
         if !app.held(11 + i) && app.dirty(11 + i, Mix::new().h(&o).h(&t).h(&st).get()) {
             w::badge(lcd, 8, y + 2, o, false, BG);
             // a long channel name cut on purpose, to the room the state leaves
-            w::field(lcd, 30, W - 122, y, y + 22, y + 17, w::fit(t.as_bytes(), &BODY, W - 122), const { &w::st(&BODY, TEXT, BG, Align::Left) });
+            w::field(lcd, 30, W - 122, y, y + 22, y + 17, w::fit_name(crate::screens::xl::no_lead(t.as_bytes(), &BODY, W - 122), &BODY, W - 122), const { &w::st(&BODY, TEXT, BG, Align::Left) });
             w::field(lcd, W - 92, 84, y, y + 22, y + 17, st.as_bytes(), &w::st(&BODY, c, BG, Align::Right)); // "scanning" whole
         }
     }
@@ -316,13 +320,19 @@ pub(crate) fn activity(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl Channel
         } else {
             wide_state(state, &lv, app.card_cfg(s, *app.slots[s as usize].cfg(), live, cx.store).rx_tone, &mut stt); // TSRCH-13, DEC-6.1: in a wider field
         }
+        // (as the large card: "Heard " goes where the tone would leave the header no room)
+        if text4_width(stt.as_bytes(), &BODY) > 120 {
+            if let Some(t) = stt.as_bytes().strip_prefix(b"Heard ") {
+                stt = Buf::from(t);
+            }
+        }
         if app.dirty(R_HEAD + p, Mix::new().h(&head).h(&stt).h(&active).get()) {
             w::badge(lcd, 14, y + 4, s, active, BG);
             let f = if state == "RX" { &BODY_B } else { &BODY };
             // HOME-4.3: the state's own width (40 px to the heard state's, "RX -127 dBm" whole), so a zone name in the header has the rest
             let sw = if state == "heard" || state == "DTMF" || state == "CW" || state.len() > 8 { (text4_width(stt.as_bytes(), &BODY) + 2).max(HEARD_W) } else { (text4_width(stt.as_bytes(), f) + 6).max(40) }; // ("RX -93 dBm" whole)
-            w::field(lcd, 36, W - 50 - sw, y + 3, y + 24, y + 20, w::fit(head.as_bytes(), &BODY, W - 56 - sw), const { &w::st(&BODY, SUB, SURFACE, Align::Left) });
-            w::field(lcd, W - 14 - sw, sw, y + 3, y + 24, y + 20, stt.as_bytes(), &w::st(f, sc, SURFACE, Align::Right));
+            w::field(lcd, 36, W - 50 - sw, y + 3, y + 23, y + 19, w::fit_name(crate::screens::xl::no_lead(head.as_bytes(), &BODY, W - 56 - sw), &BODY, W - 56 - sw), const { &w::st(&BODY, SUB, SURFACE, Align::Left) });
+            w::field(lcd, W - 14 - sw, sw, y + 3, y + 23, y + 19, stt.as_bytes(), &w::st(f, sc, SURFACE, Align::Right));
         }
         let f = app.shown_freq(s, live);
         let fl = app.label(s, f); // VFO-18.2
@@ -334,7 +344,7 @@ pub(crate) fn activity(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl Channel
         } else if !name.is_empty() {
             right.set(w::freq3(fl).as_bytes());
         }
-        let (x, c, fo) = if name.is_empty() { (150, TEXT, &BODY_B) } else { (150, SUB, &BODY) };
+        let (x, c, fo) = if name.is_empty() { (150, TEXT, &BODY_B) } else { (146, SUB, &BODY) }; // (146: "1240.987")
         let info = app.dirty(R_INFO + p, Mix::new().h(&right).get());
         if app.dirty(R_FREQ + p, Mix::new().h(&fl).h(&name).get()) {
             // Off-screen, sent once with the text at its right, which shares the rows (DISP-25).
@@ -344,8 +354,10 @@ pub(crate) fn activity(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl Channel
                 } else {
                     let nb = name.as_bytes();
                     // 22 px where the name fits, else the title's 20, else the 16 px bold ("Calling 2 m")
-                    let font = if text4_width(nb, &NAME_22) <= 130 { &NAME_22 } else if text4_width(nb, &TITLE) <= 130 { &TITLE } else { &BODY_B };
-                    w::field(b, 15, 132, y + 24, y + 52, y + 48, w::fit(nb, font, 130), &w::st(font, TEXT, SURFACE, Align::Left));
+                    // (124: "1240.987" at the right starts where 130 ends)
+                    let nw = if text4_width(w::freq3(fl).as_bytes(), &BODY) > 70 { 124 } else { 130 };
+                    let font = if text4_width(nb, &NAME_22) <= nw { &NAME_22 } else if text4_width(nb, &TITLE) <= nw { &TITLE } else { &BODY_B };
+                    w::field(b, 15, 130, y + 24, y + 52, y + 48, w::fit_name(nb, font, nw), &w::st(font, TEXT, SURFACE, Align::Left));
                 }
                 w::field(b, x, W - 14 - x, y + 28, y + 52, y + 48, right.as_bytes(), &w::st(fo, c, SURFACE, Align::Right));
             });
@@ -358,20 +370,16 @@ pub(crate) fn activity(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl Channel
         if lv.scanning {
             cols[0].set(crate::slot::MODES[cfg.mode as usize % crate::slot::MODES.len()].as_bytes());
             if lv.hits > 0 && lv.last_hit != f {
-                cols[1].set(b"last ");
-                let hn = app.hit_name(s, live, cx.store); // HOME-4.1: a channel scan's hit by name
-                if hn.is_empty() {
-                    cols[1].push(w::freq3(lv.last_hit).as_bytes());
-                } else {
-                    cols[1].push(hn.as_bytes());
-                }
+                app.last_hit(s, live, cx.store, &mut cols[1]); // HOME-4.1: a channel scan's hit by name
             }
         } else if crate::screens::home::card_kind(app, s) == 2 {
             // BCR-26: WFM, as much of the RDS text as fits, the stereo pilot
             cols[0].set(b"WFM");
             if let ModeLive::Fm { ps, rt, stereo, .. } = live.mode {
                 if app.bcast_slot() == Some(s) && app.radio.fm_on {
-                    cols[1].set(w::fit(crate::bcast::rds_text(&ps, &rt), &BODY, W - 132));
+                    // (nine letters' room: the station's name, not the start of its text)
+                    let name = crate::bcast::rds_text(&ps, &[0; 64]);
+                    cols[1].set(w::fit_name(if name.is_empty() { crate::bcast::rds_text(&ps, &rt) } else { name }, &BODY, W - 132));
                     cols[2].set(if stereo { b"STEREO".as_slice() } else { b"" });
                 }
             }
@@ -387,7 +395,7 @@ pub(crate) fn activity(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl Channel
                 w::field(b, 15, 40, y + 52, y + 72, y + 68, cols[0].as_bytes(), const { &w::st(&BODY, SUB, SURFACE, Align::Left) });
                 // (a broadcast card's radio text here ends where the room does)
                 let tw = W - 14 - TONE_X - text4_width(cols[2].as_bytes(), &BODY) - 8;
-                w::field(b, TONE_X, tw, y + 52, y + 72, y + 68, w::fit(cols[1].as_bytes(), &BODY, tw), const { &w::st(&BODY, SUB, SURFACE, Align::Left) });
+                w::field(b, TONE_X, tw, y + 52, y + 72, y + 68, w::fit_name(cols[1].as_bytes(), &BODY, tw), const { &w::st(&BODY, SUB, SURFACE, Align::Left) });
                 let pw = text4_width(cols[2].as_bytes(), &BODY);
                 w::field(b, W - 14 - pw, pw, y + 52, y + 72, y + 68, cols[2].as_bytes(), const { &w::st(&BODY, SUB, SURFACE, Align::Right) });
                 // right-aligned 12 px short of the power, over the two fields' blank ends

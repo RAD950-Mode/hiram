@@ -152,3 +152,21 @@ fn vfo_steps_kept_until_power_off() {
     u.app.restore_state(&mut SliceSource(&v.0), &store());
     assert_eq!(u.app.slots[0].steps, crate::MODES_UNSET);
 }
+
+/// VFO-14, VFO-21, NAV-2: home tunes 18 MHz and up, and never where no chip receives: ◀▶'s HF band is above 18 MHz,
+/// also with a place below it kept by an older release; the knob stops at 18 MHz and steps over 630-756 MHz.
+#[test]
+fn home_never_leaves_what_it_receives() {
+    use ferrite_core::freq::{mhz, receivable};
+    let mut t = T::new();
+    t.app.slots[0].mem[0] = mhz(7) + 10_000;
+    for _ in 0..2 * crate::slot::BANDS.len() {
+        t.tap(Key::Left);
+        assert!(receivable(t.app.slots[0].vfo), "{}", t.app.slots[0].vfo);
+    }
+    for (from, d, want) in [(mhz(18), -1, mhz(18)), (mhz(630), 1, mhz(756)), (mhz(756), -1, mhz(630)), (mhz(1300), 1, mhz(1300))] {
+        t.app.set_vfo(0, from);
+        t.knob(d);
+        assert_eq!(t.app.slots[0].vfo, want, "{from} {d}");
+    }
+}

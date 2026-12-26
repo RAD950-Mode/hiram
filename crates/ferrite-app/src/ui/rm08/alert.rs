@@ -24,7 +24,7 @@ pub(super) fn render(this: Alert, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         w::warn_icon(lcd, 16, 34, RED, ALERT_BG);
         lcd.text4(34, 45, KINDS[a.kind as usize % 3].as_bytes(), &BODY_B, RED, ALERT_BG);
         let ev: &[u8] = if a.event.is_empty() { b"Alert" } else { a.event.as_bytes() };
-        w::wrap(lcd, 15, W - 30, 52, 96, 70, 21 + LARGE as i32, ev, &TITLE, TEXT, ALERT_BG);
+        w::wrap(lcd, 15, W - 30, 52, 98, 70, 21 + LARGE as i32, ev, &TITLE, TEXT, ALERT_BG);
         w::field(lcd, 15, W - 30, 98, 116 + LARGE as i32, 112 + LARGE as i32, a.areas.as_bytes(), const { &w::st(&BODY_B, TEXT, ALERT_BG, Align::Left) });
     }
     // Issued, until (minutes left), from, heard (WX-5).

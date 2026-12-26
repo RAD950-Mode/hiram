@@ -61,7 +61,7 @@ fn clock_by_hand() {
     let mut t = T::new();
     open(&mut t, TextFor::Clock);
     t.shows("Date and time");
-    t.shows_start("Year, month, day, hour, minute: 202610081430. Local time.");
+    t.shows_start(by_radio!("Year, month, day, hour, minute: 202610081430. Local time.", rm08 = "Local year, month, day, hour"));
     for d in [2, 0, 2, 6, 1, 3] {
         t.tap(Key::Digit(d));
     }
@@ -131,4 +131,14 @@ fn rename_a_channel_on_a_slot() {
     t.app.text = ferrite_ui::text::Buf::from(b"Renamed");
     t.tap(Key::Menu);
     assert_eq!(t.app.slot(a).ch.unwrap().name(), b"Renamed");
+}
+
+/// KEY-12: the help under the keypad is there to its last word, for every kind of text (the clip check's `ended`: a
+/// channel name's stopped at "* is a").
+#[test]
+fn the_help_fits() {
+    for to in [TextFor::PowerOn, TextFor::Callsign, TextFor::Clock, TextFor::Capcode, TextFor::ReplyTo, TextFor::AprsPath] {
+        let mut t = T::new();
+        open(&mut t, to);
+    }
 }

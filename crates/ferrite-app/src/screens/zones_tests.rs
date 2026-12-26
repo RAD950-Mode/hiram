@@ -375,7 +375,9 @@ fn preview_columns_never_overflow() {
                             assert!(dx + text4_width(r.place.as_bytes(), &BODY) <= fx, "place into the frequency: {place} {f}");
                         }
                     }
-                    assert!(fx >= PV_X + 8 && fx + text4_width(r.freq.as_bytes(), &BODY) <= PV_R);
+                    // (fx at the screen's edge: a 16 px row whose name needs the frequency's room)
+                    let left_out = ferrite_ui::fonts::UI == "rt950xl" && dist_col && fx == W;
+                    assert!(left_out || (fx >= PV_X + 8 && fx + text4_width(r.freq.as_bytes(), &BODY) <= PV_R));
                 }
             }
         }

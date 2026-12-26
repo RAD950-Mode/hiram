@@ -45,7 +45,10 @@ impl View for Quick {
         if bcast(app) {
             let n = FM_ROWS + 2;
             // BCR-31 (decision 352): the saved stations, the channel browser's Broadcast view
-            let stations = |app: &mut App| app.open_screen(Screen::Browse(super::browse::broadcast_view(store, app.set.show_hidden)));
+            let stations = |app: &mut App| {
+                let b = super::browse::broadcast_view(store, app);
+                app.open_screen(Screen::Browse(b))
+            };
             match (e.key, e.press) {
                 (Key::Up, Short | Repeat) => app.screen = Screen::Quick(Quick { row: (row % n + n - 1) % n }),
                 (Key::Down, Short | Repeat) => app.screen = Screen::Quick(Quick { row: (row + 1) % n }),

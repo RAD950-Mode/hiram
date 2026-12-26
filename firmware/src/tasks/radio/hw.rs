@@ -15,6 +15,8 @@ impl ferrite_radio::Hw for Radio {
             }
             Pin::PaDrive => RF_PINS[6].write(high),
             Pin::Relay => RELAY.write(high),
+            // the RM-08 has the one input pin (PA7); a second write would undo the first
+            Pin::SiIn(1) if ferrite_core::model::MODEL.id == 2 => {}
             Pin::SiIn(i) => SI_IN[i as usize & 1].write(high),
             Pin::RepeatAudio => REPEAT_AUDIO.write(high),
             Pin::Amp(0) => pb8(high),
@@ -63,7 +65,7 @@ impl ferrite_radio::Hw for Radio {
     fn mic_off(&mut self, n: u8) {
         if self.has(n) {
             let narrow = self.tx.narrow;
-            radio_chip::mic_off(&mut self.chip(n), narrow);
+            radio_chip::mic_off(self.chip(n), narrow);
         }
     }
     #[cfg(feature = "tx")]
@@ -72,7 +74,7 @@ impl ferrite_radio::Hw for Radio {
             self.chip(n).tx_off();
             // VOX-15.3: a raised pre-emphasis gain back to stock's (receive and the next key-up start from it)
             if self.tx.pre_raised.take() == Some(n) {
-                ferrite_radio::chip::pre_gain_stock(&mut self.chip(n));
+                ferrite_radio::chip::pre_gain_stock(self.chip(n));
             }
         }
     }
@@ -81,14 +83,14 @@ impl ferrite_radio::Hw for Radio {
     async fn end_tone(&mut self) {
         let e = self.tx.end[self.tx.slot as usize % 4];
         let t = tonegen::END_TONES.get(e as usize).copied().unwrap_or(&[]);
-        self.play_keyed(t.iter().copied()).await;
+        self.play_keyed(&mut t.iter().copied()).await;
         self.tx.end_heard.sent(e); // TONE-8.1: heard here too, once a PTT over's unkey is done
     }
     #[cfg(feature = "tx")]
     async fn cw_id(&mut self) {
         let (call, len) = (self.tx.cw_call, self.tx.cw_len as usize);
         let cw = tonegen::Cw::new(&call[..len.min(10)], tonegen::CW_WPM);
-        self.play_keyed(cw.map(|(on, ms)| (if on { tonegen::CW_HZ } else { 0 }, ms))).await;
+        self.play_keyed(&mut cw.map(|(on, ms)| (if on { tonegen::CW_HZ } else { 0 }, ms))).await;
     }
     #[cfg(feature = "tx")]
     async fn tail_elim(&mut self) {

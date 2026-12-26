@@ -107,7 +107,7 @@ def four_digit_mhz_hints(t):
     u = t.keys("1 2 9 STAR")
     t.eq((u.id, u.hint("*")), ("Entry", "again: 4-digit MHz"), "129.: * again")
     u = t.keys("STAR")
-    t.eq(u.hint("0-9"), "1290-1299 MHz", "129 after * *: the fourth digit's range")
+    t.hinted(u, "0-9", "1290-1299 MHz", "129 after * *: the fourth digit's range")
     u = t.keys("6 OK")
     t.eq((u.id, (u.cards.get("A") or {}).get("freq")), ("Home", "1296.00000"), "1 2 9 * * 6 OK")
     tune(t)
@@ -155,7 +155,7 @@ def channel_mode_and_copy_to_vfo(t):
         u = t.keys("VM")
         a = u.active
         t.check(a["head"][:3].isdigit(), "V/M: a channel", a["head"])
-        t.eq(u.hint(t.hk("LEFT_RIGHT")), "Zone", "◀▶ step zones in channel mode")
+        t.hinted(u, t.hk("LEFT_RIGHT"), "Zone", "◀▶ step zones in channel mode")
         ch0 = a["head"]
         u = t.knob(+1)
         t.check(u.active["head"] != ch0 and u.active["head"][:3].isdigit(), "knob: the next channel", u.active["head"])
@@ -324,6 +324,8 @@ def band_follows_the_frequency(t):
     region = t.get("0 9 4")
     wide = region in ("United States", "USA", "Canada", "Latin America", "Americas", "Australia", "New Zealand", "US", "AU", "NZ")
     for f, band, mode in BAND_CASES:
+        if not t.sim:  # a used radio brings back the band's last mode (VFO-1.1): its default is the simulator's to show
+            t.cmd(f"slot A vfo {f} {(mode if mode in ('AM', 'NAM') or wide else 'NFM').lower()}")
         t.cmd(f"slot A vfo {f}")
         u = t.ui()
         a = u.active

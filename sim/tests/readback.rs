@@ -174,7 +174,8 @@ fn squelch_readback() {
     assert!(field(&l, "s").starts_with('S'), "the live signal (it moves: not compared with the last drawing): {l}");
     let floor = field(&l, "floor");
     assert!(floor.starts_with("Noise floor"), "{l}");
-    drawn(&mut r, &floor);
+    // (the RM-08's 16 px line has no room for the word)
+    drawn(&mut r, if ferrite_core::model::MODEL.id == 2 { floor.trim_start_matches("Noise floor ") } else { &floor });
     r.up(common::key("SIDE1"));
 }
 

@@ -93,11 +93,18 @@ pub struct Sub {
     foff: u16,
     /// LINK-77: ACARS's header as last sent (FNV-1a).
     acars: u32,
+    /// LINK-80.1: the event counter after the last one the viewer has, and when a `SCREEN` event last went.
+    #[cfg_attr(not(any(feature = "pixel-mirror", test)), allow(dead_code))]
+    seen: u8,
+    #[cfg_attr(not(any(feature = "pixel-mirror", test)), allow(dead_code))]
+    screen_at: u32,
+    /// LINK-80.2: the screen as pixels, not commands.
+    pixels: bool,
 }
 
 impl Sub {
     pub const fn new() -> Self {
-        Sub { mask: 0, gap_ms: 0, budget: 0, at: 0, seq: 0, ver: 0, dirty: false, heard: 0, msgs: [(0, 0); WATCHED], msgs_n: 0, log: 0, ui_at: 0, ui_frames: 0, ui_input: 0, ui_more: false, ui_start: false, texts: false, symbols: false, state: [0; 4], state_at: 0, state_all: false, lists: [0; 3], lists_seen: [0; 3], lists_at: 0, fid: 1, foff: 0, acars: 0 }
+        Sub { mask: 0, gap_ms: 0, budget: 0, at: 0, seq: 0, ver: 0, dirty: false, heard: 0, msgs: [(0, 0); WATCHED], msgs_n: 0, log: 0, ui_at: 0, ui_frames: 0, ui_input: 0, ui_more: false, ui_start: false, texts: false, symbols: false, state: [0; 4], state_at: 0, state_all: false, lists: [0; 3], lists_seen: [0; 3], lists_at: 0, fid: 1, foff: 0, acars: 0, seen: 0, screen_at: 0, pixels: false }
     }
 
     /// LINK-83: this session subscribed to frames, so the app is the APRS engine.
@@ -159,9 +166,10 @@ impl Session {
     pub(super) fn subscribe<S: ChannelStore>(&mut self, app: &mut App, st: &S, now: u32, p: &[u8], o: &mut Out) -> Status {
         // every bit of the mask is used (Hybrid mode's 128 the last, LINK-83): any byte is a mask
         let Some(&mask) = p.first() else { return Status::BadArg };
-        // LINK-80: no Live View where the screen is mirrored as pixels over USB: the answer's mask says it isn't given
-        #[cfg(feature = "pixel-mirror")]
-        let mask = mask & !ev::SUB_UI;
+        // LINK-80: where the screen is mirrored as pixels, USB has its own reports for them (the answer's mask says
+        // the events aren't given); over Bluetooth the pixels are the events (LINK-80.1, `screen_event`)
+        #[cfg(all(feature = "pixel-mirror", not(feature = "screen-readback")))]
+        let mask = if self.by == crate::remote::BY_CABLE { mask & !ev::SUB_UI } else { mask };
         // LINK-83, KISS-10: one engine. KISS already carries the app's frames, so Hybrid mode waits for it to go off,
         // and one app at a time, whichever port it is on: the other session's subscription has to end first.
         if mask & ev::SUB_FRAMES != 0 {
@@ -174,9 +182,14 @@ impl Session {
         } else {
             app.link_frames.release(self.by); // it let them go: the other session may have them
         }
+        if mask == 0 {
+            app.link_scope_end(self.by); // LINK-84.4: no events: the scope they were for ends too
+            self.scope.on = false;
+        }
         let texts = p.get(2).is_some_and(|f| f & ev::TEXTS != 0);
         let symbols = p.get(2).is_some_and(|f| f & ev::SYMBOLS != 0);
-        let renew = p.get(2).is_some_and(|f| f & ev::RENEW != 0) && mask == self.sub.mask && texts == self.sub.texts;
+        let pixels = p.get(2).is_some_and(|f| f & ev::PIXELS != 0);
+        let renew = p.get(2).is_some_and(|f| f & ev::RENEW != 0) && mask == self.sub.mask && texts == self.sub.texts && pixels == self.sub.pixels;
         let gap = match p.get(1) {
             Some(&g) if g > 0 => g as u32 * 100,
             _ if self.trusted => ev::UI_GAP_CABLE_MS,
@@ -186,7 +199,9 @@ impl Session {
             let d = st.data();
             let (msgs, msgs_n) = watched(d);
             let ui_start = mask & ev::SUB_UI != 0;
-            self.sub = Sub { mask, gap_ms: gap, at: now, seq: self.sub.seq, ver: d.version(), heard: heard_sig(d), msgs, msgs_n, log: log_top(d), ui_at: now, ui_start, texts, state_all: mask & ev::SUB_STATE != 0, lists: st.lists_versions(), lists_seen: st.lists_versions(), fid: self.sub.fid, foff: self.sub.foff, ..Sub::new() };
+            self.sub = Sub { mask, gap_ms: gap, at: now, seq: self.sub.seq, ver: d.version(), heard: heard_sig(d), msgs, msgs_n, log: log_top(d), ui_at: now, ui_start, texts, pixels, state_all: mask & ev::SUB_STATE != 0, lists: st.lists_versions(), lists_seen: st.lists_versions(), fid: self.sub.fid, foff: self.sub.foff, seen: self.sub.seq, ..Sub::new() };
+        } else if let Some(&s) = p.get(3) {
+            self.sub.seen = s.wrapping_add(1);
         }
         self.sub.gap_ms = gap;
         self.sub.symbols = symbols; // LINK-44.1: a renew can change it
@@ -205,6 +220,12 @@ impl Session {
         self.sub.mask & ev::SUB_UI != 0
     }
 
+    /// LINK-80.2: it wants the screen as pixels.
+    #[cfg(any(feature = "pixel-mirror", test))]
+    pub fn screen_pixels(&self) -> bool {
+        self.sub.pixels
+    }
+
     /// The other port's session took the Live View: this one's ends.
     pub fn ui_drop(&mut self) {
         self.sub.mask &= !ev::SUB_UI;
@@ -219,6 +240,7 @@ impl Session {
     /// The subscription ends (a new `HELLO`, a new connection).
     pub(super) fn unsubscribe(&mut self) {
         self.sub = Sub { seq: self.sub.seq, ..Sub::new() };
+        self.scope.on = false; // LINK-84.4: the App's side ends with it (`App::link_scope_end`)
     }
 
     /// Events due, pushed into `out` (LINK-46): at most one of each kind a call, within the rate cap, only while
@@ -227,10 +249,11 @@ impl Session {
     #[allow(clippy::too_many_arguments)]
     #[inline(never)] // its buffers in its own frame, not stacked on the session's answer (SBAR-23)
     pub fn events<S: ChannelStore>(&mut self, app: &mut App, st: &S, dev: &Device, live: &LiveAll, now: u32, ui: Option<&mut Track>, out: &mut dyn Sink) {
-        if self.sub.mask == 0 {
+        if self.sub.mask == 0 && !self.scope.on {
             return;
         }
         if !self.seen || now.wrapping_sub(self.last) >= ev::QUIET_MS || !self.authorised(app) {
+            app.link_scope_end(self.by); // LINK-84.4
             self.unsubscribe(); // the PC went quiet: events stop (LINK-46)
             return;
         }
@@ -287,9 +310,12 @@ impl Session {
         if self.sub.mask & ev::SUB_ACARS != 0 {
             self.acars_event(app, st, live, out);
         }
-        #[cfg(feature = "pixel-mirror")]
-        let _ = ui; // LINK-80: never subscribed (see `subscribe`)
-        #[cfg(not(feature = "pixel-mirror"))]
+        if self.scope.on && self.sub.budget >= 0 {
+            self.scope_event(app, live, now, out); // LINK-84.2
+        }
+        #[cfg(all(feature = "pixel-mirror", not(feature = "screen-readback")))]
+        let _ = ui; // LINK-80: the pixels instead (`screen_event`)
+        #[cfg(any(not(feature = "pixel-mirror"), feature = "screen-readback"))]
         if let Some(t) = ui.filter(|_| self.sub.mask & ev::SUB_UI != 0) {
             let since = now.wrapping_sub(self.sub.ui_at);
             let s = self.sub;
@@ -310,20 +336,57 @@ impl Session {
             p[0] = ev::UI;
             let texts = self.sub.texts;
             let mut l = Line::new();
-            let n = t.update(
-                |i, b| {
-                    crate::uistate::line_all(app, st, dev, live, texts, i, &mut l).then(|| {
-                        b[..l.len()].copy_from_slice(l.as_bytes());
-                        l.len()
-                    })
-                },
-                &mut p[1..],
-            );
+            let n = t.update(|f| crate::uistate::each_line(app, st, dev, live, texts, &mut l, f), &mut p[1..]);
             if let Some(n) = n {
                 self.sub.ui_more = p[2] & MORE != 0;
                 self.emit(&p[..1 + n], out); // room was checked: it goes
             }
         }
+    }
+
+    /// The next event's counter.
+    #[cfg(test)]
+    pub fn event_seq(&self) -> u8 {
+        self.sub.seq
+    }
+
+    /// LINK-80.1: a (re)subscription wants the screen from its start, once.
+    #[cfg(any(feature = "pixel-mirror", test))]
+    pub fn screen_start(&mut self) -> bool {
+        core::mem::take(&mut self.sub.ui_start)
+    }
+
+    /// LINK-80.1: the mirror stream's next bytes (`get`) as one [`ev::SCREEN`] event, when some wait, no request does
+    /// and `out` keeps room for an answer. `start`: they are the stream's first. True once sent. Outside the events'
+    /// byte rate: that is the RT-950 Pro's module's, and the room kept is what the answers need.
+    #[cfg(any(feature = "pixel-mirror", test))]
+    #[inline(never)]
+    pub fn screen_event(&mut self, now: u32, start: bool, get: &mut dyn FnMut() -> Option<u8>, out: &mut dyn Sink) -> bool {
+        if !self.ui_wanted() || self.have || out.room() < 2 * MAX_WIRE {
+            return false;
+        }
+        if self.sub.seq.wrapping_sub(self.sub.seen) >= ev::SCREEN_WINDOW {
+            if now.wrapping_sub(self.sub.screen_at) < ev::SCREEN_WAIT_MS {
+                return false;
+            }
+            self.sub.seen = self.sub.seq;
+        }
+        let mut p = [0u8; MAX_PAYLOAD];
+        (p[0], p[1]) = (ev::SCREEN, if start { ev::SCREEN_START } else { 0 });
+        let mut n = 2;
+        while n < p.len() {
+            let Some(b) = get() else { break };
+            p[n] = b;
+            n += 1;
+        }
+        if n == 2 {
+            return false;
+        }
+        let budget = self.sub.budget;
+        let sent = self.emit(&p[..n], out); // room was checked: it goes
+        self.sub.budget = budget;
+        self.sub.screen_at = now;
+        sent
     }
 
     /// LINK-83: the next part of the next frame heard: `FRAME`, total (u16), offset (u16), then the bytes. One part
@@ -504,7 +567,7 @@ impl Session {
         }
     }
 
-    fn emit(&mut self, payload: &[u8], out: &mut dyn Sink) -> bool {
+    pub(super) fn emit(&mut self, payload: &[u8], out: &mut dyn Sink) -> bool {
         let mut w = [0u8; MAX_WIRE];
         let Some(k) = wire::build(msg::EVENT, self.sub.seq, payload, &mut w) else { return false };
         if out.room() < k + MAX_WIRE {
@@ -705,7 +768,7 @@ pub(super) fn msg_stop<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Status
 
 /// `MSG_DELETE` (LINK-52): flags (1: one to us), the station and the text as `MSG_STOP`'s; the newest message that
 /// way with that station and text goes, as the radio's own Delete message does (APRS-46.1). `invalid` when none.
-pub(super) fn msg_delete<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Status {
+pub(super) fn msg_delete<S: ChannelStore>(app: &mut App, st: &S, p: &[u8], o: &mut Out) -> Status {
     let Some((&flags, p)) = p.split_first() else { return Status::BadArg };
     let Some((peer, text)) = two_texts(p) else { return Status::BadArg };
     let d = st.data();
@@ -713,8 +776,15 @@ pub(super) fn msg_delete<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Stat
         d.message(i).is_some_and(|x| x.inbound == (flags & 1 != 0) && x.peer.as_bytes().eq_ignore_ascii_case(peer) && x.text.as_bytes() == text)
     });
     match found {
-        Some(i) if d.request(Op::DeleteMessage(i)) => Status::Ok,
-        Some(_) => Status::Busy,
+        Some(i) => {
+            let new = d.message(i).is_some_and(|m| m.inbound && m.state == MsgState::Unread);
+            if !d.request(Op::DeleteMessage(i)) {
+                return Status::Busy;
+            }
+            app.inbox = app.inbox.saturating_sub(new as u8); // INBOX-3.1
+            app.card_done(peer, Some(text));
+            Status::Ok
+        }
         None => {
             o.say(b"no such message")
         }
@@ -739,12 +809,12 @@ pub(super) fn msg_read<S: ChannelStore>(app: &mut App, st: &S, p: &[u8], o: &mut
             return Status::Busy;
         }
         (app.log_unread, app.inbox, app.pages_unread) = (app.log_unread.saturating_sub(app.badge()), 0, 0); // INBOX-3.2, DEC-22
+        app.card_done(b"", None);
     } else if unread > 0 {
         if !d.request(Op::MessagesReadFrom(Buf::from(from))) {
             return Status::Busy;
         }
-        // INBOX-3.1, INBOX-7.1: those messages fewer, their log entries read with them
-        (app.inbox, app.log_unread) = (app.inbox.saturating_sub(unread), app.log_unread.saturating_sub(unread));
+        app.mail_read(unread, from, None);
     }
     o.put(&[unread]);
     Status::Ok

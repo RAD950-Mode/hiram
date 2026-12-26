@@ -45,6 +45,7 @@ pub(super) fn render(this: Scope, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         let fw = text4_width(fq.as_bytes(), &BODY_B);
         w::field(lcd, 152, W - 8 - fw - 8 - 152, 21 + w::TOP_DY, 39 + w::TOP_DY, 34 + w::TOP_DY, band_name(centre).as_bytes(), const { &w::st(&BODY, SUB, BG, Align::Right) });
         w::field(lcd, W - 8 - fw, fw, 21 + w::TOP_DY, 39 + w::TOP_DY, 34 + w::TOP_DY, fq.as_bytes(), const { &w::st(&BODY_B, TEXT, BG, Align::Left) });
+        lcd.fill(W - 16 - fw, 21 + w::TOP_DY, 8, 18, BG); // the gap: a longer frequency reached into it
         lcd.fill(0, 40 + w::TOP_DY, W, 1, LINE);
         let lo = w::freq3(bar_freq(centre, step, n, 0));
         let hi = w::freq3(bar_freq(centre, step, n, n as i32 - 1));
@@ -89,6 +90,7 @@ pub(super) fn render(this: Scope, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         let x0 = g as i32 * GW;
         // The group drawn off-screen and sent once (DISP-25): blanking it before the bars flickered on the radio.
         ferrite_ui::canvas::banded(lcd, x0, TOP - 8, GW, gh + 8, BG, |lcd| {
+            let _graph = w::overlap_ok(); // the centre line behind the bars, the squelch line over them
             for (k, &v) in r.iter().enumerate() {
                 let i = a + k;
                 let bx = x0 + k as i32 * bw;

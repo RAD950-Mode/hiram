@@ -5,8 +5,9 @@
 //! none set): the old PIN first if there is one, then the new one twice, its digits shown as typed.
 
 use super::shared::*;
-use super::{Cx, HintList, Hints, View};
+use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
 use ferrite_core::keys::Key;
@@ -368,23 +369,23 @@ impl View for Pin {
     }
 
     fn hints(self, _: &App) -> Hints {
-        Hints::NONE // built by hint_list (Screen::hints)
+        self.hints_of()
     }
 }
 
 impl Pin {
-    /// The hint bar (KEY-9): built at run time, so not a packed set ([`super::Screen::hints`]).
-    pub(crate) fn hint_list(self) -> HintList {
-        let ok = match self.purpose {
-            AGAIN.. => "Save",
-            SET.. | CHANGE => "Next",
-            OFF => "Turn off",
-            _ => "Unlock",
-        };
-        if self.blocks() {
-            HintList::new(&[("0-9", "Type"), ("OK", ok), ("BACK", "Delete")])
-        } else {
-            HintList::new(&[("0-9", "Type"), ("OK", ok), ("BACK", "Cancel")])
+    /// The hint bar (KEY-9).
+    fn hints_of(self) -> Hints {
+        let back = self.blocks();
+        match self.purpose {
+            AGAIN.. if back => hints!("0-9" "Type", "OK" "Save", "BACK" "Delete"),
+            AGAIN.. => hints!("0-9" "Type", "OK" "Save", "BACK" "Cancel"),
+            SET.. | CHANGE if back => hints!("0-9" "Type", "OK" "Next", "BACK" "Delete"),
+            SET.. | CHANGE => hints!("0-9" "Type", "OK" "Next", "BACK" "Cancel"),
+            OFF if back => hints!("0-9" "Type", "OK" "Turn off", "BACK" "Delete"),
+            OFF => hints!("0-9" "Type", "OK" "Turn off", "BACK" "Cancel"),
+            _ if back => hints!("0-9" "Type", "OK" "Unlock", "BACK" "Delete"),
+            _ => hints!("0-9" "Type", "OK" "Unlock", "BACK" "Cancel"),
         }
     }
 }

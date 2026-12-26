@@ -15,9 +15,11 @@ pub(super) fn render(this: Browse, app: &mut App, lcd: &mut impl Panel, cx: &Cx<
     let store = cx.store;
     let data = store.data();
     let list = this.mode == Mode::List;
-    app.page(lcd, (this.view != PICKER, list));
+    // DISP-31: "No channel" is a page of its own: the channel deleted under its actions took their rows with it
+    let gone = !list && view_of(store, &this, app).at(this.cur.sel).is_none();
+    app.page(lcd, (this.view != PICKER, list, gone));
     // the fix only moves Nearby's rows: in another view a new fix redrew the list, and a full radio's count with it
-    if !app.gate((this, store.records_version(), data.fix().map(|f| f.pos).filter(|_| this.view == V_NEARBY))) {
+    if !app.gate((this, store.records_version(), data.fix().map(|f| f.pos).filter(|_| this.view == V_NEARBY), recent_key(store, this.view))) {
         return;
     }
     if this.view == PICKER {
@@ -30,6 +32,7 @@ pub(super) fn render(this: Browse, app: &mut App, lcd: &mut impl Panel, cx: &Cx<
     if !list {
         return actions(app, lcd, store, this, ch);
     }
+    let this = settled(this, app, &v);
     let mut name = Buf::<20>::new();
     name.set(if view == 0 { zone_name(store, this.zone) } else { Buf::from(VIEWS[view as usize - 1].as_bytes()) }.as_bytes());
     let shown = shown(app, &v) as usize;
@@ -98,6 +101,7 @@ pub(super) fn render(this: Browse, app: &mut App, lcd: &mut impl Panel, cx: &Cx<
             V_NEARBY if data.fix().is_none() => (b"Needs a GPS fix", b"Nearby sorts by distance from it"),
             V_NEARBY => (b"No channels with a position", b"Set them: ch N pos= or the link"),
             V_RECENT => (b"Nothing recent", b"Channels you tune, use or hear"),
+            V_HF => (b"No HF memories", b"Hold 9 in HF mode saves one"),
             V_BROADCAST => (b"No stations saved", b"Hold 9 on broadcast saves one"),
             _ => (b"No channels here", b"Hold 9 on a VFO to save one"),
         };
@@ -163,7 +167,13 @@ fn actions(app: &mut App, lcd: &mut impl Panel, store: &impl ChannelStore, b: Br
     let mut l = Buf::<32>::new();
     chan_label(c.num, &mut l);
     app.list_head(lcd, c.name(), l.as_bytes());
-    for (i, (name, _)) in ACTIONS.iter().enumerate() {
+    // seven rows fit over the help box: the page follows the picked one, so the eighth (Delete) is never under the box
+    let sel = match b.mode {
+        Mode::Actions(a) => a as usize,
+        _ => 0,
+    };
+    let top = (sel + 1).saturating_sub(ROWS1 as usize);
+    for (i, (name, _)) in ACTIONS.iter().enumerate().skip(top).take(ROWS1 as usize) {
         let mut v = Buf::<20>::new();
         match i {
             2 => v.set(zone_name(store, c.zone).as_bytes()),
@@ -185,8 +195,9 @@ fn actions(app: &mut App, lcd: &mut impl Panel, store: &impl ChannelStore, b: Br
             }
             _ => (false, v),
         };
-        app.row1(lcd, i, name.as_bytes(), val.as_bytes(), false, sel, false);
+        app.row1(lcd, i - top, name.as_bytes(), val.as_bytes(), false, sel, false);
     }
+    app.scroll_cue(lcd, (0, ROWS1 as usize), LIST_Y, ROWS1 as i32 * ROW1_H, true, top as u32, ROWS1 as u32, ACTIONS.len() as u32);
     let help = match b.mode {
         Mode::Actions(a) => ACTIONS[a as usize].1,
         Mode::Move => txt!("Knob picks the zone; OK moves it", rm08 = "Knob picks the zone; Push or MENU moves it"),

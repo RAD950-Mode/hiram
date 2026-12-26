@@ -92,6 +92,15 @@ pub struct Event {
     pub text: Buf<64>,
 }
 
+/// What the conversations need of a message ([`Data::message_heads`]): its sequence number, the other station, and
+/// whether it is to us and unread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MsgHead {
+    pub seq: u32,
+    pub peer: Buf<10>,
+    pub unread: bool,
+}
+
 /// What [`Data::event_head`] reads of an event (INBOX-6.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EventHead {
@@ -505,6 +514,8 @@ pub enum Op {
     MessagesReadAll,
     /// LINK-52.1: every unread message to us from this station (any case) read, and its log entry (INBOX-7.1).
     MessagesReadFrom(Buf<10>),
+    /// APRS-61.8: every message with this station (any case) deleted, both ways; ours still being tried stop first.
+    DeleteFrom(Buf<10>),
     ClearMessages,
     /// Channels by number (CHAN-13: deleting happens only in the browser).
     DeleteChannel(u16),
@@ -731,6 +742,27 @@ pub trait Data {
     }
     fn message(&self, _i: u16) -> Option<Message> {
         None
+    }
+    /// Changes whenever a message comes, goes or is read, and not for what else moves [`Data::version`] (the GPS fix,
+    /// the event log): the conversations are gathered again only then (APRS-61.1).
+    fn msgs_version(&self) -> u32 {
+        self.version()
+    }
+    /// APRS-61.1: every message in turn, newest first, with its index: whose it is, without its text, in one pass over
+    /// the records (`f` answers false to stop). By default from [`Data::message`].
+    fn message_heads(&self, f: &mut dyn FnMut(u16, &MsgHead) -> bool) {
+        for i in 0..self.messages() {
+            let Some(m) = self.message(i) else { continue };
+            let seq = self.message_seq(i).unwrap_or(0);
+            if !f(i, &MsgHead { seq, peer: m.peer, unread: m.inbound && m.state == MsgState::Unread }) {
+                return;
+            }
+        }
+    }
+    /// Message `i`'s sequence number (as [`Data::event_seq`]): the same for a message while newer ones arrive, so an
+    /// open message is told by it, not by its place. By default the count.
+    fn message_seq(&self, i: u16) -> Option<u32> {
+        (i < self.messages()).then(|| (self.messages() - 1 - i) as u32)
     }
     /// APRS-6.4: the messages to everyone shown above the inbox, newest first (RAM).
     fn notices(&self) -> u16 {

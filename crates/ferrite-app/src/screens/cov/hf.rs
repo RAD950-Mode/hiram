@@ -391,7 +391,7 @@ fn band_strip_uncut() {
     assert_eq!((bg(&t, 126), bg(&t, 130), bg(&t, 131)), (24, 24, 24), "the strip runs edge to edge");
     // the RM-08's line of held keys starts under the meter's segments
     if ferrite_ui::panel::W > ferrite_ui::panel::H {
-        assert_eq!(bg(&t, 166), ferrite_ui::panel::W as usize, "a clear row under the meter");
+        assert_eq!(bg(&t, 161), ferrite_ui::panel::W as usize, "a clear row under the meter");
     }
 }
 

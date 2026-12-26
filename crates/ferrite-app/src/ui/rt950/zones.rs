@@ -94,7 +94,7 @@ pub(crate) fn pv_columns(r: &PvRow, dist_col: bool) -> (&[u8], i32, i32) {
     let fw = text4_width(r.freq.as_bytes(), &UI_12);
     let fx = 232 - fw.max(FREQ_W);
     let dx = if dist_col { fx - GAP - DIST_W } else { fx };
-    (w::fit(r.name.as_bytes(), &UI_12, dx - GAP - 8), dx, 232 - fw)
+    (w::fit_name(r.name.as_bytes(), &UI_12, dx - GAP - 8), dx, 232 - fw)
 }
 
 pub(crate) fn pv_row_draw(lcd: &mut impl Panel, y: i32, r: Option<&PvRow>, dist_col: bool) {
@@ -105,7 +105,7 @@ pub(crate) fn pv_row_draw(lcd: &mut impl Panel, y: i32, r: Option<&PvRow>, dist_
         let (name, dx, fx) = pv_columns(r, dist_col);
         b.text4_rows(8, base, name, &UI_12, TEXT, SURFACE, y, y + PV_ROW_H);
         if dist_col && !r.place.is_empty() {
-            let place = w::fit(r.place.as_bytes(), &UI_12, fx - GAP - dx);
+            let place = w::fit_name(r.place.as_bytes(), &UI_12, fx - GAP - dx);
             b.text4_rows(dx, base, place, &UI_12, GREEN, SURFACE, y, y + PV_ROW_H);
         }
         b.text4_rows(fx, base, r.freq.as_bytes(), &UI_12, SUB, SURFACE, y, y + PV_ROW_H);
@@ -121,9 +121,9 @@ pub(crate) fn preview(this: &mut App, lcd: &mut impl Panel, p: &Preview) {
             b.fill(0, PV_Y, 240, PV_HEAD_H, PV_BAND);
             b.fill(0, PV_Y, 240, 2, DIM);
             let sw = text4_width(p.state.as_bytes(), &UI_12);
-            b.text4_rows(232 - sw, PV_Y + 16, p.state.as_bytes(), &UI_12, SUB, PV_BAND, PV_Y + 2, PV_Y + PV_HEAD_H);
-            let name = w::fit(p.head.as_bytes(), &UI_12B, 232 - sw - 8 - 8);
-            b.text4_rows(8, PV_Y + 16, name, &UI_12B, TEXT, PV_BAND, PV_Y + 2, PV_Y + PV_HEAD_H);
+            b.text4_rows(232 - sw, PV_Y + 16, p.state.as_bytes(), &UI_12, SUB, PV_BAND, PV_Y + 2, PV_Y + PV_HEAD_H - 1); // (night red outlines the band: its last row)
+            let name = w::fit_name(p.head.as_bytes(), &UI_12B, 232 - sw - 8 - 8);
+            b.text4_rows(8, PV_Y + 16, name, &UI_12B, TEXT, PV_BAND, PV_Y + 2, PV_Y + PV_HEAD_H - 1);
         });
     }
     let dist = p.dist_col();
@@ -136,7 +136,7 @@ pub(crate) fn preview(this: &mut App, lcd: &mut impl Panel, p: &Preview) {
     if this.dirty(R_PV + 1 + PV_ROWS, Mix::new().h(&p.foot).get()) {
         ferrite_ui::canvas::banded(lcd, 0, fy, 240, w::HINT_Y - fy, SURFACE, move |b| {
             b.fill(0, fy, 240, w::HINT_Y - fy, SURFACE);
-            b.text4_rows(8, fy + 14, w::fit(p.foot.as_bytes(), &UI_12, 224), &UI_12, DIM, SURFACE, fy, w::HINT_Y);
+            b.text4_rows(8, fy + 14, w::fit_name(p.foot.as_bytes(), &UI_12, 224), &UI_12, DIM, SURFACE, fy, w::HINT_Y);
         });
     }
 }

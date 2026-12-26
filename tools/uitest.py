@@ -18,6 +18,8 @@ manual's rules. The tests are in tools/uitests/*.py, each tagged with the rule I
     tools/uitest.py --smoke                             # the short smoke set (bench.py runs it beside the SDR suite)
     tools/uitest.py --slow                              # on the radio, also the tests that wait on timers (menu
                                                         #   timeout, auto lock); the simulator always runs them
+    tools/uitest.py --port black --camera               # every new screen the tests reach photographed and compared
+                                                        #   with a simulator on the radio's flash (tools/camera.py)
     tools/uitest.py --record                            # write a result row per rule into docs/test-plan/*.md
     tools/uitest.py --with reset,fm-station             # also the tests that need these (needs=, uitests/core.py
                                                         #   CAPS: a factory reset, a local FM station, ...)
@@ -526,6 +528,8 @@ def run_one(r, state, tst, sim, build, a):
         res.update(result="skip", why=unmet)
     else:
         try:
+            if hasattr(r, "begin"):
+                r.begin(tst.name)  # --camera: the simulator level with the radio
             t.home()
             tst.fn(t)
             res["result"] = "pass"
@@ -580,6 +584,11 @@ def run(a, port, sim, tests, sess_dir=None, log=say):
         log(f"warning: the radio runs a {build} build, not {a.expect_build}")
     info = r.link.ok(fl.INFO)
     version, _ = fl.text(info)
+    booth = None
+    if getattr(a, "camera", False):  # tools/camera.py: the screens the tests reach, photographed
+        import camera
+        booth = camera.for_tests(r, a.radio, sess_dir, log)
+        r = camera.Watched(booth)
     commit = a.commit or host_commit()
     vlog = log if a.verbose else (lambda *_: None)  # quiet by default: the header lines are --verbose detail
     vlog(f"radio: {jobs.RADIOS[a.radio]}, Ferrite {version}, build {build}{' (simulator)' if sim else ''}; host commit {commit}")
@@ -606,6 +615,8 @@ def run(a, port, sim, tests, sess_dir=None, log=say):
                     log(res["trace"])
             if a.stop and res["result"] in ("fail", "error"):
                 break
+    except KeyboardInterrupt:  # Ctrl-C: what ran is reported and the radio put back; --only goes on from there
+        log(f"stopped after {len(results)} of {len(tests)} tests")
     finally:
         left = []
         try:
@@ -615,6 +626,11 @@ def run(a, port, sim, tests, sess_dir=None, log=say):
             left = dump_diff(state.dump, r.cmd("dump")) + notes
         except Exception as e:
             left = [f"final check: {type(e).__name__}: {e}"]
+        if booth is not None:
+            page = booth.finish(dict(label=f"UI tests, {jobs.RADIOS[a.radio]} {version} {build}", radio=a.radio, build=build,
+                                     bench=r.bench, started=started.isoformat(timespec="seconds")))
+            log(camera.counts_line(camera.counts(booth.results)) + f"\ncamera report: {page}")
+            booth.close()
         r.close()
     rules = {}
     for res in results:
@@ -1057,6 +1073,8 @@ def main_args(argv=None):
     ap.add_argument("--backup", default=os.path.join(ROOT, "backups", "blackradio", "flash.bin"),
                     help="this radio's whole-flash backup, read (never written) for the calibration bytes that "
                     "squelch checks compare with (default %(default)s)")
+    ap.add_argument("--camera", action="store_true", help="photograph every new screen the tests reach and compare it "
+                    "with a simulator on the radio's flash (tools/camera.py)")
     ap.add_argument("--stop", action="store_true", help="stop at the first failure")
     ap.add_argument("--verbose", "-v", action="store_true", help="full output: header lines, restore detail, "
                     "the readback of a failure (default: one line per test and the summary)")

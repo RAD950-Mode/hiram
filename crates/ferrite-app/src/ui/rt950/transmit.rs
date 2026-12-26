@@ -68,7 +68,7 @@ pub(super) fn render_transmit(this: Transmit, app: &mut App, lcd: &mut impl Pane
         } else {
             w::badge(lcd, 15, y + 26, s, true, SURFACE);
         }
-        w::field(lcd, 35, 110, y + 24, y + 42, y + 38, w::fit(head.as_bytes(), &UI_12, 108), const { &w::st(&UI_12, SUB, SURFACE, Align::Left) });
+        w::field(lcd, 35, 110, y + 24, y + 42, y + 38, w::fit_name(head.as_bytes(), &UI_12, 108), const { &w::st(&UI_12, SUB, SURFACE, Align::Left) });
         w::field(lcd, 145, 80, y + 24, y + 42, y + 38, r.as_bytes(), const { &w::st(&UI_12, SUB, SURFACE, Align::Right) });
     }
     if app.dirty(4, Mix::new().h(&f).get()) {
@@ -172,7 +172,7 @@ pub(super) fn render_transmit(this: Transmit, app: &mut App, lcd: &mut impl Pane
                 w::badge(lcd, 12, ry + 2, o, false, BG);
                 let t = row(app, o);
                 // a long channel name cut on purpose, to the room the state leaves
-                w::field(lcd, 32, 152, ry, ry + 17, ry + 13, w::fit(t.as_bytes(), &UI_12, 152), const { &w::st(&UI_12, DIM, BG, Align::Left) });
+                w::field(lcd, 32, 152, ry, ry + 17, ry + 13, w::fit_name(t.as_bytes(), &UI_12, 152), const { &w::st(&UI_12, DIM, BG, Align::Left) });
                 let watched = app.watch_mask() & 1 << o != 0;
                 let st: &[u8] = if watched { b"paused" } else { b"off" };
                 w::field(lcd, 184, 44, ry, ry + 17, ry + 13, st, const { &w::st(&UI_12, DIM, BG, Align::Right) });
@@ -196,7 +196,7 @@ pub(super) fn render_refused(this: TxRefused, app: &mut App, lcd: &mut impl Pane
     let n = parts::lines(a.as_bytes(), &UI_12, 204, 4);
     let m = parts::lines(more, &UI_12, 204, 2);
     let fixes = fx.is_some();
-    let h = 38 + 17 * n + if m > 0 { 15 * m + 4 } else { 0 } + if fixes { 26 } else { 0 };
+    let h = 38 + 17 * n + if m > 0 { 15 * m + 4 } else { 0 } + if fixes { 30 } else { 0 };
     let y = 150 - h / 2;
     parts::dialog(lcd, y, h, b"Can't transmit", RED);
     wrap(lcd, 19, 204, y + 45, 17, n, a.as_bytes(), &UI_12, TEXT, SURFACE);
@@ -231,7 +231,7 @@ pub(super) fn render_emergency(this: Emergency, app: &mut App, lcd: &mut impl Pa
     let left = app.radio.t0.wrapping_sub(app.now).min(EMERGENCY_MS);
     let s = left.div_ceil(1000);
     if app.dirty(2, Mix::new().h(&(left / 100)).get()) {
-        parts::bar(lcd, 19, y + 100, 170, 6, left, EMERGENCY_MS, AMBER, SURFACE);
+        parts::bar(lcd, 19, y + 100, 170, 6, left / 100, EMERGENCY_MS / 100, AMBER, SURFACE);
         let mut b = Buf::<8>::new();
         let _ = uwrite!(b, "{} s", s);
         w::field(lcd, 192, 30, y + 95, y + 111, y + 107, b.as_bytes(), const { &w::st(&UI_12, SUB, SURFACE, Align::Right) });

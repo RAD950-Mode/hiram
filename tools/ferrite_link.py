@@ -32,6 +32,8 @@ the radio's side is ferrite-core's link.rs and ferrite-app's link.rs).
     python3 tools/ferrite_link.py PORT acars                     # ACARS's messages, newest first (LINK-77)
     python3 tools/ferrite_link.py PORT subscribe [heard,msgs,ui,log,frames] [--seconds N] [--screen]   # print pushed events (log: LINK-57; frames: Hybrid mode, LINK-83)
     python3 tools/ferrite_link.py PORT frame "N0CALL>APRS,WIDE1-1:>test" [--seconds N]   # Hybrid mode: send one AX.25 frame (TNC2 text or hex), print what is heard (LINK-83)
+    python3 tools/ferrite_link.py PORT scope [CENTRE_MHZ [STEP_KHZ [BARS]]] [--seconds N]   # the band scope opened on the radio, each sweep printed, then closed; 0 keeps a value (LINK-84)
+    python3 tools/ferrite_link.py PORT scope read                 # how the band scope stands, nothing opened (LINK-84)
     python3 tools/ferrite_link.py PORT audio [SECONDS [FILE.wav]]   # receive audio over the cable to a WAV (LINK-13.4)
     python3 tools/ferrite_link.py PORT audio SECONDS FILE.wav --raw [12000|16000]   # bench builds: the decoders' samples, 12-bit PCM (LINK-13.9)
     python3 tools/ferrite_link.py --pin 1234 PORT ...             # Bluetooth while a PIN lock is on (LINK-30)
@@ -113,6 +115,8 @@ BEACON = 0x36  # LINK-69: a beacon now, as the radio's own
 PHONE_POS = 0x37  # LINK-72: the phone's position (GPS-3.1: used locally, never beaconed)
 CW_SEND = 0x38  # Hiram CW keyer text send / abort / memory get-set (`0x01` prefix)
 FRAME = 0x3B  # LINK-83, Hybrid mode: <HH total, offset, then the AX.25 bytes (no FCS); from the session subscribed to SUB_FRAMES
+SCOPE, SCOPE_STOP, SCOPE_START, EV_SCOPE = 0x3C, 0, 1, 10  # LINK-84: b"" reads, stop, start <IHB centre, step (10 Hz), bars (0 keeps)
+SCOPE_RUNNING, SCOPE_LISTENING, SCOPE_OPEN, SCOPE_YOURS = 1, 2, 4, 8  # the head's flags
 SPEAKER = 0x3A  # LINK-82 (the RM-08): b"" reads, b"\x01" speaker off, b"\x00" on; answer 1 off / 0 on; STATE flag 128
 QUICK, WAYPOINT, DTMF = 8, 9, 10  # LINK-54 - LINK-56: flags + text; name(16) <ii lat, lon, source; len + symbols + name
 WP_ADD = 0xFFFF  # LINK-55: WRITE_MANY's index for a new waypoint
@@ -1397,6 +1401,82 @@ class FrameJoin:
         return None
 
 
+def parse_scope(b):
+    """LINK-84: the band scope's head, an answer's or an event's first 13 bytes (Hz, ms); an event with a sweep has it
+    as `sweep`: (count, bars in a group, first group, levels in dBm, None for a point not swept)."""
+    flags, centre, step, bars, dwell, listen = struct.unpack_from("<BIHBBI", b)
+    h = {"flags": flags, "running": bool(flags & SCOPE_RUNNING), "yours": bool(flags & SCOPE_YOURS), "centre": centre * 10,
+         "step": step * 10, "bars": bars, "dwell": dwell / 10, "listen": listen * 10, "open": bool(flags & SCOPE_OPEN), "sweep": None}
+    if len(b) > 13:
+        h["sweep"] = (b[13], b[14], b[15], [v - 160 if v else None for v in b[16:]])
+    return h
+
+
+class ScopeJoin:
+    """LINK-84.2: a sweep's groups put together (240 bars whole come in two events): add() gives the whole sweep's
+    head with every level, or None while more is to come."""
+
+    def __init__(self):
+        self.count, self.got = None, []
+
+    def add(self, h):
+        count, per, first, levels = h["sweep"]
+        if first == 0:
+            self.count, self.got = count, []
+        elif count != self.count or first != len(self.got):
+            return None  # its first part was lost
+        self.got += levels
+        return dict(h, sweep=(count, per, 0, self.got)) if len(self.got) * per >= h["bars"] else None
+
+
+def scope(link, args, seconds):
+    """LINK-84: starts the band scope, prints each sweep, and stops it; reads it every 4 s, which keeps it running."""
+    def line(h):
+        return (f"{'running' if h['running'] else 'off'}{', this session' if h['yours'] else ''}: {h['centre'] / 1e6:.4f} MHz, "
+                f"{h['bars']} bars of {h['step'] / 1e3:g} kHz, {h['dwell']:g} ms each"
+                + (f", listening on {h['listen'] / 1e6:.4f} ({'open' if h['open'] else 'closed'})" if h["listen"] else ""))
+    if args == ["read"]:
+        print(line(parse_scope(link.ok(SCOPE))))
+        return 0
+    if len(args) > 3:
+        sys.exit("scope [CENTRE_MHZ [STEP_KHZ [BARS]]], or scope read")
+    centre, step, bars = ([float(a) for a in args] + [0, 0, 0])[:3]
+    h = parse_scope(link.ok(SCOPE, struct.pack("<BIHB", SCOPE_START, round(centre * 1e5), round(step * 100), int(bars))))
+    print(line(h))
+    join, t0, kept, size, n = ScopeJoin(), time.time(), time.time(), 0, 0
+    try:
+        while h["yours"] and time.time() - t0 < seconds:
+            link.answers()
+            while link.events:
+                _, p = link.events.pop(0)
+                if p[0] != EV_SCOPE:
+                    continue
+                size += len(p) + 6
+                h = parse_scope(p[1:])
+                if h["sweep"] is None:
+                    print(line(h))
+                    continue
+                whole = join.add(h)
+                if whole:
+                    n += 1
+                    count, per, _, lv = whole["sweep"]
+                    at = max(range(len(lv)), key=lambda i: -999 if lv[i] is None else lv[i])
+                    seen = [v for v in lv if v is not None]
+                    low = min(seen, default=0)
+                    f = h["centre"] + (at * per + (per - 1) / 2 - h["bars"] // 2) * h["step"]
+                    print(f"{count:3} {''.join(' ' if v is None else '.:-=+*#%@'[min((v - low) // 6, 8)] for v in lv)} "
+                          + (f"{low} to {max(seen)} dBm at {f / 1e6:.4f}" if seen else "nothing swept"))
+            if h["yours"] and time.time() - kept >= 4:
+                h, kept = parse_scope(link.ok(SCOPE)), time.time()  # a keepalive: it closes after 10 s quiet
+            time.sleep(0.02)
+    except KeyboardInterrupt:
+        pass
+    print(line(parse_scope(link.ok(SCOPE, bytes([SCOPE_STOP])))))
+    dt = max(time.time() - t0, 0.001)
+    print(f"{n} sweeps, {size} B on the wire, {size / dt:.1f} B/s")
+    return 0
+
+
 def subscribe(link, what, seconds, screen, send=None):
     """LINK-46: subscribe, then print each event for `seconds`, renewing every 5 s; the UI's bytes a second. `send`:
     a frame to send first (Hybrid mode, LINK-83)."""
@@ -1941,6 +2021,8 @@ def run(link, a):
     elif a.cmd == "subscribe":
         what = (a.args[0] if a.args else "heard,msgs,ui").split(",")
         return subscribe(link, what, a.seconds if a.seconds != 5.0 else 3600, a.screen)
+    elif a.cmd == "scope":
+        return scope(link, a.args, a.seconds)
     elif a.cmd == "frame":
         # Hybrid mode (LINK-83): subscribe to frames, send one, print what is heard for --seconds (the subscription
         # ending drops a frame still waiting, so it is held that long)

@@ -84,7 +84,8 @@ fn trigger_listens() {
     }
     assert_eq!(sc(&t).listen, 3, "{:?}", sc(&t));
     t.reads("hints \"PTT\" \"Talk\" \"BACK\" \"Stop\" \"OK\" \"Go\"");
-    t.shows("60 bars \u{b7} 25k \u{b7} 10.0 ms \u{b7} Mon"); // the trigger named in the info line, all of it shown
+    let xl = ferrite_ui::fonts::LARGE && ferrite_ui::panel::W < 320; // (Ferrite XL: on two lines, "ms" never alone on the second)
+    t.shows(if xl { "10.0 ms \u{b7} Mon" } else { "60 bars \u{b7} 25k \u{b7} 10.0 ms \u{b7} Mon" }); // the trigger named in the info line, all of it shown
     t.hides("Monitor");
     assert!(t.px(50, 162, ferrite_ui::gfx::RED) > 0, "the trigger line and the bar over it red");
     sweep(&mut t, 7, 120, 4, true);

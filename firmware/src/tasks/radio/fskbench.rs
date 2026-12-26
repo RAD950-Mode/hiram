@@ -84,7 +84,7 @@ impl Radio {
             if run.tx.is_none() {
                 // TX-49.2: the bench lets go of its chip, its modem off (asleep or not, as before)
                 if let Some(off) = self.own.release(n, Use::FskBench, true) {
-                    radio_chip::own_off(&mut self.chip(n), off);
+                    radio_chip::own_off(self.chip(n), off);
                 }
                 if let Some((s, _)) = run.at {
                     self.retune(s);
@@ -92,7 +92,7 @@ impl Radio {
             } else {
                 #[cfg(feature = "tx")]
                 if self.path.keyed().is_some() {
-                    radio_chip::fsk_bench_tx_end(&mut self.chip(n), &run.cfg);
+                    radio_chip::fsk_bench_tx_end(self.chip(n), &run.cfg);
                 }
             }
         }
@@ -124,12 +124,12 @@ impl Radio {
         match acts[n as usize] {
             Act::SetUp(_) => {
                 run.frame = RxFrame::default();
-                return radio_chip::fsk_bench_rx(&mut self.chip(n), &run.cfg);
+                return radio_chip::fsk_bench_rx(self.chip(n), &run.cfg);
             }
             Act::Keep => {}
             _ => return, // transmit has it
         }
-        let mut bk = self.chip(n);
+        let bk = self.chip(n);
         let flags = bk.interrupts();
         if flags & int::FSK_SYNC != 0 {
             let neg = bk.read(bk4829::reg::DTMF_CODE) & 0x80 != 0; // REG_0B bit 7: the sync found inverted
@@ -147,7 +147,7 @@ impl Radio {
             }
             let crc = run.cfg.crc.then(|| bk.fsk_crc_ok());
             run.stats.done(&mut run.frame, crc);
-            radio_chip::fsk_bench_rearm(&mut bk, &run.cfg);
+            radio_chip::fsk_bench_rearm(bk, &run.cfg);
         }
     }
 
@@ -171,7 +171,7 @@ impl Radio {
         let Some(run) = self.fsk.as_mut() else { return };
         (run.spent, run.chip, run.stats.sent) = (true, Some(n), 0);
         let cfg = run.cfg;
-        radio_chip::fsk_bench_tx_begin(&mut self.chip(n), &cfg, narrow, 0);
+        radio_chip::fsk_bench_tx_begin(self.chip(n), &cfg, narrow, 0);
         log(b"fsk tx frames ", self.fsk.as_ref().and_then(|r| r.tx).unwrap_or(0) as u32);
     }
 
@@ -185,9 +185,9 @@ impl Radio {
         }
         let sent = sent + 1;
         if sent < total {
-            radio_chip::fsk_bench_tx_frame(&mut self.chip(n), &cfg, sent);
+            radio_chip::fsk_bench_tx_frame(self.chip(n), &cfg, sent);
         } else {
-            radio_chip::fsk_bench_tx_end(&mut self.chip(n), &cfg);
+            radio_chip::fsk_bench_tx_end(self.chip(n), &cfg);
             log(b"fsk tx sent ", sent as u32);
         }
         if let Some(r) = self.fsk.as_mut() {
@@ -201,7 +201,7 @@ impl Radio {
         let Some(run) = self.fsk.as_mut().filter(|r| r.tx.is_some()) else { return };
         let (Some(n), cfg, done) = (run.chip.take(), run.cfg, run.stats.sent >= run.tx.unwrap_or(0)) else { return };
         if !done && self.has(n) {
-            radio_chip::fsk_bench_tx_end(&mut self.chip(n), &cfg);
+            radio_chip::fsk_bench_tx_end(self.chip(n), &cfg);
             log(b"fsk tx cut at frame ", self.fsk.as_ref().map_or(0, |r| r.stats.sent) as u32);
         }
     }

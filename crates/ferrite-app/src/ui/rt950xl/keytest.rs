@@ -52,7 +52,7 @@ pub(super) fn render(this: KeyTest, app: &mut App, lcd: &mut impl Panel) {
         let mut t = Buf::<40>::new();
         let _ = uwrite!(t, "{} of {} keys seen", count, MAP.len());
         w::field(lcd, 10, W - 20, 210, 231, 227, t.as_bytes(), const { &w::st(&BODY, SUB, BG, Align::Center) });
-        w::wrap(lcd, 10, W - 20, 232, w::HINT_Y - 1, 232 + BODY_ASC, BODY_STEP, b"PTT is tested here, not sent. Codes with no name show as Unmapped.", &BODY, DIM, BG);
+        w::wrap(lcd, 10, W - 20, 232, w::HINT_Y - 1, 232 + BODY_ASC, BODY_STEP, b"PTT is tested, not sent. Nameless codes show as Unmapped.", &BODY, DIM, BG);
     }
 }
 
@@ -70,7 +70,7 @@ fn key(lcd: &mut impl Panel, i: usize, label: &str, seen: bool, lit: bool) {
         if b.len() == 1 && (0x18..=0x1b).contains(&b[0]) {
             lcd.tri(x + 13, y + 9, 8, [0, 1, 3, 2][(b[0] - 0x18) as usize], fg);
         } else {
-            let f = if text4_width(b, &BODY) <= 30 { &BODY } else { &ICON_LABEL };
+            let f = if text4_width(b, &BODY) <= 28 { &BODY } else { &ICON_LABEL };
             lcd.text4_aligned(x + 17, y + 13 + BODY_MID, Align::Center, b, f, fg, bg);
         }
     });

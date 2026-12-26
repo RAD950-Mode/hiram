@@ -9,6 +9,9 @@ use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
+/// A fix's kind on the status line (GPS-15).
+pub(crate) const FIX: [&str; 2] = ["2D fix", "3D fix"];
+
 /// The position page's tiles: their height, the first row's top and the rows' pitch.
 const TILE_H: i32 = 41;
 const TILE_Y: i32 = 108;
@@ -41,7 +44,7 @@ pub(crate) fn position(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, fix
         // the age gets just its own width at the right, and the status text is fitted to what is left, so
         // neither clears part of the other ("±5 m" lost its m)
         let aw = text4_width(age.as_bytes(), &UI_12);
-        head(lcd, w::fit(l.as_bytes(), &UI_12, 232 - aw - 16 - 8), b"");
+        head(lcd, w::fit_name(l.as_bytes(), &UI_12, 232 - aw - 16 - 8), b"");
         w::field(lcd, 232 - aw, aw, HEAD_Y, HEAD_Y + 20, HEAD_Y + 14, age.as_bytes(), &w::st(&UI_12, if stale { AMBER } else { SUB }, BG, Align::Right));
     }
     // Between a fix and none, the page's layout changes: clear it and redraw every part.
@@ -86,7 +89,7 @@ pub(crate) fn position(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, fix
         }
     }
     // The nearest waypoint (GPS-15): name, distance and bearing, a small arrow.
-    let near = nearest(data, f);
+    let near = nearest(app, data, f);
     let key = near.map(|((m, d), wp)| (m, d, wp.name));
     if app.dirty(R_NOTE, Mix::new().h(&key).h(&units).get()) {
         let y = NEAR_Y;
@@ -95,10 +98,14 @@ pub(crate) fn position(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, fix
             match near {
                 Some(((m, deg), wp)) => {
                     let d = near_text(m, deg, units);
-                    let dw = text4_width(d.as_bytes(), &UI_12B);
+                    // (beside a long name without its point of the compass: the arrow shows the way)
+                    let d = d.as_bytes();
+                    let long = text4_width(wp.name.as_bytes(), &UI_15B) + text4_width(d, &UI_12B) > 176;
+                    let d = if long { &d[..d.iter().rposition(|&c| c == b' ').unwrap_or(d.len())] } else { d };
+                    let dw = text4_width(d, &UI_12B);
                     // the arrow keeps 6 px from the frame, the distance 8 px from the arrow
-                    lcd.text4_rows(14, y + 37, w::fit(wp.name.as_bytes(), &UI_15B, 176 - dw), &UI_15B, TEXT, BG, y + 19, y + 46);
-                    lcd.text4_rows(196 - dw, y + 37, d.as_bytes(), &UI_12B, TEXT, BG, y + 19, y + 46);
+                    lcd.text4_rows(14, y + 37, w::fit_name(wp.name.as_bytes(), &UI_15B, 176 - dw), &UI_15B, TEXT, BG, y + 19, y + 46);
+                    lcd.text4_rows(196 - dw, y + 37, d, &UI_12B, TEXT, BG, y + 19, y + 46);
                     arrow(lcd, 215, y + 30, 10, deg as i32, BLUE, BG);
                 }
                 None => {
@@ -137,6 +144,7 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
     if app.dirty(R_ROW, sky) {
         let (cx, cy, rr) = SKY;
         ferrite_ui::canvas::banded(lcd, 0, cy - rr - 4, 240, 2 * rr + 9, BG, move |lcd| {
+            let _plot = w::overlap_ok(); // the satellites and the letters over the plot's rings
             ring(lcd, cx, cy, rr, 1, LINE);
             ring(lcd, cx, cy, rr * 2 / 3, 1, LINE);
             ring(lcd, cx, cy, rr / 3, 1, LINE);

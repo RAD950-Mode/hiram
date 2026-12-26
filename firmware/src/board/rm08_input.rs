@@ -32,6 +32,7 @@ use crate::chan::{Input, INPUT, RF_BUSY_KEYED, RF_BUSY_RX, RF_STATE, SCREEN_DARK
 use crate::hal::uart;
 use crate::report::UART_CPS;
 use core::sync::atomic::Ordering::Relaxed;
+use embassy_sync::channel::TrySendError;
 use embassy_time::{Duration, Instant, Timer};
 use ferrite_core::mic::{self, Event, Parser, Status};
 use keypad::{Encoder, Keys};
@@ -122,14 +123,20 @@ pub async fn task() {
                     raw |= 1 << code;
                 }
             }
+            let bt = crate::board::BT_PTT.load(Relaxed);
+            if bt & ferrite_core::stuck::PTT_A != 0 {
+                raw |= 1 << ferrite_core::keys::CODE_PTT_A;
+            }
+            if bt & ferrite_core::stuck::PTT_B != 0 {
+                raw |= 1 << ferrite_core::keys::CODE_PTT_B;
+            }
             if !KNOB_SW.read() {
                 raw |= 1 << KNOB_BIT;
             }
+            // The knob's push is the power key only: never sent to the UI. KEY-25.1: a full queue is tried again on the
+            // next poll: a PTT release is never lost.
             keys.tick(raw, |e| {
-                // The knob's push is the power key only: never sent to the UI.
-                if !matches!(e, keypad::Event::Press(KNOB_BIT) | keypad::Event::Release(KNOB_BIT)) {
-                    let _ = INPUT.try_send(Input::Key(e));
-                }
+                matches!(e, keypad::Event::Press(KNOB_BIT) | keypad::Event::Release(KNOB_BIT)) || INPUT.try_send(Input::Key(e)).is_ok()
             });
             if keys.down() & 1 << KNOB_BIT == 0 {
                 let up = *knob_up_since.get_or_insert(ms);
@@ -201,6 +208,7 @@ fn mic_poll(m: &mut Mic, ms: u32) {
         let Some((ev, frame)) = m.parser.push(b) else { continue };
         m.reply_due = m.reply_due.saturating_add(1).min(4);
         let code = mic_code(frame[2]);
+        let held = m.held; // with its last frame's time, before this one's
         if let (Some((h, _)), Some(c)) = (m.held, code) {
             if h == c {
                 m.held = Some((h, ms)); // a repeat or long frame: still held
@@ -216,9 +224,12 @@ fn mic_poll(m: &mut Mic, ms: u32) {
             }),
             Some(Event::Up(_)) if code.is_some_and(stepping) => None,
             Some(Event::Down(_)) => code.and_then(|c| {
-                // a down for the key already down is the mic sending its frame again: nothing new
-                if m.held.is_some_and(|(h, _)| h == c) {
-                    return None;
+                match mic::down(held, c, ms) {
+                    mic::Down::Same => return None,
+                    mic::Down::After(h) => {
+                        let _ = INPUT.try_send(Input::Key(keypad::Event::Release(h))); // KEY-25.2: its up never came
+                    }
+                    mic::Down::Press => {}
                 }
                 m.held = Some((c, ms));
                 Some(Input::Key(keypad::Event::Press(c)))
@@ -238,7 +249,11 @@ fn mic_poll(m: &mut Mic, ms: u32) {
             None => None,
         };
         if let Some(i) = input {
-            let _ = INPUT.try_send(i);
+            if let Err(TrySendError::Full(Input::Key(keypad::Event::Release(c)))) = INPUT.try_send(i) {
+                if !stepping(c) {
+                    m.held = Some((c, ms)); // KEY-25.1: its release goes when its frames have stopped, below
+                }
+            }
         }
     }
     let quiet = ms.wrapping_sub(m.last_rx);
@@ -249,9 +264,8 @@ fn mic_poll(m: &mut Mic, ms: u32) {
         }
     }
     if let Some((c, at)) = m.held {
-        if ms.wrapping_sub(at) >= MIC_LOST_UP_MS {
+        if ms.wrapping_sub(at) >= MIC_LOST_UP_MS && INPUT.try_send(Input::Key(keypad::Event::Release(c))).is_ok() {
             m.held = None;
-            let _ = INPUT.try_send(Input::Key(keypad::Event::Release(c)));
         }
     }
 }

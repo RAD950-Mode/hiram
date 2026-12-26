@@ -27,6 +27,7 @@ pub(super) fn render(this: SmartBeacon, app: &mut App, lcd: &mut impl Panel) {
                 app.row1(lcd, k, NAMES[i - 1], b.as_bytes(), false, this.row as usize == i, false);
             }
         }
+        app.scroll_cue(lcd, (0, VIS), crate::screens::lists::LIST_Y, VIS as i32 * crate::screens::lists::ROW1_H, true, top as u32, VIS as u32, 1 + SB_N as u32);
         return;
     }
     app.row1(lcd, 0, b"Preset", SB_NAMES[c.sb_preset as usize % SB_NAMES.len()].as_bytes(), c.sb_preset != 0, this.row == 0, false);

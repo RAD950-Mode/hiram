@@ -30,14 +30,14 @@ impl Radio {
             // or the speeds in force set (RAM only).
             DebugReq::Spi { half, reads, set } => {
                 if let Some([rd, wr]) = set {
-                    self.wire.set_speeds(rd as u32 * 100, wr as u32 * 100);
+                    self.bus_speeds(rd as u32 * 100, wr as u32 * 100);
                 }
-                let before = self.wire.speeds();
+                let before = self.bk[0].bus().wire.speeds();
                 // Each chip's REG_48 (the receive AF gain), the register the writes test, read at stock's speed: it
                 // and the patterns' read-backs are what the test is judged by.
                 let stock = bk4829::wire::HALF_US * 1000;
                 let half = half.map_or(before.0, |h| h as u32 * 100);
-                self.wire.set_speeds(stock, stock);
+                self.bus_speeds(stock, stock);
                 let was = [0u8, 1].map(|n| if self.chips & 1 << n != 0 { self.chip(n).read(bk4829::reg::AF_GAIN) } else { 0 });
                 // Reads (the chip's ID) and writes (REG_48 in four bit patterns) at the half period tested; each write
                 // read back at stock's, so a write is judged apart from the reads. REG_48 ends as it was.
@@ -50,17 +50,17 @@ impl Radio {
                         // when written at stock's speed is what a fast write must read back.
                         let pats = [v, v ^ 0x5555, v ^ 0xAAAA, !v];
                         let want = pats.map(|p| {
-                            let mut c = self.chip(n);
+                            let c = self.chip(n);
                             c.write(bk4829::reg::AF_GAIN, p);
                             c.read(bk4829::reg::AF_GAIN)
                         });
                         let (mut r, mut w) = (0u16, 0u16);
                         for i in 0..reads as usize {
-                            self.wire.set_speeds(half, half);
-                            let mut c = self.chip(n);
+                            self.bus_speeds(half, half);
+                            let c = self.chip(n);
                             r += (c.read(0) != bk4829::wire::ID) as u16;
                             c.write(bk4829::reg::AF_GAIN, pats[i % 4]);
-                            self.wire.set_speeds(stock, stock);
+                            self.bus_speeds(stock, stock);
                             w += (self.chip(n).read(bk4829::reg::AF_GAIN) != want[i % 4]) as u16;
                         }
                         self.chip(n).write(bk4829::reg::AF_GAIN, v);
@@ -69,12 +69,12 @@ impl Radio {
                 }
                 let ops = reads as u32 * self.chips.count_ones() * 3;
                 let us = (crate::hal::time::cycles().wrapping_sub(c0) / crate::hal::clock::mhz()).checked_div(ops).unwrap_or(0);
-                self.wire.set_speeds(before.0, before.1);
+                self.bus_speeds(before.0, before.1);
                 // A write at a failing speed may have hit another register: every slot's receive set-up again.
                 if reads > 0 {
                     (0..SLOTS as u8).for_each(|s| self.retune(s));
                 }
-                let now = self.wire.speeds();
+                let now = self.bk[0].bus().wire.speeds();
                 DebugAns::Spi { half: (half / 100) as u8, reads, rd, wr, us, now: [(now.0 / 100) as u8, (now.1 / 100) as u8] }
             }
             // WATCH-17.1 (decision 262): the turns the chips took, read and maybe zeroed.

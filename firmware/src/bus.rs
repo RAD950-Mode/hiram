@@ -6,6 +6,7 @@ use crate::hal::{i2c, spi, time};
 use uradio_bus::{Delay, I2c, InPin, IoPin, Nack, OutPin, Spi};
 
 /// A push-pull output.
+#[derive(Clone)]
 pub struct Out(pub Pin);
 impl OutPin for Out {
     fn set(&mut self, high: bool) {
@@ -23,6 +24,7 @@ impl InPin for In {
 }
 
 /// A half-duplex data line: driven push-pull, or released with the pull-up (the BK4829's SDATA).
+#[derive(Clone)]
 pub struct Io(pub Pin);
 impl OutPin for Io {
     fn set(&mut self, high: bool) {
@@ -45,6 +47,7 @@ impl IoPin for Io {
 }
 
 /// Busy-wait microseconds (cycle counter); only for the short waits inside a chip transaction.
+#[derive(Clone)]
 pub struct BusyDelay;
 impl Delay for BusyDelay {
     fn delay_us(&mut self, us: u32) {

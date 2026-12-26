@@ -169,7 +169,7 @@ pub(crate) fn render(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelSt
     }
     if app.dirty(R_NOTE, Mix::new().h(&heard).get()) || drew {
         lcd.fill(SIDE_W, SUB.1, 240 - 2 * SIDE_W, BOTTOM_Y - SUB.1, LP_BLACK);
-        w::field(lcd, X, W, SUB.1, BOTTOM_Y - 4, HEARD_BASE, w::fit(heard.as_bytes(), &UI_15B, W), const { &w::st(&UI_15B, LP_SUB, LP_BLACK, Align::Left) });
+        w::field(lcd, X, W, SUB.1, BOTTOM_Y - 4, HEARD_BASE, w::cut_ok(heard.as_bytes(), &UI_15B, W), const { &w::st(&UI_15B, LP_SUB, LP_BLACK, Align::Left) });
     }
     // No standing note of what is off or how to leave: both are said on entering and whenever something the mode
     // refuses is tried (PWR-24.6); the room went to bigger text (Alex, Oct 21, 2026).
@@ -182,6 +182,7 @@ pub(crate) fn render(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelSt
     };
     let toast = app.toast_shown();
     let line = app.dirty(R_LINE, Mix::new().all(hints.as_slice()).h(&toast).get());
+    w::hint_from(BOTTOM_Y);
     let _own = w::hint_own(); // (the band is the hint bar's: host tests' clip check; nothing on the radio)
     if line {
         // a toast covers the hint bar's rows only: the band's top rows stay amber above it
@@ -209,6 +210,7 @@ pub(crate) fn render(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelSt
             let fill = (BOX.2 - 24) * p as i32 / 1000;
             if app.dirty(R_PAGE, Mix::new().h(&fill).get()) || drew {
                 let (x, y, bw, bh) = BOX;
+                let _box = w::over_screen(); // over the frequency until it goes
                 lcd.fill(x, y, bw, bh, LP_AMBER);
                 lcd.fill(x + 2, y + 2, bw - 4, bh - 4, LP_BLACK);
                 w::field(lcd, x + 12, bw - 24, y + 10, y + 36, y + 32, b"Leaving", const { &w::st(&UI_15B, LP_AMBER, LP_BLACK, Align::Left) });

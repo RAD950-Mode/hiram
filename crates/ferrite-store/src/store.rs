@@ -243,6 +243,8 @@ pub struct FlashStore<N: Nor, D: Data> {
     /// APRS-46.1: the message ring's deleted records, a bit per slot (seq % its capacity), kept from the
     /// records' marks at mount so the list skips them without reading flash.
     msgs_gone: Cell<[u32; MSGS_GONE_WORDS]>,
+    /// [`Data::msgs_version`]: moves with the message ring alone.
+    msgs_ver: Cell<u32>,
     /// APRS-13.8: the number of our newest message stored with one, as found at mount.
     last_out: Cell<Option<u8>>,
     /// The heard list's rows (APRS-4).
@@ -327,6 +329,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
                 events: Ring::new(EVENT_LOG.start, EVENT_LOG.end, logs::EVENT_END),
                 msgs: Ring::new(MESSAGES.start, MESSAGES.end, logs::MSG_END),
                 msgs_gone: Cell::new([0; MSGS_GONE_WORDS]),
+                msgs_ver: Cell::new(0),
                 last_out: Cell::new(None),
                 heard: Ring::new(HEARD.start, HEARD.end, logs::HEARD_END),
                 wps: Waypoints::new(WAYPOINTS.start),
@@ -409,6 +412,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         }
         // APRS-46.1: which records were deleted; APRS-13.8: the newest number of ours, read in the same pass
         self.msgs_gone.set([0; MSGS_GONE_WORDS]);
+        self.msgs_moved();
         self.last_out.set(None);
         for i in 0..self.msgs.len() {
             if let (Some(seq), Some(b)) = (self.msgs.seq(i), self.msgs.read(&self.f, i)) {
@@ -984,6 +988,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
             self.saving.set(false);
             return false;
         }
+        let msgs = matches!(job, Job::Msg { .. } | Job::Read { log: false, .. } | Job::Op(Op::MessagesReadAll | Op::MessagesReadFrom(_) | Op::DeleteFrom(_) | Op::ClearMessages));
         let ok = match job {
             Job::Write(w) => self.apply_write(w).is_ok(),
             Job::Op(op) => self.perform(op).is_ok(),
@@ -1020,6 +1025,9 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
                 ok
             }
         };
+        if msgs {
+            self.msgs_moved(); // once it is done: the UI task runs while the chip is busy
+        }
         self.bump();
         ok
     }
@@ -1735,6 +1743,9 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
                 self.patch_counts(ZONES.start + k * SECTOR)?;
             }
             self.dirty.set(self.dirty.get() & !bit);
+            // SAFE-8.6: a sector whose counts are all right writes nothing, so waits for nothing: the tasks run
+            // between the sectors
+            N::pause();
         }
         self.counts_queued.set(false);
         Ok(())
@@ -1756,6 +1767,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         self.events.forget();
         self.msgs.forget();
         self.msgs_gone.set([0; MSGS_GONE_WORDS]);
+        self.msgs_moved();
         self.heard.forget();
         self.wps.forget();
         self.contacts.0.forget();
@@ -1977,6 +1989,27 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
                 Ok(())
             }
             Op::MessagesReadFrom(from) => self.messages_read(Some(from.as_bytes())), // LINK-52.1
+            // APRS-61.8: the messages request_kept skips already; one that came since stays. A write that fails leaves the
+            // rest in the list, as they are on the flash.
+            Op::DeleteFrom(peer) => {
+                let mut r = Ok(());
+                for (i, seq) in (0..self.msgs.len()).filter_map(|i| Some((i, self.msgs.seq(i)?))).filter(|&(_, seq)| self.gone(seq)) {
+                    let Some(b) = self.msgs.read(&self.f, i) else {
+                        r = Err(NorError); // read when it was skipped, so the chip doesn't answer
+                        continue;
+                    };
+                    if !logs::msg_with(&b, &peer) || logs::msg_deleted(&b) {
+                        continue;
+                    }
+                    if r.is_ok() {
+                        r = logs::msg_delete_marks(&b).into_iter().try_for_each(|(at, v)| self.msgs.mark_in(&self.f, &b, at, v));
+                    }
+                    if r.is_err() {
+                        self.set_gone(seq, false);
+                    }
+                }
+                r
+            }
             Op::ClearMessages => {
                 self.msgs_gone.set([0; MSGS_GONE_WORDS]);
                 self.msgs.clear(&self.f)
@@ -2114,22 +2147,41 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
             g[k / 32] &= !(1 << (k % 32));
         }
         self.msgs_gone.set(g);
+        self.msgs_moved();
+    }
+
+    /// The message ring changed ([`Data::msgs_version`]).
+    fn msgs_moved(&self) {
+        self.msgs_ver.set(self.msgs_ver.get().wrapping_add(1));
     }
 
     /// APRS-46, LINK-52.1, INBOX-7.1: each unread message to us (from this station, any case, when given) read, and
-    /// its log entry (among the last 64) with it.
+    /// its log entry (among the last 64) with it. The log is read once, not again for each message: a conversation
+    /// opened with thirty unread held the main loop a third of a second, a full ring four.
+    #[inline(never)]
     fn messages_read(&self, from: Option<&[u8]>) -> Result {
-        for i in 0..self.messages() {
-            let Some(m) = self.message(i).filter(|m| m.inbound && m.state == MsgState::Unread && from.is_none_or(|f| m.peer.as_bytes().eq_ignore_ascii_case(f))) else { continue };
-            if let Some(seq) = self.msg_seq(i) {
-                self.msgs.mark(&self.f, seq, 10, 0)?;
+        let same = |a: &[u8], b: &[u8]| a.iter().chain(b).fold(a.len() as u32 + 1, |h, &c| (h ^ c as u32).wrapping_mul(16_777_619));
+        let mut log = [0u32; 64];
+        for (j, h) in log.iter_mut().enumerate() {
+            if self.event_head(j as u16).is_some_and(|e| e.unread && e.src == Src::Aprs) {
+                *h = self.event(j as u16).map_or(0, |e| same(e.name.as_bytes(), e.text.as_bytes()));
             }
-            let entry = (0..self.events.len().min(64)).find(|&j| {
-                self.event(j).is_some_and(|e| e.unread && e.src == Src::Aprs && e.name.as_bytes() == m.peer.as_bytes() && e.text.as_bytes() == m.text.as_bytes())
-            });
-            if let Some(seq) = entry.and_then(|j| self.events.seq(j)) {
-                self.events.mark(&self.f, seq, 10, 0)?;
+        }
+        for seq in (0..self.msgs.len()).filter_map(|i| self.msgs.seq(i)).filter(|&s| !self.gone(s)) {
+            let wanted = |h: ferrite_app::data::MsgHead| h.unread && from.is_none_or(|f| h.peer.as_bytes().eq_ignore_ascii_case(f));
+            if !self.msgs.head_of(&self.f, seq).is_some_and(|b| wanted(logs::msg_head(&b))) {
+                continue;
             }
+            let Some(m) = self.msgs.by_seq(&self.f, seq).map(|b| logs::msg_decode(&b, 0)) else { continue };
+            self.msgs.mark(&self.f, seq, 10, 0)?;
+            let h = same(m.peer.as_bytes(), m.text.as_bytes());
+            if let Some(j) = log.iter().position(|&l| l == h) {
+                log[j] = 0;
+                if let Some(seq) = self.events.seq(j as u16) {
+                    self.events.mark(&self.f, seq, 10, 0)?;
+                }
+            }
+            N::pause(); // SAFE-8.6: 64 log entries read for each, and a one-byte write waits for nothing
         }
         Ok(())
     }
@@ -2248,6 +2300,25 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
                 }
                 _ => false,
             },
+            // APRS-61.8: a conversation goes: skipped at once, marked by the store writer in one job.
+            Op::DeleteFrom(peer) => {
+                let mut any = false;
+                if !self.at_once() && self.queued.get() as usize == QUEUE {
+                    return Some(false);
+                }
+                for b in (0..self.msgs.len()).filter_map(|i| self.msgs.read(&self.f, i)).filter(|b| logs::msg_with(b, &peer)) {
+                    let (seq, m) = (logs::rec_seq(&b), logs::msg_decode(&b, 0));
+                    if self.gone(seq) {
+                        continue;
+                    }
+                    if logs::msg_is_open(&b) {
+                        self.extra.request(Op::Unqueue(m.peer, m.text));
+                    }
+                    self.set_gone(seq, true);
+                    any = true;
+                }
+                any && self.submit(Job::Op(op))
+            }
             // APRS-13.2: ours that failed or was cancelled goes again as a new message (the old one stays as it ended).
             Op::ResendMessage(i) => match self.message(i) {
                 Some(m) if !m.inbound && matches!(m.state, MsgState::Failed | MsgState::Cancelled) => {
@@ -2717,6 +2788,20 @@ impl<N: Nor, D: Data> Data for FlashStore<N, D> {
     }
     fn message(&self, i: u16) -> Option<Message> {
         self.msgs.by_seq(&self.f, self.msg_seq(i)?).map(|b| logs::msg_decode(&b, self.msgs.ago(&b, self.clock())))
+    }
+    fn msgs_version(&self) -> u32 {
+        self.msgs_ver.get()
+    }
+    /// One pass over the ring, [`logs::MSG_HEAD`] bytes a record in place of 128 and a CRC.
+    fn message_heads(&self, f: &mut dyn FnMut(u16, &ferrite_app::data::MsgHead) -> bool) {
+        for (i, seq) in (0..self.msgs.len()).filter_map(|j| self.msgs.seq(j)).filter(|&s| !self.gone(s)).enumerate() {
+            if self.msgs.head_of(&self.f, seq).is_some_and(|b| !f(i as u16, &logs::msg_head(&b))) {
+                return;
+            }
+        }
+    }
+    fn message_seq(&self, i: u16) -> Option<u32> {
+        self.msg_seq(i)
     }
     fn draft(&self) -> Draft {
         self.draft.get()

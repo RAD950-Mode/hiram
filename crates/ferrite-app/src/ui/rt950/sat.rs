@@ -24,7 +24,7 @@ pub(super) fn opts_page(app: &mut App, lcd: &mut impl Panel, s: SatScr) {
     for (i, v) in vals.iter_mut().enumerate() {
         opt_value(app, s.sat, i as u8 + 1, v);
     }
-    crate::screens::opts::options_page(app, lcd, OPT_ROWS.iter().zip(vals.iter()).map(|((l, _), v)| (l.as_bytes(), v.as_bytes())), s.opt - 1);
+    crate::screens::opts::options_page(app, lcd, &mut OPT_ROWS.iter().zip(vals.iter()).map(|((l, _), v)| (l.as_bytes(), v.as_bytes())), s.opt - 1);
     let mut p = Buf::<24>::new();
     p.set(name_of(app, s.sat).as_bytes());
     p.push(b" MENU");
@@ -208,8 +208,8 @@ pub(super) fn list(app: &mut App, lcd: &mut impl Panel, s: SatScr) {
             lcd.text4(172, b, el.as_bytes(), &UI_12B, fg, bg);
             // while up, the time to set ("10:30") is wider than the length's column: right-aligned from the Max
             // column's end (its "90°" ends by 193)
-            let (mx, al) = if up { (198, Align::Right) } else { (208, Align::Left) };
-            w::field(lcd, mx, rw - mx, y, y + ROW_H - 1, b, m.as_bytes(), &w::st(&UI_12B, fg, bg, al));
+            let (mx, al) = if up { (196, Align::Right) } else { (208, Align::Left) };
+            w::field(lcd, mx, rw - 2 - mx, y, y + ROW_H - 1, b, m.as_bytes(), &w::st(&UI_12B, fg, bg, al));
         });
     }
     app.scroll_cue(lcd, (2, ROWS), ROW_Y, ROWS as i32 * ROW_H, n > ROWS, top as u32, ROWS as u32, n as u32);
@@ -222,10 +222,11 @@ pub(super) fn picker(app: &mut App, lcd: &mut impl Panel, sel: u8) {
         return;
     }
     let (x, y, wd) = (40, 84, 160);
+    let _box = w::over_screen(); // over the list or the pass
     ferrite_ui::canvas::banded(lcd, x, y, wd, 150, BG, |lcd| {
         lcd.fill_r(x, y, wd, 150, 6, SURFACE);
         lcd.frame_r(x, y, wd, 150, 6, LINE);
-        lcd.text4_rows(x + 12, y + 20, b"Alarm before it rises", &UI_12B, TEXT, SURFACE, y + 4, y + 24);
+        lcd.text4_rows(x + 7, y + 20, b"Alarm before it rises", &UI_12B, TEXT, SURFACE, y + 4, y + 24);
         for (i, &m) in LEADS.iter().enumerate() {
             let ry = y + 28 + i as i32 * 23;
             let on = i as u8 == sel;
@@ -269,6 +270,7 @@ fn plot(app: &mut App, lcd: &mut impl Panel, p: &Pass, now: u32, g: (i32, i32, i
     }
     let d = app.sat_data();
     ferrite_ui::canvas::banded(lcd, cx - r - 2, cy - r - 2, 2 * r + 5, 2 * r + 5, BG, |lcd| {
+        let _plot = w::overlap_ok(); // the track and the N over the plot's rings
         crate::screens::lists::ring(lcd, cx, cy, r, 1, LINE);
         crate::screens::lists::ring(lcd, cx, cy, r * 2 / 3, 1, rgb565(0x1F, 0x24, 0x2B));
         crate::screens::lists::ring(lcd, cx, cy, r / 3, 1, rgb565(0x1F, 0x24, 0x2B));
@@ -360,13 +362,13 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &
     }
     if app.dirty(2, Mix::new().b(head).n(secs).b(lines[0].as_bytes()).b(lines[1].as_bytes()).b(lines[2].as_bytes()).b(lines[3].as_bytes()).get()) {
         ferrite_ui::canvas::banded(lcd, 128, 24, 112, 122, BG, |lcd| {
-            lcd.text4(132, 38, head, &UI_12, SUB, BG);
+            lcd.text4(128, 38, head, &UI_12, SUB, BG);
             if secs > 0 {
-                big_time(lcd, 132, 70, secs, &DIG_26, c);
+                big_time(lcd, 128, 70, secs, &DIG_26, c);
             }
             for (i, b) in lines.iter().enumerate() {
                 let col = if i == 3 { AMBER } else if up && i < 2 { TEXT } else { SUB };
-                lcd.text4(132, 92 + i as i32 * 17, b.as_bytes(), &UI_12, col, BG);
+                lcd.text4(128, 92 + i as i32 * 17, b.as_bytes(), &UI_12, col, BG);
             }
         });
     }
@@ -435,7 +437,11 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &
     let lvl = sat.age_level(now);
     if app.dirty(6, Mix::new().b(info.as_bytes()).n(pr.hd as u32 | (lvl as u32) << 1 | (pr.power as u32) << 3).n(age).get()) {
         ferrite_ui::canvas::banded(lcd, 0, 219, 240, 18, BG, |lcd| {
-            let wd = lcd.text4(8, 232, info.as_bytes(), &UI_12, SUB, BG);
+            let mut a = Buf::<8>::new();
+            let _ = uwrite!(a, "{} d", age);
+            // (its last word goes where HD or FD and the age need the room: "arms with 74.4 first")
+            let room = 232 - 14 - 28 - 6 - ferrite_ui::gfx::text4_width(a.as_bytes(), &UI_12);
+            let wd = lcd.text4(8, 232, w::fit_name(info.as_bytes(), &UI_12, room), &UI_12, SUB, BG);
             #[cfg(feature = "flavour-hiram")]
             let linear = t.kind == ferrite_core::sat::Kind::Linear;
             #[cfg(not(feature = "flavour-hiram"))]
@@ -448,8 +454,6 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &
                 b"* FD"
             };
             let mut x = lcd.text4(14 + wd, 232, tag, &UI_12B, TEXT, BG) + 14 + wd;
-            let mut a = Buf::<8>::new();
-            let _ = uwrite!(a, "{} d", age);
             // SAT-22.1: hold 2's hint, the uplink power, when it fits before the age (a long mode line leaves it off)
             let pw = POWER[pr.power as usize % 3].as_bytes();
             let need = ferrite_ui::gfx::text4_width(b"2", &UI_12B) + 4 + ferrite_ui::gfx::text4_width(pw, &UI_12);
@@ -472,7 +476,7 @@ fn pass_gone(app: &mut App, lcd: &mut impl Panel) {
 
 fn lcd_rule(app: &mut App, lcd: &mut impl Panel, y: i32) {
     if app.dirty(11, Mix::new().n(y as u32).get()) {
-        lcd.fill(0, y, 240, 2, LINE);
+        lcd.fill(2, y, 236, 2, LINE); // inside the keyed page's red frame, which is drawn again each second
     }
 }
 
@@ -505,6 +509,7 @@ fn timeline(app: &mut App, lcd: &mut impl Panel, p: &Pass, now: u32, y: i32) {
     let c = if up { GREEN } else { AMBER };
     ferrite_ui::canvas::banded(lcd, 0, y, 240, 54, BG, |lcd| {
         let (x0, wd) = (12, 216);
+        let _bar = w::overlap_ok(); // the marks on the bar
         lcd.fill_r(x0, y + 7, wd, 3, 1, LINE);
         let fx = x0 + wd * frac / 1000;
         lcd.fill_r(x0, y + 7, fx - x0, 3, 1, c);

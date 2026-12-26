@@ -68,11 +68,15 @@ def restart_checks_calibration(t):
 
 def self_test_page(t):
     """About's last page, the self-test (HELP-1: About's pages go round): ◀ from About, or ▶ round on a radio
-    without ◀ (the RM-08's BAND)."""
+    without ◀ (the RM-08's BAND: how many depends on its pages and their parts)."""
     t.keys("OK 0 9 8")
     if t.can("LEFT"):
         return t.keys("LEFT")
-    return t.keys(" ".join(["RIGHT"] * 7))
+    for _ in range(20):
+        u = t.keys("RIGHT")
+        if u.title == "Checks":
+            break
+    return u
 
 
 def pin_screen_type(t, pin):

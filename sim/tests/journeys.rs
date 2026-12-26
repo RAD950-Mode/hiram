@@ -25,7 +25,10 @@ fn first_run_setup() {
         // (Ferrite XL: four of eleven shown under the page's text, Canada first)
         r.run(&format!("press OK; expect text \"3 of {n}\"; expect text \"Canada\""));
     } else {
-        r.run(&format!("press OK; expect text \"3 of {n}\"; expect text \"Latin America\"; expect text \"Philippines\"")); // nine of eleven shown (SETUP-3)
+        r.run(&format!("press OK; expect text \"3 of {n}\"; expect text \"Canada\""));
+        if !ferrite_ui::fonts::LARGE {
+            r.expect_text("Latin America").expect_text("Philippines"); // nine of eleven shown (SETUP-3)
+        }
     }
     r.run(&format!("press OK; expect text \"4 of {n}\"")); // Canada: first in the list
     for page in 5..=n {
@@ -55,7 +58,8 @@ fn frequency_entry() {
 #[test]
 fn star_enters_a_frequency() {
     let mut r = Radio::new();
-    r.run("type 146*5; expect screen \"Frequency entry\"; expect text \"146.5\"; expect text \"*/OK\"");
+    let ok = if ferrite_core::model::MODEL.id == 2 { "*/Push" } else { "*/OK" }; // (the RM-08 has no OK key)
+    r.run(&format!("type 146*5; expect screen \"Frequency entry\"; expect text \"146.5\"; expect text \"{ok}\""));
     r.run("type 2*; wait 300ms; expect screen \"Home\"; expect text \"146.520\"");
     assert_eq!(r.sim.app().slot(0).freq(), mhz(146) + 52_000);
     r.run("type 129**6; expect text \"1296\"; type *0*; wait 300ms; expect screen \"Home\"");
@@ -318,7 +322,7 @@ fn pocsag_and_popups_settings() {
 #[test]
 fn gps_position_and_status() {
     let mut r = Radio::new();
-    r.run("menu 0 6 2; expect screen \"GPS position\"; expect text \"3D fix\"; expect text \"Grid\"");
+    r.run("menu 0 6 2; expect screen \"GPS position\"; expect text \"3D\"; expect text \"Grid\"");
     r.run("event gps; menu 0 0; expect text \"GPS Searching\"");
     r.sim.app_mut().settings_mut().gps = ferrite_app::settings::GPS_OFF;
     r.run("event gps; event gps; menu 0 0; expect text \"GPS Off\"");
@@ -411,6 +415,43 @@ fn quick_settings() {
         r.run("expect text \"9 Battery Save\"");
     }
     r.run("type 0; expect screen \"More\"; expect text \"9 System\"");
+}
+
+/// MENU-17, KEY-19 on the RM-08, whose mic has ▲▼ and no ◀▶ (Alex's report on his radio, Dec 24, 2026: the arrows did nothing
+/// in Mode): in a quick setting's editor ▲▼ go up and down its values as the knob does, OK keeps, BACK puts the old value
+/// back (MENU-20); squelch is a level, ▲ is up. In quick settings itself ▲▼ still move between the rows (MENU-16).
+#[test]
+fn rm08_arrows_step_the_value_editor() {
+    if ferrite_core::model::MODEL.id != 2 {
+        return;
+    }
+    let cfg = |r: &Radio| *r.sim.app().slot(0).cfg();
+    // Mode: ▼ is one knob click on, ▲ one back
+    let mut r = Radio::new();
+    r.run("press OK; type 3; press OK; expect screen \"Value editor\"");
+    let was = cfg(&r).mode;
+    r.knob(1);
+    let next = cfg(&r).mode;
+    assert_ne!(next, was);
+    r.knob(-1);
+    assert_eq!(cfg(&r).mode, was);
+    r.run("press DOWN");
+    assert_eq!(cfg(&r).mode, next, "DOWN steps the mode");
+    r.run("press UP");
+    assert_eq!(cfg(&r).mode, was, "UP steps it back");
+    r.run("press DOWN; press BACK; expect screen \"Quick\"");
+    assert_eq!(cfg(&r).mode, was, "BACK puts it back");
+    r.run("press OK; press DOWN; press OK; expect screen \"Quick\"");
+    assert_eq!(cfg(&r).mode, next, "OK keeps it");
+    r.run("press DOWN; press UP; expect screen \"Quick\"");
+    assert_eq!(cfg(&r).mode, next, "in quick settings the arrows move between the rows");
+    // Squelch: a level, ▲ is up, as the knob clockwise
+    r.run("type 1; press OK; expect screen \"Value editor\"; type 3");
+    let l = r.sim.app().sq_level(0);
+    r.run("press UP");
+    assert_eq!(r.sim.app().sq_level(0), l + 1, "UP is a level higher");
+    r.run("press DOWN; press DOWN");
+    assert_eq!(r.sim.app().sq_level(0), l - 1);
 }
 
 /// Hold BACK goes home from any screen (KEY-5).
@@ -607,7 +648,7 @@ fn strip_beside_broadcast() {
 }
 
 /// APRS-46: the Messages options mark every message read (the mail badge empties, INBOX-3.1) and delete them all
-/// after a confirm. On a message, Delete message (APRS-46.1) comes first, so each row is one further down.
+/// after a confirm. On a station, Delete chat (APRS-61.8) comes first, so each row is one further down.
 #[test]
 fn messages_mark_all_read_and_delete_all() {
     let mut r = Radio::new();

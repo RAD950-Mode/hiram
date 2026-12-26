@@ -26,8 +26,8 @@ def relay_mismatch(t):
     row = u.row("Watch")["value"]
     t.home()
     t.keys("1 4 6 STAR 5 5 OK")
-    u = t.ui(0.5)
-    t.eq(u.bar["watch"], 3, "back on 2 m: watch resumes by itself")
+    # (the RM-08 takes a second or two: measured Dec 23, 2026)
+    u = t.wait(lambda u: u.bar["watch"] == 3, timeout=4, what="back on 2 m: watch resumes by itself")
     t.check(u.cards["B"]["state"] != "relay", "B watched again", u.cards["B"])
     return toast, row
 

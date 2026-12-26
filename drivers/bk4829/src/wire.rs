@@ -20,6 +20,7 @@ pub enum Align {
 }
 
 /// SCK, SDATA and a delay; chip selects are passed per transfer, so both chips share one.
+#[derive(Clone)]
 pub struct ThreeWire<K: OutPin, S: IoPin, D: Delay> {
     sck: K,
     sda: S,

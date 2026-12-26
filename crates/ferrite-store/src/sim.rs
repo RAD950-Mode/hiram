@@ -105,6 +105,16 @@ impl SimFlash {
         f
     }
 
+    /// A chip from a kept image with a radio's SSTV pictures after it ([`SSTV`]'s bytes, SSTV-4), as
+    /// `tools/twin.py` reads them; without them, [`SimFlash::from_image`].
+    pub fn from_radio(img: &[u8]) -> Self {
+        let mut f = Self::from_image(&img[..IMAGE_LEN.min(img.len())]);
+        if img.len() == IMAGE_LEN + SSTV.len() {
+            f.pics = img[IMAGE_LEN..].to_vec();
+        }
+        f
+    }
+
     /// What the simulator keeps between runs: [`IMAGE_LEN`] bytes.
     pub fn image(&self) -> Vec<u8> {
         self.mem[..IMAGE_LEN].to_vec()

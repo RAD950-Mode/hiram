@@ -170,9 +170,19 @@ impl Coder {
         !self.lost
     }
 
+    /// Another op of the stream, whole (LINK-80.1: a drawing command): false when it didn't go (lost then).
+    pub fn raw(&mut self, op: &[u8], out: &mut impl FnMut(&[u8]) -> bool) -> bool {
+        !self.lost && self.send(op, out)
+    }
+
     /// Lost now (the ring was emptied under it: a viewer's start): nothing goes until the next [`Coder::sync`].
     pub fn drop_all(&mut self) {
         self.lost = true;
+    }
+
+    /// The panel's window's rows, `y0 <= y < y1`: those missed when an op of it is lost.
+    pub fn window_rows(&self) -> (i32, i32) {
+        (self.win.1, self.win.3 + 1)
     }
 
     /// The rows the viewer gets from here: `y0 <= y < y1` (empty when `y1 <= y0`). Between draws.
@@ -280,20 +290,24 @@ impl Coder {
     }
 }
 
-/// A whole screen sent again a strip of rows at a time (LINK-80): after a viewer's start, or when an op didn't fit
-/// the ring. One strip a UI pass, drawn for the viewer alone and only once the ring has emptied, so a strip fits in
-/// it; each starts with a SYNC (the colour caches emptied both sides), so a strip that didn't fit is simply sent
-/// again, half as tall. Meanwhile the panel's own drawing goes to the viewer only for the rows already sent
-/// ([`Strips::sent_rows`]): the rest come with their strip, drawn as they are then. An op lost from that drawing
-/// (it didn't fit) means another round once this one ends.
+/// Rows sent again a strip at a time (LINK-80): the whole screen after a viewer's start, or the rows whose drawing
+/// didn't fit the ring ([`Strips::missed`]). One strip a UI pass, drawn for the viewer alone and only once the ring
+/// has emptied, so a strip fits in it; one that didn't is sent again from a SYNC, half as tall. Meanwhile the panel's
+/// own drawing goes to the viewer only for the rows above the round's next one ([`Strips::sent_rows`]): the round's
+/// others come with their strip, drawn as they are then, and what it drew elsewhere, or lost, is the next round's.
+/// Only those rows, never the whole screen: over Bluetooth that takes seconds, in which a level meter alone lost
+/// another op, and the rounds never ended (Dec 24, 2026).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Strips {
     /// The next strip's first row (`None`: no round under way).
     next: Option<i32>,
+    /// The round's rows: `from <= y < end`.
+    from: i32,
+    end: i32,
     /// The next strip's height.
     h: i32,
-    /// The panel's drawing lost an op during this round: another round after it.
-    again: bool,
+    /// The rows for another round after this one.
+    again: Option<(i32, i32)>,
     /// The screen's height.
     rows: i32,
     /// A strip this tall overflowed in this round: none after it grows that tall again (it would only overflow again:
@@ -306,12 +320,17 @@ impl Strips {
     const FIRST: i32 = 6;
 
     pub const fn new(rows: i32) -> Self {
-        Self { next: None, h: rows / Self::FIRST, again: false, rows, cap: i32::MAX }
+        Self { next: None, from: 0, end: rows, h: rows / Self::FIRST, again: None, rows, cap: i32::MAX }
     }
 
-    /// A round from the top now (a start, or the stream lost outside a round).
+    /// A round of the whole screen now (a viewer's start).
     pub fn start(&mut self) {
-        (self.next, self.again, self.cap) = (Some(0), false, i32::MAX);
+        self.again = None;
+        self.round(0, self.rows);
+    }
+
+    fn round(&mut self, from: i32, end: i32) {
+        (self.next, self.from, self.end, self.cap) = (Some(from), from, end, i32::MAX);
     }
 
     /// No round: the viewer has the whole screen (as far as it was sent).
@@ -319,20 +338,20 @@ impl Strips {
         self.next.is_none()
     }
 
-    /// The rows the panel's own drawing goes to the viewer for: all of them outside a round, those already sent
-    /// in one.
+    /// The rows the panel's own drawing goes to the viewer for: all of them outside a round, those above the next
+    /// strip in one.
     pub fn sent_rows(&self) -> (i32, i32) {
         (0, self.next.unwrap_or(self.rows))
     }
 
     /// The next strip's rows, if a round is under way.
     pub fn strip(&self) -> Option<(i32, i32)> {
-        self.next.map(|y| (y, (y + self.h).min(self.rows)))
+        self.next.map(|y| (y, (y + self.h).min(self.end)))
     }
 
     /// The strip went to the ring whole (`ok`, `bytes` of it) or not: the next one, its height scaled so it would
-    /// fill about three quarters of `room`, or the same one again half as tall. A round's end starts another if the
-    /// drawing lost an op meanwhile.
+    /// fill about three quarters of `room`, or the same one again half as tall. A round's end starts the next, if
+    /// rows were missed meanwhile.
     pub fn done(&mut self, ok: bool, bytes: u32, room: u32) {
         let Some(y) = self.next else { return };
         if !ok {
@@ -340,35 +359,54 @@ impl Strips {
             self.h = (self.h / 2).max(1);
             return;
         }
-        let y = (y + self.h).min(self.rows);
+        let y = (y + self.h).min(self.end);
         let scaled = self.h as u32 * (room * 3 / 4) / bytes.max(1);
         self.h = (scaled.min(self.rows as u32) as i32).min(self.cap / 4 * 3).max(1);
-        self.next = if y < self.rows {
-            Some(y)
-        } else if self.again {
-            (self.again, self.cap) = (false, i32::MAX);
-            Some(0)
+        if y < self.end {
+            self.next = Some(y);
+        } else if let Some((a, b)) = self.again.take() {
+            self.round(a, b);
         } else {
-            None
-        };
+            self.next = None;
+        }
     }
 
-    /// The panel's drawing lost an op: during a round, another one after it; otherwise a round now.
-    pub fn lost(&mut self) {
-        if self.next.is_some() {
-            self.again = true;
-        } else {
-            self.start();
+    /// The panel's drawing of the rows `y0 <= y < y1` didn't reach the viewer: they go again, in this round if it
+    /// still comes to them, else in one after it.
+    pub fn missed(&mut self, y0: i32, y1: i32) {
+        let (y0, y1) = (y0.max(0), y1.min(self.rows));
+        if y0 >= y1 {
+            return;
+        }
+        match self.next {
+            None => self.round(y0, y1),
+            Some(n) if n == self.from => {
+                // none of its strips has gone yet: it grows
+                (self.from, self.end) = (self.from.min(y0), self.end.max(y1));
+                self.next = Some(self.from);
+            }
+            Some(n) if n <= y0 && y1 <= self.end => {}
+            Some(_) => {
+                let (a, b) = self.again.unwrap_or((y0, y1));
+                self.again = Some((a.min(y0), b.max(y1)));
+            }
+        }
+    }
+
+    /// The panel's drawing opened a window on the rows `y0 <= y < y1`: those below the round's rows aren't sent
+    /// ([`Strips::sent_rows`]), so they are missed.
+    pub fn drew(&mut self, y0: i32, y1: i32) {
+        if self.next.is_some() && y1 > self.end {
+            self.missed(y0.max(self.end), y1);
         }
     }
 
     /// The viewer went: no round.
     pub fn stop(&mut self) {
-        (self.next, self.again) = (None, false);
+        (self.next, self.again) = (None, None);
     }
 }
 
-/// The viewer's side, for the tests (`tools/rm08_screen.py` is the PC's, the same logic): a frame buffer `w` x `h` the ops draw into.
 #[cfg(test)]
 pub struct Dec {
     pub w: usize,
@@ -730,8 +768,10 @@ mod tests {
             let mut wire = Vec::new();
             let mut room = ring;
             coder.rows(y0, y1);
-            coder.sync(&mut |o| put(&mut wire, &mut room, o));
             coder.count();
+            if coder.lost() {
+                coder.sync(&mut |o| put(&mut wire, &mut room, o));
+            }
             scene(&mut Into { coder, wire: &mut wire, room }, seed);
             let bytes = coder.count();
             strips.done(!coder.lost(), bytes, ring as u32);
@@ -816,7 +856,7 @@ mod tests {
         assert_eq!(wire.len(), n, "nothing coded while lost");
         dec.feed(&wire);
         assert!(dec.px[..W * H] != truth(6)[..]);
-        strips.lost();
+        strips.missed(0, H as i32);
         assert!(!strips.idle());
         // a strip goes (halved until it fits); then the drawing loses another op: the round ends, and another runs
         while strips.sent_rows().1 == 0 {
@@ -831,7 +871,7 @@ mod tests {
             strips.done(!coder.lost(), bytes, 2047);
             dec.feed(&wire);
         }
-        strips.lost();
+        strips.missed(0, H as i32);
         // the rest of this round, then a whole round more from the top (the screen changed again meanwhile)
         let rest = H as i32 - strips.sent_rows().1;
         let mut seen_top = false;
@@ -844,5 +884,44 @@ mod tests {
         round(&mut coder, &mut strips, &mut dec, 9, 2047);
         assert!(strips.idle());
         assert!(dec.px[..W * H] == truth(9)[..]);
+    }
+
+    /// Dec 24, 2026: over Bluetooth a whole screen takes seconds, and a meter redrawn meanwhile lost an op each time:
+    /// only the missed rows go again, so the rounds end. Rows still to come in the round aren't missed; those
+    /// outside it are the next round's.
+    #[test]
+    fn only_the_missed_rows_go_again() {
+        let mut s = Strips::new(240);
+        let end = |s: &mut Strips| {
+            let mut got = Vec::new();
+            while let Some(r) = s.strip() {
+                got.push(r);
+                s.done(true, 1000, 1000 * 4 / 3); // the height kept
+            }
+            (got[0].0, got[got.len() - 1].1)
+        };
+        s.start();
+        assert_eq!(end(&mut s), (0, 240));
+        s.missed(100, 120);
+        s.missed(90, 101); // before its first strip: one round
+        assert_eq!(s.strip().unwrap().0, 90);
+        assert_eq!(end(&mut s), (90, 120));
+        s.missed(100, 200);
+        s.done(true, 1000, 1000 * 4 / 3); // 100..140 went
+        s.missed(150, 160); // still to come
+        assert_eq!(s.again, None);
+        s.drew(150, 160);
+        assert_eq!(s.again, None);
+        s.drew(190, 210); // the rows below the round aren't sent
+        assert_eq!(s.again, Some((200, 210)));
+        s.missed(20, 30);
+        assert_eq!(s.again, Some((20, 210)));
+        while s.end == 200 {
+            s.done(true, 1000, 1000 * 4 / 3);
+        }
+        assert_eq!(end(&mut s), (20, 210));
+        assert!(s.idle());
+        s.drew(0, 240);
+        assert!(s.idle(), "outside a round every row is sent as it is drawn");
     }
 }

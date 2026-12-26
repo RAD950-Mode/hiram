@@ -4,7 +4,7 @@
 //! from then on channel 2 stays on, at 0 between key-ups, as stock's (TX-26.1).
 use super::gpio::{pin, Mode, GPIOA};
 use super::regs::*;
-use super::{modify, wr};
+use super::wr;
 
 /// The PA drive to `v` (0-255 = 0 V to Vref). Channel 1 (the audio tone) is left as it is. Dry TX on (TX-48,
 /// [`crate::chan::DRY_TX`]) holds it at 0 whatever `v` is: the one choke point, as no other code writes DHR8R2 or
@@ -15,12 +15,10 @@ pub fn set(v: u8) {
     if v == 0 {
         return zero();
     }
-    critical_section::with(|_| {
-        super::modify_shared(CRM_APB1EN, 0, CRM_APB1_DAC);
-        modify(CRM_APB1RST, CRM_APB1_DAC, 0);
-        wr(DAC_DHR8R2, v as u32);
-        modify(DAC_CTRL, 0, DAC_CTRL_EN2);
-    });
+    super::modify_shared(CRM_APB1EN, 0, CRM_APB1_DAC);
+    super::modify_shared(CRM_APB1RST, CRM_APB1_DAC, 0);
+    wr(DAC_DHR8R2, v as u32);
+    super::modify_shared(DAC_CTRL, 0, DAC_CTRL_EN2);
     pin(GPIOA, 5).config(Mode::Analog);
 }
 
@@ -31,14 +29,12 @@ pub fn set12(v12: u16, obdis: bool) {
         return zero();
     }
     let v12 = v12.min(4095);
-    critical_section::with(|_| {
-        super::modify_shared(CRM_APB1EN, 0, CRM_APB1_DAC);
-        modify(CRM_APB1RST, CRM_APB1_DAC, 0);
-        wr(DAC_DHR12R2, v12 as u32);
-        let set_bits = DAC_CTRL_EN2 | if obdis { DAC_CTRL_D2OBDIS } else { 0 };
-        let clr_bits = if obdis { 0 } else { DAC_CTRL_D2OBDIS };
-        modify(DAC_CTRL, clr_bits, set_bits);
-    });
+    super::modify_shared(CRM_APB1EN, 0, CRM_APB1_DAC);
+    super::modify_shared(CRM_APB1RST, CRM_APB1_DAC, 0);
+    wr(DAC_DHR12R2, v12 as u32);
+    let set_bits = DAC_CTRL_EN2 | if obdis { DAC_CTRL_D2OBDIS } else { 0 };
+    let clr_bits = if obdis { 0 } else { DAC_CTRL_D2OBDIS };
+    super::modify_shared(DAC_CTRL, clr_bits, set_bits);
     pin(GPIOA, 5).config(Mode::Analog);
 }
 
@@ -48,9 +44,7 @@ pub fn set12(v12: u16, obdis: bool) {
 /// unkey, and some radios switched off on UHF High (ferrite#354). Before the first key-up PA5 is still the safe
 /// state's GPIO low; the safe state itself (`board::safe_state`, SAFE-7) still resets the DAC and drives it low.
 pub fn zero() {
-    critical_section::with(|_| {
-        wr(DAC_DHR8R2, 0);
-        modify(DAC_CTRL, DAC_CTRL_EN2, 0);
-    });
+    wr(DAC_DHR8R2, 0);
+    super::modify_shared(DAC_CTRL, DAC_CTRL_EN2, 0);
     pin(GPIOA, 5).output(false, Mode::OutPp);
 }

@@ -203,17 +203,25 @@ impl KeyTracker {
         }
     }
 
-    /// Long presses and repeats that are due by `now`, oldest first.
+    /// Long presses and repeats that are due by `now`, oldest first. At most two repeats of a key a call, the rest
+    /// dropped (KEY-4): given all, a pass whose repeats took longer than their 100 ms each made more due for the
+    /// next, longer pass, up to the watchdog's restart (a held arrow in a full Messages list: found by the soak).
     pub fn tick(&mut self, now: u32, mut out: impl FnMut(KeyEvent)) {
         for h in self.held.iter_mut().flatten() {
             if h.dead {
                 continue;
             }
             if repeats(h.key) {
-                while now.wrapping_sub(h.next) as i32 >= 0 {
+                for _ in 0..2 {
+                    if (now.wrapping_sub(h.next) as i32) < 0 {
+                        break;
+                    }
                     h.fired = true;
                     h.next = h.next.wrapping_add(REPEAT_MS);
                     out(KeyEvent { key: h.key, press: Press::Repeat });
+                }
+                if now.wrapping_sub(h.next) as i32 >= 0 {
+                    h.next = now.wrapping_add(REPEAT_MS);
                 }
             } else if !h.fired && now.wrapping_sub(h.since) >= LONG_MS {
                 h.fired = true;
@@ -377,6 +385,16 @@ mod tests {
         assert_eq!(t.up(Key::Up, 1400), None, "no extra step on release");
         t.down(Key::Down, 2000);
         assert_eq!(t.up(Key::Down, 2100), Some(KeyEvent { key: Key::Down, press: Press::Short }));
+    }
+
+    /// KEY-4: a pass that came late gives two repeats, not all it missed, and the next ones are 100 ms apart again.
+    #[test]
+    fn a_late_pass_gives_two_repeats() {
+        let mut t = KeyTracker::new();
+        t.down(Key::Up, u32::MAX - 1000); // across the milliseconds' wrap
+        assert_eq!(run(&mut t, 4000, 4000).len(), 2);
+        assert!(run(&mut t, 4010, 4090).is_empty());
+        assert_eq!(run(&mut t, 4100, 5090).len(), 10);
     }
 
     /// HOME-17: a key taken by the quick menu gives nothing more: no long press, no repeat, nothing at its release.

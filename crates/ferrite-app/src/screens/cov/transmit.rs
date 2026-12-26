@@ -279,6 +279,29 @@ fn code(k: Key) -> u8 {
     (0..ferrite_core::keys::CODES as u8).find(|&c| ferrite_core::keys::key(c) == Some(k)).expect("a matrix code")
 }
 
+/// KEY-14.1, TONE-13 (ferrite#833): locked, SIDE2 does nothing by itself but is still the tone burst while keyed.
+#[test]
+fn tone_burst_while_locked() {
+    let mut t = T::ready();
+    t.hold(Key::Hash);
+    assert!(t.app.locked());
+    t.ptt(true);
+    t.cmds();
+    for on in [true, false] {
+        t.app.raw_key(code(Key::Side(2)), on);
+        if on {
+            t.app.key_down(Key::Side(2), t.t, &t.s);
+        } else {
+            t.app.key_up(Key::Side(2), t.t, &t.s);
+        }
+        let c = t.cmds();
+        assert!(c.contains(&RadioCmd::ToneBurst { on }), "{c:?}");
+        assert!(!c.iter().any(|c| matches!(c, RadioCmd::Scan { .. })), "{c:?}");
+    }
+    t.ptt(false);
+    assert!(t.app.locked());
+}
+
 /// DTMF-7, DTMF-11, TONE-13: while keyed the digits, \* and # send their DTMF, MENU, \u{25b2}, \u{25bc} and BACK
 /// send A-D, and SIDE2 the tone burst, each for as long as it is held; nothing when not keyed.
 #[test]

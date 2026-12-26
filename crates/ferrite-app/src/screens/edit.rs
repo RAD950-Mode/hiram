@@ -125,7 +125,7 @@ pub(crate) fn other_slots(app: &mut App, lcd: &mut impl Panel, live: &ferrite_co
             let y1 = (y + 16).min(w::HINT_Y);
             w::field(lcd, 21, 4, y - 1, y1, y + 11, b"", const { &w::st(&BODY, SUB, BG, Align::Left) });
             // a long channel name with its state ("443.475 · Club repeater · paused", 224 px) is cut on purpose, with "…"
-            w::field(lcd, 25, W - 29, y - 1, y1, y + 11, w::fit(t.as_bytes(), &BODY, W - 29), const { &w::st(&BODY, SUB, BG, Align::Left) });
+            w::field(lcd, 25, W - 29, y - 1, y1, y + 11, w::fit_name(t.as_bytes(), &BODY, W - 33), const { &w::st(&BODY, SUB, BG, Align::Left) });
         }
     }
 }

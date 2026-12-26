@@ -4,7 +4,7 @@ use crate::screens::xb::*;
 use crate::screens::activity::mmss;
 use crate::screens::parts;
 
-use crate::slot::{band_name, tone_text};
+use crate::slot::tone_text;
 use crate::App;
 use ferrite_core::msg::{XbCfg, XbLive, XB_COLS};
 use ferrite_ui::panel::Panel;
@@ -19,10 +19,13 @@ fn side_card(app: &App, lcd: &mut impl Panel, x: i32, y: i32, slot: u8, f: crate
         lcd.fill_r(x, y, wd, h, 3, fill);
         lcd.frame_r(x, y, wd, h, 3, border);
         w::badge(lcd, x + 6, y + 5, slot, true, fill);
-        lcd.text4_rows(x + 24, y + 16, band_name(f).as_bytes(), &UI_12, SUB, fill, y + 2, y + 20);
-        w::field(lcd, x + 50, 48, y + 2, y + 20, y + 16, tag.0, &w::st(&UI_12B, tag.1, fill, Align::Right));
+        let tw = text4_width(tag.0, &UI_12B); // its own width only: the band's name is beside it
+        lcd.text4_rows(x + 24, y + 16, card_band(f, wd - 30 - tw - 6, &UI_12).as_bytes(), &UI_12, SUB, fill, y + 2, y + 20);
+        w::field(lcd, x + wd - 6 - tw, tw, y + 2, y + 20, y + 16, tag.0, &w::st(&UI_12B, tag.1, fill, Align::Right));
         let fq = w::freq3(f);
-        w::field(lcd, x + 6, wd - 10, y + 20, y + 42, y + 40, fq.as_bytes(), &w::st(&DIG_26, TEXT, fill, Align::Left));
+        // (a 1.25 GHz channel's seven digits in smaller ones)
+        let big = if text4_width(fq.as_bytes(), &DIG_26) > wd - 10 { &DIG_17 } else { &DIG_26 };
+        w::field(lcd, x + 6, wd - 10, y + 20, y + 42, y + 40, fq.as_bytes(), &w::st(big, TEXT, fill, Align::Left));
         let mut t = Buf::<16>::new();
         tone_text(app.slot(slot).cfg().tx_tone, &mut t);
         if t.is_empty() {
@@ -103,7 +106,7 @@ pub(super) fn render_start(s: Crossband, app: &mut App, lcd: &mut impl Panel, ba
                     }
                 }
                 let col = if *k == Check::Fail { RED } else { TEXT };
-                w::field(lcd, 26, 206, y, y + 16, y + 13, t.as_bytes(), &w::st(&UI_12, col, SURFACE, Align::Left));
+                w::field(lcd, 25, 208, y, y + 16, y + 13, t.as_bytes(), &w::st(&UI_12, col, SURFACE, Align::Left));
             }
         });
         let (bg, fg, t): (u16, u16, &[u8]) = if fail.is_some() { (LINE, SUB, b"Can't start yet") } else { (GREEN, BLUE_FG, b"# Start") };
@@ -146,7 +149,7 @@ pub(super) fn render_running(app: &mut App, lcd: &mut impl Panel, x: &XbLive, sl
                 };
                 lcd.text4_rows(26 + wd, 41, state, &UI_12, SUB, fill, 27, 46);
             }
-            w::field(lcd, 180, 48, 27, 45, 41, t.as_bytes(), &w::st(&UI_12, TEXT, fill, Align::Right));
+            w::field(lcd, 178, 50, 27, 45, 41, t.as_bytes(), &w::st(&UI_12, TEXT, fill, Align::Right));
         });
     }
     // The sides: IN (S-meter) and OUT (its power level, or "Power reduced") while passing; what opens each

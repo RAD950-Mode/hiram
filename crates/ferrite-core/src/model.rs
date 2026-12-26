@@ -104,15 +104,22 @@ pub const LINK_STOCK_RESTORE: bool = MODEL.id == 1;
 // Dec 15, 2026: Alex asked for the RM-08's full transmit build ("not the dry one"). Its calibration sector reads in
 // the RT-950's layout (the same curves, windows and HF rows; CAL-6.1 locks a band whose curve doesn't pass: on the
 // bench radio UHF (9 points of 13) and 220 (blank)), and TX enable PE6 follows the TX select (`tasks::radio::hw`).
-pub const DRY_ONLY: bool = false;
+// Dec 23, 2026: on again in the RM-08's screen test build (`dry-only`, tools/mkbinx.sh tx-ui) alone: the PC presses its
+// keys for hours, so it must not be able to key the radio.
+pub const DRY_ONLY: bool = cfg!(feature = "dry-only");
 
 /// No Low Power Mode (PWR-24): a mobile on its 13.8 V supply has nothing to save (Alex, Dec 15, 2026: "the rm08
 /// should NOT have a low power mode"; Auto had entered it on a supply dip at transmit). 0 7 7 2 and 0 7 7 3 are
 /// greyed and the mode never comes in. A constant, so the checks fold away.
 pub const NO_LPM: bool = MODEL.id == 2;
 
-/// No Bluetooth link (the RM-08's module is an audio one, its own task): the firmware's link-out ring stays small.
-pub const NO_BT_LINK: bool = MODEL.id == 2;
+/// The Bluetooth module's UART runs at 115200 from power-on and has no speed unlock (the RM-08's): `BAUD` is refused
+/// on Bluetooth, so a host never writes the BT513's unlock to it (LINK-15.1).
+pub const BT_ONE_RATE: bool = MODEL.id == 2;
+
+/// The crossband repeater's highest power (XB-3; 0 Low, 1 Mid): Mid on the RT-950 Pro, as stock; the RM-08 repeats on
+/// Low only (Alex, Dec 23, 2026).
+pub const XB_TOP_POWER: u8 = if MODEL.id == 2 { 0 } else { 1 };
 
 /// UART4 is the hand mic's line (3-byte replies), not the programming cable: its receive ring stays small.
 pub const MIC_ON_UART4: bool = MODEL.id == 2;

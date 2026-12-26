@@ -334,7 +334,9 @@ impl Radio {
             let cap_pa = if flea { 0 } else { base_pa.saturating_sub(cap_sub) };
             eff_base_pa = cap_pa;
             // Verified 128/128 PASS down to 400 ns on both W1LAB & rt950-5; always restored to WRITE_NS on halt.
-            self.wire.set_fast_write_ns(600);
+            for b in &mut self.bk {
+                b.bus().wire.set_fast_write_ns(600);
+            }
             // SAFETY: `POLAR_PHYS` is accessed exclusively from the Radio task (`aux_dig_live_start` / `afsk_bk_edge`).
             unsafe {
                 let phys = &mut *core::ptr::addr_of_mut!(POLAR_PHYS);
@@ -961,7 +963,9 @@ impl Radio {
         crate::hal::edge::stop();
         critical_section::with(|cs| *SCHED.borrow_ref_mut(cs) = None);
         EDGE.reset();
-        self.wire.set_speeds(bk4829::wire::READ_NS, bk4829::wire::WRITE_NS);
+        for b in &mut self.bk {
+            b.bus().wire.set_speeds(bk4829::wire::READ_NS, bk4829::wire::WRITE_NS);
+        }
         if let RunMode::AuxDigLive { input: PolarInput::Test(_), param, .. } = run.mode {
             ferrite_app::link::polar_test_end(run.sent > PolarTest::steps(param) * 2, run.missed);
         }

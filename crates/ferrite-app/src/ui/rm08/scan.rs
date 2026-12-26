@@ -48,13 +48,14 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
     if app.dirty(2, Mix::new().h(&head).h(&state).get()) {
         w::badge(lcd, 14, y + 8, s, true, SURFACE);
         w::field(lcd, 34, W - 120 - ST_EXTRA, y + 7, y + 24, y + 20, head.as_bytes(), const { &w::st(&BODY, SUB, SURFACE, Align::Left) });
-        if state == "RX" {
-            ferrite_ui::canvas::banded(lcd, W - 86 - ST_EXTRA, y + 6, 74 + ST_EXTRA, 18, SURFACE, |lcd| {
+        // (one region for both: the tag is taller than the state's text)
+        ferrite_ui::canvas::banded(lcd, W - 86 - ST_EXTRA, y + 6, 74 + ST_EXTRA, w::TAG_H + 2, SURFACE, |lcd| {
+            if state == "RX" {
                 w::tag(lcd, W - 14, y + 7, b"RX", GREEN, SURFACE);
-            });
-        } else {
+                return;
+            }
             w::field(lcd, W - 86 - ST_EXTRA, 72 + ST_EXTRA, y + 7, y + 24, y + 20, state.as_bytes(), &w::st(&BODY, sc, SURFACE, Align::Right));
-        }
+        });
     }
     if app.dirty(3, Mix::new().h(&lv.freq).get()) {
         w::freq(lcd, 15, W - 14, y + 64, lv.freq, &DIG_46, &DIG_28, TEXT, SUB, SURFACE);
@@ -70,7 +71,7 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
     }
     let st = if lv.squelch_open { w::s_text(lv.rssi) } else { Buf::new() };
     if app.dirty(4, Mix::new().h(&name).h(&st).get()) {
-        w::field(lcd, 15, W - 70, y + 70, y + 88, y + 84, name.as_bytes(), const { &w::st(&BODY, TEXT, SURFACE, Align::Left) });
+        w::field(lcd, 15, W - 70, y + 70, y + 88, y + 84, if LARGE { crate::screens::land::fit_whole(name.as_bytes(), &BODY, W - 70) } else { name.as_bytes() }, const { &w::st(&BODY, TEXT, SURFACE, Align::Left) });
         w::field(lcd, W - 55, 41, y + 70, y + 88, y + 84, st.as_bytes(), const { &w::st(&BODY_B, GREEN, SURFACE, Align::Right) });
     }
     // SCAN-7: target, resume, position, hits, skips.
@@ -187,7 +188,7 @@ pub(crate) fn target_text(added: u16, name: &[u8], implicit: bool, out: &mut Buf
     // the RM-08's left half (w::SHORT) leaves "Zone " out: the row's label says Target, and the name needs the room
     out.set(if implicit || w::SHORT { b"" } else { b"Zone " });
     let taken = text4_width(out.as_bytes(), &BODY) + text4_width(extra.as_bytes(), &BODY);
-    out.push(w::fit(name, &BODY, target_room() - taken));
+    out.push(w::fit_name(name, &BODY, target_room() - taken));
     out.push(extra.as_bytes());
 }
 
@@ -201,7 +202,7 @@ pub(crate) fn target_room() -> i32 {
 const ST_EXTRA: i32 = if LARGE { 18 } else { 0 };
 
 /// The short screen's right half, for the last hits.
-pub(crate) const HX: i32 = if LARGE { W / 2 + 40 } else { W / 2 + 16 };
+pub(crate) const HX: i32 = if LARGE { W / 2 + 46 } else { W / 2 + 16 };
 
 /// The short screen's left half: its rows' top and height, the label's width (the RM-08's 16 px: 20 px rows, all
 /// five above its 24 px hint bar).
@@ -224,7 +225,7 @@ fn half_kv(lcd: &mut impl Panel, y: i32, l: &[u8], v: &[u8]) {
     let vw = HX - 12 - lw;
     const H: i32 = HALF_H - 1;
     w::field(lcd, 8, lw, y, y + H, y + H - 5 - LARGE as i32, l, const { &w::st(&BODY, SUB, BG, Align::Left) });
-    w::field(lcd, 8 + lw, vw, y, y + H, y + H - 5 - LARGE as i32, w::fit(v, &BODY, vw), const { &w::st(&BODY, TEXT, BG, Align::Right) });
+    w::field(lcd, 8 + lw, vw, y, y + H, y + H - 5 - LARGE as i32, w::fit_name(v, &BODY, vw), const { &w::st(&BODY, TEXT, BG, Align::Right) });
     lcd.fill(0, y + H, HX - 4, 1, LINE);
 }
 
@@ -235,8 +236,13 @@ fn half_hit(lcd: &mut impl Panel, y: i32, a: &[u8], what: &[u8], len: &[u8], sig
     // (the RM-08's 16 px: the lines 19 apart)
     const L: (i32, i32, i32, i32) = if LARGE { (20, 16, 40, 36) } else { (15, 12, 28, 26) };
     const SW: i32 = if LARGE { 30 } else { 34 };
-    w::field(lcd, HX, CW - SW, y, y + L.0, y + L.1, w::fit(what, &BODY, CW - SW), const { &w::st(&BODY, TEXT, BG, Align::Left) });
-    w::field(lcd, W - 8 - SW, SW, y, y + L.0, y + L.1, sig, const { &w::st(&BODY_B, GREEN, BG, Align::Right) });
+    // (a 1.25 GHz frequency whole, in the signal's place too)
+    let sig = if what.first().is_some_and(|c| c.is_ascii_digit()) && what.contains(&b'.') && text4_width(what, &BODY) > CW - SW { b"" } else { sig };
+    let wd = CW - if sig.is_empty() { 0 } else { SW }; // ("None yet" has the whole line)
+    w::field(lcd, HX, wd, y, y + L.0, y + L.1, w::fit_name(what, &BODY, wd), const { &w::st(&BODY, TEXT, BG, Align::Left) });
+    if !sig.is_empty() {
+        w::field(lcd, W - 8 - SW, SW, y, y + L.0, y + L.1, sig, const { &w::st(&BODY_B, GREEN, BG, Align::Right) });
+    }
     w::field(lcd, HX, CW / 2, y + L.0, y + L.2, y + L.3, a, const { &w::st(&BODY, SUB, BG, Align::Left) });
     w::field(lcd, HX + CW / 2, CW - CW / 2, y + L.0, y + L.2, y + L.3, len, const { &w::st(&BODY, SUB, BG, Align::Right) });
 }

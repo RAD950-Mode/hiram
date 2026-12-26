@@ -104,7 +104,7 @@ pub(crate) fn render_tx(app: &mut App, lcd: &mut impl Panel, st: &impl ChannelSt
             let _ = ufmt::uwrite!(a, "Line {} of {}", line, frames);
             lcd.text4(8, y + 30, a.as_bytes(), &UI_12, TEXT, BG);
             let mut b = Buf::<16>::new();
-            let _ = ufmt::uwrite!(b, "{}:{}{} left", left / 60, if left % 60 < 10 { "0" } else { "" }, left % 60);
+            let _ = ufmt::uwrite!(b, "{}:{} left", left / 60, ferrite_ui::text::Zero(left % 60, 2));
             let bw = text4_width(b.as_bytes(), &UI_12);
             lcd.text4(232 - bw, y + 30, b.as_bytes(), &UI_12, TEXT, BG);
         });

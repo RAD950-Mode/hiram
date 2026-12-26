@@ -259,3 +259,15 @@ pub const HAS_KEYPAD_LIGHT: bool = true;
 /// The speaker as the Radio task switches it: PB8 and PE4 are all there is on the RT-950 (`AMP_EN`).
 #[inline(always)]
 pub fn speaker(_on: bool) {}
+
+/// The RM-08's audio gate for a running capture; the RT-950's receive audio reaches the ADC with the speaker off.
+#[inline(always)]
+pub fn capture_gate() {}
+
+/// The RM-08's audio gate in a crossband pass, and its headset's mic at a key-up: nothing here.
+#[cfg(feature = "tx")]
+#[inline(always)]
+pub fn relay_audio(_on: bool) {}
+#[cfg(feature = "tx")]
+#[inline(always)]
+pub fn voice_key(_on: bool) {}

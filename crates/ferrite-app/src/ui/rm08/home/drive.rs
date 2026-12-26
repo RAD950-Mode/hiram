@@ -187,7 +187,7 @@ pub(super) fn render(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl Channel
 fn card(b: &mut canvas::Band, y: i32, s: u8, c: &Part) {
     w::badge(b, 12, y + 7, s, true, c.fill);
     let lw = W - 12 - RIGHT_W - 8 - 32;
-    w::field(b, 32, lw, y + DH.0, y + DH.1, y + DH.2, w::fit(c.line.as_bytes(), &TITLE, lw), &w::st(&TITLE, c.ink(SUB), c.fill, Align::Left));
+    w::field(b, 32, lw, y + DH.0, y + DH.1, y + DH.2, w::fit_name(c.line.as_bytes(), &TITLE, lw), &w::st(&TITLE, c.ink(SUB), c.fill, Align::Left));
     const MW: i32 = W - 28;
     if c.name.is_empty() {
         w::freq(b, 14, 14 + MW, y + 92, c.f, &DIG_46, &DIG_28, c.ink(FREQ), c.ink(SUB), c.fill);

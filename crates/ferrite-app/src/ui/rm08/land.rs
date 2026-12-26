@@ -50,10 +50,10 @@ pub(crate) fn row_at(lcd: &mut impl Panel, x0: i32, y: i32, h: i32, wd: i32, r: 
         } else {
             x0 + 8
         };
-        let name = w::fit(r.name, nf, wd - 8 - x - if r.value.is_empty() { 8 } else { 3 * BODY_ADV + 8 });
+        let name = w::fit_name(r.name, nf, wd - 8 - x - if r.value.is_empty() { 8 } else { 3 * BODY_ADV + 8 });
         let nw = lcd.text4_rows(x, base, name, nf, fg, bg, y, y + h);
         let x = x + nw;
-        let value = w::fit(r.value, nf, wd - 8 - x - if r.dot { 18 } else { 8 });
+        let value = w::fit_name(r.value, nf, wd - 8 - x - if r.dot { 18 } else { 8 });
         let vw = text4_width(value, nf);
         if r.dot {
             lcd.fill_r(x + 4, base - 8, 7, 7, 3, if r.selected { BLUE_FG } else { AMBER });
@@ -82,8 +82,8 @@ pub(crate) fn side_help(lcd: &mut impl Panel, y: i32, text: &[u8], path: &[u8]) 
             base += 26;
         }
         let lines = (BOTTOM - 2 - (base - BODY_ASC)) / BODY_STEP;
-        let text = wrap_prefix(text, &BODY, SIDE_W, lines);
-        w::wrap(lcd, SIDE_X, SIDE_W, base - BODY_ASC, BOTTOM - 2, base, BODY_STEP, text, &BODY, TEXT, BG);
+        let text = help_fit(text, &BODY, SIDE_W, lines);
+        w::wrap(lcd, SIDE_X, SIDE_W, base - BODY_ASC, BOTTOM - 2, base, BODY_STEP, text.as_bytes(), &BODY, TEXT, BG);
     });
 }
 
@@ -136,7 +136,7 @@ pub(crate) fn kv_in(lcd: &mut impl Panel, x: i32, wd: i32, y: i32, h: i32, label
         let bg = if sel { BLUE } else { BG };
         let (lc, vc) = if sel { (BLUE_FG, BLUE_FG) } else { (SUB, vc) };
         lcd.fill(x, y, wd, h - 1, bg);
-        let base = y + h / 2 + BODY_MID;
+        let base = y + (h - 1) / 2 + BODY_MID; // centred over the rule: descenders clear of it
         let lw = lcd.text4_rows(x + 6, base, w::fit(label, &BODY, wd - 12), &BODY, lc, bg, y, y + h - 1);
         let v = w::fit(value, &BODY, wd - 12 - lw - 8);
         lcd.text4_rows(x + wd - 6 - text4_width(v, &BODY), base, v, &BODY, vc, bg, y, y + h - 1);
@@ -153,7 +153,7 @@ pub(crate) fn choice_in(lcd: &mut impl Panel, x: i32, wd: i32, y: i32, h: i32, n
     ferrite_ui::canvas::banded(lcd, x, y - 1, wd, h + 2, BG, |lcd| {
         lcd.fill_r(x, y, wd, h, 1, bg);
         lcd.frame_r(x, y, wd, h, 1, edge);
-        let base = y + h / 2 + BODY_MID;
+        let base = y + h / 2 + BODY_MID - LARGE as i32; // a descender clear of the frame
         let nw = lcd.text4_rows(x + 7, base, w::fit(name, &BODY, wd - 14), &BODY, TEXT, bg, y + 1, y + h - 1);
         let n = w::fit(note, &BODY, wd - 14 - nw - 8);
         lcd.text4_rows(x + wd - 7 - text4_width(n, &BODY), base, n, &BODY, SUB, bg, y + 1, y + h - 1);
@@ -161,47 +161,71 @@ pub(crate) fn choice_in(lcd: &mut impl Panel, x: i32, wd: i32, y: i32, h: i32, n
 }
 
 /// [`kv_in`]'s row in a column, on two lines when label and value don't fit on one: the label, then the value
-/// under it against the right. Returns the row's height: `h`, or `h2` on two lines.
+/// under it against the right, on a third what is left of it (a position's longitude). The row is [`kv2_h`] tall.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-pub(crate) fn kv2_in(lcd: &mut impl Panel, x: i32, wd: i32, y: i32, h: i32, h2: i32, label: &[u8], value: &[u8], vc: u16) -> i32 {
-    let one = text4_width(label, &BODY) + 8 + text4_width(value, &BODY) <= wd - 12;
-    if one {
-        kv_in(lcd, x, wd, y, h, label, value, vc, false);
-        return h;
+pub(crate) fn kv2_in(lcd: &mut impl Panel, x: i32, wd: i32, y: i32, h: i32, h2: i32, label: &[u8], value: &[u8], vc: u16) {
+    let all = kv2_h(wd, h, h2, label, value);
+    if all == h {
+        return kv_in(lcd, x, wd, y, h, label, value, vc, false);
     }
-    ferrite_ui::canvas::banded(lcd, x, y, wd, h2, BG, |lcd| {
+    ferrite_ui::canvas::banded(lcd, x, y, wd, all, BG, |lcd| {
         // each line kept to its own rows, so the second never paints over the first's descenders
         let (base, mid) = (y + h / 2 + BODY_MID, y + h - 1);
         lcd.text4_rows(x + 6, base, w::fit(label, &BODY, wd - 12), &BODY, SUB, BG, y, mid);
-        let v = w::fit(value, &BODY, wd - 12);
+        let v = fit_whole(value, &BODY, wd - 12);
         lcd.text4_rows(x + wd - 6 - text4_width(v, &BODY), base + h2 - h, v, &BODY, vc, BG, mid, y + h2 - 1);
-        lcd.fill(x, y + h2 - 1, wd, 1, LINE);
+        if all > h2 {
+            let v = fit_whole(value[v.len()..].trim_ascii_start(), &BODY, wd - 12);
+            lcd.text4_rows(x + wd - 6 - text4_width(v, &BODY), base + 2 * (h2 - h), v, &BODY, vc, BG, y + h2 - 1, y + all - 1);
+        }
+        lcd.fill(x, y + all - 1, wd, 1, LINE);
     });
-    h2
+}
+
+/// [`kv2_in`]'s row height: `h`, `h2` with the value under the label, or a line more.
+fn kv2_h(wd: i32, h: i32, h2: i32, label: &[u8], value: &[u8]) -> i32 {
+    let v = text4_width(value, &BODY);
+    if text4_width(label, &BODY) + 8 + v <= wd - 12 {
+        h
+    } else if v <= wd - 12 {
+        h2
+    } else {
+        2 * h2 - h
+    }
 }
 
 impl App {
     /// A table without a selection ([`App::table`]) in a column from x, `wd` wide: each row on one line, `h` tall, or
-    /// on two, `h2`, when its value doesn't fit beside its label. Returns where the next row would start.
+    /// on two, `h2`, or three when its value doesn't fit beside its label. Returns where the next row would start.
+    /// The rows end above `bottom`: a row that would run past it is left out on purpose,
+    /// with every row after it (a page with more rows than the 16 px text holds keeps its first ones); with `some`, a
+    /// later one that fits still shows.
     #[allow(clippy::too_many_arguments)]
     #[inline(always)]
-    pub(crate) fn table_in<C>(&mut self, lcd: &mut impl Panel, t: &super::table::Table<C>, live: &ferrite_core::msg::LiveAll, dev: &ferrite_core::msg::Device, cx: &C, x: i32, wd: i32, h2: i32) -> i32 {
-        self.table_upto(lcd, t, live, dev, cx, x, wd, h2, BOTTOM)
-    }
-
-    /// [`App::table_in`] with the rows ending above `bottom`: a row that would run past it is left out on purpose,
-    /// with every row after it (a page with more rows than the 16 px text holds keeps its first ones).
-    #[allow(clippy::too_many_arguments)]
-    #[inline(always)]
-    pub(crate) fn table_upto<C>(&mut self, lcd: &mut impl Panel, t: &super::table::Table<C>, live: &ferrite_core::msg::LiveAll, dev: &ferrite_core::msg::Device, cx: &C, x: i32, wd: i32, h2: i32, bottom: i32) -> i32 {
+    pub(crate) fn table_upto<C>(&mut self, lcd: &mut impl Panel, t: &super::table::Table<C>, live: &ferrite_core::msg::LiveAll, dev: &ferrite_core::msg::Device, cx: &C, x: i32, wd: i32, h2: i32, bottom: i32, some: bool) -> i32 {
         let mut b = ferrite_ui::text::Buf::<40>::new();
         let mut y = t.y as i32;
         for (i, (label, f)) in t.rows.iter().enumerate() {
             b.clear();
             let c = f(&super::table::Ctx { app: self, live, dev, x: cx }, &mut b);
-            let one = text4_width(label.as_bytes(), &BODY) + 8 + text4_width(b.as_bytes(), &BODY) <= wd - 12;
-            let rh = if one { t.h as i32 } else { h2 };
+            if some && b.as_bytes() == b"-" {
+                self.forget(R_ROW + i, 1); // (another may take its place)
+                continue; // `some`: a row with nothing to say is left out
+            }
+            let mut rh = kv2_h(wd, t.h as i32, h2, label.as_bytes(), b.as_bytes());
+            if some && y + rh > bottom {
+                // the end of the page: the row's first part alone ("2 min ago" of "2 min ago · 6 times"), or a later row
+                let s = b;
+                if let Some(i) = s.as_bytes().windows(2).position(|c| c == "\u{b7}".as_bytes()) {
+                    b.set(s.as_bytes()[..i].trim_ascii_end());
+                    rh = kv2_h(wd, t.h as i32, h2, label.as_bytes(), b.as_bytes());
+                }
+                if y + rh > bottom {
+                    self.forget(R_ROW + i, 1);
+                    continue;
+                }
+            }
             if y + rh > bottom {
                 break;
             }
@@ -226,8 +250,11 @@ impl App {
 pub(crate) fn note_in(lcd: &mut impl Panel, x: i32, wd: i32, y: i32, text: &[u8]) {
     ferrite_ui::canvas::banded(lcd, x, y, wd, BOTTOM - 2 - y, BG, |lcd| {
         lcd.fill_r(x, y, wd, BOTTOM - 2 - y, 2, SURFACE);
-        let text = wrap_prefix(text, &BODY, wd - 12, (BOTTOM - 5 - (y + 3)) / BODY_STEP);
-        w::wrap(lcd, x + 6, wd - 12, y + 3, BOTTOM - 5, y + 3 + BODY_ASC, BODY_STEP, text, &BODY, TEXT, SURFACE);
+        let text = help_fit(text, &BODY, wd - 12, (BOTTOM - 5 - (y + 3)) / BODY_STEP);
+        // (a text of one line in the middle of a low box)
+        let one = BOTTOM - 2 - y < 40 && text4_width(text.as_bytes(), &BODY) <= wd - 12;
+        let base = if one { y + (BOTTOM - 2 - y) / 2 + BODY_MID } else { y + 3 + BODY_ASC };
+        w::wrap(lcd, x + 6, wd - 12, y + 3, BOTTOM - 5, base, BODY_STEP, text.as_bytes(), &BODY, TEXT, SURFACE);
     });
 }
 
@@ -339,13 +366,66 @@ fn menu_foot(lcd: &mut impl Panel, text: &[u8], path: &[u8], value: &[u8]) {
         lcd.text4_rows(W - 8 - pw, base, path, &UI_16B, SUB, SURFACE, Y, BOTTOM);
         let t = if value.is_empty() { text } else { value };
         let room = W - 24 - pw;
-        let mut t = wrap_prefix(t, &UI_16, room, 1);
-        // a line that ends mid-sentence doesn't end on a comma or an open bracket
-        while let [head @ .., b',' | b';' | b':' | b'(' | b' '] = t {
-            t = head;
-        }
-        lcd.text4_rows(8, base, t, &UI_16, if value.is_empty() { TEXT } else { BLUE }, SURFACE, Y, BOTTOM);
+        let t = help_fit(t, &UI_16, room, 1);
+        lcd.text4_rows(8, base, t.as_bytes(), &UI_16, if value.is_empty() { TEXT } else { BLUE }, SURFACE, Y, BOTTOM);
     });
+}
+
+/// As much of `s` as `wd` holds in whole words: a value never ends in half a frequency or half a bearing. A number
+/// that doesn't fit takes the word before it along ("last 118.950" goes whole); a first word too long for the line
+/// is cut (a name), or left out (a frequency).
+pub(crate) fn fit_whole<'a>(s: &'a [u8], f: &Font4, wd: i32) -> &'a [u8] {
+    let cut = w::start_of(s, f, wd);
+    if cut.len() == s.len() {
+        return s;
+    }
+    const DOT: &[u8] = "\u{b7}".as_bytes();
+    let number = |i: usize| s[i..].split(|&c| c == b' ').next().unwrap_or_default().windows(2).any(|c| c[0].is_ascii_digit() && c[1] == b'.');
+    let mut end = match (s.get(cut.len()), cut.iter().rposition(|&c| c == b' ')) {
+        (Some(b' '), _) => cut.len(),
+        (_, Some(i)) => {
+            // the number's own label goes with it, back to the dot before them
+            let dot = cut[..i].windows(2).rposition(|c| c == DOT);
+            if number(i + 1) { dot.map_or(i, |d| if d + 2 == i { i } else { d }) } else { i }
+        }
+        _ => return if number(0) { b"" } else { cut },
+    };
+    while let [head @ .., b' '] = &s[..end] {
+        end = head.len();
+        if head.ends_with(DOT) {
+            end -= DOT.len();
+        }
+    }
+    s[..end].strip_suffix(DOT).unwrap_or(&s[..end]).trim_ascii_end()
+}
+
+/// What of a help text shows in `lines` lines of `wd` px: all of it; else its sentences that fit whole; else its
+/// first words and "..." (a text that stopped in the middle of a sentence read as broken).
+pub(crate) fn help_fit(text: &[u8], f: &Font4, wd: i32, lines: i32) -> Buf<160> {
+    let t = wrap_start(text, f, wd, lines); // (a cut on purpose, and seen as one: no check)
+    if t.len() >= text.len() {
+        return Buf::from(t);
+    }
+    let full = |i: usize| matches!(t[i], b'.' | b';') && text.get(i + 1).is_none_or(|&c| c == b' ');
+    if let Some(i) = (0..t.len()).rev().find(|&i| full(i)) {
+        return Buf::from(if t[i] == b';' { &t[..i] } else { &t[..i + 1] });
+    }
+    let mut end = t.len();
+    loop {
+        while let [head @ .., b',' | b':' | b'(' | b' '] = &t[..end] {
+            end = head.len();
+        }
+        let mut b = Buf::<160>::from(&t[..end.min(157)]);
+        b.push(b"...");
+        let Some(sp) = t[..end].iter().rposition(|&c| c == b' ') else { return b };
+        // (its last word with the dots on one line: a narrow column cut "refused...")
+        let last = b.as_bytes().rsplit(|&c| c == b' ').next().unwrap_or(b"");
+        if text4_width(last, f) <= wd && wrap_start(b.as_bytes(), f, wd, lines).len() >= b.len() {
+            w::clip_note(|| ("fitted", text, wd * lines, text4_width(text, f))); // (the survey lists it)
+            return b;
+        }
+        end = sp;
+    }
 }
 
 /// The lines `text` wraps to at `wd` breaking only at spaces; None where a word is wider than the line.
@@ -403,6 +483,7 @@ impl App {
             let (x, h) = (M_LIST_W - M_CUE + 2, M_ROW_H * shown as i32);
             lcd.fill(M_LIST_W - M_CUE, y, M_CUE, h, BG);
             if more {
+                let _cue = w::overlap_ok(); // the thumb on its track
                 lcd.fill(x, y + 2, 2, h - 4, LINE);
                 let th = ((h - 4) * shown as i32 / n as i32).max(12);
                 let ty = y + 2 + (h - 4 - th) * top as i32 / (n - shown) as i32;
@@ -445,9 +526,17 @@ pub(crate) fn val(s: &[u8]) -> Buf<24> {
     Buf::from(&s[..s.len().min(24)])
 }
 
-/// The start of `text` that [`w::wrap`] puts in `lines` lines of `wd` px: the rest left out on purpose, after the
-/// last whole line (a long help note in a narrow column; the manual has all of it).
-pub(crate) fn wrap_prefix<'a>(text: &'a [u8], f: &ferrite_ui::font4::Font4, wd: i32, lines: i32) -> &'a [u8] {
+/// [`wrap_start`] for a text of ours: host tests fail where it leaves something out (a help text is written to its room).
+pub(crate) fn wrap_prefix<'a>(text: &'a [u8], f: &Font4, wd: i32, lines: i32) -> &'a [u8] {
+    let t = wrap_start(text, f, wd, lines);
+    if t.len() < text.trim_ascii_end().len() {
+        w::clip_note(|| ("ended", text, wd * lines, text4_width(text, f)));
+    }
+    t
+}
+
+/// The start of `text` that [`w::wrap`] puts in `lines` lines of `wd` px, after the last whole line.
+pub(crate) fn wrap_start<'a>(text: &'a [u8], f: &Font4, wd: i32, lines: i32) -> &'a [u8] {
     let mut rest = text;
     for _ in 0..lines.max(0) {
         if rest.is_empty() {
@@ -462,7 +551,7 @@ pub(crate) fn wrap_prefix<'a>(text: &'a [u8], f: &ferrite_ui::font4::Font4, wd: 
                 }
             }
             if cut == 0 {
-                cut = w::fit(rest, f, wd).len();
+                cut = w::start_of(rest, f, wd).len();
             }
         }
         rest = rest[cut..].strip_prefix(b" ").unwrap_or(&rest[cut..]);

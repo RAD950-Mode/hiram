@@ -51,7 +51,7 @@ pub(super) fn render(this: Hf, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl
         w::freq(lcd, 12, 232, 92, h.freq, &DIG_46, &DIG_28, TEXT, SUB, BG);
     }
     let (ux, uw) = digit_under(h.freq, h.step());
-    if app.dirty(R_LINE, Mix::new().h(&h.freq).h(&h.step).get()) {
+    if app.dirty(R_LINE, Mix::new().h(&h.freq).h(&h.step()).get()) {
         ferrite_ui::canvas::banded(lcd, 12, 96, 220, 3, BG, |lcd| lcd.fill(ux, 96, uw, 3, BLUE)); // one pass: no flicker
     }
     // The step and receiver, and the signal in S units (with the SNR on the SI4732).
@@ -70,8 +70,9 @@ pub(super) fn render(this: Hf, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl
         let _ = if exp || step.len() > 6 { uwrite!(t, "{} \u{b7} {}", step, rx) } else { uwrite!(t, "{} step \u{b7} {}", step, rx) };
         // DISP-31: to y 119, above the band strip (from 118, its marker from 119): to 120 each signal change cut the
         // marker's top pixel row
-        w::field(lcd, 12, 140, 104, 119, 116, t.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
-        w::field(lcd, 152, 80, 104, 119, 116, su.as_bytes(), const { &w::st(&UI_12B, TEXT, BG, Align::Right) });
+        let (sw, s) = su_room(su.as_bytes(), &UI_12B, text4_width(t.as_bytes(), &UI_12), 220, 80);
+        w::field(lcd, 12, 220 - sw, 104, 119, 116, t.as_bytes(), const { &w::st(&UI_12, SUB, BG, Align::Left) });
+        w::field(lcd, 232 - sw, sw, 104, 119, 116, s, const { &w::st(&UI_12B, TEXT, BG, Align::Right) });
     }
     // SIDE2's mode row for a moment (HF-12), over the band strip and the meter; else those.
     // HF-3, HF-19: the patch's progress in a box of the same place while it streams.
@@ -79,12 +80,15 @@ pub(super) fn render(this: Hf, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl
     // DISP-25: a centre popup (the lock's) sits over the strip and the meter: they wait, or the meter paints
     // into it (black, Nov 3, 2026); its going redraws them
     let popup = app.toast.is_some_and(|t| t.center);
-    let covered = picking || loading || popup;
+    let covered = picking || loading;
     let marker = band_i.map_or(0, |b| strip_x(h.freq, BANDS[b].lo(), BANDS[b].hi()));
-    let shown = if loading { 2 } else { picking as u32 };
-    if !popup && app.dirty(R_TOP, Mix::new().h(&shown).h(&h.mode).h(&band_i.map_or(99, |b| b as u32)).h(&marker).get()) {
+    // (the patch's box without its progress under a popup: a percent that stood still showed beside it)
+    let shown = if loading { 2 + popup as u32 } else { picking as u32 };
+    // (it changes only as a key does, under a popup too: the popup is drawn again over it)
+    if app.dirty(R_TOP, Mix::new().h(&shown).h(&h.mode).h(&band_i.map_or(99, |b| b as u32)).h(&marker).get()) {
         if loading {
             patch_box(lcd, PATCH_BAR_Y);
+            app.drawn.hash[R_SUB] = 0; // its bar and percent with it, at the percent they were
         } else if picking {
             mode_row(lcd, &h, app.radio.ssb_patch);
         } else {
@@ -96,9 +100,12 @@ pub(super) fn render(this: Hf, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl
     }
     let lit = w::meter_level(rssi);
     if loading && !popup && app.dirty(R_SUB, Mix::new().h(&pct).get()) {
-        patch_progress(lcd, PATCH_BAR_Y, pct); // only the bar and the percent change as it goes
+        patch_progress(lcd, PATCH_BAR_Y, pct, true); // only the bar and the percent change as it goes; a second load starts at 0
     }
-    if !covered && app.dirty(R_SUB, Mix::new().h(&lit).get()) {
+    if popup && !covered && app.dirty(R_SUB, 1) {
+        lcd.fill(12, 158, w::METER_W, 8, BG); // half under the popup and not live there: none till it goes
+    }
+    if !covered && !popup && app.dirty(R_SUB, Mix::new().h(&lit).get()) {
         w::meter(lcd, 12, 158, None, lit, GREEN, BG);
     }
     if !covered && app.dirty(R_SCROLL, 1) {

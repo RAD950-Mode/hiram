@@ -576,7 +576,7 @@
   | card A active=0 head="VFO · VHF" state="off" freq=146.52000 name="" mode="AM" tone="D023I*" shift="SPLIT" power="No TX" s="+60" meter=20 rx=0 scan=0 kind=slot
   | card B active=1 head="VFO · UHF" state="idle" freq=443.47500 name="" mode="FM" tone="" shift="" power="No TX" s="+60" meter=20 rx=0 scan=0 kind=slot
   | card C active=0 head="VFO · Airband" state="off" freq=118.95000 name="" mode="AM" tone="" shift="" power="No TX" s="+60" meter=20 rx=0 scan=0 kind=slot
-  | hints "Hold A/B" "Edit" "Push" "Quick" "BAND" "Band"
+  | hints "Hold A/B" "Edit" "Push" "Quick"
 > ui keys
   writes true
   list UiKeys
@@ -782,6 +782,8 @@
   | set 0 9 9 3 Dynamic               # MCU clock
   | set 0 3 9 5 4                     # BT volume
   | set 0 3 9 6 4                     # BT mic gain
+  | set 0 3 9 7 Phone / PC            # Use for
+  | set 0 3 9 8 Off                   # Headset PTT
   | # 0 9 4 Region: Not set (changes only on the radio)
   | # Zones (a channel's zone=N is one of these)
   | zone 1 "Simplex" scan=off shown=on distance=off resume=radio dwell=radio
@@ -886,7 +888,7 @@
   ! si: not in this build: a bench build has it
 > bt AT
   writes true
-  ! bt, bt list, bt search, bt stop, bt conn N, bt disc, bt ver, bt role emitter|receiver
+  ! bt, bt list, bt search, bt stop, bt conn N, bt disc, bt ver, bt name, bt role emitter|receiver
 > rx both
   writes true
   ! rx: not in this build: a bench build has it
@@ -1057,6 +1059,8 @@
   | set 0 9 9 3 Dynamic               # MCU clock
   | set 0 3 9 5 4                     # BT volume
   | set 0 3 9 6 4                     # BT mic gain
+  | set 0 3 9 7 Phone / PC            # Use for
+  | set 0 3 9 8 Off                   # Headset PTT
   | # 0 9 4 Region: Not set (changes only on the radio)
   | # Zones (a channel's zone=N is one of these)
   | zone 1 "Simplex" scan=off shown=on distance=off resume=radio dwell=radio

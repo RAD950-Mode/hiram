@@ -35,6 +35,15 @@ pub(crate) mod forms {
     #[allow(unused_imports)]
     use ferrite_ui::{fonts::*, panel::{H, W}, widgets as w};
 
+    /// The rows a wrapped line or a picker's row keeps under its baseline for the descenders where it is shorter than
+    /// the font's own line (the 16 px text's need it), and the last row a picker's middle cell leaves to its bar.
+    pub(crate) const UNDER: i32 = 3;
+    /// The mark under a letter a key can still change, under the descenders: down from the baseline.
+    pub(crate) const TAP_DY: i32 = 4;
+    /// From a keypad key's name to what it types.
+    pub(crate) const LEGEND_GAP: i32 = 8;
+    pub(crate) const PICK_CUT: i32 = 0;
+
     /// The editor head's rows (top, bottom, baseline) and the head's left edge; the head's width bounds (the RM-08's
     /// 16 px: "VFO · Airband" is 130 px).
     pub(crate) const EH: (i32, i32, i32, i32) = (w::SBAR_H + 1, 40, 38, 30);
@@ -138,6 +147,9 @@ pub(crate) mod zones {
     #[allow(unused_imports)]
     use ferrite_ui::{fonts::*, panel::{H, W}, widgets as w};
 
+    /// A chip in a list row: down from the row's top, and its height.
+    pub(crate) const CHIP_BOX: (i32, i32) = (2, 17);
+
     pub(crate) const ZROWS: u16 = 7;
     /// A landscape screen (the RM-08's): the list in a column at the left, seven 24 px rows; the preview beside it.
     /// The list's row height and width.
@@ -205,7 +217,7 @@ pub(crate) mod qgrid {
     /// box's top and height.
     pub(crate) const COLS: u8 = 3;
     pub(crate) const ROW_H: i32 = 46;
-    pub(crate) const HEAD_Y0: i32 = 22;
+    pub(crate) const HEAD_Y0: i32 = w::SBAR_H;
     pub(crate) const HELP_Y: i32 = 202;
     pub(crate) const HELP_H: i32 = 44;
 }
@@ -227,6 +239,8 @@ pub(crate) mod link {
 
 /// screens/autoreply.rs
 pub(crate) mod autoreply {
+    /// The heading line.
+    pub(crate) const HEAD: &[u8] = b"Answers messages to you";
     /// The help box (top, height): above the hint bar.
     pub(crate) const HELP: (i32, i32) = (ferrite_ui::widgets::HINT_Y - 52, 48);
 }
@@ -244,4 +258,34 @@ pub(crate) mod fox {
     pub(crate) const GRAPH: (i32, i32) = (130, 188);
     /// The row under the graph (its scale, its length): top, bottom, baseline.
     pub(crate) const FOOT: (i32, i32, i32) = (192, 214, 209);
+}
+
+/// screens/map.rs
+pub(crate) mod map {
+    // 320 x 240, 16 px text: the rings at the left, the counts and the one picked in a column at the right (the hint
+    // bar from row 216).
+    /// The rings' middle and the outer one's radius; the map's top row and right edge (the picked one's name stays in; a
+    /// pick on the outer ring, 7 px each way, stays clear of the texts and rules).
+    pub(crate) const CX: i32 = 93;
+    pub(crate) const CY: i32 = 121;
+    pub(crate) const R: i32 = 86;
+    pub(crate) const MAP_TOP: i32 = 24;
+    pub(crate) const MAP_RIGHT: i32 = 186;
+    /// Rules: beside the map, over the lines about the one picked.
+    pub(crate) const UPPER_RULE: (i32, i32, i32, i32) = (187, 26, 1, 188);
+    pub(crate) const LOWER_RULE: (i32, i32, i32, i32) = (192, 109, 120, 1);
+    pub(crate) use ferrite_ui::fonts::BODY_B as NAME_FONT;
+    /// The texts, in `screens::map`'s order (counts, channels, farther, north, name, its second line, distance,
+    /// direction, age or frequency): x, width (0: not drawn), baseline, right-aligned.
+    pub(crate) const TEXT_AT: [(i32, i32, i32, bool); crate::screens::map::TEXTS] = [
+        (192, 122, 41, false),
+        (192, 122, 61, false),
+        (192, 122, 81, false),
+        (192, 122, 101, false),
+        (192, 122, 128, false),
+        (192, 122, 148, false),
+        (192, 122, 168, false),
+        (192, 122, 188, false),
+        (192, 122, 208, false),
+    ];
 }

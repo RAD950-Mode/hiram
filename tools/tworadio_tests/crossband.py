@@ -330,7 +330,7 @@ def tone_gate_opens_only_on_its_tone(t):
     p += 1
     until_ready(t, p)
     stop(t)
-    u = put(t, page(t), "Tone gate", "Off (carrier)")
+    u = put(t, page(t), "Tone gate", "Off")
     p = xb(start(t)).get("passes", 0)
     keyer_on(t, VHF)
     with t.relay(2, "no tone, the tone gate off", extra=1.0 + END):

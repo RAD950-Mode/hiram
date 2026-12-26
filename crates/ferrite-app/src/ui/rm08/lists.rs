@@ -14,10 +14,13 @@ pub(crate) fn big_title(y: i32) -> (&'static ferrite_ui::font4::Font4, i32) {
 
 /// [`head_at`] in Ferrite Large: 25 rows; the right-hand text only where the left's fits whole beside it.
 pub(crate) fn head_at(lcd: &mut impl Panel, y: i32, left: &[u8], right: &[u8]) {
+    // (too long: its last " \u{b7} " part goes, as "9 with text" after a slot's frequency)
+    let dot = left.windows(2).rposition(|p| p == "\u{b7}".as_bytes()).filter(|_| text4_width(left, &BODY) > W - 16);
+    let left = dot.map_or(left, |i| left[..i].trim_ascii_end());
     let lw = text4_width(left, &BODY);
     // the right-hand text in the room the left leaves, its end fitted on purpose ("newest first · VHF")
     let room = W - 16 - lw - 12;
-    let right = if room >= 6 * BODY_ADV { w::fit(right, &BODY, room) } else { b"" };
+    let right = if room >= 6 * BODY_ADV { crate::screens::land::fit_whole(right, &BODY, room) } else { b"" };
     let rw = text4_width(right, &BODY);
     let base = y + 18;
     ferrite_ui::canvas::banded(lcd, 0, y, W, 25, BG, |lcd| {
@@ -44,7 +47,12 @@ pub(crate) fn confirm_box(lcd: &mut impl Panel, what: &[u8], name: &[u8]) {
 #[inline(always)]
 pub(crate) fn empty_now(lcd: &mut impl Panel, line1: &[u8], line2: &[u8]) {
     w::field(lcd, 8, W - 16, 130, 147, 143, line1, const { &w::st(&BODY_B, SUB, BG, Align::Center) });
-    w::field(lcd, 8, W - 16, 152, 169, 165, line2, const { &w::st(&BODY, DIM, BG, Align::Center) });
+    // on two lines where it needs them ("They show here as they're heard" lost its end)
+    let one = crate::screens::land::wrap_start(line2, &BODY, W - 16, 1);
+    for (i, t) in [one, line2[one.len()..].trim_ascii_start()].into_iter().enumerate() {
+        let y = 152 + BODY_STEP * i as i32;
+        w::field(lcd, 8, W - 16, y, y + 18, y + 14, t, const { &w::st(&BODY, DIM, BG, Align::Center) });
+    }
 }
 
 /// The two-line rows are the shared code's (`screens::lists::row2_now`): no drawing of this UI's own.

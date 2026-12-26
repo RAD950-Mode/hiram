@@ -108,8 +108,8 @@ def key_lock(t):
 
 @test("KEY-14.1", "KEY-14.2", "KEY-14.3", "KEY-13", pages=("Home",))
 def lock_modes(t):
-    """Hold # locks the keypad and its popup offers * (All) and 0 (All but PTT): Keypad lets SIDE2 scan; All but
-    PTT locks SIDE2 too; * gives All. The popup names each, as the bar's lockmode does."""
+    """Hold # locks the keypad and its popup offers * (All) and 0 (All but PTT): all lock SIDE2, Keypad
+    leaves SIDE1; * gives All. The popup names each, as the bar's lockmode does."""
     t.home()
     try:
         u = t.press("HASH", long=True)
@@ -117,8 +117,7 @@ def lock_modes(t):
         t.eq(u.bar.get("lockmode"), "keypad", "bar lockmode")
         t.wait(lambda u: not u.popup, timeout=5, what="the popup gone")
         u = t.keys("SIDE2")
-        t.check(not (u.toast and u.toast["head"].startswith("Locked")), "keypad lock: SIDE2 works", u.toast)
-        t.keys("SIDE2")
+        t.check(u.toast and u.toast["head"].startswith("Locked"), "keypad lock: SIDE2 locked", u.toast)
         t.press("HASH", long=True)
         t.press("HASH", long=True)
         u = t.keys("0")

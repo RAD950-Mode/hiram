@@ -183,7 +183,13 @@ fn s_level(live: &LiveAll) -> (i16, bool) {
 }
 
 /// `secs` as m:ss after what `b` holds.
+#[inline(always)]
 fn mmss_after<const N: usize>(b: &mut Buf<N>, secs: u32) {
+    b.push(mmss_or_h(secs).as_bytes());
+}
+
+#[inline(never)]
+fn mmss_or_h(secs: u32) -> Buf<8> {
     let mut m = Buf::<8>::new();
     if secs >= 3600 {
         // SAT-17.1: an hour or more as hours and minutes ("1h03"): "62:45" was cut off in the pointing page's field
@@ -192,7 +198,7 @@ fn mmss_after<const N: usize>(b: &mut Buf<N>, secs: u32) {
     } else {
         crate::screens::activity::mmss(secs, &mut m);
     }
-    b.push(m.as_bytes());
+    m
 }
 
 fn tone(t: u16, b: &mut Buf<12>) {
@@ -287,7 +293,7 @@ impl View for SatScr {
             set_prefs(app, self.sat, pr);
             let name = POWER[pr.power as usize % 3].as_bytes();
             let body: &[u8] = if self.page & TX != 0 { b"from the next key-up" } else { name };
-            let head: &[u8] = if self.page & TX != 0 { [&b"Uplink power: Low"[..], b"Uplink power: Mid", b"Uplink power: High"][pr.power as usize] } else { b"Uplink power" };
+            let head: &[u8] = if self.page & TX != 0 { [&b"Uplink: Low"[..], b"Uplink: Mid", b"Uplink: High"][pr.power as usize] } else { b"Uplink power" };
             app.show_popup(head, body);
             return;
         }
@@ -469,7 +475,11 @@ impl View for SatScr {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        let fresh = app.page(lcd, (self.page, self.picker != 0, self.filter, self.opt != 0));
+        let fresh = {
+            // (a prediction that moves on or ends under the picker changes the whole page: drawn again, once)
+            let under = if self.picker != 0 { (app.sat_data().version(), predict_progress(app).0) } else { (0, 0) };
+            app.page(lcd, (self.page, self.picker != 0, self.filter, self.opt != 0, under))
+        };
         // SAT-12.1: while the alarm picker is up the page under it waits (drawn once as it opens, whole again as it
         // closes): its countdown and live values redrew every second over the box and tore it (Nov 18, 2026)
         if self.picker != 0 && !fresh {

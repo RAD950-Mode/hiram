@@ -77,7 +77,7 @@ fn lower_rows() {
         assert!(!s.contains('%'), "no %: {s}");
     } else {
         has(&s, "Battery levels");
-        has(&s, "Not measured yet");
+        has(&s, "As calibrated");
     }
     has(&s, "Key lock");
     has(&s, "Mailbox");

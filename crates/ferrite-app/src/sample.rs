@@ -254,12 +254,20 @@ pub struct Sample {
     version: Cell<u32>,
     /// None: no fix (GPS searching).
     pub fix: Cell<Option<Fix>>,
+    /// No satellites in view ([`Sample::bare`]).
+    no_sky: Cell<bool>,
     /// Positions set or cleared since (`ChanWrite::PutPos`), over [`CHAN_POS`]; `no_positions` hides them all.
     pos_set: [Cell<Option<PosSet>>; 8],
     no_positions: Cell<bool>,
     pub call: Cell<Option<Buf<10>>>,
+    /// The radio's own heard list ([`Sample::bare`]): what its APRS task keeps in RAM, filled from the stored rows at
+    /// power-on (APRS-4).
+    pub heard: Option<crate::aprs_live::AprsLive>,
     /// ACARS (chapter 27b): the sample traffic, heard just before power-on (ACARS-8).
     pub acars: crate::acars::AcarsLive,
+    /// Tests (`screens::cov::walk`): 1 no records at all, 2 every record at its widest.
+    #[cfg(test)]
+    pub extreme: Cell<u8>,
 }
 
 /// A channel's position as set since: its number and the position (None: cleared).
@@ -276,6 +284,13 @@ impl Sample {
         a.rotate_right(1);
         a[0] = Some(n);
         self.notes.set(a);
+    }
+
+    /// A message to us heard just now, the newest (tests, the sim's goldens): as the store has it once the APRS task
+    /// passed it on ([`App::notify_message`] is the caller's).
+    pub fn hear_message(&self, from: &[u8], text: &[u8]) {
+        self.aprs.hear(from, text);
+        self.bump();
     }
 
     /// A beacon asked for (tests: APRS-17.8).
@@ -347,11 +362,59 @@ impl Sample {
             malformed: Cell::new((0, "")),
             version: Cell::new(1),
             fix: Cell::new(Some(Fix { pos: HERE, three_d: true, alt_m: 74, speed_kmh: 0, heading: 0, hdop_x10: 9, used: 9, age_s: 1, utc_s: 18 * 3600 + 32 * 60 + 5, phone: false, phone_send: false })),
+            no_sky: Cell::new(false),
             call: Cell::new(Some(txt("VA7FER-9"))),
+            heard: None,
             pos_set: core::array::from_fn(|_| Cell::new(None)),
             no_positions: Cell::new(false),
             acars: crate::acars::AcarsLive::new(),
+            #[cfg(test)]
+            extreme: Cell::new(0),
         }
+    }
+
+    /// Nothing of the sample: what a real radio's RAM holds just after power-on (nothing heard, sent or marked, no
+    /// fix), over a flash image read from it. The simulator that stands beside a real radio (`--twin`) uses it, so its
+    /// screens show the radio's data and none of the sample's.
+    pub fn bare() -> Self {
+        let mut s = Self::blank();
+        s.chans.iter().for_each(|c| c.set(None));
+        s.zones.set(0);
+        s.presets.iter().for_each(|p| p.set(None));
+        s.dtmf.iter().for_each(|d| d.set(None));
+        s.dtmf_names.iter().for_each(|d| d.set(Buf::new()));
+        s.events_cleared.set(true);
+        s.msgs_gone.set(true);
+        s.heard_cleared.set(true);
+        s.wp_gone.set(u32::MAX);
+        s.contacts.set([None; 12]);
+        s.skips_gone.set(u32::MAX);
+        s.fix.set(None);
+        s.call.set(None);
+        s.no_sky.set(true);
+        s.aprs.nothing_sent();
+        s.heard = Some(crate::aprs_live::AprsLive::new());
+        s
+    }
+
+    /// Tests: the records all gone ([`Sample::extreme`] 1).
+    fn none(&self) -> bool {
+        #[cfg(test)]
+        return self.extreme.get() == 1;
+        #[cfg(not(test))]
+        false
+    }
+
+    /// Tests: a record as wide as it gets ([`Sample::extreme`] 2).
+    fn wide<R>(&self, r: Option<R>, _stretch: impl FnOnce(&mut R)) -> Option<R> {
+        #[cfg(test)]
+        if self.extreme.get() == 2 {
+            return r.map(|mut r| {
+                _stretch(&mut r);
+                r
+            });
+        }
+        r
     }
 
     /// The simulators' KISS port: a frame from the client sent (`sent`) or one heard passed to it (APRS-17's
@@ -535,19 +598,44 @@ impl ChannelStore for Sample {
         self.zones.get()
     }
     fn zone_name(&self, zone: ZoneId) -> Option<Name> {
-        (zone < self.zones.get()).then(|| self.zone_names[zone as usize].get())
+        let r = (zone < self.zones.get()).then(|| self.zone_names[zone as usize].get());
+        self.wide(r, |r| {
+            *r = Name::from(b"Gypsy Wm Qpyj,gW".as_slice());
+        })
     }
     fn zone_len(&self, zone: ZoneId) -> u16 {
+        if self.none() {
+            return 0;
+        }
         self.live().filter(|c| c.zone == zone).count() as u16
     }
     fn zone_at(&self, zone: ZoneId, i: u16) -> Option<Channel> {
-        self.nth(i, |c| c.zone == zone)
+        let r = (|| {
+            if self.none() {
+                return None;
+            }
+            self.nth(i, |c| c.zone == zone)
+        })();
+        self.wide(r, |r| {
+            r.set_name(b"Glengarry Qpyj,g");
+        })
     }
     fn count(&self) -> u16 {
+        if self.none() {
+            return 0;
+        }
         self.live().count() as u16
     }
     fn by_number(&self, i: u16) -> Option<Channel> {
-        self.nth(i, |_| true)
+        let r = (|| {
+            if self.none() {
+                return None;
+            }
+            self.nth(i, |_| true)
+        })();
+        self.wide(r, |r| {
+            r.set_name(b"Glengarry Qpyj,g");
+        })
     }
     fn position(&self, num: u16) -> Option<Pos> {
         if self.no_positions.get() {
@@ -565,68 +653,130 @@ impl ChannelStore for Sample {
 
 impl Data for Sample {
     fn version(&self) -> u32 {
+        #[cfg(test)]
+        return self.version.get() + ((self.extreme.get() as u32) << 24);
+        #[cfg(not(test))]
         self.version.get()
     }
 
     fn acars(&self) -> Option<&crate::acars::AcarsLive> {
+        if self.none() {
+            return None;
+        }
         Some(&self.acars)
     }
 
     fn traffic(&self) -> Option<&crate::aprs_traffic::Traffic> {
+        if self.none() {
+            return None;
+        }
         Some(&self.aprs.traffic)
     }
 
     fn events(&self) -> u16 {
+        if self.none() {
+            return 0;
+        }
         self.logged.get() + if self.events_cleared.get() { 0 } else { EVENTS.len() as u16 }
     }
     fn event(&self, i: u16) -> Option<Event> {
-        if i >= self.events() {
-            return None;
-        }
-        let n = self.logged.get();
-        if i < n {
-            let mut text = Buf::<64>::from(b"*7");
-            text.push(&[b'0' + ((n - 1 - i) % 10) as u8, b'#']);
-            return Some(Event { part: 0, src: Src::Dtmf, ago_s: 0, freq: mhz(146) + 52_000, slot: 0, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::new(), text });
-        }
-        let i = i - n;
-        let (src, ago_s, freq, slot, unread, id, x, y, pos, name, text) = EVENTS[i as usize];
-        let unread = unread && self.events_read.get() & 1 << i == 0;
-        Some(Event { part: 0, src, ago_s, freq, slot, unread, id, x, y, pos, name: txt(name), text: txt(text) })
+        let r = (|| {
+            if self.none() {
+                return None;
+            }
+            if i >= self.events() {
+                return None;
+            }
+            let n = self.logged.get();
+            if i < n {
+                let mut text = Buf::<64>::from(b"*7");
+                text.push(&[b'0' + ((n - 1 - i) % 10) as u8, b'#']);
+                return Some(Event { part: 0, src: Src::Dtmf, ago_s: 0, freq: mhz(146) + 52_000, slot: 0, unread: true, id: 0, x: 0, y: 0, pos: None, name: Buf::new(), text });
+            }
+            let i = i - n;
+            let (src, ago_s, freq, slot, unread, id, x, y, pos, name, text) = EVENTS[i as usize];
+            let unread = unread && self.events_read.get() & 1 << i == 0;
+            Some(Event { part: 0, src, ago_s, freq, slot, unread, id, x, y, pos, name: txt(name), text: txt(text) })
+        })();
+        self.wide(r, |r| {
+            (r.ago_s, r.freq, r.id, r.x) = (99 * 86_400 + 86_399, mhz(439) + 98_750, 2_097_151, 2400);
+            r.pos = Some(Pos { lat: -899_999_999, lon: -1_799_999_999 });
+            if r.src == Src::Aprs {
+                r.name = txt("VE3WWW-15");
+            }
+            if r.src != Src::Same {
+                r.text = txt("Going (quickly) by the Gypsy ferry, pier 7; wait @ 146.940 -100.0");
+            }
+        })
     }
 
+    fn row_of(&self, i: u16) -> Option<(u32, u8)> {
+        self.heard.as_ref()?.row_of(i)
+    }
     fn stations(&self) -> u16 {
+        if let Some(h) = &self.heard {
+            return h.stations();
+        }
+        if self.none() {
+            return 0;
+        }
         let n = self.aprs.stations() + if self.heard_cleared.get() { 0 } else { STATIONS.len() as u16 };
         n.min(crate::aprs::HEARD_MAX)
     }
     fn station(&self, i: u16) -> Option<Station> {
-        if i >= self.stations() {
-            return None;
+        if let Some(h) = &self.heard {
+            return h.station(i);
         }
-        let Some(k) = i.checked_sub(self.aprs.stations()) else { return self.aprs.station(i) };
-        let (call, sym, pos, ago_s, via, course, alt_m, times, comment) = STATIONS[k as usize];
-        let ago_s = ago_s + self.aprs.now_s();
-        Some(Station { call: txt(call), sym, pos, ago_s, via: txt(via), course, alt_m, times, comment: txt(comment), msg: Buf::new(), msg_min: None, msg_to: Default::default(), fx25: None, device: None, mic_e: 0 })
+        let r = (|| {
+            if i >= self.stations() {
+                return None;
+            }
+            let Some(k) = i.checked_sub(self.aprs.stations()) else { return self.aprs.station(i) };
+            let (call, sym, pos, ago_s, via, course, alt_m, times, comment) = STATIONS[k as usize];
+            let ago_s = ago_s + self.aprs.now_s();
+            Some(Station { call: txt(call), sym, pos, ago_s, via: txt(via), course, alt_m, times, comment: txt(comment), msg: Buf::new(), msg_min: None, msg_to: Default::default(), fx25: None, device: None, mic_e: 0 })
+        })();
+        self.wide(r, |r| {
+            (r.call, r.pos, r.ago_s) = (txt("VE3WWW-15"), Some(Pos { lat: -899_999_999, lon: -1_799_999_999 }), 23 * 3600 + 3599);
+            (r.via, r.course, r.alt_m, r.times) = (txt("WIDE1-1,WIDE2-2,VE3WWW-15"), Some((359, 1200)), Some(-431), 65_535);
+            (r.comment, r.msg, r.msg_min) = (txt("Gypsy (jogging) 146.940MHz T100 -600 Qpyj"), txt("Going by ferry (pier 7), pls reply"), Some(1439));
+            (r.msg_to, r.fx25) = (txt("VA3WWW-15"), Some(16));
+        })
     }
     fn callsign(&self) -> Option<Buf<10>> {
         self.call.get()
     }
 
     fn messages(&self) -> u16 {
+        if self.none() {
+            return 0;
+        }
         let kept = if self.msgs_gone.get() { 0 } else { MESSAGES.len() as u16 - self.msgs_del.get().count_ones() as u16 };
         kept + self.sent_n()
     }
     fn message(&self, i: u16) -> Option<Message> {
-        if i < self.sent_n() {
-            return self.aprs.message(i);
-        }
-        let k = self.sample_msg(i - self.sent_n())?;
-        let &(inbound, peer, text, ago_s, state) = MESSAGES.get(k)?;
-        let ago_s = ago_s + self.aprs.now_s();
-        let state = if state == MsgState::Unread && self.msgs_read.get() & 1 << k != 0 { MsgState::Read } else { state };
-        Some(Message { inbound, peer: txt(peer), text: txt(text), ago_s, state, to: Buf::new() })
+        let r = (|| {
+            if self.none() {
+                return None;
+            }
+            if i < self.sent_n() {
+                return self.aprs.message(i);
+            }
+            let k = self.sample_msg(i - self.sent_n())?;
+            let &(inbound, peer, text, ago_s, state) = MESSAGES.get(k)?;
+            let ago_s = ago_s + self.aprs.now_s();
+            let state = if state == MsgState::Unread && self.msgs_read.get() & 1 << k != 0 { MsgState::Read } else { state };
+            Some(Message { inbound, peer: txt(peer), text: txt(text), ago_s, state, to: Buf::new() })
+        })();
+        self.wide(r, |r| {
+            (r.peer, r.ago_s) = (txt("VE3WWW-15"), 99 * 86_400);
+            r.text = txt("Going (quickly) by the Gypsy ferry, pier 7; wait @ 146.940 -100.0 ok");
+        })
     }
     fn notices(&self) -> u16 {
+        if self.none() {
+            return 0;
+        }
         self.notes.get().iter().flatten().count() as u16
     }
     fn notice(&self, i: u16) -> Option<crate::data::Notice> {
@@ -665,48 +815,73 @@ impl Data for Sample {
     }
 
     fn contacts(&self) -> u16 {
+        if self.none() {
+            return 0;
+        }
         self.contacts.get().iter().flatten().count() as u16
     }
     fn contact(&self, i: u16) -> Option<Contact> {
-        self.contacts.get().iter().flatten().nth(i as usize).copied()
+        let r = (|| {
+            if self.none() {
+                return None;
+            }
+            self.contacts.get().iter().flatten().nth(i as usize).copied()
+        })();
+        self.wide(r, |r| {
+            (r.call, r.name) = (txt("VE3WWW-15"), txt("Gwendolyn Qy"));
+        })
     }
 
     fn waypoints(&self) -> u16 {
+        if self.none() {
+            return 0;
+        }
         (0..WAYPOINTS.len() as u16 + self.marked()).filter(|&i| self.wp_gone.get() & 1 << i == 0).count() as u16
     }
     fn waypoint(&self, i: u16) -> Option<Waypoint> {
-        // Marked ones first (newest first), then the stored ones; deleted ones skipped.
-        let k = (0..WAYPOINTS.len() as u16 + self.marked()).filter(|&k| self.wp_gone.get() & 1 << k == 0).nth(i as usize)?;
-        if let Some((_, w)) = self.wp_over.get().into_iter().flatten().find(|o| o.0 == k) {
-            return Some(w);
-        }
-        let fix = self.fix.get().map_or(HERE, |f| f.pos);
-        let mut m = self.marked();
-        let mut k = k;
-        if let Some(w) = self.wp_typed.get() {
-            if k == 0 {
+        let r = (|| {
+            if self.none() {
+                return None;
+            }
+            // Marked ones first (newest first), then the stored ones; deleted ones skipped.
+            let k = (0..WAYPOINTS.len() as u16 + self.marked()).filter(|&k| self.wp_gone.get() & 1 << k == 0).nth(i as usize)?;
+            if let Some((_, w)) = self.wp_over.get().into_iter().flatten().find(|o| o.0 == k) {
                 return Some(w);
             }
-            (k, m) = (k - 1, m - 1);
-        }
-        if k < m {
-            if let (0, Some(s)) = (k, self.wp_saved.get()) {
-                let st = self.station(s)?;
-                return Some(Waypoint { name: Buf::from(st.call.as_bytes()), pos: st.pos?, src: WpSrc::Aprs });
+            let fix = self.fix.get().map_or(HERE, |f| f.pos);
+            let mut m = self.marked();
+            let mut k = k;
+            if let Some(w) = self.wp_typed.get() {
+                if k == 0 {
+                    return Some(w);
+                }
+                (k, m) = (k - 1, m - 1);
             }
-            let mut name = Buf::<16>::new();
-            let _ = ufmt::uwrite!(name, "Marked {}", m - k);
-            return Some(Waypoint { name, pos: fix, src: WpSrc::Marked });
-        }
-        let (n, pos, src) = WAYPOINTS[(k - m) as usize];
-        Some(Waypoint { name: txt(n), pos, src })
+            if k < m {
+                if let (0, Some(s)) = (k, self.wp_saved.get()) {
+                    let st = self.station(s)?;
+                    return Some(Waypoint { name: Buf::from(st.call.as_bytes()), pos: st.pos?, src: WpSrc::Aprs });
+                }
+                let mut name = Buf::<16>::new();
+                let _ = ufmt::uwrite!(name, "Marked {}", m - k);
+                return Some(Waypoint { name, pos: fix, src: WpSrc::Marked });
+            }
+            let (n, pos, src) = WAYPOINTS[(k - m) as usize];
+            Some(Waypoint { name: txt(n), pos, src })
+        })();
+        self.wide(r, |r| {
+            (r.name, r.pos) = (txt("Glengarry Qpyj,g"), Pos { lat: -899_999_999, lon: -1_799_999_999 });
+        })
     }
 
     fn fix(&self) -> Option<Fix> {
         self.fix.get()
     }
     fn sats(&self) -> u8 {
-        SATS.len() as u8
+        if self.none() {
+            return 0;
+        }
+        if self.no_sky.get() { 0 } else { SATS.len() as u8 }
     }
     fn sat(&self, i: u8) -> Option<Sat> {
         let &(prn, snr, used, beidou, elev, azim) = SATS.get(i as usize)?;
@@ -714,16 +889,30 @@ impl Data for Sample {
     }
 
     fn presets(&self) -> u8 {
+        if self.none() {
+            return 0;
+        }
         self.presets.iter().filter(|p| p.get().is_some()).count() as u8
     }
     fn preset(&self, i: u8) -> Option<RangePreset> {
-        self.presets.iter().filter_map(|p| p.get()).nth(i as usize)
+        let r = (|| {
+            if self.none() {
+                return None;
+            }
+            self.presets.iter().filter_map(|p| p.get()).nth(i as usize)
+        })();
+        self.wide(r, |r| {
+            (r.name, r.start, r.end, r.skips) = (txt("Gypsy Wm Qpj"), mhz(1240) + 12_500, mhz(1299) + 98_750, 48);
+        })
     }
     fn preset_skip(&self, i: u8, j: u8) -> Option<Freq10> {
         let k = (0..16).filter(|&k| self.presets[k].get().is_some()).nth(i as usize)?;
         (j < self.presets[k].get()?.skips && j < 48).then(|| self.preset_skips[k].get()[j as usize])
     }
     fn skips(&self) -> u16 {
+        if self.none() {
+            return 0;
+        }
         (0..SKIPS.len()).filter(|&i| self.skips_gone.get() & 1 << i == 0).count() as u16
     }
     fn skip(&self, i: u16) -> Option<Freq10> {
@@ -734,6 +923,9 @@ impl Data for Sample {
     }
 
     fn dtmf(&self, i: u8) -> Option<Dtmf> {
+        if self.none() {
+            return None;
+        }
         self.dtmf.get(i as usize)?.get()
     }
     fn dtmf_name(&self, i: u8) -> Buf<10> {
@@ -784,6 +976,14 @@ impl Data for Sample {
                 for i in 0..self.messages() {
                     if self.message(i).is_some_and(|m| m.inbound && m.state == MsgState::Unread && m.peer.as_bytes().eq_ignore_ascii_case(from.as_bytes())) {
                         self.request(Op::MessageRead(i));
+                    }
+                }
+                true
+            }
+            Op::DeleteFrom(from) => {
+                for i in (0..self.messages()).rev() {
+                    if self.message(i).is_some_and(|m| m.peer.as_bytes().eq_ignore_ascii_case(from.as_bytes())) {
+                        self.request(Op::DeleteMessage(i));
                     }
                 }
                 true

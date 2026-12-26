@@ -29,7 +29,7 @@ sim/golden/, sim/golden/rm08/, sim/golden/rt950xl/   each UI's screen goldens
 ```
 
 Every screen is split: no shared screen file asks `LARGE`, `w::SHORT` or `W > H` any more (only `zones_tests.rs`, a
-test file, still branches on the screen's shape). Split by drawing: home, xb (crossband), sat, setup, transmit, groups, help, save, alert, pin, smartbeacon, scanlists, samecodes, entry, text, opts, confirm, shortcut, info, keytest, squelch, advanced, log, aprs, edit, browse, scope, msgs, sstv, quick, chedit, hf, lowpower, tones, probe, scan, gps, acars, msgcard, shared (its message page); partly (layout functions and numbers) lists, zones; by numbers alone (`geometry.rs`): permit, forms, qmenu, table, layouts, status. The other screens are still one file in `screens/`, their RM-08
+test file, still branches on the screen's shape). Split by drawing: home, xb (crossband), sat, setup, transmit, groups, help, save, alert, pin, smartbeacon, scanlists, samecodes, entry, text, opts, confirm, shortcut, info, keytest, squelch, advanced, log, aprs, edit, browse, scope, msgs, sstv, quick, chedit, hf, lowpower, tones, probe, scan, gps, acars, msgcard, shared (its message page); partly (layout functions and numbers) lists, zones; by numbers alone (`geometry.rs`): permit, forms, qmenu, table, layouts, status, map. The other screens are still one file in `screens/`, their RM-08
 drawing inline (`LARGE`, `SHORT`, `W > H`), until they are split. The landscape screen's list helpers are `ui/rm08/land.rs` (the module `screens::land`,
 built for the RM-08 only, `cfg(ui = "rm08")`), and the RM-08's
 Bluetooth device pages `ui/rm08/z_link_bt.rs` (link's `bt` module).
@@ -160,18 +160,72 @@ The simulator's clip check (`ferrite-ui`'s `clipcheck`, host builds only) fails 
   toasts draw inside `w::hint_own()`, a zero-sized guard; the simulator marks each frame (`w::clip_frame()`).
 - **wrap:** the app's own `screens::parts::wrap` with lines left over (noted through `w::clip_note`).
 
-`clip_frame`, `clip_note` and `hint_own` are empty, inlined functions and a zero-sized type without the
-`clipcheck` feature: nothing on the radio. Every kind fails the RM-08's tests (goldens, sweeps, monkey). On the RT-950
-**word**, **hint** and **wrap** are reported, not failed (`FERRITE_CLIP_ALL=1` shows them): upstream's drawing,
-listed in the RT-950 findings rather than changed. The RM-08 has no exemptions.
+The overlap check (`ferrite-ui`'s `overlap`, the same feature) sees one thing drawn over another. After every render
+that changed something the App draws its whole screen again from blank into a recording, and each primitive is painted
+with every pixel's owner kept:
+
+- **over**, **hidden:** a text's, an icon's or a line's ink partly or wholly under something drawn later.
+- **nick:** a text's background over a part of a box or a bar (a text paints its font's whole line box: give
+  `text4_rows` or `w::field` its own rows).
+- **touch:** a text's ink against something else with no clear pixel between. **close:** two texts on one line with
+  less than 2 px and no space between them, unless one widget draws both.
+- **edge:** a box or a tag without an edge: its `banded` region ends inside it.
+- **rows:** letters without their top or bottom rows. In 16 px a line needs 13 rows over its baseline (12 for capitals)
+  and 3 under it.
+- **left:** the panel isn't the screen drawn from blank: an earlier frame's pixels stayed. Compared after every key in the
+  coverage tests (`screens/cov`'s `T::draw`) and in the simulator's monkey, sweep and repaint walks (`sim/tests/common`).
+
+- **out:** something drawn wholly outside its `banded` region: it never shows (the RT-950's squelch bar, from 0.8.0 to
+  0.9.18). **boxcut:** a badge, a chip or a tag whose first or last row something later took.
+
+The same recording is measured for faults where nothing overlaps (`overlap/rules.rs`; the numbers are per font size):
+
+- **short:** a text shown as the start of a longer one: cut by `w::fit`, or by a `Buf` too small for it. `w::fit_name` is
+  the way to cut on purpose (names, message previews, a line's last parts): it ends at a word or a part, and fails
+  only where a number, a call or a unit is cut, or four letters are left. The survey lists what it cut as **fitted**.
+  `w::start_of` cuts without a check, for a caller that shows the rest itself (a scrolling name, a second line).
+- **ended:** a help text with lines left over (`help_box`, notes; measure with `wrap_start`, which notes nothing, not
+  `wrap_prefix`). **dropped:** a table's row, a chip or a hint's item the
+  screen offers and doesn't draw. **hintword:** a hint's key drawn without its word (BACK and EXIT may go without), or a bar
+  too long (`hints!` settles each set when it is built: `screens/hintplan.rs`). **unit:** a text wrapped between a
+  number and its unit ("10.0" / "ms").
+- **margin**, **marginv:** a text's ink too near the screen's edge. **tightx**, **tighty:** 1 px from a box or a bar.
+  **near:** two calls' texts closer than a space. **row:** two texts side by side with baselines 1-2 px apart (2 px in the 12 px
+  UI). **centrey**, **centrex:** the one text of a box 4 px or more off its middle.
+- **words:** a key the RM-08 hasn't ("OK", "BACK", "PTT B") in a text on its screen.
+
+Tried and left out: texts of neighbouring rows starting at nearly the same x, even row steps, and patches of a wrong
+ground. Each named several hundred places that were as meant.
+
+Deliberate overlaps say so at the call site: `w::over_screen()` for a box or tag meant to cover what is under it,
+`w::overlap_ok()` for a drawing whose own parts overlap (what is outside the guard is still checked). Popups, toasts and
+the quick menu cover without either. A test that writes over many screens for another reason turns it off
+(`ferrite_ui::overlap::off()`). `FERRITE_OVERLAP_SURVEY=FILE` lists every finding of a run in FILE and fails none;
+`FERRITE_OVERLAP_DUMP=DIR` keeps each **left** screen's two pictures (raw RGB565, the panel then the one from blank).
+`screens/cov/crowded.rs` draws the screens at their fullest (long names, 23 cm, -123 dBm, every tag). The boot screen, its
+self-test and its owner card are drawn step by step in `boot.rs` (`every_step_draws_clean`).
+
+**The render walk** (`screens/cov/walk.rs`) looks for the states no test was written for. It starts from every
+destination the app lists, presses and holds every key, turns the knob and keys PTT, and keeps each new state (about
+1,850); each is drawn over a few of the "worlds": records and names at their longest, 23 cm and 1.25 m, signals from
+-123 dBm to S9+60, empty and full lists, units, clocks, toasts and popups, tags and themes, every pair of them somewhere.
+`every_value_of_every_setting` steps each setting through all its values. A failure prints the shortest keys and the
+world's parts that matter. `every_screen_and_page_is_reached` reads `enum Screen` and each screen's own state from the
+source and fails for one the walk doesn't draw: add the way there to `PLACES`. The same walk each run; for a longer one:
+`FERRITE_WALK_EVERY=1` (every key drawn), `FERRITE_WALK_WORLDS=N` (worlds a state, 2), `FERRITE_WALK_STATES=N` (states a
+screen, 40); `FERRITE_WALK_SHOTS=DIR` keeps a picture of each fault. `FERRITE_DRAWN=FILE` lists every state a run of the
+suite draws. The simulator's monkey has `FERRITE_FUZZ_SCALE=N`.
+
+Not seen: a wrong place or a wrong word that touches nothing, a cut that `w::fit` makes on purpose, and what only the
+radio's own tasks draw.
+
+`clip_frame`, `clip_note`, `hint_own`, `overlap_frame`, `over_screen` and `overlap_ok` are empty, inlined functions and a zero-sized type without the
+`clipcheck` feature: nothing on the radio. Every kind fails the tests of all three
+UIs (the RM-08's too since Dec 23, 2026); only **fitted**, what was shortened on purpose, is just listed. A screen that draws its own band at the
+foot instead of the hint bar says where it starts with `w::hint_from(y)` (Low Power Mode).
 
 The golden walk includes every setup page (`setup_pages_match_their_goldens`: the RM-08's 7, the RT-950's 8, the
 owner card among them).
-
-The RT-950's findings (Dec 13, 2026, `FERRITE_CLIP_ALL=1` over the simulator's tests): Transmit's lines at y 285-301
-run 1-2 px into the hint bar; the APRS station table's last row (`screens/table.rs:68`, y 296-304); the zone editor's
-"(SCAN-12)" help splits a word. Low Power Mode's amber hint band also shows up, but only when it is drawn through
-a full repaint's band, which is flushed after the guard ends. That one comes from the check, not from the drawing.
 
 ## The RT-950's cost: zero, except listed deltas
 
@@ -215,6 +269,12 @@ The check, per split (builds with a fixed build id, `FERRITE_COMMIT=cmp0000`):
 
 | Ferrite XL's own drawing (Dec 16, 2026) | 0 (tx image 803,036 B before and after; SPI parts identical) | none: renames (closures renumbered, `value::render` and `squelch` moved into the layout); the seams are constants the RT-950 keeps its old values in | XL's screens drawn in its own files, the RT-950's untouched |
 
+| the overlap check's kinds failing on the RT-950 too (Dec 23, 2026) | tx +2,456 against main 685deb93 (768,052 to 770,508 B), XL tx +6,352 (797,500 to 803,852 B) | `fit_name` (cuts at a word) and its callers; the squelch page's taller region; `field`'s ground in night red; text rows in setup, lists, chedit, xb, transmit | the faults those kinds found, fixed: this delta changes the drawing on purpose |
+
+| the render walk's findings (Dec 23, 2026) | tx +1,120 (to 771,628 B), XL tx +1,272 (to 805,124 B); with the row above +3,576 and +7,624 against main | longer "gone" page keys, HF mode's strip under a popup, the status bar's order of marks, whole-or-nothing lines; the settings' help got shorter in the text pack | drawing changed on purpose |
+
+| main with the map and #825's flash savings merged, then the hint bars and short names (Dec 23, 2026) | against main 26d29a2c (tx 759,780 B, XL tx 790,692 B): merged +3,608 and +6,552, then +2,984 and +3,664 (762,764 and 794,356 B) | XL's hint plan and word list left the image (each `hints!` set is worked out in a const, `screens/hintplan.rs`); `squeeze_name`'s names are a table read by one loop; `fit_name` smaller; fixed texts not measured (`w::fixed`) | no picture changed but the scope's info line in XL and an ACARS frequency on the RM-08 (a unit alone on its line) |
+
 A split that moves a screen's texts into its UI files renumbers the pack once (texts are numbered in reading
 order); that costs no bytes, and each such split is listed here.
 
@@ -239,7 +299,7 @@ How XL is drawn:
   and tones (copies, not a fallback: FALLBACK stays `rt950xl -> rt950`). Shared helpers: `ui/rt950xl/xl.rs`
   (`screens::xl`: the slot line, word wrapping, the key/value row with its value under the label, the note box, a
   table that leaves out the rows that don't fit).
-- **Numbers only** (`ui/rt950xl/geometry.rs`): permit, dtmf, coming, qgrid (two columns), qmenu, lists, table, zones,
+- **Numbers only** (`ui/rt950xl/geometry.rs`): permit, dtmf, coming, qgrid (two columns), qmenu, lists, table, zones, map,
   status (its rows wrap: `STYLE`), layouts, posentry.
 - **Seams in shared code, folded away elsewhere**: layout constants the RT-950 and the RM-08 define with their old
   values (`layout::HIT_HELP`, `geometry::dtmf::MEM_HELP`, `geometry::posentry::HELP`, `geometry::table::ONE_LINE_H`,

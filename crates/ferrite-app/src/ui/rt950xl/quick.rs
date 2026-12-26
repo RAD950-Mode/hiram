@@ -100,8 +100,8 @@ fn render_fm(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>, ro
             body_relayout(app, lcd);
         }
         // the frequency beside the slot's letter, "Broadcast FM" on the line under it (together they don't fit one)
-        top_band(lcd, a);
         lcd.fill(0, RULE, W, 1, BG); // (the settings' rule here goes: FM's is under "Broadcast FM")
+        top_band(lcd, a);
         w::field(lcd, HX, W - 8 - HX, HEAD.0, HEAD.1, HEAD.2, fb.as_bytes(), const { &w::st(&BODY_B, TEXT, BG, Align::Left) });
         w::field(lcd, HX, W - 8 - HX, RULE, FM_ROWS_Y - 1, RULE + 17, b"Broadcast FM", const { &w::st(&BODY, SUB, BG, Align::Left) });
         lcd.fill(0, FM_ROWS_Y - 1, W, 1, LINE);

@@ -205,8 +205,13 @@ impl App {
 
     /// SAT-14.1, SAT-14.2: every turn of the UI task: SSTV's decoder on a satellite's downlink while its SSTV
     /// transponder's pass page is open (the slots read and the next one made ready as the screen does), and off when
-    /// it closes, a picture still coming in ended there, saved and marked incomplete (SSTV-2.4).
+    /// it closes, a picture still coming in ended there, saved and marked incomplete (SSTV-2.4). SSTV-1: the SSTV
+    /// screen left without its BACK (hold BACK goes home from any screen, KEY-5; PTT; Low Power Mode) is closed too:
+    /// the watch comes back and its decoder stops.
     pub fn sstv_sat_tick(&mut self, st: &impl ChannelStore) {
+        if self.sstv.open && !core::iter::once(&self.screen).chain(self.back.iter().flatten()).any(|s| matches!(s, crate::Screen::Sstv(_))) {
+            self.sstv_close(st);
+        }
         let want = self.sat_decoder() == Some(ferrite_core::sat::Decoder::Sstv);
         if want == self.sstv.sat {
             return;

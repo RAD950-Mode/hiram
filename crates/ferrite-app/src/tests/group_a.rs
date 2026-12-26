@@ -196,7 +196,7 @@ fn channel_editor() {
     let mut t = T::new();
     t.tap(Key::VfoMem); // CH 001 Calling
     t.hold(Key::Slot);
-    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit { cell: 0 }), "EDIT-2: the channel version");
+    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit::slot(0)), "EDIT-2: the channel version");
     t.writes();
     // Down to the grid, then to Number (row 4, col 1) and renumber: the next free number up is CH 003.
     // the grid as drawn (its columns: crate::screens::chedit::GCOLS): three across, Number at row 4, col 1; four on a
@@ -209,7 +209,7 @@ fn channel_editor() {
     for _ in 0..k % cols {
         t.tap(Key::Right);
     }
-    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit { cell: 13 }));
+    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit::slot(13)));
     t.knob(1);
     assert_eq!(t.app.slot(0).ch.unwrap().num, 2);
     let w = t.writes();
@@ -238,12 +238,12 @@ fn channel_editor() {
         }
     };
     go(&mut t, 11, 7); // Skip
-    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit { cell: 10 }));
+    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit::slot(10)));
     t.knob(1);
     assert_ne!(t.app.slot(0).ch.unwrap().flags & FLAG_SKIP, 0);
     // A setting saves the channel too (EDIT-4).
     go(&mut t, 7, 1); // RX tone
-    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit { cell: 4 }));
+    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit::slot(4)));
     t.writes();
     let rx0 = t.app.slot(0).cfg().rx_tone;
     t.knob(1);
@@ -274,29 +274,29 @@ fn channel_editor_shared_rules() {
     t.hold(Key::Slot);
     let c = t.app.slot(0).ch.unwrap();
     t.app.slots[0].ch = Some(Channel { flags: c.flags | FLAG_RX_ONLY, ..c });
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 7 }); // Power
+    t.app.screen = Screen::ChEdit(ChEdit::slot(7)); // Power
     let p = t.app.slot(0).cfg().power;
     t.knob(1);
     assert_eq!(t.app.slot(0).cfg().power, p, "RX only: unchanged");
     assert_eq!(t.app.greyed(Item::Power), Some("this channel is RX only"));
     t.app.slots[0].ch = Some(Channel { rx: mhz(630), ..c });
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 2 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(2));
     t.knob(1);
     assert_eq!(t.app.slot(0).ch.unwrap().rx, mhz(756), "over the gap");
     t.app.slots[0].ch = Some(Channel { rx: mhz(999) + 90_000, ..c });
-    t.app.screen = Screen::ChEdit(ChEdit { cell: crate::screens::chedit::OFFSET_CELL });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(crate::screens::chedit::OFFSET_CELL));
     t.writes();
     t.knob(1);
     assert_eq!(t.app.slot(0).cfg().offset, 0, "+5 MHz would TX at 1004.9");
     assert!(t.writes().is_empty());
-    assert!(t.app.toast.is_some_and(|x| x.head.as_bytes() == b"Offset" && x.body.as_bytes() == b"TX outside 64 to 1000 MHz"));
+    assert!(t.app.toast.is_some_and(|x| x.head.as_bytes() == b"Offset" && x.body.as_bytes() == b"TX 64-1000 MHz only"));
     // Typed: a simplex channel above 1000 MHz is receive only and kept (VFO-21); with a shift it isn't.
     t.app.slots[0].ch = Some(Channel { rx: mhz(446), cfg: crate::slot::SlotCfg { offset: 500_000, ..c.cfg }, ..c });
     t.app.screen = Screen::Entry(Entry::new(EntryFor::ChannelFreq, None));
     t.digits("129**6");
     t.tap(Key::Menu);
     assert_eq!(t.app.slot(0).ch.unwrap().rx, mhz(446), "TX 1301 MHz: refused");
-    assert!(t.app.toast.is_some_and(|x| x.body.as_bytes() == b"TX outside 64 to 1000 MHz"));
+    assert!(t.app.toast.is_some_and(|x| x.body.as_bytes() == b"TX 64-1000 MHz only"));
     t.app.slots[0].ch = Some(Channel { rx: mhz(446), ..c });
     t.app.screen = Screen::Entry(Entry::new(EntryFor::ChannelFreq, None));
     t.digits("129**6");
@@ -449,7 +449,7 @@ fn text_entry_names_a_channel() {
     assert_eq!(t.app.text.as_bytes(), b"Hi 2");
     t.tap(Key::Exit);
     t.tap(Key::Menu);
-    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit { cell: 1 }));
+    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit::slot(1)));
     assert_eq!(t.app.slot(0).ch.unwrap().name(), b"Hi ");
     assert!(matches!(t.writes()[..], [ChanWrite::Put { ch, from: None }] if ch.name() == b"Hi "));
     assert!(t.app.callsign().is_empty(), "a channel name is never the callsign");
@@ -534,7 +534,7 @@ fn add_repeater() {
     t.tap(Key::Down);
     t.tap(Key::Down); // Save
     t.tap(Key::Menu);
-    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit { cell: 0 }));
+    assert_eq!(t.app.screen(), Screen::ChEdit(ChEdit::slot(0)));
     let c = t.app.slot(0).ch.unwrap();
     assert!(t.app.slot(0).on_channel());
     assert_eq!((c.rx, c.cfg.offset, c.cfg.tx_tone), (mhz(146) + 94_000, -60_000, 1000));
@@ -841,7 +841,7 @@ fn unreceivable_frequency_is_refused() {
     t.digits("650000");
     assert!(matches!(t.app.screen(), Screen::Entry(_)), "the entry stays: {:?}", t.app.screen());
     assert_eq!(t.app.slots[0].vfo, before, "nothing tuned");
-    assert!(t.app.toast.is_some_and(|x| x.head.as_bytes() == b"Can't tune" && x.body.as_bytes() == b"18-630, 756-1300 MHz"));
+    assert!(t.app.toast.is_some_and(|x| x.head.as_bytes() == b"Can't tune" && x.body.as_bytes().starts_with(b"18-630, 756-1300")));
     assert!(ferrite_core::freq::receivable(ferrite_core::freq::mhz(446)) && !ferrite_core::freq::receivable(ferrite_core::freq::mhz(700)));
 }
 

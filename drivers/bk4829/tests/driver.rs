@@ -519,7 +519,7 @@ fn meters_mask_their_fields() {
     assert!(r.writes.is_empty(), "reads only");
 }
 
-/// Sub-tone scan: REG_51 = 51 and CTC1 0x0AD7 (the 134.4 Hz bit rate); bit 15 of REG_68 or REG_69 set means that
+/// Sub-tone scan: REG_51 in CTCSS mode, REG_52 wide (ferrite#812) and CTC1 0x0AD7 (the 134.4 Hz bit rate); bit 15 of REG_68 or REG_69 set means that
 /// detector has nothing yet.
 #[test]
 fn subtone_scan_on_and_readings() {
@@ -527,7 +527,7 @@ fn subtone_scan_on_and_readings() {
     let mut bk = Bk4829::new(&mut r);
     bk.subtone_scan_on();
     assert_eq!(bk.subtone_scan(), (Some(0), Some(0)));
-    assert_eq!(bk.release().writes, [(0x51, 51), (0x07, 0x0AD7)]);
+    assert_eq!(bk.release().writes, [(0x51, 0x1033), (0x52, 0x149A), (0x07, 0x0AD7)]);
     r.regs[0x68] = 0x8000 | 1803;
     r.regs[0x69] = 0x8813;
     r.regs[0x6A] = 0x0763;

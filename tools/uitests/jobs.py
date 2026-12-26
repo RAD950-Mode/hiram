@@ -79,7 +79,7 @@ PRINTED = {"rt950": {}, "rt950xl": {}, "rm08": {"OK": "Push", "BACK": "EXIT", "S
 # through `t.word(key)`, so one test reads either radio's screen.
 WORDS = {
     "rt950": {"keys_page": "Side+PTT", "lpm_off": "SIDE1+2", "update_route": ("PF1 + PF2", "switching on")},
-    "rt950xl": {"keys_page": "Side+PTT", "lpm_off": "SIDE1+2", "update_route": ("PF1 + PF2", "switching on")},
+    "rt950xl": {"keys_page": "Side+PTT", "lpm_off": "SIDE1+2", "update_route": ("PF1 + PF2", "at power-on")},
     # the RM-08's About leaves how to update to the manual (three lines of 16 px text): no words to find
     "rm08": {"keys_page": "Mic keys", "lpm_off": "P1+P2", "update_route": ()},
 }

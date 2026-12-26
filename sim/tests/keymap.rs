@@ -173,3 +173,50 @@ fn keys_on_screens_50_59() {
 fn keys_on_screens_60_69() {
     check(60, 70.max(jump_names().count()));
 }
+
+/// Opens a screen on a fresh radio.
+type Open = Box<dyn Fn(&mut Radio)>;
+
+/// KEY-19 (the RM-08, whose mic has ▲▼ and no ◀▶): wherever the knob does something, ▲ or ▼ does too, so no list, picker
+/// or value page is out of the mic arrows' reach. Every screen the simulator opens, and the editor behind each quick
+/// settings row: the picture after a knob click and after an arrow, against the same time with no key.
+#[test]
+fn rm08_arrows_work_where_the_knob_does() {
+    if ferrite_core::model::MODEL.id != 2 {
+        return;
+    }
+    let mut open: Vec<(String, Open)> = Vec::new();
+    for (i, screen) in jump_names().enumerate() {
+        open.push((screen, Box::new(move |r| r.sim.jump(i))));
+    }
+    for row in 1..9u8 {
+        open.push((format!("MENU {row}, OK"), Box::new(move |r| _ = r.menu(&row.to_string()).press(Key::Menu))));
+    }
+    let mut dead = Vec::new();
+    for (name, open) in &open {
+        let after = |act: &dyn Fn(&mut Radio)| {
+            let mut r = Radio::new();
+            open(&mut r);
+            r.wait(500);
+            let end = r.t + 400;
+            act(&mut r);
+            let left = end - r.t;
+            r.wait(left);
+            r.sim.panel(false)
+        };
+        let still = after(&|_| {});
+        let live = |acts: [Act; 2]| {
+            acts.iter().any(|a| {
+                after(&|r| match *a {
+                    Act::Knob(d) => _ = r.knob(d),
+                    Act::Tap(k) => _ = r.press(k),
+                    _ => unreachable!(),
+                }) != still
+            })
+        };
+        if live([Act::Knob(1), Act::Knob(-1)]) && !live([Act::Tap(Key::Up), Act::Tap(Key::Down)]) {
+            dead.push(name);
+        }
+    }
+    assert!(dead.is_empty(), "the knob works and neither arrow does on {dead:?}");
+}

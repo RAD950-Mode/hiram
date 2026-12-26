@@ -101,7 +101,7 @@ fn single_broadcast() {
     t.shows("No RDS");
     t.app.set_vfo(a, mhz(146) + 52_000); // out of the band: the settings come back
     t.wait(100);
-    t.shows("Squelch");
+    t.shows(if ferrite_ui::fonts::UI == "rt950xl" { "SQL" } else { "Squelch" });
 }
 
 /// HOME-3, HOME-4.1: watch + activity: a scanning card shows its hits and last hit; a channel card its name and
@@ -126,7 +126,7 @@ fn activity_cards() {
     let a = t.app.active;
     fm_live(&mut t, a);
     t.shows("WFM");
-    t.shows("Some text");
+    t.shows(if ferrite_ui::fonts::UI == "rt950xl" { "STATION" } else { "Some text" }); // (nine letters' room: the name)
     t.shows("STEREO");
 }
 

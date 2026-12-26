@@ -18,7 +18,7 @@ pub(crate) fn message(lcd: &mut impl Panel, head: &[u8], line: &[u8], text: &[u8
     let bottom = w::HINT_Y - 16;
     let lowest = w::SBAR_H + 6 - 60; // the highest the heading goes
     // the lines it wraps to, as it is wrapped below (on words, not its width over the line's)
-    let need = (1..8).find(|&n| wrap_prefix(text, &BODY, W - 32, n).len() >= text.len()).unwrap_or(8);
+    let need = (1..8).find(|&n| crate::screens::land::wrap_start(text, &BODY, W - 32, n).len() >= text.len()).unwrap_or(8);
     let rows = need.min((bottom - (ty + lowest)) / MS.1);
     let used = ty + rows * MS.1 - 60;
     let dy = (w::SBAR_H + (bottom - w::SBAR_H - used) / 2 - 60).clamp(lowest, 0);

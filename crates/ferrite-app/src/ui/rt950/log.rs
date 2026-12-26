@@ -217,7 +217,7 @@ fn detail(app: &mut App, lcd: &mut impl Panel, e: &Event, i: u16, cx: &Cx<impl C
 }
 
 /// [`wrap`]'s line step and baseline (the RM-08's 16 px: 19 and 17).
-pub(super) const LS: (i32, i32) = (17, 13);
+pub(crate) const LS: (i32, i32) = (17, 13);
 
 /// DEC-4.5: a long page's whole text, from its first record (`i`, `e`) and its later parts, under the rows: the
 /// 240-byte text is held only in this frame.

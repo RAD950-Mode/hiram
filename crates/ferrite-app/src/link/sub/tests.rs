@@ -423,6 +423,13 @@ fn message_stop() {
     assert_eq!(pc.ask(msg::MSG_STOP, &[3, b'A']).0, Status::BadArg as u8);
 }
 
+/// The sample's unread message waiting for its card (it came away from home).
+fn card_waits(pc: &mut Pc) {
+    pc.app.card.from.set(b"VE3KPW-9");
+    pc.app.card.text.set(b"On my way");
+    pc.app.card.wait = true;
+}
+
 /// LINK-52, APRS-46.1: `MSG_DELETE` deletes the newest message that way with that station and text, as the radio's
 /// Delete message does; `invalid` when there is none; `bad argument` when malformed.
 #[test]
@@ -432,8 +439,12 @@ fn message_delete() {
     let del = |inbound: bool, call: &[u8], text: &[u8]| [&[inbound as u8][..], &send_payload(call, text)].concat();
     let (s, a) = pc.ask(msg::MSG_DELETE, &del(false, b"VE3KPW-9", b"On my way"));
     assert_eq!((s, &a[..]), (Status::Invalid as u8, &b"no such message"[..]), "that one is to us, not ours");
+    pc.app.inbox = 1;
+    card_waits(&mut pc);
     let (s, a) = pc.ask(msg::MSG_DELETE, &del(true, b"ve3kpw-9", b"On my way"));
     assert_eq!(s, 0, "{a:?}");
+    assert!(!pc.app.card.wait, "APRS-6.6: no card for a message that is gone");
+    assert_eq!(pc.app.inbox, 0, "INBOX-3.1: an unread one fewer, as the radio's own delete");
     assert_eq!(pc.st.messages(), n - 1);
     assert!((0..pc.st.messages()).all(|i| pc.st.message(i).is_some_and(|m| m.text.as_bytes() != b"On my way")));
     assert_eq!(pc.ask(msg::MSG_DELETE, &del(true, b"VE3KPW-9", b"On my way")).0, Status::Invalid as u8, "gone");
@@ -452,8 +463,11 @@ fn message_read() {
     assert_eq!(pc.ask(msg::SUBSCRIBE, &[ev::SUB_MSGS]).0, 0);
     assert_eq!(pc.ask(msg::MSG_READ, &send_payload(b"VA3RTX", b"")[..7]), (0, std::vec![0]), "none unread from it");
     assert_eq!(pc.ask(msg::MSG_READ, &[5, b'N', b'O', b'O', b'N', b'E']), (0, std::vec![0]), "no such station");
+    card_waits(&mut pc);
     assert_eq!(pc.ask(msg::MSG_READ, &[8, b'v', b'e', b'3', b'k', b'p', b'w', b'-', b'9']), (0, std::vec![1]));
     assert_eq!((unread(&pc), pc.app.inbox), (0, 0), "read, the envelope's count with it (INBOX-3.1)");
+    assert!(!pc.app.card.wait, "APRS-6.6: no card for a message read on the PC or phone");
+    card_waits(&mut pc);
     let e = pc.events(300);
     assert!(e.iter().any(|e| e[0] == ev::MSG_STATE && e[3] == 1 && &e[11..11 + e[10] as usize] == b"VE3KPW-9"), "{e:?}");
     assert_eq!(pc.ask(msg::MSG_READ, &[8, b'V', b'E', b'3', b'K', b'P', b'W', b'-', b'9']), (0, std::vec![0]), "read already");
@@ -465,6 +479,7 @@ fn message_read() {
     let n = unread(&pc);
     assert!(n >= 1, "a message came in");
     assert_eq!(pc.ask(msg::MSG_READ, &[0]), (0, std::vec![n as u8]));
+    assert!(!pc.app.card.wait);
     assert_eq!(unread(&pc), 0);
     assert_eq!(pc.ask(msg::MSG_READ, &[]).0, Status::BadArg as u8);
     assert_eq!(pc.ask(msg::MSG_READ, &[3, b'A']).0, Status::BadArg as u8);

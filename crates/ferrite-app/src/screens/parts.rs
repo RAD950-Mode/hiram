@@ -51,8 +51,11 @@ pub fn wrap(lcd: &mut impl Panel, x: i32, wd: i32, y: i32, lh: i32, max: i32, s:
                 });
             }
         }
+        w::lone_unit(rest, cut);
         let base = y + n * lh;
-        w::field(lcd, x, wd, base - lh + 4, base + 4, base, &rest[..cut], &w::st(f, fg, bg, Align::Left));
+        // (a 16 px line in the 16 px text: 13 rows over the baseline for a parenthesis, 3 under it)
+        let under = if LARGE && lh < 17 { 3 } else { 4 };
+        w::field(lcd, x, wd, base - lh + under, base + under, base, &rest[..cut], &w::st(f, fg, bg, Align::Left));
         rest = rest[cut..].strip_prefix(b" ").unwrap_or(&rest[cut..]);
         n += 1;
     }
@@ -108,13 +111,17 @@ pub fn title_ink(c: u16) -> u16 {
     if c == AMBER { BLUE_FG } else { WHITE }
 }
 
+/// [`path_chip`]'s height and baseline.
+pub const PATH_CHIP_H: i32 = 17 + 3 * LARGE as i32;
+pub const PATH_CHIP_B: i32 = 13 + 2 * LARGE as i32;
+
 /// A key chip like the hint bar's ("MENU 0 8 8"), blue outlined; returns its width.
 pub fn path_chip(lcd: &mut impl Panel, x: i32, y: i32, s: &[u8], bg: u16) -> i32 {
-    // 17 px tall like the chips, so the 9 px capitals centre (DISP-19)
+    // 17 px tall like the chips, so the 9 px capitals centre (DISP-19); 20 in the 16 px text, its descenders inside
     let wd = text4_width(s, &BODY_B) + 12;
-    ferrite_ui::canvas::banded(lcd, x, y, wd, 18, bg, move |lcd| {
-        w::field(lcd, x, wd, y, y + 17, y + 13, s, &w::st(&BODY_B, BLUE, bg, Align::Center));
-        lcd.frame_r(x, y, wd, 17, 1, BLUE);
+    ferrite_ui::canvas::banded(lcd, x, y, wd, PATH_CHIP_H + 1, bg, move |lcd| {
+        w::field(lcd, x, wd, y, y + PATH_CHIP_H, y + PATH_CHIP_B, s, &w::st(&BODY_B, BLUE, bg, Align::Center));
+        lcd.frame_r(x, y, wd, PATH_CHIP_H, 1, BLUE);
     });
     wd
 }

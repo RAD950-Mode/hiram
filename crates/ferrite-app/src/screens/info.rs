@@ -20,7 +20,7 @@ use ferrite_core::msg::{CalState, Device};
 use ferrite_core::VERSION;
 use ferrite_ui::gfx::*;
 use ferrite_ui::panel::Panel;
-use ferrite_ui::text::{Buf, Zero};
+use ferrite_ui::text::{Buf, Hex, Zero};
 use ufmt::uwrite;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -129,7 +129,7 @@ const ABOUT: [InfoRow; 9] = [
             (0, _) => fixed(b, "Not read", SUB),
             (_, true) => fixed(b, "AT32F403A", TEXT),
             (id, false) => {
-                let _ = uwrite!(b, "Unknown {:08X}", id);
+                let _ = uwrite!(b, "Unknown {}", Hex::caps(id, 8));
                 RED
             }
         }
@@ -141,7 +141,7 @@ const ABOUT: [InfoRow; 9] = [
         if t.flash_id == 0 {
             return fixed(b, "No answer", RED);
         }
-        let _ = uwrite!(b, "{} MB \u{b7} {:06X}", t.flash_mb, t.flash_id);
+        let _ = uwrite!(b, "{} MB \u{b7} {}", t.flash_mb, Hex::caps(t.flash_id, 6));
         TEXT
     }),
     ("Calibration", |Ctx { dev: d, .. }, b| fixed(b, super::groups::cal_label(&d.selftest), if d.selftest.cal == CalState::Ok { TEXT } else { AMBER })),
@@ -260,7 +260,7 @@ const SYSTEM: [InfoRow; 7] = [
 fn grouped(b: &mut Buf<40>, n: u32) {
     if n >= 1000 {
         grouped(b, n / 1000);
-        let _ = uwrite!(b, ",{}{}{}", n / 100 % 10, n / 10 % 10, n % 10);
+        let _ = uwrite!(b, ",{}", Zero(n % 1000, 3));
     } else {
         let _ = uwrite!(b, "{}", n);
     }
@@ -311,7 +311,7 @@ const ADV_SQUELCH: [InfoRow; 3] = [
 const SSB_PATCH: [InfoRow; 3] = [
     ("State", |Ctx { dev: d, .. }, b| if d.selftest.ssb_patch { fixed(b, "Verified", GREEN) } else { fixed(b, "Not installed", AMBER) }),
     ("Loads", |_, b| fixed(b, "Entering HF mode", TEXT)),
-    ("Source", |_, b| fixed(b, "Your stock .BTF", TEXT)),
+    ("Source", |_, b| fixed(b, by_radio!("Your stock .BTF", rm08 = "Your stock file"), TEXT)),
 ];
 
 const MAILBOX: [InfoRow; 4] = [
@@ -359,7 +359,11 @@ fn split_step(h: Help, k: u8, right: bool) -> (Page, u8) {
         return (Page::Help(h), k - 1);
     }
     let i = CYCLE.iter().position(|&c| c == Page::Help(h)).unwrap_or(0) as i32;
-    let next = CYCLE[(i + if right { 1 } else { -1 }).rem_euclid(CYCLE.len() as i32) as usize];
+    let d = if right { 1 } else { -1 };
+    let mut next = CYCLE[(i + d).rem_euclid(CYCLE.len() as i32) as usize];
+    if no_leds(next) {
+        next = CYCLE[(i + 2 * d).rem_euclid(CYCLE.len() as i32) as usize]; // passed over
+    }
     match next {
         Page::Help(x) if !right => (next, super::help::parts(x) - 1),
         _ => (next, 0),
@@ -402,7 +406,11 @@ pub(crate) fn note_text(p: Page, n: Note) -> crate::text::Text {
         Note::None => crate::text::Text::EMPTY,
         Note::Fixed(s) => crate::text::Text::from_bytes(s.as_bytes()),
         Note::Txt(_) if p == Page::Checks && !crate::text::present() => {
-            crate::text::Text::from_bytes(b"Text pack missing: install this version's update file (.ffw) again with Ferrite Console or flash.py.")
+            crate::text::Text::from_bytes(if ferrite_ui::fonts::UI == "rt950xl" {
+                b"Text pack missing: install this version's .ffw with Ferrite Console."
+            } else {
+                b"Text pack missing: install this version's update file (.ffw) again with Ferrite Console or flash.py.".as_slice()
+            })
         }
         Note::Txt(t) => crate::text::load(t),
     }
@@ -414,7 +422,7 @@ pub(crate) fn message(p: Page, dev: &Device, busy: bool, b: &mut Buf<40>) -> Opt
     Some(match p {
         Page::SsbConfirm => (
             "Unknown SSB patch",
-            "The patch in flash doesn't match a known stock version. Use it for USB, LSB and CW? You can change this in MENU 0 9 6.",
+            by_radio!("The patch in flash doesn't match a known stock version. Use it for USB, LSB and CW? You can change this in MENU 0 9 6.", rm08 = "The patch in flash isn't a known stock version. Use it for USB, LSB and CW? (0 9 6)"),
             AMBER,
         ),
         Page::PowerOff => ("Saving...", "Finishing writes, then off.", TEXT),
@@ -427,11 +435,14 @@ pub(crate) fn message(p: Page, dev: &Device, busy: bool, b: &mut Buf<40>) -> Opt
         // UPD-16: nothing is lost; the radio works, but saves nothing until Console has moved the data
         Page::FinishUpdate => (
             "Finish the update",
-            "Your channels and settings are waiting in the old layout. Connect the cable and open Ferrite Console to finish the update. Until then nothing is saved.",
+            by_radio!("Your channels and settings are waiting in the old layout. Connect the cable and open Ferrite Console to finish the update. Until then nothing is saved.", rm08 = "Your data is waiting in the old layout. Finish in Ferrite Console, over the cable. Until then nothing is saved."),
             AMBER,
         ),
         Page::EmptyBattery => {
-            volts(b, dev.battery_mv);
+            // (a supply over the sense's range has no volts to show: its marker read "65.53 V")
+            if !ferrite_core::model::supply_above(dev.battery_mv) {
+                volts(b, dev.battery_mv);
+            }
             // (the RM-08: "low", the user's word, Dec 8, 2026)
             (if ferrite_core::model::MODEL.id == 2 { "Battery low" } else { "Battery empty" }, "Switching off safely.", RED)
         }

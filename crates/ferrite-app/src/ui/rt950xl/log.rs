@@ -226,7 +226,7 @@ fn detail(app: &mut App, lcd: &mut impl Panel, e: &Event, i: u16, cx: &Cx<impl C
 }
 
 /// [`wrap`]'s line step and baseline (the RM-08's 16 px: 19 and 17).
-pub(super) const LS: (i32, i32) = if LARGE { (19, 17) } else { (17, 13) };
+pub(crate) const LS: (i32, i32) = if LARGE { (19, 17) } else { (17, 13) };
 
 /// The detail's rows start under its two-line top row.
 pub(super) const DETAIL_Y: i32 = if LARGE { 22 + w::TOP_DY + ROW2_H + 2 } else { 58 };

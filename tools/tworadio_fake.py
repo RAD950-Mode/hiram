@@ -438,7 +438,7 @@ class FakeFerrite:
         c = self.xbcfg
         to = c["timeout"]
         return [("Power", c["power"]), ("Timeout", f"{to} s" if to < 60 else f"{to // 60} min"),
-                ("Hang", f"{c['hang']:.1f} s"), ("Tone gate", "On" if c["gate"] else "Off (carrier)"),
+                ("Hang", f"{c['hang']:.1f} s"), ("Tone gate", "On" if c["gate"] else "Off"),
                 ("ID", "CW 10 m" if c["id"] else "Off"), ("Speaker", "On" if c["speaker"] else "Off")]
 
     def xb_why_not(self):
@@ -1461,7 +1461,7 @@ def selftest_sim(a, tr):
         xr = {}
 
         def xbody(t):
-            trx.setup(t, hang="0.0 s", timeout="30 s", ident="Off", gate="Off (carrier)")
+            trx.setup(t, hang="0.0 s", timeout="30 s", ident="Off", gate="Off")
             xr["grid"] = trx.cells(t.rx.ui())
             u = trx.start(t)
             xr["run"] = trx.xb(u)

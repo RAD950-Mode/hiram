@@ -117,7 +117,7 @@ impl Radio {
             self.live.mode = ModeLive::Sat { rssi: -127, open: false };
             return;
         }
-        let mut bk = self.chip(n);
+        let bk = self.chip(n);
         let (rssi, st) = (bk.rssi_dbm(), bk.status());
         // SQL-9.4: a monitor on the active slot (SIDE1 on the pass page) opens the downlink whatever it hears.
         // SAT-25: the downlink is no slot, so a slot's own mute or off doesn't squelch it
@@ -133,6 +133,7 @@ impl Radio {
             // any key-up has it (off, or held for a speaker mic, SND-12) and hears the downlink on PE4 alone.
             super::pb8(false);
             AMP_EN[1].write(hear);
+            crate::board::speaker(hear); // the RM-08's mute and audio gate, else as they were at the key-up
         } else {
             speaker(hear);
         }
@@ -154,7 +155,7 @@ impl Radio {
                     self.transmit_cut().await;
                     return self.refuse(SAT_SLOT, why);
                 }
-                let w = self.tx.cal.map_or(f, |c| c.tx_word(f));
+                let w = self.tx.cal.as_ref().map_or(f, |c| c.tx_word(f));
                 self.chip(n).set_freq(w * 10);
                 self.tuned[n as usize] = Some((SAT_SLOT, f));
             }
@@ -167,7 +168,7 @@ impl Radio {
     fn retune_ok(&self, f: Freq10) -> Result<(), Refusal> {
         let (region, extend) = self.tx.region.ok_or(Refusal::Locked)?;
         let power = self.tx.data.unwrap_or(self.tx.power[self.tx.slot as usize % 4]).min(2);
-        self.tx.cal.ok_or(Refusal::NotCalibrated)?.keyed_retune(f, region, extend, power)
+        self.tx.cal.as_ref().ok_or(Refusal::NotCalibrated)?.keyed_retune(f, region, extend, power)
     }
 
     /// SAT-10, SAT-11: the uplink's tone (keyed: on the transmitting chip now, the arming tone giving way to the
@@ -180,7 +181,7 @@ impl Radio {
         if let (Some(n), true) = (self.tx.chip, changed && self.tx.slot == SAT_SLOT && self.path.keyed().is_some()) {
             self.chip(n).ctcss_tx(tone);
             if tone != 0 {
-                radio_chip::tx_hpf_in(&mut self.chip(n)); // SND-15.1: the high-pass in with a sub-tone
+                radio_chip::tx_hpf_in(self.chip(n)); // SND-15.1: the high-pass in with a sub-tone
             }
         }
         let _ = changed;
@@ -194,9 +195,7 @@ impl Radio {
     /// a plain key-up; every normal check (region, calibration, battery, duty, PTT since boot: SAT-13).
     pub(super) async fn sat_key(&mut self) {
         let now = now_ms() as u32;
-        if let Some(c) = crate::chan::TX_CAL.try_take() {
-            (self.tx.cal, self.tx.gauge) = c;
-        }
+        self.fresh_cal();
         let Some(r) = self.sat else { return self.refuse(SAT_SLOT, Refusal::Locked) };
         let Some((f, region, extend, _)) = self.tx.plan.take() else {
             return self.refuse(SAT_SLOT, Refusal::Locked);
@@ -206,7 +205,7 @@ impl Radio {
         }
         let n = Sel::tx(f).chip();
         let fd = !r.hd && n != Sel::rx(r.down).chip();
-        let req = Req {
+        let mut req = Req {
             tx: f,
             rx: r.down,
             kind: TxKind::Voice,
@@ -219,19 +218,18 @@ impl Radio {
             si_on: self.si.mode().is_some(),
             region,
             extend,
-            cal_ok: self.tx.cal.is_some(),
-            cal_window: self.tx.cal.is_some_and(|c| c.in_window(f)),
-            batt_ok: self.battery_ok(),
+            cal_ok: false, // these three: `key_check`
+            cal_window: false,
+            batt_ok: false,
             power: r.power,
         };
-        if let Err(why) = self.tx.seq.check(&req, &self.path, now) {
+        if let Err(why) = self.key_check(&mut req, now) {
             return self.refuse(SAT_SLOT, why);
         }
         // CAL-6.1: a band whose curves failed a check is locked; outside every row, not calibrated
-        let pa = match self.tx.cal.map(|c| c.pa(f, r.power)) {
-            Some(Ok(pa)) => pa,
-            Some(Err(why)) => return self.refuse(SAT_SLOT, why),
-            None => return self.refuse(SAT_SLOT, Refusal::NotCalibrated),
+        let pa = match self.pa_for(&req) {
+            Ok(pa) => pa,
+            Err(why) => return self.refuse(SAT_SLOT, why),
         };
         if !self.has(n) {
             return self.refuse(SAT_SLOT, Refusal::Locked);
@@ -245,24 +243,21 @@ impl Radio {
         self.tuned[n as usize] = Some((SAT_SLOT, f));
         self.tx_take(n); // TX-49.2: DTMF detection, SAME or the pager on the uplink's chip off
         let setup = self.tx_chip_setup(f, false, r.tone, false);
-        radio_chip::tx_setup(&mut self.chip(n), &setup);
+        radio_chip::tx_setup(self.chip(n), &setup);
         self.rx_set[n as usize] = None; // SQL-18.10: the next receive tune is the full one
         self.tx.pa = pa;
         self.tx.fault = false;
         (self.tx.data, self.tx.slot, self.tx.dialled) = (Some(r.power), SAT_SLOT, false);
         let mic_src = self.mic_route(); // SND-12.7
-        self.live.tx = TxLive { keyed: false, slot: SAT_SLOT, mic: 0, refused: None, refusals: self.live.tx.refusals, dtmf_sent: self.live.tx.dtmf_sent, voice: self.live.tx.voice, ptt_stuck: self.live.tx.ptt_stuck, mic_src };
+        crate::board::voice_key(true);
+        self.tx_shows(false, SAT_SLOT, None, mic_src);
         let mut st = Steps::default();
         let k = if fd { self.tx.seq.key_fd(&req, &mut self.path, now, &mut st) } else { self.tx.seq.key(&req, &mut self.path, now, &mut st) };
         if let Err(why) = k {
             self.unkeyed();
             return self.refuse(SAT_SLOT, why);
         }
-        self.run(&st).await;
-        if self.tx.fault {
-            let mut st = Steps::default();
-            self.tx.seq.safe(&mut self.path, now_ms() as u32, &mut st);
-            self.run(&st).await;
+        if !self.key_run(&st).await {
             self.unkeyed();
             return self.refuse(SAT_SLOT, Refusal::Locked);
         }
@@ -277,9 +272,7 @@ impl Radio {
         let now = now_ms() as u32;
         let mut cfg = self.tx_cfg();
         (cfg.end_tone, cfg.tail) = (false, false);
-        let mut st = Steps::default();
-        self.tx.seq.release(&cfg, &mut self.path, now, &mut st);
-        self.run(&st).await;
+        self.release_run(&cfg, now).await;
         self.tx.data = None;
         self.unkeyed();
         log(b"sat unkey", 0);

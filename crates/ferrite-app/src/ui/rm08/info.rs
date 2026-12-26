@@ -116,7 +116,7 @@ pub(crate) fn def(p: Page) -> PageDef {
         Page::SsbPatch => PageDef {
             title: "SSB patch",
             rows: &SSB_PATCH,
-            note: Note::Txt(txt!("Import it from your own stock firmware with the flasher (--ssb-from) or Ferrite Console. Without it HF mode has AM only.")),
+            note: Note::Txt(txt!("Add it with Ferrite Console, from your stock backup or Radtel's update file. Without it HF mode has AM only.")),
             hints: BACK_ONLY,
         },
         Page::SsbConfirm => PageDef {
@@ -156,7 +156,7 @@ fn land_page(app: &mut App, lcd: &mut impl Panel, page: Page, d: &PageDef, cx: &
     let lines = if page == Page::About { lines } else { lines.min(((BOTTOM - TOP - rows_h - 12) / BODY_STEP).max(0)) };
     let reserve = if lines == 0 { 0 } else { lines * BODY_STEP + 10 };
     let t = Table { rows: d.rows, go: &[], y: TOP as i16, h: 22, style: w::KV_STATUS };
-    let end = app.table_upto(lcd, &t, cx.live, cx.dev, &(), 2, W - 4, 42, BOTTOM - reserve);
+    let end = app.table_upto(lcd, &t, cx.live, cx.dev, &(), 2, W - 4, 42, BOTTOM - reserve, false);
     if !note.as_bytes().is_empty() && app.dirty(R_HELP, Mix::new().h(&page).h(&end).get()) {
         let y = end + 2;
         lcd.fill(0, end, W, y - end, BG);

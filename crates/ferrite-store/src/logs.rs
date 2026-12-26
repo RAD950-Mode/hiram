@@ -184,6 +184,13 @@ impl Ring {
         (u32_at(&b, 0) == seq && b[8..10] == MAGIC).then_some(b)
     }
 
+    /// The first [`MSG_HEAD`] bytes of the record with this sequence number (checked as [`Ring::head`]'s).
+    pub fn head_of<N: Nor>(&self, f: &Flash<N>, seq: u32) -> Option<[u8; MSG_HEAD]> {
+        let mut b = [0u8; MSG_HEAD];
+        f.read(self.addr(seq), &mut b).ok()?;
+        (u32_at(&b, 0) == seq && b[8..10] == MAGIC).then_some(b)
+    }
+
     /// The age of record `b` (INBOX-6.1).
     pub fn ago(&self, b: &[u8; REC as usize], c: Clock) -> u32 {
         c.ago(u32_at(b, 4), b[CLOCK] == 0, u32_at(b, 0) >= self.boot.get())
@@ -240,9 +247,13 @@ impl Ring {
 
     /// Clears bits of one byte outside the CRC (`at` is 10 or past the body) of the record with this seq.
     pub fn mark<N: Nor>(&self, f: &Flash<N>, seq: u32, at: usize, value: u8) -> Result {
-        let Some(b) = self.by_seq(f, seq) else { return Ok(()) };
+        self.by_seq(f, seq).map_or(Ok(()), |b| self.mark_in(f, &b, at, value))
+    }
+
+    /// [`Ring::mark`] on a record already read: a chip that stopped answering since is an error here, not "gone".
+    pub fn mark_in<N: Nor>(&self, f: &Flash<N>, b: &[u8; REC as usize], at: usize, value: u8) -> Result {
         if b[at] & value != b[at] {
-            f.program(self.addr(seq) + at as u32, &[b[at] & value])?;
+            f.program(self.addr(rec_seq(b)) + at as u32, &[b[at] & value])?;
         }
         Ok(())
     }
@@ -432,6 +443,24 @@ pub fn msg_state_byte(state: MsgState) -> Option<(usize, u8)> {
 pub fn msg_open(b: &[u8; REC as usize], peer: &Buf<10>, txt: &Buf<67>) -> bool {
     let m = msg_decode(b, 0);
     m.peer == *peer && m.text == *txt && msg_is_open(b)
+}
+
+/// How much of a message record tells whose it is and whether it is read (to the end of the station).
+pub const MSG_HEAD: usize = 22;
+
+/// APRS-61.1: a message's head, from a record's first bytes.
+pub fn msg_head(b: &[u8; MSG_HEAD]) -> ferrite_app::data::MsgHead {
+    ferrite_app::data::MsgHead { seq: u32_at(b, 0), peer: text(&b[12..22]), unread: b[11] != 0 && b[READ] == 0xFF }
+}
+
+/// Whether record `b` is a message with `peer` (any case), either way.
+pub fn msg_with(b: &[u8; REC as usize], peer: &Buf<10>) -> bool {
+    text::<10>(&b[12..22]).as_bytes().eq_ignore_ascii_case(peer.as_bytes())
+}
+
+/// Record `b`'s sequence number.
+pub fn rec_seq(b: &[u8; REC as usize]) -> u32 {
+    u32_at(b, 0)
 }
 
 /// APRS-46.1: whether record `b` was deleted (it stays in the ring, skipped, until the ring wraps over it).

@@ -98,7 +98,7 @@ fn hit_list_tunes_the_vfo() {
     t.shows("2 of 16");
     t.shows("147.300");
     t.shows("1x");
-    t.shows_start(by_radio!("OK tunes the VFO there; hold 9 saves it.", rm08 = "Push or MENU: VFO; hold 9 saves."));
+    t.shows_start(by_radio!("OK tunes the VFO there; hold 9 saves it.", rm08 = "Push: VFO; hold 9 saves it."));
     t.reads("hints \"OK\" \"Tune\" \"Hold 9\" \"Save\" \"BACK\" \"Back\"");
     t.tap(Key::Down);
     assert!(matches!(t.screen(), Screen::Scan(Scan { sel: 1, .. })));

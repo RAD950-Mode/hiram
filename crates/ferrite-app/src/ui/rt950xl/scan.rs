@@ -55,18 +55,18 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
     head.push(" \u{b7} ".as_bytes());
     head.push(band_name(lv.freq).as_bytes());
     if app.dirty(2, Mix::new().h(&head).h(&state).get()) {
-        w::badge(lcd, 14, y + 4, s, true, SURFACE);
+        w::badge(lcd, 14, y + 5, s, true, SURFACE);
         // the state at the right ("scanning", the RX tag); "SCAN · " goes where the band and it don't fit together
         let sw = if state == "RX" { 36 + TAG_EXTRA } else { text4_width(state.as_bytes(), &BODY) };
         let hw = W - 14 - 8 - sw - 34;
         let hb = head.as_bytes();
         let hb = if text4_width(hb, &BODY) > hw { hb.strip_prefix("SCAN \u{b7} ".as_bytes()).unwrap_or(hb) } else { hb };
-        w::field(lcd, 34, hw, y + 2, y + 22, y + 18, w::fit(hb, &BODY, hw), const { &w::st(&BODY, SUB, SURFACE, Align::Left) });
-        ferrite_ui::canvas::banded(lcd, 34 + hw, y + 2, W - 12 - 34 - hw, 20, SURFACE, |lcd| {
+        w::field(lcd, 34, hw, y + 2, y + 23, y + 19, w::fit(hb, &BODY, hw), const { &w::st(&BODY, SUB, SURFACE, Align::Left) });
+        ferrite_ui::canvas::banded(lcd, 34 + hw, y + 2, W - 12 - 34 - hw, w::TAG_H + 2, SURFACE, |lcd| {
             if state == "RX" {
                 w::tag(lcd, W - 14, y + 3, b"RX", GREEN, SURFACE);
             } else {
-                w::field(lcd, 34 + hw, W - 14 - 34 - hw, y + 2, y + 22, y + 18, state.as_bytes(), &w::st(&BODY, sc, SURFACE, Align::Right));
+                w::field(lcd, 34 + hw, W - 14 - 34 - hw, y + 2, y + 23, y + 19, state.as_bytes(), &w::st(&BODY, sc, SURFACE, Align::Right));
             }
         });
     }
@@ -158,6 +158,10 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
         let mut sig = Buf::<4>::new();
         if hit.what != 0 {
             ago(hit.age_ms(app.now), &mut a);
+            if let Some(n) = a.as_bytes().strip_suffix(b" min") {
+                a = Buf::from(n); // ("12 min" is wider than its column: "12min")
+                a.push(b"min");
+            }
             let name = hit_chan_name(app, s, hit.what, cx.store);
             if name.is_empty() {
                 what.push(w::freq3(hit.what).as_bytes());
@@ -178,9 +182,9 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
         }
         // (the two newest above the hint bar: OK's list has them all)
         if !w::SHORT && y + 20 <= w::HINT_Y && app.dirty(11 + i, Mix::new().h(&a).h(&what).h(&len).h(&sig).get()) {
-            w::field(lcd, 8, 48, y, y + 20, y + 16, w::fit(a.as_bytes(), &BODY, 48), const { &w::st(&BODY, SUB, BG, Align::Left) });
-            w::field(lcd, 60, W - 158, y, y + 20, y + 16, w::fit(what.as_bytes(), &BODY, W - 158), const { &w::st(&BODY, TEXT, BG, Align::Left) });
-            w::field(lcd, W - 96, 48, y, y + 20, y + 16, w::fit(len.as_bytes(), &BODY, 48), const { &w::st(&BODY, SUB, BG, Align::Right) });
+            w::field(lcd, 8, 50, y, y + 20, y + 16, w::fit(a.as_bytes(), &BODY, 50), const { &w::st(&BODY, SUB, BG, Align::Left) });
+            w::field(lcd, 60, W - 158, y, y + 20, y + 16, w::fit_name(what.as_bytes(), &BODY, W - 158), const { &w::st(&BODY, TEXT, BG, Align::Left) });
+            w::field(lcd, W - 98, 50, y, y + 20, y + 16, w::fit(len.as_bytes(), &BODY, 50), const { &w::st(&BODY, SUB, BG, Align::Right) });
             w::field(lcd, W - 44, 36, y, y + 20, y + 16, sig.as_bytes(), const { &w::st(&BODY_B, GREEN, BG, Align::Right) });
         }
     }

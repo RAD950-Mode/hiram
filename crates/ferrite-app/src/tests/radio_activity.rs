@@ -1012,7 +1012,7 @@ fn rx_only_channel_refuses() {
     t.tap(Key::VfoMem); // channel mode: Calling, 146.520
     assert!(t.app.slot(0).on_channel());
     t.app.open(Dest::ChannelEdit);
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 3 + 9 }); // RX only
+    t.app.screen = Screen::ChEdit(ChEdit::slot(3 + 9)); // RX only
     t.knob(1);
     assert!(t.app.slot(0).ch.unwrap().flags & crate::chan::FLAG_RX_ONLY != 0, "the editor sets it");
     assert!(matches!(t.app.pop_write(), Some(crate::chan::ChanWrite::Put { ch, .. }) if ch.flags & crate::chan::FLAG_RX_ONLY != 0), "and saves it");
@@ -1029,7 +1029,7 @@ fn rx_only_channel_refuses() {
     assert!(t.cmds().contains(&RadioCmd::SlotParam { slot: 0, param: ferrite_core::msg::Param::RxOnly, value: 1 }));
     t.tap(Key::Menu); // the fix: the channel editor
     assert!(matches!(t.app.screen(), Screen::ChEdit(_)));
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 3 + 9 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(3 + 9));
     t.knob(1);
     t.hold(Key::Exit);
     ptt(&mut t, true);
@@ -2953,6 +2953,57 @@ fn aprs_mute_follows_the_setting_and_star() {
     t.tap(Key::Star);
     assert_ne!(t.app.mute & c, 0, "quick mute as any slot");
     assert!(t.app.set.aprs_mute, "the setting untouched without APRS mode");
+}
+
+/// APRS-2, APRS-15.2 (ferrite#832): Mute speaker holds in KISS, Tracker and Pager as in APRS mode, going from one to
+/// another too; \* on C there is kept; Off leaves C heard. On the RM-08, whose A/B key never makes C active, the
+/// setting is the only way to mute the pager.
+#[test]
+fn mute_speaker_in_kiss_tracker_and_pager() {
+    let mut t = ready();
+    let c = 1 << crate::aprs::APRS_SLOT;
+    t.app.set.bt = true;
+    let to = |t: &mut T, v: u8| {
+        t.app.set_aprs_select(v);
+        t.wait(100);
+        assert_eq!(t.app.set.aprs_select(), v);
+        t.app.mute & c != 0
+    };
+    for (v, muted) in [(3, true), (1, true), (2, true), (3, true), (4, true), (1, true), (0, false), (4, true), (0, false)] {
+        assert_eq!(to(&mut t, v), muted, "0 5 3 at {v}");
+    }
+    t.app.active = crate::aprs::APRS_SLOT;
+    for v in [3, 1, 4] {
+        to(&mut t, v);
+        t.tap(Key::Star);
+        assert!(t.app.mute & c == 0 && !t.app.set.aprs_mute, "\\* is the setting at {v}");
+        to(&mut t, 0);
+        assert!(!to(&mut t, v), "kept: heard at {v}");
+        crate::screens::groups::change(&mut t.app, &[5, 9, 6], 1);
+        assert_ne!(t.app.mute & c, 0, "the menu mutes C at once at {v}");
+    }
+    to(&mut t, 0);
+    t.tap(Key::Star);
+    assert!(t.app.mute & c != 0 && t.app.set.aprs_mute);
+    assert!(to(&mut t, 4), "muted in Pager");
+    assert!(!to(&mut t, 0), "heard again after");
+}
+
+/// APRS-15.2 (ferrite#832): the radio comes up with C muted in KISS, before a packet can be heard.
+#[test]
+fn powered_up_in_kiss_c_is_muted() {
+    for (mute, want) in [(true, 1 << crate::aprs::APRS_SLOT), (false, 0)] {
+        let set = crate::tests::set();
+        (set.kiss_port, set.aprs_mute) = (1, mute);
+        let mut app = App::new(set, crate::tests::alert());
+        app.c_settled(); // as the kept state's load ends
+        assert_eq!(app.mute, want);
+        let set = crate::tests::set();
+        (set.pocsag_on, set.aprs_mute) = (true, mute);
+        let mut app = App::new(set, crate::tests::alert());
+        app.c_settled();
+        assert_eq!(app.mute, want, "Pager too");
+    }
 }
 
 /// DEC-6.1, LINK-19: DTMF heard on a slot takes its card's state word, in green ("DTMF 101#"), ahead of a tone

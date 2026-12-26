@@ -28,7 +28,7 @@ def run(src):
 
 class RegCheck(unittest.TestCase):
     def test_plain_modify_of_a_shared_register_fails(self):
-        for reg in ["ADC_CTRL2", "CRM_APB1EN", "CRM_APB2EN", "u.en_reg"]:
+        for reg in ["ADC_CTRL2", "CRM_APB1EN", "CRM_APB1RST", "CRM_APB2EN", "DAC_CTRL", "u.en_reg"]:
             code, out = run(f"pub fn capture_start() {{\n    modify({reg}, 0, 1);\n}}\n")
             self.assertEqual(code, 1, reg)
             self.assertIn("audio.rs:2", out)

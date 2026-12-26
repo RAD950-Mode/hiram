@@ -1017,3 +1017,107 @@ fn dec_4_5_orphan_parts_after_the_log_wraps() {
     s.restore(&mut a);
     assert_eq!(a.badge(), 0, "no page unread");
 }
+
+/// The queued writes done, as the radio's store writer does them.
+fn drain(s: &Store) {
+    while let Some(j) = s.next_job() {
+        assert!(ferrite_store::block(s.run(j)));
+    }
+}
+
+/// The heads as the conversations gather them: index, station, unread.
+fn heads(s: &Store) -> Vec<(u16, String, bool)> {
+    let mut v = vec![];
+    s.message_heads(&mut |i, m| {
+        assert_eq!(Some(m.seq), s.message_seq(i), "message {i}");
+        v.push((i, String::from_utf8_lossy(m.peer.as_bytes()).into_owned(), m.unread));
+        true
+    });
+    v
+}
+
+/// APRS-61.1: one pass over a full, wrapped ring gives each message's station and whether it is unread, the newest
+/// first, as reading each whole does, at 22 bytes a record; a message keeps its number while newer ones come; and the
+/// messages' version moves with them alone (not with an event or the clock), once a queued write is done.
+#[test]
+fn message_heads_on_a_full_ring() {
+    let s = mount(SimFlash::new());
+    for n in 0..1100u32 {
+        assert!(s.message_in(!n.is_multiple_of(3), format!("VE{}ABC-{}", n % 10, n % 7).as_bytes(), format!("message {n}").as_bytes(), 0));
+    }
+    let n = s.messages();
+    assert!(n > 460, "{n} kept");
+    assert!(s.request(Op::MessageRead(1)) && s.request(Op::DeleteMessage(5)));
+    let whole: Vec<_> = (0..n - 1).map(|i| s.message(i).unwrap()).enumerate().map(|(i, m)| (i as u16, String::from_utf8_lossy(m.peer.as_bytes()).into_owned(), m.inbound && m.state == MsgState::Unread)).collect();
+    let before = s.nor().read_bytes;
+    let got = heads(&s);
+    let read = s.nor().read_bytes - before;
+    assert_eq!(got, whole);
+    assert!(read <= n as u64 * 22, "{read} bytes for {n} messages");
+    let mut k = 0;
+    s.message_heads(&mut |_, _| {
+        k += 1;
+        k < 3
+    });
+    assert_eq!(k, 3, "stops when told");
+    let (v, seq) = (s.msgs_version(), s.message_seq(0));
+    s.log(&ev(Src::Ais, 1));
+    s.set_time(1_800_000_000);
+    assert_eq!(s.msgs_version(), v, "nothing of the messages changed");
+    s.set_deferred(true);
+    assert!(s.message_in(true, b"VE3KPW-9", b"queued", 0));
+    let v = s.msgs_version();
+    drain(&s);
+    assert_ne!(s.msgs_version(), v, "once it is written");
+    assert_eq!(s.message_seq(1), seq, "the one before keeps its number");
+    for op in [Op::MessageRead(0), Op::DeleteMessage(3), Op::MessagesReadAll, Op::ClearMessages] {
+        let v = s.msgs_version(); // (a deleted one is skipped, and counted, from the request on)
+        assert!(s.request(op));
+        drain(&s);
+        assert_ne!(s.msgs_version(), v);
+    }
+    assert_eq!(heads(&s), []);
+}
+
+/// APRS-61.8: a conversation deleted from a full ring: every message with the station, either way and in any case, and no
+/// other; gone from the list at once and after a power cycle; no sector is erased. One that comes before the queued
+/// write is done stays. A queue with no room refuses, and nothing goes.
+#[test]
+fn delete_a_conversation_on_a_full_ring() {
+    let s = mount(SimFlash::new());
+    for n in 0..1000u32 {
+        let call: &[u8] = match n % 4 {
+            0 => b"VE3KPW-9",
+            1 => b"ve3kpw-9",
+            2 => b"VE3KPW",
+            _ => b"VA3RTX",
+        };
+        assert!(s.message_in(n.is_multiple_of(3), call, format!("message {n}").as_bytes(), 0));
+    }
+    let with = |s: &Store| heads(s).iter().filter(|h| h.1.eq_ignore_ascii_case("VE3KPW-9")).count();
+    let (n, gone) = (s.messages() as usize, with(&s));
+    assert!(gone > 200, "{gone}");
+    let others: Vec<_> = heads(&s).into_iter().filter(|h| !h.1.eq_ignore_ascii_case("VE3KPW-9")).map(|h| (h.1, h.2)).collect();
+    let wear = s.nor().erases.clone();
+    s.set_deferred(true);
+    assert!(s.message_in(true, b"VE3KPW-9", b"just before", 0));
+    assert!(s.request(Op::DeleteFrom(Buf::from(b"VE3KPW-9"))));
+    assert_eq!((s.messages() as usize, with(&s)), (n - gone, 0), "skipped at once");
+    drain(&s);
+    s.set_deferred(false);
+    assert_eq!(with(&s), 1, "the one not shown yet stays");
+    assert_eq!(s.message(0).unwrap().text.as_bytes(), b"just before");
+    assert!(s.request(Op::DeleteMessage(0)));
+    let left = |s: &Store| heads(s).into_iter().map(|h| (h.1, h.2)).collect::<Vec<_>>();
+    // (the message appended may have taken the oldest sector with it)
+    let l = left(&s);
+    assert!(others.starts_with(&l) && others.len() - l.len() < 31, "the others stay");
+    assert!(s.nor().erases.iter().zip(&wear).map(|(a, b)| a - b).sum::<u32>() <= 1, "bits cleared, no erase (but the ring's own)");
+    let s = cycle(s);
+    assert_eq!(left(&s), l, "after a power cycle too");
+    s.set_deferred(true);
+    while s.request(Op::DeleteMessage(0)) {}
+    let before = s.messages();
+    assert!(!s.request(Op::DeleteFrom(Buf::from(b"VA3RTX"))), "no room in the queue");
+    assert_eq!(s.messages(), before);
+}

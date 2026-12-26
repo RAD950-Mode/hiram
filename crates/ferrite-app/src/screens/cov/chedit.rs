@@ -43,7 +43,7 @@ fn top_cells() {
     t.tap(Key::Menu);
     assert!(matches!(t.screen(), Screen::Text(_)), "{}", t.name());
     t.tap(Key::Exit);
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 2 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(2));
     t.tap(Key::Menu);
     assert!(matches!(t.screen(), Screen::Entry(_)), "{}", t.name());
 }
@@ -53,11 +53,11 @@ fn top_cells() {
 #[test]
 fn grid_cells() {
     let mut t = editor();
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 3 }); // Mode
+    t.app.screen = Screen::ChEdit(ChEdit::slot(3)); // Mode
     t.tap(Key::Menu);
     assert!(matches!(t.screen(), Screen::Value(_)), "{}", t.name());
     t.tap(Key::Exit);
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 13 }); // Number
+    t.app.screen = Screen::ChEdit(ChEdit::slot(13)); // Number
     t.draw();
     t.shows("Knob: to the next free number");
     t.tap(Key::Menu);
@@ -66,21 +66,21 @@ fn grid_cells() {
     t.tap(Key::Right);
     t.shows("Hold 0 on home tunes it");
     // Scan: a step, then # back to the default
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 10 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(10));
     t.knob(1);
     t.app.undo = None;
     t.tap(Key::Hash);
     let a = t.app.active;
     assert_eq!(t.app.slot(a).ch.unwrap().scan(), 0);
     // Squelch: a step, # back
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 8 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(8));
     t.knob(1);
     t.reads("hints \"Knob\" \"Change\" \"*\" \"Undo\" \"BACK\" \"Done\"");
     t.tap(Key::Hash);
     // receive only: power greyed, why in amber
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 12 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(12));
     t.knob(1);
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 7 }); // power
+    t.app.screen = Screen::ChEdit(ChEdit::slot(7)); // power
     t.draw();
     // the note's line: under the grid's four rows, or its three on a landscape screen
     let (y0, y1) = if ferrite_ui::panel::W > ferrite_ui::panel::H { (205, 220) } else { (240, 262) };
@@ -92,12 +92,12 @@ fn grid_cells() {
 #[test]
 fn renumber_home() {
     let mut t = editor();
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 14 }); // Home
+    t.app.screen = Screen::ChEdit(ChEdit::slot(14)); // Home
     t.knob(1);
     let a = t.app.active;
     let num = t.app.slot(a).ch.unwrap().num;
     assert_eq!(t.app.set.home_ch, Some(num));
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 13 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(13));
     t.knob(1);
     let new = t.app.slot(a).ch.unwrap().num;
     assert_ne!(new, num);
@@ -112,7 +112,7 @@ fn refused_change() {
     let mut c = t.app.slots[a].ch.unwrap();
     (c.rx, c.cfg.offset) = (mhz(64) + 1_000, -(mhz(1) as i32)); // TX across 64 MHz: the relay
     t.app.slots[a].ch = Some(c);
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 2 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(2));
     t.knob(1);
     assert!(!t.toast().is_empty(), "refused");
     assert_eq!(t.app.slots[a].ch.unwrap().rx, mhz(64) + 1_000, "unchanged");
@@ -137,7 +137,7 @@ fn cb_channel_mode_cycles() {
     let mut c = t.app.slots[a].ch.unwrap();
     (c.rx, c.cfg.offset, c.cfg.split, c.cfg.mode, c.cfg.narrow) = (mhz(27) + 18_500, 0, false, 0, false);
     t.app.slots[a].ch = Some(c);
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 3 }); // the grid's first cell: Mode
+    t.app.screen = Screen::ChEdit(ChEdit::slot(3)); // the grid's first cell: Mode
     let mut seen = std::vec::Vec::new();
     for _ in 0..3 {
         t.knob(1);

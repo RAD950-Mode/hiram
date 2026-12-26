@@ -55,8 +55,9 @@ def setup_again_ok_through(t):
     for _ in range(n):
         s = setup_line(u)
         pages.append(s["head"])
-        if s["head"] == "Region" and t.radio == "rt950xl":
-            # Ferrite XL's 16 px list shows four regions at a time and scrolls (ui/rt950xl/setup.rs)
+        if s["head"] == "Region" and t.radio != "rt950":
+            # the 16 px lists show some regions at a time and scroll: Ferrite XL's four, the RM-08's seven
+            # (REGION_VIS in ui/<ui>/setup.rs)
             names = [r["name"] for r in u.rows]
             t.check(0 < len(names) < REGIONS + 1, "a scrolling list: some of the regions at a time", names)
             chosen = [r["name"] for r in u.rows if r["value"] == "chosen"]

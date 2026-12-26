@@ -40,21 +40,23 @@ pub(crate) fn freq_short(f: Freq10, buf: &mut [u8; 16]) -> usize {
 pub(crate) fn slot_line(lcd: &mut impl Panel, slot: u8, head: &[u8], f: Freq10, mode: &[u8]) {
     let (y0, y1, base) = HEAD;
     lcd.fill(0, y0, HEAD_X, y1 - y0, BG);
+    // (the 17 px badge stands in the rule's row, whole)
     w::badge(lcd, 8, y0 + (y1 - y0 - w::BADGE) / 2, slot, true, BG);
+    lcd.fill(0, y1, 8, 1, LINE);
+    lcd.fill(9 + w::BADGE, y1, W - 9 - w::BADGE, 1, LINE);
     let mut fb = [0u8; 16];
     let n = freq_short(f, &mut fb);
     let fw = text4_width(&fb[..n], &BODY_B) + 10;
     w::field(lcd, HEAD_X, fw, y0, y1, base, &fb[..n], const { &w::st(&BODY_B, TEXT, BG, Align::Left) });
     let mw = text4_width(mode, &BODY);
     let room = W - 8 - mw - 6 - (HEAD_X + fw);
-    w::field(lcd, HEAD_X + fw, room + 6, y0, y1, base, w::fit(head, &BODY, room), const { &w::st(&BODY, SUB, BG, Align::Left) });
+    w::field(lcd, HEAD_X + fw, room + 6, y0, y1, base, w::fit_name(no_lead(head, &BODY, room), &BODY, room), const { &w::st(&BODY, SUB, BG, Align::Left) });
     w::field(lcd, W - 8 - mw, mw + 8, y0, y1, base, mode, const { &w::st(&BODY, SUB, BG, Align::Left) });
-    lcd.fill(0, y1, W, 1, LINE);
 }
 
 /// The start of `text` that [`w::wrap`] puts in `lines` lines of `wd` px, ended at the last whole word that fits: the
 /// rest left out on purpose (a long text on a card; the screen it opens has all of it).
-pub(crate) fn wrap_prefix<'a>(text: &'a [u8], f: &ferrite_ui::font4::Font4, wd: i32, lines: i32) -> &'a [u8] {
+pub(crate) fn wrap_start<'a>(text: &'a [u8], f: &ferrite_ui::font4::Font4, wd: i32, lines: i32) -> &'a [u8] {
     let mut rest = text;
     for _ in 0..lines.max(0) {
         if rest.is_empty() {
@@ -76,6 +78,51 @@ pub(crate) fn wrap_prefix<'a>(text: &'a [u8], f: &ferrite_ui::font4::Font4, wd: 
     }
     let end = text.len() - rest.len();
     text[..end].strip_suffix(b" ").unwrap_or(&text[..end])
+}
+
+/// A slot's header too long for `wd` px without its first word ("VFO \u{b7} Country": "Country"; "SCAN \u{b7} Airband": the
+/// status bar says SCN). A split's "TX 1303.725" is "TX split" there: never part of a frequency.
+pub(crate) fn no_lead<'a>(s: &'a [u8], f: &ferrite_ui::font4::Font4, wd: i32) -> &'a [u8] {
+    if text4_width(s, f) <= wd {
+        return s;
+    }
+    let s = s.strip_prefix("VFO \u{b7} ".as_bytes()).or_else(|| s.strip_prefix("SCAN \u{b7} ".as_bytes())).unwrap_or(s);
+    if s.starts_with(b"TX ") && text4_width(s, f) > wd {
+        return if text4_width(b"TX split", f) <= wd { b"TX split" } else { b"Split" };
+    }
+    // (beside "Heard D754N", "Airband" was "Ai")
+    if wd < 4 * BODY_ADV && text4_width(s, f) > wd { b"" } else { s }
+}
+
+/// A position's two coordinates on one line of `wd` px: the spaces before the hemispheres go, then the minute marks
+/// ("45\u{b0}24.985N 75\u{b0}41.989W"), then a tenth of a second (3 m); no other digit.
+pub(crate) fn close_coords(s: &[u8], wd: i32, out: &mut ferrite_ui::text::Buf<48>) {
+    out.set(s);
+    for step in 0..3 {
+        if text4_width(out.as_bytes(), &BODY) <= wd {
+            return;
+        }
+        out.clear();
+        let mut last = 0;
+        for (i, &c) in s.iter().enumerate() {
+            let hemisphere = matches!(s.get(i + 1), Some(b'N' | b'S' | b'E' | b'W'));
+            let seconds = s.contains(&b'"');
+            let last = core::mem::replace(&mut last, c);
+            if (c == b' ' && (hemisphere || last == b' ')) || (step == 1 && c == b'\'' && !seconds) || (step == 2 && seconds && (c == b'.' || last == b'.')) {
+                continue;
+            }
+            out.push(&[c]);
+        }
+    }
+}
+
+/// [`wrap_start`] for a text of ours: host tests fail where it leaves something out (a help text is written to its room).
+pub(crate) fn wrap_prefix<'a>(text: &'a [u8], f: &ferrite_ui::font4::Font4, wd: i32, lines: i32) -> &'a [u8] {
+    let t = wrap_start(text, f, wd, lines);
+    if t.len() < text.trim_ascii_end().len() {
+        w::clip_note(|| ("ended", text, wd * lines, text4_width(text, f)));
+    }
+    t
 }
 
 /// The longest start of `s` that fits `wd` px and ends at a whole word ("VFO · VHF" in 82 px: "VFO", not "VFO · VH"),
@@ -142,8 +189,8 @@ pub(crate) fn kv_row(lcd: &mut impl Panel, y: i32, h: i32, label: &[u8], value: 
         return rh;
     }
     ferrite_ui::canvas::banded(lcd, 0, y, W, rh, BG, |lcd| {
-        let base = y + h / 2 + BODY_MID;
-        let lw = lcd.text4_rows(X, base, w::fit(label, &BODY, WD), &BODY, SUB, BG, y, y + h - 1);
+        let base = y + (h - 1) / 2 + BODY_MID; // centred over the rule: descenders clear of it
+        let lw = lcd.text4_rows(X, base, w::fixed(label, &BODY, WD), &BODY, SUB, BG, y, y + h - 1);
         if one {
             lcd.text4_rows(X + WD - text4_width(value, &BODY), base, value, &BODY, vc, BG, y, y + h - 1);
         } else {
@@ -235,7 +282,7 @@ impl crate::App {
                 w::badge(lcd, 7, y + 2, s, false, BG);
                 w::field(lcd, 7 + w::BADGE, 6, y, y + 22, y + 17, b"", const { &w::st(&BODY, SUB, BG, Align::Left) });
                 let x = 13 + w::BADGE;
-                w::field(lcd, x, W - 8 - x, y, y + 22, y + 17, w::fit(t.as_bytes(), &BODY, W - 8 - x), const { &w::st(&BODY, SUB, BG, Align::Left) });
+                w::field(lcd, x, W - 8 - x, y, y + 22, y + 17, w::fit_name(t.as_bytes(), &BODY, W - 8 - x), const { &w::st(&BODY, SUB, BG, Align::Left) });
             }
         }
     }
@@ -249,7 +296,7 @@ pub(crate) fn cell(lcd: &mut impl Panel, x: i32, y: i32, wd: i32, h: i32, label:
     ferrite_ui::canvas::banded(lcd, x, y, wd, h, BG, |lcd| {
         lcd.fill(x, y, wd, h, bg);
         let y1 = y + (h - 40) / 2;
-        let l = w::fit(label, &BODY, wd - 6);
+        let l = w::fit_name(label, &BODY, wd - 6);
         let lw = lcd.text4_rows(x + 3, y1 + 16, l, &BODY, lc, bg, y + 1, y1 + 20);
         if focused && lw + 12 < wd - 3 {
             w::knob_mark(lcd, x + 3 + lw + 3, y1 + 6, BLUE, bg);

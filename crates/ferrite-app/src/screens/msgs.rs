@@ -1,11 +1,12 @@
-//! APRS messages (MENU 0 5 2; manual chapter 25, APRS-6, APRS-8, APRS-13): the inbox and sent together,
-//! newest first, sent ones with their state (C5); one message (C6); and compose (A16), typed with multi-tap
+//! APRS messages (MENU 0 5 2; manual chapter 25, APRS-6, APRS-8, APRS-13, APRS-61): a row a station, the newest first
+//! (C5); the conversation with one, sent ones with their state (C6); and compose (A16), typed with multi-tap
 //! (KEY-12: digits, # case and digits, * space, BACK deletes). The draft lives with the APRS task's outgoing
 //! message ([`crate::data::Draft`]), so typing costs the App no buffer. Nothing sends without a callsign
 //! (APRS-8).
 
+use super::chat::{back_to_list, list_moved, notice_at, open_notice, picked, row_at, synced, At};
 use super::lists::*;
-use super::log::wrap;
+use super::log::{wrap, wrap_cut, LS};
 use super::nav::Dest;
 use super::opts::Of;
 use super::shared::*;
@@ -24,149 +25,38 @@ use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
+/// Messages (APRS chat, APRS-61): the list, a row a station with the messages to everyone above and one row for the
+/// pages ([`super::chat`] gathers them); a station's conversation; or an open message to everyone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Msgs {
+    /// The list's row; in a conversation the message, 0 the newest, `top` the one at the page's bottom.
     pub cur: Cursor,
-    /// The selected message's page (C6).
     pub open: bool,
+    /// What the selection is on, wherever newer ones move it ([`super::chat::synced`]); 0: just opened.
+    pub at: u16,
 }
 
-crate::screens::shared::mix_fields!(Msgs { cur, open });
+crate::screens::shared::mix_fields!(Msgs { cur, open, at });
+
+impl Msgs {
+    pub(crate) const LIST: Msgs = Msgs { cur: Cursor { sel: 0, top: 0 }, open: false, at: 0 };
+
+    /// A message to everyone, opened (APRS-6.4).
+    pub(crate) fn notice(self) -> bool {
+        self.open && self.at & super::chat::NOTICE_TAG != 0
+    }
+
+    /// The conversation with [`super::chat::Chat::peer`].
+    pub(crate) fn chat(self) -> bool {
+        self.open && !self.notice()
+    }
+}
 
 const ALL: fn(u16) -> bool = |_| true;
-
-/// What a list row is: a message to everyone (APRS-6.4, first), then the stored messages and the pages from the
-/// event log (DEC-22), newest first.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum At {
-    Notice(u16),
-    Msg(u16),
-    /// The event log's index.
-    Page(u16),
-}
-
-/// DEC-22: walks the messages and the log's pages together by age, from where it was when the row asked for is
-/// further on (the list's rows ask in order), else from the start. INBOX-6.2: it looks through the log by each
-/// record's head, reads only the pages whole, and stops once it has passed all `pages` of them (none: it reads
-/// nothing of the log).
-struct Walk<'a> {
-    d: &'a dyn crate::data::Data,
-    /// The rows after the notices walked so far, the next message and the next event to look at.
-    pos: u16,
-    k: u16,
-    j: u16,
-    /// The pages in the log, and those not walked past yet.
-    pages: u16,
-    left: u16,
-}
 
 // The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render_compose`.
 super::layout!("msgs");
 use layout::{DETAIL_Y, LIST_VIS, TEXT_Y, TEXT_Y0};
-
-impl<'a> Walk<'a> {
-    fn new(d: &'a dyn crate::data::Data, pages: u16) -> Self {
-        Walk { d, pos: 0, k: 0, j: 0, pages, left: pages }
-    }
-
-    /// The next page at or after `j`, with its age.
-    fn page(&mut self) -> Option<(u16, u32)> {
-        if self.left == 0 {
-            return None;
-        }
-        while self.j < self.d.events() {
-            if self.d.event_head(self.j).is_some_and(|h| h.src == crate::data::Src::Pocsag && !h.part) {
-                if let Some(e) = self.d.event(self.j) {
-                    return Some((self.j, e.ago_s));
-                }
-            }
-            self.j += 1;
-        }
-        None
-    }
-
-    fn at(&mut self, sel: u16) -> Option<At> {
-        let g = self.d.notices();
-        let Some(r) = sel.checked_sub(g) else { return Some(At::Notice(sel)) };
-        if r < self.pos {
-            (self.pos, self.k, self.j, self.left) = (0, 0, 0, self.pages);
-        }
-        loop {
-            let m = (self.k < self.d.messages()).then(|| self.d.message(self.k).map_or(crate::data::AGO_UNKNOWN, |m| m.ago_s));
-            let p = self.page();
-            let here = match (m, p) {
-                (Some(ma), Some((j, pa))) if pa < ma => At::Page(j),
-                (Some(_), _) => At::Msg(self.k),
-                (None, Some((j, _))) => At::Page(j),
-                (None, None) => return None,
-            };
-            if self.pos == r {
-                return Some(here);
-            }
-            match here {
-                At::Page(_) => (self.j, self.left) = (self.j + 1, self.left.saturating_sub(1)),
-                _ => self.k += 1,
-            }
-            self.pos += 1;
-        }
-    }
-}
-
-/// The pages in the event log (DEC-22) and how many are unread. INBOX-6.2: counted by the records' heads once per
-/// data version, kept in the App between.
-fn pages(app: &mut App, d: &dyn crate::data::Data) -> (u16, u16) {
-    let v = d.version();
-    if app.msg_pages.0 != v {
-        let (mut n, mut new) = (0, 0);
-        for h in (0..d.events()).filter_map(|i| d.event_head(i)).filter(|h| h.src == crate::data::Src::Pocsag && !h.part) {
-            n += 1;
-            new += h.unread as u16;
-        }
-        app.msg_pages = (v, n, new);
-    }
-    (app.msg_pages.1, app.msg_pages.2)
-}
-
-/// The list's length: the notices, the messages and the pages.
-fn rows_of(app: &mut App, d: &dyn crate::data::Data) -> u16 {
-    d.notices() + d.messages() + pages(app, d).0
-}
-
-/// The stored message at list row `sel`, if it is one.
-fn msg_index(app: &mut App, sel: u16, d: &dyn crate::data::Data) -> Option<u16> {
-    let n = pages(app, d).0;
-    match Walk::new(d, n).at(sel) {
-        Some(At::Msg(k)) => Some(k),
-        _ => None,
-    }
-}
-
-/// The page at list row `sel` (its event index), if it is one (DEC-22).
-fn page_at(app: &mut App, sel: u16, d: &dyn crate::data::Data) -> Option<u16> {
-    let n = pages(app, d).0;
-    match Walk::new(d, n).at(sel) {
-        Some(At::Page(j)) => Some(j),
-        _ => None,
-    }
-}
-
-/// What the Messages screen shows, as its page key (DISP-31): 0 the list, 1 a notice, 2 a message, 3 none there.
-fn open_page(app: &mut App, m: Msgs, d: &dyn crate::data::Data) -> u8 {
-    if !m.open {
-        0
-    } else if notice_at(m.cur.sel, d).is_some() {
-        1
-    } else if msg_index(app, m.cur.sel, d).and_then(|k| d.message(k)).is_some() {
-        2
-    } else {
-        3
-    }
-}
-
-/// The message to everyone at list row `sel`, when it is one (APRS-6.4).
-fn notice_at(sel: u16, d: &dyn crate::data::Data) -> Option<crate::data::Notice> {
-    (sel < d.notices()).then(|| d.notice(sel)).flatten()
-}
 
 /// `tries`: how often a message is tried in all now (APRS-13.6), for "try 2/5".
 fn state_text(m: &Message, tries: u8, b: &mut Buf<16>) -> u16 {
@@ -226,13 +116,50 @@ pub(crate) fn compose(app: &mut App, store: &impl ChannelStore, to: &[u8]) {
     app.open(Dest::Compose);
 }
 
-/// The message selected under the options page: stop sending it (APRS-13.1) or send it again (APRS-13.2), and say
-/// so. Sending again refuses as compose does (LINK-19, KISS-10, APRS-8, APRS-13.3).
+/// Opens Messages on the conversation with `peer`: BACK is its list, then where it was opened from.
+pub(crate) fn open_chat(app: &mut App, d: &dyn crate::data::Data, peer: &[u8]) {
+    app.open(Dest::AprsMessages);
+    talk_with(app, d, peer);
+}
+
+/// The conversation with `peer`, on its newest message.
+fn talk_with(app: &mut App, d: &dyn crate::data::Data, peer: &[u8]) {
+    app.chat.with(peer);
+    app.screen = Screen::Msgs(Msgs { open: true, ..Msgs::LIST });
+    read_shown(app, d);
+}
+
+/// APRS-61.3: a conversation's newest message selected on a lit screen: every one to us in it is read (when it opens, one
+/// that comes, and moving down to it).
+pub(crate) fn read_shown(app: &mut App, d: &dyn crate::data::Data) -> Msgs {
+    let s = synced(app, d);
+    if !s.chat() || s.cur.sel > 0 || app.chat.unread() == 0 || app.unlit() {
+        return s;
+    }
+    let peer = Buf::from(app.chat.peer.as_bytes());
+    if !d.request(Op::MessagesReadFrom(peer)) {
+        return s; // the store's queue is full: at the next frame
+    }
+    let n = app.chat.read();
+    app.mail_read(n.min(255) as u8, peer.as_bytes(), None);
+    synced(app, d)
+}
+
+/// The conversation's newest message selected (one of ours was just sent).
+fn to_newest(app: &mut App) {
+    if let Screen::Msgs(s) = app.screen {
+        if s.chat() {
+            app.screen = Screen::Msgs(Msgs { open: true, ..Msgs::LIST });
+        }
+    }
+}
+
+/// The message selected in the conversation under the options page: stop sending it (APRS-13.1) or send it again
+/// (APRS-13.2), and say so. Sending again refuses as compose does (LINK-19, KISS-10, APRS-8, APRS-13.3).
 pub(crate) fn stop_or_resend(app: &mut App, store: &impl ChannelStore, stop: bool) {
-    let Screen::Msgs(s) = app.screen else { return };
     let data = store.data();
-    let Some(k) = msg_index(app, s.cur.sel, data) else { return };
-    let Some(m) = data.message(k) else { return };
+    let s = synced(app, data);
+    let Some((k, m)) = picked(app, s, data).filter(|_| s.chat()) else { return };
     if stop {
         let ok = data.request(Op::StopMessage(k));
         return app.show_toast(if ok { b"Sending stopped" } else { b"Not sending" }, m.peer.as_bytes(), false);
@@ -250,225 +177,201 @@ pub(crate) fn stop_or_resend(app: &mut App, store: &impl ChannelStore, stop: boo
         return app.toast_t(b"Not sent", txt!("4 messages sending"));
     }
     if data.request(Op::ResendMessage(k)) {
-        // the new one is the newest: the list's first row
-        app.screen = Screen::Msgs(Msgs { cur: Cursor::default(), ..s });
+        to_newest(app);
         app.show_toast(b"Message queued", m.peer.as_bytes(), false);
     } else {
         app.toast_t(b"Not sent", txt!("try again"));
     }
 }
 
-/// APRS-46.1: the message under the list (or open) deleted; the list again, its cursor on the next one.
+/// APRS-46.1: the message selected in the conversation deleted; the next older one is selected. The last one gone,
+/// the list again.
 pub(crate) fn delete(app: &mut App, store: &impl ChannelStore) {
-    let Screen::Msgs(s) = app.screen else { return };
     let data = store.data();
-    let Some(k) = msg_index(app, s.cur.sel, data) else { return };
-    let Some(m) = data.message(k) else { return };
+    let s = synced(app, data);
+    let Some((k, m)) = picked(app, s, data).filter(|_| s.chat()) else { return };
     if !data.request(Op::DeleteMessage(k)) {
         return app.toast_t(b"Not deleted", txt!("try again"));
     }
+    app.card_done(m.peer.as_bytes(), Some(m.text.as_bytes()));
     if m.inbound && m.state == MsgState::Unread {
         app.inbox = app.inbox.saturating_sub(1); // INBOX-3.1: one unread fewer
     }
-    let n = rows_of(app, data);
-    let mut cur = s.cur;
-    cur.sel = cur.sel.min(n.saturating_sub(1));
-    cur.top = cur.top.min(cur.sel);
-    app.screen = Screen::Msgs(Msgs { cur, open: false });
+    app.screen = Screen::Msgs(if app.chat.n <= 1 { Msgs::LIST } else { Msgs { at: 0, ..s } });
     app.show_toast(b"Message deleted", m.peer.as_bytes(), false);
 }
 
+/// APRS-61.8: every message with the station under the page (the list's, or the open conversation's) deleted.
+pub(crate) fn delete_chat(app: &mut App, store: &impl ChannelStore) {
+    let data = store.data();
+    let s = synced(app, data);
+    let Some(peer) = peer_of(app, s, data) else { return };
+    let mut new = 0u8;
+    data.message_heads(&mut |_, m| {
+        new = new.saturating_add((m.unread && m.peer.as_bytes().eq_ignore_ascii_case(peer.as_bytes())) as u8);
+        true
+    });
+    if !data.request(Op::DeleteFrom(peer)) {
+        return app.toast_t(b"Not deleted", txt!("try again"));
+    }
+    app.inbox = app.inbox.saturating_sub(new); // INBOX-3.1
+    app.card_done(peer.as_bytes(), None);
+    app.screen = Screen::Msgs(if s.open { Msgs::LIST } else { Msgs { at: 0, ..s } });
+    app.show_toast(b"Chat deleted", peer.as_bytes(), false);
+}
+
+/// The station of the open conversation, or of the list's row.
+fn peer_of(app: &App, s: Msgs, d: &dyn crate::data::Data) -> Option<Buf<10>> {
+    if s.notice() {
+        return None;
+    }
+    if s.open {
+        return Some(Buf::from(app.chat.peer.as_bytes()));
+    }
+    match row_at(app, s.cur.sel) {
+        Some(At::Station(i)) => d.message(i).map(|m| m.peer),
+        _ => None,
+    }
+}
+
+/// APRS-61.7: whom a PTT on the APRS slot writes to here: the open conversation's station, or the sender of the open
+/// message to everyone.
+pub(crate) fn ptt_to(app: &App, d: &dyn crate::data::Data) -> Option<Buf<10>> {
+    match app.screen {
+        Screen::Msgs(s) if s.notice() => notice_at(s.cur.sel, d).map(|n| n.from),
+        Screen::Msgs(s) if s.open => peer_of(app, s, d),
+        _ => None,
+    }
+}
+
 impl View for Msgs {
-    /// Hold MENU: the messages' options, with Stop sending or Send again first on one of ours (APRS-13.1, 13.2).
+    /// Hold MENU: the list's or the conversation's options; Stop sending or Send again first on one of ours
+    /// (APRS-13.1, 13.2).
     fn own_hold_menu(self) -> bool {
         true
     }
 
     fn name(self) -> &'static str {
-        if self.open { "APRS message" } else { "APRS messages" }
+        match (self.open, self.notice()) {
+            (false, _) => "APRS messages",
+            (_, true) => "APRS message",
+            _ => "APRS chat",
+        }
     }
 
     fn title(self, _: &App, b: &mut Buf<10>) {
-        b.set(if self.open { b"Message" } else { b"Messages" });
+        b.set(if self.notice() { b"Message" } else { b"Messages" });
     }
 
     fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
         use Press::*;
         let d = store.data();
-        let k = msg_index(app, self.cur.sel, d);
-        let m = k.and_then(|k| d.message(k));
-        let note = notice_at(self.cur.sel, d);
+        let this = synced(app, d);
         match (e.key, e.press) {
-            (Key::Up | Key::Down, Short | Repeat) => self.knob(app, if e.key == Key::Up { -1 } else { 1 }, store),
+            (Key::Up | Key::Down, Short | Repeat) => this.knob(app, if e.key == Key::Up { -1 } else { 1 }, store),
             (Key::Menu, Long) => {
-                let of = match m.map(|m| (m.inbound, m.state)) {
-                    Some((false, MsgState::Pending | MsgState::Retrying(_))) => Of::MsgSending,
-                    Some((false, MsgState::Failed | MsgState::Cancelled)) => Of::MsgEnded,
-                    Some(_) => Of::Msg,
-                    None => Of::Messages,
+                let of = if this.chat() {
+                    match picked(app, this, d).map(|(_, m)| (m.inbound, m.state)) {
+                        Some((false, MsgState::Pending | MsgState::Retrying(_))) => Of::MsgSending,
+                        Some((false, MsgState::Failed | MsgState::Cancelled)) => Of::MsgEnded,
+                        Some(_) => Of::Msg,
+                        None => Of::Messages,
+                    }
+                } else if peer_of(app, this, d).is_some() {
+                    Of::Chat
+                } else {
+                    Of::Messages
                 };
                 app.open_screen(of.screen());
             }
-            // DEC-22: a page opens as the event log's detail, read there (INBOX-7) and in the badge
-            (Key::Menu, Short) if !self.open && page_at(app, self.cur.sel, d).is_some() => {
-                let Some(j) = page_at(app, self.cur.sel, d) else { return };
-                d.request(Op::Read(j));
-                if let Some(e) = d.event(j) {
-                    app.event_read(&e);
-                }
-                let mut log = super::log::Log::pages();
-                (log.cur, log.detail) = (Cursor { sel: j, top: j }, true);
-                app.open_screen(Screen::Log(log));
-            }
-            (Key::Menu, Short) if !self.open && note.is_some() => {
-                d.notice_read(self.cur.sel); // APRS-6.4: not in the envelope's count, so nothing to take off
-                app.screen = Screen::Msgs(Msgs { open: true, ..self });
-            }
-            (Key::Menu, Short) if !self.open && m.is_some() => {
-                let unread = m.is_some_and(|m| m.inbound && m.state == MsgState::Unread);
-                if k.is_some_and(|k| d.request(Op::MessageRead(k))) && unread {
-                    // INBOX-3.1: one message fewer; INBOX-7.1: its log entry read with it.
-                    (app.inbox, app.log_unread) = (app.inbox.saturating_sub(1), app.log_unread.saturating_sub(1));
-                }
-                app.screen = Screen::Msgs(Msgs { open: true, ..self });
-            }
-            (Key::Menu, Short) => {
-                if let Some(m) = m {
-                    compose(app, store, m.peer.as_bytes()); // reply
-                } else if let Some(n) = note {
+            (Key::Menu, Short) if this.notice() => {
+                if let Some(n) = notice_at(this.cur.sel, d) {
                     compose(app, store, n.from.as_bytes()); // APRS-6.4: a reply goes to its sender
                 }
             }
-            (Key::Hash, Short) if !self.open => compose(app, store, b""),
-            (Key::Exit, Short) if self.open => app.screen = Screen::Msgs(Msgs { open: false, ..self }),
+            (Key::Menu, Short) if this.open => {
+                let peer = app.chat.peer;
+                compose(app, store, peer.as_bytes());
+            }
+            (Key::Menu, Short) => match row_at(app, this.cur.sel) {
+                Some(At::Notice(i)) => {
+                    if let Some(s) = open_notice(i, d) {
+                        app.screen = Screen::Msgs(s);
+                    }
+                }
+                Some(At::Page(_)) => app.open(Dest::Pages), // DEC-22
+                Some(At::Station(i)) => {
+                    if let Some(m) = d.message(i) {
+                        talk_with(app, d, m.peer.as_bytes());
+                    }
+                }
+                None => {}
+            },
+            (Key::Hash, Short) if !this.open => compose(app, store, b""),
+            (Key::Exit, Short) if this.open => app.screen = Screen::Msgs(back_to_list(app, this)),
             (Key::Exit, Short) => app.back(),
             _ => {}
         }
     }
 
+    /// The list wraps, as every list; a conversation stops at its ends, up to the oldest.
     fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
         let data = store.data();
-        let cur = self.cur.step(d, rows_of(app, data), ROWS2, &ALL);
-        if self.open && cur.sel != self.cur.sel && notice_at(cur.sel, data).is_some() {
-            data.notice_read(cur.sel);
-        } else if let Some(k) = msg_index(app, cur.sel, data).filter(|_| self.open && cur.sel != self.cur.sel) {
-            let unread = data.message(k).is_some_and(|m| m.inbound && m.state == MsgState::Unread);
-            if data.request(Op::MessageRead(k)) && unread {
-                (app.inbox, app.log_unread) = (app.inbox.saturating_sub(1), app.log_unread.saturating_sub(1)); // INBOX-3.1, INBOX-7.1
-            }
+        let mut s = synced(app, data);
+        if s.notice() {
+            let n = data.notices();
+            let i = if n > 0 { (s.cur.sel as i32 + d).rem_euclid(n as i32) as u16 } else { 0 };
+            s = open_notice(i, data).unwrap_or(s);
+        } else if s.open {
+            s.cur.sel = (s.cur.sel as i32 - d).clamp(0, app.chat.n.max(1) as i32 - 1) as u16;
+            s.at = 0;
+        } else {
+            s.cur = s.cur.step(d, app.chat.rows(), ROWS2, &ALL);
+            s = list_moved(s, app, data);
         }
-        app.screen = Screen::Msgs(Msgs { cur, ..self });
+        app.screen = Screen::Msgs(s);
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let data = cx.store.data();
-        // DISP-31: the list, a notice, a message and "No such message" each draw their own regions, so each is its own
-        // page (ferrite#507: a message gone under the open page left its header and text behind the empty note)
-        let shape = open_page(app, self, data);
-        app.page(lcd, shape);
-        if !app.gate((self, data.version(), cx.dev.clock_min)) {
-            return;
-        }
-        let tries = app.aprs_cfg().tries();
-        let row = |m: &Message, time: &mut Buf<12>, st: &mut Buf<16>| -> u16 {
-            clock_text(cx.dev.clock_min, m.ago_s, time);
-            state_text(m, tries, st)
+        let s = synced(app, data);
+        let note = notice_at(s.cur.sel, data).filter(|_| s.notice());
+        // DISP-31: the list, a notice, each station's conversation and "No such message" draw their own regions, so each
+        // is its own page (ferrite#507)
+        let page = match (s.open, s.notice()) {
+            (false, _) => Mix::new().n(0),
+            (_, true) => Mix::new().n(1 + note.is_some() as u32),
+            _ => Mix::new().n(3 + (app.chat.n == 0) as u32).b(app.chat.peer.as_bytes()),
         };
-        if self.open {
-            let k = msg_index(app, self.cur.sel, data);
-            if let Some(n) = notice_at(self.cur.sel, data) {
-                return notice_page(app, lcd, cx.dev.clock_min, &n);
-            }
-            if k.and_then(|k| data.message(k)).is_none() {
-                app.empty(lcd, b"No such message", b"");
-            }
-            if let Some(m) = k.and_then(|k| data.message(k)) {
-                let (mut time, mut st) = (Buf::<12>::new(), Buf::<16>::new());
-                let c = row(&m, &mut time, &mut st);
-                // APRS-6.5: a message to us says which of our addresses it was sent to (with or without the SSID)
-                let mut to = Buf::<16>::new();
-                if m.inbound && !m.to.is_empty() {
-                    to.push(b"To ");
-                    to.push(m.to.as_bytes());
-                } else {
-                    to.push(if m.inbound { b"Received" } else { b"Sent" });
-                }
-                let top = Row2 { tag: if m.inbound { b"From" } else { b"To" }, title: m.peer.as_bytes(), big: true, right: time.as_bytes(), sub: to.as_bytes(), ..Row2::default() };
-                // The clock time is in the header: here how long ago, and for a sent message its state.
-                let (l, v): (&[u8], &[u8]) = if m.inbound { (b"", b"") } else { (b"State", st.as_bytes()) };
-                opened(app, lcd, &top, m.ago_s, (l, v, c), &m.text);
-            }
+        app.new_page(lcd, page.get());
+        if !app.gate((s, data.version(), cx.dev.clock_min)) {
             return;
         }
-        let g = data.notices();
-        let (pn, pnew) = pages(app, data);
-        let n = g + data.messages() + pn;
-        let new = (0..data.messages()).filter(|&i| data.message(i).is_some_and(|m| m.state == MsgState::Unread)).count()
-            + (0..g).filter(|&i| data.notice(i).is_some_and(|m| m.unread)).count()
-            + pnew as usize;
-        let mut walk = Walk::new(data, pn);
+        if s.notice() {
+            return match note {
+                Some(n) => notice_page(app, lcd, cx.dev.clock_min, &n),
+                None => app.empty(lcd, b"No such message", b""),
+            };
+        }
+        if s.open {
+            return s.talk(app, lcd, data, cx.dev.clock_min);
+        }
         let mut l = Buf::<24>::new();
-        let _ = uwrite!(l, "{} {}", n, if n == 1 { "message" } else { "messages" });
+        let (st, new) = (app.chat.stations, list_new(app, data));
+        let _ = uwrite!(l, "{} {}", st, if st == 1 { "station" } else { "stations" });
         if new > 0 {
             let _ = uwrite!(l, " \u{b7} {} new", new);
         }
         app.list_head(lcd, l.as_bytes(), b"");
-        let rows = self.cur.rows(n, ROWS2, &ALL, |r, i| {
-            if let Some(m) = notice_at(i, data) {
-                // APRS-6.4: a message to everyone: its addressee as the tag, the sender, how long ago
-                let mut time = Buf::<12>::new();
-                clock_text(cx.dev.clock_min, m.ago_s, &mut time);
-                let r2 = Row2 { tag: m.to.as_bytes(), title: m.from.as_bytes(), big: true, right: time.as_bytes(), sub: m.text.as_bytes(), dot: m.unread, selected: i == self.cur.sel, ..Row2::default() };
-                return app.row2(lcd, r, &r2);
-            }
-            let at = walk.at(i);
-            if let Some(mut e) = match at {
-                Some(At::Page(j)) => data.event(j),
-                _ => None,
-            } {
-                // DEC-22: a page among the messages: "Page", its capcode for a sender (DEC-24.1: or its name), how
-                // long ago, its text
-                crate::pager::page_named(data, &mut e);
-                let (mut time, mut cap) = (Buf::<12>::new(), Buf::<12>::new());
-                clock_text(cx.dev.clock_min, e.ago_s, &mut time);
-                if e.name.is_empty() {
-                    let _ = uwrite!(cap, "{}", e.id);
-                } else {
-                    cap.push(e.name.as_bytes());
-                }
-                let r2 = Row2 { tag: b"Page", title: cap.as_bytes(), big: true, right: time.as_bytes(), sub: e.text.as_bytes(), dot: e.unread, selected: i == self.cur.sel, ..Row2::default() };
-                return app.row2(lcd, r, &r2);
-            }
-            if let Some(m) = match at {
-                Some(At::Msg(k)) => data.message(k),
-                _ => None,
-            } {
-                let (mut time, mut st) = (Buf::<12>::new(), Buf::<16>::new());
-                let c = row(&m, &mut time, &mut st);
-                // APRS-43: a saved contact's name leads the line
-                let mut sub = Buf::<84>::new();
-                if let Some(k) = cx.store.data().contact_of(m.peer.as_bytes()) {
-                    sub.push(k.name.as_bytes());
-                    sub.push(" \u{b7} ".as_bytes());
-                }
-                sub.push(m.text.as_bytes());
-                let r2 = Row2 {
-                    tag: if m.inbound { b"From" } else { b"To" },
-                    title: m.peer.as_bytes(),
-                    big: true,
-                    right: time.as_bytes(),
-                    sub: sub.as_bytes(),
-                    sub_right: st.as_bytes(),
-                    sub_c: if matches!(m.state, MsgState::Failed | MsgState::Rejected) { c } else { 0 },
-                    dot: m.state == MsgState::Unread,
-                    selected: i == self.cur.sel,
-                    ..Row2::default()
-                };
-                app.row2(lcd, r, &r2);
+        let n = app.chat.rows();
+        let unread = row_news(app, s.cur.top, data);
+        let rows = s.cur.rows(n, ROWS2, &ALL, |r, i| {
+            if let Some(t) = list_row(app, i, unread[r], data, cx.dev.clock_min) {
+                app.row2(lcd, r, &Row2 { tag: t.tag.as_bytes(), title: t.title.as_bytes(), big: true, right: t.time.as_bytes(), sub: t.sub.as_bytes(), sub_right: t.state.as_bytes(), sub_c: t.state_c, dot: t.new, selected: i == s.cur.sel, ..Row2::default() });
             }
         });
         app.rows_end(lcd, rows, ROWS2, ROW2_H);
-        app.list_cue(lcd, self.cur, n, ROWS2, ROW2_H, rows, &ALL);
+        app.list_cue(lcd, s.cur, n, ROWS2, ROW2_H, rows, &ALL);
         if n == 0 {
             app.empty(lcd, b"No messages", b"# writes one");
         }
@@ -483,7 +386,330 @@ impl View for Msgs {
     }
 }
 
-/// APRS-6.4: a message to everyone, opened: as a message to us, its addressee (CQ, QST or ALL) under the sender.
+// ---- the list (APRS-61.1, APRS-61.2) ----
+
+/// What the list says is new: the messages to us, the pages and the messages to everyone.
+pub(crate) fn list_new(app: &App, d: &dyn crate::data::Data) -> u16 {
+    app.chat.new + app.msg_pages.1 .1 + (0..d.notices()).filter(|&i| d.notice(i).is_some_and(|m| m.unread)).count() as u16
+}
+
+/// How many messages to us are unread from the station of each row on the page.
+#[inline(never)]
+pub(crate) fn row_news(app: &App, top: u16, d: &dyn crate::data::Data) -> [u16; ROWS2 as usize] {
+    let mut n = [0; ROWS2 as usize];
+    let mut left = app.chat.new;
+    if left == 0 {
+        return n;
+    }
+    let peers: [Buf<10>; ROWS2 as usize] = core::array::from_fn(|r| match row_at(app, top + r as u16) {
+        Some(At::Station(i)) => d.message(i).map_or(Buf::new(), |m| m.peer),
+        _ => Buf::new(),
+    });
+    d.message_heads(&mut |_, m| {
+        if m.unread {
+            if let Some(r) = peers.iter().position(|p| p.as_bytes().eq_ignore_ascii_case(m.peer.as_bytes())) {
+                n[r] += 1;
+            }
+            left -= 1;
+        }
+        left > 0
+    });
+    n
+}
+
+/// A list row's texts, for the screen and its readback.
+#[derive(Default)]
+pub(crate) struct ListRow {
+    pub tag: Buf<6>,
+    pub title: Buf<24>,
+    pub time: Buf<12>,
+    pub sub: Buf<96>,
+    pub state: Buf<16>,
+    pub state_c: u16,
+    pub new: bool,
+}
+
+/// The list's row `i`, `unread` messages to us in it.
+#[inline(never)]
+pub(crate) fn list_row(app: &App, i: u16, unread: u16, d: &dyn crate::data::Data, clock: Option<u16>) -> Option<ListRow> {
+    let mut t = ListRow::default();
+    match row_at(app, i)? {
+        At::Notice(i) => {
+            // APRS-6.4: a message to everyone: its addressee as the tag, the sender, how long ago
+            let n = d.notice(i)?;
+            t.tag.push(n.to.as_bytes());
+            t.title.push(n.from.as_bytes());
+            t.sub.push(n.text.as_bytes());
+            t.new = n.unread;
+            clock_text(clock, n.ago_s, &mut t.time);
+        }
+        At::Page(j) => {
+            // DEC-22: the pages: the newest's capcode for a sender (DEC-24.1: or its name), how long ago, its text
+            let mut e = d.event(j)?;
+            crate::pager::page_named(d, &mut e);
+            t.tag.push(b"Page");
+            if e.name.is_empty() {
+                let _ = uwrite!(t.title, "{}", e.id);
+            } else {
+                t.title.push(e.name.as_bytes());
+            }
+            t.sub.push(e.text.as_bytes());
+            let new = app.msg_pages.1 .1;
+            t.new = new > 0;
+            if new > 0 {
+                let _ = uwrite!(t.state, "{} new", new);
+            }
+            clock_text(clock, e.ago_s, &mut t.time);
+        }
+        At::Station(k) => {
+            let m = d.message(k)?;
+            clock_text(clock, m.ago_s, &mut t.time);
+            t.title.push(m.peer.as_bytes());
+            // APRS-43: a saved contact's name beside its callsign, or at the start of the line under it
+            if let Some(c) = d.contact_of(m.peer.as_bytes()) {
+                let mut both = t.title;
+                both.push(b" ");
+                both.push(c.name.as_bytes());
+                if text4_width(both.as_bytes(), big_font()) <= W - 16 - 10 - text4_width(t.time.as_bytes(), &BODY_B) - 6 {
+                    t.title = both;
+                } else {
+                    t.sub.push(c.name.as_bytes());
+                    t.sub.push(" \u{b7} ".as_bytes());
+                }
+            }
+            if !m.inbound {
+                t.sub.push(b"You: ");
+            }
+            t.sub.push(m.text.as_bytes());
+            t.new = unread > 0;
+            if unread > 0 {
+                let _ = uwrite!(t.state, "{} new", unread);
+            } else {
+                let c = state_text(&m, app.aprs_cfg().tries(), &mut t.state);
+                t.state_c = if matches!(m.state, MsgState::Failed | MsgState::Rejected) { c } else { 0 };
+            }
+        }
+    }
+    Some(t)
+}
+
+// ---- the conversation (APRS-61.3 - APRS-61.5) ----
+
+/// The messages drawn on a page at most: each is a region of its own.
+const TALK: usize = 12;
+/// Ours start this far in from the edge, on a tint.
+const INDENT: i32 = W / 12;
+/// Above and below a message's lines.
+const PAD: i32 = 3;
+
+/// The messages on a page, from the newest (`top`, at the bottom) up, with their heights, and where the first starts.
+struct Talk {
+    top: u16,
+    n: usize,
+    h: [i32; TALK],
+}
+
+/// A message's lines and its width, and whether its time and state need a line of their own.
+fn talk_lines(m: &Message, meta: i32) -> (i32, i32, bool) {
+    let w = W - 16 - if m.inbound { 0 } else { INDENT };
+    let (mut rest, mut lines, mut last) = (m.text.as_bytes(), 0, 0);
+    while !rest.is_empty() {
+        let cut = wrap_cut(rest, w);
+        last = text4_width(&rest[..cut], &BODY);
+        rest = rest[cut..].strip_prefix(b" ").unwrap_or(&rest[cut..]);
+        lines += 1;
+    }
+    let own = last + BODY_ADV + meta > w || lines == 0;
+    (lines + own as i32, w, own)
+}
+
+/// A message's time and state as the conversation says them ("14:31", "14:29 acked"), the state's place and colour.
+/// APRS-6.5: one sent to another form of our address than the one we send as says which ("to VE7GPL 14:31").
+pub(crate) fn talk_meta(app: &App, m: &Message, clock: Option<u16>) -> (Buf<40>, usize, u16) {
+    let mut b = Buf::<40>::new();
+    if m.inbound && !m.to.is_empty() && m.to.as_bytes() != app.aprs_call().as_bytes() {
+        b.push(b"to ");
+        b.push(m.to.as_bytes());
+        b.push(b" ");
+    }
+    let mut t = Buf::<12>::new();
+    clock_text(clock, m.ago_s, &mut t);
+    b.push(t.as_bytes());
+    let mut st = Buf::<16>::new();
+    let c = state_text(m, app.aprs_cfg().tries(), &mut st);
+    // on its way to being read
+    let st: &[u8] = if m.state == MsgState::Unread && app.chat.unread() == 0 { b"" } else { st.as_bytes() };
+    if !st.is_empty() {
+        b.push(b" ");
+    }
+    let at = b.as_bytes().len();
+    b.push(st);
+    (b, at, c)
+}
+
+impl Msgs {
+    /// The page with the selection on it, as little moved as can be: from `top` up as many messages as fit whole.
+    #[inline(never)]
+    fn talk_page(self, app: &App, d: &dyn crate::data::Data, clock: Option<u16>) -> Talk {
+        let room = w::HINT_Y - LIST_Y;
+        let height = |k: u16| {
+            let m = app.chat.msg(k).and_then(|i| d.message(i));
+            m.map_or(0, |m| talk_lines(&m, text4_width(talk_meta(app, &m, clock).0.as_bytes(), &BODY)).0 * LS.0 + 2 * PAD)
+        };
+        let (n, sel) = (app.chat.n, self.cur.sel);
+        let mut t = Talk { top: self.cur.top.min(sel), n: 0, h: [0; TALK] };
+        loop {
+            let mut used = 0;
+            t.n = 0;
+            while t.n < TALK && t.top + (t.n as u16) < n {
+                let h = height(t.top + t.n as u16);
+                if used + h > room {
+                    break;
+                }
+                (t.h[t.n], used, t.n) = (h, used + h, t.n + 1);
+            }
+            if t.n == 0 || sel < t.top + t.n as u16 {
+                // the oldest on it with room to spare: the newer ones too
+                let mut more = 0;
+                while more < t.top && t.top + t.n as u16 == n && t.n + (more as usize) < TALK {
+                    let h = height(t.top - more - 1);
+                    if used + h > room {
+                        break;
+                    }
+                    (used, more) = (used + h, more + 1);
+                }
+                if more == 0 {
+                    return t;
+                }
+                t.top -= more;
+                continue;
+            }
+            // the selection is above it: at the page's top, and what fits under it
+            let (mut k, mut used) = (sel, height(sel));
+            while k > 0 && (sel - k) < TALK as u16 - 1 {
+                used += height(k - 1);
+                if used > room {
+                    break;
+                }
+                k -= 1;
+            }
+            t.top = k;
+        }
+    }
+
+    /// How many messages the conversation's page has, for the readback.
+    pub(crate) fn shown(self, app: &App, d: &dyn crate::data::Data, clock: Option<u16>) -> u16 {
+        self.talk_page(app, d, clock).n as u16
+    }
+
+    /// The conversation: the station's line, then its messages, oldest at the top.
+    fn talk(self, app: &mut App, lcd: &mut impl Panel, d: &dyn crate::data::Data, clock: Option<u16>) {
+        talk_head(app, lcd, d);
+        let n = app.chat.n;
+        if n == 0 {
+            return app.empty(lcd, b"No messages", by_radio!("OK writes one", rm08 = "Push writes one").as_bytes());
+        }
+        let t = self.talk_page(app, d, clock);
+        app.screen = Screen::Msgs(Msgs { cur: Cursor { top: t.top, ..self.cur }, ..self });
+        let used: i32 = t.h[..t.n].iter().sum();
+        // the conversation's start is at the top of the page, else its end at the bottom
+        let first = t.top as usize + t.n == n as usize;
+        let y0 = if first { LIST_Y } else { w::HINT_Y - used };
+        let (gap, gap_h) = if first { (y0 + used, w::HINT_Y - y0 - used) } else { (LIST_Y, y0 - LIST_Y) };
+        if app.dirty(R_NOTE, Mix::new().h(&gap).h(&gap_h).get()) {
+            lcd.fill(0, gap, W, gap_h, BG);
+        }
+        let mut y = y0;
+        for j in 0..t.n {
+            let (k, h) = (t.top + (t.n - 1 - j) as u16, t.h[t.n - 1 - j]);
+            if let Some(m) = app.chat.msg(k).and_then(|i| d.message(i)) {
+                let (meta, at, c) = talk_meta(app, &m, clock);
+                let on = k == self.cur.sel;
+                if app.dirty(R_ROW + j, Mix::new().h(&y).h(&h).h(&on).h(&m.inbound).h(&m.text).h(&meta).h(&c).get()) {
+                    talk_msg(lcd, y, h, &m, (&meta, at, c), on, app.cue());
+                }
+            }
+            y += h;
+        }
+        app.forget(R_ROW + t.n, TALK - t.n);
+        app.scroll_cue(lcd, (0, TALK), LIST_Y, w::HINT_Y - LIST_Y, t.n < n as usize, (n - t.top) as u32 - t.n as u32, t.n as u32, n as u32);
+    }
+}
+
+/// The conversation's line: the callsign and its contact's name, and at the right what is new below ("1 new"), else how
+/// far away and which way it is (as the message card's). The callsign is always whole; the rest is there when it fits.
+fn talk_head(app: &mut App, lcd: &mut impl Panel, d: &dyn crate::data::Data) {
+    let peer = app.chat.peer;
+    let mut right = Buf::<16>::new();
+    let new = app.chat.unread();
+    if new > 0 {
+        let _ = uwrite!(right, "{} new", new);
+    } else {
+        right = super::msgcard::where_from(app, peer.as_bytes(), d);
+    }
+    let name = d.contact_of(peer.as_bytes()).map_or(Buf::new(), |c| c.name);
+    if !app.dirty(R_TOP, Mix::new().h(&peer).h(&name).h(&right).h(&new).get()) {
+        return;
+    }
+    let cw = text4_width(peer.as_bytes(), &BODY_B);
+    let nw = if name.is_empty() { 0 } else { BODY_ADV + text4_width(name.as_bytes(), &BODY) };
+    let rw = BODY_ADV + text4_width(right.as_bytes(), &BODY);
+    let room = W - 16 - cw;
+    let show_right = rw + if new > 0 { 0 } else { nw } <= room && !right.is_empty();
+    let show_name = nw + if show_right { rw } else { 0 } <= room;
+    let base = HEAD_Y + LS.1 + 1;
+    ferrite_ui::canvas::banded(lcd, 0, HEAD_Y, W, LIST_Y - HEAD_Y, BG, |b| {
+        let end = LIST_Y - 1;
+        b.text4_rows(8, base, peer.as_bytes(), &BODY_B, TEXT, BG, HEAD_Y, end);
+        if show_name {
+            b.text4_rows(8 + cw + BODY_ADV, base, name.as_bytes(), &BODY, SUB, BG, HEAD_Y, end);
+        }
+        if show_right {
+            b.text4_rows(W - 8 - rw + BODY_ADV, base, right.as_bytes(), &BODY, if new > 0 { BLUE } else { SUB }, BG, HEAD_Y, end);
+        }
+        b.fill(0, end, W, 1, LINE);
+    });
+}
+
+/// One message of the conversation: theirs from the left edge, ours set in on a tint; the selection a bar at the left.
+fn talk_msg(lcd: &mut impl Panel, y: i32, h: i32, m: &Message, meta: (&Buf<40>, usize, u16), on: bool, cue: w::Cue) {
+    ferrite_ui::canvas::banded(lcd, 0, y, W, h, BG, |b| {
+        talk_msg_now(b, y, h, m, meta, on);
+        cue.draw(b);
+    });
+}
+
+fn talk_msg_now(lcd: &mut impl Panel, y: i32, h: i32, m: &Message, (meta, at, c): (&Buf<40>, usize, u16), on: bool) {
+    let mw = text4_width(meta.as_bytes(), &BODY);
+    let (lines, w_, own) = talk_lines(m, mw);
+    let x = W - 8 - w_;
+    let bg = if m.inbound { BG } else { SURFACE };
+    lcd.fill(0, y, W, h, BG);
+    if !m.inbound {
+        lcd.fill_r(x - 4, y + 1, w_ + 7, h - 2, 2, bg);
+    }
+    if on {
+        lcd.fill(1, y + 1, 3, h - 2, BLUE);
+    }
+    let (y0, y1) = (y + 1, y + h - 1);
+    let base = |line: i32| y + PAD + LS.1 - 1 + line * LS.0;
+    let mut rest = m.text.as_bytes();
+    for line in 0..lines - own as i32 {
+        let cut = wrap_cut(rest, w_);
+        // under the line above's last rows: the 16 px lines are closer than their boxes, and would cut its descenders
+        let top = if line > 0 { base(line - 1) + BODY_LINE - BODY_ASC } else { y0 };
+        lcd.text4_rows(x, base(line), &rest[..cut], &BODY, TEXT, bg, top, y1);
+        rest = rest[cut..].strip_prefix(b" ").unwrap_or(&rest[cut..]);
+    }
+    let (time, state) = meta.as_bytes().split_at(at);
+    let tx = W - 8 - mw;
+    let top = if lines > 1 { base(lines - 2) + BODY_LINE - BODY_ASC } else { y0 };
+    lcd.text4_rows(tx, base(lines - 1), time, &BODY, SUB, bg, top, y1);
+    lcd.text4_rows(tx + text4_width(time, &BODY), base(lines - 1), state, &BODY, c, bg, top, y1);
+}
+
+/// APRS-6.4: a message to everyone, opened: the header row (its addressee, CQ, QST or ALL, under the sender), how long
+/// ago, the text.
 fn notice_page(app: &mut App, lcd: &mut impl Panel, clock_min: Option<u16>, n: &crate::data::Notice) {
     let mut time = Buf::<12>::new();
     clock_text(clock_min, n.ago_s, &mut time);
@@ -491,22 +717,16 @@ fn notice_page(app: &mut App, lcd: &mut impl Panel, clock_min: Option<u16>, n: &
     sub.push(b"To ");
     sub.push(n.to.as_bytes());
     let top = Row2 { tag: b"From", title: n.from.as_bytes(), big: true, right: time.as_bytes(), sub: sub.as_bytes(), ..Row2::default() };
-    opened(app, lcd, &top, n.ago_s, (b"", b"", TEXT), &n.text);
-}
-
-/// An opened message or notice's page (APRS-6.4, APRS-6.5): the header row, how long ago, a second detail (a sent
-/// message's state: label, value, colour), the text.
-fn opened(app: &mut App, lcd: &mut impl Panel, top: &Row2, ago_s: u32, (l, v, c): (&[u8], &[u8], u16), text: &Buf<67>) {
-    if app.dirty(R_TOP, Mix::new().h(top).get()) {
-        row2(lcd, 22 + w::TOP_DY, top, w::Cue::default());
+    if app.dirty(R_TOP, Mix::new().h(&top).get()) {
+        row2(lcd, 22 + w::TOP_DY, &top, w::Cue::default());
     }
     let (mut age, mut b) = (Buf::<12>::new(), Buf::<40>::new());
-    age_text(ago_s, &mut age);
-    let y = app.kv(lcd, 0, DETAIL_Y, 0, &w::KV_DETAIL, b"Age", if ago_s == crate::data::AGO_UNKNOWN { &b"Before restart"[..] } else { ferrite_ui::v!(b, "{} ago", Txt(age.as_bytes())) }, TEXT, false);
-    app.kv(lcd, 1, y, 0, &w::KV_DETAIL, l, v, c, false);
-    if app.dirty(R_NOTE, Mix::new().h(text).get()) {
-        ferrite_ui::canvas::banded(lcd, 0, TEXT_Y0, W, w::HINT_Y - TEXT_Y, BG, move |b| {
-            wrap(b, 8, TEXT_Y, W - 16, w::HINT_Y - 4, text.as_bytes(), TEXT);
+    age_text(n.ago_s, &mut age);
+    // (the text under the age: on Ferrite XL "Before restart" takes two lines)
+    let y = app.kv(lcd, 0, DETAIL_Y, 0, &w::KV_DETAIL, b"Age", if n.ago_s == crate::data::AGO_UNKNOWN { &b"Before restart"[..] } else { ferrite_ui::v!(b, "{} ago", Txt(age.as_bytes())) }, TEXT, false).max(TEXT_Y0);
+    if app.dirty(R_NOTE, Mix::new().h(&n.text).h(&y).get()) {
+        ferrite_ui::canvas::banded(lcd, 0, y, W, w::HINT_Y - y, BG, |b| {
+            wrap(b, 8, y + TEXT_Y - TEXT_Y0, W - 16, w::HINT_Y - 4, n.text.as_bytes(), TEXT);
         });
     }
 }
@@ -964,6 +1184,7 @@ pub(crate) fn send(app: &mut App, store: &impl ChannelStore) {
     }
     if data.request(Op::Send) {
         app.back();
+        to_newest(app);
         app.show_toast("Message queued".as_bytes(), d.to.as_bytes(), false);
     } else {
         app.toast_t(b"Not sent", txt!("try again"));
@@ -1223,7 +1444,7 @@ fn quick_rows(app: &mut App, store: &impl ChannelStore, lcd: &mut impl Panel, y:
             let mut n = Buf::<4>::new();
             let _ = uwrite!(n, "{}", i + 1);
             lcd.text4(16, ry + 14, n.as_bytes(), &BODY, if on { BLUE_FG } else { SUB }, rb);
-            lcd.text4(32, ry + 14, w::fit(quick_text(store, i).as_bytes(), &BODY, W - 48), &BODY, fg, rb);
+            lcd.text4(32, ry + 14, w::fit_name(quick_text(store, i).as_bytes(), &BODY, W - 48), &BODY, fg, rb);
         });
     }
 }
@@ -1290,9 +1511,14 @@ fn wrap_in(lcd: &mut impl Panel, x: i32, y: i32, w_: i32, y_end: i32, text: &[u8
     let mut line = 0;
     while !rest.is_empty() && y + (line + 1) * 17 <= y_end {
         let cut = cut_line(rest, w_);
-        lcd.text4(x, y + 13 + line * 17, &rest[..cut], &BODY, TEXT, bg);
+        // (13 rows up and 4 down: the 16 px text's box would cut the line above, and the field's border)
+        let base = y + 13 + line * 17;
+        lcd.text4_rows(x, base, &rest[..cut], &BODY, TEXT, bg, base - 13, base + 4);
         rest = &rest[cut..];
         line += 1;
+    }
+    if !rest.is_empty() {
+        w::clip_note(|| ("ended", text, w_ * line, text4_width(text, &BODY)));
     }
     line
 }
@@ -1326,8 +1552,9 @@ fn caret(lcd: &mut impl Panel, text: &[u8], at: usize, x: i32, y: i32, w_: i32, 
     let lw = text4_width(last, &BODY);
     let base = y + 13 + line * 17;
     if under > 0 && !last.is_empty() {
-        lcd.fill(x + lw - under.min(lw), base + 2, under.min(lw), 2, c);
+        lcd.fill(x + lw - under.min(lw), base + crate::screens::geometry::forms::TAP_DY, under.min(lw), 2, c); // under the descenders
     } else {
+        let _caret = w::over_screen(); // between two letters, against the next
         lcd.fill(x + lw + 1, base - 12, 1, 15, BLUE);
     }
 }
@@ -1379,7 +1606,7 @@ impl View for QuickMsgs {
         if !app.gate((self, cx.store.data().version())) {
             return;
         }
-        app.list_head(lcd, "Shown on an empty message".as_bytes(), b"");
+        app.list_head(lcd, layout::QUICK_HEAD, b"");
         let rows = self.cur.rows(crate::words::QUICK as u16, ROWS2, &ALL, |r, i| {
             let mut n = Buf::<4>::new();
             let _ = uwrite!(n, "{}", i + 1);

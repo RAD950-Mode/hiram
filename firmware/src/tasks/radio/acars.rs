@@ -62,7 +62,7 @@ impl Radio {
             self.live.mode = ModeLive::Acars { freq: 0, rssi: -127, open: false };
             return;
         }
-        let mut bk = self.chip(n);
+        let bk = self.chip(n);
         let (rssi, st) = (bk.rssi_dbm(), bk.status());
         bk.af_out(AfOut::Normal);
         let monitored = self.monitor & !(self.user_mute | self.user_off) & 1 << self.active != 0;

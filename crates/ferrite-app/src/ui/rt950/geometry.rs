@@ -35,10 +35,19 @@ pub(crate) mod forms {
     #[allow(unused_imports)]
     use ferrite_ui::{fonts::*, panel::{H, W}, widgets as w};
 
+    /// The rows a wrapped line or a picker's row keeps under its baseline for the descenders where it is shorter than
+    /// the font's own line (the 16 px text's need it), and the last row a picker's middle cell leaves to its bar.
+    pub(crate) const UNDER: i32 = 0;
+    /// The mark under a letter a key can still change, under the descenders: down from the baseline.
+    pub(crate) const TAP_DY: i32 = 3;
+    /// From a keypad key's name to what it types.
+    pub(crate) const LEGEND_GAP: i32 = 12;
+    pub(crate) const PICK_CUT: i32 = 1;
+
     /// The editor head's rows (top, bottom, baseline) and the head's left edge; the head's width bounds (the RM-08's
     /// 16 px: "VFO · Airband" is 130 px).
     pub(crate) const EH: (i32, i32, i32, i32) = (21, 39, 35, 26);
-    pub(crate) const HC: (i32, i32) = (66, 94);
+    pub(crate) const HC: (i32, i32) = (66, 98);
 
     /// How much further left the entry head's badge sits (the 16 px head is wider).
     pub(crate) const BADGE_DX: i32 = 0;
@@ -123,8 +132,9 @@ pub(crate) mod lists {
 
     /// A two-line row's metrics, normal and compact ([`crate::screens::lists::Row2`]).
     pub(crate) static GEO: [Geo; 2] = [
-            Geo { h: ROW2_H, tag: (4, 15, 16, 5, 18), arrow: 12, base: 17, rows: (1, 21), sub: (29, 18) },
-            Geo { h: ROW2C_H, tag: (0, 13, 10, 1, 12), arrow: 6, base: 10, rows: (0, 13), sub: (22, 13) },
+            // (the second line's descenders clear of the row's rule, the first's of the second line; a tag's of its frame)
+            Geo { h: ROW2_H, tag: (1, 18, 14, 2, 18), arrow: 9, base: 14, rows: (1, 18), sub: (27, 17) },
+            Geo { h: ROW2C_H, tag: (0, 13, 11, 1, 12), arrow: 6, base: 10, rows: (0, 13), sub: (20, 10) },
         ];
 }
 
@@ -139,6 +149,9 @@ pub(crate) mod zones {
     use crate::screens::lists::LIST_Y;
     #[allow(unused_imports)]
     use ferrite_ui::{fonts::*, panel::{H, W}, widgets as w};
+
+    /// A chip in a list row: down from the row's top, and its height.
+    pub(crate) const CHIP_BOX: (i32, i32) = (3, 15);
 
     pub(crate) const ZROWS: u16 = ((w::HINT_Y - PV_FOOT_H - PV_ROWS as i32 * PV_ROW_H - PV_HEAD_H - LIST_Y) / ZROW_H) as u16;
     /// A landscape screen (the RM-08's): the list in a column at the left, seven 24 px rows; the preview beside it.
@@ -226,6 +239,8 @@ pub(crate) mod link {
 
 /// screens/autoreply.rs
 pub(crate) mod autoreply {
+    /// The heading line.
+    pub(crate) const HEAD: &[u8] = b"Answers messages to you";
     /// The help box (top, height): above the hint bar.
     pub(crate) const HELP: (i32, i32) = (ferrite_ui::widgets::HINT_Y - 52, 48);
 }
@@ -243,4 +258,33 @@ pub(crate) mod fox {
     pub(crate) const GRAPH: (i32, i32) = (128, 270);
     /// The row under the graph (its scale, its length): top, bottom, baseline.
     pub(crate) const FOOT: (i32, i32, i32) = (276, 294, 289);
+}
+
+/// screens/map.rs
+pub(crate) mod map {
+    // 240 x 320, 12 px text: a counts line, the rings, two lines about the one picked (the hint bar from row 300).
+    /// The rings' middle and the outer one's radius; the map's top row and right edge (the picked one's name stays in; a
+    /// pick on the outer ring, 7 px each way, stays clear of the texts and rules).
+    pub(crate) const CX: i32 = 120;
+    pub(crate) const CY: i32 = 149;
+    pub(crate) const R: i32 = 97;
+    pub(crate) const MAP_TOP: i32 = 42;
+    pub(crate) const MAP_RIGHT: i32 = 232;
+    /// Rules: under the counts, over the lines about the one picked.
+    pub(crate) const UPPER_RULE: (i32, i32, i32, i32) = (0, 40, 240, 1);
+    pub(crate) const LOWER_RULE: (i32, i32, i32, i32) = (0, 261, 240, 1);
+    pub(crate) use ferrite_ui::fonts::TITLE as NAME_FONT;
+    /// The texts, in `screens::map`'s order (counts, channels, farther, north, name, its second line, distance,
+    /// direction, age or frequency): x, width (0: not drawn), baseline, right-aligned.
+    pub(crate) const TEXT_AT: [(i32, i32, i32, bool); crate::screens::map::TEXTS] = [
+        (8, 224, 34, false),
+        (0, 0, 0, false),
+        (150, 82, 257, true),
+        (8, 110, 257, false),
+        (8, 166, 277, false),
+        (0, 0, 0, false),
+        (162, 70, 277, true),
+        (8, 80, 294, false),
+        (92, 140, 294, true),
+    ];
 }

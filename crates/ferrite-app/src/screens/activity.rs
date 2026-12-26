@@ -90,6 +90,8 @@ pub struct RadioUi {
     /// is installed (PTT and HF mode's keys arrive without the Device).
     pub tx_built: bool,
     pub batt_cut: bool,
+    /// The clock's minute and when it was first seen ([`App::clock_age`]).
+    pub(crate) minute: (Option<u16>, u32),
     pub ssb_patch: bool,
     /// The slot keyed (3 = HF), if any.
     pub keyed: Option<u8>,
@@ -190,6 +192,7 @@ impl RadioUi {
         RadioUi {
             tx_built: false,
             batt_cut: false,
+            minute: (None, 0),
             ssb_patch: false,
             keyed: None,
             data_keyed: false,
@@ -308,6 +311,15 @@ impl App {
         self.radio.tx_built = dev.tx_built;
         self.radio.batt_cut = dev.battery_cutoff;
         self.radio.ssb_patch = dev.selftest.ssb_patch;
+        if self.radio.minute.0 != dev.clock_min {
+            self.radio.minute = (dev.clock_min, self.now);
+        }
+    }
+
+    /// How old something heard at `at_s` was as the clock's minute came: with that minute, the same clock time in
+    /// every redraw. (By its age now, "14:25" was "14:24" in a row redrawn later in the same minute.)
+    pub(crate) fn clock_age(&self, at_s: u32) -> u32 {
+        ((self.radio.minute.1 / 1000).wrapping_sub(at_s) as i32).max(0) as u32
     }
 
     /// MODE-1: the nearest mode screen's mode, up or under the screen up, keyed or not (PWR-24.4: none of
@@ -436,6 +448,9 @@ impl App {
             self.go_home();
         }
         let want = self.wanted_mode();
+        if want != Mode::Scope {
+            self.link_scope = 0; // LINK-84.4: the scope left, however: the session that had it is told so
+        }
         // The broadcast: in its own mode, or beside the strip (MODE-5). Stopped before, started after the mode's
         // change (MODE-2's order), and left playing while the strip comes and goes.
         let fm = want == Mode::Fm || want == Mode::Strip && self.bcast_plays();

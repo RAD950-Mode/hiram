@@ -12,8 +12,14 @@ const BCAST_LDO_ON: bool = true;
 
 impl Radio {
     /// Chip `n`, every register write through its shadow (PWR-26.16).
-    pub(super) fn chip(&mut self, n: u8) -> Bk4829<super::shadow::Shadowed<'_, bk4829::wire::Chip<'_, Out, Io, BusyDelay, Out>>> {
-        Bk4829::new(super::shadow::Shadowed { bus: self.wire.chip(&mut self.cs[n as usize]), shadow: &mut self.shadow[n as usize] })
+    #[inline(never)]
+    pub(super) fn chip(&mut self, n: u8) -> &mut Bk4829<super::shadow::ChipBus> {
+        &mut self.bk[n as usize]
+    }
+
+    /// The bus's half SCK periods, ns ([`ThreeWire::set_speeds`]), for both chips.
+    pub(super) fn bus_speeds(&mut self, rd: u32, wr: u32) {
+        self.bk.iter_mut().for_each(|b| b.bus().wire.set_speeds(rd, wr));
     }
 
     pub(super) fn has(&self, n: u8) -> bool {
@@ -29,7 +35,7 @@ impl Radio {
         let acts = ferrite_core::chipown::step(&mut self.own, me, want, awake);
         for n in 0..2u8 {
             if let Some(o) = acts[n as usize].off().filter(|_| self.has(n)) {
-                radio_chip::own_off(&mut self.chip(n), o);
+                radio_chip::own_off(self.chip(n), o);
             }
         }
         acts
@@ -82,7 +88,7 @@ impl Radio {
     pub(super) fn open_delay(&mut self, n: u8, fast: bool) {
         if self.has(n) && self.open_fast[n as usize] != Some(fast) {
             self.open_fast[n as usize] = Some(fast);
-            radio_chip::open_delay(&mut self.chip(n), fast);
+            radio_chip::open_delay(self.chip(n), fast);
         }
     }
 
@@ -141,7 +147,7 @@ impl Radio {
             self.sq_key[n as usize] = None; // SQL-18.6: and its soft squelch starts closed, not as it was before
             self.open_fast[n as usize] = None; // SQL-17: likewise
             self.data_rx[n as usize] = None; // APRS-55: likewise
-            radio_chip::sleep_begin(&mut self.chip(n));
+            radio_chip::sleep_begin(self.chip(n));
             // PWR-21.6: beside a broadcast the supplies stay on (no settle to wait: REG_37 isn't written).
             if BCAST_LDO_ON && self.woke[n as usize].is_some() && self.si.mode().is_some() && self.hf.is_none() {
                 self.ldo_kept |= 1 << n;
@@ -154,7 +160,7 @@ impl Radio {
         self.rx_kept &= !(1 << n);
         self.maybe_awake |= 1 << n;
         let (settle, woke) = (self.settle, self.woke[n as usize]);
-        let (at, left) = radio_chip::wake_start(&mut self.chip(n), settle, woke, now_ms() as u32);
+        let (at, left) = radio_chip::wake_start(self.chip(n), settle, woke, now_ms() as u32);
         self.woke[n as usize] = Some(at);
         Some(left)
     }
@@ -167,7 +173,7 @@ impl Radio {
     pub(super) fn rx_data_sync(&mut self, n: u8, setup: &radio_chip::RxSetup) {
         let want = radio_chip::rx_data_bits(setup);
         if self.data_rx[n as usize] != Some(want) {
-            radio_chip::rx_data(&mut self.chip(n), want);
+            radio_chip::rx_data(self.chip(n), want);
             self.data_rx[n as usize] = Some(want);
         }
     }
@@ -195,7 +201,8 @@ impl Radio {
             // Satellite mode's downlink (SAT-8): wide FM, the default squelch.
             sat::SAT_TUNED => SlotRx { freq: f, ..SlotRx::DEFAULT },
             // HF mode on chip 1 (18-64 MHz): AM is the mode's own (Param::Mode 2); FM otherwise.
-            _ => SlotRx { freq: f, am: self.hf.is_some_and(|h| h.mode == 2), ..SlotRx::DEFAULT },
+            // HF-10.3: HF mode's narrow FM comes as NFM
+            _ => SlotRx { freq: f, am: self.hf.is_some_and(|h| h.mode == 2), narrow: self.hf.is_some_and(|h| h.mode == 1), ..SlotRx::DEFAULT },
         };
         // Stock's modes 6 and 7, the sub-tone detector, muted until the audio decision (`ferrite_radio::chip`).
         // CAL-12: the chip tunes the word with the factory crystal trim; everything else keeps `f`.
@@ -213,17 +220,17 @@ impl Radio {
         // SQL-18.10 (decision 494): a chip still receiving keeps receive on when only the frequency moved, or when its
         // audio is open (no REG_30 = 0: the AF DAC's click in the shared amplifier); else the full order
         let light = self.light[n as usize].take();
-        let open = radio_chip::audio_open(self.shadow[n as usize].route_open(), SPEAKER_ON.load(core::sync::atomic::Ordering::Relaxed), self.beside_bcast(n));
+        let open = radio_chip::audio_open(self.chip(n).bus().shadow.route_open(), SPEAKER_ON.load(core::sync::atomic::Ordering::Relaxed), self.beside_bcast(n));
         let was = self.rx_set[n as usize];
         let receiving = self.receiving & 1 << n != 0;
         let order = radio_chip::rx_order(light, receiving, was.as_ref(), &setup, open);
-        radio_chip::rx_retune(&mut self.chip(n), order, was.as_ref(), &setup, sq);
+        radio_chip::rx_retune(self.chip(n), order, was.as_ref(), &setup, sq);
         self.rx_set[n as usize] = Some(setup);
         self.rx_data_sync(n, &setup);
         // TERM-42: the bench's receive AF filter override over the FM tune's REG_2B (APRS-55's bits too: it wins).
         #[cfg(feature = "bench")]
         if let Some(bits) = self.rxaf.filter(|_| !slot.am) {
-            radio_chip::rx_af_override(&mut self.chip(n), bits);
+            radio_chip::rx_af_override(self.chip(n), bits);
         }
         // TERM-42.2: the bench's receive IF override over the tune's REG_43 (`tx_setup` rewrites it; the unkey's
         // retune puts it back).
@@ -264,7 +271,7 @@ impl Radio {
         for n in 0..2u8 {
             // BCR-23.1: a chip kept receiving beside it now sleeps as any other
             if self.rx_kept & 1 << n != 0 && self.tuned[n as usize].is_none() {
-                radio_chip::sleep_begin(&mut self.chip(n));
+                radio_chip::sleep_begin(self.chip(n));
                 self.rx_set[n as usize] = None;
                 self.maybe_awake &= !(1 << n);
             }
@@ -410,7 +417,7 @@ impl Radio {
                         if ts == slot && f != 0 {
                             let regs = self.sqcal.regs(f, sq);
                             if self.sq_regs[n as usize] != Some(regs) {
-                                radio_chip::squelch(&mut self.chip(n), regs);
+                                radio_chip::squelch(self.chip(n), regs);
                                 self.sq_regs[n as usize] = Some(regs);
                             }
                         }

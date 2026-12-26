@@ -47,8 +47,11 @@ impl Squelch {
     pub(crate) fn floor_text(self, rssi: i16, open: bool) -> Buf<40> {
         let mut fl = Buf::<40>::new();
         if self.floor != 0 {
-            let _ = ufmt::uwrite!(fl, "Noise floor {} dBm", self.floor);
-            if open && rssi > self.floor {
+            // (the RT-950's and the RM-08's line has no room for "Noise" beside the signal; Ferrite XL's takes two)
+            let above = open && rssi > self.floor;
+            fl.push(if above && !layout::TWO_LINES { b"Floor" } else { b"Noise floor" });
+            let _ = ufmt::uwrite!(fl, " {} dBm", self.floor);
+            if above {
                 let _ = ufmt::uwrite!(fl, ", signal +{} dB", rssi - self.floor);
             }
         }
@@ -56,7 +59,7 @@ impl Squelch {
     }
 }
 
-// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
+// The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`, `TWO_LINES`.
 super::layout!("squelch");
 
 impl View for Squelch {

@@ -84,7 +84,7 @@ pub(super) fn render(this: Quick, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
     let _ = uwrite!(p, "MENU {}", (row + 1) % 10);
     use crate::screens::groups::Help;
     let help = match why {
-        _ if item == Item::Tones && heard(app) != 0 => Help::Why("OK uses the heard tone."),
+        _ if item == Item::Tones && heard(app) != 0 => Help::Why("Push uses the heard tone."),
         Some(w) => Help::Why(w),
         None => Help::Note(Some(item.help(!sl.on_channel()))),
     };

@@ -49,11 +49,12 @@ pub struct Cx<'a, S: ChannelStore> {
 /// One rule: a screen lists its three most important, in the order they show; what it leaves out first is the
 /// universal (BACK Back, which every screen has), then the least used of its own keys.
 ///
-/// A hint set is fixed text: [`hints!`] packs it into one `&'static str` ("OK|Open|BACK|Back|"), so a screen's `hints`
-/// hands back one pointer and length, not six (ferrite#470). The few sets put together at run time (home's, the
+/// A hint set is fixed text: [`hints!`] packs it into one string ("OK|Open|BACK|Back|" and a [`HINT_END`]), so a screen's
+/// `hints` hands back one pointer (ferrite#470), and choosing between two sets chooses no length (0.5 KB over the
+/// screens). Ferrite Large's shorter words are in it already ([`super::hintplan`]). The few sets put together at run time (home's, the
 /// entry pads') are a [`HintList`] made by the screen's own `hint_list` ([`super::Screen::hints`]).
 #[derive(Clone, Copy, Debug)]
-pub struct Hints(&'static str);
+pub struct Hints(*const u8);
 
 /// A hint set as its pairs.
 #[derive(Clone, Copy, Debug)]
@@ -73,6 +74,14 @@ impl HintList {
         h
     }
 
+    /// The pairs without the last where Ferrite Large's bar has no room for all of them.
+    pub(crate) fn fitted(mut self) -> Self {
+        if super::hintplan::too_wide(self.as_slice()) {
+            self.n -= 1;
+        }
+        self
+    }
+
     pub fn as_slice(&self) -> &[(&'static str, &'static str)] {
         &self.items[..self.n as usize]
     }
@@ -80,6 +89,8 @@ impl HintList {
 
 /// A packed hint set's separator: never in a key or a label.
 pub(crate) const HINT_SEP: u8 = b'|';
+/// A packed hint set's last byte. Not a NUL: the compiler puts C strings in a section of their own, in the fast flash.
+pub(crate) const HINT_END: u8 = 0x7F;
 
 /// The key as [`hints!`] takes it: `LR`, `UD` and `ARROWS` for the arrow glyphs, else the literal.
 #[macro_export]
@@ -149,7 +160,7 @@ macro_rules! hint_pair {
 
 /// The pairs most hint sets share, each packed as one byte (1 to 13): [`hint_pair!`]'s first rules, in order.
 #[cfg_attr(target_os = "none", link_section = ".slow_rodata")]
-static HINT_COMMON: [(&str, &str); 13] = [
+pub(crate) static HINT_COMMON: [(&str, &str); 13] = [
     ("BACK", "Back"),
     ("BACK", "Cancel"),
     ("Knob", "Change"),
@@ -169,25 +180,28 @@ static HINT_COMMON: [(&str, &str); 13] = [
 #[macro_export]
 macro_rules! hints {
     ($($k:tt $l:tt),+ $(,)?) => {
-        $crate::screens::Hints::packed(const { $crate::screens::Hints::check(concat!($($crate::hint_pair!($k $l)),+)) })
+        const {
+            use $crate::screens::hintplan::{planned, planned_len};
+            const SET: &str = concat!($($crate::hint_pair!($k $l)),+, '\x7f');
+            const SHOWN: &[u8] = &planned::<{ planned_len(SET) }>(SET);
+            $crate::screens::Hints::check(SHOWN)
+        }
     };
 }
 
 impl Hints {
     /// No hints (the power-off pages; a screen whose set is a [`HintList`]).
-    pub const NONE: Hints = Hints("");
+    #[allow(clippy::useless_concat)] // a string literal with the end byte would read as text the screens draw
+    pub const NONE: Hints = const { Hints::check(concat!('\x7f').as_bytes()) };
 
-    #[inline(always)]
-    pub const fn packed(s: &'static str) -> Self {
-        Hints(s)
-    }
-
-    /// A [`hints!`] set, checked when the build makes it: whole pairs, at most three (KEY-9).
-    pub const fn check(s: &'static str) -> &'static str {
-        let b = s.as_bytes();
+    /// A [`hints!`] set, checked when the build makes it: whole pairs, at most three (KEY-9), and [`HINT_END`] at its end
+    /// and nowhere else ([`Hints::list`] stops there).
+    pub const fn check(b: &'static [u8]) -> Hints {
+        assert!(b[b.len() - 1] == HINT_END);
         let (mut seps, mut pairs) = (0, 0);
         let mut i = 0;
-        while i < b.len() {
+        while i < b.len() - 1 {
+            assert!(b[i] != HINT_END);
             if b[i] == HINT_SEP {
                 seps += 1;
                 if seps % 2 == 0 {
@@ -199,14 +213,21 @@ impl Hints {
             i += 1;
         }
         assert!(seps % 2 == 0 && pairs <= w::HINT_MAX, "at most three hints (KEY-9)");
-        s
+        Hints(b.as_ptr())
     }
 
     /// The pairs, in the order they show.
     #[inline(never)]
     pub fn list(self) -> HintList {
         let mut l = HintList { items: [("", ""); w::HINT_MAX], n: 0 };
-        let mut rest = self.0;
+        // SAFETY: `check` is the only maker: a static string with one end byte, its last.
+        let mut rest = unsafe {
+            let mut n = 0;
+            while *self.0.add(n) != HINT_END {
+                n += 1;
+            }
+            core::str::from_utf8_unchecked(core::slice::from_raw_parts(self.0, n))
+        };
         while let Some(&c) = rest.as_bytes().first() {
             let pair = if let Some(&p) = HINT_COMMON.get((c as usize).wrapping_sub(1)) {
                 rest = &rest[1..];
@@ -455,6 +476,12 @@ impl App {
             || super::qmenu::frozen(self)
     }
 
+    /// DISP-31, SAT-12.1: the pass page under the alarm picker waits as it was when the picker opened: its countdown and
+    /// live values are older than a fresh repaint's until the picker goes.
+    pub fn page_under_waits(&self) -> bool {
+        matches!(self.screen, crate::Screen::Sat(s) if s.picker != 0)
+    }
+
     /// DISP-31: rows (first, end) a fresh repaint can't give back as they were, since they hold the past: the
     /// band scope's waterfall (SCOPE-6, decision 533). The check leaves them out; None on other screens.
     pub fn history_rows(&self) -> Option<(u16, u16)> {
@@ -510,11 +537,26 @@ impl App {
         if !self.dirty(R_SCROLL, (Mix::new().h(&under).h(&y).h(&h).h(&more).h(&top).h(&shown).h(&n).get() & !1) | more as u32) {
             return;
         }
-        if more {
+        // (one that starts or ends elsewhere, a fix giving Zones its Nearby row, starts over too: the rows had their part
+        // of the old one, which stayed at the new one's round corners)
+        let moved = more && prev & 1 != 0 && rows.1 > 0 && (self.drawn.cue.y as i32, self.drawn.cue.h as i32) != (y, h);
+        if more && !moved {
             self.drawn.cue = w::Cue::new(y, h, top, shown, n);
             w::scroll_cue(lcd, self.drawn.cue);
         } else if prev & 1 != 0 {
+            if moved {
+                self.drawn.hash[R_SCROLL] = 0; // drawn again after the rows
+            }
             lcd.fill(w::CUE_X, y, 3, h, BG);
+            // the picked row's colour goes under the cue: the rows are drawn again without it, in this same frame
+            // (`render_all`; the fill left a notch in the row)
+            for h in &mut self.drawn.hash[R_ROW + rows.0..(R_ROW + rows.0 + rows.1).min(R_PAGE)] {
+                if *h > 2 {
+                    *h = 0; // (not a blank one, 1 or 2: `rows_end`)
+                }
+            }
+            self.drawn.hash[super::lists::R_GATE] = 0;
+            self.drawn.cue.h = w::Cue::GONE;
         }
     }
 
@@ -540,6 +582,7 @@ impl App {
         // DISP-31: the scroll cue went with the fill; kept as drawn, the next page's rows drew their part of a cue
         // that wasn't there (the Zones list's cue beside the Zone editor's rows)
         self.drawn.hash[R_SCROLL] = 0;
+        self.drawn.table_end = 0;
         true
     }
 
@@ -772,6 +815,18 @@ impl App {
     /// A channel scan's last hit by name (HOME-4.1); empty for a band scan or a channel without a name.
     pub(crate) fn hit_name(&self, s: u8, live: &LiveAll, store: &impl ChannelStore) -> Buf<16> {
         self.scanned(s, live.slots[s as usize].hit_chan, store).map_or_else(Buf::new, |c| Buf::from(c.name()))
+    }
+
+    /// A scanning card's "last 146.520", or the channel's name (HOME-4.1); without "last " where the name needs its room
+    /// ("last Downtown DCS" ended "DC").
+    pub(crate) fn last_hit(&self, s: u8, live: &LiveAll, store: &impl ChannelStore, b: &mut Buf<16>) {
+        let name = self.hit_name(s, live, store);
+        b.set(if name.len() <= 11 { b"last " } else { b"" });
+        if name.is_empty() {
+            b.push(w::freq3(live.slots[s as usize].last_hit).as_bytes());
+        } else {
+            b.push(name.as_bytes());
+        }
     }
 
     /// SCAN-28 (ferrite#633): the settings a card shows: while a channel scan runs, the channel it is on (its mode,

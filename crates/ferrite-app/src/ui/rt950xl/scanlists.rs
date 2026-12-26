@@ -13,7 +13,9 @@ use ufmt::uwrite;
 pub(super) fn render(this: ScanLists, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let store = cx.store;
     let data = store.data();
-    app.page(lcd, (matches!(this.page, Page::Edit(_)), this.page == Page::Skips));
+    // DISP-31: a preset gone while its page is up takes the rows with it
+    let gone = matches!(this.page, Page::Edit(_)) && data.preset(this.cur.sel as u8).is_none();
+    app.page(lcd, (matches!(this.page, Page::Edit(_)), this.page == Page::Skips, gone));
     if !app.gate((this, data.version())) {
         return;
     }

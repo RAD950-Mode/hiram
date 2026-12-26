@@ -5,7 +5,8 @@
 #
 #   tools/mkffw.sh            # target/ferrite-all-tx.ffw: the RT-950 Pro's transmit build, the RM-08's receive build
 #   tools/mkffw.sh receive    # target/ferrite-all.ffw: both receive builds
-#   RM08=tx tools/mkffw.sh    # target/ferrite-all-tx.ffw with the RM-08's transmit build (dry only, TX-48)
+#   RM08=tx tools/mkffw.sh    # target/ferrite-all-tx.ffw with the RM-08's transmit build (it transmits)
+#   RM08=tx-ui tools/mkffw.sh # the same with the RM-08's screen test build (never transmits, TX-48): never for a user
 #   just update-file [receive]
 #
 # Unsigned (CI signs releases: tools/ffw.py manifest / add-sig, one signature over the manifest). Install with
@@ -21,7 +22,8 @@ esac
 case "${RM08:-rx}" in
     rx) rm=ferrite-rm08 rmkind=rx; tools/mkbinx.sh ;;
     tx) rm=ferrite-rm08-tx rmkind=tx; tools/mkbinx.sh tx ;;
-    *) echo "RM08=rx or RM08=tx" >&2; exit 2 ;;
+    tx-ui) rm=ferrite-rm08-txui rmkind=tx; tools/mkbinx.sh tx-ui ;;
+    *) echo "RM08=rx, RM08=tx or RM08=tx-ui" >&2; exit 2 ;;
 esac
 rt_id=$(python3 tools/ffw.py build-id "target/$rt.bin")
 rm_id=$(python3 tools/ffw.py build-id "target/$rm.bin")

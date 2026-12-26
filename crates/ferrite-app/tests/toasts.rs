@@ -132,7 +132,7 @@ fn scan(dir: &Path, calls: &mut Vec<Call>) {
     for e in std::fs::read_dir(dir).unwrap() {
         let p = e.unwrap().path();
         let name = p.file_name().unwrap().to_string_lossy().to_string();
-        if name == "tests" || name.starts_with("tests") {
+        if name == "tests" || name == "cov" || name.starts_with("tests") {
             continue; // the App's own tests use sample text, not the firmware's toasts
         }
         if p.is_dir() {

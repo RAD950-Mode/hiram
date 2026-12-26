@@ -1038,7 +1038,6 @@ pub async fn task() {
                     }
                 }
             }
-            Either4::First(DspCmd::Beep { .. }) => {} // beeps are the BK4829's (SND-11)
             Either4::Second(None) => {
                 // APRS-56.7: running with no samples: started again from scratch, and counted
                 audio::capture_stop();

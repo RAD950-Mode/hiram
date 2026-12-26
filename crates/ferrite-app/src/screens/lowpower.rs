@@ -48,6 +48,7 @@ const BLOCKS: i32 = 8;
 fn filled_tag(lcd: &mut impl Panel, x_right: i32, baseline: i32, s: &[u8], c: u16) {
     let wd = ferrite_ui::gfx::text4_width(s, &TITLE) + 12;
     let y = baseline - 16;
+    let _tag = w::over_screen(); // its own ground on the page's black
     w::field(lcd, x_right - wd, wd, y, y + 20, baseline, s, &w::st(&TITLE, LP_BLACK, c, Align::Center));
 }
 

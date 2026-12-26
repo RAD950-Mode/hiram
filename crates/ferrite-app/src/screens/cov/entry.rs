@@ -67,7 +67,7 @@ fn aprs_frequency_setting() {
     t.shows("APRS frequency, MHz");
     t.shows("64-300, 430-440 MHz"); // APRS-15.4
     t.shows("144.390");
-    t.reads("hints \"#\" \"Region default\" \"OK\" \"Go\"");
+    t.reads("hints \"#\" \"Region default\" \"OK\" \"Go\" \"BACK\" \"Back\"");
     t.tap(Key::Hash);
     assert!(t.toast().starts_with("Region default / "), "{}", t.toast());
     assert_ne!(t.name(), "Frequency entry");

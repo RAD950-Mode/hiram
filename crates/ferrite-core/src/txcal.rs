@@ -228,13 +228,24 @@ impl TxCal {
     /// The RM-08's factory UHF rows hold 9 points (400-480 MHz; bench radio, Dec 15, 2026), the RT-950's 13 (to
     /// 520): the check covers the points its sector has, and `dac` refuses an uncalibrated (0x00) point by itself.
     const UHF_POINTS: usize = if crate::model::MODEL.id == 2 { 9 } else { 13 };
-    const ROWS: [(u8, usize, usize, usize); 4] = [(0, 0x10 * UHF, 0x40, Self::UHF_POINTS), (1, 0x10 * VHF, 0x40, 16), (2, 0x10 * R200, 0x40, 12), (3, 0x190, 0x10, 12)];
+    const HF_POINTS: usize = 12;
+    const ROWS: [(u8, usize, usize, usize); 4] = [(0, 0x10 * UHF, 0x40, Self::UHF_POINTS), (1, 0x10 * VHF, 0x40, 16), (2, 0x10 * R200, 0x40, 12), (3, 0x190, 0x10, Self::HF_POINTS)];
+
+    /// CAL-6.2: an 0xFF in this High row is the factory's full drive, not an erased entry: on the RM-08, when the row has
+    /// a real entry too. An RM-08's factory UHF High row read FF FF E9 EB EB EE FF FF FF with good Mid and Low rows (Dec
+    /// 23, 2026). It keys with the table's value, as its stock does (0x0801F640 has no check). The RT-950 Pro: a fault.
+    fn full_drive(high: &[u8]) -> bool {
+        OWN_GAIN && high.iter().any(|&v| v != 0 && v != 0xFF)
+    }
 
     /// CAL-6.1, CAL-20.4: each row's first curve fault: the fault ([`Fault::PaCurve`], an erased or unprogrammed
     /// byte; [`Fault::LevelOrder`], Low not below High), the entry and the level (0 Low, 1 Mid, 2 High; 0 for the
     /// order).
     fn row_fault(b: &[u8; READ_LEN], base: usize, step: usize, n: usize) -> Option<(Fault, u8, u8)> {
-        let at = |lvl: usize, i: usize| b[base + step * (2 - lvl) + i];
+        let at = |lvl: usize, i: usize| match b[base + step * (2 - lvl) + i] {
+            0xFF if lvl == 2 && Self::full_drive(&b[base..base + n]) => 0xFE, // passes the checks below
+            v => v,
+        };
         for i in 0..n {
             for lvl in 0..3 {
                 let v = at(lvl, i);
@@ -337,7 +348,7 @@ impl TxCal {
     /// 64-130 MHz (stock falls back to High VHF entry 0) and 560 MHz up (stock reads past the UHF row); `txplan`
     /// refuses those first, and the lookup refuses them too. None also for an entry the factory left unprogrammed
     /// (0x00 or 0xFF, CAL-10): both radios' 200-300 MHz rows end at 260 MHz (entries 13-15 0xFF, which stock would
-    /// send to the DAC as full drive) and their UHF rows at 520 MHz.
+    /// send to the DAC as full drive) and their UHF rows at 520 MHz. The RM-08's High 0xFF goes as it is (CAL-6.2).
     pub fn dac(&self, f: Freq10, power: u8) -> Option<u8> {
         let level = 2 - band_power(f, power).min(2) as usize; // stock's order: 0 is High
         let mhz = f / 100_000;
@@ -351,7 +362,7 @@ impl TxCal {
             200..=299 => p[R200][(((mhz - 200) / 5) as usize).min(15)],
             130..=199 => p[VHF][(((mhz - 130) / 3) as usize).min(15)],
             18..=63 => {
-                let idx = (((mhz - 15) / 5) as usize).min(11);
+                let idx = hf_entry(mhz);
                 #[cfg(feature = "flavour-hiram")]
                 if level == 1 {
                     self.hf[1][idx].min(self.hf[0][idx])
@@ -364,7 +375,34 @@ impl TxCal {
             // Below 18 MHz and 64-130 MHz: stock takes entry 0 of the High VHF row whatever the level; refused here.
             _ => return None,
         };
-        (v != 0 && v != 0xFF).then_some(v)
+        // CAL-6.2: the RM-08's High 0xFF is full drive on the points its rows have, unless the row failed its check
+        let full = OWN_GAIN
+            && level == 0
+            && match mhz {
+                400.. => mhz < 400 + 10 * Self::UHF_POINTS as u32 && self.bad & 1 == 0,
+                130..=199 => self.bad & 2 == 0,
+                18..=63 => hf_entry(mhz) < Self::HF_POINTS && self.bad & 8 == 0,
+                _ => false,
+            };
+        (v != 0 && (v != 0xFF || full)).then_some(v)
+    }
+}
+
+/// The HF rows' entry for a frequency in MHz (18-63; the callers refuse the rest). The RT-950 Pro: one each 5 MHz from
+/// 15, as its stock. The RM-08: its stock's own order (V0.14 and V0.15, 0x0801F6FE): up to 23 MHz entry 0, then one a
+/// MHz to 31, 32-39 entry 9, and one each 10 MHz from 40 at entry 10. Read in the RT-950's order, High was an 0xFF
+/// meant for another band on 15 to 6 m, and Mid on 15 and 6 m far below stock's.
+const fn hf_entry(mhz: u32) -> usize {
+    if !OWN_GAIN {
+        let i = mhz.saturating_sub(15) / 5;
+        return if i > 11 { 11 } else { i as usize };
+    }
+    match mhz {
+        0..=23 => 0,
+        24..=31 => mhz as usize - 23,
+        32..=39 => 9,
+        40..=99 => 10 + (mhz as usize - 40) / 10,
+        _ => 15,
     }
 }
 
@@ -384,6 +422,7 @@ impl TxCal {
         // the entry as the PA drive's lookup takes it; below 400 MHz the VHF row (the RM-08 keys nowhere else)
         let (half, i) = match mhz {
             400.. => (0, (((mhz - 400) / 10) as usize).min(15)),
+            ..=63 => (8, hf_entry(mhz)),
             _ => (8, (((mhz.saturating_sub(130)) / 3) as usize).min(15)),
         };
         let step = (g[half + i / 2] >> (4 * (i % 2))) & 0x0F;
@@ -575,6 +614,84 @@ mod tests {
         for p in 0..=2 {
             assert_eq!(c.keyed_retune(mhz(436), Region::Us, false, p), Ok(()), "level {p}");
         }
+    }
+
+    /// CAL-6.2: an RM-08's own factory rows (Dec 23, 2026): UHF High 0xFF at 400-419 and 460-489 MHz, where the tuning
+    /// ran out of drive. The whole band was locked at every level; now it keys with the table's values, 0xFF too.
+    /// On the RT-950 Pro an 0xFF still locks the band, as does a High row of nothing else, or an 0xFF in Mid or Low.
+    #[test]
+    fn full_drive_in_the_high_row() {
+        let mut b = sector(GAUGE_DEFAULT);
+        b[0x10 * UHF..][..16].copy_from_slice(&[0xFF, 0xFF, 0xE9, 0xEB, 0xEB, 0xEE, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0]);
+        b[0x40 + 0x10 * UHF..][..16].copy_from_slice(&[0xC8, 0xC8, 0xC8, 0xC8, 0xC8, 0xC8, 0xC8, 0xC8, 0xC8, 0, 0, 0, 0, 0, 0, 0]);
+        b[0x80 + 0x10 * UHF..][..16].copy_from_slice(&[0x4B, 0x4B, 0x4B, 0x4B, 0x4B, 0x4B, 0x4B, 0x4B, 0x4B, 0, 0, 0, 0, 0, 0, 0]);
+        let c = TxCal::read(&b).expect("valid");
+        if !OWN_GAIN {
+            assert_eq!(c.locked_rows(), 1, "the RT-950 Pro: as before");
+            return;
+        }
+        assert_eq!((c.locked_rows(), TxCal::curve_fault_at(&b)), (0, None));
+        let high = |f| c.pa(mhz(f), 2);
+        assert_eq!([401, 425, 435, 445, 455, 465, 485].map(high), [0xFF, 0xE9, 0xEB, 0xEB, 0xEE, 0xFF, 0xFF].map(Ok));
+        assert_eq!((c.pa(mhz(465), 1), c.pa(mhz(465), 0)), (Ok(0xC8), Ok(0x4B)));
+        assert_eq!(c.pa(mhz(495), 2), Err(crate::txplan::Refusal::NotCalibrated), "past the row's points");
+        let mut e = b;
+        e[0x10 * UHF + 9] = 0xFF;
+        assert_eq!(TxCal::read(&e).unwrap().pa(mhz(495), 2), Err(crate::txplan::Refusal::NotCalibrated), "0xFF past them");
+        let mut e = b;
+        e[0x10 * UHF..][..9].fill(0xFF);
+        assert_eq!(TxCal::read(&e).map(|c| c.locked_rows()), Ok(1), "an erased High row");
+        assert_eq!(TxCal::read(&e).unwrap().dac(mhz(435), 2), None);
+        assert_eq!(TxCal::curve_fault_at(&e), Some((Fault::PaCurve, [0, 0, 2])));
+        for (at, lvl) in [(0x40, 1), (0x80, 0)] {
+            let mut e = b;
+            e[at + 0x10 * UHF + 4] = 0xFF;
+            assert_eq!(TxCal::curve_fault_at(&e), Some((Fault::PaCurve, [0, 4, lvl])), "0xFF below High");
+        }
+        let mut e = b;
+        e[0x10 * UHF + 3] = 0;
+        assert_eq!(TxCal::read(&e).map(|c| c.locked_rows()), Ok(1), "a 0 is still a hole");
+    }
+
+    /// TX-7, CAL-6.2: the RM-08's HF rows in its own stock's order, the values two radios' factory sectors hold; High's
+    /// 0xFF is full drive only on the entries stock reads it for. Entry by entry, as stock's 0x0801F640 picks them.
+    #[test]
+    fn rm08_hf_rows_in_stocks_order() {
+        if !OWN_GAIN {
+            assert_eq!([18, 21, 28, 52, 63].map(hf_entry), [0, 1, 2, 7, 9], "the RT-950 Pro: 5 MHz a step");
+            return;
+        }
+        assert_eq!([18, 23, 24, 27, 29, 31, 32, 39, 40, 50, 54, 63].map(hf_entry), [0, 0, 1, 4, 6, 8, 9, 9, 10, 11, 11, 12]);
+        let mut b = sector(GAUGE_DEFAULT);
+        b[0x190..0x1A0].copy_from_slice(&[0xB4, 0xFF, 0xFF, 0xFF, 0x82, 0xFF, 0x8C, 0xFF, 0xFF, 0xFF, 0xFF, 0x7D, 0xB4, 0xB4, 0xB4, 0xB4]);
+        b[0x1A0..0x1B0].copy_from_slice(&[0x96, 0x4F, 0x4F, 0x4F, 0x4F, 0x4F, 0x4F, 0x4E, 0x4E, 0x4D, 0x96, 0x96, 0x96, 0x96, 0x96, 0x96]);
+        b[0x1B0..0x1C0].copy_from_slice(&[0x3F, 0x45, 0x45, 0x45, 0x45, 0x45, 0x45, 0x47, 0x47, 0x47, 0x46, 0x46, 0x46, 0x46, 0x46, 0x46]);
+        let c = TxCal::read(&b).expect("valid");
+        assert_eq!((c.locked_rows(), TxCal::curve_fault_at(&b)), (0, None));
+        for (f, high, mid, low) in [
+            (18, 0xB4, 0x96, 0x3F),
+            (21, 0xB4, 0x96, 0x3F),
+            (24, 0xFF, 0x4F, 0x45),
+            (27, 0x82, 0x4F, 0x45),
+            (28, 0xFF, 0x4F, 0x45),
+            (29, 0x8C, 0x4F, 0x45),
+            (50, 0x7D, 0x96, 0x46),
+            (53, 0x7D, 0x96, 0x46),
+        ] {
+            assert_eq!([2, 1, 0].map(|p| c.pa(mhz(f), p)), [high, mid, low].map(Ok), "{f} MHz");
+        }
+        let mut e = b;
+        e[0x190 + 12] = 0xFF; // past the checked points: an erased entry, never full drive
+        assert_eq!(TxCal::read(&e).unwrap().pa(mhz(62), 2), Err(crate::txplan::Refusal::NotCalibrated));
+        let mut e = b;
+        e[0x190..0x190 + 12].fill(0xFF);
+        assert_eq!(TxCal::read(&e).unwrap().pa(mhz(28), 2), Err(crate::txplan::Refusal::Locked), "an erased High row");
+        let mut e = c;
+        if let Some(g) = e.gain.get_mut(0) {
+            *g = [0; 16];
+            g[8 + 5 / 2] = 3 << 4; // entry 5, 28 MHz: gain step 3
+        }
+        assert_eq!((e.bias(mhz(28), 2), e.bias(mhz(27), 2)), (GAIN_STEPS[3] | 0x40, GAIN_STEPS[0] | 0x40), "the gain by the same entry");
     }
 
     /// SAT-8.1: Doppler moves the uplink a few kHz either way over a pass: every step inside the band goes.
@@ -845,7 +962,7 @@ mod tests {
         assert_eq!(c.dac(mhz(446), 1), at(1, UHF, 4), "UHF entry (446-400)/10 = 4, Mid");
         assert_eq!(c.dac(mhz(190), 2), at(0, VHF, 15), "175-200 MHz: entry 15");
         assert_eq!(c.dac(mhz(223) + 50_000, 2), at(2, R200, 4), "1.25 m: High chosen keys Low (CAL-14, TX-9)");
-        assert_eq!(c.dac(mhz(28) + 40_000, 2), Some(hf_curve(0, 2)), "10 m: HF entry (28-15)/5 = 2");
+        assert_eq!(c.dac(mhz(28) + 40_000, 2), Some(hf_curve(0, if OWN_GAIN { 5 } else { 2 })), "10 m: HF entry (28-15)/5 = 2; the RM-08 28-23 = 5");
         assert_eq!(c.dac(mhz(290), 2), at(2, R200, 15), "280-300: the (Low) row's last entry, not the next row");
         assert_eq!(c.dac(mhz(559), 2), at(0, UHF, 15), "the UHF row's last entry");
         assert_eq!(c.dac(mhz(355), 2), at(0, R350, 1), "350-400: entry (355-350)/5 = 1");

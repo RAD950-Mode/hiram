@@ -218,12 +218,29 @@ fn text_rows_part(line: &mut [u16], lut: &[u16; 16], s: &[u8], f: &Font4, (x, x0
     }
 }
 
+/// LINK-80.1: a viewer has the primitive as a command, then it is drawn on the panel with the viewer's copy off.
+macro_rules! teed {
+    ($s:ident, $r:ident => $cmd:expr, $again:expr) => {
+        #[cfg(feature = "tee")]
+        if let Some($r) = $s.tee() {
+            $cmd;
+            $s.tee_mute(true);
+            let v = $again;
+            $s.tee_mute(false);
+            return v;
+        }
+    };
+}
+
 pub trait Gfx: Panel {
     #[cfg_attr(target_os = "none", optimize(speed))] // a hot loop, kept out of the outliner (ferrite#765)
+    #[cfg_attr(feature = "clipcheck", track_caller)]
     fn fill(&mut self, mut x: i32, mut y: i32, mut w: i32, mut h: i32, c: u16) {
+        overlap_at!();
         if let Some(r) = self.rec() {
             return r.fill(x, y, w, h, c); // DISP-29
         }
+        teed!(self, r => r.fill(x, y, w, h, c), self.fill(x, y, w, h, c));
         if w > 2 && h > 2 && crate::theme::outlined(c) {
             // DISP-18: night red draws a dim fill as a red outline, black inside
             self.fill(x + 1, y + 1, w - 2, h - 2, BLACK);
@@ -253,6 +270,7 @@ pub trait Gfx: Panel {
     }
 
     /// 1 px outline.
+    #[cfg_attr(feature = "clipcheck", track_caller)]
     fn frame(&mut self, x: i32, y: i32, w: i32, h: i32, c: u16) {
         self.fill(x, y, w, 1, c);
         self.fill(x, y + h - 1, w, 1, c);
@@ -261,10 +279,13 @@ pub trait Gfx: Panel {
     }
 
     /// Rounded 1 px outline, corner radius r (0 = square).
+    #[cfg_attr(feature = "clipcheck", track_caller)]
     fn frame_r(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u16) {
+        overlap_at!();
         if let Some(rec) = self.rec() {
             return rec.rounded(true, x, y, w, h, r, c); // DISP-29
         }
+        teed!(self, t => t.rounded(true, x, y, w, h, r, c), self.frame_r(x, y, w, h, r, c));
         if r <= 0 || w < 2 * r + 2 || h < 2 * r + 2 {
             return self.frame(x, y, w, h, c);
         }
@@ -292,10 +313,13 @@ pub trait Gfx: Panel {
     }
 
     /// Filled rectangle with rounded corners (radius r).
+    #[cfg_attr(feature = "clipcheck", track_caller)]
     fn fill_r(&mut self, x: i32, y: i32, w: i32, h: i32, r: i32, c: u16) {
+        overlap_at!();
         if let Some(rec) = self.rec() {
             return rec.rounded(false, x, y, w, h, r, c); // DISP-29
         }
+        teed!(self, t => t.rounded(false, x, y, w, h, r, c), self.fill_r(x, y, w, h, r, c));
         if w > 2 && h > 2 && crate::theme::outlined(c) {
             // DISP-18: an empty meter segment or a track in night red: a red outline, black inside
             self.fill_r(x + 1, y + 1, w - 2, h - 2, (r - 1).max(0), BLACK);
@@ -324,6 +348,7 @@ pub trait Gfx: Panel {
     }
 
     /// A filled triangle pointing up, down, left or right (dir 0-3), centred in a size x size box.
+    #[cfg_attr(feature = "clipcheck", track_caller)]
     fn tri(&mut self, x: i32, y: i32, size: i32, dir: u8, c: u16) {
         let h = size / 2 + 1; // height; the base is 2h - 1 wide
         let o = (size - h) / 2;
@@ -337,6 +362,7 @@ pub trait Gfx: Panel {
     }
 
     /// 1 px line (icons: the envelope's flap).
+    #[cfg_attr(feature = "clipcheck", track_caller)]
     fn line(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, c: u16) {
         let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
         let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
@@ -360,6 +386,7 @@ pub trait Gfx: Panel {
 
     /// 4-bit text (UTF-8; characters the font lacks show '?'). x is the pen start, baseline the baseline.
     /// Paints the whole line box, ink blended over bg, so redrawing a value needs no clear. Returns the advance.
+    #[cfg_attr(feature = "clipcheck", track_caller)]
     fn text4(&mut self, x: i32, baseline: i32, s: &[u8], f: &'static Font4, fg: u16, bg: u16) -> i32 {
         let top = baseline - f.ascent as i32;
         self.text4_rows(x, baseline, s, f, fg, bg, top, top + f.line_h as i32)
@@ -367,6 +394,7 @@ pub trait Gfx: Panel {
 
     /// [`Gfx::text4`] painting only the rows of the line box inside `y0..y1`: a big font's box can overlap its
     /// neighbours.
+    #[cfg_attr(feature = "clipcheck", track_caller)]
     fn text4_rows(&mut self, x: i32, baseline: i32, s: &[u8], f: &'static Font4, fg: u16, bg: u16, y0: i32, y1: i32) -> i32 {
         self.text4_rows_at(x, baseline, s, f, fg, bg, y0, y1, &mut RleAt::default())
     }
@@ -374,6 +402,7 @@ pub trait Gfx: Panel {
     /// [`Gfx::text4_rows`] continuing a run-length font's glyphs from `at` (a band below the last one drawn).
     #[allow(clippy::too_many_arguments)]
     #[doc(hidden)]
+    #[cfg_attr(feature = "clipcheck", track_caller)]
     fn text4_rows_at(&mut self, x: i32, baseline: i32, s: &[u8], f: &'static Font4, fg: u16, bg: u16, y0: i32, y1: i32, at: &mut RleAt) -> i32 {
         let f = crate::names::usable(f); // UPD-31: a name font without its SPI part draws in UI_15B
         let w = text4_width(s, f);
@@ -381,10 +410,12 @@ pub trait Gfx: Panel {
         if !s.is_empty() && (x < 0 || x + w > W) {
             crate::clipcheck::note("screen", s, W - x.max(0), w);
         }
+        overlap_at!();
         if let Some(r) = self.rec() {
             r.text(x, baseline, s, f, fg, bg, y0, y1); // DISP-29
             return w;
         }
+        teed!(self, r => r.text(x, baseline, s, f, fg, bg, y0, y1), self.text4_rows_at(x, baseline, s, f, fg, bg, y0, y1, at));
         let top = baseline - f.ascent as i32;
         let (x0, x1) = (x.max(0), (x + w).min(W));
         let (r0, r1) = self.rows();
@@ -427,6 +458,7 @@ pub trait Gfx: Panel {
     }
 
     /// Left draws from x, Right ends at x, Center centres the visible ink on x.
+    #[cfg_attr(feature = "clipcheck", track_caller)]
     fn text4_aligned(&mut self, x: i32, baseline: i32, align: Align, s: &[u8], f: &'static Font4, fg: u16, bg: u16) -> i32 {
         let w = text4_width(s, f);
         let x = match align {
@@ -440,19 +472,36 @@ pub trait Gfx: Panel {
     /// APRS-3.3 (ferrite#593): an APRS symbol's icon (16x16, from its SPI part) at x, y in `c` over `bg`, as a mask is
     /// drawn (themed, blended). Nothing when there is none ([`crate::aprs_sym::read`]); the caller checks
     /// [`crate::aprs_sym::has`] first to choose its text tag instead.
+    #[cfg_attr(feature = "clipcheck", track_caller)]
     fn sym_icon(&mut self, x: i32, y: i32, alternate: bool, code: u8, c: u16, bg: u16) {
+        overlap_at!();
         if let Some(r) = self.rec() {
             return r.icon(x, y, alternate, code, c, bg); // DISP-29
         }
+        teed!(self, r => r.icon(x, y, alternate, code, c, bg), self.sym_icon(x, y, alternate, code, c, bg));
         sym_icon_now(self, x, y, alternate, code, c, bg);
+    }
+
+    /// A 1 px circle about (x, y), radius r (the map's rings, APRS-60).
+    #[cfg_attr(feature = "clipcheck", track_caller)]
+    fn circle(&mut self, x: i32, y: i32, r: i32, c: u16) {
+        overlap_at!();
+        if let Some(rec) = self.rec() {
+            return rec.circle(x, y, r, c); // DISP-29
+        }
+        teed!(self, t => t.circle(x, y, r, c), self.circle(x, y, r, c));
+        circle_now(self, x, y, r, c);
     }
 
     /// m1 in c1 over bg, then optionally m2 in c2 over that (the logo is a ring mask plus a windings mask, the
     /// same size). Masks decode a row at a time, plain or run-length encoded, straight into the panel.
+    #[cfg_attr(feature = "clipcheck", track_caller)]
     fn mask4(&mut self, x: i32, y: i32, m1: &'static Mask4, c1: u16, m2: Option<(&'static Mask4, u16)>, bg: u16) {
+        overlap_at!();
         if let Some(r) = self.rec() {
             return r.mask(x, y, m1, c1, m2, bg); // DISP-29
         }
+        teed!(self, r => r.mask(x, y, m1, c1, m2, bg), self.mask4(x, y, m1, c1, m2, bg));
         let (w, h) = (m1.w as i32, m1.h as i32);
         let (x0, x1) = (x.max(0), (x + w).min(W));
         let (y0, y1) = (y.max(0), (y + h).min(H));
@@ -503,13 +552,46 @@ pub trait Gfx: Panel {
 
 impl<P: Panel + ?Sized> Gfx for P {}
 
+/// [`Gfx::circle`]'s drawing: the midpoint walk, sums only (a root per row, again for every band, was most of the map's
+/// drawing time), each octant's point where the panel keeps its row.
+#[inline(never)]
+fn circle_now(p: &mut (impl Panel + ?Sized), x: i32, y: i32, r: i32, c: u16) {
+    if p.text_only() {
+        return; // LINK-19.5: too thin for the readback
+    }
+    let (r0, r1) = p.rows();
+    let (mut a, mut b, mut e) = (r, 0, 1 - r);
+    while b <= a {
+        for (dx, dy) in [(a, b), (b, a)] {
+            for row in [y - dy, y + dy] {
+                if row >= r0 && row < r1 {
+                    p.fill(x - dx, row, 1, 1, c);
+                    p.fill(x + dx, row, 1, 1, c);
+                }
+            }
+        }
+        b += 1;
+        if e < 0 {
+            e += 2 * b + 1;
+        } else {
+            a -= 1;
+            e += 2 * (b - a) + 1;
+        }
+    }
+}
+
 /// [`Gfx::sym_icon`]'s drawing: one copy (not one per panel type).
 #[inline(never)]
 fn sym_icon_now(p: &mut (impl Panel + ?Sized), x: i32, y: i32, alternate: bool, code: u8, c: u16, bg: u16) {
     let mut px = [0u8; crate::aprs_sym::ICON];
-    if !crate::aprs_sym::read(alternate, code, &mut px) {
-        return;
+    if crate::aprs_sym::read(alternate, code, &mut px) {
+        sym_icon_px(p, x, y, &px, c, bg);
     }
+}
+
+/// An icon's pixels drawn.
+#[inline]
+pub(crate) fn sym_icon_px(p: &mut (impl Panel + ?Sized), x: i32, y: i32, px: &[u8; crate::aprs_sym::ICON], c: u16, bg: u16) {
     let n = crate::aprs_sym::SIZE;
     let (x0, x1) = (x.max(0), (x + n).min(W));
     let (y0, y1) = (y.max(0), (y + n).min(H));
@@ -521,7 +603,7 @@ fn sym_icon_now(p: &mut (impl Panel + ?Sized), x: i32, y: i32, alternate: bool, 
     let bg = crate::theme::map_bg(bg);
     let c = crate::theme::ink_on(crate::theme::map(c), bg);
     #[cfg(feature = "contrast")]
-    crate::contrast::note(crate::contrast::Kind::Icon, &[b'(', code, b')'], x, y, given, (c, bg));
+    crate::contrast::note(crate::contrast::Kind::Icon, b"(symbol)", x, y, given, (c, bg));
     let mut lut = [0u16; 16];
     for (a, v) in lut.iter_mut().enumerate() {
         *v = blend(bg, c, a as u8);

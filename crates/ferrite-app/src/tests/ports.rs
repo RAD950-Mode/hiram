@@ -241,10 +241,18 @@ fn bluetooth_goes_quiet() {
     for rate in ferrite_core::link::RATES.into_iter().filter(|&x| x != 115_200) {
         assert_eq!(r.ask(Port::Bt, msg::BAUD, &rate.to_le_bytes()), Status::Refused as u8, "{rate}: not a module rate");
     }
-    assert_eq!(r.ask(Port::Bt, msg::BAUD, &115_200u32.to_le_bytes()), 0, "the unlocked rate");
-    assert_eq!((r.p.take_bt_baud(), r.p.take_baud()), (Some(115_200), None), "Bluetooth's alone");
-    assert_eq!(r.ask(Port::Bt, msg::BAUD, &9_600u32.to_le_bytes()), 0, "back to the resting rate");
-    assert_eq!(r.p.take_bt_baud(), Some(9_600));
+    if ferrite_core::model::BT_ONE_RATE {
+        // LINK-36.2: the RM-08's module has no unlock: refused, so a host never writes the BT513's to it
+        for rate in ferrite_core::link::BT_RATES {
+            assert_eq!(r.ask(Port::Bt, msg::BAUD, &rate.to_le_bytes()), Status::Refused as u8, "{rate}");
+        }
+        assert_eq!((r.p.take_bt_baud(), r.p.take_baud()), (None, None));
+    } else {
+        assert_eq!(r.ask(Port::Bt, msg::BAUD, &115_200u32.to_le_bytes()), 0, "the unlocked rate");
+        assert_eq!((r.p.take_bt_baud(), r.p.take_baud()), (Some(115_200), None), "Bluetooth's alone");
+        assert_eq!(r.ask(Port::Bt, msg::BAUD, &9_600u32.to_le_bytes()), 0, "back to the resting rate");
+        assert_eq!(r.p.take_bt_baud(), Some(9_600));
+    }
     let h = r.p.bt_hellos();
     assert_eq!(r.ask(Port::Bt, msg::HELLO, &[2, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
     assert_eq!(r.p.bt_hellos(), h.wrapping_add(1), "the proof a new rate holds");
@@ -1562,4 +1570,72 @@ fn hybrid_mode_ends_with_its_session() {
         r.poll(); // 11 s, nothing from the cable
     }
     assert!(!r.app.frames_on(), "the session went quiet: Hybrid mode ended");
+}
+
+/// LINK-80.1: the RM-08's screen over Bluetooth: once its session subscribes to the Live View, the mirror's bytes come
+/// in order as `SCREEN` events, the first marked as the start; none before, none without room for an answer beside
+/// them, none after the subscription ends. A new subscription starts over, a renewed one doesn't.
+#[test]
+fn the_screens_pixels_come_as_events() {
+    use ferrite_core::link::event as ev;
+    struct Full(Out, usize);
+    impl Sink for Full {
+        fn room(&self) -> usize {
+            self.1
+        }
+        fn put(&mut self, b: &[u8]) {
+            self.0.put(b);
+        }
+    }
+    let mut r = Rig::new();
+    let src: Vec<u8> = (0..900u32).map(|i| i as u8).collect();
+    let mut at = 0;
+    let mut get = || {
+        at += 1;
+        src.get(at - 1).copied()
+    };
+    let mut out = Full(Out::default(), 2 * MAX_WIRE);
+    assert!(!r.p.screen(1000, true, &mut get, &mut out), "nobody asked");
+    assert_eq!(r.ask_any(Port::Bt, msg::SUBSCRIBE, &[ev::SUB_UI]).0, 0);
+    assert_eq!(r.p.screen_wanted(), (true, false), "the rig's polls built the text one, which took the start");
+    out.1 -= 1;
+    assert!(!r.p.screen(1000, true, &mut get, &mut out), "no room for an answer beside it");
+    out.1 += 1;
+    let mut n = 0;
+    while r.p.screen(1000, n == 0, &mut get, &mut out) {
+        n += 1;
+    }
+    let mut got = Vec::new();
+    let mut flags = Vec::new();
+    for f in out.0 .0.split(|&b| b == 0).filter(|f| !f.is_empty()) {
+        let mut b = f.to_vec();
+        let f = wire::parse(&mut b).unwrap();
+        assert_eq!((f.ty, f.payload[0]), (msg::EVENT, ev::SCREEN));
+        flags.push(f.payload[1]);
+        got.extend_from_slice(&f.payload[2..]);
+    }
+    // LINK-80.1: four on their way at most, until the viewer says what it has, or a second passes
+    // (the rig's own text update is one of them)
+    assert_eq!((n, flags), (3, std::vec![ev::SCREEN_START, 0, 0]));
+    assert!(got == src[..got.len()], "every byte, in order");
+    let mut more = |r: &mut Rig, now| (0..9).take_while(|_| r.p.screen(now, false, &mut || Some(1), &mut out)).count();
+    assert_eq!(more(&mut r, 1999), 0);
+    assert_eq!(more(&mut r, 2000), 4, "unheard for a second");
+    let last = r.p.links[1].event_seq().wrapping_sub(1);
+    assert_eq!(r.ask_any(Port::Bt, msg::SUBSCRIBE, &[ev::SUB_UI, 0, ev::RENEW, last.wrapping_sub(2)]).0, 0);
+    assert_eq!(more(&mut r, 2001), 2, "it has all but two");
+    // LINK-80.2: as pixels, on asking: a start of its own, kept by the renewals that ask the same
+    assert!(!r.p.screen_pixels());
+    assert_eq!(r.ask_any(Port::Bt, msg::SUBSCRIBE, &[ev::SUB_UI, 0, ev::RENEW | ev::PIXELS]).0, 0);
+    assert!(r.p.screen_pixels());
+    let seen = r.p.links[1].event_seq();
+    assert_eq!(r.ask_any(Port::Bt, msg::SUBSCRIBE, &[ev::SUB_UI, 0, ev::RENEW | ev::PIXELS, seen]).0, 0);
+    assert!(r.p.screen_pixels() && !r.p.screen_wanted().1);
+    assert_eq!(r.ask_any(Port::Bt, msg::SUBSCRIBE, &[0]).0, 0);
+    at = 0;
+    let mut get = || {
+        at += 1;
+        src.get(at - 1).copied()
+    };
+    assert!(!r.p.screen(1000, true, &mut get, &mut out) && !r.p.screen_wanted().0, "unsubscribed");
 }

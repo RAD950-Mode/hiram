@@ -89,6 +89,7 @@ pub(super) fn render(this: Scope, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
         let x0 = g as i32 * 40;
         // The group drawn off-screen and sent once (DISP-25): blanking it before the bars flickered on the radio.
         ferrite_ui::canvas::banded(lcd, x0, TOP - 8, 40, gh + 8, BG, |lcd| {
+            let _graph = w::overlap_ok(); // the centre line behind the bars, the squelch line over them
             for (k, &v) in r.iter().enumerate() {
                 let i = a + k;
                 let bx = x0 + k as i32 * bw;
@@ -189,7 +190,8 @@ pub(super) fn render(this: Scope, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
     let d = app.set.scope_dwell.clamp(1, 100);
     let _ = uwrite!(t, "{} bars \u{b7} ", n);
     khz(step as u32, &mut t);
-    let _ = uwrite!(t, " \u{b7} {}.{} ms", d / 10, d % 10);
+    let first = t.as_bytes().len(); // (all of it is wider than the screen: the sweep's timing on a line of its own)
+    let _ = uwrite!(t, "{}.{} ms", d / 10, d % 10);
     if app.set.scope_trig != 0 {
         t.push(" \u{b7} ".as_bytes());
         // "Mon" for Monitor: the whole word doesn't fit beside "60 bars" (SCOPE-2).
@@ -197,7 +199,10 @@ pub(super) fn render(this: Scope, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
     }
     if app.dirty(13, Mix::new().h(&t).get()) {
         lcd.fill(0, INFO_Y, W, w::HINT_Y - INFO_Y, BG);
-        w::wrap(lcd, 8, W - 16, INFO_Y, w::HINT_Y - 1, INFO_Y + BODY_ASC, BODY_STEP, t.as_bytes(), &BODY, SUB, BG);
+        let (a, b) = t.as_bytes().split_at(first);
+        for (i, l) in [a, b].into_iter().enumerate() {
+            lcd.text4(8, INFO_Y + BODY_ASC + i as i32 * BODY_STEP, l, &BODY, SUB, BG);
+        }
     }
 }
 

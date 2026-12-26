@@ -147,13 +147,21 @@ fn near(f: f32, hz: u16, tol: f32) -> bool {
     crate::math::abs(f - hz as f32) < tol
 }
 
-const BINS: usize = 512;
+/// 1 ms bins kept: a header is read when its stop bit ends, 264 ms after its first bit's middle.
+const BINS: usize = 272;
 
-/// Per-frame pixel sums: four channels ([`slot`]) by [`WIDTH`].
-struct Acc {
-    sum: [[u16; WIDTH]; 4],
-    n: [[u8; WIDTH]; 4],
-}
+/// Per-frame pixels: four channels ([`slot`]) by [`WIDTH`], each its samples' levels summed (the high 12 bits) and
+/// how many (the low 4), in one u16: a pixel is 13 samples at the most at 24 kHz (PD90's 532 us, the slant's 1.5 %
+/// with it), and 15 of 255 fit. At a higher rate a pixel is the mean of its first 15. [`Acc::levels`] turns a
+/// channel's sums into its levels where they are.
+///
+/// Robot 36 has no second luma: that channel keeps the even frame's luma (high byte) and R-Y (low) for the odd one.
+struct Acc([[u16; WIDTH]; 4]);
+
+/// A pixel's samples, counted in an [`Acc`]'s low bits.
+const COUNT: u16 = 15;
+/// The second luma's channel; Robot 36's kept even frame.
+const KEEP: usize = 3;
 
 fn slot(c: Chan) -> usize {
     match c {
@@ -165,28 +173,37 @@ fn slot(c: Chan) -> usize {
 }
 
 impl Acc {
-    fn clear(&mut self) {
-        self.sum = [[0; WIDTH]; 4];
-        self.n = [[0; WIDTH]; 4];
+    /// Ready for a frame of `layout`; what Robot 36 keeps stays.
+    fn clear(&mut self, layout: Layout) {
+        let n = if layout == Layout::Robot { KEEP } else { 4 };
+        for c in &mut self.0[..n] {
+            c.fill(0);
+        }
     }
 
-    /// A channel's levels, gaps filled from the left (or the right at the start).
-    fn levels(&self, s: usize, out: &mut [u8; WIDTH]) {
+    /// One sample's level into a pixel.
+    #[inline(always)]
+    fn add(&mut self, s: usize, x: usize, level: u8) {
+        let p = &mut self.0[s][x];
+        if *p & COUNT != COUNT {
+            *p += ((level as u16) << 4) + 1;
+        }
+    }
+
+    /// A channel's sums to its levels, gaps filled from the left (or the right at the start).
+    fn levels(&mut self, s: usize) {
+        let c = &mut self.0[s];
         let mut last = None;
         for x in 0..WIDTH {
-            if self.n[s][x] > 0 {
-                let v = (self.sum[s][x] / self.n[s][x] as u16) as u8;
-                out[x] = v;
+            if let Some(v) = (c[x] >> 4).checked_div(c[x] & COUNT) {
+                c[x] = v;
                 if last.is_none() {
-                    out[..x].fill(v);
+                    c[..x].fill(v);
                 }
                 last = Some(v);
             } else if let Some(v) = last {
-                out[x] = v;
+                c[x] = v;
             }
-        }
-        if last.is_none() {
-            out.fill(0);
         }
     }
 }
@@ -279,9 +296,6 @@ pub struct Decoder {
     vis_at: Option<u32>,
     img: Option<Img>,
     acc: Acc,
-    /// Robot 36: the even frame's luma and R-Y, waiting for the odd one.
-    keep_y: [u8; WIDTH],
-    keep_ry: [u8; WIDTH],
     /// The image last given: its mode and how many lines it had.
     pub last: Option<(&'static Mode, u16, bool)>,
 }
@@ -308,8 +322,6 @@ impl Decoder {
             addr_of_mut!((*p).vis_at).write(None);
             addr_of_mut!((*p).img).write(None);
             addr_of_mut!((*p).acc).write_bytes(0, 1);
-            addr_of_mut!((*p).keep_y).write_bytes(0, 1);
-            addr_of_mut!((*p).keep_ry).write_bytes(0, 1);
             addr_of_mut!((*p).last).write(None);
             slot.assume_init_mut()
         }
@@ -328,9 +340,7 @@ impl Decoder {
             low_run: 0,
             vis_at: None,
             img: None,
-            acc: Acc { sum: [[0; WIDTH]; 4], n: [[0; WIDTH]; 4] },
-            keep_y: [0; WIDTH],
-            keep_ry: [0; WIDTH],
+            acc: Acc([[0; WIDTH]; 4]),
             last: None,
         }
     }
@@ -431,7 +441,7 @@ impl Decoder {
         let period = mode.frame_us() as f32 * per_us;
         let mut img = Img { mode, frame: 0, start, frac: 0.0, period, per_us, seg: 0, seg_start: 0.0, seg_end: 0.0, win: (0.0, 0.0), sync_n: 0, sync_sum: 0.0, t0: start, fit: Fit::default(), missed: 0, hunt: None, sep: (0.0, 0), sep_bad: 0, lost: None, forced: false };
         Self::layout(&mut img);
-        self.acc.clear();
+        self.acc.0.iter_mut().for_each(|c| c.fill(0));
         self.img = Some(img);
         sink.start(mode);
     }
@@ -502,7 +512,7 @@ impl Decoder {
                 i.fit = Fit::default();
                 (i.start, i.frac, i.t0, i.hunt) = (start as u32, start - (start as u32) as f32, start as u32, None);
                 Self::layout(i);
-                self.acc.clear();
+                self.acc.clear(i.mode.layout);
             } else {
                 i.hunt = Some(0);
             }
@@ -535,8 +545,7 @@ impl Decoder {
             let guarded = into_tone && rel >= i.seg_end - SYNC_GUARD_US * i.per_us;
             if x < WIDTH && !guarded {
                 let s = slot(ch);
-                self.acc.sum[s][x] = self.acc.sum[s][x].saturating_add(level(f) as u16);
-                self.acc.n[s][x] = self.acc.n[s][x].saturating_add(1);
+                self.acc.add(s, x, level(f));
             }
         }
         // a mode picked by hand, before it is locked, takes only a true sync (noise reads low); after that, anything
@@ -594,7 +603,7 @@ impl Decoder {
         if i.forced && i.missed >= 3 && i.fit.n < 4.0 && next < i.mode.frames {
             (i.frame, i.hunt, i.missed) = (next, Some(0), 0);
             Self::layout(&mut i);
-            self.acc.clear();
+            self.acc.clear(i.mode.layout);
             self.img = Some(i);
             return;
         }
@@ -607,7 +616,7 @@ impl Decoder {
         if i.missed >= RESYNC_MISSES && known && next < i.mode.frames {
             let due = i.start.wrapping_add((i.frac + i.period) as u32);
             (i.lost, i.hunt, i.missed) = (Some((next, due)), Some(0), RESYNC_MISSES.max(3));
-            self.acc.clear();
+            self.acc.clear(i.mode.layout);
             self.img = Some(i);
             return;
         }
@@ -641,32 +650,36 @@ impl Decoder {
         i.start = i.t0.wrapping_add(whole as i32 as u32);
         i.frac = rel_next - whole;
         Self::layout(&mut i);
-        self.acc.clear();
+        self.acc.clear(i.mode.layout);
         self.img = Some(i);
     }
 
+    /// The frame's lines out. Its sums become its levels where they are (every way on from here clears them).
     fn emit(&mut self, i: &Img, sink: &mut impl Sink) {
-        let mut c = [[0u8; WIDTH]; 4];
-        for (s, out) in c.iter_mut().enumerate() {
-            self.acc.levels(s, out);
+        let layout = i.mode.layout;
+        for s in 0..if layout == Layout::Robot { KEEP } else { 4 } {
+            self.acc.levels(s);
         }
+        let [c0, c1, c2, c3] = &mut self.acc.0;
         let mut px = [0u16; WIDTH];
         let f = i.frame;
-        match i.mode.layout {
+        match layout {
             Layout::Rgb => {
                 for x in 0..WIDTH {
-                    px[x] = rgb565(c[0][x], c[1][x], c[2][x]);
+                    px[x] = rgb565(c0[x] as u8, c1[x] as u8, c2[x] as u8);
                 }
                 sink.line(f, &px);
             }
             Layout::Robot if f.is_multiple_of(2) => {
-                self.keep_y = c[0];
-                self.keep_ry = c[1];
+                for x in 0..WIDTH {
+                    c3[x] = c0[x] << 8 | c1[x];
+                }
             }
             Layout::Robot => {
-                for (y, luma) in [(f - 1, &self.keep_y), (f, &c[0])] {
+                for y in [f - 1, f] {
                     for x in 0..WIDTH {
-                        let (r, g, b) = to_rgb(luma[x], self.keep_ry[x], c[2][x]);
+                        let luma = if y == f { c0[x] } else { c3[x] >> 8 };
+                        let (r, g, b) = to_rgb(luma as u8, c3[x] as u8, c2[x] as u8);
                         px[x] = rgb565(r, g, b);
                     }
                     sink.line(y, &px);
@@ -674,21 +687,20 @@ impl Decoder {
             }
             Layout::Pd => {
                 let lines = i.mode.lines_of(f);
-                if lines.len() == 1 {
+                let one = lines.len() == 1;
+                for y in lines.clone() {
                     for x in 0..WIDTH {
-                        let y = ((c[0][x] as u16 + c[3][x] as u16) / 2) as u8;
-                        let (r, g, b) = to_rgb(y, c[1][x], c[2][x]);
+                        let luma = if one {
+                            (c0[x] + c3[x]) / 2
+                        } else if y == lines.start {
+                            c0[x]
+                        } else {
+                            c3[x]
+                        };
+                        let (r, g, b) = to_rgb(luma as u8, c1[x] as u8, c2[x] as u8);
                         px[x] = rgb565(r, g, b);
                     }
-                    sink.line(lines.start, &px);
-                } else {
-                    for (k, s) in [0usize, 3].into_iter().enumerate() {
-                        for x in 0..WIDTH {
-                            let (r, g, b) = to_rgb(c[s][x], c[1][x], c[2][x]);
-                            px[x] = rgb565(r, g, b);
-                        }
-                        sink.line(lines.start + k as u16, &px);
-                    }
+                    sink.line(y, &px);
                 }
             }
         }
@@ -699,4 +711,32 @@ impl Decoder {
 fn libm_floor(x: f32) -> f32 {
     let t = x as i32 as f32;
     if t > x { t - 1.0 } else { t }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mode::{Seg, MODES};
+
+    /// SSTV-2.2: at 24 kHz a pixel's samples, the widest slant (1.5 %) with them, fit an [`Acc`]'s count and sum.
+    #[test]
+    fn a_pixel_fits_its_sum() {
+        for m in MODES {
+            for s in m.even.iter().chain(m.odd) {
+                if let Seg::Scan(_, us) = *s {
+                    let n = us as f32 * 1.015 * 0.024 / WIDTH as f32;
+                    assert!(n + 1.0 < COUNT as f32, "{}: {n} samples a pixel", m.name);
+                }
+            }
+        }
+        let mut a = Acc([[0; WIDTH]; 4]);
+        for _ in 0..40 {
+            a.add(1, 7, 255);
+        }
+        for v in [10, 20, 31] {
+            a.add(1, 9, v);
+        }
+        a.levels(1);
+        assert_eq!((a.0[1][0], a.0[1][7], a.0[1][8], a.0[1][9], a.0[1][319]), (255, 255, 255, 20, 20));
+    }
 }

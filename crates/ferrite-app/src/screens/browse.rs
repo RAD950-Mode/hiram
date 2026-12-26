@@ -3,7 +3,7 @@
 //! Views are computed, never stored (CHAN-14): All by number, per band (Broadcast is the saved FM stations the
 //! FM screen's OK opens, BCR-31), Recent from the event log, Nearby by distance from the GPS fix (CHAN-15: empty
 //! without one). Channels are read from the store as rows are
-//! drawn; the browser keeps only its position.
+//! drawn; the browser keeps only its position. HF mode's memories (HF-37) are a view of it too, on V/M there.
 //!
 //! Deleting asks first and names the channel (CHAN-13, MENU-23).
 
@@ -25,7 +25,7 @@ use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
 /// The views after the zones: All, five bands, Recent, Nearby.
-const VIEWS: [&str; 8] = ["All", "2 m", "70 cm", "Air", "Marine", "Broadcast", "Recent", "Nearby"];
+const VIEWS: [&str; 9] = ["All", "2 m", "70 cm", "Air", "Marine", "Broadcast", "Recent", "Nearby", "HF memories"];
 const V_ALL: u8 = 1;
 /// The browser's `view` while picking one.
 pub const PICKER: u8 = 255;
@@ -34,7 +34,9 @@ const V_BANDS: u8 = 6;
 pub(crate) const V_BROADCAST: u8 = 6;
 const V_RECENT: u8 = 7;
 const V_NEARBY: u8 = 8;
-use super::zones::NearList;
+/// HF mode's memories (HF-37): every channel below 64 MHz. On V/M in HF mode, not in the picker.
+const V_HF: u8 = 9;
+use super::zones::{NearList, NEAR_MAX};
 /// The band views' edges (CHAN-14: "2 m, 70 cm, air, marine"; BCR-31: broadcast FM, 76-108 MHz, the bands of every
 /// region, BCR-21).
 const BAND_VIEWS: [(Freq10, Freq10); 5] =
@@ -95,8 +97,9 @@ struct ViewOf<'a, S: ChannelStore> {
     hidden: bool,
     /// Nearby's rows (the App's, found when the fix or the records changed).
     near: NearList,
-    /// A band with nothing to show ([`shown`], counted once): no list, so nothing searches every channel for a row (CHAN-29.2).
-    empty: bool,
+    /// `near` holds every row of a band's view or the HF memories ([`count`]): a few among thousands of channels, so nothing
+    /// searches every record for the next row (CHAN-29.2). The indexes are then its rows', as Nearby's.
+    few: bool,
 }
 
 // The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
@@ -106,7 +109,7 @@ use layout::{PICK_ROWS};
 impl<S: ChannelStore> ViewOf<'_, S> {
     fn n(&self) -> u16 {
         match self.view {
-            _ if self.empty => 0,
+            _ if self.few => self.near.n as u16,
             0 => self.store.zone_len(self.zone),
             V_RECENT => (0..RECENT_MAX).take_while(|&r| self.recent(r).is_some()).count() as u16,
             V_NEARBY if self.store.data().fix().is_none() => 0,
@@ -115,22 +118,29 @@ impl<S: ChannelStore> ViewOf<'_, S> {
         }
     }
 
+    /// The frequencies of a band view, or of the HF memories.
+    fn band(&self) -> Option<(Freq10, Freq10)> {
+        match self.view {
+            2..=V_BANDS => Some(BAND_VIEWS[self.view as usize - 2]),
+            V_HF => Some((0, crate::chan::HF_TOP)),
+            _ => None,
+        }
+    }
+
     fn keep(&self, i: u16) -> bool {
-        let band = matches!(self.view, 2..=V_BANDS).then(|| BAND_VIEWS[self.view as usize - 2]);
-        // A hidden channel is left out of the lists unless they show hidden ones; Recent lists what was used.
+        self.few || self.band().is_none() && (self.hidden || self.view == V_RECENT) || self.kept(i).is_some()
+    }
+
+    /// The channel at `i`, if the view lists it. A hidden one is left out unless the lists show them; Recent lists what was
+    /// used. One read for all of it: a pass asks this of every channel (CHAN-29.2).
+    fn kept(&self, i: u16) -> Option<Channel> {
         let all = self.hidden || self.view == V_RECENT;
-        if all && band.is_none() {
-            return true;
-        }
-        // one read for both questions: a pass asks them of every channel (CHAN-29.2)
-        match self.at(i) {
-            Some(c) => band.is_none_or(|(lo, hi)| c.rx >= lo && c.rx < hi) && (all || c.flags & FLAG_HIDDEN == 0),
-            None => band.is_none(),
-        }
+        self.at(i).filter(|c| self.band().is_none_or(|(lo, hi)| c.rx >= lo && c.rx < hi) && (all || c.flags & FLAG_HIDDEN == 0))
     }
 
     fn at(&self, i: u16) -> Option<Channel> {
         match self.view {
+            _ if self.few => self.near.nums().get(i as usize).and_then(|&n| self.store.get(n)),
             0 => self.store.zone_at(self.zone, i),
             V_RECENT => self.recent(i),
             V_NEARBY => self.nearest(i).map(|(c, _)| c),
@@ -164,35 +174,44 @@ pub(crate) fn nearby_view(store: &impl ChannelStore, app: &mut App) -> Browse {
 }
 
 /// BCR-31: the Broadcast view, the saved FM stations, opened by OK on the FM screen.
-pub(crate) fn broadcast_view(store: &impl ChannelStore, hidden: bool) -> Browse {
-    opened(store, V_BROADCAST, hidden)
+pub(crate) fn broadcast_view(store: &impl ChannelStore, app: &mut App) -> Browse {
+    opened(store, V_BROADCAST, app)
 }
 
-fn opened(store: &impl ChannelStore, view: u8, hidden: bool) -> Browse {
-    let mut b = Browse { view, ..Browse::new() };
-    let v = plain_view(store, &b, hidden);
-    b.cur = Cursor::first(v.n(), &|i| v.keep(i));
-    b
+/// HF-37: HF mode's memories, on the one it is tuned to (else the first).
+pub(crate) fn hf_view(store: &impl ChannelStore, app: &mut App) -> Browse {
+    opened(store, V_HF, app)
+}
+
+/// A band's view, or the HF memories, on the channel HF mode is tuned to (HF-37), else the first. It scrolls only when that
+/// one is past the first page.
+fn opened(store: &impl ChannelStore, view: u8, app: &mut App) -> Browse {
+    let b = Browse { view, ..Browse::new() };
+    let cur = count(app, &plain_view(store, &b, app.set.show_hidden));
+    let v = view_of(store, &b, app);
+    Browse { cur: cur.shown(v.n(), ROWS2, &|i| v.keep(i)), ..b }
 }
 
 /// The view `b` shows; Nearby's rows found again first when the fix or the records changed.
 fn view_of<'a, S: ChannelStore>(store: &'a S, b: &Browse, app: &mut App) -> ViewOf<'a, S> {
     let hidden = app.set.show_hidden;
     let near = if b.view == V_NEARBY { app.near_list.fresh(store, hidden) } else { NearList::NONE };
-    let mut v = ViewOf { store, view: b.view, zone: b.zone, hidden, near, empty: false };
-    v.empty = (2..=V_BANDS).contains(&v.view) && shown(app, &v) == 0;
+    let mut v = ViewOf { store, view: b.view, zone: b.zone, hidden, near, few: false };
+    if v.band().is_some() && shown(app, &v) as usize <= NEAR_MAX {
+        (v.near, v.few) = (app.near_list, true);
+    }
     v
 }
 
 /// A view other than Nearby, without the App.
 fn plain_view<'a, S: ChannelStore>(store: &'a S, b: &Browse, hidden: bool) -> ViewOf<'a, S> {
     debug_assert!(b.view != V_NEARBY);
-    ViewOf { store, view: b.view, zone: b.zone, hidden, near: NearList::NONE, empty: false }
+    ViewOf { store, view: b.view, zone: b.zone, hidden, near: NearList::NONE, few: false }
 }
 
 /// The picker's rows: the zones that exist, then the views.
 fn picker_n(store: &impl ChannelStore) -> u16 {
-    store.zones() + VIEWS.len() as u16
+    store.zones() + V_NEARBY as u16
 }
 
 fn picker_keep(store: &impl ChannelStore, i: u16) -> bool {
@@ -228,6 +247,7 @@ impl View for Browse {
         let mut s = self;
         let v = view_of(store, &self, app);
         let ch = if self.view == PICKER { None } else { v.at(self.cur.sel) };
+        let ch = ch.filter(|c| self.view != V_HF || c.is_hf()); // (renumbered or deleted meanwhile)
         match (e.key, e.press, self.mode) {
             (Key::Up | Key::Down, Short | Repeat, _) => return self.knob(app, if e.key == Key::Up { -1 } else { 1 }, store),
             (Key::Left | Key::Right, Short | Repeat, _) => {
@@ -247,10 +267,29 @@ impl View for Browse {
                 let Some(c) = ch else { return };
                 return play(app, c);
             }
+            // HF-37: OK tunes the memory, back in HF mode; V/M and BACK go back as it was; ABC its actions
+            (Key::Menu, Short, Mode::List) if self.view == V_HF => {
+                let Some(c) = ch else { return };
+                return super::hf::recall(app, &c);
+            }
+            (Key::VfoMem | Key::Exit, Short, Mode::List) if self.view == V_HF => return app.back(),
+            (Key::Slot, Short, Mode::List) if self.view == V_HF && ch.is_some() => {
+                if app.chan_only_refuse() {
+                    return; // PIN-5
+                }
+                s.mode = Mode::Actions(0);
+            }
+            // APRS-60: where they are around you, this one picked
+            (Key::Hash, Short, Mode::List) if self.view == V_NEARBY => {
+                let map = ch.map_or(super::map::Map { show: super::map::CHANNELS, ..super::map::Map::new() }, |c| super::map::Map::at_channel(c.num));
+                return app.open_screen(Screen::Map(map));
+            }
             (Key::Menu, Short, Mode::List) if ch.is_some() => s.mode = Mode::Actions(0),
             (Key::Menu, Short, Mode::Actions(a)) => {
                 let Some(c) = ch else { return };
                 match a {
+                    // EDIT-8: an HF memory where it is stored, no slot moved to it (below 18 MHz none can be)
+                    0 if c.hf_mode_only() || self.view == V_HF => return app.open_screen(Screen::ChEdit(super::chedit::ChEdit::stored(c.num))),
                     0 => {
                         copy_to_slot(app, store, &c);
                         return app.open(Dest::ChannelEdit);
@@ -260,9 +299,12 @@ impl View for Browse {
                     3 => (s.mode, s.cur.top) = (Mode::Renumber, c.num),
                     4 => {
                         copy_to_slot(app, store, &c);
+                        if c.hf_mode_only() {
+                            return; // CHAN-26: HF mode's, recalled there; no slot went to it
+                        }
                         let mut h = Buf::<20>::new();
                         let _ = uwrite!(h, "Slot {}", w::LETTERS[app.active as usize] as char);
-                        app.go_home();
+                        app.home_or_hf(); // HF-37
                         return app.show_toast(h.as_bytes(), c.name(), false);
                     }
                     5 => {
@@ -274,7 +316,7 @@ impl View for Browse {
                         // Decision 63: hidden from the lists, unless they show hidden ones.
                         let hide = c.flags & FLAG_HIDDEN == 0;
                         store.data().request(Op::Hide(c.num, hide));
-                        app.toast_t(c.name(), if hide { txt!("hidden from the lists") } else { txt!("shown in the lists") });
+                        app.toast_t(c.name(), if hide { txt!("hidden in lists") } else { txt!("shown in lists") });
                         s.mode = Mode::List;
                     }
                     _ => {
@@ -366,6 +408,8 @@ impl View for Browse {
         match (self.view, self.mode) {
             (PICKER, _) => hints!(UD "Move", "OK" "Open", "BACK" "Back"),
             (V_BROADCAST, Mode::List) => hints!(UD "Move", "OK" "Listen", "BACK" "Views"),
+            (V_HF, Mode::List) => hints!("OK" "Tune", "ABC" "Edit", "BACK" "Back"),
+            (V_NEARBY, Mode::List) => hints!("#" "Map", "OK" "Actions", "BACK" "Views"),
             (_, Mode::List) => hints!(UD "Move", "OK" "Actions", "BACK" "Views"),
             (_, Mode::Actions(_)) => hints!(UD "Move", "OK" "Do it", "BACK" "List"),
             (_, Mode::Move) => hints!("Knob" "Zone", "OK" "Move", "BACK" "Cancel"),
@@ -394,8 +438,17 @@ fn play(app: &mut App, c: Channel) {
     app.show_toast(c.name(), b"", false);
 }
 
+/// The Recent list as shown, for the pages' gates (0 in another view): the front alone stayed the same when two were
+/// used between two frames.
+pub(crate) fn recent_key(store: &impl ChannelStore, view: u8) -> u32 {
+    if view != V_RECENT {
+        return 0;
+    }
+    (0..RECENT_MAX).map_while(|r| store.recent(r)).fold(Mix::new(), |m, n| m.n(n as u32)).get()
+}
+
 /// The active slot onto the channel, at its place in its zone.
-fn copy_to_slot(app: &mut App, store: &impl ChannelStore, c: &Channel) {
+pub(crate) fn copy_to_slot(app: &mut App, store: &impl ChannelStore, c: &Channel) {
     if let Some(pos) = (0..store.zone_len(c.zone)).find(|&i| store.zone_at(c.zone, i).is_some_and(|o| o.num == c.num)) {
         app.set_channel(app.active, c.zone, pos, store);
     }
@@ -405,14 +458,44 @@ fn copy_to_slot(app: &mut App, store: &impl ChannelStore, c: &Channel) {
 /// change (sim/tests/limits.rs: a full radio's 2 m view counted 3986 channels on every redraw).
 fn shown<S: ChannelStore>(app: &mut App, v: &ViewOf<'_, S>) -> u16 {
     let n = v.n();
-    if !((2..=V_BANDS).contains(&v.view) || !v.hidden) {
+    if v.band().is_none() && v.hidden {
         return n;
     }
-    let key = Mix::new().h(&v.view).h(&v.zone).h(&v.store.chan_version()).h(&v.hidden).get() | 1;
-    if app.view_count.0 != key {
-        app.view_count = (key, (0..n).filter(|&i| v.keep(i)).count() as u16);
+    let key = count_key(v);
+    if app.view_count.0 != key || v.band().is_some() && app.near_list.key != key {
+        count(app, v);
     }
     app.view_count.1
+}
+
+fn count_key<S: ChannelStore>(v: &ViewOf<'_, S>) -> u32 {
+    Mix::new().h(&v.view).h(&v.zone).h(&v.store.chan_version()).h(&v.hidden).get() | 1
+}
+
+/// The one pass over a view's records: their count and the first [`NEAR_MAX`] numbers, kept for [`shown`] and [`view_of`]. Returns
+/// the row of the channel HF mode is tuned to, else of the first (HF-37), with the page still at the first.
+#[inline(never)]
+fn count<S: ChannelStore>(app: &mut App, v: &ViewOf<'_, S>) -> Cursor {
+    let key = count_key(v);
+    let mut l = NearList { key, ..NearList::NONE };
+    let (mut n, mut first, mut tuned) = (0, None, None); // (row, index)
+    for (i, c) in (0..v.n()).filter_map(|i| Some((i, v.kept(i)?))) {
+        if let Some(o) = l.nums.get_mut(n as usize) {
+            (*o, l.n) = (c.num, l.n + 1);
+        }
+        first = first.or(Some((n, i)));
+        if c.rx == app.set.hf.freq {
+            tuned = tuned.or(Some((n, i)));
+        }
+        n += 1;
+    }
+    app.view_count = (key, n);
+    if v.band().is_some() {
+        app.near_list = l;
+    }
+    let first = first.unwrap_or((0, 0));
+    let ((row, i), (_, i0)) = (tuned.unwrap_or(first), first);
+    if n as usize <= NEAR_MAX && v.band().is_some() { Cursor { sel: row, top: 0 } } else { Cursor { sel: i, top: i0 } }
 }
 
 /// The band views' channel counts (hidden ones too), in one pass over the records, kept until they change: the
@@ -434,6 +517,20 @@ fn band_counts(app: &mut App, store: &impl ChannelStore) -> [u16; BAND_VIEWS.len
     app.band_counts.1
 }
 
+/// The list with its selection on a row it shows: a channel renumbered, hidden, moved or deleted left it on a record the
+/// view doesn't list, and no row was lit. The nearest after it, else before.
+fn settled<S: ChannelStore>(b: Browse, app: &mut App, v: &ViewOf<'_, S>) -> Browse {
+    let n = v.n();
+    if n == 0 || b.cur.sel < n && v.keep(b.cur.sel) {
+        return b;
+    }
+    let at = b.cur.sel.min(n);
+    let Some(sel) = (at..n).find(|&i| v.keep(i)).or_else(|| (0..at).rev().find(|&i| v.keep(i))) else { return b };
+    let b = Browse { cur: Cursor { sel, ..b.cur }.shown(n, ROWS2, &|i| v.keep(i)), ..b };
+    app.screen = Screen::Browse(b);
+    b
+}
+
 /// After the shared confirm deleted a channel: the list again, its cursor on a channel that still exists.
 pub(crate) fn after_delete(b: Browse, store: &impl ChannelStore, app: &mut App) -> Browse {
     let v = view_of(store, &b, app);
@@ -448,9 +545,8 @@ mod nearby_cost {
     use crate::data::{Data, Fix, Pos};
     use core::cell::Cell;
     use std::boxed::Box;
-    use super::super::zones::NEAR_MAX;
 
-    /// 400 channels, each with a position, and a count of the position lookups.
+    /// 400 channels, every fifth an HF one, each with a position, and a count of the position lookups.
     struct Many {
         fix: Option<Fix>,
         looks: Cell<u32>,
@@ -478,7 +574,7 @@ mod nearby_cost {
             N
         }
         fn get(&self, num: u16) -> Option<Channel> {
-            (num < N).then_some(Channel { num, zone: 0, rx: 14_500_000, name: [b'x'; 16], cfg: crate::slot::DEFAULT_CFG, flags: 0, tones: 0 })
+            (num < N).then_some(Channel { num, zone: 0, rx: if num % 5 == 0 { 2_900_000 + num as u32 } else { 14_500_000 }, name: [b'x'; 16], cfg: crate::slot::DEFAULT_CFG, flags: 0, tones: 0 })
         }
         fn by_number(&self, i: u16) -> Option<Channel> {
             self.get(i)
@@ -490,6 +586,18 @@ mod nearby_cost {
         }
         fn data(&self) -> &dyn Data {
             self
+        }
+    }
+
+    /// HF-37: with more HF memories than a view's list keeps, it opens scrolled only as far as the one tuned needs too.
+    #[test]
+    fn many_hf_memories_open_on_a_full_page() {
+        let s = Many { fix: None, looks: Cell::new(0) };
+        let set = Box::leak(Box::new(crate::settings::Settings::DEFAULT));
+        let mut app = App::new(set, Box::leak(Box::new(crate::screens::alert::AlertInfo::NONE)));
+        for r in [0, 2, ROWS2 - 1, ROWS2, 79] {
+            app.set.hf.freq = 2_900_000 + r as u32 * 5;
+            assert_eq!(hf_view(&s, &mut app).cur, Cursor { sel: r * 5, top: (r + 1).saturating_sub(ROWS2) * 5 }, "memory {r}");
         }
     }
 

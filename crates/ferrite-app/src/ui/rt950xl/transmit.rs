@@ -41,7 +41,7 @@ pub(super) fn render_transmit(this: Transmit, app: &mut App, lcd: &mut impl Pane
     let mut t = Buf::<16>::new();
     mmss(secs, &mut t);
     if app.dirty(2, Mix::new().h(&t).get()) {
-        w::field(lcd, W - 80, 66, y + 2, y + BAR_H, y + BAR_B, t.as_bytes(), const { &w::st(&BODY_B, WHITE, RED, Align::Right) });
+        w::field(lcd, W - 74, 60, y + 2, y + BAR_H, y + BAR_B, t.as_bytes(), const { &w::st(&BODY_B, WHITE, RED, Align::Right) });
     }
     // Slot, VFO/channel and band; what it receives on.
     let f = tx_freq(app, s);
@@ -184,7 +184,7 @@ pub(super) fn render_transmit(this: Transmit, app: &mut App, lcd: &mut impl Pane
             }
             ferrite_ui::canvas::banded(lcd, 6, by, W - 12, bh, BG, |lcd| {
                 lcd.frame_r(6, by, W - 12, bh, 3, LINE);
-                w::badge(lcd, 12, by + 3, o, false, BG);
+                w::badge(lcd, 12, by + 2, o, false, BG);
                 let t = row(app, o);
                 // a long channel name cut on purpose, to the room the state leaves
                 w::field(lcd, 34, W - 108, by + 1, by + bh - 1, by + 17, crate::screens::xl::fit_words(t.as_bytes(), &BODY, W - 108), const { &w::st(&BODY, DIM, BG, Align::Left) });
@@ -214,7 +214,7 @@ pub(super) fn render_refused(this: TxRefused, app: &mut App, lcd: &mut impl Pane
     let fixes = fx.is_some();
     let pw = text4_width(path.as_bytes(), &BODY_B) + 12;
     let below = fixes && pw + 6 + text4_width(name.as_bytes(), &BODY) > DLG_W;
-    let h = 38 + DLG_STEP.0 * n + if m > 0 { DLG_STEP.1 * m + 4 } else { 0 } + if fixes { 26 } else { 0 } + if below { 20 } else { 0 };
+    let h = 38 + DLG_STEP.0 * n + if m > 0 { DLG_STEP.1 * m + 4 } else { 0 } + if fixes { 34 } else { 0 } + if below { 20 } else { 0 };
     let y = (w::SBAR_H + w::HINT_Y) / 2 - 10 - h / 2;
     parts::dialog(lcd, y, h, b"Can't transmit", RED);
     wrap(lcd, DLG_X, DLG_W, y + 45, DLG_STEP.0, n, a.as_bytes(), &BODY, TEXT, SURFACE);
@@ -225,8 +225,8 @@ pub(super) fn render_refused(this: TxRefused, app: &mut App, lcd: &mut impl Pane
     }
     if fixes {
         let wd = parts::path_chip(lcd, DLG_X, ty, path.as_bytes(), SURFACE);
-        let (nx, ny) = if below { (DLG_X, ty + 20) } else { (DLG_X + wd + 6, ty) };
-        lcd.text4_rows(nx, ny + 15, name.as_bytes(), &BODY, TEXT, SURFACE, ny, ny + 20);
+        let (nx, ny) = if below { (DLG_X, ty + 21) } else { (DLG_X + wd + 6, ty) };
+        lcd.text4_rows(nx, ny + parts::PATH_CHIP_B, name.as_bytes(), &BODY, TEXT, SURFACE, ny, ny + 20);
     }
 }
 
@@ -253,7 +253,7 @@ pub(super) fn render_emergency(this: Emergency, app: &mut App, lcd: &mut impl Pa
     let s = left.div_ceil(1000);
     if app.dirty(2, Mix::new().h(&(left / 100)).get()) {
         let dy = bar_extra(if this.aprs { b"APRS frequency: data only".as_slice() } else { b"Emergency frequency" });
-        parts::bar(lcd, DLG_X, y + EM_BAR + dy, DLG_W - EM_SW - 8, 6, left, EMERGENCY_MS, AMBER, SURFACE);
+        parts::bar(lcd, DLG_X, y + EM_BAR + dy, DLG_W - EM_SW - 8, 6, left / 100, EMERGENCY_MS / 100, AMBER, SURFACE);
         let mut b = Buf::<8>::new();
         let _ = uwrite!(b, "{} s", s);
         w::field(lcd, DLG_X + DLG_W - EM_SW, EM_SW, y + EM_S0 + dy, y + EM_S1 + dy, y + EM_SB + dy, b.as_bytes(), const { &w::st(&BODY, SUB, SURFACE, Align::Right) });

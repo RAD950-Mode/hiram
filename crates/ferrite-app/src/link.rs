@@ -159,6 +159,8 @@ pub struct Session {
     pub lz: bool,
     /// Events pushed to this session (LINK-46).
     sub: sub::Sub,
+    /// LINK-84: what it was told of the band scope it runs.
+    scope: scope::Told,
     /// LINK-13.4: the receive audio this session asked for (the cable only; never on by itself, LINK-13.5): 0 none,
     /// 1 the µ-law stream (decision 330), 2 or 3 the bench's raw stream (LINK-13.9); and the blocks' counter.
     audio: u8,
@@ -275,6 +277,7 @@ impl Session {
             lz_free: false,
             lz: false,
             sub: sub::Sub::new(),
+            scope: scope::Told { on: false, seen: 0, at: 0, sig: 0 },
             audio: 0,
             audio_seq: 0,
             ssb: None,
@@ -693,7 +696,7 @@ impl Session {
                         Status::Ok
                     } else {
                         match p[..pl].first().copied().unwrap_or(0) {
-                            #[cfg(feature = "pixel-mirror")]
+                            #[cfg(all(feature = "pixel-mirror", not(feature = "screen-readback")))]
                             0 | 3 => Status::Refused,
                             w @ (0..=4) => {
                                 self.run = Run::List(UI_LISTS[w as usize], 0);
@@ -882,7 +885,7 @@ impl Session {
                 Some(b) => {
                     let r = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
                     // LINK-15.1: on Bluetooth, the module's two rates (the host unlocks the module after this answer)
-                    let ok = if self.trusted { wire::RATES.contains(&r) && r <= self.max_baud } else { wire::BT_RATES.contains(&r) };
+                    let ok = if self.trusted { wire::RATES.contains(&r) && r <= self.max_baud } else { !ferrite_core::model::BT_ONE_RATE && wire::BT_RATES.contains(&r) };
                     if ok {
                         self.baud = Some(r);
                         Status::Ok
@@ -998,6 +1001,7 @@ impl Session {
             },
             msg::FIXED_POS => fixed_pos(app, p, &mut o), // LINK-76
             msg::ACARS => acars(app, st, live, p, &mut o), // LINK-77
+            msg::SCOPE => self.scope(app, live, now, p, &mut o), // LINK-84
             msg::BEACON if !p.is_empty() => Status::BadArg,
             msg::BEACON => match crate::screens::opts::send_beacon(app, st) {
                 Ok(()) => Status::Ok,
@@ -1012,7 +1016,7 @@ impl Session {
             msg::MSGS => sub::msgs(st, p, &mut o),
             msg::MSG_SEND => sub::msg_send(app, st, dev, p, &mut o),
             msg::MSG_STOP => sub::msg_stop(st, p, &mut o),
-            msg::MSG_DELETE => sub::msg_delete(st, p, &mut o),
+            msg::MSG_DELETE => sub::msg_delete(app, st, p, &mut o),
             msg::FRAME => frame(app, self, dev, p, &mut o),
             msg::MSG_READ => sub::msg_read(app, st, p, &mut o), // LINK-52.1
             // LINK-13.4: receive audio, the cable only (Bluetooth can't carry 4-12 KB/s, research/ble-speed.md)
@@ -1834,10 +1838,10 @@ fn key<S: ChannelStore>(app: &mut App, st: &S, by: u8, now: u32, p: &[u8], o: &m
     let res = match (p.first().copied(), p.get(1).copied(), p.len()) {
         // the keypad's codes, and the RM-08's own past the PTTs' (never 22-26: remote PTT is LINK-20's)
         (Some(c), Some(a), 2) if c <= k::LAST_CODE || OWN_KEYS && c > ferrite_core::keys::CODE_PTT_VFO && c <= k::LAST_REMOTE => match Press::of(a) {
-            Some(how) => keypad(app, st, |app| app.remote_press(c, how, by, now, st)),
+            Some(how) => keypad(app, st, &mut |app| app.remote_press(c, how, by, now, st)),
             None => Err(KeyRefusal::Invalid("")),
         },
-        (Some(k::KNOB), Some(n), 2) => keypad(app, st, |app| app.remote_knob(n as i8, now, st)),
+        (Some(k::KNOB), Some(n), 2) => keypad(app, st, &mut |app| app.remote_knob(n as i8, now, st)),
         (Some(k::PTT), ..) => return remote_ptt(app, st, by, now, p, o),
         _ => return Status::BadArg,
     };
@@ -1853,7 +1857,8 @@ fn key<S: ChannelStore>(app: &mut App, st: &S, by: u8, now: u32, p: &[u8], o: &m
 
 /// A remote key waits for the store as every other request does (a key may write a channel); `KEY` alone is
 /// handled without waiting for it (LINK-20's keepalives), so the wait is a `busy` here.
-fn keypad<S: ChannelStore>(app: &mut App, st: &S, f: impl FnOnce(&mut App) -> Result<(), crate::remote::KeyRefusal>) -> Result<(), crate::remote::KeyRefusal> {
+#[inline(never)]
+fn keypad<S: ChannelStore>(app: &mut App, st: &S, f: &mut dyn FnMut(&mut App) -> Result<(), crate::remote::KeyRefusal>) -> Result<(), crate::remote::KeyRefusal> {
     if app.write_pending() || st.data().busy() {
         return Err(crate::remote::KeyRefusal::Busy);
     }
@@ -2873,6 +2878,7 @@ fn apply<S: ChannelStore>(app: &mut App, st: &S, w: u8, idx: u16, rec: &[u8], o:
 }
 
 pub mod lists;
+mod scope;
 pub mod state;
 mod sub;
 pub mod z;

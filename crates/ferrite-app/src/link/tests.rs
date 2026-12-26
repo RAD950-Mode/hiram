@@ -1269,7 +1269,7 @@ fn tune_mute_and_off() {
     }
     assert_eq!(pc.ask(msg::TUNE, &[b, t::QUIET]).0, Status::BadArg as u8);
     // the APRS slot (C in APRS mode): muted turns on "Mute speaker for APRS"; off is refused, nothing changed
-    pc.app.set.aprs_mode = true;
+    pc.app.set_aprs_mode(true);
     assert!(pc.app.aprs_slot(2));
     assert_eq!(pc.ask(msg::TUNE, &[2, t::QUIET, 1]).0, 0);
     assert!(pc.app.set.aprs_mute);

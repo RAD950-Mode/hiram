@@ -328,8 +328,9 @@ pub struct BandDef {
     pub shift: i32,
 }
 
+/// Home's bands (VFO-14: 18 MHz and up; below is HF mode's). "HF" starts on CB's channel 19.
 pub const BANDS: [BandDef; 7] = [
-    BandDef { name: "HF", lo: mhz(1) + 80_000, hi: mhz(30), start: mhz(7) + 10_000, mode: 2, step: 6, shift: 0 },
+    BandDef { name: "HF", lo: mhz(18), hi: mhz(30), start: mhz(27) + 18_500, mode: 2, step: 6, shift: 0 },
     BandDef { name: "6 m", lo: mhz(50), hi: mhz(54), start: mhz(52) + 52_500, mode: 0, step: STEP_12K5, shift: 100_000 },
     BandDef { name: "Airband", lo: mhz(108), hi: mhz(137), start: mhz(118) + 95_000, mode: 2, step: STEP_25K, shift: 0 },
     BandDef { name: "VHF", lo: mhz(137), hi: mhz(156), start: mhz(146) + 52_000, mode: 0, step: STEP_12K5, shift: 60_000 },

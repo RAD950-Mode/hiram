@@ -113,8 +113,8 @@ fn lock_covers_ptt() {
     }
 }
 
-/// KEY-13, KEY-14.1, KEY-14.2, KEY-14.4: the keypad's lock lets SIDE2 scan (and SIDE1 monitor); All but PTT locks the side keys,
-/// SIDE1's squelch too.
+/// KEY-13, KEY-14.1, KEY-14.2, KEY-14.4: the keypad's lock leaves SIDE1 (the monitor) and locks SIDE2, no
+/// scan or counter (ferrite#833), but not PTT + SIDE2's tone burst; All but PTT locks SIDE1 and its squelch too.
 #[test]
 fn lock_modes_and_the_side_keys() {
     let mut t = T::new();
@@ -122,8 +122,13 @@ fn lock_modes_and_the_side_keys() {
     lock_in(&mut t, Lock::Keypad);
     t.cmds();
     t.tap(Key::Side(2));
-    assert!(t.cmds().contains(&RadioCmd::Scan { slot: 0, on: true }), "keypad lock: SIDE2 scans");
-    t.tap(Key::Side(2));
+    assert!(t.app.toast.is_some_and(|x| x.head.as_bytes() == b"Locked:"));
+    t.hold(Key::Side(2));
+    assert_eq!(t.app.screen(), Screen::Home, "no counter");
+    assert!(!t.cmds().iter().any(|c| matches!(c, RadioCmd::Scan { .. })), "no scan");
+    t.tap(Key::Side(1));
+    assert!(t.cmds().iter().any(|c| matches!(c, RadioCmd::Monitor { .. })), "SIDE1 monitors");
+    t.tap(Key::Side(1));
     t.cmds();
     // SIDE2 + ▲ (a big tuning step) stays locked, and SIDE2's release then does nothing
     let f = t.freq();

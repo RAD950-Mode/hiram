@@ -17,7 +17,7 @@
 
 use crate::chan::DSP;
 use crate::hal::{adc, audio, clock};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::{Acquire, Relaxed, Release}};
 use embassy_futures::select::{select, select4, Either, Either4};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
 use embassy_sync::channel::Channel;
@@ -27,16 +27,10 @@ use ferrite_core::audio::{afsk_tx_at, burst_bits, to_dac, uafsk, Decim, TxBits, 
 use ferrite_core::decoders::{Claim, Decoder, Found, Page};
 use ferrite_core::msg::{DecoderKind, DspCmd};
 
-/// An AX.25 frame without its FCS, as the demodulator gives it and the modulator takes it.
+/// An AX.25 frame without its FCS, as the demodulator gives it.
 #[derive(Clone, Copy)]
 pub struct Frame {
     pub len: u16,
-    /// Transmit: the flags ahead of it, in 10 ms (KISS's TX delay; 30 = 300 ms, KISS-2's default).
-    pub txdelay_10ms: u8,
-    /// Transmit: FX.25 check bytes (16, 32, 64), or 0 for plain AX.25 (APRS-45).
-    pub fx25: u8,
-    /// Transmit: the AFSK level (APRS-49: 0 Low, 1 Mid, 2 High).
-    pub level: u8,
     pub b: [u8; FRAME_MAX],
 }
 
@@ -48,7 +42,6 @@ impl Frame {
 
 /// KISS-14 (decision 516): what one key-up sends: one frame (ours, or a KISS client's), or a KISS client's frames
 /// back to back, each after its 2-byte length (`ferrite_core::audio::burst_push`), [`BURST_MAX`] bytes at most.
-#[derive(Clone, Copy)]
 pub struct Burst {
     pub len: u16,
     /// The flags ahead of it, in 10 ms (the TX delay: KISS's, or 0 5 9 3's).
@@ -68,12 +61,62 @@ pub enum Heard {
     /// APRS-56: a packet heard but not decoded (bad FCS on every slicer) and the audio's peak (0-32767) then, for
     /// the decode log.
     Miss(uafsk::Miss, u16),
+    /// ACARS-11: an ACARS frame's bytes after SOH, up to its CRC. The decoders take turns in one slot, and so here.
+    Acars(Frame),
 }
 
-/// Frames heard, to the UI task's APRS task: two deep (a second waits while the first is read; 672 B).
+const _: () = assert!(ferrite_core::acarsrx::FRAME_MAX <= FRAME_MAX);
+/// Frames heard, APRS and ACARS, to the UI task's APRS task: two deep (a second waits while the first is read; 672 B).
 pub static APRS_RX: Channel<M, Heard, 2> = Channel::new();
-/// A frame to send on the transmission the UI task just keyed, and its "sent" (true) or "not sent" (false).
-pub static AFSK_TX: Signal<M, Burst> = Signal::new();
+/// The burst to send on the transmission the UI task just keyed: written where it is played from, so neither task's
+/// stack or future holds one (606 B each). The UI task's while `full` is false, this task's from there to the end
+/// of the burst.
+pub struct BurstSlot {
+    b: core::cell::UnsafeCell<Burst>,
+    full: AtomicBool,
+    go: Signal<M, ()>,
+}
+
+// SAFETY: `b` is only reached through `write` (the UI task's, while `full` is false) and `burst` (this task's, while it
+// is true); each side gives it up with a release store of `full` that the other's acquire load sees.
+unsafe impl Sync for BurstSlot {}
+
+impl BurstSlot {
+    const fn new() -> Self {
+        BurstSlot { b: core::cell::UnsafeCell::new(Burst { len: 0, txdelay_10ms: 0, fx25: 0, level: 0, b: [0; BURST_MAX] }), full: AtomicBool::new(false), go: Signal::new() }
+    }
+
+    /// The last burst is out: the next can be written.
+    pub fn free(&self) -> bool {
+        !self.full.load(Acquire)
+    }
+
+    /// The next burst written by `f`, to go with [`BurstSlot::send`]; None while the last is still playing. The UI
+    /// task's alone.
+    pub fn write<R>(&self, f: impl FnOnce(&mut Burst) -> R) -> Option<R> {
+        // SAFETY: `full` is false, so this task's half isn't reading it, and the UI task (the only caller) is one task.
+        self.free().then(|| f(unsafe { &mut *self.b.get() }))
+    }
+
+    /// The burst written, to play now.
+    pub fn send(&self) {
+        self.full.store(true, Release);
+        self.go.signal(());
+    }
+
+    /// The burst handed over (after `go`), None if there is none.
+    fn burst(&self) -> Option<&Burst> {
+        // SAFETY: `full` is true, so `write` doesn't touch it until `done`, which this task calls after its last use.
+        (!self.free()).then(|| unsafe { &*self.b.get() })
+    }
+
+    fn done(&self) {
+        self.full.store(false, Release);
+    }
+}
+
+/// A burst to send on the transmission the UI task just keyed, and its "sent" (true) or "not sent" (false).
+pub static AFSK_TX: BurstSlot = BurstSlot::new();
 pub static AFSK_DONE: Signal<M, bool> = Signal::new();
 /// TERM-33, TERM-34: the transmit test's generator to play now (Some, from the key-up; another Some takes over
 /// seamlessly) or to stop (None, at the release), and the equaliser its samples go through (TERM-33.16).
@@ -90,15 +133,6 @@ pub static SSTV_TX: Signal<M, ferrite_core::sstv::Send> = Signal::new();
 pub static SSTV_STOP: AtomicBool = AtomicBool::new(false);
 pub static SSTV_DONE: Signal<M, bool> = Signal::new();
 pub static SSTV_FRAME: AtomicU32 = AtomicU32::new(0);
-/// ACARS-11: a frame's bytes after SOH (up to its CRC) and how many.
-#[derive(Clone, Copy)]
-pub struct AcarsFrame {
-    pub len: u8,
-    pub b: [u8; ferrite_core::acarsrx::FRAME_MAX],
-}
-
-/// ACARS-11: frames heard, to the UI task: two deep (476 B; bursts come a few seconds apart at the most).
-pub static ACARS_RX: Channel<M, AcarsFrame, 2> = Channel::new();
 /// Pages heard, to the UI task (DEC-7): two deep, 144 B.
 pub static PAGES: Channel<M, Page, 2> = Channel::new();
 /// DEC-25: the CW decoder's characters, to the Radio task, which puts them on the slot it named ([`DspCmd::Cw`]).
@@ -416,12 +450,11 @@ pub static FIRST_DATA_MS: AtomicU32 = AtomicU32::new(0);
 #[inline(never)]
 fn feed(slot: &mut Decoder, x: &[i16], level: u16, heard: &mut bool, since_cap: &mut Option<u32>) {
     slot.push(x, |f| match f {
-        Found::Frame(b) => frame_found(b),
+        Found::Frame(b) => frame_found(b, false),
         Found::Fx25(b) => fx25_found(b),
         Found::Miss(m) => miss_found(m, level),
-        Found::Call(_) => {} // DSC: roadmap 6c
         Found::SstvStart(_) | Found::SstvLine(..) | Found::SstvEnd(_) => sstv_found(f),
-        Found::Acars(b) => acars_found(b),
+        Found::Acars(b) => frame_found(b, true),
         Found::Cw(c) => cw_found(c),
     });
     let at = since_cap.map(|s| s * 1_000 / ferrite_core::decoders::RATE_HZ);
@@ -448,11 +481,15 @@ fn cw_found(c: u8) {
 /// frames' copies for the queues (a frame, a block, ACARS's) all sat in `feed`'s frame on every block of audio, on
 /// the stack the DSP task's interrupt adds to whatever it preempts.
 #[inline(never)]
-fn frame_found(b: &[u8]) {
+fn frame_found(b: &[u8], acars: bool) {
     FRAMES.fetch_add(1, Relaxed);
-    let mut fr = Frame { len: b.len().min(FRAME_MAX) as u16, txdelay_10ms: 0, fx25: 0, level: 1, b: [0; FRAME_MAX] };
-    fr.b[..fr.len as usize].copy_from_slice(&b[..fr.len as usize]);
-    if APRS_RX.try_send(Heard::Frame(fr)).is_err() {
+    let empty = Frame { len: 0, b: [0; FRAME_MAX] };
+    let mut h = if acars { Heard::Acars(empty) } else { Heard::Frame(empty) };
+    if let Heard::Acars(fr) | Heard::Frame(fr) = &mut h {
+        fr.len = b.len().min(FRAME_MAX) as u16;
+        fr.b[..fr.len as usize].copy_from_slice(&b[..fr.len as usize]);
+    }
+    if APRS_RX.try_send(h).is_err() {
         DROPPED.fetch_add(1, Relaxed);
     }
 }
@@ -470,16 +507,6 @@ fn miss_found(m: &uafsk::Miss, level: u16) {
     // noise): counted apart, both logged (0 5 9 8; rare, Alex, Nov 4)
     if m.addresses { &MISSED } else { &NOISE }.fetch_add(1, Relaxed);
     let _ = APRS_RX.try_send(Heard::Miss(*m, level)); // only for the log: a full queue skips it
-}
-
-#[inline(never)]
-fn acars_found(b: &[u8]) {
-    FRAMES.fetch_add(1, Relaxed);
-    let mut fr = AcarsFrame { len: b.len().min(ferrite_core::acarsrx::FRAME_MAX) as u8, b: [0; ferrite_core::acarsrx::FRAME_MAX] };
-    fr.b[..fr.len as usize].copy_from_slice(&b[..fr.len as usize]);
-    if ACARS_RX.try_send(fr).is_err() {
-        DROPPED.fetch_add(1, Relaxed);
-    }
 }
 
 /// SSTV-2: the decoder's news to the UI task; a row into the ring first. A full queue drops it (the picture keeps
@@ -557,7 +584,7 @@ pub async fn task() {
                 Either::Second(()) => None,
             }
         };
-        match select4(DSP.receive(), half, select(AFSK_TX.wait(), SSTV_TX.wait()), test).await {
+        match select4(DSP.receive(), half, select(AFSK_TX.go.wait(), SSTV_TX.wait()), test).await {
             Either4::First(DspCmd::SstvForce(vis)) => slot.sstv_force(vis, sstv_found),
             Either4::First(cmd @ (DspCmd::Decoder(_) | DspCmd::Audio(_) | DspCmd::Meter(_) | DspCmd::Squelch(_) | DspCmd::Sstv(_) | DspCmd::Acars(_) | DspCmd::Cw(_))) => {
                 match cmd {
@@ -637,7 +664,6 @@ pub async fn task() {
                 }
                 capturing = want; #[cfg(feature = "usb-audio")] if crate::tasks::link::head_tx_on() { head_tx(capturing, &mut dec, listen).await } // LINK-13.2: the RM-08's remote head
             }
-            Either4::First(DspCmd::Beep { .. }) => {} // beeps are the BK4829's (SND-11)
             Either4::Second(None) => {
                 // APRS-56.7: running with no samples: started again from scratch, and counted
                 audio::capture_stop();
@@ -761,11 +787,14 @@ pub async fn task() {
                 SSTV_DONE.signal(whole);
                 crate::chan::TERM_WAKE.signal(());
             }
-            Either4::Third(Either::First(frame)) => {
+            Either4::Third(Either::First(())) => {
                 if capturing {
                     audio::capture_stop();
                 }
-                OwnFrame(play(&frame)).await; // ferrite#471: the burst's encoding off this frame
+                if let Some(b) = AFSK_TX.burst() {
+                    OwnFrame(play(b)).await; // ferrite#471: the burst's encoding off this frame
+                }
+                AFSK_TX.done();
                 // PWR-26.9.1: a digipeater's copy comes back before the squelch's open reaches here (Alex, Nov 4,
                 // clear: the speaker broke squelch on the echo, nothing framed): capture now, whatever the squelch.
                 if running == DecoderKind::Afsk {

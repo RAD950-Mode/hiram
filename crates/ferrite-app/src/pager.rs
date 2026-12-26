@@ -221,10 +221,13 @@ mod tests {
         assert_eq!(t.app.pager_slot(&live), Some(crate::aprs::APRS_SLOT));
         assert_eq!(t.app.tuned_freq(crate::aprs::APRS_SLOT), 43_998_750, "C on 0 4 2's frequency");
         let x = t.app.toast.expect("a toast");
-        assert_eq!((x.head.as_bytes(), x.body.as_bytes()), (&b"Pager on"[..], &b"C on 439.987, APRS off"[..]));
+        assert_eq!((x.head.as_bytes(), x.body.as_bytes()), (&b"Pager on"[..], &b"C muted, APRS off"[..]), "Mute speaker is on by default (APRS-2)");
         t.app.set_pager(false);
         assert_eq!(t.app.aprs_holder(), Some(crate::aprs::Holder::Mode), "APRS mode back");
         assert!(!t.app.pager_wanted(&live));
+        t.app.set.aprs_mute = false;
+        t.app.set_pager(true);
+        assert_eq!(t.app.toast.expect("a toast").body.as_bytes(), b"C on 439.987, APRS off");
     }
 
     /// DEC-20, HOME-15 (ferrite#573): quick-muting slot C in Pager mode silences only its audio: the pager decoder

@@ -110,7 +110,7 @@ impl Radio {
         x.downlink_tone_open = false;
         let n = Sel::rx(lf).chip();
         if self.path.rx_now() == Rx::Bk(Sel::rx(lf)) && self.has(n) && keyed_chip != Some(n) {
-            let mut bk = self.chip(n);
+            let bk = self.chip(n);
             let (rssi, st) = (bk.rssi_dbm(), bk.status());
             let sl = self.slots[ls as usize];
             let gate = x.rep.cfg.flags & ferrite_core::msg::XbCfg::TONE_GATE != 0 && sl.rx_tone != 0;
@@ -171,6 +171,7 @@ impl Radio {
         if self.path.keyed().is_some() {
             AMP_EN[0].write(true); // the audio stage carries the repeat audio (stock: PB8 on)
             AMP_EN[1].write(spk);
+            crate::board::relay_audio(spk); // the RM-08's audio gate open for the pass, its mute by the speaker
         } else {
             speaker(spk);
         }
@@ -194,23 +195,21 @@ impl Radio {
     }
 
     /// A pass: the other side's chip keyed on its own receive frequency (XB-18) with its tone, at the repeater's
-    /// power (XB-3: Low or Mid), through the sequencer's checks; the receiving chip stays in receive (XB-6). The
+    /// power (XB-3: Low, or Mid on the RT-950 Pro), through the sequencer's checks; the receiving chip stays in receive (XB-6). The
     /// engine may key on an open it heard on `from` while the hop has the receive path on the other side (whose
     /// chip transmits): the key-up selects `from`'s receiver first (XB-5, decision 163), and the tick listens
     /// there until the pass ends, then hops again.
     async fn xb_key(&mut self, x: &mut XbRun, from: u8, now: u32) {
-        if let Some(c) = crate::chan::TX_CAL.try_take() {
-            (self.tx.cal, self.tx.gauge) = c;
-        }
+        self.fresh_cal();
         let to = x.sides[1 - from as usize];
         let rx = self.slots[x.sides[from as usize] as usize].freq;
         let f = if x.rep.cfg.one_way() { x.tx_freq } else { self.slots[to as usize].freq };
-        let power = x.rep.cfg.power.min(1);
+        let power = x.rep.cfg.level();
         let Some((region, extend)) = self.tx.region else {
             x.rep.refused(now);
             return log(b"xb refused: no region from the UI", 0);
         };
-        let req = Req {
+        let mut req = Req {
             tx: f,
             rx,
             kind: TxKind::Voice,
@@ -223,18 +222,18 @@ impl Radio {
             si_on: self.si.mode().is_some(),
             region,
             extend,
-            cal_ok: self.tx.cal.is_some(),
-            cal_window: self.tx.cal.is_some_and(|c| c.in_window(f)),
-            batt_ok: self.battery_ok(),
+            cal_ok: false, // these three: `key_check`
+            cal_window: false,
+            batt_ok: false,
             power,
         };
-        if let Err(r) = self.tx.seq.check(&req, &self.path, now) {
+        if let Err(r) = self.key_check(&mut req, now) {
             x.rep.refused(now);
             return log(b"xb refused ", r as u32);
         }
         // TX-11 (TX audit F16): the PA lookup refuses outside its rows.
         // CAL-6.1: a band whose curves failed a check refuses as one without a curve does
-        let Some(pa) = self.tx.cal.and_then(|c| c.pa(f, power).ok()) else {
+        let Ok(pa) = self.pa_for(&req) else {
             x.rep.refused(now);
             return log(b"xb refused: no PA curve there", 0);
         };
@@ -253,7 +252,7 @@ impl Radio {
         // audio, whose sub-tone the high-pass keeps out
         let setup = radio_chip::TxSetup { voice_off: 0, ..self.tx_chip_setup(f, narrow, tone, false) };
         self.tx_take(n); // TX-49, TX-49.2: no decoder's tone under the relayed audio, and each set up again after
-        radio_chip::tx_setup(&mut self.chip(n), &setup);
+        radio_chip::tx_setup(self.chip(n), &setup);
         self.rx_set[n as usize] = None; // SQL-18.10: the next receive tune is the full one
         self.tuned[n as usize] = Some((to, f));
         self.maybe_awake |= 1 << n;
@@ -268,17 +267,13 @@ impl Radio {
             self.tx_release(); // TX-49.2: the chip back to the receive side's decoders
             return log(b"xb refused ", r as u32);
         }
-        self.run(&st).await;
-        if self.tx.fault {
-            let mut st = Steps::default();
-            self.tx.seq.safe(&mut self.path, now_ms() as u32, &mut st);
-            self.run(&st).await;
+        if !self.key_run(&st).await {
             x.rep.cut(now);
             self.xb_after_unkey(x);
             return log(b"xb read-back failed", 0);
         }
         self.tx.chip = Some(n);
-        self.live.tx = TxLive { keyed: true, slot: to, mic: 0, refused: None, refusals: self.live.tx.refusals, dtmf_sent: self.live.tx.dtmf_sent, voice: self.live.tx.voice, ptt_stuck: self.live.tx.ptt_stuck, mic_src: 0 };
+        self.tx_shows(true, to, None, 0);
         log(b"xb pass to khz ", f / 100);
     }
 
@@ -286,9 +281,7 @@ impl Radio {
     /// machine's crossband unkey (PA 0 with the repeat audio on, the unkey wait, the TX path off, the mic back).
     async fn xb_unkey(&mut self, x: &XbRun, id: bool, now: u32) {
         let cfg = self.xb_seq_cfg(x, id);
-        let mut st = Steps::default();
-        self.tx.seq.release(&cfg, &mut self.path, now, &mut st);
-        self.run(&st).await;
+        self.release_run(&cfg, now).await;
         self.xb_after_unkey(x);
         log(b"xb unkey, id ", id as u32);
     }

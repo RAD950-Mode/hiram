@@ -21,13 +21,15 @@ use ufmt::uwrite;
 /// [`ChEdit`]'s drawing.
 pub(super) fn render(this: ChEdit, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let a = app.active;
-    let Some(ch) = app.slots[a as usize].ch else { return };
+    let Some(ch) = this.channel(app, cx.store) else { return };
     let cell = this.cell;
     // Top line: letter, number, the zone box, EDIT.
     let zone = cx.store.zone_label(ch.zone, b"None", b"?");
     let zone = zone.as_bytes();
     if app.dirty(R_TOP, Mix::new().h(&a).h(&ch.num).h(&zone).h(&(cell == ZONE)).get()) {
-        w::badge(lcd, 7, 26, a, true, BG);
+        if this.num.is_none() {
+            w::badge(lcd, 7, 26, a, true, BG);
+        }
         let mut l = Buf::<32>::new();
         chan_label(ch.num, &mut l);
         // the zone box starts after the number as wide as it is ("CH 1234" with 4,000 channels), so it never
@@ -36,14 +38,14 @@ pub(super) fn render(this: ChEdit, app: &mut App, lcd: &mut impl Panel, cx: &Cx<
         let zx = 27 + lw + 5;
         w::field(lcd, 21, 6, 24, 41, 38, b"", const { &w::st(&BODY, TEXT, BG, Align::Left) });
         w::field(lcd, 27, zx - 27, 24, 41, 38, l.as_bytes(), const { &w::st(&BODY, TEXT, BG, Align::Left) });
-        field_box(lcd, zx, 23 - LARGE as i32 + w::TOP_DY, W - 50 - zx - 6 * LARGE as i32, 20 + 2 * LARGE as i32, b"Zone", zone, cell == ZONE, false);
-        lcd.fill(W - 50 - 6 * LARGE as i32, 23 + w::TOP_DY, 2, 20, BG);
+        field_box(lcd, zx, 23 - LARGE as i32 + w::TOP_DY, W - 50 - zx - 12 * LARGE as i32, 20 + 2 * LARGE as i32, b"Zone", zone, cell == ZONE, false);
+        lcd.fill(W - 50 - 12 * LARGE as i32, 23 + w::TOP_DY, 4, 20, BG);
         w::tag(lcd, W - 8, 25, b"EDIT", BLUE, BG);
     }
     if app.dirty(R_NOTE, Mix::new().h(&ch.name).h(&(cell == NAME)).get()) {
         // 20 tall, as the zone box: the 46 px digits reach up to row 68 (ferrite#33: the box touched them)
         // (the RM-08's 16 px: the whole width, 24 tall; the other slots are on home)
-        field_box(lcd, 7, 46 + w::TOP_DY, if LARGE { W - 14 } else if const { W > H } { SIDE_X - 14 } else { W - 14 }, if LARGE { 24 } else { 20 }, b"Name", ch.name(), cell == NAME, false);
+        field_box(lcd, 7, 46 + w::TOP_DY, if LARGE { W - 14 } else if const { W > H } { SIDE_X - 14 } else { W - 14 }, if LARGE { 22 } else { 20 }, b"Name", ch.name(), cell == NAME, false);
     }
     // Regions: the grid takes 1-12, so the frequency uses R_SUB.
     // VFO-18.2: on the airband with the 8.33 kHz step, the channel name (VFO-18.3: unless 0 7 3 4 says frequency)
@@ -61,7 +63,10 @@ pub(super) fn render(this: ChEdit, app: &mut App, lcd: &mut impl Panel, cx: &Cx<
             Cell::F(f) => {
                 f.text(&ch, app.set.home_ch, false, &mut v);
                 if let ChField::It(it) = f {
-                    grey = app.greyed(it).is_some();
+                    grey = this.greyed(app, it, &ch).is_some();
+                    if LARGE && it == crate::slot::Item::Offset && ch.cfg.split {
+                        v.set(b"Split"); // the 16 px "TX 145.920" is wider than the cell, as in the slot's editor
+                    }
                 }
             }
             Cell::Number => {
@@ -89,10 +94,10 @@ pub(super) fn render(this: ChEdit, app: &mut App, lcd: &mut impl Panel, cx: &Cx<
         (ZONE, _) => note.set(b"Knob: move it to another zone"),
         (NAME, _) => note.set(by_radio!(b"OK: type the name, 16 at most", rm08 = b"Push or MENU: name, 16 at most")),
         (FREQ, _) => note.set(by_radio!("Knob: step \u{b7} OK: type it", rm08 = "Knob: step; Push or MENU: type").as_bytes()),
-        (_, Some(Cell::F(ChField::It(it)))) if app.greyed(it).is_some() => {
+        (_, Some(Cell::F(ChField::It(it)))) if this.greyed(app, it, &ch).is_some() => {
             note.set(it.label().as_bytes());
             note.push(b": ");
-            note.push(app.greyed(it).unwrap_or("").as_bytes());
+            note.push(this.greyed(app, it, &ch).unwrap_or("").as_bytes());
             col = AMBER;
         }
         (_, Some(Cell::Number)) => note.set(b"Knob: to the next free number"),
@@ -112,7 +117,9 @@ pub(super) fn render(this: ChEdit, app: &mut App, lcd: &mut impl Panel, cx: &Cx<
     if app.dirty(R_HELP, Mix::new().h(&note).h(&col).get()) {
         w::field(lcd, 7, 226, 242, 259, 255, note.as_bytes(), &w::st(&BODY, col, BG, Align::Left));
     }
-    other_slots(app, lcd, cx.live);
+    if this.num.is_none() {
+        other_slots(app, lcd, cx.live);
+    }
 }
 
 /// The grid's columns: four on a landscape screen (three rows fit under the frequency), three on the RT-950.

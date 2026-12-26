@@ -26,7 +26,7 @@ impl Radio {
                     _ => continue,
                 }
                 let Some((s, _)) = self.tuned[n as usize] else { continue };
-                let mut bk = self.chip(n);
+                let bk = self.chip(n);
                 if bk.interrupts() & int::DTMF != 0 && sq[n as usize] {
                     let code = bk.dtmf_index();
                     self.dtmf[s as usize].digit(code, now);

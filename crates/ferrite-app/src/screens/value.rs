@@ -1,9 +1,9 @@
 //! The value editor, "a bigger editor" (OK on a quick settings row or an edit grid cell; manual chapters 11
 //! and 12, MENU-16 to MENU-22, SQL-7; MenuEdit mock-up). The setting's value large between ‹ ›, its default and
 //! whose it is; squelch adds its ten levels and the live signal against the opening point, other settings
-//! their list of values. The knob or ◀▶ change it live, digits type a squelch level, # is the default, OK
-//! keeps, BACK puts the old value back (MENU-20), PTT keeps it and transmits. Under the box, the next quick
-//! rows, as in the mock-up.
+//! their list of values. The knob or ◀▶ change it live (▲▼ too on the RM-08, which has no ◀▶), digits type a
+//! squelch level, # is the default, OK keeps, BACK puts the old value back (MENU-20), PTT keeps it and
+//! transmits. Under the box, the next quick rows, as in the mock-up.
 
 use super::shared::*;
 use super::{Cx, Hints, View};
@@ -104,18 +104,21 @@ impl View for Value {
     }
 
     fn title(self, _: &App, b: &mut Buf<10>) {
-        let s = self.item.label().as_bytes();
-        b.set(&s[..s.len().min(10)]);
+        b.set(super::bar_title(self.item.label().as_bytes()));
     }
 
     fn timeout(self) -> Option<u32> {
         Some(MENU_TIMEOUT_MS) // MENU-28
     }
 
-    fn key(self, app: &mut App, e: KeyEvent, _: &impl ChannelStore) {
+    fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
         use Press::*;
         let item = self.item;
         match (e.key, e.press) {
+            // MENU-17 on a radio with no ◀▶: ▲▼ go up and down the values as listed; squelch is a level, ▲ is up (SQL-11)
+            (Key::Up | Key::Down, Short | Repeat) if crate::UD_ONLY => {
+                self.knob(app, if (e.key == Key::Up) == (item == Item::Squelch) { 1 } else { -1 }, store)
+            }
             (Key::Digit(d), Short) if item == Item::Squelch => app.change(item, d as i32 + 1 - cur(app, item).0), // MENU-17: level d (index d + 1)
             (Key::Hash, Short) => app.reset(item), // MENU-18
             (Key::Star, Short) => app.do_undo(),   // MENU-22

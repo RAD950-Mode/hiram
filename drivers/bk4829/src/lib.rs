@@ -306,6 +306,11 @@ impl<B: Bus> Bk4829<B> {
         Bk4829 { bus }
     }
 
+    /// The bus it talks through.
+    pub fn bus(&mut self) -> &mut B {
+        &mut self.bus
+    }
+
     pub fn release(self) -> B {
         self.bus
     }
@@ -534,11 +539,14 @@ impl<B: Bus> Bk4829<B> {
     }
 
     /// Sub-tone scan: no compare, the detectors only measure whatever CTCSS tone or DCS code is on air, read with
-    /// [`Bk4829::subtone_scan`]. As the BK4819 drivers' tone scan: REG_51 = 51 (CDCSS mode, auto bandwidths, gain
-    /// 51) and CTC1 at the 134.4 Hz bit rate. Put the slot's own detector back after ([`Bk4829::ctcss_rx`],
-    /// [`Bk4829::dcs_rx`]). Bench-confirm on the BK4829.
+    /// [`Bk4829::subtone_scan`]. CTC1 at the 134.4 Hz bit rate, CTCSS mode (REG_51 bit 12) and wide lock thresholds
+    /// (REG_52: 1.8 % to find, 2.6 % to lose). Measured on a BK4829 (ferrite#812): the BK4819 drivers' 51 (CDCSS
+    /// mode, thresholds of about 1 Hz) misses 203.5 Hz and up or reads half the tone; this finds 67 to 250 Hz, and
+    /// DCS codes as well as before. Put the slot's own detector back after ([`Bk4829::ctcss_rx`],
+    /// [`Bk4829::dcs_rx`]).
     pub fn subtone_scan_on(&mut self) {
-        self.write(reg::SUBTONE, 51);
+        self.write(reg::SUBTONE, 1 << 12 | 51);
+        self.write(reg::CTCSS_THRESH, 1 << 12 | 18 << 6 | 26);
         self.write(reg::CTC, 0x0AD7);
     }
 

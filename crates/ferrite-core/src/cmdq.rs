@@ -38,8 +38,6 @@ pub fn class(c: &RadioCmd) -> Class {
 /// slot setting the key-up's order already protects) are never merged: they stay as sent.
 pub fn key(c: &RadioCmd) -> Option<u16> {
     Some(match *c {
-        RadioCmd::Tune(_) => 1,
-        RadioCmd::Squelch(_) => 2,
         RadioCmd::BatterySave(_) => 3,
         RadioCmd::Activity => 4,
         RadioCmd::Active(_) => 5,
@@ -209,8 +207,6 @@ mod tests {
     #[test]
     fn each_setting_its_own_key() {
         let settings = [
-            RadioCmd::Tune(1),
-            RadioCmd::Squelch(1),
             RadioCmd::BatterySave(crate::rxsleep::Level::L1),
             RadioCmd::Active(1),
             RadioCmd::Watch(1),
@@ -238,14 +234,14 @@ mod tests {
         assert_eq!(class(&RadioCmd::Chime { sound: 0, level: 0 }), Class::Drop);
         assert_eq!(class(&RadioCmd::BootSound { at: 0 }), Class::Drop);
         // All of them queue side by side; a second round replaces each in place of none.
-        let mut r = CmdRing::<18>::default();
+        let mut r = CmdRing::<16>::default();
         for c in settings {
             assert_eq!(r.push(c), None);
         }
-        assert_eq!(r.len(), 18);
-        assert_eq!(r.push(RadioCmd::Squelch(5)), None, "replaced its own kind, so room was made");
-        assert_eq!(r.len(), 18);
-        assert_eq!(drain(&mut r).last(), Some(&RadioCmd::Squelch(5)));
+        assert_eq!(r.len(), 16);
+        assert_eq!(r.push(RadioCmd::BeepVol(5)), None, "replaced its own kind, so room was made");
+        assert_eq!(r.len(), 16);
+        assert_eq!(drain(&mut r).last(), Some(&RadioCmd::BeepVol(5)));
     }
 
     /// MODE-6.3: a ring full of Keep commands drops the oldest; an empty one pops nothing.

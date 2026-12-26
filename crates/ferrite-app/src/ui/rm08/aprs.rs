@@ -39,7 +39,7 @@ pub(super) fn station(app: &mut App, lcd: &mut impl Panel, s: &Station, data: &d
             t.push(" \u{b7} ".as_bytes());
             t.push(if moving { b"moving".as_slice() } else if s.course.is_some() { b"stopped" } else { b"fixed" });
             // (the RM-08's narrower heading: the kind and state fitted to it)
-            let t = if LARGE { w::fit(t.as_bytes(), &BODY, HEAD_W - 12) } else { t.as_bytes() };
+            let t = if LARGE { crate::screens::land::fit_whole(t.as_bytes(), &BODY, HEAD_W - 12) } else { t.as_bytes() };
             lcd.text4(8, 61 + w::TOP_DY, t, &BODY, SUB, BG);
             match where_ {
                 Some((m, deg)) => {
@@ -51,11 +51,12 @@ pub(super) fn station(app: &mut App, lcd: &mut impl Panel, s: &Station, data: &d
                     lcd.text4(x + 4, 98 + w::TOP_DY, unit.trim_ascii_start(), &BODY_B, TEXT, BG);
                     let mut b = Buf::<12>::new();
                     let _ = uwrite!(b, "{} {}\u{b0}", compass_name(deg), deg);
-                    lcd.text4(8, 117 + w::TOP_DY, b.as_bytes(), &BODY_B, TEXT, BG);
+                    // (in its own rows: its background reaches the big digits' last one)
+                    lcd.text4_rows(8, HERE_B, b.as_bytes(), &BODY_B, TEXT, BG, HERE_B - 14, HERE_B + 5);
                 }
                 None => {
                     lcd.text4(8, 98 + w::TOP_DY, b"-", &DIG_28, SUB, BG);
-                    lcd.text4(8, 117 + w::TOP_DY, if s.pos.is_none() { b"No position".as_slice() } else if LARGE { b"No fix" } else { b"No GPS fix here" }, &BODY, SUB, BG);
+                    lcd.text4(8, HERE_B, if s.pos.is_none() { b"No position".as_slice() } else if LARGE { b"No fix" } else { b"No GPS fix here" }, &BODY, SUB, BG);
                 }
             }
             // DISP-31, DISP-25: the line under the heading, in its band (y 121), not on the table's first row (122):
@@ -88,8 +89,12 @@ const COMPASS: (i32, i32) = if W > ferrite_ui::panel::H { (HEAD_W / 2, 172) } el
 fn station_rows_land(app: &mut App, lcd: &mut impl Panel, s: &Station, live: &LiveAll, dev: &Device) {
     let rows = if s.mic_e != 0 { STATION_MIC.rows } else { STATION.rows };
     let t = Table { rows, go: &[], y: 22 + w::TOP_DY as i16, h: 22, style: w::KV_DETAIL };
-    app.table_in(lcd, &t, live, dev, s, HEAD_W + 2, W - HEAD_W - 4, 42);
+    // (rows with nothing to say left out: the last ones, Heard to Message, were off the page)
+    app.table_upto(lcd, &t, live, dev, s, HEAD_W + 2, W - HEAD_W - 4, 42, w::HINT_Y - 1, true);
     if app.dirty(R_HELP, 1) {
         lcd.fill(HEAD_W, 22 + w::TOP_DY, 1, w::HINT_Y - 24 - w::TOP_DY, LINE);
     }
 }
+
+/// The bearing's (or "No position"'s) baseline: a descender ends clear of the rule at 121.
+const HERE_B: i32 = 114 + w::TOP_DY;

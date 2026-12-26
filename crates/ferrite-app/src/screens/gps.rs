@@ -18,7 +18,7 @@ use ferrite_ui::assets::*;
 use ferrite_ui::fonts::*;
 use ferrite_ui::gfx::*;
 use ferrite_ui::panel::Panel;
-use ferrite_ui::text::Buf;
+use ferrite_ui::text::{Buf, Zero};
 use ufmt::uwrite;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -115,7 +115,13 @@ impl View for Gps {
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let data = cx.store.data();
-        app.page(lcd, self.page);
+        // DISP-31: "No such waypoint" and "No satellites in view" are pages of their own, not drawn between the rows
+        let gone = match self.page {
+            Page::Go => data.waypoint(self.cur.sel).is_none(),
+            Page::Satellites => data.sats() == 0,
+            _ => false,
+        };
+        app.page(lcd, (self.page, gone));
         let fix = data.fix().filter(|_| cx.dev.gps == GpsState::Fix);
         let set = (app.set.units, app.set.coord_fmt, app.set.tz, app.set.clock);
         if !app.gate((self, data.version(), cx.dev.gps as u8, cx.dev.clock_min, fix, set)) {
@@ -156,7 +162,7 @@ pub(crate) fn dist_u(m: u32, units: u8, b: &mut Buf<16>) {
         }
         2 => {
             let h = m * 100 / 1852; // hundredths of a nautical mile
-            if h < 1000 { uwrite!(b, "{}.{}{} nmi", h / 100, h / 10 % 10, h % 10) } else { uwrite!(b, "{} nmi", (h + 50) / 100) }
+            if h < 1000 { uwrite!(b, "{}.{} nmi", h / 100, Zero(h % 100, 2)) } else { uwrite!(b, "{} nmi", (h + 50) / 100) }
         }
         _ => match m {
             0..=999 => uwrite!(b, "{} m", m),
@@ -183,7 +189,7 @@ pub(crate) fn alt_u(m: i32, units: u8, b: &mut Buf<40>) {
 /// A time of day from seconds: "14:32", or "2:32 pm" with the 12 h clock.
 fn hhmm(t: u32, h12: bool, b: &mut Buf<40>) {
     let (h, m) = (t / 3600 % 24, t / 60 % 60);
-    let _ = if h12 { uwrite!(b, "{}:{}{} {}", (h + 11) % 12 + 1, z(m), m, if h < 12 { "am" } else { "pm" }) } else { uwrite!(b, "{}{}:{}{}", z(h), h, z(m), m) };
+    let _ = if h12 { uwrite!(b, "{}:{} {}", (h + 11) % 12 + 1, Zero(m, 2), if h < 12 { "am" } else { "pm" }) } else { uwrite!(b, "{}:{}", Zero(h, 2), Zero(m, 2)) };
 }
 
 /// GPS-17: below this, the GPS course is noise (no magnetic compass), so it reads "stopped".
@@ -202,7 +208,7 @@ fn status_line(gps: GpsState, fix: Option<Fix>, seen: u8) -> (Buf<40>, Buf<12>) 
         }
         (_, Some(f)) => {
             let m = ((f.hdop_x10 as u32 * 5 + 5) / 10).max(1);
-            let _ = uwrite!(l, "{} fix \u{b7} {}/{} sats \u{b7} \u{b1}{} m", if f.three_d { "3D" } else { "2D" }, f.used, seen, m);
+            let _ = uwrite!(l, "{} \u{b7} {}/{} sats \u{b7} \u{b1}{} m", layout::FIX[f.three_d as usize], f.used, seen, m);
             let _ = uwrite!(age, "{} s", f.age_s);
         }
     }
@@ -254,9 +260,28 @@ fn tile_value(app: &App, f: Fix, dev: &Device, what: u8) -> Buf<40> {
     v
 }
 
-/// The nearest waypoint (GPS-15.4): its distance and bearing, and the waypoint.
-fn nearest(data: &dyn Data, f: Fix) -> Option<((u32, u16), crate::data::Waypoint)> {
-    (0..data.waypoints()).filter_map(|i| data.waypoint(i)).map(|wp| (dist_bearing(f.pos, wp.pos), wp)).min_by_key(|((m, _), _)| *m)
+/// The nearest waypoint's number, and the fix and records it was found for.
+#[derive(Clone, Copy)]
+pub(crate) struct NearWp {
+    at: crate::data::Pos,
+    ver: u32,
+    i: u16,
+}
+
+impl NearWp {
+    pub(crate) const NONE: NearWp = NearWp { at: crate::data::Pos { lat: i32::MAX, lon: 0 }, ver: 0, i: u16::MAX };
+}
+
+/// The nearest waypoint (GPS-15.4): its distance and bearing, and the waypoint. Searched once per fix, not at every
+/// redraw and every line of the readback (2,000 waypoints: 0.26 s each, seconds a pass with Live View open).
+fn nearest(app: &App, data: &dyn Data, f: Fix) -> Option<((u32, u16), crate::data::Waypoint)> {
+    let c = app.near_wp.get();
+    if (c.at, c.ver) != (f.pos, data.version()) {
+        let i = (0..data.waypoints()).filter_map(|i| Some((dist_bearing(f.pos, data.waypoint(i)?.pos).0, i))).min();
+        app.near_wp.set(NearWp { at: f.pos, ver: data.version(), i: i.map_or(u16::MAX, |(_, i)| i) });
+    }
+    let wp = data.waypoint(Some(app.near_wp.get().i).filter(|&i| i != u16::MAX)?)?;
+    Some((dist_bearing(f.pos, wp.pos), wp))
 }
 
 /// "1.2 km NE".
@@ -289,7 +314,7 @@ pub(crate) fn position_shown(app: &App, data: &dyn Data, dev: &Device) -> PosSho
         }
         (a, b, t)
     });
-    let near = fix.and_then(|f| nearest(data, f)).map(|((m, deg), wp)| (Buf::from(wp.name.as_bytes()), near_text(m, deg, app.set.units), deg));
+    let near = fix.and_then(|f| nearest(app, data, f)).map(|((m, deg), wp)| (Buf::from(wp.name.as_bytes()), near_text(m, deg, app.set.units), deg));
     PosShown { status, age, fix: fix_lines, near }
 }
 
@@ -317,7 +342,7 @@ pub(crate) fn visit_position_shown(
             let v = tile_value(app, f, dev, what);
             emit(2, name, v.as_bytes(), 0);
         }
-        match nearest(data, f) {
+        match nearest(app, data, f) {
             Some(((m, deg), wp)) => {
                 let d = near_text(m, deg, app.set.units);
                 emit(3, wp.name.as_bytes(), d.as_bytes(), deg);
@@ -354,7 +379,8 @@ fn waypoints(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, fix: Option<F
     let rows = cur.rows(n, ROWS2, &ALL, |row, i| {
         if let Some(wp) = data.waypoint(i) {
             let (mut d, mut p) = (Buf::<16>::new(), Buf::<32>::new());
-            pos_text(wp.pos, app.set.coord_fmt, &mut p);
+            // (Ferrite XL: the grid square, so the distance has room beside it; the coordinates are on its page)
+            pos_text(wp.pos, if const { ferrite_ui::fonts::SBAR_SQUEEZE } { 3 } else { app.set.coord_fmt }, &mut p);
             let arrow = fix.map(|f| {
                 let (m, deg) = dist_bearing(f.pos, wp.pos);
                 dist_u(m, units, &mut d);
@@ -375,6 +401,7 @@ fn waypoints(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, fix: Option<F
 /// up and N moves round it, a tick marks "ahead"), north up when stopped; the arrow points to the waypoint.
 fn dial(lcd: &mut impl Panel, cx: i32, cy: i32, r: i32, course: Option<u16>, bearing: Option<u16>) {
     ferrite_ui::canvas::banded(lcd, cx - r - 7, cy - r - 9, 2 * r + 15, 2 * r + 17, BG, move |lcd| {
+        let _dial = ferrite_ui::widgets::overlap_ok(); // the N in the ring's gap and the needle
         ring(lcd, cx, cy, r, 2, LINE);
         let up = course.unwrap_or(0) as i32;
         let a = (360 - up) * 10; // where north sits, clockwise from up

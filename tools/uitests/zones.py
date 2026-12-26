@@ -217,8 +217,9 @@ def zones_nearby_row_only_with_a_position(t):
         t.eq(u.id, "Browse", "OK on Nearby: the channel browser's Nearby view")
         t.home()
         f.nowhere()
-        u = t.keys("OK 0 2 3")
-        t.eq(nearby(u), None, "no fix, no fixed position: no Nearby row")
+        t.keys("OK 0 2 3")
+        # on a radio the readback can come a moment before the position is dropped
+        u = t.wait(lambda u: u.id == "Zones" and nearby(u) is None, 1.0, "no fix, no fixed position: no Nearby row")
         t.eq(u.sel["name"], first, "on the first zone")
         u = t.keys("UP")
         t.check(u.sel and u.sel.get("kind") == "local" and u.sel["name"] == "Local", "▲ wraps to the last row: Local (CHAN-34)",
@@ -375,3 +376,60 @@ def zones_none_on_the_radio(t):
         if "scanning" in t.slot("A"):
             t.keys("SIDE2")
         t.cmd("slot A vfo 146.52")
+
+
+@test("APRS-60", pages=("Map", "Confirm", "Zones", "AprsHeard", "Opts"))
+def map_places_keys_and_scale(t):
+    """The map with the test channels around the fixed position, from the heard list's options (hold MENU, 9): # to the
+    channels; the scale (the knob: a step farther, a step closer), ◀▶ from the nearest out with name, distance and
+    bearing, those beyond the rings counted, OK the channel on the active slot and home. In miles the rings are miles.
+    With no position it says so."""
+    f = Fixture(t)
+    try:
+        f.located()
+        t.home()
+        t.keys("OK 0 5 1")
+        t.keys("OK:long")
+        u = t.keys("9")
+        t.eq((u.id, u["map"]["show"]), ("Map", "both"), "the APRS list's 9")
+        t.keys("HASH")
+        u = t.keys("HASH")
+        m = u["map"]
+        t.eq((m["show"], int(m["aprs"])), ("channels", 0), "# twice: the channels alone")
+        t.check(int(m["channels"]) >= 4, "the test channels are on it", m)
+        t.eq((m["name"], m["dist"], m["dir"]), ("UT North", "2.3 km", "N 0°"), "the nearest is picked")
+        # the scale: whatever fits; closer until the outer ring is 60 km, then one step out and back
+        for _ in range(12):
+            if m["rings"] == "20 40 60 km":
+                break
+            t.knob(1)
+            m = t.ui()["map"]
+        t.eq(m["rings"], "20 40 60 km", "the knob on: zoomed in")
+        t.knob(-1)
+        t.eq(t.ui()["map"]["rings"], "30 60 90 km", "the knob back: a step out")
+        m = t.keys("UP")["map"]
+        t.eq(m["rings"], "20 40 60 km", "up: a step in")
+        t.check(int(m["farther"]) >= 2, "UT South and UT East far are beyond the rings: counted", m)
+        m = t.keys("RIGHT")["map"]
+        t.eq((m["name"], m["dist"], m["dir"]), ("UITEST LONG NAME", "23 km", "W 270°"), "right: the next one out")
+        m = t.keys("RIGHT")["map"]
+        t.eq((m["name"], m["dir"]), ("UT South", "S 180°"), "beyond the rings, still in turn")
+        if t.can("LEFT"):  # (the RM-08's BAND goes out only, and round)
+            m = t.keys("LEFT LEFT")["map"]
+            t.eq(m["name"], "UT North", "left: back in")
+        t.set("0 6 4", "Imperial")
+        u = t.keys("HOME OK 0 5 1")
+        t.keys("OK:long")
+        t.keys("9 HASH")
+        m = t.keys("HASH")["map"]
+        t.check(m["rings"].endswith(" mi"), "Imperial: the rings in miles", m)
+        t.eq(m["dist"], "1.4 mi", "and the distance")
+        u = t.keys("OK")
+        t.eq((u.id, (u.toast or {}).get("body")), ("Home", "UT North"), "OK: on the active slot, home")
+        f.nowhere()
+        t.keys("OK 0 5 1")
+        t.keys("OK:long")
+        t.eq(t.keys("9")["map"].get("position"), 0, "no position: it says so")
+    finally:
+        t.home()
+        f.close()

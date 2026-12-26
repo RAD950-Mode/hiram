@@ -13,6 +13,9 @@ use ferrite_ui::widgets as w;
 
 /// [`Tones`]'s drawing.
 pub(super) fn render(this: Tones, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
+    // the two pages' rows, pickers and notes are in different places: a page starts from blank (the other's showed
+    // around this one's)
+    app.new_page(lcd, this.row as u32 / 2 + 1);
     app.editor_head(lcd, cx);
     let (rx, tx) = (get(app, true), get(app, false));
     let page = this.row / 2;
@@ -54,7 +57,7 @@ pub(super) fn render(this: Tones, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
                 w::field(lcd, 40, 160, 146, 200, 177, b"No tone", const { &w::st(&UI_12, DIM, BG, Align::Center) });
             } else {
                 let (lo, n) = mode_range(m);
-                picker(lcd, 40, 146, 160, 3, 18, tone_index(t) - lo, n, |i, b| text(tone_at(lo + i), b), BG);
+                picker(lcd, 40, 146, 160, 3, 18, tone_index(t) - lo, n, &|i, b| text(tone_at(lo + i), b), BG);
             }
         });
     }
@@ -94,12 +97,12 @@ pub(crate) fn render_ch(this: Tones, app: &mut App, lcd: &mut impl Panel, _cx: &
     let (v, n) = ch_value(app, this.row);
     let end = this.row == 2;
     if app.dirty(R_SUB, Mix::new().h(&1u8).h(&this.row).h(&v).get()) {
-        picker(lcd, 40, 122, 160, 5, 18, v as i32, n as i32, |i, b| b.set(if end { END_TONES[i as usize] } else { TAILS[i as usize] }.as_bytes()), BG);
+        picker(lcd, 40, 122, 160, 5, 18, v as i32, n as i32, &|i, b| b.set(if end { END_TONES[i as usize] } else { TAILS[i as usize] }.as_bytes()), BG);
     }
     if app.dirty(R_NOTE, Mix::new().h(&1u8).h(&end).get()) {
         // the radio's own setting for this row: End tone 0 8 4, Tail removal 0 8 8 2
         let note: &[u8] = if end { b"Global: the radio's, MENU 0 8 4" } else { b"Global: radio's, MENU 0 8 8 2" };
         w::field(lcd, 8, 224, 216, 233, 229, note, const { &w::st(&UI_12, DIM, BG, Align::Center) });
     }
-    app.help_txt(lcd, 250, 46, txt!("This channel's end tone and tail removal."), b"MENU 4");
+    app.help_txt(lcd, 250, 46, txt!("This channel's end tone and tail removal.", rm08 = "Its end tone and tail.", xl = "This channel's end tone and tail."), b"MENU 4");
 }

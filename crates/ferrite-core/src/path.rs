@@ -154,6 +154,7 @@ impl Default for Steps {
 }
 
 impl Steps {
+    #[inline(never)] // 50 callers
     pub fn push(&mut self, a: Act) {
         // Every plan here is at most 15 steps; a full list keeps its last step (the tests check the lengths).
         let i = (self.n as usize).min(15);
@@ -497,6 +498,22 @@ impl Path {
     /// needs the other relay state), then the other chip keys; the pass listens on `rx` until it ends (decision
     /// 163; black radio, Oct 15, 2026: every pass refused as RelayMismatch).
     pub fn key_up_xb(&mut self, rx: Sel, tx: Sel, now: u32, out: &mut Steps) -> Result<(), Blocked> {
+        self.key_up_beside(rx, tx, true, now, out)
+    }
+
+    /// Satellite mode's full duplex (SAT-11): the uplink chip transmits while the downlink chip keeps receiving,
+    /// its receive select on and unmuted, as the crossband key-up but with the microphone (no repeat audio). Only on
+    /// a different chip from the receive select and on the relay state as it is (both ends on 2 m and 70 cm,
+    /// SAT-13, SAFE-20). The unkey is the crossband's (the receive select cleared while keyed, the next tick
+    /// selects it again): `xb` 1 is "keyed with the microphone selected".
+    pub fn key_up_fd(&mut self, rx: Sel, tx: Sel, now: u32, out: &mut Steps) -> Result<(), Blocked> {
+        self.key_up_beside(rx, tx, false, now, out)
+    }
+
+    /// A key-up beside a receiver that stays on: with the repeat audio ([`Path::key_up_xb`]) or the microphone
+    /// ([`Path::key_up_fd`]).
+    #[inline(never)]
+    fn key_up_beside(&mut self, rx: Sel, tx: Sel, repeat: bool, now: u32, out: &mut Steps) -> Result<(), Blocked> {
         if self.tx.is_some() {
             return Err(Blocked::Keyed);
         }
@@ -512,34 +529,11 @@ impl Path {
         out.push(Act::Sel(tx, true));
         out.push(Act::ChipTx(tx.chip()));
         out.push(Act::PaRamp);
-        out.push(Act::Wait(XB_AUDIO_DELAY_MS));
-        out.push(Act::RepeatAudio(true));
-        (self.tx, self.xb) = (Some(tx), 2);
-        Ok(())
-    }
-
-    /// Satellite mode's full duplex (SAT-11): the uplink chip transmits while the downlink chip keeps receiving,
-    /// its receive select on and unmuted, as the crossband key-up but with the microphone (no repeat audio). Only on
-    /// a different chip from the receive select and on the relay state as it is (both ends on 2 m and 70 cm,
-    /// SAT-13, SAFE-20). The unkey is the crossband's (the receive select cleared while keyed, the next tick
-    /// selects it again): `xb` 1 is "keyed with the microphone selected".
-    pub fn key_up_fd(&mut self, rx: Sel, tx: Sel, now: u32, out: &mut Steps) -> Result<(), Blocked> {
-        if self.tx.is_some() {
-            return Err(Blocked::Keyed);
+        if repeat {
+            out.push(Act::Wait(XB_AUDIO_DELAY_MS));
+            out.push(Act::RepeatAudio(true));
         }
-        let (rx, tx) = (rx.to_rx(), tx.to_tx());
-        if rx.chip() == tx.chip() || tx.relay() != self.relay || rx.relay() != self.relay {
-            return Err(Blocked::NeedsRelay);
-        }
-        self.rx(Rx::Bk(rx), Cause::Auto, now, out)?;
-        if self.both_live() {
-            out.push(Act::Sel(other(rx), false));
-        }
-        out.push(Act::PaZero);
-        out.push(Act::Sel(tx, true));
-        out.push(Act::ChipTx(tx.chip()));
-        out.push(Act::PaRamp);
-        (self.tx, self.xb) = (Some(tx), 1);
+        (self.tx, self.xb) = (Some(tx), 1 + repeat as u8);
         Ok(())
     }
 

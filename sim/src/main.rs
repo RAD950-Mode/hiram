@@ -27,6 +27,7 @@ mod menus;
 #[cfg(target_os = "macos")]
 mod termmenu;
 mod termport;
+mod twinport;
 mod window;
 
 fn save(fb: &FrameBuffer, name: &str, scale: u32) {
@@ -64,7 +65,11 @@ fn main() {
         // `--flash FILE`: the flash as FILE holds it ([`ferrite_sim::simcore::FLASH_IMAGE`]'s bytes, as the window keeps
         // them), not the sample: Ferrite Console's end-to-end test starts a radio whose data is in layout 2 (UPD-16)
         // and finishes the update over the link (LINK-59 – LINK-62).
+        // `--twin PORT`: beside a real radio (tools/camera.py): `--flash` is its flash, none of the sample's data, and
+        // its readbacks set the battery, the signals and so on over a second TCP port ([`twinport`]).
+        let twin = arg("--twin").and_then(|s| s.parse::<u16>().ok());
         let mut sim = match arg("--flash") {
+            Some(f) if twin.is_some() => ferrite_sim::simcore::SimCore::beside(std::fs::read(f).expect("the flash image")),
             Some(f) => {
                 let img = std::fs::read(f).expect("the flash image");
                 ferrite_sim::simcore::SimCore::with_flash(1, false, ferrite_sim::simcore::Stored::Image(img))
@@ -101,10 +106,14 @@ fn main() {
         if let Some(b) = &bt {
             println!("{}", b.describe());
         }
+        let mut twin = twin.map(|p| twinport::TwinPort::new(p).expect("a port for the twin"));
         let start = std::time::Instant::now();
         while start.elapsed().as_secs() < secs {
             sim.step(start.elapsed().as_millis() as u32);
             cable.pump(&mut sim);
+            if let Some(t) = &mut twin {
+                t.pump(&mut sim);
+            }
             if let Some(b) = &mut bt {
                 b.pump(&mut sim);
             }
@@ -518,7 +527,7 @@ fn main() {
         ("aprs-station", Dest::AprsHeard, &[(Key::Menu, 100)]),
         ("aprs-station-waypoint", Dest::AprsHeard, &[(Key::Menu, 100), (Key::Hash, 100)]),
         ("aprs-messages", Dest::AprsMessages, &[]),
-        ("aprs-message", Dest::AprsMessages, &[(Key::Menu, 100)]),
+        ("aprs-chat", Dest::AprsMessages, &[(Key::Menu, 100)]),
         // Predictive compose (TEXT-2 to TEXT-6): the quick list on an empty message, a word with its candidates
         // ("home" after "good" and its short form GD), a short form highlighted (received, QSL).
         ("aprs-compose-quick", Dest::AprsMessages, &[(Key::Menu, 100), (Key::Menu, 100), (Key::Down, 100), (Key::Down, 100)]),

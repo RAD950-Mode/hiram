@@ -89,6 +89,11 @@ pub(super) struct AprsSim {
 const ECHO_AFTER_S: u32 = 2;
 
 impl AprsSim {
+    /// None of the made-up beacons ([`super::Sample::bare`]).
+    pub fn nothing_sent(&mut self) {
+        self.sent = SentLog::new();
+    }
+
     pub fn new() -> Self {
         AprsSim {
             cfg: Cell::new(AprsCfg::DEFAULT),
@@ -157,6 +162,12 @@ impl AprsSim {
     pub fn send(&self, to: &[u8], text: Buf<67>) {
         let msg = Message { inbound: false, peer: Buf::from(to), text, ago_s: 0, state: MsgState::Pending, to: Buf::new() };
         self.push(Live { msg, at_s: self.now_s(), tries: 0, next_s: self.now_s(), ack_s: None });
+    }
+
+    /// A message to us heard just now (tests).
+    pub fn hear(&self, from: &[u8], text: &[u8]) {
+        let msg = Message { inbound: true, peer: Buf::from(from), text: Buf::from(text), ago_s: 0, state: MsgState::Unread, to: Buf::new() };
+        self.push(Live { msg, at_s: self.now_s(), tries: 0, next_s: 0, ack_s: None });
     }
 
     /// APRS-46.1: message i goes (one of ours being tried stops with it); the ones after it move up.

@@ -25,7 +25,7 @@ pub(super) fn render(this: Options, app: &mut App, lcd: &mut impl Panel, cx: &Cx
             _ => b"",
         }
     };
-    options_page(app, lcd, all.iter().map(|(l, a, _)| (l.as_bytes(), right(a))), this.row);
+    options_page(app, lcd, &mut all.iter().map(|(l, a, _)| (l.as_bytes(), right(a))), this.row);
     let (label, _, help) = all[this.row as usize % all.len()];
     if this.confirm {
         let mut q = Buf::<32>::new();
@@ -59,7 +59,8 @@ pub(super) fn render(this: Options, app: &mut App, lcd: &mut impl Panel, cx: &Cx
 
 /// An options page's rows, the one style (MENU-25): numbered 1-n with their values, the selected one
 /// highlighted, then "0 Full menu".
-pub(crate) fn options_page<'a>(app: &mut App, lcd: &mut impl Panel, rows: impl Iterator<Item = (&'a [u8], &'a [u8])>, sel: u8) {
+#[inline(never)]
+pub(crate) fn options_page<'a>(app: &mut App, lcd: &mut impl Panel, rows: &mut dyn Iterator<Item = (&'a [u8], &'a [u8])>, sel: u8) {
     if const { W > H } {
         // the RM-08's menus: six rows, scrolling, "0 Full menu" the last
         let mut all: [(&[u8], &[u8]); 10] = [(b"", b""); 10];

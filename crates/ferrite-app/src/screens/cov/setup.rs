@@ -16,7 +16,7 @@ fn mode(t: &mut T, m: &str) {
         let d = t.texts();
         assert!(d.split("E-mail").nth(1).is_some_and(|r| r.contains(m)), "mode {m} after the boxes: {d}");
     } else {
-        t.shows(&std::format!("{m} \u{b7} # changes"));
+        t.shows(&std::format!("{m} \u{b7} # {}", if ferrite_ui::fonts::UI == "rt950xl" { "case" } else { "changes" }));
     }
 }
 
@@ -166,7 +166,9 @@ fn region_picker_reaches_the_new_regions() {
     if crate::screens::setup::layout_setup::REGION_VIS >= 7 {
         // (on the first view where it shows seven rows or more; Ferrite XL's four scroll to them)
         t.shows("Latin America");
-        t.shows("Philippines");
+    }
+    if crate::screens::setup::layout_setup::REGION_VIS >= 9 {
+        t.shows("Philippines"); // (the RM-08's seven scroll to it)
     }
     t.hides("Other");
     for _ in 0..5 {
@@ -393,7 +395,7 @@ fn summary_rows_and_note() {
         t.reads(if ferrite_ui::fonts::UI == "rt950xl" { "No callsign: no automatic TX." } else { "No callsign: automatic transmissions stay off." });
         t.shows("No callsign");
     }
-    t.reads(", from GPS");
+    t.reads(", GPS");
     // An empty store: "none yet", drawn grey.
     let empty = crate::chan::Table { zones: &[], channels: &[] };
     let mut l = crate::term::cmd::Line::new();

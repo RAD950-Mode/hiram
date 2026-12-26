@@ -33,7 +33,7 @@ pub(super) fn render_probe(this: Probe, app: &mut App, lcd: &mut impl Panel, cx:
                 x = 28;
             }
             let r = W - if this.hold { 68 } else { 8 };
-            w::field(lcd, x, r - x, y, y + 21, y + 17, w::fit(head.as_bytes(), &BODY, r - x), const { &w::st(&BODY, SUB, BG, Align::Left) });
+            w::field(lcd, x, r - x, y, y + 21, y + 16, w::fit_name(head.as_bytes(), &BODY, r - x), const { &w::st(&BODY, SUB, BG, Align::Left) });
             if this.hold {
                 w::tag(lcd, W - 8, y, b"HOLD", AMBER, BG);
             }

@@ -59,18 +59,20 @@ pub fn beep_plays(keyed: bool, playing: bool, hz: u16, alert_hz: u16) -> bool {
     !keyed && hz != 0 && (!playing || hz == alert_hz)
 }
 
-/// The RM-08's speaker pins (`board::speaker`): PE1, the amp's mute (high = muted), and PB3, stock's audio gate
-/// (high with the speaker), for the speaker asked on (`on`) and the link's speaker mute (LINK-82). The mute holds PE1
-/// high and nothing else: PB3 follows the speaker alone, as it does with no mute, since what it gates is only
-/// inferred (it may carry the receive audio ADC1 captures on PA2 for the USB sound card's stream to the head).
+/// The RM-08's speaker pins (`board::speaker`): PE1, the amp's mute (high = muted), and PB3, the audio gate, which the
+/// receive audio passes on its way to the speaker and to the decoders' ADC alike (PA2; measured Dec 24, 2026: gate low,
+/// no packet decoded; high, all of them). So PB3 is high with the speaker, as stock, and also while a decoder or the
+/// USB sound card captures (`capturing`) with the speaker off: "Mute speaker for APRS" is on by default. Not while
+/// `keyed`, as stock. PE1 alone keeps it silent, and the link's speaker mute (`link_mute`, LINK-82) moves only PE1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rm08Spk {
     pub mute: bool,
     pub gate: bool,
 }
 
-pub const fn rm08_speaker(on: bool, link_mute: bool) -> Rm08Spk {
-    Rm08Spk { mute: !on || link_mute, gate: on }
+/// `relay`: the crossband repeater passes received audio on; the gate stays open with its speaker off (XB-6).
+pub const fn rm08_speaker(on: bool, link_mute: bool, capturing: bool, keyed: bool, relay: bool) -> Rm08Spk {
+    Rm08Spk { mute: !on || link_mute, gate: on || relay || capturing && !keyed }
 }
 
 #[cfg(test)]
@@ -82,11 +84,24 @@ mod tests {
     #[test]
     fn link_82_mute_is_the_amp_alone() {
         for on in [false, true] {
-            let (plain, muted) = (rm08_speaker(on, false), rm08_speaker(on, true));
+            let (plain, muted) = (rm08_speaker(on, false, false, false, false), rm08_speaker(on, true, false, false, false));
             assert!(muted.mute, "muted whatever the speaker asks");
             assert_eq!(muted.gate, plain.gate, "the gate left alone");
             assert_eq!(plain, Rm08Spk { mute: !on, gate: on }, "no mute: as stock's arbiter");
         }
+    }
+
+    /// APRS-2, APRS-16: with the speaker off, a running decoder still gets its audio on the RM-08 (the gate open) and
+    /// nothing is heard (the amp muted); a key-up closes the gate, as stock.
+    #[test]
+    fn aprs_2_muted_speaker_keeps_the_decoders_audio() {
+        for link_mute in [false, true] {
+            assert_eq!(rm08_speaker(false, link_mute, true, false, false), Rm08Spk { mute: true, gate: true });
+            assert_eq!(rm08_speaker(false, link_mute, true, true, false), Rm08Spk { mute: true, gate: false }, "keyed");
+        }
+        assert_eq!(rm08_speaker(false, false, false, false, false), Rm08Spk { mute: true, gate: false }, "nothing listens");
+        assert_eq!(rm08_speaker(false, false, false, true, true), Rm08Spk { mute: true, gate: true }, "a crossband pass");
+        assert_eq!(rm08_speaker(true, false, true, false, false), Rm08Spk { mute: false, gate: true }, "heard and decoded");
     }
 
     fn h() -> Home {

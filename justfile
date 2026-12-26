@@ -169,6 +169,10 @@ manual:
 decoder-reports:
     @td=$(tools/testdata.sh); if [ ! -d "$td" ]; then echo "skipped: $td not found (FerriteFW/testdata beside ferrite)"; else cargo nextest run --run-ignored only -E 'binary(report)' --no-capture; fi
 
+# A new release's flash image for the upgrade tests (before the tag: `just upgrade-image v0.9.19 --ref HEAD`)
+upgrade-image version *args:
+    {{py}} tools/upgrade_image.py {{version}} {{args}}
+
 # The simulator as wasm for sim-web/
 simweb:
     cargo simweb 2>&1 | tail -n 2
@@ -182,6 +186,11 @@ sim radio="rt950" *args:
 # A radio's golden test: `just golden` or `just golden rm08`
 golden radio="rt950":
     CARGO_TARGET_DIR=$({{just_executable()}} _radio_dir {{radio}}) cargo test -q -p ferrite-sim $({{just_executable()}} _radio_features {{radio}}) --test golden
+
+# `just screens` compares origin/main with the working tree; `just screens v0.9.17 HEAD` two refs; --all --radios: every screen, by radio
+# The golden screens that changed, before and after: target/screens/index.html and contact sheets
+screens *args:
+    @{{py}} tools/screens.py {{args}}
 
 # Size change of the last built image against a saved base: `just size-diff save` first, change, rebuild, `just size-diff`
 size-diff what="diff":

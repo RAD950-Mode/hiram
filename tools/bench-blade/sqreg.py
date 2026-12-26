@@ -16,7 +16,7 @@ import argparse, json, os, subprocess, sys, time
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from ferrite_link import Radio, parse_status  # noqa: E402
 
-XEON = os.environ.get("FERRITE_XEON", "infamy@192.168.7.162")
+XEON = os.environ.get("FERRITE_XEON", "xeon")  # the box with the bladeRF (an ssh host)
 MHZ = 446.475
 # Power steps (dB, txvga1 + txvga2) for the level sweep.
 STEPS = [-35, -30, -26, -22, -19, -16, -13, -11, -9, -7, -5, -4, 0, 4, 8, 12, 16, 21]

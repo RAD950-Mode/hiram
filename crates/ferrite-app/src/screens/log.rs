@@ -56,7 +56,7 @@ fn keep<'a>(store: &'a impl ChannelStore, src: Option<Src>) -> impl Fn(u16) -> b
 
 // The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
 super::layout!("log");
-use layout::LS;
+pub(crate) use layout::LS;
 
 impl View for Log {
     /// KEY-19: ◀▶ filter by source (INBOX-9); in a detail they are the knob.
@@ -265,19 +265,28 @@ impl Event {
     }
 }
 
+/// Where a wrapped line of `s` ends: before the last space that leaves it whole in `px`, else (a word longer than the
+/// line) where it no longer fits. The next line starts after that space.
+#[inline(never)]
+pub(crate) fn wrap_cut(s: &[u8], px: i32) -> usize {
+    let fit = w::start_of(s, &BODY, px).len();
+    if fit == s.len() {
+        return fit;
+    }
+    match s[..=fit].iter().rposition(|&c| c == b' ') {
+        Some(p) if p > 0 => p,
+        _ => fit.max(1),
+    }
+}
+
 /// Text wrapped on words in the box from (x, y) to (x + w, y_end), 17 px lines; returns the lines used.
 pub(crate) fn wrap(lcd: &mut impl Panel, x: i32, y: i32, w: i32, y_end: i32, text: &[u8], c: u16) -> i32 {
     let mut rest = text;
     let mut line = 0;
     while !rest.is_empty() && y + (line + 1) * LS.0 <= y_end {
-        let mut cut = rest.len();
-        if text4_width(rest, &BODY) > w {
-            cut = rest.iter().enumerate().filter(|&(i, &ch)| ch == b' ' && text4_width(&rest[..i], &BODY) <= w).map(|(i, _)| i).next_back().unwrap_or(0);
-            if cut == 0 {
-                cut = w::fit(rest, &BODY, w).len().max(1);
-            }
-        }
-        lcd.text4(x, y + LS.1 + line * LS.0, &rest[..cut], &BODY, c, BG);
+        let cut = wrap_cut(rest, w);
+        let base = y + LS.1 + line * LS.0;
+        lcd.text4_rows(x, base, &rest[..cut], &BODY, c, BG, base - INK_UP, base + INK_DOWN); // clear of the line above
         rest = rest[cut..].strip_prefix(b" ").unwrap_or(&rest[cut..]);
         line += 1;
     }

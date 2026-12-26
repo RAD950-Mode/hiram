@@ -14,17 +14,20 @@ pub(super) fn render(this: Text, app: &mut App, lcd: &mut impl Panel) {
     let t = app.text;
     if app.dirty(R_TOP, Mix::new().h(&this.to).h(&t).h(&this.mode).h(&this.tail).get()) {
         w::field(lcd, 8, W - 16, 24, 41, 37, this.to.label().as_bytes(), const { &w::st(&BODY_B, TEXT, BG, Align::Left) });
-        field_box(lcd, 8, 44, W - 16, 30, b"", t.as_bytes(), true, this.tail == 0);
-        if this.tail > 0 {
-            // TEXT-12: the cursor inside the text, where field_box draws it (8 px in, baseline 64)
-            let k = t.len() - (this.tail as usize).min(t.len());
-            let x = 16 + text4_width(&t.as_bytes()[..k], &BODY_B);
-            lcd.fill(x, 64 - 12, 2, 15, TEXT);
+        {
+            let _cursor = w::overlap_ok(); // it may touch the letters it stands between
+            field_box(lcd, 8, 44, W - 16, 30, b"", t.as_bytes(), true, this.tail == 0);
+            if this.tail > 0 {
+                // TEXT-12: the cursor inside the text, where field_box draws it (8 px in, baseline 64)
+                let k = t.len() - (this.tail as usize).min(t.len());
+                let x = 16 + text4_width(&t.as_bytes()[..k], &BODY_B);
+                lcd.fill(x - 1, 64 - 12, 2, 15, TEXT); // between the letters: the next one starts at x + 1
+            }
         }
         let mut c = Buf::<16>::new();
         let _ = uwrite!(c, "{}/{}", t.len(), this.to.max());
         w::field(lcd, 8, 100, 78, 95, 91, c.as_bytes(), const { &w::st(&BODY, SUB, BG, Align::Left) });
-        ferrite_ui::canvas::banded(lcd, W - 132, 78, 132, 17, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, W - 132, 78, 132, w::TAG_H + 1, BG, |lcd| {
             w::tag(lcd, W - 8, 78, MODES[this.mode as usize % 4].as_bytes(), BLUE, BG);
         });
     }
@@ -40,24 +43,24 @@ pub(super) fn render(this: Text, app: &mut App, lcd: &mut impl Panel) {
                     Kind::Pattern => b"any",
                     _ => b"",
                 },
-                if this.mode == 0 { b"digits" } else { b"letters" },
+                if this.mode == 0 { b"123" } else { b"ABC" },
             )
         } else {
             (b"space", MODES[this.next_mode() as usize].as_bytes())
         };
         keypad(lcd, if const { W > H } { 100 } else { 104 }, |d| legend(m, d), star, hash_);
         let tip = if this.to == TextFor::Clock {
-            txt!("Year, month, day, hour, minute: 202610081430. Local time.")
+            txt!("Year, month, day, hour, minute: 202610081430. Local time.", rm08 = "Local year, month, day, hour, minute: 202610081430.")
         } else if this.to == TextFor::Capcode {
             txt!("The capcode's digits. Empty keeps every capcode.")
         } else if this.to == TextFor::ReplyTo {
-            txt!("* alone: everyone. VE7*: every call starting VE7. Else one callsign-SSID.")
+            txt!("* alone: everyone. VE7*: every call starting VE7. Else one callsign-SSID.", rm08 = "* is everyone; VE7* every VE7 call; or one callsign-SSID.")
         } else if this.to == TextFor::AprsPath {
             txt!("Like WIDE1-1,WIDE2-1: up to 2 entries, * between.")
         } else if this.to.callsign() {
             txt!("Tap a key again for its next letter. Capitals only.")
         } else {
-            txt!("Tap a key again for its next letter; # changes case, * is a space.")
+            txt!("Tap a key again for its next letter; # changes case, * is a space.", rm08 = "Tap again for the next letter; # changes case, * is a space.")
         };
         // under the pad: its three rows on a landscape screen, four on the RT-950
         const TIP_Y: i32 = if const { W > H } { 178 } else { 206 };

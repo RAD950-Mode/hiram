@@ -153,9 +153,7 @@ pub async fn task() {
                 }
                 r
             };
-            keys.tick(raw, |e| {
-                let _ = INPUT.try_send(Input::Key(e));
-            });
+            keys.tick(raw, |e| INPUT.try_send(Input::Key(e)).is_ok());
             if !rad950_blank {
                 acc_poll(&mut acc, &mut told);
             }

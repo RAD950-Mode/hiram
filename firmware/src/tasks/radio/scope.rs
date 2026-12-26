@@ -89,7 +89,7 @@ impl Radio {
         if let Some(f) = Self::scope_freq(sc, sc.i) {
             let chip = sc.chip;
             let w = self.sqcal.rx_word(f); // CAL-12
-            let mut bk = self.chip(chip);
+            let bk = self.chip(chip);
             bk.set_freq(w * 10);
             bk.rx_on();
         }
@@ -109,7 +109,7 @@ impl Radio {
         let monitored = sc.home.is_some_and(|s| self.monitor & 1 << s != 0 && !silenced(s));
         let held = sc.home.is_some_and(|s| ferrite_core::softsq::strip_held(self.monitor & 1 << s != 0, self.slots[s as usize % SLOTS].sq, silenced(s)));
         if sc.listen != 0 {
-            let mut bk = self.chip(chip);
+            let bk = self.chip(chip);
             let (st, rssi) = (bk.status(), bk.rssi_dbm());
             let open = st.squelch_open || held;
             let mut heard = open;
@@ -195,7 +195,7 @@ impl Radio {
                 self.scope = Some(sc);
                 self.open_delay(chip, true); // SQL-17: the look hears a carrier at once
                 let w = self.sqcal.rx_word(f); // CAL-12
-                let mut bk = self.chip(chip);
+                let bk = self.chip(chip);
                 bk.set_freq(w * 10);
                 bk.rx_on();
                 return;

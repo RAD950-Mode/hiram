@@ -72,7 +72,7 @@ pub fn key_name(key: Key, b: &mut Buf<16>) {
         }
     }
     match key {
-        Key::Menu => b.set(b"MENU/OK"),
+        Key::Menu => b.set(by_radio!(b"MENU/OK".as_slice(), rm08 = b"MENU")),
         Key::Exit => b.set(b"BACK"),
         Key::Up => b.set(b"Up"),
         Key::Down => b.set(b"Down"),

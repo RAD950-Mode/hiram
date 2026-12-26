@@ -9,6 +9,9 @@ use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use crate::screens::parts;
 
+/// The signal over the floor (SQL-12.2) on a line of its own.
+pub(super) const TWO_LINES: bool = false;
+
 /// [`Squelch`]'s drawing.
 pub(super) fn render(this: Squelch, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let a = app.active;
@@ -17,7 +20,7 @@ pub(super) fn render(this: Squelch, app: &mut App, lcd: &mut impl Panel, cx: &Cx
     if app.dirty(1, Mix::new().h(&a).h(&sq).get()) {
         w::badge(lcd, 8, 30, a, true, BG);
         w::field(lcd, 28, 200, 28, 46, 41, b"Squelch, active slot", const { &w::st(&UI_12, SUB, BG, Align::Left) });
-        ferrite_ui::canvas::banded(lcd, 0, 52, 240, 60, BG, move |lcd| {
+        ferrite_ui::canvas::banded(lcd, 0, 52, 240, 104, BG, move |lcd| {
             lcd.text4_rows(100, 104, &[b'0' + sq], &DIG_46, TEXT, BG, 60, 106);
             // 0-9: the level's segments.
             for i in 0..10 {
@@ -30,7 +33,7 @@ pub(super) fn render(this: Squelch, app: &mut App, lcd: &mut impl Panel, cx: &Cx
     }
     // The live signal: what the level lets through (SQL-7).
     let lit = w::meter_level(lv.rssi_raw); // SQL-12.1: the signal under the threshold too
-    if app.dirty(2, Mix::new().h(&lit).h(&lv.squelch_open).get()) {
+    if app.dirty(2, Mix::new().h(&lit).h(&lv.squelch_open).h(&w::s_text(lv.rssi)).get()) {
         lcd.fill(0, 170, 240, 1, LINE);
         let (t, c): (&[u8], u16) = if lv.squelch_open { (b"Open: you hear it", GREEN) } else { (b"Closed", SUB) };
         w::field(lcd, 8, 160, 178, 196, 191, t, &w::st(&UI_12B, c, BG, Align::Left));
@@ -45,6 +48,6 @@ pub(super) fn render(this: Squelch, app: &mut App, lcd: &mut impl Panel, cx: &Cx
     if app.dirty(3, 1) {
         let mut b = Buf::<40>::new();
         b.push(b"Per band: MENU 0 9 9 1");
-        parts::wrap(lcd, 8, 224, 240, 17, 1, b.as_bytes(), &UI_12, DIM, BG);
+        parts::wrap(lcd, 8, 224, 254, 17, 1, b.as_bytes(), &UI_12, DIM, BG);
     }
 }

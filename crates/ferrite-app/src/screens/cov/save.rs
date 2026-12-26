@@ -66,7 +66,7 @@ fn repeater_below_18() {
     s.row = 6;
     t.app.screen = Screen::Save(s);
     t.draw();
-    t.shows("Below 18 MHz: save it from HF mode");
+    t.shows("Below 18 MHz: save it in HF mode");
     assert!(t.px(100, 296, ferrite_ui::gfx::AMBER) > 0);
     t.tap(Key::Menu);
     assert_eq!(t.toast(), "Not saved: / Below 18 MHz");

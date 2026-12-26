@@ -4,6 +4,8 @@
 //! saved (EDIT-4); changing zone or number moves the channel (EDIT-5), and Home makes it the one home channel
 //! (CHAN-18). OK on the name types it (A7), on the frequency types it (A1), on a setting opens its bigger
 //! editor (A5, A6).
+//!
+//! The same editor edits a stored channel no slot is on (EDIT-8): an HF memory, which a slot can't sit on below 18 MHz.
 
 use super::entry::{Entry, EntryFor};
 use super::nav::Dest;
@@ -25,6 +27,62 @@ use ufmt::uwrite;
 pub struct ChEdit {
     /// 0 zone, 1 name, 2 frequency, 3-14 the grid row by row.
     pub cell: u8,
+    /// EDIT-8: the stored channel edited; None: the active slot's.
+    pub num: Option<u16>,
+}
+
+impl ChEdit {
+    /// The active slot's channel.
+    pub const fn slot(cell: u8) -> Self {
+        ChEdit { cell, num: None }
+    }
+
+    /// A stored channel, its slots (if any) following (EDIT-8).
+    pub(crate) const fn stored(num: u16) -> Self {
+        ChEdit { cell: 0, num: Some(num) }
+    }
+
+    /// The channel edited, as last changed.
+    pub(crate) fn channel(self, app: &App, store: &impl ChannelStore) -> Option<Channel> {
+        match self.num {
+            Some(n) => app.latest(n, store),
+            None => app.slots[app.active as usize].ch,
+        }
+    }
+
+    /// Why a setting is greyed on the channel edited (EDIT-7): a stored one is no slot's, so only its own flags count.
+    pub(crate) fn greyed(self, app: &App, it: Item, ch: &Channel) -> Option<&'static str> {
+        match self.num {
+            None => app.greyed(it),
+            Some(_) => (it == Item::Power && ch.flags & FLAG_RX_ONLY != 0).then_some(crate::chfield::Refusal::RxOnly.why()),
+        }
+    }
+}
+
+/// The editor a screen up now was opened from, or the one up (TERM-17).
+pub(crate) fn open_editor(app: &App) -> Option<ChEdit> {
+    let ed = |s: &Screen| if let Screen::ChEdit(e) = s { Some(*e) } else { None };
+    match app.screen {
+        Screen::Value(_) | Screen::Tones(_) | Screen::Text(_) | Screen::Entry(_) => app.back.iter().rev().flatten().find_map(ed),
+        s => ed(&s),
+    }
+}
+
+/// EDIT-8: the stored channel `old` becomes `c` (another number moves it): saved, the slots on it and the home channel
+/// following.
+pub(crate) fn put_stored(app: &mut App, old: &Channel, c: Channel) {
+    if c == *old {
+        return;
+    }
+    if app.set.home_ch == Some(old.num) {
+        app.set.home_ch = Some(c.num); // CHAN-18
+    }
+    for s in app.slots.iter_mut() {
+        if let Some(o) = s.ch.as_mut().filter(|o| o.num == old.num) {
+            o.num = c.num; // the slot goes on with the channel, as EDIT-5's
+        }
+    }
+    app.put_channel_from(c, (c.num != old.num).then_some(old.num));
 }
 
 /// A cell: a channel field ([`crate::chfield`]: its steps, text and checks), or the number (moves the channel to
@@ -71,7 +129,9 @@ impl Cell {
 }
 
 /// Changes the active slot's channel (keeping undo), moves the slot with it and saves it (EDIT-4, EDIT-5).
-pub(crate) fn edit(app: &mut App, f: impl FnOnce(&mut Channel)) {
+/// One body for its six callers.
+#[inline(never)]
+pub(crate) fn edit(app: &mut App, f: &mut dyn FnMut(&mut Channel)) {
     let a = app.active;
     let Some(old) = app.slots[a as usize].ch.filter(|_| app.slots[a as usize].on_channel()) else { return };
     app.keep_undo();
@@ -93,18 +153,23 @@ pub(crate) fn edit(app: &mut App, f: impl FnOnce(&mut Channel)) {
 
 /// A field's change through its rules ([`crate::chfield`]): kept and saved (EDIT-4), Home set (CHAN-18), or the
 /// refusal as a toast.
-fn apply(app: &mut App, store: &impl ChannelStore, f: ChField, op: Op) {
-    let Some(mut c) = app.slots[app.active as usize].ch else { return };
+fn apply(e: ChEdit, app: &mut App, store: &impl ChannelStore, f: ChField, op: Op) {
+    let Some(old) = e.channel(app, store) else { return };
+    let mut c = old;
     let mut home = app.set.home_ch;
     let num = c.num;
-    if let Err(r) = f.change(&mut c, &mut home, op, Ctx { zones: store.zones(), region: app.set.region(), room: &|z| store.zone_room(z, num) }) {
+    if let Err(r) = f.change(&mut c, &mut home, op, Ctx { hf: e.num.is_some(), zones: store.zones(), region: app.set.region(), room: &|z| store.zone_room(z, num) }) {
         return app.refusal_toast(r);
+    }
+    if e.num.is_some() {
+        app.set.home_ch = home;
+        return put_stored(app, &old, c);
     }
     if home != app.set.home_ch {
         set_home(app, home.is_some());
     }
     let moved = app.slots[app.active as usize].ch.is_some_and(|o| o.zone != c.zone);
-    edit(app, |x| *x = c);
+    edit(app, &mut |x| *x = c);
     if moved {
         place(app, store);
     }
@@ -138,7 +203,8 @@ impl View for ChEdit {
     }
 
     fn title(self, app: &App, b: &mut Buf<10>) {
-        let _ = uwrite!(b, "EDIT {}", w::LETTERS[app.active as usize] as char); // EDIT-1
+        // EDIT-1; EDIT-8: no slot's, an HF memory
+        let _ = if self.num.is_some() { uwrite!(b, "EDIT") } else { uwrite!(b, "EDIT {}", w::LETTERS[app.active as usize] as char) };
     }
 
     fn timeout(self) -> Option<u32> {
@@ -147,11 +213,14 @@ impl View for ChEdit {
 
     fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
         use Press::*;
-        if !app.slots[app.active as usize].on_channel() {
+        if self.num.is_none() && !app.slots[app.active as usize].on_channel() {
             return app.go_home();
         }
+        if self.channel(app, store).is_none() {
+            return app.back(); // EDIT-8: gone from the store meanwhile
+        }
         let cell = self.cell;
-        let to = |c: u8| Screen::ChEdit(ChEdit { cell: c });
+        let to = |c: u8| Screen::ChEdit(ChEdit { cell: c, ..self });
         // the grid as drawn: three across on the RT-950, four on a landscape screen
         const GC: u8 = GCOLS as u8;
         let (r, col) = if cell >= GRID0 { ((cell - GRID0) / GC, (cell - GRID0) % GC) } else { (0, 0) };
@@ -176,26 +245,26 @@ impl View for ChEdit {
             (Key::Right, Short | Repeat) if cell >= GRID0 && col < GC - 1 => app.screen = to(cell + 1),
             (Key::Left | Key::Right, Short | Repeat) if cell < GRID0 => self.knob(app, if e.key == Key::Right { 1 } else { -1 }, store),
             (Key::Exit | Key::Slot, Short) => app.back(), // EDIT-6: leaves the edit, one level back
-            (Key::Star, Short) => {
+            (Key::Star, Short) if self.num.is_none() => {
                 app.do_undo();
                 place(app, store);
             }
             (Key::Hash, Short) => match self.at() {
                 // MENU-18: back to the default
-                Some(Cell::F(ChField::It(i))) => app.reset(i),
-                Some(Cell::F(f)) => apply(app, store, f, Op::Reset),
+                Some(Cell::F(ChField::It(i))) if self.num.is_none() => app.reset(i),
+                Some(Cell::F(f)) => apply(self, app, store, f, Op::Reset),
                 _ => {}
             },
             (Key::Menu, Short) => match cell {
                 NAME => {
-                    super::text::open(app, TextFor::ChannelName, store);
+                    super::text::open(app, self.num.map_or(TextFor::ChannelName, TextFor::Channel), store);
                 }
                 FREQ => {
                     app.open(Dest::Entry(0));
                     app.screen = Screen::Entry(Entry::new(EntryFor::ChannelFreq, None));
                 }
                 _ => {
-                    if let Some(Cell::F(ChField::It(i))) = self.at() {
+                    if let (Some(Cell::F(ChField::It(i))), None) = (self.at(), self.num) {
                         app.open(Dest::value(i)); // MENU-17
                     }
                 }
@@ -205,17 +274,20 @@ impl View for ChEdit {
     }
 
     fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
-        let Some(ch) = app.slots[app.active as usize].ch else { return };
+        let Some(ch) = self.channel(app, store) else { return };
         match self.at() {
-            Some(Cell::F(ChField::It(i))) => app.change(i, d), // the slot's setting, through the channel's rules
-            Some(Cell::F(f)) => apply(app, store, f, Op::Step(d)),
+            Some(Cell::F(ChField::It(i))) if self.num.is_none() => app.change(i, d), // the slot's setting, through the channel's rules
+            Some(Cell::F(f)) => apply(self, app, store, f, Op::Step(d)),
             Some(Cell::Number) => {
                 // The next free number that way (EDIT-5: renumbering moves the channel).
                 let free = (1..MAX_CHANNELS as i32)
                     .map(|k| (ch.num as i32 + d.signum() * k).rem_euclid(MAX_CHANNELS as i32) as u16)
                     .find(|&n| store.get(n).is_none());
-                if let Some(n) = free {
-                    edit(app, |c| c.num = n);
+                if let (Some(n), Some(_)) = (free, self.num) {
+                    put_stored(app, &ch, Channel { num: n, ..ch });
+                    app.screen = Screen::ChEdit(ChEdit { num: free, ..self });
+                } else if let Some(n) = free {
+                    edit(app, &mut |c| c.num = n);
                     place(app, store);
                 }
             }
@@ -228,7 +300,7 @@ impl View for ChEdit {
     }
 
     fn hints(self, app: &App) -> Hints {
-        if app.undo.is_some() {
+        if app.undo.is_some() && self.num.is_none() {
             hints!("Knob" "Change", "*" "Undo", "BACK" "Done")
         } else if matches!(self.cell, NAME | FREQ) {
             hints!(ARROWS "Pick", "OK" "Type", "BACK" "Done")

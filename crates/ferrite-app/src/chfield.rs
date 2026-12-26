@@ -35,6 +35,8 @@ pub enum ChField {
 /// zones have room for the channel (CHAN-35: a full zone is stepped over).
 #[derive(Clone, Copy)]
 pub struct Ctx<'a> {
+    /// CHAN-26.5: an HF memory, its mode going round HF mode's; else a slot's channel.
+    pub hf: bool,
     pub zones: ZoneId,
     pub region: Option<Region>,
     pub room: &'a dyn Fn(ZoneId) -> bool,
@@ -93,7 +95,7 @@ impl Refusal {
             Refusal::HfSimplex => "below 18 MHz a channel is simplex",
             Refusal::NotHf => "USB, LSB and CW are for HF channels",
             Refusal::Relay => "Split TX needs the HF relay: not allowed with this RX frequency",
-            Refusal::TxRange => "TX outside 64 to 1000 MHz",
+            Refusal::TxRange => "TX 64-1000 MHz only",
             Refusal::HfTxRange => "TX outside 18 to 64 MHz",
             Refusal::RxOnly => "this channel is RX only",
             Refusal::NameChars => "letters, digits and punctuation only",
@@ -172,10 +174,7 @@ fn freq_step(f: Freq10, d: i32, region: Option<Region>) -> Freq10 {
     let step = STEPS[band_step(band_near(f), region) as usize].0 as i32;
     let (lo, hi) = if f < crate::chan::HF_TOP { (crate::chan::CH_LO, crate::chan::HF_TOP - 1) } else { (mhz(64), mhz(1300)) };
     let n = (f as i32 + d * step).clamp(lo as i32, hi as i32) as Freq10;
-    match n {
-        _ if (mhz(630) + 1..mhz(756)).contains(&n) => if d > 0 { mhz(756) } else { mhz(630) },
-        _ => n,
-    }
+    ferrite_core::freq::over_gap(n, d > 0)
 }
 
 /// An item's value `v` (its knob index) on a channel; Offset's 4th choice is Split on today's TX (VFO-16, as MENU
@@ -260,6 +259,15 @@ impl ChField {
                 // CHAN-22, CHAN-26.4: a split's TX stays on RX's side of 64 MHz
                 let (lo, hi) = if c.is_hf() { (crate::screens::hf::CHIP1_FROM, crate::chan::HF_TOP - 1) } else { (mhz(64), mhz(1000) - 1) };
                 n.cfg.offset = freq_step(c.cfg.offset.max(0) as Freq10, d, cx.region).clamp(lo, hi) as i32
+            }
+            // CHAN-26.5: a channel HF mode plays goes round HF mode's (the first six of MODES) its frequency has. (On the
+            // slots' list the first step took USB, LSB or CW away, and none came back.)
+            (ChField::It(Item::Mode), Op::Step(d)) if c.is_hf() && (cx.hf || c.hf_mode_only() || matches!(c.cfg.mode, 3..=5)) => {
+                let mut m = c.cfg.mode as i32;
+                for _ in 0..d.unsigned_abs().min(6) {
+                    m = (1..=6).map(|k| (m + k * d.signum()).rem_euclid(6)).find(|&m| crate::screens::hf::channel_mode_ok(c.rx, m as u8)).unwrap_or(m);
+                }
+                (n.cfg.mode, n.cfg.narrow) = (m as u8, crate::slot::mode_narrow(m as u8));
             }
             (ChField::It(Item::Mode), Op::Step(d)) if d.abs() == 1 => {
                 // CHAN-26.2 (ferrite#84): the step goes on past the modes the frequency doesn't have (an 18-64 MHz

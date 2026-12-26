@@ -85,7 +85,7 @@ pub(crate) fn render(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelSt
     if app.dirty(R_HEAD, Mix::new().h(&h).h(&keyed).h(&rx).get()) || drew {
         lcd.fill(SIDE_W, HEAD.0, panel::W - 2 * SIDE_W, HEAD.1 - HEAD.0, LP_BLACK);
         let tag_w = if keyed || rx { 44 } else { 0 };
-        let name = w::fit(h.as_bytes(), &TITLE, W - tag_w);
+        let name = w::fit_name(crate::screens::xl::no_lead(h.as_bytes(), &TITLE, W - tag_w), &TITLE, W - tag_w);
         w::field(lcd, X, W - tag_w, HEAD.0, HEAD.1, HEAD.2, name, const { &w::st(&TITLE, LP_SUB, LP_BLACK, Align::Left) });
         if keyed {
             filled_tag(lcd, X + W, HEAD.2, b"TX", LP_RED);
@@ -236,6 +236,7 @@ pub(crate) fn render(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelSt
             let fill = (BOX.2 - 24) * p as i32 / 1000;
             if app.dirty(R_PAGE, Mix::new().h(&fill).get()) || drew {
                 let (x, y, bw, bh) = BOX;
+                let _box = w::over_screen(); // over the frequency until it goes
                 lcd.fill(x, y, bw, bh, LP_AMBER);
                 lcd.fill(x + 2, y + 2, bw - 4, bh - 4, LP_BLACK);
                 let (l1, l2, bar) = BOX_ROWS;

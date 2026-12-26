@@ -73,6 +73,10 @@ debug = false
 opt-level = 1
 debug = "line-tables-only"
 
+# Host tests paint every screen again pixel by pixel to check it (ferrite-ui's `overlap`): most of their time.
+[profile.test.package.ferrite-ui]
+opt-level = 3
+
 [workspace.lints.clippy]
 # The drawing calls take position, text, font and two colours; register constants spell out bit 0 shifts; the
 # fault paths halt in an empty loop on purpose (interrupts off, safe state set).

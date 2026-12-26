@@ -158,11 +158,16 @@ impl Acars {
     /// ACARS-5: slot B's frequency, mode and state, one line under the status bar.
     fn strip(app: &mut App, lcd: &mut impl Panel, live: &ferrite_core::msg::LiveAll) {
         let s = STRIP_SLOT;
+        let (state, c) = app.state(s, live);
         let mut t = Buf::<48>::new();
         t.push(w::freq3(app.shown_freq(s, live)).as_bytes());
         let cfg = app.slots[s as usize].cfg();
+        let freq = t;
         let _ = uwrite!(t, " \u{b7} {}", crate::slot::MODES[cfg.mode as usize % crate::slot::MODES.len()]);
-        let (state, c) = app.state(s, live);
+        // (the mode goes where the state is long: "446.888 · NFM" ran into "scanning")
+        if 28 + text4_width(t.as_bytes(), &BODY_B) + 6 > W - 8 - text4_width(state.as_bytes(), &BODY) {
+            t = freq;
+        }
         // (R_HELP: the list's gate is R_LINE's number)
         if app.dirty(R_HELP, Mix::new().h(&t).h(&state).h(&c).get()) {
             let y = HEAD_Y;
@@ -203,7 +208,7 @@ impl Acars {
         if app.dirty(R_TOP, Mix::new().h(&l).h(&y0).h(state).get()) {
             head_at(lcd, y0, l.as_bytes(), state);
         }
-        let top = y0 + 21;
+        let top = y0 + LIST_Y - HEAD_Y; // under the heading's rule
         let rows = self.cur.rows(n, vis, &keep, |row, i| {
             let mut start = [0u8; 48];
             let Some((m, len)) = st.data().acars().and_then(|a| a.get(i, &mut start)) else { return };
@@ -234,7 +239,7 @@ impl Acars {
             }
             // the clock time it came, or how long ago without a clock
             if cx.dev.clock_min.is_some() {
-                clock_text(cx.dev.clock_min, age, &mut when);
+                clock_text(cx.dev.clock_min, app.clock_age(m.at_s), &mut when);
             } else {
                 age_text(age, &mut when);
             }
@@ -350,7 +355,11 @@ impl View for Acars {
             app.screen = Screen::Acars(me);
             return me.render(app, lcd, cx);
         }
-        app.page(lcd, (self.detail, self.strip));
+        // DISP-31: a message gone from the log takes its page's rows with it
+        let gone = self.detail && st.data().acars().is_none_or(|a| a.get(self.cur.sel, &mut []).is_none());
+        // (and a fresh page when * filters: a list that fits after it has no scroll cue, and clearing the cue took the
+        // rows' last 3 px with it)
+        app.page(lcd, (self.detail, self.strip, app.set.acars_text, gone));
         if self.strip && !self.detail {
             Self::strip(app, lcd, cx.live);
         }

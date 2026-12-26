@@ -30,7 +30,7 @@ pub(super) fn render_probe(this: Probe, app: &mut App, lcd: &mut impl Panel, cx:
                 w::badge(lcd, 8, 25, this.slot, true, BG);
                 x = 28;
             }
-            w::field(lcd, x, 178 - x, 22, 40, 35, w::fit(head.as_bytes(), &UI_12, 178 - x), const { &w::st(&UI_12, SUB, BG, Align::Left) });
+            w::field(lcd, x, 178 - x, 22, 40, 35, w::fit_name(head.as_bytes(), &UI_12, 178 - x), const { &w::st(&UI_12, SUB, BG, Align::Left) });
             if this.hold {
                 w::tag(lcd, 232, 23, b"HOLD", AMBER, BG);
             }

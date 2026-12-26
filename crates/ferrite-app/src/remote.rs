@@ -219,6 +219,7 @@ impl App {
         if self.rkeys.by == by {
             self.remote_keys_release(now, store);
         }
+        self.link_scope_end(by); // LINK-84.4
         // LINK-82: the speaker comes back with the cable's session (a head unplugged never leaves it silent)
         #[cfg(feature = "usb-head")]
         if by == BY_CABLE {

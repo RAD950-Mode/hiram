@@ -3,6 +3,7 @@
 //! (uwspr), about 12.75 KB each, join when their audio path is in (milestone 6); the budget below already holds
 //! them.
 
+#[cfg(not(target_os = "none"))]
 use udsc::Receiver as Dsc;
 use uafsk::Demodulator as Afsk;
 
@@ -20,7 +21,8 @@ pub enum Decoder {
     Off = 0,
     /// APRS and other 1200-baud AFSK packet (uaprs parses the frames).
     Afsk(Afsk) = 1,
-    /// Marine DSC, channel 70.
+    /// Marine DSC, channel 70. Out of the radio's image while nothing there starts it (roadmap 6c; 3.4 KB).
+    #[cfg(not(target_os = "none"))]
     Dsc(Dsc) = 2,
     /// SSTV pictures (chapter 27a), while the SSTV screen is open.
     Sstv(usstv::Decoder) = 3,
@@ -71,6 +73,7 @@ pub enum Found<'a> {
     Fx25(&'a uafsk::Fx25Block),
     /// A frame heard but not decoded (APRS-56): its FCS failed on every slicer.
     Miss(&'a uafsk::Miss),
+    #[cfg(not(target_os = "none"))]
     Call(&'a udsc::Call<'a>),
     /// SSTV-2: a picture started (its VIS code), a line of it, or its end (whole or not).
     SstvStart(u8),
@@ -102,7 +105,7 @@ impl Decoder {
         Decoder::Afsk(Afsk::new(uafsk::fsk::Config::new(RATE_HZ)))
     }
 
-
+    #[cfg(not(target_os = "none"))]
     pub fn dsc() -> Self {
         Decoder::Dsc(Dsc::new(uafsk::fsk::Config::new(RATE_HZ)))
     }
@@ -136,6 +139,7 @@ impl Decoder {
             (Claim::Acars, _) => set_acars(self),
             (Claim::None, DecoderKind::Off) => {}
             (Claim::None, DecoderKind::Afsk) => set_afsk(self),
+            #[cfg(not(target_os = "none"))]
             (Claim::None, DecoderKind::Dsc) => set_dsc(self),
             (Claim::None, DecoderKind::Cw) => set_cw(self),
         }
@@ -172,6 +176,7 @@ impl Decoder {
         match self {
             Decoder::Off => {}
             Decoder::Afsk(d) => push_afsk(d, block, &mut found),
+            #[cfg(not(target_os = "none"))]
             Decoder::Dsc(d) => push_dsc(d, block, &mut found),
             Decoder::Sstv(d) => push_sstv(d, block, &mut found),
             Decoder::Acars(d) => push_acars(d, block, &mut found),
@@ -201,6 +206,7 @@ fn set_afsk(d: &mut Decoder) {
     });
 }
 
+#[cfg(not(target_os = "none"))]
 #[inline(never)]
 fn set_dsc(d: &mut Decoder) {
     put::<Dsc>(d, 2, |s| {
@@ -234,6 +240,7 @@ fn push_afsk<F: FnMut(Found)>(d: &mut Afsk, block: &[i16], found: &mut F) {
     }
 }
 
+#[cfg(not(target_os = "none"))]
 #[inline(never)]
 fn push_dsc<F: FnMut(Found)>(d: &mut Dsc, block: &[i16], found: &mut F) {
     block.iter().for_each(|&x| d.push(x, |c| found(Found::Call(c))));

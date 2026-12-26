@@ -20,6 +20,7 @@ use crate::slot::Item;
 use crate::{App, Screen};
 use ferrite_core::keys::Key;
 use ferrite_ui::gfx::*;
+use ferrite_ui::fonts::BODY;
 use ferrite_ui::panel::Panel;
 use ferrite_ui::text::Buf;
 use ufmt::uwrite;
@@ -372,9 +373,13 @@ fn summary(app: &App, n: u16) -> [Buf<32>; 7] {
     s.tz_text(&mut tz);
     v[3].set(tz.as_bytes());
     if s.clock_gps {
-        v[3].push(b", from GPS");
+        v[3].push(b", GPS");
     }
     let _ = uwrite!(v[4], "{} \u{b7} {}", LAYOUTS.at(s.layout as usize % 3), THEMES.at(s.theme as usize % THEMES.len()));
+    // (too long for its row: the layout whole, not its colours)
+    if text4_width(v[4].as_bytes(), &BODY) > layout::LOOK_W {
+        v[4].set(LAYOUTS.at(s.layout as usize % 3).as_bytes());
+    }
     let mut bs = Buf::<16>::new();
     app.item_text(Item::BatterySave, true, &mut bs);
     v[5].set(bs.as_bytes());
