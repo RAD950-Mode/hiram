@@ -344,7 +344,6 @@ impl Radio {
             speaker(false);
         }
         self.ldo_on(n);
-        self.tuned[n as usize] = Some((SAT_SLOT, f));
         self.tx_take(n); // TX-49.2: DTMF detection, SAME or the pager on the uplink's chip off
         let slope = crate::chan::REG40_SLOPE_1E4.load(core::sync::atomic::Ordering::Relaxed).clamp(2_500, 5_000);
         // Inverting linear transponders (RS-44, FO-29, AO-7B, CAS-4) use LSB uplink (`exp = 8, m0 = 128`).
@@ -356,10 +355,14 @@ impl Radio {
         } else {
             f
         };
+        // Store the programmed PLL frequency `tx_f` during key-up so TX-7 read-back (`key_chip`)
+        // verifies the exact shifted `REG_38/39` word written by `tx_setup`; keep `DAC2 = 0 V` until
+        // `ft8_bk_prime` + `aux_dig_live_start` arm polar modulation so there is zero unmodulated chirp.
+        self.tuned[n as usize] = Some((SAT_SLOT, tx_f));
         let setup = self.tx_chip_setup(tx_f, false, if r.linear { 0 } else { r.tone }, r.linear);
         radio_chip::tx_setup(&mut self.chip(n), &setup);
         self.rx_set[n as usize] = None; // SQL-18.10: the next receive tune is the full one
-        self.tx.pa = pa;
+        self.tx.pa = if polar_ssb { 0 } else { pa };
         self.tx.fault = false;
         (self.tx.data, self.tx.slot, self.tx.dialled) = (Some(r.power), SAT_SLOT, false);
         let mic_src = self.mic_route(); // SND-12.7
@@ -378,6 +381,9 @@ impl Radio {
             self.unkeyed();
             return self.refuse(SAT_SLOT, Refusal::Locked);
         }
+        // Track the true radiated RF uplink frequency `f` once TX-7 read-back has passed so `sat_up`
+        // detects real Doppler/Trim steps cleanly without spurious retunes.
+        self.tuned[n as usize] = Some((SAT_SLOT, f));
         self.tx.chip = Some(n);
         self.live.tx.keyed = true;
         if polar_ssb {
