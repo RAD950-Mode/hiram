@@ -388,15 +388,29 @@ impl Radio {
         self.live.tx.keyed = true;
         if polar_ssb {
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), sat_m0, false);
-            let pa_eff = ferrite_core::uft8::polar_phys::polar_hf_linear_cap(f, pa);
-            let high_pa = ferrite_core::uft8::polar_phys::polar_hf_linear_cap(
+            let band_idx = ferrite_core::uft8::polar_phys::ssb_pa_band_idx(f);
+            let pa_knee = band_idx.map_or(0, |i| crate::chan::SSB_CAL_KNEE[i].load(core::sync::atomic::Ordering::Relaxed));
+            let pa_cap = band_idx.map_or(0, |i| crate::chan::SSB_CAL_CAP[i].load(core::sync::atomic::Ordering::Relaxed));
+            let voice_cfg = crate::chan::SSB_CAL_VOICE.load(core::sync::atomic::Ordering::Relaxed);
+            let mut high_pa = ferrite_core::uft8::polar_phys::polar_hf_linear_cap(
                 f,
                 self.tx.cal.and_then(|c| c.dac(f, 2)).unwrap_or(pa),
             );
+            if pa_cap != 0 && pa_cap < high_pa {
+                high_pa = pa_cap;
+            }
+            let mut pa_eff = ferrite_core::uft8::polar_phys::polar_hf_linear_cap(f, pa);
+            if pa_cap != 0 && pa_eff > pa_cap {
+                pa_eff = pa_cap;
+            }
+            if r.power == 0 && pa_knee != 0 {
+                let mid_pa = self.tx.cal.and_then(|c| c.dac(f, 1)).unwrap_or(pa_eff);
+                pa_eff = ferrite_core::uft8::polar_phys::polar_low_linear_floor(pa_eff, mid_pa.min(high_pa), pa_knee);
+            }
             // Pass the satellite plan directly. It does not own the auxiliary staging buffer.
-            let polar_config = [1, 10, 12, 0, 4, 0, 0]; // LSB, gain, gate, live mic, DX Voice (V11), cap_sub=0, default profile
+            let polar_config = [1, 10, 12, 0, 4, 0, 0, voice_cfg, pa_knee, pa_cap];
             self.start_polar_mic_codec(n, 0, 0).await;
-            if !self.aux_dig_live_start(0, n, afskbk::AUX_POLAR_MIC, sat_m0, pa_eff, high_pa, false, 7, 0, polar_config, saved) {
+            if !self.aux_dig_live_start(0, n, afskbk::AUX_POLAR_MIC, sat_m0, pa_eff, high_pa, false, 10, 0, polar_config, saved) {
                 self.bk_mute_tx(n);
                 radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
                 self.sat_unkey().await;

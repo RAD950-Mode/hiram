@@ -109,6 +109,10 @@ impl Radio {
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::HfSelfCal { freq } => self.hf_self_cal(freq).await,
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+            RadioCmd::SsbPaCal { freq } => self.ssb_pa_cal(freq).await,
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+            RadioCmd::SsbVoiceSetup { on } => self.ssb_voice_setup(on).await,
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::Bfo { freq, on } => self.bfo_cmd(freq, on).await,
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::SubHzTx { freq, m, gain_flea, pa } => self.subhz_tx(freq, m, gain_flea, pa).await,
@@ -126,6 +130,10 @@ impl Radio {
                     );
                 }
             }
+            #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
+            RadioCmd::SsbPaCal { .. } => crate::chan::SSB_PA_CAL_DONE.signal(None),
+            #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
+            RadioCmd::SsbVoiceSetup { .. } => crate::chan::SSB_VOICE_DONE.signal(None),
             #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
             RadioCmd::Rad950Tx { .. }
             | RadioCmd::Ft8Tx { .. }
@@ -158,6 +166,11 @@ impl Radio {
                 // (TX audit M6). Stock unkeys nothing at power off (PE0, the save, then PA11 cleared).
                 // Each step in the cable log at its time (ms since boot, as the UI's "power off" lines).
                 log(b"shutdown: start at ms ", now_ms() as u32);
+                #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+                if self.voice_setup_active() {
+                    crate::chan::POLAR_MIC_ACTIVE.store(false, core::sync::atomic::Ordering::Relaxed);
+                    self.voice_setup_stop();
+                }
                 #[cfg(feature = "tx")]
                 if self.path.keyed().is_some() || self.tx.seq.keyed() {
                     let mut s = Steps::default();

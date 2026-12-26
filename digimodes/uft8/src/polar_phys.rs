@@ -174,13 +174,139 @@ const LINEAR_BPF31: [f32; 16] = [
 /// 15-tap Half-Band 2x upsampler odd symmetric taps (6 kHz -> 12 kHz, Kaiser beta=5.5).
 const HB15_ODD: [f32; 4] = [0.604_547_7, -0.131_632_1, 0.029_580_9, -0.002_128_6];
 
-/// 4-stage IIR All-Pass phase disperser coefficients `(a1, r^2)` at 6 kHz (`420, 760, 1280, 1950 Hz`).
-const AP4_COEFFS: [(f32, f32); 4] = [
+/// 4-stage IIR All-Pass phase disperser banks `(a1, r^2)` at 6 kHz:
+/// - `0` (V12A default): `[260, 480, 860, 1480 Hz]` — lowers vowel glottal crest factor by 0.5-0.7 dB
+///   across both male & female voices with cleaner outer skirts and preferred listening quality.
+/// - `1` (V11 classic): `[420, 760, 1280, 1950 Hz]` — v0.9.18 reference bank.
+/// - `2` (Gentle): `[420, 850, 1450, 2050 Hz, r=0.68..0.70]` — lightest phase dispersion.
+const AP4_V12A_COEFFS: [(f32, f32); 4] = [
+    (-1.618_113_1, 0.705_600_0),
+    (-1.489_721_4, 0.722_500_0),
+    (-1.043_528_3, 0.705_600_0),
+    (-0.034_345_6, 0.672_400_0),
+];
+
+const AP4_V11_COEFFS: [(f32, f32); 4] = [
     (-1.447_723_3, 0.640_000_0),
     (-1.147_447_9, 0.672_400_0),
     (-0.374_495_4, 0.672_400_0),
     ( 0.726_384_8, 0.640_000_0),
 ];
+
+const AP4_GENTLE_COEFFS: [(f32, f32); 4] = [
+    (-1.230_564_8, 0.462_400_0),
+    (-0.881_048_5, 0.490_000_0),
+    (-0.073_270_3, 0.490_000_0),
+    ( 0.740_709_1, 0.462_400_0),
+];
+
+/// Personal SSB voice processing parameters (persisted in Hiram `RAD950_CFG`, never factory flash).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SsbVoiceCfg {
+    /// All-pass phase dispersion bank: `0` = V12A (default), `1` = V11, `2` = Gentle.
+    pub ap_prof: u8,
+    /// Pre-EQ voice curve: `0` = Flat (300 Hz HPF), `1` = Presence (+3 dB @ 1.75 kHz), `2` = Bass-Cut (380 Hz HPF + +2.5 dB).
+    pub eq_prof: u8,
+    /// CESSB+ compression drive: `0` = Normal (2.2x / 0.50), `1` = Mild (1.6x / 0.58), `2` = DX (2.8x / 0.42).
+    pub drive_prof: u8,
+}
+
+impl SsbVoiceCfg {
+    pub const DEFAULT: Self = Self { ap_prof: 0, eq_prof: 0, drive_prof: 0 };
+
+    #[inline]
+    pub const fn pack(self) -> u8 {
+        (self.ap_prof & 3) | ((self.eq_prof & 3) << 2) | ((self.drive_prof & 3) << 4)
+    }
+
+    #[inline]
+    pub const fn unpack(b: u8) -> Self {
+        let ap = b & 3;
+        let eq = (b >> 2) & 3;
+        let dr = (b >> 4) & 3;
+        Self {
+            ap_prof: if ap > 2 { 0 } else { ap },
+            eq_prof: if eq > 2 { 0 } else { eq },
+            drive_prof: if dr > 2 { 0 } else { dr },
+        }
+    }
+}
+
+/// Result of a 2-pass onboard PA self-calibration (`0.87 s` fundamental + `0.87 s` 2nd-harmonic
+/// spare-BK4829 `REG_67` staircase, strictly within factory PA calibration).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SsbPaCalResult {
+    /// Measured MOSFET conduction / AM-PM knee in 8-bit `DAC2` codes (`30..=110`).
+    pub dac_knee: u8,
+    /// Measured fundamental `+2.5 dB` PA turn-on in 8-bit `DAC2` codes.
+    pub dac_on: u8,
+    /// Linear PA ceiling in 8-bit `DAC2` codes (strictly `<= sweep_cap` and HF linear ceiling).
+    pub cap_lin: u8,
+    /// Measured fundamental active dynamic range in tenths of dB (e.g. `170` = `17.0 dB`).
+    pub span_db10: u16,
+    /// Confidence score (`0` = rejected, `1` = OK, `2` = High).
+    pub confidence: u8,
+}
+
+/// Result of a 5-second Zero-RF (`0 mW`) Personal Voice Setup recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SsbVoiceResult {
+    pub mic_gain: u8,
+    pub gate: u8,
+    pub cfg: SsbVoiceCfg,
+    /// Measured post-dispersion speech crest factor in tenths of dB (e.g. `64` = `6.4 dB`).
+    pub crest_db10: u8,
+    /// Measured voice-to-room-noise SNR in dB (`0..=60`).
+    pub snr_db: u8,
+    /// `true` when enough active speech was heard to trust the profile.
+    pub ok: bool,
+}
+
+/// Number of per-band onboard PA calibration slots stored in `RAD950_CFG` (`17/15/12m`, `10m`, `6m`, `2m`, `70cm`).
+pub const SSB_PA_BANDS: usize = 5;
+
+/// Map a transmit frequency (`Freq10`, 10 Hz units) to its onboard PA calibration band slot (`0..5`).
+#[inline]
+pub const fn ssb_pa_band_idx(freq_10hz: u32) -> Option<usize> {
+    let mhz = freq_10hz / 100_000;
+    if mhz >= 18 && mhz < 26 {
+        Some(0) // 17m / 15m / 12m
+    } else if mhz >= 26 && mhz < 38 {
+        Some(1) // 10m
+    } else if mhz >= 45 && mhz < 64 {
+        Some(2) // 6m
+    } else if mhz >= 130 && mhz < 180 {
+        Some(3) // 2m
+    } else if mhz >= 400 && mhz < 480 {
+        Some(4) // 70cm
+    } else {
+        None
+    }
+}
+
+/// Compute a smooth linear QRP Low-power `DAC2` ceiling from the unit's measured `dac_knee`,
+/// lifting units whose factory `Low` (`100`) sits on the Gate-Drain Miller shelf (`dac_knee + 60`,
+/// e.g. `60 -> 120`, still ~6 dB below Mid `150`) while staying strictly below Mid (`<= cal_mid - 15`)
+/// and never modifying uncalibrated (`dac_knee == 0`) or low-threshold units.
+#[inline]
+pub const fn polar_low_linear_floor(cal_low: u8, cal_mid: u8, dac_knee: u8) -> u8 {
+    if dac_knee == 0 || cal_low == 0 || cal_mid <= cal_low {
+        return cal_low;
+    }
+    let max_low = if cal_mid > cal_low.saturating_add(15) {
+        cal_mid - 15
+    } else {
+        cal_mid
+    };
+    let want = dac_knee.saturating_add(60);
+    if want <= cal_low {
+        cal_low
+    } else if want > max_low {
+        max_low
+    } else {
+        want
+    }
+}
 
 /// 31-tap flat-passband Kaiser(3.5) complex USB bandpass filter `[225..2475 Hz]` @ 6 kHz
 /// (`k = 0..=15`; conjugate symmetric `h[-k] = conj(h[+k])`, `-49.8 dB` image stopband).
@@ -285,11 +411,15 @@ pub struct PolarPhysDpd {
     /// for the 3-pole `PA5` digital twin & physical AM-PM lookup across Low, Mid, and High power.
     u_cap: f32,
 
-    // 6 kHz input HPF + 4-stage All-Pass state (DX Voice mode)
+    // 6 kHz input HPF + optional voice EQ shelf + 4-stage All-Pass state (DX Voice mode)
     hpf_x1: f32,
     hpf_x2: f32,
     hpf_y1: f32,
     hpf_y2: f32,
+    eq_x1: f32,
+    eq_x2: f32,
+    eq_y1: f32,
+    eq_y2: f32,
     ap_x1: [f32; 4],
     ap_x2: [f32; 4],
     ap_y1: [f32; 4],
@@ -326,6 +456,10 @@ pub struct PolarPhysDpd {
     // Phase delay ring (`df_hz` in 0.25 Hz Q2 units, `±8191 Hz` -> 64 B)
     df_ring: [i16; 32],
     df_pos: usize,
+    /// Per-unit calibrated MOSFET knee shift relative to W1LAB reference (`-0.18..=+0.18`).
+    knee_delta_u: f32,
+    /// Active personal voice configuration (`ap_prof`, `eq_prof`, `drive_prof`).
+    voice_cfg: SsbVoiceCfg,
 }
 
 impl PolarPhysDpd {
@@ -342,6 +476,10 @@ impl PolarPhysDpd {
             hpf_x2: 0.0,
             hpf_y1: 0.0,
             hpf_y2: 0.0,
+            eq_x1: 0.0,
+            eq_x2: 0.0,
+            eq_y1: 0.0,
+            eq_y2: 0.0,
             ap_x1: [0.0; 4],
             ap_x2: [0.0; 4],
             ap_y1: [0.0; 4],
@@ -366,6 +504,8 @@ impl PolarPhysDpd {
             prev_pm_rad: W1LAB_AMPM_RAD[0],
             df_ring: [0; 32],
             df_pos: 0,
+            knee_delta_u: 0.0,
+            voice_cfg: SsbVoiceCfg::DEFAULT,
         }
     }
 
@@ -401,6 +541,10 @@ impl PolarPhysDpd {
         self.hpf_x2 = 0.0;
         self.hpf_y1 = 0.0;
         self.hpf_y2 = 0.0;
+        self.eq_x1 = 0.0;
+        self.eq_x2 = 0.0;
+        self.eq_y1 = 0.0;
+        self.eq_y2 = 0.0;
         self.ap_x1.fill(0.0);
         self.ap_x2.fill(0.0);
         self.ap_y1.fill(0.0);
@@ -425,6 +569,22 @@ impl PolarPhysDpd {
         self.prev_pm_rad = p.ampm_rad[0];
         self.df_ring.fill(0);
         self.df_pos = 0;
+        self.knee_delta_u = 0.0;
+        self.voice_cfg = SsbVoiceCfg::DEFAULT;
+    }
+
+    /// Apply per-radio onboard PA knee calibration (`dac_knee == 0` keeps W1LAB factory reference)
+    /// and personal voice profile (`ap_prof`, `eq_prof`, `drive_prof`).
+    #[inline]
+    pub fn set_cal(&mut self, dac_knee: u8, voice: SsbVoiceCfg) {
+        self.voice_cfg = voice;
+        if dac_knee >= 25 && dac_knee <= 120 && self.high_pa >= 80 {
+            let u_actual = (dac_knee as f32) / (self.high_pa as f32);
+            // W1LAB reference knee is ~60 / 155 = 0.3871
+            self.knee_delta_u = (u_actual - 0.3871).clamp(-0.18, 0.18);
+        } else {
+            self.knee_delta_u = 0.0;
+        }
     }
 
     /// Current smoothed voice-activity envelope (`0..=255`) for the live RTSSB TX mic meter.
@@ -494,30 +654,49 @@ impl PolarPhysDpd {
         acc
     }
 
-    /// 6 kHz DX Voice front-end: 300 Hz HPF + 4-stage All-Pass + Hilbert + Soft-Knee CESSB + 31-tap USB FIR.
+    /// 6 kHz DX Voice front-end: HPF (+ optional presence/bass-cut EQ) + 4-stage All-Pass + Hilbert
+    /// + Soft-Knee CESSB + 31-tap USB FIR.
     #[inline]
     fn dx_voice_6k(&mut self, pcm: i16) -> (f32, f32) {
-        const B0: f32 = 0.772_321_5;
-        const B1: f32 = -1.544_643_0;
-        const B2: f32 = 0.772_321_5;
-        const A1: f32 = -1.491_517_8;
-        const A2: f32 = 0.597_768_2;
         const CEIL: f32 = 27_000.0;
-        const DRIVE: f32 = 2.2;
-        const KNEE_RATIO: f32 = 0.50;
 
-        // 1. 300 Hz 2nd-order HPF
+        // 1. 2nd-order HPF (`300 Hz` standard, or `380 Hz` for Bass-Cut profile)
+        let (b0, b1, b2, a1, a2) = if self.voice_cfg.eq_prof == 2 {
+            (0.754_254_6f32, -1.508_509_2f32, 0.754_254_6f32, -1.447_178_0f32, 0.569_840_4f32)
+        } else {
+            (0.772_321_5f32, -1.544_643_0f32, 0.772_321_5f32, -1.491_517_8f32, 0.597_768_2f32)
+        };
         let x0 = pcm as f32;
-        let mut y = B0 * x0 + B1 * self.hpf_x1 + B2 * self.hpf_x2 - A1 * self.hpf_y1 - A2 * self.hpf_y2;
+        let mut y = b0 * x0 + b1 * self.hpf_x1 + b2 * self.hpf_x2 - a1 * self.hpf_y1 - a2 * self.hpf_y2;
         self.hpf_x2 = self.hpf_x1;
         self.hpf_x1 = x0;
         self.hpf_y2 = self.hpf_y1;
         self.hpf_y1 = y;
 
-        // 2. 4-stage IIR All-Pass Phase Disperser (cuts speech crest factor ~2-3 dB with zero IMD)
+        // Optional presence high-shelf (`1`: +3.0 dB @ 1.75 kHz, `2`: +2.5 dB @ 1.75 kHz)
+        if self.voice_cfg.eq_prof != 0 {
+            let (eb0, eb1, eb2, ea1, ea2) = if self.voice_cfg.eq_prof == 1 {
+                (1.157_382_2f32, 0.241_063_8f32, 0.207_463_3f32, 0.405_166_4f32, 0.200_742_9f32)
+            } else {
+                (1.129_521_9f32, 0.254_058_6f32, 0.203_913_1f32, 0.389_037_7f32, 0.198_455_8f32)
+            };
+            let ey = eb0 * y + eb1 * self.eq_x1 + eb2 * self.eq_x2 - ea1 * self.eq_y1 - ea2 * self.eq_y2;
+            self.eq_x2 = self.eq_x1;
+            self.eq_x1 = y;
+            self.eq_y2 = self.eq_y1;
+            self.eq_y1 = ey;
+            y = ey;
+        }
+
+        // 2. 4-stage IIR All-Pass Phase Disperser (V12A default cuts speech crest ~2.5-3.5 dB with zero IMD)
+        let ap_tbl = match self.voice_cfg.ap_prof {
+            1 => &AP4_V11_COEFFS,
+            2 => &AP4_GENTLE_COEFFS,
+            _ => &AP4_V12A_COEFFS,
+        };
         for s in 0..4usize {
-            let (a1, r2) = AP4_COEFFS[s];
-            let out = r2 * y + a1 * self.ap_x1[s] + self.ap_x2[s] - a1 * self.ap_y1[s] - r2 * self.ap_y2[s];
+            let (ap_a1, r2) = ap_tbl[s];
+            let out = r2 * y + ap_a1 * self.ap_x1[s] + self.ap_x2[s] - ap_a1 * self.ap_y1[s] - r2 * self.ap_y2[s];
             self.ap_x2[s] = self.ap_x1[s];
             self.ap_x1[s] = y;
             self.ap_y2[s] = self.ap_y1[s];
@@ -529,10 +708,15 @@ impl PolarPhysDpd {
         let (hi, hq) = self.hilbert_6k(y);
 
         // 4. Soft-knee analytic complex limiter (zero opposite-sideband foldback)
-        let di = hi * DRIVE;
-        let dq = hq * DRIVE;
+        let (drive, knee_ratio) = match self.voice_cfg.drive_prof {
+            1 => (1.6f32, 0.58f32),
+            2 => (2.8f32, 0.42f32),
+            _ => (2.2f32, 0.50f32),
+        };
+        let di = hi * drive;
+        let dq = hq * drive;
         let m = sqrt_f32(di * di + dq * dq);
-        let knee = KNEE_RATIO * CEIL;
+        let knee = knee_ratio * CEIL;
         let (ci, cq) = if m > knee && m > 1.0 {
             let span = CEIL - knee;
             let u = (m - knee) / span;
@@ -639,10 +823,13 @@ impl PolarPhysDpd {
             self.active_prev = false;
             0.0f32
         } else {
-            // Keep AM-AM inversion normalized to active ceiling so lower power never stretches the
-            // sub-threshold MOSFET dead zone across active speech, while feeding true physical
-            // `u_dac = u_norm * u_cap` into the 3-pole twin & AM-PM LUT below.
-            let u_raw = interp_u16_33(p.inv_amam_q12, env_01);
+            let u_lut = interp_u16_33(p.inv_amam_q12, env_01);
+            // Smooth per-unit MOSFET knee shift (preserves exact u=1.0 peak ceiling)
+            let u_raw = if self.knee_delta_u != 0.0 && u_lut > 0.0 {
+                (u_lut + self.knee_delta_u * (1.0 - u_lut)).clamp(0.0, 1.0)
+            } else {
+                u_lut
+            };
             const A_LP_12K: f32 = 0.154_236_2;
             if !self.active_prev {
                 self.u_sm = u_raw;
@@ -672,8 +859,13 @@ impl PolarPhysDpd {
         let mut df_out = (self.df_ring[read_idx] as f32) * 0.25;
         self.df_pos = (self.df_pos + 1) & 31;
 
-        // Active AM-PM predistortion driven by true-voltage 3-pole twin (disabled in flea mode)
-        let pm_rad = interp_f32_33(p.ampm_rad, u_est);
+        // Active AM-PM predistortion driven by true-voltage 3-pole twin (shifted to unit's measured knee)
+        let u_pm = if self.knee_delta_u != 0.0 {
+            (u_est - self.knee_delta_u * (1.0 - u_est)).clamp(0.0, 1.0)
+        } else {
+            u_est
+        };
+        let pm_rad = interp_f32_33(p.ampm_rad, u_pm);
         if !flea && p.ampm_k != 0.0 {
             let dpm = pm_rad - self.prev_pm_rad;
             // 12,000 / (2 * pi) = 1909.8593 Hz/rad
@@ -744,40 +936,29 @@ pub const fn polar_exp8_pll_freq(rf_freq10: u32, m0: u8, slope_1e4: u16) -> u32 
     rf_freq10.saturating_sub(polar_exp8_shift_10hz(m0, slope_1e4))
 }
 
-/// Linear PA ceiling (`DAC2` 8-bit) for HF Polar EER SSB across the 5 MHz factory calibration
-/// slots (`18..=63 MHz`, `idx = (mhz - 15) / 5`). Matches factory-trimmed RT-950 Pro units
-/// (`W1LAB`, `rt950-3/4/5`, `K2LAB`) with zero count reduction, while preventing untrimmed
-/// all-`250` factory HF batches (e.g. `NQ6N`, `rt950-6`) and `17m` (`18 MHz`) from saturating
-/// the PA MOSFET against the drain rail (`-14 dB` clipped IMD3 vs `-30..-37 dB` linear at `155`).
-const HF_POLAR_LINEAR_CEIL: [u8; 10] = [
-    155, // 18-19 MHz (17m; untrimmed 250 on all units)
-    145, // 20-24 MHz (15m / 12m)
-    155, // 25-29 MHz (10m)
-    172, // 30-34 MHz
-    190, // 35-39 MHz
-    165, // 40-44 MHz
-    145, // 45-49 MHz
-    110, // 50-54 MHz (6m)
-    105, // 55-59 MHz
-    155, // 60-63 MHz
-];
-
 /// Clamp an HF Polar EER SSB `DAC2` ceiling strictly at or below both the radio's own factory
-/// calibration `cal_dac` and the HF PA linear envelope ceiling (`18..=63 MHz`). Leaves VHF/UHF
-/// (`>= 64 MHz`), non-polar modes, and factory-trimmed HF units completely untouched.
+/// calibration `cal_dac` and the HF PA linear envelope ceiling (`18..=63 MHz`). Matches
+/// factory-trimmed RT-950 Pro units (`W1LAB`, `rt950-3/4/5`, `K2LAB`) with zero count reduction,
+/// while preventing untrimmed all-`250` factory HF batches and `17m` (`18 MHz`) from saturating
+/// the PA MOSFET against the drain rail. Leaves VHF/UHF (`>= 64 MHz`), non-polar modes, and
+/// factory-trimmed HF units completely untouched.
 #[inline]
 pub const fn polar_hf_linear_cap(freq_10hz: u32, cal_dac: u8) -> u8 {
     let mhz = freq_10hz / 100_000;
-    if mhz < 18 || mhz > 63 {
-        return cal_dac;
-    }
-    let idx = ((mhz - 15) / 5) as usize;
-    if idx < HF_POLAR_LINEAR_CEIL.len() {
-        let ceil = HF_POLAR_LINEAR_CEIL[idx];
-        if cal_dac > ceil { ceil } else { cal_dac }
-    } else {
-        cal_dac
-    }
+    let ceil = match mhz {
+        18..=19 => 155, // 17m (untrimmed 250 on all units)
+        20..=24 => 145, // 15m / 12m
+        25..=29 => 155, // 10m
+        30..=34 => 172,
+        35..=39 => 190,
+        40..=44 => 165,
+        45..=49 => 145,
+        50..=54 => 110, // 6m
+        55..=59 => 105,
+        60..=63 => 155,
+        _ => return cal_dac,
+    };
+    if cal_dac > ceil { ceil } else { cal_dac }
 }
 
 /// Wrap `x` (`1e-4 Hz` per tick) into `(-fs_1e4/2, +fs_1e4/2]`.
@@ -833,6 +1014,368 @@ pub fn polar_reg40_step_12k_exp8(
     let realized = (m as i32 - m0 as i32) * step_1e4;
     *phase_err_1e4 = wrap_half_fs(target - realized, FS_1E4);
     m
+}
+
+/// Pure-Rust onboard PA self-calibration estimator.
+///
+/// Consumes 32 fundamental (`f1_rssi`) and 32 2nd-harmonic (`h2_rssi`) spare-BK4829 `REG_67 & 0x1FF`
+/// readings (`0.5 dB/LSB`) taken across a uniform `0..=sweep_cap` `DAC2` staircase. Rejects noisy,
+/// flat, or contradictory captures (`None`) so bad measurements never overwrite a valid profile.
+pub fn estimate_pa_cal(
+    f1_rssi: &[u16; 32],
+    h2_rssi: &[u16; 32],
+    sweep_cap: u8,
+    freq_10hz: u32,
+) -> Option<SsbPaCalResult> {
+    if sweep_cap < 80 {
+        return None;
+    }
+    let dac_at = |k: usize| -> u8 { ((k as u32 * sweep_cap as u32 + 15) / 31).min(sweep_cap as u32) as u8 };
+
+    // 1. Establish quiet baseline floor from the first 6 steps (k = 0..6, strictly sub-threshold).
+    let mut f1_base = [0u16; 6];
+    let mut h2_base = [0u16; 6];
+    f1_base.copy_from_slice(&f1_rssi[..6]);
+    h2_base.copy_from_slice(&h2_rssi[..6]);
+    f1_base.sort_unstable();
+    h2_base.sort_unstable();
+    let f1_floor = f1_base[2] as i32;
+    let h2_floor = h2_base[2] as i32;
+    // Reject if the sub-threshold floor itself fluctuates wildly (> 4 dB = 8 half-dB LSBs).
+    if (f1_base[5] as i32 - f1_base[0] as i32) > 8 {
+        return None;
+    }
+
+    // 2. Active dynamic range check on fundamental (`>= 8.0 dB` = `16` half-dB LSBs required).
+    let f1_top = (f1_rssi[30] as i32 + f1_rssi[31] as i32) / 2;
+    let f1_span = f1_top - f1_floor;
+    if f1_span < 16 {
+        return None;
+    }
+    let h2_max = h2_rssi.iter().copied().max().unwrap_or(0) as i32;
+    let h2_span = h2_max - h2_floor;
+
+    // 3. Locate fundamental +2.5 dB (+5 LSB) turn-on step (`k >= 6`).
+    let mut k_on = None;
+    for k in 6..31usize {
+        if (f1_rssi[k] as i32) >= f1_floor + 5 {
+            k_on = Some(k);
+            break;
+        }
+    }
+    let k_on = k_on?;
+    let dac_on = dac_at(k_on);
+
+    // 4. Locate steepest 2nd-harmonic conduction cliff (pinpoints MOSFET knee & AM-PM peak to +-2 DAC!).
+    // Fall back to fundamental steepest jump only if H2 coupling is weak (< 4 dB), lowering confidence.
+    let (dac_knee, confidence) = if h2_span >= 8 {
+        let mut best_k = k_on;
+        let mut best_d = -1i32;
+        for k in 6..26usize {
+            let d = h2_rssi[k] as i32 - h2_rssi[k - 1] as i32;
+            if d > best_d {
+                best_d = d;
+                best_k = k;
+            }
+        }
+        let dk = dac_at(best_k);
+        // Cross-check H2 knee against fundamental turn-on: must agree within 25 DAC codes!
+        let diff = (dac_on as i32 - dk as i32).abs();
+        if diff > 25 {
+            return None;
+        }
+        let conf = if h2_span >= 16 && f1_span >= 24 { 2 } else { 1 };
+        (dk, conf)
+    } else {
+        // Fundamental-only estimate: PA knee sits ~5 DAC codes below +2.5 dB fundamental turn-on.
+        (dac_on.saturating_sub(5), 1)
+    };
+
+    if dac_knee < 25 || dac_knee > 120 {
+        return None;
+    }
+
+    // 5. Rail-compression check on fundamental curve: find the highest step that still gains >= 1.0 dB
+    // over the step 3 slots below it (~10% DAC span), then clamp strictly <= polar_hf_linear_cap.
+    let mut k_lin = 31usize;
+    if sweep_cap > 165 {
+        for k in (k_on + 4)..32usize {
+            if k >= 3 && (f1_rssi[k] as i32 - f1_rssi[k - 3] as i32) <= 1 {
+                k_lin = k.saturating_sub(2);
+                break;
+            }
+        }
+    }
+    let raw_cap_lin = dac_at(k_lin).max(dac_knee.saturating_add(45)).min(sweep_cap);
+    let cap_lin = polar_hf_linear_cap(freq_10hz, raw_cap_lin).min(sweep_cap);
+
+    Some(SsbPaCalResult {
+        dac_knee,
+        dac_on,
+        cap_lin,
+        span_db10: (f1_span as u16) * 5, // half-dB -> tenths of dB
+        confidence,
+    })
+}
+
+/// Real-time 6 kHz Zero-RF (`0 mW`) Personal Voice Setup streaming analyzer (~340 B state).
+///
+/// Phase 1 (`0..6,000` samples = `1.0 s`): measures quiet room noise floor for optimal Noise Gate.
+/// Phase 2 (`6,000..30,000` samples = `4.0 s`): measures active speech RMS, 99th-percentile peak,
+/// 3-band spectral tilt (low/mid/high), and runs a real-time 3-bank All-Pass crest shootout
+/// (`V12A`, `V11`, `Gentle`) to recommend personalized `mic_gain`, `gate`, `ap_prof`, `eq_prof`,
+/// and `drive_prof` without transmitting any RF.
+pub struct VoiceSetupAnalyzer {
+    samples: u32,
+    // Quiet phase (1.0 s) accumulators (10 ms = 60-sample blocks)
+    blk_sum_sq: f32,
+    blk_n: u16,
+    noise_sum_rms: f32,
+    noise_max_rms: f32,
+    noise_blks: u16,
+    // Active speech phase (4.0 s) accumulators
+    act_blks: u16,
+    act_rms_sum: f32,
+    act_rms_max: f32,
+    // 3-band spectral tilt (1-pole LPFs at 450 Hz and 1400 Hz)
+    lp450: f32,
+    lp1400: f32,
+    e_low: f32,
+    e_mid: f32,
+    e_high: f32,
+    // Parallel 3-bank 4-stage All-Pass crest shootout (`[V12A, V11, Gentle]`)
+    ap_x1: [[f32; 4]; 3],
+    ap_x2: [[f32; 4]; 3],
+    ap_y1: [[f32; 4]; 3],
+    ap_y2: [[f32; 4]; 3],
+    ap_sq: [f32; 3],
+    ap_blk_pk: [f32; 3],
+    ap_pk_sum: [f32; 3],
+}
+
+impl VoiceSetupAnalyzer {
+    pub const QUIET_SAMPLES: u32 = 6_000; // 1.0 s @ 6 kHz
+    pub const TOTAL_SAMPLES: u32 = 30_000; // 5.0 s @ 6 kHz
+
+    pub const fn new() -> Self {
+        Self {
+            samples: 0,
+            blk_sum_sq: 0.0,
+            blk_n: 0,
+            noise_sum_rms: 0.0,
+            noise_max_rms: 0.0,
+            noise_blks: 0,
+            act_blks: 0,
+            act_rms_sum: 0.0,
+            act_rms_max: 0.0,
+            lp450: 0.0,
+            lp1400: 0.0,
+            e_low: 0.0,
+            e_mid: 0.0,
+            e_high: 0.0,
+            ap_x1: [[0.0; 4]; 3],
+            ap_x2: [[0.0; 4]; 3],
+            ap_y1: [[0.0; 4]; 3],
+            ap_y2: [[0.0; 4]; 3],
+            ap_sq: [0.0; 3],
+            ap_blk_pk: [0.0; 3],
+            ap_pk_sum: [0.0; 3],
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::new();
+    }
+
+    /// Current progress `(phase: 0=quiet, 1=speak, pct: 0..=100)`.
+    #[inline]
+    pub fn progress(&self) -> (u8, u8) {
+        let phase = if self.samples < Self::QUIET_SAMPLES { 0 } else { 1 };
+        let pct = ((self.samples.min(Self::TOTAL_SAMPLES) * 100) / Self::TOTAL_SAMPLES) as u8;
+        (phase, pct)
+    }
+
+    /// Feed one 6 kHz live microphone PCM sample (scaled at neutral gain `x10`).
+    #[inline]
+    pub fn push(&mut self, pcm: i16) {
+        if self.samples >= Self::TOTAL_SAMPLES {
+            return;
+        }
+        let x = pcm as f32;
+        self.samples += 1;
+        self.blk_sum_sq += x * x;
+        self.blk_n += 1;
+
+        if self.samples > Self::QUIET_SAMPLES {
+            // 3-band spectral split (1-pole LPF @ 450 Hz and 1400 Hz)
+            const A450: f32 = 0.375_771_6;
+            const A1400: f32 = 0.769_170_6;
+            self.lp450 += A450 * (x - self.lp450);
+            self.lp1400 += A1400 * (x - self.lp1400);
+            let low = self.lp450;
+            let mid = self.lp1400 - self.lp450;
+            let hi = x - self.lp1400;
+            self.e_low += low * low;
+            self.e_mid += mid * mid;
+            self.e_high += hi * hi;
+
+            // Parallel 3-bank All-Pass dispersion shootout
+            let banks: [&[(f32, f32); 4]; 3] = [&AP4_V12A_COEFFS, &AP4_V11_COEFFS, &AP4_GENTLE_COEFFS];
+            for b in 0..3usize {
+                let mut y = x;
+                for s in 0..4usize {
+                    let (a1, r2) = banks[b][s];
+                    let out = r2 * y + a1 * self.ap_x1[b][s] + self.ap_x2[b][s]
+                        - a1 * self.ap_y1[b][s]
+                        - r2 * self.ap_y2[b][s];
+                    self.ap_x2[b][s] = self.ap_x1[b][s];
+                    self.ap_x1[b][s] = y;
+                    self.ap_y2[b][s] = self.ap_y1[b][s];
+                    self.ap_y1[b][s] = out;
+                    y = out;
+                }
+                let ay = if y < 0.0 { -y } else { y };
+                if ay > self.ap_blk_pk[b] {
+                    self.ap_blk_pk[b] = ay;
+                }
+                self.ap_sq[b] += y * y;
+            }
+        }
+
+        // Summarize every 10 ms (60 samples @ 6 kHz)
+        if self.blk_n >= 60 {
+            let rms = sqrt_f32(self.blk_sum_sq * (1.0 / 60.0));
+            if self.samples <= Self::QUIET_SAMPLES {
+                // Skip first 100 ms settling transient
+                if self.samples > 600 {
+                    self.noise_sum_rms += rms;
+                    if rms > self.noise_max_rms {
+                        self.noise_max_rms = rms;
+                    }
+                    self.noise_blks += 1;
+                }
+            } else {
+                let noise_floor = if self.noise_blks > 0 {
+                    self.noise_sum_rms / (self.noise_blks as f32)
+                } else {
+                    100.0
+                };
+                // Active speech frame: >= 2.2x quiet room noise AND >= 350 LSB
+                let thresh = (noise_floor * 2.2).max(350.0);
+                if rms >= thresh {
+                    self.act_blks += 1;
+                    self.act_rms_sum += rms;
+                    if rms > self.act_rms_max {
+                        self.act_rms_max = rms;
+                    }
+                    for b in 0..3usize {
+                        self.ap_pk_sum[b] += self.ap_blk_pk[b];
+                    }
+                }
+            }
+            self.blk_sum_sq = 0.0;
+            self.blk_n = 0;
+            self.ap_blk_pk = [0.0; 3];
+        }
+    }
+
+    /// Finalize the 5-second Zero-RF Voice Setup and return the recommended profile.
+    pub fn finish(&self) -> SsbVoiceResult {
+        // Require at least 0.40 s (40 active 10 ms frames) of detected speech.
+        if self.act_blks < 40 {
+            return SsbVoiceResult {
+                mic_gain: 10,
+                gate: 12,
+                cfg: SsbVoiceCfg::DEFAULT,
+                crest_db10: 0,
+                snr_db: 0,
+                ok: false,
+            };
+        }
+        let noise_rms = if self.noise_blks > 0 {
+            (self.noise_sum_rms / (self.noise_blks as f32)).max(20.0)
+        } else {
+            100.0
+        };
+        let act_rms = self.act_rms_sum / (self.act_blks as f32);
+
+        // 1. Optimal Mic Gain (`x10` baseline targets active RMS ~ 4,800; quantized to even steps 4..=20).
+        let raw_gain = (10.0 * (4_800.0 / act_rms.max(200.0))).clamp(4.0, 20.0);
+        let mic_gain = (((raw_gain + 1.0) as u8) & !1).clamp(4, 20);
+        let gain_scale = (mic_gain as f32) * 0.1;
+
+        // 2. Optimal Noise Gate (safely above scaled room noise floor, quantized 4..=24).
+        let scaled_noise = (self.noise_max_rms.max(noise_rms * 1.6)) * gain_scale;
+        let gate_f = (scaled_noise / 28_000.0) * 255.0 * 1.25;
+        let gate = (((gate_f + 1.0) as u8) & !1).clamp(6, 24);
+
+        // 3. Voice-to-noise SNR in dB (`20 * log10(act_rms / noise_rms)` approximated cleanly).
+        let ratio = (act_rms / noise_rms).clamp(1.0, 1000.0);
+        let snr_db = (20.0 * approx_log10(ratio)).clamp(0.0, 60.0) as u8;
+
+        // 4. 3-band spectral balance -> EQ profile (`0=Flat`, `1=Presence`, `2=Bass-Cut`).
+        let e_tot = (self.e_low + self.e_mid + self.e_high).max(1.0);
+        let low_frac = self.e_low / e_tot;
+        let hi_frac = self.e_high / e_tot;
+        let eq_prof = if low_frac > 0.56 {
+            2 // Bass-Cut (boomy / close proximity mic)
+        } else if hi_frac < 0.14 {
+            1 // Presence (+3 dB @ 1.75 kHz for dark/muffled mic or voice)
+        } else {
+            0 // Flat natural timbre
+        };
+
+        // 5. All-Pass crest shootout: pick the bank with the lowest peak-to-RMS ratio on this voice!
+        let mut best_ap = 0u8;
+        let mut best_crest = 100.0f32;
+        let n_speech = (Self::TOTAL_SAMPLES - Self::QUIET_SAMPLES) as f32;
+        for b in 0..3usize {
+            let rms_b = sqrt_f32((self.ap_sq[b] / n_speech).max(1.0));
+            let avg_pk_b = self.ap_pk_sum[b] / (self.act_blks as f32);
+            // Scale by active duty factor so quiet gaps don't bias RMS
+            let duty = (self.act_blks as f32 * 60.0 / n_speech).clamp(0.1, 1.0);
+            let act_rms_b = rms_b / sqrt_f32(duty);
+            let cf = (avg_pk_b / act_rms_b.max(1.0)).clamp(1.0, 16.0);
+            // Slight 1.5% tie-break preference for V12A (index 0)
+            let score = if b == 0 { cf * 0.985 } else { cf };
+            if score < best_crest {
+                best_crest = score;
+                best_ap = b as u8;
+            }
+        }
+        let crest_db = (20.0 * approx_log10(best_crest.max(1.0))).clamp(2.0, 20.0);
+        // 6. CESSB drive from crest factor: dynamic/peaky voices -> Normal/DX, already-dense voices -> Mild.
+        let drive_prof = if crest_db >= 11.5 {
+            2 // DX (2.8x / 0.42)
+        } else if crest_db <= 7.2 {
+            1 // Mild (1.6x / 0.58)
+        } else {
+            0 // Normal (2.2x / 0.50)
+        };
+
+        SsbVoiceResult {
+            mic_gain,
+            gate,
+            cfg: SsbVoiceCfg { ap_prof: best_ap, eq_prof, drive_prof },
+            crest_db10: (crest_db * 10.0 + 0.5) as u8,
+            snr_db,
+            ok: true,
+        }
+    }
+}
+
+#[inline]
+fn approx_log10(x: f32) -> f32 {
+    if x <= 0.0 {
+        return 0.0;
+    }
+    // IEEE-754 exponent + 2nd-order mantissa poly: accurate to < 0.02 dB across [1..1000]
+    let bits = x.to_bits();
+    let exp = ((bits >> 23) as i32) - 127;
+    let m = f32::from_bits((bits & 0x007F_FFFF) | 0x3F80_0000); // [1.0, 2.0)
+    let t = (m - 1.0) / (m + 1.0);
+    let ln_m = 2.0 * t * (1.0 + t * t * (1.0 / 3.0 + t * t * 0.2));
+    ((exp as f32) * core::f32::consts::LN_2 + ln_m) * core::f32::consts::LOG10_E
 }
 
 #[cfg(test)]
@@ -1074,5 +1617,94 @@ mod tests {
                 assert!(polar_hf_linear_cap(mhz * 100_000, d) <= d);
             }
         }
+    }
+
+    #[test]
+    fn onboard_pa_cal_estimator_matches_k2lab_10m_and_6m_silicon_data() {
+        // Real K2LAB 10m (28.400 MHz, cap=155) captured spare-BK4829 REG_67 arrays:
+        let f1_10m: [u16; 32] = [
+            180, 180, 180, 180, 180, 180, 180, 180, 180, 180, 180, 180, 180, 180, 183, 185,
+            185, 185, 188, 192, 193, 197, 200, 202, 204, 205, 207, 209, 211, 211, 212, 214,
+        ];
+        let h2_10m: [u16; 32] = [
+            131, 130, 130, 130, 130, 130, 130, 130, 130, 130, 130, 130, 137, 157, 164, 171,
+            176, 179, 181, 183, 183, 185, 185, 185, 185, 187, 187, 187, 187, 187, 188, 188,
+        ];
+        let res10 = estimate_pa_cal(&f1_10m, &h2_10m, 155, 2_840_000).expect("10m cal should pass");
+        assert_eq!(res10.dac_knee, 65);
+        assert_eq!(res10.dac_on, 75);
+        assert_eq!(res10.cap_lin, 155);
+        assert_eq!(res10.confidence, 2);
+        // Low-power Miller-plateau floor lifts K2LAB 100 -> 125 (knee 65 + 60) / 120 (knee 60 + 60),
+        // staying strictly below Mid (`<= cal_mid - 15 = 135`)!
+        assert_eq!(polar_low_linear_floor(100, 150, res10.dac_knee), 125);
+        assert_eq!(polar_low_linear_floor(100, 150, 60), 120);
+        // Low-threshold radio (knee=38) keeps Low 100 untouched
+        assert_eq!(polar_low_linear_floor(100, 150, 38), 100);
+        // Narrow Mid-Low margin respects `cal_mid - 15`
+        assert_eq!(polar_low_linear_floor(100, 120, 90), 105);
+
+        // Real K2LAB 6m (50.150 MHz, cap=110) captured spare-BK4829 REG_67 arrays:
+        let f1_6m: [u16; 32] = [
+            156, 156, 156, 156, 156, 156, 156, 156, 156, 156, 156, 156, 156, 157, 160, 164,
+            168, 172, 175, 177, 179, 180, 181, 183, 185, 187, 188, 189, 190, 191, 191, 192,
+        ];
+        let h2_6m: [u16; 32] = [
+            180, 180, 180, 180, 180, 180, 180, 180, 180, 180, 180, 180, 180, 180, 182, 184,
+            185, 187, 188, 190, 191, 192, 192, 191, 190, 191, 191, 192, 193, 193, 193, 193,
+        ];
+        let res6 = estimate_pa_cal(&f1_6m, &h2_6m, 110, 5_015_000).expect("6m cal should pass");
+        assert_eq!(res6.dac_knee, 50);
+        assert_eq!(res6.cap_lin, 110);
+
+        // Reject flat/disconnected antenna/noisy measurements cleanly
+        let flat = [180u16; 32];
+        assert!(estimate_pa_cal(&flat, &flat, 155, 2_840_000).is_none());
+    }
+
+    #[test]
+    fn zero_rf_voice_setup_analyzer_recommends_gain_gate_and_eq() {
+        // 1) Silence-only capture must reject cleanly (`ok == false`).
+        let mut a_sil = VoiceSetupAnalyzer::new();
+        for _ in 0..VoiceSetupAnalyzer::TOTAL_SAMPLES {
+            a_sil.push(25);
+        }
+        assert!(!a_sil.finish().ok);
+
+        // 2) Quiet boomy voice (300 Hz heavy, ~2400 RMS -> needs higher mic gain + Bass-Cut EQ).
+        let mut a_boom = VoiceSetupAnalyzer::new();
+        for n in 0..VoiceSetupAnalyzer::TOTAL_SAMPLES {
+            let s = if n < VoiceSetupAnalyzer::QUIET_SAMPLES {
+                if (n & 1) == 0 { 80 } else { -80 }
+            } else {
+                let t = n as f32 / 6000.0;
+                (3400.0 * (2.0 * core::f32::consts::PI * 260.0 * t).sin()
+                    + 500.0 * (2.0 * core::f32::consts::PI * 900.0 * t).sin()) as i16
+            };
+            a_boom.push(s);
+        }
+        let r_boom = a_boom.finish();
+        assert!(r_boom.ok);
+        assert!(r_boom.mic_gain >= 16, "quiet voice should boost gain: {:?}", r_boom);
+        assert_eq!(r_boom.cfg.eq_prof, 2, "boomy voice should choose Bass-Cut: {:?}", r_boom);
+        assert!(r_boom.snr_db >= 20);
+
+        // 3) Balanced normal-level voice (~4800 RMS with mid+high formants -> gain ~10, Flat EQ).
+        let mut a_bal = VoiceSetupAnalyzer::new();
+        for n in 0..VoiceSetupAnalyzer::TOTAL_SAMPLES {
+            let s = if n < VoiceSetupAnalyzer::QUIET_SAMPLES {
+                if (n & 1) == 0 { 60 } else { -60 }
+            } else {
+                let t = n as f32 / 6000.0;
+                (3800.0 * (2.0 * core::f32::consts::PI * 700.0 * t).sin()
+                    + 3800.0 * (2.0 * core::f32::consts::PI * 1900.0 * t).sin()) as i16
+            };
+            a_bal.push(s);
+        }
+        let r_bal = a_bal.finish();
+        assert!(r_bal.ok);
+        assert!(r_bal.mic_gain >= 8 && r_bal.mic_gain <= 14, "normal voice gain: {:?}", r_bal);
+        assert_eq!(r_bal.cfg.eq_prof, 0, "balanced voice should stay Flat: {:?}", r_bal);
+        assert!(core::mem::size_of::<VoiceSetupAnalyzer>() <= 512);
     }
 }

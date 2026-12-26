@@ -966,10 +966,214 @@ impl Radio {
         } else {
             crate::hal::audio::MIC_INJECT.write(false);
         }
-        self.chip(tx_chip).af_out(AfOut::Mute);
+        if self.has(tx_chip) {
+            self.chip(tx_chip).af_out(AfOut::Mute);
+        }
         crate::hal::adc::init();
         crate::hal::adc::fast_ch2();
         crate::chan::POLAR_MIC_ACTIVE.store(true, core::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Onboard 2-pass PA self-calibration (`0.8 s` fundamental + `0.8 s` 2nd harmonic via spare
+    /// BK4829 `REG_67` RSSI across a 32-step `0..=sweep_cap` `DAC2` staircase).
+    /// Strictly honors factory calibration ceilings, region/extend/battery/TX-7 checks, and never
+    /// touches factory flash.
+    pub(super) async fn ssb_pa_cal(&mut self, freq: Freq10) {
+        use core::sync::atomic::Ordering::Relaxed;
+        use ferrite_core::uft8::polar_phys::{estimate_pa_cal, polar_hf_linear_cap, ssb_pa_band_idx};
+
+        static mut PA_CAL_F1: [u16; 32] = [0; 32];
+        static mut PA_CAL_H2: [u16; 32] = [0; 32];
+
+        if let Some(c) = crate::chan::TX_CAL.try_take() {
+            (self.tx.cal, self.tx.gauge) = c;
+        }
+        let Some((plan_f, region, extend, _)) = self.tx.plan.take() else {
+            crate::chan::SSB_PA_CAL_DONE.signal(None);
+            return;
+        };
+        let f = if plan_f != 0 { plan_f } else { freq };
+        if self.chips != 0b11
+            || self.path.keyed().is_some()
+            || self.afsk_bk_on()
+            || !self.ptt_seen_released()
+            || ssb_pa_band_idx(f).is_none()
+        {
+            crate::chan::SSB_PA_CAL_DONE.signal(None);
+            return;
+        }
+        let Some(pa_hi) = self.tx.cal.and_then(|c| c.dac(f, 2)) else {
+            crate::chan::SSB_PA_CAL_DONE.signal(None);
+            return;
+        };
+        let sweep_cap = polar_hf_linear_cap(f, pa_hi);
+        if sweep_cap < 80 {
+            crate::chan::SSB_PA_CAL_DONE.signal(None);
+            return;
+        }
+        let n = Sel::tx(f).chip();
+        let rx_chip = 1 - n;
+        if !self.has(n) || !self.has(rx_chip) {
+            crate::chan::SSB_PA_CAL_DONE.signal(None);
+            return;
+        }
+        self.subhz_stop().await;
+        if self.bfo.is_some() {
+            self.bfo_stop_sync();
+        }
+        if self.rad950.is_some() || self.rtcw.is_some() {
+            let _ = self.si.mute(true, &mut BusyDelay);
+            let _ = self.si.volume(0, &mut BusyDelay);
+        } else if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
+            let _ = self.broadcast(BroadcastCmd::Off).await;
+        }
+        speaker(false);
+
+        if self.key_bk_data(n, f, f, 0, 2, region, extend, 0).await.is_err() {
+            if self.rtcw.is_some() {
+                self.rtcw_restore_rx().await;
+            } else if self.rad950.is_some() {
+                self.rad950_restore_rx().await;
+            }
+            crate::chan::SSB_PA_CAL_DONE.signal(None);
+            return;
+        }
+        // Switch TX chip to silent unmodulated carrier (`Source::Tones`, CDCSS off -> zero mic pickup).
+        let narrow = self.tx.narrow;
+        let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), 128, narrow);
+        self.chip(n).write(0x51, 0x0000);
+
+        // Wake spare BK4829 in muted RX to watch internal leakage at fundamental (`f`) then 2nd harmonic (`2*f`).
+        self.ldo_on(rx_chip);
+        Timer::after_millis(20).await;
+        let cap12 = u16::from(sweep_cap) << 4;
+
+        for pass in 0..2u8 {
+            crate::hal::pa::set12(0, false);
+            let rx_f = if pass == 0 {
+                f
+            } else {
+                f.saturating_mul(2).min(mhz(1250))
+            };
+            let rx_setup = radio_chip::RxSetup {
+                freq: self.sqcal.rx_word(rx_f),
+                narrow: false,
+                am: false,
+                rx_tone: 0,
+                rx_tail: false,
+                data: false,
+                voice_off: 0,
+            };
+            radio_chip::tune_rest(&mut self.chip(rx_chip), &rx_setup);
+            self.chip(rx_chip).af_out(AfOut::Mute);
+            self.rx_set[rx_chip as usize] = None;
+            Timer::after_millis(20).await;
+
+            for k in 0..32usize {
+                let pa12 = (((k as u32) * (cap12 as u32) + 15) / 31).min(cap12 as u32) as u16;
+                crate::hal::pa::set12(pa12, false);
+                Timer::after_millis(16).await;
+                let mut acc = 0u32;
+                for _ in 0..8u8 {
+                    acc = acc.saturating_add(self.chip(rx_chip).rssi() as u32);
+                    Timer::after_millis(1).await;
+                }
+                let avg = ((acc + 4) / 8) as u16;
+                // SAFETY: accessed exclusively from single-threaded Radio task.
+                unsafe {
+                    if pass == 0 {
+                        (*core::ptr::addr_of_mut!(PA_CAL_F1))[k] = avg;
+                    } else {
+                        (*core::ptr::addr_of_mut!(PA_CAL_H2))[k] = avg;
+                    }
+                }
+            }
+        }
+
+        // Immediate safe TX teardown before estimating & restoring RX.
+        crate::hal::pa::zero();
+        self.bk_mute_tx(n);
+        radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
+        let st = self.clean_tx_release(now_ms() as u32);
+        self.run(&st).await;
+        self.tx.data = None;
+        crate::chan::RAD950_KEYED.store(false, Relaxed);
+        self.unkeyed();
+        self.sleep_both_bk(true);
+        if self.rtcw.is_some() {
+            self.rtcw_restore_rx().await;
+            self.rtcw_poll();
+        } else if self.rad950.is_some() {
+            self.rad950_restore_rx().await;
+            self.rad950_poll();
+        }
+        // SAFETY: accessed exclusively from single-threaded Radio task.
+        let res = unsafe {
+            estimate_pa_cal(
+                &*core::ptr::addr_of!(PA_CAL_F1),
+                &*core::ptr::addr_of!(PA_CAL_H2),
+                sweep_cap,
+                f,
+            )
+        };
+        log(b"ssb pa cal knee ", res.map_or(0, |r| r.dac_knee as u32));
+        crate::chan::SSB_PA_CAL_DONE.signal(res);
+    }
+
+    /// Start or cancel 5-second Zero-RF (`0 mW`) Personal Voice Setup (`TMR5` @ 6 kHz on spare BK4829 mic codec).
+    pub(super) async fn ssb_voice_setup(&mut self, on: bool) {
+        if !on {
+            if self.voice_setup_active() {
+                self.ssb_voice_setup_finish(true).await;
+            }
+            return;
+        }
+        if self.path.keyed().is_some() || self.afsk_bk_on() || self.chips == 0 {
+            crate::chan::SSB_VOICE_DONE.signal(None);
+            return;
+        }
+        self.subhz_stop().await;
+        if self.bfo.is_some() {
+            self.bfo_stop_sync();
+        }
+        if self.rad950.is_some() || self.rtcw.is_some() {
+            let _ = self.si.mute(true, &mut BusyDelay);
+            let _ = self.si.volume(0, &mut BusyDelay);
+        } else if self.hf.take().is_some_and(|h| h.si) || self.si.mode().is_some() {
+            let _ = self.broadcast(BroadcastCmd::Off).await;
+        }
+        speaker(false);
+        // Zero RF guarantee: PA strictly 0 V, no TX path raised, only spare BK4829 mic codec (`REG_30 = 0x0306`).
+        let tx_chip = if self.has(1) { 1 } else { 0 };
+        let mic_chip = 1 - tx_chip;
+        if !self.has(mic_chip) {
+            crate::chan::SSB_VOICE_DONE.signal(None);
+            return;
+        }
+        self.start_polar_mic_codec(tx_chip, 0, 0).await;
+        self.voice_setup_start(mic_chip);
+        log(b"ssb voice setup start", 0);
+    }
+
+    /// Cleanly end Zero-RF Personal Voice Setup (completed or cancelled), restore RX, and publish result.
+    pub(super) async fn ssb_voice_setup_finish(&mut self, cancelled: bool) {
+        use core::sync::atomic::Ordering::Relaxed;
+        crate::chan::POLAR_MIC_ACTIVE.store(false, Relaxed);
+        crate::chan::SSB_VOICE_PROG.store(0, Relaxed);
+        self.voice_setup_stop();
+        self.sleep_both_bk(false);
+        ACC_ROUTE.write(super::tx::acc_plugged());
+        super::RADIO_MIC.store(false, Relaxed);
+        if self.rtcw.is_some() {
+            self.rtcw_restore_rx().await;
+            self.rtcw_poll();
+        } else if self.rad950.is_some() {
+            self.rad950_restore_rx().await;
+            self.rad950_poll();
+        }
+        let res = if cancelled { None } else { Some(self.voice_setup_finish_result()) };
+        log(b"ssb voice setup done ", res.map_or(0, |r| u32::from(r.ok)));
+        crate::chan::SSB_VOICE_DONE.signal(res);
     }
 
     /// Unified auxiliary digital TX (`PHASED_IQ` subcmd 9: Polar BPSK31, FT4, FM-Hell 105, RTTY 45.45,
@@ -1003,6 +1207,9 @@ impl Radio {
                             g.data[4],
                             if len >= 6 { g.data[5] } else { 0 },
                             if len >= 7 { g.data[6] } else { 0 },
+                            if len >= 8 { g.data[7] } else { 0 },
+                            if len >= 9 { g.data[8] } else { 0 },
+                            if len >= 10 { g.data[9] } else { 0 },
                         ],
                     ))
                 } else {
@@ -1014,9 +1221,37 @@ impl Radio {
         };
         let flea = (power_flea & 0x80) != 0;
         let power = (power_flea & 0x03).min(2);
-        let [_side, _, _, inj_hz_10, flags_lvl, _, _] = polar_config;
+        let [_side, _, _, inj_hz_10, flags_lvl, _, prof_ovr, cfg_voice, cfg_knee, cfg_cap] = polar_config;
         let polar_mic = mode == afskbk::AUX_POLAR_MIC;
         let polar = polar_mic || mode == afskbk::AUX_POLAR_SSB;
+        let (eff_voice, eff_knee, eff_cap) = if polar && prof_ovr == 0 {
+            let bidx = ferrite_core::uft8::polar_phys::ssb_pa_band_idx(freq);
+            let k = if cfg_knee != 0 {
+                cfg_knee
+            } else {
+                bidx.map_or(0, |i| crate::chan::SSB_CAL_KNEE[i].load(core::sync::atomic::Ordering::Relaxed))
+            };
+            let c = if cfg_cap != 0 {
+                cfg_cap
+            } else {
+                bidx.map_or(0, |i| crate::chan::SSB_CAL_CAP[i].load(core::sync::atomic::Ordering::Relaxed))
+            };
+            let usb_voice = polar_mic && (flags_lvl & 0x40) != 0;
+            let v = if len >= 8 && cfg_voice != 0 {
+                cfg_voice
+            } else if polar_mic && !usb_voice {
+                crate::chan::SSB_CAL_VOICE.load(core::sync::atomic::Ordering::Relaxed)
+            } else {
+                0
+            };
+            (v, k, c)
+        } else {
+            (cfg_voice, cfg_knee, cfg_cap)
+        };
+        let mut polar_config = polar_config;
+        polar_config[7] = eff_voice;
+        polar_config[8] = eff_knee;
+        polar_config[9] = eff_cap;
         if freq < mhz(18) || freq > mhz(520) {
             return true;
         }
@@ -1190,10 +1425,23 @@ impl Radio {
                 let narrow = self.tx.narrow;
                 let hi_pa = self.tx.cal.and_then(|c| c.dac(f, 2)).unwrap_or(pa);
                 let (pa_eff, hi_eff) = if polar {
-                    (
-                        ferrite_core::uft8::polar_phys::polar_hf_linear_cap(f, pa),
-                        ferrite_core::uft8::polar_phys::polar_hf_linear_cap(f, hi_pa),
-                    )
+                    let mut hi_c = ferrite_core::uft8::polar_phys::polar_hf_linear_cap(f, hi_pa);
+                    if eff_cap != 0 && eff_cap < hi_c {
+                        hi_c = eff_cap;
+                    }
+                    let mut pa_c = ferrite_core::uft8::polar_phys::polar_hf_linear_cap(f, pa);
+                    if eff_cap != 0 && pa_c > eff_cap {
+                        pa_c = eff_cap;
+                    }
+                    if power == 0 && eff_knee != 0 {
+                        let mid_pa = self.tx.cal.and_then(|c| c.dac(f, 1)).unwrap_or(pa_c);
+                        pa_c = ferrite_core::uft8::polar_phys::polar_low_linear_floor(
+                            pa_c,
+                            mid_pa.min(hi_c),
+                            eff_knee,
+                        );
+                    }
+                    (pa_c, hi_c)
                 } else {
                     (pa, hi_pa)
                 };

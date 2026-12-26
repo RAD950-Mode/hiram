@@ -232,7 +232,8 @@ fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reser
             6 => {
                 // Live Mic / USB Polar EER SSB:
                 // data[0]=lsb, data[1]=gain, data[2]=gate, data[3]=inj_hz/10, data[4]=flags|lvl,
-                // data[5]=cap_sub (optional), data[6]=profile_override (optional: 0=default, 1=W1Lab, 2=Midpoint)
+                // data[5]=cap_sub (optional), data[6]=profile_override (optional: 0=default, 1=W1Lab, 2=Midpoint),
+                // data[7]=voice_cfg (optional), data[8]=pa_knee (optional), data[9]=pa_cap (optional)
                 buf.data[0] = text.first().copied().unwrap_or(0);
                 buf.data[1] = text.get(1).copied().unwrap_or(10);
                 buf.data[2] = text.get(2).copied().unwrap_or(10);
@@ -240,7 +241,10 @@ fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reser
                 buf.data[4] = text.get(4).copied().unwrap_or(4);
                 buf.data[5] = text.get(5).copied().unwrap_or(0);
                 buf.data[6] = text.get(6).copied().unwrap_or(0);
-                buf.len = 7;
+                buf.data[7] = text.get(7).copied().unwrap_or(0);
+                buf.data[8] = text.get(8).copied().unwrap_or(0);
+                buf.data[9] = text.get(9).copied().unwrap_or(0);
+                buf.len = if text.len() > 7 { 10 } else { 7 };
             }
             7 => {
                 // MSK144 meteor scatter: parse standard `TO DE EXTRA` (e.g. `CQ NQ6N EM10`) or free text -> 18-byte FSK tones
@@ -394,9 +398,17 @@ pub(super) fn rad950_mount_flash(store: &crate::store::Store, app: &mut App) -> 
             h.profile.tx_ppm = cfg.tx_ppm;
             h.profile.rx_ppm = cfg.rx_ppm;
             h.profile.freq_cal_done = cfg.freq_cal_done;
+            h.profile.ssb_pa_knee = cfg.ssb_pa_knee;
+            h.profile.ssb_pa_cap = cfg.ssb_pa_cap;
+            h.profile.ssb_mic_gain = cfg.ssb_mic_gain;
+            h.profile.ssb_gate = cfg.ssb_gate;
+            h.profile.ssb_voice_cfg = cfg.ssb_voice_cfg;
+            h.profile.ssb_voice_cal = cfg.ssb_voice_cal;
+            crate::chan::ssb_cal_publish(&cfg.ssb_pa_knee, &cfg.ssb_pa_cap, cfg.ssb_voice_cfg);
             h.clock_cal = ferrite_app::rad950::CrystalClockCal::from_saved(cfg.hext_ppm_x10, cfg.hext_cal_valid);
             h.sync_engine_config();
         }
+        app.rtssb_sync_from_profile();
     }
     let journal = Rad950Journal::mount(&mut *nor).unwrap_or_default();
     if journal.count > 0 {
@@ -456,6 +468,7 @@ pub(super) async fn rad950_flash_step(
             }
         });
         if let Some((p, sc, rdv_mask, rdv_follow)) = dirty_prof {
+            crate::chan::ssb_cal_publish(&p.ssb_pa_knee, &p.ssb_pa_cap, p.ssb_voice_cfg);
             let mut rec = ferrite_store::rad950::Rad950CfgRecord {
                 gen: 0,
                 base_call: p.base_call,
@@ -482,6 +495,12 @@ pub(super) async fn rad950_flash_step(
                 tx_ppm: p.tx_ppm,
                 rx_ppm: p.rx_ppm,
                 freq_cal_done: p.freq_cal_done,
+                ssb_pa_knee: p.ssb_pa_knee,
+                ssb_pa_cap: p.ssb_pa_cap,
+                ssb_mic_gain: p.ssb_mic_gain,
+                ssb_gate: p.ssb_gate,
+                ssb_voice_cfg: p.ssb_voice_cfg,
+                ssb_voice_cal: p.ssb_voice_cal,
             };
             let mut nor = store.rad950_nor();
             let _ = ferrite_store::rad950::save_cfg(&mut nor, &mut rec).await;
@@ -1178,6 +1197,10 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
 
     static SSB_CAL_ON: AtomicBool = AtomicBool::new(false);
     static SSB_CAL_STARTED_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    static SSB_PA_ON: AtomicBool = AtomicBool::new(false);
+    static SSB_PA_STARTED_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    static SSB_VOICE_ON: AtomicBool = AtomicBool::new(false);
+    static SSB_VOICE_STARTED_MS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
     static SSB_NEED_CW_DEC: AtomicBool = AtomicBool::new(false);
     static LAST_SEND_SEQ: AtomicU16 = AtomicU16::new(0);
     static LAST_ABORT_SEQ: AtomicU16 = AtomicU16::new(0);
@@ -1189,12 +1212,42 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         stage_aux_dig_tx(app, req);
     }
 
+    // Always drain Zero-RF Personal Voice Setup start/cancel requests (even on screen exit).
+    if let Some(on) = app.rtssb_take_voice_cmd() {
+        if on {
+            crate::chan::SSB_VOICE_CANCEL.store(false, Release);
+            crate::chan::SSB_VOICE_PROG.store(0, Relaxed);
+            let _ = crate::chan::SSB_VOICE_DONE.try_take();
+            if crate::chan::RADIO.try_send(RadioCmd::SsbVoiceSetup { on: true }).is_ok() {
+                SSB_VOICE_ON.store(true, Relaxed);
+                SSB_VOICE_STARTED_MS.store(now_ms().max(1), Relaxed);
+            } else {
+                app.rtssb_on_voice_done(None);
+            }
+        } else {
+            crate::chan::SSB_VOICE_CANCEL.store(true, Release);
+            #[cfg(feature = "tx")]
+            super::radio::afskbk::EDGE.signal(());
+            let _ = crate::chan::RADIO.try_send(RadioCmd::SsbVoiceSetup { on: false });
+            SSB_VOICE_ON.store(false, Relaxed);
+            SSB_VOICE_STARTED_MS.store(0, Relaxed);
+        }
+    }
+
     let cw_open = app.rtcw_open();
     let ssb_open = app.rtssb_open();
     let open = cw_open || ssb_open;
     if !ssb_open {
         SSB_CAL_ON.store(false, Relaxed);
         SSB_CAL_STARTED_MS.store(0, Relaxed);
+        SSB_PA_ON.store(false, Relaxed);
+        SSB_PA_STARTED_MS.store(0, Relaxed);
+        if SSB_VOICE_ON.swap(false, Relaxed) {
+            crate::chan::SSB_VOICE_CANCEL.store(true, Release);
+            #[cfg(feature = "tx")]
+            super::radio::afskbk::EDGE.signal(());
+            SSB_VOICE_STARTED_MS.store(0, Relaxed);
+        }
         SSB_NEED_CW_DEC.store(false, Relaxed);
     }
     if !cw_open && crate::chan::RTCW_KEYER_ACTIVE.load(Relaxed) {
@@ -1323,6 +1376,65 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         }
         if SSB_NEED_CW_DEC.load(Relaxed) && crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::Cw)).is_ok() {
             SSB_NEED_CW_DEC.store(false, Relaxed);
+        }
+        // Onboard 2-pass PA Self-Calibration handoff (`PA Calibrate` -> TxPlan + SsbPaCal -> SSB_PA_CAL_DONE).
+        if !SSB_PA_ON.load(Relaxed) && crate::chan::RADIO.len() + 2 <= crate::chan::RADIO.capacity() {
+            if let Some(pa_freq) = app.rtssb_take_pa_cal() {
+                let _ = crate::chan::SSB_PA_CAL_DONE.try_take();
+                #[cfg(feature = "tx")]
+                {
+                    let region = app.settings().region;
+                    let extend = app.settings().extend_tx;
+                    let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: pa_freq, region, extend, confirmed: false });
+                    if crate::chan::RADIO.try_send(RadioCmd::SsbPaCal { freq: pa_freq }).is_ok() {
+                        SSB_PA_ON.store(true, Relaxed);
+                        SSB_PA_STARTED_MS.store(now_ms().max(1), Relaxed);
+                    } else {
+                        app.rtssb_on_pa_cal(None);
+                    }
+                }
+                #[cfg(not(feature = "tx"))]
+                {
+                    let _ = pa_freq;
+                    app.rtssb_on_pa_cal(None);
+                }
+            }
+        }
+        if SSB_PA_ON.load(Relaxed) {
+            if let Some(res) = crate::chan::SSB_PA_CAL_DONE.try_take() {
+                SSB_PA_ON.store(false, Relaxed);
+                SSB_PA_STARTED_MS.store(0, Relaxed);
+                app.rtssb_on_pa_cal(res);
+            } else {
+                let started = SSB_PA_STARTED_MS.load(Relaxed);
+                if started != 0 && now_ms().max(1).wrapping_sub(started) > 10_000 {
+                    SSB_PA_ON.store(false, Relaxed);
+                    SSB_PA_STARTED_MS.store(0, Relaxed);
+                    app.rtssb_on_pa_cal(None);
+                }
+            }
+        }
+        // Zero-RF Personal Voice Setup progress & completion polling.
+        if SSB_VOICE_ON.load(Relaxed) {
+            let p = crate::chan::SSB_VOICE_PROG.load(Relaxed);
+            if (p >> 24) != 0 {
+                app.rtssb_on_voice_progress(((p >> 16) & 0xFF) as u8, ((p >> 8) & 0xFF) as u8, (p & 0xFF) as u8);
+            }
+            if let Some(res) = crate::chan::SSB_VOICE_DONE.try_take() {
+                SSB_VOICE_ON.store(false, Relaxed);
+                SSB_VOICE_STARTED_MS.store(0, Relaxed);
+                app.rtssb_on_voice_done(res);
+            } else {
+                let started = SSB_VOICE_STARTED_MS.load(Relaxed);
+                if started != 0 && now_ms().max(1).wrapping_sub(started) > 10_000 {
+                    crate::chan::SSB_VOICE_CANCEL.store(true, Release);
+                    #[cfg(feature = "tx")]
+                    super::radio::afskbk::EDGE.signal(());
+                    SSB_VOICE_ON.store(false, Relaxed);
+                    SSB_VOICE_STARTED_MS.store(0, Relaxed);
+                    app.rtssb_on_voice_done(None);
+                }
+            }
         }
         if let Some(wf_col) = crate::chan::RAD950_WF.try_take() {
             app.rtcw.push_wf(wf_col, app.rtssb.tx_active);

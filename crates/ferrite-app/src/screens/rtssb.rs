@@ -32,6 +32,10 @@ const TOP_Y: i32 = w::SBAR_H;
 const PAGE_OPERATE: u8 = 0;
 const PAGE_SETTINGS: u8 = 1;
 const PAGE_BAND_PICK: u8 = 2;
+const PAGE_VOICE_SETUP: u8 = 3;
+const PAGE_PA_CAL: u8 = 4;
+
+const SETTINGS_ROWS: usize = 16;
 
 // Dirty regions (never use 0: shared::R_HINT = 0).
 const R_HDR: usize = 1;
@@ -67,6 +71,8 @@ impl View for RtssbScr {
         match self.page {
             PAGE_SETTINGS => b.set(b"SSB SET"),
             PAGE_BAND_PICK => b.set(b"SSB BAND"),
+            PAGE_VOICE_SETUP => b.set(b"VOICE SET"),
+            PAGE_PA_CAL => b.set(b"PA CAL"),
             _ => b.set(b"SSB"),
         }
     }
@@ -86,7 +92,9 @@ impl View for RtssbScr {
         match self.page {
             PAGE_OPERATE => self.key_operate(app, e.key),
             PAGE_SETTINGS => self.key_settings(app, e.key),
-            _ => self.key_band_pick(app, e.key),
+            PAGE_BAND_PICK => self.key_band_pick(app, e.key),
+            PAGE_VOICE_SETUP => self.key_voice_setup(app, e.key),
+            _ => self.key_pa_cal(app, e.key),
         }
     }
 
@@ -100,9 +108,10 @@ impl View for RtssbScr {
                 app.screen = Screen::Rtssb(self);
             }
             PAGE_SETTINGS => {
-                self.sel = (self.sel as i32 + delta).rem_euclid(11) as u8;
+                self.sel = (self.sel as i32 + delta).rem_euclid(SETTINGS_ROWS as i32) as u8;
                 app.screen = Screen::Rtssb(self);
             }
+            PAGE_VOICE_SETUP | PAGE_PA_CAL => {}
             _ => {
                 app.rtssb.tune(delta);
                 app.rtssb_retune();
@@ -112,7 +121,9 @@ impl View for RtssbScr {
     }
 
     fn ptt(self, app: &mut App, down: bool) {
-        app.rtssb_ptt(down);
+        if self.page == PAGE_OPERATE {
+            app.rtssb_ptt(down);
+        }
     }
 
     fn tick(self, app: &mut App, live: &LiveAll) {
@@ -128,14 +139,28 @@ impl View for RtssbScr {
         match self.page {
             PAGE_OPERATE => self.draw_operate(app, lcd, cx.live),
             PAGE_SETTINGS => self.draw_settings(app, lcd),
-            _ => self.draw_band_pick(app, lcd),
+            PAGE_BAND_PICK => self.draw_band_pick(app, lcd),
+            PAGE_VOICE_SETUP => self.draw_voice_setup(app, lcd),
+            _ => self.draw_pa_cal(app, lcd),
         }
     }
 
     fn hints(self, app: &App) -> Hints {
         match self.page {
-            PAGE_SETTINGS => crate::hints!("^v" "Sel", "<>" "Chg", "BACK" "Back"),
+            PAGE_SETTINGS => crate::hints!("^v" "Sel", "OK" "Chg", "BACK" "Back"),
             PAGE_BAND_PICK => crate::hints!("^v" "Band", "OK" "Set", "BACK" "Back"),
+            PAGE_VOICE_SETUP => match app.rtssb.voice_state {
+                1 => crate::hints!("BACK" "Cancel"),
+                2 => crate::hints!("OK" "Save", "BACK" "Cancel"),
+                3 => crate::hints!("OK" "Retry", "BACK" "Back"),
+                _ => crate::hints!("OK" "Start", "BACK" "Back"),
+            },
+            PAGE_PA_CAL => match app.rtssb.pa_cal_state {
+                1 => crate::hints!("BACK" "Wait"),
+                2 => crate::hints!("OK" "Save", "BACK" "Cancel"),
+                3 => crate::hints!("OK" "Retry", "BACK" "Back"),
+                _ => crate::hints!("OK" "Start", "BACK" "Back"),
+            },
             _ => {
                 if app.rtssb.tx_active {
                     crate::hints!("PTT" "Release RX", "MENU" "Set", "BACK" "Hub")
@@ -296,6 +321,7 @@ impl RtssbScr {
 
     fn key_settings(mut self, app: &mut App, key: Key) {
         let mut retune = false;
+        let mut save_prof = false;
         match key {
             Key::Exit => {
                 self.page = PAGE_OPERATE;
@@ -304,8 +330,8 @@ impl RtssbScr {
                 return;
             }
             Key::Side(_) => {}
-            Key::Up => self.sel = (self.sel + 10) % 11,
-            Key::Down => self.sel = (self.sel + 1) % 11,
+            Key::Up => self.sel = ((self.sel as usize + SETTINGS_ROWS - 1) % SETTINGS_ROWS) as u8,
+            Key::Down => self.sel = ((self.sel as usize + 1) % SETTINGS_ROWS) as u8,
             Key::Left | Key::Right | Key::Menu => {
                 let dir: i32 = if key == Key::Left { -1 } else { 1 };
                 match self.sel {
@@ -341,24 +367,103 @@ impl RtssbScr {
                     }
                     7 => {
                         app.rtssb.mic_gain = (app.rtssb.mic_gain as i32 + dir * 2).clamp(2, 20) as u8;
+                        save_prof = true;
                     }
                     8 => {
                         app.rtssb.gate = (app.rtssb.gate as i32 + dir * 2).clamp(0, 30) as u8;
+                        save_prof = true;
                     }
                     9 => {
                         app.rtssb.rf_atten = (app.rtssb.rf_atten as i32 + dir).rem_euclid(7) as u8;
                     }
-                    _ => {
+                    10 => {
                         app.rtssb.auto_notch = !app.rtssb.auto_notch;
                     }
+                    11 => {
+                        app.rtssb.voice_cfg.ap_prof = (app.rtssb.voice_cfg.ap_prof as i32 + dir).rem_euclid(3) as u8;
+                        save_prof = true;
+                    }
+                    12 => {
+                        app.rtssb.voice_cfg.eq_prof = (app.rtssb.voice_cfg.eq_prof as i32 + dir).rem_euclid(3) as u8;
+                        save_prof = true;
+                    }
+                    13 if key == Key::Menu => {
+                        app.rtssb.voice_state = 0;
+                        app.rtssb.voice_res = None;
+                        self.page = PAGE_VOICE_SETUP;
+                        app.screen = Screen::Rtssb(self);
+                        return;
+                    }
+                    14 if key == Key::Menu => {
+                        app.rtssb.pa_cal_state = 0;
+                        app.rtssb.pa_cal_res = None;
+                        self.page = PAGE_PA_CAL;
+                        app.screen = Screen::Rtssb(self);
+                        return;
+                    }
+                    15 if key == Key::Menu => {
+                        app.rtssb_reset_cal();
+                    }
+                    _ => {}
                 }
             }
             _ => {}
+        }
+        if save_prof {
+            app.rtssb_save_profile();
         }
         if retune {
             app.rtssb_retune();
         }
         app.screen = Screen::Rtssb(self);
+    }
+
+    fn key_voice_setup(mut self, app: &mut App, key: Key) {
+        match key {
+            Key::Exit => {
+                app.rtssb_cancel_voice_setup();
+                self.page = PAGE_SETTINGS;
+                app.screen = Screen::Rtssb(self);
+            }
+            Key::Menu => match app.rtssb.voice_state {
+                0 | 3 => {
+                    app.rtssb_start_voice_setup();
+                    app.screen = Screen::Rtssb(self);
+                }
+                2 => {
+                    app.rtssb_apply_voice_setup();
+                    self.page = PAGE_SETTINGS;
+                    app.screen = Screen::Rtssb(self);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn key_pa_cal(mut self, app: &mut App, key: Key) {
+        match key {
+            Key::Exit => {
+                if app.rtssb.pa_cal_state != 1 {
+                    app.rtssb.pa_cal_state = 0;
+                    self.page = PAGE_SETTINGS;
+                    app.screen = Screen::Rtssb(self);
+                }
+            }
+            Key::Menu => match app.rtssb.pa_cal_state {
+                0 | 3 => {
+                    app.rtssb_start_pa_cal();
+                    app.screen = Screen::Rtssb(self);
+                }
+                2 => {
+                    app.rtssb_apply_pa_cal();
+                    self.page = PAGE_SETTINGS;
+                    app.screen = Screen::Rtssb(self);
+                }
+                _ => {}
+            },
+            _ => {}
+        }
     }
 
     #[inline(never)]
@@ -791,8 +896,18 @@ impl RtssbScr {
         let gate = s.gate;
         let rf_atten_db = s.rf_atten_db();
         let auto_notch = s.auto_notch;
+        let ap_lbl = s.ap_label();
+        let eq_lbl = s.eq_label();
+        let voice_cal = s.voice_cal_saved;
+        let (pa_knee, _pa_cap) = s.active_pa_cal();
 
-        for i in 0..11usize {
+        const VIS: usize = 10;
+        let start = (self.sel as usize).saturating_sub(VIS - 1);
+        for slot in 0..VIS {
+            let i = start + slot;
+            if i >= SETTINGS_ROWS {
+                break;
+            }
             let active = i == self.sel as usize;
             let mut vb = Buf::<16>::new();
             let label: &[u8] = match i {
@@ -840,24 +955,213 @@ impl RtssbScr {
                     }
                     b"RF Atten"
                 }
-                _ => {
+                10 => {
                     let _ = uwrite!(vb, "{}", if auto_notch { "AUTO" } else { "OFF" });
                     b"Auto-Notch"
                 }
+                11 => {
+                    let _ = uwrite!(vb, "{}", core::str::from_utf8(ap_lbl).unwrap_or("V12A"));
+                    b"Voice Phase"
+                }
+                12 => {
+                    let _ = uwrite!(vb, "{}", core::str::from_utf8(eq_lbl).unwrap_or("Flat"));
+                    b"Voice EQ"
+                }
+                13 => {
+                    let _ = uwrite!(vb, "{}", if voice_cal { "SAVED >" } else { "No RF >" });
+                    b"Voice Setup"
+                }
+                14 => {
+                    if pa_knee > 0 {
+                        let _ = uwrite!(vb, "K:{} >", pa_knee);
+                    } else {
+                        let _ = uwrite!(vb, "50ohm >");
+                    }
+                    b"PA Calibrate"
+                }
+                _ => {
+                    let _ = uwrite!(vb, "Defaults");
+                    b"Reset SSB Cal"
+                }
             };
-            let rh = Mix::new().n(active as u32).b(vb.as_bytes()).get();
-            if app.dirty(R_ROW + i, rh) {
-                let y = TOP_Y + 20 + (i as i32) * 22;
+            let rh = Mix::new().n(i as u32).n(active as u32).b(vb.as_bytes()).get();
+            if app.dirty(R_ROW + slot, rh) {
+                let y = TOP_Y + 22 + (slot as i32) * 23;
                 let (bg, fg, vfg) = if active { (BANNER_BG, BG, BG) } else { (BG, TEXT, BANNER_BG) };
-                redraw_box!(true, lcd, (4, y, W - 8, 21, BG), {
-                    lcd.fill(4, y, W - 8, 20, bg);
+                redraw_box!(true, lcd, (4, y, W - 8, 22, BG), {
+                    lcd.fill(4, y, W - 8, 21, bg);
                     if !active {
-                        lcd.fill(4, y + 20, W - 8, 1, 0x2945);
+                        lcd.fill(4, y + 21, W - 8, 1, 0x2945);
                     }
                     lcd.text4(10, y + 15, label, &UI_12, fg, bg);
                     lcd.text4(134, y + 15, vb.as_bytes(), &UI_12, vfg, bg);
                 });
             }
         }
+    }
+
+    #[inline(never)]
+    fn draw_voice_setup(self, app: &mut App, lcd: &mut impl Panel) {
+        let st = app.rtssb.voice_state;
+        let ph = app.rtssb.voice_phase;
+        let pct = app.rtssb.voice_pct;
+        let lvl = app.rtssb.voice_lvl;
+        let res = app.rtssb.voice_res;
+        let h = Mix::new()
+            .n(st as u32)
+            .n(ph as u32)
+            .n(pct as u32)
+            .n(lvl as u32)
+            .n(res.map_or(0, |r| r.mic_gain as u32 | ((r.gate as u32) << 8) | ((r.cfg.pack() as u32) << 16)))
+            .get();
+        if !app.dirty(R_SUB, h) {
+            return;
+        }
+        let bx = 10;
+        let by = TOP_Y + 8;
+        let bw = W - 20;
+        let bh = 248;
+        redraw_box!(true, lcd, (bx, by, bw, bh, CARD), {
+            lcd.fill(bx, by, bw, 24, SLICE_BG);
+            lcd.text4(bx + 10, by + 16, b"PERSONAL VOICE SETUP", &UI_12, CYAN, SLICE_BG);
+            lcd.fill(bx + 10, by + 32, bw - 20, 18, GREEN);
+            lcd.text4(bx + 26, by + 45, b"ZERO RF TRANSMISSION", &UI_12, BG, GREEN);
+
+            match st {
+                0 => {
+                    lcd.text4(bx + 10, by + 76, b"5s automatic mic setup:", &UI_12, TEXT, CARD);
+                    lcd.text4(bx + 10, by + 100, b"1. Stay quiet (1s)", &UI_12, DIM, CARD);
+                    lcd.text4(bx + 10, by + 120, b"2. Speak normally (4s)", &UI_12, DIM, CARD);
+                    lcd.text4(bx + 10, by + 150, b"Tunes gain, gate, EQ,", &UI_12, TEXT, CARD);
+                    lcd.text4(bx + 10, by + 170, b"and phase dispersion.", &UI_12, TEXT, CARD);
+                    lcd.text4(bx + 10, by + 216, b"Press OK to begin", &UI_12, AMBER, CARD);
+                }
+                1 => {
+                    let prompt: &[u8] = if ph == 0 {
+                        b"1/2: STAY QUIET..."
+                    } else {
+                        b"2/2: SPEAK NORMALLY"
+                    };
+                    let pcol = if ph == 0 { AMBER } else { GREEN };
+                    lcd.text4(bx + 10, by + 80, prompt, &UI_14, pcol, CARD);
+
+                    // Progress bar
+                    let bar_w = bw - 24;
+                    lcd.fill(bx + 12, by + 106, bar_w, 14, BG);
+                    let fill_w = ((bar_w as u32 * pct as u32) / 100) as i32;
+                    if fill_w > 0 {
+                        lcd.fill(bx + 12, by + 106, fill_w, 14, CYAN);
+                    }
+                    let mut pb = Buf::<16>::new();
+                    let _ = uwrite!(pb, "Progress {}%", pct);
+                    lcd.text4(bx + 12, by + 136, pb.as_bytes(), &UI_12, TEXT, CARD);
+
+                    // Live mic bar
+                    lcd.text4(bx + 12, by + 164, b"Mic level:", &UI_12, DIM, CARD);
+                    lcd.fill(bx + 12, by + 174, bar_w, 12, BG);
+                    let lw = ((bar_w as u32 * (lvl as u32).min(127)) / 127) as i32;
+                    if lw > 0 {
+                        lcd.fill(bx + 12, by + 174, lw, 12, GREEN);
+                    }
+                }
+                2 => {
+                    if let Some(r) = res {
+                        lcd.text4(bx + 10, by + 74, b"VOICE PROFILE READY", &UI_12, GREEN, CARD);
+                        let mut l1 = Buf::<32>::new();
+                        let _ = uwrite!(l1, "Mic Gain: x{}  Gate: {}", r.mic_gain, r.gate);
+                        lcd.text4(bx + 10, by + 100, l1.as_bytes(), &UI_12, TEXT, CARD);
+                        let ap = match r.cfg.ap_prof { 1 => "V11", 2 => "Gentle", _ => "V12A" };
+                        let eq = match r.cfg.eq_prof { 1 => "Pres+3", 2 => "BassCut", _ => "Flat" };
+                        let dr = match r.cfg.drive_prof { 1 => "Mild", 2 => "DX+", _ => "Norm" };
+                        let mut l2 = Buf::<32>::new();
+                        let _ = uwrite!(l2, "Phase: {}  EQ: {}", ap, eq);
+                        lcd.text4(bx + 10, by + 124, l2.as_bytes(), &UI_12, TEXT, CARD);
+                        let mut l3 = Buf::<32>::new();
+                        let _ = uwrite!(l3, "Drive: {}  SNR: {} dB", dr, r.snr_db);
+                        lcd.text4(bx + 10, by + 148, l3.as_bytes(), &UI_12, TEXT, CARD);
+                        let mut l4 = Buf::<32>::new();
+                        let _ = uwrite!(l4, "Crest: {}.{} dB", r.crest_db10 / 10, r.crest_db10 % 10);
+                        lcd.text4(bx + 10, by + 172, l4.as_bytes(), &UI_12, DIM, CARD);
+                        lcd.text4(bx + 10, by + 216, b"OK Save   BACK Cancel", &UI_12, AMBER, CARD);
+                    }
+                }
+                _ => {
+                    lcd.text4(bx + 10, by + 86, b"NO SPEECH DETECTED", &UI_14, RED, CARD);
+                    lcd.text4(bx + 10, by + 116, b"Speak closer to mic", &UI_12, TEXT, CARD);
+                    lcd.text4(bx + 10, by + 136, b"during step 2 (4s).", &UI_12, TEXT, CARD);
+                    lcd.text4(bx + 10, by + 216, b"OK Retry  BACK Cancel", &UI_12, AMBER, CARD);
+                }
+            }
+        });
+    }
+
+    #[inline(never)]
+    fn draw_pa_cal(self, app: &mut App, lcd: &mut impl Panel) {
+        let st = app.rtssb.pa_cal_state;
+        let res = app.rtssb.pa_cal_res;
+        let band = app.rtssb.band();
+        let h = Mix::new()
+            .n(st as u32)
+            .n(app.rtssb.band_idx as u32)
+            .n(res.map_or(0, |r| r.dac_knee as u32 | ((r.cap_lin as u32) << 8) | ((r.span_db10 as u32) << 16)))
+            .get();
+        if !app.dirty(R_SUB, h) {
+            return;
+        }
+        let bx = 10;
+        let by = TOP_Y + 8;
+        let bw = W - 20;
+        let bh = 248;
+        redraw_box!(true, lcd, (bx, by, bw, bh, CARD), {
+            lcd.fill(bx, by, bw, 24, SLICE_BG);
+            lcd.text4(bx + 10, by + 16, b"ONBOARD PA CALIBRATE", &UI_12, CYAN, SLICE_BG);
+
+            match st {
+                0 => {
+                    lcd.fill(bx + 10, by + 32, bw - 20, 18, AMBER);
+                    lcd.text4(bx + 18, by + 45, b"CONNECT 50 OHM LOAD", &UI_12, BG, AMBER);
+                    let mut l1 = Buf::<26>::new();
+                    let _ = uwrite!(l1, "Band: {} (2s RF test)", core::str::from_utf8(band.name).unwrap_or("10m"));
+                    lcd.text4(bx + 10, by + 78, l1.as_bytes(), &UI_12, TEXT, CARD);
+                    lcd.text4(bx + 10, by + 102, b"Measures MOSFET knee", &UI_12, DIM, CARD);
+                    lcd.text4(bx + 10, by + 122, b"via spare BK4829 RSSI.", &UI_12, DIM, CARD);
+                    lcd.text4(bx + 10, by + 152, b"Factory flash untouched.", &UI_12, GREEN, CARD);
+                    lcd.text4(bx + 10, by + 216, b"OK Start  BACK Cancel", &UI_12, AMBER, CARD);
+                }
+                1 => {
+                    lcd.text4(bx + 10, by + 84, b"SWEEPING PA...", &UI_14, AMBER, CARD);
+                    lcd.text4(bx + 10, by + 114, b"Pass 1: Fundamental", &UI_12, TEXT, CARD);
+                    lcd.text4(bx + 10, by + 136, b"Pass 2: 2nd Harmonic", &UI_12, TEXT, CARD);
+                    lcd.text4(bx + 10, by + 168, b"Please wait (~2s)...", &UI_12, DIM, CARD);
+                }
+                2 => {
+                    if let Some(r) = res {
+                        let conf = if r.confidence >= 2 { "HIGH" } else { "OK" };
+                        let mut l0 = Buf::<26>::new();
+                        let _ = uwrite!(l0, "RESULT: PASS ({})", conf);
+                        lcd.text4(bx + 10, by + 64, l0.as_bytes(), &UI_14, GREEN, CARD);
+                        let mut l1 = Buf::<26>::new();
+                        let _ = uwrite!(l1, "PA Knee:   DAC {}", r.dac_knee);
+                        lcd.text4(bx + 10, by + 98, l1.as_bytes(), &UI_12, TEXT, CARD);
+                        let mut l2 = Buf::<26>::new();
+                        let _ = uwrite!(l2, "Turn-On:   DAC {}", r.dac_on);
+                        lcd.text4(bx + 10, by + 120, l2.as_bytes(), &UI_12, TEXT, CARD);
+                        let mut l3 = Buf::<26>::new();
+                        let _ = uwrite!(l3, "Lin Cap:   DAC {}", r.cap_lin);
+                        lcd.text4(bx + 10, by + 142, l3.as_bytes(), &UI_12, TEXT, CARD);
+                        let mut l4 = Buf::<26>::new();
+                        let _ = uwrite!(l4, "PA Span:   {}.{} dB", r.span_db10 / 10, r.span_db10 % 10);
+                        lcd.text4(bx + 10, by + 164, l4.as_bytes(), &UI_12, DIM, CARD);
+                        lcd.text4(bx + 10, by + 216, b"OK Save   BACK Cancel", &UI_12, AMBER, CARD);
+                    }
+                }
+                _ => {
+                    lcd.text4(bx + 10, by + 84, b"CALIBRATION FAILED", &UI_14, RED, CARD);
+                    lcd.text4(bx + 10, by + 114, b"Check 50 ohm load,", &UI_12, TEXT, CARD);
+                    lcd.text4(bx + 10, by + 134, b"battery & TX band.", &UI_12, TEXT, CARD);
+                    lcd.text4(bx + 10, by + 216, b"OK Retry  BACK Cancel", &UI_12, AMBER, CARD);
+                }
+            }
+        });
     }
 }

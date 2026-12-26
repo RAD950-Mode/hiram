@@ -172,6 +172,34 @@ pub static WSPR_RX: Channel<M, ferrite_core::uwspr::Decoded, 8> = Channel::new()
 pub static TONE_CAL_DONE: Signal<M, Option<ferrite_core::uft8::CalResult>> = Signal::new();
 /// Radio task signals `true`/`false` when the 900 ms low-drive `RadioCmd::HfSelfCal` leakage pulse completes.
 pub static HF_CAL_DONE: Signal<M, bool> = Signal::new();
+/// Radio task signals onboard 2-pass PA self-calibration result (`None` = refused / rejected).
+pub static SSB_PA_CAL_DONE: Signal<M, Option<ferrite_core::uft8::polar_phys::SsbPaCalResult>> = Signal::new();
+/// Radio task signals 5 s Zero-RF Personal Voice Setup result (`None` = cancelled / failed).
+pub static SSB_VOICE_DONE: Signal<M, Option<ferrite_core::uft8::polar_phys::SsbVoiceResult>> = Signal::new();
+/// Packed live Zero-RF Voice Setup progress: `(active << 24) | (phase << 16) | (pct << 8) | lvl`.
+pub static SSB_VOICE_PROG: AtomicU32 = AtomicU32::new(0);
+/// Immediate cancel flag for active Zero-RF Personal Voice Setup (UI -> Radio).
+pub static SSB_VOICE_CANCEL: AtomicBool = AtomicBool::new(false);
+/// Persisted per-band onboard PA MOSFET knee & linear ceiling (`DAC2` 8-bit; `0` = factory default)
+/// plus packed `SsbVoiceCfg`, mirrored from `RAD950_CFG` V4 on boot and on save.
+pub static SSB_CAL_KNEE: [AtomicU8; ferrite_core::uft8::polar_phys::SSB_PA_BANDS] =
+    [const { AtomicU8::new(0) }; ferrite_core::uft8::polar_phys::SSB_PA_BANDS];
+pub static SSB_CAL_CAP: [AtomicU8; ferrite_core::uft8::polar_phys::SSB_PA_BANDS] =
+    [const { AtomicU8::new(0) }; ferrite_core::uft8::polar_phys::SSB_PA_BANDS];
+pub static SSB_CAL_VOICE: AtomicU8 = AtomicU8::new(0);
+
+/// Mirror persisted per-band SSB PA calibration and personal voice config into Radio-task atomics.
+pub fn ssb_cal_publish(
+    knee: &[u8; ferrite_core::uft8::polar_phys::SSB_PA_BANDS],
+    cap: &[u8; ferrite_core::uft8::polar_phys::SSB_PA_BANDS],
+    voice_cfg: u8,
+) {
+    for i in 0..ferrite_core::uft8::polar_phys::SSB_PA_BANDS {
+        SSB_CAL_KNEE[i].store(knee[i], core::sync::atomic::Ordering::Relaxed);
+        SSB_CAL_CAP[i].store(cap[i], core::sync::atomic::Ordering::Relaxed);
+    }
+    SSB_CAL_VOICE.store(voice_cfg, core::sync::atomic::Ordering::Relaxed);
+}
 /// Auto-calibrated BK4829 `REG_40` deviation slope in `1e-4 Hz/LSB` (`3612` = default `0.3612 Hz/LSB`).
 /// Updated automatically whenever `hf_self_cal` measures `m=0` and `m=200` on this radio's silicon.
 pub static REG40_SLOPE_1E4: AtomicU16 = AtomicU16::new(3612);

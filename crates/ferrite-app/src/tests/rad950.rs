@@ -1120,3 +1120,141 @@ fn self_cal_rejects_overlap_and_ignores_band_change_result() {
     assert_eq!(t.app.rad950_host().unwrap().ft8.cal_phase, SelfCalPhase::Idle);
     assert_eq!(t.app.rad950_host().unwrap().profile.rx_ppm, 0);
 }
+
+#[test]
+fn rtssb_pa_cal_voice_setup_reset_and_render() {
+    use ferrite_core::uft8::polar_phys::{SsbPaCalResult, SsbVoiceCfg, SsbVoiceResult};
+
+    let mut t = T::new();
+    let mut fb = ferrite_ui::fb::FrameBuffer::new();
+    t.app.radio.ssb_patch = true;
+    let host = std::boxed::Box::leak(std::boxed::Box::new(crate::rad950::Rad950Host::new()));
+    t.app.rad950_attach(host);
+    t.app.start_hiram_hub();
+
+    // Open RTSSB on 10m (28.400 MHz USB) and enter Settings
+    t.tap(Key::Digit(1));
+    assert!(matches!(t.app.screen(), Screen::Rtssb(_)));
+    t.render(&mut fb);
+    t.tap(Key::Menu);
+    t.render(&mut fb);
+
+    // Navigate down to row 11 (Voice Phase), cycle to V11 and back to V12A; row 12 (Voice EQ)
+    for _ in 0..11 {
+        t.tap(Key::Down);
+    }
+    t.render(&mut fb);
+    t.tap(Key::Right);
+    assert_eq!(t.app.rtssb.voice_cfg.ap_prof, 1);
+    t.tap(Key::Left);
+    assert_eq!(t.app.rtssb.voice_cfg.ap_prof, 0);
+
+    t.tap(Key::Down); // row 12 = Voice EQ
+    t.tap(Key::Right);
+    assert_eq!(t.app.rtssb.voice_cfg.eq_prof, 1);
+
+    // Row 13 = Voice Setup -> OK opens PAGE_VOICE_SETUP (state 0 = ready)
+    t.tap(Key::Down);
+    t.tap(Key::Menu);
+    t.render(&mut fb);
+    assert_eq!(t.app.rtssb.voice_state, 0);
+
+    // OK starts Zero-RF Voice Setup (state 1)
+    t.tap(Key::Menu);
+    assert_eq!(t.app.rtssb.voice_state, 1);
+    assert_eq!(t.app.rtssb_take_voice_cmd(), Some(true));
+    t.app.rtssb_on_voice_progress(0, 15, 12);
+    t.render(&mut fb);
+    t.app.rtssb_on_voice_progress(1, 65, 84);
+    t.render(&mut fb);
+
+    // Simulate failed quiet capture -> state 3 -> retry -> success -> Save
+    t.app.rtssb_on_voice_done(None);
+    assert_eq!(t.app.rtssb.voice_state, 3);
+    t.render(&mut fb);
+    t.tap(Key::Menu);
+    assert_eq!(t.app.rtssb_take_voice_cmd(), Some(true));
+    let vres = SsbVoiceResult {
+        ok: true,
+        mic_gain: 14,
+        gate: 8,
+        cfg: SsbVoiceCfg { ap_prof: 0, eq_prof: 1, drive_prof: 2 },
+        snr_db: 26,
+        crest_db10: 118,
+    };
+    t.app.rtssb_on_voice_done(Some(vres));
+    assert_eq!(t.app.rtssb.voice_state, 2);
+    t.render(&mut fb);
+    t.tap(Key::Menu); // OK Save -> returns to Settings
+    assert!(t.app.rtssb.voice_cal_saved);
+    assert_eq!(t.app.rtssb.mic_gain, 14);
+    assert_eq!(t.app.rtssb.gate, 8);
+    assert_eq!(t.app.rtssb.voice_cfg, vres.cfg);
+    assert!(t.app.rad950_host().unwrap().profile.ssb_voice_cal);
+    assert!(t.app.rad950_host().unwrap().profile_dirty);
+
+    // Row 14 = PA Calibrate -> OK opens confirm screen (state 0)
+    t.tap(Key::Down);
+    t.tap(Key::Menu);
+    assert_eq!(t.app.rtssb.pa_cal_state, 0);
+    t.render(&mut fb);
+
+    // OK starts 2-pass onboard PA sweep on 10m (28.400 MHz)
+    t.tap(Key::Menu);
+    assert_eq!(t.app.rtssb.pa_cal_state, 1);
+    assert_eq!(t.app.rtssb_take_pa_cal(), Some(2_840_000));
+    t.render(&mut fb);
+    let pres = SsbPaCalResult {
+        dac_knee: 65,
+        dac_on: 75,
+        cap_lin: 155,
+        span_db10: 340,
+        confidence: 2,
+    };
+    t.app.rtssb_on_pa_cal(Some(pres));
+    assert_eq!(t.app.rtssb.pa_cal_state, 2);
+    t.render(&mut fb);
+    t.tap(Key::Menu); // OK Save -> persists band 2 (10m)
+    assert_eq!(t.app.rtssb.active_pa_cal(), (65, 155));
+    assert_eq!(t.app.rad950_host().unwrap().profile.ssb_pa_knee[1], 65);
+    assert_eq!(t.app.rad950_host().unwrap().profile.ssb_pa_cap[1], 155);
+
+    // Check uistate includes both rtssb and ssbcal lines
+    let dev = ferrite_core::msg::Device::default();
+    let st = crate::tests::store();
+    let mut all_lines = std::string::String::new();
+    let mut line = crate::term::cmd::Line::new();
+    for i in 0..32u16 {
+        if !crate::uistate::line(&t.app, &st, &dev, &t.live, i, &mut line) {
+            break;
+        }
+        all_lines.push_str(core::str::from_utf8(line.as_bytes()).unwrap());
+        all_lines.push('\n');
+    }
+    assert!(all_lines.contains("rtssb freq10=2840000"), "{all_lines}");
+    assert!(all_lines.contains("ssbcal knee=65 cap=155 ap=0 eq=1 dr=2 vcal=1"), "{all_lines}");
+
+    // Exit Settings back to Operate and press PTT -> packs voice_cfg + pa_knee + pa_cap
+    t.tap(Key::Exit);
+    t.app.rtssb_ptt(true);
+    let req = t.app.take_rtssb_tx_req().expect("TX start req");
+    assert_eq!(req.text_len, 10);
+    assert_eq!(req.text[7], vres.cfg.pack());
+    assert_eq!(req.text[8], 65);
+    assert_eq!(req.text[9], 155);
+    t.app.rtssb_ptt(false);
+    let _ = t.app.take_rtssb_tx_req();
+
+    // Open Settings -> Row 15 (Reset SSB Cal) -> OK resets cleanly to factory defaults
+    t.tap(Key::Menu);
+    for _ in 0..15 {
+        t.tap(Key::Down);
+    }
+    t.render(&mut fb);
+    t.tap(Key::Menu);
+    assert_eq!(t.app.rtssb.active_pa_cal(), (0, 0));
+    assert_eq!(t.app.rtssb.mic_gain, 10);
+    assert_eq!(t.app.rtssb.gate, 12);
+    assert_eq!(t.app.rtssb.voice_cfg, SsbVoiceCfg::DEFAULT);
+    assert!(!t.app.rtssb.voice_cal_saved);
+}

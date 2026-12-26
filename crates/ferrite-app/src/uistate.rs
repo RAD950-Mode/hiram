@@ -948,6 +948,21 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                     r.step_hz()
                 );
             }
+            if let Some(l) = d.ln() {
+                let (kn, cp) = r.active_pa_cal();
+                let _ = ufmt::uwrite!(
+                    l,
+                    "ssbcal knee={} cap={} ap={} eq={} dr={} vcal={} pst={} vst={}",
+                    kn,
+                    cp,
+                    r.voice_cfg.ap_prof,
+                    r.voice_cfg.eq_prof,
+                    r.voice_cfg.drive_prof,
+                    r.voice_cal_saved as u8,
+                    r.pa_cal_state,
+                    r.voice_state
+                );
+            }
         }
         #[cfg(feature = "flavour-hiram")]
         Screen::HiramHub(h) => {

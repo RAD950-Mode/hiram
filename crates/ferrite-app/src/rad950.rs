@@ -723,6 +723,19 @@ pub struct Rad950Profile {
     pub rx_ppm: i8,
     /// True once frequency calibration has been saved (WWV/CHU carrier cal or manual trim).
     pub freq_cal_done: bool,
+    /// Per-band onboard SSB PA calibrated MOSFET knee (`DAC2` 8-bit; `0` = uncalibrated).
+    /// Slots: `[0]=17/15/12m, [1]=10m, [2]=6m, [3]=2m, [4]=70cm`.
+    pub ssb_pa_knee: [u8; 5],
+    /// Per-band onboard SSB PA calibrated linear ceiling (`DAC2` 8-bit; `0` = factory default).
+    pub ssb_pa_cap: [u8; 5],
+    /// Personal SSB voice setup: mic gain (`2..=20`, default `10`).
+    pub ssb_mic_gain: u8,
+    /// Personal SSB voice setup: noise gate (`0..=30`, default `12`).
+    pub ssb_gate: u8,
+    /// Personal SSB voice setup: packed `SsbVoiceCfg` (`ap_prof | eq_prof<<2 | drive_prof<<4`).
+    pub ssb_voice_cfg: u8,
+    /// True once Zero-RF Personal Voice Setup has been saved.
+    pub ssb_voice_cal: bool,
 }
 
 impl Default for Rad950Profile {
@@ -753,6 +766,12 @@ impl Rad950Profile {
             tx_ppm: 0,
             rx_ppm: 0,
             freq_cal_done: false,
+            ssb_pa_knee: [0; 5],
+            ssb_pa_cap: [0; 5],
+            ssb_mic_gain: 10,
+            ssb_gate: 12,
+            ssb_voice_cfg: 0,
+            ssb_voice_cal: false,
         }
     }
 

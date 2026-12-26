@@ -220,6 +220,13 @@ pub enum RadioCmd {
     /// while Si4732 remains unmuted so DSP `ToneCal` measures the exact RX/TX frequency offset to < 0.5 Hz.
     #[cfg(feature = "flavour-hiram")]
     HfSelfCal { freq: Freq10 },
+    /// Onboard SSB PA self-calibration (`0.87 s` fundamental + `0.87 s` 2nd-harmonic spare-BK4829 `REG_67`
+    /// staircase strictly within factory cal limits; never writes factory flash).
+    #[cfg(feature = "flavour-hiram")]
+    SsbPaCal { freq: Freq10 },
+    /// Zero-RF (`0 mW`) 5-second live-mic Personal Voice Setup (`on = true` starts capture, `false` cancels).
+    #[cfg(feature = "flavour-hiram")]
+    SsbVoiceSetup { on: bool },
     /// Dual-BK4829 internal-BFO receive (`PHASED_IQ` subcmd 6): tune band's RX chip in AM while running the other
     /// BK4829 as an internal VCO/PA-leakage BFO (`DAC2 = 0 V`, zero TX path selects); params in `chan::BFO_PARAMS`.
     #[cfg(feature = "flavour-hiram")]

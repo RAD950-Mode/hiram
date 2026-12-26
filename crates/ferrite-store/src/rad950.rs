@@ -19,7 +19,8 @@ const LOG_VERSION: u8 = 1;
 const CFG_MAGIC: [u8; 2] = *b"SC";
 const CFG_VERSION_V1: u8 = 1;
 const CFG_VERSION_V2: u8 = 2;
-const CFG_VERSION: u8 = 3;
+const CFG_VERSION_V3: u8 = 3;
+const CFG_VERSION: u8 = 4;
 
 /// Durable 64-byte RAD950 contact record stored in `RAD950_LOG`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -469,7 +470,7 @@ impl Rad950Journal {
 
 // ---- RAD950_CFG A/B profile store ----
 
-const CFG_BYTES: usize = 44;
+const CFG_BYTES: usize = 64;
 
 /// Persisted RAD950 station profile stored in `RAD950_CFG` (A/B sectors).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -513,6 +514,19 @@ pub struct Rad950CfgRecord {
     pub rx_ppm: i8,
     /// True once WWV/CHU frequency calibration or manual trim has been confirmed.
     pub freq_cal_done: bool,
+    /// Per-band onboard SSB PA calibrated MOSFET knee (`DAC2` 8-bit; `0` = uncalibrated).
+    /// Slots: `[0]=17/15/12m, [1]=10m, [2]=6m, [3]=2m, [4]=70cm`.
+    pub ssb_pa_knee: [u8; 5],
+    /// Per-band onboard SSB PA calibrated linear ceiling (`DAC2` 8-bit; `0` = factory default).
+    pub ssb_pa_cap: [u8; 5],
+    /// Personal SSB voice setup: mic gain (`2..=20`, default `10`).
+    pub ssb_mic_gain: u8,
+    /// Personal SSB voice setup: noise gate (`0..=30`, default `12`).
+    pub ssb_gate: u8,
+    /// Personal SSB voice setup: packed `SsbVoiceCfg` (`ap_prof | eq_prof<<2 | drive_prof<<4`).
+    pub ssb_voice_cfg: u8,
+    /// True once Zero-RF Personal Voice Setup has been saved.
+    pub ssb_voice_cal: bool,
 }
 
 impl Rad950CfgRecord {
@@ -545,9 +559,14 @@ impl Rad950CfgRecord {
         b[34..36].copy_from_slice(&self.hext_ppm_x10.clamp(-2000, 2000).to_le_bytes());
         b[36] = self.tx_ppm.clamp(-80, 80) as u8;
         b[37] = self.rx_ppm.clamp(-80, 80) as u8;
+        b[38..43].copy_from_slice(&self.ssb_pa_knee);
+        b[43..48].copy_from_slice(&self.ssb_pa_cap);
+        b[48] = self.ssb_mic_gain.clamp(2, 20);
+        b[49] = (self.ssb_gate.min(30)) | if self.ssb_voice_cal { 0x80 } else { 0 };
+        b[50] = self.ssb_voice_cfg & 0x3F;
         let mut c = Crc32::new();
-        c.update(&b[..40]);
-        b[40..44].copy_from_slice(&c.get().to_le_bytes());
+        c.update(&b[..60]);
+        b[60..64].copy_from_slice(&c.get().to_le_bytes());
         b
     }
 
@@ -570,10 +589,17 @@ impl Rad950CfgRecord {
             if c.get() != want {
                 return None;
             }
-        } else if ver == CFG_VERSION {
+        } else if ver == CFG_VERSION_V3 {
             let mut c = Crc32::new();
             c.update(&b[..40]);
             let want = u32::from_le_bytes([b[40], b[41], b[42], b[43]]);
+            if c.get() != want {
+                return None;
+            }
+        } else if ver == CFG_VERSION {
+            let mut c = Crc32::new();
+            c.update(&b[..60]);
+            let want = u32::from_le_bytes([b[60], b[61], b[62], b[63]]);
             if c.get() != want {
                 return None;
             }
@@ -601,7 +627,7 @@ impl Rad950CfgRecord {
         } else {
             (1, 1, 8, false, 0b1111, false, true, false, 0)
         };
-        let (tx_ppm, rx_ppm, freq_cal_done) = if ver >= CFG_VERSION {
+        let (tx_ppm, rx_ppm, freq_cal_done) = if ver >= CFG_VERSION_V3 {
             (
                 (b[36] as i8).clamp(-80, 80),
                 (b[37] as i8).clamp(-80, 80),
@@ -609,6 +635,18 @@ impl Rad950CfgRecord {
             )
         } else {
             (0, 0, false)
+        };
+        let (ssb_pa_knee, ssb_pa_cap, ssb_mic_gain, ssb_gate, ssb_voice_cfg, ssb_voice_cal) = if ver >= CFG_VERSION {
+            let mut knee = [0u8; 5];
+            let mut cap = [0u8; 5];
+            knee.copy_from_slice(&b[38..43]);
+            cap.copy_from_slice(&b[43..48]);
+            let mg = if b[48] == 0 { 10 } else { b[48].clamp(2, 20) };
+            let gt = (b[49] & 0x7F).min(30);
+            let vc = (b[49] & 0x80) != 0;
+            (knee, cap, mg, gt, b[50] & 0x3F, vc)
+        } else {
+            ([0u8; 5], [0u8; 5], 10, 12, 0, false)
         };
         Some(Self {
             gen: u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
@@ -636,6 +674,12 @@ impl Rad950CfgRecord {
             tx_ppm,
             rx_ppm,
             freq_cal_done,
+            ssb_pa_knee,
+            ssb_pa_cap,
+            ssb_mic_gain,
+            ssb_gate,
+            ssb_voice_cfg,
+            ssb_voice_cal,
         })
     }
 }
@@ -836,6 +880,12 @@ mod tests {
             tx_ppm: 44,
             rx_ppm: -53,
             freq_cal_done: true,
+            ssb_pa_knee: [62, 65, 50, 0, 0],
+            ssb_pa_cap: [155, 155, 110, 0, 0],
+            ssb_mic_gain: 12,
+            ssb_gate: 10,
+            ssb_voice_cfg: 0x05,
+            ssb_voice_cal: true,
         };
         block(save_cfg(&mut flash, &mut cfg)).unwrap();
         assert_eq!(cfg.gen, 1);
@@ -845,5 +895,19 @@ mod tests {
         block(save_cfg(&mut flash, &mut cfg)).unwrap();
         assert_eq!(cfg.gen, 2);
         assert_eq!(load_cfg(&mut flash).unwrap(), Some(cfg));
+
+        // Backward compatibility: a legacy V3 44-byte record decodes cleanly with default V4 fields.
+        let mut v3 = [0xFFu8; CFG_BYTES];
+        v3[..40].copy_from_slice(&cfg.encode()[..40]);
+        v3[2] = CFG_VERSION_V3;
+        let mut c = Crc32::new();
+        c.update(&v3[..40]);
+        v3[40..44].copy_from_slice(&c.get().to_le_bytes());
+        let dec = Rad950CfgRecord::decode(&v3).expect("V3 record must decode");
+        assert_eq!(dec.rx_ppm, -53);
+        assert_eq!(dec.ssb_pa_knee, [0; 5]);
+        assert_eq!(dec.ssb_mic_gain, 10);
+        assert_eq!(dec.ssb_gate, 12);
+        assert!(!dec.ssb_voice_cal);
     }
 }

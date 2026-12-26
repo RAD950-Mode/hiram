@@ -9,6 +9,9 @@
 
 use ferrite_core::freq::Freq10;
 use ferrite_core::msg::RadioCmd;
+use ferrite_core::uft8::polar_phys::{
+    ssb_pa_band_idx, SsbPaCalResult, SsbVoiceCfg, SsbVoiceResult, SSB_PA_BANDS,
+};
 
 use crate::link::AuxDigReq;
 use crate::rtcw::{CwAgc, CwNr, CW_BW_HZ, RTCW_WF_BINS};
@@ -74,6 +77,25 @@ pub struct RtssbState {
     pub cal_pending: bool,
     /// True once automatic boot-time PA-off self-calibration has been triggered for this power cycle.
     pub boot_cal_done: bool,
+    /// Personal voice processing config (V12A/V11/Gentle all-pass, EQ, CESSB drive).
+    pub voice_cfg: SsbVoiceCfg,
+    /// True once Zero-RF Personal Voice Setup has been saved.
+    pub voice_cal_saved: bool,
+    /// Per-band calibrated PA MOSFET knee (`DAC2` 8-bit; `0` = uncalibrated factory default).
+    pub pa_knee: [u8; SSB_PA_BANDS],
+    /// Per-band calibrated PA linear ceiling (`DAC2` 8-bit; `0` = factory default).
+    pub pa_cap: [u8; SSB_PA_BANDS],
+    /// Onboard PA Calibrate state: `0`=confirm/idle, `1`=running, `2`=pass, `3`=failed.
+    pub pa_cal_state: u8,
+    pub pa_cal_res: Option<SsbPaCalResult>,
+    pub pa_cal_pending: Option<Freq10>,
+    /// Zero-RF Voice Setup state: `0`=idle, `1`=running, `2`=pass, `3`=failed.
+    pub voice_state: u8,
+    pub voice_phase: u8,
+    pub voice_pct: u8,
+    pub voice_lvl: u8,
+    pub voice_res: Option<SsbVoiceResult>,
+    pub voice_cmd: Option<bool>,
     /// Pending `AuxDigReq` (start or stop Polar Mic TX) drained by firmware UI task.
     pub tx_req: Option<AuxDigReq>,
 }
@@ -99,7 +121,56 @@ impl RtssbState {
             tx_active: false,
             cal_pending: false,
             boot_cal_done: false,
+            voice_cfg: SsbVoiceCfg::DEFAULT,
+            voice_cal_saved: false,
+            pa_knee: [0; SSB_PA_BANDS],
+            pa_cap: [0; SSB_PA_BANDS],
+            pa_cal_state: 0,
+            pa_cal_res: None,
+            pa_cal_pending: None,
+            voice_state: 0,
+            voice_phase: 0,
+            voice_pct: 0,
+            voice_lvl: 0,
+            voice_res: None,
+            voice_cmd: None,
             tx_req: None,
+        }
+    }
+
+    /// Short label for the active All-Pass dispersion profile.
+    pub fn ap_label(&self) -> &'static [u8] {
+        match self.voice_cfg.ap_prof {
+            1 => b"V11",
+            2 => b"Gentle",
+            _ => b"V12A",
+        }
+    }
+
+    /// Short label for the active Voice EQ profile.
+    pub fn eq_label(&self) -> &'static [u8] {
+        match self.voice_cfg.eq_prof {
+            1 => b"Pres+3",
+            2 => b"BassCut",
+            _ => b"Flat",
+        }
+    }
+
+    /// Short label for the active CESSB drive profile.
+    pub fn drive_label(&self) -> &'static [u8] {
+        match self.voice_cfg.drive_prof {
+            1 => b"Mild",
+            2 => b"DX+",
+            _ => b"Norm",
+        }
+    }
+
+    /// Active band's calibrated `(dac_knee, cap_lin)` (`0` = uncalibrated factory default).
+    pub fn active_pa_cal(&self) -> (u8, u8) {
+        if let Some(idx) = ssb_pa_band_idx(self.freq10) {
+            (self.pa_knee[idx], self.pa_cap[idx])
+        } else {
+            (0, 0)
         }
     }
 
@@ -201,11 +272,13 @@ impl App {
 
     /// Called by `activity::start_cmds(Mode::Rtssb)`.
     pub(crate) fn rtssb_start(&mut self) {
-        if let Some(h) = self.rad950d.as_deref() {
-            self.rtssb.rx_corr_hz = h.profile.effective_rx_corr_hz(self.rtssb.freq10);
-        }
+        self.rtssb_sync_from_profile();
         self.rtssb.tx_active = false;
         self.rtssb.cal_pending = false;
+        self.rtssb.pa_cal_pending = None;
+        self.rtssb.pa_cal_state = 0;
+        self.rtssb.voice_cmd = None;
+        self.rtssb.voice_state = 0;
         self.rtssb.tx_req = None;
         self.rtcw.clear_wf();
         self.rtssb_retune();
@@ -217,8 +290,41 @@ impl App {
         }
     }
 
+    /// Load persisted SSB PA calibration and personal voice settings from `rad950d.profile`.
+    pub fn rtssb_sync_from_profile(&mut self) {
+        if let Some(h) = self.rad950d.as_deref() {
+            self.rtssb.rx_corr_hz = h.profile.effective_rx_corr_hz(self.rtssb.freq10);
+            self.rtssb.pa_knee = h.profile.ssb_pa_knee;
+            self.rtssb.pa_cap = h.profile.ssb_pa_cap;
+            self.rtssb.mic_gain = h.profile.ssb_mic_gain.clamp(2, 20);
+            self.rtssb.gate = h.profile.ssb_gate.min(30);
+            self.rtssb.voice_cfg = SsbVoiceCfg::unpack(h.profile.ssb_voice_cfg);
+            self.rtssb.voice_cal_saved = h.profile.ssb_voice_cal;
+        }
+    }
+
+    /// Persist current SSB PA calibration and personal voice settings into `rad950d.profile` (`RAD950_CFG` A/B flash).
+    pub fn rtssb_save_profile(&mut self) {
+        let knee = self.rtssb.pa_knee;
+        let cap = self.rtssb.pa_cap;
+        let mg = self.rtssb.mic_gain.clamp(2, 20);
+        let gt = self.rtssb.gate.min(30);
+        let vc = self.rtssb.voice_cfg.pack();
+        let vs = self.rtssb.voice_cal_saved;
+        if let Some(h) = self.rad950d.as_deref_mut() {
+            h.profile.ssb_pa_knee = knee;
+            h.profile.ssb_pa_cap = cap;
+            h.profile.ssb_mic_gain = mg;
+            h.profile.ssb_gate = gt;
+            h.profile.ssb_voice_cfg = vc;
+            h.profile.ssb_voice_cal = vs;
+            h.profile_dirty = true;
+        }
+    }
+
     /// Called by `activity::stop_mode(Mode::Rtssb)`.
     pub(crate) fn rtssb_stop(&mut self) {
+        self.rtssb_cancel_voice_setup();
         if self.rtssb.tx_active {
             self.rtssb.tx_active = false;
             self.rtssb.tx_req = Some(AuxDigReq {
@@ -270,12 +376,18 @@ impl App {
             } else {
                 (self.rtssb.tx_power - 1).min(2)
             };
+            let (pa_knee, pa_cap) = self.rtssb.active_pa_cal();
             let mut text = [0u8; 32];
             text[0] = u8::from(self.rtssb.lsb);
             text[1] = self.rtssb.mic_gain.clamp(2, 20);
             text[2] = self.rtssb.gate.min(30);
             text[3] = 0; // live mic (no DAC1 tone injection)
             text[4] = if self.rtssb.cessb { 4 } else { 0x84 };
+            text[5] = 0; // cap_sub
+            text[6] = 0; // default profile
+            text[7] = self.rtssb.voice_cfg.pack();
+            text[8] = pa_knee;
+            text[9] = pa_cap;
             self.radio.refusals_at_key = self.radio.refusals_seen;
             self.rtssb.tx_active = true;
             self.rtssb.tx_req = Some(AuxDigReq {
@@ -284,7 +396,7 @@ impl App {
                 power_flea,
                 m0: 0, // auto 40 USB / 216 LSB with exact zero-beat trim
                 param: 0,
-                text_len: 5,
+                text_len: 10,
                 text,
             });
         } else if self.rtssb.tx_active {
@@ -355,6 +467,110 @@ impl App {
     /// Take a pending RTSSB Polar EER TX start/stop request (drained by firmware UI loop).
     pub fn take_rtssb_tx_req(&mut self) -> Option<AuxDigReq> {
         self.rtssb.tx_req.take()
+    }
+
+    /// Start confirmed onboard 2-pass PA self-calibration on the active TX band (`17m..70cm`).
+    pub(crate) fn rtssb_start_pa_cal(&mut self) {
+        if !self.rtssb.band().tx_ok || ssb_pa_band_idx(self.rtssb.freq10).is_none() {
+            self.rtssb.pa_cal_state = 3;
+            self.show_toast(b"PA Calibrate", b"Select TX band", false);
+            return;
+        }
+        self.rtssb.pa_cal_state = 1;
+        self.rtssb.pa_cal_res = None;
+        self.rtssb.pa_cal_pending = Some(self.rtssb.freq10);
+    }
+
+    pub fn rtssb_take_pa_cal(&mut self) -> Option<Freq10> {
+        self.rtssb.pa_cal_pending.take()
+    }
+
+    pub fn rtssb_on_pa_cal(&mut self, res: Option<SsbPaCalResult>) {
+        if let Some(r) = res {
+            self.rtssb.pa_cal_res = Some(r);
+            self.rtssb.pa_cal_state = 2;
+        } else {
+            self.rtssb.pa_cal_res = None;
+            self.rtssb.pa_cal_state = 3;
+        }
+        self.rtssb_retune();
+    }
+
+    pub(crate) fn rtssb_apply_pa_cal(&mut self) {
+        if let (Some(res), Some(idx)) = (self.rtssb.pa_cal_res, ssb_pa_band_idx(self.rtssb.freq10)) {
+            self.rtssb.pa_knee[idx] = res.dac_knee;
+            self.rtssb.pa_cap[idx] = res.cap_lin;
+            self.rtssb_save_profile();
+            self.show_toast(b"PA Cal saved", b"Profile active", false);
+        }
+        self.rtssb.pa_cal_state = 0;
+    }
+
+    /// Start 5-second Zero-RF (`0 mW`) Personal Voice Setup.
+    pub(crate) fn rtssb_start_voice_setup(&mut self) {
+        self.rtssb.voice_state = 1;
+        self.rtssb.voice_phase = 0;
+        self.rtssb.voice_pct = 0;
+        self.rtssb.voice_lvl = 0;
+        self.rtssb.voice_res = None;
+        self.rtssb.voice_cmd = Some(true);
+    }
+
+    pub(crate) fn rtssb_cancel_voice_setup(&mut self) {
+        if self.rtssb.voice_state == 1 {
+            self.rtssb.voice_cmd = Some(false);
+        }
+        self.rtssb.voice_state = 0;
+    }
+
+    pub fn rtssb_take_voice_cmd(&mut self) -> Option<bool> {
+        self.rtssb.voice_cmd.take()
+    }
+
+    pub fn rtssb_on_voice_progress(&mut self, phase: u8, pct: u8, lvl: u8) {
+        if self.rtssb.voice_state == 1 {
+            self.rtssb.voice_phase = phase;
+            self.rtssb.voice_pct = pct.min(100);
+            self.rtssb.voice_lvl = lvl;
+        }
+    }
+
+    pub fn rtssb_on_voice_done(&mut self, res: Option<SsbVoiceResult>) {
+        if let Some(r) = res.filter(|x| x.ok) {
+            self.rtssb.voice_res = Some(r);
+            self.rtssb.voice_state = 2;
+            self.rtssb.voice_pct = 100;
+        } else {
+            self.rtssb.voice_res = None;
+            self.rtssb.voice_state = 3;
+        }
+        self.rtssb_retune();
+    }
+
+    pub(crate) fn rtssb_apply_voice_setup(&mut self) {
+        if let Some(r) = self.rtssb.voice_res.filter(|x| x.ok) {
+            self.rtssb.mic_gain = r.mic_gain.clamp(2, 20);
+            self.rtssb.gate = r.gate.min(30);
+            self.rtssb.voice_cfg = r.cfg;
+            self.rtssb.voice_cal_saved = true;
+            self.rtssb_save_profile();
+            self.show_toast(b"Voice saved", b"Personal profile on", false);
+        }
+        self.rtssb.voice_state = 0;
+    }
+
+    /// Restore both PA calibration and Personal Voice settings to clean factory defaults (never touches factory flash).
+    pub(crate) fn rtssb_reset_cal(&mut self) {
+        self.rtssb.pa_knee = [0; SSB_PA_BANDS];
+        self.rtssb.pa_cap = [0; SSB_PA_BANDS];
+        self.rtssb.mic_gain = 10;
+        self.rtssb.gate = 12;
+        self.rtssb.voice_cfg = SsbVoiceCfg::DEFAULT;
+        self.rtssb.voice_cal_saved = false;
+        self.rtssb.pa_cal_res = None;
+        self.rtssb.voice_res = None;
+        self.rtssb_save_profile();
+        self.show_toast(b"SSB Cal reset", b"Factory defaults", false);
     }
 }
 

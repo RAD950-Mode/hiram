@@ -21,6 +21,9 @@ static VOICE_TX_TIMEOUT_HIT: core::sync::atomic::AtomicBool = core::sync::atomic
 /// Radio-task-owned 12 kHz Physics-DPD Polar EER SSB state (`~640 B` `.bss`, `0 B` stack frame in `init_radio`).
 static mut POLAR_PHYS: ferrite_core::uft8::polar_phys::PolarPhysDpd =
     ferrite_core::uft8::polar_phys::PolarPhysDpd::new_zeroed();
+/// Radio-task-owned 6 kHz Zero-RF Personal Voice Setup analyzer (`~340 B` `.bss`, `0 B` stack frame).
+static mut VOICE_ANALYZER: ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer =
+    ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer::new();
 /// Active digital-TX tone buffer (RAD950 110 / FT8 79 / WSPR 162 symbols), accessed exclusively from the Radio task.
 /// Kept out of `RunMode` so `BkRun` stays ~44 B instead of ~208 B (saves ~164 B stack & 400 B/tick copies in `afsk_bk_edge`).
 static mut LIVE_TONES: [u8; ferrite_core::uwspr::N_SYMBOLS] = [0; ferrite_core::uwspr::N_SYMBOLS];
@@ -177,6 +180,9 @@ enum RunMode {
         param: u16,
         saved: Ft8Saved,
     },
+    VoiceSetup {
+        peak: u16,
+    },
 }
 
 /// `afsk-bk` or `rad950*` playing: the keyed chip, the steps processed, and steps coalesced.
@@ -237,6 +243,35 @@ impl Radio {
         log(b"wspr tx start", 0);
     }
 
+    /// Start Zero-RF (`0 mW`) 6 kHz Personal Voice Setup capture on `mic_chip` using `TMR5`.
+    #[inline(never)]
+    pub(super) fn voice_setup_start(&mut self, mic_chip: u8) {
+        // SAFETY: `VOICE_ANALYZER` is accessed exclusively from the Radio task.
+        unsafe {
+            (*core::ptr::addr_of_mut!(VOICE_ANALYZER)).reset();
+        }
+        self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(10, 0);
+        crate::chan::SSB_VOICE_PROG.store(1 << 24, Relaxed);
+        // Exact 6,000 Hz (`1,200,000 / 200 = 6,000.000 Hz`, 166.67 us/tick).
+        self.bk_sched_start(mic_chip, 200, RunMode::VoiceSetup { peak: 0 });
+    }
+
+    #[inline(never)]
+    pub(super) fn voice_setup_stop(&mut self) {
+        let _ = self.afsk_bk_halt_mode(1);
+    }
+
+    #[inline(never)]
+    pub(super) fn voice_setup_finish_result(&self) -> ferrite_core::uft8::polar_phys::SsbVoiceResult {
+        // SAFETY: `VOICE_ANALYZER` is accessed exclusively from the Radio task.
+        unsafe { (*core::ptr::addr_of!(VOICE_ANALYZER)).finish() }
+    }
+
+    /// True while Zero-RF Personal Voice Setup is sampling via `TMR5`.
+    pub(super) fn voice_setup_active(&self) -> bool {
+        matches!(self.tx.bk, Some(BkRun { mode: RunMode::VoiceSetup { .. }, .. }))
+    }
+
     /// Start live auxiliary sub-Hz / polar digital TX (`0=Polar BPSK31`, `1=FT4`, `2=FM-Hell 105`,
     /// `3=RTTY 45.45`, `4=QRSS/DFCW`, `5=Polar EER SSB test`); reads payload bytes directly from `chan::AUX_DIG_BUF`.
     /// Returns `false` without arming `TMR5` if `gen` was cancelled or a USB voice run is already closing.
@@ -251,7 +286,7 @@ impl Radio {
         flea: bool,
         len: u16,
         param: u16,
-        polar_config: [u8; 7],
+        polar_config: [u8; 10],
         saved: Ft8Saved,
     ) -> bool {
         if gen != 0 && crate::chan::aux_dig_cancelled(gen) {
@@ -274,8 +309,8 @@ impl Radio {
         let mut input = PolarInput::Mic;
         let mut eff_base_pa = base_pa;
         if polar {
-            use ferrite_core::uft8::polar_phys::{PolarMode, PolarProfile, PHYS_RUN};
-            let [side, gain, gate, profile, flags, cap_sub, prof_ovr] = polar_config;
+            use ferrite_core::uft8::polar_phys::{PolarMode, PolarProfile, SsbVoiceCfg, PHYS_RUN};
+            let [side, gain, gate, profile, flags, cap_sub, prof_ovr, voice_byte, pa_knee, _pa_cap] = polar_config;
             let lsb = side != 0;
             let usb_voice = mode == AUX_POLAR_MIC && flags & 0x40 != 0;
             if mode == AUX_POLAR_SSB {
@@ -299,13 +334,16 @@ impl Radio {
             self.wire.set_fast_write_ns(600);
             // SAFETY: `POLAR_PHYS` is accessed exclusively from the Radio task (`aux_dig_live_start` / `afsk_bk_edge`).
             unsafe {
-                (*core::ptr::addr_of_mut!(POLAR_PHYS)).reset(p_mode, p_prof, !lsb, gate, cap_pa, high_pa);
+                let phys = &mut *core::ptr::addr_of_mut!(POLAR_PHYS);
+                phys.reset(p_mode, p_prof, !lsb, gate, cap_pa, high_pa);
+                phys.set_cal(pa_knee, SsbVoiceCfg::unpack(voice_byte));
             }
             PHYS_RUN.store(
                 (p_mode as u32)
                     | ((p_prof as u32) << 4)
                     | (u32::from(cap_pa) << 8)
-                    | (u32::from(high_pa) << 16),
+                    | (u32::from(high_pa) << 16)
+                    | (u32::from(pa_knee) << 24),
                 Relaxed,
             );
             self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(gain, gate);
@@ -825,6 +863,38 @@ impl Radio {
                         _ => finished = true,
                     }
                 }
+                RunMode::VoiceSetup { peak } => {
+                    let step = n.saturating_sub(1);
+                    if crate::chan::SSB_VOICE_CANCEL.load(core::sync::atomic::Ordering::Acquire) {
+                        finished = true;
+                    } else if step < ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer::TOTAL_SAMPLES {
+                        let raw = crate::hal::adc::read(crate::hal::adc::CH_PA2);
+                        let pcm = self.tx.polar_mic.sample_pcm(raw);
+                        let ap = pcm.unsigned_abs();
+                        if ap > *peak {
+                            *peak = ap;
+                        }
+                        // SAFETY: single-threaded Radio task access only.
+                        unsafe {
+                            let va = &mut *core::ptr::addr_of_mut!(VOICE_ANALYZER);
+                            va.push(pcm);
+                            if (step & 255) == 255 || step + 1 >= ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer::TOTAL_SAMPLES {
+                                let (ph, pct) = va.progress();
+                                let lvl = ((*peak >> 8) as u32).min(127);
+                                *peak = 0;
+                                crate::chan::SSB_VOICE_PROG.store(
+                                    (1u32 << 24) | ((ph as u32) << 16) | ((pct as u32) << 8) | lvl,
+                                    Relaxed,
+                                );
+                            }
+                        }
+                        if step + 1 >= ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer::TOTAL_SAMPLES {
+                            finished = true;
+                        }
+                    } else {
+                        finished = true;
+                    }
+                }
             }
         }
         self.tx.bk = Some(run);
@@ -856,6 +926,7 @@ impl Radio {
                     self.bk_mute_tx(chip);
                     radio_chip::ft8_bk_end(&mut self.chip(chip), &saved)
                 }
+                RunMode::VoiceSetup { .. } => {}
             }
         }
     }

@@ -1449,6 +1449,11 @@ pub async fn task() {
                             } else {
                                 continue;
                             }
+                        } else if !stop_pend && r.voice_setup_active() {
+                            r.ssb_voice_setup_finish(
+                                crate::chan::SSB_VOICE_CANCEL.load(core::sync::atomic::Ordering::Acquire),
+                            )
+                            .await;
                         } else if !stop_pend && r.sat.is_some() && r.tx.slot == sat::SAT_SLOT {
                             r.sat_unkey().await;
                         } else if stop_pend || r.aux_dig_active_flea().is_some() {
