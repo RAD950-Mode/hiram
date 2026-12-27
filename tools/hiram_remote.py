@@ -3603,6 +3603,29 @@ class RadioBackend:
 
 # ==================== MAIN ASYNC RELAY LOOP ====================
 
+def mint_invite_url(base_url: str, session_id: str, station_secret: str) -> str:
+    """Mint a single-use, 10-minute 1-click login link using URL fragment (#invite=...)."""
+    try:
+        endpoint = f"{base_url.rstrip('/')}/api/remote/{urllib.parse.quote(session_id)}/invite"
+        req = urllib.request.Request(
+            endpoint,
+            data=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "X-Station-Secret": station_secret,
+            },
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace"))
+            inv = str(data.get("invite") or "").strip()
+            if inv:
+                return f"{base_url.rstrip('/')}/remote/{session_id}#invite={inv}"
+    except Exception:
+        pass
+    return ""
+
+
 async def run_bridge(args: argparse.Namespace) -> None:
     session_id = args.session or str(uuid.uuid4())
     pin = args.pin or f"{secrets.randbelow(1_000_000):06d}"
@@ -3650,6 +3673,7 @@ async def run_bridge(args: argparse.Namespace) -> None:
     }
 
     backoff = 1.5
+    printed_invite = False
     try:
         while True:
             ws: SimpleWsClient | None = None
@@ -3657,6 +3681,18 @@ async def run_bridge(args: argparse.Namespace) -> None:
                 ws = await SimpleWsClient.connect(ws_url, headers=headers)
                 backoff = 1.5
                 print(f"[{time.strftime('%H:%M:%S')}] Connected to {base_url} relay.")
+                if not printed_invite:
+                    printed_invite = True
+                    inv_url = await asyncio.to_thread(mint_invite_url, base_url, session_id, station_secret)
+                    if inv_url:
+                        print(f"  1-Click   : {inv_url}")
+                        print("              (single-use · expires in 10 min · fragment-only)")
+                        if getattr(args, "open_browser", False):
+                            try:
+                                import webbrowser
+                                webbrowser.open(inv_url)
+                            except Exception:
+                                pass
                 sys.stdout.flush()
 
                 stop_evt = asyncio.Event()
@@ -3784,6 +3820,7 @@ def main() -> None:
     ap.add_argument("--wsprnet", action="store_true", help="Enable WSPRnet HTTP spot submission on startup")
     ap.add_argument("--telnet-port", type=int, default=0, help="Start private RBN/DX-Cluster Telnet server on TCP PORT (e.g. 7300)")
     ap.add_argument("--telnet-host", default="0.0.0.0", help="Bind address for private Telnet server (default: 0.0.0.0)")
+    ap.add_argument("--open", dest="open_browser", action="store_true", help="Open browser automatically with a single-use 1-click login link")
     ap.add_argument("--demo", action="store_true", help="Run in simulated offline demo mode without a physical radio")
     args = ap.parse_args()
 
