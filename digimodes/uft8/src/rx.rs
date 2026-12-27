@@ -57,6 +57,27 @@ impl ApContext {
     }
 }
 
+static DEADLINE_FN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Install an optional real-time deadline callback checked between FT8/JS8 decode candidates & SIC passes.
+pub fn set_deadline_fn(f: Option<fn() -> bool>) {
+    DEADLINE_FN.store(
+        f.map_or(0, |cb| cb as usize),
+        core::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+#[inline]
+fn deadline_hit() -> bool {
+    let p = DEADLINE_FN.load(core::sync::atomic::Ordering::Relaxed);
+    if p == 0 {
+        return false;
+    }
+    // SAFETY: only non-zero values written by `set_deadline_fn` are valid `fn() -> bool` pointers.
+    let f: fn() -> bool = unsafe { core::mem::transmute(p) };
+    f()
+}
+
 /// Compact 178-byte persistent weak-signal LLR accumulator across repeated same-parity FT8 slots.
 #[derive(Clone, Copy)]
 struct PersistEntry {
@@ -889,7 +910,7 @@ impl Ft8Receiver {
         let mut ap_used = 0usize;
         let mut persist_stored = 0usize;
         for (cand_i, &(score, start_row, f0, pref_half)) in best.iter().take(n_best).enumerate() {
-            if *n_out >= MAX_DECODED {
+            if *n_out >= MAX_DECODED || deadline_hit() {
                 break;
             }
             let mut decoded_a91 = None;
@@ -935,7 +956,7 @@ impl Ft8Receiver {
                 }
             }
             // If blind BP + OSD failed on a credible FT8 Costas peak, try AP hypotheses & multi-slot LLR combining!
-            if decoded_a91.is_none() && !js8 {
+            if decoded_a91.is_none() && !js8 && !deadline_hit() {
                 if let Some(ap_ctx) = ap {
                     if score >= 820 {
                         if ap_used < 4 {
@@ -1035,10 +1056,10 @@ impl Ft8Receiver {
         let ap_ref = if js8 { None } else { Some(&ap) };
         let added1 = self.decode_pass(max_start, out, &mut n_out, 16, 6, js8, ap_ref, true);
         // Pass 2 (SIC): if Pass 1 decoded and subtracted signals, re-scan for hidden weaker ones!
-        if added1 > 0 && n_out < MAX_DECODED {
+        if added1 > 0 && n_out < MAX_DECODED && !deadline_hit() {
             let added2 = self.decode_pass(max_start, out, &mut n_out, 10, 4, js8, ap_ref, false);
             // Pass 3 (SIC): catch any remaining weak signals uncovered by Pass 2 subtraction
-            if added2 > 0 && n_out < MAX_DECODED {
+            if added2 > 0 && n_out < MAX_DECODED && !deadline_hit() {
                 let _ = self.decode_pass(max_start, out, &mut n_out, 6, 2, js8, ap_ref, false);
             }
         }

@@ -10,6 +10,11 @@ impl Radio {
         if !crate::chan::RADIO.is_empty() {
             return;
         }
+        #[cfg(feature = "flavour-hiram")]
+        if crate::chan::DSP_BATCH_BUSY.load(core::sync::atomic::Ordering::Relaxed) {
+            self.lease.renew(now_ms() as u32);
+            return;
+        }
         let Some(h) = self.lease.expired(now_ms() as u32) else { return };
         log(b"mode lease ran out, stopped ", h as u32);
         self.cmd(h.stop_cmd()).await;

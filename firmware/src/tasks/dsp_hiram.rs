@@ -662,6 +662,13 @@ fn ft4_finish_sync(slot: &mut Decoder) {
     }
 }
 
+static FT8_DEADLINE_MS: AtomicU32 = AtomicU32::new(0);
+
+fn ft8_deadline_hit() -> bool {
+    let dl = FT8_DEADLINE_MS.load(Relaxed);
+    dl != 0 && (embassy_time::Instant::now().as_millis() as u32).wrapping_sub(dl) < 0x8000_0000
+}
+
 #[inline(never)]
 fn ft8_finish_sync(slot: &mut Decoder, js8: bool, my_packed: u32, peer_packed: u32, meta: u16) {
     // SAFETY: called only from the single-threaded `dsp::task` executor.
@@ -676,7 +683,12 @@ fn ft8_finish_sync(slot: &mut Decoder, js8: bool, my_packed: u32, peer_packed: u
         calling_cq: ((meta >> 9) & 1) != 0,
         center_hz: ((meta >> 10) & 0x3F) * 50,
     };
+    // Hard 900 ms budget from +13.45 s ensures decode finishes by ~:14.35 s, well before the :15.00 TX slot.
+    FT8_DEADLINE_MS.store((embassy_time::Instant::now().as_millis() as u32).wrapping_add(900), Relaxed);
+    ferrite_core::uft8::rx::set_deadline_fn(Some(ft8_deadline_hit));
     let (n, rows) = slot.ft8_finish_with_ap(out, js8, ap);
+    ferrite_core::uft8::rx::set_deadline_fn(None);
+    FT8_DEADLINE_MS.store(0, Relaxed);
     RAD950_DIAG[0].fetch_add(1, Relaxed);
     RAD950_DIAG[1].store(rows as u32, Relaxed);
     RAD950_DIAG[3].fetch_add(n as u32, Relaxed);
@@ -841,7 +853,9 @@ pub async fn task() {
                     if capturing {
                         audio::capture_stop();
                     }
+                    crate::chan::DSP_BATCH_BUSY.store(true, Relaxed);
                     rad950_finish_sync(&mut slot, utc_slot, dial_hz, coop_capture, captured);
+                    crate::chan::DSP_BATCH_BUSY.store(false, Relaxed);
                     #[cfg(feature = "bench")]
                     {
                         let fin_us = fin_t0.elapsed().as_micros().min(u32::MAX as u64) as u32;
@@ -890,7 +904,9 @@ pub async fn task() {
                         DspCmd::Ft8Finish { my_packed, peer_packed, meta } => (false, my_packed, peer_packed, meta),
                         _ => (true, 0, 0, 0),
                     };
+                    crate::chan::DSP_BATCH_BUSY.store(true, Relaxed);
                     ft8_finish_sync(&mut slot, js8, my_p, peer_p, meta);
+                    crate::chan::DSP_BATCH_BUSY.store(false, Relaxed);
                     if capturing {
                         clock::for_audio().await;
                         adc::init();
@@ -904,7 +920,9 @@ pub async fn task() {
                     if capturing {
                         audio::capture_stop();
                     }
+                    crate::chan::DSP_BATCH_BUSY.store(true, Relaxed);
                     ft4_finish_sync(&mut slot);
+                    crate::chan::DSP_BATCH_BUSY.store(false, Relaxed);
                     if capturing {
                         clock::for_audio().await;
                         adc::init();
@@ -946,7 +964,9 @@ pub async fn task() {
                     if capturing {
                         audio::capture_stop();
                     }
+                    crate::chan::DSP_BATCH_BUSY.store(true, Relaxed);
                     wspr_finish_sync(&mut slot, band_tag);
+                    crate::chan::DSP_BATCH_BUSY.store(false, Relaxed);
                     if capturing {
                         clock::for_audio().await;
                         adc::init();
@@ -1003,7 +1023,10 @@ pub async fn task() {
                     if capturing {
                         audio::capture_stop();
                     }
-                    if let Some(d) = slot.scatter_finish() {
+                    crate::chan::DSP_BATCH_BUSY.store(true, Relaxed);
+                    let sc_dec = slot.scatter_finish();
+                    crate::chan::DSP_BATCH_BUSY.store(false, Relaxed);
+                    if let Some(d) = sc_dec {
                         RAD950_DIAG[3].fetch_add(1, Relaxed);
                         if crate::chan::FT8_RX.try_send(d.to_ft8_decoded()).is_err() {
                             DROPPED.fetch_add(1, Relaxed);

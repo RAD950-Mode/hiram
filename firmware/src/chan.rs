@@ -131,6 +131,10 @@ pub fn rad950_coop_take() -> Option<ferrite_core::rad950::CoopRxReport> {
 /// RAD950 transmit completion from the Radio task to the UI task (`0` = burst sent, non-zero = error/refusal code).
 #[cfg(feature = "tx")]
 pub static RAD950_TX_DONE: Signal<M, u8> = Signal::new();
+/// True while the DSP interrupt executor is running an end-of-slot batch decode (FT8/FT4/WSPR/RAD950/Scatter),
+/// so `radio::task::lease_check()` renews the exclusive mode lease instead of falsely dropping `Held::Rad950`.
+#[cfg(feature = "flavour-hiram")]
+pub static DSP_BATCH_BUSY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// FT8 decoded frames from the DSP task (`DspCmd::Ft8Finish`) to the UI task.
 pub static FT8_RX: Channel<M, ferrite_core::uft8::Decoded, 8> = Channel::new();
 /// Shared staged digital-TX tone buffer (`kind`: `0`=empty, `1`=RAD950 110 syms, `2`=FT8 79 syms, `3`=WSPR 162 syms).

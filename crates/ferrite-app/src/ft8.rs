@@ -589,9 +589,9 @@ impl Ft8State {
         }
         let slot = utc_sec / 15;
         let sec_in_slot = utc_sec % 15;
-        // Finish RX decode at +13.80 s (all 170 half-symbols finish by +13.76 s, leaving ~1.2 s before :00);
+        // Finish RX decode at +13.45 s (79 FT8 symbols end at 12.64 s + ~0.5 s DT = 13.14 s, leaving ~1.55 s before :00);
         // keep the window open through sec_in_slot == 14 so a busy UI pass never misses a slot decode.
-        if ((sec_in_slot == 13 && ms_in_sec >= 800) || sec_in_slot == 14) && self.finish_sent_slot != slot {
+        if ((sec_in_slot == 13 && ms_in_sec >= 450) || sec_in_slot == 14) && self.finish_sent_slot != slot {
             self.finish_sent_slot = slot;
             if !tx_in_flight {
                 self.finish_due = true;
@@ -606,7 +606,7 @@ impl Ft8State {
         }
         self.last_slot = slot;
 
-        if self.stage == Ft8Stage::Idle || !utc_ok || !tx_allowed || tx_in_flight || my_call.is_empty() {
+        if self.stage == Ft8Stage::Idle || !utc_ok || !tx_allowed || tx_in_flight || my_call.is_empty() || sec_in_slot >= 2 {
             return;
         }
         if (slot & 1) as u8 != self.tx_parity {
