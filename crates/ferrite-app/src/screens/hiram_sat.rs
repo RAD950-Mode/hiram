@@ -78,6 +78,11 @@ impl View for HiramSatScr {
     fn title(self, _app: &App, b: &mut Buf<10>) { b.set(b"HIRAM-SAT"); }
     fn own_arrows(self) -> bool { true }
 
+    #[cfg(feature = "hiram-sat-flight")]
+    fn tick(self, app: &mut App, live: &ferrite_core::msg::LiveAll) {
+        app.hiram_sat_hf_sweep_tick(live);
+    }
+
     fn key(mut self, app: &mut App, e: KeyEvent, _store: &impl ChannelStore) {
         if !matches!(e.press, Press::Short | Press::Repeat) {
             return;
@@ -94,15 +99,20 @@ impl View for HiramSatScr {
             }
             Key::Digit(2) | Key::Up | Key::Down => {
                 self.mode = (self.mode + 1) % (MODES.len() as u8);
+                #[cfg(feature = "hiram-sat-flight")]
+                if self.mode == 4 {
+                    app.aprs.f5k = 29_165; // 145.825 MHz ISS / HIRAM-SAT APRS digipeater
+                    app.aprs.digi |= 3;
+                    app.set_aprs_mode(true);
+                } else if app.aprs_on() {
+                    app.set_aprs_mode(false);
+                }
                 app.screen = Screen::HiramSat(self);
             }
             #[cfg(feature = "hiram-sat-flight")]
             Key::Digit(3) => {
-                if app.hiram_sat_uart_ok() {
-                    app.hiram_sat_uart_send(5, self.role_b, self.mode, 0);
-                } else if !self.role_b {
-                    app.hiram_sat_burst(3);
-                }
+                // Start real 8-band SI4732/BK4829 Topside HF Iris (3.55-28.07 MHz) sweep!
+                app.hiram_sat_start_hf_sweep();
                 app.screen = Screen::HiramSat(self);
             }
             #[cfg(feature = "hiram-sat-flight")]
@@ -111,6 +121,15 @@ impl View for HiramSatScr {
                     app.hiram_sat_uart_send(4, self.role_b, self.mode, 0);
                 } else if !self.role_b {
                     app.hiram_sat_burst(2);
+                }
+                app.screen = Screen::HiramSat(self);
+            }
+            #[cfg(feature = "hiram-sat-flight")]
+            Key::Digit(5) => {
+                if app.hiram_sat_uart_ok() {
+                    app.hiram_sat_uart_send(6, self.role_b, self.mode, 0);
+                } else if !self.role_b {
+                    app.hiram_sat_burst(4);
                 }
                 app.screen = Screen::HiramSat(self);
             }
@@ -133,6 +152,16 @@ impl View for HiramSatScr {
                 app.screen = Screen::HiramSat(self);
             }
             Key::Exit => {
+                #[cfg(feature = "hiram-sat-flight")]
+                {
+                    if app.aprs_on() {
+                        app.set_aprs_mode(false);
+                    }
+                    if app.sat.comp.hf_sweep_idx < 8 {
+                        app.sat.comp.hf_sweep_idx = 0xFF;
+                        app.out.push(RadioCmd::Hf { freq: 0, mode: 0, on: false });
+                    }
+                }
                 app.sat_comp_set_role(CompanionRole::Off);
                 app.out.push(RadioCmd::HfSpeaker(true));
                 app.back();
@@ -155,15 +184,17 @@ impl View for HiramSatScr {
         let peer_cnt = app.sat.comp.peers.count() as u8;
         let batt = app.batt;
         #[cfg(feature = "hiram-sat-flight")]
-        let (uart_ok, u_rx, u_ack, u_v, u_hf) = (
+        let (uart_ok, u_rx, u_ack, u_v, u_hf, u_aprs, sw_idx) = (
             app.hiram_sat_uart_ok(),
             app.sat.comp.uart_rx_cnt,
             app.sat.comp.uart_ack_cnt,
             app.sat.comp.uart_voice_cnt,
             app.sat.comp.uart_hf_cnt,
+            app.sat.comp.uart_aprs_cnt,
+            app.sat.comp.hf_sweep_idx,
         );
         #[cfg(not(feature = "hiram-sat-flight"))]
-        let (uart_ok, u_rx, u_ack, u_v, u_hf) = (false, 0u16, 0u16, 0u16, 0u16);
+        let (uart_ok, u_rx, u_ack, u_v, u_hf, u_aprs, sw_idx) = (false, 0u16, 0u16, 0u16, 0u16, 0u16, 0xFFu8);
         let h = Mix::new()
             .n(self.role_b as u32)
             .n(self.mode as u32)
@@ -177,13 +208,15 @@ impl View for HiramSatScr {
             .n(u_ack as u32)
             .n(u_v as u32)
             .n(u_hf as u32)
+            .n(u_aprs as u32)
+            .n(sw_idx as u32)
             .get();
         if !app.dirty(R_HDR, h) {
             return;
         }
         let seq = app.sat.comp.seq;
         redraw_box!(true, lcd, (0, TOP_Y, W, 268, BG), {
-            self.draw_all(lcd, seq, peer_cnt, peer_rssi, batt, uart_ok, u_rx, u_ack, u_v, u_hf);
+            self.draw_all(lcd, seq, peer_cnt, peer_rssi, batt, uart_ok, u_rx, u_ack, u_v, u_hf, u_aprs, sw_idx);
         });
     }
 }
@@ -191,7 +224,7 @@ impl View for HiramSatScr {
 impl HiramSatScr {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn draw_all(self, lcd: &mut impl Gfx, seq: u8, peer_cnt: u8, peer_rssi: i16, batt: u8, uart_ok: bool, u_rx: u16, u_ack: u16, u_v: u16, u_hf: u16) {
+    fn draw_all(self, lcd: &mut impl Gfx, seq: u8, peer_cnt: u8, peer_rssi: i16, batt: u8, uart_ok: bool, u_rx: u16, u_ack: u16, u_v: u16, u_hf: u16, u_aprs: u16, sw_idx: u8) {
         let y0 = TOP_Y + 2;
         lcd.text4(6, y0 + 14, b"HIRAM-SAT", &UI_14, GOLD, BG);
         let (r_lbl, r_col): (&[u8], u16) = if self.role_b {
@@ -289,8 +322,10 @@ impl HiramSatScr {
         #[cfg(feature = "hiram-sat-flight")]
         {
             b.clear();
-            if u_v > 0 || u_hf > 0 {
-                let _ = uwrite!(b, "V:{} HF:{} 3-30M", u_v, u_hf);
+            if (sw_idx as usize) < crate::sat::HF_IRIS_KHZ.len() {
+                let _ = uwrite!(b, "SWEEP {}MHz", crate::sat::HF_IRIS_KHZ[sw_idx as usize] / 1000);
+            } else if u_v > 0 || u_hf > 0 || u_aprs > 0 {
+                let _ = uwrite!(b, "V:{} H:{} A:{}", u_v, u_hf, u_aprs);
             } else {
                 b.set(b"SI4732 3-30MHz");
             }
@@ -298,7 +333,7 @@ impl HiramSatScr {
         }
         #[cfg(not(feature = "hiram-sat-flight"))]
         {
-            let _ = (u_v, u_hf);
+            let _ = (u_v, u_hf, u_aprs, sw_idx);
             lcd.text4(84, ty + 32, b"SI4732 3-30MHz", &UI_12, CYAN, BG);
         }
 

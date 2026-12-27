@@ -1274,24 +1274,44 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     a.app.hiram_sat_uart_rx(&hb_b);
     assert!(a.app.hiram_sat_uart_ok());
 
-    // 5. Cycle through all 5 flight payload modes (including APRS 145.825 at index 4 -> wrap to 0).
+    // 5. Cycle through all 5 flight payload modes (mode 4 arms real 145.825 MHz APRS digipeater!).
     for want in [1u8, 2, 3, 4, 0] {
         a.tap(Key::Digit(2));
         assert!(matches!(a.app.screen(), Screen::HiramSat(s) if s.mode == want), "expected mode {want}");
+        if want == 4 {
+            assert!(a.app.aprs_on(), "mode 4 arms 145.825 MHz APRS digipeater");
+            assert_eq!(a.app.aprs.f5k, 29_165);
+        }
     }
+    assert!(!a.app.aprs_on(), "leaving mode 4 disarms APRS");
 
-    // 6. Key '3' fires HF Iris f0F2 telemetry (kind=5) over UART -> B counts & ACKs.
+    // 6. Key '3' starts real 8-band SI4732/BK4829 Topside HF Iris sweep -> emits 8 kind=5 frames with live RSSI/SNR!
+    a.cmds();
     a.tap(Key::Digit(3));
-    let (_, hf) = a.app.hiram_sat_take_uart_tx().expect("A staged UART HF Iris frame");
-    assert_eq!(hf[0], 5);
-    b.app.hiram_sat_uart_rx(&hf);
-    assert_eq!(b.app.sat.comp.uart_hf_cnt, 1);
-    let (_, ack_hf) = b.app.hiram_sat_take_uart_tx().expect("B staged HF Iris ACK");
-    assert_eq!(ack_hf[0], 3);
-    a.app.hiram_sat_uart_rx(&ack_hf);
-    assert_eq!(a.app.sat.comp.uart_ack_cnt, 2);
+    assert!(a.cmds().iter().any(|c| matches!(c, RadioCmd::Hf { freq: 355_000, mode: 0, on: true })));
+    for band in 0..8usize {
+        a.live.mode = ferrite_core::msg::ModeLive::Hf {
+            freq: (crate::sat::HF_IRIS_KHZ[band] as u32) * 100,
+            rssi: -96 + band as i16 * 3,
+            snr: 4 + band as u8,
+            si4732: band < 5,
+            loading: 0,
+        };
+        a.wait(400);
+        let (_, hf) = a.app.hiram_sat_take_uart_tx().expect("A staged UART HF Iris band sample");
+        assert_eq!(hf[0], 5);
+        assert_eq!(hf[2], band as u8);
+        assert_eq!(hf[6], (crate::sat::HF_IRIS_KHZ[band] / 1000) as u8);
+        b.app.hiram_sat_uart_rx(&hf);
+        let (_, ack_hf) = b.app.hiram_sat_take_uart_tx().expect("B staged HF Iris ACK");
+        assert_eq!(ack_hf[0], 3);
+        a.app.hiram_sat_uart_rx(&ack_hf);
+    }
+    assert_eq!(b.app.sat.comp.uart_hf_cnt, 8);
+    assert_eq!(b.app.sat.comp.hf_snr[7], 11);
+    assert!(a.cmds().iter().any(|c| matches!(c, RadioCmd::Hf { on: false, .. })), "SI4732 powered down after sweep");
 
-    // 7. Key '4' fires Voice Relay / Parrot trigger (kind=4) over UART -> B counts & ACKs.
+    // 7. Key '4' fires Voice Relay / Parrot trigger (kind=4) over UART -> B counts, beeps & ACKs.
     a.tap(Key::Digit(4));
     let (_, vc) = a.app.hiram_sat_take_uart_tx().expect("A staged UART Voice Parrot frame");
     assert_eq!(vc[0], 4);
@@ -1300,9 +1320,19 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     let (_, ack_vc) = b.app.hiram_sat_take_uart_tx().expect("B staged Voice Parrot ACK");
     assert_eq!(ack_vc[0], 3);
     a.app.hiram_sat_uart_rx(&ack_vc);
-    assert_eq!(a.app.sat.comp.uart_ack_cnt, 3);
 
-    // 8. Render both screens cleanly after telemetry & voice counters update.
+    // 8. Key '5' fires APRS 145.825 digipeater relay frame (kind=6) over UART -> B counts & ACKs.
+    a.tap(Key::Digit(5));
+    let (_, ap) = a.app.hiram_sat_take_uart_tx().expect("A staged UART APRS frame");
+    assert_eq!(ap[0], 6);
+    b.app.hiram_sat_uart_rx(&ap);
+    assert_eq!(b.app.sat.comp.uart_aprs_cnt, 1);
+    let (_, ack_ap) = b.app.hiram_sat_take_uart_tx().expect("B staged APRS ACK");
+    assert_eq!(ack_ap[0], 3);
+    a.app.hiram_sat_uart_rx(&ack_ap);
+    assert_eq!(a.app.sat.comp.uart_ack_cnt, 11);
+
+    // 9. Render both screens cleanly after telemetry, voice & APRS counters update.
     let mut fb = FrameBuffer::new();
     a.render(&mut fb);
     b.render(&mut fb);
