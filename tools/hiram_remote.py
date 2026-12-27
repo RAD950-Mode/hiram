@@ -1468,6 +1468,30 @@ class RadioBackend:
         return {}
 
     def poll_state(self) -> dict[str, Any]:
+        # Real USB radio TX short-circuits MUST run before read_cal() so a 10 s cal refresh never blocks
+        # on TX-43's silent UART4 during live Polar Voice TX or an active FT8 real-RF TX slot!
+        if not self.demo:
+            if self.voice_tx_active and self.last_state is not None:
+                return dict(self.last_state)
+            if self.last_state is not None and not self.flea_only:
+                ls_r9 = self.last_state.get("rad950") or {}
+                ls_ft8 = self.last_state.get("ft8") or {}
+                ft8_stg = str(ls_ft8.get("stage") or "idle")
+                if ft8_stg != "idle":
+                    now_ms = int(time.time() * 1000)
+                    cur_par = (now_ms // 15000) % 2
+                    slot_now_ms = now_ms % 15000
+                    tx_par = int(ls_ft8.get("parity", 0)) & 1
+                    if cur_par == tx_par and slot_now_ms <= 12350:
+                        preserved = dict(self.last_state)
+                        r9_p = dict(ls_r9)
+                        r9_p["tx"] = 1
+                        preserved["rad950"] = r9_p
+                        f8_p = dict(ls_ft8)
+                        f8_p["slot_ms"] = slot_now_ms
+                        preserved["ft8"] = f8_p
+                        return preserved
+
         # Only query live calibration every poll on Doppler/WSPR/RFI screens; otherwise cache for 10 s
         # to minimize USB io_lock hold time during live 12-bit PCM audio streaming.
         now_m = time.monotonic()
@@ -1510,31 +1534,6 @@ class RadioBackend:
                 "cal": cal,
             }
 
-        # Real USB radio: query structured UI readback + compact status
-        if self.voice_tx_active and self.last_state is not None:
-            # Never stall io_lock with ui_text() during live 6 kHz USB Polar Voice TX (512 B = 85 ms ring!)
-            return dict(self.last_state)
-        # During an active real-RF FT8 TX slot (0.0..12.35 s on the radio's scheduled TX parity), TX-43 holds
-        # UART4 silent; skip the guaranteed 6.9 s ui_text() retry timeout and emit live TX state immediately,
-        # then resume polling right at 12.35 s so RX state & waterfall return cleanly at the 12.64 s unkey.
-        if self.last_state is not None and not self.flea_only:
-            ls_r9 = self.last_state.get("rad950") or {}
-            ls_ft8 = self.last_state.get("ft8") or {}
-            ft8_stg = str(ls_ft8.get("stage") or "idle")
-            if ft8_stg != "idle":
-                now_ms = int(time.time() * 1000)
-                cur_par = (now_ms // 15000) % 2
-                slot_now_ms = now_ms % 15000
-                tx_par = int(ls_ft8.get("parity", 0)) & 1
-                if cur_par == tx_par and slot_now_ms <= 12350:
-                    preserved = dict(self.last_state)
-                    r9_p = dict(ls_r9)
-                    r9_p["tx"] = 1
-                    preserved["rad950"] = r9_p
-                    f8_p = dict(ls_ft8)
-                    f8_p["slot_ms"] = slot_now_ms
-                    preserved["ft8"] = f8_p
-                    return preserved
         raw_lines: list[str] = []
         screen_id = "Unknown"
         screen_title = ""
