@@ -25,6 +25,16 @@ const GOLD: u16 = AMBER;
 const GOLD_DIM: u16 = LINE;
 const CYAN: u16 = BLUE;
 
+#[cfg(feature = "hiram-sat-flight")]
+const MODES: [&[u8]; 5] = [
+    b"REGEN SSB/CW",
+    b"FSK MAILBOX",
+    b"VOICE PARROT",
+    b"HF IRIS f0F2",
+    b"APRS 145.825",
+];
+
+#[cfg(not(feature = "hiram-sat-flight"))]
 const MODES: [&[u8]; 4] = [
     b"REGEN SSB/CW",
     b"FSK MAILBOX",
@@ -83,7 +93,25 @@ impl View for HiramSatScr {
                 app.screen = Screen::HiramSat(self);
             }
             Key::Digit(2) | Key::Up | Key::Down => {
-                self.mode = (self.mode + 1) & 3;
+                self.mode = (self.mode + 1) % (MODES.len() as u8);
+                app.screen = Screen::HiramSat(self);
+            }
+            #[cfg(feature = "hiram-sat-flight")]
+            Key::Digit(3) => {
+                if app.hiram_sat_uart_ok() {
+                    app.hiram_sat_uart_send(5, self.role_b, self.mode, 0);
+                } else if !self.role_b {
+                    app.hiram_sat_burst(3);
+                }
+                app.screen = Screen::HiramSat(self);
+            }
+            #[cfg(feature = "hiram-sat-flight")]
+            Key::Digit(4) => {
+                if app.hiram_sat_uart_ok() {
+                    app.hiram_sat_uart_send(4, self.role_b, self.mode, 0);
+                } else if !self.role_b {
+                    app.hiram_sat_burst(2);
+                }
                 app.screen = Screen::HiramSat(self);
             }
             Key::Star | Key::Menu => {
@@ -127,9 +155,15 @@ impl View for HiramSatScr {
         let peer_cnt = app.sat.comp.peers.count() as u8;
         let batt = app.batt;
         #[cfg(feature = "hiram-sat-flight")]
-        let (uart_ok, u_rx, u_ack) = (app.hiram_sat_uart_ok(), app.sat.comp.uart_rx_cnt, app.sat.comp.uart_ack_cnt);
+        let (uart_ok, u_rx, u_ack, u_v, u_hf) = (
+            app.hiram_sat_uart_ok(),
+            app.sat.comp.uart_rx_cnt,
+            app.sat.comp.uart_ack_cnt,
+            app.sat.comp.uart_voice_cnt,
+            app.sat.comp.uart_hf_cnt,
+        );
         #[cfg(not(feature = "hiram-sat-flight"))]
-        let (uart_ok, u_rx, u_ack) = (false, 0u16, 0u16);
+        let (uart_ok, u_rx, u_ack, u_v, u_hf) = (false, 0u16, 0u16, 0u16, 0u16);
         let h = Mix::new()
             .n(self.role_b as u32)
             .n(self.mode as u32)
@@ -141,20 +175,23 @@ impl View for HiramSatScr {
             .n(uart_ok as u32)
             .n(u_rx as u32)
             .n(u_ack as u32)
+            .n(u_v as u32)
+            .n(u_hf as u32)
             .get();
         if !app.dirty(R_HDR, h) {
             return;
         }
         let seq = app.sat.comp.seq;
         redraw_box!(true, lcd, (0, TOP_Y, W, 268, BG), {
-            self.draw_all(lcd, seq, peer_cnt, peer_rssi, batt, uart_ok, u_rx, u_ack);
+            self.draw_all(lcd, seq, peer_cnt, peer_rssi, batt, uart_ok, u_rx, u_ack, u_v, u_hf);
         });
     }
 }
 
 impl HiramSatScr {
     #[inline(never)]
-    fn draw_all(self, lcd: &mut impl Gfx, seq: u8, peer_cnt: u8, peer_rssi: i16, batt: u8, uart_ok: bool, u_rx: u16, u_ack: u16) {
+    #[allow(clippy::too_many_arguments)]
+    fn draw_all(self, lcd: &mut impl Gfx, seq: u8, peer_cnt: u8, peer_rssi: i16, batt: u8, uart_ok: bool, u_rx: u16, u_ack: u16, u_v: u16, u_hf: u16) {
         let y0 = TOP_Y + 2;
         lcd.text4(6, y0 + 14, b"HIRAM-SAT", &UI_14, GOLD, BG);
         let (r_lbl, r_col): (&[u8], u16) = if self.role_b {
@@ -246,10 +283,24 @@ impl HiramSatScr {
         lcd.text4(84, ty, b.as_bytes(), &UI_12B, link_col, BG);
 
         lcd.text4(6, ty + 16, b"MODE", &UI_12, SUB, BG);
-        lcd.text4(84, ty + 16, MODES[self.mode as usize & 3], &UI_12B, GOLD, BG);
+        lcd.text4(84, ty + 16, MODES[(self.mode as usize) % MODES.len()], &UI_12B, GOLD, BG);
 
         lcd.text4(6, ty + 32, b"HF IRIS", &UI_12, SUB, BG);
-        lcd.text4(84, ty + 32, b"SI4732 3-30MHz", &UI_12, CYAN, BG);
+        #[cfg(feature = "hiram-sat-flight")]
+        {
+            b.clear();
+            if u_v > 0 || u_hf > 0 {
+                let _ = uwrite!(b, "V:{} HF:{} 3-30M", u_v, u_hf);
+            } else {
+                b.set(b"SI4732 3-30MHz");
+            }
+            lcd.text4(84, ty + 32, b.as_bytes(), &UI_12, CYAN, BG);
+        }
+        #[cfg(not(feature = "hiram-sat-flight"))]
+        {
+            let _ = (u_v, u_hf);
+            lcd.text4(84, ty + 32, b"SI4732 3-30MHz", &UI_12, CYAN, BG);
+        }
 
         b.clear();
         if batt <= 100 {

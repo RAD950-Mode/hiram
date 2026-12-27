@@ -1273,4 +1273,37 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     // 4. Reconnect UART wire -> instant recovery to UART OK!
     a.app.hiram_sat_uart_rx(&hb_b);
     assert!(a.app.hiram_sat_uart_ok());
+
+    // 5. Cycle through all 5 flight payload modes (including APRS 145.825 at index 4 -> wrap to 0).
+    for want in [1u8, 2, 3, 4, 0] {
+        a.tap(Key::Digit(2));
+        assert!(matches!(a.app.screen(), Screen::HiramSat(s) if s.mode == want), "expected mode {want}");
+    }
+
+    // 6. Key '3' fires HF Iris f0F2 telemetry (kind=5) over UART -> B counts & ACKs.
+    a.tap(Key::Digit(3));
+    let (_, hf) = a.app.hiram_sat_take_uart_tx().expect("A staged UART HF Iris frame");
+    assert_eq!(hf[0], 5);
+    b.app.hiram_sat_uart_rx(&hf);
+    assert_eq!(b.app.sat.comp.uart_hf_cnt, 1);
+    let (_, ack_hf) = b.app.hiram_sat_take_uart_tx().expect("B staged HF Iris ACK");
+    assert_eq!(ack_hf[0], 3);
+    a.app.hiram_sat_uart_rx(&ack_hf);
+    assert_eq!(a.app.sat.comp.uart_ack_cnt, 2);
+
+    // 7. Key '4' fires Voice Relay / Parrot trigger (kind=4) over UART -> B counts & ACKs.
+    a.tap(Key::Digit(4));
+    let (_, vc) = a.app.hiram_sat_take_uart_tx().expect("A staged UART Voice Parrot frame");
+    assert_eq!(vc[0], 4);
+    b.app.hiram_sat_uart_rx(&vc);
+    assert_eq!(b.app.sat.comp.uart_voice_cnt, 1);
+    let (_, ack_vc) = b.app.hiram_sat_take_uart_tx().expect("B staged Voice Parrot ACK");
+    assert_eq!(ack_vc[0], 3);
+    a.app.hiram_sat_uart_rx(&ack_vc);
+    assert_eq!(a.app.sat.comp.uart_ack_cnt, 3);
+
+    // 8. Render both screens cleanly after telemetry & voice counters update.
+    let mut fb = FrameBuffer::new();
+    a.render(&mut fb);
+    b.render(&mut fb);
 }

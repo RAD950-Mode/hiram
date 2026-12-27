@@ -106,6 +106,10 @@ pub struct SatCompUi {
     #[cfg(feature = "hiram-sat-flight")]
     pub uart_ack_cnt: u16,
     #[cfg(feature = "hiram-sat-flight")]
+    pub uart_voice_cnt: u16,
+    #[cfg(feature = "hiram-sat-flight")]
+    pub uart_hf_cnt: u16,
+    #[cfg(feature = "hiram-sat-flight")]
     pub uart_peer_role: u8,
     #[cfg(feature = "hiram-sat-flight")]
     pub uart_tx_pend: Option<(u8, [u8; 8])>,
@@ -142,6 +146,10 @@ impl SatCompUi {
             uart_rx_cnt: 0,
             #[cfg(feature = "hiram-sat-flight")]
             uart_ack_cnt: 0,
+            #[cfg(feature = "hiram-sat-flight")]
+            uart_voice_cnt: 0,
+            #[cfg(feature = "hiram-sat-flight")]
+            uart_hf_cnt: 0,
             #[cfg(feature = "hiram-sat-flight")]
             uart_peer_role: 0,
             #[cfg(feature = "hiram-sat-flight")]
@@ -618,7 +626,7 @@ impl App {
         rx != 0 && self.now.wrapping_sub(rx) < 2_500
     }
 
-    /// Stage a direct peer-to-peer UART frame (`kind`: 1=heartbeat, 2=mailbox, 3=ack).
+    /// Stage a direct peer-to-peer UART frame (`kind`: 1=heartbeat, 2=mailbox, 3=ack, 4=voice_parrot, 5=hf_iris).
     #[cfg(feature = "hiram-sat-flight")]
     pub(crate) fn hiram_sat_uart_send(&mut self, kind: u8, role_b: bool, mode: u8, ack_seq: u8) {
         let seq = self.sat.comp.uart_tx_seq.wrapping_add(1);
@@ -651,8 +659,20 @@ impl App {
                 self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
             }
             3 => {
-                // Peer acknowledged our UART mailbox packet!
+                // Peer acknowledged our UART packet!
                 self.sat.comp.uart_ack_cnt = self.sat.comp.uart_ack_cnt.wrapping_add(1);
+            }
+            4 => {
+                // Voice Relay / Voice Parrot trigger received over UART -> increment count and ACK!
+                self.sat.comp.uart_voice_cnt = self.sat.comp.uart_voice_cnt.wrapping_add(1);
+                let my_role = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
+                self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
+            }
+            5 => {
+                // Topside HF Iris f0F2 telemetry sample received over UART -> increment count and ACK!
+                self.sat.comp.uart_hf_cnt = self.sat.comp.uart_hf_cnt.wrapping_add(1);
+                let my_role = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
+                self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
             }
             _ => {}
         }
