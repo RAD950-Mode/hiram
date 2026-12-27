@@ -997,6 +997,8 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     }
     #[cfg(feature = "flavour-hiram")]
     let mut comp_rx_seen = crate::chan::SAT_COMP_RX_GEN.load(Relaxed);
+    #[cfg(feature = "hiram-sat-flight")]
+    let mut comp_tx_done_seen = crate::chan::SAT_COMP_TX_DONE_GEN.load(Relaxed);
     #[cfg(feature = "flavour-hiram")]
     let mut rad950_journal = {
         #[cfg(not(feature = "hiram-sat-flight"))]
@@ -1125,6 +1127,15 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                 comp_rx_seen = rx_gen;
                 let (words, rssi) = crate::chan::SAT_COMP_RX_PKT.lock(|slot| *slot.borrow());
                 app.sat_comp_on_rx(words, rssi);
+            }
+            #[cfg(feature = "hiram-sat-flight")]
+            {
+                let tx_done = crate::chan::SAT_COMP_TX_DONE_GEN.load(core::sync::atomic::Ordering::Acquire);
+                if tx_done != comp_tx_done_seen {
+                    comp_tx_done_seen = tx_done;
+                    let st = crate::chan::SAT_COMP_TX_DONE_STATUS.load(core::sync::atomic::Ordering::Acquire);
+                    app.hiram_sat_on_tx_done((st & 1) != 0, (st & 2) != 0);
+                }
             }
         }
         let fed = step_ports_in(ports, &mut app, store, dev, live, bt_busy);

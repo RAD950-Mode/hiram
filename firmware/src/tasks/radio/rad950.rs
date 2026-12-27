@@ -1190,6 +1190,10 @@ impl Radio {
     /// transaction staged in `chan::AUX_DIG_BUF`. Returns `true` ONLY if `gen` was claimed and refused
     /// before starting `TMR5` (returns `false` for stale/cancelled generations or successful/unwound starts).
     pub(super) async fn aux_dig_tx(&mut self, gen: u32) -> bool {
+        #[cfg(feature = "hiram-sat-flight")]
+        if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst) {
+            return true;
+        }
         if crate::chan::aux_dig_cancelled(gen) {
             return false;
         }

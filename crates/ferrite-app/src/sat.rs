@@ -133,6 +133,16 @@ pub struct SatCompUi {
     pub cam_tx_len: u8,
     #[cfg(feature = "hiram-sat-flight")]
     pub cam_tx_seq: u8,
+    /// Pending mailbox slot staged in an in-flight health beacon (confirmed only on hardware TX completion).
+    #[cfg(feature = "hiram-sat-flight")]
+    pub pending_beacon_mb: Option<u8>,
+    /// True while a flight FSK beacon/burst has been authorized & handed to the radio task.
+    #[cfg(feature = "hiram-sat-flight")]
+    pub tx_in_flight: bool,
+    /// Relative 15 s TDMA slot parity vs. companion radio (synced via `kind=1` heartbeat bit 6 so A & B
+    /// stay 180° out-of-phase on 435.640 MHz even after independent brownouts).
+    #[cfg(feature = "hiram-sat-flight")]
+    pub peer_slot_flip: bool,
 }
 
 #[cfg(feature = "flavour-hiram")]
@@ -190,6 +200,12 @@ impl SatCompUi {
             cam_tx_len: 0,
             #[cfg(feature = "hiram-sat-flight")]
             cam_tx_seq: 0,
+            #[cfg(feature = "hiram-sat-flight")]
+            pending_beacon_mb: None,
+            #[cfg(feature = "hiram-sat-flight")]
+            tx_in_flight: false,
+            #[cfg(feature = "hiram-sat-flight")]
+            peer_slot_flip: false,
         }
     }
 }
@@ -668,14 +684,33 @@ impl App {
         self.sat.comp.tx_dirty_at = 0;
         self.sat.comp.last_tx_at = self.now.max(1);
         #[cfg(feature = "hiram-sat-flight")]
-        self.sat.comp.fc.record_tx_s(self.now, 1);
+        {
+            self.sat.comp.tx_in_flight = true;
+        }
         self.out.push(RadioCmd::SatComp(sc::CMD_BURST_NOW));
     }
 
     /// True if HIRAM-SAT flight RF transmission is currently authorized (mirrored to radio-task `FLIGHT_RF_ALLOWED`).
     #[cfg(feature = "hiram-sat-flight")]
     pub fn hiram_sat_rf_allowed(&self) -> bool {
-        self.sat.comp.fc.can_tx(self.batt, self.now)
+        self.sat.comp.fc.can_tx_interlock(self.batt, self.now, self.sat.comp.tx_in_flight)
+    }
+
+    /// Called when the radio task confirms hardware completion (or abort) of a staged flight FSK burst/beacon.
+    /// Only actual hardware completion increments `beacons_tx`, charges duty seconds, and marks mailbox delivered.
+    #[cfg(feature = "hiram-sat-flight")]
+    pub fn hiram_sat_on_tx_done(&mut self, ok: bool, was_beacon: bool) {
+        self.sat.comp.tx_in_flight = false;
+        let mb = self.sat.comp.pending_beacon_mb.take();
+        if ok {
+            self.sat.comp.fc.record_tx_s(self.now, 1);
+            if was_beacon {
+                self.sat.comp.fc.beacons_tx = self.sat.comp.fc.beacons_tx.wrapping_add(1);
+                if let Some(slot) = mb {
+                    self.sat.comp.fc.mailbox.confirm_delivered(slot as usize);
+                }
+            }
+        }
     }
 
     /// True while a peer HIRAM-SAT radio has sent a direct UART frame within the last 2.5 s.
@@ -690,7 +725,9 @@ impl App {
     pub(crate) fn hiram_sat_uart_send(&mut self, kind: u8, role_b: bool, mode: u8, ack_seq: u8) {
         let seq = self.sat.comp.uart_tx_seq.wrapping_add(1);
         self.sat.comp.uart_tx_seq = seq;
+        let slot_odd = ((self.now / 15_000) & 1) == 1;
         let st_byte = (self.sat.comp.fc.state as u8)
+            | if kind == 1 && slot_odd { 0x40 } else { 0 }
             | if self.sat.comp.fc.limits.rf_inhibit { 0x80 } else { 0 };
         let payload = if kind == 1 {
             [1, role_b as u8, mode, seq, self.sat.comp.fc.hf.f0f2_tenths_mhz, self.batt, st_byte, 73]
@@ -734,6 +771,9 @@ impl App {
         self.sat.comp.fc.vm.pc = 0;
         self.sat.comp.fc.voice.flea_bridge_on = false;
         self.sat.comp.fc.voice.parrot = ParrotState::Idle;
+        self.sat.comp.tx_in_flight = false;
+        self.sat.comp.pending_beacon_mb = None;
+        self.sat.comp.tx_words = None;
         self.out.push(RadioCmd::SubHzTx { freq: 0, m: 0, gain_flea: 0, pa: 0 });
         self.out.push(RadioCmd::SatComp(CMD_OFF));
         self.out.push(RadioCmd::Hf { freq: 0, mode: 0, on: false });
@@ -748,32 +788,36 @@ impl App {
         self.sat.comp.fc.hf.log_grid(grid, band_mhz, snr_db, mode);
     }
 
-    /// Emit one real RF Health Beacon / Mailbox downlink burst on 435.640 MHz when TX limits allow.
-    /// Packs the actual 16-byte `HealthBeacon` + optional undelivered mailbox summary into the 32-byte FSK payload
-    /// and only marks a mailbox entry delivered once its bytes are staged for transmission.
+    /// Stage one real RF Health Beacon / Mailbox downlink burst on 435.640 MHz when TX limits allow.
+    /// Packs the actual 16-byte `HealthBeacon` + sequence + optional peeked mailbox summary into the 32-byte FSK
+    /// payload. Does NOT mark mailbox delivered or charge duty_s until hardware TX completion (`hiram_sat_on_tx_done`).
     #[cfg(feature = "hiram-sat-flight")]
     #[inline(never)]
     pub(crate) fn hiram_sat_beacon_now(&mut self) {
         use ferrite_core::sat::companion as sc;
-        if !self.sat.comp.fc.can_tx(self.batt, self.now) {
+        if self.sat.comp.tx_in_flight || !self.sat.comp.fc.can_tx(self.batt, self.now) {
             return;
         }
-        let beacon = self.sat.comp.fc.build_beacon(self.batt, self.hiram_sat_uart_ok(), self.now);
+        let role_b = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
+        let beacon = self.sat.comp.fc.build_beacon(self.batt, self.hiram_sat_uart_ok(), role_b, self.now);
         let mut raw = [0u8; 32];
         raw[..16].copy_from_slice(&beacon);
-        if let Some(mb) = self.sat.comp.fc.mailbox.next_undelivered() {
-            raw[16..22].copy_from_slice(&mb.from);
-            let n = (mb.text_len as usize).min(10);
-            raw[22..22 + n].copy_from_slice(&mb.text[..n]);
+        raw[16] = self.sat.comp.fc.beacons_tx as u8; // downlink sequence number
+        if let Some((slot, mb)) = self.sat.comp.fc.mailbox.peek_undelivered() {
+            self.sat.comp.pending_beacon_mb = Some(slot as u8);
+            raw[17..23].copy_from_slice(&mb.from);
+            let n = (mb.text_len as usize).min(9);
+            raw[23..23 + n].copy_from_slice(&mb.text[..n]);
+        } else {
+            self.sat.comp.pending_beacon_mb = None;
         }
         let mut words = [0u16; sc::WORDS];
         for i in 0..sc::WORDS {
             words[i] = u16::from_be_bytes([raw[i * 2], raw[i * 2 + 1]]);
         }
         self.sat.comp.tx_words = Some(words);
-        self.sat.comp.fc.beacons_tx = self.sat.comp.fc.beacons_tx.wrapping_add(1);
+        self.sat.comp.tx_in_flight = true;
         self.sat.comp.fc.beacon_at_ms = self.now.max(1);
-        self.sat.comp.fc.record_tx_s(self.now, 1);
         self.out.push(RadioCmd::SatComp(sc::CMD_BURST_NOW));
     }
 
@@ -819,11 +863,25 @@ impl App {
             ParrotState::Idle => {}
         }
 
-        // 3. Scheduled public RF Health Beacon (every 30 s while Nominal & TX allowed)
+        // 3. Coordinated public RF Health Beacon on 435.640 MHz (zero A+B RF collision!):
+        //    - Radio B (`role_b == true`): primary UHF telemetry downlink every 30 s on even 15 s slots.
+        //    - Radio A (`role_b == false`): backup-only when companion UART is dead (`!uart_ok`), staggered on odd 15 s slots!
         if self.sat.comp.fc.state == FlightState::Nominal {
+            let role_b = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
+            let slot_odd = ((self.now / 15_000) & 1) == 1;
+            let my_turn = if role_b {
+                !slot_odd
+            } else {
+                let b_odd = slot_odd ^ self.sat.comp.peer_slot_flip;
+                !self.hiram_sat_uart_ok() && b_odd
+            };
             if self.sat.comp.fc.beacon_at_ms == 0 {
-                self.sat.comp.fc.beacon_at_ms = self.now.max(1);
-            } else if self.now.wrapping_sub(self.sat.comp.fc.beacon_at_ms) >= 30_000 {
+                if my_turn {
+                    self.hiram_sat_beacon_now();
+                } else {
+                    self.sat.comp.fc.beacon_at_ms = self.now.max(1);
+                }
+            } else if my_turn && self.now.wrapping_sub(self.sat.comp.fc.beacon_at_ms) >= 28_000 {
                 self.hiram_sat_beacon_now();
             }
         }
@@ -868,16 +926,19 @@ impl App {
             return;
         }
         let role_b = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
-        // Only record & mark valid when the receiver is actually in HF mode (never fabricate -120 dBm!)
-        if let ferrite_core::msg::ModeLive::Hf { rssi, snr, .. } = live.mode {
-            let rssi_i8 = rssi.clamp(-127, 0) as i8;
-            self.sat.comp.fc.hf.update_band(idx as usize, rssi_i8, snr);
-            let seq = self.sat.comp.uart_tx_seq.wrapping_add(1);
-            self.sat.comp.uart_tx_seq = seq;
-            let mhz = (HF_IRIS_KHZ[idx as usize] / 1000) as u8;
-            let rssi_u8 = (rssi_i8 as i16 + 128).clamp(0, 255) as u8;
-            self.sat.comp.uart_tx_pend = Some((seq, [5, role_b as u8, idx, seq, rssi_u8, snr, mhz, 73]));
-            self.sat.comp.uart_tx_at = self.now.max(1);
+        let want_freq = (HF_IRIS_KHZ[idx as usize] as u32) * 100;
+        // Only record & mark valid when the receiver is actually settled on the requested HF frequency!
+        if let ferrite_core::msg::ModeLive::Hf { freq, rssi, snr, loading, .. } = live.mode {
+            if freq == want_freq && loading == 0 {
+                let rssi_i8 = rssi.clamp(-127, 0) as i8;
+                self.sat.comp.fc.hf.update_band(idx as usize, rssi_i8, snr);
+                let seq = self.sat.comp.uart_tx_seq.wrapping_add(1);
+                self.sat.comp.uart_tx_seq = seq;
+                let mhz = (HF_IRIS_KHZ[idx as usize] / 1000) as u8;
+                let rssi_u8 = (rssi_i8 as i16 + 128).clamp(0, 255) as u8;
+                self.sat.comp.uart_tx_pend = Some((seq, [5, role_b as u8, idx, seq, rssi_u8, snr, mhz, 73]));
+                self.sat.comp.uart_tx_at = self.now.max(1);
+            }
         }
         let next = idx + 1;
         if (next as usize) < HF_IRIS_KHZ.len() {
@@ -944,6 +1005,9 @@ impl App {
         if kind == 1 && peer_role != my_role as u8 {
             self.sat.comp.uart_rx_at = self.now.max(1);
             self.sat.comp.uart_peer_role = peer_role;
+            let peer_odd = (p[6] & 0x40) != 0;
+            let my_odd = ((self.now / 15_000) & 1) == 1;
+            self.sat.comp.peer_slot_flip = peer_odd != my_odd;
         }
         match kind {
             2 => {
@@ -1047,9 +1111,19 @@ impl App {
                 }
                 match p[4] {
                     0 => {
-                        if self.sat.comp.fc.limits.rf_inhibit {
+                        // Never allow Experiment arming to escape Safe or Inhibited!
+                        if self.sat.comp.fc.limits.rf_inhibit || self.sat.comp.fc.state != FlightState::Nominal {
                             self.sat.comp.fc.vm.rejected = self.sat.comp.fc.vm.rejected.wrapping_add(1);
-                            self.hiram_sat_uart_send_raw([9, my_role as u8, 0, 0, 0xC0 | (self.sat.comp.fc.state as u8), 1, self.sat.comp.fc.vm.rejected as u8, 73]);
+                            self.hiram_sat_uart_send_raw([
+                                9,
+                                my_role as u8,
+                                0,
+                                0,
+                                0xC0 | (self.sat.comp.fc.state as u8),
+                                self.sat.comp.fc.limits.rf_inhibit as u8,
+                                self.sat.comp.fc.vm.rejected as u8,
+                                73,
+                            ]);
                             return;
                         }
                         let exp_id = if peer_mode == 0 { 17 } else { peer_mode };
@@ -1068,7 +1142,8 @@ impl App {
                         self.hiram_sat_kill_all_rf();
                     }
                     2 => {
-                        // Explicit SAFE MODE -> immediately silence all RF!
+                        // Explicit SAFE MODE -> latch rf_inhibit=true & immediately silence all RF + ExpVM!
+                        self.sat.comp.fc.limits.rf_inhibit = true;
                         self.sat.comp.fc.state = FlightState::Safe;
                         self.hiram_sat_kill_all_rf();
                     }

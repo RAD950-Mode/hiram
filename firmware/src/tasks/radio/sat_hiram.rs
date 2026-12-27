@@ -506,6 +506,8 @@ impl Radio {
             use ferrite_core::sat::companion as sc;
             #[cfg(feature = "hiram-sat-flight")]
             if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst) {
+                crate::chan::SAT_COMP_TX_DONE_STATUS.store(0, core::sync::atomic::Ordering::Release);
+                crate::chan::SAT_COMP_TX_DONE_GEN.fetch_add(1, core::sync::atomic::Ordering::Release);
                 return;
             }
             if self.path.keyed().is_some() {
@@ -564,25 +566,42 @@ impl Radio {
             }
 
             let fsk = comp_fsk_cfg();
-            {
-                let bk = self.chip(tx_chip);
-                bk.write(0x36, COMP_FLEA_REG36);
-                bk.tx_on(bk4829::tx::Source::Tones, true);
-                bk.fsk_setup(&fsk);
-                bk.fsk_send(&fsk, &words);
+            let mut tx_ok = true;
+            #[cfg(feature = "hiram-sat-flight")]
+            if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst) {
+                tx_ok = false;
             }
-            // 32 bytes + 6 preamble + 4 sync @ 2400 bps = ~140 ms; poll every 5 ms (capped 250 ms).
-            for _ in 0..50u8 {
-                Timer::after_millis(5).await;
-                if self.chip(tx_chip).interrupts() & int::FSK_TX_DONE != 0 {
-                    break;
+            if tx_ok {
+                {
+                    let bk = self.chip(tx_chip);
+                    bk.write(0x36, COMP_FLEA_REG36);
+                    bk.tx_on(bk4829::tx::Source::Tones, true);
+                    bk.fsk_setup(&fsk);
+                    bk.fsk_send(&fsk, &words);
                 }
-            }
-            {
-                let bk = self.chip(tx_chip);
-                bk.fsk_tx_end(&fsk);
-                bk.fsk_off();
-                bk.write(0x36, 0);
+                // 32 bytes + 6 preamble + 4 sync @ 2400 bps = ~140 ms; poll every 5 ms (capped 250 ms).
+                let mut done = false;
+                for _ in 0..50u8 {
+                    Timer::after_millis(5).await;
+                    #[cfg(feature = "hiram-sat-flight")]
+                    if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst) {
+                        tx_ok = false;
+                        break;
+                    }
+                    if self.chip(tx_chip).interrupts() & int::FSK_TX_DONE != 0 {
+                        done = true;
+                        break;
+                    }
+                }
+                if !done {
+                    tx_ok = false;
+                }
+                {
+                    let bk = self.chip(tx_chip);
+                    bk.fsk_tx_end(&fsk);
+                    bk.fsk_off();
+                    bk.write(0x36, 0);
+                }
             }
             let mut st = Steps::default();
             self.path.unkey(now_ms() as u32, &mut st);
@@ -590,7 +609,13 @@ impl Radio {
             self.tx.data = None;
             self.unkeyed();
             self.sat_tune().await;
-            log(b"sat comp tx burst", 1);
+            #[cfg(feature = "hiram-sat-flight")]
+            {
+                let flags = (tx_ok as u8) | ((is_beacon as u8) << 1);
+                crate::chan::SAT_COMP_TX_DONE_STATUS.store(flags, core::sync::atomic::Ordering::Release);
+                crate::chan::SAT_COMP_TX_DONE_GEN.fetch_add(1, core::sync::atomic::Ordering::Release);
+            }
+            log(b"sat comp tx burst", tx_ok as u32);
         }
     }
 }
@@ -601,6 +626,10 @@ impl Radio {
     /// receiving, or half duplex (asked for, or both ends on one chip: a V/V transponder, an APRS digipeater) as
     /// a plain key-up; every normal check (region, calibration, battery, duty, PTT since boot: SAT-13).
     pub(super) async fn sat_key(&mut self) {
+        #[cfg(feature = "hiram-sat-flight")]
+        if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst) {
+            return self.refuse(SAT_SLOT, Refusal::Locked);
+        }
         let now = now_ms() as u32;
         if let Some(c) = crate::chan::TX_CAL.try_take() {
             (self.tx.cal, self.tx.gauge) = c;

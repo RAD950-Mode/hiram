@@ -196,15 +196,17 @@ impl View for HiramSatScr {
             }
             #[cfg(feature = "hiram-sat-flight")]
             Key::Digit(9) => {
-                // Arm Level 2 bounded Experiment #17 locally via ExpVM
+                // Arm Level 2 bounded Experiment #17 locally via ExpVM (ONLY allowed from Nominal; never escapes Safe/Inhibited!)
                 use ferrite_core::hiram_sat::{ExpOp, FlightState};
-                app.sat.comp.fc.state = FlightState::Experiment;
-                app.sat.comp.fc.vm.schedule(
-                    17,
-                    &[ExpOp::LabModScope, ExpOp::CrossRadioCal, ExpOp::BeaconHealth],
-                    app.now,
-                    120_000,
-                );
+                if app.sat.comp.fc.state == FlightState::Nominal && !app.sat.comp.fc.limits.rf_inhibit {
+                    app.sat.comp.fc.state = FlightState::Experiment;
+                    app.sat.comp.fc.vm.schedule(
+                        17,
+                        &[ExpOp::LabModScope, ExpOp::CrossRadioCal, ExpOp::BeaconHealth],
+                        app.now,
+                        120_000,
+                    );
+                }
                 app.screen = Screen::HiramSat(self);
             }
             Key::Star | Key::Menu => {

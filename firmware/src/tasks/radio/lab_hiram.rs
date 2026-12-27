@@ -269,6 +269,18 @@ impl Radio {
         let kind = LabKind::from_u8(req.kind);
         let next_seq = || LAB_SEQ.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
 
+        #[cfg(feature = "hiram-sat-flight")]
+        if !crate::chan::FLIGHT_RF_ALLOWED.load(Ordering::SeqCst) {
+            pool_finish_lab(false);
+            publish_summary(&LabSummary {
+                seq: next_seq(),
+                kind: req.kind,
+                status: LabStatus::Error as u8,
+                ..LabSummary::default()
+            });
+            return;
+        }
+
         // 1. Check busy/keyed state FIRST before touching PA, chips, or any active TX!
         if self.path.keyed().is_some() || self.afsk_bk_on() {
             pool_finish_lab(false);

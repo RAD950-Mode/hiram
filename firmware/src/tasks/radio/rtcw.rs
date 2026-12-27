@@ -377,7 +377,11 @@ impl Radio {
         if !r.tx_active || r.pa_target == 0 {
             return;
         }
-        let key_down = crate::chan::RTCW_KEY_DOWN.load(core::sync::atomic::Ordering::Relaxed);
+        let mut key_down = crate::chan::RTCW_KEY_DOWN.load(core::sync::atomic::Ordering::Relaxed);
+        #[cfg(feature = "hiram-sat-flight")]
+        if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst) {
+            key_down = false;
+        }
         let goal = if key_down { r.pa_target } else { 0 };
         if r.pa_cur == goal {
             return;
@@ -416,6 +420,8 @@ impl Radio {
 impl Radio {
     /// Semi-break-in CW TX latch (`on = true`) or release back to SI4732 RX (`on = false`).
     pub(super) async fn rtcw_tx(&mut self, freq: Freq10, power: u8, on: bool) {
+        #[cfg(feature = "hiram-sat-flight")]
+        let on = on && crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst);
         if !on {
             self.rtcw_tx_stop().await;
             return;

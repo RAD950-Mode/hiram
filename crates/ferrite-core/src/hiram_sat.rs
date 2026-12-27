@@ -180,16 +180,29 @@ impl MailboxQueue {
         self.total_rx = self.total_rx.wrapping_add(1);
     }
 
-    /// Pop the next undelivered entry for downlink broadcast, marking it delivered.
-    pub fn next_undelivered(&mut self) -> Option<MailboxEntry> {
+    /// Peek the next undelivered entry without marking it delivered (call `confirm_delivered` on TX completion).
+    pub fn peek_undelivered(&self) -> Option<(usize, MailboxEntry)> {
         for i in 0..2 {
             if self.slots[i].text_len > 0 && !self.slots[i].delivered {
-                self.slots[i].delivered = true;
-                self.total_dl = self.total_dl.wrapping_add(1);
-                return Some(self.slots[i]);
+                return Some((i, self.slots[i]));
             }
         }
         None
+    }
+
+    /// Mark a previously peeked mailbox slot delivered after hardware TX confirmation.
+    pub fn confirm_delivered(&mut self, slot: usize) {
+        if slot < 2 && self.slots[slot].text_len > 0 && !self.slots[slot].delivered {
+            self.slots[slot].delivered = true;
+            self.total_dl = self.total_dl.wrapping_add(1);
+        }
+    }
+
+    /// Pop the next undelivered entry for downlink broadcast, marking it delivered.
+    pub fn next_undelivered(&mut self) -> Option<MailboxEntry> {
+        let (i, e) = self.peek_undelivered()?;
+        self.confirm_delivered(i);
+        Some(e)
     }
 
     pub fn pending(&self) -> u8 {
@@ -210,6 +223,7 @@ pub struct HealthBeacon {
     pub batt_pct: u8,
     pub temp_c: i8,
     pub uart_ok: bool,
+    pub role_b: bool,
     pub f0f2_tenths_mhz: u8,
     pub mailbox_pending: u8,
     pub hf_grids: u8,
@@ -223,7 +237,9 @@ impl HealthBeacon {
         let mut b = [0u8; 16];
         b[0] = b'H';
         b[1] = b'S';
-        b[2] = (self.state as u8) | if self.uart_ok { 0x80 } else { 0 };
+        b[2] = (self.state as u8)
+            | if self.uart_ok { 0x80 } else { 0 }
+            | if self.role_b { 0x40 } else { 0 };
         b[3] = self.batt_pct;
         b[4] = self.temp_c as u8;
         b[5] = self.f0f2_tenths_mhz;
@@ -255,6 +271,7 @@ impl HealthBeacon {
         Some(Self {
             state: FlightState::from_u8(b[2] & 0x0F),
             uart_ok: (b[2] & 0x80) != 0,
+            role_b: (b[2] & 0x40) != 0,
             batt_pct: b[3],
             temp_c: b[4] as i8,
             f0f2_tenths_mhz: b[5],
@@ -850,12 +867,35 @@ impl FlightComputer {
         )
     }
 
-    pub fn build_beacon(&self, batt_pct: u8, uart_ok: bool, now_ms: u32) -> [u8; 16] {
+    /// Radio-task interlock check: allows an already-reserved TX at the 59->60 s boundary (`<= max_duty_s`)
+    /// while still cutting off immediately on inhibit, Safe, overheat, stale temp, or low battery.
+    pub fn can_tx_interlock(&self, batt_pct: u8, now_ms: u32, in_flight: bool) -> bool {
+        if self.limits.rf_inhibit || !self.state.tx_allowed() || !self.sensors.temp_fresh(now_ms) {
+            return false;
+        }
+        let batt_ok = batt_pct == 255 || batt_pct >= self.limits.min_batt_pct;
+        if !batt_ok || self.sensors.last_temp_c > self.limits.max_temp_c {
+            return false;
+        }
+        let effective_duty = if self.duty_window_ms != 0 && now_ms.wrapping_sub(self.duty_window_ms) >= 600_000 {
+            0
+        } else {
+            self.duty_s
+        };
+        if in_flight {
+            effective_duty <= self.limits.max_duty_s
+        } else {
+            effective_duty < self.limits.max_duty_s
+        }
+    }
+
+    pub fn build_beacon(&self, batt_pct: u8, uart_ok: bool, role_b: bool, now_ms: u32) -> [u8; 16] {
         HealthBeacon {
             state: self.state,
             batt_pct,
             temp_c: self.sensors.last_temp_c,
             uart_ok,
+            role_b,
             f0f2_tenths_mhz: self.hf.f0f2_tenths_mhz,
             mailbox_pending: self.mailbox.pending(),
             hf_grids: (self.hf.spot_count.min(255)) as u8,
@@ -878,11 +918,12 @@ mod tests {
         fc.hf.update_band(4, -95, 9); // 14 MHz breakthrough -> 14.0 MHz
         fc.hf.log_grid(*b"CM87", 14, -8, 0);
         fc.mailbox.push(b"N0CALL", b"CQ", b"73 VIA HIRAM-SAT", 1, false);
-        let raw = fc.build_beacon(88, true, 120_000);
+        let raw = fc.build_beacon(88, true, true, 120_000);
         let dec = HealthBeacon::decode(&raw).expect("valid beacon");
         assert_eq!(dec.state, FlightState::Nominal);
         assert_eq!(dec.batt_pct, 88);
         assert!(dec.uart_ok);
+        assert!(dec.role_b);
         assert_eq!(dec.f0f2_tenths_mhz, 140);
         assert_eq!(dec.mailbox_pending, 1);
         assert_eq!(dec.hf_grids, 1);

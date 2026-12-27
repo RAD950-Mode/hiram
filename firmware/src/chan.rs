@@ -289,6 +289,11 @@ pub static SAT_COMP_RX_GEN: AtomicU32 = AtomicU32::new(0);
 /// Centralized radio-task flight RF authorization interlock (HIRAM-SAT). Boots `false` (fail-safe RF silent!).
 #[cfg(feature = "hiram-sat-flight")]
 pub static FLIGHT_RF_ALLOWED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// Hardware completion feedback for flight FSK bursts/beacons (`status`: bit0=ok, bit1=was_beacon).
+#[cfg(feature = "hiram-sat-flight")]
+pub static SAT_COMP_TX_DONE_GEN: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "hiram-sat-flight")]
+pub static SAT_COMP_TX_DONE_STATUS: AtomicU8 = AtomicU8::new(0);
 }
 #[cfg(feature = "flavour-hiram")]
 pub use hiram_chan::*;
