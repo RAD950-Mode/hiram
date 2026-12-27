@@ -2353,15 +2353,24 @@ fn per_screen(s: &str) -> String {
         if !cfg!(feature = "flavour-hiram") {
             return s;
         }
-        // Hiram flavour: brightness defaults to 10 (not 7), and MENU 0 3 7 / 3 8 are ACARS / Hiram Hub (SSTV evicted).
+        // Hiram flavour: brightness defaults to 10 (not 7), LPM defaults to Off (not Auto), and MENU 0 3 7 / 3 8 are ACARS / Hiram Hub (SSTV evicted).
         let mut out = String::new();
         for l in s.lines().filter(|l| {
-            !l.contains("0 7 4 2") && !l.contains("[7, 4, 2]") && !l.contains("0 3 7 ") && !l.contains("0 3 8 ")
+            !l.contains("0 7 4 2")
+                && !l.contains("[7, 4, 2]")
+                && !l.contains("0 7 7 2")
+                && !l.contains("[7, 7, 2]")
+                && !l.contains("0 3 7 ")
+                && !l.contains("0 3 8 ")
         }) {
             let mut l = String::from(l);
             if let Some(at) = l.find("brightness: ") {
                 let end = at + 12 + l[at + 12..].find(',').unwrap_or(0);
                 l.replace_range(at..end, "brightness: _");
+            }
+            if let Some(at) = l.find("lpm: ") {
+                let end = at + 5 + l[at + 5..].find(',').unwrap_or(0);
+                l.replace_range(at..end, "lpm: _");
             }
             out.push_str(&l);
             out.push('\n');

@@ -117,7 +117,13 @@ fn command_line_edges() {
     let s = r.send(b"get\r");
     assert!(s.contains("All settings are at their defaults."), "{s:?}");
     // (a setting the RM-08 has: 0 7 7 2 is greyed there, no Low Power Mode)
-    let (cmd, want) = if ferrite_core::model::NO_LPM { (&b"set 0 7 1 Daylight\r"[..], "set 0 7 1 1 Daylight") } else { (&b"set 0 7 7 2 Off\r"[..], "set 0 7 7 2 Off") };
+    let (cmd, want) = if ferrite_core::model::NO_LPM {
+        (&b"set 0 7 1 Daylight\r"[..], "set 0 7 1 1 Daylight")
+    } else if cfg!(feature = "flavour-hiram") {
+        (&b"set 0 7 7 2 Auto\r"[..], "set 0 7 7 2 Auto")
+    } else {
+        (&b"set 0 7 7 2 Off\r"[..], "set 0 7 7 2 Off")
+    };
     r.send(cmd);
     let s = r.send(b"get\r");
     assert!(s.contains(want), "{s:?}");

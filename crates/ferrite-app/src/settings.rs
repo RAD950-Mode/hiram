@@ -691,6 +691,9 @@ impl Settings {
         spare_colour: 0,
         aprs_mode: false,
         predictive: true,
+        #[cfg(feature = "flavour-hiram")]
+        lpm: 0, // Hiram: Off by default (manual On/Auto remain in MENU 0 7 7 2; hard battery cutoff protects the cell)
+        #[cfg(not(feature = "flavour-hiram"))]
         lpm: 2, // PWR-24.1: Auto by default (Alex, Oct 21, 2026)
         lpm_below: if ferrite_core::model::FIXED_SUPPLY { LPM_BELOW_DV_DEFAULT } else { 20 },
         spare_tokens: [0; 30],

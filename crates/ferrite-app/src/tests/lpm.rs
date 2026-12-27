@@ -203,9 +203,66 @@ fn on_by_hand_never_leaves_by_itself() {
     level(&mut t, if ferrite_core::model::FIXED_SUPPLY { 138 } else { 100 });
     t.wait(200);
     assert!(t.app.low_power(), "On by hand: no exit at 80 % or 100 % (13.8 V)");
+    #[cfg(feature = "flavour-hiram")]
+    assert_eq!(crate::settings::Settings::DEFAULT.lpm, 0, "Off by default in Hiram");
+    #[cfg(not(feature = "flavour-hiram"))]
     assert_eq!(crate::settings::Settings::DEFAULT.lpm, 2, "Auto by default");
     let below = if ferrite_core::model::FIXED_SUPPLY { 120 } else { 20 };
     assert_eq!(crate::settings::Settings::DEFAULT.lpm_below, below, "at 20 % (12.0 V)");
+}
+
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn hiram_auto_lpm_suppressed_on_cable_link_and_refuses_hiram_screens_when_on() {
+    if ferrite_core::model::NO_LPM {
+        return;
+    }
+    let mut t = T::new();
+    // Auto LPM stays off while USB link is connected, even below 20%
+    t.app.set_lpm_mode(2);
+    t.app.cable_link = true;
+    t.app.battery(15);
+    t.wait(200);
+    assert!(!t.app.low_power(), "USB cable link suppresses Auto LPM");
+    // Unplugging USB allows Auto LPM to engage; plugging back in exits Auto LPM
+    t.app.cable_link = false;
+    t.wait(200);
+    assert!(t.app.low_power(), "Auto LPM engages when unplugged below 20%");
+    t.app.cable_link = true;
+    t.wait(200);
+    assert!(!t.app.low_power(), "Plugging USB back in exits Auto LPM");
+    // Manual On still engages even with USB connected, and Hiram RX screens are cleanly refused
+    t.app.set_lpm_mode(1);
+    assert!(t.app.low_power(), "Manual LPM On still obeys operator");
+    for dest in [Dest::Rtssb, Dest::Rtcw, Dest::Rad950, Dest::Phased, Dest::RfiHunter] {
+        t.app.open(dest);
+        assert_eq!(t.app.screen, Screen::Home, "Hiram screen {dest:?} refused in manual LPM");
+    }
+    t.app.set_lpm_mode(0);
+    assert!(!t.app.low_power());
+    t.app.open(Dest::Rtssb);
+    assert!(matches!(t.app.screen, Screen::Rtssb(_)), "RTSSB opens once LPM is off");
+}
+
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn settings_lpm_offset_stable() {
+    use crate::persist::{Persist, Sink};
+    struct Buf(std::vec::Vec<u8>);
+    impl Sink for Buf {
+        fn put(&mut self, b: &[u8]) {
+            self.0.extend_from_slice(b);
+        }
+    }
+    let mut b0 = Buf(std::vec::Vec::new());
+    let mut b1 = Buf(std::vec::Vec::new());
+    let s0 = Settings { lpm: 0, ..Settings::DEFAULT };
+    let s1 = Settings { lpm: 1, ..Settings::DEFAULT };
+    s0.save(&mut b0);
+    s1.save(&mut b1);
+    assert_eq!(b0.0.len(), b1.0.len());
+    let diffs: std::vec::Vec<usize> = (0..b0.0.len()).filter(|&i| b0.0[i] != b1.0[i]).collect();
+    assert_eq!(diffs, [306], "hiram_remote.py / web-host.js expect Settings.lpm at byte offset 306");
 }
 
 #[test]

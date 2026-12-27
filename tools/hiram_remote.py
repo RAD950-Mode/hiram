@@ -1603,6 +1603,19 @@ class RadioBackend:
                         radio_clock = kv["clock"]
                     if kv.get("gps"):
                         radio_gps = kv["gps"]
+                    if "battery" in kv:
+                        try:
+                            b_val = int(kv["battery"])
+                            if 0 <= b_val <= 100:
+                                state["battery"] = b_val
+                        except ValueError:
+                            pass
+                    if "lpm" in kv:
+                        state["lpm"] = kv["lpm"] not in ("0", "false", "off", "")
+                    if "low" in kv:
+                        state["batt_low"] = kv["low"] not in ("0", "false", "off", "")
+                    if "cutoff" in kv:
+                        state["batt_cutoff"] = kv["cutoff"] not in ("0", "false", "off", "")
                 elif line.startswith("hints "):
                     if '"MENU" "Edit"' in line or '"V/M" "Func"' in line:
                         cw_mem_mode = True
@@ -3801,6 +3814,16 @@ class RadioBackend:
                 "cmd": cmd,
                 "message": f"TX {mode_name.upper()} @ {freq / 1e6:.6f} MHz ({'Flea 0V' if flea else f'Pwr {power}'})",
             }
+
+        if cmd == "lpm_off":
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "[DEMO] Low Power Mode turned Off."}
+            rec = bytearray(self.link.read(self.fl.SETTINGS, 0))
+            if len(rec) <= 306:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unexpected settings record size ({len(rec)} B)."}
+            rec[306] = 0
+            self.link.write(self.fl.SETTINGS, 0, bytes(rec))
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": "Low Power Mode set to Off (HF RX restored)."}
 
         if cmd == "rad950_pwr":
             raw_pwr = max(0, min(2, int(msg.get("power") or 0)))

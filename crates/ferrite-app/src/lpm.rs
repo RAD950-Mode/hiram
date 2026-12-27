@@ -86,6 +86,8 @@ impl App {
         let (b, below) = (self.batt, self.set.lpm_below);
         let want = match self.set.lpm {
             1 => true,
+            #[cfg(feature = "flavour-hiram")]
+            2 if self.cable_link => false, // Hiram: never auto-enter (or hold) LPM while tethered over USB link
             2 if b == BATT_UNKNOWN => on,
             2 => {
                 if self.lpm & LPM_HOLD != 0 && b >= below.saturating_add(if const { FIXED_SUPPLY } { AUTO_REARM_DV } else { AUTO_REARM }) {

@@ -2308,7 +2308,25 @@ impl App {
         // counter's: ferrite#142), broadcast, HF mode, crossband (two VFOs) or satellite mode (both chips awake, and
         // no GPS: ferrite#133): nothing that keeps a receiver sweeping or listening; menus and editing stay.
         if self.low_power()
-            && matches!(dest, Dest::Scan | Dest::BandScope | Dest::Counter | Dest::ToneSearch | Dest::HfMode | Dest::Crossband | Dest::Satellites)
+            && matches!(
+                dest,
+                Dest::Scan
+                    | Dest::BandScope
+                    | Dest::Counter
+                    | Dest::ToneSearch
+                    | Dest::HfMode
+                    | Dest::Crossband
+                    | Dest::Satellites
+            )
+        {
+            return self.lpm_refuse();
+        }
+        #[cfg(feature = "flavour-hiram")]
+        if self.low_power()
+            && matches!(
+                dest,
+                Dest::Rad950 | Dest::Rtcw | Dest::Rtssb | Dest::RfiHunter | Dest::Phased
+            )
         {
             return self.lpm_refuse();
         }
