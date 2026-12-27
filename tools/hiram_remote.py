@@ -1514,18 +1514,26 @@ class RadioBackend:
         if self.voice_tx_active and self.last_state is not None:
             # Never stall io_lock with ui_text() during live 6 kHz USB Polar Voice TX (512 B = 85 ms ring!)
             return dict(self.last_state)
-        # During an active real-RF FT8 TX slot (0.3..12.2 s), TX-43 holds UART4 silent; skip the guaranteed
-        # 2 s ui_text() timeout so RX resumes immediately when the radio unkeys at 12.64 s.
+        # During an active real-RF FT8 TX slot (0.0..12.35 s on the radio's scheduled TX parity), TX-43 holds
+        # UART4 silent; skip the guaranteed 6.9 s ui_text() retry timeout and emit live TX state immediately,
+        # then resume polling right at 12.35 s so RX state & waterfall return cleanly at the 12.64 s unkey.
         if self.last_state is not None and not self.flea_only:
             ls_r9 = self.last_state.get("rad950") or {}
             ls_ft8 = self.last_state.get("ft8") or {}
-            if ls_r9.get("tx") and str(ls_ft8.get("stage") or "idle") != "idle":
-                slot_now_ms = int((time.time() * 1000) % 15000)
-                if 300 <= slot_now_ms <= 12200:
+            ft8_stg = str(ls_ft8.get("stage") or "idle")
+            if ft8_stg != "idle":
+                now_ms = int(time.time() * 1000)
+                cur_par = (now_ms // 15000) % 2
+                slot_now_ms = now_ms % 15000
+                tx_par = int(ls_ft8.get("parity", 0)) & 1
+                if cur_par == tx_par and slot_now_ms <= 12350:
                     preserved = dict(self.last_state)
-                    f8 = dict(ls_ft8)
-                    f8["slot_ms"] = slot_now_ms
-                    preserved["ft8"] = f8
+                    r9_p = dict(ls_r9)
+                    r9_p["tx"] = 1
+                    preserved["rad950"] = r9_p
+                    f8_p = dict(ls_ft8)
+                    f8_p["slot_ms"] = slot_now_ms
+                    preserved["ft8"] = f8_p
                     return preserved
         raw_lines: list[str] = []
         screen_id = "Unknown"
@@ -2174,6 +2182,11 @@ class RadioBackend:
                     self.radio.press("0")
                 except (Exception, SystemExit):
                     pass
+            if isinstance(self.last_state, dict):
+                if isinstance(self.last_state.get("rad950"), dict):
+                    self.last_state["rad950"]["tx"] = 0
+                if isinstance(self.last_state.get("ft8"), dict):
+                    self.last_state["ft8"]["stage"] = "idle"
             return {"type": "ack", "ok": True, "cmd": cmd, "message": "TX halted."}
 
         if cmd == "audio_enable":
@@ -2930,6 +2943,11 @@ class RadioBackend:
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "Triggered 1.5 s PA-off FT8 Self-Cal"}
             if msg.get("halt"):
                 self.radio.press("0")
+                if isinstance(self.last_state, dict):
+                    if isinstance(self.last_state.get("rad950"), dict):
+                        self.last_state["rad950"]["tx"] = 0
+                    if isinstance(self.last_state.get("ft8"), dict):
+                        self.last_state["ft8"]["stage"] = "idle"
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "FT8 TX Halted"}
             if msg.get("cq"):
                 self.radio.press("1")
