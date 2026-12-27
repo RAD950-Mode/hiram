@@ -474,6 +474,7 @@ impl Ft8State {
             peer_len = de_len;
             peer[..de_len as usize].copy_from_slice(de_s);
             if extra_len == 4
+                && ex_s != b"RR73"
                 && (b'A'..=b'R').contains(&ex_s[0])
                 && (b'A'..=b'R').contains(&ex_s[1])
                 && ex_s[2].is_ascii_digit()
@@ -845,6 +846,8 @@ mod tests {
         let p = pack_standard(b"WP2Z", b"N6RO", b"RR73").unwrap();
         b.on_rx(Decoded { payload: p, audio_hz: 1200, dt_ds: 0, snr_db: -5 }, b"WP2Z");
         assert_eq!(b.stage, Ft8Stage::Send73);
-        assert!(b.pending_log.take().is_some(), "B should log QSO on RR73");
+        let qso = b.pending_log.take().expect("B should log QSO on RR73");
+        assert_ne!(&qso.peer_grid, b"RR73", "RR73 must never overwrite peer_grid");
+        assert_eq!(&qso.peer_grid, b"CM87");
     }
 }

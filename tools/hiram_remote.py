@@ -245,6 +245,55 @@ def post_error_to_cf(base_url: str, session_id: str, mode: str, message: str, st
     threading.Thread(target=_send, daemon=True).start()
 
 
+# Antenna-port calibrated RT-950 Pro CW/carrier TX power by band (Siglent SSA3021X, traces.json tx_power_cal)
+# Index 0=Low, 1=Mid, 2=High -> (watts, dbm)
+RT950_BAND_TX_POWER: dict[str, tuple[tuple[float, float], tuple[float, float], tuple[float, float]]] = {
+    "17m":   ((0.24, 23.8), (0.58, 27.7), (0.84, 29.2)),
+    "15m":   ((0.17, 22.2), (1.05, 30.2), (1.10, 30.4)),
+    "12m":   ((0.16, 22.1), (0.85, 29.3), (1.38, 31.4)),
+    "10m":   ((0.09, 19.5), (1.21, 30.8), (1.34, 31.3)),
+    "6m":    ((0.0006, -2.0), (0.0008, -1.1), (0.0008, -0.7)),
+    "2m":    ((3.95, 36.0), (5.49, 37.4), (5.97, 37.8)),
+    "1.25m": ((0.54, 27.3), (0.54, 27.3), (0.54, 27.3)),
+    "70cm":  ((2.45, 33.9), (4.85, 36.9), (4.92, 36.9)),
+}
+WSPR_DBM_STEPS = [20, 23, 27, 30, 33]
+
+
+def clean_grid(raw: str) -> str:
+    g = str(raw or "").strip().upper()
+    if not g or g in ("----", "RR73", "R73", "RRR", "73"):
+        return ""
+    return g if re.match(r"^[A-R]{2}\d{2}([A-X]{2})?$", g) else ""
+
+
+def lookup_band_tx_power(band_or_hz: Any, pwr_idx: int) -> tuple[float, float] | None:
+    if isinstance(band_or_hz, (int, float)) and band_or_hz > 0:
+        band = band_label_hz(int(band_or_hz)).lower()
+    else:
+        band = str(band_or_hz or "").strip().lower().split()[0] if str(band_or_hz or "").strip() else ""
+    tbl = RT950_BAND_TX_POWER.get(band)
+    if not tbl:
+        return None
+    idx = max(0, min(2, int(pwr_idx)))
+    return tbl[idx]
+
+
+def format_tx_power_label(band_or_hz: Any, pwr_idx: int) -> str:
+    tier = ["Low", "Mid", "High"][max(0, min(2, int(pwr_idx)))]
+    cal = lookup_band_tx_power(band_or_hz, pwr_idx)
+    if not cal:
+        return tier
+    w, dbm = cal
+    w_str = f"{w * 1000:.1f} mW" if w < 0.01 else (f"{round(w * 1000)} mW" if w < 0.1 else f"{w:.2f} W")
+    b = band_label_hz(int(band_or_hz)) if isinstance(band_or_hz, (int, float)) and band_or_hz > 0 else str(band_or_hz or "")
+    return f"{tier} ({w_str} / {dbm:+.1f} dBm{f' on {b}' if b else ''})"
+
+
+def nearest_wspr_dbm_idx(target_dbm: float) -> int:
+    return min(range(len(WSPR_DBM_STEPS)), key=lambda i: abs(WSPR_DBM_STEPS[i] - target_dbm))
+
+
 def band_label_hz(freq_hz: int) -> str:
     if freq_hz <= 0:
         return ""
@@ -1587,7 +1636,7 @@ class RadioBackend:
                             "seq": int(kv.get("seq", "0")),
                             "ts_utc": int(kv.get("ts", "0")) or int(time.time()),
                             "call": peer_c,
-                            "grid": "" if g == "----" else g,
+                            "grid": clean_grid(g),
                             "freq_hz": dial_hz,
                             "band": band_label_hz(dial_hz),
                             "mode": "FT8",
@@ -1967,8 +2016,9 @@ class RadioBackend:
                 sender = toks[1] if toks[0] != "CQ" else (toks[2] if len(toks) >= 3 and len(toks[1]) <= 4 and toks[1].isalpha() else toks[1])
                 if len(sender) >= 3 and any(ch.isdigit() for ch in sender):
                     last_tok = toks[-1]
-                    if re.match(r"^[A-R]{2}\d{2}$", last_tok):
-                        self.call_grid_seen[sender] = last_tok
+                    cg = clean_grid(last_tok)
+                    if cg:
+                        self.call_grid_seen[sender] = cg
                     prev_rx, prev_tx = self.call_snr_seen.get(sender, (None, None))
                     rx_snr = r.get("snr")
                     tx_snr = prev_tx
@@ -1982,11 +2032,14 @@ class RadioBackend:
             qk = f"FLASH|{rq['seq']}|{rq['call']}|{rq['ts_utc']}"
             if qk not in self.seen_auto_qso_keys:
                 self.seen_auto_qso_keys.add(qk)
+                pwr_idx = min(2, max(0, int((state.get("rad950") or {}).get("pwr", 2))))
+                cal_pwr = lookup_band_tx_power(rq.get("band") or rq.get("freq_hz") or state.get("band"), pwr_idx)
                 rq_full = {
                     **rq,
+                    "grid": clean_grid(rq.get("grid", "")) or self.call_grid_seen.get(rq["call"], ""),
                     "my_call": my_c,
-                    "my_grid": str(state.get("grid") or ""),
-                    "tx_pwr_w": [1, 2.5, 5][min(2, max(0, int((state.get("rad950") or {}).get("pwr", 2))))],
+                    "my_grid": clean_grid(str(state.get("grid") or "")),
+                    "tx_pwr_w": cal_pwr[0] if cal_pwr else None,
                 }
                 self.session_auto_qsos.append(rq_full)
 
@@ -2004,18 +2057,20 @@ class RadioBackend:
             if qk not in self.seen_auto_qso_keys:
                 self.seen_auto_qso_keys.add(qk)
                 rx_s, tx_s = self.call_snr_seen.get(qso_peer, (None, None))
+                pwr_idx = min(2, max(0, int(rad_st.get("pwr", 2))))
+                cal_pwr = lookup_band_tx_power(state.get("band") or state.get("freq_hz"), pwr_idx)
                 self.session_auto_qsos.append({
                     "ts_utc": int(time.time()),
                     "call": qso_peer,
-                    "grid": self.call_grid_seen.get(qso_peer, ""),
+                    "grid": clean_grid(self.call_grid_seen.get(qso_peer, "")),
                     "freq_hz": int(state.get("freq_hz") or 0),
                     "band": str(state.get("band") or ""),
                     "mode": "FT8",
                     "rst_sent": f"{rx_s:+d}" if rx_s is not None else "",
                     "rst_rcvd": f"{tx_s:+d}" if tx_s is not None else "",
                     "my_call": my_c,
-                    "my_grid": str(state.get("grid") or ""),
-                    "tx_pwr_w": [1, 2.5, 5][min(2, max(0, int(rad_st.get("pwr", 2))))],
+                    "my_grid": clean_grid(str(state.get("grid") or "")),
+                    "tx_pwr_w": cal_pwr[0] if cal_pwr else None,
                     "source": "auto_ft8",
                 })
         if rad_st:
@@ -3630,13 +3685,16 @@ class RadioBackend:
         if cmd == "rad950_pwr":
             raw_pwr = max(0, min(2, int(msg.get("power") or 0)))
             pwr = 0 if self.flea_only else raw_pwr
-            lbl = ["Low (1 W)", "Mid (2.5 W)", "High (5 W)"][pwr]
+            cur_band = (self.last_state or {}).get("band") or (self.last_state or {}).get("freq_hz")
+            lbl = format_tx_power_label(cur_band, pwr)
             if self.demo:
                 return {"type": "ack", "ok": True, "cmd": cmd, "power": pwr, "message": f"[DEMO] Digital TX Power set to {lbl}"}
             self.link.ok(PHASED_IQ, bytes([20, pwr]))
             if msg.get("sync_wspr_dbm"):
-                dbm = [30, 33, 37][pwr]
-                self.link.ok(PHASED_IQ, bytes([15, 2, dbm & 0xFF]))
+                cal = lookup_band_tx_power(cur_band, pwr)
+                target_dbm = cal[1] if cal else [23.0, 27.0, 30.0][pwr]
+                dbm_idx = nearest_wspr_dbm_idx(target_dbm)
+                self.link.ok(PHASED_IQ, bytes([15, 3, dbm_idx]))
             return {"type": "ack", "ok": True, "cmd": cmd, "power": pwr, "message": f"TX Power set to {lbl}"}
 
         if cmd == "rad950_bw":
