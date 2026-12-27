@@ -1766,11 +1766,18 @@ class RadioBackend:
             if radio_clock:
                 state["clock"] = radio_clock
             self.ui_timeouts = 0
-            # Periodic USB NTP clock keep-alive (every 10 min, well within 33-min 50 ppm holdover budget)
+            # Periodic USB NTP clock keep-alive (every 10 min, well within 33-min 50 ppm holdover budget).
+            # Never sync while any TX is active (TX-43 holds UART4 silent and would skew the timestamp by seconds!).
+            any_tx_now = bool(
+                self.voice_tx_active
+                or state.get("rad950", {}).get("tx")
+                or state.get("ssb", {}).get("tx")
+                or state.get("cw", {}).get("tx")
+            )
             if (
                 self.auto_usb_clock
                 and not self.in_transition
-                and not self.voice_tx_active
+                and not any_tx_now
                 and radio_gps != "fix"
                 and not state.get("rad950", {}).get("wwv_on")
                 and (self.last_usb_clock_sync == 0.0 or (time.monotonic() - self.last_usb_clock_sync) >= 600.0)
