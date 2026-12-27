@@ -1781,6 +1781,16 @@ class RadioBackend:
                 except (Exception, SystemExit):
                     pass
         except (Exception, SystemExit) as exc:
+            # TX-43 holds UART4 silent while keyed in real RF; preserve last_state instead of broadcasting a
+            # blank state (which would flicker the browser TX waterfall & mute/unmute audio mid-burst).
+            was_tx = bool(
+                self.voice_tx_active
+                or (self.last_state or {}).get("rad950", {}).get("tx")
+                or (self.last_state or {}).get("ssb", {}).get("tx")
+                or (self.last_state or {}).get("cw", {}).get("tx")
+            )
+            if was_tx and self.last_state and "no answer" in str(exc).lower():
+                return dict(self.last_state)
             raw_lines.append(f"UI read warning: {exc}")
             self.ui_timeouts += 1
             if self.ui_timeouts >= 2 and "no answer" in str(exc).lower():
