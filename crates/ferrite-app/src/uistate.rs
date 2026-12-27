@@ -390,6 +390,16 @@ pub(crate) fn kns(l: &mut Line, keys: &str, vals: &[u32]) {
     }
 }
 
+/// Signed variant of [`kns`]: ` k1=v1 k2=v2 ...` with `i32` values (compact flash footprint).
+#[inline(never)]
+pub(crate) fn kni(l: &mut Line, keys: &str, vals: &[i32]) {
+    for (k, &v) in keys.as_bytes().split(|&c| c == b' ').zip(vals) {
+        l.push(b" ");
+        l.push(k);
+        let _ = uwrite!(l, "={}", v);
+    }
+}
+
 /// `head` then word `i` of the space-separated `words` (an enum's names in one string, not a table of slices).
 #[inline(never)]
 pub(crate) fn kw(l: &mut Line, head: &str, words: &str, i: usize) {
@@ -645,6 +655,9 @@ fn describe<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
             body(app, cx, d);
         } else if matches!(app.screen, Screen::Home) {
             home_lines(app, cx, d);
+        } else {
+            #[cfg(feature = "flavour-hiram")]
+            hiram_body(app, cx, d);
         }
     }
     if let Some(l) = d.ln() {
@@ -700,6 +713,141 @@ fn home_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
     }
     aprs_card_line(app, cx, d);
     aprs_sq_line(app, cx, d);
+}
+
+#[cfg(feature = "flavour-hiram")]
+#[inline(never)]
+fn hiram_body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
+    match app.screen {
+        Screen::Sat(s) => sat_lines(app, cx, &s, d),
+        Screen::Rad950(s) => rad950_lines(app, s, d),
+        Screen::Rfi(_) => {
+            if let Some(h) = app.rfi_host() {
+                if let Some(l) = d.ln() {
+                    let st = match h.state {
+                        crate::rfi::RfiState::Scanning => "scan",
+                        crate::rfi::RfiState::Hunting => "hunt",
+                    };
+                    l.push(b"rfi state=");
+                    l.push(st.as_bytes());
+                    kq(l, "range", h.range.label().as_bytes());
+                    let _ = uwrite!(l, " step={}/{} harm={}x", h.scan_idx, h.scan_len, h.harmonic);
+                    kni(l, "count idx khz rssi pk flr", &[
+                        h.count as i32,
+                        h.idx as i32,
+                        (h.target_freq() / 100) as i32,
+                        h.live_rssi as i32,
+                        h.peak_rssi as i32,
+                        h.floor_dbm as i32,
+                    ]);
+                }
+            }
+        }
+        Screen::Rtcw(_) => {
+            let r = &app.rtcw;
+            if let Some(l) = d.ln() {
+                l.push(b"rtcw");
+                kns(l, "freq10 wpm prac bw500 tx key rx_wpm pitch atten rxdsp notch skim", &[
+                    r.vfo.tx_freq10,
+                    r.keyer.cfg.wpm as u32,
+                    r.keyer.cfg.practice as u32,
+                    r.bw_idx as u32,
+                    r.tx_hold as u32,
+                    r.rf_key_down as u32,
+                    r.meter.wpm_est as u32,
+                    r.pitch_hz as u32,
+                    r.rf_atten_live as u32,
+                    r.rx_dsp as u32,
+                    r.notch_hz as u32,
+                    r.skim_on as u32,
+                ]);
+                kni(l, "tune err corr", &[r.meter.tune_err as i32, r.tune_err_hz as i32, r.rx_corr_hz as i32]);
+            }
+            if r.rx_len > 0 {
+                if let Some(l) = d.ln() {
+                    l.push(b"rx");
+                    kq(l, "text", &r.rx_buf[..r.rx_len as usize]);
+                }
+            }
+            for s in &r.skim {
+                if s.len > 0 {
+                    if let Some(l) = d.ln() {
+                        l.push(b"skim");
+                        kn(l, "hz", s.freq_hz as u32);
+                        kq(l, "text", s.text());
+                    }
+                }
+            }
+        }
+        Screen::Rtssb(_) => {
+            let r = &app.rtssb;
+            if let Some(l) = d.ln() {
+                l.push(b"rtssb");
+                kn(l, "freq10", r.freq10);
+                l.push(if r.lsb { b" sb=LSB" } else { b" sb=USB" });
+                kns(l, "bw cessb pwr mic gate tx atten notch notch_hz agc nr step", &[
+                    r.bw_idx as u32,
+                    r.cessb as u32,
+                    r.tx_power as u32,
+                    r.mic_gain as u32,
+                    r.gate as u32,
+                    r.tx_active as u32,
+                    app.rtcw.rf_atten_live as u32,
+                    r.auto_notch as u32,
+                    app.rtcw.notch_hz as u32,
+                    r.agc as u32,
+                    r.nr as u32,
+                    r.step_hz() as u32,
+                ]);
+                kni(l, "corr shift", &[r.rx_corr_hz as i32, r.shift_hz as i32]);
+            }
+            if let Some(l) = d.ln() {
+                let (kn_v, cp) = r.active_pa_cal();
+                l.push(b"ssbcal");
+                kns(l, "knee cap ap eq dr bl vcal pst vst", &[
+                    kn_v as u32,
+                    cp as u32,
+                    r.voice_cfg.ap_prof as u32,
+                    r.voice_cfg.eq_prof as u32,
+                    r.voice_cfg.drive_prof as u32,
+                    r.voice_cfg.blank_prof as u32,
+                    r.voice_cal_saved as u32,
+                    r.pa_cal_state as u32,
+                    r.voice_state as u32,
+                ]);
+            }
+        }
+        Screen::HiramHub(h) => {
+            if let Some(l) = d.ln() {
+                l.push(b"hiram_hub");
+                kn(l, "sel", h.sel as u32);
+            }
+        }
+        Screen::HiramLab(s) => {
+            if let Some(l) = d.ln() {
+                l.push(b"hiram_lab");
+                kns(l, "page sel agc", &[s.page as u32, s.sel as u32, s.agc as u32]);
+            }
+        }
+        Screen::HiramSat(s) => {
+            if let Some(l) = d.ln() {
+                l.push(if s.role_b { b"hiram_sat role=B" } else { b"hiram_sat role=A" });
+                #[cfg(feature = "hiram-sat-flight")]
+                kns(l, "mode bl_off uart urx uack fsk_seq fsk_peers", &[
+                    s.mode as u32,
+                    s.bl_off as u32,
+                    app.hiram_sat_uart_ok() as u32,
+                    app.sat.comp.uart_rx_cnt as u32,
+                    app.sat.comp.uart_ack_cnt as u32,
+                    app.sat.comp.seq as u32,
+                    app.sat.comp.peers.count() as u32,
+                ]);
+                #[cfg(not(feature = "hiram-sat-flight"))]
+                kns(l, "mode bl_off seq", &[s.mode as u32, s.bl_off as u32, app.sat.comp.seq as u32]);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// What each screen adds: the same values its `render` draws.
@@ -885,155 +1033,17 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
             }
         }
         Screen::Hf(h) => hf_lines(app, cx, h, d),
+        #[cfg(not(feature = "flavour-hiram"))]
         Screen::Sat(s) => sat_lines(app, cx, &s, d),
         #[cfg(feature = "flavour-hiram")]
-        Screen::Rad950(s) => rad950_lines(app, s, d),
-        #[cfg(feature = "flavour-hiram")]
-        Screen::Rfi(_) => {
-            if let Some(h) = app.rfi_host() {
-                if let Some(l) = d.ln() {
-                    let st = match h.state {
-                        crate::rfi::RfiState::Scanning => "scan",
-                        crate::rfi::RfiState::Hunting => "hunt",
-                    };
-                    let _ = ufmt::uwrite!(
-                        l,
-                        "rfi state={} range=\"{}\" step={}/{} count={} idx={} harm={}x khz={} rssi={} pk={} flr={}",
-                        st,
-                        h.range.label(),
-                        h.scan_idx,
-                        h.scan_len,
-                        h.count,
-                        h.idx,
-                        h.harmonic,
-                        h.target_freq() / 100,
-                        h.live_rssi,
-                        h.peak_rssi,
-                        h.floor_dbm
-                    );
-                }
-            }
-        }
-        #[cfg(feature = "flavour-hiram")]
-        Screen::Rtcw(_) => {
-            let r = &app.rtcw;
-            if let Some(l) = d.ln() {
-                let _ = ufmt::uwrite!(
-                    l,
-                    "rtcw freq10={} wpm={} prac={} bw500={} tx={} key={} rx_wpm={} tune={} err={} pitch={} atten={} rxdsp={} notch={} corr={} skim={}",
-                    r.vfo.tx_freq10,
-                    r.keyer.cfg.wpm,
-                    r.keyer.cfg.practice as u8,
-                    r.bw_idx,
-                    r.tx_hold as u8,
-                    r.rf_key_down as u8,
-                    r.meter.wpm_est,
-                    r.meter.tune_err,
-                    r.tune_err_hz,
-                    r.pitch_hz,
-                    r.rf_atten_live,
-                    r.rx_dsp,
-                    r.notch_hz,
-                    r.rx_corr_hz,
-                    r.skim_on as u8
-                );
-            }
-            if r.rx_len > 0 {
-                if let Some(l) = d.ln() {
-                    let txt = core::str::from_utf8(&r.rx_buf[..r.rx_len as usize]).unwrap_or("");
-                    let _ = ufmt::uwrite!(l, "rx text=\"{}\"", txt);
-                }
-            }
-            for s in &r.skim {
-                if s.len > 0 {
-                    if let Some(l) = d.ln() {
-                        let txt = core::str::from_utf8(s.text()).unwrap_or("");
-                        let _ = ufmt::uwrite!(l, "skim hz={} text=\"{}\"", s.freq_hz, txt);
-                    }
-                }
-            }
-        }
-        #[cfg(feature = "flavour-hiram")]
-        Screen::Rtssb(_) => {
-            let r = &app.rtssb;
-            if let Some(l) = d.ln() {
-                let _ = ufmt::uwrite!(
-                    l,
-                    "rtssb freq10={} sb={} bw={} cessb={} pwr={} mic={} gate={} tx={} atten={} notch={} corr={} notch_hz={} shift={} agc={} nr={} step={}",
-                    r.freq10,
-                    if r.lsb { "LSB" } else { "USB" },
-                    r.bw_idx,
-                    r.cessb as u8,
-                    r.tx_power,
-                    r.mic_gain,
-                    r.gate,
-                    r.tx_active as u8,
-                    app.rtcw.rf_atten_live,
-                    r.auto_notch as u8,
-                    r.rx_corr_hz,
-                    app.rtcw.notch_hz,
-                    r.shift_hz,
-                    r.agc as u8,
-                    r.nr as u8,
-                    r.step_hz()
-                );
-            }
-            if let Some(l) = d.ln() {
-                let (kn, cp) = r.active_pa_cal();
-                let _ = ufmt::uwrite!(
-                    l,
-                    "ssbcal knee={} cap={} ap={} eq={} dr={} bl={} vcal={} pst={} vst={}",
-                    kn,
-                    cp,
-                    r.voice_cfg.ap_prof,
-                    r.voice_cfg.eq_prof,
-                    r.voice_cfg.drive_prof,
-                    r.voice_cfg.blank_prof,
-                    r.voice_cal_saved as u8,
-                    r.pa_cal_state,
-                    r.voice_state
-                );
-            }
-        }
-        #[cfg(feature = "flavour-hiram")]
-        Screen::HiramHub(h) => {
-            if let Some(l) = d.ln() {
-                let _ = ufmt::uwrite!(l, "hiram_hub sel={}", h.sel);
-            }
-        }
-        #[cfg(feature = "flavour-hiram")]
-        Screen::HiramLab(s) => {
-            if let Some(l) = d.ln() {
-                let _ = ufmt::uwrite!(l, "hiram_lab page={} sel={} agc={}", s.page, s.sel, s.agc);
-            }
-        }
-        #[cfg(feature = "flavour-hiram")]
-        Screen::HiramSat(s) => {
-            if let Some(l) = d.ln() {
-                #[cfg(feature = "hiram-sat-flight")]
-                let _ = ufmt::uwrite!(
-                    l,
-                    "hiram_sat role={} mode={} bl_off={} uart={} urx={} uack={} fsk_seq={} fsk_peers={}",
-                    if s.role_b { "B" } else { "A" },
-                    s.mode,
-                    s.bl_off as u8,
-                    app.hiram_sat_uart_ok() as u8,
-                    app.sat.comp.uart_rx_cnt,
-                    app.sat.comp.uart_ack_cnt,
-                    app.sat.comp.seq,
-                    app.sat.comp.peers.count()
-                );
-                #[cfg(not(feature = "hiram-sat-flight"))]
-                let _ = ufmt::uwrite!(
-                    l,
-                    "hiram_sat role={} mode={} bl_off={} seq={}",
-                    if s.role_b { "B" } else { "A" },
-                    s.mode,
-                    s.bl_off as u8,
-                    app.sat.comp.seq
-                );
-            }
-        }
+        Screen::Sat(_)
+        | Screen::Rad950(_)
+        | Screen::Rfi(_)
+        | Screen::Rtcw(_)
+        | Screen::Rtssb(_)
+        | Screen::HiramHub(_)
+        | Screen::HiramLab(_)
+        | Screen::HiramSat(_) => hiram_body(app, cx, d),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Sstv(s) => sstv_lines(app, cx, &s, d),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
@@ -1492,30 +1502,27 @@ fn sat_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::sat::SatScr, d
         #[cfg(not(feature = "flavour-hiram"))]
         kns(l, "done all passes alarm picker", &[sh.done as u32, sh.all as u32, sh.rows as u32, app.sat.alarm_lead as u32, s.picker as u32]);
         #[cfg(feature = "flavour-hiram")]
-        {
-            kn(l, "done", sh.done as u32);
-            kn(l, "all", sh.all as u32);
-            kn(l, "passes", sh.rows as u32);
-            kn(l, "alarm", app.sat.alarm_lead as u32);
-            kn(l, "picker", s.picker as u32);
-            kn(l, "min_el", app.min_el() as u32);
-        }
+        kns(l, "done all passes alarm picker min_el", &[sh.done as u32, sh.all as u32, sh.rows as u32, app.sat.alarm_lead as u32, s.picker as u32, app.min_el() as u32]);
     }
     // SAT-22: the satellite's options, as the options pages give theirs
     if s.opt != 0 {
-        for (i, (name, _)) in screens::sat::OPT_ROWS.iter().enumerate() {
-            let mut v = Buf::<16>::new();
-            screens::sat::opt_value(app, s.sat, i as u8 + 1, &mut v);
-            row(d, i as u8 + 1, name.as_bytes(), v.as_bytes(), i as u8 + 1 == s.opt, false, false);
+        if SCREEN_LINES {
+            for (i, (name, _)) in screens::sat::OPT_ROWS.iter().enumerate() {
+                let mut v = Buf::<16>::new();
+                screens::sat::opt_value(app, s.sat, i as u8 + 1, &mut v);
+                row(d, i as u8 + 1, name.as_bytes(), v.as_bytes(), i as u8 + 1 == s.opt, false, false);
+            }
+            row(d, 0, b"Full menu", b">", false, false, false);
         }
-        row(d, 0, b"Full menu", b">", false, false, false);
         return;
     }
     if screens::sat::page_id(s) == "SatList" || screens::sat::page_id(s) == "SatAlarm" {
-        for i in sh.top as usize..(sh.top as usize + 11).min(sh.rows as usize) {
-            let (mut n, mut v) = (Buf::<16>::new(), Buf::<32>::new());
-            if screens::sat::row_text(app, s, i, &mut n, &mut v) {
-                row(d, i as u8 + 1, n.as_bytes(), v.as_bytes(), i == sh.sel as usize, false, false);
+        if SCREEN_LINES {
+            for i in sh.top as usize..(sh.top as usize + 11).min(sh.rows as usize) {
+                let (mut n, mut v) = (Buf::<16>::new(), Buf::<32>::new());
+                if screens::sat::row_text(app, s, i, &mut n, &mut v) {
+                    row(d, i as u8 + 1, n.as_bytes(), v.as_bytes(), i == sh.sel as usize, false, false);
+                }
             }
         }
         #[cfg(feature = "flavour-hiram")]

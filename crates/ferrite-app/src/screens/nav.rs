@@ -560,7 +560,9 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
             app.show_toast(b"Hiram Edition", b"Not in this build", false);
             app.screen
         }
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::ToneSearch => probe::open_tone(app),
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::Counter => probe::open_counter(app),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::Crossband => Screen::Crossband(xb::Crossband { cell: 0 }),
@@ -571,11 +573,11 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         }
         Dest::Squelch => Screen::Squelch(squelch::Squelch { floor: 0 }),
         // Group C: lists and data
-        #[cfg(not(feature = "hiram-sat-flight"))]
+        #[cfg(not(any(feature = "hiram-sat-flight", all(target_os = "none", feature = "flavour-hiram"))))]
         Dest::EventLog => Screen::Log(super::log::Log::new()),
-        #[cfg(not(feature = "hiram-sat-flight"))]
+        #[cfg(not(any(feature = "hiram-sat-flight", all(target_os = "none", feature = "flavour-hiram"))))]
         Dest::Pages => Screen::Log(super::log::Log::pages()), // DEC-22: the log on its pager filter
-        #[cfg(not(feature = "hiram-sat-flight"))]
+        #[cfg(not(any(feature = "hiram-sat-flight", all(target_os = "none", feature = "flavour-hiram"))))]
         Dest::EventDetail => Screen::Log(super::log::Log { detail: true, ..super::log::Log::new() }),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::AprsHeard => Screen::Aprs(super::aprs::Aprs { cur: Default::default(), station: false, call: 0 }),
@@ -639,7 +641,9 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::Sub(g, m) => Screen::Group(super::groups::Group { g, sub: m, row: 0 }),
         Dest::Setup => Screen::Setup(super::setup::Setup::new(false)),
         Dest::ExtendTx => Screen::ExtendTx(super::setup::ExtendTx),
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::Pin if app.locked() => Screen::Pin(super::pin::Pin::unlock()),
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::Pin => Screen::Pin(super::pin::Pin::change(app)), // 0 9 3 3 Change PIN
         Dest::About => Screen::Info(Info { page: Page::About }),
         Dest::Calibration => Screen::Info(Info { page: Page::Calibration }),
@@ -650,6 +654,7 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::EmptyBattery => Screen::Info(Info { page: Page::EmptyBattery }),
         Dest::Mailbox => Screen::Info(Info { page: Page::Mailbox }),
         Dest::FinishUpdate => Screen::Info(Info { page: Page::FinishUpdate }),
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::KeyTest => Screen::KeyTest(super::keytest::KeyTest::new()),
         Dest::PositionEntry => Screen::PosEntry(super::posentry::PosEntry::new()),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
@@ -666,9 +671,21 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::DtmfDialer => Screen::Dtmf(super::dtmf::DtmfPad::dialer()),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::DtmfMemories => Screen::Dtmf(super::dtmf::DtmfPad::memories()),
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::Permit => Screen::Permit(super::permit::Permit { row: 0, col: 0 }),
         #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
-        Dest::AutoReply | Dest::DtmfDialer | Dest::DtmfMemories | Dest::Alert => {
+        Dest::AutoReply
+        | Dest::DtmfDialer
+        | Dest::DtmfMemories
+        | Dest::Alert
+        | Dest::ToneSearch
+        | Dest::Counter
+        | Dest::EventLog
+        | Dest::Pages
+        | Dest::EventDetail
+        | Dest::Pin
+        | Dest::KeyTest
+        | Dest::Permit => {
             app.show_toast(b"Hiram Edition", b"Not in this build", false);
             app.screen
         }
@@ -710,13 +727,15 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::HiramLab => super::lab::open(app),
         #[cfg(feature = "flavour-hiram")]
         Dest::HiramSat => super::hiram_sat::open(app),
+        #[cfg(all(feature = "hiram-sat-flight", not(target_os = "none")))]
+        Dest::EventLog | Dest::Pages | Dest::EventDetail => {
+            app.show_toast(b"HIRAM-SAT", b"Flight build only", false);
+            app.screen
+        }
         #[cfg(feature = "hiram-sat-flight")]
         Dest::RfiHunter
         | Dest::Phased
         | Dest::HiramHub
-        | Dest::EventLog
-        | Dest::Pages
-        | Dest::EventDetail
         | Dest::Contacts
         | Dest::Waypoints
         | Dest::WaypointGo

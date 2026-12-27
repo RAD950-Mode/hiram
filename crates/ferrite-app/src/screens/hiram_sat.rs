@@ -22,6 +22,7 @@ use ufmt::uwrite;
 const TOP_Y: i32 = w::SBAR_H;
 const R_HDR: usize = 1;
 const GOLD: u16 = AMBER;
+#[cfg(feature = "hiram-sat-flight")]
 const GOLD_DIM: u16 = LINE;
 const CYAN: u16 = BLUE;
 
@@ -43,6 +44,7 @@ const MODES: [&[u8]; 4] = [
 ];
 
 /// Exact 23x11 semiprime (253-bit) Arecibo matrix: HIRAM-SAT silhouette + Earth arc + "73".
+#[cfg(feature = "hiram-sat-flight")]
 const ARECIBO: [u32; 11] = [
     0b00000000001010000000000,
     0b00000001111111110000000,
@@ -300,6 +302,25 @@ impl View for HiramSatScr {
 }
 
 impl HiramSatScr {
+    #[cfg(not(feature = "hiram-sat-flight"))]
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn draw_all(self, lcd: &mut impl Gfx, seq: u8, peer_cnt: u8, peer_rssi: i16, _batt: u8, _uart_ok: bool, _u_rx: u16, _u_ack: u16, _u_v: u16, _u_hf: u16, _u_aprs: u16, _sw_idx: u8, _f_state: u8) {
+        let y0 = TOP_Y + 6;
+        lcd.text4(8, y0 + 14, b"HIRAM-SAT", &UI_14, GOLD, BG);
+        lcd.text4(8, y0 + 36, if self.role_b { b"RADIO B TX  435.640" } else { b"RADIO A RX  145.965" }, &UI_12B, if self.role_b { AMBER } else { CYAN }, BG);
+        lcd.text4(8, y0 + 56, MODES[(self.mode as usize) % MODES.len()], &UI_12B, GOLD, BG);
+        let mut b = Buf::<24>::new();
+        if self.role_b {
+            if peer_cnt > 0 { let _ = uwrite!(b, "FSK {}dB ({})", peer_rssi, peer_cnt); } else { b.set(b"FSK LISTEN"); }
+        } else {
+            let _ = uwrite!(b, "FSK TX#{}", seq);
+        }
+        lcd.text4(8, y0 + 76, b.as_bytes(), &UI_12, GREEN, BG);
+        lcd.text4(8, y0 + 96, b"SPKR:OFF  FLIGHT IMG", &UI_12, SUB, BG);
+    }
+
+    #[cfg(feature = "hiram-sat-flight")]
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn draw_all(self, lcd: &mut impl Gfx, seq: u8, peer_cnt: u8, peer_rssi: i16, batt: u8, uart_ok: bool, u_rx: u16, u_ack: u16, u_v: u16, u_hf: u16, u_aprs: u16, sw_idx: u8, f_state: u8) {
@@ -470,6 +491,7 @@ impl HiramSatScr {
     }
 }
 
+#[cfg(feature = "hiram-sat-flight")]
 fn box_outline(lcd: &mut impl Gfx, x: i32, y: i32, w: i32, h: i32, c: u16) {
     lcd.fill(x, y, w, 1, c);
     lcd.fill(x, y + h - 1, w, 1, c);

@@ -300,6 +300,7 @@ macro_rules! each {
             }
             Screen::Edit($s) => $e,
             Screen::Quick($s) => $e,
+            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::QGrid($s) => $e,
             Screen::Advanced($s) => $e,
             Screen::Status($s) => $e,
@@ -317,6 +318,7 @@ macro_rules! each {
             Screen::Scan($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Scope($s) => $e,
+            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Probe($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Crossband($s) => $e,
@@ -324,8 +326,10 @@ macro_rules! each {
             Screen::Group($s) => $e,
             Screen::Setup($s) => $e,
             Screen::ExtendTx($s) => $e,
+            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Pin($s) => $e,
             Screen::Info($s) => $e,
+            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::KeyTest($s) => $e,
             Screen::Link($s) => $e,
             Screen::Hf($s) => $e,
@@ -335,7 +339,7 @@ macro_rules! each {
             Screen::MsgCard($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::Coming($s) => $e,
-            #[cfg(not(feature = "hiram-sat-flight"))]
+            #[cfg(not(any(feature = "hiram-sat-flight", all(target_os = "none", feature = "flavour-hiram"))))]
             Screen::Log($s) => $e,
             Screen::Options($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
@@ -372,6 +376,7 @@ macro_rules! each {
             Screen::SmartBeacon($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Dtmf($s) => $e,
+            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Permit($s) => $e,
             #[cfg(not(feature = "hiram-sat-flight"))]
             Screen::Sat($s) => $e,
@@ -382,7 +387,13 @@ macro_rules! each {
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Fox($s) => $e,
             #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
-            Screen::Sstv(_)
+            Screen::QGrid(_)
+            | Screen::Probe(_)
+            | Screen::Pin(_)
+            | Screen::KeyTest(_)
+            | Screen::Permit(_)
+            | Screen::Log(_)
+            | Screen::Sstv(_)
             | Screen::Acars(_)
             | Screen::Crossband(_)
             | Screen::SameCodes(_)
@@ -420,11 +431,15 @@ macro_rules! each {
             Screen::HiramLab($s) => $e,
             #[cfg(feature = "flavour-hiram")]
             Screen::HiramSat($s) => $e,
+            #[cfg(all(feature = "hiram-sat-flight", not(target_os = "none")))]
+            Screen::Log(_) => {
+                let $s = home::Home;
+                $e
+            }
             #[cfg(feature = "hiram-sat-flight")]
             Screen::Rfi(_)
             | Screen::Phased(_)
             | Screen::HiramHub(_)
-            | Screen::Log(_)
             | Screen::Browse(_)
             | Screen::Zones(_)
             | Screen::ScanLists(_)
