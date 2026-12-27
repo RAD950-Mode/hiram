@@ -39,8 +39,19 @@ static BLERemoteCharacteristic* g_txChar = nullptr;
 static uint8_t g_seq = 1;
 static uint8_t g_img_id = 1;
 static volatile uint32_t g_rad_hits = 0;
+static volatile bool g_cam_trigger = false;
 
 void IRAM_ATTR onRadPulse() { g_rad_hits++; }
+
+// BLE notification callback: if RT-950 Pro forwards a kind=11 capture trigger from Mission Control, snap immediately!
+static void onBleNotify(BLERemoteCharacteristic*, uint8_t* data, size_t len, bool) {
+  for (size_t i = 0; i + 2 < len; i++) {
+    if (data[i] == 0x3E && data[i + 2] == 11) {
+      g_cam_trigger = true;
+      break;
+    }
+  }
+}
 
 // CRC-16/CCITT-FALSE matching Ferrite Link (poly 0x1021, init 0xFFFF)
 static uint16_t crc16_ccitt(const uint8_t* data, size_t len) {
@@ -109,28 +120,46 @@ static int8_t read_tmp117(uint8_t addr, int8_t fallback) {
   return (int8_t)constrain(c, -40, 125);
 }
 
-// Capture a 160x120 JPEG thumbnail from OV2640, reject pitch-black eclipse frames,
-// and emit kind=11 metadata/chunk notifications to the RT-950 Pro.
+// Emit one raw 0x3F HIRAM_SAT_CAM JPEG chunk (up to 64 bytes of JPEG payload per frame)
+static void send_cam_chunk(uint8_t img_id, uint8_t chunk_idx, uint8_t total, uint8_t luma, const uint8_t* jpg, size_t n) {
+  if (!g_txChar || !g_client || !g_client->isConnected() || n > 64) return;
+  uint8_t body[72];
+  body[0] = 0x3F; // msg::HIRAM_SAT_CAM
+  body[1] = g_seq++;
+  body[2] = img_id;
+  body[3] = chunk_idx;
+  body[4] = total;
+  body[5] = luma;
+  memcpy(body + 6, jpg, n);
+  uint16_t crc = crc16_ccitt(body, 6 + n);
+  body[6 + n] = crc & 0xFF;
+  body[7 + n] = crc >> 8;
+  uint8_t wire[78];
+  size_t wn = cobs_encode(body, 8 + n, wire);
+  g_txChar->writeValue(wire, wn, false);
+}
+
+// Capture a real 160x120 JPEG from OV2640, reject pitch-black eclipse frames,
+// and stream every JPEG byte in 64-byte 0x3F COBS+CRC16 chunks over BLE -> RT-950 Pro -> Mission Control!
 static void capture_earth_cam() {
   camera_fb_t* fb = esp_camera_fb_get();
   if (!fb) return;
-  // Estimate average luma from first 128 bytes of frame payload
   uint32_t sum = 0;
   size_t sample_n = fb->len < 128 ? fb->len : 128;
   for (size_t i = 0; i < sample_n; i++) sum += fb->buf[i];
   uint8_t luma = sample_n ? (uint8_t)(sum / sample_n) : 0;
-  uint8_t chunks = (uint8_t)min((size_t)32, (fb->len + 127) / 128);
-  esp_camera_fb_return(fb);
 
-  if (luma < 12) return; // Skip pitch-black eclipse frame to save downlink energy
-
-  uint8_t id = g_img_id++;
-  for (uint8_t c = 0; c < chunks; c++) {
-    // kind=11: [11, 0, img_id, seq, chunk_idx, chunks_total, avg_luma, 73]
-    uint8_t p[8] = {11, 0, id, g_seq, c, chunks, luma, 73};
-    send_hiram_sat_frame(p);
-    delay(40);
+  if (luma >= 12 && fb->len > 0) {
+    uint8_t id = g_img_id++;
+    uint8_t total = (uint8_t)min((size_t)250, (fb->len + 63) / 64);
+    for (uint8_t c = 0; c < total; c++) {
+      size_t off = (size_t)c * 64;
+      size_t n = min((size_t)64, fb->len - off);
+      send_cam_chunk(id, c, total, luma, fb->buf + off, n);
+      delay(25); // ~2.5 KB/s reliable BLE GATT pacing (~1.5 s per 160x120 JPEG)
+    }
   }
+  esp_camera_fb_return(fb);
 }
 
 void setup() {
@@ -177,7 +206,12 @@ void loop() {
         g_client = BLEDevice::createClient();
         if (g_client->connect(&dev)) {
           BLERemoteService* svc = g_client->getService(SVC_UUID);
-          if (svc) g_txChar = svc->getCharacteristic(CHR_UUID);
+          if (svc) {
+            g_txChar = svc->getCharacteristic(CHR_UUID);
+            if (g_txChar && g_txChar->canNotify()) {
+              g_txChar->registerForNotify(onBleNotify);
+            }
+          }
         }
         break;
       }
@@ -198,10 +232,11 @@ void loop() {
     send_sensor(1, 7, (int8_t)min(hits, (uint32_t)127));
   }
 
-  // Capture an Earth-horizon thumbnail every 6th cycle (~60 s)
+  // Capture an Earth-horizon JPEG on Mission Control trigger or every 6th cycle (~60 s)
   static uint8_t cycle = 0;
-  if ((++cycle % 6) == 0) {
+  if (g_cam_trigger || (++cycle % 6) == 0) {
+    g_cam_trigger = false;
     capture_earth_cam();
   }
-  delay(10000);
+  delay(2000);
 }

@@ -125,6 +125,12 @@ pub struct SatCompUi {
     pub uart_peer_role: u8,
     #[cfg(feature = "hiram-sat-flight")]
     pub uart_tx_pend: Option<(u8, [u8; 8])>,
+    #[cfg(feature = "hiram-sat-flight")]
+    pub cam_tx_buf: [u8; 68],
+    #[cfg(feature = "hiram-sat-flight")]
+    pub cam_tx_len: u8,
+    #[cfg(feature = "hiram-sat-flight")]
+    pub cam_tx_seq: u8,
 }
 
 #[cfg(feature = "flavour-hiram")]
@@ -174,6 +180,12 @@ impl SatCompUi {
             uart_peer_role: 0,
             #[cfg(feature = "hiram-sat-flight")]
             uart_tx_pend: None,
+            #[cfg(feature = "hiram-sat-flight")]
+            cam_tx_buf: [0; 68],
+            #[cfg(feature = "hiram-sat-flight")]
+            cam_tx_len: 0,
+            #[cfg(feature = "hiram-sat-flight")]
+            cam_tx_seq: 0,
         }
     }
 }
@@ -823,6 +835,32 @@ impl App {
     #[cfg(feature = "hiram-sat-flight")]
     pub fn hiram_sat_take_uart_tx(&mut self) -> Option<(u8, [u8; 8])> {
         self.sat.comp.uart_tx_pend.take()
+    }
+
+    /// Handle an incoming `0x3F` (`HIRAM_SAT_CAM`) raw JPEG chunk from the BLE XIAO ESP32-S3 Sense:
+    /// updates `CamState` metadata and stages the chunk for zero-copy BLE->USB pass-through to Mission Control.
+    #[cfg(feature = "hiram-sat-flight")]
+    #[inline(never)]
+    pub fn hiram_sat_cam_chunk_rx(&mut self, seq: u8, p: &[u8]) {
+        if p.len() < 4 {
+            return;
+        }
+        self.sat.comp.fc.cam.on_frame(p[0], p[1], p[2], p[3]);
+        let n = p.len().min(68);
+        self.sat.comp.cam_tx_buf[..n].copy_from_slice(&p[..n]);
+        self.sat.comp.cam_tx_len = n as u8;
+        self.sat.comp.cam_tx_seq = seq;
+    }
+
+    /// Take a staged `0x3F` JPEG chunk for immediate emission on the USB cable UART.
+    #[cfg(feature = "hiram-sat-flight")]
+    pub fn hiram_sat_take_cam_tx(&mut self) -> Option<(u8, usize, [u8; 68])> {
+        let len = self.sat.comp.cam_tx_len as usize;
+        if len == 0 {
+            return None;
+        }
+        self.sat.comp.cam_tx_len = 0;
+        Some((self.sat.comp.cam_tx_seq, len, self.sat.comp.cam_tx_buf))
     }
 
     /// Handle an incoming direct UART peer frame (`msg::HIRAM_SAT_PEER`) from the mated radio or Mission Control.

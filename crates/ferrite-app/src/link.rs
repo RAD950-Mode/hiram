@@ -605,7 +605,7 @@ impl Session {
                 }
                 Ok((ty, seq, p0)) => {
                     #[cfg(feature = "hiram-sat-flight")]
-                    let is_hs_peer = ty == msg::HIRAM_SAT_PEER;
+                    let is_hs_peer = ty == msg::HIRAM_SAT_PEER || ty == msg::HIRAM_SAT_CAM;
                     #[cfg(not(feature = "hiram-sat-flight"))]
                     let is_hs_peer = false;
                     let immediate = matches!(ty, msg::KEY | msg::PHASED_IQ) || is_hs_peer
@@ -646,6 +646,13 @@ impl Session {
                 #[cfg(feature = "hiram-sat-flight")]
                 if f.ty == msg::HIRAM_SAT_PEER {
                     app.hiram_sat_uart_rx(f.payload);
+                    self.rn = 0;
+                    self.have = false;
+                    return;
+                }
+                #[cfg(feature = "hiram-sat-flight")]
+                if f.ty == msg::HIRAM_SAT_CAM {
+                    app.hiram_sat_cam_chunk_rx(f.seq, f.payload);
                     self.rn = 0;
                     self.have = false;
                     return;
