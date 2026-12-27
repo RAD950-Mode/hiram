@@ -338,11 +338,13 @@ impl Radio {
         use ferrite_core::sat::companion as sc;
         match cmd {
             sc::CMD_OFF => {
+                let mut clear_sat = false;
                 if let Some(r) = self.sat.as_mut() {
                     let was_fsk = r.comp_fsk_on;
                     r.comp_role = sc::CMD_OFF;
                     r.comp_fsk_on = false;
                     r.comp_rx_len = 0;
+                    clear_sat = r.down == ferrite_core::msg::SAT_IDLE;
                     if was_fsk {
                         let c = Sel::rx(sc::SYNC_FREQ).chip();
                         if self.has(c) {
@@ -350,24 +352,29 @@ impl Radio {
                         }
                     }
                 }
-                if self.path.keyed().is_none() {
+                if clear_sat {
+                    self.sat = None;
+                } else if self.path.keyed().is_none() {
                     self.sat_tune().await;
                 }
             }
             sc::CMD_FDX_RX => {
-                if let Some(r) = self.sat.as_mut() {
-                    let was_fsk = r.comp_fsk_on;
-                    r.comp_role = sc::CMD_FDX_RX;
-                    r.comp_fsk_on = false;
-                    r.comp_rx_len = 0;
-                    if was_fsk {
-                        let c = Sel::rx(sc::SYNC_FREQ).chip();
-                        if self.has(c) {
-                            self.chip(c).fsk_off();
-                        }
+                let mut sr = self.sat.unwrap_or_else(sat_run_default);
+                if sr.down == 0 {
+                    sr.down = ferrite_core::msg::SAT_IDLE;
+                }
+                let was_fsk = sr.comp_fsk_on;
+                sr.comp_role = sc::CMD_FDX_RX;
+                sr.comp_fsk_on = false;
+                sr.comp_rx_len = 0;
+                self.sat = Some(sr);
+                if was_fsk {
+                    let c = Sel::rx(sc::SYNC_FREQ).chip();
+                    if self.has(c) {
+                        self.chip(c).fsk_off();
                     }
                 }
-                if self.path.keyed().is_none() {
+                if self.path.keyed().is_none() && sr.down != ferrite_core::msg::SAT_IDLE {
                     self.sat_tune().await;
                 }
             }
