@@ -1789,18 +1789,30 @@ class RadioBackend:
                     pass
         except (Exception, SystemExit) as exc:
             # TX-43 holds UART4 silent while keyed in real RF; preserve last_state instead of broadcasting a
-            # blank state (which would flicker the browser TX waterfall & mute/unmute audio mid-burst).
+            # blank "Unknown" state (which would yank the browser to Hub, flicker TX waterfall & mute audio).
+            last_st = self.last_state or {}
+            last_ft8_stg = str((last_st.get("ft8") or {}).get("stage") or "idle")
             was_tx = bool(
                 self.voice_tx_active
-                or (self.last_state or {}).get("rad950", {}).get("tx")
-                or (self.last_state or {}).get("ssb", {}).get("tx")
-                or (self.last_state or {}).get("cw", {}).get("tx")
+                or (last_st.get("rad950") or {}).get("tx")
+                or (last_st.get("ssb") or {}).get("tx")
+                or (last_st.get("cw") or {}).get("tx")
+                or last_ft8_stg != "idle"
+                or (last_st.get("wspr") or {}).get("bcn")
             )
-            if was_tx and self.last_state and "no answer" in str(exc).lower():
-                return dict(self.last_state)
+            is_no_answer = "no answer" in str(exc).lower()
+            if was_tx and self.last_state and is_no_answer:
+                preserved = dict(self.last_state)
+                if isinstance(preserved.get("rad950"), dict) and (last_ft8_stg != "idle" or (last_st.get("wspr") or {}).get("bcn")):
+                    r9 = dict(preserved["rad950"])
+                    r9["tx"] = 1
+                    preserved["rad950"] = r9
+                return preserved
             raw_lines.append(f"UI read warning: {exc}")
             self.ui_timeouts += 1
-            if self.ui_timeouts >= 2 and "no answer" in str(exc).lower():
+            if is_no_answer and self.last_state and self.ui_timeouts < 3:
+                return dict(self.last_state)
+            if self.ui_timeouts >= 2 and is_no_answer:
                 with self.io_lock:
                     if self._recover_usb_baud_locked():
                         self.ui_timeouts = 0
@@ -2698,8 +2710,9 @@ class RadioBackend:
                 return {"type": "ack", "ok": False, "cmd": cmd, "error": "FT8 TX disabled (RX-only mode)."}
             if self.demo:
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "[DEMO] FT8 updated"}
-            if "tx_hz" in msg:
-                hz = max(400, min(1900, round(int(msg["tx_hz"]) / 50) * 50))
+            if "tx_hz" in msg or "hz" in msg:
+                raw_hz = msg["tx_hz"] if "tx_hz" in msg else msg["hz"]
+                hz = max(400, min(1900, round(int(raw_hz) / 50) * 50))
                 ans = self.link.ok(PHASED_IQ, struct.pack("<BBH", 14, 0, hz))
                 got = struct.unpack("<H", ans[:2])[0] if len(ans) >= 2 else hz
                 return {"type": "ack", "ok": True, "cmd": cmd, "tx_hz": got, "message": f"FT8 TX Offset → {got} Hz"}
