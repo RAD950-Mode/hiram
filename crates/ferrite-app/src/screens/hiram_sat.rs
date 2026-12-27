@@ -67,10 +67,23 @@ pub struct HiramSatScr {
     pub bl_off: bool,
 }
 
+/// Persistent build-time role identity (`HIRAM_SAT_ROLE=B` boots autonomously as Radio B after brownouts).
+#[cfg(feature = "hiram-sat-flight")]
+pub const DEFAULT_ROLE_B: bool = match option_env!("HIRAM_SAT_ROLE") {
+    Some(s) => matches!(s.as_bytes(), b"B" | b"b" | b"1"),
+    None => false,
+};
+#[cfg(not(feature = "hiram-sat-flight"))]
+pub const DEFAULT_ROLE_B: bool = false;
+
 pub fn open(app: &mut App) -> Screen {
     app.out.push(RadioCmd::HfSpeaker(false));
-    app.sat_comp_set_role(CompanionRole::FdxRx);
-    Screen::HiramSat(HiramSatScr { role_b: false, mode: 0, bl_off: false })
+    app.sat_comp_set_role(if DEFAULT_ROLE_B {
+        CompanionRole::FdxTx
+    } else {
+        CompanionRole::FdxRx
+    });
+    Screen::HiramSat(HiramSatScr { role_b: DEFAULT_ROLE_B, mode: 0, bl_off: false })
 }
 
 impl View for HiramSatScr {
@@ -95,6 +108,11 @@ impl View for HiramSatScr {
                 } else {
                     CompanionRole::FdxRx
                 });
+                #[cfg(feature = "hiram-sat-flight")]
+                {
+                    app.sat.comp.uart_tx_pend = None;
+                    app.sat.comp.uart_tx_at = 0;
+                }
                 app.screen = Screen::HiramSat(self);
             }
             Key::Digit(2) | Key::Up | Key::Down => {

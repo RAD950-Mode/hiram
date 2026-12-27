@@ -1203,7 +1203,16 @@ fn hiram_sat_mode_fsk_speaker_mute_and_bl_off() {
     assert!(c0.contains(&RadioCmd::SatComp(CMD_FDX_RX)), "Radio A arms FSK master");
     t.render(&mut fb);
 
-    // Fire FSK burst with '*'
+    // Fire FSK burst with '*': in flight profile, boots fail-safe Inhibited (must block RF until Nominal + fresh temp).
+    #[cfg(feature = "hiram-sat-flight")]
+    {
+        t.tap(Key::Star);
+        assert!(!t.cmds().contains(&RadioCmd::SatComp(CMD_BURST_NOW)), "flight build must block RF on cold boot");
+        t.app.hiram_sat_uart_rx(&[10, 0, 1, 1, 1, 26, 0, 73]); // valid PA temp 26C
+        t.app.sat.comp.fc.limits.rf_inhibit = false;
+        t.app.sat.comp.fc.state = ferrite_core::hiram_sat::FlightState::Nominal;
+        t.cmds();
+    }
     t.tap(Key::Star);
     let c1 = t.cmds();
     assert!(c1.contains(&RadioCmd::SatComp(CMD_BURST_NOW)), "c1={:?} role={:?} screen={:?}", c1, t.app.sat.comp.role, t.app.screen());
@@ -1263,9 +1272,13 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     a.app.hiram_sat_uart_rx(&ack);
     assert_eq!(a.app.sat.comp.uart_ack_cnt, 1);
 
-    // 3. Simulate UART wire cut (> 2.5 s silence) -> automatic FSK failover!
+    // 3. Simulate UART wire cut (> 2.5 s silence) -> BLE kind=10 sensor must NOT mask UART timeout -> automatic FSK failover!
     a.wait(3000);
-    assert!(!a.app.hiram_sat_uart_ok());
+    a.app.hiram_sat_uart_rx(&[10, 0, 1, 77, 1, 28, 0, 73]); // BLE PA temp 28C (valid, fresh)
+    assert!(!a.app.hiram_sat_uart_ok(), "BLE sensor traffic must NOT refresh companion UART freshness");
+    // Enable Nominal on A so FSK failover TX is permitted (boots fail-safe inhibited!)
+    a.app.sat.comp.fc.limits.rf_inhibit = false;
+    a.app.sat.comp.fc.state = ferrite_core::hiram_sat::FlightState::Nominal;
     a.cmds();
     a.tap(Key::Star);
     assert!(a.cmds().contains(&RadioCmd::SatComp(CMD_BURST_NOW)), "must fail over to FSK when UART cut");
@@ -1311,7 +1324,8 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     assert_eq!(b.app.sat.comp.fc.hf.snr[7], 11);
     assert!(a.cmds().iter().any(|c| matches!(c, RadioCmd::Hf { on: false, .. })), "SI4732 powered down after sweep");
 
-    // 7. Key '4' fires Voice Relay / Parrot trigger (kind=4) over UART -> B counts, beeps & ACKs.
+    // 7. Deliver B's 1 Hz heartbeat after the 3.6 s HF sweep, then Key '4' fires Voice Relay / Parrot trigger (kind=4) over UART -> B counts, beeps & ACKs.
+    a.app.hiram_sat_uart_rx(&hb_b);
     a.tap(Key::Digit(4));
     let (_, vc) = a.app.hiram_sat_take_uart_tx().expect("A staged UART Voice Parrot frame");
     assert_eq!(vc[0], 4);
@@ -1341,21 +1355,24 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     let (_, ack_vp) = b.app.hiram_sat_take_uart_tx().expect("B staged voice ACK");
     assert_eq!(ack_vp[0], 3);
 
-    // 10. Key '7' triggers Orbital Hiram Lab 3x ModScope (kind=8) -> B invokes RadioCmd::HiramLab(3), records lab run & returns kind=8 result (no ping-pong!).
+    // 10. Key '7' triggers Orbital Hiram Lab 3x ModScope (kind=8) -> B invokes RadioCmd::HiramLab(3) & reports PENDING (p[4]=2, zero fabricated values, no ping-pong!).
     b.cmds();
     a.tap(Key::Digit(7));
     let (_, lb) = a.app.hiram_sat_take_uart_tx().expect("A staged Orbital Lab frame");
     assert_eq!(lb[0], 8);
     b.app.hiram_sat_uart_rx(&lb);
     assert!(b.cmds().contains(&RadioCmd::HiramLab(3)), "kind=8 must invoke real RadioCmd::HiramLab");
-    assert_eq!(b.app.sat.comp.fc.lab.runs, 1);
-    let (_, lb_res) = b.app.hiram_sat_take_uart_tx().expect("B staged Orbital Lab result");
+    assert!(!b.app.sat.comp.fc.lab.valid, "must NOT fabricate lab measurements before hardware completes");
+    let (_, lb_res) = b.app.hiram_sat_take_uart_tx().expect("B staged Orbital Lab PENDING frame");
     assert_eq!(lb_res[0], 8);
-    assert_eq!(lb_res[4], 1);
+    assert_eq!(lb_res[4], 2);
     a.app.hiram_sat_uart_rx(&lb_res);
     assert!(a.app.hiram_sat_take_uart_tx().is_none(), "kind=8 reply must not ping-pong");
 
-    // 10b. Zero-wire Flea-FM bridge (kind=12) emits real 0V PA SubHzTx(flea_only) & Topside HF FT8 grid (kind=13) logs CM87!
+    // 10b. Zero-wire Flea-FM bridge (kind=12) requires Nominal + fresh PA temp; emits real 0V PA SubHzTx(flea_only) & Topside HF FT8 grid (kind=13) logs CM87!
+    b.app.sat.comp.fc.limits.rf_inhibit = false;
+    b.app.sat.comp.fc.state = ferrite_core::hiram_sat::FlightState::Nominal;
+    b.app.hiram_sat_uart_rx(&[10, 0, 1, 98, 1, 30, 0, 73]); // valid fresh PA temp 30C
     b.cmds();
     b.app.hiram_sat_uart_rx(&[12, 0, 0, 105, 0, 0, 0, 73]);
     assert!(b.app.sat.comp.fc.voice.flea_bridge_on);
@@ -1372,13 +1389,17 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     b.wait(2_100);
     assert_eq!(b.app.sat.comp.fc.voice.parrot, ferrite_core::hiram_sat::ParrotState::Idle);
 
-    // 11. BLE Sensor records (kind=10, q=1..7) & Earth-Cam (kind=11) update telemetry without granting PTT; RF Inhibit (key '8') blocks FSK TX!
+    // 11. BLE Sensor records (kind=10, q=1..7) & Earth-Cam (kind=11, 0x3F) update telemetry without granting PTT; RF Inhibit (key '8') blocks FSK TX!
     b.app.hiram_sat_uart_rx(&[10, 0, 1, 99, 1, 34, 0, 73]);  // PA temp 34 C
     b.app.hiram_sat_uart_rx(&[10, 0, 1, 100, 3, 160, 0, 73]); // Sun lux
     b.app.hiram_sat_uart_rx(&[10, 0, 1, 101, 5, 8, 0, 73]);   // IMU spin 8 deg/s
     b.app.hiram_sat_uart_rx(&[10, 0, 1, 102, 6, 47, 0, 73]);  // Mag 47 uT
     b.app.hiram_sat_uart_rx(&[10, 0, 1, 103, 7, 2, 0, 73]);   // 2 radiation hits
     b.app.hiram_sat_uart_rx(&[11, 0, 1, 104, 0, 1, 148, 73]); // Earth-Cam snap #1 complete
+    // kind=11 with p[4]==0xFF forwards BLE trigger!
+    b.app.hiram_sat_uart_rx(&[11, 0, 1, 105, 0xFF, 0, 0, 73]);
+    let (_, trig) = b.app.hiram_sat_take_uart_tx().expect("forwarded kind=11 BLE trigger");
+    assert_eq!((trig[0], trig[4]), (11, 0xFF));
     // 0x3F raw JPEG chunk pass-through (BLE -> USB relay)
     b.app.hiram_sat_cam_chunk_rx(7, &[2, 0, 1, 150, 0xFF, 0xD8, 0xFF, 0xD9]);
     let (cseq, clen, cbuf) = b.app.hiram_sat_take_cam_tx().expect("staged 0x3F JPEG chunk");
@@ -1390,9 +1411,9 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     assert_eq!(b.app.sat.comp.fc.sensors.mag_ut, 47);
     assert_eq!(b.app.sat.comp.fc.sensors.rad_cnt, 2);
     a.tap(Key::Digit(8)); // RF Inhibit ON
-    assert!(!a.app.sat.comp.fc.can_tx(80));
+    assert!(!a.app.sat.comp.fc.can_tx(80, a.app.now));
     a.tap(Key::Digit(8)); // RF Inhibit OFF
-    assert!(a.app.sat.comp.fc.can_tx(80));
+    assert!(a.app.sat.comp.fc.can_tx(80, a.app.now));
 
     // 12. Key '9' arms bounded Level 2 ExpVM (#17) -> executes ops & auto-reverts state to Nominal!
     a.tap(Key::Digit(9));
@@ -1404,26 +1425,36 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     assert_eq!(a.app.sat.comp.fc.vm.completed, 1);
     assert_eq!(a.app.sat.comp.fc.state, ferrite_core::hiram_sat::FlightState::Nominal);
 
-    // 12b. Privileged kind=9 command enforces HMAC-SHA256 + monotonic replay protection!
+    // 12b. Privileged kind=9 command enforces HMAC-SHA256, monotonic replay & rejects unknown subcommands!
     let forged = [9u8, 0, 17, 5, 1, 0x00, 0x00, 73]; // bad MAC -> must be REJECTED (0xC0)
     b.app.hiram_sat_uart_rx(&forged);
-    assert!(!b.app.sat.comp.fc.limits.rf_inhibit, "forged kind=9 must NOT toggle RF Inhibit");
+    assert!(!b.app.sat.comp.fc.limits.rf_inhibit, "forged kind=9 must NOT enable RF Inhibit");
     let (_, rej) = b.app.hiram_sat_take_uart_tx().expect("rejected status frame");
     assert_eq!(rej[0], 9);
     assert_eq!(rej[4] & 0xC0, 0xC0, "bit 6+7 set on auth rejection");
 
-    let mut valid = [9u8, 0, 17, 5, 1, 0, 0, 73];
+    let mut valid = [9u8, 0, 17, 5, 1, 0, 0, 73]; // explicit subcmd 1 = INHIBIT ON
     let mac = ferrite_core::hiram_sat::auth_mac16(&valid[..5]).to_le_bytes();
     valid[5] = mac[0];
     valid[6] = mac[1];
+    b.cmds();
     b.app.hiram_sat_uart_rx(&valid);
-    assert!(b.app.sat.comp.fc.limits.rf_inhibit, "valid HMAC-SHA256 kind=9 must toggle RF Inhibit");
+    assert!(b.app.sat.comp.fc.limits.rf_inhibit, "valid HMAC-SHA256 kind=9 subcmd=1 must enable RF Inhibit");
+    assert!(b.cmds().iter().any(|c| matches!(c, RadioCmd::SubHzTx { freq: 0, .. })), "RF Inhibit must immediately kill RF");
     let _ = b.app.hiram_sat_take_uart_tx();
     // Exact replay of `valid` must be REJECTED!
     b.app.hiram_sat_uart_rx(&valid);
-    assert!(b.app.sat.comp.fc.limits.rf_inhibit, "replayed kind=9 must NOT toggle RF Inhibit back");
     let (_, rej2) = b.app.hiram_sat_take_uart_tx().expect("replay rejection frame");
     assert_eq!(rej2[4] & 0xC0, 0xC0);
+    // Unknown subcommand (e.g. 99) with valid MAC must STILL be REJECTED and NEVER clear rf_inhibit!
+    let mut unk = [9u8, 0, 17, 6, 99, 0, 0, 73];
+    let umac = ferrite_core::hiram_sat::auth_mac16(&unk[..5]).to_le_bytes();
+    unk[5] = umac[0];
+    unk[6] = umac[1];
+    b.app.hiram_sat_uart_rx(&unk);
+    assert!(b.app.sat.comp.fc.limits.rf_inhibit, "unknown kind=9 subcmd must NEVER clear RF Inhibit");
+    let (_, rej3) = b.app.hiram_sat_take_uart_tx().expect("unknown subcmd rejection");
+    assert_eq!(rej3[4] & 0xC0, 0xC0);
 
     // 13. Render both screens cleanly after all flight computer state transitions.
     let mut fb = FrameBuffer::new();

@@ -11,7 +11,7 @@
 pub const HF_IRIS_KHZ: [u16; 8] = [3_550, 5_357, 7_074, 10_136, 14_074, 18_100, 21_074, 28_074];
 
 /// Spacecraft operational states (HIRAM-SAT.md "Spacecraft operations and qualification").
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum FlightState {
     /// Launch / RF-silent: all payload transmitters & autonomous BLE physically inhibited.
@@ -19,7 +19,6 @@ pub enum FlightState {
     /// Post-deployment checkout: brief beacons & single-radio thermal/current inspection.
     Commissioning = 1,
     /// Full nominal orbital operations (bounded duty/thermal/battery limits).
-    #[default]
     Nominal = 2,
     /// Single-radio or UART-open fallback: surviving path only (Voice Parrot / FSK).
     Degraded = 3,
@@ -27,6 +26,12 @@ pub enum FlightState {
     Experiment = 4,
     /// Safe / end-of-mission: all payload RF silent, retries disabled.
     Safe = 5,
+}
+
+impl Default for FlightState {
+    fn default() -> Self {
+        Self::Inhibited
+    }
 }
 
 impl FlightState {
@@ -83,12 +88,19 @@ impl SafetyLimits {
             min_batt_pct: 20,
             max_temp_c: 60,
             max_duty_s: 60,
-            rf_inhibit: false,
+            rf_inhibit: true, // Fail-safe: boot RF-inhibited until explicitly enabled!
         }
     }
 
-    pub const fn can_tx(&self, state: FlightState, batt_pct: u8, temp_c: i8, duty_s: u16) -> bool {
-        if self.rf_inhibit || !state.tx_allowed() {
+    pub const fn can_tx(
+        &self,
+        state: FlightState,
+        batt_pct: u8,
+        temp_valid: bool,
+        temp_c: i8,
+        duty_s: u16,
+    ) -> bool {
+        if self.rf_inhibit || !state.tx_allowed() || !temp_valid {
             return false;
         }
         // batt_pct == 255 means external bench/spacecraft bus supply (always OK).
@@ -272,6 +284,8 @@ pub struct SensorRing {
     pub items: [SensorRecord; 2],
     pub head: u8,
     pub count: u16,
+    pub temp_valid: bool,
+    pub temp_at_ms: u32,
     pub last_temp_c: i8,
     pub spine_temp_c: i8,
     pub sun_lux_d10: u8,
@@ -279,6 +293,7 @@ pub struct SensorRing {
     pub spin_dps: u8,
     pub mag_ut: u8,
     pub rad_cnt: u16,
+    pub fault_mask: u8,
 }
 
 impl Default for SensorRing {
@@ -293,23 +308,42 @@ impl SensorRing {
             items: [SensorRecord { node_id: 0, seq: 0, quantity: 0, value: 0, rx_ms: 0 }; 2],
             head: 0,
             count: 0,
-            last_temp_c: 24,
-            spine_temp_c: 22,
+            temp_valid: false,
+            temp_at_ms: 0,
+            last_temp_c: i8::MIN,
+            spine_temp_c: i8::MIN,
             sun_lux_d10: 0,
-            bus_v_d10: 74, // 7.4 V nominal 2S rail
+            bus_v_d10: 0,
             spin_dps: 0,
-            mag_ut: 45,
+            mag_ut: 0,
             rad_cnt: 0,
+            fault_mask: 0,
         }
     }
 
-    pub fn record(&mut self, node_id: u8, seq: u8, quantity: u8, value: i16, now_ms: u32) {
+    pub fn record(&mut self, node_id: u8, seq: u8, quantity: u8, value: i16, valid: bool, now_ms: u32) {
         let idx = (self.head as usize) & 1;
         self.items[idx] = SensorRecord { node_id, seq, quantity, value, rx_ms: now_ms };
         self.head = self.head.wrapping_add(1) & 1;
         self.count = self.count.wrapping_add(1);
+        if !valid {
+            if quantity >= 1 && quantity <= 7 {
+                self.fault_mask |= 1 << (quantity - 1);
+            }
+            if quantity == 1 {
+                self.temp_valid = false;
+            }
+            return;
+        }
+        if quantity >= 1 && quantity <= 7 {
+            self.fault_mask &= !(1 << (quantity - 1));
+        }
         match quantity {
-            1 => self.last_temp_c = value.clamp(-40, 125) as i8,
+            1 => {
+                self.last_temp_c = value.clamp(-40, 125) as i8;
+                self.temp_valid = true;
+                self.temp_at_ms = now_ms.max(1);
+            }
             2 => self.spine_temp_c = value.clamp(-40, 125) as i8,
             3 => self.sun_lux_d10 = value.clamp(0, 255) as u8,
             4 => self.bus_v_d10 = value.clamp(0, 255) as u8,
@@ -318,6 +352,11 @@ impl SensorRing {
             7 => self.rad_cnt = self.rad_cnt.wrapping_add(value.max(1) as u16),
             _ => {}
         }
+    }
+
+    /// True only when a real PA temperature reading was received within the last 60 seconds.
+    pub const fn temp_fresh(&self, now_ms: u32) -> bool {
+        self.temp_valid && self.temp_at_ms != 0 && now_ms.wrapping_sub(self.temp_at_ms) < 60_000
     }
 }
 
@@ -359,11 +398,14 @@ pub struct GridSpot {
     pub mode: u8, // 0=FT8, 1=WSPR
 }
 
-/// Topside HF Iris (f0F2) analyzer + 4-slot FT8/WSPR grid logger.
+/// Topside HF Iris breakthrough analyzer + 4-slot FT8/WSPR grid logger.
 #[derive(Copy, Clone, Debug)]
 pub struct HfIrisLog {
     pub rssi: [i8; 8],
     pub snr: [u8; 8],
+    /// Bitmask of bands (0..8) with actual measured hardware readings.
+    pub valid_mask: u8,
+    /// Lowest band (tenths of MHz) exceeding breakthrough threshold, or 0 if unmeasured/none.
     pub f0f2_tenths_mhz: u8,
     pub spots: [GridSpot; 4],
     pub spot_head: u8,
@@ -381,32 +423,32 @@ impl HfIrisLog {
         Self {
             rssi: [-127; 8],
             snr: [0; 8],
-            f0f2_tenths_mhz: 70, // 7.0 MHz default estimate
+            valid_mask: 0,
+            f0f2_tenths_mhz: 0, // 0 = unmeasured (never fabricate a default frequency)
             spots: [GridSpot { grid: [0; 4], band_mhz: 0, snr_db: 0, mode: 0 }; 4],
             spot_head: 0,
             spot_count: 0,
         }
     }
 
-    /// Update one band reading and re-estimate the ionospheric f0F2 cutoff frequency.
-    /// Below f0F2, Earth signals are reflected back down (quiet topside); above f0F2, terrestrial signals punch through.
+    /// Update one band reading and recompute the topside HF breakthrough index (0 = none/unmeasured).
     pub fn update_band(&mut self, idx: usize, rssi: i8, snr: u8) {
         if idx < 8 {
             self.rssi[idx] = rssi;
             self.snr[idx] = snr;
+            self.valid_mask |= 1 << idx;
             self.recompute_f0f2();
         }
     }
 
     pub fn recompute_f0f2(&mut self) {
-        // Find lowest band where topside RSSI exceeds -112 dBm (terrestrial breakthrough above cutoff).
         for i in 0..8 {
-            if self.rssi[i] > -112 {
+            if (self.valid_mask & (1 << i)) != 0 && self.rssi[i] > -112 {
                 self.f0f2_tenths_mhz = (HF_IRIS_KHZ[i] / 100).clamp(30, 255) as u8;
                 return;
             }
         }
-        self.f0f2_tenths_mhz = 140; // 14.0 MHz if all lower bands are shielded
+        self.f0f2_tenths_mhz = 0; // No band exceeded breakthrough threshold
     }
 
     pub fn log_grid(&mut self, grid: [u8; 4], band_mhz: u8, snr_db: i8, mode: u8) {
@@ -420,9 +462,10 @@ impl HfIrisLog {
 /// Orbital Hiram RF Lab measurement summary & RAM-only cross-radio calibration (auto-reverts on timeout).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct OrbitalLabState {
+    pub valid: bool,
     pub coupling_notch_khz: u32,
     pub coupling_depth_db: i8,
-    pub modscope_ratio_x100: u16, // 300 = exact 3.00x harmonic magnification
+    pub modscope_ratio_x100: u16,
     pub runs: u16,
     /// RAM-only cross-radio calibration (never written to factory flash!).
     pub cal_gain_q8: u16, // 256 = 1.000x unity
@@ -439,9 +482,10 @@ impl Default for OrbitalLabState {
 impl OrbitalLabState {
     pub const fn new() -> Self {
         Self {
-            coupling_notch_khz: 443_500,
-            coupling_depth_db: -28,
-            modscope_ratio_x100: 300,
+            valid: false,
+            coupling_notch_khz: 0,
+            coupling_depth_db: 0,
+            modscope_ratio_x100: 0,
             runs: 0,
             cal_gain_q8: 256,
             cal_freq_off_hz: 0,
@@ -450,6 +494,7 @@ impl OrbitalLabState {
     }
 
     pub fn record_lab(&mut self, notch_khz: u32, depth_db: i8, ratio_x100: u16) {
+        self.valid = true;
         self.coupling_notch_khz = notch_khz;
         self.coupling_depth_db = depth_db;
         self.modscope_ratio_x100 = ratio_x100;
@@ -759,7 +804,7 @@ impl Default for FlightComputer {
 impl FlightComputer {
     pub const fn new() -> Self {
         Self {
-            state: FlightState::Nominal,
+            state: FlightState::Inhibited, // Fail-safe: boot RF-inhibited until explicitly enabled
             limits: SafetyLimits::new(),
             mailbox: MailboxQueue::new(),
             sensors: SensorRing::new(),
@@ -774,8 +819,14 @@ impl FlightComputer {
         }
     }
 
-    pub fn can_tx(&self, batt_pct: u8) -> bool {
-        self.limits.can_tx(self.state, batt_pct, self.sensors.last_temp_c, self.duty_s)
+    pub fn can_tx(&self, batt_pct: u8, now_ms: u32) -> bool {
+        self.limits.can_tx(
+            self.state,
+            batt_pct,
+            self.sensors.temp_fresh(now_ms),
+            self.sensors.last_temp_c,
+            self.duty_s,
+        )
     }
 
     pub fn build_beacon(&self, batt_pct: u8, uart_ok: bool, now_ms: u32) -> [u8; 16] {
@@ -802,7 +853,8 @@ mod tests {
     #[test]
     fn health_beacon_roundtrip_and_tamper_reject() {
         let mut fc = FlightComputer::new();
-        fc.hf.update_band(4, -95, 9); // 14 MHz breakthrough -> f0F2 = 14.0 MHz
+        fc.state = FlightState::Nominal;
+        fc.hf.update_band(4, -95, 9); // 14 MHz breakthrough -> 14.0 MHz
         fc.hf.log_grid(*b"CM87", 14, -8, 0);
         fc.mailbox.push(b"N0CALL", b"CQ", b"73 VIA HIRAM-SAT", 1, false);
         let raw = fc.build_beacon(88, true, 120_000);
@@ -823,17 +875,19 @@ mod tests {
     #[test]
     fn safety_inhibit_and_thermal_guardrails() {
         let mut fc = FlightComputer::new();
-        assert!(fc.can_tx(80));
-        fc.limits.rf_inhibit = true;
-        assert!(!fc.can_tx(80));
+        // Boots fail-safe inhibited AND without valid temp -> TX forbidden!
+        assert!(!fc.can_tx(80, 1000));
         fc.limits.rf_inhibit = false;
-        fc.sensors.record(1, 1, 1, 68, 1000); // PA over-temp 68 C > 60 C
-        assert!(!fc.can_tx(80));
-        fc.sensors.record(1, 2, 1, 35, 2000);
-        fc.sensors.record(1, 3, 3, 180, 2100); // Sun lux
-        fc.sensors.record(1, 4, 5, 12, 2200);  // IMU spin 12 deg/s
-        fc.sensors.record(1, 5, 6, 48, 2300);  // Mag 48 uT
-        fc.sensors.record(1, 6, 7, 3, 2400);   // 3 radiation counts
+        fc.state = FlightState::Nominal;
+        // Still forbidden without a fresh valid PA temperature reading!
+        assert!(!fc.can_tx(80, 1000));
+        fc.sensors.record(1, 1, 1, 68, true, 1000); // PA over-temp 68 C > 60 C
+        assert!(!fc.can_tx(80, 1500));
+        fc.sensors.record(1, 2, 1, 35, true, 2000);
+        fc.sensors.record(1, 3, 3, 180, true, 2100); // Sun lux
+        fc.sensors.record(1, 4, 5, 12, true, 2200);  // IMU spin 12 deg/s
+        fc.sensors.record(1, 5, 6, 48, true, 2300);  // Mag 48 uT
+        fc.sensors.record(1, 6, 7, 3, true, 2400);   // 3 radiation counts
         assert_eq!(fc.sensors.sun_lux_d10, 180);
         assert_eq!(fc.sensors.spin_dps, 12);
         assert_eq!(fc.sensors.mag_ut, 48);
@@ -841,9 +895,11 @@ mod tests {
         fc.cam.on_frame(1, 0, 2, 142);
         fc.cam.on_frame(1, 1, 2, 144);
         assert_eq!(fc.cam.snaps_ok, 1);
-        assert!(fc.can_tx(80));
-        assert!(!fc.can_tx(15)); // battery < 20%
-        assert!(fc.can_tx(255)); // external spacecraft bus OK
+        assert!(fc.can_tx(80, 2500));
+        // Stale temp (>60 s old) fails closed!
+        assert!(!fc.can_tx(80, 65_000));
+        assert!(!fc.can_tx(15, 2500)); // battery < 20%
+        assert!(fc.can_tx(255, 2500)); // external spacecraft bus OK
     }
 
     #[test]

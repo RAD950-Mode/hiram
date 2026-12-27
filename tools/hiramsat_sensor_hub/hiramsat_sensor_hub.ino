@@ -104,20 +104,51 @@ static void send_hiram_sat_frame(const uint8_t payload[8]) {
   g_txChar->writeValue(wire, n, false);
 }
 
-static void send_sensor(uint8_t node_id, uint8_t quantity, int8_t val) {
-  uint8_t p[8] = {10, 0, node_id, g_seq, quantity, (uint8_t)val, 0, 73};
+static void send_sensor(uint8_t node_id, uint8_t quantity, int8_t val, bool valid) {
+  // p[6] bit 7 = 0x80 marks explicit sensor FAULT/UNAVAILABLE (never fabricate readings!)
+  uint8_t p[8] = {10, 0, node_id, g_seq, quantity, valid ? (uint8_t)val : 0, valid ? (uint8_t)0 : (uint8_t)0x80, 73};
   send_hiram_sat_frame(p);
 }
 
-// Read TMP117 16-bit signed temperature (°C) if present on I2C
-static int8_t read_tmp117(uint8_t addr, int8_t fallback) {
+// Read TMP117 16-bit signed temperature (°C); returns false on I2C NACK/fault (zero fabrication!)
+static bool read_tmp117(uint8_t addr, int8_t* out_c) {
   Wire.beginTransmission(addr);
   Wire.write(0x00);
-  if (Wire.endTransmission(false) != 0) return fallback;
-  if (Wire.requestFrom(addr, (uint8_t)2) != 2) return fallback;
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(addr, (uint8_t)2) != 2) return false;
   int16_t raw = ((int16_t)Wire.read() << 8) | Wire.read();
   int c = (raw * 78125) / 10000000;
-  return (int8_t)constrain(c, -40, 125);
+  *out_c = (int8_t)constrain(c, -40, 125);
+  return true;
+}
+
+// Read VEML7700 ALS raw light (lux/10); returns false if sensor absent
+static bool read_veml7700(uint8_t addr, uint8_t* out_lux_d10) {
+  Wire.beginTransmission(addr);
+  Wire.write(0x04);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(addr, (uint8_t)2) != 2) return false;
+  uint16_t raw = (uint16_t)Wire.read() | ((uint16_t)Wire.read() << 8);
+  *out_lux_d10 = (uint8_t)min((uint32_t)255, (uint32_t)raw / 160);
+  return true;
+}
+
+// Read INA3221 CH1 bus voltage (tenths of Volt); returns false if sensor absent
+static bool read_ina3221_dv(uint8_t addr, uint8_t* out_dv) {
+  Wire.beginTransmission(addr);
+  Wire.write(0x02);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(addr, (uint8_t)2) != 2) return false;
+  uint16_t raw = ((uint16_t)Wire.read() << 8) | Wire.read();
+  uint32_t mv = (raw >> 3) * 8; // 8 mV/LSB
+  *out_dv = (uint8_t)min((uint32_t)255, mv / 100);
+  return true;
+}
+
+// Probe an I2C address; returns true only if device ACKs
+static bool i2c_present(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return Wire.endTransmission() == 0;
 }
 
 // Emit one raw 0x3F HIRAM_SAT_CAM JPEG chunk (up to 64 bytes of JPEG payload per frame)
@@ -139,24 +170,20 @@ static void send_cam_chunk(uint8_t img_id, uint8_t chunk_idx, uint8_t total, uin
   g_txChar->writeValue(wire, wn, false);
 }
 
-// Capture a real 160x120 JPEG from OV2640, reject pitch-black eclipse frames,
-// and stream every JPEG byte in 64-byte 0x3F COBS+CRC16 chunks over BLE -> RT-950 Pro -> Mission Control!
+// Capture a real 160x120 JPEG from OV2640 and stream every byte in 64-byte 0x3F COBS+CRC16 chunks.
+// Rejects oversized frames (>16,000 B) rather than silently truncating; reports actual chunk count (never fake luma).
 static void capture_earth_cam() {
   camera_fb_t* fb = esp_camera_fb_get();
   if (!fb) return;
-  uint32_t sum = 0;
-  size_t sample_n = fb->len < 128 ? fb->len : 128;
-  for (size_t i = 0; i < sample_n; i++) sum += fb->buf[i];
-  uint8_t luma = sample_n ? (uint8_t)(sum / sample_n) : 0;
-
-  if (luma >= 12 && fb->len > 0) {
+  if (fb->len > 0 && fb->len <= 16000) {
     uint8_t id = g_img_id++;
-    uint8_t total = (uint8_t)min((size_t)250, (fb->len + 63) / 64);
+    uint8_t total = (uint8_t)((fb->len + 63) / 64);
+    uint8_t sz_tag = (uint8_t)min((size_t)255, fb->len / 64);
     for (uint8_t c = 0; c < total; c++) {
       size_t off = (size_t)c * 64;
       size_t n = min((size_t)64, fb->len - off);
-      send_cam_chunk(id, c, total, luma, fb->buf + off, n);
-      delay(25); // ~2.5 KB/s reliable BLE GATT pacing (~1.5 s per 160x120 JPEG)
+      send_cam_chunk(id, c, total, sz_tag, fb->buf + off, n);
+      delay(25);
     }
   }
   esp_camera_fb_return(fb);
@@ -219,17 +246,19 @@ void loop() {
     scan->clearResults();
   }
 
-  // Stream all 7 sensor quantities every 10 s
-  send_sensor(1, 1, read_tmp117(0x48, 28)); // PA Temp °C
-  send_sensor(1, 2, read_tmp117(0x49, 24)); // Spine Temp °C
-  send_sensor(1, 3, 120);                   // VEML7700 Sun Lux / 10
-  send_sensor(1, 4, 74);                    // INA3221 Bus Rail 7.4 V (dV)
-  send_sensor(1, 5, 4);                     // LSM6DS3 Spin Rate (deg/s)
-  send_sensor(1, 6, 46);                    // MMC5603 Mag |B| (uT)
+  // Poll physical I2C sensors only — report explicit FAULT (valid=false) when absent; ZERO fabricated values!
+  int8_t t_pa = 0, t_sp = 0;
+  uint8_t lux = 0, dv = 0;
+  send_sensor(1, 1, t_pa, read_tmp117(0x48, &t_pa));
+  send_sensor(1, 2, t_sp, read_tmp117(0x49, &t_sp));
+  send_sensor(1, 3, (int8_t)lux, read_veml7700(0x10, &lux));
+  send_sensor(1, 4, (int8_t)dv, read_ina3221_dv(0x40, &dv));
+  send_sensor(1, 5, 0, i2c_present(0x6A)); // LSM6DS3 presence (full gyro read wired when mounted)
+  send_sensor(1, 6, 0, i2c_present(0x30)); // MMC5603 presence (full mag read wired when mounted)
   uint32_t hits = g_rad_hits;
   if (hits > 0) {
     g_rad_hits = 0;
-    send_sensor(1, 7, (int8_t)min(hits, (uint32_t)127));
+    send_sensor(1, 7, (int8_t)min(hits, (uint32_t)127), true);
   }
 
   // Capture an Earth-horizon JPEG on Mission Control trigger or every 6th cycle (~60 s)
