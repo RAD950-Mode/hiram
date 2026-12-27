@@ -876,8 +876,14 @@ impl App {
                 ]);
             }
             10 => {
-                // Restricted BLE sensor node record (node=p[2], quantity=p[4], value=p[5] as i8) — never grants PTT!
-                self.sat.comp.fc.sensors.record(peer_mode, seq, p[4], (p[5] as i8) as i16, self.now);
+                // Restricted BLE sensor node record (node=p[2], quantity=p[4] 1..7, value=p[5]) — never grants PTT!
+                let val = if p[4] <= 2 { (p[5] as i8) as i16 } else { p[5] as i16 };
+                self.sat.comp.fc.sensors.record(peer_mode, seq, p[4], val, self.now);
+                self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
+            }
+            11 => {
+                // Earth-Cam (OV2640) chunk/metadata from XIAO ESP32-S3 Sense: img_id=p[2], chunk=p[4], total=p[5], luma=p[6]
+                self.sat.comp.fc.cam.on_frame(peer_mode, p[4], p[5], p[6]);
                 self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
             }
             _ => {}

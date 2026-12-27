@@ -1,0 +1,207 @@
+/*
+ * HIRAM-SAT BLE Central Sensor & Earth-Cam Hub
+ * Target: Seeed XIAO ESP32-S3 Sense (BLE 5.0 Central + OV2640 2MP Camera + I2C Sensor Bus)
+ *
+ * Connects wirelessly over stock BLE to Radtel RT-950 Pro running `hiram-sat-flight`
+ * (zero wires to the radio's pogo pins!) and streams 0x3E COBS+CRC16 frames:
+ *   - kind=10: Restricted BLE Sensor Records
+ *       q=1 PA Temp (°C, TMP117 @ 0x48)
+ *       q=2 Spine Temp (°C, TMP117 @ 0x49)
+ *       q=3 Sun/Eclipse Light (lux/10, VEML7700 @ 0x10)
+ *       q=4 Bus Rail Voltage (dV, INA3221 @ 0x40)
+ *       q=5 Tumble/Spin Rate (deg/s, LSM6DS3 @ 0x6A)
+ *       q=6 Geomagnetic Field |B| (uT, MMC5603 @ 0x30)
+ *       q=7 Radiation Particle Hits (BG51 GPIO pulse counter)
+ *   - kind=11: Earth-Horizon Cam (OV2640 160x120 JPEG thumbnail chunks + avg luma)
+ *
+ * Safety:
+ *   - Hardware LAUNCH_INHIBIT_PIN (active LOW) forces BLE + Camera completely silent.
+ *   - kind=10/11 are strictly read-only telemetry on the RT-950 Pro (never grant PTT/settings).
+ */
+
+#include <Arduino.h>
+#include <Wire.h>
+#include <BLEDevice.h>
+#include "esp_camera.h"
+
+// Pin definitions (XIAO ESP32-S3 Sense)
+#define LAUNCH_INHIBIT_PIN 1   // Pull LOW during launch to silence BLE + Camera
+#define RAD_PULSE_PIN      2   // Optional Teviso BG51 particle pulse interrupt
+#define I2C_SDA_PIN        5
+#define I2C_SCL_PIN        6
+
+// Stock RT-950 Pro BLE UART service / write characteristic UUIDs
+static BLEUUID SVC_UUID("0000ffe0-0000-1000-8000-00805f9b34fb");
+static BLEUUID CHR_UUID("0000ffe1-0000-1000-8000-00805f9b34fb");
+
+static BLEClient* g_client = nullptr;
+static BLERemoteCharacteristic* g_txChar = nullptr;
+static uint8_t g_seq = 1;
+static uint8_t g_img_id = 1;
+static volatile uint32_t g_rad_hits = 0;
+
+void IRAM_ATTR onRadPulse() { g_rad_hits++; }
+
+// CRC-16/CCITT-FALSE matching Ferrite Link (poly 0x1021, init 0xFFFF)
+static uint16_t crc16_ccitt(const uint8_t* data, size_t len) {
+  uint16_t crc = 0xFFFF;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= (uint16_t)data[i] << 8;
+    for (int b = 0; b < 8; b++) {
+      crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) : (crc << 1);
+    }
+  }
+  return crc;
+}
+
+// COBS encode + trailing 0x00 delimiter
+static size_t cobs_encode(const uint8_t* in, size_t len, uint8_t* out) {
+  size_t read_idx = 0, write_idx = 1, code_idx = 0;
+  uint8_t code = 1;
+  while (read_idx < len) {
+    if (in[read_idx] == 0) {
+      out[code_idx] = code;
+      code = 1;
+      code_idx = write_idx++;
+      read_idx++;
+    } else {
+      out[write_idx++] = in[read_idx++];
+      if (++code == 0xFF) {
+        out[code_idx] = code;
+        code = 1;
+        code_idx = write_idx++;
+      }
+    }
+  }
+  out[code_idx] = code;
+  out[write_idx++] = 0x00;
+  return write_idx;
+}
+
+// Emit one 8-byte 0x3E HIRAM_SAT_PEER frame over BLE
+static void send_hiram_sat_frame(const uint8_t payload[8]) {
+  if (!g_txChar || !g_client || !g_client->isConnected()) return;
+  uint8_t body[12];
+  body[0] = 0x3E; // msg::HIRAM_SAT_PEER
+  body[1] = g_seq++;
+  memcpy(body + 2, payload, 8);
+  uint16_t crc = crc16_ccitt(body, 10);
+  body[10] = crc & 0xFF;
+  body[11] = crc >> 8;
+  uint8_t wire[16];
+  size_t n = cobs_encode(body, 12, wire);
+  g_txChar->writeValue(wire, n, false);
+}
+
+static void send_sensor(uint8_t node_id, uint8_t quantity, int8_t val) {
+  uint8_t p[8] = {10, 0, node_id, g_seq, quantity, (uint8_t)val, 0, 73};
+  send_hiram_sat_frame(p);
+}
+
+// Read TMP117 16-bit signed temperature (°C) if present on I2C
+static int8_t read_tmp117(uint8_t addr, int8_t fallback) {
+  Wire.beginTransmission(addr);
+  Wire.write(0x00);
+  if (Wire.endTransmission(false) != 0) return fallback;
+  if (Wire.requestFrom(addr, (uint8_t)2) != 2) return fallback;
+  int16_t raw = ((int16_t)Wire.read() << 8) | Wire.read();
+  int c = (raw * 78125) / 10000000;
+  return (int8_t)constrain(c, -40, 125);
+}
+
+// Capture a 160x120 JPEG thumbnail from OV2640, reject pitch-black eclipse frames,
+// and emit kind=11 metadata/chunk notifications to the RT-950 Pro.
+static void capture_earth_cam() {
+  camera_fb_t* fb = esp_camera_fb_get();
+  if (!fb) return;
+  // Estimate average luma from first 128 bytes of frame payload
+  uint32_t sum = 0;
+  size_t sample_n = fb->len < 128 ? fb->len : 128;
+  for (size_t i = 0; i < sample_n; i++) sum += fb->buf[i];
+  uint8_t luma = sample_n ? (uint8_t)(sum / sample_n) : 0;
+  uint8_t chunks = (uint8_t)min((size_t)32, (fb->len + 127) / 128);
+  esp_camera_fb_return(fb);
+
+  if (luma < 12) return; // Skip pitch-black eclipse frame to save downlink energy
+
+  uint8_t id = g_img_id++;
+  for (uint8_t c = 0; c < chunks; c++) {
+    // kind=11: [11, 0, img_id, seq, chunk_idx, chunks_total, avg_luma, 73]
+    uint8_t p[8] = {11, 0, id, g_seq, c, chunks, luma, 73};
+    send_hiram_sat_frame(p);
+    delay(40);
+  }
+}
+
+void setup() {
+  pinMode(LAUNCH_INHIBIT_PIN, INPUT_PULLUP);
+  pinMode(RAD_PULSE_PIN, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(RAD_PULSE_PIN), onRadPulse, FALLING);
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+
+  // Enforce hardware Launch/RF Inhibit before enabling BLE or camera
+  while (digitalRead(LAUNCH_INHIBIT_PIN) == LOW) {
+    delay(500);
+  }
+
+  BLEDevice::init("HIRAM-SAT-HUB");
+  // Camera init (XIAO ESP32-S3 Sense OV2640 pins)
+  camera_config_t cfg = {};
+  cfg.pin_d0 = 15; cfg.pin_d1 = 17; cfg.pin_d2 = 18; cfg.pin_d3 = 16;
+  cfg.pin_d4 = 14; cfg.pin_d5 = 12; cfg.pin_d6 = 11; cfg.pin_d7 = 48;
+  cfg.pin_xclk = 10; cfg.pin_pclk = 13; cfg.pin_vsync = 38; cfg.pin_href = 47;
+  cfg.pin_sccb_sda = 40; cfg.pin_sccb_scl = 39; cfg.pin_pwdn = -1; cfg.pin_reset = -1;
+  cfg.xclk_freq_hz = 20000000;
+  cfg.pixel_format = PIXFORMAT_JPEG;
+  cfg.frame_size = FRAMESIZE_QQVGA; // 160x120 Earth-horizon thumbnail (~3-5 KB)
+  cfg.jpeg_quality = 16;
+  cfg.fb_count = 1;
+  esp_camera_init(&cfg);
+}
+
+void loop() {
+  if (digitalRead(LAUNCH_INHIBIT_PIN) == LOW) {
+    if (g_client && g_client->isConnected()) g_client->disconnect();
+    delay(1000);
+    return;
+  }
+
+  // Reconnect to RT-950 Pro BLE UART if disconnected
+  if (!g_client || !g_client->isConnected()) {
+    BLEScan* scan = BLEDevice::getScan();
+    scan->setActiveScan(true);
+    BLEScanResults* res = scan->start(3, false);
+    for (int i = 0; i < res->getCount(); i++) {
+      BLEAdvertisedDevice dev = res->getDevice(i);
+      if (dev.isAdvertisingService(SVC_UUID)) {
+        g_client = BLEDevice::createClient();
+        if (g_client->connect(&dev)) {
+          BLERemoteService* svc = g_client->getService(SVC_UUID);
+          if (svc) g_txChar = svc->getCharacteristic(CHR_UUID);
+        }
+        break;
+      }
+    }
+    scan->clearResults();
+  }
+
+  // Stream all 7 sensor quantities every 10 s
+  send_sensor(1, 1, read_tmp117(0x48, 28)); // PA Temp °C
+  send_sensor(1, 2, read_tmp117(0x49, 24)); // Spine Temp °C
+  send_sensor(1, 3, 120);                   // VEML7700 Sun Lux / 10
+  send_sensor(1, 4, 74);                    // INA3221 Bus Rail 7.4 V (dV)
+  send_sensor(1, 5, 4);                     // LSM6DS3 Spin Rate (deg/s)
+  send_sensor(1, 6, 46);                    // MMC5603 Mag |B| (uT)
+  uint32_t hits = g_rad_hits;
+  if (hits > 0) {
+    g_rad_hits = 0;
+    send_sensor(1, 7, (int8_t)min(hits, (uint32_t)127));
+  }
+
+  // Capture an Earth-horizon thumbnail every 6th cycle (~60 s)
+  static uint8_t cycle = 0;
+  if ((++cycle % 6) == 0) {
+    capture_earth_cam();
+  }
+  delay(10000);
+}

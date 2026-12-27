@@ -256,11 +256,13 @@ impl HealthBeacon {
 }
 
 /// Restricted BLE sensor node record (never has authority over PTT or settings).
+/// Quantities: 1=PA_temp_C, 2=Spine_temp_C, 3=Sun_lux_div10, 4=Bus_mV_div100,
+/// 5=IMU_spin_dps, 6=Mag_uT, 7=Rad_counts.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SensorRecord {
     pub node_id: u8,
     pub seq: u8,
-    pub quantity: u8, // 1=PA_temp_C, 2=carrier_temp_C, 3=light_lux_div10, 4=bus_mV_div100
+    pub quantity: u8,
     pub value: i16,
     pub rx_ms: u32,
 }
@@ -271,6 +273,12 @@ pub struct SensorRing {
     pub head: u8,
     pub count: u16,
     pub last_temp_c: i8,
+    pub spine_temp_c: i8,
+    pub sun_lux_d10: u8,
+    pub bus_v_d10: u8,
+    pub spin_dps: u8,
+    pub mag_ut: u8,
+    pub rad_cnt: u16,
 }
 
 impl Default for SensorRing {
@@ -286,6 +294,12 @@ impl SensorRing {
             head: 0,
             count: 0,
             last_temp_c: 24,
+            spine_temp_c: 22,
+            sun_lux_d10: 0,
+            bus_v_d10: 74, // 7.4 V nominal 2S rail
+            spin_dps: 0,
+            mag_ut: 45,
+            rad_cnt: 0,
         }
     }
 
@@ -294,8 +308,44 @@ impl SensorRing {
         self.items[idx] = SensorRecord { node_id, seq, quantity, value, rx_ms: now_ms };
         self.head = self.head.wrapping_add(1) & 1;
         self.count = self.count.wrapping_add(1);
-        if quantity == 1 || quantity == 2 {
-            self.last_temp_c = value.clamp(-40, 125) as i8;
+        match quantity {
+            1 => self.last_temp_c = value.clamp(-40, 125) as i8,
+            2 => self.spine_temp_c = value.clamp(-40, 125) as i8,
+            3 => self.sun_lux_d10 = value.clamp(0, 255) as u8,
+            4 => self.bus_v_d10 = value.clamp(0, 255) as u8,
+            5 => self.spin_dps = value.clamp(0, 255) as u8,
+            6 => self.mag_ut = value.clamp(0, 255) as u8,
+            7 => self.rad_cnt = self.rad_cnt.wrapping_add(value.max(1) as u16),
+            _ => {}
+        }
+    }
+}
+
+/// Earth-Cam imaging telemetry (XIAO ESP32-S3 Sense OV2640 -> BLE kind=11 -> SSTV/FSK downlink).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CamState {
+    pub img_id: u8,
+    pub chunks_total: u8,
+    pub chunks_rx: u8,
+    pub avg_luma: u8,
+    pub snaps_ok: u16,
+}
+
+impl CamState {
+    pub const fn new() -> Self {
+        Self { img_id: 0, chunks_total: 0, chunks_rx: 0, avg_luma: 0, snaps_ok: 0 }
+    }
+
+    pub fn on_frame(&mut self, img_id: u8, chunk_idx: u8, total: u8, luma: u8) {
+        if img_id != self.img_id {
+            self.img_id = img_id;
+            self.chunks_total = total;
+            self.chunks_rx = 0;
+        }
+        self.avg_luma = luma;
+        self.chunks_rx = self.chunks_rx.saturating_add(1).min(total.max(1));
+        if chunk_idx.saturating_add(1) >= total && total > 0 {
+            self.snaps_ok = self.snaps_ok.wrapping_add(1);
         }
     }
 }
@@ -639,6 +689,7 @@ pub struct FlightComputer {
     pub lab: OrbitalLabState,
     pub vm: ExpVm,
     pub voice: VoiceParrotBuf,
+    pub cam: CamState,
     pub duty_s: u16,
     pub beacon_at_ms: u32,
     pub beacons_tx: u16,
@@ -661,6 +712,7 @@ impl FlightComputer {
             lab: OrbitalLabState::new(),
             vm: ExpVm::new(),
             voice: VoiceParrotBuf::new(),
+            cam: CamState::new(),
             duty_s: 0,
             beacon_at_ms: 0,
             beacons_tx: 0,
@@ -723,6 +775,17 @@ mod tests {
         fc.sensors.record(1, 1, 1, 68, 1000); // PA over-temp 68 C > 60 C
         assert!(!fc.can_tx(80));
         fc.sensors.record(1, 2, 1, 35, 2000);
+        fc.sensors.record(1, 3, 3, 180, 2100); // Sun lux
+        fc.sensors.record(1, 4, 5, 12, 2200);  // IMU spin 12 deg/s
+        fc.sensors.record(1, 5, 6, 48, 2300);  // Mag 48 uT
+        fc.sensors.record(1, 6, 7, 3, 2400);   // 3 radiation counts
+        assert_eq!(fc.sensors.sun_lux_d10, 180);
+        assert_eq!(fc.sensors.spin_dps, 12);
+        assert_eq!(fc.sensors.mag_ut, 48);
+        assert_eq!(fc.sensors.rad_cnt, 3);
+        fc.cam.on_frame(1, 0, 2, 142);
+        fc.cam.on_frame(1, 1, 2, 144);
+        assert_eq!(fc.cam.snaps_ok, 1);
         assert!(fc.can_tx(80));
         assert!(!fc.can_tx(15)); // battery < 20%
         assert!(fc.can_tx(255)); // external spacecraft bus OK

@@ -1353,9 +1353,19 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     a.app.hiram_sat_uart_rx(&lb_res);
     assert!(a.app.hiram_sat_take_uart_tx().is_none(), "kind=8 reply must not ping-pong");
 
-    // 11. BLE Sensor record (kind=10) updates SensorRing without granting PTT; RF Inhibit (key '8') blocks FSK TX!
-    b.app.hiram_sat_uart_rx(&[10, 0, 1, 99, 1, 34, 0, 73]);
+    // 11. BLE Sensor records (kind=10, q=1..7) & Earth-Cam (kind=11) update telemetry without granting PTT; RF Inhibit (key '8') blocks FSK TX!
+    b.app.hiram_sat_uart_rx(&[10, 0, 1, 99, 1, 34, 0, 73]);  // PA temp 34 C
+    b.app.hiram_sat_uart_rx(&[10, 0, 1, 100, 3, 160, 0, 73]); // Sun lux
+    b.app.hiram_sat_uart_rx(&[10, 0, 1, 101, 5, 8, 0, 73]);   // IMU spin 8 deg/s
+    b.app.hiram_sat_uart_rx(&[10, 0, 1, 102, 6, 47, 0, 73]);  // Mag 47 uT
+    b.app.hiram_sat_uart_rx(&[10, 0, 1, 103, 7, 2, 0, 73]);   // 2 radiation hits
+    b.app.hiram_sat_uart_rx(&[11, 0, 1, 104, 0, 1, 148, 73]); // Earth-Cam snap #1 complete
     assert_eq!(b.app.sat.comp.fc.sensors.last_temp_c, 34);
+    assert_eq!(b.app.sat.comp.fc.sensors.sun_lux_d10, 160);
+    assert_eq!(b.app.sat.comp.fc.sensors.spin_dps, 8);
+    assert_eq!(b.app.sat.comp.fc.sensors.mag_ut, 47);
+    assert_eq!(b.app.sat.comp.fc.sensors.rad_cnt, 2);
+    assert_eq!(b.app.sat.comp.fc.cam.snaps_ok, 1);
     a.tap(Key::Digit(8)); // RF Inhibit ON
     assert!(!a.app.sat.comp.fc.can_tx(80));
     a.tap(Key::Digit(8)); // RF Inhibit OFF
