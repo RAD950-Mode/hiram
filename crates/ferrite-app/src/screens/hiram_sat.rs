@@ -118,7 +118,10 @@ impl View for HiramSatScr {
             Key::Digit(2) | Key::Up | Key::Down => {
                 self.mode = (self.mode + 1) % (MODES.len() as u8);
                 #[cfg(feature = "hiram-sat-flight")]
-                if self.mode == 4 {
+                if self.mode == 4
+                    && !app.sat.comp.fc.limits.rf_inhibit
+                    && app.sat.comp.fc.state.tx_allowed()
+                {
                     app.aprs.f5k = 29_165; // 145.825 MHz ISS / HIRAM-SAT APRS digipeater
                     app.aprs.digi |= 3;
                     app.set_aprs_mode(true);
@@ -175,14 +178,20 @@ impl View for HiramSatScr {
             }
             #[cfg(feature = "hiram-sat-flight")]
             Key::Digit(8) => {
-                // Toggle persistent RF Inhibit safety state
+                // Toggle persistent RF Inhibit safety state (immediately kills all RF on inhibit; restores role on nominal)
                 use ferrite_core::hiram_sat::FlightState;
                 app.sat.comp.fc.limits.rf_inhibit = !app.sat.comp.fc.limits.rf_inhibit;
-                app.sat.comp.fc.state = if app.sat.comp.fc.limits.rf_inhibit {
-                    FlightState::Inhibited
+                if app.sat.comp.fc.limits.rf_inhibit {
+                    app.sat.comp.fc.state = FlightState::Inhibited;
+                    app.hiram_sat_kill_all_rf();
                 } else {
-                    FlightState::Nominal
-                };
+                    app.sat.comp.fc.state = FlightState::Nominal;
+                    app.sat_comp_set_role(if self.role_b {
+                        CompanionRole::FdxTx
+                    } else {
+                        CompanionRole::FdxRx
+                    });
+                }
                 app.screen = Screen::HiramSat(self);
             }
             #[cfg(feature = "hiram-sat-flight")]

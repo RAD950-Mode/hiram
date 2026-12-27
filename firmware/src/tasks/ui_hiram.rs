@@ -103,6 +103,8 @@ struct BtQuery {
 #[inline(never)]
 fn to_radio(app: &mut App, held: &mut Option<RadioCmd>) {
     crate::chan::DRY_TX.store(app.dry_tx(), core::sync::atomic::Ordering::SeqCst);
+    #[cfg(feature = "hiram-sat-flight")]
+    crate::chan::FLIGHT_RF_ALLOWED.store(app.hiram_sat_rf_allowed(), core::sync::atomic::Ordering::SeqCst);
     #[cfg(feature = "flavour-hiram")]
     if let Some(words) = app.sat_comp_take_tx() {
         crate::chan::SAT_COMP_TX_PKT.lock(|slot| *slot.borrow_mut() = words);

@@ -652,7 +652,10 @@ impl Session {
                 }
                 #[cfg(feature = "hiram-sat-flight")]
                 if f.ty == msg::HIRAM_SAT_CAM {
-                    app.hiram_sat_cam_chunk_rx(f.seq, f.payload);
+                    // Only forward raw 0x3F JPEG chunks arriving over BLE -> USB cable (never echo cable -> cable!)
+                    if self.by != crate::remote::BY_CABLE {
+                        app.hiram_sat_cam_chunk_rx(f.seq, f.payload);
+                    }
                     self.rn = 0;
                     self.have = false;
                     return;

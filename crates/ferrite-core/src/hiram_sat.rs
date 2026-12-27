@@ -791,6 +791,7 @@ pub struct FlightComputer {
     pub voice: VoiceParrotBuf,
     pub cam: CamState,
     pub duty_s: u16,
+    pub duty_window_ms: u32,
     pub beacon_at_ms: u32,
     pub beacons_tx: u16,
 }
@@ -814,18 +815,38 @@ impl FlightComputer {
             voice: VoiceParrotBuf::new(),
             cam: CamState::new(),
             duty_s: 0,
+            duty_window_ms: 0,
             beacon_at_ms: 0,
             beacons_tx: 0,
         }
     }
 
+    /// Reset the rolling 10-minute (600 s) duty-cycle window when expired (safe across `u32` wraparound).
+    pub fn tick_duty(&mut self, now_ms: u32) {
+        if self.duty_window_ms == 0 || now_ms.wrapping_sub(self.duty_window_ms) >= 600_000 {
+            self.duty_s = 0;
+            self.duty_window_ms = now_ms.max(1);
+        }
+    }
+
+    /// Record `secs` of RF transmitter on-time into the current rolling 10-minute duty-cycle window.
+    pub fn record_tx_s(&mut self, now_ms: u32, secs: u16) {
+        self.tick_duty(now_ms);
+        self.duty_s = self.duty_s.saturating_add(secs);
+    }
+
     pub fn can_tx(&self, batt_pct: u8, now_ms: u32) -> bool {
+        let effective_duty = if self.duty_window_ms != 0 && now_ms.wrapping_sub(self.duty_window_ms) >= 600_000 {
+            0
+        } else {
+            self.duty_s
+        };
         self.limits.can_tx(
             self.state,
             batt_pct,
             self.sensors.temp_fresh(now_ms),
             self.sensors.last_temp_c,
-            self.duty_s,
+            effective_duty,
         )
     }
 

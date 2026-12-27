@@ -222,6 +222,10 @@ impl Radio {
         }
         #[cfg(feature = "flavour-hiram")]
         self.lab_stop_sync();
+        #[cfg(feature = "hiram-sat-flight")]
+        if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst) {
+            return self.refuse(slot, Refusal::Locked);
+        }
         self.tx.end_heard.key_up(); // TONE-8.1: nothing from an earlier transmission plays after this one
         self.fresh_cal();
         let Some((f, region, extend, confirmed)) = self.tx.plan.take() else {

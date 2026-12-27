@@ -108,6 +108,13 @@ impl Radio {
         #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
         if let Some(s) = self.subhz {
             let now = now_ms() as u32;
+            #[cfg(feature = "hiram-sat-flight")]
+            if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst)
+                || now.wrapping_sub(s.last_ms) > 15_000
+            {
+                self.subhz_stop().await;
+                return;
+            }
             if !s.flea {
                 if self.path.keyed().is_some() {
                     self.tx_tick(now).await;

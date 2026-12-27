@@ -1196,11 +1196,19 @@ fn hiram_sat_mode_fsk_speaker_mute_and_bl_off() {
     use ferrite_core::sat::companion::{CMD_BURST_NOW, CMD_FDX_RX, CMD_FDX_TX, CMD_OFF};
     let mut t = T::new();
     let mut fb = FrameBuffer::new();
+    let def_b = crate::screens::hiram_sat::DEFAULT_ROLE_B;
     t.open(crate::screens::nav::Dest::HiramSat);
-    assert!(matches!(t.app.screen(), Screen::HiramSat(s) if !s.role_b && !s.bl_off));
+    assert!(matches!(t.app.screen(), Screen::HiramSat(s) if s.role_b == def_b && !s.bl_off));
     let c0 = t.cmds();
     assert!(c0.contains(&RadioCmd::HfSpeaker(false)), "speaker muted on HIRAM-SAT open");
-    assert!(c0.contains(&RadioCmd::SatComp(CMD_FDX_RX)), "Radio A arms FSK master");
+    assert!(
+        c0.contains(&RadioCmd::SatComp(if def_b { CMD_FDX_TX } else { CMD_FDX_RX })),
+        "boots into persistent role"
+    );
+    if def_b {
+        t.tap(Key::Digit(1)); // switch to Radio A for FSK burst check
+        t.cmds();
+    }
     t.render(&mut fb);
 
     // Fire FSK burst with '*': in flight profile, boots fail-safe Inhibited (must block RF until Nominal + fresh temp).
@@ -1242,9 +1250,14 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     use ferrite_core::sat::companion::CMD_BURST_NOW;
     let mut a = T::new();
     let mut b = T::new();
+    let def_b = crate::screens::hiram_sat::DEFAULT_ROLE_B;
     a.open(crate::screens::nav::Dest::HiramSat);
     b.open(crate::screens::nav::Dest::HiramSat);
-    b.tap(Key::Digit(1)); // B = Radio B
+    if def_b {
+        a.tap(Key::Digit(1)); // A = Radio A when built with HIRAM_SAT_ROLE=B
+    } else {
+        b.tap(Key::Digit(1)); // B = Radio B when built with default Role A
+    }
     a.cmds();
     b.cmds();
 
@@ -1396,9 +1409,11 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     b.app.hiram_sat_uart_rx(&[10, 0, 1, 102, 6, 47, 0, 73]);  // Mag 47 uT
     b.app.hiram_sat_uart_rx(&[10, 0, 1, 103, 7, 2, 0, 73]);   // 2 radiation hits
     b.app.hiram_sat_uart_rx(&[11, 0, 1, 104, 0, 1, 148, 73]); // Earth-Cam snap #1 complete
-    // kind=11 with p[4]==0xFF forwards BLE trigger!
+    // kind=11 with p[4]==0xFF forwards strictly to BLE (NEVER back onto cable UART — zero A<->B loop!)
+    let _ = b.app.hiram_sat_take_uart_tx();
     b.app.hiram_sat_uart_rx(&[11, 0, 1, 105, 0xFF, 0, 0, 73]);
-    let (_, trig) = b.app.hiram_sat_take_uart_tx().expect("forwarded kind=11 BLE trigger");
+    assert!(b.app.hiram_sat_take_uart_tx().is_none(), "camera trigger must NEVER echo back onto cable UART");
+    let (_, trig) = b.app.hiram_sat_take_ble_tx().expect("forwarded kind=11 BLE-only trigger");
     assert_eq!((trig[0], trig[4]), (11, 0xFF));
     // 0x3F raw JPEG chunk pass-through (BLE -> USB relay)
     b.app.hiram_sat_cam_chunk_rx(7, &[2, 0, 1, 150, 0xFF, 0xD8, 0xFF, 0xD9]);
@@ -1460,4 +1475,241 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     let mut fb = FrameBuffer::new();
     a.render(&mut fb);
     b.render(&mut fb);
+}
+
+/// Virtual HIRAM-SAT 30-Day Orbital Qualification Simulator:
+/// Runs two real `ferrite-app` flight instances (Virtual Radio A + Virtual Radio B) with simulated orbital
+/// day/night battery & thermal cycles, Virtual Mission Control (HMAC-SHA256), Virtual Sensor Hub, and an
+/// RF Authorization Auditor across 30 simulated days (2,592,000 s, ~465 LEO orbits) + `u32::MAX` ms wraparound.
+/// Asserts: ZERO unauthorized RF emissions, ZERO camera trigger circulation, ZERO permanent duty-cycle lockouts,
+/// valid `0x48 0x53` (`HS`) beacon payloads, and 100% autonomous recovery from brownouts, UART cuts, and faults.
+#[cfg(feature = "hiram-sat-flight")]
+#[test]
+fn hiram_sat_virtual_30_day_orbital_qualification() {
+    use ferrite_core::hiram_sat::{auth_mac16, FlightState, HealthBeacon};
+    use ferrite_core::msg::RadioCmd;
+    use ferrite_core::sat::companion::{self as sc, CMD_BURST_NOW};
+
+    fn signed_k9(seq: u8, subcmd: u8) -> [u8; 8] {
+        let mut f = [9u8, 0, 17, seq, subcmd, 0, 0, 73];
+        let mac = auth_mac16(&f[..5]).to_le_bytes();
+        f[5] = mac[0];
+        f[6] = mac[1];
+        f
+    }
+
+    fn audit_rf(name: &str, t: &mut T, was_allowed: bool) -> (u32, u32) {
+        let cmds = t.cmds();
+        let mut rf_tx = 0u32;
+        let mut beacons_ok = 0u32;
+        for c in &cmds {
+            let is_rf = matches!(c, RadioCmd::SatComp(CMD_BURST_NOW))
+                || matches!(c, RadioCmd::SubHzTx { freq, .. } if *freq > 0);
+            if is_rf {
+                assert!(
+                    was_allowed,
+                    "{name}: UNAUTHORIZED RF EMISSION {:?} while state={:?} inh={} batt={} temp={} fresh={} duty={}",
+                    c,
+                    t.app.sat.comp.fc.state,
+                    t.app.sat.comp.fc.limits.rf_inhibit,
+                    t.app.batt,
+                    t.app.sat.comp.fc.sensors.last_temp_c,
+                    t.app.sat.comp.fc.sensors.temp_fresh(t.app.now),
+                    t.app.sat.comp.fc.duty_s
+                );
+                rf_tx += 1;
+                if matches!(c, RadioCmd::SatComp(CMD_BURST_NOW)) {
+                    if let Some(words) = t.app.sat_comp_take_tx() {
+                        let magic_hs = u16::from_be_bytes([b'H', b'S']);
+                        let magic_sc = u16::from_be_bytes([sc::MAGIC0, sc::MAGIC1]);
+                        assert!(
+                            words[0] == magic_hs || words[0] == magic_sc,
+                            "{name}: invalid FSK TX header {:04X}",
+                            words[0]
+                        );
+                        if words[0] == magic_hs {
+                            let mut raw = [0u8; 16];
+                            for i in 0..8 {
+                                let b = words[i].to_be_bytes();
+                                raw[i * 2] = b[0];
+                                raw[i * 2 + 1] = b[1];
+                            }
+                            let dec = HealthBeacon::decode(&raw).expect("valid HS health beacon");
+                            assert_eq!(dec.batt_pct, t.app.batt);
+                            beacons_ok += 1;
+                        }
+                    }
+                }
+            }
+        }
+        (rf_tx, beacons_ok)
+    }
+
+    let def_b = crate::screens::hiram_sat::DEFAULT_ROLE_B;
+    let mut a = T::new();
+    let mut b = T::new();
+    a.open(crate::screens::nav::Dest::HiramSat);
+    b.open(crate::screens::nav::Dest::HiramSat);
+    if def_b {
+        a.tap(Key::Digit(1));
+    } else {
+        b.tap(Key::Digit(1));
+    }
+    a.cmds();
+    b.cmds();
+
+    // Cold boot: BOTH radios MUST be fail-safe Inhibited and refuse RF.
+    assert_eq!(a.app.sat.comp.fc.state, FlightState::Inhibited);
+    assert_eq!(b.app.sat.comp.fc.state, FlightState::Inhibited);
+    assert!(!a.app.hiram_sat_rf_allowed());
+    assert!(!b.app.hiram_sat_rf_allowed());
+
+    // Ground Mission Control authorizes Nominal on both radios (HMAC-SHA256 seq=1).
+    let mut mc_seq_a = 1u8;
+    let mut mc_seq_b = 1u8;
+    a.app.hiram_sat_uart_rx(&signed_k9(mc_seq_a, 3));
+    b.app.hiram_sat_uart_rx(&signed_k9(mc_seq_b, 3));
+    let _ = a.app.hiram_sat_take_uart_tx();
+    let _ = b.app.hiram_sat_take_uart_tx();
+    a.cmds();
+    b.cmds();
+
+    let mut total_beacons_a = 0u32;
+    let mut total_beacons_b = 0u32;
+    let mut total_rf_tx = 0u32;
+    let mut sens_seq = 1u8;
+
+    // Simulate 30 full days = 2,592,000 s in 30 s orbital ticks (86,400 ticks; fast in Rust host tests!).
+    // Every 30 s step updates orbital sunlight/eclipse, battery, PA temperature, UART heartbeats, and fault injections.
+    const STEP_MS: u32 = 30_000;
+    const TOTAL_STEPS: u32 = 86_400; // 30 days * 2880 steps/day
+    for step in 0..TOTAL_STEPS {
+        let orbit_phase = step % 186; // ~93-minute LEO orbit (186 x 30 s)
+        let sunlit = orbit_phase < 116; // ~62% sunlit, ~38% eclipse
+
+        // Fault injection windows:
+        let uart_cut = (step >= 500 && step < 504) || (step >= 40_000 && step < 40_004);
+        let overheat = step >= 1_200 && step < 1_205; // 68 C > 60 C limit
+        let sensor_dropout = step >= 2_400 && step < 2_405; // >120 s missing PA temp (>60 s stale)
+        let low_batt = step >= 3_600 && step < 3_605; // 12% < 20% limit
+
+        let batt: u8 = if low_batt {
+            12
+        } else if sunlit {
+            85
+        } else {
+            48
+        };
+        let pa_temp: i8 = if overheat {
+            68
+        } else if sunlit {
+            34
+        } else {
+            -8
+        };
+        a.app.batt = batt;
+        b.app.batt = batt;
+
+        // Feed fresh PA temperature from Virtual Sensor Hub unless sensor_dropout is active.
+        if !sensor_dropout {
+            sens_seq = sens_seq.wrapping_add(1);
+            let pkt = [10u8, 0, 1, sens_seq, 1, pa_temp as u8, 0, 73];
+            a.app.hiram_sat_uart_rx(&pkt);
+            b.app.hiram_sat_uart_rx(&pkt);
+            let _ = a.app.hiram_sat_take_uart_tx();
+            let _ = b.app.hiram_sat_take_uart_tx();
+        }
+
+        // Deliver cross-radio UART heartbeats when cable is intact.
+        if !uart_cut {
+            let hb_a = [1u8, 0, 0, sens_seq, 0, batt, 2, 73];
+            let hb_b = [1u8, 1, 0, sens_seq, 0, batt, 2, 73];
+            b.app.hiram_sat_uart_rx(&hb_a);
+            a.app.hiram_sat_uart_rx(&hb_b);
+        }
+
+        // Snapshot authorization BEFORE stepping the clock so we catch any unauthorized TX.
+        let allowed_a = a.app.hiram_sat_rf_allowed();
+        let allowed_b = b.app.hiram_sat_rf_allowed();
+
+        // Advance simulation clock by 30 s (exercises rolling 10-min duty window, beacons, staleness, wraparound).
+        a.app.now = a.app.now.wrapping_add(STEP_MS);
+        b.app.now = b.app.now.wrapping_add(STEP_MS);
+        a.app.hiram_sat_hf_sweep_tick(&ferrite_core::msg::LiveAll::default());
+        b.app.hiram_sat_hf_sweep_tick(&ferrite_core::msg::LiveAll::default());
+
+        let ok_a = allowed_a || a.app.hiram_sat_rf_allowed();
+        let ok_b = allowed_b || b.app.hiram_sat_rf_allowed();
+        let (tx_a, bcn_a) = audit_rf("RadioA", &mut a, ok_a);
+        let (tx_b, bcn_b) = audit_rf("RadioB", &mut b, ok_b);
+        total_rf_tx += tx_a + tx_b;
+        total_beacons_a += bcn_a;
+        total_beacons_b += bcn_b;
+
+        // Verify fault-window invariants:
+        if overheat || low_batt || (sensor_dropout && step >= 2_403) {
+            assert_eq!(tx_a, 0, "RadioA transmitted during fault step {step}");
+            assert_eq!(tx_b, 0, "RadioB transmitted during fault step {step}");
+        }
+        if uart_cut && step == 502 {
+            assert!(!a.app.hiram_sat_uart_ok(), "UART timeout must be detected despite BLE sensor traffic");
+        }
+
+        // Day 5: Camera trigger non-circulation check (must go strictly to BLE, 0 cable hops).
+        if step == 14_400 {
+            let _ = a.app.hiram_sat_take_uart_tx();
+            a.app.hiram_sat_uart_rx(&[11, 0, 1, 55, 0xFF, 0, 0, 73]);
+            assert!(a.app.hiram_sat_take_uart_tx().is_none(), "camera trigger looped onto cable!");
+            let (_, bt) = a.app.hiram_sat_take_ble_tx().expect("camera trigger staged for BLE");
+            assert_eq!((bt[0], bt[4]), (11, 0xFF));
+        }
+
+        // Day 10: Arm ExpVM then interrupt with signed SAFE MODE -> VM must cancel & RF stay silent.
+        if step == 28_800 {
+            mc_seq_a = mc_seq_a.wrapping_add(1);
+            a.app.hiram_sat_uart_rx(&signed_k9(mc_seq_a, 0)); // arm ExpVM
+            assert_ne!(a.app.sat.comp.fc.vm.active_id, 0);
+            mc_seq_a = mc_seq_a.wrapping_add(1);
+            a.app.hiram_sat_uart_rx(&signed_k9(mc_seq_a, 2)); // SAFE MODE
+            assert_eq!(a.app.sat.comp.fc.vm.active_id, 0, "SAFE MODE must cancel active ExpVM");
+            assert_eq!(a.app.sat.comp.fc.state, FlightState::Safe);
+            assert!(!a.app.hiram_sat_rf_allowed());
+            a.cmds();
+            // Re-authorize Nominal on next step
+            mc_seq_a = mc_seq_a.wrapping_add(1);
+            a.app.hiram_sat_uart_rx(&signed_k9(mc_seq_a, 3));
+            assert_eq!(a.app.sat.comp.fc.state, FlightState::Nominal);
+            let _ = a.app.hiram_sat_take_uart_tx();
+            a.cmds();
+        }
+
+        // Day 20: Independent Radio A brownout & cold reboot -> boots Inhibited, recovers on ground auth.
+        if step == 57_600 {
+            a = T::new();
+            a.open(crate::screens::nav::Dest::HiramSat);
+            if def_b {
+                a.tap(Key::Digit(1));
+            }
+            assert_eq!(a.app.sat.comp.fc.state, FlightState::Inhibited);
+            assert!(!a.app.hiram_sat_rf_allowed());
+            mc_seq_a = 1;
+            a.app.hiram_sat_uart_rx(&signed_k9(mc_seq_a, 3));
+            let _ = a.app.hiram_sat_take_uart_tx();
+            a.cmds();
+        }
+
+        // Day 25: Force `u32::MAX` millisecond clock wraparound (~49.7-day rollover) and verify survival!
+        if step == 72_000 {
+            a.app.now = u32::MAX - 15_000;
+            a.app.sat.comp.fc.beacon_at_ms = u32::MAX - 45_000;
+            a.app.sat.comp.fc.duty_window_ms = u32::MAX - 590_000;
+            a.app.sat.comp.fc.sensors.temp_at_ms = u32::MAX - 20_000;
+        }
+    }
+
+    // Over 30 simulated days (~86,400 x 30 s ticks), BOTH radios must have transmitted tens of thousands of
+    // valid HS health beacons (proving rolling duty-cycle never permanently locks out and wraparound survives).
+    assert!(total_beacons_a > 80_000, "RadioA beacons={total_beacons_a}");
+    assert!(total_beacons_b > 80_000, "RadioB beacons={total_beacons_b}");
+    assert_eq!(total_rf_tx, total_beacons_a + total_beacons_b);
 }

@@ -504,6 +504,10 @@ impl Radio {
         {
             use bk4829::int;
             use ferrite_core::sat::companion as sc;
+            #[cfg(feature = "hiram-sat-flight")]
+            if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst) {
+                return;
+            }
             if self.path.keyed().is_some() {
                 return;
             }
@@ -512,10 +516,17 @@ impl Radio {
                 (self.tx.cal, self.tx.gauge) = c;
             }
             let words = crate::chan::SAT_COMP_TX_PKT.lock(|slot| *slot.borrow());
-            if words[0] != u16::from_be_bytes([sc::MAGIC0, sc::MAGIC1]) {
+            let is_comp = words[0] == u16::from_be_bytes([sc::MAGIC0, sc::MAGIC1]);
+            #[cfg(feature = "hiram-sat-flight")]
+            let is_beacon = words[0] == u16::from_be_bytes([b'H', b'S']);
+            #[cfg(not(feature = "hiram-sat-flight"))]
+            let is_beacon = false;
+            if !is_comp && !is_beacon {
                 return;
             }
-            let tx_sel = Sel::tx(sc::SYNC_FREQ);
+            // Flight health beacons transmit on 435.640 MHz; companion sync bursts use 433.920 MHz.
+            let tx_freq = if is_beacon { 43_564_000 } else { sc::SYNC_FREQ };
+            let tx_sel = Sel::tx(tx_freq);
             let tx_chip = tx_sel.chip();
             if !self.has(tx_chip) {
                 return;
@@ -528,8 +539,8 @@ impl Radio {
             self.ldo_on(tx_chip);
             Timer::after_millis(15).await;
             self.tx_take(tx_chip);
-            self.tuned[tx_chip as usize] = Some((SAT_SLOT, sc::SYNC_FREQ));
-            let setup = self.tx_chip_setup(sc::SYNC_FREQ, false, 0, true);
+            self.tuned[tx_chip as usize] = Some((SAT_SLOT, tx_freq));
+            let setup = self.tx_chip_setup(tx_freq, false, 0, true);
             radio_chip::tx_setup(&mut self.chip(tx_chip), &setup);
             self.rx_set[tx_chip as usize] = None;
             self.tx.pa = 0; // Flea power: DAC2 = 0 V (external PA off)

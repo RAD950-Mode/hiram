@@ -246,15 +246,23 @@ void loop() {
     scan->clearResults();
   }
 
-  // Poll physical I2C sensors only — report explicit FAULT (valid=false) when absent; ZERO fabricated values!
+  // Poll physical I2C sensors only — evaluate reads BEFORE send_sensor (C++ arg eval order is unspecified!)
+  // Report explicit FAULT (valid=false) when absent or not yet reading physical registers; ZERO fabricated values!
   int8_t t_pa = 0, t_sp = 0;
   uint8_t lux = 0, dv = 0;
-  send_sensor(1, 1, t_pa, read_tmp117(0x48, &t_pa));
-  send_sensor(1, 2, t_sp, read_tmp117(0x49, &t_sp));
-  send_sensor(1, 3, (int8_t)lux, read_veml7700(0x10, &lux));
-  send_sensor(1, 4, (int8_t)dv, read_ina3221_dv(0x40, &dv));
-  send_sensor(1, 5, 0, i2c_present(0x6A)); // LSM6DS3 presence (full gyro read wired when mounted)
-  send_sensor(1, 6, 0, i2c_present(0x30)); // MMC5603 presence (full mag read wired when mounted)
+  const bool pa_ok = read_tmp117(0x48, &t_pa);
+  send_sensor(1, 1, t_pa, pa_ok);
+  const bool sp_ok = read_tmp117(0x49, &t_sp);
+  send_sensor(1, 2, t_sp, sp_ok);
+  const bool lux_ok = read_veml7700(0x10, &lux);
+  send_sensor(1, 3, (int8_t)lux, lux_ok);
+  const bool dv_ok = read_ina3221_dv(0x40, &dv);
+  send_sensor(1, 4, (int8_t)dv, dv_ok);
+  // IMU (LSM6DS3 @ 0x6A) & Mag (MMC5603 @ 0x30): presence ACK alone is NOT a valid measurement — report fault=1 until register drivers are enabled.
+  (void)i2c_present(0x6A);
+  send_sensor(1, 5, 0, false);
+  (void)i2c_present(0x30);
+  send_sensor(1, 6, 0, false);
   uint32_t hits = g_rad_hits;
   if (hits > 0) {
     g_rad_hits = 0;

@@ -782,6 +782,11 @@ impl Radio {
     /// When already keyed on `(freq, flea)`, updates `REG_51`/`REG_40`/`PA` in ~30 us with zero PLL glitch.
     pub(super) async fn subhz_tx(&mut self, freq: Freq10, m: u8, gain_flea: u8, pa_req: u8) {
         self.lab_stop_sync();
+        #[cfg(feature = "hiram-sat-flight")]
+        if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst) {
+            self.subhz_stop().await;
+            return;
+        }
         let gain = gain_flea & 0x7F;
         let flea = (gain_flea & 0x80) != 0;
         if freq < mhz(18) || freq > mhz(520) {

@@ -367,8 +367,21 @@ impl Ports {
                 if cable.room() >= n + 1 {
                     cable.put(&wire[..n + 1]);
                 }
-                // Forward Earth-Cam triggers (kind=11) over BLE UART too so XIAO ESP32-S3 snaps on demand!
-                if payload[0] == 11 && bt.room() >= n + 1 {
+            }
+        }
+        #[cfg(feature = "hiram-sat-flight")]
+        if let Some((seq, payload)) = app.hiram_sat_take_ble_tx() {
+            let mut body = [0u8; 12];
+            body[0] = ferrite_core::link::msg::HIRAM_SAT_PEER;
+            body[1] = seq;
+            body[2..10].copy_from_slice(&payload);
+            let crc = ferrite_core::link::crc16(&body[..10]).to_le_bytes();
+            body[10] = crc[0];
+            body[11] = crc[1];
+            let mut wire = [0u8; 16];
+            if let Some(n) = ferrite_core::link::cobs_encode(&body, &mut wire) {
+                wire[n] = 0;
+                if bt.room() >= n + 1 {
                     bt.put(&wire[..n + 1]);
                 }
             }

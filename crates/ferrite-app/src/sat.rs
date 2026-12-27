@@ -126,6 +126,8 @@ pub struct SatCompUi {
     #[cfg(feature = "hiram-sat-flight")]
     pub uart_tx_pend: Option<(u8, [u8; 8])>,
     #[cfg(feature = "hiram-sat-flight")]
+    pub ble_tx_pend: Option<(u8, [u8; 8])>,
+    #[cfg(feature = "hiram-sat-flight")]
     pub cam_tx_buf: [u8; 68],
     #[cfg(feature = "hiram-sat-flight")]
     pub cam_tx_len: u8,
@@ -180,6 +182,8 @@ impl SatCompUi {
             uart_peer_role: 0,
             #[cfg(feature = "hiram-sat-flight")]
             uart_tx_pend: None,
+            #[cfg(feature = "hiram-sat-flight")]
+            ble_tx_pend: None,
             #[cfg(feature = "hiram-sat-flight")]
             cam_tx_buf: [0; 68],
             #[cfg(feature = "hiram-sat-flight")]
@@ -630,6 +634,8 @@ impl App {
         self.sat.comp.tx_words = Some(pkt.encode_words());
         self.sat.comp.tx_dirty_at = 0;
         self.sat.comp.last_tx_at = self.now.max(1);
+        #[cfg(feature = "hiram-sat-flight")]
+        self.sat.comp.fc.record_tx_s(self.now, 1);
         self.out.push(RadioCmd::SatComp(sc::CMD_BURST_NOW));
     }
 
@@ -661,7 +667,15 @@ impl App {
         self.sat.comp.tx_words = Some(pkt.encode_words());
         self.sat.comp.tx_dirty_at = 0;
         self.sat.comp.last_tx_at = self.now.max(1);
+        #[cfg(feature = "hiram-sat-flight")]
+        self.sat.comp.fc.record_tx_s(self.now, 1);
         self.out.push(RadioCmd::SatComp(sc::CMD_BURST_NOW));
+    }
+
+    /// True if HIRAM-SAT flight RF transmission is currently authorized (mirrored to radio-task `FLIGHT_RF_ALLOWED`).
+    #[cfg(feature = "hiram-sat-flight")]
+    pub fn hiram_sat_rf_allowed(&self) -> bool {
+        self.sat.comp.fc.can_tx(self.batt, self.now)
     }
 
     /// True while a peer HIRAM-SAT radio has sent a direct UART frame within the last 2.5 s.
@@ -700,19 +714,24 @@ impl App {
     /// Start a real 8-band SI4732/BK4829 Topside HF Iris (3.55-28.07 MHz) sweep.
     #[cfg(feature = "hiram-sat-flight")]
     pub fn hiram_sat_start_hf_sweep(&mut self) {
+        self.sat.comp.fc.hf.valid_mask = 0;
+        self.sat.comp.fc.hf.f0f2_tenths_mhz = 0;
         self.sat.comp.hf_sweep_idx = 0;
         self.sat.comp.hf_sweep_at = self.now.max(1);
         let freq = (HF_IRIS_KHZ[0] as u32) * 100;
         self.out.push(RadioCmd::Hf { freq, mode: 0, on: true });
     }
 
-    /// Immediately silence every active RF transmitter and receiver experiment on entering Inhibited/Safe.
+    /// Immediately silence every active RF transmitter, experiment VM, and receiver sweep on entering Inhibited/Safe.
     #[cfg(feature = "hiram-sat-flight")]
     #[inline(never)]
     pub(crate) fn hiram_sat_kill_all_rf(&mut self) {
         use ferrite_core::hiram_sat::ParrotState;
         use ferrite_core::sat::companion::CMD_OFF;
         self.sat.comp.hf_sweep_idx = 0xFF;
+        self.sat.comp.fc.vm.active_id = 0;
+        self.sat.comp.fc.vm.op_len = 0;
+        self.sat.comp.fc.vm.pc = 0;
         self.sat.comp.fc.voice.flea_bridge_on = false;
         self.sat.comp.fc.voice.parrot = ParrotState::Idle;
         self.out.push(RadioCmd::SubHzTx { freq: 0, m: 0, gain_flea: 0, pa: 0 });
@@ -754,7 +773,7 @@ impl App {
         self.sat.comp.tx_words = Some(words);
         self.sat.comp.fc.beacons_tx = self.sat.comp.fc.beacons_tx.wrapping_add(1);
         self.sat.comp.fc.beacon_at_ms = self.now.max(1);
-        self.sat.comp.fc.duty_s = self.sat.comp.fc.duty_s.saturating_add(1);
+        self.sat.comp.fc.record_tx_s(self.now, 1);
         self.out.push(RadioCmd::SatComp(sc::CMD_BURST_NOW));
     }
 
@@ -763,6 +782,15 @@ impl App {
     #[inline(never)]
     pub(crate) fn hiram_sat_hf_sweep_tick(&mut self, live: &ferrite_core::msg::LiveAll) {
         use ferrite_core::hiram_sat::{ulaw_encode, ExpOp, FlightState, ParrotState};
+        // 0. Roll 10-minute duty-cycle window and enforce continuous thermal/inhibit cutoffs on active SubHzTx/APRS
+        self.sat.comp.fc.tick_duty(self.now);
+        if self.sat.comp.fc.voice.flea_bridge_on && !self.sat.comp.fc.can_tx(self.batt, self.now) {
+            self.sat.comp.fc.voice.flea_bridge_on = false;
+            self.out.push(RadioCmd::SubHzTx { freq: 0, m: 0, gain_flea: 0, pa: 0 });
+        }
+        if self.aprs_on() && (self.sat.comp.fc.limits.rf_inhibit || !self.sat.comp.fc.state.tx_allowed()) {
+            self.set_aprs_mode(false);
+        }
         // 1. Auto-revert RAM cross-radio calibration on timeout
         self.sat.comp.fc.lab.tick(self.now);
 
@@ -839,18 +867,18 @@ impl App {
         if self.now.wrapping_sub(self.sat.comp.hf_sweep_at) < 400 {
             return;
         }
-        let (rssi, snr) = match live.mode {
-            ferrite_core::msg::ModeLive::Hf { rssi, snr, .. } => (rssi.clamp(-127, 0) as i8, snr),
-            _ => (-120i8, 0u8),
-        };
-        self.sat.comp.fc.hf.update_band(idx as usize, rssi, snr);
         let role_b = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
-        let seq = self.sat.comp.uart_tx_seq.wrapping_add(1);
-        self.sat.comp.uart_tx_seq = seq;
-        let mhz = (HF_IRIS_KHZ[idx as usize] / 1000) as u8;
-        let rssi_u8 = (rssi as i16 + 128).clamp(0, 255) as u8;
-        self.sat.comp.uart_tx_pend = Some((seq, [5, role_b as u8, idx, seq, rssi_u8, snr, mhz, 73]));
-        self.sat.comp.uart_tx_at = self.now.max(1);
+        // Only record & mark valid when the receiver is actually in HF mode (never fabricate -120 dBm!)
+        if let ferrite_core::msg::ModeLive::Hf { rssi, snr, .. } = live.mode {
+            let rssi_i8 = rssi.clamp(-127, 0) as i8;
+            self.sat.comp.fc.hf.update_band(idx as usize, rssi_i8, snr);
+            let seq = self.sat.comp.uart_tx_seq.wrapping_add(1);
+            self.sat.comp.uart_tx_seq = seq;
+            let mhz = (HF_IRIS_KHZ[idx as usize] / 1000) as u8;
+            let rssi_u8 = (rssi_i8 as i16 + 128).clamp(0, 255) as u8;
+            self.sat.comp.uart_tx_pend = Some((seq, [5, role_b as u8, idx, seq, rssi_u8, snr, mhz, 73]));
+            self.sat.comp.uart_tx_at = self.now.max(1);
+        }
         let next = idx + 1;
         if (next as usize) < HF_IRIS_KHZ.len() {
             self.sat.comp.hf_sweep_idx = next;
@@ -863,10 +891,16 @@ impl App {
         }
     }
 
-    /// Take any pending direct UART peer frame for emission on the cable UART.
+    /// Take any pending direct UART peer frame for emission on the cable UART only.
     #[cfg(feature = "hiram-sat-flight")]
     pub fn hiram_sat_take_uart_tx(&mut self) -> Option<(u8, [u8; 8])> {
         self.sat.comp.uart_tx_pend.take()
+    }
+
+    /// Take any pending BLE-only sensor/camera trigger frame (never echoed back onto cable UART!).
+    #[cfg(feature = "hiram-sat-flight")]
+    pub fn hiram_sat_take_ble_tx(&mut self) -> Option<(u8, [u8; 8])> {
+        self.sat.comp.ble_tx_pend.take()
     }
 
     /// Handle an incoming `0x3F` (`HIRAM_SAT_CAM`) raw JPEG chunk from the BLE XIAO ESP32-S3 Sense:
@@ -1039,9 +1073,15 @@ impl App {
                         self.hiram_sat_kill_all_rf();
                     }
                     3 => {
-                        // Explicit ENABLE NOMINAL
+                        // Explicit ENABLE NOMINAL -> restore companion radio role after CMD_OFF
+                        use ferrite_core::sat::companion::CompanionRole;
                         self.sat.comp.fc.limits.rf_inhibit = false;
                         self.sat.comp.fc.state = FlightState::Nominal;
+                        self.sat_comp_set_role(if my_role {
+                            CompanionRole::FdxTx
+                        } else {
+                            CompanionRole::FdxRx
+                        });
                     }
                     _ => {
                         // Reject any unknown subcommand — NEVER clear rf_inhibit on unknown input!
@@ -1078,9 +1118,11 @@ impl App {
                 self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
             }
             11 => {
-                // Earth-Cam: p[4]==0xFF is a capture trigger from USB -> forward kind=11 out BLE UART!
+                // Earth-Cam: p[4]==0xFF is a capture trigger from cable/USB -> stage strictly for BLE UART (NEVER echo back onto cable!).
                 if p[4] == 0xFF {
-                    self.hiram_sat_uart_send_raw([11, my_role as u8, peer_mode, 0, 0xFF, 0, 0, 73]);
+                    let bseq = self.sat.comp.uart_tx_seq.wrapping_add(1);
+                    self.sat.comp.uart_tx_seq = bseq;
+                    self.sat.comp.ble_tx_pend = Some((bseq, [11, my_role as u8, peer_mode, bseq, 0xFF, 0, 0, 73]));
                 } else {
                     self.sat.comp.fc.cam.on_frame(peer_mode, p[4], p[5], p[6]);
                     self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
@@ -1090,6 +1132,9 @@ impl App {
                 // Zero-wire Flea-Power FM Audio Bridge toggle (BK1 0V PA internal cradle link via SubHzTx flea_only)
                 let on = !self.sat.comp.fc.voice.flea_bridge_on && self.sat.comp.fc.can_tx(self.batt, self.now);
                 self.sat.comp.fc.voice.flea_bridge_on = on;
+                if on {
+                    self.sat.comp.fc.record_tx_s(self.now, 1);
+                }
                 self.out.push(RadioCmd::SubHzTx {
                     freq: if on { 43_564_000 } else { 0 },
                     m: if on { 128 } else { 0 },

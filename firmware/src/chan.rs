@@ -286,6 +286,9 @@ pub static SAT_COMP_TX_GEN: AtomicU32 = AtomicU32::new(0);
 pub static SAT_COMP_RX_PKT: embassy_sync::blocking_mutex::Mutex<M, core::cell::RefCell<([u16; ferrite_core::sat::companion::WORDS], i16)>> =
     embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(([0; ferrite_core::sat::companion::WORDS], -127)));
 pub static SAT_COMP_RX_GEN: AtomicU32 = AtomicU32::new(0);
+/// Centralized radio-task flight RF authorization interlock (HIRAM-SAT). Boots `false` (fail-safe RF silent!).
+#[cfg(feature = "hiram-sat-flight")]
+pub static FLIGHT_RF_ALLOWED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 }
 #[cfg(feature = "flavour-hiram")]
 pub use hiram_chan::*;
