@@ -1185,6 +1185,8 @@ class RadioBackend:
         self.cal_cache: dict[str, Any] = {}
         self.cal_cache_at: float = 0.0
         self.pcm_accum: list[int] = []
+        self._rx_raw_q: deque[bytes] = deque(maxlen=512)
+        self._rx_ulaw_q: deque[bytes] = deque(maxlen=512)
         self.wf_marker: int = 1
         self.demo_mode = "SSB"
         self.demo_freq_hz = 28_400_000
@@ -1208,6 +1210,21 @@ class RadioBackend:
         self.port_desc = resolved
         self.radio = fl.Radio(resolved, pin=self.args.radio_pin, name=b"hiram_remote")
         self.link = self.radio.link
+        # Tap every Link.answers() call so live USB audio/waterfall packets flow immediately into lock-free
+        # deques even while poll_state() holds io_lock during a multi-chunk UI readback (zero 1 s bursts!).
+        orig_answers = self.link.answers
+
+        def _tapped_answers(*a: Any, **kw: Any) -> Any:
+            res = orig_answers(*a, **kw)
+            if self.link.raw:
+                self._rx_raw_q.extend(self.link.raw)
+                self.link.raw.clear()
+            if self.link.audio:
+                self._rx_ulaw_q.extend(self.link.audio)
+                self.link.audio.clear()
+            return res
+
+        self.link.answers = _tapped_answers
         if not self.radio_call:
             try:
                 info = fl.read_info(self.link)
@@ -1359,25 +1376,27 @@ class RadioBackend:
             return [], []
         raw_pkts: list[bytes] = []
         ulaw_pkts: list[bytes] = []
-        # Hold io_lock ONLY for fast serial drain & lease keep-alive (never during decode/FFT!)
-        with self.io_lock:
-            now = time.monotonic()
-            if now - self.audio_renew_at >= 3.0:
+        # Non-blocking io_lock acquire: when poll_state() is mid-UI readback, its own link.answers() tap
+        # is already pushing live USB audio packets into _rx_raw_q/_rx_ulaw_q, so we never stall waiting!
+        if self.io_lock.acquire(blocking=False):
+            try:
+                now = time.monotonic()
+                if now - self.audio_renew_at >= 3.0:
+                    try:
+                        self.link.send(self.fl.AUDIO, bytes([self.audio_mode or 1]))
+                        self.audio_renew_at = now
+                    except Exception:
+                        pass
                 try:
-                    self.link.send(self.fl.AUDIO, bytes([self.audio_mode or 1]))
-                    self.audio_renew_at = now
+                    self.link.answers()
                 except Exception:
                     pass
-            try:
-                self.link.answers()
-            except Exception:
-                return [], []
-            if self.audio_mode == 2 and self.link.raw:
-                raw_pkts = list(self.link.raw)
-                self.link.raw.clear()
-            if self.link.audio:
-                ulaw_pkts = list(self.link.audio)
-                self.link.audio.clear()
+            finally:
+                self.io_lock.release()
+        while self._rx_raw_q:
+            raw_pkts.append(self._rx_raw_q.popleft())
+        while self._rx_ulaw_q:
+            ulaw_pkts.append(self._rx_ulaw_q.popleft())
 
         audio_samples: list[int] = []
         wf_frames: list[bytes] = []
@@ -1495,6 +1514,19 @@ class RadioBackend:
         if self.voice_tx_active and self.last_state is not None:
             # Never stall io_lock with ui_text() during live 6 kHz USB Polar Voice TX (512 B = 85 ms ring!)
             return dict(self.last_state)
+        # During an active real-RF FT8 TX slot (0.3..12.2 s), TX-43 holds UART4 silent; skip the guaranteed
+        # 2 s ui_text() timeout so RX resumes immediately when the radio unkeys at 12.64 s.
+        if self.last_state is not None and not self.flea_only:
+            ls_r9 = self.last_state.get("rad950") or {}
+            ls_ft8 = self.last_state.get("ft8") or {}
+            if ls_r9.get("tx") and str(ls_ft8.get("stage") or "idle") != "idle":
+                slot_now_ms = int((time.time() * 1000) % 15000)
+                if 300 <= slot_now_ms <= 12200:
+                    preserved = dict(self.last_state)
+                    f8 = dict(ls_ft8)
+                    f8["slot_ms"] = slot_now_ms
+                    preserved["ft8"] = f8
+                    return preserved
         raw_lines: list[str] = []
         screen_id = "Unknown"
         screen_title = ""
@@ -3898,7 +3930,7 @@ async def run_bridge(args: argparse.Namespace) -> None:
                                         if backend.wf_frames_sent == 1:
                                             print(f"[{time.strftime('%H:%M:%S')}] Streaming live 384-bin waterfall frames.")
                                             sys.stdout.flush()
-                                await asyncio.sleep(0.02 if backend.voice_tx_active else 0.03)
+                                await asyncio.sleep(0.02)
                             else:
                                 await asyncio.sleep(0.5)
                         except Exception:
