@@ -263,6 +263,37 @@ fn settings_lpm_offset_stable() {
     assert_eq!(b0.0.len(), b1.0.len());
     let diffs: std::vec::Vec<usize> = (0..b0.0.len()).filter(|&i| b0.0[i] != b1.0[i]).collect();
     assert_eq!(diffs, [306], "hiram_remote.py / web-host.js expect Settings.lpm at byte offset 306");
+
+    let diff_of = |mutate: fn(&mut Settings)| -> std::vec::Vec<usize> {
+        let mut a = Buf(std::vec::Vec::new());
+        let mut b = Buf(std::vec::Vec::new());
+        let s_def = Settings::DEFAULT;
+        let mut s_mod = s_def;
+        mutate(&mut s_mod);
+        s_def.save(&mut a);
+        s_mod.save(&mut b);
+        (0..a.0.len()).filter(|&i| a.0[i] != b.0[i]).collect()
+    };
+    let mut s_call = Settings::DEFAULT;
+    s_call.set_callsign(b"NQ6N");
+    let mut bc = Buf(std::vec::Vec::new());
+    s_call.save(&mut bc);
+    let call_diffs: std::vec::Vec<usize> = (0..b0.0.len()).filter(|&i| b0.0[i] != bc.0[i]).collect();
+    assert_eq!(call_diffs, [0, 1, 2, 3]);
+    assert_eq!(diff_of(|s| s.tz = 5), [74]);
+    assert_eq!(diff_of(|s| s.clock = 1), [75]);
+    assert_eq!(diff_of(|s| s.clock_gps = !s.clock_gps), [76]);
+    assert_eq!(diff_of(|s| s.units = 1), [77]);
+    assert_eq!(diff_of(|s| s.bt = !s.bt), [89]);
+    assert_eq!(diff_of(|s| s.fixed_on = !s.fixed_on), [253]);
+    assert_eq!(diff_of(|s| s.fixed.lat = 0x12345678), [254, 255, 256, 257]);
+    assert_eq!(diff_of(|s| s.fixed.lon = 0x12345678), [258, 259, 260, 261]);
+    assert_eq!(diff_of(|s| s.lpm = 1), [306]);
+    assert_eq!(diff_of(|s| s.backlight = 1), [338]);
+    assert_eq!(diff_of(|s| s.gps = 1), [372]);
+    assert_eq!(diff_of(|s| s.key_beep = !s.key_beep), [386]);
+    assert_eq!(diff_of(|s| s.alert_tones = !s.alert_tones), [388]);
+    assert_eq!(diff_of(|s| s.brightness = 5), [393]);
 }
 
 #[test]

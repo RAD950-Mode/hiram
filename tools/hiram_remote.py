@@ -3825,6 +3825,134 @@ class RadioBackend:
             self.link.write(self.fl.SETTINGS, 0, bytes(rec))
             return {"type": "ack", "ok": True, "cmd": cmd, "message": "Low Power Mode set to Off (HF RX restored)."}
 
+        if cmd in ("radio_settings_get", "radio_settings_set"):
+            # Verified binary offsets in Ferrite/Hiram Settings record (asserted in tests::lpm::settings_lpm_offset_stable)
+            def _latlon_to_grid(lat: float, lon: float) -> str:
+                lo = max(0.0, min(359.9999, lon + 180.0))
+                la = max(0.0, min(179.9999, lat + 90.0))
+                f_lo = int(lo // 20.0)
+                f_la = int(la // 10.0)
+                s_lo = int((lo % 20.0) // 2.0)
+                s_la = int((la % 10.0) // 1.0)
+                sub_lo = int(((lo % 2.0) / 2.0) * 24.0)
+                sub_la = int(((la % 1.0) / 1.0) * 24.0)
+                return f"{chr(65 + f_lo)}{chr(65 + f_la)}{s_lo}{s_la}{chr(97 + sub_lo)}{chr(97 + sub_la)}"
+
+            def _grid_to_latlon(g: str) -> tuple[float, float] | None:
+                s = g.strip().upper()
+                if not re.match(r"^[A-R]{2}[0-9]{2}([A-X]{2})?$", s):
+                    return None
+                lon = (ord(s[0]) - 65) * 20.0 - 180.0 + int(s[2]) * 2.0
+                lat = (ord(s[1]) - 65) * 10.0 - 90.0 + int(s[3]) * 1.0
+                if len(s) == 6:
+                    lon += (ord(s[4]) - 65) * (2.0 / 24.0) + (1.0 / 24.0)
+                    lat += (ord(s[5]) - 65) * (1.0 / 24.0) + (0.5 / 24.0)
+                else:
+                    lon += 1.0
+                    lat += 0.5
+                return lat, lon
+
+            def _decode_settings(buf: bytes) -> dict[str, Any]:
+                cs_raw = bytes(buf[0:10]).split(b"\x00", 1)[0]
+                cs = cs_raw.decode("ascii", errors="ignore").strip().upper()
+                fixed_on = bool(buf[253])
+                lat_1e7, lon_1e7 = struct.unpack_from("<ii", buf, 254)
+                lat_d = round(lat_1e7 / 1e7, 5)
+                lon_d = round(lon_1e7 / 1e7, 5)
+                grid_s = _latlon_to_grid(lat_d, lon_d) if fixed_on and (lat_1e7 != 0 or lon_1e7 != 0) else ""
+                return {
+                    "callsign": cs,
+                    "fixed_on": fixed_on,
+                    "grid": grid_s,
+                    "fixed_lat": lat_d if fixed_on else None,
+                    "fixed_lon": lon_d if fixed_on else None,
+                    "tz": int(buf[74]),
+                    "clock": int(buf[75]),
+                    "clock_gps": bool(buf[76]),
+                    "units": int(buf[77]),
+                    "bt": bool(buf[89]),
+                    "lpm": int(buf[306]),
+                    "backlight": int(buf[338]),
+                    "gps": int(buf[372]),
+                    "key_beep": bool(buf[386]),
+                    "alert_tones": bool(buf[388]),
+                    "brightness": int(buf[393]),
+                }
+
+            if self.demo:
+                demo_st = {
+                    "callsign": self.args.call or "NQ6N",
+                    "fixed_on": bool(self.args.grid),
+                    "grid": self.args.grid or "EN51",
+                    "tz": 14, "clock": 0, "clock_gps": True, "units": 0,
+                    "bt": True, "lpm": 0, "backlight": 5, "gps": 2,
+                    "key_beep": True, "alert_tones": True, "brightness": 10,
+                }
+                return {"type": "ack", "ok": True, "cmd": cmd, "settings": demo_st, "message": "[DEMO] Radio settings synced."}
+
+            rec = bytearray(self.link.read(self.fl.SETTINGS, 0))
+            if len(rec) <= 393:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unexpected settings record size ({len(rec)} B)."}
+
+            if cmd == "radio_settings_get":
+                dec = _decode_settings(rec)
+                if dec["callsign"]:
+                    self.radio_call = dec["callsign"]
+                return {"type": "ack", "ok": True, "cmd": cmd, "settings": dec}
+
+            # radio_settings_set: patch only supplied fields, leaving protected & unrelated fields untouched
+            patch = msg.get("settings") if isinstance(msg.get("settings"), dict) else msg
+            if "callsign" in patch and patch["callsign"] is not None:
+                cs_clean = re.sub(r"[^A-Z0-9/\-]", "", str(patch["callsign"]).strip().upper())[:10]
+                cs_bytes = cs_clean.encode("ascii").ljust(10, b"\x00")
+                rec[0:10] = cs_bytes
+            if "grid" in patch and patch["grid"] is not None:
+                g_str = str(patch["grid"]).strip()
+                if not g_str:
+                    rec[253] = 0
+                else:
+                    ll = _grid_to_latlon(g_str)
+                    if ll is None:
+                        return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Invalid Maidenhead grid square: {g_str!r} (expected e.g. EN51 or EN51tr)."}
+                    rec[253] = 1
+                    struct.pack_into("<ii", rec, 254, int(round(ll[0] * 1e7)), int(round(ll[1] * 1e7)))
+            elif "fixed_on" in patch:
+                rec[253] = 1 if patch["fixed_on"] else 0
+            if "tz" in patch and patch["tz"] is not None:
+                rec[74] = max(0, min(37, int(patch["tz"])))
+            if "clock" in patch and patch["clock"] is not None:
+                rec[75] = 1 if int(patch["clock"]) else 0
+            if "clock_gps" in patch and patch["clock_gps"] is not None:
+                rec[76] = 1 if patch["clock_gps"] else 0
+            if "units" in patch and patch["units"] is not None:
+                rec[77] = max(0, min(2, int(patch["units"])))
+            if "bt" in patch and patch["bt"] is not None:
+                rec[89] = 1 if patch["bt"] else 0
+            if "lpm" in patch and patch["lpm"] is not None:
+                rec[306] = max(0, min(2, int(patch["lpm"])))
+            if "backlight" in patch and patch["backlight"] is not None:
+                rec[338] = max(0, min(8, int(patch["backlight"])))
+            if "gps" in patch and patch["gps"] is not None:
+                rec[372] = max(0, min(2, int(patch["gps"])))
+            if "key_beep" in patch and patch["key_beep"] is not None:
+                rec[386] = 1 if patch["key_beep"] else 0
+            if "alert_tones" in patch and patch["alert_tones"] is not None:
+                rec[388] = 1 if patch["alert_tones"] else 0
+            if "brightness" in patch and patch["brightness"] is not None:
+                rec[393] = max(1, min(10, int(patch["brightness"])))
+
+            self.link.write(self.fl.SETTINGS, 0, bytes(rec))
+            # Read back sanitized record from radio to confirm exact stored state
+            verify = self.link.read(self.fl.SETTINGS, 0)
+            dec = _decode_settings(verify if len(verify) > 393 else rec)
+            if dec["callsign"]:
+                self.radio_call = dec["callsign"]
+                self.spots.set_identity(call=dec["callsign"])
+            if dec["grid"]:
+                self.args.grid = dec["grid"][:6]
+                self.spots.set_identity(grid=dec["grid"][:6])
+            return {"type": "ack", "ok": True, "cmd": cmd, "settings": dec, "message": "Radio settings saved to flash."}
+
         if cmd == "rad950_pwr":
             raw_pwr = max(0, min(2, int(msg.get("power") or 0)))
             pwr = 0 if self.flea_only else raw_pwr
