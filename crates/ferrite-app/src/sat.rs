@@ -94,6 +94,14 @@ pub struct SatCompUi {
     pub tx_power_ovr: Option<u8>,
     /// Last second we pushed extrapolated `SatUp` to Radio in `FdxTx`.
     pub last_extrap_s: u32,
+    /// HIRAM-SAT direct UART peer link state (primary wired link with automatic FSK failover).
+    pub uart_rx_at: u32,
+    pub uart_tx_at: u32,
+    pub uart_tx_seq: u8,
+    pub uart_rx_cnt: u16,
+    pub uart_ack_cnt: u16,
+    pub uart_peer_role: u8,
+    pub uart_tx_pend: Option<(u8, [u8; 8])>,
 }
 
 #[cfg(feature = "flavour-hiram")]
@@ -117,6 +125,13 @@ impl SatCompUi {
             peers: ferrite_core::sat::companion::PeerTable::new(),
             tx_power_ovr: None,
             last_extrap_s: 0,
+            uart_rx_at: 0,
+            uart_tx_at: 0,
+            uart_tx_seq: 0,
+            uart_rx_cnt: 0,
+            uart_ack_cnt: 0,
+            uart_peer_role: 0,
+            uart_tx_pend: None,
         }
     }
 }
@@ -582,6 +597,53 @@ impl App {
         self.out.push(RadioCmd::SatComp(sc::CMD_BURST_NOW));
     }
 
+    /// True while a peer HIRAM-SAT radio has sent a direct UART frame within the last 2.5 s.
+    #[cfg(feature = "flavour-hiram")]
+    pub fn hiram_sat_uart_ok(&self) -> bool {
+        let rx = self.sat.comp.uart_rx_at;
+        rx != 0 && self.now.wrapping_sub(rx) < 2_500
+    }
+
+    /// Stage a direct peer-to-peer UART frame (`kind`: 1=heartbeat, 2=mailbox, 3=ack).
+    #[cfg(feature = "flavour-hiram")]
+    pub(crate) fn hiram_sat_uart_send(&mut self, kind: u8, role_b: bool, mode: u8, ack_seq: u8) {
+        let seq = self.sat.comp.uart_tx_seq.wrapping_add(1);
+        self.sat.comp.uart_tx_seq = seq;
+        let payload = [kind, role_b as u8, mode, seq, ack_seq, self.batt, 0, 73];
+        self.sat.comp.uart_tx_pend = Some((seq, payload));
+        self.sat.comp.uart_tx_at = self.now.max(1);
+    }
+
+    /// Take any pending direct UART peer frame for emission on the cable UART.
+    #[cfg(feature = "flavour-hiram")]
+    pub fn hiram_sat_take_uart_tx(&mut self) -> Option<(u8, [u8; 8])> {
+        self.sat.comp.uart_tx_pend.take()
+    }
+
+    /// Handle an incoming direct UART peer frame (`msg::HIRAM_SAT_PEER`) from the mated radio.
+    #[cfg(feature = "flavour-hiram")]
+    pub fn hiram_sat_uart_rx(&mut self, p: &[u8]) {
+        if p.len() < 8 {
+            return;
+        }
+        let (kind, peer_role, peer_mode, seq) = (p[0], p[1], p[2], p[3]);
+        self.sat.comp.uart_rx_at = self.now.max(1);
+        self.sat.comp.uart_peer_role = peer_role;
+        match kind {
+            2 => {
+                // Mailbox packet received directly over UART -> increment RX count and immediately ACK!
+                self.sat.comp.uart_rx_cnt = self.sat.comp.uart_rx_cnt.wrapping_add(1);
+                let my_role = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
+                self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
+            }
+            3 => {
+                // Peer acknowledged our UART mailbox packet!
+                self.sat.comp.uart_ack_cnt = self.sat.comp.uart_ack_cnt.wrapping_add(1);
+            }
+            _ => {}
+        }
+    }
+
     /// Push the locked Master's Doppler-extrapolated uplink + mode/power to the Radio task (`FDX TX`).
     #[cfg(feature = "flavour-hiram")]
     pub(crate) fn sat_comp_push_locked(&mut self, force: bool) {
@@ -605,6 +667,13 @@ impl App {
     #[cfg(feature = "flavour-hiram")]
     fn sat_comp_tick(&mut self, _now_utc: Option<u32>) {
         use ferrite_core::sat::companion::CompanionRole;
+        if let crate::Screen::HiramSat(s) = self.screen {
+            if self.sat.comp.uart_tx_pend.is_none()
+                && (self.sat.comp.uart_tx_at == 0 || self.now.wrapping_sub(self.sat.comp.uart_tx_at) >= 1_000)
+            {
+                self.hiram_sat_uart_send(1, s.role_b, s.mode, 0);
+            }
+        }
         match self.sat.comp.role {
             CompanionRole::Off => {}
             CompanionRole::FdxRx => {

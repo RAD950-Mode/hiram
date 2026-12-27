@@ -604,7 +604,7 @@ impl Session {
                     return;
                 }
                 Ok((ty, seq, p0)) => {
-                    let immediate = matches!(ty, msg::KEY | msg::PHASED_IQ)
+                    let immediate = matches!(ty, msg::KEY | msg::PHASED_IQ | msg::HIRAM_SAT_PEER)
                         || (live.tx.keyed && (ty == msg::HELLO || (ty == msg::UI && p0 == Some(2))));
                     if live.tx.keyed && out.room() < MAX_WIRE && !immediate {
                         let ans = [Status::Busy as u8];
@@ -639,6 +639,13 @@ impl Session {
                 (e.ty, e.seq, 1)
             }
             Ok(f) => {
+                #[cfg(feature = "flavour-hiram")]
+                if f.ty == msg::HIRAM_SAT_PEER {
+                    app.hiram_sat_uart_rx(f.payload);
+                    self.rn = 0;
+                    self.have = false;
+                    return;
+                }
                 let (ty, seq) = (f.ty, f.seq);
                 #[cfg(feature = "flavour-hiram")]
                 {

@@ -260,6 +260,10 @@ impl Ports {
             return To::Kiss;
         }
         let mode = if port == Port::Cable { app.set.cable_port } else { 0 };
+        #[cfg(feature = "flavour-hiram")]
+        if port == Port::Cable && matches!(app.screen, crate::Screen::HiramSat(_)) {
+            return To::Link(Port::Cable);
+        }
         match link::route(mode, self.links[port.i()].active(now), b) {
             Route::Link => To::Link(port),
             Route::Term => {
@@ -347,6 +351,23 @@ impl Ports {
         {
             let (zcrc, zlz) = self.z.diag_counts();
             link::voice_tx_update_proto_diag(zcrc, zlz, self.z.faulted());
+        }
+        #[cfg(feature = "flavour-hiram")]
+        if let Some((seq, payload)) = app.hiram_sat_take_uart_tx() {
+            let mut body = [0u8; 12];
+            body[0] = ferrite_core::link::msg::HIRAM_SAT_PEER;
+            body[1] = seq;
+            body[2..10].copy_from_slice(&payload);
+            let crc = ferrite_core::link::crc16(&body[..10]).to_le_bytes();
+            body[10] = crc[0];
+            body[11] = crc[1];
+            let mut wire = [0u8; 16];
+            if let Some(n) = ferrite_core::link::cobs_encode(&body, &mut wire) {
+                wire[n] = 0;
+                if cable.room() >= n + 1 {
+                    cable.put(&wire[..n + 1]);
+                }
+            }
         }
         let z = &mut self.z;
         if z.owner == Some(0) {

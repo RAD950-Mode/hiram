@@ -265,11 +265,18 @@ impl RtssbState {
 }
 
 impl App {
-    /// Boot into `Hiram Hub` on ARM firmware (keeps host/simulator tests on `Screen::Home`).
+    /// Boot into `Hiram Hub` (or straight into `HIRAM-SAT` in `hiram-sat-flight` builds).
     pub fn start_hiram_hub(&mut self) {
         self.hiram_boot = true;
         if matches!(self.screen, crate::screens::Screen::Home) {
-            self.screen = crate::screens::Screen::HiramHub(Default::default());
+            #[cfg(feature = "hiram-sat-flight")]
+            {
+                self.screen = crate::screens::hiram_sat::open(self);
+            }
+            #[cfg(not(feature = "hiram-sat-flight"))]
+            {
+                self.screen = crate::screens::Screen::HiramHub(Default::default());
+            }
         }
     }
 

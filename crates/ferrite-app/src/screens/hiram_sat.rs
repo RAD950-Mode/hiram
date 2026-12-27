@@ -87,9 +87,13 @@ impl View for HiramSatScr {
                 app.screen = Screen::HiramSat(self);
             }
             Key::Star | Key::Menu => {
-                if self.role_b {
+                if app.hiram_sat_uart_ok() {
+                    // Primary wired UART link alive -> send direct UART mailbox packet!
+                    app.hiram_sat_uart_send(2, self.role_b, self.mode, 0);
+                } else if self.role_b {
                     app.sat_comp_set_role(CompanionRole::FdxTx);
                 } else {
+                    // Wire absent/cut -> automatic failover to 2400 bps flea-power FSK burst!
                     app.hiram_sat_burst(self.mode);
                 }
                 app.screen = Screen::HiramSat(self);
@@ -120,6 +124,9 @@ impl View for HiramSatScr {
         let peer_rssi = app.sat.comp.peers.locked_peer().map_or(0i16, |p| p.rssi);
         let peer_cnt = app.sat.comp.peers.count() as u8;
         let batt = app.batt;
+        let uart_ok = app.hiram_sat_uart_ok();
+        let u_rx = app.sat.comp.uart_rx_cnt;
+        let u_ack = app.sat.comp.uart_ack_cnt;
         let h = Mix::new()
             .n(self.role_b as u32)
             .n(self.mode as u32)
@@ -128,20 +135,23 @@ impl View for HiramSatScr {
             .n(peer_cnt as u32)
             .n(peer_rssi as u32)
             .n(batt as u32)
+            .n(uart_ok as u32)
+            .n(u_rx as u32)
+            .n(u_ack as u32)
             .get();
         if !app.dirty(R_HDR, h) {
             return;
         }
         let seq = app.sat.comp.seq;
         redraw_box!(true, lcd, (0, TOP_Y, W, 268, BG), {
-            self.draw_all(lcd, seq, peer_cnt, peer_rssi, batt);
+            self.draw_all(lcd, seq, peer_cnt, peer_rssi, batt, uart_ok, u_rx, u_ack);
         });
     }
 }
 
 impl HiramSatScr {
     #[inline(never)]
-    fn draw_all(self, lcd: &mut impl Gfx, seq: u8, peer_cnt: u8, peer_rssi: i16, batt: u8) {
+    fn draw_all(self, lcd: &mut impl Gfx, seq: u8, peer_cnt: u8, peer_rssi: i16, batt: u8, uart_ok: bool, u_rx: u16, u_ack: u16) {
         let y0 = TOP_Y + 2;
         lcd.text4(6, y0 + 14, b"HIRAM-SAT", &UI_14, GOLD, BG);
         let (r_lbl, r_col): (&[u8], u16) = if self.role_b {
@@ -201,16 +211,21 @@ impl HiramSatScr {
         let ty = ry + 47;
         let mut b = Buf::<28>::new();
         lcd.text4(6, ty, b"LINK", &UI_12, SUB, BG);
-        if self.role_b {
+        let link_col = if uart_ok {
+            let _ = uwrite!(b, "UART OK A:{} R:{}", u_ack, u_rx);
+            GREEN
+        } else if self.role_b {
             if peer_cnt > 0 {
-                let _ = uwrite!(b, "FSK RX {}dB ({})", peer_rssi, peer_cnt);
+                let _ = uwrite!(b, "FSK FB {}dB ({})", peer_rssi, peer_cnt);
             } else {
-                b.set(b"FSK RX LISTEN");
+                b.set(b"FSK FB LISTEN");
             }
+            AMBER
         } else {
-            let _ = uwrite!(b, "UART+FSK TX#{}", seq);
-        }
-        lcd.text4(84, ty, b.as_bytes(), &UI_12B, GREEN, BG);
+            let _ = uwrite!(b, "FSK FB TX#{}", seq);
+            AMBER
+        };
+        lcd.text4(84, ty, b.as_bytes(), &UI_12B, link_col, BG);
 
         lcd.text4(6, ty + 16, b"MODE", &UI_12, SUB, BG);
         lcd.text4(84, ty + 16, MODES[self.mode as usize & 3], &UI_12B, GOLD, BG);

@@ -1225,3 +1225,52 @@ fn hiram_sat_mode_fsk_speaker_mute_and_bl_off() {
     assert!(ce.contains(&RadioCmd::SatComp(CMD_OFF)));
     assert!(ce.contains(&RadioCmd::HfSpeaker(true)));
 }
+
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn hiram_sat_direct_uart_and_fsk_failover() {
+    use ferrite_core::msg::RadioCmd;
+    use ferrite_core::sat::companion::CMD_BURST_NOW;
+    let mut a = T::new();
+    let mut b = T::new();
+    a.open(crate::screens::nav::Dest::HiramSat);
+    b.open(crate::screens::nav::Dest::HiramSat);
+    b.tap(Key::Digit(1)); // B = Radio B
+    a.cmds();
+    b.cmds();
+
+    // 1. Wait 1.1s so both emit 1 Hz direct UART heartbeats; deliver A->B and B->A.
+    a.wait(1100);
+    b.wait(1100);
+    let (_, hb_a) = a.app.hiram_sat_take_uart_tx().expect("A staged UART heartbeat");
+    let (_, hb_b) = b.app.hiram_sat_take_uart_tx().expect("B staged UART heartbeat");
+    assert_eq!(hb_a[0], 1);
+    assert_eq!(hb_b[0], 1);
+    b.app.hiram_sat_uart_rx(&hb_a);
+    a.app.hiram_sat_uart_rx(&hb_b);
+    assert!(a.app.hiram_sat_uart_ok());
+    assert!(b.app.hiram_sat_uart_ok());
+
+    // 2. While UART OK, '*' on A sends a direct UART Mailbox (kind=2), NOT FSK!
+    a.tap(Key::Star);
+    assert!(!a.cmds().contains(&RadioCmd::SatComp(CMD_BURST_NOW)), "should use UART, not FSK");
+    let (_, mb) = a.app.hiram_sat_take_uart_tx().expect("A staged UART mailbox");
+    assert_eq!(mb[0], 2);
+    b.app.hiram_sat_uart_rx(&mb);
+    assert_eq!(b.app.sat.comp.uart_rx_cnt, 1);
+    let (_, ack) = b.app.hiram_sat_take_uart_tx().expect("B staged UART ACK");
+    assert_eq!(ack[0], 3);
+    a.app.hiram_sat_uart_rx(&ack);
+    assert_eq!(a.app.sat.comp.uart_ack_cnt, 1);
+
+    // 3. Simulate UART wire cut (> 2.5 s silence) -> automatic FSK failover!
+    a.wait(3000);
+    assert!(!a.app.hiram_sat_uart_ok());
+    a.cmds();
+    a.tap(Key::Star);
+    assert!(a.cmds().contains(&RadioCmd::SatComp(CMD_BURST_NOW)), "must fail over to FSK when UART cut");
+
+    // 4. Reconnect UART wire -> instant recovery to UART OK!
+    a.app.hiram_sat_uart_rx(&hb_b);
+    assert!(a.app.hiram_sat_uart_ok());
+}

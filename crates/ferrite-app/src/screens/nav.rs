@@ -571,8 +571,11 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         }
         Dest::Squelch => Screen::Squelch(squelch::Squelch { floor: 0 }),
         // Group C: lists and data
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::EventLog => Screen::Log(super::log::Log::new()),
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::Pages => Screen::Log(super::log::Log::pages()), // DEC-22: the log on its pager filter
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::EventDetail => Screen::Log(super::log::Log { detail: true, ..super::log::Log::new() }),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::AprsHeard => Screen::Aprs(super::aprs::Aprs { cur: Default::default(), station: false, call: 0 }),
@@ -608,16 +611,26 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
             app.show_toast(b"Hiram Edition", b"Not in this build", false);
             app.screen
         }
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::Contacts => Screen::Contacts(super::contacts::Contacts { cur: Default::default() }),
         Dest::GpsPosition => Screen::Gps(super::gps::Gps::new(super::gps::Page::Position)),
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::Waypoints => Screen::Gps(super::gps::Gps::new(super::gps::Page::Waypoints)),
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::WaypointGo => Screen::Gps(super::gps::Gps::new(super::gps::Page::Go)),
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::Browse => Screen::Browse(super::browse::Browse::new()),
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::Zones => Screen::Zones(super::zones::Zones::new()),
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::ZoneEdit => Screen::Zones(super::zones::Zones { mode: 2, ..super::zones::Zones::new() }),
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::RangePresets => Screen::ScanLists(super::scanlists::ScanLists::new(super::scanlists::Page::Presets)),
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::RangePreset => Screen::ScanLists(super::scanlists::ScanLists::new(super::scanlists::Page::Edit(0))),
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::SkipList => Screen::ScanLists(super::scanlists::ScanLists::new(super::scanlists::Page::Skips)),
+        #[cfg(not(feature = "hiram-sat-flight"))]
         Dest::HfRecent => Screen::Recall(super::recall::Recall { cur: Default::default() }),
         // D: system and modes
         // A group opened to a setting (the Status page, a shortcut) is on row 1; plain menu navigation brings
@@ -685,18 +698,38 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
         Dest::Rad950 => rad950::open(app),
         #[cfg(feature = "flavour-hiram")]
         Dest::Rtcw => rtcw::open(app),
-        #[cfg(feature = "flavour-hiram")]
+        #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
         Dest::RfiHunter => rfi::open(app),
-        #[cfg(feature = "flavour-hiram")]
+        #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
         Dest::Phased => phased::open(app),
         #[cfg(feature = "flavour-hiram")]
         Dest::Rtssb => super::rtssb::open(app),
-        #[cfg(feature = "flavour-hiram")]
+        #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
         Dest::HiramHub => super::hiram::open(app),
         #[cfg(feature = "flavour-hiram")]
         Dest::HiramLab => super::lab::open(app),
         #[cfg(feature = "flavour-hiram")]
         Dest::HiramSat => super::hiram_sat::open(app),
+        #[cfg(feature = "hiram-sat-flight")]
+        Dest::RfiHunter
+        | Dest::Phased
+        | Dest::HiramHub
+        | Dest::EventLog
+        | Dest::Pages
+        | Dest::EventDetail
+        | Dest::Contacts
+        | Dest::Waypoints
+        | Dest::WaypointGo
+        | Dest::Browse
+        | Dest::Zones
+        | Dest::ZoneEdit
+        | Dest::RangePresets
+        | Dest::RangePreset
+        | Dest::SkipList
+        | Dest::HfRecent => {
+            app.show_toast(b"HIRAM-SAT", b"Flight build only", false);
+            app.screen
+        }
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Dest::FoxHunt => super::fox::open(app),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]

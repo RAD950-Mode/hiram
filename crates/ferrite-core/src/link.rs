@@ -200,6 +200,9 @@ pub mod msg {
     pub const FIXED_POS: u8 = 0x3D;
     /// Hybrid mode (LINK-83): one AX.25 frame for the radio to send, as KISS data has it (no FCS).
     pub const FRAME: u8 = 0x3B;
+    /// HIRAM-SAT direct peer-to-peer UART frame (heartbeat, mailbox, ACK, voice PCM).
+    #[cfg(feature = "flavour-hiram")]
+    pub const HIRAM_SAT_PEER: u8 = 0x3E;
     /// The band scope for a remote head (LINK-84; [`super::scope`]): empty, how it stands; [`super::scope::STOP`]; or
     /// [`super::scope::START`], the centre (u32, 10 Hz), the step (u16, 10 Hz) and the bars (u8), each 0 to keep it:
     /// the radio's own scope screen opens, or changes when it is up. The answer every way is [`super::scope::Head`].

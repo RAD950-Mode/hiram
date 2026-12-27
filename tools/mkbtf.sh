@@ -55,6 +55,10 @@ case "$v" in
         # Hiram flavour: experimental & HF weak-signal/CW/SSB profile on the RT-950 Pro (target/ferrite-hiram-tx.btf and .ffw)
         name="ferrite-hiram${name#ferrite}" hiram=1
         case "$build" in *--features*) build="$build,flavour-hiram" ;; *) build="$build --features flavour-hiram" ;; esac ;;
+    hiram-sat)
+        # HIRAM-SAT flight build: boots straight into HIRAM-SAT mode with terrestrial-only UI cleared for experiments
+        name="ferrite-hiramsat${name#ferrite}" hiram=1
+        case "$build" in *--features*) build="$build,hiram-sat-flight" ;; *) build="$build --features hiram-sat-flight" ;; esac ;;
     bench-extra)
         # TERM-38.1: a bench build with the tests no tool calls (fsk, synthfsk); may not fit in 948 KB
         name="$name-extra"

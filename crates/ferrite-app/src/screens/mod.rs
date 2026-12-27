@@ -335,6 +335,7 @@ macro_rules! each {
             Screen::MsgCard($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::Coming($s) => $e,
+            #[cfg(not(feature = "hiram-sat-flight"))]
             Screen::Log($s) => $e,
             Screen::Options($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
@@ -354,9 +355,13 @@ macro_rules! each {
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Contacts($s) => $e,
             Screen::Gps($s) => $e,
+            #[cfg(not(feature = "hiram-sat-flight"))]
             Screen::Browse($s) => $e,
+            #[cfg(not(feature = "hiram-sat-flight"))]
             Screen::Zones($s) => $e,
+            #[cfg(not(feature = "hiram-sat-flight"))]
             Screen::ScanLists($s) => $e,
+            #[cfg(not(feature = "hiram-sat-flight"))]
             Screen::Recall($s) => $e,
             Screen::PosEntry($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
@@ -368,6 +373,7 @@ macro_rules! each {
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Dtmf($s) => $e,
             Screen::Permit($s) => $e,
+            #[cfg(not(feature = "hiram-sat-flight"))]
             Screen::Sat($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Sstv($s) => $e,
@@ -402,18 +408,31 @@ macro_rules! each {
             Screen::Rad950($s) => $e,
             #[cfg(feature = "flavour-hiram")]
             Screen::Rtcw($s) => $e,
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
             Screen::Rfi($s) => $e,
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
             Screen::Phased($s) => $e,
             #[cfg(feature = "flavour-hiram")]
             Screen::Rtssb($s) => $e,
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
             Screen::HiramHub($s) => $e,
             #[cfg(feature = "flavour-hiram")]
             Screen::HiramLab($s) => $e,
             #[cfg(feature = "flavour-hiram")]
             Screen::HiramSat($s) => $e,
+            #[cfg(feature = "hiram-sat-flight")]
+            Screen::Rfi(_)
+            | Screen::Phased(_)
+            | Screen::HiramHub(_)
+            | Screen::Log(_)
+            | Screen::Browse(_)
+            | Screen::Zones(_)
+            | Screen::ScanLists(_)
+            | Screen::Recall(_)
+            | Screen::Sat(_) => {
+                let $s = home::Home;
+                $e
+            }
         }
     };
 }

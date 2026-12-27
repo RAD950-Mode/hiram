@@ -1012,11 +1012,15 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
             if let Some(l) = d.ln() {
                 let _ = ufmt::uwrite!(
                     l,
-                    "hiram_sat role={} mode={} bl_off={} seq={}",
+                    "hiram_sat role={} mode={} bl_off={} uart={} urx={} uack={} fsk_seq={} fsk_peers={}",
                     if s.role_b { "B" } else { "A" },
                     s.mode,
                     s.bl_off as u8,
-                    app.sat.comp.seq
+                    app.hiram_sat_uart_ok() as u8,
+                    app.sat.comp.uart_rx_cnt,
+                    app.sat.comp.uart_ack_cnt,
+                    app.sat.comp.seq,
+                    app.sat.comp.peers.count()
                 );
             }
         }
