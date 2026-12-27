@@ -2199,6 +2199,7 @@ impl Rad950Host {
 
     /// Ingest a decoded FT8 frame (either from MCU DSP or Browser FT8+ assist via `PHASED_IQ [14, 5]`),
     /// update worked/award classification, drain any completed QSO log, and optionally arm an immediate reply.
+    #[inline(never)]
     pub fn on_ft8_rx_ext(&mut self, d: ferrite_core::uft8::Decoded, rx_slot: u32, answer_now: bool) -> bool {
         let mut cb = [0u8; 6];
         let cn = self.profile.callsign().map_or(0, |c| c.decode(&mut cb));
