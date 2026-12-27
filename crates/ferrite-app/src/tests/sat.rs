@@ -1341,17 +1341,36 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     let (_, ack_vp) = b.app.hiram_sat_take_uart_tx().expect("B staged voice ACK");
     assert_eq!(ack_vp[0], 3);
 
-    // 10. Key '7' triggers Orbital Hiram Lab 3x ModScope (kind=8) -> B records lab run & returns kind=8 result (no ping-pong!).
+    // 10. Key '7' triggers Orbital Hiram Lab 3x ModScope (kind=8) -> B invokes RadioCmd::HiramLab(3), records lab run & returns kind=8 result (no ping-pong!).
+    b.cmds();
     a.tap(Key::Digit(7));
     let (_, lb) = a.app.hiram_sat_take_uart_tx().expect("A staged Orbital Lab frame");
     assert_eq!(lb[0], 8);
     b.app.hiram_sat_uart_rx(&lb);
+    assert!(b.cmds().contains(&RadioCmd::HiramLab(3)), "kind=8 must invoke real RadioCmd::HiramLab");
     assert_eq!(b.app.sat.comp.fc.lab.runs, 1);
     let (_, lb_res) = b.app.hiram_sat_take_uart_tx().expect("B staged Orbital Lab result");
     assert_eq!(lb_res[0], 8);
     assert_eq!(lb_res[4], 1);
     a.app.hiram_sat_uart_rx(&lb_res);
     assert!(a.app.hiram_sat_take_uart_tx().is_none(), "kind=8 reply must not ping-pong");
+
+    // 10b. Zero-wire Flea-FM bridge (kind=12) emits real 0V PA SubHzTx(flea_only) & Topside HF FT8 grid (kind=13) logs CM87!
+    b.cmds();
+    b.app.hiram_sat_uart_rx(&[12, 0, 0, 105, 0, 0, 0, 73]);
+    assert!(b.app.sat.comp.fc.voice.flea_bridge_on);
+    assert!(b.cmds().iter().any(|c| matches!(c, RadioCmd::SubHzTx { freq: 43_564_000, pa: 0, gain_flea, .. } if *gain_flea & 0x80 != 0)));
+    b.app.hiram_sat_uart_rx(&[12, 0, 0, 106, 0, 0, 0, 73]); // toggle off
+    assert!(!b.app.sat.comp.fc.voice.flea_bridge_on);
+    b.app.hiram_sat_uart_rx(&[13, 0, 14, 107, b'C', b'M', b'8', b'7']);
+    assert_eq!(b.app.sat.comp.fc.hf.spot_count, 1);
+
+    // 10c. Voice Parrot Recording(3s) -> Replaying(2s) -> Idle state machine runs end-to-end!
+    assert_eq!(b.app.sat.comp.fc.voice.parrot, ferrite_core::hiram_sat::ParrotState::Recording);
+    b.wait(3_100);
+    assert_eq!(b.app.sat.comp.fc.voice.parrot, ferrite_core::hiram_sat::ParrotState::Replaying);
+    b.wait(2_100);
+    assert_eq!(b.app.sat.comp.fc.voice.parrot, ferrite_core::hiram_sat::ParrotState::Idle);
 
     // 11. BLE Sensor records (kind=10, q=1..7) & Earth-Cam (kind=11) update telemetry without granting PTT; RF Inhibit (key '8') blocks FSK TX!
     b.app.hiram_sat_uart_rx(&[10, 0, 1, 99, 1, 34, 0, 73]);  // PA temp 34 C

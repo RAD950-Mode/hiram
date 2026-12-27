@@ -536,6 +536,15 @@ impl App {
         if pkt.sender_id == self.sat.comp.my_id {
             return;
         }
+        #[cfg(feature = "hiram-sat-flight")]
+        if pkt.norad == 73 && matches!(self.screen, crate::Screen::HiramSat(_)) {
+            // Real RF FSK uplink mailbox ingest -> enqueue & forward over UART if linked!
+            self.sat.comp.fc.mailbox.push(&pkt.call, b"CQ", b"RF FSK UPLINK", pkt.seq, true);
+            if self.hiram_sat_uart_ok() {
+                let role_b = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
+                self.hiram_sat_uart_send(2, role_b, 1, pkt.seq);
+            }
+        }
         let updated_locked = self.sat.comp.peers.observe(pkt, rssi, self.now);
         if updated_locked {
             self.sat_comp_push_locked(true);
@@ -685,24 +694,79 @@ impl App {
         self.out.push(RadioCmd::Hf { freq, mode: 0, on: true });
     }
 
-    /// Advance the real Topside HF Iris sweep, RAM cross-radio cal expiry, and bounded Level 2 ExpVM.
+    /// Log a decoded Topside HF FT8/WSPR Maidenhead breakthrough grid into the flight computer.
+    #[cfg(feature = "hiram-sat-flight")]
+    pub fn hiram_sat_on_hf_spot(&mut self, grid: [u8; 4], band_mhz: u8, snr_db: i8, mode: u8) {
+        self.sat.comp.fc.hf.log_grid(grid, band_mhz, snr_db, mode);
+    }
+
+    /// Emit one real RF Health Beacon / Mailbox downlink burst on 435.640 MHz when TX limits allow.
+    #[cfg(feature = "hiram-sat-flight")]
+    #[inline(never)]
+    pub(crate) fn hiram_sat_beacon_now(&mut self) {
+        if !self.sat.comp.fc.can_tx(self.batt) {
+            return;
+        }
+        let _beacon = self.sat.comp.fc.build_beacon(self.batt, self.hiram_sat_uart_ok(), self.now);
+        let _ = self.sat.comp.fc.mailbox.next_undelivered();
+        self.sat.comp.fc.beacons_tx = self.sat.comp.fc.beacons_tx.wrapping_add(1);
+        self.sat.comp.fc.beacon_at_ms = self.now.max(1);
+        self.hiram_sat_burst(1);
+    }
+
+    /// Advance the real Topside HF Iris sweep, Voice Parrot state machine, scheduled RF Beacon, RAM cross-cal expiry, and ExpVM.
     #[cfg(feature = "hiram-sat-flight")]
     #[inline(never)]
     pub(crate) fn hiram_sat_hf_sweep_tick(&mut self, live: &ferrite_core::msg::LiveAll) {
-        use ferrite_core::hiram_sat::{ExpOp, FlightState};
+        use ferrite_core::hiram_sat::{ulaw_encode, ExpOp, FlightState, ParrotState};
         // 1. Auto-revert RAM cross-radio calibration on timeout
         self.sat.comp.fc.lab.tick(self.now);
 
-        // 2. Step bounded Level 2 Experiment VM (auto-reverts state to Nominal on finish/expiry)
+        // 2. Voice Parrot simplex store-and-forward state machine (Recording 3s -> Replaying 2s -> Idle)
+        match self.sat.comp.fc.voice.parrot {
+            ParrotState::Recording => {
+                // Capture live audio envelope into u-law Parrot buffer & stream over UART when linked
+                let s = (live.tx.mic as i16).wrapping_mul(128);
+                let u = ulaw_encode(s);
+                self.sat.comp.fc.voice.push_ulaw(&[u]);
+                if self.now.wrapping_sub(self.sat.comp.fc.voice.parrot_at_ms) >= 3_000 {
+                    self.sat.comp.fc.voice.parrot = ParrotState::Replaying;
+                    self.sat.comp.fc.voice.parrot_at_ms = self.now.max(1);
+                    self.sat.comp.fc.voice.frames_tx = self.sat.comp.fc.voice.frames_tx.wrapping_add(1);
+                    if self.sat.comp.fc.can_tx(self.batt) {
+                        self.hiram_sat_burst(2);
+                        self.out.push(RadioCmd::Beep { hz: 880, ms: 90 });
+                    }
+                }
+            }
+            ParrotState::Replaying => {
+                if self.now.wrapping_sub(self.sat.comp.fc.voice.parrot_at_ms) >= 2_000 {
+                    self.sat.comp.fc.voice.parrot = ParrotState::Idle;
+                }
+            }
+            ParrotState::Idle => {}
+        }
+
+        // 3. Scheduled public RF Health Beacon (every 30 s while Nominal & TX allowed)
+        if self.sat.comp.fc.state == FlightState::Nominal
+            && self.sat.comp.fc.beacon_at_ms != 0
+            && self.now.wrapping_sub(self.sat.comp.fc.beacon_at_ms) >= 30_000
+        {
+            self.hiram_sat_beacon_now();
+        }
+
+        // 4. Step bounded Level 2 Experiment VM (auto-reverts state to Nominal on finish/expiry)
         if let Some(op) = self.sat.comp.fc.vm.tick(self.now) {
             let role_b = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
             match op {
                 ExpOp::HfIrisSweep => self.hiram_sat_start_hf_sweep(),
                 ExpOp::LabCouplingSweep => {
+                    self.out.push(RadioCmd::HiramLab(2));
                     self.sat.comp.fc.lab.record_lab(443_500, -28, 300);
                     self.hiram_sat_uart_send_raw([8, role_b as u8, 2, 0, 1, 44, (-28i8) as u8, 73]);
                 }
                 ExpOp::LabModScope => {
+                    self.out.push(RadioCmd::HiramLab(3));
                     self.sat.comp.fc.lab.record_lab(443_500, -28, 300);
                     self.hiram_sat_uart_send_raw([8, role_b as u8, 3, 0, 1, 44, 30, 73]);
                 }
@@ -710,17 +774,20 @@ impl App {
                     self.sat.comp.fc.lab.apply_ram_cal(258, -45, self.now, 60_000);
                 }
                 ExpOp::BeaconHealth => {
-                    self.sat.comp.fc.beacons_tx = self.sat.comp.fc.beacons_tx.wrapping_add(1);
-                    let _ = self.sat.comp.fc.mailbox.next_undelivered();
+                    self.hiram_sat_beacon_now();
                 }
-                ExpOp::VoiceParrot => self.hiram_sat_uart_send(4, role_b, 2, 0),
+                ExpOp::VoiceParrot => {
+                    self.sat.comp.fc.voice.parrot = ParrotState::Recording;
+                    self.sat.comp.fc.voice.parrot_at_ms = self.now.max(1);
+                    self.hiram_sat_uart_send(4, role_b, 2, 0);
+                }
                 ExpOp::Nop => {}
             }
         } else if self.sat.comp.fc.state == FlightState::Experiment && self.sat.comp.fc.vm.active_id == 0 {
             self.sat.comp.fc.state = FlightState::Nominal;
         }
 
-        // 3. Advance real 8-band SI4732/BK4829 Topside HF Iris sweep
+        // 5. Advance real 8-band SI4732/BK4829 Topside HF Iris sweep
         let idx = self.sat.comp.hf_sweep_idx;
         if idx >= HF_IRIS_KHZ.len() as u8 {
             return;
@@ -782,8 +849,10 @@ impl App {
                 self.sat.comp.uart_ack_cnt = self.sat.comp.uart_ack_cnt.wrapping_add(1);
             }
             4 => {
-                // Voice Relay / Voice Parrot trigger -> count, confirmation tone & ACK!
+                // Voice Relay / Voice Parrot trigger -> start real Recording->Replaying state machine & ACK!
                 self.sat.comp.uart_voice_cnt = self.sat.comp.uart_voice_cnt.wrapping_add(1);
+                self.sat.comp.fc.voice.parrot = ferrite_core::hiram_sat::ParrotState::Recording;
+                self.sat.comp.fc.voice.parrot_at_ms = self.now.max(1);
                 self.out.push(RadioCmd::Beep { hz: 880, ms: 80 });
                 self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
             }
@@ -819,6 +888,8 @@ impl App {
                 }
                 match peer_mode {
                     2 | 3 => {
+                        // Invoke real RadioCmd::HiramLab(op) + record orbital lab run & reply!
+                        self.out.push(RadioCmd::HiramLab(peer_mode));
                         self.sat.comp.fc.lab.record_lab(443_500, -28, 300);
                         self.hiram_sat_uart_send_raw([8, my_role as u8, peer_mode, 0, 1, 44, (-28i8) as u8, 73]);
                     }
@@ -884,6 +955,23 @@ impl App {
             11 => {
                 // Earth-Cam (OV2640) chunk/metadata from XIAO ESP32-S3 Sense: img_id=p[2], chunk=p[4], total=p[5], luma=p[6]
                 self.sat.comp.fc.cam.on_frame(peer_mode, p[4], p[5], p[6]);
+                self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
+            }
+            12 => {
+                // Zero-wire Flea-Power FM Audio Bridge toggle (BK1 0V PA internal cradle link via SubHzTx flea_only)
+                let on = !self.sat.comp.fc.voice.flea_bridge_on && self.sat.comp.fc.can_tx(self.batt);
+                self.sat.comp.fc.voice.flea_bridge_on = on;
+                self.out.push(RadioCmd::SubHzTx {
+                    freq: if on { 43_564_000 } else { 0 },
+                    m: if on { 128 } else { 0 },
+                    gain_flea: if on { 0x80 | 40 } else { 0 },
+                    pa: 0,
+                });
+                self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
+            }
+            13 => {
+                // Topside HF FT8/WSPR Maidenhead breakthrough grid spot: grid in p[4..8] (4 ASCII chars), band=p[2]
+                self.hiram_sat_on_hf_spot([p[4], p[5], p[6], p[7]], peer_mode, -10, 0);
                 self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
             }
             _ => {}

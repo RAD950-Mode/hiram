@@ -519,25 +519,42 @@ impl Default for ExpVm {
     }
 }
 
-/// Flight command authentication key (bench/dev root key; rotated per mission build).
-pub const FLIGHT_AUTH_KEY: [u8; 8] = *b"HIRAM73!";
+/// Flight command authentication key (256-bit HMAC-SHA256 root key; rotated per mission build).
+pub const FLIGHT_AUTH_KEY: [u8; 32] = *b"HIRAM-SAT-73-ORBITAL-AUTH-KEY-V1";
 
-/// Compact keyed 16-bit MAC (FNV-1a over key || payload || key) for 8-byte `0x3E` control frames.
+/// RFC 2104 HMAC-SHA256 over `payload` using `FLIGHT_AUTH_KEY` (reuses `ferrite_core::sha256::Sha256`).
+pub fn hmac_sha256(payload: &[u8]) -> [u8; 32] {
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5Cu8; 64];
+    for i in 0..FLIGHT_AUTH_KEY.len() {
+        ipad[i] ^= FLIGHT_AUTH_KEY[i];
+        opad[i] ^= FLIGHT_AUTH_KEY[i];
+    }
+    let mut inner = crate::sha256::Sha256::new();
+    inner.update(&ipad);
+    inner.update(payload);
+    let inner_hash = inner.finish();
+
+    let mut outer = crate::sha256::Sha256::new();
+    outer.update(&opad);
+    outer.update(&inner_hash);
+    outer.finish()
+}
+
+/// Truncated 16-bit HMAC-SHA256 tag for compact 8-byte `0x3E` control frames.
 pub fn auth_mac16(payload: &[u8]) -> u16 {
-    let mut h: u32 = 0x811c_9dc5;
-    for &b in &FLIGHT_AUTH_KEY {
-        h ^= b as u32;
-        h = h.wrapping_mul(0x0100_0193);
+    let d = hmac_sha256(payload);
+    u16::from_le_bytes([d[0], d[1]])
+}
+
+/// Verify a full 32-byte HMAC-SHA256 signature for 4 KiB Level 2 experiment recipes (constant-time compare).
+pub fn verify_hmac_sha256(payload: &[u8], expected: &[u8; 32]) -> bool {
+    let got = hmac_sha256(payload);
+    let mut diff = 0u8;
+    for i in 0..32 {
+        diff |= got[i] ^ expected[i];
     }
-    for &b in payload {
-        h ^= b as u32;
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    for &b in &FLIGHT_AUTH_KEY {
-        h ^= b as u32;
-        h = h.wrapping_mul(0x0100_0193);
-    }
-    ((h >> 16) ^ (h & 0xFFFF)) as u16
+    diff == 0
 }
 
 pub fn fnv1a_32(data: &[u8]) -> u32 {
@@ -648,13 +665,26 @@ pub fn ulaw_decode(u: u8) -> i16 {
     if sign != 0 { (-t) as i16 } else { t as i16 }
 }
 
-/// Compact 16-byte Voice Parrot / UART μ-law voice ring buffer (zero-alloc).
+/// Voice Parrot simplex store-and-forward state machine.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ParrotState {
+    #[default]
+    Idle = 0,
+    Recording = 1,
+    Replaying = 2,
+}
+
+/// Compact 16-byte Voice Parrot / UART μ-law voice ring buffer + Flea-FM bridge state (zero-alloc).
 #[derive(Copy, Clone, Debug)]
 pub struct VoiceParrotBuf {
     pub data: [u8; 16],
     pub len: u8,
     pub frames_rx: u16,
     pub frames_tx: u16,
+    pub parrot: ParrotState,
+    pub parrot_at_ms: u32,
+    pub flea_bridge_on: bool,
 }
 
 impl Default for VoiceParrotBuf {
@@ -665,7 +695,15 @@ impl Default for VoiceParrotBuf {
 
 impl VoiceParrotBuf {
     pub const fn new() -> Self {
-        Self { data: [0xFF; 16], len: 0, frames_rx: 0, frames_tx: 0 }
+        Self {
+            data: [0xFF; 16],
+            len: 0,
+            frames_rx: 0,
+            frames_tx: 0,
+            parrot: ParrotState::Idle,
+            parrot_at_ms: 0,
+            flea_bridge_on: false,
+        }
     }
 
     pub fn push_ulaw(&mut self, chunk: &[u8]) {
@@ -795,6 +833,11 @@ mod tests {
     fn signed_exp_vm_replay_protection_and_auto_revert() {
         let mut vm = ExpVm::new();
         let body = [9u8, 1, 17, 1, 3];
+        let full_sig = hmac_sha256(&body);
+        assert!(verify_hmac_sha256(&body, &full_sig));
+        let mut bad_sig = full_sig;
+        bad_sig[0] ^= 0x80;
+        assert!(!verify_hmac_sha256(&body, &bad_sig));
         let mac = auth_mac16(&body);
         assert!(!vm.verify_and_accept(1, &body, mac ^ 1));
         assert!(vm.verify_and_accept(1, &body, mac));
