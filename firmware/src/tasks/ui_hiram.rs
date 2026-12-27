@@ -997,8 +997,11 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     let mut comp_rx_seen = crate::chan::SAT_COMP_RX_GEN.load(Relaxed);
     #[cfg(feature = "flavour-hiram")]
     let mut rad950_journal = {
-        app.rad950_attach(super::hiram_ui::rad950_host()); // RAD950 10 m weak-signal mode host
-        app.rfi_attach(super::hiram_ui::rfi_host()); // HF/VHF RFI Hunter static host (0 B stack)
+        #[cfg(not(feature = "hiram-sat-flight"))]
+        {
+            app.rad950_attach(super::hiram_ui::rad950_host()); // RAD950 10 m weak-signal mode host
+            app.rfi_attach(super::hiram_ui::rfi_host()); // HF/VHF RFI Hunter static host (0 B stack)
+        }
         super::hiram_ui::rad950_mount_flash(store, app)
     };
     #[cfg(feature = "flavour-hiram")]

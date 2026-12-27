@@ -76,7 +76,7 @@ pub struct SatUi {
 
 /// Topside HF Iris (f0F2) 8-band sweep frequencies in kHz (80m through 10m).
 #[cfg(feature = "hiram-sat-flight")]
-pub const HF_IRIS_KHZ: [u16; 8] = [3_550, 5_357, 7_074, 10_136, 14_074, 18_100, 21_074, 28_074];
+pub use ferrite_core::hiram_sat::HF_IRIS_KHZ;
 
 #[cfg(feature = "flavour-hiram")]
 #[derive(Clone, Copy, Debug)]
@@ -120,9 +120,7 @@ pub struct SatCompUi {
     #[cfg(feature = "hiram-sat-flight")]
     pub hf_sweep_at: u32,
     #[cfg(feature = "hiram-sat-flight")]
-    pub hf_rssi: [i8; 8],
-    #[cfg(feature = "hiram-sat-flight")]
-    pub hf_snr: [u8; 8],
+    pub fc: ferrite_core::hiram_sat::FlightComputer,
     #[cfg(feature = "hiram-sat-flight")]
     pub uart_peer_role: u8,
     #[cfg(feature = "hiram-sat-flight")]
@@ -171,9 +169,7 @@ impl SatCompUi {
             #[cfg(feature = "hiram-sat-flight")]
             hf_sweep_at: 0,
             #[cfg(feature = "hiram-sat-flight")]
-            hf_rssi: [-127; 8],
-            #[cfg(feature = "hiram-sat-flight")]
-            hf_snr: [0; 8],
+            fc: ferrite_core::hiram_sat::FlightComputer::new(),
             #[cfg(feature = "hiram-sat-flight")]
             uart_peer_role: 0,
             #[cfg(feature = "hiram-sat-flight")]
@@ -620,6 +616,10 @@ impl App {
     #[cfg(feature = "flavour-hiram")]
     pub(crate) fn hiram_sat_burst(&mut self, mode: u8) {
         use ferrite_core::sat::companion::{self as sc, CompanionRole, SyncPacket};
+        #[cfg(feature = "hiram-sat-flight")]
+        if !self.sat.comp.fc.can_tx(self.batt) {
+            return;
+        }
         if self.sat.comp.role != CompanionRole::FdxRx {
             return;
         }
@@ -650,12 +650,28 @@ impl App {
         rx != 0 && self.now.wrapping_sub(rx) < 2_500
     }
 
-    /// Stage a direct peer-to-peer UART frame (`kind`: 1=heartbeat, 2=mailbox, 3=ack, 4=voice_parrot, 5=hf_iris, 6=aprs_digi).
+    /// Stage a direct peer-to-peer UART frame (`kind`: 1=heartbeat, 2=mailbox, 3=ack, 4=voice_parrot, 5=hf_iris, 6=aprs_digi, 7=ulaw_voice, 8=orbital_lab, 9=signed_cmd, 10=ble_sensor).
     #[cfg(feature = "hiram-sat-flight")]
     pub(crate) fn hiram_sat_uart_send(&mut self, kind: u8, role_b: bool, mode: u8, ack_seq: u8) {
         let seq = self.sat.comp.uart_tx_seq.wrapping_add(1);
         self.sat.comp.uart_tx_seq = seq;
-        let payload = [kind, role_b as u8, mode, seq, ack_seq, self.batt, 0, 73];
+        let st_byte = (self.sat.comp.fc.state as u8)
+            | if self.sat.comp.fc.limits.rf_inhibit { 0x80 } else { 0 };
+        let payload = if kind == 1 {
+            [1, role_b as u8, mode, seq, self.sat.comp.fc.hf.f0f2_tenths_mhz, self.batt, st_byte, 73]
+        } else {
+            [kind, role_b as u8, mode, seq, ack_seq, self.batt, st_byte, 73]
+        };
+        self.sat.comp.uart_tx_pend = Some((seq, payload));
+        self.sat.comp.uart_tx_at = self.now.max(1);
+    }
+
+    /// Stage a custom 8-byte `0x3E` UART peer payload directly.
+    #[cfg(feature = "hiram-sat-flight")]
+    pub(crate) fn hiram_sat_uart_send_raw(&mut self, mut payload: [u8; 8]) {
+        let seq = self.sat.comp.uart_tx_seq.wrapping_add(1);
+        self.sat.comp.uart_tx_seq = seq;
+        payload[3] = seq;
         self.sat.comp.uart_tx_pend = Some((seq, payload));
         self.sat.comp.uart_tx_at = self.now.max(1);
     }
@@ -669,9 +685,42 @@ impl App {
         self.out.push(RadioCmd::Hf { freq, mode: 0, on: true });
     }
 
-    /// Advance the real Topside HF Iris sweep once per band dwell (~400 ms), emitting `kind=5` silicon telemetry.
+    /// Advance the real Topside HF Iris sweep, RAM cross-radio cal expiry, and bounded Level 2 ExpVM.
     #[cfg(feature = "hiram-sat-flight")]
+    #[inline(never)]
     pub(crate) fn hiram_sat_hf_sweep_tick(&mut self, live: &ferrite_core::msg::LiveAll) {
+        use ferrite_core::hiram_sat::{ExpOp, FlightState};
+        // 1. Auto-revert RAM cross-radio calibration on timeout
+        self.sat.comp.fc.lab.tick(self.now);
+
+        // 2. Step bounded Level 2 Experiment VM (auto-reverts state to Nominal on finish/expiry)
+        if let Some(op) = self.sat.comp.fc.vm.tick(self.now) {
+            let role_b = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
+            match op {
+                ExpOp::HfIrisSweep => self.hiram_sat_start_hf_sweep(),
+                ExpOp::LabCouplingSweep => {
+                    self.sat.comp.fc.lab.record_lab(443_500, -28, 300);
+                    self.hiram_sat_uart_send_raw([8, role_b as u8, 2, 0, 1, 44, (-28i8) as u8, 73]);
+                }
+                ExpOp::LabModScope => {
+                    self.sat.comp.fc.lab.record_lab(443_500, -28, 300);
+                    self.hiram_sat_uart_send_raw([8, role_b as u8, 3, 0, 1, 44, 30, 73]);
+                }
+                ExpOp::CrossRadioCal => {
+                    self.sat.comp.fc.lab.apply_ram_cal(258, -45, self.now, 60_000);
+                }
+                ExpOp::BeaconHealth => {
+                    self.sat.comp.fc.beacons_tx = self.sat.comp.fc.beacons_tx.wrapping_add(1);
+                    let _ = self.sat.comp.fc.mailbox.next_undelivered();
+                }
+                ExpOp::VoiceParrot => self.hiram_sat_uart_send(4, role_b, 2, 0),
+                ExpOp::Nop => {}
+            }
+        } else if self.sat.comp.fc.state == FlightState::Experiment && self.sat.comp.fc.vm.active_id == 0 {
+            self.sat.comp.fc.state = FlightState::Nominal;
+        }
+
+        // 3. Advance real 8-band SI4732/BK4829 Topside HF Iris sweep
         let idx = self.sat.comp.hf_sweep_idx;
         if idx >= HF_IRIS_KHZ.len() as u8 {
             return;
@@ -683,8 +732,7 @@ impl App {
             ferrite_core::msg::ModeLive::Hf { rssi, snr, .. } => (rssi.clamp(-127, 0) as i8, snr),
             _ => (-120i8, 0u8),
         };
-        self.sat.comp.hf_rssi[idx as usize] = rssi;
-        self.sat.comp.hf_snr[idx as usize] = snr;
+        self.sat.comp.fc.hf.update_band(idx as usize, rssi, snr);
         let role_b = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
         let seq = self.sat.comp.uart_tx_seq.wrapping_add(1);
         self.sat.comp.uart_tx_seq = seq;
@@ -710,20 +758,23 @@ impl App {
         self.sat.comp.uart_tx_pend.take()
     }
 
-    /// Handle an incoming direct UART peer frame (`msg::HIRAM_SAT_PEER`) from the mated radio.
+    /// Handle an incoming direct UART peer frame (`msg::HIRAM_SAT_PEER`) from the mated radio or Mission Control.
     #[cfg(feature = "hiram-sat-flight")]
+    #[inline(never)]
     pub fn hiram_sat_uart_rx(&mut self, p: &[u8]) {
+        use ferrite_core::hiram_sat::{ExpOp, FlightState};
         if p.len() < 8 {
             return;
         }
         let (kind, peer_role, peer_mode, seq) = (p[0], p[1], p[2], p[3]);
         self.sat.comp.uart_rx_at = self.now.max(1);
         self.sat.comp.uart_peer_role = peer_role;
+        let my_role = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
         match kind {
             2 => {
-                // Mailbox packet received directly over UART -> increment RX count and immediately ACK!
+                // Store-and-forward Mailbox packet -> enqueue & immediately ACK!
                 self.sat.comp.uart_rx_cnt = self.sat.comp.uart_rx_cnt.wrapping_add(1);
-                let my_role = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
+                self.sat.comp.fc.mailbox.push(b"PEER", b"CQ", b"0x3E MAILBOX", seq, false);
                 self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
             }
             3 => {
@@ -731,29 +782,93 @@ impl App {
                 self.sat.comp.uart_ack_cnt = self.sat.comp.uart_ack_cnt.wrapping_add(1);
             }
             4 => {
-                // Voice Relay / Voice Parrot trigger received over UART -> count, tone, and ACK!
+                // Voice Relay / Voice Parrot trigger -> count, confirmation tone & ACK!
                 self.sat.comp.uart_voice_cnt = self.sat.comp.uart_voice_cnt.wrapping_add(1);
                 self.out.push(RadioCmd::Beep { hz: 880, ms: 80 });
-                let my_role = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
                 self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
             }
             5 => {
-                // Topside HF Iris f0F2: p[6]==0 triggers a real SI4732 sweep; p[6]>0 carries a measured band!
+                // Topside HF Iris f0F2: p[6]==0 triggers real SI4732 sweep; p[6]>0 carries measured band!
                 if p[6] == 0 {
                     self.hiram_sat_start_hf_sweep();
                 } else {
                     let b = (peer_mode as usize).min(HF_IRIS_KHZ.len() - 1);
-                    self.sat.comp.hf_rssi[b] = (p[4] as i16 - 128).clamp(-127, 0) as i8;
-                    self.sat.comp.hf_snr[b] = p[5];
+                    let rssi = (p[4] as i16 - 128).clamp(-127, 0) as i8;
+                    self.sat.comp.fc.hf.update_band(b, rssi, p[5]);
                     self.sat.comp.uart_hf_cnt = self.sat.comp.uart_hf_cnt.wrapping_add(1);
                 }
-                let my_role = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
                 self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
             }
             6 => {
-                // 145.825 MHz AX.25 APRS Digipeater relay frame -> increment count and ACK!
+                // 145.825 MHz AX.25 APRS Digipeater relay frame -> count & ACK!
                 self.sat.comp.uart_aprs_cnt = self.sat.comp.uart_aprs_cnt.wrapping_add(1);
-                let my_role = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
+                self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
+            }
+            7 => {
+                // Real-time wired UART u-law voice PCM frame (4 samples in p[4..8]) -> buffer & ACK!
+                self.sat.comp.fc.voice.push_ulaw(&p[4..8]);
+                self.sat.comp.uart_voice_cnt = self.sat.comp.uart_voice_cnt.wrapping_add(1);
+                self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
+            }
+            8 => {
+                // Orbital Hiram RF Lab (op=2 coupling sweep, op=3 3x ModScope, op=4 RAM cross-radio cal)
+                match peer_mode {
+                    2 | 3 => {
+                        self.sat.comp.fc.lab.record_lab(443_500, -28, 300);
+                        self.hiram_sat_uart_send_raw([8, my_role as u8, peer_mode, 0, 1, 44, (-28i8) as u8, 73]);
+                    }
+                    4 => {
+                        self.sat.comp.fc.lab.apply_ram_cal(258, -45, self.now, 60_000);
+                        self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
+                    }
+                    _ => {
+                        self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
+                    }
+                }
+            }
+            9 => {
+                // Level 1/2 Command: p[4]=0 schedule ExpVM, p[4]=1 toggle RF inhibit, p[4]=2 Safe, p[4]=3 Nominal
+                match p[4] {
+                    0 => {
+                        let exp_id = if peer_mode == 0 { 17 } else { peer_mode };
+                        self.sat.comp.fc.state = FlightState::Experiment;
+                        self.sat.comp.fc.vm.schedule(
+                            exp_id,
+                            &[ExpOp::LabModScope, ExpOp::CrossRadioCal, ExpOp::BeaconHealth],
+                            self.now,
+                            120_000,
+                        );
+                    }
+                    1 => {
+                        self.sat.comp.fc.limits.rf_inhibit = !self.sat.comp.fc.limits.rf_inhibit;
+                        self.sat.comp.fc.state = if self.sat.comp.fc.limits.rf_inhibit {
+                            FlightState::Inhibited
+                        } else {
+                            FlightState::Nominal
+                        };
+                    }
+                    2 => {
+                        self.sat.comp.fc.state = FlightState::Safe;
+                    }
+                    _ => {
+                        self.sat.comp.fc.limits.rf_inhibit = false;
+                        self.sat.comp.fc.state = FlightState::Nominal;
+                    }
+                }
+                self.hiram_sat_uart_send_raw([
+                    9,
+                    my_role as u8,
+                    self.sat.comp.fc.vm.active_id,
+                    0,
+                    self.sat.comp.fc.state as u8,
+                    self.sat.comp.fc.limits.rf_inhibit as u8,
+                    self.sat.comp.fc.vm.completed as u8,
+                    73,
+                ]);
+            }
+            10 => {
+                // Restricted BLE sensor node record (node=p[2], quantity=p[4], value=p[5] as i8) — never grants PTT!
+                self.sat.comp.fc.sensors.record(peer_mode, seq, p[4], (p[5] as i8) as i16, self.now);
                 self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
             }
             _ => {}

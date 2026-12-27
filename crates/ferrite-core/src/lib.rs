@@ -35,6 +35,8 @@ pub mod polar_test;
 #[cfg(feature = "flavour-hiram")]
 pub mod lab;
 #[cfg(feature = "flavour-hiram")]
+pub mod hiram_sat;
+#[cfg(feature = "flavour-hiram")]
 pub use uft8;
 #[cfg(feature = "flavour-hiram")]
 pub use uwspr;

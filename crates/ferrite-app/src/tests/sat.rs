@@ -1308,7 +1308,7 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
         a.app.hiram_sat_uart_rx(&ack_hf);
     }
     assert_eq!(b.app.sat.comp.uart_hf_cnt, 8);
-    assert_eq!(b.app.sat.comp.hf_snr[7], 11);
+    assert_eq!(b.app.sat.comp.fc.hf.snr[7], 11);
     assert!(a.cmds().iter().any(|c| matches!(c, RadioCmd::Hf { on: false, .. })), "SI4732 powered down after sweep");
 
     // 7. Key '4' fires Voice Relay / Parrot trigger (kind=4) over UART -> B counts, beeps & ACKs.
@@ -1332,7 +1332,43 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     a.app.hiram_sat_uart_rx(&ack_ap);
     assert_eq!(a.app.sat.comp.uart_ack_cnt, 11);
 
-    // 9. Render both screens cleanly after telemetry, voice & APRS counters update.
+    // 9. Key '6' sends G.711 u-law wired UART voice PCM frame (kind=7) -> B buffers 4 samples & ACKs.
+    a.tap(Key::Digit(6));
+    let (_, vp) = a.app.hiram_sat_take_uart_tx().expect("A staged u-law voice frame");
+    assert_eq!(vp[0], 7);
+    b.app.hiram_sat_uart_rx(&vp);
+    assert_eq!(b.app.sat.comp.fc.voice.frames_rx, 1);
+    let (_, ack_vp) = b.app.hiram_sat_take_uart_tx().expect("B staged voice ACK");
+    assert_eq!(ack_vp[0], 3);
+
+    // 10. Key '7' triggers Orbital Hiram Lab 3x ModScope (kind=8) -> B records lab run & returns kind=8 result!
+    a.tap(Key::Digit(7));
+    let (_, lb) = a.app.hiram_sat_take_uart_tx().expect("A staged Orbital Lab frame");
+    assert_eq!(lb[0], 8);
+    b.app.hiram_sat_uart_rx(&lb);
+    assert_eq!(b.app.sat.comp.fc.lab.runs, 1);
+    let (_, lb_res) = b.app.hiram_sat_take_uart_tx().expect("B staged Orbital Lab result");
+    assert_eq!(lb_res[0], 8);
+
+    // 11. BLE Sensor record (kind=10) updates SensorRing without granting PTT; RF Inhibit (key '8') blocks FSK TX!
+    b.app.hiram_sat_uart_rx(&[10, 0, 1, 99, 1, 34, 0, 73]);
+    assert_eq!(b.app.sat.comp.fc.sensors.last_temp_c, 34);
+    a.tap(Key::Digit(8)); // RF Inhibit ON
+    assert!(!a.app.sat.comp.fc.can_tx(80));
+    a.tap(Key::Digit(8)); // RF Inhibit OFF
+    assert!(a.app.sat.comp.fc.can_tx(80));
+
+    // 12. Key '9' arms bounded Level 2 ExpVM (#17) -> executes ops & auto-reverts state to Nominal!
+    a.tap(Key::Digit(9));
+    assert_eq!(a.app.sat.comp.fc.state, ferrite_core::hiram_sat::FlightState::Experiment);
+    for _ in 0..4 {
+        a.wait(5_100);
+        let _ = a.app.hiram_sat_take_uart_tx();
+    }
+    assert_eq!(a.app.sat.comp.fc.vm.completed, 1);
+    assert_eq!(a.app.sat.comp.fc.state, ferrite_core::hiram_sat::FlightState::Nominal);
+
+    // 13. Render both screens cleanly after all flight computer state transitions.
     let mut fb = FrameBuffer::new();
     a.render(&mut fb);
     b.render(&mut fb);

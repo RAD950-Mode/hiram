@@ -133,6 +133,53 @@ impl View for HiramSatScr {
                 }
                 app.screen = Screen::HiramSat(self);
             }
+            #[cfg(feature = "hiram-sat-flight")]
+            Key::Digit(6) => {
+                // Send 4-sample G.711 u-law wired UART voice PCM frame (kind=7)
+                use ferrite_core::hiram_sat::ulaw_encode;
+                app.hiram_sat_uart_send_raw([
+                    7,
+                    self.role_b as u8,
+                    self.mode,
+                    0,
+                    ulaw_encode(1200),
+                    ulaw_encode(2400),
+                    ulaw_encode(-1200),
+                    ulaw_encode(-2400),
+                ]);
+                app.screen = Screen::HiramSat(self);
+            }
+            #[cfg(feature = "hiram-sat-flight")]
+            Key::Digit(7) => {
+                // Trigger Orbital Hiram RF Lab 3x ModScope & RAM cross-radio cal (kind=8)
+                app.hiram_sat_uart_send_raw([8, self.role_b as u8, 3, 0, 0, 0, 0, 73]);
+                app.screen = Screen::HiramSat(self);
+            }
+            #[cfg(feature = "hiram-sat-flight")]
+            Key::Digit(8) => {
+                // Toggle persistent RF Inhibit safety state
+                use ferrite_core::hiram_sat::FlightState;
+                app.sat.comp.fc.limits.rf_inhibit = !app.sat.comp.fc.limits.rf_inhibit;
+                app.sat.comp.fc.state = if app.sat.comp.fc.limits.rf_inhibit {
+                    FlightState::Inhibited
+                } else {
+                    FlightState::Nominal
+                };
+                app.screen = Screen::HiramSat(self);
+            }
+            #[cfg(feature = "hiram-sat-flight")]
+            Key::Digit(9) => {
+                // Arm Level 2 bounded Experiment #17 locally via ExpVM
+                use ferrite_core::hiram_sat::{ExpOp, FlightState};
+                app.sat.comp.fc.state = FlightState::Experiment;
+                app.sat.comp.fc.vm.schedule(
+                    17,
+                    &[ExpOp::LabModScope, ExpOp::CrossRadioCal, ExpOp::BeaconHealth],
+                    app.now,
+                    120_000,
+                );
+                app.screen = Screen::HiramSat(self);
+            }
             Key::Star | Key::Menu => {
                 #[cfg(feature = "hiram-sat-flight")]
                 if app.hiram_sat_uart_ok() {
@@ -184,7 +231,7 @@ impl View for HiramSatScr {
         let peer_cnt = app.sat.comp.peers.count() as u8;
         let batt = app.batt;
         #[cfg(feature = "hiram-sat-flight")]
-        let (uart_ok, u_rx, u_ack, u_v, u_hf, u_aprs, sw_idx) = (
+        let (uart_ok, u_rx, u_ack, u_v, u_hf, u_aprs, sw_idx, f_state) = (
             app.hiram_sat_uart_ok(),
             app.sat.comp.uart_rx_cnt,
             app.sat.comp.uart_ack_cnt,
@@ -192,9 +239,10 @@ impl View for HiramSatScr {
             app.sat.comp.uart_hf_cnt,
             app.sat.comp.uart_aprs_cnt,
             app.sat.comp.hf_sweep_idx,
+            app.sat.comp.fc.state as u8,
         );
         #[cfg(not(feature = "hiram-sat-flight"))]
-        let (uart_ok, u_rx, u_ack, u_v, u_hf, u_aprs, sw_idx) = (false, 0u16, 0u16, 0u16, 0u16, 0u16, 0xFFu8);
+        let (uart_ok, u_rx, u_ack, u_v, u_hf, u_aprs, sw_idx, f_state) = (false, 0u16, 0u16, 0u16, 0u16, 0u16, 0xFFu8, 2u8);
         let h = Mix::new()
             .n(self.role_b as u32)
             .n(self.mode as u32)
@@ -210,13 +258,14 @@ impl View for HiramSatScr {
             .n(u_hf as u32)
             .n(u_aprs as u32)
             .n(sw_idx as u32)
+            .n(f_state as u32)
             .get();
         if !app.dirty(R_HDR, h) {
             return;
         }
         let seq = app.sat.comp.seq;
         redraw_box!(true, lcd, (0, TOP_Y, W, 268, BG), {
-            self.draw_all(lcd, seq, peer_cnt, peer_rssi, batt, uart_ok, u_rx, u_ack, u_v, u_hf, u_aprs, sw_idx);
+            self.draw_all(lcd, seq, peer_cnt, peer_rssi, batt, uart_ok, u_rx, u_ack, u_v, u_hf, u_aprs, sw_idx, f_state);
         });
     }
 }
@@ -224,7 +273,7 @@ impl View for HiramSatScr {
 impl HiramSatScr {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn draw_all(self, lcd: &mut impl Gfx, seq: u8, peer_cnt: u8, peer_rssi: i16, batt: u8, uart_ok: bool, u_rx: u16, u_ack: u16, u_v: u16, u_hf: u16, u_aprs: u16, sw_idx: u8) {
+    fn draw_all(self, lcd: &mut impl Gfx, seq: u8, peer_cnt: u8, peer_rssi: i16, batt: u8, uart_ok: bool, u_rx: u16, u_ack: u16, u_v: u16, u_hf: u16, u_aprs: u16, sw_idx: u8, f_state: u8) {
         let y0 = TOP_Y + 2;
         lcd.text4(6, y0 + 14, b"HIRAM-SAT", &UI_14, GOLD, BG);
         let (r_lbl, r_col): (&[u8], u16) = if self.role_b {
@@ -241,7 +290,18 @@ impl HiramSatScr {
         let oy = y0 + 23;
         let oh = 74;
         box_outline(lcd, 6, oy, W - 12, oh, GOLD_DIM);
-        lcd.text4(10, oy + 14, b"STATE: NOMINAL", &UI_12, GOLD, BG);
+        #[cfg(feature = "hiram-sat-flight")]
+        {
+            let st = ferrite_core::hiram_sat::FlightState::from_u8(f_state);
+            let mut sb = Buf::<20>::new();
+            let _ = uwrite!(sb, "STATE: {}", core::str::from_utf8(st.label()).unwrap_or("NOMINAL"));
+            lcd.text4(10, oy + 14, sb.as_bytes(), &UI_12, if st.tx_allowed() { GOLD } else { AMBER }, BG);
+        }
+        #[cfg(not(feature = "hiram-sat-flight"))]
+        {
+            let _ = f_state;
+            lcd.text4(10, oy + 14, b"STATE: NOMINAL", &UI_12, GOLD, BG);
+        }
         lcd.text4(182, oy + 14, b"SUNLIT", &UI_12, GREEN, BG);
 
         let cx_mid = W / 2;
