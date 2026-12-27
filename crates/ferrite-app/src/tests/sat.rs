@@ -1404,6 +1404,27 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     assert_eq!(a.app.sat.comp.fc.vm.completed, 1);
     assert_eq!(a.app.sat.comp.fc.state, ferrite_core::hiram_sat::FlightState::Nominal);
 
+    // 12b. Privileged kind=9 command enforces HMAC-SHA256 + monotonic replay protection!
+    let forged = [9u8, 0, 17, 5, 1, 0x00, 0x00, 73]; // bad MAC -> must be REJECTED (0xC0)
+    b.app.hiram_sat_uart_rx(&forged);
+    assert!(!b.app.sat.comp.fc.limits.rf_inhibit, "forged kind=9 must NOT toggle RF Inhibit");
+    let (_, rej) = b.app.hiram_sat_take_uart_tx().expect("rejected status frame");
+    assert_eq!(rej[0], 9);
+    assert_eq!(rej[4] & 0xC0, 0xC0, "bit 6+7 set on auth rejection");
+
+    let mut valid = [9u8, 0, 17, 5, 1, 0, 0, 73];
+    let mac = ferrite_core::hiram_sat::auth_mac16(&valid[..5]).to_le_bytes();
+    valid[5] = mac[0];
+    valid[6] = mac[1];
+    b.app.hiram_sat_uart_rx(&valid);
+    assert!(b.app.sat.comp.fc.limits.rf_inhibit, "valid HMAC-SHA256 kind=9 must toggle RF Inhibit");
+    let _ = b.app.hiram_sat_take_uart_tx();
+    // Exact replay of `valid` must be REJECTED!
+    b.app.hiram_sat_uart_rx(&valid);
+    assert!(b.app.sat.comp.fc.limits.rf_inhibit, "replayed kind=9 must NOT toggle RF Inhibit back");
+    let (_, rej2) = b.app.hiram_sat_take_uart_tx().expect("replay rejection frame");
+    assert_eq!(rej2[4] & 0xC0, 0xC0);
+
     // 13. Render both screens cleanly after all flight computer state transitions.
     let mut fb = FrameBuffer::new();
     a.render(&mut fb);

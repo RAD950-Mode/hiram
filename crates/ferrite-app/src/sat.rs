@@ -932,6 +932,21 @@ impl App {
                         self.hiram_sat_uart_send_raw([8, my_role as u8, peer_mode, 0, 1, 44, (-28i8) as u8, 73]);
                     }
                     4 => {
+                        // RAM Cross-Radio Cal requires valid HMAC-SHA256 + monotonic seq in p[5..7]
+                        let mac = u16::from_le_bytes([p[5], p[6]]);
+                        if !self.sat.comp.fc.vm.verify_and_accept(seq as u16, &p[..5], mac) {
+                            self.hiram_sat_uart_send_raw([
+                                9,
+                                my_role as u8,
+                                0,
+                                0,
+                                0xC0 | (self.sat.comp.fc.state as u8),
+                                self.sat.comp.fc.limits.rf_inhibit as u8,
+                                self.sat.comp.fc.vm.rejected as u8,
+                                73,
+                            ]);
+                            return;
+                        }
                         self.sat.comp.fc.lab.apply_ram_cal(258, -45, self.now, 60_000);
                         self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
                     }
@@ -944,6 +959,21 @@ impl App {
                 // Level 1/2 Command: bit 7 of p[4] marks a status reply (never re-trigger on peer!).
                 if p[4] & 0x80 != 0 {
                     self.sat.comp.uart_ack_cnt = self.sat.comp.uart_ack_cnt.wrapping_add(1);
+                    return;
+                }
+                // Enforce RFC 2104 HMAC-SHA256 + monotonic replay counter on every privileged kind=9 command!
+                let mac = u16::from_le_bytes([p[5], p[6]]);
+                if !self.sat.comp.fc.vm.verify_and_accept(seq as u16, &p[..5], mac) {
+                    self.hiram_sat_uart_send_raw([
+                        9,
+                        my_role as u8,
+                        0,
+                        0,
+                        0xC0 | (self.sat.comp.fc.state as u8),
+                        self.sat.comp.fc.limits.rf_inhibit as u8,
+                        self.sat.comp.fc.vm.rejected as u8,
+                        73,
+                    ]);
                     return;
                 }
                 match p[4] {

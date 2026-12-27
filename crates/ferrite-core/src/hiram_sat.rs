@@ -519,16 +519,33 @@ impl Default for ExpVm {
     }
 }
 
-/// Flight command authentication key (256-bit HMAC-SHA256 root key; rotated per mission build).
-pub const FLIGHT_AUTH_KEY: [u8; 32] = *b"HIRAM-SAT-73-ORBITAL-AUTH-KEY-V1";
+/// True when compiled without an offline `HIRAM_SAT_AUTH_KEY` (bench/dev mode only).
+pub const FLIGHT_KEY_IS_DEV: bool = option_env!("HIRAM_SAT_AUTH_KEY").is_none();
 
-/// RFC 2104 HMAC-SHA256 over `payload` using `FLIGHT_AUTH_KEY` (reuses `ferrite_core::sha256::Sha256`).
+/// Flight command authentication key (32-byte HMAC-SHA256 key; inject offline via
+/// `HIRAM_SAT_AUTH_KEY` env var at flight build time — never commit flight secrets to git).
+pub const fn flight_auth_key() -> [u8; 32] {
+    let src = match option_env!("HIRAM_SAT_AUTH_KEY") {
+        Some(s) => s.as_bytes(),
+        None => b"HIRAM-SAT-73-BENCH-DEV-KEY-00001",
+    };
+    let mut out = [0u8; 32];
+    let mut i = 0;
+    while i < 32 && i < src.len() {
+        out[i] = src[i];
+        i += 1;
+    }
+    out
+}
+
+/// RFC 2104 HMAC-SHA256 over `payload` using `flight_auth_key()` (reuses `ferrite_core::sha256::Sha256`).
 pub fn hmac_sha256(payload: &[u8]) -> [u8; 32] {
+    let key = flight_auth_key();
     let mut ipad = [0x36u8; 64];
     let mut opad = [0x5Cu8; 64];
-    for i in 0..FLIGHT_AUTH_KEY.len() {
-        ipad[i] ^= FLIGHT_AUTH_KEY[i];
-        opad[i] ^= FLIGHT_AUTH_KEY[i];
+    for i in 0..key.len() {
+        ipad[i] ^= key[i];
+        opad[i] ^= key[i];
     }
     let mut inner = crate::sha256::Sha256::new();
     inner.update(&ipad);
