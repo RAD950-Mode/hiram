@@ -2741,10 +2741,40 @@ class RadioBackend:
             if msg.get("cq"):
                 self.radio.press("1")
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "FT8 Calling CQ on next 15 s slot"}
-            if "answer_idx" in msg:
-                idx = max(0, min(7, int(msg["answer_idx"])))
+            if "answer_idx" in msg or "answer_text" in msg or "answer_call" in msg:
+                want_txt = str(msg.get("answer_text") or "").strip().upper()
+                want_call = str(msg.get("answer_call") or "").strip().upper()
+                idx = max(0, min(7, int(msg.get("answer_idx", 0))))
+                matched_lbl = ""
+                if want_txt or want_call:
+                    try:
+                        ui_t = self.radio.ui_text()
+                        live_rows = []
+                        for ln in ui_t.splitlines():
+                            s_ln = ln.strip()
+                            if s_ln.startswith("ft8_row "):
+                                m_f = re.match(r'^ft8_row\s+(\d+)\s+snr=(-?\d+)\s+hz=(\d+)\s+"([^"]*)"', s_ln)
+                                if m_f:
+                                    live_rows.append((int(m_f.group(1)), m_f.group(4).strip()))
+                        found = None
+                        if want_txt:
+                            for r_idx, r_txt in live_rows:
+                                if r_txt.upper() == want_txt:
+                                    found = (r_idx, r_txt)
+                                    break
+                        if found is None and want_call:
+                            for r_idx, r_txt in live_rows:
+                                if want_call in r_txt.upper().split():
+                                    found = (r_idx, r_txt)
+                                    break
+                        if found is not None:
+                            idx, matched_lbl = found
+                        elif "answer_idx" not in msg:
+                            return {"type": "ack", "ok": False, "cmd": cmd, "error": f"{want_call or want_txt} scrolled out of radio decode buffer."}
+                    except (Exception, SystemExit):
+                        pass
                 self.link.ok(PHASED_IQ, bytes([14, 4, idx]))
-                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"FT8 Answering row #{idx + 1}"}
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"FT8 Answering {matched_lbl or f'row #{idx + 1}'}"}
             if "free_text" in msg:
                 txt = str(msg["free_text"] or "").strip().upper().encode("ascii", errors="ignore")[:13]
                 if not txt:
