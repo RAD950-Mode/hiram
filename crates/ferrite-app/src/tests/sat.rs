@@ -1226,7 +1226,7 @@ fn hiram_sat_mode_fsk_speaker_mute_and_bl_off() {
     assert!(ce.contains(&RadioCmd::HfSpeaker(true)));
 }
 
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-sat-flight")]
 #[test]
 fn hiram_sat_direct_uart_and_fsk_failover() {
     use ferrite_core::msg::RadioCmd;

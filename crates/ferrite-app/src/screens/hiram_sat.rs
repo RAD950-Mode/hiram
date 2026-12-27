@@ -87,13 +87,15 @@ impl View for HiramSatScr {
                 app.screen = Screen::HiramSat(self);
             }
             Key::Star | Key::Menu => {
+                #[cfg(feature = "hiram-sat-flight")]
                 if app.hiram_sat_uart_ok() {
-                    // Primary wired UART link alive -> send direct UART mailbox packet!
                     app.hiram_sat_uart_send(2, self.role_b, self.mode, 0);
-                } else if self.role_b {
+                    app.screen = Screen::HiramSat(self);
+                    return;
+                }
+                if self.role_b {
                     app.sat_comp_set_role(CompanionRole::FdxTx);
                 } else {
-                    // Wire absent/cut -> automatic failover to 2400 bps flea-power FSK burst!
                     app.hiram_sat_burst(self.mode);
                 }
                 app.screen = Screen::HiramSat(self);
@@ -124,9 +126,10 @@ impl View for HiramSatScr {
         let peer_rssi = app.sat.comp.peers.locked_peer().map_or(0i16, |p| p.rssi);
         let peer_cnt = app.sat.comp.peers.count() as u8;
         let batt = app.batt;
-        let uart_ok = app.hiram_sat_uart_ok();
-        let u_rx = app.sat.comp.uart_rx_cnt;
-        let u_ack = app.sat.comp.uart_ack_cnt;
+        #[cfg(feature = "hiram-sat-flight")]
+        let (uart_ok, u_rx, u_ack) = (app.hiram_sat_uart_ok(), app.sat.comp.uart_rx_cnt, app.sat.comp.uart_ack_cnt);
+        #[cfg(not(feature = "hiram-sat-flight"))]
+        let (uart_ok, u_rx, u_ack) = (false, 0u16, 0u16);
         let h = Mix::new()
             .n(self.role_b as u32)
             .n(self.mode as u32)
@@ -211,6 +214,7 @@ impl HiramSatScr {
         let ty = ry + 47;
         let mut b = Buf::<28>::new();
         lcd.text4(6, ty, b"LINK", &UI_12, SUB, BG);
+        #[cfg(feature = "hiram-sat-flight")]
         let link_col = if uart_ok {
             let _ = uwrite!(b, "UART OK A:{} R:{}", u_ack, u_rx);
             GREEN
@@ -224,6 +228,20 @@ impl HiramSatScr {
         } else {
             let _ = uwrite!(b, "FSK FB TX#{}", seq);
             AMBER
+        };
+        #[cfg(not(feature = "hiram-sat-flight"))]
+        let link_col = {
+            let _ = (uart_ok, u_ack, u_rx);
+            if self.role_b {
+                if peer_cnt > 0 {
+                    let _ = uwrite!(b, "FSK {}dB ({})", peer_rssi, peer_cnt);
+                } else {
+                    b.set(b"FSK LISTEN");
+                }
+            } else {
+                let _ = uwrite!(b, "FSK TX#{}", seq);
+            }
+            GREEN
         };
         lcd.text4(84, ty, b.as_bytes(), &UI_12B, link_col, BG);
 

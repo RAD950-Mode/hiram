@@ -1010,6 +1010,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         #[cfg(feature = "flavour-hiram")]
         Screen::HiramSat(s) => {
             if let Some(l) = d.ln() {
+                #[cfg(feature = "hiram-sat-flight")]
                 let _ = ufmt::uwrite!(
                     l,
                     "hiram_sat role={} mode={} bl_off={} uart={} urx={} uack={} fsk_seq={} fsk_peers={}",
@@ -1021,6 +1022,15 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                     app.sat.comp.uart_ack_cnt,
                     app.sat.comp.seq,
                     app.sat.comp.peers.count()
+                );
+                #[cfg(not(feature = "hiram-sat-flight"))]
+                let _ = ufmt::uwrite!(
+                    l,
+                    "hiram_sat role={} mode={} bl_off={} seq={}",
+                    if s.role_b { "B" } else { "A" },
+                    s.mode,
+                    s.bl_off as u8,
+                    app.sat.comp.seq
                 );
             }
         }
