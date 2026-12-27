@@ -26,7 +26,7 @@ pub const WSPR_DIALS: [Freq10; 13] = [
    43_230_000,  // 70cm: 432.3000 MHz (Dual-BK4829 BFO RX + TX)
 ];
 
-pub const WSPR_DBM_STEPS: [u8; 5] = [20, 23, 27, 30, 33];
+pub const WSPR_DBM_STEPS: [u8; 9] = [0, 10, 17, 20, 23, 27, 30, 33, 37];
 pub const WSPR_SPOTS_CAP: usize = 16;
 
 /// WSPR TX beacon duty cycle (politeness & PA thermal management).
@@ -169,7 +169,7 @@ impl WsprState {
     }
 
     pub fn cycle_dbm(&mut self) -> u8 {
-        let idx = WSPR_DBM_STEPS.iter().position(|&d| d == self.tx_dbm).unwrap_or(2);
+        let idx = WSPR_DBM_STEPS.iter().position(|&d| d == self.tx_dbm).unwrap_or(5);
         self.tx_dbm = WSPR_DBM_STEPS[(idx + 1) % WSPR_DBM_STEPS.len()];
         self.tx_dbm
     }

@@ -257,7 +257,7 @@ RT950_BAND_TX_POWER: dict[str, tuple[tuple[float, float], tuple[float, float], t
     "1.25m": ((0.54, 27.3), (0.54, 27.3), (0.54, 27.3)),
     "70cm":  ((2.45, 33.9), (4.85, 36.9), (4.92, 36.9)),
 }
-WSPR_DBM_STEPS = [20, 23, 27, 30, 33]
+WSPR_DBM_STEPS = [0, 10, 17, 20, 23, 27, 30, 33, 37]
 
 
 def clean_grid(raw: str) -> str:
@@ -1195,6 +1195,8 @@ class RadioBackend:
         self.spots = SpotHub(args)
         self.last_saved_count: int = -1
         self.last_ft8_peer: str = ""
+        self.wspr_tx_slot: int = -1
+        self.last_wspr_slot: int = -1
         self.call_grid_seen: dict[str, str] = {}
         self.call_snr_seen: dict[str, tuple[int | None, int | None]] = {}
         self.session_auto_qsos: list[dict[str, Any]] = []
@@ -1491,6 +1493,29 @@ class RadioBackend:
                         f8_p["slot_ms"] = slot_now_ms
                         preserved["ft8"] = f8_p
                         return preserved
+                # WSPR-2 real-RF 110.6 s TX window: short-circuit before read_cal()/ui_text() so TX-43's
+                # silent UART4 never causes 6.9 s timeouts throughout a 2-minute beacon transmission.
+                ls_wspr = self.last_state.get("wspr") or {}
+                if ls_wspr.get("on") and ls_wspr.get("bcn"):
+                    now_ms = int(time.time() * 1000)
+                    cur_slot = now_ms // 120000
+                    slot_now_ms = now_ms % 120000
+                    ls_wait = int(ls_wspr.get("wait", 0))
+                    entering_tx = (
+                        self.last_wspr_slot >= 0
+                        and cur_slot == self.last_wspr_slot + 1
+                        and ls_wait == 0
+                    )
+                    if (cur_slot == self.wspr_tx_slot or entering_tx) and slot_now_ms <= 110350:
+                        self.wspr_tx_slot = cur_slot
+                        preserved = dict(self.last_state)
+                        r9_p = dict(ls_r9)
+                        r9_p["tx"] = 1
+                        preserved["rad950"] = r9_p
+                        wp = dict(ls_wspr)
+                        wp["slot_ms"] = slot_now_ms
+                        preserved["wspr"] = wp
+                        return preserved
 
         # Only query live calibration every poll on Doppler/WSPR/RFI screens; otherwise cache for 10 s
         # to minimize USB io_lock hold time during live 12-bit PCM audio streaming.
@@ -1709,6 +1734,10 @@ class RadioBackend:
                             "text": m_ft.group(4),
                         })
                 elif line.startswith("wspr "):
+                    cur_wspr_slot = int(time.time()) // 120
+                    self.last_wspr_slot = cur_wspr_slot
+                    if state.get("rad950", {}).get("tx"):
+                        self.wspr_tx_slot = cur_wspr_slot
                     state["wspr"] = {
                         "on": int(kv.get("on", "1")),
                         "bcn": int(kv.get("bcn", "0")),
@@ -1720,6 +1749,7 @@ class RadioBackend:
                         "tx_n": int(kv.get("tx_n", "0")),
                         "drift": int(kv.get("drift", "0")),
                         "mon": int(kv.get("mon", "0")),
+                        "wait": int(kv.get("wait", "0")),
                         "cal_busy": int(kv.get("cal_busy", "0")),
                     }
                 elif line.startswith("wspr_row "):
@@ -2186,6 +2216,9 @@ class RadioBackend:
                     self.last_state["rad950"]["tx"] = 0
                 if isinstance(self.last_state.get("ft8"), dict):
                     self.last_state["ft8"]["stage"] = "idle"
+                if isinstance(self.last_state.get("wspr"), dict):
+                    self.last_state["wspr"]["bcn"] = 0
+            self.wspr_tx_slot = -1
             return {"type": "ack", "ok": True, "cmd": cmd, "message": "TX halted."}
 
         if cmd == "audio_enable":
@@ -3356,9 +3389,9 @@ class RadioBackend:
                 self.link.ok(PHASED_IQ, bytes([15, 2, idx]))
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"WSPR Duty Cycle → {['20%', '33%', '50%', '100%'][idx]}"}
             if "dbm" in msg:
-                steps = [20, 23, 27, 30, 33]
+                steps = WSPR_DBM_STEPS
                 v = int(msg["dbm"])
-                idx = steps.index(v) if v in steps else max(0, min(4, v))
+                idx = steps.index(v) if v in steps else max(0, min(len(steps) - 1, v))
                 self.link.ok(PHASED_IQ, bytes([15, 3, idx]))
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"WSPR Reported Power → {steps[idx]} dBm"}
             if "beacon" in msg:
@@ -3366,6 +3399,13 @@ class RadioBackend:
                 if on and not self.allow_tx and not self.flea_only:
                     return {"type": "ack", "ok": False, "cmd": cmd, "error": "WSPR TX disabled (RX-only mode)."}
                 self.link.ok(PHASED_IQ, bytes([15, 4, on]))
+                if not on:
+                    self.wspr_tx_slot = -1
+                    if isinstance(self.last_state, dict):
+                        if isinstance(self.last_state.get("rad950"), dict):
+                            self.last_state["rad950"]["tx"] = 0
+                        if isinstance(self.last_state.get("wspr"), dict):
+                            self.last_state["wspr"]["bcn"] = 0
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "WSPR Beacon ARMED" if on else "WSPR Beacon STOPPED"}
             if msg.get("monitor"):
                 self.radio.press("SIDE1")

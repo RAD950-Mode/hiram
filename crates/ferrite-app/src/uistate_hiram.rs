@@ -197,7 +197,7 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
             if let Some(wl) = d.ln() {
                 wl.push(b"wspr on=1 duty=");
                 wl.push(h.wspr.duty.label().as_bytes());
-                kns(wl, "bcn hz dbm rows slot_ms tx_n mon", &[
+                kns(wl, "bcn hz dbm rows slot_ms tx_n mon wait", &[
                     h.wspr.beacon_on as u32,
                     h.wspr.tx_audio_hz as u32,
                     h.wspr.tx_dbm as u32,
@@ -205,6 +205,7 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
                     (h.utc_sec % 120) * 1000 + h.utc_ms_in_sec as u32,
                     h.wspr.tx_count as u32,
                     h.spk_monitor as u32,
+                    h.wspr.slots_until_tx as u32,
                 ]);
                 kni(wl, "drift", &[h.wspr_drift_mhpm as i32]);
                 if let Some((cd, corr)) = h.ft8.cal_corr {
