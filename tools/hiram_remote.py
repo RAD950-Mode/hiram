@@ -1484,7 +1484,8 @@ class RadioBackend:
                     if '"MENU" "Edit"' in line or '"V/M" "Func"' in line:
                         cw_mem_mode = True
                 elif line.startswith("toast "):
-                    toast = line[6:].strip('"')
+                    parts = re.findall(r'"([^"]*)"', line[6:])
+                    toast = ": ".join(p for p in parts if p) if parts else line[6:].strip('"')
                 elif line.startswith("rtssb "):
                     freq_hz = int(kv.get("freq10", "0")) * 10
                     state["ssb"] = {
@@ -1807,6 +1808,10 @@ class RadioBackend:
                     r9 = dict(preserved["rad950"])
                     r9["tx"] = 1
                     preserved["rad950"] = r9
+                if isinstance(preserved.get("ft8"), dict) and last_ft8_stg != "idle":
+                    f8 = dict(preserved["ft8"])
+                    f8["slot_ms"] = int((time.time() * 1000) % 15000)
+                    preserved["ft8"] = f8
                 return preserved
             raw_lines.append(f"UI read warning: {exc}")
             self.ui_timeouts += 1

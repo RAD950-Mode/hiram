@@ -2792,6 +2792,8 @@ impl Rad950Host {
             self.ft8.on_tx_done(ok);
             if !ok {
                 self.set_notice(tx_err_notice(code));
+            } else {
+                self.notice_len = 0;
             }
             return;
         }
