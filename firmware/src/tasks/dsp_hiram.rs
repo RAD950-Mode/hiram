@@ -692,9 +692,18 @@ fn ft8_finish_sync(slot: &mut Decoder, js8: bool, my_packed: u32, peer_packed: u
     RAD950_DIAG[0].fetch_add(1, Relaxed);
     RAD950_DIAG[1].store(rows as u32, Relaxed);
     RAD950_DIAG[3].fetch_add(n as u32, Relaxed);
-    for d in &out[..n] {
-        if crate::chan::FT8_RX.try_send(*d).is_err() {
-            DROPPED.fetch_add(1, Relaxed);
+    // Prioritize frames addressed to our callsign (`my_packed`) first so busy bands never drop replies to us!
+    let is_to_me = |d: &ferrite_core::uft8::Decoded| -> bool {
+        !js8 && my_packed != 0 && (u32::from_be_bytes([d.payload[0], d.payload[1], d.payload[2], d.payload[3]]) >> 4) == my_packed
+    };
+    for pass in 0..2 {
+        for d in &out[..n] {
+            if is_to_me(d) != (pass == 0) {
+                continue;
+            }
+            if crate::chan::FT8_RX.try_send(*d).is_err() {
+                DROPPED.fetch_add(1, Relaxed);
+            }
         }
     }
     if n != 0 {

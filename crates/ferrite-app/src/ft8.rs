@@ -177,6 +177,8 @@ pub struct Ft8State {
     pub row_count: u8,
     pub last_slot: u32,
     pub finish_sent_slot: u32,
+    /// Last RX slot that actually queued `Ft8Finish` (never overwritten by TX slots).
+    pub rx_finish_slot: u32,
     pub tx_slot: u32,
     pub last_tx_text: [u8; 28],
     pub last_tx_len: u8,
@@ -217,6 +219,7 @@ impl Ft8State {
             row_count: 0,
             last_slot: u32::MAX,
             finish_sent_slot: u32::MAX,
+            rx_finish_slot: u32::MAX,
             tx_slot: u32::MAX,
             last_tx_text: [0; 28],
             last_tx_len: 0,
@@ -401,6 +404,21 @@ impl Ft8State {
 
     /// Process a decoded FT8 or JS8Call frame from `uft8::Ft8Receiver`, update Band Activity, and advance QSO.
     pub fn on_rx(&mut self, d: Decoded, my_call: &[u8]) {
+        // Use `rx_finish_slot` (the RX slot that actually triggered Ft8Finish) so a frame drained a few ms
+        // after :00/:15 never gets stamped with the next slot and flips `tx_parity` onto the peer's parity!
+        let rx_slot = if self.rx_finish_slot != u32::MAX {
+            self.rx_finish_slot
+        } else if self.last_slot != u32::MAX {
+            self.last_slot
+        } else {
+            0
+        };
+        let _ = self.on_rx_slot(d, my_call, rx_slot);
+    }
+
+    /// Process a decoded FT8 or JS8Call frame with an explicit UTC 15 s `rx_slot` (used by both MCU
+    /// `on_rx` and Browser FT8+ assist via `PHASED_IQ [14, 5]`). Returns `(row_idx, is_new)`.
+    pub fn on_rx_slot(&mut self, d: Decoded, my_call: &[u8], rx_slot: u32) -> (usize, bool) {
         if self.js8_mode {
             let (_ft, raw12) = unpack_js8_frame(&d.payload);
             let mut text = [0u8; 28];
@@ -409,7 +427,7 @@ impl Ft8State {
                 len -= 1;
             }
             text[..len].copy_from_slice(&raw12[..len]);
-            let slot = if self.last_slot == u32::MAX { 0 } else { self.last_slot };
+            let slot = rx_slot;
             let slice = &text[..len];
             let is_cq = slice.starts_with(b"CQ ") || slice.starts_with(b"@HB ") || slice.starts_with(b"@ALLCALL");
             let to_me = !my_call.is_empty()
@@ -448,12 +466,20 @@ impl Ft8State {
             if (self.row_count as usize) < FT8_ACTIVITY_CAP {
                 self.row_count += 1;
             }
-            return;
+            return (0, true);
         }
         let msg = unpack(&d.payload);
         let mut text = [0u8; 28];
         let text_len = msg.format(&mut text) as u8;
-        let slot = if self.last_slot == u32::MAX { 0 } else { self.last_slot };
+        let slot = rx_slot;
+
+        // Deduplicate same-slot identical message (e.g. MCU + Browser FT8+ both decoded the same frame)
+        for i in 0..self.row_count as usize {
+            let r = &self.rows[i];
+            if r.slot == slot && r.text_len == text_len && r.text[..text_len as usize] == text[..text_len as usize] {
+                return (i, false);
+            }
+        }
 
         let mut peer = [0u8; 11];
         let mut peer_len = 0u8;
@@ -515,7 +541,7 @@ impl Ft8State {
 
         // Advance active QSO state machine if this message is addressed to us!
         if !to_me || peer_len == 0 {
-            return;
+            return (0, true);
         }
         let from_active_peer =
             self.peer_len > 0 && peer[..peer_len as usize].eq_ignore_ascii_case(self.peer_bytes());
@@ -537,11 +563,11 @@ impl Ft8State {
             } else {
                 self.stage = Ft8Stage::Report;
             }
-            return;
+            return (0, true);
         }
 
         if !from_active_peer {
-            return;
+            return (0, true);
         }
         self.rx_snr_db = d.snr_db;
         if peer_grid != *b"----" {
@@ -567,6 +593,7 @@ impl Ft8State {
                 self.stage = Ft8Stage::RReport;
             }
         }
+        (0, true)
     }
 
     fn queue_log_once(&mut self) {
@@ -607,6 +634,7 @@ impl Ft8State {
             self.finish_sent_slot = slot;
             if !tx_in_flight {
                 self.finish_due = true;
+                self.rx_finish_slot = slot;
             }
         }
         if slot == self.last_slot {
@@ -803,6 +831,7 @@ mod tests {
         b.on_clock(15, 0, true, false, true, 0, b"WP2Z", b"FK77");
         assert!(a.pending_tx.take().is_some());
         assert_eq!(a.last_tx_bytes(), b"CQ N6RO CM87");
+        b.on_clock(28, 500, true, false, true, 0, b"WP2Z", b"FK77");
         let cq_p = pack_standard(b"CQ", b"N6RO", b"CM87").unwrap();
         b.on_rx(Decoded { payload: cq_p, audio_hz: 1200, dt_ds: 0, snr_db: -8 }, b"WP2Z");
         assert!(b.answer_row(0));
@@ -813,6 +842,7 @@ mod tests {
         b.on_clock(30, 0, true, false, true, 0, b"WP2Z", b"FK77");
         assert!(b.pending_tx.take().is_some());
         assert_eq!(b.last_tx_bytes(), b"N6RO WP2Z FK77");
+        a.on_clock(43, 500, true, false, true, 0, b"N6RO", b"CM87");
         let p = pack_standard(b"N6RO", b"WP2Z", b"FK77").unwrap();
         a.on_rx(Decoded { payload: p, audio_hz: 1200, dt_ds: 0, snr_db: -6 }, b"N6RO");
         assert_eq!(a.stage, Ft8Stage::Report);
@@ -822,6 +852,7 @@ mod tests {
         b.on_clock(45, 0, true, false, true, 0, b"WP2Z", b"FK77");
         assert!(a.pending_tx.take().is_some());
         assert_eq!(a.last_tx_bytes(), b"WP2Z N6RO -06");
+        b.on_clock(58, 500, true, false, true, 0, b"WP2Z", b"FK77");
         let p = pack_standard(b"WP2Z", b"N6RO", b"-06").unwrap();
         b.on_rx(Decoded { payload: p, audio_hz: 1200, dt_ds: 0, snr_db: -9 }, b"WP2Z");
         assert_eq!(b.stage, Ft8Stage::RReport);
@@ -831,6 +862,7 @@ mod tests {
         b.on_clock(60, 0, true, false, true, 0, b"WP2Z", b"FK77");
         assert!(b.pending_tx.take().is_some());
         assert_eq!(b.last_tx_bytes(), b"N6RO WP2Z R-09");
+        a.on_clock(73, 500, true, false, true, 0, b"N6RO", b"CM87");
         let p = pack_standard(b"N6RO", b"WP2Z", b"R-09").unwrap();
         a.on_rx(Decoded { payload: p, audio_hz: 1200, dt_ds: 0, snr_db: -7 }, b"N6RO");
         assert_eq!(a.stage, Ft8Stage::Rr73);
@@ -843,11 +875,55 @@ mod tests {
         assert_eq!(a.last_tx_bytes(), b"WP2Z N6RO RR73");
         a.on_tx_done(true);
         assert_eq!(a.stage, Ft8Stage::Idle);
+        b.on_clock(88, 500, true, false, true, 0, b"WP2Z", b"FK77");
         let p = pack_standard(b"WP2Z", b"N6RO", b"RR73").unwrap();
         b.on_rx(Decoded { payload: p, audio_hz: 1200, dt_ds: 0, snr_db: -5 }, b"WP2Z");
         assert_eq!(b.stage, Ft8Stage::Send73);
         let qso = b.pending_log.take().expect("B should log QSO on RR73");
         assert_ne!(&qso.peer_grid, b"RR73", "RR73 must never overwrite peer_grid");
         assert_eq!(&qso.peer_grid, b"CM87");
+    }
+
+    #[test]
+    fn slot_rollover_never_inverts_tx_parity() {
+        let mut s = Ft8State::new();
+        // Start CQ on even slot 100 -> TX parity is 1 (odd), RX parity is 0 (even)
+        s.start_cq(100);
+        assert_eq!(s.tx_parity, 1);
+        // RX slot 100 finishes decode at +13.5 s (finish_sent_slot = 100)
+        s.on_clock(100 * 15 + 13, 500, true, false, true, 0, b"NQ6N", b"EN51");
+        assert_eq!(s.finish_sent_slot, 100);
+        // Clock ticks over boundary to slot 101 BEFORE UI drains FT8_RX!
+        s.on_clock(101 * 15, 0, true, false, true, 0, b"NQ6N", b"EN51");
+        assert_eq!(s.last_slot, 101);
+        // Now the decode from slot 100 arrives! Must STILL set tx_parity = 1 (opposite of 100), NOT 0!
+        let p = pack_standard(b"NQ6N", b"K1ABC", b"FN42").unwrap();
+        s.on_rx(Decoded { payload: p, audio_hz: 1100, dt_ds: 0, snr_db: -12 }, b"NQ6N");
+        assert_eq!(s.stage, Ft8Stage::Report);
+        assert_eq!(s.tx_parity, 1, "late-drained decode must keep opposite parity to decoded slot");
+    }
+
+    #[test]
+    fn browser_injected_payload_advances_qso_and_deduplicates() {
+        let mut s = Ft8State::new();
+        s.start_cq(100);
+        // Browser FT8+ injects caller reply from even slot 100
+        let p1 = pack_standard(b"NQ6N", b"KP4RGC", b"FK68").unwrap();
+        let (idx1, new1) = s.on_rx_slot(Decoded { payload: p1, audio_hz: 1200, dt_ds: 0, snr_db: -19 }, b"NQ6N", 100);
+        assert!(new1 && idx1 == 0);
+        assert_eq!(s.stage, Ft8Stage::Report);
+        assert_eq!(s.tx_parity, 1);
+        // Same frame decoded by MCU in same slot 100 must deduplicate cleanly
+        let (_, new_dup) = s.on_rx_slot(Decoded { payload: p1, audio_hz: 1200, dt_ds: 0, snr_db: -19 }, b"NQ6N", 100);
+        assert!(!new_dup);
+        assert_eq!(s.row_count, 1);
+        // Browser FT8+ injects weak R-17 report on slot 102 -> logs QSO & advances to RR73!
+        let p2 = pack_standard(b"NQ6N", b"KP4RGC", b"R-17").unwrap();
+        let (_, new2) = s.on_rx_slot(Decoded { payload: p2, audio_hz: 1200, dt_ds: 0, snr_db: -20 }, b"NQ6N", 102);
+        assert!(new2);
+        assert_eq!(s.stage, Ft8Stage::Rr73);
+        let qso = s.pending_log.take().expect("browser-injected R-report should log QSO");
+        assert_eq!(&qso.peer[..qso.peer_len as usize], b"KP4RGC");
+        assert_eq!(&qso.peer_grid, b"FK68");
     }
 }

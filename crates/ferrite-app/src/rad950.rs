@@ -2187,25 +2187,39 @@ impl Rad950Host {
     }
 
     pub fn on_ft8_rx(&mut self, d: ferrite_core::uft8::Decoded) {
+        let rx_slot = if self.ft8.rx_finish_slot != u32::MAX {
+            self.ft8.rx_finish_slot
+        } else if self.ft8.last_slot != u32::MAX {
+            self.ft8.last_slot
+        } else {
+            0
+        };
+        let _ = self.on_ft8_rx_ext(d, rx_slot, false);
+    }
+
+    /// Ingest a decoded FT8 frame (either from MCU DSP or Browser FT8+ assist via `PHASED_IQ [14, 5]`),
+    /// update worked/award classification, drain any completed QSO log, and optionally arm an immediate reply.
+    pub fn on_ft8_rx_ext(&mut self, d: ferrite_core::uft8::Decoded, rx_slot: u32, answer_now: bool) -> bool {
         let mut cb = [0u8; 6];
         let cn = self.profile.callsign().map_or(0, |c| c.decode(&mut cb));
         let my_call = &cb[..cn];
-        self.ft8.on_rx(d, my_call);
-        if self.ft8.row_count > 0 {
+        let (row_idx, is_new) = self.ft8.on_rx_slot(d, my_call, rx_slot);
+        if is_new && row_idx < self.ft8.row_count as usize {
             let dial = self.active_dial();
-            let row = self.ft8.rows[0];
+            let row = self.ft8.rows[row_idx];
             if row.peer_len > 0 {
                 let is_self = !my_call.is_empty() && row.peer_bytes().eq_ignore_ascii_case(my_call);
                 if !is_self {
                     let st = self.store.classify_peer(row.peer_bytes(), row.peer_grid, dial, false);
-                    self.ft8.rows[0].worked = st.worked;
-                    self.ft8.rows[0].award = st.award;
+                    self.ft8.rows[row_idx].worked = st.worked;
+                    self.ft8.rows[row_idx].award = st.award;
                     if row.is_cq {
                         if self.profile.alert_tones && self.pending_chime == 0 && (!st.worked || st.award != GridAward::None) {
                             self.pending_chime = 1;
                         }
                         // Hands-free FT8 Hunter (`6` / `# -> Auto-Answer`): auto-answer qualifying CQs!
-                        if !self.scatter_mode
+                        if !answer_now
+                            && !self.scatter_mode
                             && self.ft8.stage == crate::ft8::Ft8Stage::Idle
                             && self.auto_answer != AutoAnswer::Off
                             && !self.tx_in_flight
@@ -2215,13 +2229,21 @@ impl Rad950Host {
                             && !my_call.is_empty()
                             && self.auto_answer.matches(st)
                         {
-                            self.ft8.answer_row(0);
+                            self.ft8.answer_row(row_idx);
                         }
                     }
                 }
             }
         }
+        let mut ok = true;
+        if answer_now {
+            ok = self.ft8.answer_row(row_idx);
+            if ok {
+                self.saved_ack = false;
+            }
+        }
         self.drain_ft8_log();
+        ok
     }
 
     fn drain_ft8_log(&mut self) {

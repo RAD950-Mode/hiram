@@ -2852,6 +2852,25 @@ class RadioBackend:
                         pass
             return {"type": "ack", "ok": True, "cmd": cmd, "message": "Polar Voice TX stopped (RX resumed)."}
 
+        if cmd == "ft8_inject":
+            answer_now = bool(msg.get("answer_now"))
+            if answer_now and not self.allow_tx and not self.flea_only:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "FT8 TX disabled (RX-only mode)."}
+            hex_s = str(msg.get("payload_hex") or "").strip().lower()
+            if len(hex_s) != 20 or not all(c in "0123456789abcdef" for c in hex_s):
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Invalid 10-byte FT8 payload."}
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "quiet": not answer_now, "message": f"[DEMO] FT8 injected {msg.get('text') or ''}".strip()}
+            raw_p = bytes.fromhex(hex_s)
+            par = 1 if int(msg.get("slot_parity") or 0) & 1 else 0
+            flags = par | (2 if answer_now else 0)
+            snr = max(-30, min(30, int(round(float(msg.get("snr") if msg.get("snr") is not None else -10)))))
+            hz = max(0, min(4000, int(round(float(msg.get("hz") if msg.get("hz") is not None else 1000)))))
+            pkt = struct.pack("<BBBbH", 14, 5, flags, snr, hz) + raw_p
+            self.link.ok(PHASED_IQ, pkt)
+            lbl = str(msg.get("text") or "").strip()
+            return {"type": "ack", "ok": True, "cmd": cmd, "quiet": not answer_now, "message": (f"FT8 Answering {lbl}" if answer_now else f"FT8+ fed {lbl}").strip()}
+
         if cmd in ("ft8_set", "ft8_tx"):
             if cmd == "ft8_tx" and not self.allow_tx and not self.flea_only:
                 return {"type": "ack", "ok": False, "cmd": cmd, "error": "FT8 TX disabled (RX-only mode)."}
@@ -2883,11 +2902,13 @@ class RadioBackend:
             if msg.get("cq"):
                 self.radio.press("1")
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "FT8 Calling CQ on next 15 s slot"}
-            if "answer_idx" in msg or "answer_text" in msg or "answer_call" in msg:
+            if "answer_idx" in msg or "answer_text" in msg or "answer_call" in msg or "answer_payload_hex" in msg:
                 want_txt = str(msg.get("answer_text") or "").strip().upper()
                 want_call = str(msg.get("answer_call") or "").strip().upper()
+                pay_hex = str(msg.get("answer_payload_hex") or "").strip().lower()
                 idx = max(0, min(7, int(msg.get("answer_idx", 0))))
                 matched_lbl = ""
+                found = None
                 if want_txt or want_call:
                     try:
                         ui_t = self.radio.ui_text()
@@ -2898,7 +2919,6 @@ class RadioBackend:
                                 m_f = re.match(r'^ft8_row\s+(\d+)\s+(-?\d+)dB\s+(\d+)Hz\s+"([^"]*)"', s_ln)
                                 if m_f:
                                     live_rows.append((int(m_f.group(1)), m_f.group(4).strip()))
-                        found = None
                         if want_txt:
                             for r_idx, r_txt in live_rows:
                                 if r_txt.upper() == want_txt:
@@ -2911,10 +2931,17 @@ class RadioBackend:
                                     break
                         if found is not None:
                             idx, matched_lbl = found
-                        elif "answer_idx" not in msg:
-                            return {"type": "ack", "ok": False, "cmd": cmd, "error": f"{want_call or want_txt} scrolled out of radio decode buffer."}
                     except (Exception, SystemExit):
                         pass
+                if found is None and len(pay_hex) == 20 and all(c in "0123456789abcdef" for c in pay_hex):
+                    par = 1 if int(msg.get("slot_parity") or 0) & 1 else 0
+                    snr = max(-30, min(30, int(round(float(msg.get("snr") if msg.get("snr") is not None else -10)))))
+                    hz = max(0, min(4000, int(round(float(msg.get("hz") if msg.get("hz") is not None else 1000)))))
+                    pkt = struct.pack("<BBBbH", 14, 5, par | 2, snr, hz) + bytes.fromhex(pay_hex)
+                    self.link.ok(PHASED_IQ, pkt)
+                    return {"type": "ack", "ok": True, "cmd": cmd, "message": f"FT8 Answering {want_txt or want_call or 'Browser FT8+ station'}"}
+                if found is None and (want_txt or want_call) and "answer_idx" not in msg:
+                    return {"type": "ack", "ok": False, "cmd": cmd, "error": f"{want_call or want_txt} scrolled out of radio decode buffer."}
                 self.link.ok(PHASED_IQ, bytes([14, 4, idx]))
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"FT8 Answering {matched_lbl or f'row #{idx + 1}'}"}
             if "free_text" in msg:

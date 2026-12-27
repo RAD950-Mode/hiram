@@ -1062,6 +1062,29 @@ pub(super) fn ft8_remote_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) ->
             app.redraw_all();
             Status::Ok
         }
+        // op=5: Browser FT8+ assist / universal Reply: [flags, snr_i8, hz_lo, hz_hi, payload[10]]
+        // flags bit 0 = slot_parity (0=even, 1=odd), bit 1 = answer_now (1=reply immediately)
+        5 if rest.len() >= 14 => {
+            let flags = rest[0];
+            let par = flags & 1;
+            let answer_now = (flags & 2) != 0;
+            if answer_now && !crate::rad950::is_tx_allowed_dial(h.active_dial()) {
+                return Status::Refused;
+            }
+            let snr_db = rest[1] as i8;
+            let audio_hz = u16::from_le_bytes([rest[2], rest[3]]);
+            let mut payload = [0u8; 10];
+            payload.copy_from_slice(&rest[4..14]);
+            let base_slot = if h.utc_sec >= 15 { h.utc_sec / 15 } else if h.ft8.last_slot != u32::MAX { h.ft8.last_slot } else { 0 };
+            let rx_slot = if (base_slot & 1) as u8 == par { base_slot } else { base_slot.wrapping_sub(1) };
+            let d = ferrite_core::uft8::Decoded { payload, audio_hz, dt_ds: 0, snr_db };
+            if !h.on_ft8_rx_ext(d, rx_slot, answer_now) {
+                return Status::BadArg;
+            }
+            o.put(&[h.ft8.stage as u8, h.ft8.tx_parity]);
+            app.redraw_all();
+            Status::Ok
+        }
         _ => Status::BadArg,
     }
 }
