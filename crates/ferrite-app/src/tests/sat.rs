@@ -1341,7 +1341,7 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     let (_, ack_vp) = b.app.hiram_sat_take_uart_tx().expect("B staged voice ACK");
     assert_eq!(ack_vp[0], 3);
 
-    // 10. Key '7' triggers Orbital Hiram Lab 3x ModScope (kind=8) -> B records lab run & returns kind=8 result!
+    // 10. Key '7' triggers Orbital Hiram Lab 3x ModScope (kind=8) -> B records lab run & returns kind=8 result (no ping-pong!).
     a.tap(Key::Digit(7));
     let (_, lb) = a.app.hiram_sat_take_uart_tx().expect("A staged Orbital Lab frame");
     assert_eq!(lb[0], 8);
@@ -1349,6 +1349,9 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     assert_eq!(b.app.sat.comp.fc.lab.runs, 1);
     let (_, lb_res) = b.app.hiram_sat_take_uart_tx().expect("B staged Orbital Lab result");
     assert_eq!(lb_res[0], 8);
+    assert_eq!(lb_res[4], 1);
+    a.app.hiram_sat_uart_rx(&lb_res);
+    assert!(a.app.hiram_sat_take_uart_tx().is_none(), "kind=8 reply must not ping-pong");
 
     // 11. BLE Sensor record (kind=10) updates SensorRing without granting PTT; RF Inhibit (key '8') blocks FSK TX!
     b.app.hiram_sat_uart_rx(&[10, 0, 1, 99, 1, 34, 0, 73]);

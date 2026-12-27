@@ -811,7 +811,12 @@ impl App {
                 self.hiram_sat_uart_send(3, my_role, peer_mode, seq);
             }
             8 => {
-                // Orbital Hiram RF Lab (op=2 coupling sweep, op=3 3x ModScope, op=4 RAM cross-radio cal)
+                // Orbital Hiram RF Lab: p[4]==0 is a request (op=2 coupling sweep, op=3 3x ModScope, op=4 RAM cal);
+                // p[4]!=0 is a result reply (record only, never ping-pong back!).
+                if p[4] != 0 {
+                    self.sat.comp.uart_ack_cnt = self.sat.comp.uart_ack_cnt.wrapping_add(1);
+                    return;
+                }
                 match peer_mode {
                     2 | 3 => {
                         self.sat.comp.fc.lab.record_lab(443_500, -28, 300);
@@ -827,7 +832,11 @@ impl App {
                 }
             }
             9 => {
-                // Level 1/2 Command: p[4]=0 schedule ExpVM, p[4]=1 toggle RF inhibit, p[4]=2 Safe, p[4]=3 Nominal
+                // Level 1/2 Command: bit 7 of p[4] marks a status reply (never re-trigger on peer!).
+                if p[4] & 0x80 != 0 {
+                    self.sat.comp.uart_ack_cnt = self.sat.comp.uart_ack_cnt.wrapping_add(1);
+                    return;
+                }
                 match p[4] {
                     0 => {
                         let exp_id = if peer_mode == 0 { 17 } else { peer_mode };
@@ -860,7 +869,7 @@ impl App {
                     my_role as u8,
                     self.sat.comp.fc.vm.active_id,
                     0,
-                    self.sat.comp.fc.state as u8,
+                    0x80 | (self.sat.comp.fc.state as u8),
                     self.sat.comp.fc.limits.rf_inhibit as u8,
                     self.sat.comp.fc.vm.completed as u8,
                     73,
