@@ -254,7 +254,9 @@ impl App {
         }
         self.sat.dec = self.sat_dec_now(open);
         #[cfg(feature = "flavour-hiram")]
-        if open && self.radio.mode == crate::screens::activity::Mode::Sat {
+        if (open && self.radio.mode == crate::screens::activity::Mode::Sat)
+            || matches!(self.screen, crate::Screen::HiramSat(_))
+        {
             self.sat_comp_tick(now);
         } else if self.sat.comp.role != ferrite_core::sat::companion::CompanionRole::Off {
             self.sat.comp.role = ferrite_core::sat::companion::CompanionRole::Off;
@@ -546,6 +548,33 @@ impl App {
             flags: SyncPacket::pack_flags(linear, pr.hd, pr.power, pr.tp, pr.uhf_only),
             seq: self.sat.comp.seq,
             up_rate,
+        };
+        self.sat.comp.tx_words = Some(pkt.encode_words());
+        self.sat.comp.tx_dirty_at = 0;
+        self.sat.comp.last_tx_at = self.now.max(1);
+        self.out.push(RadioCmd::SatComp(sc::CMD_BURST_NOW));
+    }
+
+    /// Standalone HIRAM-SAT payload FSK burst (no terrestrial pass required).
+    #[cfg(feature = "flavour-hiram")]
+    pub(crate) fn hiram_sat_burst(&mut self, mode: u8) {
+        use ferrite_core::sat::companion::{self as sc, CompanionRole, SyncPacket};
+        if self.sat.comp.role != CompanionRole::FdxRx {
+            return;
+        }
+        self.sat.comp.seq = self.sat.comp.seq.wrapping_add(1);
+        let call = if self.set.callsign.is_empty() { b"HIRAM" as &[u8] } else { self.set.callsign.as_bytes() };
+        let pkt = SyncPacket {
+            sender_id: self.sat.comp.my_id,
+            call: SyncPacket::pack_call(call),
+            norad: 73,
+            up_freq: 14_596_500,
+            down_freq: 43_564_000,
+            trim: 0,
+            tone: 0,
+            flags: SyncPacket::pack_flags(true, mode & 1 != 0, 0, mode & 3, false),
+            seq: self.sat.comp.seq,
+            up_rate: 0,
         };
         self.sat.comp.tx_words = Some(pkt.encode_words());
         self.sat.comp.tx_dirty_at = 0;

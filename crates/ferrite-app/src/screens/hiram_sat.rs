@@ -1,0 +1,270 @@
+//! HIRAM-SAT orbital payload mode (`flavour-hiram`):
+//! - Speaker output muted on entry (`HfSpeaker(false)`)
+//! - Pioneer / Voyager / Arecibo gold-on-obsidian 240x320 Mission-State LCD (`#` toggles BL:OFF)
+//! - Live Radio A <-> Radio B 2400 bps flea-power FSK companion link (`1`/arrows switch role, `*` fires FSK burst)
+//! - Flight-trimmed builds clear terrestrial modes to reserve flash for Level 1/2 signed experiments.
+
+use super::shared::*;
+use super::{Cx, Hints, View};
+use crate::chan::ChannelStore;
+use crate::keys::{KeyEvent, Press};
+use crate::{App, Screen};
+use ferrite_core::keys::Key;
+use ferrite_core::msg::RadioCmd;
+use ferrite_core::sat::companion::CompanionRole;
+use ferrite_ui::assets::*;
+use ferrite_ui::gfx::*;
+use ferrite_ui::panel::{Panel, W};
+use ferrite_ui::text::Buf;
+use ferrite_ui::widgets as w;
+use ufmt::uwrite;
+
+const TOP_Y: i32 = w::SBAR_H;
+const R_HDR: usize = 1;
+const GOLD: u16 = AMBER;
+const GOLD_DIM: u16 = LINE;
+const CYAN: u16 = BLUE;
+
+const MODES: [&[u8]; 4] = [
+    b"REGEN SSB/CW",
+    b"FSK MAILBOX",
+    b"VOICE PARROT",
+    b"HF IRIS f0F2",
+];
+
+/// Exact 23x11 semiprime (253-bit) Arecibo matrix: HIRAM-SAT silhouette + Earth arc + "73".
+const ARECIBO: [u32; 11] = [
+    0b00000000001010000000000,
+    0b00000001111111110000000,
+    0b00000001011111010000000,
+    0b00000001111111110000000,
+    0b00000000000100000000000,
+    0b00111100001010000111100,
+    0b00000100010001000000100,
+    0b00001000000000000011100,
+    0b00010000111111100000100,
+    0b00010001000000010111100,
+    0b00000010000000001000000,
+];
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct HiramSatScr {
+    /// `false` = Radio A (VHF RX + FSK TX bursts), `true` = Radio B (UHF TX + FSK RX listener).
+    pub role_b: bool,
+    /// Payload relay/experiment mode index (`0..4`).
+    pub mode: u8,
+    /// Flight backlight-off override (`#` toggles; saves ~40 mA in orbit).
+    pub bl_off: bool,
+}
+
+pub fn open(app: &mut App) -> Screen {
+    app.out.push(RadioCmd::HfSpeaker(false));
+    app.sat_comp_set_role(CompanionRole::FdxRx);
+    Screen::HiramSat(HiramSatScr { role_b: false, mode: 0, bl_off: false })
+}
+
+impl View for HiramSatScr {
+    fn name(self) -> &'static str { "HIRAM-SAT" }
+    fn title(self, _app: &App, b: &mut Buf<10>) { b.set(b"HIRAM-SAT"); }
+    fn own_arrows(self) -> bool { true }
+
+    fn key(mut self, app: &mut App, e: KeyEvent, _store: &impl ChannelStore) {
+        if !matches!(e.press, Press::Short | Press::Repeat) {
+            return;
+        }
+        match e.key {
+            Key::Digit(1) | Key::Left | Key::Right => {
+                self.role_b = !self.role_b;
+                app.sat_comp_set_role(if self.role_b {
+                    CompanionRole::FdxTx
+                } else {
+                    CompanionRole::FdxRx
+                });
+                app.screen = Screen::HiramSat(self);
+            }
+            Key::Digit(2) | Key::Up | Key::Down => {
+                self.mode = (self.mode + 1) & 3;
+                app.screen = Screen::HiramSat(self);
+            }
+            Key::Star | Key::Menu => {
+                if self.role_b {
+                    app.sat_comp_set_role(CompanionRole::FdxTx);
+                } else {
+                    app.hiram_sat_burst(self.mode);
+                }
+                app.screen = Screen::HiramSat(self);
+            }
+            Key::Hash => {
+                self.bl_off = !self.bl_off;
+                app.screen = Screen::HiramSat(self);
+            }
+            Key::Exit => {
+                app.sat_comp_set_role(CompanionRole::Off);
+                app.out.push(RadioCmd::HfSpeaker(true));
+                app.back();
+            }
+            _ => {}
+        }
+    }
+
+    fn hints(self, _app: &App) -> Hints {
+        if self.bl_off {
+            crate::hints!("1" "Role", "*" "FSK", "#" "BL ON")
+        } else {
+            crate::hints!("1" "Role", "*" "FSK", "#" "BL OFF")
+        }
+    }
+
+    fn render(self, app: &mut App, lcd: &mut impl Panel, _cx: &Cx<impl ChannelStore>) {
+        app.new_page(lcd, self.role_b as u32);
+        let peer_rssi = app.sat.comp.peers.locked_peer().map_or(0i16, |p| p.rssi);
+        let peer_cnt = app.sat.comp.peers.count() as u8;
+        let batt = app.batt;
+        let h = Mix::new()
+            .n(self.role_b as u32)
+            .n(self.mode as u32)
+            .n(self.bl_off as u32)
+            .n(app.sat.comp.seq as u32)
+            .n(peer_cnt as u32)
+            .n(peer_rssi as u32)
+            .n(batt as u32)
+            .get();
+        if !app.dirty(R_HDR, h) {
+            return;
+        }
+        let seq = app.sat.comp.seq;
+        redraw_box!(true, lcd, (0, TOP_Y, W, 268, BG), {
+            self.draw_all(lcd, seq, peer_cnt, peer_rssi, batt);
+        });
+    }
+}
+
+impl HiramSatScr {
+    #[inline(never)]
+    fn draw_all(self, lcd: &mut impl Gfx, seq: u8, peer_cnt: u8, peer_rssi: i16, batt: u8) {
+        let y0 = TOP_Y + 2;
+        lcd.text4(6, y0 + 14, b"HIRAM-SAT", &UI_14, GOLD, BG);
+        let (r_lbl, r_col): (&[u8], u16) = if self.role_b {
+            (b"RADIO B TX", AMBER)
+        } else {
+            (b"RADIO A RX", CYAN)
+        };
+        let pw = text4_width(r_lbl, &UI_12B) + 8;
+        lcd.fill_r(W - 6 - pw, y0, pw, 17, 3, r_col);
+        lcd.text4(W - 2 - pw, y0 + 13, r_lbl, &UI_12B, BG, r_col);
+        lcd.fill(6, y0 + 19, W - 12, 1, GOLD_DIM);
+
+        // Orbital & Ionospheric Iris graphic box
+        let oy = y0 + 23;
+        let oh = 74;
+        box_outline(lcd, 6, oy, W - 12, oh, GOLD_DIM);
+        lcd.text4(10, oy + 14, b"STATE: NOMINAL", &UI_12, GOLD, BG);
+        lcd.text4(182, oy + 14, b"SUNLIT", &UI_12, GREEN, BG);
+
+        let cx_mid = W / 2;
+        let mut dx = -92i32;
+        while dx <= 92 {
+            let curve = (dx * dx) / 360;
+            lcd.fill(cx_mid + dx, oy + 52 + curve, 4, 2, GOLD);
+            if (dx & 8) == 0 {
+                lcd.fill(cx_mid + dx, oy + 41 + curve, 4, 1, CYAN);
+            }
+            if (dx & 8) == 4 {
+                lcd.fill(cx_mid + dx, oy + 30 + curve, 2, 1, GOLD_DIM);
+            }
+            dx += 4;
+        }
+        // HIRAM-SAT silhouette at apex + antennas + RF iris cone
+        box_outline(lcd, cx_mid - 6, oy + 21, 12, 14, GOLD);
+        box_outline(lcd, cx_mid - 22, oy + 23, 14, 10, GOLD);
+        box_outline(lcd, cx_mid + 8, oy + 23, 14, 10, GOLD);
+        lcd.fill(cx_mid - 5, oy + 14, 2, 7, GOLD);
+        lcd.fill(cx_mid + 3, oy + 14, 2, 7, GOLD);
+        lcd.fill(cx_mid - 10, oy + 44, 20, 1, GREEN);
+        lcd.fill(cx_mid - 16, oy + 50, 32, 1, GREEN);
+        // Tiny Hydrogen Z=1 spin-flip emblem
+        box_outline(lcd, 12, oy + 61, 6, 6, GOLD);
+        lcd.fill(18, oy + 64, 6, 1, GOLD);
+        box_outline(lcd, 24, oy + 61, 6, 6, GOLD);
+
+        // Two RF cards: VHF RX & UHF TX
+        let ry = oy + oh + 5;
+        box_outline(lcd, 6, ry, 112, 32, GOLD_DIM);
+        lcd.text4(10, ry + 13, b"VHF RX UP", &UI_12, SUB, BG);
+        lcd.text4(10, ry + 28, b"145.9650", &UI_14, CYAN, BG);
+
+        box_outline(lcd, 122, ry, 112, 32, GOLD_DIM);
+        lcd.text4(126, ry + 13, b"UHF TX DN", &UI_12, SUB, BG);
+        lcd.text4(126, ry + 28, b"435.6400", &UI_14, GREEN, BG);
+
+        // Telemetry rows
+        let ty = ry + 47;
+        let mut b = Buf::<28>::new();
+        lcd.text4(6, ty, b"LINK", &UI_12, SUB, BG);
+        if self.role_b {
+            if peer_cnt > 0 {
+                let _ = uwrite!(b, "FSK RX {}dB ({})", peer_rssi, peer_cnt);
+            } else {
+                b.set(b"FSK RX LISTEN");
+            }
+        } else {
+            let _ = uwrite!(b, "UART+FSK TX#{}", seq);
+        }
+        lcd.text4(84, ty, b.as_bytes(), &UI_12B, GREEN, BG);
+
+        lcd.text4(6, ty + 16, b"MODE", &UI_12, SUB, BG);
+        lcd.text4(84, ty + 16, MODES[self.mode as usize & 3], &UI_12B, GOLD, BG);
+
+        lcd.text4(6, ty + 32, b"HF IRIS", &UI_12, SUB, BG);
+        lcd.text4(84, ty + 32, b"SI4732 3-30MHz", &UI_12, CYAN, BG);
+
+        b.clear();
+        if batt <= 100 {
+            let _ = uwrite!(b, "{}% SPKR:OFF", batt);
+        } else {
+            b.set(b"EXT SPKR:OFF");
+        }
+        lcd.text4(6, ty + 48, b"BUS", &UI_12, SUB, BG);
+        lcd.text4(84, ty + 48, b.as_bytes(), &UI_12, TEXT, BG);
+
+        // Bottom Rosetta strip: Z=1 1b p21=73 + binary 1001001 + Morse 73 + 23x11 Arecibo matrix
+        let by = ty + 62;
+        lcd.fill(6, by - 4, W - 12, 1, GOLD_DIM);
+        lcd.text4(6, by + 11, b"Z=1 1b p21=73", &UI_12, GOLD, BG);
+
+        for i in 0..7i32 {
+            let bit = (73u8 >> (6 - i)) & 1;
+            let bx = 6 + i * 9;
+            if bit != 0 {
+                lcd.fill(bx, by + 16, 6, 10, if i == 3 { GREEN } else { GOLD });
+            } else {
+                box_outline(lcd, bx, by + 16, 6, 10, GOLD_DIM);
+            }
+        }
+        // Exact Morse 73: --... ...--
+        let my = by + 19;
+        lcd.fill(74, my, 8, 3, GOLD);
+        lcd.fill(84, my, 8, 3, GOLD);
+        for d in 0..3 { lcd.fill(95 + d * 5, my, 3, 3, GOLD); }
+        for d in 0..3 { lcd.fill(114 + d * 5, my, 3, 3, GREEN); }
+        lcd.fill(130, my, 8, 3, GREEN);
+        lcd.fill(140, my, 8, 3, GREEN);
+
+        // 23x11 Arecibo prime matrix
+        let gx = W - 75;
+        let gy = by;
+        for (r, &row) in ARECIBO.iter().enumerate() {
+            for c in 0..23usize {
+                let on = ((row >> (22 - c)) & 1) != 0;
+                lcd.fill(gx + (c as i32) * 3, gy + (r as i32) * 3, 2, 2, if on { GOLD } else { 0x10A1 });
+            }
+        }
+    }
+}
+
+fn box_outline(lcd: &mut impl Gfx, x: i32, y: i32, w: i32, h: i32, c: u16) {
+    lcd.fill(x, y, w, 1, c);
+    lcd.fill(x, y + h - 1, w, 1, c);
+    lcd.fill(x, y, 1, h, c);
+    lcd.fill(x + w - 1, y, 1, h, c);
+}

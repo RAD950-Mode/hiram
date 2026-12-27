@@ -146,6 +146,9 @@ impl View for HiramHubScr {
             Key::VfoMem => {
                 app.open(Dest::RfiHunter);
             }
+            Key::Slot => {
+                app.open(Dest::HiramSat);
+            }
             Key::Exit => {
                 // Exit jumps to Standard Ferrite Home (pushing Hub on back stack)
                 app.open_screen(Screen::Home);

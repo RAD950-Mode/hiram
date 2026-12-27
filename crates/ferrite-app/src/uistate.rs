@@ -1007,6 +1007,19 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 let _ = ufmt::uwrite!(l, "hiram_lab page={} sel={} agc={}", s.page, s.sel, s.agc);
             }
         }
+        #[cfg(feature = "flavour-hiram")]
+        Screen::HiramSat(s) => {
+            if let Some(l) = d.ln() {
+                let _ = ufmt::uwrite!(
+                    l,
+                    "hiram_sat role={} mode={} bl_off={} seq={}",
+                    if s.role_b { "B" } else { "A" },
+                    s.mode,
+                    s.bl_off as u8,
+                    app.sat.comp.seq
+                );
+            }
+        }
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Sstv(s) => sstv_lines(app, cx, &s, d),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
@@ -1975,6 +1988,8 @@ pub fn id(s: Screen) -> &'static str {
         Screen::HiramHub(_) => "HiramHub",
         #[cfg(feature = "flavour-hiram")]
         Screen::HiramLab(_) => "HiramLab",
+        #[cfg(feature = "flavour-hiram")]
+        Screen::HiramSat(_) => "HiramSat",
     }
 }
 

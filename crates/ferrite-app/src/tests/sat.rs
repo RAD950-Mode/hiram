@@ -1188,3 +1188,40 @@ fn linear_passband_100khz_coarse_and_fine_tuning() {
     }
     assert_eq!(t.app.sat_cur().unwrap().3.trim, -5000);
 }
+
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn hiram_sat_mode_fsk_speaker_mute_and_bl_off() {
+    use ferrite_core::msg::RadioCmd;
+    use ferrite_core::sat::companion::{CMD_BURST_NOW, CMD_FDX_RX, CMD_FDX_TX, CMD_OFF};
+    let mut t = T::new();
+    let mut fb = FrameBuffer::new();
+    t.open(crate::screens::nav::Dest::HiramSat);
+    assert!(matches!(t.app.screen(), Screen::HiramSat(s) if !s.role_b && !s.bl_off));
+    let c0 = t.cmds();
+    assert!(c0.contains(&RadioCmd::HfSpeaker(false)), "speaker muted on HIRAM-SAT open");
+    assert!(c0.contains(&RadioCmd::SatComp(CMD_FDX_RX)), "Radio A arms FSK master");
+    t.render(&mut fb);
+
+    // Fire FSK burst with '*'
+    t.tap(Key::Star);
+    let c1 = t.cmds();
+    assert!(c1.contains(&RadioCmd::SatComp(CMD_BURST_NOW)), "c1={:?} role={:?} screen={:?}", c1, t.app.sat.comp.role, t.app.screen());
+
+    // Toggle BL:OFF with '#'
+    assert!(t.app.backlight_duty() > 0);
+    t.tap(Key::Hash);
+    assert_eq!(t.app.backlight_duty(), 0, "BL:OFF forces backlight duty to 0");
+
+    // Switch to Radio B with '1'
+    t.tap(Key::Digit(1));
+    assert!(matches!(t.app.screen(), Screen::HiramSat(s) if s.role_b));
+    assert!(t.cmds().contains(&RadioCmd::SatComp(CMD_FDX_TX)));
+    t.render(&mut fb);
+
+    // Exit restores speaker & disarms FSK
+    t.tap(Key::Exit);
+    let ce = t.cmds();
+    assert!(ce.contains(&RadioCmd::SatComp(CMD_OFF)));
+    assert!(ce.contains(&RadioCmd::HfSpeaker(true)));
+}

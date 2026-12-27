@@ -97,6 +97,10 @@ impl App {
     /// The backlight's PWM duty in thousandths (DISP-16, DISP-23): 0 while dark, else 0 7 4 2's level for the theme
     /// in use on a perceptual curve, 1000 at 10.
     pub fn backlight_duty(&self) -> u16 {
+        #[cfg(feature = "flavour-hiram")]
+        if matches!(self.screen, crate::Screen::HiramSat(s) if s.bl_off) {
+            return 0;
+        }
         if self.dark() || self.lit & TX_DARK != 0 {
             return 0;
         }

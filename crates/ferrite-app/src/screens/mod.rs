@@ -63,6 +63,8 @@ pub mod fm;
 pub(crate) mod forms;
 pub mod gps;
 pub mod groups;
+#[cfg(feature = "flavour-hiram")]
+pub mod hiram_sat;
 pub mod help;
 pub mod hf;
 pub mod home;
@@ -281,6 +283,9 @@ pub enum Screen {
     /// Hiram Lab v1 dual-BK4829 internal RF laboratory (SIDE2 on Hub / MENU 0 3 9).
     #[cfg(feature = "flavour-hiram")]
     HiramLab(lab::HiramLabScr),
+    /// HIRAM-SAT orbital payload mode (A/B/C on Hub / MENU 0 3 0).
+    #[cfg(feature = "flavour-hiram")]
+    HiramSat(hiram_sat::HiramSatScr),
     /// Fox hunt (MENU 0 4 7): the active slot's signal level, big, with its peak and history.
     Fox(fox::Fox),
 }
@@ -407,6 +412,8 @@ macro_rules! each {
             Screen::HiramHub($s) => $e,
             #[cfg(feature = "flavour-hiram")]
             Screen::HiramLab($s) => $e,
+            #[cfg(feature = "flavour-hiram")]
+            Screen::HiramSat($s) => $e,
         }
     };
 }
