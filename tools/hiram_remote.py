@@ -1474,7 +1474,9 @@ class RadioBackend:
         # on TX-43's silent UART4 during live Polar Voice TX or an active FT8 real-RF TX slot!
         if not self.demo:
             if self.voice_tx_active and self.last_state is not None:
-                return dict(self.last_state)
+                preserved = dict(self.last_state)
+                preserved["spotting"] = self.spots.status_dict()
+                return preserved
             if self.last_state is not None and not self.flea_only:
                 ls_r9 = self.last_state.get("rad950") or {}
                 ls_ft8 = self.last_state.get("ft8") or {}
@@ -1492,6 +1494,7 @@ class RadioBackend:
                         f8_p = dict(ls_ft8)
                         f8_p["slot_ms"] = slot_now_ms
                         preserved["ft8"] = f8_p
+                        preserved["spotting"] = self.spots.status_dict()
                         return preserved
                 # WSPR-2 real-RF 110.6 s TX window: short-circuit before read_cal()/ui_text() so TX-43's
                 # silent UART4 never causes 6.9 s timeouts throughout a 2-minute beacon transmission.
@@ -1515,6 +1518,7 @@ class RadioBackend:
                         wp = dict(ls_wspr)
                         wp["slot_ms"] = slot_now_ms
                         preserved["wspr"] = wp
+                        preserved["spotting"] = self.spots.status_dict()
                         return preserved
 
         # Only query live calibration every poll on Doppler/WSPR/RFI screens; otherwise cache for 10 s
@@ -3833,7 +3837,10 @@ class RadioBackend:
                 call=call,
                 grid=grid,
             )
-            return {"type": "ack", "ok": True, "cmd": cmd, "spotting": self.spots.status_dict()}
+            sp_st = self.spots.status_dict()
+            if isinstance(self.last_state, dict):
+                self.last_state["spotting"] = sp_st
+            return {"type": "ack", "ok": True, "cmd": cmd, "spotting": sp_st}
 
         if cmd == "spot_submit":
             items = msg.get("spots")
