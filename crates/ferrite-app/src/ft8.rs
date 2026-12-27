@@ -59,6 +59,7 @@ pub struct Ft8Row {
     pub slot: u32,
     pub is_cq: bool,
     pub to_me: bool,
+    pub rx_rpt: Option<i8>,
     pub worked: bool,
     pub award: GridAward,
 }
@@ -76,6 +77,7 @@ impl Ft8Row {
         slot: 0,
         is_cq: false,
         to_me: false,
+        rx_rpt: None,
         worked: false,
         award: GridAward::None,
     };
@@ -297,6 +299,7 @@ impl Ft8State {
         self.peer_grid = *b"----";
         self.tries = 0;
         self.logged_current = false;
+        self.last_tx_len = 0;
         self.tx_parity = (cur_slot.wrapping_add(1) & 1) as u8;
     }
 
@@ -326,6 +329,7 @@ impl Ft8State {
         self.peer_len = 0;
         self.tries = 0;
         self.logged_current = false;
+        self.last_tx_len = 0;
         self.tx_parity = (cur_slot.wrapping_add(1) & 1) as u8;
         self.stage = Ft8Stage::FreeText;
         true
@@ -382,11 +386,16 @@ impl Ft8State {
         self.peer_len = r.peer_len;
         self.peer_grid = r.peer_grid;
         self.rx_snr_db = r.snr_db;
-        self.tx_snr_db = 0;
+        self.tx_snr_db = r.rx_rpt.unwrap_or(0);
         self.tries = 0;
         self.logged_current = false;
+        self.last_tx_len = 0;
         self.tx_parity = (r.slot.wrapping_add(1) & 1) as u8;
-        self.stage = if r.to_me { Ft8Stage::Report } else { Ft8Stage::Call };
+        self.stage = if r.to_me {
+            if r.rx_rpt.is_some() { Ft8Stage::RReport } else { Ft8Stage::Report }
+        } else {
+            Ft8Stage::Call
+        };
         true
     }
 
@@ -428,6 +437,7 @@ impl Ft8State {
                 slot,
                 is_cq,
                 to_me,
+                rx_rpt: None,
                 worked: false,
                 award: GridAward::None,
             };
@@ -489,6 +499,7 @@ impl Ft8State {
             slot,
             is_cq,
             to_me,
+            rx_rpt,
             worked: false,
             award: GridAward::None,
         };
