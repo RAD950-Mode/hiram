@@ -461,7 +461,9 @@ impl View for SatScr {
         let lim = if linear { 5000i16 } else { 500i16 };
         match e.key {
             Key::Left | Key::Right => {
-                pr.trim = (pr.trim + if e.key == Key::Right { 10 } else { -10 }).clamp(-lim, lim);
+                // Linear SSB/CW transponders use 50 Hz fine trim (±5); FM transponders use 100 Hz (±10).
+                let step = if linear { 5 } else { 10 };
+                pr.trim = (pr.trim + if e.key == Key::Right { step } else { -step }).clamp(-lim, lim);
                 #[cfg(feature = "flavour-hiram")]
                 app.sat_comp_mark_dirty();
             }

@@ -672,7 +672,7 @@ impl Radio {
         // Fast in-band VFO retune (< 1 ms): both chips already awake on the same path & REG_36.
         if let Some(prev) = self.bfo {
             if Sel::rx(prev.freq) == rx_sel && prev.reg36 == reg36 && reg36 != 0 {
-                let (g2, dac) = if self.hf_spk_muted || !spk_on { (27, 12) } else { (35, 13) };
+                let (g2, dac) = if self.hf_spk_muted || !spk_on { (27, 12) } else { (52, 15) };
                 {
                     let mut bk = self.chip(rx_chip);
                     bk.set_freq(rx_word * 10);
@@ -717,13 +717,14 @@ impl Radio {
             voice_off: 0,
         };
         radio_chip::tune_rest(&mut self.chip(rx_chip), &rx_setup);
-        // Stock `AF_GAIN_RX` (gain2=43, dac=15) is calibrated for FM speaker drive and clips the
-        // ADC / 8-bit `PHASED_IQ` stream when the internal BFO + strong VHF/WX signals beat in AM.
-        // Drop AF gain by ~14 dB for muted Phased I/Q streaming (~8 dB for speaker/FT8 BFO).
+        // Stock `AF_GAIN_RX` (gain2=43, dac=15) is calibrated for FM speaker drive; weak SSB/CW
+        // signals (10m/6m/2m/70cm & linear satellites like RS-44) sit 30-40 dB below the local BFO
+        // carrier under BK4829 AGC, so boost live speaker AF gain to (52, 15) (+12 dB over old 35/13)
+        // while keeping muted USB `PHASED_IQ` streaming at (27, 12) to preserve 8-bit ADC headroom.
         if self.hf_spk_muted || !spk_on {
             self.chip(rx_chip).af_gain(27, 12);
         } else {
-            self.chip(rx_chip).af_gain(35, 13);
+            self.chip(rx_chip).af_gain(52, 15);
         }
         self.chip(rx_chip).af_out(AfOut::Normal);
         speaker(spk_on && !self.muted && !self.hf_spk_muted);

@@ -1167,14 +1167,14 @@ fn linear_passband_100khz_coarse_and_fine_tuning() {
     let look = ferrite_core::sat::look::Look { rate: 0.0, ..Default::default() };
     let (d0, u0) = crate::sat::corrected(&tp, &look, &pr0);
 
-    // UP jumps +1 kHz (+100 in 10 Hz units), RIGHT fine-tunes +100 Hz (+10).
+    // UP jumps +1 kHz (+100 in 10 Hz units), RIGHT fine-tunes +50 Hz (+5) on linear transponders.
     t.tap(Key::Up);
     t.tap(Key::Right);
     let pr1 = t.app.sat_cur().unwrap().3;
-    assert_eq!(pr1.trim, 110);
+    assert_eq!(pr1.trim, 105);
     let (d1, u1) = crate::sat::corrected(&tp, &look, &pr1);
-    assert_eq!(d1, d0 + 110, "downlink moves +1.1 kHz");
-    assert_eq!(u1, u0 - 110, "inverting uplink moves -1.1 kHz");
+    assert_eq!(d1, d0 + 105, "downlink moves +1.05 kHz");
+    assert_eq!(u1, u0 - 105, "inverting uplink moves -1.05 kHz");
 
     // 55 UP presses clamp cleanly at +50 kHz (+5000 = full 100 kHz passband).
     for _ in 0..55 {
