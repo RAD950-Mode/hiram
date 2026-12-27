@@ -117,6 +117,27 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
     }
     if let Some(h) = app.rad950_host() {
         let pid = screens::rad950::page_id(&s);
+        if h.store.count() > 0 {
+            let mut qbuf = [None; 4];
+            let qn = crate::rad950::Rad950Store::read_newest(&h.store, 0, None, &mut qbuf);
+            for c in qbuf.into_iter().take(qn).flatten() {
+                if let Some(ql) = d.ln() {
+                    let p = core::str::from_utf8(c.peer_bytes()).unwrap_or("-");
+                    let g = core::str::from_utf8(&c.peer_grid).unwrap_or("----");
+                    let _ = ufmt::uwrite!(
+                        ql,
+                        "rad950_qso seq={} ts={} dial={} peer={} grid={} rx={} tx={}",
+                        c.seq,
+                        c.utc_sec,
+                        c.dial_hz10,
+                        p,
+                        g,
+                        c.rx_snr_db,
+                        c.tx_snr_db
+                    );
+                }
+            }
+        }
         if h.ft8_mode || h.ft8.cal_corr.is_some() || h.ft8.cal_phase != crate::ft8::SelfCalPhase::Idle {
             if let Some(fl) = d.ln() {
                 fl.push(b"ft8");

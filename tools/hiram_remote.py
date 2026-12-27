@@ -1142,6 +1142,12 @@ class RadioBackend:
         self.demo_t0 = time.monotonic()
         self.demo_wspr_drift = 0
         self.spots = SpotHub(args)
+        self.last_saved_count: int = -1
+        self.last_ft8_peer: str = ""
+        self.call_grid_seen: dict[str, str] = {}
+        self.call_snr_seen: dict[str, tuple[int | None, int | None]] = {}
+        self.session_auto_qsos: list[dict[str, Any]] = []
+        self.seen_auto_qso_keys: set[str] = set()
 
     def connect(self) -> None:
         if self.demo:
@@ -1572,6 +1578,23 @@ class RadioBackend:
                         "wwv_rat": int(kv.get("wwv_rat", "0")),
                         "wwv_car": kv.get("wwv_car", ""),
                     }
+                elif line.startswith("rad950_qso "):
+                    peer_c = kv.get("peer", "").strip().upper()
+                    if peer_c and peer_c != "-":
+                        g = kv.get("grid", "").strip().upper()
+                        dial_hz = int(kv.get("dial", "0")) * 10
+                        state.setdefault("radio_qsos", []).append({
+                            "seq": int(kv.get("seq", "0")),
+                            "ts_utc": int(kv.get("ts", "0")) or int(time.time()),
+                            "call": peer_c,
+                            "grid": "" if g == "----" else g,
+                            "freq_hz": dial_hz,
+                            "band": band_label_hz(dial_hz),
+                            "mode": "FT8",
+                            "rst_sent": f"{int(kv.get('rx', '0')):+d}",
+                            "rst_rcvd": f"{int(kv.get('tx', '0')):+d}",
+                            "source": "radio_flash",
+                        })
                 elif line.startswith("ft8 "):
                     state["ft8"] = {
                         "on": int(kv.get("on", "1")),
@@ -1935,6 +1958,70 @@ class RadioBackend:
         if state.get("grid") and not self.spots.pskr.grid:
             self.spots.set_identity(grid=str(state["grid"]))
         self.spots.ingest_mcu_state(state)
+        # Track recent callsign grids & SNRs + capture authoritative radio QSOs & live saved transitions
+        my_c = str(state.get("call") or "").upper()
+        for r in state.get("ft8_rows") or []:
+            txt = str(r.get("text") or "").strip().upper()
+            toks = txt.split()
+            if len(toks) >= 2:
+                sender = toks[1] if toks[0] != "CQ" else (toks[2] if len(toks) >= 3 and len(toks[1]) <= 4 and toks[1].isalpha() else toks[1])
+                if len(sender) >= 3 and any(ch.isdigit() for ch in sender):
+                    last_tok = toks[-1]
+                    if re.match(r"^[A-R]{2}\d{2}$", last_tok):
+                        self.call_grid_seen[sender] = last_tok
+                    prev_rx, prev_tx = self.call_snr_seen.get(sender, (None, None))
+                    rx_snr = r.get("snr")
+                    tx_snr = prev_tx
+                    if my_c and toks[0] == my_c:
+                        m_s = re.match(r"^R?([+-]\d{2})$", last_tok)
+                        if m_s:
+                            tx_snr = int(m_s.group(1))
+                    self.call_snr_seen[sender] = (rx_snr if rx_snr is not None else prev_rx, tx_snr)
+
+        for rq in state.get("radio_qsos") or []:
+            qk = f"FLASH|{rq['seq']}|{rq['call']}|{rq['ts_utc']}"
+            if qk not in self.seen_auto_qso_keys:
+                self.seen_auto_qso_keys.add(qk)
+                rq_full = {
+                    **rq,
+                    "my_call": my_c,
+                    "my_grid": str(state.get("grid") or ""),
+                    "tx_pwr_w": [1, 2.5, 5][min(2, max(0, int((state.get("rad950") or {}).get("pwr", 2))))],
+                }
+                self.session_auto_qsos.append(rq_full)
+
+        ft8_st = state.get("ft8") or {}
+        rad_st = state.get("rad950") or {}
+        saved_now = int(rad_st.get("saved", 0)) if rad_st else 0
+        stg_now = str(ft8_st.get("stage") or "idle").lower()
+        peer_now = str(ft8_st.get("peer") or "").strip().upper()
+        if peer_now:
+            self.last_ft8_peer = peer_now
+        qso_peer = peer_now or self.last_ft8_peer
+        if qso_peer and (stg_now in ("rr73", "73") or (self.last_saved_count >= 0 and saved_now > self.last_saved_count)):
+            bucket = int(time.time()) // 180
+            qk = f"FT8|{qso_peer}|{state.get('band') or ''}|{bucket}"
+            if qk not in self.seen_auto_qso_keys:
+                self.seen_auto_qso_keys.add(qk)
+                rx_s, tx_s = self.call_snr_seen.get(qso_peer, (None, None))
+                self.session_auto_qsos.append({
+                    "ts_utc": int(time.time()),
+                    "call": qso_peer,
+                    "grid": self.call_grid_seen.get(qso_peer, ""),
+                    "freq_hz": int(state.get("freq_hz") or 0),
+                    "band": str(state.get("band") or ""),
+                    "mode": "FT8",
+                    "rst_sent": f"{rx_s:+d}" if rx_s is not None else "",
+                    "rst_rcvd": f"{tx_s:+d}" if tx_s is not None else "",
+                    "my_call": my_c,
+                    "my_grid": str(state.get("grid") or ""),
+                    "tx_pwr_w": [1, 2.5, 5][min(2, max(0, int(rad_st.get("pwr", 2))))],
+                    "source": "auto_ft8",
+                })
+        if rad_st:
+            self.last_saved_count = saved_now
+        if self.session_auto_qsos:
+            state["auto_qsos"] = self.session_auto_qsos[-20:]
         state["spotting"] = self.spots.status_dict()
         state["ui_lines"] = raw_lines[:18]
         if toast:
@@ -2753,7 +2840,7 @@ class RadioBackend:
                         for ln in ui_t.splitlines():
                             s_ln = ln.strip()
                             if s_ln.startswith("ft8_row "):
-                                m_f = re.match(r'^ft8_row\s+(\d+)\s+snr=(-?\d+)\s+hz=(\d+)\s+"([^"]*)"', s_ln)
+                                m_f = re.match(r'^ft8_row\s+(\d+)\s+(-?\d+)dB\s+(\d+)Hz\s+"([^"]*)"', s_ln)
                                 if m_f:
                                     live_rows.append((int(m_f.group(1)), m_f.group(4).strip()))
                         found = None
