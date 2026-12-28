@@ -3015,3 +3015,26 @@ fn streamed_heard_keeps_the_symbols() {
     }
     assert!(stations >= 1);
 }
+
+#[test]
+fn settings_write_aprs_mode_and_mute_updates_slot_c_live() {
+    use ferrite_core::msg::RadioCmd;
+    let mut pc = Pc::new(true);
+    let mut rec = pc.read(what::SETTINGS, 0).unwrap();
+    // Toggle aprs_mode on and aprs_mute off over Ferrite Link
+    rec[304] = 1;
+    rec[411] = 0;
+    while pc.app.pop_cmd().is_some() {}
+    let (st, _) = pc.write(what::SETTINGS, 0, &rec, 200);
+    assert_eq!(st, 0);
+    assert!(pc.app.settings().aprs_mode);
+    assert!(!pc.app.settings().aprs_mute);
+    let mut cmds = Vec::new();
+    while let Some(c) = pc.app.pop_cmd() {
+        cmds.push(c);
+    }
+    assert!(
+        cmds.iter().any(|c| matches!(c, RadioCmd::AprsSlot { .. })),
+        "writing SETTINGS.aprs_mode over Link must immediately invoke c_follow(): {cmds:?}"
+    );
+}

@@ -3045,8 +3045,19 @@ impl App {
         matches!(self.screen, Screen::Rad950(_)) || self.back.iter().flatten().any(|s| matches!(s, Screen::Rad950(_)))
     }
 
+    /// True while RAD950/FT8/WSPR/Scatter has no valid UTC lock (USB NTP, WWV/CHU, OTA, or holdover)
+    /// and is not actively syncing WWV/CHU.
+    pub fn rad950_needs_gps_time(&self) -> bool {
+        self.rad950d.as_ref().is_none_or(|h| !h.utc_ready() && !h.wwv_active)
+    }
+
+    /// True while RAD950/FT8/WSPR/Scatter wants an onboard GPS Maidenhead grid and has neither a Fixed QTH
+    /// position (`0 6 9`) nor a cached GPS grid from this session.
     pub fn rad950_wants_gps_grid(&self) -> bool {
-        self.rad950d.as_ref().is_none_or(|h| h.profile.use_gps_grid)
+        if self.set.fixed_on {
+            return false;
+        }
+        self.rad950d.as_ref().is_none_or(|h| h.profile.use_gps_grid && h.gps_grid.is_none())
     }
 
     /// Called by `activity::start_cmds(Mode::Rad950)`.
@@ -3306,6 +3317,7 @@ impl App {
 
     /// Return from WWV/CHU Sync to Operate and display a lock confirmation toast.
     pub fn rad950_wwv_locked(&mut self) {
+        self.gps_auto.mark_clock_done();
         self.screen = Screen::Rad950(crate::screens::rad950::Rad950Scr::OPERATE);
         self.show_toast(b"WWV Locked", b"UTC minute aligned", false);
     }

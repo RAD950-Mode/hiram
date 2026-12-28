@@ -1405,6 +1405,7 @@ class RadioBackend:
         self.audio_stream_active = False
         self.audio_mode = 0  # 0=off, 1=8-bit µ-law (38 dB), 2=12-bit linear PCM (72 dB)
         self.audio_renew_at = 0.0
+        self._usb_reopen_at = 0.0
         self.wf_frames_sent = 0
         self.radio_call = args.call or ""
         self.session_id = ""
@@ -1667,6 +1668,93 @@ class RadioBackend:
             return True
         except Exception as exc:
             print(f"[{time.strftime('%H:%M:%S')}] [usb] Baud recovery attempt failed ({exc}).", file=sys.stderr)
+            return False
+
+    @staticmethod
+    def _is_serial_disconnect(exc: BaseException) -> bool:
+        if isinstance(exc, OSError):
+            return True
+        s = str(exc).lower()
+        return any(
+            tok in s
+            for tok in (
+                "device not configured",
+                "errno 6",
+                "errno 5",
+                "input/output error",
+                "bad file descriptor",
+                "port is not open",
+                "write failed",
+                "clearcommerror",
+                "serialexception",
+                "no such file or directory",
+            )
+        )
+
+    def _reopen_usb_port_locked(self) -> bool:
+        """Close a stale serial FD and reopen the radio USB port while preserving the same Web Remote session URL."""
+        if self.demo or self.fl is None:
+            return False
+        now_m = time.monotonic()
+        if (now_m - self._usb_reopen_at) < 2.0:
+            return False
+        self._usb_reopen_at = now_m
+        fl = self.fl
+        if self.radio is not None:
+            try:
+                self.radio.close()
+            except Exception:
+                pass
+            self.radio = None
+            self.link = None
+            self.audio_stream_active = False
+        try:
+            target = None if self.args.port == "auto" else self.args.port
+            resolved = fl.resolve_port(target)
+            self.port_desc = resolved
+            self.radio = fl.Radio(resolved, pin=self.args.radio_pin, name=b"hiram_remote")
+            self.link = self.radio.link
+            orig_answers = self.link.answers
+
+            def _tapped_answers(*a: Any, **kw: Any) -> Any:
+                res = orig_answers(*a, **kw)
+                if self.link.raw:
+                    self._rx_raw_q.extend(self.link.raw)
+                    self.link.raw.clear()
+                if self.link.audio:
+                    self._rx_ulaw_q.extend(self.link.audio)
+                    self.link.audio.clear()
+                return res
+
+            self.link.answers = _tapped_answers
+            if self.args.audio and getattr(self.link.p, "ser", None) is not None:
+                try:
+                    self.link.ok(fl.BAUD, struct.pack("<I", 230_400))
+                    time.sleep(0.05)
+                    self.link.p.baud(230_400)
+                    self.link.hello(b"hiram_remote")
+                    try:
+                        self.link.ok(fl.AUDIO, b"\x02")
+                        self.audio_mode = 2
+                    except Exception:
+                        self.link.ok(fl.AUDIO, b"\x01")
+                        self.audio_mode = 1
+                    self.audio_stream_active = True
+                    self.audio_renew_at = time.monotonic()
+                except Exception as exc:
+                    print(f"[{time.strftime('%H:%M:%S')}] [usb] Audio restart after reopen skipped ({exc}).", file=sys.stderr)
+            try:
+                self.sync_clock_usb_locked(align_second=False)
+            except Exception:
+                pass
+            self.aprs_cache_at = 0.0
+            self.ui_timeouts = 0
+            print(f"[{time.strftime('%H:%M:%S')}] [usb] Re-attached serial port {resolved} (session URL preserved).")
+            sys.stdout.flush()
+            return True
+        except Exception as exc:
+            print(f"[{time.strftime('%H:%M:%S')}] [usb] Waiting for serial port to return ({exc})...", file=sys.stderr)
+            sys.stdout.flush()
             return False
 
     def enqueue_voice_tx(self, ulaw_bytes: bytes) -> None:
@@ -1939,6 +2027,25 @@ class RadioBackend:
                 "rfi": {"state": "scan", "khz": 14074, "rssi": -92, "pk": -78, "flr": -105},
                 "cal": cal,
             }
+
+        if self.radio is None:
+            with self.io_lock:
+                self._reopen_usb_port_locked()
+            if self.radio is None:
+                if self.last_state:
+                    preserved = dict(self.last_state)
+                    preserved["status_line"] = f"USB disconnected — waiting for {self.port_desc}..."
+                    return preserved
+                return {
+                    "type": "state",
+                    "station_name": self.station_name,
+                    "allow_tx": self.allow_tx,
+                    "flea_only": self.flea_only,
+                    "mode": "Offline",
+                    "screen_id": "Offline",
+                    "status_line": f"USB disconnected — waiting for {self.port_desc}...",
+                    "cal": cal,
+                }
 
         raw_lines: list[str] = []
         screen_id = "Unknown"
@@ -2337,6 +2444,13 @@ class RadioBackend:
                 or (last_st.get("wspr") or {}).get("bcn")
             )
             is_no_answer = "no answer" in str(exc).lower()
+            if self._is_serial_disconnect(exc):
+                with self.io_lock:
+                    self._reopen_usb_port_locked()
+                if self.last_state:
+                    preserved = dict(self.last_state)
+                    preserved["status_line"] = f"USB reconnecting ({self.port_desc})..."
+                    return preserved
             if was_tx and self.last_state and is_no_answer:
                 self.ui_timeouts += 1
                 # If UART4 timed out twice in a row outside the TX short-circuit window, the radio likely
@@ -2363,6 +2477,8 @@ class RadioBackend:
                 with self.io_lock:
                     if self._recover_usb_baud_locked():
                         self.ui_timeouts = 0
+                    elif self.ui_timeouts >= 4:
+                        self._reopen_usb_port_locked()
             post_error_to_cf(self.base_url, self.session_id, screen_id, f"poll_state: {exc}", traceback.format_exc())
 
         # Only report Iono Doppler when on the Doppler screen (and only lock delta-f near 1000 Hz WWV/CHU beat)

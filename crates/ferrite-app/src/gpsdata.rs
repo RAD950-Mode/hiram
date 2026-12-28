@@ -100,7 +100,7 @@ pub fn needs(app: &crate::App, alarm: bool, phone_send: bool) -> Needs {
         alarm,
         clock: set.clock_gps,
         #[cfg(feature = "flavour-hiram")]
-        rad950_time: rad950,
+        rad950_time: rad950 && app.rad950_needs_gps_time(),
         #[cfg(feature = "flavour-hiram")]
         rad950_pos: rad950 && app.rad950_wants_gps_grid(),
         sat: app.sat_open() && !set.fixed_on,
@@ -147,6 +147,12 @@ impl GpsAuto {
     pub fn clock_pending(&self) -> bool {
         !self.clock_done
     }
+
+    /// Satisfy the one-shot power-on clock fix when another trusted time source (USB NTP, WWV/CHU, OTA) locks UTC.
+    #[cfg(feature = "flavour-hiram")]
+    pub fn mark_clock_done(&mut self) {
+        self.clock_done = true;
+    }
 }
 
 /// GPS-1.5: Auto's look, once a turn of the UI loop (the firmware's and the simulator's): the needs from the App
@@ -154,6 +160,10 @@ impl GpsAuto {
 pub fn auto_step(app: &mut crate::App, data: &dyn Data, alarm: bool, now: u32) {
     // LINK-72.1: asked apart from the fix, which hides the phone's behind the radio's own (else, once the module had
     // a fix, APRS would keep it awake for good)
+    #[cfg(feature = "flavour-hiram")]
+    if app.rad950_host().is_some_and(|h| h.utc_ready()) {
+        app.gps_auto.mark_clock_done();
+    }
     let mut n = needs(app, alarm, data.phone_send());
     n.aprs |= app.aprs_positions() && data.beacon().fix_wait; // GPS-33.1: Beacon now waiting powers Auto too
     let fix = data.fix().is_some_and(|f| f.age_s != FIXED_AGE && !f.phone); // the radio's own fix (GPS-3.1)
@@ -170,7 +180,7 @@ pub fn demand(app: &crate::App, data: &dyn Data, alarm: bool, now_ms: u32) -> Gp
     #[cfg(feature = "flavour-hiram")]
     let phased = matches!(app.screen(), crate::Screen::Phased(_));
     #[cfg(feature = "flavour-hiram")]
-    let mut watch = alarm || matches!(app.screen(), crate::Screen::Gps(_)) || phased || app.rad950_open();
+    let mut watch = alarm || matches!(app.screen(), crate::Screen::Gps(_)) || phased;
     #[cfg(not(feature = "flavour-hiram"))]
     let mut watch = alarm || matches!(app.screen(), crate::Screen::Gps(_));
     let sky = matches!(app.screen(), crate::Screen::Gps(g) if matches!(g.page, Page::Position | Page::Satellites));
@@ -1083,5 +1093,39 @@ mod tests {
         g.set_fix(GpsFix { on: true, fix: 2, used: 6, lat: 417_147_000, lon: -727_272_000, unix: 1_700_000_000, at_ms: 1000, ..GpsFix::default() });
         g.tick(2000);
         assert!(g.onboard_fix().is_some(), "recent onboard fix returned");
+    }
+
+    #[cfg(feature = "flavour-hiram")]
+    #[test]
+    fn smart_gps_auto_sleeps_when_utc_and_grid_ready() {
+        let mut app = auto_app();
+        app.rad950_attach(std::boxed::Box::leak(std::boxed::Box::new(crate::rad950::Rad950Host::new())));
+        app.set.gps = crate::settings::GPS_AUTO;
+        app.set.clock_gps = true;
+        app.set.fixed_on = true;
+        app.open(crate::screens::nav::Dest::Rad950);
+        let g = GpsData::new();
+
+        // Off-grid with no UTC lock yet: rad950_time demands GPS, but demand.watch stays false so indoor backoff works.
+        let n0 = needs(&app, false, false);
+        assert!(n0.rad950_time, "needs GPS time before any UTC lock");
+        assert!(!n0.rad950_pos, "fixed_on satisfies grid");
+        assert!(!demand(&app, &g, false, 1000).watch, "FT8/RAD950 must not bypass indoor NO_SKY_MS backoff");
+
+        // USB NTP clock arrives -> satisfies one-shot clock_gps and, once Rad950Host has utc_ready, clears rad950_time.
+        app.set_clock_by_link(1_798_490_000);
+        assert!(!app.gps_auto().clock_pending(), "USB NTP clock marks power-on clock fix done");
+        let h = app.rad950_host_mut().unwrap();
+        h.utc_sec = 1_798_490_000;
+        h.utc_uncert_ms = 50;
+        let n1 = needs(&app, false, false);
+        assert!(!n1.rad950_time, "trusted UTC lock clears rad950_time demand");
+        assert!(!n1.rad950_pos, "fixed_on clears rad950_pos demand");
+
+        // On WWV sync screen without UTC lock: don't burn GPS power while syncing WWV/CHU.
+        let h = app.rad950_host_mut().unwrap();
+        h.utc_sec = 0;
+        h.wwv_active = true;
+        assert!(!needs(&app, false, false).rad950_time, "WWV sync screen should not wake GPS");
     }
 }

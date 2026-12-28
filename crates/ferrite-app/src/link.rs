@@ -2714,6 +2714,9 @@ fn apply_settings(app: &mut App, rec: &[u8]) -> Status {
     if new.lpm != old.lpm {
         app.set_lpm_mode(new.lpm); // PWR-24.1: as the menu turns it (On goes in, Off comes out)
     }
+    if new.aprs_mode != old.aprs_mode || new.tracker != old.tracker || new.aprs_mute != old.aprs_mute {
+        app.c_follow();
+    }
     Status::Ok
 }
 

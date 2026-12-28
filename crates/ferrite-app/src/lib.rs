@@ -1417,6 +1417,7 @@ impl App {
     pub(crate) fn set_clock_by_link(&mut self, utc: u32) {
         self.clock_set = Some(utc);
         self.clock_link_set = Some(utc);
+        self.gps_auto.mark_clock_done();
         if let Some(h) = self.rad950_host_mut() {
             h.ota_sync.locked = false;
         }
