@@ -260,16 +260,17 @@ fn cw_poll_paddles(rt: &mut CwKeyerRt, paddle_src: PaddleSource, cat_usb: bool) 
     };
     let deb = |state: &mut u8, shift: u8, raw: bool| -> bool {
         let on = (*state >> shift) & 1 != 0;
-        let off = (*state >> (shift + 1)) & 3;
+        let off = (*state >> (shift + 1)) & 7;
         let (new_on, new_off) = if raw {
             (true, 0u8)
         } else if on {
             let n = off.saturating_add(1);
-            if n >= 2 { (false, 0) } else { (true, n) }
+            // 0 ms press latency, 5 ms release holdoff absorbs mechanical & PC15 RC release bounce
+            if n >= 5 { (false, 0) } else { (true, n) }
         } else {
             (false, 0)
         };
-        *state = (*state & !(0x07 << shift)) | ((new_on as u8) << shift) | ((new_off & 3) << (shift + 1));
+        *state = (*state & !(0x0F << shift)) | ((new_on as u8) << shift) | ((new_off & 7) << (shift + 1));
         new_on
     };
     let acc_dit = deb(&mut rt.ext_deb, 0, raw_acc_dit);

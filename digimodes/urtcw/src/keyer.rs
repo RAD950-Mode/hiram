@@ -348,29 +348,19 @@ impl IambicKeyer {
     ) -> bool {
         let dt_100us = dt_ms.saturating_mul(10);
         // WinKeyer-style paddle memory:
-        // - Opposite paddle held/tapped during KeyDown or InterElem latches opposite memory.
-        // - Same paddle rising edge (fresh tap after lifting) during KeyDown or InterElem latches
-        //   same-paddle memory so rapid >35 WPM multi-dit/dah taps (I/S/H/5) are never dropped,
-        //   while holding a paddle slightly past element end never fabricates an extra element.
+        // - During KeyDown: latch ONLY the opposite paddle (never same-paddle rising edge during
+        //   KeyDown, otherwise a mechanical release bounce on a 90 ms Dah turns `T` into `M`!).
+        // - During InterElem: latch opposite paddle held/tapped AND fresh same-paddle rising edge
+        //   so rapid >35 WPM multi-dit/dah taps (I/S/H/5/M) during the space are never dropped.
         match self.state {
             State::KeyDown { elem, .. } => {
                 if dit && dah {
                     self.squeezed_in_elem = true;
                 }
-                if elem == Elem::Dit {
-                    if dah {
-                        self.mem_dah = true;
-                    }
-                    if dit_rise {
-                        self.mem_dit = true;
-                    }
-                } else {
-                    if dit {
-                        self.mem_dit = true;
-                    }
-                    if dah_rise {
-                        self.mem_dah = true;
-                    }
+                if elem == Elem::Dit && dah {
+                    self.mem_dah = true;
+                } else if elem == Elem::Dah && dit {
+                    self.mem_dit = true;
                 }
             }
             State::InterElem { last, .. } => {
@@ -816,5 +806,27 @@ mod tests {
         assert!((113..=115).contains(&total_tx), "expected ~114 ms total key-down at 42 WPM, got {total_tx}");
         assert_eq!(runs[0], 29);
         assert_eq!(runs[1], 28);
+    }
+
+    #[test]
+    fn dah_release_bounce_during_keydown_never_turns_t_into_m() {
+        // 40 WPM -> dah = 90 ms. Tap dah for 25 ms, release with a 2 ms mechanical bounce at t=28..30 ms:
+        // must emit a single clean dah ('T'), never a double dah ('M').
+        let mut k = IambicKeyer::new(KeyerConfig {
+            mode: KeyerMode::IambicB,
+            wpm: 40,
+            ..Default::default()
+        });
+        let (_, runs, n) = collect_key_runs(
+            &mut k,
+            &[
+                (25, false, true),  // clean tap
+                (3, false, false),  // release
+                (2, false, true),   // release contact bounce during 90 ms dah!
+                (200, false, false),
+            ],
+        );
+        assert_eq!(n, 1, "release bounce during dah must stay T (1 dah), not M, got {:?}", &runs[..n]);
+        assert_eq!(runs[0], 90);
     }
 }
