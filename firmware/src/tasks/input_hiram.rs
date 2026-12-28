@@ -38,6 +38,13 @@ struct CwKeyerRt {
     pending_dit: bool,
     pending_dah: bool,
     last_macro_seq: u16,
+    /// Off-the-shelf pogo→K1 paddle Dah detect via `PC15` (`ACC_DET`):
+    /// arms once `PC15` rests LOW ≥ 20 ms (K1 adapter seated); pressing K1 3.5 mm Ring (Dah)
+    /// drives `PC15` HIGH; continuous HIGH ≥ 3 s auto-disarms cleanly if adapter is unplugged.
+    k1_armed: bool,
+    k1_low_ms: u16,
+    k1_high_ms: u16,
+    k1_dah: bool,
 }
 
 impl CwKeyerRt {
@@ -51,6 +58,10 @@ impl CwKeyerRt {
             pending_dit: false,
             pending_dah: false,
             last_macro_seq: 0,
+            k1_armed: false,
+            k1_low_ms: 0,
+            k1_high_ms: 0,
+            k1_dah: false,
         }
     }
 }
@@ -154,7 +165,7 @@ pub async fn task() {
                 r
             };
             keys.tick(raw, |e| INPUT.try_send(Input::Key(e)).is_ok());
-            if !rad950_blank {
+            if !rad950_blank && !crate::chan::RTCW_POGO_PADDLE.load(Relaxed) {
                 acc_poll(&mut acc, &mut told);
             }
         }
@@ -183,6 +194,10 @@ fn cw_keyer_tick(active: bool) {
             rt.waiting_tx_ms = 0;
             rt.pending_dit = false;
             rt.pending_dah = false;
+            rt.k1_armed = false;
+            rt.k1_low_ms = 0;
+            rt.k1_high_ms = 0;
+            rt.k1_dah = false;
             RTCW_KEY_DOWN.store(false, Relaxed);
             RTCW_TX_HOLD.store(false, Relaxed);
             RTCW_SIDETONE_ON.store(false, Relaxed);
@@ -249,17 +264,45 @@ fn cw_keyer_tick(active: bool) {
         });
     }
 
-    // Poll physical paddle pins directly at 1 kHz (active-low):
-    // PF1 (`PE5` = KEY_DIRECT0) = Dit, PF2 (`PA12` = KEY_DIRECT1) = Dah,
-    // Side pogo-pin accessory port: `PE6` (KEY_SIDE2 / K1 3.5mm Sleeve) = Dit,
-    // `PC11` (UART4 RX) or `PC10` (UART4 TX / K1 3.5mm Ring mic-bias, switched to `InPu` by `link::task`) = Dah.
+    // Poll physical paddle pins directly at 1 kHz:
+    // - PF1 (`PE5` = KEY_DIRECT0) = Dit, PF2 (`PA12` = KEY_DIRECT1) = Dah (active-low)
+    // - Side pogo-pin / Kenwood K1 adapter (`Pogo Port`):
+    //   * `PE6` (KEY_SIDE2 / K1 3.5 mm Sleeve `ls`) = Dit (active-low)
+    //   * `PC15` (`ACC_DET` / K1 3.5 mm Ring `lr`) = Dah (active-HIGH while K1 adapter seated; auto-armed once PC15 rests LOW >= 20 ms, auto-disarmed after 3 s continuous HIGH if unplugged)
+    //   * `PC11` (UART4 RX, direct pogo breakout without K1 adapter) = Dah (active-low)
     let btn_dit = !KEY_DIRECT0.read();
     let btn_dah = !KEY_DIRECT1.read();
     let acc_dit = !KEY_SIDE2.read();
+    if paddle_src == PaddleSource::AccPort && !cat_usb {
+        if !ACC_DET.read() {
+            rt.k1_high_ms = 0;
+            rt.k1_low_ms = rt.k1_low_ms.saturating_add(1);
+            if rt.k1_low_ms >= 20 {
+                rt.k1_armed = true;
+            }
+            rt.k1_dah = false;
+        } else {
+            rt.k1_low_ms = 0;
+            if rt.k1_armed {
+                rt.k1_high_ms = rt.k1_high_ms.saturating_add(1);
+                if rt.k1_high_ms >= 3000 {
+                    rt.k1_armed = false;
+                    rt.k1_dah = false;
+                } else if rt.k1_high_ms >= 3 {
+                    rt.k1_dah = true;
+                }
+            } else {
+                rt.k1_dah = false;
+            }
+        }
+    } else {
+        rt.k1_armed = false;
+        rt.k1_low_ms = 0;
+        rt.k1_high_ms = 0;
+        rt.k1_dah = false;
+    }
     let acc_dah = if paddle_src == PaddleSource::AccPort && !cat_usb {
-        !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 11).read()
-            || (crate::chan::RTCW_PC10_INPUT.load(Acquire)
-                && !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 10).read())
+        rt.k1_dah || !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 11).read()
     } else {
         false
     };

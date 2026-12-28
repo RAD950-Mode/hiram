@@ -54,19 +54,12 @@ struct Port {
     waiting: bool,
     /// SND-14: the cable's pin held high for a speaker mic (the cable only).
     bias: Bias,
-    /// Hiram CW Pogo Port: PC10 held as input pull-up for K1 3.5 mm Ring (Dah) sensing while link is idle.
-    #[cfg(feature = "flavour-hiram")]
-    pogo_in: bool,
 }
 
 impl Port {
     /// Whether a byte may go now (TX-43: never on the cable while keyed, but with Dry TX on; SND-14: never with a
     /// speaker mic in, outside a link session).
     fn may_send(&self) -> bool {
-        #[cfg(feature = "flavour-hiram")]
-        if self.pogo_in {
-            return false;
-        }
         !self.cable || ferrite_radio::cable::may_send(RF_STATE.load(Relaxed) & RF_BUSY_KEYED != 0, DRY_TX.load(Relaxed), self.bias.quiet())
     }
 
@@ -76,32 +69,12 @@ impl Port {
     /// (ferrite#421). The UI task marks the session in the same pass that puts its answer in the ring, so the
     /// answer is never what gets dropped.
     fn bias(&mut self) {
+        let mut spk = ferrite_radio::cable::spkmic(crate::chan::ACCESSORY.load(Relaxed), !crate::board::ACC_DET.read());
         #[cfg(feature = "flavour-hiram")]
-        {
-            let want_in = self.cable
-                && crate::chan::RTCW_POGO_PADDLE.load(Relaxed)
-                && !crate::chan::LINK_SESSION.load(Relaxed);
-            if want_in {
-                if !self.pogo_in {
-                    uart::tx_hold(self.uart, uart::HOLD_LINK, true);
-                    uart::flush(self.uart);
-                    uart::tx_pin_input_pu(self.uart);
-                    self.pogo_in = true;
-                    crate::chan::RTCW_PC10_INPUT.store(true, core::sync::atomic::Ordering::Release);
-                }
-                self.tx.clear();
-                return;
-            } else if self.pogo_in {
-                crate::chan::RTCW_PC10_INPUT.store(false, core::sync::atomic::Ordering::Release);
-                self.pogo_in = false;
-                if self.bias.quiet() {
-                    uart::tx_pin_quiet(self.uart);
-                } else {
-                    uart::tx_pin_live(self.uart);
-                }
-            }
+        if self.cable && crate::chan::RTCW_POGO_PADDLE.load(Relaxed) {
+            // Keep PC10 solidly driven HIGH as K1 mic bias while CW Pogo Port reads Dah on PC15 (`ACC_DET`).
+            spk = true;
         }
-        let spk = ferrite_radio::cable::spkmic(crate::chan::ACCESSORY.load(Relaxed), !crate::board::ACC_DET.read());
         match self.bias.step(spk, crate::chan::LINK_SESSION.load(Relaxed)) {
             Some(true) => {
                 uart::tx_hold(self.uart, uart::HOLD_LINK, true);
@@ -118,11 +91,6 @@ impl Port {
 
     /// The cable's UART started again (a rate change): SND-14's hold kept.
     fn restarted(&self) {
-        #[cfg(feature = "flavour-hiram")]
-        if self.pogo_in {
-            uart::tx_pin_input_pu(self.uart);
-            return;
-        }
         if self.bias.quiet() {
             uart::tx_pin_quiet(self.uart);
         }
@@ -241,32 +209,8 @@ fn bt_log_line(was: &UartStats, now: &UartStats) {
 #[embassy_executor::task]
 pub async fn task() {
     uart::init(UART_CPS, BAUD); // every boot starts at 115200 (LINK-10)
-    let mut cable = Port {
-        uart: UART_CPS,
-        rx: &TERM_IN,
-        tx: &TERM_OUT,
-        link: &LINK_ON,
-        flow: Flow::default(),
-        cable: true,
-        pacer: BtPacer::default(),
-        waiting: false,
-        bias: Bias::default(),
-        #[cfg(feature = "flavour-hiram")]
-        pogo_in: false,
-    };
-    let mut bt = Port {
-        uart: UART_BT,
-        rx: &BT_IN,
-        tx: &BT_OUT,
-        link: &BT_LINK_ON,
-        flow: Flow::default(),
-        cable: false,
-        pacer: BtPacer::default(),
-        waiting: false,
-        bias: Bias::default(),
-        #[cfg(feature = "flavour-hiram")]
-        pogo_in: false,
-    };
+    let mut cable = Port { uart: UART_CPS, rx: &TERM_IN, tx: &TERM_OUT, link: &LINK_ON, flow: Flow::default(), cable: true, pacer: BtPacer::default(), waiting: false, bias: Bias::default() };
+    let mut bt = Port { uart: UART_BT, rx: &BT_IN, tx: &BT_OUT, link: &BT_LINK_ON, flow: Flow::default(), cable: false, pacer: BtPacer::default(), waiting: false, bias: Bias::default() };
     // LINK-15.1: Bluetooth's new rate on probation (deadline, `HELLO`s then); LINK-25.2: its framing errors, and
     // when USART1 last swapped rates for them.
     let mut bt_probation: Option<(Instant, u16)> = None;
