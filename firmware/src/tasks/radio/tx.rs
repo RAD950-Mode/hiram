@@ -663,8 +663,13 @@ impl Radio {
         crate::board::voice_key(false);
         self.tx.dial = None;
         self.live.tx.keyed = false;
-        // SND-12.7: the speaker mic's route back to stock's (PE1 follows the detect).
-        crate::board::ACC_ROUTE.write(acc_plugged());
+        // SND-12.7: the speaker mic's route back to stock's (PE1 follows the detect), except while
+        // Hiram CW `Pogo Port` is active with a K1 paddle adapter (keeps internal speaker + sidetone live).
+        #[cfg(feature = "flavour-hiram")]
+        let route_acc = acc_plugged() && !crate::chan::RTCW_POGO_PADDLE.load(core::sync::atomic::Ordering::Relaxed);
+        #[cfg(not(feature = "flavour-hiram"))]
+        let route_acc = acc_plugged();
+        crate::board::ACC_ROUTE.write(route_acc);
         // SND-12.7: after a key-up on the radio's mic, PB8 held for the speaker mic again (its audio, SND-12).
         if super::RADIO_MIC.swap(false, core::sync::atomic::Ordering::Relaxed) {
             super::pb8(false);

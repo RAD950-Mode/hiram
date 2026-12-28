@@ -157,7 +157,11 @@ pub async fn task() {
                 r
             } else {
                 let mut r = matrix.scan(&mut BusyDelay);
+                let pogo_cw = crate::chan::RTCW_POGO_PADDLE.load(Relaxed);
                 for (p, code) in ptt {
+                    if pogo_cw && code == CODE_PTT_VFO {
+                        continue; // PE6 is owned by the CW Pogo/K1 Dit paddle; never fire FM PTT toast/unkey.
+                    }
                     if !p.read() {
                         r |= 1 << code;
                     }
@@ -301,8 +305,16 @@ fn cw_keyer_tick(active: bool) {
         rt.k1_high_ms = 0;
         rt.k1_dah = false;
     }
+    // When a K1 pogo adapter is seated (`rt.k1_armed`), its 3.5 mm Sleeve (`ls`) pulls BOTH `PE6` and
+    // `PC11` (K1 PTT/RXD) low together — so Dah MUST come exclusively from `rt.k1_dah` (`PC15` high)
+    // and never OR with `!PC11.read()`, otherwise holding Dit triggers iambic `. - . - . -`!
+    // Direct pogo breakouts (no K1 adapter -> `k1_armed == false`) continue using `!PC11.read()`.
     let acc_dah = if paddle_src == PaddleSource::AccPort && !cat_usb {
-        rt.k1_dah || !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 11).read()
+        if rt.k1_armed {
+            rt.k1_dah
+        } else {
+            !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 11).read()
+        }
     } else {
         false
     };
