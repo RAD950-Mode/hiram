@@ -2009,6 +2009,13 @@ class RadioBackend:
             )
             is_no_answer = "no answer" in str(exc).lower()
             if was_tx and self.last_state and is_no_answer:
+                self.ui_timeouts += 1
+                # If UART4 timed out twice in a row outside the TX short-circuit window, the radio likely
+                # fell back from 230400 -> 115200 baud (LINK-11.1) during the >10 s FT8/WSPR TX silence.
+                if self.ui_timeouts >= 2:
+                    with self.io_lock:
+                        if self._recover_usb_baud_locked():
+                            self.ui_timeouts = 0
                 preserved = dict(self.last_state)
                 if isinstance(preserved.get("rad950"), dict) and (last_ft8_stg != "idle" or (last_st.get("wspr") or {}).get("bcn")):
                     r9 = dict(preserved["rad950"])
