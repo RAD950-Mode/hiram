@@ -68,6 +68,14 @@ pub static RX_NOTCH_HZ: AtomicU16 = AtomicU16::new(0);
 pub static RTCW_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 /// True while CW Operate screen is open (`input::task()` runs the real-time 1 ms CW keyer + DAC1 sidetone).
 pub static RTCW_KEYER_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// True while CW `Pogo Port` (`PaddleSource::AccPort`) is active without USB CAT: keeps internal speaker enabled
+/// (`ACC_ROUTE` / `PE1` low even when a K1 pogo adapter pulls `PC15` low) and asks `link::task` to switch `PC10`
+/// to `InPu` for K1 3.5 mm Ring (Dah) sensing when no USB link session is active.
+#[cfg(feature = "flavour-hiram")]
+pub static RTCW_POGO_PADDLE: AtomicBool = AtomicBool::new(false);
+/// Set `true` by `link::task` only while `PC10` is configured as `Mode::InPu` (read-only Dah sense for `input_hiram`).
+#[cfg(feature = "flavour-hiram")]
+pub static RTCW_PC10_INPUT: AtomicBool = AtomicBool::new(false);
 /// Packed real-time CW keyer configuration from UI -> `input::task()`:
 /// - bits 0..8: `wpm` (`5..=45`)
 /// - bits 8..12: `mode` (`0=Straight, 1=IambicA, 2=IambicB, 3=Ultimatic, 4=Bug`)

@@ -251,12 +251,15 @@ fn cw_keyer_tick(active: bool) {
 
     // Poll physical paddle pins directly at 1 kHz (active-low):
     // PF1 (`PE5` = KEY_DIRECT0) = Dit, PF2 (`PA12` = KEY_DIRECT1) = Dah,
-    // Side pogo-pin accessory port: `PE6` (KEY_SIDE2) = Dit, `PC11` (UART4 RX) = Dah (in AccPort when USB CAT is off).
+    // Side pogo-pin accessory port: `PE6` (KEY_SIDE2 / K1 3.5mm Sleeve) = Dit,
+    // `PC11` (UART4 RX) or `PC10` (UART4 TX / K1 3.5mm Ring mic-bias, switched to `InPu` by `link::task`) = Dah.
     let btn_dit = !KEY_DIRECT0.read();
     let btn_dah = !KEY_DIRECT1.read();
     let acc_dit = !KEY_SIDE2.read();
     let acc_dah = if paddle_src == PaddleSource::AccPort && !cat_usb {
         !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 11).read()
+            || (crate::chan::RTCW_PC10_INPUT.load(Acquire)
+                && !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 10).read())
     } else {
         false
     };

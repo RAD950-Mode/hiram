@@ -1205,6 +1205,7 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     static LAST_SEND_SEQ: AtomicU16 = AtomicU16::new(0);
     static LAST_ABORT_SEQ: AtomicU16 = AtomicU16::new(0);
     static MACRO_SEEN_BUSY: AtomicBool = AtomicBool::new(false);
+    static LAST_POGO_PADDLE: AtomicBool = AtomicBool::new(false);
 
     // Always drain RTSSB Polar EER TX start/stop requests (even on immediate screen exit).
     #[cfg(feature = "tx")]
@@ -1252,6 +1253,13 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     }
     if !cw_open && crate::chan::RTCW_KEYER_ACTIVE.load(Relaxed) {
         crate::chan::RTCW_KEYER_ACTIVE.store(false, Release);
+        crate::chan::RTCW_POGO_PADDLE.store(false, Release);
+        if LAST_POGO_PADDLE.load(Relaxed) {
+            let acc_on = (crate::chan::ACCESSORY.load(Relaxed) & ferrite_core::acc::ON) != 0;
+            if crate::chan::RADIO.try_send(RadioCmd::Accessory(acc_on)).is_ok() {
+                LAST_POGO_PADDLE.store(false, Relaxed);
+            }
+        }
         crate::chan::RTCW_TX_READY.store(false, Release);
         crate::chan::RTCW_KEY_DOWN.store(false, Relaxed);
         crate::chan::RTCW_TX_HOLD.store(false, Relaxed);
@@ -1285,6 +1293,13 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         } else {
             SSB_CAL_ON.store(false, Relaxed);
             crate::chan::RTCW_KEYER_ACTIVE.store(false, Release);
+            crate::chan::RTCW_POGO_PADDLE.store(false, Release);
+            if LAST_POGO_PADDLE.load(Relaxed) {
+                let acc_on = (crate::chan::ACCESSORY.load(Relaxed) & ferrite_core::acc::ON) != 0;
+                if crate::chan::RADIO.try_send(RadioCmd::Accessory(acc_on)).is_ok() {
+                    LAST_POGO_PADDLE.store(false, Relaxed);
+                }
+            }
             crate::chan::RTCW_TX_READY.store(false, Release);
             crate::chan::RTCW_KEY_DOWN.store(false, Relaxed);
             crate::chan::RTCW_TX_HOLD.store(false, Relaxed);
@@ -1497,6 +1512,14 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         PaddleSource::Serial => 3,
     };
     let cat_usb = app.rtcw.cat_port == ferrite_app::rtcw::CatPort::Usb;
+    let pogo_paddle = app.rtcw.paddle_src == PaddleSource::AccPort && !cat_usb;
+    crate::chan::RTCW_POGO_PADDLE.store(pogo_paddle, Release);
+    if LAST_POGO_PADDLE.load(Relaxed) != pogo_paddle {
+        let acc_on = (crate::chan::ACCESSORY.load(Relaxed) & ferrite_core::acc::ON) != 0;
+        if crate::chan::RADIO.try_send(RadioCmd::Accessory(acc_on)).is_ok() {
+            LAST_POGO_PADDLE.store(pogo_paddle, Relaxed);
+        }
+    }
     let packed_cfg: u32 = (app.rtcw.keyer.cfg.wpm as u32 & 0xFF)
         | ((mode_n & 0x0F) << 8)
         | (u32::from(app.rtcw.keyer.cfg.practice) << 12)

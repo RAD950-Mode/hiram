@@ -87,6 +87,13 @@ pub fn tx_pin_live(id: usize) {
     HW[id].tx.output(true, Mode::AfPp);
 }
 
+/// Hiram CW Pogo Port: configure PC10 (UART4 TX / K1 mic-bias line) as an input with internal pull-up
+/// so a Kenwood K1 paddle's 3.5 mm Ring (Dah) pulls it low cleanly with zero push-pull drive conflict.
+#[cfg(feature = "flavour-hiram")]
+pub fn tx_pin_input_pu(id: usize) {
+    HW[id].tx.config(Mode::InPu);
+}
+
 /// Whether this port reaches `baud` within 2 % from its bus clock (the divisor is 16 at least).
 /// Both APBs run alike, so the port doesn't matter; the check is at the current speed and at Low Power Mode's
 /// (PWR-24.9: a port set up now is re-timed for it).

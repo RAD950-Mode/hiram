@@ -381,6 +381,8 @@ impl Radio {
                 if crate::chan::POLAR_MIC_ACTIVE.load(core::sync::atomic::Ordering::Relaxed) {
                     return None;
                 }
+                #[cfg(feature = "flavour-hiram")]
+                let on = on && !crate::chan::RTCW_POGO_PADDLE.load(core::sync::atomic::Ordering::Relaxed);
                 ACC_ROUTE.write(on);
                 if on {
                     AMP_EN[0].write(true);
