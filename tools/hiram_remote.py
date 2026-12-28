@@ -1487,7 +1487,7 @@ class RadioBackend:
                     cur_par = (now_ms // 15000) % 2
                     slot_now_ms = now_ms % 15000
                     tx_par = int(ls_ft8.get("parity", 0)) & 1
-                    if cur_par == tx_par and slot_now_ms <= 12350:
+                    if cur_par == tx_par and 350 <= slot_now_ms <= 13250:
                         preserved = dict(self.last_state)
                         r9_p = dict(ls_r9)
                         r9_p["tx"] = 1
@@ -1510,7 +1510,7 @@ class RadioBackend:
                         and cur_slot == self.last_wspr_slot + 1
                         and ls_wait == 0
                     )
-                    if (cur_slot == self.wspr_tx_slot or entering_tx) and slot_now_ms <= 110350:
+                    if (cur_slot == self.wspr_tx_slot or entering_tx) and 850 <= slot_now_ms <= 111800:
                         self.wspr_tx_slot = cur_slot
                         preserved = dict(self.last_state)
                         r9_p = dict(ls_r9)
