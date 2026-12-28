@@ -35,12 +35,14 @@ struct CwKeyerRt {
     tone_pitch: u16,
     tone_vol: u8,
     waiting_tx_ms: u16,
-    pending_dit: bool,
-    pending_dah: bool,
+    /// Packed first/second/inject pending paddle codes (`2 bits` each: `0=none, 1=dit, 2=dah`).
+    pending: u8,
+    /// Packed symmetric external paddle release-debounce state (`bit0=dit_on, bits1..3=dit_off, bit4=dah_on, bits5..7=dah_off`).
+    ext_deb: u8,
     last_macro_seq: u16,
     /// Off-the-shelf pogo→K1 paddle Dah detect via `PC15` (`ACC_DET`):
     /// arms once `PC15` rests LOW ≥ 20 ms (K1 adapter seated); pressing K1 3.5 mm Ring (Dah)
-    /// drives `PC15` HIGH; continuous HIGH ≥ 3 s auto-disarms cleanly if adapter is unplugged.
+    /// drives `PC15` HIGH (0 ms press latency once armed); continuous HIGH ≥ 3 s auto-disarms if unplugged.
     k1_armed: bool,
     k1_low_ms: u16,
     k1_high_ms: u16,
@@ -55,8 +57,8 @@ impl CwKeyerRt {
             tone_pitch: 700,
             tone_vol: 0,
             waiting_tx_ms: 0,
-            pending_dit: false,
-            pending_dah: false,
+            pending: 0,
+            ext_deb: 0,
             last_macro_seq: 0,
             k1_armed: false,
             k1_low_ms: 0,
@@ -183,6 +185,116 @@ pub async fn task() {
     }
 }
 
+#[inline(never)]
+fn cw_sync_macro(keyer: &mut IambicKeyer, rt: &mut CwKeyerRt) {
+    critical_section::with(|_| {
+        let len = (RTCW_MACRO_LEN.load(Relaxed) as usize).min(48);
+        if len == 0 {
+            keyer.abort_macro();
+            rt.waiting_tx_ms = 0;
+            rt.pending = 0;
+        } else {
+            // SAFETY: protected by `critical_section` against UI writes.
+            let buf = unsafe { &*core::ptr::addr_of!(RTCW_MACRO_BUF) };
+            keyer.send_text(&buf[..len]);
+        }
+    });
+}
+
+#[inline(never)]
+fn cw_update_tone(rt: &mut CwKeyerRt, want_tone: bool, pitch_hz: u16, sidetone_vol: u8) {
+    if want_tone {
+        if !rt.tone_on || rt.tone_pitch != pitch_hz || rt.tone_vol != sidetone_vol {
+            rt.tone_on = true;
+            rt.tone_pitch = pitch_hz;
+            rt.tone_vol = sidetone_vol;
+            crate::hal::tone::start_keep_ch2(pitch_hz as u32, sidetone_vol);
+        }
+    } else if rt.tone_on {
+        rt.tone_on = false;
+        crate::hal::tone::stop_keep_ch2();
+    }
+}
+
+#[inline(never)]
+fn cw_poll_paddles(rt: &mut CwKeyerRt, paddle_src: PaddleSource, cat_usb: bool) -> PaddleInput {
+    let btn_dit = !KEY_DIRECT0.read();
+    let btn_dah = !KEY_DIRECT1.read();
+    let raw_acc_dit = !KEY_SIDE2.read();
+    if paddle_src == PaddleSource::AccPort && !cat_usb {
+        if !ACC_DET.read() {
+            rt.k1_high_ms = 0;
+            rt.k1_low_ms = rt.k1_low_ms.saturating_add(1);
+            if rt.k1_low_ms >= 20 {
+                rt.k1_armed = true;
+            }
+            rt.k1_dah = false;
+        } else {
+            rt.k1_low_ms = 0;
+            if rt.k1_armed {
+                rt.k1_high_ms = rt.k1_high_ms.saturating_add(1);
+                if rt.k1_high_ms >= 3000 {
+                    rt.k1_armed = false;
+                    rt.k1_dah = false;
+                } else {
+                    rt.k1_dah = true;
+                }
+            } else {
+                rt.k1_dah = false;
+            }
+        }
+    } else {
+        rt.k1_armed = false;
+        rt.k1_low_ms = 0;
+        rt.k1_high_ms = 0;
+        rt.k1_dah = false;
+    }
+    let raw_acc_dah = if paddle_src == PaddleSource::AccPort && !cat_usb {
+        if rt.k1_armed {
+            rt.k1_dah
+        } else {
+            !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 11).read()
+        }
+    } else {
+        false
+    };
+    let deb = |state: &mut u8, shift: u8, raw: bool| -> bool {
+        let on = (*state >> shift) & 1 != 0;
+        let off = (*state >> (shift + 1)) & 3;
+        let (new_on, new_off) = if raw {
+            (true, 0u8)
+        } else if on {
+            let n = off.saturating_add(1);
+            if n >= 2 { (false, 0) } else { (true, n) }
+        } else {
+            (false, 0)
+        };
+        *state = (*state & !(0x07 << shift)) | ((new_on as u8) << shift) | ((new_off & 3) << (shift + 1));
+        new_on
+    };
+    let acc_dit = deb(&mut rt.ext_deb, 0, raw_acc_dit);
+    let acc_dah = deb(&mut rt.ext_deb, 4, raw_acc_dah);
+    let bt = RTCW_BT_PADDLES.load(Relaxed);
+    let bt_dit = (bt & 1) != 0;
+    let bt_dah = (bt & 2) != 0;
+    let ser_dit = (bt & 4) != 0;
+    let ser_dah = (bt & 8) != 0;
+    let ext_dit = if paddle_src == PaddleSource::Serial { ser_dit } else { acc_dit };
+    let ext_dah = if paddle_src == PaddleSource::Serial { ser_dah } else { acc_dah };
+    match paddle_src {
+        PaddleSource::Auto => PaddleInput {
+            dit: btn_dit || ext_dit || bt_dit,
+            dah: btn_dah || ext_dah || bt_dah,
+        },
+        PaddleSource::SideButtons => PaddleInput { dit: btn_dit, dah: btn_dah },
+        PaddleSource::AccPort => PaddleInput { dit: ext_dit, dah: ext_dah },
+        PaddleSource::Serial => PaddleInput {
+            dit: ext_dit || bt_dit,
+            dah: ext_dah || bt_dah,
+        },
+    }
+}
+
 /// Real-time 1 ms CW keyer & `DAC1` sidetone engine running at `PRIO_INPUT = 5` (above DSP, Radio, and UI).
 /// Immune to LCD SPI draws and 52-channel FFT Skimmer CPU load; holds off element #1 until `RTCW_TX_READY`
 /// confirms the TX relay, BK4829, and speaker amp have settled so the first dit is never clipped.
@@ -196,8 +308,8 @@ fn cw_keyer_tick(active: bool) {
             rt.was_active = false;
             keyer.reset();
             rt.waiting_tx_ms = 0;
-            rt.pending_dit = false;
-            rt.pending_dah = false;
+            rt.pending = 0;
+            rt.ext_deb = 0;
             rt.k1_armed = false;
             rt.k1_low_ms = 0;
             rt.k1_high_ms = 0;
@@ -217,8 +329,8 @@ fn cw_keyer_tick(active: bool) {
         rt.was_active = true;
         keyer.reset();
         rt.waiting_tx_ms = 0;
-        rt.pending_dit = false;
-        rt.pending_dah = false;
+        rt.pending = 0;
+        rt.ext_deb = 0;
         rt.last_macro_seq = RTCW_MACRO_SEQ.load(Acquire);
     }
 
@@ -253,91 +365,10 @@ fn cw_keyer_tick(active: bool) {
     let m_seq = RTCW_MACRO_SEQ.load(Acquire);
     if m_seq != rt.last_macro_seq {
         rt.last_macro_seq = m_seq;
-        critical_section::with(|_| {
-            let len = (RTCW_MACRO_LEN.load(Relaxed) as usize).min(48);
-            if len == 0 {
-                keyer.abort_macro();
-                rt.waiting_tx_ms = 0;
-                rt.pending_dit = false;
-                rt.pending_dah = false;
-            } else {
-                // SAFETY: protected by `critical_section` against UI writes.
-                let buf = unsafe { &*core::ptr::addr_of!(RTCW_MACRO_BUF) };
-                keyer.send_text(&buf[..len]);
-            }
-        });
+        cw_sync_macro(keyer, rt);
     }
 
-    // Poll physical paddle pins directly at 1 kHz:
-    // - PF1 (`PE5` = KEY_DIRECT0) = Dit, PF2 (`PA12` = KEY_DIRECT1) = Dah (active-low)
-    // - Side pogo-pin / Kenwood K1 adapter (`Pogo Port`):
-    //   * `PE6` (KEY_SIDE2 / K1 3.5 mm Sleeve `ls`) = Dit (active-low)
-    //   * `PC15` (`ACC_DET` / K1 3.5 mm Ring `lr`) = Dah (active-HIGH while K1 adapter seated; auto-armed once PC15 rests LOW >= 20 ms, auto-disarmed after 3 s continuous HIGH if unplugged)
-    //   * `PC11` (UART4 RX, direct pogo breakout without K1 adapter) = Dah (active-low)
-    let btn_dit = !KEY_DIRECT0.read();
-    let btn_dah = !KEY_DIRECT1.read();
-    let acc_dit = !KEY_SIDE2.read();
-    if paddle_src == PaddleSource::AccPort && !cat_usb {
-        if !ACC_DET.read() {
-            rt.k1_high_ms = 0;
-            rt.k1_low_ms = rt.k1_low_ms.saturating_add(1);
-            if rt.k1_low_ms >= 20 {
-                rt.k1_armed = true;
-            }
-            rt.k1_dah = false;
-        } else {
-            rt.k1_low_ms = 0;
-            if rt.k1_armed {
-                rt.k1_high_ms = rt.k1_high_ms.saturating_add(1);
-                if rt.k1_high_ms >= 3000 {
-                    rt.k1_armed = false;
-                    rt.k1_dah = false;
-                } else if rt.k1_high_ms >= 3 {
-                    rt.k1_dah = true;
-                }
-            } else {
-                rt.k1_dah = false;
-            }
-        }
-    } else {
-        rt.k1_armed = false;
-        rt.k1_low_ms = 0;
-        rt.k1_high_ms = 0;
-        rt.k1_dah = false;
-    }
-    // When a K1 pogo adapter is seated (`rt.k1_armed`), its 3.5 mm Sleeve (`ls`) pulls BOTH `PE6` and
-    // `PC11` (K1 PTT/RXD) low together — so Dah MUST come exclusively from `rt.k1_dah` (`PC15` high)
-    // and never OR with `!PC11.read()`, otherwise holding Dit triggers iambic `. - . - . -`!
-    // Direct pogo breakouts (no K1 adapter -> `k1_armed == false`) continue using `!PC11.read()`.
-    let acc_dah = if paddle_src == PaddleSource::AccPort && !cat_usb {
-        if rt.k1_armed {
-            rt.k1_dah
-        } else {
-            !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 11).read()
-        }
-    } else {
-        false
-    };
-    let bt = RTCW_BT_PADDLES.load(Relaxed);
-    let bt_dit = (bt & 1) != 0;
-    let bt_dah = (bt & 2) != 0;
-    let ser_dit = (bt & 4) != 0;
-    let ser_dah = (bt & 8) != 0;
-    let ext_dit = if paddle_src == PaddleSource::Serial { ser_dit } else { acc_dit };
-    let ext_dah = if paddle_src == PaddleSource::Serial { ser_dah } else { acc_dah };
-
-    let paddle = match paddle_src {
-        PaddleSource::Auto => PaddleInput {
-            dit: btn_dit || ext_dit || bt_dit,
-            dah: btn_dah || ext_dah || bt_dah,
-        },
-        PaddleSource::SideButtons => PaddleInput { dit: btn_dit, dah: btn_dah },
-        PaddleSource::AccPort => PaddleInput { dit: ext_dit, dah: ext_dah },
-        PaddleSource::Serial => PaddleInput {
-            dit: ext_dit || bt_dit,
-            dah: ext_dah || bt_dah,
-        },
-    };
+    let paddle = cw_poll_paddles(rt, paddle_src, cat_usb);
 
     // Semi-break-in T/R pre-key gate: when live TX is requested from idle, latch `RTCW_TX_HOLD`
     // and wait for `Radio::rtcw_tx()` to settle the relay + BK4829 + speaker amp (`RTCW_TX_READY`)
@@ -345,41 +376,62 @@ fn cw_keyer_tick(active: bool) {
     let live_tx = !practice && tx_ok;
     let tx_ready = RTCW_TX_READY.load(Acquire);
     if live_tx && !tx_ready {
-        let want_start = paddle.dit || paddle.dah || keyer.is_sending_or_queued();
+        let first = rt.pending & 3;
+        let second = (rt.pending >> 2) & 3;
+        let want_start = paddle.dit || paddle.dah || first != 0 || keyer.is_sending_or_queued();
         if want_start {
             RTCW_TX_HOLD.store(true, Relaxed);
-            rt.pending_dit |= paddle.dit;
-            rt.pending_dah |= paddle.dah;
+            if rt.waiting_tx_ms == 0 {
+                // Wake UI task immediately so `RtcwTx { on: true }` dispatches without waiting for next poll.
+                let _ = INPUT.try_send(Input::Knob(0));
+            }
+            if first == 0 {
+                if paddle.dit {
+                    rt.pending = (rt.pending & !3) | 1;
+                } else if paddle.dah {
+                    rt.pending = (rt.pending & !3) | 2;
+                }
+            } else if second == 0 {
+                if first == 1 && paddle.dah {
+                    rt.pending = (rt.pending & !0x0C) | (2 << 2);
+                } else if first == 2 && paddle.dit {
+                    rt.pending = (rt.pending & !0x0C) | (1 << 2);
+                }
+            }
             rt.waiting_tx_ms = rt.waiting_tx_ms.saturating_add(1);
             if rt.waiting_tx_ms >= 150 {
                 // TX refused or blocked (e.g. band/battery guard): release cleanly instead of wedging.
                 keyer.abort_macro();
                 rt.waiting_tx_ms = 0;
-                rt.pending_dit = false;
-                rt.pending_dah = false;
+                rt.pending = 0;
                 RTCW_TX_HOLD.store(false, Relaxed);
             }
             RTCW_KEY_DOWN.store(false, Relaxed);
             RTCW_SIDETONE_ON.store(false, Relaxed);
             RTCW_MACRO_BUSY.store(keyer.macro_active(), Relaxed);
-            if rt.tone_on {
-                rt.tone_on = false;
-                crate::hal::tone::stop_keep_ch2();
-            }
+            cw_update_tone(rt, false, pitch_hz, sidetone_vol);
             return;
         }
         rt.waiting_tx_ms = 0;
-        rt.pending_dit = false;
-        rt.pending_dah = false;
+        rt.pending = 0;
     }
 
-    let eff_paddle = PaddleInput {
-        dit: paddle.dit || rt.pending_dit,
-        dah: paddle.dah || rt.pending_dah,
+    let first = rt.pending & 3;
+    let second = (rt.pending >> 2) & 3;
+    let inject = (rt.pending >> 4) & 3;
+    let eff_paddle = if first != 0 {
+        rt.pending = second << 4;
+        PaddleInput { dit: first == 1, dah: first == 2 }
+    } else if inject != 0 {
+        rt.pending = 0;
+        PaddleInput {
+            dit: paddle.dit || inject == 1,
+            dah: paddle.dah || inject == 2,
+        }
+    } else {
+        paddle
     };
     rt.waiting_tx_ms = 0;
-    rt.pending_dit = false;
-    rt.pending_dah = false;
 
     let out = keyer.tick_1ms(eff_paddle);
     if let Some(ch) = out.echoed_char {
@@ -392,17 +444,7 @@ fn cw_keyer_tick(active: bool) {
     RTCW_MACRO_BUSY.store(keyer.macro_active(), Relaxed);
 
     let want_tone = out.sidetone_on && sidetone_vol > 0;
-    if want_tone {
-        if !rt.tone_on || rt.tone_pitch != pitch_hz || rt.tone_vol != sidetone_vol {
-            rt.tone_on = true;
-            rt.tone_pitch = pitch_hz;
-            rt.tone_vol = sidetone_vol;
-            crate::hal::tone::start_keep_ch2(pitch_hz as u32, sidetone_vol);
-        }
-    } else if rt.tone_on {
-        rt.tone_on = false;
-        crate::hal::tone::stop_keep_ch2();
-    }
+    cw_update_tone(rt, want_tone, pitch_hz, sidetone_vol);
 }
 
 /// SND-12: one reading of PC15 into the debounce, the state to [`ACCESSORY`], a change to the Radio task.

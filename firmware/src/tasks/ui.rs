@@ -1618,6 +1618,9 @@ pub async fn task() {
                 }
             }
             Wake::Input(Input::Key(_)) => {} // the sampler's own long press and repeat are off
+            Wake::Input(Input::Knob(0)) => {
+                urgent = true; // zero-step wake (e.g. instant CW semi-break-in TX trigger)
+            }
             Wake::Input(Input::Knob(d)) => {
                 urgent = true;
                 log_input(&Input::Knob(d));

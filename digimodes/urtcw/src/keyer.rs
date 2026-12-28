@@ -48,7 +48,7 @@ impl KeyerConfig {
             wpm: 18,
             weight_pct: 50,
             reverse_paddles: false,
-            break_in_hang_ms: 850,
+            break_in_hang_ms: 1200,
             practice: false,
         }
     }
@@ -82,9 +82,9 @@ enum Elem {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum State {
     Idle,
-    KeyDown { elem: Elem, rem_ms: u16 },
-    InterElem { last: Elem, rem_ms: u16 },
-    MacroGap { rem_ms: u16 },
+    KeyDown { elem: Elem, rem_100us: u16 },
+    InterElem { last: Elem, rem_100us: u16 },
+    MacroGap { rem_100us: u16 },
 }
 
 const MACRO_CAP: usize = 48;
@@ -143,16 +143,23 @@ impl IambicKeyer {
         }
     }
 
-    /// Nominal dit duration in milliseconds (`1200 / wpm`).
+    /// Nominal dit duration in 0.1 ms (100 us) units (`round(12_000 / wpm)`) for exact >35 WPM cadence
+    /// while keeping `State` compact (`u16`, up to 6.55 s).
+    #[inline]
+    pub fn dit_100us(&self) -> u16 {
+        let wpm = self.cfg.wpm.clamp(5, 45) as u32;
+        ((12_000 + wpm / 2) / wpm) as u16
+    }
+
+    /// Nominal dit duration in milliseconds (`1200 / wpm`, rounded).
     #[inline]
     pub fn dit_ms(&self) -> u16 {
-        let wpm = self.cfg.wpm.clamp(5, 45) as u16;
-        1200 / wpm
+        (self.dit_100us() + 5) / 10
     }
 
     #[inline]
-    fn key_down_ms(&self, elem: Elem) -> u16 {
-        let dit = self.dit_ms() as u32;
+    fn key_down_100us(&self, elem: Elem) -> u16 {
+        let dit = self.dit_100us() as u32;
         let w = self.cfg.weight_pct.clamp(40, 60) as u32;
         // Weight shifts energy between key-down and inter-element space while keeping element+space constant.
         let base = match elem {
@@ -160,22 +167,25 @@ impl IambicKeyer {
             Elem::Dah => dit * 3,
         };
         let delta = ((dit * w) / 50) as i32 - dit as i32;
-        (base as i32 + delta).max(10) as u16
+        (base as i32 + delta).max(100) as u16
     }
 
     #[inline]
-    fn inter_elem_ms(&self) -> u16 {
-        let dit = self.dit_ms() as u32;
+    fn inter_elem_100us(&self) -> u16 {
+        let dit = self.dit_100us() as u32;
         let w = self.cfg.weight_pct.clamp(40, 60) as u32;
         let delta = ((dit * w) / 50) as i32 - dit as i32;
-        (dit as i32 - delta).max(10) as u16
+        (dit as i32 - delta).max(100) as u16
     }
 
     /// Queue an ASCII text message (e.g. `b"CQ CQ DE NQ6N K"`) for automatic CW playback.
     /// Touching either physical paddle immediately aborts playback.
     pub fn send_text(&mut self, text: &[u8]) {
         let n = text.len().min(MACRO_CAP);
-        self.macro_buf[..n].copy_from_slice(&text[..n]);
+        for i in 0..n {
+            // Byte loop avoids pulling compiler_builtins::memcpy's 48 B frame onto `input::task()` stack.
+            self.macro_buf[i] = text[i];
+        }
         self.macro_len = n as u8;
         self.macro_pos = 0;
         self.macro_pat = Pattern::EMPTY;
@@ -269,11 +279,13 @@ impl IambicKeyer {
             (raw.dit, raw.dah)
         };
 
-        // Detect rising edges for Ultimatic priority
-        if dit && !self.prev_dit {
+        // Detect rising edges for Ultimatic priority and high-speed WinKeyer paddle memory
+        let dit_rise = dit && !self.prev_dit;
+        let dah_rise = dah && !self.prev_dah;
+        if dit_rise {
             self.last_pressed = Some(Elem::Dit);
         }
-        if dah && !self.prev_dah {
+        if dah_rise {
             self.last_pressed = Some(Elem::Dah);
         }
         self.prev_dit = dit;
@@ -288,7 +300,7 @@ impl IambicKeyer {
         let key_down = match self.cfg.mode {
             KeyerMode::Straight => {
                 if self.macro_active() {
-                    self.step_auto(dt_ms, false, false, &mut echoed_char)
+                    self.step_auto(dt_ms, false, false, false, false, &mut echoed_char)
                 } else {
                     self.state = State::Idle;
                     dit || dah
@@ -296,16 +308,16 @@ impl IambicKeyer {
             }
             KeyerMode::Bug => {
                 if self.macro_active() {
-                    self.step_auto(dt_ms, false, false, &mut echoed_char)
+                    self.step_auto(dt_ms, false, false, false, false, &mut echoed_char)
                 } else if dah && !matches!(self.state, State::KeyDown { elem: Elem::Dit, .. }) {
                     self.state = State::Idle;
                     true
                 } else {
-                    self.step_auto(dt_ms, dit, false, &mut echoed_char)
+                    self.step_auto(dt_ms, dit, false, dit_rise, false, &mut echoed_char)
                 }
             }
             KeyerMode::IambicA | KeyerMode::IambicB | KeyerMode::Ultimatic => {
-                self.step_auto(dt_ms, dit, dah, &mut echoed_char)
+                self.step_auto(dt_ms, dit, dah, dit_rise, dah_rise, &mut echoed_char)
             }
         };
 
@@ -325,68 +337,116 @@ impl IambicKeyer {
         }
     }
 
-    fn step_auto(&mut self, dt_ms: u16, dit: bool, dah: bool, echoed_char: &mut Option<u8>) -> bool {
-        // Latch opposite paddle memory during active element or inter-element space
+    fn step_auto(
+        &mut self,
+        dt_ms: u16,
+        dit: bool,
+        dah: bool,
+        dit_rise: bool,
+        dah_rise: bool,
+        echoed_char: &mut Option<u8>,
+    ) -> bool {
+        let dt_100us = dt_ms.saturating_mul(10);
+        // WinKeyer-style paddle memory:
+        // - Opposite paddle held/tapped during KeyDown or InterElem latches opposite memory.
+        // - Same paddle rising edge (fresh tap after lifting) during KeyDown or InterElem latches
+        //   same-paddle memory so rapid >35 WPM multi-dit/dah taps (I/S/H/5) are never dropped,
+        //   while holding a paddle slightly past element end never fabricates an extra element.
         match self.state {
             State::KeyDown { elem, .. } => {
                 if dit && dah {
                     self.squeezed_in_elem = true;
                 }
-                if elem == Elem::Dit && dah {
-                    self.mem_dah = true;
-                } else if elem == Elem::Dah && dit {
-                    self.mem_dit = true;
+                if elem == Elem::Dit {
+                    if dah {
+                        self.mem_dah = true;
+                    }
+                    if dit_rise {
+                        self.mem_dit = true;
+                    }
+                } else {
+                    if dit {
+                        self.mem_dit = true;
+                    }
+                    if dah_rise {
+                        self.mem_dah = true;
+                    }
                 }
             }
             State::InterElem { last, .. } => {
-                if last == Elem::Dit && dah {
-                    self.mem_dah = true;
-                } else if last == Elem::Dah && dit {
-                    self.mem_dit = true;
+                if last == Elem::Dit {
+                    if dah {
+                        self.mem_dah = true;
+                    }
+                    if dit_rise {
+                        self.mem_dit = true;
+                    }
+                } else {
+                    if dit {
+                        self.mem_dit = true;
+                    }
+                    if dah_rise {
+                        self.mem_dah = true;
+                    }
                 }
             }
             State::Idle | State::MacroGap { .. } => {}
         }
 
-        // Advance active timer
+        // Advance active timer (0.1 ms accumulator preserves exact WPM above 35 WPM)
         match self.state {
-            State::KeyDown { elem, rem_ms } => {
-                if rem_ms > dt_ms {
-                    self.state = State::KeyDown { elem, rem_ms: rem_ms - dt_ms };
+            State::KeyDown { elem, rem_100us } => {
+                if rem_100us > dt_100us {
+                    self.state = State::KeyDown { elem, rem_100us: rem_100us - dt_100us };
                     return true;
                 }
+                let carry = dt_100us - rem_100us;
                 // Element finished -> enter inter-element space
-                if self.cfg.mode == KeyerMode::IambicB && self.squeezed_in_elem && !dit && !dah {
-                    // Mode B: squeeze released during element -> queue one opposite element
-                    match elem {
-                        Elem::Dit => self.mem_dah = true,
-                        Elem::Dah => self.mem_dit = true,
+                if self.squeezed_in_elem && !dit && !dah {
+                    match self.cfg.mode {
+                        KeyerMode::IambicB => {
+                            // Mode B (Curtis B): squeeze released during element -> emit 1 opposite element
+                            match elem {
+                                Elem::Dit => self.mem_dah = true,
+                                Elem::Dah => self.mem_dit = true,
+                            }
+                        }
+                        KeyerMode::IambicA => {
+                            // Mode A (Curtis A): squeeze released during element -> stop cleanly
+                            self.mem_dit = false;
+                            self.mem_dah = false;
+                        }
+                        _ => {}
                     }
                 }
                 self.squeezed_in_elem = false;
-                self.state = State::InterElem { last: elem, rem_ms: self.inter_elem_ms() };
+                self.state = State::InterElem {
+                    last: elem,
+                    rem_100us: self.inter_elem_100us().saturating_sub(carry),
+                };
                 return false;
             }
-            State::InterElem { last, rem_ms } => {
-                if rem_ms > dt_ms {
-                    self.state = State::InterElem { last, rem_ms: rem_ms - dt_ms };
+            State::InterElem { last, rem_100us } => {
+                if rem_100us > dt_100us {
+                    self.state = State::InterElem { last, rem_100us: rem_100us - dt_100us };
                     return false;
                 }
+                let carry = dt_100us - rem_100us;
                 // Inter-element space finished -> pick next element from paddle/memory or macro
                 if let Some(next) = self.pick_next_paddle_elem(last, dit, dah) {
-                    self.start_elem(next, true);
+                    self.start_elem(next, true, carry);
                     return true;
                 }
                 if self.macro_active() {
                     return self.advance_macro(echoed_char);
                 }
                 self.state = State::Idle;
-                self.idle_ms = self.inter_elem_ms();
+                self.idle_ms = self.dit_ms();
                 return false;
             }
-            State::MacroGap { rem_ms } => {
-                if rem_ms > dt_ms {
-                    self.state = State::MacroGap { rem_ms: rem_ms - dt_ms };
+            State::MacroGap { rem_100us } => {
+                if rem_100us > dt_100us {
+                    self.state = State::MacroGap { rem_100us: rem_100us - dt_100us };
                     return false;
                 }
                 if self.macro_active() {
@@ -399,7 +459,7 @@ impl IambicKeyer {
                 // Check for manual paddle start
                 if let Some(first) = self.pick_initial_paddle_elem(dit, dah) {
                     self.idle_ms = 0;
-                    self.start_elem(first, true);
+                    self.start_elem(first, true, 0);
                     return true;
                 }
                 // Check for queued text macro
@@ -472,7 +532,8 @@ impl IambicKeyer {
         next
     }
 
-    fn start_elem(&mut self, elem: Elem, record_echo: bool) {
+    #[inline(always)]
+    fn start_elem(&mut self, elem: Elem, record_echo: bool, carry_100us: u16) {
         if record_echo {
             if let Some(p) = self.echo_pat.push(elem == Elem::Dah) {
                 self.echo_pat = p;
@@ -481,7 +542,7 @@ impl IambicKeyer {
         self.squeezed_in_elem = false;
         self.state = State::KeyDown {
             elem,
-            rem_ms: self.key_down_ms(elem),
+            rem_100us: self.key_down_100us(elem).saturating_sub(carry_100us),
         };
     }
 
@@ -490,7 +551,7 @@ impl IambicKeyer {
         if !self.macro_pat.is_empty() && self.macro_elem_idx < self.macro_pat.len() {
             let dah = self.macro_pat.elem(self.macro_elem_idx);
             self.macro_elem_idx += 1;
-            self.start_elem(if dah { Elem::Dah } else { Elem::Dit }, false);
+            self.start_elem(if dah { Elem::Dah } else { Elem::Dit }, false, 0);
             return true;
         }
 
@@ -500,7 +561,7 @@ impl IambicKeyer {
             self.macro_elem_idx = 0;
             if self.macro_pos < self.macro_len {
                 self.state = State::MacroGap {
-                    rem_ms: self.dit_ms().saturating_mul(2),
+                    rem_100us: self.dit_100us().saturating_mul(2),
                 };
             } else {
                 self.state = State::Idle;
@@ -516,7 +577,7 @@ impl IambicKeyer {
                 *echoed_char = Some(b' ');
                 // Word gap: 7 dits total (we already had 3 dits after previous char -> add 4 dits)
                 self.state = State::MacroGap {
-                    rem_ms: self.dit_ms().saturating_mul(4),
+                    rem_100us: self.dit_100us().saturating_mul(4),
                 };
                 return false;
             }
@@ -525,7 +586,7 @@ impl IambicKeyer {
                 self.macro_pat = pat;
                 self.macro_elem_idx = 1;
                 let dah = pat.elem(0);
-                self.start_elem(if dah { Elem::Dah } else { Elem::Dit }, false);
+                self.start_elem(if dah { Elem::Dah } else { Elem::Dit }, false, 0);
                 return true;
             }
         }
@@ -688,5 +749,72 @@ mod tests {
             elapsed += dt as usize;
         }
         assert!(!k1.macro_active() && !kv.macro_active());
+    }
+
+    #[test]
+    fn high_speed_same_paddle_tap_during_inter_elem_is_never_dropped() {
+        // 40 WPM -> dit = 30 ms, inter-element space = 30 ms
+        let mut k = IambicKeyer::new(KeyerConfig {
+            mode: KeyerMode::IambicB,
+            wpm: 40,
+            ..Default::default()
+        });
+        // Tap dit for 15 ms, lift for 20 ms (enters InterElem at t=30), then briefly tap dit for 12 ms
+        // during InterElem (t=35..47) and lift before space ends at t=60 -> must emit 2 dits!
+        let (_, runs, n) = collect_key_runs(
+            &mut k,
+            &[
+                (15, true, false),
+                (20, false, false),
+                (12, true, false),
+                (120, false, false),
+            ],
+        );
+        assert_eq!(n, 2, "40 WPM same-paddle tap in InterElem must not be dropped, got {:?}", &runs[..n]);
+        assert_eq!(runs[0], 30);
+        assert_eq!(runs[1], 30);
+    }
+
+    #[test]
+    fn iambic_a_true_squeeze_release_suppresses_trailing_element() {
+        // 40 WPM -> dit = 30 ms, dah = 90 ms
+        let mut k = IambicKeyer::new(KeyerConfig {
+            mode: KeyerMode::IambicA,
+            wpm: 40,
+            ..Default::default()
+        });
+        // Start dah, squeeze both paddles during dah, release both before dah finishes -> Mode A stops after dah.
+        let (_, runs, n) = collect_key_runs(
+            &mut k,
+            &[
+                (20, false, true),
+                (20, true, true),
+                (200, false, false),
+            ],
+        );
+        assert_eq!(n, 1, "Mode A squeeze release must not emit trailing element, got {:?}", &runs[..n]);
+        assert_eq!(runs[0], 90);
+    }
+
+    #[test]
+    fn exact_wpm_42_sub_ms_timing() {
+        // 42 WPM -> dit = 1_200_000 / 42 = 28_571 us -> 4 dits + 3 spaces = 7 * 28.571 ms = 200.0 ms
+        let mut k = IambicKeyer::new(KeyerConfig {
+            mode: KeyerMode::IambicB,
+            wpm: 42,
+            ..Default::default()
+        });
+        let (total_tx, runs, n) = collect_key_runs(
+            &mut k,
+            &[
+                (180, true, false), // hold dit across 4 dits (~180 ms)
+                (100, false, false),
+            ],
+        );
+        assert_eq!(n, 4, "expected 4 dits, got {:?}", &runs[..n]);
+        // 4 dits at 28.571 ms = 114.3 ms nominal (29+28+28+28 = 113 ms on 1 ms grid; 7-element cadence = 200.0 ms exact)
+        assert!((113..=115).contains(&total_tx), "expected ~114 ms total key-down at 42 WPM, got {total_tx}");
+        assert_eq!(runs[0], 29);
+        assert_eq!(runs[1], 28);
     }
 }
