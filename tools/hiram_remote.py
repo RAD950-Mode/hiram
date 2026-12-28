@@ -96,13 +96,18 @@ APRS_SCREEN_IDS = ("Aprs", "AprsSent", "AprsTraffic", "Map", "Msgs", "Compose", 
 APRS_SYMS = ("Car", "Home", "Digi", "WX", "HT", "iGate", "Truck", "Boat")
 APRS_MSG_STATES = ("unread", "read", "pending", "acked", "retrying", "failed", "rejected", "cancelled")
 APRS_REGION_FREQ_MHZ = {
-    0: 144.390,  # US / Region 2
-    1: 144.800,  # EU / UK
-    2: 144.800,  # UK / EU
-    3: 145.175,  # AU
-    4: 144.575,  # NZ
-    5: 144.640,  # JP
-    6: 144.640,  # CN
+    0: 144.390,  # Unset / default NA
+    1: 144.390,  # US
+    2: 144.390,  # Canada
+    3: 144.800,  # UK
+    4: 144.800,  # Europe
+    5: 145.175,  # Australia
+    6: 144.575,  # New Zealand
+    7: 144.640,  # Japan
+    8: 144.390,  # Other
+    9: 144.640,  # China
+    10: 144.390, # Latin America
+    11: 144.390, # Philippines
 }
 APRS_REC_LEN = 138
 SETTINGS_REGION_OFFSET = 71
