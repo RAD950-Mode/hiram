@@ -2352,27 +2352,75 @@ class RadioBackend:
 
             if scr == "rtssb":
                 cur_f = int(kv_all.get("freq10", "0")) * 10
+                target_hz = int(msg.get("freq_hz") or 0)
                 tgt_i = next((i for i, b in enumerate(SSB_BANDS) if b[0].lower() == band.lower()), -1)
                 if tgt_i < 0:
                     return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unknown SSB band: {band}"}
+                got_hz = 0
                 try:
                     ans = self.link.ok(PHASED_IQ, bytes([18, tgt_i]))
                     got_hz = struct.unpack("<I", ans[:4])[0] if len(ans) >= 4 else SSB_BANDS[tgt_i][1]
-                    return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": got_hz, "message": f"Tuned SSB to {band}"}
                 except (Exception, SystemExit):
                     pass
-                cur_i = next((i for i, b in enumerate(SSB_BANDS) if b[2] <= cur_f <= b[3]), 8)
-                delta = _shortest_delta(cur_i, tgt_i, len(SSB_BANDS))
-                if delta == 0:
-                    return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": cur_f, "message": f"Already on {band}"}
-                self.radio.press("1")
-                time.sleep(0.08)
-                k = "DOWN" if delta > 0 else "UP"
-                for _ in range(abs(delta)):
-                    self.radio.press(k)
-                    time.sleep(0.05)
-                self.radio.press("MENU")
-                return {"type": "ack", "ok": True, "cmd": cmd, "band": band, "freq_hz": SSB_BANDS[tgt_i][1], "message": f"Tuned SSB to {band}"}
+                if got_hz <= 0:
+                    cur_i = next((i for i, b in enumerate(SSB_BANDS) if b[2] <= cur_f <= b[3]), 8)
+                    delta = _shortest_delta(cur_i, tgt_i, len(SSB_BANDS))
+                    if delta != 0:
+                        self.radio.press("1")
+                        time.sleep(0.08)
+                        k = "DOWN" if delta > 0 else "UP"
+                        for _ in range(abs(delta)):
+                            self.radio.press(k)
+                            time.sleep(0.05)
+                        self.radio.press("MENU")
+                        time.sleep(0.08)
+                    got_hz = SSB_BANDS[tgt_i][1]
+                # Optional exact calling-frequency fine-step (e.g. FreeDV 18.130 -> 18.118 MHz, 14.250 -> 14.236 MHz)
+                b_min, b_max = SSB_BANDS[tgt_i][2], SSB_BANDS[tgt_i][3]
+                if b_min <= target_hz <= b_max:
+                    req_f = round(target_hz / 100) * 100
+                    SSB_STEPS = [100, 500, 1000, 5000, 10000]
+                    cur_step = int(kv_all.get("step", "1000"))
+                    if cur_step not in SSB_STEPS:
+                        cur_step = 1000
+                    saved_step = cur_step
+                    rem = req_f - got_hz
+                    if rem != 0:
+                        if rem % cur_step == 0 and abs(rem // cur_step) <= 45:
+                            self.radio.knob(rem // cur_step)
+                        else:
+                            def _set_step(want: int) -> None:
+                                nonlocal cur_step
+                                if cur_step == want:
+                                    return
+                                presses = (SSB_STEPS.index(want) - SSB_STEPS.index(cur_step)) % len(SSB_STEPS)
+                                for _ in range(presses):
+                                    self.radio.press("0")
+                                    time.sleep(0.045)
+                                cur_step = want
+
+                            for stp in (10000, 5000, 1000, 500, 100):
+                                if abs(rem) >= stp:
+                                    n_st = int(rem / stp)
+                                    if n_st != 0:
+                                        _set_step(stp)
+                                        while n_st != 0:
+                                            ck = max(-45, min(45, n_st))
+                                            self.radio.knob(ck)
+                                            time.sleep(0.04)
+                                            n_st -= ck
+                                            got_hz += ck * stp
+                                            rem = req_f - got_hz
+                            _set_step(saved_step)
+                        got_hz = req_f
+                return {
+                    "type": "ack",
+                    "ok": True,
+                    "cmd": cmd,
+                    "band": band,
+                    "freq_hz": got_hz,
+                    "message": f"Tuned to {band} ({got_hz / 1e6:.4f} MHz)",
+                }
 
             if scr == "rtcw":
                 cur_f = int(kv_all.get("freq10", "0")) * 10
