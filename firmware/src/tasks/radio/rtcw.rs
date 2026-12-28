@@ -604,29 +604,27 @@ impl Radio {
 /// linearity (`BFO >> RF`, `DAC2 = 0 V`, zero external TX selects).
 #[cfg(feature = "tx")]
 fn bfo_adaptive_reg36(freq: Freq10, step: u8) -> u16 {
-    if freq < mhz(64) {
+    if freq < mhz(64) || freq >= mhz(300) {
         match step {
-            0 => 0x00BF,
-            1 => 0x02BF,
-            2 => 0x08BF,
-            _ => 0x20BF,
+            0 => 0x0040,
+            1 => 0x0008,
+            2 => 0x009B,
+            _ => 0x00BF,
         }
     } else if freq < mhz(200) {
         match step {
-            0 => 0x009B,
-            1 => 0x00BF,
+            0 => 0x0040,
+            1 => 0x009B,
             2 => 0x04BF,
             _ => 0x10BF,
         }
-    } else if freq < mhz(300) {
-        match step {
-            0 => 0x04BF,
-            1 => 0x0CBF,
-            2 => 0x20BF,
-            _ => 0x50BF,
-        }
     } else {
-        0xFFBF // 70cm already at max internal BFO; AF backoff handles strong signals
+        match step {
+            0 => 0x0040,
+            1 => 0x009B,
+            2 => 0x04BF,
+            _ => 0x20BF,
+        }
     }
 }
 
@@ -634,9 +632,9 @@ fn bfo_adaptive_reg36(freq: Freq10, step: u8) -> u16 {
 #[cfg(feature = "tx")]
 const fn bfo_adaptive_af(step: u8) -> (u8, u8) {
     match step {
-        0 => (35, 13),
-        1 => (33, 13),
-        2 => (30, 12),
-        _ => (27, 12),
+        0 => (63, 15),
+        1 => (55, 15),
+        2 => (47, 14),
+        _ => (39, 13),
     }
 }

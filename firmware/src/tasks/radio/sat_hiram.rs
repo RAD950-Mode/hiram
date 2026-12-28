@@ -160,7 +160,9 @@ impl Radio {
                 // so CW on `r.down` lands at 700 Hz pitch and USB voice fills 0..3 kHz cleanly.
                 let rx_freq = r.down.saturating_add(80);
                 let reg36 = super::rad950::default_bfo_reg36(rx_freq);
-                let _ = self.bfo_on(rx_freq, -1500, reg36, true).await;
+                if !self.bfo.is_some_and(|b| b.freq == rx_freq && b.off_hz == -1500 && b.reg36 == reg36) {
+                    let _ = self.bfo_on(rx_freq, -1500, reg36, true).await;
+                }
             }
             return;
         }

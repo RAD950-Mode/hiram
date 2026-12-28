@@ -642,6 +642,7 @@ impl Radio {
                 self.rx_set[n as usize] = None;
                 self.sq_regs[n as usize] = None;
                 self.sq_key[n as usize] = None;
+                self.data_rx[n as usize] = None;
             }
             self.tuned = [None; 2];
         }
@@ -672,17 +673,21 @@ impl Radio {
         // Fast in-band VFO retune (< 1 ms): both chips already awake on the same path & REG_36.
         if let Some(prev) = self.bfo {
             if Sel::rx(prev.freq) == rx_sel && prev.reg36 == reg36 && reg36 != 0 {
-                let (g2, dac) = if self.hf_spk_muted || !spk_on { (27, 12) } else { (52, 15) };
-                {
-                    let mut bk = self.chip(rx_chip);
-                    bk.set_freq(rx_word * 10);
-                    bk.af_gain(g2, dac);
-                    bk.rx_on();
-                }
-                {
-                    let mut bk = self.chip(bfo_chip);
-                    bk.set_freq(bfo_word * 10);
-                    bk.tx_on(bk4829::tx::Source::Tones, true);
+                let (g2, dac) = if self.hf_spk_muted || !spk_on { (48, 14) } else { (63, 15) };
+                if prev.freq != freq || prev.off_hz != off_hz {
+                    {
+                        let mut bk = self.chip(rx_chip);
+                        bk.set_freq(rx_word * 10);
+                        bk.af_gain(g2, dac);
+                        bk.rx_on();
+                    }
+                    {
+                        let mut bk = self.chip(bfo_chip);
+                        bk.set_freq(bfo_word * 10);
+                        bk.tx_on(bk4829::tx::Source::Tones, true);
+                    }
+                } else {
+                    self.chip(rx_chip).af_gain(g2, dac);
                 }
                 speaker(spk_on && !self.muted && !self.hf_spk_muted);
                 let rssi_on = self.chip(rx_chip).rssi_dbm();
@@ -709,7 +714,7 @@ impl Radio {
         Timer::after_millis(self.settle.wake_ms.max(15) as u64).await;
         let rx_setup = radio_chip::RxSetup {
             freq: rx_word,
-            narrow: false,
+            narrow: true,
             am: true,
             rx_tone: 0,
             rx_tail: false,
@@ -717,14 +722,18 @@ impl Radio {
             voice_off: 0,
         };
         radio_chip::tune_rest(&mut self.chip(rx_chip), &rx_setup);
-        // Stock `AF_GAIN_RX` (gain2=43, dac=15) is calibrated for FM speaker drive; weak SSB/CW
-        // signals (10m/6m/2m/70cm & linear satellites like RS-44) sit 30-40 dB below the local BFO
-        // carrier under BK4829 AGC, so boost live speaker AF gain to (52, 15) (+12 dB over old 35/13)
-        // while keeping muted USB `PHASED_IQ` streaming at (27, 12) to preserve 8-bit ADC headroom.
+        // Disable BK4829 hardware Receive Noise Gate (`REG_28<8>`) and AFC (`REG_73<4>`) so weak
+        // SSB/CW & linear-satellite signals (e.g. RS-44) and band noise floor are never blanked
+        // or frequency-pulled by the FM/AM voice gate.
+        radio_chip::rx_data(&mut self.chip(rx_chip), (true, true));
+        self.data_rx[rx_chip as usize] = Some((true, true));
+        // Weak SSB/CW signals sit 15-30 dB below the local BFO carrier under BK4829 AM AGC;
+        // run full clean BK4829 AF gain `(63, 15)` on speaker (+5.5 dB over 52/15, +17.5 dB over
+        // old 35/13) and `(48, 14)` when muted for USB streaming with 12-bit PCM headroom.
         if self.hf_spk_muted || !spk_on {
-            self.chip(rx_chip).af_gain(27, 12);
+            self.chip(rx_chip).af_gain(48, 14);
         } else {
-            self.chip(rx_chip).af_gain(52, 15);
+            self.chip(rx_chip).af_gain(63, 15);
         }
         self.chip(rx_chip).af_out(AfOut::Normal);
         speaker(spk_on && !self.muted && !self.hf_spk_muted);
@@ -1598,18 +1607,12 @@ impl Radio {
 }
 
 /// Silicon-calibrated BK4829 `REG_36` internal PA drive per band for Dual-BK4829 Internal BFO
-/// (`DAC2 = 0 V`, all external TX selects OFF; bench-optimized with HackRF One weak-signal sweep:
-/// 6m +20.0 dB SNR / zero radiated leakage, 2m +22.8 dB SNR / -54 dBm AGC lock / zero PA bias,
-/// 1.25m +20 dB BFO margin, 70cm +37.4 dB SNR).
+/// (`DAC2 = 0 V`, all external TX selects OFF).
+/// `0x0040` (`PA_enable=0, bias=0, gain1=0, gain2=0` with `REG_30 = 0xC3FA` internal pre-driver)
+/// places the BFO in the +15..+29 dB exalted-carrier sweet spot across 6m/2m/1.25m/70cm without
+/// slamming AM AGC (on 70cm RS-44, old `0xFFBF` injected +46 dB / -73 dBm and crushed weak-signal
+/// audio down to -50.3 dBFS; `0x0040` gives -96 dBm / +22 dB over floor = +28.9 dB audio recovery).
 #[cfg(feature = "tx")]
-pub(super) fn default_bfo_reg36(freq: Freq10) -> u16 {
-    if freq < mhz(64) {
-        0x00BF // 6m: chip 1 RX <- chip 0 BFO (+20.0 dB weak-signal SNR, undetectable external leakage)
-    } else if freq < mhz(200) {
-        0x009B // 2m / WX: chip 0 RX <- chip 1 BFO (+22.8 dB SNR, -54 dBm steady AGC, bias=0)
-    } else if freq < mhz(300) {
-        0x04BF // 1.25m: chip 0 RX <- chip 1 BFO (+20 dB in-band BFO)
-    } else {
-        0xFFBF // 70cm: chip 1 RX <- chip 0 BFO (+37.4 dB weak-signal SNR)
-    }
+pub(super) fn default_bfo_reg36(_freq: Freq10) -> u16 {
+    0x0040
 }

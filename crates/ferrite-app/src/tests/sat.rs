@@ -854,6 +854,7 @@ fn sat_decoder_off_in_low_power_mode() {
     t.tap(Key::Digit(5));
     t.wait(200);
     assert_eq!(t.app.sat_decoder(), Some(Decoder::Sstv));
+    t.app.set.lpm = 2;
     t.app.lpm = crate::lpm::LPM_ON;
     t.wait(1100);
     assert_eq!(t.app.sat_decoder(), None, "Low Power Mode runs no decoder");
