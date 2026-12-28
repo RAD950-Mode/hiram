@@ -689,10 +689,15 @@ impl App {
     }
 
     /// The APRS decoder runs (APRS-22): APRS mode, KISS, Hybrid mode (LINK-83) or a channel flagged APRS; never in HF mode (HF-6.1: what
-    /// it heard there was HF mode's audio, not the APRS slot's; the Discord report, 0.9.11). SAT-14.1: and on a
-    /// satellite's APRS transponder during its pass ([`App::sat_aprs`]), whatever APRS mode is.
+    /// it heard there was HF mode's audio, not the APRS slot's; the Discord report, 0.9.11) or while a Hiram DSP mode
+    /// (FT8/WSPR/Scatter/CW/SSB/Phased) owns the decoder slot. SAT-14.1: and on a satellite's APRS transponder during
+    /// its pass ([`App::sat_aprs`]), whatever APRS mode is.
     pub fn aprs_decoding(&self) -> bool {
-        (self.aprs_on() || self.kiss_on() || self.frames_on() || self.aprs_flag_decode()) && !crate::screens::hf::in_hf(self) || self.sat_aprs()
+        #[cfg(feature = "flavour-hiram")]
+        let hiram_busy = self.rad950_open() || self.rtcw_open() || self.rtssb_open() || matches!(self.screen, crate::Screen::Phased(_));
+        #[cfg(not(feature = "flavour-hiram"))]
+        let hiram_busy = false;
+        (self.aprs_on() || self.kiss_on() || self.frames_on() || self.aprs_flag_decode()) && !crate::screens::hf::in_hf(self) && !hiram_busy || self.sat_aprs()
     }
 
     /// SAT-14.1, SAT-14.3: the APRS decoder is on a satellite's downlink: what it hears is taken as with no callsign

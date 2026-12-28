@@ -60,9 +60,9 @@ pub mod radio_data;
 pub mod remote;
 pub mod sample;
 pub mod sat;
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 pub mod rad950_chat;
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 pub mod rad950_rdv;
 #[cfg(feature = "flavour-hiram")]
 pub mod rad950;
@@ -76,7 +76,7 @@ pub mod cat_hiram;
 pub mod rtcw;
 #[cfg(feature = "flavour-hiram")]
 pub mod rtssb;
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 pub mod rfi;
 #[cfg(feature = "flavour-hiram")]
 pub mod world_map;
@@ -657,7 +657,7 @@ pub struct App {
     #[cfg(feature = "flavour-hiram")]
     pub hiram_boot: bool,
     /// HF/VHF RFI Hunter runtime state (platform-owned static host, 0 B stack).
-    #[cfg(feature = "flavour-hiram")]
+    #[cfg(feature = "hiram-exp")]
     pub(crate) rfid: Option<&'static mut rfi::RfiHost>,
     /// Phased-array receiver node screen telemetry (`MENU 0 3 11` / `PHASED_IQ`).
     #[cfg(feature = "flavour-hiram")]
@@ -820,7 +820,7 @@ impl App {
             rtssb: rtssb::RtssbState::new(),
             #[cfg(feature = "flavour-hiram")]
             hiram_boot: false,
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(feature = "hiram-exp")]
             rfid: None,
             #[cfg(feature = "flavour-hiram")]
             phased: screens::phased::PhasedState::default(),
@@ -984,7 +984,7 @@ impl App {
                 rtssb: rtssb::RtssbState::new(),
                 #[cfg(feature = "flavour-hiram")]
                 hiram_boot: false,
-                #[cfg(feature = "flavour-hiram")]
+                #[cfg(feature = "hiram-exp")]
                 rfid: None,
                 #[cfg(feature = "flavour-hiram")]
                 phased: screens::phased::PhasedState::default(),
@@ -3110,7 +3110,7 @@ impl App {
 
     /// Stage a Hiram Lab v1 flea-power instrument request (`DAC2 = 0 V`) and notify the Radio task.
     /// Returns `0` (busy) without disturbing hardware or `SHARED_512` if USB Voice TX or another Lab run owns the pool.
-    #[cfg(feature = "flavour-hiram")]
+    #[cfg(feature = "hiram-exp")]
     pub fn lab_run(&mut self, req: ferrite_core::lab::LabReq) -> u8 {
         use ferrite_core::lab::LabKind;
         let kind = LabKind::from_u8(req.kind);
@@ -3130,7 +3130,7 @@ impl App {
     }
 
     /// Stop any active Hiram Lab v1 generator, release Lab pool ownership, and restore idle BK4829 state.
-    #[cfg(feature = "flavour-hiram")]
+    #[cfg(feature = "hiram-exp")]
     pub fn lab_stop(&mut self) {
         let _ = self.lab_run(ferrite_core::lab::LabReq::default());
     }

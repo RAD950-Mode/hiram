@@ -37,10 +37,12 @@ bt-audio = ["ferrite-core/bt-audio"]
 usb-head = []
 # The drive view (0 7 3 5, `drive.rs`): home drawn for driving on a landscape screen. On with radio-rm08 only.
 drive-view = []
-# Hiram flavour: experimental & HF weak-signal/CW/SSB build profile for the RT-950 Pro.
+# Hiram flavour: HF weak-signal/CW/SSB/FT8/WSPR/Scatter/Satellites + full APRS for the RT-950 Pro.
 flavour-hiram = ["ferrite-core/flavour-hiram", "ferrite-ui/flavour-hiram"]
+# Hiram experimental variant: drops APRS on ARM to include RAD950 (urad950), Hiram Lab, and RFI Hunter.
+hiram-exp = ["flavour-hiram", "ferrite-core/hiram-exp", "ferrite-ui/hiram-exp"]
 # HIRAM-SAT orbital flight build profile.
-hiram-sat-flight = ["flavour-hiram"]
+hiram-sat-flight = ["hiram-exp"]
 
 [dependencies]
 ufmt.workspace = true
@@ -60,4 +62,4 @@ workspace = true
 
 [[example]]
 name = "rad950_net_sim"
-required-features = ["flavour-hiram"]
+required-features = ["hiram-exp"]

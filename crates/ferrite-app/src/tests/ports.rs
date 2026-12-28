@@ -1640,7 +1640,7 @@ fn the_screens_pixels_come_as_events() {
     assert!(!r.p.screen(1000, true, &mut get, &mut out) && !r.p.screen_wanted().0, "unsubscribed");
 }
 
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 #[test]
 fn hiram_lab_usb_link_subcmd_24() {
     use ferrite_core::lab::{

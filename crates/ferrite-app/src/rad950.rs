@@ -6,9 +6,35 @@
 use crate::{App, Screen};
 use ferrite_core::freq::Freq10;
 use ferrite_core::msg::RadioCmd;
+#[cfg(feature = "hiram-exp")]
 use ferrite_core::rad950::urad950::frame::encode_grid4;
+#[cfg(feature = "hiram-exp")]
 use ferrite_core::rad950::urad950::{Callsign, Decoded, Frame, SoftCandidate, GRID_UNKNOWN};
+#[cfg(feature = "hiram-exp")]
 use ferrite_core::rad950::{Config, CoopRxReport, Engine, OpMode, QsoRecord, SlotPlan};
+
+/// Validate a 4-character Maidenhead grid square (`A-R`, `A-R`, `0-9`, `0-9`).
+pub fn valid_grid4(g: &[u8; 4]) -> bool {
+    (b'A'..=b'R').contains(&g[0].to_ascii_uppercase())
+        && (b'A'..=b'R').contains(&g[1].to_ascii_uppercase())
+        && g[2].is_ascii_digit()
+        && g[3].is_ascii_digit()
+}
+
+/// Validate a standard amateur radio base callsign (3–6 ASCII alphanumeric chars with at least one digit).
+pub fn valid_callsign(s: &[u8]) -> bool {
+    #[cfg(feature = "hiram-exp")]
+    {
+        Callsign::encode(s).is_ok()
+    }
+    #[cfg(not(feature = "hiram-exp"))]
+    {
+        (3..=6).contains(&s.len())
+            && s.iter().all(|b| b.is_ascii_alphanumeric())
+            && s.iter().any(|b| b.is_ascii_digit())
+            && s.iter().any(|b| b.is_ascii_alphabetic())
+    }
+}
 
 /// Nominal HF USB dial windows for RAD950 (10m, 12m, 15m, 17m TX+RX; 20m & 40m RX-only on RT-950 Pro).
 /// Index `0` stays `28.078 MHz` so existing `RAD950_CFG` flash records remain backward-compatible.
@@ -840,6 +866,11 @@ impl Rad950Profile {
         &self.base_call[..self.call_len as usize]
     }
 
+    pub fn has_callsign(&self) -> bool {
+        self.call_len > 0 && valid_callsign(self.base_call_bytes())
+    }
+
+    #[cfg(feature = "hiram-exp")]
     pub fn callsign(&self) -> Option<Callsign> {
         if self.call_len == 0 {
             return None;
@@ -889,7 +920,7 @@ impl Rad950Profile {
             }
             return (*b"----", GridSource::Unset);
         }
-        if encode_grid4(&self.manual_grid).is_some() {
+        if valid_grid4(&self.manual_grid) {
             (self.manual_grid, GridSource::Manual)
         } else {
             (*b"----", GridSource::Unset)
@@ -1271,8 +1302,10 @@ impl OtaSlotSync {
 }
 
 /// Packed 2-bit RAD950 symbol buffer (`110` 4-FSK tones × 2 bits = `28` bytes).
+#[cfg(feature = "hiram-exp")]
 pub const RAD950_PACKED_TONES: usize = ferrite_core::rad950::urad950::N_SYMBOLS.div_ceil(4);
 
+#[cfg(feature = "hiram-exp")]
 fn pack_rad950_tones(tones: &[u8; ferrite_core::rad950::urad950::N_SYMBOLS]) -> [u8; RAD950_PACKED_TONES] {
     let mut out = [0u8; RAD950_PACKED_TONES];
     for (i, &t) in tones.iter().enumerate() {
@@ -1281,6 +1314,7 @@ fn pack_rad950_tones(tones: &[u8; ferrite_core::rad950::urad950::N_SYMBOLS]) -> 
     out
 }
 
+#[cfg(feature = "hiram-exp")]
 fn unpack_rad950_tones(packed: &[u8; RAD950_PACKED_TONES]) -> [u8; ferrite_core::rad950::urad950::N_SYMBOLS] {
     let mut out = [0u8; ferrite_core::rad950::urad950::N_SYMBOLS];
     for (i, dst) in out.iter_mut().enumerate() {
@@ -1289,8 +1323,9 @@ fn unpack_rad950_tones(packed: &[u8; RAD950_PACKED_TONES]) -> [u8; ferrite_core:
     out
 }
 
-/// Platform-owned RAD950 runtime state attached to [`App`] via [`App::rad950_attach`].
+/// Platform-owned RAD950 / HF digital runtime state attached to [`App`] via [`App::rad950_attach`].
 pub struct Rad950Host {
+    #[cfg(feature = "hiram-exp")]
     pub engine: Engine,
     pub profile: Rad950Profile,
     /// Latest GPS UTC second and millisecond within that second.
@@ -1342,13 +1377,19 @@ pub struct Rad950Host {
     pub last_slot: u32,
     /// RF and Cooperative RX state captured at the start of the current 10 s receive slot. The dial can change in
     /// Setup while the decoder is still ingesting samples, so end-of-slot telemetry must use this snapshot.
+    #[cfg(feature = "hiram-exp")]
     rx_slot_start: u32,
+    #[cfg(feature = "hiram-exp")]
     rx_slot_dial_hz: u32,
+    #[cfg(feature = "hiram-exp")]
     rx_slot_coop_capture: bool,
     /// Metadata frozen when a slot finish is queued. It remains valid if the UI reaches the next UTC slot before
     /// the DSP task can start the previous slot's decode.
+    #[cfg(feature = "hiram-exp")]
     finish_utc_slot: u32,
+    #[cfg(feature = "hiram-exp")]
     finish_dial_hz: u32,
+    #[cfg(feature = "hiram-exp")]
     finish_coop_capture: bool,
     pub finish_sent_slot: u32,
     /// Last 10 s UTC slot that ran TX (so the following RX slot resets `urad950::Receiver` cleanly).
@@ -1358,8 +1399,10 @@ pub struct Rad950Host {
     /// Last `RAD950_TX_DONE` completion code (`0` = ok, non-zero = refusal/abort diagnostic).
     pub last_tx_err: u8,
     /// Next frame staged by `Engine::on_slot_start` for the platform to hand to `RAD950_TX` + `RadioCmd::Rad950Tx`.
+    #[cfg(feature = "hiram-exp")]
     pub pending_tx: Option<(Freq10, u8, Frame)>,
     /// Immediate 110-symbol 2-bit packed tone burst staged over the USB cable (`msg::RAD950_TX`) by `rad950-node --backend rt950`.
+    #[cfg(feature = "hiram-exp")]
     pub pending_link_tx: Option<(Freq10, u8, [u8; RAD950_PACKED_TONES])>,
     /// True when the platform should send `DspCmd::Rad950Finish` at the end of the active RX slot.
     pub finish_due: bool,
@@ -1368,17 +1411,21 @@ pub struct Rad950Host {
     /// True when the platform should send `DspCmd::Rad950Subslot` (`:10..:40` of a `RAD950-60` RX minute).
     pub subslot_due: bool,
     /// Active `RAD950-60` TX minute (`utc_sec / 60`) and repeated burst `(rf_freq, power, subch_hz, frame)`.
+    #[cfg(feature = "hiram-exp")]
     tx60_min: u32,
+    #[cfg(feature = "hiram-exp")]
     tx60_frame: Option<(Freq10, u8, u16, Frame)>,
     /// Set true only after durable storage confirms a completed contact was written.
     pub saved_ack: bool,
     /// Set true if durable flash log is full (non-overwriting).
     pub log_full: bool,
     /// Most recently completed QSO record (awaiting or confirmed in durable storage).
+    #[cfg(feature = "hiram-exp")]
     pub last_qso: Option<QsoRecord>,
     /// Whether `last_qso` earned a New Grid or New Band Grid award.
     pub last_qso_award: GridAward,
     /// Peer currently targeted by Answer (for Active screen display).
+    #[cfg(feature = "hiram-exp")]
     pub target_peer: Option<Callsign>,
     /// Session-only attended Auto-Answer ("Hunter") filter (never persisted across reboot).
     pub auto_answer: AutoAnswer,
@@ -1397,16 +1444,23 @@ pub struct Rad950Host {
     /// Live right-to-left scrolling passband panafall (`224 x 48 px`).
     pub wf: Rad950Waterfall,
     /// Active TX burst subchannel (Hz), 2-bit packed 110-symbol tone sequence, and last 200 ms TX waterfall tick.
+    #[cfg(feature = "hiram-exp")]
     tx_subch_hz: u16,
+    #[cfg(feature = "hiram-exp")]
     tx_tones: [u8; RAD950_PACKED_TONES],
+    #[cfg(feature = "hiram-exp")]
     tx_wf_tick: u32,
     /// Most recent failed-CRC soft candidate `(slot, SoftCandidate)` for Cooperative RX host capture.
+    #[cfg(feature = "hiram-exp")]
     pub last_soft: Option<(u32, SoftCandidate)>,
     /// Most recent finished receive slot for the Cooperative RX host link.
+    #[cfg(feature = "hiram-exp")]
     pub last_coop: Option<CoopRxReport>,
     /// Conversation extension session state (`docs/rad950-conversation-extension.md`).
+    #[cfg(feature = "hiram-exp")]
     pub chat: crate::rad950_chat::ChatState,
     /// Ad-hoc hourly UTC rendezvous state (`docs/rad950-rendezvous-addendum.md`).
+    #[cfg(feature = "hiram-exp")]
     pub rdv: crate::rad950_rdv::RdvState,
     /// Pending optional alert chime index into `tonegen::CHIMES` (`0` = none, `1` = new heard, `2` = new worked).
     pub pending_chime: u8,
@@ -1500,21 +1554,26 @@ fn tx_err_notice(code: u8) -> &'static [u8] {
 impl Rad950Host {
     pub const fn new() -> Self {
         let profile = Rad950Profile::new();
-        let my_call = match Callsign::from_raw(0) {
-            Some(c) => c,
-            None => unreachable!(),
-        };
-        let cfg = Config {
-            my_call,
-            my_suffix: 0,
-            my_grid4: GRID_UNKNOWN,
-            tx_pwr: 0,
-            mode: OpMode::Monitor,
-            windows: [profile.dial(); 8],
-            n_windows: 1,
+        #[cfg(feature = "hiram-exp")]
+        let engine = {
+            let my_call = match Callsign::from_raw(0) {
+                Some(c) => c,
+                None => unreachable!(),
+            };
+            let cfg = Config {
+                my_call,
+                my_suffix: 0,
+                my_grid4: GRID_UNKNOWN,
+                tx_pwr: 0,
+                mode: OpMode::Monitor,
+                windows: [profile.dial(); 8],
+                n_windows: 1,
+            };
+            Engine::new(cfg)
         };
         Self {
-            engine: Engine::new(cfg),
+            #[cfg(feature = "hiram-exp")]
+            engine,
             profile,
             utc_sec: 0,
             utc_ms_in_sec: 0,
@@ -1544,27 +1603,39 @@ impl Rad950Host {
             wwv_anchor_sec: 60_000,
             gps_grid: None,
             last_slot: u32::MAX,
+            #[cfg(feature = "hiram-exp")]
             rx_slot_start: 0,
+            #[cfg(feature = "hiram-exp")]
             rx_slot_dial_hz: 0,
+            #[cfg(feature = "hiram-exp")]
             rx_slot_coop_capture: false,
+            #[cfg(feature = "hiram-exp")]
             finish_utc_slot: 0,
+            #[cfg(feature = "hiram-exp")]
             finish_dial_hz: 0,
+            #[cfg(feature = "hiram-exp")]
             finish_coop_capture: false,
             finish_sent_slot: u32::MAX,
             tx_slot: u32::MAX,
             tx_in_flight: false,
             last_tx_err: 0,
+            #[cfg(feature = "hiram-exp")]
             pending_tx: None,
+            #[cfg(feature = "hiram-exp")]
             pending_link_tx: None,
             finish_due: false,
             reset_due: false,
             subslot_due: false,
+            #[cfg(feature = "hiram-exp")]
             tx60_min: u32::MAX,
+            #[cfg(feature = "hiram-exp")]
             tx60_frame: None,
             saved_ack: false,
             log_full: false,
+            #[cfg(feature = "hiram-exp")]
             last_qso: None,
             last_qso_award: GridAward::None,
+            #[cfg(feature = "hiram-exp")]
             target_peer: None,
             auto_answer: AutoAnswer::Off,
             log_grid_filter: None,
@@ -1575,12 +1646,19 @@ impl Rad950Host {
             notice_len: 0,
             diag: [0; 4],
             wf: Rad950Waterfall::new(),
+            #[cfg(feature = "hiram-exp")]
             tx_subch_hz: 1100,
+            #[cfg(feature = "hiram-exp")]
             tx_tones: [0; RAD950_PACKED_TONES],
+            #[cfg(feature = "hiram-exp")]
             tx_wf_tick: u32::MAX,
+            #[cfg(feature = "hiram-exp")]
             last_soft: None,
+            #[cfg(feature = "hiram-exp")]
             last_coop: None,
+            #[cfg(feature = "hiram-exp")]
             chat: crate::rad950_chat::ChatState::new(),
+            #[cfg(feature = "hiram-exp")]
             rdv: crate::rad950_rdv::RdvState::new(),
             pending_chime: 0,
             freq_offset_warn: false,
@@ -1617,21 +1695,25 @@ impl Rad950Host {
     pub unsafe fn init_in_place(dst: *mut Self) -> &'static mut Self {
         use core::ptr::addr_of_mut;
         let profile = Rad950Profile::new();
-        let my_call = match Callsign::from_raw(0) {
-            Some(c) => c,
-            None => unreachable!(),
-        };
-        let cfg = Config {
-            my_call,
-            my_suffix: 0,
-            my_grid4: GRID_UNKNOWN,
-            tx_pwr: 0,
-            mode: OpMode::Monitor,
-            windows: [profile.dial(); 8],
-            n_windows: 1,
+        #[cfg(feature = "hiram-exp")]
+        let cfg = {
+            let my_call = match Callsign::from_raw(0) {
+                Some(c) => c,
+                None => unreachable!(),
+            };
+            Config {
+                my_call,
+                my_suffix: 0,
+                my_grid4: GRID_UNKNOWN,
+                tx_pwr: 0,
+                mode: OpMode::Monitor,
+                windows: [profile.dial(); 8],
+                n_windows: 1,
+            }
         };
         unsafe {
             core::ptr::write_bytes(dst, 0, 1);
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).engine).write(Engine::new(cfg));
             addr_of_mut!((*dst).profile).write(profile);
             addr_of_mut!((*dst).utc_uncert_ms).write(u16::MAX);
@@ -1644,24 +1726,36 @@ impl Rad950Host {
             addr_of_mut!((*dst).last_slot).write(u32::MAX);
             addr_of_mut!((*dst).finish_sent_slot).write(u32::MAX);
             addr_of_mut!((*dst).tx_slot).write(u32::MAX);
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).pending_tx).write(None);
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).pending_link_tx).write(None);
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).tx60_min).write(u32::MAX);
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).tx60_frame).write(None);
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).last_qso).write(None);
             addr_of_mut!((*dst).last_qso_award).write(GridAward::None);
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).target_peer).write(None);
             addr_of_mut!((*dst).auto_answer).write(AutoAnswer::Off);
             addr_of_mut!((*dst).log_grid_filter).write(None);
             addr_of_mut!((*dst).pending_save).write(None);
             addr_of_mut!((*dst).store).write(MemRad950Store::new());
             addr_of_mut!((*dst).wf).write(Rad950Waterfall::new());
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).tx_subch_hz).write(1100);
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).tx_wf_tick).write(u32::MAX);
             addr_of_mut!((*dst).aux_pwr).write(1 << 2); // Flea aux power + 3.0 kHz default SI4732 filter
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).last_soft).write(None);
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).last_coop).write(None);
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).chat).write(crate::rad950_chat::ChatState::new());
+            #[cfg(feature = "hiram-exp")]
             addr_of_mut!((*dst).rdv).write(crate::rad950_rdv::RdvState::new());
             addr_of_mut!((*dst).ft8).write(crate::ft8::Ft8State::new());
             addr_of_mut!((*dst).wspr).write(crate::wspr::WsprState::new());
@@ -1711,6 +1805,7 @@ impl Rad950Host {
     }
 
     /// Cancel any remaining repeated sub-bursts staged for the current `RAD950-60` TX minute.
+    #[cfg(feature = "hiram-exp")]
     pub fn clear_tx60(&mut self) {
         self.tx60_frame = None;
         self.tx60_min = u32::MAX;
@@ -1732,24 +1827,27 @@ impl Rad950Host {
 
     /// Push the current profile + effective grid into the underlying `Engine`.
     pub fn sync_engine_config(&mut self) {
-        if let Some(c) = self.profile.callsign() {
-            self.rdv.set_seed_from_call(c.raw() ^ ((self.profile.suffix as u32) << 24));
+        #[cfg(feature = "hiram-exp")]
+        {
+            if let Some(c) = self.profile.callsign() {
+                self.rdv.set_seed_from_call(c.raw() ^ ((self.profile.suffix as u32) << 24));
+            }
+            let my_call = self.profile.callsign().unwrap_or_else(|| Callsign::from_raw(0).unwrap());
+            let (grid_bytes, src) = self.profile.effective_grid(self.gps_grid);
+            let my_grid4 = if src == GridSource::Unset {
+                GRID_UNKNOWN
+            } else {
+                encode_grid4(&grid_bytes).unwrap_or(GRID_UNKNOWN)
+            };
+            let mut cfg = *self.engine.config();
+            cfg.my_call = my_call;
+            cfg.my_suffix = self.profile.suffix & 0x0F;
+            cfg.my_grid4 = my_grid4;
+            cfg.tx_pwr = self.profile.tx_power.min(2);
+            cfg.windows[0] = self.profile.dial();
+            cfg.n_windows = 1;
+            self.engine.set_config(cfg);
         }
-        let my_call = self.profile.callsign().unwrap_or_else(|| Callsign::from_raw(0).unwrap());
-        let (grid_bytes, src) = self.profile.effective_grid(self.gps_grid);
-        let my_grid4 = if src == GridSource::Unset {
-            GRID_UNKNOWN
-        } else {
-            encode_grid4(&grid_bytes).unwrap_or(GRID_UNKNOWN)
-        };
-        let mut cfg = *self.engine.config();
-        cfg.my_call = my_call;
-        cfg.my_suffix = self.profile.suffix & 0x0F;
-        cfg.my_grid4 = my_grid4;
-        cfg.tx_pwr = self.profile.tx_power.min(2);
-        cfg.windows[0] = self.profile.dial();
-        cfg.n_windows = 1;
-        self.engine.set_config(cfg);
     }
 
     /// Active USB dial (10 Hz units): WWV preset while syncing WWV, FT8 calling dial in FT8 mode,
@@ -1771,7 +1869,14 @@ impl Rad950Host {
         if self.ft8_mode {
             return self.ft8.dial();
         }
-        self.chat.active_chat_dial().unwrap_or_else(|| self.profile.dial())
+        #[cfg(feature = "hiram-exp")]
+        {
+            self.chat.active_chat_dial().unwrap_or_else(|| self.profile.dial())
+        }
+        #[cfg(not(feature = "hiram-exp"))]
+        {
+            self.profile.dial()
+        }
     }
 
     /// Active RX BFO correction (Hz) for [`Self::active_dial`]: `0` at `>= 30 MHz` (Dual-BK4829 shares one
@@ -2170,9 +2275,7 @@ impl Rad950Host {
     /// chime on new stations/grids, drive hands-free Hunter (`AutoAnswer`), and persist completed FT8 QSOs.
     /// Handle a decoded WSPR-2 spot from `uwspr::WsprReceiver`.
     pub fn on_wspr_rx(&mut self, d: ferrite_core::uwspr::Decoded) {
-        let mut cb = [0u8; 6];
-        let cn = self.profile.callsign().map_or(0, |c| c.decode(&mut cb));
-        let my_call = &cb[..cn];
+        let my_call = if self.profile.has_callsign() { self.profile.base_call_bytes() } else { &[] };
         let is_self = !my_call.is_empty() && d.msg.call_bytes().eq_ignore_ascii_case(my_call);
         let award = if is_self {
             GridAward::None
@@ -2201,9 +2304,7 @@ impl Rad950Host {
     /// update worked/award classification, drain any completed QSO log, and optionally arm an immediate reply.
     #[inline(never)]
     pub fn on_ft8_rx_ext(&mut self, d: ferrite_core::uft8::Decoded, rx_slot: u32, answer_now: bool) -> bool {
-        let mut cb = [0u8; 6];
-        let cn = self.profile.callsign().map_or(0, |c| c.decode(&mut cb));
-        let my_call = &cb[..cn];
+        let my_call = if self.profile.has_callsign() { self.profile.base_call_bytes() } else { &[] };
         let (row_idx, is_new) = self.ft8.on_rx_slot(d, my_call, rx_slot);
         if is_new && row_idx < self.ft8.row_count as usize {
             let dial = self.active_dial();
@@ -2273,6 +2374,7 @@ impl Rad950Host {
             slot: self.utc_sec / 15,
             seq: 0,
         };
+        #[cfg(feature = "hiram-exp")]
         if let Ok(peer_call) = Callsign::encode(&peer_id[..pn]) {
             let peer_grid4 = ferrite_core::rad950::urad950::frame::encode_grid4(&q.peer_grid)
                 .unwrap_or(ferrite_core::rad950::urad950::GRID_UNKNOWN);
@@ -2344,7 +2446,10 @@ impl Rad950Host {
         self.utc_ms_in_sec = ms_in_sec;
         self.utc_uncert_ms = uncert_ms;
         self.clock_src = clock_src;
-        self.chat.calling_dial_hz10 = self.profile.dial();
+        #[cfg(feature = "hiram-exp")]
+        {
+            self.chat.calling_dial_hz10 = self.profile.dial();
+        }
         if gps_grid != self.gps_grid {
             self.gps_grid = gps_grid;
             self.sync_engine_config();
@@ -2398,9 +2503,8 @@ impl Rad950Host {
             return;
         }
         if self.wspr_mode {
-            let utc_ok = self.utc_ready() && self.profile.callsign().is_some();
-            let mut cb = [0u8; 6];
-            let cn = self.profile.callsign().map_or(0, |c| c.decode(&mut cb));
+            let utc_ok = self.utc_ready() && self.profile.has_callsign();
+            let my_call = if self.profile.has_callsign() { self.profile.base_call_bytes() } else { &[] };
             let (my_grid, _) = self.profile.effective_grid(self.gps_grid);
             let tx_ok = is_tx_allowed_dial(self.wspr.dial());
             self.wspr.on_clock(
@@ -2410,16 +2514,15 @@ impl Rad950Host {
                 self.tx_in_flight,
                 tx_ok,
                 self.profile.tx_power,
-                &cb[..cn],
+                my_call,
                 &my_grid,
                 self.ft8.cal_phase == crate::ft8::SelfCalPhase::Idle,
             );
             return;
         }
         if self.ft8_mode {
-            let utc_ok = self.utc_ready() && self.profile.callsign().is_some();
-            let mut cb = [0u8; 6];
-            let cn = self.profile.callsign().map_or(0, |c| c.decode(&mut cb));
+            let utc_ok = self.utc_ready() && self.profile.has_callsign();
+            let my_call = if self.profile.has_callsign() { self.profile.base_call_bytes() } else { &[] };
             let (my_grid, _) = self.profile.effective_grid(self.gps_grid);
             let tx_ok = is_tx_allowed_dial(self.ft8.dial());
             self.ft8.on_clock(
@@ -2429,12 +2532,19 @@ impl Rad950Host {
                 self.tx_in_flight,
                 tx_ok,
                 self.profile.tx_power,
-                &cb[..cn],
+                my_call,
                 &my_grid,
             );
             self.drain_ft8_log();
             return;
         }
+        #[cfg(not(feature = "hiram-exp"))]
+        {
+            let _ = (utc_sec, ms_in_sec);
+            return;
+        }
+        #[cfg(feature = "hiram-exp")]
+        {
         let slot = utc_sec / 10;
         let sec_in_slot = utc_sec % 10;
         // While transmitting, push our own live 4-FSK tone trace onto the panafall at 5 Hz (200 ms).
@@ -2637,8 +2747,10 @@ impl Rad950Host {
                 }
             }
         }
+        }
     }
 
+    #[cfg(feature = "hiram-exp")]
     fn persist_qso(&mut self, rec: QsoRecord) {
         self.last_qso = Some(rec);
         let mut peer_id = [0u8; 16];
@@ -2698,6 +2810,7 @@ impl Rad950Host {
         }
     }
 
+    #[cfg(feature = "hiram-exp")]
     pub fn on_rx_frame(&mut self, d: Decoded) {
         // If 8-track LDPC `finish_slot()` finishes a few ms after `:00.000`, `last_slot` has already rolled
         // to `slot + 1`. Attribute the decoded frame to the frozen `finish_utc_slot / 10` so `p.last_seen_slot`
@@ -2820,6 +2933,8 @@ impl Rad950Host {
             }
             return;
         }
+        #[cfg(feature = "hiram-exp")]
+        {
         if self.last_slot != u32::MAX && self.last_slot != self.tx_slot {
             self.reset_due = true;
         }
@@ -2873,9 +2988,11 @@ impl Rad950Host {
             self.engine.on_tx_missed_deadline(slot);
             self.set_notice(tx_err_notice(code));
         }
+        }
     }
 
     /// Whether this radio is parked in receive-only Cooperative RX capture for the browser host.
+    #[cfg(feature = "hiram-exp")]
     pub fn coop_bluetooth_armed(&self) -> bool {
         self.profile.coop_rx == CoopRxMode::Capture
             && self.profile.coop_link == CoopLink::Bluetooth
@@ -2884,6 +3001,7 @@ impl Rad950Host {
     }
 
     /// Classify a wire frame for UI TX status display (`1`=CQ, `2`=RX report, `3`=R+RX, `4`=ExtFrag).
+    #[cfg(feature = "hiram-exp")]
     const fn frame_kind(frame: Frame) -> u8 {
         match frame {
             Frame::Cq { .. } => 1,
@@ -2894,6 +3012,7 @@ impl Rad950Host {
     }
 
     /// Freeze the current receive slot's association metadata when its DSP decode is scheduled.
+    #[cfg(feature = "hiram-exp")]
     fn queue_finish(&mut self) {
         self.finish_utc_slot = self.rx_slot_start;
         self.finish_dial_hz = self.rx_slot_dial_hz;
@@ -2953,11 +3072,14 @@ impl App {
     /// Called by `activity::stop_mode(Mode::Rad950)`.
     pub(crate) fn rad950_stop(&mut self) {
         if let Some(h) = self.rad950d.as_deref_mut() {
-            h.engine.stop_session();
+            #[cfg(feature = "hiram-exp")]
+            {
+                h.engine.stop_session();
+                h.pending_tx = None;
+            }
             h.ft8.stop();
             h.wspr.stop();
             h.ft8.cal_phase = crate::ft8::SelfCalPhase::Idle;
-            h.pending_tx = None;
             h.tx_in_flight = false;
             h.tx_frame_kind = 0;
             h.spk_monitor = false;
@@ -2989,6 +3111,7 @@ impl App {
     }
 
     /// Take any pending TX burst staged for the current slot (`(rf_freq, power, frame)`).
+    #[cfg(feature = "hiram-exp")]
     pub fn rad950_take_tx(&mut self) -> Option<(Freq10, u8, Frame)> {
         let h = self.rad950d.as_deref_mut()?;
         let (rf_freq, power, frame) = h.pending_tx.take()?;
@@ -3001,6 +3124,7 @@ impl App {
 
     /// Take any pending TX burst (either immediate cable `msg::RAD950_TX` tones or slot-scheduled `Frame`)
     /// as ready-to-key `(rf_freq, power, hold_path, tones)`.
+    #[cfg(feature = "hiram-exp")]
     pub fn rad950_take_tx_tones(&mut self) -> Option<(Freq10, u8, bool, [u8; ferrite_core::rad950::urad950::N_SYMBOLS])> {
         let h = self.rad950d.as_deref_mut()?;
         if let Some((rf_freq, power, packed)) = h.pending_link_tx.take() {
@@ -3022,6 +3146,7 @@ impl App {
 
     /// Take the `DspCmd::Rad950Finish` trigger at the end of a 10 s RX slot, preserving the slot identity for
     /// Cooperative RX telemetry even while the decode finishes during the following guard interval.
+    #[cfg(feature = "hiram-exp")]
     pub fn rad950_take_finish(&mut self) -> Option<(u32, u32, bool)> {
         let h = self.rad950d.as_deref_mut()?;
         if !core::mem::take(&mut h.finish_due) {
@@ -3242,7 +3367,7 @@ impl App {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "hiram-exp"))]
 mod tests {
     use super::*;
 

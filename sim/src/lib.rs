@@ -7,7 +7,7 @@ pub mod fake;
 pub mod fakegps;
 pub mod parts;
 pub mod simcore;
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 pub mod rad950_wf;
 pub mod twin;
 

@@ -28,11 +28,11 @@ pub mod clocktree;
 pub mod cmdq;
 pub mod screenpwm;
 pub mod sha256;
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 pub mod rad950;
 #[cfg(feature = "flavour-hiram")]
 pub mod polar_test;
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 pub mod lab;
 #[cfg(feature = "flavour-hiram")]
 pub mod hiram_sat;
@@ -131,7 +131,7 @@ pub const VERSION: &str = concat!("v", env!("CARGO_PKG_VERSION"));
 /// The build (SELF-5): the git commit, short, "+" when built from uncommitted changes (build.rs).
 pub const BUILD: &str = env!("FERRITE_BUILD");
 /// The vendored `urad950` build commit (build.rs).
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 pub const RAD950_BUILD: &str = env!("RAD950_BUILD");
 
 /// SELF-5.1 (decision 466): built by FerriteFW's release workflow, the only build that sets `FERRITE_OFFICIAL=1`

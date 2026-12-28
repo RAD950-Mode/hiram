@@ -524,8 +524,8 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
         }
         #[cfg(feature = "flavour-hiram")]
         TextFor::Rad950Call => {
-            if !t.is_empty() && ferrite_core::rad950::urad950::Callsign::encode(t.as_bytes()).is_err() {
-                return app.show_toast(b"RAD950 call", b"like NQ6N or W1AW", false);
+            if !t.is_empty() && !crate::rad950::valid_callsign(t.as_bytes()) {
+                return app.show_toast(b"Callsign", b"like NQ6N or W1AW", false);
             }
             if let Some(h) = app.rad950_host_mut() {
                 h.profile.set_base_call(t.as_bytes());
@@ -545,9 +545,9 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
         TextFor::Rad950Grid => {
             let b = t.as_bytes();
             let valid = b.len() == 4
-                && ferrite_core::rad950::urad950::frame::encode_grid4(&[b[0], b[1], b[2], b[3]]).is_some();
+                && crate::rad950::valid_grid4(&[b[0], b[1], b[2], b[3]]);
             if !valid {
-                return app.show_toast(b"RAD950 grid", b"4 chars like FN31", false);
+                return app.show_toast(b"Grid", b"4 chars like FN31", false);
             }
             if let Some(h) = app.rad950_host_mut() {
                 h.profile.manual_grid = [b[0], b[1], b[2], b[3]];
@@ -555,7 +555,7 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
                 h.sync_engine_config();
             }
         }
-        #[cfg(feature = "flavour-hiram")]
+        #[cfg(feature = "hiram-exp")]
         TextFor::Rad950Chat => {
             if t.as_bytes().is_empty() {
                 return app.show_toast(b"Chat message", b"Enter a message", false);
@@ -567,6 +567,8 @@ fn keep(to: TextFor, app: &mut App, store: &impl ChannelStore) {
             app.screen = Screen::Rad950(super::rad950::Rad950Scr::CHAT_PREVIEW);
             return;
         }
+        #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-exp")))]
+        TextFor::Rad950Chat => return,
         #[cfg(feature = "flavour-hiram")]
         TextFor::Ft8FreeText => {
             if t.as_bytes().is_empty() {

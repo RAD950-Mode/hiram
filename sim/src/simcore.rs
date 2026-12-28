@@ -276,19 +276,19 @@ pub struct SimCore {
     /// write is a power cut: what the store writer hadn't done yet is lost (the stamp, when Console sent it last).
     cut_restart: bool,
     /// Simulated 8.8 s RAD950 TX burst end timestamp (ms) and the frame being transmitted.
-    #[cfg(feature = "flavour-hiram")]
+    #[cfg(feature = "hiram-exp")]
     rad950_tx_end_ms: Option<(u32, ferrite_core::rad950::urad950::Frame)>,
     /// Last TX frame completed in the simulator (used to generate realistic peer replies on the next RX slot).
-    #[cfg(feature = "flavour-hiram")]
+    #[cfg(feature = "hiram-exp")]
     rad950_last_tx: Option<ferrite_core::rad950::urad950::Frame>,
     /// Counter for rotating simulated RAD950 stations in the interactive simulator.
-    #[cfg(feature = "flavour-hiram")]
+    #[cfg(feature = "hiram-exp")]
     rad950_sim_idx: u8,
     /// Last 200 ms panafall tick pushed to `Rad950Host::wf`.
-    #[cfg(feature = "flavour-hiram")]
+    #[cfg(feature = "hiram-exp")]
     rad950_wf_tick: u32,
     /// Pre-synthesized authentic `urad950::Receiver` waterfall sequence (lazily generated on first RAD950 open).
-    #[cfg(feature = "flavour-hiram")]
+    #[cfg(feature = "hiram-exp")]
     rad950_wf_seq: Vec<([u8; 12], bool)>,
     /// The real radio this simulator stands beside ([`SimCore::beside`]): its world over the fake radio's.
     twin: Option<crate::twin::Twin>,
@@ -528,15 +528,15 @@ impl SimCore {
             gps: None,
             gps_off: false,
             cut_restart: false,
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(feature = "hiram-exp")]
             rad950_tx_end_ms: None,
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(feature = "hiram-exp")]
             rad950_last_tx: None,
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(feature = "hiram-exp")]
             rad950_sim_idx: 0,
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(feature = "hiram-exp")]
             rad950_wf_tick: 0,
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(feature = "hiram-exp")]
             rad950_wf_seq: Vec::new(),
             twin,
         };
@@ -782,19 +782,25 @@ impl SimCore {
             #[cfg(feature = "flavour-hiram")]
             {
                 let sol_open = app.rad950_open();
+                let _ = sol_open;
                 if let Some(h) = app.rad950_host_mut() {
                     let gps_grid = here.map(|(lat, lon, _)| ferrite_app::gpsdata::pos_to_grid4(lat, lon));
                     h.update_clock(sat_t, (now % 1000) as u16, 40, ferrite_app::rad950::ClockSource::Gps, gps_grid);
-                    let wf_tick = now / 200;
-                    if sol_open && !h.tx_in_flight && wf_tick != self.rad950_wf_tick {
-                        self.rad950_wf_tick = wf_tick;
-                        if self.rad950_wf_seq.is_empty() {
-                            self.rad950_wf_seq = crate::rad950_wf::sample_panafall();
+                    #[cfg(feature = "hiram-exp")]
+                    {
+                        let wf_tick = now / 200;
+                        if sol_open && !h.tx_in_flight && wf_tick != self.rad950_wf_tick {
+                            self.rad950_wf_tick = wf_tick;
+                            if self.rad950_wf_seq.is_empty() {
+                                self.rad950_wf_seq = crate::rad950_wf::sample_panafall();
+                            }
+                            let (col, edge) = self.rad950_wf_seq[(wf_tick as usize) % self.rad950_wf_seq.len()];
+                            h.wf.push(col, edge, false);
                         }
-                        let (col, edge) = self.rad950_wf_seq[(wf_tick as usize) % self.rad950_wf_seq.len()];
-                        h.wf.push(col, edge, false);
                     }
                 }
+                #[cfg(feature = "hiram-exp")]
+                {
                 if let Some((rf_freq, power, frame)) = app.rad950_take_tx() {
                     send(radio, ferrite_core::msg::RadioCmd::Rad950Tx { freq: rf_freq, power, hold_path: false });
                     self.rad950_tx_end_ms = Some((now.saturating_add(8_800), frame));
@@ -935,13 +941,14 @@ impl SimCore {
                         });
                     }
                 }
-            }
+                }
+                }
             }
             app.tick(now, &radio.live, store);
             app.sstv_sat_tick(store); // as the UI task does every turn (firmware/src/tasks/sstv.rs)
             app.sstv_prepare(store); // SSTV-1: the picture slots read once the screen opened
             while let Some(c) = app.pop_cmd() {
-                #[cfg(feature = "flavour-hiram")]
+                #[cfg(feature = "hiram-exp")]
                 if matches!(c, ferrite_core::msg::RadioCmd::Rad950Abort) && self.rad950_tx_end_ms.take().is_some() {
                     if let Some(h) = app.rad950_host_mut() {
                         h.on_tx_done(false);

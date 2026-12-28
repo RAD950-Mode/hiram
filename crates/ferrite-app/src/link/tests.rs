@@ -169,7 +169,7 @@ fn hello_and_info() {
 
 /// LINK-73: the Cooperative RX host gets a complete, slot-bound binary report only after the radio is explicitly
 /// placed in Bluetooth capture mode. A full report occupies 127 payload bytes after the status byte.
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 #[test]
 fn cooperative_rx_report_is_bounded_and_armed() {
     use crate::rad950::{CoopLink, CoopRxMode, Rad950Host};

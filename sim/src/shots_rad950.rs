@@ -834,7 +834,7 @@ pub fn run(scale: u32) {
             -62, -65, -67, -66, -68, -66, -64, -66, -67, -66, -65, -66,
         ];
         for (i, &v) in hist_vals.iter().enumerate() {
-            rh.history[i] = v;
+            rh.history[i] = v as i8;
         }
         rh.hist_len = hist_vals.len();
     }

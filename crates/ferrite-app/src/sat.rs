@@ -274,7 +274,7 @@ impl App {
         self.sat.utc = utc.map(|u| (u, self.now));
         self.sat.by_gps = by_gps;
         self.sat.here = here;
-        #[cfg(feature = "flavour-hiram")]
+        #[cfg(feature = "hiram-exp")]
         if let (Some((lat, lon, _)), Some(h)) = (here, self.rad950d.as_deref_mut()) {
             h.chat.distress.update_gps_pos(lat, lon, by_gps);
         }

@@ -105,8 +105,13 @@ mod sat;
 mod sat;
 #[cfg(feature = "flavour-hiram")]
 mod rad950;
-#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+#[cfg(all(feature = "tx", feature = "hiram-exp"))]
 mod lab_hiram;
+#[cfg(all(feature = "tx", feature = "flavour-hiram", not(feature = "hiram-exp")))]
+impl Radio {
+    #[inline(always)]
+    pub(super) fn lab_stop_sync(&mut self) {}
+}
 #[cfg(feature = "flavour-hiram")]
 mod rtcw;
 mod beep;

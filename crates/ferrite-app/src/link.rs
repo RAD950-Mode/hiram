@@ -921,11 +921,11 @@ impl Session {
                 data_read(st, p, &mut o)
             }
             msg::CLOCK => clock(app, p, &mut o), // LINK-65
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(feature = "hiram-exp")]
             msg::COOP_RX => coop_rx(app, p, &mut o),
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(feature = "hiram-exp")]
             msg::RAD950_TX if self.by != crate::remote::BY_CABLE => Status::Refused,
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(feature = "hiram-exp")]
             msg::RAD950_TX => rad950_tx_link(app, p),
             #[cfg(feature = "flavour-hiram")]
             msg::PHASED_IQ => self.handle_phased_iq(app, st, live.tx.keyed, p, &mut o),
@@ -1494,9 +1494,12 @@ impl Session {
                 o.put(&POLAR_TEST_STATUS.load(core::sync::atomic::Ordering::Relaxed).to_le_bytes());
                 Status::Ok
             }
+            #[cfg(feature = "hiram-exp")]
             [24, op, rest @ ..] => {
                 hiram_lab_ctl(app, self.by == crate::remote::BY_CABLE || self.trusted, *op, rest, o)
             }
+            #[cfg(not(feature = "hiram-exp"))]
+            [24, ..] => Status::Invalid,
             [22] | [22, 0] => {
                 let mut snap = [0u8; VOICE_DIAG_BYTES];
                 voice_tx_diag_read(&mut snap);
@@ -1721,7 +1724,7 @@ fn clock(app: &mut App, p: &[u8], o: &mut Out) -> Status {
 /// `COOP_RX` (`LINK-73`): a browser's local cooperative receiver host polls the result of the last completed
 /// RAD950 receive slot. The payload has no caller-controlled sizes and remains below the Link frame limit even
 /// with all eight decoded frames plus the 92-byte four-bit LLR candidate.
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 fn coop_rx(app: &App, p: &[u8], o: &mut Out) -> Status {
     if !p.is_empty() {
         return Status::BadArg;
@@ -1787,7 +1790,7 @@ fn coop_rx(app: &App, p: &[u8], o: &mut Out) -> Status {
 /// `RAD950_TX` (`0x65`, cable-only): stage an immediate 110-symbol RAD950 4-FSK burst from a USB-connected
 /// `rad950-node --backend rt950` host. Payload: `rf_freq_10hz: u32 LE` + `power: u8` (`0..=2`, `0xFF` = radio
 /// default) + 28 bytes of packed 2-bit tones (LSB-first, 110 symbols).
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 fn rad950_tx_link(app: &mut App, p: &[u8]) -> Status {
     const PACKED_TONES: usize = ferrite_core::rad950::urad950::N_SYMBOLS.div_ceil(4); // 28 bytes
     if p.len() != 5 + PACKED_TONES {

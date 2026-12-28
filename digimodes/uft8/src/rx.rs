@@ -740,7 +740,6 @@ impl Ft8Receiver {
     /// Try A Priori (AP) FT8 hypotheses (`MYCALL+HISCALL`, `MYCALL`, `CQ`) on the current `self.llr`.
     #[inline(never)]
     fn try_ap_decode(&mut self, ap: &ApContext) -> Option<[u8; 12]> {
-        let raw_llr = self.llr;
         // Build up to 3 hypotheses: (ap_end, p0, p1)
         let mut hyps = [(0usize, 0u32, 0u32); 3];
         let mut nh = 0usize;
@@ -757,7 +756,7 @@ impl Ft8Receiver {
         nh += 1;
 
         for &(ap_end, p0, p1) in &hyps[..nh] {
-            let mut ap_llr = raw_llr;
+            let mut ap_llr = self.llr;
             let bits0 = ((p0 & 0x0FFF_FFFF) << 1) | ((p0 >> 28) & 1);
             for b in 0..29 {
                 let bit = (bits0 >> (28 - b)) & 1;
@@ -786,7 +785,7 @@ impl Ft8Receiver {
                 None
             };
             if let Some(a91) = r {
-                if Self::verify_ap_codeword(&a91, &raw_llr, ap_end, p0, p1) {
+                if Self::verify_ap_codeword(&a91, &self.llr, ap_end, p0, p1) {
                     return Some(a91);
                 }
             }

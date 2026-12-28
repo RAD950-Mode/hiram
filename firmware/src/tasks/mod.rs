@@ -1,7 +1,7 @@
 //! The six tasks (`docs/firmware-design.md`, "Software architecture"), each the only owner of its hardware, plus
 //! the input sampler that feeds the UI.
 
-#[cfg(not(feature = "flavour-hiram"))]
+#[cfg(not(feature = "hiram-exp"))]
 pub mod aprs;
 #[cfg(not(feature = "flavour-hiram"))]
 pub mod decode;

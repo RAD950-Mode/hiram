@@ -43,6 +43,7 @@ pub mod hiram_chan {
     use super::*;
 
     /// RAD950 decoded frames from the DSP task (`DspCmd::Rad950Finish`) to the UI task.
+    #[cfg(feature = "hiram-exp")]
     pub static RAD950_RX: Channel<M, ferrite_core::rad950::urad950::Decoded, 8> = Channel::new();
 /// Latest 24-bin packed 4-bit RAD950 waterfall slice (`200 ms` cadence) from DSP to UI.
 pub static RAD950_WF: Signal<M, [u8; 12]> = Signal::new();
@@ -100,10 +101,13 @@ pub static RTCW_MACRO_BUSY: AtomicBool = AtomicBool::new(false);
 /// Single-byte lock-free echoed TX ASCII character from `input::task()` -> UI (`0` = none).
 pub static RTCW_TX_ECHO: AtomicU8 = AtomicU8::new(0);
 /// Latest failed-CRC 92-byte soft candidate exported at end of slot for Cooperative RX capture.
+#[cfg(feature = "hiram-exp")]
 pub static RAD950_SOFT: Signal<M, ferrite_core::rad950::urad950::SoftCandidate> = Signal::new();
 /// Single static `CoopRxReport` slot shared between `dsp::task` (prio 6) and `ui::task` (thread mode),
 /// avoiding duplicate 304 B static staging buffers.
+#[cfg(feature = "hiram-exp")]
 static mut RAD950_COOP_SLOT: ferrite_core::rad950::CoopRxReport = ferrite_core::rad950::CoopRxReport::EMPTY;
+#[cfg(feature = "hiram-exp")]
 static RAD950_COOP_READY: AtomicBool = AtomicBool::new(false);
 
 /// Borrow the shared `CoopRxReport` buffer exclusively from `dsp::task` (cannot be preempted by `ui::task`).
@@ -111,15 +115,18 @@ static RAD950_COOP_READY: AtomicBool = AtomicBool::new(false);
 /// # Safety
 /// Must only be called from `dsp::task` (interrupt priority 6), and the returned reference must not be
 /// held across any point where `dsp::task` yields to thread mode while `RAD950_COOP_READY` is true.
+#[cfg(feature = "hiram-exp")]
 pub unsafe fn rad950_coop_slot_dsp() -> &'static mut ferrite_core::rad950::CoopRxReport {
     RAD950_COOP_READY.store(false, core::sync::atomic::Ordering::Release);
     &mut *core::ptr::addr_of_mut!(RAD950_COOP_SLOT)
 }
 
+#[cfg(feature = "hiram-exp")]
 pub fn rad950_coop_publish_dsp() {
     RAD950_COOP_READY.store(true, core::sync::atomic::Ordering::Release);
 }
 
+#[cfg(feature = "hiram-exp")]
 pub fn rad950_coop_take() -> Option<ferrite_core::rad950::CoopRxReport> {
     if !RAD950_COOP_READY.load(core::sync::atomic::Ordering::Acquire) {
         return None;

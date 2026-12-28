@@ -355,6 +355,7 @@ pub(super) fn rad950_host() -> &'static mut ferrite_app::rad950::Rad950Host {
 }
 
 /// Static storage for the HF/VHF RFI Hunter host (zero-initialized `.bss`, 0 B `.data` flash & 0 B stack frame).
+#[cfg(feature = "hiram-exp")]
 #[inline(never)]
 pub(super) fn rfi_host() -> &'static mut ferrite_app::rfi::RfiHost {
     use core::mem::MaybeUninit;
@@ -385,17 +386,20 @@ pub(super) fn rad950_mount_flash(store: &crate::store::Store, app: &mut App) -> 
             h.profile.tx_power = cfg.tx_power;
             h.profile.coop_rx = ferrite_app::rad950::CoopRxMode::from_u8(cfg.coop_rx);
             h.profile.coop_link = ferrite_app::rad950::CoopLink::from_u8(cfg.coop_link);
-            h.chat.station_card.rig = cfg.card_rig;
-            h.chat.station_card.ant = cfg.card_ant;
-            h.chat.station_card.height_m = cfg.card_height_m;
-            h.chat.station_card.amp = cfg.card_amp;
-            h.chat.station_card.pwr_dbm = match cfg.tx_power {
-                0 => 30,
-                1 => 34,
-                _ => 37,
-            };
-            h.rdv.band_mask = cfg.rdv_band_mask;
-            h.rdv.follow_schedule = cfg.rdv_follow;
+            #[cfg(feature = "hiram-exp")]
+            {
+                h.chat.station_card.rig = cfg.card_rig;
+                h.chat.station_card.ant = cfg.card_ant;
+                h.chat.station_card.height_m = cfg.card_height_m;
+                h.chat.station_card.amp = cfg.card_amp;
+                h.chat.station_card.pwr_dbm = match cfg.tx_power {
+                    0 => 30,
+                    1 => 34,
+                    _ => 37,
+                };
+                h.rdv.band_mask = cfg.rdv_band_mask;
+                h.rdv.follow_schedule = cfg.rdv_follow;
+            }
             h.profile.alert_tones = cfg.alert_tones;
             h.profile.hext_ppm_x10 = cfg.hext_ppm_x10;
             h.profile.hext_cal_valid = cfg.hext_cal_valid;
@@ -466,12 +470,15 @@ pub(super) async fn rad950_flash_step(
         let dirty_prof = app.rad950_host_mut().and_then(|h| {
             if h.profile_dirty {
                 h.profile_dirty = false;
-                Some((h.profile, h.chat.station_card, h.rdv.band_mask, h.rdv.follow_schedule))
+                #[cfg(feature = "hiram-exp")]
+                { Some((h.profile, h.chat.station_card.rig, h.chat.station_card.ant, h.chat.station_card.height_m, h.chat.station_card.amp, h.rdv.band_mask, h.rdv.follow_schedule)) }
+                #[cfg(not(feature = "hiram-exp"))]
+                { Some((h.profile, 0u16, 0u8, 127u8, false, 0x0Fu8, false)) }
             } else {
                 None
             }
         });
-        if let Some((p, sc, rdv_mask, rdv_follow)) = dirty_prof {
+        if let Some((p, card_rig, card_ant, card_height_m, card_amp, rdv_mask, rdv_follow)) = dirty_prof {
             crate::chan::ssb_cal_publish(&p.ssb_pa_knee, &p.ssb_pa_cap, p.ssb_voice_cfg);
             let mut rec = ferrite_store::rad950::Rad950CfgRecord {
                 gen: 0,
@@ -487,10 +494,10 @@ pub(super) async fn rad950_flash_step(
                 tx_power: p.tx_power,
                 coop_rx: p.coop_rx as u8,
                 coop_link: p.coop_link as u8,
-                card_rig: sc.rig,
-                card_ant: sc.ant,
-                card_height_m: sc.height_m,
-                card_amp: sc.amp,
+                card_rig,
+                card_ant,
+                card_height_m,
+                card_amp,
                 rdv_band_mask: rdv_mask,
                 rdv_follow,
                 alert_tones: p.alert_tones,
@@ -806,42 +813,45 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
         }
     }
 
-    // Drain any decoded RAD950 frames from the DSP task.
-    let rx_now_tick = Instant::now().as_ticks() as u32;
-    let mut rx_retune: Option<(ferrite_core::freq::Freq10, i16)> = None;
-    let mut incoming_chat = false;
-    while let Ok(d) = crate::chan::RAD950_RX.try_receive() {
-        if let Some(h) = app.rad950_host_mut() {
-            if matches!(
-                h.clock_src,
-                ferrite_app::rad950::ClockSource::None | ferrite_app::rad950::ClockSource::Ota
-            ) {
-                let cal = h.clock_cal;
-                if h.ota_sync.on_decode(d.time_offset_ms, rx_now_tick, &cal) {
-                    h.set_notice(b"OTA clock locked");
+    // Drain any decoded RAD950 frames from the DSP task (`hiram-exp` only).
+    #[cfg(feature = "hiram-exp")]
+    {
+        let rx_now_tick = Instant::now().as_ticks() as u32;
+        let mut rx_retune: Option<(ferrite_core::freq::Freq10, i16)> = None;
+        let mut incoming_chat = false;
+        while let Ok(d) = crate::chan::RAD950_RX.try_receive() {
+            if let Some(h) = app.rad950_host_mut() {
+                if matches!(
+                    h.clock_src,
+                    ferrite_app::rad950::ClockSource::None | ferrite_app::rad950::ClockSource::Ota
+                ) {
+                    let cal = h.clock_cal;
+                    if h.ota_sync.on_decode(d.time_offset_ms, rx_now_tick, &cal) {
+                        h.set_notice(b"OTA clock locked");
+                    }
+                }
+                let dial_before = h.active_dial();
+                let was_chat_idle = h.chat.phase == ferrite_app::rad950_chat::ChatPhase::Idle;
+                h.on_rx_frame(d);
+                if was_chat_idle && h.chat.phase == ferrite_app::rad950_chat::ChatPhase::IncomingInvite {
+                    incoming_chat = true;
+                }
+                let dial_after = h.active_dial();
+                if dial_after != dial_before {
+                    rx_retune = Some((dial_after, h.profile.effective_rx_corr_hz(dial_after)));
                 }
             }
-            let dial_before = h.active_dial();
-            let was_chat_idle = h.chat.phase == ferrite_app::rad950_chat::ChatPhase::Idle;
-            h.on_rx_frame(d);
-            if was_chat_idle && h.chat.phase == ferrite_app::rad950_chat::ChatPhase::IncomingInvite {
-                incoming_chat = true;
-            }
-            let dial_after = h.active_dial();
-            if dial_after != dial_before {
-                rx_retune = Some((dial_after, h.profile.effective_rx_corr_hz(dial_after)));
-            }
         }
-    }
-    if let Some((dial, rx_corr_hz)) = rx_retune {
-        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::Rad950Rx {
-            dial,
-            rx_corr_hz,
-            on: true,
-        });
-    }
-    if incoming_chat {
-        app.rad950_open_incoming_chat();
+        if let Some((dial, rx_corr_hz)) = rx_retune {
+            let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::Rad950Rx {
+                dial,
+                rx_corr_hz,
+                on: true,
+            });
+        }
+        if incoming_chat {
+            app.rad950_open_incoming_chat();
+        }
     }
     if let Some(wf_col) = crate::chan::RAD950_WF.try_take() {
         if let Some(h) = app.rad950_host_mut() {
@@ -851,12 +861,14 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
             }
         }
     }
+    #[cfg(feature = "hiram-exp")]
     if let Some(sc) = crate::chan::RAD950_SOFT.try_take() {
         if let Some(h) = app.rad950_host_mut() {
             let slot = if h.last_slot == u32::MAX { 0 } else { h.last_slot };
             h.last_soft = Some((slot, sc));
         }
     }
+    #[cfg(feature = "hiram-exp")]
     if let Some(report) = crate::chan::rad950_coop_take() {
         if let Some(h) = app.rad950_host_mut() {
             h.last_coop = Some(report);
@@ -885,6 +897,7 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
     let gps_grid = if let Some(fix) = g.onboard_fix() {
         let grid_bytes = ferrite_app::gpsdata::pos_to_grid4(fix.lat, fix.lon);
         GPS_ANCHOR_GRID.store(u32::from_le_bytes(grid_bytes), Relaxed);
+        #[cfg(feature = "hiram-exp")]
         if let Some(h) = app.rad950_host_mut() {
             h.chat.distress.update_gps_pos(fix.lat, fix.lon, true);
         }
@@ -1044,6 +1057,7 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
         }
     }
 
+    #[cfg(feature = "hiram-exp")]
     if let Some((utc_slot, dial_hz, coop_capture)) = app.rad950_take_finish() {
         if crate::chan::DSP.try_send(DspCmd::Rad950Finish { utc_slot, dial_hz, coop_capture }).is_err() {
             if let Some(h) = app.rad950_host_mut() {
@@ -1065,12 +1079,11 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
             DspCmd::Js8Finish
         } else {
             let (my_packed, peer_packed, meta) = app.rad950_host().map_or((0, 0, 0), |h| {
-                let mut my_p = 0u32;
-                if let Some(c) = h.profile.callsign() {
-                    let mut cb = [0u8; 6];
-                    let cn = c.decode(&mut cb);
-                    my_p = ferrite_core::uft8::ApContext::pack_call(&cb[..cn]);
-                }
+                let my_p = if h.profile.has_callsign() {
+                    ferrite_core::uft8::ApContext::pack_call(h.profile.base_call_bytes())
+                } else {
+                    0
+                };
                 let peer_p = if h.ft8.peer_len > 0 && h.ft8.stage != ferrite_app::ft8::Ft8Stage::Idle && h.ft8.stage != ferrite_app::ft8::Ft8Stage::Cq {
                     ferrite_core::uft8::ApContext::pack_call(h.ft8.peer_bytes())
                 } else {
@@ -1172,7 +1185,7 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
         }
     }
 
-    #[cfg(feature = "tx")]
+    #[cfg(all(feature = "tx", feature = "hiram-exp"))]
     if let Some((rf_freq, power, hold_path, tones)) = app.rad950_take_tx_tones() {
         let region = app.settings().region;
         let extend = app.settings().extend_tx;

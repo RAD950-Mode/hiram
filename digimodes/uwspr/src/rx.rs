@@ -558,20 +558,19 @@ impl WsprReceiver {
     /// Extract 162 deinterleaved soft LLRs along a per-symbol half-bin trajectory `half_pos[k]`
     /// (where `half_pos = bin * 2 + is_half`), and return `(ok, contrast)` helper for tone verification.
     fn extract_llrs_curve(&self, start_row: usize, half_pos: &[u16; N_SYMBOLS], deint: &mut [i8; N_SYMBOLS]) {
-        let mut raw = [0i32; N_SYMBOLS];
+        let mut raw = [0i8; N_SYMBOLS];
         let mut sum_abs = 0i32;
         for (k, &sync_bit) in SYNC.iter().enumerate() {
             let s = self.tone_energies(start_row + (k << 1), half_pos[k]);
             let v = (s[2 + sync_bit as usize] - s[sync_bit as usize]).clamp(-120, 120);
-            raw[k] = v;
+            raw[k] = v as i8;
             sum_abs += v.abs();
         }
         let den = sum_abs.max(1);
-        let mut norm = [0i8; N_SYMBOLS];
-        for k in 0..N_SYMBOLS {
-            norm[k] = ((raw[k] * (28 * N_SYMBOLS as i32)) / den).clamp(-100, 100) as i8;
+        for v in raw.iter_mut() {
+            *v = ((*v as i32 * (28 * N_SYMBOLS as i32)) / den).clamp(-100, 100) as i8;
         }
-        deinterleave(&norm, deint);
+        deinterleave(&raw, deint);
     }
 
     /// Verify a Fano-decoded candidate along a per-symbol half-bin trajectory `half_pos[k]`.
@@ -785,17 +784,16 @@ impl WsprReceiver {
 
         if let Some(idx) = match_idx {
             let cnt = self.persist[idx].count() as i32;
-            let mut sum = [0i32; N_SYMBOLS];
             let mut sum_abs = 0i32;
             for k in 0..N_SYMBOLS {
                 let v = self.persist[idx].llr[k] as i32 * cnt + deint[k] as i32;
-                sum[k] = v;
                 sum_abs += v.abs();
             }
             let den = sum_abs.max(1);
             let mut comb = [0i8; N_SYMBOLS];
             for k in 0..N_SYMBOLS {
-                comb[k] = ((sum[k] * (28 * N_SYMBOLS as i32)) / den).clamp(-100, 100) as i8;
+                let v = self.persist[idx].llr[k] as i32 * cnt + deint[k] as i32;
+                comb[k] = ((v * (28 * N_SYMBOLS as i32)) / den).clamp(-100, 100) as i8;
             }
 
             let fano = unsafe { &mut *self.iq_fano.fano };

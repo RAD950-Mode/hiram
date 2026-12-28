@@ -9,8 +9,11 @@ use ufmt::uwrite;
 #[inline(never)]
 pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Desc) {
     use crate::rad950::Rad950Store;
+    #[cfg(feature = "hiram-exp")]
     use ferrite_core::rad950::urad950::{frame::decode_grid4, Callsign, GRID_UNKNOWN};
+    #[cfg(feature = "hiram-exp")]
     use ferrite_core::rad950::{ActivityRow, MAX_PEERS};
+    #[cfg(feature = "hiram-exp")]
     let mut rows = [ActivityRow {
         peer: Callsign::from_raw(0).unwrap(),
         suffix: 0,
@@ -21,7 +24,10 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
         owed_reply: None,
         logged: false,
     }; MAX_PEERS];
+    #[cfg(feature = "hiram-exp")]
     let n = app.rad950_host().map_or(0, |h| h.engine.activity_rows(&mut rows));
+    #[cfg(not(feature = "hiram-exp"))]
+    let n: usize = 0;
     if let Some(l) = d.ln() {
         l.push(b"rad950 ");
         l.push(screens::rad950::page_id(&s).as_bytes());
@@ -96,6 +102,7 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
                     kq(l, "aux_rx", &h.aux_rx_text[..h.aux_rx_len as usize]);
                 }
             }
+            #[cfg(feature = "hiram-exp")]
             if h.chat.is_open() {
                 kn(l, "chat_n", h.chat.entry_count as u32);
             }
@@ -255,6 +262,7 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
                 kq(sl, "msg", &msg_b[..msg_n]);
             }
         }
+        #[cfg(feature = "hiram-exp")]
         if SCREEN_LINES && pid == "rad950.active" {
             if let Some(al) = d.ln() {
                 let mode_s = match h.engine.mode() {
@@ -316,7 +324,8 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
                     sq(ml, e.bytes());
                 }
             }
-        } else if SCREEN_LINES && (pid == "rad950.log" || pid == "rad950.log_detail") {
+        }
+        if SCREEN_LINES && (pid == "rad950.log" || pid == "rad950.log_detail") {
             let mut page = [None; 4];
             let cnt = h.store.read_newest(s.top as u16, h.log_grid_filter, &mut page);
             for rec in page.iter().take(cnt).flatten() {
@@ -339,6 +348,7 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
             }
         }
     }
+    #[cfg(feature = "hiram-exp")]
     if SCREEN_LINES {
         if let Some((soft_slot, sc)) = app.rad950_host().and_then(|h| {
             (h.profile.coop_rx == crate::rad950::CoopRxMode::Capture).then_some(h.last_soft).flatten()
@@ -360,6 +370,7 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
             }
         }
     }
+    #[cfg(feature = "hiram-exp")]
     for r in &rows[..n.min(4)] {
         if let Some(pl) = d.ln() {
             let mut cb = [0u8; 6];

@@ -499,7 +499,7 @@ impl Radio {
                 RunMode::Rad950Live { last_step, saved } => {
                     if n >= RAD950_LIVE_LEAD_STEPS {
                         let sym = ((n - RAD950_LIVE_LEAD_STEPS) / 64) as usize;
-                        if sym < ferrite_core::rad950::urad950::N_SYMBOLS {
+                        if sym < 110 {
                             // SAFETY: `LIVE_TONES` is written only by `*_live_start` and read only here on the Radio task.
                             let tone = unsafe { (*core::ptr::addr_of!(LIVE_TONES))[sym] } as u32;
                             let idx = tone + 1;

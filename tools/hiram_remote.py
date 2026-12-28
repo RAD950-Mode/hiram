@@ -87,10 +87,256 @@ HUB_KEYS = {
     "digi": "7",
     "iono": "8",
     "sat": "9",
-    "rad950": "#",
+    "aprs": "#",
     "rfi": "VM",
     "lab": "SIDE2",
 }
+
+APRS_SCREEN_IDS = ("Aprs", "AprsSent", "AprsTraffic", "Map", "Msgs", "Compose", "QuickMsgs", "Contacts", "AutoReply", "SmartBeacon")
+APRS_SYMS = ("Car", "Home", "Digi", "WX", "HT", "iGate", "Truck", "Boat")
+APRS_MSG_STATES = ("unread", "read", "pending", "acked", "retrying", "failed", "rejected", "cancelled")
+APRS_REGION_FREQ_MHZ = {
+    0: 144.390,  # US / Region 2
+    1: 144.800,  # EU / UK
+    2: 144.800,  # UK / EU
+    3: 145.175,  # AU
+    4: 144.575,  # NZ
+    5: 144.640,  # JP
+    6: 144.640,  # CN
+}
+APRS_REC_LEN = 138
+SETTINGS_REGION_OFFSET = 71
+SETTINGS_APRS_MODE_OFFSET = 304
+SETTINGS_APRS_MUTE_OFFSET = 411
+SETTINGS_TRACKER_OFFSET = 418
+
+
+def _aprs_read_text(buf: bytes, off: int) -> tuple[str, int]:
+    if off >= len(buf):
+        return "", len(buf)
+    n = buf[off]
+    end = min(len(buf), off + 1 + n)
+    return buf[off + 1 : end].decode("ascii", errors="replace"), end
+
+
+def _parse_aprs_station(buf: bytes, off: int) -> tuple[dict[str, Any], int]:
+    flags = buf[off]
+    call, off = _aprs_read_text(buf, off + 1)
+    sym_idx = buf[off] if off < len(buf) else 0
+    off += 1
+    sym_table, sym_code = "/", "["
+    if flags & 8:
+        if off + 2 <= len(buf):
+            sym_table = chr(buf[off]) if 32 <= buf[off] < 127 else "/"
+            sym_code = chr(buf[off + 1]) if 32 <= buf[off + 1] < 127 else "["
+        off += 2
+    ago_s, times = struct.unpack_from("<IH", buf, off)
+    off += 6
+    st: dict[str, Any] = {
+        "call": call,
+        "sym": APRS_SYMS[sym_idx] if sym_idx < len(APRS_SYMS) else str(sym_idx),
+        "sym_idx": sym_idx,
+        "sym_table": sym_table,
+        "sym_code": sym_code,
+        "ago_s": None if ago_s == 0xFFFFFFFF else int(ago_s),
+        "times": int(times),
+    }
+    if flags & 1:
+        lat_i, lon_i = struct.unpack_from("<ii", buf, off)
+        off += 8
+        st["lat"] = round(lat_i / 1e7, 6)
+        st["lon"] = round(lon_i / 1e7, 6)
+    if flags & 2:
+        course, speed_kmh = struct.unpack_from("<HH", buf, off)
+        off += 4
+        st["course"] = int(course)
+        st["speed_kmh"] = int(speed_kmh)
+    if flags & 4:
+        (alt_m,) = struct.unpack_from("<i", buf, off)
+        off += 4
+        st["alt_m"] = int(alt_m)
+    via, off = _aprs_read_text(buf, off)
+    comment, off = _aprs_read_text(buf, off)
+    st["via"] = via
+    st["comment"] = comment
+    return st, off
+
+
+def _parse_aprs_message(buf: bytes, off: int) -> tuple[dict[str, Any], int]:
+    inbound, state_b, tries, ago_s = struct.unpack_from("<BBBI", buf, off)
+    off += 7
+    peer, off = _aprs_read_text(buf, off)
+    text, off = _aprs_read_text(buf, off)
+    st_name = APRS_MSG_STATES[state_b] if state_b < len(APRS_MSG_STATES) else str(state_b)
+    return {
+        "in": bool(inbound),
+        "peer": peer,
+        "text": text,
+        "ago_s": None if ago_s == 0xFFFFFFFF else int(ago_s),
+        "state": st_name,
+        "state_code": int(state_b),
+        "tries": int(tries),
+    }, off
+
+
+def _decode_aprs_cfg(rec: bytes) -> dict[str, Any]:
+    if len(rec) < 25:
+        return {}
+    f5k_lo, beacon, power, path, digi, after_voice, ssid = struct.unpack_from("<HBBBBBB", rec, 0)
+    f5k = f5k_lo | ((rec[129] << 16) if len(rec) > 129 else 0)
+    custom_path = rec[8:24].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
+    fx25 = int(rec[24])
+    cfg: dict[str, Any] = {
+        "f5k": f5k,
+        "freq_mhz": round(f5k * 0.005, 4) if f5k else 0.0,
+        "beacon_mode": int(beacon & 0x7F),
+        "beacon_paused": bool(beacon & 0x80),
+        "power": int(power),
+        "path": int(path),
+        "custom_path": custom_path,
+        "digipeater": bool(digi & 1),
+        "digi_mycall": bool(digi & 2),
+        "digi_wait_s": int((digi >> 4) & 7),
+        "beacon_after_voice": bool(after_voice),
+        "ssid": int(ssid),
+        "fx25_tx": fx25,
+    }
+    if len(rec) >= 72:
+        cfg["sound"] = int(rec[25])
+        cfg["symbol"] = int(rec[26])
+        cfg["txdelay"] = int(rec[27])
+        cfg["tx_level"] = int(rec[28])
+        cfg["comment"] = rec[29:69].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
+        cfg["ambiguity"] = int(rec[69])
+        cfg["mic_e"] = int(rec[70])
+        cfg["telemetry"] = bool(rec[71])
+    if len(rec) >= 127:
+        cfg["reply_on"] = bool(rec[72] & 1)
+        cfg["reply_delay"] = int((rec[72] >> 4) & 3)
+        cfg["reply_to"] = rec[73:82].split(b"\x00", 1)[0].decode("ascii", errors="ignore") or "*"
+        cfg["reply_text"] = rec[82:127].split(b"\x00", 1)[0].decode("ascii", errors="ignore")
+    if len(rec) >= 128:
+        cfg["text_every"] = int(rec[127])
+    if len(rec) >= 129:
+        cfg["retries"] = int(rec[128])
+    if len(rec) >= 138:
+        cfg["smart_preset"] = int(rec[130] & 3)
+        cfg["smart_custom"] = list(rec[131:138])
+    return cfg
+
+
+def _patch_aprs_cfg(rec: bytearray, patch: dict[str, Any]) -> None:
+    if len(rec) < APRS_REC_LEN:
+        rec.extend(b"\x00" * (APRS_REC_LEN - len(rec)))
+    if "freq_mhz" in patch and patch["freq_mhz"] is not None:
+        mhz_v = float(patch["freq_mhz"])
+        f5k = 0 if mhz_v <= 0 else int(round(mhz_v / 0.005))
+        struct.pack_into("<H", rec, 0, f5k & 0xFFFF)
+        rec[129] = (f5k >> 16) & 0xFF
+    elif "f5k" in patch and patch["f5k"] is not None:
+        f5k = max(0, int(patch["f5k"]))
+        struct.pack_into("<H", rec, 0, f5k & 0xFFFF)
+        rec[129] = (f5k >> 16) & 0xFF
+    if "beacon_mode" in patch and patch["beacon_mode"] is not None:
+        paused = 0x80 if (patch.get("beacon_paused") if "beacon_paused" in patch else (rec[2] & 0x80)) else 0
+        rec[2] = (max(0, min(17, int(patch["beacon_mode"]))) & 0x7F) | paused
+    elif "beacon_paused" in patch and patch["beacon_paused"] is not None:
+        rec[2] = (rec[2] & 0x7F) | (0x80 if patch["beacon_paused"] else 0)
+    if "power" in patch and patch["power"] is not None:
+        rec[3] = max(0, min(2, int(patch["power"])))
+    if "custom_path" in patch and patch["custom_path"] is not None:
+        cp = re.sub(r"[^A-Z0-9,\-]", "", str(patch["custom_path"]).strip().upper())[:16]
+        rec[8:24] = cp.encode("ascii").ljust(16, b"\x00")
+    if "path" in patch and patch["path"] is not None:
+        rec[4] = max(0, min(5, int(patch["path"])))
+    if any(k in patch for k in ("digipeater", "digi_mycall", "digi_wait_s")):
+        d = rec[5]
+        if "digipeater" in patch and patch["digipeater"] is not None:
+            d = (d & ~1) | (1 if patch["digipeater"] else 0)
+        if "digi_mycall" in patch and patch["digi_mycall"] is not None:
+            d = (d & ~2) | (2 if patch["digi_mycall"] else 0)
+        if "digi_wait_s" in patch and patch["digi_wait_s"] is not None:
+            w = max(0, min(5, int(patch["digi_wait_s"])))
+            d = (d & ~0x70) | (w << 4)
+        rec[5] = d
+    if "beacon_after_voice" in patch and patch["beacon_after_voice"] is not None:
+        rec[6] = 1 if patch["beacon_after_voice"] else 0
+    if "ssid" in patch and patch["ssid"] is not None:
+        rec[7] = max(0, min(15, int(patch["ssid"])))
+    if "fx25_tx" in patch and patch["fx25_tx"] is not None:
+        v = int(patch["fx25_tx"])
+        rec[24] = v if v in (0, 16, 32, 64) else 0
+    if "sound" in patch and patch["sound"] is not None:
+        rec[25] = max(0, min(20, int(patch["sound"])))
+    if "symbol" in patch and patch["symbol"] is not None:
+        rec[26] = max(0, min(9, int(patch["symbol"])))
+    if "txdelay" in patch and patch["txdelay"] is not None:
+        rec[27] = max(10, min(100, int(patch["txdelay"])))
+    if "tx_level" in patch and patch["tx_level"] is not None:
+        rec[28] = max(0, min(2, int(patch["tx_level"])))
+    if "comment" in patch and patch["comment"] is not None:
+        cm = "".join(ch for ch in str(patch["comment"]) if 32 <= ord(ch) <= 126)[:40]
+        rec[29:69] = cm.encode("ascii").ljust(40, b"\x00")
+    if "ambiguity" in patch and patch["ambiguity"] is not None:
+        rec[69] = max(0, min(4, int(patch["ambiguity"])))
+    if "mic_e" in patch and patch["mic_e"] is not None:
+        rec[70] = max(0, min(7, int(patch["mic_e"])))
+    if "telemetry" in patch and patch["telemetry"] is not None:
+        rec[71] = 1 if patch["telemetry"] else 0
+    if "reply_on" in patch or "reply_delay" in patch:
+        r = rec[72]
+        if "reply_on" in patch and patch["reply_on"] is not None:
+            r = (r & ~1) | (1 if patch["reply_on"] else 0)
+        if "reply_delay" in patch and patch["reply_delay"] is not None:
+            r = (r & ~0x30) | ((max(0, min(3, int(patch["reply_delay"]))) & 3) << 4)
+        rec[72] = r
+    if "reply_to" in patch and patch["reply_to"] is not None:
+        rt = re.sub(r"[^A-Z0-9\-*]", "", str(patch["reply_to"]).strip().upper())[:9] or "*"
+        rec[73:82] = rt.encode("ascii").ljust(9, b"\x00")
+    if "reply_text" in patch and patch["reply_text"] is not None:
+        rx = "".join(ch for ch in str(patch["reply_text"]) if 32 <= ord(ch) <= 126)[:45]
+        rec[82:127] = rx.encode("ascii").ljust(45, b"\x00")
+    if "text_every" in patch and patch["text_every"] is not None:
+        rec[127] = max(0, min(3, int(patch["text_every"])))
+    if "retries" in patch and patch["retries"] is not None:
+        rec[128] = max(0, min(4, int(patch["retries"])))
+    if "smart_preset" in patch and patch["smart_preset"] is not None:
+        rec[130] = max(0, min(3, int(patch["smart_preset"])))
+
+
+def _make_demo_aprs() -> dict[str, Any]:
+    return {
+        "supported": True,
+        "aprs_mode": True,
+        "tracker": False,
+        "aprs_mute": True,
+        "region": 0,
+        "region_freq_mhz": 144.390,
+        "effective_freq_mhz": 144.390,
+        "unread": 1,
+        "cfg": {
+            "f5k": 0, "freq_mhz": 0.0, "beacon_mode": 5, "beacon_paused": False,
+            "power": 1, "path": 2, "custom_path": "", "digipeater": False,
+            "digi_mycall": False, "digi_wait_s": 0, "beacon_after_voice": False,
+            "ssid": 7, "fx25_tx": 16, "sound": 3, "symbol": 0, "txdelay": 30,
+            "tx_level": 1, "comment": "Hiram RT-950 Pro", "ambiguity": 0,
+            "mic_e": 0, "telemetry": False, "reply_on": False, "reply_delay": 0,
+            "reply_to": "*", "reply_text": "", "text_every": 0, "retries": 4,
+            "smart_preset": 0,
+        },
+        "heard": [
+            {"call": "W9DIG-1", "sym": "Digi", "sym_idx": 2, "sym_table": "/", "sym_code": "#", "ago_s": 18, "times": 14, "lat": 41.8924, "lon": -87.6340, "alt_m": 212, "via": "direct", "comment": "Downtown WIDE1-1 Fill-in Digi"},
+            {"call": "K9MBL-9", "sym": "Car", "sym_idx": 0, "sym_table": "/", "sym_code": ">", "ago_s": 47, "times": 5, "lat": 41.8412, "lon": -87.7105, "course": 272, "speed_kmh": 88, "alt_m": 185, "via": "W9DIG-1*", "comment": "I-55 Westbound"},
+            {"call": "N9WX-13", "sym": "WX", "sym_idx": 3, "sym_table": "/", "sym_code": "_", "ago_s": 135, "times": 9, "lat": 41.9481, "lon": -87.6553, "alt_m": 190, "via": "W9DIG-1*", "comment": "280/006g011t042r000p000h61b10182"},
+            {"call": "AB9HT-7", "sym": "HT", "sym_idx": 4, "sym_table": "/", "sym_code": "[", "ago_s": 240, "times": 2, "lat": 41.8150, "lon": -87.5902, "alt_m": 182, "via": "direct", "comment": "RT-950 Pro Hiram FX.25"},
+        ],
+        "msgs": [
+            {"in": True, "peer": "AB9HT-7", "text": "FB copy on 144.390 via FX.25! Welcome back APRS.", "ago_s": 95, "state": "unread", "state_code": 0, "tries": 0},
+            {"in": False, "peer": "AB9HT-7", "text": "Testing Hiram Console APRS desk from NQ6N-7", "ago_s": 210, "state": "acked", "state_code": 3, "tries": 1},
+            {"in": True, "peer": "K9MBL-9", "text": "Passing exit 282, 59 into W9DIG-1", "ago_s": 480, "state": "read", "state_code": 1, "tries": 0},
+        ],
+        "updated_at": int(time.time()),
+    }
 
 # Exact firmware band tables (in Hz) for 1-click direct band switching in Web Remote
 SSB_BANDS = [
@@ -1183,6 +1429,10 @@ class RadioBackend:
         self.last_usb_clock_sync: float = 0.0
         self.last_usb_clock_utc: int = 0
         self.cal_cache: dict[str, Any] = {}
+        self.aprs_cache: dict[str, Any] | None = None
+        self.aprs_cache_at: float = 0.0
+        self.aprs_watch: bool = False
+        self._demo_aprs: dict[str, Any] = _make_demo_aprs()
         self.cal_cache_at: float = 0.0
         self.pcm_accum: list[int] = []
         self._rx_raw_q: deque[bytes] = deque(maxlen=512)
@@ -1310,6 +1560,80 @@ class RadioBackend:
                     pass
             self.radio = None
             self.link = None
+
+    def poll_aprs_snapshot_locked(self) -> dict[str, Any]:
+        """Read full APRS state (SETTINGS aprs_mode/tracker, WHAT_APRS 138 B cfg, HEARD 0x52, MSGS 0x53)."""
+        if self.demo or self.link is None or self.fl is None:
+            self._demo_aprs["unread"] = sum(1 for m in self._demo_aprs["msgs"] if m.get("in") and m.get("state") == "unread")
+            self._demo_aprs["updated_at"] = int(time.time())
+            self.aprs_cache = self._demo_aprs
+            self.aprs_cache_at = time.monotonic()
+            return self._demo_aprs
+
+        s_rec = bytes(self.link.read(self.fl.SETTINGS, 0))
+        region = int(s_rec[SETTINGS_REGION_OFFSET]) if len(s_rec) > SETTINGS_REGION_OFFSET else 0
+        aprs_mode = bool(s_rec[SETTINGS_APRS_MODE_OFFSET]) if len(s_rec) > SETTINGS_APRS_MODE_OFFSET else False
+        aprs_mute = bool(s_rec[SETTINGS_APRS_MUTE_OFFSET]) if len(s_rec) > SETTINGS_APRS_MUTE_OFFSET else True
+        tracker = bool(s_rec[SETTINGS_TRACKER_OFFSET]) if len(s_rec) > SETTINGS_TRACKER_OFFSET else False
+        reg_mhz = APRS_REGION_FREQ_MHZ.get(region, 144.390)
+
+        a_rec = bytes(self.link.read(self.fl.APRS, 0))
+        cfg = _decode_aprs_cfg(a_rec)
+        eff_mhz = cfg.get("freq_mhz") or reg_mhz
+
+        heard: list[dict[str, Any]] = []
+        idx, total_h = 0, None
+        while total_h is None or idx < total_h:
+            r = self.link.ok(self.fl.HEARD, bytes([idx & 0xFF, 0, 0, 1]))
+            if not r:
+                break
+            total_h = r[0]
+            off = 1
+            if off >= len(r):
+                break
+            prev = idx
+            while off < len(r):
+                st, off = _parse_aprs_station(r, off)
+                heard.append(st)
+                idx += 1
+            if idx == prev:
+                break
+
+        msgs: list[dict[str, Any]] = []
+        mi, total_m = 0, None
+        while total_m is None or mi < total_m:
+            r = self.link.ok(self.fl.MSGS, struct.pack("<H", mi))
+            if len(r) < 2:
+                break
+            total_m = struct.unpack_from("<H", r, 0)[0]
+            off = 2
+            if off >= len(r):
+                break
+            prev = mi
+            while off < len(r):
+                m_item, off = _parse_aprs_message(r, off)
+                msgs.append(m_item)
+                mi += 1
+            if mi == prev:
+                break
+
+        snap = {
+            "supported": True,
+            "aprs_mode": aprs_mode,
+            "tracker": tracker,
+            "aprs_mute": aprs_mute,
+            "region": region,
+            "region_freq_mhz": reg_mhz,
+            "effective_freq_mhz": round(float(eff_mhz), 4),
+            "unread": sum(1 for m in msgs if m["in"] and m["state"] == "unread"),
+            "cfg": cfg,
+            "heard": heard,
+            "msgs": msgs,
+            "updated_at": int(time.time()),
+        }
+        self.aprs_cache = snap
+        self.aprs_cache_at = time.monotonic()
+        return snap
 
     def _recover_usb_baud_locked(self) -> bool:
         """Self-heal after LINK-11.1 drops UART_CPS back to 115200 on a framing glitch."""
@@ -2062,6 +2386,16 @@ class RadioBackend:
             "SatOptions": "Satellites",
             "HiramHub": "Hiram Hub",
             "HiramLab": "Hiram Lab",
+            "Aprs": "APRS",
+            "AprsSent": "APRS",
+            "AprsTraffic": "APRS",
+            "Map": "APRS",
+            "Msgs": "APRS",
+            "Compose": "APRS",
+            "QuickMsgs": "APRS",
+            "Contacts": "APRS",
+            "AutoReply": "APRS",
+            "SmartBeacon": "APRS",
             "rad950.scatter": "Scatter MS",
             "rad950.aux_tx": "Digital QSO",
             "rad950.doppler": "Iono Doppler",
@@ -2218,6 +2552,21 @@ class RadioBackend:
             self.last_saved_count = saved_now
         if self.session_auto_qsos:
             state["auto_qsos"] = self.session_auto_qsos[-20:]
+        # Throttled APRS snapshot (every ~2.5 s while viewing APRS; never during active HF TX)
+        any_tx_now = bool(
+            (state.get("rad950") or {}).get("tx")
+            or (state.get("cw") or {}).get("tx")
+            or (state.get("ssb") or {}).get("tx")
+            or self.voice_tx_active
+        )
+        want_aprs_poll = (screen_id in APRS_SCREEN_IDS or self.aprs_watch) and not any_tx_now
+        if want_aprs_poll and (self.aprs_cache is None or (time.monotonic() - self.aprs_cache_at) >= 2.5):
+            try:
+                self.poll_aprs_snapshot_locked()
+            except Exception:
+                pass
+        if self.aprs_cache is not None:
+            state["aprs"] = self.aprs_cache
         state["spotting"] = self.spots.status_dict()
         state["ui_lines"] = raw_lines[:18]
         if toast:
@@ -2312,9 +2661,18 @@ class RadioBackend:
                 if (first.startswith("screen ") or first.startswith("scr ")) and len(first.split()) > 1:
                     return first.split()[1].strip('"')
                 return ""
-            already_map = {"ssb": "rtssb", "cw": "rtcw", "rfi": "rfi", "hub": "HiramHub"}
+            already_map = {"ssb": "rtssb", "cw": "rtcw", "rfi": "rfi", "hub": "HiramHub", "lab": "HiramLab"}
+            cur_now = cur_screen()
+            if mode == "aprs" and cur_now in APRS_SCREEN_IDS:
+                self.aprs_watch = True
+                try:
+                    self.poll_aprs_snapshot_locked()
+                except Exception:
+                    pass
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "Already in APRS on radio", "aprs": self.aprs_cache}
+            self.aprs_watch = (mode == "aprs")
             want_scr = already_map.get(mode)
-            if want_scr and cur_screen().lower() == want_scr.lower():
+            if want_scr and cur_now.lower() == want_scr.lower():
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Already in {mode.upper()} on radio"}
             # Navigate cleanly back to HiramHub (stopping as soon as we arrive so we never bounce to Home)
             at_hub = False
@@ -4060,6 +4418,134 @@ class RadioBackend:
                 self.args.grid = dec["grid"][:6]
                 self.spots.set_identity(grid=dec["grid"][:6])
             return {"type": "ack", "ok": True, "cmd": cmd, "settings": dec, "message": "Radio settings saved to flash."}
+
+        if cmd in ("aprs_get", "aprs_refresh", "aprs_watch"):
+            if cmd == "aprs_watch":
+                self.aprs_watch = bool(msg.get("enabled", True))
+            snap = self.poll_aprs_snapshot_locked()
+            return {"type": "ack", "ok": True, "cmd": cmd, "aprs": snap}
+
+        if cmd == "aprs_beacon":
+            if not self.allow_tx and not self.flea_only:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "TX disabled (RX-only mode)."}
+            if self.demo:
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": "[DEMO] APRS position beacon sent."}
+            self.link.ok(self.fl.BEACON, b"")
+            return {"type": "ack", "ok": True, "cmd": cmd, "message": "APRS beacon queued on radio."}
+
+        if cmd == "aprs_msg_send":
+            if not self.allow_tx and not self.flea_only:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "TX disabled (RX-only mode)."}
+            to = re.sub(r"[^A-Z0-9\-]", "", str(msg.get("to") or "").strip().upper())[:9]
+            body = "".join(ch for ch in str(msg.get("text") or "").strip() if 32 <= ord(ch) <= 126 and ch not in "|~{")[:67]
+            if not to:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Destination callsign required (1-9 chars A-Z, 0-9, -)."}
+            if not body:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Message text required (1-67 printable chars, no | ~ {)."}
+            if self.demo:
+                self._demo_aprs["msgs"].insert(0, {"in": False, "peer": to, "text": body, "ago_s": 0, "state": "acked", "state_code": 3, "tries": 1})
+                snap = self.poll_aprs_snapshot_locked()
+                return {"type": "ack", "ok": True, "cmd": cmd, "queued_live": True, "aprs": snap, "message": f"[DEMO] Sent APRS message to {to}."}
+            to_b, body_b = to.encode("ascii"), body.encode("ascii")
+            r = self.link.ok(self.fl.MSG_SEND, bytes([len(to_b)]) + to_b + bytes([len(body_b)]) + body_b)
+            live_now = bool(r and r[0])
+            snap = self.poll_aprs_snapshot_locked()
+            note = "Transmitting now (APRS mode on)." if live_now else "Queued (enable APRS mode to transmit)."
+            return {"type": "ack", "ok": True, "cmd": cmd, "queued_live": live_now, "aprs": snap, "message": f"Message to {to}: {note}"}
+
+        if cmd == "aprs_msg_stop":
+            to = str(msg.get("to") or "").strip().upper()
+            body = str(msg.get("text") or "")
+            if not to or not body:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Missing to/text for aprs_msg_stop."}
+            if self.demo:
+                for m_item in self._demo_aprs["msgs"]:
+                    if not m_item["in"] and m_item["peer"].upper() == to and m_item["text"] == body:
+                        m_item["state"] = "cancelled"
+                        m_item["state_code"] = 7
+                        break
+                snap = self.poll_aprs_snapshot_locked()
+                return {"type": "ack", "ok": True, "cmd": cmd, "aprs": snap, "message": f"[DEMO] Stopped retrying message to {to}."}
+            to_b, body_b = to.encode("ascii"), body.encode("ascii")
+            self.link.ok(self.fl.MSG_STOP, bytes([len(to_b)]) + to_b + bytes([len(body_b)]) + body_b)
+            snap = self.poll_aprs_snapshot_locked()
+            return {"type": "ack", "ok": True, "cmd": cmd, "aprs": snap, "message": f"Stopped retrying message to {to}."}
+
+        if cmd == "aprs_msg_delete":
+            inbound = bool(msg.get("inbound") or msg.get("in"))
+            peer = str(msg.get("peer") or "").strip().upper()
+            body = str(msg.get("text") or "")
+            if not peer or not body:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Missing peer/text for aprs_msg_delete."}
+            if self.demo:
+                for i, m_item in enumerate(self._demo_aprs["msgs"]):
+                    if bool(m_item["in"]) == inbound and m_item["peer"].upper() == peer and m_item["text"] == body:
+                        self._demo_aprs["msgs"].pop(i)
+                        break
+                snap = self.poll_aprs_snapshot_locked()
+                return {"type": "ack", "ok": True, "cmd": cmd, "aprs": snap, "message": "Deleted APRS message."}
+            p_b, b_b = peer.encode("ascii"), body.encode("ascii")
+            self.link.ok(self.fl.MSG_DELETE, bytes([1 if inbound else 0, len(p_b)]) + p_b + bytes([len(b_b)]) + b_b)
+            snap = self.poll_aprs_snapshot_locked()
+            return {"type": "ack", "ok": True, "cmd": cmd, "aprs": snap, "message": "Deleted APRS message."}
+
+        if cmd == "aprs_msg_read":
+            peer = str(msg.get("peer") or "").strip().upper()[:9]
+            if self.demo:
+                cnt = 0
+                for m_item in self._demo_aprs["msgs"]:
+                    if m_item["in"] and m_item["state"] == "unread" and (not peer or m_item["peer"].upper() == peer):
+                        m_item["state"] = "read"
+                        m_item["state_code"] = 1
+                        cnt += 1
+                snap = self.poll_aprs_snapshot_locked()
+                return {"type": "ack", "ok": True, "cmd": cmd, "count": cnt, "aprs": snap, "message": f"Marked {cnt} message(s) read."}
+            p_b = peer.encode("ascii")
+            r = self.link.ok(self.fl.MSG_READ, bytes([len(p_b)]) + p_b)
+            cnt = int(r[0]) if r else 0
+            snap = self.poll_aprs_snapshot_locked()
+            return {"type": "ack", "ok": True, "cmd": cmd, "count": cnt, "aprs": snap, "message": f"Marked {cnt} message(s) read."}
+
+        if cmd == "aprs_cfg_set":
+            if self.demo:
+                if "aprs_mode" in msg:
+                    self._demo_aprs["aprs_mode"] = bool(msg["aprs_mode"])
+                    if self._demo_aprs["aprs_mode"]:
+                        self._demo_aprs["tracker"] = False
+                if "tracker" in msg:
+                    self._demo_aprs["tracker"] = bool(msg["tracker"])
+                    if self._demo_aprs["tracker"]:
+                        self._demo_aprs["aprs_mode"] = False
+                if "aprs_mute" in msg:
+                    self._demo_aprs["aprs_mute"] = bool(msg["aprs_mute"])
+                if isinstance(msg.get("cfg"), dict):
+                    self._demo_aprs["cfg"].update(msg["cfg"])
+                    fm = float(self._demo_aprs["cfg"].get("freq_mhz") or 0)
+                    self._demo_aprs["effective_freq_mhz"] = fm if fm > 0 else self._demo_aprs["region_freq_mhz"]
+                snap = self.poll_aprs_snapshot_locked()
+                return {"type": "ack", "ok": True, "cmd": cmd, "aprs": snap, "message": "[DEMO] APRS settings saved."}
+            if any(k in msg for k in ("aprs_mode", "tracker", "aprs_mute")):
+                s_rec = bytearray(self.link.read(self.fl.SETTINGS, 0))
+                if len(s_rec) > SETTINGS_TRACKER_OFFSET:
+                    if "aprs_mode" in msg and msg["aprs_mode"] is not None:
+                        on = bool(msg["aprs_mode"])
+                        s_rec[SETTINGS_APRS_MODE_OFFSET] = 1 if on else 0
+                        if on:
+                            s_rec[SETTINGS_TRACKER_OFFSET] = 0
+                    if "tracker" in msg and msg["tracker"] is not None:
+                        tr = bool(msg["tracker"])
+                        s_rec[SETTINGS_TRACKER_OFFSET] = 1 if tr else 0
+                        if tr:
+                            s_rec[SETTINGS_APRS_MODE_OFFSET] = 0
+                    if "aprs_mute" in msg and msg["aprs_mute"] is not None:
+                        s_rec[SETTINGS_APRS_MUTE_OFFSET] = 1 if msg["aprs_mute"] else 0
+                    self.link.write(self.fl.SETTINGS, 0, bytes(s_rec))
+            if isinstance(msg.get("cfg"), dict) and msg["cfg"]:
+                a_rec = bytearray(self.link.read(self.fl.APRS, 0))
+                _patch_aprs_cfg(a_rec, msg["cfg"])
+                self.link.write(self.fl.APRS, 0, bytes(a_rec))
+            snap = self.poll_aprs_snapshot_locked()
+            return {"type": "ack", "ok": True, "cmd": cmd, "aprs": snap, "message": "APRS configuration saved to radio."}
 
         if cmd == "rad950_pwr":
             raw_pwr = max(0, min(2, int(msg.get("power") or 0)))

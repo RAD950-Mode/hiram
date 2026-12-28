@@ -334,7 +334,9 @@ impl App {
                 Screen::Probe(p) => if p.count { Mode::Counter } else { Mode::Tone },
                 Screen::Hf(_) | Screen::Crossband(_) | Screen::Sat(_) if self.low_power() => continue, // PWR-24.4 (ferrite#133)
                 #[cfg(feature = "flavour-hiram")]
-                Screen::Phased(_) | Screen::Rad950(_) | Screen::Rtcw(_) | Screen::Rtssb(_) | Screen::Rfi(_) if self.low_power() => continue,
+                Screen::Phased(_) | Screen::Rad950(_) | Screen::Rtcw(_) | Screen::Rtssb(_) if self.low_power() => continue,
+                #[cfg(feature = "hiram-exp")]
+                Screen::Rfi(_) if self.low_power() => continue,
                 Screen::Hf(_) => Mode::Hf,
                 #[cfg(feature = "flavour-hiram")]
                 Screen::Phased(_) => Mode::Hf,
@@ -345,7 +347,7 @@ impl App {
                 Screen::Rtcw(_) => Mode::Rtcw,
                 #[cfg(feature = "flavour-hiram")]
                 Screen::Rtssb(_) => Mode::Rtssb,
-                #[cfg(feature = "flavour-hiram")]
+                #[cfg(feature = "hiram-exp")]
                 Screen::Rfi(_) => Mode::Rfi,
                 // ACARS-11: receive only; not in Low Power Mode (PWR-24.4: the capture runs throughout)
                 Screen::Acars(_) if self.low_power() => continue,
@@ -530,8 +532,10 @@ impl App {
             Mode::Rtcw => self.rtcw_start(),
             #[cfg(feature = "flavour-hiram")]
             Mode::Rtssb => self.rtssb_start(),
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(feature = "hiram-exp")]
             Mode::Rfi => self.rfi_start(),
+            #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-exp")))]
+            Mode::Rfi => {}
             Mode::Acars => {
                 // ACARS-3.2: one of your own isn't known until the store is read (the next turn); it goes then
                 let f = self.acars_freq();
@@ -582,8 +586,10 @@ impl App {
             Mode::Rtcw => self.rtcw_stop(),
             #[cfg(feature = "flavour-hiram")]
             Mode::Rtssb => self.rtssb_stop(),
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(feature = "hiram-exp")]
             Mode::Rfi => self.rfi_stop(),
+            #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-exp")))]
+            Mode::Rfi => {}
             Mode::Acars => {
                 self.radio.acars_sent = 0;
                 self.radio.acars_scan = None; // ACARS-12: a scan ends with the screen

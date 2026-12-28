@@ -37,7 +37,7 @@ case "$1" in
     tx-bench) name=ferrite-txbench build="fw --features tx-bench" ;; # tx + bench, Dry TX on at power-on
     reader) name=ferrite-reader build="fw-reader" elf=ferrite-reader ;;
     restorer) name=ferrite-restorer build="fw-restorer" elf=ferrite-restorer ;; # Back to stock without Ferrite (BACKUP-13)
-    *) echo "usage: $0 [bringup | tx | tx-bench | reader | restorer] [clock-24 | clock-48 | clock-96 | clock-144 | clock-192 | clock-240 | bench-extra | xl | hiram]" >&2; exit 2 ;;
+    *) echo "usage: $0 [bringup | tx | tx-bench | reader | restorer] [clock-24 | clock-48 | clock-96 | clock-144 | clock-192 | clock-240 | bench-extra | xl | hiram | hiram-exp | hiram-sat]" >&2; exit 2 ;;
 esac
 [ $# -gt 0 ] && shift # the variants after the build (POSIX sh: CI runs it under dash)
 for v in "$@"; do
@@ -52,9 +52,13 @@ case "$v" in
         name="ferrite-xl${name#ferrite}" xl=1
         case "$build" in *--features*) build="$build,ui-rt950xl" ;; *) build="$build --features ui-rt950xl" ;; esac ;;
     hiram)
-        # Hiram flavour: experimental & HF weak-signal/CW/SSB profile on the RT-950 Pro (target/ferrite-hiram-tx.btf and .ffw)
+        # Hiram flavour: HF weak-signal/CW/SSB/FT8/WSPR/Scatter/Satellites + full APRS on RT-950 Pro
         name="ferrite-hiram${name#ferrite}" hiram=1
         case "$build" in *--features*) build="$build,flavour-hiram" ;; *) build="$build --features flavour-hiram" ;; esac ;;
+    hiram-exp)
+        # Hiram experimental variant: drops APRS to include RAD950 (urad950), Hiram Lab, and RFI Hunter
+        name="ferrite-hiram-exp${name#ferrite}" hiram=1
+        case "$build" in *--features*) build="$build,hiram-exp" ;; *) build="$build --features hiram-exp" ;; esac ;;
     hiram-sat)
         # HIRAM-SAT flight build: boots straight into HIRAM-SAT mode with terrestrial-only UI cleared for experiments
         name="ferrite-hiramsat${name#ferrite}" hiram=1
@@ -121,7 +125,7 @@ if [ "$elf" = ferrite ]; then
         cargo run -q -p ferrite-sim --bin ferrite-mkparts -- --build "$bid" "target/parts/$name" > /dev/null
     fi
     ver=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-    kind=${name#ferrite}; kind=${kind#-xl}; kind=${kind#-hiram}; kind=${kind#-}
+    kind=${name#ferrite}; kind=${kind#-xl}; kind=${kind#-hiram-exp}; kind=${kind#-hiram}; kind=${kind#-}
     if [ -n "${xl:-}" ]; then
         # UPD-37: a flavour is its own format 2 file, its entry naming the flavour (ui xl); the standard file stays
         # as every Console reads it

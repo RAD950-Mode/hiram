@@ -48,7 +48,10 @@ const ITEMS: [HubItem; TILES] = [
     HubItem { key: b'8', name: b"Doppler",   sub: b"WWV / SID",    accent: BLUE },
     HubItem { key: b'9', name: b"Sats",      sub: b"FM / SSB / CW", accent: GREEN },
     HubItem { key: b'*', name: b"Phased",    sub: b"Array Node",   accent: BLUE },
+    #[cfg(feature = "hiram-exp")]
     HubItem { key: b'#', name: b"RAD950",    sub: b"Mesh QSO",     accent: AMBER },
+    #[cfg(not(feature = "hiram-exp"))]
+    HubItem { key: b'#', name: b"APRS",      sub: b"Packet / Msg", accent: GREEN },
     HubItem { key: b'0', name: b"FM & Menu", sub: b"Std Ferrite",  accent: SUB },
 ];
 
@@ -141,10 +144,16 @@ impl View for HiramHubScr {
                 app.screen = Screen::HiramHub(self);
             }
             Key::Side(2) => {
+                #[cfg(feature = "hiram-exp")]
                 app.open(Dest::HiramLab);
+                #[cfg(not(feature = "hiram-exp"))]
+                app.open(Dest::AprsMessages);
             }
             Key::VfoMem => {
+                #[cfg(feature = "hiram-exp")]
                 app.open(Dest::RfiHunter);
+                #[cfg(not(feature = "hiram-exp"))]
+                app.open(Dest::AprsHeard);
             }
             Key::Slot => {
                 app.open(Dest::HiramSat);
@@ -243,7 +252,14 @@ impl View for HiramHubScr {
         if self.help != 0 {
             crate::hints!(LR "Page", "OK" "Next", "BACK" "Hub")
         } else {
-            crate::hints!("1-9" "Open", "SIDE1" "Help", "SIDE2" "Lab")
+            #[cfg(feature = "hiram-exp")]
+            {
+                crate::hints!("1-9" "Open", "SIDE1" "Help", "SIDE2" "Lab")
+            }
+            #[cfg(not(feature = "hiram-exp"))]
+            {
+                crate::hints!("1-9" "Open", "SIDE1" "Help", "#" "APRS")
+            }
         }
     }
 }
@@ -416,7 +432,12 @@ fn launch_tile(app: &mut App, tile: u8) {
         7 => launch_rad950(app, 0, PAGE_DOPPLER, true),  // Iono Doppler / SID
         8 => app.open(Dest::Satellites),
         9 => app.open(Dest::Phased),
-        10 => launch_rad950(app, 0, PAGE_OPERATE, false), // RAD950
+        10 => {
+            #[cfg(feature = "hiram-exp")]
+            launch_rad950(app, 0, PAGE_OPERATE, false); // RAD950
+            #[cfg(not(feature = "hiram-exp"))]
+            app.open(Dest::AprsHeard);
+        }
         _ => app.open_screen(Screen::Home),               // Standard Ferrite Home
     }
 }
@@ -425,12 +446,15 @@ fn launch_tile(app: &mut App, tile: u8) {
 /// When `direct_sub` is true, sets `Rad950Scr.sub = 1` so `EXIT` returns straight to `Hiram Hub`.
 fn launch_rad950(app: &mut App, mode: u8, page: u8, direct_sub: bool) {
     if let Some(h) = app.rad950_host_mut() {
-        h.engine.stop_session();
-        h.clear_tx60();
+        #[cfg(feature = "hiram-exp")]
+        {
+            h.engine.stop_session();
+            h.clear_tx60();
+            h.target_peer = None;
+        }
         h.ft8.stop();
         h.wspr.stop();
         h.stop_scatter_tx();
-        h.target_peer = None;
         h.doppler_active = page == PAGE_DOPPLER;
         if page == PAGE_DOPPLER {
             h.doppler_live_dhz = 0;

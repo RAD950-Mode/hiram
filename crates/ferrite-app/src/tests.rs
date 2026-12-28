@@ -1207,7 +1207,7 @@ mod remote_edges;
 mod aprs_text;
 /// Satellite mode's radio commands, alarm and mark (chapter 28a).
 mod sat;
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 mod rad950;
 /// ACARS's screen (chapter 27b, on trial).
 mod acars;

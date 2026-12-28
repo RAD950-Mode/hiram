@@ -5,9 +5,11 @@
 
 use crate::msg::DecoderKind;
 use core::mem::ManuallyDrop;
-#[cfg(not(target_os = "none"))]
+#[cfg(any(not(target_os = "none"), not(feature = "hiram-exp")))]
 use uafsk::Demodulator as Afsk;
+#[cfg(feature = "hiram-exp")]
 use urad950::Receiver as Rad950;
+#[cfg(feature = "hiram-exp")]
 use urad950::CompactReceiver60 as Rad950_60;
 use uft8::{
     Bpsk31Receiver, FmHellReceiver, Ft4Receiver, Ft8Receiver, Jt4Receiver, RttyReceiver,
@@ -20,7 +22,7 @@ use urtcw::CwMeter;
 /// Audio rate the DSP task feeds the decoders.
 pub const RATE_HZ: u32 = 24_000;
 
-/// RAM the slot may take: holds RAD950-60 dual-phase Layout B (`21,864 B`) alongside FT8/WSPR/APRS/POCSAG.
+/// RAM the slot may take: holds FT8/WSPR/Scatter/APRS (and RAD950-60 in `hiram-exp`).
 pub const BUDGET: usize = 22 * 1024;
 
 /// Symmetric half-Blackman window for 128-pt CW Skimmer FFT (`Q15: 0..32767`, 130 B in fast flash).
@@ -837,9 +839,11 @@ struct CwSlot {
 
 union DecoderInner {
     off: (),
-    #[cfg(not(target_os = "none"))]
+    #[cfg(any(not(target_os = "none"), not(feature = "hiram-exp")))]
     afsk: ManuallyDrop<Afsk>,
+    #[cfg(feature = "hiram-exp")]
     rad950: ManuallyDrop<Rad950>,
+    #[cfg(feature = "hiram-exp")]
     rad950_60: ManuallyDrop<Rad950_60>,
     ft8: ManuallyDrop<Ft8Receiver>,
     wspr: ManuallyDrop<WsprReceiver>,
@@ -917,16 +921,19 @@ impl Decoder {
         d
     }
 
+    #[cfg(feature = "hiram-exp")]
     pub fn rad950() -> Self {
         let mut d = Self::off();
         d.switch(DecoderKind::Rad950);
         d
     }
 
-    #[cfg(not(target_os = "none"))]
+    #[cfg(any(not(target_os = "none"), not(feature = "hiram-exp")))]
     #[inline(never)]
     unsafe fn init_afsk(dst: *mut ManuallyDrop<Afsk>) {
-        dst.write(ManuallyDrop::new(Afsk::new(uafsk::fsk::Config::new(RATE_HZ))));
+        // SAFE-8.3: initialize in-place so the ~3.5 KB `uafsk::Demodulator` never lives on the DSP interrupt stack.
+        let slot = unsafe { &mut *(dst as *mut core::mem::MaybeUninit<Afsk>) };
+        Afsk::init(slot, uafsk::fsk::Config::new(RATE_HZ));
     }
 
     #[cfg(not(target_os = "none"))]
@@ -941,29 +948,33 @@ impl Decoder {
         self.kind = DecoderKind::Off;
         match kind {
             DecoderKind::Off => {}
-            #[cfg(not(target_os = "none"))]
+            #[cfg(any(not(target_os = "none"), not(feature = "hiram-exp")))]
             DecoderKind::Afsk => {
                 unsafe {
                     Self::init_afsk(core::ptr::addr_of_mut!(self.inner.afsk));
                 }
                 self.kind = DecoderKind::Afsk;
             }
-            #[cfg(target_os = "none")]
+            #[cfg(all(target_os = "none", feature = "hiram-exp"))]
             DecoderKind::Afsk => {}
             #[cfg(not(target_os = "none"))]
             DecoderKind::Dsc => {}
+            #[cfg(feature = "hiram-exp")]
             DecoderKind::Rad950 => {
                 unsafe {
                     Rad950::init_in_place(core::ptr::addr_of_mut!(self.inner.rad950) as *mut Rad950);
                 }
                 self.kind = DecoderKind::Rad950;
             }
+            #[cfg(feature = "hiram-exp")]
             DecoderKind::Rad950_60 => {
                 unsafe {
                     Rad950_60::init_in_place(core::ptr::addr_of_mut!(self.inner.rad950_60) as *mut Rad950_60);
                 }
                 self.kind = DecoderKind::Rad950_60;
             }
+            #[cfg(not(feature = "hiram-exp"))]
+            DecoderKind::Rad950 | DecoderKind::Rad950_60 => {}
             DecoderKind::Ft8 => {
                 unsafe {
                     Ft8Receiver::init_in_place(core::ptr::addr_of_mut!(self.inner.ft8) as *mut Ft8Receiver);
@@ -1099,6 +1110,7 @@ impl Decoder {
     }
 
     /// Diagnostic snapshot of the active RAD950 receiver: `(symbols, active_tracks, acquired)`.
+    #[cfg(feature = "hiram-exp")]
     pub fn rad950_diag(&self) -> (u16, u8, bool) {
         if self.kind == DecoderKind::Rad950 {
             let d = unsafe { &*self.inner.rad950 };
@@ -1128,15 +1140,17 @@ impl Decoder {
         }
     }
 
-    /// Take the latest 24-bin packed 4-bit panafall column (RAD950 200 ms or RTCW CW 100 ms cadence).
+    /// Take the latest 24-bin packed 4-bit panafall column (RAD950/FT8/WSPR/Scatter/CW cadence).
     pub fn rad950_take_wf(&mut self) -> Option<[u8; 12]> {
+        #[cfg(feature = "hiram-exp")]
         if self.kind == DecoderKind::Rad950 {
             let d = unsafe { &mut *self.inner.rad950 };
-            d.take_wf_col()
+            return d.take_wf_col();
         } else if self.kind == DecoderKind::Rad950_60 {
             let d = unsafe { &mut *self.inner.rad950_60 };
-            d.take_waterfall_col()
-        } else if self.kind == DecoderKind::Ft8 {
+            return d.take_waterfall_col();
+        }
+        if self.kind == DecoderKind::Ft8 {
             let d = unsafe { &mut *self.inner.ft8 };
             d.take_wf_col()
         } else if self.kind == DecoderKind::Wspr {
@@ -1157,6 +1171,7 @@ impl Decoder {
 
     /// Finish the current RAD950 slot (or 60 s minute), write decoded frames to `out`, optionally export the best
     /// failed-CRC soft candidate for Cooperative RX, and reset for the next slot.
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     pub fn rad950_finish_with_soft(
         &mut self,
@@ -1166,6 +1181,7 @@ impl Decoder {
         self.rad950_finish_with_stats(out, soft).0
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn rad950_finish_15s(
         &mut self,
@@ -1178,6 +1194,7 @@ impl Decoder {
         n
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn rad950_finish_60s(
         &mut self,
@@ -1189,6 +1206,7 @@ impl Decoder {
         stats
     }
 
+    #[cfg(feature = "hiram-exp")]
     pub fn rad950_finish_with_stats(
         &mut self,
         out: &mut [urad950::Decoded; urad950::MAX_DECODED],
@@ -1205,6 +1223,7 @@ impl Decoder {
     }
 
     /// Reset the RAD950 receiver for a fresh RX slot/minute without running LDPC decode (used after a TX slot).
+    #[cfg(feature = "hiram-exp")]
     pub fn rad950_reset(&mut self) {
         if self.kind == DecoderKind::Rad950 {
             unsafe { (*self.inner.rad950).reset() };
@@ -1214,6 +1233,7 @@ impl Decoder {
     }
 
     /// Advance `RAD950-60` to the next 10-second sub-burst inside the active 60 s RX minute.
+    #[cfg(feature = "hiram-exp")]
     pub fn rad950_start_subslot(&mut self) {
         if self.kind == DecoderKind::Rad950_60 {
             unsafe { (*self.inner.rad950_60).start_subslot() };
@@ -1221,6 +1241,7 @@ impl Decoder {
     }
 
     /// Finish the current 10 s RAD950 UTC slot, write decoded frames to `out`, and reset for the next slot.
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     pub fn rad950_finish(&mut self, out: &mut [urad950::Decoded; urad950::MAX_DECODED]) -> usize {
         self.rad950_finish_with_soft(out, None)
@@ -1397,11 +1418,11 @@ impl Decoder {
 
     /// The AFSK demodulator's carrier detect: 1200-baud data heard now (APRS-56.4); false for the others.
     pub fn busy(&self) -> bool {
-        #[cfg(not(target_os = "none"))]
+        #[cfg(any(not(target_os = "none"), not(feature = "hiram-exp")))]
         {
             self.kind == DecoderKind::Afsk && unsafe { (*self.inner.afsk).busy() }
         }
-        #[cfg(target_os = "none")]
+        #[cfg(all(target_os = "none", feature = "hiram-exp"))]
         {
             false
         }
@@ -1412,14 +1433,18 @@ impl Decoder {
     pub fn push(&mut self, block: &[i16], mut found: impl FnMut(Found)) {
         match self.kind {
             DecoderKind::Off => {}
-            #[cfg(not(target_os = "none"))]
+            #[cfg(any(not(target_os = "none"), not(feature = "hiram-exp")))]
             DecoderKind::Afsk => push_afsk(unsafe { &mut *self.inner.afsk }, block, &mut found),
-            #[cfg(target_os = "none")]
+            #[cfg(all(target_os = "none", feature = "hiram-exp"))]
             DecoderKind::Afsk => {}
             #[cfg(not(target_os = "none"))]
             DecoderKind::Dsc => {}
+            #[cfg(feature = "hiram-exp")]
             DecoderKind::Rad950 => unsafe { (*self.inner.rad950).push_samples(block) },
+            #[cfg(feature = "hiram-exp")]
             DecoderKind::Rad950_60 => unsafe { (*self.inner.rad950_60).push_samples(block) },
+            #[cfg(not(feature = "hiram-exp"))]
+            DecoderKind::Rad950 | DecoderKind::Rad950_60 => {}
             DecoderKind::Ft8 => unsafe { (*self.inner.ft8).push_samples(block) },
             DecoderKind::Wspr => unsafe { (*self.inner.wspr).push_24k(block) },
             DecoderKind::ToneCal => unsafe { (*self.inner.tone_cal).push_samples(block) },
@@ -1481,7 +1506,7 @@ fn push_cw<F: FnMut(Found)>(d: &mut CwSlot, block: &[i16], found: &mut F) {
     }
 }
 
-#[cfg(not(target_os = "none"))]
+#[cfg(any(not(target_os = "none"), not(feature = "hiram-exp")))]
 #[inline(never)]
 fn push_afsk<F: FnMut(Found)>(d: &mut Afsk, block: &[i16], found: &mut F) {
     block.iter().for_each(|&x| d.push(x, |f| found(Found::Frame(f))));

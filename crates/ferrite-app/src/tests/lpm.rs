@@ -280,6 +280,7 @@ fn settings_lpm_offset_stable() {
     s_call.save(&mut bc);
     let call_diffs: std::vec::Vec<usize> = (0..b0.0.len()).filter(|&i| b0.0[i] != bc.0[i]).collect();
     assert_eq!(call_diffs, [0, 1, 2, 3]);
+    assert_eq!(diff_of(|s| s.region = 1), [71]);
     assert_eq!(diff_of(|s| s.tz = 5), [74]);
     assert_eq!(diff_of(|s| s.clock = 1), [75]);
     assert_eq!(diff_of(|s| s.clock_gps = !s.clock_gps), [76]);
@@ -288,12 +289,15 @@ fn settings_lpm_offset_stable() {
     assert_eq!(diff_of(|s| s.fixed_on = !s.fixed_on), [253]);
     assert_eq!(diff_of(|s| s.fixed.lat = 0x12345678), [254, 255, 256, 257]);
     assert_eq!(diff_of(|s| s.fixed.lon = 0x12345678), [258, 259, 260, 261]);
+    assert_eq!(diff_of(|s| s.aprs_mode = !s.aprs_mode), [304]);
     assert_eq!(diff_of(|s| s.lpm = 1), [306]);
     assert_eq!(diff_of(|s| s.backlight = 1), [338]);
     assert_eq!(diff_of(|s| s.gps = 1), [372]);
     assert_eq!(diff_of(|s| s.key_beep = !s.key_beep), [386]);
     assert_eq!(diff_of(|s| s.alert_tones = !s.alert_tones), [388]);
     assert_eq!(diff_of(|s| s.brightness = 5), [393]);
+    assert_eq!(diff_of(|s| s.aprs_mute = !s.aprs_mute), [411]);
+    assert_eq!(diff_of(|s| s.tracker = !s.tracker), [418]);
 }
 
 #[test]

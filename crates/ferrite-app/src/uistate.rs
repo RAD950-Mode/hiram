@@ -721,6 +721,7 @@ fn hiram_body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
     match app.screen {
         Screen::Sat(s) => sat_lines(app, cx, &s, d),
         Screen::Rad950(s) => rad950_lines(app, s, d),
+        #[cfg(feature = "hiram-exp")]
         Screen::Rfi(_) => {
             if let Some(h) = app.rfi_host() {
                 if let Some(l) = d.ln() {
@@ -823,6 +824,7 @@ fn hiram_body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 kn(l, "sel", h.sel as u32);
             }
         }
+        #[cfg(feature = "hiram-exp")]
         Screen::HiramLab(s) => {
             if let Some(l) = d.ln() {
                 l.push(b"hiram_lab");
@@ -1038,12 +1040,12 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         #[cfg(feature = "flavour-hiram")]
         Screen::Sat(_)
         | Screen::Rad950(_)
-        | Screen::Rfi(_)
         | Screen::Rtcw(_)
         | Screen::Rtssb(_)
         | Screen::HiramHub(_)
-        | Screen::HiramLab(_)
         | Screen::HiramSat(_) => hiram_body(app, cx, d),
+        #[cfg(feature = "hiram-exp")]
+        Screen::Rfi(_) | Screen::HiramLab(_) => hiram_body(app, cx, d),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Sstv(s) => sstv_lines(app, cx, &s, d),
         #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
@@ -1196,7 +1198,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 help(d, b"summary", note.as_bytes());
             }
         }
-        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+        #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
         Screen::Compose(c) => {
             if let Some(l) = d.ln() {
                 let (to, count, text, field) = c.shown(app, cx.store);
@@ -1263,7 +1265,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         Screen::Msgs(s) => chat_lines(app, cx, &s, d),
         // APRS-59.8: the Traffic page's rows on the page, as the screen says them, uncut:
         // `traffic "VE7GPL-1 > TEST" "\"6\"" "4 min"`, with ` sel` on the selected one
-        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+        #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
         Screen::AprsTraffic(st) => {
             let data = cx.store.data();
             let t = data.traffic();
@@ -1300,7 +1302,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
             }
         }
         // APRS-53: the Sent page's rows on the page: `row 0 "4 min ago" "by VE3RSB-1"`, `grey` when not heard back
-        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+        #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
         Screen::AprsSent(st) => {
             let data = cx.store.data();
             st.cur.rows(data.beacons_sent(), screens::lists::ROWS2, &|_| true, |_, i| {
@@ -1999,7 +2001,7 @@ pub fn id(s: Screen) -> &'static str {
         Screen::Rad950(s) => screens::rad950::page_id(&s),
         #[cfg(feature = "flavour-hiram")]
         Screen::Rtcw(_) => "rtcw",
-        #[cfg(feature = "flavour-hiram")]
+        #[cfg(feature = "hiram-exp")]
         Screen::Rfi(_) => "rfi",
         #[cfg(feature = "flavour-hiram")]
         Screen::Phased(_) => "Phased",
@@ -2007,7 +2009,7 @@ pub fn id(s: Screen) -> &'static str {
         Screen::Rtssb(_) => "rtssb",
         #[cfg(feature = "flavour-hiram")]
         Screen::HiramHub(_) => "HiramHub",
-        #[cfg(feature = "flavour-hiram")]
+        #[cfg(feature = "hiram-exp")]
         Screen::HiramLab(_) => "HiramLab",
         #[cfg(feature = "flavour-hiram")]
         Screen::HiramSat(_) => "HiramSat",

@@ -7,6 +7,7 @@ use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
 use crate::keys::{KeyEvent, Press};
+#[cfg(feature = "hiram-exp")]
 use crate::rad950_chat::{ChatDelivery, ChatDraft, ChatEndReason, ChatPhase};
 use crate::rad950::{
     band_label, field_letters, AutoAnswer, ClockSource, CoopLink, CoopRxMode, GridSource, SavedContact, Rad950Store,
@@ -16,8 +17,11 @@ use crate::{App, Screen};
 use ferrite_core::freq::Freq10;
 use ferrite_core::keys::Key;
 use ferrite_core::msg::{LiveAll, ModeLive, RadioCmd};
+#[cfg(feature = "hiram-exp")]
 use ferrite_core::rad950::urad950::frame::decode_grid4;
+#[cfg(feature = "hiram-exp")]
 use ferrite_core::rad950::urad950::Callsign;
+#[cfg(feature = "hiram-exp")]
 use ferrite_core::rad950::{ActivityRow, OpMode, MAX_PEERS};
 use ferrite_ui::assets::*;
 use ferrite_ui::gfx::*;
@@ -49,7 +53,10 @@ pub const PAGE_SCATTER: u8 = 19;
 
 const OPERATE_ROWS: usize = 3;
 const LOG_ROWS: usize = 6;
+#[cfg(feature = "hiram-exp")]
 const SETUP_ROWS: usize = 18;
+#[cfg(not(feature = "hiram-exp"))]
+const SETUP_ROWS: usize = 11;
 const SETUP_VISIBLE: usize = 8;
 const TOP_Y: i32 = w::SBAR_H;
 /// Primary RAD950 band calling dials in ascending frequency order (`17m`, `15m`, `12m`, `10m`)
@@ -74,6 +81,7 @@ fn step_rad950_band(app: &mut App, delta: i32) {
     if delta == 0 {
         return;
     }
+    #[cfg(feature = "hiram-exp")]
     if app.rad950_host().is_some_and(|h| h.chat.is_open()) {
         app.show_toast(b"Chat active", b"End chat before QSY", false);
         return;
@@ -149,41 +157,68 @@ fn step_rad950_band(app: &mut App, delta: i32) {
 }
 
 fn cycle_hf_mode(app: &mut App) {
+    #[allow(unused_assignments)]
     let mut need_retune = false;
     let label: &'static [u8] = if let Some(h) = app.rad950_host_mut() {
-        h.engine.stop_session();
-        h.clear_tx60();
+        #[cfg(feature = "hiram-exp")]
+        {
+            h.engine.stop_session();
+            h.clear_tx60();
+            h.target_peer = None;
+        }
         h.ft8.stop();
         h.ft8.row_count = 0;
         h.ft8.last_slot = u32::MAX;
         h.ft8.finish_sent_slot = u32::MAX;
         h.wspr.stop();
         h.wspr.row_count = 0;
-        h.target_peer = None;
-        if !h.ft8_mode && !h.wspr_mode && !h.profile.mode60 {
-            h.profile.mode60 = true;
-            b"60s Weak-Sig"
-        } else if !h.ft8_mode && !h.wspr_mode && h.profile.mode60 {
-            h.profile.mode60 = false;
-            h.ft8_mode = true;
-            h.ft8.js8_mode = false;
-            need_retune = true;
-            b"FT8 (15s GFSK)"
-        } else if h.ft8_mode && !h.ft8.js8_mode {
-            h.ft8.js8_mode = true;
-            need_retune = true;
-            b"JS8 (15s Chat)"
-        } else if h.ft8_mode {
-            h.ft8_mode = false;
-            h.ft8.js8_mode = false;
-            h.wspr_mode = true;
-            need_retune = true;
-            b"WSPR (2m 4-FSK)"
-        } else {
-            h.wspr_mode = false;
-            h.profile.mode60 = false;
-            need_retune = true;
-            b"10s RAD950"
+        #[cfg(feature = "hiram-exp")]
+        {
+            if !h.ft8_mode && !h.wspr_mode && !h.profile.mode60 {
+                h.profile.mode60 = true;
+                b"60s Weak-Sig"
+            } else if !h.ft8_mode && !h.wspr_mode && h.profile.mode60 {
+                h.profile.mode60 = false;
+                h.ft8_mode = true;
+                h.ft8.js8_mode = false;
+                need_retune = true;
+                b"FT8 (15s GFSK)"
+            } else if h.ft8_mode && !h.ft8.js8_mode {
+                h.ft8.js8_mode = true;
+                need_retune = true;
+                b"JS8 (15s Chat)"
+            } else if h.ft8_mode {
+                h.ft8_mode = false;
+                h.ft8.js8_mode = false;
+                h.wspr_mode = true;
+                need_retune = true;
+                b"WSPR (2m 4-FSK)"
+            } else {
+                h.wspr_mode = false;
+                h.profile.mode60 = false;
+                need_retune = true;
+                b"10s RAD950"
+            }
+        }
+        #[cfg(not(feature = "hiram-exp"))]
+        {
+            if h.ft8_mode && !h.ft8.js8_mode {
+                h.ft8.js8_mode = true;
+                need_retune = true;
+                b"JS8 (15s Chat)"
+            } else if h.ft8_mode {
+                h.ft8_mode = false;
+                h.ft8.js8_mode = false;
+                h.wspr_mode = true;
+                need_retune = true;
+                b"WSPR (2m 4-FSK)"
+            } else {
+                h.wspr_mode = false;
+                h.ft8_mode = true;
+                h.ft8.js8_mode = false;
+                need_retune = true;
+                b"FT8 (15s GFSK)"
+            }
         }
     } else {
         return;
@@ -592,6 +627,7 @@ fn draw_mon_flag(lcd: &mut impl Panel, x: i32, y: i32) {
 /// - Unworked New Grid (all-time): gold 4-point star
 /// - Unworked New Band Grid: cyan plus/target icon
 /// - Normal unworked: subtle hollow square
+#[cfg(feature = "hiram-exp")]
 fn draw_peer_icon(
     lcd: &mut impl Panel,
     x: i32,
@@ -659,6 +695,7 @@ fn push_khz3<const N: usize>(b: &mut Buf<N>, dial: Freq10) {
     let _ = uwrite!(b, "{}", khz_i);
 }
 
+#[cfg(feature = "hiram-exp")]
 fn empty_row() -> ActivityRow {
     ActivityRow {
         peer: Callsign::from_raw(0).unwrap(),
@@ -672,6 +709,7 @@ fn empty_row() -> ActivityRow {
     }
 }
 
+#[cfg(feature = "hiram-exp")]
 fn plain_qso_action(
     mode: OpMode,
     owed: Option<bool>,
@@ -786,13 +824,20 @@ impl View for Rad950Scr {
             PAGE_STATS => self.key_stats(app, e.key),
             PAGE_GRIDS_OVERVIEW => self.key_grids_overview(app, e.key),
             PAGE_GRIDS_FIELD => self.key_grids_field(app, e.key),
+            #[cfg(feature = "hiram-exp")]
             PAGE_CHAT => self.key_chat(app, e.key),
+            #[cfg(feature = "hiram-exp")]
             PAGE_CHAT_REPLY => self.key_chat_reply(app, e.key, store),
+            #[cfg(feature = "hiram-exp")]
             PAGE_CHAT_PICK => self.key_chat_pick(app, e.key),
+            #[cfg(feature = "hiram-exp")]
             PAGE_CHAT_PREVIEW => self.key_chat_preview(app, e.key),
+            #[cfg(feature = "hiram-exp")]
             PAGE_CHAT_MORE => self.key_chat_more(app, e.key),
+            #[cfg(feature = "hiram-exp")]
             PAGE_DISTRESS => self.key_distress(app, e.key),
             PAGE_OPERATE_MENU => self.key_operate_menu(app, e.key, store),
+            #[cfg(feature = "hiram-exp")]
             PAGE_RENDEZVOUS => self.key_rendezvous(app, e.key),
             PAGE_WWV_SYNC => self.key_wwv_sync(app, e.key),
             PAGE_AUX_TX => self.key_aux_tx(app, e.key),
@@ -822,6 +867,7 @@ impl View for Rad950Scr {
         }
     }
 
+    #[allow(unused_mut)]
     fn ptt(mut self, app: &mut App, down: bool) {
         if self.page == PAGE_AUX_TX {
             if let Some(h) = app.rad950_host_mut() {
@@ -857,6 +903,15 @@ impl View for Rad950Scr {
             }
             return;
         }
+        #[cfg(not(feature = "hiram-exp"))]
+        {
+            if down {
+                app.show_toast(b"Digital active", b"Use 1/OK to TX", false);
+            }
+            return;
+        }
+        #[cfg(feature = "hiram-exp")]
+        {
         if self.page != PAGE_DISTRESS {
             // Never close RAD950 or jump to FM voice when PTT is pressed inside RAD950.
             if down {
@@ -887,15 +942,18 @@ impl View for Rad950Scr {
             }
         }
         app.screen = Screen::Rad950(self);
+        }
     }
 
     fn tick(self, app: &mut App, _live: &LiveAll) {
-        use ferrite_core::rad950::urad950::frame::encode_grid4;
         // Play optional new-one heard (`1`) or new-one worked (`2`) chime.
         let chime = app.rad950_host_mut().map_or(0, |h| core::mem::replace(&mut h.pending_chime, 0));
         if chime != 0 {
             app.out.push(RadioCmd::Chime { sound: chime, level: app.set.msg_level() });
         }
+        #[cfg(feature = "hiram-exp")]
+        {
+        use ferrite_core::rad950::urad950::frame::encode_grid4;
         // Apply pending Chat auto-QSY (on Accept), auto-return (on End), or Rendezvous band hop.
         if app.rad950_host_mut().is_some_and(|h| h.chat.take_retune() || h.rdv.take_retune()) {
             app.rad950_retune();
@@ -951,6 +1009,7 @@ impl View for Rad950Scr {
             app.show_toast(b"DISTRESS", b"Set callsign first", false);
             app.screen = Screen::Rad950(Rad950Scr { field: 0, top: 0, ..self });
         }
+        }
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
@@ -964,13 +1023,20 @@ impl View for Rad950Scr {
             PAGE_STATS => self.draw_stats(app, lcd),
             PAGE_GRIDS_OVERVIEW => self.draw_grids_overview(app, lcd),
             PAGE_GRIDS_FIELD => self.draw_grids_field(app, lcd),
+            #[cfg(feature = "hiram-exp")]
             PAGE_CHAT => self.draw_chat(app, lcd, cx.live),
+            #[cfg(feature = "hiram-exp")]
             PAGE_CHAT_REPLY => self.draw_chat_reply(app, lcd),
+            #[cfg(feature = "hiram-exp")]
             PAGE_CHAT_PICK => self.draw_chat_pick(app, lcd),
+            #[cfg(feature = "hiram-exp")]
             PAGE_CHAT_PREVIEW => self.draw_chat_preview(app, lcd),
+            #[cfg(feature = "hiram-exp")]
             PAGE_CHAT_MORE => self.draw_chat_more(app, lcd),
+            #[cfg(feature = "hiram-exp")]
             PAGE_DISTRESS => self.draw_distress(app, lcd),
             PAGE_OPERATE_MENU => self.draw_operate_menu(app, lcd),
+            #[cfg(feature = "hiram-exp")]
             PAGE_RENDEZVOUS => self.draw_rendezvous(app, lcd, cx.live),
             PAGE_WWV_SYNC => self.draw_wwv_sync(app, lcd),
             PAGE_AUX_TX => self.draw_aux_tx(app, cx.live.tx.mic, lcd),
@@ -990,10 +1056,17 @@ impl View for Rad950Scr {
                     } else if h.ft8_mode {
                         h.ft8.stage != crate::ft8::Ft8Stage::Idle
                     } else {
-                        !matches!(h.engine.mode(), OpMode::Monitor)
+                        #[cfg(feature = "hiram-exp")]
+                        { !matches!(h.engine.mode(), OpMode::Monitor) }
+                        #[cfg(not(feature = "hiram-exp"))]
+                        { false }
                     }
                 });
-                if app.rad950_host().is_some_and(|h| h.chat.is_open()) {
+                #[cfg(feature = "hiram-exp")]
+                let chat_open = app.rad950_host().is_some_and(|h| h.chat.is_open());
+                #[cfg(not(feature = "hiram-exp"))]
+                let chat_open = false;
+                if chat_open {
                     crate::hints!("OK" "Chat", "#" "Menu", "0" "Stop")
                 } else if tx_busy {
                     crate::hints!("0" "Stop", "#" "Menu", LR "Band")
@@ -1019,23 +1092,30 @@ impl View for Rad950Scr {
                         crate::hints!("0" "Stop", "9" "Txt", "BACK" "List")
                     }
                 } else {
-                    let is_mon = app.rad950_host().is_some_and(|h| matches!(h.engine.mode(), OpMode::Monitor));
-                    if app.rad950_host().is_some_and(|h| h.saved_ack && h.last_qso.is_some()) {
-                        if is_mon {
-                            crate::hints!("2" "Chat", "*" "Setup", "BACK" "List")
+                    #[cfg(feature = "hiram-exp")]
+                    {
+                        let is_mon = app.rad950_host().is_some_and(|h| matches!(h.engine.mode(), OpMode::Monitor));
+                        if app.rad950_host().is_some_and(|h| h.saved_ack && h.last_qso.is_some()) {
+                            if is_mon {
+                                crate::hints!("2" "Chat", "*" "Setup", "BACK" "List")
+                            } else {
+                                crate::hints!("2" "Chat", "0" "Stop", "BACK" "List")
+                            }
+                        } else if app.rad950_host().is_some_and(|h| !h.utc_ready()) {
+                            if is_mon {
+                                crate::hints!("#" "Menu", "*" "Setup", "BACK" "List")
+                            } else {
+                                crate::hints!("0" "Stop", "#" "Menu", "BACK" "List")
+                            }
+                        } else if is_mon {
+                            crate::hints!("*" "Setup", "#" "Menu", "BACK" "List")
                         } else {
-                            crate::hints!("2" "Chat", "0" "Stop", "BACK" "List")
+                            crate::hints!("0" "Stop", "*" "Setup", "BACK" "List")
                         }
-                    } else if app.rad950_host().is_some_and(|h| !h.utc_ready()) {
-                        if is_mon {
-                            crate::hints!("#" "Menu", "*" "Setup", "BACK" "List")
-                        } else {
-                            crate::hints!("0" "Stop", "#" "Menu", "BACK" "List")
-                        }
-                    } else if is_mon {
+                    }
+                    #[cfg(not(feature = "hiram-exp"))]
+                    {
                         crate::hints!("*" "Setup", "#" "Menu", "BACK" "List")
-                    } else {
-                        crate::hints!("0" "Stop", "*" "Setup", "BACK" "List")
                     }
                 }
             }
@@ -1049,6 +1129,7 @@ impl View for Rad950Scr {
             PAGE_STATS => crate::hints!(LR "Scope", "BACK" "Back"),
             PAGE_GRIDS_OVERVIEW => crate::hints!("OK" "Zoom+", "*" "Band", "BACK" "Out"),
             PAGE_GRIDS_FIELD => crate::hints!("OK" "Log", "*" "Band", "BACK" "Zoom-"),
+            #[cfg(feature = "hiram-exp")]
             PAGE_CHAT => {
                 if app.rad950_host().is_some_and(|h| h.chat.phase == ChatPhase::IncomingInvite) {
                     crate::hints!("OK" "Accept", "0" "Decline", "BACK" "Back")
@@ -1078,6 +1159,8 @@ impl View for Rad950Scr {
                 }
             }
             PAGE_RENDEZVOUS => crate::hints!("OK" "Toggle", "1-4" "Bands", "BACK" "Back"),
+            #[cfg(not(feature = "hiram-exp"))]
+            PAGE_CHAT => crate::hints!("BACK" "Back"),
             PAGE_WWV_SYNC => crate::hints!("OK" "Freq Cal", "PF1" "Mon", "BACK" "Back"),
             PAGE_AUX_TX => {
                 let tx_on = app.rad950_host().is_some_and(|h| h.aux_tx_active);
@@ -1106,6 +1189,7 @@ impl Rad950Scr {
     fn key_operate(mut self, app: &mut App, k: Key, store: &impl ChannelStore) {
         let ft8 = app.rad950_ft8_mode();
         let wspr = app.rad950_wspr_mode();
+        #[cfg(feature = "hiram-exp")]
         let mut rows = [empty_row(); MAX_PEERS];
         let n = app.rad950_host().map_or(0, |h| {
             if wspr {
@@ -1113,7 +1197,10 @@ impl Rad950Scr {
             } else if ft8 {
                 h.ft8.row_count as usize
             } else {
-                h.engine.activity_rows(&mut rows)
+                #[cfg(feature = "hiram-exp")]
+                { h.engine.activity_rows(&mut rows) }
+                #[cfg(not(feature = "hiram-exp"))]
+                { 0 }
             }
         });
         match k {
@@ -1150,6 +1237,7 @@ impl Rad950Scr {
                 return;
             }
             Key::Menu => {
+                #[cfg(feature = "hiram-exp")]
                 if app.rad950_host().is_some_and(|h| h.chat.is_open()) {
                     app.screen = Screen::Rad950(Rad950Scr::CHAT);
                     return;
@@ -1211,6 +1299,7 @@ impl Rad950Scr {
                     }
                     return;
                 }
+                #[cfg(feature = "hiram-exp")]
                 if let Some(row) = rows.get(self.sel as usize).filter(|_| (self.sel as usize) < n) {
                     let peer = row.peer;
                     let mut same_call = false;
@@ -1252,6 +1341,7 @@ impl Rad950Scr {
                     }
                     return;
                 }
+                #[cfg(feature = "hiram-exp")]
                 if app.rad950_host().is_some_and(|h| h.chat.is_open()) {
                     app.show_toast(b"Chat active", b"End chat before CQ", false);
                     return;
@@ -1276,13 +1366,16 @@ impl Rad950Scr {
                             need_utc = !h.utc_ready();
                         }
                     } else {
-                        // Transmit on the very next UTC slot (or minute in RAD950-60) boundary.
-                        let cur = h.current_slot();
-                        let parity = (cur.wrapping_add(1) & 1) as u8;
-                        h.saved_ack = false;
-                        h.target_peer = None;
-                        h.engine.start_cq(parity);
-                        need_utc = !h.utc_ready();
+                        #[cfg(feature = "hiram-exp")]
+                        {
+                            // Transmit on the very next UTC slot (or minute in RAD950-60) boundary.
+                            let cur = h.current_slot();
+                            let parity = (cur.wrapping_add(1) & 1) as u8;
+                            h.saved_ack = false;
+                            h.target_peer = None;
+                            h.engine.start_cq(parity);
+                            need_utc = !h.utc_ready();
+                        }
                     }
                 }
                 if no_call {
@@ -1300,20 +1393,24 @@ impl Rad950Scr {
                 return;
             }
             Key::Digit(0) => {
+                #[allow(unused_mut)]
                 let mut open_ending_chat = false;
                 if let Some(h) = app.rad950_host_mut() {
-                    if h.chat.is_open() {
-                        let was_active = h.chat.phase == ChatPhase::Active && !h.chat.pending_end_qsy;
-                        h.chat.end_chat();
-                        open_ending_chat = was_active && h.chat.pending_end_qsy;
+                    #[cfg(feature = "hiram-exp")]
+                    {
+                        if h.chat.is_open() {
+                            let was_active = h.chat.phase == ChatPhase::Active && !h.chat.pending_end_qsy;
+                            h.chat.end_chat();
+                            open_ending_chat = was_active && h.chat.pending_end_qsy;
+                        }
+                        h.engine.stop_session();
+                        h.clear_tx60();
+                        h.pending_tx = None;
+                        h.target_peer = None;
                     }
-                    h.engine.stop_session();
-                    h.clear_tx60();
                     h.ft8.stop();
                     h.wspr.stop();
-                    h.pending_tx = None;
                     h.tx_frame_kind = 0;
-                    h.target_peer = None;
                     h.auto_answer = AutoAnswer::Off;
                 }
                 app.out.push(RadioCmd::Rad950Abort);
@@ -1337,6 +1434,7 @@ impl Rad950Scr {
                 app.screen = Screen::Rad950(Rad950Scr::GRIDS);
                 return;
             }
+            #[cfg(feature = "hiram-exp")]
             Key::Digit(5) => {
                 app.screen = Screen::Rad950(Rad950Scr { page: PAGE_RENDEZVOUS, sel: 0, top: 0, field: 0, sub: 0 });
                 return;
@@ -1492,6 +1590,7 @@ impl Rad950Scr {
             Key::Hash => {
                 app.screen = Screen::Rad950(Rad950Scr { page: PAGE_OPERATE_MENU, sel: 0, top: 0, field: 0, sub: 0 });
             }
+            #[cfg(feature = "hiram-exp")]
             Key::Digit(2) if !app.rad950_ft8_mode() && !app.rad950_wspr_mode() => {
                 // Invite the completed QSO peer to continue in RAD950 Chat.
                 let invited = if let Some(h) = app.rad950_host_mut() {
@@ -1514,13 +1613,16 @@ impl Rad950Scr {
             }
             Key::Digit(0) => {
                 if let Some(h) = app.rad950_host_mut() {
-                    h.engine.stop_session();
-                    h.clear_tx60();
+                    #[cfg(feature = "hiram-exp")]
+                    {
+                        h.engine.stop_session();
+                        h.clear_tx60();
+                        h.pending_tx = None;
+                        h.target_peer = None;
+                    }
                     h.ft8.stop();
                     h.wspr.stop();
-                    h.pending_tx = None;
                     h.tx_frame_kind = 0;
-                    h.target_peer = None;
                 }
                 app.out.push(RadioCmd::Rad950Abort);
                 app.screen = Screen::Rad950(Rad950Scr::OPERATE);
@@ -1559,6 +1661,7 @@ impl Rad950Scr {
                     self.top = (self.sel as usize + 1 - SETUP_VISIBLE) as u8;
                 }
             }
+            #[cfg(feature = "hiram-exp")]
             Key::Menu if self.sel == 17 => {
                 app.screen = Screen::Rad950(Rad950Scr { page: PAGE_DISTRESS, sel: 0, top: 0, field: 0, sub: 0 });
                 return;
@@ -1605,16 +1708,20 @@ impl Rad950Scr {
                         }
                         9 => {
                             h.profile.tx_power = (h.profile.tx_power as i32 + dir).rem_euclid(3) as u8;
-                            h.chat.station_card.pwr_dbm = match h.profile.tx_power {
-                                0 => 30, // 1 W
-                                1 => 34, // 2.5 W
-                                _ => 37, // 5 W
-                            };
+                            #[cfg(feature = "hiram-exp")]
+                            {
+                                h.chat.station_card.pwr_dbm = match h.profile.tx_power {
+                                    0 => 30, // 1 W
+                                    1 => 34, // 2.5 W
+                                    _ => 37, // 5 W
+                                };
+                            }
                         }
                         10 => {
                             h.profile.alert_tones = !h.profile.alert_tones;
                             preview_chime = h.profile.alert_tones;
                         }
+                        #[cfg(feature = "hiram-exp")]
                         11 => {
                             h.profile.coop_rx = match h.profile.coop_rx {
                                 CoopRxMode::Off => CoopRxMode::Capture,
@@ -1625,23 +1732,28 @@ impl Rad950Scr {
                                 h.pending_tx = None;
                             }
                         }
+                        #[cfg(feature = "hiram-exp")]
                         12 => {
                             h.profile.coop_link = match h.profile.coop_link {
                                 CoopLink::Usb => CoopLink::Bluetooth,
                                 CoopLink::Bluetooth => CoopLink::Usb,
                             };
                         }
+                        #[cfg(feature = "hiram-exp")]
                         13 => {
                             h.chat.station_card.rig = ((h.chat.station_card.rig as i32 + dir).rem_euclid(4)) as u16;
                         }
+                        #[cfg(feature = "hiram-exp")]
                         14 => {
                             h.chat.station_card.ant = ((h.chat.station_card.ant as i32 + dir).rem_euclid(6)) as u8;
                         }
+                        #[cfg(feature = "hiram-exp")]
                         15 => {
                             let cur = if h.chat.station_card.height_m == 127 { 0 } else { h.chat.station_card.height_m as i32 };
                             let next = (cur + dir * 2).clamp(0, 40);
                             h.chat.station_card.height_m = if next == 0 { 127 } else { next as u8 };
                         }
+                        #[cfg(feature = "hiram-exp")]
                         16 => {
                             h.chat.station_card.amp = !h.chat.station_card.amp;
                         }
@@ -1680,11 +1792,15 @@ impl Rad950Scr {
         let mut mode_tag = 0u32;
         let mut coop_rx = CoopRxMode::Off;
         let mut coop_link = CoopLink::Usb;
+        #[cfg(feature = "hiram-exp")]
         let mut rows = [empty_row(); MAX_PEERS];
+        #[cfg(feature = "hiram-exp")]
         let mut n_rows = 0usize;
+        #[cfg(feature = "hiram-exp")]
         let mut rx_distress = None;
         let mut tx_now = tx_active;
         let mut spk_monitor = false;
+        #[allow(unused_mut)]
         let mut chat_open = false;
         if let Some(h) = app.rad950_host() {
             id_len = h.profile.format_identity(&mut id_buf);
@@ -1698,20 +1814,28 @@ impl Rad950Scr {
             coop_link = h.profile.coop_link;
             tx_now |= h.tx_in_flight;
             spk_monitor = h.spk_monitor;
-            chat_open = h.chat.is_open();
-            mode_tag = match h.engine.mode() {
-                OpMode::Monitor => 0,
-                OpMode::AutoCq { parity } => 1 + parity as u32,
-                OpMode::Pounce => 3,
-            } | ((h.ft8_mode as u32) << 4)
+            #[cfg(feature = "hiram-exp")]
+            {
+                chat_open = h.chat.is_open();
+                mode_tag = match h.engine.mode() {
+                    OpMode::Monitor => 0,
+                    OpMode::AutoCq { parity } => 1 + parity as u32,
+                    OpMode::Pounce => 3,
+                };
+                n_rows = h.engine.activity_rows(&mut rows);
+                rx_distress = h.chat.distress.rx;
+            }
+            mode_tag |= ((h.ft8_mode as u32) << 4)
               | ((h.wspr_mode as u32) << 5)
               | ((h.profile.mode60 as u32) << 6)
               | ((h.ft8.js8_mode as u32) << 7);
-            n_rows = h.engine.activity_rows(&mut rows);
-            rx_distress = h.chat.distress.rx;
         }
 
         let ssb_ok = app.radio.ssb_patch;
+        #[cfg(feature = "hiram-exp")]
+        let distress_mix = rx_distress.map_or(0, |d| d.alert.sender.raw() ^ ((d.status as u32) << 28));
+        #[cfg(not(feature = "hiram-exp"))]
+        let distress_mix = 0u32;
         let top_h = Mix::new()
             .b(&id_buf[..id_len])
             .b(&grid_bytes)
@@ -1731,13 +1855,14 @@ impl Rad950Scr {
             .n(mode_tag)
             .n(coop_rx as u32)
             .n(coop_link as u32)
-            .n(rx_distress.map_or(0, |d| d.alert.sender.raw() ^ ((d.status as u32) << 28)))
+            .n(distress_mix)
             .get();
         if app.dirty(R_TOP, top_h) {
             let y0 = TOP_Y;
             lcd.fill(0, y0, W, 44, BG);
             redraw_box!(false, lcd, (0, y0, W, 44, BG), {
-                if let Some(inc) = rx_distress {
+                #[cfg(feature = "hiram-exp")]
+                let drew_distress = if let Some(inc) = rx_distress {
                     use crate::rad950_chat::DistressRxStatus;
                     lcd.fill(0, y0, W, 43, RED);
                     let mut cb = [0u8; 6];
@@ -1767,7 +1892,13 @@ impl Rad950Scr {
                     }
                     lcd.text4(8, y0 + 35, l2.as_bytes(), &UI_12, BLUE_FG, RED);
                     lcd.fill(0, y0 + 42, W, 1, RULE);
+                    true
                 } else {
+                    false
+                };
+                #[cfg(not(feature = "hiram-exp"))]
+                let drew_distress = false;
+                if !drew_distress {
                     let mut line1 = Buf::<32>::new();
                     let src_tag = match grid_src {
                         GridSource::Gps => "GPS",
@@ -1845,7 +1976,10 @@ impl Rad950Scr {
         } else if ft8_mode {
             app.rad950_host().map_or(0, |h| h.ft8.row_count as usize)
         } else {
-            n_rows
+            #[cfg(feature = "hiram-exp")]
+            { n_rows }
+            #[cfg(not(feature = "hiram-exp"))]
+            { 0 }
         };
         // 2. Band Activity pane header (`y = 144..158`) + 3 heard peer rows (`y = 158..227`).
         let ba_h = Mix::new()
@@ -1988,6 +2122,7 @@ impl Rad950Scr {
                 }
             }
         } else {
+        #[cfg(feature = "hiram-exp")]
         for i in 0..OPERATE_ROWS {
             let idx = self.top as usize + i;
             let selected = idx == self.sel as usize && idx < n_rows;
@@ -2089,14 +2224,23 @@ impl Rad950Scr {
         }
 
         // 3. My Activity pane (`y = 228..282`): operating status + last logged QSO.
+        #[cfg(feature = "hiram-exp")]
+        let (op_mode, target_raw, last_qso, chat_peer_raw) = if let Some(h) = app.rad950_host() {
+            (
+                h.engine.mode(),
+                h.target_peer.map_or(0, |p| p.raw()),
+                h.last_qso,
+                if h.chat.is_open() { h.chat.peer.raw() } else { 0 },
+            )
+        } else {
+            (OpMode::Monitor, 0, None, 0)
+        };
+        #[cfg(not(feature = "hiram-exp"))]
+        let (target_raw, chat_peer_raw) = (0u32, 0u32);
         let (
             qso_count,
-            op_mode,
-            target_raw,
             notice_buf,
             notice_len,
-            last_qso,
-            chat_peer_raw,
             ft8_stage,
             ft8_hz,
             ft8_parity,
@@ -2106,12 +2250,8 @@ impl Rad950Scr {
         ) = if let Some(h) = app.rad950_host() {
             (
                 h.store.count(),
-                h.engine.mode(),
-                h.target_peer.map_or(0, |p| p.raw()),
                 h.notice,
                 h.notice_len as usize,
-                h.last_qso,
-                if h.chat.is_open() { h.chat.peer.raw() } else { 0 },
                 h.ft8.stage,
                 h.ft8.tx_audio_hz,
                 h.ft8.tx_parity,
@@ -2120,7 +2260,7 @@ impl Rad950Scr {
                 h.ft8.is_sos(),
             )
         } else {
-            (0, OpMode::Monitor, 0, [0; 28], 0, None, 0, crate::ft8::Ft8Stage::Idle, 900, 0, [0; 11], 0, false)
+            (0, [0; 28], 0, crate::ft8::Ft8Stage::Idle, 900, 0, [0; 11], 0, false)
         };
         let (wspr_bcn, wspr_hz, wspr_dbm, wspr_duty, wspr_tx_n) = app.rad950_host().map_or(
             (false, 1_500u16, 27u8, crate::wspr::WsprDuty::Pct50, 0u16),
@@ -2138,12 +2278,24 @@ impl Rad950Scr {
                 _ => b"QSO",
             }
         } else {
-            match op_mode {
-                OpMode::Monitor => b"MON",
-                OpMode::AutoCq { .. } => b"CQ",
-                OpMode::Pounce => b"QSO",
+            #[cfg(feature = "hiram-exp")]
+            {
+                match op_mode {
+                    OpMode::Monitor => b"MON",
+                    OpMode::AutoCq { .. } => b"CQ",
+                    OpMode::Pounce => b"QSO",
+                }
             }
+            #[cfg(not(feature = "hiram-exp"))]
+            { b"MON" }
         };
+        #[cfg(feature = "hiram-exp")]
+        let (last_qso_m1, last_qso_m2) = (
+            last_qso.map_or(0, |q| q.peer.raw()),
+            last_qso.map_or(0, |q| ((q.peer_grid4 as u32) << 8) ^ (q.rcvd_snr as u8 as u32)),
+        );
+        #[cfg(not(feature = "hiram-exp"))]
+        let (last_qso_m1, last_qso_m2) = (0u32, 0u32);
         let my_h = Mix::new()
             .n(dial)
             .n(qso_count as u32)
@@ -2166,8 +2318,8 @@ impl Rad950Scr {
             .n(ft8_parity as u32)
             .b(&ft8_peer[..ft8_peer_len])
             .b(&notice_buf[..notice_len])
-            .n(last_qso.map_or(0, |q| q.peer.raw()))
-            .n(last_qso.map_or(0, |q| ((q.peer_grid4 as u32) << 8) ^ (q.rcvd_snr as u8 as u32)))
+            .n(last_qso_m1)
+            .n(last_qso_m2)
             .get();
         if app.dirty(R_LINE, my_h) {
             let y = 228i32;
@@ -2197,16 +2349,19 @@ impl Rad950Scr {
                 if notice_len > 0 {
                     lcd.text4(6, y + 30, &notice_buf[..notice_len], &UI_12, AMBER, BG);
                 } else if chat_open {
-                    let mut cl = Buf::<32>::new();
-                    if let Some(peer) = Callsign::from_raw(chat_peer_raw).filter(|_| chat_peer_raw != 0) {
-                        let mut cb = [0u8; 6];
-                        let cn = peer.decode(&mut cb);
-                        let cs = core::str::from_utf8(&cb[..cn]).unwrap_or("?");
-                        let _ = uwrite!(cl, "Chat w/ {} (OK=Return)", cs);
-                    } else {
-                        let _ = uwrite!(cl, "Chat active (OK=Return)");
+                    #[cfg(feature = "hiram-exp")]
+                    {
+                        let mut cl = Buf::<32>::new();
+                        if let Some(peer) = Callsign::from_raw(chat_peer_raw).filter(|_| chat_peer_raw != 0) {
+                            let mut cb = [0u8; 6];
+                            let cn = peer.decode(&mut cb);
+                            let cs = core::str::from_utf8(&cb[..cn]).unwrap_or("?");
+                            let _ = uwrite!(cl, "Chat w/ {} (OK=Return)", cs);
+                        } else {
+                            let _ = uwrite!(cl, "Chat active (OK=Return)");
+                        }
+                        lcd.text4(6, y + 30, cl.as_bytes(), &UI_12, CYAN, BG);
                     }
-                    lcd.text4(6, y + 30, cl.as_bytes(), &UI_12, CYAN, BG);
                 } else if wspr_mode {
                     let mut st_line = Buf::<32>::new();
                     if wspr_bcn {
@@ -2237,30 +2392,50 @@ impl Rad950Scr {
                     }
                     lcd.text4(6, y + 30, st_line.as_bytes(), &UI_12, if tx_now { AMBER } else { TEXT }, BG);
                 } else {
-                    let mut st_line = Buf::<32>::new();
-                    match op_mode {
-                        OpMode::Monitor => {
-                            let _ = uwrite!(st_line, "Monitor {} USB (1=CQ)", band_label(dial));
-                        }
-                        OpMode::AutoCq { .. } => {
-                            let _ = uwrite!(st_line, "Calling CQ on {}", band_label(dial));
-                        }
-                        OpMode::Pounce => {
-                            if let Some(peer) = Callsign::from_raw(target_raw).filter(|_| target_raw != 0) {
-                                let mut cb = [0u8; 6];
-                                let cn = peer.decode(&mut cb);
-                                let cs = core::str::from_utf8(&cb[..cn]).unwrap_or("?");
-                                let _ = uwrite!(st_line, "Working {}", cs);
-                            } else {
-                                let _ = uwrite!(st_line, "Working QSO on {}", band_label(dial));
+                    #[cfg(feature = "hiram-exp")]
+                    {
+                        let mut st_line = Buf::<32>::new();
+                        match op_mode {
+                            OpMode::Monitor => {
+                                let _ = uwrite!(st_line, "Monitor {} USB (1=CQ)", band_label(dial));
+                            }
+                            OpMode::AutoCq { .. } => {
+                                let _ = uwrite!(st_line, "Calling CQ on {}", band_label(dial));
+                            }
+                            OpMode::Pounce => {
+                                if let Some(peer) = Callsign::from_raw(target_raw).filter(|_| target_raw != 0) {
+                                    let mut cb = [0u8; 6];
+                                    let cn = peer.decode(&mut cb);
+                                    let cs = core::str::from_utf8(&cb[..cn]).unwrap_or("?");
+                                    let _ = uwrite!(st_line, "Working {}", cs);
+                                } else {
+                                    let _ = uwrite!(st_line, "Working QSO on {}", band_label(dial));
+                                }
                             }
                         }
+                        lcd.text4(6, y + 30, st_line.as_bytes(), &UI_12, if tx_now { AMBER } else { TEXT }, BG);
                     }
-                    lcd.text4(6, y + 30, st_line.as_bytes(), &UI_12, if tx_now { AMBER } else { TEXT }, BG);
                 }
 
                 // Line 2: Most recent logged QSO or quick tip
-                if !ssb_ok {
+                #[cfg(feature = "hiram-exp")]
+                let drew_last = if let Some(q) = last_qso.filter(|_| ssb_ok && !wspr_mode) {
+                    let mut cb = [0u8; 6];
+                    let cn = q.peer.decode(&mut cb);
+                    let cs = core::str::from_utf8(&cb[..cn]).unwrap_or("?");
+                    let gb = decode_grid4(q.peer_grid4).unwrap_or(*b"----");
+                    let gs = core::str::from_utf8(&gb).unwrap_or("----");
+                    let mut ql = Buf::<32>::new();
+                    let _ = uwrite!(ql, "Last: {} {} {}dB", cs, gs, q.rcvd_snr);
+                    lcd.text4(6, y + 48, ql.as_bytes(), &UI_12, GREEN, BG);
+                    true
+                } else {
+                    false
+                };
+                #[cfg(not(feature = "hiram-exp"))]
+                let drew_last = false;
+                if drew_last {
+                } else if !ssb_ok {
                     lcd.text4(6, y + 48, b"Install SSB patch (Console)", &UI_12, RED, BG);
                 } else if wspr_mode {
                     if !utc_ok {
@@ -2270,15 +2445,6 @@ impl Rad950Scr {
                         let _ = uwrite!(wl, "6:Duty {}  9:{}dBm  #:Menu", wspr_duty.label(), wspr_dbm);
                         lcd.text4(6, y + 48, wl.as_bytes(), &UI_12, DIM, BG);
                     }
-                } else if let Some(q) = last_qso {
-                    let mut cb = [0u8; 6];
-                    let cn = q.peer.decode(&mut cb);
-                    let cs = core::str::from_utf8(&cb[..cn]).unwrap_or("?");
-                    let gb = decode_grid4(q.peer_grid4).unwrap_or(*b"----");
-                    let gs = core::str::from_utf8(&gb).unwrap_or("----");
-                    let mut ql = Buf::<32>::new();
-                    let _ = uwrite!(ql, "Last: {} {} {}dB", cs, gs, q.rcvd_snr);
-                    lcd.text4(6, y + 48, ql.as_bytes(), &UI_12, GREEN, BG);
                 } else if !utc_ok {
                     lcd.text4(
                         6,
@@ -2676,6 +2842,14 @@ impl Rad950Scr {
             self.draw_panafall_at(app, lcd, TOP_Y + 174);
             return;
         }
+        #[cfg(not(feature = "hiram-exp"))]
+        {
+            let _ = live;
+            self.draw_panafall_at(app, lcd, TOP_Y + 174);
+            return;
+        }
+        #[cfg(feature = "hiram-exp")]
+        {
         let mut tx_active = matches!(live.mode, ModeLive::Rad950 { tx_active: true, .. });
         let ssb_ok = app.radio.ssb_patch;
         let mut rows = [empty_row(); MAX_PEERS];
@@ -2819,12 +2993,14 @@ impl Rad950Scr {
         }
         // Place panafall below the status area (`y = 198..274`) so it never overwrites Active text!
         self.draw_panafall_at(app, lcd, TOP_Y + 174);
+        }
     }
 
     #[inline(never)]
     fn draw_setup(self, app: &mut App, lcd: &mut impl Panel) {
         let Some(h) = app.rad950_host() else { return };
         let prof = h.profile;
+        #[cfg(feature = "hiram-exp")]
         let sc = h.chat.station_card;
         let gps_grid = h.gps_grid;
         let y0 = TOP_Y + 4;
@@ -2895,6 +3071,7 @@ impl Rad950Scr {
                     let _ = uwrite!(val, "{}", if prof.alert_tones { "On" } else { "Off" });
                     b"Alert tones"
                 }
+                #[cfg(feature = "hiram-exp")]
                 11 => {
                     let c = match prof.coop_rx {
                         CoopRxMode::Off => "Off",
@@ -2903,6 +3080,7 @@ impl Rad950Scr {
                     let _ = uwrite!(val, "{}", c);
                     b"Coop RX"
                 }
+                #[cfg(feature = "hiram-exp")]
                 12 => {
                     let l = match prof.coop_link {
                         CoopLink::Usb => "USB",
@@ -2911,16 +3089,19 @@ impl Rad950Scr {
                     let _ = uwrite!(val, "{}", l);
                     b"Coop link"
                 }
+                #[cfg(feature = "hiram-exp")]
                 13 => {
                     use ferrite_core::rad950::urad950::chat::rig_name;
                     let _ = uwrite!(val, "{}", rig_name(sc.rig));
                     b"Card rig"
                 }
+                #[cfg(feature = "hiram-exp")]
                 14 => {
                     use ferrite_core::rad950::urad950::chat::ant_name;
                     let _ = uwrite!(val, "{}", ant_name(sc.ant));
                     b"Card ant"
                 }
+                #[cfg(feature = "hiram-exp")]
                 15 => {
                     if sc.height_m == 127 {
                         let _ = uwrite!(val, "Unset");
@@ -2929,6 +3110,7 @@ impl Rad950Scr {
                     }
                     b"Ant height"
                 }
+                #[cfg(feature = "hiram-exp")]
                 16 => {
                     let _ = uwrite!(val, "{}", if sc.amp { "Ext amp" } else { "Barefoot" });
                     b"Card amp"
@@ -3414,6 +3596,7 @@ impl Rad950Scr {
 
     // ---- RAD950 Conversation Extension (Invite -> Ask -> Station Card -> Phrase -> Typed -> End) ----
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn key_chat(mut self, app: &mut App, k: Key) {
         use ferrite_core::rad950::urad950::chat::RendezvousAction;
@@ -3539,6 +3722,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn key_chat_reply(mut self, app: &mut App, k: Key, store: &impl ChannelStore) {
         use super::text::{open as open_text, TextFor};
@@ -3600,6 +3784,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn key_chat_more(mut self, app: &mut App, k: Key) {
         use ferrite_core::rad950::urad950::chat::{dial_to_move_band, RendezvousAction, RendezvousCard};
@@ -3695,6 +3880,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn key_chat_pick(mut self, app: &mut App, k: Key) {
         use ferrite_core::rad950::urad950::chat::{PHRASES, QUESTIONS};
@@ -3722,6 +3908,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn key_chat_preview(self, app: &mut App, k: Key) {
         match k {
@@ -3738,6 +3925,7 @@ impl Rad950Scr {
         }
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn draw_chat(self, app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
         let Some(h) = app.rad950_host() else { return };
@@ -3953,6 +4141,7 @@ impl Rad950Scr {
         self.draw_panafall_at(app, lcd, TOP_Y + 174);
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn draw_chat_reply(self, app: &mut App, lcd: &mut impl Panel) {
         let has_out = app.rad950_host().is_some_and(|h| h.chat.has_outgoing());
@@ -3979,6 +4168,7 @@ impl Rad950Scr {
         }
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn draw_chat_more(self, app: &mut App, lcd: &mut impl Panel) {
         use ferrite_core::rad950::urad950::chat::wx_cond_name;
@@ -4039,6 +4229,7 @@ impl Rad950Scr {
         }
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn draw_chat_pick(self, app: &mut App, lcd: &mut impl Panel) {
         use ferrite_core::rad950::urad950::chat::{PHRASES, QUESTIONS};
@@ -4061,6 +4252,7 @@ impl Rad950Scr {
         }
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn draw_chat_preview(self, app: &mut App, lcd: &mut impl Panel) {
         let Some(h) = app.rad950_host() else { return };
@@ -4099,6 +4291,7 @@ impl Rad950Scr {
         }
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn key_distress(mut self, app: &mut App, k: Key) {
         use ferrite_core::rad950::urad950::distress::{DistressCategory, DistressLocSource};
@@ -4146,6 +4339,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn draw_distress(self, app: &mut App, lcd: &mut impl Panel) {
         use ferrite_core::rad950::urad950::distress::DistressLocSource;
@@ -4258,7 +4452,10 @@ impl Rad950Scr {
     #[inline(never)]
     fn key_operate_menu(mut self, app: &mut App, k: Key, store: &impl ChannelStore) {
         const MENU_VISIBLE: usize = 8;
+        #[cfg(feature = "hiram-exp")]
         let chat_open = app.rad950_host().is_some_and(|h| h.chat.is_open());
+        #[cfg(not(feature = "hiram-exp"))]
+        let chat_open = false;
         let ft8_on = app.rad950_ft8_mode();
         let top_extra: u8 = (chat_open as u8) + (ft8_on as u8);
         let total: u8 = 14 + top_extra;
@@ -4302,7 +4499,12 @@ impl Rad950Scr {
                         return;
                     }
                     match logical {
-                        0 => app.screen = Screen::Rad950(Rad950Scr { page: PAGE_RENDEZVOUS, sel: 0, top: 0, field: 0, sub: 0 }),
+                        0 => {
+                            #[cfg(feature = "hiram-exp")]
+                            { app.screen = Screen::Rad950(Rad950Scr { page: PAGE_RENDEZVOUS, sel: 0, top: 0, field: 0, sub: 0 }); }
+                            #[cfg(not(feature = "hiram-exp"))]
+                            { app.show_toast(b"Hiram Exp", b"In Experimental build", false); }
+                        }
                         1 => app.screen = Screen::Rad950(Rad950Scr::ACTIVE),
                         2 => app.screen = Screen::Rad950(Rad950Scr::SETUP),
                         3 => {
@@ -4377,7 +4579,10 @@ impl Rad950Scr {
                             app.screen = Screen::Rad950(Rad950Scr { page: PAGE_DOPPLER, sel: 0, top: 0, field: 0, sub: 0 });
                         }
                         _ => {
-                            app.screen = Screen::Rad950(Rad950Scr { page: PAGE_DISTRESS, sel: 0, top: 0, field: 0, sub: 0 });
+                            #[cfg(feature = "hiram-exp")]
+                            { app.screen = Screen::Rad950(Rad950Scr { page: PAGE_DISTRESS, sel: 0, top: 0, field: 0, sub: 0 }); }
+                            #[cfg(not(feature = "hiram-exp"))]
+                            { app.show_toast(b"Hiram Exp", b"In Experimental build", false); }
                         }
                     }
                     return;
@@ -4396,7 +4601,10 @@ impl Rad950Scr {
             |h| {
                 let d = h.active_dial();
                 (
+                    #[cfg(feature = "hiram-exp")]
                     h.chat.is_open(),
+                    #[cfg(not(feature = "hiram-exp"))]
+                    false,
                     h.spk_monitor,
                     h.auto_answer,
                     h.profile.mode60,
@@ -4637,6 +4845,7 @@ impl Rad950Scr {
         });
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn key_rendezvous(mut self, app: &mut App, k: Key) {
         match k {
@@ -4713,6 +4922,7 @@ impl Rad950Scr {
         app.screen = Screen::Rad950(self);
     }
 
+    #[cfg(feature = "hiram-exp")]
     #[inline(never)]
     fn draw_rendezvous(self, app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
         use crate::rad950_rdv::{RdvTurnPlan, RDV_BANDS};

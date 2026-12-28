@@ -140,10 +140,10 @@ pub mod rtcw;
 pub mod rtssb;
 #[cfg(feature = "flavour-hiram")]
 pub mod hiram;
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 pub mod lab;
 pub mod acars;
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 pub mod rfi;
 #[cfg(feature = "flavour-hiram")]
 pub mod phased;
@@ -268,8 +268,8 @@ pub enum Screen {
     /// RTCW ("Radtel CW") HF CW transceiver mode (MENU 0 3 10).
     #[cfg(feature = "flavour-hiram")]
     Rtcw(rtcw::RtcwScr),
-    /// HF/VHF RFI Hunter mode (MENU 0 3 10).
-    #[cfg(feature = "flavour-hiram")]
+    /// HF/VHF RFI Hunter mode (MENU 0 3 10, `hiram-exp` variant).
+    #[cfg(feature = "hiram-exp")]
     Rfi(rfi::RfiScr),
     /// Phased-Array Receiver Node mode (MENU 0 3 11).
     #[cfg(feature = "flavour-hiram")]
@@ -280,8 +280,8 @@ pub enum Screen {
     /// Hiram Hub single-screen startup launcher (MENU 0 3 13).
     #[cfg(feature = "flavour-hiram")]
     HiramHub(hiram::HiramHubScr),
-    /// Hiram Lab v1 dual-BK4829 internal RF laboratory (SIDE2 on Hub / MENU 0 3 9).
-    #[cfg(feature = "flavour-hiram")]
+    /// Hiram Lab v1 dual-BK4829 internal RF laboratory (`hiram-exp` variant).
+    #[cfg(feature = "hiram-exp")]
     HiramLab(lab::HiramLabScr),
     /// HIRAM-SAT orbital payload mode (A/B/C on Hub / MENU 0 3 0).
     #[cfg(feature = "flavour-hiram")]
@@ -300,7 +300,7 @@ macro_rules! each {
             }
             Screen::Edit($s) => $e,
             Screen::Quick($s) => $e,
-            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+            #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::QGrid($s) => $e,
             Screen::Advanced($s) => $e,
             Screen::Status($s) => $e,
@@ -335,28 +335,28 @@ macro_rules! each {
             Screen::Hf($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Alert($s) => $e,
-            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+            #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::MsgCard($s) => $e,
             #[cfg(not(target_os = "none"))]
             Screen::Coming($s) => $e,
             #[cfg(not(any(feature = "hiram-sat-flight", all(target_os = "none", feature = "flavour-hiram"))))]
             Screen::Log($s) => $e,
             Screen::Options($s) => $e,
-            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+            #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::Aprs($s) => $e,
-            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+            #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::AprsSent($s) => $e,
-            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+            #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::AprsTraffic($s) => $e,
-            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+            #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::Map($s) => $e,
-            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+            #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::Msgs($s) => $e,
-            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+            #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::Compose($s) => $e,
-            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+            #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::QuickMsgs($s) => $e,
-            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+            #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::Contacts($s) => $e,
             Screen::Gps($s) => $e,
             #[cfg(not(feature = "hiram-sat-flight"))]
@@ -370,9 +370,9 @@ macro_rules! each {
             Screen::PosEntry($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::SameCodes($s) => $e,
-            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+            #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::AutoReply($s) => $e,
-            #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+            #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
             Screen::SmartBeacon($s) => $e,
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Dtmf($s) => $e,
@@ -387,8 +387,7 @@ macro_rules! each {
             #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
             Screen::Fox($s) => $e,
             #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
-            Screen::QGrid(_)
-            | Screen::Probe(_)
+            Screen::Probe(_)
             | Screen::Pin(_)
             | Screen::KeyTest(_)
             | Screen::Permit(_)
@@ -399,6 +398,13 @@ macro_rules! each {
             | Screen::SameCodes(_)
             | Screen::Scope(_)
             | Screen::Alert(_)
+            | Screen::Dtmf(_)
+            | Screen::Fox(_) => {
+                let $s = home::Home;
+                $e
+            }
+            #[cfg(all(target_os = "none", feature = "hiram-exp"))]
+            Screen::QGrid(_)
             | Screen::MsgCard(_)
             | Screen::Aprs(_)
             | Screen::AprsSent(_)
@@ -408,10 +414,8 @@ macro_rules! each {
             | Screen::Compose(_)
             | Screen::QuickMsgs(_)
             | Screen::AutoReply(_)
-            | Screen::Dtmf(_)
             | Screen::Contacts(_)
-            | Screen::SmartBeacon(_)
-            | Screen::Fox(_) => {
+            | Screen::SmartBeacon(_) => {
                 let $s = home::Home;
                 $e
             }
@@ -419,7 +423,7 @@ macro_rules! each {
             Screen::Rad950($s) => $e,
             #[cfg(feature = "flavour-hiram")]
             Screen::Rtcw($s) => $e,
-            #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
+            #[cfg(all(feature = "hiram-exp", not(feature = "hiram-sat-flight")))]
             Screen::Rfi($s) => $e,
             #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
             Screen::Phased($s) => $e,
@@ -427,7 +431,7 @@ macro_rules! each {
             Screen::Rtssb($s) => $e,
             #[cfg(all(feature = "flavour-hiram", not(feature = "hiram-sat-flight")))]
             Screen::HiramHub($s) => $e,
-            #[cfg(feature = "flavour-hiram")]
+            #[cfg(feature = "hiram-exp")]
             Screen::HiramLab($s) => $e,
             #[cfg(feature = "flavour-hiram")]
             Screen::HiramSat($s) => $e,

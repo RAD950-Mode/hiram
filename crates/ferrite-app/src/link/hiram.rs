@@ -143,17 +143,23 @@ pub static AUX_DIG_OWNER_GEN: AtomicU32 = AtomicU32::new(0);
 #[cfg(not(test))]
 static AUX_DIG_RADIO_FULL: AtomicBool = AtomicBool::new(false);
 
+#[cfg(all(not(test), not(feature = "hiram-exp")))]
+static VOICE_TX_BUF: [AtomicU8; VOICE_TX_CAP] = [const { AtomicU8::new(0) }; VOICE_TX_CAP];
+
 #[cfg(not(test))]
 macro_rules! with_vt {
     (|$vt:ident, $data:ident| $body:block) => {{
         let $vt: &VoiceTxState = &VT;
+        #[cfg(feature = "hiram-exp")]
         let $data: &[AtomicU8; VOICE_TX_CAP] = &ferrite_core::lab::SHARED_512;
+        #[cfg(not(feature = "hiram-exp"))]
+        let $data: &[AtomicU8; VOICE_TX_CAP] = &VOICE_TX_BUF;
         let _ = $data;
         $body
     }};
 }
 
-#[cfg(not(test))]
+#[cfg(all(not(test), feature = "hiram-exp"))]
 macro_rules! with_pool_owner {
     (|$owner:ident| $body:block) => {{
         let $owner: &AtomicU8 = &ferrite_core::lab::SHARED_OWNER;
@@ -165,11 +171,12 @@ macro_rules! with_pool_owner {
 std::thread_local! {
     static TEST_VOICE_TX_DATA: [AtomicU8; VOICE_TX_CAP] = const { [const { AtomicU8::new(0xFF) }; VOICE_TX_CAP] };
     static TEST_VT: VoiceTxState = const { VoiceTxState::new() };
+    #[cfg(feature = "hiram-exp")]
     static TEST_POOL_OWNER: AtomicU8 = const { AtomicU8::new(ferrite_core::lab::POOL_FREE) };
     static TEST_PUSH_HOOK: core::cell::Cell<Option<fn(u8)>> = const { core::cell::Cell::new(None) };
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "hiram-exp"))]
 macro_rules! with_pool_owner {
     (|$owner:ident| $body:block) => {
         TEST_POOL_OWNER.with(|$owner| $body)
@@ -177,6 +184,7 @@ macro_rules! with_pool_owner {
 }
 
 /// Current mutual-exclusion owner of `SHARED_512` (`POOL_FREE / POOL_VOICE / POOL_LAB_RUNNING / POOL_LAB_HOLDING`).
+#[cfg(feature = "hiram-exp")]
 #[inline]
 pub fn lab_pool_owner() -> u8 {
     with_pool_owner!(|owner| { owner.load(Ordering::Acquire) })
@@ -184,6 +192,7 @@ pub fn lab_pool_owner() -> u8 {
 
 /// Try to claim `SHARED_512` for a Hiram Lab command (`needs_pool = true` for Sweep/ModScope/RxDiag;
 /// `false` for RfGen, which still refuses while Voice owns the pool or another Lab run is in flight).
+#[cfg(feature = "hiram-exp")]
 pub fn lab_pool_try_start(needs_pool: bool) -> bool {
     with_pool_owner!(|owner| {
         if needs_pool {
@@ -197,13 +206,14 @@ pub fn lab_pool_try_start(needs_pool: bool) -> bool {
 
 /// Release Hiram Lab ownership ONLY when already holding completed data (`POOL_LAB_HOLDING -> POOL_FREE`).
 /// Leaves `POOL_LAB_RUNNING` locked until the Radio task finishes writing and processes `Idle`.
+#[cfg(feature = "hiram-exp")]
 pub fn lab_pool_release_holding() {
     with_pool_owner!(|owner| {
         ferrite_core::lab::pool_release_lab_holding_on(owner);
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "hiram-exp"))]
 pub(crate) fn lab_pool_finish_for_test(hold_data: bool) {
     with_pool_owner!(|owner| {
         ferrite_core::lab::pool_finish_lab_on(owner, hold_data);
@@ -436,14 +446,17 @@ pub fn voice_tx_arm(run_id: u32, expected_n: u32, flags: u8) -> bool {
     if !can_arm {
         return false;
     }
-    let (ok, reclaimed) = with_pool_owner!(|owner| {
-        ferrite_core::lab::pool_try_acquire_voice_on(owner, true)
-    });
-    if !ok {
-        return false;
-    }
-    if reclaimed {
-        ferrite_core::lab::invalidate_lab_summary();
+    #[cfg(feature = "hiram-exp")]
+    {
+        let (ok, reclaimed) = with_pool_owner!(|owner| {
+            ferrite_core::lab::pool_try_acquire_voice_on(owner, true)
+        });
+        if !ok {
+            return false;
+        }
+        if reclaimed {
+            ferrite_core::lab::invalidate_lab_summary();
+        }
     }
     with_vt!(|vt, _d| {
         let st = vt.state.load(Ordering::Acquire);
@@ -494,14 +507,17 @@ pub fn voice_tx_cancel_arm() -> bool {
 /// USB voice start is accepted. Rejects overlapping starts while already consuming (`2`/`4`),
 /// pending (`5`/`8`), or closing (`6`/`7`), while preserving any prior frozen snapshot on unarmed starts.
 pub fn voice_tx_mark_pending_start() -> bool {
-    let (ok, reclaimed) = with_pool_owner!(|owner| {
-        ferrite_core::lab::pool_try_acquire_voice_on(owner, true)
-    });
-    if !ok {
-        return false;
-    }
-    if reclaimed {
-        ferrite_core::lab::invalidate_lab_summary();
+    #[cfg(feature = "hiram-exp")]
+    {
+        let (ok, reclaimed) = with_pool_owner!(|owner| {
+            ferrite_core::lab::pool_try_acquire_voice_on(owner, true)
+        });
+        if !ok {
+            return false;
+        }
+        if reclaimed {
+            ferrite_core::lab::invalidate_lab_summary();
+        }
     }
     with_vt!(|vt, _d| {
         match vt.state.load(Ordering::Acquire) {
@@ -640,6 +656,7 @@ pub fn voice_tx_clear() {
         st == 0 || st == 3
     });
     if idle {
+        #[cfg(feature = "hiram-exp")]
         with_pool_owner!(|owner| {
             ferrite_core::lab::pool_release_voice_on(owner);
         });
@@ -652,22 +669,25 @@ pub(super) fn voice_tx_clear_for_link() -> bool {
     if voice_tx_consuming() {
         return false;
     }
-    let (ok, was_lab_holding) = with_pool_owner!(|owner| {
-        let cur = owner.load(Ordering::Acquire);
-        if cur == ferrite_core::lab::POOL_LAB_RUNNING {
-            (false, false)
-        } else if cur == ferrite_core::lab::POOL_LAB_HOLDING {
-            ferrite_core::lab::pool_release_lab_on(owner);
-            (true, true)
-        } else {
-            (true, false)
+    #[cfg(feature = "hiram-exp")]
+    {
+        let (ok, was_lab_holding) = with_pool_owner!(|owner| {
+            let cur = owner.load(Ordering::Acquire);
+            if cur == ferrite_core::lab::POOL_LAB_RUNNING {
+                (false, false)
+            } else if cur == ferrite_core::lab::POOL_LAB_HOLDING {
+                ferrite_core::lab::pool_release_lab_on(owner);
+                (true, true)
+            } else {
+                (true, false)
+            }
+        });
+        if !ok {
+            return false;
         }
-    });
-    if !ok {
-        return false;
-    }
-    if was_lab_holding {
-        ferrite_core::lab::invalidate_lab_summary();
+        if was_lab_holding {
+            ferrite_core::lab::invalidate_lab_summary();
+        }
     }
     voice_tx_clear();
     true
@@ -677,6 +697,7 @@ pub(super) fn voice_tx_clear_for_link() -> bool {
 /// Hiram Lab owns `SHARED_512` (either running or holding completed capture data for retrieval).
 #[inline(never)]
 pub(super) fn voice_tx_push_checked(src: &[u8], now_ms: Option<u32>) -> Option<u16> {
+    #[cfg(feature = "hiram-exp")]
     if !src.is_empty() {
         let ok = with_pool_owner!(|owner| {
             ferrite_core::lab::pool_try_acquire_voice_on(owner, false).0
@@ -912,6 +933,7 @@ fn voice_tx_consumer_freeze_inner(missed_ticks: u32, abort_reason: u8, clear_rin
         }
     });
     if release_pool {
+        #[cfg(feature = "hiram-exp")]
         with_pool_owner!(|owner| {
             ferrite_core::lab::pool_release_voice_on(owner);
         });
@@ -1493,11 +1515,14 @@ pub(super) fn rad950_tx_pwr_ctl(app: &mut App, pwr: u8, o: &mut Out) -> Status {
         return Status::Invalid;
     };
     h.profile.tx_power = clamped;
-    h.chat.station_card.pwr_dbm = match clamped {
-        0 => 30, // 1 W
-        1 => 34, // 2.5 W
-        _ => 37, // 5 W
-    };
+    #[cfg(feature = "hiram-exp")]
+    {
+        h.chat.station_card.pwr_dbm = match clamped {
+            0 => 30, // 1 W
+            1 => 34, // 2.5 W
+            _ => 37, // 5 W
+        };
+    }
     app.redraw_all();
     o.put(&[clamped]);
     Status::Ok
@@ -1559,6 +1584,7 @@ pub(super) fn phased_pnt(app: &App, fix: Option<crate::data::Fix>, alt_dm: Optio
 /// - `op = 5`: read ModScope PCM `[pass, start_idx, n]` -> up to 96 samples x 2 B (`i16` LE)
 /// - `op = 6`: stop active Lab generator
 /// - `op = 7`: start `RxDiag` (`[tx_chip, freq(u32), reg36(u16)]`)
+#[cfg(feature = "hiram-exp")]
 #[inline(never)]
 pub(super) fn hiram_lab_ctl(app: &mut App, allowed: bool, op: u8, rest: &[u8], o: &mut Out) -> Status {
     use ferrite_core::lab::{

@@ -17,7 +17,7 @@ use ferrite_sim::fake;
 mod shots_aprs;
 mod shots_d;
 mod shots_sat;
-#[cfg(feature = "flavour-hiram")]
+#[cfg(feature = "hiram-exp")]
 mod shots_rad950;
 mod simbar;
 #[cfg(target_os = "macos")]
@@ -130,7 +130,7 @@ fn main() {
         return;
     }
     let scale = arg("--scale").and_then(|s| s.parse().ok()).unwrap_or(1);
-    #[cfg(feature = "flavour-hiram")]
+    #[cfg(feature = "hiram-exp")]
     if args.iter().any(|a| a == "--rad950") {
         shots_rad950::run(scale);
         return;
@@ -606,7 +606,7 @@ fn main() {
     shots_d::run(scale);
     shots_aprs::run(scale);
     shots_sat::run(scale);
-    #[cfg(feature = "flavour-hiram")]
+    #[cfg(feature = "hiram-exp")]
     shots_rad950::run(scale);
     themed(scale);
 }

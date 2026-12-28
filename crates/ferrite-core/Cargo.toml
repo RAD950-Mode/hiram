@@ -23,8 +23,10 @@ bt-audio = []
 # TERM-38.1: the bench tests no tool calls (`fsk`, `synthfsk`): their requests and answers. Off in the
 # tx-bench image (it has to fit in 948 KB, ferrite#523); on in the simulator's bench build and the host tests.
 bench-extra = ["bench"]
-# Hiram flavour: experimental & HF weak-signal/CW/SSB build profile for the RT-950 Pro.
-flavour-hiram = ["dep:urad950", "dep:urtcw", "dep:uft8", "dep:uwspr"]
+# Hiram flavour: HF weak-signal/CW/SSB/FT8/WSPR/Scatter/Satellites + full APRS for the RT-950 Pro.
+flavour-hiram = ["dep:urtcw", "dep:uft8", "dep:uwspr"]
+# Hiram experimental variant: drops APRS on ARM to include RAD950 (urad950), Hiram Lab, and RFI Hunter.
+hiram-exp = ["flavour-hiram", "dep:urad950"]
 
 [dependencies]
 uafsk.workspace = true

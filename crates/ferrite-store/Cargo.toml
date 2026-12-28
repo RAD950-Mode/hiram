@@ -11,8 +11,10 @@ description = "Ferrite's SPI-flash store: a fixed memory map of settings (A/B), 
 # The simulated NOR flash (with power cuts): the simulator and the tests. The firmware turns it off.
 default = ["std"]
 std = []
-# Hiram flavour: experimental & HF weak-signal/CW/SSB build profile for the RT-950 Pro.
+# Hiram flavour: HF weak-signal/CW/SSB/APRS build profile for the RT-950 Pro.
 flavour-hiram = ["ferrite-core/flavour-hiram", "ferrite-app/flavour-hiram", "ferrite-ui/flavour-hiram"]
+# Hiram experimental variant: RAD950, Hiram Lab, and RFI Hunter.
+hiram-exp = ["flavour-hiram", "ferrite-core/hiram-exp", "ferrite-app/hiram-exp", "ferrite-ui/hiram-exp"]
 
 [dependencies]
 ferrite-core.workspace = true

@@ -172,9 +172,9 @@ impl Radio {
             RadioCmd::RtcwTx { freq, power, on } => self.rtcw_tx(freq, power, on).await,
             #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
             RadioCmd::RtcwTx { .. } => {}
-            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+            #[cfg(all(feature = "tx", feature = "hiram-exp"))]
             RadioCmd::HiramLab(gen) => self.hiram_lab_cmd(gen).await,
-            #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
+            #[cfg(all(feature = "flavour-hiram", not(all(feature = "tx", feature = "hiram-exp"))))]
             RadioCmd::HiramLab(_) => {}
             RadioCmd::Shutdown => {
                 // TX-33: power off while keyed (a pass of the repeater too) unkeys first: PA drive 0, the chip out

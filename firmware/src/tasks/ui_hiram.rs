@@ -652,6 +652,8 @@ fn poll_log_live(
 #[inline(never)]
 fn step_ports_in(
     ports: &mut Ports,
+    #[cfg(not(feature = "hiram-exp"))]
+    aprs: &mut super::aprs::Aprs,
     app: &mut App,
     store: &crate::store::Store,
     dev: &Device,
@@ -675,7 +677,10 @@ fn step_ports_in(
                 continue;
             }
             match ports.route(app, port, b, now_ms()) {
-                ferrite_app::ports::To::Kiss => {} // APRS/KISS evicted on Hiram ARM build
+                #[cfg(not(feature = "hiram-exp"))]
+                ferrite_app::ports::To::Kiss => aprs.kiss_in(b),
+                #[cfg(feature = "hiram-exp")]
+                ferrite_app::ports::To::Kiss => {} // APRS/KISS evicted on hiram-exp ARM build
                 to => ports.feed(app, store, dev, live, to, b, now_ms()),
             }
             drain_writes(app, store);
@@ -1003,11 +1008,14 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     let mut rad950_journal = {
         #[cfg(not(feature = "hiram-sat-flight"))]
         {
-            app.rad950_attach(super::hiram_ui::rad950_host()); // RAD950 10 m weak-signal mode host
+            app.rad950_attach(super::hiram_ui::rad950_host()); // RAD950/FT8/WSPR/Scatter runtime host
+            #[cfg(feature = "hiram-exp")]
             app.rfi_attach(super::hiram_ui::rfi_host()); // HF/VHF RFI Hunter static host (0 B stack)
         }
         super::hiram_ui::rad950_mount_flash(store, app)
     };
+    #[cfg(not(feature = "hiram-exp"))]
+    let mut aprs = super::aprs::Aprs::new();
     #[cfg(feature = "flavour-hiram")]
     let mut rad950_dec_on = false;
     #[cfg(feature = "flavour-hiram")]
@@ -1138,7 +1146,16 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                 }
             }
         }
-        let fed = step_ports_in(ports, &mut app, store, dev, live, bt_busy);
+        let fed = step_ports_in(
+            ports,
+            #[cfg(not(feature = "hiram-exp"))]
+            &mut aprs,
+            &mut app,
+            store,
+            dev,
+            live,
+            bt_busy,
+        );
         // Every pass, bring-up log or not (inside the `!bringup::ON` branch they never updated About). PWR-20: the battery from the Radio task's PA1 reading, with the user trim (10 mV steps).
         let raw = crate::chan::BATTERY_RAW.load(Relaxed);
         // PWR-22: the percentage on this radio's gauge, averaged, held while keyed and after, slow to rise
@@ -1237,7 +1254,16 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                     crate::chan::CABLE_SPACE.signal(());
                     embassy_futures::yield_now().await;
                 }
-                let got_more = step_ports_in(ports, &mut app, store, dev, live, bt_busy);
+                let got_more = step_ports_in(
+                    ports,
+                    #[cfg(not(feature = "hiram-exp"))]
+                    &mut aprs,
+                    &mut app,
+                    store,
+                    dev,
+                    live,
+                    bt_busy,
+                );
                 if got_more || ports.busy() {
                     ports.poll(&mut app, store, &dev, &live, now_ms(), &mut Out(&TERM_OUT, cable_free), &mut Out(&BT_OUT, true));
                 } else {
@@ -1434,7 +1460,13 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
             }
         }
         sec!(1); // link poll
-        // APRS + SAME/DTMF/POCSAG decoders evicted on Hiram ARM builds to free ~80 KB flash.
+        #[cfg(not(feature = "hiram-exp"))]
+        if !(cfg!(feature = "bringup") && bringup::ON.load(Relaxed)) {
+            if house || aprs.due() {
+                aprs.poll(app, store, &live, &dev, now_ms());
+            }
+        }
+        #[cfg(feature = "hiram-exp")]
         app.rfi_tick(&live);
         sec!(2); // aprs, decode
         // PWR-26.1: a key just in raises the clock here, before its commands go: its beep, started by the Radio task
@@ -1782,6 +1814,10 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         }
         if app.sat_busy() {
             period = period.min(1); // SAT-6: the next slice of the prediction at once
+        }
+        #[cfg(not(feature = "hiram-exp"))]
+        if aprs.busy() {
+            period = period.min(20); // keying or playing an APRS frame: its unkey on time
         }
         // Bounded cable drain rescheduling: if bytes remain in TERM_IN after polling a frame and the
         // cable port can advance (`ready_for`), reschedule promptly (with a bounded burst quota while

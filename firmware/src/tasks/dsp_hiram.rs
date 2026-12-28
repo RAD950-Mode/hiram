@@ -17,17 +17,167 @@
 
 use crate::chan::DSP;
 use crate::hal::{adc, audio, clock};
+#[cfg(not(feature = "hiram-exp"))]
+use core::sync::atomic::{AtomicBool, Ordering::{Acquire, Release}};
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use embassy_futures::select::{select4, Either4};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
 use embassy_sync::channel::Channel;
-#[cfg(all(feature = "tx", feature = "bench"))]
+#[cfg(any(not(feature = "hiram-exp"), all(feature = "tx", feature = "bench")))]
 use embassy_sync::signal::Signal;
+#[cfg(not(feature = "hiram-exp"))]
+use ferrite_app::aprs_live::FRAME_MAX;
 use ferrite_core::audio::{uafsk, Decim, BLOCK_IN, BLOCK_OUT};
-#[cfg(all(feature = "tx", feature = "bench"))]
+#[cfg(not(feature = "hiram-exp"))]
+use ferrite_core::audio::{afsk_tx_at, burst_bits, TxBits, BURST_MAX};
+#[cfg(any(not(feature = "hiram-exp"), all(feature = "tx", feature = "bench")))]
 use ferrite_core::audio::{to_dac, BLOCK_DAC};
 use ferrite_core::decoders::{Claim, Decoder, Found};
 use ferrite_core::msg::{DecoderKind, DspCmd};
+
+#[cfg(not(feature = "hiram-exp"))]
+#[derive(Clone, Copy)]
+pub struct Frame {
+    pub len: u16,
+    pub b: [u8; FRAME_MAX],
+}
+
+#[cfg(not(feature = "hiram-exp"))]
+impl Frame {
+    pub fn bytes(&self) -> &[u8] {
+        &self.b[..self.len as usize]
+    }
+}
+
+#[cfg(not(feature = "hiram-exp"))]
+pub struct Burst {
+    pub len: u16,
+    pub txdelay_10ms: u8,
+    pub fx25: u8,
+    pub level: u8,
+    pub b: [u8; BURST_MAX],
+}
+
+#[cfg(not(feature = "hiram-exp"))]
+pub enum Heard {
+    Frame(Frame),
+    Fx25(uafsk::Fx25Block),
+    Miss(uafsk::Miss, u16),
+    #[allow(dead_code)]
+    Acars(Frame),
+}
+
+#[cfg(not(feature = "hiram-exp"))]
+/// Two-deep in-place ring for `Heard` frames from DSP (prio 6) to UI (thread mode).
+/// Writing directly into the static slot avoids ~960 B of `Heard` stack temporaries on the DSP interrupt stack.
+pub struct AprsRxRing {
+    slots: [core::cell::UnsafeCell<core::mem::MaybeUninit<Heard>>; 2],
+    head: core::sync::atomic::AtomicU8,
+    len: core::sync::atomic::AtomicU8,
+}
+
+#[cfg(not(feature = "hiram-exp"))]
+unsafe impl Sync for AprsRxRing {}
+
+#[cfg(not(feature = "hiram-exp"))]
+impl AprsRxRing {
+    const fn new() -> Self {
+        Self {
+            slots: [
+                core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
+                core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
+            ],
+            head: core::sync::atomic::AtomicU8::new(0),
+            len: core::sync::atomic::AtomicU8::new(0),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len.load(Acquire) == 0
+    }
+
+    fn push_in_place(&self, init: impl FnOnce(*mut Heard)) -> bool {
+        critical_section::with(|_| {
+            let n = self.len.load(Relaxed);
+            if n >= 2 {
+                return false;
+            }
+            let idx = ((self.head.load(Relaxed) + n) & 1) as usize;
+            // SAFETY: interrupts are disabled in the critical section and `idx` is unoccupied (`n < 2`).
+            unsafe {
+                let p = (*self.slots[idx].get()).as_mut_ptr();
+                init(p);
+            }
+            self.len.store(n + 1, Release);
+            true
+        })
+    }
+
+    pub fn try_receive(&self) -> Result<Heard, ()> {
+        critical_section::with(|_| {
+            let n = self.len.load(Relaxed);
+            if n == 0 {
+                return Err(());
+            }
+            let h = self.head.load(Relaxed) as usize;
+            // SAFETY: interrupts are disabled in the critical section and `h` holds an initialized `Heard`.
+            let val = unsafe { (*self.slots[h].get()).assume_init_read() };
+            self.head.store(((h + 1) & 1) as u8, Relaxed);
+            self.len.store(n - 1, Release);
+            Ok(val)
+        })
+    }
+}
+
+#[cfg(not(feature = "hiram-exp"))]
+pub static APRS_RX: AprsRxRing = AprsRxRing::new();
+
+#[cfg(not(feature = "hiram-exp"))]
+pub struct BurstSlot {
+    b: core::cell::UnsafeCell<Burst>,
+    full: AtomicBool,
+    go: Signal<M, ()>,
+}
+
+#[cfg(not(feature = "hiram-exp"))]
+unsafe impl Sync for BurstSlot {}
+
+#[cfg(not(feature = "hiram-exp"))]
+impl BurstSlot {
+    const fn new() -> Self {
+        BurstSlot {
+            b: core::cell::UnsafeCell::new(Burst { len: 0, txdelay_10ms: 0, fx25: 0, level: 0, b: [0; BURST_MAX] }),
+            full: AtomicBool::new(false),
+            go: Signal::new(),
+        }
+    }
+
+    pub fn free(&self) -> bool {
+        !self.full.load(Acquire)
+    }
+
+    pub fn write<R>(&self, f: impl FnOnce(&mut Burst) -> R) -> Option<R> {
+        self.free().then(|| f(unsafe { &mut *self.b.get() }))
+    }
+
+    pub fn send(&self) {
+        self.full.store(true, Release);
+        self.go.signal(());
+    }
+
+    fn burst(&self) -> Option<&Burst> {
+        (!self.free()).then(|| unsafe { &*self.b.get() })
+    }
+
+    fn done(&self) {
+        self.full.store(false, Release);
+    }
+}
+
+#[cfg(not(feature = "hiram-exp"))]
+pub static AFSK_TX: BurstSlot = BurstSlot::new();
+#[cfg(not(feature = "hiram-exp"))]
+pub static AFSK_DONE: Signal<M, bool> = Signal::new();
 
 /// TERM-33, TERM-34: the transmit test's generator to play now (Some, from the key-up; another Some takes over
 /// seamlessly) or to stop (None, at the release), and the equaliser its samples go through (TERM-33.16).
@@ -580,23 +730,65 @@ pub static RAD950_STATS: [AtomicU32; 6] = [const { AtomicU32::new(0) }; 6];
 /// frames' copies for the queues (a frame, a block, ACARS's) all sat in `feed`'s frame on every block of audio, on
 /// the stack the DSP task's interrupt adds to whatever it preempts.
 #[inline(never)]
-fn frame_found(_b: &[u8]) {}
+fn frame_found(b: &[u8]) {
+    #[cfg(not(feature = "hiram-exp"))]
+    {
+        FRAMES.fetch_add(1, Relaxed);
+        let ok = APRS_RX.push_in_place(|p| unsafe {
+            core::ptr::write_bytes(p as *mut u8, 0, core::mem::size_of::<Heard>());
+            p.write(Heard::Frame(Frame { len: 0, b: [0; FRAME_MAX] }));
+            if let Heard::Frame(fr) = &mut *p {
+                let n = b.len().min(FRAME_MAX);
+                fr.len = n as u16;
+                fr.b[..n].copy_from_slice(&b[..n]);
+            }
+        });
+        if !ok {
+            DROPPED.fetch_add(1, Relaxed);
+        }
+    }
+    #[cfg(feature = "hiram-exp")]
+    let _ = b;
+}
 
 #[inline(never)]
-fn fx25_found(_b: &uafsk::Fx25Block) {}
+fn fx25_found(b: &uafsk::Fx25Block) {
+    #[cfg(not(feature = "hiram-exp"))]
+    {
+        let ok = APRS_RX.push_in_place(|p| unsafe {
+            p.write(Heard::Fx25(*b));
+        });
+        if !ok {
+            DROPPED.fetch_add(1, Relaxed);
+        }
+    }
+    #[cfg(feature = "hiram-exp")]
+    let _ = b;
+}
 
 #[inline(never)]
-fn miss_found(_m: &uafsk::Miss, _level: u16) {}
+fn miss_found(m: &uafsk::Miss, level: u16) {
+    #[cfg(not(feature = "hiram-exp"))]
+    {
+        if m.addresses { &MISSED } else { &NOISE }.fetch_add(1, Relaxed);
+        let _ = APRS_RX.push_in_place(|p| unsafe {
+            p.write(Heard::Miss(*m, level));
+        });
+    }
+    #[cfg(feature = "hiram-exp")]
+    let _ = (m, level);
+}
 
 #[cfg(feature = "bench")]
 pub static WORK_MAX_US: AtomicU32 = AtomicU32::new(0);
 
-
+#[cfg(feature = "hiram-exp")]
 #[inline(never)]
 fn signal_rad950_soft(sc: &ferrite_core::rad950::urad950::SoftCandidate) {
     crate::chan::RAD950_SOFT.signal(*sc);
 }
 
+#[cfg(feature = "hiram-exp")]
 #[inline(never)]
 fn rad950_finish_sync(slot: &mut Decoder, utc_slot: u32, dial_hz: u32, coop_capture: bool, captured: bool) {
     let (d_syms, d_trk, _d_acq) = slot.rad950_diag();
@@ -765,8 +957,10 @@ pub async fn task() {
         let test = TXTEST.wait();
         #[cfg(not(all(feature = "tx", feature = "bench")))]
         let test = core::future::pending::<Option<core::convert::Infallible>>();
-        // APRS is evicted on Hiram ARM builds; use `Infallible` so neither `Burst` nor `play()`
-        // is allocated inside `dsp::task`'s static future (~1.5 KB RAM reclaimed).
+        // APRS TX playback: active in standard Hiram (`not(feature = "hiram-exp")`), pending Infallible in `hiram-exp`.
+        #[cfg(not(feature = "hiram-exp"))]
+        let afsk_tx = AFSK_TX.go.wait();
+        #[cfg(feature = "hiram-exp")]
         let afsk_tx = core::future::pending::<core::convert::Infallible>();
         // APRS-56.7: while capturing, a half or, after CAPTURE_DEAD_MS without one, None (the capture is dead)
         let half = async {
@@ -850,6 +1044,7 @@ pub async fn task() {
                 }
                 capturing = want; #[cfg(feature = "usb-audio")] if crate::tasks::link::head_tx_on() { head_tx(capturing, &mut dec, listen).await } // LINK-13.2: the RM-08's remote head
             }
+            #[cfg(feature = "hiram-exp")]
             Either4::First(DspCmd::Rad950Finish { utc_slot, dial_hz, coop_capture }) => {
                 if matches!(running, DecoderKind::Rad950 | DecoderKind::Rad950_60) {
                     #[cfg(feature = "bench")]
@@ -885,6 +1080,9 @@ pub async fn task() {
                     }
                 }
             }
+            #[cfg(not(feature = "hiram-exp"))]
+            Either4::First(DspCmd::Rad950Finish { .. } | DspCmd::Rad950Reset | DspCmd::Rad950Subslot) => {}
+            #[cfg(feature = "hiram-exp")]
             Either4::First(DspCmd::Rad950Reset) => {
                 if matches!(running, DecoderKind::Rad950 | DecoderKind::Rad950_60) {
                     if capturing {
@@ -899,6 +1097,7 @@ pub async fn task() {
                     }
                 }
             }
+            #[cfg(feature = "hiram-exp")]
             Either4::First(DspCmd::Rad950Subslot) => {
                 if running == DecoderKind::Rad950_60 {
                     slot.rad950_start_subslot();
@@ -1140,16 +1339,42 @@ pub async fn task() {
                     audio::capture_start();
                 }
             }
+            #[cfg(feature = "hiram-exp")]
             Either4::Third(never) => match never {},
+            #[cfg(not(feature = "hiram-exp"))]
+            Either4::Third(()) => {
+                if capturing {
+                    audio::capture_stop();
+                }
+                if let Some(b) = AFSK_TX.burst() {
+                    DspOwnFrame(play(b)).await;
+                }
+                AFSK_TX.done();
+                if running == DecoderKind::Afsk {
+                    tail = tail.max(ferrite_core::msg::AFTER_TX_MS / HALF_MS);
+                }
+                let want = capturing || running == DecoderKind::Afsk;
+                if want {
+                    clock::for_audio().await;
+                    if !capturing {
+                        adc::init();
+                    }
+                    dec = decim(listen);
+                    audio::capture_start();
+                }
+                capturing = want;
+                AFSK_DONE.signal(true);
+                crate::chan::TERM_WAKE.signal(());
+            }
         }
     }
 }
 
-/// Non-inlined future wrapper local to `tasks::dsp` so interrupt-executor `play_test` frames stay in fast flash.
-#[cfg(all(feature = "tx", feature = "bench"))]
+/// Non-inlined future wrapper local to `tasks::dsp` so interrupt-executor `play`/`play_test` frames stay in fast flash.
+#[cfg(any(not(feature = "hiram-exp"), all(feature = "tx", feature = "bench")))]
 struct DspOwnFrame<F>(F);
 
-#[cfg(all(feature = "tx", feature = "bench"))]
+#[cfg(any(not(feature = "hiram-exp"), all(feature = "tx", feature = "bench")))]
 impl<F: core::future::Future> core::future::Future for DspOwnFrame<F> {
     type Output = F::Output;
     #[inline(never)]
@@ -1157,6 +1382,37 @@ impl<F: core::future::Future> core::future::Future for DspOwnFrame<F> {
         // SAFETY: a plain projection to the only field, which is never moved out of the pinned wrapper.
         unsafe { self.map_unchecked_mut(|s| &mut s.0) }.poll(cx)
     }
+}
+
+#[cfg(not(feature = "hiram-exp"))]
+async fn play(f: &Burst) {
+    let cfg = afsk_tx_at(f.txdelay_10ms as u16 * 10, f.level);
+    let mut enc = None;
+    let mut m = uafsk::Modulator::from_bits(burst_bits(&f.b[..f.len as usize], f.fx25, &cfg, &mut enc), cfg);
+    let fill = |half: usize, m: &mut uafsk::Modulator<TxBits>| -> bool {
+        let mut more = true;
+        for d in &audio::DAC_BUF[half * BLOCK_DAC..(half + 1) * BLOCK_DAC] {
+            let s = if more { m.next() } else { None };
+            more &= s.is_some();
+            d.store(to_dac(s.unwrap_or(0)), Relaxed);
+        }
+        more
+    };
+    let mut more = fill(0, &mut m) && fill(1, &mut m);
+    clock::for_audio().await;
+    audio::DAC_HALF.reset();
+    audio::play_start();
+    let mut tail = 2;
+    while tail > 0 {
+        let half = audio::DAC_HALF.wait().await as usize;
+        if more {
+            more = fill(half, &mut m);
+        } else {
+            fill(half, &mut m);
+            tail -= 1;
+        }
+    }
+    audio::play_stop();
 }
 
 #[cfg(all(feature = "tx", feature = "bench"))]
