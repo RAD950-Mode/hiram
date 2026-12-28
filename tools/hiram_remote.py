@@ -1198,6 +1198,7 @@ class RadioBackend:
         self.wspr_tx_slot: int = -1
         self.last_wspr_slot: int = -1
         self.scatter_burst_until: float = 0.0
+        self.last_rx_audio_ts: float = 0.0
         self.call_grid_seen: dict[str, str] = {}
         self.call_snr_seen: dict[str, tuple[int | None, int | None]] = {}
         self.session_auto_qsos: list[dict[str, Any]] = []
@@ -1440,6 +1441,8 @@ class RadioBackend:
 
         # Coalesce audio samples into <= 960-sample (1922-byte) WS frames (stays well under 4096-byte relay limit)
         audio_frames: list[bytes] = []
+        if wf_frames or audio_samples:
+            self.last_rx_audio_ts = time.monotonic()
         if audio_samples:
             max_chunk = 960
             for i in range(0, len(audio_samples), max_chunk):
@@ -1482,12 +1485,18 @@ class RadioBackend:
                 ls_r9 = self.last_state.get("rad950") or {}
                 ls_ft8 = self.last_state.get("ft8") or {}
                 ft8_stg = str(ls_ft8.get("stage") or "idle")
-                if ft8_stg != "idle":
+                now_mono = time.monotonic()
+                rx_audio_live = self.audio_stream_active and (now_mono - self.last_rx_audio_ts) < 0.35
+                # Firmware MAX_TRIES=8: after the 8th TX finishes, tries==8 stays in stage="cq" during the
+                # final RX listen slot and auto-stops at the next TX parity boundary without keying.
+                # Also break out immediately if live RX audio is arriving past the pre-TX buffer drain
+                # (proves TX-43 is not active, e.g. mid-TX low-battery or thermal sequencer cutoff).
+                if ft8_stg != "idle" and int(ls_ft8.get("tries", 0)) < 8:
                     now_ms = int(time.time() * 1000)
                     cur_par = (now_ms // 15000) % 2
                     slot_now_ms = now_ms % 15000
                     tx_par = int(ls_ft8.get("parity", 0)) & 1
-                    if cur_par == tx_par and 350 <= slot_now_ms <= 13250:
+                    if cur_par == tx_par and 350 <= slot_now_ms <= 13250 and not (rx_audio_live and slot_now_ms >= 1200):
                         preserved = dict(self.last_state)
                         r9_p = dict(ls_r9)
                         r9_p["tx"] = 1
@@ -1510,7 +1519,11 @@ class RadioBackend:
                         and cur_slot == self.last_wspr_slot + 1
                         and ls_wait == 0
                     )
-                    if (cur_slot == self.wspr_tx_slot or entering_tx) and 850 <= slot_now_ms <= 111800:
+                    if (
+                        (cur_slot == self.wspr_tx_slot or entering_tx)
+                        and 850 <= slot_now_ms <= 111800
+                        and not (rx_audio_live and slot_now_ms >= 1800)
+                    ):
                         self.wspr_tx_slot = cur_slot
                         preserved = dict(self.last_state)
                         r9_p = dict(ls_r9)
@@ -1524,8 +1537,7 @@ class RadioBackend:
                 # Scatter (MSK144 / ISCAT / JT4 / HSCW) real-RF TX window: short-circuit before read_cal()/ui_text()
                 # so TX-43's silent UART4 never triggers 6.9 s timeouts or stalls T/R waterfall recovery.
                 ls_scat = self.last_state.get("scatter") or {}
-                now_mono = time.monotonic()
-                if self.scatter_burst_until > now_mono:
+                if self.scatter_burst_until > now_mono and not rx_audio_live:
                     preserved = dict(self.last_state)
                     r9_p = dict(ls_r9)
                     r9_p["tx"] = 1
@@ -1545,7 +1557,7 @@ class RadioBackend:
                     cur_par = (now_ms // period_ms) % 2
                     slot_now_ms = now_ms % period_ms
                     tx_par = int(ls_scat.get("odd", 0)) & 1
-                    if cur_par == tx_par and slot_now_ms <= tx_end_ms:
+                    if cur_par == tx_par and slot_now_ms <= tx_end_ms and not (rx_audio_live and slot_now_ms >= 900):
                         preserved = dict(self.last_state)
                         r9_p = dict(ls_r9)
                         r9_p["tx"] = 1

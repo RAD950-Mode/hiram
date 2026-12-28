@@ -448,8 +448,9 @@ impl Radio {
         let mut st = Steps::default();
         let cfg = self.tx_cfg();
         if let Some(e) = self.tx.seq.tick(&cfg, batt, &mut self.path, now, &mut st) {
+            let is_cut = !matches!(e, txseq::Event::PreAlert | txseq::Event::HotSoon);
             #[cfg(feature = "flavour-hiram")]
-            let aux_end = if e != txseq::Event::PreAlert && self.aux_dig_active_flea().is_some() {
+            let aux_end = if is_cut && self.aux_dig_active_flea().is_some() {
                 let end = match e {
                     txseq::Event::Hot => 6,
                     txseq::Event::Battery => 7,
@@ -462,16 +463,31 @@ impl Radio {
             } else {
                 0
             };
+            #[cfg(feature = "flavour-hiram")]
+            let rad_cut = if is_cut && aux_end == 0 && self.rad950.is_some_and(|r| r.tx_active) {
+                // Halt TMR5 GFSK/FSK stepping before the sequencer unkeys BK4829/PA.
+                self.afsk_bk_stop();
+                true
+            } else {
+                false
+            };
             #[cfg(not(feature = "flavour-hiram"))]
             let aux_end: u8 = 0;
             self.run(&st).await;
-            if matches!(e, txseq::Event::PreAlert | txseq::Event::HotSoon) {
+            if !is_cut {
                 self.tx_warn().await; // TX-30.6, TX-38.1
             } else {
                 log(b"tx unkeyed by the sequencer ", e as u32);
+                let refusal = match e {
+                    txseq::Event::Hot => Refusal::Hot,
+                    txseq::Event::Battery => Refusal::Battery,
+                    _ => Refusal::ReleasePtt,
+                };
                 #[cfg(feature = "flavour-hiram")]
                 if aux_end != 0 {
                     self.aux_dig_tx_finish(aux_end).await;
+                } else if rad_cut {
+                    self.rad950_tx_sequencer_cut(200 + refusal as u8).await;
                 } else {
                     self.unkeyed();
                 }
@@ -481,11 +497,7 @@ impl Radio {
                     self.unkeyed();
                 }
                 self.live.tx.refusals = self.live.tx.refusals.wrapping_add(1); // TX-50
-                self.live.tx.refused = Some(match e {
-                    txseq::Event::Hot => Refusal::Hot,
-                    txseq::Event::Battery => Refusal::Battery,
-                    _ => Refusal::ReleasePtt,
-                });
+                self.live.tx.refused = Some(refusal);
             }
         }
     }

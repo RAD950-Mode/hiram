@@ -511,6 +511,26 @@ impl Radio {
         log(if completed { b"rad950 tx done" } else { b"rad950 tx aborted" }, 0);
     }
 
+    /// Complete cleanup after `tx_tick()`'s sequencer unkeyed an active RAD950/FT8/WSPR burst early
+    /// (battery sag under load, thermal duty limit, or timeout): clear `RAD950_KEYED` and `tx_active`,
+    /// signal the exact `Refusal` code (`200 + why`) to the UI, and restore SI4732/BFO RX immediately.
+    pub(super) async fn rad950_tx_sequencer_cut(&mut self, code: u8) {
+        self.afsk_bk_stop();
+        self.tx.data = None;
+        crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
+        self.unkeyed();
+        let now = now_ms() as u32;
+        if let Some(r) = self.rad950.as_mut() {
+            r.tx_active = false;
+            r.path_held_bk = false;
+            r.tx_end_ms = now;
+        }
+        signal_tx_done(code);
+        self.rad950_restore_rx().await;
+        self.rad950_poll();
+        log(b"rad950 tx cut by sequencer ", code as u32);
+    }
+
     /// Automatic PA-off BK4829 -> Si4732 leakage self-calibration: wakes the HF TX BK4829 with
     /// external PA bias at zero (`DAC2 = 0`, band relay kept on `Rx::Si`, zero radiated RF, no relay
     /// click) and runs a 3-phase internal leakage sweep (`dial + 1,500 Hz` carrier + `m=0` / `m=200`
