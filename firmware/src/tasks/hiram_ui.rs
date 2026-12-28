@@ -913,6 +913,13 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
                 let secs = elapsed_ms / 1000;
                 let ms = (elapsed_ms % 1000) as u16;
                 let src = if elapsed_ms < 5_000 { ClockSource::Gps } else { ClockSource::GpsHoldover };
+                if src == ClockSource::Gps {
+                    if let Some(h) = app.rad950_host_mut() {
+                        // Drop any prior WWV anchor once live GPS is disciplining the clock so a stale
+                        // WWV anchor can never cause a multi-second jump if GPS later enters holdover.
+                        h.wwv_anchor_tick = 0;
+                    }
+                }
                 Some((sync_unix.wrapping_add(secs), ms, unc, src, gps_grid))
             } else {
                 None

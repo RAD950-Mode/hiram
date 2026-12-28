@@ -3215,10 +3215,10 @@ impl App {
         }
         if h.ft8_mode {
             let slot_ms = (h.utc_sec % 15) * 1000 + h.utc_ms_in_sec as u32;
-            return if !(50..13_800).contains(&slot_ms) {
+            return if !(50..13_450).contains(&slot_ms) {
                 Some(10)
             } else {
-                Some(13_800 - slot_ms)
+                Some(13_450 - slot_ms)
             };
         }
         let slot_ms = (h.utc_sec % 10) * 1000 + h.utc_ms_in_sec as u32;

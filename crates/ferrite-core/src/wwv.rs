@@ -87,10 +87,15 @@ pub struct WwvReceiver {
     secs: u16,
     tick_locked: bool,
     peak_bin: u8,
-    /// Running count of high-1000 Hz bins in the current 500 ms window after `peak_bin`.
+    /// Running count of high-1000 Hz bins in the current minute-marker window after `peak_bin`.
     min_window_pos: u8,
     min_high_bins: u8,
+    min_post_high: u8,
+    min_pre_quiet: bool,
     in_min_window: bool,
+    /// Bitmask of high-1000 Hz bins over the preceding 20 bins (`200 ms`) to reject continuous tones
+    /// (such as WWV's even-minute `500 Hz` tone whose `LSB*USB` / `500^2` beats to `1,000 Hz`).
+    pre_high_mask: u32,
     noise_ema: u32,
     /// 6 kHz decimated audio snapshot (captured once per second) for AM carrier frequency calibration.
     car_buf: [i16; CARRIER_N],
@@ -125,7 +130,10 @@ impl WwvReceiver {
             peak_bin: 0,
             min_window_pos: 0,
             min_high_bins: 0,
+            min_post_high: 0,
+            min_pre_quiet: false,
             in_min_window: false,
+            pre_high_mask: 0,
             noise_ema: 0,
             car_buf: [0; CARRIER_N],
             car_idx: 0,
@@ -211,29 +219,40 @@ impl WwvReceiver {
         let cap = self.noise_ema.saturating_mul(16).max(500);
         self.comb[b] = self.comb[b].saturating_add(excess.min(cap));
 
-        // Minute-marker detector: once tick_locked, watch 50 bins (500 ms) starting at peak_bin.
+        // Minute-marker detector: once tick_locked, require a genuine :00 pulse envelope:
+        // 1. Quiet 1,000 Hz excess in the 200 ms immediately BEFORE `peak_bin` (<= 4/20 bins) —
+        //    rejects continuous 500 Hz even-minute WWV tones (`:01..:45`) and carrier beat QRM.
+        // 2. Sustained 1,000 Hz energy during `+0..+500 ms` (>= 30/50 bins) — rejects 5 ms ticks.
+        // 3. Return to quiet during `+850..+950 ms` (<= 2/10 bins) — rejects a continuous 500 Hz
+        //    tone starting right at `:01.000`, while accepting both WWV (800 ms) and CHU (500 ms).
+        let tone_thresh = self.noise_ema.saturating_mul(2).max(20);
+        let is_high = excess > tone_thresh;
         let mut minute_hit = false;
         if self.tick_locked {
             if self.bin == self.peak_bin {
                 self.in_min_window = true;
                 self.min_window_pos = 0;
                 self.min_high_bins = 0;
+                self.min_post_high = 0;
+                self.min_pre_quiet = self.pre_high_mask.count_ones() <= 4;
             }
             if self.in_min_window {
-                let tone_thresh = self.noise_ema.saturating_mul(2).max(20);
-                if excess > tone_thresh {
+                if self.min_window_pos < 50 && is_high {
                     self.min_high_bins = self.min_high_bins.saturating_add(1);
+                } else if (85..95).contains(&self.min_window_pos) && is_high {
+                    self.min_post_high = self.min_post_high.saturating_add(1);
                 }
                 self.min_window_pos += 1;
-                if self.min_window_pos >= 50 {
+                if self.min_window_pos >= 95 {
                     self.in_min_window = false;
-                    // WWV (:00) = 800 ms (>=45 bins); CHU (:00) = 500 ms (>=40 bins); normal tick = 5 ms (1-2 bins).
-                    if self.min_high_bins >= 25 {
+                    // WWV (:00) = 800 ms (~48/50 bins, 0/10 post); CHU (:00) = 500 ms (~45/50 bins, 0/10 post).
+                    if self.min_pre_quiet && self.min_high_bins >= 30 && self.min_post_high <= 2 {
                         minute_hit = true;
                     }
                 }
             }
         }
+        self.pre_high_mask = ((self.pre_high_mask << 1) | u32::from(is_high)) & ((1u32 << 20) - 1);
 
         self.bin += 1;
         let sec_wrap = self.bin as usize >= BINS_PER_SEC;
@@ -250,8 +269,8 @@ impl WwvReceiver {
                 tick_locked: true,
                 ratio_x10,
                 minute_locked: true,
-                // Window started at `peak_bin` (`:00.000`) and ended 50 bins (`500 ms`) later.
-                minute_age_ms: 500,
+                // Window started at `peak_bin` (`:00.000`) and ended 95 bins (`950 ms`) later.
+                minute_age_ms: 950,
                 carrier_hz,
                 carrier_err_hz,
                 carrier_locked,
@@ -479,7 +498,7 @@ mod tests {
                         }
                         if st.minute_locked {
                             locked_minute = true;
-                            assert_eq!(st.minute_age_ms, 500);
+                            assert_eq!(st.minute_age_ms, 950);
                         }
                     }
                 }
@@ -499,6 +518,55 @@ mod tests {
                 carrier_hz - 1000.0
             );
         }
+    }
+
+    #[test]
+    fn wwv_rejects_even_minute_500hz_tone_and_locks_real_marker() {
+        // Simulate WWV tuned to 9,999.0 kHz USB (carrier at 1,000 Hz):
+        // - Seconds 0..8: 5 ms 1,000 Hz ticks (comb locks ticks by sec 6)
+        // - Seconds 8..13: WWV even-minute continuous 500 Hz AM tone (both LSB at 500 Hz & USB at 1,500 Hz
+        //   pass the 3 kHz USB filter and square-law beat to 1,000.000 Hz!) -> MUST NOT falsely lock!
+        // - Second 14: silent (:59 omitted tick)
+        // - Second 15: real 800 ms 1,000 Hz :00 minute marker -> MUST lock cleanly!
+        let mut rx = WwvReceiver::new();
+        let mut seed = 0x55aa_1234u32;
+        let mut buf = [0i16; 240];
+        let mut samp = 0usize;
+        let mut locked_sec = None;
+        for sec in 0..17 {
+            for bin in 0..100 {
+                // Exact WWV :01.000 onset (starts right at peak_bin=37 so pre-window is quiet!):
+                let tone_500 = (sec == 8 && bin >= 37) || (9..13).contains(&sec);
+                let is_marker = (sec == 15 && bin >= 37) || (sec == 16 && bin < 17);
+                let is_tick = sec != 14 && bin == 37;
+                for (i, s) in buf.iter_mut().enumerate() {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let n = ((seed >> 16) as i16 as f32) * (1_000.0 / 32768.0);
+                    let t = (samp + i) as f32 / 24_000.0;
+                    let car = (2.0 * core::f32::consts::PI * 1_000.0 * t).sin();
+                    let mut v = 8_000.0 * car + n;
+                    if tone_500 {
+                        // Full DSB AM 500 Hz modulation inside 3 kHz USB passband: LSB=500 Hz, USB=1,500 Hz
+                        let lsb = (2.0 * core::f32::consts::PI * 500.0 * t).sin();
+                        let usb = (2.0 * core::f32::consts::PI * 1_500.0 * t).sin();
+                        v += 4_000.0 * (lsb + usb);
+                    }
+                    if is_marker || is_tick {
+                        let sb = (2.0 * core::f32::consts::PI * 2_000.0 * t).sin();
+                        v += 6_800.0 * sb;
+                    }
+                    *s = v.clamp(-32767.0, 32767.0) as i16;
+                }
+                samp += 240;
+                if let Some(st) = rx.feed(&buf) {
+                    if st.minute_locked {
+                        assert!(sec >= 15, "false minute lock during 500 Hz even-minute tone at sec={sec} bin={bin}");
+                        locked_sec = Some(sec);
+                    }
+                }
+            }
+        }
+        assert_eq!(locked_sec, Some(16), "should lock right after the 800 ms :00 marker ends at sec 16");
     }
 
     #[test]
