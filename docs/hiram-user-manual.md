@@ -305,9 +305,22 @@ Unlike handhelds that use a 2-pin Kenwood K1 (`2.5 mm` / `3.5 mm`) jack, the **R
 
 - **USB Programming & Remote Cable:** Always use the dedicated **Radtel RT-950 / RT-950 Pro multi-pin pogo-pin USB programming cable** (CH340 USB-to-serial bridged to MCU `UART4` `PC10`/`PC11`). Seat the side block flush and tighten the thumb screw firmly before flashing or streaming audio. *(The USB-C port on the battery/body is for charging only.)*
 - **Critical BTL Audio Amplifier Warning:** The RT-950 Pro drives external speakers with a **Bridge-Tied Load (BTL)** audio amplifier (`EXT SPK +` and `EXT SPK −` are both floating and isolated from chassis ground). **Do not** use generic Kenwood-to-Motorola adapters or unverified third-party speaker mics that tie speaker negative to ground — shorting either BTL speaker line to ground can damage the internal audio amplifier IC. Use only RT-950-wired accessories (such as the Radtel `MIC-950`).
-- **External CW Paddle Wiring (`Pogo Port` in CW Settings):** Built-in keying works out of the box on the radio's **`PF1` (Dit)** and **`PF2` (Dah)** side buttons, over USB/BLE serial, or via either:
-  1. **Off-the-shelf RT-950 pogo-to-Kenwood-K1 adapter + 3.5 mm TRS paddle pigtail** (zero board mods): wire Keyer Sleeve (`ks`, common) → K1 **2.5 mm Sleeve (`ss`, GND)**, Keyer Tip (`kt`, Dit) → K1 **3.5 mm Sleeve (`ls`, `PE6` PTT)**, Keyer Ring (`kr`, Dah) → K1 **3.5 mm Ring (`lr`, `PC15` `ACC_DET`)**, and leave K1 **2.5 mm Tip (`st`, BTL `SPK+`)** unconnected. Selecting **Paddle → `Pogo Port`** automatically keeps the radio's internal speaker enabled for RX audio & CW sidetone, holds `PC10` bias high, and isolates `PE6` (Dit) from `PC15` (Dah).
-  2. **Direct custom pogo-pin breakout** (without grounding `PC15`): **`PE6`** (external PTT, active-low = Dit) and **`PC11`** (`UART4 RX` with internal pull-up = Dah, when USB CAT is off), referencing signal `GND` only and leaving `EXT SPK +/−` unconnected.
+- **External CW Paddle Wiring (`Pogo Port` in CW Settings):** Built-in keying works out of the box on the radio's **`PF1` (Dit)** and **`PF2` (Dah)** side buttons, over USB/BLE serial, or via an external 3.5 mm TRS paddle / straight key with zero radio modifications:
+  - **Verified Off-the-Shelf Parts (~$14 total):**
+    1. **Pogo-to-Kenwood K1 (2-pin) adapter (~$7):** *Audio Adapter with 2-Pin Plug for GP328Plus / Retevis RT29 / RT48 / RT82 / Ailunce HD1* (thumb-screw multi-pin pogo block to standard 2-pin Kenwood K1 socket).
+    2. **4-wire Kenwood K1 pigtail (~$13 / 2-pack):** *Fumei 2PCS 4 Wires to K Plug Adapter (1.8 m Coiled Cable for Kenwood / Baofeng / HYT)* (or any 4-wire DIY Kenwood 2-pin K1 pigtail).
+    3. **3.5 mm stereo (TRS) jack or plug** matching your paddle cable. *(Always verify wire colors by continuity to the K1 plug contacts with a multimeter.)*
+  - **Pin-to-Pin Wiring Table (3.5 mm Paddle TRS → Kenwood K1 2-Pin Plug):**
+
+    | Paddle 3.5 mm TRS | Kenwood K1 Plug | RT-950 Pro Signal | Notes |
+    | --- | --- | --- | --- |
+    | **Sleeve** (`ks`, Common) | **2.5 mm Small Sleeve** (`ss`) | Signal `GND` | Common ground return for both paddles |
+    | **Tip** (`kt`, Dit) | **3.5 mm Large Sleeve** (`ls`) | `PE6` (Ext PTT, active-low) | Dit paddle (or Straight Key tip) |
+    | **Ring** (`kr`, Dah) | **3.5 mm Large Ring** (`lr`) | `PC10` (15 µs digital probe) | Dah paddle (leave open for Straight Key) |
+    | *(Not connected)* | **2.5 mm Small Tip** (`st`) | Floating BTL `EXT SPK+` | **Leave unconnected & insulated — never ground!** |
+
+  - **Setup in CW Mode:** Open **CW** (`2` on Hiram Hub), press **`MENU` → Paddle → `Pogo Port`**. Internal speaker RX audio and CW sidetone stay unmuted automatically, `PC10` is sampled via a fast 15 µs digital probe (bypassing the ~100 ms RC tail on `PC15`), and if dit/dah are reversed simply toggle **Paddle Reverse** in the same menu. Verify in **Practice Mode** (`*`, zero RF) before transmitting.
+  - **Direct custom pogo-pin breakout (alternative):** **`PE6`** (external PTT, active-low = Dit) and **`PC10`** / **`PC11`** (Dah), referencing signal `GND` only and leaving `EXT SPK +/−` unconnected.
 
 ---
 
