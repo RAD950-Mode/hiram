@@ -286,9 +286,9 @@ impl RtcwHost {
                 wpm: 18,
                 weight_pct: 50,
                 reverse_paddles: false,
-                // Comfortable semi-break-in hang (850 ms) holds the HF band relay smoothly across
-                // inter-word spaces at 12–45 WPM without chattering the relay or tripping GUARD_SWITCHES.
-                break_in_hang_ms: 850,
+                // Comfortable semi-break-in hang (1200 ms) holds the HF band relay smoothly across
+                // inter-word spaces and thinking pauses at 12–45 WPM without chattering the relay.
+                break_in_hang_ms: 1200,
                 practice: false,
             }),
             paddle_src: PaddleSource::Auto,

@@ -461,9 +461,17 @@ impl Radio {
         let _ = self.si.volume(0, &mut BusyDelay);
         speaker(false);
         let mut st = Steps::default();
-        if self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now, &mut st).is_err() {
+        if let Err(blocked) = self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now, &mut st) {
             self.rtcw_restore_rx().await;
-            self.refuse(RTCW_SLOT, Refusal::Locked);
+            if blocked == ferrite_core::path::Blocked::TooOften {
+                // `rtcw_restore_rx` runs `self.run(&s)` which already consumes `take_alarm()` and
+                // increments `relay_held` on HF; check once more in case `take_alarm()` wasn't consumed.
+                if self.path.take_alarm() {
+                    self.live.relay_held = self.live.relay_held.wrapping_add(1);
+                }
+            } else {
+                self.refuse(RTCW_SLOT, Refusal::Locked);
+            }
             return;
         }
         self.run(&st).await;

@@ -137,8 +137,13 @@ pub const UNKEY_HOLD_MS: u16 = 400;
 /// so the other side hears no tail and we're back on receive sooner. With it on, the tail keeps stock's 400 ms.
 pub const UNKEY_HOLD_NO_TAIL_MS: u8 = 100;
 /// SAFE-22: more relay switches than this in [`GUARD_WINDOW_MS`] is a bug.
+/// Hiram uses a 15 s rolling window (10 switches / 15 s = 40 / min, zero extra RAM) so HF semi-break-in
+/// CW never trips the guard during normal QSOs while runaway relay chatter still trips in < 1 s.
 pub const GUARD_SWITCHES: usize = 10;
+#[cfg(not(feature = "flavour-hiram"))]
 pub const GUARD_WINDOW_MS: u32 = 60_000;
+#[cfg(feature = "flavour-hiram")]
+pub const GUARD_WINDOW_MS: u32 = 15_000;
 
 /// A plan: up to 16 steps, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
