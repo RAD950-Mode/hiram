@@ -3205,6 +3205,18 @@ impl App {
         if h.utc_sec == 0 {
             return Some(250);
         }
+        if h.scatter_mode {
+            let sub = h.scatter_sub % 7;
+            let is_jt4 = matches!(sub, 3..=5);
+            let period_s: u32 = if is_jt4 { 60 } else { 15 };
+            let finish_ms: u32 = if sub == 3 { 50_400 } else { (period_s - 1) * 1000 + 400 };
+            let slot_ms = (h.utc_sec % period_s) * 1000 + h.utc_ms_in_sec as u32;
+            return if !(50..finish_ms).contains(&slot_ms) {
+                Some(10)
+            } else {
+                Some((finish_ms - slot_ms).min(500))
+            };
+        }
         if h.wspr_mode {
             let slot_ms = (h.utc_sec % 120) * 1000 + h.utc_ms_in_sec as u32;
             return if !(50..115_500).contains(&slot_ms) {
