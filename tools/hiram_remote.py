@@ -1197,6 +1197,7 @@ class RadioBackend:
         self.last_ft8_peer: str = ""
         self.wspr_tx_slot: int = -1
         self.last_wspr_slot: int = -1
+        self.scatter_burst_until: float = 0.0
         self.call_grid_seen: dict[str, str] = {}
         self.call_snr_seen: dict[str, tuple[int | None, int | None]] = {}
         self.session_auto_qsos: list[dict[str, Any]] = []
@@ -1518,6 +1519,41 @@ class RadioBackend:
                         wp = dict(ls_wspr)
                         wp["slot_ms"] = slot_now_ms
                         preserved["wspr"] = wp
+                        preserved["spotting"] = self.spots.status_dict()
+                        return preserved
+                # Scatter (MSK144 / ISCAT / JT4 / HSCW) real-RF TX window: short-circuit before read_cal()/ui_text()
+                # so TX-43's silent UART4 never triggers 6.9 s timeouts or stalls T/R waterfall recovery.
+                ls_scat = self.last_state.get("scatter") or {}
+                now_mono = time.monotonic()
+                if self.scatter_burst_until > now_mono:
+                    preserved = dict(self.last_state)
+                    r9_p = dict(ls_r9)
+                    r9_p["tx"] = 1
+                    preserved["rad950"] = r9_p
+                    if ls_scat:
+                        sc_p = dict(ls_scat)
+                        sc_p["tx"] = 1
+                        preserved["scatter"] = sc_p
+                    preserved["spotting"] = self.spots.status_dict()
+                    return preserved
+                if self.last_screen_id == "rad950.scatter" and ls_scat.get("arm"):
+                    sub = int(ls_scat.get("sub", 0)) % 7
+                    is_jt4 = 3 <= sub <= 5
+                    period_ms = 60000 if is_jt4 else 15000
+                    tx_end_ms = 47000 if is_jt4 else 13800
+                    now_ms = int(time.time() * 1000)
+                    cur_par = (now_ms // period_ms) % 2
+                    slot_now_ms = now_ms % period_ms
+                    tx_par = int(ls_scat.get("odd", 0)) & 1
+                    if cur_par == tx_par and slot_now_ms <= tx_end_ms:
+                        preserved = dict(self.last_state)
+                        r9_p = dict(ls_r9)
+                        r9_p["tx"] = 1
+                        r9_p["slot_ms"] = slot_now_ms
+                        preserved["rad950"] = r9_p
+                        sc_p = dict(ls_scat)
+                        sc_p["tx"] = 1
+                        preserved["scatter"] = sc_p
                         preserved["spotting"] = self.spots.status_dict()
                         return preserved
 
@@ -2205,6 +2241,7 @@ class RadioBackend:
         # Emergency halt is ALWAYS allowed
         if cmd == "halt_tx":
             self.voice_tx_active = False
+            self.scatter_burst_until = 0.0
             with self.voice_tx_lock:
                 self.voice_tx_queue.clear()
             if not self.demo:
@@ -3504,6 +3541,8 @@ class RadioBackend:
                 on = 1 if int(msg["armed"]) else 0
                 if on and not self.allow_tx and not self.flea_only:
                     return {"type": "ack", "ok": False, "cmd": cmd, "error": "Scatter TX disabled (RX-only mode)."}
+                if not on:
+                    self.scatter_burst_until = 0.0
                 self.link.ok(PHASED_IQ, bytes([16, 3, on]))
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "Scatter UTC CQ ARMED" if on else "Scatter TX STOPPED"}
             if msg.get("monitor"):
@@ -3856,6 +3895,8 @@ class RadioBackend:
                 param_u16 = param
             pkt = struct.pack("<BBBIBH", 9, mode_id, pf, tx_rf_hz, m0 & 0xFF, param_u16 & 0xFFFF) + payload_text
             self.link.ok(PHASED_IQ, pkt)
+            if not flea and mode_id in (7, 8, 9, 10):
+                self.scatter_burst_until = time.monotonic() + (47.0 if mode_id == 9 else 13.8)
             return {
                 "type": "ack",
                 "ok": True,
