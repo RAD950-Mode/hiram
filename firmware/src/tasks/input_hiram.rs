@@ -40,13 +40,13 @@ struct CwKeyerRt {
     /// Packed symmetric external paddle release-debounce state (`bit0=dit_on, bits1..3=dit_off, bit4=dah_on, bits5..7=dah_off`).
     ext_deb: u8,
     last_macro_seq: u16,
-    /// Off-the-shelf pogo→K1 paddle Dah detect via `PC15` (`ACC_DET`):
-    /// arms once `PC15` rests LOW ≥ 20 ms (K1 adapter seated); pressing K1 3.5 mm Ring (Dah)
-    /// drives `PC15` HIGH (0 ms press latency once armed); continuous HIGH ≥ 3 s auto-disarms if unplugged.
-    k1_armed: bool,
+    /// Off-the-shelf pogo→K1 paddle Dah detect (`bit0=k1_armed, bit1=k1_dah, bit2=pc10_idle_hi, bit3=use_pc10, bits4..7=hi_cnt`):
+    /// arms once `PC15` rests LOW ≥ 20 ms (K1 adapter seated); auto-promotes to direct 15 us `PC10`
+    /// (`UART4 TX` / K1 `lr` mic-bias) polling when `PC10` rests HIGH at idle and drops LOW on Dah
+    /// (bypassing `PC15`'s ~100 ms hardware RC debounce tail completely!), with `PC15` fallback.
+    k1_flags: u8,
     k1_low_ms: u16,
     k1_high_ms: u16,
-    k1_dah: bool,
 }
 
 impl CwKeyerRt {
@@ -60,10 +60,9 @@ impl CwKeyerRt {
             pending: 0,
             ext_deb: 0,
             last_macro_seq: 0,
-            k1_armed: false,
+            k1_flags: 0,
             k1_low_ms: 0,
             k1_high_ms: 0,
-            k1_dah: false,
         }
     }
 }
@@ -120,7 +119,9 @@ pub async fn task() {
         let cw_active = RTCW_KEYER_ACTIVE.load(Relaxed);
         if cw_active || cw_was {
             cw_was = cw_active;
-            cw_keyer_tick(cw_active);
+            if let Some((want_tone, pitch_hz, vol)) = cw_keyer_tick(cw_active) {
+                cw_update_tone(want_tone, pitch_hz, vol);
+            }
         }
         if RAD950_KEYED.load(Relaxed) {
             rad950_blank_until = ms.wrapping_add(100);
@@ -202,7 +203,9 @@ fn cw_sync_macro(keyer: &mut IambicKeyer, rt: &mut CwKeyerRt) {
 }
 
 #[inline(never)]
-fn cw_update_tone(rt: &mut CwKeyerRt, want_tone: bool, pitch_hz: u16, sidetone_vol: u8) {
+fn cw_update_tone(want_tone: bool, pitch_hz: u16, sidetone_vol: u8) {
+    // SAFETY: accessed solely from single-threaded `input::task()`.
+    let rt = unsafe { &mut *core::ptr::addr_of_mut!(RT_CW_STATE) };
     if want_tone {
         if !rt.tone_on || rt.tone_pitch != pitch_hz || rt.tone_vol != sidetone_vol {
             rt.tone_on = true;
@@ -218,40 +221,74 @@ fn cw_update_tone(rt: &mut CwKeyerRt, want_tone: bool, pitch_hz: u16, sidetone_v
 
 #[inline(never)]
 fn cw_poll_paddles(rt: &mut CwKeyerRt, paddle_src: PaddleSource, cat_usb: bool) -> PaddleInput {
+    const K1_ARMED: u8 = 1 << 0;
+    const K1_DAH: u8 = 1 << 1;
+    const K1_PC10_OK: u8 = 1 << 2;
+    const K1_USE_PC10: u8 = 1 << 3;
+
     let btn_dit = !KEY_DIRECT0.read();
     let btn_dah = !KEY_DIRECT1.read();
     let raw_acc_dit = !KEY_SIDE2.read();
+    let mut pc10_low = false;
     if paddle_src == PaddleSource::AccPort && !cat_usb {
         if !ACC_DET.read() {
             rt.k1_high_ms = 0;
             rt.k1_low_ms = rt.k1_low_ms.saturating_add(1);
             if rt.k1_low_ms >= 20 {
-                rt.k1_armed = true;
+                rt.k1_flags |= K1_ARMED;
             }
-            rt.k1_dah = false;
+            rt.k1_flags &= !K1_DAH;
         } else {
             rt.k1_low_ms = 0;
-            if rt.k1_armed {
+            if (rt.k1_flags & K1_ARMED) != 0 {
                 rt.k1_high_ms = rt.k1_high_ms.saturating_add(1);
                 if rt.k1_high_ms >= 3000 {
-                    rt.k1_armed = false;
-                    rt.k1_dah = false;
+                    rt.k1_flags = 0;
                 } else {
-                    rt.k1_dah = true;
+                    rt.k1_flags |= K1_DAH;
                 }
             } else {
-                rt.k1_dah = false;
+                rt.k1_flags &= !K1_DAH;
+            }
+        }
+        // Direct fast-digital K1 Dah probe on `PC10` (pogo pin 11 / K1 `lr` mic-bias, 230400-baud pin
+        // with zero 100 ms RC filter): briefly sample `InPu` for 15 us and immediately restore `OutPp` HIGH
+        // so `PC15` stays armed and `lr` stays pre-charged. Never touch `PC10` during an active USB link session.
+        if (rt.k1_flags & K1_ARMED) != 0 && !crate::chan::LINK_SESSION.load(Relaxed) {
+            let pc10 = crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 10);
+            pc10.config(Mode::InPu);
+            crate::hal::time::delay_us(15);
+            pc10_low = !pc10.read();
+            pc10.output(true, Mode::OutPp);
+
+            let mut hi_cnt = rt.k1_flags >> 4;
+            if (rt.k1_flags & K1_DAH) == 0 {
+                if !pc10_low {
+                    hi_cnt = hi_cnt.saturating_add(1).min(15);
+                    if hi_cnt >= 10 {
+                        rt.k1_flags |= K1_PC10_OK;
+                    }
+                } else if (rt.k1_flags & K1_USE_PC10) == 0 {
+                    // `PC10` reads low even while `PC15` is idle -> external load pulls `PC10` low; stay on `PC15`.
+                    hi_cnt = 0;
+                    rt.k1_flags &= !K1_PC10_OK;
+                }
+            }
+            rt.k1_flags = (rt.k1_flags & 0x0F) | (hi_cnt << 4);
+            if (rt.k1_flags & K1_PC10_OK) != 0 && pc10_low && !raw_acc_dit {
+                rt.k1_flags |= K1_USE_PC10;
             }
         }
     } else {
-        rt.k1_armed = false;
+        rt.k1_flags = 0;
         rt.k1_low_ms = 0;
         rt.k1_high_ms = 0;
-        rt.k1_dah = false;
     }
     let raw_acc_dah = if paddle_src == PaddleSource::AccPort && !cat_usb {
-        if rt.k1_armed {
-            rt.k1_dah
+        if (rt.k1_flags & K1_USE_PC10) != 0 {
+            pc10_low
+        } else if (rt.k1_flags & K1_ARMED) != 0 {
+            (rt.k1_flags & K1_DAH) != 0
         } else {
             !crate::hal::gpio::pin(crate::hal::gpio::GPIOC, 11).read()
         }
@@ -300,7 +337,7 @@ fn cw_poll_paddles(rt: &mut CwKeyerRt, paddle_src: PaddleSource, cat_usb: bool) 
 /// Immune to LCD SPI draws and 52-channel FFT Skimmer CPU load; holds off element #1 until `RTCW_TX_READY`
 /// confirms the TX relay, BK4829, and speaker amp have settled so the first dit is never clipped.
 #[inline(never)]
-fn cw_keyer_tick(active: bool) {
+fn cw_keyer_tick(active: bool) -> Option<(bool, u16, u8)> {
     // SAFETY: `RT_CW_KEYER` and `RT_CW_STATE` are accessed exclusively from the single-threaded `input::task()`.
     let keyer = unsafe { &mut *core::ptr::addr_of_mut!(RT_CW_KEYER) };
     let rt = unsafe { &mut *core::ptr::addr_of_mut!(RT_CW_STATE) };
@@ -311,20 +348,16 @@ fn cw_keyer_tick(active: bool) {
             rt.waiting_tx_ms = 0;
             rt.pending = 0;
             rt.ext_deb = 0;
-            rt.k1_armed = false;
+            rt.k1_flags = 0;
             rt.k1_low_ms = 0;
             rt.k1_high_ms = 0;
-            rt.k1_dah = false;
             RTCW_KEY_DOWN.store(false, Relaxed);
             RTCW_TX_HOLD.store(false, Relaxed);
             RTCW_SIDETONE_ON.store(false, Relaxed);
             RTCW_MACRO_BUSY.store(false, Relaxed);
-            if rt.tone_on {
-                rt.tone_on = false;
-                crate::hal::tone::stop_keep_ch2();
-            }
+            return Some((false, 0, 0));
         }
-        return;
+        return None;
     }
     if !rt.was_active {
         rt.was_active = true;
@@ -410,8 +443,7 @@ fn cw_keyer_tick(active: bool) {
             RTCW_KEY_DOWN.store(false, Relaxed);
             RTCW_SIDETONE_ON.store(false, Relaxed);
             RTCW_MACRO_BUSY.store(keyer.macro_active(), Relaxed);
-            cw_update_tone(rt, false, pitch_hz, sidetone_vol);
-            return;
+            return Some((false, pitch_hz, sidetone_vol));
         }
         rt.waiting_tx_ms = 0;
         rt.pending = 0;
@@ -445,7 +477,7 @@ fn cw_keyer_tick(active: bool) {
     RTCW_MACRO_BUSY.store(keyer.macro_active(), Relaxed);
 
     let want_tone = out.sidetone_on && sidetone_vol > 0;
-    cw_update_tone(rt, want_tone, pitch_hz, sidetone_vol);
+    Some((want_tone, pitch_hz, sidetone_vol))
 }
 
 /// SND-12: one reading of PC15 into the debounce, the state to [`ACCESSORY`], a change to the Radio task.
