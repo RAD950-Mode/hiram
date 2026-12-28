@@ -173,6 +173,7 @@ fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reser
         reserved_gen
     } else {
         let Some(g) = ferrite_app::link::aux_dig_try_reserve() else {
+            crate::chan::RAD950_TX_DONE.signal(10);
             return;
         };
         g
@@ -313,6 +314,9 @@ fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reser
     });
     if gen == 0 {
         ferrite_app::link::aux_dig_release_owner(next);
+        if reserved_gen == 0 {
+            crate::chan::RAD950_TX_DONE.signal(10);
+        }
         return;
     }
     let usb_voice = req.mode == 6 && text.get(4).is_some_and(|&fl| (fl & 0x40) != 0);

@@ -1554,6 +1554,23 @@ impl Radio {
     pub(super) async fn aux_dig_tx_finish(&mut self, end: u8) {
         let (stop_req, needs_release, flea) = self.aux_dig_halt(end);
         let completed = end == AUX_END_DONE;
+        let finished_gen = crate::chan::AUX_DIG_ACTIVE_GEN.swap(0, core::sync::atomic::Ordering::AcqRel);
+        let release_gen = if finished_gen != 0 {
+            finished_gen
+        } else if end == AUX_END_STOP {
+            let owner = crate::chan::AUX_DIG_OWNER_GEN.load(core::sync::atomic::Ordering::Acquire);
+            if owner != 0 && crate::chan::aux_dig_cancelled(owner) { owner } else { 0 }
+        } else {
+            0
+        };
+        if release_gen != 0 {
+            let _ = crate::chan::AUX_DIG_OWNER_GEN.compare_exchange(
+                release_gen,
+                0,
+                core::sync::atomic::Ordering::AcqRel,
+                core::sync::atomic::Ordering::Relaxed,
+            );
+        }
         if needs_release {
             if !flea {
                 if self.path.keyed().is_some() {
@@ -1580,25 +1597,10 @@ impl Radio {
                 r.pa_target = 0;
                 self.rtcw_restore_rx().await;
                 self.rtcw_poll();
+            } else {
+                crate::chan::RAD950_TX_DONE.signal(if completed { 0 } else { 99 });
             }
             log(if completed { b"aux dig tx done" } else { b"aux dig tx aborted" }, 0);
-        }
-        let finished_gen = crate::chan::AUX_DIG_ACTIVE_GEN.swap(0, core::sync::atomic::Ordering::AcqRel);
-        let release_gen = if finished_gen != 0 {
-            finished_gen
-        } else if end == AUX_END_STOP {
-            let owner = crate::chan::AUX_DIG_OWNER_GEN.load(core::sync::atomic::Ordering::Acquire);
-            if owner != 0 && crate::chan::aux_dig_cancelled(owner) { owner } else { 0 }
-        } else {
-            0
-        };
-        if release_gen != 0 {
-            let _ = crate::chan::AUX_DIG_OWNER_GEN.compare_exchange(
-                release_gen,
-                0,
-                core::sync::atomic::Ordering::AcqRel,
-                core::sync::atomic::Ordering::Relaxed,
-            );
         }
         if end == AUX_END_STOP {
             crate::chan::AUX_DIG_STOP_ACK.store(stop_req, core::sync::atomic::Ordering::Release);

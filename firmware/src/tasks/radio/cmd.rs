@@ -11,7 +11,11 @@ impl Radio {
             return;
         }
         #[cfg(feature = "flavour-hiram")]
-        if crate::chan::DSP_BATCH_BUSY.load(core::sync::atomic::Ordering::Relaxed) {
+        if crate::chan::DSP_BATCH_BUSY.load(core::sync::atomic::Ordering::Relaxed)
+            || self.afsk_bk_on()
+            || self.tx.aux_partial
+            || self.rad950.is_some_and(|r| r.tx_active)
+        {
             self.lease.renew(now_ms() as u32);
             return;
         }
@@ -133,6 +137,9 @@ impl Radio {
                         core::sync::atomic::Ordering::AcqRel,
                         core::sync::atomic::Ordering::Relaxed,
                     );
+                    if self.rad950.is_some() && !crate::chan::RAD950_TX_DONE.signaled() {
+                        crate::chan::RAD950_TX_DONE.signal(10);
+                    }
                 }
             }
             #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]

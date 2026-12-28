@@ -1540,7 +1540,7 @@ class RadioBackend:
                     sub = int(ls_scat.get("sub", 0)) % 7
                     is_jt4 = 3 <= sub <= 5
                     period_ms = 60000 if is_jt4 else 15000
-                    tx_end_ms = 47000 if is_jt4 else 13800
+                    tx_end_ms = 47600 if is_jt4 else 14350
                     now_ms = int(time.time() * 1000)
                     cur_par = (now_ms // period_ms) % 2
                     slot_now_ms = now_ms % period_ms
@@ -3896,7 +3896,7 @@ class RadioBackend:
             pkt = struct.pack("<BBBIBH", 9, mode_id, pf, tx_rf_hz, m0 & 0xFF, param_u16 & 0xFFFF) + payload_text
             self.link.ok(PHASED_IQ, pkt)
             if not flea and mode_id in (7, 8, 9, 10):
-                self.scatter_burst_until = time.monotonic() + (47.0 if mode_id == 9 else 13.8)
+                self.scatter_burst_until = time.monotonic() + (47.6 if mode_id == 9 else 14.35)
             return {
                 "type": "ack",
                 "ok": True,

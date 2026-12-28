@@ -2389,7 +2389,7 @@ impl Rad950Host {
             if slot != self.scatter_last_slot {
                 self.scatter_last_slot = slot;
                 let my_turn = ((slot & 1) != 0) == self.scatter_tx_odd;
-                if self.scatter_tx_armed && my_turn && !self.tx_in_flight && sec_in == 0 && self.utc_ready() {
+                if self.scatter_tx_armed && my_turn && !self.tx_in_flight && sec_in <= 1 && self.utc_ready() {
                     self.start_scatter_tx();
                 } else if !self.tx_in_flight {
                     self.scatter_reset_due = true;
