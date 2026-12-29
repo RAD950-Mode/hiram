@@ -154,7 +154,7 @@ static Cf32  g_covR[MAX_NODES][MAX_NODES];
 static Cf32  g_weights[MAX_NODES];
 static float g_audioPhase = 0.0f;
 static float g_agcGain    = 1.0f;
-static float g_prevAudio  = 0.0f;
+static Cf32  g_prevIq(0.0f, 0.0f);
 static float g_simPhaseSig = 0.0f;
 static float g_simPhaseQrm = 0.0f;
 static uint32_t g_simSeed  = 0x13579BDF;
@@ -1105,20 +1105,39 @@ static void stepDspBlock() {
     g_agcGain = 0.9f * g_agcGain + 0.1f * targetGain;
 
     size_t upFactor = max((size_t)1, (size_t)(TCI_AUDIO_RATE / max((uint16_t)250, g_rateHz)));
-    float dPhi = 2.0f * PI_F * 700.0f / (float)g_rateHz;
+    // Exact Weaver up-conversion AFTER upsampling complex (I, Q) to 48 kHz:
+    // PhasedDdc mixed down by exp(-j*2*pi*g_centerHz*t), so Re(z * exp(+j*2*pi*g_centerHz*t))
+    // restores every signal to its true audio Hz (zero aliasing, exact FT8/WSPR/CW alignment!).
+    float dPhi = 2.0f * PI_F * (float)g_centerHz / (float)TCI_AUDIO_RATE;
+    float cStep = cosf(dPhi);
+    float sStep = sinf(dPhi);
+    float cOsc = cosf(g_audioPhase);
+    float sOsc = sinf(g_audioPhase);
     // Sized for up to 250 sps -> 48 kHz (upFactor=192) so 500 sps (upFactor=96) never truncates!
     static float audioBlock[DSP_BLOCK_N * 192];
     size_t outN = 0;
+    float invUp = 1.0f / (float)upFactor;
     for (size_t k = 0; k < DSP_BLOCK_N; k++) {
-      Cf32 lo = Cf32::fromPolar(1.0f, g_audioPhase);
-      g_audioPhase += dPhi;
-      if (g_audioPhase > 2.0f * PI_F) g_audioPhase -= 2.0f * PI_F;
-      float cur = tanhf((yBlk[k] * lo).re * g_agcGain);
+      Cf32 curIq = yBlk[k];
+      float di = (curIq.re - g_prevIq.re) * invUp;
+      float dq = (curIq.im - g_prevIq.im) * invUp;
+      float zi = g_prevIq.re;
+      float zq = g_prevIq.im;
       for (size_t u = 0; u < upFactor && outN < sizeof(audioBlock) / sizeof(float); u++) {
-        float frac = (float)(u + 1) / (float)upFactor;
-        audioBlock[outN++] = g_prevAudio + (cur - g_prevAudio) * frac;
+        zi += di;
+        zq += dq;
+        float re = (zi * cOsc - zq * sOsc) * g_agcGain;
+        audioBlock[outN++] = tanhf(re);
+        float nc = cOsc * cStep - sOsc * sStep;
+        float ns = sOsc * cStep + cOsc * sStep;
+        cOsc = nc;
+        sOsc = ns;
       }
-      g_prevAudio = cur;
+      g_prevIq = curIq;
+      // Keep phase accumulator exact & drift-free
+      g_audioPhase = fmodf(g_audioPhase + dPhi * (float)upFactor, 2.0f * PI_F);
+      cOsc = cosf(g_audioPhase);
+      sOsc = sinf(g_audioPhase);
     }
     tciPushAudio(audioBlock, outN);
   }
@@ -1555,6 +1574,17 @@ static void handleTciCommand(TciClient& c, const String& rawCmd) {
     wsSendText(c, "iq_stop:0;");
   } else if (name == "rx_smeter") {
     wsSendText(c, "rx_smeter:0,0," + String((int)roundf(g_smeterDbm)) + ";");
+  } else if (name == "hiram_center") {
+    if (argc >= 1) {
+      uint16_t c = (uint16_t)constrain(args[0].toInt(), 300, 2500);
+      if (c != g_centerHz) {
+        g_centerHz = c;
+        retuneAllNodes(g_freqHz, true);
+      }
+      tciBroadcastText("hiram_center:" + String((unsigned)g_centerHz) + ";");
+    } else {
+      wsSendText(c, "hiram_center:" + String((unsigned)g_centerHz) + ";");
+    }
   } else if (name == "hiram_mode") {
     if (argc >= 1) {
       String m = args[0];
