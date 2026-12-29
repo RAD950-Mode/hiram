@@ -147,12 +147,34 @@ def enter_bootloader(port, wait):
     return False
 
 
+def resync_bootloader(port):
+    """Re-align the bootloader's frame parser after a dropped byte left it waiting inside a 1 KB DATA frame.
+    Sends CMD_PROBE (0x42) interspersed with 16-byte 0x00 pads until the bootloader replies with CMD_PROBE,
+    guaranteeing byte-0 frame alignment before retrying the failed block (e.g. macOS CH340 USB hub drops)."""
+    for _ in range(90):
+        port.reset_input_buffer()
+        port.write(frame(CMD_PROBE, 0))
+        port.flush()
+        r = read_reply(port, 0.12)
+        if r is not None and r[0] == CMD_PROBE:
+            time.sleep(0.04)
+            port.reset_input_buffer()
+            return True
+        port.write(b"\x00" * 16)
+        port.flush()
+        time.sleep(0.02)
+    return False
+
+
 def command(port, cmd, seq=0, data=b"", timeout=2.0, tries=3):
-    for _ in range(tries):
+    for attempt in range(tries):
         port.reset_input_buffer()
         port.write(frame(cmd, seq, data))
+        port.flush()
         r = read_reply(port, timeout)
-        if r is None or r[1] == 0xE1:                         # lost or garbled: the same frame again
+        if r is None or r[1] == 0xE1 or (cmd == CMD_DATA and r[0] != CMD_DATA):  # lost, garbled, or out-of-sync
+            if attempt + 1 < tries and cmd == CMD_DATA:
+                resync_bootloader(port)
             continue
         return r[1]
     return None
@@ -393,7 +415,7 @@ def main():
                 sys.exit(f"command {cmd:02X}: {RESULTS.get(r, 'no reply') if r is not None else 'no reply'}")
         t0 = time.monotonic()
         for seq, blk in enumerate(blocks):
-            r = command(port, CMD_DATA, seq, blk, timeout=3.0)
+            r = command(port, CMD_DATA, seq, blk, timeout=3.0, tries=6)
             if r != ACK:
                 sys.exit(f"\nblock {seq}: {RESULTS.get(r, 'no reply') if r is not None else 'no reply'}; "
                          "the radio stays in the bootloader, run this again")
