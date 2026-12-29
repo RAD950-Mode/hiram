@@ -165,19 +165,32 @@ static void saveWifiNetsToNvs() {
   }
 }
 
-static bool addOrUpdateWifiNet(const String& ssid, const String& pass, bool persist = true) {
+static bool addOrUpdateWifiNet(const String& ssid, const String& pass, bool persist = true, bool promoteTop = true) {
   if (ssid.length() == 0) return false;
+  // Find existing entry if present
+  int existing = -1;
   for (size_t i = 0; i < g_wifiCount; i++) {
     if (g_wifiNets[i].ssid == ssid) {
       g_wifiNets[i].pass = pass;
-      if (persist) saveWifiNetsToNvs();
-      return true;
+      existing = (int)i;
+      break;
     }
   }
-  if (g_wifiCount < MAX_WIFI_NETS) {
+  if (existing >= 0) {
+    if (promoteTop && existing > 0) {
+      WifiCred moved = g_wifiNets[existing];
+      for (int i = existing; i > 0; i--) g_wifiNets[i] = g_wifiNets[i - 1];
+      g_wifiNets[0] = moved;
+    }
+  } else if (promoteTop) {
+    // Insert newly configured / Hub-adopted network at Slot #0 (highest priority)
+    size_t limit = min(g_wifiCount, MAX_WIFI_NETS - 1);
+    for (size_t i = limit; i > 0; i--) g_wifiNets[i] = g_wifiNets[i - 1];
+    g_wifiNets[0] = {ssid, pass};
+    if (g_wifiCount < MAX_WIFI_NETS) g_wifiCount++;
+  } else if (g_wifiCount < MAX_WIFI_NETS) {
     g_wifiNets[g_wifiCount++] = {ssid, pass};
   } else {
-    // Replace lowest-priority entry
     g_wifiNets[MAX_WIFI_NETS - 1] = {ssid, pass};
   }
   if (persist) saveWifiNetsToNvs();
