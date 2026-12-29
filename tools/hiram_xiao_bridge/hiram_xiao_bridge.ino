@@ -45,7 +45,8 @@ static constexpr uint16_t HTTP_UI_PORT          = 80;
 static constexpr uint8_t  LED_PIN               = LED_BUILTIN; // GPIO 21 (active LOW on XIAO ESP32-S3)
 static constexpr size_t   MAX_WIFI_NETS         = 6;
 static constexpr uint32_t UDP_BEACON_INTERVAL   = 2000;
-static constexpr uint32_t AP_RESCAN_INTERVAL_MS = 60000;
+static constexpr uint32_t AP_RESCAN_INTERVAL_MS = 20000; // 20s so Hub Adopt Mode catches idle nodes fast
+static const char*        DEFAULT_HUB_AP_SSID   = "HIRAM-ARRAY";
 
 static const BLEUUID SVC_UART_UUID("0000ffe0-0000-1000-8000-00805f9b34fb");
 static const BLEUUID CHR_UART_UUID("0000ffe1-0000-1000-8000-00805f9b34fb");
@@ -844,22 +845,19 @@ static bool tryJoinSingleWifi(const WifiCred& cred, uint32_t timeoutMs = 11000) 
   return false;
 }
 
-// Fast scan-first multi-Wi-Fi selection: matches visible 2.4 GHz SSIDs against saved priority list
+// Fast scan-first multi-Wi-Fi selection: matches visible 2.4 GHz SSIDs against saved priority list,
+// plus built-in fallback to open "HIRAM-ARRAY" Hub AP so fresh nodes auto-join/adopt out of the box!
 static bool connectWifiSta(bool fallbackToAp = true) {
-  if (g_wifiCount == 0) {
-    if (fallbackToAp) startSetupAp();
-    return false;
-  }
-
   g_dns.stop();
   WiFi.mode(WIFI_STA);
   WiFi.disconnect(false);
   delay(80);
 
-  Serial.printf("[NET] Scanning 2.4 GHz Wi-Fi for %u saved network(s)...\n", (unsigned)g_wifiCount);
+  Serial.printf("[NET] Scanning 2.4 GHz Wi-Fi for %u saved network(s) (+ %s fallback)...\n",
+                (unsigned)g_wifiCount, DEFAULT_HUB_AP_SSID);
   int found = WiFi.scanNetworks(false, false, false, 180);
 
-  // Try matching saved networks strictly in priority order (index 0 = highest priority)
+  // 1. Try matching saved networks strictly in priority order (index 0 = highest priority)
   bool matchedAny = false;
   if (found > 0) {
     for (size_t i = 0; i < g_wifiCount; i++) {
@@ -879,14 +877,27 @@ static bool connectWifiSta(bool fallbackToAp = true) {
       if (tryJoinSingleWifi(g_wifiNets[i])) {
         return true;
       }
-      // If that visible network failed auth/DHCP, re-scan or try next saved network
       found = WiFi.scanNetworks(false, false, false, 180);
     }
+
+    // 2. Built-in fallback: if no saved network was visible, auto-join "HIRAM-ARRAY" Hub AP if present
+    bool hubApVisible = false;
+    for (int k = 0; k < found; k++) {
+      if (WiFi.SSID(k) == DEFAULT_HUB_AP_SSID) { hubApVisible = true; break; }
+    }
     WiFi.scanDelete();
+    if (hubApVisible) {
+      matchedAny = true;
+      Serial.printf("[NET] Auto-joining Hub Field/Adopt AP '%s'...\n", DEFAULT_HUB_AP_SSID);
+      WifiCred hubCred = {String(DEFAULT_HUB_AP_SSID), String("")};
+      if (tryJoinSingleWifi(hubCred)) {
+        return true;
+      }
+    }
   }
 
   if (!matchedAny) {
-    Serial.println("[NET] No saved 2.4 GHz Wi-Fi networks visible right now");
+    Serial.println("[NET] No saved 2.4 GHz Wi-Fi or HIRAM-ARRAY AP visible right now");
   }
   if (fallbackToAp) {
     startSetupAp();
@@ -1213,15 +1224,21 @@ static void handleApiWifiAdd() {
   g_lastHttpActiveMs = millis();
   String ssid = g_http.arg("ssid");
   String pass = g_http.arg("pass");
+  bool defer = (g_http.arg("defer") == "1" || g_http.arg("defer") == "true");
   ssid.trim();
   if (ssid.length() == 0) {
     g_http.send(400, "text/plain", "SSID required");
     return;
   }
   addOrUpdateWifiNet(ssid, pass, true);
-  Serial.printf("[CFG] Saved Wi-Fi '%s' (%u network(s) stored)\n", ssid.c_str(), (unsigned)g_wifiCount);
-  g_http.send(200, "text/plain", "Saved '" + ssid + "' — scanning saved networks...");
-  g_wifiReconnectReq = true;
+  Serial.printf("[CFG] Saved Wi-Fi '%s' (%u network(s) stored, defer=%d)\n",
+                ssid.c_str(), (unsigned)g_wifiCount, defer ? 1 : 0);
+  if (defer) {
+    g_http.send(200, "text/plain", "Saved '" + ssid + "' (deferred)");
+  } else {
+    g_http.send(200, "text/plain", "Saved '" + ssid + "' — scanning saved networks...");
+    g_wifiReconnectReq = true;
+  }
 }
 
 static void handleApiWifiDel() {
@@ -1511,13 +1528,13 @@ void loop() {
     }
   }
 
-  // AP-mode background auto-join: if saved networks exist and nobody is using the setup AP,
-  // re-scan every 60s so turning on a phone hotspot in the field auto-connects all nodes!
-  if (g_apMode && g_wifiCount > 0 && now - g_lastApRescanMs >= AP_RESCAN_INTERVAL_MS) {
+  // AP-mode background auto-join: re-scan every 20s when nobody is actively using the setup AP
+  // so turning on a phone hotspot OR clicking "Adopt New Nodes" on the Hub auto-joins this node!
+  if (g_apMode && now - g_lastApRescanMs >= AP_RESCAN_INTERVAL_MS) {
     g_lastApRescanMs = now;
-    bool apIdle = (WiFi.softAPgetStationNum() == 0) && (now - g_lastHttpActiveMs > 30000);
+    bool apIdle = (WiFi.softAPgetStationNum() == 0) && (now - g_lastHttpActiveMs > 15000);
     if (apIdle) {
-      Serial.println("[NET] AP idle — checking if any saved Wi-Fi network appeared...");
+      Serial.println("[NET] AP idle — checking for saved Wi-Fi or HIRAM-ARRAY Hub...");
       if (!connectWifiSta(false)) {
         startSetupAp();
       }

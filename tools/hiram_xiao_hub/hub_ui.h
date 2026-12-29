@@ -129,6 +129,10 @@ static const char HUB_HTML[] PROGMEM = R"HTML(<!doctype html>
         <thead><tr><th>Node</th><th>ID</th><th>Pkts</th><th>Drop</th><th>Batt</th></tr></thead>
         <tbody id="nodeBody"><tr><td colspan="5" class="k">Waiting for TCI...</td></tr></tbody>
       </table>
+      <div class="row" style="margin-top:8px;">
+        <button id="adoptBtn" class="primary" onclick="toggleAdopt()">Adopt New Nodes (60s)</button>
+        <span id="adoptStatus" class="k" style="font-size:11px;"></span>
+      </div>
     </div>
   </div>
 
@@ -639,6 +643,13 @@ function drawMap(){
   });
 }
 
+let adoptActive = false;
+async function toggleAdopt(){
+  const r = await fetch('/api/adopt',{method:'POST',body:new URLSearchParams(adoptActive?{stop:'1'}:{sec:'60'})});
+  document.getElementById('adoptStatus').textContent = await r.text();
+  pollHttpStatus();
+}
+
 // Settings HTTP polling (every 3s)
 async function pollHttpStatus(){
   try{
@@ -646,6 +657,14 @@ async function pollHttpStatus(){
     const sb = document.getElementById('srcBadge');
     sb.textContent = s.using_sim ? '4-Node Simulator' : (s.live_nodes + ' Live Radio(s)');
     sb.className = s.using_sim ? 'pill warn' : 'pill ok';
+    adoptActive = !!s.adopt_active;
+    const ab = document.getElementById('adoptBtn');
+    if(ab){
+      ab.textContent = adoptActive ? ('Stop Adopting ('+s.adopt_left_s+'s)') : 'Adopt New Nodes (60s)';
+      ab.className = adoptActive ? 'active' : 'primary';
+    }
+    const as = document.getElementById('adoptStatus');
+    if(as && s.adopt_msg && s.adopt_msg !== 'Idle') as.textContent = s.adopt_msg;
     document.getElementById('netMode').textContent = s.ap_mode ? ('Field AP'+(s.ap_only?' (Locked)':'')) : 'Wi-Fi STA';
     document.getElementById('netSsid').textContent = s.ssid;
     document.getElementById('netIp').textContent = s.ip;

@@ -115,6 +115,15 @@ static bool     g_mdnsStarted   = false;
 static bool     g_wifiReconnReq = false;
 static uint32_t g_lastWifiChkMs = 0;
 
+// Fleet Adopt Mode (WIFI_AP_STA temporary HIRAM-ARRAY AP to pull new nodes onto Hub's Wi-Fi!)
+static bool     g_adoptActive    = false;
+static uint32_t g_adoptEndsMs    = 0;
+static uint32_t g_adoptCount     = 0;
+static String   g_adoptLastMsg   = "Idle";
+static String   g_adoptedIps[8];
+static uint32_t g_adoptedAtMs[8];
+static size_t   g_adoptedSlot    = 0;
+
 // Array configuration
 static uint32_t    g_freqHz        = 14074000;
 static uint16_t    g_centerHz      = 1200;
@@ -521,6 +530,142 @@ static int upsertDiscoveredNode(const String& ip, uint16_t port, const String& h
   return -1;
 }
 
+static String urlEncode(const String& s) {
+  static const char HEXC[] = "0123456789ABCDEF";
+  String out;
+  out.reserve(s.length() * 2);
+  for (size_t i = 0; i < s.length(); i++) {
+    uint8_t c = (uint8_t)s[i];
+    if (isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+      out += (char)c;
+    } else {
+      out += '%';
+      out += HEXC[(c >> 4) & 0x0F];
+      out += HEXC[c & 0x0F];
+    }
+  }
+  return out;
+}
+
+// Push one Wi-Fi credential to a XIAO Node Bridge over HTTP POST /api/wifi
+static bool pushWifiCredToNode(const String& ip, const String& ssid, const String& pass, bool defer) {
+  WiFiClient cli;
+  if (!cli.connect(ip.c_str(), HTTP_UI_PORT, 600)) {
+    Serial.printf("[FLEET] Could not reach node HTTP %s:80\n", ip.c_str());
+    return false;
+  }
+  String body = "ssid=" + urlEncode(ssid) + "&pass=" + urlEncode(pass);
+  if (defer) body += "&defer=1";
+  String req = "POST /api/wifi HTTP/1.1\r\n"
+               "Host: " + ip + "\r\n"
+               "Content-Type: application/x-www-form-urlencoded\r\n"
+               "Content-Length: " + String(body.length()) + "\r\n"
+               "Connection: close\r\n\r\n" + body;
+  cli.print(req);
+  uint32_t t0 = millis();
+  while (cli.connected() && !cli.available() && millis() - t0 < 800) delay(5);
+  bool ok = false;
+  if (cli.available()) {
+    String statusLine = cli.readStringUntil('\n');
+    ok = (statusLine.indexOf("200") >= 0);
+  }
+  cli.stop();
+  return ok;
+}
+
+// Push all saved Hub Wi-Fi profiles (preferring currently connected STA SSID first!) to one node
+static bool provisionNodeWithHubWifi(const String& ip, const String& hostLabel) {
+  if (g_wifiCount == 0) return false;
+  String activeSsid = (!g_apMode && WiFi.status() == WL_CONNECTED) ? WiFi.SSID() : String("");
+  bool anyOk = false;
+
+  // Send non-active saved networks first (with defer=1), then active/primary network last (triggers reconnect)
+  int primaryIdx = 0;
+  for (size_t i = 0; i < g_wifiCount; i++) {
+    if (activeSsid.length() && g_wifiNets[i].ssid == activeSsid) {
+      primaryIdx = (int)i;
+      break;
+    }
+  }
+  // Push primary network first in priority list if node has multiple slots, or push in priority order
+  for (size_t i = 0; i < g_wifiCount; i++) {
+    bool isLast = (i + 1 == g_wifiCount);
+    if (pushWifiCredToNode(ip, g_wifiNets[i].ssid, g_wifiNets[i].pass, !isLast)) {
+      anyOk = true;
+    }
+    delay(60);
+  }
+  if (!anyOk && primaryIdx >= 0 && (size_t)primaryIdx < g_wifiCount) {
+    anyOk = pushWifiCredToNode(ip, g_wifiNets[primaryIdx].ssid, g_wifiNets[primaryIdx].pass, false);
+  }
+  if (anyOk) {
+    Serial.printf("[ADOPT] Provisioned %s (%s) with %u Wi-Fi network(s)!\n",
+                  hostLabel.c_str(), ip.c_str(), (unsigned)g_wifiCount);
+  }
+  return anyOk;
+}
+
+// Push a newly added Wi-Fi network to all currently discovered nodes before Hub switches
+static void syncNewWifiToAllNodes(const String& ssid, const String& pass) {
+  size_t pushed = 0;
+  for (size_t i = 0; i < MAX_NODES; i++) {
+    if (!g_nodes[i].active) continue;
+    if (pushWifiCredToNode(g_nodes[i].ip, ssid, pass, false)) {
+      pushed++;
+      Serial.printf("[FLEET] Synced Wi-Fi '%s' -> R%u (%s)\n",
+                    ssid.c_str(), (unsigned)(i + 1), g_nodes[i].ip.c_str());
+    }
+  }
+  if (pushed > 0) delay(250);
+}
+
+static void startAdoptMode(uint32_t durationSec = 60) {
+  if (g_apMode || WiFi.status() != WL_CONNECTED || g_wifiCount == 0) {
+    g_adoptLastMsg = "Connect Hub to a Wi-Fi network first";
+    return;
+  }
+  int ch = WiFi.channel();
+  if (ch < 1 || ch > 13) ch = 6;
+  WiFi.mode(WIFI_AP_STA);
+  if (g_apPass.length() >= 8) {
+    WiFi.softAP(g_apSsid.c_str(), g_apPass.c_str(), ch, 0, 8);
+  } else {
+    WiFi.softAP(g_apSsid.c_str(), nullptr, ch, 0, 8);
+  }
+  g_adoptActive = true;
+  g_adoptEndsMs = millis() + durationSec * 1000UL;
+  g_adoptCount = 0;
+  for (size_t i = 0; i < 8; i++) { g_adoptedIps[i] = ""; g_adoptedAtMs[i] = 0; }
+  g_adoptLastMsg = "Broadcasting " + g_apSsid + " (ch " + String(ch) + ") for " + String(durationSec) + "s...";
+  Serial.printf("[ADOPT] Started WIFI_AP_STA Adopt Mode on '%s' ch=%d (%us)\n",
+                g_apSsid.c_str(), ch, (unsigned)durationSec);
+}
+
+static void stopAdoptMode() {
+  if (!g_adoptActive) return;
+  g_adoptActive = false;
+  WiFi.softAPdisconnect(true);
+  if (!g_apMode) {
+    WiFi.mode(WIFI_STA);
+  }
+  g_adoptLastMsg = "Finished (" + String((unsigned)g_adoptCount) + " node(s) adopted)";
+  Serial.printf("[ADOPT] %s\n", g_adoptLastMsg.c_str());
+}
+
+static bool recentlyAdoptedIp(const String& ip) {
+  uint32_t now = millis();
+  for (size_t i = 0; i < 8; i++) {
+    if (g_adoptedIps[i] == ip && (now - g_adoptedAtMs[i] < 12000)) return true;
+  }
+  return false;
+}
+
+static void markAdoptedIp(const String& ip) {
+  g_adoptedIps[g_adoptedSlot] = ip;
+  g_adoptedAtMs[g_adoptedSlot] = millis();
+  g_adoptedSlot = (g_adoptedSlot + 1) % 8;
+}
+
 static void pollUdpBeacons() {
   int pktSize = g_udp.parsePacket();
   while (pktSize > 0) {
@@ -542,7 +687,21 @@ static void pollUdpBeacons() {
         extractJsonInt(j, "rate", rate);
         extractJsonInt(j, "ble_rssi", rssi);
         extractJsonBool(j, "ble_ready", ready);
-        upsertDiscoveredNode(ip, (uint16_t)port, host, uid, ble, ready, (uint32_t)rate, (int)rssi);
+
+        // If Adopt Mode is active and this beacon came from our temporary 192.168.4.x AP subnet,
+        // provision the node with the Hub's Wi-Fi list so it migrates over to the STA network!
+        if (g_adoptActive && ip.startsWith("192.168.4.")) {
+          if (!recentlyAdoptedIp(ip)) {
+            markAdoptedIp(ip);
+            String label = host.length() ? host : ip;
+            if (provisionNodeWithHubWifi(ip, label)) {
+              g_adoptCount++;
+              g_adoptLastMsg = "Adopted " + label + " (" + uid + ") -> moving to " + WiFi.SSID();
+            }
+          }
+        } else {
+          upsertDiscoveredNode(ip, (uint16_t)port, host, uid, ble, ready, (uint32_t)rate, (int)rssi);
+        }
       }
     }
     pktSize = g_udp.parsePacket();
@@ -1716,6 +1875,13 @@ static void handleApiStatus() {
   j += "\"cal_status\":\"" + jsonEscape(g_calStatus) + "\",";
   j += "\"using_sim\":" + String((liveN == 0 || g_forceSim) ? "true" : "false") + ",";
   j += "\"live_nodes\":" + String((unsigned)liveN) + ",";
+  uint32_t adoptLeft = (g_adoptActive && (int32_t)(g_adoptEndsMs - millis()) > 0)
+                         ? ((g_adoptEndsMs - millis()) / 1000UL)
+                         : 0;
+  j += "\"adopt_active\":" + String(g_adoptActive ? "true" : "false") + ",";
+  j += "\"adopt_left_s\":" + String((unsigned long)adoptLeft) + ",";
+  j += "\"adopt_count\":" + String((unsigned long)g_adoptCount) + ",";
+  j += "\"adopt_msg\":\"" + jsonEscape(g_adoptLastMsg) + "\",";
   j += "\"uptime_s\":" + String(millis() / 1000UL) + ",";
   j += "\"nodes\":[";
   bool first = true;
@@ -1802,12 +1968,24 @@ static void setupHttpServer() {
     String s = g_http.arg("ssid"); s.trim();
     String p = g_http.arg("pass");
     if (s.length()) {
+      // Fleet sync: push new Wi-Fi credentials to all currently connected Node Bridges BEFORE Hub switches!
+      syncNewWifiToAllNodes(s, p);
       addOrUpdateWifiNet(s, p, true);
       g_apOnly = false;
       g_prefs.putBool("ap_only", false);
       g_wifiReconnReq = true;
     }
-    g_http.send(200, "text/plain", "Saved");
+    g_http.send(200, "text/plain", "Synced to nodes & switching Hub...");
+  });
+  g_http.on("/api/adopt", HTTP_POST, []() {
+    if (g_http.arg("stop") == "1") {
+      stopAdoptMode();
+    } else {
+      uint32_t sec = (uint32_t)g_http.arg("sec").toInt();
+      if (sec < 10 || sec > 180) sec = 60;
+      startAdoptMode(sec);
+    }
+    g_http.send(200, "text/plain", g_adoptLastMsg);
   });
   g_http.on("/api/wifi/del", HTTP_POST, []() {
     removeWifiNet((size_t)g_http.arg("idx").toInt());
@@ -1845,7 +2023,13 @@ static void handleCli(String line) {
   if (line == "status" || line == "?") {
     printStatus();
   } else if (line == "help") {
-    Serial.println("Commands: status | wifi list | wifi add \"<ssid>\" \"<pass>\" | aponly <on|off> | node add <ip> | tune <hz> | mode <snr|mvdr|manual|beam> | cal | sim <on|off> | reboot");
+    Serial.println("Commands: status | wifi list | wifi add \"<ssid>\" \"<pass>\" | adopt [stop] | aponly <on|off> | node add <ip> | tune <hz> | mode <snr|mvdr|manual|beam> | cal | sim <on|off> | reboot");
+  } else if (line == "adopt") {
+    startAdoptMode(60);
+    printStatus();
+  } else if (line == "adopt stop") {
+    stopAdoptMode();
+    printStatus();
   } else if (line == "wifi list") {
     for (size_t i = 0; i < g_wifiCount; i++) Serial.printf("  %u. %s\n", (unsigned)(i + 1), g_wifiNets[i].ssid.c_str());
   } else if (line.startsWith("wifi add ")) {
@@ -1865,6 +2049,7 @@ static void handleCli(String line) {
       p = (sp > 0) ? rest.substring(sp + 1) : "";
     }
     if (s.length()) {
+      syncNewWifiToAllNodes(s, p);
       addOrUpdateWifiNet(s, p, true);
       g_apOnly = false; g_prefs.putBool("ap_only", false);
       connectWifiSta();
@@ -1968,13 +2153,18 @@ void loop() {
     }
   }
 
+  if (g_adoptActive && (int32_t)(now - g_adoptEndsMs) >= 0) {
+    stopAdoptMode();
+  }
+
   pollUdpBeacons();
   pollNodes();
   stepDspBlock();
   pollTciServer();
 
-  // Status LED: solid ON when TCI client connected, slow blink when ready
-  bool ledOn = (countTciClients() > 0) ? true : (((now / (g_apMode ? 350 : 900)) % 2) == 0);
+  // Status LED: fast blink while adopting new nodes, solid ON when TCI client connected, slow blink idle
+  bool ledOn = g_adoptActive ? (((now / 120) % 2) == 0)
+                             : ((countTciClients() > 0) ? true : (((now / (g_apMode ? 350 : 900)) % 2) == 0));
   digitalWrite(LED_PIN, ledOn ? LOW : HIGH);
   delay(1);
 }
