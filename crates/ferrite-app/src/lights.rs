@@ -271,9 +271,33 @@ impl App {
         let voice = live.slots.iter().enumerate().any(|(i, s)| {
             s.squelch_open && live.hushed & 1 << i == 0 && !self.aprs_slot(i as u8) && !(i < crate::aprs::APRS_SLOT as usize && self.defers_to_c(i as u8))
         });
+        #[cfg(feature = "flavour-hiram")]
+        let headless_digital = matches!(
+            self.screen(),
+            crate::screens::Screen::Rad950(_)
+                | crate::screens::Screen::Phased(_)
+                | crate::screens::Screen::HiramSat(_)
+        ) || {
+            #[cfg(feature = "hiram-exp")]
+            {
+                matches!(self.screen(), crate::screens::Screen::Rfi(_) | crate::screens::Screen::HiramLab(_))
+            }
+            #[cfg(not(feature = "hiram-exp"))]
+            {
+                false
+            }
+        };
+        #[cfg(not(feature = "flavour-hiram"))]
+        let headless_digital = false;
         // SAT-24: the satellite screen around a pass holds it lit (and wakes it as the window opens); so does the boot
-        // picture (BOOT-20.3: a backlight time under Picture time would darken it)
-        if voice && self.set.wake_on >= 1 || tx && (self.set.wake_on >= 2 || self.set.tx_light && !self.dark()) || self.sat_awake() || self.picture_up() {
+        // picture (BOOT-20.3: a backlight time under Picture time would darken it).
+        // Headless Hiram digital/array modes (RAD950 FT8/WSPR, Phased Node, HIRAM-SAT) keep HF squelch open and key
+        // automatically, so they skip RX/TX auto-wake (like APRS DISP-15.7) while still keeping auto-off awake and
+        // waking the LCD immediately on any key press or knob turn.
+        if !headless_digital && (voice && self.set.wake_on >= 1 || tx && (self.set.wake_on >= 2 || self.set.tx_light && !self.dark()))
+            || self.sat_awake()
+            || self.picture_up()
+        {
             self.seen = now;
         }
         if tx && !self.set.tx_light {

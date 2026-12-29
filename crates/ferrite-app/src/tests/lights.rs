@@ -452,3 +452,30 @@ fn keypad_light_off_while_keyed() {
         assert!(t.app.keypad_lit() && t.app.keypad_duty() > 0, "back after the unkey ({kl})");
     }
 }
+
+/// Hiram headless digital/array screens (RAD950 FT8/WSPR, Phased Node) allow the backlight to time out
+/// normally even with open HF squelch and automated TX slots, while any physical key press still wakes it.
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn hiram_headless_digital_screens_allow_backlight_timeout() {
+    let mut t = T::new();
+    t.app.set.backlight = 3; // 15 s
+    t.app.set.wake_on = 2;   // RX + TX
+    t.app.set.tx_light = true;
+    t.open(crate::screens::nav::Dest::Rad950);
+    assert!(matches!(t.app.screen(), crate::screens::Screen::Rad950(_)));
+    t.live.slots[0].squelch_open = true;
+    t.live.slots[0].carrier = true;
+    t.wait(10_000);
+    t.live.tx.keyed = true;
+    t.wait(6_000);
+    assert!(t.app.dark(), "RAD950 FT8/WSPR screen goes dark after 15 s despite open squelch & TX");
+    t.live.tx.keyed = false;
+    t.tap(Key::Up);
+    assert!(!t.app.dark(), "physical key wakes the screen immediately");
+
+    t.open(crate::screens::nav::Dest::Phased);
+    assert!(matches!(t.app.screen(), crate::screens::Screen::Phased(_)));
+    t.wait(16_000);
+    assert!(t.app.dark(), "Phased Node screen goes dark after 15 s despite open squelch");
+}
