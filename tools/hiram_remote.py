@@ -1411,6 +1411,8 @@ class TciRxRelay:
         self.trx: bool = False
         self._pending_cmds: deque[str] = deque(maxlen=64)
         self._reconnect_req: bool = False
+        self._wake_evt: asyncio.Event | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
         self._pcm_q: deque[list[int]] = deque(maxlen=128)
         self._last_sent_freq: int = 0
         self._last_sent_trx: bool | None = None
@@ -1461,9 +1463,20 @@ class TciRxRelay:
                 self._last_sent_trx = t
                 self._pending_cmds.append(f"trx:0,{'true' if t else 'false'};")
             st = self._status_locked()
+        self._notify()
         return {"type": "ack", "ok": True, "cmd": "tci_rx_set", "tci_rx": st}
 
+    def _notify(self) -> None:
+        loop = self._loop
+        evt = self._wake_evt
+        if loop is not None and evt is not None:
+            try:
+                loop.call_soon_threadsafe(evt.set)
+            except Exception:
+                pass
+
     def sync_radio_state(self, freq_hz: int, tx_now: bool) -> None:
+        changed = False
         with self.lock:
             if not self.active:
                 return
@@ -1471,10 +1484,14 @@ class TciRxRelay:
                 self.freq_hz = freq_hz
                 self._last_sent_freq = freq_hz
                 self._pending_cmds.append(f"vfo:0,0,{freq_hz};")
+                changed = True
             if self._last_sent_trx is None or tx_now != self._last_sent_trx:
                 self.trx = tx_now
                 self._last_sent_trx = tx_now
                 self._pending_cmds.append(f"trx:0,{'true' if tx_now else 'false'};")
+                changed = True
+        if changed:
+            self._notify()
 
     def _status_locked(self) -> dict[str, Any]:
         return {
@@ -1592,7 +1609,10 @@ class TciRxRelay:
                     self._pcm_q.append(out)
 
     async def run_loop(self, stop_evt: asyncio.Event) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._wake_evt = asyncio.Event()
         ws: SimpleWsClient | None = None
+        recv_task: asyncio.Task[Any] | None = None
         while not stop_evt.is_set():
             with self.lock:
                 active = self.active
@@ -1600,6 +1620,9 @@ class TciRxRelay:
                 reconn = self._reconnect_req
                 self._reconnect_req = False
             if not active or not url:
+                if recv_task is not None:
+                    recv_task.cancel()
+                    recv_task = None
                 if ws is not None:
                     try:
                         await ws.close()
@@ -1608,9 +1631,16 @@ class TciRxRelay:
                     ws = None
                 with self.lock:
                     self.connected = False
-                await asyncio.sleep(0.25)
+                self._wake_evt.clear()
+                try:
+                    await asyncio.wait_for(self._wake_evt.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    pass
                 continue
             if reconn and ws is not None:
+                if recv_task is not None:
+                    recv_task.cancel()
+                    recv_task = None
                 try:
                     await ws.close()
                 except Exception:
@@ -1618,7 +1648,18 @@ class TciRxRelay:
                 ws = None
             if ws is None:
                 try:
-                    ws = await asyncio.wait_for(SimpleWsClient.connect(url), timeout=3.5)
+                    # Resolve IPv4 explicitly first so macOS mDNS (.local) doesn't stall waiting on IPv6 AAAA
+                    conn_url = url
+                    p_u = urllib.parse.urlparse(url)
+                    if p_u.hostname and p_u.hostname.endswith(".local"):
+                        infos = await asyncio.to_thread(
+                            socket.getaddrinfo, p_u.hostname, p_u.port or 50001, socket.AF_INET, socket.SOCK_STREAM
+                        )
+                        if infos:
+                            ip4 = infos[0][4][0]
+                            netloc = f"{ip4}:{p_u.port}" if p_u.port else ip4
+                            conn_url = p_u._replace(netloc=netloc).geturl()
+                    ws = await asyncio.wait_for(SimpleWsClient.connect(conn_url), timeout=4.5)
                     with self.lock:
                         self.connected = True
                         self.error = ""
@@ -1629,16 +1670,20 @@ class TciRxRelay:
                             init_cmds.append("trx:0,true;")
                     for c in init_cmds:
                         await ws.send_text(c)
-                    print(f"[{time.strftime('%H:%M:%S')}] [tci-rx] Connected to Hiram Array Hub at {url}")
+                    recv_task = asyncio.create_task(ws.recv())
+                    print(f"[{time.strftime('%H:%M:%S')}] [tci-rx] Connected to Hiram Array Hub at {url} ({conn_url})")
                     sys.stdout.flush()
                 except Exception as exc:
+                    err_txt = (str(exc) or type(exc).__name__)[:120]
                     with self.lock:
                         self.connected = False
-                        self.error = str(exc)[:120]
+                        self.error = err_txt
+                    print(f"[{time.strftime('%H:%M:%S')}] [tci-rx] Connect failed ({url}): {err_txt}", file=sys.stderr)
+                    sys.stdout.flush()
                     await asyncio.sleep(2.5)
                     continue
 
-            # Drain any queued outbound TCI commands
+            # Drain any queued outbound TCI commands without ever cancelling the in-flight recv_task
             to_send: list[str] = []
             with self.lock:
                 while self._pending_cmds:
@@ -1646,25 +1691,43 @@ class TciRxRelay:
             try:
                 for c in to_send:
                     await ws.send_text(c)
-                msg = await asyncio.wait_for(ws.recv(), timeout=0.05)
-                if msg is None:
-                    raise RuntimeError("TCI WebSocket closed")
-                if isinstance(msg, bytes):
-                    self._handle_binary(msg)
-                elif isinstance(msg, str):
-                    self._handle_text(msg)
-            except asyncio.TimeoutError:
-                continue
+                self._wake_evt.clear()
+                wake_task = asyncio.create_task(self._wake_evt.wait())
+                stop_task = asyncio.create_task(stop_evt.wait())
+                done, _ = await asyncio.wait(
+                    {recv_task, wake_task, stop_task},
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for aux in (wake_task, stop_task):
+                    if not aux.done():
+                        aux.cancel()
+                if recv_task in done:
+                    msg = recv_task.result()
+                    if msg is None:
+                        raise RuntimeError("TCI WebSocket closed")
+                    if isinstance(msg, bytes):
+                        self._handle_binary(msg)
+                    elif isinstance(msg, str):
+                        self._handle_text(msg)
+                    recv_task = asyncio.create_task(ws.recv())
             except Exception as exc:
+                err_txt = (str(exc) or type(exc).__name__)[:120]
+                if recv_task is not None and not recv_task.done():
+                    recv_task.cancel()
+                recv_task = None
                 with self.lock:
                     self.connected = False
-                    self.error = str(exc)[:120]
+                    self.error = err_txt
+                print(f"[{time.strftime('%H:%M:%S')}] [tci-rx] Disconnected ({err_txt}); reconnecting...", file=sys.stderr)
+                sys.stdout.flush()
                 try:
                     await ws.close()
                 except Exception:
                     pass
                 ws = None
                 await asyncio.sleep(1.5)
+        if recv_task is not None:
+            recv_task.cancel()
         if ws is not None:
             try:
                 await ws.close()
