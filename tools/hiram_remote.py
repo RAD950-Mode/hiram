@@ -1913,7 +1913,20 @@ class RadioBackend:
                     cur_par = (now_ms // 15000) % 2
                     slot_now_ms = now_ms % 15000
                     tx_par = int(ls_ft8.get("parity", 0)) & 1
-                    if cur_par == tx_par and 350 <= slot_now_ms <= 13250 and not (rx_audio_live and slot_now_ms >= 1200):
+                    # Pre-TX guard: skip UART4 polling in the final 900 ms before our TX parity slot
+                    # starts so an in-flight ui_text() cannot cross into TX-43 silence and stall ~11 s.
+                    if cur_par != tx_par and slot_now_ms >= 14100:
+                        preserved = dict(self.last_state)
+                        f8_p = dict(ls_ft8)
+                        f8_p["slot_ms"] = slot_now_ms
+                        preserved["ft8"] = f8_p
+                        if ls_r9.get("utc"):
+                            preserved["clock"] = time.strftime("%H:%M:%S", time.gmtime())
+                        preserved["spotting"] = self.spots.status_dict()
+                        return preserved
+                    # Active TX window: start at 0 ms (not 350 ms) so polls at the slot boundary never
+                    # slip into TX-43 silence; exit early if live RX audio resumes past 1200 ms.
+                    if cur_par == tx_par and slot_now_ms <= 13250 and not (rx_audio_live and slot_now_ms >= 1200):
                         preserved = dict(self.last_state)
                         r9_p = dict(ls_r9)
                         r9_p["tx"] = 1
@@ -1921,6 +1934,8 @@ class RadioBackend:
                         f8_p = dict(ls_ft8)
                         f8_p["slot_ms"] = slot_now_ms
                         preserved["ft8"] = f8_p
+                        if ls_r9.get("utc"):
+                            preserved["clock"] = time.strftime("%H:%M:%S", time.gmtime())
                         preserved["spotting"] = self.spots.status_dict()
                         return preserved
                 # WSPR-2 real-RF 110.6 s TX window: short-circuit before read_cal()/ui_text() so TX-43's
@@ -2453,9 +2468,16 @@ class RadioBackend:
                     return preserved
             if was_tx and self.last_state and is_no_answer:
                 self.ui_timeouts += 1
-                # If UART4 timed out twice in a row outside the TX short-circuit window, the radio likely
-                # fell back from 230400 -> 115200 baud (LINK-11.1) during the >10 s FT8/WSPR TX silence.
-                if self.ui_timeouts >= 2:
+                # Do NOT tear down or baud-probe UART4 while we are inside an expected FT8/WSPR TX-43
+                # silence window — only attempt baud recovery if timeouts persist past TX unkey.
+                now_ms_t = int(time.time() * 1000)
+                ls_f8_t = last_st.get("ft8") or {}
+                in_ft8_tx_win = (
+                    last_ft8_stg != "idle"
+                    and ((now_ms_t // 15000) % 2) == (int(ls_f8_t.get("parity", 0)) & 1)
+                    and (now_ms_t % 15000) <= 13500
+                )
+                if self.ui_timeouts >= 2 and not in_ft8_tx_win:
                     with self.io_lock:
                         if self._recover_usb_baud_locked():
                             self.ui_timeouts = 0
@@ -2468,6 +2490,8 @@ class RadioBackend:
                     f8 = dict(preserved["ft8"])
                     f8["slot_ms"] = int((time.time() * 1000) % 15000)
                     preserved["ft8"] = f8
+                if (last_st.get("rad950") or {}).get("utc"):
+                    preserved["clock"] = time.strftime("%H:%M:%S", time.gmtime())
                 return preserved
             raw_lines.append(f"UI read warning: {exc}")
             self.ui_timeouts += 1
@@ -4413,6 +4437,8 @@ class RadioBackend:
             return {"type": "ack", "ok": True, "cmd": cmd, "message": "Low Power Mode set to Off (HF RX restored)."}
 
         if cmd in ("radio_settings_get", "radio_settings_set"):
+            if self.link is None or getattr(self.link.p, "ser", None) is None:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "USB link reconnecting — retry in a moment."}
             # Verified binary offsets in Ferrite/Hiram Settings record (asserted in tests::lpm::settings_lpm_offset_stable)
             def _latlon_to_grid(lat: float, lon: float) -> str:
                 lo = max(0.0, min(359.9999, lon + 180.0))
