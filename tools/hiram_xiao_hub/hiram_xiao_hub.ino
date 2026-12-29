@@ -397,8 +397,12 @@ static void sendNodeKeepalive(RadioNode& n) {
 static void sendNodeTune(RadioNode& n, bool stopFirst = false) {
   if (!n.tcp.connected()) return;
   if (stopFirst) {
+    // Give the radio UI/DSP task >=120 ms to process 0x67 [0] (Claim::None) before 0x67 [2]
+    // arrives so older firmware (without live rate reconfigure) cleanly switches sample rate.
     uint8_t stopPl[1] = { 0 };
     sendNodeFrame(n, FRAME_PHASED_IQ, stopPl, sizeof(stopPl));
+    n.tcp.flush();
+    delay(150);
   }
   // subcmd 2: atomic_tune_start(freq_hz, center_hz, rate_hz, agc=1, flags=3 [mute + BFP4])
   uint8_t pl[11];
@@ -742,10 +746,17 @@ static void pollNodes() {
           n.lastPktMs = now;
           n.lastKeepaliveMs = now;
           n.iqClear();
+          // Stop any leftover radio stream first so BT_OUT drains before HELLO/INFO/tune
+          uint8_t stopPl[1] = { 0 };
+          sendNodeFrame(n, FRAME_PHASED_IQ, stopPl, sizeof(stopPl));
+          n.tcp.flush();
+          delay(150);
           static const uint8_t helloPl[] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 'h', 'u', 'b'};
           sendNodeFrame(n, FRAME_HELLO, helloPl, sizeof(helloPl));
+          delay(80);
           sendNodeFrame(n, FRAME_INFO, nullptr, 0);
-          sendNodeTune(n, true);
+          delay(80);
+          sendNodeTune(n, false);
           Serial.printf("[NODE] Connected TCP R%u (%s:%u) and started %u sps BFP4 I/Q\n",
                         (unsigned)(i + 1), n.ip.c_str(), n.port, (unsigned)g_rateHz);
         }
