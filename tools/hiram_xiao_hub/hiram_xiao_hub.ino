@@ -35,6 +35,7 @@
 #include <mbedtls/sha1.h>
 #include <mbedtls/base64.h>
 #include "hub_types.h"
+#include "hub_ui.h"
 
 #if __has_include("secrets.h")
 #include "secrets.h"
@@ -50,8 +51,9 @@ static constexpr uint8_t  LED_PIN               = LED_BUILTIN;
 
 static constexpr size_t   MAX_WIFI_NETS         = 6;
 static constexpr size_t   MAX_NODES             = 6;
-static constexpr size_t   MAX_TCI_CLIENTS       = 4;
+static constexpr size_t   MAX_TCI_CLIENTS       = 6;
 static constexpr size_t   DSP_BLOCK_N           = 32;  // 32 ms @ 1000 sps
+static constexpr size_t   FFT_N                 = 128;
 static constexpr uint32_t TCI_AUDIO_RATE        = 48000;
 static constexpr size_t   TCI_AUDIO_CHUNK       = 512; // stereo frames per binary WS pkt (10.67 ms)
 static constexpr size_t   TCI_IQ_CHUNK          = 64;  // complex samples per binary WS pkt
@@ -149,6 +151,22 @@ static float g_simPhaseQrm = 0.0f;
 static uint32_t g_simSeed  = 0x13579BDF;
 static uint32_t g_lastDspMs = 0;
 static uint32_t g_lastSmeterMs = 0;
+static uint32_t g_lastSpecPushMs = 0;
+static uint32_t g_lastPolarPushMs = 0;
+
+// 128-point Hann-windowed FFT history & Polar/RDF telemetry buffers
+static Cf32   g_histRaw[FFT_N];
+static Cf32   g_histOut[FFT_N];
+static size_t g_histPos = 0;
+static float  g_hannWin[FFT_N];
+static int8_t g_specRawDb[FFT_N];
+static int8_t g_specOutDb[FFT_N];
+static int8_t g_patDb[72];
+static uint8_t g_rdfNorm[72];
+static int8_t g_elPatDb[19];
+static uint8_t g_elRdfNorm[19];
+static float  g_sigAzDeg = -1.0f;
+static size_t g_lastNAnt = 4;
 
 // Connected XIAO radio nodes
 static RadioNode g_nodes[MAX_NODES];
@@ -592,6 +610,15 @@ static size_t countLiveConnectedNodes() {
 // Real-Time Phased-Array DSP Engine (Manual, MVDR, Steer+Null, MRC, DAS)
 // -----------------------------------------------------------------------------
 static void resetDspState() {
+  for (size_t k = 0; k < FFT_N; k++) {
+    g_hannWin[k] = 0.5f * (1.0f - cosf(2.0f * PI_F * (float)k / (float)(FFT_N - 1)));
+    g_histRaw[k] = Cf32(0.0f, 0.0f);
+    g_histOut[k] = Cf32(0.0f, 0.0f);
+    g_specRawDb[k] = -95;
+    g_specOutDb[k] = -95;
+  }
+  for (size_t b = 0; b < 72; b++) { g_patDb[b] = -20; g_rdfNorm[b] = 0; }
+  for (size_t b = 0; b < 19; b++) { g_elPatDb[b] = -20; g_elRdfNorm[b] = 0; }
   for (size_t i = 0; i < MAX_NODES; i++) {
     g_calW[i]    = Cf32(1.0f, 0.0f);
     g_calAcc[i]  = Cf32(0.0f, 0.0f);
@@ -844,9 +871,13 @@ static void stepDspBlock() {
       y = y + g_weights[i].conj() * xBlk[i][k];
     }
     yBlk[k] = y;
+    g_histRaw[g_histPos] = xBlk[0][k];
+    g_histOut[g_histPos] = y;
+    g_histPos = (g_histPos + 1) % FFT_N;
     pRaw += xBlk[0][k].norm2();
     pOut += y.norm2();
   }
+  g_lastNAnt = nAnt;
   pRaw = max(1e-9f, pRaw / (float)DSP_BLOCK_N);
   pOut = max(1e-9f, pOut / (float)DSP_BLOCK_N);
   g_floorDeltaDb = 0.85f * g_floorDeltaDb + 0.15f * (10.0f * log10f(pOut / pRaw));
@@ -1018,6 +1049,193 @@ static String formatHiramNodes() {
   return out;
 }
 
+static String formatHiramMap() {
+  size_t nAnt = max((size_t)1, min((size_t)MAX_NODES, g_lastNAnt));
+  String out = "hiram_map:";
+  for (size_t i = 0; i < nAnt; i++) {
+    if (i > 0) out += "|";
+    float ex, ey, ez;
+    getElementPos(i, nAnt, ex, ey, ez);
+    char b[40];
+    snprintf(b, sizeof(b), "%.2f,%.2f,%.2f", ex, ey, ez);
+    out += b;
+  }
+  out += ";";
+  return out;
+}
+
+static void computePowerSpectrum128(const Cf32* ring, int8_t* outDb) {
+  static Cf32 buf[FFT_N];
+  for (size_t i = 0; i < FFT_N; i++) {
+    size_t idx = (g_histPos + i) % FFT_N;
+    buf[i] = ring[idx] * g_hannWin[i];
+  }
+  // Bit-reversal permutation
+  for (size_t i = 1, j = 0; i < FFT_N; i++) {
+    size_t bit = FFT_N >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) { Cf32 t = buf[i]; buf[i] = buf[j]; buf[j] = t; }
+  }
+  // Iterative radix-2 Cooley-Tukey
+  for (size_t len = 2; len <= FFT_N; len <<= 1) {
+    float ang = -2.0f * PI_F / (float)len;
+    Cf32 wlen(cosf(ang), sinf(ang));
+    for (size_t i = 0; i < FFT_N; i += len) {
+      Cf32 w(1.0f, 0.0f);
+      for (size_t j = 0; j < len / 2; j++) {
+        Cf32 u = buf[i + j];
+        Cf32 v = buf[i + j + len / 2] * w;
+        buf[i + j] = u + v;
+        buf[i + j + len / 2] = u - v;
+        w = w * wlen;
+      }
+    }
+  }
+  const float invN2 = 1.0f / (float)(FFT_N * FFT_N);
+  for (size_t k = 0; k < FFT_N; k++) {
+    size_t sk = (k + FFT_N / 2) & (FFT_N - 1);
+    float p = max(1e-12f, buf[sk].norm2() * invN2);
+    float db = 10.0f * log10f(p);
+    outDb[k] = (int8_t)constrain((int)roundf(db), -110, 0);
+  }
+}
+
+static void computePolarAndElevation() {
+  size_t nAnt = max((size_t)2, min((size_t)MAX_NODES, g_lastNAnt));
+  // Invert regularized covariance R^{-1} once for Capon RDF
+  Cf32 Rreg[MAX_NODES][MAX_NODES];
+  Cf32 Rinv[MAX_NODES][MAX_NODES];
+  float tr = 0.0f;
+  for (size_t i = 0; i < nAnt; i++) tr += g_covR[i][i].re;
+  float diagLoad = max(1e-4f, 0.03f * tr / (float)nAnt);
+  for (size_t i = 0; i < nAnt; i++) {
+    for (size_t j = 0; j < nAnt; j++) Rreg[i][j] = g_covR[i][j];
+    Rreg[i][i].re += diagLoad;
+  }
+  bool invOk = true;
+  for (size_t col = 0; col < nAnt; col++) {
+    Cf32 e[MAX_NODES], sol[MAX_NODES];
+    for (size_t r = 0; r < nAnt; r++) e[r] = (r == col) ? Cf32(1.0f, 0.0f) : Cf32(0.0f, 0.0f);
+    if (!solveComplexLinear(nAnt, Rreg, e, sol)) { invOk = false; break; }
+    for (size_t r = 0; r < nAnt; r++) Rinv[r][col] = sol[r];
+  }
+
+  float patPow[72], rdfPow[72];
+  float patMax = 1e-12f, rdfMin = 1e30f, rdfMax = 1e-12f;
+  int bestBin = -1;
+  for (size_t b = 0; b < 72; b++) {
+    Cf32 a[MAX_NODES];
+    steeringVector(nAnt, (float)(b * 5), g_steerElDeg, a);
+    Cf32 resp(0.0f, 0.0f);
+    for (size_t i = 0; i < nAnt; i++) resp = resp + g_weights[i].conj() * a[i];
+    patPow[b] = max(1e-12f, resp.norm2());
+    if (patPow[b] > patMax) patMax = patPow[b];
+
+    float cap = 1.0f;
+    if (invOk) {
+      float denom = 0.0f;
+      for (size_t i = 0; i < nAnt; i++) {
+        Cf32 tmp(0.0f, 0.0f);
+        for (size_t j = 0; j < nAnt; j++) tmp = tmp + Rinv[i][j] * a[j];
+        denom += (a[i].conj() * tmp).re;
+      }
+      cap = 1.0f / max(1e-9f, denom);
+    }
+    rdfPow[b] = cap;
+    if (cap < rdfMin) rdfMin = cap;
+    if (cap > rdfMax) { rdfMax = cap; bestBin = (int)b; }
+  }
+  float rdfSpan = max(1e-9f, rdfMax - rdfMin);
+  for (size_t b = 0; b < 72; b++) {
+    float db = 10.0f * log10f(patPow[b] / patMax);
+    g_patDb[b] = (int8_t)constrain((int)roundf(db), -40, 0);
+    g_rdfNorm[b] = (uint8_t)constrain((int)roundf(100.0f * (rdfPow[b] - rdfMin) / rdfSpan), 0, 100);
+  }
+  g_sigAzDeg = (bestBin >= 0 && nAnt >= 3) ? (float)(bestBin * 5) : -1.0f;
+
+  // 19-bin Elevation slice (0..90 deg) at steer azimuth
+  float elPat[19], elRdf[19];
+  float epMax = 1e-12f, erMin = 1e30f, erMax = 1e-12f;
+  for (size_t b = 0; b < 19; b++) {
+    Cf32 a[MAX_NODES];
+    steeringVector(nAnt, g_steerAzDeg, (float)(b * 5), a);
+    Cf32 resp(0.0f, 0.0f);
+    for (size_t i = 0; i < nAnt; i++) resp = resp + g_weights[i].conj() * a[i];
+    elPat[b] = max(1e-12f, resp.norm2());
+    if (elPat[b] > epMax) epMax = elPat[b];
+    float cap = 1.0f;
+    if (invOk) {
+      float denom = 0.0f;
+      for (size_t i = 0; i < nAnt; i++) {
+        Cf32 tmp(0.0f, 0.0f);
+        for (size_t j = 0; j < nAnt; j++) tmp = tmp + Rinv[i][j] * a[j];
+        denom += (a[i].conj() * tmp).re;
+      }
+      cap = 1.0f / max(1e-9f, denom);
+    }
+    elRdf[b] = cap;
+    if (cap < erMin) erMin = cap;
+    if (cap > erMax) erMax = cap;
+  }
+  float erSpan = max(1e-9f, erMax - erMin);
+  for (size_t b = 0; b < 19; b++) {
+    g_elPatDb[b] = (int8_t)constrain((int)roundf(10.0f * log10f(elPat[b] / epMax)), -40, 0);
+    g_elRdfNorm[b] = (uint8_t)constrain((int)roundf(100.0f * (elRdf[b] - erMin) / erSpan), 0, 100);
+  }
+}
+
+static String formatHiramSpec() {
+  String out;
+  out.reserve(1050);
+  out = "hiram_spec:";
+  for (size_t i = 0; i < FFT_N; i++) {
+    if (i > 0) out += ",";
+    out += String((int)g_specRawDb[i]);
+  }
+  out += "|";
+  for (size_t i = 0; i < FFT_N; i++) {
+    if (i > 0) out += ",";
+    out += String((int)g_specOutDb[i]);
+  }
+  out += ";";
+  return out;
+}
+
+static String formatHiramPolar() {
+  String out;
+  out.reserve(620);
+  out = "hiram_polar:";
+  for (size_t i = 0; i < 72; i++) {
+    if (i > 0) out += ",";
+    out += String((int)g_patDb[i]);
+  }
+  out += "|";
+  for (size_t i = 0; i < 72; i++) {
+    if (i > 0) out += ",";
+    out += String((int)g_rdfNorm[i]);
+  }
+  out += "|" + String(g_sigAzDeg, 1) + ";";
+  return out;
+}
+
+static String formatHiramEl() {
+  String out;
+  out.reserve(180);
+  out = "hiram_el:";
+  for (size_t i = 0; i < 19; i++) {
+    if (i > 0) out += ",";
+    out += String((int)g_elPatDb[i]);
+  }
+  out += "|";
+  for (size_t i = 0; i < 19; i++) {
+    if (i > 0) out += ",";
+    out += String((int)g_elRdfNorm[i]);
+  }
+  out += ";";
+  return out;
+}
+
 static void sendTciHandshake(TciClient& c) {
   wsSendText(c, "protocol:HiramPhasedArray,1.9;");
   wsSendText(c, "device:Hiram XIAO Array Hub;");
@@ -1036,9 +1254,12 @@ static void sendTciHandshake(TciClient& c) {
   wsSendText(c, "hiram_mode:" + String(modeToTci(g_mode)) + ";");
   wsSendText(c, "hiram_steer:" + String(g_steerAzDeg, 1) + "," + String(g_steerElDeg, 1) + ";");
   wsSendText(c, "hiram_null:" + String(g_nullAzDeg, 1) + "," + String(g_nullElDeg, 1) + ";");
+  wsSendText(c, "hiram_layout:" + String(layoutToTci(g_layout)) + "," + String(g_spacingM, 2) + ";");
+  wsSendText(c, "hiram_3d:" + String(g_mode3d ? "true" : "false") + ";");
   wsSendText(c, "hiram_cal:" + String(g_calActive ? "active," : "idle,") + sanitizeTci(g_calStatus) + ";");
   wsSendText(c, formatHiramStatus());
   wsSendText(c, formatHiramNodes());
+  wsSendText(c, formatHiramMap());
   wsSendText(c, "ready;");
 }
 
@@ -1199,6 +1420,7 @@ static void handleTciCommand(TciClient& c, const String& rawCmd) {
       else if (l == "gps") g_layout = LAYOUT_GPS;
       if (argc >= 2 && args[1].toFloat() > 0.05f) g_spacingM = args[1].toFloat();
       tciBroadcastText("hiram_layout:" + String(layoutToTci(g_layout)) + "," + String(g_spacingM, 2) + ";");
+      tciBroadcastText(formatHiramMap());
     } else {
       wsSendText(c, "hiram_layout:" + String(layoutToTci(g_layout)) + "," + String(g_spacingM, 2) + ";");
     }
@@ -1358,11 +1580,27 @@ static void pollTciServer() {
     }
   }
 
-  // Periodic 2 Hz S-meter broadcast
+  // Periodic telemetry pushes to all connected TCI clients (when >=1 client is attached)
   uint32_t now = millis();
-  if (now - g_lastSmeterMs >= 500) {
-    g_lastSmeterMs = now;
-    tciBroadcastText("rx_smeter:0,0," + String((int)roundf(g_smeterDbm)) + ";");
+  if (countTciClients() > 0) {
+    if (now - g_lastSpecPushMs >= 160) {
+      g_lastSpecPushMs = now;
+      computePowerSpectrum128(g_histRaw, g_specRawDb);
+      computePowerSpectrum128(g_histOut, g_specOutDb);
+      tciBroadcastText(formatHiramSpec());
+    }
+    if (now - g_lastPolarPushMs >= 250) {
+      g_lastPolarPushMs = now;
+      computePolarAndElevation();
+      tciBroadcastText(formatHiramPolar());
+      tciBroadcastText(formatHiramEl());
+    }
+    if (now - g_lastSmeterMs >= 500) {
+      g_lastSmeterMs = now;
+      tciBroadcastText("rx_smeter:0,0," + String((int)roundf(g_smeterDbm)) + ";");
+      tciBroadcastText(formatHiramStatus());
+      tciBroadcastText(formatHiramNodes());
+    }
   }
 }
 
@@ -1455,187 +1693,8 @@ static bool connectWifiSta() {
 }
 
 // -----------------------------------------------------------------------------
-// Web Dashboard UI (`:80`)
+// Web Dashboard UI (`:80`, HTML served from hub_ui.h)
 // -----------------------------------------------------------------------------
-static const char HUB_HTML[] PROGMEM = R"HTML(<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Hiram XIAO Array Hub (TCI 1.9)</title>
-<style>
-  :root{--bg:#0b0f14;--card:#121922;--line:#223041;--fg:#e7edf5;--mut:#8ba0b8;--acc:#f5b731;--ok:#22c55e;--warn:#f59e0b;}
-  *{box-sizing:border-box}
-  body{margin:0;padding:18px;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;}
-  .wrap{max-width:860px;margin:0 auto;}
-  h1{margin:0 0 4px;font-size:20px;letter-spacing:.02em;color:var(--acc);}
-  .sub{color:var(--mut);margin:0 0 14px;font-size:13px;}
-  .cmd{display:flex;gap:8px;align-items:center;background:#080c11;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:14px;font-family:ui-monospace,Menlo,monospace;font-size:13px;}
-  .cmd code{flex:1;color:var(--acc);overflow:auto;}
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-bottom:12px;}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px;}
-  .grid .card{margin-bottom:0;}
-  .card h2{margin:0 0 10px;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--mut);}
-  .kv{display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-bottom:1px solid #1b2532;}
-  .kv:last-child{border-bottom:0}
-  .k{color:var(--mut)}
-  .v{font-family:ui-monospace,Menlo,monospace;text-align:right;}
-  .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;}
-  .ok{background:#123822;color:var(--ok);border:1px solid #1e5b37;}
-  .warn{background:#3a2a10;color:var(--warn);border:1px solid #6b4c14;}
-  button{background:#1c2939;color:var(--fg);border:1px solid #2e4259;border-radius:7px;padding:6px 11px;font-size:13px;cursor:pointer;font-weight:600;}
-  button:hover{background:#24354a;}
-  button.primary{background:var(--acc);color:#111;border-color:var(--acc);}
-  button.sm{padding:3px 8px;font-size:12px;}
-  .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center;}
-  input,select{background:#080c11;color:var(--fg);border:1px solid var(--line);border-radius:7px;padding:7px 9px;font-size:13px;}
-  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px;}
-  th,td{padding:6px;border-bottom:1px solid #1b2532;text-align:left;}
-  th{color:var(--mut);}
-  .msg{margin-top:8px;color:var(--acc);min-height:18px;font-size:13px;}
-</style>
-</head>
-<body>
-<div class="wrap">
-  <h1>HIRAM XIAO PHASED-ARRAY HUB</h1>
-  <p class="sub" id="sub">Loading array telemetry...</p>
-
-  <div class="cmd">
-    <code id="tciUrl">ws://hiram-array.local:50001</code>
-    <button onclick="navigator.clipboard.writeText(document.getElementById('tciUrl').textContent)">Copy TCI URL</button>
-  </div>
-
-  <div class="grid">
-    <div class="card">
-      <h2>Array Beamformer &amp; TCI Control</h2>
-      <div class="kv"><span class="k">Frequency</span><span class="v" id="freq">-</span></div>
-      <div class="kv"><span class="k">Mode</span><span class="v" id="mode">-</span></div>
-      <div class="kv"><span class="k">Steer Az / El</span><span class="v" id="steer">-</span></div>
-      <div class="kv"><span class="k">Floor &Delta; / S-Meter</span><span class="v" id="floor">-</span></div>
-      <div class="kv"><span class="k">Calibration</span><span class="v" id="cal">-</span></div>
-      <div class="row">
-        <input id="inFreq" type="number" step="100" style="width:125px" placeholder="Hz (14074000)">
-        <button class="primary" onclick="sendCtrl({freq:document.getElementById('inFreq').value})">Tune</button>
-        <select id="selMode" onchange="sendCtrl({mode:this.value})">
-          <option value="mrc_cursor">MRC (Max SNR)</option>
-          <option value="auto_null">Auto-Null (MVDR)</option>
-          <option value="steer_null">Steer+Null (MVDR)</option>
-          <option value="mrc_az">Beam Steer (DAS)</option>
-          <option value="manual">Manual NCC-2</option>
-          <option value="radio_a">Radio A</option>
-          <option value="radio_b">Radio B</option>
-        </select>
-      </div>
-      <div class="row">
-        <label class="k">Az&deg;</label><input id="inAz" type="number" min="0" max="360" style="width:74px" value="45">
-        <label class="k">El&deg;</label><input id="inEl" type="number" min="0" max="90" style="width:66px" value="15">
-        <button onclick="sendCtrl({az:document.getElementById('inAz').value,el:document.getElementById('inEl').value})">Steer</button>
-        <button class="primary" onclick="sendCtrl({cal:'start'})">Calibrate</button>
-        <button onclick="sendCtrl({cal:'clear'})">Clear Cal</button>
-      </div>
-      <div class="msg" id="ctrlMsg"></div>
-    </div>
-
-    <div class="card">
-      <h2>Hub Network &amp; TCI Server</h2>
-      <div class="kv"><span class="k">Wi-Fi Mode</span><span class="v" id="netMode">-</span></div>
-      <div class="kv"><span class="k">SSID</span><span class="v" id="netSsid">-</span></div>
-      <div class="kv"><span class="k">IP Address</span><span class="v" id="netIp">-</span></div>
-      <div class="kv"><span class="k">AP Stations</span><span class="v" id="apStas">-</span></div>
-      <div class="kv"><span class="k">TCI Clients</span><span class="v" id="tciClients">0</span></div>
-      <div class="kv"><span class="k">Source</span><span class="v" id="srcMode">-</span></div>
-      <div class="row">
-        <button onclick="sendCtrl({sim:'toggle'})">Toggle Sim/Live</button>
-        <button onclick="sendCtrl({aponly:'toggle'})">Toggle AP-Only</button>
-      </div>
-    </div>
-  </div>
-
-  <div class="card">
-    <h2>Discovered XIAO Radio Nodes (UDP :9501 &rarr; TCP :9500)</h2>
-    <table>
-      <thead><tr><th>Node</th><th>Radio ID</th><th>IP:Port</th><th>TCP</th><th>Packets / Drops</th><th>Batt</th></tr></thead>
-      <tbody id="nodeBody"><tr><td colspan="6" style="color:var(--mut)">Waiting for XIAO nodes (built-in 4-radio simulator active)</td></tr></tbody>
-    </table>
-  </div>
-
-  <div class="card">
-    <h2>Hub Wi-Fi Networks (Lab STA / Field AP Fallback)</h2>
-    <table>
-      <thead><tr><th>#</th><th>SSID</th><th>Action</th></tr></thead>
-      <tbody id="wifiBody"></tbody>
-    </table>
-    <form onsubmit="addWifi(event)" class="row">
-      <input id="wSsid" required placeholder="2.4 GHz SSID (Lab / Hotspot)" style="flex:1">
-      <input id="wPass" type="password" placeholder="Password" style="flex:1">
-      <button class="primary" type="submit">Add &amp; Connect</button>
-    </form>
-  </div>
-</div>
-
-<script>
-async function refresh(){
-  try{
-    const r = await fetch('/api/status');
-    const s = await r.json();
-    document.getElementById('sub').textContent = s.hostname + '.local · TCI 1.9 :' + s.tci_port + ' · UDP discovery :9501 · up ' + s.uptime_s + 's';
-    document.getElementById('tciUrl').textContent = 'ws://' + (s.ap_mode ? s.ip : (s.hostname + '.local')) + ':' + s.tci_port;
-    document.getElementById('freq').textContent = (s.freq_hz/1e6).toFixed(6) + ' MHz';
-    if (!document.getElementById('inFreq').value) document.getElementById('inFreq').value = s.freq_hz;
-    document.getElementById('mode').textContent = s.mode;
-    document.getElementById('selMode').value = s.mode;
-    document.getElementById('steer').textContent = s.steer_az.toFixed(1) + '° / ' + s.steer_el.toFixed(1) + '°';
-    document.getElementById('floor').textContent = s.floor_delta_db.toFixed(1) + ' dB / ' + s.smeter_dbm.toFixed(0) + ' dBm';
-    document.getElementById('cal').textContent = s.cal_status;
-    document.getElementById('netMode').innerHTML = s.ap_mode
-      ? '<span class="pill warn">Field AP' + (s.ap_only ? ' (Locked)' : '') + '</span>'
-      : '<span class="pill ok">Wi-Fi STA</span>';
-    document.getElementById('netSsid').textContent = s.ssid;
-    document.getElementById('netIp').textContent = s.ip;
-    document.getElementById('apStas').textContent = s.ap_mode ? s.ap_stas : '-';
-    document.getElementById('tciClients').textContent = s.tci_clients;
-    document.getElementById('srcMode').innerHTML = s.using_sim
-      ? '<span class="pill warn">4-Node Simulator</span>'
-      : '<span class="pill ok">' + s.live_nodes + ' Live Radio(s)</span>';
-
-    const nb = document.getElementById('nodeBody');
-    if (s.nodes && s.nodes.length) {
-      nb.innerHTML = s.nodes.map(n =>
-        `<tr><td>R${n.idx}</td><td><code>${n.uid||'-'}</code></td><td><code>${n.ip}:${n.port}</code></td>` +
-        `<td>${n.connected?'<span class="pill ok">LIVE</span>':'<span class="pill warn">CONN...</span>'}</td>` +
-        `<td>${n.packets} / ${n.drops}</td><td>${n.batt}%</td></tr>`
-      ).join('');
-    }
-    const wb = document.getElementById('wifiBody');
-    wb.innerHTML = (s.wifi_nets && s.wifi_nets.length)
-      ? s.wifi_nets.map((w,i)=>`<tr><td>${i+1}</td><td><code>${w}</code></td><td><button class="sm" onclick="delWifi(${i})">Delete</button></td></tr>`).join('')
-      : '<tr><td colspan="3" style="color:var(--mut)">None — boots directly into HIRAM-ARRAY Field AP</td></tr>';
-  }catch(e){}
-}
-async function sendCtrl(obj){
-  const r = await fetch('/api/ctrl', {method:'POST', body: new URLSearchParams(obj)});
-  document.getElementById('ctrlMsg').textContent = await r.text();
-  refresh();
-}
-async function addWifi(ev){
-  ev.preventDefault();
-  await fetch('/api/wifi', {method:'POST', body: new URLSearchParams({
-    ssid: document.getElementById('wSsid').value.trim(),
-    pass: document.getElementById('wPass').value
-  })});
-  document.getElementById('wPass').value = '';
-  setTimeout(refresh, 2000);
-}
-async function delWifi(idx){
-  await fetch('/api/wifi/del', {method:'POST', body: new URLSearchParams({idx})});
-  refresh();
-}
-refresh();
-setInterval(refresh, 2000);
-</script>
-</body>
-</html>)HTML";
-
 static void handleApiStatus() {
   String ip = g_apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
   size_t liveN = countLiveConnectedNodes();
@@ -1723,6 +1782,10 @@ static void handleApiCtrl() {
     }
   }
   if (g_http.hasArg("sim")) g_forceSim = !g_forceSim;
+  if (g_http.hasArg("add_node")) {
+    String nip = g_http.arg("add_node"); nip.trim();
+    if (nip.length()) upsertDiscoveredNode(nip, DEFAULT_NODE_TCP_PORT, nip, "", "", true, 115200, -50);
+  }
   if (g_http.hasArg("aponly")) {
     g_apOnly = !g_apOnly;
     g_prefs.putBool("ap_only", g_apOnly);
@@ -1749,6 +1812,11 @@ static void setupHttpServer() {
   g_http.on("/api/wifi/del", HTTP_POST, []() {
     removeWifiNet((size_t)g_http.arg("idx").toInt());
     g_http.send(200, "text/plain", "Removed");
+  });
+  g_http.on("/api/reboot", HTTP_POST, []() {
+    g_http.send(200, "text/plain", "Rebooting...");
+    delay(200);
+    ESP.restart();
   });
   g_http.onNotFound([]() {
     g_http.sendHeader("Location", String("http://") + (g_apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString()) + "/", true);

@@ -2,12 +2,11 @@
 
 [package]
 name = "hiram-phased"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Cross-platform Hiram Multi-Radio HF Phased-Array Receiver with CAT VFO tracking and stereo radio/array audio mixer"
+description = "Cross-platform Hiram Phased-Array TCI 1.9 Console with Main-Rig CAT VFO tracking and Stereo Audio Mixer"
 
 [dependencies]
-ferrite-core = { path = "../../crates/ferrite-core", features = ["flavour-hiram"] }
 eframe = "0.31"
 egui = "0.31"
 cpal = "0.15"

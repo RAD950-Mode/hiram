@@ -1281,20 +1281,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ferrite-core"
-version = "0.9.19"
-dependencies = [
- "uafsk",
- "udsc",
- "udsp",
- "uft8",
- "upocsag",
- "urtcw",
- "usstv",
- "uwspr",
-]
-
-[[package]]
 name = "find-msvc-tools"
 version = "0.1.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1659,13 +1645,12 @@ checksum = "dfa686283ad6dd069f105e5ab091b04c62850d3e4cf5d67debad1933f55023df"
 
 [[package]]
 name = "hiram-phased"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "cpal",
  "eframe",
  "egui",
- "ferrite-core",
  "serialport",
  "tungstenite",
 ]
@@ -3583,14 +3568,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
-name = "uafsk"
-version = "0.1.0"
-dependencies = [
- "udsp",
- "ufx25",
-]
-
-[[package]]
 name = "uds_windows"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3599,31 +3576,6 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "udsc"
-version = "0.1.0"
-dependencies = [
- "uafsk",
-]
-
-[[package]]
-name = "udsp"
-version = "0.1.0"
-
-[[package]]
-name = "uft8"
-version = "0.1.0"
-dependencies = [
- "udsp",
-]
-
-[[package]]
-name = "ufx25"
-version = "0.1.0"
-dependencies = [
- "udsp",
 ]
 
 [[package]]
@@ -3660,10 +3612,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
 
 [[package]]
-name = "upocsag"
-version = "0.1.0"
-
-[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3674,14 +3622,6 @@ dependencies = [
  "percent-encoding",
  "serde",
 ]
-
-[[package]]
-name = "urtcw"
-version = "0.9.19"
-
-[[package]]
-name = "usstv"
-version = "0.1.0"
 
 [[package]]
 name = "utf-8"
@@ -3709,13 +3649,6 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
-
-[[package]]
-name = "uwspr"
-version = "0.1.0"
-dependencies = [
- "udsp",
-]
 
 [[package]]
 name = "version_check"
