@@ -11,6 +11,7 @@ mod beacon;
 mod cat;
 mod dsp;
 mod link;
+mod tci_server;
 mod tx_beam;
 mod walk;
 
@@ -71,6 +72,12 @@ struct Cli {
     /// Print 1-Hz reference lock diagnostics to stderr
     #[arg(long, default_value_t = false)]
     debug_ref: bool,
+    /// TCI 1.9 WebSocket server port exposing the whole phased array as one virtual SDR (0 = disabled)
+    #[arg(long, default_value_t = 50001)]
+    tci_port: u16,
+    /// Run headless (no GUI window; ideal for running as a dedicated TCI Phased Array Server)
+    #[arg(long, default_value_t = false)]
+    headless: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -295,6 +302,7 @@ fn spawn_worker(
     shared: Arc<Mutex<SharedSnapshot>>,
     mixer: Arc<audio::MixerShared>,
     walk_store: Arc<Mutex<walk::WalkStore>>,
+    tci_hub: Arc<tci_server::TciHub>,
 ) -> std::sync::mpsc::Sender<WorkerCmd> {
     let (tx, rx) = std::sync::mpsc::channel::<WorkerCmd>();
     let init_ports = cli.ports.clone();
@@ -1010,6 +1018,8 @@ fn spawn_worker(
 
             let (y, audio_samples) = dsp.process_block(&x_blk, fs, out_rate);
             mixer.push_array_samples(&audio_samples);
+            tci_hub.push_audio(&audio_samples, out_rate.max(8000));
+            tci_hub.push_iq(&y, rate_hz as u32);
 
             if let Some(ch0) = x_blk.first() {
                 for &s in ch0 {
@@ -1047,6 +1057,7 @@ fn spawn_worker(
                     st.el_rdf_norm = dsp.el_rdf_norm;
                     sync_geom_snapshot(&mut st, &dsp);
                     st.sig_az = dsp.sig_az;
+                    tci_hub.poll_telemetry(&st);
                 }
                 if let Ok(mut ws) = walk_store.lock() {
                     ws.live.freq_hz = freq_hz;
@@ -3051,6 +3062,13 @@ impl eframe::App for HiramPhasedApp {
 
 fn main() -> eframe::Result<()> {
     let mut cli = Cli::parse();
+    // Support both `--ports a b` and `--ports a,b`
+    cli.ports = cli
+        .ports
+        .into_iter()
+        .flat_map(|s| s.split(',').map(|p| p.trim().to_string()).collect::<Vec<_>>())
+        .filter(|s| !s.is_empty())
+        .collect();
     if cli.auto && cli.ports.is_empty() {
         cli.ports = link::discover_hiram_nodes(None);
     }
@@ -3106,7 +3124,28 @@ fn main() -> eframe::Result<()> {
     let audio = AudioEngine::new();
     let walk_store = walk::WalkStore::new("hiram_walk_log.csv".to_string());
     walk::spawn_walk_server(cli.walk_port, walk_store.clone());
-    let tx = spawn_worker(&cli, shared.clone(), audio.shared.clone(), walk_store.clone());
+    let tci_hub = tci_server::TciHub::new(cli.tci_port);
+    let tx = spawn_worker(
+        &cli,
+        shared.clone(),
+        audio.shared.clone(),
+        walk_store.clone(),
+        tci_hub.clone(),
+    );
+    let bound_tci = tci_server::spawn_tci_server(tci_hub.clone(), tx.clone(), shared.clone());
+
+    if cli.headless {
+        let port_s = bound_tci
+            .map(|p| format!("ws://0.0.0.0:{p}"))
+            .unwrap_or_else(|| "disabled".to_string());
+        eprintln!(
+            "[hiram-phased] Headless TCI array server running (TCI={port_s}, nodes={}, freq={} Hz). Press Ctrl-C to stop.",
+            init_n, cli.freq
+        );
+        loop {
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
 
     let native_opts = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
