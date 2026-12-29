@@ -55,6 +55,8 @@ struct RadioNode {
   uint32_t   bleRate       = 9600;
   int        bleRssi       = -127;
   uint32_t   lastBeaconMs  = 0;
+  uint32_t   lastPktMs     = 0;
+  uint32_t   lastKeepaliveMs = 0;
   uint32_t   nextReconnMs  = 0;
   WiFiClient tcp;
   bool       tuned         = false;

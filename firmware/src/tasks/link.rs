@@ -150,10 +150,13 @@ impl Port {
         let now = Instant::now().as_millis();
         let fast = !self.cable && uart::rate(self.uart) >= BT_FAST;
         let pace = BtPace::unpack(if fast { BT_PACE_FAST.load(Relaxed) } else { BT_PACE.load(Relaxed) });
-        let most = if self.cable { CHUNK } else { self.pacer.allow(pace, now).min(CHUNK) };
+        let cap = if fast { 24 } else { CHUNK };
+        let most = if self.cable { CHUNK } else { self.pacer.allow(pace, now).min(cap) };
         let mut n = 0;
         while n < most {
-            if !self.may_send() || !self.cable && !uart::tx_free(self.uart) {
+            // At 9600 baud (1.04 ms/byte) never block on TDBE; at unlocked 115,200 baud (87 us/byte)
+            // drain up to `cap` bytes (~2 ms) so a BtPace::FAST burst finishes in ~20 ms instead of ~100 ms.
+            if !self.may_send() || !self.cable && !fast && !uart::tx_free(self.uart) {
                 break;
             }
             let Some(b) = self.tx.get() else { break };
@@ -161,7 +164,8 @@ impl Port {
             n += 1;
         }
         if !self.cable {
-            self.pacer.sent(pace, n, now);
+            let done = if fast && n > 0 { Instant::now().as_millis() } else { now };
+            self.pacer.sent(pace, n, done);
         }
         if n > 0 && self.tx.count() == 0 {
             TERM_WAKE.signal(()); // room again: the terminal may have rows waiting

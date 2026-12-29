@@ -931,8 +931,9 @@ pub async fn task() {
     let mut capturing = false;
     // What each side asks for, and what runs (DEC-18).
     let (mut aprs, mut running) = (DecoderKind::Off, DecoderKind::Off);
-    // Phased-array narrowband I/Q DDC stream: (on, center_hz, rate_hz)
+    // Phased-array narrowband I/Q DDC stream: (center_hz, rate_hz) requested vs active
     let mut phased: Option<(u16, u16)> = None;
+    let mut phased_active: Option<(u16, u16)> = None;
     // LINK-13.4: receive audio for the PC, coded from the same samples the decoder gets (the `AUDIO` mode: 0 none, 1
     // µ-law, 2 or 3 the bench's raw stream, LINK-13.9). LINK-13.8: the listening stream's gain is its own, ahead of its
     // coder only (the decoders take the samples as they are).
@@ -1009,12 +1010,14 @@ pub async fn task() {
                 let kind = aprs; // DEC-18: AFSK or nothing (DEC-23: the pager is the Radio task's, on the chip's modem)
                 let claim = if phased.is_some() { Claim::Phased } else { Claim::None };
                 if let Some((c_hz, r_hz)) = phased {
-                    if slot.claim() != Claim::Phased {
+                    if slot.claim() != Claim::Phased || phased_active != Some((c_hz, r_hz)) {
                         slot.set_phased(c_hz, r_hz);
+                        phased_active = Some((c_hz, r_hz));
                         running = DecoderKind::Off;
                     }
                 } else if claim != slot.claim() {
                     slot.set(claim, DecoderKind::Off);
+                    phased_active = None;
                     running = DecoderKind::Off;
                 }
                 if claim == Claim::None && (kind != running || kind == DecoderKind::Wwv || kind == DecoderKind::ToneCal) {

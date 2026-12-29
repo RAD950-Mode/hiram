@@ -383,8 +383,23 @@ static void sendNodeFrame(RadioNode& n, uint8_t ty, const uint8_t* pl, size_t pl
   n.tcp.write(wire, 2 + enc);
 }
 
-static void sendNodeTune(RadioNode& n) {
+static void sendNodeKeepalive(RadioNode& n) {
   if (!n.tcp.connected()) return;
+  // subcmd 3: [3, flags, df_01hz_lo, df_01hz_hi, snr_db, ble_rssi_neg]
+  // Keeps radio's BT_IDLE_MS (120 s) watchdog alive and updates its Phased Node screen.
+  uint8_t flags = (g_calActive ? 2 : 0) | (g_calStatus.indexOf("Applied") >= 0 ? 1 : 0);
+  int rssiNeg = constrain(-n.bleRssi, 0, 127);
+  uint8_t pl[6] = { 3, flags, 0, 0, 0, (uint8_t)rssiNeg };
+  sendNodeFrame(n, FRAME_PHASED_IQ, pl, sizeof(pl));
+  n.lastKeepaliveMs = millis();
+}
+
+static void sendNodeTune(RadioNode& n, bool stopFirst = false) {
+  if (!n.tcp.connected()) return;
+  if (stopFirst) {
+    uint8_t stopPl[1] = { 0 };
+    sendNodeFrame(n, FRAME_PHASED_IQ, stopPl, sizeof(stopPl));
+  }
   // subcmd 2: atomic_tune_start(freq_hz, center_hz, rate_hz, agc=1, flags=3 [mute + BFP4])
   uint8_t pl[11];
   pl[0] = 2;
@@ -400,14 +415,15 @@ static void sendNodeTune(RadioNode& n) {
   pl[10] = 3; // bit0=mute, bit1=BFP4
   sendNodeFrame(n, FRAME_PHASED_IQ, pl, sizeof(pl));
   n.tuned = true;
+  n.lastKeepaliveMs = millis();
 }
 
-static void retuneAllNodes(uint32_t newFreqHz) {
+static void retuneAllNodes(uint32_t newFreqHz, bool stopFirst = false) {
   g_freqHz = constrain(newFreqHz, 100000UL, 500000000UL);
   for (size_t i = 0; i < MAX_NODES; i++) {
     if (g_nodes[i].active && g_nodes[i].tcp.connected()) {
       g_nodes[i].hasPrevSeq = false;
-      sendNodeTune(g_nodes[i]);
+      sendNodeTune(g_nodes[i], stopFirst);
     }
   }
 }
@@ -439,7 +455,7 @@ static void handleNodeDecodedFrame(RadioNode& n, const uint8_t* dec, size_t decL
     n.prevSeq = seq;
     n.hasPrevSeq = true;
     n.packets++;
-    n.lastBeaconMs = millis(); // also doubles as last-packet watchdog timestamp
+    n.lastPktMs = millis();
     n.pntFix  = (uint8_t)(flags & 0x03);
     n.battPct = (uint8_t)(((flags >> 12) & 0x0F) * 100 / 15);
 
@@ -723,21 +739,27 @@ static void pollNodes() {
           n.tcp.setNoDelay(true);
           n.rxAccLen = 0;
           n.hasPrevSeq = false;
-          n.lastBeaconMs = now;
+          n.lastPktMs = now;
+          n.lastKeepaliveMs = now;
           n.iqClear();
           static const uint8_t helloPl[] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 'h', 'u', 'b'};
           sendNodeFrame(n, FRAME_HELLO, helloPl, sizeof(helloPl));
           sendNodeFrame(n, FRAME_INFO, nullptr, 0);
-          sendNodeTune(n);
-          Serial.printf("[NODE] Connected TCP R%u (%s:%u) and started BFP4 I/Q\n",
-                        (unsigned)(i + 1), n.ip.c_str(), n.port);
+          sendNodeTune(n, true);
+          Serial.printf("[NODE] Connected TCP R%u (%s:%u) and started %u sps BFP4 I/Q\n",
+                        (unsigned)(i + 1), n.ip.c_str(), n.port, (unsigned)g_rateHz);
         }
       }
       continue;
     }
 
-    // Auto-heal half-open TCP if a Node Bridge rebooted (no packets for 7 s)
-    if (n.tuned && (now - n.lastBeaconMs > 7000)) {
+    // Periodic 25s telemetry keepalive (well inside radio's BT_IDLE_MS = 120 s timeout)
+    if (n.tuned && (now - n.lastKeepaliveMs >= 25000)) {
+      sendNodeKeepalive(n);
+    }
+
+    // Auto-heal half-open TCP or stalled radio stream (no IQ packets for 7 s)
+    if (n.tuned && (now - n.lastPktMs > 7000)) {
       Serial.printf("[NODE] R%u (%s) stalled >7s — reconnecting TCP...\n",
                     (unsigned)(i + 1), n.ip.c_str());
       n.tcp.stop();
@@ -1883,6 +1905,7 @@ static void handleApiStatus() {
   j += "\"tci_port\":" + String(TCI_WS_PORT) + ",";
   j += "\"tci_clients\":" + String((unsigned)countTciClients()) + ",";
   j += "\"freq_hz\":" + String((unsigned long)g_freqHz) + ",";
+  j += "\"rate_hz\":" + String((unsigned)g_rateHz) + ",";
   j += "\"mode\":\"" + String(modeToTci(g_mode)) + "\",";
   j += "\"steer_az\":" + String(g_steerAzDeg, 1) + ",";
   j += "\"steer_el\":" + String(g_steerElDeg, 1) + ",";
@@ -1924,6 +1947,13 @@ static void handleApiStatus() {
 }
 
 static void handleApiCtrl() {
+  if (g_http.hasArg("rate")) {
+    uint16_t r = (uint16_t)g_http.arg("rate").toInt();
+    if (r == 250 || r == 500 || r == 1000) {
+      g_rateHz = r;
+      retuneAllNodes(g_freqHz, true);
+    }
+  }
   if (g_http.hasArg("freq")) {
     uint32_t hz = (uint32_t)strtoul(g_http.arg("freq").c_str(), nullptr, 10);
     if (hz >= 100000UL && hz <= 500000000UL) {
