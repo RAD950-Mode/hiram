@@ -99,6 +99,38 @@ fn satellites_page() {
     assert!(t.texts_in(&st).contains("No satellites in view"));
 }
 
+/// GPS-18.1 (ferrite#874): the satellites page's key shows a dot in the colours the marks have in this theme, and names
+/// no colour. (The RM-08's bars' numbers take the key's rows.)
+#[test]
+fn the_satellite_key_follows_the_theme() {
+    use ferrite_ui::gfx::{BLUE, VIOLET};
+    use ferrite_ui::theme;
+    if ferrite_ui::fonts::UI == "rm08" {
+        return;
+    }
+    let mut t = T::new();
+    t.open(Dest::GpsPosition);
+    t.tap(Key::Right);
+    let s = t.texts();
+    assert!(s.contains("BeiDou") && !s.contains("blue") && !s.contains("violet"), "{s}");
+    let xl = ferrite_ui::fonts::LARGE;
+    let y = if xl { 250 + ferrite_ui::fonts::BODY_ASC } else { 291 } - 5;
+    for th in 0..crate::settings::THEMES.len() as u8 {
+        let mut fb = FrameBuffer::new();
+        t.app.render_in_theme(th, 0, &mut fb, &t.live, &t.dev, &t.s);
+        let was = theme::get();
+        theme::set(th);
+        theme::set_color(0);
+        let (gps, bds) = (theme::map(BLUE), theme::map(VIOLET));
+        theme::set(was);
+        // a dot is 9 px wide: runs of its colour at least 7 long, in the key's middle row
+        let row: Vec<u16> = (0..ferrite_ui::panel::W).map(|x| fb.at(x, y)).collect();
+        for (c, name) in [(gps, "GPS"), (bds, "BeiDou")] {
+            assert!(row.windows(7).any(|w| w.iter().all(|&p| p == c)), "theme {th}: no {name} dot");
+        }
+    }
+}
+
 /// GPS-15: with a fix but no waypoints, the position page's nearest says how to mark one.
 #[test]
 fn no_waypoint_near() {

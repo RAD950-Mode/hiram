@@ -380,7 +380,7 @@ fn channels_are_read_on_demand() {
     assert!(per_channel.is_empty(), "no per-channel field: {per_channel:?}");
     assert!(body.contains("lists: RefCell<[Members; 3]>"), "the slots' member lists");
     let members = code(&root().join("crates/ferrite-store/src/members.rs"));
-    assert!(members.contains("pub nums: [u16; ZONE_CAP as usize],"), "a list holds a zone's channels at most");
+    assert!(members.contains("nums: [u8; ZONE_CAP as usize / 2 * 3],"), "a list holds a zone's channels at most, 12 bits each");
     assert!(!body.contains("Channel;") && !body.contains("[Channel"), "no channel array in the store");
 }
 

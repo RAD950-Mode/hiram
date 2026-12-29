@@ -15,6 +15,7 @@
 //! next from offset 0, so the app drops a half-joined frame when a part starts at 0. A queued frame can also be
 //! dropped without an event (5 s of busy channel, Low Power Mode), as KISS's are: the app times out and resends.
 
+use crate::aprs_live::uaprs::kiss::Decoder;
 use crate::aprs_live::{FRAME_MAX, FRAME_MIN};
 
 /// What a `FRAME` part did ([`Frames::part`]).
@@ -40,7 +41,9 @@ pub struct Frames {
     /// frame waiting for the APRS task.
     tx_total: u16,
     tx_len: u16,
-    tx: [u8; FRAME_MAX],
+    /// The frame is joined in the KISS port's decoder's buffer: one engine at a time (KISS-10), so KISS's bytes and
+    /// the app's parts never both count. Whichever comes ends what the other had there ([`Frames::kiss`]).
+    kiss: Decoder,
     /// The frame heard last, which one it was (counting from the first: a session sends the ones after the last it
     /// sent; 0 none) and its length.
     rx_id: u32,
@@ -58,7 +61,7 @@ impl Default for Frames {
 
 impl Frames {
     pub const fn new() -> Self {
-        Frames { on: false, owner: None, tx_total: 0, tx_len: 0, tx: [0; FRAME_MAX], rx_id: 0, rx_len: 0, rx: [0; FRAME_MAX], pushed: 0 }
+        Frames { on: false, owner: None, tx_total: 0, tx_len: 0, kiss: Decoder::new(), rx_id: 0, rx_len: 0, rx: [0; FRAME_MAX], pushed: 0 }
     }
 
     /// The app is the APRS engine (LINK-83): the radio sends nothing of its own while it is.
@@ -109,6 +112,13 @@ impl Frames {
         (self.tx_total, self.tx_len) = (0, 0);
     }
 
+    /// KISS-6: the KISS port's decoder, for a byte that came. The app's frame waiting or half joined in its buffer is
+    /// dropped first: KISS is the engine now, and a frame it wrote over must never go out.
+    pub fn kiss(&mut self) -> &mut Decoder {
+        self.drop_tx();
+        &mut self.kiss
+    }
+
     /// One part of a frame the app sends (`FRAME`): total, offset, bytes. Parts come in order; a part again (an
     /// answer lost) is copied again. The last one makes the frame whole, for [`Frames::to_send`].
     pub fn part(&mut self, total: u16, off: u16, data: &[u8]) -> Part {
@@ -124,14 +134,14 @@ impl Frames {
         } else if self.tx_total != total || off > self.tx_len {
             return Part::Bad;
         }
-        self.tx[off as usize..end].copy_from_slice(data);
+        self.kiss.buf_mut()[off as usize..end].copy_from_slice(data);
         self.tx_len = end as u16;
         Part::Have(self.tx_len)
     }
 
     /// The whole frame waiting for the APRS task, if any: it calls [`Frames::sent`] once it has it queued.
     pub fn to_send(&self) -> Option<&[u8]> {
-        (self.tx_len != 0 && self.tx_len == self.tx_total).then(|| &self.tx[..self.tx_len as usize])
+        (self.tx_len != 0 && self.tx_len == self.tx_total).then(|| &self.kiss.buf()[..self.tx_len as usize])
     }
 
     /// The APRS task took the frame: the next may come.
@@ -166,6 +176,36 @@ impl Frames {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// KISS-10, LINK-83: KISS and Hybrid mode share the buffer, switched in the middle of a frame either way: neither
+    /// ever hands over a frame with the other's bytes in it, and each takes its next whole frame.
+    #[test]
+    fn kiss_and_the_app_never_mix_frames() {
+        let mut wire = std::vec::Vec::new();
+        crate::aprs_live::uaprs::kiss::encode(0, &[0x55; 40], |b| wire.push(b));
+        let kiss = |f: &mut Frames, bytes: &[u8]| -> std::vec::Vec<std::vec::Vec<u8>> { bytes.iter().filter_map(|&b| f.kiss().push(b).map(|r| r.data.to_vec())).collect() };
+        for cut in 0..wire.len() {
+            // KISS's frame cut short by one of the app's
+            let mut f = Frames::new();
+            kiss(&mut f, &wire[..cut]);
+            assert_eq!((f.part(20, 0, &[7; 10]), f.part(20, 10, &[7; 10])), (Part::Have(10), Part::Have(20)));
+            assert_eq!(f.to_send(), Some(&[7u8; 20][..]), "cut at {cut}");
+            f.sent();
+            // the rest of KISS's: not a frame, and the next one whole
+            assert!(kiss(&mut f, &wire[cut..wire.len() - 1]).is_empty(), "cut at {cut}");
+            assert_eq!(kiss(&mut f, &wire).last().map(|d| &d[..]), Some(&[0x55u8; 40][..]));
+        }
+        // the app's frame, half joined or waiting whole, then a KISS byte: never sent, and its next part is refused
+        for n in [10u8, 20] {
+            let mut f = Frames::new();
+            f.part(20, 0, &[7; 20][..n as usize]);
+            assert!(kiss(&mut f, &wire[..1]).is_empty());
+            assert_eq!(f.to_send(), None);
+            assert_eq!(f.part(20, n as u16, &[7; 20][n as usize..]), Part::Bad);
+            assert_eq!(f.part(20, 0, &[8; 20]), Part::Have(20), "from its start again");
+            assert_eq!(f.to_send(), Some(&[8u8; 20][..]));
+        }
+    }
 
     /// LINK-83: a frame joined from parts, `busy` while it waits, the next once the APRS task took it; a part out
     /// of order or of another total is refused.

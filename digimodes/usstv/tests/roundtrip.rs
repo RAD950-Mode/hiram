@@ -481,3 +481,19 @@ fn init_in_place_decodes_as_new() {
     assert_eq!((a.mode, a.starts, &a.ended, a.end), (b.mode, b.starts, &b.ended, b.end));
     assert!(a.lines == b.lines, "the lines differ");
 }
+
+/// SSTV-5.7 (ferrite#864): the quiet comes first, exactly as long as asked, and then the same samples as without it.
+#[test]
+fn a_hold_is_quiet_then_the_header_untouched() {
+    for mode in MODES.iter() {
+        let (mut plain, mut held) = (Encoder::new(mode, 48_000, 9_000), Encoder::new(mode, 48_000, 9_000).hold(usstv::HOLD_US));
+        let mut card = Card { h: mode.lines as usize };
+        for i in 0..14_400 {
+            assert_eq!(held.next(&mut card), Some(0), "{} sample {i}", mode.name);
+        }
+        assert_eq!((held.sent(), held.frame()), (0, 0), "the quiet isn't the picture");
+        for i in 0..48_000 {
+            assert_eq!(held.next(&mut card), plain.next(&mut card), "{} sample {i}", mode.name);
+        }
+    }
+}

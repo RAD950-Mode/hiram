@@ -155,6 +155,40 @@ pub fn two_lines<'a>(s: &'a [u8], f: &Font4, w: i32) -> (&'a [u8], &'a [u8]) {
     (&s[..cut], fit(&s[cut..], f, w))
 }
 
+/// Where [`wrap`] and its kin end a line of `w` px: the last space the text before it fits up to; None with no such
+/// space.
+#[inline(never)]
+pub fn word_cut(s: &[u8], f: &Font4, w: i32) -> Option<usize> {
+    let mut cut = None;
+    for (i, &c) in s.iter().enumerate() {
+        if c == b' ' && text4_width(&s[..i], f) <= w {
+            cut = Some(i);
+        }
+    }
+    cut
+}
+
+/// How much of `s` the next wrapped line takes: all of it where it fits, else to its last whole word, else (a word
+/// longer than the line) what fits of it, a character at least.
+#[inline(never)]
+pub fn line_end(s: &[u8], f: &Font4, w: i32) -> usize {
+    if text4_width(s, f) <= w {
+        return s.len();
+    }
+    word_cut(s, f, w).filter(|&i| i > 0).unwrap_or_else(|| fit(s, f, w).len().max(1))
+}
+
+/// Host tests: a word longer than the line, split inside it by [`line_end`]; nothing on the radio.
+#[inline(always)]
+#[allow(unused_variables)]
+pub fn split_word(s: &[u8], cut: usize, f: &Font4, w: i32) {
+    #[cfg(feature = "clipcheck")]
+    if s.get(cut).is_some_and(|&c| c != b' ') {
+        let word = s.split(|&c| c == b' ').next().unwrap_or(s);
+        crate::clipcheck::note("word", word, w, text4_width(word, f));
+    }
+}
+
 /// [`fit`] inside a widget: the text the caller gave is cut, which [`crate::clipcheck`] notes (a deliberate cut is
 /// fitted by the caller first).
 fn cut<'a>(s: &'a [u8], f: &Font4, w: i32) -> &'a [u8] {
@@ -831,24 +865,8 @@ pub fn wrap(lcd: &mut impl Panel, x: i32, w: i32, y0: i32, y1: i32, baseline: i3
     lcd.fill(x, y0, w, top - y0, bg);
     let mut y = top;
     while y < y1 {
-        let mut cut = rest.len();
-        if text4_width(rest, f) > w {
-            cut = 0;
-            for (i, &c) in rest.iter().enumerate() {
-                if c == b' ' && text4_width(&rest[..i], f) <= w {
-                    cut = i;
-                }
-            }
-            if cut == 0 {
-                cut = fit(rest, f, w).len();
-                // a word longer than the line, split inside it
-                #[cfg(feature = "clipcheck")]
-                if rest.get(cut).is_some_and(|&c| c != b' ') {
-                    let word = rest.split(|&c| c == b' ').next().unwrap_or(rest);
-                    crate::clipcheck::note("word", word, w, text4_width(word, f));
-                }
-            }
-        }
+        let cut = line_end(rest, f, w);
+        split_word(rest, cut, f, w);
         lone_unit(rest, cut);
         let line = &rest[..cut];
         // (Ferrite Large: the bigger lines' boxes overlap by 3 rows, so each keeps its descenders and the next starts
@@ -953,7 +971,7 @@ pub fn popup_fits(head: &[u8], body: &[u8]) -> bool {
 
 /// Ferrite XL: a popup's value split for its two lines, at the last space that leaves the first within `w` px.
 fn popup_split(s: &[u8], w: i32) -> (&[u8], &[u8]) {
-    match s.iter().enumerate().filter(|&(i, &c)| c == b' ' && text4_width(&s[..i], &BODY) <= w).map(|(i, _)| i).next_back() {
+    match word_cut(s, &BODY, w) {
         Some(i) => (&s[..i], &s[i + 1..]),
         None => (fit(s, &BODY, w), b""),
     }
@@ -1001,7 +1019,7 @@ fn toast_split<'a>(head: &[u8], body: &'a [u8], icon: bool) -> Option<(&'a [u8],
     }
     let room = W - 8 - (x + hw + 7);
     // the longest start of the body, ended at a space, that fits after the head (none: all of it below)
-    let cut = body.iter().enumerate().filter(|&(i, &c)| c == b' ' && text4_width(&body[..i], &BODY) <= room).map(|(i, _)| i).next_back();
+    let cut = word_cut(body, &BODY, room);
     let (a, b) = match cut {
         Some(i) => (&body[..i], &body[i + 1..]),
         None => (&body[..0], body),
@@ -1448,18 +1466,7 @@ fn help_box_now(lcd: &mut impl Panel, y: i32, h: i32, text: &[u8], path: &[u8]) 
     let (mut line, mut rest) = (0, text);
     while !rest.is_empty() && line < 2 {
         // the longest run of whole words that fits
-        let mut cut = rest.len();
-        if text4_width(rest, &BODY) > max {
-            cut = 0;
-            for (i, &c) in rest.iter().enumerate() {
-                if c == b' ' && text4_width(&rest[..i], &BODY) <= max {
-                    cut = i;
-                }
-            }
-            if cut == 0 {
-                cut = fit(rest, &BODY, max).len();
-            }
-        }
+        let cut = line_end(rest, &BODY, max);
         let base = y + BODY_ASC + line * BODY_STEP;
         let w = lcd.text4_rows(16, base, &rest[..cut], &BODY, TEXT, SURFACE, y + 2, y + h - 2);
         rest = rest[cut..].strip_prefix(b" ").unwrap_or(&rest[cut..]);
@@ -1488,18 +1495,7 @@ fn help_box_large(lcd: &mut impl Panel, y: i32, h: i32, text: &[u8], path: &[u8]
     let lines = ((h - 4 - (BODY_LINE - BODY_ASC)) / BODY_STEP).max(1);
     let (mut line, mut rest) = (0, text);
     while !rest.is_empty() && line < lines {
-        let mut cut = rest.len();
-        if text4_width(rest, &BODY) > max {
-            cut = 0;
-            for (i, &c) in rest.iter().enumerate() {
-                if c == b' ' && text4_width(&rest[..i], &BODY) <= max {
-                    cut = i;
-                }
-            }
-            if cut == 0 {
-                cut = fit(rest, &BODY, max).len();
-            }
-        }
+        let cut = line_end(rest, &BODY, max);
         let base = y + 2 + BODY_ASC + line * BODY_STEP;
         // (each line's own rows: the line box reaches up into the descenders of the line above)
         let top = |base: i32| (base - INK_UP).max(y + 2);
@@ -2178,6 +2174,33 @@ impl StatusBar {
 mod tests {
     use super::*;
     use crate::fb::FrameBuffer;
+
+    /// The one word-wrap step breaks a line where the loops written out in each screen did: at the last space the text
+    /// before it fits up to, else inside the word, a character at least.
+    #[test]
+    fn line_end_breaks_as_the_loops_it_replaced() {
+        let old = |s: &[u8], w: i32| {
+            let mut cut = s.len();
+            if text4_width(s, &BODY) > w {
+                cut = 0;
+                for (i, &c) in s.iter().enumerate() {
+                    if c == b' ' && text4_width(&s[..i], &BODY) <= w {
+                        cut = i;
+                    }
+                }
+                if cut == 0 {
+                    cut = fit(s, &BODY, w).len().max(1);
+                }
+            }
+            cut
+        };
+        for s in ["", " ", "a", "Hold SIDE1 for the scan list", " two  spaces  here ", "Averyveryverylongword and more", "MENU 0 7 3 5"] {
+            for w in 0..300 {
+                assert_eq!(line_end(s.as_bytes(), &BODY, w), old(s.as_bytes(), w), "{s:?} in {w} px");
+            }
+        }
+        assert_eq!((word_cut(b" ab", &BODY, 200), word_cut(b"ab", &BODY, 200)), (Some(0), None));
+    }
 
     /// DISP-25, HOME-6.1: the signal falls back one segment under a peak just reached: that lit segment becomes the
     /// peak's mark with no blank between (it was filled empty, then marked: 32 px of flicker in the sim's runs).

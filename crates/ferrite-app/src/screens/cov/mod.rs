@@ -399,6 +399,7 @@ fn menu_rows_fit_at_14px() {
         t.app.scan_mask = 1;
         t.dev.gps = ferrite_core::msg::GpsState::Searching;
         t.dev.tx_built = false;
+        (t.app.log_unread, t.app.inbox, t.app.pages_unread) = (255, 200, 55); // MENU-12.2: the longest counts
         for (i, (name, _)) in crate::screens::advanced::GROUPS.iter().enumerate() {
             for v in [crate::screens::advanced::group_value(&t.app, 1024, &t.dev, i), crate::screens::advanced::group_value(&T::new().app, 1024, &T::new().dev, i)] {
                 let nw = text4_width(name.as_bytes(), &MENU).min(232 - 25 - 40);

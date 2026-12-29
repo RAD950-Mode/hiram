@@ -205,6 +205,16 @@ impl Setup {
         }
     }
 
+    /// Something is typed in the field with the focus: the callsign, or the owner card's line.
+    #[inline(always)]
+    fn typed(self, app: &App) -> bool {
+        match self.ask() {
+            Ask::Callsign => !app.set.callsign.is_empty(),
+            Ask::Owner => !app.set.owner_line(self.row as usize % 3).is_empty(),
+            _ => false,
+        }
+    }
+
     fn delete(self, app: &mut App) {
         match self.ask() {
             Ask::Callsign => app.set.callsign.pop(),
@@ -237,6 +247,7 @@ impl Setup {
                 0 => s.layout = cyc(s.layout, LAYOUTS.len()),
                 _ => s.theme = cyc(s.theme, THEMES.len()),
             },
+            Ask::BatterySave if crate::NO_BSAVE => {}
             Ask::BatterySave => {
                 let r = cyc(self.row, SAVE.len());
                 app.change(Item::BatterySave, r as i32 - app.bsave as i32);
@@ -294,6 +305,8 @@ impl View for Setup {
                 }
             }
             (Key::Left, Short | Repeat) if text => self.delete(app),
+            // KEY-12: the RM-08 has no ◀, so its EXIT deletes until nothing is left, then leaves as below
+            (Key::Exit, Short) if crate::UD_ONLY && self.typed(app) => self.delete(app),
             (Key::Left | Key::Right, Short | Repeat) => self.turn(app, if e.key == Key::Right { 1 } else { -1 }),
             (Key::Digit(d), Short) if text => self.tap(app, d),
             // KEY-12: * (marked _) is the space on the owner card (a callsign has none, SETUP-12).
@@ -344,8 +357,16 @@ impl View for Setup {
         layout::render(self, app, lcd, cx);
     }
 
-    fn hints(self, _: &App) -> Hints {
-        if self.flags & SINGLE != 0 {
+    fn hints(self, app: &App) -> Hints {
+        let single = self.flags & SINGLE != 0;
+        if crate::UD_ONLY && self.typed(app) {
+            // KEY-12 on the RM-08: EXIT deletes while there is something to delete
+            if single {
+                hints!("OK" "Done", "BACK" "Delete", "#" "Mode")
+            } else {
+                hints!("OK" "Next", "BACK" "Delete", "#" "Mode")
+            }
+        } else if single {
             hints!("OK" "Done", "BACK" "Back")
         } else if self.page == LAST {
             hints!("OK" "Start", "BACK" "Previous")

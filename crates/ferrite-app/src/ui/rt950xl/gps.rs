@@ -214,7 +214,7 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
         });
     }
     if app.dirty(R_NOTE, 1) {
-        w::wrap(lcd, 8, W - 16, 250, w::HINT_Y - 2, 250 + BODY_ASC, BODY_STEP, b"Used: blue GPS, violet BeiDou", &BODY, DIM, BG);
+        sat_key(lcd, 250, 250 + BODY_STEP, 250 + BODY_ASC, &BODY);
     }
 }
 

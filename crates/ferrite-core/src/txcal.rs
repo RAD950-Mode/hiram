@@ -93,6 +93,15 @@ pub fn gate(cal: Result<TxCal, Fault>, mcu_ok: bool, crc: CalCrc) -> Result<TxCa
     cal
 }
 
+/// The calibration for the Radio task by reference, so it is in RAM once: `keep` puts the first that passes [`gate`]
+/// where it stays, and gives back the one there. It is read again only when its owner accepts it (CAL-20), and the
+/// sector is never written, so a later read is the same; should one ever differ (a misread), transmit locks until the
+/// next power-on rather than run on either.
+pub fn kept<'a>(read: Result<TxCal, Fault>, keep: impl FnOnce(TxCal) -> &'a TxCal) -> Option<&'a TxCal> {
+    let c = read.ok()?;
+    Some(keep(c)).filter(|k| **k == c)
+}
+
 /// CAL-12: the factory crystal trim k when the sector marks one (0xF210 byte 11 = 0xA0), else None, whatever its
 /// size (CAL-6 checks that). Stock's loader skips 0xF210 on a blank sector, so a blank one has none. `b` is the
 /// sector from 0x00F000, at least to 0xF21D.
@@ -140,7 +149,7 @@ pub fn battery_mv(adc: u16) -> u16 {
 }
 
 /// The PA drive curves: 3 levels (stock order: 0 High, 1 Mid, 2 Low) x 4 rows (UHF 400 MHz up in 10 MHz steps,
-/// VHF 130-180 in 3 MHz, 200-300 in 5 MHz, 350-400 in 5 MHz) x 16, and the HF rows (15 MHz up in 5 MHz, 3 levels).
+/// VHF 130-180 in 3 MHz, 200-300 in 5 MHz, 350-400 in 5 MHz) x 16, and the HF rows ([`hf_entry`], 3 levels).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TxCal {
     pa: [[[u8; 16]; 4]; 3],
@@ -388,15 +397,11 @@ impl TxCal {
     }
 }
 
-/// The HF rows' entry for a frequency in MHz (18-63; the callers refuse the rest). The RT-950 Pro: one each 5 MHz from
-/// 15, as its stock. The RM-08: its stock's own order (V0.14 and V0.15, 0x0801F6FE): up to 23 MHz entry 0, then one a
-/// MHz to 31, 32-39 entry 9, and one each 10 MHz from 40 at entry 10. Read in the RT-950's order, High was an 0xFF
-/// meant for another band on 15 to 6 m, and Mid on 15 and 6 m far below stock's.
+/// The HF rows' entry for a frequency in MHz (18-63; the callers refuse the rest), CAL-6.3: up to 23 MHz entry 0, then
+/// one a MHz to 31, 32-39 entry 9, and one each 10 MHz from 40 at entry 10. Stock V0.30's order (0x0801FCA8), and the
+/// RM-08's stock's (0x0801F6FE). Older RT-950 Pro stock (V0.27, V0.29) read one entry each 5 MHz from 15, and so did
+/// Ferrite: on a radio whose High row was tuned at the factory, 27 MHz got another frequency's drive, far too low.
 const fn hf_entry(mhz: u32) -> usize {
-    if !OWN_GAIN {
-        let i = mhz.saturating_sub(15) / 5;
-        return if i > 11 { 11 } else { i as usize };
-    }
     match mhz {
         0..=23 => 0,
         24..=31 => mhz as usize - 23,
@@ -540,6 +545,69 @@ mod tests {
 
     use super::testing::{curve, hf_curve, sector};
 
+    /// Everything the Radio task asks a calibration, for every band and power level: 10 to 600 MHz in 0.5 MHz steps.
+    fn answers(c: &TxCal) -> std::vec::Vec<u32> {
+        let mut v = std::vec::Vec::new();
+        for f in (mhz(10)..mhz(600)).step_by(50_000) {
+            for power in 0..=2 {
+                v.push(c.pa(f, power).map_or_else(|e| 0x100 + e as u32, |d| d as u32));
+                v.push(c.dac(f, power).map_or(0x100, |d| d as u32));
+                v.push(c.bias(f, power) as u32);
+            }
+            v.extend([c.in_window(f) as u32, c.tx_word(f)]);
+        }
+        for level in 0..=2 {
+            v.extend([0u16, 670, 0x8000 | 23].map(|t| c.tone_dev(t, level) as u32));
+        }
+        v.push(c.tail_dev() as u32);
+        v.push(c.locked_rows() as u32);
+        v
+    }
+
+    /// CAL-10, CAL-12, TX-11: the calibration kept once gives the PA drive, chip gain, windows, frequency word and tone
+    /// gains it gave when the Radio task had its own copy, for every band and power level: against that copy, and
+    /// against the values as they were on the build before (Dec 28, 2026, with the HF rows of decision 644), as a hash. The factory sector; a crystal
+    /// trim; a band locked by its curve; the RM-08's gain rows.
+    #[test]
+    fn kept_once_gives_the_same_values() {
+        let plain = sector(GAUGE_DEFAULT);
+        let mut trim = plain;
+        (trim[TRIM_AT], trim[TRIM_AT + 1], trim[TRIM_AT + 2]) = (TRIM_MARKER, 0x2C, 0x01); // 300: +6.9 ppm
+        let mut locked = plain;
+        locked[0x40 + 0x10 + 5] = 0; // Mid, VHF, 145 MHz
+        let mut hash = 0x811C_9DC5u32;
+        for (name, b) in [("plain", plain), ("trim", trim), ("locked", locked)] {
+            let mut own = TxCal::read(&b).expect(name);
+            for l in 0..3 {
+                own.set_gain(l, &core::array::from_fn(|i| (l * 3 + i % 13) as u8));
+            }
+            let once = std::sync::OnceLock::new();
+            let c = kept(gate(Ok(own), true, CalCrc::Same), |c| once.get_or_init(|| c)).expect(name);
+            let v = answers(c);
+            assert!(v == answers(&own), "{name}: not the copy's values");
+            hash = v.iter().fold(hash, |h, &x| (h ^ x).wrapping_mul(0x0100_0193));
+        }
+        assert_eq!(hash, if OWN_GAIN { 0x1B21_8C70 } else { 0x3A33_5E5A }, "{hash:#010x}: not the values of the build before");
+    }
+
+    /// CAL-20, TX-13 to TX-15: only a calibration that passed is kept, so one accepted later is the one used; the same
+    /// sector read again keeps it; a fault or a read that differs locks transmit.
+    #[test]
+    fn kept_only_when_it_passes() {
+        let good = TxCal::read(&sector(GAUGE_DEFAULT)).unwrap();
+        let once = std::sync::OnceLock::new();
+        let hand = |r| kept(r, |c| once.get_or_init(|| c));
+        assert_eq!(hand(gate(Ok(good), true, CalCrc::Changed)), None);
+        assert!(once.get().is_none(), "nothing kept while it is locked");
+        assert_eq!(hand(gate(Ok(good), true, CalCrc::Same)), Some(&good), "accepted by the owner");
+        assert_eq!(hand(gate(Ok(good), true, CalCrc::Same)), Some(&good), "accepted again");
+        assert_eq!(hand(gate(Ok(good), false, CalCrc::Same)), None, "a failed check locks, whatever is kept");
+        let mut b = sector(GAUGE_DEFAULT);
+        b[0x10] ^= 1; // High, VHF, 130 MHz
+        assert_eq!(hand(gate(TxCal::read(&b), true, CalCrc::Same)), None, "a read that differs");
+        assert_eq!(hand(gate(Ok(good), true, CalCrc::Same)), Some(&good));
+    }
+
     /// SAT-8.1: a keyed uplink retune passes the key-up's frequency checks: a Doppler step inside 70 cm goes; outside
     /// the plan, 0, an emergency frequency or outside the calibration doesn't.
     #[test]
@@ -658,10 +726,8 @@ mod tests {
     #[test]
     fn rm08_hf_rows_in_stocks_order() {
         if !OWN_GAIN {
-            assert_eq!([18, 21, 28, 52, 63].map(hf_entry), [0, 1, 2, 7, 9], "the RT-950 Pro: 5 MHz a step");
             return;
         }
-        assert_eq!([18, 23, 24, 27, 29, 31, 32, 39, 40, 50, 54, 63].map(hf_entry), [0, 0, 1, 4, 6, 8, 9, 9, 10, 11, 11, 12]);
         let mut b = sector(GAUGE_DEFAULT);
         b[0x190..0x1A0].copy_from_slice(&[0xB4, 0xFF, 0xFF, 0xFF, 0x82, 0xFF, 0x8C, 0xFF, 0xFF, 0xFF, 0xFF, 0x7D, 0xB4, 0xB4, 0xB4, 0xB4]);
         b[0x1A0..0x1B0].copy_from_slice(&[0x96, 0x4F, 0x4F, 0x4F, 0x4F, 0x4F, 0x4F, 0x4E, 0x4E, 0x4D, 0x96, 0x96, 0x96, 0x96, 0x96, 0x96]);
@@ -692,6 +758,31 @@ mod tests {
             g[8 + 5 / 2] = 3 << 4; // entry 5, 28 MHz: gain step 3
         }
         assert_eq!((e.bias(mhz(28), 2), e.bias(mhz(27), 2)), (GAIN_STEPS[3] | 0x40, GAIN_STEPS[0] | 0x40), "the gain by the same entry");
+    }
+
+    /// CAL-6.3, CAL-14: every radio's HF rows are read in stock V0.30's order. A High row tuned at the factory has a value
+    /// for each MHz from 24 to 31: CB gets its own, not one five entries away; a flat row gives the same drive as ever.
+    #[test]
+    fn hf_rows_in_stock_v030s_order() {
+        assert_eq!([18, 23, 24, 27, 29, 31, 32, 39, 40, 50, 54, 63].map(hf_entry), [0, 0, 1, 4, 6, 8, 9, 9, 10, 11, 11, 12]);
+        assert!((18..64).all(|m| hf_entry(m) < 16), "never past the row");
+        let mut b = sector(GAUGE_DEFAULT);
+        b[0x190..0x1A0].fill(250);
+        b[0x1A0..0x1B0].fill(150);
+        b[0x1B0..0x1C0].fill(100);
+        let flat = TxCal::read(&b).expect("valid");
+        assert!((18..64).all(|m| [2, 1, 0].map(|p| flat.dac(mhz(m), p)) == [Some(250), Some(150), Some(100)]));
+        b[0x191..0x199].copy_from_slice(&[145, 155, 172, 188, 165, 145, 110, 105]);
+        let c = TxCal::read(&b).expect("valid");
+        assert_eq!(c.locked_rows(), 0);
+        for (m, high) in [(21, 250), (24, 145), (26, 172), (27, 188), (28, 165), (29, 145), (30, 110), (31, 105), (32, 250), (35, 250), (52, 250)] {
+            // Hiram clamps HF Mid <= High so Mid never drives harder than a factory-tuned High entry.
+            let mid = if cfg!(feature = "flavour-hiram") { 150u8.min(high) } else { 150 };
+            assert_eq!([2, 1, 0].map(|p| c.pa(mhz(m) + 18_500, p)), [Ok(high), Ok(mid), Ok(100)], "{m} MHz");
+        }
+        b[0x190 + 12] = 0xFF;
+        let c = TxCal::read(&b).expect("valid");
+        assert_eq!((c.locked_rows(), c.dac(mhz(61), 2), c.dac(mhz(52), 2)), (0, None, Some(250)), "an erased entry refuses its own MHz only");
     }
 
     /// SAT-8.1: Doppler moves the uplink a few kHz either way over a pass: every step inside the band goes.
@@ -962,7 +1053,7 @@ mod tests {
         assert_eq!(c.dac(mhz(446), 1), at(1, UHF, 4), "UHF entry (446-400)/10 = 4, Mid");
         assert_eq!(c.dac(mhz(190), 2), at(0, VHF, 15), "175-200 MHz: entry 15");
         assert_eq!(c.dac(mhz(223) + 50_000, 2), at(2, R200, 4), "1.25 m: High chosen keys Low (CAL-14, TX-9)");
-        assert_eq!(c.dac(mhz(28) + 40_000, 2), Some(hf_curve(0, if OWN_GAIN { 5 } else { 2 })), "10 m: HF entry (28-15)/5 = 2; the RM-08 28-23 = 5");
+        assert_eq!(c.dac(mhz(28) + 40_000, 2), Some(hf_curve(0, 5)), "10 m: HF entry 28-23 = 5 (CAL-6.3)");
         assert_eq!(c.dac(mhz(290), 2), at(2, R200, 15), "280-300: the (Low) row's last entry, not the next row");
         assert_eq!(c.dac(mhz(559), 2), at(0, UHF, 15), "the UHF row's last entry");
         assert_eq!(c.dac(mhz(355), 2), at(0, R350, 1), "350-400: entry (355-350)/5 = 1");

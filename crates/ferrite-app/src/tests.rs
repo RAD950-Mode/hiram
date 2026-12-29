@@ -191,7 +191,7 @@ fn ram_is_small() {
     // to 2456; the channel last used in the 8 most recent zones (CHAN-11.1: 6 bytes each), to 2504; the inbox's
     // pages counted once per data version (INBOX-6.2: 8 bytes), to 2512; the APRS settings' 70 cm frequency
     // (APRS-15.4: 2 bytes) and smart beaconing's preset and values (APRS-24.2: 8 bytes), 16 with padding, to 2528;
-    // 0 7 3 5's Auto (the RM-08's drive view: moving or not, and since when, 4 bytes) and Speaker mic gain in the
+    // 0 7 3 6's Auto (the RM-08's drive view: moving or not, and since when, 4 bytes) and Speaker mic gain in the
     // settings (VOX-15.4: 1 byte), 8 with padding, to 2536; the help card's page in a split help (HELP-3: Ferrite
     // XL's 16 px help over pages, 1 byte), 8 with padding, to 2544; the message card's message and its wait for
     // home (APRS-6.6: the sender, 10 bytes, the text, 67, and a flag), 80 with padding, to 2624; each VFO's mode per
@@ -208,10 +208,13 @@ fn ram_is_small() {
     // The nearest waypoint kept per fix (GPS-15.4: 14 bytes), 8 more with the padding there was.
     // The link's band scope (LINK-84.1: a head's step and bars, 4 bytes): 8 with padding on the RM-08, in what padding
     // there was elsewhere.
+    // The KISS port's decoder, whose buffer Hybrid mode's outgoing frame is joined in (KISS-6, LINK-83: 336 bytes for the
+    // frame's 328): 8, and the APRS task holds none.
+    // The boot picture (BOOT-20: the screen under it and its end): 16, 8 of it in what padding there was.
     let most = if cfg!(feature = "flavour-hiram") {
         5400
     } else {
-        2664 + 680 + 240 + 160 + 8 + if cfg!(feature = "bt-audio") { 352 } else { 0 } + if ferrite_core::model::MODEL.id == 2 { 16 } else { 0 }
+        2664 + 680 + 240 + 160 + 8 + 8 + 8 + if cfg!(feature = "bt-audio") { 352 } else { 0 } + if ferrite_core::model::MODEL.id == 2 { 16 } else { 0 }
     };
     assert!(n <= most, "App is {n} bytes (limit {most})");
     let s = core::mem::size_of::<crate::settings::Settings>();
@@ -529,7 +532,8 @@ fn status_link_opens_its_setting_not_the_remembered_row() {
     t.tap(Key::Exit);
     t.tap(Key::Digit(0)); // MENU 0 0: Status
     assert!(matches!(t.app.screen(), Screen::Status(_)), "{:?}", t.app.screen());
-    t.app.screen = Screen::Status(Status { row: 17, from_menu: true }); // the VOX row
+    let vox = crate::screens::status::row_names().position(|n| n == "VOX").unwrap() as u8;
+    t.app.screen = Screen::Status(Status { row: vox, from_menu: true });
     t.tap(Key::Menu);
     assert_eq!(row(&t), (8, 2, 0), "the VOX setting, not Tail");
     t.tap(Key::Exit);

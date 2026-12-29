@@ -105,7 +105,27 @@ struct Usb {
     screen_seq: u16,
 }
 
-static USB: Mutex<RefCell<Option<Usb>>> = Mutex::new(RefCell::new(None));
+/// A value set later, in `.bss` until then. `Option<T>`'s None is a niche byte inside a big T, which put all of it in
+/// `.data`: 1 KB of zeros in flash, copied at start.
+pub struct Late<T> {
+    set: bool,
+    v: core::mem::MaybeUninit<T>,
+}
+impl<T> Late<T> {
+    pub const fn new() -> Self {
+        Late { set: false, v: core::mem::MaybeUninit::uninit() }
+    }
+    pub fn as_mut(&mut self) -> Option<&mut T> {
+        // SAFETY: `put` wrote it before it set the flag.
+        if self.set { Some(unsafe { self.v.assume_init_mut() }) } else { None }
+    }
+    pub fn put(&mut self, v: T) {
+        self.v.write(v);
+        self.set = true;
+    }
+}
+
+static USB: Mutex<RefCell<Late<Usb>>> = Mutex::new(RefCell::new(Late::new()));
 /// The interrupt saw something: the task's next turn now.
 static WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
@@ -610,7 +630,7 @@ pub async fn task() {
     at32::disconnect_pulse(|| crate::hal::time::delay_ms_busy(PULSE_MS));
     let mut dev = Usbd::new_full(at32::At32Ex, crate::hal::sys::uid(), HOOKS);
     dev.power_on();
-    critical_section::with(|cs| USB.borrow(cs).replace(Some(Usb { dev, con: Con::new(), resets: 0, screen_seq: 0 })));
+    critical_section::with(|cs| USB.borrow_ref_mut(cs).put(Usb { dev, con: Con::new(), resets: 0, screen_seq: 0 }));
     crate::hal::irq::enable(at32::IRQ_USB_LP, PRIO_USB);
     let mut boot_at: Option<Instant> = None;
     // LINK-78: whether the DSP task was last told of the IN stream on or off (`Audio(0)` makes it look at

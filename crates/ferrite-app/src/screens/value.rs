@@ -59,7 +59,7 @@ pub(crate) fn text_of(app: &App, item: Item, i: i32, b: &mut Buf<16>) {
     b.clear();
     match item {
         Item::Watch => b.set(WATCH_TEXT[i as usize % 3].as_bytes()),
-        Item::BatterySave if i == 0 => b.set(b"Off"),
+        Item::BatterySave if crate::NO_BSAVE || i == 0 => b.set(b"Off"),
         Item::BatterySave => {
             let _ = uwrite!(b, "Level {}", i);
         }

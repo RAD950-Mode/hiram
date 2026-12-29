@@ -19,12 +19,13 @@
 //!
 //! The reply stock sends for every good frame (`ferrite_core::mic::reply`, its state for the mic's TX/RX lights) is sent
 //! ([`MIC_REPLY`]; the user, Dec 7, 2026: the mic's keys are erratic without it, checked with the explore image first).
-//! Stock's half duplex (0x08026420, `putc` 0x0802BB2C; `analysis/keypad.md`; `hal::uart::half_duplex_send`): the
+//! Stock's half duplex (0x08026420, `putc` 0x0802BB2C; `analysis/keypad.md`; `hal::uart::HalfDuplex`): the
 //! UART's own single-wire mode (CTRL3 HDSEL) is not
 //! used. The send clears CTRL1.RE, switches PC10 from input pull-up to alternate-function push-pull (0x0802632C, argument
 //! 1), writes each byte and waits for TC (transmit complete) after each, then sets RE again and returns PC10 to input
 //! pull-up (argument 0). PC10 and PC11 are joined on the board (jack pin 6), so while PC10 drives the line the receiver
-//! would hear the radio's own bytes: hence RE off for the send. The radio never speaks first: one reply per good
+//! would hear the radio's own bytes: hence RE off for the send. Ferrite never waits for a byte: the reply goes out over
+//! a few of this task's turns (`ferrite_core::mic::Answer`), as anything it holds up here waits, the USB sound card too. The radio never speaks first: one reply per good
 //! frame, sent from the parser (0x08026374) when the frame's 10 ms of silence has ended it.
 
 use crate::board::{ask_power_off, ENC_A, ENC_B, FRONT_KEYS, KNOB_SW, MIC_BAUD, PTT_KEYS};
@@ -34,11 +35,11 @@ use crate::report::UART_CPS;
 use core::sync::atomic::Ordering::Relaxed;
 use embassy_sync::channel::TrySendError;
 use embassy_time::{Duration, Instant, Timer};
-use ferrite_core::mic::{self, Event, Parser, Status};
+use ferrite_core::mic::{self, Answer, Event, Parser, Status};
 use keypad::{Encoder, Keys};
 
-/// Quadrature steps per click: 2, as the RT-950's channel knob (the same pins and stock code; the RM-08's knob's detent
-/// is still to check on a radio).
+/// Quadrature steps per click: 2, as the RT-950's channel knob (the same pins and stock code; checked on a radio, Dec 27,
+/// 2026: five clicks, five steps). It turns the other way round (`model::knob_step`).
 const PER_DETENT: i8 = 2;
 /// Stock's debounce: three equal readings in a row (0x080166BC).
 const DEBOUNCE: u8 = 3;
@@ -102,9 +103,9 @@ pub async fn task() {
     let mut ab = (ENC_A.read(), ENC_B.read());
     let mut next = Instant::now();
     loop {
-        let slow = SCREEN_DARK.load(Relaxed) && ms.wrapping_sub(fast_until) as i32 >= 0;
+        let slow = SCREEN_DARK.load(Relaxed) && !mic.answer.on() && ms.wrapping_sub(fast_until) as i32 >= 0;
         let now_ab = (ENC_A.read(), ENC_B.read());
-        let d = enc.update(now_ab.0, now_ab.1);
+        let d = ferrite_core::model::knob_step(enc.update(now_ab.0, now_ab.1));
         if slow {
             if now_ab != ab {
                 let _ = INPUT.try_send(Input::Knob(1));
@@ -154,7 +155,7 @@ pub async fn task() {
                 }
             }
         }
-        let step = if slow { DARK_MS } else { KNOB_MS };
+        let step = if slow && !mic.answer.on() { DARK_MS } else { KNOB_MS };
         ms = ms.wrapping_add(step);
         next += Duration::from_millis(step as u64);
         if next < Instant::now() {
@@ -173,6 +174,8 @@ struct Mic {
     /// end), never while the mic may still be sending (the receiver is off while a reply goes, and a byte then is
     /// lost). A fast tap's down and up frames can come back to back: each gets its answer.
     reply_due: u8,
+    /// The one going out.
+    answer: Answer,
     /// The mic key held (its UI code) and when its last frame came: the mic repeats while a key is held, so silence
     /// for [`MIC_LOST_UP_MS`] means its up frame was lost, and the key is let go here.
     held: Option<(u8, u32)>,
@@ -195,7 +198,7 @@ const MIC_LOST_UP_MS: u32 = 1500;
 
 impl Mic {
     fn new() -> Self {
-        Mic { parser: Parser::new(), last_rx: 0, reply_due: 0, held: None }
+        Mic { parser: Parser::new(), last_rx: 0, reply_due: 0, answer: Answer::new(), held: None }
     }
 }
 
@@ -203,6 +206,7 @@ impl Mic {
 /// once the line is quiet; a held key let go when its frames stop.
 #[inline(never)]
 fn mic_poll(m: &mut Mic, ms: u32) {
+    m.answer.turn(&mut uart::HalfDuplex(UART_CPS));
     while let Some(b) = uart::getc(UART_CPS) {
         m.last_rx = ms;
         let Some((ev, frame)) = m.parser.push(b) else { continue };
@@ -257,11 +261,9 @@ fn mic_poll(m: &mut Mic, ms: u32) {
         }
     }
     let quiet = ms.wrapping_sub(m.last_rx);
-    if MIC_REPLY && m.reply_due > 0 && quiet >= MIC_QUIET_MS {
-        while m.reply_due > 0 {
-            m.reply_due -= 1;
-            send_reply(mic::reply(status()));
-        }
+    if MIC_REPLY && m.reply_due > 0 && quiet >= MIC_QUIET_MS && !m.answer.on() {
+        m.reply_due -= 1;
+        m.answer.begin(mic::reply(status()), &mut uart::HalfDuplex(UART_CPS));
     }
     if let Some((c, at)) = m.held {
         if ms.wrapping_sub(at) >= MIC_LOST_UP_MS && INPUT.try_send(Input::Key(keypad::Event::Release(c))).is_ok() {
@@ -280,10 +282,4 @@ fn status() -> Status {
     } else {
         Status::Idle
     }
-}
-
-/// The reply out on the mic's line with stock's half duplex (`hal::uart::half_duplex_send`): about 3 ms, PC10 driven
-/// only while it goes.
-fn send_reply(frame: [u8; 3]) {
-    uart::half_duplex_send(UART_CPS, &frame);
 }

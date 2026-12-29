@@ -28,6 +28,7 @@ SLOW_CALLS = {
     "Radio>::bcast_off": "FM broadcast watch mask, on a mode change (BCR-23)",
     "Radio>::scope_tick": "band scope / home strip step, once a point, 2 ms apart at least (SCOPE-4, MODE-5)",
     "tonehint": "tone hint step, at most once a receive tick (TSRCH-12, -13)",
+    "wakehush": "wrong-tone wake count, once a receive tick per slot (DISP-15.10)",
     "chip::heard_tone": "heard-tone decode for the tone hint (TSRCH-12)",
     "gpspower": "GPS power decision, a few times a second (GPS-26 to -33)",
     "store::part_read": "the SSB patch read from SPI, once per switch to a sideband (HF-19)",

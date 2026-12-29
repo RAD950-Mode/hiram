@@ -447,6 +447,39 @@ impl App {
     }
 }
 
+/// [`pick_box`]'s height with `n` rows.
+pub(crate) const fn pick_box_h(n: i32) -> i32 {
+    35 + 23 * n
+}
+
+/// A small box of `n` choices over a page, row `sel` marked: the satellites' alarm picker (SAT-12), the map's slot
+/// (APRS-60.4). `at`: its left, top and width; `text` gives row i's.
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+pub(crate) fn pick_box(lcd: &mut impl Panel, at: (i32, i32, i32), f: &'static ferrite_ui::font4::Font4, title: &[u8], sel: u8, n: usize, text: &mut dyn FnMut(usize, &mut Buf<24>)) {
+    let (x, y, wd) = at;
+    let h = pick_box_h(n as i32);
+    let _box = w::over_screen(); // over the page
+    ferrite_ui::canvas::banded(lcd, x, y, wd, h, BG, |lcd| {
+        lcd.fill_r(x, y, wd, h, 6, SURFACE);
+        lcd.frame_r(x, y, wd, h, 6, LINE);
+        let tx = x + if wd > 200 { 12 } else { 7 };
+        lcd.text4_rows(tx, y + 20, title, f, TEXT, SURFACE, y + 4, y + 24);
+        for i in 0..n {
+            let ry = y + 28 + i as i32 * 23;
+            let on = i as u8 == sel;
+            let bg = if on { FOCUS } else { SURFACE };
+            lcd.fill(x + 6, ry, wd - 12, 21, bg);
+            if on {
+                lcd.fill(x + 6, ry, 3, 21, BLUE);
+            }
+            let mut t = Buf::<24>::new();
+            text(i, &mut t);
+            lcd.text4_rows(x + 16, ry + 15, t.as_bytes(), f, if on { TEXT } else { SUB }, bg, ry, ry + 21);
+        }
+    });
+}
+
 // The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `head_at` (a list's heading line), `big_title` (a
 // two-line row's title font and baseline), `confirm_box` (a delete's confirmation), `empty_now` (an empty list's two
 // lines); the rows' numbers are in `geometry::lists`.

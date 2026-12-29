@@ -301,7 +301,7 @@ fn aprs_telemetry_beside_after_voice() {
         let a = app();
         let cfg = AprsCfg { after_voice, telemetry, ..AprsCfg::DEFAULT };
         s.autosave(1000, &a);
-        assert!(s.request(Op::AprsCfg(cfg)));
+        assert!(s.set_aprs_cfg(&cfg));
         s.autosave(3100, &a);
         let s = cycle(s);
         assert!(s.aprs_cfg() == cfg);
@@ -319,7 +319,7 @@ fn aprs_settings_wait_two_seconds_and_quick_messages_are_kept() {
     custom[..7].copy_from_slice(b"WIDE2-2");
     let cfg = AprsCfg { f5k: 28_878, beacon: 3, power: 1, path: ferrite_app::aprs::PATH_CUSTOM, digi: 0x23, after_voice: true, custom, ssid: 9, fx25: 32, sound: 3, symbol: 4, txdelay: 45, tx_level: 2, comment, ambiguity: 3, mic_e: 5, telemetry: true, text_every: 3, reply: 0x11, reply_to: *b"VE7ABC-9\0", reply_text: { let mut t = [0u8; ferrite_app::aprs::REPLY_TEXT_LEN]; t[..4].copy_from_slice(b"Away"); t }, retries: 2, sb_preset: 1, sb: ferrite_app::aprs::SB_PRESETS[2] };
     s.autosave(1000, &a);
-    assert!(s.request(Op::AprsCfg(cfg)));
+    assert!(s.set_aprs_cfg(&cfg));
     assert!(s.aprs_cfg() == cfg);
     let ops = s.nor().ops;
     s.autosave(2500, &a);
@@ -341,7 +341,7 @@ fn the_reset_empties_them_all() {
     s.message_in(true, b"A", b"B", 0);
     s.add_waypoint(&wp(1));
     s.request(Op::SaveContact(Contact { call: Buf::from(b"VE3KPW"), name: Buf::new() }));
-    s.request(Op::AprsCfg(AprsCfg { f5k: 1, beacon: 1, power: 1, ..AprsCfg::DEFAULT }));
+    s.set_aprs_cfg(&AprsCfg { f5k: 1, beacon: 1, power: 1, ..AprsCfg::DEFAULT });
     assert!(s.request(Op::Wipe));
     assert_eq!((s.events(), s.messages(), s.waypoints(), s.contacts()), (0, 0, 0, 0));
     assert!(s.aprs_cfg() == AprsCfg::DEFAULT);
@@ -452,7 +452,7 @@ fn power_cuts_leave_before_or_after() {
         s.message_in(n.is_multiple_of(2), b"VA3RTX", format!("msg {n}").as_bytes(), 0);
         s.add_waypoint(&wp(n));
     }
-    s.request(Op::AprsCfg(AprsCfg { f5k: 7, beacon: 2, power: 0, ..AprsCfg::DEFAULT }));
+    s.set_aprs_cfg(&AprsCfg { f5k: 7, beacon: 2, power: 0, ..AprsCfg::DEFAULT });
     s.flush(&app());
     let mut f = s.into_parts().0;
     let (mut old, mut new, mut dup) = (0, 0, 0);
@@ -491,7 +491,7 @@ fn power_cuts_leave_before_or_after() {
                 }
             }
             _ => {
-                s.request(Op::AprsCfg(AprsCfg { f5k: n, beacon: 1, power: 2, ..AprsCfg::DEFAULT }));
+                s.set_aprs_cfg(&AprsCfg { f5k: n, beacon: 1, power: 2, ..AprsCfg::DEFAULT });
                 s.flush(&app());
                 s.request(Op::Quick((n % 9) as u8, Some(Buf::from(format!("q {n}").as_bytes()))));
             }

@@ -31,6 +31,29 @@ fn power_on_message() {
     assert_eq!(t.app.set.pon_text.as_bytes(), b"HI");
 }
 
+/// KEY-12, TEXT-10 (ferrite#844): the hint bar's # names the mode the keys type in, not the one # goes to; a callsign
+/// has capitals and digits only.
+#[test]
+fn the_hash_hint_is_the_mode_in_use() {
+    let mode = |t: &T| t.app.screen.hints(&t.app).as_slice().iter().find(|h| h.0 == "#").unwrap().1;
+    let mut t = T::new();
+    open(&mut t, TextFor::PowerOn);
+    for _ in 0..3 {
+        let (named, n) = (mode(&t), t.app.text.len());
+        t.tap(Key::Digit(2));
+        t.wait(1100);
+        assert_eq!(t.app.text.as_bytes()[n], named.as_bytes()[if named == "123" { 1 } else { 0 }], "{named}");
+        t.tap(Key::Hash);
+    }
+    assert_eq!(mode(&t), "SYM");
+    open(&mut t, TextFor::Callsign);
+    assert_eq!(mode(&t), "ABC");
+    t.tap(Key::Hash);
+    assert_eq!(mode(&t), "123");
+    t.tap(Key::Hash);
+    assert_eq!(mode(&t), "ABC");
+}
+
 /// DEC-4: the pager capcode is digits only: * changes nothing, the hints have no mode; it starts as the
 /// capcode kept, and a capcode over 21 bits is refused.
 #[test]

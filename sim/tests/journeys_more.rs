@@ -141,7 +141,6 @@ fn coarse(r: &mut Radio, ms: u32, mut each: impl FnMut(&mut Radio)) {
 #[test]
 fn gps_power_backoff_and_beacon_wake() {
     use ferrite_app::chan::ChannelStore;
-    use ferrite_app::data::Op;
     use ferrite_core::gpspower::GpsPhase;
     use ferrite_core::msg::GpsState;
     let mut r = Radio::new();
@@ -159,7 +158,7 @@ fn gps_power_backoff_and_beacon_wake() {
     // APRS mode with a beacon every 10 minutes.
     // APRS-29.2: Off, Tracker, On first (Tracker's own beacon mode is put back as it leaves), then the beacon mode
     r.run("menu 0 5 3; press OK; press OK");
-    r.sim.store().data().request(Op::AprsCfg(ferrite_app::aprs::AprsCfg { beacon: 5, ..ferrite_app::aprs::AprsCfg::DEFAULT }));
+    r.sim.store().data().set_aprs_cfg(&ferrite_app::aprs::AprsCfg { beacon: 5, ..ferrite_app::aprs::AprsCfg::DEFAULT });
     r.home();
     assert!(r.sim.app().aprs_on());
     let (mut before, mut awake_before) = (0, 0);

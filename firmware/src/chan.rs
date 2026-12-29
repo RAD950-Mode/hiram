@@ -5,6 +5,7 @@
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
 use embassy_sync::channel::Channel;
+use embassy_sync::once_lock::OnceLock;
 use embassy_sync::signal::Signal;
 use embassy_sync::watch::Watch;
 use crate::ring::Ring;
@@ -321,9 +322,15 @@ pub static LIVE: Watch<M, LiveAll, 2> = Watch::new();
 /// SPI flash) for the Radio task: the PA curves (None when blank or implausible: transmit locked, CAL-5, CAL-6)
 /// and the battery gauge (PWR-20).
 #[cfg(feature = "tx")]
-pub static TX_CAL: Signal<M, (Option<ferrite_core::txcal::TxCal>, ferrite_core::txcal::Gauge)> = Signal::new();
+pub static TX_CAL: Signal<M, (Option<&'static ferrite_core::txcal::TxCal>, ferrite_core::txcal::Gauge)> = Signal::new();
+/// The transmit calibration itself, the one copy in RAM (`txcal::kept`): the UI task puts the first that passes every
+/// check here, and nothing changes it after.
+#[cfg(feature = "tx")]
+pub static TX_CAL_KEPT: OnceLock<ferrite_core::txcal::TxCal> = OnceLock::new();
 /// SQL-1: the calibration's squelch tables, read at boot in every build (the UI task), for the Radio task.
-pub static SQ_CAL: Signal<M, ferrite_core::sqcal::SqCal> = Signal::new();
+pub static SQ_CAL: Signal<M, &'static ferrite_core::sqcal::SqCal> = Signal::new();
+/// The squelch tables themselves, the one copy in RAM: the first read's, for good (the sector is never written).
+pub static SQ_CAL_KEPT: OnceLock<ferrite_core::sqcal::SqCal> = OnceLock::new();
 /// GPS (manual chapter 28): the latest fix for the UI and the APRS task (and one spare reader), and the
 /// satellites in view for the UI's sky plot. The GPS task sends both.
 pub static POSITION: Watch<M, GpsFix, 3> = Watch::new();

@@ -1,4 +1,4 @@
-//! Home's drive view on the RM-08 (0 7 3 5, [`crate::drive`]; the drive mock-ups in ~/Code/rm08/mock): big and few
+//! Home's drive view on the RM-08 (0 7 3 6, [`crate::drive`]; the drive mock-ups in ~/Code/rm08/mock): big and few
 //! things, for a glance from the driver's seat. The active slot is one big card: its channel's name very large
 //! with the frequency under it (or the frequency large), the slot's line (channel and zone, or VFO and band) and at
 //! the right its state (the S reading and RX, TX) or, while idle, its power and tone; the whole card green while it

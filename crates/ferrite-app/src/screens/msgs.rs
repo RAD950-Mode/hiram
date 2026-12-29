@@ -1309,7 +1309,8 @@ impl View for Compose {
                 return;
             }
             (Key::Hash, Short) => {
-                s.case = (s.case + 1) % 3;
+                // (a recipient: capitals and digits only, SETUP-12)
+                s.case = if to { 1 + (s.case == 1) as u8 } else { (s.case + 1) % 3 };
                 s.key = 0;
             }
             (Key::Star, Short) if !to && cur.len() < max => {
@@ -1400,20 +1401,14 @@ impl Compose {
         } else if self.field == 0 {
             hints!("OK" "Next", "#" "Case", "BACK" "Delete").list()
         } else if pred && !app.text.is_empty() {
-            hints!("Knob" "Word", "*" "Space", "#" "abc").list() // TEXT-11
+            hints!("Knob" "Word", "*" "Space", "#" "T9").list() // TEXT-11
         } else if pred && self.list & LISTED != 0 {
             hints!("Knob" "Pick", "OK" "Insert", "*" "Write").list() // TEXT-6.1
         } else {
-            // TEXT-10: # names the mode it goes to: abc, ABC, 123, T9 (a service's message: back to abc)
-            let next = match (pred, self.case) {
-                (true, _) => "abc",
-                (false, 0) => "ABC",
-                (false, 1) => "123",
-                (false, _) if self.list & SVC != 0 => "abc",
-                (false, _) => "T9",
-            };
+            // TEXT-10: # names the mode in use (it named the next one, read as the one chosen: ferrite#844)
+            let now = if pred { "T9" } else { ["abc", "ABC", "123"][self.case as usize % 3] };
             let ok = if self.quick_edit_on() { ("OK", "Keep") } else { ("OK", "Send") };
-            if pred { HintList::new(&[ok, ("1", "Mark"), ("#", next)]) } else { HintList::new(&[ok, ("#", next), ("BACK", "Delete")]) }
+            if pred { HintList::new(&[ok, ("1", "Mark"), ("#", now)]) } else { HintList::new(&[ok, ("#", now), ("BACK", "Delete")]) }
         }
     }
 }

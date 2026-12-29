@@ -54,6 +54,8 @@ pub struct Usbd<R: Regs> {
     ctl: Control,
     layout: Layout,
     audio: Option<AudioHooks>,
+    /// EP2 IN's buffer due next when it was last served (its DTOG_TX): the same again, two packets went since.
+    iso_next: bool,
     out: Option<[u8; REPORT_LEN]>,
     in_busy: bool,
     /// The CDC function (LINK-79): a packet from the host not taken yet (EP4 OUT NAKed meanwhile), and EP4 IN busy.
@@ -77,7 +79,7 @@ impl<R: Regs> Usbd<R> {
     }
 
     fn with(regs: R, ctl: Control, layout: Layout, audio: Option<AudioHooks>) -> Self {
-        Self { regs, ctl, layout, audio, out: None, in_busy: false, cdc_out: None, cdc_busy: false, mirror_busy: false, mirror_full: false, seen: Seen::default() }
+        Self { regs, ctl, layout, audio, iso_next: false, out: None, in_busy: false, cdc_out: None, cdc_busy: false, mirror_busy: false, mirror_full: false, seen: Seen::default() }
     }
 
     /// The composite device (LINK-78): stock's HID interface as [`Usbd::new`]'s, and a USB Audio Class 1 function,
@@ -319,12 +321,9 @@ impl<R: Regs> Usbd<R> {
         let [b0, b1, ..] = self.layout.iso;
         self.regs.pma_write(addr_tx(2), b0);
         self.regs.pma_write(addr_rx(2), b1);
-        for (at, cnt) in [(b0, count_tx(2)), (b1, count_rx(2))] {
-            let mut b = [0u8; AUDIO_PACKET];
-            let n = (h.fill)(&mut b).min(AUDIO_PACKET);
-            self.pma_put(at, &b[..n]);
-            self.regs.pma_write(cnt, n as u16);
-        }
+        self.iso_fill(h, false);
+        self.iso_fill(h, true);
+        self.iso_next = false;
         self.set_rx(2, Stat::Disabled);
         self.set_tx(2, Stat::Valid);
     }
@@ -353,7 +352,9 @@ impl<R: Regs> Usbd<R> {
 
     /// EP2 IN: a packet went (or its frame passed); the hardware flipped DTOG_TX to the buffer it sends next, so the
     /// other one, just sent, takes the next packet but one. Two buffers ride out an interrupt held off for up to a
-    /// frame (the clock governor's switch, about 0.7 ms).
+    /// frame (the clock governor's switch, about 0.7 ms). Held off for longer, up to two, a second packet has gone and
+    /// the toggle is back where it was: both buffers are refilled, the one due next first. Only the other was, once,
+    /// and the one due next went out again with what it held: the remote head heard about 19 packets a second twice.
     fn ep2(&mut self) {
         let e = self.regs.read(epr(2));
         if e & EP_CTR_TX == 0 {
@@ -362,12 +363,23 @@ impl<R: Regs> Usbd<R> {
         }
         self.regs.write(epr(2), clear_ctr_tx(e));
         let Some(h) = self.audio else { return };
-        let (at, cnt) = if e & EP_DTOG_TX == 0 { (self.layout.iso[1], count_rx(2)) } else { (self.layout.iso[0], count_tx(2)) };
+        let next = e & EP_DTOG_TX != 0; // the buffer due next
+        if next == self.iso_next {
+            self.iso_fill(h, next);
+            self.seen.audio_in += 1;
+        }
+        self.iso_fill(h, !next);
+        self.seen.audio_in += 1;
+        self.iso_next = next;
+    }
+
+    /// The next packet into EP2 IN's buffer 0 or (`one`) 1.
+    fn iso_fill(&mut self, h: AudioHooks, one: bool) {
+        let (at, cnt) = if one { (self.layout.iso[1], count_rx(2)) } else { (self.layout.iso[0], count_tx(2)) };
         let mut b = [0u8; AUDIO_PACKET];
         let n = (h.fill)(&mut b).min(AUDIO_PACKET);
         self.pma_put(at, &b[..n]);
         self.regs.pma_write(cnt, n as u16);
-        self.seen.audio_in += 1;
     }
 
     /// EP3 OUT: a packet came into the buffer the toggle pointed at before the hardware flipped it.
@@ -869,8 +881,9 @@ pub(crate) mod tests {
         }
 
         /// An isochronous IN transaction on endpoint `n`: the buffer DTOG_TX picks (0 the TX fields', 1 the RX
-        /// fields'), then the toggle flipped and CTR_TX set, the status left VALID (as the hardware does).
-        pub fn iso_in(&mut self, n: u8) -> Option<Vec<u8>> {
+        /// fields'), then the toggle flipped and CTR_TX set, the status left VALID (as the hardware does). The interrupt
+        /// isn't served.
+        pub fn iso_in_late(&mut self, n: u8) -> Option<Vec<u8>> {
             let m = &mut self.dev.regs;
             if m.stat_tx(n) != 3 {
                 return None;
@@ -880,6 +893,12 @@ pub(crate) mod tests {
             let d = m.buf_rd(m.entry(a), (m.entry(c) & 0x3FF) as usize);
             let e = &mut m.ep[n as usize];
             *e = (*e ^ EP_DTOG_TX) | EP_CTR_TX;
+            Some(d)
+        }
+
+        /// [`Self::iso_in_late`] with the interrupt served at once.
+        pub fn iso_in(&mut self, n: u8) -> Option<Vec<u8>> {
+            let d = self.iso_in_late(n)?;
             self.dev.poll();
             Some(d)
         }
@@ -1069,6 +1088,34 @@ pub(crate) mod tests {
         h.reset();
         assert!(!h.iso_out(3, &[0; 2]));
         assert_eq!(*a::ALTS.lock().unwrap(), [(2, 0), (3, 0)]);
+    }
+
+    /// LINK-78: the interrupt held off past a frame, two packets have gone when it comes: both buffers are refilled, so
+    /// no packet goes out twice and none is out of order (the remote head heard about 19 a second again, Dec 27, 2026).
+    #[test]
+    fn a_late_interrupt_never_sends_a_packet_twice() {
+        use audio_hooks as a;
+        let _one = a::ONE.lock().unwrap_or_else(|e| e.into_inner());
+        // from either buffer
+        for before in [4, 5] {
+            let mut h = Host::new();
+            h.dev = Usbd::new_audio(Model::new(), [0x1234_5678, 0x9ABC_DEF0, 0x1111_1111], AudioHooks { fill: a::fill, sink: a::sink, alt: a::alt });
+            h.dev.power_on();
+            h.reset();
+            h.control_out([0x00, 9, 1, 0, 0, 0, 0, 0], &[]).unwrap();
+            // twice: the stream stopped and started again counts from its first buffer
+            for _ in 0..2 {
+                *a::NEXT.lock().unwrap() = 0;
+                h.control_out([0x01, 11, 1, 0, 2, 0, 0, 0], &[]).unwrap();
+                let mut sent = Vec::new();
+                for late in [vec![false; before], vec![true, false], vec![false; 3], vec![true, false, true, false], vec![false; 4]].concat() {
+                    let p = if late { h.iso_in_late(2) } else { h.iso_in(2) }.unwrap();
+                    sent.push(u16::from_le_bytes([p[0], p[1]]));
+                }
+                assert_eq!(sent, (1..=sent.len() as u16).collect::<Vec<_>>());
+                h.control_out([0x01, 11, 0, 0, 2, 0, 0, 0], &[]).unwrap();
+            }
+        }
     }
 
     /// LINK-79: the whole composite: enumerated with its configuration, the HID console and the sound card as before,

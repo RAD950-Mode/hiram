@@ -22,6 +22,16 @@ impl Glyph4 {
         Glyph4 { off, whx: w as u16 | (h as u16) << 6 | (x as u16) << 12, ay: adv as u16 | ((y as u16) & 127) << 6 }
     }
 
+    /// How many pixels it has.
+    pub const fn pixels(&self) -> usize {
+        ((self.whx & 63) * (self.whx >> 6 & 63)) as usize
+    }
+
+    /// The same glyph with its pixels at `off`.
+    pub const fn moved(&self, off: u16) -> Self {
+        Glyph4 { off, whx: self.whx, ay: self.ay }
+    }
+
     #[inline(always)]
     pub fn w(&self) -> i32 {
         (self.whx & 63) as i32

@@ -62,18 +62,7 @@ pub(crate) fn wrap_start<'a>(text: &'a [u8], f: &ferrite_ui::font4::Font4, wd: i
         if rest.is_empty() {
             return text;
         }
-        let mut cut = rest.len();
-        if text4_width(rest, f) > wd {
-            cut = 0;
-            for (i, &c) in rest.iter().enumerate() {
-                if c == b' ' && text4_width(&rest[..i], f) <= wd {
-                    cut = i;
-                }
-            }
-            if cut == 0 {
-                cut = w::fit(rest, f, wd).len();
-            }
-        }
+        let cut = w::line_end(rest, f, wd);
         rest = rest[cut..].strip_prefix(b" ").unwrap_or(&rest[cut..]);
     }
     let end = text.len() - rest.len();
@@ -131,7 +120,7 @@ pub(crate) fn fit_words<'a>(s: &'a [u8], f: &ferrite_ui::font4::Font4, wd: i32) 
     if text4_width(s, f) <= wd {
         return s;
     }
-    let cut = s.iter().enumerate().filter(|&(i, &c)| c == b' ' && text4_width(&s[..i], f) <= wd).map(|(i, _)| i).next_back();
+    let cut = w::word_cut(s, f, wd);
     match cut {
         Some(i) => {
             let mut t = &s[..i];
@@ -151,7 +140,7 @@ pub(crate) fn two_lines<'a>(s: &'a [u8], f: &ferrite_ui::font4::Font4, wd: i32) 
     if text4_width(s, f) <= wd {
         return (s, b"");
     }
-    match s.iter().enumerate().filter(|&(i, &c)| c == b' ' && text4_width(&s[..i], f) <= wd).map(|(i, _)| i).next_back() {
+    match w::word_cut(s, f, wd) {
         Some(i) => (&s[..i], w::fit(&s[i + 1..], f, wd)),
         None => (w::fit(s, f, wd), b""),
     }
@@ -199,10 +188,7 @@ pub(crate) fn kv_row(lcd: &mut impl Panel, y: i32, h: i32, label: &[u8], value: 
             let mut b = base;
             for _ in 0..lines {
                 b += BODY_STEP;
-                let mut cut = rest.len();
-                if text4_width(rest, &BODY) > WD {
-                    cut = rest.iter().enumerate().filter(|&(i, &c)| c == b' ' && text4_width(&rest[..i], &BODY) <= WD).map(|(i, _)| i).next_back().unwrap_or_else(|| w::fit(rest, &BODY, WD).len());
-                }
+                let cut = w::line_end(rest, &BODY, WD);
                 let line = &rest[..cut];
                 lcd.text4_rows(X + WD - text4_width(line, &BODY), b, line, &BODY, vc, BG, b - BODY_ASC, b + 4);
                 rest = rest[cut..].strip_prefix(b" ").unwrap_or(&rest[cut..]);

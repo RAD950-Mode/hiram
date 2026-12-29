@@ -14,6 +14,8 @@ import unittest
 
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 STACKCHECK = os.path.join(HERE, "stackcheck.py")
+sys.path.insert(0, HERE)
+import stackcheck  # noqa: E402
 POLL = "11___task_task26___task_task_inner_function0E4poll"
 # The stack: 0x20010000 to 0x20018000, 32768 B of room.
 NM = "20010000 B _stack_end\n20018000 A _stack_start\n"
@@ -83,6 +85,34 @@ class StackCheck(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertIn("store::make's frame is 12000 B", out)
         self.assertNotIn("over the stack's room", out)
+
+    def test_recursion_does_not_hide_a_path(self):
+        """SAFE-8.3: a loop's functions are measured from where each path enters it. `draw` and `replay` call each other;
+        reached through `draw` first, `replay`'s depth was kept without `draw`'s 4,000 B below it and then used under
+        `screen` too: 4,100 B for a path of 5,150 B. The call order makes no difference."""
+        for first in ("draw", "screen"):
+            second = "screen" if first == "draw" else "draw"
+            calls = {"ui": [first, second], "draw": ["replay", "band"], "replay": ["draw"], "screen": ["replay"], "band": []}
+            frames = {"ui": 100, "draw": 1000, "replay": 50, "screen": 1000, "band": 3000}
+            funcs = {n: {"name": n, "addr": n, "frame": frames[n], "calls": c} for n, c in calls.items()}
+            stackcheck.loops(funcs)
+            self.assertEqual(funcs["draw"]["loop"], {"draw", "replay"})
+            self.assertEqual(funcs["screen"]["loop"], frozenset())
+            self.assertEqual(stackcheck.deepest(funcs, "ui"), (5150, ["ui", "screen", "replay", "draw", "band"]), first)
+            self.assertEqual(stackcheck.deepest_to(funcs, "ui", "band"), (5150, ["ui", "screen", "replay", "draw", "band"]), first)
+
+    def test_a_replay_inside_a_replay_counts_twice(self):
+        """SAFE-8.3: a recording's `replay` sends the regions in it in bands, each drawn by a second `replay`: both frames
+        and the band buffer between them are on the stack at once. A third never is. `home`, drawn first, reaches the same
+        loop from the inside."""
+        for order in (["home", "fresh"], ["fresh", "home"]):
+            calls = {"ui": order, "home": ["bands"], "fresh": ["6canvas6replay"], "6canvas6replay": ["band_px", "text"], "band_px": ["bands"], "bands": ["6canvas6replay"], "text": []}
+            frames = {"ui": 100, "home": 10, "fresh": 4000, "6canvas6replay": 200, "band_px": 3000, "bands": 500, "text": 2000}
+            funcs = {n: {"name": n, "addr": n, "frame": frames[n], "calls": c} for n, c in calls.items()}
+            stackcheck.loops(funcs)
+            want = ["ui", "fresh", "6canvas6replay", "band_px", "bands", "6canvas6replay", "text"]
+            self.assertEqual(stackcheck.deepest(funcs, "ui"), (10000, want), order)
+            self.assertEqual(stackcheck.deepest_to(funcs, "ui", "text"), (10000, want), order)
 
 
 if __name__ == "__main__":

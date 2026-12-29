@@ -635,6 +635,10 @@ pub struct LiveAll {
     pub tx: TxLive,
     /// WATCH-16.2: watched slots the watch leaves out now (a key-up, a relay cancel): the APRS card says "paused".
     pub dropped: u8,
+    /// DISP-15.10 (ferrite#902), a bit per slot: open for a carrier without the slot's receive tone, past the first
+    /// few such signals ([`crate::wakehush`]): it shows as heard but doesn't wake the screen. Never a slot without a
+    /// receive tone.
+    pub hushed: u8,
     /// SQL-19.4: the APRS slot's squelch counts since power-on (both chips).
     pub aprs_sq: crate::aprssq::Counts,
     /// The one exclusive mode running, if any: scope, tone search, counter, FM broadcast, HF, crossband.
@@ -658,12 +662,13 @@ impl PartialEq for LiveAll {
     /// Field by field, as derived, in one place: 730 B of code each time it was inlined.
     #[inline(never)]
     fn eq(&self, o: &LiveAll) -> bool {
-        let LiveAll { slots, rx_asleep, chips, tx, dropped, aprs_sq, mode, lease_drops, relay_held, bcast_heard, want } = self;
+        let LiveAll { slots, rx_asleep, chips, tx, dropped, hushed, aprs_sq, mode, lease_drops, relay_held, bcast_heard, want } = self;
         *slots == o.slots
             && *rx_asleep == o.rx_asleep
             && *chips == o.chips
             && *tx == o.tx
             && *dropped == o.dropped
+            && *hushed == o.hushed
             && *aprs_sq == o.aprs_sq
             && *mode == o.mode
             && *lease_drops == o.lease_drops
@@ -1279,6 +1284,7 @@ impl LiveAll {
     /// carrier (so no busy for TX-21 or the APRS slot's check), an empty meter (SQL-12.4), rather than frozen at what
     /// the receive tick last saw before the mode started.
     pub fn unread(&mut self, read: u8) {
+        self.hushed &= read;
         for (i, s) in self.slots.iter_mut().enumerate() {
             if read & 1 << i == 0 {
                 (s.squelch_open, s.carrier, s.rssi, s.rssi_raw) = (false, false, -121, -121);

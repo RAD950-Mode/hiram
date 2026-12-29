@@ -119,7 +119,7 @@ fn advanced_recent_and_states() {
     assert!(matches!(t.screen(), Screen::Value(_)), "{}", t.name());
     t.tap(Key::Exit);
     t.app.scan_mask = 1;
-    t.app.log_unread = 2;
+    t.app.inbox = 2; // MENU-12.2: APRS counts the unread messages
     t.dev.gps = ferrite_core::msg::GpsState::Searching;
     t.draw();
     if crate::screens::advanced::layout_advanced::VALUE_IN_HELP {

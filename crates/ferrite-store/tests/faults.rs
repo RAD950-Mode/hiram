@@ -149,7 +149,7 @@ fn populated() -> SimFlash {
     assert!(s.request(Op::PagerName(2, ferrite_app::pager::PagerName::check(42, b"Gate").ok())));
     let mut cfg = AprsCfg { f5k: 28_878, beacon: 3, power: 1, ssid: 9, ..AprsCfg::DEFAULT };
     cfg.comment[..3].copy_from_slice(b"Hi!");
-    assert!(s.request(Op::AprsCfg(cfg)));
+    assert!(s.set_aprs_cfg(&cfg));
     assert!(s.request(Op::Quick(1, Some(Buf::from(b"QRT")))));
     for n in 0..3 {
         assert!(s.log(&ev(n)));
@@ -366,7 +366,7 @@ fn log_and_aprs_changes_with_the_chip_gone() {
     sweep("contact", true, &|s| s.request(Op::SaveContact(Contact { call: Buf::from(b"VA3AAA"), name: Buf::from(b"Al") })));
     sweep("delete contact", true, &|s| s.request(Op::DeleteContact(Buf::from(b"VE3KPW-9"))));
     sweep("quick", true, &|s| s.request(Op::Quick(0, Some(Buf::from(b"CQ")))));
-    sweep("aprs settings", true, &|s| s.request(Op::AprsCfg(AprsCfg { beacon: 1, ..s.aprs_cfg() })) && block(s.run(Job::AprsSave)));
+    sweep("aprs settings", true, &|s| s.set_aprs_cfg(&AprsCfg { beacon: 1, ..s.aprs_cfg() }) && block(s.run(Job::AprsSave)));
     sweep("wipe", true, &|s| s.request(Op::Wipe));
 }
 

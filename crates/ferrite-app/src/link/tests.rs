@@ -2387,6 +2387,20 @@ fn raw_data_shapes_ranges_and_ports() {
     assert_eq!(bt.ask(msg::DATA_READ, &[READ, 0, 0, 0, 0, 16]).0, Status::NotFound as u8, "reads go on over Bluetooth");
 }
 
+/// BOOT-20.5: a boot picture is taken over the cable only; Bluetooth is refused with the reason, and only for the
+/// picture's own flash.
+#[test]
+fn a_boot_picture_over_bluetooth_is_refused_with_the_reason() {
+    use ferrite_core::link::data::{ERASE, PROGRAM};
+    let mut bt = Pc::new(false);
+    for p in [&[ERASE, 0, 0, 0x25, 0][..], &[ERASE, 0, 0x50, 0x27, 0], &[PROGRAM, 32, 0, 0x25, 0, 1, 2, 3]] {
+        assert_eq!(bt.ask(msg::DATA_WRITE, p), (Status::Invalid as u8, b"boot picture: over the cable only".to_vec()), "{p:?}");
+    }
+    assert_eq!(bt.ask(msg::DATA_WRITE, &[ERASE, 0, 0x60, 0x27, 0]), (Status::Refused as u8, Vec::new()), "past the picture");
+    let mut pc = Pc::new(true);
+    assert_eq!(pc.ask(msg::DATA_WRITE, &[ERASE, 0, 0, 0x25, 0]).0, Status::Busy as u8, "the cable: asked of the store (none here)");
+}
+
 /// LINK-73, LINK-8, HF-18: `SSB_WRITE`'s shapes are checked before the store is asked: only the known stock patch's
 /// hash (the radio's question for another, D15, isn't asked over the link), a length the region takes, pieces only
 /// after a `BEGIN` and only whole records inside its length; `CHECK` says what is held. Bluetooth past the PIN only.

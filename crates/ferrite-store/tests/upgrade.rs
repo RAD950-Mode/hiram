@@ -40,6 +40,9 @@ const ON_PURPOSE: [(Version, &str, Option<&str>, &str); 4] = [
     ((0, 9, 11), "pictures.1.", None, "slot 1 is a second picture to send, one received is kept (decision 558)"),
 ];
 
+/// Settings that were a bool and hold a number since: an older release's off and on are 0 and 1 (its byte is the same).
+const WAS_BOOL: [&str; 2] = ["settings.tracker", "settings.boot_card"]; // 0.9.19, APRS-29.2; 0.9.20, BOOT-20.2
+
 /// Settings under another name in the menu now: the old one, today's.
 const RENAMED: [(&str, &str); 12] = [
     ("Channel display", "Channel shows"),
@@ -161,6 +164,8 @@ fn differs(i: &Image, was: &Flat, now: &Flat, used: &mut BTreeSet<usize>) -> Vec
     let mut v = Vec::new();
     for (k, w) in was {
         let n = now.get(k);
+        let number = w.as_bool().filter(|_| WAS_BOOL.contains(&k.as_str())).map(|b| Value::from(b as u8));
+        let w = number.as_ref().unwrap_or(w);
         if n == Some(w) {
             continue;
         }

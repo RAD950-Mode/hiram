@@ -433,6 +433,11 @@ pub(super) fn sat_emit_pass_detail<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &m
         if let Some(dc) = app.sat_decoder() {
             l.push(if dc == ferrite_core::sat::Decoder::Sstv { b" dec=\"SSTV\"" } else { b" dec=\"APRS\"" });
         }
+        // SAT-14.5: the picture coming in
+        if let Some((mode, n, _)) = screens::sat::receiving(app) {
+            kq(l, "rx", mode.as_bytes());
+            kn(l, "rx_lines", n as u32);
+        }
     }
     let at = if p.up(now) || now > p.los() { now } else { p.aos };
     let lk = app.sat_data().look(p.sat, at).unwrap_or_default();

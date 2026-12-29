@@ -1359,6 +1359,10 @@ fn set(app: &mut App, dev: &Device, t: &mut Toks) -> Result<Done, No> {
             return Err(no!(t, "{}: {}", name, why)); // VOX-10: the radio's toast, not "one of Off"
         }
     }
+    // BOOT-20.2: Picture only while one is stored, with the radio's words
+    if p == [7, 3, 3] && !app.has_picture && loose(b"Picture", want) {
+        return Err(no!(t, "{}: no picture stored, {}", name, groups::NO_PICTURE));
+    }
     if let Some(m) = no_such_value(app, dev, p, name, want) {
         return Err(t.said(m));
     }

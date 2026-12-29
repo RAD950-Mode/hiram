@@ -275,7 +275,7 @@ pub(crate) mod map {
     pub(crate) const UPPER_RULE: (i32, i32, i32, i32) = (187, 26, 1, 188);
     pub(crate) const LOWER_RULE: (i32, i32, i32, i32) = (192, 109, 120, 1);
     pub(crate) use ferrite_ui::fonts::BODY_B as NAME_FONT;
-    /// The texts, in `screens::map`'s order (counts, channels, farther, north, name, its second line, distance,
+    /// The texts, in `screens::map`'s order (counts, channels, farther, next, name, its second line, distance,
     /// direction, age or frequency): x, width (0: not drawn), baseline, right-aligned.
     pub(crate) const TEXT_AT: [(i32, i32, i32, bool); crate::screens::map::TEXTS] = [
         (192, 122, 41, false),
@@ -288,4 +288,6 @@ pub(crate) mod map {
         (192, 122, 188, false),
         (192, 122, 208, false),
     ];
+    /// "Slot A or B?": the box's left, top and width, over the lines about the one picked, which stay.
+    pub(crate) const ASK_AT: (i32, i32, i32) = (88, 26, 224);
 }

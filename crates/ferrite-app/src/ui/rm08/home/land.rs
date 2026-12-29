@@ -653,8 +653,9 @@ fn single(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>) {
 // as home has no hint bar here (the keys are printed on the front panel). Read at arm's length: the frequency in
 // 58 px (46 where that doesn't fit) without the 10 Hz digits, mode and power in 16 px bold beside it, under it one
 // 18 px line (the channel number or VFO, the name or band, then tone and offset or the state). The state is a pill at
-// the row's top right (RX with the reading); a transmitting row turns red. Each row is drawn whole when anything on
-// it changed, the pill alone when only it did.
+// the row's top right (RX with the reading); a transmitting row turns red. Between the digits and the second line, the
+// S-meter's bars (layout 0) or the last minute (layout 2). Each row is drawn whole when anything on it changed, the
+// pill or the meter alone when only it did.
 
 /// The rows: A under the status bar, a 1 px line, B down to the strip.
 pub(crate) const M_TOP: i32 = w::SBAR_H;
@@ -818,7 +819,7 @@ fn m_gather(app: &mut App, cx: &Cx<impl ChannelStore>, s: u8, a: u8) -> MRow {
     };
     let mut digits = m_freq(f);
     let fl = f & !ferrite_core::freq::NAMED;
-    // (an 8.33 kHz step's frequency by its frequency, 0 7 3 4: always with them, VFO-18.3)
+    // (an 8.33 kHz step's frequency by its frequency, 0 7 3 5: always with them, VFO-18.3)
     let mut full = (f & ferrite_core::freq::NAMED == 0 && (!fl.is_multiple_of(10) || cfg.step == crate::slot::STEP_833)).then_some(f);
     // the state: a tag's in the pill (with the reading while the squelch is open), the others on the second line
     let sig = match () {
@@ -1185,11 +1186,56 @@ fn m_act(lcd: &mut canvas::Band, y: i32, s: u8, bits: u32, bg: u16) {
     });
 }
 
-/// The rows, each drawn whole when anything on it changed, the pill alone when only it did.
+/// The watch layout's S-meter (HOME-6): its left edge (under it the second line's text starts too) and its top below
+/// the row's, in the rows between the frequency's box and the second line (watch + activity's last minute there).
+pub(crate) const M_METER: (i32, i32) = (M_BAR + 8, M_BASE.0 + 4);
+
+/// The meter's (lit, squelch open, peak) for a row, None where it has none: a transmitting, off, broadcast or APRS
+/// slot, and with 0 7 3 1 on dBm (the number is on the pill, SQL-12.3).
+#[inline(always)]
+fn m_meter_now(app: &App, live: &ferrite_core::msg::LiveAll, r: &MRow) -> Option<(u8, bool, u8)> {
+    if r.tx || r.kind != 0 || app.set.smeter_dbm {
+        return None;
+    }
+    let lv = &live.slots[r.s as usize];
+    let lit = w::meter_level(lv.rssi);
+    Some((lit, lv.squelch_open, app.meter_peak(r.s, live, lit)))
+}
+
+/// The meter at row top `y`: only the segments that changed since `old` (HOME-7); None: gone, its rows cleared.
+#[inline(never)] // one copy: drawn alone and in the whole row
+fn m_meter(lcd: &mut canvas::Band, y: i32, old: Option<(u8, bool, u8)>, now: Option<(u8, bool, u8)>, bg: u16) {
+    let (x, y) = (M_METER.0, y + M_METER.1);
+    match now {
+        // night red's solid selected row, in black as its text: a lit segment whole, an empty one its foot, the peak
+        // a stripe (the shared meter's colours are the ground's red there)
+        Some((lit, _, peak)) if bg == TEXT => canvas::banded(lcd, x, y, w::METER_W, 8, bg, |b| {
+            for i in 0..w::METER_SEGS {
+                let sx = x + i as i32 * 10;
+                if i < lit {
+                    b.fill(sx, y, 8, 8, BG);
+                } else {
+                    b.fill(sx, y + 6, 8, 2, BG);
+                    if peak > lit && i + 1 == peak {
+                        b.fill(sx + 2, y, 4, 8, BG);
+                    }
+                }
+            }
+        }),
+        Some((lit, on, peak)) => {
+            let old = old.filter(|o| o.1 == on).map(|(l, _, k)| (l, k));
+            w::meter_peak(lcd, x, y, old, (lit, peak), if on { GREEN } else { DIM }, bg);
+        }
+        None => lcd.fill(x, y, w::METER_W, 8, bg),
+    }
+}
+
+/// The rows, each drawn whole when anything on it changed, the pill or the meter alone when only it did.
 #[inline(always)] // only in the landscape render: nothing of it in a portrait build
 fn mobile(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>) {
     let a = app.active.min(SLOTS as u8 - 1);
     let act = app.home_layout() == 2;
+    let live = cx.live;
     // DISP-29: the selected row first, where the eye goes
     for s in if a == 1 { [1u8, 0] } else { [0, 1] } {
         let p = s as usize;
@@ -1210,11 +1256,15 @@ fn mobile(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>) {
         let bits = if act && r.kind != 3 { Some(app.radio.act[p]) } else { None };
         let akey = Mix::new().h(&bits).get() | 1;
         let bg = m_bg(&r);
+        let meter = if act { None } else { m_meter_now(app, live, &r) };
         if app.dirty(R_FRAME + p, key) {
             canvas::banded(lcd, 0, y, W, if s == 0 { M_ROW + 1 } else { M_ROW }, BG, |b| {
                 m_draw(b, y, &r);
                 if let Some(bits) = bits {
                     m_act(b, y, s, bits, bg);
+                }
+                if meter.is_some() {
+                    m_meter(b, y, None, meter, bg);
                 }
                 if s == 0 {
                     b.fill(0, y + M_ROW, W, 1, LINE);
@@ -1225,6 +1275,7 @@ fn mobile(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>) {
             app.drawn.hash[R_SUB + p] = akey;
             app.drawn.hash[R_HEAD + p] = lkey;
             app.drawn.hash[R_FREQ + p] = fkey;
+            app.drawn.meter[p] = meter;
             continue;
         }
         if app.dirty(R_FREQ + p, fkey) {
@@ -1257,6 +1308,10 @@ fn mobile(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>) {
         }
         if let Some(bits) = bits.filter(|_| app.dirty(R_SUB + p, akey)) {
             m_act(lcd, y, s, bits, bg);
+        }
+        if app.drawn.meter[p] != meter {
+            m_meter(lcd, y, app.drawn.meter[p], meter, bg);
+            app.drawn.meter[p] = meter;
         }
     }
 }

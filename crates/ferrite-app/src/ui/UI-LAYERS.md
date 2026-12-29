@@ -17,7 +17,7 @@ crates/ferrite-app/src/
   ui/rm08/<screen>.rs            the RM-08's drawing of <screen>
   ui/rm08/<screen>/*.rs          its submodules (home/land.rs: the landscape rows; home/drive.rs: the drive view)
   ui/rm08/<screen>_tests.rs, <screen>_cov.rs
-  ui/rm08/z_*.rs                 the RM-08's own modules: z_bluetooth.rs (MENU 0 3 9), z_drive.rs (0 7 3 5's row),
+  ui/rm08/z_*.rs                 the RM-08's own modules: z_bluetooth.rs (MENU 0 3 9), z_drive.rs (0 7 3 6's row),
                                  z_link_bt.rs (the Bluetooth device pages)
   ui/rm08/land.rs                the landscape list helpers its drawing shares (built for the RM-08 only)
   ui/<ui>/geometry.rs            each UI's numbers for screens that differ only in numbers (a module per screen)

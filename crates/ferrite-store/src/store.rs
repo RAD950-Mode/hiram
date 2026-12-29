@@ -221,6 +221,8 @@ pub struct FlashStore<N: Nor, D: Data> {
     deferred: Cell<bool>,
     /// LINK-60: a raw or picture write (or the raw writes' begin) failed on the chip and the link hasn't said so yet.
     write_err: Cell<bool>,
+    /// BOOT-20.2: a boot picture is stored; None: to be looked for (at mount, after a picture write or a reset).
+    boot_pic: Cell<Option<bool>>,
     /// LINK-61: a raw write was made this power-on (the begin queued before it, decision 339), and the begin is
     /// done: raw writes run only after it (one that failed is queued again before the next).
     raw: Cell<bool>,
@@ -315,6 +317,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
                 checked_at: Cell::new(None),
                 deferred: Cell::new(false),
                 write_err: Cell::new(false),
+                boot_pic: Cell::new(None),
                 raw: Cell::new(false),
                 begun: Cell::new(false),
                 ssb: Cell::new(None),
@@ -552,7 +555,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
                 cfg.ssid = if m[3] < 16 { m[3] } else { ferrite_app::aprs::SSID_DEFAULT };
             }
             self.aprs.set(cfg);
-            self.extra.request(Op::AprsCfg(cfg)); // the APRS task's copy
+            self.extra.set_aprs_cfg(&cfg); // the simulator's own APRS engine; the radio's asks for these
         }
         Ok(if settings::latest(&self.f)?.is_none() { Mounted::FirstBoot } else { Mounted::Ok })
     }
@@ -1009,6 +1012,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
             Job::Data(_) | Job::DataBegin(_) => false, // above
             Job::Pic(w) => {
                 let ok = !matches!(w, DataWrite::Stamp) && self.data_job(w).is_ok();
+                self.boot_pic.set(None); // BOOT-20.2: looked for again
                 self.write_err.set(self.write_err.get() || !ok);
                 ok
             }
@@ -1764,6 +1768,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
                 }
             }
         }
+        self.wipe_boot_picture()?;
         self.events.forget();
         self.msgs.forget();
         self.msgs_gone.set([0; MSGS_GONE_WORDS]);
@@ -1781,6 +1786,26 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         self.channels_gone();
         self.dirty.set(0);
         self.mounted.set(Mounted::FirstBoot);
+        Ok(())
+    }
+
+    /// BOOT-20.2: a boot picture for this screen, by its headers.
+    fn boot_picture_stored(&self) -> bool {
+        use ferrite_ui::panel::{H, W};
+        ferrite_core::bootpic::stored(W as u16, H as u16, &mut |a, b| self.f.read(a, b).is_ok())
+    }
+
+    /// BOOT-14.3: the reset clears the boot picture: its sectors in use, the header's last, so a reset cut part way
+    /// finds the rest at the next one. Nothing when none is stored (stock's bytes there are no picture).
+    fn wipe_boot_picture(&self) -> Result {
+        self.boot_pic.set(None);
+        if self.boot_picture_stored() {
+            for s in ferrite_core::layout::BOOT_PICTURE.step_by(SECTOR as usize).rev() {
+                if !self.f.blank(s, SECTOR)? {
+                    self.f.erase_blanked(s)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -2333,22 +2358,13 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
                 // (checked before it is saved, so none is left pending for ever).
                 let ok = self.extra.callsign().is_some_and(|c| ferrite_app::data::ax25_call_ok(c.as_bytes())) && !d.to.is_empty() && !d.text.is_empty() && self.extra.send_room(); // SETUP-13
                 if ok && self.message_in(false, d.to.as_bytes(), d.text.as_bytes(), 0) {
-                    // The APRS task tries it (the simulator's sends it from its own copy of the draft).
-                    self.extra.request(Op::Draft(d));
-                    self.extra.request(Op::Send);
+                    // The APRS task tries it.
+                    self.extra.request(Op::Queue(Buf::from(d.to.as_bytes()), d.text));
                     self.draft.set(Draft::default());
                     true
                 } else {
                     false
                 }
-            }
-            Op::AprsCfg(c) => {
-                if c != self.aprs.get() {
-                    self.aprs.set(c);
-                    self.aprs_changed.set(Some(self.now_ms.get()));
-                }
-                self.extra.request(op);
-                true
             }
             // GPS-10: at a fix, never at the fixed position standing in for one (GPS-3).
             Op::MarkHere => match self.extra.fix().filter(|f| f.age_s != ferrite_app::gpsdata::FIXED_AGE) {
@@ -2765,7 +2781,18 @@ impl<N: Nor, D: Data> Data for FlashStore<N, D> {
         self.aprs.get()
     }
     fn beacon(&self) -> Beacon {
-        self.extra.beacon()
+        self.extra.beacon_of(&self.aprs.get())
+    }
+    fn set_aprs_cfg(&self, c: &AprsCfg) -> bool {
+        if *c != self.aprs.get() {
+            self.aprs.set(*c);
+            if self.ok() {
+                self.aprs_changed.set(Some(self.now_ms.get()));
+            }
+            self.bump();
+        }
+        self.extra.set_aprs_cfg(c); // as at the mount
+        true
     }
     fn traffic(&self) -> Option<&ferrite_app::aprs_traffic::Traffic> {
         self.extra.traffic()
@@ -2980,6 +3007,15 @@ impl<N: Nor, D: Data> Data for FlashStore<N, D> {
         self.mounted.get() == Mounted::Failed || self.write_err.replace(false)
     }
 
+    fn boot_picture(&self) -> bool {
+        if let Some(p) = self.boot_pic.get() {
+            return p;
+        }
+        let p = self.mounted.get() != Mounted::Failed && self.boot_picture_stored();
+        self.boot_pic.set(Some(p));
+        p
+    }
+
     fn picture_write(&self, w: DataWrite) -> bool {
         self.mounted.get() != Mounted::Failed && !self.raw.get() && self.submit(Job::Pic(w))
     }
@@ -3106,7 +3142,7 @@ mod tests {
     /// The APRS record's payload as it is stored for `cfg`.
     fn aprs_payload(cfg: AprsCfg) -> Vec<u8> {
         let s = Store::mount(SimFlash::new(), NoData);
-        assert!(s.request(Op::AprsCfg(cfg)));
+        assert!(s.set_aprs_cfg(&cfg));
         assert!(block(s.run(Job::AprsSave)));
         let c = settings::latest_of(&s.f, APRS_COPIES, APRS_PAYLOAD).unwrap().unwrap();
         let mut p = vec![0u8; c.len as usize];

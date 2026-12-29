@@ -460,7 +460,7 @@ impl Ui {
             if app.frames_on() {
                 app.frame_heard(f);
             }
-            let rx = extra.aprs.receive(f, now_s, app.aprs_rx_call().as_bytes(), &extra.cfg());
+            let rx = extra.aprs.receive(f, now_s, app.aprs_rx_call().as_bytes(), &store.aprs_cfg());
             if let Some(s) = Data::station(store, 0).filter(|_| rx.row) {
                 store.heard_row(&s);
             }
@@ -488,7 +488,7 @@ impl Ui {
             }
         }
         if let Some(to) = extra.aprs.reply_now(now_s) {
-            let cfg = extra.cfg();
+            let cfg = store.aprs_cfg();
             if !me.is_empty() && extra.aprs.room() && store.message_in(false, to.as_bytes(), cfg.reply_text(), 0) {
                 extra.aprs.send(to.as_bytes(), cfg.reply_text());
             }
@@ -498,7 +498,7 @@ impl Ui {
             Tx::Clearing(_) if app.tx_busy() || paused => {}
             Tx::Clearing(what) => {
                 let busy = self.live.slots[2].carrier;
-                let power = extra.cfg().power;
+                let power = store.aprs_cfg().power;
                 let r = self.random();
                 match self.clear.poll(now, busy, r) {
                     Clear::Wait => {}
@@ -538,7 +538,7 @@ impl Ui {
                     return extra.aprs.paused();
                 }
                 let relay_ok = ferrite_core::txplan::relay_ok(app.aprs_freq(), app.aprs_freq());
-                let cfg = extra.cfg();
+                let cfg = store.aprs_cfg();
                 let mut out = [0u8; FRAME_MAX];
                 let t = extra.aprs.tick(now_s, send, relay_ok, me.as_bytes(), app.beacon_fix(extra.fix()), &cfg, &mut out);
                 for (peer, text, st) in t.states.into_iter().flatten() {

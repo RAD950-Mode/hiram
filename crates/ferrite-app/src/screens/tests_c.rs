@@ -1815,3 +1815,31 @@ fn group_rows_show_live_values() {
     assert_eq!(name, "Skip list");
     assert_eq!(v.as_bytes(), std::format!("{n} skipped").as_bytes());
 }
+
+/// KISS-6.3 (ferrite#885): with 0 5 3 on KISS, 0 5 8 on Bluetooth and Bluetooth off, KISS waits, and 0 5 3's and
+/// 0 5 8's help (the menu's, and the APRS quick page's) says what to do in place of the usual line; Bluetooth on,
+/// or KISS on the cable, gives the usual line back.
+#[test]
+fn kiss_waiting_for_bluetooth_says_so_in_the_help() {
+    use crate::screens::groups::Group;
+    use crate::screens::qgrid::{Page, QGrid};
+    let t = T::new();
+    let help = |app: &App, row: u8| {
+        let (path, h) = Group { g: 5, sub: 0, row }.help(app);
+        (path, std::string::String::from_utf8(h.load().as_bytes().to_vec()).unwrap())
+    };
+    let quick = |app: &App| std::string::String::from_utf8(QGrid { page: Page::Aprs, cell: 0 }.help(app).1.load().as_bytes().to_vec()).unwrap();
+    let want = "KISS waits. Bluetooth is off: 0 9 2 1.";
+    let (usual3, usual8) = (help(&t.app, 2).1, help(&t.app, 7).1);
+    (t.app.set.bt, t.app.set.kiss_port) = (false, 2);
+    let (p3, h3) = help(&t.app, 2);
+    let (p8, h8) = help(&t.app, 7);
+    assert_eq!((p3.as_bytes(), h3.as_str()), (&b"MENU 0 5 3"[..], want));
+    assert_eq!((p8.as_bytes(), h8.as_str()), (&b"MENU 0 5 8"[..], want));
+    assert_eq!(quick(&t.app), want, "the quick page's APRS mode cell");
+    t.app.set.bt = true;
+    assert_eq!((help(&t.app, 2).1, help(&t.app, 7).1), (usual3.clone(), usual8.clone()), "Bluetooth on: the usual help");
+    (t.app.set.bt, t.app.set.kiss_port) = (false, 1);
+    assert_eq!((help(&t.app, 2).1, help(&t.app, 7).1), (usual3, usual8), "KISS on the cable: the usual help");
+    assert_ne!(quick(&t.app), want);
+}

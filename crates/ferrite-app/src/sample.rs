@@ -198,7 +198,7 @@ pub fn owner_card(s: &mut Settings) {
     s.owner[0].set(b"Sam Fernandez");
     s.owner[1].set(b"+1 604 555 0142");
     s.owner[2].set(b"va7fer@example.org");
-    s.boot_card = true;
+    s.boot_card = crate::settings::BOOT_CARD;
 }
 
 /// The sample radio's records. Cells hold what requests change.
@@ -795,6 +795,10 @@ impl Data for Sample {
     fn quick(&self, i: usize) -> Option<Buf<67>> {
         self.quick.get().get(i).copied().flatten()
     }
+    fn set_aprs_cfg(&self, c: &AprsCfg) -> bool {
+        self.aprs.cfg.set(*c);
+        self.bump()
+    }
     fn aprs_cfg(&self) -> AprsCfg {
         self.aprs.cfg.get()
     }
@@ -1214,7 +1218,15 @@ impl Data for Sample {
             }
             Op::StopMessage(i) => i < self.sent_n() && self.aprs.stop(i),
             Op::ResendMessage(i) => i < self.sent_n() && self.aprs.resend(i),
-            Op::Queue(..) | Op::Unqueue(..) => false, // the store's, to the radio's APRS task
+            // the store saved it and hands it over to be tried, as on the radio
+            Op::Queue(to, text) => {
+                let ok = !to.is_empty() && !text.is_empty();
+                if ok {
+                    self.aprs.send(to.as_bytes(), text);
+                }
+                ok
+            }
+            Op::Unqueue(..) => false, // the store's, to the radio's APRS task
             Op::MessageRead(i) => match i.checked_sub(self.sent_n()).and_then(|v| self.sample_msg(v)) {
                 Some(k) => {
                     self.msgs_read.set(self.msgs_read.get() | 1 << k);
@@ -1252,10 +1264,6 @@ impl Data for Sample {
                 self.quick.set([None; crate::words::QUICK]);
                 self.draft.set(Draft::default());
                 self.aprs.clear();
-                true
-            }
-            Op::AprsCfg(c) => {
-                self.aprs.cfg.set(c);
                 true
             }
         };

@@ -236,7 +236,10 @@ fn read_calibration(store: &store::Store, flash: bool, cal_ok: bool, mcu_ok: boo
     let mut b = [0xFFu8; READ_LEN];
     let read = flash && ferrite_store::Nor::read(&mut *store.nor(), ferrite_core::layout::CALIBRATION.start, &mut b).is_ok();
     let sq: &[u8; sqcal::READ_LEN] = b[..sqcal::READ_LEN].try_into().unwrap_or(&[0xFF; sqcal::READ_LEN]);
-    crate::chan::SQ_CAL.signal(if read { SqCal::parse(sq) } else { SqCal::DEFAULT });
+    // Not read: the Radio task keeps what it has (stock's defaults from power-on)
+    if read {
+        crate::chan::SQ_CAL.signal(crate::chan::SQ_CAL_KEPT.get_or_init(|| SqCal::parse(sq)));
+    }
     #[cfg(feature = "tx")]
     {
         use ferrite_core::txcal::{gate, Fault, TxCal};
@@ -289,11 +292,12 @@ fn read_calibration(store: &store::Store, flash: bool, cal_ok: bool, mcu_ok: boo
         }
         CAL_FAULT.store(u32::from_le_bytes([fault, at[0], at[1], at[2]]), Relaxed);
         CAL_VERDICT.store(cal_code(state), Relaxed);
-        crate::chan::TX_CAL.signal((tx.ok(), Gauge::parse(&b)));
+        let tx = ferrite_core::txcal::kept(tx, |c| crate::chan::TX_CAL_KEPT.get_or_init(|| c));
+        crate::chan::TX_CAL.signal((tx, if const { ferrite_core::model::FIXED_SUPPLY } { Gauge::defaults() } else { Gauge::parse(&b) }));
     }
     #[cfg(not(feature = "tx"))]
     let _ = (cal_ok, mcu_ok, cal_crc);
-    if read { Gauge::parse(&b) } else { Gauge::defaults() }
+    if read && !const { ferrite_core::model::FIXED_SUPPLY } { Gauge::parse(&b) } else { Gauge::defaults() }
 }
 
 /// SBAR-23: a future polled from a function never inlined, so its locals (a start-up step's buffers) live in that
@@ -678,7 +682,7 @@ fn step_ports_in(
             }
             match ports.route(app, port, b, now_ms()) {
                 #[cfg(not(feature = "hiram-exp"))]
-                ferrite_app::ports::To::Kiss => aprs.kiss_in(b),
+                ferrite_app::ports::To::Kiss => aprs.kiss_in(app, b),
                 #[cfg(feature = "hiram-exp")]
                 ferrite_app::ports::To::Kiss => {} // APRS/KISS evicted on hiram-exp ARM build
                 to => ports.feed(app, store, dev, live, to, b, now_ms()),

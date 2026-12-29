@@ -247,6 +247,28 @@ fn brightness_greyed_where_the_light_never_dims() {
     assert_eq!(t.app.settings().brightness(), before, "greyed: the knob changes nothing");
 }
 
+/// DISP-22 on the RM-08 (`NO_KEYPAD_LIGHT`): 0 7 4 5 is greyed on the radio's menu, as Battery Save is, and OK and the
+/// knob there change nothing; the terminal and Console still set it.
+#[test]
+fn keypad_light_greyed_where_there_is_none() {
+    let mut t = T::new();
+    let grey = crate::screens::groups::greyed_on_menu(&t.app, &[7, 4, 5]);
+    assert_eq!(crate::screens::groups::greyed(&t.app, &[7, 4, 5]), None, "never greyed for the terminal");
+    if !ferrite_core::model::NO_KEYPAD_LIGHT {
+        assert_eq!(grey, None);
+        return;
+    }
+    assert_eq!(grey, Some("RT-950 only"));
+    menu0(&mut t, &[7, 4]);
+    for _ in 0..4 {
+        t.tap(Key::Down);
+    }
+    let before = t.app.settings().keypad_light;
+    t.knob(1);
+    t.tap(Key::Menu);
+    assert_eq!(t.app.settings().keypad_light, before, "greyed: the knob and OK change nothing");
+}
+
 /// PIN-1.1: Low Power Mode saved as On comes on at the first tick after power on; the PIN stays up until it's
 /// right (it went home: a Discord report, Nov 30, 2026). Auto Low Power Mode on a low battery likewise.
 #[test]
@@ -735,6 +757,49 @@ fn power_on_reset_before_the_pin() {
     assert_eq!(t.app.screen(), Screen::Home);
 }
 
+/// KEY-12 (ferrite#893): the RM-08 has no ◀, so where setup has you type its EXIT deletes, the hint bar saying so,
+/// and with nothing left it goes back as before. The RT-950's BACK never deletes there: ◀ does.
+#[test]
+fn exit_deletes_where_setup_types() {
+    let hint = |t: &T| t.app.screen().hints(&t.app).as_slice().iter().any(|h| h.1 == "Delete");
+    let mut t = T::new();
+    t.app.set.set_callsign(b"VA7");
+    menu0(&mut t, &[8, 6, 1]); // the callsign's page alone
+    assert!(matches!(t.app.screen(), Screen::Setup(Setup { page: 1, .. })));
+    if !crate::UD_ONLY {
+        assert!(!hint(&t));
+        t.tap(Key::Left);
+        assert_eq!(t.app.callsign(), b"VA");
+        t.tap(Key::Exit);
+        assert_eq!(t.app.callsign(), b"VA", "BACK leaves");
+        assert_eq!(t.app.screen(), Screen::Group(Group { g: 8, sub: 6, row: 0 }));
+        return;
+    }
+    for left in [&b"VA"[..], b"V", b""] {
+        assert!(hint(&t));
+        t.tap(Key::Exit);
+        assert_eq!(t.app.callsign(), left);
+        assert!(matches!(t.app.screen(), Screen::Setup(_)), "still typing");
+    }
+    assert!(!hint(&t));
+    t.tap(Key::Exit);
+    assert_eq!(t.app.screen(), Screen::Group(Group { g: 8, sub: 6, row: 0 }), "nothing left: EXIT goes back");
+    // the owner card: the line with the focus
+    t.app.set.set_owner_line(0, b"AB");
+    t.app.set.set_owner_line(1, b"CD");
+    t.app.go_home();
+    menu0(&mut t, &[9, 7, 1]);
+    for _ in 0..3 {
+        t.tap(Key::Menu);
+    }
+    t.tap(Key::Down);
+    t.tap(Key::Exit);
+    assert_eq!((t.app.set.owner_line(0).as_bytes(), t.app.set.owner_line(1).as_bytes()), (&b"AB"[..], &b"C"[..]));
+    t.tap(Key::Exit);
+    t.tap(Key::Exit);
+    assert!(matches!(t.app.screen(), Screen::Setup(Setup { page: 2, .. })), "an empty line: the page before");
+}
+
 /// SETUP-11: setup page 4 writes the owner card (lower case, digits, '@' by multi-tap: KEY-12); MENU 0 7 3 3
 /// turns the boot screen to it (D13), and back to the logo with #.
 #[test]
@@ -774,7 +839,7 @@ fn owner_card_from_setup_to_boot() {
     t.tap(Key::Down);
     t.tap(Key::Down);
     t.knob(1);
-    assert!(t.app.settings().boot_card);
+    assert_eq!(t.app.settings().boot_card, crate::settings::BOOT_CARD);
     let mut b = Buf::<24>::new();
     assert_eq!(crate::screens::groups::wired(&t.app, &Device::default(), &[7, 3, 3], &mut b), Some(true));
     assert_eq!(b.as_bytes(), b"Owner card");
@@ -787,7 +852,7 @@ fn owner_card_from_setup_to_boot() {
     assert!(count_px(&fb, 22, 34, |c| c != BG) > 100, "the card's first line");
     assert!(count_px(&fb, 40, 72, |c| c != BG) > 500, "the callsign, large");
     t.tap(Key::Hash);
-    assert!(!t.app.settings().boot_card, "# resets to the logo");
+    assert_eq!(t.app.settings().boot_card, 0, "# resets to the logo");
     let fb = draw(t.app.settings());
     if ferrite_ui::panel::W > ferrite_ui::panel::H || cfg!(feature = "flavour-hiram") {
         // landscape (and Hiram's portrait medallion): the logo starts near the top, centred; nothing where the card's first line was, at the left

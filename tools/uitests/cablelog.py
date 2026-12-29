@@ -126,8 +126,10 @@ def gps_quiet_standby(t):
 
 @test("HOME-13.1", needs=("cablelog",), where="radio", pages=("Home",))
 def knob_redraws_light_then_whole(t):
-    """A knob spin on home: while it turns each redraw is a light one (a few ms, the active slot's part), and one
-    full redraw follows about 400 ms after the last step (the log's "draw N ms, K KB to the panel")."""
+    """A knob spin on home: while it turns each redraw is a light one (under 20 ms, the active slot's part), and the
+    parts held back are drawn once it rests (HOME-13.2; the log's "draw N ms, K KB to the panel"). Only what changed goes
+    to the panel, and nothing else on home changes here, so what follows the spin sends less than the spin did; that
+    the held parts do draw, to the same picture, is ferrite-app's knob_holds_the_heavier_redraws."""
     log = t.cable_log()
     t.home()
     time.sleep(1)
@@ -146,7 +148,7 @@ def knob_redraws_light_then_whole(t):
     during = [d for d in draws if d[0] <= last + 0.05]
     after = [d for d in draws if d[0] > last + 0.05]
     t.check(during and max(ms for _, ms, _ in during) < 20, "while turning: light redraws (under 20 ms, HOME-13.1)", during)
-    big = [d for d in after if d[2] >= max(kb for _, _, kb in during) * 2 or d[1] >= 10]
-    t.check(big, "a full redraw after", after)
-    t.check(0.25 <= big[0][0] - last <= 0.6, "about 400 ms after the last step", big[0][0] - last)
+    most = max(kb for _, _, kb in during)
+    t.check(most > 0, "the spin's redraws reached the panel", during)
+    t.check(all(kb <= most for _, _, kb in after), "no full redraw after: nothing else changed", after)
     t.knob(-10)

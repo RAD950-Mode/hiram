@@ -82,7 +82,7 @@ its release"), so the video says "coming".
 | --- | --- | --- |
 | Intro / outro | the RT-950 Pro's firmware coming to the RM-08; its landscape screen | 0.9.16 notes (Console: "the RM-08 coming soon"), 0.9.17 notes; `model.rs` (320 x 240) |
 | Home, drawn for a mobile | two slots as large rows, the third along the bottom; larger text; the supply in the battery's place, volts only when low | `ui/rm08/home/land.rs`; UI-LAYERS.md (16/18/20 px); SBAR-9.4 |
-| Drive view | MENU 0 7 3 5; one big card, green while receiving; Auto while the GPS says moving; MENU + EXIT hides it for a passenger | UI-RULES rule 5's RM-08 exception; `drive.rs`, `ui/rm08/home/drive.rs`, `z_drive.rs` |
+| Drive view | MENU 0 7 3 6; one big card, green while receiving; Auto while the GPS says moving; MENU + EXIT hides it for a passenger | UI-RULES rule 5's RM-08 exception; `drive.rs`, `ui/rm08/home/drive.rs`, `z_drive.rs` |
 | Menus you can read | large rows, help line and number; the same numbers on both radios | UI-RULES rule 2 and its "A feature one radio lacks" bullet |
 | Band scope | hold 1; marker, strongest named, OK tunes | ch 21 (as preview.story) |
 | Shortwave and SSB | the same SI4732; AM LW/MW/SW; USB, LSB, CW with the patch imported from the radio's own stock firmware | `firmware/src/board/rm08.rs` (SI4732 at 0x11); the stock RM-08 analysis (the same patch in its firmware); ch 20a HF-17, HF-18 |

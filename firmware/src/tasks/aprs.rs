@@ -53,9 +53,8 @@ pub struct Aprs {
     on: bool,
     last_s: u32,
     tx: Tx,
-    /// The KISS TNC (chapter 26): the port's bytes in, the app's settings, the frames waiting to go (KISS-14), and
-    /// their channel access.
-    kiss: kiss::Decoder,
+    /// The KISS TNC (chapter 26; the port's decoder is the App's): the app's settings, the frames waiting to go
+    /// (KISS-14), and their channel access.
     params: kiss::Params,
     kiss_q: KissQueue,
     /// The engine `kiss_q` belongs to, last pass: KISS on, or the link's app subscribed (App::frames_on). One at a
@@ -71,12 +70,12 @@ pub struct Aprs {
 impl Aprs {
     pub fn new() -> Self {
         let params = kiss::Params { tx_delay: TXDELAY_10MS, ..kiss::Params::default() };
-        Aprs { on: false, last_s: u32::MAX, tx: Tx::Idle, kiss: kiss::Decoder::new(), params, kiss_q: KissQueue::new(), was: (false, false), kiss_at: None, access: kiss::Access::default(), clear: ClearWait::default(), seed: 0x2545_F491 }
+        Aprs { on: false, last_s: u32::MAX, tx: Tx::Idle, params, kiss_q: KissQueue::new(), was: (false, false), kiss_at: None, access: kiss::Access::default(), clear: ClearWait::default(), seed: 0x2545_F491 }
     }
 
     /// A byte from the KISS port, the cable or Bluetooth (KISS-6; TERM-2's route on the cable).
-    pub fn kiss_in(&mut self, b: u8) {
-        let Some(r) = self.kiss.push(b) else { return };
+    pub fn kiss_in(&mut self, app: &mut App, b: u8) {
+        let Some(r) = app.kiss_decoder().push(b) else { return };
         // KISS-11: port 0; the shortest AX.25 frame is two addresses and a control byte (15). KISS-12: only data
         // acts; settings change `params`, and hardware commands (PTT tests, a frequency set, a save) do nothing
         // KISS-14: behind any already waiting, with the TX delay it came with
@@ -236,7 +235,7 @@ impl Aprs {
             }
             // SAT-14.3: heard through a satellite, as with no callsign set (APRS-8): heard and in Traffic, never acked,
             // answered, digipeated or replied to (nothing heard there keys the radio later on the APRS frequency)
-            let rx = extra.aprs.receive(f, now_s, app.aprs_rx_call().as_bytes(), &extra.cfg());
+            let rx = extra.aprs.receive(f, now_s, app.aprs_rx_call().as_bytes(), &store.aprs_cfg());
             if let Some(n) = fx {
                 extra.aprs.note_fx25(f, n);
             }
@@ -278,7 +277,7 @@ impl Aprs {
         // APRS-57: the auto reply, once its delay is up: one of our messages, stored and tried as any (APRS-13);
         // none without room for it (APRS-13.3) or a callsign to send as (APRS-8).
         if let Some(to) = extra.aprs.reply_now(now_s) {
-            let cfg = extra.cfg();
+            let cfg = store.aprs_cfg();
             if !me.is_empty() && extra.aprs.room() && store.message_in(false, to.as_bytes(), cfg.reply_text(), 0) {
                 extra.aprs.send(to.as_bytes(), cfg.reply_text());
             }
@@ -298,7 +297,7 @@ impl Aprs {
                 match self.clear.poll(now_ms, busy, r) {
                     Clear::Wait => {}
                     Clear::Send => {
-                        self.tx = if transmit::data_key(app, SLOT_C, extra.cfg().power, what.as_bytes()) { Tx::Keying { at_ms: now_ms, what, refusals: live.tx.refusals } } else { Tx::Idle };
+                        self.tx = if transmit::data_key(app, SLOT_C, store.aprs_cfg().power, what.as_bytes()) { Tx::Keying { at_ms: now_ms, what, refusals: live.tx.refusals } } else { Tx::Idle };
                     }
                     Clear::GiveUp => {
                         let w = what.as_bytes();
@@ -401,7 +400,7 @@ impl Aprs {
                 // frames go as they came: plain AX.25 (APRS-45), at Mid (APRS-49 is for our own).
                 if self.access.may_send(&self.params, now_ms, busy, r) {
                     self.kiss_at = None;
-                    if transmit::data_key(app, SLOT_C, extra.cfg().power, b"KISS") {
+                    if transmit::data_key(app, SLOT_C, store.aprs_cfg().power, b"KISS") {
                         self.tx = Tx::Keying { at_ms: now_ms, what: "KISS", refusals: live.tx.refusals };
                     } else {
                         self.kiss_q.drop_front();
@@ -417,7 +416,7 @@ impl Aprs {
             Tx::Idle if now_s != self.last_s && AFSK_TX.free() => {
                 self.last_s = now_s;
                 let relay_ok = txplan::relay_ok(app.tuned_freq(app.active()), app.aprs_freq());
-                let cfg = extra.cfg();
+                let cfg = store.aprs_cfg();
                 // Made where it is played from, behind its length (KISS-14's layout); the last one is out (`free`)
                 let made = AFSK_TX.write(|b| {
                     let (len, frame) = b.b.split_first_chunk_mut::<2>()?;

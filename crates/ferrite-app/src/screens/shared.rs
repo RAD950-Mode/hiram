@@ -618,7 +618,7 @@ impl App {
             gps: self.gps_shown(dev), // SBAR-7: follows 0 6 1 at once
             bt_on: self.bt_on(), // SBAR-8 (never in Low Power Mode, PWR-24)
             bt: dev.bt,
-            // SBAR-9: stock's bars, at the thresholds; a fixed supply's volts in tenths (the RM-08)
+            // SBAR-9: the icon's fill; a fixed supply's volts in tenths (the RM-08)
             battery: if const { ferrite_core::model::FIXED_SUPPLY } { ferrite_core::model::decivolts(dev.battery_mv) } else { ferrite_core::battery::bars(dev.battery_pct) },
             battery_pct: dev.battery_pct, // SBAR-9.2: the number over the icon
             battery_settling: dev.battery_settling, // SBAR-9.3: -- until the reading settles
@@ -856,7 +856,7 @@ impl App {
     }
 
     /// f as drawn with the step index `step`: the 8.33 kHz step's channel name on the airband (VFO-18.2), unless
-    /// 0 7 3 4 shows the frequency (VFO-18.3); else f.
+    /// 0 7 3 5 shows the frequency (VFO-18.3); else f.
     pub(crate) fn label_step(&self, step: u8, f: u32) -> u32 {
         if step == crate::slot::STEP_833 && !self.set.air_freq { ferrite_core::freq::shown_833(f) } else { f }
     }

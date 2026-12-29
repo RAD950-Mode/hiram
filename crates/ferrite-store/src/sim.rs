@@ -13,9 +13,9 @@
 
 use crate::{Nor, NorError, Result, SECTOR};
 #[cfg(not(feature = "flavour-hiram"))]
-use ferrite_core::layout::{AIRLINES, EVENT_LOG, LANGUAGES, MAILBOX, SCRATCH_RING, SCREENS, SSTV, WRITABLE};
+use ferrite_core::layout::{AIRLINES, BOOT_PICTURE, EVENT_LOG, LANGUAGES, MAILBOX, SCRATCH_RING, SCREENS, SSTV, WRITABLE};
 #[cfg(feature = "flavour-hiram")]
-use ferrite_core::layout::{AIRLINES, EVENT_LOG, LANGUAGES, RAD950_CFG, SCRATCH_RING, SCREENS, SSTV, WRITABLE};
+use ferrite_core::layout::{AIRLINES, BOOT_PICTURE, EVENT_LOG, LANGUAGES, RAD950_CFG, SCRATCH_RING, SCREENS, SSTV, WRITABLE};
 
 /// The low part: the chip from 0 to the end of the packet mailbox (or RAD950 profile under Hiram).
 #[cfg(not(feature = "flavour-hiram"))]
@@ -59,6 +59,8 @@ pub struct SimFlash {
     /// SSTV-4: the picture slots, made the first time one is written (empty, they read erased): a megabyte the
     /// power-cut sweeps' copies don't carry.
     pics: Vec<u8>,
+    /// BOOT-20: the boot picture, the same way.
+    boot_pic: Vec<u8>,
 }
 
 impl SimFlash {
@@ -81,7 +83,7 @@ impl SimFlash {
 
     /// A blank chip, as after installing (only calibration, which this never touches, would be left).
     pub fn new() -> Self {
-        SimFlash { mem: vec![0xFF; SIZE], ops: 0, cut_at: None, dead: false, dirty: false, erases: vec![0; CHIP / SECTOR as usize], reads: 0, read_bytes: 0, programs: 0, rng: 0x9E37_79B9_7F4A_7C15, pics: Vec::new() }
+        SimFlash { mem: vec![0xFF; SIZE], ops: 0, cut_at: None, dead: false, dirty: false, erases: vec![0; CHIP / SECTOR as usize], reads: 0, read_bytes: 0, programs: 0, rng: 0x9E37_79B9_7F4A_7C15, pics: Vec::new(), boot_pic: Vec::new() }
     }
 
     /// A chip holding `bytes` at chip address `at` (what the simulated chip holds of it), blank elsewhere.
@@ -145,11 +147,16 @@ impl SimFlash {
         );
     }
 
-    fn pics(&mut self) -> &mut Vec<u8> {
-        if self.pics.is_empty() {
-            self.pics = vec![0xFF; SSTV.len()];
+    /// The pictures' flash `addr` is in, made on first use, and where in it.
+    fn pics(&mut self, addr: u32) -> Option<(&mut Vec<u8>, usize)> {
+        let (v, r) = if SSTV.contains(&addr) { (&mut self.pics, SSTV) } else { (&mut self.boot_pic, BOOT_PICTURE) };
+        if !r.contains(&addr) {
+            return None;
         }
-        &mut self.pics
+        if v.is_empty() {
+            *v = vec![0xFF; r.len()];
+        }
+        Some((v, (addr - r.start) as usize))
     }
 
     /// One operation; false when the power goes on it.
@@ -180,6 +187,10 @@ impl Nor for SimFlash {
                 let a = (addr - SSTV.start) as usize;
                 buf.copy_from_slice(&self.pics[a..a + buf.len()]);
             }
+            None if BOOT_PICTURE.contains(&addr) && !self.boot_pic.is_empty() => {
+                let a = (addr - BOOT_PICTURE.start) as usize;
+                buf.copy_from_slice(&self.boot_pic[a..a + buf.len()]);
+            }
             None => buf.fill(0xFF),
         }
         self.reads += 1;
@@ -195,11 +206,7 @@ impl Nor for SimFlash {
         Self::writable(addr, data.len() as u32);
         self.programs += 1;
         if Self::place(addr).is_none() {
-            if !SSTV.contains(&addr) {
-                return Err(NorError);
-            }
-            let a = (addr - SSTV.start) as usize;
-            let p = self.pics();
+            let (p, a) = self.pics(addr).ok_or(NorError)?;
             for (i, &d) in data.iter().enumerate() {
                 p[a + i] &= d;
             }
@@ -228,12 +235,9 @@ impl Nor for SimFlash {
         assert_eq!(addr % SECTOR, 0, "erase at {addr:#x}: not a sector");
         Self::writable(addr, SECTOR);
         if Self::place(addr).is_none() {
-            if !SSTV.contains(&addr) {
-                return Err(NorError);
-            }
+            let (p, a) = self.pics(addr).ok_or(NorError)?;
+            p[a..a + SECTOR as usize].fill(0xFF);
             self.erases[(addr / SECTOR) as usize] += 1;
-            let a = (addr - SSTV.start) as usize;
-            self.pics()[a..a + SECTOR as usize].fill(0xFF);
             return Ok(());
         }
         self.dirty = true;

@@ -6,7 +6,8 @@
 //! a page of marks on the stack, and only the strips of the screen whose content changed are drawn again.
 //!
 //! Keys: the knob and ▲▼ the scale, ◀▶ the stations from the nearest out, OK opens the one picked (an APRS station's
-//! page; a channel goes on the active slot, as from the zones page), # both, APRS or channels.
+//! page; a channel goes on the active slot, as from the zones page, or on the one picked in a box when that is the APRS
+//! slot), # both, APRS or channels.
 //!
 //! The drawing is here; where its parts go is each UI's (`ui/<ui>/geometry.rs`, `map`).
 
@@ -78,9 +79,11 @@ pub struct Map {
     pub sel: Pick,
     /// No position, as last drawn: the keys have nothing to do, and the hint bar says so.
     pub lost: bool,
+    /// "Slot A or B?" over the map (OK on a channel with the APRS slot active): 0 closed, else 1 + the slot marked.
+    pub ask: u8,
 }
 
-crate::screens::shared::mix_fields!(Map { show, zoom, sel, lost });
+crate::screens::shared::mix_fields!(Map { show, zoom, sel, lost, ask });
 
 /// One of the stations or channels shown.
 #[derive(Clone, Copy)]
@@ -180,7 +183,7 @@ fn each(store: &impl ChannelStore, show: u8, near: &NearList, here: Pos, f: &mut
 impl Map {
     /// Both, the scale to fit, the nearest picked.
     pub fn new() -> Map {
-        Map { show: BOTH, zoom: 0, sel: Pick::NONE, lost: false }
+        Map { show: BOTH, zoom: 0, sel: Pick::NONE, lost: false, ask: 0 }
     }
 
     /// From the heard list: the stations, `call` picked.
@@ -270,7 +273,10 @@ impl Map {
         });
         p.texts(self.show);
         match s.sel {
-            Some(x) => self.about(app, store, here, &x, &mut p.text),
+            Some(x) => {
+                p.text[T_NEXT].set(b"Next"); // ◀▶'s hint, over the name (the hint bar has no room for it)
+                self.about(app, store, here, &x, &mut p.text)
+            }
             None => p.text[T_NAME].set(b"Nothing to map"),
         }
         // a name too long for its line where there is room for two: split at the last space that fits
@@ -313,7 +319,8 @@ impl Map {
         (0..d.stations()).find_map(|i| d.station_ram(i).filter(|s| s.pos.is_some() && call_key(s.call.as_bytes()) == self.sel.key).map(|s| (i, s)))
     }
 
-    /// OK: a station's page (BACK comes back by the heard list, as from Traffic); a channel onto the active slot, and home.
+    /// OK: a station's page (BACK comes back by the heard list, as from Traffic); a channel onto the active slot, and home;
+    /// with the APRS slot active, which takes none, it asks which one.
     fn ok(self, app: &mut App, store: &impl ChannelStore) {
         if !self.sel.chan {
             if let Some((i, s)) = self.station(store) {
@@ -322,17 +329,87 @@ impl Map {
             return;
         }
         let Some(c) = store.get(self.sel.key) else { return };
-        if app.aprs_slot(app.active) {
-            return app.toast_t(b"APRS slot", txt!("pick A or B"));
+        if app.aprs_slot(app.active) && !c.hf_mode_only() {
+            app.screen = Screen::Map(Map { ask: 1, ..self });
+            return;
         }
-        super::browse::copy_to_slot(app, store, &c);
-        if c.hf_mode_only() {
-            return; // CHAN-26: HF mode's, opened on it
+        tune(app, store, &c, app.active);
+    }
+
+    /// The keys while it asks "Slot A or B?": as the satellites' alarm picker (SAT-12), and A/B goes to the other one.
+    fn ask_key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
+        use Press::*;
+        let ask = match (e.key, e.press) {
+            (Key::Up | Key::Down | Key::Left | Key::Right, Short | Repeat) | (Key::Slot, Short) => 3 - self.ask,
+            (Key::Digit(d @ 1..=2), Short) => d,
+            (Key::Menu, Short) => match store.get(self.sel.key) {
+                Some(c) => return tune(app, store, &c, self.ask - 1),
+                None => 0, // deleted meanwhile
+            },
+            (Key::Exit, Short) => 0,
+            _ => return,
+        };
+        if ask == 0 {
+            // the map's strips under the box are drawn again, no others
+            let (_, y, _) = ASK_AT;
+            app.drawn.hash[R_ROW + ((y - w::SBAR_H) / STRIP) as usize..=R_ROW + ((y + pick_box_h(2) - 1 - w::SBAR_H) / STRIP) as usize].fill(0);
+            (app.drawn.hash[R_GATE], app.drawn.hash[R_HELP]) = (0, 0);
         }
-        let mut h = Buf::<20>::new();
-        let _ = uwrite!(h, "Slot {}", w::LETTERS[app.active as usize] as char);
-        app.go_home();
+        app.screen = Screen::Map(Map { ask, ..self });
+    }
+}
+
+/// Channel `c` onto slot `s`, which becomes the active one: OK on the map with it active, or picked in the box
+/// (decision 81: never by itself). A scan on it ends; an off slot stays off, and the toast says so.
+#[inline(never)]
+fn tune(app: &mut App, store: &impl ChannelStore, c: &Channel, s: u8) {
+    if c.hf_mode_only() {
+        return super::browse::copy_to_slot(app, store, c); // CHAN-26: HF mode's, opened on it
+    }
+    let mut h = Buf::<20>::new();
+    let _ = uwrite!(h, "Slot {}", w::LETTERS[s as usize] as char);
+    if app.radio.keyed.is_some() {
+        return app.toast_t(h.as_bytes(), txt!("not while transmitting"));
+    }
+    if s != app.active {
+        app.select_slot(s);
+    }
+    if app.scan_mask & 1 << s != 0 {
+        app.stop_scan(s, store);
+        app.scan_mask &= !(1 << s);
+    }
+    super::browse::copy_to_slot(app, store, c);
+    app.go_home();
+    if app.slot_off(s) {
+        app.off_toast(s);
+    } else {
         app.show_toast(h.as_bytes(), c.name(), false);
+    }
+}
+
+/// "Slot A or B?" over the map, drawn when it changed: each slot with what it is on now.
+#[inline(never)]
+fn ask_box(app: &mut App, lcd: &mut impl Panel, sel: u8) {
+    let row = |s: usize| {
+        let mut b = Buf::<24>::new();
+        b.push(&[w::LETTERS[s], b' ', b' ']);
+        let sl = &app.slots[s];
+        if app.slot_off(s as u8) {
+            b.push(b"Off");
+        } else if app.scan_mask & 1 << s != 0 {
+            b.push(b"Scanning");
+        } else if let Some(c) = sl.ch.filter(|c| sl.on_channel() && !c.name().is_empty()) {
+            b.push(c.name());
+        } else {
+            let mut f = Buf::<16>::new();
+            mhz_text(sl.freq(), &mut f);
+            b.push(f.as_bytes());
+        }
+        b
+    };
+    let rows = [row(0), row(1)];
+    if app.dirty(R_HELP, Mix::new().n(sel as u32).h(&rows[0]).h(&rows[1]).get()) {
+        pick_box(lcd, ASK_AT, &BODY_B, crate::text::load(txt!("Slot A or B?")).as_bytes(), sel, 2, &mut |i, b| b.set(rows[i].as_bytes()));
     }
 }
 
@@ -369,12 +446,6 @@ impl Page {
         if self.far > 0 {
             count(&mut t[T_FAR], self.far, "farther");
         }
-        // what # shows next (the N on the outer ring says north is up)
-        t[T_NEXT].set(match (show + 1) % 3 {
-            APRS => b"# APRS",
-            CHANNELS => b"# Channels",
-            _ => b"# Both",
-        });
     }
 
     /// The name of the one picked, as much as its first line holds.
@@ -445,6 +516,15 @@ impl Page {
         for (i, t) in self.text.iter().enumerate() {
             let (x, wd, base, right) = TEXT_AT[i];
             if wd == 0 {
+                continue;
+            }
+            if i == T_NEXT {
+                if !t.is_empty() && vis(base - INK_UP, base + INK_DOWN) {
+                    m = m.n(base as u32).b(t.as_bytes());
+                    if let Some(l) = &mut lcd {
+                        w::key_label(&mut **l, x, base, ARROWS_LR, "Next", BG, true);
+                    }
+                }
                 continue;
             }
             let (f, c): (&'static _, u16) = match i {
@@ -540,6 +620,9 @@ impl View for Map {
 
     fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
         use Press::*;
+        if self.ask != 0 {
+            return self.ask_key(app, e, store);
+        }
         match (e.key, e.press) {
             (Key::Up | Key::Down, Short | Repeat) => self.knob(app, if e.key == Key::Up { 1 } else { -1 }, store),
             (Key::Left | Key::Right, Short | Repeat) => {
@@ -558,6 +641,12 @@ impl View for Map {
 
     /// The zoom, from the scale that fits until it is first turned: clockwise and ▲ zoom in (the rings closer).
     fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
+        if self.ask != 0 {
+            if d % 2 != 0 {
+                self.ask_key(app, KeyEvent { key: Key::Down, press: Press::Short }, store);
+            }
+            return;
+        }
         let Some(at) = here(store) else { return };
         let near = self.near(&mut app.near_list, store, app.set.show_hidden);
         let now = self.scale(&self.survey(store, &near, at, 0), app.set.units) as i32;
@@ -569,27 +658,39 @@ impl View for Map {
         let at = here(cx.store);
         app.page(lcd, at.is_some());
         if self.lost != at.is_none() {
-            app.screen = Screen::Map(Map { lost: at.is_none(), ..self });
+            app.screen = Screen::Map(Map { lost: at.is_none(), ask: 0, ..self });
         }
         let Some(at) = at else {
             let (a, b) = no_position(app);
             return app.empty(lcd, a, b);
         };
+        // while it asks, the map under the box waits (as under the alarm picker, SAT-12.1)
+        let up = self.ask != 0 && app.drawn.hash[R_HELP] != 0;
+        let me = Map { lost: false, ask: 0, ..self };
         // CHAN-29.2: nothing is read while what the page is made from is the same
-        if !app.gate((self, cx.store.data().version(), cx.store.chan_version(), cx.dev.clock_min, at, app.set.units, app.set.show_hidden)) {
-            return;
+        if !up && app.gate((me, cx.store.data().version(), cx.store.chan_version(), cx.dev.clock_min, at, app.set.units, app.set.show_hidden)) {
+            let near = self.near(&mut app.near_list, cx.store, app.set.show_hidden);
+            draw(me, app, lcd, cx, &near, at);
         }
-        let near = self.near(&mut app.near_list, cx.store, app.set.show_hidden);
-        draw(Map { lost: false, ..self }, app, lcd, cx, &near, at);
+        // once the map is whole (a key can stop its drawing), and still on the channel asked about
+        if let Screen::Map(Map { ask: ask @ 1.., .. }) = app.screen {
+            if app.drawn.hash[R_GATE] != 0 {
+                ask_box(app, lcd, ask - 1);
+            }
+        }
     }
 
     fn hints(self, _: &App) -> Hints {
         if self.lost {
             hints!("BACK" "Back")
+        } else if self.ask != 0 {
+            hints!("OK" "Tune", UD "Choose", "BACK" "Cancel")
+        } else if self.sel == Pick::NONE {
+            hints!(UD "Zoom", "#" "Filter")
         } else if self.sel.chan {
-            hints!(UD "Zoom", LR "Next", "OK" "Tune")
+            hints!("OK" "Tune", UD "Zoom", "#" "Filter") // (◀▶ Next is on the page, over the name)
         } else {
-            hints!(UD "Zoom", LR "Next", "OK" "Open")
+            hints!("OK" "Open", UD "Zoom", "#" "Filter")
         }
     }
 }

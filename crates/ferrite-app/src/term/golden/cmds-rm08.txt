@@ -667,7 +667,7 @@
 > dump
   writes false
   dump
-  | # Ferrite dump v1, firmware 0.9.18
+  | # Ferrite dump v1, firmware 0.9.19
   | # One command per line, as typed after : in the terminal; :load reads it back. # starts a note.
   | # Channels and zones are merged by number: lines replace what they name, nothing else is deleted.
   | # Settings, by their numbers in the radio's menu
@@ -737,8 +737,9 @@
   | set 0 7 3 1 Bars                  # S-meter
   | set 0 7 3 2 Callsign              # Power-on text
   | set 0 7 3 3 Logo                  # Boot screen
-  | set 0 7 3 4 ICAO name             # Airband 8.33
-  | set 0 7 3 5 Auto                  # Drive view
+  | set 0 7 3 4 2.5 s                 # Picture time
+  | set 0 7 3 5 ICAO name             # Airband 8.33
+  | set 0 7 3 6 Auto                  # Drive view
   | set 0 7 4 1 1 min                 # Timeout
   | set 0 7 4 2 3                     # Brightness
   | set 0 7 4 3 On                    # On transmit
@@ -944,7 +945,7 @@
 > dump
   writes false
   dump
-  | # Ferrite dump v1, firmware 0.9.18
+  | # Ferrite dump v1, firmware 0.9.19
   | # One command per line, as typed after : in the terminal; :load reads it back. # starts a note.
   | # Channels and zones are merged by number: lines replace what they name, nothing else is deleted.
   | # Settings, by their numbers in the radio's menu
@@ -1014,8 +1015,9 @@
   | set 0 7 3 1 Bars                  # S-meter
   | set 0 7 3 2 Callsign              # Power-on text
   | set 0 7 3 3 Logo                  # Boot screen
-  | set 0 7 3 4 ICAO name             # Airband 8.33
-  | set 0 7 3 5 Auto                  # Drive view
+  | set 0 7 3 4 2.5 s                 # Picture time
+  | set 0 7 3 5 ICAO name             # Airband 8.33
+  | set 0 7 3 6 Auto                  # Drive view
   | set 0 7 4 1 1 min                 # Timeout
   | set 0 7 4 2 10                    # Brightness
   | set 0 7 4 3 On                    # On transmit

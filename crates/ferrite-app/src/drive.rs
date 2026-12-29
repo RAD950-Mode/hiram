@@ -1,4 +1,4 @@
-//! The RM-08's drive view (0 7 3 5, UI-RULES rule 5's exception): home drawn for driving, the active slot as one
+//! The RM-08's drive view (0 7 3 6, UI-RULES rule 5's exception): home drawn for driving, the active slot as one
 //! big card, the other as a row, C along the bottom ([`crate::screens::home::layout_home::drive`] on the RM-08). Only a drawing of home: its
 //! keys are home's. Auto brings it up when the GPS has said the car moves (at least [`ON_KMH`] for [`ON_MS`]) and
 //! takes it away when it has said it stopped (under [`OFF_KMH`], or no fix, for [`OFF_MS`]). Kept in the App, not
@@ -14,7 +14,7 @@ pub const ON_MS: u32 = 5_000;
 pub const OFF_KMH: u16 = 3;
 pub const OFF_MS: u32 = 60_000;
 
-/// 0 7 3 5's choices, as [`crate::settings::DRIVE_VIEWS`]: Auto, Always, Never.
+/// 0 7 3 6's choices, as [`crate::settings::DRIVE_VIEWS`]: Auto, Always, Never.
 pub const AUTO: u8 = 0;
 pub const ALWAYS: u8 = 1;
 pub const NEVER: u8 = 2;
@@ -60,7 +60,7 @@ impl Drive {
         }
     }
 
-    /// Whether 0 7 3 5 at `setting` asks for the drive view now (Auto: while moving), hidden or not.
+    /// Whether 0 7 3 6 at `setting` asks for the drive view now (Auto: while moving), hidden or not.
     pub fn wanted(self, setting: u8) -> bool {
         match setting {
             ALWAYS => true,
@@ -69,7 +69,7 @@ impl Drive {
         }
     }
 
-    /// Whether home is drawn as the drive view with 0 7 3 5 at `setting`: wanted and not hidden.
+    /// Whether home is drawn as the drive view with 0 7 3 6 at `setting`: wanted and not hidden.
     pub fn shown(self, setting: u8) -> bool {
         self.wanted(setting) && !self.hidden()
     }
@@ -108,13 +108,13 @@ impl Drive {
 
 impl crate::App {
     /// Home is drawn as the drive view now: a landscape screen (a constant: false on the RT-950), not Low Power
-    /// Mode's home, and 0 7 3 5 says so (Auto: while moving).
+    /// Mode's home, and 0 7 3 6 says so (Auto: while moving).
     #[inline(always)]
     pub(crate) fn drive_view(&self) -> bool {
-        (const { ferrite_ui::panel::W > ferrite_ui::panel::H }) && self.home_layout() != crate::lpm::HOME_LOW_POWER && self.drive.shown(self.set.drive())
+        (const { ferrite_ui::panel::W > ferrite_ui::panel::H }) && !self.low_power() && self.drive.shown(self.set.drive())
     }
 
-    /// A key went down: front MENU with front EXIT already held (or the other way round) on home while 0 7 3 5 wants
+    /// A key went down: front MENU with front EXIT already held (or the other way round) on home while 0 7 3 6 wants
     /// the drive view hides it, or brings it back, for a passenger; neither key does its own thing (hold MENU's V/M,
     /// hold EXIT's A/B) and their releases do nothing. True when it was the combo. A constant false on the RT-950.
     #[inline(always)]
@@ -130,7 +130,7 @@ impl crate::App {
         };
         if !self.keys.is_held(other)
             || !matches!(self.screen, crate::screens::Screen::Home)
-            || self.home_layout() == crate::lpm::HOME_LOW_POWER
+            || self.low_power()
             || !self.drive.wanted(self.set.drive())
         {
             return false;

@@ -6,11 +6,12 @@
                                                          #   XL's with --radio rt950xl)
     python3 tools/buildreport.py tx --rm08 --rm08-ui RM08.json           # the RM-08's build too (held back: never in CI)
     python3 tools/buildreport.py tx --no-build --no-tests --no-xl
-    python3 tools/buildreport.py tx --from-logs HOST.log DRIVERS.log   # tests already run under cargo llvm-cov (CI)
+    python3 tools/buildreport.py tx --from-logs HOST.log DRIVERS.log   # tests already run under cargo llvm-cov
     python3 tools/buildreport.py tx --sig FILE.ffw --xl-sig XL.ffw     # the update files' signatures (CI)
 
 --from-logs takes the output of `cargo llvm-cov nextest --no-report` (or `cargo llvm-cov --no-report`) (the workspace, then the drivers with --all-features)
 saved by the caller: the counts come from those logs and the coverage from that run's data, so nothing runs twice.
+With --no-coverage the logs may be plain `cargo nextest run` ones: a release's are (ferrite#895).
 
 The builds, side by side (ferrite#674), each from its own image, ELF (target/NAME.elf, kept by mkbtf.sh and
 mkbinx.sh) and update file:

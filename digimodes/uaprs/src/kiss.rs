@@ -56,6 +56,18 @@ impl<const N: usize> Decoder<N> {
         Decoder { buf: [0; N], len: 0, in_frame: false, escape: false, overflow: false }
     }
 
+    /// The buffer, for a caller that joins a frame of its own in it while no serial bytes come: what was half
+    /// received is dropped, the next frame starts at the next FEND.
+    pub fn buf_mut(&mut self) -> &mut [u8; N] {
+        (self.len, self.in_frame, self.escape, self.overflow) = (0, false, false, false);
+        &mut self.buf
+    }
+
+    /// The buffer as [`Decoder::buf_mut`]'s caller left it.
+    pub fn buf(&self) -> &[u8; N] {
+        &self.buf
+    }
+
     /// Feed one byte. Returns a frame when one ends; frames that overflowed the buffer are dropped.
     pub fn push(&mut self, b: u8) -> Option<Received<'_>> {
         if b == FEND {

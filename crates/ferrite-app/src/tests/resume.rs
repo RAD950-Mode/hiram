@@ -150,13 +150,13 @@ fn closed_tool_clears_and_old_record_reads_home() {
     t.open(Dest::Group(3));
     let t = cycle(&mut t);
     assert_eq!(t.app.set.resume_tool, 0, "a menu isn't a tool");
-    // An older firmware's record ends before the tool (and 0 7 3 4's airband display and 0 7 3 5's drive view after it): it loads as home.
+    // An older firmware's record ends before the tool (and 0 7 3 5's airband display and 0 7 3 6's drive view after it): it loads as home.
     let mut s = crate::settings::Settings::DEFAULT;
     s.resume_tool = 1;
     let mut v = V(Vec::new());
     s.save(&mut v);
     let mut old = crate::settings::Settings::DEFAULT;
-    old.load(&mut SliceSource(&v.0[..v.0.len() - 4 - 20 - crate::persist::PERMIT_BYTES - crate::persist::KEYS_DIM_AF_BYTES])); // before the tool, 0 7 1 2's colour, 0 7 3 4, 0 7 3 5's drive view, the e-mail's rest (20) and the talk permit
+    old.load(&mut SliceSource(&v.0[..v.0.len() - 4 - 20 - crate::persist::PERMIT_BYTES - crate::persist::KEYS_DIM_AF_BYTES])); // before the tool, 0 7 1 2's colour, 0 7 3 5, 0 7 3 6's drive view, the e-mail's rest (20) and the talk permit
     assert_eq!(old.resume_tool, 0);
 }
 
@@ -164,6 +164,9 @@ fn closed_tool_clears_and_old_record_reads_home() {
 /// and home stays.
 #[test]
 fn refused_tool_stays_home() {
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode, and nothing else refuses the scope at power-on
+    }
     let mut t = T::new();
     t.open(Dest::BandScope);
     let mut t = cycle(&mut t);

@@ -1,0 +1,19 @@
+# The longest tests start first (ferrite#895). Started last, one of them runs alone at the end while the other cores
+# wait. Order only: every test still runs. By measured time (0.9.19, 20 cores): 60 s and more first, then 20 s and
+# more. When a run's last lines show a long test finishing alone, add it here.
+[[profile.default.overrides]]
+filter = '''
+test(/^sweep_(hf_|satellite_|plain)/)
+| test(=fuzz_acars_screen) | test(=fuzz_aprs_screen)
+| test(=radio_refusal_shows_the_refused_screen)
+| test(=power_cuts_during_channel_zone_and_preset_changes)
+'''
+priority = 100
+
+[[profile.default.overrides]]
+filter = '''
+binary(sweep) | binary(repaint) | binary(keymap) | binary(monkey) | binary(flicker) | binary(golden)
+| binary(fuzz_packets) | binary(journeys_cov) | binary(faults) | test(gps_power_backoff_and_beacon_wake)
+| test(/cov::(walk|crowded)/)
+'''
+priority = 50

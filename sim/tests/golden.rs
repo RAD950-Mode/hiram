@@ -217,6 +217,29 @@ fn home_layouts_and_themes_match_their_goldens() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// HOME-6.2 on the RM-08's watch rows: B selected and receiving, its S-meter lit between the digits and the second line,
+/// A's empty, in each theme.
+#[test]
+fn rm08_home_receiving_matches_its_goldens() {
+    if !ferrite_app::C_DATA_ONLY {
+        return; // the RT-950's active card has its own meter goldens
+    }
+    let mut failures = Vec::new();
+    for (theme, tname) in [(0, "dark"), (1, "daylight"), (2, "night"), (3, "cyber")] {
+        let mut r = Radio::new();
+        r.sim.app_mut().settings_mut().theme = theme;
+        r.home();
+        r.press(ferrite_core::keys::Key::Slot);
+        // B's fake carrier: 20-22 s of every 25.
+        while !r.sim.radio().live.slots[1].squelch_open {
+            r.wait(20);
+        }
+        r.wait(1000);
+        failures.extend(check(&format!("home-rx-{tname}"), &r.sim.screen_rgb()));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
 /// No text on the goldens' screens is cut off unasked (ferrite-ui's `clipcheck`): every screen of the jump
 /// list and home in each layout and theme, all the cuts listed at once. (Every [`Radio`] also checks its own when
 /// dropped, so each journey checks the screens it passes through.)
@@ -447,7 +470,7 @@ fn zones_page_matches_its_goldens() {
 }
 
 /// APRS-60: the map: both (the APRS list's Map), a channel picked, APRS alone from the heard list, the rings turned in
-/// so the one picked is beyond them, the channels, night red, crowded, and without a position; the APRS list with its row.
+/// so the one picked is beyond them, the channels, night red, crowded, and without a position; the question which slot; the APRS list with its row.
 #[test]
 fn map_matches_its_goldens() {
     use ferrite_core::keys::Key;
@@ -472,9 +495,15 @@ fn map_matches_its_goldens() {
     failures.extend(check("map-beyond", &r.sim.screen_rgb()));
     r.press(Key::Hash).wait(1000);
     failures.extend(check("map-channels", &r.sim.screen_rgb()));
-    r.sim.app_mut().settings_mut().gps = ferrite_app::settings::GPS_OFF;
+    let gps = std::mem::replace(&mut r.sim.app_mut().settings_mut().gps, ferrite_app::settings::GPS_OFF);
     r.wait(1000);
     failures.extend(check("map-no-position", &r.sim.screen_rgb()));
+    // APRS-60.4: the APRS slot active: OK on a channel asks which slot
+    r.sim.app_mut().settings_mut().gps = gps;
+    r.sim.app_mut().settings_mut().aprs_mode = true;
+    r.sim.app_mut().select_slot(2);
+    r.wait(5000).press(Key::Menu).press(Key::Down).wait(1000);
+    failures.extend(check("map-slot", &r.sim.screen_rgb()));
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
@@ -803,9 +832,9 @@ fn states_match_their_goldens() {
 
     #[cfg(feature = "radio-rm08")]
     {
-        // MENU 0 7 3 5: the drive view, on
+        // MENU 0 7 3 6: the drive view, on
         let mut r = Radio::new();
-        r.menu("0 7 3 5").knob(1).wait(300);
+        r.menu("0 7 3 6").knob(1).wait(300);
         r.expect_text("Always").home().wait(1000);
         shot("drive-view", &r);
         // SBAR-9.4: the supply very low, in red (the RT-950's battery is in Low Power Mode by then)

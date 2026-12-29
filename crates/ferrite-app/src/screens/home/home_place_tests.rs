@@ -231,7 +231,7 @@ fn drawn_where_the_readback_says() {
 #[test]
 fn drawn_on_the_drive_view() {
     if ferrite_ui::panel::W <= ferrite_ui::panel::H {
-        return; // the RT-950 has no drive view (0 7 3 5 greyed)
+        return; // the RT-950 has no drive view (0 7 3 6 greyed)
     }
     let mut t = T::new(0);
     t.app.set.set_drive(crate::drive::ALWAYS);

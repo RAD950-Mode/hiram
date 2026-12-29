@@ -218,7 +218,7 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
         }
     }
     if !LARGE && app.dirty(R_NOTE, 1) {
-        w::field(lcd, 8, W - 16, w::HINT_Y - 22, w::HINT_Y - 4, w::HINT_Y - 9, b"Used: blue GPS, violet BeiDou", const { &w::st(&BODY, DIM, BG, Align::Left) });
+        sat_key(lcd, w::HINT_Y - 22, w::HINT_Y - 4, w::HINT_Y - 9, &BODY);
     }
 }
 
@@ -355,8 +355,8 @@ fn near_line(lcd: &mut impl Panel, near: Option<((u32, u16), crate::data::Waypoi
 }
 
 /// A bar's number on the RM-08 (16 px, two digits are wider than a bar): the even bars' on a first line, the odd
-/// bars' on a second under it, each centred on its bar with its neighbours' room. The legend line ("Used: blue
-/// GPS, violet BeiDou") gives them its rows.
+/// bars' on a second under it, each centred on its bar with its neighbours' room. The key line ([`sat_key`])
+/// gives them its rows.
 #[inline(always)]
 fn prn_large(lcd: &mut impl Panel, x: i32, bw: i32, base: i32, i: u8, prn: u8, used: bool) {
     let mut p = Buf::<4>::new();

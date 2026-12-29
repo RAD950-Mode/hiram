@@ -4,7 +4,7 @@
 //! says, and nothing on the radio can change C (APRS-19). Turning the mode off sends C's own state again.
 //!
 //! The APRS settings that aren't in [`crate::settings::Settings`] (the frequency, beacon mode and power) are
-//! [`AprsCfg`], kept by the APRS store's owner ([`crate::data::Data::aprs_cfg`], [`crate::data::Op::AprsCfg`]);
+//! [`AprsCfg`], kept by the APRS store's owner ([`crate::data::Data::aprs_cfg`], [`crate::data::Data::set_aprs_cfg`]);
 //! the App holds a copy for the commands it sends, loaded at the first tick and written back when it changes.
 //!
 //! The message retry schedule (APRS-13) and the timed beacon are here too, for the APRS task and the
@@ -582,6 +582,8 @@ const DIRTY: u8 = 2;
 const AFTER_VOICE: u8 = 4;
 /// APRS-29.2: the beacon mode Tracker starts with when 0 5 6 1 is off or manual: every 10 min.
 pub const TRACKER_BEACON: u8 = 5;
+/// [`crate::settings::Settings::tracker`] from here up: 0 5 6 1's mode before Tracker, plus this.
+const TRACKER_WAS: u8 = 2;
 
 /// What held C at the last tick, [`Holder::bits`] (KISS-9, APRS-29: KISS or beacons turning on or off move it, from
 /// any path that sets them).
@@ -662,6 +664,11 @@ impl App {
         self.link_frames.to_send()
     }
 
+    /// KISS-6: the KISS port's decoder, for a byte that came (its buffer is the app's frame's too, [`crate::frames`]).
+    pub fn kiss_decoder(&mut self) -> &mut crate::aprs_live::uaprs::kiss::Decoder {
+        self.link_frames.kiss()
+    }
+
     /// LINK-83: the APRS task has the frame: the app may send the next.
     pub fn frame_sent(&mut self) {
         self.link_frames.sent();
@@ -717,7 +724,7 @@ impl App {
     /// the master switch, so beacons never hold C or go out with it Off (APRS-29.1, decision 439; Alex: "if aprs is
     /// off dont beacon", ferrite#101). Manual ("Beacon now" only) doesn't count.
     pub fn beacons_on(&self) -> bool {
-        (self.set.aprs_mode || self.set.tracker) && self.aprs.beacons_on() && !self.low_power() && !self.set.kiss_on() && !self.frames_on() // KISS-10, LINK-83
+        (self.set.aprs_mode || self.set.tracker != 0) && self.aprs.beacons_on() && !self.low_power() && !self.set.kiss_on() && !self.frames_on() // KISS-10, LINK-83
     }
 
     /// KISS-10: why the radio won't send APRS of its own now (KISS on: the app sends), if so.
@@ -742,7 +749,7 @@ impl App {
             Some(Holder::Mode)
         } else if self.set.pocsag_on {
             Some(Holder::Pager) // DEC-20: 0 5 3's Pager
-        } else if self.set.tracker && self.beacons_on() {
+        } else if self.set.tracker != 0 && self.beacons_on() {
             Some(Holder::Beacon) // APRS-29.2: Tracker
         } else {
             None
@@ -944,19 +951,19 @@ impl App {
         self.set.pocsag_on = v == 4; // DEC-20: Pager, the same switch as 0 4 2 2
         // Leaving Tracker: the beacon mode it set itself goes back to what it was (off or manual).
         if v != 1 {
-            if let Some(was) = self.tracker_was.take() {
-                if self.aprs.beacon == TRACKER_BEACON {
-                    self.edit_aprs(was as i32, |c, v| c.beacon = v as u8);
-                }
+            if self.set.tracker >= TRACKER_WAS && self.aprs.beacon == TRACKER_BEACON {
+                self.edit_aprs((self.set.tracker - TRACKER_WAS) as i32, |c, v| c.beacon = v as u8);
             }
+            self.set.tracker = 0;
         }
         let port = self.set.kiss_port_kept();
         self.set.kiss_via = port;
-        self.set.tracker = v == 1;
         self.set.kiss_port = if v == 3 { port } else { 0 };
         if v == 1 && !self.aprs.beacons_on() {
-            self.tracker_was = Some(self.aprs.beacon);
+            self.set.tracker = TRACKER_WAS.saturating_add(self.aprs.beacon); // off or manual, as stored
             self.edit_aprs(0, |c, _| c.beacon = TRACKER_BEACON);
+        } else if v == 1 {
+            self.set.tracker = self.set.tracker.max(1);
         }
         self.set_aprs_mode(v == 2);
         match v {
@@ -965,6 +972,7 @@ impl App {
                 self.beacon_mode_text(&mut b);
                 self.show_toast(b"Tracker on", b.as_bytes(), false);
             }
+            3 if self.set.kiss_waits_bt() => self.kiss_waits_toast(),
             3 => self.show_toast(b"KISS on", crate::settings::KISS_VIA[(port as usize).saturating_sub(1) % 2].as_bytes(), false),
             0 if was == 4 => self.toast_t(b"Pager off", txt!("slot C restored")),
             4 => {
@@ -985,6 +993,11 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// KISS-6.3 (ferrite#885): KISS is on Bluetooth with Bluetooth off, so it waits; the toast says what to do.
+    fn kiss_waits_toast(&mut self) {
+        self.show_toast(b"KISS", b"Bluetooth is off: 0 9 2 1", false);
     }
 
     /// 0 4 2 2, Decode (DEC-20): Pager on, remembering the APRS mode it replaces; off puts that back.
@@ -1186,11 +1199,13 @@ impl App {
                     }
                     self.show_toast(b"Slot C held by", b.as_bytes(), false)
                 }
+                // KISS-6.3: Bluetooth went off (or 0 5 8 moved KISS to it while off): KISS stopped, and why
+                None if self.set.kiss_waits_bt() => self.kiss_waits_toast(),
                 None => self.toast_t(b"Slot C", txt!("restored")),
             }
         }
         if self.aprs_st & DIRTY != 0 {
-            data.request(crate::data::Op::AprsCfg(self.aprs)); // NoData (the radio until the APRS store): kept in RAM
+            data.set_aprs_cfg(&self.aprs); // NoData (the radio until the APRS store): kept in RAM
             self.aprs_st &= !DIRTY;
         }
         if self.aprs_st & AFTER_VOICE != 0 {

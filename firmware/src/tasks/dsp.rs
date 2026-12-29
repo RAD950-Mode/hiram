@@ -944,11 +944,12 @@ impl usstv::Picture for FlashPic {
     }
 }
 
-/// SSTV-5: a picture out of DAC1, VIS first, until it ends or [`SSTV_STOP`]; true when all of it went.
+/// SSTV-5: a picture out of DAC1: a quiet carrier first while the chip's audio comes up (SSTV-5.7), then the VIS and
+/// the picture, until it ends or [`SSTV_STOP`]; true when all of it went.
 async fn play_sstv(s: ferrite_core::sstv::Send) -> bool {
     let Some(mode) = usstv::Mode::by_vis(s.vis) else { return false };
     let mut pic = FlashPic::new(&s, mode);
-    let mut e = usstv::Encoder::new(mode, ferrite_core::audio::DAC_HZ, s.amp);
+    let mut e = usstv::Encoder::new(mode, ferrite_core::audio::DAC_HZ, s.amp).hold(usstv::HOLD_US);
     SSTV_STOP.store(false, Relaxed);
     SSTV_FRAME.store(0, Relaxed);
     pic.prefetch(mode, 0);

@@ -224,28 +224,9 @@ pub(super) fn picker(app: &mut App, lcd: &mut impl Panel, sel: u8) {
     if !app.dirty(14, Mix::new().n(sel as u32).get()) {
         return;
     }
-    let (x, y, wd) = (40, 84, 160);
-    let _box = w::over_screen(); // over the list or the pass
-    ferrite_ui::canvas::banded(lcd, x, y, wd, 150, BG, |lcd| {
-        lcd.fill_r(x, y, wd, 150, 6, SURFACE);
-        lcd.frame_r(x, y, wd, 150, 6, LINE);
-        lcd.text4_rows(x + 7, y + 20, b"Alarm before it rises", &UI_12B, TEXT, SURFACE, y + 4, y + 24);
-        for (i, &m) in LEADS.iter().enumerate() {
-            let ry = y + 28 + i as i32 * 23;
-            let on = i as u8 == sel;
-            let bg = if on { FOCUS } else { SURFACE };
-            lcd.fill(x + 6, ry, wd - 12, 21, bg);
-            if on {
-                lcd.fill(x + 6, ry, 3, 21, BLUE);
-            }
-            let mut t = Buf::<12>::new();
-            if m == 0 {
-                t.set(b"Off");
-            } else {
-                let _ = uwrite!(t, "{} min", m);
-            }
-            lcd.text4(x + 16, ry + 15, t.as_bytes(), &UI_12B, if on { TEXT } else { SUB }, bg);
-        }
+    crate::screens::lists::pick_box(lcd, (40, 84, 160), &UI_12B, b"Alarm before it rises", sel, LEADS.len(), &mut |i, t| match LEADS[i] {
+        0 => t.set(b"Off"),
+        m => _ = uwrite!(t, "{} min", m),
     });
 }
 
@@ -310,9 +291,7 @@ fn plot(app: &mut App, lcd: &mut impl Panel, p: &Pass, now: u32, g: (i32, i32, i
 
 #[inline(never)]
 pub(super) fn keyed(app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
-    let Some((p, sat, t, pr)) = app.sat_cur() else {
-        return pass_gone(app, lcd);
-    };
+    let Some((p, sat, t, pr)) = pass_shown(app, lcd) else { return };
     let now = app.sat_now().unwrap_or(0);
     let l = app.sat_data().look(p.sat, now).unwrap_or_default();
     let up = p.up(now);
@@ -323,9 +302,7 @@ pub(super) fn keyed(app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
 
 #[inline(never)]
 pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &LiveAll) {
-    let Some((p, sat, t, pr)) = app.sat_cur() else {
-        return pass_gone(app, lcd);
-    };
+    let Some((p, sat, t, pr)) = pass_shown(app, lcd) else { return };
     let now = app.sat_now().unwrap_or(0);
     let l = app.sat_data().look(p.sat, now).unwrap_or_default();
     let up = p.up(now);
@@ -426,6 +403,18 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &
     }
     // the transponder, arming tone, trim, duplex and the elements' age (SAT-9, SAT-10, SAT-11)
     let mut info = Buf::<48>::new();
+    let mut rx = Buf::<24>::new();
+    if rx_text(app, &mut rx) {
+        // SAT-14.5: a picture coming in takes the line, in green
+        info.set(b"Receiving ");
+        info.push(rx.as_bytes());
+        if app.dirty(6, Mix::new().b(info.as_bytes()).get()) {
+            ferrite_ui::canvas::banded(lcd, 0, 219, 240, 18, BG, |lcd| {
+                lcd.text4(8, 232, info.as_bytes(), &UI_12B, GREEN, BG);
+            });
+        }
+        return timeline(app, lcd, &p, now, 240);
+    }
     info.set(crate::sat::tp_label(&sat, &pr).as_bytes()); // SAT-14.1: "SSTV" for one carrying SSTV
     if t.arm != 0 && !up {
         let mut a = Buf::<12>::new();
@@ -457,13 +446,6 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &
         });
     }
     timeline(app, lcd, &p, now, 240);
-}
-
-#[inline(never)]
-fn pass_gone(app: &mut App, lcd: &mut impl Panel) {
-    if app.dirty(15, 1) {
-        app.empty(lcd, b"Pass gone", b"BACK for the list");
-    }
 }
 
 fn lcd_rule(app: &mut App, lcd: &mut impl Panel, y: i32) {
@@ -625,9 +607,7 @@ fn big_angle(lcd: &mut impl Panel, y: i32, label: &[u8], deg: u32, side: &[u8], 
 
 #[inline(never)]
 pub(super) fn point(app: &mut App, lcd: &mut impl Panel, _s: SatScr, _live: &LiveAll) {
-    let Some((p, _, t, pr)) = app.sat_cur() else {
-        return pass_gone(app, lcd);
-    };
+    let Some((p, _, t, pr)) = pass_shown(app, lcd) else { return };
     let now = app.sat_now().unwrap_or(0);
     // before the rise: where it rises
     let at = if now < p.aos { p.aos } else { now };

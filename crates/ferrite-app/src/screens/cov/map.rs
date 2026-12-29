@@ -7,6 +7,7 @@ use crate::data::{Data, Fix, Pos, Station, Sym};
 use crate::screens::geometry::map::R;
 use crate::screens::map::{Map, Page};
 use crate::screens::zones::NearList;
+use crate::screens::View;
 use ferrite_ui::text::Buf;
 
 /// A store of its own: any stations and channels, around (0, 0) where a degree is as long either way.
@@ -178,7 +179,7 @@ fn arrows_step_nearest_to_farthest() {
 }
 
 /// APRS-60.4: OK on a station opens its page, BACK returns to the map with it picked; on a channel it goes on the
-/// active slot, then home with a toast; on the APRS slot it is refused.
+/// active slot, then home with a toast.
 #[test]
 fn ok_opens_or_tunes() {
     let mut t = T::ready();
@@ -199,6 +200,182 @@ fn ok_opens_or_tunes() {
     assert_eq!(t.app.slots[a].freq(), t.s.get(14).unwrap().rx);
 }
 
+/// APRS-60.4, APRS-60.5, KEY-9: the hint bar has OK's hint first, at the left where the key is, and # named, whatever is
+/// picked, on every radio; ◀▶'s hint is on the page. With nothing to pick only the keys that do something.
+#[test]
+fn hints_name_ok_first_and_hash() {
+    let mut t = T::ready();
+    t.open(Dest::Map);
+    for (m, word) in [(Map::at_station(b"VA3RTX"), "Open"), (Map::at_channel(14), "Tune")] {
+        t.app.screen = Screen::Map(m);
+        t.wait(100);
+        let line = t.readback().into_iter().find(|l| l.starts_with("hints ")).unwrap();
+        let ok = ferrite_ui::widgets::shown_key("OK");
+        assert_eq!(line, std::format!("hints \"{ok}\" \"{word}\" \"^v\" \"Zoom\" \"#\" \"Filter\""));
+        t.shows("Next");
+    }
+    t.s.hide_positions(true);
+    t.taps(&[Key::Hash, Key::Hash]);
+    t.app.screen = Screen::Map(Map { show: crate::screens::map::CHANNELS, ..Map::new() });
+    t.wait(100);
+    t.reads(r##"hints "^v" "Zoom" "#" "Filter""##);
+    t.hides("Next");
+}
+
+/// The map on channel 14 with C the active APRS slot, A on 146.52 and B on a channel; OK pressed, so it asks.
+fn asking() -> T {
+    let mut t = T::ready();
+    t.app.set_vfo(0, 14_652_000);
+    t.app.set_channel(1, 0, 0, &t.s);
+    t.app.set_aprs_mode(true);
+    t.app.select_slot(2);
+    assert!(t.app.aprs_slot(2));
+    t.open(Dest::Map);
+    t.app.screen = Screen::Map(Map::at_channel(14));
+    t.wait(100);
+    t.cmds();
+    t.tap(Key::Menu);
+    assert!(line(&t).ends_with(" ask=A"), "{}", line(&t));
+    assert_eq!((t.name(), t.app.active), ("Map", 2), "asked, nothing changed");
+    t
+}
+
+/// The slots' own settings, to see that nothing changed.
+fn slots(t: &T) -> Vec<(u32, bool, u8)> {
+    (0..3).map(|s| (t.app.slots[s].freq(), t.app.slots[s].on_channel(), t.app.active)).collect()
+}
+
+/// APRS-60.4, decision 81 (ferrite#905): OK on a channel with the APRS slot active asks "Slot A or B?", with what each
+/// is on; OK tunes the one marked and makes it the active one, then home with the toast.
+#[test]
+fn from_the_aprs_slot_it_asks_which() {
+    let rx = T::ready().s.get(14).unwrap().rx;
+    for (keys, slot) in [(&[][..], 0u8), (&[Key::Down], 1), (&[Key::Up, Key::Up], 0), (&[Key::Digit(2)], 1), (&[Key::Digit(2), Key::Digit(1)], 0), (&[Key::Slot], 1), (&[Key::Right], 1)] {
+        let mut t = asking();
+        t.shows("Slot A or B?");
+        t.shows("A  146.52");
+        let b = t.app.slots[1].ch.unwrap();
+        t.shows(core::str::from_utf8(b.name()).unwrap());
+        t.reads(r##"hints "OK" "Tune" "^v" "Choose" "BACK" "Cancel""##);
+        let before = slots(&t);
+        t.taps(keys);
+        assert!(line(&t).ends_with([" ask=A", " ask=B"][slot as usize]), "{keys:?}: {}", line(&t));
+        assert_eq!(slots(&t), before, "{keys:?}: marking changes nothing");
+        t.tap(Key::Menu);
+        assert_eq!((t.name(), t.app.active), ("Home", slot), "{keys:?}");
+        assert_eq!(t.app.slots[slot as usize].freq(), rx);
+        assert_eq!(t.app.slots[1 - slot as usize].freq(), before[1 - slot as usize].0, "the other as it was");
+        assert!(t.toast().starts_with(["Slot A / ", "Slot B / "][slot as usize]), "{}", t.toast());
+        let c = t.cmds();
+        assert!(c.contains(&RadioCmd::Active(slot)) && c.contains(&RadioCmd::TuneSlot { slot, freq: rx }), "{c:?}");
+    }
+    // the knob, a click a row, round at the ends
+    let mut t = asking();
+    t.knob(1);
+    assert!(line(&t).ends_with(" ask=B"));
+    t.knob(1);
+    assert!(line(&t).ends_with(" ask=A"));
+    assert_eq!(said(&t, "rings"), said(&asking(), "rings"), "not the zoom");
+}
+
+/// APRS-60.4: BACK closes the question with nothing changed, the map as it was before it (every pixel); the map under
+/// it waits meanwhile, and # and the zoom do nothing.
+#[test]
+fn back_cancels_the_question() {
+    let mut t = asking();
+    let before = slots(&t);
+    let l = line(&t);
+    t.taps(&[Key::Hash, Key::Star, Key::Digit(3)]);
+    assert_eq!(line(&t), l);
+    let boxed = t.fb.px.clone();
+    t.dev.clock_min = Some(15 * 60); // what redraws the map
+    t.wait(200);
+    let content = ferrite_ui::panel::W as usize * ferrite_ui::widgets::SBAR_H as usize;
+    assert!(t.fb.px[content..] == boxed[content..], "still under the box");
+    t.tap(Key::Exit);
+    assert_eq!((t.name(), slots(&t)), ("Map", before));
+    assert!(!line(&t).contains("ask="), "{}", line(&t));
+    assert!(!t.cmds().iter().any(|c| matches!(c, RadioCmd::Active(_) | RadioCmd::TuneSlot { .. })));
+    let after = t.fb.px.clone();
+    t.app.redraw_all();
+    t.draw();
+    assert!(after == t.fb.px, "the map whole where the box was");
+}
+
+/// APRS-60.4 at its edges: an off slot is tuned and stays off, and the toast says so (HOME-15.1); a scan on the one
+/// picked ends; while transmitting nothing changes; locked keys do nothing (KEY-14); a channel deleted meanwhile, or the
+/// position lost, closes the question; an HF-only channel opens HF mode without asking (CHAN-26).
+#[test]
+fn the_question_at_its_edges() {
+    let rx = T::ready().s.get(14).unwrap().rx;
+    // off
+    let mut t = asking();
+    t.app.off = 0b010;
+    t.draw();
+    t.shows("B  Off");
+    t.taps(&[Key::Down, Key::Menu]);
+    assert_eq!((t.app.active, t.app.slots[1].freq(), t.app.slot_off(1)), (1, rx, true));
+    assert_eq!(t.toast(), "Slot B is off / * turns it back on");
+    // scanning, with "Last hit" on: the channel asked for, not the hit
+    let mut t = asking();
+    t.app.set.scan_return_hit = true;
+    t.live.slots[0].scanning = true;
+    t.wait(100);
+    t.app.last_hit[0] = 14_700_000;
+    t.shows("A  Scanning");
+    t.cmds();
+    t.tap(Key::Menu);
+    let c = t.cmds();
+    let (off, tune) = (c.iter().position(|c| *c == RadioCmd::Scan { slot: 0, on: false }), c.iter().rposition(|c| *c == RadioCmd::TuneSlot { slot: 0, freq: rx }));
+    assert!(off.is_some() && off < tune, "{c:?}");
+    assert_eq!((t.app.active, t.app.slots[0].freq()), (0, rx));
+    // transmitting
+    let mut t = asking();
+    let before = slots(&t);
+    t.app.radio.keyed = Some(0);
+    let s = t.s.get(14).unwrap();
+    let Screen::Map(m) = t.app.screen else { panic!() };
+    m.key(&mut t.app, crate::keys::KeyEvent { key: Key::Menu, press: crate::keys::Press::Short }, &t.s);
+    assert_eq!((slots(&t), t.toast().as_str()), (before, "Slot A / not while transmitting"));
+    t.draw(); // (the toast whole)
+    t.app.radio.keyed = None;
+    // locked
+    let mut t = asking();
+    let before = slots(&t);
+    t.app.lock_keys(false);
+    t.taps(&[Key::Down, Key::Menu, Key::Exit]);
+    t.knob(1);
+    assert_eq!((t.name(), slots(&t)), ("Map", before));
+    assert!(line(&t).ends_with(" ask=A"));
+    // deleted
+    let mut t = asking();
+    let before = slots(&t);
+    t.s.apply(ChanWrite::Delete(s.num));
+    t.tap(Key::Menu);
+    assert_eq!((t.name(), slots(&t)), ("Map", before));
+    assert!(!line(&t).contains("ask="));
+    // no position now
+    let mut t = asking();
+    let before = slots(&t);
+    t.s.fix.set(None);
+    t.wait(100);
+    t.reads("hints \"BACK\" \"Back\"");
+    t.tap(Key::Menu);
+    assert_eq!((t.name(), slots(&t)), ("Map", before));
+    // an HF-only channel
+    let mut t = asking();
+    t.tap(Key::Exit);
+    let mut hf = Channel { rx: 720_000, ..t.s.get(9).unwrap() };
+    hf.cfg.mode = 4; // LSB
+    assert!(hf.hf_mode_only());
+    let here = Sample::sample_fix().unwrap().pos;
+    t.s.apply(ChanWrite::PutPos { ch: hf, pos: Some(here) });
+    t.app.screen = Screen::Map(Map::at_channel(hf.num));
+    t.wait(100);
+    t.tap(Key::Menu);
+    assert_eq!((t.name(), t.app.active), ("HF mode", 2));
+}
+
 /// APRS-60.5: # shows both, APRS alone, channels alone; the counts follow, and the one picked when it is no longer
 /// shown is the nearest of what is.
 #[test]
@@ -210,7 +387,6 @@ fn hash_filters() {
     t.tap(Key::Hash);
     assert!(line(&t).contains("show=aprs") && line(&t).contains("aprs=10 channels=0"), "{}", line(&t));
     t.shows("10 APRS");
-    t.shows("# Channels");
     t.hides("channels");
     t.tap(Key::Hash);
     assert!(line(&t).contains("show=channels") && line(&t).contains("aprs=0 channels=5"), "{}", line(&t));

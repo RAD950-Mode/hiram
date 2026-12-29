@@ -10,6 +10,7 @@ from . import jobs
 from .core import test
 
 MANY = ("--sats", "32")
+SAT = 12  # LINK-63: READ_MANY and WRITE_MANY's `what` for a satellite by its place
 
 
 def sat_line(u):
@@ -48,6 +49,8 @@ def pass_list_fills_in_and_stays_usable(t):
     rise order; the page answers keys meanwhile (a pass opens, BACK comes back) and the selection stays on its pass
     as rows arrive."""
     u = open_list(t)
+    # a radio with a few satellites has predicted them all before the third readback
+    t.need(int(sat_line(u).get("all", 0)) >= 32, f"needs 32 satellites (the simulator's --sats 32), not {sat_line(u).get('all')}")
     seen = []
     busy = False
     deadline = time.time() + 40
@@ -182,19 +185,27 @@ def held(t, timeout=10):
 @test("SAT-2", "SAT-3", pages=("SatList",))
 def sat_command_lists_and_deletes(t):
     """`sat` lists the satellites held (place, name, catalogue number); `sat add` is the terminal's (pasting
-    needs the terminal itself, not the link); `sat del N` deletes one and the pass list follows."""
+    needs the terminal itself, not the link); `sat del N` deletes one and the pass list follows. The satellite
+    deleted is the owner's on a radio: put back after, whatever happens."""
     out = held(t)
     t.check("ISS #25544" in out and "SO-50 #27607" in out, "the sample's satellites", out)
     ok, why = t.cmd_err("sat add")
     t.check(not ok and "not over the link" in why, "sat add is refused over the link", why)
     n = sum(1 for ln in out.splitlines() if "#" in ln)
-    out = t.cmd(f"sat del {n}")
-    t.check("deleted" in out, "sat del", out)
-    out = t.cmd("sat")
-    t.eq(sum(1 for ln in out.splitlines() if "#" in ln), n - 1, "one fewer")
-    u = open_list(t)
-    u = ready(t)
-    t.eq(sat_line(u).get("all"), n - 1, "the pass list predicts the satellites held")
+    kept = t.r.link.read_many(SAT, n - 1, 1)[0]
+    t.check([i for i, rec in kept if rec] == [n - 1], "the last one's record read, to put back", kept)
+    try:
+        out = t.cmd(f"sat del {n}")
+        t.check("deleted" in out, "sat del", out)
+        out = t.cmd("sat")
+        t.eq(sum(1 for ln in out.splitlines() if "#" in ln), n - 1, "one fewer")
+        u = open_list(t)
+        u = ready(t)
+        t.eq(sat_line(u).get("all"), n - 1, "the pass list predicts the satellites held")
+    finally:
+        t.home()
+        t.r.link.write_many(SAT, kept)
+    t.eq(t.r.link.read_many(SAT, n - 1, 1)[0], kept, "put back as it was")
 
 
 

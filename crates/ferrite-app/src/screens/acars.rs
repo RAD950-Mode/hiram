@@ -128,13 +128,7 @@ fn lines(text: &[u8], wd: i32, f: &mut dyn FnMut(i32, &[u8])) -> i32 {
             continue;
         }
         loop {
-            let mut cut = rest.len();
-            if text4_width(rest, &BODY) > wd {
-                cut = rest.iter().enumerate().filter(|&(i, &c)| c == b' ' && text4_width(&rest[..i], &BODY) <= wd).map(|(i, _)| i).next_back().unwrap_or(0);
-                if cut == 0 {
-                    cut = w::fit(rest, &BODY, wd).len().max(1);
-                }
-            }
+            let cut = w::line_end(rest, &BODY, wd);
             f(k, &rest[..cut]);
             k += 1;
             rest = rest[cut..].strip_prefix(b" ").unwrap_or(&rest[cut..]);

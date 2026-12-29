@@ -618,6 +618,7 @@ fn knob_of<V: View, S: ChannelStore>(_: V) -> unsafe fn(&Screen, &mut App, i32, 
 }
 
 impl Screen {
+    #[inline(never)]
     pub fn name(self) -> &'static str {
         each!(self, s => s.name())
     }
@@ -750,6 +751,9 @@ impl App {
             self.tx_still = false;
         } else if self.tx_still {
             return;
+        }
+        if self.picture_render(lcd, store) {
+            return; // BOOT-20: the picture is up
         }
         let before = (self.drawn.screen, self.drawn.sbar, self.drawn.hash, self.drawn.meter, self.toast.is_some());
         self.render_all(lcd, live, dev, store);

@@ -134,9 +134,12 @@ pub(crate) fn group_value(app: &App, channels: u16, dev: &Device, i: usize) -> B
         1 => {
             let _ = uwrite!(v, "{} used", channels);
         }
+        // MENU-12.2 (ferrite#907): what's new on the group that holds it: the event log's on 0 4 (its count is 0 4 1's;
+        // beside this long name it doesn't fit), the unread messages, the envelope's count (INBOX-3.1), on 0 5 (0 5 2)
+        3 if app.log_unread > 0 => v.set(b"New"),
         3 => v.set(b"Off"), // no decoder running (a short word: the name is long)
-        4 if app.log_unread > 0 => {
-            let _ = uwrite!(v, "{} new", app.log_unread);
+        4 if app.badge() > 0 => {
+            let _ = uwrite!(v, "{} new", app.badge());
         }
         5 => match dev.gps {
             GpsState::Off => v.set(b"GPS off"),

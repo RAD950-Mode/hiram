@@ -95,7 +95,7 @@ impl AprsUi {
         let app = self.app.as_deref_mut().unwrap();
         let store = self.store.as_deref().unwrap();
         let extra = &store.extra;
-        let rx = extra.aprs.receive(f, now_s, me.as_bytes(), &extra.cfg());
+        let rx = extra.aprs.receive(f, now_s, me.as_bytes(), &store.aprs_cfg());
         if let Some(s) = Data::station(store, 0).filter(|_| rx.row) {
             store.heard_row(&s);
         }
@@ -138,12 +138,12 @@ impl AprsUi {
         let store = self.store.as_deref().unwrap();
         let extra = &store.extra;
         if let Some(to) = extra.aprs.reply_now(now_s) {
-            let cfg = extra.cfg();
+            let cfg = store.aprs_cfg();
             if !me.is_empty() && extra.aprs.room() && store.message_in(false, to.as_bytes(), cfg.reply_text(), 0) {
                 extra.aprs.send(to.as_bytes(), cfg.reply_text());
             }
         }
-        let cfg = extra.cfg();
+        let cfg = store.aprs_cfg();
         let mut out = [0u8; FRAME_MAX];
         let fix = self.app.as_deref().unwrap().beacon_fix(store.fix());
         let t = extra.aprs.tick(now_s, send, true, me.as_bytes(), fix, &cfg, &mut out);

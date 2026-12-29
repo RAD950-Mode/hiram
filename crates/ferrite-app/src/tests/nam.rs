@@ -168,7 +168,7 @@ fn typed_833_channel_names() {
     assert_eq!(typed(&[1, 4, 6, 0, 1, 0], 14_652_000), (14_652_000, 14_601_000), "2 m: no names");
 }
 
-/// VFO-18.3: with 0 7 3 4 on Frequency, typing reads frequencies only: 118.010 is no name and waits for OK, which
+/// VFO-18.3: with 0 7 3 5 on Frequency, typing reads frequencies only: 118.010 is no name and waits for OK, which
 /// takes it as typed; 118.008 is still the channel within 50 Hz (VFO-18.1).
 #[test]
 fn typed_833_by_frequency() {

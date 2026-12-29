@@ -124,6 +124,14 @@ pub const XB_TOP_POWER: u8 = if MODEL.id == 2 { 0 } else { 1 };
 /// UART4 is the hand mic's line (3-byte replies), not the programming cable: its receive ring stays small.
 pub const MIC_ON_UART4: bool = MODEL.id == 2;
 
+/// KEY-24: a step of the channel knob as its decoder gives it (pins A before B, `keypad::Encoder`), as +1 for a click
+/// clockwise. The RM-08's knob turns the other way round from the RT-950 Pro's on the same two pins: five clicks
+/// clockwise took a VFO five steps down (measured on a radio, Dec 27, 2026). Its hand mic's knob comes as codes and
+/// was right (`mic::decode`).
+pub const fn knob_step(decoded: i8) -> i8 {
+    if MODEL.id == 2 { -decoded } else { decoded }
+}
+
 /// TX-52 doesn't apply: a Console session on the cable doesn't hold the radio's own PTT off. The RM-08's cable is its
 /// shielded USB-C (Alex, Dec 15, 2026), not the RT-950's programming lead on the mic jack; the TX-52 lock there is
 /// against the lead's RF pick-up. A constant, so the check folds away.
@@ -133,6 +141,9 @@ pub const CABLE_KEYS: bool = MODEL.id == 2;
 /// short of full, is heard as noise in the RM-08's receiver. Stock V0.14 only ever switches PC6 (0x08018614). Full
 /// on is a steady pin (no edges), so the light is full or dark, and 0 7 4 2 (Brightness) is greyed.
 pub const NO_DIMMING: bool = MODEL.id == 2;
+
+/// No keypad light (DISP-22): the RM-08 has none (`board::HAS_KEYPAD_LIGHT`), so 0 7 4 5 is greyed.
+pub const NO_KEYPAD_LIGHT: bool = MODEL.id == 2;
 
 /// The main stack is tight (the RM-08: 96 KB of RAM, ~24 KB of stack under the Radio and DSP tasks' interrupts, which
 /// ran out under the USB sound card's stream, Dec 9, 2026): the screen's bands are half size (`ferrite_ui::canvas`).
@@ -202,6 +213,13 @@ pub const fn supply_tx_ok(adc: u16) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// KEY-24: clockwise is up. What each radio's decoder gives for a clockwise click, as measured, comes out +1.
+    #[test]
+    fn a_clockwise_click_is_up() {
+        let clockwise = if MODEL.id == 2 { -1 } else { 1 };
+        assert_eq!((knob_step(clockwise), knob_step(-clockwise), knob_step(0)), (1, -1, 0));
+    }
 
     /// The tag is 12 printable characters padded with spaces, then four zero bytes, as stock writes it.
     #[test]

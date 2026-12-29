@@ -229,6 +229,44 @@ fn beacons_need_aprs_mode() {
     assert_eq!(a.app.aprs_holder(), Some(Holder::Kiss));
 }
 
+/// KISS-6.3 (ferrite#885): KISS on Bluetooth with Bluetooth off waits: switching it on says so and what to do
+/// ("KISS", "Bluetooth is off: 0 9 2 1"), not "KISS on", "Bluetooth"; Bluetooth on starts it by itself (C held by
+/// KISS); Bluetooth off while it runs, or 0 5 8 moving it to Bluetooth while off, stops it with the same words; the
+/// cable needs no Bluetooth. The radio never turns Bluetooth on itself.
+#[test]
+fn kiss_waits_for_bluetooth_and_says_so() {
+    use crate::aprs::Holder;
+    let toast = |a: &A| a.app.toast.map(|t| (std::string::String::from_utf8_lossy(t.head.as_bytes()).into_owned(), std::string::String::from_utf8_lossy(t.body.as_bytes()).into_owned()));
+    let waits = Some(("KISS".into(), "Bluetooth is off: 0 9 2 1".into()));
+    let mut a = A::new();
+    a.app.set.bt = false;
+    a.app.set_aprs_select(3); // 0 5 3 on KISS, 0 5 8 on Bluetooth (the default)
+    a.tick();
+    assert_eq!(toast(&a), waits, "switched on: says it waits, and what to do");
+    assert!(a.app.aprs_holder().is_none() && !a.app.set.bt, "C kept, Bluetooth left off");
+    a.app.set.bt = true; // 0 9 2 1 on
+    a.tick();
+    assert_eq!(a.app.aprs_holder(), Some(Holder::Kiss), "KISS starts by itself");
+    assert!(toast(&a).is_some_and(|(h, b)| h == "Slot C held by" && b.starts_with("KISS")), "{:?}", toast(&a));
+    a.app.set.bt = false; // off while KISS runs
+    a.tick();
+    assert!(a.app.aprs_holder().is_none());
+    assert_eq!(toast(&a), waits, "stopped, and why");
+    a.wait(4000);
+    crate::screens::groups::change(&mut a.app, &[5, 8], 1); // KISS to the cable
+    a.tick();
+    assert_eq!(a.app.aprs_holder(), Some(Holder::Kiss), "the cable needs no Bluetooth");
+    crate::screens::groups::change(&mut a.app, &[5, 8], 1); // back to Bluetooth, still off
+    a.tick();
+    assert!(a.app.aprs_holder().is_none());
+    assert_eq!(toast(&a), waits, "moved to Bluetooth while it is off");
+    a.app.set_aprs_select(0);
+    a.app.set.bt = true;
+    a.app.set_aprs_select(3);
+    a.tick();
+    assert_eq!(toast(&a), Some(("KISS on".into(), "Bluetooth".into())), "Bluetooth on: as before");
+}
+
 /// LINK-83, decision 111: the app over the link holds C as KISS does, so C's chip stays awake for its frames.
 #[test]
 fn frames_keep_c_awake() {
@@ -511,7 +549,7 @@ fn engine_timeline() {
 
     // A timed beacon waits while the relay is the other way, then goes.
     let s = Sample::new();
-    s.request(Op::AprsCfg(AprsCfg { beacon: 2, ..AprsCfg::DEFAULT })); // every 1 min
+    s.set_aprs_cfg(&AprsCfg { beacon: 2, ..AprsCfg::DEFAULT }); // every 1 min
     assert_eq!(s.aprs_tick(0, true, false).tx, None);
     assert!(s.beacon().waiting);
     let mut sent = None;
@@ -1168,14 +1206,14 @@ fn aprs_mode_selector_off_tracker_on_kiss() {
     a.tick();
     assert_eq!(shown(&a, &mut b), "KISS");
     assert_eq!((a.app.set.kiss_port, a.app.aprs_holder()), (2, Some(Holder::Kiss)), "Bluetooth, 0 5 8's default");
-    assert!(!a.app.set.aprs_mode && !a.app.set.tracker);
+    assert!(!a.app.set.aprs_mode && a.app.set.tracker == 0);
     change(&mut a.app, &[5, 8], 1);
     assert_eq!((a.app.set.kiss_port, a.app.set.kiss_via), (1, 1), "0 5 8 moves KISS to the cable");
     change(&mut a.app, &[5, 3], 1);
     a.tick();
     // DEC-20, APRS-29.3: Pager after KISS, the same switch as 0 4 2 2
     assert_eq!((shown(&a, &mut b), a.app.aprs_holder(), a.app.set.kiss_port), ("Pager".into(), Some(Holder::Pager), 0));
-    assert!(a.app.set.pocsag_on && !a.app.set.aprs_mode && !a.app.set.tracker);
+    assert!(a.app.set.pocsag_on && !a.app.set.aprs_mode && a.app.set.tracker == 0);
     change(&mut a.app, &[5, 3], 1);
     a.tick();
     assert_eq!((shown(&a, &mut b), a.app.aprs_holder(), a.app.set.kiss_port), ("Off".into(), None, 0));
@@ -1187,6 +1225,38 @@ fn aprs_mode_selector_off_tracker_on_kiss() {
     assert_eq!(a.app.aprs_cfg().beacon, 3, "already automatic: kept");
     change(&mut a.app, &[5, 3], 1);
     assert_eq!(a.app.aprs_cfg().beacon, 3);
+}
+
+/// APRS-29.2: a restart in Tracker keeps what 0 5 6 1 was before it, so leaving Tracker afterwards still puts it back
+/// and On sends no beacons nobody asked for (found on black, Dec 27, 2026: beacons stayed on every 10 min).
+#[test]
+fn tracker_gives_the_beacon_mode_back_after_a_restart() {
+    use crate::persist::Persist;
+    use crate::screens::groups::change;
+    struct Bytes(std::vec::Vec<u8>);
+    impl crate::persist::Sink for Bytes {
+        fn put(&mut self, b: &[u8]) {
+            self.0.extend_from_slice(b);
+        }
+    }
+    // off, manual, and every 2 min (the user's own: kept)
+    for (was, after) in [(0, 0), (1, 1), (3, 3)] {
+        let mut a = A::new();
+        a.app.set_aprs(AprsCfg { beacon: was, ..*a.app.aprs_cfg() });
+        change(&mut a.app, &[5, 3], 1);
+        assert!(a.app.aprs_cfg().beacons_on(), "a tracker beacons");
+        let mut rec = Bytes(std::vec::Vec::new());
+        a.app.set.save(&mut rec);
+        let cfg = *a.app.aprs_cfg();
+        // the restart: a new App from what was saved
+        let mut b = A::new();
+        b.app.set.load(&mut crate::persist::SliceSource(&rec.0));
+        b.app.set_aprs(cfg);
+        assert_eq!(b.app.set.aprs_select(), 1, "Tracker still");
+        change(&mut b.app, &[5, 3], 1);
+        assert_eq!(b.app.set.aprs_select(), 2, "On");
+        assert_eq!(b.app.aprs_cfg().beacon, after, "0 5 6 1 was {was}");
+    }
 }
 
 /// MODE-5.1, DEC-20: Pager mode's C blocks home's strip as APRS's does: C active on the single + scope layout, no
@@ -1361,7 +1431,7 @@ fn message_card_is_stored_and_an_older_record_loads_on() {
     back.load(&mut SliceSource(&v.0));
     assert!(!back.msg_card, "kept");
     let mut old = Settings::DEFAULT;
-    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::BYTES_0917]));
+    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::BYTES_0917 - crate::persist::BYTES_0920]));
     assert!(old.msg_card, "an older record: on");
 }
 

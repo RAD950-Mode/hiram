@@ -35,7 +35,7 @@ bt-audio = ["ferrite-core/bt-audio"]
 # The remote head on the RM-08's USB (LINK-13.2, LINK-82): whether its mic plays into the transmitter (a remote key-up
 # from the cable's session) and the link's speaker mute (`SPEAKER`, STATE's flag). On with radio-rm08 only.
 usb-head = []
-# The drive view (0 7 3 5, `drive.rs`): home drawn for driving on a landscape screen. On with radio-rm08 only.
+# The drive view (0 7 3 6, `drive.rs`): home drawn for driving on a landscape screen. On with radio-rm08 only.
 drive-view = []
 # Hiram flavour: HF weak-signal/CW/SSB/FT8/WSPR/Scatter/Satellites + full APRS for the RT-950 Pro.
 flavour-hiram = ["ferrite-core/flavour-hiram", "ferrite-ui/flavour-hiram"]

@@ -149,9 +149,9 @@ pub fn too_long_body(secs: u32, limit: u32) -> ferrite_ui::text::Buf<28> {
     b
 }
 
-/// The seconds a mode's transmission takes, its VIS included.
+/// The seconds a mode's transmission takes, its VIS and the quiet before it (SSTV-5.7) included.
 pub fn mode_secs(vis: u8) -> u32 {
-    ferrite_core::usstv::Mode::by_vis(vis).map_or(0, |m| (m.image_us() + ferrite_core::usstv::mode::VIS_US).div_ceil(1_000_000))
+    ferrite_core::usstv::Mode::by_vis(vis).map_or(0, |m| (m.image_us() + ferrite_core::usstv::mode::VIS_US + ferrite_core::usstv::HOLD_US).div_ceil(1_000_000))
 }
 
 impl App {
@@ -314,6 +314,10 @@ impl App {
                 }
                 self.sstv.view = slot;
                 self.sstv.ver = self.sstv.ver.wrapping_add(1);
+                // SAT-14.5: from a satellite no SSTV screen is open to show it
+                if self.sstv.sat && !self.sstv.open {
+                    self.show_toast(b"SSTV picture", sstv::mode_name(vis).as_bytes(), false);
+                }
             }
             Event::Line(y, i) => {
                 let ok = (y as usize) < sstv::LINES

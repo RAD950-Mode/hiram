@@ -764,7 +764,7 @@ fn command_lists() {
 fn dump_format() {
     let r = Rig::main();
     let d = dump(&r.app, &r.store, &r.dev);
-    assert_eq!(d[0], "# Ferrite dump v1, firmware 0.9.18");
+    assert_eq!(d[0], "# Ferrite dump v1, firmware 0.9.19");
     for l in [
         "set 0 7 1 1 Dark                  # Theme",
         "set 0 7 1 2 Phosphor              # Colour",
@@ -2338,7 +2338,7 @@ fn settings_golden() {
 }
 
 /// The goldens are the RT-950's: on a landscape screen (the RM-08) the lines of the one setting that differs by
-/// screen, 0 7 3 5's drive view (greyed on the RT-950, rule 2; the RM-08's own), are left out of both sides, and
+/// screen, 0 7 3 6's drive view (greyed on the RT-950, rule 2; the RM-08's own), are left out of both sides, and
 /// everything else must match (and see the fixed supply's below). The RT-950 compares every line.
 fn per_screen(s: &str) -> String {
     if ferrite_ui::panel::W < ferrite_ui::panel::H {
@@ -2378,7 +2378,7 @@ fn per_screen(s: &str) -> String {
         return out;
     }
     if !ferrite_core::model::FIXED_SUPPLY {
-        return s.lines().filter(|l| !l.contains("0 7 3 5")).flat_map(|l| [l, "\n"]).collect();
+        return s.lines().filter(|l| !l.contains("0 7 3 6")).flat_map(|l| [l, "\n"]).collect();
     }
     // A fixed supply (the RM-08): 0 7 7 3 is a voltage (its lines left out, `lpm_below` blanked), the status bar's
     // readback has the supply in place of the battery (both left out), and the hint keys are as the RM-08 prints them.
@@ -2394,7 +2394,7 @@ fn per_screen(s: &str) -> String {
     let mut skip = false;
     // 0 7 4 2, Brightness, starts at 10 on the RM-08 (7 on the RT-950 Pro): its lines are left out too
     for l in s.lines().filter(|l| {
-        !l.contains("0 7 3 5") && !l.contains("0 7 7 3") && !l.contains("[7, 7, 3]") && !l.contains("0 7 4 2") && !l.contains("[7, 4, 2]")
+        !l.contains("0 7 3 6") && !l.contains("0 7 7 3") && !l.contains("[7, 7, 3]") && !l.contains("0 7 4 2") && !l.contains("[7, 4, 2]")
     }) {
         if l.starts_with("> ") {
             skip = bsave(l); // a command and its answer

@@ -43,10 +43,10 @@ pub(super) fn render(this: Text, app: &mut App, lcd: &mut impl Panel) {
                     Kind::Pattern => b"any",
                     _ => b"",
                 },
-                if this.mode == 0 { b"digits" } else { b"letters" },
+                if this.mode == 0 { b"letters" } else { b"digits" },
             )
         } else {
-            (b"space", MODES[this.next_mode() as usize].as_bytes())
+            (b"space", MODES[this.mode as usize % 4].as_bytes())
         };
         keypad(lcd, 104, |d| legend(m, d), star, hash_);
         let tip = if this.to == TextFor::Clock {

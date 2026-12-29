@@ -385,8 +385,8 @@ fn channel_only_mode() {
 fn status_page() {
     let mut r = Radio::new();
     r.run("hold MENU; press 0; expect screen \"Status\"; expect text \"Transmit Ready\"; expect text \"Region Canada\"");
-    // The rows below the page: 19 rows down is the last of its 20 (the list wraps at its end).
-    for _ in 0..19 {
+    // The rows below the page: 19 rows down is the last of its 20 (the list wraps at its end); the RM-08 has 19.
+    for _ in 0..19 - (ferrite_core::model::MODEL.id == 2) as usize {
         r.press(Key::Down);
     }
     r.expect_text("Mailbox");

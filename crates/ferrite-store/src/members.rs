@@ -81,22 +81,48 @@ pub struct Members {
     pub zone: ZoneId,
     pub n: u16,
     pub over: bool,
-    pub nums: [u16; ZONE_CAP as usize],
+    /// Two numbers in three bytes (a channel number is under 4,096).
+    nums: [u8; ZONE_CAP as usize / 2 * 3],
 }
 
 impl Members {
-    pub const EMPTY: Members = Members { zone: FREE, n: 0, over: false, nums: [0; ZONE_CAP as usize] };
+    pub const EMPTY: Members = Members { zone: FREE, n: 0, over: false, nums: [0; ZONE_CAP as usize / 2 * 3] };
 
     /// An empty list for `zone`, built as all zeros and then given its zone: copied from [`Members::EMPTY`] it was a
     /// 518-byte constant in slow flash (flash audit, Nov 1, 2026).
     pub const fn empty(zone: ZoneId) -> Members {
-        let mut m = Members { zone: 0, n: 0, over: false, nums: [0; ZONE_CAP as usize] };
+        let mut m = Members { zone: 0, n: 0, over: false, nums: [0; ZONE_CAP as usize / 2 * 3] };
         m.zone = zone;
         m
     }
 
+    /// The `i`th number, and `v` put there.
+    fn at(&self, i: usize) -> u16 {
+        let b = &self.nums[i / 2 * 3..][..3];
+        if i.is_multiple_of(2) { b[0] as u16 | (b[1] as u16 & 15) << 8 } else { b[1] as u16 >> 4 | (b[2] as u16) << 4 }
+    }
+
+    fn put(&mut self, i: usize, v: u16) {
+        const { assert!(MAX_CHANNELS <= 1 << 12 && ZONE_CAP.is_multiple_of(2)) };
+        let b = &mut self.nums[i / 2 * 3..][..3];
+        if i.is_multiple_of(2) {
+            (b[0], b[1]) = (v as u8, b[1] & 0xF0 | (v >> 8) as u8);
+        } else {
+            (b[1], b[2]) = (b[1] & 15 | (v << 4) as u8, (v >> 4) as u8);
+        }
+    }
+
     fn find(&self, num: u16) -> core::result::Result<usize, usize> {
-        self.nums[..self.n as usize].binary_search(&num)
+        let (mut lo, mut hi) = (0, self.n as usize);
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            match self.at(mid) {
+                v if v == num => return Ok(mid),
+                v if v < num => lo = mid + 1,
+                _ => hi = mid,
+            }
+        }
+        Err(lo)
     }
 
     /// Whether it answers for `zone` now.
@@ -110,15 +136,19 @@ impl Members {
                 self.over = true;
                 return;
             }
-            self.nums.copy_within(i..self.n as usize, i + 1);
-            self.nums[i] = num;
+            for k in (i..self.n as usize).rev() {
+                self.put(k + 1, self.at(k));
+            }
+            self.put(i, num);
             self.n += 1;
         }
     }
 
     fn remove(&mut self, num: u16) {
         if let Ok(i) = self.find(num) {
-            self.nums.copy_within(i + 1..self.n as usize, i);
+            for k in i + 1..self.n as usize {
+                self.put(k - 1, self.at(k));
+            }
             self.n -= 1;
         }
     }
@@ -129,7 +159,7 @@ impl Members {
     }
 
     pub fn get(&self, i: u16) -> Option<u16> {
-        (i < self.n).then(|| self.nums[i as usize])
+        (i < self.n).then(|| self.at(i as usize))
     }
 }
 
@@ -428,6 +458,33 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
 mod tests {
     use super::*;
 
+    /// CHAN-29: the packed list keeps numbers as a plain sorted list does, up to the highest and to a full zone, each
+    /// put in or taken out leaving its neighbours as they were.
+    #[test]
+    fn packed_numbers_as_a_plain_list() {
+        let mut l = Members { zone: 3, ..Members::EMPTY };
+        let mut plain = std::collections::BTreeSet::new();
+        let mut x = 1u32;
+        for step in 0..6_000 {
+            x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            let n = if step % 97 == 0 { MAX_CHANNELS - 1 } else { (x >> 16) as u16 % MAX_CHANNELS };
+            // fills up first, then hovers about full
+            if step % 3 != 0 && plain.len() < ZONE_CAP as usize {
+                l.insert(n);
+                plain.insert(n);
+            } else if let Some(&m) = plain.iter().nth(n as usize % plain.len().max(1)) {
+                l.remove(m);
+                plain.remove(&m);
+            }
+            assert_eq!(l.n as usize, plain.len());
+            if step % 50 == 0 || step > 5_900 {
+                assert!((0..l.n).map(|i| l.get(i).unwrap()).eq(plain.iter().copied()), "step {step}");
+                assert!(plain.iter().enumerate().all(|(i, &m)| l.pos(m) == Some(i as u16)), "step {step}");
+            }
+        }
+        assert!(plain.len() > ZONE_CAP as usize / 2 && !l.over);
+    }
+
     /// CHAN-36.1: a count keeps 0 to 256 and more, its neighbours untouched; past what it holds it stays at the most.
     #[test]
     fn counts_hold_nine_bits() {
@@ -455,11 +512,11 @@ mod tests {
         for n in [9, 2, 5, 2, 7] {
             l.insert(n);
         }
-        assert_eq!(&l.nums[..l.n as usize], &[2, 5, 7, 9]);
+        assert_eq!((0..l.n).filter_map(|i| l.get(i)).collect::<std::vec::Vec<_>>(), [2, 5, 7, 9]);
         assert_eq!((l.pos(7), l.pos(8), l.get(0), l.get(4)), (Some(2), None, Some(2), None));
         l.remove(5);
         l.remove(6);
-        assert_eq!(&l.nums[..l.n as usize], &[2, 7, 9]);
+        assert_eq!((0..l.n).filter_map(|i| l.get(i)).collect::<std::vec::Vec<_>>(), [2, 7, 9]);
         let mut full = Members { zone: NO_ZONE, ..Members::EMPTY };
         for n in 0..ZONE_CAP {
             full.insert(n * 2);

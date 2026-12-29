@@ -89,7 +89,7 @@ fn populated() -> &'static SimFlash {
         assert!(s.request(Op::DtmfName(3, Buf::from(b"Gate"))));
         let mut cfg = AprsCfg { f5k: 28_878, beacon: 3, power: 1, ssid: 9, ..AprsCfg::DEFAULT };
         cfg.comment[..3].copy_from_slice(b"Hi!");
-        assert!(s.request(Op::AprsCfg(cfg)));
+        assert!(s.set_aprs_cfg(&cfg));
         assert!(s.request(Op::Quick(1, Some(Buf::from(b"QRT")))));
         while let Some(j) = s.next_job() {
             block(s.run(j));

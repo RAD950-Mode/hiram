@@ -266,12 +266,14 @@ impl App {
             self.lit &= !WARNED;
         }
         // DISP-15.7: the APRS slot (and a slot deferring to it) never wakes the screen: packets come every few
-        // seconds and would keep it lit; a message to us wakes it through its own popup.
+        // seconds and would keep it lit; a message to us wakes it through its own popup. DISP-15.10: nor a slot the
+        // Radio task hushed, a carrier without its receive tone past the first few (ferrite_core::wakehush).
         let voice = live.slots.iter().enumerate().any(|(i, s)| {
-            s.squelch_open && !self.aprs_slot(i as u8) && !(i < crate::aprs::APRS_SLOT as usize && self.defers_to_c(i as u8))
+            s.squelch_open && live.hushed & 1 << i == 0 && !self.aprs_slot(i as u8) && !(i < crate::aprs::APRS_SLOT as usize && self.defers_to_c(i as u8))
         });
-        // SAT-24: the satellite screen around a pass holds it lit (and wakes it as the window opens)
-        if voice && self.set.wake_on >= 1 || tx && (self.set.wake_on >= 2 || self.set.tx_light && !self.dark()) || self.sat_awake() {
+        // SAT-24: the satellite screen around a pass holds it lit (and wakes it as the window opens); so does the boot
+        // picture (BOOT-20.3: a backlight time under Picture time would darken it)
+        if voice && self.set.wake_on >= 1 || tx && (self.set.wake_on >= 2 || self.set.tx_light && !self.dark()) || self.sat_awake() || self.picture_up() {
             self.seen = now;
         }
         if tx && !self.set.tx_light {

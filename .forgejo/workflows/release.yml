@@ -9,6 +9,11 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      coverage: # off for a release (ferrite#895): the host tests take several times longer under it
+        description: "Measure code coverage (much slower)"
+        type: boolean
+        default: false
 
 # One at a time: a second release waits for the first rather than sharing the worker.
 concurrency:
@@ -23,6 +28,7 @@ jobs:
     timeout-minutes: 240
     env:
       CARGO_TERM_COLOR: never
+      COVERAGE: ${{ github.event.inputs.coverage == 'true' && '1' || '' }}
     steps:
       - uses: https://code.forgejo.org/actions/checkout@v4
 
@@ -38,39 +44,63 @@ jobs:
           curl -sSf https://sh.rustup.rs | sh -s -- -y -q --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           "$HOME/.cargo/bin/rustup" toolchain install # reads rust-toolchain.toml
-          "$HOME/.cargo/bin/cargo" install -q --locked cargo-llvm-cov # the build report's coverage
+          if [ -n "$COVERAGE" ]; then "$HOME/.cargo/bin/cargo" install -q --locked cargo-llvm-cov; fi
           # nextest runs the test binaries in parallel: the covered host tests 233 -> 29 s on the Mac (Nov 11, 2026)
           curl -LsSf https://get.nexte.st/0.9.151/linux | tar zxf - -C "$HOME/.cargo/bin"
 
       - name: Host tests
         run: |
-          # Run once, under coverage: the build report counts these logs and reports this run's coverage. The store's
-          # power-cut and chip-gone tests run about 40 times slower instrumented (11 s plain, over 7 min covered), so
-          # they're skipped here and run plainly in the bench build below (store coverage 96.7 -> 92.7 %).
+          # The build report counts these logs. Code coverage only when a run by hand asks for it (ferrite#895).
+          # Under it the store's power-cut and chip-gone tests run about 40 times slower, so they're skipped there
+          # and run plainly in the bench build below (store coverage 96.7 -> 92.7 %).
+          set -o pipefail # a failed test stops the job, not only tee's end
           mkdir -p target/ci
-          cargo llvm-cov nextest --no-report -E 'not (test(chip_gone) | test(power_cut))' 2>&1 | tee target/ci/host-tests.log
-          cargo llvm-cov nextest --no-report -p uradio-bus -p bk4829 -p si4732 -p st7789 -p w25q -p keypad -p nmea \
-            --all-features 2>&1 | tee target/ci/driver-tests.log
-          cargo nextest run --features ferrite-app/bench,ferrite-radio/bench,ferrite-sim/bench
+          t=tools/ci-time.sh # each part's seconds: target/ci/step-times.txt, in the run's download
+          # The simulator's long suites (ferrite#895) run once, on the build that ships. The bench build adds terminal
+          # commands and one settings row (Cable log, 0 9 9 4): its own run keeps the tests that draw every screen
+          # (repaint's, `screens::cov`) and that row's, and leaves these out. Under coverage they would take several
+          # times longer, so there it's the other way round: the bench build runs them all.
+          long='binary(sweep) | binary(keymap) | binary(monkey) | (binary(repaint) & test(random_walk))'
+          drivers="-p uradio-bus -p bk4829 -p si4732 -p st7789 -p w25q -p keypad -p nmea --all-features"
+          if [ -n "$COVERAGE" ]; then
+            $t host-tests-coverage cargo llvm-cov nextest --no-report -E "not (test(chip_gone) | test(power_cut) | $long)" 2>&1 | tee target/ci/host-tests.log
+            $t driver-tests-coverage cargo llvm-cov nextest --no-report $drivers 2>&1 | tee target/ci/driver-tests.log
+            $t bench-tests cargo nextest run --features ferrite-app/bench,ferrite-radio/bench,ferrite-sim/bench
+          else
+            $t host-tests cargo nextest run 2>&1 | tee target/ci/host-tests.log
+            $t driver-tests cargo nextest run $drivers 2>&1 | tee target/ci/driver-tests.log
+            $t bench-tests cargo nextest run --features ferrite-app/bench,ferrite-radio/bench,ferrite-sim/bench -E "not ($long)"
+          fi
           # the reader's and restorer's built-in fonts and logo (BACKUP-13.2)
-          cargo nextest run -p ferrite-ui --features name-fonts,logo-builtin
+          $t font-tests cargo nextest run -p ferrite-ui --features name-fonts,logo-builtin
           # the update file's installer checks (UPD-20 - UPD-24)
           python3 -m unittest tools/test_ffw.py
           # the 948 KB Ferrite image limit (ferrite#523)
           python3 -m unittest discover -s tools/tests -p test_size_limit.py
       - name: Lints
         run: |
-          cargo clippy -q --all-targets -- -D warnings
-          cargo clippy -q --all-targets --features ferrite-app/bench,ferrite-radio/bench,ferrite-sim/bench -- -D warnings
-          cargo fw-clippy -q -- -D warnings
-          cargo fw-clippy -q --features tx -- -D warnings
-          cargo fw-clippy -q --features tx-bench -- -D warnings
-          cargo fw-clippy -q --features bench -- -D warnings
+          t=tools/ci-time.sh
+          $t clippy cargo clippy -q --all-targets -- -D warnings
+          $t clippy-bench cargo clippy -q --all-targets --features ferrite-app/bench,ferrite-radio/bench,ferrite-sim/bench -- -D warnings
+          $t fw-clippy cargo fw-clippy -q -- -D warnings
+          $t fw-clippy-tx cargo fw-clippy -q --features tx -- -D warnings
+          $t fw-clippy-tx-bench cargo fw-clippy -q --features tx-bench -- -D warnings
+          $t fw-clippy-bench cargo fw-clippy -q --features bench -- -D warnings
           python3 tools/thirdparty.py --check # the release's licence notices match what the image links
       - name: Sim UI tests
         run: |
-          python3 tools/uitest.py --sim auto -j "$(nproc)" --results target/ci-ui
-          python3 tools/uitest.py --sim auto --radio rt950xl -j "$(nproc)" --results target/ci-ui-xl # Ferrite XL's
+          # Both radios' at once, and more simulators than cores: the tests mostly wait on the radio's timers, so on 8
+          # cores the two took 208 s this way against about 590 s in turn (ferrite#895). Either one failing fails the step.
+          j=$(($(nproc) * 3 / 2))
+          tools/ci-time.sh ui-tests python3 tools/uitest.py --sim auto -j "$j" --results target/ci-ui > target/ci/ui.log 2>&1 &
+          std=$!
+          tools/ci-time.sh ui-tests-xl python3 tools/uitest.py --sim auto --radio rt950xl -j "$j" --results target/ci-ui-xl > target/ci/ui-xl.log 2>&1 & # Ferrite XL's
+          xl=$!
+          bad=0
+          wait $std || bad=1
+          wait $xl || bad=1
+          cat target/ci/ui.log target/ci/ui-xl.log
+          exit $bad
 
       # Every run, by hand too, keeps target/out as a download on the run's page: the update file, the reader image,
       # SHA256SUMS, their signatures and the build report.
@@ -81,19 +111,19 @@ jobs:
         env:
           FERRITE_OFFICIAL: ${{ github.event_name == 'release' && '1' || '' }}
         run: |
-          tools/mkbtf.sh tx
+          tools/ci-time.sh image tools/mkbtf.sh tx
           # the release's image must say so (the build report reads the same marker)
           if [ "$FERRITE_OFFICIAL" = 1 ] && grep -q "Unofficial" target/ferrite-tx.bin; then
             echo "not an official build: FERRITE_OFFICIAL didn't reach the firmware"; exit 1
           fi
           # UPD-37: Ferrite XL, the RT-950 Pro in 16 px text, its own update file (a format 2 file whose entry says
           # "ui": "xl"), released beside the standard one
-          tools/mkbtf.sh tx xl
+          tools/ci-time.sh image-xl tools/mkbtf.sh tx xl
           if [ "$FERRITE_OFFICIAL" = 1 ] && grep -q "Unofficial" target/ferrite-xl-tx.bin; then
             echo "not an official build: FERRITE_OFFICIAL didn't reach the XL firmware"; exit 1
           fi
-          tools/mkbtf.sh reader
-          tools/mkbtf.sh restorer # Back to stock without Ferrite running (BACKUP-13)
+          tools/ci-time.sh image-reader tools/mkbtf.sh reader
+          tools/ci-time.sh image-restorer tools/mkbtf.sh restorer # Back to stock without Ferrite running (BACKUP-13)
           # The release tag without a leading v (v0.9 -> ferrite-0.9.btf); a run by hand uses the commit.
           tag="${{ github.event.release.tag_name }}"
           ver="${tag#v}"
@@ -136,7 +166,7 @@ jobs:
           # Each signature checked against the public key in the repo (the one Console carries): a wrong secret fails here.
           for f in *.btf SHA256SUMS; do minisign -Vqm "$f" -p ../../minisign.pub; done
           echo "signed: $(ls *.ffw *.minisig | tr '\n' ' ')"
-      # Only reads what the steps above made (the tests' logs and coverage, the UI results, the image and its
+      # Only reads what the steps above made (the tests' logs, coverage if asked for, the UI results, the image and its
       # signature): nothing is built or run again.
       - name: Build report
         run: |
@@ -146,11 +176,15 @@ jobs:
           xlsig=$(ls target/out/ferrite-xl-*.ffw 2>/dev/null | head -1)
           # the standard and XL builds side by side (ferrite#674); the RM-08 (--rm08) stays out until it ships
           python3 tools/buildreport.py tx --no-build --ui "$ui" --xl-ui "$xlui" ${sig:+--sig "$sig"} ${xlsig:+--xl-sig "$xlsig"} \
-            --from-logs target/ci/host-tests.log target/ci/driver-tests.log
+            --from-logs target/ci/host-tests.log target/ci/driver-tests.log $([ -n "$COVERAGE" ] || echo --no-coverage)
           # Only the tx build ships, so the report drops the build from its name.
           cp target/build-report-tx.html target/out/build-report.html
           cp target/build-report-tx.json target/out/build-report.json
           cp THIRD-PARTY-LICENSES.md target/out/
+          cp target/ci/step-times.txt target/out/ # the run's download only, never on the release
+      - name: Where the time went
+        if: always()
+        run: cat target/ci/step-times.txt || true
       - uses: https://code.forgejo.org/forgejo/upload-artifact@v4
         with:
           name: ferrite-images.zip # the download is a zip; Forgejo names the file after this

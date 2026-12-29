@@ -171,8 +171,9 @@ fn slot_draws_the_large_card_first_and_once() {
         // (landscape: a row's recording takes more of the band buffer at 320 px a row, so its bands are a row
         // shorter: a few more address windows, 11 bytes each, in some 120 KB; the RM-08's half-size bands, three
         // rows each, make it a few dozen windows more: `model::SMALL_STACK`)
+        // (the RM-08's two row meters, 20 segments each: about 40 windows more a row)
         // (Ferrite XL's 16 px text: more, shorter runs, about a hundred bytes more)
-        let slack = if ferrite_ui::panel::W > ferrite_ui::panel::H { 500 } else if ferrite_ui::fonts::LARGE { 250 } else { 100 };
+        let slack = if ferrite_ui::panel::W > ferrite_ui::panel::H { 1_000 } else if ferrite_ui::fonts::LARGE { 250 } else { 100 };
         assert!(pn.bytes() <= po.bytes() + slack, "no more bytes: {} vs {}", pn.bytes(), po.bytes());
     }
 }

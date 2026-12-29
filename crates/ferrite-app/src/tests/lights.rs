@@ -231,6 +231,51 @@ fn aprs_slot_never_wakes_the_screen() {
     assert!(!t.app.dark(), "voice on A wakes it");
 }
 
+/// DISP-15.10 (ferrite#902): a channel with a receive tone, another station on its frequency with another tone: each
+/// of its signals wakes the screen the first few times and for the first minute, then none does, though the slot
+/// shows it heard (its squelch stays open in the snapshot). The right tone still wakes it, and keys. The Radio
+/// task's count ([`ferrite_core::wakehush::Hush`]) is run here as it runs it.
+#[test]
+fn wrong_tone_stops_waking_the_screen() {
+    let mut t = T::new();
+    t.app.set.backlight = 3; // 15 s
+    let mut hush = ferrite_core::wakehush::Hush::new();
+    let (f, tone) = (14_652_000, 1000);
+    // 16 s quiet, then one 3 s signal, a snapshot every 100 ms; whether it woke the screen
+    let mut now = 0u32;
+    let mut signal = |t: &mut T, now: &mut u32, toned: bool| -> bool {
+        t.wait(16_000);
+        *now += 16_000;
+        assert!(t.app.dark());
+        let mut woke = false;
+        for k in 0..30 {
+            let heard = toned && k >= 2; // the chip hears a tone some 200 ms in
+            let s = &mut t.live.slots[0];
+            (s.squelch_open, s.carrier) = (true, true);
+            let h = hush.tick(*now, f, tone, true, heard);
+            t.live.hushed = h as u8;
+            t.wait(100);
+            *now += 100;
+            woke |= !t.app.dark();
+        }
+        let s = &mut t.live.slots[0];
+        (s.squelch_open, s.carrier) = (false, false);
+        t.live.hushed = hush.tick(*now, f, tone, false, false) as u8;
+        woke
+    };
+    for k in 0..4 {
+        assert!(signal(&mut t, &mut now, false), "wrong tone {k}: within the first minute it wakes the screen");
+    }
+    assert!(!signal(&mut t, &mut now, false), "past the first few and the minute: it doesn't");
+    assert!(!signal(&mut t, &mut now, false), "nor the next");
+    assert!(signal(&mut t, &mut now, true), "the right tone wakes it");
+    assert!(signal(&mut t, &mut now, false), "and starts the count afresh");
+    // keys still wake it
+    t.wait(16_000);
+    t.tap(Key::Up);
+    assert!(!t.app.dark());
+}
+
 /// DISP-15.6, PWR-17: with keys only waking the screen, a slot receiving still holds auto power off off.
 #[test]
 fn auto_off_counts_receive_whatever_wakes() {

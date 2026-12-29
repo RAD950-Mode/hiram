@@ -58,6 +58,9 @@ pub enum Action {
     Wake,
 }
 
+/// The receivers never sleep (the RM-08: no Battery Save, no Low Power Mode). A constant, so the cycle folds away.
+const NEVER: bool = crate::model::NO_LPM;
+
 #[derive(Clone, Copy, Debug)]
 pub struct RxSleep {
     level: Level,
@@ -100,7 +103,7 @@ impl RxSleep {
     }
 
     pub fn asleep(&self) -> bool {
-        self.asleep
+        !NEVER && self.asleep
     }
 
     /// A new level counts as activity (the user just changed it).
@@ -111,6 +114,9 @@ impl RxSleep {
 
     /// A key, the squelch opening, a retune: awake now and for the hold time.
     pub fn activity(&mut self, now: u64) -> Action {
+        if NEVER {
+            return Action::None;
+        }
         let was = self.asleep;
         self.asleep = false;
         let (hold, recent) = self.cycle.map_or((HOLD_MS, RECENT_MS), |c| (c.hold_ms as u64, c.recent_ms as u64));
@@ -124,6 +130,9 @@ impl RxSleep {
     /// squelch only counted as busy, which left a 300 ms on-phase after the close and the chip back in its cycle
     /// at once (the two-radio run's REG_30 reads).
     pub fn squelch(&mut self, now: u64, open: bool) -> Action {
+        if NEVER {
+            return Action::None;
+        }
         if open == self.sq {
             return Action::None;
         }
@@ -133,6 +142,9 @@ impl RxSleep {
 
     /// Call at least by [`RxSleep::deadline`]. `busy`: something needs the receiver on all the time.
     pub fn tick(&mut self, now: u64, busy: bool) -> Action {
+        if NEVER {
+            return Action::None;
+        }
         let Some((on, off)) = self.times() else {
             return self.wake_if_asleep();
         };
@@ -164,6 +176,9 @@ impl RxSleep {
     /// 10 s after the last activity and wake the Radio task every 1 ms (decision 163). A caller that stops ticking
     /// (HF mode) must not wait on it either; the crossband repeater ticks it busy (XB-13), which keeps it ahead.
     pub fn deadline(&self) -> Option<u64> {
+        if NEVER {
+            return None;
+        }
         self.times().map(|_| self.until)
     }
 }
@@ -216,10 +231,28 @@ mod tests {
         awake
     }
 
+    /// The RM-08 (on its supply, no Battery Save or Low Power Mode): whatever level or cycle is asked for, its receivers
+    /// never sleep and there is nothing to wake for.
+    #[test]
+    fn rm08_receivers_never_sleep() {
+        if !NEVER {
+            return;
+        }
+        let mut s = RxSleep::new(Level::L3, 0);
+        assert_eq!(s.set_cycle(Some(LOW_POWER), 0), Action::None);
+        for now in (0..5 * 60_000).step_by(10) {
+            assert_eq!((s.tick(now, false), s.asleep(), s.deadline()), (Action::None, false, None));
+        }
+        assert_eq!((s.squelch(300_000, true), s.set_level(Level::L1, 300_010)), (Action::None, Action::None));
+    }
+
     /// PWR-1, PWR-3: stock's timings: fully on for 10 s after activity, then the recent window's cycle, then the
     /// level's own cycle.
     #[test]
     fn stock_cycle_after_the_recent_window() {
+        if NEVER {
+            return; // the RM-08's receivers never sleep: `rm08_receivers_never_sleep`
+        }
         let mut s = RxSleep::new(Level::L3, 0);
         // 10 s hold: always on.
         assert_eq!(run(&mut s, 0, HOLD_MS, false), HOLD_MS);
@@ -236,6 +269,9 @@ mod tests {
     /// PWR-3, PWR-4: any key or squelch change wakes the receiver and holds it on; it never sleeps while busy.
     #[test]
     fn activity_and_busy_wake_it() {
+        if NEVER {
+            return; // the RM-08's receivers never sleep: `rm08_receivers_never_sleep`
+        }
         let mut s = RxSleep::new(Level::L1, 0);
         let t = HOLD_MS + RECENT_MS + 10;
         run(&mut s, HOLD_MS, t - HOLD_MS, false);
@@ -255,6 +291,9 @@ mod tests {
     /// PWR-1: Battery Save off keeps the receivers on.
     #[test]
     fn turning_it_off_wakes_the_receiver() {
+        if NEVER {
+            return; // the RM-08's receivers never sleep: `rm08_receivers_never_sleep`
+        }
         let mut s = RxSleep::new(Level::L2, 0);
         while !s.asleep() {
             s.tick(s.deadline().unwrap(), false);
@@ -269,6 +308,9 @@ mod tests {
     /// woke every 1 ms, starving the UI and the link). At level Off there is no deadline at all.
     #[test]
     fn busy_keeps_the_deadline_ahead() {
+        if NEVER {
+            return; // the RM-08's receivers never sleep: `rm08_receivers_never_sleep`
+        }
         for level in [Level::L1, Level::L2, Level::L3] {
             let mut s = RxSleep::new(level, 0);
             for now in (0..3 * HOLD_MS).step_by(10) {
@@ -285,6 +327,9 @@ mod tests {
     /// window, then level 3's 18 %; back to the level after.
     #[test]
     fn low_power_cycle_squeezes_sooner() {
+        if NEVER {
+            return; // the RM-08's receivers never sleep: `rm08_receivers_never_sleep`
+        }
         let mut s = RxSleep::new(Level::L1, 0);
         s.set_cycle(Some(LOW_POWER), 0);
         assert_eq!(run(&mut s, 0, 10_000, false), 10_000, "the hold");
@@ -306,6 +351,9 @@ mod tests {
     /// went straight back to its cycle when the squelch closed).
     #[test]
     fn squelch_close_holds_ten_seconds() {
+        if NEVER {
+            return; // the RM-08's receivers never sleep: `rm08_receivers_never_sleep`
+        }
         let mut s = RxSleep::new(Level::L1, 0);
         let t0 = HOLD_MS + RECENT_MS + 1_000;
         run(&mut s, 0, t0, false);
@@ -327,6 +375,9 @@ mod tests {
     /// Something busy (needing the receiver on throughout) wakes a sleeping receiver at once, mid off-phase.
     #[test]
     fn busy_wakes_a_sleeping_receiver() {
+        if NEVER {
+            return; // the RM-08's receivers never sleep: `rm08_receivers_never_sleep`
+        }
         let mut s = RxSleep::new(Level::L2, 0);
         assert_eq!(s.level(), Level::L2);
         run(&mut s, 0, HOLD_MS + RECENT_MS + 1_000, false);

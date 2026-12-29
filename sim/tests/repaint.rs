@@ -57,11 +57,11 @@ fn known(name: &str, m: &RepaintMiss) -> bool {
 }
 
 /// DISP-31: every screen the simulator can open: let it run (live values, countdowns, timers), then a few keys and
-/// the knob.
-#[test]
-fn every_screen_matches_a_fresh_repaint() {
+/// the knob. A radio of its own for each screen, so the screens are dealt out over [`PARTS`] tests: as one test it was
+/// the longest of the whole suite, still running alone after the rest had finished (ferrite#895).
+fn screens(part: usize) {
     let mut failures = Vec::new();
-    for (i, name) in jump_names().enumerate() {
+    for (i, name) in jump_names().enumerate().filter(|(i, _)| i % PARTS == part) {
         let mut r = Radio::new();
         r.sim.jump(i);
         r.sim.check_repaint(true);
@@ -191,20 +191,50 @@ fn walks(seeds: core::ops::RangeInclusive<u32>) {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-// Three walks a test, so the runner spreads them over its threads.
-#[test]
-fn random_walks_1_to_3() {
-    walks(1..=3);
+const PARTS: usize = 6;
+
+macro_rules! parts {
+    ($($test:ident => $part:literal,)*) => {
+        $(
+            /// DISP-31: this part of the screens, each against a fresh repaint.
+            #[test]
+            fn $test() {
+                screens($part);
+            }
+        )*
+        /// Every part has its test, so no screen is left out.
+        #[test]
+        fn every_part_has_a_test() {
+            assert!([$($part),*].into_iter().eq(0..PARTS));
+        }
+    };
 }
-#[test]
-fn random_walks_4_to_6() {
-    walks(4..=6);
+
+parts! {
+    every_screen_matches_a_fresh_repaint_0 => 0,
+    every_screen_matches_a_fresh_repaint_1 => 1,
+    every_screen_matches_a_fresh_repaint_2 => 2,
+    every_screen_matches_a_fresh_repaint_3 => 3,
+    every_screen_matches_a_fresh_repaint_4 => 4,
+    every_screen_matches_a_fresh_repaint_5 => 5,
 }
-#[test]
-fn random_walks_7_to_9() {
-    walks(7..=9);
+
+// One walk a test, so the runner spreads them over its threads.
+macro_rules! walk_tests {
+    ($($test:ident => $seed:literal,)*) => { $(#[test] fn $test() { walks($seed..=$seed); })* };
 }
-#[test]
-fn random_walks_10_to_12() {
-    walks(10..=12);
+
+walk_tests! {
+    random_walk_1 => 1,
+    random_walk_2 => 2,
+    random_walk_3 => 3,
+    random_walk_4 => 4,
+    random_walk_5 => 5,
+    random_walk_6 => 6,
+    random_walk_7 => 7,
+    random_walk_8 => 8,
+    random_walk_9 => 9,
+    random_walk_10 => 10,
+    random_walk_11 => 11,
+    random_walk_12 => 12,
 }

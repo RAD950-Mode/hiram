@@ -11,6 +11,12 @@ fn status(t: &mut T, row: u8) -> String {
     t.texts()
 }
 
+/// The page with the row of this name selected (the RM-08 has one row less).
+fn status_at(t: &mut T, name: &str) -> String {
+    let row = super::super::status::row_names().position(|n| n == name).unwrap_or_else(|| panic!("no {name} row"));
+    status(t, row as u8)
+}
+
 fn open() -> T {
     let mut t = T::ready();
     t.open(Dest::Status);
@@ -44,9 +50,31 @@ fn upper_rows() {
     has(&s, "A: 146.000, B: 446.000");
     t.app.paused_until = Some(t.app.now + 60_000);
     has(&status(&mut t, 0), "\u{b7} paused");
+    if ferrite_core::model::NO_LPM {
+        return; // the RM-08 has no Low Power Mode: `rm08_has_no_power_saving_row`
+    }
     t.app.set.lpm = 1; // On
     t.wait(100);
-    has(&status(&mut t, 8), "Low Power Mode");
+    has(&status_at(&mut t, "Battery Save"), "Low Power Mode");
+}
+
+/// SBAR-14 on the RM-08: no Battery Save and no Low Power Mode (PWR-24), so no row for either, whatever is stored.
+/// The page showed "Low Power Mode" with 0 7 7 2's stored setting, which does nothing there.
+#[test]
+fn rm08_has_no_power_saving_row() {
+    let mut t = open();
+    t.app.set.lpm = 2;
+    let saving = |n: &str| n == "Low Power Mode" || n == "Battery Save";
+    let on_page = super::super::status::row_names().any(saving);
+    assert_eq!(on_page, !ferrite_core::model::NO_LPM);
+    if ferrite_core::model::NO_LPM {
+        let s = status_at(&mut t, "Beacon");
+        assert!(!s.contains("Low Power Mode") && !s.contains("Battery Save"), "{s}");
+        // each row still opens its own setting: GPS follows Beacon now
+        status_at(&mut t, "GPS");
+        t.tap(Key::Menu);
+        assert_eq!(t.name(), "GPS position", "{:?}", t.screen());
+    }
 }
 
 /// GPS-26, BCR-27, SBAR-14: GPS off, asleep, waking; broadcast FM on its slot; the clock not set; the battery's
@@ -55,20 +83,20 @@ fn upper_rows() {
 fn lower_rows() {
     let mut t = open();
     t.dev.gps = ferrite_core::msg::GpsState::Off;
-    has(&status(&mut t, 9), "GPS Off");
+    has(&status_at(&mut t, "GPS"), "GPS Off");
     t.dev.gps = ferrite_core::msg::GpsState::Searching;
     t.dev.gps_phase = GpsPhase::Standby(42);
-    has(&status(&mut t, 9), "Sleep 42 s");
+    has(&status_at(&mut t, "GPS"), "Sleep 42 s");
     t.dev.gps_phase = GpsPhase::Waking;
-    has(&status(&mut t, 9), "Waking");
+    has(&status_at(&mut t, "GPS"), "Waking");
     t.app.set_vfo(0, ferrite_core::freq::mhz(100) + 50_000);
     t.wait(100);
-    has(&status(&mut t, 10), "WFM 100.5 on A");
+    has(&status_at(&mut t, "Broadcast"), "WFM 100.5 on A");
     t.dev.clock_min = None;
-    has(&status(&mut t, 11), "Not set");
+    has(&status_at(&mut t, "Clock"), "Not set");
     t.dev.battery_low = true;
     t.dev.battery_mv = if ferrite_core::model::FIXED_SUPPLY { 11_400 } else { t.dev.battery_mv }; // the RM-08: 11.4 V
-    let s = status(&mut t, 19);
+    let s = status_at(&mut t, "Mailbox");
     if ferrite_core::model::FIXED_SUPPLY {
         // the RM-08: the supply's volts and where they turn amber and red
         has(&s, "Supply 11.4 V");
@@ -84,20 +112,20 @@ fn lower_rows() {
     assert!(t.px(20, 300, ferrite_ui::gfx::AMBER) > 0, "a low battery in amber");
     t.dev.battery_cutoff = true;
     t.dev.battery_mv = if ferrite_core::model::FIXED_SUPPLY { 10_400 } else { t.dev.battery_mv }; // under 10.6 V
-    status(&mut t, 19);
+    status_at(&mut t, "Mailbox");
     assert!(t.px(20, 300, ferrite_ui::gfx::RED) > 0, "at the cut-off in red");
     if ferrite_core::model::FIXED_SUPPLY {
         // above the supply sense's range (PA1 at full scale): no number
         t.dev.battery_mv = ferrite_core::model::SUPPLY_ABOVE;
-        has(&status(&mut t, 19), "Supply OK (above 12.3 V)");
+        has(&status_at(&mut t, "Mailbox"), "Supply OK (above 12.3 V)");
     }
     // Weather alerts: US with SAME on; then off; then outside the US and Canada.
     t.app.set.same = true;
-    has(&status(&mut t, 18), "Weather alerts On");
+    has(&status_at(&mut t, "Weather alerts"), "Weather alerts On");
     t.app.set.same = false;
-    has(&status(&mut t, 18), "Weather alerts Off");
+    has(&status_at(&mut t, "Weather alerts"), "Weather alerts Off");
     t.app.set_region(Some(ferrite_core::txplan::Region::Europe), false);
-    has(&status(&mut t, 18), "Not in region");
+    has(&status_at(&mut t, "Weather alerts"), "Not in region");
 }
 
 /// HF-6, SBAR-18: in HF mode scan, watch, jobs, beacon and weather alerts say they are paused; Broadcast says HF
@@ -110,8 +138,8 @@ fn hf_mode_pauses() {
     t.wait(100);
     let s = status(&mut t, 0);
     assert!(s.matches("Paused: HF mode").count() >= 4, "{s}");
-    has(&status(&mut t, 10), "HF mode");
-    has(&status(&mut t, 18), "Paused: HF mode");
+    has(&status_at(&mut t, "Broadcast"), "HF mode");
+    has(&status_at(&mut t, "Weather alerts"), "Paused: HF mode");
 }
 
 /// SBAR-14: the Beacon row names the beacon's mode as 0 5 6 1 does: Off, Manual, Every N min, Smart (it read
@@ -119,12 +147,10 @@ fn hf_mode_pauses() {
 #[test]
 fn beacon_row_follows_the_mode() {
     let mut t = open();
-    let rows: std::vec::Vec<&str> = super::super::status::row_names().collect();
-    let row = rows.iter().position(|n| *n == "Beacon").expect("a Beacon row") as u8;
     for (mode, want) in [(0u8, "Off"), (1, "Manual"), (5, "Every 10 min"), (crate::aprs::SMART as u8, "Smart")] {
         let c = crate::aprs::AprsCfg { beacon: mode, ..*t.app.aprs_cfg() };
         t.app.set_aprs(c);
-        let s = status(&mut t, row);
+        let s = status_at(&mut t, "Beacon");
         has(&s, want);
     }
 }

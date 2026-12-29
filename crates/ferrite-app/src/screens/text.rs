@@ -243,7 +243,7 @@ const LEGENDS: &str = concat!(
 /// [`legend`]'s layouts for setup's owner lines and for Compose.
 pub(crate) const OWNER_KEYS: u8 = 8;
 pub(crate) const MESSAGE_KEYS: u8 = 9;
-pub(crate) const MODES: [&str; 4] = ["ABC", "abc", "123", "Sym"];
+pub(crate) const MODES: [&str; 4] = ["ABC", "abc", "123", "SYM"];
 /// A key tapped again within this steps through its letters.
 pub(crate) const TAP_MS: u32 = 1000;
 
@@ -432,7 +432,8 @@ impl Text {
         if self.to.kind() == Kind::Digits {
             return HintList::new(&[ok, back]);
         }
-        HintList::new(&[("#", MODES[self.next_mode() as usize]), ok, back])
+        // the mode in use, as compose names it (TEXT-10)
+        HintList::new(&[("#", MODES[self.mode as usize % 4]), ok, back])
     }
 }
 

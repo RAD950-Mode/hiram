@@ -59,7 +59,8 @@ fn settings() -> Settings {
     s.owner[1].set(b"+1 555 0100 ext 1234");
     s.owner[2].set(b"upgrade.tester@rust.");
     s.email_more.set(b"ferrite.example.org.");
-    s.boot_card = true;
+    s.boot_card = 1; //@ pub boot_card: u8
+    //~ s.boot_card = true; //@ pub boot_card: bool
     s.pon = 2;
     s.pon_text.set(b"Upgraded and OK!");
     s.extend_tx = true;
@@ -188,7 +189,8 @@ fn settings() -> Settings {
     s.local = 2;
     s.sat_min_el = 4;
     s.decode_log = true;
-    s.tracker = true;
+    s.tracker = 1; //@ pub tracker: u8
+    //~ s.tracker = true; //@ pub tracker: bool
     s.kiss_via = 1;
     s.resume_tool = 2;
     s.theme_color = 3;
@@ -207,6 +209,7 @@ fn settings() -> Settings {
     s.permit_vol = 8;
     s.rx_gate = false;
     s.msg_card = false;
+    s.picture_time = 1;
     s
 }
 
@@ -428,7 +431,7 @@ pub fn fill() -> SimFlash {
     c.retries = 2; //@ pub retries: u8
     c.sb_preset = 3; //@ pub sb_preset
     c.sb = [6, 20, 90, 6, 30, 25, 15]; //@ pub sb: \[
-    assert!(s.request(Op::AprsCfg(c)));
+    assert!(s.set_aprs_cfg(&c));
     for i in 0..ferrite_app::words::QUICK {
         assert!(s.request(Op::Quick(i as u8, Some(quick(i)))));
     }

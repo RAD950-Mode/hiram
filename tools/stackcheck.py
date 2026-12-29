@@ -93,6 +93,11 @@ NOT_UNDER = {"6canvas5fresh": BANDS[:2], **{b: BANDS for b in BANDS[:3]}, "3App1
              # sink (decoders.rs `SstvOut`) only reports SSTV's events: APRS's handlers never run under its push.
              "9push_sstv": ("11frame_found", "10fx25_found", "10miss_found")}
 
+# Recursion that does happen, once: a recording's `replay` sends a region inside it to the panel through `band_rec`,
+# whose bands `replay` that region's own drawing (canvas.rs), so two are on the stack with a band buffer between them.
+# The inner one never sends bands. Any other recursion isn't followed a second time.
+TWICE = ("6canvas6replay",)
+
 HDR = re.compile(r"^([0-9a-f]+) <(.+)>:$")
 
 
@@ -145,19 +150,67 @@ def functions(elf):
             sys.exit(f"stackcheck: {picked}'s functions are here but {picker} isn't: the deepest paths would miss them")
         for f in by:
             f["calls"] |= to
+    loops(funcs)
     return funcs
 
 
+def loops(funcs):
+    """Gives each function its `loop`: the functions it calls that call it back, itself among them (empty: none)."""
+    order, seen = [], set()
+    for root in funcs:  # each function after those it calls (a loop's in some order)
+        todo = [(root, False)]
+        while todo:
+            a, done = todo.pop()
+            if done:
+                order.append(a)
+            elif a not in seen:
+                seen.add(a)
+                todo.append((a, True))
+                todo.extend((t, False) for t in funcs[a]["calls"])
+    callers = {a: [] for a in funcs}
+    for a, f in funcs.items():
+        for t in f["calls"]:
+            callers[t].append(a)
+    left = set(funcs)
+    for root in reversed(order):  # what still reaches the last one calls it back
+        loop, todo = set(), [root]
+        while todo:
+            a = todo.pop()
+            if a in left:
+                left.discard(a)
+                loop.add(a)
+                todo.extend(callers[a])
+        for a in loop:
+            funcs[a]["loop"] = frozenset(loop) if len(loop) > 1 else frozenset()
+
+
+def cut(funcs, a, onpath):
+    """Recursion not followed again: `a` is on the path as often as it can be."""
+    n = onpath.get(a, 0)
+    return n > 1 or n == 1 and not any(t in funcs[a]["name"] for t in TWICE)
+
+
+def entered(funcs, a, onpath):
+    """What the depth below `a` depends on beside `a`: its loop's functions on the path, and how often."""
+    return frozenset((t, onpath[t]) for t in funcs[a]["loop"] if onpath.get(t))
+
+
 def deepest(funcs, root, skip=(), not_under=None):
-    """The deepest path from `root`, leaving out `skip`; `not_under`: names left out below a function named so."""
-    memo, onpath = {}, set()
+    """The deepest path from `root`, leaving out `skip`; `not_under`: names left out below a function named so.
+
+    A result is kept with the functions of its own loop already on the path: recursion isn't followed again (but
+    `TWICE`), so in a loop the depth below a function depends on where the loop was entered. Kept by function alone,
+    a result cut short in a loop was used for every path, and the answer changed by 2 KB with the order the calls
+    were listed in (Dec 28, 2026). The loops are 2 to 4 functions."""
+    memo, onpath = {}, {}
 
     def go(a, under):
-        if (a, under) in memo:
-            return memo[(a, under)]
-        if a in onpath:  # recursion: not followed again
+        if cut(funcs, a, onpath):
             return 0, []
-        onpath.add(a)
+        key = (a, under, entered(funcs, a, onpath))
+        if key in memo:
+            return memo[key]
+        onpath[a] = onpath.get(a, 0) + 1
         for k, v in (not_under or {}).items():
             if k in funcs[a]["name"]:
                 under = under | frozenset(v)
@@ -168,33 +221,34 @@ def deepest(funcs, root, skip=(), not_under=None):
             d = go(t, under)
             if d[0] > best[0]:
                 best = d
-        onpath.discard(a)
-        memo[(a, under)] = (funcs[a]["frame"] + best[0], [a] + best[1])
-        return memo[(a, under)]
+        onpath[a] -= 1
+        memo[key] = (funcs[a]["frame"] + best[0], [a] + best[1])
+        return memo[key]
 
     return go(root, frozenset())
 
 
 def deepest_to(funcs, root, target):
     """The deepest path from `root` to `target` (both frames in), or None when it doesn't reach it."""
-    memo, onpath = {}, set()
+    memo, onpath = {}, {}
 
     def go(a):
         if a == target:
             return funcs[a]["frame"], [a]
-        if a in memo:
-            return memo[a]
-        if a in onpath:
+        if cut(funcs, a, onpath):
             return None
-        onpath.add(a)
+        key = (a, entered(funcs, a, onpath))  # as `deepest`'s
+        if key in memo:
+            return memo[key]
+        onpath[a] = onpath.get(a, 0) + 1
         best = None
         for t in funcs[a]["calls"]:
             d = go(t)
             if d and (best is None or d[0] > best[0]):
                 best = d
-        onpath.discard(a)
-        memo[a] = (funcs[a]["frame"] + best[0], [a] + best[1]) if best else None
-        return memo[a]
+        onpath[a] -= 1
+        memo[key] = (funcs[a]["frame"] + best[0], [a] + best[1]) if best else None
+        return memo[key]
 
     return go(root)
 

@@ -148,6 +148,7 @@ pub(super) fn render(this: Setup, app: &mut App, lcd: &mut impl Panel, cx: &Cx<i
                 choice(lcd, LOOK_THEME_Y, 23, b"Theme", THEMES.at(theme as usize % THEMES.len()).as_bytes(), row == 1);
             }
         }
+        Ask::BatterySave if crate::NO_BSAVE => {}
         Ask::BatterySave => {
             let b = app.bsave;
             for (i, (name, on, _)) in SAVE.iter().enumerate() {

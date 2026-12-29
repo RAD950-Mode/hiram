@@ -89,7 +89,7 @@ pub(crate) fn receiving_drawn(fb: &FrameBuffer) {
     assert!(count_px(fb, y, y + M_PILL.2, |c| c == GREEN) > 300, "the RX pill green");
 }
 
-/// HOME-7 on the mobile face: a reading redraws A's RX pill only; a new frequency A's row only; a still screen draws
+/// HOME-7 on the mobile face: a reading redraws A's RX pill and its meter's changed segments only; a new frequency A's row only; a still screen draws
 /// nothing.
 #[test]
 fn redraws_only_what_changed() {
@@ -119,11 +119,16 @@ fn redraws_only_what_changed() {
     assert_eq!(lcd.2, 0, "nothing changed, nothing drawn");
     t.live.slots[0].rssi = -90;
     t.app.render(&mut lcd, &t.live, &dev, &store());
-    // the RM-08's mobile face: the reading is on A's RX pill, its own box; a new frequency redraws A's row
-        use crate::screens::home::layout_home::land::{m_row, M_PILL, M_ROW};
+    // the RM-08's mobile face: the reading is on A's RX pill and its meter (the segments that changed), each its own
+    // box; a new frequency redraws A's row
+        use crate::screens::home::layout_home::land::{m_row, M_METER, M_PILL, M_ROW};
         let y = m_row(0);
-        assert!(lcd.2 > 0 && lcd.2 <= ((ferrite_ui::panel::W - 8 - M_PILL.0) * M_PILL.2) as u64, "the pill only: {} px", lcd.2);
-        assert!(lcd.1.iter().all(|r| r.1 >= y + M_PILL.1 && r.3 < y + M_PILL.1 + M_PILL.2 && r.0 >= M_PILL.0), "the pill: {:?}", lcd.1);
+        let pill = |r: &(i32, i32, i32, i32)| r.1 >= y + M_PILL.1 && r.3 < y + M_PILL.1 + M_PILL.2 && r.0 >= M_PILL.0;
+        let meter = |r: &(i32, i32, i32, i32)| r.1 >= y + M_METER.1 && r.3 < y + M_METER.1 + 8 && r.0 >= M_METER.0 && r.2 < M_METER.0 + ferrite_ui::widgets::METER_W;
+        assert!(lcd.1.iter().any(pill) && lcd.1.iter().any(meter), "both follow the reading: {:?}", lcd.1);
+        assert!(lcd.1.iter().all(|r| pill(r) || meter(r)), "the pill and the meter only: {:?}", lcd.1);
+        // -100 to -90 dBm: 3 segments, not the whole meter
+        assert!(lcd.2 <= ((ferrite_ui::panel::W - 8 - M_PILL.0) * M_PILL.2 + 3 * 8 * 8) as u64, "{} px", lcd.2);
         lcd.1.clear();
         lcd.2 = 0;
         t.tap(Key::Up);

@@ -3221,7 +3221,7 @@ fn speaker_mic_gain_is_its_own_setting() {
     got.load(&mut SliceSource(&v.0));
     assert_eq!((got.mic_gain, got.spk_gain), (7, 12));
     let mut old = crate::settings::Settings::DEFAULT;
-    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::SPK_GAIN_BYTES - crate::persist::BYTES_0915 - crate::persist::BYTES_0917]));
+    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::SPK_GAIN_BYTES - crate::persist::BYTES_0915 - crate::persist::BYTES_0917 - crate::persist::BYTES_0920]));
     assert_eq!((old.mic_gain, old.spk_gain, old.deemph), (7, 9, t.app.set.deemph), "before 0 8 3 2: 9, the rest in place");
     let mut bad = crate::settings::Settings { spk_gain: 0, ..crate::settings::Settings::DEFAULT };
     bad.sanitize();

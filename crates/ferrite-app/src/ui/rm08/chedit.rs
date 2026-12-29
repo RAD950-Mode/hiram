@@ -48,7 +48,7 @@ pub(super) fn render(this: ChEdit, app: &mut App, lcd: &mut impl Panel, cx: &Cx<
         field_box(lcd, 7, 46 + w::TOP_DY, if LARGE { W - 14 } else if const { W > H } { SIDE_X - 14 } else { W - 14 }, if LARGE { 22 } else { 20 }, b"Name", ch.name(), cell == NAME, false);
     }
     // Regions: the grid takes 1-12, so the frequency uses R_SUB.
-    // VFO-18.2: on the airband with the 8.33 kHz step, the channel name (VFO-18.3: unless 0 7 3 4 says frequency)
+    // VFO-18.2: on the airband with the 8.33 kHz step, the channel name (VFO-18.3: unless 0 7 3 5 says frequency)
     let rx = app.label_step(ch.cfg.step, ch.rx);
     if app.dirty(R_SUB, Mix::new().h(&rx).h(&(cell == FREQ)).get()) {
         const FX: i32 = if LARGE { W - 8 } else if const { W > H } { SIDE_X - 8 } else { W - 8 };

@@ -72,7 +72,7 @@ pub static FONTS: [Option<&Font4>; 16] = [
     Some(&UI_16B),
     Some(&UI_18B),
     Some(&UI_20B),
-    Some(&UI_12B),
+    Some(&crate::fonts::ICON_LABEL),
     Some(&DIG_17),
     Some(&DIG_26),
     Some(&DIG_28),

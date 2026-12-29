@@ -1,4 +1,4 @@
-//! 0 7 3 5, the RM-08's drive view (UI-RULES rule 5's exception): home drawn for driving comes up by itself while
+//! 0 7 3 6, the RM-08's drive view (UI-RULES rule 5's exception): home drawn for driving comes up by itself while
 //! the GPS says the car moves and goes when it stops; Always and Never; home's keys unchanged; the RT-950 shows the
 //! item greyed and never draws it.
 
@@ -51,12 +51,12 @@ fn drive_view_comes_and_goes() {
     assert!(!t.app.drive_view(), "Never: not even moving");
 }
 
-/// HOME-20.3: the RM-08's 0 7 3 5 steps Auto, Always, Never; the RT-950 (no `drive-view`) has no such item.
+/// HOME-20.3: the RM-08's 0 7 3 6 steps Auto, Always, Never; the RT-950 (no `drive-view`) has no such item.
 #[test]
 fn drive_view_item() {
     let mut t = T::new();
     if !cfg!(feature = "drive-view") {
-        assert_eq!(crate::screens::groups::items(7, 3).len(), 4, "0 7 3 4 is the last");
+        assert_eq!(crate::screens::groups::items(7, 3).len(), 5, "0 7 3 5 is the last");
         return;
     }
     t.open(Dest::Sub(7, 3));
@@ -68,7 +68,7 @@ fn drive_view_item() {
     assert_eq!(t.app.set.drive(), crate::drive::NEVER);
     t.knob(1);
     assert_eq!(t.app.set.drive(), crate::drive::AUTO, "round and round");
-    assert!(crate::screens::groups::greyed(&t.app, &[7, 3, 5]).is_none());
+    assert!(crate::screens::groups::greyed(&t.app, &[7, 3, 6]).is_none());
 }
 
 /// A passenger's way out: front MENU and EXIT held together on home hide the drive view (the hint bar says how) until

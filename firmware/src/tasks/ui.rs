@@ -199,7 +199,10 @@ fn read_calibration(store: &store::Store, flash: bool, cal_ok: bool, mcu_ok: boo
     let mut b = [0xFFu8; READ_LEN];
     let read = flash && ferrite_store::Nor::read(&mut *store.nor(), ferrite_core::layout::CALIBRATION.start, &mut b).is_ok();
     let sq: &[u8; sqcal::READ_LEN] = b[..sqcal::READ_LEN].try_into().unwrap_or(&[0xFF; sqcal::READ_LEN]);
-    crate::chan::SQ_CAL.signal(if read { SqCal::parse(sq) } else { SqCal::DEFAULT });
+    // Not read: the Radio task keeps what it has (stock's defaults from power-on)
+    if read {
+        crate::chan::SQ_CAL.signal(crate::chan::SQ_CAL_KEPT.get_or_init(|| SqCal::parse(sq)));
+    }
     #[cfg(feature = "tx")]
     {
         use ferrite_core::txcal::{gate, Fault, TxCal};
@@ -252,11 +255,12 @@ fn read_calibration(store: &store::Store, flash: bool, cal_ok: bool, mcu_ok: boo
         }
         CAL_FAULT.store(u32::from_le_bytes([fault, at[0], at[1], at[2]]), Relaxed);
         CAL_VERDICT.store(cal_code(state), Relaxed);
-        crate::chan::TX_CAL.signal((tx.ok(), Gauge::parse(&b)));
+        let tx = ferrite_core::txcal::kept(tx, |c| crate::chan::TX_CAL_KEPT.get_or_init(|| c));
+        crate::chan::TX_CAL.signal((tx, if const { ferrite_core::model::FIXED_SUPPLY } { Gauge::defaults() } else { Gauge::parse(&b) }));
     }
     #[cfg(not(feature = "tx"))]
     let _ = (cal_ok, mcu_ok, cal_crc);
-    if read { Gauge::parse(&b) } else { Gauge::defaults() }
+    if read && !const { ferrite_core::model::FIXED_SUPPLY } { Gauge::parse(&b) } else { Gauge::defaults() }
 }
 
 /// DISP-27: the ST7789's wait after sleep out before drawing, and between sleep in and sleep out.
@@ -822,7 +826,7 @@ pub async fn task() {
                 let Some(b) = ring.get() else { break };
                 fed = true;
                 match ports.route(app, port, b, now_ms()) {
-                    ferrite_app::ports::To::Kiss => aprs.kiss_in(b), // KISS has this port (chapter 26)
+                    ferrite_app::ports::To::Kiss => aprs.kiss_in(app, b), // KISS has this port (chapter 26)
                     to => ports.feed(app, store, &dev, &live, to, b, now_ms()),
                 }
                 while let Some(w) = app.pop_write() {
@@ -858,7 +862,13 @@ pub async fn task() {
         let raw = crate::chan::BATTERY_RAW.load(Relaxed);
         // PWR-22: the percentage on this radio's gauge, averaged, held while keyed and after, slow to rise
         // (sampled every 2 s: PWR-26.15's once a second is enough; keyed always, for the hold).
-        let shown = if house || live.tx.keyed { battery.update(&gauge, raw, now_ms(), live.tx.keyed) } else { None };
+        let shown = if const { ferrite_core::model::FIXED_SUPPLY } {
+            (house && raw != 0).then(|| ferrite_core::battery::Shown { raw, ..Default::default() }) // no percentage: its volts, below
+        } else if house || live.tx.keyed {
+            battery.update(&gauge, raw, now_ms(), live.tx.keyed)
+        } else {
+            None
+        };
         if let Some(s) = shown {
             // SBAR-9.4: a fixed supply's reading held while keyed: the RM-08's sense drops under transmit current
             // (11.x V shown at 12.28 V on its input, Dec 17, 2026), the supply doesn't

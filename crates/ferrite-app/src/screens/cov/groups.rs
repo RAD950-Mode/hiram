@@ -43,6 +43,37 @@ fn rows_with_state() {
     assert_eq!(Screen::Group(Group { g: 4, sub: 2, row: 0 }).mockup(), None, "a third-level list has none");
 }
 
+/// MENU-12.2 (ferrite#907): More's rows say what is new under them: decodes and alerts on Decoders and alerts, messages on
+/// APRS. The log's 115 entries once showed on APRS, where nothing was new.
+#[test]
+fn new_counts_on_their_own_groups() {
+    let mut t = T::new();
+    let v = |t: &T, i| crate::screens::advanced::group_value(&t.app, 0, &t.dev, i).as_bytes().to_vec();
+    (t.app.log_unread, t.app.inbox, t.app.pages_unread) = (115, 0, 0);
+    assert_eq!((v(&t, 3), v(&t, 4)), (b"New".to_vec(), std::vec![]), "log entries only: nothing on APRS");
+    (t.app.log_unread, t.app.inbox, t.app.pages_unread) = (5, 2, 1);
+    assert_eq!((v(&t, 3), v(&t, 4)), (b"New".to_vec(), b"3 new".to_vec()), "the messages, as the envelope counts them");
+    t.app.log_unread = 0;
+    (t.app.inbox, t.app.pages_unread) = (0, 0);
+    assert_eq!((v(&t, 3), v(&t, 4)), (b"Off".to_vec(), std::vec![]), "all read");
+}
+
+/// DISP-18: the Colour row's help names colours that are in its list (it once offered Teal, Purple, Pink and White).
+#[test]
+fn colour_help_names_real_colours() {
+    let e = Group { g: 7, sub: 1, row: 1 }.items().get(1).unwrap();
+    assert_eq!(e.name(), "Colour");
+    let text = groups::Help::Note(e.help()).load();
+    let text = core::str::from_utf8(text.as_bytes()).unwrap();
+    let list = text.split(": ").nth(1).expect("the colours after the colon").trim_end_matches('.');
+    let (names, more) = list.split_once(" and ").unwrap();
+    let names: std::vec::Vec<_> = names.split(", ").map(|n| n.split(' ').next().unwrap()).collect();
+    for n in &names {
+        assert!(crate::settings::COLORS.iter().any(|c| c == *n), "{n} isn't a colour of 0 7 1 2");
+    }
+    assert_eq!((more, crate::settings::COLORS.iter().count()), ("six more", names.len() + 6));
+}
+
 /// CAL-5, CAL-6: the calibration state's names.
 #[test]
 fn calibration_names() {

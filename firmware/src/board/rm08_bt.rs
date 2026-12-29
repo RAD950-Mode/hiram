@@ -34,8 +34,7 @@ const PTT1: Pin = pin(GPIOC, 8);
 const PTT2: Pin = pin(GPIOC, 7);
 
 /// The module as last seen, for the screens and the terminal.
-static SEEN: Mutex<CriticalSectionRawMutex, RefCell<(Status, [Dev; DEVICES])>> =
-    Mutex::new(RefCell::new((Status::OFF, [Dev::EMPTY; DEVICES])));
+static SEEN: Mutex<CriticalSectionRawMutex, RefCell<super::link::Late<(Status, [Dev; DEVICES])>>> = Mutex::new(RefCell::new(super::link::Late::new()));
 
 /// A request from the terminal's `bt`, for the task's next turn.
 static ASK: embassy_sync::signal::Signal<CriticalSectionRawMutex, ferrite_core::rm08bt::Req> = embassy_sync::signal::Signal::new();
@@ -59,15 +58,21 @@ const PACE: BtPace = BtPace { burst: 160, gap_ms: 10 };
 /// Bytes sent per turn.
 const CHUNK: usize = 64;
 
+/// [`SEEN`], or the module off until the task's first turn.
+#[inline(never)]
+fn seen() -> (Status, [Dev; DEVICES]) {
+    SEEN.lock(|s| s.borrow_mut().as_mut().map_or((Status::OFF, [Dev::EMPTY; DEVICES]), |s| *s))
+}
+
 /// The module's state now.
 pub fn status() -> Status {
-    SEEN.lock(|s| s.borrow().0)
+    seen().0
 }
 
 /// The UI task's turn: the App gets the module's state and found devices; its request (MENU 0 3 9) and the gains
 /// go to this task.
 pub fn ui_turn(app: &mut ferrite_app::App) {
-    let (st, devs) = SEEN.lock(|s| *s.borrow());
+    let (st, devs) = seen();
     app.bt_update(st, &devs[..(st.found as usize).min(DEVICES)]);
     if let Some(r) = app.bt.ask.take() {
         ASK.signal(r);
@@ -133,6 +138,10 @@ pub async fn task() {
         }
         SEEN.lock(|s| {
             let mut s = s.borrow_mut();
+            if s.as_mut().is_none() {
+                s.put((Status::OFF, [Dev::EMPTY; DEVICES]));
+            }
+            let Some(s) = s.as_mut() else { return };
             s.0 = *bt.status();
             let d = bt.devices();
             s.1[..d.len()].copy_from_slice(d);
@@ -233,7 +242,7 @@ fn log(tag: &[u8], l: &[u8]) {
 pub fn answer(ask: ferrite_core::msg::Bt08Ask, i: u8) -> ferrite_core::msg::DebugAns {
     use ferrite_core::msg::{Bt08Ask, DebugAns};
     use ferrite_core::rm08bt::{refused, status_line};
-    let (st, devs) = SEEN.lock(|s| *s.borrow());
+    let (st, devs) = seen();
     let mut text = [0u8; 48];
     let (list, req) = match ask {
         Bt08Ask::Status => (false, None),

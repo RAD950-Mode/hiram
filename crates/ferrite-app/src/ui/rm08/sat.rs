@@ -239,28 +239,9 @@ pub(super) fn picker(app: &mut App, lcd: &mut impl Panel, sel: u8) {
     if !app.dirty(14, Mix::new().n(sel as u32).get()) {
         return;
     }
-    let (x, y, wd) = ((W - PICK_W) / 2, (H - 150) / 2 - 1, PICK_W);
-    let _box = w::over_screen(); // over the list or the pass
-    ferrite_ui::canvas::banded(lcd, x, y, wd, 150, BG, |lcd| {
-        lcd.fill_r(x, y, wd, 150, 6, SURFACE);
-        lcd.frame_r(x, y, wd, 150, 6, LINE);
-        lcd.text4_rows(x + 12, y + 20, b"Alarm before it rises", &BODY_B, TEXT, SURFACE, y + 4, y + 24);
-        for (i, &m) in LEADS.iter().enumerate() {
-            let ry = y + 28 + i as i32 * 23;
-            let on = i as u8 == sel;
-            let bg = if on { FOCUS } else { SURFACE };
-            lcd.fill(x + 6, ry, wd - 12, 21, bg);
-            if on {
-                lcd.fill(x + 6, ry, 3, 21, BLUE);
-            }
-            let mut t = Buf::<12>::new();
-            if m == 0 {
-                t.set(b"Off");
-            } else {
-                let _ = uwrite!(t, "{} min", m);
-            }
-            line(lcd, x + 16, ry + 15, t.as_bytes(), &BODY_B, if on { TEXT } else { SUB }, bg);
-        }
+    crate::screens::lists::pick_box(lcd, ((W - PICK_W) / 2, (H - 150) / 2 - 1, PICK_W), &BODY_B, b"Alarm before it rises", sel, LEADS.len(), &mut |i, t| match LEADS[i] {
+        0 => t.set(b"Off"),
+        m => _ = uwrite!(t, "{} min", m),
     });
 }
 
@@ -328,9 +309,7 @@ fn plot(app: &mut App, lcd: &mut impl Panel, p: &Pass, now: u32, g: (i32, i32, i
 
 #[inline(never)]
 pub(super) fn keyed(app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
-    let Some((p, sat, t, pr)) = app.sat_cur() else {
-        return pass_gone(app, lcd);
-    };
+    let Some((p, sat, t, pr)) = pass_shown(app, lcd) else { return };
     let now = app.sat_now().unwrap_or(0);
     let l = app.sat_data().look(p.sat, now).unwrap_or_default();
     let up = p.up(now);
@@ -341,9 +320,7 @@ pub(super) fn keyed(app: &mut App, lcd: &mut impl Panel, live: &LiveAll) {
 
 #[inline(never)]
 pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &LiveAll) {
-    let Some((p, sat, t, pr)) = app.sat_cur() else {
-        return pass_gone(app, lcd);
-    };
+    let Some((p, sat, t, pr)) = pass_shown(app, lcd) else { return };
     let now = app.sat_now().unwrap_or(0);
     let l = app.sat_data().look(p.sat, now).unwrap_or_default();
     let up = p.up(now);
@@ -381,9 +358,16 @@ pub(super) fn pass_page(app: &mut App, lcd: &mut impl Panel, _s: SatScr, live: &
     if !app.sat.by_gps {
         lines[3].set(b"time \xc2\xb11 min"); // SAT-5
     }
+    // SAT-14.5: a picture coming in takes the third line, in green
+    let mut b = Buf::<24>::new();
+    let rx = rx_text(app, &mut b);
+    if rx {
+        lines[2] = b;
+        lines[3] = Buf::new();
+    }
     if app.dirty(2, Mix::new().b(head).n(secs).b(lines[0].as_bytes()).b(lines[1].as_bytes()).b(lines[2].as_bytes()).b(lines[3].as_bytes()).get()) {
         if LARGE {
-            pass_column_large(lcd, head, secs, c, &lines, up);
+            pass_column_large(lcd, head, secs, c, &lines, up, rx);
         } else {
             ferrite_ui::canvas::banded(lcd, W - 112, 24, 112, 122, BG, |lcd| {
                 line(lcd, W - 108, 38, head, &BODY, SUB, BG);
@@ -511,7 +495,7 @@ const TL_X: i32 = W - 146;
 /// plot and it (the transponder, duplex, uplink power, the elements' age) is left out: the satellite's options
 /// (hold Push) show them.
 #[inline(always)]
-fn pass_column_large(lcd: &mut impl Panel, head: &[u8], secs: u32, c: u16, lines: &[Buf<24>; 4], up: bool) {
+fn pass_column_large(lcd: &mut impl Panel, head: &[u8], secs: u32, c: u16, lines: &[Buf<24>; 4], up: bool, rx: bool) {
     const X: i32 = W - 176;
     ferrite_ui::canvas::banded(lcd, X - 4, 24, W - X + 4, 122, BG, |lcd| {
         line(lcd, X, 40, head, &BODY, SUB, BG);
@@ -520,7 +504,7 @@ fn pass_column_large(lcd: &mut impl Panel, head: &[u8], secs: u32, c: u16, lines
         }
         let warn = !lines[3].is_empty();
         for i in 0..3 {
-            let (b, col) = if i == 2 && warn { (&lines[3], AMBER) } else { (&lines[i], if up && i < 2 { TEXT } else { SUB }) };
+            let (b, col) = if i == 2 && warn { (&lines[3], AMBER) } else { (&lines[i], if i == 2 && rx { GREEN } else if up && i < 2 { TEXT } else { SUB }) };
             line(lcd, X, 95 + i as i32 * BODY_STEP, w::fit(b.as_bytes(), &BODY, W - 6 - X), &BODY, col, BG);
         }
     });
@@ -598,13 +582,6 @@ fn short_timeline(app: &mut App, lcd: &mut impl Panel, p: &Pass, now: u32) {
             line(lcd, X + wd, L.2, w::fit(nl.as_bytes(), &BODY, TW - wd), &BODY, c, BG);
         }
     });
-}
-
-#[inline(never)]
-fn pass_gone(app: &mut App, lcd: &mut impl Panel) {
-    if app.dirty(15, 1) {
-        app.empty(lcd, b"Pass gone", by_radio!(b"BACK for the list", rm08 = b"EXIT for the list"));
-    }
 }
 
 fn lcd_rule(app: &mut App, lcd: &mut impl Panel, y: i32) {
@@ -825,9 +802,7 @@ const PT_X: i32 = W - 146;
 
 #[inline(never)]
 pub(super) fn point(app: &mut App, lcd: &mut impl Panel, _s: SatScr, _live: &LiveAll) {
-    let Some((p, _, t, pr)) = app.sat_cur() else {
-        return pass_gone(app, lcd);
-    };
+    let Some((p, _, t, pr)) = pass_shown(app, lcd) else { return };
     let now = app.sat_now().unwrap_or(0);
     // before the rise: where it rises
     let at = if now < p.aos { p.aos } else { now };

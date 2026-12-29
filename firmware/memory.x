@@ -178,10 +178,15 @@ SECTIONS
     /* The tone hint (TSRCH-12, -13): the Radio task's step for it and the heard-tone decode, at most once a
      * receive tick, never from an interrupt. */
     *(.text.*8tonehint*);
+    /* DISP-15.10: the wrong tone's wake count, once a snapshot per slot, never from an interrupt. */
+    *(.text.*8wakehush*);
     /* The GPS task and its NMEA parser (thread mode, below every interrupt): the UART interrupt (fast) fills a ring,
      * and NMEA at 9600 bd is under 1 KB/s, far from what parsing from the slow flash can do. With it the power
      * manager (GPS-26 to GPS-33) and the GGA copy for the terminal's `gps` (TERM-30). */
     *(.text.*7ferrite5tasks3gps*);
+    /* RM-08: its Bluetooth module's task and AT driver (thread mode, 115200 baud at most) */
+    *(.text.*7ferrite5tasks4bt08*);
+    *(.text.*12ferrite_core6rm08bt*);
     *(.text.*12ferrite_core3gps*);
     /* satellite mode's prediction, geometry and tracks (chapter 28a): the UI task's, never per sample */
     *(.text.*12ferrite_core3sat*);
@@ -196,6 +201,8 @@ SECTIONS
     /* The SPI parts (decision 335): checked once at power-on, read when a screen or the terminal draws; and the SSB
      * patch streamed by the Radio task, once per switch to a sideband (HF-19). */
     *(.text.*12ferrite_core4part*);
+    /* The boot picture (BOOT-20): checked once at power-on. */
+    *(.text.*12ferrite_core7bootpic*);
     *(.text.*7ferrite5store9part_read*);
     /* SAFE-8.6: the store's work, run by the main loop between polls of the thread executor (the store's code
      * inlined into it), and the UI task's requests for it. */

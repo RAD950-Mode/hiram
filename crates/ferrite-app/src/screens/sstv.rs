@@ -204,6 +204,12 @@ impl Sstv {
                 None => l1.set(b"Nothing received yet"),
             }
         }
+        if matches!(app.screen, Screen::Sat(_)) {
+            // SAT-14.5: a pass's picture page: where to point first, then the line or the frequency
+            core::mem::swap(l2, l3);
+            *l2 = Buf::new();
+            return super::sat::track(app, l2);
+        }
         // SSTV-2.5: once # is pressed, the mode it picked (Auto: the VIS picks) and what the next press does
         match app.sstv.forced_vis() {
             None if !app.sstv.picked() => listening(l3),

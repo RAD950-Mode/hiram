@@ -73,7 +73,7 @@ fn power_on_shows_the_owner_card() {
     show_pin(&mut t, Pin::power_on());
     t.hides("IF FOUND"); // the callsign alone isn't a card
     crate::sample::owner_card(t.app.set);
-    t.app.set.boot_card = false; // shown whatever the boot screen is set to
+    t.app.set.boot_card = 0; // shown whatever the boot screen is set to
     show_pin(&mut t, Pin::power_on());
     t.shows("IF FOUND, PLEASE CONTACT");
     t.shows("VA7FER");

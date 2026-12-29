@@ -514,6 +514,9 @@ fn describe<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         kns(l, "frame ago dark locked", &[app.frames, app.now.wrapping_sub(app.drawn_at), app.dark() as u32, app.locked() as u32]);
         let _ = uwrite!(l, " active={}", letter(app.active) as char);
         keyed_remote_mode(app, cx.live, l);
+        if app.picture_up() {
+            l.push(b" picture=1"); // BOOT-20: the owner's picture is over the screen named above
+        }
         // PWR-24.4: leave, the SIDE1 + SIDE2 hold, thousandths.
         // LINK-19.8: the theme the screen is drawn in (0 7 1 1: 0 dark, 1 daylight, 2 night red, 3 cyberpunk, 4 Colour), so Live
         // View paints a `t` line's `-` (the screen's own background) and its own parts in the radio's colours
@@ -1296,6 +1299,10 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                         for (k, v) in ["name", "dist", "dir", "more"].into_iter().zip(&s.about) {
                             kq(l, k, v.as_bytes());
                         }
+                        // "Slot A or B?" up: the one marked
+                        if m.ask != 0 {
+                            l.push(if m.ask == 1 { b" ask=A" } else { b" ask=B" });
+                        }
                     }
                     None => kn(l, "position", 0),
                 }
@@ -1558,6 +1565,11 @@ fn sat_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::sat::SatScr, d
             if let Some(dc) = app.sat_decoder() {
                 l.push(if dc == ferrite_core::sat::Decoder::Sstv { b" dec=\"SSTV\"" } else { b" dec=\"APRS\"" });
             }
+        }
+        // SAT-14.5: the picture coming in
+        if let Some((mode, n, _)) = screens::sat::receiving(app) {
+            kq(l, "rx", mode.as_bytes());
+            kn(l, "rx_lines", n as u32);
         }
     }
 }

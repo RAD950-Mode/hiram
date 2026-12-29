@@ -19,6 +19,11 @@ enum Part {
     Done,
 }
 
+/// The quiet a transmitter sends before the header, µs: a transmitter's audio stage takes about 0.2 s after key-up to
+/// reach its level (measured on an RT-950 Pro), and a receiver's squelch time to open; tones sent meanwhile fade in
+/// and an automatic decoder can miss the header's start (ferrite#864).
+pub const HOLD_US: u32 = 300_000;
+
 pub struct Encoder {
     mode: &'static Mode,
     rate: u64,
@@ -37,6 +42,8 @@ pub struct Encoder {
     inc_per_hz: f32,
     n: u64,
     phase: u32,
+    /// Samples of quiet still to go before the header ([`Encoder::hold`]).
+    quiet: u32,
 }
 
 impl Encoder {
@@ -58,15 +65,22 @@ impl Encoder {
             inc_per_hz: 4_294_967_296.0 / rate as f32,
             n: 0,
             phase: 0,
+            quiet: 0,
         }
     }
 
-    /// How long the whole transmission is, in samples.
+    /// `us` of quiet first ([`HOLD_US`]): silence, the carrier alone.
+    pub fn hold(mut self, us: u32) -> Encoder {
+        self.quiet = (us as u64 * self.rate / 1_000_000) as u32;
+        self
+    }
+
+    /// How long the header and picture are, in samples (without [`Encoder::hold`]'s quiet).
     pub fn total_samples(&self) -> u64 {
         (crate::mode::VIS_US as u64 + self.mode.image_us() as u64) * self.rate / 1_000_000
     }
 
-    /// Samples sent so far.
+    /// Samples of the header and picture sent so far.
     pub fn sent(&self) -> u64 {
         self.n
     }
@@ -115,6 +129,10 @@ impl Encoder {
 
     /// The next sample, or None when the picture has gone.
     pub fn next(&mut self, pic: &mut impl Picture) -> Option<i16> {
+        if self.quiet > 0 {
+            self.quiet -= 1;
+            return Some(0);
+        }
         while self.t >= self.seg_end {
             if !self.advance() {
                 return None;

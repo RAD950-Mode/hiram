@@ -828,3 +828,40 @@ fn a_read_message_shows_no_card() {
     t.wait(300);
     assert_eq!(t.name(), "Message");
 }
+
+/// TEXT-10, TEXT-11.1 (ferrite#844): the hint bar names the typing mode the keys type in, as the "Typing:" line does
+/// ("# ABC" while they typed small letters, the next mode, was read as the mode chosen).
+#[test]
+fn compose_hints_name_the_mode_in_use() {
+    let mut t = T::new();
+    compose(&mut t, b"VE3KPW-9", b"");
+    for (mode, typed) in [("abc", "a"), ("ABC", "A"), ("123", "2")] {
+        t.tap(Key::Hash);
+        t.tap(Key::Digit(2));
+        t.wait(1500);
+        t.shows(&std::format!("Typing: {mode}"));
+        assert!(draft(&t).ends_with(typed), "{mode} typed {:?}", draft(&t));
+        assert!(t.app.screen.hints(&t.app).as_slice().contains(&("#", mode)), "typing {mode}: {:?}", t.app.screen.hints(&t.app).as_slice());
+    }
+    t.tap(Key::Hash);
+    t.shows("Typing: T9");
+    assert!(t.app.screen.hints(&t.app).as_slice().contains(&("#", "T9")));
+    t.tap(Key::Digit(4)); // a word in progress
+    assert!(t.app.screen.hints(&t.app).as_slice().contains(&("#", "T9")));
+}
+
+/// KEY-12, SETUP-12: a recipient takes capitals and digits, so # there goes between ABC and 123: "Typing: abc" was
+/// shown while capitals went in.
+#[test]
+fn recipient_mode_is_what_it_types() {
+    let mut t = T::new();
+    compose(&mut t, b"VE3KPW", b"");
+    t.tap(Key::Exit); // from the empty message to the recipient
+    for (mode, typed) in [("ABC", b'A'), ("123", b'2'), ("ABC", b'A')] {
+        t.shows(&std::format!("Typing: {mode}"));
+        t.tap(Key::Digit(2));
+        t.wait(1500);
+        assert_eq!(t.s.draft().to.as_bytes().last(), Some(&typed), "typing {mode}");
+        t.tap(Key::Hash);
+    }
+}

@@ -181,6 +181,7 @@ fn choices_are_what_the_knob_reaches() {
     use crate::screens::groups;
     for state in 0..3 {
         let mut r = Rig::main();
+        r.app.has_picture = true; // BOOT-20.2: the knob goes past Picture without one
         match state {
             1 => r.app.set_aprs_select(1),
             2 => {
@@ -230,6 +231,7 @@ fn choices_are_what_the_knob_reaches() {
             while r.app.pop_write().is_some() {}
             // as it was, for the next
             r = Rig::main();
+            r.app.has_picture = true;
             match state {
                 1 => r.app.set_aprs_select(1),
                 2 => {

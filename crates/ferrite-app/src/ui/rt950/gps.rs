@@ -199,7 +199,7 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
         });
     }
     if app.dirty(R_NOTE, 1) {
-        w::field(lcd, 8, 224, 278, 296, 291, b"Used: blue GPS, violet BeiDou", const { &w::st(&UI_12, DIM, BG, Align::Left) });
+        sat_key(lcd, 278, 296, 291, &UI_12);
     }
 }
 

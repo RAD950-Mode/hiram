@@ -567,8 +567,6 @@ pub enum Op {
     /// the event log, waypoints, trims); never calibration or the SSB patch. A store with records starts over as
     /// on a first boot, so setup seeds it again.
     Wipe,
-    /// The APRS settings changed (written back by the App: [`crate::App::aprs_cfg`]).
-    AprsCfg(AprsCfg),
     /// DTMF memory i (0-15): set, or cleared with None (its name goes with it).
     Dtmf(u8, Option<Dtmf>),
     /// DTMF memory i's name, up to 10 characters (DTMF-12); empty clears it.
@@ -714,6 +712,14 @@ pub trait Data {
     /// The beacon's state, for the APRS card (APRS-17, APRS-20).
     fn beacon(&self) -> Beacon {
         Beacon::default()
+    }
+    /// [`Data::beacon`] with the settings the caller keeps ([`Data::aprs_cfg`]).
+    fn beacon_of(&self, _cfg: &AprsCfg) -> Beacon {
+        self.beacon()
+    }
+    /// The APRS settings kept (0 5): the store's, saved a moment later.
+    fn set_aprs_cfg(&self, _cfg: &AprsCfg) -> bool {
+        false
     }
     /// APRS-59: the packets heard lately, every kind, in RAM (None: not kept here).
     fn traffic(&self) -> Option<&crate::aprs_traffic::Traffic> {
@@ -966,6 +972,11 @@ pub trait Data {
     /// SSTV-4: an erase or program inside the picture slots, queued as the store's own write (no update, unlike
     /// [`Data::data_write`]; false: no room, or no flash here).
     fn picture_write(&self, _w: DataWrite) -> bool {
+        false
+    }
+
+    /// BOOT-20.2: a boot picture for this screen is stored (its headers; [`ferrite_core::bootpic::stored`]).
+    fn boot_picture(&self) -> bool {
         false
     }
 

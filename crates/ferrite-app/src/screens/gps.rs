@@ -360,6 +360,20 @@ pub(crate) fn tile_names() -> impl Iterator<Item = &'static [u8]> {
 
 // ---- the satellites page (C17, GPS-18) ----
 
+/// GPS-18: what the filled marks' colours mean, a dot in each one's own colour before its name: a theme maps the
+/// colours, so naming them was wrong in most (ferrite#874). The line's rows are `y0..y1`.
+#[inline(never)]
+pub(crate) fn sat_key(lcd: &mut impl Panel, y0: i32, y1: i32, base: i32, f: &'static ferrite_ui::font4::Font4) {
+    let used = b"Used:";
+    ferrite_ui::widgets::field(lcd, 8, ferrite_ui::panel::W - 16, y0, y1, base, used, &ferrite_ui::widgets::st(f, DIM, BG, Align::Left));
+    let mut x = 8 + text4_width(used, f) + 8;
+    for (c, name) in [(BLUE, b"GPS".as_slice()), (VIOLET, b"BeiDou")] {
+        lcd.fill_r(x, base - 9, 9, 9, 4, c);
+        lcd.text4(x + 14, base, name, f, DIM, BG);
+        x += 14 + text4_width(name, f) + 14;
+    }
+}
+
 fn src_name(s: WpSrc) -> &'static [u8] {
     match s {
         WpSrc::Marked => b"Mark",

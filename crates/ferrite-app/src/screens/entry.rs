@@ -341,7 +341,7 @@ impl Entry {
         let f = self.freq()?;
         let step = step_at(app, f);
         // VFO-18.2: on the 8.33 kHz step, an airband channel name typed with three decimals (118.010) is its
-        // channel (118.00833); 118.020 isn't a name and waits. VFO-18.3: not while 0 7 3 4 shows frequencies
+        // channel (118.00833); 118.020 isn't a name and waits. VFO-18.3: not while 0 7 3 5 shows frequencies
         if step == 833 && decimals == 3 && !app.set.air_freq {
             if let Some(c) = ferrite_core::freq::channel_freq(f) {
                 return Some(c);

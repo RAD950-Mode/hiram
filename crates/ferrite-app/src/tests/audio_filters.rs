@@ -53,6 +53,6 @@ fn snd_16_noise_gate_setting() {
     back.load(&mut SliceSource(&v.0));
     assert!(!back.rx_gate, "kept");
     let mut old = crate::settings::Settings::DEFAULT;
-    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::BYTES_0915]));
+    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::BYTES_0915 - crate::persist::BYTES_0917 - crate::persist::BYTES_0920]));
     assert!(old.rx_gate, "an older record: On");
 }

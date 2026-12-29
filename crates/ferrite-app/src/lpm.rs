@@ -46,7 +46,7 @@ pub(crate) const BATT_UNKNOWN: u8 = 0xFF;
 impl App {
     /// PWR-24: in Low Power Mode now.
     pub fn low_power(&self) -> bool {
-        self.lpm & LPM_ON != 0
+        !const { ferrite_core::model::NO_LPM } && self.lpm & LPM_ON != 0
     }
 
     /// The battery % (PWR-22's gauge) each time the firmware reads it: Auto's input (PWR-24.3).
@@ -64,6 +64,9 @@ impl App {
     /// leaving by the keys is forgotten).
     pub(crate) fn set_lpm_mode(&mut self, m: u8) {
         self.set.lpm = m % crate::settings::LPM_MODES.len() as u8;
+        if const { ferrite_core::model::NO_LPM } {
+            return;
+        }
         self.lpm &= !LPM_HOLD;
         // PWR-24.3: choosing Auto decides from the battery now: in only below the level (from On at 32 % it
         // leaves; it doesn't wait for 80 %).
@@ -77,10 +80,6 @@ impl App {
     pub(crate) fn lpm_tick(&mut self) {
         let on = self.low_power();
         if const { ferrite_core::model::NO_LPM } {
-            // The RM-08 has none: never in (and out at once, should anything have put it there).
-            if on {
-                self.lpm_leave(false);
-            }
             return;
         }
         let (b, below) = (self.batt, self.set.lpm_below);
@@ -172,7 +171,7 @@ impl App {
 
     /// A side key let go: the hold is over.
     pub(crate) fn lpm_combo_up(&mut self, key: Key) {
-        if matches!(key, Key::Side(1) | Key::Side(2)) {
+        if !const { ferrite_core::model::NO_LPM } && matches!(key, Key::Side(1) | Key::Side(2)) {
             self.lpm &= !LPM_COMBO;
         }
     }
@@ -185,7 +184,7 @@ impl App {
 
     /// PWR-24.4: how far the SIDE1 + SIDE2 hold to leave has got, in thousandths (None: not held), for a fill bar.
     pub fn lpm_leave_progress(&self) -> Option<u16> {
-        (self.lpm & LPM_COMBO != 0).then(|| (self.now.wrapping_sub(self.lpm_at).min(LPM_COMBO_MS) * 1000 / LPM_COMBO_MS) as u16)
+        (self.low_power() && self.lpm & LPM_COMBO != 0).then(|| (self.now.wrapping_sub(self.lpm_at).min(LPM_COMBO_MS) * 1000 / LPM_COMBO_MS) as u16)
     }
 
     /// PWR-24.4: what the mode doesn't do (a scan, a mode screen) says so.

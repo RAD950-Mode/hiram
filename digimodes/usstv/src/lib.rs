@@ -18,4 +18,4 @@ pub mod tx;
 
 pub use mode::{Mode, MODES};
 pub use rx::{Decoder, Sink};
-pub use tx::{Encoder, Picture};
+pub use tx::{Encoder, Picture, HOLD_US};

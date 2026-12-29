@@ -60,12 +60,48 @@ fn drive_view_draws_home() {
     assert!(t.fb.rgb() == before, "home as it was before the box");
 }
 
+/// HOME-6.2, the mobile face's watch layout: both rows have the S-meter, green while the squelch is open; none with the
+/// level as a number (SQL-12.3) or on watch + activity (the last minute is there).
+#[test]
+fn watch_rows_have_a_meter() {
+    use crate::screens::home::layout_home::land::{m_row, M_METER};
+    let green = |t: &T, s: u8| {
+        let (x0, y0) = (M_METER.0, m_row(s) + M_METER.1);
+        (x0..x0 + ferrite_ui::widgets::METER_W).flat_map(|x| (y0..y0 + 8).map(move |y| (x, y))).filter(|&(x, y)| t.fb.at(x, y) == ferrite_ui::gfx::GREEN).count()
+    };
+    let mut t = T::ready();
+    t.app.set_layout(0);
+    for s in 0..2usize {
+        let f = t.app.shown_freq(s as u8, &t.live);
+        t.live.slots[s] = ferrite_core::msg::SlotLive { freq: f, squelch_open: true, carrier: true, rssi: -73, ..Default::default() };
+    }
+    t.wait(300);
+    // 17 segments of 8 x 8, their corners rounded
+    for s in 0..2 {
+        assert!(green(&t, s) > 17 * 56, "slot {s}: S9's bars: {}", green(&t, s));
+    }
+    t.live.slots[1].rssi = -127;
+    t.live.slots[1].squelch_open = false;
+    t.wait(3000);
+    assert_eq!(green(&t, 1), 0, "B's empty again once closed");
+    t.app.set.smeter_dbm = true;
+    t.wait(300);
+    assert_eq!(green(&t, 0), 0, "dBm: the number only");
+    t.app.set.smeter_dbm = false;
+    t.wait(300);
+    assert!(green(&t, 0) > 17 * 56, "bars again");
+    t.app.set_layout(2);
+    t.wait(300);
+    assert_eq!(green(&t, 0), 0, "watch + activity: none");
+}
+
 // ---- probes the shared cov tests ask of whichever UI this is (`ui::home::...`) ----
 
-/// Where the held peak's meter sits (cov/home.rs's peak tests): the single layout's under its settings (the mobile
-/// face has no bars: its reading is on the pill). Its left and top.
-pub(crate) fn meter_at(_layout: u8, _active: u8) -> (i32, i32) {
-    crate::screens::home::layout_home::land::SINGLE_METER
+/// Where the held peak's meter sits (cov/home.rs's peak tests): the single layout's under its settings, the mobile
+/// face's under the row's frequency. Its left and top.
+pub(crate) fn meter_at(layout: u8, active: u8) -> (i32, i32) {
+    use crate::screens::home::layout_home::land::{m_row, M_METER, SINGLE_METER};
+    if layout == 1 { SINGLE_METER } else { (M_METER.0, m_row(active) + M_METER.1) }
 }
 
 /// HOME-4.1 (cov/home.rs's scanning card): whether a compact card scanning shows its last hit (its row).

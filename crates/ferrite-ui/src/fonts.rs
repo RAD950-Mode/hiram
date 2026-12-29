@@ -131,7 +131,76 @@ mod pick {
 pub use pick::{BODY, BODY_B, MENU, TITLE};
 /// A letter or number inside an icon (an APRS symbol's overlay, the battery's percentage, SBAR-9.2): sized by the
 /// icon, so 12 px bold on every radio.
+#[cfg(not(all(target_os = "none", feature = "ui-rm08")))]
 pub use crate::assets::UI_12B as ICON_LABEL;
+#[cfg(all(target_os = "none", feature = "ui-rm08"))]
+pub use overlay::ICON_LABEL;
+
+/// UI_12B's 0-9, ? and A-Z, the only ones the RM-08's image draws: an APRS overlay is a digit or a capital
+/// (`Sym::overlay`, APRS 1.2), and the status bar shows volts, not a percentage. The whole font elsewhere, the RM-08's
+/// simulator too (built there only to check it).
+#[cfg(any(test, all(target_os = "none", feature = "ui-rm08")))]
+mod overlay {
+    use crate::assets::UI_12B;
+    use crate::font4::{Font4, Glyph4};
+    /// Its runs ([`Font4::codes`]).
+    const CODES: [u16; 6] = [0x30, 10, 0x3F, 1, 0x41, 26];
+    const N: usize = 37;
+    /// Its `i`th glyph in UI_12B, whose first run starts at a space.
+    const fn at(i: usize) -> &'static Glyph4 {
+        assert!(UI_12B.codes[0] == 0x20 && UI_12B.codes[1] >= 0x5F && !UI_12B.rle);
+        let c = if i < 10 { 0x30 + i } else if i == 10 { 0x3F } else { 0x41 + i - 11 };
+        &UI_12B.glyphs[c - 0x20]
+    }
+    const fn bytes(g: &Glyph4) -> usize {
+        g.pixels().div_ceil(2)
+    }
+    const LEN: usize = {
+        let (mut i, mut n) = (0, 0);
+        while i < N {
+            n += bytes(at(i));
+            i += 1;
+        }
+        n
+    };
+    const BUILT: ([Glyph4; N], [u8; LEN]) = {
+        let mut g = [const { Glyph4::new(0, 0, 0, 0, 0, 0) }; N];
+        let mut b = [0u8; LEN];
+        let (mut i, mut n) = (0, 0);
+        while i < N {
+            let s = at(i);
+            let (mut k, len) = (0, bytes(s));
+            while k < len {
+                b[n + k] = UI_12B.bits[s.off as usize + k];
+                k += 1;
+            }
+            g[i] = s.moved(n as u16);
+            n += len;
+            i += 1;
+        }
+        (g, b)
+    };
+    #[cfg_attr(target_os = "none", link_section = ".slow_rodata")]
+    static GLYPHS: [Glyph4; N] = BUILT.0;
+    #[cfg_attr(target_os = "none", link_section = ".slow_rodata")]
+    static BITS: [u8; LEN] = BUILT.1;
+    #[cfg_attr(target_os = "none", link_section = ".slow_rodata")]
+    static CODE: [u16; 6] = CODES;
+    pub static ICON_LABEL: Font4 = Font4 { line_h: UI_12B.line_h, ascent: UI_12B.ascent, rle: false, codes: &CODE, glyphs: &GLYPHS, bits: &BITS, spi: None };
+
+    /// APRS-3.3: every overlay character (and '?') is drawn as the whole font draws it.
+    #[cfg(test)]
+    #[test]
+    fn overlay_font_draws_as_the_whole_one() {
+        for c in (b'0'..=b'9').chain(*b"?").chain(b'A'..=b'Z') {
+            let (a, b) = (ICON_LABEL.glyph(c as u32).unwrap(), UI_12B.glyph(c as u32).unwrap());
+            assert_eq!((a.w(), a.h(), a.x(), a.y(), a.adv()), (b.w(), b.h(), b.x(), b.y(), b.adv()), "{}", c as char);
+            assert_eq!(ICON_LABEL.bits[a.off as usize..][..bytes(a)], UI_12B.bits[b.off as usize..][..bytes(b)], "{}", c as char);
+        }
+        assert_eq!((ICON_LABEL.glyphs.len(), ICON_LABEL.line_h, ICON_LABEL.ascent), (N, UI_12B.line_h, UI_12B.ascent));
+        assert!(!ICON_LABEL.has('a') && !ICON_LABEL.has('%'));
+    }
+}
 
 /// The UI this image is built with: "rt950", "rm08" or "rt950xl" (its goldens' directory, `just test <ui>`).
 pub const UI: &str = pick::UI;

@@ -454,6 +454,7 @@ impl Radio {
             let probing = self.hints[s as usize].probing();
             let matched = self.slots[s as usize].toned(open, &st);
             toned[n as usize] = !probing && self.tone_hold[n as usize].step(matched, open, dt); // SQL-18.8
+            self.toned_slots = self.toned_slots & !(1 << s) | (toned[n as usize] as u8) << s; // DISP-15.10
             let sl = &mut self.live.slots[s as usize];
             // SQL-12.4: home's and the watch's meters show the level while the squelch is open or the slot is
             // monitored, else empty (as stock); the squelch screen reads `rssi_raw`, the level as read (SQL-12.1).
@@ -617,6 +618,7 @@ impl Radio {
         // SQL-12.4: the slots read at all (the active one, the watched ones, any a chip is on): one listened to by
         // no chip keeps no reading, so its meter is emptied rather than frozen at its last level.
         let listened = self.listened_slots();
+        let mut hushed = 0;
         for (i, sl) in self.live.slots.iter_mut().enumerate() {
             if listened & 1 << i == 0 {
                 (sl.rssi, sl.rssi_raw) = (-121, -121);
@@ -627,8 +629,15 @@ impl Radio {
             sl.squelch_open = open;
             sl.carrier = open && self.carrier & 1 << i != 0; // SQL-13.1
             sl.heard_tone = self.hints[i].heard;
+            // DISP-15.10: a carrier without the slot's receive tone wakes the screen the first few times only; a latched
+            // monitor (a key) never hushes it.
+            let rx = &self.slots[i];
+            let watched = self.watcher.open(i as u8);
+            let hush = self.hush[i].tick(now, rx.freq, rx.rx_tone, watched, watched && self.toned_slots & 1 << i != 0);
+            hushed |= ((hush && self.monitor & 1 << i == 0) as u8) << i;
             sl.relay = out.cancelled && self.watch_set & 1 << i != 0 && Sel::rx(self.slots[i].freq).relay() != active_relay;
         }
+        self.live.hushed = hushed;
         // APRS-21.2: a slot deferring to the APRS slot shows its signal (the watch already gave it its squelch).
         if let Some(p) = out.defer_to {
             let rssi = self.live.slots[p as usize].rssi;

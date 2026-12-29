@@ -481,7 +481,7 @@ fn main() {
     app.set_layout(2);
     shot!(1500, "home-activity-ch");
     app.set_layout(0);
-    // The RM-08's drive view (0 7 3 5 on Always): B's channel as the big card, A the row, C the strip, between
+    // The RM-08's drive view (0 7 3 6 on Always): B's channel as the big card, A the row, C the strip, between
     // A's carriers (the fake's is up 6-9 s of every 10); then A active while it receives, its card green all over.
     if W > H {
         app.go_home(); // (home: the hold above is the RM-08's A/B, not home)

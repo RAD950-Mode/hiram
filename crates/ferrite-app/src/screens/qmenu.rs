@@ -53,12 +53,13 @@ pub struct QuickMenu {
 /// [`QuickMenu::drawn`]: the box is on the screen.
 const DRAWN: u32 = 1 << 31;
 
-/// The PTT's bit in [`App::ptt_block`]: PTT A and PTT B are the box's keys; the side connector's isn't.
+/// The PTT's bit in [`App::ptt_block`]: PTT A and PTT B are the box's keys; the side connector's isn't (its bit is
+/// the boot picture's, BOOT-20.4).
 pub(crate) fn ptt_bit(k: u8) -> u8 {
     match k {
         PTT_A => 1,
         PTT_B => 2,
-        _ => 0,
+        _ => 4,
     }
 }
 

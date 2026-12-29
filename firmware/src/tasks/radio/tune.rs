@@ -292,6 +292,9 @@ impl Radio {
     /// Battery Save's phase change: both chips sleep together (WATCH-8), but for one a kept slot has (APRS mode's
     /// C, PWR-4: its decoder runs); waking, the next tick tunes them.
     pub(super) async fn apply(&mut self, a: Action) {
+        if const { ferrite_core::model::NO_LPM } {
+            return;
+        }
         match a {
             Action::None => return,
             // TX-29 (TX audit F12): never while keyed, whatever asks; the unkey's wait is inside its plan.

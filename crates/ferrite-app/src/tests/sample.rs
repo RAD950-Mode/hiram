@@ -20,7 +20,7 @@ fn changes_bump_the_version_refusals_dont() {
     assert_eq!(s.version(), v + 1);
     assert!(!s.request(Op::DeleteChannel(999)), "no channel 999");
     assert_eq!(s.version(), v + 1);
-    assert!(!s.request(Op::Queue(Buf::new(), Buf::new())), "the APRS task's, not the store's");
+    assert!(!s.request(Op::Queue(Buf::new(), Buf::new())), "no message in it");
     assert!(!s.request(Op::Unqueue(Buf::new(), Buf::new())));
 }
 
