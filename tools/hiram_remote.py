@@ -1386,6 +1386,292 @@ class SpotHub:
         }
 
 
+class TciRxRelay:
+    """LAN TCI 1.9 WebSocket RX client for optional Hiram Phased Array antenna bridging.
+
+    Runs inside hiram_remote.py's asyncio loop so https://hiramfirmware.org clients can
+    use a LAN ws://hiram-array.local:50001 Hub without mixed-content blocks, even remotely.
+    """
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.active: bool = False
+        self.url: str = ""
+        self.connected: bool = False
+        self.error: str = ""
+        self.mode: str = "auto_null"
+        self.az: float = 0.0
+        self.el: float = 15.0
+        self.freq_hz: int = 0
+        self.rate_hz: int = 500
+        self.smeter_dbm: float = -120.0
+        self.floor_delta_db: float = 0.0
+        self.nodes: int = 0
+        self.cal_active: bool = False
+        self.trx: bool = False
+        self._pending_cmds: deque[str] = deque(maxlen=64)
+        self._reconnect_req: bool = False
+        self._pcm_q: deque[list[int]] = deque(maxlen=128)
+        self._last_sent_freq: int = 0
+        self._last_sent_trx: bool | None = None
+
+    def configure(self, msg: dict[str, Any]) -> dict[str, Any]:
+        with self.lock:
+            if "url" in msg and msg["url"] is not None:
+                u = str(msg["url"]).strip()
+                if u and not (u.startswith("ws://") or u.startswith("wss://")):
+                    return {"type": "ack", "ok": False, "cmd": "tci_rx_set", "error": "TCI URL must start with ws:// or wss://"}
+                if u != self.url:
+                    self.url = u
+                    self._reconnect_req = True
+            if "active" in msg:
+                want = bool(msg["active"])
+                if want and not self.url:
+                    return {"type": "ack", "ok": False, "cmd": "tci_rx_set", "error": "Configure a TCI URL in Hub Settings first."}
+                if want != self.active:
+                    self.active = want
+                    self._reconnect_req = True
+                    self._pcm_q.clear()
+                    if not want:
+                        self.connected = False
+                        self.error = ""
+            if "mode" in msg and msg["mode"]:
+                m = str(msg["mode"]).strip().lower()
+                if m in ("auto_null", "steer_null", "mrc_cursor", "mrc_az", "manual", "radio_a", "radio_b"):
+                    self.mode = m
+                    self._pending_cmds.append(f"hiram_mode:{m};")
+            if "az" in msg and msg["az"] is not None:
+                self.az = float(msg["az"]) % 360.0
+                if "el" in msg and msg["el"] is not None:
+                    self.el = max(0.0, min(90.0, float(msg["el"])))
+                self._pending_cmds.append(f"hiram_steer:{self.az:.1f},{self.el:.1f};")
+            if "freq_hz" in msg and msg["freq_hz"]:
+                hz = int(msg["freq_hz"])
+                if 100_000 <= hz <= 500_000_000:
+                    self.freq_hz = hz
+                    self._last_sent_freq = hz
+                    self._pending_cmds.append(f"vfo:0,0,{hz};")
+            if "cal" in msg and msg["cal"]:
+                c = str(msg["cal"]).strip().lower()
+                if c in ("start", "stop", "clear"):
+                    self._pending_cmds.append(f"hiram_cal:{c};")
+            if "trx" in msg:
+                t = bool(msg["trx"])
+                self.trx = t
+                self._last_sent_trx = t
+                self._pending_cmds.append(f"trx:0,{'true' if t else 'false'};")
+            st = self._status_locked()
+        return {"type": "ack", "ok": True, "cmd": "tci_rx_set", "tci_rx": st}
+
+    def sync_radio_state(self, freq_hz: int, tx_now: bool) -> None:
+        with self.lock:
+            if not self.active:
+                return
+            if freq_hz >= 100_000 and freq_hz != self._last_sent_freq:
+                self.freq_hz = freq_hz
+                self._last_sent_freq = freq_hz
+                self._pending_cmds.append(f"vfo:0,0,{freq_hz};")
+            if self._last_sent_trx is None or tx_now != self._last_sent_trx:
+                self.trx = tx_now
+                self._last_sent_trx = tx_now
+                self._pending_cmds.append(f"trx:0,{'true' if tx_now else 'false'};")
+
+    def _status_locked(self) -> dict[str, Any]:
+        return {
+            "active": self.active,
+            "connected": self.connected,
+            "url": self.url,
+            "error": self.error,
+            "mode": self.mode,
+            "az": round(self.az, 1),
+            "el": round(self.el, 1),
+            "rate_hz": self.rate_hz,
+            "smeter_dbm": round(self.smeter_dbm, 1),
+            "floor_delta_db": round(self.floor_delta_db, 1),
+            "nodes": self.nodes,
+            "cal_active": self.cal_active,
+            "via": "bridge",
+        }
+
+    def status_dict(self) -> dict[str, Any]:
+        with self.lock:
+            return self._status_locked()
+
+    def pop_pcm_samples(self) -> list[int]:
+        out: list[int] = []
+        with self.lock:
+            while self._pcm_q:
+                out.extend(self._pcm_q.popleft())
+        return out
+
+    def _handle_text(self, text: str) -> None:
+        for raw in text.split(";"):
+            cmd = raw.strip()
+            if not cmd:
+                continue
+            name, _, rest = cmd.partition(":")
+            name = name.strip().lower()
+            parts = [p.strip() for p in rest.split(",")] if rest else []
+            with self.lock:
+                if name == "iq_samplerate" and parts:
+                    try:
+                        self.rate_hz = int(float(parts[0]))
+                    except ValueError:
+                        pass
+                elif name == "rx_smeter" and len(parts) >= 3:
+                    try:
+                        self.smeter_dbm = float(parts[2])
+                    except ValueError:
+                        pass
+                elif name == "hiram_mode" and parts:
+                    self.mode = parts[0].lower()
+                elif name == "hiram_steer" and parts:
+                    try:
+                        self.az = float(parts[0]) % 360.0
+                        if len(parts) >= 2:
+                            self.el = float(parts[1])
+                    except ValueError:
+                        pass
+                elif name == "hiram_status":
+                    for item in parts:
+                        k, _, v = item.partition("=")
+                        k = k.strip().lower()
+                        v = v.strip()
+                        try:
+                            if k == "mode" and v:
+                                self.mode = v.lower()
+                            elif k == "az":
+                                self.az = float(v) % 360.0
+                            elif k == "el":
+                                self.el = float(v)
+                            elif k == "floor_delta_db":
+                                self.floor_delta_db = float(v)
+                            elif k == "nodes":
+                                self.nodes = int(v)
+                            elif k == "cal_active":
+                                self.cal_active = v.lower() == "true"
+                        except ValueError:
+                            pass
+                elif name == "hiram_cal" and parts:
+                    self.cal_active = parts[0].lower() == "active"
+
+    def _handle_binary(self, data: bytes) -> None:
+        if len(data) < 68:
+            return
+        hdr = struct.unpack_from("<16I", data, 0)
+        srate = hdr[1] or 48000
+        fmt = hdr[2]
+        n_floats = hdr[5]
+        stype = hdr[6]
+        chans = max(1, hdr[7])
+        # TCI RX audio stream: stype == 1, fmt == 3 (float32)
+        if stype != 1 or fmt != 3 or n_floats <= 0:
+            return
+        avail_floats = (len(data) - 64) // 4
+        n_use = min(n_floats, avail_floats)
+        n_frames = n_use // chans
+        if n_frames <= 0:
+            return
+        floats = struct.unpack_from(f"<{n_use}f", data, 64)
+        decim = max(1, int(round(srate / 12000.0)))
+        out: list[int] = []
+        inv = 24000.0 / float(decim)
+        for i in range(0, n_frames - decim + 1, decim):
+            acc = 0.0
+            for j in range(decim):
+                acc += floats[(i + j) * chans]
+            s = int(acc * inv)
+            if s > 32767:
+                s = 32767
+            elif s < -32768:
+                s = -32768
+            out.append(s)
+        if out:
+            with self.lock:
+                if self.active and not self.trx:
+                    self._pcm_q.append(out)
+
+    async def run_loop(self, stop_evt: asyncio.Event) -> None:
+        ws: SimpleWsClient | None = None
+        while not stop_evt.is_set():
+            with self.lock:
+                active = self.active
+                url = self.url
+                reconn = self._reconnect_req
+                self._reconnect_req = False
+            if not active or not url:
+                if ws is not None:
+                    try:
+                        await ws.close()
+                    except Exception:
+                        pass
+                    ws = None
+                with self.lock:
+                    self.connected = False
+                await asyncio.sleep(0.25)
+                continue
+            if reconn and ws is not None:
+                try:
+                    await ws.close()
+                except Exception:
+                    pass
+                ws = None
+            if ws is None:
+                try:
+                    ws = await asyncio.wait_for(SimpleWsClient.connect(url), timeout=3.5)
+                    with self.lock:
+                        self.connected = True
+                        self.error = ""
+                        init_cmds = ["start;", "audio_start:0;", f"hiram_mode:{self.mode};", f"hiram_steer:{self.az:.1f},{self.el:.1f};"]
+                        if self.freq_hz >= 100_000:
+                            init_cmds.append(f"vfo:0,0,{self.freq_hz};")
+                        if self.trx:
+                            init_cmds.append("trx:0,true;")
+                    for c in init_cmds:
+                        await ws.send_text(c)
+                    print(f"[{time.strftime('%H:%M:%S')}] [tci-rx] Connected to Hiram Array Hub at {url}")
+                    sys.stdout.flush()
+                except Exception as exc:
+                    with self.lock:
+                        self.connected = False
+                        self.error = str(exc)[:120]
+                    await asyncio.sleep(2.5)
+                    continue
+
+            # Drain any queued outbound TCI commands
+            to_send: list[str] = []
+            with self.lock:
+                while self._pending_cmds:
+                    to_send.append(self._pending_cmds.popleft())
+            try:
+                for c in to_send:
+                    await ws.send_text(c)
+                msg = await asyncio.wait_for(ws.recv(), timeout=0.05)
+                if msg is None:
+                    raise RuntimeError("TCI WebSocket closed")
+                if isinstance(msg, bytes):
+                    self._handle_binary(msg)
+                elif isinstance(msg, str):
+                    self._handle_text(msg)
+            except asyncio.TimeoutError:
+                continue
+            except Exception as exc:
+                with self.lock:
+                    self.connected = False
+                    self.error = str(exc)[:120]
+                try:
+                    await ws.close()
+                except Exception:
+                    pass
+                ws = None
+                await asyncio.sleep(1.5)
+        if ws is not None:
+            try:
+                await ws.close()
+            except Exception:
+                pass
+
+
 class RadioBackend:
     """Thread-safe wrapper around Ferrite Link (`tools/ferrite_link.py`) or offline `--demo` mode."""
 
@@ -1449,6 +1735,7 @@ class RadioBackend:
         self.demo_t0 = time.monotonic()
         self.demo_wspr_drift = 0
         self.spots = SpotHub(args)
+        self.tci_rx = TciRxRelay()
         self.last_saved_count: int = -1
         self.last_ft8_peer: str = ""
         self.wspr_tx_slot: int = -1
@@ -1793,6 +2080,28 @@ class RadioBackend:
                         except (Exception, SystemExit):
                             pass
             return [], []
+        if self.tci_rx.active and self.tci_rx.connected:
+            # Drain & discard radio USB RX audio queues while Hiram Array TCI supplies RX audio
+            while self._rx_raw_q:
+                self._rx_raw_q.popleft()
+            while self._rx_ulaw_q:
+                self._rx_ulaw_q.popleft()
+            tci_samples = self.tci_rx.pop_pcm_samples()
+            wf_frames: list[bytes] = []
+            audio_frames: list[bytes] = []
+            if tci_samples:
+                self.pcm_accum.extend(tci_samples)
+                while len(self.pcm_accum) >= 1024:
+                    blk = self.pcm_accum[:1024]
+                    del self.pcm_accum[:512]
+                    wf_frames.append(fft_radix2_mag_db(blk, wf_marker=self.wf_marker))
+                if self.audio_enabled:
+                    max_chunk = 960
+                    for i in range(0, len(tci_samples), max_chunk):
+                        chunk = tci_samples[i : i + max_chunk]
+                        pcm = struct.pack(f"<{len(chunk)}h", *chunk)
+                        audio_frames.append(bytes([AUDIO_FRAME_TYPE, 0]) + pcm)
+            return audio_frames, wf_frames
         if not self.audio_stream_active:
             return [], []
         raw_pkts: list[bytes] = []
@@ -2712,6 +3021,8 @@ class RadioBackend:
                 pass
         if self.aprs_cache is not None:
             state["aprs"] = self.aprs_cache
+        self.tci_rx.sync_radio_state(freq_hz, any_tx_now)
+        state["tci_rx"] = self.tci_rx.status_dict()
         state["spotting"] = self.spots.status_dict()
         state["ui_lines"] = raw_lines[:18]
         if toast:
@@ -2733,6 +3044,8 @@ class RadioBackend:
 
     def execute_cmd(self, msg: dict[str, Any]) -> dict[str, Any]:
         cmd = str(msg.get("cmd") or "")
+        if cmd == "tci_rx_set":
+            return self.tci_rx.configure(msg)
         is_trans = cmd in ("switch_mode", "set_band") or (cmd == "scatter_set" and "band_idx" in msg)
         if is_trans:
             self.in_transition = True
@@ -4874,7 +5187,7 @@ async def run_bridge(args: argparse.Namespace) -> None:
                             if backend.demo:
                                 await ws.send_binary(backend.demo_waterfall_frame())
                                 await asyncio.sleep(0.12)
-                            elif backend.audio_stream_active or backend.voice_tx_active:
+                            elif backend.audio_stream_active or backend.voice_tx_active or (backend.tci_rx.active and backend.tci_rx.connected):
                                 a_frames, w_frames = await asyncio.to_thread(backend.drain_audio_frames)
                                 transitioning = backend.in_transition or time.monotonic() < backend.transition_until
                                 if not transitioning:
@@ -4936,6 +5249,7 @@ async def run_bridge(args: argparse.Namespace) -> None:
                     asyncio.create_task(wf_loop()),
                     asyncio.create_task(ping_loop()),
                     asyncio.create_task(recv_loop()),
+                    asyncio.create_task(backend.tci_rx.run_loop(stop_evt)),
                 ]
                 done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
                 stop_evt.set()
