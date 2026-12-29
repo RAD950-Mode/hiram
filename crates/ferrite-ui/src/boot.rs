@@ -19,7 +19,7 @@ use crate::bootanim::{self, WINDINGS};
 #[cfg(not(feature = "flavour-hiram"))]
 use crate::gfx::{blend, text4_ink, text4_width, Align, Gfx, BG, BLUE, LINE, RED, SUB, TEXT};
 #[cfg(feature = "flavour-hiram")]
-use crate::gfx::{blend, Align, Gfx, BG, BLUE, LINE, RED, SUB, TEXT};
+use crate::gfx::{blend, text4_width, Align, Gfx, BG, BLUE, LINE, RED, SUB, TEXT};
 use crate::panel::{Panel, H, W};
 use crate::theme::{ink_on, map, map_bg};
 use crate::text::Buf;
@@ -98,19 +98,19 @@ pub const LOGO_X: i32 = W / 2 - bootanim::SIZE / 2;
 #[cfg(not(feature = "flavour-hiram"))]
 pub const LOGO_Y: i32 = if SHORT { 0 } else { 28 };
 #[cfg(feature = "flavour-hiram")]
-pub const LOGO_Y: i32 = if SHORT { 0 } else { 18 };
+pub const LOGO_Y: i32 = 0;
 #[cfg(not(feature = "flavour-hiram"))]
 pub const NAME_BASE: i32 = if SHORT { 152 } else { 188 };
 #[cfg(feature = "flavour-hiram")]
-pub const NAME_BASE: i32 = if SHORT { 142 } else { 160 };
+pub const NAME_BASE: i32 = if SHORT { 126 } else { 122 };
 #[cfg(not(feature = "flavour-hiram"))]
 const VER_BASE: i32 = NAME_BASE + 21;
 #[cfg(feature = "flavour-hiram")]
-const VER_BASE: i32 = if SHORT { 182 } else { 218 };
+const VER_BASE: i32 = if SHORT { 182 } else { 274 };
 #[cfg(not(feature = "flavour-hiram"))]
 const LINE_BASE: i32 = if SHORT { 196 } else { 243 };
 #[cfg(feature = "flavour-hiram")]
-const LINE_BASE: i32 = if SHORT { 196 } else { 248 };
+const LINE_BASE: i32 = if SHORT { 196 } else { 259 };
 const STATUS: (i32, i32, i32) = if SHORT { (201, FOOT.0, 215) } else { (276, 298, 290) };
 /// The foot's line: its first row and its baseline (the 16 px text's tall letters need 14 rows over it: at H - 12
 /// their tops were cut).
@@ -196,7 +196,7 @@ const FLASH: [u8; 68] = [
 #[cfg(not(feature = "flavour-hiram"))]
 const NAME_Y: (i32, i32) = (NAME_BASE - 40, NAME_BASE - 40 + 48);
 #[cfg(all(test, feature = "flavour-hiram"))]
-const NAME_Y: (i32, i32) = (NAME_BASE - 28, NAME_BASE + 40);
+const NAME_Y: (i32, i32) = (NAME_BASE - 26, 242);
 /// How far the wordmark's glow reaches past its core box, px; the core box is the ink's, less this much each side
 /// and between these rows.
 #[cfg(not(feature = "flavour-hiram"))]
@@ -294,8 +294,9 @@ fn still_logo(lcd: &mut dyn Panel) {
     }
 }
 
-/// Hiram flavour splash: 112x112 Hiram Percy Maxim portrait medallion (from SPI `logo.bin` part) + wordmark &
-/// two-line tagline ("A Ferrite flavour" / "Experimental & HF"). Keeps a positive portrait in every theme.
+/// Hiram flavour splash: 92 px Hiram Percy Maxim portrait medallion (inside the 112x112 `RING` mask of SPI
+/// `logo.bin`, centered at (55.5, 51.5)), `HIRAM` + `Experimental & HF DSP`, and Comp D's `OFFICIAL FLAVOUR OF
+/// [toroid] FERRITE` candy-cup sublogo streamed from the `HFLV` chunk of `logo.bin`.
 #[cfg(feature = "flavour-hiram")]
 #[inline(never)]
 fn hiram_portrait(lcd: &mut dyn Panel, x: i32, y: i32) {
@@ -321,16 +322,17 @@ fn hiram_portrait(lcd: &mut dyn Panel, x: i32, y: i32) {
     let mut line = [0u16; S as usize];
     for row in 0..S {
         r1.next_row(&mut a1);
-        let dy = 2 * row + 1 - S;
+        // Portrait is centered at (55.5, 51.5) with radius 45.5 px (diameter 92 px).
+        let dy = 2 * row + 1 - 104;
         for (col, px) in line.iter_mut().enumerate() {
             let mut c = if light_bg {
                 let dx = 2 * col as i32 + 1 - S;
                 let d2 = dx * dx + dy * dy;
-                // Softly anti-aliased dark circular backdrop on light themes (r = 54..55 px).
-                if d2 <= 108 * 108 {
+                // Softly anti-aliased dark circular backdrop on light themes (r = 45..46 px).
+                if d2 <= 90 * 90 {
                     p_bg
-                } else if d2 < 110 * 110 {
-                    let a = ((110 * 110 - d2) * 15 / (110 * 110 - 108 * 108)) as u8;
+                } else if d2 < 92 * 92 {
+                    let a = ((92 * 92 - d2) * 15 / (92 * 92 - 90 * 90)) as u8;
                     blend(bg, p_bg, a)
                 } else {
                     bg
@@ -347,13 +349,126 @@ fn hiram_portrait(lcd: &mut dyn Panel, x: i32, y: i32) {
     }
 }
 
+/// Detect red-only night-vision themes (Night Red) so full-color SPI sprites tint cleanly to red luminance.
+#[cfg(feature = "flavour-hiram")]
+fn is_red_theme(bg: u16, fg: u16) -> bool {
+    let (fr, fg_g, fb) = (fg >> 11, (fg >> 5) & 63, fg & 31);
+    let (br, bg_g, bb) = (bg >> 11, (bg >> 5) & 63, bg & 31);
+    br < 8 && bg_g < 8 && bb < 8 && fr >= 14 && fg_g < 14 && fb < 8
+}
+
+/// Stream the muted Take 6 `flavour` candy-cup sprite and `18x18` mini Ferrite toroid from `part::LOGO`'s `HFLV`
+/// chunk (zero MCU flash, zero static RAM). Returns the mini toroid size drawn (0 if absent).
+#[cfg(feature = "flavour-hiram")]
+#[inline(never)]
+fn hiram_flavour_sublogo(lcd: &mut dyn Panel, cup_y: i32, tor_x: i32, tor_y: i32) {
+    let Some(base) = crate::logo::hflv_offset() else { return };
+    let mut hdr = [0u8; 4];
+    if !crate::logo::read_body_at(base + 4, &mut hdr) {
+        return;
+    }
+    let (cw, ch, pal_n, tor_s) = (hdr[0] as usize, hdr[1] as usize, hdr[2] as usize, hdr[3] as usize);
+    if cw == 0 || cw > 80 || ch == 0 || ch > 64 || pal_n > 64 || tor_s > 24 {
+        return;
+    }
+    let bg = map_bg(BG);
+    let fg = ink_on(map(TEXT), bg);
+    let red_only = is_red_theme(bg, fg);
+    let mut pal_raw = [0u8; 128];
+    let pal_bytes = pal_n * 2;
+    if !crate::logo::read_body_at(base + 8, &mut pal_raw[..pal_bytes]) {
+        return;
+    }
+    let mut pal = [bg; 65];
+    for i in 0..pal_n {
+        let c = u16::from_le_bytes([pal_raw[i * 2], pal_raw[i * 2 + 1]]);
+        pal[i + 1] = if red_only {
+            let lum = ((c >> 11) as u32 * 77 + (((c >> 5) & 63) as u32 >> 1) * 150 + (c & 31) as u32 * 29) >> 8;
+            let a = ((lum * 15) / 31).min(15) as u8;
+            blend(bg, fg, a)
+        } else {
+            c
+        };
+    }
+
+    // 1. Draw centered candy-cup sprite (`cw x ch`) at `cup_y`
+    let cx = (W - cw as i32) / 2;
+    lcd.window(cx, cup_y, cx + cw as i32 - 1, cup_y + ch as i32 - 1);
+    lcd.mask_hint(cx, cup_y, cx + cw as i32 - 1, cup_y + ch as i32 - 1, fg);
+    let pix_off = base + 8 + pal_bytes as u32;
+    if !lcd.text_only() {
+        let mut row_idx = [0u8; 80];
+        let mut row_px = [0u16; 80];
+        for r in 0..ch {
+            if !crate::logo::read_body_at(pix_off + (r * cw) as u32, &mut row_idx[..cw]) {
+                return;
+            }
+            for x in 0..cw {
+                let k = row_idx[x] as usize;
+                row_px[x] = if k <= pal_n { pal[k] } else { bg };
+            }
+            lcd.push_buf(&row_px[..cw]);
+        }
+    }
+
+    // 2. Draw `tor_s x tor_s` Ferrite toroid (low nibble = ring in SUB, high nibble = windings in BLUE)
+    if tor_s == 0 {
+        return;
+    }
+    let ring_col = ink_on(map(SUB), bg);
+    let wind_col = ink_on(map(BLUE), bg);
+    lcd.window(tor_x, tor_y, tor_x + tor_s as i32 - 1, tor_y + tor_s as i32 - 1);
+    lcd.mask_hint(tor_x, tor_y, tor_x + tor_s as i32 - 1, tor_y + tor_s as i32 - 1, wind_col);
+    if lcd.text_only() {
+        return;
+    }
+    let tor_off = pix_off + (cw * ch) as u32;
+    let mut trow = [0u8; 24];
+    let mut tpx = [0u16; 24];
+    for r in 0..tor_s {
+        if !crate::logo::read_body_at(tor_off + (r * tor_s) as u32, &mut trow[..tor_s]) {
+            return;
+        }
+        for x in 0..tor_s {
+            let b = trow[x];
+            let ra = b & 0x0F;
+            let wa = b >> 4;
+            let mut c = bg;
+            if ra != 0 {
+                c = blend(c, ring_col, ra);
+            }
+            if wa != 0 {
+                c = blend(c, wind_col, wa);
+            }
+            tpx[x] = c;
+        }
+        lcd.push_buf(&tpx[..tor_s]);
+    }
+}
+
 #[cfg(feature = "flavour-hiram")]
 #[inline(never)]
 fn hiram_splash(lcd: &mut dyn Panel) {
     hiram_portrait(lcd, LOGO_X, LOGO_Y);
     lcd.text4_aligned(W / 2, NAME_BASE, Align::Center, b"HIRAM", &NAME_26, TEXT, BG);
-    lcd.text4_aligned(W / 2, NAME_BASE + 18, Align::Center, b"A Ferrite flavour", &BODY, SUB, BG);
-    lcd.text4_aligned(W / 2, NAME_BASE + 34, Align::Center, b"Experimental & HF", &BODY_B, BLUE, BG);
+    lcd.text4_aligned(W / 2, NAME_BASE + 16, Align::Center, b"Experimental & HF DSP", &BODY_B, BLUE, BG);
+    // Flanking hairlines + "OFFICIAL FLAVOUR OF"
+    let of_text = b"OFFICIAL FLAVOUR OF";
+    let of_w = text4_width(of_text, &BODY);
+    let rule_gap = 6;
+    let left_end = (W - of_w) / 2 - rule_gap;
+    let right_start = (W + of_w) / 2 + rule_gap;
+    if left_end > 20 {
+        lcd.fill(18, 204, left_end - 18, 1, LINE);
+        lcd.fill(right_start, 204, W - 18 - right_start, 1, LINE);
+    }
+    lcd.text4_aligned(W / 2, 209, Align::Center, of_text, &BODY, SUB, BG);
+    // Centered `[18x18 toroid] FERRITE` lockup
+    let fw = text4_width(b"FERRITE", &NAME_22);
+    let total_w = 18 + 5 + fw;
+    let start_x = (W - total_w) / 2;
+    hiram_flavour_sublogo(lcd, 147, start_x, 215);
+    lcd.text4(start_x + 23, 232, b"FERRITE", &NAME_22, TEXT, BG);
 }
 
 #[cfg(feature = "flavour-hiram")]
@@ -820,5 +935,20 @@ mod tests {
             }
         }
         assert_eq!(count(&fb, STATUS.0, STATUS.1, SUB), 0, "the note cleared");
+    }
+
+    #[cfg(feature = "flavour-hiram")]
+    #[test]
+    #[ignore]
+    fn dump_hiram_boot_preview() {
+        let dir = std::env::var("BOOT_PREVIEW_DIR").unwrap_or_else(|_| "/tmp".into());
+        let b = BootInfo { version: "v0.9.19 · 75115a0", callsign: Some(b"NQ6N"), line: Some(b"NQ6N"), owner: None, checks: &[], note: None };
+        for (name, theme) in [("dark", crate::theme::DARK), ("night", crate::theme::NIGHT_RED), ("day", crate::theme::DAYLIGHT)] {
+            crate::theme::set(theme);
+            let mut fb = FrameBuffer::new();
+            draw(&mut fb, &b);
+            fb.write_ppm(std::path::Path::new(&std::format!("{dir}/hiram_boot_{name}.ppm"))).unwrap();
+        }
+        crate::theme::set(crate::theme::DARK);
     }
 }

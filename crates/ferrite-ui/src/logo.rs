@@ -25,25 +25,69 @@ fn builtin() -> [&'static [u8]; 2] {
 }
 
 /// Hiram flavour host builds (simulator & host tests without an SPI reader): Hiram Percy Maxim portrait medallion
-/// from `tools/hiramlogo/logo-hiram.body`. On ARM (`target_os = "none"`), the firmware reads `part::LOGO` from SPI flash.
+/// and Comp D flavour sublogo from `tools/hiramlogo/logo-hiram.body`. On ARM (`target_os = "none"`), the firmware
+/// reads `part::LOGO` from SPI flash.
+#[cfg(all(feature = "flavour-hiram", not(target_os = "none")))]
+static HIRAM_BODY: &[u8] = include_bytes!("../../../tools/hiramlogo/logo-hiram.body");
+
 #[cfg(all(feature = "flavour-hiram", not(target_os = "none")))]
 fn builtin() -> [&'static [u8]; 2] {
-    static BODY: &[u8] = include_bytes!("../../../tools/hiramlogo/logo-hiram.body");
-    let lr = u16::from_le_bytes([BODY[0], BODY[1]]) as usize;
-    let lw = u16::from_le_bytes([BODY[2], BODY[3]]) as usize;
-    [&BODY[4..4 + lr], &BODY[4 + lr..4 + lr + lw]]
+    let lr = u16::from_le_bytes([HIRAM_BODY[0], HIRAM_BODY[1]]) as usize;
+    let lw = u16::from_le_bytes([HIRAM_BODY[2], HIRAM_BODY[3]]) as usize;
+    [&HIRAM_BODY[4..4 + lr], &HIRAM_BODY[4 + lr..4 + lr + lw]]
+}
+
+/// Offset of the optional `HFLV` extension chunk inside `part::LOGO` (`4 + lr + lw`), or `None` if absent.
+#[cfg(feature = "flavour-hiram")]
+pub fn hflv_offset() -> Option<u32> {
+    #[cfg(not(target_os = "none"))]
+    if !part::has_reader() {
+        let lr = u16::from_le_bytes([HIRAM_BODY[0], HIRAM_BODY[1]]) as usize;
+        let lw = u16::from_le_bytes([HIRAM_BODY[2], HIRAM_BODY[3]]) as usize;
+        let off = 4 + lr + lw;
+        return (HIRAM_BODY.get(off..off + 4) == Some(b"HFLV")).then_some(off as u32);
+    }
+    let mut h = [0u8; 4];
+    if !part::read_body(&part::LOGO, 0, &mut h) {
+        return None;
+    }
+    let off = 4u32 + u16::from_le_bytes([h[0], h[1]]) as u32 + u16::from_le_bytes([h[2], h[3]]) as u32;
+    let mut magic = [0u8; 4];
+    (part::read_body(&part::LOGO, off, &mut magic) && &magic == b"HFLV").then_some(off)
+}
+
+/// Read `buf.len()` bytes from the `HFLV` extension chunk at `base + rel` (SPI flash on ARM, embedded bytes on host).
+#[cfg(feature = "flavour-hiram")]
+pub fn read_body_at(off: u32, buf: &mut [u8]) -> bool {
+    #[cfg(not(target_os = "none"))]
+    if !part::has_reader() {
+        let s = off as usize;
+        if let Some(src) = HIRAM_BODY.get(s..s + buf.len()) {
+            buf.copy_from_slice(src);
+            return true;
+        }
+        return false;
+    }
+    part::read_body(&part::LOGO, off, buf)
 }
 
 /// The part's body (host builds: the packer writes it).
 #[cfg(feature = "std")]
 pub fn body() -> std::vec::Vec<u8> {
-    let [r, w] = builtin();
-    let mut v = std::vec::Vec::new();
-    v.extend_from_slice(&(r.len() as u16).to_le_bytes());
-    v.extend_from_slice(&(w.len() as u16).to_le_bytes());
-    v.extend_from_slice(r);
-    v.extend_from_slice(w);
-    v
+    #[cfg(feature = "flavour-hiram")]
+    {
+        return HIRAM_BODY.to_vec();
+    }
+    #[cfg(not(feature = "flavour-hiram"))]
+    {
+        let [r, w] = builtin();
+        let mut v = std::vec::Vec::new();
+        v.extend_from_slice(&(r.len() as u16).to_le_bytes());
+        v.extend_from_slice(&(w.len() as u16).to_le_bytes());
+        v.extend_from_slice(r);
+        v.extend_from_slice(w);
+        v
+    }
 }
 
 /// Whether there is a logo to draw (`logo-builtin`, or a host with no reader set: the built-in masks).
