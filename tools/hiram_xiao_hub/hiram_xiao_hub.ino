@@ -1,0 +1,1912 @@
+/*
+ * Hiram Phased RX — Standalone XIAO ESP32-S3 Array Hub (Wi-Fi AP + Beamformer + TCI 1.9 Server)
+ * Target: Seeed Studio XIAO ESP32-S3 (240 MHz Dual-Core LX7 FPU, 8 MB Flash, 8 MB OPI PSRAM)
+ *
+ * Turns a single $10 XIAO ESP32-S3 into a complete pocket-sized Phased-Array SDR controller:
+ *   1. Networking: Joins your Lab Wi-Fi / Phone Hotspot (up to 6 saved 2.4 GHz profiles in NVS)
+ *      OR automatically hosts the `HIRAM-ARRAY` 2.4 GHz Field AP (192.168.4.1, up to 8 stations)
+ *      so XIAO radio nodes auto-join with zero external router or PC!
+ *   2. Node Aggregation: Auto-discovers `hiram_xiao_bridge` nodes via UDP :9501 beacons, connects
+ *      TCP :9500 to up to 6 RT-950 Pro nodes, decodes 64-sample BFP4 & 32-sample 8-bit I/Q, and
+ *      atomically retunes all nodes together. (Includes built-in 4-element simulator when 0 live
+ *      nodes are connected so you can test TCI clients anytime.)
+ *   3. Real-Time DSP Beamformer: Manual NCC-2, Auto-Null MVDR (N×N complex Gauss-Jordan),
+ *      Steer+Null MVDR, SNR-maximizing MRC, Delay-and-Sum Beam Steering (Az/El), Radio A/B,
+ *      plus one-shot array phase calibration and 48 kHz float32 audio upsampling.
+ *   4. TCI 1.9 WebSocket Server on `:50001`: Matches `tools/hiram-phased/TCI-PROTOCOL.md`
+ *      (standard TCI `vfo`, `modulation`, `rx_smeter`, binary `RX_AUDIO_STREAM` & `IQ_STREAM`
+ *      plus `hiram_mode`, `hiram_steer`, `hiram_null`, `hiram_cal`, `hiram_status`, `hiram_nodes`).
+ *   5. Web Control Dashboard on `:80` + USB CDC Serial CLI (`115200` baud).
+ *
+ * Compile with Arduino CLI (esp32:esp32@3.3.13):
+ *   arduino-cli compile --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi,PartitionScheme=default_8MB \
+ *     --output-dir target/hiram_xiao_hub tools/hiram_xiao_hub
+ */
+
+#include <Arduino.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
+#include <WebServer.h>
+#include <DNSServer.h>
+#include <ESPmDNS.h>
+#include <Preferences.h>
+#include <esp_mac.h>
+#include <math.h>
+#include <mbedtls/sha1.h>
+#include <mbedtls/base64.h>
+#include "hub_types.h"
+
+#if __has_include("secrets.h")
+#include "secrets.h"
+#endif
+
+// -----------------------------------------------------------------------------
+// Constants
+// -----------------------------------------------------------------------------
+static constexpr uint16_t TCI_WS_PORT           = 50001;
+static constexpr uint16_t HTTP_UI_PORT          = 80;
+static constexpr uint16_t UDP_BEACON_PORT       = 9501;
+static constexpr uint8_t  LED_PIN               = LED_BUILTIN;
+
+static constexpr size_t   MAX_WIFI_NETS         = 6;
+static constexpr size_t   MAX_NODES             = 6;
+static constexpr size_t   MAX_TCI_CLIENTS       = 4;
+static constexpr size_t   DSP_BLOCK_N           = 32;  // 32 ms @ 1000 sps
+static constexpr uint32_t TCI_AUDIO_RATE        = 48000;
+static constexpr size_t   TCI_AUDIO_CHUNK       = 512; // stereo frames per binary WS pkt (10.67 ms)
+static constexpr size_t   TCI_IQ_CHUNK          = 64;  // complex samples per binary WS pkt
+
+static constexpr uint32_t TCI_STREAM_IQ         = 0;
+static constexpr uint32_t TCI_STREAM_RX_AUDIO   = 1;
+static constexpr uint32_t TCI_FMT_FLOAT32       = 3;
+
+static constexpr uint8_t  FRAME_HELLO           = 0x01;
+static constexpr uint8_t  FRAME_INFO            = 0x02;
+static constexpr uint8_t  FRAME_EVENT           = 0x51;
+static constexpr uint8_t  FRAME_PHASED_IQ       = 0x67;
+static constexpr size_t   IQ_PACKET_BYTES       = 76;
+
+static constexpr float    PI_F                  = 3.14159265358979323846f;
+static constexpr float    C_LIGHT               = 299792458.0f;
+
+static const char* modeToTci(CombineMode m) {
+  switch (m) {
+    case MODE_MANUAL:     return "manual";
+    case MODE_AUTO_NULL:  return "auto_null";
+    case MODE_STEER_NULL: return "steer_null";
+    case MODE_MRC_CURSOR: return "mrc_cursor";
+    case MODE_MRC_AZ:     return "mrc_az";
+    case MODE_RADIO_A:    return "radio_a";
+    case MODE_RADIO_B:    return "radio_b";
+  }
+  return "manual";
+}
+
+static const char* layoutToTci(ArrayLayout l) {
+  switch (l) {
+    case LAYOUT_LINE:    return "line";
+    case LAYOUT_POLYGON: return "polygon";
+    case LAYOUT_GPS:     return "gps";
+  }
+  return "polygon";
+}
+
+// -----------------------------------------------------------------------------
+// Global State
+// -----------------------------------------------------------------------------
+static Preferences g_prefs;
+static WebServer   g_http(HTTP_UI_PORT);
+static DNSServer   g_dns;
+static WiFiUDP     g_udp;
+static WiFiServer  g_wsServer(TCI_WS_PORT);
+
+static WifiCred g_wifiNets[MAX_WIFI_NETS];
+static size_t   g_wifiCount = 0;
+
+static String   g_mac4;
+static String   g_hostname;     // "hiram-array"
+static String   g_apSsid        = "HIRAM-ARRAY";
+static String   g_apPass        = ""; // empty = open field AP (or set via CLI/UI)
+static bool     g_apOnly        = false;
+static bool     g_apMode        = false;
+static bool     g_mdnsStarted   = false;
+static bool     g_wifiReconnReq = false;
+static uint32_t g_lastWifiChkMs = 0;
+
+// Array configuration
+static uint32_t    g_freqHz        = 14074000;
+static uint16_t    g_centerHz      = 1200;
+static uint16_t    g_rateHz        = 1000;
+static CombineMode g_mode          = MODE_MRC_CURSOR;
+static ArrayLayout g_layout        = LAYOUT_POLYGON;
+static bool        g_mode3d        = false;
+static float       g_steerAzDeg    = 45.0f;
+static float       g_steerElDeg    = 15.0f;
+static float       g_nullAzDeg     = 155.0f;
+static float       g_nullElDeg     = 0.0f;
+static float       g_spacingM      = 40.0f;
+static float       g_manualPhase   = 0.0f;
+static float       g_manualGainDb  = 0.0f;
+static String      g_modulation    = "usb";
+static bool        g_forceSim      = false;
+static float       g_floorDeltaDb  = 0.0f;
+static float       g_smeterDbm     = -110.0f;
+static bool        g_calActive     = false;
+static uint32_t    g_calSamples    = 0;
+static String      g_calStatus     = "Auto-Cal: Idle";
+
+// Calibration & adaptive DSP weights
+static Cf32  g_calW[MAX_NODES];
+static Cf32  g_calAcc[MAX_NODES];
+static Cf32  g_mrcAcc[MAX_NODES];
+static Cf32  g_covR[MAX_NODES][MAX_NODES];
+static Cf32  g_weights[MAX_NODES];
+static float g_audioPhase = 0.0f;
+static float g_agcGain    = 1.0f;
+static float g_prevAudio  = 0.0f;
+static float g_simPhaseSig = 0.0f;
+static float g_simPhaseQrm = 0.0f;
+static uint32_t g_simSeed  = 0x13579BDF;
+static uint32_t g_lastDspMs = 0;
+static uint32_t g_lastSmeterMs = 0;
+
+// Connected XIAO radio nodes
+static RadioNode g_nodes[MAX_NODES];
+
+// TCI WebSocket clients
+static TciClient g_tci[MAX_TCI_CLIENTS];
+
+// Streaming accumulators for TCI binary packets
+static float g_tciAudioAcc[TCI_AUDIO_CHUNK * 2]; // mono accumulator
+static size_t g_tciAudioLen = 0;
+static float g_tciIqAcc[TCI_IQ_CHUNK * 4]; // interleaved I,Q
+static size_t g_tciIqLen = 0;
+
+static String g_cliLine;
+
+// -----------------------------------------------------------------------------
+// Utility & JSON Helpers
+// -----------------------------------------------------------------------------
+static String jsonEscape(const String& s) {
+  String out;
+  out.reserve(s.length() + 4);
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c == '"' || c == '\\') { out += '\\'; out += c; }
+    else if (c == '\n') out += "\\n";
+    else if (c >= 0x20) out += c;
+  }
+  return out;
+}
+
+static String sanitizeTci(const String& s) {
+  String out;
+  out.reserve(s.length());
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (c == ';' || c == ',' || c == '\r' || c == '\n') out += ' ';
+    else out += c;
+  }
+  return out;
+}
+
+static bool extractJsonStr(const String& j, const char* key, String& out) {
+  String pat = String("\"") + key + "\":\"";
+  int p = j.indexOf(pat);
+  if (p < 0) return false;
+  int s = p + pat.length();
+  int e = j.indexOf('"', s);
+  if (e < 0) return false;
+  out = j.substring(s, e);
+  return true;
+}
+
+static bool extractJsonInt(const String& j, const char* key, long& out) {
+  String pat = String("\"") + key + "\":";
+  int p = j.indexOf(pat);
+  if (p < 0) return false;
+  int s = p + pat.length();
+  out = j.substring(s).toInt();
+  return true;
+}
+
+static bool extractJsonBool(const String& j, const char* key, bool& out) {
+  String pat = String("\"") + key + "\":";
+  int p = j.indexOf(pat);
+  if (p < 0) return false;
+  int s = p + pat.length();
+  if (j.startsWith("true", s)) { out = true; return true; }
+  if (j.startsWith("false", s)) { out = false; return true; }
+  return false;
+}
+
+// -----------------------------------------------------------------------------
+// NVS Multi-Wi-Fi Storage
+// -----------------------------------------------------------------------------
+static void saveWifiNets() {
+  g_prefs.putUChar("w_cnt", (uint8_t)g_wifiCount);
+  for (size_t i = 0; i < MAX_WIFI_NETS; i++) {
+    char ks[8], kp[8];
+    snprintf(ks, sizeof(ks), "w_s%u", (unsigned)i);
+    snprintf(kp, sizeof(kp), "w_p%u", (unsigned)i);
+    if (i < g_wifiCount) {
+      g_prefs.putString(ks, g_wifiNets[i].ssid);
+      g_prefs.putString(kp, g_wifiNets[i].pass);
+    } else {
+      g_prefs.remove(ks);
+      g_prefs.remove(kp);
+    }
+  }
+}
+
+static void addOrUpdateWifiNet(const String& ssid, const String& pass, bool persist = true) {
+  if (ssid.length() == 0) return;
+  for (size_t i = 0; i < g_wifiCount; i++) {
+    if (g_wifiNets[i].ssid == ssid) {
+      g_wifiNets[i].pass = pass;
+      if (persist) saveWifiNets();
+      return;
+    }
+  }
+  if (g_wifiCount < MAX_WIFI_NETS) g_wifiNets[g_wifiCount++] = {ssid, pass};
+  else g_wifiNets[MAX_WIFI_NETS - 1] = {ssid, pass};
+  if (persist) saveWifiNets();
+}
+
+static bool removeWifiNet(size_t idx) {
+  if (idx >= g_wifiCount) return false;
+  for (size_t i = idx; i + 1 < g_wifiCount; i++) g_wifiNets[i] = g_wifiNets[i + 1];
+  g_wifiCount--;
+  saveWifiNets();
+  return true;
+}
+
+static void loadConfigFromNvs() {
+  g_apOnly = g_prefs.getBool("ap_only", false);
+  g_apSsid = g_prefs.getString("ap_ssid", "HIRAM-ARRAY");
+  g_apPass = g_prefs.getString("ap_pass", "");
+  g_wifiCount = 0;
+  uint8_t cnt = min((uint8_t)MAX_WIFI_NETS, g_prefs.getUChar("w_cnt", 0));
+  for (uint8_t i = 0; i < cnt; i++) {
+    char ks[8], kp[8];
+    snprintf(ks, sizeof(ks), "w_s%u", (unsigned)i);
+    snprintf(kp, sizeof(kp), "w_p%u", (unsigned)i);
+    String s = g_prefs.getString(ks, "");
+    String p = g_prefs.getString(kp, "");
+    if (s.length() > 0 && g_wifiCount < MAX_WIFI_NETS) g_wifiNets[g_wifiCount++] = {s, p};
+  }
+#if defined(WIFI_NETWORKS)
+  if (g_wifiCount == 0) {
+    struct StaticCred { const char* s; const char* p; };
+    static const StaticCred kDefs[] = WIFI_NETWORKS;
+    for (const auto& c : kDefs) {
+      if (c.s && c.s[0]) addOrUpdateWifiNet(String(c.s), String(c.p ? c.p : ""), false);
+    }
+  }
+#elif defined(WIFI_SSID) && defined(WIFI_PASS)
+  if (g_wifiCount == 0) addOrUpdateWifiNet(String(WIFI_SSID), String(WIFI_PASS), false);
+#endif
+}
+
+// -----------------------------------------------------------------------------
+// Ferrite Link Framing (CRC-16/CCITT-FALSE + COBS + BFP4 Decode)
+// -----------------------------------------------------------------------------
+static uint16_t crc16_ccitt(const uint8_t* data, size_t len) {
+  uint16_t crc = 0xFFFF;
+  for (size_t i = 0; i < len; i++) {
+    crc ^= (uint16_t)data[i] << 8;
+    for (int b = 0; b < 8; b++) crc = (crc & 0x8000) ? ((crc << 1) ^ 0x1021) : (crc << 1);
+  }
+  return crc;
+}
+
+static size_t cobs_encode(const uint8_t* in, size_t len, uint8_t* out) {
+  size_t r = 0, w = 1, codeIdx = 0;
+  uint8_t code = 1;
+  while (r < len) {
+    if (in[r] == 0) {
+      out[codeIdx] = code;
+      code = 1;
+      codeIdx = w++;
+      r++;
+    } else {
+      out[w++] = in[r++];
+      if (++code == 0xFF) {
+        out[codeIdx] = code;
+        code = 1;
+        codeIdx = w++;
+      }
+    }
+  }
+  out[codeIdx] = code;
+  return w;
+}
+
+static size_t cobs_decode(const uint8_t* in, size_t len, uint8_t* out, size_t outMax) {
+  size_t i = 0, o = 0;
+  while (i < len) {
+    uint8_t code = in[i++];
+    if (code == 0) return 0;
+    size_t copyLen = (size_t)(code - 1);
+    if (i + copyLen > len || o + copyLen > outMax) return 0;
+    for (size_t k = 0; k < copyLen; k++) out[o++] = in[i++];
+    if (code < 0xFF && i < len) {
+      if (o >= outMax) return 0;
+      out[o++] = 0;
+    }
+  }
+  return o;
+}
+
+static void sendNodeFrame(RadioNode& n, uint8_t ty, const uint8_t* pl, size_t plLen) {
+  if (!n.tcp.connected()) return;
+  uint8_t body[96];
+  if (plLen + 4 > sizeof(body)) return;
+  body[0] = ty;
+  body[1] = n.seq++;
+  if (n.seq == 0) n.seq = 1;
+  if (plLen > 0) memcpy(body + 2, pl, plLen);
+  uint16_t crc = crc16_ccitt(body, 2 + plLen);
+  body[2 + plLen]     = (uint8_t)(crc & 0xFF);
+  body[2 + plLen + 1] = (uint8_t)(crc >> 8);
+  uint8_t wire[112];
+  wire[0] = 0x00;
+  size_t enc = cobs_encode(body, 4 + plLen, wire + 1);
+  wire[1 + enc] = 0x00;
+  n.tcp.write(wire, 2 + enc);
+}
+
+static void sendNodeTune(RadioNode& n) {
+  if (!n.tcp.connected()) return;
+  // subcmd 2: atomic_tune_start(freq_hz, center_hz, rate_hz, agc=1, flags=3 [mute + BFP4])
+  uint8_t pl[11];
+  pl[0] = 2;
+  pl[1] = (uint8_t)(g_freqHz & 0xFF);
+  pl[2] = (uint8_t)((g_freqHz >> 8) & 0xFF);
+  pl[3] = (uint8_t)((g_freqHz >> 16) & 0xFF);
+  pl[4] = (uint8_t)((g_freqHz >> 24) & 0xFF);
+  pl[5] = (uint8_t)(g_centerHz & 0xFF);
+  pl[6] = (uint8_t)(g_centerHz >> 8);
+  pl[7] = (uint8_t)(g_rateHz & 0xFF);
+  pl[8] = (uint8_t)(g_rateHz >> 8);
+  pl[9] = 1; // Fixed AGC
+  pl[10] = 3; // bit0=mute, bit1=BFP4
+  sendNodeFrame(n, FRAME_PHASED_IQ, pl, sizeof(pl));
+  n.tuned = true;
+}
+
+static void retuneAllNodes(uint32_t newFreqHz) {
+  g_freqHz = constrain(newFreqHz, 100000UL, 500000000UL);
+  for (size_t i = 0; i < MAX_NODES; i++) {
+    if (g_nodes[i].active && g_nodes[i].tcp.connected()) {
+      g_nodes[i].hasPrevSeq = false;
+      sendNodeTune(g_nodes[i]);
+    }
+  }
+}
+
+static inline int8_t sext4(uint8_t nib) {
+  int8_t v = (int8_t)(nib & 0x0F);
+  return (v >= 8) ? (v - 16) : v;
+}
+
+static void handleNodeDecodedFrame(RadioNode& n, const uint8_t* dec, size_t decLen) {
+  if (decLen < 5) return;
+  uint16_t gotCrc = (uint16_t)dec[decLen - 2] | ((uint16_t)dec[decLen - 1] << 8);
+  if (crc16_ccitt(dec, decLen - 2) != gotCrc) return;
+
+  // Event frame: dec[0]==0x51, dec[2]==0x67, dec[3..79]==76-byte IqPacket/BFP4
+  if (dec[0] == FRAME_EVENT && dec[2] == FRAME_PHASED_IQ && decLen >= 3 + IQ_PACKET_BYTES + 2) {
+    const uint8_t* p = dec + 3;
+    uint16_t seq      = (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+    uint16_t rateWord = (uint16_t)p[8] | ((uint16_t)p[9] << 8);
+    uint16_t flags    = (uint16_t)p[10] | ((uint16_t)p[11] << 8);
+
+    if (n.hasPrevSeq) {
+      uint16_t expected = (uint16_t)(n.prevSeq + 1);
+      if (seq != expected) {
+        uint16_t gap = (uint16_t)(seq - expected);
+        if (gap < 100) n.drops += gap;
+      }
+    }
+    n.prevSeq = seq;
+    n.hasPrevSeq = true;
+    n.packets++;
+    n.pntFix  = (uint8_t)(flags & 0x03);
+    n.battPct = (uint8_t)(((flags >> 12) & 0x0F) * 100 / 15);
+
+    float sumSq = 0.0f;
+    size_t count = 0;
+    if (rateWord & 0x8000) {
+      // 64-sample BFP4
+      int sc = (int)((rateWord >> 8) & 0x7F);
+      if (sc < 1) sc = 1;
+      for (size_t k = 0; k < 64; k++) {
+        uint8_t b = p[12 + k];
+        int qi = sext4(b >> 4);
+        int qq = sext4(b & 0x0F);
+        int ri = (qi * sc + (qi >= 0 ? 3 : -3)) / 7;
+        int rq = (qq * sc + (qq >= 0 ? 3 : -3)) / 7;
+        float fi = constrain(ri, -127, 127) / 127.0f;
+        float fq = constrain(rq, -127, 127) / 127.0f;
+        n.iqPush(Cf32(fi, fq));
+        sumSq += fi * fi + fq * fq;
+      }
+      count = 64;
+    } else {
+      // 32-sample uncompressed 8-bit
+      for (size_t k = 0; k < 32; k++) {
+        float fi = ((int8_t)p[12 + 2 * k]) / 127.0f;
+        float fq = ((int8_t)p[12 + 2 * k + 1]) / 127.0f;
+        n.iqPush(Cf32(fi, fq));
+        sumSq += fi * fi + fq * fq;
+      }
+      count = 32;
+    }
+    if (count > 0) n.rms = sqrtf(sumSq / (float)count);
+  } else if (dec[0] == (FRAME_INFO | 0x80) && dec[2] == 0 && decLen >= 5 + 14) {
+    size_t plLen = decLen - 5;
+    const uint8_t* u = dec + 3 + (plLen - 14);
+    static const char B32[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    char id[6];
+    for (int i = 0; i < 5; i++) {
+      uint8_t v = 0;
+      for (int k = 0; k < 5; k++) {
+        int nb = 5 * i + k;
+        uint8_t on = (nb < 96 && (u[nb / 8] & (0x80 >> (nb % 8)))) ? 1 : 0;
+        v = (uint8_t)((v << 1) | on);
+      }
+      id[i] = B32[v & 0x1F];
+    }
+    id[5] = '\0';
+    n.uid = String(id);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// UDP :9501 Node Auto-Discovery & TCP :9500 Polling
+// -----------------------------------------------------------------------------
+static int upsertDiscoveredNode(const String& ip, uint16_t port, const String& host,
+                                const String& uid, const String& bleMac, bool bleReady,
+                                uint32_t rate, int bleRssi) {
+  for (size_t i = 0; i < MAX_NODES; i++) {
+    if (g_nodes[i].active && g_nodes[i].ip == ip && g_nodes[i].port == port) {
+      g_nodes[i].host = host;
+      if (uid.length()) g_nodes[i].uid = uid;
+      g_nodes[i].bleMac = bleMac;
+      g_nodes[i].bleReady = bleReady;
+      g_nodes[i].bleRate = rate;
+      g_nodes[i].bleRssi = bleRssi;
+      g_nodes[i].lastBeaconMs = millis();
+      return (int)i;
+    }
+  }
+  for (size_t i = 0; i < MAX_NODES; i++) {
+    if (!g_nodes[i].active) {
+      g_nodes[i] = RadioNode();
+      g_nodes[i].active = true;
+      g_nodes[i].ip = ip;
+      g_nodes[i].port = port;
+      g_nodes[i].host = host;
+      g_nodes[i].uid = uid;
+      g_nodes[i].bleMac = bleMac;
+      g_nodes[i].bleReady = bleReady;
+      g_nodes[i].bleRate = rate;
+      g_nodes[i].bleRssi = bleRssi;
+      g_nodes[i].lastBeaconMs = millis();
+      g_nodes[i].nextReconnMs = millis() + 200;
+      Serial.printf("[NODE] Discovered R%u: %s:%u (%s uid=%s rate=%u)\n",
+                    (unsigned)(i + 1), ip.c_str(), port, host.c_str(), uid.c_str(), (unsigned)rate);
+      return (int)i;
+    }
+  }
+  return -1;
+}
+
+static void pollUdpBeacons() {
+  int pktSize = g_udp.parsePacket();
+  while (pktSize > 0) {
+    char buf[512];
+    int n = g_udp.read(buf, min((int)sizeof(buf) - 1, pktSize));
+    if (n > 0) {
+      buf[n] = '\0';
+      String j(buf);
+      if (j.indexOf("\"type\":\"hiram-node\"") >= 0) {
+        String ip, host, uid, ble;
+        long port = DEFAULT_NODE_TCP_PORT, rate = 9600, rssi = -127;
+        bool ready = false;
+        extractJsonStr(j, "ip", ip);
+        if (ip.length() == 0) ip = g_udp.remoteIP().toString();
+        extractJsonStr(j, "host", host);
+        extractJsonStr(j, "uid", uid);
+        extractJsonStr(j, "ble", ble);
+        extractJsonInt(j, "port", port);
+        extractJsonInt(j, "rate", rate);
+        extractJsonInt(j, "ble_rssi", rssi);
+        extractJsonBool(j, "ble_ready", ready);
+        upsertDiscoveredNode(ip, (uint16_t)port, host, uid, ble, ready, (uint32_t)rate, (int)rssi);
+      }
+    }
+    pktSize = g_udp.parsePacket();
+  }
+}
+
+static void pollNodes() {
+  uint32_t now = millis();
+  for (size_t i = 0; i < MAX_NODES; i++) {
+    RadioNode& n = g_nodes[i];
+    if (!n.active) continue;
+
+    if (!n.tcp.connected()) {
+      n.tuned = false;
+      if ((int32_t)(now - n.nextReconnMs) >= 0) {
+        n.nextReconnMs = now + 4000;
+        if (n.tcp.connect(n.ip.c_str(), n.port, 350)) {
+          n.tcp.setNoDelay(true);
+          n.rxAccLen = 0;
+          n.hasPrevSeq = false;
+          n.iqClear();
+          static const uint8_t helloPl[] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 'h', 'u', 'b'};
+          sendNodeFrame(n, FRAME_HELLO, helloPl, sizeof(helloPl));
+          sendNodeFrame(n, FRAME_INFO, nullptr, 0);
+          sendNodeTune(n);
+          Serial.printf("[NODE] Connected TCP R%u (%s:%u) and started BFP4 I/Q\n",
+                        (unsigned)(i + 1), n.ip.c_str(), n.port);
+        }
+      }
+      continue;
+    }
+
+    int avail = n.tcp.available();
+    if (avail > 0) {
+      uint8_t tmp[256];
+      int got = n.tcp.read(tmp, min((int)sizeof(tmp), avail));
+      for (int k = 0; k < got; k++) {
+        uint8_t b = tmp[k];
+        if (b == 0x00) {
+          if (n.rxAccLen > 0) {
+            uint8_t dec[200];
+            size_t decLen = cobs_decode(n.rxAcc, n.rxAccLen, dec, sizeof(dec));
+            if (decLen >= 5) handleNodeDecodedFrame(n, dec, decLen);
+          }
+          n.rxAccLen = 0;
+        } else if (n.rxAccLen < sizeof(n.rxAcc)) {
+          n.rxAcc[n.rxAccLen++] = b;
+        } else {
+          n.rxAccLen = 0;
+        }
+      }
+    }
+  }
+}
+
+static size_t countLiveConnectedNodes() {
+  size_t c = 0;
+  for (size_t i = 0; i < MAX_NODES; i++) {
+    if (g_nodes[i].active && g_nodes[i].tcp.connected()) c++;
+  }
+  return c;
+}
+
+// -----------------------------------------------------------------------------
+// Real-Time Phased-Array DSP Engine (Manual, MVDR, Steer+Null, MRC, DAS)
+// -----------------------------------------------------------------------------
+static void resetDspState() {
+  for (size_t i = 0; i < MAX_NODES; i++) {
+    g_calW[i]    = Cf32(1.0f, 0.0f);
+    g_calAcc[i]  = Cf32(0.0f, 0.0f);
+    g_mrcAcc[i]  = Cf32(1.0f, 0.0f);
+    g_weights[i] = (i == 0) ? Cf32(1.0f, 0.0f) : Cf32(0.0f, 0.0f);
+    for (size_t j = 0; j < MAX_NODES; j++) {
+      g_covR[i][j] = (i == j) ? Cf32(1e-3f, 0.0f) : Cf32(0.0f, 0.0f);
+    }
+  }
+}
+
+// Element coordinates (East, North, Up in meters) for Line or Polygon geometry
+static void getElementPos(size_t idx, size_t nAnt, float& ex, float& ey, float& ez) {
+  ez = 0.0f;
+  if (g_layout == LAYOUT_LINE || nAnt <= 2) {
+    float center = 0.5f * (float)(nAnt - 1);
+    ex = ((float)idx - center) * g_spacingM;
+    ey = 0.0f;
+  } else {
+    float r = g_spacingM / (2.0f * sinf(PI_F / (float)nAnt));
+    float ang = 2.0f * PI_F * (float)idx / (float)nAnt;
+    ex = r * cosf(ang);
+    ey = r * sinf(ang);
+  }
+}
+
+// Compute steering vector a(az, el) for nAnt elements
+static void steeringVector(size_t nAnt, float azDeg, float elDeg, Cf32* aOut) {
+  float lam = C_LIGHT / max(100000.0f, (float)g_freqHz);
+  float az  = azDeg * PI_F / 180.0f;
+  float el  = g_mode3d ? (elDeg * PI_F / 180.0f) : 0.0f;
+  float kx  = sinf(az) * cosf(el);
+  float ky  = cosf(az) * cosf(el);
+  float kz  = sinf(el);
+  for (size_t i = 0; i < nAnt; i++) {
+    float ex, ey, ez;
+    getElementPos(i, nAnt, ex, ey, ez);
+    float phase = 2.0f * PI_F * (kx * ex + ky * ey + kz * ez) / lam;
+    aOut[i] = Cf32::fromPolar(1.0f, phase);
+  }
+}
+
+// Solve linear system A * x = b for small N×N complex Hermitian positive-definite A (Gauss-Jordan)
+static bool solveComplexLinear(size_t n, Cf32 A[MAX_NODES][MAX_NODES], Cf32 b[MAX_NODES], Cf32 x[MAX_NODES]) {
+  Cf32 M[MAX_NODES][MAX_NODES + 1];
+  for (size_t i = 0; i < n; i++) {
+    for (size_t j = 0; j < n; j++) M[i][j] = A[i][j];
+    M[i][n] = b[i];
+  }
+  for (size_t col = 0; col < n; col++) {
+    size_t piv = col;
+    float best = M[col][col].norm2();
+    for (size_t r = col + 1; r < n; r++) {
+      float v = M[r][col].norm2();
+      if (v > best) { best = v; piv = r; }
+    }
+    if (best < 1e-14f) return false;
+    if (piv != col) {
+      for (size_t c = col; c <= n; c++) {
+        Cf32 t = M[col][c]; M[col][c] = M[piv][c]; M[piv][c] = t;
+      }
+    }
+    Cf32 invP = M[col][col].conj() * (1.0f / M[col][col].norm2());
+    for (size_t c = col; c <= n; c++) M[col][c] = M[col][c] * invP;
+    for (size_t r = 0; r < n; r++) {
+      if (r == col) continue;
+      Cf32 f = M[r][col];
+      for (size_t c = col; c <= n; c++) M[r][c] = M[r][c] - f * M[col][c];
+    }
+  }
+  for (size_t i = 0; i < n; i++) x[i] = M[i][n];
+  return true;
+}
+
+static inline float simRandGauss() {
+  // Fast LCG sum-of-uniforms approx Gaussian
+  float acc = 0.0f;
+  for (int i = 0; i < 4; i++) {
+    g_simSeed = g_simSeed * 1664525UL + 1013904223UL;
+    acc += ((float)((g_simSeed >> 16) & 0xFFFF) / 32768.0f) - 1.0f;
+  }
+  return acc * 0.5f;
+}
+
+// Forward declarations for TCI streaming
+static void tciPushAudio(const float* mono, size_t n);
+static void tciPushIq(const Cf32* iq, size_t n);
+static void tciBroadcastText(const String& line);
+
+static void stepDspBlock() {
+  size_t liveIdx[MAX_NODES];
+  size_t liveN = 0;
+  if (!g_forceSim) {
+    for (size_t i = 0; i < MAX_NODES; i++) {
+      if (g_nodes[i].active && g_nodes[i].tcp.connected()) {
+        liveIdx[liveN++] = i;
+      }
+    }
+  }
+
+  bool usingSim = (liveN == 0);
+  size_t nAnt = usingSim ? 4 : liveN;
+
+  Cf32 xBlk[MAX_NODES][DSP_BLOCK_N];
+  if (usingSim) {
+    // Rate-limit simulator to 1000 sps (32 samples every 32 ms)
+    uint32_t now = millis();
+    if (now - g_lastDspMs < 32) return;
+    g_lastDspMs = now;
+
+    Cf32 aSig[MAX_NODES], aQrm[MAX_NODES];
+    steeringVector(nAnt, 45.0f, 15.0f, aSig);
+    steeringVector(nAnt, 155.0f, 0.0f, aQrm);
+    float dSig = 2.0f * PI_F * 120.0f / (float)g_rateHz;
+    float dQrm = 2.0f * PI_F * (-210.0f) / (float)g_rateHz;
+    for (size_t k = 0; k < DSP_BLOCK_N; k++) {
+      Cf32 s = Cf32::fromPolar(0.22f, g_simPhaseSig);
+      Cf32 q = Cf32::fromPolar(0.45f, g_simPhaseQrm);
+      g_simPhaseSig += dSig; if (g_simPhaseSig > 2.0f * PI_F) g_simPhaseSig -= 2.0f * PI_F;
+      g_simPhaseQrm += dQrm; if (g_simPhaseQrm > 2.0f * PI_F) g_simPhaseQrm -= 2.0f * PI_F;
+      for (size_t i = 0; i < nAnt; i++) {
+        xBlk[i][k] = aSig[i] * s + aQrm[i] * q + Cf32(simRandGauss() * 0.04f, simRandGauss() * 0.04f);
+      }
+    }
+  } else {
+    // Wait until every connected live node has at least DSP_BLOCK_N samples ready
+    for (size_t i = 0; i < nAnt; i++) {
+      if (g_nodes[liveIdx[i]].iqAvail() < DSP_BLOCK_N) return;
+    }
+    for (size_t i = 0; i < nAnt; i++) {
+      RadioNode& rn = g_nodes[liveIdx[i]];
+      for (size_t k = 0; k < DSP_BLOCK_N; k++) {
+        xBlk[i][k] = rn.iqPop();
+      }
+    }
+  }
+
+  // Apply static calibration weights to input samples
+  for (size_t i = 0; i < nAnt; i++) {
+    for (size_t k = 0; k < DSP_BLOCK_N; k++) {
+      xBlk[i][k] = xBlk[i][k] * g_calW[i];
+    }
+  }
+
+  // If calibration is running, accumulate cross-correlation vs element 0 for 256 samples (~256 ms)
+  if (g_calActive) {
+    for (size_t k = 0; k < DSP_BLOCK_N; k++) {
+      Cf32 ref = xBlk[0][k];
+      for (size_t i = 0; i < nAnt; i++) {
+        g_calAcc[i] = g_calAcc[i] + xBlk[i][k] * ref.conj();
+      }
+    }
+    g_calSamples += DSP_BLOCK_N;
+    if (g_calSamples >= 256) {
+      g_calW[0] = Cf32(1.0f, 0.0f);
+      for (size_t i = 1; i < nAnt; i++) {
+        float mag = g_calAcc[i].abs();
+        if (mag > 1e-6f) {
+          // Rotate element i to align phase with element 0
+          g_calW[i] = g_calW[i] * Cf32::fromPolar(1.0f, -g_calAcc[i].arg());
+        }
+      }
+      g_calActive = false;
+      g_calStatus = "Auto-Cal: Locked (" + String((unsigned)nAnt) + " nodes)";
+      Serial.printf("[DSP] %s\n", g_calStatus.c_str());
+      tciBroadcastText("hiram_cal:idle," + sanitizeTci(g_calStatus) + ";");
+    }
+  }
+
+  // Update exponential covariance matrix R and MRC correlation vector
+  const float alpha = 0.08f;
+  for (size_t i = 0; i < nAnt; i++) {
+    for (size_t j = 0; j < nAnt; j++) {
+      Cf32 acc(0.0f, 0.0f);
+      for (size_t k = 0; k < DSP_BLOCK_N; k++) acc = acc + xBlk[i][k] * xBlk[j][k].conj();
+      acc = acc * (1.0f / (float)DSP_BLOCK_N);
+      g_covR[i][j] = g_covR[i][j] * (1.0f - alpha) + acc * alpha;
+    }
+  }
+
+  // Compute beamformer weights g_weights[0..nAnt]
+  Cf32 steerA[MAX_NODES];
+  steeringVector(nAnt, g_steerAzDeg, g_steerElDeg, steerA);
+
+  switch (g_mode) {
+    case MODE_RADIO_A:
+      for (size_t i = 0; i < nAnt; i++) g_weights[i] = (i == 0) ? Cf32(1.0f, 0.0f) : Cf32(0.0f, 0.0f);
+      break;
+    case MODE_RADIO_B:
+      for (size_t i = 0; i < nAnt; i++) g_weights[i] = (i == min((size_t)1, nAnt - 1)) ? Cf32(1.0f, 0.0f) : Cf32(0.0f, 0.0f);
+      break;
+    case MODE_MANUAL: {
+      float gLin = powf(10.0f, g_manualGainDb / 20.0f);
+      float ph = g_manualPhase * PI_F / 180.0f;
+      g_weights[0] = Cf32(1.0f, 0.0f);
+      for (size_t i = 1; i < nAnt; i++) {
+        g_weights[i] = Cf32::fromPolar(gLin / (float)(nAnt - 1), ph * (float)i);
+      }
+      break;
+    }
+    case MODE_MRC_AZ: {
+      float invN = 1.0f / (float)nAnt;
+      for (size_t i = 0; i < nAnt; i++) g_weights[i] = steerA[i] * invN;
+      break;
+    }
+    case MODE_MRC_CURSOR: {
+      // SNR-maximizing blind MRC: align each element coherently to element 0 weighted by amplitude
+      g_mrcAcc[0] = Cf32(1.0f, 0.0f);
+      float normSum = 1.0f;
+      for (size_t i = 1; i < nAnt; i++) {
+        Cf32 c = g_covR[i][0];
+        g_mrcAcc[i] = g_mrcAcc[i] * 0.85f + c * 0.15f;
+        normSum += g_mrcAcc[i].abs();
+      }
+      float invNorm = 1.0f / max(1e-4f, normSum);
+      for (size_t i = 0; i < nAnt; i++) g_weights[i] = g_mrcAcc[i] * invNorm;
+      break;
+    }
+    case MODE_AUTO_NULL:
+    case MODE_STEER_NULL: {
+      // MVDR: w = R^{-1} a / (a^H R^{-1} a) with diagonal loading
+      Cf32 A[MAX_NODES][MAX_NODES];
+      Cf32 b[MAX_NODES], sol[MAX_NODES];
+      float tr = 0.0f;
+      for (size_t i = 0; i < nAnt; i++) tr += g_covR[i][i].re;
+      float diagLoad = max(1e-4f, 0.02f * tr / (float)nAnt);
+      for (size_t i = 0; i < nAnt; i++) {
+        for (size_t j = 0; j < nAnt; j++) A[i][j] = g_covR[i][j];
+        A[i][i].re += diagLoad;
+        b[i] = (g_mode == MODE_STEER_NULL) ? steerA[i] : ((i == 0) ? Cf32(1.0f, 0.0f) : Cf32(0.0f, 0.0f));
+      }
+      if (solveComplexLinear(nAnt, A, b, sol)) {
+        Cf32 denom(0.0f, 0.0f);
+        for (size_t i = 0; i < nAnt; i++) denom = denom + b[i].conj() * sol[i];
+        float dMag = max(1e-6f, denom.re);
+        for (size_t i = 0; i < nAnt; i++) g_weights[i] = sol[i] * (1.0f / dMag);
+      } else {
+        for (size_t i = 0; i < nAnt; i++) g_weights[i] = steerA[i] * (1.0f / (float)nAnt);
+      }
+      break;
+    }
+  }
+
+  // Combine block: y[k] = sum_i conj(w_i) * x_i[k]
+  Cf32 yBlk[DSP_BLOCK_N];
+  float pRaw = 0.0f, pOut = 0.0f;
+  for (size_t k = 0; k < DSP_BLOCK_N; k++) {
+    Cf32 y(0.0f, 0.0f);
+    for (size_t i = 0; i < nAnt; i++) {
+      y = y + g_weights[i].conj() * xBlk[i][k];
+    }
+    yBlk[k] = y;
+    pRaw += xBlk[0][k].norm2();
+    pOut += y.norm2();
+  }
+  pRaw = max(1e-9f, pRaw / (float)DSP_BLOCK_N);
+  pOut = max(1e-9f, pOut / (float)DSP_BLOCK_N);
+  g_floorDeltaDb = 0.85f * g_floorDeltaDb + 0.15f * (10.0f * log10f(pOut / pRaw));
+  g_smeterDbm    = 0.80f * g_smeterDbm + 0.20f * constrain(10.0f * log10f(pOut) - 45.0f, -135.0f, -10.0f);
+
+  // Forward complex baseband I/Q to any subscribed TCI IQ clients
+  tciPushIq(yBlk, DSP_BLOCK_N);
+
+  // Demodulate baseband (mix up to 700 Hz audio pitch) and linear-interpolate to 48 kHz for TCI Audio
+  bool anyAudio = false;
+  for (size_t c = 0; c < MAX_TCI_CLIENTS; c++) {
+    if (g_tci[c].active && g_tci[c].handshaked && g_tci[c].audioOn) { anyAudio = true; break; }
+  }
+  if (anyAudio) {
+    float targetGain = 0.25f / max(0.02f, sqrtf(pOut));
+    targetGain = constrain(targetGain, 0.1f, 8.0f);
+    g_agcGain = 0.9f * g_agcGain + 0.1f * targetGain;
+
+    size_t upFactor = max((size_t)1, (size_t)(TCI_AUDIO_RATE / max((uint16_t)250, g_rateHz)));
+    float dPhi = 2.0f * PI_F * 700.0f / (float)g_rateHz;
+    static float audioBlock[DSP_BLOCK_N * 48];
+    size_t outN = 0;
+    for (size_t k = 0; k < DSP_BLOCK_N; k++) {
+      Cf32 lo = Cf32::fromPolar(1.0f, g_audioPhase);
+      g_audioPhase += dPhi;
+      if (g_audioPhase > 2.0f * PI_F) g_audioPhase -= 2.0f * PI_F;
+      float cur = tanhf((yBlk[k] * lo).re * g_agcGain);
+      for (size_t u = 0; u < upFactor && outN < sizeof(audioBlock) / sizeof(float); u++) {
+        float frac = (float)(u + 1) / (float)upFactor;
+        audioBlock[outN++] = g_prevAudio + (cur - g_prevAudio) * frac;
+      }
+      g_prevAudio = cur;
+    }
+    tciPushAudio(audioBlock, outN);
+  }
+}
+
+// -----------------------------------------------------------------------------
+// RFC 6455 WebSocket + TCI 1.9 Server (`:50001`)
+// -----------------------------------------------------------------------------
+static bool wsSendFrame(WiFiClient& cli, uint8_t opcode, const uint8_t* payload, size_t len) {
+  if (!cli.connected()) return false;
+  uint8_t hdr[4];
+  size_t hlen = 0;
+  hdr[0] = 0x80 | (opcode & 0x0F);
+  if (len <= 125) {
+    hdr[1] = (uint8_t)len;
+    hlen = 2;
+  } else if (len <= 65535) {
+    hdr[1] = 126;
+    hdr[2] = (uint8_t)(len >> 8);
+    hdr[3] = (uint8_t)(len & 0xFF);
+    hlen = 4;
+  } else {
+    return false;
+  }
+  if (cli.write(hdr, hlen) != hlen) return false;
+  if (len > 0 && cli.write(payload, len) != len) return false;
+  return true;
+}
+
+static void wsSendText(TciClient& c, const String& s) {
+  if (!c.active || !c.handshaked) return;
+  if (!wsSendFrame(c.tcp, 0x01, (const uint8_t*)s.c_str(), s.length())) {
+    c.tcp.stop();
+    c.active = false;
+  }
+}
+
+static void tciBroadcastText(const String& line) {
+  for (size_t i = 0; i < MAX_TCI_CLIENTS; i++) {
+    if (g_tci[i].active && g_tci[i].handshaked) wsSendText(g_tci[i], line);
+  }
+}
+
+static void writeTciHeader(uint8_t* out, uint32_t rx, uint32_t srate, uint32_t fmt,
+                           uint32_t lenFloats, uint32_t stype, uint32_t chans) {
+  uint32_t hdr[16] = {rx, srate, fmt, 0, 0, lenFloats, stype, chans, 0, 0, 0, 0, 0, 0, 0, 0};
+  memcpy(out, hdr, 64);
+}
+
+static void tciPushAudio(const float* mono, size_t n) {
+  for (size_t i = 0; i < n; i++) {
+    g_tciAudioAcc[g_tciAudioLen++] = mono[i];
+    if (g_tciAudioLen >= TCI_AUDIO_CHUNK) {
+      static uint8_t pkt[64 + TCI_AUDIO_CHUNK * 2 * 4];
+      writeTciHeader(pkt, 0, TCI_AUDIO_RATE, TCI_FMT_FLOAT32, TCI_AUDIO_CHUNK * 2, TCI_STREAM_RX_AUDIO, 2);
+      float* dst = (float*)(pkt + 64);
+      for (size_t k = 0; k < TCI_AUDIO_CHUNK; k++) {
+        float s = constrain(g_tciAudioAcc[k], -1.0f, 1.0f);
+        dst[2 * k]     = s;
+        dst[2 * k + 1] = s;
+      }
+      for (size_t c = 0; c < MAX_TCI_CLIENTS; c++) {
+        if (g_tci[c].active && g_tci[c].handshaked && g_tci[c].audioOn) {
+          if (!wsSendFrame(g_tci[c].tcp, 0x02, pkt, sizeof(pkt))) {
+            g_tci[c].tcp.stop();
+            g_tci[c].active = false;
+          }
+        }
+      }
+      g_tciAudioLen = 0;
+    }
+  }
+}
+
+static void tciPushIq(const Cf32* iq, size_t n) {
+  bool anyIq = false;
+  for (size_t c = 0; c < MAX_TCI_CLIENTS; c++) {
+    if (g_tci[c].active && g_tci[c].handshaked && g_tci[c].iqOn) { anyIq = true; break; }
+  }
+  if (!anyIq) return;
+
+  for (size_t i = 0; i < n; i++) {
+    g_tciIqAcc[g_tciIqLen++] = iq[i].re;
+    g_tciIqAcc[g_tciIqLen++] = iq[i].im;
+    if (g_tciIqLen >= TCI_IQ_CHUNK * 2) {
+      static uint8_t pkt[64 + TCI_IQ_CHUNK * 2 * 4];
+      writeTciHeader(pkt, 0, g_rateHz, TCI_FMT_FLOAT32, TCI_IQ_CHUNK * 2, TCI_STREAM_IQ, 2);
+      memcpy(pkt + 64, g_tciIqAcc, TCI_IQ_CHUNK * 2 * 4);
+      for (size_t c = 0; c < MAX_TCI_CLIENTS; c++) {
+        if (g_tci[c].active && g_tci[c].handshaked && g_tci[c].iqOn) {
+          if (!wsSendFrame(g_tci[c].tcp, 0x02, pkt, sizeof(pkt))) {
+            g_tci[c].tcp.stop();
+            g_tci[c].active = false;
+          }
+        }
+      }
+      g_tciIqLen = 0;
+    }
+  }
+}
+
+static String formatHiramStatus() {
+  size_t liveN = countLiveConnectedNodes();
+  size_t nAnt = (liveN == 0 || g_forceSim) ? 4 : liveN;
+  char buf[280];
+  snprintf(buf, sizeof(buf),
+           "hiram_status:freq=%lu,mode=%s,az=%.1f,el=%.1f,null_az=%.1f,null_el=%.1f,"
+           "layout=%s,spacing=%.2f,mode3d=%s,floor_delta_db=%.1f,ref_locked=false,"
+           "ref_snr_db=0.0,cal_active=%s,nodes=%u;",
+           (unsigned long)g_freqHz, modeToTci(g_mode), g_steerAzDeg, g_steerElDeg,
+           g_nullAzDeg, g_nullElDeg, layoutToTci(g_layout), g_spacingM,
+           g_mode3d ? "true" : "false", g_floorDeltaDb,
+           g_calActive ? "true" : "false", (unsigned)nAnt);
+  return String(buf);
+}
+
+static String formatHiramNodes() {
+  String out = "hiram_nodes:";
+  bool first = true;
+  for (size_t i = 0; i < MAX_NODES; i++) {
+    if (!g_nodes[i].active) continue;
+    if (!first) out += ",";
+    first = false;
+    out += "R" + String((unsigned)(i + 1)) + "|";
+    out += (g_nodes[i].uid.length() ? g_nodes[i].uid : String("-")) + "|";
+    out += g_nodes[i].ip + ":" + String(g_nodes[i].port) + "|";
+    out += "pkts=" + String((unsigned long long)g_nodes[i].packets) + "|";
+    out += "drops=" + String((unsigned long long)g_nodes[i].drops) + "|";
+    out += "batt=" + String(g_nodes[i].battPct) + "|";
+    out += "pnt=" + String(g_nodes[i].pntFix);
+  }
+  if (first) {
+    out += "R1|SIM|sim:1|pkts=0|drops=0|batt=100|pnt=3,R2|SIM|sim:2|pkts=0|drops=0|batt=100|pnt=3,"
+           "R3|SIM|sim:3|pkts=0|drops=0|batt=100|pnt=3,R4|SIM|sim:4|pkts=0|drops=0|batt=100|pnt=3";
+  }
+  out += ";";
+  return out;
+}
+
+static void sendTciHandshake(TciClient& c) {
+  wsSendText(c, "protocol:HiramPhasedArray,1.9;");
+  wsSendText(c, "device:Hiram XIAO Array Hub;");
+  wsSendText(c, "receive_only:true;");
+  wsSendText(c, "trx_count:1;");
+  wsSendText(c, "channels_count:1;");
+  wsSendText(c, "vfo_limits:100000,500000000;");
+  wsSendText(c, "if_limits:-24000,24000;");
+  wsSendText(c, "modulations_list:usb,lsb,cw,am,digu,digl;");
+  wsSendText(c, "iq_samplerate:" + String(g_rateHz) + ";");
+  wsSendText(c, "audio_samplerate:" + String(TCI_AUDIO_RATE) + ";");
+  wsSendText(c, "start;");
+  wsSendText(c, "rx_enable:0,true;");
+  wsSendText(c, "vfo:0,0," + String((unsigned long)g_freqHz) + ";");
+  wsSendText(c, "modulation:0," + g_modulation + ";");
+  wsSendText(c, "hiram_mode:" + String(modeToTci(g_mode)) + ";");
+  wsSendText(c, "hiram_steer:" + String(g_steerAzDeg, 1) + "," + String(g_steerElDeg, 1) + ";");
+  wsSendText(c, "hiram_null:" + String(g_nullAzDeg, 1) + "," + String(g_nullElDeg, 1) + ";");
+  wsSendText(c, "hiram_cal:" + String(g_calActive ? "active," : "idle,") + sanitizeTci(g_calStatus) + ";");
+  wsSendText(c, formatHiramStatus());
+  wsSendText(c, formatHiramNodes());
+  wsSendText(c, "ready;");
+}
+
+static void handleTciCommand(TciClient& c, const String& rawCmd) {
+  String cmd = rawCmd;
+  cmd.trim();
+  if (cmd.length() == 0) return;
+
+  String name = cmd;
+  String argsStr = "";
+  int colon = cmd.indexOf(':');
+  if (colon >= 0) {
+    name = cmd.substring(0, colon);
+    argsStr = cmd.substring(colon + 1);
+  }
+  name.trim();
+  name.toLowerCase();
+  argsStr.trim();
+
+  // Split comma args (up to 6)
+  String args[6];
+  size_t argc = 0;
+  if (argsStr.length() > 0) {
+    int start = 0;
+    while (argc < 6) {
+      int comma = argsStr.indexOf(',', start);
+      if (comma < 0) {
+        args[argc] = argsStr.substring(start);
+        args[argc].trim();
+        argc++;
+        break;
+      }
+      args[argc] = argsStr.substring(start, comma);
+      args[argc].trim();
+      argc++;
+      start = comma + 1;
+    }
+  }
+
+  if (name == "vfo") {
+    if (argc >= 3) {
+      uint32_t hz = (uint32_t)strtoul(args[2].c_str(), nullptr, 10);
+      if (hz >= 100000UL && hz <= 500000000UL) {
+        retuneAllNodes(hz);
+        tciBroadcastText("vfo:0,0," + String((unsigned long)g_freqHz) + ";");
+        return;
+      }
+    }
+    wsSendText(c, "vfo:0,0," + String((unsigned long)g_freqHz) + ";");
+  } else if (name == "dds") {
+    if (argc >= 2) {
+      uint32_t hz = (uint32_t)strtoul(args[1].c_str(), nullptr, 10);
+      if (hz >= 100000UL && hz <= 500000000UL) {
+        retuneAllNodes(hz);
+        tciBroadcastText("dds:0," + String((unsigned long)g_freqHz) + ";");
+        tciBroadcastText("vfo:0,0," + String((unsigned long)g_freqHz) + ";");
+        return;
+      }
+    }
+    wsSendText(c, "dds:0," + String((unsigned long)g_freqHz) + ";");
+  } else if (name == "modulation") {
+    if (argc >= 2) {
+      g_modulation = args[1];
+      g_modulation.toLowerCase();
+      tciBroadcastText("modulation:0," + g_modulation + ";");
+    } else {
+      wsSendText(c, "modulation:0," + g_modulation + ";");
+    }
+  } else if (name == "rx_enable") {
+    wsSendText(c, "rx_enable:0,true;");
+  } else if (name == "start") {
+    wsSendText(c, "start;");
+  } else if (name == "audio_start") {
+    c.audioOn = true;
+    wsSendText(c, "audio_start:0;");
+  } else if (name == "audio_stop") {
+    c.audioOn = false;
+    wsSendText(c, "audio_stop:0;");
+  } else if (name == "iq_start") {
+    c.iqOn = true;
+    wsSendText(c, "iq_start:0;");
+  } else if (name == "iq_stop") {
+    c.iqOn = false;
+    wsSendText(c, "iq_stop:0;");
+  } else if (name == "rx_smeter") {
+    wsSendText(c, "rx_smeter:0,0," + String((int)roundf(g_smeterDbm)) + ";");
+  } else if (name == "hiram_mode") {
+    if (argc >= 1) {
+      String m = args[0];
+      m.toLowerCase();
+      if (m == "manual" || m == "ncc2") g_mode = MODE_MANUAL;
+      else if (m == "auto_null" || m == "autonull" || m == "mvdr") g_mode = MODE_AUTO_NULL;
+      else if (m == "steer_null" || m == "steernull" || m == "lcmv") g_mode = MODE_STEER_NULL;
+      else if (m == "mrc" || m == "snr" || m == "mrc_cursor" || m == "max_snr") g_mode = MODE_MRC_CURSOR;
+      else if (m == "mrc_az" || m == "beam" || m == "das") g_mode = MODE_MRC_AZ;
+      else if (m == "radio_a" || m == "a") g_mode = MODE_RADIO_A;
+      else if (m == "radio_b" || m == "b") g_mode = MODE_RADIO_B;
+      tciBroadcastText("hiram_mode:" + String(modeToTci(g_mode)) + ";");
+    } else {
+      wsSendText(c, "hiram_mode:" + String(modeToTci(g_mode)) + ";");
+    }
+  } else if (name == "hiram_steer") {
+    if (argc >= 1) {
+      float az = fmodf(args[0].toFloat(), 360.0f);
+      if (az < 0.0f) az += 360.0f;
+      g_steerAzDeg = az;
+      if (argc >= 2) g_steerElDeg = constrain(args[1].toFloat(), 0.0f, 90.0f);
+      tciBroadcastText("hiram_steer:" + String(g_steerAzDeg, 1) + "," + String(g_steerElDeg, 1) + ";");
+    } else {
+      wsSendText(c, "hiram_steer:" + String(g_steerAzDeg, 1) + "," + String(g_steerElDeg, 1) + ";");
+    }
+  } else if (name == "hiram_null") {
+    if (argc >= 1) {
+      float az = fmodf(args[0].toFloat(), 360.0f);
+      if (az < 0.0f) az += 360.0f;
+      g_nullAzDeg = az;
+      if (argc >= 2) g_nullElDeg = constrain(args[1].toFloat(), 0.0f, 90.0f);
+      tciBroadcastText("hiram_null:" + String(g_nullAzDeg, 1) + "," + String(g_nullElDeg, 1) + ";");
+    } else {
+      wsSendText(c, "hiram_null:" + String(g_nullAzDeg, 1) + "," + String(g_nullElDeg, 1) + ";");
+    }
+  } else if (name == "hiram_manual") {
+    if (argc >= 2) {
+      g_mode = MODE_MANUAL;
+      g_manualPhase = args[0].toFloat();
+      g_manualGainDb = constrain(args[1].toFloat(), -24.0f, 24.0f);
+      tciBroadcastText("hiram_manual:" + String(g_manualPhase, 1) + "," + String(g_manualGainDb, 1) + ";");
+    }
+  } else if (name == "hiram_cal") {
+    if (argc >= 1) {
+      String act = args[0];
+      act.toLowerCase();
+      if (act == "start" || act == "autocal") {
+        for (size_t i = 0; i < MAX_NODES; i++) g_calAcc[i] = Cf32(0.0f, 0.0f);
+        g_calSamples = 0;
+        g_calActive = true;
+        g_calStatus = "Auto-Cal: Acquiring phases...";
+        tciBroadcastText("hiram_cal:active," + sanitizeTci(g_calStatus) + ";");
+      } else if (act == "stop" || act == "cancel") {
+        g_calActive = false;
+        g_calStatus = "Auto-Cal: Cancelled";
+        tciBroadcastText("hiram_cal:idle,Cancelled;");
+      } else if (act == "clear") {
+        g_calActive = false;
+        for (size_t i = 0; i < MAX_NODES; i++) g_calW[i] = Cf32(1.0f, 0.0f);
+        g_calStatus = "Auto-Cal: Cleared";
+        tciBroadcastText("hiram_cal:idle,Static bearing cal cleared;");
+      }
+    } else {
+      wsSendText(c, "hiram_cal:" + String(g_calActive ? "active," : "idle,") + sanitizeTci(g_calStatus) + ";");
+    }
+  } else if (name == "hiram_layout") {
+    if (argc >= 1) {
+      String l = args[0];
+      l.toLowerCase();
+      if (l == "line") g_layout = LAYOUT_LINE;
+      else if (l == "polygon" || l == "poly" || l == "2x2") g_layout = LAYOUT_POLYGON;
+      else if (l == "gps") g_layout = LAYOUT_GPS;
+      if (argc >= 2 && args[1].toFloat() > 0.05f) g_spacingM = args[1].toFloat();
+      tciBroadcastText("hiram_layout:" + String(layoutToTci(g_layout)) + "," + String(g_spacingM, 2) + ";");
+    } else {
+      wsSendText(c, "hiram_layout:" + String(layoutToTci(g_layout)) + "," + String(g_spacingM, 2) + ";");
+    }
+  } else if (name == "hiram_3d") {
+    if (argc >= 1) {
+      String v = args[0]; v.toLowerCase();
+      g_mode3d = (v == "true" || v == "1" || v == "on");
+      tciBroadcastText("hiram_3d:" + String(g_mode3d ? "true" : "false") + ";");
+    } else {
+      wsSendText(c, "hiram_3d:" + String(g_mode3d ? "true" : "false") + ";");
+    }
+  } else if (name == "hiram_status") {
+    wsSendText(c, formatHiramStatus());
+  } else if (name == "hiram_nodes") {
+    wsSendText(c, formatHiramNodes());
+  }
+}
+
+static bool completeWsHandshake(TciClient& c) {
+  int idx = c.httpBuf.indexOf("\r\n\r\n");
+  if (idx < 0) return false;
+  int kpos = c.httpBuf.indexOf("Sec-WebSocket-Key:");
+  if (kpos < 0) kpos = c.httpBuf.indexOf("sec-websocket-key:");
+  if (kpos < 0) { c.tcp.stop(); c.active = false; return false; }
+  int lineEnd = c.httpBuf.indexOf("\r\n", kpos);
+  String key = c.httpBuf.substring(kpos + 18, lineEnd);
+  key.trim();
+
+  String concat = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+  uint8_t sha[20];
+  mbedtls_sha1((const unsigned char*)concat.c_str(), concat.length(), sha);
+  unsigned char b64[64];
+  size_t b64Len = 0;
+  mbedtls_base64_encode(b64, sizeof(b64), &b64Len, sha, 20);
+  b64[b64Len] = '\0';
+
+  String resp = "HTTP/1.1 101 Switching Protocols\r\n"
+                "Upgrade: websocket\r\n"
+                "Connection: Upgrade\r\n"
+                "Sec-WebSocket-Accept: " + String((char*)b64) + "\r\n\r\n";
+  c.tcp.print(resp);
+  c.handshaked = true;
+  c.httpBuf = "";
+  c.wsLen = 0;
+  Serial.printf("[TCI] Client connected (%s)\n", c.tcp.remoteIP().toString().c_str());
+  sendTciHandshake(c);
+  return true;
+}
+
+static void pollTciServer() {
+  // Accept incoming WebSocket connections
+  if (g_wsServer.hasClient()) {
+    WiFiClient incoming = g_wsServer.available();
+    if (incoming) {
+      incoming.setNoDelay(true);
+      bool placed = false;
+      for (size_t i = 0; i < MAX_TCI_CLIENTS; i++) {
+        if (!g_tci[i].active) {
+          g_tci[i] = TciClient();
+          g_tci[i].active = true;
+          g_tci[i].tcp = incoming;
+          g_tci[i].connectedMs = millis();
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) incoming.stop();
+    }
+  }
+
+  for (size_t i = 0; i < MAX_TCI_CLIENTS; i++) {
+    TciClient& c = g_tci[i];
+    if (!c.active) continue;
+    if (!c.tcp.connected()) {
+      c.tcp.stop();
+      c.active = false;
+      continue;
+    }
+
+    int avail = c.tcp.available();
+    if (!c.handshaked) {
+      while (avail-- > 0 && c.httpBuf.length() < 1024) {
+        c.httpBuf += (char)c.tcp.read();
+      }
+      if (c.httpBuf.indexOf("\r\n\r\n") >= 0) {
+        completeWsHandshake(c);
+      } else if (millis() - c.connectedMs > 3000) {
+        c.tcp.stop();
+        c.active = false;
+      }
+      continue;
+    }
+
+    if (avail > 0) {
+      size_t space = sizeof(c.wsBuf) - c.wsLen;
+      if (space > 0) {
+        int got = c.tcp.read(c.wsBuf + c.wsLen, min((int)space, avail));
+        if (got > 0) c.wsLen += (size_t)got;
+      }
+    }
+
+    // Parse complete RFC 6455 frames from c.wsBuf
+    while (c.wsLen >= 2) {
+      uint8_t b0 = c.wsBuf[0];
+      uint8_t b1 = c.wsBuf[1];
+      uint8_t opcode = b0 & 0x0F;
+      bool masked = (b1 & 0x80) != 0;
+      size_t payLen = b1 & 0x7F;
+      size_t hdrLen = 2;
+      if (payLen == 126) {
+        if (c.wsLen < 4) break;
+        payLen = ((size_t)c.wsBuf[2] << 8) | c.wsBuf[3];
+        hdrLen = 4;
+      } else if (payLen == 127) {
+        c.tcp.stop(); c.active = false; break;
+      }
+      if (masked) hdrLen += 4;
+      if (hdrLen + payLen > sizeof(c.wsBuf)) {
+        c.wsLen = 0;
+        break;
+      }
+      if (c.wsLen < hdrLen + payLen) break;
+
+      uint8_t mask[4] = {0, 0, 0, 0};
+      if (masked) memcpy(mask, c.wsBuf + hdrLen - 4, 4);
+      uint8_t* pay = c.wsBuf + hdrLen;
+      if (masked) {
+        for (size_t k = 0; k < payLen; k++) pay[k] ^= mask[k & 3];
+      }
+
+      if (opcode == 0x01) { // Text frame
+        String txt;
+        txt.reserve(payLen + 1);
+        for (size_t k = 0; k < payLen; k++) txt += (char)pay[k];
+        int start = 0;
+        while (start < (int)txt.length()) {
+          int semi = txt.indexOf(';', start);
+          if (semi < 0) {
+            handleTciCommand(c, txt.substring(start));
+            break;
+          }
+          handleTciCommand(c, txt.substring(start, semi));
+          start = semi + 1;
+        }
+      } else if (opcode == 0x08) { // Close
+        wsSendFrame(c.tcp, 0x08, nullptr, 0);
+        c.tcp.stop();
+        c.active = false;
+        break;
+      } else if (opcode == 0x09) { // Ping -> Pong
+        wsSendFrame(c.tcp, 0x0A, pay, payLen);
+      }
+
+      size_t consumed = hdrLen + payLen;
+      if (consumed < c.wsLen) memmove(c.wsBuf, c.wsBuf + consumed, c.wsLen - consumed);
+      c.wsLen -= consumed;
+    }
+  }
+
+  // Periodic 2 Hz S-meter broadcast
+  uint32_t now = millis();
+  if (now - g_lastSmeterMs >= 500) {
+    g_lastSmeterMs = now;
+    tciBroadcastText("rx_smeter:0,0," + String((int)roundf(g_smeterDbm)) + ";");
+  }
+}
+
+static size_t countTciClients() {
+  size_t c = 0;
+  for (size_t i = 0; i < MAX_TCI_CLIENTS; i++) {
+    if (g_tci[i].active && g_tci[i].handshaked) c++;
+  }
+  return c;
+}
+
+// -----------------------------------------------------------------------------
+// Wi-Fi AP / STA Management & mDNS
+// -----------------------------------------------------------------------------
+static void startMdns() {
+  if (g_mdnsStarted) MDNS.end();
+  if (MDNS.begin(g_hostname.c_str())) {
+    MDNS.addService("tci", "tcp", TCI_WS_PORT);
+    MDNS.addServiceTxt("tci", "tcp", "device", "Hiram XIAO Array Hub");
+    MDNS.addServiceTxt("tci", "tcp", "ver", "1.9");
+    MDNS.addService("http", "tcp", HTTP_UI_PORT);
+    g_mdnsStarted = true;
+    Serial.printf("[NET] mDNS active: %s.local (TCI ws://%s.local:%u, HTTP :%u)\n",
+                  g_hostname.c_str(), g_hostname.c_str(), TCI_WS_PORT, HTTP_UI_PORT);
+  }
+}
+
+static void startFieldAp() {
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_AP);
+  // Up to 8 stations: e.g. 6 XIAO radio nodes + phone + laptop!
+  if (g_apPass.length() >= 8) {
+    WiFi.softAP(g_apSsid.c_str(), g_apPass.c_str(), 6, 0, 8);
+  } else {
+    WiFi.softAP(g_apSsid.c_str(), nullptr, 6, 0, 8);
+  }
+  delay(150);
+  IPAddress apIp = WiFi.softAPIP();
+  g_dns.start(53, "*", apIp);
+  g_apMode = true;
+  startMdns();
+  Serial.printf("[NET] Field AP active: SSID='%s' IP=%s (TCI ws://%s:%u, max 8 STAs)\n",
+                g_apSsid.c_str(), apIp.toString().c_str(), apIp.toString().c_str(), TCI_WS_PORT);
+}
+
+static bool connectWifiSta() {
+  if (g_apOnly || g_wifiCount == 0) {
+    startFieldAp();
+    return false;
+  }
+  g_dns.stop();
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false);
+  delay(80);
+  Serial.printf("[NET] Scanning 2.4 GHz Wi-Fi for %u saved network(s)...\n", (unsigned)g_wifiCount);
+  int found = WiFi.scanNetworks(false, false, false, 180);
+  if (found > 0) {
+    for (size_t i = 0; i < g_wifiCount; i++) {
+      bool vis = false;
+      for (int k = 0; k < found; k++) {
+        if (WiFi.SSID(k) == g_wifiNets[i].ssid) { vis = true; break; }
+      }
+      if (!vis) continue;
+      WiFi.scanDelete();
+      WiFi.setHostname(g_hostname.c_str());
+      WiFi.setSleep(false); // Zero BLE on the Hub -> full-speed Wi-Fi!
+      WiFi.begin(g_wifiNets[i].ssid.c_str(), g_wifiNets[i].pass.c_str());
+      Serial.printf("[NET] Joining '%s'", g_wifiNets[i].ssid.c_str());
+      uint32_t t0 = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - t0 < 11000) {
+        delay(250); Serial.print(".");
+      }
+      Serial.println();
+      if (WiFi.status() == WL_CONNECTED) {
+        g_apMode = false;
+        Serial.printf("[NET] Connected to '%s'! IP=%s  TCI=ws://%s:%u\n",
+                      g_wifiNets[i].ssid.c_str(), WiFi.localIP().toString().c_str(),
+                      WiFi.localIP().toString().c_str(), TCI_WS_PORT);
+        startMdns();
+        return true;
+      }
+      WiFi.disconnect(true);
+      found = WiFi.scanNetworks(false, false, false, 180);
+    }
+    WiFi.scanDelete();
+  }
+  Serial.println("[NET] No saved STA visible — launching HIRAM-ARRAY Field AP");
+  startFieldAp();
+  return false;
+}
+
+// -----------------------------------------------------------------------------
+// Web Dashboard UI (`:80`)
+// -----------------------------------------------------------------------------
+static const char HUB_HTML[] PROGMEM = R"HTML(<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Hiram XIAO Array Hub (TCI 1.9)</title>
+<style>
+  :root{--bg:#0b0f14;--card:#121922;--line:#223041;--fg:#e7edf5;--mut:#8ba0b8;--acc:#f5b731;--ok:#22c55e;--warn:#f59e0b;}
+  *{box-sizing:border-box}
+  body{margin:0;padding:18px;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;}
+  .wrap{max-width:860px;margin:0 auto;}
+  h1{margin:0 0 4px;font-size:20px;letter-spacing:.02em;color:var(--acc);}
+  .sub{color:var(--mut);margin:0 0 14px;font-size:13px;}
+  .cmd{display:flex;gap:8px;align-items:center;background:#080c11;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:14px;font-family:ui-monospace,Menlo,monospace;font-size:13px;}
+  .cmd code{flex:1;color:var(--acc);overflow:auto;}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-bottom:12px;}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px;}
+  .grid .card{margin-bottom:0;}
+  .card h2{margin:0 0 10px;font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--mut);}
+  .kv{display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-bottom:1px solid #1b2532;}
+  .kv:last-child{border-bottom:0}
+  .k{color:var(--mut)}
+  .v{font-family:ui-monospace,Menlo,monospace;text-align:right;}
+  .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;}
+  .ok{background:#123822;color:var(--ok);border:1px solid #1e5b37;}
+  .warn{background:#3a2a10;color:var(--warn);border:1px solid #6b4c14;}
+  button{background:#1c2939;color:var(--fg);border:1px solid #2e4259;border-radius:7px;padding:6px 11px;font-size:13px;cursor:pointer;font-weight:600;}
+  button:hover{background:#24354a;}
+  button.primary{background:var(--acc);color:#111;border-color:var(--acc);}
+  button.sm{padding:3px 8px;font-size:12px;}
+  .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;align-items:center;}
+  input,select{background:#080c11;color:var(--fg);border:1px solid var(--line);border-radius:7px;padding:7px 9px;font-size:13px;}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px;}
+  th,td{padding:6px;border-bottom:1px solid #1b2532;text-align:left;}
+  th{color:var(--mut);}
+  .msg{margin-top:8px;color:var(--acc);min-height:18px;font-size:13px;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>HIRAM XIAO PHASED-ARRAY HUB</h1>
+  <p class="sub" id="sub">Loading array telemetry...</p>
+
+  <div class="cmd">
+    <code id="tciUrl">ws://hiram-array.local:50001</code>
+    <button onclick="navigator.clipboard.writeText(document.getElementById('tciUrl').textContent)">Copy TCI URL</button>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>Array Beamformer &amp; TCI Control</h2>
+      <div class="kv"><span class="k">Frequency</span><span class="v" id="freq">-</span></div>
+      <div class="kv"><span class="k">Mode</span><span class="v" id="mode">-</span></div>
+      <div class="kv"><span class="k">Steer Az / El</span><span class="v" id="steer">-</span></div>
+      <div class="kv"><span class="k">Floor &Delta; / S-Meter</span><span class="v" id="floor">-</span></div>
+      <div class="kv"><span class="k">Calibration</span><span class="v" id="cal">-</span></div>
+      <div class="row">
+        <input id="inFreq" type="number" step="100" style="width:125px" placeholder="Hz (14074000)">
+        <button class="primary" onclick="sendCtrl({freq:document.getElementById('inFreq').value})">Tune</button>
+        <select id="selMode" onchange="sendCtrl({mode:this.value})">
+          <option value="mrc_cursor">MRC (Max SNR)</option>
+          <option value="auto_null">Auto-Null (MVDR)</option>
+          <option value="steer_null">Steer+Null (MVDR)</option>
+          <option value="mrc_az">Beam Steer (DAS)</option>
+          <option value="manual">Manual NCC-2</option>
+          <option value="radio_a">Radio A</option>
+          <option value="radio_b">Radio B</option>
+        </select>
+      </div>
+      <div class="row">
+        <label class="k">Az&deg;</label><input id="inAz" type="number" min="0" max="360" style="width:74px" value="45">
+        <label class="k">El&deg;</label><input id="inEl" type="number" min="0" max="90" style="width:66px" value="15">
+        <button onclick="sendCtrl({az:document.getElementById('inAz').value,el:document.getElementById('inEl').value})">Steer</button>
+        <button class="primary" onclick="sendCtrl({cal:'start'})">Calibrate</button>
+        <button onclick="sendCtrl({cal:'clear'})">Clear Cal</button>
+      </div>
+      <div class="msg" id="ctrlMsg"></div>
+    </div>
+
+    <div class="card">
+      <h2>Hub Network &amp; TCI Server</h2>
+      <div class="kv"><span class="k">Wi-Fi Mode</span><span class="v" id="netMode">-</span></div>
+      <div class="kv"><span class="k">SSID</span><span class="v" id="netSsid">-</span></div>
+      <div class="kv"><span class="k">IP Address</span><span class="v" id="netIp">-</span></div>
+      <div class="kv"><span class="k">AP Stations</span><span class="v" id="apStas">-</span></div>
+      <div class="kv"><span class="k">TCI Clients</span><span class="v" id="tciClients">0</span></div>
+      <div class="kv"><span class="k">Source</span><span class="v" id="srcMode">-</span></div>
+      <div class="row">
+        <button onclick="sendCtrl({sim:'toggle'})">Toggle Sim/Live</button>
+        <button onclick="sendCtrl({aponly:'toggle'})">Toggle AP-Only</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>Discovered XIAO Radio Nodes (UDP :9501 &rarr; TCP :9500)</h2>
+    <table>
+      <thead><tr><th>Node</th><th>Radio ID</th><th>IP:Port</th><th>TCP</th><th>Packets / Drops</th><th>Batt</th></tr></thead>
+      <tbody id="nodeBody"><tr><td colspan="6" style="color:var(--mut)">Waiting for XIAO nodes (built-in 4-radio simulator active)</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <h2>Hub Wi-Fi Networks (Lab STA / Field AP Fallback)</h2>
+    <table>
+      <thead><tr><th>#</th><th>SSID</th><th>Action</th></tr></thead>
+      <tbody id="wifiBody"></tbody>
+    </table>
+    <form onsubmit="addWifi(event)" class="row">
+      <input id="wSsid" required placeholder="2.4 GHz SSID (Lab / Hotspot)" style="flex:1">
+      <input id="wPass" type="password" placeholder="Password" style="flex:1">
+      <button class="primary" type="submit">Add &amp; Connect</button>
+    </form>
+  </div>
+</div>
+
+<script>
+async function refresh(){
+  try{
+    const r = await fetch('/api/status');
+    const s = await r.json();
+    document.getElementById('sub').textContent = s.hostname + '.local · TCI 1.9 :' + s.tci_port + ' · UDP discovery :9501 · up ' + s.uptime_s + 's';
+    document.getElementById('tciUrl').textContent = 'ws://' + (s.ap_mode ? s.ip : (s.hostname + '.local')) + ':' + s.tci_port;
+    document.getElementById('freq').textContent = (s.freq_hz/1e6).toFixed(6) + ' MHz';
+    if (!document.getElementById('inFreq').value) document.getElementById('inFreq').value = s.freq_hz;
+    document.getElementById('mode').textContent = s.mode;
+    document.getElementById('selMode').value = s.mode;
+    document.getElementById('steer').textContent = s.steer_az.toFixed(1) + '° / ' + s.steer_el.toFixed(1) + '°';
+    document.getElementById('floor').textContent = s.floor_delta_db.toFixed(1) + ' dB / ' + s.smeter_dbm.toFixed(0) + ' dBm';
+    document.getElementById('cal').textContent = s.cal_status;
+    document.getElementById('netMode').innerHTML = s.ap_mode
+      ? '<span class="pill warn">Field AP' + (s.ap_only ? ' (Locked)' : '') + '</span>'
+      : '<span class="pill ok">Wi-Fi STA</span>';
+    document.getElementById('netSsid').textContent = s.ssid;
+    document.getElementById('netIp').textContent = s.ip;
+    document.getElementById('apStas').textContent = s.ap_mode ? s.ap_stas : '-';
+    document.getElementById('tciClients').textContent = s.tci_clients;
+    document.getElementById('srcMode').innerHTML = s.using_sim
+      ? '<span class="pill warn">4-Node Simulator</span>'
+      : '<span class="pill ok">' + s.live_nodes + ' Live Radio(s)</span>';
+
+    const nb = document.getElementById('nodeBody');
+    if (s.nodes && s.nodes.length) {
+      nb.innerHTML = s.nodes.map(n =>
+        `<tr><td>R${n.idx}</td><td><code>${n.uid||'-'}</code></td><td><code>${n.ip}:${n.port}</code></td>` +
+        `<td>${n.connected?'<span class="pill ok">LIVE</span>':'<span class="pill warn">CONN...</span>'}</td>` +
+        `<td>${n.packets} / ${n.drops}</td><td>${n.batt}%</td></tr>`
+      ).join('');
+    }
+    const wb = document.getElementById('wifiBody');
+    wb.innerHTML = (s.wifi_nets && s.wifi_nets.length)
+      ? s.wifi_nets.map((w,i)=>`<tr><td>${i+1}</td><td><code>${w}</code></td><td><button class="sm" onclick="delWifi(${i})">Delete</button></td></tr>`).join('')
+      : '<tr><td colspan="3" style="color:var(--mut)">None — boots directly into HIRAM-ARRAY Field AP</td></tr>';
+  }catch(e){}
+}
+async function sendCtrl(obj){
+  const r = await fetch('/api/ctrl', {method:'POST', body: new URLSearchParams(obj)});
+  document.getElementById('ctrlMsg').textContent = await r.text();
+  refresh();
+}
+async function addWifi(ev){
+  ev.preventDefault();
+  await fetch('/api/wifi', {method:'POST', body: new URLSearchParams({
+    ssid: document.getElementById('wSsid').value.trim(),
+    pass: document.getElementById('wPass').value
+  })});
+  document.getElementById('wPass').value = '';
+  setTimeout(refresh, 2000);
+}
+async function delWifi(idx){
+  await fetch('/api/wifi/del', {method:'POST', body: new URLSearchParams({idx})});
+  refresh();
+}
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>)HTML";
+
+static void handleApiStatus() {
+  String ip = g_apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  size_t liveN = countLiveConnectedNodes();
+  String j = "{";
+  j += "\"hostname\":\"" + jsonEscape(g_hostname) + "\",";
+  j += "\"ap_mode\":" + String(g_apMode ? "true" : "false") + ",";
+  j += "\"ap_only\":" + String(g_apOnly ? "true" : "false") + ",";
+  j += "\"ssid\":\"" + jsonEscape(g_apMode ? g_apSsid : WiFi.SSID()) + "\",";
+  j += "\"ip\":\"" + jsonEscape(ip) + "\",";
+  j += "\"ap_stas\":" + String(g_apMode ? WiFi.softAPgetStationNum() : 0) + ",";
+  j += "\"tci_port\":" + String(TCI_WS_PORT) + ",";
+  j += "\"tci_clients\":" + String((unsigned)countTciClients()) + ",";
+  j += "\"freq_hz\":" + String((unsigned long)g_freqHz) + ",";
+  j += "\"mode\":\"" + String(modeToTci(g_mode)) + "\",";
+  j += "\"steer_az\":" + String(g_steerAzDeg, 1) + ",";
+  j += "\"steer_el\":" + String(g_steerElDeg, 1) + ",";
+  j += "\"floor_delta_db\":" + String(g_floorDeltaDb, 1) + ",";
+  j += "\"smeter_dbm\":" + String(g_smeterDbm, 1) + ",";
+  j += "\"cal_status\":\"" + jsonEscape(g_calStatus) + "\",";
+  j += "\"using_sim\":" + String((liveN == 0 || g_forceSim) ? "true" : "false") + ",";
+  j += "\"live_nodes\":" + String((unsigned)liveN) + ",";
+  j += "\"uptime_s\":" + String(millis() / 1000UL) + ",";
+  j += "\"nodes\":[";
+  bool first = true;
+  for (size_t i = 0; i < MAX_NODES; i++) {
+    if (!g_nodes[i].active) continue;
+    if (!first) j += ",";
+    first = false;
+    j += "{\"idx\":" + String((unsigned)(i + 1)) + ",";
+    j += "\"uid\":\"" + jsonEscape(g_nodes[i].uid) + "\",";
+    j += "\"ip\":\"" + jsonEscape(g_nodes[i].ip) + "\",";
+    j += "\"port\":" + String(g_nodes[i].port) + ",";
+    j += "\"connected\":" + String(g_nodes[i].tcp.connected() ? "true" : "false") + ",";
+    j += "\"packets\":" + String((unsigned long long)g_nodes[i].packets) + ",";
+    j += "\"drops\":" + String((unsigned long long)g_nodes[i].drops) + ",";
+    j += "\"batt\":" + String(g_nodes[i].battPct) + "}";
+  }
+  j += "],\"wifi_nets\":[";
+  for (size_t i = 0; i < g_wifiCount; i++) {
+    if (i > 0) j += ",";
+    j += "\"" + jsonEscape(g_wifiNets[i].ssid) + "\"";
+  }
+  j += "]}";
+  g_http.send(200, "application/json", j);
+}
+
+static void handleApiCtrl() {
+  if (g_http.hasArg("freq")) {
+    uint32_t hz = (uint32_t)strtoul(g_http.arg("freq").c_str(), nullptr, 10);
+    if (hz >= 100000UL && hz <= 500000000UL) {
+      retuneAllNodes(hz);
+      tciBroadcastText("vfo:0,0," + String((unsigned long)g_freqHz) + ";");
+    }
+  }
+  if (g_http.hasArg("mode")) {
+    String m = g_http.arg("mode");
+    m.toLowerCase();
+    if (m == "manual") g_mode = MODE_MANUAL;
+    else if (m == "auto_null" || m == "mvdr") g_mode = MODE_AUTO_NULL;
+    else if (m == "steer_null") g_mode = MODE_STEER_NULL;
+    else if (m == "mrc_cursor" || m == "snr") g_mode = MODE_MRC_CURSOR;
+    else if (m == "mrc_az" || m == "beam") g_mode = MODE_MRC_AZ;
+    else if (m == "radio_a") g_mode = MODE_RADIO_A;
+    else if (m == "radio_b") g_mode = MODE_RADIO_B;
+    tciBroadcastText("hiram_mode:" + String(modeToTci(g_mode)) + ";");
+  }
+  if (g_http.hasArg("az")) {
+    g_steerAzDeg = fmodf(g_http.arg("az").toFloat() + 360.0f, 360.0f);
+    if (g_http.hasArg("el")) g_steerElDeg = constrain(g_http.arg("el").toFloat(), 0.0f, 90.0f);
+    tciBroadcastText("hiram_steer:" + String(g_steerAzDeg, 1) + "," + String(g_steerElDeg, 1) + ";");
+  }
+  if (g_http.hasArg("cal")) {
+    String c = g_http.arg("cal");
+    if (c == "start") {
+      for (size_t i = 0; i < MAX_NODES; i++) g_calAcc[i] = Cf32(0.0f, 0.0f);
+      g_calSamples = 0;
+      g_calActive = true;
+      g_calStatus = "Auto-Cal: Acquiring phases...";
+      tciBroadcastText("hiram_cal:active," + sanitizeTci(g_calStatus) + ";");
+    } else if (c == "clear") {
+      g_calActive = false;
+      for (size_t i = 0; i < MAX_NODES; i++) g_calW[i] = Cf32(1.0f, 0.0f);
+      g_calStatus = "Auto-Cal: Cleared";
+      tciBroadcastText("hiram_cal:idle,Cleared;");
+    }
+  }
+  if (g_http.hasArg("sim")) g_forceSim = !g_forceSim;
+  if (g_http.hasArg("aponly")) {
+    g_apOnly = !g_apOnly;
+    g_prefs.putBool("ap_only", g_apOnly);
+    g_wifiReconnReq = true;
+  }
+  g_http.send(200, "text/plain", "OK");
+}
+
+static void setupHttpServer() {
+  g_http.on("/", HTTP_GET, []() { g_http.send_P(200, "text/html", HUB_HTML); });
+  g_http.on("/api/status", HTTP_GET, handleApiStatus);
+  g_http.on("/api/ctrl", HTTP_POST, handleApiCtrl);
+  g_http.on("/api/wifi", HTTP_POST, []() {
+    String s = g_http.arg("ssid"); s.trim();
+    String p = g_http.arg("pass");
+    if (s.length()) {
+      addOrUpdateWifiNet(s, p, true);
+      g_apOnly = false;
+      g_prefs.putBool("ap_only", false);
+      g_wifiReconnReq = true;
+    }
+    g_http.send(200, "text/plain", "Saved");
+  });
+  g_http.on("/api/wifi/del", HTTP_POST, []() {
+    removeWifiNet((size_t)g_http.arg("idx").toInt());
+    g_http.send(200, "text/plain", "Removed");
+  });
+  g_http.onNotFound([]() {
+    g_http.sendHeader("Location", String("http://") + (g_apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString()) + "/", true);
+    g_http.send(302, "text/plain", "");
+  });
+  g_http.begin();
+}
+
+// -----------------------------------------------------------------------------
+// USB Serial CLI
+// -----------------------------------------------------------------------------
+static void printStatus() {
+  String ip = g_apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  Serial.printf(
+    "[HUB] host=%s.local mode=%s ssid=%s ip=%s tci=ws://%s:%u clients=%u live_nodes=%u freq=%lu dsp=%s az=%.1f floor=%.1fdB\n",
+    g_hostname.c_str(), g_apMode ? "AP" : "STA",
+    (g_apMode ? g_apSsid : WiFi.SSID()).c_str(), ip.c_str(), ip.c_str(), TCI_WS_PORT,
+    (unsigned)countTciClients(), (unsigned)countLiveConnectedNodes(),
+    (unsigned long)g_freqHz, modeToTci(g_mode), g_steerAzDeg, g_floorDeltaDb
+  );
+}
+
+static void handleCli(String line) {
+  line.trim();
+  if (line.length() == 0) return;
+  if (line == "status" || line == "?") {
+    printStatus();
+  } else if (line == "help") {
+    Serial.println("Commands: status | wifi list | wifi add \"<ssid>\" \"<pass>\" | aponly <on|off> | node add <ip> | tune <hz> | mode <snr|mvdr|manual|beam> | cal | sim <on|off> | reboot");
+  } else if (line == "wifi list") {
+    for (size_t i = 0; i < g_wifiCount; i++) Serial.printf("  %u. %s\n", (unsigned)(i + 1), g_wifiNets[i].ssid.c_str());
+  } else if (line.startsWith("wifi add ")) {
+    String rest = line.substring(9); rest.trim();
+    String s, p;
+    if (rest.startsWith("\"")) {
+      int q2 = rest.indexOf('"', 1);
+      if (q2 > 1) {
+        s = rest.substring(1, q2);
+        String rem = rest.substring(q2 + 1); rem.trim();
+        if (rem.startsWith("\"") && rem.endsWith("\"") && rem.length() >= 2) p = rem.substring(1, rem.length() - 1);
+        else p = rem;
+      }
+    } else {
+      int sp = rest.indexOf(' ');
+      s = (sp > 0) ? rest.substring(0, sp) : rest;
+      p = (sp > 0) ? rest.substring(sp + 1) : "";
+    }
+    if (s.length()) {
+      addOrUpdateWifiNet(s, p, true);
+      g_apOnly = false; g_prefs.putBool("ap_only", false);
+      connectWifiSta();
+      printStatus();
+    }
+  } else if (line.startsWith("aponly ")) {
+    String v = line.substring(7); v.trim();
+    g_apOnly = (v == "on" || v == "1" || v == "true");
+    g_prefs.putBool("ap_only", g_apOnly);
+    connectWifiSta();
+    printStatus();
+  } else if (line.startsWith("node add ")) {
+    String ip = line.substring(9); ip.trim();
+    upsertDiscoveredNode(ip, DEFAULT_NODE_TCP_PORT, ip, "", "", true, 115200, -50);
+  } else if (line.startsWith("tune ")) {
+    uint32_t hz = (uint32_t)strtoul(line.substring(5).c_str(), nullptr, 10);
+    if (hz >= 100000UL) {
+      retuneAllNodes(hz);
+      tciBroadcastText("vfo:0,0," + String((unsigned long)g_freqHz) + ";");
+      printStatus();
+    }
+  } else if (line == "cal") {
+    for (size_t i = 0; i < MAX_NODES; i++) g_calAcc[i] = Cf32(0.0f, 0.0f);
+    g_calSamples = 0; g_calActive = true;
+    g_calStatus = "Auto-Cal: Acquiring phases...";
+    tciBroadcastText("hiram_cal:active," + sanitizeTci(g_calStatus) + ";");
+  } else if (line.startsWith("sim ")) {
+    String v = line.substring(4); v.trim();
+    g_forceSim = (v == "on" || v == "1" || v == "true");
+    printStatus();
+  } else if (line == "reboot") {
+    ESP.restart();
+  }
+}
+
+static void pollCli() {
+  while (Serial.available()) {
+    char c = (char)Serial.read();
+    if (c == '\r' || c == '\n') {
+      if (g_cliLine.length()) { handleCli(g_cliLine); g_cliLine = ""; }
+    } else if (g_cliLine.length() < 192) {
+      g_cliLine += c;
+    }
+  }
+}
+
+// -----------------------------------------------------------------------------
+// Setup & Main Loop
+// -----------------------------------------------------------------------------
+void setup() {
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, LOW);
+
+  Serial.begin(115200);
+  delay(800);
+
+  uint8_t baseMac[6] = {0};
+  esp_read_mac(baseMac, ESP_MAC_WIFI_STA);
+  char mac4Buf[8];
+  snprintf(mac4Buf, sizeof(mac4Buf), "%02x%02x", baseMac[4], baseMac[5]);
+  g_mac4 = String(mac4Buf);
+  g_hostname = "hiram-array";
+
+  Serial.println();
+  Serial.println("=======================================================");
+  Serial.println(" Hiram Phased RX — Standalone XIAO ESP32-S3 Array Hub");
+  Serial.printf(" Host: %s.local  TCI: :%u  UDP: :%u  HTTP: :%u\n",
+                g_hostname.c_str(), TCI_WS_PORT, UDP_BEACON_PORT, HTTP_UI_PORT);
+  Serial.println("=======================================================");
+
+  g_prefs.begin("hiram-hub", false);
+  loadConfigFromNvs();
+  resetDspState();
+
+  connectWifiSta();
+  setupHttpServer();
+  g_udp.begin(UDP_BEACON_PORT);
+  g_wsServer.begin();
+  g_wsServer.setNoDelay(true);
+
+  printStatus();
+}
+
+void loop() {
+  uint32_t now = millis();
+  pollCli();
+  if (g_apMode) g_dns.processNextRequest();
+  g_http.handleClient();
+
+  if (g_wifiReconnReq) {
+    g_wifiReconnReq = false;
+    delay(200);
+    connectWifiSta();
+  }
+
+  if (!g_apMode && now - g_lastWifiChkMs > 15000) {
+    g_lastWifiChkMs = now;
+    if (WiFi.status() != WL_CONNECTED) {
+      Serial.println("[NET] STA dropped — re-scanning...");
+      connectWifiSta();
+    }
+  }
+
+  pollUdpBeacons();
+  pollNodes();
+  stepDspBlock();
+  pollTciServer();
+
+  // Status LED: solid ON when TCI client connected, slow blink when ready
+  bool ledOn = (countTciClients() > 0) ? true : (((now / (g_apMode ? 350 : 900)) % 2) == 0);
+  digitalWrite(LED_PIN, ledOn ? LOW : HIGH);
+  delay(1);
+}
