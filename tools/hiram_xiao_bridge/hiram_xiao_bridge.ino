@@ -634,6 +634,10 @@ static bool scanAndConnectBle(bool scanOnly = false) {
   g_bleConnectedMac = targetMac;
   g_bleConnectedName = targetName;
 
+  // Request fast BLE Connection Interval (7.5–15 ms, latency 0) so BT513 can push
+  // 15.625 Hz BFP4 I/Q notifications (~1.3 KB/s) without BLE polling bottlenecks!
+  g_bleClient->updateConnParams(6, 12, 0, 400);
+
   BLERemoteService* uartSvc = g_bleClient->getService(SVC_UART_UUID);
   if (!uartSvc) {
     g_bleStatusText = "Missing 0xFFE0 service";
@@ -1498,6 +1502,9 @@ void setup() {
 
   // Init BLE first, then Wi-Fi (clean ESP32-S3 coexistence init order)
   BLEDevice::init(g_hostname.c_str());
+  BLEDevice::setPower(ESP_PWR_LVL_P9, ESP_BLE_PWR_TYPE_DEFAULT);
+  BLEDevice::setPower(ESP_PWR_LVL_P9, ESP_BLE_PWR_TYPE_SCAN);
+  BLEDevice::setPower(ESP_PWR_LVL_P9, ESP_BLE_PWR_TYPE_CONN_HDL0);
   BLEDevice::setMTU(185);
 
   connectWifiSta(true);

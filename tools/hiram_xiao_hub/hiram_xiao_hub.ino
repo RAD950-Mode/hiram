@@ -127,7 +127,7 @@ static size_t   g_adoptedSlot    = 0;
 // Array configuration
 static uint32_t    g_freqHz        = 14074000;
 static uint16_t    g_centerHz      = 1200;
-static uint16_t    g_rateHz        = 1000;
+static uint16_t    g_rateHz        = 500; // 500 sps BFP4 = ~648 B/s -> fits cleanly under Ferrite RATE_BT_FAST (1000 B/s) with 0 drops!
 static CombineMode g_mode          = MODE_MRC_CURSOR;
 static ArrayLayout g_layout        = LAYOUT_POLYGON;
 static bool        g_mode3d        = false;
@@ -439,6 +439,7 @@ static void handleNodeDecodedFrame(RadioNode& n, const uint8_t* dec, size_t decL
     n.prevSeq = seq;
     n.hasPrevSeq = true;
     n.packets++;
+    n.lastBeaconMs = millis(); // also doubles as last-packet watchdog timestamp
     n.pntFix  = (uint8_t)(flags & 0x03);
     n.battPct = (uint8_t)(((flags >> 12) & 0x0F) * 100 / 15);
 
@@ -722,6 +723,7 @@ static void pollNodes() {
           n.tcp.setNoDelay(true);
           n.rxAccLen = 0;
           n.hasPrevSeq = false;
+          n.lastBeaconMs = now;
           n.iqClear();
           static const uint8_t helloPl[] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 'h', 'u', 'b'};
           sendNodeFrame(n, FRAME_HELLO, helloPl, sizeof(helloPl));
@@ -734,10 +736,23 @@ static void pollNodes() {
       continue;
     }
 
+    // Auto-heal half-open TCP if a Node Bridge rebooted (no packets for 7 s)
+    if (n.tuned && (now - n.lastBeaconMs > 7000)) {
+      Serial.printf("[NODE] R%u (%s) stalled >7s — reconnecting TCP...\n",
+                    (unsigned)(i + 1), n.ip.c_str());
+      n.tcp.stop();
+      n.tuned = false;
+      n.nextReconnMs = now + 500;
+      continue;
+    }
+
     int avail = n.tcp.available();
-    if (avail > 0) {
+    size_t budget = 2048;
+    while (avail > 0 && budget > 0) {
       uint8_t tmp[256];
-      int got = n.tcp.read(tmp, min((int)sizeof(tmp), avail));
+      int got = n.tcp.read(tmp, min((int)min((size_t)sizeof(tmp), budget), avail));
+      if (got <= 0) break;
+      budget -= (size_t)got;
       for (int k = 0; k < got; k++) {
         uint8_t b = tmp[k];
         if (b == 0x00) {
@@ -753,6 +768,7 @@ static void pollNodes() {
           n.rxAccLen = 0;
         }
       }
+      avail = n.tcp.available();
     }
   }
 }
