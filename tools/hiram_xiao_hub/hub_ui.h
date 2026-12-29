@@ -124,6 +124,46 @@ static const char HUB_HTML[] PROGMEM = R"HTML(<!doctype html>
     </div>
 
     <div class="card">
+      <h2>Flea-Power Cal TX <span id="fleaPill" class="pill">Off</span></h2>
+      <div class="row" style="margin-top:0;">
+        <span class="k">Source</span>
+        <select id="fleaSrc" style="flex:1;" onchange="onFleaSrcChange()">
+          <option value="0">Off / External CW</option>
+          <option value="1">Node R1 (Flea 0V &ge;18M)</option>
+          <option value="2">Node R2 (Flea 0V &ge;18M)</option>
+          <option value="3">Node R3 (Flea 0V &ge;18M)</option>
+          <option value="4">Node R4 (Flea 0V &ge;18M)</option>
+          <option value="5">Node R5 (Flea 0V &ge;18M)</option>
+          <option value="6">Node R6 (Flea 0V &ge;18M)</option>
+          <option value="7">Si5351 / HackRF Bridge URL</option>
+        </select>
+      </div>
+      <div class="row" id="fleaUrlRow" style="display:none;">
+        <input id="fleaUrl" type="text" style="flex:1;" class="mono" placeholder="http://hiram-beacon.local/api/beacon">
+      </div>
+      <div class="slider-row">
+        <span class="k">Offset</span>
+        <input id="fleaOff" type="range" min="-200" max="200" step="10" value="0" oninput="document.getElementById('fleaOffLbl').textContent=(this.value>=0?'+':'')+this.value+' Hz'">
+        <span class="v" id="fleaOffLbl">+0 Hz</span>
+      </div>
+      <div class="slider-row">
+        <span class="k">Drive</span>
+        <input id="fleaGain" type="range" min="1" max="127" step="1" value="24" oninput="document.getElementById('fleaGainLbl').textContent=this.value">
+        <span class="v" id="fleaGainLbl">24</span>
+      </div>
+      <div class="row" style="justify-content:space-between;">
+        <label style="font-size:11px;color:var(--muted);display:flex;align-items:center;gap:5px;">
+          <input id="fleaAutoCal" type="checkbox" checked> Auto-key on Calibrate
+        </label>
+        <div class="row" style="margin-top:0;">
+          <button onclick="saveFlea()">Save</button>
+          <button id="fleaTxBtn" class="primary" onclick="toggleFleaTx()">Key Flea (15s)</button>
+        </div>
+      </div>
+      <div class="k" id="fleaStat" style="font-size:11px;margin-top:4px;">PA=0V hardware-safe local cal tone</div>
+    </div>
+
+    <div class="card">
       <h2>Phased Nodes <span id="nodeCnt" class="mono">0</span></h2>
       <table>
         <thead><tr><th>Node</th><th>ID</th><th>Pkts</th><th>Drop</th><th>Batt</th></tr></thead>
@@ -644,6 +684,26 @@ function drawMap(){
 }
 
 let adoptActive = false;
+let fleaTxOn = false;
+let fleaSynced = false;
+function onFleaSrcChange(){
+  const v = document.getElementById('fleaSrc').value;
+  document.getElementById('fleaUrlRow').style.display = (v==='7') ? 'flex' : 'none';
+}
+async function saveFlea(txCmd){
+  const p = {
+    src: document.getElementById('fleaSrc').value,
+    offset: document.getElementById('fleaOff').value,
+    gain: document.getElementById('fleaGain').value,
+    autocal: document.getElementById('fleaAutoCal').checked ? '1' : '0',
+    url: document.getElementById('fleaUrl').value.trim(),
+  };
+  if(txCmd !== undefined) p.tx = txCmd;
+  const r = await fetch('/api/flea',{method:'POST',body:new URLSearchParams(p)});
+  document.getElementById('fleaStat').textContent = await r.text();
+  pollHttpStatus();
+}
+function toggleFleaTx(){ saveFlea(fleaTxOn ? '0' : '1'); }
 async function toggleAdopt(){
   const r = await fetch('/api/adopt',{method:'POST',body:new URLSearchParams(adoptActive?{stop:'1'}:{sec:'60'})});
   document.getElementById('adoptStatus').textContent = await r.text();
@@ -675,6 +735,23 @@ async function pollHttpStatus(){
     wb.innerHTML = (s.wifi_nets && s.wifi_nets.length)
       ? s.wifi_nets.map((w,i)=>`<tr><td>${i+1}</td><td class="mono">${w}</td><td><button onclick="delWifi(${i})">Delete</button></td></tr>`).join('')
       : '<tr><td colspan="3" class="k">None — boots directly into HIRAM-ARRAY Field AP</td></tr>';
+    fleaTxOn = !!s.flea_tx_on;
+    const fp = document.getElementById('fleaPill');
+    if(fp){ fp.textContent = fleaTxOn ? 'TX ON (0V)' : 'Off'; fp.className = fleaTxOn ? 'pill warn' : 'pill'; }
+    const fb = document.getElementById('fleaTxBtn');
+    if(fb){ fb.textContent = fleaTxOn ? 'Stop Flea TX' : 'Key Flea (15s)'; fb.className = fleaTxOn ? 'active' : 'primary'; }
+    if(s.flea_status) document.getElementById('fleaStat').textContent = s.flea_status;
+    if(!fleaSynced && typeof s.flea_src === 'number'){
+      fleaSynced = true;
+      document.getElementById('fleaSrc').value = String(s.flea_src);
+      document.getElementById('fleaOff').value = String(s.flea_offset_hz||0);
+      document.getElementById('fleaOffLbl').textContent = ((s.flea_offset_hz||0)>=0?'+':'')+(s.flea_offset_hz||0)+' Hz';
+      document.getElementById('fleaGain').value = String(s.flea_gain||24);
+      document.getElementById('fleaGainLbl').textContent = String(s.flea_gain||24);
+      document.getElementById('fleaAutoCal').checked = !!s.flea_autocal;
+      document.getElementById('fleaUrl').value = s.flea_url || '';
+      onFleaSrcChange();
+    }
   }catch(e){}
 }
 async function apiCtrl(obj){ await fetch('/api/ctrl',{method:'POST',body:new URLSearchParams(obj)}); pollHttpStatus(); }

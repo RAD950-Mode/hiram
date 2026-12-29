@@ -1403,12 +1403,19 @@ class TciRxRelay:
         self.mode: str = "auto_null"
         self.az: float = 0.0
         self.el: float = 15.0
+        self.null_az: float = 155.0
+        self.null_el: float = 0.0
+        self.manual_phase: float = 0.0
+        self.manual_gain: float = 0.0
+        self.center_hz: int = 1200
         self.freq_hz: int = 0
         self.rate_hz: int = 500
         self.smeter_dbm: float = -120.0
         self.floor_delta_db: float = 0.0
         self.nodes: int = 0
+        self.node_list: list[dict[str, Any]] = []
         self.cal_active: bool = False
+        self.flea_on: bool = False
         self.trx: bool = False
         self._pending_cmds: deque[str] = deque(maxlen=64)
         self._reconnect_req: bool = False
@@ -1462,6 +1469,25 @@ class TciRxRelay:
                 if "el" in msg and msg["el"] is not None:
                     self.el = max(0.0, min(90.0, float(msg["el"])))
                 self._pending_cmds.append(f"hiram_steer:{self.az:.1f},{self.el:.1f};")
+            elif "el" in msg and msg["el"] is not None:
+                self.el = max(0.0, min(90.0, float(msg["el"])))
+                self._pending_cmds.append(f"hiram_steer:{self.az:.1f},{self.el:.1f};")
+            if "null_az" in msg and msg["null_az"] is not None:
+                self.null_az = float(msg["null_az"]) % 360.0
+                if "null_el" in msg and msg["null_el"] is not None:
+                    self.null_el = max(0.0, min(90.0, float(msg["null_el"])))
+                self._pending_cmds.append(f"hiram_null:{self.null_az:.1f},{self.null_el:.1f};")
+            if "manual_phase" in msg or "manual_gain" in msg:
+                if "manual_phase" in msg and msg["manual_phase"] is not None:
+                    self.manual_phase = max(-180.0, min(180.0, float(msg["manual_phase"])))
+                if "manual_gain" in msg and msg["manual_gain"] is not None:
+                    self.manual_gain = max(-24.0, min(24.0, float(msg["manual_gain"])))
+                self.mode = "manual"
+                self._pending_cmds.append(f"hiram_manual:{self.manual_phase:.1f},{self.manual_gain:.1f};")
+            if "center_hz" in msg and msg["center_hz"] is not None:
+                c = max(300, min(2500, int(msg["center_hz"])))
+                self.center_hz = c
+                self._pending_cmds.append(f"hiram_center:{c};")
             if "freq_hz" in msg and msg["freq_hz"]:
                 hz = int(msg["freq_hz"])
                 if 100_000 <= hz <= 500_000_000:
@@ -1518,11 +1544,18 @@ class TciRxRelay:
             "mode": self.mode,
             "az": round(self.az, 1),
             "el": round(self.el, 1),
+            "null_az": round(self.null_az, 1),
+            "null_el": round(self.null_el, 1),
+            "manual_phase": round(self.manual_phase, 1),
+            "manual_gain": round(self.manual_gain, 1),
+            "center_hz": self.center_hz,
             "rate_hz": self.rate_hz,
             "smeter_dbm": round(self.smeter_dbm, 1),
             "floor_delta_db": round(self.floor_delta_db, 1),
             "nodes": self.nodes,
+            "node_list": list(self.node_list),
             "cal_active": self.cal_active,
+            "flea_on": self.flea_on,
             "via": "bridge",
         }
 
@@ -1565,6 +1598,41 @@ class TciRxRelay:
                             self.el = float(parts[1])
                     except ValueError:
                         pass
+                elif name == "hiram_null" and parts:
+                    try:
+                        self.null_az = float(parts[0]) % 360.0
+                        if len(parts) >= 2:
+                            self.null_el = float(parts[1])
+                    except ValueError:
+                        pass
+                elif name == "hiram_manual" and len(parts) >= 2:
+                    try:
+                        self.manual_phase = float(parts[0])
+                        self.manual_gain = float(parts[1])
+                    except ValueError:
+                        pass
+                elif name == "hiram_center" and parts:
+                    try:
+                        self.center_hz = max(300, min(2500, int(float(parts[0]))))
+                    except ValueError:
+                        pass
+                elif name == "hiram_nodes":
+                    nl: list[dict[str, Any]] = []
+                    for entry in parts:
+                        cols = entry.split("|")
+                        if len(cols) >= 6:
+                            try:
+                                nl.append({
+                                    "slot": cols[0],
+                                    "uid": cols[1],
+                                    "pkts": int(cols[2]),
+                                    "drops": int(cols[3]),
+                                    "batt": int(cols[4]),
+                                    "ok": cols[5] == "1",
+                                })
+                            except ValueError:
+                                pass
+                    self.node_list = nl
                 elif name == "hiram_status":
                     for item in parts:
                         k, _, v = item.partition("=")
@@ -1573,16 +1641,28 @@ class TciRxRelay:
                         try:
                             if k == "mode" and v:
                                 self.mode = v.lower()
+                            elif k == "center_hz":
+                                self.center_hz = max(300, min(2500, int(float(v))))
                             elif k == "az":
                                 self.az = float(v) % 360.0
                             elif k == "el":
                                 self.el = float(v)
+                            elif k == "null_az":
+                                self.null_az = float(v) % 360.0
+                            elif k == "null_el":
+                                self.null_el = float(v)
+                            elif k == "manual_phase":
+                                self.manual_phase = float(v)
+                            elif k == "manual_gain":
+                                self.manual_gain = float(v)
                             elif k == "floor_delta_db":
                                 self.floor_delta_db = float(v)
                             elif k == "nodes":
                                 self.nodes = int(v)
                             elif k == "cal_active":
                                 self.cal_active = v.lower() == "true"
+                            elif k == "flea_on":
+                                self.flea_on = v.lower() == "true"
                         except ValueError:
                             pass
                 elif name == "hiram_cal" and parts:

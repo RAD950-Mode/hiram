@@ -146,6 +146,17 @@ static bool        g_calActive     = false;
 static uint32_t    g_calSamples    = 0;
 static String      g_calStatus     = "Auto-Cal: Idle";
 
+// Flea-Power Calibration Beacon TX configuration (PA=0V hardware-safe, persisted in NVS)
+// g_fleaSrc: 0=Off/External, 1..6=Connected Node R1..R6 (subcmd 8 Flea 0V, >=18 MHz), 7=External Si5351/HackRF URL
+static uint8_t     g_fleaSrc       = 0;
+static int16_t     g_fleaOffsetHz  = 0;
+static uint8_t     g_fleaGain      = 24;
+static bool        g_fleaAutoCal   = true;
+static String      g_fleaUrl       = "";
+static bool        g_fleaTxOn      = false;
+static uint32_t    g_fleaTxEndsMs  = 0;
+static String      g_fleaStatus    = "Off";
+
 // Calibration & adaptive DSP weights
 static Cf32  g_calW[MAX_NODES];
 static Cf32  g_calAcc[MAX_NODES];
@@ -292,6 +303,11 @@ static void loadConfigFromNvs() {
   g_apOnly = g_prefs.getBool("ap_only", false);
   g_apSsid = g_prefs.getString("ap_ssid", "HIRAM-ARRAY");
   g_apPass = g_prefs.getString("ap_pass", "");
+  g_fleaSrc      = g_prefs.getUChar("fl_src", 0);
+  g_fleaOffsetHz = (int16_t)g_prefs.getShort("fl_off", 0);
+  g_fleaGain     = constrain((int)g_prefs.getUChar("fl_gain", 24), 1, 127);
+  g_fleaAutoCal  = g_prefs.getBool("fl_acal", true);
+  g_fleaUrl      = g_prefs.getString("fl_url", "");
   g_wifiCount = 0;
   uint8_t cnt = min((uint8_t)MAX_WIFI_NETS, g_prefs.getUChar("w_cnt", 0));
   for (uint8_t i = 0; i < cnt; i++) {
@@ -420,6 +436,96 @@ static void sendNodeTune(RadioNode& n, bool stopFirst = false) {
   sendNodeFrame(n, FRAME_PHASED_IQ, pl, sizeof(pl));
   n.tuned = true;
   n.lastKeepaliveMs = millis();
+}
+
+static void saveFleaConfigToNvs() {
+  g_prefs.putUChar("fl_src", g_fleaSrc);
+  g_prefs.putShort("fl_off", g_fleaOffsetHz);
+  g_prefs.putUChar("fl_gain", g_fleaGain);
+  g_prefs.putBool("fl_acal", g_fleaAutoCal);
+  g_prefs.putString("fl_url", g_fleaUrl);
+}
+
+static bool sendHttpBeaconCmd(const String& urlStr, uint32_t freqHz, bool on, uint8_t gain) {
+  if (!urlStr.startsWith("http://")) return false;
+  String rest = urlStr.substring(7);
+  int slash = rest.indexOf('/');
+  String hostPort = (slash >= 0) ? rest.substring(0, slash) : rest;
+  String path = (slash >= 0) ? rest.substring(slash) : "/api/beacon";
+  int colon = hostPort.indexOf(':');
+  String host = (colon >= 0) ? hostPort.substring(0, colon) : hostPort;
+  uint16_t port = (colon >= 0) ? (uint16_t)hostPort.substring(colon + 1).toInt() : 80;
+  if (!host.length() || !port) return false;
+  WiFiClient cli;
+  if (!cli.connect(host.c_str(), port, 500)) return false;
+  String body = "on=" + String(on ? 1 : 0) + "&freq=" + String((unsigned long)freqHz) + "&gain=" + String((unsigned)gain);
+  cli.print("POST " + path + " HTTP/1.1\r\nHost: " + host + "\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: "
+            + String(body.length()) + "\r\nConnection: close\r\n\r\n" + body);
+  uint32_t t0 = millis();
+  while (cli.connected() && !cli.available() && millis() - t0 < 400) delay(5);
+  cli.stop();
+  return true;
+}
+
+static void stopFleaBeacon() {
+  if (g_fleaSrc >= 1 && g_fleaSrc <= MAX_NODES) {
+    RadioNode& n = g_nodes[g_fleaSrc - 1];
+    if (n.active && n.tcp.connected()) {
+      uint8_t pl[2] = { 8, 0 }; // PHASED_IQ subcmd 8 stop
+      sendNodeFrame(n, FRAME_PHASED_IQ, pl, sizeof(pl));
+    }
+  } else if (g_fleaSrc == 7 && g_fleaUrl.length()) {
+    sendHttpBeaconCmd(g_fleaUrl, g_freqHz, false, 0);
+  }
+  g_fleaTxOn = false;
+  g_fleaTxEndsMs = 0;
+  g_fleaStatus = "Off";
+}
+
+static bool startFleaBeacon(uint32_t maxSec = 15) {
+  if (g_fleaSrc == 0) {
+    g_fleaStatus = "External / Off";
+    return false;
+  }
+  int64_t f64 = (int64_t)g_freqHz + (int64_t)g_centerHz + (int64_t)g_fleaOffsetHz;
+  uint32_t txHz = (uint32_t)max((int64_t)100000, min((int64_t)520000000, f64));
+  if (g_fleaSrc >= 1 && g_fleaSrc <= MAX_NODES) {
+    RadioNode& n = g_nodes[g_fleaSrc - 1];
+    if (!n.active || !n.tcp.connected()) {
+      g_fleaStatus = "Node R" + String((unsigned)g_fleaSrc) + " offline";
+      return false;
+    }
+    if (txHz < 18000000UL) {
+      g_fleaStatus = "RT-950 Flea >=18 MHz (use Si5351/HackRF for <18 MHz)";
+      return false;
+    }
+    // PHASED_IQ subcmd 8: [8, freq_u32_le, m=0, gain, pa=0, flags=2 (FLEA 0V)]
+    uint8_t pl[9];
+    pl[0] = 8;
+    pl[1] = (uint8_t)(txHz & 0xFF);
+    pl[2] = (uint8_t)((txHz >> 8) & 0xFF);
+    pl[3] = (uint8_t)((txHz >> 16) & 0xFF);
+    pl[4] = (uint8_t)((txHz >> 24) & 0xFF);
+    pl[5] = 0;
+    pl[6] = constrain((int)g_fleaGain, 1, 127);
+    pl[7] = 0;    // PA = 0V (hardware safe)
+    pl[8] = 0x02; // bit1 = FLEA 0V
+    sendNodeFrame(n, FRAME_PHASED_IQ, pl, sizeof(pl));
+    g_fleaTxOn = true;
+    g_fleaTxEndsMs = millis() + min((uint32_t)30, max((uint32_t)2, maxSec)) * 1000UL;
+    g_fleaStatus = "Flea 0V ON (R" + String((unsigned)g_fleaSrc) + " @ " + String((double)txHz / 1e6, 6) + " MHz)";
+    return true;
+  } else if (g_fleaSrc == 7 && g_fleaUrl.length()) {
+    if (sendHttpBeaconCmd(g_fleaUrl, txHz, true, g_fleaGain)) {
+      g_fleaTxOn = true;
+      g_fleaTxEndsMs = millis() + min((uint32_t)30, max((uint32_t)2, maxSec)) * 1000UL;
+      g_fleaStatus = "External Beacon ON @ " + String((double)txHz / 1e6, 6) + " MHz";
+      return true;
+    }
+    g_fleaStatus = "Beacon URL unreachable";
+    return false;
+  }
+  return false;
 }
 
 static void retuneAllNodes(uint32_t newFreqHz, bool stopFirst = false) {
@@ -990,6 +1096,7 @@ static void stepDspBlock() {
         }
       }
       g_calActive = false;
+      if (g_fleaTxOn && g_fleaAutoCal) stopFleaBeacon();
       g_calStatus = "Auto-Cal: Locked (" + String((unsigned)nAnt) + " nodes)";
       Serial.printf("[DSP] %s\n", g_calStatus.c_str());
       tciBroadcastText("hiram_cal:idle," + sanitizeTci(g_calStatus) + ";");
@@ -1242,15 +1349,15 @@ static void tciPushIq(const Cf32* iq, size_t n) {
 static String formatHiramStatus() {
   size_t liveN = countLiveConnectedNodes();
   size_t nAnt = (liveN == 0 || g_forceSim) ? 4 : liveN;
-  char buf[280];
+  char buf[340];
   snprintf(buf, sizeof(buf),
-           "hiram_status:freq=%lu,mode=%s,az=%.1f,el=%.1f,null_az=%.1f,null_el=%.1f,"
-           "layout=%s,spacing=%.2f,mode3d=%s,floor_delta_db=%.1f,ref_locked=false,"
-           "ref_snr_db=0.0,cal_active=%s,nodes=%u;",
-           (unsigned long)g_freqHz, modeToTci(g_mode), g_steerAzDeg, g_steerElDeg,
-           g_nullAzDeg, g_nullElDeg, layoutToTci(g_layout), g_spacingM,
+           "hiram_status:freq=%lu,center_hz=%u,mode=%s,az=%.1f,el=%.1f,null_az=%.1f,null_el=%.1f,"
+           "manual_phase=%.1f,manual_gain=%.1f,layout=%s,spacing=%.2f,mode3d=%s,floor_delta_db=%.1f,"
+           "ref_locked=false,ref_snr_db=0.0,cal_active=%s,flea_on=%s,nodes=%u;",
+           (unsigned long)g_freqHz, (unsigned)g_centerHz, modeToTci(g_mode), g_steerAzDeg, g_steerElDeg,
+           g_nullAzDeg, g_nullElDeg, g_manualPhase, g_manualGainDb, layoutToTci(g_layout), g_spacingM,
            g_mode3d ? "true" : "false", g_floorDeltaDb,
-           g_calActive ? "true" : "false", (unsigned)nAnt);
+           g_calActive ? "true" : "false", g_fleaTxOn ? "true" : "false", (unsigned)nAnt);
   return String(buf);
 }
 
@@ -1632,6 +1739,7 @@ static void handleTciCommand(TciClient& c, const String& rawCmd) {
       String act = args[0];
       act.toLowerCase();
       if (act == "start" || act == "autocal") {
+        if (g_fleaAutoCal && g_fleaSrc != 0) startFleaBeacon(8);
         for (size_t i = 0; i < MAX_NODES; i++) g_calAcc[i] = Cf32(0.0f, 0.0f);
         g_calSamples = 0;
         g_calActive = true;
@@ -1639,10 +1747,12 @@ static void handleTciCommand(TciClient& c, const String& rawCmd) {
         tciBroadcastText("hiram_cal:active," + sanitizeTci(g_calStatus) + ";");
       } else if (act == "stop" || act == "cancel") {
         g_calActive = false;
+        if (g_fleaTxOn) stopFleaBeacon();
         g_calStatus = "Auto-Cal: Cancelled";
         tciBroadcastText("hiram_cal:idle,Cancelled;");
       } else if (act == "clear") {
         g_calActive = false;
+        if (g_fleaTxOn) stopFleaBeacon();
         for (size_t i = 0; i < MAX_NODES; i++) g_calW[i] = Cf32(1.0f, 0.0f);
         g_calStatus = "Auto-Cal: Cleared";
         tciBroadcastText("hiram_cal:idle,Static bearing cal cleared;");
@@ -1947,7 +2057,15 @@ static void handleApiStatus() {
   j += "\"tci_port\":" + String(TCI_WS_PORT) + ",";
   j += "\"tci_clients\":" + String((unsigned)countTciClients()) + ",";
   j += "\"freq_hz\":" + String((unsigned long)g_freqHz) + ",";
+  j += "\"center_hz\":" + String((unsigned)g_centerHz) + ",";
   j += "\"rate_hz\":" + String((unsigned)g_rateHz) + ",";
+  j += "\"flea_src\":" + String((unsigned)g_fleaSrc) + ",";
+  j += "\"flea_offset_hz\":" + String((int)g_fleaOffsetHz) + ",";
+  j += "\"flea_gain\":" + String((unsigned)g_fleaGain) + ",";
+  j += "\"flea_autocal\":" + String(g_fleaAutoCal ? "true" : "false") + ",";
+  j += "\"flea_url\":\"" + jsonEscape(g_fleaUrl) + "\",";
+  j += "\"flea_tx_on\":" + String(g_fleaTxOn ? "true" : "false") + ",";
+  j += "\"flea_status\":\"" + jsonEscape(g_fleaStatus) + "\",";
   j += "\"mode\":\"" + String(modeToTci(g_mode)) + "\",";
   j += "\"steer_az\":" + String(g_steerAzDeg, 1) + ",";
   j += "\"steer_el\":" + String(g_steerElDeg, 1) + ",";
@@ -2074,6 +2192,31 @@ static void setupHttpServer() {
       startAdoptMode(sec);
     }
     g_http.send(200, "text/plain", g_adoptLastMsg);
+  });
+  g_http.on("/api/flea", HTTP_POST, []() {
+    if (g_http.hasArg("src")) {
+      g_fleaSrc = (uint8_t)constrain(g_http.arg("src").toInt(), 0, 7);
+    }
+    if (g_http.hasArg("offset")) {
+      g_fleaOffsetHz = (int16_t)constrain(g_http.arg("offset").toInt(), -250, 250);
+    }
+    if (g_http.hasArg("gain")) {
+      g_fleaGain = (uint8_t)constrain(g_http.arg("gain").toInt(), 1, 127);
+    }
+    if (g_http.hasArg("autocal")) {
+      g_fleaAutoCal = (g_http.arg("autocal") == "1" || g_http.arg("autocal") == "true");
+    }
+    if (g_http.hasArg("url")) {
+      g_fleaUrl = g_http.arg("url");
+      g_fleaUrl.trim();
+    }
+    saveFleaConfigToNvs();
+    if (g_http.hasArg("tx")) {
+      String tx = g_http.arg("tx");
+      if (tx == "1" || tx == "on") startFleaBeacon(15);
+      else stopFleaBeacon();
+    }
+    g_http.send(200, "text/plain", g_fleaStatus);
   });
   g_http.on("/api/wifi/del", HTTP_POST, []() {
     removeWifiNet((size_t)g_http.arg("idx").toInt());
@@ -2243,6 +2386,9 @@ void loop() {
 
   if (g_adoptActive && (int32_t)(now - g_adoptEndsMs) >= 0) {
     stopAdoptMode();
+  }
+  if (g_fleaTxOn && (int32_t)(now - g_fleaTxEndsMs) >= 0) {
+    stopFleaBeacon();
   }
 
   pollUdpBeacons();
