@@ -1395,7 +1395,8 @@ class TciRxRelay:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
-        self.active: bool = False
+        self.standby: bool = False  # Keep LAN TCI pre-connected & VFO-synced for instant A/B switch
+        self.active: bool = False   # True = mux TCI audio/waterfall to browser; False = radio audio/waterfall
         self.url: str = ""
         self.connected: bool = False
         self.error: str = ""
@@ -1426,17 +1427,31 @@ class TciRxRelay:
                 if u != self.url:
                     self.url = u
                     self._reconnect_req = True
+            if "standby" in msg:
+                want_sb = bool(msg["standby"])
+                if want_sb != self.standby:
+                    self.standby = want_sb
+                    self._reconnect_req = True
+                    if not want_sb:
+                        self.active = False
+                        self.connected = False
+                        self.error = ""
+                        self._pcm_q.clear()
             if "active" in msg:
                 want = bool(msg["active"])
                 if want and not self.url:
                     return {"type": "ack", "ok": False, "cmd": "tci_rx_set", "error": "Configure a TCI URL in Hub Settings first."}
+                if want and not self.standby:
+                    self.standby = True
+                    self._reconnect_req = True
                 if want != self.active:
                     self.active = want
-                    self._reconnect_req = True
-                    self._pcm_q.clear()
-                    if not want:
+                    # Keep warm connection alive when toggling active <-> standby for instant A/B switching!
+                    if not want and not self.standby:
+                        self._reconnect_req = True
                         self.connected = False
                         self.error = ""
+                        self._pcm_q.clear()
             if "mode" in msg and msg["mode"]:
                 m = str(msg["mode"]).strip().lower()
                 if m in ("auto_null", "steer_null", "mrc_cursor", "mrc_az", "manual", "radio_a", "radio_b"):
@@ -1478,7 +1493,7 @@ class TciRxRelay:
     def sync_radio_state(self, freq_hz: int, tx_now: bool) -> None:
         changed = False
         with self.lock:
-            if not self.active:
+            if not (self.standby or self.active):
                 return
             if freq_hz >= 100_000 and freq_hz != self._last_sent_freq:
                 self.freq_hz = freq_hz
@@ -1495,6 +1510,7 @@ class TciRxRelay:
 
     def _status_locked(self) -> dict[str, Any]:
         return {
+            "standby": self.standby,
             "active": self.active,
             "connected": self.connected,
             "url": self.url,
@@ -1605,7 +1621,8 @@ class TciRxRelay:
             out.append(s)
         if out:
             with self.lock:
-                if self.active and not self.trx:
+                # Keep warm TCI PCM ring continuously fed while connected so switching to Array is instantaneous
+                if (self.standby or self.active) and not self.trx:
                     self._pcm_q.append(out)
 
     async def run_loop(self, stop_evt: asyncio.Event) -> None:
@@ -1615,11 +1632,11 @@ class TciRxRelay:
         recv_task: asyncio.Task[Any] | None = None
         while not stop_evt.is_set():
             with self.lock:
-                active = self.active
+                want_conn = self.standby or self.active
                 url = self.url
                 reconn = self._reconnect_req
                 self._reconnect_req = False
-            if not active or not url:
+            if not want_conn or not url:
                 if recv_task is not None:
                     recv_task.cancel()
                     recv_task = None
@@ -2143,13 +2160,14 @@ class RadioBackend:
                         except (Exception, SystemExit):
                             pass
             return [], []
+        # Always drain TCI PCM ring when in standby so switching Radio <-> Hiram Array is instantaneous (<20 ms)
+        tci_samples = self.tci_rx.pop_pcm_samples() if (self.tci_rx.standby or self.tci_rx.active) else []
         if self.tci_rx.active and self.tci_rx.connected:
             # Drain & discard radio USB RX audio queues while Hiram Array TCI supplies RX audio
             while self._rx_raw_q:
                 self._rx_raw_q.popleft()
             while self._rx_ulaw_q:
                 self._rx_ulaw_q.popleft()
-            tci_samples = self.tci_rx.pop_pcm_samples()
             wf_frames: list[bytes] = []
             audio_frames: list[bytes] = []
             if tci_samples:

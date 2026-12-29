@@ -1106,7 +1106,8 @@ static void stepDspBlock() {
 
     size_t upFactor = max((size_t)1, (size_t)(TCI_AUDIO_RATE / max((uint16_t)250, g_rateHz)));
     float dPhi = 2.0f * PI_F * 700.0f / (float)g_rateHz;
-    static float audioBlock[DSP_BLOCK_N * 48];
+    // Sized for up to 250 sps -> 48 kHz (upFactor=192) so 500 sps (upFactor=96) never truncates!
+    static float audioBlock[DSP_BLOCK_N * 192];
     size_t outN = 0;
     for (size_t k = 0; k < DSP_BLOCK_N; k++) {
       Cf32 lo = Cf32::fromPolar(1.0f, g_audioPhase);
