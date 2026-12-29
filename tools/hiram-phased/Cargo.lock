@@ -1282,14 +1282,13 @@ dependencies = [
 
 [[package]]
 name = "ferrite-core"
-version = "0.9.8"
+version = "0.9.19"
 dependencies = [
  "uafsk",
  "udsc",
  "udsp",
  "uft8",
  "upocsag",
- "urad950",
  "urtcw",
  "usstv",
  "uwspr",
@@ -3665,10 +3664,6 @@ name = "upocsag"
 version = "0.1.0"
 
 [[package]]
-name = "urad950"
-version = "0.1.18"
-
-[[package]]
 name = "url"
 version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3682,7 +3677,7 @@ dependencies = [
 
 [[package]]
 name = "urtcw"
-version = "0.1.0"
+version = "0.9.19"
 
 [[package]]
 name = "usstv"

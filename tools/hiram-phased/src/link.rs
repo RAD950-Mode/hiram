@@ -9,7 +9,7 @@
 //! match the radio firmware byte-for-byte.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::{Duration, Instant};
 
 use ferrite_core::phased::{decode_bfp4, IqPacket, PACKET_BYTES};
@@ -238,11 +238,33 @@ pub fn decode_phased_pnt_reply(pl: &[u8]) -> Option<NodeGpsFix> {
 impl HiramNodeLink {
     pub fn connect(port_spec: &str) -> Result<Self, String> {
         let io = if let Some(addr) = port_spec.strip_prefix("tcp:") {
-            let s = TcpStream::connect_timeout(
-                &addr.parse().map_err(|_| format!("Invalid tcp addr: {addr}"))?,
-                Duration::from_secs(2),
-            )
-            .map_err(|e| format!("TCP {addr}: {e}"))?;
+            let mut addrs: Vec<_> = addr
+                .to_socket_addrs()
+                .map_err(|e| format!("Resolve tcp addr {addr}: {e}"))?
+                .collect();
+            if addrs.is_empty() {
+                return Err(format!("No addresses resolved for tcp addr: {addr}"));
+            }
+            // Prefer IPv4 first (mDNS `.local` hosts on ESP32 advertise IPv4 cleanly)
+            addrs.sort_by_key(|a| !a.is_ipv4());
+            let mut last_err = None;
+            let mut stream = None;
+            for sock_addr in addrs {
+                match TcpStream::connect_timeout(&sock_addr, Duration::from_secs(3)) {
+                    Ok(s) => {
+                        stream = Some(s);
+                        break;
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            let s = stream.ok_or_else(|| {
+                format!(
+                    "TCP {addr}: {}",
+                    last_err.map(|e| e.to_string()).unwrap_or_else(|| "connect failed".into())
+                )
+            })?;
+            let _ = s.set_nodelay(true);
             let _ = s.set_nonblocking(true);
             Transport::Tcp(s)
         } else {

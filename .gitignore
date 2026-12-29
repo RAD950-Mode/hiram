@@ -16,6 +16,8 @@ personal.just
 !tools/mkairlines-fixture.bin
 tools/hiram-ble/target/
 tools/hiram-phased/target/
+tools/hiram_xiao_bridge/build/
+tools/hiram_xiao_bridge/secrets.h
 
 # test runs leave fuzz finds under a crate's own target/
 /crates/*/target/

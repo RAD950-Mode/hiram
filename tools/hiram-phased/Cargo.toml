@@ -7,7 +7,7 @@ edition = "2021"
 description = "Cross-platform Hiram Multi-Radio HF Phased-Array Receiver with CAT VFO tracking and stereo radio/array audio mixer"
 
 [dependencies]
-ferrite-core = { path = "../../crates/ferrite-core" }
+ferrite-core = { path = "../../crates/ferrite-core", features = ["flavour-hiram"] }
 eframe = "0.31"
 egui = "0.31"
 cpal = "0.15"
