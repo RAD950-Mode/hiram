@@ -2,11 +2,14 @@
  * Hiram Phased RX — XIAO ESP32-S3 BLE-to-Wi-Fi TCP Bridge
  * Target: Seeed Studio XIAO ESP32-S3 (8 MB Flash, 8 MB OPI PSRAM, external U.FL antenna)
  *
- * Bridges one nearby Radtel RT-950 Pro (stock BLE 0xFFE0/0xFFE1 + 0xFF30/0xFF31 speed unlock)
- * to a raw Ferrite/Hiram Link TCP socket on port 9500 over Wi-Fi, with mDNS discovery
- * (`hiram-node-<mac4>.local` / `_hiram-node._tcp.local`), NVS-persisted radio pinning,
- * a captive Wi-Fi setup portal, a live dark-themed web status/config UI on port 80, and a
- * USB CDC serial CLI (`wifi`, `pin`, `unpin`, `rescan`, `status`, `reboot`).
+ * Bridges one nearby Radtel RT-950 Pro (stock BLE 0xFFE0/0xFFE1 + 0xFF31 speed unlock)
+ * to a raw Ferrite/Hiram Link TCP socket on port 9500 over Wi-Fi, with:
+ *   - Multi-Wi-Fi priority list in NVS flash (up to 6 networks: lab, phone hotspot, field router)
+ *     with fast scan-first selection and 60 s AP-mode background auto-join
+ *   - mDNS discovery (`hiram-node-<mac4>.local` / `_hiram-node._tcp.local`)
+ *   - UDP broadcast discovery beacon on port 9501 (bulletproof on Android hotspots)
+ *   - NVS-persisted radio pinning, dark-themed web status/config UI on port 80, captive AP
+ *     setup portal (`HIRAM-NODE-<mac4>`), and USB CDC serial CLI.
  *
  * Compile with Arduino CLI (esp32:esp32@3.3.13):
  *   arduino-cli compile --fqbn esp32:esp32:XIAO_ESP32S3:PSRAM=opi,PartitionScheme=default_8MB \
@@ -17,6 +20,7 @@
 
 #include <Arduino.h>
 #include <WiFi.h>
+#include <WiFiUdp.h>
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
@@ -35,13 +39,16 @@
 // -----------------------------------------------------------------------------
 // Constants & Protocol Definitions
 // -----------------------------------------------------------------------------
-static constexpr uint16_t TCP_BRIDGE_PORT = 9500;
-static constexpr uint16_t HTTP_UI_PORT    = 80;
-static constexpr uint8_t  LED_PIN         = LED_BUILTIN; // GPIO 21 (active LOW on XIAO ESP32-S3)
+static constexpr uint16_t TCP_BRIDGE_PORT       = 9500;
+static constexpr uint16_t UDP_BEACON_PORT       = 9501;
+static constexpr uint16_t HTTP_UI_PORT          = 80;
+static constexpr uint8_t  LED_PIN               = LED_BUILTIN; // GPIO 21 (active LOW on XIAO ESP32-S3)
+static constexpr size_t   MAX_WIFI_NETS         = 6;
+static constexpr uint32_t UDP_BEACON_INTERVAL   = 2000;
+static constexpr uint32_t AP_RESCAN_INTERVAL_MS = 60000;
 
 static const BLEUUID SVC_UART_UUID("0000ffe0-0000-1000-8000-00805f9b34fb");
 static const BLEUUID CHR_UART_UUID("0000ffe1-0000-1000-8000-00805f9b34fb");
-static const BLEUUID SVC_CTRL_UUID("0000ff30-0000-1000-8000-00805f9b34fb");
 static const BLEUUID CHR_CTRL_UUID("0000ff31-0000-1000-8000-00805f9b34fb");
 
 static constexpr uint8_t FRAME_HELLO     = 0x01;
@@ -49,7 +56,6 @@ static constexpr uint8_t FRAME_INFO      = 0x02;
 static constexpr uint8_t FRAME_BAUD      = 0x20;
 static constexpr uint8_t FRAME_PHASED_IQ = 0x67;
 
-static constexpr uint32_t BT_BAUD_SLOW = 9600;
 static constexpr uint32_t BT_BAUD_FAST = 115200;
 
 static constexpr size_t BLE_RING_SIZE   = 16384;
@@ -63,15 +69,25 @@ static WebServer   g_http(HTTP_UI_PORT);
 static DNSServer   g_dns;
 static WiFiServer  g_tcpServer(TCP_BRIDGE_PORT);
 static WiFiClient  g_tcpClient;
+static WiFiUDP     g_udp;
 
-static String g_mac4;          // e.g. "a7d0"
-static String g_hostname;      // e.g. "hiram-node-a7d0"
-static String g_apSsid;        // e.g. "HIRAM-NODE-A7D0"
-static String g_wifiSsid;
-static String g_wifiPass;
-static bool   g_apMode      = false;
-static bool   g_mdnsStarted = false;
-static uint32_t g_lastWifiCheckMs = 0;
+struct WifiCred {
+  String ssid;
+  String pass;
+};
+static WifiCred g_wifiNets[MAX_WIFI_NETS];
+static size_t   g_wifiCount = 0;
+
+static String   g_mac4;          // e.g. "a7d0"
+static String   g_hostname;      // e.g. "hiram-node-a7d0"
+static String   g_apSsid;        // e.g. "HIRAM-NODE-A7D0"
+static bool     g_apMode           = false;
+static bool     g_mdnsStarted      = false;
+static uint32_t g_lastWifiCheckMs  = 0;
+static uint32_t g_lastApRescanMs   = 0;
+static uint32_t g_lastHttpActiveMs = 0;
+static uint32_t g_lastBeaconMs     = 0;
+static bool     g_wifiReconnectReq = false;
 
 // BLE state
 static BLEClient*               g_bleClient = nullptr;
@@ -81,7 +97,7 @@ static BLERemoteCharacteristic* g_ctrlChar  = nullptr;
 static String   g_pinnedMac;         // lowercase "aa:bb:cc:dd:ee:ff" or empty for auto strongest
 static String   g_bleConnectedMac;
 static String   g_bleConnectedName;
-static String   g_radioUidHex;       // 12-byte UID from INFO (0x02) or empty
+static String   g_radioUidHex;       // 5-char Crockford Base32 ID from INFO (0x02)
 static int      g_bleRssi            = -127;
 static bool     g_bleConnected       = false;
 static bool     g_bleReady           = false;
@@ -99,16 +115,16 @@ static uint64_t g_bytesTcpToBle = 0;
 static uint32_t g_bleDrops      = 0;
 static uint32_t g_lastTrafficMs = 0;
 
-// Lock-free-style spinlock-protected ring buffer: BLE Notify -> TCP TX
-static uint8_t      g_bleRing[BLE_RING_SIZE];
+// Spinlock-protected ring buffer: BLE Notify -> TCP TX
+static uint8_t         g_bleRing[BLE_RING_SIZE];
 static volatile size_t g_ringHead = 0;
 static volatile size_t g_ringTail = 0;
-static portMUX_TYPE g_ringMux = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE    g_ringMux  = portMUX_INITIALIZER_UNLOCKED;
 
 // Handshake RX buffer (only written during g_bleHandshaking)
-static uint8_t      g_hsBuf[1024];
+static uint8_t         g_hsBuf[1024];
 static volatile size_t g_hsLen = 0;
-static volatile bool g_bt513AckSeen = false;
+static volatile bool   g_bt513AckSeen = false;
 
 // Last 0x67 subcmd=2 tune frame sent by TCP client (replayed on BLE reconnect)
 static uint8_t g_lastTuneWire[64];
@@ -130,6 +146,105 @@ static size_t       g_scannedCount = 0;
 static String g_cliLine;
 
 // -----------------------------------------------------------------------------
+// NVS Multi-Wi-Fi Storage Helpers
+// -----------------------------------------------------------------------------
+static void saveWifiNetsToNvs() {
+  g_prefs.putUChar("w_cnt", (uint8_t)g_wifiCount);
+  for (size_t i = 0; i < MAX_WIFI_NETS; i++) {
+    char ks[8], kp[8];
+    snprintf(ks, sizeof(ks), "w_s%u", (unsigned)i);
+    snprintf(kp, sizeof(kp), "w_p%u", (unsigned)i);
+    if (i < g_wifiCount) {
+      g_prefs.putString(ks, g_wifiNets[i].ssid);
+      g_prefs.putString(kp, g_wifiNets[i].pass);
+    } else {
+      g_prefs.remove(ks);
+      g_prefs.remove(kp);
+    }
+  }
+}
+
+static bool addOrUpdateWifiNet(const String& ssid, const String& pass, bool persist = true) {
+  if (ssid.length() == 0) return false;
+  for (size_t i = 0; i < g_wifiCount; i++) {
+    if (g_wifiNets[i].ssid == ssid) {
+      g_wifiNets[i].pass = pass;
+      if (persist) saveWifiNetsToNvs();
+      return true;
+    }
+  }
+  if (g_wifiCount < MAX_WIFI_NETS) {
+    g_wifiNets[g_wifiCount++] = {ssid, pass};
+  } else {
+    // Replace lowest-priority entry
+    g_wifiNets[MAX_WIFI_NETS - 1] = {ssid, pass};
+  }
+  if (persist) saveWifiNetsToNvs();
+  return true;
+}
+
+static bool removeWifiNet(size_t idx) {
+  if (idx >= g_wifiCount) return false;
+  for (size_t i = idx; i + 1 < g_wifiCount; i++) {
+    g_wifiNets[i] = g_wifiNets[i + 1];
+  }
+  g_wifiCount--;
+  saveWifiNetsToNvs();
+  return true;
+}
+
+static bool promoteWifiNet(size_t idx) {
+  if (idx == 0 || idx >= g_wifiCount) return false;
+  WifiCred tmp = g_wifiNets[idx - 1];
+  g_wifiNets[idx - 1] = g_wifiNets[idx];
+  g_wifiNets[idx] = tmp;
+  saveWifiNetsToNvs();
+  return true;
+}
+
+static void loadWifiNetsFromNvs() {
+  g_wifiCount = 0;
+  uint8_t cnt = g_prefs.getUChar("w_cnt", 0);
+  if (cnt > MAX_WIFI_NETS) cnt = MAX_WIFI_NETS;
+  for (uint8_t i = 0; i < cnt; i++) {
+    char ks[8], kp[8];
+    snprintf(ks, sizeof(ks), "w_s%u", (unsigned)i);
+    snprintf(kp, sizeof(kp), "w_p%u", (unsigned)i);
+    String s = g_prefs.getString(ks, "");
+    String p = g_prefs.getString(kp, "");
+    if (s.length() > 0 && g_wifiCount < MAX_WIFI_NETS) {
+      g_wifiNets[g_wifiCount++] = {s, p};
+    }
+  }
+  // Migrate legacy single-SSID keys if present
+  if (g_wifiCount == 0) {
+    String legacyS = g_prefs.getString("ssid", "");
+    String legacyP = g_prefs.getString("pass", "");
+    if (legacyS.length() > 0) {
+      addOrUpdateWifiNet(legacyS, legacyP, true);
+      g_prefs.remove("ssid");
+      g_prefs.remove("pass");
+    }
+  }
+  // Optional compile-time defaults from git-ignored secrets.h (only when NVS has no networks yet)
+#if defined(WIFI_NETWORKS)
+  if (g_wifiCount == 0) {
+    struct StaticCred { const char* s; const char* p; };
+    static const StaticCred kDefaults[] = WIFI_NETWORKS;
+    for (const auto& c : kDefaults) {
+      if (c.s && c.s[0] != '\0') {
+        addOrUpdateWifiNet(String(c.s), String(c.p ? c.p : ""), false);
+      }
+    }
+  }
+#elif defined(WIFI_SSID) && defined(WIFI_PASS)
+  if (g_wifiCount == 0) {
+    addOrUpdateWifiNet(String(WIFI_SSID), String(WIFI_PASS), false);
+  }
+#endif
+}
+
+// -----------------------------------------------------------------------------
 // Ring Buffer Helpers
 // -----------------------------------------------------------------------------
 static inline void ringClear() {
@@ -145,7 +260,6 @@ static inline void ringPush(const uint8_t* data, size_t len) {
     size_t next = (g_ringHead + 1) % BLE_RING_SIZE;
     if (next == g_ringTail) {
       g_bleDrops++;
-      // Drop oldest byte so live stream never wedges
       g_ringTail = (g_ringTail + 1) % BLE_RING_SIZE;
     }
     g_bleRing[g_ringHead] = data[i];
@@ -261,9 +375,8 @@ static void onBleNotify(BLERemoteCharacteristic*, uint8_t* data, size_t len, boo
 
 static bool bleWritePaced(const uint8_t* data, size_t len) {
   if (!g_uartChar || !g_bleClient || !g_bleClient->isConnected()) return false;
-  // At 9600 baud (resting BT513 rate), 20 bytes take 21 ms on the wire; match BtPace::DEFAULT (50 ms)
-  // so ESP32-S3's fast 15 ms BLE connection interval never overruns the BT513 UART buffer.
-  // Once unlocked to 115,200 baud, 20 bytes take 1.7 ms so 5 ms pacing is rock-solid.
+  // Match BtPace::DEFAULT (50 ms) at 9600 baud so ESP32-S3's fast BLE interval never overruns BT513 UART;
+  // switch to 5 ms once unlocked to 115,200 baud.
   uint32_t paceMs = g_bleFast ? 5 : 50;
   for (size_t off = 0; off < len; off += 20) {
     if (!g_bleClient->isConnected()) return false;
@@ -299,7 +412,6 @@ static bool askLinkFrame(uint8_t msgType, const uint8_t* payload, size_t payload
   while ((int32_t)(millis() - deadline) < 0) {
     if (!g_bleClient || !g_bleClient->isConnected()) return false;
 
-    // Drain handshake bytes into localBuf
     portENTER_CRITICAL(&g_ringMux);
     if (g_hsLen > 0) {
       size_t copy = min((size_t)g_hsLen, sizeof(localBuf) - localLen);
@@ -309,7 +421,6 @@ static bool askLinkFrame(uint8_t msgType, const uint8_t* payload, size_t payload
     }
     portEXIT_CRITICAL(&g_ringMux);
 
-    // Parse 0x00-delimited COBS frames
     size_t start = 0;
     for (size_t i = 0; i < localLen; i++) {
       if (localBuf[i] == 0x00) {
@@ -396,7 +507,6 @@ static void upsertScannedRadio(const String& mac, const String& name, int rssi) 
   if (g_scannedCount < MAX_SCAN_RADIOS) {
     g_scanned[g_scannedCount++] = {low, name, rssi, millis()};
   } else {
-    // Replace weakest entry if stronger
     size_t worst = 0;
     for (size_t i = 1; i < MAX_SCAN_RADIOS; i++) {
       if (g_scanned[i].rssi < g_scanned[worst].rssi) worst = i;
@@ -525,13 +635,12 @@ static bool scanAndConnectBle(bool scanOnly = false) {
     return false;
   }
 
-  // Locate 0xFF31 control characteristic (check 0xFFE0 and known BT513 vendor services without
-  // enumerating every standard GATT service, which can stall/disconnect the BT513).
+  // Locate 0xFF31 control characteristic (on BT513 it lives directly inside 0xFFE0)
   g_ctrlChar = uartSvc->getCharacteristic(CHR_CTRL_UUID);
   if (g_ctrlChar) {
     Serial.println("[BLE] Found 0xFF31 in 0xFFE0");
   } else {
-    static const uint16_t kCtrlSvcs[] = {0xFF30, 0xFF00, 0xFFF0, 0xFEE0, 0xFF10, 0xFF20};
+    static const uint16_t kCtrlSvcs[] = {0xFF30, 0xFF00, 0xFFF0, 0xFEE0};
     for (uint16_t sid : kCtrlSvcs) {
       BLERemoteService* s = g_bleClient->getService(BLEUUID(sid));
       if (!s) continue;
@@ -543,17 +652,6 @@ static bool scanAndConnectBle(bool scanOnly = false) {
       }
     }
   }
-  if (!g_ctrlChar) {
-    auto* svcMap = g_bleClient->getServices();
-    if (svcMap) {
-      Serial.print("[BLE] Services present:");
-      for (auto& kv : *svcMap) {
-        Serial.printf(" %s", kv.first.c_str());
-      }
-      Serial.println();
-    }
-    Serial.println("[BLE] 0xFF31 speed-unlock char not found — will run at 9600 bps");
-  }
 
   g_bleHandshaking = true;
   g_bt513AckSeen = false;
@@ -564,7 +662,7 @@ static bool scanAndConnectBle(bool scanOnly = false) {
   }
   delay(250);
 
-  // Step 1: HELLO at 9600 baud (13-byte payload -> 20-byte COBS frame fits in 1 BLE write)
+  // Step 1: HELLO at 9600 baud (13-byte payload -> 20-byte COBS frame fits in 1 BLE packet)
   static const uint8_t helloPl[] = {1, 0, 0, 0, 0, 0, 0, 0, 0, 'x', 'i', 'a', 'o'};
   uint8_t st = 0xFF;
   uint8_t rep[96];
@@ -573,7 +671,6 @@ static bool scanAndConnectBle(bool scanOnly = false) {
   g_bleStatusText = "HELLO @ 9600...";
   bool helloOk = askLinkFrame(FRAME_HELLO, helloPl, sizeof(helloPl), &st, rep, &repLen, sizeof(rep), 2500);
   if (!helloOk || st != 0) {
-    // Retry once with short settle in case radio UART was mid-byte
     delay(200);
     helloOk = askLinkFrame(FRAME_HELLO, helloPl, sizeof(helloPl), &st, rep, &repLen, sizeof(rep), 2500);
   }
@@ -603,9 +700,9 @@ static bool scanAndConnectBle(bool scanOnly = false) {
       magic[1] = 0x3F;
       magic[2] = 0x3F;
       magic[3] = 0x3F;
-      magic[4] = 0x02; // selector 02 -> 115,200 bps
+      magic[4] = 0x02;
       esp_fill_random(magic + 5, 15);
-      g_ctrlChar->writeValue(magic, sizeof(magic), true); // response=true required by BT513!
+      g_ctrlChar->writeValue(magic, sizeof(magic), true);
 
       uint32_t ackDeadline = millis() + 1500;
       while (!g_bt513AckSeen && (int32_t)(millis() - ackDeadline) < 0) {
@@ -629,13 +726,11 @@ static bool scanAndConnectBle(bool scanOnly = false) {
     }
   }
 
-  // Step 3: Read radio UID via INFO (0x02) for status UI & mDNS TXT
-  // In Ferrite Link INFO reply payload, the 12-byte UID sits at [ilen - 14 .. ilen - 2].
+  // Step 3: Read radio UID via INFO (0x02) — 12-byte UID sits at [ilen - 14 .. ilen - 2]
   uint8_t ist = 0xFF;
   size_t ilen = 0;
   if (askLinkFrame(FRAME_INFO, nullptr, 0, &ist, rep, &ilen, sizeof(rep), 1500) && ist == 0 && ilen >= 14) {
     const uint8_t* u = rep + (ilen - 14);
-    // Exact MSB-first Crockford Base32 matching ferrite_core::uid::text()
     static const char B32[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
     char shortId[6];
     for (int i = 0; i < 5; i++) {
@@ -653,13 +748,11 @@ static bool scanAndConnectBle(bool scanOnly = false) {
     Serial.printf("[BLE] Radio ID: %s (INFO %u B)\n", g_radioUidHex.c_str(), (unsigned)ilen);
   }
 
-  // Hand off notifications directly to the TCP ring buffer
   ringClear();
   g_bleHandshaking = false;
   g_bleReady = true;
   g_bleStatusText = g_bleFast ? "Connected @ 115,200 bps" : "Connected @ 9,600 bps";
 
-  // Update mDNS TXT metadata if mDNS is running
   if (g_mdnsStarted) {
     MDNS.addServiceTxt("hiram-node", "tcp", "ble", g_bleConnectedMac.c_str());
     MDNS.addServiceTxt("hiram-node", "tcp", "rate", g_bleFast ? "115200" : "9600");
@@ -668,7 +761,6 @@ static bool scanAndConnectBle(bool scanOnly = false) {
     }
   }
 
-  // Replay last active 0x67 Phased RX tune command if TCP client is already connected
   if (g_tcpClient && g_tcpClient.connected() && g_lastTuneLen > 0) {
     delay(100);
     bleWritePaced(g_lastTuneWire, g_lastTuneLen);
@@ -679,71 +771,7 @@ static bool scanAndConnectBle(bool scanOnly = false) {
 }
 
 // -----------------------------------------------------------------------------
-// Wi-Fi & mDNS Management
-// -----------------------------------------------------------------------------
-static void startMdns() {
-  if (g_mdnsStarted) MDNS.end();
-  if (MDNS.begin(g_hostname.c_str())) {
-    MDNS.addService("hiram-node", "tcp", TCP_BRIDGE_PORT);
-    MDNS.addServiceTxt("hiram-node", "tcp", "ver", "1");
-    MDNS.addServiceTxt("hiram-node", "tcp", "mac", g_mac4.c_str());
-    MDNS.addServiceTxt("hiram-node", "tcp", "ble", g_bleConnected ? g_bleConnectedMac.c_str() : "none");
-    MDNS.addServiceTxt("hiram-node", "tcp", "rate", g_bleFast ? "115200" : "9600");
-    MDNS.addService("http", "tcp", HTTP_UI_PORT);
-    g_mdnsStarted = true;
-    Serial.printf("[NET] mDNS active: %s.local (TCP :%u, HTTP :%u)\n",
-                  g_hostname.c_str(), TCP_BRIDGE_PORT, HTTP_UI_PORT);
-  } else {
-    Serial.println("[NET] mDNS start failed");
-  }
-}
-
-static void startSetupAp() {
-  WiFi.disconnect(true);
-  WiFi.mode(WIFI_AP);
-  WiFi.softAP(g_apSsid.c_str());
-  delay(150);
-  IPAddress apIp = WiFi.softAPIP();
-  g_dns.start(53, "*", apIp);
-  g_apMode = true;
-  Serial.printf("[NET] Captive Setup AP active: SSID='%s' IP=%s (http://%s/)\n",
-                g_apSsid.c_str(), apIp.toString().c_str(), apIp.toString().c_str());
-}
-
-static bool connectWifiSta() {
-  if (g_wifiSsid.length() == 0) {
-    startSetupAp();
-    return false;
-  }
-  g_dns.stop();
-  g_apMode = false;
-  WiFi.mode(WIFI_STA);
-  WiFi.setHostname(g_hostname.c_str());
-  WiFi.setSleep(WIFI_PS_MIN_MODEM); // Required for ESP32-S3 Wi-Fi + BLE coexistence
-  WiFi.begin(g_wifiSsid.c_str(), g_wifiPass.c_str());
-
-  Serial.printf("[NET] Connecting to Wi-Fi SSID '%s'", g_wifiSsid.c_str());
-  uint32_t startMs = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - startMs < 14000) {
-    delay(250);
-    Serial.print(".");
-  }
-  Serial.println();
-
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.printf("[NET] Wi-Fi connected! IP=%s  RSSI=%d dBm\n",
-                  WiFi.localIP().toString().c_str(), WiFi.RSSI());
-    startMdns();
-    return true;
-  }
-
-  Serial.println("[NET] Wi-Fi STA connect timed out — starting Captive Setup AP");
-  startSetupAp();
-  return false;
-}
-
-// -----------------------------------------------------------------------------
-// HTTP Status & Configuration UI (Port 80)
+// Wi-Fi Scan-First Failover, mDNS, and UDP :9501 Discovery Beacon
 // -----------------------------------------------------------------------------
 static String jsonEscape(const String& s) {
   String out;
@@ -757,6 +785,146 @@ static String jsonEscape(const String& s) {
   return out;
 }
 
+static void startMdns() {
+  if (g_mdnsStarted) MDNS.end();
+  if (MDNS.begin(g_hostname.c_str())) {
+    MDNS.addService("hiram-node", "tcp", TCP_BRIDGE_PORT);
+    MDNS.addServiceTxt("hiram-node", "tcp", "ver", "1");
+    MDNS.addServiceTxt("hiram-node", "tcp", "mac", g_mac4.c_str());
+    MDNS.addServiceTxt("hiram-node", "tcp", "ble", g_bleConnected ? g_bleConnectedMac.c_str() : "none");
+    MDNS.addServiceTxt("hiram-node", "tcp", "rate", g_bleFast ? "115200" : "9600");
+    if (g_radioUidHex.length()) {
+      MDNS.addServiceTxt("hiram-node", "tcp", "uid", g_radioUidHex.c_str());
+    }
+    MDNS.addService("http", "tcp", HTTP_UI_PORT);
+    g_mdnsStarted = true;
+    Serial.printf("[NET] mDNS active: %s.local (TCP :%u, UDP beacon :%u, HTTP :%u)\n",
+                  g_hostname.c_str(), TCP_BRIDGE_PORT, UDP_BEACON_PORT, HTTP_UI_PORT);
+  } else {
+    Serial.println("[NET] mDNS start failed");
+  }
+}
+
+static void startSetupAp() {
+  WiFi.disconnect(true);
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(g_apSsid.c_str());
+  delay(150);
+  IPAddress apIp = WiFi.softAPIP();
+  g_dns.start(53, "*", apIp);
+  g_apMode = true;
+  g_lastApRescanMs = millis();
+  Serial.printf("[NET] Captive Setup AP active: SSID='%s' IP=%s (http://%s/)\n",
+                g_apSsid.c_str(), apIp.toString().c_str(), apIp.toString().c_str());
+}
+
+static bool tryJoinSingleWifi(const WifiCred& cred, uint32_t timeoutMs = 11000) {
+  WiFi.mode(WIFI_STA);
+  WiFi.setHostname(g_hostname.c_str());
+  WiFi.setSleep(WIFI_PS_MIN_MODEM); // Required for ESP32-S3 Wi-Fi + BLE coexistence
+  WiFi.begin(cred.ssid.c_str(), cred.pass.c_str());
+
+  Serial.printf("[NET] Joining Wi-Fi '%s'", cred.ssid.c_str());
+  uint32_t t0 = millis();
+  while (WiFi.status() != WL_CONNECTED && millis() - t0 < timeoutMs) {
+    delay(250);
+    Serial.print(".");
+  }
+  Serial.println();
+
+  if (WiFi.status() == WL_CONNECTED) {
+    g_dns.stop();
+    g_apMode = false;
+    Serial.printf("[NET] Connected to '%s'! IP=%s  RSSI=%d dBm\n",
+                  cred.ssid.c_str(), WiFi.localIP().toString().c_str(), WiFi.RSSI());
+    startMdns();
+    return true;
+  }
+  WiFi.disconnect(true);
+  return false;
+}
+
+// Fast scan-first multi-Wi-Fi selection: matches visible 2.4 GHz SSIDs against saved priority list
+static bool connectWifiSta(bool fallbackToAp = true) {
+  if (g_wifiCount == 0) {
+    if (fallbackToAp) startSetupAp();
+    return false;
+  }
+
+  g_dns.stop();
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false);
+  delay(80);
+
+  Serial.printf("[NET] Scanning 2.4 GHz Wi-Fi for %u saved network(s)...\n", (unsigned)g_wifiCount);
+  int found = WiFi.scanNetworks(false, false, false, 180);
+
+  // Try matching saved networks strictly in priority order (index 0 = highest priority)
+  bool matchedAny = false;
+  if (found > 0) {
+    for (size_t i = 0; i < g_wifiCount; i++) {
+      bool visible = false;
+      int bestRssi = -127;
+      for (int k = 0; k < found; k++) {
+        if (WiFi.SSID(k) == g_wifiNets[i].ssid) {
+          visible = true;
+          if (WiFi.RSSI(k) > bestRssi) bestRssi = WiFi.RSSI(k);
+        }
+      }
+      if (!visible) continue;
+      matchedAny = true;
+      Serial.printf("[NET] Matched saved #%u '%s' (RSSI=%d dBm)\n",
+                    (unsigned)(i + 1), g_wifiNets[i].ssid.c_str(), bestRssi);
+      WiFi.scanDelete();
+      if (tryJoinSingleWifi(g_wifiNets[i])) {
+        return true;
+      }
+      // If that visible network failed auth/DHCP, re-scan or try next saved network
+      found = WiFi.scanNetworks(false, false, false, 180);
+    }
+    WiFi.scanDelete();
+  }
+
+  if (!matchedAny) {
+    Serial.println("[NET] No saved 2.4 GHz Wi-Fi networks visible right now");
+  }
+  if (fallbackToAp) {
+    startSetupAp();
+  }
+  return false;
+}
+
+// Emit compact UDP discovery beacon on port 9501 (works on Android hotspots even when mDNS is blocked)
+static void sendUdpDiscoveryBeacon() {
+  if (g_apMode || WiFi.status() != WL_CONNECTED) return;
+
+  String ip = WiFi.localIP().toString();
+  String pkt = "{";
+  pkt += "\"type\":\"hiram-node\",";
+  pkt += "\"ver\":1,";
+  pkt += "\"host\":\"" + jsonEscape(g_hostname + ".local") + "\",";
+  pkt += "\"ip\":\"" + jsonEscape(ip) + "\",";
+  pkt += "\"port\":" + String(TCP_BRIDGE_PORT) + ",";
+  pkt += "\"http\":" + String(HTTP_UI_PORT) + ",";
+  pkt += "\"uid\":\"" + jsonEscape(g_radioUidHex) + "\",";
+  pkt += "\"ble\":\"" + jsonEscape(g_bleConnected ? g_bleConnectedMac : String("")) + "\",";
+  pkt += "\"ble_ready\":" + String(g_bleReady ? "true" : "false") + ",";
+  pkt += "\"rate\":" + String(g_bleFast ? 115200 : 9600) + ",";
+  pkt += "\"ble_rssi\":" + String(g_bleRssi) + ",";
+  pkt += "\"wifi_rssi\":" + String(WiFi.RSSI()) + ",";
+  pkt += "\"tcp_busy\":" + String((g_tcpClient && g_tcpClient.connected()) ? "true" : "false");
+  pkt += "}";
+
+  IPAddress bcast(255, 255, 255, 255);
+  if (g_udp.beginPacket(bcast, UDP_BEACON_PORT)) {
+    g_udp.write((const uint8_t*)pkt.c_str(), pkt.length());
+    g_udp.endPacket();
+  }
+}
+
+// -----------------------------------------------------------------------------
+// HTTP Status & Configuration UI (Port 80)
+// -----------------------------------------------------------------------------
 static const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
 <html lang="en">
 <head>
@@ -767,11 +935,12 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   :root{--bg:#0b0f14;--card:#121922;--line:#223041;--fg:#e7edf5;--mut:#8ba0b8;--acc:#f5b731;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444;}
   *{box-sizing:border-box}
   body{margin:0;padding:18px;background:var(--bg);color:var(--fg);font:14px/1.45 -apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;}
-  .wrap{max-width:760px;margin:0 auto;}
+  .wrap{max-width:780px;margin:0 auto;}
   h1{margin:0 0 4px;font-size:20px;letter-spacing:.02em;color:var(--acc);}
   .sub{color:var(--mut);margin:0 0 16px;font-size:13px;}
   .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px;margin-bottom:12px;}
-  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:12px;}
+  .grid .card{margin-bottom:0;}
   .card h2{margin:0 0 10px;font-size:13px;text-transform:uppercase;letter-spacing:.08em;color:var(--mut);}
   .kv{display:flex;justify-content:space-between;gap:12px;padding:4px 0;border-bottom:1px solid #1b2532;}
   .kv:last-child{border-bottom:0}
@@ -780,16 +949,16 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   .pill{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;}
   .ok{background:#123822;color:var(--ok);border:1px solid #1e5b37;}
   .warn{background:#3a2a10;color:var(--warn);border:1px solid #6b4c14;}
-  .bad{background:#3c1618;color:var(--bad);border:1px solid #6e2227;}
   .cmd{display:flex;gap:8px;align-items:center;background:#080c11;border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-bottom:14px;font-family:ui-monospace,Menlo,monospace;font-size:13px;}
   .cmd code{flex:1;overflow:auto;color:var(--acc);}
-  button,.btn{background:#1c2939;color:var(--fg);border:1px solid #2e4259;border-radius:7px;padding:7px 12px;font-size:13px;cursor:pointer;font-weight:600;}
+  button{background:#1c2939;color:var(--fg);border:1px solid #2e4259;border-radius:7px;padding:6px 11px;font-size:13px;cursor:pointer;font-weight:600;}
   button:hover{background:#24354a;}
   button.primary{background:var(--acc);color:#111;border-color:var(--acc);}
   button.primary:hover{filter:brightness(1.06);}
+  button.sm{padding:3px 8px;font-size:12px;}
   .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;}
   input{width:100%;background:#080c11;color:var(--fg);border:1px solid var(--line);border-radius:7px;padding:8px 10px;margin:4px 0 10px;font-size:14px;}
-  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:8px;}
+  table{width:100%;border-collapse:collapse;font-size:13px;margin-top:6px;}
   th,td{padding:6px;border-bottom:1px solid #1b2532;text-align:left;}
   th{color:var(--mut);font-weight:600;}
   .msg{margin-top:8px;color:var(--acc);min-height:18px;font-size:13px;}
@@ -810,8 +979,8 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
       <h2>RT-950 Pro BLE Link</h2>
       <div class="kv"><span class="k">Status</span><span class="v" id="bleState">-</span></div>
       <div class="kv"><span class="k">Speed</span><span class="v" id="bleRate">-</span></div>
+      <div class="kv"><span class="k">Radio ID</span><span class="v" id="bleUid">-</span></div>
       <div class="kv"><span class="k">Radio MAC</span><span class="v" id="bleMac">-</span></div>
-      <div class="kv"><span class="k">Radio UID</span><span class="v" id="bleUid">-</span></div>
       <div class="kv"><span class="k">BLE RSSI</span><span class="v" id="bleRssi">-</span></div>
       <div class="kv"><span class="k">Pinned MAC</span><span class="v" id="pinMac">-</span></div>
       <div class="row">
@@ -824,7 +993,7 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
     <div class="card">
       <h2>Wi-Fi &amp; TCP :9500 Bridge</h2>
       <div class="kv"><span class="k">Mode</span><span class="v" id="netMode">-</span></div>
-      <div class="kv"><span class="k">SSID</span><span class="v" id="netSsid">-</span></div>
+      <div class="kv"><span class="k">Active SSID</span><span class="v" id="netSsid">-</span></div>
       <div class="kv"><span class="k">IP Address</span><span class="v" id="netIp">-</span></div>
       <div class="kv"><span class="k">Wi-Fi RSSI</span><span class="v" id="netRssi">-</span></div>
       <div class="kv"><span class="k">TCP Client</span><span class="v" id="tcpState">-</span></div>
@@ -833,7 +1002,7 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
     </div>
   </div>
 
-  <div class="card" style="margin-bottom:12px;">
+  <div class="card">
     <h2>Nearby RT-950 Pro Radios (Last Scan)</h2>
     <table>
       <thead><tr><th>MAC Address</th><th>Name</th><th>RSSI</th><th>Action</th></tr></thead>
@@ -843,14 +1012,19 @@ static const char INDEX_HTML[] PROGMEM = R"HTML(<!doctype html>
   </div>
 
   <div class="card">
-    <h2>Wi-Fi Configuration (Saved in Flash)</h2>
-    <form onsubmit="saveWifi(event)">
-      <label class="k">Wi-Fi Network Name (SSID)</label>
-      <input id="inSsid" name="ssid" required placeholder="Your 2.4 GHz Wi-Fi SSID">
-      <label class="k">Wi-Fi Password</label>
+    <h2>Saved Wi-Fi Networks (2.4 GHz, Priority Order)</h2>
+    <table>
+      <thead><tr><th>#</th><th>SSID</th><th>Status</th><th>Actions</th></tr></thead>
+      <tbody id="wifiBody"><tr><td colspan="4" style="color:var(--mut)">No saved networks yet</td></tr></tbody>
+    </table>
+    <form onsubmit="saveWifi(event)" style="margin-top:12px;">
+      <label class="k">Add / Update 2.4 GHz Wi-Fi SSID (Lab, Phone Hotspot, Field Router)</label>
+      <input id="inSsid" name="ssid" required placeholder="2.4 GHz Wi-Fi SSID">
+      <label class="k">Password</label>
       <input id="inPass" name="pass" type="password" placeholder="Wi-Fi Password">
       <div class="row">
-        <button class="primary" type="submit">Save &amp; Connect</button>
+        <button class="primary" type="submit">Add &amp; Connect</button>
+        <button type="button" onclick="reconnectWifi()">Scan &amp; Switch Now</button>
         <button type="button" onclick="rebootNode()">Reboot Node</button>
       </div>
     </form>
@@ -867,7 +1041,7 @@ async function refresh(){
     const r = await fetch('/api/status');
     const s = await r.json();
     lastStatus = s;
-    document.getElementById('sub').textContent = s.hostname + '.local · XIAO ESP32-S3 · up ' + s.uptime_s + 's';
+    document.getElementById('sub').textContent = s.hostname + '.local · UDP beacon :' + s.udp_beacon_port + ' · up ' + s.uptime_s + 's';
     document.getElementById('tcpUri').textContent = 'tcp:' + (s.ap_mode ? s.ip : (s.hostname + '.local')) + ':' + s.tcp_port;
     document.getElementById('bleState').innerHTML = s.ble_ready
       ? '<span class="pill ok">READY</span>'
@@ -875,8 +1049,8 @@ async function refresh(){
     document.getElementById('bleRate').innerHTML = s.ble_ready
       ? (s.ble_fast ? '<span class="pill ok">115,200 bps</span>' : '<span class="pill warn">9,600 bps</span>')
       : '-';
-    document.getElementById('bleMac').textContent = s.ble_mac || '-';
     document.getElementById('bleUid').textContent = s.radio_uid || '-';
+    document.getElementById('bleMac').textContent = s.ble_mac || '-';
     document.getElementById('bleRssi').textContent = s.ble_connected ? (s.ble_rssi + ' dBm') : '-';
     document.getElementById('pinMac').textContent = s.pinned_mac || 'Auto (strongest)';
     document.getElementById('netMode').innerHTML = s.ap_mode
@@ -890,15 +1064,23 @@ async function refresh(){
       : '<span class="pill">Idle</span>';
     document.getElementById('rxBytes').textContent = fmtBytes(s.bytes_ble_to_tcp);
     document.getElementById('txBytes').textContent = fmtBytes(s.bytes_tcp_to_ble);
-    if (!document.getElementById('inSsid').value && s.saved_ssid) {
-      document.getElementById('inSsid').value = s.saved_ssid;
-    }
     const tb = document.getElementById('scanBody');
     if (s.scanned && s.scanned.length) {
       tb.innerHTML = s.scanned.map(d =>
         `<tr><td><code>${d.mac}</code></td><td>${d.name}</td><td>${d.rssi} dBm</td>` +
-        `<td><button onclick="pinMac('${d.mac}')">Pin &amp; Connect</button></td></tr>`
+        `<td><button class="sm" onclick="pinMac('${d.mac}')">Pin &amp; Connect</button></td></tr>`
       ).join('');
+    }
+    const wb = document.getElementById('wifiBody');
+    if (s.wifi_nets && s.wifi_nets.length) {
+      wb.innerHTML = s.wifi_nets.map((w, i) =>
+        `<tr><td>${i+1}</td><td><code>${w.ssid}</code></td>` +
+        `<td>${w.active ? '<span class="pill ok">Connected</span>' : '<span style="color:var(--mut)">Saved</span>'}</td>` +
+        `<td>${i>0 ? `<button class="sm" onclick="wifiUp(${i})">&#8593;</button> ` : ''}` +
+        `<button class="sm" onclick="wifiDel(${i})">Delete</button></td></tr>`
+      ).join('');
+    } else {
+      wb.innerHTML = '<tr><td colspan="4" style="color:var(--mut)">No saved networks yet</td></tr>';
     }
   }catch(e){}
 }
@@ -907,8 +1089,7 @@ async function pinCurrent(){
   await pinMac(lastStatus.ble_mac);
 }
 async function pinMac(mac){
-  const body = new URLSearchParams({mac});
-  const r = await fetch('/api/pin', {method:'POST', body});
+  const r = await fetch('/api/pin', {method:'POST', body: new URLSearchParams({mac})});
   document.getElementById('bleMsg').textContent = await r.text();
   refresh();
 }
@@ -924,8 +1105,25 @@ async function saveWifi(ev){
     ssid: document.getElementById('inSsid').value.trim(),
     pass: document.getElementById('inPass').value
   });
-  document.getElementById('wifiMsg').textContent = 'Saving and connecting...';
+  document.getElementById('wifiMsg').textContent = 'Saving and scanning...';
   const r = await fetch('/api/wifi', {method:'POST', body});
+  document.getElementById('wifiMsg').textContent = await r.text();
+  document.getElementById('inPass').value = '';
+  setTimeout(refresh, 2000);
+}
+async function wifiUp(idx){
+  const r = await fetch('/api/wifi/up', {method:'POST', body: new URLSearchParams({idx})});
+  document.getElementById('wifiMsg').textContent = await r.text();
+  refresh();
+}
+async function wifiDel(idx){
+  const r = await fetch('/api/wifi/del', {method:'POST', body: new URLSearchParams({idx})});
+  document.getElementById('wifiMsg').textContent = await r.text();
+  refresh();
+}
+async function reconnectWifi(){
+  document.getElementById('wifiMsg').textContent = 'Scanning saved networks...';
+  const r = await fetch('/api/wifi/reconnect', {method:'POST'});
   document.getElementById('wifiMsg').textContent = await r.text();
 }
 async function rebootNode(){
@@ -939,7 +1137,9 @@ setInterval(refresh, 2000);
 </html>)HTML";
 
 static void handleApiStatus() {
+  g_lastHttpActiveMs = millis();
   String ip = g_apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
+  String activeSsid = g_apMode ? g_apSsid : WiFi.SSID();
   String tcpPeer = (g_tcpClient && g_tcpClient.connected())
                      ? g_tcpClient.remoteIP().toString()
                      : String("");
@@ -947,11 +1147,11 @@ static void handleApiStatus() {
   j += "\"hostname\":\"" + jsonEscape(g_hostname) + "\",";
   j += "\"ap_mode\":" + String(g_apMode ? "true" : "false") + ",";
   j += "\"ap_ssid\":\"" + jsonEscape(g_apSsid) + "\",";
-  j += "\"ssid\":\"" + jsonEscape(g_apMode ? g_apSsid : WiFi.SSID()) + "\",";
-  j += "\"saved_ssid\":\"" + jsonEscape(g_wifiSsid) + "\",";
+  j += "\"ssid\":\"" + jsonEscape(activeSsid) + "\",";
   j += "\"ip\":\"" + jsonEscape(ip) + "\",";
   j += "\"wifi_rssi\":" + String(g_apMode ? 0 : WiFi.RSSI()) + ",";
   j += "\"tcp_port\":" + String(TCP_BRIDGE_PORT) + ",";
+  j += "\"udp_beacon_port\":" + String(UDP_BEACON_PORT) + ",";
   j += "\"tcp_connected\":" + String((g_tcpClient && g_tcpClient.connected()) ? "true" : "false") + ",";
   j += "\"tcp_peer\":\"" + jsonEscape(tcpPeer) + "\",";
   j += "\"ble_connected\":" + String(g_bleConnected ? "true" : "false") + ",";
@@ -967,7 +1167,13 @@ static void handleApiStatus() {
   j += "\"bytes_tcp_to_ble\":" + String((unsigned long long)g_bytesTcpToBle) + ",";
   j += "\"ble_drops\":" + String(g_bleDrops) + ",";
   j += "\"uptime_s\":" + String(millis() / 1000UL) + ",";
-  j += "\"scanned\":[";
+  j += "\"wifi_nets\":[";
+  for (size_t i = 0; i < g_wifiCount; i++) {
+    if (i > 0) j += ",";
+    bool isAct = (!g_apMode && WiFi.status() == WL_CONNECTED && WiFi.SSID() == g_wifiNets[i].ssid);
+    j += "{\"ssid\":\"" + jsonEscape(g_wifiNets[i].ssid) + "\",\"active\":" + String(isAct ? "true" : "false") + "}";
+  }
+  j += "],\"scanned\":[";
   for (size_t i = 0; i < g_scannedCount; i++) {
     if (i > 0) j += ",";
     j += "{\"mac\":\"" + jsonEscape(g_scanned[i].mac) + "\",";
@@ -979,6 +1185,7 @@ static void handleApiStatus() {
 }
 
 static void handleApiPin() {
+  g_lastHttpActiveMs = millis();
   String mac = g_http.arg("mac");
   mac.trim();
   mac.toLowerCase();
@@ -997,11 +1204,13 @@ static void handleApiPin() {
 }
 
 static void handleApiRescan() {
+  g_lastHttpActiveMs = millis();
   g_rescanRequested = true;
   g_http.send(200, "text/plain", "BLE rescan scheduled");
 }
 
-static void handleApiWifi() {
+static void handleApiWifiAdd() {
+  g_lastHttpActiveMs = millis();
   String ssid = g_http.arg("ssid");
   String pass = g_http.arg("pass");
   ssid.trim();
@@ -1009,14 +1218,36 @@ static void handleApiWifi() {
     g_http.send(400, "text/plain", "SSID required");
     return;
   }
-  g_wifiSsid = ssid;
-  g_wifiPass = pass;
-  g_prefs.putString("ssid", g_wifiSsid);
-  g_prefs.putString("pass", g_wifiPass);
-  Serial.printf("[CFG] Saved Wi-Fi SSID '%s' to NVS — reconnecting...\n", g_wifiSsid.c_str());
-  g_http.send(200, "text/plain", "Saved! Connecting to " + g_wifiSsid + " (" + g_hostname + ".local)...");
-  delay(250);
-  connectWifiSta();
+  addOrUpdateWifiNet(ssid, pass, true);
+  Serial.printf("[CFG] Saved Wi-Fi '%s' (%u network(s) stored)\n", ssid.c_str(), (unsigned)g_wifiCount);
+  g_http.send(200, "text/plain", "Saved '" + ssid + "' — scanning saved networks...");
+  g_wifiReconnectReq = true;
+}
+
+static void handleApiWifiDel() {
+  g_lastHttpActiveMs = millis();
+  int idx = g_http.arg("idx").toInt();
+  if (idx < 0 || !removeWifiNet((size_t)idx)) {
+    g_http.send(400, "text/plain", "Invalid index");
+    return;
+  }
+  g_http.send(200, "text/plain", "Removed network #" + String(idx + 1));
+}
+
+static void handleApiWifiUp() {
+  g_lastHttpActiveMs = millis();
+  int idx = g_http.arg("idx").toInt();
+  if (idx <= 0 || !promoteWifiNet((size_t)idx)) {
+    g_http.send(400, "text/plain", "Cannot promote");
+    return;
+  }
+  g_http.send(200, "text/plain", "Promoted priority");
+}
+
+static void handleApiWifiReconnect() {
+  g_lastHttpActiveMs = millis();
+  g_http.send(200, "text/plain", "Scanning saved Wi-Fi networks...");
+  g_wifiReconnectReq = true;
 }
 
 static void handleApiReboot() {
@@ -1026,13 +1257,18 @@ static void handleApiReboot() {
 }
 
 static void setupHttpServer() {
-  g_http.on("/", HTTP_GET, []() { g_http.send_P(200, "text/html", INDEX_HTML); });
+  g_http.on("/", HTTP_GET, []() {
+    g_lastHttpActiveMs = millis();
+    g_http.send_P(200, "text/html", INDEX_HTML);
+  });
   g_http.on("/api/status", HTTP_GET, handleApiStatus);
   g_http.on("/api/pin", HTTP_POST, handleApiPin);
   g_http.on("/api/rescan", HTTP_POST, handleApiRescan);
-  g_http.on("/api/wifi", HTTP_POST, handleApiWifi);
+  g_http.on("/api/wifi", HTTP_POST, handleApiWifiAdd);
+  g_http.on("/api/wifi/del", HTTP_POST, handleApiWifiDel);
+  g_http.on("/api/wifi/up", HTTP_POST, handleApiWifiUp);
+  g_http.on("/api/wifi/reconnect", HTTP_POST, handleApiWifiReconnect);
   g_http.on("/api/reboot", HTTP_POST, handleApiReboot);
-  // Captive portal redirect for unknown paths
   g_http.onNotFound([]() {
     g_http.sendHeader("Location", String("http://") + (g_apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString()) + "/", true);
     g_http.send(302, "text/plain", "");
@@ -1041,16 +1277,18 @@ static void setupHttpServer() {
 }
 
 // -----------------------------------------------------------------------------
-// USB CDC Serial CLI (Fast bench provisioning without switching Wi-Fi)
+// USB CDC Serial CLI
 // -----------------------------------------------------------------------------
 static void printStatusLine() {
   String ip = g_apMode ? WiFi.softAPIP().toString() : WiFi.localIP().toString();
   Serial.printf(
-    "[STATUS] host=%s.local mode=%s ip=%s wifi_rssi=%d ble=%s mac=%s uid=%s rate=%u rssi=%d pin=%s tcp=%s rx=%llu tx=%llu\n",
+    "[STATUS] host=%s.local mode=%s ssid=%s ip=%s wifi_rssi=%d nets=%u ble=%s mac=%s uid=%s rate=%u rssi=%d pin=%s tcp=%s rx=%llu tx=%llu\n",
     g_hostname.c_str(),
     g_apMode ? "AP" : "STA",
+    (g_apMode ? g_apSsid : WiFi.SSID()).c_str(),
     ip.c_str(),
     g_apMode ? 0 : WiFi.RSSI(),
+    (unsigned)g_wifiCount,
     g_bleReady ? "READY" : g_bleStatusText.c_str(),
     g_bleConnected ? g_bleConnectedMac.c_str() : "none",
     g_radioUidHex.length() ? g_radioUidHex.c_str() : "none",
@@ -1063,6 +1301,34 @@ static void printStatusLine() {
   );
 }
 
+static bool parseTwoArgs(const String& restIn, String& a, String& b) {
+  String rest = restIn;
+  rest.trim();
+  if (rest.length() == 0) return false;
+  if (rest.startsWith("\"")) {
+    int q2 = rest.indexOf('"', 1);
+    if (q2 <= 1) return false;
+    a = rest.substring(1, q2);
+    String rem = rest.substring(q2 + 1);
+    rem.trim();
+    if (rem.startsWith("\"") && rem.endsWith("\"") && rem.length() >= 2) {
+      b = rem.substring(1, rem.length() - 1);
+    } else {
+      b = rem;
+    }
+    return true;
+  }
+  int sp = rest.indexOf(' ');
+  if (sp > 0) {
+    a = rest.substring(0, sp);
+    b = rest.substring(sp + 1);
+  } else {
+    a = rest;
+    b = "";
+  }
+  return a.length() > 0;
+}
+
 static void handleCliCommand(String line) {
   line.trim();
   if (line.length() == 0) return;
@@ -1070,50 +1336,38 @@ static void handleCliCommand(String line) {
   if (line == "status" || line == "?") {
     printStatusLine();
   } else if (line == "help") {
-    Serial.println("Commands: status | wifi <ssid> <pass> | wifi \"<ssid>\" \"<pass>\" | clearwifi | pin <mac|current> | unpin | rescan | reboot");
-  } else if (line.startsWith("wifi ")) {
-    String rest = line.substring(5);
-    rest.trim();
-    String ssid, pass;
-    if (rest.startsWith("\"")) {
-      int q2 = rest.indexOf('"', 1);
-      if (q2 > 1) {
-        ssid = rest.substring(1, q2);
-        String rem = rest.substring(q2 + 1);
-        rem.trim();
-        if (rem.startsWith("\"") && rem.endsWith("\"") && rem.length() >= 2) {
-          pass = rem.substring(1, rem.length() - 1);
-        } else {
-          pass = rem;
-        }
-      }
-    } else {
-      int sp = rest.indexOf(' ');
-      if (sp > 0) {
-        ssid = rest.substring(0, sp);
-        pass = rest.substring(sp + 1);
-      } else {
-        ssid = rest;
-        pass = "";
-      }
+    Serial.println("Commands: status | wifi list | wifi add <ssid> <pass> | wifi del <1..6> | wifi reconnect | clearwifi | pin <mac|current> | unpin | rescan | reboot");
+  } else if (line == "wifi list") {
+    Serial.printf("[CLI] Saved Wi-Fi networks (%u/%u):\n", (unsigned)g_wifiCount, (unsigned)MAX_WIFI_NETS);
+    for (size_t i = 0; i < g_wifiCount; i++) {
+      Serial.printf("  %u. %s\n", (unsigned)(i + 1), g_wifiNets[i].ssid.c_str());
     }
-    if (ssid.length() == 0) {
-      Serial.println("[CLI] Usage: wifi <ssid> <pass>");
+  } else if (line == "wifi reconnect") {
+    connectWifiSta(true);
+    printStatusLine();
+  } else if (line.startsWith("wifi del ")) {
+    int n = line.substring(9).toInt();
+    if (n >= 1 && removeWifiNet((size_t)(n - 1))) {
+      Serial.printf("[CLI] Deleted Wi-Fi #%d (%u remaining)\n", n, (unsigned)g_wifiCount);
+    } else {
+      Serial.println("[CLI] Invalid network index (use 1..N from 'wifi list')");
+    }
+  } else if (line.startsWith("wifi add ") || line.startsWith("wifi ")) {
+    String rest = line.startsWith("wifi add ") ? line.substring(9) : line.substring(5);
+    String ssid, pass;
+    if (!parseTwoArgs(rest, ssid, pass)) {
+      Serial.println("[CLI] Usage: wifi add \"<ssid>\" \"<pass>\"");
       return;
     }
-    g_wifiSsid = ssid;
-    g_wifiPass = pass;
-    g_prefs.putString("ssid", g_wifiSsid);
-    g_prefs.putString("pass", g_wifiPass);
-    Serial.printf("[CLI] Saved Wi-Fi SSID '%s' — connecting...\n", g_wifiSsid.c_str());
-    connectWifiSta();
+    addOrUpdateWifiNet(ssid, pass, true);
+    Serial.printf("[CLI] Saved Wi-Fi '%s' (%u stored) — scanning & connecting...\n",
+                  ssid.c_str(), (unsigned)g_wifiCount);
+    connectWifiSta(true);
     printStatusLine();
   } else if (line == "clearwifi") {
-    g_wifiSsid = "";
-    g_wifiPass = "";
-    g_prefs.remove("ssid");
-    g_prefs.remove("pass");
-    Serial.println("[CLI] Cleared Wi-Fi creds — entering Setup AP");
+    g_wifiCount = 0;
+    saveWifiNetsToNvs();
+    Serial.println("[CLI] Cleared all saved Wi-Fi networks — entering Setup AP");
     startSetupAp();
   } else if (line.startsWith("pin ")) {
     String arg = line.substring(4);
@@ -1169,15 +1423,15 @@ static void updateLed() {
   uint32_t now = millis();
   bool on = false;
   if (g_apMode) {
-    on = ((now / 150) % 2) == 0; // Fast blink in setup AP mode
+    on = ((now / 150) % 2) == 0;
   } else if (!g_bleReady) {
-    on = ((now / 700) % 2) == 0; // Slow blink while scanning/connecting BLE
+    on = ((now / 700) % 2) == 0;
   } else if (now - g_lastTrafficMs < 60) {
-    on = ((now / 30) % 2) == 0;  // Subtle flicker on active traffic
+    on = ((now / 30) % 2) == 0;
   } else {
-    on = true;                   // Solid ON when Wi-Fi + BLE ready
+    on = true;
   }
-  digitalWrite(LED_PIN, on ? LOW : HIGH); // Active LOW on XIAO ESP32-S3
+  digitalWrite(LED_PIN, on ? LOW : HIGH);
 }
 
 // -----------------------------------------------------------------------------
@@ -1203,32 +1457,25 @@ void setup() {
   Serial.println();
   Serial.println("===================================================");
   Serial.printf(" Hiram Phased RX — XIAO BLE-to-Wi-Fi TCP Bridge\n");
-  Serial.printf(" Node: %s.local  TCP: :%u  HTTP: :%u\n", g_hostname.c_str(), TCP_BRIDGE_PORT, HTTP_UI_PORT);
+  Serial.printf(" Node: %s.local  TCP: :%u  UDP: :%u  HTTP: :%u\n",
+                g_hostname.c_str(), TCP_BRIDGE_PORT, UDP_BEACON_PORT, HTTP_UI_PORT);
   Serial.println("===================================================");
 
   g_prefs.begin("hiram-node", false);
-  g_wifiSsid  = g_prefs.getString("ssid", "");
-  g_wifiPass  = g_prefs.getString("pass", "");
+  loadWifiNetsFromNvs();
   g_pinnedMac = g_prefs.getString("pin_mac", "");
   g_pinnedMac.toLowerCase();
-
-#if defined(WIFI_SSID) && defined(WIFI_PASS)
-  if (g_wifiSsid.length() == 0) {
-    g_wifiSsid = String(WIFI_SSID);
-    g_wifiPass = String(WIFI_PASS);
-  }
-#endif
 
   // Init BLE first, then Wi-Fi (clean ESP32-S3 coexistence init order)
   BLEDevice::init(g_hostname.c_str());
   BLEDevice::setMTU(185);
 
-  connectWifiSta();
+  connectWifiSta(true);
   setupHttpServer();
   g_tcpServer.begin();
   g_tcpServer.setNoDelay(true);
 
-  Serial.println("[CLI] Ready. Type 'help', 'status', or 'wifi <ssid> <pass>'.");
+  Serial.println("[CLI] Ready. Type 'help', 'status', or 'wifi add \"<ssid>\" \"<pass>\"'.");
   g_nextBleActionMs = millis() + 400;
 }
 
@@ -1242,29 +1489,50 @@ void loop() {
   g_http.handleClient();
   updateLed();
 
-  // Wi-Fi STA reconnect watchdog
+  // Handle deferred Wi-Fi reconnect from Web UI
+  if (g_wifiReconnectReq) {
+    g_wifiReconnectReq = false;
+    delay(200);
+    connectWifiSta(true);
+  }
+
+  // Periodic UDP discovery beacon when on Wi-Fi STA
+  if (!g_apMode && now - g_lastBeaconMs >= UDP_BEACON_INTERVAL) {
+    g_lastBeaconMs = now;
+    sendUdpDiscoveryBeacon();
+  }
+
+  // Wi-Fi STA reconnect / failover watchdog
   if (!g_apMode && now - g_lastWifiCheckMs > 15000) {
     g_lastWifiCheckMs = now;
     if (WiFi.status() != WL_CONNECTED) {
-      Serial.println("[NET] Wi-Fi STA dropped — attempting reconnect...");
-      WiFi.reconnect();
+      Serial.println("[NET] Wi-Fi STA dropped — scanning saved networks for failover...");
+      connectWifiSta(true);
     }
   }
 
-  // Handle explicit BLE rescan / reconnect requests (from Web UI or CLI)
+  // AP-mode background auto-join: if saved networks exist and nobody is using the setup AP,
+  // re-scan every 60s so turning on a phone hotspot in the field auto-connects all nodes!
+  if (g_apMode && g_wifiCount > 0 && now - g_lastApRescanMs >= AP_RESCAN_INTERVAL_MS) {
+    g_lastApRescanMs = now;
+    bool apIdle = (WiFi.softAPgetStationNum() == 0) && (now - g_lastHttpActiveMs > 30000);
+    if (apIdle) {
+      Serial.println("[NET] AP idle — checking if any saved Wi-Fi network appeared...");
+      if (!connectWifiSta(false)) {
+        startSetupAp();
+      }
+    }
+  }
+
+  // Handle explicit BLE rescan / reconnect requests
   if (g_reconnectRequested) {
     g_reconnectRequested = false;
     scanAndConnectBle(false);
     g_nextBleActionMs = millis() + 3000;
   } else if (g_rescanRequested) {
     g_rescanRequested = false;
-    if (g_bleConnected) {
-      // Passive scan while disconnected gives cleanest results; if idle TCP, briefly disconnect & rescan
-      if (!g_tcpClient || !g_tcpClient.connected()) {
-        scanAndConnectBle(false);
-      } else {
-        scanAndConnectBle(true);
-      }
+    if (g_bleConnected && g_tcpClient && g_tcpClient.connected()) {
+      scanAndConnectBle(true);
     } else {
       scanAndConnectBle(false);
     }
@@ -1285,7 +1553,7 @@ void loop() {
     }
   }
 
-  // Accept incoming TCP :9500 bridge client (latest client wins, matching hiram_ble_bridge.py)
+  // Accept incoming TCP :9500 bridge client
   if (g_tcpServer.hasClient()) {
     WiFiClient incoming = g_tcpServer.available();
     if (incoming) {
@@ -1312,7 +1580,6 @@ void loop() {
       g_lastTrafficMs = now;
     }
   } else {
-    // Discard unsolicited BLE data when no TCP client is attached
     if (g_ringHead != g_ringTail) {
       ringClear();
     }

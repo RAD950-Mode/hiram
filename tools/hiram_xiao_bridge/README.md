@@ -7,9 +7,9 @@ Placing one XIAO right beside each radio removes host Bluetooth contention and s
 ## Features
 
 - **Automatic RT-950 Pro discovery & `LINK-15.1` 115,200-baud speed unlock** (`HELLO` → `BAUD 115200` → BT513 `0xFF31` unlock → `!!!!` confirmation).
-- **Raw Ferrite Link TCP bridge on port `:9500`** (`TCP_NODELAY`) + **mDNS** (`hiram-node-<mac4>.local` / `_hiram-node._tcp.local`).
-- **Auto-pin strongest RSSI or pin a specific radio MAC** saved in ESP32 NVS flash via the built-in web UI (`http://hiram-node-<mac4>.local/`) or USB serial CLI.
-- **Captive Wi-Fi setup portal** (`HIRAM-NODE-<mac4>` AP on first boot) + optional git-ignored `secrets.h` (`#define WIFI_SSID "..."` / `#define WIFI_PASS "..."`).
+- **Multi-Wi-Fi priority list (up to 6 networks in NVS flash):** Save your lab Wi-Fi, phone Personal Hotspot (2.4 GHz), and field travel router. On boot or failover, the XIAO performs a fast scan and joins the highest-priority visible SSID immediately; if none are visible, it enters `HIRAM-NODE-<mac4>` AP mode and re-checks every 60 s so turning on a phone hotspot in the field auto-joins all nodes.
+- **Dual zero-config discovery:** mDNS (`hiram-node-<mac4>.local` / `_hiram-node._tcp.local`) **plus** a 2 s **UDP broadcast beacon on port `9501`** (`{"type":"hiram-node",...}`) so Android hotspots work reliably even if multicast mDNS is blocked.
+- **Raw Ferrite Link TCP bridge on port `:9500`** (`TCP_NODELAY`) + **Web UI on port `80`** (pin/unpin radio MAC, BLE scan picker, manage saved Wi-Fi priority list).
 
 ## Build & Flash (`esp32:esp32@3.3.13`)
 
@@ -22,12 +22,21 @@ arduino-cli compile \
 
 > **Note:** On `esp32:esp32@3.3.13`, do **not** pass `CDCOnBoot=cdc` — the board default already enables USB CDC.
 
-## First-Time Wi-Fi Provisioning
+## Wi-Fi Provisioning (Lab + Field Hotspot)
 
 Either:
 
-1. **Over USB serial (`115200` baud):** type `wifi <ssid> <password>` (or `wifi "<ssid with spaces>" "<pass>"`), or
-2. **Over Wi-Fi:** join the `HIRAM-NODE-<mac4>` open AP and enter your 2.4 GHz Wi-Fi credentials at `http://192.168.4.1/`.
+1. **Over USB serial (`115200` baud):**
+   ```text
+   wifi add "LabWiFi" "lab-password"
+   wifi add "Matt-Hotspot-24G" "hotspot-password"
+   wifi list
+   ```
+2. **Over Wi-Fi:** Join `HIRAM-NODE-<mac4>` and add networks in priority order at `http://192.168.4.1/`.
+3. **Optional compile-time defaults (git-ignored `tools/hiram_xiao_bridge/secrets.h`):**
+   ```cpp
+   #define WIFI_NETWORKS { {"LabWiFi", "lab-pass"}, {"PhoneHotspot", "hs-pass"} }
+   ```
 
 ## Use with `hiram-phased`
 
