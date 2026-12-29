@@ -60,6 +60,8 @@ static const char HUB_HTML[] PROGMEM = R"HTML(<!doctype html>
   <span class="brand">HIRAM PHASED RX</span>
   <span class="pill" id="wsBadge">TCI: Connecting...</span>
   <span class="pill" id="srcBadge">Source: -</span>
+  <span class="pill" id="healthBadge">Health: -</span>
+  <span class="pill warn hide" id="beaconBadge">Beacon 0V</span>
   <div class="tci-bar">
     <code id="tciUrl">ws://192.168.4.1:50001</code>
     <button onclick="copyTci()">Copy</button>
@@ -454,8 +456,14 @@ function connectWs(){
           else if(k==='null_el'){ S.nullEl=parseFloat(v)||0; }
           else if(k==='floor_delta_db'){ S.floorDelta=parseFloat(v)||0; document.getElementById('floorVal').textContent=(S.floorDelta>=0?'+':'')+S.floorDelta.toFixed(1)+' dB'; }
           else if(k==='mode3d'){ S.mode3d=(v==='true'); const b=document.getElementById('btn3d'); b.textContent='3D: '+(S.mode3d?'ON':'OFF'); b.className=S.mode3d?'active':''; }
+          else if(k==='cal_locked'){ S.calLocked=(v==='true'); }
+          else if(k==='ref_locked'){ S.refLocked=(v==='true'); }
+          else if(k==='ref_snr_db'){ S.refSnrDb=parseFloat(v)||0; }
+          else if(k==='flea_on'){ S.fleaOn=(v==='true'); }
+          else if(k==='health'){ S.health=v; }
         });
         syncSteerText();
+        syncHealthPills();
       } else if(name==='hiram_nodes'){
         const rows = arg.split(',').filter(Boolean).map(e=>{
           const f = e.split('|');
@@ -686,6 +694,27 @@ function drawMap(){
 let adoptActive = false;
 let fleaTxOn = false;
 let fleaSynced = false;
+function syncHealthPills(){
+  const hb = document.getElementById('healthBadge');
+  const bb = document.getElementById('beaconBadge');
+  if(hb){
+    const h = S.health || 'uncal';
+    if(h==='ok'){ hb.textContent='Array OK \u2713 Cal'; hb.className='pill ok'; }
+    else if(h==='beacon'){ hb.textContent='Beacon Cal'; hb.className='pill warn'; }
+    else if(h==='warn'){ hb.textContent='Check Nodes / Batt'; hb.className='pill warn'; }
+    else if(h==='sim'){ hb.textContent='Simulator'; hb.className='pill warn'; }
+    else { hb.textContent='Online \u00b7 Uncal'; hb.className='pill'; }
+  }
+  if(bb){
+    if(S.fleaOn){
+      bb.classList.remove('hide');
+      bb.textContent = S.refLocked ? ('Beacon 0V \u00b7 +' + (S.refSnrDb||0).toFixed(0) + ' dB') : 'Beacon 0V \u00b7 No Sig';
+      bb.className = S.refLocked ? 'pill ok' : 'pill warn';
+    } else {
+      bb.classList.add('hide');
+    }
+  }
+}
 function onFleaSrcChange(){
   const v = document.getElementById('fleaSrc').value;
   document.getElementById('fleaUrlRow').style.display = (v==='7') ? 'flex' : 'none';

@@ -56,6 +56,11 @@ pub struct ArrayState {
     pub floor_delta_db: f32,
     pub sig_az_deg: Option<f64>,
     pub cal_active: bool,
+    pub cal_locked: bool,
+    pub ref_locked: bool,
+    pub ref_snr_db: f32,
+    pub flea_on: bool,
+    pub health: String,
     pub cal_status: String,
     pub audio_streaming: bool,
     pub nodes: Vec<NodeRow>,
@@ -91,6 +96,11 @@ impl Default for ArrayState {
             floor_delta_db: 0.0,
             sig_az_deg: None,
             cal_active: false,
+            cal_locked: false,
+            ref_locked: false,
+            ref_snr_db: 0.0,
+            flea_on: false,
+            health: "uncal".to_string(),
             cal_status: "Idle".to_string(),
             audio_streaming: true,
             nodes: Vec::new(),
@@ -493,6 +503,15 @@ pub fn apply_tci_text(st: &mut ArrayState, text: &str) {
                             }
                         }
                         "cal_active" => st.cal_active = v.trim() == "true",
+                        "cal_locked" => st.cal_locked = v.trim() == "true",
+                        "ref_locked" => st.ref_locked = v.trim() == "true",
+                        "ref_snr_db" => {
+                            if let Ok(s) = v.trim().parse::<f32>() {
+                                st.ref_snr_db = s;
+                            }
+                        }
+                        "flea_on" => st.flea_on = v.trim() == "true",
+                        "health" => st.health = v.trim().to_ascii_lowercase(),
                         _ => {}
                     }
                 }

@@ -143,8 +143,13 @@ static bool        g_forceSim      = false;
 static float       g_floorDeltaDb  = 0.0f;
 static float       g_smeterDbm     = -110.0f;
 static bool        g_calActive     = false;
+static bool        g_calLocked     = false;
+static uint32_t    g_calFreqHz     = 0;
 static uint32_t    g_calSamples    = 0;
 static String      g_calStatus     = "Auto-Cal: Idle";
+static float       g_coherence     = 0.0f;
+static float       g_refSnrDb      = 0.0f;
+static bool        g_refLocked     = false;
 
 // Flea-Power Calibration Beacon TX configuration (PA=0V hardware-safe, persisted in NVS)
 // g_fleaSrc: 0=Off/External, 1..6=Connected Node R1..R6 (subcmd 8 Flea 0V, >=18 MHz), 7=External Si5351/HackRF URL
@@ -403,9 +408,10 @@ static void sendNodeKeepalive(RadioNode& n) {
   if (!n.tcp.connected()) return;
   // subcmd 3: [3, flags, df_01hz_lo, df_01hz_hi, snr_db, ble_rssi_neg]
   // Keeps radio's BT_IDLE_MS (120 s) watchdog alive and updates its Phased Node screen.
-  uint8_t flags = (g_calActive ? 2 : 0) | (g_calStatus.indexOf("Applied") >= 0 ? 1 : 0);
+  uint8_t flags = (g_calActive ? 2 : 0) | ((g_refLocked || g_calLocked) ? 1 : 0);
+  uint8_t snrByte = (uint8_t)constrain((int)roundf(g_refSnrDb), 0, 99);
   int rssiNeg = constrain(-n.bleRssi, 0, 127);
-  uint8_t pl[6] = { 3, flags, 0, 0, 0, (uint8_t)rssiNeg };
+  uint8_t pl[6] = { 3, flags, 0, 0, snrByte, (uint8_t)rssiNeg };
   sendNodeFrame(n, FRAME_PHASED_IQ, pl, sizeof(pl));
   n.lastKeepaliveMs = millis();
 }
@@ -529,7 +535,13 @@ static bool startFleaBeacon(uint32_t maxSec = 15) {
 }
 
 static void retuneAllNodes(uint32_t newFreqHz, bool stopFirst = false) {
+  uint32_t prevFreq = g_freqHz;
   g_freqHz = constrain(newFreqHz, 100000UL, 500000000UL);
+  if (g_calLocked && abs((int64_t)g_freqHz - (int64_t)g_calFreqHz) > 250000LL) {
+    g_calLocked = false;
+    g_calStatus = "Auto-Cal: Band changed (re-cal)";
+  }
+  (void)prevFreq;
   for (size_t i = 0; i < MAX_NODES; i++) {
     if (g_nodes[i].active && g_nodes[i].tcp.connected()) {
       g_nodes[i].hasPrevSeq = false;
@@ -1096,6 +1108,8 @@ static void stepDspBlock() {
         }
       }
       g_calActive = false;
+      g_calLocked = (nAnt >= 2);
+      g_calFreqHz = g_freqHz;
       if (g_fleaTxOn && g_fleaAutoCal) stopFleaBeacon();
       g_calStatus = "Auto-Cal: Locked (" + String((unsigned)nAnt) + " nodes)";
       Serial.printf("[DSP] %s\n", g_calStatus.c_str());
@@ -1112,6 +1126,21 @@ static void stepDspBlock() {
       acc = acc * (1.0f / (float)DSP_BLOCK_N);
       g_covR[i][j] = g_covR[i][j] * (1.0f - alpha) + acc * alpha;
     }
+  }
+
+  // Estimate live cross-channel coherence (|R_01| / sqrt(R_00 * R_11)) -> ref SNR & beacon lock
+  if (nAnt >= 2) {
+    float p00 = max(1e-9f, g_covR[0][0].re);
+    float p11 = max(1e-9f, g_covR[1][1].re);
+    float coh = constrain(g_covR[0][1].abs() / sqrtf(p00 * p11), 0.0f, 0.9995f);
+    g_coherence = 0.85f * g_coherence + 0.15f * coh;
+    float snrLin = g_coherence / max(1e-4f, 1.0f - g_coherence);
+    g_refSnrDb = constrain(10.0f * log10f(max(0.1f, snrLin)), -10.0f, 35.0f);
+    g_refLocked = (g_fleaTxOn && g_refSnrDb >= 5.0f) || (g_calLocked && g_refSnrDb >= 6.0f);
+  } else {
+    g_coherence = 0.0f;
+    g_refSnrDb = 0.0f;
+    g_refLocked = false;
   }
 
   // Compute beamformer weights g_weights[0..nAnt]
@@ -1346,18 +1375,36 @@ static void tciPushIq(const Cf32* iq, size_t n) {
   }
 }
 
+static const char* computeArrayHealth() {
+  size_t liveN = countLiveConnectedNodes();
+  if (liveN == 0 || g_forceSim) return "sim";
+  if (g_fleaTxOn) return "beacon";
+  bool degraded = false;
+  for (size_t i = 0; i < MAX_NODES; i++) {
+    if (!g_nodes[i].active) continue;
+    if (!g_nodes[i].tcp.connected()) { degraded = true; break; }
+    if (g_nodes[i].battPct > 0 && g_nodes[i].battPct <= 15) { degraded = true; break; }
+    uint64_t tot = g_nodes[i].packets + g_nodes[i].drops;
+    if (tot > 40 && (g_nodes[i].drops * 100ULL) > (tot * 12ULL)) { degraded = true; break; }
+  }
+  if (degraded) return "warn";
+  return g_calLocked ? "ok" : "uncal";
+}
+
 static String formatHiramStatus() {
   size_t liveN = countLiveConnectedNodes();
   size_t nAnt = (liveN == 0 || g_forceSim) ? 4 : liveN;
-  char buf[340];
+  char buf[384];
   snprintf(buf, sizeof(buf),
            "hiram_status:freq=%lu,center_hz=%u,mode=%s,az=%.1f,el=%.1f,null_az=%.1f,null_el=%.1f,"
            "manual_phase=%.1f,manual_gain=%.1f,layout=%s,spacing=%.2f,mode3d=%s,floor_delta_db=%.1f,"
-           "ref_locked=false,ref_snr_db=0.0,cal_active=%s,flea_on=%s,nodes=%u;",
+           "ref_locked=%s,ref_snr_db=%.1f,cal_active=%s,cal_locked=%s,flea_on=%s,health=%s,nodes=%u;",
            (unsigned long)g_freqHz, (unsigned)g_centerHz, modeToTci(g_mode), g_steerAzDeg, g_steerElDeg,
            g_nullAzDeg, g_nullElDeg, g_manualPhase, g_manualGainDb, layoutToTci(g_layout), g_spacingM,
            g_mode3d ? "true" : "false", g_floorDeltaDb,
-           g_calActive ? "true" : "false", g_fleaTxOn ? "true" : "false", (unsigned)nAnt);
+           g_refLocked ? "true" : "false", g_refSnrDb,
+           g_calActive ? "true" : "false", g_calLocked ? "true" : "false",
+           g_fleaTxOn ? "true" : "false", computeArrayHealth(), (unsigned)nAnt);
   return String(buf);
 }
 
@@ -1752,6 +1799,7 @@ static void handleTciCommand(TciClient& c, const String& rawCmd) {
         tciBroadcastText("hiram_cal:idle,Cancelled;");
       } else if (act == "clear") {
         g_calActive = false;
+        g_calLocked = false;
         if (g_fleaTxOn) stopFleaBeacon();
         for (size_t i = 0; i < MAX_NODES; i++) g_calW[i] = Cf32(1.0f, 0.0f);
         g_calStatus = "Auto-Cal: Cleared";
@@ -2066,6 +2114,10 @@ static void handleApiStatus() {
   j += "\"flea_url\":\"" + jsonEscape(g_fleaUrl) + "\",";
   j += "\"flea_tx_on\":" + String(g_fleaTxOn ? "true" : "false") + ",";
   j += "\"flea_status\":\"" + jsonEscape(g_fleaStatus) + "\",";
+  j += "\"cal_locked\":" + String(g_calLocked ? "true" : "false") + ",";
+  j += "\"ref_locked\":" + String(g_refLocked ? "true" : "false") + ",";
+  j += "\"ref_snr_db\":" + String(g_refSnrDb, 1) + ",";
+  j += "\"health\":\"" + String(computeArrayHealth()) + "\",";
   j += "\"mode\":\"" + String(modeToTci(g_mode)) + "\",";
   j += "\"steer_az\":" + String(g_steerAzDeg, 1) + ",";
   j += "\"steer_el\":" + String(g_steerElDeg, 1) + ",";

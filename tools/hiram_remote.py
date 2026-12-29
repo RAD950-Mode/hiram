@@ -1415,6 +1415,10 @@ class TciRxRelay:
         self.nodes: int = 0
         self.node_list: list[dict[str, Any]] = []
         self.cal_active: bool = False
+        self.cal_locked: bool = False
+        self.ref_locked: bool = False
+        self.ref_snr_db: float = 0.0
+        self.health: str = "uncal"
         self.flea_on: bool = False
         self.trx: bool = False
         self._pending_cmds: deque[str] = deque(maxlen=64)
@@ -1555,6 +1559,10 @@ class TciRxRelay:
             "nodes": self.nodes,
             "node_list": list(self.node_list),
             "cal_active": self.cal_active,
+            "cal_locked": self.cal_locked,
+            "ref_locked": self.ref_locked,
+            "ref_snr_db": round(self.ref_snr_db, 1),
+            "health": self.health,
             "flea_on": self.flea_on,
             "via": "bridge",
         }
@@ -1622,13 +1630,16 @@ class TciRxRelay:
                         cols = entry.split("|")
                         if len(cols) >= 6:
                             try:
+                                pkts_s = cols[3].split("=", 1)[-1]
+                                drops_s = cols[4].split("=", 1)[-1]
+                                batt_s = cols[5].split("=", 1)[-1]
                                 nl.append({
                                     "slot": cols[0],
                                     "uid": cols[1],
-                                    "pkts": int(cols[2]),
-                                    "drops": int(cols[3]),
-                                    "batt": int(cols[4]),
-                                    "ok": cols[5] == "1",
+                                    "pkts": int(pkts_s),
+                                    "drops": int(drops_s),
+                                    "batt": int(batt_s),
+                                    "ok": cols[1] != "SIM" and int(pkts_s) >= 0,
                                 })
                             except ValueError:
                                 pass
@@ -1661,6 +1672,14 @@ class TciRxRelay:
                                 self.nodes = int(v)
                             elif k == "cal_active":
                                 self.cal_active = v.lower() == "true"
+                            elif k == "cal_locked":
+                                self.cal_locked = v.lower() == "true"
+                            elif k == "ref_locked":
+                                self.ref_locked = v.lower() == "true"
+                            elif k == "ref_snr_db":
+                                self.ref_snr_db = float(v)
+                            elif k == "health" and v:
+                                self.health = v.lower()
                             elif k == "flea_on":
                                 self.flea_on = v.lower() == "true"
                         except ValueError:

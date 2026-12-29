@@ -121,6 +121,31 @@ impl HiramTciConsole {
                     (snap.conn_status.clone(), egui::Color32::from_rgb(245, 158, 11))
                 };
                 ui.colored_label(badge_col, badge_txt);
+                if snap.connected {
+                    ui.separator();
+                    let (h_txt, h_col) = match snap.health.as_str() {
+                        "ok" => ("Array OK · Cal ✓", egui::Color32::from_rgb(16, 185, 129)),
+                        "warn" => ("Check Nodes / Batt", egui::Color32::from_rgb(245, 158, 11)),
+                        "sim" => ("Simulator", egui::Color32::from_rgb(245, 158, 11)),
+                        "beacon" => ("Cal Beacon", egui::Color32::from_rgb(245, 158, 11)),
+                        _ => ("Online · Uncal", egui::Color32::from_rgb(148, 163, 184)),
+                    };
+                    ui.colored_label(h_col, h_txt);
+                    if snap.flea_on {
+                        let (b_txt, b_col) = if snap.ref_locked {
+                            (
+                                format!("Beacon 0V · +{:.0} dB", snap.ref_snr_db.max(0.0)),
+                                egui::Color32::from_rgb(16, 185, 129),
+                            )
+                        } else {
+                            (
+                                "Beacon 0V · No Sig".to_string(),
+                                egui::Color32::from_rgb(245, 158, 11),
+                            )
+                        };
+                        ui.colored_label(b_col, b_txt);
+                    }
+                }
                 ui.separator();
 
                 ui.label("TCI URL:");
