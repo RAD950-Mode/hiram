@@ -100,7 +100,7 @@ LOG_SOURCES = ["APRS", "Pager", "SAME", "DSC", "AIS", "DTMF", "Selcall", "GPS"] 
 SUBSCRIBE, EVENT, HEARD, MSGS, MSG_SEND, MSG_STOP = 0x50, 0x51, 0x52, 0x53, 0x54, 0x55  # LINK-43 - LINK-49
 MSG_DELETE = 0x59  # LINK-52
 MSG_READ = 0x5A  # LINK-52.1
-FIXED_POS = 0x3B  # LINK-76 (offset from 0x38 in Hiram to preserve CW_SEND = 0x38 and SPEAKER = 0x3A)
+FIXED_POS = 0x3D  # LINK-76 (offset from 0x38 in Hiram to preserve CW_SEND = 0x38, SPEAKER = 0x3A, FRAME = 0x3B, SCOPE = 0x3C)
 ACARS = 0x39  # LINK-77
 AUDIO, AUDIO_DATA = 0x56, 0x57  # LINK-13.4: receive audio (the cable only)
 AUDIO_RAW = 0x58  # LINK-13.9: the bench's raw stream
