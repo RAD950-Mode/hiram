@@ -89,6 +89,19 @@ static size_t cobs_encode(const uint8_t* in, size_t len, uint8_t* out) {
   return write_idx;
 }
 
+// Emit raw COBS bytes over BLE FFE1 in <=20-byte ATT MTU chunks paced under BT513 9600-baud UART
+static void ble_write_paced(const uint8_t* wire, size_t n) {
+  if (!g_txChar || !g_client || !g_client->isConnected()) return;
+  uint8_t zero = 0x00;
+  g_txChar->writeValue(&zero, 1, false);
+  delay(25);
+  for (size_t off = 0; off < n; off += 20) {
+    size_t chunk = min((size_t)20, n - off);
+    g_txChar->writeValue((uint8_t*)(wire + off), chunk, false);
+    delay(25);
+  }
+}
+
 // Emit one 8-byte 0x3E HIRAM_SAT_PEER frame over BLE
 static void send_hiram_sat_frame(const uint8_t payload[8]) {
   if (!g_txChar || !g_client || !g_client->isConnected()) return;
@@ -101,7 +114,7 @@ static void send_hiram_sat_frame(const uint8_t payload[8]) {
   body[11] = crc >> 8;
   uint8_t wire[16];
   size_t n = cobs_encode(body, 12, wire);
-  g_txChar->writeValue(wire, n, false);
+  ble_write_paced(wire, n);
 }
 
 static void send_sensor(uint8_t node_id, uint8_t quantity, int8_t val, bool valid) {
@@ -167,29 +180,45 @@ static void send_cam_chunk(uint8_t img_id, uint8_t chunk_idx, uint8_t total, uin
   body[7 + n] = crc >> 8;
   uint8_t wire[78];
   size_t wn = cobs_encode(body, 8 + n, wire);
-  g_txChar->writeValue(wire, wn, false);
+  ble_write_paced(wire, wn);
 }
+
+static bool g_cam_ok = false;
 
 // Capture a real 160x120 JPEG from OV2640 and stream every byte in 64-byte 0x3F COBS+CRC16 chunks.
 // Rejects oversized frames (>16,000 B) rather than silently truncating; reports actual chunk count (never fake luma).
 static void capture_earth_cam() {
+  if (!g_cam_ok) return;
   camera_fb_t* fb = esp_camera_fb_get();
   if (!fb) return;
   if (fb->len > 0 && fb->len <= 16000) {
     uint8_t id = g_img_id++;
     uint8_t total = (uint8_t)((fb->len + 63) / 64);
     uint8_t sz_tag = (uint8_t)min((size_t)255, fb->len / 64);
+    Serial.printf("[CAM] img=%u len=%u chunks=%u\n", id, (unsigned)fb->len, total);
     for (uint8_t c = 0; c < total; c++) {
       size_t off = (size_t)c * 64;
       size_t n = min((size_t)64, fb->len - off);
       send_cam_chunk(id, c, total, sz_tag, fb->buf + off, n);
-      delay(25);
     }
   }
   esp_camera_fb_return(fb);
 }
 
+static bool matches_rt950(BLEAdvertisedDevice& dev) {
+  if (dev.isAdvertisingService(SVC_UUID)) return true;
+  if (dev.haveName()) {
+    String nm = dev.getName();
+    nm.toLowerCase();
+    if (nm.indexOf("walkie") >= 0) return true;
+  }
+  return false;
+}
+
 void setup() {
+  Serial.begin(115200);
+  delay(200);
+  Serial.println("[HIRAM-SAT-HUB] booting...");
   pinMode(LAUNCH_INHIBIT_PIN, INPUT_PULLUP);
   pinMode(RAD_PULSE_PIN, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(RAD_PULSE_PIN), onRadPulse, FALLING);
@@ -197,10 +226,12 @@ void setup() {
 
   // Enforce hardware Launch/RF Inhibit before enabling BLE or camera
   while (digitalRead(LAUNCH_INHIBIT_PIN) == LOW) {
+    Serial.println("[HIRAM-SAT-HUB] LAUNCH_INHIBIT active (GPIO1 LOW)");
     delay(500);
   }
 
   BLEDevice::init("HIRAM-SAT-HUB");
+  g_client = BLEDevice::createClient();
   // Camera init (XIAO ESP32-S3 Sense OV2640 pins)
   camera_config_t cfg = {};
   cfg.pin_d0 = 15; cfg.pin_d1 = 17; cfg.pin_d2 = 18; cfg.pin_d3 = 16;
@@ -212,7 +243,9 @@ void setup() {
   cfg.frame_size = FRAMESIZE_QQVGA; // 160x120 Earth-horizon thumbnail (~3-5 KB)
   cfg.jpeg_quality = 16;
   cfg.fb_count = 1;
-  esp_camera_init(&cfg);
+  esp_err_t cam_err = esp_camera_init(&cfg);
+  g_cam_ok = (cam_err == ESP_OK);
+  Serial.printf("[HIRAM-SAT-HUB] camera=%s (err=0x%x)\n", g_cam_ok ? "OK" : "ABSENT", (unsigned)cam_err);
 }
 
 void loop() {
@@ -224,23 +257,47 @@ void loop() {
 
   // Reconnect to RT-950 Pro BLE UART if disconnected
   if (!g_client || !g_client->isConnected()) {
+    g_txChar = nullptr;
     BLEScan* scan = BLEDevice::getScan();
     scan->setActiveScan(true);
-    BLEScanResults* res = scan->start(3, false);
-    for (int i = 0; i < res->getCount(); i++) {
+    scan->setInterval(100);
+    scan->setWindow(99);
+    BLEScanResults* res = scan->start(5, false);
+    int best_idx = -1;
+    int best_rssi = -999;
+    int count = res ? res->getCount() : 0;
+    Serial.printf("[BLE] scan found %d dev(s)\n", count);
+    for (int i = 0; i < count; i++) {
       BLEAdvertisedDevice dev = res->getDevice(i);
-      if (dev.isAdvertisingService(SVC_UUID)) {
-        g_client = BLEDevice::createClient();
-        if (g_client->connect(&dev)) {
-          BLERemoteService* svc = g_client->getService(SVC_UUID);
-          if (svc) {
-            g_txChar = svc->getCharacteristic(CHR_UUID);
-            if (g_txChar && g_txChar->canNotify()) {
-              g_txChar->registerForNotify(onBleNotify);
-            }
-          }
+      Serial.printf("[BLE]  #%d %s rssi=%d name=\"%s\" svc=%s\n",
+                    i,
+                    dev.getAddress().toString().c_str(),
+                    dev.getRSSI(),
+                    dev.haveName() ? dev.getName().c_str() : "",
+                    dev.haveServiceUUID() ? dev.getServiceUUID().toString().c_str() : "-");
+      if (matches_rt950(dev)) {
+        if (dev.getRSSI() > best_rssi) {
+          best_rssi = dev.getRSSI();
+          best_idx = i;
         }
-        break;
+      }
+    }
+    if (best_idx >= 0) {
+      BLEAdvertisedDevice dev = res->getDevice(best_idx);
+      Serial.printf("[BLE] connecting to %s (rssi=%d)...\n", dev.getAddress().toString().c_str(), best_rssi);
+      if (g_client->connect(&dev)) {
+        BLERemoteService* svc = g_client->getService(SVC_UUID);
+        if (svc) {
+          g_txChar = svc->getCharacteristic(CHR_UUID);
+          if (g_txChar && g_txChar->canNotify()) {
+            g_txChar->registerForNotify(onBleNotify);
+          }
+          Serial.printf("[BLE] connected! ffe1=%s\n", g_txChar ? "OK" : "MISSING");
+        } else {
+          Serial.println("[BLE] connected but FFE0 service missing");
+        }
+      } else {
+        Serial.println("[BLE] connect failed");
       }
     }
     scan->clearResults();
