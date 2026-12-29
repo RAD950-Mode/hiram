@@ -111,10 +111,7 @@ impl View for HiramSatScr {
                     CompanionRole::FdxRx
                 });
                 #[cfg(feature = "hiram-sat-flight")]
-                {
-                    app.sat.comp.uart_tx_pend = None;
-                    app.sat.comp.uart_tx_at = 0;
-                }
+                app.hiram_sat_uart_clear();
                 app.screen = Screen::HiramSat(self);
             }
             Key::Digit(2) | Key::Up | Key::Down => {

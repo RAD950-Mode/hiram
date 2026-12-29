@@ -1340,6 +1340,8 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     b.wait(1100);
     let (_, hb_a) = a.app.hiram_sat_take_uart_tx().expect("A staged UART heartbeat");
     let (_, hb_b) = b.app.hiram_sat_take_uart_tx().expect("B staged UART heartbeat");
+    while a.app.hiram_sat_take_uart_tx().is_some() {}
+    while b.app.hiram_sat_take_uart_tx().is_some() {}
     assert_eq!(hb_a[0], 1);
     assert_eq!(hb_b[0], 1);
     b.app.hiram_sat_uart_rx(&hb_a);
@@ -1395,10 +1397,17 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
             rssi: -96 + band as i16 * 3,
             snr: 4 + band as u8,
             si4732: band < 5,
-            loading: 0,
+            loading: 255,
         };
         a.wait(400);
-        let (_, hf) = a.app.hiram_sat_take_uart_tx().expect("A staged UART HF Iris band sample");
+        let mut hf = None;
+        while let Some((_, f)) = a.app.hiram_sat_take_uart_tx() {
+            if f[0] == 5 {
+                hf = Some(f);
+                break;
+            }
+        }
+        let hf = hf.expect("A staged UART HF Iris band sample");
         assert_eq!(hf[0], 5);
         assert_eq!(hf[2], band as u8);
         assert_eq!(hf[6], (crate::sat::HF_IRIS_KHZ[band] / 1000) as u8);
@@ -1412,6 +1421,8 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     assert!(a.cmds().iter().any(|c| matches!(c, RadioCmd::Hf { on: false, .. })), "SI4732 powered down after sweep");
 
     // 7. Deliver B's 1 Hz heartbeat after the 3.6 s HF sweep, then Key '4' fires Voice Relay / Parrot trigger (kind=4) over UART -> B counts, beeps & ACKs.
+    while a.app.hiram_sat_take_uart_tx().is_some() {}
+    while b.app.hiram_sat_take_uart_tx().is_some() {}
     a.app.hiram_sat_uart_rx(&hb_b);
     a.tap(Key::Digit(4));
     let (_, vc) = a.app.hiram_sat_take_uart_tx().expect("A staged UART Voice Parrot frame");
@@ -1443,6 +1454,8 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     assert_eq!(ack_vp[0], 3);
 
     // 10. Key '7' triggers Orbital Hiram Lab 3x ModScope (kind=8) -> B invokes RadioCmd::HiramLab(3) & reports PENDING (p[4]=2, zero fabricated values, no ping-pong!).
+    while a.app.hiram_sat_take_uart_tx().is_some() {}
+    while b.app.hiram_sat_take_uart_tx().is_some() {}
     b.cmds();
     a.tap(Key::Digit(7));
     let (_, lb) = a.app.hiram_sat_take_uart_tx().expect("A staged Orbital Lab frame");
@@ -1453,6 +1466,7 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     let (_, lb_res) = b.app.hiram_sat_take_uart_tx().expect("B staged Orbital Lab PENDING frame");
     assert_eq!(lb_res[0], 8);
     assert_eq!(lb_res[4], 2);
+    while a.app.hiram_sat_take_uart_tx().is_some() {}
     a.app.hiram_sat_uart_rx(&lb_res);
     assert!(a.app.hiram_sat_take_uart_tx().is_none(), "kind=8 reply must not ping-pong");
 
@@ -1484,7 +1498,7 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     b.app.hiram_sat_uart_rx(&[10, 0, 1, 103, 7, 2, 0, 73]);   // 2 radiation hits
     b.app.hiram_sat_uart_rx(&[11, 0, 1, 104, 0, 1, 148, 73]); // Earth-Cam snap #1 complete
     // kind=11 with p[4]==0xFF forwards strictly to BLE (NEVER back onto cable UART — zero A<->B loop!)
-    let _ = b.app.hiram_sat_take_uart_tx();
+    while b.app.hiram_sat_take_uart_tx().is_some() {}
     b.app.hiram_sat_uart_rx(&[11, 0, 1, 105, 0xFF, 0, 0, 73]);
     assert!(b.app.hiram_sat_take_uart_tx().is_none(), "camera trigger must NEVER echo back onto cable UART");
     let (_, trig) = b.app.hiram_sat_take_ble_tx().expect("forwarded kind=11 BLE-only trigger");
@@ -1515,6 +1529,7 @@ fn hiram_sat_direct_uart_and_fsk_failover() {
     assert_eq!(a.app.sat.comp.fc.state, ferrite_core::hiram_sat::FlightState::Nominal);
 
     // 12b. Privileged kind=9 command enforces HMAC-SHA256, monotonic replay & rejects unknown subcommands!
+    while b.app.hiram_sat_take_uart_tx().is_some() {}
     let forged = [9u8, 0, 17, 5, 1, 0x00, 0x00, 73]; // bad MAC -> must be REJECTED (0xC0)
     b.app.hiram_sat_uart_rx(&forged);
     assert!(!b.app.sat.comp.fc.limits.rf_inhibit, "forged kind=9 must NOT enable RF Inhibit");
@@ -1588,12 +1603,66 @@ fn hiram_sat_safe_mode_latches_against_experiments() {
     assert!(!t.app.hiram_sat_rf_allowed());
 
     // Attempt 2: send signed kind=9 subcmd=0 (arm Exp #17) -> MUST reject (0xC0) & stay SAFE!
-    let _ = t.app.hiram_sat_take_uart_tx();
+    while t.app.hiram_sat_take_uart_tx().is_some() {}
     t.app.hiram_sat_uart_rx(&signed_k9(3, 0));
     let (_, rej) = t.app.hiram_sat_take_uart_tx().expect("rejected exp arm from SAFE");
     assert_eq!(rej[4] & 0xC0, 0xC0);
     assert_eq!(t.app.sat.comp.fc.state, FlightState::Safe);
     assert!(!t.app.hiram_sat_rf_allowed());
+}
+
+/// Regression test: 8-slot UART FIFO preserves kind=9 replies and 1 Hz kind=1 heartbeats under BLE sensor traffic,
+/// and Topside HF Iris waits for settled `loading == 255` instead of skipping cold SI4732 boot at 400 ms.
+#[cfg(feature = "hiram-sat-flight")]
+#[test]
+fn hiram_sat_uart_fifo_survives_ble_burst_and_hf_loading_255() {
+    use ferrite_core::hiram_sat::auth_mac16;
+
+    let mut t = T::new();
+    t.open(crate::screens::nav::Dest::HiramSat);
+    while t.app.hiram_sat_take_uart_tx().is_some() {}
+
+    // Burst 4 BLE sensor frames + 1 signed kind=9 ENABLE_NOMINAL + 1 Hz tick -> NONE overwritten!
+    for q in 1..=4u8 {
+        t.app.hiram_sat_uart_rx(&[10, 0, 1, q, q, 25, 0, 73]);
+    }
+    let mut k9 = [9u8, 1, 0, 1, 3, 0, 0, 73];
+    let mac = auth_mac16(&k9[..5]).to_le_bytes();
+    k9[5] = mac[0];
+    k9[6] = mac[1];
+    t.app.hiram_sat_uart_rx(&k9);
+    t.wait(1100);
+
+    let mut kinds = Vec::new();
+    while let Some((_, p)) = t.app.hiram_sat_take_uart_tx() {
+        kinds.push(p[0]);
+    }
+    assert!(kinds.contains(&9), "kind=9 reply preserved under BLE burst: {:?}", kinds);
+    assert!(kinds.contains(&1), "1 Hz kind=1 heartbeat preserved under BLE burst: {:?}", kinds);
+    assert_eq!(kinds.iter().filter(|&&k| k == 3).count(), 4);
+
+    // Cold SI4732 HF Iris: loading=0 at 400 ms must wait (not skip band 0!), then record once loading=255 arrives.
+    t.tap(Key::Digit(3));
+    t.live.mode = ferrite_core::msg::ModeLive::Hf {
+        freq: (crate::sat::HF_IRIS_KHZ[0] as u32) * 100,
+        rssi: -127,
+        snr: 0,
+        si4732: true,
+        loading: 0,
+    };
+    t.wait(500);
+    assert_eq!(t.app.sat.comp.hf_sweep_idx, 0, "must wait for cold SI4732 instead of skipping band 0");
+    t.live.mode = ferrite_core::msg::ModeLive::Hf {
+        freq: (crate::sat::HF_IRIS_KHZ[0] as u32) * 100,
+        rssi: -91,
+        snr: 7,
+        si4732: true,
+        loading: 255,
+    };
+    t.wait(100);
+    assert_eq!(t.app.sat.comp.hf_sweep_idx, 1, "advances to band 1 once loading=255 recorded");
+    assert_eq!(t.app.sat.comp.fc.hf.rssi[0], -91);
+    assert_eq!(t.app.sat.comp.fc.hf.snr[0], 7);
 }
 
 /// Regression test: At the 59 -> 60 s duty boundary, staging a beacon MUST keep `hiram_sat_rf_allowed()` true

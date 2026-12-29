@@ -408,7 +408,7 @@ impl Radio {
     }
 
     /// Ensure the UHF chip is silently listening in BK4829 2400 bps FSK RX on `SYNC_FREQ` (`FDX TX` follower).
-    async fn sat_comp_fsk_ensure(&mut self) {
+    pub(super) async fn sat_comp_fsk_ensure(&mut self) {
         use ferrite_core::sat::companion as sc;
         let c = Sel::rx(sc::SYNC_FREQ).chip();
         if !self.has(c) {

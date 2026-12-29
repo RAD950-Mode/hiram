@@ -353,7 +353,8 @@ impl Ports {
             link::voice_tx_update_proto_diag(zcrc, zlz, self.z.faulted());
         }
         #[cfg(feature = "hiram-sat-flight")]
-        if let Some((seq, payload)) = app.hiram_sat_take_uart_tx() {
+        while cable.room() >= 16 {
+            let Some((seq, payload)) = app.hiram_sat_take_uart_tx() else { break };
             let mut body = [0u8; 12];
             body[0] = ferrite_core::link::msg::HIRAM_SAT_PEER;
             body[1] = seq;
@@ -364,9 +365,7 @@ impl Ports {
             let mut wire = [0u8; 16];
             if let Some(n) = ferrite_core::link::cobs_encode(&body, &mut wire) {
                 wire[n] = 0;
-                if cable.room() >= n + 1 {
-                    cable.put(&wire[..n + 1]);
-                }
+                cable.put(&wire[..n + 1]);
             }
         }
         #[cfg(feature = "hiram-sat-flight")]

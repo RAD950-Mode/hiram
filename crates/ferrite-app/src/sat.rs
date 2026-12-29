@@ -124,7 +124,13 @@ pub struct SatCompUi {
     #[cfg(feature = "hiram-sat-flight")]
     pub uart_peer_role: u8,
     #[cfg(feature = "hiram-sat-flight")]
-    pub uart_tx_pend: Option<(u8, [u8; 8])>,
+    pub uart_tx_q: [(u8, [u8; 8]); 8],
+    #[cfg(feature = "hiram-sat-flight")]
+    pub uart_tx_head: u8,
+    #[cfg(feature = "hiram-sat-flight")]
+    pub uart_tx_len: u8,
+    #[cfg(feature = "hiram-sat-flight")]
+    pub uart_hb_at: u32,
     #[cfg(feature = "hiram-sat-flight")]
     pub ble_tx_pend: Option<(u8, [u8; 8])>,
     #[cfg(feature = "hiram-sat-flight")]
@@ -191,7 +197,13 @@ impl SatCompUi {
             #[cfg(feature = "hiram-sat-flight")]
             uart_peer_role: 0,
             #[cfg(feature = "hiram-sat-flight")]
-            uart_tx_pend: None,
+            uart_tx_q: [(0, [0; 8]); 8],
+            #[cfg(feature = "hiram-sat-flight")]
+            uart_tx_head: 0,
+            #[cfg(feature = "hiram-sat-flight")]
+            uart_tx_len: 0,
+            #[cfg(feature = "hiram-sat-flight")]
+            uart_hb_at: 0,
             #[cfg(feature = "hiram-sat-flight")]
             ble_tx_pend: None,
             #[cfg(feature = "hiram-sat-flight")]
@@ -720,6 +732,28 @@ impl App {
         rx != 0 && self.now.wrapping_sub(rx) < 2_500
     }
 
+    /// Enqueue one `0x3E` frame into the 8-slot FIFO (drops oldest only if completely full).
+    #[cfg(feature = "hiram-sat-flight")]
+    pub(crate) fn hiram_sat_uart_push(&mut self, seq: u8, payload: [u8; 8]) {
+        if self.sat.comp.uart_tx_len >= 8 {
+            self.sat.comp.uart_tx_head = (self.sat.comp.uart_tx_head + 1) & 7;
+            self.sat.comp.uart_tx_len = 7;
+        }
+        let idx = ((self.sat.comp.uart_tx_head + self.sat.comp.uart_tx_len) & 7) as usize;
+        self.sat.comp.uart_tx_q[idx] = (seq, payload);
+        self.sat.comp.uart_tx_len += 1;
+        self.sat.comp.uart_tx_at = self.now.max(1);
+    }
+
+    /// Clear all pending outbound `0x3E` frames (e.g. on manual role flip).
+    #[cfg(feature = "hiram-sat-flight")]
+    pub(crate) fn hiram_sat_uart_clear(&mut self) {
+        self.sat.comp.uart_tx_head = 0;
+        self.sat.comp.uart_tx_len = 0;
+        self.sat.comp.uart_tx_at = 0;
+        self.sat.comp.uart_hb_at = 0;
+    }
+
     /// Stage a direct peer-to-peer UART frame (`kind`: 1=heartbeat, 2=mailbox, 3=ack, 4=voice_parrot, 5=hf_iris, 6=aprs_digi, 7=ulaw_voice, 8=orbital_lab, 9=signed_cmd, 10=ble_sensor).
     #[cfg(feature = "hiram-sat-flight")]
     pub(crate) fn hiram_sat_uart_send(&mut self, kind: u8, role_b: bool, mode: u8, ack_seq: u8) {
@@ -730,12 +764,12 @@ impl App {
             | if kind == 1 && slot_odd { 0x40 } else { 0 }
             | if self.sat.comp.fc.limits.rf_inhibit { 0x80 } else { 0 };
         let payload = if kind == 1 {
+            self.sat.comp.uart_hb_at = self.now.max(1);
             [1, role_b as u8, mode, seq, self.sat.comp.fc.hf.f0f2_tenths_mhz, self.batt, st_byte, 73]
         } else {
             [kind, role_b as u8, mode, seq, ack_seq, self.batt, st_byte, 73]
         };
-        self.sat.comp.uart_tx_pend = Some((seq, payload));
-        self.sat.comp.uart_tx_at = self.now.max(1);
+        self.hiram_sat_uart_push(seq, payload);
     }
 
     /// Stage a custom 8-byte `0x3E` UART peer payload directly.
@@ -744,8 +778,7 @@ impl App {
         let seq = self.sat.comp.uart_tx_seq.wrapping_add(1);
         self.sat.comp.uart_tx_seq = seq;
         payload[3] = seq;
-        self.sat.comp.uart_tx_pend = Some((seq, payload));
-        self.sat.comp.uart_tx_at = self.now.max(1);
+        self.hiram_sat_uart_push(seq, payload);
     }
 
     /// Start a real 8-band SI4732/BK4829 Topside HF Iris (3.55-28.07 MHz) sweep.
@@ -922,23 +955,29 @@ impl App {
         if idx >= HF_IRIS_KHZ.len() as u8 {
             return;
         }
-        if self.now.wrapping_sub(self.sat.comp.hf_sweep_at) < 400 {
+        let elapsed = self.now.wrapping_sub(self.sat.comp.hf_sweep_at);
+        if elapsed < 400 {
             return;
         }
         let role_b = matches!(self.screen, crate::Screen::HiramSat(s) if s.role_b);
         let want_freq = (HF_IRIS_KHZ[idx as usize] as u32) * 100;
-        // Only record & mark valid when the receiver is actually settled on the requested HF frequency!
+        // `ModeLive::Hf` reports `loading == 255` once the SI4732/BK4829 is settled and reporting live RSQ.
+        // Wait up to 1.8 s per band (e.g. cold SI4732 power-up on band 0) before timing out and stepping on.
+        let mut settled = false;
         if let ferrite_core::msg::ModeLive::Hf { freq, rssi, snr, loading, .. } = live.mode {
-            if freq == want_freq && loading == 0 {
+            if freq == want_freq && loading == 255 {
+                settled = true;
                 let rssi_i8 = rssi.clamp(-127, 0) as i8;
                 self.sat.comp.fc.hf.update_band(idx as usize, rssi_i8, snr);
                 let seq = self.sat.comp.uart_tx_seq.wrapping_add(1);
                 self.sat.comp.uart_tx_seq = seq;
                 let mhz = (HF_IRIS_KHZ[idx as usize] / 1000) as u8;
                 let rssi_u8 = (rssi_i8 as i16 + 128).clamp(0, 255) as u8;
-                self.sat.comp.uart_tx_pend = Some((seq, [5, role_b as u8, idx, seq, rssi_u8, snr, mhz, 73]));
-                self.sat.comp.uart_tx_at = self.now.max(1);
+                self.hiram_sat_uart_push(seq, [5, role_b as u8, idx, seq, rssi_u8, snr, mhz, 73]);
             }
+        }
+        if !settled && elapsed < 1_800 {
+            return;
         }
         let next = idx + 1;
         if (next as usize) < HF_IRIS_KHZ.len() {
@@ -952,10 +991,16 @@ impl App {
         }
     }
 
-    /// Take any pending direct UART peer frame for emission on the cable UART only.
+    /// Take the oldest pending direct UART peer frame for emission on the cable UART only.
     #[cfg(feature = "hiram-sat-flight")]
     pub fn hiram_sat_take_uart_tx(&mut self) -> Option<(u8, [u8; 8])> {
-        self.sat.comp.uart_tx_pend.take()
+        if self.sat.comp.uart_tx_len == 0 {
+            return None;
+        }
+        let item = self.sat.comp.uart_tx_q[self.sat.comp.uart_tx_head as usize];
+        self.sat.comp.uart_tx_head = (self.sat.comp.uart_tx_head + 1) & 7;
+        self.sat.comp.uart_tx_len -= 1;
+        Some(item)
     }
 
     /// Take any pending BLE-only sensor/camera trigger frame (never echoed back onto cable UART!).
@@ -1252,8 +1297,8 @@ impl App {
         use ferrite_core::sat::companion::CompanionRole;
         #[cfg(feature = "hiram-sat-flight")]
         if let crate::Screen::HiramSat(s) = self.screen {
-            if self.sat.comp.uart_tx_pend.is_none()
-                && (self.sat.comp.uart_tx_at == 0 || self.now.wrapping_sub(self.sat.comp.uart_tx_at) >= 1_000)
+            if self.sat.comp.uart_tx_len < 6
+                && (self.sat.comp.uart_hb_at == 0 || self.now.wrapping_sub(self.sat.comp.uart_hb_at) >= 1_000)
             {
                 self.hiram_sat_uart_send(1, s.role_b, s.mode, 0);
             }

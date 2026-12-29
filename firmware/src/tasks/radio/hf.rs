@@ -56,6 +56,15 @@ impl Radio {
             }
             self.tuned = [None; 2];
             self.live.mode = ModeLive::Off;
+            #[cfg(feature = "flavour-hiram")]
+            if let Some(r) = self.sat.as_mut() {
+                r.comp_fsk_on = false;
+                if r.comp_role == ferrite_core::sat::companion::CMD_FDX_TX && self.path.keyed().is_none() {
+                    self.sat_comp_fsk_ensure().await;
+                    log(b"hf off, si4732 powered down ", down as u32); // PWR-23.5
+                    return;
+                }
+            }
             let f = self.slots[self.active as usize].freq;
             let mut s = Steps::default();
             let _ = self.path.rx(Rx::Bk(Sel::rx(f)), Cause::HfReceiver, now_ms() as u32, &mut s);
