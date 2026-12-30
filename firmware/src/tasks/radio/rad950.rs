@@ -694,20 +694,23 @@ impl Radio {
         if let Some(prev) = self.bfo {
             if Sel::rx(prev.freq) == rx_sel && prev.reg36 == reg36 && reg36 != 0 {
                 let (g2, dac) = if self.hf_spk_muted || !spk_on { (48, 14) } else { (63, 15) };
-                if prev.freq != freq || prev.off_hz != off_hz {
-                    {
-                        let mut bk = self.chip(rx_chip);
-                        bk.set_freq(rx_word * 10);
-                        bk.af_gain(g2, dac);
-                        bk.rx_on();
-                    }
-                    {
-                        let mut bk = self.chip(bfo_chip);
-                        bk.set_freq(bfo_word * 10);
-                        bk.tx_on(bk4829::tx::Source::Tones, true);
-                    }
+                let prev_bfo_freq = (prev.freq as i64 + (prev.off_hz as i64) / 10).max(1) as Freq10;
+                if prev.freq != freq {
+                    let mut bk = self.chip(rx_chip);
+                    bk.set_freq(rx_word * 10);
+                    bk.af_gain(g2, dac);
+                    bk.rx_on();
                 } else {
                     self.chip(rx_chip).af_gain(g2, dac);
+                }
+                if prev_bfo_freq != bfo_freq {
+                    let mut bk = self.chip(bfo_chip);
+                    bk.set_freq(bfo_word * 10);
+                    // Only re-trigger VCO calibration (`tx_on`) on large (>5 kHz) jumps; small
+                    // Doppler/VFO nudges track smoothly via REG_38/39 with zero audible thump.
+                    if prev_bfo_freq.abs_diff(bfo_freq) > 500 {
+                        bk.tx_on(bk4829::tx::Source::Tones, true);
+                    }
                 }
                 speaker(spk_on && !self.muted && !self.hf_spk_muted);
                 let rssi_on = self.chip(rx_chip).rssi_dbm();

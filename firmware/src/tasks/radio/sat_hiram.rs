@@ -156,12 +156,26 @@ impl Radio {
         if r.linear {
             if self.path.keyed().is_none() {
                 // Linear CW/SSB transponder RX via Dual-BK4829 Internal BFO:
-                // place BFO 700 Hz below `r.down` (`rx_freq = r.down + 800 Hz`, `off_hz = -1500 Hz`)
-                // so CW on `r.down` lands at 700 Hz pitch and USB voice fills 0..3 kHz cleanly.
-                let rx_freq = r.down.saturating_add(80);
+                // Target BFO is 700 Hz below `r.down` (`want_bfo = r.down - 70`) so CW lands at
+                // 700 Hz and USB voice fills 0..2.7 kHz cleanly.
+                // Sliding-window Doppler: keep the RX BK4829 parked inside a ±1 kHz window
+                // (`off_hz` in -2500..-500 Hz) and smoothly nudge only the BFO chip so 10 Hz
+                // Doppler ticks never re-lock the RX PLL (eliminates the 1 Hz thump).
+                let want_bfo = r.down.saturating_sub(70);
+                let default_rx = r.down.saturating_add(80);
+                let (rx_freq, off_hz) = if let Some(b) = self.bfo {
+                    let slip_hz = (want_bfo as i64 - b.freq as i64) * 10;
+                    if Sel::rx(b.freq) == Sel::rx(default_rx) && (-2500..=-500).contains(&slip_hz) {
+                        (b.freq, slip_hz as i16)
+                    } else {
+                        (default_rx, -1500)
+                    }
+                } else {
+                    (default_rx, -1500)
+                };
                 let reg36 = super::rad950::default_bfo_reg36(rx_freq);
-                if !self.bfo.is_some_and(|b| b.freq == rx_freq && b.off_hz == -1500 && b.reg36 == reg36) {
-                    let _ = self.bfo_on(rx_freq, -1500, reg36, true).await;
+                if !self.bfo.is_some_and(|b| b.freq == rx_freq && b.off_hz == off_hz && b.reg36 == reg36) {
+                    let _ = self.bfo_on(rx_freq, off_hz, reg36, true).await;
                 }
             }
             return;
