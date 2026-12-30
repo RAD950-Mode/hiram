@@ -304,7 +304,7 @@ impl Map {
             let mut f = Buf::<16>::new();
             mhz_text(c.rx, &mut f);
             let _ = uwrite!(t[T_MORE], "{} MHz", Txt(f.as_bytes()));
-        } else if let Some((_, s)) = self.station(store) {
+        } else if let Some((_, s)) = (Map { sel: x.pick, ..self }).station(store) {
             t[T_NAME].set(s.call.as_bytes());
             age_text(s.ago_s, &mut b);
             let _ = uwrite!(t[T_MORE], "{}{}", Txt(b.as_bytes()), if s.ago_s == crate::data::AGO_UNKNOWN { "" } else { " ago" });

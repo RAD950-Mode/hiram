@@ -49,7 +49,7 @@ fn default_walks_give_number_order() {
     assert!(s.by_number(4).is_none());
     assert_eq!(s.by_num(7).map(|(c, i)| (c.name().to_vec(), i)), Some((b"Seven".to_vec(), 1)));
     assert_eq!(s.zone_of(5), Some(NO_ZONE));
-    assert_eq!(s.free_num(1), Some(3));
+    assert_eq!(s.free_num(1, 1), Some(3));
     assert!(!s.queue_write(ChanWrite::EraseAll), "no queue of its own: the App's way");
     assert_eq!(s.zone_label(NO_ZONE, b"none", b"?").as_bytes(), b"none");
     assert_eq!(s.zone_label(9, b"none", b"?").as_bytes(), b"?");
@@ -61,7 +61,7 @@ fn no_channels() {
     let s = NoChannels;
     assert_eq!((s.zones(), s.count(), s.zone_len(0)), (0, 0, 0));
     assert!(s.zone_name(0).is_none() && s.zone_at(0, 0).is_none() && s.by_number(0).is_none());
-    assert_eq!(s.free_num(0), Some(0));
+    assert_eq!(s.free_num(0, 1), Some(0));
     let d = s.data();
     assert_eq!((d.version(), d.events(), d.stations(), d.kiss_counts()), (0, 0, 0, (0, 0)));
     assert!(d.row_of(0).is_none() && d.contact(0).is_none() && d.sat(0).is_none() && d.skip(0).is_none());

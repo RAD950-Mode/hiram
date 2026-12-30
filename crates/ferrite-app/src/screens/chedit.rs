@@ -145,7 +145,9 @@ pub(crate) fn edit(app: &mut App, f: &mut dyn FnMut(&mut Channel)) {
     }
     let s = &mut app.slots[a as usize];
     (s.ch, s.zone) = (Some(c), c.zone);
-    if c.rx != old.rx {
+    app.undo_follows(c.num);
+    // CHAN-4: the Radio task refuses a receive-only channel itself too: RX only turned off here, it went on refusing PTT
+    if c.rx != old.rx || (c.flags ^ old.flags) & FLAG_RX_ONLY != 0 {
         app.send_slot(a);
     }
     app.save_channel(a, (c.num != old.num).then_some(old.num));
@@ -179,7 +181,8 @@ fn apply(e: ChEdit, app: &mut App, store: &impl ChannelStore, f: ChField, op: Op
 fn place(app: &mut App, store: &impl ChannelStore) {
     let a = app.active as usize;
     if let Some(c) = app.slots[a].ch {
-        let pos = (0..store.zone_len(c.zone)).filter_map(|i| store.zone_at(c.zone, i)).filter(|o| o.num < c.num).count();
+        store.slot_zones(app.slots.each_ref().map(|s| s.zone)); // the new zone's list first, which answers this too
+        let pos = (0..store.zone_len(c.zone)).filter_map(|i| store.zone_at(c.zone, i)).take_while(|o| o.num < c.num).count();
         app.slots[a].pos = pos as u16;
     }
 }

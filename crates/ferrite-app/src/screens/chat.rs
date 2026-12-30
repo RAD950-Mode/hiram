@@ -235,6 +235,9 @@ pub(crate) fn pages(app: &mut App, d: &dyn Data) -> (u16, u16, u16) {
             new += h.unread as u16;
         }
         app.msg_pages = (v, (n, new, first));
+        if super::log::wrapped(d) {
+            app.pages_unread = app.pages_unread.min(new.min(255) as u8); // unread ones the full log has dropped
+        }
     }
     app.msg_pages.1
 }
@@ -270,6 +273,20 @@ pub(crate) fn synced(app: &mut App, d: &dyn Data) -> Msgs {
     s
 }
 
+/// [`synced`] for what the options page under the selection does to it: the message (or station) it was opened on, not a
+/// newer one that has come in, and none, with a toast, when it has gone.
+pub(crate) fn asked(app: &mut App, d: &dyn Data) -> Option<Msgs> {
+    let Screen::Msgs(was) = app.screen else { return None };
+    let hold = core::mem::replace(&mut app.chat.hold, true); // the newest isn't selected in its place
+    let s = synced(app, d);
+    app.chat.hold = hold && s.cur.sel > 0;
+    if was.at != 0 && s.at != was.at {
+        app.show_toast(if was.open { b"Message" } else { b"Chat" }, b"no longer there", false);
+        return None;
+    }
+    Some(s)
+}
+
 fn follow(mut s: Msgs, app: &mut App, d: &dyn Data) -> Msgs {
     let g = d.notices();
     if s.notice() {
@@ -298,6 +315,10 @@ fn follow(mut s: Msgs, app: &mut App, d: &dyn Data) -> Msgs {
     if gathered {
         (c.ver, c.page_seq, c.made) = (d.msgs_version(), page_seq, true);
         found = c.gather(d, s.at, s.open);
+        // INBOX-3.1: unread ones the full ring has dropped are in the envelope's count no more
+        if d.messages() as usize > MAX - 32 {
+            app.inbox = app.inbox.min(c.new.saturating_sub(c.asked).min(255) as u8);
+        }
         c.page = if pages > 0 { c.page_rank(d, d.event(first).map_or(AGO_UNKNOWN, |e| e.ago_s)) } else { NO_PAGE };
     }
     c.notices = g;

@@ -81,6 +81,7 @@ fn digits(t: &[u8]) -> u8 {
 }
 
 /// A template's digits (left to right, all of them) as an angle in degrees x 1e7, if each part is in range.
+/// Rounded up to the next 1e-7 (1 cm): every reader cuts down, so 25.291' kept rounded down came back as 25.290'.
 fn parse(f: usize, v: u32, max_deg: u32) -> Option<u32> {
     let p10 = |k: u32| 10u32.pow(k);
     let (deg, frac) = match f {
@@ -92,7 +93,7 @@ fn parse(f: usize, v: u32, max_deg: u32) -> Option<u32> {
             if mm >= 60_000 {
                 return None;
             }
-            (v / p10(5), mm as u64 * 10_000_000 / 60_000)
+            (v / p10(5), (mm as u64 * 10_000_000).div_ceil(60_000))
         }
         // DD MM SS.S: seconds in tenths
         _ => {
@@ -100,7 +101,7 @@ fn parse(f: usize, v: u32, max_deg: u32) -> Option<u32> {
             if mm >= 60 || ss >= 600 {
                 return None;
             }
-            (v / p10(5), (mm as u64 * 600 + ss as u64) * 10_000_000 / 36_000)
+            (v / p10(5), ((mm as u64 * 600 + ss as u64) * 10_000_000).div_ceil(36_000))
         }
     };
     let a = deg as u64 * 10_000_000 + frac;
@@ -167,9 +168,10 @@ fn row_text(app: &App, s: PosEntry, row: u8, b: &mut Buf<24>) {
     b.push(if (v < 0) != (typing && s.neg) { neg } else { pos }.as_bytes());
 }
 
-/// The receiver's own fix now, not the fixed position standing in for one (GPS-35).
+/// The receiver's own fix now, not the fixed position standing in for one (GPS-35), nor the phone's (GPS-3.1: kept as
+/// the fixed position it would go out in beacons).
 fn gps_fix(store: &impl ChannelStore) -> Option<Fix> {
-    store.data().fix().filter(|f| f.age_s != FIXED_AGE)
+    store.data().fix().filter(|f| f.age_s != FIXED_AGE && !f.phone)
 }
 
 /// Keeps the typed row, if it is whole and in range; false (with a toast) if not.

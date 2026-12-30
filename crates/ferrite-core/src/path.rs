@@ -20,7 +20,7 @@
 //! - a bench test (decision 114, SAFE-24): [`Path::set_both`] holds both band receive selects on (VHF RX PB0 and
 //!   UHF RX PE12, the two LNAs), so the watch hop between a VHF and a UHF slot toggles no select. Never the HF
 //!   select, never with the relay energised; every key-up clears both before any TX select, the safe state and
-//!   HF mode drop it.
+//!   HF mode drop it. Each of its owners ([`Hold`]) asks for itself ([`Path::hold_both`]): both stay on while any does.
 
 use crate::freq::{band, Band, Freq10};
 
@@ -227,7 +227,7 @@ pub struct Path {
     /// The guard's last relay switch times (ms), oldest first once full.
     times: [u32; GUARD_SWITCHES],
     nt: u8,
-    /// [`F_ALARM`], [`F_MUTED`] and [`F_BOTH`] (one byte, so the machine stays 48 bytes).
+    /// [`F_ALARM`], [`F_MUTED`] and the [`Hold`]s (one byte, so the machine stays 48 bytes).
     flags: u8,
     /// Keyed by [`Path::key_up_xb`]: 0 no, 1 keyed with the mic selected (PA15 high), 2 with the repeat audio.
     xb: u8,
@@ -238,8 +238,24 @@ const F_ALARM: u8 = 1;
 /// The last mute asked for: a receive path selected while muted unmutes, or the safe state's mute at boot stayed
 /// on and no receive audio reached the speaker (black radio, Oct 12, 2026).
 const F_MUTED: u8 = 2;
-/// Both band receive selects held on ([`Path::set_both`], the bench test of decision 114): RAM only, off at boot.
-const F_BOTH: u8 = 4;
+
+/// Who holds both band receive selects on ([`Path::hold_both`], SAFE-24), a flag each: one letting go leaves the
+/// others' hold. RAM only, none at boot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Hold {
+    /// The bench's `rx both` (TERM-29).
+    Bench = 4,
+    /// A broadcast playing (BCR-23.1).
+    Bcast = 8,
+    /// Dual scan (SCAN-30).
+    Dual = 16,
+    /// A kept slot C on one chip beside a slot on the other (WATCH-2.2).
+    Kept = 32,
+    /// The frequency counter (TSRCH-10.3).
+    Counter = 64,
+}
+const F_BOTH: u8 = Hold::Bench as u8 | Hold::Bcast as u8 | Hold::Dual as u8 | Hold::Kept as u8 | Hold::Counter as u8;
 
 /// VHF RX or UHF RX: the two selects [`Path::set_both`] holds.
 fn vu(s: Sel) -> bool {
@@ -306,9 +322,14 @@ impl Path {
         self.flags & F_BOTH != 0
     }
 
+    /// `who` holds them.
+    pub fn holds(&self, who: Hold) -> bool {
+        self.flags & who as u8 != 0
+    }
+
     /// The two are on now: held, not keyed (a crossband key-up cleared the other already), and receiving on VHF
     /// RX or UHF RX.
-    fn both_live(&self) -> bool {
+    pub fn both_live(&self) -> bool {
         self.both() && self.tx.is_none() && self.xb == 0 && matches!(self.rx, Rx::Bk(s) if vu(s))
     }
 
@@ -317,23 +338,30 @@ impl Path {
     /// receive path is on; the next one sets both), and from then the receive path between VHF and UHF changes
     /// no pin. Refused while keyed (TX-29) and while the relay is energised, HF receives or the SI4732 has the
     /// input (HF mode): never the HF select, never anything needing the relay. Off: the other band's select
-    /// cleared, the one receiving now kept. RAM only, off at boot.
+    /// cleared, the one receiving now kept, unless another of the [`Hold`]s wants both. RAM only, off at boot.
     pub fn set_both(&mut self, on: bool, out: &mut Steps) -> Result<(), Blocked> {
+        self.hold_both(Hold::Bench, on, out)
+    }
+
+    /// [`Path::set_both`] for `who`: the selects change only with the first hold and the last.
+    #[inline(never)]
+    pub fn hold_both(&mut self, who: Hold, on: bool, out: &mut Steps) -> Result<(), Blocked> {
         if self.tx.is_some() {
             return Err(Blocked::Keyed);
         }
-        if on == self.both() {
+        if on == self.holds(who) {
             return Ok(());
         }
         if on && (self.relay || matches!(self.rx, Rx::Si | Rx::Bk(Sel::HfRx))) {
             return Err(Blocked::NeedsRelay);
         }
+        let was = self.both();
+        self.flag(who as u8, on);
         if let Rx::Bk(s) = self.rx {
-            if vu(s) {
+            if vu(s) && self.both() != was {
                 out.push(Act::Sel(other(s), on));
             }
         }
-        self.flag(F_BOTH, on);
         Ok(())
     }
 

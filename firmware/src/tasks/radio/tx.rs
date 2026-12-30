@@ -294,6 +294,14 @@ impl Radio {
         crate::chan::RF_STATE.fetch_or(crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
         crate::tasks::gps::pb10_low_now();
         speaker(false);
+        // SCAN-30.5, WATCH-2.2: a dual scan's or a kept slot's second receive path off before anything transmits (so the
+        // other chip sleeps too); the first tick after the unkey has both back
+        {
+            let mut s = Steps::default();
+            self.mate_drop(&mut s);
+            let _ = self.path.hold_both(Hold::Kept, false, &mut s);
+            self.run(&s).await;
+        }
         // PWR-4: no Battery Save sleep from here on; decision 111: the other chip sleeps while keyed, unless a kept
         // slot (APRS mode's C) has it. The receive tick wakes what it needs after the unkey.
         let a = self.save.activity(now_ms());

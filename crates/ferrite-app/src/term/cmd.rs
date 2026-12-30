@@ -2092,7 +2092,7 @@ fn acars<S: ChannelStore>(app: &mut App, st: &S, t: &mut Toks) -> Result<Done, N
                 Some(Tok::Word(w)) => number(w).filter(|&n| n > 0).ok_or_else(|| t.say_t(USAGE))? as usize,
                 Some(_) => return Err(t.say_t(USAGE)),
             };
-            let put = crate::acars::sample::feed(live, n, app.acars_freq(), app.now / 1000);
+            let put = crate::acars::sample::feed(live, n, app.acars_freq(), app.up_s());
             Ok(Done::Said(msg!("ACARS: {} sample frames fed, {} messages", put, live.len())))
         }
         Some(Tok::Word(w)) if same(w, b"clear") => {

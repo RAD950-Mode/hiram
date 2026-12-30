@@ -26,6 +26,7 @@ and tools/flash.py.
 """
 import argparse
 import os
+import re
 import struct
 import sys
 
@@ -45,6 +46,7 @@ MARKER_PAGE = 0x800
 # firmware/memory.x links to the same limit; this check is for anything packed or flashed another way.
 FERRITE_MARK = b"Ferrite terminal"   # in every Ferrite image (the terminal's banner); not in stock, reader, restorer
 FERRITE_MAX = MARKER_OFF             # 0xED000 = 970,752 bytes = 948 KB
+VERSION_MARK = b"FERRITE-VERSION:"   # then "v0.9.20" and a NUL (ferrite_core::VERSION_MARK, ferrite#518)
 _MARKER_WORDS = (0x55563835, 0x424A3930)
 MODEL_OFF = 0x3E0
 MODEL_TAG = b"RT-950      "     # 12 bytes; the bootloader compares exactly these
@@ -183,6 +185,15 @@ def unpack(btf):
     return plain[:KEY_OFF] + plain[ENC_START:], keyblock
 
 
+def version(img):
+    """The version in an image's marker (VERSION_MARK, ferrite#518), as "v0.9.20"; None without exactly one good
+    marker (stock, and Ferrite before the marker). Console's `firmware::version` reads it the same way."""
+    if img.count(VERSION_MARK) != 1:
+        return None
+    m = re.match(rb"(v\d{1,3}\.\d{1,3}\.\d{1,3})\0", img[img.index(VERSION_MARK) + len(VERSION_MARK):][:16])
+    return m.group(1).decode() if m else None
+
+
 def describe(img):
     sp, reset = struct.unpack_from("<II", img, 0)
     tag = img[MODEL_OFF:MODEL_OFF + 12]
@@ -276,6 +287,8 @@ def main():
     p.add_argument("--key", help="16-byte key as 32 hex digits (default: all zero, i.e. not encrypted)")
     p = sub.add_parser("unpack"); p.add_argument("btf"); p.add_argument("bin")
     p = sub.add_parser("info"); p.add_argument("file")
+    p = sub.add_parser("version", help="the version in an image's marker (ferrite#518); fails without one, or with "
+                       "another than WANT"); p.add_argument("file"); p.add_argument("want", nargs="?")
     p = sub.add_parser("selftest"); p.add_argument("--stock", help="folder of stock .BTF files to round-trip")
     p = sub.add_parser("lastblock", help="what the last block of a stock file looks like in MCU flash, "
                        "decrypted or not (compare with the hwtest console: mdump <addr> 32)")
@@ -300,6 +313,12 @@ def main():
         print(describe(img))
         for e in check_image(img):
             print("  problem:", e)
+    elif a.cmd == "version":
+        data = open(a.file, "rb").read()
+        v = version(unpack(data)[0] if a.file.upper().endswith(".BTF") else data)
+        if not v or a.want and v != a.want:
+            sys.exit(f"{a.file}: version marker {v or 'missing or bad'}{', not ' + a.want if a.want else ''}")
+        print(v)
     elif a.cmd == "lastblock":
         data = open(a.btf, "rb").read()
         img, kb = unpack(data)

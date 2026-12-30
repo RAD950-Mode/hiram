@@ -162,12 +162,13 @@ impl<N: Nor, D: Data> crate::FlashStore<N, D> {
         Ok(None)
     }
 
-    /// The newest choices kept for satellite `id` (from flash).
-    fn prefs_read(&self, id: u32) -> Option<Prefs> {
+    /// The newest choices kept for satellite `id` (from flash); an error when it can't be read now, which is not
+    /// "none kept".
+    fn prefs_read(&self, id: u32) -> Result<Option<Prefs>> {
         let mut found = None;
         let mut b = [0u8; PREF_SLOT as usize];
         for i in 0..PREF_SLOTS {
-            self.f.read(pref_addr(i), &mut b).ok()?;
+            self.f.read(pref_addr(i), &mut b)?;
             if b.iter().all(|&x| x == 0xFF) {
                 break;
             }
@@ -177,7 +178,7 @@ impl<N: Nor, D: Data> crate::FlashStore<N, D> {
                 found = Some(wire::prefs_decode(&p));
             }
         }
-        found
+        Ok(found)
     }
 
     fn sat_changed(&self) {
@@ -244,7 +245,7 @@ impl<N: Nor, D: Data> crate::FlashStore<N, D> {
                 self.sats.info.set((i != Info { decl: None, stamp: 0, written: 0 }).then_some(i));
             }
             Op::SatPrefs(id, p) => {
-                if self.prefs_read(id) != Some(p) {
+                if self.prefs_read(id)? != Some(p) {
                     match self.log_free(PREF_SLOTS, PREF_SLOT, pref_addr)? {
                         Some(n) => self.f.program(pref_addr(n), &pref_slot(id, &p))?,
                         None => self.prefs_compact(id, p)?,
@@ -267,8 +268,11 @@ impl<N: Nor, D: Data> crate::FlashStore<N, D> {
         let mut keep = [None::<(u32, Prefs)>; PLACES as usize + 1];
         let mut n = 0;
         for k in 0..PLACES {
-            if let Some(s) = self.sat_read(k).filter(|s| s.id != id) {
-                if let Some(q) = self.prefs_read(s.id) {
+            // (a record or choices that can't be read stop it: rewritten without them, they would be gone)
+            let mut b = [0u8; REC];
+            self.f.read(rec_addr(k), &mut b)?;
+            if let Some(s) = rec_decode(&b).filter(|s| s.id != id) {
+                if let Some(q) = self.prefs_read(s.id)? {
                     keep[n] = Some((s.id, q));
                     n += 1;
                 }
@@ -308,12 +312,16 @@ impl<N: Nor, D: Data> crate::FlashStore<N, D> {
         }
     }
 
-    /// Data's satellite answers.
+    /// Data's satellite answers. Choices still waiting to be written count (another satellite's looked at meanwhile
+    /// takes the one kept in RAM), and a flash that can't be read now isn't remembered as "none kept".
     pub(crate) fn sat_prefs_get(&self, id: u32) -> Option<Prefs> {
+        if let Some((_, p, _)) = self.sats.pending.get().filter(|x| x.0 == id) {
+            return Some(p);
+        }
         if let Some((_, p)) = self.sats.prefs.get().filter(|x| x.0 == id) {
             return p;
         }
-        let p = self.prefs_read(id);
+        let p = self.prefs_read(id).ok()?;
         self.sats.prefs.set(Some((id, p)));
         p
     }

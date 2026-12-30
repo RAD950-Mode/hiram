@@ -91,7 +91,7 @@ fn check<E: Clone + Debug>(name: &str, base: u64, runs: u32, gen: impl Fn(&mut R
 
 mod watch {
     use super::*;
-    use ferrite_core::watch::{Cfg, Hop, Watch, APRS_FIRST_MS, HOLD_MS, LOOK_MS, REACQUIRE_MS, AFTER_TX_MS, PRIO_DWELL_MS, WATCHED_DWELL_MS, ACTIVE_DWELL_MS};
+    use ferrite_core::watch::{both_wanted, Cfg, Hop, Watch, APRS_FIRST_MS, HOLD_MS, LOOK_MS, REACQUIRE_MS, AFTER_TX_MS, PRIO_DWELL_MS, WATCHED_DWELL_MS, ACTIVE_DWELL_MS};
 
     /// The frequencies the slots are put on: chip 0 (2 m, the APRS frequency, 1.25 m) and chip 1 (70 cm, and HF,
     /// which needs the relay: WATCH-11).
@@ -169,12 +169,13 @@ mod watch {
     const C_DEAF_VOICE_MS: u32 = 2 * ACTIVE_DWELL_MS + WATCHED_DWELL_MS + REACQUIRE_MS;
 
     pub fn run(evs: &[Ev]) -> Result<(), String> {
-        run_with(evs, false)
+        run_with(evs, false, false)
     }
 
     /// `scan_too`: the priority slot's bound holds while the active slot runs a range scan as well (SCAN-21: "an
     /// APRS priority slot keeps its turns").
-    pub fn run_with(evs: &[Ev], scan_too: bool) -> Result<(), String> {
+    /// `both`: both receive paths may be held on beside the priority slot (WATCH-2.2).
+    pub fn run_with(evs: &[Ev], scan_too: bool, both: bool) -> Result<(), String> {
         let mut c = Cfg { set: 0b111, active: 0, freq: [F[0], F[3], F[2]], first: true, ..Cfg::default() };
         let (mut w, mut hop) = (Watch::new(), Hop::new());
         let mut path: Option<u8> = None;
@@ -243,7 +244,7 @@ mod watch {
             }
             for _ in 0..ticks {
                 t += 10;
-                let listened = [path == Some(0), path == Some(1)];
+                let listened = [c.both || path == Some(0), c.both || path == Some(1)];
                 let (mut sq, mut rising) = ([false; 2], [false; 2]);
                 for n in 0..2 {
                     if let (true, (Some(s), since)) = (listened[n], got[n]) {
@@ -259,10 +260,15 @@ mod watch {
                 let was = path;
                 path = hop.next(t, &out, c.active);
                 for n in 0..2u8 {
-                    if out.chip[n as usize] != got[n as usize].0 || path == Some(n) && was != Some(n) {
+                    if out.chip[n as usize] != got[n as usize].0 || !c.both && path == Some(n) && was != Some(n) {
                         got[n as usize] = (out.chip[n as usize], t);
                     }
                 }
+                let (was_both, now_both) = (c.both, both && !keyed && both_wanted(&out, c.both, scan));
+                if now_both && !was_both {
+                    got.iter_mut().for_each(|g| g.1 = t);
+                }
+                c.both = now_both;
                 let at = |m: &str| format!("event {i} ({e:?}), t {t}: {m}; cfg {c:?}, out {out:?}, path {path:?}");
                 let a = c.active;
                 // One slot never on two chips; a slot only on its band's chip.
@@ -297,11 +303,16 @@ mod watch {
                     }
                 }
                 // WATCH-3.1: the active slot's audio first.
-                if heard(a) && out.audio != Some(via(a)) {
+                // (WATCH-2.2: not while the priority slot, open before it on the other chip, has the audio)
+                let c_open = was_both && out.hold.is_some();
+                if c_open && out.audio.is_none() && path != out.hold {
+                    return Err(at("the priority slot held, the path elsewhere"));
+                }
+                if heard(a) && out.audio != Some(via(a)) && !c_open {
                     return Err(at("the active slot open and unmuted, but not heard"));
                 }
                 // The active slot never deaf past its turns while nothing else holds a chip.
-                let on_path = |s: u8| path.is_some_and(|n| out.chip[n as usize] == Some(s));
+                let on_path = |s: u8| path.is_some_and(|n| out.chip[n as usize] == Some(s)) || was_both && out.chip.contains(&Some(s));
                 if on_path(a) || out.defer & 1 << a != 0 && out.defer_to.is_some_and(on_path) {
                     heard_at = t;
                 }
@@ -377,10 +388,17 @@ fn watch_random_streams_keep_the_rules() {
 fn watch_priority_slot_keeps_its_turns_beside_a_scan() {
     use watch::Ev::*;
     let evs = [Aprs(2), Active(1), Scan(true), Wait(500)];
-    if let Err(e) = watch::run_with(&evs, true) {
+    if let Err(e) = watch::run_with(&evs, true, false) {
         panic!("{e}\n{evs:?}");
     }
-    check("watch, C beside a scan", 18, 300, watch::gen, |e| watch::run_with(e, true));
+    check("watch, C beside a scan", 18, 300, watch::gen, |e| watch::run_with(e, true, false));
+}
+
+/// WATCH-2.2: the same rules hold with both receive paths on beside the priority slot, a scan beside it too.
+#[test]
+fn watch_with_both_paths_keeps_the_rules() {
+    check("watch, both paths", 19, 5_000, watch::gen, |e| watch::run_with(e, false, true));
+    check("watch, both paths, C beside a scan", 20, 2_000, watch::gen, |e| watch::run_with(e, true, true));
 }
 
 

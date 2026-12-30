@@ -3,7 +3,7 @@
 use crate::screens::scan::*;
 use crate::screens::Cx;
 use crate::chan::ChannelStore;
-use crate::slot::{band_name, chan_label, BANDS, band_near};
+use crate::slot::band_name;
 use crate::App;
 use ferrite_ui::panel::Panel;
 use ferrite_ui::text::Buf;
@@ -18,7 +18,6 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
     }
     let s = this.slot;
     let lv = cx.live.slots[s as usize];
-    let sl = *app.slot(s);
     // The slot card: letter, SCAN and band, the state; the frequency it is on now; the channel's name.
     let (y, h) = (25, 92);
     let (state, sc) = if !lv.scanning {
@@ -59,50 +58,21 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
         w::freq(lcd, 15, 226, y + 64, lv.freq, &DIG_46, &DIG_28, TEXT, SUB, SURFACE);
     }
     // The channel it stopped on, or the S-meter text.
-    let mut name = Buf::<32>::new();
-    if sl.on_channel() {
-        if let Some(c) = channel_on(app, cx.store, sl.zone, lv.freq) {
-            chan_label(c.num, &mut name);
-            name.push(" \u{b7} ".as_bytes());
-            name.push(c.name());
-        }
-    }
+    let now = Now::of(app, s, &lv, " to ", cx.store);
     let st = if lv.squelch_open { w::s_text(lv.rssi) } else { Buf::new() };
-    if app.dirty(4, Mix::new().h(&name).h(&st).get()) {
-        w::field(lcd, 15, 170, y + 70, y + 88, y + 84, w::fit_name(name.as_bytes(), &UI_12, 170), const { &w::st(&UI_12, TEXT, SURFACE, Align::Left) });
+    if app.dirty(4, Mix::new().h(&now.chan).h(&st).get()) {
+        w::field(lcd, 15, 170, y + 70, y + 88, y + 84, w::fit_name(now.chan.as_bytes(), &UI_12, 170), const { &w::st(&UI_12, TEXT, SURFACE, Align::Left) });
         w::field(lcd, 185, 41, y + 70, y + 88, y + 84, st.as_bytes(), const { &w::st(&UI_12B, GREEN, SURFACE, Align::Right) });
     }
     // SCAN-7: target, resume, position, hits, skips.
-    let mut target = Buf::<32>::new();
-    let mut pos = Buf::<28>::new();
-    if sl.on_channel() {
-        target_text(app.radio.zones, cx.store.zone_label(sl.zone, crate::screens::zones::NO_ZONE_NAME, b"?").as_bytes(), sl.zone == crate::chan::NO_ZONE, &mut target);
-        let n = app.zlen(cx.store, sl.zone);
-        let i = (0..n).position(|i| app.zat(cx.store, sl.zone, i).is_some_and(|c| c.rx == lv.freq));
-        match i {
-            Some(i) => {
-                let _ = uwrite!(pos, "{} of {}", i + 1, n);
-            }
-            None => pos.set(b"-"),
-        }
-    } else {
-        let b = &BANDS[band_near(lv.freq)];
-        target.push(b"Band ");
-        target.push(b.name.as_bytes());
-        let _ = uwrite!(pos, "{} to {} MHz", b.lo / 100_000, b.hi / 100_000);
-    }
     let mut hits = Buf::<28>::new();
     let _ = uwrite!(hits, "{}", lv.hits);
     let mut skips = Buf::<28>::new();
     let _ = uwrite!(skips, "{}", lv.skips);
-    // SCAN-5: the zone's own rule over the radio's (0 1 2)
-    let own = if sl.on_channel() && sl.zone != crate::chan::NO_ZONE { cx.store.data().zone_cfg(sl.zone).resume } else { 0 };
-    let mut resume = Buf::<24>::new();
-    crate::screens::groups::resume_text(&mut resume, ferrite_core::scan::Resume::code_over(own, app.set.scan_resume));
     let rows: [(&[u8], &[u8]); 5] = [
-        (TARGET, target.as_bytes()),
-        (b"Resume", resume.as_bytes()),
-        (b"Position", pos.as_bytes()),
+        (TARGET, now.target.as_bytes()),
+        (b"Resume", now.resume.as_bytes()),
+        (if now.range { b"Range" } else { b"Position" }, now.pos.as_bytes()),
         (b"Hits", hits.as_bytes()),
         (b"Skips", skips.as_bytes()),
     ];
@@ -121,7 +91,7 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
         let mut sig = Buf::<4>::new();
         if hit.what != 0 {
             ago(hit.age_ms(app.now), &mut a);
-            let name = hit_chan_name(app, s, hit.what, cx.store);
+            let name = hit_chan_name(hit, cx.store);
             if name.is_empty() {
                 what.push(w::freq3(hit.what).as_bytes());
             } else {
@@ -173,5 +143,7 @@ pub(crate) fn target_room() -> i32 {
     w::kv_value_w(&w::KV_STATUS, TARGET)
 }
 
+/// The Position row holds a range's ends to the kHz ([`super::range_text`]).
+pub(crate) const RANGE_KHZ: bool = true;
 /// The hit list's help box (top, height): one line above the hint bar.
 pub(crate) const HIT_HELP: (i32, i32) = (w::HINT_Y - 38, 34);

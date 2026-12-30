@@ -62,6 +62,8 @@ pub struct Follow {
     pub search: Search,
     /// The carrier last looked at: its channel, the tone (0 none found), the looks so far, when it was last counted.
     last: Option<(Freq10, u16, u8, u32)>,
+    /// The last look ended with the carrier gone: the reading still on screen isn't looked at, only a new one.
+    gone: bool,
 }
 
 impl Follow {
@@ -69,15 +71,26 @@ impl Follow {
         self.look
     }
 
+    /// When the last look's carrier was last there: the reading on screen is as old as that.
+    pub fn there(&self) -> Option<u32> {
+        self.last.map(|l| l.3)
+    }
+
     /// The counter shows `raw` at `now`: the look to start (tune its chip), if this carrier's tone isn't known yet.
-    pub fn counted(&mut self, raw: Freq10, rssi: i16, now: u32) -> Option<Look> {
+    /// `fresh`: counted now, not a reading still on screen ([`COUNTER_SHOW_MS`]), whose carrier may be gone: such a
+    /// one doesn't put off [`Follow::quiet`], and isn't looked at after a look that found its carrier gone.
+    pub fn counted(&mut self, raw: Freq10, rssi: i16, fresh: bool, now: u32) -> Option<Look> {
+        self.gone &= !fresh;
+        if self.gone {
+            return None;
+        }
         let ch = channel(raw);
         let chip = counter_chip(raw)?;
-        let (tone, tries) = match self.last {
-            Some((f, t, n, _)) if f == ch => (t, n),
-            _ => (0, if air(ch) { TRIES } else { 0 }), // AM: no tone squelch there
+        let (tone, tries, at) = match self.last {
+            Some((f, t, n, at)) if f == ch => (t, n, if fresh { now } else { at }),
+            _ => (0, if air(ch) { TRIES } else { 0 }, now), // AM: no tone squelch there
         };
-        self.last = Some((ch, tone, tries, now));
+        self.last = Some((ch, tone, tries, at));
         if tone != 0 || tries >= TRIES {
             return None;
         }
@@ -121,9 +134,11 @@ impl Follow {
         if found == 0 && now.wrapping_sub(l.heard) < GONE_MS && now.wrapping_sub(l.from) < LOOK_MS {
             return false;
         }
+        let heard = l.heard;
+        self.gone = found == 0 && now.wrapping_sub(heard) >= GONE_MS;
         self.look = None;
         if let Some(last) = &mut self.last {
-            (last.1, last.3) = (found, now);
+            (last.1, last.3) = (found, if self.gone { heard } else { now });
         }
         true
     }
@@ -172,14 +187,14 @@ mod tests {
     #[test]
     fn a_carriers_tone_is_read_once() {
         let mut f = Follow::default();
-        let l = f.counted(F, -40, 1_000).expect("a look");
+        let l = f.counted(F, -40, true, 1_000).expect("a look");
         assert_eq!((l.chip, l.ch, l.raw), (0, 14_652_000, F));
         assert_eq!(f.tone(F), 0, "not known yet");
         assert!(f.settled(1_290));
         assert!(!f.step(true, None, 1_300) && !f.step(true, Some(1000), 1_310), "one read isn't enough");
         assert!(f.step(true, Some(1000), 1_320), "two agree");
         assert_eq!(f.tone(F), 1000);
-        assert_eq!(f.counted(F - 60, -40, 2_600), None, "the same channel");
+        assert_eq!(f.counted(F - 60, -40, true, 2_600), None, "the same channel");
         assert_eq!(f.tone(F - 60), 1000);
         assert_eq!(f.tone(44_600_625), 0, "another frequency has its own");
     }
@@ -188,7 +203,7 @@ mod tests {
     #[test]
     fn settling_reads_dont_count() {
         let mut f = Follow::default();
-        f.counted(F, -40, 1_000);
+        f.counted(F, -40, true, 1_000);
         for t in (1_010..1_000 + SETTLE_MS).step_by(10) {
             assert!(!f.settled(t) && !f.step(true, Some(915), t), "{t}");
         }
@@ -203,7 +218,7 @@ mod tests {
         let mut f = Follow::default();
         let mut now = 0;
         for n in 0..TRIES {
-            assert!(f.counted(F, -40, now).is_some(), "look {n}");
+            assert!(f.counted(F, -40, true, now).is_some(), "look {n}");
             let from = now;
             while !f.step(true, None, now) {
                 now += 10;
@@ -211,22 +226,22 @@ mod tests {
             assert_eq!(now - from, LOOK_MS);
             assert_eq!(f.tone(F), if n + 1 == TRIES { NONE } else { 0 });
         }
-        assert_eq!(f.counted(F, -40, now), None);
+        assert_eq!(f.counted(F, -40, true, now), None);
         f.quiet(now + COUNTER_SHOW_MS - 1);
         assert_eq!(f.tone(F), NONE);
         f.quiet(now + COUNTER_SHOW_MS);
-        assert!(f.counted(F, -40, now + COUNTER_SHOW_MS).is_some(), "a new carrier");
+        assert!(f.counted(F, -40, true, now + COUNTER_SHOW_MS).is_some(), "a new carrier");
     }
 
     /// TSRCH-18: unkeyed during the look, it ends early; the airband (AM) is never looked at.
     #[test]
     fn gone_or_am_ends_it() {
         let mut f = Follow::default();
-        f.counted(F, -40, 0);
+        f.counted(F, -40, true, 0);
         assert!(!f.step(true, None, 100) && !f.step(false, None, 100 + GONE_MS - 1));
         assert!(f.step(false, None, 100 + GONE_MS));
         let mut f = Follow::default();
-        assert_eq!(f.counted(12_150_030, -40, 0), None);
+        assert_eq!(f.counted(12_150_030, -40, true, 0), None);
         assert_eq!(f.tone(12_150_030), NONE);
     }
 }

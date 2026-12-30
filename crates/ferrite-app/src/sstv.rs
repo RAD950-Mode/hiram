@@ -170,8 +170,9 @@ impl App {
         // SSTV-1: a scan moving the slot would cut a picture: stopped where it is
         for s in 0..crate::SLOTS as u8 {
             if self.scan_mask & 1 << s != 0 {
-                self.out.push(RadioCmd::Scan { slot: s, on: false });
+                self.scan_off(s);
                 self.scan_mask &= !(1 << s);
+                self.send_slot(s); // the receiver back from the scan's last step (ferrite#213)
             }
         }
     }
@@ -241,6 +242,9 @@ impl App {
         self.sstv.open = false;
         self.sstv.prep = false;
         self.sstv.rx = None;
+        // SSTV-5.4: a picture still waiting to key isn't sent once its screen has gone (from home, on the slot active
+        // by then); one going out carries on (SSTV-5.6)
+        self.sstv.stop |= self.sstv.send.is_some();
         self.sstv_release();
         self.out.push(RadioCmd::Watch(self.watch_mask()));
     }
@@ -282,6 +286,9 @@ impl App {
     #[inline(never)]
     pub fn sstv_event(&mut self, ev: Event, st: &impl ChannelStore) {
         match ev {
+            // SSTV-1: on its way as the screen closed: nothing receives it, and its end would never come to let the
+            // squelch go
+            Event::Start(_) if !self.sstv_wanted() => {}
             Event::Start(vis) => {
                 let hs = headers(st);
                 let (slot, seq) = sstv::next_rx(&hs);
@@ -312,7 +319,9 @@ impl App {
                 if self.sstv.forced_vis().is_some_and(|f| f != vis) {
                     self.sstv.forced &= PICKED;
                 }
-                self.sstv.view = slot;
+                if !self.sstv_picked() {
+                    self.sstv.view = slot;
+                }
                 self.sstv.ver = self.sstv.ver.wrapping_add(1);
                 // SAT-14.5: from a satellite no SSTV screen is open to show it
                 if self.sstv.sat && !self.sstv.open {
@@ -333,6 +342,12 @@ impl App {
         }
     }
 
+    /// SSTV-5: the picture shown is the one picked to send (the Send page) or going out: one coming in doesn't take
+    /// its place.
+    fn sstv_picked(&self) -> bool {
+        self.sstv.send.is_some() || self.sstv.tx.is_some() || matches!(self.screen, crate::Screen::Sstv(s) if s.send.is_some())
+    }
+
     /// A picture's end: the whole of it, or cut short (the screen closed).
     fn sstv_end(&mut self, whole: bool, st: &impl ChannelStore) {
         self.sstv_release();
@@ -347,9 +362,11 @@ impl App {
             // picture, no toast; its slot erased again so the older pictures stay
             st.data().picture_erase(rx.slot);
             // the newest picture received shown again (the erase is queued: that slot's header may still read)
-            let mut v = [0u8; SLOTS as usize + 1];
-            let n = views(&headers(st), &mut v);
-            self.sstv.view = v[..n].iter().copied().find(|&s| (sstv::FIRST_RX..SLOTS).contains(&s) && s != rx.slot).unwrap_or(VIEW_CARD);
+            if !self.sstv_picked() {
+                let mut v = [0u8; SLOTS as usize + 1];
+                let n = views(&headers(st), &mut v);
+                self.sstv.view = v[..n].iter().copied().find(|&s| (sstv::FIRST_RX..SLOTS).contains(&s) && s != rx.slot).unwrap_or(VIEW_CARD);
+            }
             self.sstv.ver = self.sstv.ver.wrapping_add(1);
             return;
         }

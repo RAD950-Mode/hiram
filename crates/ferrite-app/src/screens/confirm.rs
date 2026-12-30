@@ -168,6 +168,7 @@ impl View for Confirm {
                 }
                 Ask::ClearSkips => {
                     store.data().request(Op::ClearSkips);
+                    crate::chanscan::unskip(app, None);
                     app.toast_t(b"Skip list", txt!("cleared"));
                     app.back();
                     if let Screen::ScanLists(s) = app.screen {

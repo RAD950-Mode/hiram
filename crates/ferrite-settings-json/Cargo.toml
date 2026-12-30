@@ -1,0 +1,21 @@
+[package]
+name = "ferrite-settings-json"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "settings.json (LINK-85): the settings record (LINK-3's what 1) described for apps that can't run Ferrite's code, found by ferrite's own menu, terminal and link code"
+
+# Built once per radio (the radio feature picks which, as everywhere): each run writes that radio's part, and a
+# `merge` puts the parts in one settings.json (`just settings-json`).
+[features]
+radio-rm08 = ["ferrite-core/radio-rm08", "ferrite-app/radio-rm08", "ferrite-ui/radio-rm08"]
+
+[dependencies]
+ferrite-core.workspace = true
+ferrite-ui.workspace = true
+ferrite-app = { workspace = true, features = ["line-cmds"] }
+
+[lints]
+workspace = true

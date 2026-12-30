@@ -240,7 +240,7 @@ const SYSTEM: [InfoRow; 7] = [
         TEXT
     }),
     ("Uptime", |Ctx { app: a, .. }, b| {
-        let m = a.now / 60_000;
+        let m = a.up_s() / 60;
         let _ = uwrite!(b, "{} h {} min", m / 60, m % 60);
         TEXT
     }),

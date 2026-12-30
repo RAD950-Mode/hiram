@@ -144,7 +144,7 @@ impl App {
     /// APRS-17.2: the card's counts, since power-on and in the last hour ([`since_boot`], [`in_hour`]), and the
     /// newest station heard since power-on; the readback's `heard=` and `hour=` too.
     pub fn heard_counts(&self, data: &dyn Data) -> (u16, u16, Option<Station>) {
-        let up_s = self.now / 1000;
+        let up_s = self.up_s();
         let (mut boot, mut hour) = (0u16, 0u16);
         // PWR-26.13: from RAM: the counts and the newest call and age need none of the stored details
         for s in (0..data.stations()).filter_map(|i| data.station_ram(i)) {
@@ -253,7 +253,7 @@ impl App {
         }
         // The large card's rows (APRS-17.2.2 – APRS-17.2.5).
         let nofix = fix.is_none();
-        let up_s = self.now / 1000;
+        let up_s = self.up_s();
         let mut rows = [Row::default(); 3];
         let mut rows_n = 0u8;
         let rows_of = if large && holder != Holder::Pager { data.stations().min(3) } else { 0 };

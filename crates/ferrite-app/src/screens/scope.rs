@@ -494,23 +494,31 @@ const MID: i32 = STRIP_BARS as i32 / 2;
 
 /// The small scope under the active slot (home, single + scope; HOME-3): bars, the centre in blue, the edges.
 pub fn strip(app: &mut App, lcd: &mut impl Panel, region: usize, y: i32, h: i32, centre: Freq10, step: u16, bars: &[u8]) {
-    // The bars change every point: each is drawn as background above and colour below, two fills that don't
-    // overlap, never blanked first (blanking the strip flickered on the radio, Oct 12, 2026). The frame, axis and
-    // labels only when the strip is first drawn or the centre moves.
-    // SCOPE-14: input waiting: the strip waits for the next pass (still dirty), so the input is handled first.
-    if lcd.input_pending() {
-        return;
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    {
+        let _ = (centre, step, bars);
+        strip_off(app, lcd, region, y, h, b"Scope off");
     }
-    let Some(clear) = app.dirty_shape(region, Mix::new().h(&bars).h(&centre).get(), true) else { return };
-    if clear {
-        // Off-screen, sent once: blanked on the panel first, the axis flickered as the strip came back after
-        // being off (DISP-25, MODE-5.2).
-        ferrite_ui::canvas::banded(lcd, 0, y, W, h + 18, BG, move |b| {
-            b.fill(X0, y + h, W - 16, 1, LINE);
-            strip_body(b, y, h, centre, step, bars);
-        });
-    } else {
-        strip_body(lcd, y, h, centre, step, bars);
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+    {
+        // The bars change every point: each is drawn as background above and colour below, two fills that don't
+        // overlap, never blanked first (blanking the strip flickered on the radio, Oct 12, 2026). The frame, axis and
+        // labels only when the strip is first drawn or the centre moves.
+        // SCOPE-14: input waiting: the strip waits for the next pass (still dirty), so the input is handled first.
+        if lcd.input_pending() {
+            return;
+        }
+        let Some(clear) = app.dirty_shape(region, Mix::new().h(&bars).h(&centre).get(), true) else { return };
+        if clear {
+            // Off-screen, sent once: blanked on the panel first, the axis flickered as the strip came back after
+            // being off (DISP-25, MODE-5.2).
+            ferrite_ui::canvas::banded(lcd, 0, y, W, h + 18, BG, move |b| {
+                b.fill(X0, y + h, W - 16, 1, LINE);
+                strip_body(b, y, h, centre, step, bars);
+            });
+        } else {
+            strip_body(lcd, y, h, centre, step, bars);
+        }
     }
 }
 

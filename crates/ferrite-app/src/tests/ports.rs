@@ -483,7 +483,7 @@ fn compression_first_come_first_served() {
     let plain: Vec<_> = got.iter().flatten().map(|g| g.1.clone()).collect();
     assert!(plain.windows(2).all(|w| w[0] == w[1]), "the same readback each time, decoded");
     // a coded request: channels written and deleted in one WRITE_MANY each
-    let base = r.st.free_num(700).unwrap();
+    let base = r.st.free_num(700, 1).unwrap();
     let mut body = std::vec![what::CHANNEL];
     for k in 0..4u16 {
         let rec = crate::link::tests::chan_rec(base + k, 43_500_000, b"ZIP");

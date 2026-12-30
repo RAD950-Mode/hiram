@@ -26,7 +26,7 @@ const STORE_WAIT_MS: u32 = 5_000;
 
 enum Tx {
     Idle,
-    Keying { at_ms: u32, send: ferrite_core::sstv::Send, slot: u8 },
+    Keying { at_ms: u32, send: ferrite_core::sstv::Send, slot: u8, refusals: u8 },
     Playing { at_ms: u32, slot: u8 },
 }
 
@@ -84,19 +84,25 @@ impl Sstv {
                     if app.sstv.stop || !transmit::sstv_key(app, slot, power) {
                         app.sstv.send = None;
                     } else {
-                        self.tx = Tx::Keying { at_ms: now_ms, send, slot };
+                        self.tx = Tx::Keying { at_ms: now_ms, send, slot, refusals: live.tx.refusals };
                     }
                 }
             }
-            Tx::Keying { at_ms, send, slot } => {
+            Tx::Keying { at_ms, send, slot, refusals } => {
                 if live.tx.keyed && live.tx.slot == slot {
                     SSTV_DONE.reset(); // an earlier picture's late end isn't this one's
                     SSTV_TX.signal(send);
                     app.sstv.send = None;
                     app.sstv_sending(&send);
                     self.tx = Tx::Playing { at_ms: now_ms, slot };
+                } else if let Some(why) = transmit::data_refused(&live.tx, refusals) {
+                    // TX-50, TX-35.5: the Radio task refused it (duty limit, calibration ...): said at once, as a beacon's
+                    transmit::data_unkey(app, slot);
+                    transmit::not_sent(app, b"SSTV", transmit::short(why).as_bytes());
+                    app.sstv.send = None;
+                    self.tx = Tx::Idle;
                 } else if app.sstv.stop || now_ms.wrapping_sub(at_ms) > KEY_WAIT_MS {
-                    transmit::data_unkey(app, slot); // refused by the Radio task (its toast says why)
+                    transmit::data_unkey(app, slot); // stopped, or no answer from the Radio task
                     app.sstv.send = None;
                     self.tx = Tx::Idle;
                 }

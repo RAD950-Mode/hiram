@@ -5,7 +5,7 @@
 //! With the power manager (GPS-26) the module sleeps between fixes, so the last fix is kept with its age and is
 //! the position for [`RECENT_MS`] (GPS-25); [`demand`] says who needs the module awake.
 
-use crate::data::{Data, Fix, Pos, Sat};
+use crate::data::{Data, Fix, Pos, Sat, Waypoint};
 use crate::settings::TIME_ZONES;
 use core::cell::Cell;
 use ferrite_core::gpspower::GpsDemand;
@@ -234,6 +234,25 @@ impl Default for GpsData {
     }
 }
 
+/// A time `at_ms` 24.8 days ago or more: where it moves to, `unix` (UTC then, 0 not known) moved with it.
+fn aged(unix: &mut u32, at_ms: u32, now_ms: u32) -> Option<u32> {
+    const BY_S: u32 = 2_000_000; // 23 days
+    if now_ms.wrapping_sub(at_ms) < 1 << 31 {
+        return None;
+    }
+    if *unix != 0 {
+        *unix = unix.wrapping_add(BY_S);
+    }
+    Some(at_ms.wrapping_add(BY_S * 1000))
+}
+
+/// The clock's owner's (GPS-23): UTC `clock.0` at `clock.1` (ms), read at `now`: the same clock with its start moved up to
+/// now by whole seconds. Kept so, it goes on past the millisecond clock's 49.7 days; a clock set by hand went back that far.
+pub fn clock_now(clock: (u32, u32), now: u32) -> (u32, u32) {
+    let s = now.wrapping_sub(clock.1) / 1000;
+    (clock.0.wrapping_add(s), clock.1.wrapping_add(s * 1000))
+}
+
 impl GpsData {
     pub const fn new() -> Self {
         GpsData {
@@ -309,6 +328,20 @@ impl GpsData {
     pub fn tick(&self, now_ms: u32) {
         let was = self.current();
         self.now.set(now_ms);
+        // A report 24.8 days old moves on, its time with it: once the millisecond clock came round to it (49.7 days) it
+        // was a fresh fix again, and the clock went back to it. A phone's position is let go once it is stale.
+        let mut f = self.fix.get();
+        if let Some(at) = aged(&mut f.unix, f.at_ms, now_ms) {
+            self.fix.set(GpsFix { at_ms: at, ..f });
+        }
+        if let Some(mut f) = self.good.get() {
+            if let Some(at) = aged(&mut f.unix, f.at_ms, now_ms) {
+                self.good.set(Some(GpsFix { at_ms: at, ..f }));
+            }
+        }
+        if self.phone.get().is_some_and(|(_, at)| (PHONE_FRESH_MS..1 << 31).contains(&now_ms.wrapping_sub(at))) {
+            self.phone.set(None);
+        }
         if self.current() != was {
             self.bump();
         }
@@ -419,19 +452,19 @@ pub fn metres(a: Pos, b: Pos) -> u32 {
 }
 
 /// The arrival alarm (GPS-12): fires once when a current fix comes within `radius_m` of the waypoint being
-/// gone to, and is armed again by a new target or by leaving twice the radius.
+/// gone to, and is armed again by a new target or by leaving twice the radius. It keeps the waypoint itself, not its
+/// place in the list: the list is newest first, so one marked on the way moves every other down.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Arrival {
-    target: Option<(u16, Pos)>,
+    target: Option<Waypoint>,
     fired: bool,
 }
 
 impl Arrival {
-    /// The waypoint being gone to (its index and position); None stops watching.
-    pub fn target(&mut self, t: Option<(u16, Pos)>) {
-        if t.map(|t| t.0) != self.target.map(|t| t.0) {
-            *self = Arrival { target: t, fired: false };
-        }
+    /// The waypoint being gone to; None stops watching. Another position is a new target.
+    pub fn target(&mut self, t: Option<Waypoint>) {
+        self.fired &= t.map(|t| t.pos) == self.target.map(|t| t.pos);
+        self.target = t;
     }
 
     /// Watching a waypoint: the module stays awake (GPS-28) while the radius is on.
@@ -439,16 +472,16 @@ impl Arrival {
         self.target.is_some() && radius_m > 0
     }
 
-    /// A new position: Some(waypoint index, metres) when the alarm fires.
-    pub fn check(&mut self, here: Pos, radius_m: u32) -> Option<(u16, u32)> {
-        let (i, at) = self.target?;
+    /// A new position: Some(waypoint, metres) when the alarm fires.
+    pub fn check(&mut self, here: Pos, radius_m: u32) -> Option<(Waypoint, u32)> {
+        let w = self.target?;
         if radius_m == 0 {
             return None;
         }
-        let d = metres(here, at);
+        let d = metres(here, w.pos);
         if !self.fired && d <= radius_m {
             self.fired = true;
-            return Some((i, d));
+            return Some((w, d));
         }
         if self.fired && d > radius_m * 2 {
             self.fired = false;
@@ -511,6 +544,10 @@ impl Data for GpsData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn place(pos: Pos) -> Waypoint {
+        Waypoint { name: ferrite_ui::text::Buf::from(b"Camp"), pos, src: crate::data::WpSrc::Grid }
+    }
 
     fn fix_at(at_ms: u32) -> GpsFix {
         GpsFix { on: true, fix: 3, used: 9, view: 15, lat: 454_215_833, lon: -756_976_667, alt_dm: 712, speed_kn10: 126, course10: 873, hdop10: 9, unix: 1_791_383_530, at_ms }
@@ -679,12 +716,12 @@ mod tests {
         let wp = Pos { lat: 454_215_833, lon: -756_976_667 };
         let mut a = Arrival::default();
         assert_eq!(a.check(wp, 100), None, "no target");
-        a.target(Some((3, wp)));
+        a.target(Some(place(wp)));
         let far = Pos { lat: wp.lat + 50_000, lon: wp.lon }; // about 556 m north
         assert_eq!(a.check(far, 100), None);
         let near = Pos { lat: wp.lat + 5_000, lon: wp.lon }; // about 56 m
-        let (i, d) = a.check(near, 100).unwrap();
-        assert_eq!(i, 3);
+        let (w, d) = a.check(near, 100).unwrap();
+        assert_eq!(w.pos, wp);
         assert!((50..=62).contains(&d), "{d}");
         assert_eq!(a.check(near, 100), None, "once");
         assert_eq!(a.check(far, 100), None); // beyond twice the radius: armed again
@@ -700,9 +737,9 @@ mod tests {
     fn arrival_across_the_date_line() {
         let wp = Pos { lat: -168_000_000, lon: 1_799_999_000 };
         let mut a = Arrival::default();
-        a.target(Some((3, wp)));
-        let (i, d) = a.check(Pos { lat: -168_000_000, lon: -1_799_999_000 }, 50).expect("within 50 m");
-        assert_eq!(i, 3);
+        a.target(Some(place(wp)));
+        let (w, d) = a.check(Pos { lat: -168_000_000, lon: -1_799_999_000 }, 50).expect("within 50 m");
+        assert_eq!(w.pos, wp);
         assert!((19..=23).contains(&d), "{d}");
     }
 
@@ -839,7 +876,7 @@ mod tests {
         assert!(needs(&app, true, false).alarm, "the arrival alarm armed (Arrival::armed)");
         let mut a = Arrival::default();
         assert!(!a.armed(100), "no waypoint being gone to: a stored waypoint alone is not a need");
-        a.target(Some((0, Pos { lat: 0, lon: 0 })));
+        a.target(Some(place(Pos { lat: 0, lon: 0 })));
         assert!(a.armed(100));
     }
 
@@ -1063,7 +1100,7 @@ mod tests {
     fn arrival_armed() {
         let mut a = Arrival::default();
         assert!(!a.armed(100));
-        a.target(Some((3, Pos { lat: 0, lon: 0 })));
+        a.target(Some(place(Pos { lat: 0, lon: 0 })));
         assert!(a.armed(100));
         assert!(!a.armed(0), "the alarm off");
         assert_eq!(a.check(Pos { lat: 0, lon: 0 }, 0), None, "no radius: never fires");

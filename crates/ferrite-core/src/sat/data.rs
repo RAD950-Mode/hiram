@@ -135,6 +135,12 @@ pub struct Live<S: SatSource> {
     no_clock: bool,
     open: bool,
     alarm: Option<Pass>,
+    /// The alarm's satellite by catalogue number (a list written again moves its place), the source's version its
+    /// place was found in, and whether that list has it (without it the alarm waits: Console clears the list before
+    /// it writes the satellites again).
+    alarm_id: u32,
+    alarm_ver: u32,
+    alarm_held: bool,
     /// The plan is finding the alarm's pass again, not the list.
     refining: bool,
     /// SAT-6: the minimum elevation the list was asked for (the plan's while it predicts the list).
@@ -147,7 +153,7 @@ const JUMP_S: u32 = 60;
 
 impl<S: SatSource> Live<S> {
     pub fn new(src: S) -> Self {
-        Live { src, plan: Plan::new(), track: Cell::new(None), obs: None, expect: None, version: 1, no_clock: true, open: false, alarm: None, refining: false, min_el: 0 }
+        Live { src, plan: Plan::new(), track: Cell::new(None), obs: None, expect: None, version: 1, no_clock: true, open: false, alarm: None, alarm_id: 0, alarm_ver: 0, alarm_held: false, refining: false, min_el: 0 }
     }
 
     /// The prediction's own counters (propagations, satellites done): for the speed check.
@@ -164,9 +170,32 @@ impl<S: SatSource> Live<S> {
         Some(t)
     }
 
+    /// SAT-12: the alarm's satellite found again after the list changed, wherever it is now.
+    #[inline(never)]
+    fn place_alarm(&mut self) {
+        let v = self.src.version();
+        let Some(a) = self.alarm.as_mut().filter(|_| v != self.alarm_ver) else { return };
+        let mut unread = false;
+        let id = self.alarm_id;
+        let k = (0..self.src.count()).find(|&i| match self.src.get(i) {
+            Some(s) => s.id == id,
+            None => {
+                unread = true; // the flash is busy: looked for again on the next tick
+                false
+            }
+        });
+        self.alarm_held = k.is_some();
+        if let Some(k) = k {
+            a.sat = k;
+        }
+        if self.alarm_held || !unread {
+            self.alarm_ver = v;
+        }
+    }
+
     /// The alarm's pass from the passes found: the same satellite's nearest rise within half an hour.
     fn follow_alarm(&mut self) {
-        if let Some(a) = self.alarm {
+        if let Some(a) = self.alarm.filter(|_| self.alarm_held) {
             if let Some(p) = self.plan.list().iter().filter(|p| p.sat == a.sat && p.aos.abs_diff(a.aos) < 1_800).min_by_key(|p| p.aos.abs_diff(a.aos)) {
                 self.alarm = Some(*p);
             }
@@ -229,6 +258,7 @@ impl<S: SatSource> SatData for Live<S> {
         if self.alarm.is_some_and(|a| now >= a.los()) {
             self.alarm = None; // SAT-20: gone when the pass ends
         }
+        self.place_alarm();
         let opened = open && !self.open;
         if !open && self.open {
             self.plan.n = 0; // closed: the list goes (SAT-6)
@@ -242,7 +272,7 @@ impl<S: SatSource> SatData for Live<S> {
             self.plan.min_el = self.min_el;
             self.version = self.version.wrapping_add(1);
         } else if !open && (moved || jumped || changed) {
-            if let Some(a) = self.alarm {
+            if let Some(a) = self.alarm.filter(|_| self.alarm_held) {
                 self.plan.restart(a.aos.saturating_sub(1_800).max(now), self.src.version(), self.obs);
                 (self.plan.span, self.plan.only, self.refining) = (3_600, Some(a.sat), true);
             }
@@ -267,10 +297,13 @@ impl<S: SatSource> SatData for Live<S> {
         }
     }
     fn alarm(&self) -> Option<Pass> {
-        self.alarm
+        self.alarm.filter(|_| self.alarm_held)
     }
     fn set_alarm(&mut self, p: Option<Pass>) {
         self.alarm = p;
+        self.alarm_held = p.is_some();
+        self.alarm_ver = self.src.version();
+        self.alarm_id = p.and_then(|p| self.src.get(p.sat)).map_or(0, |s| s.id);
     }
     fn progress(&self) -> Option<(u8, u8)> {
         (self.state() == State::Busy && !self.refining).then(|| self.plan.progress())

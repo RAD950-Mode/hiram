@@ -12,6 +12,12 @@ SECTIONS
   {
     KEEP(*(.model_tag));
   } > FLASH
+  /* The version marker (ferrite_core::VERSION_MARK, ferrite#518), in the padding before the bootloader's tag. Not
+   * right after the first tag: the updater sends the 32 bytes from 0x3E0 as the model. */
+  .version_mark ORIGIN(FLASH) + 0x7C0 :
+  {
+    KEEP(*(.version_mark));
+  } > FLASH
   .model_tag_boot ORIGIN(FLASH) + 0x7E0 :
   {
     KEEP(*(.model_tag_boot));

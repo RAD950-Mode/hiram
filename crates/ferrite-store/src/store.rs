@@ -27,7 +27,7 @@ use crate::settings::{self, FlashSource, MAX_PAYLOAD, SAVE_LEN};
 use crate::{block, scratch, Crc32, Nor, NorError, Result, SECTOR};
 use ferrite_app::aprs::AprsCfg;
 use core::cell::{Cell, RefCell};
-use ferrite_app::chan::{ChanWrite, Channel, ChannelStore, Name, ZoneId, MAX_CHANNELS, NO_ZONE};
+use ferrite_app::chan::{free_nums, ChanWrite, Channel, ChannelStore, Name, ZoneId, MAX_CHANNELS, NO_ZONE};
 use ferrite_app::data::*;
 use ferrite_app::persist::{Persist, Sink, Source};
 use ferrite_app::settings::Settings;
@@ -194,7 +194,7 @@ pub struct FlashStore<N: Nor, D: Data> {
     pub(crate) counts_at: Cell<Option<u32>>,
     counts_queued: Cell<bool>,
     pub(crate) at_all: Cell<At>,
-    pub(crate) at_zone: Cell<At>,
+    pub(crate) at_zone: [Cell<At>; crate::members::CURSORS],
     /// Moves on with every channel record written ([`ChannelStore::chan_version`]: Local and a running channel
     /// scan look again), not with the logs' records.
     pub(crate) cver: Cell<u32>,
@@ -303,7 +303,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
                 counts_at: Cell::new(None),
                 counts_queued: Cell::new(false),
                 at_all: Cell::new(At::NONE),
-                at_zone: Cell::new(At::NONE),
+                at_zone: [const { Cell::new(At::NONE) }; crate::members::CURSORS],
                 cver: Cell::new(0),
                 recent: ferrite_app::chan::RecentList::new(),
                 ver: Cell::new(0),
@@ -933,6 +933,16 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         j
     }
 
+    /// The queued jobs of a kind.
+    fn waiting(&self, kind: fn(&Job) -> bool) -> u16 {
+        self.jobs.borrow().iter().flatten().filter(|j| kind(j)).count() as u16
+    }
+
+    /// GPS-10: room for one more waypoint, after the ones queued (they were all accepted, and the last ones lost).
+    fn wp_room(&self) -> bool {
+        self.wps.len() + self.waiting(|j| matches!(j, Job::Waypoint(_))) < logs::WP_MAX
+    }
+
     /// CHAN-38: the queue has no room: a write refused now is tried again on the next pass, never dropped.
     pub fn queue_full(&self) -> bool {
         self.queued.get() as usize == QUEUE
@@ -1183,7 +1193,13 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
     /// Call often (every UI loop): saves the settings and slots once they have stayed unchanged for
     /// [`SAVE_DELAY_MS`] since their last change. Returns true when it wrote (or queued the write).
     pub fn autosave(&self, now: u32, app: &App) -> bool {
-        self.now_ms.set(now);
+        let was = self.now_ms.replace(now);
+        if now < was && now.wrapping_sub(was) < 1 << 31 {
+            // the millisecond clock came round (49.7 days): the store's own goes on from where it was
+            for c in [&self.time0, &self.boot0] {
+                c.set(c.get().wrapping_add(u32::MAX / 1000));
+            }
+        }
         // CHAN-36: zone counts written once channel writes have been quiet for the save delay
         if self.counts_at.get().is_some_and(|t| now.wrapping_sub(t) >= SAVE_DELAY_MS) && !self.has_jobs() && !self.running.get() {
             self.queue_counts();
@@ -1704,7 +1720,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         self.loose.set(0);
         self.counts.clear();
         self.at_all.set(At::NONE);
-        self.at_zone.set(At::NONE);
+        self.at_zone.iter().for_each(|c| c.set(At::NONE));
         for l in self.lists.borrow_mut().iter_mut() {
             *l = Members::empty(l.zone);
         }
@@ -1835,12 +1851,27 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
     /// CHAN-12: the zone's channels go to no zone (they stay in All); the last zone's record goes, an earlier
     /// one stays as an empty zone (zone numbers don't move).
     fn delete_zone(&self, z: ZoneId) -> Result {
-        for num in 0..MAX_CHANNELS {
-            let Some(b) = self.member(z, num) else { continue };
-            if let Some(mut c) = ch_decode(num, &b) {
-                c.zone = NO_ZONE;
-                self.write_ch(num, &ch_encode(&c, &b))?;
+        // a sector's channels in one rewrite: a full zone was 256 of them, 512 erases and about half a minute
+        for k in 0..CH_SECTORS as u16 {
+            let (first, sector) = (k * CH_PER_SECTOR as u16, CHANNELS.start + k as u32 * SECTOR);
+            let nums = first..(first + CH_PER_SECTOR as u16).min(MAX_CHANNELS);
+            let theirs = nums.clone().filter(|&n| self.member(z, n).is_some()).fold(0u64, |m, n| m | 1 << (n - first));
+            if theirs == 0 {
+                continue;
             }
+            // (records are 64 bytes, so none crosses a rewrite's 256-byte piece)
+            scratch::rewrite(&self.f, sector, &|off, piece| {
+                for (r, rec) in piece.as_chunks_mut::<CH_LEN>().0.iter_mut().enumerate() {
+                    let i = off / CH_LEN as u32 + r as u32;
+                    if theirs & 1 << i != 0 {
+                        if let Some(mut c) = ch_decode(first + i as u16, rec) {
+                            c.zone = NO_ZONE;
+                            *rec = ch_encode(&c, rec);
+                        }
+                    }
+                }
+            })?;
+            nums.filter(|n| theirs & 1 << (n - first) != 0).for_each(|n| self.note(n, z, NO_ZONE));
         }
         if z + 1 == self.zones.get() {
             self.clear(zone_addr(z), ZONE_LEN as u32)?;
@@ -1853,7 +1884,9 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
 
     /// A zone record written with its channel count as it is now (CHAN-36).
     fn write_zone(&self, z: ZoneId, name: &[u8], cfg: &ZoneCfg) -> Result {
-        self.put_rec(zone_addr(z), &zone_encode(name, cfg, self.counts.get(z)))
+        self.put_rec(zone_addr(z), &zone_encode(name, cfg, self.counts.get(z)))?;
+        self.cver.set(self.cver.get().wrapping_add(1)); // its priority channels and resume rule: a scan running takes them
+        Ok(())
     }
 
     fn new_zone(&self, name: &[u8], cfg: &ZoneCfg) -> Result {
@@ -2153,7 +2186,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
 
     /// A waypoint (the simulator's sample; the link's `WAYPOINT` later, GPS-13).
     pub fn add_waypoint(&self, w: &Waypoint) -> bool {
-        self.ok() && self.wps.len() < logs::WP_MAX && self.submit(Job::Waypoint(*w))
+        self.ok() && self.wp_room() && self.submit(Job::Waypoint(*w))
     }
 
     /// Our message to `peer` with `text` moved on (the APRS task: tried again, acked, failed).
@@ -2368,7 +2401,7 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
             }
             // GPS-10: at a fix, never at the fixed position standing in for one (GPS-3).
             Op::MarkHere => match self.extra.fix().filter(|f| f.age_s != ferrite_app::gpsdata::FIXED_AGE) {
-                Some(f) if self.wps.len() < logs::WP_MAX => {
+                Some(f) if self.wp_room() => {
                     let mut name = Buf::<16>::from(b"Marked ");
                     let n = self.wps.len() + 1;
                     for d in [n / 1000, n / 100 % 10, n / 10 % 10, n % 10].into_iter().skip_while(|&d| d == 0) {
@@ -2379,12 +2412,12 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
                 _ => false,
             },
             Op::SaveStation(i) => match self.extra.station(i) {
-                Some(Station { call, pos: Some(pos), .. }) if self.wps.len() < logs::WP_MAX => {
+                Some(Station { call, pos: Some(pos), .. }) if self.wp_room() => {
                     self.submit(Job::Waypoint(Waypoint { name: Buf::from(call.as_bytes()), pos, src: WpSrc::Aprs }))
                 }
                 _ => false,
             },
-            Op::AddWaypoint(pos, name) => self.wps.len() < logs::WP_MAX && self.submit(Job::Waypoint(Waypoint { name, pos, src: WpSrc::Grid })),
+            Op::AddWaypoint(pos, name) => self.wp_room() && self.submit(Job::Waypoint(Waypoint { name, pos, src: WpSrc::Grid })),
             Op::DeleteWaypoint(i) => match self.wps.get(&self.f, i) {
                 Some(w) => self.submit(Job::DeleteWaypoint(w)),
                 None => false,
@@ -2393,10 +2426,10 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
             Op::PutWaypoint(i, w) => match self.wps.get(&self.f, i) {
                 Some(old) if old == w => true,
                 Some(old) => self.submit(Job::SetWaypoint(old, w)),
-                None => self.wps.len() < logs::WP_MAX && self.submit(Job::Waypoint(w)),
+                None => self.wp_room() && self.submit(Job::Waypoint(w)),
             },
             // APRS-37: a new callsign needs room; a saved one is renamed.
-            Op::SaveContact(c) => (!self.contacts.0.full() || self.contacts.find(&self.f, c.call.as_bytes()).is_ok()) && self.submit(Job::Contact(c)),
+            Op::SaveContact(c) => (self.contacts.0.len() + self.waiting(|j| matches!(j, Job::Contact(_))) < logs::CONTACT_MAX || self.contacts.find(&self.f, c.call.as_bytes()).is_ok()) && self.submit(Job::Contact(c)),
             Op::DeleteContact(c) => self.contacts.find(&self.f, c.as_bytes()).is_ok() && self.submit(Job::DeleteContact(c)),
             _ => return None,
         })
@@ -2646,12 +2679,22 @@ impl<N: Nor, D: Data> ChannelStore for FlashStore<N, D> {
         Some((c, self.rank(zkey(c.zone), num)))
     }
 
-    fn free_num(&self, from: u16) -> Option<u16> {
-        (0..MAX_CHANNELS).map(|k| (from + k) % MAX_CHANNELS).find(|&n| self.key_of(n) == FREE)
+    fn free_num(&self, from: u16, d: i32) -> Option<u16> {
+        if self.count.get() >= MAX_CHANNELS {
+            return None; // none to look for: 8000 reads on a full radio
+        }
+        // an erased record first (one short read each), then a damaged one
+        free_nums(from, d).find(|&n| self.peek_empty(n)).or_else(|| free_nums(from, d).find(|&n| self.key_of(n) == FREE))
     }
 
     fn zone_of(&self, n: u16) -> Option<ZoneId> {
         Some(self.key_of(n)).filter(|&z| z != FREE)
+    }
+
+    fn held8(&self, from: u16) -> u8 {
+        let mut bits = 0;
+        self.each_ch(from.min(MAX_CHANNELS), from.saturating_add(8).min(MAX_CHANNELS), &mut |n, b| bits |= (ch_valid(b) as u8) << (n - from));
+        bits
     }
 
     fn get(&self, num: u16) -> Option<Channel> {

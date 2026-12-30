@@ -341,14 +341,14 @@ impl crate::App {
     /// radio listens on.
     pub fn acars_heard(&self, st: &impl crate::chan::ChannelStore, bytes: &[u8]) {
         if let Some(live) = st.data().acars() {
-            let _ = live.frame(bytes, self.acars_freq(), self.now / 1000);
+            let _ = live.frame(bytes, self.acars_freq(), self.up_s());
         }
     }
 
     /// ACARS-2.4: time passes for the messages waiting for their next block.
     pub fn acars_tick(&self, st: &impl crate::chan::ChannelStore) {
         if let Some(live) = st.data().acars() {
-            live.tick(self.now / 1000);
+            live.tick(self.up_s());
         }
     }
 }

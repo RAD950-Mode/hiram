@@ -87,6 +87,9 @@ impl App {
                 self.send_slot(i as u8);
             }
         }
+        if self.aprs_c() {
+            self.send_slot(crate::aprs::APRS_SLOT); // C held on the region's APRS frequency goes to the new one's
+        }
     }
 
     /// "Go" (INBOX-10, MENU-26): the active slot to a VFO on that frequency, then home.

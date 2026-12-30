@@ -330,6 +330,8 @@ pub(crate) fn tap(b: &mut Buf<16>, max: usize, mode: u8, d: u8, last: u8, at: u3
         b.push(&[c]);
     } else if b.len() < max {
         b.push(&keys[..1]);
+    } else {
+        return (0, now); // full: refused, so the key again must not change the last character (KEY-12)
     }
     (d + 1, now)
 }

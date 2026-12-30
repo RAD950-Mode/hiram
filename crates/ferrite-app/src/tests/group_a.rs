@@ -53,12 +53,13 @@ fn start_up_sends_every_slot_whole() {
     }
     assert!(v.contains(&RadioCmd::MicGain(8, 9)), "VOX-15, VOX-15.4: the default mic gains");
     assert!(v.contains(&RadioCmd::TxTimeout(120)), "TX-30: the default timeout");
-    // Eleven radio-wide (the SI4732's settings, BCR-32, twice: the region's start-up and the settings'; with the beep volume, the mic gain, the timeout, VOX and the audio filters: SND-3, VOX-15, TX-30.1, VOX-13, SND-15), the
+    // Twelve radio-wide (Dual scan, SCAN-30, and the SI4732's settings, BCR-32, twice: the region's start-up and the settings'; with the beep volume, the mic gain, the timeout, VOX and the audio filters: SND-3, VOX-15, TX-30.1, VOX-13, SND-15), the
     // tones' four (TxTones, the callsign's two chunks, DTMF timing), the talk permit's volume and six steps (TONE-21.5, TONE-21); per slot: tune, ten parameters (split
     // included), end tone, tail and receive-only (CHAN-4, TX audit F11).
     assert!(v.iter().any(|c| matches!(c, RadioCmd::SiOpts(_))), "BCR-32: the SI4732's receive settings");
     assert!(v.contains(&RadioCmd::AudioFilters(ferrite_core::msg::AudioFilters::STOCK)), "SND-15: every filter on");
-    assert_eq!(v.len(), 17 + ferrite_core::permit::SLOTS + 3 * 14);
+    assert!(v.contains(&RadioCmd::DualScan(false)), "SCAN-30: off by default");
+    assert_eq!(v.len(), 18 + ferrite_core::permit::SLOTS + 3 * 14);
     // Stepping through channels faster than the commands drain: the slot goes out once, as it is now.
     let mut t = T::new();
     t.tap(Key::VfoMem);

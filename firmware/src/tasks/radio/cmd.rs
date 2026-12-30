@@ -209,20 +209,31 @@ impl Radio {
                 speaker(false);
                 log(b"shutdown: chips off at ms ", now_ms() as u32);
             }
+            #[cfg(not(feature = "flavour-hiram"))]
             RadioCmd::Counter(on) => self.counter(on).await,
+            #[cfg(feature = "flavour-hiram")]
+            RadioCmd::Counter(_) => {}
             RadioCmd::Beep { hz, ms } => self.beep(hz, ms).await,
             RadioCmd::PermitPreview => {
                 self.permit_play(false, || false).await;
             }
             RadioCmd::Chime { sound, level } => self.chime(sound, level).await,
             RadioCmd::BootSound { at } => self.boot_sound(at).await,
+            #[cfg(not(feature = "flavour-hiram"))]
             RadioCmd::Sweep { centre, step, on } => {
                 self.sweep_hold.clear();
                 self.scope(centre, step, on).await
             }
+            #[cfg(feature = "flavour-hiram")]
+            RadioCmd::Sweep { .. } => {}
+            #[cfg(not(feature = "flavour-hiram"))]
             RadioCmd::ScopeListen { freq, mode } => self.scope_listen(freq, mode).await,
-            #[cfg(feature = "tx")]
+            #[cfg(feature = "flavour-hiram")]
+            RadioCmd::ScopeListen { .. } => {}
+            #[cfg(all(feature = "tx", not(feature = "flavour-hiram")))]
             RadioCmd::Crossband(c) => self.crossband(c).await,
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+            RadioCmd::Crossband(_) => {}
             RadioCmd::SatRx(f) => self.sat_rx(f).await,
             #[cfg(not(feature = "flavour-hiram"))]
             RadioCmd::AcarsRx(f) => self.acars_rx(f).await,
@@ -242,10 +253,12 @@ impl Radio {
             #[cfg(feature = "tx")]
             RadioCmd::Transmit { slot, on } => {
                 // XB-14: local PTT interrupts a pass (unkeyed first) and holds the repeater until it's released.
+                #[cfg(not(feature = "flavour-hiram"))]
                 if on {
                     self.xb_hold(true).await;
                 }
                 self.transmit(slot, on, None).await;
+                #[cfg(not(feature = "flavour-hiram"))]
                 if !on {
                     self.xb_hold(false).await;
                 }
@@ -254,6 +267,7 @@ impl Radio {
             RadioCmd::TxCut { .. } => {
                 // LINK-20, TX-47: a remote key-up lost: unkeyed as a cut, the carrier dropped at once.
                 self.transmit_cut().await;
+                #[cfg(not(feature = "flavour-hiram"))]
                 self.xb_hold(false).await;
             }
             #[cfg(feature = "tx")]
@@ -282,12 +296,16 @@ impl Radio {
                 (sl.scanning, sl.held, sl.hits, sl.skips) = (true, false, 0, 0);
                 log(b"scan start (channels) slot ", slot as u32);
             }
-            RadioCmd::ScanSet { .. }
+            RadioCmd::DualScan(_)
+            | RadioCmd::ScanSet { .. }
             | RadioCmd::ScanPrio { .. }
+            | RadioCmd::ScanSkipAt { .. }
+            | RadioCmd::ScanHeldAt { .. }
             | RadioCmd::ScanResume { .. }
             | RadioCmd::ScanEntry { .. }
             | RadioCmd::ScanEntryLook { .. }
-            | RadioCmd::ScanEntryTx { .. } => {}
+            | RadioCmd::ScanEntryTx { .. }
+            | RadioCmd::ScanEntryTxTone { .. } => {}
             RadioCmd::SlotParam { slot, param, value } => self.param(slot, param, value),
             RadioCmd::Watch(m) => self.watch_set = m,
             RadioCmd::Awake(m) => self.keep = m,
@@ -303,9 +321,11 @@ impl Radio {
             RadioCmd::PauseWatch(secs) => self.watcher.pause(now, secs, 1 << (self.live.tx.slot as usize % SLOTS)),
             RadioCmd::Scan { slot, on } => self.scan(slot, on),
             RadioCmd::ScanRangeSet { slot, what, f } => self.scan_range_set(slot, what, f),
-            RadioCmd::ScanSkip { slot } => {
+            RadioCmd::ScanSkip { slot, hits } => {
                 let i = slot as usize % SLOTS;
-                let o = if self.chans.is_on(i) {
+                let o = if self.scans[i].hits != hits {
+                    scan::Out::default() // meant for the call before
+                } else if self.chans.is_on(i) {
                     self.chans.skip_once(i, &mut self.scans[i], now)
                 } else {
                     let r = Range { skipped: if self.preset_slot as usize == i { &self.preset_skips[..self.preset_n as usize] } else { &[] }, ..self.ranges[i] };
@@ -408,12 +428,18 @@ impl Radio {
                 }
             }
             RadioCmd::Lease => {} // MODE-3: renewed above (`Lease::note`)
+            #[cfg(not(feature = "flavour-hiram"))]
             RadioCmd::Same(on) => self.same_on = on,
+            #[cfg(feature = "flavour-hiram")]
+            RadioCmd::Same(_) => {}
             #[cfg(not(feature = "flavour-hiram"))]
             RadioCmd::Pager(baud) => self.pager.baud = baud, // DEC-23
             #[cfg(feature = "flavour-hiram")]
             RadioCmd::Pager(_) => {} // POCSAG pager stripped on Hiram
+            #[cfg(not(feature = "flavour-hiram"))]
             RadioCmd::DtmfRx(on) => self.dtmf_on = on,
+            #[cfg(feature = "flavour-hiram")]
+            RadioCmd::DtmfRx(_) => {}
             RadioCmd::CwRx(on) => self.cw_on = on,
             RadioCmd::PermitVol(v) => self.permit_vol = v.clamp(ferrite_core::permit::VOL_MIN, ferrite_core::permit::VOL_MAX),
             RadioCmd::PermitStep { i, hz, ms } => {
@@ -455,8 +481,12 @@ impl Radio {
             | RadioCmd::DtmfSend { .. } => {}
             // Not on the radio yet, each waiting on something named in the manual's Status lines: band scope,
             // tone search, crossband (chapters 21, 22, 19): their own exclusive modes, after 2d.
+            #[cfg(not(feature = "flavour-hiram"))]
             RadioCmd::ScopeCfg { bars, dwell, strip } => self.scope_cfg = (bars, dwell, strip),
+            #[cfg(feature = "flavour-hiram")]
+            RadioCmd::ScopeCfg { .. } => {}
             // SCOPE-14: the pass starts again from its first point once the hold is over.
+            #[cfg(not(feature = "flavour-hiram"))]
             RadioCmd::SweepHold => {
                 let now = now_ms() as u32;
                 if let Some(sc) = self.scope.as_mut().filter(|sc| sc.listen == 0) {
@@ -466,6 +496,8 @@ impl Radio {
                     }
                 }
             }
+            #[cfg(feature = "flavour-hiram")]
+            RadioCmd::SweepHold => {}
             // Tone search: its own exclusive mode (TSRCH-3); until Oct 15, 2026 this dropped it.
             RadioCmd::ToneSearch { slot, on } => self.tone_search(slot, on),
             // XB-2: no transmit in this build; the UI refuses first, and the radio says so too.

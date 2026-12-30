@@ -9,10 +9,10 @@ _stext = ORIGIN(FLASH) + 0x800;
 
 SECTIONS
 {
-  /* The room around the tags (0x1C0-0x3E0 after the vector table, 0x3F0-0x7E0 between the tags) holds a few
-   * fast functions instead of padding: ones whose size moves only with the pinned toolchain, so a change of ours
-   * never pushes them past a tag. If one ever outgrows its gap, the ASSERTs below stop the link: drop its line
-   * (it then goes back into .text). Each is as fast here as in .text (all zero-wait flash). */
+  /* The room around the tags (0x1C0-0x3E0 after the vector table, 0x3F0-0x7C0 between the first tag and the version
+   * marker) holds a few fast functions instead of padding: ones whose size moves only with the pinned toolchain, so a
+   * change of ours never pushes them past a tag. If one ever outgrows its gap, the ASSERTs below stop the link: drop
+   * its line (it then goes back into .text). Each is as fast here as in .text (all zero-wait flash). */
   .fast_gap1 : ALIGN(4)
   {
     *(.text.*17compiler_builtins3int19specialized_div_rem11u64_div_rem);
@@ -28,6 +28,12 @@ SECTIONS
     *(.text.*17compiler_builtins3mem6memcpy);
   } > FLASH
   __efast_gap2 = .;
+  /* The version marker (ferrite_core::VERSION_MARK, ferrite#518), in the padding before the bootloader's tag. Not
+   * right after the first tag: the updater sends the 32 bytes from 0x3E0 as the model. */
+  .version_mark ORIGIN(FLASH) + 0x7C0 :
+  {
+    KEEP(*(.version_mark));
+  } > FLASH
   .model_tag_boot ORIGIN(FLASH) + 0x7E0 :
   {
     KEEP(*(.model_tag_boot));
@@ -35,7 +41,7 @@ SECTIONS
 } INSERT AFTER .vector_table;
 
 ASSERT(__efast_gap1 <= ORIGIN(FLASH) + 0x3E0, ".fast_gap1 runs into the model tag at 0x3E0: drop a line from it");
-ASSERT(__efast_gap2 <= ORIGIN(FLASH) + 0x7E0, ".fast_gap2 runs into the model tag at 0x7E0: drop a line from it");
+ASSERT(__efast_gap2 <= ORIGIN(FLASH) + 0x7C0, ".fast_gap2 runs into the version marker at 0x7C0: drop a line from it");
 
 /* The slow part of flash. The AT32F403A runs code at full speed only from the first 256 KB (0x08000000-0x0803FFFF,
  * zero-wait; docs/firmware-design.md, "MCU flash"). Everything that has to be fast stays in .text and .rodata at

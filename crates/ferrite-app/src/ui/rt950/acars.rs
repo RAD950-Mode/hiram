@@ -20,7 +20,7 @@ pub(crate) fn render_detail(this: Acars, app: &mut App, lcd: &mut impl Panel, cx
     let Some((m, text)) = log.as_ref().and_then(|l| l.get(this.cur.sel)) else {
         return app.empty(lcd, b"No such message", b"The list changed");
     };
-    let now_s = app.now / 1000;
+    let now_s = app.up_s();
     let age = now_s.wrapping_sub(m.at_s);
     // ACARS-7.1: a ground station's squitter names an airport, not an airline
     let is_sq = m.label == *b"SQ";

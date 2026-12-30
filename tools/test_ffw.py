@@ -234,6 +234,45 @@ class Write(unittest.TestCase):
         self.assertTrue(r.stamped)
         self.assertEqual({a for op, a in r.ops if op == "erase"}, {0x090000, 0x240000})
 
+    def test_a_damaged_frame_is_sent_again(self):
+        """A frame the radio answers "bad frame" did nothing: it is sent again, and the parts and their stamp go in
+        (black in Low Power Mode, Dec 27, 2026: the install gave up half way and the radio showed no channels)."""
+        b, pub = make()
+        m, entries, _ = ffw.check(b, pubkey_text=pub)
+        r, n = FakeRadio(), [0]
+
+        def ask(ty, payload):
+            n[0] += 1
+            return (ffw.BAD_FRAME, b"") if n[0] % 5 == 0 else r.ask(ty, payload)
+        ffw.write_parts(ask, r.hello, ffw.spi_parts(m, entries), say=lambda s: None, clock=Clock())
+        for name, a, d in ffw.spi_parts(m, entries):
+            self.assertEqual(bytes(r.chip[a:a + len(d)]), d, name)
+        self.assertTrue(r.stamped)
+
+    def test_a_sector_that_is_right_already_is_left_alone(self):
+        """UPD-21: only the sectors that differ are erased and written, and the chip ends the same either way."""
+        old = bytes(i * 7 % 251 for i in range(3 * 4096 + 100))
+        new = bytearray(old)
+        new[4096 + 5] ^= 1
+        parts = [("spi/x.bin", 0x090000, bytes(new))]
+        fresh, r = FakeRadio(), FakeRadio()
+        ffw.write_parts(fresh.ask, fresh.hello, parts, say=lambda s: None, clock=Clock())
+        r.chip[0x090000:0x090000 + len(old)] = old
+        ffw.write_parts(r.ask, r.hello, parts, say=lambda s: None, clock=Clock())
+        self.assertEqual([a for op, a in r.ops if op == "erase"], [0x091000])
+        self.assertTrue(all(0x091000 <= a < 0x092000 for _, a in r.ops))
+        self.assertTrue(r.stamped)
+        self.assertEqual(r.chip, fresh.chip)
+        # nothing differs: nothing written but the stamp
+        r.ops, r.stamped = [], False
+        ffw.write_parts(r.ask, r.hello, parts, say=lambda s: None, clock=Clock())
+        self.assertEqual((r.ops, r.stamped), ([], True))
+        # bytes left past the part's end: that sector is written, so it ends erased there
+        r.chip[0x093000 + 200] = 0
+        ffw.write_parts(r.ask, r.hello, parts, say=lambda s: None, clock=Clock())
+        self.assertEqual([a for op, a in r.ops if op == "erase"], [0x093000])
+        self.assertEqual(r.chip, fresh.chip)
+
     def test_one_part_alone(self):
         """flash.py --parts-only --part airlines.bin: only that part is erased and written, then the stamp."""
         b, pub = make()

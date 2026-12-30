@@ -363,6 +363,11 @@ impl CounterPair {
         }
     }
 
+    /// Whether what [`CounterPair::shown`] gives was counted at `now` itself, not kept on screen from before.
+    pub fn fresh(&self, now: u32) -> bool {
+        self.shown(now).is_some_and(|(f, _)| self.kept.iter().flatten().any(|k| k.0 == f && k.2 == now))
+    }
+
     /// What the screen shows at `now`: the strongest reading kept in the last [`COUNTER_SHOW_MS`] (frequency, dBm).
     pub fn shown(&self, now: u32) -> Option<(Freq10, i16)> {
         self.kept

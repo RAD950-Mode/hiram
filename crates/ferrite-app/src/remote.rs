@@ -154,9 +154,15 @@ impl App {
         }
         // LINK-20.16: never on the satellite screens: their PTT keys the satellite's uplink (SAT_SLOT), not the slot's,
         // so a remote key-up there went out for a moment and was then let go (black, Nov 30, 2026); PTT on the radio
-        if matches!(self.screen, Screen::Sat(_)) {
+        // (nor over a refusal of the uplink, where a PTT tries it again)
+        if matches!(self.screen, Screen::Sat(_)) || matches!(self.screen, Screen::TxRefused(r) if r.slot == crate::sat::SAT_SLOT) {
             self.show_toast(b"No remote TX", b"satellites", false);
             return Err("satellites: PTT on the radio");
+        }
+        // LINK-20.16: likewise HF mode's, on any screen over it (HF-23.2): its PTT keys the HF frequency
+        if crate::screens::hf::in_hf(self) {
+            self.show_toast(b"No remote TX", b"HF mode", false);
+            return Err("HF mode: PTT on the radio");
         }
         // APRS-18: a PTT there sends or opens a message; remote PTT is voice only.
         if matches!(self.screen, Screen::Compose(_)) || self.aprs_slot(s) {

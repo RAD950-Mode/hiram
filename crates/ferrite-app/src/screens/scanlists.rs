@@ -111,7 +111,7 @@ impl View for ScanLists {
         let d = store.data();
         let mut s = self;
         let n = match self.page {
-            Page::Skips => d.skips(),
+            Page::Skips => crate::chanscan::skipped_count(app, store),
             _ => d.presets() as u16,
         };
         match (e.key, e.press, self.page) {
@@ -128,9 +128,8 @@ impl View for ScanLists {
             (Key::Side(2), Short, Page::Presets) if n > 0 => return super::scan::preset(app, self.cur.sel as u8, store),
             (Key::Hash, Short, Page::Presets) => {
                 if d.presets() < PRESETS_MAX && d.request(Op::NewPreset) {
-                    let n = d.presets() as u16;
-                    s.cur = Cursor { sel: n - 1, top: self.cur.top }.shown(n, ROWS2, &ALL);
-                    s.page = Page::Edit(0);
+                    // (`n` before it: the radio's store writes it later, and in the first place free)
+                    return super::held::wait_new(app, false, n, store);
                 } else {
                     app.toast_t(b"16 presets", txt!("delete one first"));
                 }
@@ -146,7 +145,11 @@ impl View for ScanLists {
             }
             // C13: OK lets one back in; # clears them all, asked first as the lists beside it ask (SCAN-17.1).
             (Key::Menu, Short, Page::Skips) if n > 0 => {
-                d.request(Op::Unskip(self.cur.sel));
+                if d.skips() != 0 {
+                    d.request(Op::Unskip(self.cur.sel));
+                } else {
+                    crate::chanscan::unskip(app, Some(self.cur.sel));
+                }
                 s.cur = Cursor { sel: self.cur.sel.min(n.saturating_sub(2)), ..self.cur }.shown(n - 1, ROWS2, &ALL);
             }
             (Key::Hash, Short, Page::Skips) if n > 0 => return super::confirm::ask(app, super::confirm::Ask::ClearSkips),
@@ -190,7 +193,7 @@ impl View for ScanLists {
                 app.screen = Screen::ScanLists(ScanLists { cur, ..self });
             }
             Page::Skips => {
-                let cur = self.cur.step(d, data.skips(), ROWS2, &ALL);
+                let cur = self.cur.step(d, crate::chanscan::skipped_count(app, store), ROWS2, &ALL);
                 app.screen = Screen::ScanLists(ScanLists { cur, ..self });
             }
         }

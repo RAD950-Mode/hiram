@@ -33,8 +33,10 @@ use ferrite_core::rm08bt::{Bt, Dev, Out, Pipe, PttHold, Status, Use, BAUD, CMD_M
 const PTT1: Pin = pin(GPIOC, 8);
 const PTT2: Pin = pin(GPIOC, 7);
 
+/// The module's state and the devices it knows, as last read.
+type Seen = super::link::Late<(Status, [Dev; DEVICES])>;
 /// The module as last seen, for the screens and the terminal.
-static SEEN: Mutex<CriticalSectionRawMutex, RefCell<super::link::Late<(Status, [Dev; DEVICES])>>> = Mutex::new(RefCell::new(super::link::Late::new()));
+static SEEN: Mutex<CriticalSectionRawMutex, RefCell<Seen>> = Mutex::new(RefCell::new(super::link::Late::new()));
 
 /// A request from the terminal's `bt`, for the task's next turn.
 static ASK: embassy_sync::signal::Signal<CriticalSectionRawMutex, ferrite_core::rm08bt::Req> = embassy_sync::signal::Signal::new();

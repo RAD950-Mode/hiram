@@ -8,7 +8,6 @@ use crate::chan::ChannelStore;
 use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::sstv::{header, headers, mode_secs, views, SEND_MODES, VIEW_CARD};
-use crate::slot::Item;
 use crate::{App, Screen};
 use ferrite_core::keys::Key;
 use ferrite_core::sstv::{self, LINES, ROW_LEN, SLOTS, TEST_CARD, WIDTH};
@@ -52,6 +51,12 @@ impl Sstv {
         let n = views(&hs, &mut v);
         let at = v[..n].iter().position(|&x| x == app.sstv.view).unwrap_or(0) as i32;
         app.sstv.view = v[(at + d).rem_euclid(n as i32) as usize];
+    }
+
+    /// The picture shown can't be sent: an empty slot, or one still coming in.
+    fn nothing(app: &App, st: &impl ChannelStore) -> bool {
+        let v = app.sstv.view;
+        v != VIEW_CARD && header(st, v).is_none_or(|h| h.lines.is_none())
     }
 
     /// The picture's lines that can be drawn now: a received one's so far (the last a row behind, for the store
@@ -141,6 +146,14 @@ impl Sstv {
         layout::render_tx(app, lcd, st, t)
     }
 
+    /// SSTV-5.5: what a picture goes out on: the active slot's transmit frequency (its offset applied) and the level
+    /// that keys there (TX-9: 1.25 m keys Low whatever is chosen).
+    pub(crate) fn sends_on(app: &App) -> (ferrite_core::freq::Freq10, &'static str) {
+        let f = super::transmit::tx_freq(app, app.active);
+        let p = app.slot(app.active).cfg().power;
+        (f, ["Low", "Mid", "High"][ferrite_core::txcal::band_power(f, p) as usize % 3])
+    }
+
     /// The three lines under the picture: what it is (l1, l2) and the slot listened on or the mode # picked (l3).
     pub fn info(app: &App, st: &impl ChannelStore, send: Option<u8>, l1: &mut Buf<40>, l2: &mut Buf<40>, l3: &mut Buf<40>) {
         let v = app.sstv.view;
@@ -160,7 +173,7 @@ impl Sstv {
             let vis = SEND_MODES[i as usize % SEND_MODES.len()];
             let _ = ufmt::uwrite!(l1, "Send in {}", sstv::mode_name(vis));
             let s = mode_secs(vis);
-            let f = w::freq3(app.tuned_freq(app.active));
+            let f = w::freq3(Self::sends_on(app).0);
             let _ = ufmt::uwrite!(l2, "{}:{} on {}, {}", s / 60, Zero(s % 60, 2), ["A", "B", "C"][app.active as usize % 3], Bytes(f.as_bytes()));
             l3.set(by_radio!(b"OK sends, BACK goes back", rm08 = b"Push or MENU sends, EXIT back"));
             return;
@@ -243,11 +256,21 @@ impl View for Sstv {
             match (e.key, e.press) {
                 (Key::Left | Key::Up, Short | Repeat) => return self.knob(app, -1, st),
                 (Key::Right | Key::Down, Short | Repeat) => return self.knob(app, 1, st),
+                // the picture picked was written over meanwhile (a received one, by the next: SSTV-4.1)
+                (Key::Menu, Short) if Self::nothing(app, st) => {
+                    app.screen = Screen::Sstv(Sstv { send: None });
+                    app.show_toast(b"Nothing to send", b"", false);
+                }
                 (Key::Menu, Short) => {
                     app.sstv_send(SEND_MODES[i as usize % SEND_MODES.len()], if app.sstv.view == VIEW_CARD { TEST_CARD } else { app.sstv.view });
                     app.screen = Screen::Sstv(Sstv { send: None });
                 }
-                (Key::Exit, Short) => app.screen = Screen::Sstv(Sstv { send: None }),
+                (Key::Exit, Short) => {
+                    app.screen = Screen::Sstv(Sstv { send: None });
+                    if let Some(rx) = app.sstv.rx {
+                        app.sstv.view = rx.slot; // one that came in meanwhile
+                    }
+                }
                 _ => {}
             }
             return;
@@ -257,8 +280,7 @@ impl View for Sstv {
             (Key::Left, Short | Repeat) => Self::step_view(app, st, -1),
             (Key::Right, Short | Repeat) => Self::step_view(app, st, 1),
             (Key::Menu, Short) => {
-                let v = app.sstv.view;
-                if v != VIEW_CARD && header(st, v).is_none_or(|h| h.lines.is_none()) {
+                if Self::nothing(app, st) {
                     return app.show_toast(b"Nothing to send", b"", false);
                 }
                 app.screen = Screen::Sstv(Sstv { send: Some(0) });

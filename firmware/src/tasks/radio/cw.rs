@@ -11,15 +11,7 @@ impl Radio {
     /// ([`ferrite_core::cwrx::Track`]), published for the card (30 s, or until a new transmission: DEC-25.1); a text finished 5 s after its last character goes to the UI task
     /// ([`crate::chan::CW_DONE`]), which logs a callsign (DEC-25.3).
     pub(super) fn cw_tick(&mut self, now: u32) {
-        #[cfg(feature = "tx")]
-        let xb = self.xb.is_some();
-        #[cfg(not(feature = "tx"))]
-        let xb = false;
-        #[cfg(not(feature = "flavour-hiram"))]
-        let acars = self.acars.is_some();
-        #[cfg(feature = "flavour-hiram")]
-        let acars = false;
-        let mode = self.hf.is_some() || self.sat.is_some() || acars || xb || self.scope.is_some() || self.counter.is_some() || self.tsearch.is_some();
+        let mode = self.exclusive();
         let want = if !self.cw_on || mode || self.live.tx.keyed {
             CW_NONE
         } else {

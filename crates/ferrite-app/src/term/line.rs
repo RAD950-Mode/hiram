@@ -444,7 +444,7 @@ impl Term {
         let n = self.clen as usize;
         self.clen = if self.con == Con::Off { self.clen } else { 0 };
         if let Con::Run(Body::Load { mut line, mut ok, mut bad, end }) = self.con {
-            line += 1;
+            line = line.saturating_add(1); // a paste can go on past 65,535 lines
             let r = if core::mem::take(&mut self.lost) {
                 self.long = false;
                 Err(cmd::Msg::from("bytes lost on the way: send slower (XON/XOFF, or a delay per line)".as_bytes()))
@@ -457,9 +457,9 @@ impl Term {
             };
             match r {
                 Ok(cmd::Done::Nothing) => {}
-                Ok(_) => ok += 1,
+                Ok(_) => ok = ok.saturating_add(1),
                 Err(m) => {
-                    bad += 1;
+                    bad = bad.saturating_add(1);
                     let mut l = cmd::Line::new();
                     put!(l, "\r\x1b[K  line {}: ", line);
                     l.push(m.as_bytes());

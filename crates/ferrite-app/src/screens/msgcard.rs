@@ -59,7 +59,7 @@ super::layout!("msgcard");
 #[inline(never)]
 fn read_it(app: &mut App, d: &dyn Data) {
     let (from, text) = (app.card.from, app.card.text);
-    let k = (0..d.messages()).rev().find(|&i| {
+    let k = (0..d.messages()).find(|&i| {
         d.message(i).is_some_and(|m| m.inbound && m.state == MsgState::Unread && m.peer.as_bytes() == from.as_bytes() && m.text.as_bytes() == text.as_bytes())
     });
     if k.is_some_and(|k| d.request(Op::MessageRead(k))) {

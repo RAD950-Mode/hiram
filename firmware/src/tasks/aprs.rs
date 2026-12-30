@@ -218,8 +218,9 @@ impl Aprs {
                 let out = if kiss_cable { &crate::chan::TERM_OUT } else { &crate::chan::BT_OUT };
                 // decision 290: held against the DSP task's audio frames, as every thread-mode writer of TERM_OUT
                 crate::chan::term_out_locked(|| {
-                    kiss::encode(0, f, |b| {
-                        out.put(b); // KISS-4; a full ring drops the rest of the frame
+                    // KISS-4; a full ring drops the frame, never the rest of one
+                    ferrite_app::aprs_live::kiss_out(f, out.room() as usize, &mut |b| {
+                        out.put(b);
                     })
                 });
                 if kiss_cable {

@@ -71,6 +71,8 @@ else
     echo "$check" | tail -1
 fi
 "$bin/llvm-objcopy" -O binary "$elf" "target/$name.bin"
+# Console reads the version from its marker (ferrite#518): there, once, and this tree's
+python3 tools/btf.py version "target/$name.bin" "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" > /dev/null
 # its own ELF beside the image, for the build report (tools/buildreport.py --rm08, ferrite#674)
 case "$1" in reader|restorer) ;; *) cp "$elf" "target/$name.elf" ;; esac
 if [ "$1" = reader ]; then

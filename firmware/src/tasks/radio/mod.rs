@@ -53,10 +53,11 @@ use ferrite_core::freq::{self, mhz, Freq10};
 use ferrite_core::msg::{bk_write_refused, DebugAns, DebugReq};
 use ferrite_core::msg::{BroadcastCmd, LiveAll, ModeLive, Param, RadioCmd, SameDecoded, SiOpts, SLOTS};
 use ferrite_core::chipown::{Act, Owners, Use};
+#[cfg(not(feature = "flavour-hiram"))]
 use ferrite_core::same_rx::{Assembler, Repeats, Step};
 #[cfg(feature = "bench")]
 use ferrite_core::path::Blocked;
-use ferrite_core::path::{Cause, Path, Rx, Sel, Steps};
+use ferrite_core::path::{Cause, Hold, Path, Rx, Sel, Steps};
 use ferrite_radio::chip::{self as radio_chip, RxSetup};
 use ferrite_radio::Pin;
 use ferrite_core::rxsleep::{Action, Level, RxSleep};
@@ -74,8 +75,9 @@ use ferrite_core::{
     txcal::{Gauge, TxCal},
     txplan::{Refusal, Region},
     txseq::{self, Kind as TxKind, Req, TxSeq},
-    xb::{self, Cmd as XbCmd, Repeater},
 };
+#[cfg(all(feature = "tx", not(feature = "flavour-hiram")))]
+use ferrite_core::xb::{self, Cmd as XbCmd, Repeater};
 
 mod cmd;
 #[cfg(feature = "bench")]
@@ -89,10 +91,13 @@ mod synthbench;
 mod tune;
 pub(crate) mod shadow;
 mod tick;
+#[cfg(not(feature = "flavour-hiram"))]
 mod same;
 #[cfg(not(feature = "flavour-hiram"))]
 mod pager;
+#[cfg(not(feature = "flavour-hiram"))]
 pub use beep::DECODER_GAP_MS;
+#[cfg(not(feature = "flavour-hiram"))]
 mod dtmf;
 mod cw;
 mod bcast;
@@ -117,6 +122,8 @@ impl Radio {
 mod rtcw;
 mod beep;
 mod counter;
+mod mate;
+#[cfg(not(feature = "flavour-hiram"))]
 mod scope;
 mod hw;
 #[cfg(feature = "tx")]
@@ -128,7 +135,7 @@ pub mod afskbk;
 pub mod afskbk;
 #[cfg(all(feature = "tx", feature = "bench"))]
 mod suite;
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", not(feature = "flavour-hiram")))]
 mod crossband;
 
 type Wire = ThreeWire<Out, Io, BusyDelay>;
@@ -248,9 +255,8 @@ struct Radio {
     /// SQL-18.10 (decision 494): each chip (bit n) was still receiving its last set-up when its tune started.
     receiving: u8,
     /// BCR-23.1: the chips the watch let go of beside a broadcast, kept receiving (muted) instead of sleeping, so
-    /// the hop back is a light retune with no power step; and whether the broadcast holds both band selects on.
+    /// the hop back is a light retune with no power step.
     rx_kept: u8,
-    bcast_both: bool,
     /// SQL-18: each chip's software squelch, and the (slot, frequency) it is for (a retune starts it closed).
     soft_sq: [ferrite_core::softsq::SoftSq; 2],
     /// SQL-19: the APRS slot's squelch over the chip's, per chip.
@@ -266,8 +272,17 @@ struct Radio {
     sq_key: [Option<(u8, Freq10)>; 2],
     /// SQL-18.5: when each chip's squelch was last read (ms), so a reading counts for its own time.
     sq_at: [u32; 2],
+    /// SCAN-29: when each chip was last tuned, or the receive path last moved (ms).
+    tuned_at: [u32; 2],
     /// SQL-18.7: stock's debounce over each chip's own squelch bit (the default, 0 9 5 Chip).
     chip_sq: [ferrite_core::softsq::ChipSq; 2],
+    /// SQL-22: each chip's quick mute when a strong carrier drops, and whether it mutes now.
+    tail_mute: [(ferrite_core::softsq::TailMute, bool); 2],
+    /// SQL-22: the chip the last tick gave the audio path.
+    tail_chip: Option<u8>,
+    /// SQL-22's bench trace: when the mute began.
+    #[cfg(feature = "bench")]
+    tail_from: u32,
     /// Bench: when each chip was last retuned, and whether its bit has read open since (the squelch timing log).
     #[cfg(feature = "bench")]
     sq_tuned: [(u32, bool); 2],
@@ -326,6 +341,9 @@ struct Radio {
     /// SCAN-28: each slot's own mode, bandwidth and receive tone (narrow, AM, tone) while a channel scan tunes its
     /// stops with theirs; put back when the scan ends, unless it ended on a hit.
     scan_own: scan::ScanOwn,
+    /// SCAN-30: dual scan's other chip, and how its stop receives (narrow, AM, tone).
+    mate: mate::Mate,
+    mate_look: scan::Rx,
     /// What each chip is tuned to now: the slot and its receive frequency; None asleep, or to tune again.
     tuned: [Option<(u8, Freq10)>; 2],
     /// Chips that may be awake, a bit per chip: set when one is tuned or keyed, cleared when it sleeps. A reset of
@@ -401,20 +419,28 @@ struct Radio {
     /// waits for it).
     seek: Option<SiSeek>,
     /// The frequency counter (TSRCH-10), while on.
+    #[cfg(not(feature = "flavour-hiram"))]
     counter: Option<Counter>,
     /// Tone search (TSRCH-1 to TSRCH-3), while on: the slot searched and what was found.
     tsearch: Option<(u8, ferrite_core::tonesearch::Search)>,
     /// The band scope (SCOPE-4), while it runs; its points per sweep and dwell (0.1 ms) from the last ScopeCfg.
+    #[cfg(not(feature = "flavour-hiram"))]
     scope: Option<ScopeRun>,
     /// SCOPE-14: the sweep waits after a key or knob step, so the UI handles it first.
+    #[cfg(not(feature = "flavour-hiram"))]
     sweep_hold: SweepHold,
+    #[cfg(not(feature = "flavour-hiram"))]
     scope_cfg: (u8, u8, bool),
     /// SAME weather alerts (WX-4, DEC-19): on from the UI, and the BK4829 receiver's state.
+    #[cfg(not(feature = "flavour-hiram"))]
     same_on: bool,
     /// DEC-6: the DTMF detector wanted, and each slot's digits.
+    #[cfg(not(feature = "flavour-hiram"))]
     dtmf_on: bool,
     /// DEC-7.2: when the chip decoders last had their turn (ms), while SAME or the pager has a chip.
+    #[cfg(not(feature = "flavour-hiram"))]
     decoders_at: Option<u32>,
+    #[cfg(not(feature = "flavour-hiram"))]
     dtmf: [ferrite_core::dtmfrx::Track; SLOTS],
     /// DEC-25: CW decode wanted (0 4 6), the slot the DSP task was last told ([`ferrite_core::msg::CW_NONE`]: none)
     /// and the last slot it decoded, and each slot's text.
@@ -422,6 +448,7 @@ struct Radio {
     cw_sent: u8,
     cw_last: u8,
     cw: [ferrite_core::cwrx::Track; SLOTS],
+    #[cfg(not(feature = "flavour-hiram"))]
     same: SameRx,
     /// DEC-23: POCSAG on slot C's chip.
     #[cfg(not(feature = "flavour-hiram"))]
@@ -452,7 +479,7 @@ struct Radio {
     #[cfg(feature = "tx")]
     tx: Tx,
     /// The crossband repeater while it runs (168 + 8 bytes).
-    #[cfg(feature = "tx")]
+    #[cfg(all(feature = "tx", not(feature = "flavour-hiram")))]
     xb: Option<XbRun>,
 }
 
@@ -484,7 +511,7 @@ struct SubHzRun {
 }
 
 /// The crossband repeater running: the engine, each side's slot, and the receive path's turn while ready.
-#[cfg(feature = "tx")]
+#[cfg(all(feature = "tx", not(feature = "flavour-hiram")))]
 struct XbRun {
     rep: Repeater,
     sides: [u8; 2],
@@ -523,6 +550,7 @@ static SQ_DEFAULT: ferrite_core::sqcal::SqCal = ferrite_core::sqcal::SqCal::DEFA
 /// The band scope sweeping (SCOPE-4, SCOPE-5): one chip, its audio off, one point per wait. As stock (V0.27
 /// 0x08023808 / 0x080235E8): the frequency (REG_38/39), REG_30 0x0200 then 0xBFF1 (the VCO recalibration), the
 /// dwell, then REG_67. Stock dwells about 10 ms a point (its 10 ms tick); the dwell is 0 3 1 3's.
+#[cfg(not(feature = "flavour-hiram"))]
 struct ScopeRun {
     chip: u8,
     centre: Freq10,
@@ -559,12 +587,11 @@ const HOLD_CLOSED: u8 = 10;
 /// SAFE-24): `pair` keeps each chip's readings. Otherwise (one chip, or the selects refused) they take turns:
 /// which chip measures now, when its scan started, and its last reading (stock keeps a reading only when the next
 /// one agrees, `tonegen::counter_agree`).
+#[cfg(not(feature = "flavour-hiram"))]
 #[derive(Clone, Copy)]
 struct Counter {
     /// Both chips at once (TSRCH-10.3).
     both: bool,
-    /// The counter set the both-selects hold, so it clears it when it closes (not when the bench test had it on).
-    held: bool,
     chip: u8,
     since: u32,
     last: Option<Freq10>,
@@ -575,6 +602,7 @@ struct Counter {
 
 /// The BK4829's SAME receiver (DEC-19): on the chip of a slot tuned to a weather channel, the burst being put
 /// together, and the headers already raised. Whether the modem is set up is the owner table's (TX-49.2). 280 bytes.
+#[cfg(not(feature = "flavour-hiram"))]
 struct SameRx {
     chip: Option<u8>,
     /// The slot and frequency it listens on (an alert names them).
@@ -1030,6 +1058,15 @@ impl Radio {
                 if rtcw_tx_fast {
                     ticked.saturating_add(1)
                 } else {
+                    // SCAN-29.1, WATCH-17.7: a scan's stop or a watch's slot just tuned is read the moment it has settled
+                    let look = |s: u8| self.scans.get(s as usize).is_some_and(|sc| sc.listening()) || self.watch_set & !(1 << s) != 0 && self.aprs_slots & 1 << s == 0;
+                    let both = self.kept_both(); // WATCH-2.2: either chip's
+                    let period = (0..2u8).fold(period, |p, n| {
+                        let stop = (both || self.hop.chip() == Some(n)) && self.tuned[n as usize].is_some_and(|(s, _)| (s as usize) < SLOTS && look(s));
+                        p.min(scan::step_period(p, started as u32, ticked as u32, stop.then_some(self.tuned_at[n as usize])))
+                    });
+                    // SCAN-30: whichever of a dual scan's chips settles first
+                    let period = self.mate_settles().map_or(period, |t| period.min(scan::step_period(period, started as u32, ticked as u32, Some(t))));
                     ferrite_core::scan::tick_wake(started, ticked, period, self.scan_due(now_ms()))
                 }
             });
@@ -1052,16 +1089,21 @@ impl Radio {
             at = at.min(now_ms() + if left > u32::MAX / 2 { 0 } else { left as u64 });
         }
         at = at.max(now_ms() + 1);
-        match &self.scope {
-            Some(sc) if sc.listen == 0 => match self.sweep_hold.deadline() {
-                Some(d) => {
-                    let left = d.wrapping_sub(now_ms() as u32);
-                    Instant::now() + embassy_time::Duration::from_millis(if left <= sweephold::HOLD_MS { left as u64 } else { 0 })
-                }
-                None => Instant::now() + embassy_time::Duration::from_micros(sc.dwell_us.max(2_000) as u64),
-            },
-            _ => Instant::from_millis(at),
+        #[cfg(not(feature = "flavour-hiram"))]
+        {
+            match &self.scope {
+                Some(sc) if sc.listen == 0 => match self.sweep_hold.deadline() {
+                    Some(d) => {
+                        let left = d.wrapping_sub(now_ms() as u32);
+                        Instant::now() + embassy_time::Duration::from_millis(if left <= sweephold::HOLD_MS { left as u64 } else { 0 })
+                    }
+                    None => Instant::now() + embassy_time::Duration::from_micros(sc.dwell_us.max(2_000) as u64),
+                },
+                _ => Instant::from_millis(at),
+            }
         }
+        #[cfg(feature = "flavour-hiram")]
+        Instant::from_millis(at)
     }
 
     /// The snapshot out after a command or a tick, and what other tasks read from it.
@@ -1073,7 +1115,11 @@ impl Radio {
         crate::chan::RF_STATE.store(rf, core::sync::atomic::Ordering::Relaxed);
         let dry = crate::chan::DRY_TX.load(core::sync::atomic::Ordering::Relaxed);
         crate::hal::uart::tx_hold(crate::report::UART_CPS, crate::hal::uart::HOLD_KEYED, snap.tx.keyed && !dry);
-        let open = core::array::from_fn(|i| snap.slots[i].squelch_open);
+        // LINK-13.4, decision 290: what the receive audio carries, for the DSP task: the first slot heard, else the
+        // broadcast while it plays (its audio reaches PA2 too), else HF mode's.
+        // (WATCH-2.2: with both chips heard, not the slot on the chip that isn't playing)
+        let quiet = self.hop.chip().filter(|_| self.kept_both()).and_then(|n| self.tuned[n as usize ^ 1]).map_or(SLOTS, |t| t.0 as usize);
+        let open = core::array::from_fn(|i| snap.slots[i].squelch_open && i != quiet);
         #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
         let bfo_on = self.bfo.is_some();
         #[cfg(not(all(feature = "tx", feature = "flavour-hiram")))]
@@ -1119,7 +1165,6 @@ fn make(slot: &'static mut core::mem::MaybeUninit<Radio>, bus: I2c) -> &'static 
             light: [None; 2],
             receiving: 0,
             rx_kept: 0,
-            bcast_both: false,
             soft_sq: [ferrite_core::softsq::SoftSq::DEFAULT; 2],
             aprs_sq: [ferrite_core::aprssq::AprsSq::NEW; 2],
             aprs_open_sent: false,
@@ -1128,7 +1173,12 @@ fn make(slot: &'static mut core::mem::MaybeUninit<Radio>, bus: I2c) -> &'static 
             swap: 0,
             sq_key: [None; 2],
             sq_at: [0; 2],
+            tuned_at: [0; 2],
             chip_sq: [ferrite_core::softsq::ChipSq::DEFAULT; 2],
+            tail_mute: [(ferrite_core::softsq::TailMute::DEFAULT, false); 2],
+            tail_chip: None,
+            #[cfg(feature = "bench")]
+            tail_from: 0,
             #[cfg(feature = "bench")]
             sq_tuned: [(0, false); 2],
             #[cfg(feature = "bench")]
@@ -1157,6 +1207,8 @@ fn make(slot: &'static mut core::mem::MaybeUninit<Radio>, bus: I2c) -> &'static 
             preset_skips: [0; ferrite_core::msg::RANGE_SKIPS],
             chans: scan::ChanScans::new(),
             scan_own: scan::ScanOwn::new(),
+            mate: mate::Mate::new(),
+            mate_look: (false, false, 0),
             tuned: [None; 2],
             maybe_awake: 0,
             settle: Settle::DEFAULT,
@@ -1194,19 +1246,28 @@ fn make(slot: &'static mut core::mem::MaybeUninit<Radio>, bus: I2c) -> &'static 
             #[cfg(feature = "flavour-hiram")]
             rtcw: None,
             seek: None,
+            #[cfg(not(feature = "flavour-hiram"))]
             counter: None,
             tsearch: None,
+            #[cfg(not(feature = "flavour-hiram"))]
             scope: None,
+            #[cfg(not(feature = "flavour-hiram"))]
             sweep_hold: SweepHold::new(),
+            #[cfg(not(feature = "flavour-hiram"))]
             scope_cfg: (60, 100, false),
+            #[cfg(not(feature = "flavour-hiram"))]
             same_on: false,
+            #[cfg(not(feature = "flavour-hiram"))]
             dtmf_on: false,
+            #[cfg(not(feature = "flavour-hiram"))]
             decoders_at: None,
+            #[cfg(not(feature = "flavour-hiram"))]
             dtmf: [ferrite_core::dtmfrx::Track::NEW; SLOTS],
             cw_on: false,
             cw_sent: ferrite_core::msg::CW_NONE,
             cw_last: 0,
             cw: [ferrite_core::cwrx::Track::NEW; SLOTS],
+            #[cfg(not(feature = "flavour-hiram"))]
             same: SameRx { chip: None, at: None, asm: Assembler::new(), repeats: Repeats::new() },
             #[cfg(not(feature = "flavour-hiram"))]
             pager: pager::PagerState::new(),
@@ -1283,7 +1344,7 @@ fn make(slot: &'static mut core::mem::MaybeUninit<Radio>, bus: I2c) -> &'static 
                 #[cfg(feature = "bench")]
                 suite: None,
             }),
-            #[cfg(feature = "tx")]
+            #[cfg(all(feature = "tx", not(feature = "flavour-hiram")))]
             xb: None,
         });
         slot.assume_init_mut()
@@ -1329,6 +1390,12 @@ pub async fn task() {
         // MODE-3: a held exclusive mode is checked by its lease's end at the latest.
         r.lease_check().await;
         let wake = r.wake_at(at);
+        // SQL-22: a call on: the drop is looked for between ticks
+        let peek = r.tail_armed().then(|| Instant::now() + embassy_time::Duration::from_millis(ferrite_core::softsq::PEEK_MS)).filter(|&p| p < wake);
+        let wake = peek.unwrap_or(wake);
+        // TERM-33 `afsk-bk`: TMR5's tone changes, waited on only while one plays (`afskbk`); TERM-34: the suite's
+        // next step at its time (`suite`). Each handled at once, with nothing else after it (no snapshot: nothing
+        // the UI sees changes).
         #[cfg(all(feature = "tx", feature = "bench", not(feature = "flavour-hiram")))]
         let (bk_on, suite_at) = (r.afsk_bk_on(), r.suite_due());
         #[cfg(all(feature = "tx", feature = "bench", not(feature = "flavour-hiram")))]
@@ -1455,6 +1522,10 @@ pub async fn task() {
                 if tick_at.is_some_and(|t| now_ms() >= t) {
                     run_tick = true;
                 }
+            }
+            Either4::Third(()) if peek.is_some() => {
+                r.tail_peek();
+                continue;
             }
             Either4::Third(()) => {
                 run_tick = true;

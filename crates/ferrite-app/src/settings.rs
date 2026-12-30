@@ -325,12 +325,12 @@ pub struct Settings {
     /// 0 9 3 2: channel-only mode (PIN-5): no V/M, MENU 0 or editing; hold # leaves it.
     pub chan_only: bool,
     /// Cable log (0 9 9 4, TERM-28): the plain log on the cable in the normal build, until a byte arrives. Its
-    /// bit was Follow's (0 1 6 2 then, dropped in decision 81), so the saved flag bits after it keep their places.
+    /// bit was Follow's (0 1 7 2 then, dropped in decision 81), so the saved flag bits after it keep their places.
     pub cable_log: bool,
     /// 0 5 5 4: APRS beacons send the fixed position even with a GPS fix (APRS-31; the bit was Follow return's,
     /// dropped in decision 81, so an old record reads GPS).
     pub aprs_fixed: bool,
-    /// 0 1 6 3: channel scans also listen on each channel's input (its TX frequency) when it has a shift or
+    /// 0 1 7 3: channel scans also listen on each channel's input (its TX frequency) when it has a shift or
     /// split (SCAN-22).
     pub scan_tx: bool,
     /// 0 8 8 1: the CTCSS/DCS level sent, around the calibration's ([`TONE_LEVELS`]; TONE-16).
@@ -361,7 +361,7 @@ pub struct Settings {
     pub arrival: u8,
     /// 0 7 9: an idle menu goes home after this ([`MENU_TIMEOUTS_S`]; 0 never; MENU-28).
     pub menu_timeout: u8,
-    /// 0 1 6 1: how long # on home pauses watch ([`PAUSE_TIMES_S`]; WATCH-6).
+    /// 0 1 7 1: how long # on home pauses watch ([`PAUSE_TIMES_S`]; WATCH-6).
     pub pause_time: u8,
     /// Unused, kept so the record's length stays: it held 0 9 1 2's Lock covers until decision 304 made the lock's
     /// mode a choice at each lock (KEY-14.5). Never read; whatever an older record left there has no effect.
@@ -372,9 +372,9 @@ pub struct Settings {
     pub smeter_dbm: bool,
     /// 0 2 4: what a channel shows on home ([`CHANNEL_DISPLAY`]: name, number, frequency; CHAN-33).
     pub ch_display: u8,
-    /// 0 1 6 2: frequency and channel scans start going down (SCAN-26).
+    /// 0 1 7 2: frequency and channel scans start going down (SCAN-26).
     pub scan_down: bool,
-    /// 0 1 6 4: a scan stopped by hand leaves the slot on its last hit instead of where it started (SCAN-6).
+    /// 0 1 7 4: a scan stopped by hand leaves the slot on its last hit instead of where it started (SCAN-6).
     pub scan_return_hit: bool,
     /// 0 7 5 6: the message sound's own volume (`tonegen::CHIME_LEVELS`; APRS-6.2).
     pub msg_vol: u8,
@@ -476,8 +476,12 @@ pub struct Settings {
     /// 0 4 8 (APRS-6.6, APRS-6.7): a message to you shows the message card (on, the default) or a toast (off), apart
     /// from Popups (0 4 4), which is the decoders' toasts.
     pub msg_card: bool,
+    // ---- 0.9.20: at the record's end; an older record reads the default ----
     /// 0 7 3 4 (BOOT-20.3): how long the boot picture shows, an index into [`PICTURE_TIMES`].
     pub picture_time: u8,
+    /// 0 1 6 Dual scan (SCAN-30): a channel scan spanning both bands walks them at once, on both chips. Off by default:
+    /// it uses more battery. Stored at the record's end: an older record reads Off.
+    pub dual_scan: bool,
 }
 
 /// TONE-21.5 (0 7 5 8): [`Settings::permit_vol`]'s stored value for no change from Beep volume.
@@ -502,7 +506,7 @@ pub const OWNER_MAX: [usize; 3] = [20, 20, 40];
 /// 0 7 9's choices, seconds (0 never; MENU-28) and names. 30 s by default.
 pub const MENU_TIMEOUTS_S: [u8; 6] = [0, 10, 20, 30, 45, 60];
 pub const MENU_TIMEOUT_NAMES: ferrite_core::strtab::List = ferrite_core::strtab::List("Off\x0010 s\x0020 s\x0030 s\x0045 s\x0060 s\0");
-/// 0 1 6 1's choices, seconds (WATCH-6) and names. 1 min by default.
+/// 0 1 7 1's choices, seconds (WATCH-6) and names. 1 min by default.
 pub const PAUSE_TIMES_S: [u16; 3] = [30, 60, 300];
 pub const PAUSE_TIME_NAMES: ferrite_core::strtab::List = ferrite_core::strtab::List("30 s\x001 min\x005 min\0");
 /// 0 2 4's choices (CHAN-33).
@@ -781,6 +785,7 @@ impl Settings {
         rx_gate: true,
         msg_card: true,
         picture_time: 0,
+        dual_scan: false,
     };
 
     /// Values a stored or linked record may hold out of range, brought back in (load_settings, the link's
@@ -904,12 +909,12 @@ impl Settings {
         (s != 0).then_some(s as u32 * 1000)
     }
 
-    /// WATCH-6: how long # pauses watch, seconds (0 1 6 1).
+    /// WATCH-6: how long # pauses watch, seconds (0 1 7 1).
     pub fn pause_s(&self) -> u16 {
         PAUSE_TIMES_S[(self.pause_time as usize).min(PAUSE_TIMES_S.len() - 1)]
     }
 
-    /// WATCH-6: the pause as 0 1 6 1 shows it ("30 s", "1 min", "5 min"), for the toast.
+    /// WATCH-6: the pause as 0 1 7 1 shows it ("30 s", "1 min", "5 min"), for the toast.
     pub fn pause_name(&self) -> &'static str {
         PAUSE_TIME_NAMES.at((self.pause_time as usize).min(PAUSE_TIME_NAMES.len() - 1))
     }

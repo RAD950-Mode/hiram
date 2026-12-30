@@ -124,7 +124,7 @@ impl Save {
         let mut s = self;
         let sl = &app.slots[app.active as usize];
         let from = sl.ch.map_or(0, |c| (c.num + 1) % MAX_CHANNELS);
-        s.num = store.free_num(from).unwrap_or(UNSET - 1);
+        s.num = store.free_num(from, 1).unwrap_or(UNSET - 1);
         s.zone = if sl.zone < store.zones() { sl.zone } else { NO_ZONE }; // the zone being browsed
         s.set_freq(sl.vfo, app.set.region());
         app.text.clear();
@@ -229,10 +229,8 @@ fn change(mut s: Save, app: &App, store: &impl ChannelStore, d: i32) -> Save {
         }
         F::Number => {
             let from = if s.num < MAX_CHANNELS { s.num } else { 0 };
-            if let Some(n) = (1..MAX_CHANNELS as i32)
-                .map(|k| (from as i32 + d.signum() * k).rem_euclid(MAX_CHANNELS as i32) as u16)
-                .find(|&n| store.get(n).is_none())
-            {
+            let next = (from + if d < 0 { MAX_CHANNELS - 1 } else { 1 }) % MAX_CHANNELS;
+            if let Some(n) = store.free_num(next, d) {
                 s.num = n;
             }
         }
@@ -259,6 +257,18 @@ fn change(mut s: Save, app: &App, store: &impl ChannelStore, d: i32) -> Save {
 fn save(s: Save, app: &mut App, store: &impl ChannelStore) {
     if let Some(why) = s.refuse(app) {
         return app.show_toast(b"Not saved:", ferrite_core::strtab::cut(why, ":").map_or(why, |(a, _)| a).as_bytes(), false);
+    }
+    let mut s = s;
+    if s.zone != NO_ZONE && !store.has_zone(s.zone) {
+        s.zone = NO_ZONE; // deleted meanwhile
+    }
+    if store.get(s.num).is_some() {
+        // Console wrote a channel there meanwhile: never over it, the next free one is offered
+        let mut l = Buf::<32>::new();
+        chan_label(s.num, &mut l);
+        s.num = store.free_num(s.num, 1).unwrap_or(UNSET - 1);
+        app.screen = Screen::Save(s);
+        return app.show_toast(l.as_bytes(), b"is taken", false);
     }
     if !store.zone_room(s.zone, s.num) {
         return app.toast_t(b"Not saved:", txt!("zone full (256)")); // CHAN-35
@@ -291,7 +301,7 @@ fn save(s: Save, app: &mut App, store: &impl ChannelStore) {
         app.show_toast(l.as_bytes(), b"HF channel", false);
         return app.back(); // HF mode, as it was
     }
-    let pos = (0..store.zone_len(s.zone)).filter_map(|i| store.zone_at(s.zone, i)).filter(|o| o.num < s.num).count() as u16;
+    let pos = (0..store.zone_len(s.zone)).filter_map(|i| store.zone_at(s.zone, i)).take_while(|o| o.num < s.num).count() as u16;
     let sl = &mut app.slots[a];
     (sl.ch, sl.zone, sl.pos) = (Some(ch), s.zone, pos);
     let mut l = Buf::<32>::new();

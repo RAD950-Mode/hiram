@@ -27,19 +27,44 @@ pub struct Log {
     pub filter: u8,
     /// The detail of the selected event (C2).
     pub detail: bool,
+    /// The open event's sequence number ([`Data::event_seq`], modulo [`NO_SEQ`]; [`NO_SEQ`]: not looked up yet): the
+    /// detail stays on it while newer events arrive and move its index ([`Log::follow`]).
+    pub seq: u16,
 }
 
-crate::screens::shared::mix_fields!(Log { cur, filter, detail });
+/// [`Log::seq`]: none yet.
+const NO_SEQ: u16 = u16::MAX;
+
+crate::screens::shared::mix_fields!(Log { cur, filter, detail, seq });
 
 impl Log {
     pub fn new() -> Self {
-        Log { cur: Cursor::default(), filter: 0, detail: false }
+        Log { cur: Cursor::default(), filter: 0, detail: false, seq: NO_SEQ }
     }
 
     /// DEC-22: Pages, the log on its POCSAG filter.
     pub fn pages() -> Self {
         let i = Src::ALL.iter().position(|&s| s == Src::Pocsag).unwrap_or(0);
         Log { filter: i as u8 + 1, ..Log::new() }
+    }
+
+    /// An open detail kept on its event: the log is indexed newest first, so each event logged meanwhile moved the page
+    /// to the one before it (its text swapped while read, and # Go tuned to it). Cleared or wrapped away: past the end
+    /// ("No such event").
+    #[inline(never)]
+    pub(crate) fn follow(mut self, d: &dyn crate::data::Data) -> Log {
+        let seq = |i: u16| d.event_seq(i).map(|s| (s % NO_SEQ as u32) as u16);
+        if !self.detail {
+            self.seq = NO_SEQ;
+        } else if self.seq == NO_SEQ {
+            self.seq = seq(self.cur.sel).unwrap_or(NO_SEQ);
+        } else if seq(self.cur.sel) != Some(self.seq) {
+            // the numbers run without gaps, so the newest one's says how far down it is
+            let (n, m) = (d.events(), NO_SEQ as u32);
+            let i = seq(0).map_or(n, |s| ((s as u32 + m - self.seq as u32) % m).min(n as u32) as u16);
+            self.cur = Cursor { sel: i, top: self.cur.top.saturating_add(i.saturating_sub(self.cur.sel)).min(i) };
+        }
+        self
     }
 
     fn src(self) -> Option<Src> {
@@ -52,6 +77,41 @@ impl Log {
 /// INBOX-6.2: by the record's head alone (14 bytes, not the whole record).
 fn keep<'a>(store: &'a impl ChannelStore, src: Option<Src>) -> impl Fn(u16) -> bool + 'a {
     move |i| store.data().event_head(i).is_some_and(|h| !h.part && src.is_none_or(|s| h.src == s))
+}
+
+/// The most events the store keeps (its ring's 32 sectors of 31).
+const MAX: usize = 992;
+
+/// The log has been full, so its oldest (a sector of 31 at a time) have gone, read or not.
+pub(crate) fn wrapped(d: &dyn crate::data::Data) -> bool {
+    d.events() as usize > MAX - 32
+}
+
+/// The events the filter keeps, found in one pass over the records' heads (INBOX-6.2): a sparse source's rows, scroll
+/// cue and steps then read nothing more. A draw of a full log went over the heads six times.
+struct Kept {
+    set: [u32; MAX.div_ceil(32)],
+    shown: u16,
+    unread: u16,
+}
+
+impl Kept {
+    #[inline(never)] // one copy for the draw and the keys
+    fn new(d: &dyn crate::data::Data, src: Option<Src>) -> Kept {
+        let mut k = Kept { set: [0; MAX.div_ceil(32)], shown: 0, unread: 0 };
+        for i in 0..d.events().min(MAX as u16) {
+            if let Some(h) = d.event_head(i).filter(|h| !h.part && src.is_none_or(|s| h.src == s)) {
+                k.set[i as usize / 32] |= 1 << (i % 32);
+                k.shown += 1;
+                k.unread += h.unread as u16;
+            }
+        }
+        k
+    }
+
+    fn has(&self, i: u16) -> bool {
+        self.set.get(i as usize / 32).is_some_and(|w| w >> (i % 32) & 1 != 0)
+    }
 }
 
 // The drawing, one file per UI (ui/UI-LAYERS.md). Its contract: `render`.
@@ -80,50 +140,62 @@ impl View for Log {
     fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
         use Press::*;
         let d = store.data();
+        let this = self.follow(d);
         let n = d.events();
-        let k = keep(store, self.src());
-        let sel = d.event(self.cur.sel).filter(|_| k(self.cur.sel));
+        let k = keep(store, this.src());
+        let sel = d.event(this.cur.sel).filter(|_| k(this.cur.sel));
         match (e.key, e.press) {
-            (Key::Up | Key::Down, Short | Repeat) => self.knob(app, if e.key == Key::Up { -1 } else { 1 }, store),
-            (Key::Left | Key::Right, Short | Repeat) if !self.detail => {
+            (Key::Up | Key::Down, Short | Repeat) => this.knob(app, if e.key == Key::Up { -1 } else { 1 }, store),
+            (Key::Left | Key::Right, Short | Repeat) if !this.detail => {
                 // INBOX-9: filter by source
-                let filter = (self.filter as i32 + if e.key == Key::Right { 1 } else { -1 }).rem_euclid(Src::ALL.len() as i32 + 1) as u8;
-                let s = Log { filter, ..self };
+                let filter = (this.filter as i32 + if e.key == Key::Right { 1 } else { -1 }).rem_euclid(Src::ALL.len() as i32 + 1) as u8;
+                let s = Log { filter, ..this };
                 app.screen = Screen::Log(Log { cur: Cursor::first(n, &keep(store, s.src())), ..s });
             }
-            (Key::Left | Key::Right, Short | Repeat) => self.knob(app, if e.key == Key::Right { 1 } else { -1 }, store),
-            (Key::Menu, Short) if !self.detail && sel.is_some() => {
-                d.request(Op::Read(self.cur.sel));
+            (Key::Left | Key::Right, Short | Repeat) => this.knob(app, if e.key == Key::Right { 1 } else { -1 }, store),
+            (Key::Menu, Short) if !this.detail && sel.is_some() => {
+                d.request(Op::Read(this.cur.sel));
                 if let Some(e) = sel {
                     app.event_read(&e); // INBOX-7, DEC-22
                 }
-                app.screen = Screen::Log(Log { detail: true, ..self });
+                app.screen = Screen::Log(Log { detail: true, ..this }.follow(d));
             }
             // INBOX-10: Go
             (Key::Hash, Short) => match sel {
                 Some(e) if e.freq != 0 => app.go_freq(e.freq),
                 _ => {}
             },
-            (Key::Exit, Short) if self.detail => app.screen = Screen::Log(Log { detail: false, ..self }),
+            (Key::Exit, Short) if this.detail => app.screen = Screen::Log(Log { detail: false, ..this }),
             (Key::Exit, Short) => app.back(),
             _ => {}
         }
     }
 
     fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
+        let this = self.follow(store.data());
         let n = store.data().events();
-        let cur = self.cur.step(d, n, ROWS2, &keep(store, self.src()));
-        if self.detail && cur.sel != self.cur.sel {
+        let cur = match this.src() {
+            None => this.cur.step(d, n, ROWS2, &keep(store, None)), // nearly every event shows: a few reads
+            src => {
+                let k = Kept::new(store.data(), src);
+                this.cur.step(d, n, ROWS2, &|i| k.has(i))
+            }
+        };
+        if this.detail && cur.sel != this.cur.sel {
             store.data().request(Op::Read(cur.sel));
             if let Some(e) = store.data().event(cur.sel) {
                 app.event_read(&e); // INBOX-7, DEC-22
             }
         }
-        app.screen = Screen::Log(Log { cur, ..self });
+        app.screen = Screen::Log(Log { cur, seq: NO_SEQ, ..this }.follow(store.data()));
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        layout::render(self, app, lcd, cx);
+        let this = self.follow(cx.store.data());
+        if this != self {
+            app.screen = Screen::Log(this);
+        }
+        layout::render(this, app, lcd, cx);
     }
 
     fn hints(self, _: &App) -> Hints {
@@ -149,7 +221,7 @@ fn title(e: &Event, b: &mut Buf<24>, row: bool) {
         Src::Pocsag => {
             let _ = if row { uwrite!(b, "{}", e.id) } else { uwrite!(b, "Capcode {}", e.id) };
         }
-        Src::Same => b.push(same(e.text.as_bytes()).event.as_bytes()),
+        Src::Same => b.push(same(e).event.as_bytes()),
         Src::Dsc => {
             let _ = uwrite!(b, "MMSI {}", e.id);
         }
@@ -165,8 +237,10 @@ fn summary(e: &Event, b: &mut Buf<48>) {
     b.clear();
     match e.src {
         Src::Same => {
-            let s = same(e.text.as_bytes());
-            let _ = uwrite!(b, "{} areas \u{b7} {}", s.areas, Txt(s.purge.as_bytes()));
+            let s = same(e);
+            if s.areas > 0 {
+                let _ = uwrite!(b, "{} {} \u{b7} {}", s.areas, if s.areas == 1 { "area" } else { "areas" }, Txt(s.purge.as_bytes()));
+            }
         }
         Src::Ais => {
             let _ = uwrite!(b, "{}\u{b0} \u{b7} {}.{} kn", e.x, e.y / 10, e.y % 10);
@@ -204,7 +278,17 @@ fn same_event(code: &[u8]) -> Buf<32> {
     b
 }
 
-fn same(h: &[u8]) -> Same<'_> {
+fn same(e: &Event) -> Same<'_> {
+    let h = e.text.as_bytes();
+    let mut s = same_header(h);
+    if h.len() == 3 {
+        s.event = same_event(h); // logged before 0.9.20: the event's code alone
+    }
+    s.areas = s.areas.max(e.x as usize); // those the text had no room for
+    s
+}
+
+fn same_header(h: &[u8]) -> Same<'_> {
     let mut s = Same { org: "", event: same_event(b""), first_area: b"", areas: 0, purge: Buf::new(), issued: Buf::new(), sender: b"" };
     let (head, tail) = match h.iter().position(|&c| c == b'+') {
         Some(p) => (&h[..p], &h[p + 1..]),
@@ -248,7 +332,32 @@ fn same(h: &[u8]) -> Same<'_> {
     s
 }
 
+/// The areas a SAME record's text keeps: with four the header is 63 characters, of the text's 64.
+const SAME_AREAS: usize = 4;
+
 impl Event {
+    /// INBOX-6, WX-12: a decoded SAME header's record: the header as its text, for the log to name its event, areas and
+    /// times from (its first four areas; `x` has how many there were). The firmware and the simulator log this one.
+    #[inline(never)]
+    pub fn same(a: &ferrite_core::msg::SameDecoded) -> Event {
+        use ferrite_ui::text::Zero;
+        let h = &a.header;
+        let mut t = Buf::<64>::new();
+        t.push(b"ZCZC-");
+        t.push(&h.org);
+        t.push(b"-");
+        t.push(&h.event);
+        for &area in h.kept().iter().take(SAME_AREAS) {
+            let _ = uwrite!(t, "-{}", Zero(area, 6));
+        }
+        let (valid, at) = ((h.purge_min / 60) as u32 * 100 + (h.purge_min % 60) as u32, (h.issued_min / 60) as u32 * 100 + (h.issued_min % 60) as u32);
+        let _ = uwrite!(t, "+{}-{}{}-", Zero(valid, 4), Zero(h.issued_day as u32, 3), Zero(at, 4));
+        t.push(h.sender.trim_ascii_end());
+        t.push(b"-");
+        let name = ferrite_core::same::event_name(&h.event).unwrap_or("Alert");
+        Event { part: 0, src: Src::Same, ago_s: 0, freq: a.freq, slot: a.slot, unread: true, id: 0, x: h.n_areas as u16, y: 0, pos: None, name: Buf::from(name.as_bytes()), text: t }
+    }
+
     /// The detail's sub line: the source's long name.
     fn src_text(&self) -> &'static [u8] {
         match self.src {

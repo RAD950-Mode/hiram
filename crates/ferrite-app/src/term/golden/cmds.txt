@@ -667,17 +667,18 @@
 > dump
   writes false
   dump
-  | # Ferrite dump v1, firmware 0.9.19
+  | # Ferrite dump v1, firmware 0.9.20
   | # One command per line, as typed after : in the terminal; :load reads it back. # starts a note.
   | # Channels and zones are merged by number: lines replace what they name, nothing else is deleted.
   | # Settings, by their numbers in the radio's menu
   | set 0 1 1 Off                     # Watch
   | set 0 1 2 5 s                     # Resume
   | set 0 1 3 Every 2 s               # Priority check
-  | set 0 1 6 1 1 min                 # Pause time
-  | set 0 1 6 2 Up                    # Direction
-  | set 0 1 6 3 Off                   # Scan inputs
-  | set 0 1 6 4 Last hit              # Return to
+  | set 0 1 6 Off                     # Dual scan
+  | set 0 1 7 1 1 min                 # Pause time
+  | set 0 1 7 2 Up                    # Direction
+  | set 0 1 7 3 Off                   # Scan inputs
+  | set 0 1 7 4 Last hit              # Return to
   | set 0 2 4 Name                    # Channel shows
   | set 0 2 5 50 km                   # Local zone
   | set 0 2 6 1 100 kHz               # Step
@@ -943,17 +944,18 @@
 > dump
   writes false
   dump
-  | # Ferrite dump v1, firmware 0.9.19
+  | # Ferrite dump v1, firmware 0.9.20
   | # One command per line, as typed after : in the terminal; :load reads it back. # starts a note.
   | # Channels and zones are merged by number: lines replace what they name, nothing else is deleted.
   | # Settings, by their numbers in the radio's menu
   | set 0 1 1 Off                     # Watch
   | set 0 1 2 5 s                     # Resume
   | set 0 1 3 Every 2 s               # Priority check
-  | set 0 1 6 1 1 min                 # Pause time
-  | set 0 1 6 2 Up                    # Direction
-  | set 0 1 6 3 Off                   # Scan inputs
-  | set 0 1 6 4 Last hit              # Return to
+  | set 0 1 6 Off                     # Dual scan
+  | set 0 1 7 1 1 min                 # Pause time
+  | set 0 1 7 2 Up                    # Direction
+  | set 0 1 7 3 Off                   # Scan inputs
+  | set 0 1 7 4 Last hit              # Return to
   | set 0 2 4 Name                    # Channel shows
   | set 0 2 5 50 km                   # Local zone
   | set 0 2 6 1 100 kHz               # Step

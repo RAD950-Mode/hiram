@@ -234,6 +234,11 @@ def bt_terminal_and_link(t):
     On a bench build `bt stat` shows bytes both ways and no framing errors."""
     t.need(t.get("0 9 3 1") == "Off", "a PIN lock is on")
     raw = t.bt_port()
+    if not t.sim:
+        # The link keeps a port for 10 s after its last frame (TERM-2), and the module never says that a phone left:
+        # right after another test's link session the radio is right to ignore an Enter. Waited
+        # before the scan starts, so it hasn't climbed far.
+        time.sleep(11)
     t.cmd("slot A active")
     t.home()
     if "scanning" not in t.slot("A"):
@@ -249,7 +254,10 @@ def bt_terminal_and_link(t):
         end = time.time() + 16
         while time.time() < end and len(steps) < 2:
             bt_text(raw, b"get 0 7 1\r", wait=0.3)
-            steps.add(t.ui(0.05).cards["A"]["freq"])
+            card = t.ui(0.05).cards["A"]
+            steps.add(card["freq"])
+        # On the air a constant carrier holds the scan for as long as it's there (SCAN-5.1): nothing to see here.
+        t.need(t.sim or len(steps) >= 2 or not int(card.get("rx") or 0), f"a carrier holds the scan on {card['freq']}")
         t.check("scanning" in t.slot("A") and len(steps) >= 2, "the scan steps while the terminal runs commands",
                 sorted(steps))
         if t.r.bench and not t.sim:

@@ -577,7 +577,8 @@ impl GpsUi {
                 self.clock = Some((u, now));
             }
         }
-        let utc = self.clock.map(|(u, at)| u.wrapping_add(now.wrapping_sub(at) / 1000));
+        self.clock = self.clock.map(|c| ferrite_app::gpsdata::clock_now(c, now));
+        let utc = self.clock.map(|c| c.0);
         // SAT-5: satellite mode's clock (GPS time, else by hand: "time ±1 min") and observer (the fix, else the
         // fixed position).
         let by_gps = set.clock_gps && g.utc_now().is_some();
@@ -593,7 +594,7 @@ impl GpsUi {
                     store.set_time(u);
                     if self.store_time == 0 {
                         // APRS-4: the restored stations' rows stamped in UTC have real ages now (INBOX-6.1).
-                        store.heard_rows(ferrite_app::aprs::HEARD_MAX as usize, &mut |s, seq| store.extra.aprs.restore(&s, seq, now / 1000));
+                        store.heard_rows(ferrite_app::aprs::HEARD_MAX as usize, &mut |s, seq| store.extra.aprs.restore(&s, seq, Instant::now().as_secs() as u32));
                     }
                     self.store_time = u;
                 }
@@ -601,19 +602,14 @@ impl GpsUi {
             None => (dev.clock_min, dev.utc) = (None, false),
         }
         // GPS-12: the waypoint being gone to is the one the Go to page shows; the alarm keeps it after.
-        if let ferrite_app::Screen::Gps(s) = app.screen() {
-            if s.page == ferrite_app::screens::gps::Page::Go {
-                let wp = store.data().waypoint(s.cur.sel).map(|w| (s.cur.sel, w.pos));
-                self.arrival.target(wp);
-            }
+        if let Some(w) = app.going_to(store) {
+            self.arrival.target(w);
         }
-        let radius = ferrite_app::gpsdata::arrival_radius_m(set);
+        let radius = ferrite_app::gpsdata::arrival_radius_m(app.settings());
         // Only a fresh fix moves the alarm (GPS-2): the last one, kept while the module sleeps, already counted.
         if let Some(here) = g.fix().filter(|f| f.age_s != ferrite_app::gpsdata::FIXED_AGE && (f.age_s as u32) * 1000 < ferrite_app::gpsdata::STALE_MS).map(|f| f.pos) {
-            if let Some((i, m)) = self.arrival.check(here, radius) {
-                if let Some(w) = store.data().waypoint(i) {
-                    arrived(app, store, &w, m);
-                }
+            if let Some((w, m)) = self.arrival.check(here, radius) {
+                arrived(app, store, &w, m);
             }
         }
     }

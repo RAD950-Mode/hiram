@@ -89,6 +89,10 @@ image kind="tx" *extra:
     if [ "{{extra}}" = rm08 ]; then tools/mkbinx.sh {{kind}} 2>&1 | tee target/just/image.log | tail -n 4; \
     else tools/mkbtf.sh {{ if kind == "receive" { "" } else { kind } }} {{ if extra == "rt950xl" { "xl" } else { extra } }} 2>&1 | tee target/just/image.log | tail -n 4; fi
 
+# settings.json (LINK-85): both radios' settings records described for Ferrite Pocket -> target/settings.json
+settings-json:
+    @tools/mksettings.sh
+
 # The combined update file for both radios (UPD-32): `just update-file` -> target/ferrite-all-tx.ffw; `receive` -> ferrite-all.ffw
 update-file kind="tx":
     mkdir -p target/just

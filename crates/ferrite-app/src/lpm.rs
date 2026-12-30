@@ -97,6 +97,9 @@ impl App {
             _ => false,
         };
         if want && !on {
+            if self.tx_busy() {
+                return; // after the unkey: going home would close the Transmit screen, and its timeout, still keyed
+            }
             self.lpm_enter();
         } else if !want && on {
             self.lpm_leave(false);

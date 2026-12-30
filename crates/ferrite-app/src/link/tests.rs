@@ -2150,7 +2150,7 @@ fn read_many_matches_read() {
 #[test]
 fn write_many_channels() {
     let mut pc = Pc::new(true);
-    let base = pc.st.free_num(500).unwrap();
+    let base = pc.st.free_num(500, 1).unwrap();
     let recs: Vec<(u16, Vec<u8>)> = (0..5).map(|k| (base + k, chan_rec(base + k, 14_652_000 + k as u32 * 2500, b"MANY"))).collect();
     assert_eq!(pc.ask(msg::BEGIN, &5u16.to_le_bytes()).0, 0);
     let (s, a) = pc.write_many(what::CHANNEL, &recs);
@@ -2188,7 +2188,7 @@ fn write_many_channels() {
 #[test]
 fn hf_channels_in_ssb_are_written() {
     let mut pc = Pc::new(true);
-    let base = pc.st.free_num(600).unwrap();
+    let base = pc.st.free_num(600, 1).unwrap();
     let rec = |n: u16, rx: u32, mode: u8| {
         let mut c = Channel { num: n, zone: NO_ZONE, rx, name: [0; 16], cfg: SlotCfg::default(), flags: 0, tones: 0 };
         c.set_name(b"HF");
@@ -2229,7 +2229,7 @@ fn write_many_holds_the_port() {
     {
         // LINK-41.1: the sample store queues (applies) them at once: the answer comes from the first pass
         let mut pc = Pc::new(true);
-        let base = pc.st.free_num(600).unwrap();
+        let base = pc.st.free_num(600, 1).unwrap();
         let mut p = std::vec![what::CHANNEL];
         for k in 0..3u16 {
             let r = chan_rec(base + k, 43_500_000, b"FAST");
@@ -2473,7 +2473,7 @@ fn zone_deleted_over_the_link_leaves_no_slot_in_it() {
 fn stream_answers_back_to_back() {
     let mut pc = Pc::new(true);
     for k in 0..40u16 {
-        let num = pc.st.free_num(100 + k).unwrap();
+        let num = pc.st.free_num(100 + k, 1).unwrap();
         let r = chan_rec(num, 43_500_000 + k as u32 * 2_500, b"STREAM");
         let mut p = std::vec![what::CHANNEL];
         p.extend_from_slice(&num.to_le_bytes());
@@ -2617,7 +2617,7 @@ fn channel_positions_by_number() {
     assert_eq!(pc.st.position(c.num), None);
     assert_eq!(pc.st.get(c.num), Some(c));
     // no channel there: nothing
-    let free = pc.st.free_num(500).unwrap();
+    let free = pc.st.free_num(500, 1).unwrap();
     assert_eq!(pc.write_many(what::POSITION, &[(free, rec)]).0, 0);
     assert!(pc.st.get(free).is_none() && pc.st.position(free).is_none());
     assert_eq!(pc.ask(msg::USED, &[what::POSITION]).0, Status::BadArg as u8);

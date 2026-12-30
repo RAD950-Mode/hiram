@@ -12,6 +12,9 @@
 //!   (and the path) until it closes, muted or not, with no hold after; another slot's hold after its squelch
 //!   closes doesn't keep it from its turns; and a slot open on the priority slot's own frequency hands the chip
 //!   to it. Another slot already open on a different frequency keeps the chip as before.
+//! - Both bands (WATCH-2.2, [`Cfg::both`]): with both receive paths on beside a priority slot, each chip takes turns
+//!   among its own slots alone and nothing waits for the path: the priority slot alone on its chip is listened to all
+//!   the time. Of a priority slot and another open together, the first keeps the audio, as it kept the path.
 //! - Deferring (APRS-21.2): while the APRS slot ([`Cfg::aprs`]) is listened to, another slot on its frequency
 //!   takes no turns of its own: the APRS slot already listens there. Its squelch follows the APRS slot's, and
 //!   when it would be heard the APRS slot's chip plays ([`Out::defer`]).
@@ -56,8 +59,10 @@ pub const WATCHED_DWELL_MS: u32 = 70;
 pub const PRIO_DWELL_MS: u32 = 100;
 /// WATCH-17.3 (decision 295), APRS first: the priority slot's turn on a chip, or on the receive path, while the
 /// watch also has other slots. Long enough that a frame starting while another slot looks is caught early in its
-/// flags (a shared chip retunes for each look and settles some 40 ms, decision 166).
-pub const APRS_FIRST_MS: u32 = 400;
+/// flags (a shared chip retunes for each look and settles some 40 ms, decision 166). 400 ms until decision 640: with
+/// an empty look over in some 20 ms (WATCH-17.7) this still listens nine tenths of the time, and each other slot has
+/// its look about every 0.4 s, not every second.
+pub const APRS_FIRST_MS: u32 = 160;
 /// WATCH-17.3: another slot's look between the priority slot's turns, APRS first: its settle (the software
 /// squelch, about 70-80 ms after a retune) and a reading or two, so a call that starts is still caught and then
 /// keeps the chip as any open slot does.
@@ -107,12 +112,16 @@ pub struct Cfg {
     /// receive path with it but for the other chip's short turns ([`SCAN_TURN_MS`]). A watched slot's scan takes
     /// its turns as before.
     pub scan: u8,
+    /// Slots running any scan, a channel scan too: beside a priority slot the active one's has whole looks (SCAN-21.4).
+    pub steps: u8,
     /// WATCH-17.3 (decision 295): APRS first: a priority slot takes [`APRS_FIRST_MS`] turns and the others
     /// [`LOOK_MS`] looks, the priority slot's turn after each look on a chip they share. Off: Voice first
     /// (WATCH-17.2's turns).
     pub first: bool,
     /// TERM-29.4 (a bench test, the fox-hunt measurement): slots received on the other band's chip, a bit each.
     pub swap: u8,
+    /// WATCH-2.2: both receive paths are on for a priority slot ([`both_wanted`], the path's hold): both chips are heard.
+    pub both: bool,
 }
 
 /// What to do now.
@@ -132,6 +141,8 @@ pub struct Out {
     pub hold: Option<u8>,
     /// The chip on a slot running a range scan (SCAN-21), for [`Hop`]'s turns.
     pub scan: Option<u8>,
+    /// SCAN-21.4: the chip on the active slot while it scans and its look isn't over (for [`Hop`]).
+    pub look: Option<u8>,
     /// Chips with a priority slot among their slots, a bit each, whichever slot they are on now: beside a range
     /// scan its chip still gets its turns of the receive path (SCAN-21, decision 450).
     pub prio_chips: u8,
@@ -143,8 +154,12 @@ pub struct Out {
     pub first: bool,
     /// WATCH-17.5: each chip's squelch rising, as [`Watch::rising`] last set it (for [`Hop`]).
     pub rising: [bool; 2],
+    /// WATCH-17.7: the chips whose slot's look is over early, a bit each (for [`Hop`]).
+    pub quiet: u8,
     /// WATCH-16.2: watched slots left out this tick by a key-up or a relay cancel (not by turns on a shared chip).
     pub dropped: u8,
+    /// WATCH-2.2: both chips are listened to ([`Cfg::both`]), for [`Hop`].
+    pub both: bool,
 }
 
 /// A slot's turn on a shared chip, or of the receive path on its chip: the active slot's, a priority slot's
@@ -188,6 +203,15 @@ pub struct Watch {
     after_tx: Option<u32>,
     /// WATCH-17.5: each chip's squelch rising ([`Watch::rising`]).
     rising: [bool; 2],
+    /// WATCH-17.7: the chips that read empty, a bit each ([`Watch::quiet`]).
+    quiet: u8,
+    /// WATCH-2.2: the priority slot opened with no other heard: it has the audio until it closes.
+    first_open: bool,
+    /// SCAN-21.4: the active slot's scan is in its look beside a priority slot, begun at `look_at`.
+    looking: bool,
+    /// The slots listened to since that look began, a bit each: the next waits until the watched ones have been.
+    seen: u8,
+    look_at: u32,
     /// WATCH-8.1 (#615): the slot each chip was on when its slots were turned off (Battery Save's sleep), plus one,
     /// a nibble per chip (0: none): it has the chip back first when they return.
     parked: u8,
@@ -199,7 +223,7 @@ fn after(now: u32, t: u32) -> bool {
 
 impl Watch {
     pub const fn new() -> Self {
-        Watch { on: [None; 2], since: [0; 2], open: 0, closed_at: [0; SLOTS], recent: 0, pause_until: 0, pause_keep: 0, listening: [false; 2], got: [0; 2], last: [0; 2], after_tx: None, rising: [false; 2], parked: 0 }
+        Watch { on: [None; 2], since: [0; 2], open: 0, closed_at: [0; SLOTS], recent: 0, pause_until: 0, pause_keep: 0, listening: [false; 2], got: [0; 2], last: [0; 2], after_tx: None, rising: [false; 2], quiet: 0, first_open: false, looking: false, seen: 0, look_at: 0, parked: 0 }
     }
 
     /// Pause for `secs` (WATCH-6, WATCH-16); 0 resumes now.
@@ -227,6 +251,15 @@ impl Watch {
         self.open &= read;
     }
 
+    /// SCAN-30.2: slot `s`'s scan has stopped on a call that the other chip, `n`, heard: that chip is the slot's from
+    /// here, before the turn that is told it is open.
+    pub fn moved(&mut self, now: u32, n: u8, s: u8) {
+        let n = n as usize & 1;
+        self.on[n] = Some(s);
+        self.on[n ^ 1] = self.on[n ^ 1].filter(|&x| x != s);
+        (self.since[n], self.got[n], self.listening[n]) = (now, now, true);
+    }
+
     /// WATCH-17.5: each chip's squelch is rising: its own bit reads open and the debounce before it opens
     /// (SQL-18.7) is still counting. Such a chip keeps its slot and the receive path past the dwell, as stock never
     /// hops while the bit reads open: the bit comes some 48 ms after a retune and the count needs 30 ms more, past
@@ -234,6 +267,14 @@ impl Watch {
     /// most the count, so it can't hold a chip for long. The Radio task sets it before each [`Watch::turn`].
     pub fn rising(&mut self, r: [bool; 2]) {
         self.rising = r;
+    }
+
+    /// WATCH-17.7 (decision 640): the chips whose slot reads empty (its RSSI and noise, 13 ms after the chip was tuned
+    /// or given the path, SCAN-29's test), a bit each. A watched slot's look ends there, and the active slot's too
+    /// beside a priority slot. The Radio task sets it before each [`Watch::turn`], never for a scanning slot (its
+    /// steps have a test of their own) and never for a priority slot.
+    pub fn quiet(&mut self, q: u8) {
+        self.quiet = q;
     }
 
     /// A tick: `sq` is each chip's squelch since the last one (for the slot it was on), `keyed` any slot
@@ -316,6 +357,18 @@ impl Watch {
         });
         (out.defer, out.defer_to) = (defer, to.filter(|_| defer != 0));
         let listen = set & !defer;
+        // SCAN-21.4: a look begins as the scan is first listened to, once every watched slot has had a turn since the
+        // last, and is over once the priority slot is listened to again
+        let on_air = (0..2).find(|&n| listened[n]).and_then(|n| self.on[n]);
+        self.seen |= on_air.map_or(0, |s| 1 << s);
+        if c.both {
+            // (each chip's own turns: the look is on the priority slot's chip alone, below)
+        } else if on_air.is_some_and(|s| prio & 1 << s != 0) {
+            self.looking = false;
+        } else if on_air == Some(active) && c.steps & 1 << active != 0 && !self.looking && listen & !prio & !self.seen == 0 {
+            (self.looking, self.look_at, self.seen) = (true, now, 0);
+        }
+        let look = !c.both && self.looking && prio != 0 && c.steps & 1 << active != 0 && on_air == Some(active) && now.wrapping_sub(self.look_at) < LOOK_MS;
         for n in 0..2u8 {
             // SQL-14, WATCH-3.2: a latched monitor holds its slot open for the turn, as stock's squelch 0 never hops.
             let open = self.open | c.held & set;
@@ -338,6 +391,13 @@ impl Watch {
                     self.since[n as usize] = now;
                 }
             }
+            // WATCH-2.2: this chip's turns with both paths on: a chip without the priority slot goes round as if there
+            // were none.
+            let prio_here = if c.both && p.is_none() { 0 } else { prio };
+            // SCAN-21.4 with both paths on: beside the priority slot, the active slot's scan has one look at a time on
+            // this chip, over all its steps here while other steps are on the other band.
+            let steps = c.both && p.is_some_and(|p| p != active) && c.steps & 1 << active != 0;
+            let in_look = steps && self.looking && now.wrapping_sub(self.look_at) < dwell(Some(active), active, prio, false, c.first);
             // WATCH-17: the slot on this chip in its hold (closed within HOLD_MS, the latest to close), not muted;
             // none beside a priority slot (APRS-21.1: the hold doesn't keep it from its turns).
             let held = (0..SLOTS as u8)
@@ -348,6 +408,8 @@ impl Watch {
                 _ if after && p.is_some() => p,
                 // APRS-21.1: an open priority slot keeps its chip until it closes, muted or not (its decoder).
                 Some(s) if p == Some(s) && open & 1 << s != 0 => Some(s),
+                // SCAN-21.4: in its look, a scan's step to the other band has that chip at once, whoever waits on it
+                Some(s) if look && s != active && !listened[n as usize] && open & 1 << s == 0 && mine(active) => Some(active),
                 // APRS-21.1: a slot open on the priority slot's frequency hands it the carrier.
                 Some(s) if open & 1 << s != 0 && p.is_some_and(|p| p != s && c.freq[p as usize] == c.freq[s as usize]) => {
                     self.open &= !(1 << s);
@@ -358,8 +420,19 @@ impl Watch {
                 // WATCH-17.5: its squelch rising: the turn waits for the count; the priority slot's muted or not
                 // (APRS-21.1: its decoder; ferrite#573: a muted Pager C lost each page's start)
                 Some(s) if self.rising[n as usize] && listened[n as usize] && (c.muted & 1 << s == 0 || p == Some(s)) => Some(s),
+                // SCAN-21.4 with both paths on: in its look, the scan's step back to the priority slot's chip has it at once
+                Some(s) if in_look && p == Some(s) && mine(active) => Some(active),
                 Some(s) => {
-                    if now.wrapping_sub(self.since[n as usize]) < dwell(Some(s), active, prio, p.is_none() && prio & listen != 0, c.first) {
+                    // WATCH-17.7: an empty look is over (the active slot's only beside a priority slot: alone with
+                    // the watched ones it keeps its turn)
+                    let empty = self.quiet & 1 << n != 0 && listened[n as usize] && prio & 1 << s == 0 && (s != active || prio_here != 0);
+                    out.quiet |= (empty as u8) << n;
+                    let going = if steps && s == active {
+                        in_look
+                    } else {
+                        now.wrapping_sub(self.since[n as usize]) < dwell(Some(s), active, prio_here, p.is_none() && prio_here & listen != 0, c.first)
+                    };
+                    if !empty && going {
                         Some(s)
                     } else if let (true, Some(p)) = (c.first, p) {
                         // WATCH-17.3: APRS first: the priority slot after every look; after its turn, the next slot
@@ -387,8 +460,9 @@ impl Watch {
                 // WATCH-8.1 (#615): back from Battery Save's sleep, the slot whose turn it was goes on; then the
                 // active slot first.
                 None => {
+                    let kept = p.filter(|_| steps); // its scan's step gone to the other band: C's chip again
                     let p = (self.parked >> (4 * n) & 0xF).checked_sub(1).filter(|&x| mine(x));
-                    p.or_else(|| (0..SLOTS as u8).map(|i| (active + i) % SLOTS as u8).find(|&x| mine(x)))
+                    p.or(kept).or_else(|| (0..SLOTS as u8).map(|i| (active + i) % SLOTS as u8).find(|&x| mine(x)))
                 }
             };
             // WATCH-8.1 (#615): a chip whose slots are turned off (Battery Save's sleep leaves only the kept ones)
@@ -401,6 +475,9 @@ impl Watch {
             if next != self.on[n as usize] {
                 self.since[n as usize] = now;
                 self.got[n as usize] = now; // retuned to another slot: reacquiring
+                if steps && next == Some(active) && !in_look {
+                    (self.looking, self.look_at) = (true, now);
+                }
                 // (the held slot's turns aren't counted: the others go round past it)
                 if let Some(x) = next.filter(|&x| prio & 1 << x == 0 && held != Some(x)) {
                     self.last[n as usize] = x;
@@ -418,6 +495,7 @@ impl Watch {
         out.first = c.first;
         out.rising = self.rising;
         out.scan = (0..2u8).find(|&n| self.on[n as usize].is_some_and(|s| s == active && c.scan & 1 << s != 0));
+        out.look = (0..2u8).find(|&n| look && self.on[n as usize] == Some(active));
         let open = self.open | c.held & set;
         // APRS-21.4: held as if open while the window lasts, so the path stays on it and its decoder hears it
         let holding = open | if after { prio } else { 0 };
@@ -425,7 +503,16 @@ impl Watch {
         let heard = |s: u8| open & 1 << s != 0 && c.muted & 1 << s == 0;
         // APRS-21.2: a deferring slot heard plays the APRS slot's chip.
         let via = |s: u8| if defer & 1 << s != 0 { to.unwrap_or(s) } else { s };
-        out.audio = if heard(active) { Some(active) } else { (0..SLOTS as u8).find(|&s| s != active && heard(s)) }.map(via);
+        // WATCH-2.2: both paths on, a priority slot and another can be open at once, but the chips' audio is one sum: the
+        // one that opened first has it until it closes, as it kept the path (APRS-21.1), the priority slot to the end of
+        // its hold.
+        out.both = c.both;
+        let kept = out.hold.filter(|_| c.both).and_then(|n| self.on[n as usize]);
+        let its = |s: u8| Some(via(s)) == kept;
+        let others = (0..SLOTS as u8).any(|s| heard(s) && !its(s));
+        self.first_open = kept.is_some() && (self.first_open || !others);
+        let may = |s: u8| heard(s) && (kept.is_none() || !others || its(s) == self.first_open);
+        out.audio = if may(active) { Some(active) } else { (0..SLOTS as u8).find(|&s| s != active && may(s)) }.map(via);
         out
     }
 }
@@ -441,6 +528,15 @@ pub fn awake(out: &Out, path: Option<u8>, keep: u8) -> [bool; 2] {
     let kept = out.prio_chips != 0 || out.chip.iter().any(|c| c.is_some_and(|s| keep & 1 << s != 0));
     let on = |n: usize| out.chip[n].is_some_and(|s| path == Some(n as u8) || keep & 1 << s != 0 || kept);
     [on(0), on(1)]
+}
+
+/// WATCH-2.2 (ferrite#600): whether both receive paths should be on after a watch turn: a kept slot has a chip and a
+/// slot has the other. `held`: they are on; `scanning`: the active slot runs a scan, whose steps may leave a chip for a
+/// moment, so a hold already taken stays through them (no select moves at each step to the other band and back).
+/// Battery Save's sleep leaves the kept slot alone: one path. Never without a kept slot: an ordinary watch has one
+/// chip awake at a time (decision 111).
+pub fn both_wanted(out: &Out, held: bool, scanning: bool) -> bool {
+    out.prio_chips != 0 && (out.chip.iter().all(Option::is_some) || held && scanning)
 }
 
 /// BCR-24: the broadcast comes back this long after the last amateur slot heard goes quiet.
@@ -515,11 +611,23 @@ impl Hop {
             (false, false) => None,
             (true, false) => Some(0),
             (false, true) => Some(1),
+            // WATCH-2.2: both are listened to: the path rests on the chip with the audio, else on the priority slot's
+            // (Battery Save's sleep, or a refusal, leaves one path: that one).
+            (true, true) if out.both => {
+                let on = |s: u8| (0..2u8).find(|&n| out.chip[n as usize] == Some(s));
+                out.audio.and_then(on).or(out.hold).or((0..2u8).find(|&n| out.prio_chips & 1 << n != 0)).or(self.cur)
+            }
             (true, true) => {
                 // APRS-21.1: an open priority slot holds the path first, then the chip being heard.
                 let heard = out.hold.or_else(|| out.audio.and_then(|s| (0..2u8).find(|&n| out.chip[n as usize] == Some(s))));
                 match (heard, self.cur) {
                     (Some(n), _) => Some(n),
+                    // SCAN-21.4: beside a priority slot, a scan's step to the other band takes the path with it for the
+                    // rest of its look
+                    (None, Some(c)) if out.look == Some(c ^ 1) && self.slot == Some(active) => {
+                        self.cur = Some(c ^ 1); // the same look: its time goes on
+                        self.cur
+                    }
                     // WATCH-17.5: the chip whose squelch is rising keeps the path
                     (None, Some(c)) if out.rising[c as usize] => Some(c),
                     (None, Some(c)) => {
@@ -534,7 +642,8 @@ impl Hop {
                                 self.since = now; // the priority slot's turn on the path, whole
                             }
                             let dwell = scan_dwell(out, c).unwrap_or_else(|| dwell(s, active, out.prio, beside(out, c), out.first));
-                            Some(if now.wrapping_sub(self.since) < dwell { c } else { c ^ 1 })
+                            // WATCH-17.7: an empty look gives the path back at once
+                            Some(if now.wrapping_sub(self.since) < dwell && out.quiet & 1 << c == 0 { c } else { c ^ 1 })
                         }
                     }
                     (None, None) => out.chip.iter().position(|&s| s == Some(active)).map_or(Some(0), |n| Some(n as u8)),
@@ -553,7 +662,7 @@ impl Hop {
     /// that chip's supplies on a tick early, so their settle overlaps the dwell instead of delaying the hop.
     pub fn due(&self, now: u32, out: &Out, active: u8, within: u32) -> Option<u8> {
         let c = self.cur?;
-        if out.chip.iter().any(Option::is_none) || out.hold.is_some() || out.rising[c as usize] || out.audio.is_some_and(|s| out.chip.contains(&Some(s))) {
+        if out.both || out.chip.iter().any(Option::is_none) || out.hold.is_some() || out.rising[c as usize] || out.audio.is_some_and(|s| out.chip.contains(&Some(s))) {
             return None;
         }
         let dwell = scan_dwell(out, c).unwrap_or_else(|| dwell(out.chip[c as usize], active, out.prio, beside(out, c), out.first));
@@ -645,6 +754,9 @@ pub fn listened(watch_set: u8, active: u8, tuned: &[Option<u8>; 2]) -> u8 {
 }
 
 #[cfg(test)]
+mod both_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::freq::mhz;
@@ -680,7 +792,7 @@ mod tests {
     /// no hang time follows, and the watch's turns after the mode leave C closed until it is heard open again.
     #[test]
     fn unread_slots_close_for_an_exclusive_mode() {
-        let c = Cfg { set: 0b101, active: 0, freq: [mhz(146) + 55_000, mhz(147), mhz(144) + 39_000], muted: 0, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, first: false, swap: 0 };
+        let c = Cfg { set: 0b101, active: 0, freq: [mhz(146) + 55_000, mhz(147), mhz(144) + 39_000], muted: 0, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, steps: 0, first: false, swap: 0, both: false };
         let mut w = Watch::new();
         w.open = 0b101;
         w.unread(0b001);
@@ -698,7 +810,7 @@ mod tests {
     /// WATCH-17.4: frequency steps inside a turn are counted and timed, and so are the retunes.
     #[test]
     fn turn_clock_times_the_turns() {
-        let c = Cfg { set: 0b011, active: 0, freq: [mhz(146) + 55_000, mhz(147), mhz(446) + 10_000], muted: 0, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, first: false, swap: 0 };
+        let c = Cfg { set: 0b011, active: 0, freq: [mhz(146) + 55_000, mhz(147), mhz(446) + 10_000], muted: 0, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, steps: 0, first: false, swap: 0, both: false };
         let (mut w, mut clock) = (Watch::new(), TurnClock::new());
         let mut run = |from: u32, to: u32, clock: &mut TurnClock| {
             for t in (from..to).step_by(10) {
@@ -762,7 +874,7 @@ mod tests {
 
     /// A on 2 m and C on airband share chip 0; B on 70 cm has chip 1.
     fn cfg() -> Cfg {
-        Cfg { set: 0b111, active: 0, freq: [mhz(146) + 52_000, mhz(443) + 47_500, mhz(118) + 95_000], muted: 0, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, first: false, swap: 0 }
+        Cfg { set: 0b111, active: 0, freq: [mhz(146) + 52_000, mhz(443) + 47_500, mhz(118) + 95_000], muted: 0, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, steps: 0, first: false, swap: 0, both: false }
     }
 
     /// APRS-21.4: after our own data frame the APRS slot keeps the shared chip and the path (held) for
@@ -852,7 +964,7 @@ mod tests {
     #[test]
     fn band_crossing_takes_the_other_chip_at_once() {
         let mut w = Watch::new();
-        let mut c = Cfg { set: 0b001, active: 0, freq: [mhz(145) + 49_500, 0, 0], muted: 0, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, first: false, swap: 0 };
+        let mut c = Cfg { set: 0b001, active: 0, freq: [mhz(145) + 49_500, 0, 0], muted: 0, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, steps: 0, first: false, swap: 0, both: false };
         assert_eq!(w.tick(0, &c, [false; 2], false).chip, [Some(0), None]);
         c.freq[0] = mhz(446) + 47_500;
         assert_eq!(w.tick(10, &c, [false; 2], false).chip, [None, Some(0)], "70 cm: chip 1 in the same turn");
@@ -1146,7 +1258,7 @@ mod tests {
     /// alternates the receive path, and A's squelch reads open throughout, also while chip 1 has the path.
     #[test]
     fn muted_slot_stays_open_across_the_hop() {
-        let c = Cfg { set: 0b011, active: 0, freq: [mhz(145) + 49_500, mhz(446) + 47_500, 0], muted: 0b001, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, first: false, swap: 0 };
+        let c = Cfg { set: 0b011, active: 0, freq: [mhz(145) + 49_500, mhz(446) + 47_500, 0], muted: 0b001, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, steps: 0, first: false, swap: 0, both: false };
         let (mut w, mut hop) = (Watch::new(), Hop::new());
         let mut path = None;
         let mut paths = [0u32; 2];
@@ -1171,7 +1283,7 @@ mod tests {
     /// Muted each hop.
     #[test]
     fn muted_slot_stays_open_through_the_chips_reacquire() {
-        let c = Cfg { set: 0b011, active: 0, freq: [mhz(145) + 49_500, mhz(446) + 47_500, 0], muted: 0b001, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, first: false, swap: 0 };
+        let c = Cfg { set: 0b011, active: 0, freq: [mhz(145) + 49_500, mhz(446) + 47_500, 0], muted: 0b001, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, steps: 0, first: false, swap: 0, both: false };
         let (mut w, mut hop) = (Watch::new(), Hop::new());
         let (mut path, mut got) = (None, 0u32);
         for t in (0..3_000u32).step_by(10) {
@@ -1261,7 +1373,7 @@ mod tests {
     /// the path stays on A's chip and B (the other chip) is never listened to, so it is never heard.
     #[test]
     fn monitored_active_slot_holds_the_path() {
-        let c = Cfg { set: 0b011, active: 0, freq: [mhz(145) + 49_500, mhz(446) + 47_500, 0], muted: 0, off: 0, held: 0b001, prio: 0, aprs: 0, scan: 0, first: false, swap: 0 };
+        let c = Cfg { set: 0b011, active: 0, freq: [mhz(145) + 49_500, mhz(446) + 47_500, 0], muted: 0, off: 0, held: 0b001, prio: 0, aprs: 0, scan: 0, steps: 0, first: false, swap: 0, both: false };
         let (mut w, mut hop) = (Watch::new(), Hop::new());
         let mut path = None;
         for t in (0..2_000u32).step_by(10) {
@@ -1351,7 +1463,7 @@ mod sim {
     }
 
     fn aprs(set: u8, prio: u8) -> Cfg {
-        Cfg { set, active: 0, freq: [A2M, B70, APRS], muted: 0, off: 0, held: 0, prio, aprs: 0, scan: 0, first: false, swap: 0 }
+        Cfg { set, active: 0, freq: [A2M, B70, APRS], muted: 0, off: 0, held: 0, prio, aprs: 0, scan: 0, steps: 0, first: false, swap: 0, both: false }
     }
 
     /// Decision 181's cause, and APRS-29 (beacons alone give C no priority): C without priority, sharing chip 0 with
@@ -1507,6 +1619,138 @@ mod sim {
         assert!(worst_catch[1] < worst_catch[0], "APRS first catches sooner: {worst_catch:?}");
     }
 
+    /// The slot listened to (with the path) every 10 ms for `ms`, each slot but C reading empty 20 ms into a turn
+    /// (13 ms and the tick) unless `busy` says otherwise.
+    fn looks(c: &Cfg, ms: u32, quick: bool, busy: u8) -> Vec<u8> {
+        let (mut w, mut h, mut out) = (Watch::new(), Hop::new(), Vec::new());
+        let (mut on, mut since) = (None, 0);
+        for t in (0..ms).step_by(10) {
+            let path = h.chip();
+            let empty = quick && on.is_some_and(|s: u8| s != 2 && busy & 1 << s == 0) && t - since >= 20;
+            w.quiet(if empty { 1 << path.unwrap_or(0) } else { 0 });
+            let o = w.turn(t, c, [false; 2], [path == Some(0), path == Some(1)], false);
+            let now = h.next(t, &o, c.active).and_then(|n| o.chip[n as usize]);
+            if now != on {
+                (on, since) = (now, t);
+            }
+            out.push(now.unwrap_or(9));
+        }
+        out
+    }
+
+    /// The longest `slot` goes without a look, ms, once under way.
+    fn deaf(l: &[u8], slot: u8) -> u32 {
+        l[50..].split(|&s| s == slot).map(|g| g.len() as u32 * 10).max().unwrap_or(0)
+    }
+
+    /// WATCH-17.7 (decision 640): an empty look ends as soon as it reads empty, so beside APRS mode's C the others are
+    /// looked at every 0.4 s, not every second, and C is deaf 20 ms at a time: on one chip and across the two.
+    /// Without it a 0.6 s call on A or B was missed 10 times in 14 (black, Dec 27, 2026).
+    #[test]
+    fn an_empty_look_ends_at_once() {
+        const B2M: Freq10 = mhz(146) + 94_000;
+        for freq in [[A2M, B2M, APRS], [B70, B70 + 50_000, APRS]] {
+            let c = Cfg { freq, first: true, ..aprs(0b111, 0b100) };
+            let (slow, fast) = (looks(&c, 6_000, false, 0), looks(&c, 6_000, true, 0));
+            for s in [0, 1] {
+                assert!(deaf(&fast, s) <= 400, "slot {s} waits {} ms", deaf(&fast, s));
+                assert!(deaf(&slow, s) > 400, "the whole looks: slot {s} waits {} ms", deaf(&slow, s));
+            }
+            assert!(deaf(&fast, 2) <= 30, "C deaf for {} ms", deaf(&fast, 2));
+            let share = fast.iter().filter(|&&s| s == 2).count() * 100 / fast.len();
+            assert!(share >= 80, "C has {share}%");
+            // something on A: its look is a whole one
+            let held = looks(&c, 6_000, true, 0b001);
+            let run = held[50..].split(|&s| s != 0).map(|g| g.len() as u32 * 10).max().unwrap_or(0);
+            assert_eq!(run, LOOK_MS, "a slot that doesn't read empty has its whole look");
+        }
+        // no priority slot: the active slot keeps its turn, the watched one's empty look ends early
+        let c = Cfg { set: 0b011, freq: [A2M, B2M, B70], ..Default::default() };
+        let l = looks(&c, 3_000, true, 0);
+        let longest = |s: u8| l[50..].split(|&x| x != s).map(|g| g.len() as u32 * 10).max().unwrap_or(0);
+        assert_eq!((longest(0), longest(1)), (ACTIVE_DWELL_MS, 20));
+    }
+
+    /// A channel scan on A over `bands` (V: 2 m, U: 70 cm), B on 70 cm, C on APRS: the ms each stop is listened to in
+    /// all over `ms`, the ticks a call is open, and the longest B goes without a look, as the Radio task runs it: what was heard since the last tick, the scan's step, the watch turn,
+    /// the path, the tuning. Every stop reads empty but `call`, whose squelch opens 50 ms after the chip has it
+    /// (a scan's open delay is 0, SQL-17).
+    fn scan_beside(first: bool, bands: &str, call: Option<usize>, ms: u32) -> (Vec<u32>, u32, u32) {
+        use crate::scan::{List, Resume, Scan};
+        struct Stops([Freq10; 8]);
+        impl List for Stops {
+            fn len(&self) -> u16 {
+                8
+            }
+            fn at(&self, i: u16) -> Option<Freq10> {
+                self.0.get(i as usize).copied()
+            }
+        }
+        let stops: [Freq10; 8] = core::array::from_fn(|i| if bands.as_bytes()[i] == b'V' { A2M } else { B70 } + i as Freq10 * 5_000);
+        let walk = Stops(stops);
+        let (mut w, mut h, mut scan) = (Watch::new(), Hop::new(), Scan::new());
+        scan.resume = Resume::Time(5);
+        scan.start(0, 0);
+        let mut c = Cfg { freq: [stops[0], B70 + 90_000, APRS], first, steps: 1, ..aprs(0b111, 0b100) };
+        let (mut heard, mut hit, mut b_at, mut b_deaf) = (std::vec![0; stops.len()], 0, 0, 0);
+        let (mut on, mut since): (Option<(u8, Freq10)>, u32) = (None, 0);
+        for t in (0..ms).step_by(10) {
+            let path = h.chip();
+            let (mut open, mut empty) = (false, 0);
+            if let Some((s, f)) = on {
+                let settled = t - since >= crate::scan::QUIET_MS;
+                if s == 0 {
+                    let i = stops.iter().position(|&x| x == f).unwrap();
+                    heard[i] += 10;
+                    open = call == Some(i) && t - since >= 50;
+                    scan.quiet = settled && call != Some(i);
+                    if open {
+                        hit += 1;
+                    }
+                    scan.heard_from(since);
+                    if let Some(f) = scan.tick(&walk, t, open).tune {
+                        c.freq[0] = f;
+                    }
+                } else if s == 1 && settled {
+                    empty = 1 << path.unwrap();
+                }
+            }
+            w.quiet(empty);
+            let sq = [open && path == Some(0), open && path == Some(1)];
+            let o = w.turn(t, &c, sq, [path == Some(0), path == Some(1)], false);
+            let now = h.next(t, &o, 0).and_then(|n| o.chip[n as usize]).map(|s| (s, c.freq[s as usize]));
+            if now.is_some_and(|(s, _)| s == 1) {
+                b_at = t;
+            }
+            b_deaf = b_deaf.max(t - b_at);
+            if now != on {
+                (on, since) = (now, t);
+            }
+        }
+        (heard, hit, b_deaf)
+    }
+
+    /// SCAN-21.3: a scan's stop is listened to for its step from when the chip and the path have it, not from when the
+    /// scan chose it: beside APRS mode's C, whose turn outlasts a step, the stop waiting behind it was left unheard,
+    /// and with the bands in turn that was always the 70 cm one (no call of 11 caught on black, Dec 28, 2026).
+    #[test]
+    fn a_scan_beside_aprs_hears_every_stop() {
+        for bands in ["VUVUVUVU", "VVVVUUUU", "UUUUUUUU", "VVVVVVVV"] {
+            for first in [true, false] {
+                let (heard, _, b) = scan_beside(first, bands, None, 12_000);
+                std::println!("{bands} first {first}: ms heard {heard:?}, B deaf {b} ms");
+                let (lo, hi) = (*heard.iter().min().unwrap(), *heard.iter().max().unwrap());
+                assert!(lo * 2 >= hi, "{bands} first {first}: an even share: {heard:?}");
+                assert!(lo >= 300, "{bands} first {first}: every stop at least once in 0.8 s: {heard:?}");
+                assert!(b <= 700, "{bands} first {first}: B deaf for {b} ms");
+                for i in 0..heard.len() {
+                    let (_, hit, _) = scan_beside(first, bands, Some(i), 4_000);
+                    assert!(hit > 0, "{bands} first {first}: a call on stop {i} is never heard");
+                }
+            }
+        }
+    }
+
     /// APRS-21.1: A on the APRS frequency itself (the two-radio run's set-up) opens on a packet in its own turn; without
     /// priority it keeps chip 0 to the end and C never hears it, with priority it hands the carrier to C at once.
     #[test]
@@ -1616,7 +1860,7 @@ mod sim {
             (sc.fast, sc.resume) = (true, Resume::Drop);
             sc.start(0, 0);
             let (mut w, mut hop) = (Watch::new(), Hop::new());
-            let mut c = Cfg { set, active: 0, freq: [mhz(144), mhz(446) + 47_500, mhz(144) + 39_000], muted: 0, off: 0, held: 0, prio, aprs: 0, scan, first: false, swap: 0 };
+            let mut c = Cfg { set, active: 0, freq: [mhz(144), mhz(446) + 47_500, mhz(144) + 39_000], muted: 0, off: 0, held: 0, prio, aprs: 0, scan, steps: scan, first: false, swap: 0, both: false };
             let (mut started, mut ticked, mut steps, mut b, mut cturns) = (0u64, 0u64, 0u32, 0u32, 0u32);
             let (mut path, mut last_c) = (None, None);
             while ticked < 10_000 {
@@ -1683,7 +1927,7 @@ mod sim {
         const PMR1: Freq10 = mhz(446) + 625;
         const PMR6: Freq10 = mhz(446) + 6_875;
         const PMR12: Freq10 = mhz(446) + 14_375;
-        let c = Cfg { set: 0b111, active: 0, freq: [PMR1, PMR6, PMR12], muted: 0, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, first: false, swap: 0 };
+        let c = Cfg { set: 0b111, active: 0, freq: [PMR1, PMR6, PMR12], muted: 0, off: 0, held: 0, prio: 0, aprs: 0, scan: 0, steps: 0, first: false, swap: 0, both: false };
         let a = Carrier { freq: PMR1, start: 0, end: 3_000 };
         for (s, f) in [(1u8, PMR6), (2, PMR12)] {
             let st = run(&c, &[a, Carrier { freq: f, start: 3_100, end: 6_000 }], settle(0b111), 7_000);

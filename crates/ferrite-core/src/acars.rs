@@ -444,6 +444,8 @@ pub struct Msg {
     /// Times heard again after the first ([`Log`]'s repeats: a message without text merged into its aircraft's
     /// newest row; 255 at most).
     pub repeats: u8,
+    /// Which message this is: the same for as long as it is listed, whatever comes before it (a repeat keeps it).
+    pub seq: u16,
     at: u16,
     len: u16,
 }
@@ -476,6 +478,7 @@ impl Msg {
             freq,
             at_s: now_s,
             repeats: 0,
+            seq: 0,
             at: 0,
             len: 0,
         }
@@ -557,6 +560,8 @@ pub struct Log<const N: usize, const POOL: usize> {
     msgs: [Msg; N],
     head: u8,
     count: u8,
+    /// The last [`Msg::seq`] given.
+    seq: u16,
     pool: [u8; POOL],
     wr: u16,
     parts: [Part; PARTS],
@@ -578,7 +583,7 @@ impl<const N: usize, const POOL: usize> Default for Log<N, POOL> {
 }
 
 impl<const N: usize, const POOL: usize> Log<N, POOL> {
-    const PART0: Part = Part { m: Msg { reg: [0; 7], flight: [0; 6], msgno: [0; 4], label: [0; 2], mode: 0, ack: 0, block: 0, flags: 0, blocks: 0, parity: 0, freq: 0, at_s: 0, repeats: 0, at: 0, len: 0 }, last_s: 0, next: 0, used: false };
+    const PART0: Part = Part { m: Msg { reg: [0; 7], flight: [0; 6], msgno: [0; 4], label: [0; 2], mode: 0, ack: 0, block: 0, flags: 0, blocks: 0, parity: 0, freq: 0, at_s: 0, repeats: 0, seq: 0, at: 0, len: 0 }, last_s: 0, next: 0, used: false };
 
     pub const fn new() -> Self {
         assert!(N <= 255 && POOL <= u16::MAX as usize && POOL >= JOIN_MAX);
@@ -586,6 +591,7 @@ impl<const N: usize, const POOL: usize> Log<N, POOL> {
             msgs: [Self::PART0.m; N],
             head: 0,
             count: 0,
+            seq: 0,
             pool: [0; POOL],
             wr: 0,
             parts: [Self::PART0; PARTS],
@@ -616,9 +622,9 @@ impl<const N: usize, const POOL: usize> Log<N, POOL> {
     }
 
     pub fn clear(&mut self) {
-        let v = self.version;
+        let (v, seq) = (self.version, self.seq);
         *self = Self::new();
-        self.version = v.wrapping_add(1);
+        (self.version, self.seq) = (v.wrapping_add(1), seq);
     }
 
     /// A frame heard at `now_s` on frequency `freq`: kept, joined to the message it continues, or dropped as a copy.
@@ -767,7 +773,7 @@ impl<const N: usize, const POOL: usize> Log<N, POOL> {
             self.msgs[at(k)] = self.msgs[at(k - 1)];
         }
         let repeats = o.repeats.saturating_add(1);
-        self.msgs[at(0)] = Msg { repeats, at: o.at, len: 0, ..*m };
+        self.msgs[at(0)] = Msg { repeats, seq: o.seq, at: o.at, len: 0, ..*m };
         self.version = self.version.wrapping_add(1);
         true
     }
@@ -798,7 +804,7 @@ impl<const N: usize, const POOL: usize> Log<N, POOL> {
             // (the room taken may have dropped the old row, the oldest's text written over: then a row of its own)
             match find(self) {
                 Some(k) => {
-                    self.msgs[k] = new;
+                    self.msgs[k] = Msg { seq: self.msgs[k].seq, ..new };
                     self.version = self.version.wrapping_add(1);
                 }
                 None => self.put(new),
@@ -841,7 +847,8 @@ impl<const N: usize, const POOL: usize> Log<N, POOL> {
     }
 
     fn put(&mut self, m: Msg) {
-        self.msgs[self.head as usize] = m;
+        self.seq = self.seq.wrapping_add(1);
+        self.msgs[self.head as usize] = Msg { seq: self.seq, ..m };
         self.head = ((self.head as usize + 1) % N) as u8;
         self.count = (self.count + 1).min(N as u8);
         self.version = self.version.wrapping_add(1);

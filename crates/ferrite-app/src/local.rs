@@ -112,6 +112,7 @@ pub fn tick<S: ChannelStore>(app: &mut App, store: &S) {
     if km == 0 {
         if app.local.state != State::Off {
             app.local = Local::OFF;
+            relist(app);
             leave(app, store);
         }
         return;
@@ -119,6 +120,7 @@ pub fn tick<S: ChannelStore>(app: &mut App, store: &S) {
     let Some(here) = crate::screens::zones::here(store) else {
         if app.local.state != State::NoPos {
             app.local = Local { state: State::NoPos, ..Local::OFF };
+            relist(app);
         }
         return;
     };
@@ -138,10 +140,15 @@ pub fn tick<S: ChannelStore>(app: &mut App, store: &S) {
             return;
         }
     }
-    app.local = find(store, here, km, ver, &app.local);
-    for s in app.slots.iter_mut().filter(|s| s.zone == LOCAL) {
+    let was = core::mem::replace(&mut app.local, Local::OFF);
+    app.local = find(store, here, km, ver, &was);
+    let other = (was.n, was.nums) != (app.local.n, app.local.nums);
+    for (i, s) in app.slots.iter_mut().enumerate().filter(|(_, s)| s.zone == LOCAL) {
         if let Some(c) = s.ch {
             s.pos = app.local.index(c.num).unwrap_or(s.pos.min(app.local.len().saturating_sub(1)));
+        }
+        if other {
+            app.radio.refresh |= 1 << i; // SCAN-25: a scan running on it gets the new order
         }
     }
 }
@@ -181,6 +188,13 @@ fn find<S: ChannelStore>(store: &S, here: Pos, km: u16, ver: u32, old: &Local) -
 }
 
 /// MENU 0 2 5 turned Off: a slot on Local goes to its channel's own zone, on the same channel (nothing retunes).
+/// SCAN-25: the scans running on Local get their list as it is now.
+fn relist(app: &mut App) {
+    for i in (0..app.slots.len()).filter(|&i| app.slots[i].zone == LOCAL) {
+        app.radio.refresh |= 1 << i;
+    }
+}
+
 fn leave<S: ChannelStore>(app: &mut App, store: &S) {
     for s in app.slots.iter_mut().filter(|s| s.zone == LOCAL) {
         match s.ch {
@@ -319,6 +333,31 @@ mod tests {
         a.now += 1;
         tick(&mut a, &s);
         assert!(a.local.has(201) && a.local.ver != moved.ver, "a channel written: found again once quiet");
+    }
+
+    /// CHAN-34.2 (ferrite#910): a scan of Local running while it is found again in another order gets its list again,
+    /// or the Radio task's positions and the names shown for them are two different lists. The same list: nothing.
+    #[test]
+    fn a_running_scan_gets_the_new_order() {
+        let (mut a, s) = (app(), Sample::new());
+        tick(&mut a, &s);
+        a.set_channel(0, LOCAL, 0, &s);
+        a.scan_mask = 1;
+        let sent = |a: &mut App| {
+            crate::chanscan::feed(a, &s);
+            core::iter::from_fn(|| a.pop_cmd()).filter(|c| matches!(c, ferrite_core::msg::RadioCmd::ScanSet { slot: 0, .. })).count()
+        };
+        sent(&mut a);
+        while sent(&mut a) > 0 {}
+        let old = nums(&a);
+        at(&s, toward(25.0, 90.0));
+        tick(&mut a, &s);
+        assert_ne!(nums(&a), old, "another order");
+        assert_eq!(sent(&mut a), 1, "the list again");
+        assert_eq!(sent(&mut a), 0, "once");
+        a.local.at.lat += 2 * MOVE; // found again, and it is the same
+        tick(&mut a, &s);
+        assert_eq!(sent(&mut a), 0);
     }
 
     /// CHAN-34.4: without a fix or the fixed position the zone is there and says so, empty; a slot on Local keeps its

@@ -193,14 +193,20 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
     // The signal bars (dB-Hz; 50 fills them).
     let (top, base) = (BARS.2, BARS.3);
     let bw = BARS.1 / n as i32;
+    // (the RM-08's staggered numbers reach past their bars: those of another count's go first)
+    if LARGE && app.dirty(R_NOTE, Mix::new().h(&n).get()) {
+        lcd.fill(BARS.0 - bw / 2, base + 2, W - BARS.0 + bw / 2, 36, BG);
+    }
     for i in 0..n {
         let Some(s) = data.sat(i) else { continue };
         if !app.dirty(R_ROW + 1 + i as usize, Mix::new().h(&s.prn).h(&s.snr).h(&s.used).h(&s.beidou).h(&bw).get()) {
             continue;
         }
         let x = BARS.0 + i as i32 * bw;
+        // the last one clears to the end: with more in view the bars are narrower and left a strip of the old last one
+        let cw = if i + 1 == n { BARS.1 - i as i32 * bw } else { bw };
         let h = (s.snr.min(50) as i32 * (base - top) / 50).max(2);
-        ferrite_ui::canvas::banded(lcd, x, top, bw, base - top + if LARGE { 1 } else { 21 }, BG, |lcd| {
+        ferrite_ui::canvas::banded(lcd, x, top, cw, base - top + if LARGE { 1 } else { 21 }, BG, |lcd| {
             lcd.fill_r(x + 2, base - h, bw - 4, h, 1, match (s.used, s.beidou) {
                 (false, _) => DIM,
                 (true, false) => BLUE,

@@ -442,10 +442,10 @@ impl View for Home {
                     }
                 } else if app.watched_rx() {
                     // HOME-10, WATCH-6
-                    let pause = app.set.pause_s(); // 0 1 6 1
+                    let pause = app.set.pause_s(); // 0 1 7 1
                     app.paused_until = Some(app.now.wrapping_add(pause as u32 * 1000));
                     app.out.push(RadioCmd::PauseWatch(pause));
-                    // WATCH-6: the time 0 1 6 1 set, not always a minute
+                    // WATCH-6: the time 0 1 7 1 set, not always a minute
                     let mut t = Buf::<12>::from(b"for ");
                     t.push(app.set.pause_name().as_bytes());
                     app.show_toast(b"Watch paused", t.as_bytes(), false);
@@ -469,7 +469,7 @@ impl View for Home {
             (Key::Side(2), LongUp) => app.open(Dest::Counter),
             (Key::Side(1), Short | Long) => app.monitor_key(e.press), // SQL-9
             // KEY-18, SCAN-11: on a scanning slot \* skips the hit, as on the scan screen; otherwise quick mute.
-            (Key::Star, Short) if app.scan_mask & 1 << app.active != 0 => super::scan::skip(app, app.active),
+            (Key::Star, Short) if app.scan_mask & 1 << app.active != 0 => super::scan::skip(app, app.active, store),
             (Key::Star, Short) => quick_mute(app), // HOME-15
             // HOME-17: hold \* is the quick menu (reverse is its PTT A); not while the active slot scans (KEY-18)
             (Key::Star, Long) if app.scan_mask & 1 << app.active != 0 => {}
@@ -562,14 +562,17 @@ impl Home {
 /// either turns it off and \* back on as it was (HOME-15.3, ferrite#691). RAM only; each stays with its slot until
 /// \* again.
 /// HOME-15.1: how quickly a second \* must follow the first to turn the slot off.
-const STAR_OFF_MS: u32 = 1000;
+pub(crate) const STAR_OFF_MS: u32 = 1000;
 
 fn quick_mute(app: &mut App) {
     let a = app.active;
     let bit = 1 << a;
     // HOME-15.1: \* \* within a second turns a slot off; a later \* only unmutes
-    let quick = app.star_at != 0 && ((app.now as u16).wrapping_sub(app.star_at & !1) as u32) < STAR_OFF_MS;
-    app.star_at = 0;
+    // (this slot's own first \*: `star_at` carries the slots in its low bits)
+    let recent = app.star_at != 0 && ((app.now as u16).wrapping_sub(app.star_at & !7) as u32) < STAR_OFF_MS;
+    let armed = if recent { app.star_at as u8 & 7 } else { 0 };
+    let quick = armed & bit != 0;
+    app.star_at = if armed & !bit != 0 { app.star_at & !(bit as u16) } else { 0 };
     let aprs = app.aprs_slot(a);
     let (word, then): (&[u8], &[u8]) = if app.off & bit != 0 {
         app.off &= !bit;
@@ -587,7 +590,7 @@ fn quick_mute(app: &mut App) {
     } else {
         app.mute ^= bit;
         if app.mute & bit != 0 || aprs {
-            app.star_at = app.now as u16 | 1;
+            app.star_at = app.now as u16 & !7 | (armed | bit) as u16;
         }
         if app.mute & bit != 0 {
             (b" muted", b"* unmutes, ** off")
@@ -651,6 +654,11 @@ pub(crate) fn step(app: &mut App, d: i32, big: bool, store: &impl ChannelStore) 
         if n == 0 {
             return;
         }
+        // channels before it deleted, or its zone, moved it in the list: the step is from the channel, not its old place
+        let pos = match app.slots[a].ch {
+            Some(c) if z != LOCAL && app.zat(store, z, pos).is_none_or(|o| o.num != c.num) => store.by_num(c.num).filter(|(o, _)| o.zone == z).map_or(pos, |o| o.1),
+            _ => pos,
+        };
         let mut p = (pos as i32 + d * if big { 10 } else { 1 }).rem_euclid(n);
         // CHAN-26: channels below 18 MHz are HF mode's; stepping goes past them
         for _ in 0..n {
@@ -681,7 +689,9 @@ pub(crate) fn step(app: &mut App, d: i32, big: bool, store: &impl ChannelStore) 
         if app.hf_starts_low(a as u8, from) {
             app.send_slot(a as u8); // TX-36: the power went to Low with it
         } else {
-            app.out.push(RadioCmd::TuneSlot { slot: a as u8, freq: f });
+            // VFO-7: reversed, the receiver goes with the input (a step put it back on the output)
+            let freq = app.slots[a].cfg.rx_of(f);
+            app.out.push(RadioCmd::TuneSlot { slot: a as u8, freq });
         }
     }
 }
@@ -712,25 +722,19 @@ pub(crate) fn group(app: &mut App, d: i32, store: &impl ChannelStore) {
             crate::chan::NO_ZONE if implicit => 0,
             _ => from as i32,
         };
-        for _ in 0..ring {
+        let mut round = (0..ring).map(|_| {
             r = (r + d).rem_euclid(ring);
-            // CHAN-11 (ferrite#494): a zone not marked "Shown on home" is passed over; Local and the implicit zone
-            // have no such setting
-            let z = zone(r);
-            let shown = z == LOCAL || z == crate::chan::NO_ZONE || store.data().zone_cfg(z).shown;
-            if shown && first_slot_channel(app, store, z).is_some() {
-                break;
-            }
-        }
-        let z = zone(r);
-        if z == from {
-            return;
-        }
+            zone(r)
+        });
+        // CHAN-11 (ferrite#494): a zone not marked "Shown on home" is passed over; Local and the implicit zone
+        // have no such setting
+        let shown = |z| z == LOCAL || z == crate::chan::NO_ZONE || store.data().zone_cfg(z).shown;
+        let Some((z, first)) = next_zone(app, store, &mut round, &shown).filter(|&(z, _)| z != from) else { return };
         // CHAN-11.1: the zone left keeps its channel; the zone reached comes back on its own, else its first
         if let Some(c) = app.slots[a].ch {
             app.remember_zone(from, app.slots[a].pos, c.num);
         }
-        if let Some(p) = last_slot_channel(app, store, z).or_else(|| first_slot_channel(app, store, z)) {
+        if let Some(p) = last_slot_channel(app, store, z).or(Some(first)) {
             let ch = app.zat(store, z, p);
             let s = &mut app.slots[a];
             (s.zone, s.pos, s.ch) = (z, p, ch);
@@ -836,12 +840,52 @@ pub(crate) fn first_slot_channel(app: &App, store: &impl ChannelStore, z: ZoneId
     (0..app.zlen(store, z)).find(|&i| app.zat(store, z, i).is_some_and(|c| !c.hf_mode_only()))
 }
 
+/// The first of `zones` that `shown` lets by and holds a channel a home slot can sit on, and that channel's place.
+/// Zones of channels below 18 MHz alone (shortwave stations) are each a walk through the records, and V/M went through all
+/// of them: after one, a pass over the channels tells the rest.
+#[inline(never)]
+fn next_zone(app: &App, store: &impl ChannelStore, zones: &mut dyn Iterator<Item = ZoneId>, shown: &dyn Fn(ZoneId) -> bool) -> Option<(ZoneId, u16)> {
+    const N: usize = crate::chan::MAX_ZONES as usize / 8;
+    let mut usable: Option<[u8; N]> = None;
+    let mut missed = false;
+    for z in zones {
+        if app.zlen(store, z) == 0 || !shown(z) {
+            continue;
+        }
+        if missed && z < crate::chan::MAX_ZONES {
+            let u = usable.get_or_insert_with(|| {
+                let mut u = [0; N];
+                for c in (0..store.count()).filter_map(|i| store.by_number(i)).filter(|c| !c.hf_mode_only()) {
+                    if let Some(b) = u.get_mut(c.zone as usize / 8) {
+                        *b |= 1 << (c.zone % 8);
+                    }
+                }
+                u
+            });
+            if u[z as usize / 8] & 1 << (z % 8) == 0 {
+                continue;
+            }
+        }
+        if !missed {
+            // the store's list of it now: the slot goes there, and the search for its first channel was a pass besides
+            let mut on = app.slots.each_ref().map(|s| s.zone);
+            on[app.active as usize] = z;
+            store.slot_zones(on);
+        }
+        if let Some(p) = first_slot_channel(app, store, z) {
+            return Some((z, p));
+        }
+        missed = true;
+    }
+    None
+}
+
 fn toggle_vfo(app: &mut App, store: &impl ChannelStore) {
     let a = app.active as usize;
     let need = app.slots[a].vfo_mode && app.slots[a].ch.is_none();
     // CHAN-37: with no zones, the implicit one ("No zone") holds every channel
     let implicit = crate::chan::implicit_zone(store).then_some(crate::chan::NO_ZONE);
-    let first = if need { (0..store.zones()).chain(implicit).find_map(|z| Some(z).zip(first_slot_channel(app, store, z))) } else { None };
+    let first = if need { next_zone(app, store, &mut (0..store.zones()).chain(implicit), &|_| true) } else { None };
     let s = &mut app.slots[a];
     if s.vfo_mode {
         if s.ch.is_none() {

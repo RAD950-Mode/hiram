@@ -23,7 +23,7 @@ impl App {
     pub fn cw_done(&mut self, d: &CwDone) -> Option<Event> {
         let text = d.text.text();
         let call = ferrite_core::cwrx::callsign(text.as_bytes())?;
-        let now = self.now / 1000;
+        let now = self.up_s();
         // FNV-1a over the callsign, then the frequency: 8 bytes of RAM, not the text's 13
         let h = call.iter().chain(&d.freq.to_le_bytes()).fold(0x811C_9DC5u32, |h, &b| (h ^ b as u32).wrapping_mul(0x0100_0193));
         let (last, at) = self.cw_logged;

@@ -33,7 +33,7 @@ fn scale() -> u32 {
 }
 
 /// Drop chunks of a failing sequence while it still fails.
-fn shrink<E: Clone>(mut evs: Vec<E>, fails: impl Fn(&[E]) -> bool) -> Vec<E> {
+pub(super) fn shrink<E: Clone>(mut evs: Vec<E>, fails: impl Fn(&[E]) -> bool) -> Vec<E> {
     let mut chunk = evs.len() / 2;
     while chunk > 0 {
         let mut i = 0;
@@ -327,7 +327,7 @@ fn auto_tx_paused_follows_the_mode_screens() {
     }
 }
 
-/// SCAN-6: SIDE2 stops a scan on home with the slot on the scan's last hit (Return to "Last hit", 0 1 6 4) or where
+/// SCAN-6: SIDE2 stops a scan on home with the slot on the scan's last hit (Return to "Last hit", 0 1 7 4) or where
 /// it started ("Start"), whatever hits came and went; the Radio task modelled as reporting each hit while held.
 #[test]
 fn scan_stop_ends_where_scan6_says() {

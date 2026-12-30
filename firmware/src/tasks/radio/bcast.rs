@@ -13,7 +13,7 @@ impl Radio {
         let broadcast = self.si.mode().is_some() && self.hf.is_none() && self.rad950.is_none();
         #[cfg(not(feature = "flavour-hiram"))]
         let broadcast = self.si.mode().is_some() && self.hf.is_none();
-        if !broadcast && self.ldo_kept != 0 {
+        if !broadcast && self.ldo_kept != 0 && !self.kept_both() {
             self.ldo_release(); // PWR-21.6: the supplies kept on for the broadcast go off with it
         }
         let turn = self.bturn.tick(now, slot_heard);
@@ -38,7 +38,11 @@ impl Radio {
         let now = now_ms() as u32;
         let Some(fm) = self.fm.as_mut() else { return };
         // MODE-5: home's strip sweeping beside the broadcast has the mode report (nothing shows the RDS meanwhile).
-        if self.hf.is_some() || self.scope.is_some() || self.seek.is_some() || now.wrapping_sub(fm.poll_at) > u32::MAX / 2 {
+        #[cfg(not(feature = "flavour-hiram"))]
+        let scope_on = self.scope.is_some();
+        #[cfg(feature = "flavour-hiram")]
+        let scope_on = false;
+        if self.hf.is_some() || scope_on || self.seek.is_some() || now.wrapping_sub(fm.poll_at) > u32::MAX / 2 {
             return;
         }
         fm.poll_at = now.wrapping_add(100);

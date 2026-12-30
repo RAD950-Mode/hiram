@@ -23,8 +23,11 @@ fn scanning(t: &mut T) -> u8 {
 fn stop_on(t: &mut T, a: u8, f: u32, rssi: i16) {
     let l = &mut t.live.slots[a as usize];
     (l.freq, l.last_hit, l.hits, l.squelch_open, l.rssi) = (f, f, l.hits + 1, true, rssi);
+    l.held = true;
     t.wait(1500);
     t.live.slots[a as usize].squelch_open = false;
+    t.wait(100);
+    t.live.slots[a as usize].held = false;
     t.wait(100);
 }
 
@@ -197,6 +200,7 @@ fn mixed_zone_scan_says_which_side() {
         t.app.set_channel(a, 0, pos, &store);
         scan::side2(&mut t.app, &store);
         assert!(matches!(t.screen(), Screen::Scan(_)));
+        t.app.tick(t.t + 10, &t.live, &store); // told as its list goes, the next tick
         assert_eq!(t.toast(), want);
     }
     let plain = [channel(1, 0, mhz(446) + 625, "PMR 1", cfg), channel(2, 0, mhz(446) + 13_125, "PMR 2", cfg)];
@@ -205,6 +209,7 @@ fn mixed_zone_scan_says_which_side() {
     let a = t.app.active;
     t.app.set_channel(a, 0, 0, &store);
     scan::side2(&mut t.app, &store);
+    t.app.tick(t.t + 10, &t.live, &store);
     assert!(!t.toast().starts_with("CB"), "{}", t.toast());
 }
 
@@ -237,24 +242,25 @@ fn channel_scan_as_drawn() {
     t.shows(&target(0));
     t.shows("-"); // not on one of its channels
     t.tap(Key::Digit(3));
-    assert_eq!(t.toast(), "Zone 3 added / ");
+    assert_eq!(t.toast(), "Zone 3 added / no channels in it");
     t.shows(&target(keys(&[3])));
     // SCAN-7.1: the added zones share one "+", in digit order, while there are four or fewer; a fifth turns
     // them into a count, and taking it off again gives the digits back
-    for d in [8, 1, 6] {
+    for d in [8, 5, 6] {
         t.tap(Key::Digit(d));
     }
-    t.shows(&target(keys(&[1, 3, 6, 8])));
+    t.shows(&target(keys(&[3, 5, 6, 8])));
     t.tap(Key::Digit(4));
-    t.shows(&target(keys(&[1, 3, 4, 6, 8])));
+    t.shows(&target(keys(&[3, 4, 5, 6, 8])));
     t.tap(Key::Digit(4));
-    t.shows(&target(keys(&[1, 3, 6, 8])));
-    for d in [8, 1, 6] {
+    t.shows(&target(keys(&[3, 5, 6, 8])));
+    for d in [8, 5, 6] {
         t.tap(Key::Digit(d));
     }
     t.tap(Key::Digit(3));
     assert_eq!(t.toast(), "Zone 3 removed / ");
     t.shows(&target(0));
+    (t.live.slots[a as usize].chan, t.live.slots[a as usize].hit_chan) = (2, 2);
     stop_on(&mut t, a, ch.rx, -60);
     let name = String::from_utf8_lossy(ch.name()).into_owned();
     t.live.slots[a as usize].squelch_open = true;
@@ -349,4 +355,23 @@ fn vfo_band_scan_at_the_slots_step() {
     assert!(at(|c| matches!(c, RadioCmd::ScanRangeSet { .. })) < at(|c| matches!(c, RadioCmd::Scan { on: true, .. })), "set before the start");
     let step25 = crate::slot::STEPS.iter().position(|s| s.0 == 2_500).unwrap() as u8;
     assert!(!sent(step25).iter().any(|c| matches!(c, RadioCmd::ScanRangeSet { .. })), "25 kHz: the band's own scan");
+}
+
+/// SCAN-27: the longest range a preset can have is whole in the scan screen's Range row, on every model (XL's row
+/// was 2 px short: "156.000-162.0").
+#[test]
+fn a_presets_range_is_whole() {
+    use ferrite_ui::fonts::{BODY, LARGE};
+    // (the RM-08's half row: its label only as wide as it is, 8 px after it)
+    let room = if ferrite_ui::widgets::SHORT {
+        crate::screens::scan::target_room() + 88 - ferrite_ui::gfx::text4_width(b"Range", &BODY) - 8
+    } else {
+        ferrite_ui::widgets::kv_value_w(&ferrite_ui::widgets::KV_STATUS, b"Range")
+    };
+    for (lo, hi) in [(15_602_500, 16_202_500), (10_800_000, 13_700_000), (43_000_000, 44_998_750)] {
+        let mut b = Buf::<28>::new();
+        crate::screens::scan::range_text(lo, hi, if LARGE { "-" } else { " to " }, &mut b);
+        let v = std::str::from_utf8(b.as_bytes()).unwrap();
+        assert_eq!(std::str::from_utf8(ferrite_ui::widgets::fit(v.as_bytes(), &BODY, room)), Ok(v), "{room} px");
+    }
 }

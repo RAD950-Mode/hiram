@@ -814,7 +814,9 @@ impl App {
 
     /// A channel scan's last hit by name (HOME-4.1); empty for a band scan or a channel without a name.
     pub(crate) fn hit_name(&self, s: u8, live: &LiveAll, store: &impl ChannelStore) -> Buf<16> {
-        self.scanned(s, live.slots[s as usize].hit_chan, store).map_or_else(Buf::new, |c| Buf::from(c.name()))
+        let h = self.last_hit[s as usize];
+        let c = if h.ch != 0 { store.get(h.ch - 1) } else { self.scanned(s, live.slots[s as usize].hit_chan, store) };
+        c.map_or_else(Buf::new, |c| Buf::from(c.name()))
     }
 
     /// A scanning card's "last 146.520", or the channel's name (HOME-4.1); without "last " where the name needs its room
@@ -844,8 +846,13 @@ impl App {
 
     /// The channel at a channel scan's position plus 1 as the Radio task reports it (0: none): the scan list is the
     /// UI's (SCAN-25), so it knows which channel that is.
-    fn scanned(&self, s: u8, at: u16, store: &impl ChannelStore) -> Option<crate::chan::Channel> {
+    pub(super) fn scanned(&self, s: u8, at: u16, store: &impl ChannelStore) -> Option<crate::chan::Channel> {
         let p = at.checked_sub(1)?;
+        // stopped there: that channel, though the list may have been put in another order since
+        let h = self.scan_hit[s as usize];
+        if h.at == at && h.ch != 0 {
+            return store.get(h.ch - 1);
+        }
         self.slot(s).on_channel().then(|| crate::chanscan::at(self, s, p, store)).flatten()
     }
 
@@ -859,6 +866,11 @@ impl App {
     /// 0 7 3 5 shows the frequency (VFO-18.3); else f.
     pub(crate) fn label_step(&self, step: u8, f: u32) -> u32 {
         if step == crate::slot::STEP_833 && !self.set.air_freq { ferrite_core::freq::shown_833(f) } else { f }
+    }
+
+    /// Watch (0 1 1) has slot `s`, paused or not.
+    fn watch_set_has(&self, s: u8) -> bool {
+        [0u8, 0b011, 0b111][self.watch as usize % 3] & 1 << s != 0
     }
 
     /// The slot's frequency, or the scan's current step while it scans.
@@ -908,6 +920,8 @@ impl App {
             ("MON", AMBER) // a latched monitor: squelch held open (decided Oct 6, 2026)
         } else if self.defers_to_c(s) && !lv.squelch_open {
             ("APRS on C", DIM) // APRS-21.2: C listens here; the card shows RX when C receives
+        } else if !watched && self.radio.dual_pause.is_some() && self.watch_set_has(s) {
+            ("paused", SUB) // SCAN-30.5
         } else if !watched {
             ("off", DIM)
         } else if !lv.dtmf.is_empty() {
@@ -916,8 +930,8 @@ impl App {
             ("CW", GREEN) // DEC-25.1: the card shows "CW PI3UTR" ([`wide_state`])
         } else if lv.heard_tone != 0 {
             ("heard", AMBER) // TSRCH-13: the card shows "Heard 88.5" ([`heard_text`])
-        } else if lv.squelch_open {
-            ("RX", GREEN)
+        } else if lv.squelch_open && (!lv.scanning || lv.held) {
+            ("RX", GREEN) // a scan waiting to hear a step's tone isn't receiving: nothing is heard yet
         } else if lv.scanning {
             ("scanning", SUB)
         } else if self.paused_until.is_some() && s != self.active && !(s == crate::aprs::APRS_SLOT && self.aprs_c()) {

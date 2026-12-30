@@ -153,6 +153,8 @@ pub struct FakeRadio {
     /// SCAN-20.4: the receive tone the carriers carry (as a channel's `rx_tone`, 0 none); None: whatever tone the
     /// stop wants, so a toned channel hears its own.
     pub air_tone: Option<u16>,
+    /// The receive tone of the stop each slot's channel scan is on.
+    stop_tone: [u16; 3],
     #[cfg(feature = "bench")]
     /// The two BK4829s' registers, for the terminal's `bk` (TERM-21).
     bk: [[u16; 128]; 2],
@@ -241,6 +243,7 @@ impl FakeRadio {
             sq0: 0,
             carrier_on: 0,
             air_tone: None,
+            stop_tone: [0; 3],
             #[cfg(feature = "bench")]
             bk: fake_bk(),
             #[cfg(feature = "bench")]
@@ -400,9 +403,12 @@ impl FakeRadio {
             RadioCmd::Transmit { on: false, .. } | RadioCmd::TxCut { .. } => self.unkey(),
             RadioCmd::TransmitData { slot, on: true, .. } => self.key(slot, Kind::Data),
             RadioCmd::TransmitData { on: false, .. } => self.unkey(),
-            RadioCmd::ScanSkip { slot } => {
+            RadioCmd::ScanSkip { slot, hits } => {
                 let now = self.ms();
                 let i = slot as usize % 3;
+                if self.scans[i].hits != hits {
+                    return; // meant for the call before
+                }
                 let o = if self.chans.is_on(i) {
                     self.chans.skip_once(i, &mut self.scans[i], now)
                 } else {
@@ -693,7 +699,7 @@ impl FakeRadio {
             s.freq = f;
         }
         s.held = self.scans[i].on_hit();
-        s.chan = if self.chans.is_on(i) { self.chans.chan(&self.scans[i]) + 1 } else { 0 };
+        s.chan = if self.chans.is_on(i) { self.chans.shown(i, &self.scans[i]) + 1 } else { 0 };
         if o.hit.is_some() {
             s.hits = s.hits.saturating_add(1);
             s.last_hit = s.freq;
@@ -788,7 +794,7 @@ impl FakeRadio {
             }
             _ => 0,
         };
-        let cfg = watch::Cfg { set: self.watch, active: self.active, freq: self.live.slots.map(|s| s.freq), muted: self.mute, off: off | self.slot_off, held: self.monitor, prio: self.prio, aprs: self.aprs_slot, scan: (0..3).filter(|&i| self.scans[i].running() && self.scans[i].fast).fold(0, |m, i| m | 1 << i) , first: watch::aprs_first(), swap: 0 };
+        let cfg = watch::Cfg { set: self.watch, active: self.active, freq: self.live.slots.map(|s| s.freq), muted: self.mute, off: off | self.slot_off, held: self.monitor, prio: self.prio, aprs: self.aprs_slot, scan: (0..3).filter(|&i| self.scans[i].running() && self.scans[i].fast).fold(0, |m, i| m | 1 << i) , steps: (0..3).filter(|&i| self.live.slots[i].scanning).fold(0, |m, i| m | 1 << i), first: watch::aprs_first(), swap: 0, both: false };
         let out = self.watcher.tick(now, &cfg, sq, self.live.tx.keyed);
         // BCR-24: the broadcast plays while no slot is heard, and 2 s after one goes quiet; a muted broadcast slot
         // never plays (HOME-15).
@@ -803,8 +809,12 @@ impl FakeRadio {
             if self.live.slots[i].scanning && out.chip.contains(&Some(i as u8)) {
                 let open = self.on_chip.contains(&Some(i as u8)) && carrier(i, &self.live.slots[i]).0;
                 let o = if self.chans.is_on(i) {
-                    // SCAN-20.4: the stop's receive tone, heard when the carrier carries it
-                    let want = self.chans.look(i, &self.scans[i]).map_or(0, |l| l.rx_tone);
+                    // SCAN-20.4: the stop's receive tone, heard when the carrier
+                    // carries it; kept from the tune as the radio's receiver keeps it, the list sent again or not
+                    if let Some(l) = self.chans.look(i, &self.scans[i]) {
+                        self.stop_tone[i] = l.rx_tone;
+                    }
+                    let want = self.stop_tone[i];
                     let tone = Tone::of(want, open && self.air_tone.is_none_or(|a| a == want));
                     self.chans.tick(i, &mut self.scans[i], now, open, tone)
                 } else {
@@ -813,7 +823,7 @@ impl FakeRadio {
                 self.scan_out(i, o);
             }
         }
-        self.live.set_want(self.chans.want(&self.scans));
+        self.live.set_wants(self.chans.wants(&self.scans));
         self.on_chip = out.chip;
         let relay = |f: Freq10| Sel::rx(f).relay();
         let active_relay = relay(self.live.slots[self.active as usize].freq);

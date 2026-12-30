@@ -300,14 +300,18 @@ impl Page {
     /// bits alone showed those as digits and U, [ and ]. A tone-only page has no text.
     pub fn from(m: &upocsag::Message) -> Page {
         let mut p = Page { capcode: m.address, baud: m.baud, function: m.function, numeric: false, len: 0, text: [0; PAGE_TEXT] };
-        let (mut n, mut ok, mut pad) = (0usize, 0usize, 0usize);
+        let (mut n, mut ok, mut pad, mut ends) = (0usize, 0usize, 0usize, 0usize);
         for c in m.alpha() {
             n += 1;
             let printable = (0x20..0x7F).contains(&c);
             ok += printable as usize;
+            ends += matches!(c, b'\t' | b'\n' | b'\r') as usize;
             pad = if matches!(c, 0 | 3 | 4) { pad + 1 } else { 0 };
         }
         let n = n - pad.min(n); // the trailing padding isn't the message
+        // nor are the line ends of a text of short lines: counted as unprintable they had it read as digits (not where
+        // they are many: a few digits read as text can hold one)
+        let n = if ok > 4 * ends { n - ends } else { n };
         let digits = m.numeric().filter(|&c| c != b' ').all(|c| c.is_ascii_digit() || c == b'-' || c == b'.');
         let text = n > 0 && ok * 10 >= n * 9;
         // DEC-4.5: a character past PAGE_TEXT, other than the spaces numeric pages end padded with, means a cut
@@ -322,7 +326,16 @@ impl Page {
         };
         // function 0 is numeric by convention: text only when the digits aren't clean; the others text first
         if text && (m.function != 0 || !digits) {
-            m.alpha().filter(|c| (0x20..0x7F).contains(c)).for_each(&mut put);
+            // a line's end (CR, LF, both) or a tab is one space: dropped, it ran the two words together
+            let mut gap = true;
+            for c in m.alpha() {
+                let end = matches!(c, b'\t' | b'\n' | b'\r');
+                let c = if end { b' ' } else { c };
+                if (0x20..0x7F).contains(&c) && !(end && gap) {
+                    put(c);
+                    gap = c == b' ';
+                }
+            }
         } else {
             p.numeric = true;
             m.numeric().for_each(&mut put);

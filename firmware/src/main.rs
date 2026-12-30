@@ -78,6 +78,12 @@ static MODEL_TAG: [u8; 16] = ferrite_core::model::MODEL.tag;
 #[no_mangle]
 static MODEL_TAG_BOOT: [u8; 16] = ferrite_core::model::MODEL.tag;
 
+/// The version marker (ferrite#518) at image offset 0x7C0: Console reads the image's version there.
+#[link_section = ".version_mark"]
+#[used]
+#[no_mangle]
+static VERSION_MARK: [u8; 32] = ferrite_core::VERSION_MARK;
+
 /// Spare interrupt lines for the two interrupt executors: DMA2 channels 1 and 2 (channel 1 runs the screen
 /// light's dither, DISP-23.1, with its interrupts off: the hardware never raises the line).
 const IRQ_RADIO: u16 = 56;

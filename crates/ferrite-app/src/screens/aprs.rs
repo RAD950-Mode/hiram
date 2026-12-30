@@ -90,9 +90,9 @@ impl Aprs {
 
     /// APRS-3.1: the selection follows its station when a station heard moves to the top of the list: the
     /// station shown is the one picked, not whichever is at its old place now. One no longer listed (dropped
-    /// for a new one) leaves the place as it was.
+    /// for a new one) leaves the list's place as it was.
     #[inline(never)]
-    fn follow(self, d: &dyn Data) -> Aprs {
+    pub(crate) fn follow(self, d: &dyn Data) -> Aprs {
         let key = |i: u16| d.station_ram(i).map(|s| call_key(s.call.as_bytes()));
         if self.call == 0 {
             return Aprs { call: key(self.cur.sel).unwrap_or(0), ..self };
@@ -103,6 +103,8 @@ impl Aprs {
         let n = d.stations();
         match (0..n).find(|&i| key(i) == Some(self.call)) {
             Some(i) => Aprs { cur: self.cur.heard_to(i, n, ROWS2), ..self },
+            // its page says so; Message, Save contact and Save waypoint take no other
+            None if self.station => Aprs { cur: Cursor { sel: n, top: n }, ..self },
             None => self,
         }
     }

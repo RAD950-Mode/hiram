@@ -186,7 +186,7 @@ const WAYPOINTS: [Opt; 6] = [
     ("Arrival alarm", Act::Arrival, txt!("Off, 50 m to 1 km from the one you go to")),
     ("Use as fixed position", Act::Sel(Sel::Fixed, false), txt!("This waypoint, used when there's no fix")),
     ("GPS position", Act::Open(Dest::GpsPosition), txt!("Fix, satellites, grid square")),
-    ("Delete", Act::Sel(Sel::Delete, true), txt!("This waypoint only; the rest move up")), // GPS-10.2
+    ("Delete", Act::Sel(Sel::Delete, true), txt!("This one; the rest move up")), // GPS-10.2
 ];
 const STATION: [Opt; 3] = [
     ("Message", Act::Sel(Sel::Message, false), txt!("Write this station a message")),
@@ -322,6 +322,7 @@ impl View for Options {
                         let why: &[u8] = match op {
                             Op::BeaconNow if !app.set.callsign.as_bytes().is_empty() => b"callsign over 6", // SETUP-13.1
                             Op::BeaconNow => b"set a callsign first", // APRS-8
+                            Op::MarkHere if store.data().waypoints() >= crate::link::lists::WAYPOINTS_MAX => b"2032 already",
                             Op::MarkHere => b"needs a GPS fix",
                             _ => b"not possible now",
                         };

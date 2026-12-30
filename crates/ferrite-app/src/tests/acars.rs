@@ -377,8 +377,7 @@ fn a_long_text_scrolls() {
     let mut b = [0u8; 300];
     let n = ferrite_core::acars::encode(&f, &mut b);
     a.s.acars().unwrap().frame(&b[..n], 0, a.t / 1000).unwrap();
-    a.tap(Key::Right);
-    a.tap(Key::Left);
+    a.tap(Key::Left); // (the page stayed on its message: the new one is before it)
     assert_eq!(a.acars().cur.sel, 0);
     a.tap(Key::Down);
     a.tap(Key::Down);

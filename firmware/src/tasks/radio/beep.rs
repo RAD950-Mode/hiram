@@ -40,20 +40,21 @@ impl Radio {
     /// audio). The longest gap between turns while one of them has a chip goes to [`DECODER_GAP_MS`] for the UI tests.
     #[inline(never)] // one copy for the tick and the sound waits
     pub(super) fn decoders_turn(&mut self, now: u32, sq: Option<[bool; 2]>) {
-        // the FIFO decoders (DTMF latches one digit and has no FIFO; its own ticks are 50 ms when alone)
         #[cfg(not(feature = "flavour-hiram"))]
-        let busy = self.same.chip.is_some() || self.pager.chip.is_some();
-        #[cfg(feature = "flavour-hiram")]
-        let busy = self.same.chip.is_some();
-        if let (true, Some(t)) = (busy, self.decoders_at) {
-            DECODER_GAP_MS.fetch_max(now.wrapping_sub(t), core::sync::atomic::Ordering::Relaxed);
+        {
+            // the FIFO decoders (DTMF latches one digit and has no FIFO; its own ticks are 50 ms when alone)
+            let busy = self.same.chip.is_some() || self.pager.chip.is_some();
+            if let (true, Some(t)) = (busy, self.decoders_at) {
+                DECODER_GAP_MS.fetch_max(now.wrapping_sub(t), core::sync::atomic::Ordering::Relaxed);
+            }
+            self.decoders_at = busy.then_some(now);
+            self.same_tick(now);
+            self.pager_tick(now);
+            let sq = sq.unwrap_or_else(|| [0usize, 1].map(|n| self.tuned[n].is_some_and(|(s, _)| (s as usize) < SLOTS && self.live.slots[s as usize].carrier)));
+            self.dtmf_tick(now, &sq);
         }
-        self.decoders_at = busy.then_some(now);
-        self.same_tick(now);
-        #[cfg(not(feature = "flavour-hiram"))]
-        self.pager_tick(now);
-        let sq = sq.unwrap_or_else(|| [0usize, 1].map(|n| self.tuned[n].is_some_and(|(s, _)| (s as usize) < SLOTS && self.live.slots[s as usize].carrier)));
-        self.dtmf_tick(now, &sq);
+        #[cfg(feature = "flavour-hiram")]
+        let _ = (now, sq);
     }
 
     pub(super) fn dac_taken(&self) -> bool {

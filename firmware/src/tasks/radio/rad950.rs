@@ -634,8 +634,8 @@ impl Radio {
 
     /// Standalone Dual-BK4829 internal-BFO entry point (for `PHASED_IQ` subcmd 6 and bench `bfo` command).
     pub(super) async fn bfo_apply(&mut self, set: Option<(Freq10, i16, u16)>) -> Result<Option<(BfoRun, i16)>, &'static str> {
-        if self.path.keyed().is_some() || self.hf.is_some() || self.rad950.is_some() || self.rtcw.is_some() || self.xb.is_some() {
-            return Err("leave HF/RAD950/RTCW/XB and unkey before bfo");
+        if self.path.keyed().is_some() || self.hf.is_some() || self.rad950.is_some() || self.rtcw.is_some() {
+            return Err("leave HF/RAD950/RTCW and unkey before bfo");
         }
         let Some((freq, off_hz, reg36)) = set else {
             self.bfo_stop_sync();

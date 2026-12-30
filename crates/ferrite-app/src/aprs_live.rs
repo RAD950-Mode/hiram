@@ -44,6 +44,18 @@ pub fn kiss_frame<'a>(r: &uaprs::kiss::Received<'a>, params: &mut uaprs::kiss::P
     }
 }
 
+/// KISS-4: a heard frame to the client, whole or (false) not at all when its bytes don't fit `room`: KISS has no
+/// checksum, so the client took a frame cut short for a good one, and the next frame's start with it.
+pub fn kiss_out(frame: &[u8], room: usize, out: &mut dyn FnMut(u8)) -> bool {
+    let mut n = 0;
+    uaprs::kiss::encode(0, frame, |_| n += 1);
+    if n > room {
+        return false;
+    }
+    uaprs::kiss::encode(0, frame, out);
+    true
+}
+
 /// KISS-2.1 (decision 516): the shortest TX delay a client's frames go out with, 100 ms (10 ms units; the bottom of
 /// 0 5 9 3's range, APRS-48): with less, the frame starts before most receivers' squelch has opened.
 pub const KISS_TXDELAY_MIN: u8 = 10;
@@ -907,7 +919,7 @@ impl AprsLive {
         if let Some(c) = self.heard.iter().find(|c| c.get().is_some_and(|o| o.call == Call::of(&s.call))) {
             let mut h = c.get().unwrap();
             if known && h.flags & (HEARD_UNKNOWN | HEARD_NOW) == HEARD_UNKNOWN {
-                (h.at_s, h.flags) = (at_s, 0);
+                (h.at_s, h.flags) = (at_s, h.flags & HEARD_DIRECT);
                 c.set(Some(h));
             }
             return;
@@ -1125,8 +1137,7 @@ impl AprsLive {
         let my = Address::from_text(me);
         if my.is_some_and(|m| f.src.same(&m)) {
             // APRS-36: our own, digipeated back: the first time after a transmission, who repeated it
-            let used = || f.digis().iter().rev().filter(|d| d.repeated);
-            let station = used().find(|d| !d.call().starts_with(b"WIDE")).or_else(|| used().next());
+            let station = last_digi(&f);
             let by = station.map_or(Buf::new(), call_of);
             // APRS-53.1: a copy of our last beacon (its information field, unchanged by digipeaters): every
             // digipeater heard repeating it is kept with its Sent entry
@@ -1149,7 +1160,7 @@ impl AprsLive {
             }
         }
         let call = call_of(&f.src);
-        let via = f.digis().iter().rev().find(|d| d.repeated).map_or(Buf::new(), call_of);
+        let via = last_digi(&f).map_or(Buf::new(), call_of);
         let direct = if via.is_empty() { HEARD_DIRECT } else { 0 };
         let mut h = Heard { call: Call::of(&call), sym: Sym::Ht, pos: Place::NONE, at_s: now_s, times: 1, row_at: NO_ROW, row_key: 0, seq: NO_SEQ, flags: HEARD_NOW | direct };
         let mut d = Det { call: Call::of(&call), known: DET_VIA | DET_FX25, via: Call::of(&via), course: None, alt_m: None, device: None, mic_e: 0, comment: Buf::new(), fx25: 0 };
@@ -1193,6 +1204,8 @@ impl AprsLive {
             // APRS-58.1 (ferrite#577): the station inside is heard too, with its own position, symbol and comment
             // (or status), the IGate as the one that passed it on; heard last, so its row is the one stored now.
             Ok(Packet::ThirdParty(t)) => {
+                let row = |c: &Call| self.heard.iter().find_map(|h| h.get().filter(|h| h.call == *c)).map_or((NO_ROW, 0), |h| (h.row_at, h.row_key));
+                let had = row(&h.call);
                 rx.row = self.hear(h, d);
                 rx.changed = true;
                 let inner = third_party_call(t.src);
@@ -1203,6 +1216,12 @@ impl AprsLive {
                     ih.sym = Sym::Ht;
                     let mut id = Det { call: Call::of(&from), via: Call::of(&call), comment: Buf::new(), course: None, alt_m: None, device: None, mic_e: 0, ..d };
                     station_details(p, t.info, &mut ih, &mut id);
+                    // (the IGate's own row, if it was due, isn't the one stored: still due the next time, APRS-4.1)
+                    if rx.row {
+                        if let Some(c) = self.heard.first() {
+                            c.set(c.get().map(|o| Heard { row_at: had.0, row_key: had.1, ..o }));
+                        }
+                    }
                     rx.row = self.hear(ih, id);
                 }
                 if let (Some(mine), Some(from), Ok(Packet::Message(m))) = (my, inner, ip) {
@@ -1517,8 +1536,18 @@ impl AprsLive {
         if self.on_since.get().is_none() {
             self.on_since.set(Some(now_s));
         }
+        // APRS-27 (ferrite#150): Beacon Off (0 5 6 1) stops the beacon after voice too; Manual, timed and smart keep it.
+        // Dropped, not kept: it went out when the beacon was next turned on (APRS-10.1).
+        if cfg.mode() == 0 {
+            self.after_voice.set(false);
+        }
         // Ours that ran out of tries.
         for c in &self.out {
+            // (no more than the store hears of this turn: after a pause several run out at once, and one ended without
+            // its state read as being sent for ever, APRS-13)
+            if t.states.iter().all(|s| s.is_some()) {
+                break;
+            }
             if let Some(o) = c.get().filter(|o| o.tries >= cfg.tries() && now_s >= o.next_s) {
                 c.set(None);
                 push_state(&mut t, (o.peer, o.text, MsgState::Failed));
@@ -1570,8 +1599,8 @@ impl AprsLive {
         }
         for c in self.out.iter().filter(|_| all) {
             let Some(mut o) = c.get().filter(|o| o.tries < cfg.tries() && now_s >= o.next_s && o.from == me_call) else { continue };
-            if o.tries > 0 && !auto_ok {
-                continue;
+            if o.tries > 0 && !auto_ok || t.states.iter().all(|s| s.is_some()) {
+                continue; // (no room for its state: next turn)
             }
             let id = num(o.id);
             let Some(n) = uaprs::build::message(o.peer.as_bytes(), o.text.as_bytes(), Some(id.as_bytes()), &mut info) else {
@@ -1614,8 +1643,7 @@ impl AprsLive {
                 }
             }
         }
-        // APRS-27 (ferrite#150): Beacon Off (0 5 6 1) stops the beacon after voice too; Manual, timed and smart keep it
-        let beacon = beacon || self.after_voice.get() && auto_ok && cfg.mode() != 0;
+        let beacon = beacon || self.after_voice.get() && auto_ok;
         if beacon && (auto_ok || self.beacon_now.get()) {
             // GPS-33: never a fix older than the beacon interval as current (the fixed position stands in as
             // itself, GPS-3). A beacon, Beacon now too (GPS-33.1), waits for a fresh fix (the GPS kept awake for it,
@@ -1879,7 +1907,13 @@ fn sym(table: u8, code: u8) -> Sym {
     Sym::new(table, code)
 }
 
-/// CRC-16/CCITT, one byte.
+/// The digipeater a frame was heard from: the last path entry marked as used that names a station, not a WIDE alias
+/// (`VE3RSB-1*,WIDE1*`); the alias when none does (APRS-3, APRS-36). None: heard direct.
+fn last_digi<'a>(f: &'a Frame) -> Option<&'a Address> {
+    let used = || f.digis().iter().rev().filter(|d| d.repeated);
+    used().find(|d| !d.call().starts_with(b"WIDE")).or_else(|| used().next())
+}
+
 /// A callsign without its SSID (`VE7GPL-7` -> `VE7GPL`).
 fn base_call(c: &[u8]) -> &[u8] {
     c.split(|&b| b == b'-').next().unwrap_or(c)

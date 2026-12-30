@@ -5,7 +5,7 @@ use crate::screens::scan::*;
 use ferrite_ui::fonts::*;
 use crate::screens::Cx;
 use crate::chan::ChannelStore;
-use crate::slot::{band_name, chan_label, BANDS, band_near};
+use crate::slot::band_name;
 use crate::App;
 use ferrite_ui::panel::{Panel, W};
 use ferrite_ui::text::Buf;
@@ -28,7 +28,6 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
     }
     let s = this.slot;
     let lv = cx.live.slots[s as usize];
-    let sl = *app.slot(s);
     // The slot card: letter, SCAN and band, the state; the frequency it is on now; the channel's name.
     let (y, h) = (CARD.0, CARD.1);
     let (state, sc) = if !lv.scanning {
@@ -74,20 +73,13 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
         w::freq(lcd, 15, W - 14, y + 62, lv.freq, &DIG_46, &DIG_28, TEXT, SUB, SURFACE);
     }
     // The channel it stopped on, or the S-meter text.
-    let mut name = Buf::<32>::new();
-    if sl.on_channel() {
-        if let Some(c) = channel_on(app, cx.store, sl.zone, lv.freq) {
-            chan_label(c.num, &mut name);
-            name.push(" \u{b7} ".as_bytes());
-            name.push(c.name());
-        }
-    }
+    let now = Now::of(app, s, &lv, "-", cx.store);
     let st = if lv.squelch_open { w::s_text(lv.rssi) } else { Buf::new() };
-    if app.dirty(4, Mix::new().h(&name).h(&st).get()) {
+    if app.dirty(4, Mix::new().h(&now.chan).h(&st).get()) {
         // the channel on two lines where it needs them ("CH 012 · Club" / "repeater"), the S text at the second's right
         ferrite_ui::canvas::banded(lcd, 12, y + 64, W - 24, 38, SURFACE, |lcd| {
             let sw = text4_width(st.as_bytes(), &BODY_B);
-            let (l1, l2) = crate::screens::xl::two_lines(name.as_bytes(), &BODY, W - 29);
+            let (l1, l2) = crate::screens::xl::two_lines(now.chan.as_bytes(), &BODY, W - 29);
             lcd.text4_rows(15, y + 80, l1, &BODY, TEXT, SURFACE, y + 64, y + 84);
             let room = W - 29 - if sw > 0 { sw + 8 } else { 0 };
             lcd.text4_rows(15, y + 98, w::fit(l2, &BODY, room), &BODY, TEXT, SURFACE, y + 84, y + 102);
@@ -95,37 +87,14 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
         });
     }
     // SCAN-7: target, resume, position, hits, skips.
-    let mut target = Buf::<32>::new();
-    let mut pos = Buf::<28>::new();
-    if sl.on_channel() {
-        target_text(app.radio.zones, cx.store.zone_label(sl.zone, crate::screens::zones::NO_ZONE_NAME, b"?").as_bytes(), sl.zone == crate::chan::NO_ZONE, &mut target);
-        let n = app.zlen(cx.store, sl.zone);
-        let i = (0..n).position(|i| app.zat(cx.store, sl.zone, i).is_some_and(|c| c.rx == lv.freq));
-        match i {
-            Some(i) => {
-                let _ = uwrite!(pos, "{} of {}", i + 1, n);
-            }
-            None => pos.set(b"-"),
-        }
-    } else {
-        let b = &BANDS[band_near(lv.freq)];
-        target.push(b"Band ");
-        target.push(b.name.as_bytes());
-        // ("137 to 156 MHz" is a character too long beside "Position" in the 16 px text)
-        let _ = uwrite!(pos, "{}-{} MHz", b.lo / 100_000, b.hi / 100_000);
-    }
     let mut hits = Buf::<28>::new();
     let _ = uwrite!(hits, "{}", lv.hits);
     let mut skips = Buf::<28>::new();
     let _ = uwrite!(skips, "{}", lv.skips);
-    // SCAN-5: the zone's own rule over the radio's (0 1 2)
-    let own = if sl.on_channel() && sl.zone != crate::chan::NO_ZONE { cx.store.data().zone_cfg(sl.zone).resume } else { 0 };
-    let mut resume = Buf::<24>::new();
-    crate::screens::groups::resume_text(&mut resume, ferrite_core::scan::Resume::code_over(own, app.set.scan_resume));
     let rows: [(&[u8], &[u8]); 5] = [
-        (TARGET, target.as_bytes()),
-        (b"Resume", resume.as_bytes()),
-        (b"Position", pos.as_bytes()),
+        (TARGET, now.target.as_bytes()),
+        (b"Resume", now.resume.as_bytes()),
+        (if now.range { b"Range" } else { b"Position" }, now.pos.as_bytes()),
         (b"Hits", hits.as_bytes()),
         (b"Skips", skips.as_bytes()),
     ];
@@ -162,7 +131,7 @@ pub(super) fn render(this: Scan, app: &mut App, lcd: &mut impl Panel, cx: &Cx<im
                 a = Buf::from(n); // ("12 min" is wider than its column: "12min")
                 a.push(b"min");
             }
-            let name = hit_chan_name(app, s, hit.what, cx.store);
+            let name = hit_chan_name(hit, cx.store);
             if name.is_empty() {
                 what.push(w::freq3(hit.what).as_bytes());
             } else {
@@ -264,6 +233,8 @@ fn half_hit(lcd: &mut impl Panel, y: i32, a: &[u8], what: &[u8], len: &[u8], sig
 /// The value's width in a short-screen left-half row ([`half_kv`]).
 const HALF_VW: i32 = HX - 12 - HALF_LW;
 
+/// The Position row holds a range's ends to the kHz ([`super::range_text`]).
+pub(crate) const RANGE_KHZ: bool = true;
 /// The hit list's help box (top, height): under its seven rows, down to the hint bar (two lines of the 16 px text).
 pub(crate) const HIT_HELP: (i32, i32) = (
     crate::screens::lists::LIST_Y + crate::screens::lists::ROWS1 as i32 * crate::screens::geometry::lists::ROW1_H + 4,

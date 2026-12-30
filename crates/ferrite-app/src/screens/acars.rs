@@ -183,7 +183,7 @@ impl Acars {
         let only = app.set.acars_text;
         let keep = kept(st, only);
         let shown = (0..n).filter(|&i| keep(i)).count();
-        let now_s = app.now / 1000;
+        let now_s = app.up_s();
         let (y0, vis) = (self.list_y(), self.rows());
         let mut l = Buf::<32>::new();
         let mut f = Buf::<16>::new();
@@ -359,7 +359,7 @@ impl View for Acars {
         }
         // everything else changes with the messages, the selection, the frequency or the age shown
         let ver = st.data().acars().map_or(0, |a| a.version());
-        let now_s = app.now / 1000;
+        let now_s = app.up_s();
         // without a clock the list shows ages: by the second for the first minute
         let newest = st.data().acars().and_then(|a| a.get(0, &mut [])).map(|(m, _)| now_s.wrapping_sub(m.at_s));
         let tick = if cx.dev.clock_min.is_some() && !self.detail {

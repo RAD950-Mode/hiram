@@ -56,6 +56,8 @@ pub struct SatUi {
     pub toast_at: u32,
     /// The pass the pass page shows.
     pub cur: Option<Pass>,
+    /// The satellite the open pass page is on ([`App::sat_rebind`]).
+    pub on: Option<On>,
     /// SAT-10: the rise time of the pass whose arming tone went out (0 none), and when the arming tone ends.
     pub armed: u32,
     pub arm_until: u32,
@@ -228,6 +230,16 @@ impl SatCompUi {
     }
 }
 
+/// The satellite a pass page is on: its place in the list, whether the list has it, its catalogue number, and the
+/// list's version it was found in, or the UTC second it was last looked for in vain.
+#[derive(Clone, Copy, Debug)]
+pub struct On {
+    pub sat: u8,
+    pub held: bool,
+    pub id: u32,
+    pub seen: u32,
+}
+
 impl SatUi {
     pub const fn new() -> SatUi {
         SatUi {
@@ -239,6 +251,7 @@ impl SatUi {
             fired: false,
             toast_at: 0,
             cur: None,
+            on: None,
             armed: 0,
             arm_until: 0,
             sent: (0, 0, 0, false, 0),
@@ -363,6 +376,7 @@ impl App {
             d.set_min_el(min);
             d.tick(now, obs, open, BUDGET);
         }
+        self.sat_rebind(now.unwrap_or(0));
         self.sat.dec = self.sat_dec_now(open);
         #[cfg(feature = "flavour-hiram")]
         if (open && self.radio.mode == crate::screens::activity::Mode::Sat)
@@ -394,12 +408,51 @@ impl App {
         }
     }
 
-    /// SAT-12: the alarm's toast at its lead time, with the alert tone when Alert tones (0 7 5 3) is on.
-    fn alarm_tick(&mut self, now: u32) {
-        let Some(p) = self.sat_data().alarm() else {
-            self.sat.alarm_lead = 0;
+    /// SAT-3, SAT-21: the open pass page stays on its satellite when the list is written again (Console, `sat del`):
+    /// passes and pages name a satellite by its place, which another one may have now; its uplink would be keyed.
+    /// While the list doesn't have it (Console clears it first) there is no pass; it is looked for once a second.
+    #[inline(never)]
+    fn sat_rebind(&mut self, now: u32) {
+        use crate::Screen;
+        let page = |s: &Screen| if let Screen::Sat(x) = s { x.on_pass().then_some(x.sat) } else { None };
+        let Some(k) = core::iter::once(&self.screen).chain(self.back.iter().flatten()).find_map(page) else {
+            self.sat.on = None;
             return;
         };
+        let ver = self.sat_data().version();
+        let Some(o) = self.sat.on.filter(|o| o.sat == k) else {
+            self.sat.on = self.sat_data().sat(k).map(|s| On { sat: k, held: true, id: s.id, seen: ver });
+            return;
+        };
+        if o.seen == if o.held { ver } else { now } {
+            return;
+        }
+        let d = self.sat_data();
+        let is = |i: u8| d.sat(i).is_some_and(|s| s.id == o.id);
+        let j = if is(k) { Some(k) } else { (0..d.sats()).find(|&i| is(i)) };
+        self.sat.on = Some(On { sat: j.unwrap_or(k), held: j.is_some(), id: o.id, seen: if j.is_some() { ver } else { now } });
+        match j {
+            None => self.sat.cur = None,
+            Some(j) if j != k => {
+                for s in core::iter::once(&mut self.screen).chain(self.back.iter_mut().flatten()) {
+                    if let Screen::Sat(x) = s {
+                        if x.on_pass() && x.sat == k {
+                            x.sat = j;
+                        }
+                    }
+                }
+                if let Some(p) = self.sat.cur.as_mut() {
+                    p.sat = j;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// SAT-12: the alarm's toast at its lead time, with the alert tone when Alert tones (0 7 5 3) is on.
+    fn alarm_tick(&mut self, now: u32) {
+        // (its lead is kept: an alarm whose satellite is being written again comes back)
+        let Some(p) = self.sat_data().alarm() else { return };
         if self.sat.fired || now + self.sat.alarm_lead as u32 * 60 < p.aos {
             return;
         }
@@ -429,9 +482,14 @@ impl App {
         }
     }
 
-    /// OK while the alarm's toast is up: the pass page (SAT-12). True when it took the key.
+    /// OK while the alarm's toast is up: the pass page (SAT-12). True when it took the key. Not while transmitting:
+    /// the keyed uplink would move to the alarm's satellite.
     pub(crate) fn sat_toast_ok(&mut self) -> bool {
-        if self.sat.toast_at == 0 || self.toast.is_none() {
+        // (its own toast: another one up in its place isn't the alarm's to answer)
+        if self.sat.toast_at == 0
+            || self.radio.keyed.is_some()
+            || self.toast.is_none_or(|t| t.until != self.sat.toast_at.wrapping_add(TOAST_MS))
+        {
             return false;
         }
         self.sat.toast_at = 0;
@@ -468,11 +526,12 @@ impl App {
         }
     }
 
-    /// The pass page's satellite, its transponder and its choices.
+    /// The pass page's satellite, its transponder and its choices; None when it is no longer held.
     pub(crate) fn sat_cur(&self) -> Option<(Pass, Sat, Transponder, Prefs)> {
         let p = self.sat.cur?;
         let d = self.sat_data();
-        let s = d.sat(p.sat)?;
+        // (never another satellite that has its place now, even before the next tick sees it: sat_rebind)
+        let s = d.sat(p.sat).filter(|s| self.sat.on.is_none_or(|o| o.sat != p.sat || o.id == s.id))?;
         let pr = d.prefs(p.sat);
         let t = *s.tp(pr.tp).or(s.tp(0))?;
         Some((p, s, t, pr))
@@ -1403,7 +1462,9 @@ impl App {
             return;
         }
         let up = self.sat.sent.1.max(t.up);
-        let refusal = if self.radio.keyed.is_some() {
+        let refusal = if let Some(r) = transmit::person_refusal(self) {
+            Some(r) // TX-24.2, TX-52
+        } else if self.radio.keyed.is_some() {
             Some(Refusal::InProgress)
         } else if !self.radio.tx_built {
             Some(Refusal::RxOnlyBuild)

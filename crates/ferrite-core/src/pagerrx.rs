@@ -95,7 +95,15 @@ impl PagerRx {
             }
             let cw = (self.sync_hi.swap_bytes() as u32) << 16 | w.swap_bytes() as u32;
             let (plain, inv) = ((cw ^ upocsag::SYNC).count_ones(), (!cw ^ upocsag::SYNC).count_ones());
-            if plain.min(inv) > SYNC_ERRS {
+            let ended = plain.min(inv) > SYNC_ERRS;
+            if self.n > 0 {
+                // a first batch that couldn't tell its polarity: this sync does
+                if !ended {
+                    self.sync_neg = Some(inv < plain);
+                }
+                self.flush(&mut found);
+            }
+            if ended {
                 self.over = true; // the transmission ended: what follows is noise
                 self.dec.end(|m| found(Page::from(m)));
             } else {
@@ -111,31 +119,37 @@ impl PagerRx {
         self.batch[self.n as usize] = (hi.swap_bytes() as u32) << 16 | w.swap_bytes() as u32;
         self.n += 1;
         if self.n as usize == self.batch.len() {
-            self.flush(&mut found);
+            // DEC-4.4: a first batch with no idle codeword whose first codeword is lost waits for the next sync to
+            // show its polarity (guessed from a message codeword, it was read upside down: false tone pages)
+            if self.polarity().is_some() {
+                self.flush(&mut found);
+            }
             self.sync_left = 2;
         }
     }
 
-    /// The batch's codewords to the decoder, the right way up (DEC-4.4): as its sync codeword showed; in a
-    /// frame's first batch, by its idle codewords, else by its first codeword, which can't be a message's (nothing
-    /// came before it to continue). An inverted codeword is a codeword too, with address and message swapped: read
+    /// DEC-4.4: whether the batch is inverted: as its sync codeword showed; in a frame's first batch, by its idle
+    /// codewords, else by its first codeword, which can't be a message's (nothing came before it to continue). None
+    /// when that one can't be corrected. An inverted codeword is a codeword too, with address and message swapped: read
     /// upside down, a busy network's run of tone-only addresses came out as one "message" repeated ("05.2[05.2[",
     /// Dec 1, 2026), and its text pages were lost. The polarity never carries over from another frame.
-    fn flush(&mut self, found: &mut impl FnMut(Page)) {
+    fn polarity(&self) -> Option<bool> {
+        if self.sync_neg.is_some() {
+            return self.sync_neg;
+        }
         let words = &self.batch[..self.n as usize];
         let idle = |cw: u32| upocsag::bch::correct(cw).is_some_and(|(c, _)| c == upocsag::IDLE);
-        let neg = match self.sync_neg {
-            Some(neg) => neg,
-            None => {
-                let (plain, inv) = (words.iter().filter(|&&c| idle(c)).count(), words.iter().filter(|&&c| idle(!c)).count());
-                if plain != inv {
-                    inv > plain
-                } else {
-                    // the first codeword that corrects, either way up: a message codeword (top bit set) is upside down
-                    words.iter().find_map(|&c| upocsag::bch::correct(c)).is_some_and(|(c, _)| c >> 31 == 1)
-                }
-            }
-        };
+        let (plain, inv) = (words.iter().filter(|&&c| idle(c)).count(), words.iter().filter(|&&c| idle(!c)).count());
+        if plain != inv {
+            return Some(inv > plain);
+        }
+        // the first codeword, either way up: a message codeword (top bit set) is upside down
+        upocsag::bch::correct(*words.first()?).map(|(c, _)| c >> 31 == 1)
+    }
+
+    /// The batch's codewords to the decoder, the right way up ([`Self::polarity`]; not known, as sent).
+    fn flush(&mut self, found: &mut impl FnMut(Page)) {
+        let neg = self.polarity().unwrap_or(false);
         for i in 0..self.n as usize {
             let cw = if neg { !self.batch[i] } else { self.batch[i] };
             // all zeros (or ones) is what a stalled modem's FIFO reads back, and it passes the check as address 0:

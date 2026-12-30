@@ -379,11 +379,11 @@ fn scan_screen() {
     t.tap(Key::Side(2));
     assert!(matches!(t.app.screen(), Screen::Scan(_)));
     assert!(t.cmds().contains(&RadioCmd::Scan { slot: 0, on: true }));
-    t.live.slots[0] = SlotLive { freq: mhz(146) + 94_000, scanning: true, squelch_open: true, carrier: true, rssi: -80, hits: 1, ..Default::default() };
+    t.live.slots[0] = SlotLive { freq: mhz(146) + 94_000, scanning: true, held: true, squelch_open: true, carrier: true, rssi: -80, hits: 1, ..Default::default() };
     t.wait(100);
     assert_eq!(t.app.radio.hits[0].what, mhz(146) + 94_000, "the hit is listed");
     t.tap(Key::Star);
-    assert!(t.cmds().contains(&RadioCmd::ScanSkip { slot: 0 }));
+    assert!(t.cmds().iter().any(|c| matches!(c, RadioCmd::ScanSkip { slot, .. } if *slot == 0)));
     t.tap(Key::Side(2));
     assert_eq!(t.app.screen(), Screen::Home);
     assert!(t.cmds().contains(&RadioCmd::Scan { slot: 0, on: false }));
@@ -397,7 +397,7 @@ fn scan_hit_list() {
     t.tap(Key::Side(2));
     let (a, b) = (mhz(146) + 94_000, mhz(147) + 30_000);
     for (n, f) in [(1, a), (2, b), (3, a), (4, a)] {
-        t.live.slots[0] = SlotLive { freq: f, last_hit: f, scanning: true, squelch_open: true, carrier: true, rssi: -80, hits: n, ..Default::default() };
+        t.live.slots[0] = SlotLive { freq: f, last_hit: f, scanning: true, held: true, squelch_open: true, carrier: true, rssi: -80, hits: n, ..Default::default() };
         t.wait(100);
         t.live.slots[0].squelch_open = false;
         t.wait(100);
@@ -415,7 +415,7 @@ fn scan_hit_list() {
     t.live.slots[0] = SlotLive { freq: b, ..Default::default() };
     t.wait(100);
     t.tap(Key::Side(2));
-    t.live.slots[0] = SlotLive { freq: a, last_hit: a, scanning: true, hits: 1, ..Default::default() };
+    t.live.slots[0] = SlotLive { freq: a, last_hit: a, scanning: true, held: true, hits: 1, ..Default::default() };
     t.wait(100);
     t.tap(Key::Menu);
     let list = t.app.screen();
@@ -452,7 +452,7 @@ fn scan_skip_for_good() {
     t.app.set_channel(0, z, 0, &st);
     let c = st.zone_at(z, 1).unwrap();
     t.tap(Key::Side(2));
-    t.live.slots[0] = SlotLive { freq: c.rx, scanning: true, held: true, squelch_open: true, carrier: true, rssi: -80, ..Default::default() };
+    t.live.slots[0] = SlotLive { freq: c.rx, chan: 2, hit_chan: 2, scanning: true, held: true, squelch_open: true, carrier: true, rssi: -80, ..Default::default() };
     t.wait(100);
     t.cmds();
     t.tap(Key::Hash);
@@ -460,7 +460,7 @@ fn scan_skip_for_good() {
         Some(ChanWrite::Put { ch, .. }) => assert!(ch.num == c.num && ch.flags & crate::chan::FLAG_SKIP != 0, "{ch:?}"),
         w => panic!("{w:?}"),
     }
-    assert!(t.cmds().contains(&RadioCmd::ScanSkip { slot: 0 }));
+    assert!(t.cmds().iter().any(|c| matches!(c, RadioCmd::ScanSkip { slot, .. } if *slot == 0)));
     // A band scan (VFO) keeps no list.
     let mut t = T::new();
     t.tap(Key::Side(2));
@@ -2274,6 +2274,7 @@ fn random_use_keeps_modes_in_step() {
                     let d = DESTS[next(DESTS.len() as u64) as usize];
                     t.open(d);
                     if d == Dest::Crossband && next(2) == 0 {
+                        t.app.set_vfo(1, mhz(446)); // the walk leaves A and B both on VHF, which the start refuses
                         t.tap(Key::Hash); // # Start, often enough that the repeater runs in the walk
                     }
                     "open"
@@ -2660,7 +2661,7 @@ fn channel_scan_ended_on_a_hit_moves_the_slot() {
     t.wait(100);
     t.cmds();
     // the Radio task ends the scan on b: the hit counted, scanning off, the receiver held there
-    t.live.slots[0] = SlotLive { freq: b.rx, scanning: false, held: true, hits: 1, last_hit: b.rx, squelch_open: true, carrier: true, ..Default::default() };
+    t.live.slots[0] = SlotLive { freq: b.rx, hit_chan: 2, scanning: false, held: true, hits: 1, last_hit: b.rx, squelch_open: true, carrier: true, ..Default::default() };
     t.wait(100);
     assert_eq!(t.app.slot(0).ch.unwrap().num, b.num, "the slot on the hit's channel");
     assert!(t.cmds().contains(&RadioCmd::TuneSlot { slot: 0, freq: b.rx }), "and sent");
@@ -2706,7 +2707,7 @@ fn channel_scan_hit_list() {
     let mut t = T::new();
     let (_, b) = on_named_zone(&mut t);
     t.tap(Key::Side(2));
-    t.live.slots[0] = SlotLive { freq: b.rx, last_hit: b.rx, scanning: true, held: true, squelch_open: true, carrier: true, rssi: -80, hits: 1, ..Default::default() };
+    t.live.slots[0] = SlotLive { freq: b.rx, last_hit: b.rx, chan: 2, hit_chan: 2, scanning: true, held: true, squelch_open: true, carrier: true, rssi: -80, hits: 1, ..Default::default() };
     t.wait(200);
     t.live.slots[0].squelch_open = false;
     t.wait(100);
@@ -2730,13 +2731,13 @@ fn passing_a_hit_is_not_a_stop() {
     let f = mhz(146) + 94_000;
     t.live.slots[0] = SlotLive { freq: f, last_hit: f, scanning: true, hits: 1, ..Default::default() };
     t.wait(100);
-    assert_eq!(t.app.scan_hit[0], 0, "back on the last hit's frequency, not held");
+    assert_eq!(t.app.scan_hit[0].f, 0, "back on the last hit's frequency, not held");
     t.live.slots[0].squelch_open = true;
     t.wait(100);
-    assert_eq!(t.app.scan_hit[0], 0, "a busy step the scan passes");
+    assert_eq!(t.app.scan_hit[0].f, 0, "a busy step the scan passes");
     t.live.slots[0].held = true;
     t.wait(100);
-    assert_eq!(t.app.scan_hit[0], f, "held: stopped on it");
+    assert_eq!(t.app.scan_hit[0].f, f, "held: stopped on it");
 }
 
 /// APRS-15.1: in 0 5 4's entry box, # with nothing typed puts the APRS frequency back on the region's.
@@ -3242,15 +3243,317 @@ fn scan_digits_add_zones_as_numbered() {
     t.tap(Key::Side(2));
     assert!(matches!(t.app.screen(), Screen::Scan(_)));
     t.tap(Key::Digit(3));
-    assert_eq!(t.app.radio.zones, 1 << 2, "3: zone 3, the third (index 2)");
+    assert_eq!(t.app.radio.zones[0], 1 << 2, "3: zone 3, the third (index 2)");
     assert!(t.app.toast.is_some_and(|x| x.head.as_bytes() == b"Zone 3 added"), "{:?}", t.app.toast.map(|x| x.head));
     t.tap(Key::Digit(0));
-    assert_eq!(t.app.radio.zones, 1 << 2 | 1 << 9, "0: zone 10");
+    assert_eq!(t.app.radio.zones[0], 1 << 2 | 1 << 9, "0: zone 10");
     assert!(t.app.toast.is_some_and(|x| x.head.as_bytes() == b"Zone 10 added"));
     let mut b = ferrite_ui::text::Buf::<32>::new();
-    crate::screens::scan::target_text(t.app.radio.zones, b"Simplex", false, &mut b);
+    crate::screens::scan::target_text(t.app.radio.zones[0], b"Simplex", false, &mut b);
     assert!(b.as_bytes().ends_with(b" +30"), "the keys pressed, in zone order: {:?}", core::str::from_utf8(b.as_bytes()));
     t.tap(Key::Digit(3));
-    assert_eq!(t.app.radio.zones, 1 << 9, "3 again: zone 3 removed");
+    assert_eq!(t.app.radio.zones[0], 1 << 9, "3 again: zone 3 removed");
     assert!(t.app.toast.is_some_and(|x| x.head.as_bytes() == b"Zone 3 removed"));
+}
+
+/// The scan's review before 0.9.20 (ferrite#911): what an operator does on a stop, and what the Radio task is told.
+mod scan_review {
+    use super::*;
+    use crate::chan::{channel, Channel, Table};
+    use crate::slot::{SlotCfg, DEFAULT_CFG};
+
+    fn go(t: &mut T, st: &Table, ms: u32) {
+        t.t += ms;
+        let live = t.live;
+        t.app.tick(t.t, &live, st);
+    }
+
+    /// Stopped on a call, the Radio task looks at a priority channel (its frequency in the snapshot for that time, still
+    /// "held"): PTT must go to the call.
+    #[test]
+    fn ptt_during_a_priority_look_goes_to_the_hit() {
+        static ZONES: [&[u8]; 1] = [b"Mix"];
+        static CH: [Channel; 3] = [channel(0, 0, 14_652_000, "Start", DEFAULT_CFG), channel(1, 0, 14_700_000, "Call", DEFAULT_CFG), channel(2, 0, 14_640_000, "Prio", DEFAULT_CFG)];
+        let st = Table { zones: &ZONES, channels: &CH };
+        let mut t = T::new();
+        t.app.set_channel(0, 0, 0, &st);
+        crate::screens::scan::side2(&mut t.app, &st);
+        t.live.slots[0] = SlotLive { freq: CH[1].rx, scanning: true, held: true, chan: 2, hit_chan: 2, hits: 1, last_hit: CH[1].rx, squelch_open: true, carrier: true, ..Default::default() };
+        go(&mut t, &st, 100);
+        t.live.slots[0].freq = CH[2].rx; // tick.rs: `sl.freq = f` for the look's tune, on_hit() still true
+        go(&mut t, &st, 20);
+        t.app.key_down(Key::Ptt(0), t.t, &st);
+        assert_eq!(t.app.slot(0).ch.map(|c| c.num), Some(1), "the call's channel");
+    }
+
+    /// Two channels on one frequency, another tone each: PTT on the second's call goes to the second.
+    #[test]
+    fn ptt_on_a_shared_frequency_goes_to_the_channel_hit() {
+        static ZONES: [&[u8]; 1] = [b"Mix"];
+        static CH: [Channel; 3] = [
+            channel(0, 0, 14_652_000, "Start", DEFAULT_CFG),
+            channel(1, 0, 14_700_000, "Club 88.5", SlotCfg { rx_tone: 885, ..DEFAULT_CFG }),
+            channel(2, 0, 14_700_000, "Club 100", SlotCfg { rx_tone: 1000, ..DEFAULT_CFG }),
+        ];
+        let st = Table { zones: &ZONES, channels: &CH };
+        let mut t = T::new();
+        t.app.set_channel(0, 0, 0, &st);
+        crate::screens::scan::side2(&mut t.app, &st);
+        t.live.slots[0] = SlotLive { freq: CH[2].rx, scanning: true, held: true, chan: 3, hit_chan: 3, hits: 1, last_hit: CH[2].rx, squelch_open: true, carrier: true, ..Default::default() };
+        go(&mut t, &st, 100);
+        t.app.key_down(Key::Ptt(0), t.t, &st);
+        assert_eq!(t.app.slot(0).ch.map(|c| c.num), Some(2), "the channel the scan stopped on");
+    }
+
+    /// The list goes again (the radio forgets its answers) while the ask it answered last is still the one it needs: the
+    /// same ask must be answered again.
+    #[test]
+    fn an_ask_is_answered_again_after_the_list_went_again() {
+        let st = store();
+        let mut t = T::new();
+        let _ = on_named_zone(&mut t);
+        while t.app.pop_cmd().is_some() {}
+        let mut live = LiveAll::default();
+        live.set_want(Some((0, 0)));
+        crate::chanscan::start(&mut t.app, 0);
+        let entries = |t: &mut T| {
+            crate::chanscan::feed(&mut t.app, &st);
+            crate::chanscan::answer(&mut t.app, &live, &st);
+            core::iter::from_fn(|| t.app.pop_cmd()).filter(|c| matches!(c, RadioCmd::ScanEntry { slot: 0, pos: 0, .. })).count()
+        };
+        assert_eq!(entries(&mut t), 1);
+        crate::chanscan::start(&mut t.app, 0); // a zone's digit, say: ScanSet clears the radio's answers
+        assert_eq!(entries(&mut t), 1, "asked for again, as the radio has forgotten it");
+    }
+
+    static ZONES: [&[u8]; 3] = [b"Mix", b"Two", b"Empty"];
+    const HOT: SlotCfg = SlotCfg { tx_tone: 1230, power: 0, narrow: true, ..DEFAULT_CFG };
+    static CH: [Channel; 5] = [
+        channel(0, 0, 14_652_000, "Start", SlotCfg { tx_tone: 885, power: 2, ..DEFAULT_CFG }),
+        channel(1, 0, 14_750_000, "Call", HOT),
+        channel(2, 0, 14_694_000, "Repeater", SlotCfg { offset: -60_000, ..DEFAULT_CFG }),
+        channel(3, 1, 14_730_000, "Other", DEFAULT_CFG),
+        channel(4, 1, 14_731_000, "More", DEFAULT_CFG),
+    ];
+
+    fn st() -> Table<'static> {
+        Table { zones: &ZONES, channels: &CH }
+    }
+
+    /// A scan of zone Mix from its first channel, on the scan screen.
+    fn scan(t: &mut T) {
+        t.app.set_channel(0, 0, 0, &st());
+        crate::screens::scan::side2(&mut t.app, &st());
+        t.live.slots[0] = SlotLive { freq: CH[0].rx, scanning: true, chan: 1, ..Default::default() };
+        go(t, &st(), 100);
+        while t.app.pop_cmd().is_some() {}
+    }
+
+    /// One more stop, on the list's position `p` at `f`.
+    fn stop(t: &mut T, p: u16, f: u32) {
+        let hits = t.live.slots[0].hits + 1;
+        t.live.slots[0] = SlotLive { freq: f, scanning: true, held: true, chan: p + 1, hit_chan: p + 1, hits, last_hit: f, squelch_open: true, carrier: true, ..Default::default() };
+        go(t, &st(), 100);
+    }
+
+    fn passes(t: &mut T) {
+        (t.live.slots[0].held, t.live.slots[0].squelch_open) = (false, false);
+        go(t, &st(), 100);
+    }
+
+    fn press(t: &mut T, k: Key) {
+        let e = crate::keys::KeyEvent { key: k, press: crate::keys::Press::Short };
+        let s = t.app.screen();
+        crate::screens::View::key(match s { Screen::Scan(s) => s, s => panic!("{}", s.name()) }, &mut t.app, e, &st());
+    }
+
+    /// (tone, power, narrow) as the Radio task has them for slot 0 when the key-up comes.
+    fn at_key_up(t: &mut T) -> Option<(i32, i32, i32)> {
+        use ferrite_core::msg::Param;
+        let (mut r, mut keyed) = ((-1, -1, -1), None);
+        while let Some(c) = t.app.pop_cmd() {
+            match c {
+                RadioCmd::SlotParam { slot: 0, param: Param::TxTone, value } => r.0 = value,
+                RadioCmd::SlotParam { slot: 0, param: Param::Power, value } => r.1 = value,
+                RadioCmd::SlotParam { slot: 0, param: Param::Bandwidth, value } => r.2 = value,
+                RadioCmd::Transmit { on: true, .. } => keyed = Some(r),
+                _ => {}
+            }
+        }
+        keyed
+    }
+
+    /// SCAN-19: PTT on a stop keys with that channel's own tone, power and bandwidth: they reach the Radio task before the
+    /// key-up, not after it. The dialler's Send too, which left the scan running and keyed where it began.
+    #[test]
+    fn a_key_up_on_a_stop_has_its_channels_settings() {
+        for dial in [false, true] {
+            let mut t = ready();
+            t.app.radio.tx_built = true;
+            t.app.set_region(Some(ferrite_core::txplan::Region::Us), false);
+            scan(&mut t);
+            stop(&mut t, 1, CH[1].rx);
+            while t.app.pop_cmd().is_some() {}
+            if dial {
+                t.app.scan_ptt(0, &st());
+                assert!(crate::screens::transmit::dial(&mut t.app, 0, b"123"));
+            } else {
+                t.app.key_down(Key::Ptt(0), t.t, &st());
+            }
+            assert_eq!(t.app.slot(0).ch.map(|c| c.num), Some(1));
+            assert_eq!(at_key_up(&mut t), Some((HOT.tx_tone as i32, HOT.power as i32, 1)), "dial {dial}");
+        }
+    }
+
+    /// SCAN-22: a stop on a repeater's input is that channel's: PTT goes to it, and # skips it.
+    #[test]
+    fn a_stop_on_an_input_is_its_channels() {
+        let mut t = T::new();
+        scan(&mut t);
+        stop(&mut t, 2, CH[2].rx - 60_000);
+        press(&mut t, Key::Hash);
+        match t.app.pop_write() {
+            Some(ChanWrite::Put { ch, .. }) => assert_eq!((ch.num, ch.skip()), (2, true)),
+            w => panic!("{w:?}"),
+        }
+        t.app.key_down(Key::Ptt(0), t.t, &st());
+        assert_eq!(t.app.slot(0).ch.map(|c| c.num), Some(2));
+    }
+
+    /// SCAN-11: \\* works through the whole resume wait, however long it is.
+    #[test]
+    fn a_skip_late_in_the_resume_wait() {
+        let mut t = T::new();
+        scan(&mut t);
+        stop(&mut t, 1, CH[1].rx);
+        t.live.slots[0].squelch_open = false;
+        go(&mut t, &st(), 8_000);
+        while t.app.pop_cmd().is_some() {}
+        press(&mut t, Key::Star);
+        assert!(core::iter::from_fn(|| t.app.pop_cmd()).any(|c| matches!(c, RadioCmd::ScanSkip { slot: 0, .. })));
+    }
+
+    /// SCAN-23: the stops made while home is up are in the list, and a zone added (SCAN-3) or a resume rule changed
+    /// (SCAN-5) meanwhile starts nothing again: no false hit, and the scan goes on with its skips.
+    #[test]
+    fn hits_behind_home_and_a_zone_added() {
+        let mut t = T::new();
+        scan(&mut t);
+        t.app.back();
+        for p in [1, 2, 1] {
+            stop(&mut t, p, CH[p as usize].rx);
+            passes(&mut t);
+        }
+        let hits = |t: &T| t.app.radio.hits.iter().take_while(|h| h.what != 0).map(|h| (h.ch, h.n)).collect::<Vec<_>>();
+        assert_eq!(hits(&t), [(2, 2), (3, 1)]);
+        assert!(crate::screens::scan::reopen(&mut t.app));
+        stop(&mut t, 2, CH[2].rx);
+        press(&mut t, Key::Star);
+        passes(&mut t);
+        while t.app.pop_cmd().is_some() {}
+        press(&mut t, Key::Digit(2));
+        go(&mut t, &st(), 100);
+        let c: Vec<_> = core::iter::from_fn(|| t.app.pop_cmd()).collect();
+        assert!(c.contains(&RadioCmd::ScanSet { slot: 0, len: 5 }) && !c.iter().any(|c| matches!(c, RadioCmd::ScanChans { .. })), "{c:?}");
+        assert!(c.contains(&RadioCmd::ScanSkipAt { slot: 0, pos: 2 }), "the skip, where its channel is now: {c:?}");
+        assert_eq!(hits(&t), [(3, 2), (2, 2)], "no hit of its own");
+        crate::screens::groups::change(&mut t.app, &[1, 2], 1);
+        go(&mut t, &st(), 100);
+        assert!(core::iter::from_fn(|| t.app.pop_cmd()).any(|c| matches!(c, RadioCmd::ScanResume { slot: 0, code } if code == t_resume())), "the running scan has it");
+    }
+
+    fn t_resume() -> u8 {
+        crate::settings::Settings::DEFAULT.scan_resume + 1
+    }
+
+    /// SCAN-1.2: a zone with nothing to stop on isn't scanned, and why is said; a slot's own zone isn't added to itself.
+    #[test]
+    fn nothing_to_scan_is_said() {
+        static SKIPS: [Channel; 1] = [Channel { flags: crate::chan::FLAG_SKIP, ..channel(0, 0, 14_652_000, "One", DEFAULT_CFG) }];
+        let one = Table { zones: &ZONES, channels: &SKIPS };
+        let mut t = T::new();
+        t.app.set_channel(0, 0, 0, &one);
+        crate::screens::scan::side2(&mut t.app, &one);
+        assert_eq!(t.app.screen(), Screen::Home);
+        assert_eq!(t.app.toast.unwrap().head.as_bytes(), b"Nothing to scan");
+        scan(&mut t);
+        press(&mut t, Key::Digit(1));
+        assert_eq!((t.app.toast.unwrap().head.as_bytes(), t.app.radio.zones[0]), (&b"Zone 1"[..], 0));
+    }
+
+    /// SCAN-6.1: ended by itself on a stop (Resume "Stop"), the screen says so and SIDE2 scans again; ended from home by a
+    /// retune, home says so.
+    #[test]
+    fn a_scan_that_ended_says_so() {
+        let mut t = T::new();
+        scan(&mut t);
+        t.live.slots[0] = SlotLive { freq: CH[1].rx, held: true, hit_chan: 2, hits: 1, last_hit: CH[1].rx, squelch_open: true, carrier: true, ..Default::default() };
+        go(&mut t, &st(), 100);
+        assert_eq!((t.app.slot(0).ch.unwrap().num, t.app.radio.hits[0].ch), (1, 2));
+        while t.app.pop_cmd().is_some() {}
+        press(&mut t, Key::Star);
+        assert!(!core::iter::from_fn(|| t.app.pop_cmd()).any(|c| matches!(c, RadioCmd::ScanSkip { .. })));
+        press(&mut t, Key::Side(2));
+        go(&mut t, &st(), 100);
+        assert!(core::iter::from_fn(|| t.app.pop_cmd()).any(|c| matches!(c, RadioCmd::ScanChans { .. })), "again");
+        let mut t = T::new();
+        scan(&mut t);
+        t.app.go_home();
+        go(&mut t, &st(), 5_000);
+        t.live.slots[0].scanning = false;
+        go(&mut t, &st(), 100);
+        assert_eq!(t.app.toast.unwrap().head.as_bytes(), b"Scan stopped");
+    }
+
+    /// SCAN-20.4: a step waiting to hear its tone isn't receiving; SSTV's screen puts the receiver back on the slot.
+    #[test]
+    fn a_tone_wait_isnt_rx_and_sstv_retunes() {
+        let mut t = T::new();
+        scan(&mut t);
+        t.live.slots[0].squelch_open = true;
+        go(&mut t, &st(), 100);
+        assert_eq!(t.app.state(0, &t.live).0, "scanning");
+        assert_eq!(t.app.radio.hits[0].what, 0);
+        t.app.sstv_enter();
+        let c: Vec<_> = core::iter::from_fn(|| t.app.pop_cmd()).collect();
+        assert!(c.contains(&RadioCmd::Scan { slot: 0, on: false }) && c.contains(&RadioCmd::TuneSlot { slot: 0, freq: CH[0].rx }), "{c:?}");
+    }
+
+    /// SCAN-30.5: a dual scan of a zone on both bands pauses the watch, says so, and gives it back as it ends; not with
+    /// Dual scan off, on one band, or while slot C is APRS's (it says why).
+    #[test]
+    fn a_dual_scan_pauses_the_watch() {
+        static BOTH: [Channel; 3] = [channel(0, 0, 14_652_000, "V", DEFAULT_CFG), channel(1, 0, 44_600_000, "U", DEFAULT_CFG), channel(2, 1, 14_730_000, "One", DEFAULT_CFG)];
+        let st = Table { zones: &ZONES, channels: &BOTH };
+        for (on, zone, aprs, toast, masks) in [
+            (true, 0, false, &b"Watch paused"[..], &[0b001u8, 0b011][..]),
+            (true, 1, false, b"", &[]),
+            (false, 0, false, b"", &[]),
+            (true, 0, true, b"slot C is in use", &[]),
+        ] {
+            let mut t = T::new();
+            t.app.set.dual_scan = on;
+            t.app.set.aprs_mode = aprs;
+            t.app.set_watch(1);
+            t.app.set_channel(0, zone, 0, &st);
+            go(&mut t, &st, 5_000);
+            go(&mut t, &st, 5_000); // APRS mode's own toast (C held) is gone
+            assert!(t.app.toast.is_none());
+            while t.app.pop_cmd().is_some() {}
+            crate::screens::scan::side2(&mut t.app, &st);
+            let mut watch = Vec::new();
+            for scanning in [false, true, true, false] {
+                t.live.slots[0].scanning = scanning;
+                go(&mut t, &st, 100);
+                watch.extend(core::iter::from_fn(|| t.app.pop_cmd()).filter_map(|c| if let RadioCmd::Watch(m) = c { Some(m) } else { None }));
+                if scanning {
+let heads: &[u8] = if toast.is_empty() { b"" } else if aprs { b"Dual scan off" } else { b"Dual scan" };
+                    let (head, sub) = t.app.toast.map_or((Vec::new(), Vec::new()), |x| (x.head.as_bytes().to_vec(), x.body.as_bytes().to_vec()));
+                    assert_eq!((&head[..], &sub[..]), (heads, toast));
+                    assert_eq!(t.app.state(1, &t.live).0 == "paused", !masks.is_empty());
+                }
+            }
+            assert_eq!(watch, masks, "on {on}, zone {zone}, aprs {aprs}");
+        }
+    }
 }

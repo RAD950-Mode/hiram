@@ -88,31 +88,56 @@ pub struct Near {
     pub deg: u16,
 }
 
-/// The Nearby row's last answer and what it was found for (key 0: not yet; num `u16::MAX`: none). 12 bytes.
+/// The Nearby row's last answer and its preview's channels, and what they were found for (key 0: not yet; `n` of them
+/// in all). The preview found them again for each draw and each readback: with Live View open a full radio did little
+/// else. 32 bytes.
 #[derive(Clone, Copy, Debug)]
 pub struct NearCache {
     key: u32,
+    at: Pos,
     m: u32,
-    num: u16,
     deg: u16,
+    n: u16,
+    nums: [u16; PV_ROWS],
 }
 
 impl NearCache {
-    pub const NONE: NearCache = NearCache { key: 0, m: 0, num: u16::MAX, deg: 0 };
+    pub const NONE: NearCache = NearCache { key: 0, at: Pos { lat: 0, lon: 0 }, m: 0, deg: 0, n: 0, nums: [0; PV_ROWS] };
 
     fn near(&self) -> Option<Near> {
-        (self.num != u16::MAX).then_some(Near { num: self.num, m: self.m, deg: self.deg })
+        (self.n != 0).then_some(Near { num: self.nums[0], m: self.m, deg: self.deg })
     }
+}
+
+/// What a zone's preview shows ([`preview_zone`]), for `key` (0: not yet): its bands, how many are listed, and the
+/// first of them. 16 bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct PvCache {
+    key: u32,
+    bits: u16,
+    n: u16,
+    nums: [u16; PV_ROWS],
+}
+
+impl PvCache {
+    pub const NONE: PvCache = PvCache { key: 0, bits: 0, n: 0, nums: [0; PV_ROWS] };
+}
+
+/// Moved from `at` by `step` (1e-7 degree) or more: 10,000 is about 100 m. From where it was last found, so a radio
+/// standing still beside a line of a grid isn't found again at each fix.
+fn moved(at: Pos, here: Pos, step: i32) -> bool {
+    at.lat.abs_diff(here.lat) >= step as u32 || at.lon.abs_diff(here.lon) >= step as u32
 }
 
 /// The Nearby view's rows (CHAN-15): the numbers of the nearest [`NEAR_MAX`] listed channels with a position,
 /// nearest first, and what they were found for ([`near_key`]). Found in one pass when the key changes, never per
 /// draw: the view read its rows again on every redraw, a pass over the channels each, and a full radio (4000
 /// channels with positions) spent seconds a frame (sim/tests/limits.rs). The browser's
-/// band views and HF memories keep their few rows' indexes in it the same way (`browse::count`). 72 bytes.
+/// band views and HF memories keep their few rows' indexes in it the same way (`browse::count`). 80 bytes.
 #[derive(Clone, Copy, Debug)]
 pub struct NearList {
     pub(crate) key: u32,
+    pub(crate) at: Pos,
     pub n: u8,
     pub nums: [u16; NEAR_MAX],
 }
@@ -121,26 +146,25 @@ pub struct NearList {
 pub const NEAR_MAX: usize = 32;
 
 impl NearList {
-    pub const NONE: NearList = NearList { key: 0, n: 0, nums: [0; NEAR_MAX] };
+    pub const NONE: NearList = NearList { key: 0, at: Pos { lat: 0, lon: 0 }, n: 0, nums: [0; NEAR_MAX] };
 
     /// The list for the fix and records now, found again only when they changed.
     pub(crate) fn fresh(&mut self, store: &impl ChannelStore, hidden: bool) -> NearList {
         let Some(here) = here(store) else { return NearList::NONE };
-        self.at(near_key(here, store, hidden), here, store, hidden)
+        self.at(near_key(store, hidden), here, 10_000, store, hidden)
     }
 
     /// [`Self::fresh`] for the map (APRS-60.7), which stays up while driving: found again when the fix moved about
     /// 1 km, not 100 m (a pass over 4000 channels every few seconds); the rows' own positions are read as drawn.
     pub(crate) fn fresh_km(&mut self, store: &impl ChannelStore, hidden: bool) -> NearList {
         let Some(at) = here(store) else { return NearList::NONE };
-        let km = Pos { lat: at.lat / 100_000 * 100_000, lon: at.lon / 100_000 * 100_000 };
-        self.at(near_key(km, store, hidden) ^ 1, at, store, hidden)
+        self.at(near_key(store, hidden) ^ 1, at, 100_000, store, hidden)
     }
 
-    fn at(&mut self, key: u32, here: Pos, store: &impl ChannelStore, hidden: bool) -> NearList {
-        if self.key != key {
+    fn at(&mut self, key: u32, here: Pos, step: i32, store: &impl ChannelStore, hidden: bool) -> NearList {
+        if self.key != key || moved(self.at, here, step) {
             *self = Self::find(store, here, hidden);
-            self.key = key;
+            (self.key, self.at) = (key, here);
         }
         *self
     }
@@ -161,9 +185,9 @@ impl NearList {
     }
 }
 
-/// What the Nearby answer depends on: the fix to about 100 m (0.001 degree), the records, show hidden.
-fn near_key(here: Pos, store: &impl ChannelStore, hidden: bool) -> u32 {
-    Mix::new().h(&(here.lat / 10_000)).h(&(here.lon / 10_000)).h(&store.chan_version()).h(&hidden).get()
+/// What the Nearby answer depends on besides the place ([`moved`]): the records, show hidden.
+fn near_key(store: &impl ChannelStore, hidden: bool) -> u32 {
+    Mix::new().h(&store.chan_version()).h(&hidden).get()
 }
 
 /// The place the zones page measures from: the fix, or the fixed position standing in (GPS-3).
@@ -212,12 +236,13 @@ pub(crate) fn nearest(store: &impl ChannelStore, here: Pos, hidden: bool, out: &
 /// searched every channel for each of its lines (12 s on a full radio, a watchdog restart: found by the soak).
 pub(crate) fn nearby(app: &App, store: &impl ChannelStore) -> Option<Near> {
     let here = here(store)?;
-    let key = near_key(here, store, app.set.show_hidden);
-    if app.near.get().key != key {
-        let mut one = [None];
-        nearest(store, here, app.set.show_hidden, &mut one);
-        let n = one[0].unwrap_or(Near { num: u16::MAX, m: 0, deg: 0 });
-        app.near.set(NearCache { key, m: n.m, num: n.num, deg: n.deg });
+    let key = near_key(store, app.set.show_hidden);
+    let was = app.near.get();
+    if was.key != key || moved(was.at, here, 10_000) {
+        let mut best = [None; PV_ROWS];
+        let n = nearest(store, here, app.set.show_hidden, &mut best);
+        let (m, deg) = best[0].map_or((0, 0), |b| (b.m, b.deg));
+        app.near.set(NearCache { key, at: here, m, deg, n, nums: best.map(|b| b.map_or(0, |b| b.num)) });
     }
     app.near.get().near()
 }
@@ -373,7 +398,8 @@ crate::screens::shared::mix_fields!(PvRow { name, place, freq });
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub(crate) struct Preview {
     pub head: crate::chan::Name,
-    pub state: Buf<24>,
+    /// (28: three bands of the longest names and "+N", CHAN-27)
+    pub state: Buf<28>,
     pub rows: [Option<PvRow>; PV_ROWS],
     pub foot: Buf<40>,
 }
@@ -403,7 +429,7 @@ fn band_bit(f: Freq10) -> u16 {
 }
 
 /// "2m · 70cm": at most three, then "+N".
-fn bands_text(bits: u16, b: &mut Buf<24>) {
+fn bands_text(bits: u16, b: &mut Buf<28>) {
     // frequency order: HF, 6m, VHF (54-300 outside the named bands sorts by its low edge), ...
     const ORDER: [usize; 9] = [0, 1, 7, 2, 3, 4, 5, 6, 8];
     let total = bits.count_ones();
@@ -458,19 +484,33 @@ pub(crate) fn preview_zone(app: &App, store: &impl ChannelStore, z: ZoneId) -> P
     let here = here(store);
     let cfg = if z == NO_ZONE { DEFAULT } else { store.data().zone_cfg(z) }; // CHAN-37: no settings of its own
     let mut p = Preview { head: caps(store.zone_label(z, NO_ZONE_NAME, b"").as_bytes()), ..Preview::default() };
-    let (mut bits, mut listed_n, mut filled) = (0u16, 0u16, 0usize);
     // the zone's own channels in order (decision 333: a slot's list, or paged through flash)
-    for i in 0..store.zone_len(z) {
-        let Some(c) = store.zone_at(z, i) else { continue };
-        bits |= band_bit(c.rx);
-        if !listed(&c, hidden) {
-            continue;
+    // "No zone" can be the whole radio: past a zone's most, the rest is only counted. 4000 flash reads for each draw and
+    // each readback held the keys, then the watchdog restarted the radio.
+    // Kept until the channels or the zone change: with Live View open the readback asks several times a second.
+    let key = Mix::new().h(&z).h(&store.chan_version()).h(&hidden).get() | 1;
+    let mut pv = app.pv.get();
+    if pv.key != key {
+        pv = PvCache { key, ..PvCache::NONE };
+        let len = store.zone_len(z);
+        let read = len.min(crate::chan::ZONE_CAP);
+        for c in (0..read).filter_map(|i| store.zone_at(z, i)) {
+            pv.bits |= band_bit(c.rx);
+            if listed(&c, hidden) {
+                if let Some(o) = pv.nums.get_mut(pv.n as usize) {
+                    *o = c.num;
+                }
+                pv.n += 1;
+            }
         }
-        listed_n += 1;
-        if filled < PV_ROWS {
-            p.rows[filled] = Some(pv_row(app, store, &c, here, None));
-            filled += 1;
-        }
+        pv.n += len - read;
+        app.pv.set(pv);
+    }
+    let bits = pv.bits;
+    let mut filled = 0;
+    for c in pv.nums.iter().take(pv.n as usize).filter_map(|&n| store.get(n)) {
+        p.rows[filled] = Some(pv_row(app, store, &c, here, None));
+        filled += 1;
     }
     if cfg.scan_all {
         p.state.set(b"scan on");
@@ -479,7 +519,7 @@ pub(crate) fn preview_zone(app: &App, store: &impl ChannelStore, z: ZoneId) -> P
     } else {
         bands_text(bits, &mut p.state);
     }
-    let more = listed_n.saturating_sub(filled as u16);
+    let more = pv.n.saturating_sub(filled as u16);
     if more > 0 {
         let _ = uwrite!(p.foot, "+{} more", more);
     }
@@ -539,11 +579,15 @@ fn preview_local(app: &App, store: &impl ChannelStore) -> Preview {
 /// The preview of Nearby (CHAN-29): the four nearest channels with a position, "+N more" for the rest.
 pub(crate) fn preview_nearby(app: &App, store: &impl ChannelStore) -> Preview {
     let mut p = Preview { head: crate::chan::Name::from(b"NEARBY".as_slice()), state: Buf::from(b"nearest first".as_slice()), ..Preview::default() };
-    let Some(here) = here(store) else { return p };
-    let mut best = [None; PV_ROWS];
-    let n = nearest(store, here, app.set.show_hidden, &mut best);
-    for (slot, b) in p.rows.iter_mut().zip(best) {
-        *slot = b.and_then(|b| store.get(b.num).map(|c| pv_row(app, store, &c, None, Some(b))));
+    if nearby(app, store).is_none() {
+        return p;
+    }
+    let NearCache { at, n, nums, .. } = app.near.get();
+    for (slot, &num) in p.rows.iter_mut().zip(&nums[..PV_ROWS.min(n as usize)]) {
+        *slot = store.located(num).map(|(c, pos)| {
+            let (m, deg) = dist_bearing(at, pos);
+            pv_row(app, store, &c, None, Some(Near { num, m, deg }))
+        });
     }
     let shown = p.rows.iter().flatten().count() as u16;
     if n > shown {
@@ -643,7 +687,7 @@ fn value(store: &impl ChannelStore, z: ZoneId, c: &ZoneCfg, row: usize, b: &mut 
             255 => uwrite!(b, "Radio's"),
             s => uwrite!(b, "{} s", s),
         },
-        _ => match c.pri[row - 6].and_then(|n| (0..store.zone_len(z)).filter_map(|i| store.zone_at(z, i)).find(|ch| ch.num == n)) {
+        _ => match c.pri[row - 6].and_then(|n| store.get(n)).filter(|ch| ch.zone == z) {
             // the channel's name (the number and name together didn't fit beside "Priority 1" at 14 px); the
             // number when it has none
             Some(ch) if !ch.name().is_empty() => {
@@ -688,7 +732,7 @@ fn change(store: &impl ChannelStore, z: ZoneId, c: &mut ZoneCfg, row: usize, d: 
         6 | 7 => {
             // None, then the zone's channels in order
             let n = store.zone_len(z) as i32;
-            let at = c.pri[row - 6].and_then(|num| (0..store.zone_len(z)).position(|i| store.zone_at(z, i).is_some_and(|ch| ch.num == num)));
+            let at = c.pri[row - 6].and_then(|n| store.by_num(n)).filter(|(ch, _)| ch.zone == z).map(|x| x.1);
             let i = (at.map_or(-1, |p| p as i32) + d + 1).rem_euclid(n + 1) - 1;
             c.pri[row - 6] = if i < 0 { None } else { store.zone_at(z, i as u16).map(|ch| ch.num) };
         }
@@ -714,6 +758,13 @@ impl Zones {
             return Zones { mode: 1, ..self };
         }
         Zones { cur: self.cur.step(dir, n, vis, &k).shown(n, vis, &k), mode: 0 }
+    }
+
+    /// The list `s` on zone `z`, just made.
+    pub(crate) fn on(z: ZoneId, s: Zones, app: &App, store: &impl ChannelStore) -> Zones {
+        let near = nearby(app, store).is_some();
+        let (n, local) = list_n(app, store);
+        Zones { cur: Cursor { sel: z, top: s.cur.top }.shown(n, zone_rows(near), &keep(store, local)), mode: 0 }
     }
 
     /// The list as it shows now: off the Nearby row when it has gone.
@@ -767,12 +818,15 @@ impl View for Zones {
             (Key::Slot, Short, None) if !s.on_nearby() && store.has_zone(z) => s.mode = 2,
             (Key::Menu, Short, Some(0)) => return super::text::open(app, super::text::TextFor::Zone(z), store), // rename (A7)
             (Key::Hash, Short, None) => {
+                let made = store.zones();
                 if d.request(Op::NewZone) {
-                    let (n, local) = list_n(app, store);
-                    let made = store.zones() - 1;
-                    s.cur = Cursor { sel: made, top: s.cur.top }.shown(n, zone_rows(near), &keep(store, local));
+                    let mut m = Buf::<16>::new();
+                    let _ = uwrite!(m, "Zone {}", made + 1);
+                    app.show_toast(b"New zone", m.as_bytes(), false);
                     s.mode = 0;
-                    app.show_toast(b"New zone", store.zone_name(made).unwrap_or_default().as_bytes(), false);
+                    app.screen = Screen::Zones(s);
+                    // (the radio's store writes it later)
+                    return super::held::wait_new(app, true, made, store);
                 } else {
                     let mut m = Buf::<24>::new();
                     let _ = uwrite!(m, "{} zones at most", crate::chan::MAX_ZONES);

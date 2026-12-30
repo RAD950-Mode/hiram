@@ -4,7 +4,7 @@
 //! message ([`crate::data::Draft`]), so typing costs the App no buffer. Nothing sends without a callsign
 //! (APRS-8).
 
-use super::chat::{back_to_list, list_moved, notice_at, open_notice, picked, row_at, synced, At};
+use super::chat::{asked, back_to_list, list_moved, notice_at, open_notice, picked, row_at, synced, At};
 use super::lists::*;
 use super::log::{wrap, wrap_cut, LS};
 use super::nav::Dest;
@@ -158,7 +158,7 @@ fn to_newest(app: &mut App) {
 /// (APRS-13.2), and say so. Sending again refuses as compose does (LINK-19, KISS-10, APRS-8, APRS-13.3).
 pub(crate) fn stop_or_resend(app: &mut App, store: &impl ChannelStore, stop: bool) {
     let data = store.data();
-    let s = synced(app, data);
+    let Some(s) = asked(app, data) else { return };
     let Some((k, m)) = picked(app, s, data).filter(|_| s.chat()) else { return };
     if stop {
         let ok = data.request(Op::StopMessage(k));
@@ -188,7 +188,7 @@ pub(crate) fn stop_or_resend(app: &mut App, store: &impl ChannelStore, stop: boo
 /// the list again.
 pub(crate) fn delete(app: &mut App, store: &impl ChannelStore) {
     let data = store.data();
-    let s = synced(app, data);
+    let Some(s) = asked(app, data) else { return };
     let Some((k, m)) = picked(app, s, data).filter(|_| s.chat()) else { return };
     if !data.request(Op::DeleteMessage(k)) {
         return app.toast_t(b"Not deleted", txt!("try again"));
@@ -204,7 +204,7 @@ pub(crate) fn delete(app: &mut App, store: &impl ChannelStore) {
 /// APRS-61.8: every message with the station under the page (the list's, or the open conversation's) deleted.
 pub(crate) fn delete_chat(app: &mut App, store: &impl ChannelStore) {
     let data = store.data();
-    let s = synced(app, data);
+    let Some(s) = asked(app, data) else { return };
     let Some(peer) = peer_of(app, s, data) else { return };
     let mut new = 0u8;
     data.message_heads(&mut |_, m| {
@@ -1229,7 +1229,7 @@ impl View for Compose {
             let d = store.data();
             let b = super::contacts::Book::new(d);
             let n = b.len();
-            let at = (s.quick as u16).min(n - 1);
+            let at = super::held::book_row(app, d, (s.quick as u16).min(n - 1)).min(n - 1);
             let book = match (e.key, e.press) {
                 (Key::Up | Key::Down, Short | Repeat) => Some((at as i32 + if e.key == Key::Up { -1 } else { 1 }).rem_euclid(n as i32) as u16),
                 (Key::Left | Key::Right, Short | Repeat) => Some(b.jump(at, if e.key == Key::Left { -1 } else { 1 })),
@@ -1286,6 +1286,7 @@ impl View for Compose {
                     (!to || c.is_ascii_alphanumeric() || c == b'-').then_some(c)
                 });
                 s.taps = i;
+                let before = cur.len();
                 if again {
                     pop(&mut cur);
                     cur.push(&[c]);
@@ -1294,7 +1295,8 @@ impl View for Compose {
                 } else if !to {
                     refuse_full(app, s);
                 }
-                s.key = k + 1;
+                // TEXT-5: a refused key added nothing: the key again is refused too, it doesn't change the last letter
+                s.key = if again || cur.len() > before { k + 1 } else { 0 };
                 s.at = now;
             }
             // APRS-17.8: V/M sends a beacon; the draft stays as it is
@@ -1330,14 +1332,15 @@ impl View for Compose {
                 }
                 s.key = 0;
             }
+            // (`quick` was the address book's row on the recipient: the quick messages start at the first, TEXT-6)
             (Key::Down | Key::Up, Short) if !s.quick_edit_on() => {
                 s.field ^= 1;
-                (s.key, s.tail) = (0, 0);
+                (s.key, s.tail, s.quick) = (0, 0, 0);
                 s.case = if s.field == 0 { 1 } else { 0 };
             }
             (Key::Menu, Short) if to => {
                 s.field = 1;
-                (s.key, s.tail) = (0, 0);
+                (s.key, s.tail, s.quick) = (0, 0, 0);
                 s.case = 0;
             }
             // APRS-50: the comment as typed is kept, an empty one is none; APRS-57: the reply as typed, an empty
@@ -1384,7 +1387,16 @@ impl View for Compose {
     }
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
-        layout::render_compose(self, app, lcd, cx);
+        let mut s = self;
+        if s.book_up(cx.store) {
+            // the station picked, wherever a packet has moved it
+            let at = super::held::book_row(app, cx.store.data(), s.quick as u16);
+            if let (Ok(q), true) = (u8::try_from(at), at != s.quick as u16) {
+                s.quick = q;
+                app.screen = Screen::Compose(s);
+            }
+        }
+        layout::render_compose(s, app, lcd, cx);
     }
 
     fn hints(self, _: &App) -> Hints {

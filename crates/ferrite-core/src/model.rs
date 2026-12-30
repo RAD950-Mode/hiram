@@ -113,6 +113,12 @@ pub const DRY_ONLY: bool = cfg!(feature = "dry-only");
 /// greyed and the mode never comes in. A constant, so the checks fold away.
 pub const NO_LPM: bool = MODEL.id == 2;
 
+/// WATCH-2.2 (ferrite#600): both bands' receive paths on together while a kept slot C has one chip and a slot the other.
+/// The RT-950 Pro's reception was measured unchanged with both on (Dec 28, 2026; its front ends are in
+/// `research/rf-schematic.md`). The RM-08 has the same two selects (PB0, PE12) but no schematic, a third receive path
+/// (PB2) and no such measurement: its watch keeps taking turns.
+pub const BOTH_BANDS: bool = MODEL.id == 1;
+
 /// The Bluetooth module's UART runs at 115200 from power-on and has no speed unlock (the RM-08's): `BAUD` is refused
 /// on Bluetooth, so a host never writes the BT513's unlock to it (LINK-15.1).
 pub const BT_ONE_RATE: bool = MODEL.id == 2;

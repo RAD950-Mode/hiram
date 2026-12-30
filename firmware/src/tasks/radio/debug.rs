@@ -206,7 +206,7 @@ impl Radio {
             Err(_) => DebugAns::Refused("an HF slot has the relay energised: tune VHF or UHF first"),
             Ok(()) => {
                 self.run(&s).await;
-                DebugAns::RxBoth(on)
+                DebugAns::RxBoth(self.path.both()) // (another hold may keep both on, SAFE-24)
             }
         }
     }

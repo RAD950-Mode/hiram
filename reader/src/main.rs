@@ -112,6 +112,12 @@ static MODEL_TAG: [u8; 16] = ferrite_core::model::MODEL.tag;
 #[no_mangle]
 static MODEL_TAG_BOOT: [u8; 16] = ferrite_core::model::MODEL.tag;
 
+/// The version marker (ferrite#518) at image offset 0x7C0: Console reads the image's version there.
+#[link_section = ".version_mark"]
+#[used]
+#[no_mangle]
+static VERSION_MARK: [u8; 32] = ferrite_core::VERSION_MARK;
+
 type Vector = unsafe extern "C" fn();
 
 /// 96 peripheral vectors: the cable's receive, every other one the fault path.

@@ -323,6 +323,8 @@ impl Session {
         self.by = if trusted { crate::remote::BY_CABLE } else { crate::remote::BY_BT };
         self.run = Run::Off;
         self.many = None;
+        self.stream = None; // LINK-29: what the last connection asked for isn't the next one's (its PIN may be needed)
+        self.asm_len = 0;
         self.lz = false; // LINK-51: the shared block goes back
         self.audio = 0; // LINK-13.5: listening ends with the connection
         self.ssb = None; // LINK-73: a patch half sent is begun again
@@ -539,7 +541,9 @@ impl Session {
         if self.session && app.take_link_answer() == Some(LinkAnswer::Cancelled) {
             self.cancelled = true;
         }
-        if self.session && now.wrapping_sub(self.last) >= SESSION_MS {
+        // A record half sent with no write session ends the same way: it kept the other port's writes `busy` (LINK-28)
+        // for good after a client went away in the middle of one.
+        if (self.session || self.asm_len > 0) && now.wrapping_sub(self.last) >= SESSION_MS {
             self.end(app);
         }
         // LINK-20: remote PTT ends with the session that keyed it, and every key it held (LINK-19).
@@ -562,7 +566,9 @@ impl Session {
                 if self.stream.is_some_and(|s| s.ty != msg::UI) {
                     app.link_transfer(now); // DISP-30
                 }
-                self.stream_frame(app, store, dev, live, out);
+                if self.stream_frame(app, store, dev, live, out) < MAX_PAYLOAD / 2 {
+                    return; // it passed over many channels (`BLANK_MAX`): one such a pass, the keys between
+                }
             }
             return;
         }
@@ -788,8 +794,9 @@ impl Session {
     }
 
     /// LINK-50: the stream's next answer, framed `STREAM_MORE` while more follow, `STREAM` for the last.
-    fn stream_frame<S: ChannelStore>(&mut self, app: &mut App, st: &S, dev: &Device, live: &LiveAll, out: &mut dyn Sink) {
-        let Some(mut s) = self.stream.take() else { return };
+    /// Its payload's length.
+    fn stream_frame<S: ChannelStore>(&mut self, app: &mut App, st: &S, dev: &Device, live: &LiveAll, out: &mut dyn Sink) -> usize {
+        let Some(mut s) = self.stream.take() else { return 0 };
         let mut ans = [0u8; MAX_PAYLOAD];
         let mut o = Out { a: &mut ans, n: 1 };
         let (status, more) = match s.ty {
@@ -842,6 +849,7 @@ impl Session {
         Self::frame_out(if more { msg::STREAM_MORE } else { msg::STREAM }, s.seq, &ans[..n], out);
         s.seq = s.seq.wrapping_add(1);
         self.stream = more.then_some(s);
+        n
     }
 
     /// A `WRITE_MANY`'s next record (LINK-41), and its answer once the last is applied or one is refused.
@@ -1146,15 +1154,30 @@ impl Session {
         let flag = o.n;
         o.put(&[0]);
         let mut l = Line::new();
+        if let Run::List(list @ (List::Ui | List::UiTexts), first) = self.run {
+            // LINK-19.5: the lines from `first` that fit, from one description of the screen: a line at a time described it
+            // all again for each, and the Zones page on a full radio took long enough for the watchdog
+            let (mut i, mut next, start) = (0, None, o.n);
+            crate::uistate::each_line(app, st, dev, live, list == List::UiTexts, &mut l, &mut |x| {
+                if i >= first && next.is_none() {
+                    let room = MAX_PAYLOAD - o.n;
+                    if x.len() + 1 > room && o.n > start {
+                        next = Some(i);
+                    } else {
+                        o.put(&x[..x.len().min(room - 1)]); // a line longer than any answer is cut
+                        o.put(b"\n");
+                    }
+                }
+                i += 1;
+            });
+            o.a[flag] = next.is_some() as u8;
+            self.run = next.map_or(Run::Off, |i| Run::List(list, i));
+            return;
+        }
         loop {
             let was = self.run;
             let got = match &mut self.run {
                 Run::Off => false,
-                Run::List(List::UiTexts, i) => {
-                    let g = crate::uistate::line_all(app, st, dev, live, true, *i, &mut l); // LINK-19.5
-                    *i += 1;
-                    g
-                }
                 Run::List(list, i) => {
                     let g = cmd::list_line(app, st, dev, live, *list, *i, &mut l);
                     *i += 1;
@@ -2122,7 +2145,7 @@ fn acars<S: ChannelStore>(app: &App, st: &S, live: &LiveAll, p: &[u8], o: &mut O
     if at > text.len() {
         return Status::BadArg;
     }
-    let ago = (app.now / 1000).wrapping_sub(m.at_s);
+    let ago = app.up_s().wrapping_sub(m.at_s);
     let k = la::msg(&m, ago, text, at, &mut b[n..]);
     o.put(&b[..n + k]);
     Status::Ok
@@ -2552,6 +2575,13 @@ fn used<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Status {
     o.put(&n.to_le_bytes());
     o.put(&first.to_le_bytes());
     let mut byte = 0u8;
+    if w == what::CHANNEL {
+        for i in (first..end).step_by(8) {
+            let left = end - i;
+            o.put(&[st.held8(i) & if left < 8 { (1 << left) - 1 } else { 0xFF }]);
+        }
+        return Status::Ok;
+    }
     for i in first..end {
         let k = i - first;
         if held(st, w, i) {
@@ -2568,8 +2598,12 @@ fn used<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Status {
 /// LINK-39: the most indexes one `USED` answer maps (its bytes after the status and the two counts).
 pub const USED_MAX: u16 = ((MAX_PAYLOAD - 5) * 8) as u16;
 
+/// The most channels with no position a `READ_MANY` answer passes over; the next answer goes on from there.
+const BLANK_MAX: u16 = 256;
+
 /// `READ_MANY` (LINK-40): from `first`, `count` indexes on, each record held as a whole, as many as fit; the
-/// index to go on from first.
+/// index to go on from first. An answer passes over [`BLANK_MAX`] channels with no position at most (4,000 of them were
+/// 12,000 flash reads for one answer, seconds with the keys dead); empty numbers cost little and are all passed over.
 #[inline(never)]
 fn read_many<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Status {
     if p.len() < 5 {
@@ -2582,8 +2616,18 @@ fn read_many<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Status {
     o.put(&[0, 0]);
     let mut i = first;
     let mut buf = [0u8; MAX_PAYLOAD];
-    while i < end {
-        if held(st, w, i) {
+    let mut blank = 0;
+    let (mut from, mut bits) = (first, 0); // the 8 channel numbers looked at together, and which are held
+    while i < end && blank < BLANK_MAX {
+        let here = if matches!(w, what::CHANNEL | what::POSITION) {
+            if i == first || i - from == 8 {
+                (from, bits) = (i, st.held8(i));
+            }
+            bits >> (i - from) & 1 != 0
+        } else {
+            held(st, w, i)
+        };
+        if here {
             let mut win = Window { b: &mut buf, from: 0, n: 0 };
             if record(st, w, i, &mut win) == Status::Ok {
                 let k = win.n;
@@ -2593,6 +2637,8 @@ fn read_many<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> Status {
                 o.put(&i.to_le_bytes());
                 o.put(&[k as u8]);
                 o.put(&buf[..k]);
+            } else {
+                blank += 1;
             }
         }
         i += 1;
@@ -2709,13 +2755,21 @@ fn write_room<S: ChannelStore>(app: &App, st: &S, what: u8) -> bool {
     !app.write_pending() && if matches!(what, what::CHANNEL | what::POSITION) { st.data().write_room() > 0 } else { !st.data().busy() }
 }
 
+/// The settings a radio holding `old` keeps after a `WRITE` of record `rec` (LINK-3's what 1): the record loaded,
+/// sanitized, and the protected settings (LINK-5) kept as they were. The host tool that describes the record
+/// (`ferrite-settings-json`, LINK-85) asks it which values the link can write.
+pub fn settings_written(old: &Settings, rec: &[u8]) -> Settings {
+    let mut new = *old;
+    new.load(&mut Rd { b: rec, n: 0 });
+    new.sanitize();
+    keep_protected(&mut new, old);
+    new
+}
+
 /// The settings record written (`WRITE`): the protected ones keep the radio's (LINK-5).
 fn apply_settings(app: &mut App, rec: &[u8]) -> Status {
     let old = *app.set;
-    let mut new = old;
-    new.load(&mut Rd { b: rec, n: 0 });
-    new.sanitize();
-    keep_protected(&mut new, &old);
+    let new = settings_written(&old, rec);
     *app.set = new;
     app.send_radio_settings();
     #[cfg(feature = "flavour-hiram")]

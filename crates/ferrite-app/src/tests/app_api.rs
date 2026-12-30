@@ -120,10 +120,11 @@ fn scan_return_to_a_channel_hit() {
     let s = store();
     let other = s.zone_at(0, 1).unwrap();
     t.app.set.scan_return_hit = true;
-    t.app.last_hit[0] = other.rx;
-    t.app.scan_move(0, other.rx, &s);
+    let h = crate::screens::activity::ScanStop { f: other.rx, at: 2, ch: other.num + 1 };
+    t.app.last_hit[0] = h;
+    t.app.scan_move(0, h, &s);
     assert_eq!(t.app.slot(0).ch.unwrap().num, other.num);
-    // a frequency no channel has: the slot stays
-    t.app.scan_move(0, 1, &s);
+    // no channel there: the slot stays
+    t.app.scan_move(0, crate::screens::activity::ScanStop { f: 1, at: 0, ch: 0 }, &s);
     assert_eq!(t.app.slot(0).ch.unwrap().num, other.num);
 }

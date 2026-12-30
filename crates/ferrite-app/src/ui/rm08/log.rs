@@ -13,16 +13,6 @@ use ufmt::uwrite;
 /// [`Log`]'s drawing.
 pub(super) fn render(this: Log, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let data = cx.store.data();
-    if !this.detail && this.filter != 0 {
-        // DEC-22: opened on a filter (Pages) the cursor starts on the first event the filter keeps
-        let k = keep(cx.store, this.src());
-        let first = Cursor::first(data.events(), &k);
-        if !k(this.cur.sel) && k(first.sel) {
-            let s = Log { cur: first, ..this };
-            app.screen = Screen::Log(s);
-            return s.render(app, lcd, cx);
-        }
-    }
     // DISP-31: an event's detail and "No such event" draw different regions, so each is its own page (ferrite#516:
     // the log cleared from Console under an open event left its rows behind the empty note)
     let gone = this.detail && data.event(this.cur.sel).is_none();
@@ -41,13 +31,18 @@ pub(super) fn render(this: Log, app: &mut App, lcd: &mut impl Panel, cx: &Cx<imp
         return;
     }
     let n = data.events();
-    let k = keep(cx.store, this.src());
     // INBOX-9: unread per source, in the header; INBOX-6.2: one pass over the records' heads
-    let src = this.src();
-    let (mut shown, mut unread) = (0usize, 0usize);
-    for h in (0..n).filter_map(|i| data.event_head(i)).filter(|h| !h.part && src.is_none_or(|s| h.src == s)) {
-        shown += 1;
-        unread += h.unread as usize;
+    let kept = Kept::new(data, this.src());
+    let k = |i: u16| kept.has(i);
+    let (shown, unread) = (kept.shown, kept.unread);
+    if this.filter == 0 && wrapped(data) {
+        app.log_unread = app.log_unread.min(unread.min(255) as u8); // unread ones the full log has dropped
+    }
+    if this.filter != 0 && shown > 0 && !k(this.cur.sel) {
+        // DEC-22: opened on a filter (Pages) the cursor starts on the first event the filter keeps
+        let s = Log { cur: Cursor::first(n, &k), ..this };
+        app.screen = Screen::Log(s);
+        return s.render(app, lcd, cx);
     }
     let mut l = Buf::<32>::new();
     let _ = uwrite!(l, "{} {}", shown, if shown == 1 { "event" } else { "events" });
@@ -137,7 +132,7 @@ fn detail(app: &mut App, lcd: &mut impl Panel, e: &Event, i: u16, cx: &Cx<impl C
             body = e.text.as_bytes();
         }
         Src::Same => {
-            let s = same(e.text.as_bytes());
+            let s = same(e);
             // The title holds the event; repeat it in full only when the title had to cut it.
             if text4_width(s.event.as_bytes(), &BODY_B) > 124 {
                 add("Event", s.event.as_bytes());

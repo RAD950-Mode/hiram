@@ -75,8 +75,11 @@ pub enum RadioCmd {
     /// [`RANGE_SKIP`]. The next `Scan { on: true }` scans it instead of the band; a band scan after that is a band's.
     ScanRangeSet { slot: u8, what: u8, f: Freq10 },
     /// Channel scans also listen on each channel's transmit frequency when it has a shift or split (SCAN-22,
-    /// 0 1 6 3; sent at start-up and when it changes).
+    /// 0 1 7 3; sent at start-up and when it changes).
     ScanTx(bool),
+    /// A channel scan spanning both bands walks them on both chips at once (SCAN-30, 0 1 6; sent at start-up and when
+    /// it changes).
+    DualScan(bool),
     /// The CTCSS/DCS level sent: 0 low, 1 the calibration's, 2 high (TONE-16, 0 8 8 1; sent at start-up and when
     /// it changes).
     ToneLevel(u8),
@@ -112,12 +115,20 @@ pub enum RadioCmd {
     /// checks (TX-17). Apart from `Transmit` so a command stays 8 bytes. `confirmed`: a person's second PTT on the
     /// emergency prompt keyed it (TX-3, TX-35); never for VOX or anything automatic.
     TxPlan { tx: Freq10, region: u8, extend: bool, confirmed: bool },
-    /// Scanning: skip the current hit for the rest of this scan (SCAN-11).
-    ScanSkip { slot: u8 },
+    /// Scanning: skip the hit the scan is stopped on for the rest of this scan (SCAN-11), when it is still number `hits` of the
+    /// scan's: it can have gone on to the next call before the key gets here.
+    ScanSkip { slot: u8, hits: u8 },
     /// A channel scan's list: `len` positions (the slot's zone's channels, then the zones added with digits:
     /// [`crate::scan::ChanSpan`], SCAN-25). Sent before [`RadioCmd::ScanChans`]; it forgets the slot's priority
     /// channels and frequencies.
     ScanSet { slot: u8, len: u16 },
+    /// SCAN-11: a running channel scan's list came in another order: its skips again, by their new places, each `pos`
+    /// one; [`crate::scan::NO_WANT`] first, which forgets them (and the wrong tones known).
+    ScanSkipAt { slot: u8, pos: u16 },
+    /// The list's order changed while the scan is stopped on a call: where its channel is now (SCAN-25), or
+    /// [`crate::scan::NO_WANT`] when it is in the list no more: the scan goes on.
+    /// `hits`: the scan's count at that call; it has stopped on another since when it differs, and this isn't that one's place.
+    ScanHeldAt { slot: u8, pos: u16, hits: u8 },
     /// A channel scan's priority channel `k` at position `pos` (SCAN-12; 0xFFFF none).
     ScanPrio { slot: u8, k: u8, pos: u16 },
     /// Start a channel scan on the slot at position `from` of its list; `prio_s`: the priority look's interval in
@@ -133,9 +144,12 @@ pub enum RadioCmd {
     /// as [`Param::Mode`] with bit 7 its bandwidth (narrow), `rx_tone` as [`Param::RxTone`]. The scan tunes each
     /// stop with them and puts the slot's own back when it ends.
     ScanEntryLook { slot: u8, pos: u16, mode: u8, rx_tone: u16 },
-    /// Its transmit frequency when it has a shift or split, after its [`RadioCmd::ScanEntry`] (SCAN-22, only while
-    /// 0 1 6 3 is on).
+    /// Its transmit frequency when it has a shift or split, just before its [`RadioCmd::ScanEntry`] (SCAN-22, only while
+    /// 0 1 7 3 is on).
     ScanEntryTx { slot: u8, pos: u16, tx: Freq10 },
+    /// The tone it is sent with, after its [`RadioCmd::ScanEntryTx`]: what a station on the repeater's input sends, and so what
+    /// the scan waits for there (SCAN-22, SCAN-20.4). Not sent when there is none.
+    ScanEntryTxTone { slot: u8, pos: u16, tone: u16 },
     /// While keyed: the tone burst (PTT + SIDE2) at 1750 Hz for as long as SIDE2 is held (TONE-13, TONE-13.1).
     ToneBurst { on: bool },
     /// While keyed: a DTMF digit ('0'-'9', '*', '#', 'A'-'D') sent live for as long as its key is held (DTMF-7,
@@ -665,13 +679,15 @@ pub struct LiveAll {
     /// position, 0 for none (so the default is none); the UI answers with [`RadioCmd::ScanEntry`]. Read it with
     /// [`LiveAll::wanted`].
     pub want: u16,
+    /// SCAN-30: the one after it, for a dual scan, whose two chips use up more than one answer a snapshot.
+    pub want_too: u16,
 }
 
 impl PartialEq for LiveAll {
     /// Field by field, as derived, in one place: 730 B of code each time it was inlined.
     #[inline(never)]
     fn eq(&self, o: &LiveAll) -> bool {
-        let LiveAll { slots, rx_asleep, chips, tx, dropped, hushed, aprs_sq, mode, lease_drops, relay_held, bcast_heard, want } = self;
+        let LiveAll { slots, rx_asleep, chips, tx, dropped, hushed, aprs_sq, mode, lease_drops, relay_held, bcast_heard, want, want_too } = self;
         *slots == o.slots
             && *rx_asleep == o.rx_asleep
             && *chips == o.chips
@@ -684,6 +700,7 @@ impl PartialEq for LiveAll {
             && *relay_held == o.relay_held
             && *bcast_heard == o.bcast_heard
             && *want == o.want
+            && *want_too == o.want_too
     }
 }
 
@@ -1303,11 +1320,24 @@ impl LiveAll {
 
     /// The (slot, position) a channel scan asks for, if any ([`LiveAll::want`]).
     pub fn wanted(&self) -> Option<(u8, u16)> {
-        self.want.checked_sub(1).map(|w| ((w >> 12) as u8, w & crate::scan::POS_MAX))
+        Self::ask(self.want)
+    }
+
+    /// The one after it ([`LiveAll::want_too`]).
+    pub fn wanted_too(&self) -> Option<(u8, u16)> {
+        Self::ask(self.want_too)
+    }
+
+    fn ask(w: u16) -> Option<(u8, u16)> {
+        w.checked_sub(1).map(|w| ((w >> 12) as u8, w & crate::scan::POS_MAX))
     }
 
     pub fn set_want(&mut self, w: Option<(u8, u16)>) {
-        self.want = w.map_or(0, |(slot, pos)| 1 + ((slot as u16 % 3) << 12 | pos & crate::scan::POS_MAX));
+        self.set_wants([w, None]);
+    }
+
+    pub fn set_wants(&mut self, w: [Option<(u8, u16)>; 2]) {
+        [self.want, self.want_too] = w.map(|w| w.map_or(0, |(slot, pos)| 1 + ((slot as u16 % 3) << 12 | pos & crate::scan::POS_MAX)));
     }
 
     /// One slot as the single-receiver [`Live`].
@@ -1663,8 +1693,10 @@ mod tests {
         assert_eq!(l.wanted(), Some((2, 4095)));
         l.set_want(Some((1, 41)));
         assert_eq!((l.want, l.wanted()), (1 + 4096 + 41, Some((1, 41))));
+        l.set_wants([Some((0, 7)), Some((0, 9))]);
+        assert_eq!((l.wanted(), l.wanted_too()), (Some((0, 7)), Some((0, 9))));
         l.set_want(None);
-        assert_eq!((l.want, l.wanted()), (0, None));
+        assert_eq!((l.want, l.wanted(), l.wanted_too()), (0, None, None));
     }
 
     #[test]

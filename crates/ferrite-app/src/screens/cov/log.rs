@@ -9,8 +9,8 @@ use ferrite_core::freq::mhz;
 use ferrite_ui::text::Buf;
 
 /// A store with only these events (and the sample's fix, for distances).
-struct Events {
-    ev: Vec<Event>,
+pub(super) struct Events {
+    pub(super) ev: Vec<Event>,
     fix: Option<Fix>,
 }
 
@@ -56,7 +56,7 @@ fn ev(src: Src, id: u32, x: u16, y: u16, freq: u32, name: &str, text: &str, pos:
     Event { part: 0, src, ago_s: 300, freq, slot: 1, unread: true, id, x, y, pos, name: Buf::from(name.as_bytes()), text: Buf::from(text.as_bytes()) }
 }
 
-fn store() -> Events {
+pub(super) fn store() -> Events {
     let near = Pos { lat: 454_300_000, lon: -756_900_000 };
     Events {
         ev: std::vec![
@@ -76,7 +76,7 @@ fn store() -> Events {
 }
 
 /// Opens the log on `st` and the detail of event `i`.
-fn detail(t: &mut T, st: &Events, i: u16) {
+pub(super) fn detail(t: &mut T, st: &Events, i: u16) {
     t.app.screen = Screen::Log(Log { cur: crate::screens::lists::Cursor { sel: i, top: i.saturating_sub(3) }, detail: true, ..Log::new() });
     t.app.render(&mut t.fb, &t.live, &t.dev, st);
 }

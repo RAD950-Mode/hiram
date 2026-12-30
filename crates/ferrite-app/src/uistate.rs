@@ -105,6 +105,9 @@ pub fn line<S: ChannelStore>(_app: &App, _st: &S, _dev: &Device, _live: &LiveAll
 }
 
 #[cfg(all(feature = "pixel-mirror", not(feature = "screen-readback")))]
+pub fn each_line<S: ChannelStore>(_app: &mut App, _st: &S, _dev: &Device, _live: &LiveAll, _texts: bool, _buf: &mut Line, _f: &mut dyn FnMut(&[u8])) {}
+
+#[cfg(all(feature = "pixel-mirror", not(feature = "screen-readback")))]
 pub fn line_all<S: ChannelStore>(_app: &mut App, _st: &S, _dev: &Device, _live: &LiveAll, _texts: bool, _i: u16, out: &mut Line) -> bool {
     out.clear();
     false
@@ -1062,6 +1065,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 let _ = ufmt::uwrite!(l, "phased on={} bt={} rate={} pkts={} ref={} rms={}", p.streaming as u8, p.over_bt as u8, p.rate_hz, p.pkts, p.ref_state, p.iq_rms);
             }
         }
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Pin(p) => {
             // PIN-2, PIN-3: the heading, a star per digit typed (never the digits), the wait or attempts left
             if let Some(l) = d.ln() {
@@ -1072,6 +1076,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 kq(l, "note", note.as_bytes());
             }
         }
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Probe(ts) if !ts.count => {
             // TSRCH-2: the tone found ("" while searching), the slot's signal, the question, the last hits
             if let Some(l) = d.ln() {
@@ -1096,6 +1101,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 q(l, hits.as_bytes());
             }
         }
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Fox(fx) => {
             // fox hunt: the level and peak, the bar's and the graph's scales (bottom,top), the history's length
             if let Some(l) = d.ln() {
@@ -1109,6 +1115,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 kn(l, "length", fx.secs() as u32);
             }
         }
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Probe(c) => {
             // TSRCH-6, TSRCH-11: the frequency (0 while listening) and level shown, live or the last hit's, held;
             // TSRCH-18: its tone ("" not known, "none"), and whether it asks about TX
@@ -1130,6 +1137,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 kn(l, "raw", c.measured(cx.live)); // as measured, 10 Hz units (0: nothing live, or held)
             }
         }
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Permit(p) => {
             // TONE-21: each step's pitch and length, the one picked, and the length played
             for i in 0..ferrite_core::permit::SLOTS {
@@ -1180,6 +1188,7 @@ fn body<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
                 kn(l, "listen", sc.listen as u32);
             }
         }
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
         Screen::Crossband(c) => xb_lines(app, cx, c, d),
         Screen::Setup(s) => {
             let mut rows = [(Buf::<20>::new(), Buf::<40>::new(), false); 10]; // 40: the owner card's e-mail (SETUP-11)
@@ -1508,10 +1517,11 @@ fn sat_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::sat::SatScr, d
             State::NoClock => b"no-clock",
         };
         kq(l, "state", st);
+        let alarm = app.sat_data().alarm().map_or(0, |_| app.sat.alarm_lead as u32);
         #[cfg(not(feature = "flavour-hiram"))]
-        kns(l, "done all passes alarm picker", &[sh.done as u32, sh.all as u32, sh.rows as u32, app.sat.alarm_lead as u32, s.picker as u32]);
+        kns(l, "done all passes alarm picker", &[sh.done as u32, sh.all as u32, sh.rows as u32, alarm, s.picker as u32]);
         #[cfg(feature = "flavour-hiram")]
-        kns(l, "done all passes alarm picker min_el", &[sh.done as u32, sh.all as u32, sh.rows as u32, app.sat.alarm_lead as u32, s.picker as u32, app.min_el() as u32]);
+        kns(l, "done all passes alarm picker min_el", &[sh.done as u32, sh.all as u32, sh.rows as u32, alarm, s.picker as u32, app.min_el() as u32]);
     }
     // SAT-22: the satellite's options, as the options pages give theirs
     if s.opt != 0 {
@@ -1565,11 +1575,11 @@ fn sat_lines<S: ChannelStore>(app: &App, cx: &Cx<S>, s: &screens::sat::SatScr, d
             if let Some(dc) = app.sat_decoder() {
                 l.push(if dc == ferrite_core::sat::Decoder::Sstv { b" dec=\"SSTV\"" } else { b" dec=\"APRS\"" });
             }
-        }
-        // SAT-14.5: the picture coming in
-        if let Some((mode, n, _)) = screens::sat::receiving(app) {
-            kq(l, "rx", mode.as_bytes());
-            kn(l, "rx_lines", n as u32);
+            // SAT-14.5: the picture coming in
+            if let Some((mode, n, _)) = screens::sat::receiving(app) {
+                kq(l, "rx", mode.as_bytes());
+                kn(l, "rx_lines", n as u32);
+            }
         }
     }
 }
@@ -1753,6 +1763,8 @@ fn ask(d: &mut Desc, what: &[u8], tail: &[u8], text: &[u8]) {
 fn slot_word(l: &mut Line, s: u8) {
     if (s as usize) < SLOTS {
         let _ = uwrite!(l, " slot={}", letter(s) as char);
+    } else if s == crate::sat::SAT_SLOT {
+        l.push(b" slot=SAT");
     } else {
         l.push(b" slot=HF");
     }

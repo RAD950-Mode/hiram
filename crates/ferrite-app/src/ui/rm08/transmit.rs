@@ -142,7 +142,8 @@ pub(super) fn render_transmit(this: Transmit, app: &mut App, lcd: &mut impl Pane
             } else {
                 let _ = uwrite!(b, "{}.{} V", mv / 1000, mv % 1000 / 100);
             }
-            w::field(lcd, 15, 130 + RX_EXTRA, y + SUP_Y0, y + SUP_Y1, y + SUP_B, DRY_NOTE, const { &w::st(&BODY_B, AMBER, SURFACE, Align::Left) });
+            // (up to the volts: the longer line without Dry TX was left between the two when it changed)
+            w::field(lcd, 15, W - 95 - 15, y + SUP_Y0, y + SUP_Y1, y + SUP_B, DRY_NOTE, const { &w::st(&BODY_B, AMBER, SURFACE, Align::Left) });
             w::field(lcd, W - 95, 81, y + SUP_Y0, y + SUP_Y1, y + SUP_B, b.as_bytes(), &w::st(&BODY, c, SURFACE, Align::Right));
         } else {
             if ferrite_core::model::supply_above(mv as u16) {

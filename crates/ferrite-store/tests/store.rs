@@ -569,7 +569,7 @@ fn channel_lookups() {
     }
     assert!(s.add_zone(b"Local", &ZoneCfg::default()));
     assert!(s.request(Op::Move(6, 0)));
-    assert_eq!((s.free_num(5), s.free_num(MAX_CHANNELS - 2), s.free_num(0)), (Some(7), Some(0), Some(0)));
+    assert_eq!((s.free_num(5, 1), s.free_num(MAX_CHANNELS - 2, 1), s.free_num(0, 1)), (Some(7), Some(0), Some(0)));
     assert_eq!((s.zone_of(5), s.zone_of(6), s.zone_of(7), s.zone_of(MAX_CHANNELS)), (Some(NO_ZONE), Some(0), None, None));
     assert!(s.located(5).is_none() && s.located(7).is_none() && s.get(MAX_CHANNELS).is_none(), "no position, no channel");
     assert!(s.apply(ChanWrite::PutPos { ch: s.get(5).unwrap(), pos: Some(ferrite_app::data::Pos { lat: 45, lon: -75 }) }));

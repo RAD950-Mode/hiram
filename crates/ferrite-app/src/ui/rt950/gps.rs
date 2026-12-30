@@ -186,8 +186,10 @@ pub(crate) fn satellites(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, f
             continue;
         }
         let x = 8 + i as i32 * bw;
+        // the last one clears to the end: with more in view the bars are narrower and left a strip of the old last one
+        let cw = if i + 1 == n { 224 - i as i32 * bw } else { bw };
         let h = (s.snr.min(50) as i32 * (base - top) / 50).max(2);
-        ferrite_ui::canvas::banded(lcd, x, top, bw, base - top + 21, BG, move |lcd| {
+        ferrite_ui::canvas::banded(lcd, x, top, cw, base - top + 21, BG, move |lcd| {
             lcd.fill_r(x + 2, base - h, bw - 4, h, 1, match (s.used, s.beidou) {
                 (false, _) => DIM,
                 (true, false) => BLUE,

@@ -3,7 +3,7 @@ name: release
 # push. Everything runs here, the sim UI tests too (no Xeon to share them with): slower, but complete. Two files go
 # out: the user build (tx) as one update file, ferrite-VERSION.ffw (decision 335: the image and its SPI parts, signed
 # inside), Ferrite XL's as ferrite-xl-VERSION.ffw (UPD-37), Console's backup reader and its restorer (Back to stock
-# without Ferrite), with the build report.
+# without Ferrite), with the build report and settings.json (LINK-85: the settings records described for Pocket).
 # The receive-only and tx-bench images aren't built here (tx-bench is for local bench work only).
 on:
   release:
@@ -86,6 +86,7 @@ jobs:
           $t fw-clippy-tx cargo fw-clippy -q --features tx -- -D warnings
           $t fw-clippy-tx-bench cargo fw-clippy -q --features tx-bench -- -D warnings
           $t fw-clippy-bench cargo fw-clippy -q --features bench -- -D warnings
+          $t fw-clippy-rm08 cargo fw-clippy -q --no-default-features --features tx,radio-rm08,sat-predict,line-cmds -- -D warnings # no release has it: it must still build
           python3 tools/thirdparty.py --check # the release's licence notices match what the image links
       - name: Sim UI tests
         run: |
@@ -132,6 +133,10 @@ jobs:
           cp target/ferrite-tx.ffw "target/out/ferrite-${ver:-$(git rev-parse --short HEAD)}.ffw"
           cp target/ferrite-xl-tx.ffw "target/out/ferrite-xl-${ver:-$(git rev-parse --short HEAD)}.ffw"
           cp target/ferrite-reader.btf target/ferrite-restorer.btf target/out/
+          # LINK-85: both radios' settings records described for Ferrite Pocket, always named settings.json (Pocket
+          # fetches releases/download/<tag>/settings.json)
+          tools/ci-time.sh settings-json tools/mksettings.sh
+          cp target/settings.json target/out/
       # Signed with minisign once the MINISIGN_KEY secret is set (the secret key file's contents, made without a
       # password: minisign -G -W; the public key ships in Console): the .ffw's manifest (its signature goes inside, as
       # manifest.minisig, UPD-21), then the reader image and SHA256SUMS (a .minisig beside each). SHA256SUMS is made
@@ -144,7 +149,7 @@ jobs:
           apt-get install -y -q --no-install-recommends minisign # also the build report's check
           if [ -z "$MINISIGN_KEY" ]; then
             echo "no MINISIGN_KEY secret: not signed"
-            (cd target/out && sha256sum *.ffw *.btf > SHA256SUMS)
+            (cd target/out && sha256sum *.ffw *.btf settings.json > SHA256SUMS)
             exit 0
           fi
           # The key file from the secret, whole or only its base64 line, wrapped or not (tools/minisign-key.sh;
@@ -160,7 +165,7 @@ jobs:
             rm manifest.json manifest.json.minisig
             python3 ../../tools/ffw.py check "$f" # the installers' check: the release key, every hash
           done
-          sha256sum *.ffw *.btf > SHA256SUMS
+          sha256sum *.ffw *.btf settings.json > SHA256SUMS
           minisign -S -s "$key" -t "$comment" -m *.btf SHA256SUMS
           rm "$key"
           # Each signature checked against the public key in the repo (the one Console carries): a wrong secret fails here.
@@ -198,7 +203,7 @@ jobs:
           API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}/releases/${{ github.event.release.id }}/assets
         run: |
           cd target/out
-          for f in *.ffw *.btf *.minisig SHA256SUMS build-report.html THIRD-PARTY-LICENSES.md; do # build-report.json: the run's download only
+          for f in *.ffw *.btf *.minisig SHA256SUMS settings.json build-report.html THIRD-PARTY-LICENSES.md; do # build-report.json: the run's download only
             curl -sSf -X POST -H "Authorization: token $TOKEN" -F "attachment=@$f" "$API?name=$f" > /dev/null
             echo "attached $f"
           done

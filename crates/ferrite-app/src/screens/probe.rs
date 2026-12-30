@@ -88,6 +88,7 @@ pub fn open_counter(app: &mut App) -> Screen {
 
 fn open(app: &mut App, count: bool) -> Screen {
     app.radio.t0 = app.now;
+    app.radio.hits_slot = super::activity::NO_SCAN;
     app.radio.clear_hits(); // MODE-2: the reconciler starts the mode
     app.radio.probe_tone = 0;
     Screen::Probe(Probe { count, slot: app.active, ask_tx: false, hold: false, held: 0, held_rssi: 0, held_tone: 0 })

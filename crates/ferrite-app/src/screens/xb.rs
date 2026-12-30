@@ -137,7 +137,18 @@ fn checks(app: &App, batt: u8, out: &mut [(Check, Buf<40>); 4]) -> Option<usize>
     };
     let hf = f1 < mhz(64) || f2 < mhz(64) || one_way.is_some_and(|(_, tx)| tx < mhz(64));
     let mut b = Buf::<40>::new();
-    if hf {
+    // XB-13: on the slot APRS, KISS or Pager holds the radio has their frequency, not the one shown here: never a
+    // side. HOME-15.4: nor is an off slot.
+    let away = slots.into_iter().find(|&s| app.aprs_slot(s) || app.slot_off(s));
+    if let Some(s) = away {
+        b.clear();
+        if app.aprs_slot(s) {
+            b.push(app.aprs_holds().as_bytes());
+        } else {
+            let _ = uwrite!(b, "Slot {} is off", (b'A' + s) as char);
+        }
+        put(0, Check::Fail, b.as_bytes(), &mut fail);
+    } else if hf {
         // the stop's own wording (XB-14's checks), without the bands: "6 m and UHF, HF needs the relay" ran past
         // the line's 206 px (ferrite#144); the longest band pair with "one chip" or "two chips" fits
         put(0, Check::Fail, ferrite_core::xb::Stop::Hf.text().as_bytes(), &mut fail);
@@ -233,7 +244,15 @@ fn checks(app: &App, batt: u8, out: &mut [(Check, Buf<40>); 4]) -> Option<usize>
 }
 
 pub(crate) fn running(app: &App) -> bool {
-    app.radio.mode == Mode::Xb
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    {
+        let _ = app;
+        false
+    }
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+    {
+        app.radio.mode == Mode::Xb
+    }
 }
 
 /// Who started or stopped the repeater (XB-20.6), a byte: [`BY_KEYS`] the radio's own keys, or [`BY_REMOTE`] (remote
@@ -263,6 +282,8 @@ pub fn by_word(by: u8) -> &'static str {
 pub const XB_KEY: u8 = 0;
 pub const XB_CMD: u8 = 1;
 pub const XB_SCREEN: u8 = 2;
+/// APRS, KISS or Pager took a side's slot (XB-13).
+pub const XB_HELD: u8 = 3;
 pub const XB_REFUSED: u8 = 0x80;
 
 /// A start or a stop for the cable log (XB-20.6): the firmware takes it with [`App::take_xb_log`] and prints it.
@@ -288,6 +309,7 @@ impl XbLog {
                 XB_KEY => b"a key".as_slice(),
                 XB_CMD => b"xb stop",
                 XB_SCREEN => b"its screen closed",
+                XB_HELD => b"APRS took slot C",
                 w => ferrite_core::xb::Stop::from_code(w & !XB_REFUSED).map_or(b"refused".as_slice(), |s| s.text().as_bytes()),
             });
         }
@@ -304,20 +326,83 @@ impl App {
 /// XB-20.5: while the repeater runs, any key but PTT (XB-14) and SIDE1 (XB-15) stops it, the radio's or a remote one,
 /// lit or dark, locked or not; that press does nothing else (true: it was taken).
 pub(crate) fn key_stops(app: &mut App, k: Key) -> bool {
-    if !running(app) || matches!(k, Key::Ptt(_) | Key::Side(1)) {
-        return false;
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    {
+        let _ = (app, k);
+        false
     }
-    let by = if app.remote_in { BY_REMOTE | app.rkeys_by() } else { BY_KEYS };
-    stop(app, by, XB_KEY);
-    true
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+    {
+        if !running(app) || matches!(k, Key::Ptt(_) | Key::Side(1)) {
+            return false;
+        }
+        let by = if app.remote_in { BY_REMOTE | app.rkeys_by() } else { BY_KEYS };
+        stop(app, by, XB_KEY);
+        true
+    }
 }
 
 /// Stops the repeater (the reconciler unkeys first, XB-14), saying who and why for the log.
 pub(crate) fn stop(app: &mut App, by: u8, why: u8) {
-    app.radio.xb_on = false;
-    app.radio.xb_log = Some(XbLog { on: false, by, why }); // the reconciler's stop keeps it
-    app.show_toast(b"Repeater stopped", if by & BY_REMOTE != 0 || by & BY_CMD != 0 { b"from the link" } else { b"" }, false);
-    app.reconcile_mode();
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    {
+        let _ = (app, by, why);
+    }
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+    {
+        app.radio.xb_on = false;
+        app.radio.xb_log = Some(XbLog { on: false, by, why }); // the reconciler's stop keeps it
+        app.show_toast(b"Repeater stopped", if by & BY_REMOTE != 0 || by & BY_CMD != 0 { b"from the link" } else { b"" }, false);
+        app.reconcile_mode();
+    }
+}
+
+/// XB-13: APRS, KISS or Pager is taking slot C (the link can turn them on): a repeater with C as a side stops before C
+/// is retuned, or its next pass would go out on their frequency.
+pub(crate) fn held(app: &mut App) {
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    {
+        let _ = app;
+    }
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+    {
+        let c = app.set.xb;
+        if running(app) && (app.aprs_slot(c.side1) || app.aprs_slot(c.side2)) {
+            stop(app, BY_KEYS, XB_HELD);
+        }
+    }
+}
+
+/// XB-2: the start's checks hold while it runs too (every tick): the link can turn a side off (HOME-15.4) or retune
+/// it to the other side's band, a one-way side to another transmit frequency than the one it was started on.
+pub(crate) fn still_ok(app: &mut App) {
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    {
+        let _ = app;
+    }
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+    {
+        if app.radio.keyed.is_some() {
+            return; // XB-14: held through local PTT
+        }
+        let mut out = [(Check::Ok, Buf::new()); 4];
+        let why = match checks(app, 100, &mut out) {
+            Some(i) => out[i].1,
+            None if start_tx(app) != app.radio.xb_tx && app.set.xb.one_way() => Buf::from(b"side retuned"),
+            None => return,
+        };
+        stop(app, BY_KEYS, XB_REFUSED);
+        app.show_toast(b"", why.as_bytes(), false);
+    }
+}
+
+/// The frequency the start plans: one way, its output side's transmit frequency, kept by the Radio task until it stops.
+fn start_tx(app: &App) -> crate::Freq10 {
+    let c = app.set.xb;
+    match c.rx_only_side() {
+        Some(side) => super::transmit::tx_freq(app, [c.side1, c.side2][side as usize]),
+        None => app.slot(c.side1).freq(),
+    }
 }
 
 impl View for Crossband {
@@ -427,41 +512,66 @@ impl View for Crossband {
 
 /// XB-15: the monitor on both sides (the receiving one's audio to the speaker), or off.
 pub(crate) fn listen(app: &mut App, on: bool) {
-    app.radio.xb_by = app.radio.xb_by & !LISTEN | if on { LISTEN } else { 0 };
-    let c = app.set.xb;
-    for slot in [c.side1, c.side2] {
-        app.out.push(RadioCmd::Monitor { slot, on });
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    {
+        let _ = (app, on);
+    }
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+    {
+        app.radio.xb_by = app.radio.xb_by & !LISTEN | if on { LISTEN } else { 0 };
+        let c = app.set.xb;
+        for slot in [c.side1, c.side2] {
+            // (a monitor latched before the repeater started stays on: its card says MON)
+            app.out.push(RadioCmd::Monitor { slot, on: on || app.monitor & 1 << slot != 0 });
+        }
     }
 }
 
 /// # on the start page, remote keys' # or `xb start` (XB-20): refuse saying why (XB-2), or start; `by` is who, for
 /// the log. The start page must be up.
 pub(crate) fn try_start(app: &mut App, by: u8) -> Result<(), Buf<40>> {
-    let mut out = [(Check::Ok, Buf::new()); 4];
-    // The battery line is a warning only; its level doesn't matter here.
-    if let Some(i) = checks(app, 100, &mut out) {
-        // the reason alone: after "Can't start:" most were cut (the page says "Can't start yet")
-        app.show_toast(b"", out[i].1.as_bytes(), false);
-        return Err(out[i].1);
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    {
+        let _ = (app, by);
+        Err(Buf::from(b"not in this build"))
     }
-    app.radio.xb_on = true; // MODE-2: the reconciler starts it
-    app.radio.xb_by = by;
-    app.reconcile_mode();
-    Ok(())
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+    {
+        let mut out = [(Check::Ok, Buf::new()); 4];
+        // The battery line is a warning only; its level doesn't matter here.
+        if let Some(i) = checks(app, 100, &mut out) {
+            // the reason alone: after "Can't start:" most were cut (the page says "Can't start yet")
+            app.show_toast(b"", out[i].1.as_bytes(), false);
+            return Err(out[i].1);
+        }
+        // a beacon, a frame or a picture going out: not over it
+        if app.tx_busy() {
+            let why = Buf::from(b"not while transmitting");
+            app.show_toast(b"Repeater", why.as_bytes(), false);
+            return Err(why);
+        }
+        app.radio.xb_on = true; // MODE-2: the reconciler starts it
+        app.radio.xb_by = by;
+        app.reconcile_mode();
+        Ok(())
+    }
 }
 
 /// The repeater's start: the region and Extend TX for the Radio task's own checks on every pass (decision 93),
 /// then the start.
 pub(crate) fn send_start(app: &mut App) {
-    let region = txplan::Region::ALL.iter().position(|&r| r == app.set.tx_region()).unwrap_or(0) as u8;
-    let c = app.set.xb;
-    let tx = if let Some(side) = c.rx_only_side() {
-        super::transmit::tx_freq(app, [c.side1, c.side2][side as usize])
-    } else {
-        app.slot(c.side1).freq()
-    };
-    app.out.push(RadioCmd::TxPlan { tx, region, extend: app.set.extend_tx, confirmed: false });
-    app.out.push(RadioCmd::Crossband(Some(app.set.xb)));
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    {
+        let _ = app;
+    }
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+    {
+        let region = txplan::Region::ALL.iter().position(|&r| r == app.set.tx_region()).unwrap_or(0) as u8;
+        let tx = start_tx(app);
+        app.radio.xb_tx = tx;
+        app.out.push(RadioCmd::TxPlan { tx, region, extend: app.set.extend_tx, confirmed: false });
+        app.out.push(RadioCmd::Crossband(Some(app.set.xb)));
+    }
 }
 
 /// A side card's band beside its tag. Where the card hasn't its `room`: "Air" for "Airband", else "VHF" or "UHF" ("1.25 m",

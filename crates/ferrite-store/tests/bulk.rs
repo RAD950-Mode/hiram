@@ -784,6 +784,69 @@ fn a_cut_in_the_counts_write_loses_nothing() {
     }
 }
 
+/// CHAN-12, SAFE-1: a cut at any program or erase of a zone's delete (its channels go 64 to a rewrite) loses no channel
+/// and changes none but for its zone: each of the zone's is still in it or in none, the other zones' stay, every count is
+/// right after the next mount, and asked again the delete finishes. The last zone, whose record goes, and an earlier one.
+#[test]
+fn a_cut_in_a_zones_delete_loses_no_channel() {
+    let r = Radio::new(zoned());
+    r.send(what::CHANNEL, (0..300).map(|n| chan(n, if n % 3 == 0 { ZONES - 1 } else { n % 3 })).collect(), 1000);
+    done(&r.st);
+    settle(&r.st);
+    let base = r.chip();
+    let all = |s: &Store| (0..310).map(|n| s.get(n)).collect::<Vec<_>>();
+    for z in [ZONES - 1, 1] {
+        let last = z == ZONES - 1;
+        let run = |cut: Option<u64>| {
+            let s = FlashStore::mount(Timed::new(base.clone()), NoData);
+            s.set_deferred(true);
+            let was = all(&s);
+            let mut n = s.nor();
+            (n.marks, n.f.cut_at) = (Some(vec![n.f.ops]), cut);
+            drop(n);
+            assert!(s.request(Op::DeleteZone(z)));
+            done(&s);
+            let mut n = s.into_parts().0;
+            n.f.power_on();
+            (was, n.f, n.marks.unwrap())
+        };
+        let marks = run(None).2;
+        assert!(marks.len() > 40, "zone {z}: {} commands", marks.len());
+        let (mut part, mut whole) = (0, 0);
+        for w in marks.windows(2) {
+            for cut in [w[0] + 1, (w[0] + w[1]).div_ceil(2), w[1]] {
+                let (was, f, _) = run(Some(cut));
+                let s = FlashStore::mount(Timed::new(f), NoData);
+                s.set_deferred(true);
+                let mut left = 0;
+                for (a, b) in was.iter().zip(all(&s)) {
+                    let mut want = *a;
+                    if let (Some(w), Some(b)) = (&mut want, &b) {
+                        if w.zone == z && b.zone == NO_ZONE {
+                            w.zone = NO_ZONE;
+                        }
+                        left += (b.zone == z) as u16;
+                    }
+                    assert!(want == b, "zone {z}, cut at {cut}: {a:?} became {b:?}");
+                }
+                if left == 0 { whole += 1 } else { part += 1 }
+                assert!(left == 0 || s.zones() == ZONES, "zone {z} gone with {left} channels still in it, cut at {cut}");
+                assert!(s.zones() >= ZONES - last as u16);
+                settle(&s);
+                counts_agree(&s, "after the cut");
+                if s.zones() > z {
+                    assert!(s.request(Op::DeleteZone(z)));
+                    done(&s);
+                }
+                assert_eq!((s.zones(), s.count()), (ZONES - last as u16, 300), "zone {z}, cut at {cut}, deleted again");
+                assert!(all(&s).iter().flatten().all(|c| c.zone != z));
+            }
+        }
+        println!("zone {z}: {part} with channels left in it, {whole} without");
+        assert!(part > 10 && whole > 0);
+    }
+}
+
 /// The store alone until its counts are written.
 fn settle(s: &Store) {
     let ui = Radio::ui();

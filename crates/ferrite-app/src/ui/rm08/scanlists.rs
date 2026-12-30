@@ -101,16 +101,14 @@ pub(super) fn render(this: ScanLists, app: &mut App, lcd: &mut impl Panel, cx: &
             }
         }
         Page::Skips => {
-            let n = data.skips();
+            let n = crate::chanscan::skipped_count(app, cx.store);
             let mut l = Buf::<24>::new();
             let _ = uwrite!(l, "{} skipped", n);
             app.list_head(lcd, l.as_bytes(), b"this scan only");
             let rows = this.cur.rows(n, ROWS2, &ALL, |row, i| {
-                if let Some(f) = data.skip(i) {
+                if let Some((f, ch)) = crate::chanscan::skipped_at(app, i, cx.store) {
                     let mut t = Buf::<16>::new();
                     mhz_text(f, &mut t);
-                    // the channel on it, if one is stored
-                    let ch = (0..store.count()).filter_map(|k| store.by_number(k)).find(|c| c.rx == f);
                     let mut sub = Buf::<40>::new();
                     match ch {
                         Some(c) => {

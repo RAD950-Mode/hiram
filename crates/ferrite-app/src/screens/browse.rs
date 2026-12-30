@@ -86,6 +86,21 @@ impl Browse {
     pub fn new() -> Self {
         Browse { view: PICKER, zone: 0, cur: Cursor::default(), mode: Mode::List }
     }
+
+    /// Something is being done to the channel picked ([`super::held`]).
+    pub(crate) fn acting(&self) -> bool {
+        self.view != PICKER && self.mode != Mode::List
+    }
+
+    pub(crate) fn nearby(&self) -> bool {
+        self.view == V_NEARBY
+    }
+}
+
+/// [`super::held::Held::step`] on the list `b` shows: each row's channel by its number.
+pub(crate) fn held<S: ChannelStore, R>(b: Browse, app: &mut App, store: &S, step: impl FnOnce(u16, u16, &dyn Fn(u16) -> Option<u32>) -> R) -> R {
+    let v = view_of(store, &b, app);
+    step(b.cur.sel, v.n(), &|i| v.at(i).map(|c| c.num as u32))
 }
 
 /// A view: how many items, which show, and the channel at an index.
@@ -97,7 +112,7 @@ struct ViewOf<'a, S: ChannelStore> {
     hidden: bool,
     /// Nearby's rows (the App's, found when the fix or the records changed).
     near: NearList,
-    /// `near` holds every row of a band's view or the HF memories ([`count`]): a few among thousands of channels, so nothing
+    /// `near` holds every row of a [`Self::searched`] view ([`count`]): a few among thousands of channels, so nothing
     /// searches every record for the next row (CHAN-29.2). The indexes are then its rows', as Nearby's.
     few: bool,
 }
@@ -125,6 +140,11 @@ impl<S: ChannelStore> ViewOf<'_, S> {
             V_HF => Some((0, crate::chan::HF_TOP)),
             _ => None,
         }
+    }
+
+    /// A view that looks through every record for its rows: a band's, the HF memories, All without its hidden channels.
+    fn searched(&self) -> bool {
+        self.band().is_some() || self.view == V_ALL && !self.hidden
     }
 
     fn keep(&self, i: u16) -> bool {
@@ -197,7 +217,7 @@ fn view_of<'a, S: ChannelStore>(store: &'a S, b: &Browse, app: &mut App) -> View
     let hidden = app.set.show_hidden;
     let near = if b.view == V_NEARBY { app.near_list.fresh(store, hidden) } else { NearList::NONE };
     let mut v = ViewOf { store, view: b.view, zone: b.zone, hidden, near, few: false };
-    if v.band().is_some() && shown(app, &v) as usize <= NEAR_MAX {
+    if v.searched() && shown(app, &v) as usize <= NEAR_MAX {
         (v.near, v.few) = (app.near_list, true);
     }
     v
@@ -328,7 +348,9 @@ impl View for Browse {
             (Key::Menu, Short, Mode::Move) => {
                 let z = self.cur.top;
                 let Some(c) = ch else { return };
-                if z != c.zone && !store.zone_room(z, c.num) {
+                if z != NO_ZONE && !store.has_zone(z) {
+                    app.show_toast(b"Zone", b"deleted meanwhile", false);
+                } else if z != c.zone && !store.zone_room(z, c.num) {
                     app.toast_t(b"Zone full", txt!("256 channels at most")); // CHAN-35
                 } else if z != c.zone && store.data().request(Op::Move(c.num, z)) {
                     app.show_toast(c.name(), zone_name(store, z).as_bytes(), false);
@@ -462,7 +484,7 @@ fn shown<S: ChannelStore>(app: &mut App, v: &ViewOf<'_, S>) -> u16 {
         return n;
     }
     let key = count_key(v);
-    if app.view_count.0 != key || v.band().is_some() && app.near_list.key != key {
+    if app.view_count.0 != key || v.searched() && app.view_count.1 as usize <= NEAR_MAX && app.near_list.key != key {
         count(app, v);
     }
     app.view_count.1
@@ -490,12 +512,12 @@ fn count<S: ChannelStore>(app: &mut App, v: &ViewOf<'_, S>) -> Cursor {
         n += 1;
     }
     app.view_count = (key, n);
-    if v.band().is_some() {
+    if v.searched() {
         app.near_list = l;
     }
     let first = first.unwrap_or((0, 0));
     let ((row, i), (_, i0)) = (tuned.unwrap_or(first), first);
-    if n as usize <= NEAR_MAX && v.band().is_some() { Cursor { sel: row, top: 0 } } else { Cursor { sel: i, top: i0 } }
+    if n as usize <= NEAR_MAX && v.searched() { Cursor { sel: row, top: 0 } } else { Cursor { sel: i, top: i0 } }
 }
 
 /// The band views' channel counts (hidden ones too), in one pass over the records, kept until they change: the

@@ -179,7 +179,7 @@ impl App {
     /// DEC-4.3: whether this page is one shown in the last [`REPEAT_S`] (the same capcode, function and text);
     /// if not, it is noted in place of the oldest.
     fn page_repeat(&mut self, p: &Page) -> bool {
-        let (h, now) = (page_hash(p), (self.now / 1000) as u16);
+        let (h, now) = (page_hash(p), self.up_s() as u16);
         let (hs, ts) = &mut self.page_seen;
         if hs.iter().zip(ts.iter()).any(|(&x, &t)| x == h && now.wrapping_sub(t) <= REPEAT_S) {
             return true;

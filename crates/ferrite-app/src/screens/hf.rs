@@ -562,7 +562,7 @@ pub(crate) fn in_hf(app: &App) -> bool {
 
 /// MENU 0 3 3 (HF-1): HF mode starts, everything else pauses; refused while transmitting or repeating (HF-2).
 pub fn open(app: &mut App) -> Screen {
-    if app.radio.keyed.is_some() || app.radio.mode == Mode::Xb {
+    if app.tx_busy() || app.radio.mode == Mode::Xb {
         app.show_toast(b"HF mode", if app.radio.mode == Mode::Xb { by_radio!(b"stop the repeater first", rm08 = b"stop the repeater") } else { b"not while transmitting" }, false);
         return app.screen;
     }

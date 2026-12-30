@@ -1492,7 +1492,7 @@ fn about_names_the_licence() {
 }
 
 /// MENU-33, MENU-6.1 (decisions 256, 259): no row says only "setting comes next": Background job, Scan target and the
-/// Nearby sort are out of the menu, and the rows after them closed up (0 1 2 Resume, 0 1 6 Advanced, 0 2 4
+/// Nearby sort are out of the menu, and the rows after them closed up (0 1 2 Resume, 0 1 7 Advanced, 0 2 4
 /// Channel shows); the FM presets row went too (decision 258: 0 2 6 1 is the step).
 #[test]
 fn stub_rows_are_out_of_the_menu() {
@@ -1502,8 +1502,8 @@ fn stub_rows_are_out_of_the_menu() {
         assert!(!["Background job", "Scan target", "Nearby", "Presets"].contains(&e.name()), "{} is still a row", e.name());
     }
     assert_eq!(items(1, 0).at(1).name(), "Resume");
-    assert_eq!(items(1, 0).at(5).name(), "Advanced");
-    assert_eq!(items(1, 6).at(0).name(), "Pause time");
+    assert_eq!(items(1, 0).at(6).name(), "Advanced");
+    assert_eq!(items(1, 7).at(0).name(), "Pause time");
     assert_eq!(items(2, 0).at(3).name(), "Channel shows");
     assert_eq!(items(2, 6).at(0).name(), "Step");
     assert_eq!(crate::screens::nav::menu0(&[1, 4]), Some(Dest::RangePresets));
@@ -1729,7 +1729,7 @@ fn night_red_quick_list_shows_the_selection() {
     assert_eq!(other, ferrite_ui::gfx::BLACK, "the other rows: no ground");
 }
 
-/// WATCH-6: the watch-pause toast says the time 0 1 6 1 set (it always said 1 min); TX-20: the refusals' fixes
+/// WATCH-6: the watch-pause toast says the time 0 1 7 1 set (it always said 1 min); TX-20: the refusals' fixes
 /// name the right place: Status is MENU 0 0 (# is the quick help, decision 376), Extend TX is 0 8 8 4.
 #[test]
 fn pause_toast_and_refusal_fixes_say_the_truth() {
@@ -1767,11 +1767,11 @@ fn hash_on_a_range_scan_hit_skips_it_in_the_preset() {
     t.tap(Key::Side(2));
     t.wait(300);
     let a = t.app.active;
-    assert_eq!(t.app.range_scan, Some((a, 0)));
+    assert_eq!(t.app.range_scan.map(|r| (r.0, r.1)), Some((a, 0)));
     // the Radio task reports it scanning, stopped on 120.000; # on the Scan screen (the harness's own ticks would
     // report nothing scanning)
     t.app.scan_mask |= 1 << a;
-    t.app.scan_hit[a as usize] = 12_000_000;
+    t.app.scan_hit[a as usize].f = 12_000_000;
     let _ = t.cmds();
     crate::screens::scan::lasting_skip(&mut t.app, a, &t.s);
     let pr = t.s.data().preset(0).unwrap();
@@ -1780,7 +1780,7 @@ fn hash_on_a_range_scan_hit_skips_it_in_the_preset() {
     assert_eq!(t.s.data().preset_skip(0, 0), Some(11_900_000), "the others kept");
     let c = t.cmds();
     assert!(c.contains(&RadioCmd::ScanRangeSet { slot: a, what: RANGE_SKIP, f: 12_000_000 }), "{c:?}");
-    assert!(c.contains(&RadioCmd::ScanSkip { slot: a }), "and the scan goes on: {c:?}");
+    assert!(c.iter().any(|c| matches!(c, RadioCmd::ScanSkip { slot, .. } if *slot == a)), "and the scan goes on: {c:?}");
     assert!(t.app.toast_up(), "says so");
     t.app.stop_scan(a, &t.s);
     assert_eq!(t.app.range_scan, None, "a stopped scan's hits go to no preset");

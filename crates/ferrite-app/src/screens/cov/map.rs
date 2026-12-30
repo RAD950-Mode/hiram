@@ -321,7 +321,7 @@ fn the_question_at_its_edges() {
     t.app.set.scan_return_hit = true;
     t.live.slots[0].scanning = true;
     t.wait(100);
-    t.app.last_hit[0] = 14_700_000;
+    t.app.last_hit[0].f = 14_700_000;
     t.shows("A  Scanning");
     t.cmds();
     t.tap(Key::Menu);

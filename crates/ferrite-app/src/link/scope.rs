@@ -175,26 +175,34 @@ impl Session {
     /// `SCOPE` (LINK-84): read, stop or start; the head as it is after.
     #[inline(never)]
     pub(super) fn scope(&mut self, app: &mut App, live: &LiveAll, now: u32, p: &[u8], o: &mut Out) -> Status {
-        match *p {
-            [] => {}
-            [ls::STOP] => app.link_scope_end(self.by),
-            [ls::START, a, b, c, d, e, f, bars] => {
-                if live.tx.keyed {
-                    return o.invalid(txt!("transmitting: no scope while keyed"));
-                }
-                if let Err(why) = app.link_scope_start(self.by, u32::from_le_bytes([a, b, c, d]), u16::from_le_bytes([e, f]), bars) {
-                    return o.invalid(why);
-                }
-                if !self.scope.on {
-                    self.scope.at = now.wrapping_sub(1000); // the first sweep doesn't wait for the port's gap
-                }
-            }
-            _ => return Status::BadArg,
+        #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+        {
+            let _ = (app, live, now, p);
+            return o.invalid(txt!("not in this build"));
         }
-        let h = app.link_scope_head(self.by, live);
-        self.scope_told(&h, app, live);
-        o.put(&h.bytes());
-        Status::Ok
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+        {
+            match *p {
+                [] => {}
+                [ls::STOP] => app.link_scope_end(self.by),
+                [ls::START, a, b, c, d, e, f, bars] => {
+                    if live.tx.keyed {
+                        return o.invalid(txt!("transmitting: no scope while keyed"));
+                    }
+                    if let Err(why) = app.link_scope_start(self.by, u32::from_le_bytes([a, b, c, d]), u16::from_le_bytes([e, f]), bars) {
+                        return o.invalid(why);
+                    }
+                    if !self.scope.on {
+                        self.scope.at = now.wrapping_sub(1000); // the first sweep doesn't wait for the port's gap
+                    }
+                }
+                _ => return Status::BadArg,
+            }
+            let h = app.link_scope_head(self.by, live);
+            self.scope_told(&h, app, live);
+            o.put(&h.bytes());
+            Status::Ok
+        }
     }
 
     /// This head was sent. A sweep already in was with what came before it: the next one goes.
@@ -209,44 +217,52 @@ impl Session {
     /// sweep, thinned and paced for the port (LINK-84.3).
     #[inline(never)] // its frame buffer in its own frame, not in `events`
     pub(super) fn scope_event(&mut self, app: &App, live: &LiveAll, now: u32, out: &mut dyn Sink) {
-        let (max, gap) = ls::pace(self.by == crate::remote::BY_CABLE, self.fast);
-        let h = app.link_scope_head(self.by, live);
-        let on = h.flags & ls::YOURS != 0;
-        let mut p = [0u8; MAX_PAYLOAD];
-        p[0] = ev::SCOPE;
-        p[1..1 + ls::HEAD].copy_from_slice(&h.bytes());
-        let since = now.wrapping_sub(self.scope.at);
-        let changed = fnv(FNV0, &p[1..1 + ls::HEAD]) != self.scope.sig;
-        // the count back at 0: the Radio task began again (a new centre, step or bars): not a sweep yet
-        let whole = sweep(app, live).filter(|s| {
-            if s.1 == 0 && self.scope.seen != 255 {
-                self.scope.seen = 0;
-            }
-            on && s.2 == 0 && s.1 != self.scope.seen
-        });
-        if let Some((bars, sweeps, ..)) = whole.filter(|_| since >= gap && !changed) {
-            let per = ls::group(h.bars, max);
-            p[1 + ls::HEAD..ls::FIXED].copy_from_slice(&[sweeps, per, 0]);
-            // two events for 240 bars whole: both or neither, so a sweep never arrives in halves of two
-            if out.room() < 3 * MAX_WIRE && h.bars.div_ceil(per) as usize > ls::LEVELS {
-                return;
-            }
-            let mut first = 0;
-            loop {
-                p[ls::FIXED - 1] = first as u8;
-                let n = ls::levels(bars, per, first, &mut p[ls::FIXED..]);
-                if n == 0 {
-                    break;
+        #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+        {
+            let _ = (app, live, now, out);
+            return;
+        }
+        #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
+        {
+            let (max, gap) = ls::pace(self.by == crate::remote::BY_CABLE, self.fast);
+            let h = app.link_scope_head(self.by, live);
+            let on = h.flags & ls::YOURS != 0;
+            let mut p = [0u8; MAX_PAYLOAD];
+            p[0] = ev::SCOPE;
+            p[1..1 + ls::HEAD].copy_from_slice(&h.bytes());
+            let since = now.wrapping_sub(self.scope.at);
+            let changed = fnv(FNV0, &p[1..1 + ls::HEAD]) != self.scope.sig;
+            // the count back at 0: the Radio task began again (a new centre, step or bars): not a sweep yet
+            let whole = sweep(app, live).filter(|s| {
+                if s.1 == 0 && self.scope.seen != 255 {
+                    self.scope.seen = 0;
                 }
-                if !self.emit(&p[..ls::FIXED + n], out) {
-                    return; // no room: this sweep, or the next, at the next look
+                on && s.2 == 0 && s.1 != self.scope.seen
+            });
+            if let Some((bars, sweeps, ..)) = whole.filter(|_| since >= gap && !changed) {
+                let per = ls::group(h.bars, max);
+                p[1 + ls::HEAD..ls::FIXED].copy_from_slice(&[sweeps, per, 0]);
+                // two events for 240 bars whole: both or neither, so a sweep never arrives in halves of two
+                if out.room() < 3 * MAX_WIRE && h.bars.div_ceil(per) as usize > ls::LEVELS {
+                    return;
                 }
-                first += n;
+                let mut first = 0;
+                loop {
+                    p[ls::FIXED - 1] = first as u8;
+                    let n = ls::levels(bars, per, first, &mut p[ls::FIXED..]);
+                    if n == 0 {
+                        break;
+                    }
+                    if !self.emit(&p[..ls::FIXED + n], out) {
+                        return; // no room: this sweep, or the next, at the next look
+                    }
+                    first += n;
+                }
+                (self.scope.seen, self.scope.at) = (sweeps, now);
+            } else if changed && (since >= gap / 4 || !on) && self.emit(&p[..1 + ls::HEAD], out) {
+                self.scope_told(&h, app, live);
+                self.scope.at = now;
             }
-            (self.scope.seen, self.scope.at) = (sweeps, now);
-        } else if changed && (since >= gap / 4 || !on) && self.emit(&p[..1 + ls::HEAD], out) {
-            self.scope_told(&h, app, live);
-            self.scope.at = now;
         }
     }
 }

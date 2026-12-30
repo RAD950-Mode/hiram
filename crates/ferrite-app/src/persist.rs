@@ -197,8 +197,10 @@ macro_rules! settings_fields {
             permit_vol, rx_gate,
             // 0.9.17's (APRS-6.7's 0 4 8): new bytes go after it
             msg_card,
-            // 0.9.20's (BOOT-20.3's 0 7 3 4): new bytes go after it
+            // 0.9.20's (BOOT-20.3's 0 7 3 4)
             picture_time,
+            // 0.9.20's (SCAN-30's 0 1 6): new bytes go after it
+            dual_scan,
         } }
     };
 }
@@ -440,9 +442,10 @@ pub(crate) const BYTES_0915: usize = 2;
 #[cfg(test)]
 pub(crate) const BYTES_0917: usize = 1;
 
-/// 0.9.20's byte: 0 7 3 4's Picture time (BOOT-20.3), after 0.9.17's (counted in [`KEYS_DIM_AF_BYTES`] too).
+/// 0.9.20's bytes: 0 7 3 4's Picture time (BOOT-20.3), then 0 1 6's Dual scan (SCAN-30), the last (counted in
+/// [`KEYS_DIM_AF_BYTES`] too).
 #[cfg(test)]
-pub(crate) const BYTES_0920: usize = 1;
+pub(crate) const BYTES_0920: usize = 2;
 
 /// The format of [`App::save_state`]; a reader of a different one keeps the defaults. 2 (decision 333): a slot's
 /// zone is 2 bytes; version 1's one byte (255 no zone, 254 Local) still reads, so a settings record copied over
@@ -488,7 +491,7 @@ impl App {
         }
         // MODE-6.5: everything App::new queued for the Radio task goes again below; its copies would overflow the
         // queue at power-on and push out the settings that matter (the active slot, the watch set, the APRS slot).
-        self.out.q = ferrite_core::cmdq::CmdRing::new();
+        (self.out.q, self.out.lost) = (ferrite_core::cmdq::CmdRing::new(), false);
         self.active.load(r);
         self.active %= SLOTS as u8;
         self.watch.load(r);
@@ -991,7 +994,7 @@ mod tests {
         let mut b = App::new(leak(true), alert());
         b.restore_state(&mut SliceSource(&v.0), &store);
         assert_eq!(b.active, 2);
-        assert!(b.out.q.len() <= 25, "{} waiting: the queue (32) keeps room past the burst", b.out.q.len()); // 25: TONE-21.5's volume
+        assert!(b.out.q.len() <= 26, "{} waiting: the queue (32) keeps room past the burst", b.out.q.len()); // 26: SCAN-30's Dual scan
         assert_eq!(boot_cmds(&mut b)[0], Some(2), "MODE-6.5: the saved active slot reaches the Radio task");
     }
 

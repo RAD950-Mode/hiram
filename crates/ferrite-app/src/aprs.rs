@@ -854,6 +854,7 @@ impl App {
     /// it.
     pub(crate) fn c_follow(&mut self) {
         self.c_settled();
+        crate::screens::xb::held(self);
         if self.aprs_c() && self.off & 1 << APRS_SLOT != 0 {
             self.off &= !(1 << APRS_SLOT); // HOME-15.3: APRS taking C (or its holder changing) turns it on
             self.out.push(RadioCmd::SlotOff(self.off));
@@ -863,6 +864,7 @@ impl App {
             self.out.push(RadioCmd::Scan { slot: APRS_SLOT, on: false }); // C stops scanning to listen to APRS
         }
         self.send_slot(APRS_SLOT);
+        self.radio.refresh |= self.scan_mask; // SCAN-30.5: C free again, a dual scan can have both receivers
         self.out.push(RadioCmd::Watch(self.watch_mask()));
         self.send_aprs_slot();
     }

@@ -75,11 +75,9 @@ pub(crate) fn render_tx(app: &mut App, lcd: &mut impl Panel, st: &impl ChannelSt
         ferrite_ui::canvas::banded(lcd, 0, TOP, 240, w::HINT_Y - 4 - TOP, BG, |b| Sstv::draw_small(app, b, st, 0, height));
         app.dirty(R_HEAD, 0);
     }
-    let f = app.tuned_freq(app.active);
-    let mut pw = Buf::<16>::new();
-    app.item_text(Item::Power, false, &mut pw);
+    let (f, pw) = Sstv::sends_on(app);
     let mut side = Buf::<24>::new();
-    let _ = ufmt::uwrite!(side, "{} \u{b7} {}", ["A", "B", "C"][app.active as usize % 3], Bytes(pw.as_bytes()));
+    let _ = ufmt::uwrite!(side, "{} \u{b7} {}", ["A", "B", "C"][app.active as usize % 3], pw);
     let mut title = Buf::<40>::new();
     let _ = ufmt::uwrite!(title, "Sending {}", sstv::mode_name(t.vis));
     if app.dirty(R_INFO, Mix::new().h(&0x55u8).h(&title).h(&f).h(&side).get()) {
