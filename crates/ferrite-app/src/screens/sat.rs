@@ -381,10 +381,10 @@ impl View for SatScr {
         #[cfg(feature = "flavour-hiram")]
         if s.page() == COMP_TX {
             let tx = s.page & TX;
-            if tx != 0 {
-                return;
-            }
             if app.sat.comp.peers.locked == 0 {
+                if tx != 0 {
+                    return;
+                }
                 let n = app.sat.comp.peers.count();
                 match e.key {
                     Key::Up if app.sat.comp.peers.sel > 0 => app.sat.comp.peers.sel -= 1,
@@ -392,6 +392,7 @@ impl View for SatScr {
                     Key::Digit(d @ 1..=4) if (d as usize) <= n => app.sat.comp.peers.sel = d - 1,
                     Key::Menu if n > 0 => {
                         if app.sat.comp.peers.lock_selected().is_some() {
+                            app.sat.comp.xit_10hz = 0;
                             app.sat_comp_push_locked(true);
                         }
                     }
@@ -402,9 +403,26 @@ impl View for SatScr {
                     }
                     _ => {}
                 }
-            } else if e.key == Key::Exit {
-                app.sat.comp.peers.unlock();
-                app.sat.comp.tx_power_ovr = None;
+            } else {
+                // Independent FDX TX XIT trim (works live while keyed too: ±50 Hz fine, ±500 Hz coarse, 0 reset).
+                let dx: Option<i16> = match e.key {
+                    Key::Left => Some(-5),
+                    Key::Right => Some(5),
+                    Key::Down => Some(-50),
+                    Key::Up => Some(50),
+                    _ => None,
+                };
+                if let Some(step) = dx {
+                    app.sat.comp.xit_10hz = (app.sat.comp.xit_10hz + step).clamp(-500, 500);
+                    app.sat_comp_push_locked(true);
+                } else if e.key == Key::Digit(0) {
+                    app.sat.comp.xit_10hz = 0;
+                    app.sat_comp_push_locked(true);
+                } else if tx == 0 && e.key == Key::Exit {
+                    app.sat.comp.peers.unlock();
+                    app.sat.comp.tx_power_ovr = None;
+                    app.sat.comp.xit_10hz = 0;
+                }
             }
             return;
         }
@@ -613,7 +631,7 @@ impl View for SatScr {
     fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
         // the list, the options and the alarm picker: a row; the pages: the trim (as ◀▶)
         #[cfg(feature = "flavour-hiram")]
-        let list_like = self.page() == LIST || self.page() == COMP_TX || self.opt != 0 || self.picker != 0;
+        let list_like = self.page() == LIST || (self.page() == COMP_TX && app.sat.comp.peers.locked == 0) || self.opt != 0 || self.picker != 0;
         #[cfg(not(feature = "flavour-hiram"))]
         let list_like = self.page() == LIST || self.opt != 0 || self.picker != 0;
         let key = match (list_like, d > 0) {
@@ -746,9 +764,9 @@ impl View for SatScr {
             #[cfg(feature = "flavour-hiram")]
             {
                 if keyed {
-                    hints!("PTT" "Release", "2" "Power")
+                    hints!("PTT" "Release", LR "XIT", "0" "Reset")
                 } else if app.sat.comp.peers.locked != 0 {
-                    hints!("PTT" "Talk", "2" "Power", "BACK" "Peers")
+                    hints!("PTT" "Talk", LR "XIT", "BACK" "Peers")
                 } else {
                     hints!("OK" "Pair", UD "Peer", "BACK" "Back")
                 }
@@ -1087,7 +1105,8 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
     let Some(peer) = app.sat.comp.peers.locked_peer().copied() else { return };
     let elapsed_ms = app.now.wrapping_sub(peer.last_ms);
     let age_s = elapsed_ms / 1000;
-    let up = peer.pkt.extrapolated_up(elapsed_ms);
+    let up = app.sat_comp_up(&peer);
+    let xit = app.sat.comp.xit_10hz;
     let pwr = app.sat.comp.tx_power_ovr.unwrap_or(peer.pkt.power()).min(2);
     let mode_s: &[u8] = if peer.pkt.linear() {
         if peer.pkt.cw() { b"LINEAR CW" } else { b"POLAR SSB" }
@@ -1100,7 +1119,7 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
     if keyed {
         let secs = app.now.wrapping_sub(app.radio.t0) / 1000;
         let to = app.settings().tx_timeout_s().saturating_sub(secs);
-        if app.dirty(1, Mix::new().n(secs).n(up).n(pwr as u32).b(sn.as_bytes()).get()) {
+        if app.dirty(1, Mix::new().n(secs).n(up).n(xit as u16 as u32).n(pwr as u32).b(sn.as_bytes()).get()) {
             let bg = ferrite_ui::theme::ALERT_BG;
             ferrite_ui::canvas::banded(lcd, 0, 0, 240, 296, BG, |lcd| {
                 lcd.frame_r(2, 2, 236, 292, 4, RED);
@@ -1127,7 +1146,13 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
                 dn.set(b"RX radio: ");
                 dn.push(df.as_bytes());
                 lcd.text4(12, 160, dn.as_bytes(), &UI_12, GREEN, BG);
-                lcd.text4(12, 180, b"Listen to yourself on RX radio", &UI_12, SUB, BG);
+                let mut xb = Buf::<28>::new();
+                let mut xk = Buf::<12>::new();
+                khz(xit as i32, &mut xk);
+                xb.set(b"TX XIT: ");
+                xb.push(xk.as_bytes());
+                lcd.text4(12, 182, xb.as_bytes(), &UI_12B, if xit != 0 { AMBER } else { SUB }, BG);
+                lcd.text4(12, 202, b"Knob: XIT \xc2\xb150Hz \xc2\xb7 0: Reset", &UI_12, SUB, BG);
 
                 let mut tb = Buf::<28>::new();
                 tb.set(b"Timeout ");
@@ -1143,6 +1168,7 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
         3,
         Mix::new()
             .n(up)
+            .n(xit as u16 as u32)
             .n(peer.pkt.down_freq)
             .n(peer.pkt.trim as u16 as u32)
             .n(age_s)
@@ -1192,19 +1218,19 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
             let mut pline = Buf::<32>::new();
             let _ = uwrite!(pline, "TX Power: {} {}", POWER[pwr as usize], if app.sat.comp.tx_power_ovr.is_some() { "(local)" } else { "(sync)" });
             lcd.text4(10, 192, pline.as_bytes(), &UI_12, TEXT, BG);
-
             if peer.pkt.tone != 0 {
                 let mut tn = Buf::<12>::new();
                 tone(peer.pkt.tone, &mut tn);
-                let mut tline = Buf::<24>::new();
-                tline.set(b"Tone: ");
-                tline.push(tn.as_bytes());
-                tline.push(b" Hz");
-                lcd.text4(10, 214, tline.as_bytes(), &UI_12, SUB, BG);
-            } else {
-                lcd.text4(10, 214, b"Press PTT to transmit uplink", &UI_12, SUB, BG);
+                w::field(lcd, 166, 66, 176, 196, 192, tn.as_bytes(), &w::st(&UI_12, SUB, BG, Align::Right));
             }
-            lcd.text4(10, 236, b"Hold 2: TX power \xc2\xb7 BACK: Peers", &UI_12, DIM, BG);
+
+            let mut xline = Buf::<28>::new();
+            let mut xk = Buf::<12>::new();
+            khz(xit as i32, &mut xk);
+            xline.set(b"TX XIT: ");
+            xline.push(xk.as_bytes());
+            lcd.text4(10, 214, xline.as_bytes(), &UI_12, if xit != 0 { AMBER } else { SUB }, BG);
+            lcd.text4(10, 236, b"Knob: XIT \xc2\xb7 0: Reset \xc2\xb7 Hold 2: Pwr", &UI_12, DIM, BG);
         });
     }
 }

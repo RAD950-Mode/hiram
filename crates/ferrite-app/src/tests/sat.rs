@@ -1197,15 +1197,35 @@ fn companion_fsk_two_radio_fdx_sync_and_ptt() {
     tx.app.sat_comp_on_rx(words2, -52);
     assert_eq!(tx.app.sat.comp.peers.locked_peer().unwrap().pkt.trim, 30);
 
-    // Press PTT on TX companion -> keys synced uplink cleanly!
+    // Independent FDX TX XIT trim: Right (+50 Hz) and Up (+500 Hz) nudge TX uplink without moving RX!
+    let base_up = tx.app.sat.sent.1;
+    tx.cmds();
+    tx.tap(Key::Right); // +50 Hz (+5 in 10 Hz units)
+    tx.tap(Key::Up);    // +500 Hz (+50 in 10 Hz units) -> total +550 Hz
+    assert_eq!(tx.app.sat.comp.xit_10hz, 55);
+    assert_eq!(tx.app.sat.sent.1, base_up + 55);
+    assert!(tx.cmds().contains(&RadioCmd::SatUp(base_up + 55)));
+    tx.render(&mut fb);
+
+    // Press PTT on TX companion -> keys synced uplink + XIT cleanly!
     tx.app.radio.tx_built = true;
     tx.cmds();
     tx.app.key_down(Key::Ptt(ferrite_core::keys::PTT_A), tx.t, &store);
     assert_eq!(tx.app.radio.keyed, Some(crate::sat::SAT_SLOT), "screen={:?} toast={} locked={} up={}", tx.app.screen(), tx.app.toast.is_some(), tx.app.sat.comp.peers.locked, tx.app.sat.sent.1);
     let tx_cmds = tx.cmds();
-    assert!(tx_cmds.iter().any(|c| matches!(c, RadioCmd::TxPlan { .. })));
+    assert!(tx_cmds.iter().any(|c| matches!(c, RadioCmd::TxPlan { tx: f, .. } if *f == base_up + 55)));
     assert!(tx_cmds.iter().any(|c| matches!(c, RadioCmd::Transmit { slot, on: true } if *slot == crate::sat::SAT_SLOT)));
     tx.render(&mut fb);
+
+    // Live XIT adjustment WHILE KEYED (Left -50 Hz, then 0 resets to 0 Hz)!
+    tx.tap(Key::Left);
+    assert_eq!(tx.app.sat.comp.xit_10hz, 50);
+    assert!(tx.cmds().contains(&RadioCmd::SatUp(base_up + 50)));
+    tx.tap(Key::Digit(0));
+    assert_eq!(tx.app.sat.comp.xit_10hz, 0);
+    assert!(tx.cmds().contains(&RadioCmd::SatUp(base_up)));
+    tx.render(&mut fb);
+
     tx.app.key_up(Key::Ptt(ferrite_core::keys::PTT_A), tx.t, &store);
     assert_eq!(tx.app.radio.keyed, None);
 }

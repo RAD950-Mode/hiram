@@ -104,6 +104,8 @@ pub struct SatCompUi {
     pub peers: ferrite_core::sat::companion::PeerTable,
     /// Optional local TX power override (`None` = follow Master's power).
     pub tx_power_ovr: Option<u8>,
+    /// Independent TX-only XIT offset in 10 Hz units (e.g. +5 = +50 Hz, ±500 = ±5 kHz) on `FDX TX`.
+    pub xit_10hz: i16,
     /// Last second we pushed extrapolated `SatUp` to Radio in `FdxTx`.
     pub last_extrap_s: u32,
     /// HIRAM-SAT direct UART peer link state (primary wired link with automatic FSK failover).
@@ -179,6 +181,7 @@ impl SatCompUi {
             tx_words: None,
             peers: ferrite_core::sat::companion::PeerTable::new(),
             tx_power_ovr: None,
+            xit_10hz: 0,
             last_extrap_s: 0,
             #[cfg(feature = "hiram-sat-flight")]
             uart_rx_at: 0,
@@ -1348,12 +1351,23 @@ impl App {
         }
     }
 
+    /// Locked Master's Doppler-extrapolated uplink plus independent local `FDX TX` XIT offset.
+    #[cfg(feature = "flavour-hiram")]
+    pub(crate) fn sat_comp_up(&self, peer: &ferrite_core::sat::companion::Peer) -> Freq10 {
+        let elapsed = self.now.wrapping_sub(peer.last_ms);
+        let base = peer.pkt.extrapolated_up(elapsed);
+        if base == 0 {
+            0
+        } else {
+            (base as i64 + self.sat.comp.xit_10hz as i64).max(1) as Freq10
+        }
+    }
+
     /// Push the locked Master's Doppler-extrapolated uplink + mode/power to the Radio task (`FDX TX`).
     #[cfg(feature = "flavour-hiram")]
     pub(crate) fn sat_comp_push_locked(&mut self, force: bool) {
         let Some(peer) = self.sat.comp.peers.locked_peer().copied() else { return };
-        let elapsed = self.now.wrapping_sub(peer.last_ms);
-        let up = peer.pkt.extrapolated_up(elapsed);
+        let up = self.sat_comp_up(&peer);
         let pwr = self.sat.comp.tx_power_ovr.unwrap_or(peer.pkt.power()).min(2);
         let linear = peer.pkt.linear();
         let power_wire = pwr | if linear { ferrite_core::msg::SAT_POWER_LINEAR } else { 0 };
@@ -1418,7 +1432,7 @@ impl App {
         if self.qmenu.is_some() || self.remote_tx_refused() {
             return;
         }
-        let up = peer.pkt.extrapolated_up(self.now.wrapping_sub(peer.last_ms));
+        let up = self.sat_comp_up(&peer);
         let refusal = if self.radio.keyed.is_some() {
             Some(Refusal::InProgress)
         } else if !self.radio.tx_built {
