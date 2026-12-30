@@ -26,6 +26,10 @@ pub(super) struct SatRun {
     pub power: u8,
     /// True for `Kind::Linear` CW/SSB transponders (Dual-BK4829 Internal BFO RX + CW TX).
     pub linear: bool,
+    /// Linear satellite RX BK4829 IF filter (`0` = SSB `±2.0 kHz`, `1` = NAR `±1.7 kHz`, `2` = WID `±3.75 kHz`).
+    pub linear_bw: u8,
+    /// Linear satellite RX sideband (`false` = USB lower-skirt BFO, `true` = LSB upper-skirt BFO).
+    pub linear_lsb: bool,
     /// Base PLL frequency (`up - 50 Hz`) for glitch-free sub-Hz `REG_40` Doppler tracking while keyed.
     #[cfg(feature = "tx")]
     pub subhz_base: Freq10,
@@ -66,6 +70,8 @@ fn sat_run_default() -> SatRun {
         hd: false,
         power: 0,
         linear: false,
+        linear_bw: 0,
+        linear_lsb: false,
         #[cfg(feature = "tx")]
         subhz_base: 0,
         #[cfg(feature = "tx")]
@@ -156,26 +162,38 @@ impl Radio {
         if r.linear {
             if self.path.keyed().is_none() {
                 // Linear CW/SSB transponder RX via Dual-BK4829 Internal BFO:
-                // Target BFO is 700 Hz below `r.down` (`want_bfo = r.down - 70`) so CW lands at
-                // 700 Hz and USB voice fills 0..2.7 kHz cleanly.
-                // Sliding-window Doppler: keep the RX BK4829 parked inside a ±1 kHz window
-                // (`off_hz` in -2500..-500 Hz) and smoothly nudge only the BFO chip so 10 Hz
-                // Doppler ticks never re-lock the RX PLL (eliminates the 1 Hz thump).
-                let want_bfo = r.down.saturating_sub(70);
-                let default_rx = r.down.saturating_add(80);
+                // Tight BK4829 `REG_43` IF filter places the BFO on the lower skirt (USB) or upper
+                // skirt (LSB), giving real adjacent-channel and opposite-sideband rejection while
+                // keeping the RX BK4829 parked inside a sliding Doppler window (zero 1 Hz thump).
+                //   bw=0 (SSB): 0x1018 (±2.0 kHz, 6.25 kHz mode), center ±1500 Hz, window ±600 Hz
+                //   bw=1 (NAR): 0x0018 (±1.7 kHz, 6.25 kHz mode), center ±1400 Hz, window ±350 Hz
+                //   bw=2 (WID): 0x4008 (±3.75 kHz, 12.5 kHz mode), center ±1500 Hz, window ±1000 Hz
+                let (rf_filter, center_off, half_win): (u16, i64, i64) = match r.linear_bw {
+                    1 => (0x0018, 1400, 350),
+                    2 => (0x4008, 1500, 1000),
+                    _ => (0x1018, 1500, 600),
+                };
+                let (want_bfo, signed_center) = if r.linear_lsb {
+                    (r.down.saturating_add(70), center_off)
+                } else {
+                    (r.down.saturating_sub(70), -center_off)
+                };
+                let default_rx = (want_bfo as i64 - signed_center / 10).max(1) as Freq10;
+                let lo = signed_center - half_win;
+                let hi = signed_center + half_win;
                 let (rx_freq, off_hz) = if let Some(b) = self.bfo {
                     let slip_hz = (want_bfo as i64 - b.freq as i64) * 10;
-                    if Sel::rx(b.freq) == Sel::rx(default_rx) && (-2500..=-500).contains(&slip_hz) {
+                    if Sel::rx(b.freq) == Sel::rx(default_rx) && (lo..=hi).contains(&slip_hz) {
                         (b.freq, slip_hz as i16)
                     } else {
-                        (default_rx, -1500)
+                        (default_rx, signed_center as i16)
                     }
                 } else {
-                    (default_rx, -1500)
+                    (default_rx, signed_center as i16)
                 };
                 let reg36 = super::rad950::default_bfo_reg36(rx_freq);
-                if !self.bfo.is_some_and(|b| b.freq == rx_freq && b.off_hz == off_hz && b.reg36 == reg36) {
-                    let _ = self.bfo_on(rx_freq, off_hz, reg36, true).await;
+                if !self.bfo.is_some_and(|b| b.freq == rx_freq && b.off_hz == off_hz && b.reg36 == reg36 && b.rf_filter == rf_filter) {
+                    let _ = self.bfo_on_bw(rx_freq, off_hz, reg36, true, rf_filter).await;
                 }
             }
             return;
@@ -337,8 +355,14 @@ impl Radio {
         let Some(r) = self.sat.as_mut() else { return };
         let changed = r.tone != tone;
         let linear = (power & ferrite_core::msg::SAT_POWER_LINEAR) != 0;
-        let pwr = (power & !ferrite_core::msg::SAT_POWER_LINEAR).min(2);
-        (r.tone, r.hd, r.power, r.linear) = (tone, hd, pwr, linear);
+        let pwr = (power & 0x03).min(2);
+        let linear_bw = if linear {
+            ((power & ferrite_core::msg::SAT_LINEAR_BW_MASK) >> ferrite_core::msg::SAT_LINEAR_BW_SHIFT).min(2)
+        } else {
+            0
+        };
+        let linear_lsb = linear && (power & ferrite_core::msg::SAT_LINEAR_LSB) != 0;
+        (r.tone, r.hd, r.power, r.linear, r.linear_bw, r.linear_lsb) = (tone, hd, pwr, linear, linear_bw, linear_lsb);
         #[cfg(feature = "tx")]
         if let (Some(n), true) = (self.tx.chip, changed && !linear && self.tx.slot == SAT_SLOT && self.path.keyed().is_some()) {
             self.chip(n).ctcss_tx(tone);

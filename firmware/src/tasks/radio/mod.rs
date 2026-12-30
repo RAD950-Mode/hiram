@@ -466,6 +466,7 @@ struct BfoRun {
     freq: Freq10,
     off_hz: i16,
     reg36: u16,
+    rf_filter: u16,
     rssi_base: i16,
 }
 

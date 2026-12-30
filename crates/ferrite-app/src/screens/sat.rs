@@ -532,6 +532,32 @@ impl View for SatScr {
                 }
             }
             #[cfg(feature = "flavour-hiram")]
+            Key::Digit(7) if tx == 0 && linear => {
+                app.sat.linear_bw = (app.sat.linear_bw + 1) % 3;
+                let (h, sub): (&[u8], &[u8]) = match app.sat.linear_bw {
+                    0 => (b"IF Filter: SSB", b"2.0 kHz tight"),
+                    1 => (b"IF Filter: NAR", b"1.7 kHz sharp"),
+                    _ => (b"IF Filter: WID", b"3.8 kHz wide"),
+                };
+                app.show_toast(h, sub, false);
+                if let Some(now) = app.sat_now() {
+                    app.sat_retune(now, true);
+                }
+            }
+            #[cfg(feature = "flavour-hiram")]
+            Key::Digit(8) if tx == 0 && linear => {
+                app.sat.linear_lsb = !app.sat.linear_lsb;
+                let (h, sub): (&[u8], &[u8]) = if app.sat.linear_lsb {
+                    (b"Sideband: LSB", b"BFO upper skirt")
+                } else {
+                    (b"Sideband: USB", b"BFO lower skirt")
+                };
+                app.show_toast(h, sub, false);
+                if let Some(now) = app.sat_now() {
+                    app.sat_retune(now, true);
+                }
+            }
+            #[cfg(feature = "flavour-hiram")]
             Key::Digit(9) if tx == 0 && app.sat.comp.role == ferrite_core::sat::companion::CompanionRole::FdxRx => {
                 app.sat_comp_queue_burst();
                 app.show_toast(b"FDX Sync", b"Sent to TX radio", false);

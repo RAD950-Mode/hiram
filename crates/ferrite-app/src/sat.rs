@@ -72,6 +72,12 @@ pub struct SatUi {
     /// Flea-power FSK two-radio companion FDX state (Hiram flavour).
     #[cfg(feature = "flavour-hiram")]
     pub comp: SatCompUi,
+    /// Linear satellite RX IF filter width (`0` = SSB `±2.0 kHz`, `1` = NAR `±1.7 kHz`, `2` = WID `±3.75 kHz`).
+    #[cfg(feature = "flavour-hiram")]
+    pub linear_bw: u8,
+    /// Linear satellite RX sideband (`false` = USB lower-skirt BFO, `true` = LSB upper-skirt BFO).
+    #[cfg(feature = "flavour-hiram")]
+    pub linear_lsb: bool,
 }
 
 /// Topside HF Iris (f0F2) 8-band sweep frequencies in kHz (80m through 10m).
@@ -241,6 +247,10 @@ impl SatUi {
             dec: None,
             #[cfg(feature = "flavour-hiram")]
             comp: SatCompUi::new(),
+            #[cfg(feature = "flavour-hiram")]
+            linear_bw: 0,
+            #[cfg(feature = "flavour-hiram")]
+            linear_lsb: false,
         }
     }
 }
@@ -504,7 +514,14 @@ impl App {
         #[cfg(not(feature = "flavour-hiram"))]
         let linear = false;
         #[cfg(feature = "flavour-hiram")]
-        let power_wire = pr.power | if linear { ferrite_core::msg::SAT_POWER_LINEAR } else { 0 };
+        let power_wire = if linear {
+            (pr.power & 0x03)
+                | ferrite_core::msg::SAT_POWER_LINEAR
+                | (self.sat.linear_bw.min(2) << ferrite_core::msg::SAT_LINEAR_BW_SHIFT)
+                | if self.sat.linear_lsb { ferrite_core::msg::SAT_LINEAR_LSB } else { 0 }
+        } else {
+            pr.power
+        };
         #[cfg(not(feature = "flavour-hiram"))]
         let power_wire = pr.power;
         let step = if linear { 1 } else { DOWN_STEP }; // 10 Hz continuous Doppler for Linear BFO; 1 kHz for FM

@@ -674,6 +674,20 @@ impl Radio {
     /// while running the other chip as an internal VCO/PA-leakage BFO (`DAC2 = 0 V`, zero TX selects).
     /// Supports sub-ms in-band retuning when already active on the same RF path & `reg36`.
     pub(super) async fn bfo_on(&mut self, freq: Freq10, off_hz: i16, reg36: u16, spk_on: bool) -> Result<(BfoRun, i16), &'static str> {
+        self.bfo_on_bw(freq, off_hz, reg36, spk_on, 0x4008).await
+    }
+
+    /// Dual-BK4829 Internal BFO with selectable BK4829 `REG_43` hardware IF filter (`rf_filter`).
+    /// Tight filters (`0x1018` ±2.0 kHz SSB, `0x0018` ±1.7 kHz Narrow) give real opposite-sideband
+    /// & adjacent-channel rejection when the BFO sits on the filter skirt.
+    pub(super) async fn bfo_on_bw(
+        &mut self,
+        freq: Freq10,
+        off_hz: i16,
+        reg36: u16,
+        spk_on: bool,
+        rf_filter: u16,
+    ) -> Result<(BfoRun, i16), &'static str> {
         use core::sync::atomic::Ordering::Relaxed;
         self.lab_stop_sync();
         if self.chips != 0b11 {
@@ -695,8 +709,11 @@ impl Radio {
             if Sel::rx(prev.freq) == rx_sel && prev.reg36 == reg36 && reg36 != 0 {
                 let (g2, dac) = if self.hf_spk_muted || !spk_on { (48, 14) } else { (63, 15) };
                 let prev_bfo_freq = (prev.freq as i64 + (prev.off_hz as i64) / 10).max(1) as Freq10;
+                if prev.rf_filter != rf_filter {
+                    self.chip(rx_chip).write(bk4829::reg::RF_FILTER, rf_filter);
+                }
                 if prev.freq != freq {
-                    let mut bk = self.chip(rx_chip);
+                    let bk = self.chip(rx_chip);
                     bk.set_freq(rx_word * 10);
                     bk.af_gain(g2, dac);
                     bk.rx_on();
@@ -704,7 +721,7 @@ impl Radio {
                     self.chip(rx_chip).af_gain(g2, dac);
                 }
                 if prev_bfo_freq != bfo_freq {
-                    let mut bk = self.chip(bfo_chip);
+                    let bk = self.chip(bfo_chip);
                     bk.set_freq(bfo_word * 10);
                     // Only re-trigger VCO calibration (`tx_on`) on large (>5 kHz) jumps; small
                     // Doppler/VFO nudges track smoothly via REG_38/39 with zero audible thump.
@@ -714,7 +731,7 @@ impl Radio {
                 }
                 speaker(spk_on && !self.muted && !self.hf_spk_muted);
                 let rssi_on = self.chip(rx_chip).rssi_dbm();
-                let run = BfoRun { rx_chip, bfo_chip, freq, off_hz, reg36, rssi_base: prev.rssi_base };
+                let run = BfoRun { rx_chip, bfo_chip, freq, off_hz, reg36, rf_filter, rssi_base: prev.rssi_base };
                 self.bfo = Some(run);
                 crate::chan::BFO_STAT1.store((prev.rssi_base as u16 as u32) | ((rssi_on as u16 as u32) << 16), Relaxed);
                 return Ok((run, rssi_on));
@@ -745,6 +762,12 @@ impl Radio {
             voice_off: 0,
         };
         radio_chip::tune_rest(&mut self.chip(rx_chip), &rx_setup);
+        // Apply requested tight BK4829 IF filter (`REG_43`) and enable 300 Hz HPF + 3 kHz LPF
+        // (`REG_2B`) to eliminate sub-300 Hz BFO hum/rumble and tighten adjacent-channel selectivity.
+        if rf_filter != 0x4008 {
+            self.chip(rx_chip).write(bk4829::reg::RF_FILTER, rf_filter);
+        }
+        self.chip(rx_chip).rx_filters(true, true, false);
         // Disable BK4829 hardware Receive Noise Gate (`REG_28<8>`) and AFC (`REG_73<4>`) so weak
         // SSB/CW & linear-satellite signals (e.g. RS-44) and band noise floor are never blanked
         // or frequency-pulled by the FM/AM voice gate.
@@ -784,7 +807,7 @@ impl Radio {
         Timer::after_millis(30).await;
         let rssi_on = self.chip(rx_chip).rssi_dbm();
 
-        let run = BfoRun { rx_chip, bfo_chip, freq, off_hz, reg36, rssi_base };
+        let run = BfoRun { rx_chip, bfo_chip, freq, off_hz, reg36, rf_filter, rssi_base };
         self.bfo = Some(run);
         crate::chan::BFO_STAT0.store(1 | ((rx_chip as u32) << 8) | ((bfo_chip as u32) << 16), Relaxed);
         crate::chan::BFO_STAT1.store((rssi_base as u16 as u32) | ((rssi_on as u16 as u32) << 16), Relaxed);

@@ -315,6 +315,15 @@ pub const SAT_IDLE: Freq10 = 1;
 /// High bit on [`RadioCmd::SatTone::power`]: select Dual-BK4829 Internal BFO RX + CW TX for `Kind::Linear`.
 #[cfg(feature = "flavour-hiram")]
 pub const SAT_POWER_LINEAR: u8 = 0x80;
+/// Bits 3:2 on [`RadioCmd::SatTone::power`] when `SAT_POWER_LINEAR` is set: BK4829 IF filter width
+/// (`0` = SSB `±2.0 kHz`, `1` = Narrow/CW `±1.7 kHz`, `2` = Wide `±3.75 kHz`).
+#[cfg(feature = "flavour-hiram")]
+pub const SAT_LINEAR_BW_SHIFT: u8 = 2;
+#[cfg(feature = "flavour-hiram")]
+pub const SAT_LINEAR_BW_MASK: u8 = 0x0C;
+/// Bit 4 on [`RadioCmd::SatTone::power`] when `SAT_POWER_LINEAR` is set: LSB sideband (BFO on upper skirt).
+#[cfg(feature = "flavour-hiram")]
+pub const SAT_LINEAR_LSB: u8 = 0x10;
 
 /// The crossband repeater's settings (manual chapter 19): small enough to ride in a [`RadioCmd`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
