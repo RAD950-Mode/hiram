@@ -3043,6 +3043,18 @@ class RadioBackend:
         state["call"] = call
         state["grid"] = grid
         state["mode"] = mode_label
+        if screen_id == "HiramHub":
+            if '"SIDE2" "Lab"' in ui_txt:
+                self.detected_flavour = "lab"
+            elif '"#" "APRS"' in ui_txt:
+                self.detected_flavour = "standard"
+        elif screen_id in ("rfi", "HiramLab"):
+            self.detected_flavour = "lab"
+        elif screen_id in APRS_SCREEN_IDS:
+            self.detected_flavour = "standard"
+        elif screen_id == "HiramSat":
+            self.detected_flavour = "sat"
+        state["flavour"] = getattr(self, "detected_flavour", "")
         state["screen_id"] = screen_id
         state["screen_title"] = screen_title
         state["freq_hz"] = freq_hz
@@ -3338,12 +3350,30 @@ class RadioBackend:
                 at_hub = True
             if not at_hub:
                 return {"type": "ack", "ok": False, "cmd": cmd, "error": "Could not reach Hiram Hub on radio."}
+            hub_txt = self.radio.ui_text()
+            if '"SIDE2" "Lab"' in hub_txt:
+                self.detected_flavour = "lab"
+            elif '"#" "APRS"' in hub_txt:
+                self.detected_flavour = "standard"
+            if mode in ("rfi", "lab") and getattr(self, "detected_flavour", "") == "standard":
+                lbl = "RFI Hunter" if mode == "rfi" else "Hiram Lab"
+                return {
+                    "type": "ack", "ok": False, "cmd": cmd,
+                    "needs_flavour": "lab", "flavour": "standard",
+                    "error": f"{lbl} requires the Hiram Lab firmware build (Standard Hiram includes APRS instead). Flash Hiram Lab at /install/?flavour=lab.",
+                }
+            if mode == "aprs" and getattr(self, "detected_flavour", "") == "lab":
+                return {
+                    "type": "ack", "ok": False, "cmd": cmd,
+                    "needs_flavour": "standard", "flavour": "lab",
+                    "error": "APRS requires the Standard Hiram firmware build (Hiram Lab swaps APRS for RFI Hunter & Hiram Lab). Flash Standard Hiram at /install/?flavour=standard.",
+                }
             if mode != "hub":
                 key = HUB_KEYS.get(mode)
                 if not key:
                     return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Unknown Hiram mode: {mode}"}
                 self.radio.press(key)
-            return {"type": "ack", "ok": True, "cmd": cmd, "message": f"Opened {mode.upper()} on radio"}
+            return {"type": "ack", "ok": True, "cmd": cmd, "flavour": getattr(self, "detected_flavour", ""), "message": f"Opened {mode.upper()} on radio"}
 
         if cmd in ("key", "tx_key"):
             if cmd == "tx_key" and not self.allow_tx and not self.flea_only:

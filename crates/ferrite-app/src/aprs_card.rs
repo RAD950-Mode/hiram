@@ -173,6 +173,13 @@ impl App {
     /// As [`App::aprs_card`]; with `large` false the large card's own parts (the station rows, the unread messages,
     /// the beacon's fate) are left empty: the small card is drawn every frame, and those read the store (PWR-26.13).
     pub fn aprs_card_as(&self, data: &dyn Data, large: bool) -> Option<AprsCard> {
+        #[cfg(all(target_os = "none", feature = "hiram-exp"))]
+        {
+            let _ = (data, large);
+            return None;
+        }
+        #[cfg(not(all(target_os = "none", feature = "hiram-exp")))]
+        {
         let holder = self.aprs_holder()?;
         let st = data.beacon();
         let fix = data.fix();
@@ -339,6 +346,7 @@ impl App {
             nofix,
             fix_note,
         })
+        }
     }
 
     /// DEC-20.1: the pager card's line: the newest page's capcode and age, and on the large card its text. The small
