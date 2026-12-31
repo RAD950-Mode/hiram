@@ -707,7 +707,10 @@ impl Radio {
         // Fast in-band VFO retune (< 1 ms): both chips already awake on the same path & REG_36.
         if let Some(prev) = self.bfo {
             if Sel::rx(prev.freq) == rx_sel && prev.reg36 == reg36 && reg36 != 0 {
-                let (g2, dac) = if self.hf_spk_muted || !spk_on { (48, 14) } else { (54, 15) };
+                // BK4829 AF pin DC bias sits below mid-rail (~1.12 V, ~1400 ADC counts above GND);
+                // af_gain(42, 14) (-2.5 dB vs stock FM 43/15, -8.0 dB vs old 54/15) keeps 100%-depth
+                // BFO AM beats (|S_sig| == |S_BFO|) cleanly clear of both PA2 GND and +32752 rails.
+                let (g2, dac) = (42, 14);
                 let prev_bfo_freq = (prev.freq as i64 + (prev.off_hz as i64) / 10).max(1) as Freq10;
                 if prev.rf_filter != rf_filter {
                     self.chip(rx_chip).write(bk4829::reg::RF_FILTER, rf_filter);
@@ -774,14 +777,11 @@ impl Radio {
         // or frequency-pulled by the FM/AM voice gate.
         radio_chip::rx_data(&mut self.chip(rx_chip), (true, true));
         self.data_rx[rx_chip as usize] = Some((true, true));
-        // Weak SSB/CW signals sit 15-30 dB below the local BFO carrier under BK4829 AM AGC;
-        // run clean BK4829 AF gain `(54, 15)` on speaker (+5.5 dB over stock FM 43/15 without
-        // clipping the AF/ADC rail) and `(48, 14)` when muted for USB 12-bit PCM headroom.
-        if self.hf_spk_muted || !spk_on {
-            self.chip(rx_chip).af_gain(48, 14);
-        } else {
-            self.chip(rx_chip).af_gain(54, 15);
-        }
+        // BK4829 AF pin DC bias sits below mid-rail (~1.12 V, ~1400 ADC counts above GND);
+        // af_gain(42, 14) (-2.5 dB vs stock FM 43/15) preserves >6 dB headroom below both the
+        // PA2 bottom rail (`AUDIO_CLIPS`) and 12-bit PCM positive rail (+32752) even at 100% AM
+        // modulation depth when an incoming SSB/CW signal equals the local BFO level.
+        self.chip(rx_chip).af_gain(42, 14);
         self.chip(rx_chip).af_out(AfOut::Normal);
         speaker(spk_on && !self.muted && !self.hf_spk_muted);
         Timer::after_millis(30).await;
