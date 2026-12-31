@@ -124,7 +124,7 @@ impl Radio {
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::SsbVoiceSetup { on } => self.ssb_voice_setup(on).await,
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
-            RadioCmd::Bfo { freq, on } => self.bfo_cmd(freq, on).await,
+            RadioCmd::Bfo(ticket) => self.bfo_cmd(ticket).await,
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::SubHzTx { .. } | RadioCmd::SubHzStart { .. } | RadioCmd::SubHzStop(_) => {
                 use ferrite_app::link::subhz::{Operation, Request, STATUS};
@@ -182,7 +182,7 @@ impl Radio {
             #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
             RadioCmd::DigitalTx(_)
             | RadioCmd::HfSelfCal { .. }
-            | RadioCmd::Bfo { .. }
+            | RadioCmd::Bfo(_)
             | RadioCmd::SubHzTx { .. }
             | RadioCmd::SubHzStart { .. }
             | RadioCmd::SubHzStop(_)

@@ -614,12 +614,20 @@ impl Radio {
         speaker(r.spk_monitor && r.rx_ready && !self.muted);
     }
 
-    /// Link `PHASED_IQ` subcmd 6 (`RadioCmd::Bfo`): unpack `BFO_PARAMS` and configure Dual-BK4829 internal BFO.
-    pub(super) async fn bfo_cmd(&mut self, freq: Freq10, on: bool) {
-        let p = crate::chan::BFO_PARAMS.load(core::sync::atomic::Ordering::Relaxed);
-        let off_hz = (p & 0xFFFF) as u16 as i16;
-        let reg36 = (p >> 16) as u16;
-        let _ = self.bfo_apply(if on { Some((freq, off_hz, reg36)) } else { None }).await;
+    pub(super) async fn bfo_cmd(&mut self, ticket: core::num::NonZeroU16) {
+        use ferrite_core::bfo::{Request, STATUS};
+        let req = crate::chan::BFO_REQUEST.lock(|slot| Request::take(slot, ticket));
+        if !STATUS.pending(ticket) {
+            return; // Superseded by a stop.
+        }
+        if let Some(req) = req {
+            let set = req.set.map(|s| (s.freq, s.off_hz, s.reg36));
+            if self.bfo_apply(set).await.is_ok() {
+                STATUS.applied(ticket);
+                return;
+            }
+        }
+        STATUS.refuse(ticket);
     }
 
     /// Standalone Dual-BK4829 internal-BFO entry point (for `PHASED_IQ` subcmd 6 and bench `bfo` command).

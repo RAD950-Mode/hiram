@@ -175,9 +175,6 @@ pub struct Session {
     /// Dynamic Bluetooth 115200-baud TX pacer override for low-CI hosts (`PHASED_IQ` subcmd 5, RAM only).
     #[cfg(feature = "flavour-hiram")]
     bt_pace: Option<ferrite_core::link::BtPace>,
-    /// Dual-BK4829 internal-BFO request (`PHASED_IQ` subcmd 6): `(freq_hz, off_hz, reg36, on)`.
-    #[cfg(feature = "flavour-hiram")]
-    bfo_req: Option<(u32, i16, u16, bool)>,
     /// Sub-Hz CDCSS+`REG_40` carrier / phase-shifter request (`PHASED_IQ` subcmd 8).
     #[cfg(feature = "flavour-hiram")]
     subhz_req: Option<subhz::Request>,
@@ -291,8 +288,6 @@ impl Session {
             phased: None,
             #[cfg(feature = "flavour-hiram")]
             bt_pace: None,
-            #[cfg(feature = "flavour-hiram")]
-            bfo_req: None,
             #[cfg(feature = "flavour-hiram")]
             subhz_req: None,
             #[cfg(feature = "flavour-hiram")]
@@ -445,12 +440,6 @@ impl Session {
     #[cfg(feature = "flavour-hiram")]
     pub fn take_bt_pace(&mut self) -> Option<ferrite_core::link::BtPace> {
         self.bt_pace.take()
-    }
-
-    /// `PHASED_IQ` subcmd 6 (`BFO_SET`) request, once.
-    #[cfg(feature = "flavour-hiram")]
-    pub fn take_bfo(&mut self) -> Option<(u32, i16, u16, bool)> {
-        self.bfo_req.take()
     }
 
     /// `PHASED_IQ` subcmd 8 (`SUBHZ_TX`) request, once.
@@ -1408,15 +1397,19 @@ impl Session {
                     Status::BadArg
                 }
             }
-            [6, 0] => {
-                self.bfo_req = Some((0, 0, 0, false));
+            [6, 1] => {
+                o.put(&ferrite_core::bfo::STATUS.snapshot()[..3]);
                 Status::Ok
             }
-            [6, f0, f1, f2, f3, o0, o1, r0, r1] => {
-                let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
-                let off_hz = i16::from_le_bytes([*o0, *o1]);
-                let reg36 = u16::from_le_bytes([*r0, *r1]);
-                self.bfo_req = Some((freq_hz, off_hz, reg36, true));
+            [6, ..] => {
+                let (req, tracked) = match ferrite_core::bfo::Request::admit(p, &ferrite_core::bfo::STATUS) {
+                    Ok(request) => request,
+                    Err(error) => return error,
+                };
+                app.phased.bfo_pending = Some(req);
+                if tracked {
+                    o.put(&req.ticket.get().to_le_bytes());
+                }
                 Status::Ok
             }
             [7] => {

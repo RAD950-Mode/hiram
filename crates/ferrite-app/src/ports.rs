@@ -543,12 +543,6 @@ impl Ports {
         self.links[1].take_bt_pace().or_else(|| self.links[0].take_bt_pace())
     }
 
-    /// Pending Dual-BK4829 internal-BFO request (`PHASED_IQ` subcmd 6).
-    #[cfg(feature = "flavour-hiram")]
-    pub fn take_bfo(&mut self) -> Option<(u32, i16, u16, bool)> {
-        self.links[1].take_bfo().or_else(|| self.links[0].take_bfo())
-    }
-
     /// Pending Sub-Hz CDCSS+`REG_40` carrier / phase-shifter request (`PHASED_IQ` subcmd 8).
     #[cfg(feature = "flavour-hiram")]
     pub fn take_subhz_tx(&mut self) -> Option<crate::link::subhz::Request> {

@@ -232,10 +232,9 @@ pub enum RadioCmd {
     /// Hiram Lab v1 dual-BK4829 internal RF instrument command (`0` = stop, non-zero = run staged `chan::LAB_REQ`).
     #[cfg(feature = "flavour-hiram")]
     HiramLab(u8),
-    /// Dual-BK4829 internal-BFO receive (`PHASED_IQ` subcmd 6): tune band's RX chip in AM while running the other
-    /// BK4829 as an internal VCO/PA-leakage BFO (`DAC2 = 0 V`, zero TX path selects); params in `chan::BFO_PARAMS`.
+    /// Ticket for a complete internal-BFO request, including offset and register settings.
     #[cfg(feature = "flavour-hiram")]
-    Bfo { freq: Freq10, on: bool },
+    Bfo(core::num::NonZeroU16),
     /// Sub-Hz CDCSS+`REG_40` continuous carrier / electronic phase shifter (`PHASED_IQ` subcmd 8):
     /// `freq == 0` stops; otherwise `gain_flea` carries `gain` in bits `0..=6` and `flea_only` in bit 7.
     /// Supports ~30 us glitch-free live `REG_40`/`REG_51`/`PA` updates when already keyed on `freq`.

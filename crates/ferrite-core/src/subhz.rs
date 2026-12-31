@@ -36,10 +36,11 @@ enum Outcome {
     Refused = 3,
 }
 
-pub static STATUS: Progress = Progress(AtomicU32::new(0));
+pub static STATUS: Progress = Progress::IDLE;
 pub struct Progress(AtomicU32);
 
 impl Progress {
+    pub(crate) const IDLE: Self = Self(AtomicU32::new(0));
     pub fn snapshot(&self) -> [u8; 4] {
         self.0.load(Ordering::Acquire).to_le_bytes()
     }
@@ -47,15 +48,19 @@ impl Progress {
     // Both ports are processed on the single UI task. Radio can update activity
     // between the load and CAS. Never replace a newer activity with a stale one.
     pub fn admit(&self, op: Operation) -> Result<Request, Status> {
+        self.reserve(op == Operation::Stop).map(|ticket| Request { ticket, op })
+    }
+
+    pub(crate) fn reserve(&self, stop: bool) -> Result<NonZeroU16, Status> {
         let mut old = self.0.load(Ordering::Acquire);
         loop {
-            if old.to_le_bytes()[2] == Outcome::Pending as u8 && op != Operation::Stop {
+            if old.to_le_bytes()[2] == Outcome::Pending as u8 && !stop {
                 return Err(Status::Busy);
             }
             let ticket = NonZeroU16::new((old as u16).wrapping_add(1)).unwrap_or(NonZeroU16::MIN);
             let next = (old & 0xff00_0000) | ((Outcome::Pending as u32) << 16) | u32::from(ticket.get());
             match self.0.compare_exchange_weak(old, next, Ordering::AcqRel, Ordering::Acquire) {
-                Ok(_) => return Ok(Request { ticket, op }),
+                Ok(_) => return Ok(ticket),
                 Err(actual) => old = actual,
             }
         }

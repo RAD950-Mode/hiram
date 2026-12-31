@@ -266,8 +266,9 @@ pub fn aux_dig_cancelled(gen: u32) -> bool {
             .wrapping_sub(gen)
             < 0x8000_0000
 }
-/// Dual-BK4829 internal-BFO packed params (`off_hz: i16` in low 16 bits, `reg36: u16` in high 16 bits).
-pub static BFO_PARAMS: AtomicU32 = AtomicU32::new(0);
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+pub static BFO_REQUEST: embassy_sync::blocking_mutex::Mutex<M, core::cell::Cell<Option<ferrite_core::bfo::Request>>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::Cell::new(None));
 /// Active `PHASED_IQ` DDC center frequency in Hz (used by `Radio::hf` to place the VHF/UHF BFO at `f_dial`).
 pub static BFO_CENTER_HZ: AtomicU16 = AtomicU16::new(1500);
 /// Dual-BK4829 internal-BFO status word 0: `active | (rx_chip << 8) | (bfo_chip << 16)`.

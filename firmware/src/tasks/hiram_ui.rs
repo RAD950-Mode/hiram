@@ -37,10 +37,18 @@ pub(super) fn step_phased_iq(
     if let Some(pace) = ports.take_bt_pace() {
         crate::chan::BT_PACE_FAST.store(pace.pack(), Relaxed);
     }
-    if let Some((freq_hz, off_hz, reg36, on)) = ports.take_bfo() {
-        let packed = (off_hz as u16 as u32) | ((reg36 as u32) << 16);
-        crate::chan::BFO_PARAMS.store(packed, Relaxed);
-        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::Bfo { freq: freq_hz / 10, on });
+    if let Some(req) = app.phased.bfo_pending {
+        #[cfg(feature = "tx")]
+        crate::chan::BFO_REQUEST.lock(|slot| {
+            if req.dispatch(slot, |id| crate::chan::RADIO.try_send(RadioCmd::Bfo(id)).is_ok()) {
+                app.phased.bfo_pending = None;
+            }
+        });
+        #[cfg(not(feature = "tx"))]
+        {
+            ferrite_core::bfo::STATUS.refuse(req.ticket);
+            app.phased.bfo_pending = None;
+        }
     }
     if let Some(req) = ports.take_subhz_tx() {
         use ferrite_app::link::subhz::STATUS;

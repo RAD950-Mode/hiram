@@ -34,6 +34,8 @@ const R_L5: usize = 14;
 #[derive(Clone, Copy, Default)]
 pub struct PhasedState {
     pub streaming: bool,
+    /// One UI producer across cable and Bluetooth. Retain on Radio backpressure.
+    pub bfo_pending: Option<ferrite_core::bfo::Request>,
     pub over_bt: bool,
     pub center_hz: u16,
     pub rate_hz: u16,

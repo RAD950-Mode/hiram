@@ -80,6 +80,8 @@ pub mod model;
 pub mod msg;
 #[cfg(feature = "flavour-hiram")]
 pub mod subhz;
+#[cfg(feature = "flavour-hiram")]
+pub mod bfo;
 pub mod name;
 pub mod bootpic;
 pub mod part;
