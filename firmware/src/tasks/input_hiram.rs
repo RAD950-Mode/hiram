@@ -12,7 +12,7 @@ use crate::board::{ACC_DET, ENC_A, ENC_B, KEY_DIRECT0, KEY_DIRECT1, KEY_DRIVE, K
 use crate::bus::{BusyDelay, In, Out};
 use crate::chan::{
     Input, ACCESSORY, INPUT, POLAR_MIC_ACTIVE, RAD950_KEYED, RADIO, RTCW_BT_PADDLES, RTCW_KEYER_ACTIVE,
-    RTCW_KEYER_CFG, RTCW_KEY_DOWN, RTCW_MACRO_BUF, RTCW_MACRO_BUSY, RTCW_MACRO_LEN, RTCW_MACRO_SEQ,
+    RTCW_KEYER_CFG, RTCW_KEY_DOWN, RTCW_MACRO_BUF, RTCW_MACRO_BUSY, RTCW_MACRO_SEQ,
     RTCW_SIDETONE_ON, RTCW_TX_ECHO, RTCW_TX_HOLD, RTCW_TX_READY, SCREEN_DARK,
 };
 use crate::hal::gpio::Mode;
@@ -23,11 +23,6 @@ use ferrite_core::msg::RadioCmd;
 use ferrite_core::keys::{CODE_PTT_A, CODE_PTT_B, CODE_PTT_VFO, DIRECT, GROUND_ROW, ROWS};
 use ferrite_core::urtcw::{IambicKeyer, KeyerConfig, KeyerMode, PaddleInput, PaddleSource};
 use keypad::{Encoder, Keys, Matrix};
-
-/// Single-threaded real-time CW iambic keyer + state owned solely by `input::task()` (`PRIO_INPUT = 5`).
-/// Stored in static RAM so `input::task()` stack stays minimal.
-static mut RT_CW_KEYER: IambicKeyer = IambicKeyer::new(KeyerConfig::default_const());
-static mut RT_CW_STATE: CwKeyerRt = CwKeyerRt::new();
 
 struct CwKeyerRt {
     was_active: bool,
@@ -113,14 +108,17 @@ pub async fn task() {
     // one step, which only wakes the screen (DISP-22's wake), and the full speed follows for FAST_AFTER_MS.
     let (mut ms, mut keys_at, mut fast_until, mut rad950_blank_until) = (0u32, 0u32, 0u32, 0u32);
     let mut ab = (ENC_A.read(), ENC_B.read());
+    // Held across awaits in the input task's static future. No other task can borrow either object.
+    let mut keyer = IambicKeyer::new(KeyerConfig::default_const());
+    let mut rt = CwKeyerRt::new();
     let mut cw_was = false;
     let mut next = Instant::now();
     loop {
         let cw_active = RTCW_KEYER_ACTIVE.load(Relaxed);
         if cw_active || cw_was {
             cw_was = cw_active;
-            if let Some((want_tone, pitch_hz, vol)) = cw_keyer_tick(cw_active) {
-                cw_update_tone(want_tone, pitch_hz, vol);
+            if let Some((want_tone, pitch_hz, vol)) = cw_keyer_tick(&mut keyer, &mut rt, cw_active) {
+                cw_update_tone(&mut rt, want_tone, pitch_hz, vol);
             }
         }
         if RAD950_KEYED.load(Relaxed) {
@@ -188,24 +186,20 @@ pub async fn task() {
 
 #[inline(never)]
 fn cw_sync_macro(keyer: &mut IambicKeyer, rt: &mut CwKeyerRt) {
-    critical_section::with(|_| {
-        let len = (RTCW_MACRO_LEN.load(Relaxed) as usize).min(48);
-        if len == 0 {
+    critical_section::with(|cs| {
+        let buf = RTCW_MACRO_BUF.borrow_ref(cs);
+        if buf.is_empty() {
             keyer.abort_macro();
             rt.waiting_tx_ms = 0;
             rt.pending = 0;
         } else {
-            // SAFETY: protected by `critical_section` against UI writes.
-            let buf = unsafe { &*core::ptr::addr_of!(RTCW_MACRO_BUF) };
-            keyer.send_text(&buf[..len]);
+            keyer.send_text(buf.as_bytes());
         }
     });
 }
 
 #[inline(never)]
-fn cw_update_tone(want_tone: bool, pitch_hz: u16, sidetone_vol: u8) {
-    // SAFETY: accessed solely from single-threaded `input::task()`.
-    let rt = unsafe { &mut *core::ptr::addr_of_mut!(RT_CW_STATE) };
+fn cw_update_tone(rt: &mut CwKeyerRt, want_tone: bool, pitch_hz: u16, sidetone_vol: u8) {
     if want_tone {
         if !rt.tone_on || rt.tone_pitch != pitch_hz || rt.tone_vol != sidetone_vol {
             rt.tone_on = true;
@@ -337,10 +331,7 @@ fn cw_poll_paddles(rt: &mut CwKeyerRt, paddle_src: PaddleSource, cat_usb: bool) 
 /// Immune to LCD SPI draws and 52-channel FFT Skimmer CPU load; holds off element #1 until `RTCW_TX_READY`
 /// confirms the TX relay, BK4829, and speaker amp have settled so the first dit is never clipped.
 #[inline(never)]
-fn cw_keyer_tick(active: bool) -> Option<(bool, u16, u8)> {
-    // SAFETY: `RT_CW_KEYER` and `RT_CW_STATE` are accessed exclusively from the single-threaded `input::task()`.
-    let keyer = unsafe { &mut *core::ptr::addr_of_mut!(RT_CW_KEYER) };
-    let rt = unsafe { &mut *core::ptr::addr_of_mut!(RT_CW_STATE) };
+fn cw_keyer_tick(keyer: &mut IambicKeyer, rt: &mut CwKeyerRt, active: bool) -> Option<(bool, u16, u8)> {
     if !active {
         if rt.was_active {
             rt.was_active = false;
@@ -430,7 +421,7 @@ fn cw_keyer_tick(active: bool) -> Option<(bool, u16, u8)> {
         if want_start {
             RTCW_TX_HOLD.store(true, Relaxed);
             if rt.waiting_tx_ms == 0 {
-                // Wake UI task immediately so `RtcwTx { on: true }` dispatches without waiting for next poll.
+                // Wake UI task immediately so `RtcwTx` dispatches without waiting for next poll.
                 let _ = INPUT.try_send(Input::Knob(0));
             }
             if first == 0 {

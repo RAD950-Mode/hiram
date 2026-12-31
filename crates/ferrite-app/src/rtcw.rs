@@ -1044,7 +1044,7 @@ impl App {
         self.rtcw.bt_parser.reset();
         if self.rtcw.tx_hold {
             self.rtcw.tx_hold = false;
-            self.out.push(RadioCmd::RtcwTx { freq: 0, power: 0, on: false });
+            self.out.push(RadioCmd::RtcwStop);
         }
         self.out.push(RadioCmd::RtcwRx { dial: 0, rx_corr_hz: 0, bw_on: 0 });
     }
@@ -1083,12 +1083,11 @@ impl App {
             self.radio.refusals_at_key = self.radio.refusals_seen;
             let rf_freq = self.rtcw.vfo.tx_freq10;
             let power = self.rtcw.tx_power;
-            let region = self.settings().region;
+            let region = self.settings().tx_region();
             let extend = self.settings().extend_tx;
-            self.out.push(RadioCmd::TxPlan { tx: rf_freq, region, extend, confirmed: false });
-            self.out.push(RadioCmd::RtcwTx { freq: rf_freq, power, on: true });
+            self.out.push(RadioCmd::RtcwTx { freq: rf_freq, power, region, extend });
         } else {
-            self.out.push(RadioCmd::RtcwTx { freq: 0, power: 0, on: false });
+            self.out.push(RadioCmd::RtcwStop);
         }
     }
 }
@@ -1096,6 +1095,23 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn key_up_is_one_command_with_the_selected_region_and_release_has_no_payload() {
+        use ferrite_core::txplan::Region;
+        let mut app = crate::App::new(crate::tests::set(), crate::tests::alert());
+        while app.pop_cmd().is_some() {}
+        app.set.set_region(Some(Region::Canada));
+        app.set.extend_tx = true;
+        let freq = app.rtcw.vfo.tx_freq10;
+        let power = app.rtcw.tx_power;
+        app.rtcw_set_tx_hold(true);
+        app.rtcw_set_tx_hold(true);
+        app.rtcw_set_tx_hold(false);
+        assert_eq!(app.pop_cmd(), Some(RadioCmd::RtcwTx { freq, power, region: Region::Canada, extend: true }));
+        assert_eq!(app.pop_cmd(), Some(RadioCmd::RtcwStop));
+        assert!(app.pop_cmd().is_none());
+    }
 
     #[test]
     fn vfo_step_cycles_cleanly() {

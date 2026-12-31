@@ -202,9 +202,11 @@ impl Radio {
                 }
             }
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
-            RadioCmd::RtcwTx { freq, power, on } => self.rtcw_tx(freq, power, on).await,
+            RadioCmd::RtcwTx { freq, power, region, extend } => self.rtcw_tx(freq, power, region, extend).await,
+            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+            RadioCmd::RtcwStop => self.rtcw_tx_stop().await,
             #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
-            RadioCmd::RtcwTx { .. } => {}
+            RadioCmd::RtcwTx { .. } | RadioCmd::RtcwStop => {}
             #[cfg(all(feature = "tx", feature = "hiram-exp"))]
             RadioCmd::HiramLab(gen) => self.hiram_lab_cmd(gen).await,
             #[cfg(all(feature = "flavour-hiram", not(all(feature = "tx", feature = "hiram-exp"))))]

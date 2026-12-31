@@ -1587,25 +1587,14 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     // Forward UI/CAT/BLE macro start & abort commands to `input::task()`'s real-time keyer (zero-copy).
     let s_seq = app.rtcw.keyer.send_seq;
     let a_seq = app.rtcw.keyer.abort_seq;
-    if s_seq != LAST_SEND_SEQ.load(Relaxed) {
+    let send = s_seq != LAST_SEND_SEQ.load(Relaxed);
+    if send || a_seq != LAST_ABORT_SEQ.load(Relaxed) {
         LAST_SEND_SEQ.store(s_seq, Relaxed);
         LAST_ABORT_SEQ.store(a_seq, Relaxed);
-        let src = app.rtcw.keyer.macro_bytes();
-        let n = src.len().min(48);
         MACRO_SEEN_BUSY.store(false, Relaxed);
-        critical_section::with(|_| {
-            // SAFETY: protected by `critical_section` against `input::task()` reads.
-            let dst = unsafe { &mut *core::ptr::addr_of_mut!(crate::chan::RTCW_MACRO_BUF) };
-            dst[..n].copy_from_slice(&src[..n]);
-            crate::chan::RTCW_MACRO_LEN.store(n as u8, Relaxed);
-            let next = crate::chan::RTCW_MACRO_SEQ.load(Relaxed).wrapping_add(1);
-            crate::chan::RTCW_MACRO_SEQ.store(next, Release);
-        });
-    } else if a_seq != LAST_ABORT_SEQ.load(Relaxed) {
-        LAST_ABORT_SEQ.store(a_seq, Relaxed);
-        MACRO_SEEN_BUSY.store(false, Relaxed);
-        critical_section::with(|_| {
-            crate::chan::RTCW_MACRO_LEN.store(0, Relaxed);
+        let text = if send { app.rtcw.keyer.macro_bytes() } else { &[] };
+        critical_section::with(|cs| {
+            crate::chan::RTCW_MACRO_BUF.borrow_ref_mut(cs).set(text);
             let next = crate::chan::RTCW_MACRO_SEQ.load(Relaxed).wrapping_add(1);
             crate::chan::RTCW_MACRO_SEQ.store(next, Release);
         });
@@ -1630,8 +1619,8 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
     #[cfg(feature = "tx")]
     {
         if !tx_hold && app.rtcw.tx_hold {
-            // Clear `RTCW_TX_READY` immediately as we queue `RtcwTx { on: false }` so any rapid re-key
-            // waits cleanly for the new `RtcwTx { on: true }` latch before starting element #1.
+            // Clear `RTCW_TX_READY` immediately as we queue `RtcwStop` so any rapid re-key
+            // waits cleanly for the new `RtcwTx` latch before starting element #1.
             crate::chan::RTCW_TX_READY.store(false, Release);
         }
         app.rtcw_set_tx_hold(tx_hold);

@@ -94,8 +94,8 @@ pub static RTCW_BT_PADDLES: AtomicU8 = AtomicU8::new(0);
 /// Macro playback command from UI -> `input::task()` (zero-copy static slot guarded by `critical_section`).
 /// `len == 0` aborts playback; `len > 0` starts playback of `&buf[..len]`.
 pub static RTCW_MACRO_SEQ: AtomicU16 = AtomicU16::new(0);
-pub static mut RTCW_MACRO_BUF: [u8; 48] = [0; 48];
-pub static RTCW_MACRO_LEN: AtomicU8 = AtomicU8::new(0);
+pub static RTCW_MACRO_BUF: critical_section::Mutex<core::cell::RefCell<ferrite_ui::text::Buf<48>>> =
+    critical_section::Mutex::new(core::cell::RefCell::new(ferrite_ui::text::Buf::new()));
 /// Real-time semi-break-in TX hold request from `input::task()` -> UI (`RadioCmd::RtcwTx`) & DSP (bypass Skimmer FFT during TX).
 pub static RTCW_TX_HOLD: AtomicBool = AtomicBool::new(false);
 /// Set `true` by `Radio::rtcw_tx()` once TX relay, BK4829, and speaker amp are ready so the first dit is never clipped.

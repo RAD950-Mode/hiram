@@ -416,11 +416,10 @@ impl Radio {
 
 #[cfg(feature = "tx")]
 impl Radio {
-    /// Semi-break-in CW TX latch (`on = true`) or release back to SI4732 RX (`on = false`).
-    pub(super) async fn rtcw_tx(&mut self, freq: Freq10, power: u8, on: bool) {
+    /// Semi-break-in CW TX latch with the UI's frequency and transmit policy.
+    pub(super) async fn rtcw_tx(&mut self, f: Freq10, power: u8, region: ferrite_core::txplan::Region, extend: bool) {
         #[cfg(feature = "hiram-sat-flight")]
-        let on = on && crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst);
-        if !on {
+        if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst) {
             self.rtcw_tx_stop().await;
             return;
         }
@@ -433,11 +432,6 @@ impl Radio {
         if let Some(c) = crate::chan::TX_CAL.try_take() {
             (self.tx.cal, self.tx.gauge) = c;
         }
-        let Some((plan_f, region, extend, _)) = self.tx.plan.take() else {
-            self.refuse(RTCW_SLOT, Refusal::Locked);
-            return;
-        };
-        let f = if plan_f != 0 { plan_f } else { freq };
         if !self.ptt_seen_released() {
             self.refuse(RTCW_SLOT, Refusal::PttAtBoot);
             return;

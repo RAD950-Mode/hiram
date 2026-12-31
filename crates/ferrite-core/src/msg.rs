@@ -259,9 +259,11 @@ pub enum RadioCmd {
     /// and `bw_on` (`0` = off, `1..=6` = on with `bw_idx = bw_on - 1`).
     #[cfg(feature = "flavour-hiram")]
     RtcwRx { dial: Freq10, rx_corr_hz: i16, bw_on: u8 },
-    /// RTCW semi-break-in TX hold: latch BK4829 on `freq` at `power` (`on = true`) or release back to SI4732 RX (`on = false`).
+    /// CW key-up carries the complete policy. Release never needs a frequency or a plan.
     #[cfg(feature = "flavour-hiram")]
-    RtcwTx { freq: Freq10, power: u8, on: bool },
+    RtcwTx { freq: Freq10, power: u8, region: crate::txplan::Region, extend: bool },
+    #[cfg(feature = "flavour-hiram")]
+    RtcwStop,
     /// A short tone from the BK4829's tone generator to the speaker (SND-11), e.g. a key refused at a limit
     /// (TEXT-5).
     Beep { hz: u16, ms: u16 },
