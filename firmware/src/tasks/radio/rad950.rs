@@ -257,21 +257,6 @@ impl Radio {
 
 #[cfg(feature = "tx")]
 impl Radio {
-    /// Transmit the staged `chan::RAD950_TX` tones (`freq`, `power`) via direct BK4829 PLL stepping.
-    pub(super) async fn rad950_tx(&mut self, freq: Freq10, power: u8, hold_path: bool) {
-        self.digital_tx(freq, power, 0, hold_path, 0).await;
-    }
-
-    /// Transmit the staged `chan::FT8_TX` 79-symbol 8-GFSK burst via BK4829 CDCSS + `REG_40` deviation.
-    pub(super) async fn ft8_tx(&mut self, freq: Freq10, power: u8, m0: u8) {
-        self.digital_tx(freq, power, m0, false, 1).await;
-    }
-
-    /// Transmit the staged `chan::WSPR_TX` 162-symbol 4-GFSK burst via BK4829 CDCSS + `REG_40` deviation.
-    pub(super) async fn wspr_tx(&mut self, freq: Freq10, power: u8, m0: u8) {
-        self.digital_tx(freq, power, m0, false, 2).await;
-    }
-
     #[inline(never)]
     fn clear_key_flags(&mut self) {
         crate::chan::RF_STATE.fetch_and(!crate::chan::RF_BUSY_KEYED, core::sync::atomic::Ordering::Relaxed);
@@ -373,14 +358,22 @@ impl Radio {
         Ok(())
     }
 
-    /// Unified BK4829 digital burst transmitter (`kind`: `0` = RAD950, `1` = FT8, `2` = WSPR-2).
-    /// Defers taking the 79..162 B tone array until after all `.await` points so the async future & stack stay tiny!
-    async fn digital_tx(&mut self, freq: Freq10, power: u8, m0: u8, hold_path: bool, kind: u8) {
-        let ready = crate::chan::dig_tx_ready(kind + 1);
-        if !ready {
+    /// Acquire the complete burst before delaying or touching either radio chip.
+    pub(super) async fn digital_tx(&mut self, ticket: u32) {
+        use ferrite_core::digital_tx::{Mode, Plan};
+        let available = self.rad950.is_some_and(|r| !r.tx_active) && self.path.keyed().is_none() && !self.afsk_bk_on();
+        let plan = crate::chan::DIG_TX.lock(|slot| {
+            let mut slot = slot.borrow_mut();
+            if !available {
+                slot.refuse(ticket);
+                return None;
+            }
+            slot.take(ticket, &mut self.tx.live_tones)
+        });
+        let Some(Plan { freq: f, power, region, extend, mode }) = plan else {
             signal_tx_done(1);
             return;
-        }
+        };
         let Some(run) = self.rad950 else {
             signal_tx_done(2);
             return;
@@ -388,12 +381,6 @@ impl Radio {
         if let Some(c) = crate::chan::TX_CAL.try_take() {
             (self.tx.cal, self.tx.gauge) = c;
         }
-        let Some((plan_f, region, extend, _)) = self.tx.plan.take() else {
-            self.refuse(RAD950_SLOT, Refusal::Locked);
-            signal_tx_done(3);
-            return;
-        };
-        let f = if plan_f != 0 { plan_f } else { freq };
         if !self.ptt_seen_released() {
             self.refuse(RAD950_SLOT, Refusal::PttAtBoot);
             signal_tx_done(4);
@@ -412,10 +399,11 @@ impl Radio {
             return;
         };
         // Burst start delay: RAD950 +300 ms, FT8 +450 ms (+500 ms on air), WSPR +950 ms (+1.0 s on air).
-        let delay_ms = match kind {
-            0 => 300u64,
-            1 => 450,
-            _ => 950,
+        let (delay_ms, hold_path) = match mode {
+            #[cfg(feature = "hiram-exp")]
+            Mode::Rad950 { hold_path } => (300, hold_path),
+            Mode::Ft8 { .. } => (450, false),
+            Mode::Wspr { .. } => (950, false),
         };
         Timer::after_millis(delay_ms).await;
         if self.bfo.is_some() {
@@ -437,22 +425,24 @@ impl Radio {
             r.tx_active = true;
             r.path_held_bk = hold_path;
         }
-        self.digital_tx_start_tones(n, kind, m0);
+        self.digital_tx_start_tones(n, mode);
         self.rad950_poll();
     }
 
     #[inline(never)]
-    fn digital_tx_start_tones(&mut self, n: u8, kind: u8, m0: u8) {
+    fn digital_tx_start_tones(&mut self, n: u8, mode: ferrite_core::digital_tx::Mode) {
+        use ferrite_core::digital_tx::Mode;
         let narrow = self.tx.narrow;
-        let Some(t0) = self.dig_live_take_from_chan(kind + 1) else { return };
-        match kind {
-            0 => self.rad950_live_start_loaded(n),
-            1 => {
+        let t0 = self.tx.live_tones[0];
+        match mode {
+            #[cfg(feature = "hiram-exp")]
+            Mode::Rad950 { .. } => self.rad950_live_start_loaded(n),
+            Mode::Ft8 { m0 } => {
                 let init_m = (m0 as u32 + ((t0 as u64 * afskbk::ft8_step_q8()) >> 8) as u32).min(255) as u8;
                 let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), init_m, narrow);
                 self.ft8_live_start_loaded(n, m0, saved);
             }
-            _ => {
+            Mode::Wspr { m0 } => {
                 let init_m = (m0 as u32 + (((t0 as u32) * afskbk::wspr_step_q8() + 128) >> 8)).min(255) as u8;
                 let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), init_m, narrow);
                 self.wspr_live_start_loaded(n, m0, saved);

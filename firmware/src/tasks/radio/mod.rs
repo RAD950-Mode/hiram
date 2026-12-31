@@ -733,6 +733,9 @@ struct Tx {
     /// TMR5 BK4829 tone/PLL step run (`afsk-bk` in bench builds, RAD950 live TX in Hiram `tx` builds).
     #[cfg(any(feature = "bench", feature = "flavour-hiram"))]
     bk: Option<afskbk::BkRun>,
+    /// Radio-owned, never copied into the per-edge run state.
+    #[cfg(feature = "flavour-hiram")]
+    live_tones: [u8; ferrite_core::uwspr::N_SYMBOLS],
     /// Live microphone DC-blocker + ADC gain front-end (`AUX_POLAR_MIC`, 24 B).
     #[cfg(feature = "flavour-hiram")]
     polar_mic: ferrite_core::uft8::PolarMicFrontEnd,
@@ -1367,6 +1370,8 @@ fn make(slot: &'static mut core::mem::MaybeUninit<Radio>, bus: I2c) -> &'static 
                 test_playing: false,
                 #[cfg(any(feature = "bench", feature = "flavour-hiram"))]
                 bk: None,
+                #[cfg(feature = "flavour-hiram")]
+                live_tones: [0; ferrite_core::uwspr::N_SYMBOLS],
                 #[cfg(feature = "flavour-hiram")]
                 polar_mic: ferrite_core::uft8::PolarMicFrontEnd::new(10, 10),
                 #[cfg(feature = "flavour-hiram")]

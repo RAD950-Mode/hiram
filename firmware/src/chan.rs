@@ -157,39 +157,11 @@ pub static RAD950_TX_DONE: Signal<M, u8> = Signal::new();
 pub static DSP_BATCH_BUSY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// FT8 decoded frames from the DSP task (`DspCmd::Ft8Finish`) to the UI task (to-me frames queued first).
 pub static FT8_RX: Channel<M, ferrite_core::uft8::Decoded, 10> = Channel::new();
-/// Shared staged digital-TX tone buffer (`kind`: `0`=empty, `1`=RAD950 110 syms, `2`=FT8 79 syms, `3`=WSPR 162 syms).
-/// Replaces three separate `Signal<[u8; N]>` statics, saving ~190 B RAM and eliminating all stack tone copies.
-#[cfg(feature = "tx")]
-static DIG_TX_BUF: embassy_sync::blocking_mutex::Mutex<M, core::cell::RefCell<([u8; ferrite_core::uwspr::N_SYMBOLS], u8)>> =
-    embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(([0; ferrite_core::uwspr::N_SYMBOLS], 0)));
+/// The UI submits and Radio takes a whole burst under the same lock.
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+pub static DIG_TX: embassy_sync::blocking_mutex::Mutex<M, core::cell::RefCell<ferrite_core::digital_tx::Slot>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::RefCell::new(ferrite_core::digital_tx::Slot::EMPTY));
 
-#[cfg(feature = "tx")]
-pub fn dig_tx_stage(kind: u8, tones: &[u8]) {
-    DIG_TX_BUF.lock(|b| {
-        let mut g = b.borrow_mut();
-        let n = tones.len().min(g.0.len());
-        g.0[..n].copy_from_slice(&tones[..n]);
-        g.1 = kind;
-    });
-}
-
-#[cfg(feature = "tx")]
-pub fn dig_tx_ready(kind: u8) -> bool {
-    DIG_TX_BUF.lock(|b| b.borrow().1 == kind)
-}
-
-#[cfg(feature = "tx")]
-pub fn dig_tx_take_into(kind: u8, dst: &mut [u8; ferrite_core::uwspr::N_SYMBOLS]) -> bool {
-    DIG_TX_BUF.lock(|b| {
-        let mut g = b.borrow_mut();
-        if g.1 != kind {
-            return false;
-        }
-        dst.copy_from_slice(&g.0);
-        g.1 = 0;
-        true
-    })
-}
 /// WSPR-2 decoded spots from the DSP task (`DspCmd::WsprFinish`) to the UI task.
 pub static WSPR_RX: Channel<M, ferrite_core::uwspr::Decoded, 8> = Channel::new();
 /// Latest BK4829 -> Si4732 leakage self-calibration tone result (`DspCmd::ToneCalFinish`) from DSP to UI.

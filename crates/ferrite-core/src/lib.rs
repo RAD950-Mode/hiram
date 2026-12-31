@@ -32,6 +32,8 @@ pub mod sha256;
 pub mod rad950;
 #[cfg(feature = "flavour-hiram")]
 pub mod polar_test;
+#[cfg(feature = "flavour-hiram")]
+pub mod digital_tx;
 #[cfg(feature = "hiram-exp")]
 pub mod lab;
 #[cfg(feature = "flavour-hiram")]

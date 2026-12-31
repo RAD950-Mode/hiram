@@ -215,17 +215,9 @@ pub enum RadioCmd {
     /// Set SI4732 SSB hardware filter bandwidth for RAD950 modes (`0 = 2.2 kHz`, `1 = 3.0 kHz`, `2 = 4.0 kHz`).
     #[cfg(feature = "flavour-hiram")]
     Rad950Bw(u8),
-    /// RAD950 10 m BK4829 PLL TX: key `freq` at `power` (0 low, 1 mid, 2 high) using the frame staged in `RAD950_TX`.
-    /// When `hold_path` is true (`RAD950-60` sub-bursts `0..=3`), keep the HF band relay on `Rx::Bk(Sel::HfRx)`
-    /// across the 0.6 s inter-burst gap so one 60 s TX minute switches the mechanical relay only twice (not 10x).
+    /// One ticket for the staged digital burst, including the TX plan and exact tone payload.
     #[cfg(feature = "flavour-hiram")]
-    Rad950Tx { freq: Freq10, power: u8, hold_path: bool },
-    /// FT8 BK4829 sub-Hz GFSK TX: key `freq` at `power` (0..=2) with base `REG_40` mantissa `m0` using `FT8_TX` tones.
-    #[cfg(feature = "flavour-hiram")]
-    Ft8Tx { freq: Freq10, power: u8, m0: u8 },
-    /// WSPR-2 BK4829 sub-Hz 4-FSK TX: key `freq` at `power` (0..=2) with base `REG_40` mantissa `m0` using `WSPR_TX` tones.
-    #[cfg(feature = "flavour-hiram")]
-    WsprTx { freq: Freq10, power: u8, m0: u8 },
+    DigitalTx(u32),
     /// Automatic BK4829 -> Si4732 leakage self-calibration: key chip 1 at low PA drive (`0x40`) for ~900 ms at `freq`
     /// while Si4732 remains unmuted so DSP `ToneCal` measures the exact RX/TX frequency offset to < 0.5 Hz.
     #[cfg(feature = "flavour-hiram")]

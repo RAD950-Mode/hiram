@@ -800,8 +800,9 @@ impl SimCore {
                 }
                 #[cfg(feature = "hiram-exp")]
                 {
-                if let Some((rf_freq, power, frame)) = app.rad950_take_tx() {
-                    send(radio, ferrite_core::msg::RadioCmd::Rad950Tx { freq: rf_freq, power, hold_path: false });
+                if let Some((_, _, frame)) = app.rad950_take_tx() {
+                    // The simulator owns the frame locally and uses the start time as its ticket.
+                    send(radio, ferrite_core::msg::RadioCmd::DigitalTx(now as u32));
                     self.rad950_tx_end_ms = Some((now.saturating_add(8_800), frame));
                 }
                 if let Some((end, frame)) = self.rad950_tx_end_ms {

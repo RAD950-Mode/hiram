@@ -1192,29 +1192,36 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
         }
     }
 
-    #[cfg(all(feature = "tx", feature = "hiram-exp"))]
-    if let Some((rf_freq, power, hold_path, tones)) = app.rad950_take_tx_tones() {
-        let region = app.settings().region;
-        let extend = app.settings().extend_tx;
-        crate::chan::dig_tx_stage(1, &tones);
-        let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: rf_freq, region, extend, confirmed: false });
-        let _ = crate::chan::RADIO.try_send(RadioCmd::Rad950Tx { freq: rf_freq, power, hold_path });
-    }
     #[cfg(feature = "tx")]
-    if let Some((pll_freq, power, m0, tones)) = app.rad950_take_ft8_tx() {
-        let region = app.settings().region;
-        let extend = app.settings().extend_tx;
-        crate::chan::dig_tx_stage(2, &tones);
-        let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: pll_freq, region, extend, confirmed: false });
-        let _ = crate::chan::RADIO.try_send(RadioCmd::Ft8Tx { freq: pll_freq, power, m0 });
+    {
+        use ferrite_core::digital_tx::Tones;
+        #[cfg(feature = "hiram-exp")]
+        if let Some((freq, power, hold, tones)) = app.rad950_take_tx_tones() {
+            return submit_burst(app, freq, power, Tones::Rad950(&tones, hold));
+        }
+        if let Some((freq, power, m0, tones)) = app.rad950_take_ft8_tx() {
+            return submit_burst(app, freq, power, Tones::Ft8(&tones, m0));
+        }
+        if let Some((freq, power, m0, tones)) = app.rad950_take_wspr_tx() {
+            submit_burst(app, freq, power, Tones::Wspr(&tones, m0));
+        }
     }
-    #[cfg(feature = "tx")]
-    if let Some((pll_freq, power, m0, tones)) = app.rad950_take_wspr_tx() {
-        let region = app.settings().region;
-        let extend = app.settings().extend_tx;
-        crate::chan::dig_tx_stage(3, &tones);
-        let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: pll_freq, region, extend, confirmed: false });
-        let _ = crate::chan::RADIO.try_send(RadioCmd::WsprTx { freq: pll_freq, power, m0 });
+}
+
+#[cfg(feature = "tx")]
+#[inline(never)]
+fn submit_burst(app: &mut App, freq: ferrite_core::freq::Freq10, power: u8, tones: ferrite_core::digital_tx::Tones<'_>) {
+    let settings = app.settings();
+    let ok = crate::chan::DIG_TX.lock(|slot| {
+        slot.borrow_mut().submit(freq, power, settings.tx_region(), settings.extend_tx, tones, |ticket| {
+            crate::chan::RADIO.try_send(RadioCmd::DigitalTx(ticket)).is_ok()
+        })
+    });
+    if !ok {
+        // take_* marked the request in flight. A refused enqueue has no future Radio completion.
+        if let Some(h) = app.rad950_host_mut() {
+            h.on_tx_done_code(10);
+        }
     }
 }
 

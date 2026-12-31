@@ -516,7 +516,7 @@ impl FakeRadio {
                 }
             }
             #[cfg(feature = "flavour-hiram")]
-            RadioCmd::Rad950Tx { .. } => {
+            RadioCmd::DigitalTx(_) => {
                 if let Fake::Rad950 { tx } = &mut self.mode {
                     *tx = true;
                 }

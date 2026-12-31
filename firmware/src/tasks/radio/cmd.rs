@@ -116,11 +116,7 @@ impl Radio {
             #[cfg(feature = "flavour-hiram")]
             RadioCmd::Rad950Bw(bw) => self.rad950_set_bw(bw),
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
-            RadioCmd::Rad950Tx { freq, power, hold_path } => self.rad950_tx(freq, power, hold_path).await,
-            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
-            RadioCmd::Ft8Tx { freq, power, m0 } => self.ft8_tx(freq, power, m0).await,
-            #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
-            RadioCmd::WsprTx { freq, power, m0 } => self.wspr_tx(freq, power, m0).await,
+            RadioCmd::DigitalTx(ticket) => self.digital_tx(ticket).await,
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::HfSelfCal { freq } => self.hf_self_cal(freq).await,
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
@@ -184,9 +180,7 @@ impl Radio {
             #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
             RadioCmd::SsbVoiceSetup { .. } => crate::chan::SSB_VOICE_DONE.signal(None),
             #[cfg(all(not(feature = "tx"), feature = "flavour-hiram"))]
-            RadioCmd::Rad950Tx { .. }
-            | RadioCmd::Ft8Tx { .. }
-            | RadioCmd::WsprTx { .. }
+            RadioCmd::DigitalTx(_)
             | RadioCmd::HfSelfCal { .. }
             | RadioCmd::Bfo { .. }
             | RadioCmd::SubHzTx { .. }
