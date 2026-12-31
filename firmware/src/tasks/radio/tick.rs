@@ -386,15 +386,15 @@ impl Radio {
         None
     }
 
-    /// True if any foreground mode or active TX owns the RF chips (blocks standalone `RadioCmd::Bfo`).
+    /// True if any foreground mode or active TX (including flea-power `AuxDig`) owns the RF chips,
+    /// blocking standalone `RadioCmd::Bfo` so it can never reconfigure chips out from under another owner.
+    ///
+    /// Derived directly from [`Radio::active_hiram_tick`] so new foreground tick owners cannot be
+    /// accidentally omitted from standalone BFO admission checks.
     #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
     pub(super) fn has_foreground_mode(&self) -> bool {
         self.path.keyed().is_some()
-            || self.hf.is_some()
-            || self.sat.is_some()
-            || self.rad950.is_some()
-            || self.rtcw.is_some()
-            || self.subhz.is_some()
+            || !matches!(self.active_hiram_tick(), None | Some(ActiveHiramTick::StandaloneBfo))
     }
 
     /// A mode or screen that takes the chips from the watch is running: HF, the satellite screen, ACARS, the crossband

@@ -674,6 +674,8 @@ impl Radio {
         if let Some((n, r)) = self.tx.test_regs.take().filter(|(n, _)| self.has(*n)) {
             radio_chip::tx_test_restore(self.chip(n), &r);
         }
+        #[cfg(feature = "flavour-hiram")]
+        self.sat_subhz_restore();
         self.tx_release();
         self.tx.end_heard.unkeyed(); // TONE-8.1: a transmit_cut's or a satellite uplink's end tone isn't played
         self.tuned = [None; 2];

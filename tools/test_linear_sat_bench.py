@@ -174,10 +174,15 @@ def test_refresh_truncation_and_corruption_recovery() -> None:
         ctrl.verify_idle("pre")
         ctrl.key(435_850_000)
         ser.corrupt_byte = 4
-        ctrl.key(435_850_000)
+        try:
+            ctrl.key(435_850_000)
+            raise AssertionError("Expected immediate delivery error on corrupted refresh frame")
+        except RuntimeError as exc:
+            assert "seq=3" in str(exc), f"Unexpected error: {exc}"
+        assert ctrl.uncertain_tx
         ctrl.stop_and_verify()
         assert not ser.keyed, "Peer remained keyed after corrupted refresh frame"
-        assert ctrl.verified_idle
+        assert ctrl.verified_idle and not ctrl.keyed and not ctrl.uncertain_tx
 
 
 def test_validation_and_h2() -> None:
@@ -225,6 +230,11 @@ def test_lifecycle_alerts_and_restoration() -> None:
                     self.keys += 1
                     if case == "uncertain_first":
                         raise OSError("after accept")
+                if case == "lost_refresh" and self.keys == 30 and p != bytes([8, 0]):
+                    return self.seq
+                if case == "reject_refresh" and self.keys == 30 and p != bytes([8, 0]):
+                    self.replies.append((b.PHASED_IQ_ANS, self.seq, 7, b""))
+                    return self.seq
                 if case != "close_fail":
                     self.replies.append((b.PHASED_IQ_ANS, self.seq, 0, b""))
                 return self.seq
@@ -266,21 +276,28 @@ def test_lifecycle_alerts_and_restoration() -> None:
                     self.state["audio_enabled"] = False
                     self.cw = 1
                     self.audio = False
+                if case == "no_audio_flag":
+                    del self.state["audio_enabled"]
+                if case == "no_poll_seq":
+                    del self.state["poll_ok_seq"]
                 if case == "no_trim":
                     del self.state["sat"]["trim"]
 
             async def cmd(self, d):
                 self.state_seq += 1
-                if case != "cached_poll_ok":
+                if case not in ("cached_poll_ok", "no_poll_seq"):
                     self.state["poll_ok_seq"] += 1
                 if case == "restore_refused" and d.get("trim_hz") == 4400:
                     return {"cmd": "sat_set", "ok": False}
                 if d["cmd"] == "audio_enable":
                     self.audio = d["enabled"]
-                    self.state["audio_enabled"] = self.audio
+                    if case != "no_audio_flag":
+                        self.state["audio_enabled"] = self.audio
                 if d["cmd"] == "key":
                     self.state["toast"] = "IF Filter: " + ["NAR", "WID", "SSB"][self.idx % 3]
                     self.idx += 1
+                    if case == "lost_filter_ack" and self.idx == 1:
+                        return None
                 self.tr = d.get("trim_hz", self.tr)
                 self.cw = d.get("hd", self.cw)
                 self.state["sat"].update(trim=self.tr, hd=self.cw)
@@ -351,6 +368,21 @@ def test_lifecycle_alerts_and_restoration() -> None:
 
     rc, out, err, tx, rx = run_case("no_trim")
     assert rc == 1 and tx.keys == 0
+
+    rc, out, err, tx, rx = run_case("no_audio_flag")
+    assert rc == 1 and tx.keys == 0 and rx.audio is True and rx.tr == 4400
+
+    rc, out, err, tx, rx = run_case("no_poll_seq")
+    assert rc == 1 and tx.keys == 0 and rx.audio is True and rx.tr == 4400
+
+    rc, out, err, tx, rx = run_case("lost_refresh")
+    assert rc == 1 and not tx.f and "OPERATOR ALERT" not in err and tx.keys == 30 and tx.stops == 29 and rx.tr == 4400 and (rx.idx % 3) == 0
+
+    rc, out, err, tx, rx = run_case("reject_refresh")
+    assert rc == 1 and not tx.f and "OPERATOR ALERT" not in err and tx.keys == 30 and tx.stops == 29 and rx.tr == 4400 and (rx.idx % 3) == 0
+
+    rc, out, err, tx, rx = run_case("lost_filter_ack")
+    assert rc == 1 and not tx.f and "OPERATOR ALERT" not in err and (rx.idx % 3) == 0 and rx.tr == 4400 and rx.audio is True
 
 
 if __name__ == "__main__":

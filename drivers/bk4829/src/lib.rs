@@ -269,8 +269,8 @@ pub struct AfGain {
 impl AfGain {
     /// Stock FM/AM receive level (`gain2 = 0x2B = 43`, `dac = 15`, low 10 bits of [`AF_GAIN_RX`]).
     pub const STOCK_RX: Self = Self::new(0x2B, 15);
-    /// Dual-BK4829 Internal BFO receive level (`42 / 14`, -2.5 dB vs stock FM): eliminates 12-bit PA2
-    /// ADC rail hits across CW, two-tone, and CESSB speech captures.
+    /// Dual-BK4829 Internal BFO receive level (`42 / 14`, -2.5 dB vs stock FM): eliminated 12-bit PCM
+    /// rail hits across archived CW, two-tone, and CESSB speech captures.
     pub const BFO_CLEAN: Self = Self::new(42, 14);
     /// Boosted RX AF gain (`47 / 15`, +2 dB vs stock FM, low 10 bits of `0xB2FF`).
     pub const MIC_BOOST: Self = Self::new(47, 15);

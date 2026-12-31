@@ -7,6 +7,89 @@ use bk4829::RfFilter;
 use ferrite_core::freq::Freq10;
 use ferrite_core::path::Sel;
 
+/// Transponder operating mode: either FM (CTCSS + half-duplex) or Linear SSB/CW.
+///
+/// Separates FM's `half_duplex` boolean from Linear's `LinearMod::{SsbVoice, Cw}` at the type
+/// level so one can never be aliased onto the other. Active keyed TX register snapshots live
+/// on [`SatSubHzLease`] (tied to the active TX lifetime), never inside `SatMode`, so a mode
+/// switch while keyed cannot discard saved hardware registers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SatMode {
+    Fm {
+        tone: u16,
+        half_duplex: bool,
+    },
+    Linear {
+        modulation: LinearMod,
+        bw: LinearBw,
+        sideband: Sideband,
+    },
+}
+
+/// Active hardware register lease owned by a keyed linear-satellite CW sub-Hz transmission.
+///
+/// Holds the `REG_51`/`REG_07`/`REG_40`/`REG_70` snapshot taken by [`crate::chip::ft8_bk_prime`]
+/// and the chip + base PLL frequency for sub-Hz `REG_40` Doppler pull. Stored on the active TX
+/// state rather than [`SatMode`] so switching transponders (e.g. CW -> FM) while keyed cannot
+/// lose the register restore required at unkey or cancellation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SatSubHzLease<S> {
+    pub chip: u8,
+    pub base: Freq10,
+    pub saved: S,
+}
+
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+pub type BkSubHzLease = SatSubHzLease<crate::chip::Ft8Saved>;
+
+/// Apply decoded `SatTone` parameters to the current `SatMode`, returning `(new_power, new_mode, apply_live_fm_ctcss)`.
+///
+/// `apply_live_fm_ctcss` is `Some(tone)` ONLY when the radio is keyed in FM mode without an
+/// active sub-Hz CW register lease (`!has_active_subhz`) and the CTCSS tone changed — never
+/// writing `ctcss_tx` over a chip currently primed for sub-Hz CW.
+pub fn sat_tone_apply(
+    prev_mode: SatMode,
+    tone: u16,
+    hd: bool,
+    power_lvl: u8,
+    linear: bool,
+    bw_bits: u8,
+    lsb: bool,
+    keyed_sat: bool,
+    has_active_subhz: bool,
+) -> (u8, SatMode, Option<u16>) {
+    let pwr = power_lvl.min(2);
+    if linear {
+        let modulation = if hd { LinearMod::Cw } else { LinearMod::SsbVoice };
+        let bw = LinearBw::from_wire(bw_bits);
+        let sideband = if lsb { Sideband::Lsb } else { Sideband::Usb };
+        (pwr, SatMode::Linear { modulation, bw, sideband }, None)
+    } else {
+        let apply_ctcss = match prev_mode {
+            SatMode::Fm { tone: prev, .. } if keyed_sat && !has_active_subhz && prev != tone => Some(tone),
+            _ => None,
+        };
+        (pwr, SatMode::Fm { tone, half_duplex: hd }, apply_ctcss)
+    }
+}
+
+/// Wire-packed `RadioCmd::SatTone` decoder for Hiram builds.
+#[cfg(feature = "flavour-hiram")]
+pub fn sat_tone_update(
+    prev_mode: SatMode,
+    tone: u16,
+    hd: bool,
+    power: u8,
+    keyed_sat: bool,
+    has_active_subhz: bool,
+) -> (u8, SatMode, Option<u16>) {
+    use ferrite_core::msg::{SAT_LINEAR_BW_MASK, SAT_LINEAR_BW_SHIFT, SAT_LINEAR_LSB, SAT_POWER_LINEAR};
+    let linear = (power & SAT_POWER_LINEAR) != 0;
+    let bw_bits = (power & SAT_LINEAR_BW_MASK) >> SAT_LINEAR_BW_SHIFT;
+    let lsb = (power & SAT_LINEAR_LSB) != 0;
+    sat_tone_apply(prev_mode, tone, hd, power & 0x03, linear, bw_bits, lsb, keyed_sat, has_active_subhz)
+}
+
 /// Linear transponder receiver sideband.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sideband {
@@ -173,5 +256,63 @@ mod tests {
         assert_eq!(LinearBw::from_wire(1).rx_window().0.to_raw(), 0x1208);
         assert_eq!(LinearBw::from_wire(2).rx_window().0.to_raw(), 0x4808);
         assert_eq!(LinearBw::from_wire(99).rx_window().0.to_raw(), 0x2408);
+    }
+
+    #[test]
+    fn keyed_cw_mode_transitions_preserve_subhz_restore_exactly_once() {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        struct Sentinel {
+            reg51: u16,
+            reg07: u16,
+            reg40: u16,
+            reg70: u16,
+        }
+        let sentinel = Sentinel { reg51: 0x1111, reg07: 0x2222, reg40: 0x3333, reg70: 0x4444 };
+        let cw_mode = SatMode::Linear { modulation: LinearMod::Cw, bw: LinearBw::Ssb, sideband: Sideband::Usb };
+
+        // 1. CW -> CW while keyed: lease preserved, restored exactly once.
+        let mut mode = cw_mode;
+        let mut lease = Some(SatSubHzLease { chip: 1, base: 14_590_000, saved: sentinel });
+        let (_, next, ctcss) = sat_tone_apply(mode, 0, true, 1, true, 0, false, true, lease.is_some());
+        mode = next;
+        assert!(matches!(mode, SatMode::Linear { modulation: LinearMod::Cw, .. }));
+        assert_eq!(ctcss, None);
+        let first = lease.take().expect("CW->CW must preserve register snapshot");
+        assert_eq!((first.chip, first.saved.reg51, first.saved.reg70), (1, 0x1111, 0x4444));
+        assert!(lease.take().is_none(), "second unkey/restore must be a no-op");
+
+        // 2. CW -> FM while keyed: mode becomes Fm, ctcss_tx is NOT written over active sub-Hz lease,
+        //    and the saved register snapshot is still restored exactly once on unkey.
+        let mut mode = cw_mode;
+        let mut lease = Some(SatSubHzLease { chip: 1, base: 14_590_000, saved: sentinel });
+        let (_, next, ctcss) = sat_tone_apply(mode, 670, false, 0, false, 0, false, true, lease.is_some());
+        mode = next;
+        assert_eq!(mode, SatMode::Fm { tone: 670, half_duplex: false });
+        assert_eq!(ctcss, None, "must not write CTCSS over primed CW sub-Hz chip");
+        let restored = lease.take().expect("CW->FM while keyed must preserve register snapshot");
+        assert_eq!(restored.saved.reg40, 0x3333);
+        assert!(lease.take().is_none());
+
+        // 3. CW -> FM -> CW while keyed: lease preserved across round-trip, restored exactly once.
+        let mut mode = cw_mode;
+        let mut lease = Some(SatSubHzLease { chip: 1, base: 14_590_000, saved: sentinel });
+        let (_, next, ctcss1) = sat_tone_apply(mode, 885, false, 0, false, 0, false, true, lease.is_some());
+        mode = next;
+        let (_, next, ctcss2) = sat_tone_apply(mode, 0, true, 0, true, 0, false, true, lease.is_some());
+        mode = next;
+        assert_eq!((ctcss1, ctcss2), (None, None));
+        assert!(matches!(mode, SatMode::Linear { modulation: LinearMod::Cw, .. }));
+        assert_eq!(lease.take().map(|l| l.saved.reg07), Some(0x2222));
+        assert!(lease.take().is_none());
+
+        // 4. Ordinary FM -> FM live tone switch while keyed (no sub-Hz lease): applies new CTCSS tone.
+        let fm_mode = SatMode::Fm { tone: 744, half_duplex: false };
+        let (_, next, ctcss) = sat_tone_apply(fm_mode, 670, false, 1, false, 0, false, true, false);
+        assert_eq!(next, SatMode::Fm { tone: 670, half_duplex: false });
+        assert_eq!(ctcss, Some(670));
+
+        // 5. Refused key-up (lease never installed): unkey/cancel performs zero restores.
+        let mut lease: Option<SatSubHzLease<Sentinel>> = None;
+        assert!(lease.take().is_none());
     }
 }

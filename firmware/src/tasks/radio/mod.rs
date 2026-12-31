@@ -706,6 +706,10 @@ struct Tx {
     /// so a mid-key-up cancellation unwinds through the single `aux_dig_tx_finish` release path.
     #[cfg(feature = "flavour-hiram")]
     aux_partial: bool,
+    /// Active register snapshot lease for a keyed linear-satellite CW sub-Hz transmission.
+    /// Tied to the active TX lifetime so mid-TX mode switches or cuts still restore `ft8_bk_end` once.
+    #[cfg(feature = "flavour-hiram")]
+    sat_subhz: Option<ferrite_radio::linear_sat::BkSubHzLease>,
     /// TERM-33: the test signal armed for the next PTT key-up (a bench build's, TERM-38); while one plays, or an
     /// APRS burst (every build), the chip whose registers the `flat` or `data` set-up changed (and what they were),
     /// and whether the DSP task is playing a test.
@@ -1343,6 +1347,8 @@ fn make(slot: &'static mut core::mem::MaybeUninit<Radio>, bus: I2c) -> &'static 
                 narrow: false,
                 #[cfg(feature = "flavour-hiram")]
                 aux_partial: false,
+                #[cfg(feature = "flavour-hiram")]
+                sat_subhz: None,
                 #[cfg(feature = "bench")]
                 test: None,
                 test_regs: None,

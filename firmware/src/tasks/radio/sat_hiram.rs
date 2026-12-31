@@ -7,35 +7,15 @@
 //! transponder carries, its squelch sent as the APRS slot's (SAT-14.3).
 
 use super::*;
-use ferrite_radio::linear_sat::{linear_rx_plan, LinearBw, LinearMod, Sideband};
+use ferrite_radio::linear_sat::{sat_tone_update, SatMode};
+#[cfg(feature = "tx")]
+use ferrite_radio::linear_sat::{linear_rx_plan, BkSubHzLease, LinearMod};
 
 /// Satellite mode's own index in [`Radio::tuned`] (after the scope's).
 pub(super) const SAT_TUNED: u8 = 6;
 /// The UI's transmit slot for the uplink (`ferrite_app::sat::SAT_SLOT`).
 #[cfg(feature = "tx")]
 pub(super) const SAT_SLOT: u8 = 4;
-
-/// Transponder operating mode: either FM (CTCSS + half-duplex) or Linear SSB/CW.
-///
-/// Separates FM's `half_duplex` boolean from Linear's `LinearMod::{SsbVoice, Cw}` at the type
-/// level so one can never be aliased onto the other.
-#[derive(Clone, Copy)]
-pub(super) enum SatMode {
-    Fm {
-        tone: u16,
-        half_duplex: bool,
-    },
-    Linear {
-        modulation: LinearMod,
-        bw: LinearBw,
-        sideband: Sideband,
-        /// Base PLL frequency (`up - 50 Hz`) for glitch-free sub-Hz `REG_40` Doppler tracking while keyed.
-        #[cfg(feature = "tx")]
-        subhz_base: Freq10,
-        #[cfg(feature = "tx")]
-        subhz_saved: Option<radio_chip::Ft8Saved>,
-    },
-}
 
 /// Flea-power FSK companion link role. Hardware FSK RX state only exists in `FdxTx`.
 #[derive(Clone, Copy)]
@@ -301,10 +281,7 @@ impl Radio {
         let Some(r) = self.sat.as_mut() else { return };
         r.up = f;
         #[cfg(feature = "tx")]
-        let linear_subhz = match r.mode {
-            SatMode::Linear { subhz_base, subhz_saved: Some(_), .. } => Some(subhz_base),
-            _ => None,
-        };
+        let linear_subhz = self.tx.sat_subhz.map(|l| l.base);
         #[cfg(feature = "tx")]
         if let (Some(n), true) = (self.tx.chip, self.tx.slot == SAT_SLOT && self.path.keyed().is_some()) {
             if self.tuned[n as usize].is_some_and(|(_, was)| was != f) {
@@ -329,8 +306,8 @@ impl Radio {
                     let m_mid = ((500_000 + slope / 2) / slope).clamp(10, 245) as u8;
                     self.chip(n).set_freq(w * 10);
                     radio_chip::ft8_bk_set_m(&mut self.chip(n), m_mid);
-                    if let Some(SatRun { mode: SatMode::Linear { subhz_base, .. }, .. }) = self.sat.as_mut() {
-                        *subhz_base = new_base;
+                    if let Some(lease) = self.tx.sat_subhz.as_mut() {
+                        lease.base = new_base;
                     }
                     self.tuned[n as usize] = Some((SAT_SLOT, f));
                     return;
@@ -361,49 +338,30 @@ impl Radio {
 
     /// SAT-10, SAT-11: decode the wire `SatTone` command into either `SatMode::Fm` or `SatMode::Linear`
     /// and apply any live CTCSS tone change when keyed on an FM satellite.
+    ///
+    /// Active CW sub-Hz register snapshots live on `self.tx.sat_subhz` (the TX lifetime), so changing
+    /// modes while keyed cannot discard the restore needed at `sat_unkey()` / `unkeyed()`.
     pub(super) fn sat_tone(&mut self, tone: u16, hd: bool, power: u8) {
+        #[cfg(feature = "tx")]
+        let keyed_sat = self.tx.slot == SAT_SLOT && self.path.keyed().is_some();
+        #[cfg(not(feature = "tx"))]
+        let keyed_sat = false;
+        #[cfg(feature = "tx")]
+        let has_active_subhz = self.tx.sat_subhz.is_some();
+        #[cfg(not(feature = "tx"))]
+        let has_active_subhz = false;
         let Some(r) = self.sat.as_mut() else { return };
-        let linear = (power & ferrite_core::msg::SAT_POWER_LINEAR) != 0;
-        r.power = (power & 0x03).min(2);
-        if linear {
-            let modulation = if hd { LinearMod::Cw } else { LinearMod::SsbVoice };
-            let bw = LinearBw::from_wire(
-                (power & ferrite_core::msg::SAT_LINEAR_BW_MASK) >> ferrite_core::msg::SAT_LINEAR_BW_SHIFT,
-            );
-            let sideband = if (power & ferrite_core::msg::SAT_LINEAR_LSB) != 0 {
-                Sideband::Lsb
-            } else {
-                Sideband::Usb
-            };
-            #[cfg(feature = "tx")]
-            let (subhz_base, subhz_saved) = match r.mode {
-                SatMode::Linear { subhz_base, subhz_saved, .. } => (subhz_base, subhz_saved),
-                SatMode::Fm { .. } => (0, None),
-            };
-            r.mode = SatMode::Linear {
-                modulation,
-                bw,
-                sideband,
-                #[cfg(feature = "tx")]
-                subhz_base,
-                #[cfg(feature = "tx")]
-                subhz_saved,
-            };
-        } else {
-            let changed = match r.mode {
-                SatMode::Fm { tone: prev, .. } => prev != tone,
-                SatMode::Linear { .. } => true,
-            };
-            r.mode = SatMode::Fm { tone, half_duplex: hd };
-            #[cfg(feature = "tx")]
-            if let (Some(n), true) = (self.tx.chip, changed && self.tx.slot == SAT_SLOT && self.path.keyed().is_some()) {
-                self.chip(n).ctcss_tx(tone);
-                if tone != 0 {
-                    radio_chip::tx_hpf_in(&mut self.chip(n)); // SND-15.1: the high-pass in with a sub-tone
-                }
+        let (pwr, mode, apply_ctcss) = sat_tone_update(r.mode, tone, hd, power, keyed_sat, has_active_subhz);
+        r.power = pwr;
+        r.mode = mode;
+        #[cfg(feature = "tx")]
+        if let (Some(n), Some(new_tone)) = (self.tx.chip, apply_ctcss) {
+            self.chip(n).ctcss_tx(new_tone);
+            if new_tone != 0 {
+                radio_chip::tx_hpf_in(&mut self.chip(n)); // SND-15.1: the high-pass in with a sub-tone
             }
-            let _ = changed;
         }
+        let _ = apply_ctcss;
     }
 
     /// Flea-power FSK companion control (`CMD_OFF`, `CMD_FDX_RX`, `CMD_FDX_TX`, `CMD_BURST_NOW`).
@@ -851,12 +809,20 @@ impl Radio {
         } else if is_linear {
             let m_mid = ((500_000u64 + slope as u64 / 2) / slope as u64).clamp(10, 245) as u8;
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), m_mid, false);
-            if let Some(SatRun { mode: SatMode::Linear { subhz_base, subhz_saved, .. }, .. }) = self.sat.as_mut() {
-                *subhz_base = tx_f;
-                *subhz_saved = Some(saved);
-            }
+            self.tx.sat_subhz = Some(BkSubHzLease { chip: n, base: tx_f, saved });
         }
         log(if fd { b"sat key fd, khz " } else { b"sat key hd, khz " }, f / 100);
+    }
+
+    /// Restore any active linear-satellite CW sub-Hz BK4829 register lease (`REG_51`, `REG_07`,
+    /// `REG_40`, `REG_70`) exactly once. Called from both `sat_unkey()` and `unkeyed()` so normal
+    /// unkeys, mid-TX CW->FM switches, timeouts, and `transmit_cut()` cancellations all clean up.
+    pub(super) fn sat_subhz_restore(&mut self) {
+        if let Some(lease) = self.tx.sat_subhz.take() {
+            if self.has(lease.chip) {
+                radio_chip::ft8_bk_end(&mut self.chip(lease.chip), &lease.saved);
+            }
+        }
     }
 
     /// The uplink unkeyed: no end tone or tail (a satellite repeats them to everyone), CW ID as set; the downlink
@@ -874,15 +840,7 @@ impl Radio {
                 }
             }
         }
-        let saved_subhz = match self.sat.as_mut() {
-            Some(SatRun { mode: SatMode::Linear { subhz_saved, .. }, .. }) => subhz_saved.take(),
-            _ => None,
-        };
-        if let (Some(n), Some(saved)) = (self.tx.chip, saved_subhz) {
-            if self.has(n) {
-                radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
-            }
-        }
+        self.sat_subhz_restore();
         let now = now_ms() as u32;
         let mut cfg = self.tx_cfg();
         (cfg.end_tone, cfg.tail) = (false, false);

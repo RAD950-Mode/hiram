@@ -11,13 +11,18 @@ impl Radio {
             return;
         }
         #[cfg(feature = "flavour-hiram")]
-        if crate::chan::DSP_BATCH_BUSY.load(core::sync::atomic::Ordering::Relaxed)
-            || self.afsk_bk_on()
-            || self.tx.aux_partial
-            || self.rad950.is_some_and(|r| r.tx_active)
         {
-            self.lease.renew(now_ms() as u32);
-            return;
+            #[cfg(feature = "tx")]
+            let tx_busy = self.afsk_bk_on() || self.tx.aux_partial;
+            #[cfg(not(feature = "tx"))]
+            let tx_busy = false;
+            if crate::chan::DSP_BATCH_BUSY.load(core::sync::atomic::Ordering::Relaxed)
+                || tx_busy
+                || self.rad950.is_some_and(|r| r.tx_active)
+            {
+                self.lease.renew(now_ms() as u32);
+                return;
+            }
         }
         let Some(h) = self.lease.expired(now_ms() as u32) else { return };
         log(b"mode lease ran out, stopped ", h as u32);

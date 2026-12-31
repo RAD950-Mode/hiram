@@ -237,7 +237,7 @@ class TxController:
             raise RuntimeError(f"TX radio did not report observed idle (keyed=-) during {context}: {st_txt!r}")
         self.verified_idle = True
 
-    def key(self, freq_hz: int) -> int:
+    def key(self, freq_hz: int, ack_timeout_s: float = 1.5) -> int:
         validate_tx_freq(int(freq_hz), self.dn_nom_hz)
         # Record possible TX BEFORE transmitting bytes so any host exception after peer acceptance
         # or mid-frame truncation guarantees bounded delimiter + stop_and_verify() in finally:.
@@ -251,12 +251,36 @@ class TxController:
         if not isinstance(seq, int):
             self.uncertain_tx = True
             raise RuntimeError(f"TX link did not return a frame sequence number: {seq!r}")
-        self.pending_seqs.append(seq & 0xFF)
-        return seq & 0xFF
+        seq_b = seq & 0xFF
+        got: dict[int, int] = {}
+        deadline = time.monotonic() + ack_timeout_s
+        while True:
+            for item in self.lk.answers():
+                if len(item) >= 3 and item[0] == PHASED_IQ_ANS:
+                    got[item[1] & 0xFF] = item[2]
+            if seq_b in got or time.monotonic() >= deadline:
+                break
+            time.sleep(0.02)
+        status = got.get(seq_b)
+        if status != 0:
+            # Delivery failed or peer explicitly rejected this key/refresh: mark wire uncertain
+            # so finally: flushes a delimiter and verifies idle, and abort immediately (no successor).
+            self.uncertain_tx = True
+            raise RuntimeError(
+                f"TX key/refresh delivery failed: seq={seq_b} status={status!r}, seen={got}"
+            )
+        return seq_b
 
     def stop_and_verify(self, max_attempts: int = 3) -> None:
-        """Deliver an independent, COBS-delimited stop frame with bounded retries and observed-idle check."""
+        """Deliver an independent, COBS-delimited stop frame with bounded retries and observed-idle check.
+
+        Preserves any failed/missing prior TX key/refresh delivery across stop retries: once the
+        radio is confirmed safely idle, raises the preserved delivery failure (exit 1, no operator
+        alert) so callers never certify a failed refresh as a pass. If stop/idle cannot be verified
+        after `max_attempts`, leaves `uncertain_tx = True` and raises (exit 2 + operator alert).
+        """
         last_err: Exception | None = None
+        prior_tx_err: str | None = None
         # Snapshot strict-mode pending seqs from clean sends; if uncertain_tx is set, a truncated/damaged
         # prior frame may never receive its own ACK, so we require stop_seq ACK + observed idle instead.
         strict_pending = [] if self.uncertain_tx else list(self.pending_seqs)
@@ -283,18 +307,30 @@ class TxController:
                     if all(s in got for s in want_seqs) or time.monotonic() >= deadline:
                         break
                     time.sleep(0.05)
-                missing = [s for s in want_seqs if s not in got]
-                bad = {s: got[s] for s in want_seqs if s in got and got[s] != 0}
-                if missing or bad:
+                if attempt == 0 and strict_pending:
+                    pend_missing = [s for s in strict_pending if s not in got]
+                    pend_bad = {s: got[s] for s in strict_pending if s in got and got[s] != 0}
+                    if pend_missing or pend_bad:
+                        prior_tx_err = (
+                            f"TX key/refresh delivery failed before stop: "
+                            f"missing_seqs={pend_missing}, non_ok_status={pend_bad}, seen={got}"
+                        )
+                stop_status = got.get(stop_seq)
+                if stop_status != 0:
                     raise RuntimeError(
                         f"TX stop correlation failed (attempt {attempt + 1}/{max_attempts}): "
-                        f"missing_seqs={missing}, non_ok_status={bad}, seen={got}"
+                        f"stop_seq={stop_seq} status={stop_status!r}, seen={got}"
                     )
                 self.verify_idle(context="post-stop")
                 self.keyed = False
                 self.uncertain_tx = False
+                if prior_tx_err is not None:
+                    raise RuntimeError(prior_tx_err)
                 return
             except (Exception, SystemExit) as exc:
+                if not self.keyed and not self.uncertain_tx and prior_tx_err is not None:
+                    # TX is verified safely idle, but a prior key/refresh failed -> propagate failure now.
+                    raise
                 last_err = exc if isinstance(exc, Exception) else RuntimeError(str(exc))
                 # Any failed stop attempt leaves wire state potentially dirty -> force delimiter on retry
                 self.uncertain_tx = True
@@ -374,6 +410,17 @@ async def require_cmd(rx: RemoteRxClient, payload: dict, label: str) -> dict:
     return ack
 
 
+def parse_if_filter(toast: str) -> str | None:
+    """Extract active linear-sat IF filter name ('SSB', 'NAR', 'WID') from a radio toast string."""
+    if "IF Filter:" not in toast:
+        return None
+    tail = toast.split("IF Filter:", 1)[1].strip().upper()
+    for name in ("SSB", "NAR", "WID"):
+        if tail.startswith(name):
+            return name
+    return None
+
+
 async def wait_fresh_state(
     rx: RemoteRxClient,
     after_seq: int,
@@ -382,21 +429,16 @@ async def wait_fresh_state(
     pred=None,
     timeout_s: float = 3.0,
 ) -> dict:
-    """Wait for a genuinely fresh RX state (preferring live `poll_ok_seq`; rejecting identical cached repeats)."""
+    """Wait for a genuinely fresh RX state backed by a live, advancing `poll_ok_seq` counter."""
     t0 = time.monotonic()
     last_fresh: dict | None = None
     while True:
         cur = rx.state
-        seq_ok = rx.state_seq > after_seq
-        if seq_ok:
-            cur_poll_ok = cur.get("poll_ok_seq")
-            is_fresh = False
-            if cur_poll_ok is not None and after_poll_ok is not None:
-                is_fresh = int(cur_poll_ok) > after_poll_ok
-            elif cur_poll_ok is not None:
-                is_fresh = True
-            elif prev_snapshot is None or cur != prev_snapshot:
-                is_fresh = True
+        cur_poll_ok = cur.get("poll_ok_seq")
+        if cur_poll_ok is None:
+            raise RuntimeError("RX telemetry missing required poll_ok_seq (update hiram_remote.py)")
+        if rx.state_seq > after_seq:
+            is_fresh = (after_poll_ok is None) or (int(cur_poll_ok) > int(after_poll_ok))
             if is_fresh:
                 last_fresh = cur
                 if pred is None or pred(cur):
@@ -406,7 +448,8 @@ async def wait_fresh_state(
                 return last_fresh
             raise RuntimeError(
                 f"Timed out waiting for fresh RX state (seq={rx.state_seq}, "
-                f"poll_ok_seq={cur.get('poll_ok_seq')!r}, cached_repeat={prev_snapshot is not None and cur == prev_snapshot})"
+                f"poll_ok_seq={cur_poll_ok!r}, after_poll_ok={after_poll_ok!r}, "
+                f"cached_repeat={prev_snapshot is not None and cur == prev_snapshot})"
             )
         await asyncio.sleep(0.05)
 
@@ -463,7 +506,10 @@ async def run_bench(args: argparse.Namespace) -> int:
     changed_hd = False
     changed_trim = False
     changed_audio = False
-    bw_presses = 0
+    orig_filter = "SSB"
+    filter_dirty = False
+    last_filter_seq = 0
+    last_filter_poll: int | None = None
     exit_alert = False
 
     try:
@@ -500,7 +546,14 @@ async def run_bench(args: argparse.Namespace) -> int:
             await require_cmd(rx, {"cmd": "sat_set", "open_pass": sat_entry["idx"]}, f"open_pass {args.sat}")
             await wait_fresh_state(rx, seq_open, after_poll_ok=poll_open, timeout_s=3.0)
 
-        # Require a COMPLETE initial snapshot BEFORE mutating any operator setting!
+        # Require a COMPLETE initial snapshot (including live poll_ok_seq & audio_enabled) BEFORE mutating!
+        if rx.state.get("poll_ok_seq") is None or rx.state.get("audio_enabled") is None:
+            print(
+                f"FAIL: incomplete initial RX telemetry (need poll_ok_seq and audio_enabled before mutating; "
+                f"update hiram_remote.py): poll_ok_seq={rx.state.get('poll_ok_seq')!r}, "
+                f"audio_enabled={rx.state.get('audio_enabled')!r}"
+            )
+            return 1
         sat0 = rx.state.get("sat") or {}
         if (sat0.get("name") or "").strip().upper() != want_name or not bool(sat0.get("lin")):
             print(f"FAIL: initial RX state did not confirm linear pass {args.sat!r} with explicit lin=1 (got sat={sat0!r})")
@@ -510,8 +563,10 @@ async def run_bench(args: argparse.Namespace) -> int:
             return 1
         orig_trim_hz = int(sat0["trim"])
         orig_hd = int(sat0["hd"])
-        if "audio_enabled" in rx.state and rx.state["audio_enabled"] is not None:
-            orig_audio = bool(rx.state["audio_enabled"])
+        orig_audio = bool(rx.state["audio_enabled"])
+        init_toast_filter = parse_if_filter(str(rx.state.get("toast") or ""))
+        if init_toast_filter is not None:
+            orig_filter = init_toast_filter
 
         # Track possibly applied mutations BEFORE sending commands so a lost ACK still triggers cleanup!
         seq_setup = rx.state_seq
@@ -712,29 +767,34 @@ async def run_bench(args: argparse.Namespace) -> int:
             await asyncio.sleep(0.40)
             if bad_steps > 0:
                 failures.append(f"{label}: {bad_steps}/{len(trims)} steps failed quality/signed-tracking checks")
-            # Advance to next BW mode (key '7') and require FRESH state confirming expected filter toast
+            # Advance to next BW mode (key '7') and require FRESH poll_ok_seq confirming expected filter toast.
+            # Mark filter_dirty BEFORE sending key '7' so even a lost ACK triggers closed-loop reconciliation.
             seq_key = rx.state_seq
             poll_key = rx.state.get("poll_ok_seq")
+            filter_dirty = True
+            last_filter_seq = seq_key
+            last_filter_poll = int(poll_key) if poll_key is not None else None
             await require_cmd(rx, {"cmd": "key", "key": "7"}, f"key 7 after {label}")
-            bw_presses += 1
             toast_seen = ""
             for _ in range(15):
                 cur_poll = rx.state.get("poll_ok_seq")
-                fresh_ok = (cur_poll is not None and poll_key is not None and int(cur_poll) > int(poll_key)) or (
-                    (cur_poll is None or poll_key is None) and rx.state_seq > seq_key
-                )
-                if fresh_ok:
+                if cur_poll is not None and poll_key is not None and int(cur_poll) > int(poll_key):
                     t_val = str(rx.state.get("toast") or "")
                     if next_filter_toast in t_val:
                         toast_seen = t_val
                         break
                 await asyncio.sleep(0.10)
             if not toast_seen:
-                msg = f"Filter cycle after {label} did not confirm fresh toast {next_filter_toast!r} (seq={rx.state_seq}, toast={rx.state.get('toast')!r})"
+                msg = (
+                    f"Filter cycle after {label} did not confirm fresh toast {next_filter_toast!r} "
+                    f"(poll_ok_seq={rx.state.get('poll_ok_seq')!r}, after={poll_key!r}, toast={rx.state.get('toast')!r})"
+                )
                 print(f"  FAIL: {msg}")
                 failures.append(msg)
             else:
                 print(f"  PASS: confirmed filter cycle -> {toast_seen}")
+                if parse_if_filter(toast_seen) == orig_filter:
+                    filter_dirty = False
 
     except (Exception, SystemExit) as exc:
         print(f"FAIL: {exc}")
@@ -753,13 +813,42 @@ async def run_bench(args: argparse.Namespace) -> int:
                 )
         # Attempt each RX restoration step INDEPENDENTLY so one refused restore never skips the rest!
         restore_errors: list[str] = []
-        rem = (3 - (bw_presses % 3)) % 3
-        for _ in range(rem):
+        if filter_dirty:
             try:
-                await require_cmd(rx, {"cmd": "key", "key": "7"}, "restore filter cycle")
-                await asyncio.sleep(0.20)
+                # Observe actual post-command filter state first (handles lost key-7 ACKs cleanly).
+                cur_filter: str | None = None
+                cur_poll = rx.state.get("poll_ok_seq")
+                if last_filter_poll is not None and cur_poll is not None and int(cur_poll) > last_filter_poll:
+                    cur_filter = parse_if_filter(str(rx.state.get("toast") or ""))
+                else:
+                    try:
+                        st_obs = await wait_fresh_state(
+                            rx, last_filter_seq, after_poll_ok=last_filter_poll, timeout_s=1.0
+                        )
+                        cur_filter = parse_if_filter(str(st_obs.get("toast") or ""))
+                    except Exception:
+                        cur_filter = None
+                if cur_filter != orig_filter:
+                    for _ in range(3):
+                        seq_f = rx.state_seq
+                        poll_f = rx.state.get("poll_ok_seq")
+                        await require_cmd(rx, {"cmd": "key", "key": "7"}, "reconcile filter cycle")
+                        st_f = await wait_fresh_state(
+                            rx,
+                            seq_f,
+                            after_poll_ok=int(poll_f) if poll_f is not None else None,
+                            pred=lambda s: parse_if_filter(str(s.get("toast") or "")) is not None,
+                            timeout_s=2.5,
+                        )
+                        cur_filter = parse_if_filter(str(st_f.get("toast") or ""))
+                        if cur_filter == orig_filter:
+                            break
+                if cur_filter != orig_filter:
+                    restore_errors.append(
+                        f"Restore filter verification failed: want {orig_filter}, got {cur_filter!r}"
+                    )
             except (Exception, SystemExit) as exc:
-                restore_errors.append(str(exc))
+                restore_errors.append(f"filter reconcile: {exc}")
 
         if changed_trim and orig_trim_hz is not None:
             try:
