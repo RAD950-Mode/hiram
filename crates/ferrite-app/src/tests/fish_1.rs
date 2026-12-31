@@ -152,7 +152,8 @@ fn low_power_auto_waits_for_the_unkey() {
         return;
     }
     let mut t = T::new();
-    assert_eq!(t.app.set.lpm, 2, "Auto, the default");
+    assert_eq!(t.app.set.lpm, if cfg!(feature = "flavour-hiram") { 0 } else { 2 });
+    t.app.set_lpm_mode(2); // Exercise Auto on both builds, including Hiram where it starts off.
     t.app.radio.tx_built = true;
     t.app.set_region(Some(ferrite_core::txplan::Region::Us), false);
     t.app.battery_shown(12, true);

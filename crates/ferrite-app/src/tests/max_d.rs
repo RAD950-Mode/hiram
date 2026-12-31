@@ -496,7 +496,11 @@ impl Rig {
         use crate::screens::activity::Mode;
         let m = a.radio.mode;
         let modes = [r.sweep, r.tone, r.counter, r.hf, r.sat, r.xb, r.acars];
-        let wants = [matches!(m, Mode::Scope | Mode::Strip), m == Mode::Tone, m == Mode::Counter, m == Mode::Hf, m == Mode::Sat, m == Mode::Xb, m == Mode::Acars && a.radio.acars_sent != 0];
+        // RFI Hunter starts and stops the same RadioCmd::Hf receiver as the HF screen.
+        let hf = m == Mode::Hf;
+        #[cfg(feature = "hiram-exp")]
+        let hf = hf || m == Mode::Rfi;
+        let wants = [matches!(m, Mode::Scope | Mode::Strip), m == Mode::Tone, m == Mode::Counter, hf, m == Mode::Sat, m == Mode::Xb, m == Mode::Acars && a.radio.acars_sent != 0];
         want(modes == wants, format!("modes {modes:?}, the App's {m:?}"));
         for s in 0..3u8 {
             // (a reversed slot listens where its shift puts it: `reverse_never_listens_where_no_chip_receives`)

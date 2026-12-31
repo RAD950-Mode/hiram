@@ -10,6 +10,7 @@ use crate::screens::nav::Dest;
 use crate::screens::transmit::{data_unkey, dial, sstv_key};
 use crate::screens::xb;
 use ferrite_core::keys::{PTT_A, PTT_B};
+#[cfg(not(feature = "flavour-hiram"))]
 use ferrite_core::sstv::TEST_CARD;
 use ferrite_core::txplan::{Refusal, Region};
 
@@ -250,6 +251,7 @@ fn the_timeout_ends_an_uplink() {
 
 /// SSTV-5.4, KEY-5: the SSTV screen left before a picture has keyed (it waits up to 5 s for the store): it isn't
 /// sent afterwards from home, on whatever slot is active by then.
+#[cfg(not(feature = "flavour-hiram"))]
 #[test]
 fn a_picture_waiting_to_key_is_dropped_with_its_screen() {
     let mut t = radio();

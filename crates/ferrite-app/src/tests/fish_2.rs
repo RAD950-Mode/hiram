@@ -3,11 +3,31 @@
 
 use super::*;
 use crate::screens::nav::Dest;
+#[cfg(not(feature = "flavour-hiram"))]
 use crate::sstv::VIEW_CARD;
-use ferrite_core::sstv::{Event, TEST_CARD};
+use ferrite_core::sstv::Event;
+#[cfg(not(feature = "flavour-hiram"))]
+use ferrite_core::sstv::TEST_CARD;
+
+/// Hiram has satellite SSTV reception but no standalone SSTV tool.
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn hiram_rejects_standalone_sstv_without_changing_the_receiver() {
+    let mut t = T::new();
+    let screen = t.app.screen();
+    let watch = t.app.watch_mask();
+    t.cmds();
+    t.open(Dest::Sstv);
+    assert_eq!(t.app.screen(), screen);
+    assert!(t.app.toast.is_some_and(|v| v.body.as_bytes() == b"Not in this build"));
+    assert!(!t.app.sstv_wanted() && t.app.sstv.send.is_none());
+    assert_eq!(t.app.watch_mask(), watch);
+    assert!(!t.cmds().iter().any(|cmd| matches!(cmd, RadioCmd::Watch(_) | RadioCmd::TransmitData { on: true, .. })));
+}
 
 /// SSTV-5: the Send page is open on the test card when a picture's header is heard: OK sends the test card, the
 /// picture that was shown. (The view moved to the slot being received: its erased rows went on the air.)
+#[cfg(not(feature = "flavour-hiram"))]
 #[test]
 fn a_picture_heard_on_the_send_page_isnt_sent() {
     let mut t = T::new();
@@ -25,6 +45,7 @@ fn a_picture_heard_on_the_send_page_isnt_sent() {
 }
 
 /// SSTV-3: BACK from the Send page shows the picture that began meanwhile.
+#[cfg(not(feature = "flavour-hiram"))]
 #[test]
 fn back_from_send_shows_the_picture_coming_in() {
     let mut t = T::new();
@@ -76,6 +97,7 @@ fn the_downlink_stays_open_when_the_active_slot_changes() {
 
 /// SSTV-1 (LINK-68): the link makes another slot active under the SSTV screen: the watch is that slot alone. (The
 /// Radio task was left watching the slot before, and hopping to it cuts a picture.)
+#[cfg(not(feature = "flavour-hiram"))]
 #[test]
 fn sstv_listens_on_the_new_active_slot_alone() {
     let mut t = T::new();

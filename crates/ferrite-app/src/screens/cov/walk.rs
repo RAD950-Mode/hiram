@@ -189,6 +189,8 @@ struct Kept {
     set: crate::settings::Settings,
     alert: crate::screens::alert::AlertInfo,
     s: Box<core::mem::MaybeUninit<Sample>>,
+    // Satellite data lives behind the App reference, outside the byte snapshot.
+    alarm: Option<ferrite_core::sat::pass::Pass>,
     px: Vec<u16>,
     t: u32,
     live: LiveAll,
@@ -197,7 +199,7 @@ struct Kept {
 
 fn keep(t: &T) -> Kept {
     const { assert!(!core::mem::needs_drop::<App>() && !core::mem::needs_drop::<Sample>()) };
-    let mut k = Kept { app: Box::new_uninit(), set: *t.app.set, alert: *t.app.alert_info, s: Box::new_uninit(), px: if t.blind { Vec::new() } else { t.fb.px.clone() }, t: t.t, live: t.live, dev: t.dev };
+    let mut k = Kept { alarm: t.app.sat_data().alarm(), app: Box::new_uninit(), set: *t.app.set, alert: *t.app.alert_info, s: Box::new_uninit(), px: if t.blind { Vec::new() } else { t.fb.px.clone() }, t: t.t, live: t.live, dev: t.dev };
     // SAFETY: the bytes are kept, never used as an App or a Sample of their own; `put` copies them back over the one
     // they came from, and neither owns anything (above), so nothing is freed twice.
     unsafe {
@@ -212,6 +214,9 @@ fn put(t: &mut T, k: &Kept) {
     unsafe {
         core::ptr::copy_nonoverlapping(k.app.as_ptr(), &mut t.app, 1);
         core::ptr::copy_nonoverlapping(k.s.as_ptr(), &mut t.s, 1);
+    }
+    if t.app.sat_data().alarm() != k.alarm {
+        t.app.sat_data_mut().expect("walk attaches satellite data").set_alarm(k.alarm);
     }
     *t.app.set = k.set;
     *t.app.alert_info = k.alert;
@@ -705,7 +710,10 @@ fn every_value_of_every_setting_1() {
 // ---- nothing left out ----
 
 /// What the walk's keys don't reach, each with why. An entry that is reached after all fails the test: shrink this list.
-const NOT_REACHED: &[(&str, &str)] = &[];
+const NOT_REACHED: &[(&str, &str)] = &[
+    #[cfg(feature = "flavour-hiram")]
+    ("Sstv", "Hiram replaces the standalone SSTV tool. Dest::Sstv reports its absence."),
+];
 
 /// The source's files without comments, tests left out.
 fn source(dir: &std::path::Path, out: &mut Vec<String>) {
