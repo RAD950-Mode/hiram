@@ -135,6 +135,30 @@ fn main() {
         shots_rad950::run(scale);
         return;
     }
+    #[cfg(feature = "flavour-hiram")]
+    if args.iter().any(|a| a == "--hiram-hub") {
+        let store = fake::store();
+        let mut radio = fake::FakeRadio::new();
+        let mut dev = fake::device();
+        dev.clock_min = Some(19 * 60 + 24);
+        dev.tx_built = true;
+        let mut app = fake::app();
+        app.settings_mut().backlight = 0;
+        fake::sample(&mut app, &store, &mut radio);
+        app.settings_mut().tz = 14;
+        let host = Box::leak(Box::new(ferrite_app::rad950::Rad950Host::new()));
+        host.profile.set_base_call(b"NQ6N");
+        host.profile.manual_grid = *b"CM87";
+        host.profile.use_gps_grid = false;
+        host.sync_engine_config();
+        app.rad950_attach(host);
+        app.open(ferrite_app::screens::nav::Dest::HiramHub);
+        let mut fb = FrameBuffer::new();
+        app.tick(20, &radio.live, &store);
+        app.render(&mut fb, &radio.live, &dev, &store);
+        save(&fb, "hiram-hub-main", scale);
+        return;
+    }
 
     let checks = [
         Check { label: "MCU", value: "AT32F403A", state: State::Ok },
