@@ -225,7 +225,7 @@ pub enum RadioCmd {
     /// Onboard SSB PA self-calibration (`0.87 s` fundamental + `0.87 s` 2nd-harmonic spare-BK4829 `REG_67`
     /// staircase strictly within factory cal limits; never writes factory flash).
     #[cfg(feature = "flavour-hiram")]
-    SsbPaCal { freq: Freq10 },
+    SsbPaCal { freq: Freq10, region: crate::txplan::Region, extend: bool },
     /// Zero-RF (`0 mW`) 5-second live-mic Personal Voice Setup (`on = true` starts capture, `false` cancels).
     #[cfg(feature = "flavour-hiram")]
     SsbVoiceSetup { on: bool },

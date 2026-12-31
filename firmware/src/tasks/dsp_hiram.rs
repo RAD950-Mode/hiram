@@ -930,7 +930,12 @@ pub async fn task() {
                         phased = (stream != ferrite_core::phased::Stream::OFF).then_some((stream.center(), stream.rate()));
                         ack = Some(stream);
                     }
-                    DspCmd::Decoder(k) => aprs = k,
+                    DspCmd::Decoder(k) => {
+                        if k == DecoderKind::ToneCal {
+                            crate::chan::TONE_CAL_LIVE_DHZ.store(0, Relaxed);
+                        }
+                        aprs = k;
+                    }
                     DspCmd::Audio(mode) => {
                         if mode != listen {
                             stream.set(mode);

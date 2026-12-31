@@ -120,7 +120,7 @@ impl Radio {
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::HfSelfCal { freq } => self.hf_self_cal(freq).await,
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
-            RadioCmd::SsbPaCal { freq } => self.ssb_pa_cal(freq).await,
+            RadioCmd::SsbPaCal { freq, region, extend } => self.ssb_pa_cal(freq, region, extend).await,
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::SsbVoiceSetup { on } => self.ssb_voice_setup(on).await,
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]

@@ -181,15 +181,9 @@ pub struct Session {
     /// Pre-reserved `AUX_DIG_OWNER_GEN` generation paired with a non-zero `aux_dig_req` (`0` for stops/none).
     #[cfg(feature = "flavour-hiram")]
     aux_dig_reserved_gen: u32,
-    /// PA-off HF leakage pre-align pulse request (`PHASED_IQ` subcmd 10, 18-30 MHz).
-    #[cfg(feature = "flavour-hiram")]
-    hf_prealign_hz: Option<u32>,
     /// WSPR PA thermal drift pre-compensation slope override in mHz/min (`PHASED_IQ` subcmd 11 write).
     #[cfg(feature = "flavour-hiram")]
     wspr_drift_req: Option<i16>,
-    /// On-radio `DecoderKind::ToneCal` live Doppler toggle (`PHASED_IQ` subcmd 12).
-    #[cfg(feature = "flavour-hiram")]
-    tone_cal_req: Option<bool>,
 }
 
 /// Staged request for `PHASED_IQ` subcmd 9 (`AUX_DIG_TX`).
@@ -290,11 +284,7 @@ impl Session {
             #[cfg(feature = "flavour-hiram")]
             aux_dig_reserved_gen: 0,
             #[cfg(feature = "flavour-hiram")]
-            hf_prealign_hz: None,
-            #[cfg(feature = "flavour-hiram")]
             wspr_drift_req: None,
-            #[cfg(feature = "flavour-hiram")]
-            tone_cal_req: None,
         }
     }
 
@@ -485,22 +475,10 @@ impl Session {
         });
     }
 
-    /// `PHASED_IQ` subcmd 10 (`HF_PREALIGN`) request, once.
-    #[cfg(feature = "flavour-hiram")]
-    pub fn take_hf_prealign(&mut self) -> Option<u32> {
-        self.hf_prealign_hz.take()
-    }
-
     /// `PHASED_IQ` subcmd 11 (`WSPR_DRIFT_MHPM`) write request, once.
     #[cfg(feature = "flavour-hiram")]
     pub fn take_wspr_drift(&mut self) -> Option<i16> {
         self.wspr_drift_req.take()
-    }
-
-    /// `PHASED_IQ` subcmd 12 (`TONE_CAL_LIVE`) toggle request, once.
-    #[cfg(feature = "flavour-hiram")]
-    pub fn take_tone_cal(&mut self) -> Option<bool> {
-        self.tone_cal_req.take()
     }
 
     /// `STOCK_RESTORE`'s `START` accepted, once, with its seq: the caller stops the radio, answers it and serves the
@@ -860,6 +838,10 @@ impl Session {
                 #[cfg(feature = "flavour-hiram")]
                 {
                     app.phased.requested = ferrite_core::phased::Stream::OFF;
+                    app.phased.prealign = None;
+                    if app.phased.tone_cal == Some(true) {
+                        app.phased.tone_cal = None;
+                    }
                     if self.by == crate::remote::BY_CABLE {
                         if voice_tx_request_close(3) {
                             // Active/pending/closing run: request durable Radio abort and retain ownership
@@ -1458,8 +1440,10 @@ impl Session {
                 let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
                 if !(18_000_000..=30_000_000).contains(&freq_hz) {
                     Status::BadArg
+                } else if keyed || app.phased.prealign.is_some() {
+                    Status::Busy
                 } else {
-                    self.hf_prealign_hz = Some(freq_hz);
+                    app.phased.prealign = Some(freq_hz / 10);
                     Status::Ok
                 }
             }
@@ -1473,7 +1457,7 @@ impl Session {
                 Status::Ok
             }
             [12, on] => {
-                self.tone_cal_req = Some(*on != 0);
+                app.phased.tone_cal = Some(*on != 0);
                 Status::Ok
             }
             [13] => {

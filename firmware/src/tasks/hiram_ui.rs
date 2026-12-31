@@ -95,18 +95,19 @@ pub(super) fn step_phased_iq(
     if let Some((req, reserved_gen)) = ports.take_aux_dig_tx_reserved() {
         stage_aux_dig_tx_reserved(app, req, reserved_gen);
     }
-    if let Some(f_hz) = ports.take_hf_prealign() {
-        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::HfSelfCal { freq: f_hz / 10 });
+    if let Some(freq) = app.phased.prealign {
+        if crate::chan::RADIO.try_send(RadioCmd::HfSelfCal { freq }).is_ok() {
+            app.phased.prealign = None;
+        }
     }
     if let Some(drift) = ports.take_wspr_drift() {
         crate::chan::WSPR_DRIFT_MHPM.store(drift, Relaxed);
     }
-    if let Some(on) = ports.take_tone_cal() {
-        if on {
-            crate::chan::TONE_CAL_LIVE_DHZ.store(0, Relaxed);
-        }
+    if let Some(on) = app.phased.tone_cal {
         let kind = if on { ferrite_core::msg::DecoderKind::ToneCal } else { ferrite_core::msg::DecoderKind::Off };
-        let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Decoder(kind));
+        if crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Decoder(kind)).is_ok() {
+            app.phased.tone_cal = None;
+        }
     }
     {
         let s0 = crate::chan::BFO_STAT0.load(Relaxed);
@@ -737,14 +738,11 @@ pub(super) fn rad950_sync_step(app: &mut App, store: &crate::store::Store, dec_o
         }
     }
     #[cfg(feature = "tx")]
-    if cal_on && LAST_DEC_TAG.load(Relaxed) == 4 && crate::chan::RADIO.len() + 2 <= crate::chan::RADIO.capacity() {
+    if cal_on && LAST_DEC_TAG.load(Relaxed) == 4 && !crate::chan::RADIO.is_full() {
         if let Some(cal_freq) = app.rad950_take_self_cal_tx() {
             // Clear any stale completion latched before this calibration pulse starts.
             let _ = crate::chan::HF_CAL_DONE.try_take();
             let _ = crate::chan::TONE_CAL_DONE.try_take();
-            let region = app.settings().region;
-            let extend = app.settings().extend_tx;
-            let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: cal_freq, region, extend, confirmed: false });
             if crate::chan::RADIO.try_send(RadioCmd::HfSelfCal { freq: cal_freq }).is_err() {
                 if let Some(h) = app.rad950_host_mut() {
                     h.ft8.cal_phase = ferrite_app::ft8::SelfCalPhase::ArmDsp;
@@ -1395,22 +1393,21 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
             SSB_NEED_CW_DEC.store(false, Relaxed);
         }
         #[cfg(feature = "tx")]
-        if !SSB_CAL_ON.load(Relaxed) && crate::chan::RADIO.len() + 2 <= crate::chan::RADIO.capacity() {
+        if !SSB_CAL_ON.load(Relaxed) && !crate::chan::RADIO.is_full() {
             if let Some(cal_freq) = app.rtssb_take_self_cal() {
                 if crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::ToneCal)).is_ok() {
                     let _ = crate::chan::HF_CAL_DONE.try_take();
                     let _ = crate::chan::TONE_CAL_DONE.try_take();
                     SSB_CAL_ON.store(true, Relaxed);
                     SSB_CAL_STARTED_MS.store(now_ms().max(1), Relaxed);
-                    let region = app.settings().region;
-                    let extend = app.settings().extend_tx;
-                    let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: cal_freq, region, extend, confirmed: false });
                     if crate::chan::RADIO.try_send(RadioCmd::HfSelfCal { freq: cal_freq }).is_err() {
                         SSB_CAL_ON.store(false, Relaxed);
                         SSB_CAL_STARTED_MS.store(0, Relaxed);
                         SSB_NEED_CW_DEC.store(true, Relaxed);
                         app.rtssb_on_self_cal(None);
                     }
+                } else {
+                    app.rtssb_on_self_cal(None);
                 }
             }
         }
@@ -1444,16 +1441,13 @@ pub(super) fn rtcw_step(app: &mut App, dec_on: &mut bool) {
         if SSB_NEED_CW_DEC.load(Relaxed) && crate::chan::DSP.try_send(DspCmd::Decoder(DecoderKind::Cw)).is_ok() {
             SSB_NEED_CW_DEC.store(false, Relaxed);
         }
-        // Onboard 2-pass PA Self-Calibration handoff (`PA Calibrate` -> TxPlan + SsbPaCal -> SSB_PA_CAL_DONE).
-        if !SSB_PA_ON.load(Relaxed) && crate::chan::RADIO.len() + 2 <= crate::chan::RADIO.capacity() {
+        // Onboard 2-pass PA Self-Calibration handoff (`PA Calibrate` -> SsbPaCal -> SSB_PA_CAL_DONE).
+        if !SSB_PA_ON.load(Relaxed) && !crate::chan::RADIO.is_full() {
             if let Some(pa_freq) = app.rtssb_take_pa_cal() {
                 let _ = crate::chan::SSB_PA_CAL_DONE.try_take();
                 #[cfg(feature = "tx")]
                 {
-                    let region = app.settings().region;
-                    let extend = app.settings().extend_tx;
-                    let _ = crate::chan::RADIO.try_send(RadioCmd::TxPlan { tx: pa_freq, region, extend, confirmed: false });
-                    if crate::chan::RADIO.try_send(RadioCmd::SsbPaCal { freq: pa_freq }).is_ok() {
+                    if crate::chan::RADIO.try_send(RadioCmd::SsbPaCal { freq: pa_freq, region: app.settings().tx_region(), extend: app.settings().extend_tx }).is_ok() {
                         SSB_PA_ON.store(true, Relaxed);
                         SSB_PA_STARTED_MS.store(now_ms().max(1), Relaxed);
                     } else {

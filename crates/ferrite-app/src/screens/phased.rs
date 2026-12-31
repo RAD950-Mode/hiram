@@ -37,6 +37,9 @@ pub struct PhasedState {
     pub streaming: bool,
     /// One UI producer across cable and Bluetooth. Retain on Radio backpressure.
     pub bfo_pending: Option<ferrite_core::bfo::Request>,
+    /// Shared by both links. Retained until the corresponding task accepts the command.
+    pub prealign: Option<ferrite_core::freq::Freq10>,
+    pub tone_cal: Option<bool>,
     pub over_bt: bool,
     pub center_hz: u16,
     pub rate_hz: u16,

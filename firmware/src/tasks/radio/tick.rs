@@ -162,7 +162,7 @@ impl Radio {
                     if self.path.keyed().is_some() {
                         return self.tx_tick(now_ms() as u32).await;
                     }
-                    #[cfg(feature = "tx")]
+                    #[cfg(all(feature = "tx", feature = "hiram-exp"))]
                     self.rad950_release_held_path_if_stale().await;
                     self.rad950_poll();
                 }

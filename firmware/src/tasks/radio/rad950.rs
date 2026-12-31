@@ -231,7 +231,7 @@ impl Radio {
         #[cfg(feature = "tx")]
         if self.rad950.is_some_and(|r| r.tx_active) {
             self.rad950_tx_finish(false).await;
-        } else if self.rad950.is_some_and(|r| r.path_held_bk) {
+        } else if cfg!(feature = "hiram-exp") && self.rad950.is_some_and(|r| r.path_held_bk) {
             if let Some(r) = self.rad950.as_mut() {
                 r.path_held_bk = false;
             }
@@ -241,7 +241,7 @@ impl Radio {
     }
 
     /// Safety watchdog: if a `RAD950-60` held TX path is not re-keyed within 2 s, restore SI4732 USB RX.
-    #[cfg(feature = "tx")]
+    #[cfg(all(feature = "tx", feature = "hiram-exp"))]
     pub(super) async fn rad950_release_held_path_if_stale(&mut self) {
         let stale = self.rad950.is_some_and(|r| {
             !r.tx_active && r.path_held_bk && (now_ms() as u32).wrapping_sub(r.tx_end_ms) > 2_000
@@ -485,7 +485,7 @@ impl Radio {
         self.tx.data = None;
         crate::chan::RAD950_KEYED.store(false, core::sync::atomic::Ordering::Relaxed);
         self.unkeyed();
-        let keep_bk = completed && self.rad950.is_some_and(|r| r.path_held_bk);
+        let keep_bk = cfg!(feature = "hiram-exp") && completed && self.rad950.is_some_and(|r| r.path_held_bk);
         if let Some(r) = self.rad950.as_mut() {
             r.tx_active = false;
             r.path_held_bk = keep_bk;
@@ -526,11 +526,11 @@ impl Radio {
     /// click) and runs a 3-phase internal leakage sweep (`dial + 1,500 Hz` carrier + `m=0` / `m=200`
     /// CDCSS) while Si4732 stays unmuted (speaker muted) so DSP `ToneCal` (or `hiram-phased` HF
     /// Pre-Align on 17m-10m) measures exact BFO offset and `REG_40` deviation slope.
-    pub(super) async fn hf_self_cal(&mut self, freq: Freq10) {
+    pub(super) async fn hf_self_cal(&mut self, f: Freq10) {
         let in_rad = self.rad950.is_some_and(|r| !r.tx_active && r.rx_ready);
         let in_rtcw = self.rtcw.is_some_and(|r| !r.tx_active && r.rx_ready && r.dial < mhz(30));
         let in_hf_si = self.hf.is_some_and(|h| h.si) && self.path.keyed().is_none();
-        if !in_rad && !in_rtcw && !in_hf_si {
+        if self.path.keyed().is_some() || (!in_rad && !in_rtcw && !in_hf_si) {
             crate::chan::HF_CAL_DONE.signal(false);
             return;
         }
@@ -544,8 +544,6 @@ impl Radio {
         if let Some(c) = crate::chan::TX_CAL.try_take() {
             (self.tx.cal, self.tx.gauge) = c;
         }
-        let plan_f = self.tx.plan.take().map_or(0, |(f, _, _, _)| f);
-        let f = if plan_f != 0 { plan_f } else { freq };
         let n = Sel::tx(f).chip();
         if !self.has(n) || !self.ptt_seen_released() {
             crate::chan::HF_CAL_DONE.signal(false);
@@ -1039,7 +1037,7 @@ impl Radio {
     /// BK4829 `REG_67` RSSI across a 32-step `0..=sweep_cap` `DAC2` staircase).
     /// Strictly honors factory calibration ceilings, region/extend/battery/TX-7 checks, and never
     /// touches factory flash.
-    pub(super) async fn ssb_pa_cal(&mut self, freq: Freq10) {
+    pub(super) async fn ssb_pa_cal(&mut self, f: Freq10, region: Region, extend: bool) {
         use core::sync::atomic::Ordering::Relaxed;
         use ferrite_core::uft8::polar_phys::{estimate_pa_cal, polar_hf_linear_cap, ssb_pa_band_idx};
 
@@ -1049,11 +1047,6 @@ impl Radio {
         if let Some(c) = crate::chan::TX_CAL.try_take() {
             (self.tx.cal, self.tx.gauge) = c;
         }
-        let Some((plan_f, region, extend, _)) = self.tx.plan.take() else {
-            crate::chan::SSB_PA_CAL_DONE.signal(None);
-            return;
-        };
-        let f = if plan_f != 0 { plan_f } else { freq };
         if self.chips != 0b11
             || self.path.keyed().is_some()
             || self.afsk_bk_on()

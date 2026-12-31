@@ -1782,3 +1782,28 @@ fn subhz_ack_is_distinct_from_radio_completion() {
     STATUS.applied(stop.ticket);
     assert_eq!(&r.ask_full(port, ty, &[8, 1]).1[2..], &[2, 0]);
 }
+
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn phased_session_reset_cancels_pending_work_and_keeps_stops() {
+    use ferrite_core::phased::Stream;
+    let mut r = Rig::new();
+    let hello = &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0];
+    let mut align = [10, 0, 0, 0, 0];
+    align[1..].copy_from_slice(&28_400_000u32.to_le_bytes());
+    assert_eq!(r.ask(Port::Cable, msg::HELLO, hello), 0);
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[1, 0xb0, 4, 0xf4, 0x81]), 0);
+    assert_eq!(r.app.phased.requested, Stream::start(1200, 500 | 0x8000, false));
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &align), 0);
+    align[1..].copy_from_slice(&21_200_000u32.to_le_bytes());
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &align), Status::Busy as u8);
+    assert_eq!(r.app.phased.prealign, Some(2_840_000));
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[12, 1]), 0);
+    assert_eq!(r.ask(Port::Cable, msg::HELLO, hello), 0);
+    assert_eq!(r.app.phased.requested, Stream::OFF);
+    assert_eq!(r.app.phased.prealign, None);
+    assert_eq!(r.app.phased.tone_cal, None);
+    assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[12, 0]), 0);
+    assert_eq!(r.ask(Port::Cable, msg::HELLO, hello), 0);
+    assert_eq!(r.app.phased.tone_cal, Some(false));
+}
