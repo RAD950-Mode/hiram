@@ -866,7 +866,7 @@ impl Radio {
                             *peak = ap;
                         }
                         {
-                            let va = &mut self.tx.voice_analyzer;
+                            let va = &mut *self.tx.voice_analyzer;
                             va.push(pcm);
                             if (step & 255) == 255 || step + 1 >= ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer::TOTAL_SAMPLES {
                                 let (ph, pct) = va.progress();

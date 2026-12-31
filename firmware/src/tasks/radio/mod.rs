@@ -739,7 +739,7 @@ struct Tx {
     #[cfg(feature = "flavour-hiram")]
     polar_phys: ferrite_core::uft8::polar_phys::PolarPhysDpd,
     #[cfg(feature = "flavour-hiram")]
-    voice_analyzer: ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer,
+    voice_analyzer: &'static mut ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer,
     /// Live microphone DC-blocker + ADC gain front-end (`AUX_POLAR_MIC`, 24 B).
     #[cfg(feature = "flavour-hiram")]
     polar_mic: ferrite_core::uft8::PolarMicFrontEnd,
@@ -1379,7 +1379,7 @@ fn make(slot: &'static mut core::mem::MaybeUninit<Radio>, bus: I2c) -> &'static 
                 #[cfg(feature = "flavour-hiram")]
                 polar_phys: ferrite_core::uft8::polar_phys::PolarPhysDpd::new_zeroed(),
                 #[cfg(feature = "flavour-hiram")]
-                voice_analyzer: ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer::new(),
+                voice_analyzer: cortex_m::singleton!(: ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer = ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer::new()).unwrap(),
                 #[cfg(feature = "flavour-hiram")]
                 polar_mic: ferrite_core::uft8::PolarMicFrontEnd::new(10, 10),
                 #[cfg(feature = "flavour-hiram")]

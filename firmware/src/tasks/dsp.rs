@@ -17,13 +17,13 @@
 
 use crate::chan::DSP;
 use crate::hal::{adc, audio, clock};
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::{Acquire, Relaxed, Release}};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use embassy_futures::select::{select, select4, Either, Either4};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
 use embassy_sync::channel::Channel;
 use embassy_sync::signal::Signal;
 use ferrite_app::aprs_live::FRAME_MAX;
-use ferrite_core::audio::{afsk_tx_at, burst_bits, to_dac, uafsk, Decim, TxBits, BLOCK_DAC, BLOCK_IN, BLOCK_OUT, BURST_MAX};
+use ferrite_core::audio::{afsk_tx_at, burst_bits, to_dac, uafsk, Decim, TxBits, BLOCK_DAC, BLOCK_IN, BLOCK_OUT};
 use ferrite_core::decoders::{Claim, Decoder, Found, Page};
 use ferrite_core::msg::{DecoderKind, DspCmd};
 
@@ -38,19 +38,6 @@ impl Frame {
     pub fn bytes(&self) -> &[u8] {
         &self.b[..self.len as usize]
     }
-}
-
-/// KISS-14 (decision 516): what one key-up sends: one frame (ours, or a KISS client's), or a KISS client's frames
-/// back to back, each after its 2-byte length (`ferrite_core::audio::burst_push`), [`BURST_MAX`] bytes at most.
-pub struct Burst {
-    pub len: u16,
-    /// The flags ahead of it, in 10 ms (the TX delay: KISS's, or 0 5 9 3's).
-    pub txdelay_10ms: u8,
-    /// FX.25 check bytes (16, 32, 64) for a frame alone, or 0 for plain AX.25 (APRS-45).
-    pub fx25: u8,
-    /// The AFSK level (APRS-49: 0 Low, 1 Mid, 2 High).
-    pub level: u8,
-    pub b: [u8; BURST_MAX],
 }
 
 /// What the decoder heard, for the APRS task: a frame, or an FX.25 block for it to correct (APRS-44: 0.27 to 1.03
@@ -68,55 +55,10 @@ pub enum Heard {
 const _: () = assert!(ferrite_core::acarsrx::FRAME_MAX <= FRAME_MAX);
 /// Frames heard, APRS and ACARS, to the UI task's APRS task: two deep (a second waits while the first is read; 672 B).
 pub static APRS_RX: Channel<M, Heard, 2> = Channel::new();
-/// The burst to send on the transmission the UI task just keyed: written where it is played from, so neither task's
-/// stack or future holds one (606 B each). The UI task's while `full` is false, this task's from there to the end
-/// of the burst.
-pub struct BurstSlot {
-    b: core::cell::UnsafeCell<Burst>,
-    full: AtomicBool,
-    go: Signal<M, ()>,
-}
-
-// SAFETY: `b` is only reached through `write` (the UI task's, while `full` is false) and `burst` (this task's, while it
-// is true); each side gives it up with a release store of `full` that the other's acquire load sees.
-unsafe impl Sync for BurstSlot {}
-
-impl BurstSlot {
-    const fn new() -> Self {
-        BurstSlot { b: core::cell::UnsafeCell::new(Burst { len: 0, txdelay_10ms: 0, fx25: 0, level: 0, b: [0; BURST_MAX] }), full: AtomicBool::new(false), go: Signal::new() }
-    }
-
-    /// The last burst is out: the next can be written.
-    pub fn free(&self) -> bool {
-        !self.full.load(Acquire)
-    }
-
-    /// The next burst written by `f`, to go with [`BurstSlot::send`]; None while the last is still playing. The UI
-    /// task's alone.
-    pub fn write<R>(&self, f: impl FnOnce(&mut Burst) -> R) -> Option<R> {
-        // SAFETY: `full` is false, so this task's half isn't reading it, and the UI task (the only caller) is one task.
-        self.free().then(|| f(unsafe { &mut *self.b.get() }))
-    }
-
-    /// The burst written, to play now.
-    pub fn send(&self) {
-        self.full.store(true, Release);
-        self.go.signal(());
-    }
-
-    /// The burst handed over (after `go`), None if there is none.
-    fn burst(&self) -> Option<&Burst> {
-        // SAFETY: `full` is true, so `write` doesn't touch it until `done`, which this task calls after its last use.
-        (!self.free()).then(|| unsafe { &*self.b.get() })
-    }
-
-    fn done(&self) {
-        self.full.store(false, Release);
-    }
-}
-
-/// A burst to send on the transmission the UI task just keyed, and its "sent" (true) or "not sent" (false).
-pub static AFSK_TX: BurstSlot = BurstSlot::new();
+#[path = "burst.rs"]
+mod burst;
+use burst::Burst;
+pub use burst::AFSK_TX;
 pub static AFSK_DONE: Signal<M, bool> = Signal::new();
 /// TERM-33, TERM-34: the transmit test's generator to play now (Some, from the key-up; another Some takes over
 /// seamlessly) or to stop (None, at the release), and the equaliser its samples go through (TERM-33.16).
@@ -787,14 +729,12 @@ pub async fn task() {
                 SSTV_DONE.signal(whole);
                 crate::chan::TERM_WAKE.signal(());
             }
-            Either4::Third(Either::First(())) => {
+            Either4::Third(Either::First(b)) => {
                 if capturing {
                     audio::capture_stop();
                 }
-                if let Some(b) = AFSK_TX.burst() {
-                    OwnFrame(play(b)).await; // ferrite#471: the burst's encoding off this frame
-                }
-                AFSK_TX.done();
+                OwnFrame(play(&b)).await;
+                drop(b);
                 // PWR-26.9.1: a digipeater's copy comes back before the squelch's open reaches here (Alex, Nov 4,
                 // clear: the speaker broke squelch on the echo, nothing framed): capture now, whatever the squelch.
                 if running == DecoderKind::Afsk {

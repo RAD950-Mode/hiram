@@ -312,7 +312,7 @@ impl Aprs {
                 if live.tx.keyed && live.tx.slot == SLOT_C && AFSK_TX.free() {
                     // KISS-14: the client's frames waiting now, as many as one key-up takes, back to back
                     let q = &mut self.kiss_q;
-                    let sent = AFSK_TX.write(|out| {
+                    let sent = AFSK_TX.publish(|out| {
                         if what != "KISS" {
                             return Some((out.len as usize, out.txdelay_10ms, 1)); // ours, there since it was made
                         }
@@ -320,13 +320,12 @@ impl Aprs {
                         (out.len, out.txdelay_10ms, out.fx25, out.level) = (used as u16, txdelay, 0, 1);
                         Some((used, txdelay, n))
                     });
-                    let Some((used, txdelay, frames)) = sent.flatten() else {
+                    let Some((used, txdelay, frames)) = sent else {
                         // KISS turned off while keying: nothing left to send
                         transmit::data_unkey(app, SLOT_C);
                         self.tx = Tx::Idle;
                         return;
                     };
-                    AFSK_TX.send();
                     if what == "Beacon" {
                         extra.aprs.beacon_sent(now_s); // APRS-53: on the Sent page
                         extra.changed();

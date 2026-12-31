@@ -18,7 +18,7 @@
 use crate::chan::DSP;
 use crate::hal::{adc, audio, clock};
 #[cfg(not(feature = "hiram-exp"))]
-use core::sync::atomic::{AtomicBool, Ordering::{Acquire, Release}};
+use core::cell::RefCell;
 use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use embassy_futures::select::{select4, Either4};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex as M;
@@ -29,7 +29,7 @@ use embassy_sync::signal::Signal;
 use ferrite_app::aprs_live::FRAME_MAX;
 use ferrite_core::audio::{uafsk, Decim, BLOCK_IN, BLOCK_OUT};
 #[cfg(not(feature = "hiram-exp"))]
-use ferrite_core::audio::{afsk_tx_at, burst_bits, TxBits, BURST_MAX};
+use ferrite_core::audio::{afsk_tx_at, burst_bits, TxBits};
 #[cfg(any(not(feature = "hiram-exp"), all(feature = "tx", feature = "bench")))]
 use ferrite_core::audio::{to_dac, BLOCK_DAC};
 use ferrite_core::decoders::{Claim, Decoder, Found};
@@ -50,15 +50,7 @@ impl Frame {
 }
 
 #[cfg(not(feature = "hiram-exp"))]
-pub struct Burst {
-    pub len: u16,
-    pub txdelay_10ms: u8,
-    pub fx25: u8,
-    pub level: u8,
-    pub b: [u8; BURST_MAX],
-}
-
-#[cfg(not(feature = "hiram-exp"))]
+#[derive(Clone, Copy)]
 pub enum Heard {
     Frame(Frame),
     Fx25(uafsk::Fx25Block),
@@ -68,114 +60,64 @@ pub enum Heard {
 }
 
 #[cfg(not(feature = "hiram-exp"))]
-/// Two-deep in-place ring for `Heard` frames from DSP (prio 6) to UI (thread mode).
-/// Writing directly into the static slot avoids ~960 B of `Heard` stack temporaries on the DSP interrupt stack.
-pub struct AprsRxRing {
-    slots: [core::cell::UnsafeCell<core::mem::MaybeUninit<Heard>>; 2],
-    head: core::sync::atomic::AtomicU8,
-    len: core::sync::atomic::AtomicU8,
+/// Two-deep FIFO. Only the DSP producer writes to an empty slot.
+/// A full frame is never passed by value on the interrupt stack.
+pub struct AprsRxRing(critical_section::Mutex<RefCell<Queue>>);
+
+#[cfg(not(feature = "hiram-exp"))]
+struct Queue {
+    slots: [Heard; 2],
+    head: u8,
+    len: u8,
 }
 
 #[cfg(not(feature = "hiram-exp"))]
-unsafe impl Sync for AprsRxRing {}
-
-#[cfg(not(feature = "hiram-exp"))]
 impl AprsRxRing {
-    const fn new() -> Self {
-        Self {
-            slots: [
-                core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
-                core::cell::UnsafeCell::new(core::mem::MaybeUninit::uninit()),
-            ],
-            head: core::sync::atomic::AtomicU8::new(0),
-            len: core::sync::atomic::AtomicU8::new(0),
-        }
-    }
-
     pub fn is_empty(&self) -> bool {
-        self.len.load(Acquire) == 0
+        critical_section::with(|cs| self.0.borrow_ref(cs).len == 0)
     }
 
-    fn push_in_place(&self, init: impl FnOnce(*mut Heard)) -> bool {
-        critical_section::with(|_| {
-            let n = self.len.load(Relaxed);
-            if n >= 2 {
+    fn push_in_place(&self, fill: impl FnOnce(&mut Heard)) -> bool {
+        critical_section::with(|cs| {
+            let mut q = self.0.borrow_ref_mut(cs);
+            if q.len == 2 {
                 return false;
             }
-            let idx = ((self.head.load(Relaxed) + n) & 1) as usize;
-            // SAFETY: interrupts are disabled in the critical section and `idx` is unoccupied (`n < 2`).
-            unsafe {
-                let p = (*self.slots[idx].get()).as_mut_ptr();
-                init(p);
-            }
-            self.len.store(n + 1, Release);
+            let i = (q.head + q.len) & 1;
+            fill(&mut q.slots[i as usize]);
+            q.len += 1;
             true
         })
     }
 
     pub fn try_receive(&self) -> Result<Heard, ()> {
-        critical_section::with(|_| {
-            let n = self.len.load(Relaxed);
-            if n == 0 {
+        critical_section::with(|cs| {
+            let mut q = self.0.borrow_ref_mut(cs);
+            if q.len == 0 {
                 return Err(());
             }
-            let h = self.head.load(Relaxed) as usize;
-            // SAFETY: interrupts are disabled in the critical section and `h` holds an initialized `Heard`.
-            let val = unsafe { (*self.slots[h].get()).assume_init_read() };
-            self.head.store(((h + 1) & 1) as u8, Relaxed);
-            self.len.store(n - 1, Release);
+            let val = q.slots[q.head as usize];
+            q.head ^= 1;
+            q.len -= 1;
             Ok(val)
         })
     }
 }
 
 #[cfg(not(feature = "hiram-exp"))]
-pub static APRS_RX: AprsRxRing = AprsRxRing::new();
+pub static APRS_RX: AprsRxRing = AprsRxRing(critical_section::Mutex::new(RefCell::new(Queue {
+    slots: [Heard::Frame(Frame { len: 0, b: [0; FRAME_MAX] }); 2],
+    head: 0,
+    len: 0,
+})));
 
 #[cfg(not(feature = "hiram-exp"))]
-pub struct BurstSlot {
-    b: core::cell::UnsafeCell<Burst>,
-    full: AtomicBool,
-    go: Signal<M, ()>,
-}
-
+#[path = "burst.rs"]
+mod burst;
 #[cfg(not(feature = "hiram-exp"))]
-unsafe impl Sync for BurstSlot {}
-
+use burst::Burst;
 #[cfg(not(feature = "hiram-exp"))]
-impl BurstSlot {
-    const fn new() -> Self {
-        BurstSlot {
-            b: core::cell::UnsafeCell::new(Burst { len: 0, txdelay_10ms: 0, fx25: 0, level: 0, b: [0; BURST_MAX] }),
-            full: AtomicBool::new(false),
-            go: Signal::new(),
-        }
-    }
-
-    pub fn free(&self) -> bool {
-        !self.full.load(Acquire)
-    }
-
-    pub fn write<R>(&self, f: impl FnOnce(&mut Burst) -> R) -> Option<R> {
-        self.free().then(|| f(unsafe { &mut *self.b.get() }))
-    }
-
-    pub fn send(&self) {
-        self.full.store(true, Release);
-        self.go.signal(());
-    }
-
-    fn burst(&self) -> Option<&Burst> {
-        (!self.free()).then(|| unsafe { &*self.b.get() })
-    }
-
-    fn done(&self) {
-        self.full.store(false, Release);
-    }
-}
-
-#[cfg(not(feature = "hiram-exp"))]
-pub static AFSK_TX: BurstSlot = BurstSlot::new();
+pub use burst::AFSK_TX;
 #[cfg(not(feature = "hiram-exp"))]
 pub static AFSK_DONE: Signal<M, bool> = Signal::new();
 
@@ -736,10 +678,9 @@ fn frame_found(b: &[u8]) {
     #[cfg(not(feature = "hiram-exp"))]
     {
         FRAMES.fetch_add(1, Relaxed);
-        let ok = APRS_RX.push_in_place(|p| unsafe {
-            core::ptr::write_bytes(p as *mut u8, 0, core::mem::size_of::<Heard>());
-            p.write(Heard::Frame(Frame { len: 0, b: [0; FRAME_MAX] }));
-            if let Heard::Frame(fr) = &mut *p {
+        let ok = APRS_RX.push_in_place(|p| {
+            *p = Heard::Frame(Frame { len: 0, b: [0; FRAME_MAX] });
+            if let Heard::Frame(fr) = p {
                 let n = b.len().min(FRAME_MAX);
                 fr.len = n as u16;
                 fr.b[..n].copy_from_slice(&b[..n]);
@@ -757,8 +698,8 @@ fn frame_found(b: &[u8]) {
 fn fx25_found(b: &uafsk::Fx25Block) {
     #[cfg(not(feature = "hiram-exp"))]
     {
-        let ok = APRS_RX.push_in_place(|p| unsafe {
-            p.write(Heard::Fx25(*b));
+        let ok = APRS_RX.push_in_place(|p| {
+            *p = Heard::Fx25(*b);
         });
         if !ok {
             DROPPED.fetch_add(1, Relaxed);
@@ -773,8 +714,8 @@ fn miss_found(m: &uafsk::Miss, level: u16) {
     #[cfg(not(feature = "hiram-exp"))]
     {
         if m.addresses { &MISSED } else { &NOISE }.fetch_add(1, Relaxed);
-        let _ = APRS_RX.push_in_place(|p| unsafe {
-            p.write(Heard::Miss(*m, level));
+        let _ = APRS_RX.push_in_place(|p| {
+            *p = Heard::Miss(*m, level);
         });
     }
     #[cfg(feature = "hiram-exp")]
@@ -1356,14 +1297,12 @@ pub async fn task() {
             #[cfg(feature = "hiram-exp")]
             Either4::Third(never) => match never {},
             #[cfg(not(feature = "hiram-exp"))]
-            Either4::Third(()) => {
+            Either4::Third(b) => {
                 if capturing {
                     audio::capture_stop();
                 }
-                if let Some(b) = AFSK_TX.burst() {
-                    DspOwnFrame(play(b)).await;
-                }
-                AFSK_TX.done();
+                DspOwnFrame(play(&b)).await;
+                drop(b);
                 if running == DecoderKind::Afsk {
                     tail = tail.max(ferrite_core::msg::AFTER_TX_MS / HALF_MS);
                 }
