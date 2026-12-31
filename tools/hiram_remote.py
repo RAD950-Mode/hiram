@@ -2043,12 +2043,25 @@ class RadioBackend:
         stamp_utc = 0
         written_utc = 0
         try:
-            count = len(self.link.used(WHAT_SAT))
+            first = 0
+            while first < 32:
+                st, r = self.link.ask(self.fl.READ_MANY, struct.pack("<BHH", WHAT_SAT, first, 32 - first))
+                if st != 0 or len(r) < 2:
+                    break
+                nxt = struct.unpack_from("<H", r, 0)[0]
+                off = 2
+                while off + 3 <= len(r):
+                    rec_len = r[off + 2]
+                    off += 3 + rec_len
+                    count += 1
+                if nxt <= first or nxt >= 32:
+                    break
+                first = nxt
         except Exception:
             pass
         try:
-            r = self.link.ok(self.fl.READ_MANY, struct.pack("<BHH", WHAT_SAT_INFO, 0, 1))
-            if len(r) >= 21 and r[4] == 16:
+            st, r = self.link.ask(self.fl.READ_MANY, struct.pack("<BHH", WHAT_SAT_INFO, 0, 1))
+            if st == 0 and len(r) >= 21 and r[4] == 16:
                 decl_i16 = struct.unpack_from("<h", r, 5)[0]
                 if decl_i16 != SAT_NO_DECL:
                     decl_deg = round(decl_i16 / 10.0, 1)
