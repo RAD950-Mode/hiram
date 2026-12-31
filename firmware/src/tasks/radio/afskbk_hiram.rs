@@ -14,19 +14,16 @@ use embassy_sync::signal::Signal;
 #[cfg(feature = "bench")]
 use ferrite_core::txtest::{bk_gain, bk_tone, Arm, BkFlags, Signal as TxSig, Rad950Bk};
 use ferrite_core::polar_test::PolarTest;
-use ferrite_radio::chip::{Ft8Saved, Rad950Saved};
+use ferrite_radio::chip::Ft8Saved;
+#[cfg(any(feature = "bench", feature = "hiram-exp"))]
+use ferrite_radio::chip::Rad950Saved;
 
 /// Latched when `AUX_POLAR_MIC` hits its `max_ms` schedule ceiling so `afsk_bk_halt_mode` records abort_reason=2.
 static VOICE_TX_TIMEOUT_HIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
-/// Radio-task-owned 12 kHz Physics-DPD Polar EER SSB state (`~640 B` `.bss`, `0 B` stack frame in `init_radio`).
-static mut POLAR_PHYS: ferrite_core::uft8::polar_phys::PolarPhysDpd =
-    ferrite_core::uft8::polar_phys::PolarPhysDpd::new_zeroed();
-/// Radio-task-owned 6 kHz Zero-RF Personal Voice Setup analyzer (`~340 B` `.bss`, `0 B` stack frame).
-static mut VOICE_ANALYZER: ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer =
-    ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer::new();
 /// TMR5's priority: the time driver's (4), above every executor.
 const PRIO: u8 = 4;
 /// RAD950 substep rate: 64 substeps per 80 ms symbol = 800 Hz (1,500 TMR5 ticks at 1.2 MHz).
+#[cfg(feature = "hiram-exp")]
 const RAD950_STEP_HZ: u32 = 800;
 /// FT8 GFSK update rate: 80 updates per 160 ms symbol = 500 Hz (2,400 TMR5 ticks at 1.2 MHz = exact 2.000 ms).
 const FT8_STEP_HZ: u32 = 500;
@@ -66,6 +63,7 @@ pub(super) const AUX_ISCAT: u8 = 8;
 pub(super) const AUX_JT4: u8 = 9;
 pub(super) const AUX_HSCW: u8 = 10;
 /// Short 5 ms lead (4 * 1.25 ms) after PA ramp before symbol 0 of a live RAD950 burst.
+#[cfg(feature = "hiram-exp")]
 const RAD950_LIVE_LEAD_STEPS: u32 = 4;
 
 enum SchedKind {
@@ -145,6 +143,7 @@ enum RunMode {
         last_step: u32,
         saved: Rad950Saved,
     },
+    #[cfg(feature = "hiram-exp")]
     Rad950Live {
         last_step: u32,
         saved: Rad950Saved,
@@ -206,6 +205,7 @@ impl Radio {
 
     /// Start a live 110-symbol RAD950 burst on chip `n` using tones already loaded into `self.tx.live_tones`.
     #[inline(never)]
+    #[cfg(feature = "hiram-exp")]
     pub(super) fn rad950_live_start_loaded(&mut self, n: u8) {
         let narrow = self.tx.narrow;
         let saved = radio_chip::rad950_bk_prime(&mut self.chip(n), 0, 0, narrow);
@@ -230,10 +230,7 @@ impl Radio {
     /// Start Zero-RF (`0 mW`) 6 kHz Personal Voice Setup capture on `mic_chip` using `TMR5`.
     #[inline(never)]
     pub(super) fn voice_setup_start(&mut self, mic_chip: u8) {
-        // SAFETY: `VOICE_ANALYZER` is accessed exclusively from the Radio task.
-        unsafe {
-            (*core::ptr::addr_of_mut!(VOICE_ANALYZER)).reset();
-        }
+        self.tx.voice_analyzer.reset();
         self.tx.polar_mic = ferrite_core::uft8::PolarMicFrontEnd::new(10, 0);
         crate::chan::SSB_VOICE_PROG.store(1 << 24, Relaxed);
         // Exact 6,000 Hz (`1,200,000 / 200 = 6,000.000 Hz`, 166.67 us/tick).
@@ -247,8 +244,7 @@ impl Radio {
 
     #[inline(never)]
     pub(super) fn voice_setup_finish_result(&self) -> ferrite_core::uft8::polar_phys::SsbVoiceResult {
-        // SAFETY: `VOICE_ANALYZER` is accessed exclusively from the Radio task.
-        unsafe { (*core::ptr::addr_of!(VOICE_ANALYZER)).finish() }
+        self.tx.voice_analyzer.finish()
     }
 
     /// True while Zero-RF Personal Voice Setup is sampling via `TMR5`.
@@ -319,12 +315,8 @@ impl Radio {
             for b in &mut self.bk {
                 b.bus().wire.set_fast_write_ns(600);
             }
-            // SAFETY: `POLAR_PHYS` is accessed exclusively from the Radio task (`aux_dig_live_start` / `afsk_bk_edge`).
-            unsafe {
-                let phys = &mut *core::ptr::addr_of_mut!(POLAR_PHYS);
-                phys.reset(p_mode, p_prof, !lsb, gate, cap_pa, high_pa);
-                phys.set_cal(pa_knee, SsbVoiceCfg::unpack(voice_byte));
-            }
+            self.tx.polar_phys.reset(p_mode, p_prof, !lsb, gate, cap_pa, high_pa);
+            self.tx.polar_phys.set_cal(pa_knee, SsbVoiceCfg::unpack(voice_byte));
             PHYS_RUN.store(
                 (p_mode as u32)
                     | ((p_prof as u32) << 4)
@@ -479,6 +471,7 @@ impl Radio {
                         }
                     }
                 }
+                #[cfg(feature = "hiram-exp")]
                 RunMode::Rad950Live { last_step, saved } => {
                     if n >= RAD950_LIVE_LEAD_STEPS {
                         let sym = ((n - RAD950_LIVE_LEAD_STEPS) / 64) as usize;
@@ -671,9 +664,7 @@ impl Radio {
                                         }
                                     }
                                 };
-                                // SAFETY: single-threaded Radio task access only.
-                                let (pa12, df_comp, muted) =
-                                    unsafe { (*core::ptr::addr_of_mut!(POLAR_PHYS)).step_pcm(pcm, odd_tick) };
+                                let (pa12, df_comp, muted) = self.tx.polar_phys.step_pcm(pcm, odd_tick);
                                 // Guarantee AT MOST ONE BK4829 SPI write per 83.3 us 12 kHz edge (0 missed ticks):
                                 //   Mute:   tick 48 (4.0 ms) -> REG_36=0 (state 1), tick 49 -> REG_30 mute (state 3).
                                 //   Unmute: tick 0 -> REG_30 restore (state 2), tick 1 -> REG_40 park (state 1),
@@ -702,16 +693,9 @@ impl Radio {
                                                 // Continuous 12-bit DAC2 (`EN2=1, D2OBDIS=0`; never toggles PA5 to OutPp)
                                                 crate::hal::pa::set12(pa12, false);
                                                 let cur_b = POLAR_BLANK_STATE.load(Relaxed) != 0;
-                                                let (want_b, fm) = unsafe {
-                                                    (*core::ptr::addr_of_mut!(POLAR_PHYS)).step_blank_plan(
-                                                        df_comp,
-                                                        cur_b,
-                                                        *last_m,
-                                                        *m0,
-                                                        slope,
-                                                        self.tx.polar_err_1e4,
-                                                    )
-                                                };
+                                                let (want_b, fm) = self.tx.polar_phys.step_blank_plan(
+                                                    df_comp, cur_b, *last_m, *m0, slope, self.tx.polar_err_1e4,
+                                                );
                                                 let want = if want_b { 1u8 } else { 0u8 };
                                                 if want != POLAR_BLANK_STATE.load(Relaxed) {
                                                     let w30 = if want == 1 { *reg30 & !0x0008 } else { *reg30 };
@@ -727,9 +711,7 @@ impl Radio {
                                     } else {
                                         crate::hal::pa::set12(0, false);
                                         POLAR_BLANK_STATE.store(0, Relaxed);
-                                        unsafe {
-                                            (*core::ptr::addr_of_mut!(POLAR_PHYS)).reset_blank_plan();
-                                        }
+                                        self.tx.polar_phys.reset_blank_plan();
                                         if *drv_state < 3 {
                                             *pause_ticks = pause_ticks.saturating_add(1);
                                             if *drv_state == 0 && *pause_ticks >= 48 {
@@ -758,8 +740,7 @@ impl Radio {
                                     run.writes += 1;
                                 }
                                 if (step & 255) == 0 {
-                                    self.live.tx.mic =
-                                        unsafe { (*core::ptr::addr_of!(POLAR_PHYS)).level() } >> 1;
+                                    self.live.tx.mic = self.tx.polar_phys.level() >> 1;
                                 }
                                 if (step & 511) == 511 {
                                     let sw = self.tx.polar_mic.take_swing();
@@ -884,9 +865,8 @@ impl Radio {
                         if ap > *peak {
                             *peak = ap;
                         }
-                        // SAFETY: single-threaded Radio task access only.
-                        unsafe {
-                            let va = &mut *core::ptr::addr_of_mut!(VOICE_ANALYZER);
+                        {
+                            let va = &mut self.tx.voice_analyzer;
                             va.push(pcm);
                             if (step & 255) == 255 || step + 1 >= ferrite_core::uft8::polar_phys::VoiceSetupAnalyzer::TOTAL_SAMPLES {
                                 let (ph, pct) = va.progress();
@@ -925,6 +905,7 @@ impl Radio {
                 RunMode::Afsk => radio_chip::afsk_bk_end(&mut self.chip(chip)),
                 #[cfg(feature = "bench")]
                 RunMode::Rad950 { saved, .. } => radio_chip::rad950_bk_end(&mut self.chip(chip), &saved),
+                #[cfg(feature = "hiram-exp")]
                 RunMode::Rad950Live { saved, .. } => radio_chip::rad950_bk_end(&mut self.chip(chip), &saved),
                 RunMode::Ft8Live { saved, .. }
                 | RunMode::WsprLive { saved, .. } => {
