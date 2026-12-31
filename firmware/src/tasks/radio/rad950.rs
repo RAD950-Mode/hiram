@@ -707,9 +707,9 @@ impl Radio {
         // Fast in-band VFO retune (< 1 ms): both chips already awake on the same path & REG_36.
         if let Some(prev) = self.bfo {
             if Sel::rx(prev.freq) == rx_sel && prev.reg36 == reg36 && reg36 != 0 {
-                // BK4829 AF pin DC bias sits below mid-rail (~1.12 V, ~1400 ADC counts above GND);
-                // af_gain(42, 14) (-2.5 dB vs stock FM 43/15, -8.0 dB vs old 54/15) keeps 100%-depth
-                // BFO AM beats (|S_sig| == |S_BFO|) cleanly clear of both PA2 GND and +32752 rails.
+                // BK4829 AF pin DC bias sits below mid-rail; af_gain(42, 14) (-2.5 dB vs stock
+                // FM 43/15, -8.0 dB vs old 54/15) eliminated 12-bit PCM rail hits across CW,
+                // two-tone, and CESSB speech captures on live hardware.
                 let (g2, dac) = (42, 14);
                 let prev_bfo_freq = (prev.freq as i64 + (prev.off_hz as i64) / 10).max(1) as Freq10;
                 if prev.rf_filter != rf_filter {
@@ -777,10 +777,8 @@ impl Radio {
         // or frequency-pulled by the FM/AM voice gate.
         radio_chip::rx_data(&mut self.chip(rx_chip), (true, true));
         self.data_rx[rx_chip as usize] = Some((true, true));
-        // BK4829 AF pin DC bias sits below mid-rail (~1.12 V, ~1400 ADC counts above GND);
-        // af_gain(42, 14) (-2.5 dB vs stock FM 43/15) preserves >6 dB headroom below both the
-        // PA2 bottom rail (`AUDIO_CLIPS`) and 12-bit PCM positive rail (+32752) even at 100% AM
-        // modulation depth when an incoming SSB/CW signal equals the local BFO level.
+        // BK4829 AF pin DC bias sits below mid-rail; af_gain(42, 14) (-2.5 dB vs stock FM 43/15)
+        // eliminated 12-bit PCM rail hits across CW, two-tone, and CESSB speech captures.
         self.chip(rx_chip).af_gain(42, 14);
         self.chip(rx_chip).af_out(AfOut::Normal);
         speaker(spk_on && !self.muted && !self.hf_spk_muted);

@@ -399,12 +399,21 @@ class StreamPort:
             self.ser = None
         else:
             import serial
-            self.ser = serial.Serial(spec, 115200, timeout=0.05)
+            self.ser = serial.Serial(spec, 115200, timeout=0.05, write_timeout=1.0)
             self.sock = None
         self.buf = bytearray()
 
     def write(self, b):
-        (self.sock.sendall if self.sock else self.ser.write)(b)
+        if self.sock:
+            self.sock.sendall(b)
+            return
+        view = memoryview(b)
+        sent = 0
+        while sent < len(view):
+            n = self.ser.write(view[sent:])
+            if not n:
+                raise OSError(f"Short serial write ({sent}/{len(view)} bytes)")
+            sent += n
 
     def read(self):
         if self.sock:
