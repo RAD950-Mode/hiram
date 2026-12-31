@@ -1,7 +1,7 @@
 //! The driver against a register-file model: stock's start-up word for word, the receive features' register
 //! values, and that nothing a receive-only build can call sets a transmit bit.
 
-use bk4829::{dcs_codeword, int, reg, AfOut, Bandwidth, Bk4829, Bus, Demod, Fsk, Squelch};
+use bk4829::{dcs_codeword, int, reg, AfGain, AfOut, Bandwidth, Bk4829, Bus, ChannelMode, Demod, Fsk, IfBw, RfFilter, Squelch, AF_GAIN_RX};
 
 #[derive(Default)]
 struct Regs {
@@ -576,4 +576,34 @@ fn freq_read_back_never_overflows() {
     bk.write(reg::FREQ_LO, 0x5BC0);
     bk.write(reg::FREQ_HI, 0x00DD); // 14,506,944 x 10 Hz
     assert_eq!(bk.freq(), 145_069_440);
+}
+
+#[test]
+fn rf_filter_and_af_gain_builders_match_verified_words() {
+    assert_eq!(RfFilter::WIDE_25K.to_raw(), 0x3028);
+    assert_eq!(RfFilter::STOCK_NARROW_12K5.to_raw(), 0x4008);
+    assert_eq!(RfFilter::SSB_12K5.to_raw(), 0x2408);
+    assert_eq!(RfFilter::NAR_12K5.to_raw(), 0x1208);
+    assert_eq!(RfFilter::WID_12K5.to_raw(), 0x4808);
+    // Matched BFO filters must keep strong == weak in 12.5 kHz mode (never 6.25 kHz).
+    for f in [RfFilter::SSB_12K5, RfFilter::NAR_12K5, RfFilter::WID_12K5] {
+        assert_eq!(f.mode, ChannelMode::Khz12_5);
+        assert_eq!(f.strong, f.weak);
+    }
+    assert_eq!(RfFilter::matched(ChannelMode::Khz6_25, IfBw::Khz2_5).to_raw(), 0x2418);
+
+    assert_eq!(AfGain::STOCK_RX.to_bits(), AF_GAIN_RX & 0x03FF);
+    assert_eq!(AfGain::BFO_CLEAN.to_bits(), (42 << 4) | 14);
+    assert_eq!(AfGain::MIC_BOOST.to_bits(), 0x02FF);
+    assert_eq!(AfGain::LAB_FLAT.to_bits(), (35 << 4) | 13);
+    // Clamping prevents modulo-64/modulo-16 wraparound on accidental overflow.
+    assert_eq!(AfGain::new(99, 20), AfGain::new(63, 15));
+
+    let mut r = Regs::new();
+    r.regs[reg::AF_GAIN as usize] = 0xB000;
+    let mut bk = Bk4829::new(&mut r);
+    bk.rf_filter(RfFilter::SSB_12K5);
+    bk.set_af_gain(AfGain::BFO_CLEAN);
+    assert_eq!(r.regs[reg::RF_FILTER as usize], 0x2408);
+    assert_eq!(r.regs[reg::AF_GAIN as usize], 0xB2AE);
 }

@@ -7,6 +7,7 @@
 //! transponder carries, its squelch sent as the APRS slot's (SAT-14.3).
 
 use super::*;
+use ferrite_radio::linear_sat::{linear_rx_plan, LinearBw, LinearMod, Sideband};
 
 /// Satellite mode's own index in [`Radio::tuned`] (after the scope's).
 pub(super) const SAT_TUNED: u8 = 6;
@@ -14,34 +15,66 @@ pub(super) const SAT_TUNED: u8 = 6;
 #[cfg(feature = "tx")]
 pub(super) const SAT_SLOT: u8 = 4;
 
-/// Satellite mode running: the downlink, the uplink for the next key-up (and keyed, the one it is on), the
-/// access or arming tone, half duplex.
+/// Transponder operating mode: either FM (CTCSS + half-duplex) or Linear SSB/CW.
+///
+/// Separates FM's `half_duplex` boolean from Linear's `LinearMod::{SsbVoice, Cw}` at the type
+/// level so one can never be aliased onto the other.
+#[derive(Clone, Copy)]
+pub(super) enum SatMode {
+    Fm {
+        tone: u16,
+        half_duplex: bool,
+    },
+    Linear {
+        modulation: LinearMod,
+        bw: LinearBw,
+        sideband: Sideband,
+        /// Base PLL frequency (`up - 50 Hz`) for glitch-free sub-Hz `REG_40` Doppler tracking while keyed.
+        #[cfg(feature = "tx")]
+        subhz_base: Freq10,
+        #[cfg(feature = "tx")]
+        subhz_saved: Option<radio_chip::Ft8Saved>,
+    },
+}
+
+/// Flea-power FSK companion link role. Hardware FSK RX state only exists in `FdxTx`.
+#[derive(Clone, Copy)]
+pub(super) enum CompRole {
+    Off,
+    FdxRx,
+    FdxTx {
+        fsk_on: bool,
+        rx_buf: [u16; ferrite_core::sat::companion::WORDS],
+        rx_len: u8,
+    },
+}
+
+/// Satellite mode running: downlink, uplink, power level, typed transponder mode, and companion role.
 #[derive(Clone, Copy)]
 pub(super) struct SatRun {
     pub down: Freq10,
     pub up: Freq10,
-    pub tone: u16,
-    pub hd: bool,
     /// The uplink's power (TX-9 levels: the satellite's choice, Low to start; SAT-22).
     pub power: u8,
-    /// True for `Kind::Linear` CW/SSB transponders (Dual-BK4829 Internal BFO RX + CW TX).
-    pub linear: bool,
-    /// Linear satellite RX BK4829 IF filter (`0` = SSB `±2.5 kHz`, `1` = NAR `±2.0 kHz`, `2` = WID `±3.75 kHz`).
-    pub linear_bw: u8,
-    /// Linear satellite RX sideband (`false` = USB lower-skirt BFO, `true` = LSB upper-skirt BFO).
-    pub linear_lsb: bool,
-    /// Base PLL frequency (`up - 50 Hz`) for glitch-free sub-Hz `REG_40` Doppler tracking while keyed.
-    #[cfg(feature = "tx")]
-    pub subhz_base: Freq10,
-    #[cfg(feature = "tx")]
-    pub subhz_saved: Option<radio_chip::Ft8Saved>,
-    /// Flea-power FSK companion role (`0` Off, `1` FDX RX Master, `2` FDX TX Follower).
-    pub comp_role: u8,
-    /// True while BK4829 hardware FSK RX is armed on the UHF chip (`FDX TX` idle listener).
-    pub comp_fsk_on: bool,
-    /// Partial 16-word BK4829 FSK RX buffer and current word count.
-    pub comp_rx_buf: [u16; ferrite_core::sat::companion::WORDS],
-    pub comp_rx_len: u8,
+    pub mode: SatMode,
+    pub comp: CompRole,
+}
+
+impl SatRun {
+    pub(super) fn is_fdx_tx(&self) -> bool {
+        matches!(self.comp, CompRole::FdxTx { .. })
+    }
+
+    pub(super) fn is_fsk_on(&self) -> bool {
+        matches!(self.comp, CompRole::FdxTx { fsk_on: true, .. })
+    }
+
+    pub(super) fn clear_fsk_on(&mut self) {
+        if let CompRole::FdxTx { fsk_on, rx_len, .. } = &mut self.comp {
+            *fsk_on = false;
+            *rx_len = 0;
+        }
+    }
 }
 
 const COMP_FLEA_REG36: u16 = 0x807F;
@@ -66,20 +99,9 @@ fn sat_run_default() -> SatRun {
     SatRun {
         down: 0,
         up: 0,
-        tone: 0,
-        hd: false,
         power: 0,
-        linear: false,
-        linear_bw: 0,
-        linear_lsb: false,
-        #[cfg(feature = "tx")]
-        subhz_base: 0,
-        #[cfg(feature = "tx")]
-        subhz_saved: None,
-        comp_role: 0,
-        comp_fsk_on: false,
-        comp_rx_buf: [0; ferrite_core::sat::companion::WORDS],
-        comp_rx_len: 0,
+        mode: SatMode::Fm { tone: 0, half_duplex: false },
+        comp: CompRole::Off,
     }
 }
 
@@ -93,7 +115,7 @@ impl Radio {
                 self.sat_unkey().await;
             }
             if let Some(old) = self.sat.take() {
-                if old.comp_fsk_on {
+                if old.is_fsk_on() {
                     let c = Sel::rx(ferrite_core::sat::companion::SYNC_FREQ).chip();
                     if self.has(c) {
                         self.chip(c).fsk_off();
@@ -139,7 +161,7 @@ impl Radio {
 
     /// The downlink's chip on it, the other chip asleep unless keyed; the receive path to it.
     async fn sat_tune(&mut self) {
-        if self.sat.is_some_and(|r| r.comp_role == ferrite_core::sat::companion::CMD_FDX_TX) {
+        if self.sat.is_some_and(|r| r.is_fdx_tx()) {
             if self.path.keyed().is_none() {
                 self.sat_comp_fsk_ensure().await;
             }
@@ -159,46 +181,19 @@ impl Radio {
             return;
         };
         #[cfg(feature = "tx")]
-        if r.linear {
+        if let SatMode::Linear { modulation, bw, sideband, .. } = r.mode {
             if self.path.keyed().is_none() {
-                // Linear CW/SSB transponder RX via Dual-BK4829 Internal BFO:
-                // Tight 12.5 kHz-mode BK4829 `REG_43` IF filter (`bits[5:4]=00`, matched strong/weak)
-                // keeps the BFO solidly inside the passband skirt while rejecting opposite sideband
-                // and adjacent channels, and parks RX BK4829 inside a sliding Doppler window.
-                //   bw=0 (SSB): 0x2408 (±2.5 kHz, strong=2/weak=2), center ±1400 Hz, window ±400 Hz
-                //   bw=1 (NAR): 0x1208 (±2.0 kHz, strong=1/weak=1), center ±1100 Hz, window ±350 Hz
-                //   bw=2 (WID): 0x4808 (±3.75 kHz, strong=4/weak=4), center ±1500 Hz, window ±900 Hz
-                let (rf_filter, center_off, half_win): (u16, i64, i64) = match r.linear_bw {
-                    1 => (0x1208, 1100, 350),
-                    2 => (0x4808, 1500, 900),
-                    _ => (0x2408, 1400, 400),
-                };
-                // In SSB voice mode (`!r.hd`), `r.down` is the suppressed carrier (0 Hz BFO offset)
-                // so recovered speech pitch and the paired inverting uplink stay aligned.
-                // In CW mode (`r.hd`), offset the BFO by ±700 Hz so a carrier on `r.down` yields
-                // a 700 Hz CW pitch while staying zero-beat with the uplink.
-                let cw_pitch: Freq10 = if r.hd { 70 } else { 0 };
-                let (want_bfo, signed_center) = if r.linear_lsb {
-                    (r.down.saturating_add(cw_pitch), center_off)
-                } else {
-                    (r.down.saturating_sub(cw_pitch), -center_off)
-                };
-                let default_rx = (want_bfo as i64 - signed_center / 10).max(1) as Freq10;
-                let lo = signed_center - half_win;
-                let hi = signed_center + half_win;
-                let (rx_freq, off_hz) = if let Some(b) = self.bfo {
-                    let slip_hz = (want_bfo as i64 - b.freq as i64) * 10;
-                    if Sel::rx(b.freq) == Sel::rx(default_rx) && (lo..=hi).contains(&slip_hz) {
-                        (b.freq, slip_hz as i16)
-                    } else {
-                        (default_rx, signed_center as i16)
-                    }
-                } else {
-                    (default_rx, signed_center as i16)
-                };
-                let reg36 = super::rad950::default_bfo_reg36(rx_freq);
-                if !self.bfo.is_some_and(|b| b.freq == rx_freq && b.off_hz == off_hz && b.reg36 == reg36 && b.rf_filter == rf_filter) {
-                    let _ = self.bfo_on_bw(rx_freq, off_hz, reg36, true, rf_filter).await;
+                let prev_rx = self.bfo.filter(|b| b.owner == BfoOwner::Sat).map(|b| b.freq);
+                let plan = linear_rx_plan(r.down, modulation, bw, sideband, prev_rx);
+                let reg36 = super::rad950::default_bfo_reg36(plan.rx_freq);
+                if !self.bfo.is_some_and(|b| {
+                    b.owner == BfoOwner::Sat
+                        && b.freq == plan.rx_freq
+                        && b.off_hz == plan.off_hz
+                        && b.reg36 == reg36
+                        && b.rf_filter == plan.rf_filter
+                }) {
+                    let _ = self.bfo_on_bw(BfoOwner::Sat, plan.rx_freq, plan.off_hz, reg36, true, plan.rf_filter).await;
                 }
             }
             return;
@@ -235,7 +230,7 @@ impl Radio {
         if !keyed {
             self.sat_tune().await; // back after an unkey (the unkey cleared `tuned`)
         }
-        if self.sat.is_some_and(|s| s.comp_role == ferrite_core::sat::companion::CMD_FDX_TX) {
+        if self.sat.is_some_and(|s| s.is_fdx_tx()) {
             if !keyed {
                 self.sat_comp_rx_poll();
             }
@@ -244,20 +239,27 @@ impl Radio {
             self.live.mode = ModeLive::Sat { rssi, open: false };
             return;
         }
-        #[cfg(feature = "tx")]
-        if r.linear {
-            let (rssi, open) = if !keyed {
-                if let Some(b) = self.bfo {
-                    (self.chip(b.rx_chip).rssi_dbm(), true)
-                } else {
-                    (-127, false)
+        let fm_hd = match r.mode {
+            SatMode::Fm { half_duplex, .. } => half_duplex,
+            SatMode::Linear { .. } => {
+                #[cfg(feature = "tx")]
+                {
+                    let (rssi, open) = if !keyed {
+                        if let Some(b) = self.bfo.filter(|b| b.owner == BfoOwner::Sat) {
+                            (self.chip(b.rx_chip).rssi_dbm(), true)
+                        } else {
+                            (-127, false)
+                        }
+                    } else {
+                        (-127, false)
+                    };
+                    self.live.mode = ModeLive::Sat { rssi, open };
+                    return;
                 }
-            } else {
-                (-127, false)
-            };
-            self.live.mode = ModeLive::Sat { rssi, open };
-            return;
-        }
+                #[cfg(not(feature = "tx"))]
+                false
+            }
+        };
         let n = Sel::rx(r.down).chip();
         if r.down == ferrite_core::msg::SAT_IDLE || !self.has(n) || self.tx_chip() == Some(n) || self.tuned[n as usize] != Some((SAT_TUNED, r.down)) {
             // SAT-1 (decision 503): nothing heard with no downlink (the pass list after a pass page: the amp the
@@ -275,7 +277,7 @@ impl Radio {
         // SAT-25: the downlink is no slot, so a slot's own mute or off doesn't squelch it
         let monitored = self.monitor & 1 << self.active != 0;
         let open = st.squelch_open || monitored;
-        let hear = open && !(keyed && r.hd) && !self.muted;
+        let hear = open && !(keyed && fm_hd) && !self.muted;
         self.chip(n).af_out(if hear { AfOut::Normal } else { AfOut::Mute });
         // SAT-14.3: the downlink's squelch is the APRS decoder's (a satellite's APRS transponder during its pass;
         // the DSP task captures for AFSK only while the UI asked for it), never while the uplink is keyed
@@ -299,7 +301,10 @@ impl Radio {
         let Some(r) = self.sat.as_mut() else { return };
         r.up = f;
         #[cfg(feature = "tx")]
-        let linear_subhz = if r.linear && r.subhz_saved.is_some() { Some(r.subhz_base) } else { None };
+        let linear_subhz = match r.mode {
+            SatMode::Linear { subhz_base, subhz_saved: Some(_), .. } => Some(subhz_base),
+            _ => None,
+        };
         #[cfg(feature = "tx")]
         if let (Some(n), true) = (self.tx.chip, self.tx.slot == SAT_SLOT && self.path.keyed().is_some()) {
             if self.tuned[n as usize].is_some_and(|(_, was)| was != f) {
@@ -324,8 +329,8 @@ impl Radio {
                     let m_mid = ((500_000 + slope / 2) / slope).clamp(10, 245) as u8;
                     self.chip(n).set_freq(w * 10);
                     radio_chip::ft8_bk_set_m(&mut self.chip(n), m_mid);
-                    if let Some(r) = self.sat.as_mut() {
-                        r.subhz_base = new_base;
+                    if let Some(SatRun { mode: SatMode::Linear { subhz_base, .. }, .. }) = self.sat.as_mut() {
+                        *subhz_base = new_base;
                     }
                     self.tuned[n as usize] = Some((SAT_SLOT, f));
                     return;
@@ -354,28 +359,51 @@ impl Radio {
         self.tx.cal.ok_or(Refusal::NotCalibrated)?.keyed_retune(f, region, extend, power)
     }
 
-    /// SAT-10, SAT-11: the uplink's tone (keyed: on the transmitting chip now, the arming tone giving way to the
-    /// access tone), half duplex and the power for the next key-up.
+    /// SAT-10, SAT-11: decode the wire `SatTone` command into either `SatMode::Fm` or `SatMode::Linear`
+    /// and apply any live CTCSS tone change when keyed on an FM satellite.
     pub(super) fn sat_tone(&mut self, tone: u16, hd: bool, power: u8) {
         let Some(r) = self.sat.as_mut() else { return };
-        let changed = r.tone != tone;
         let linear = (power & ferrite_core::msg::SAT_POWER_LINEAR) != 0;
-        let pwr = (power & 0x03).min(2);
-        let linear_bw = if linear {
-            ((power & ferrite_core::msg::SAT_LINEAR_BW_MASK) >> ferrite_core::msg::SAT_LINEAR_BW_SHIFT).min(2)
+        r.power = (power & 0x03).min(2);
+        if linear {
+            let modulation = if hd { LinearMod::Cw } else { LinearMod::SsbVoice };
+            let bw = LinearBw::from_wire(
+                (power & ferrite_core::msg::SAT_LINEAR_BW_MASK) >> ferrite_core::msg::SAT_LINEAR_BW_SHIFT,
+            );
+            let sideband = if (power & ferrite_core::msg::SAT_LINEAR_LSB) != 0 {
+                Sideband::Lsb
+            } else {
+                Sideband::Usb
+            };
+            #[cfg(feature = "tx")]
+            let (subhz_base, subhz_saved) = match r.mode {
+                SatMode::Linear { subhz_base, subhz_saved, .. } => (subhz_base, subhz_saved),
+                SatMode::Fm { .. } => (0, None),
+            };
+            r.mode = SatMode::Linear {
+                modulation,
+                bw,
+                sideband,
+                #[cfg(feature = "tx")]
+                subhz_base,
+                #[cfg(feature = "tx")]
+                subhz_saved,
+            };
         } else {
-            0
-        };
-        let linear_lsb = linear && (power & ferrite_core::msg::SAT_LINEAR_LSB) != 0;
-        (r.tone, r.hd, r.power, r.linear, r.linear_bw, r.linear_lsb) = (tone, hd, pwr, linear, linear_bw, linear_lsb);
-        #[cfg(feature = "tx")]
-        if let (Some(n), true) = (self.tx.chip, changed && !linear && self.tx.slot == SAT_SLOT && self.path.keyed().is_some()) {
-            self.chip(n).ctcss_tx(tone);
-            if tone != 0 {
-                radio_chip::tx_hpf_in(&mut self.chip(n)); // SND-15.1: the high-pass in with a sub-tone
+            let changed = match r.mode {
+                SatMode::Fm { tone: prev, .. } => prev != tone,
+                SatMode::Linear { .. } => true,
+            };
+            r.mode = SatMode::Fm { tone, half_duplex: hd };
+            #[cfg(feature = "tx")]
+            if let (Some(n), true) = (self.tx.chip, changed && self.tx.slot == SAT_SLOT && self.path.keyed().is_some()) {
+                self.chip(n).ctcss_tx(tone);
+                if tone != 0 {
+                    radio_chip::tx_hpf_in(&mut self.chip(n)); // SND-15.1: the high-pass in with a sub-tone
+                }
             }
+            let _ = changed;
         }
-        let _ = changed;
     }
 
     /// Flea-power FSK companion control (`CMD_OFF`, `CMD_FDX_RX`, `CMD_FDX_TX`, `CMD_BURST_NOW`).
@@ -385,10 +413,8 @@ impl Radio {
             sc::CMD_OFF => {
                 let mut clear_sat = false;
                 if let Some(r) = self.sat.as_mut() {
-                    let was_fsk = r.comp_fsk_on;
-                    r.comp_role = sc::CMD_OFF;
-                    r.comp_fsk_on = false;
-                    r.comp_rx_len = 0;
+                    let was_fsk = r.is_fsk_on();
+                    r.comp = CompRole::Off;
                     clear_sat = r.down == ferrite_core::msg::SAT_IDLE;
                     if was_fsk {
                         let c = Sel::rx(sc::SYNC_FREQ).chip();
@@ -408,10 +434,8 @@ impl Radio {
                 if sr.down == 0 {
                     sr.down = ferrite_core::msg::SAT_IDLE;
                 }
-                let was_fsk = sr.comp_fsk_on;
-                sr.comp_role = sc::CMD_FDX_RX;
-                sr.comp_fsk_on = false;
-                sr.comp_rx_len = 0;
+                let was_fsk = sr.is_fsk_on();
+                sr.comp = CompRole::FdxRx;
                 self.sat = Some(sr);
                 if was_fsk {
                     let c = Sel::rx(sc::SYNC_FREQ).chip();
@@ -428,9 +452,7 @@ impl Radio {
                 if sr.down == 0 {
                     sr.down = ferrite_core::msg::SAT_IDLE;
                 }
-                sr.comp_role = sc::CMD_FDX_TX;
-                sr.comp_fsk_on = false;
-                sr.comp_rx_len = 0;
+                sr.comp = CompRole::FdxTx { fsk_on: false, rx_buf: [0; sc::WORDS], rx_len: 0 };
                 self.sat = Some(sr);
                 #[cfg(feature = "tx")]
                 if self.bfo.is_some() {
@@ -457,7 +479,7 @@ impl Radio {
         if !self.has(c) {
             return;
         }
-        if self.sat.is_some_and(|r| r.comp_fsk_on) && self.tuned[c as usize] == Some((SAT_TUNED, sc::SYNC_FREQ)) {
+        if self.sat.is_some_and(|r| r.is_fsk_on()) && self.tuned[c as usize] == Some((SAT_TUNED, sc::SYNC_FREQ)) {
             return;
         }
         speaker(false);
@@ -478,9 +500,9 @@ impl Radio {
             bk.fsk_setup(&fsk);
             bk.fsk_rx(&fsk);
         }
-        if let Some(r) = self.sat.as_mut() {
-            r.comp_fsk_on = true;
-            r.comp_rx_len = 0;
+        if let Some(SatRun { comp: CompRole::FdxTx { fsk_on, rx_len, .. }, .. }) = self.sat.as_mut() {
+            *fsk_on = true;
+            *rx_len = 0;
         }
     }
 
@@ -488,9 +510,12 @@ impl Radio {
     fn sat_comp_rx_poll(&mut self) {
         use bk4829::int;
         use ferrite_core::sat::companion as sc;
-        if !self.sat.is_some_and(|r| r.comp_fsk_on) {
+        let Some((mut buf, mut len)) = self.sat.and_then(|r| match r.comp {
+            CompRole::FdxTx { fsk_on: true, rx_buf, rx_len } => Some((rx_buf, rx_len as usize)),
+            _ => None,
+        }) else {
             return;
-        }
+        };
         let c = Sel::rx(sc::SYNC_FREQ).chip();
         if !self.has(c) {
             return;
@@ -499,8 +524,6 @@ impl Radio {
         if flags == 0 {
             return;
         }
-        let mut buf = self.sat.map_or([0u16; sc::WORDS], |r| r.comp_rx_buf);
-        let mut len = self.sat.map_or(0usize, |r| r.comp_rx_len as usize);
         if flags & int::FSK_SYNC != 0 {
             len = 0;
         }
@@ -527,9 +550,9 @@ impl Radio {
             self.chip(c).fsk_rx(&fsk);
             len = 0;
         }
-        if let Some(r) = self.sat.as_mut() {
-            r.comp_rx_buf = buf;
-            r.comp_rx_len = len as u8;
+        if let Some(SatRun { comp: CompRole::FdxTx { rx_buf, rx_len, .. }, .. }) = self.sat.as_mut() {
+            *rx_buf = buf;
+            *rx_len = len as u8;
         }
         if let Some((words, rssi)) = decoded {
             crate::chan::SAT_COMP_RX_PKT.lock(|slot| *slot.borrow_mut() = (words, rssi));
@@ -686,34 +709,41 @@ impl Radio {
         if !self.ptt_seen_released() {
             return self.refuse(SAT_SLOT, Refusal::PttAtBoot);
         }
-        let polar_ssb = r.linear && !r.hd && self.chips == 0b11;
+        let (is_linear, fm_tone, fm_hd, polar_ssb) = match r.mode {
+            SatMode::Fm { tone, half_duplex } => (false, tone, half_duplex, false),
+            SatMode::Linear { modulation, .. } => (
+                true,
+                0,
+                false,
+                matches!(modulation, LinearMod::SsbVoice) && self.chips == 0b11,
+            ),
+        };
         if polar_ssb && (crate::hal::clock::mhz() < 200
             || crate::chan::AUX_DIG_OWNER_GEN.load(core::sync::atomic::Ordering::Acquire) != 0)
         {
             return self.refuse(SAT_SLOT, Refusal::Locked);
         }
-        if r.linear && self.bfo.is_some() {
+        if is_linear && self.bfo.is_some() {
             self.bfo_stop_sync();
         }
         self.lab_stop_sync();
-        if r.comp_fsk_on {
+        if r.is_fsk_on() {
             let c = Sel::rx(ferrite_core::sat::companion::SYNC_FREQ).chip();
             if self.has(c) {
                 self.chip(c).fsk_off();
             }
             if let Some(sr) = self.sat.as_mut() {
-                sr.comp_fsk_on = false;
-                sr.comp_rx_len = 0;
+                sr.clear_fsk_on();
             }
         }
         let n = Sel::tx(f).chip();
-        let comp_tx = r.comp_role == ferrite_core::sat::companion::CMD_FDX_TX;
-        let fd = !r.hd && !r.linear && !comp_tx && n != Sel::rx(r.down).chip();
+        let comp_tx = r.is_fdx_tx();
+        let fd = !fm_hd && !is_linear && !comp_tx && n != Sel::rx(r.down).chip();
         let rx_check = if r.down >= 10_000_000 { r.down } else { f };
         let req = Req {
             tx: f,
             rx: rx_check,
-            kind: if r.linear { TxKind::Data } else { TxKind::Voice },
+            kind: if is_linear { TxKind::Data } else { TxKind::Voice },
             person: true,
             confirmed: false,
             am: false,
@@ -752,7 +782,7 @@ impl Radio {
         let sat_m0: u8 = 128;
         let tx_f = if polar_ssb {
             ferrite_core::uft8::polar_phys::polar_exp8_pll_freq(f, sat_m0, slope)
-        } else if r.linear {
+        } else if is_linear {
             f.saturating_sub(5)
         } else {
             f
@@ -761,7 +791,7 @@ impl Radio {
         // verifies the exact shifted `REG_38/39` word written by `tx_setup`; keep `DAC2 = 0 V` until
         // `ft8_bk_prime` + `aux_dig_live_start` arm polar modulation so there is zero unmodulated chirp.
         self.tuned[n as usize] = Some((SAT_SLOT, tx_f));
-        let setup = self.tx_chip_setup(tx_f, false, if r.linear { 0 } else { r.tone }, r.linear);
+        let setup = self.tx_chip_setup(tx_f, false, fm_tone, is_linear);
         radio_chip::tx_setup(&mut self.chip(n), &setup);
         self.rx_set[n as usize] = None; // SQL-18.10: the next receive tune is the full one
         self.tx.pa = if polar_ssb { 0 } else { pa };
@@ -818,12 +848,12 @@ impl Radio {
                 self.sat_unkey().await;
                 return self.refuse(SAT_SLOT, Refusal::Locked);
             }
-        } else if r.linear {
+        } else if is_linear {
             let m_mid = ((500_000u64 + slope as u64 / 2) / slope as u64).clamp(10, 245) as u8;
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), m_mid, false);
-            if let Some(sr) = self.sat.as_mut() {
-                sr.subhz_base = tx_f;
-                sr.subhz_saved = Some(saved);
+            if let Some(SatRun { mode: SatMode::Linear { subhz_base, subhz_saved, .. }, .. }) = self.sat.as_mut() {
+                *subhz_base = tx_f;
+                *subhz_saved = Some(saved);
             }
         }
         log(if fd { b"sat key fd, khz " } else { b"sat key hd, khz " }, f / 100);
@@ -844,7 +874,11 @@ impl Radio {
                 }
             }
         }
-        if let (Some(n), Some(saved)) = (self.tx.chip, self.sat.as_mut().and_then(|r| r.subhz_saved.take())) {
+        let saved_subhz = match self.sat.as_mut() {
+            Some(SatRun { mode: SatMode::Linear { subhz_saved, .. }, .. }) => subhz_saved.take(),
+            _ => None,
+        };
+        if let (Some(n), Some(saved)) = (self.tx.chip, saved_subhz) {
             if self.has(n) {
                 radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
             }

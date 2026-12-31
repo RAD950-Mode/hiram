@@ -70,8 +70,8 @@ impl Radio {
         let bk = self.chip(rx);
         if flat_audio {
             bk.write(0x2B, 0x0700);
-            bk.write(0x43, 0x3028);
-            bk.af_gain(35, 13);
+            bk.rf_filter(bk4829::RfFilter::WIDE_25K);
+            bk.set_af_gain(bk4829::AfGain::LAB_FLAT);
             bk.af_out(AfOut::Normal);
         } else {
             bk.af_out(AfOut::Mute);

@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Exclusive foreground tick owner for Hiram builds.
+#[cfg(feature = "flavour-hiram")]
+#[derive(Clone, Copy)]
+enum ActiveHiramTick {
+    #[cfg(feature = "tx")]
+    AuxDig { flea: bool },
+    #[cfg(feature = "tx")]
+    SubHz(SubHzRun),
+    #[cfg(feature = "tx")]
+    StandaloneBfo,
+    Rad950,
+    Rtcw,
+    Hf,
+    Sat,
+}
+
 impl Radio {
     /// The engines' tick: each listening chip's squelch, the watch turn, the scans, the chips and the path, and
     /// the audio.
@@ -103,65 +119,89 @@ impl Radio {
         #[cfg(feature = "flavour-hiram")]
         let _ = xb;
         #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
-        if let Some(flea) = self.aux_dig_active_flea() {
-            if !flea && self.path.keyed().is_some() {
-                self.tx_tick(now_ms() as u32).await;
-            }
-            return;
-        }
-        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
-        if let Some(s) = self.subhz {
-            let now = now_ms() as u32;
-            #[cfg(feature = "hiram-sat-flight")]
-            if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst)
-                || now.wrapping_sub(s.last_ms) > 15_000
-            {
-                self.subhz_stop().await;
-                return;
-            }
-            if !s.flea {
-                if self.path.keyed().is_some() {
-                    self.tx_tick(now).await;
-                }
-                // Hardware safety watchdog: auto-unkey real-RF SubHzTx if host stops refreshing for >15 s.
-                if now.wrapping_sub(s.last_ms) > 15_000 {
-                    self.subhz_stop().await;
-                }
-            }
-            return;
-        }
-        #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
         if let Some(b) = self.bfo {
             if self.path.keyed().is_none() {
                 let rssi_on = self.chip(b.rx_chip).rssi_dbm();
                 let s1 = (b.rssi_base as u16 as u32) | ((rssi_on as u16 as u32) << 16);
                 crate::chan::BFO_STAT1.store(s1, core::sync::atomic::Ordering::Relaxed);
             }
-            if self.rad950.is_none() && self.rtcw.is_none() && self.hf.is_none() && self.sat.is_none() {
-                return;
-            }
         }
         #[cfg(feature = "flavour-hiram")]
-        if self.rad950.is_some() {
-            #[cfg(feature = "tx")]
-            if self.path.keyed().is_some() {
-                return self.tx_tick(now_ms() as u32).await;
+        if let Some(mode) = self.active_hiram_tick() {
+            match mode {
+                #[cfg(feature = "tx")]
+                ActiveHiramTick::AuxDig { flea } => {
+                    if !flea && self.path.keyed().is_some() {
+                        self.tx_tick(now_ms() as u32).await;
+                    }
+                }
+                #[cfg(feature = "tx")]
+                ActiveHiramTick::SubHz(s) => {
+                    let now = now_ms() as u32;
+                    #[cfg(feature = "hiram-sat-flight")]
+                    if !crate::chan::FLIGHT_RF_ALLOWED.load(core::sync::atomic::Ordering::SeqCst)
+                        || now.wrapping_sub(s.last_ms) > 15_000
+                    {
+                        self.subhz_stop().await;
+                        return;
+                    }
+                    if !s.flea {
+                        if self.path.keyed().is_some() {
+                            self.tx_tick(now).await;
+                        }
+                        // Hardware safety watchdog: auto-unkey real-RF SubHzTx if host stops refreshing for >15 s.
+                        if now.wrapping_sub(s.last_ms) > 15_000 {
+                            self.subhz_stop().await;
+                        }
+                    }
+                }
+                #[cfg(feature = "tx")]
+                ActiveHiramTick::StandaloneBfo => {}
+                ActiveHiramTick::Rad950 => {
+                    #[cfg(feature = "tx")]
+                    if self.path.keyed().is_some() {
+                        return self.tx_tick(now_ms() as u32).await;
+                    }
+                    #[cfg(feature = "tx")]
+                    self.rad950_release_held_path_if_stale().await;
+                    self.rad950_poll();
+                }
+                ActiveHiramTick::Rtcw => {
+                    #[cfg(feature = "tx")]
+                    if self.rtcw.is_some_and(|c| c.tx_active) {
+                        self.rtcw_step_key();
+                        return;
+                    }
+                    self.rtcw_poll();
+                }
+                ActiveHiramTick::Hf => {
+                    self.unread(0); // SQL-21: HF mode reads no slot
+                    #[cfg(feature = "tx")]
+                    if self.path.keyed().is_some() {
+                        crate::restart::mark_radio(ferrite_core::hangmark::radio::TX);
+                        return self.tx_tick(now_ms() as u32).await;
+                    }
+                    if core::mem::take(&mut self.hf_resume) {
+                        if let Some(h) = self.hf {
+                            crate::restart::mark_radio(ferrite_core::hangmark::radio::HF);
+                            self.hf(h.freq, h.mode, true).await;
+                        }
+                        return;
+                    }
+                    if self.seek.is_none() {
+                        crate::restart::mark_radio(ferrite_core::hangmark::radio::HF);
+                        self.hf_poll();
+                    }
+                }
+                ActiveHiramTick::Sat => {
+                    self.unread_slots(0); // SQL-21: the downlink is no slot (its squelch to the DSP task: `sat_tick`, SAT-14.3)
+                    crate::restart::mark_radio(ferrite_core::hangmark::radio::SAT);
+                    self.sat_tick().await;
+                }
             }
-            #[cfg(feature = "tx")]
-            self.rad950_release_held_path_if_stale().await;
-            self.rad950_poll();
             return;
         }
-        #[cfg(feature = "flavour-hiram")]
-        if self.rtcw.is_some() {
-            #[cfg(feature = "tx")]
-            if self.rtcw.is_some_and(|c| c.tx_active) {
-                self.rtcw_step_key();
-                return;
-            }
-            self.rtcw_poll();
-            return;
-        }
+        #[cfg(not(feature = "flavour-hiram"))]
         if self.hf.is_some() {
             self.unread(0); // SQL-21: HF mode reads no slot
             // Keyed from HF mode (HF-23): the keyed tick as from home (TX-30 backstop, TX-31 duty limit, TX-32
@@ -186,6 +226,7 @@ impl Radio {
             return;
         }
         // Satellite mode owns both chips while its screen is open (SAT-1, SAT-14): no watch, scan or decoders.
+        #[cfg(not(feature = "flavour-hiram"))]
         if self.sat.is_some() {
             self.unread_slots(0); // SQL-21: the downlink is no slot (its squelch to the DSP task: `sat_tick`, SAT-14.3)
             crate::restart::mark_radio(ferrite_core::hangmark::radio::SAT);
@@ -309,6 +350,51 @@ impl Radio {
         self.apply(a).await;
         let a = self.save.tick(now_ms(), busy);
         self.apply(a).await;
+    }
+
+    /// Exclusive foreground tick owner for Hiram builds.
+    ///
+    /// `StandaloneBfo` only matches when `bfo.owner == BfoOwner::Standalone`, making it
+    /// structurally impossible for a mode-owned BFO (`Sat`, `Hf`, `Rad950`, `Rtcw`) to
+    /// intercept or starve its owner's tick loop.
+    #[cfg(feature = "flavour-hiram")]
+    fn active_hiram_tick(&self) -> Option<ActiveHiramTick> {
+        #[cfg(feature = "tx")]
+        if let Some(flea) = self.aux_dig_active_flea() {
+            return Some(ActiveHiramTick::AuxDig { flea });
+        }
+        #[cfg(feature = "tx")]
+        if let Some(s) = self.subhz {
+            return Some(ActiveHiramTick::SubHz(s));
+        }
+        #[cfg(feature = "tx")]
+        if self.bfo.is_some_and(|b| b.owner == BfoOwner::Standalone) {
+            return Some(ActiveHiramTick::StandaloneBfo);
+        }
+        if self.rad950.is_some() {
+            return Some(ActiveHiramTick::Rad950);
+        }
+        if self.rtcw.is_some() {
+            return Some(ActiveHiramTick::Rtcw);
+        }
+        if self.hf.is_some() {
+            return Some(ActiveHiramTick::Hf);
+        }
+        if self.sat.is_some() {
+            return Some(ActiveHiramTick::Sat);
+        }
+        None
+    }
+
+    /// True if any foreground mode or active TX owns the RF chips (blocks standalone `RadioCmd::Bfo`).
+    #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+    pub(super) fn has_foreground_mode(&self) -> bool {
+        self.path.keyed().is_some()
+            || self.hf.is_some()
+            || self.sat.is_some()
+            || self.rad950.is_some()
+            || self.rtcw.is_some()
+            || self.subhz.is_some()
     }
 
     /// A mode or screen that takes the chips from the watch is running: HF, the satellite screen, ACARS, the crossband

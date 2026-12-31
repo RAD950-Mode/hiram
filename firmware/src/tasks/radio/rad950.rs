@@ -75,7 +75,7 @@ impl Radio {
             }
             let rx_freq = dial.saturating_add(150); // +1,500 Hz USB audio passband center
             let reg36 = default_bfo_reg36(rx_freq);
-            let ok = self.bfo_on(rx_freq, -1500, reg36, spk_monitor).await;
+            let ok = self.bfo_on(BfoOwner::Rad950, rx_freq, -1500, reg36, spk_monitor).await;
             let rx_ready = ok.is_ok();
             log(if rx_ready { b"rad950 bfo rx ok, khz " } else { b"rad950 bfo rx FAILED, khz " }, dial / 100);
             self.rad950 = Some(Rad950Run {
@@ -607,7 +607,7 @@ impl Radio {
         if r.dial >= mhz(30) {
             let rx_freq = r.dial.saturating_add(150);
             let reg36 = default_bfo_reg36(rx_freq);
-            let _ = self.bfo_on(rx_freq, -1500, reg36, r.spk_monitor).await;
+            let _ = self.bfo_on(BfoOwner::Rad950, rx_freq, -1500, reg36, r.spk_monitor).await;
             speaker(r.spk_monitor && r.rx_ready && !self.muted);
             return;
         }
@@ -634,14 +634,14 @@ impl Radio {
 
     /// Standalone Dual-BK4829 internal-BFO entry point (for `PHASED_IQ` subcmd 6 and bench `bfo` command).
     pub(super) async fn bfo_apply(&mut self, set: Option<(Freq10, i16, u16)>) -> Result<Option<(BfoRun, i16)>, &'static str> {
-        if self.path.keyed().is_some() || self.hf.is_some() || self.rad950.is_some() || self.rtcw.is_some() {
-            return Err("leave HF/RAD950/RTCW and unkey before bfo");
+        if self.has_foreground_mode() {
+            return Err("leave active mode and unkey before bfo");
         }
         let Some((freq, off_hz, reg36)) = set else {
             self.bfo_stop_sync();
             return Ok(None);
         };
-        self.bfo_on(freq, off_hz, reg36, true).await.map(Some)
+        self.bfo_on(BfoOwner::Standalone, freq, off_hz, reg36, true).await.map(Some)
     }
 
     /// Synchronous Dual-BK4829 BFO shutdown (zero `.await` state-machine overhead across callers).
@@ -672,21 +672,29 @@ impl Radio {
 
     /// Dual-BK4829 internal-BFO start/retune: tunes the band's RX chip in AM mode (flat `REG_2B = 0x0500`)
     /// while running the other chip as an internal VCO/PA-leakage BFO (`DAC2 = 0 V`, zero TX selects).
-    /// Supports sub-ms in-band retuning when already active on the same RF path & `reg36`.
-    pub(super) async fn bfo_on(&mut self, freq: Freq10, off_hz: i16, reg36: u16, spk_on: bool) -> Result<(BfoRun, i16), &'static str> {
-        self.bfo_on_bw(freq, off_hz, reg36, spk_on, 0x4008).await
-    }
-
-    /// Dual-BK4829 Internal BFO with selectable BK4829 `REG_43` hardware IF filter (`rf_filter`).
-    /// Tight 12.5 kHz-mode filters (`0x2408` ±2.5 kHz SSB, `0x1208` ±2.0 kHz Narrow) give real
-    /// opposite-sideband & adjacent-channel rejection while keeping the BFO inside the passband.
-    pub(super) async fn bfo_on_bw(
+    /// Supports sub-ms in-band retuning when already active on the same RF path, owner, & `reg36`.
+    pub(super) async fn bfo_on(
         &mut self,
+        owner: BfoOwner,
         freq: Freq10,
         off_hz: i16,
         reg36: u16,
         spk_on: bool,
-        rf_filter: u16,
+    ) -> Result<(BfoRun, i16), &'static str> {
+        self.bfo_on_bw(owner, freq, off_hz, reg36, spk_on, bk4829::RfFilter::STOCK_NARROW_12K5).await
+    }
+
+    /// Dual-BK4829 Internal BFO with selectable typed BK4829 `REG_43` hardware IF filter (`rf_filter`).
+    /// Tight 12.5 kHz-mode filters (`SSB_12K5` ±2.5 kHz, `NAR_12K5` ±2.0 kHz, `WID_12K5` ±3.75 kHz) give real
+    /// opposite-sideband & adjacent-channel rejection while keeping the BFO inside the passband.
+    pub(super) async fn bfo_on_bw(
+        &mut self,
+        owner: BfoOwner,
+        freq: Freq10,
+        off_hz: i16,
+        reg36: u16,
+        spk_on: bool,
+        rf_filter: bk4829::RfFilter,
     ) -> Result<(BfoRun, i16), &'static str> {
         use core::sync::atomic::Ordering::Relaxed;
         self.lab_stop_sync();
@@ -704,24 +712,20 @@ impl Radio {
         let bfo_freq = (freq as i64 + (off_hz as i64) / 10).max(1) as Freq10;
         let bfo_word = self.sqcal.rx_word(bfo_freq);
 
-        // Fast in-band VFO retune (< 1 ms): both chips already awake on the same path & REG_36.
+        // Fast in-band VFO retune (< 1 ms): both chips already awake on the same owner, path & REG_36.
         if let Some(prev) = self.bfo {
-            if Sel::rx(prev.freq) == rx_sel && prev.reg36 == reg36 && reg36 != 0 {
-                // BK4829 AF pin DC bias sits below mid-rail; af_gain(42, 14) (-2.5 dB vs stock
-                // FM 43/15, -8.0 dB vs old 54/15) eliminated 12-bit PCM rail hits across CW,
-                // two-tone, and CESSB speech captures on live hardware.
-                let (g2, dac) = (42, 14);
+            if prev.owner == owner && Sel::rx(prev.freq) == rx_sel && prev.reg36 == reg36 && reg36 != 0 {
                 let prev_bfo_freq = (prev.freq as i64 + (prev.off_hz as i64) / 10).max(1) as Freq10;
                 if prev.rf_filter != rf_filter {
-                    self.chip(rx_chip).write(bk4829::reg::RF_FILTER, rf_filter);
+                    self.chip(rx_chip).rf_filter(rf_filter);
                 }
                 if prev.freq != freq {
                     let bk = self.chip(rx_chip);
                     bk.set_freq(rx_word * 10);
-                    bk.af_gain(g2, dac);
+                    bk.set_af_gain(bk4829::AfGain::BFO_CLEAN);
                     bk.rx_on();
                 } else {
-                    self.chip(rx_chip).af_gain(g2, dac);
+                    self.chip(rx_chip).set_af_gain(bk4829::AfGain::BFO_CLEAN);
                 }
                 if prev_bfo_freq != bfo_freq {
                     let bk = self.chip(bfo_chip);
@@ -733,7 +737,7 @@ impl Radio {
                 }
                 speaker(spk_on && !self.muted && !self.hf_spk_muted);
                 let rssi_on = self.chip(rx_chip).rssi_dbm();
-                let run = BfoRun { rx_chip, bfo_chip, freq, off_hz, reg36, rf_filter, rssi_base: prev.rssi_base };
+                let run = BfoRun { owner, rx_chip, bfo_chip, freq, off_hz, reg36, rf_filter, rssi_base: prev.rssi_base };
                 self.bfo = Some(run);
                 if prev.freq == freq {
                     crate::chan::BFO_STAT1.store((prev.rssi_base as u16 as u32) | ((rssi_on as u16 as u32) << 16), Relaxed);
@@ -768,8 +772,8 @@ impl Radio {
         radio_chip::tune_rest(&mut self.chip(rx_chip), &rx_setup);
         // Apply requested tight BK4829 IF filter (`REG_43`) and enable 300 Hz HPF + 3 kHz LPF
         // (`REG_2B`) to eliminate sub-300 Hz BFO hum/rumble and tighten adjacent-channel selectivity.
-        if rf_filter != 0x4008 {
-            self.chip(rx_chip).write(bk4829::reg::RF_FILTER, rf_filter);
+        if rf_filter != bk4829::RfFilter::STOCK_NARROW_12K5 {
+            self.chip(rx_chip).rf_filter(rf_filter);
         }
         self.chip(rx_chip).rx_filters(true, true, false);
         // Disable BK4829 hardware Receive Noise Gate (`REG_28<8>`) and AFC (`REG_73<4>`) so weak
@@ -777,9 +781,7 @@ impl Radio {
         // or frequency-pulled by the FM/AM voice gate.
         radio_chip::rx_data(&mut self.chip(rx_chip), (true, true));
         self.data_rx[rx_chip as usize] = Some((true, true));
-        // BK4829 AF pin DC bias sits below mid-rail; af_gain(42, 14) (-2.5 dB vs stock FM 43/15)
-        // eliminated 12-bit PCM rail hits across CW, two-tone, and CESSB speech captures.
-        self.chip(rx_chip).af_gain(42, 14);
+        self.chip(rx_chip).set_af_gain(bk4829::AfGain::BFO_CLEAN);
         self.chip(rx_chip).af_out(AfOut::Normal);
         speaker(spk_on && !self.muted && !self.hf_spk_muted);
         Timer::after_millis(30).await;
@@ -806,7 +808,7 @@ impl Radio {
         Timer::after_millis(30).await;
         let rssi_on = self.chip(rx_chip).rssi_dbm();
 
-        let run = BfoRun { rx_chip, bfo_chip, freq, off_hz, reg36, rf_filter, rssi_base };
+        let run = BfoRun { owner, rx_chip, bfo_chip, freq, off_hz, reg36, rf_filter, rssi_base };
         self.bfo = Some(run);
         crate::chan::BFO_STAT0.store(1 | ((rx_chip as u32) << 8) | ((bfo_chip as u32) << 16), Relaxed);
         crate::chan::BFO_STAT1.store((rssi_base as u16 as u32) | ((rssi_on as u16 as u32) << 16), Relaxed);
@@ -1012,11 +1014,7 @@ impl Radio {
                     mbk.write(bk4829::reg::AF_FILTERS, want2b);
                 }
                 mbk.af_out(if af_mute { AfOut::Mute } else { AfOut::Normal });
-                if af_hot {
-                    mbk.af_gain(47, 15); // 0xB2FF (+2 dB boost)
-                } else {
-                    mbk.af_gain(43, 15); // 0xB2BF (stock clean AF gain)
-                }
+                mbk.set_af_gain(if af_hot { bk4829::AfGain::MIC_BOOST } else { bk4829::AfGain::STOCK_RX });
                 mbk.mic_gain(0x3F); // full mic sensitivity (31.5 dB)
                 mbk.write(bk4829::reg::POWER, 0x0306);
             }

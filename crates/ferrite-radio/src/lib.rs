@@ -26,6 +26,7 @@ pub mod chip;
 pub mod chipsim;
 pub mod flash;
 pub mod gps;
+pub mod linear_sat;
 pub mod ptt;
 mod run;
 

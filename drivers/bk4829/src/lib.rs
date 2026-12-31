@@ -184,6 +184,121 @@ pub enum Bandwidth {
     Narrow,
 }
 
+/// BK4829 `REG_43` bits `[5:4]` channel / demodulator bandwidth mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ChannelMode {
+    /// 12.5 kHz channel mode (`bits[5:4] = 0b00`). Required for narrow FM and Dual-BK4829 BFO.
+    Khz12_5 = 0,
+    /// 6.25 kHz channel mode (`bits[5:4] = 0b01`). Do not use with Dual-BK4829 BFO (attenuates BFO carrier).
+    Khz6_25 = 1,
+    /// 25 kHz wide FM channel mode (`bits[5:4] = 0b10`).
+    Khz25 = 2,
+}
+
+/// BK4829 `REG_43` RF/IF filter passband half-width setting (3-bit field used for strong `[14:12]` and weak `[11:9]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum IfBw {
+    /// `0` — ±1.7 kHz (stock weak-signal narrow).
+    Khz1_7 = 0,
+    /// `1` — ±2.0 kHz (linear satellite NAR).
+    Khz2_0 = 1,
+    /// `2` — ±2.5 kHz (linear satellite SSB).
+    Khz2_5 = 2,
+    /// `3` — ±3.0 kHz (stock 25 kHz wide strong-signal setting).
+    Khz3_0 = 3,
+    /// `4` — ±3.75 kHz (linear satellite WID / stock 12.5 kHz strong-signal setting).
+    Khz3_75 = 4,
+    /// `5` — ±4.0 kHz.
+    Khz4_0 = 5,
+    /// `6` — ±4.25 kHz.
+    Khz4_25 = 6,
+    /// `7` — ±4.5 kHz.
+    Khz4_5 = 7,
+}
+
+/// Typed builder for BK4829 `REG_43` (`RF_FILTER`), preventing accidental strong/weak mismatch
+/// or unintended 6.25 kHz mode selection from raw hex literals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RfFilter {
+    pub mode: ChannelMode,
+    pub strong: IfBw,
+    pub weak: IfBw,
+}
+
+impl RfFilter {
+    /// Stock 25 kHz wide FM filter (`0x3028`).
+    pub const WIDE_25K: Self = Self::split(ChannelMode::Khz25, IfBw::Khz3_0, IfBw::Khz1_7);
+    /// Stock 12.5 kHz narrow FM filter (`0x4008`: strong ±3.75 kHz, weak ±1.7 kHz).
+    pub const STOCK_NARROW_12K5: Self = Self::split(ChannelMode::Khz12_5, IfBw::Khz3_75, IfBw::Khz1_7);
+    /// Linear satellite / BFO SSB filter (`0x2408`: 12.5 kHz mode, matched ±2.5 kHz strong & weak).
+    pub const SSB_12K5: Self = Self::matched(ChannelMode::Khz12_5, IfBw::Khz2_5);
+    /// Linear satellite / BFO Narrow filter (`0x1208`: 12.5 kHz mode, matched ±2.0 kHz strong & weak).
+    pub const NAR_12K5: Self = Self::matched(ChannelMode::Khz12_5, IfBw::Khz2_0);
+    /// Linear satellite / BFO Wide filter (`0x4808`: 12.5 kHz mode, matched ±3.75 kHz strong & weak).
+    pub const WID_12K5: Self = Self::matched(ChannelMode::Khz12_5, IfBw::Khz3_75);
+
+    /// Construct a filter with identical strong-signal and weak-signal IF bandwidths.
+    pub const fn matched(mode: ChannelMode, bw: IfBw) -> Self {
+        Self { mode, strong: bw, weak: bw }
+    }
+
+    /// Construct a filter with distinct strong-signal and weak-signal IF bandwidths.
+    pub const fn split(mode: ChannelMode, strong: IfBw, weak: IfBw) -> Self {
+        Self { mode, strong, weak }
+    }
+
+    /// Encode into the 16-bit `REG_43` word (`bit 3` fixed filter-enable bit `0x0008`).
+    pub const fn to_raw(self) -> u16 {
+        ((self.strong as u16) << 12)
+            | ((self.weak as u16) << 9)
+            | ((self.mode as u16) << 4)
+            | 0x0008
+    }
+}
+
+/// Typed receive audio gain setting for BK4829 `REG_48` bits `[9:0]`:
+/// `gain2` (`0..=63`, -28 to +3.5 dB in 0.5 dB steps) and `dac` (`0..=15`, ~2 dB steps).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AfGain {
+    gain2: u8,
+    dac: u8,
+}
+
+impl AfGain {
+    /// Stock FM/AM receive level (`gain2 = 0x2B = 43`, `dac = 15`, low 10 bits of [`AF_GAIN_RX`]).
+    pub const STOCK_RX: Self = Self::new(0x2B, 15);
+    /// Dual-BK4829 Internal BFO receive level (`42 / 14`, -2.5 dB vs stock FM): eliminates 12-bit PA2
+    /// ADC rail hits across CW, two-tone, and CESSB speech captures.
+    pub const BFO_CLEAN: Self = Self::new(42, 14);
+    /// Boosted RX AF gain (`47 / 15`, +2 dB vs stock FM, low 10 bits of `0xB2FF`).
+    pub const MIC_BOOST: Self = Self::new(47, 15);
+    /// Flat baseband laboratory RX capture level (`35 / 13`).
+    pub const LAB_FLAT: Self = Self::new(35, 13);
+
+    /// Construct an AF gain setting, clamping `gain2` to `0..=63` and `dac` to `0..=15`.
+    pub const fn new(gain2: u8, dac: u8) -> Self {
+        Self {
+            gain2: if gain2 > 63 { 63 } else { gain2 },
+            dac: if dac > 15 { 15 } else { dac },
+        }
+    }
+
+    pub const fn gain2(self) -> u8 {
+        self.gain2
+    }
+
+    pub const fn dac(self) -> u8 {
+        self.dac
+    }
+
+    /// Encode into `REG_48` bits `[9:0]`.
+    pub const fn to_bits(self) -> u16 {
+        ((self.gain2 as u16) << 4) | (self.dac as u16)
+    }
+}
+
 /// What the AF output carries (REG_47 bits 11:8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AfOut {
@@ -410,8 +525,16 @@ impl<B: Bus> Bk4829<B> {
         self.write(reg::POWER, 0);
     }
 
+    /// Write a typed RF/IF filter configuration to `REG_43` (`RF_FILTER`).
+    pub fn rf_filter(&mut self, filter: RfFilter) {
+        self.write(reg::RF_FILTER, filter.to_raw());
+    }
+
     pub fn bandwidth(&mut self, bw: Bandwidth) {
-        self.write(reg::RF_FILTER, if bw == Bandwidth::Wide { 0x3028 } else { 0x4008 });
+        self.rf_filter(match bw {
+            Bandwidth::Wide => RfFilter::WIDE_25K,
+            Bandwidth::Narrow => RfFilter::STOCK_NARROW_12K5,
+        });
     }
 
     pub fn af_out(&mut self, out: AfOut) {
@@ -427,9 +550,14 @@ impl<B: Bus> Bk4829<B> {
         self.write(reg::AF_OUT, AF_OUT_BASE | (v as u16) << 8);
     }
 
+    /// Write a typed receive audio level to `REG_48` (`AF_GAIN` bits `[9:0]`).
+    pub fn set_af_gain(&mut self, gain: AfGain) {
+        self.modify(reg::AF_GAIN, 0x03FF, gain.to_bits());
+    }
+
     /// Receive audio level: `gain2` 0-63 (-28 to +3.5 dB, 0.5 dB steps), `dac` 0-15 (about 2 dB steps).
     pub fn af_gain(&mut self, gain2: u8, dac: u8) {
-        self.modify(reg::AF_GAIN, 0x03FF, ((gain2 as u16 & 63) << 4) | (dac as u16 & 15));
+        self.set_af_gain(AfGain::new(gain2, dac));
     }
 
     /// The AF filters: receive high-pass 300 Hz, low-pass 3 kHz, de-emphasis (off for data modes, which want flat

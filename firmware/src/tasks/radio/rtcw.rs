@@ -106,11 +106,10 @@ impl Radio {
             agc.last_poll_ms = now;
             let bfo_step = agc.bfo_step;
             let reg36 = bfo_adaptive_reg36(rx_freq, bfo_step);
-            let ok = self.bfo_on(rx_freq, off_hz, reg36, true).await;
+            let ok = self.bfo_on(BfoOwner::Rtcw, rx_freq, off_hz, reg36, true).await;
             if ok.is_ok() && bfo_step > 0 {
                 if let Some(b) = self.bfo {
-                    let (g2, dac) = bfo_adaptive_af(bfo_step);
-                    self.chip(b.rx_chip).af_gain(g2, dac);
+                    self.chip(b.rx_chip).set_af_gain(bfo_adaptive_af(bfo_step));
                 }
             }
             self.rtcw = Some(RtcwRun {
@@ -353,8 +352,7 @@ impl Radio {
                         b.reg36 = reg36;
                         self.bfo = Some(b);
                         self.chip(b.bfo_chip).write(bk4829::reg::PA, reg36);
-                        let (g2, dac) = bfo_adaptive_af(step);
-                        self.chip(b.rx_chip).af_gain(g2, dac);
+                        self.chip(b.rx_chip).set_af_gain(bfo_adaptive_af(step));
                     }
                     crate::chan::SI_RF_ATTEN_LIVE.store(agc.bfo_step.saturating_mul(6), Relaxed);
                 }
@@ -587,7 +585,7 @@ impl Radio {
             let rx_freq = if run.lsb { run.dial.saturating_sub(150) } else { run.dial.saturating_add(150) };
             let off_hz = if run.lsb { 1500i16 } else { -1500i16 };
             let reg36 = super::rad950::default_bfo_reg36(rx_freq);
-            let _ = self.bfo_on(rx_freq, off_hz, reg36, true).await;
+            let _ = self.bfo_on(BfoOwner::Rtcw, rx_freq, off_hz, reg36, true).await;
             return;
         }
         let mut s = Steps::default();
@@ -636,13 +634,13 @@ fn bfo_adaptive_reg36(freq: Freq10, step: u8) -> u16 {
     }
 }
 
-/// Adaptive BK4829 RX AF gain `(gain2, dac_gain)` backoff for Dual-BK4829 BFO mode (`step = 0..=3`).
+/// Adaptive BK4829 RX AF gain backoff for Dual-BK4829 BFO mode (`step = 0..=3`).
 #[cfg(feature = "tx")]
-const fn bfo_adaptive_af(step: u8) -> (u8, u8) {
+const fn bfo_adaptive_af(step: u8) -> bk4829::AfGain {
     match step {
-        0 => (63, 15),
-        1 => (55, 15),
-        2 => (47, 14),
-        _ => (39, 13),
+        0 => bk4829::AfGain::new(63, 15),
+        1 => bk4829::AfGain::new(55, 15),
+        2 => bk4829::AfGain::new(47, 14),
+        _ => bk4829::AfGain::new(39, 13),
     }
 }

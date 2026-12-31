@@ -58,8 +58,8 @@ impl Radio {
             self.live.mode = ModeLive::Off;
             #[cfg(feature = "flavour-hiram")]
             if let Some(r) = self.sat.as_mut() {
-                r.comp_fsk_on = false;
-                if r.comp_role == ferrite_core::sat::companion::CMD_FDX_TX && self.path.keyed().is_none() {
+                r.clear_fsk_on();
+                if r.is_fdx_tx() && self.path.keyed().is_none() {
                     self.sat_comp_fsk_ensure().await;
                     log(b"hf off, si4732 powered down ", down as u32); // PWR-23.5
                     return;
@@ -88,7 +88,7 @@ impl Radio {
                 (freq.saturating_add(center as u32 / 10), -center)
             };
             let reg36 = super::rad950::default_bfo_reg36(rx_freq);
-            let _ = self.bfo_on(rx_freq, off_hz, reg36, true).await;
+            let _ = self.bfo_on(BfoOwner::Hf, rx_freq, off_hz, reg36, true).await;
             log(b"hf bfo khz ", freq / 100);
             self.hf_poll();
             return;

@@ -483,17 +483,32 @@ struct Radio {
     xb: Option<XbRun>,
 }
 
+/// Exclusive owner of an active Dual-BK4829 internal-BFO receiver session.
+///
+/// Prevents a mode-owned BFO session (`Sat`, `Hf`, `Rad950`, `Rtcw`) from being mistaken for
+/// standalone bench/link BFO (`Standalone`) and short-circuiting its owner's tick loop.
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum BfoOwner {
+    Standalone,
+    Hf,
+    Sat,
+    Rad950,
+    Rtcw,
+}
+
 /// Dual-BK4829 internal-BFO state: one chip receiving AM, the other supplying internal BFO leakage.
 #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 #[derive(Clone, Copy)]
 #[allow(dead_code)]
 struct BfoRun {
+    owner: BfoOwner,
     rx_chip: u8,
     bfo_chip: u8,
     freq: Freq10,
     off_hz: i16,
     reg36: u16,
-    rf_filter: u16,
+    rf_filter: bk4829::RfFilter,
     rssi_base: i16,
 }
 

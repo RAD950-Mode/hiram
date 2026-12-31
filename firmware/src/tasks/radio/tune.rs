@@ -423,7 +423,7 @@ impl Radio {
         let wanted = set.count_ones() > 1 || self.aprs_slots != 0 || self.scans.iter().any(|s| s.running()) || sc_cnt || self.seek.is_some() || xb;
         // Hiram FDX TX companion listens in BK4829 2400 bps FSK RX: drain 8-word FIFO every 10 ms tick!
         #[cfg(feature = "flavour-hiram")]
-        if self.sat.is_some_and(|s| s.comp_role == ferrite_core::sat::companion::CMD_FDX_TX) {
+        if self.sat.is_some_and(|s| s.is_fdx_tx()) {
             return true;
         }
         // SQL-22: an open squelch read every tick, so a carrier's drop is seen within 10 ms (it was 50 on a lone slot)
