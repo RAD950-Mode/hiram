@@ -2036,6 +2036,30 @@ class RadioBackend:
             self.radio = None
             self.link = None
 
+    def _read_sat_info_locked(self) -> dict[str, Any]:
+        WHAT_SAT, WHAT_SAT_INFO, SAT_NO_DECL = 12, 13, 0x7FFF
+        count = 0
+        decl_deg = None
+        stamp_utc = 0
+        written_utc = 0
+        try:
+            count = len(self.link.used(WHAT_SAT))
+        except Exception:
+            pass
+        try:
+            r = self.link.ok(self.fl.READ_MANY, struct.pack("<BHH", WHAT_SAT_INFO, 0, 1))
+            if len(r) >= 21 and r[4] == 16:
+                decl_i16 = struct.unpack_from("<h", r, 5)[0]
+                if decl_i16 != SAT_NO_DECL:
+                    decl_deg = round(decl_i16 / 10.0, 1)
+                stamp_utc, written_utc = struct.unpack_from("<II", r, 9)
+        except Exception:
+            pass
+        now_u = int(time.time())
+        ref_u = written_utc or stamp_utc
+        age_h = round(max(0.0, (now_u - ref_u) / 3600.0), 1) if ref_u > 1_600_000_000 else None
+        return {"count": count, "decl_deg": decl_deg, "stamp_utc": stamp_utc, "written_utc": written_utc, "age_h": age_h}
+
     def poll_aprs_snapshot_locked(self) -> dict[str, Any]:
         """Read full APRS state (SETTINGS aprs_mode/tracker, WHAT_APRS 138 B cfg, HEARD 0x52, MSGS 0x53)."""
         if self.demo or self.link is None or self.fl is None:
@@ -4648,6 +4672,72 @@ class RadioBackend:
                 self.link.ok(PHASED_IQ, bytes([17, 6, on]))
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "Satellite Uplink KEYED" if on else "Satellite Uplink RELEASED"}
             return {"type": "ack", "ok": False, "cmd": cmd, "error": "Unsupported Satellite command"}
+
+        if cmd == "sat_info":
+            if self.demo:
+                now_u = int(time.time())
+                mock = getattr(self, "_demo_sat_info", {"count": 12, "decl_deg": None, "stamp_utc": now_u - 3600, "written_utc": now_u - 3600})
+                ref_u = mock.get("written_utc") or mock.get("stamp_utc") or 0
+                age_h = round(max(0.0, (now_u - ref_u) / 3600.0), 1) if ref_u else None
+                return {"type": "ack", "ok": True, "cmd": cmd, "sat_info": {**mock, "age_h": age_h}}
+            return {"type": "ack", "ok": True, "cmd": cmd, "sat_info": self._read_sat_info_locked()}
+
+        if cmd == "sat_sync":
+            sats = msg.get("satellites") if isinstance(msg.get("satellites"), list) else []
+            if not sats:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": "Select at least one satellite category to sync."}
+            if len(sats) > 32:
+                return {"type": "ack", "ok": False, "cmd": cmd, "error": f"Too many satellites ({len(sats)}, max 32)."}
+            now_u = int(time.time())
+            stamp_u = int(msg.get("fetched_utc") or now_u)
+            if self.demo:
+                self._demo_sat_info = {"count": len(sats), "decl_deg": None, "stamp_utc": stamp_u, "written_utc": now_u}
+                return {"type": "ack", "ok": True, "cmd": cmd, "count": len(sats), "sat_info": {**self._demo_sat_info, "age_h": 0.0}, "message": f"[DEMO] Synced {len(sats)} satellites."}
+            WHAT_SAT, WHAT_SAT_INFO = 12, 13
+            SAT_CLEAR_IDX, SAT_NO_DECL, SAT_REC_LEN = 0xFFFF, 0x7FFF, 152
+            LINK_CLOCK = 0x63
+            def ask_busy(ty: int, payload: bytes, busy_s: float = 15.0) -> bytes:
+                deadline = time.monotonic() + busy_s
+                while True:
+                    st, rest = self.link.ask(ty, payload)
+                    if st == 0:
+                        return rest
+                    if st == 7 and time.monotonic() < deadline:
+                        time.sleep(0.12)
+                        continue
+                    txt = rest.decode("utf-8", errors="replace").strip()
+                    raise RuntimeError(f"Radio status {st}{(': ' + txt) if txt else ''} (cmd 0x{ty:02x})")
+            def build_wm(what: int, idx: int, rec: bytes) -> bytes:
+                return struct.pack("<BHB", what, idx & 0xFFFF, len(rec) & 0xFF) + rec
+            if msg.get("sync_clock", True):
+                try:
+                    ask_busy(LINK_CLOCK, struct.pack("<I", now_u & 0xFFFFFFFF), busy_s=6.0)
+                except Exception:
+                    pass
+            decl_i16 = SAT_NO_DECL
+            try:
+                prev = ask_busy(self.fl.READ_MANY, struct.pack("<BHH", WHAT_SAT_INFO, 0, 1), busy_s=5.0)
+                if len(prev) >= 21 and prev[4] == 16:
+                    decl_i16 = struct.unpack_from("<h", prev, 5)[0]
+            except Exception:
+                pass
+            ask_busy(self.fl.BEGIN, struct.pack("<H", len(sats) + 1), busy_s=10.0)
+            try:
+                ask_busy(self.fl.WRITE_MANY, build_wm(WHAT_SAT, SAT_CLEAR_IDX, b""), busy_s=15.0)
+                for i, s in enumerate(sats):
+                    rec = base64.b64decode(str(s.get("rec_b64") or ""))
+                    if len(rec) != SAT_REC_LEN:
+                        raise ValueError(f"Invalid satellite record length for {s.get('name', i)}: {len(rec)}")
+                    ask_busy(self.fl.WRITE_MANY, build_wm(WHAT_SAT, i, rec), busy_s=15.0)
+                info16 = struct.pack("<hHII4x", decl_i16, 0, stamp_u & 0xFFFFFFFF, now_u & 0xFFFFFFFF)
+                ask_busy(self.fl.WRITE_MANY, build_wm(WHAT_SAT_INFO, 0, info16), busy_s=15.0)
+            finally:
+                try:
+                    ask_busy(self.fl.END, b"", busy_s=6.0)
+                except Exception:
+                    pass
+            sat_info = self._read_sat_info_locked()
+            return {"type": "ack", "ok": True, "cmd": cmd, "count": len(sats), "sat_info": sat_info, "message": f"Synced {len(sats)} satellites to radio."}
 
         if cmd == "lab_cmd":
             SUBCMD_LAB = 24
