@@ -16,23 +16,33 @@ pub(super) fn step_phased_iq(
     store: &crate::store::Store,
     dev: &Device,
     live: &LiveAll,
-    phased_port: &mut Option<Port>,
+    sent: &mut ferrite_core::phased::Stream,
     cable_free: bool,
 ) {
-    if let Some((port, on, center_hz, rate_hz)) = ports.take_phased() {
-        if on && center_hz != 0 {
-            crate::chan::BFO_CENTER_HZ.store(center_hz, Relaxed);
+    use ferrite_core::phased::{Stream, RATE_FLAG_BFP4};
+    if (app.phased.requested.over_bt() || sent.over_bt()) && !ports.bt_connected(app, now_ms()) {
+        if app.phased.requested.over_bt() {
+            app.phased.requested = Stream::OFF;
         }
-        let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz, rate_hz, on });
-        *phased_port = on.then_some(port);
-        if on {
-            super::dsp::PHASED_DROPS.store(0, Relaxed);
-        }
+        crate::chan::BT_PACE_FAST.store(ferrite_core::link::BtPace::FAST.pack(), Relaxed);
     }
-    if phased_port.is_some() && !app.phased.streaming {
-        // User pressed BACK on Phased Node screen -> stop DSP cleanly
-        let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz: 0, rate_hz: 0, on: false });
-        *phased_port = None;
+    let wanted = app.phased.requested;
+    if wanted != Stream::OFF {
+        crate::chan::BFO_CENTER_HZ.store(wanted.center(), Relaxed);
+    }
+    let applied = super::dsp::PHASED_APPLIED.load(core::sync::atomic::Ordering::Acquire);
+    let ready = wanted.reconcile(sent, applied, |stream| {
+        crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased(stream)).is_ok()
+    });
+    if ready != app.phased.streaming {
+        app.phased.streaming = ready;
+        if ready {
+            app.phased.over_bt = wanted.over_bt();
+            app.phased.center_hz = wanted.center();
+            app.phased.rate_hz = wanted.rate() & !RATE_FLAG_BFP4;
+            app.phased.pkts = 0;
+        }
+        app.redraw_all();
     }
     if let Some(pace) = ports.take_bt_pace() {
         crate::chan::BT_PACE_FAST.store(pace.pack(), Relaxed);
@@ -115,14 +125,8 @@ pub(super) fn step_phased_iq(
         let wd = crate::chan::WSPR_DRIFT_MHPM.load(Relaxed).to_le_bytes();
         app.phased.cal_stat = [sl[0], sl[1], td[0], td[1], wd[0], wd[1]];
     }
-    if *phased_port == Some(Port::Bt) && !ports.bt_connected(app, now_ms()) {
-        let _ = crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Phased { center_hz: 0, rate_hz: 0, on: false });
-        app.phased.streaming = false;
-        *phased_port = None;
-        // Restore safe macOS/Android default fast pacing whenever Bluetooth disconnects.
-        crate::chan::BT_PACE_FAST.store(ferrite_core::link::BtPace::FAST.pack(), Relaxed);
-    }
-    if let Some(pp) = *phased_port {
+    if ready {
+        let pp = if wanted.over_bt() { Port::Bt } else { Port::Cable };
         let (pnt_fix, pnt_sats) = match store.extra.gps.onboard_fix() {
             Some(g) if g.fix >= 2 => (g.fix.min(3), g.used),
             Some(g) if g.on => (1, g.used),

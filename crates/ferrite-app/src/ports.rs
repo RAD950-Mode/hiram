@@ -528,15 +528,6 @@ impl Ports {
         self.links[0].take_restore()
     }
 
-    /// Pending phased-array I/Q stream request from either port (cable or Bluetooth).
-    #[cfg(feature = "flavour-hiram")]
-    pub fn take_phased(&mut self) -> Option<(Port, bool, u16, u16)> {
-        if let Some((on, c, r)) = self.links[0].take_phased() {
-            return Some((Port::Cable, on, c, r));
-        }
-        self.links[1].take_phased().map(|(on, c, r)| (Port::Bt, on, c, r))
-    }
-
     /// Pending dynamic Bluetooth 115200-baud TX pacer override (`PHASED_IQ` subcmd 5, RAM only).
     #[cfg(feature = "flavour-hiram")]
     pub fn take_bt_pace(&mut self) -> Option<ferrite_core::link::BtPace> {

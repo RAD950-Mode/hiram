@@ -1087,7 +1087,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
     // LINK-13.4: the DSP task codes receive audio for the PC (the cable's session listens).
     let mut listening = 0u8;
     // Phased-array I/Q stream target port (Cable or Bluetooth) while active.
-    let mut phased_port: Option<Port> = None;
+    let mut phased_sent = ferrite_core::phased::Stream::OFF;
     loop {
         #[cfg(feature = "bench")]
         let pass_c0 = crate::hal::time::cycles();
@@ -1304,7 +1304,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
                 dev.decode[18] = CAPTURE_RESTARTS.load(Relaxed); // APRS-56.7: in every build
             }
             #[cfg(feature = "flavour-hiram")]
-            super::hiram_ui::step_phased_iq(ports, &mut app, store, dev, live, &mut phased_port, cable_free);
+            super::hiram_ui::step_phased_iq(ports, &mut app, store, dev, live, &mut phased_sent, cable_free);
             if let Some(r) = ports.take_baud() {
                 LINK_BAUD.signal(r); // the Link task switches once this answer has gone (LINK-11)
             }
@@ -1640,7 +1640,7 @@ async fn ui_loop(lcd: &mut Screen, boot: BootOut) {
         if ports.live(app, now) {
             why |= ferrite_core::clocktree::why::LINK;
         }
-        if audio || hf_dsp_on || phased_port.is_some() || crate::hal::clock::AUDIO_WAITING.load(Relaxed) != 0 {
+        if audio || hf_dsp_on || phased_sent != ferrite_core::phased::Stream::OFF || app.phased.requested != ferrite_core::phased::Stream::OFF || crate::hal::clock::AUDIO_WAITING.load(Relaxed) != 0 {
             why |= ferrite_core::clocktree::why::AUDIO;
         }
         // PWR-26.1: the panel just woke (a key, or a signal with 0 7 4 4's wake on receive): its whole redraw at full

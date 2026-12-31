@@ -569,7 +569,7 @@ pub enum DspCmd {
     Acars(bool),
     /// Multi-radio phased-array narrowband complex I/Q DDC stream (`500` sps BLE / `1000` sps USB).
     #[cfg(feature = "flavour-hiram")]
-    Phased { center_hz: u16, rate_hz: u16, on: bool },
+    Phased(crate::phased::Stream),
     /// DEC-25: the slot whose squelch is open, for the repeater MCW ID decoder, or [`CW_NONE`].
     Cw(u8),
 }

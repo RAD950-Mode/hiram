@@ -18,6 +18,58 @@ pub const BLOCK_SAMPLES: usize = 32;
 pub const BLOCK_SAMPLES_BFP4: usize = 64;
 /// Top bit of `rate_hz` wire field: `1` = 64-sample BFP4 packet (`bits 8..14 = scale 1..127`, `bits 0..7 = rate/10`).
 pub const RATE_FLAG_BFP4: u16 = 0x8000;
+/// A single, atomically comparable DSP configuration. Bit 15 of the center field
+/// identifies the destination. The rate field preserves the BFP4 wire flag.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stream(u32);
+
+impl Stream {
+    pub const OFF: Self = Self(0);
+
+    pub fn start(center: u16, rate: u16, bt: bool) -> Self {
+        Self(u32::from(center.clamp(300, 2500)) | ((bt as u32) << 15) | (u32::from(rate) << 16))
+    }
+
+    pub fn over_bt(self) -> bool { self.0 & 0x8000 != 0 }
+    pub fn center(self) -> u16 { self.0 as u16 & 0x7fff }
+    pub fn rate(self) -> u16 { (self.0 >> 16) as u16 }
+    pub fn word(self) -> u32 { self.0 }
+
+    /// Submit one change at a time. A full queue leaves the desired change pending.
+    /// Return true only when the requested stream is actually ready for forwarding.
+    pub fn reconcile(self, sent: &mut Self, applied: u32, enqueue: impl FnOnce(Self) -> bool) -> bool {
+        if sent.0 != applied {
+            return false;
+        }
+        if *sent != self {
+            if enqueue(self) {
+                *sent = self;
+            }
+            return false;
+        }
+        self != Self::OFF
+    }
+}
+
+#[test]
+fn stream_stop_survives_backpressure_and_inflight_start() {
+    let a = Stream::start(1200, 500 | RATE_FLAG_BFP4, true);
+    let b = Stream::start(1200, 500 | RATE_FLAG_BFP4, false);
+    assert_ne!(a, b);
+    assert_eq!((a.center(), a.rate()), (1200, 500 | RATE_FLAG_BFP4));
+    let mut sent = Stream::OFF;
+    assert!(!a.reconcile(&mut sent, 0, |_| false));
+    assert_eq!(sent, Stream::OFF);
+    assert!(!a.reconcile(&mut sent, 0, |_| true));
+    assert!(!Stream::OFF.reconcile(&mut sent, 0, |_| panic!()));
+    assert!(!Stream::OFF.reconcile(&mut sent, a.word(), |_| false));
+    assert_eq!(sent, a);
+    assert!(!Stream::OFF.reconcile(&mut sent, a.word(), |_| true));
+    assert!(!b.reconcile(&mut sent, a.word(), |_| panic!()));
+    assert!(!b.reconcile(&mut sent, 0, |_| true));
+    assert!(b.reconcile(&mut sent, b.word(), |_| panic!()));
+}
+
 /// Wire packet header size in bytes (`seq:u16`, `t_us:u32`, `center_hz:u16`, `rate_word:u16`, `flags:u16`).
 pub const HEADER_BYTES: usize = 12;
 /// Total wire packet size in bytes (`12 + 64 = 76 B` for both 32-sample 8-bit and 64-sample BFP4).

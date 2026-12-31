@@ -33,6 +33,7 @@ const R_L5: usize = 14;
 /// Runtime telemetry for the Phased Node screen (~36 B stored on `App`).
 #[derive(Clone, Copy, Default)]
 pub struct PhasedState {
+    pub requested: ferrite_core::phased::Stream,
     pub streaming: bool,
     /// One UI producer across cable and Bluetooth. Retain on Radio backpressure.
     pub bfo_pending: Option<ferrite_core::bfo::Request>,
@@ -166,7 +167,7 @@ impl View for PhasedScr {
         use Press::*;
         match (e.key, e.press) {
             (Key::Exit, Short) => {
-                app.phased.streaming = false;
+                app.phased.requested = ferrite_core::phased::Stream::OFF;
                 app.back();
             }
             (Key::Star | Key::Menu, Short) => {

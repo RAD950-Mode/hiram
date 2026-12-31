@@ -187,6 +187,8 @@ pub static TXTEST: Signal<M, Option<(ferrite_core::txtest::Gen, ferrite_core::tx
 const HALF_MS: u32 = BLOCK_IN as u32 * 1_000 / ferrite_core::audio::ADC_HZ;
 /// Multi-radio phased-array narrowband complex I/Q packets (74 B each, 3 deep = 244 B).
 pub static PHASED_IQ: Channel<M, [u8; ferrite_core::phased::PACKET_BYTES], 3> = Channel::new();
+/// Published after the decoder slot and capture state have been updated.
+pub static PHASED_APPLIED: AtomicU32 = AtomicU32::new(0);
 /// Live peak I/Q amplitude (0..=127) for the Phased Node screen's I/Q level bar.
 pub static PHASED_RMS: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 /// DEC-25: repeater MCW ID characters (stubbed on Hiram ARM builds; RTCW uses `RTCW_RX_CHAR`).
@@ -975,11 +977,17 @@ pub async fn task() {
         };
         match select4(DSP.receive(), half, afsk_tx, test).await {
             Either4::First(DspCmd::SstvForce(_)) => {}
-            Either4::First(cmd @ (DspCmd::Decoder(_) | DspCmd::Audio(_) | DspCmd::Meter(_) | DspCmd::Squelch(_) | DspCmd::Sstv(_) | DspCmd::Acars(_) | DspCmd::Cw(_) | DspCmd::Phased { .. })) => {
+            Either4::First(cmd @ (DspCmd::Decoder(_) | DspCmd::Audio(_) | DspCmd::Meter(_) | DspCmd::Squelch(_) | DspCmd::Sstv(_) | DspCmd::Acars(_) | DspCmd::Cw(_) | DspCmd::Phased(_))) => {
+                let mut ack = None;
                 match cmd {
                     DspCmd::Sstv(_) | DspCmd::Acars(_) | DspCmd::Cw(_) => {}
-                    DspCmd::Phased { center_hz, rate_hz, on } => {
-                        phased = if on { Some((center_hz, rate_hz)) } else { None };
+                    DspCmd::Phased(stream) => {
+                        // No buffered samples or partial packet may cross a cable/BT handoff.
+                        PHASED_IQ.clear();
+                        PHASED_DROPS.store(0, Relaxed);
+                        phased_active = None;
+                        phased = (stream != ferrite_core::phased::Stream::OFF).then_some((stream.center(), stream.rate()));
+                        ack = Some(stream);
                     }
                     DspCmd::Decoder(k) => aprs = k,
                     DspCmd::Audio(mode) => {
@@ -1044,6 +1052,9 @@ pub async fn task() {
                     }
                 } else if !want && capturing {
                     audio::capture_stop();
+                }
+                if let Some(stream) = ack {
+                    PHASED_APPLIED.store(stream.word(), core::sync::atomic::Ordering::Release);
                 }
                 capturing = want; #[cfg(feature = "usb-audio")] if crate::tasks::link::head_tx_on() { head_tx(capturing, &mut dec, listen).await } // LINK-13.2: the RM-08's remote head
             }

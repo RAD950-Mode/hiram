@@ -169,9 +169,6 @@ pub struct Session {
     audio_seq: u16,
     /// LINK-73: the SSB patch this session began writing (`SSB_WRITE` `BEGIN`): its length and hash, until `FINISH`.
     ssb: Option<ferrite_core::ssb::Patch>,
-    /// Multi-radio phased-array narrowband I/Q stream request: `Some((on, center_hz, rate_hz))`.
-    #[cfg(feature = "flavour-hiram")]
-    phased: Option<(bool, u16, u16)>,
     /// Dynamic Bluetooth 115200-baud TX pacer override for low-CI hosts (`PHASED_IQ` subcmd 5, RAM only).
     #[cfg(feature = "flavour-hiram")]
     bt_pace: Option<ferrite_core::link::BtPace>,
@@ -284,8 +281,6 @@ impl Session {
             audio: 0,
             audio_seq: 0,
             ssb: None,
-            #[cfg(feature = "flavour-hiram")]
-            phased: None,
             #[cfg(feature = "flavour-hiram")]
             bt_pace: None,
             #[cfg(feature = "flavour-hiram")]
@@ -428,12 +423,6 @@ impl Session {
     /// `REBOOT` was accepted, once: save, quiet the radio and reset after this answer has gone (LINK-24).
     pub fn take_reboot(&mut self) -> bool {
         core::mem::take(&mut self.reboot)
-    }
-
-    /// `PHASED_IQ` start/stop request, once.
-    #[cfg(feature = "flavour-hiram")]
-    pub fn take_phased(&mut self) -> Option<(bool, u16, u16)> {
-        self.phased.take()
     }
 
     /// `PHASED_IQ` subcmd 5 (`SET_BT_PACE`) override, once.
@@ -870,7 +859,7 @@ impl Session {
                 self.unsubscribe(); // LINK-46
                 #[cfg(feature = "flavour-hiram")]
                 {
-                    self.phased = Some((false, 0, 0));
+                    app.phased.requested = ferrite_core::phased::Stream::OFF;
                     if self.by == crate::remote::BY_CABLE {
                         if voice_tx_request_close(3) {
                             // Active/pending/closing run: request durable Radio abort and retain ownership
@@ -1347,36 +1336,28 @@ impl Session {
     fn handle_phased_iq<S: ChannelStore>(&mut self, app: &mut App, st: &S, keyed: bool, p: &[u8], o: &mut Out) -> Status {
         match p {
             [0] => {
-                app.phased.streaming = false;
-                self.phased = Some((false, 0, 0));
+                app.phased.requested = ferrite_core::phased::Stream::OFF;
                 app.redraw_all();
                 Status::Ok
             }
-            [1, c0, c1, r0, r1] => {
-                let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
-                let rate_raw = u16::from_le_bytes([*r0, *r1]);
-                let bfp4 = (rate_raw & ferrite_core::phased::RATE_FLAG_BFP4) != 0;
-                let rate = rate_raw & !ferrite_core::phased::RATE_FLAG_BFP4;
-                let r = if rate >= 1000 { 1000 } else if rate >= 500 { 500 } else { 250 };
-                app.phased.streaming = true;
-                app.phased.over_bt = self.by != crate::remote::BY_CABLE;
-                app.phased.center_hz = center;
-                app.phased.rate_hz = r;
-                app.phased.pkts = 0;
-                app.phased.drops = 0;
-                self.phased = Some((true, center, r | if bfp4 { ferrite_core::phased::RATE_FLAG_BFP4 } else { 0 }));
+            [1, ..] | [2, ..] => {
+                use ferrite_core::phased::{Stream, RATE_FLAG_BFP4};
+                let (tune, center, rate, flags) = match p {
+                    [1, a, b, c, d] => (None, [*a, *b], [*c, *d], 0),
+                    [2, f0, f1, f2, f3, a, b, c, d, agc, flags] => {
+                        let hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]).clamp(150_000, 520_000_000);
+                        (Some((hz, *agc)), [*a, *b], [*c, *d], *flags)
+                    }
+                    _ => return Status::BadArg,
+                };
+                let rate = u16::from_le_bytes(rate);
+                let format = if flags & 2 != 0 { RATE_FLAG_BFP4 } else { rate & RATE_FLAG_BFP4 };
+                let rate = match rate & !RATE_FLAG_BFP4 { 1000.. => 1000, 500.. => 500, _ => 250 };
+                app.phased.requested = Stream::start(u16::from_le_bytes(center), rate | format, self.by != crate::remote::BY_CABLE);
+                if let Some((hz, agc)) = tune {
+                    app.phased_atomic_tune(hz, agc, flags & 1 != 0);
+                }
                 app.redraw_all();
-                Status::Ok
-            }
-            [2, f0, f1, f2, f3, c0, c1, r0, r1, agc, flags] => {
-                let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]).clamp(150_000, 520_000_000);
-                let center = u16::from_le_bytes([*c0, *c1]).clamp(300, 2500);
-                let rate_raw = u16::from_le_bytes([*r0, *r1]);
-                let bfp4 = (*flags & 2) != 0 || (rate_raw & ferrite_core::phased::RATE_FLAG_BFP4) != 0;
-                let rate = rate_raw & !ferrite_core::phased::RATE_FLAG_BFP4;
-                let r = if rate >= 1000 { 1000 } else if rate >= 500 { 500 } else { 250 };
-                app.phased_atomic_tune(freq_hz, center, r, *agc, (*flags & 1) != 0, self.by != crate::remote::BY_CABLE);
-                self.phased = Some((true, center, r | if bfp4 { ferrite_core::phased::RATE_FLAG_BFP4 } else { 0 }));
                 Status::Ok
             }
             [3, flags, d0, d1, snr, ble_rssi] => {

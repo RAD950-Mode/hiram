@@ -1854,7 +1854,7 @@ impl App {
     /// configures SI4732 HF USB (`< 30 MHz`) or Dual-BK4829 Internal BFO (`>= 30 MHz`), opens `Screen::Phased`,
     /// and updates node telemetry.
     #[cfg(feature = "flavour-hiram")]
-    pub fn phased_atomic_tune(&mut self, freq_hz: u32, center_hz: u16, rate_hz: u16, agc: u8, muted: bool, over_bt: bool) {
+    pub(crate) fn phased_atomic_tune(&mut self, freq_hz: u32, agc: u8, muted: bool) {
         let f10 = (freq_hz / 10).clamp(15_000, 52_000_000);
         if f10 < 3_000_000 {
             self.set.hf.freq = f10;
@@ -1863,12 +1863,6 @@ impl App {
         self.set.hf.agc = agc.min(10);
         self.set.hf.bw = 0; // 3 kHz SSB filter
         self.phased.freq = f10;
-        self.phased.streaming = true;
-        self.phased.over_bt = over_bt;
-        self.phased.center_hz = center_hz;
-        self.phased.rate_hz = rate_hz;
-        self.phased.pkts = 0;
-        self.phased.drops = 0;
         if !matches!(self.screen(), Screen::Phased(_)) {
             self.open(screens::nav::Dest::Phased);
         }
