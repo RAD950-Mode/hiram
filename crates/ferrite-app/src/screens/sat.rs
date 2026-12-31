@@ -564,8 +564,8 @@ impl View for SatScr {
             Key::Digit(7) if tx == 0 && linear => {
                 app.sat.linear_bw = (app.sat.linear_bw + 1) % 3;
                 let (h, sub): (&[u8], &[u8]) = match app.sat.linear_bw {
-                    0 => (b"IF Filter: SSB", b"2.0 kHz tight"),
-                    1 => (b"IF Filter: NAR", b"1.7 kHz sharp"),
+                    0 => (b"IF Filter: SSB", b"2.5 kHz tight"),
+                    1 => (b"IF Filter: NAR", b"2.0 kHz sharp"),
                     _ => (b"IF Filter: WID", b"3.8 kHz wide"),
                 };
                 app.show_toast(h, sub, false);

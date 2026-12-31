@@ -26,7 +26,7 @@ pub(super) struct SatRun {
     pub power: u8,
     /// True for `Kind::Linear` CW/SSB transponders (Dual-BK4829 Internal BFO RX + CW TX).
     pub linear: bool,
-    /// Linear satellite RX BK4829 IF filter (`0` = SSB `±2.0 kHz`, `1` = NAR `±1.7 kHz`, `2` = WID `±3.75 kHz`).
+    /// Linear satellite RX BK4829 IF filter (`0` = SSB `±2.5 kHz`, `1` = NAR `±2.0 kHz`, `2` = WID `±3.75 kHz`).
     pub linear_bw: u8,
     /// Linear satellite RX sideband (`false` = USB lower-skirt BFO, `true` = LSB upper-skirt BFO).
     pub linear_lsb: bool,
@@ -162,16 +162,16 @@ impl Radio {
         if r.linear {
             if self.path.keyed().is_none() {
                 // Linear CW/SSB transponder RX via Dual-BK4829 Internal BFO:
-                // Tight BK4829 `REG_43` IF filter places the BFO on the lower skirt (USB) or upper
-                // skirt (LSB), giving real adjacent-channel and opposite-sideband rejection while
-                // keeping the RX BK4829 parked inside a sliding Doppler window (zero 1 Hz thump).
-                //   bw=0 (SSB): 0x1018 (±2.0 kHz, 6.25 kHz mode), center ±1500 Hz, window ±600 Hz
-                //   bw=1 (NAR): 0x0018 (±1.7 kHz, 6.25 kHz mode), center ±1400 Hz, window ±350 Hz
-                //   bw=2 (WID): 0x4008 (±3.75 kHz, 12.5 kHz mode), center ±1500 Hz, window ±1000 Hz
+                // Tight 12.5 kHz-mode BK4829 `REG_43` IF filter (`bits[5:4]=00`, matched strong/weak)
+                // keeps the BFO solidly inside the passband skirt while rejecting opposite sideband
+                // and adjacent channels, and parks RX BK4829 inside a sliding Doppler window.
+                //   bw=0 (SSB): 0x2408 (±2.5 kHz, 12.5 kHz mode), center ±1400 Hz, window ±400 Hz
+                //   bw=1 (NAR): 0x1208 (±2.0 kHz, 12.5 kHz mode), center ±1100 Hz, window ±350 Hz
+                //   bw=2 (WID): 0x4008 (±3.75 kHz, 12.5 kHz mode), center ±1500 Hz, window ±900 Hz
                 let (rf_filter, center_off, half_win): (u16, i64, i64) = match r.linear_bw {
-                    1 => (0x0018, 1400, 350),
-                    2 => (0x4008, 1500, 1000),
-                    _ => (0x1018, 1500, 600),
+                    1 => (0x1208, 1100, 350),
+                    2 => (0x4008, 1500, 900),
+                    _ => (0x2408, 1400, 400),
                 };
                 let (want_bfo, signed_center) = if r.linear_lsb {
                     (r.down.saturating_add(70), center_off)

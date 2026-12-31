@@ -137,7 +137,7 @@ impl Radio {
                 let s1 = (b.rssi_base as u16 as u32) | ((rssi_on as u16 as u32) << 16);
                 crate::chan::BFO_STAT1.store(s1, core::sync::atomic::Ordering::Relaxed);
             }
-            if self.rad950.is_none() && self.rtcw.is_none() && self.hf.is_none() {
+            if self.rad950.is_none() && self.rtcw.is_none() && self.hf.is_none() && self.sat.is_none() {
                 return;
             }
         }

@@ -678,8 +678,8 @@ impl Radio {
     }
 
     /// Dual-BK4829 Internal BFO with selectable BK4829 `REG_43` hardware IF filter (`rf_filter`).
-    /// Tight filters (`0x1018` ±2.0 kHz SSB, `0x0018` ±1.7 kHz Narrow) give real opposite-sideband
-    /// & adjacent-channel rejection when the BFO sits on the filter skirt.
+    /// Tight 12.5 kHz-mode filters (`0x2408` ±2.5 kHz SSB, `0x1208` ±2.0 kHz Narrow) give real
+    /// opposite-sideband & adjacent-channel rejection while keeping the BFO inside the passband.
     pub(super) async fn bfo_on_bw(
         &mut self,
         freq: Freq10,
@@ -707,7 +707,7 @@ impl Radio {
         // Fast in-band VFO retune (< 1 ms): both chips already awake on the same path & REG_36.
         if let Some(prev) = self.bfo {
             if Sel::rx(prev.freq) == rx_sel && prev.reg36 == reg36 && reg36 != 0 {
-                let (g2, dac) = if self.hf_spk_muted || !spk_on { (48, 14) } else { (63, 15) };
+                let (g2, dac) = if self.hf_spk_muted || !spk_on { (48, 14) } else { (54, 15) };
                 let prev_bfo_freq = (prev.freq as i64 + (prev.off_hz as i64) / 10).max(1) as Freq10;
                 if prev.rf_filter != rf_filter {
                     self.chip(rx_chip).write(bk4829::reg::RF_FILTER, rf_filter);
@@ -723,17 +723,18 @@ impl Radio {
                 if prev_bfo_freq != bfo_freq {
                     let bk = self.chip(bfo_chip);
                     bk.set_freq(bfo_word * 10);
-                    // Only re-trigger VCO calibration (`tx_on`) on large (>5 kHz) jumps; small
-                    // Doppler/VFO nudges track smoothly via REG_38/39 with zero audible thump.
-                    if prev_bfo_freq.abs_diff(bfo_freq) > 500 {
-                        bk.tx_on(bk4829::tx::Source::Tones, true);
-                    }
+                    // BK4829 REG_38/39 does not latch into the TX synthesizer until REG_30 bit 15
+                    // rises (`tx_on`). Always re-latch `bfo_chip` so every trim and Doppler step
+                    // moves the BFO cleanly; `rx_chip` stays parked inside the sliding window.
+                    bk.tx_on(bk4829::tx::Source::Tones, true);
                 }
                 speaker(spk_on && !self.muted && !self.hf_spk_muted);
                 let rssi_on = self.chip(rx_chip).rssi_dbm();
                 let run = BfoRun { rx_chip, bfo_chip, freq, off_hz, reg36, rf_filter, rssi_base: prev.rssi_base };
                 self.bfo = Some(run);
-                crate::chan::BFO_STAT1.store((prev.rssi_base as u16 as u32) | ((rssi_on as u16 as u32) << 16), Relaxed);
+                if prev.freq == freq {
+                    crate::chan::BFO_STAT1.store((prev.rssi_base as u16 as u32) | ((rssi_on as u16 as u32) << 16), Relaxed);
+                }
                 return Ok((run, rssi_on));
             }
             self.chip(prev.bfo_chip).tx_off();
@@ -774,12 +775,12 @@ impl Radio {
         radio_chip::rx_data(&mut self.chip(rx_chip), (true, true));
         self.data_rx[rx_chip as usize] = Some((true, true));
         // Weak SSB/CW signals sit 15-30 dB below the local BFO carrier under BK4829 AM AGC;
-        // run full clean BK4829 AF gain `(63, 15)` on speaker (+5.5 dB over 52/15, +17.5 dB over
-        // old 35/13) and `(48, 14)` when muted for USB streaming with 12-bit PCM headroom.
+        // run clean BK4829 AF gain `(54, 15)` on speaker (+5.5 dB over stock FM 43/15 without
+        // clipping the AF/ADC rail) and `(48, 14)` when muted for USB 12-bit PCM headroom.
         if self.hf_spk_muted || !spk_on {
             self.chip(rx_chip).af_gain(48, 14);
         } else {
-            self.chip(rx_chip).af_gain(63, 15);
+            self.chip(rx_chip).af_gain(54, 15);
         }
         self.chip(rx_chip).af_out(AfOut::Normal);
         speaker(spk_on && !self.muted && !self.hf_spk_muted);
