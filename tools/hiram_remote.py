@@ -1870,6 +1870,7 @@ class RadioBackend:
         self.io_lock = threading.Lock()
         self.port_desc = "DEMO" if self.demo else args.port
         self.audio_enabled = False
+        self.poll_ok_seq = 0
         self.audio_stream_active = False
         self.audio_mode = 0  # 0=off, 1=8-bit µ-law (38 dB), 2=12-bit linear PCM (72 dB)
         self.audio_renew_at = 0.0
@@ -2955,6 +2956,7 @@ class RadioBackend:
             if radio_clock:
                 state["clock"] = radio_clock
             self.ui_timeouts = 0
+            self.poll_ok_seq += 1
             # Periodic USB NTP clock keep-alive (every 10 min, well within 33-min 50 ppm holdover budget).
             # Never sync while any TX is active (TX-43 holds UART4 silent and would skew the timestamp by seconds!).
             any_tx_now = bool(
@@ -3259,6 +3261,8 @@ class RadioBackend:
         state["tci_rx"] = self.tci_rx.status_dict()
         state["spotting"] = self.spots.status_dict()
         state["ui_lines"] = raw_lines[:18]
+        state["poll_ok_seq"] = self.poll_ok_seq
+        state["audio_enabled"] = bool(self.audio_enabled)
         if toast:
             state["toast"] = toast
         self.last_state = state

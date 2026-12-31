@@ -9,24 +9,24 @@ Catches regressions across linear-satellite BFO reception:
   5. Residual 700 Hz CW pitch offset in SSB voice mode (checks signed hd=0 -> hd=1 -> hd=0 shift)
 
 Safety & verification guarantees:
-  - Requires exact match on the requested linear satellite pass with fresh post-setup telemetry
-    (explicit `lin`, `dn_nom`, live S-meter, confirmed `hd=0` and `trim=0`).
-  - Rejects invalid PA drive (`0..=255` only), disables automated `--flea` runs until firmware
-    exposes observable flea SubHz state and watchdog, and refuses to key outside `dn_nom ± 15 kHz`
-    or outside amateur 2m/70cm satellite bands.
-  - Verifies initial TX idle (`keyed=-`) before taking ownership. Marks possible TX BEFORE
-    submitting any key frame so host exceptions after peer acceptance still trigger bounded
-    shutdown and verification. Correlates every TX frame sequence reply (`Status::Ok`) and
-    confirms observed `keyed=-` idle after every stop; unresolved stops emit an explicit
-    OPERATOR ALERT and exit 2.
-  - Captures original `sat["trim"]`, `sat["hd"]`, and audio state before modifying anything,
-    restores only settings changed by this run, verifies restoration ACKs and telemetry, and
-    fails the verdict if cleanup fails (preserving TX alert exit 2 priority).
+  - Explicitly requests an uncompressed TX session (`want_lz = False`) before `HELLO` and
+    verifies `lz is None`, avoiding firmware compression fault latches on damaged serial frames.
+  - Verifies initial TX idle (`keyed=-`) using a non-exiting bounded status query (`ask`) before
+    taking ownership. Marks possible TX BEFORE submitting any key frame; on uncertain writes or
+    stop retries, emits a COBS `0x00` frame delimiter to flush any partial/truncated fragment,
+    retries bounded stop up to 3 times (never replaying a start), verifies `stop_seq` ACK and
+    observed `keyed=-` idle, and emits an explicit OPERATOR ALERT (exit 2) if unresolved even
+    when cleanup or port close raises.
+  - Disables automated `--flea` runs until firmware exposes observable flea SubHz status and
+    a flea watchdog; enforces `0..=255` PA and amateur 2m/70cm `dn_nom ± 15 kHz` bounds.
+  - Requires a complete initial operator snapshot (`lin`, `trim`, `hd`, `dn_nom`) before any
+    mutation, tracks possibly applied changes BEFORE sending, verifies genuine fresh radio
+    telemetry (`poll_ok_seq` when published, rejecting identical cached repeats), attempts each
+    restore step independently on exit, and fails the verdict on any restore error (preserving
+    TX OPERATOR ALERT exit 2 priority).
 
 Note: Reported `snr_db` is fundamental peak relative to the median FFT bin across 300..3100 Hz
-(not integrated audio SNR). The CW carrier test verifies relative SSB↔CW pitch delta (`+700 Hz`);
-absolute SSB voice pitch and speech linearity are verified separately with modulated Polar EER
-two-tone and speech captures.
+(not integrated audio SNR).
 
 Usage:
   python3 tools/linear_sat_bench.py \\
@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import cmath
+import copy
 import json
 import math
 import struct
@@ -187,10 +188,12 @@ def validate_tx_pa(pa: int, flea: bool) -> None:
 
 
 class TxController:
-    """Validated SubHzTx lifecycle controller with pre-key idle check, uncertain-send safety, and verified idle."""
+    """Validated SubHzTx lifecycle controller with COBS framing recovery, bounded retries, and non-exiting idle checks."""
 
     def __init__(self, lk: fl.Link, dn_nom_hz: int, pa: int, flea: bool):
         validate_tx_pa(pa, flea)
+        if getattr(lk, "lz", None) is not None:
+            raise RuntimeError("TX link negotiated compression (lz != None); uncompressed TX session is required")
         self.lk = lk
         self.dn_nom_hz = dn_nom_hz
         self.pa = pa
@@ -200,12 +203,36 @@ class TxController:
         self.uncertain_tx = False
         self.verified_idle = False
 
+    def _write_delimiter(self) -> None:
+        port = getattr(self.lk, "p", None)
+        if port is not None and hasattr(port, "write"):
+            port.write(b"\x00")
+            if hasattr(self.lk, "sent_at"):
+                self.lk.sent_at = time.time()
+
+    def _query_ui_status(self, context: str) -> str:
+        """Bounded non-exiting UI status query (`ask` preferred; catches SystemExit on legacy mocks)."""
+        ask_fn = getattr(self.lk, "ask", None)
+        if callable(ask_fn):
+            try:
+                status, rest = ask_fn(fl.UI, bytes([2]))
+            except (Exception, SystemExit) as exc:
+                raise RuntimeError(f"TX UI status request failed during {context}: {exc}") from exc
+            if status != 0:
+                sname = fl.STATUS[status] if isinstance(status, int) and 0 <= status < len(fl.STATUS) else str(status)
+                raise RuntimeError(f"TX UI status rejected during {context}: status={status} ({sname})")
+            return rest.decode("utf-8", "replace").strip() if isinstance(rest, (bytes, bytearray)) else str(rest)
+        ok_fn = getattr(self.lk, "ok", None)
+        if callable(ok_fn):
+            try:
+                st_raw = ok_fn(fl.UI, bytes([2]))
+            except (Exception, SystemExit) as exc:
+                raise RuntimeError(f"TX UI status failed during {context}: {exc}") from exc
+            return st_raw.decode("utf-8", "replace").strip() if isinstance(st_raw, (bytes, bytearray)) else str(st_raw)
+        raise RuntimeError(f"TX link provides neither ask() nor ok(); cannot verify idle ({context})")
+
     def verify_idle(self, context: str = "check") -> None:
-        ui_ok = getattr(self.lk, "ok", None)
-        if ui_ok is None:
-            raise RuntimeError(f"TX link missing ok() method; cannot verify idle ({context})")
-        st_raw = ui_ok(fl.UI, bytes([2]))
-        st_txt = st_raw.decode("utf-8", "replace").strip() if isinstance(st_raw, (bytes, bytearray)) else str(st_raw)
+        st_txt = self._query_ui_status(context)
         if "keyed=-" not in st_txt:
             raise RuntimeError(f"TX radio did not report observed idle (keyed=-) during {context}: {st_txt!r}")
         self.verified_idle = True
@@ -213,12 +240,12 @@ class TxController:
     def key(self, freq_hz: int) -> int:
         validate_tx_freq(int(freq_hz), self.dn_nom_hz)
         # Record possible TX BEFORE transmitting bytes so any host exception after peer acceptance
-        # is guaranteed to trigger bounded stop_and_verify() in finally:.
+        # or mid-frame truncation guarantees bounded delimiter + stop_and_verify() in finally:.
         self.keyed = True
         self.verified_idle = False
         try:
             seq = self.lk.send(PHASED_IQ, struct.pack("<BIBBBB", 8, int(freq_hz), 0, 0, self.pa, 1))
-        except Exception:
+        except (Exception, SystemExit):
             self.uncertain_tx = True
             raise
         if not isinstance(seq, int):
@@ -227,32 +254,54 @@ class TxController:
         self.pending_seqs.append(seq & 0xFF)
         return seq & 0xFF
 
-    def stop_and_verify(self) -> None:
-        stop_seq = self.lk.send(PHASED_IQ, bytes([8, 0]))
-        if not isinstance(stop_seq, int):
-            raise RuntimeError(f"TX stop did not return a frame sequence number: {stop_seq!r}")
-        stop_seq &= 0xFF
-        want_seqs = list(self.pending_seqs) + [stop_seq]
-        got: dict[int, int] = {}
-        time.sleep(0.35)
-        deadline = time.monotonic() + 2.0
-        while True:
-            for item in self.lk.answers():
-                if len(item) >= 3 and item[0] == PHASED_IQ_ANS:
-                    got[item[1] & 0xFF] = item[2]
-            if all(s in got for s in want_seqs) or time.monotonic() >= deadline:
-                break
-            time.sleep(0.05)
+    def stop_and_verify(self, max_attempts: int = 3) -> None:
+        """Deliver an independent, COBS-delimited stop frame with bounded retries and observed-idle check."""
+        last_err: Exception | None = None
+        # Snapshot strict-mode pending seqs from clean sends; if uncertain_tx is set, a truncated/damaged
+        # prior frame may never receive its own ACK, so we require stop_seq ACK + observed idle instead.
+        strict_pending = [] if self.uncertain_tx else list(self.pending_seqs)
         self.pending_seqs.clear()
-        missing = [s for s in want_seqs if s not in got]
-        bad = {s: got[s] for s in want_seqs if s in got and got[s] != 0}
-        if missing or bad:
-            raise RuntimeError(
-                f"TX stop correlation failed: missing_seqs={missing}, non_ok_status={bad}, seen={got}"
-            )
-        self.verify_idle(context="post-stop")
-        self.keyed = False
-        self.uncertain_tx = False
+        got: dict[int, int] = {}
+
+        for attempt in range(max_attempts):
+            try:
+                if self.uncertain_tx or attempt > 0:
+                    # Flush any partial/truncated COBS fragment on the wire with an explicit 0x00 delimiter
+                    # before sending a clean standalone stop frame (never replays a start frame).
+                    self._write_delimiter()
+                stop_seq = self.lk.send(PHASED_IQ, bytes([8, 0]))
+                if not isinstance(stop_seq, int):
+                    raise RuntimeError(f"TX stop did not return a frame sequence number: {stop_seq!r}")
+                stop_seq &= 0xFF
+                want_seqs = (strict_pending + [stop_seq]) if (attempt == 0 and strict_pending) else [stop_seq]
+                time.sleep(0.35)
+                deadline = time.monotonic() + 2.0
+                while True:
+                    for item in self.lk.answers():
+                        if len(item) >= 3 and item[0] == PHASED_IQ_ANS:
+                            got[item[1] & 0xFF] = item[2]
+                    if all(s in got for s in want_seqs) or time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.05)
+                missing = [s for s in want_seqs if s not in got]
+                bad = {s: got[s] for s in want_seqs if s in got and got[s] != 0}
+                if missing or bad:
+                    raise RuntimeError(
+                        f"TX stop correlation failed (attempt {attempt + 1}/{max_attempts}): "
+                        f"missing_seqs={missing}, non_ok_status={bad}, seen={got}"
+                    )
+                self.verify_idle(context="post-stop")
+                self.keyed = False
+                self.uncertain_tx = False
+                return
+            except (Exception, SystemExit) as exc:
+                last_err = exc if isinstance(exc, Exception) else RuntimeError(str(exc))
+                # Any failed stop attempt leaves wire state potentially dirty -> force delimiter on retry
+                self.uncertain_tx = True
+                if attempt + 1 < max_attempts:
+                    time.sleep(0.15)
+        assert last_err is not None
+        raise last_err
 
 
 class RemoteRxClient:
@@ -325,13 +374,41 @@ async def require_cmd(rx: RemoteRxClient, payload: dict, label: str) -> dict:
     return ack
 
 
-async def wait_fresh_state(rx: RemoteRxClient, after_seq: int, timeout_s: float = 3.0) -> dict:
+async def wait_fresh_state(
+    rx: RemoteRxClient,
+    after_seq: int,
+    after_poll_ok: int | None = None,
+    prev_snapshot: dict | None = None,
+    pred=None,
+    timeout_s: float = 3.0,
+) -> dict:
+    """Wait for a genuinely fresh RX state (preferring live `poll_ok_seq`; rejecting identical cached repeats)."""
     t0 = time.monotonic()
-    while rx.state_seq <= after_seq:
+    last_fresh: dict | None = None
+    while True:
+        cur = rx.state
+        seq_ok = rx.state_seq > after_seq
+        if seq_ok:
+            cur_poll_ok = cur.get("poll_ok_seq")
+            is_fresh = False
+            if cur_poll_ok is not None and after_poll_ok is not None:
+                is_fresh = int(cur_poll_ok) > after_poll_ok
+            elif cur_poll_ok is not None:
+                is_fresh = True
+            elif prev_snapshot is None or cur != prev_snapshot:
+                is_fresh = True
+            if is_fresh:
+                last_fresh = cur
+                if pred is None or pred(cur):
+                    return cur
         if time.monotonic() - t0 >= timeout_s:
-            raise RuntimeError(f"Timed out waiting for fresh RX state (stuck at seq={rx.state_seq})")
+            if last_fresh is not None and pred is not None:
+                return last_fresh
+            raise RuntimeError(
+                f"Timed out waiting for fresh RX state (seq={rx.state_seq}, "
+                f"poll_ok_seq={cur.get('poll_ok_seq')!r}, cached_repeat={prev_snapshot is not None and cur == prev_snapshot})"
+            )
         await asyncio.sleep(0.05)
-    return rx.state
 
 
 def require_samples(samples: list[int], dur_s: float, label: str) -> None:
@@ -351,26 +428,38 @@ async def run_bench(args: argparse.Namespace) -> int:
     auth_req = urllib.request.Request(
         f"{base_url}/api/remote/{room_id}/auth",
         data=json.dumps({"pin": args.rx_pin}).encode(),
-        headers={"Content-Type": "application/json", "User-Agent": "hiram-sat-bench/2.1"},
+        headers={"Content-Type": "application/json", "User-Agent": "hiram-sat-bench/2.2"},
         method="POST",
     )
     tok = json.loads(urllib.request.urlopen(auth_req, timeout=10).read().decode())["token"]
     ws_base = base_url.replace("https://", "wss://").replace("http://", "ws://")
     ws = await SimpleWsClient.connect(
         f"{ws_base}/api/remote/{room_id}/client?token={tok}",
-        headers={"User-Agent": "hiram-sat-bench/2.1"},
+        headers={"User-Agent": "hiram-sat-bench/2.2"},
     )
     rx = RemoteRxClient(ws)
     await rx.start()
 
     tx_port = fl.Port(args.tx_port)
     tx_lk = fl.Link(tx_port)
+    # Explicitly disable LZ compression BEFORE HELLO so a damaged serial frame can never trip
+    # firmware Zip fault-latching on subsequent SubHz stop commands.
+    tx_lk.want_lz = False
     tx_lk.hello(b"sat_bench_tx")
+    if getattr(tx_lk, "lz", None) is not None:
+        print("FAIL: TX link enabled compression despite want_lz=False; aborting before TX")
+        try:
+            tx_port.close()
+        except Exception:
+            pass
+        await rx.close()
+        return 1
+
     failures: list[str] = []
     tx_ctrl: TxController | None = None
     orig_hd: int | None = None
     orig_trim_hz: int | None = None
-    orig_audio_known: bool | None = None
+    orig_audio: bool | None = None
     changed_hd = False
     changed_trim = False
     changed_audio = False
@@ -407,35 +496,44 @@ async def run_bench(args: argparse.Namespace) -> int:
                 print(f"FAIL: exact linear satellite {args.sat!r} not found in pass list")
                 return 1
             seq_open = rx.state_seq
+            poll_open = rx.state.get("poll_ok_seq")
             await require_cmd(rx, {"cmd": "sat_set", "open_pass": sat_entry["idx"]}, f"open_pass {args.sat}")
-            await wait_fresh_state(rx, seq_open, timeout_s=3.0)
+            await wait_fresh_state(rx, seq_open, after_poll_ok=poll_open, timeout_s=3.0)
 
-        # Capture original operator settings from current telemetry (`trim` in Hz, `hd`, `audio_enabled`)
+        # Require a COMPLETE initial snapshot BEFORE mutating any operator setting!
         sat0 = rx.state.get("sat") or {}
-        if "hd" in sat0 and sat0["hd"] is not None:
-            orig_hd = int(sat0["hd"])
-        if "trim" in sat0 and sat0["trim"] is not None:
-            orig_trim_hz = int(sat0["trim"])
+        if (sat0.get("name") or "").strip().upper() != want_name or not bool(sat0.get("lin")):
+            print(f"FAIL: initial RX state did not confirm linear pass {args.sat!r} with explicit lin=1 (got sat={sat0!r})")
+            return 1
+        if sat0.get("trim") is None or sat0.get("hd") is None or sat0.get("dn_nom") is None:
+            print(f"FAIL: incomplete initial RX snapshot (need trim, hd, dn_nom before mutating): sat={sat0!r}")
+            return 1
+        orig_trim_hz = int(sat0["trim"])
+        orig_hd = int(sat0["hd"])
         if "audio_enabled" in rx.state and rx.state["audio_enabled"] is not None:
-            orig_audio_known = bool(rx.state["audio_enabled"])
+            orig_audio = bool(rx.state["audio_enabled"])
 
-        # Configure SSB Voice (hd=0), trim=0, audio=True, and require FRESH post-setup telemetry!
+        # Track possibly applied mutations BEFORE sending commands so a lost ACK still triggers cleanup!
         seq_setup = rx.state_seq
+        poll_setup = rx.state.get("poll_ok_seq")
+        snap_before_setup = copy.deepcopy(rx.state)
         if orig_hd != 0:
-            await require_cmd(rx, {"cmd": "sat_set", "hd": 0}, "set hd=0 (SSB)")
             changed_hd = True
-        else:
-            await require_cmd(rx, {"cmd": "sat_set", "hd": 0}, "confirm hd=0 (SSB)")
+        await require_cmd(rx, {"cmd": "sat_set", "hd": 0}, "set hd=0 (SSB)")
         if orig_trim_hz != 0:
-            await require_cmd(rx, {"cmd": "sat_set", "trim_hz": 0}, "set trim_hz=0")
             changed_trim = True
-        else:
-            await require_cmd(rx, {"cmd": "sat_set", "trim_hz": 0}, "confirm trim_hz=0")
-        if orig_audio_known is not True:
-            await require_cmd(rx, {"cmd": "audio_enable", "enabled": True}, "audio_enable True")
+        await require_cmd(rx, {"cmd": "sat_set", "trim_hz": 0}, "set trim_hz=0")
+        if orig_audio is not True:
             changed_audio = True
+            await require_cmd(rx, {"cmd": "audio_enable", "enabled": True}, "audio_enable True")
         await asyncio.sleep(0.5)
-        fresh_state = await wait_fresh_state(rx, seq_setup, timeout_s=3.0)
+        fresh_state = await wait_fresh_state(
+            rx,
+            seq_setup,
+            after_poll_ok=poll_setup,
+            prev_snapshot=snap_before_setup,
+            timeout_s=3.0,
+        )
 
         sat = fresh_state.get("sat") or {}
         sat_name = (sat.get("name") or "").strip()
@@ -532,8 +630,8 @@ async def run_bench(args: argparse.Namespace) -> int:
         await asyncio.sleep(0.45)
         pcm_ssb = await rx.record(0.50); require_samples(pcm_ssb, 0.50, "SSB hd=0")
         st_ssb = analyze_pcm(pcm_ssb)
-        await require_cmd(rx, {"cmd": "sat_set", "hd": 1}, "set hd=1 (CW)")
         changed_hd = True
+        await require_cmd(rx, {"cmd": "sat_set", "hd": 1}, "set hd=1 (CW)")
         await asyncio.sleep(0.55)
         pcm_cw = await rx.record(0.50); require_samples(pcm_cw, 0.50, "CW hd=1")
         st_cw = analyze_pcm(pcm_cw)
@@ -576,8 +674,8 @@ async def run_bench(args: argparse.Namespace) -> int:
             for idx_tr, tr in enumerate(trims):
                 if idx_tr > 0 and idx_tr % 4 == 0:
                     tx_ctrl.key(f_tx)  # Zero-glitch in-place SubHzTx watchdog refresh
-                await require_cmd(rx, {"cmd": "sat_set", "trim_hz": tr}, f"{label} trim={tr}")
                 changed_trim = True
+                await require_cmd(rx, {"cmd": "sat_set", "trim_hz": tr}, f"{label} trim={tr}")
                 await asyncio.sleep(0.32)
                 pcm = await rx.record(0.45)
                 require_samples(pcm, 0.45, f"{label} trim={tr}")
@@ -616,11 +714,16 @@ async def run_bench(args: argparse.Namespace) -> int:
                 failures.append(f"{label}: {bad_steps}/{len(trims)} steps failed quality/signed-tracking checks")
             # Advance to next BW mode (key '7') and require FRESH state confirming expected filter toast
             seq_key = rx.state_seq
+            poll_key = rx.state.get("poll_ok_seq")
             await require_cmd(rx, {"cmd": "key", "key": "7"}, f"key 7 after {label}")
             bw_presses += 1
             toast_seen = ""
             for _ in range(15):
-                if rx.state_seq > seq_key:
+                cur_poll = rx.state.get("poll_ok_seq")
+                fresh_ok = (cur_poll is not None and poll_key is not None and int(cur_poll) > int(poll_key)) or (
+                    (cur_poll is None or poll_key is None) and rx.state_seq > seq_key
+                )
+                if fresh_ok:
                     t_val = str(rx.state.get("toast") or "")
                     if next_filter_toast in t_val:
                         toast_seen = t_val
@@ -633,7 +736,7 @@ async def run_bench(args: argparse.Namespace) -> int:
             else:
                 print(f"  PASS: confirmed filter cycle -> {toast_seen}")
 
-    except Exception as exc:
+    except (Exception, SystemExit) as exc:
         print(f"FAIL: {exc}")
         failures.append(str(exc))
     finally:
@@ -641,52 +744,86 @@ async def run_bench(args: argparse.Namespace) -> int:
         if tx_ctrl is not None and (tx_ctrl.keyed or tx_ctrl.uncertain_tx):
             try:
                 tx_ctrl.stop_and_verify()
-            except Exception as stop_exc:
+            except (Exception, SystemExit) as stop_exc:
                 exit_alert = True
                 print(
                     f"\n*** OPERATOR ALERT: TX RADIO UNKEY UNVERIFIED ({stop_exc}) — "
                     f"VERIFY {args.tx_port} IS UNKEYED IMMEDIATELY! ***",
                     file=sys.stderr,
                 )
-        # Restore ONLY settings changed by this run, and fail verdict on refused/unverified cleanup!
+        # Attempt each RX restoration step INDEPENDENTLY so one refused restore never skips the rest!
         restore_errors: list[str] = []
-        try:
-            rem = (3 - (bw_presses % 3)) % 3
-            for _ in range(rem):
+        rem = (3 - (bw_presses % 3)) % 3
+        for _ in range(rem):
+            try:
                 await require_cmd(rx, {"cmd": "key", "key": "7"}, "restore filter cycle")
                 await asyncio.sleep(0.20)
-            if changed_trim:
-                if orig_trim_hz is None:
-                    restore_errors.append("Cannot restore original trim: initial telemetry omitted sat.trim")
-                else:
-                    seq_r = rx.state_seq
-                    await require_cmd(rx, {"cmd": "sat_set", "trim_hz": orig_trim_hz}, f"restore trim_hz={orig_trim_hz}")
-                    st_r = await wait_fresh_state(rx, seq_r, timeout_s=2.0)
-                    if (st_r.get("sat") or {}).get("trim") != orig_trim_hz:
-                        restore_errors.append(
-                            f"Restore trim verification failed: want {orig_trim_hz}, got {(st_r.get('sat') or {}).get('trim')!r}"
-                        )
-            if changed_hd:
-                if orig_hd is None:
-                    restore_errors.append("Cannot restore original hd: initial telemetry omitted sat.hd")
-                else:
-                    seq_r = rx.state_seq
-                    await require_cmd(rx, {"cmd": "sat_set", "hd": orig_hd}, f"restore hd={orig_hd}")
-                    st_r = await wait_fresh_state(rx, seq_r, timeout_s=2.0)
-                    if (st_r.get("sat") or {}).get("hd") != orig_hd:
-                        restore_errors.append(
-                            f"Restore hd verification failed: want {orig_hd}, got {(st_r.get('sat') or {}).get('hd')!r}"
-                        )
-            if changed_audio:
-                restore_audio = False if orig_audio_known is None else orig_audio_known
+            except (Exception, SystemExit) as exc:
+                restore_errors.append(str(exc))
+
+        if changed_trim and orig_trim_hz is not None:
+            try:
+                seq_r = rx.state_seq
+                poll_r = rx.state.get("poll_ok_seq")
+                await require_cmd(rx, {"cmd": "sat_set", "trim_hz": orig_trim_hz}, f"restore trim_hz={orig_trim_hz}")
+                st_r = await wait_fresh_state(
+                    rx, seq_r, after_poll_ok=poll_r, pred=lambda s: (s.get("sat") or {}).get("trim") == orig_trim_hz, timeout_s=2.5
+                )
+                if (st_r.get("sat") or {}).get("trim") != orig_trim_hz:
+                    restore_errors.append(
+                        f"Restore trim verification failed: want {orig_trim_hz}, got {(st_r.get('sat') or {}).get('trim')!r}"
+                    )
+            except (Exception, SystemExit) as exc:
+                restore_errors.append(str(exc))
+
+        if changed_hd and orig_hd is not None:
+            try:
+                seq_r = rx.state_seq
+                poll_r = rx.state.get("poll_ok_seq")
+                await require_cmd(rx, {"cmd": "sat_set", "hd": orig_hd}, f"restore hd={orig_hd}")
+                st_r = await wait_fresh_state(
+                    rx, seq_r, after_poll_ok=poll_r, pred=lambda s: (s.get("sat") or {}).get("hd") == orig_hd, timeout_s=2.5
+                )
+                if (st_r.get("sat") or {}).get("hd") != orig_hd:
+                    restore_errors.append(
+                        f"Restore hd verification failed: want {orig_hd}, got {(st_r.get('sat') or {}).get('hd')!r}"
+                    )
+            except (Exception, SystemExit) as exc:
+                restore_errors.append(str(exc))
+
+        if changed_audio:
+            try:
+                restore_audio = False if orig_audio is None else orig_audio
+                seq_r = rx.state_seq
+                poll_r = rx.state.get("poll_ok_seq")
                 await require_cmd(rx, {"cmd": "audio_enable", "enabled": restore_audio}, f"restore audio_enable={restore_audio}")
-        except Exception as rest_exc:
-            restore_errors.append(str(rest_exc))
+                if orig_audio is not None:
+                    st_r = await wait_fresh_state(
+                        rx,
+                        seq_r,
+                        after_poll_ok=poll_r,
+                        pred=lambda s: "audio_enabled" in s and bool(s["audio_enabled"]) == restore_audio,
+                        timeout_s=2.5,
+                    )
+                    if "audio_enabled" in st_r and bool(st_r["audio_enabled"]) != restore_audio:
+                        restore_errors.append(
+                            f"Restore audio_enabled verification failed: want {restore_audio}, got {st_r['audio_enabled']!r}"
+                        )
+            except (Exception, SystemExit) as exc:
+                restore_errors.append(str(exc))
+
         for re_err in restore_errors:
             print(f"FAIL: RX restore error: {re_err}")
             failures.append(f"RX restore: {re_err}")
-        tx_port.close()
-        await rx.close()
+
+        try:
+            tx_port.close()
+        except (Exception, SystemExit) as close_exc:
+            print(f"WARNING: TX port close failed: {close_exc}", file=sys.stderr)
+        try:
+            await rx.close()
+        except (Exception, SystemExit) as close_exc:
+            print(f"WARNING: RX close failed: {close_exc}", file=sys.stderr)
 
     print("\n" + "=" * 60)
     if exit_alert:
