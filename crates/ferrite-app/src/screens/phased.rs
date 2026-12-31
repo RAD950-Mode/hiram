@@ -213,7 +213,7 @@ impl View for PhasedScr {
         } else {
             (GREEN, b"STREAM USB")
         };
-        let mut banner_buf = Buf::<28>::new();
+        let mut banner_buf = Buf::<32>::new();
         banner_buf.push(banner_txt);
         if has_uid {
             let id = ferrite_core::uid::text(uid);
@@ -322,7 +322,7 @@ impl View for PhasedScr {
 
         let l1_h = Mix::new().n(p.ref_state as u32).n(p.ref_df_01hz as u32).n(p.ref_snr_db as u32).get();
         if app.dirty(R_L1, l1_h) {
-            let mut l1 = Buf::<36>::new();
+            let mut l1 = Buf::<40>::new();
             match p.ref_state {
                 2 => {
                     let df = p.ref_df_01hz;
@@ -345,7 +345,7 @@ impl View for PhasedScr {
 
         let l2_h = Mix::new().n(p.rate_hz as u32).n(p.drops as u32).n(p.ble_rssi_neg as u32).get();
         if app.dirty(R_L2, l2_h) {
-            let mut l2 = Buf::<36>::new();
+            let mut l2 = Buf::<40>::new();
             if p.ble_rssi_neg > 0 {
                 let _ = uwrite!(l2, "Link {} sps / {} drp / -{}", p.rate_hz, p.drops, p.ble_rssi_neg);
             } else {
@@ -366,7 +366,7 @@ impl View for PhasedScr {
         let l3_h = Mix::new().n(fix_kind).n(eff_alt_dm as u32).n(units as u32).n(p.muted as u32).get();
         if app.dirty(R_L3, l3_h) {
             let spk_s = if p.muted { "SPK Off" } else { "SPK On" };
-            let mut l3 = Buf::<36>::new();
+            let mut l3 = Buf::<40>::new();
             match fix {
                 Some(f) if f.three_d => {
                     l3.push(b"GPS  3D ");
@@ -388,7 +388,7 @@ impl View for PhasedScr {
         let (lat, lon) = fix.map_or((0, 0), |f| (f.pos.lat, f.pos.lon));
         let l4_h = Mix::new().n(fix.is_some() as u32).n(lat as u32).n(lon as u32).get();
         if app.dirty(R_L4, l4_h) {
-            let mut l4 = Buf::<36>::new();
+            let mut l4 = Buf::<40>::new();
             if let Some(f) = fix {
                 l4.push(b"Pos  ");
                 push_deg5(&mut l4, f.pos.lat);
@@ -406,7 +406,7 @@ impl View for PhasedScr {
         let mv = cx.dev.battery_mv;
         let l5_h = Mix::new().n(p.pkts).n(cx.dev.battery_pct as u32).n((mv / 100) as u32).get();
         if app.dirty(R_L5, l5_h) {
-            let mut l5 = Buf::<36>::new();
+            let mut l5 = Buf::<40>::new();
             let _ = uwrite!(l5, "Pkts {} / {}% ({}.{}V)", p.pkts, cx.dev.battery_pct, mv / 1000, (mv % 1000) / 100);
             redraw_box!(true, lcd, (14, 273, 212, 16, SURFACE), {
                 lcd.text4(18, 285, l5.as_bytes(), &UI_12, SUB, SURFACE);
@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn formats_coords_and_altitude() {
-        let mut b = Buf::<36>::new();
+        let mut b = Buf::<40>::new();
         push_deg5(&mut b, 417_961_800);
         assert_eq!(b.as_bytes(), b"41.79618");
 

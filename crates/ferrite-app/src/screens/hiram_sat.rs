@@ -389,7 +389,7 @@ impl HiramSatScr {
 
         // Telemetry rows
         let ty = ry + 49;
-        let mut b = Buf::<28>::new();
+        let mut b = Buf::<32>::new();
         lcd.text4(6, ty, b"LINK", &UI_12, SUB, BG);
         #[cfg(feature = "hiram-sat-flight")]
         let link_col = if uart_ok {

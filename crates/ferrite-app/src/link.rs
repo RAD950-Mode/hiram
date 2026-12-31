@@ -2076,15 +2076,19 @@ fn fixed_pos(app: &mut App, p: &[u8], o: &mut Out) -> Status {
 
 /// LINK-77: ACARS's header now ([`ferrite_core::link::acars::head`]): listening, the frequency, the count, the
 /// list's version. A build without ACARS's list says none held.
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 #[inline(never)]
 pub(super) fn acars_head<S: ChannelStore>(app: &App, st: &S, live: &LiveAll, out: &mut [u8]) -> usize {
     let a = st.data().acars();
     let (count, version) = a.map_or((0, 0), |a| (a.len().min(255) as u8, a.version()));
     ferrite_core::link::acars::head(app.acars_decoding(live), app.acars_freq(), count, version, out)
 }
+#[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+pub(super) fn acars_head<S: ChannelStore>(_app: &App, _st: &S, _live: &LiveAll, _out: &mut [u8]) -> usize { 0 }
 
 /// LINK-77 (decision 588): `ACARS`: the header, and with an index and an offset that message and its text from
 /// there, read where the list keeps it (up to 1760 characters: never copied onto the stack).
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 #[inline(never)]
 fn acars<S: ChannelStore>(app: &App, st: &S, live: &LiveAll, p: &[u8], o: &mut Out) -> Status {
     use ferrite_core::link::acars as la;
@@ -2109,6 +2113,10 @@ fn acars<S: ChannelStore>(app: &App, st: &S, live: &LiveAll, p: &[u8], o: &mut O
     let k = la::msg(&m, ago, text, at, &mut b[n..]);
     o.put(&b[..n + k]);
     Status::Ok
+}
+#[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+fn acars<S: ChannelStore>(_app: &App, _st: &S, _live: &LiveAll, _p: &[u8], _o: &mut Out) -> Status {
+    Status::NotFound
 }
 
 /// A position from its first 8 bytes (latitude, longitude: i32, 1e-7 degree), None past 90 or 180 degrees (CHAN-2).
@@ -2751,6 +2759,7 @@ fn apply_settings(app: &mut App, rec: &[u8]) -> Status {
 
 /// LINK-74, ACARS-3.2: your own ACARS frequencies written: each in the airband or 0, else the whole record refused
 /// with the reason; queued for the store only when it changes, and the ACARS screen's pick follows at once.
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 fn acars_own_apply(app: &mut App, req: &dyn Fn(Op) -> bool, cur: &dyn Fn() -> [u32; crate::acars::OWN], rec: &[u8], o: &mut Out) -> Status {
     use crate::acars::{OWN, OWN_RANGE};
     if rec.len() != ferrite_core::link::ACARS_OWN_LEN {
@@ -2766,6 +2775,10 @@ fn acars_own_apply(app: &mut App, req: &dyn Fn(Op) -> bool, cur: &dyn Fn() -> [u
     }
     app.acars_own_load(&own);
     Status::Ok
+}
+#[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+fn acars_own_apply(_app: &mut App, _req: &dyn Fn(Op) -> bool, _cur: &dyn Fn() -> [u32; crate::acars::OWN], _rec: &[u8], _o: &mut Out) -> Status {
+    Status::NotFound
 }
 
 /// APRS-42: contact record `rec`'s callsign, if it can be one.

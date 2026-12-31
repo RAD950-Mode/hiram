@@ -397,7 +397,7 @@ impl RtcwScr {
                     app.rtcw.skim_on = !app.rtcw.skim_on;
                 } else if d == 8 {
                     if let Some(hz) = app.rtcw.spot() {
-                        let mut sub = Buf::<20>::new();
+                        let mut sub = Buf::<32>::new();
                         if hz >= 0 {
                             let _ = uwrite!(sub, "Shift +{} Hz", hz);
                         } else {
@@ -697,7 +697,7 @@ impl RtcwScr {
                     1 => "2.5W",
                     _ => "5W",
                 };
-                let mut left = Buf::<36>::new();
+                let mut left = Buf::<40>::new();
                 let _ = uwrite!(
                     left,
                     "{} {}",
@@ -771,7 +771,7 @@ impl RtcwScr {
         if app.dirty(R_TUNE, tune_h) {
             redraw_box!(true, lcd, (W - 114, y_freq, 50, 22, BG), {
                 if !tx_active && (meter.tone_on || tune_err_hz != 0) {
-                    let mut tb = Buf::<10>::new();
+                    let mut tb = Buf::<32>::new();
                     let col = if tune_err_hz.abs() <= 12 {
                         let _ = uwrite!(tb, "=0Hz");
                         GREEN
@@ -808,7 +808,7 @@ impl RtcwScr {
         if app.dirty(R_STRIP, strip_h) {
             let y = TOP_Y + 42;
             redraw_box!(true, lcd, (0, y, W, 22, BG), {
-                let mut sub = Buf::<36>::new();
+                let mut sub = Buf::<40>::new();
                 let _ = uwrite!(
                     sub,
                     "{}Hz {} SH:",
@@ -865,7 +865,7 @@ impl RtcwScr {
                             let is_tuned = (s.freq_hz as i32 - pitch_hz as i32).abs() <= 75;
                             let tag_col = if is_tuned { GREEN } else { SLOT_COLS[row % 3] };
                             let txt_col = if is_tuned { GREEN } else { TEXT };
-                            let mut fb = Buf::<6>::new();
+                            let mut fb = Buf::<32>::new();
                             if s.freq_hz < 1000 {
                                 let _ = uwrite!(fb, " {}", s.freq_hz);
                             } else {
@@ -1032,7 +1032,7 @@ impl RtcwScr {
                         lcd.fill(bx + 6, y, bw - 12, 20, bg);
                         let mhz = b.qrp_call_freq10 / 100_000;
                         let khz = (b.qrp_call_freq10 % 100_000) / 100;
-                        let mut line = Buf::<20>::new();
+                        let mut line = Buf::<32>::new();
                         let _ = uwrite!(
                             line,
                             "{}  {}.",
@@ -1167,7 +1167,7 @@ impl RtcwScr {
             lcd.fill(0, y0, W, 1, RULE);
             redraw_box!(true, lcd, (0, axis_y, W, AXIS_H, BG), {
                 lcd.text4(WF_X, axis_y + 10, b"0", &UI_12, DIM, BG);
-                let mut pb = Buf::<6>::new();
+                let mut pb = Buf::<32>::new();
                 let _ = uwrite!(pb, "{}", pitch_hz);
                 lcd.text4((WF_X + pitch_local - 10).max(WF_X + 12), axis_y + 10, pb.as_bytes(), &UI_12, pitch_col, BG);
                 lcd.text4(WF_X + 98, axis_y + 10, b"1.5k", &UI_12, DIM, BG);
@@ -1431,7 +1431,7 @@ impl RtcwScr {
                 } else {
                     (BG, TEXT)
                 };
-                let mut line = Buf::<36>::new();
+                let mut line = Buf::<40>::new();
                 let tmpl = app.rtcw.memory_template((i + 1) as u8);
                 let _ = uwrite!(line, "{}: {}", i + 1, core::str::from_utf8(tmpl).unwrap_or(""));
                 redraw_box!(true, lcd, (4, y, W - 8, 26, BG), {

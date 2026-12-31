@@ -589,7 +589,7 @@ impl RtssbScr {
         if app.dirty(R_STRIP, strip_h) {
             let y = TOP_Y + 44;
             redraw_box!(true, lcd, (0, y, W, 22, BG), {
-                let mut sub = Buf::<36>::new();
+                let mut sub = Buf::<40>::new();
                 if step_hz >= 1000 {
                     let _ = uwrite!(sub, "{}kHz ", step_hz / 1000);
                 } else {
@@ -653,7 +653,7 @@ impl RtssbScr {
                         lcd.fill(bx, y + 22, fill_w, 10, bar_col);
                     }
                 } else {
-                    let mut l1 = Buf::<36>::new();
+                    let mut l1 = Buf::<40>::new();
                     let l1_col = if no_hf {
                         let _ = uwrite!(l1, "NO SSB PATCH (use 6m/2m/70cm)");
                         AMBER
@@ -671,7 +671,7 @@ impl RtssbScr {
                     };
                     lcd.text4(10, y + 15, l1.as_bytes(), &UI_12, l1_col, bg);
 
-                    let mut l2 = Buf::<36>::new();
+                    let mut l2 = Buf::<40>::new();
                     let _ = uwrite!(
                         l2,
                         "M:{} G:{} {}",
@@ -688,7 +688,7 @@ impl RtssbScr {
                     lcd.text4(10, y + 32, l2.as_bytes(), &UI_12, TEXT, bg);
 
                     if auto_notch {
-                        let mut nb = Buf::<10>::new();
+                        let mut nb = Buf::<32>::new();
                         if notch_hz >= 200 {
                             let _ = uwrite!(nb, "N{}", notch_hz);
                         } else {
@@ -869,7 +869,7 @@ impl RtssbScr {
                 lcd.fill(bx + 6, y, bw - 12, 20, bg);
                 let mhz = b.default_freq10 / 100_000;
                 let khz = (b.default_freq10 % 100_000) / 100;
-                let mut line = Buf::<22>::new();
+                let mut line = Buf::<32>::new();
                 let _ = uwrite!(line, "{} {}.", core::str::from_utf8(b.name).unwrap_or("HF"), mhz);
                 if khz < 100 { let _ = uwrite!(line, "0"); }
                 if khz < 10 { let _ = uwrite!(line, "0"); }
@@ -1129,7 +1129,7 @@ impl RtssbScr {
                 0 => {
                     lcd.fill(bx + 10, by + 32, bw - 20, 18, AMBER);
                     lcd.text4(bx + 18, by + 45, b"CONNECT 50 OHM LOAD", &UI_12, BG, AMBER);
-                    let mut l1 = Buf::<26>::new();
+                    let mut l1 = Buf::<32>::new();
                     let _ = uwrite!(l1, "Band: {} (2s RF test)", core::str::from_utf8(band.name).unwrap_or("10m"));
                     lcd.text4(bx + 10, by + 78, l1.as_bytes(), &UI_12, TEXT, CARD);
                     lcd.text4(bx + 10, by + 102, b"Measures MOSFET knee", &UI_12, DIM, CARD);
@@ -1146,19 +1146,19 @@ impl RtssbScr {
                 2 => {
                     if let Some(r) = res {
                         let conf = if r.confidence >= 2 { "HIGH" } else { "OK" };
-                        let mut l0 = Buf::<26>::new();
+                        let mut l0 = Buf::<32>::new();
                         let _ = uwrite!(l0, "RESULT: PASS ({})", conf);
                         lcd.text4(bx + 10, by + 64, l0.as_bytes(), &UI_14, GREEN, CARD);
-                        let mut l1 = Buf::<26>::new();
+                        let mut l1 = Buf::<32>::new();
                         let _ = uwrite!(l1, "PA Knee:   DAC {}", r.dac_knee);
                         lcd.text4(bx + 10, by + 98, l1.as_bytes(), &UI_12, TEXT, CARD);
-                        let mut l2 = Buf::<26>::new();
+                        let mut l2 = Buf::<32>::new();
                         let _ = uwrite!(l2, "Turn-On:   DAC {}", r.dac_on);
                         lcd.text4(bx + 10, by + 120, l2.as_bytes(), &UI_12, TEXT, CARD);
-                        let mut l3 = Buf::<26>::new();
+                        let mut l3 = Buf::<32>::new();
                         let _ = uwrite!(l3, "Lin Cap:   DAC {}", r.cap_lin);
                         lcd.text4(bx + 10, by + 142, l3.as_bytes(), &UI_12, TEXT, CARD);
-                        let mut l4 = Buf::<26>::new();
+                        let mut l4 = Buf::<32>::new();
                         let _ = uwrite!(l4, "PA Span:   {}.{} dB", r.span_db10 / 10, r.span_db10 % 10);
                         lcd.text4(bx + 10, by + 164, l4.as_bytes(), &UI_12, DIM, CARD);
                         lcd.text4(bx + 10, by + 216, b"OK Save   BACK Cancel", &UI_12, AMBER, CARD);

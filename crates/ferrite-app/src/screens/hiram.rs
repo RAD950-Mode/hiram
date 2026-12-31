@@ -193,7 +193,7 @@ impl View for HiramHubScr {
         }
 
         // Hero station banner (`y = 22..48`, 26 px): HIRAM + callsign/grid + SSB/BFO pill
-        let mut call_b = Buf::<18>::new();
+        let mut call_b = Buf::<32>::new();
         let ssb_ok = app.radio.ssb_patch;
         if let Some(h) = app.rad950_host() {
             if h.profile.call_len > 0 {
@@ -270,94 +270,105 @@ struct HelpCard {
     l2: &'static [u8],
 }
 
+struct HelpPage {
+    title: &'static [u8],
+    badge: &'static [u8],
+    accent: u16,
+    url: &'static [u8],
+    cards: [HelpCard; 4],
+}
+
+static HELP_DATA: [HelpPage; 3] = [
+    HelpPage {
+        title: b"Web Console",
+        badge: b"1 / 3",
+        accent: BLUE,
+        url: b"hiramfirmware.org/console",
+        cards: [
+            HelpCard {
+                head: b"USB Connect",
+                l1: b"Plug K1 USB cable into Chrome,",
+                l2: b"Edge or Brave, then click Connect.",
+            },
+            HelpCard {
+                head: b"Live Rig Control",
+                l1: b"Tune HF/VHF/UHF, switch modes,",
+                l2: b"CESSB, AGC, notch & CW speed.",
+            },
+            HelpCard {
+                head: b"Browser DSP & FreeDV",
+                l1: b"Enhanced SSB, FreeDV 700D/1600,",
+                l2: b"FT8+ (-19 dB) & baked TX audio.",
+            },
+            HelpCard {
+                head: b"Flash & Backup",
+                l1: b"Back up SPI flash, load the SSB",
+                l2: b"patch, and update in the browser.",
+            },
+        ],
+    },
+    HelpPage {
+        title: b"Remote Control",
+        badge: b"2 / 3",
+        accent: GREEN,
+        url: b"Full audio + TX over internet",
+        cards: [
+            HelpCard {
+                head: b"Host From Home",
+                l1: b"Connect radio to a PC in the Web",
+                l2: b"Console and start Remote Relay.",
+            },
+            HelpCard {
+                head: b"Operate Anywhere",
+                l1: b"Open the room link or code on",
+                l2: b"your phone, tablet, or laptop.",
+            },
+            HelpCard {
+                head: b"Live Audio & Modes",
+                l1: b"Streams 12 kHz RX, waterfall,",
+                l2: b"SSB/FreeDV TX, CW & FT8/WSPR.",
+            },
+            HelpCard {
+                head: b"USB CAT & Loggers",
+                l1: b"Supports Kenwood TS-480 CAT",
+                l2: b"(ID020;) for N1MM+ & WSJT-X.",
+            },
+        ],
+    },
+    HelpPage {
+        title: b"Android App",
+        badge: b"3 / 3",
+        accent: AMBER,
+        url: b"Same full Console on Android",
+        cards: [
+            HelpCard {
+                head: b"No PC Required",
+                l1: b"Plug radio into Android with a",
+                l2: b"USB-OTG cable for field ops.",
+            },
+            HelpCard {
+                head: b"Full Console Tab",
+                l1: b"Identical Web Console UI: SSB,",
+                l2: b"CW, FreeDV, FT8+ & waterfall.",
+            },
+            HelpCard {
+                head: b"Phased RX & Flash",
+                l1: b"Built-in multi-radio Phased RX",
+                l2: b"beamforming & firmware flasher.",
+            },
+            HelpCard {
+                head: b"Guides & Updates",
+                l1: b"Visit hiramfirmware.org for docs,",
+                l2: b"lab data, and firmware updates.",
+            },
+        ],
+    },
+];
+
 #[inline(never)]
 fn draw_help(app: &mut App, lcd: &mut impl Panel, page: u8) {
-    let (title, badge, accent, url, cards): (&[u8], &[u8], u16, &[u8], [HelpCard; 4]) = match page {
-        1 => (
-            b"Web Console",
-            b"1 / 3",
-            BLUE,
-            b"hiramfirmware.org/console",
-            [
-                HelpCard {
-                    head: b"USB Connect",
-                    l1: b"Plug K1 USB cable into Chrome,",
-                    l2: b"Edge or Brave, then click Connect.",
-                },
-                HelpCard {
-                    head: b"Live Rig Control",
-                    l1: b"Tune HF/VHF/UHF, switch modes,",
-                    l2: b"CESSB, AGC, notch & CW speed.",
-                },
-                HelpCard {
-                    head: b"Browser DSP & FreeDV",
-                    l1: b"Enhanced SSB, FreeDV 700D/1600,",
-                    l2: b"FT8+ (-19 dB) & baked TX audio.",
-                },
-                HelpCard {
-                    head: b"Flash & Backup",
-                    l1: b"Back up SPI flash, load the SSB",
-                    l2: b"patch, and update in the browser.",
-                },
-            ],
-        ),
-        2 => (
-            b"Remote Control",
-            b"2 / 3",
-            GREEN,
-            b"Full audio + TX over internet",
-            [
-                HelpCard {
-                    head: b"Host From Home",
-                    l1: b"Connect radio to a PC in the Web",
-                    l2: b"Console and start Remote Relay.",
-                },
-                HelpCard {
-                    head: b"Operate Anywhere",
-                    l1: b"Open the room link or code on",
-                    l2: b"your phone, tablet, or laptop.",
-                },
-                HelpCard {
-                    head: b"Live Audio & Modes",
-                    l1: b"Streams 12 kHz RX, waterfall,",
-                    l2: b"SSB/FreeDV TX, CW & FT8/WSPR.",
-                },
-                HelpCard {
-                    head: b"USB CAT & Loggers",
-                    l1: b"Supports Kenwood TS-480 CAT",
-                    l2: b"(ID020;) for N1MM+ & WSJT-X.",
-                },
-            ],
-        ),
-        _ => (
-            b"Android App",
-            b"3 / 3",
-            AMBER,
-            b"Same full Console on Android",
-            [
-                HelpCard {
-                    head: b"No PC Required",
-                    l1: b"Plug radio into Android with a",
-                    l2: b"USB-OTG cable for field ops.",
-                },
-                HelpCard {
-                    head: b"Full Console Tab",
-                    l1: b"Identical Web Console UI: SSB,",
-                    l2: b"CW, FreeDV, FT8+ & waterfall.",
-                },
-                HelpCard {
-                    head: b"Phased RX & Flash",
-                    l1: b"Built-in multi-radio Phased RX",
-                    l2: b"beamforming & firmware flasher.",
-                },
-                HelpCard {
-                    head: b"Guides & Updates",
-                    l1: b"Visit hiramfirmware.org for docs,",
-                    l2: b"lab data, and firmware updates.",
-                },
-            ],
-        ),
-    };
+    let hp = &HELP_DATA[(page.saturating_sub(1) as usize).min(2)];
+    let (title, badge, accent, url, cards) = (hp.title, hp.badge, hp.accent, hp.url, &hp.cards);
 
     if app.dirty(R_HDR, Mix::new().n(page as u32).get()) {
         redraw_box!(true, lcd, (0, TOP_Y, W, 50, BG), {

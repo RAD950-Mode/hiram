@@ -1032,7 +1032,8 @@ pub(super) fn check_wire(wire: &[u8]) -> Result<(u8, u8, Option<u8>), wire::Fram
 }
 
 /// `PHASED_IQ` (`0x67`) subcommand `[14]` (`FT8_CTL`): direct low-latency FT8 control for Web Remote
-/// (`0=set_tx_hz`, `1=qrm_dodge`, `2=set_parity`, `3=start_free_text`, `4=answer_row`).
+/// (`0=set_tx_hz`, `1=qrm_dodge`, `2=set_parity`, `3=start_free_text`, `4=answer_row`, `5=inject`,
+///  `6=set_activity`, `7=seed_hash`).
 #[inline(never)]
 pub(super) fn ft8_remote_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) -> Status {
     let Some(h) = app.rad950_host_mut() else {
@@ -1043,8 +1044,15 @@ pub(super) fn ft8_remote_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) ->
     }
     match op {
         0 if rest.len() >= 2 => {
-            let hz = u16::from_le_bytes([rest[0], rest[1]]).clamp(400, 1_900);
+            let hz = u16::from_le_bytes([rest[0], rest[1]])
+                .clamp(crate::ft8::FT8_MIN_HZ, crate::ft8::FT8_MAX_HZ);
             h.ft8.tx_audio_hz = hz;
+            if h.ft8.activity == crate::ft8::Ft8Activity::Hound
+                && !h.ft8.hound_qsy_active
+                && hz >= crate::ft8::HOUND_MIN_CALL_HZ
+            {
+                h.ft8.hound_call_hz = hz;
+            }
             o.put(&hz.to_le_bytes());
             app.redraw_all();
             Status::Ok
@@ -1104,6 +1112,41 @@ pub(super) fn ft8_remote_ctl(app: &mut App, op: u8, rest: &[u8], o: &mut Out) ->
                 return Status::BadArg;
             }
             o.put(&[h.ft8.stage as u8, h.ft8.tx_parity]);
+            app.redraw_all();
+            Status::Ok
+        }
+        // op=6: set operating activity [act_u8, p0?, p1?, p2?]
+        6 if !rest.is_empty() => {
+            let act = crate::ft8::Ft8Activity::from_u8(rest[0]);
+            h.ft8.set_activity(act);
+            if act == crate::ft8::Ft8Activity::FieldDay && rest.len() >= 4 {
+                h.ft8.set_field_day(rest[1], rest[2], rest[3]);
+            } else if act == crate::ft8::Ft8Activity::RttyRu && rest.len() >= 4 {
+                let ser = u16::from_le_bytes([rest[2], rest[3]]);
+                h.ft8.set_rtty_ru(rest[1], ser);
+            }
+            let hz_b = h.ft8.tx_audio_hz.to_le_bytes();
+            o.put(&[h.ft8.activity as u8, hz_b[0], hz_b[1]]);
+            app.redraw_all();
+            Status::Ok
+        }
+        // op=7: seed callsign into MCU FT8 hash cache (UTF-8 callsign up to 11 B)
+        7 if !rest.is_empty() => {
+            let take = rest.len().min(11);
+            h.ft8.seed_hash(&rest[..take]);
+            Status::Ok
+        }
+        // op=8: set Semi-Auto needed-station hunter [mode_u8 (0..=3), dur_min_lo?, dur_min_hi?]
+        8 if !rest.is_empty() => {
+            let mode = crate::rad950::AutoAnswer::from_u8(rest[0]);
+            let dur_min = if rest.len() >= 3 {
+                u16::from_le_bytes([rest[1], rest[2]])
+            } else {
+                60
+            };
+            h.set_auto_answer(mode, dur_min);
+            let rem_b = h.auto_rem_s.to_le_bytes();
+            o.put(&[h.auto_answer as u8, rem_b[0], rem_b[1]]);
             app.redraw_all();
             Status::Ok
         }

@@ -168,6 +168,24 @@ fn stage_aux_dig_tx(app: &App, req: ferrite_app::link::AuxDigReq) {
 
 #[cfg(feature = "tx")]
 #[inline(never)]
+fn pack_aux_77(text: &[u8]) -> [u8; 10] {
+    let mut parts: [&[u8]; 3] = [&[]; 3];
+    let mut np = 0usize;
+    for tok in text.split(|&b| b == b' ').filter(|s| !s.is_empty()) {
+        if np < 3 {
+            parts[np] = tok;
+            np += 1;
+        }
+    }
+    if np >= 2 {
+        ferrite_core::uft8::pack_qso(parts[0], parts[1], if np >= 3 { parts[2] } else { b"" })
+            .unwrap_or_else(|| ferrite_core::uft8::pack_free_text(text))
+    } else {
+        ferrite_core::uft8::pack_free_text(text)
+    }
+}
+
+#[inline(never)]
 fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reserved_gen: u32) {
     if req.freq_hz == 0 {
         // Durable priority stop: invalidate all staged/queued/in-progress generations <= current,
@@ -205,21 +223,7 @@ fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reser
         match req.mode {
             0 => buf.len = ferrite_core::uft8::encode_varicode(text, &mut buf.data) as u16,
             1 => {
-                // FT4: parse standard `TO DE EXTRA` (e.g. `CQ K2LAB EN61`) or fall back to 13-char free text
-                let mut parts: [&[u8]; 3] = [&[]; 3];
-                let mut np = 0usize;
-                for tok in text.split(|&b| b == b' ').filter(|s| !s.is_empty()) {
-                    if np < 3 {
-                        parts[np] = tok;
-                        np += 1;
-                    }
-                }
-                let pl = if np >= 2 {
-                    ferrite_core::uft8::pack_standard(parts[0], parts[1], if np >= 3 { parts[2] } else { b"" })
-                        .unwrap_or_else(|| ferrite_core::uft8::pack_free_text(text))
-                } else {
-                    ferrite_core::uft8::pack_free_text(text)
-                };
+                let pl = pack_aux_77(text);
                 let tones = ferrite_core::uft8::encode_ft4_tones(&pl);
                 buf.data[..tones.len()].copy_from_slice(&tones);
                 buf.len = tones.len() as u16;
@@ -268,21 +272,7 @@ fn stage_aux_dig_tx_reserved(app: &App, req: ferrite_app::link::AuxDigReq, reser
                 buf.len = if text.len() > 7 { 10 } else { 7 };
             }
             7 => {
-                // MSK144 meteor scatter: parse standard `TO DE EXTRA` (e.g. `CQ NQ6N EM10`) or free text -> 18-byte FSK tones
-                let mut parts: [&[u8]; 3] = [&[]; 3];
-                let mut np = 0usize;
-                for tok in text.split(|&b| b == b' ').filter(|s| !s.is_empty()) {
-                    if np < 3 {
-                        parts[np] = tok;
-                        np += 1;
-                    }
-                }
-                let pl = if np >= 2 {
-                    ferrite_core::uft8::pack_standard(parts[0], parts[1], if np >= 3 { parts[2] } else { b"" })
-                        .unwrap_or_else(|| ferrite_core::uft8::pack_free_text(text))
-                } else {
-                    ferrite_core::uft8::pack_free_text(text)
-                };
+                let pl = pack_aux_77(text);
                 let fsk = ferrite_core::uft8::msk144_encode_fsk_tones(&pl);
                 buf.data[..18].copy_from_slice(&fsk);
                 buf.len = 18;

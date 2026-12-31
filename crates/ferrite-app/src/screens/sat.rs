@@ -1001,7 +1001,7 @@ pub(crate) fn page_id(s: &SatScr) -> &'static str {
 }
 
 #[cfg(feature = "flavour-hiram")]
-fn hex4(v: u16, b: &mut Buf<6>) {
+fn hex4(v: u16, b: &mut Buf<32>) {
     const H: &[u8; 16] = b"0123456789ABCDEF";
     b.push(&[b'#', H[((v >> 12) & 0xF) as usize], H[((v >> 8) & 0xF) as usize], H[((v >> 4) & 0xF) as usize], H[(v & 0xF) as usize]]);
 }
@@ -1066,7 +1066,7 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
                     if i == sel {
                         lcd.frame_r(6, y, 228, 46, 4, GREEN);
                     }
-                    let mut top = Buf::<28>::new();
+                    let mut top = Buf::<32>::new();
                     let call = p.pkt.call_str();
                     if call.is_empty() {
                         top.set(b"HIRAM");
@@ -1074,7 +1074,7 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
                         top.set(call);
                     }
                     top.push(b" ");
-                    let mut idb = Buf::<6>::new();
+                    let mut idb = Buf::<32>::new();
                     hex4(p.pkt.sender_id, &mut idb);
                     top.push(idb.as_bytes());
                     lcd.text4(14, y + 19, top.as_bytes(), &UI_12B, TEXT, bg);
@@ -1137,7 +1137,7 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
                 let mut uf = Buf::<12>::new();
                 mhz(up, true, &mut uf);
                 lcd.text4(16, 106, uf.as_bytes(), &DIG_26, TEXT, bg);
-                let mut sub = Buf::<28>::new();
+                let mut sub = Buf::<32>::new();
                 let _ = uwrite!(sub, "Power: {}  \u{b7}  {} Hz/s", POWER[pwr as usize], peer.pkt.up_rate / 10);
                 lcd.text4(16, 124, sub.as_bytes(), &UI_12, ferrite_ui::theme::ALERT_TONE, bg);
 
@@ -1147,7 +1147,7 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
                 dn.set(b"RX radio: ");
                 dn.push(df.as_bytes());
                 lcd.text4(12, 160, dn.as_bytes(), &UI_12, GREEN, BG);
-                let mut xb = Buf::<28>::new();
+                let mut xb = Buf::<32>::new();
                 let mut xk = Buf::<12>::new();
                 khz(xit as i32, &mut xk);
                 xb.set(b"TX XIT: ");
@@ -1155,7 +1155,7 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
                 lcd.text4(12, 182, xb.as_bytes(), &UI_12B, if xit != 0 { AMBER } else { SUB }, BG);
                 lcd.text4(12, 202, b"Knob: XIT \xc2\xb150Hz \xc2\xb7 0: Reset", &UI_12, SUB, BG);
 
-                let mut tb = Buf::<28>::new();
+                let mut tb = Buf::<32>::new();
                 tb.set(b"Timeout ");
                 mmss_after(&mut tb, to);
                 lcd.text4(12, 276, tb.as_bytes(), &UI_12, SUB, BG);
@@ -1179,17 +1179,17 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
             .get(),
     ) {
         ferrite_ui::canvas::banded(lcd, 0, 22, 240, 274, BG, |lcd| {
-            let mut hdr = Buf::<28>::new();
+            let mut hdr = Buf::<32>::new();
             hdr.set(b"LOCKED ");
             let call = peer.pkt.call_str();
             hdr.push(if call.is_empty() { b"HIRAM" } else { call });
             hdr.push(b" ");
-            let mut idb = Buf::<6>::new();
+            let mut idb = Buf::<32>::new();
             hex4(peer.pkt.sender_id, &mut idb);
             hdr.push(idb.as_bytes());
             lcd.text4(8, 38, hdr.as_bytes(), &UI_12B, GREEN, BG);
 
-            let mut link = Buf::<20>::new();
+            let mut link = Buf::<32>::new();
             let _ = uwrite!(link, "{}s \u{b7} {}dB", age_s.min(999), peer.rssi);
             let lcol = if age_s <= 15 { GREEN } else { AMBER };
             w::field(lcd, 146, 86, 22, 42, 38, link.as_bytes(), &w::st(&UI_12, lcol, BG, Align::Right));
@@ -1203,7 +1203,7 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
             let mut uf = Buf::<12>::new();
             mhz(up, true, &mut uf);
             lcd.text4(14, 124, uf.as_bytes(), &DIG_26, FREQ, SURFACE);
-            let mut rate_b = Buf::<28>::new();
+            let mut rate_b = Buf::<32>::new();
             let mut tr = Buf::<12>::new();
             khz(peer.pkt.trim as i32, &mut tr);
             let _ = uwrite!(rate_b, "Trim {}  \u{b7}  {} Hz/s", crate::screens::lists::Txt(tr.as_bytes()), peer.pkt.up_rate / 10);
@@ -1225,7 +1225,7 @@ fn comp_tx_render(app: &mut App, lcd: &mut impl Panel, keyed: bool, live: &LiveA
                 w::field(lcd, 166, 66, 176, 196, 192, tn.as_bytes(), &w::st(&UI_12, SUB, BG, Align::Right));
             }
 
-            let mut xline = Buf::<28>::new();
+            let mut xline = Buf::<32>::new();
             let mut xk = Buf::<12>::new();
             khz(xit as i32, &mut xk);
             xline.set(b"TX XIT: ");

@@ -2766,6 +2766,14 @@ class RadioBackend:
                         "tries": int(kv.get("tries", "0")),
                         "parity": int(kv.get("par", "0")),
                         "auto": int(kv.get("auto", "0")),
+                        "auto_s": int(kv.get("auto_s", "0")),
+                        "activity": int(kv.get("act", "0")),
+                        "qsy": int(kv.get("qsy", "0")),
+                        "fd_n": int(kv.get("fd_n", "1")),
+                        "fd_c": int(kv.get("fd_c", "1")),
+                        "fd_s": int(kv.get("fd_s", "18")),
+                        "ru_st": int(kv.get("ru_st", "12")),
+                        "ru_ser": int(kv.get("ru_ser", "1")),
                         "peer": kv.get("peer", ""),
                         "txmsg": kv.get("txmsg", ""),
                         "cal_hz": int(kv["cal_hz"]) if "cal_hz" in kv else None,
@@ -4148,10 +4156,33 @@ class RadioBackend:
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": "[DEMO] FT8 updated"}
             if "tx_hz" in msg or "hz" in msg:
                 raw_hz = msg["tx_hz"] if "tx_hz" in msg else msg["hz"]
-                hz = max(400, min(1900, round(int(raw_hz) / 50) * 50))
+                hz = max(200, min(2800, round(int(raw_hz) / 50) * 50))
                 ans = self.link.ok(PHASED_IQ, struct.pack("<BBH", 14, 0, hz))
                 got = struct.unpack("<H", ans[:2])[0] if len(ans) >= 2 else hz
                 return {"type": "ack", "ok": True, "cmd": cmd, "tx_hz": got, "message": f"FT8 TX Offset → {got} Hz"}
+            if "activity" in msg:
+                act = max(0, min(4, int(msg["activity"])))
+                if act == 3:
+                    p0 = max(1, min(32, int(msg.get("fd_n", 1))))
+                    p1 = max(0, min(5, int(msg.get("fd_c", 1))))
+                    p2 = max(0, min(83, int(msg.get("fd_s", 18))))
+                    pkt = bytes([14, 6, act, p0, p1, p2])
+                elif act == 4:
+                    st = int(msg.get("ru_st", 12))
+                    st = 255 if st == 255 else max(0, min(64, st))
+                    ser = max(1, min(7999, int(msg.get("ru_ser", 1))))
+                    pkt = struct.pack("<BBBBH", 14, 6, act, st, ser)
+                else:
+                    pkt = bytes([14, 6, act])
+                ans = self.link.ok(PHASED_IQ, pkt)
+                got_hz = struct.unpack("<H", ans[1:3])[0] if len(ans) >= 3 else None
+                names = ["Normal", "Hound (F/H)", "NA VHF", "Field Day", "RTTY RU"]
+                return {"type": "ack", "ok": True, "cmd": cmd, "activity": act, "tx_hz": got_hz, "message": f"FT8 Activity → {names[act]}"}
+            if "seed_hash" in msg:
+                cb = str(msg["seed_hash"] or "").strip().upper().encode("ascii", errors="ignore")[:11]
+                if cb:
+                    self.link.ok(PHASED_IQ, bytes([14, 7]) + cb)
+                return {"type": "ack", "ok": True, "cmd": cmd, "quiet": True, "message": "Seeded hash"}
             if msg.get("dodge"):
                 ans = self.link.ok(PHASED_IQ, bytes([14, 1]))
                 got = struct.unpack("<H", ans[:2])[0] if len(ans) >= 2 else 900
@@ -4226,16 +4257,11 @@ class RadioBackend:
                 self.link.ok(PHASED_IQ, bytes([14, 3]) + txt)
                 return {"type": "ack", "ok": True, "cmd": cmd, "message": f"FT8 Free-Text armed: {txt.decode('ascii')}"}
             if "auto_answer" in msg:
-                tgt = int(msg["auto_answer"]) % 3
-                ui_t = self.radio.ui_text()
-                cur = 0
-                for ln in ui_t.splitlines():
-                    if ln.strip().startswith("ft8 "):
-                        cur = int(parse_kv_line(ln).get("auto", "0")) % 3
-                for _ in range((tgt - cur) % 3):
-                    self.radio.press("6")
-                    time.sleep(0.06)
-                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"FT8 Auto-Answer: {['OFF', 'CQ Only', 'ALL'][tgt]}"}
+                tgt = max(0, min(3, int(msg["auto_answer"])))
+                dur_min = max(0, min(240, int(msg.get("auto_dur_min", 60))))
+                self.link.ok(PHASED_IQ, struct.pack("<BBBH", 14, 8, tgt, dur_min))
+                lbl = ["OFF", "New Grid", "Band+Grid", "Any Needed"][tgt]
+                return {"type": "ack", "ok": True, "cmd": cmd, "message": f"FT8 Semi-Auto: {lbl}" + (f" ({dur_min}m)" if tgt else "")}
             return {"type": "ack", "ok": False, "cmd": cmd, "error": "Unsupported ft8 command"}
 
         if cmd == "cw_macro":

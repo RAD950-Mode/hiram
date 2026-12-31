@@ -236,14 +236,18 @@ impl AcarsLive {
 
 impl crate::App {
     /// ACARS-11: the decoder wanted: the ACARS mode running and the radio listening on the frequency picked.
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
     pub fn acars_decoding(&self, live: &ferrite_core::msg::LiveAll) -> bool {
         let want = self.acars_freq();
         let on = self.radio.mode == crate::screens::activity::Mode::Acars;
         want != 0 && on && matches!(live.mode, ferrite_core::msg::ModeLive::Acars { freq, .. } if freq == want)
     }
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    pub fn acars_decoding(&self, _live: &ferrite_core::msg::LiveAll) -> bool { false }
 
     /// ACARS-11: the frequency the radio is to listen on: ACARS-11.1's bench override, the scan's (ACARS-12), or
     /// the one picked.
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
     pub fn acars_freq(&self) -> Freq10 {
         match (self.radio.acars_test, self.radio.acars_scan) {
             (0, Some(s)) => s.freq,
@@ -251,10 +255,13 @@ impl crate::App {
             (f, _) => f,
         }
     }
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    pub fn acars_freq(&self) -> Freq10 { 0 }
 
     /// ACARS-3: the frequency picked with ◀▶: one of [`FREQS`], the active slot's ([`SLOT`], ACARS-3.1), or one of
     /// your own (ACARS-3.2: as last read from the store, [`App::acars_own_load`]; 0 until then, so the radio waits;
     /// one since unset reads the default).
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
     pub fn acars_pick(&self) -> Freq10 {
         let i = self.set.acars_freq;
         match FREQS.get(i as usize) {
@@ -263,6 +270,8 @@ impl crate::App {
             None => self.radio.acars_own_f,
         }
     }
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    pub fn acars_pick(&self) -> Freq10 { 0 }
 
     /// ACARS-3.1: picked on the active slot's frequency while that is outside the airband ([`OWN_RANGE`]): the radio
     /// still listens there (the owner's choice), and the screen warns "not airband".
@@ -272,6 +281,7 @@ impl crate::App {
 
     /// ACARS-3.2: the store's list `own` seen (read when the ACARS screen needs it, or just written): the frequency
     /// picked, when it is one of them, kept (4 bytes; the list itself stays in flash).
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
     pub fn acars_own_load(&mut self, own: &[Freq10; OWN]) {
         let i = self.set.acars_freq.wrapping_sub(OWN_BASE) as usize;
         self.radio.acars_own_f = match own.get(i) {
@@ -280,9 +290,12 @@ impl crate::App {
             None => 0,
         };
     }
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    pub fn acars_own_load(&mut self, _own: &[Freq10; OWN]) {}
 
     /// ACARS-12: SIDE2 on the ACARS screen starts a scan (the store's list read once), or stops it (back on the
     /// frequency picked).
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
     pub fn acars_scan_toggle(&mut self, st: &impl crate::chan::ChannelStore) {
         self.radio.acars_scan = match self.radio.acars_scan {
             Some(_) => None,
@@ -292,10 +305,13 @@ impl crate::App {
             }
         };
     }
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    pub fn acars_scan_toggle(&mut self, _st: &impl crate::chan::ChannelStore) {}
 
     /// ACARS-12: one turn of a scan: it waits on a frequency [`SCAN_DWELL_MS`] once the radio listens there, while
     /// the squelch is open (up to [`SCAN_OPEN_MAX_MS`] without a frame), and [`SCAN_HOLD_MS`] after each frame
     /// heard; then on to the next, round the set. It ends with the ACARS mode.
+    #[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
     pub fn acars_scan_tick(&mut self, live: &ferrite_core::msg::LiveAll, st: &impl crate::chan::ChannelStore) {
         let on = self.radio.mode == crate::screens::activity::Mode::Acars;
         if on && self.set.acars_freq >= OWN_BASE && self.radio.acars_own_f == 0 {
@@ -336,6 +352,8 @@ impl crate::App {
         }
         self.radio.acars_scan = Some(s);
     }
+    #[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+    pub fn acars_scan_tick(&mut self, _live: &ferrite_core::msg::LiveAll, _st: &impl crate::chan::ChannelStore) {}
 
     /// ACARS-11: a frame heard (its bytes after SOH, to the CRC), into the list as heard now on the frequency the
     /// radio listens on.

@@ -126,11 +126,14 @@ fn sweep(app: &mut App, centre: Freq10) {
 }
 
 /// The scope's start or retune: its settings, then the sweep around `centre`.
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 pub(crate) fn send_sweep(app: &mut App, centre: Freq10) {
     let (step, bars, dwell) = (step_of(app), bars_n(app) as u8, app.set.scope_dwell.clamp(1, 100));
     app.out.push(RadioCmd::ScopeCfg { bars, dwell, strip: false });
     app.out.push(RadioCmd::Sweep { centre, step, on: true });
 }
+#[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+pub(crate) fn send_sweep(_app: &mut App, _centre: Freq10) {}
 
 /// The frequency of bar i of n.
 pub fn bar_freq(centre: Freq10, step: u16, n: usize, i: i32) -> Freq10 {
@@ -197,12 +200,17 @@ fn tune(app: &mut App, f: Freq10) {
 }
 
 /// A typed centre (SCOPE-3): sweep around it, the marker in the middle.
+#[cfg(not(all(target_os = "none", feature = "flavour-hiram")))]
 pub fn recentre(app: &mut App, s: Scope, f: Freq10) -> Screen {
     if s.listen != 0 {
         listen(app, 0, s.mode);
     }
     sweep(app, f);
     Screen::Scope(Scope { marker: (bars_n(app) / 2) as u8, peak: 255, ..s.sweeping() })
+}
+#[cfg(all(target_os = "none", feature = "flavour-hiram"))]
+pub fn recentre(_app: &mut App, _s: Scope, _f: Freq10) -> Screen {
+    Screen::Home
 }
 
 /// 1 and 3 (SCOPE-3): the next Bars or Step value (wrapping; Step from 5 kHz), saved as the setting is; listening

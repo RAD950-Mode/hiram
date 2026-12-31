@@ -29,7 +29,12 @@ pub use js8_psk::{
     PolarMicFrontEnd, PolarOla128, PolarSsbMod, JS8_FLAG_DATA, JS8_FLAG_FIRST, JS8_FLAG_LAST,
 };
 pub use ldpc::{encode_tones, N_SYMBOLS};
-pub use msg::{pack_free_text, pack_standard, unpack, Ft8Msg};
+pub use msg::{
+    arrl_section, callsign_hashes, find_arrl_section, find_state_province, is_standard_call,
+    pack_dxpedition, pack_field_day, pack_free_text, pack_nonstd, pack_qso, pack_rtty_ru,
+    pack_standard, state_province, strip_call_brackets, unpack, unpack_with, CallHashTable,
+    Ft8Msg, ARRL_RAC_SECTION_COUNT, STATE_PROVINCE_COUNT,
+};
 pub use rx::{ApContext, Decoded, Ft8Receiver, MAX_DECODED};
 pub use scatter::{
     hscw_encode_dits, iscat_encode_msg, iscat_symbol_at, jt4_encode_plaintext, msk144_crc13,

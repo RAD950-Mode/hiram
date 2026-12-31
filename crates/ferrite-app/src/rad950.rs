@@ -943,6 +943,15 @@ pub enum AutoAnswer {
 }
 
 impl AutoAnswer {
+    pub const fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::NewGrid,
+            2 => Self::NewBandGrid,
+            3 => Self::AnyNeeded,
+            _ => Self::Off,
+        }
+    }
+
     pub const fn next(self) -> Self {
         match self {
             Self::Off => Self::NewGrid,
@@ -1429,6 +1438,8 @@ pub struct Rad950Host {
     pub target_peer: Option<Callsign>,
     /// Session-only attended Auto-Answer ("Hunter") filter (never persisted across reboot).
     pub auto_answer: AutoAnswer,
+    /// Remaining Semi-Auto hunting session duration in UTC seconds (`0` = inactive/expired).
+    pub auto_rem_s: u16,
     /// Optional 4-char grid filter when opening Log from Worked Grids drill-down.
     pub log_grid_filter: Option<[u8; 4]>,
     /// True when Setup changed the profile and the firmware should write `RAD950_CFG`.
@@ -1650,6 +1661,7 @@ impl Rad950Host {
                 #[cfg(feature = "hiram-exp")]
                 target_peer: None,
                 auto_answer: AutoAnswer::Off,
+                auto_rem_s: 0,
                 log_grid_filter: None,
                 profile_dirty: false,
                 pending_save: None,
@@ -2371,6 +2383,18 @@ impl Rad950Host {
         self.clock_src == ClockSource::Gps && self.utc_ready() && self.gps_grid.is_some()
     }
 
+    /// Configure Semi-Auto needed-station hunting mode and finite duration in minutes (`1..=240`, default `60`).
+    #[inline(never)]
+    pub fn set_auto_answer(&mut self, mode: AutoAnswer, dur_min: u16) {
+        self.auto_answer = mode;
+        self.auto_rem_s = if mode == AutoAnswer::Off {
+            0
+        } else {
+            let mins = if dur_min == 0 { 60 } else { dur_min.clamp(1, 240) };
+            mins.saturating_mul(60)
+        };
+    }
+
     /// Update GPS UTC time and onboard grid; trigger `DspCmd::Rad950Finish` at `+9.3 s` and `Engine::begin_slot`
     /// at each 10 s UTC boundary.
     pub fn update_clock(
@@ -2381,10 +2405,22 @@ impl Rad950Host {
         clock_src: ClockSource,
         gps_grid: Option<[u8; 4]>,
     ) {
+        let prev_utc = self.utc_sec;
         self.utc_sec = utc_sec;
         self.utc_ms_in_sec = ms_in_sec;
         self.utc_uncert_ms = uncert_ms;
         self.clock_src = clock_src;
+        if self.auto_answer != AutoAnswer::Off && self.auto_rem_s > 0 && prev_utc != 0 && utc_sec > prev_utc {
+            let dt = (utc_sec - prev_utc).min(60) as u16;
+            self.auto_rem_s = self.auto_rem_s.saturating_sub(dt);
+            if self.auto_rem_s == 0 {
+                self.auto_answer = AutoAnswer::Off;
+                if matches!(self.ft8.stage, crate::ft8::Ft8Stage::Cq | crate::ft8::Ft8Stage::Idle) {
+                    self.ft8.stop();
+                }
+                self.set_notice(b"Semi-Auto done");
+            }
+        }
         #[cfg(feature = "hiram-exp")]
         {
             self.chat.calling_dial_hz10 = self.profile.dial();
@@ -3668,5 +3704,16 @@ mod tests {
         h.ft8.start_free_text(b"OK AT CAMP", 102);
         h.ft8.on_tx_done(true);
         assert_eq!(h.ft8.stage, crate::ft8::Ft8Stage::Idle);
+
+        // 5. Semi-Auto finite timer counts down and expires cleanly back to Off
+        h.set_auto_answer(AutoAnswer::AnyNeeded, 1);
+        assert_eq!(h.auto_answer, AutoAnswer::AnyNeeded);
+        assert_eq!(h.auto_rem_s, 60);
+        h.update_clock(1_760_000_040, 0, 20, ClockSource::Gps, None);
+        assert_eq!(h.auto_answer, AutoAnswer::AnyNeeded);
+        assert_eq!(h.auto_rem_s, 30);
+        h.update_clock(1_760_000_070, 0, 20, ClockSource::Gps, None);
+        assert_eq!(h.auto_answer, AutoAnswer::Off);
+        assert_eq!(h.auto_rem_s, 0);
     }
 }

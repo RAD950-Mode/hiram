@@ -161,14 +161,29 @@ pub(super) fn rad950_lines(app: &App, s: screens::rad950::Rad950Scr, d: &mut Des
                     };
                     fl.push(b" on=1 stage=");
                     fl.push(st_s.as_bytes());
-                    kns(fl, "hz rows slot_ms tries par auto", &[
+                    kns(fl, "hz rows slot_ms tries par auto auto_s act qsy", &[
                         h.ft8.tx_audio_hz as u32,
                         h.ft8.row_count as u32,
                         (h.utc_sec % 15) * 1000 + h.utc_ms_in_sec as u32,
                         h.ft8.tries as u32,
                         h.ft8.tx_parity as u32,
                         h.auto_answer as u32,
+                        h.auto_rem_s as u32,
+                        h.ft8.activity as u32,
+                        h.ft8.hound_qsy_active as u32,
                     ]);
+                    if h.ft8.activity == crate::ft8::Ft8Activity::FieldDay {
+                        kns(fl, "fd_n fd_c fd_s", &[
+                            h.ft8.fd_tx_cnt as u32,
+                            h.ft8.fd_class as u32,
+                            h.ft8.fd_sec as u32,
+                        ]);
+                    } else if h.ft8.activity == crate::ft8::Ft8Activity::RttyRu {
+                        kns(fl, "ru_st ru_ser", &[
+                            h.ft8.ru_state as u32,
+                            h.ft8.ru_serial as u32,
+                        ]);
+                    }
                     if h.ft8.peer_len > 0 {
                         fl.push(b" peer=");
                         q(fl, h.ft8.peer_bytes());
