@@ -715,9 +715,10 @@ impl CwSpectrum {
         for k in lo_k..=hi_k {
             let m = self.mags[k];
             if m > best_m && m >= self.mags[k - 1] && m >= self.mags[k + 1] {
-                let n_ema = self.skim[k - SKIM_FIRST_BIN].noise_ema;
-                let thr = ((n_ema.saturating_mul(7)) >> 1).max(SKIM_MIN_FLOOR);
-                if m >= thr {
+                // Share the skimmer's debounced onset and skip a possible falling edge.
+                // An isolated noise peak must never replace or refresh the held SPOT.
+                let bin = &self.skim[k - SKIM_FIRST_BIN];
+                if bin.tone_on() && bin.debounce == 0 {
                     best_m = m;
                     best_k = k;
                 }
@@ -2021,6 +2022,30 @@ mod tests {
         assert!(s2.contains("TEST N0CALL"), "strong 28 WPM stn 2 (bin 16) got {s2:?}");
         assert!(s3.contains("QRS 73"), "10 WPM 60%-wt QRS stn 3 (bin 20) got {s3:?}");
         assert!(s4.contains("CQ DE W1") && s4.contains("K2LAB"), "same-freq 14->34 WPM jump (bin 26) got {s4:?}");
+    }
+
+    #[test]
+    fn cw_spot_holds_offset_through_noise_then_expires() {
+        let mut d = Decoder::off();
+        d.switch(DecoderKind::Cw);
+        d.set_cw_pitch(700);
+        let mut rng = 0xCAFE_1234u32;
+        let mut buf = [0i16; 24];
+        let mut phase = 0.0f32;
+        for ms in 0..3_500 {
+            for sample in &mut buf {
+                let tone = if (300..600).contains(&ms) { 2500.0 * phase.sin() } else { 0.0 };
+                phase += 2.0 * core::f32::consts::PI * 930.0 / 24_000.0;
+                *sample = (tone + 120.0 * lcg_noise(&mut rng)) as i16;
+            }
+            d.push(&buf, |_| {});
+            let err = d.cw_tune_err_hz();
+            if (500..2_900).contains(&ms) {
+                assert!((err - 230).abs() <= 6, "at {ms} ms, SPOT lost the tone: {err} Hz");
+            } else if ms < 300 || ms >= 3_200 {
+                assert_eq!(err, 0, "at {ms} ms, SPOT acquired noise");
+            }
+        }
     }
 
     #[test]
