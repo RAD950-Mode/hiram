@@ -6,29 +6,38 @@ This manual covers all **Hiram** weak-signal, Polar SSB, satellite Doppler, iono
 
 ---
 
-## 1. Hiram Hub — One-Tap Startup Launcher
+## 1. Hiram Builds & Hiram Hub — One-Tap Startup Launcher
 
-On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-screen, zero-scroll launcher that puts every Hiram capability one keypress away while keeping **Standard Ferrite** (`0`) immediately accessible.
+Because the RT-950 Pro has a 948 KB MCU flash ceiling, Hiram ships as **three focused builds**:
+- **Main Hiram (`flavour-hiram`, recommended):** Everyday HF, weak-signal, satellite, phased-array, and VHF APRS operating (`#` = APRS, `V/M` = APRS Heard, `SIDE2` = APRS Messages).
+- **Hiram Lab (`hiram-exp`):** Adds zero-PA dual-chip RF bench instruments, RFI Hunter, and RAD-950 on top of Main Hiram (`#` = RAD-950, `V/M` = RFI Hunter, `SIDE2` = Hiram Lab; swaps out APRS).
+- **HIRAM-SAT (`hiram-sat-flight`):** Flight-trimmed dual-radio CubeSat / high-altitude balloon flatsat build that clears terrestrial modes and boots straight into the gold-on-obsidian Mission Screen.
+
+On power-on, Main Hiram and Hiram Lab boot directly into the **2×6 Hiram Hub**: a single-screen, zero-scroll rounded-card launcher that puts every Hiram capability one keypress away while keeping **Standard Ferrite** (`0`) immediately accessible.
 
 | Key | Screen / Mode | Highlights |
 |---|---|---|
-| **`1`** | **SSB Voice** | Purpose-built HF/VHF/UHF SSB transceiver (chuff-free sliding BFO, Auto-Notch, RF Atten, W9GR CESSB+ Polar SSB PTT) |
-| **`2`** | **CW Morse** | Purpose-built CW transceiver (sharp 500 Hz skirt, 52-ch FFT CW Skimmer, parabolic Spot & QSY, CW APF, iambic keyer) |
+| **`1`** | **SSB Voice** | Purpose-built HF/VHF/UHF SSB transceiver (chuff-free sliding BFO, Auto-Notch, 12 kHz Physics-DPD Polar EER, predictive coherent `RF Blank`, 5 s 0 mW Voice Setup & 1.6 s PA Self-Cal) |
+| **`2`** | **CW Morse** | Purpose-built CW transceiver (sharp 500 Hz skirt, 52-ch FFT CW Skimmer, parabolic Spot & QSY, CW APF, PF1/PF2 & pogo-port iambic keyer) |
 | **`3`** | **FT8 Digital** | 15 s 8-GFSK weak-signal QSOs on 17m–10m & 6m/2m/70cm (Dual-BK4829 BFO) |
 | **`4`** | **JS8Call** | Off-grid 15 s HF messaging & unattended gateway chat |
 | **`5`** | **WSPR Beacon** | 2-minute (`2min HF`) 100–200 mW global propagation beacon & Fano DX spotter + PA drift pre-comp |
 | **`6`** | **Scatter MS** | VHF/UHF/10m **MSK144** (TX+RX), **ISCAT-A/B** (TX+RX), **JT4G** (TX+Fano RX), **JT4F/A** & **HSCW** |
 | **`7`** | **Digital QSO** | Two-way on-MCU RX+TX for **FT4**, **Polar BPSK31**, **FM-Hell 105** (live LCD ticker), **RTTY 45.45**, plus **QRSS-3** & Polar SSB tests |
 | **`8`** | **Iono Doppler** | Live WWV/WWVH/CHU sub-Hz F2 Doppler & solar-flare SID strip chart |
-| **`9`** | **Satellites** | SGP4 pass predictor with FM full-duplex, **Linear SSB/CW**, & glitch-free sub-Hz Doppler |
+| **`9`** | **Satellites** | SGP4 pass predictor with FM full-duplex, **Linear SSB/CW** (`7` IF filter: SSB/NAR/WID), ±50 kHz VFO & 433.920 MHz flea-FSK 2-radio FDX |
 | **`0`** | **Std Ferrite** | Standard Ferrite Home (A/B/C VFOs, FM/AM repeaters, channels, full `MENU 0`). Press **`BACK`** on Home (or `MENU 0 3 13`) to return to Hiram Hub |
 | **`*`** | **Phased Node** | Multi-radio HF & 6m/2m/70cm BFO phased-array receiver node (`MENU 0 3 11`) |
-| **`#`** | **RAD950** | 10 s / 60 s weak-signal chat, worked-grid world map, QSO log & Setup/Cal |
-| **`V/M`** | **RFI Hunter** | HF/VHF noise floor sweep & harmonic foxhunt |
+| **`#`** | **APRS** *(Main)* / **RAD950** *(Lab)* | Main Hiram: 1200-baud AFSK APRS packet, beacons & messaging. Hiram Lab: 10 s / 60 s RAD-950 chat, grid map & QSO log |
+| **`V/M`** | **APRS Heard** *(Main)* / **RFI Hunter** *(Lab)* | Main Hiram: live APRS Heard list. Hiram Lab: multi-band HF/VHF/UHF noise floor & SMPS harmonic foxhunt |
+| **`SIDE2`** | **APRS Messages** *(Main)* / **Hiram Lab** *(Lab)* | Main Hiram: two-way APRS message inbox. Hiram Lab: 6 zero-PA (`DAC2 = 0 V`) RF bench instruments |
+| **`SIDE1`** | **Hiram Help** | Built-in 3-page quick guide (Web Console, Web Remote & Android App) |
 
 > **Safe PTT on Hiram Hub:** Pressing PTT on the Hub screen never keys FM accidentally — it prompts you to press **`1`** for SSB or **`0`** for Standard Ferrite FM Home.
 
-![Hiram Hub Startup Launcher](manual-images/hiram-hub.png)
+| Main Hiram Hub (`# APRS`) | Hiram Lab Hub (`# RAD950`, `SIDE2 Lab`) |
+|---|---|
+| ![Main Hiram Hub 2x6 Launcher](manual-images/hiram-hub.png) | ![Hiram Lab Hub 2x6 Launcher](manual-images/hiram-hub-lab.png) |
 
 ---
 
@@ -36,14 +45,16 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 
 | Feature | Hub Key (or `MENU` Path) | Key Controls |
 |---|---|---|
-| **SSB Voice (Polar CESSB+ SSB)** | **`1`** *(or `MENU 0 3 12`)* | **Knob** chuff-free VFO, `▲`/`▼` BW (`1.2–4.0 kHz`), `◄`/`►` RIT, `1` Band, `2` USB/LSB, `3` CESSB+, `4` AGC, `5` NR, `6` Power, `7` Mic, `8` Gate, `9` Self-Cal, `0` Step, `#` Auto-Notch, **`MENU`** Settings, **Hold PTT** TX |
+| **SSB Voice (12 kHz Physics-DPD Polar SSB)** | **`1`** *(or `MENU 0 3 12`)* | **Knob** chuff-free VFO, `▲`/`▼` BW (`1.2–4.0 kHz`), `◄`/`►` RIT, `1` Band, `2` USB/LSB, `3` CESSB+, `4` AGC, `5` NR, `6` Power, `7` Mic, `8` Gate, `9` Self-Cal, `0` Step, `#` Auto-Notch, **`MENU`** Settings (incl. `RF Blank`, 5 s Voice Setup & 1.6 s PA Self-Cal), **Hold PTT** TX |
 | **CW Morse** | **`2`** *(or `MENU 0 3 9`)* | **Knob** chuff-free VFO, `▲`/`▼` BW, `◄`/`►` Shift, `7` Skim, `8` Spot, `9` QSY, `PF1`/`PF2` or Pogo paddle, `V/M` Func/Mem |
-| **FT8 / JS8 / WSPR / RAD950** | **`3` / `4` / `5` / `#`** *(or `MENU 0 3 8`)* | `7` / `#`→*Cycle mode*, `8` Self-Cal, `1` CQ / Beacon, `OK` Answer, `*` Setup, `#` Menu |
+| **FT8 / JS8 / WSPR (+ RAD950 in Lab)** | **`3` / `4` / `5`** *(+ `#` in Lab, or `MENU 0 3 8`)* | `7` / `#`→*Cycle mode*, `8` Self-Cal, `1` CQ / Beacon, `OK` Answer, `*` Setup, `#` Menu |
 | **Scatter MS (MSK144 / ISCAT / JT4G / HSCW)** | **`6`** *(from Hiram Hub)* | `*` Cycle Mode (`MSK144`/`ISCAT-A`/`ISCAT-B`/`JT4G`/`JT4F`/`JT4A`/`HSCW`), `◄`/`►`/Knob Calling Band (`6m`/`2m`/`1.25m`/`70cm`/`10m`), `5` Even/Odd, `1` Arm CQ, **`PTT`** Instant Burst, `2` Stop, `0` Clear Pings, `3`/`SIDE1` Monitor, `8` 10m Self-Cal |
 | **Digital QSO (FT4 / BPSK31 / FM-Hell / RTTY / QRSS)** | **`7`** *(or `#` → Digital QSO)* | `▲`/`▼` select row (`Mode`/`Freq`/`Msg`/`Output`/`Monitor`), `◄`/`►` edit, **`PTT`** / **`OK`** / **`1`** Transmit, `2` Stop, `0` Clear RX, `3`/`SIDE1` Monitor, `8` HF Self-Cal |
 | **Ionospheric Doppler / SID Monitor** | **`8`** *(or `MENU 0 3 8` → `#` → Iono Doppler)* | `▲`/`▼` switch WWV/WWVH/CHU station, `1` Re-zero baseline, `SIDE1` Monitor audio |
-| **Satellite Mode (FM & Linear SSB/CW)** | **`9`** *(or `MENU 0 3 6`)* | `▲`/`▼` pick pass, `OK` open pass, `0` Pointing view, `◄`/`►` ±30 kHz Linear VFO, `*` `SSB`/`CW` toggle, `PTT` transmit |
+| **Satellite Mode (FM & Linear SSB/CW)** | **`9`** *(or `MENU 0 3 6`)* | `▲`/`▼` pick pass, `OK` open pass, `0` Pointing view, `▲`/`▼` ±1 kHz & Knob/`◄`/`►` ±100 Hz (`±50 kHz` Linear VFO), `7` IF Filter (`SSB`/`NAR`/`WID`), `*` `SSB`/`CW` (or FDX TX), `6` FDX RX, `PTT` transmit |
 | **Phased-Array Node (HF & VHF/UHF BFO)** | **`*`** *(or `MENU 0 3 11`)* | `*` Mute/Unmute speaker, `SIDE1` Dim LCD, `EXIT` return to Hub |
+| **APRS Packet & Messaging** *(Main Hiram)* | **`#`** / **`V/M`** / **`SIDE2`** | `#` APRS menu, `V/M` Heard stations, `SIDE2` Messages, GPS vs. Fixed position toggle |
+| **Hiram Lab RF Bench** *(Hiram Lab)* | **`SIDE2`** *(and `V/M` RFI Hunter)* | 0 V PA RF Generator, Fixed-AGC Sweeper, 3× Phase Scope, RX Gain/REG_7D Diag, PA Self-Cal |
 
 ---
 
@@ -51,40 +62,45 @@ On power-on, Ferrite Hiram Edition boots directly into **Hiram Hub**: a single-s
 
 | Capability | Standalone On-Radio UX | Companion App / CLI |
 |---|---|---|
-| **SSB Voice (W9GR CESSB+ Polar SSB)** | **Full standalone transceiver (`1` on Hub)** — live panafall, chuff-free VFO knob, passband/RIT/AGC/NR/RF Atten/Auto-Notch (`#`), CESSB+ toggle, mic/gate/power controls, 1-tap Self-Cal, physical PTT. | `aux_dig_tx.py --mode polar-mic` adds arbitrary frequency & `DAC1` internal loopback test. |
-| **CW Morse + 52-ch FFT Skimmer** | **Full standalone transceiver (`2` on Hub)** — sharp 500 Hz skirt, 3-row horizontal Skimmer, parabolic `8:Spot`, `9:QSY`, CW APF & Auto-Notch, PF1/PF2 & pogo-port iambic keyer, 9 memories, USB+BLE TS-480 CAT. | Works with any TS-480 logger over USB or Bluetooth. |
-| **FT8, JS8Call, WSPR, RAD950** | **Full standalone (`3`–`5`, `#` on Hub)** — dedicated panafall, activity list, band/mode switcher, auto-QSO, log, worked-grid map. | Optional USB/BLE logging. |
+| **SSB Voice (12 kHz Physics-DPD Polar SSB)** | **Full standalone transceiver (`1` on Hub)** — live panafall, chuff-free VFO knob, passband/RIT/AGC/NR/RF Atten/Auto-Notch (`#`), predictive coherent `RF Blank` (`Smart`/`Gentle`/`Off`), 5 s 0 mW Voice Setup, 1.6 s PA Self-Cal, physical PTT. | Browser Live Mic + Offline DVK Baker in Web Console (`/console/`), or `aux_dig_tx.py --mode polar-mic` for arbitrary frequency & `DAC1` internal loopback tests. |
+| **CW Morse + 52-ch FFT Skimmer** | **Full standalone transceiver (`2` on Hub)** — sharp 500 Hz skirt, 3-row horizontal Skimmer, parabolic `8:Spot`, `9:QSY`, CW APF & Auto-Notch, PF1/PF2 & pogo-port iambic keyer, 9 memories, USB+BLE TS-480 CAT. | Works with any TS-480 logger over USB or Bluetooth, plus Web Remote Skimmer & Spot/QSY. |
+| **FT8, JS8Call, WSPR (+ RAD950 in Lab)** | **Full standalone (`3`–`5` on Main Hiram; `#` RAD-950 in Hiram Lab)** — dedicated panafall, activity list, band/mode switcher, auto-QSO, log, worked-grid map. | Web Console PSKReporter/WSPRnet spotting, zero-knowledge browser **ARRL LoTW** `.p12` upload & QSL sync, plus `aux_dig_tx.py --wspr-drift`. |
 | **Scatter MS (MSK144 / ISCAT / JT4G / HSCW)** | **Full standalone (`6` on Hub)** — 6m/2m/1.25m/70cm Dual-BK4829 BFO RX + 10m SI4732 RX + Class-C `REG_40` TX; live on-MCU **MSK144**, **ISCAT-A/B**, and **JT4G** Fano decoders + JT4F/A & HSCW TX. | Also drivable via `AUX_DIG_TX` (`mode 7–10`) over USB. |
 | **Auto `REG_40` Slope & Offset Self-Cal** | **1-button standalone** (`9` in SSB, `8` in FT8/JS8/WSPR/Scatter/Digital QSO); PA-off, zero relay clicks, zero RF, persisted with cross-band `rx_ppm` across all HF bands & reboots. | Also readable via `aux_dig_tx.py --status`. |
 | **Digital QSO (FT4 / BPSK31 / FM-Hell / RTTY / QRSS)** | **Full standalone RX+TX (`7` on Hub)** — live on-MCU **FT4** LDPC+OSD, **BPSK31** Varicode, **RTTY 45.45** ITA2, and **FM-Hell 105** live scrolling LCD ticker tape, plus preset TX messages using your callsign + grid. | `aux_dig_tx.py` supports arbitrary custom ASCII text and arbitrary frequencies. |
 | **Ionospheric Doppler / SID Monitor** | **Full standalone (`8` on Hub)** live strip-chart & F2 vertical velocity readout on WWV/WWVH/CHU. | `iono_doppler.py --on-radio` logs CSV history & plots on PC. |
-| **Linear SSB/CW & FM Satellites** | **Full standalone (`9` on Hub)** — SGP4 passes, BFO SSB/CW downlink, `*` toggles Linear `SSB` (CESSB+ Polar LSB uplink) vs `CW`, `±30 kHz` inverting VFO, glitch-free sub-Hz TX Doppler. | `sat_duplex.py` pairs 2 radios over USB for simultaneous full-duplex linear passes. |
-| **Phased-Array RX / BFO / Coherent TX** | Radio acts as an **automatic smart RF node** (`*` on Hub shows lock, SNR, GPS 3D, drops). | Driven by `hiram-phased` desktop GUI (MVDR/MRC/DOA, HF Pre-Align, Round-Robin Auto-Cal, Coherent TX) or `coherent_tx_bench.py`. |
+| **Linear SSB/CW & FM Satellites** | **Full standalone (`9` on Hub)** — SGP4 passes, BFO SSB/CW downlink (`7` cycles matched 12.5 kHz IF filters: `SSB ±2.5` / `NAR ±2.0` / `WID ±3.75 kHz`), `±50 kHz` (100 kHz) inverting VFO, glitch-free sub-Hz TX Doppler, plus zero-middleman **`433.920 MHz` flea-FSK 2-radio FDX** (`6` FDX RX, `*` FDX TX). | Web Console **Sync Sats**, **Auto-Sync Satellites** category filters, live minutes-to-AOS pass list & SGP4 skyplot, plus `sat_duplex.py` for USB-tethered 2-radio FDX. |
+| **APRS Packet & Messaging** *(Main Hiram)* | **Full standalone (`#` APRS, `V/M` Heard, `SIDE2` Messages)** — 1200-baud AFSK beacons, heard stations, two-way messages, GPS vs. Fixed APRS position toggle. | Web Console APRS desk + `hiram_remote.py` GPS/Fixed position control & live packet feed. |
+| **Hiram Lab (Zero-PA RF Bench)** *(Hiram Lab)* | **Full standalone (`SIDE2` on Hub)** — 6 flea-power (`DAC2 = 0 V`) instruments: RF Generator, Fixed-AGC Sweeper, 3× Phase Scope, RX Gain/REG_7D Diag, PA Self-Cal, USB API. | Interactive **Hiram Lab** tab in Web Console or `python3 tools/hiram_lab.py` for CSV/JSON export & complex `H(f)`. |
+| **Phased-Array RX / BFO / Coherent TX** | Radio acts as an **automatic smart RF node** (`*` on Hub shows lock, SNR, GPS 3D, drops) for **2+ unmodified RT-950 Pros**. | Driven by `hiram-phased` desktop GUI (MVDR/MRC/DOA, HF Pre-Align, Round-Robin Auto-Cal, Coherent TX), **XIAO ESP32-S3 TCI Hub** (Console `RX ANT`), or `coherent_tx_bench.py`. |
+| **Web Remote & FreeDV Digital Voice** | Streams 12-bit linear PCM audio + 384-bin waterfall over USB serial. | Operate from any browser via `hiram_remote.py` / `/remote/`, or run **FreeDV 700D / 700E / 1600** digital voice in the Web Console. |
 
 ---
 
 ## 4. One-Time Setup & Self-Calibration
 
 ### 4.1 Callsign, Grid Square & Clock Sync
-1. Press **`#`** from **Hiram Hub** *(or open `MENU 0 3 8` → `*`)* to open **Setup**.
+1. From **Main Hiram Hub**, press **`3`** (FT8) → **`*`** *(or `#` → `*` in Hiram Lab, or `MENU 0 3 8` → `*`)* to open **Setup**.
 2. Set your **Callsign** (e.g., `NQ6N`) and **4-character Maidenhead Grid** (e.g., `CM87`), and enable **GPS Grid / Clock** if outdoors.
-3. All weak-signal modes (FT8, JS8Call, WSPR, RAD950) require UTC clock alignment within ~1 second:
+3. All weak-signal modes (FT8, JS8Call, WSPR, FT4, JT4G, RAD-950) require UTC clock alignment within ~1 second:
    - **Outdoors:** Wait for the green GPS icon in the top status bar (automatic sub-100 ms PPS sync).
-   - **Indoors (no GPS):** Open any weak-signal mode (`3`–`6`) and press **`#` → Sync WWV/CHU** to lock time & crystal offset over the air from WWV/CHU.
+   - **At a computer:** Connecting the Web Console or `hiram_remote.py` syncs UTC automatically over USB.
+   - **Indoors (standalone):** Open any weak-signal mode (`3`–`5`) and press **`#` → Sync WWV/CHU** to lock time & crystal offset over the air from WWV/CHU.
 
-![RAD950 Setup Screen](manual-images/rad950-setup.png)
+![Hiram Setup Screen](manual-images/rad950-setup.png)
 
 ### 4.2 Zero-RF Auto Self-Calibration (Carrier Offset + `REG_40` Slope)
 Every RT-950 Pro's SI4732 watch crystal and BK4829 deviation slope differ slightly. Before transmitting SSB, FT8, JS8, or WSPR on an HF band (17m–10m):
-1. Press **`9`** inside **SSB**, or press **`8`** (or `#` → *Self-Calibrate*) from any weak-signal Operate screen (`3`–`6`).
+1. Press **`9`** inside **SSB**, or press **`8`** (or `#` → *Self-Calibrate*) from any weak-signal Operate screen (`3`–`7`).
 2. In ~1.5 seconds, the radio keys the BK4829 internally at **`DAC2 = 0 V`** (zero external RF, no band-relay click) and measures internal PCB leakage into the SI4732 at `m = 0` and `m = 200`.
 3. It automatically calibrates both your **cross-band `rx_ppm` crystal trim** (shown as `CAL -12Hz`) and your chip's exact **`REG_40` Hz/LSB slope** (e.g., `0.3584 Hz/LSB`), used across SSB, CW, FT8, JS8, WSPR, FT4, and BPSK31.
+4. For **SSB Voice**, open **`SSB → MENU`** to run **5 s 0 mW Voice Setup** (no antenna needed, personalizes mic gain/gate/EQ/V12A phase dispersion) and optional **1.6 s PA Self-Cal** into a 50 Ω dummy load for cleaner QRP Low SSB.
 
 ---
 
-## 5. Weak-Signal Operating (`3`–`6` on Hub, or `MENU 0 3 8`)
+## 5. Weak-Signal Operating (`3`–`5` on Main Hiram Hub, or `MENU 0 3 8`)
 
-Press **`3`** (FT8), **`4`** (JS8Call), **`5`** (WSPR), or **`6`** (RAD950) directly from **Hiram Hub** to land straight in that mode. You can also cycle between **`10s` → `60s` → `FT8` → `JS8` → `WSPR`** at any time via **`#` → Cycle mode**.
+Press **`3`** (FT8), **`4`** (JS8Call), or **`5`** (WSPR) directly from **Main Hiram Hub** (and **`#`** for RAD-950 in **Hiram Lab**) to land straight in that mode. You can also cycle modes at any time via **`#` → Cycle mode**.
 
 ![Operate Menu showing Cycle mode, Self-Calibrate, WWV/CHU, Monitor, and Digital QSO](manual-images/hiram-operate-menu.png)
 
@@ -255,11 +271,13 @@ Ferrite's unified SGP4 satellite predictor (`9` on **Hiram Hub** or `MENU 0 3 6`
 2. Press **`0`** to toggle the live azimuth/elevation pointing view.
 3. **On FM Satellites:** Hold **`PTT`** for full-duplex or half-duplex FM voice (`*` toggles `Full` / `Half`), with automatic CTCSS arming/access tones.
 4. **On Linear Transponders (`Kind::Linear`):**
-   - **Receive:** Automatically engages the **Dual-BK4829 Internal BFO** for USB voice and CW downlink reception.
-   - **Passband Tuning (`◄` / `►`):** Tunes **`±30 kHz`** across the inverting transponder passband (automatically counter-tuning the uplink `f_up - trim` as you tune the downlink `f_down + trim`).
-   - **Mode Toggle (`*`):** Switches uplink between **`SSB`** (**W9GR CESSB+ Polar EER LSB voice**, default) and **`CW`** (glitch-free sub-Hz `REG_40` CW carrier with continuous `±40 Hz` Doppler tracking).
+   - **Receive:** Automatically engages the **Dual-BK4829 Internal BFO** for USB/LSB voice (0 Hz carrier offset) and CW (±700 Hz pitch) downlink reception with clean `42/14` AF headroom.
+   - **IF Filter (`7`):** Cycles three matched 12.5 kHz BK4829 IF filters — **SSB (`±2.5 kHz`, `0x2408`)**, **NAR (`±2.0 kHz`, `0x1208`)**, and **WID (`±3.75 kHz`, `0x4808`)** — keeping the BFO parked inside a sliding Doppler window.
+   - **Passband Tuning (`▲`/`▼` ±1 kHz, Knob/`◄`/`►` ±100 Hz):** Tunes **`±50 kHz` (100 kHz)** across the inverting transponder passband (automatically counter-tuning the uplink `f_up - trim` as you tune the downlink `f_down + trim`).
+   - **Mode Toggle (`*`):** Switches uplink between **`SSB`** (**12 kHz Physics-DPD Polar EER LSB voice**, default) and **`CW`** (glitch-free sub-Hz `REG_40` CW carrier with continuous `±40 Hz` Doppler tracking).
+   - **Two-Radio Wireless Full-Duplex (`433.920 MHz` Flea-FSK):** Press **`6`** (`FDX RX`) on your downlink handheld and **`*`** (`FDX TX`) on your uplink handheld for zero-cable two-radio full-duplex passes with live Doppler sync.
    - **Hold `PTT`:** Transmits your LSB Polar SSB voice (or CW carrier), then immediately restores BFO downlink receive on release.
-5. **2-Radio Full-Duplex Linear Satellite (`sat_duplex.py`):** Connect two RT-950 Pros via USB to run simultaneous full-duplex SSB/CW LEO passes (Radio A = Dual-BK4829 Internal BFO downlink RX, Radio B = sub-Hz `REG_40` CW/SSB uplink TX with continuous Doppler steering):
+5. **Web Console Satellite Sync & USB 2-Radio Duplex:** Use the Web Console's **Sync Sats** button or **Auto-Sync Satellites** category filters to keep onboard TLEs and UTC current (with live minutes-to-AOS pass predictions), or pair two radios over USB with `sat_duplex.py`:
 ```bash
 python3 tools/sat_duplex.py --rx /dev/cu.usbserial-2140 --tx /dev/cu.usbserial-2120 --dl 145950000 --ul 435100000 --flea
 ```
@@ -329,4 +347,4 @@ Unlike handhelds that use a 2-pin Kenwood K1 (`2.5 mm` / `3.5 mm`) jack, the **R
 - **Polar SSB audio sounds hum-modulated while plugged into USB:** Unplug the USB cable (or test via `--inject-hz 1500`). The RT-950 Pro's internal electret mic shares power/ground proximity with the USB serial line, so 1 kHz USB SOF pulses can couple in when tethered to a PC. On battery with physical PTT, the mic line is clean.
 - **No TX / "TX-allowed band only":** Real-RF transmit requires a valid factory calibration block, a frequency inside your selected regulatory region (`MENU 0 8`), and a charged battery. Indoor bench tests can always use **`Output: Flea 0V`** (`--flea`) with `DAC2 = 0 V`.
 - **FT8 / WSPR decodes look shifted by 30–100 Hz:** Run **`9` (Self-Cal)** in SSB or **`8` (Self-Calibrate)** in FT8/JS8/WSPR on that band (17m–10m), or check your UTC clock via GPS / **Sync WWV/CHU**.
-- **Switching between Hiram Hub and Standard Ferrite:** Press **`BACK`** (`EXIT`) from any Hiram screen to return cleanly to **Hiram Hub** (shutting down all special DSP, BFO, and Digital QSO states). From **Hiram Hub**, press **`0`** for **Standard Ferrite Home** (FM/AM VFOs & channels — note that legacy APRS, Marine DSC, POCSAG Pager, NOAA SAME, Band Scope, FM Broadcast, DTMF, SSTV, and ACARS are evicted on ARM to make ~70 KB of flash headroom for all on-MCU digital QSO decoders). Press **`BACK`** on Home (or `MENU 0 3 13`) to return to **Hiram Hub**. Holding **`BACK`** from any screen jumps directly to Standard Ferrite Home.
+- **Switching between Hiram Hub and Standard Ferrite:** Press **`BACK`** (`EXIT`) from any Hiram screen to return cleanly to **Hiram Hub** (shutting down all special DSP, BFO, and Digital QSO states). Press **`SIDE1`** on Hiram Hub for the built-in 3-page Console / Remote / Android App quick guide. From **Hiram Hub**, press **`0`** for **Standard Ferrite Home** (FM/AM VFOs & channels — **Main Hiram** retains full 1200-baud APRS packet/messaging while **Hiram Lab** swaps APRS out for RAD-950, RFI Hunter, and Hiram Lab; legacy Marine DSC, POCSAG Pager, NOAA SAME, Band Scope, FM Broadcast, DTMF, SSTV, and ACARS are evicted on ARM to provide flash headroom for the HF/weak-signal DSP stack). Press **`BACK`** on Home (or `MENU 0 3 13`) to return to **Hiram Hub**. Holding **`BACK`** from any screen jumps directly to Standard Ferrite Home.
