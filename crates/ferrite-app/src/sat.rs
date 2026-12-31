@@ -76,7 +76,7 @@ pub struct SatUi {
     pub comp: SatCompUi,
     /// Linear satellite RX IF filter width (`0` = SSB `±2.5 kHz`, `1` = NAR `±2.0 kHz`, `2` = WID `±3.75 kHz`).
     #[cfg(feature = "flavour-hiram")]
-    pub linear_bw: u8,
+    pub linear_bw: ferrite_core::msg::LinearBw,
     /// Linear satellite RX sideband (`false` = USB lower-skirt BFO, `true` = LSB upper-skirt BFO).
     #[cfg(feature = "flavour-hiram")]
     pub linear_lsb: bool,
@@ -264,7 +264,7 @@ impl SatUi {
             #[cfg(feature = "flavour-hiram")]
             comp: SatCompUi::new(),
             #[cfg(feature = "flavour-hiram")]
-            linear_bw: 0,
+            linear_bw: ferrite_core::msg::LinearBw::Ssb,
             #[cfg(feature = "flavour-hiram")]
             linear_lsb: false,
         }
@@ -579,7 +579,7 @@ impl App {
         let power_wire = if linear {
             (pr.power & 0x03)
                 | ferrite_core::msg::SAT_POWER_LINEAR
-                | (self.sat.linear_bw.min(2) << ferrite_core::msg::SAT_LINEAR_BW_SHIFT)
+                | ((self.sat.linear_bw as u8) << ferrite_core::msg::SAT_LINEAR_BW_SHIFT)
                 | if self.sat.linear_lsb { ferrite_core::msg::SAT_LINEAR_LSB } else { 0 }
         } else {
             pr.power

@@ -1869,3 +1869,27 @@ fn hf_mode_change_tunes_chip_1_again() {
     assert!(!again(Some((false, 2)), 2), "the same mode");
     assert!(!again(None, 2) && !again(Some((true, 2)), 0), "nothing on chip 1 before");
 }
+
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+#[test]
+fn linear_sat_cw_restores_original_registers_once_in_order() {
+    use crate::linear_sat::{SatMode, SatTx};
+
+    let mut bus = RecBus::new();
+    let restore = [(0x51, 0x1001), (0x07, 0x2002), (0x40, 0x3003), (0x70, 0x4004)];
+    for &(reg, value) in &restore {
+        bus.regs[reg as usize] = value;
+    }
+    let mut b = Bk4829::new(bus);
+    let saved = chip::ft8_bk_prime(&mut b, 128, false);
+    let mut tx = SatTx::Cw { chip: 1, base: UHF, saved };
+    for tone in [885, 670] {
+        assert_eq!(tx.update_tone(SatMode::Fm { tone, half_duplex: false }), None);
+    }
+    let (chip, saved) = core::mem::take(&mut tx).finish().unwrap();
+    assert_eq!(chip, 1);
+    let before = b.bus().writes.len();
+    chip::ft8_bk_end(&mut b, saved);
+    assert_eq!(&b.bus().writes[before..], &restore);
+    assert!(tx.finish().is_none());
+}

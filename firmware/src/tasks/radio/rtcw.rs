@@ -638,9 +638,9 @@ fn bfo_adaptive_reg36(freq: Freq10, step: u8) -> u16 {
 #[cfg(feature = "tx")]
 const fn bfo_adaptive_af(step: u8) -> bk4829::AfGain {
     match step {
-        0 => bk4829::AfGain::new(63, 15),
-        1 => bk4829::AfGain::new(55, 15),
-        2 => bk4829::AfGain::new(47, 14),
-        _ => bk4829::AfGain::new(39, 13),
+        0 => bk4829::AfGain::preset::<63, 15>(),
+        1 => bk4829::AfGain::preset::<55, 15>(),
+        2 => bk4829::AfGain::preset::<47, 14>(),
+        _ => bk4829::AfGain::preset::<39, 13>(),
     }
 }

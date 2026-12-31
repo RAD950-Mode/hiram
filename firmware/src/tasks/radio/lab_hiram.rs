@@ -504,7 +504,7 @@ impl Radio {
                 }
 
                 if let Some(s) = saved_ft8 {
-                    radio_chip::ft8_bk_end(&mut self.chip(tx), &s);
+                    radio_chip::ft8_bk_end(&mut self.chip(tx), s);
                 }
                 self.lab_teardown(tx, rx, saved_7d);
                 sum.n_pts = harm_hi as u8;

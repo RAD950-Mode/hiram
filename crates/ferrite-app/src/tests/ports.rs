@@ -1747,3 +1747,38 @@ fn hiram_lab_usb_link_subcmd_24() {
     assert_eq!(r.ask(Port::Cable, msg::PHASED_IQ, &[24, 6]), 0);
     assert_eq!(link::lab_pool_owner(), POOL_FREE);
 }
+
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn subhz_ack_is_distinct_from_radio_completion() {
+    use crate::link::subhz::{Activity, Operation, STATUS};
+
+    let mut r = Rig::new();
+    let port = Port::Cable;
+    let ty = msg::PHASED_IQ;
+    assert_eq!(r.ask(port, msg::HELLO, &[wire::PROTOCOL, 0, 0, 0, 0, 0, 0, 0, 0]), 0);
+    let mut pkt = std::vec![8];
+    pkt.extend_from_slice(&435_850_000u32.to_le_bytes());
+    pkt.extend_from_slice(&[0, 0, 0, 1, 1]);
+    let (ok, receipt) = r.ask_full(port, ty, &pkt);
+    assert_eq!(ok, 0);
+    let start = r.p.take_subhz_tx().unwrap();
+    assert_eq!(receipt, start.ticket.get().to_le_bytes());
+    assert!(matches!(start.op, Operation::Start { freq: 43_585_000, .. }));
+    assert_eq!(r.ask_full(port, ty, &[8, 1]).1, [receipt[0], receipt[1], 1, 0]);
+    assert_eq!(r.ask(port, ty, &pkt), Status::Busy as u8);
+    STATUS.set_activity(Activity::Keyed);
+    STATUS.applied(start.ticket);
+    assert_eq!(r.ask_full(port, ty, &[8, 1]).1, [receipt[0], receipt[1], 2, 1]);
+    let (ok, receipt) = r.ask_full(port, ty, &[8, 0, 1]);
+    assert_eq!(ok, 0);
+    let stop = r.p.take_subhz_tx().unwrap();
+    assert_eq!(stop.op, Operation::Stop);
+    STATUS.refuse(stop.ticket);
+    assert_eq!(r.ask_full(port, ty, &[8, 1]).1, [receipt[0], receipt[1], 3, 1]);
+    assert_eq!(r.ask_full(port, ty, &[8, 0]), (0, Vec::new()));
+    let stop = r.p.take_subhz_tx().unwrap();
+    STATUS.set_activity(Activity::Idle);
+    STATUS.applied(stop.ticket);
+    assert_eq!(&r.ask_full(port, ty, &[8, 1]).1[2..], &[2, 0]);
+}

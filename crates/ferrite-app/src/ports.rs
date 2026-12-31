@@ -551,7 +551,7 @@ impl Ports {
 
     /// Pending Sub-Hz CDCSS+`REG_40` carrier / phase-shifter request (`PHASED_IQ` subcmd 8).
     #[cfg(feature = "flavour-hiram")]
-    pub fn take_subhz_tx(&mut self) -> Option<(u32, u32)> {
+    pub fn take_subhz_tx(&mut self) -> Option<crate::link::subhz::Request> {
         self.links[1].take_subhz_tx().or_else(|| self.links[0].take_subhz_tx())
     }
 

@@ -42,29 +42,36 @@ pub(super) fn step_phased_iq(
         crate::chan::BFO_PARAMS.store(packed, Relaxed);
         let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::Bfo { freq: freq_hz / 10, on });
     }
-    if let Some((freq_hz, packed)) = ports.take_subhz_tx() {
-        let f10 = freq_hz / 10;
-        let on = ((packed >> 24) & 1) != 0;
-        let flea = ((packed >> 24) & 2) != 0;
-        if on && !flea {
-            let region = app.settings().region;
-            let extend = app.settings().extend_tx;
-            let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::TxPlan {
-                tx: f10,
-                region,
-                extend,
-                confirmed: false,
-            });
+    if let Some(req) = ports.take_subhz_tx() {
+        use ferrite_app::link::subhz::STATUS;
+        let ticket = req.ticket;
+        #[cfg(feature = "tx")]
+        {
+            use crate::chan::{RADIO, SUBHZ_START};
+            use ferrite_app::link::subhz::Operation;
+            if req.op == Operation::Stop {
+                if RADIO.try_send(RadioCmd::SubHzStop(ticket)).is_err() {
+                    STATUS.refuse(ticket);
+                }
+            } else if let Some(&region) = ferrite_core::txplan::Region::ALL.get(app.settings().region as usize) {
+                let extend = app.settings().extend_tx;
+                SUBHZ_START.lock(|cell| {
+                    if let Some(previous) = cell.take() {
+                        cell.set(Some(previous));
+                        STATUS.refuse(ticket);
+                    } else if STATUS.pending(ticket) && RADIO.try_send(RadioCmd::SubHzStart { ticket, region, extend }).is_ok() {
+                        // The same critical section guards Radio taking the request.
+                        cell.set(Some(req));
+                    } else {
+                        STATUS.refuse(ticket);
+                    }
+                });
+            } else {
+                STATUS.refuse(ticket);
+            }
         }
-        let m = (packed & 0xFF) as u8;
-        let gain_flea = (((packed >> 8) & 0x7F) as u8) | if flea { 0x80 } else { 0 };
-        let pa = ((packed >> 16) & 0xFF) as u8;
-        let _ = crate::chan::RADIO.try_send(ferrite_core::msg::RadioCmd::SubHzTx {
-            freq: if on { f10 } else { 0 },
-            m,
-            gain_flea,
-            pa,
-        });
+        #[cfg(not(feature = "tx"))]
+        STATUS.refuse(ticket);
     }
     #[cfg(feature = "tx")]
     if let Some((req, reserved_gen)) = ports.take_aux_dig_tx_reserved() {

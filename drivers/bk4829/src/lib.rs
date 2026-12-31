@@ -222,12 +222,16 @@ pub enum IfBw {
 /// or unintended 6.25 kHz mode selection from raw hex literals.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RfFilter {
-    pub mode: ChannelMode,
-    pub strong: IfBw,
-    pub weak: IfBw,
+    mode: ChannelMode,
+    strong: IfBw,
+    weak: IfBw,
 }
 
 impl RfFilter {
+    pub const fn mode(self) -> ChannelMode { self.mode }
+    pub const fn strong(self) -> IfBw { self.strong }
+    pub const fn weak(self) -> IfBw { self.weak }
+
     /// Stock 25 kHz wide FM filter (`0x3028`).
     pub const WIDE_25K: Self = Self::split(ChannelMode::Khz25, IfBw::Khz3_0, IfBw::Khz1_7);
     /// Stock 12.5 kHz narrow FM filter (`0x4008`: strong ±3.75 kHz, weak ±1.7 kHz).
@@ -266,23 +270,35 @@ pub struct AfGain {
     dac: u8,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidAfGain;
+
 impl AfGain {
     /// Stock FM/AM receive level (`gain2 = 0x2B = 43`, `dac = 15`, low 10 bits of [`AF_GAIN_RX`]).
-    pub const STOCK_RX: Self = Self::new(0x2B, 15);
+    pub const STOCK_RX: Self = Self::preset::<0x2B, 15>();
     /// Dual-BK4829 Internal BFO receive level (`42 / 14`, -2.5 dB vs stock FM): eliminated 12-bit PCM
     /// rail hits across archived CW, two-tone, and CESSB speech captures.
-    pub const BFO_CLEAN: Self = Self::new(42, 14);
+    pub const BFO_CLEAN: Self = Self::preset::<42, 14>();
     /// Boosted RX AF gain (`47 / 15`, +2 dB vs stock FM, low 10 bits of `0xB2FF`).
-    pub const MIC_BOOST: Self = Self::new(47, 15);
+    pub const MIC_BOOST: Self = Self::preset::<47, 15>();
     /// Flat baseband laboratory RX capture level (`35 / 13`).
-    pub const LAB_FLAT: Self = Self::new(35, 13);
+    pub const LAB_FLAT: Self = Self::preset::<35, 13>();
 
-    /// Construct an AF gain setting, clamping `gain2` to `0..=63` and `dac` to `0..=15`.
-    pub const fn new(gain2: u8, dac: u8) -> Self {
-        Self {
-            gain2: if gain2 > 63 { 63 } else { gain2 },
-            dac: if dac > 15 { 15 } else { dac },
+    /// Check literal presets at compile time. Runtime inputs go through [`Self::try_new`].
+    ///
+    /// ```compile_fail
+    /// const BAD: bk4829::AfGain = bk4829::AfGain::preset::<64, 15>();
+    /// ```
+    pub const fn preset<const GAIN: u8, const DAC: u8>() -> Self {
+        const { assert!(GAIN <= 63 && DAC <= 15) };
+        Self { gain2: GAIN, dac: DAC }
+    }
+
+    pub const fn try_new(gain2: u8, dac: u8) -> Result<Self, InvalidAfGain> {
+        if gain2 > 63 || dac > 15 {
+            return Err(InvalidAfGain);
         }
+        Ok(Self { gain2, dac })
     }
 
     pub const fn gain2(self) -> u8 {
@@ -556,8 +572,9 @@ impl<B: Bus> Bk4829<B> {
     }
 
     /// Receive audio level: `gain2` 0-63 (-28 to +3.5 dB, 0.5 dB steps), `dac` 0-15 (about 2 dB steps).
-    pub fn af_gain(&mut self, gain2: u8, dac: u8) {
-        self.set_af_gain(AfGain::new(gain2, dac));
+    pub fn af_gain(&mut self, gain2: u8, dac: u8) -> Result<(), InvalidAfGain> {
+        self.set_af_gain(AfGain::try_new(gain2, dac)?);
+        Ok(())
     }
 
     /// The AF filters: receive high-pass 300 Hz, low-pass 3 kHz, de-emphasis (off for data modes, which want flat

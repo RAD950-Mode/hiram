@@ -45,6 +45,7 @@ class SimRadioSerial:
         self.freq = 0
         self.key_count = 0
         self.stop_count = 0
+        self.ticket = 0
 
     def _reply(self, ty: int, seq: int, status: int = 0, payload: bytes = b"") -> None:
         body = bytes([ty | 0x80, seq & 0xFF, status]) + payload
@@ -64,16 +65,20 @@ class SimRadioSerial:
             if len(dec) < 4 or dec[-2:] != struct.pack("<H", fl.crc16(dec[:-2])):
                 continue
             ty, seq, payload = dec[0], dec[1], dec[2:-2]
-            if ty == b.PHASED_IQ and payload == bytes([8, 0]):
+            if ty == b.PHASED_IQ and payload == bytes([8, 1]):
+                self._reply(ty, seq, 0, struct.pack("<HBB", self.ticket, 2 if self.ticket else 0, self.keyed))
+            elif ty == b.PHASED_IQ and payload == bytes([8, 0, 1]):
                 self.keyed = False
                 self.freq = 0
                 self.stop_count += 1
-                self._reply(ty, seq, 0)
-            elif ty == b.PHASED_IQ and len(payload) == 9 and payload[0] == 8:
-                _, self.freq, _, _, _, _ = struct.unpack("<BIBBBB", payload)
+                self.ticket += 1
+                self._reply(ty, seq, 0, struct.pack("<H", self.ticket))
+            elif ty == b.PHASED_IQ and len(payload) == 10 and payload[0] == 8 and payload[-1] == 1:
+                _, self.freq, _, _, _, _ = struct.unpack("<BIBBBB", payload[:-1])
                 self.keyed = True
                 self.key_count += 1
-                self._reply(ty, seq, 0)
+                self.ticket += 1
+                self._reply(ty, seq, 0, struct.pack("<H", self.ticket))
             elif ty == fl.UI and payload == bytes([2]):
                 st = b"st scr=Home keyed=A" if self.keyed else b"st scr=Home keyed=-"
                 self._reply(ty, seq, 0, st)
@@ -137,7 +142,7 @@ def test_streamport_write_bounds() -> None:
 
 
 def test_refresh_truncation_and_corruption_recovery() -> None:
-    probe_body = bytes([b.PHASED_IQ, 2]) + struct.pack("<BIBBBB", 8, 435_850_000, 0, 0, 0, 1)
+    probe_body = bytes([b.PHASED_IQ, 2]) + struct.pack("<BIBBBBB", 8, 435_850_000, 0, 0, 0, 1, 1)
     full_frame = fl.cobs_encode(probe_body + struct.pack("<H", fl.crc16(probe_body))) + b"\x00"
     frame_len = len(full_frame)
 
@@ -178,7 +183,7 @@ def test_refresh_truncation_and_corruption_recovery() -> None:
             ctrl.key(435_850_000)
             raise AssertionError("Expected immediate delivery error on corrupted refresh frame")
         except RuntimeError as exc:
-            assert "seq=3" in str(exc), f"Unexpected error: {exc}"
+            assert "TX ACK timeout: seq=" in str(exc), f"Unexpected error: {exc}"
         assert ctrl.uncertain_tx
         ctrl.stop_and_verify()
         assert not ser.keyed, "Peer remained keyed after corrupted refresh frame"
@@ -209,7 +214,7 @@ def test_lifecycle_alerts_and_restoration() -> None:
     def run_case(case: str) -> tuple[int, str, str, object, object]:
         class MockTX:
             def __init__(self):
-                self.f = self.keys = self.stops = self.seq = 0
+                self.f = self.keys = self.stops = self.seq = self.polled_ticket = 0
                 self.replies = []
                 self.closed = False
                 self.lz = None
@@ -220,6 +225,8 @@ def test_lifecycle_alerts_and_restoration() -> None:
                     self.lz = ("up", "down", [0, 0])
 
             def send(self, ty, p):
+                assert p[-1] == 1
+                p = p[:-1]
                 self.seq += 1
                 if p == bytes([8, 0]):
                     self.stops += 1
@@ -236,7 +243,7 @@ def test_lifecycle_alerts_and_restoration() -> None:
                     self.replies.append((b.PHASED_IQ_ANS, self.seq, 7, b""))
                     return self.seq
                 if case != "close_fail":
-                    self.replies.append((b.PHASED_IQ_ANS, self.seq, 0, b""))
+                    self.replies.append((b.PHASED_IQ_ANS, self.seq, 0, struct.pack("<H", self.seq)))
                 return self.seq
 
             def answers(self):
@@ -244,7 +251,27 @@ def test_lifecycle_alerts_and_restoration() -> None:
                 self.replies.clear()
                 return a
 
-            def ask(self, *a):
+            def ask(self, *a, **kw):
+                if a == (b.PHASED_IQ, bytes([8, 1])):
+                    if case == "unsupported":
+                        return 2, b""
+                    if case == "busy_flea" and not self.keys:
+                        return 0, struct.pack("<HBB", 1, 2, 2)
+                    ticket, result, active = self.seq, 2 if self.seq else 0, int(bool(self.f))
+                    if case == "delayed" and self.polled_ticket != ticket:
+                        self.polled_ticket = ticket
+                        result = 1
+                    if self.f and case == "wrong_activity":
+                        active = 0
+                    if self.f and case == "refused":
+                        result = 3
+                    if self.f and case == "stale_completion":
+                        ticket -= 1
+                    if self.f and case == "stuck_pending":
+                        result = 1
+                    if self.stops and case == "stale_stop":
+                        ticket -= 1
+                    return 0, struct.pack("<HBB", ticket, result, active)
                 if self.stops and case == "ui_refused":
                     return 1, b""
                 return 0, b"st scr=Home keyed=A" if self.f else b"st scr=Home keyed=-"
@@ -341,6 +368,20 @@ def test_lifecycle_alerts_and_restoration() -> None:
 
     rc, out, err, tx, rx = run_case("nominal")
     assert rc == 0 and tx.want_lz is False and not tx.f and rx.tr == 4400 and rx.audio is True and out.count("[OK]") == 27
+
+    rc, out, err, tx, rx = run_case("delayed")
+    assert rc == 0 and tx.polled_ticket == tx.seq and out.count("[OK]") == 27
+
+    for case in ("unsupported", "busy_flea"):
+        rc, out, err, tx, rx = run_case(case)
+        assert rc == 1 and tx.keys == 0 and tx.stops == 0
+
+    for case in ("refused", "stale_completion", "stuck_pending", "wrong_activity"):
+        rc, out, err, tx, rx = run_case(case)
+        assert rc == 1 and tx.keys == 1 and tx.stops == 1 and not tx.f
+
+    rc, out, err, tx, rx = run_case("stale_stop")
+    assert rc == 2 and "OPERATOR ALERT" in err and not tx.f
 
     rc, out, err, tx, rx = run_case("forced_lz")
     assert rc == 1 and tx.keys == 0

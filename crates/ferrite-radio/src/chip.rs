@@ -915,9 +915,12 @@ pub fn rad950_bk_end<B: Bus>(bk: &mut Bk4829<B>, saved: &Rad950Saved) {
 
 /// BK4829 registers saved before FT8 CDCSS all-ones sub-Hz GFSK transmission and restored on unkey.
 #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
-#[derive(Clone, Copy)]
+#[must_use = "transfer the register snapshot to a live run or restore it on cancellation"]
 pub struct Ft8Saved {
-    regs: [(u8, u16); 4],
+    deviation: u16,
+    cdcss: u16,
+    clock: u16,
+    tone: u16,
 }
 
 /// Prime BK4829 for sub-Hz phase-continuous 8-GFSK via DC-coupled CDCSS all-ones (`0x7FFFFF`)
@@ -925,7 +928,12 @@ pub struct Ft8Saved {
 /// Zero ramp delay, zero DC-filter drift, and zero in-band audio filter interaction.
 #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
 pub fn ft8_bk_prime<B: Bus>(bk: &mut Bk4829<B>, m0: u8, narrow: bool) -> Ft8Saved {
-    let regs = [0x40u8, 0x51, 0x07, 0x70].map(|r| (r, bk.read(r)));
+    let saved = Ft8Saved {
+        deviation: bk.read(0x40),
+        cdcss: bk.read(0x51),
+        clock: bk.read(0x07),
+        tone: bk.read(0x70),
+    };
     bk.tx_on(bk4829::tx::Source::Tones, !narrow);
     bk.write(0x70, 0x0000);               // Audio tones off
     bk.write(0x40, 0x3200 | (m0 as u16)); // TX deviation enable + exp 2 + mantissa m0
@@ -933,7 +941,7 @@ pub fn ft8_bk_prime<B: Bus>(bk: &mut Bk4829<B>, m0: u8, narrow: bool) -> Ft8Save
     bk.write(0x08, 0x0FFF);               // CDCSS lower 12 bits = all 1s
     bk.write(0x08, 0x87FF);               // CDCSS upper 11 bits = all 1s (constant +1 DC)
     bk.write(0x51, 0xA040);               // CDCSS TX on, normal polarity, gain 64
-    Ft8Saved { regs }
+    saved
 }
 
 /// Update `REG_40` deviation mantissa (`exp = 2`, ~0.3612 Hz/LSB with CDCSS gain 64) during FT8 GFSK modulation.
@@ -953,11 +961,11 @@ pub fn ft8_bk_set_m_exp<B: Bus>(bk: &mut Bk4829<B>, exp: u8, m: u8) {
 
 /// Restore all BK4829 registers saved by [`ft8_bk_prime`] (CDCSS off first).
 #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
-pub fn ft8_bk_end<B: Bus>(bk: &mut Bk4829<B>, saved: &Ft8Saved) {
-    bk.write(0x51, saved.regs[1].1);
-    bk.write(0x07, saved.regs[2].1);
-    bk.write(0x40, saved.regs[0].1);
-    bk.write(0x70, saved.regs[3].1);
+pub fn ft8_bk_end<B: Bus>(bk: &mut Bk4829<B>, saved: Ft8Saved) {
+    bk.write(0x51, saved.cdcss);
+    bk.write(0x07, saved.clock);
+    bk.write(0x40, saved.deviation);
+    bk.write(0x70, saved.tone);
 }
 
 /// TERM-34 `txtest suite` (decision 139): what the suite changes on the keyed chip, as the key-up left it: the four

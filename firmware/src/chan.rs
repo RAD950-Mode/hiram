@@ -15,6 +15,11 @@ use ferrite_core::msg::{DebugAns, DebugReq};
 use ferrite_core::msg::{GGA_MAX, DspCmd, GpsFix, GpsSky, LiveAll, RadioCmd, SameDecoded};
 
 pub static RADIO: Channel<M, RadioCmd, 8> = Channel::new();
+/// One producer (UI), one consumer (Radio). An outstanding start is never overwritten.
+/// Stops have no payload and can be queued while a start awaits dispatch.
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+pub static SUBHZ_START: embassy_sync::blocking_mutex::Mutex<M, core::cell::Cell<Option<ferrite_app::link::subhz::Request>>> =
+    embassy_sync::blocking_mutex::Mutex::new(core::cell::Cell::new(None));
 pub static DSP: Channel<M, DspCmd, 4> = Channel::new();
 /// The terminal's BK4829 and SI4732 debug requests to the Radio task, and its answers (TERM-21): one at a time.
 /// A bench build's (TERM-38): every Radio task request is a bench command.

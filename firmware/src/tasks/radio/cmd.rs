@@ -130,7 +130,38 @@ impl Radio {
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::Bfo { freq, on } => self.bfo_cmd(freq, on).await,
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
-            RadioCmd::SubHzTx { freq, m, gain_flea, pa } => self.subhz_tx(freq, m, gain_flea, pa).await,
+            RadioCmd::SubHzTx { .. } | RadioCmd::SubHzStart { .. } | RadioCmd::SubHzStop(_) => {
+                use ferrite_app::link::subhz::{Operation, Request, STATUS};
+                let (ticket, plan, op) = match c {
+                    RadioCmd::SubHzStart { ticket, region, extend } => {
+                        let req = crate::chan::SUBHZ_START.lock(|slot| slot.take());
+                        let Some(Request { ticket: staged, op }) = req else {
+                            STATUS.refuse(ticket);
+                            return;
+                        };
+                        if staged != ticket || !STATUS.pending(ticket) {
+                            STATUS.refuse(ticket);
+                            return;
+                        }
+                        (Some(ticket), Some((region, extend)), op)
+                    }
+                    RadioCmd::SubHzStop(ticket) => (Some(ticket), None, Operation::Stop),
+                    // Local flight bridge requests stop or flea only.
+                    RadioCmd::SubHzTx { freq, m, gain_flea, pa } => {
+                        let op = if freq == 0 { Operation::Stop } else { Operation::Start { freq, m, gain_flea, pa } };
+                        (None, None, op)
+                    }
+                    _ => unreachable!(),
+                };
+                let ok = self.subhz_tx(op, plan).await;
+                if let Some(ticket) = ticket {
+                    if ok {
+                        STATUS.applied(ticket);
+                    } else {
+                        STATUS.refuse(ticket);
+                    }
+                }
+            }
             #[cfg(all(feature = "tx", feature = "flavour-hiram"))]
             RadioCmd::AuxDigTx(gen) => {
                 if self.aux_dig_tx(gen).await {
@@ -159,6 +190,8 @@ impl Radio {
             | RadioCmd::HfSelfCal { .. }
             | RadioCmd::Bfo { .. }
             | RadioCmd::SubHzTx { .. }
+            | RadioCmd::SubHzStart { .. }
+            | RadioCmd::SubHzStop(_)
             | RadioCmd::AuxDigTx { .. } => {}
             #[cfg(feature = "flavour-hiram")]
             RadioCmd::Rad950Abort => self.rad950_abort().await,

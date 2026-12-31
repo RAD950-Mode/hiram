@@ -17,8 +17,9 @@ Safety & verification guarantees:
     retries bounded stop up to 3 times (never replaying a start), verifies `stop_seq` ACK and
     observed `keyed=-` idle, and emits an explicit OPERATOR ALERT (exit 2) if unresolved even
     when cleanup or port close raises.
-  - Disables automated `--flea` runs until firmware exposes observable flea SubHz status and
-    a flea watchdog; enforces `0..=255` PA and amateur 2m/70cm `dn_nom ± 15 kHz` bounds.
+  - Requires PHASED_IQ [8,1] on the TX peer before keying. Each tracked key, refresh and
+    stop must be acknowledged and then confirmed by the Radio task with the same ticket.
+  - Disables automated `--flea` runs pending a flea watchdog. Enforces `0..=255` PA and amateur 2m/70cm `dn_nom ± 15 kHz` bounds.
   - Requires a complete initial operator snapshot (`lin`, `trim`, `hd`, `dn_nom`) before any
     mutation, tracks possibly applied changes BEFORE sending, verifies genuine fresh radio
     telemetry (`poll_ok_seq` when published, rejecting identical cached repeats), attempts each
@@ -181,7 +182,7 @@ def validate_tx_freq(freq_hz: int, dn_nom_hz: int, max_offset_hz: int = 15_000) 
 def validate_tx_pa(pa: int, flea: bool) -> None:
     if flea:
         raise ValueError(
-            "Automated --flea TX is disabled until firmware exposes observable flea SubHz state in UI status and a flea watchdog"
+            "Automated --flea TX is disabled pending a flea watchdog"
         )
     if not isinstance(pa, int) or isinstance(pa, bool) or not (0 <= pa <= 255):
         raise ValueError(f"Invalid --tx-pa={pa!r}: must be an integer in 0..=255")
@@ -198,7 +199,7 @@ class TxController:
         self.dn_nom_hz = dn_nom_hz
         self.pa = pa
         self.flea = flea
-        self.pending_seqs: list[int] = []
+        self.last_ticket: int | None = None
         self.keyed = False
         self.uncertain_tx = False
         self.verified_idle = False
@@ -211,128 +212,97 @@ class TxController:
                 self.lk.sent_at = time.time()
 
     def _query_ui_status(self, context: str) -> str:
-        """Bounded non-exiting UI status query (`ask` preferred; catches SystemExit on legacy mocks)."""
-        ask_fn = getattr(self.lk, "ask", None)
-        if callable(ask_fn):
-            try:
-                status, rest = ask_fn(fl.UI, bytes([2]))
-            except (Exception, SystemExit) as exc:
-                raise RuntimeError(f"TX UI status request failed during {context}: {exc}") from exc
-            if status != 0:
-                sname = fl.STATUS[status] if isinstance(status, int) and 0 <= status < len(fl.STATUS) else str(status)
-                raise RuntimeError(f"TX UI status rejected during {context}: status={status} ({sname})")
-            return rest.decode("utf-8", "replace").strip() if isinstance(rest, (bytes, bytearray)) else str(rest)
-        ok_fn = getattr(self.lk, "ok", None)
-        if callable(ok_fn):
-            try:
-                st_raw = ok_fn(fl.UI, bytes([2]))
-            except (Exception, SystemExit) as exc:
-                raise RuntimeError(f"TX UI status failed during {context}: {exc}") from exc
-            return st_raw.decode("utf-8", "replace").strip() if isinstance(st_raw, (bytes, bytearray)) else str(st_raw)
-        raise RuntimeError(f"TX link provides neither ask() nor ok(); cannot verify idle ({context})")
+        try:
+            status, rest = self.lk.ask(fl.UI, bytes([2]), timeout=0.5, retry_pending=0)
+        except (Exception, SystemExit) as exc:
+            raise RuntimeError(f"TX UI status request failed during {context}: {exc}") from exc
+        if status != 0:
+            raise RuntimeError(f"TX UI status rejected during {context}: status={status}")
+        return bytes(rest).decode("utf-8", "replace").strip()
+
+    def _progress(self) -> tuple[int, int, int]:
+        try:
+            status, data = self.lk.ask(PHASED_IQ, bytes([8, 1]), timeout=0.35, retry_pending=0)
+        except (Exception, SystemExit) as exc:
+            raise RuntimeError(f"SubHz status unavailable: {exc}") from exc
+        if status or len(data) != 4:
+            raise RuntimeError("TX firmware must support SubHz completion tickets")
+        return struct.unpack("<HBB", data)
 
     def verify_idle(self, context: str = "check") -> None:
+        self.verified_idle = False
+        ticket, result, active = self._progress()
+        if active != 0 or result not in (0, 2, 3) or (ticket == 0) != (result == 0):
+            raise RuntimeError(f"SubHz is busy or unknown during {context}: {ticket=} {result=} {active=}")
+        self._verify_ui_idle(context)
+        self.last_ticket = ticket
+
+    def _verify_ui_idle(self, context: str) -> None:
         st_txt = self._query_ui_status(context)
-        if "keyed=-" not in st_txt:
+        if "keyed=-" not in st_txt.split():
             raise RuntimeError(f"TX radio did not report observed idle (keyed=-) during {context}: {st_txt!r}")
         self.verified_idle = True
 
+    def _command(self, payload: bytes, expected_active: int, timeout: float) -> int:
+        # The trailing 1 opts into a two-byte acceptance ticket. Never replay a key.
+        seq = self.lk.send(PHASED_IQ, payload + b"\x01")
+        if type(seq) is not int or not 0 <= seq <= 255:
+            raise RuntimeError(f"Invalid TX sequence number: {seq!r}")
+        deadline = time.monotonic() + timeout
+        while True:
+            for ty, received, status, data in self.lk.answers():
+                if ty == PHASED_IQ_ANS and received == seq:
+                    if status or len(data) != 2:
+                        raise RuntimeError(f"TX request rejected or missing ticket: {seq=} {status=}")
+                    ticket = int.from_bytes(data, "little")
+                    if not ticket or ticket == self.last_ticket:
+                        raise RuntimeError(f"Stale TX ticket: {seq=} {ticket=}")
+                    self.last_ticket = ticket
+                    break
+            else:
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"TX ACK timeout: {seq=}")
+                time.sleep(0.02)
+                continue
+            break
+        while True:
+            actual, result, active = self._progress()
+            if actual != ticket or result not in (1, 2):
+                raise RuntimeError(f"TX completion failed: {ticket=} {actual=} {result=} {active=}")
+            if result == 2:
+                if active != expected_active:
+                    raise RuntimeError(f"Unexpected SubHz activity: {ticket=} {active=} {expected_active=}")
+                return seq
+            if time.monotonic() >= deadline:
+                raise RuntimeError(f"TX completion timeout: {ticket=}")
+            time.sleep(0.02)
+
     def key(self, freq_hz: int, ack_timeout_s: float = 1.5) -> int:
         validate_tx_freq(int(freq_hz), self.dn_nom_hz)
-        # Record possible TX BEFORE transmitting bytes so any host exception after peer acceptance
-        # or mid-frame truncation guarantees bounded delimiter + stop_and_verify() in finally:.
+        if self.last_ticket is None or self.uncertain_tx or not (self.verified_idle or self.keyed):
+            raise RuntimeError("Verify SubHz idle before keying")
         self.keyed = True
         self.verified_idle = False
         try:
-            seq = self.lk.send(PHASED_IQ, struct.pack("<BIBBBB", 8, int(freq_hz), 0, 0, self.pa, 1))
+            return self._command(struct.pack("<BIBBBB", 8, int(freq_hz), 0, 0, self.pa, 1), 1, ack_timeout_s)
         except (Exception, SystemExit):
             self.uncertain_tx = True
             raise
-        if not isinstance(seq, int):
-            self.uncertain_tx = True
-            raise RuntimeError(f"TX link did not return a frame sequence number: {seq!r}")
-        seq_b = seq & 0xFF
-        got: dict[int, int] = {}
-        deadline = time.monotonic() + ack_timeout_s
-        while True:
-            for item in self.lk.answers():
-                if len(item) >= 3 and item[0] == PHASED_IQ_ANS:
-                    got[item[1] & 0xFF] = item[2]
-            if seq_b in got or time.monotonic() >= deadline:
-                break
-            time.sleep(0.02)
-        status = got.get(seq_b)
-        if status != 0:
-            # Delivery failed or peer explicitly rejected this key/refresh: mark wire uncertain
-            # so finally: flushes a delimiter and verifies idle, and abort immediately (no successor).
-            self.uncertain_tx = True
-            raise RuntimeError(
-                f"TX key/refresh delivery failed: seq={seq_b} status={status!r}, seen={got}"
-            )
-        return seq_b
 
     def stop_and_verify(self, max_attempts: int = 3) -> None:
-        """Deliver an independent, COBS-delimited stop frame with bounded retries and observed-idle check.
-
-        Preserves any failed/missing prior TX key/refresh delivery across stop retries: once the
-        radio is confirmed safely idle, raises the preserved delivery failure (exit 1, no operator
-        alert) so callers never certify a failed refresh as a pass. If stop/idle cannot be verified
-        after `max_attempts`, leaves `uncertain_tx = True` and raises (exit 2 + operator alert).
-        """
+        """Only retry stops. Require the matching Radio completion and an independent UI idle check."""
         last_err: Exception | None = None
-        prior_tx_err: str | None = None
-        # Snapshot strict-mode pending seqs from clean sends; if uncertain_tx is set, a truncated/damaged
-        # prior frame may never receive its own ACK, so we require stop_seq ACK + observed idle instead.
-        strict_pending = [] if self.uncertain_tx else list(self.pending_seqs)
-        self.pending_seqs.clear()
-        got: dict[int, int] = {}
-
         for attempt in range(max_attempts):
             try:
                 if self.uncertain_tx or attempt > 0:
-                    # Flush any partial/truncated COBS fragment on the wire with an explicit 0x00 delimiter
-                    # before sending a clean standalone stop frame (never replays a start frame).
                     self._write_delimiter()
-                stop_seq = self.lk.send(PHASED_IQ, bytes([8, 0]))
-                if not isinstance(stop_seq, int):
-                    raise RuntimeError(f"TX stop did not return a frame sequence number: {stop_seq!r}")
-                stop_seq &= 0xFF
-                want_seqs = (strict_pending + [stop_seq]) if (attempt == 0 and strict_pending) else [stop_seq]
-                time.sleep(0.35)
-                deadline = time.monotonic() + 2.0
-                while True:
-                    for item in self.lk.answers():
-                        if len(item) >= 3 and item[0] == PHASED_IQ_ANS:
-                            got[item[1] & 0xFF] = item[2]
-                    if all(s in got for s in want_seqs) or time.monotonic() >= deadline:
-                        break
-                    time.sleep(0.05)
-                if attempt == 0 and strict_pending:
-                    pend_missing = [s for s in strict_pending if s not in got]
-                    pend_bad = {s: got[s] for s in strict_pending if s in got and got[s] != 0}
-                    if pend_missing or pend_bad:
-                        prior_tx_err = (
-                            f"TX key/refresh delivery failed before stop: "
-                            f"missing_seqs={pend_missing}, non_ok_status={pend_bad}, seen={got}"
-                        )
-                stop_status = got.get(stop_seq)
-                if stop_status != 0:
-                    raise RuntimeError(
-                        f"TX stop correlation failed (attempt {attempt + 1}/{max_attempts}): "
-                        f"stop_seq={stop_seq} status={stop_status!r}, seen={got}"
-                    )
-                self.verify_idle(context="post-stop")
+                self._command(bytes([8, 0]), 0, 2.0)
+                self._verify_ui_idle("post-stop")
                 self.keyed = False
                 self.uncertain_tx = False
-                if prior_tx_err is not None:
-                    raise RuntimeError(prior_tx_err)
                 return
             except (Exception, SystemExit) as exc:
-                if not self.keyed and not self.uncertain_tx and prior_tx_err is not None:
-                    # TX is verified safely idle, but a prior key/refresh failed -> propagate failure now.
-                    raise
                 last_err = exc if isinstance(exc, Exception) else RuntimeError(str(exc))
-                # Any failed stop attempt leaves wire state potentially dirty -> force delimiter on retry
                 self.uncertain_tx = True
                 if attempt + 1 < max_attempts:
                     time.sleep(0.15)

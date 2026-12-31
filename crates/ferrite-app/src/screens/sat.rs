@@ -562,11 +562,12 @@ impl View for SatScr {
             }
             #[cfg(feature = "flavour-hiram")]
             Key::Digit(7) if tx == 0 && linear => {
-                app.sat.linear_bw = (app.sat.linear_bw + 1) % 3;
+                use ferrite_core::msg::LinearBw;
+                app.sat.linear_bw = app.sat.linear_bw.next();
                 let (h, sub): (&[u8], &[u8]) = match app.sat.linear_bw {
-                    0 => (b"IF Filter: SSB", b"2.5 kHz tight"),
-                    1 => (b"IF Filter: NAR", b"2.0 kHz sharp"),
-                    _ => (b"IF Filter: WID", b"3.8 kHz wide"),
+                    LinearBw::Ssb => (b"IF Filter: SSB", b"2.5 kHz tight"),
+                    LinearBw::Narrow => (b"IF Filter: NAR", b"2.0 kHz sharp"),
+                    LinearBw::Wide => (b"IF Filter: WID", b"3.8 kHz wide"),
                 };
                 app.show_toast(h, sub, false);
                 if let Some(now) = app.sat_now() {

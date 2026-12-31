@@ -249,6 +249,11 @@ pub enum RadioCmd {
     /// Supports ~30 us glitch-free live `REG_40`/`REG_51`/`PA` updates when already keyed on `freq`.
     #[cfg(feature = "flavour-hiram")]
     SubHzTx { freq: Freq10, m: u8, gain_flea: u8, pa: u8 },
+    /// A link request carries its own plan. The matching start payload is in SUBHZ_START.
+    #[cfg(feature = "flavour-hiram")]
+    SubHzStart { ticket: core::num::NonZeroU16, region: crate::txplan::Region, extend: bool },
+    #[cfg(feature = "flavour-hiram")]
+    SubHzStop(core::num::NonZeroU16),
     /// Unified auxiliary sub-Hz/polar digital TX (`PHASED_IQ` subcmd 9, single atomic transaction
     /// staged in `chan::AUX_DIG_BUF` under monotonic generation `gen: u32` carrying plan + payload).
     #[cfg(feature = "flavour-hiram")]
@@ -326,11 +331,50 @@ pub enum RadioCmd {
 
 /// [`RadioCmd::SatRx`]: satellite mode on with nothing tuned (no pass open yet).
 pub const SAT_IDLE: Freq10 = 1;
-/// High bit on [`RadioCmd::SatTone::power`]: select Dual-BK4829 Internal BFO RX + CW TX for `Kind::Linear`.
+/// Linear satellite receiver BK4829 IF filter width selection.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum LinearBw {
+    /// Standard SSB (`±2.5 kHz` matched strong/weak, 12.5 kHz mode: `0x2408`).
+    #[default]
+    Ssb = 0,
+    /// Narrow CW/SSB (`±2.0 kHz` matched strong/weak, 12.5 kHz mode: `0x1208`).
+    Narrow = 1,
+    /// Wide SSB (`±3.75 kHz` matched strong/weak, 12.5 kHz mode: `0x4808`).
+    Wide = 2,
+}
+
+impl LinearBw {
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Ssb => Self::Narrow,
+            Self::Narrow => Self::Wide,
+            Self::Wide => Self::Ssb,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidLinearBw;
+
+impl TryFrom<u8> for LinearBw {
+    type Error = InvalidLinearBw;
+
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::Ssb),
+            1 => Ok(Self::Narrow),
+            2 => Ok(Self::Wide),
+            _ => Err(InvalidLinearBw),
+        }
+    }
+}
+
+/// High bit on [`RadioCmd::SatTone::power`]: select Dual-BK4829 Internal BFO RX + SSB/CW TX for `Kind::Linear`.
 #[cfg(feature = "flavour-hiram")]
 pub const SAT_POWER_LINEAR: u8 = 0x80;
 /// Bits 3:2 on [`RadioCmd::SatTone::power`] when `SAT_POWER_LINEAR` is set: BK4829 IF filter width
-/// (`0` = SSB `±2.0 kHz`, `1` = Narrow/CW `±1.7 kHz`, `2` = Wide `±3.75 kHz`).
+/// (`0` = SSB `±2.5 kHz`, `1` = Narrow/CW `±2.0 kHz`, `2` = Wide `±3.75 kHz`).
 #[cfg(feature = "flavour-hiram")]
 pub const SAT_LINEAR_BW_SHIFT: u8 = 2;
 #[cfg(feature = "flavour-hiram")]

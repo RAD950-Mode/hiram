@@ -61,7 +61,7 @@ fn tune_and_receive() {
     bk.rx_on();
     bk.bandwidth(Bandwidth::Narrow);
     bk.af_out(AfOut::Normal);
-    bk.af_gain(0x3B, 15);
+    bk.af_gain(0x3B, 15).unwrap();
     bk.rx_filters(false, false, false); // flat audio for data
     let w = &r.writes;
     // 145.5 MHz / 10 Hz = 14,550,000 = 0x00DE_03F0.
@@ -236,7 +236,7 @@ fn receive_never_keys() {
     bk.rx_on();
     bk.bandwidth(Bandwidth::Wide);
     bk.af_out(AfOut::Tone);
-    bk.af_gain(63, 15);
+    bk.af_gain(63, 15).unwrap();
     bk.rx_filters(true, true, true);
     bk.squelch(&Squelch { rssi_open: 1, rssi_close: 1, noise_open: 1, noise_close: 1, glitch_open: 1, glitch_close: 1 });
     bk.ctcss_rx(1000);
@@ -587,8 +587,8 @@ fn rf_filter_and_af_gain_builders_match_verified_words() {
     assert_eq!(RfFilter::WID_12K5.to_raw(), 0x4808);
     // Matched BFO filters must keep strong == weak in 12.5 kHz mode (never 6.25 kHz).
     for f in [RfFilter::SSB_12K5, RfFilter::NAR_12K5, RfFilter::WID_12K5] {
-        assert_eq!(f.mode, ChannelMode::Khz12_5);
-        assert_eq!(f.strong, f.weak);
+        assert_eq!(f.mode(), ChannelMode::Khz12_5);
+        assert_eq!(f.strong(), f.weak());
     }
     assert_eq!(RfFilter::matched(ChannelMode::Khz6_25, IfBw::Khz2_5).to_raw(), 0x2418);
 
@@ -596,14 +596,16 @@ fn rf_filter_and_af_gain_builders_match_verified_words() {
     assert_eq!(AfGain::BFO_CLEAN.to_bits(), (42 << 4) | 14);
     assert_eq!(AfGain::MIC_BOOST.to_bits(), 0x02FF);
     assert_eq!(AfGain::LAB_FLAT.to_bits(), (35 << 4) | 13);
-    // Clamping prevents modulo-64/modulo-16 wraparound on accidental overflow.
-    assert_eq!(AfGain::new(99, 20), AfGain::new(63, 15));
+    assert_eq!(AfGain::try_new(63, 15), Ok(AfGain::preset::<63, 15>()));
+    assert!(AfGain::try_new(64, 15).is_err());
+    assert!(AfGain::try_new(63, 16).is_err());
 
     let mut r = Regs::new();
     r.regs[reg::AF_GAIN as usize] = 0xB000;
     let mut bk = Bk4829::new(&mut r);
     bk.rf_filter(RfFilter::SSB_12K5);
     bk.set_af_gain(AfGain::BFO_CLEAN);
+    assert!(bk.af_gain(99, 20).is_err());
     assert_eq!(r.regs[reg::RF_FILTER as usize], 0x2408);
     assert_eq!(r.regs[reg::AF_GAIN as usize], 0xB2AE);
 }

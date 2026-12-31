@@ -7,9 +7,9 @@
 //! transponder carries, its squelch sent as the APRS slot's (SAT-14.3).
 
 use super::*;
-use ferrite_radio::linear_sat::{sat_tone_update, SatMode};
+use ferrite_radio::linear_sat::SatMode;
 #[cfg(feature = "tx")]
-use ferrite_radio::linear_sat::{linear_rx_plan, BkSubHzLease, LinearMod};
+use ferrite_radio::linear_sat::{linear_rx_plan, Dial10, LinearMod, SatTx};
 
 /// Satellite mode's own index in [`Radio::tuned`] (after the scope's).
 pub(super) const SAT_TUNED: u8 = 6;
@@ -141,6 +141,10 @@ impl Radio {
 
     /// The downlink's chip on it, the other chip asleep unless keyed; the receive path to it.
     async fn sat_tune(&mut self) {
+        #[cfg(feature = "tx")]
+        if self.tx.sat_tx.holds_receiver() {
+            return;
+        }
         if self.sat.is_some_and(|r| r.is_fdx_tx()) {
             if self.path.keyed().is_none() {
                 self.sat_comp_fsk_ensure().await;
@@ -163,17 +167,20 @@ impl Radio {
         #[cfg(feature = "tx")]
         if let SatMode::Linear { modulation, bw, sideband, .. } = r.mode {
             if self.path.keyed().is_none() {
-                let prev_rx = self.bfo.filter(|b| b.owner == BfoOwner::Sat).map(|b| b.freq);
-                let plan = linear_rx_plan(r.down, modulation, bw, sideband, prev_rx);
-                let reg36 = super::rad950::default_bfo_reg36(plan.rx_freq);
+                let prev_rx = self.bfo.filter(|b| matches!(b.owner, BfoOwner::Sat(_))).map(|b| Dial10(b.freq));
+                let Some(plan) = linear_rx_plan(Dial10(r.down), modulation, bw, sideband, prev_rx) else {
+                    self.bfo_stop_sync();
+                    log(b"sat invalid rx ", r.down);
+                    return;
+                };
+                let reg36 = super::rad950::default_bfo_reg36(plan.rx_freq.0);
                 if !self.bfo.is_some_and(|b| {
-                    b.owner == BfoOwner::Sat
-                        && b.freq == plan.rx_freq
-                        && b.off_hz == plan.off_hz
+                    b.owner == BfoOwner::Sat(bw)
+                        && b.freq == plan.rx_freq.0
+                        && b.off_hz == plan.offset.0
                         && b.reg36 == reg36
-                        && b.rf_filter == plan.rf_filter
                 }) {
-                    let _ = self.bfo_on_bw(BfoOwner::Sat, plan.rx_freq, plan.off_hz, reg36, true, plan.rf_filter).await;
+                    let _ = self.bfo_on(BfoOwner::Sat(bw), plan.rx_freq.0, plan.offset.0, reg36, true).await;
                 }
             }
             return;
@@ -219,13 +226,18 @@ impl Radio {
             self.live.mode = ModeLive::Sat { rssi, open: false };
             return;
         }
+        #[cfg(feature = "tx")]
+        if self.tx.sat_tx.holds_receiver() {
+            self.live.mode = ModeLive::Sat { rssi: -127, open: false };
+            return;
+        }
         let fm_hd = match r.mode {
             SatMode::Fm { half_duplex, .. } => half_duplex,
             SatMode::Linear { .. } => {
                 #[cfg(feature = "tx")]
                 {
                     let (rssi, open) = if !keyed {
-                        if let Some(b) = self.bfo.filter(|b| b.owner == BfoOwner::Sat) {
+                        if let Some(b) = self.bfo.filter(|b| matches!(b.owner, BfoOwner::Sat(_))) {
                             (self.chip(b.rx_chip).rssi_dbm(), true)
                         } else {
                             (-127, false)
@@ -281,7 +293,10 @@ impl Radio {
         let Some(r) = self.sat.as_mut() else { return };
         r.up = f;
         #[cfg(feature = "tx")]
-        let linear_subhz = self.tx.sat_subhz.map(|l| l.base);
+        let linear_subhz = match &self.tx.sat_tx {
+            SatTx::Cw { base, .. } => Some(*base),
+            _ => None,
+        };
         #[cfg(feature = "tx")]
         if let (Some(n), true) = (self.tx.chip, self.tx.slot == SAT_SLOT && self.path.keyed().is_some()) {
             if self.tuned[n as usize].is_some_and(|(_, was)| was != f) {
@@ -306,13 +321,13 @@ impl Radio {
                     let m_mid = ((500_000 + slope / 2) / slope).clamp(10, 245) as u8;
                     self.chip(n).set_freq(w * 10);
                     radio_chip::ft8_bk_set_m(&mut self.chip(n), m_mid);
-                    if let Some(lease) = self.tx.sat_subhz.as_mut() {
-                        lease.base = new_base;
+                    if let SatTx::Cw { base, .. } = &mut self.tx.sat_tx {
+                        *base = new_base;
                     }
                     self.tuned[n as usize] = Some((SAT_SLOT, f));
                     return;
                 }
-                let pll_f = if self.polar_active() {
+                let pll_f = if matches!(self.tx.sat_tx, SatTx::PolarSsb) {
                     let slope = crate::chan::REG40_SLOPE_1E4
                         .load(core::sync::atomic::Ordering::Relaxed)
                         .clamp(2_500, 5_000);
@@ -339,29 +354,25 @@ impl Radio {
     /// SAT-10, SAT-11: decode the wire `SatTone` command into either `SatMode::Fm` or `SatMode::Linear`
     /// and apply any live CTCSS tone change when keyed on an FM satellite.
     ///
-    /// Active CW sub-Hz register snapshots live on `self.tx.sat_subhz` (the TX lifetime), so changing
+    /// Active CW sub-Hz register snapshots live on `self.tx.sat_tx` (the TX lifetime), so changing
     /// modes while keyed cannot discard the restore needed at `sat_unkey()` / `unkeyed()`.
     pub(super) fn sat_tone(&mut self, tone: u16, hd: bool, power: u8) {
-        #[cfg(feature = "tx")]
-        let keyed_sat = self.tx.slot == SAT_SLOT && self.path.keyed().is_some();
-        #[cfg(not(feature = "tx"))]
-        let keyed_sat = false;
-        #[cfg(feature = "tx")]
-        let has_active_subhz = self.tx.sat_subhz.is_some();
-        #[cfg(not(feature = "tx"))]
-        let has_active_subhz = false;
+        let Ok((mode, level)) = SatMode::decode(tone, hd, power) else {
+            log(b"sat invalid cfg ", power as u32);
+            return;
+        };
         let Some(r) = self.sat.as_mut() else { return };
-        let (pwr, mode, apply_ctcss) = sat_tone_update(r.mode, tone, hd, power, keyed_sat, has_active_subhz);
-        r.power = pwr;
+        r.power = level;
         r.mode = mode;
         #[cfg(feature = "tx")]
-        if let (Some(n), Some(new_tone)) = (self.tx.chip, apply_ctcss) {
-            self.chip(n).ctcss_tx(new_tone);
-            if new_tone != 0 {
-                radio_chip::tx_hpf_in(&mut self.chip(n)); // SND-15.1: the high-pass in with a sub-tone
+        if self.tx.slot == SAT_SLOT && self.path.keyed().is_some() {
+            if let Some((n, new_tone)) = self.tx.sat_tx.update_tone(mode) {
+                self.chip(n).ctcss_tx(new_tone);
+                if new_tone != 0 {
+                    radio_chip::tx_hpf_in(&mut self.chip(n)); // SND-15.1
+                }
             }
         }
-        let _ = apply_ctcss;
     }
 
     /// Flea-power FSK companion control (`CMD_OFF`, `CMD_FDX_RX`, `CMD_FDX_TX`, `CMD_BURST_NOW`).
@@ -673,10 +684,13 @@ impl Radio {
                 true,
                 0,
                 false,
-                matches!(modulation, LinearMod::SsbVoice) && self.chips == 0b11,
+                matches!(modulation, LinearMod::SsbVoice),
             ),
         };
-        if polar_ssb && (crate::hal::clock::mhz() < 200
+        if !matches!(self.tx.sat_tx, SatTx::Idle) {
+            return self.refuse(SAT_SLOT, Refusal::Locked);
+        }
+        if polar_ssb && (self.chips != 0b11 || crate::hal::clock::mhz() < 200
             || crate::chan::AUX_DIG_OWNER_GEN.load(core::sync::atomic::Ordering::Acquire) != 0)
         {
             return self.refuse(SAT_SLOT, Refusal::Locked);
@@ -800,16 +814,19 @@ impl Radio {
             // Pass the satellite plan directly. It does not own the auxiliary staging buffer.
             let polar_config = [1, 10, 12, 0, 4, 0, 0, voice_cfg, pa_knee, pa_cap];
             self.start_polar_mic_codec(n, 0, 0).await;
-            if !self.aux_dig_live_start(0, n, afskbk::AUX_POLAR_MIC, sat_m0, pa_eff, high_pa, false, 10, 0, polar_config, saved) {
+            if let Err(saved) = self.aux_dig_live_start(0, n, afskbk::AUX_POLAR_MIC, sat_m0, pa_eff, high_pa, false, 10, 0, polar_config, saved) {
                 self.bk_mute_tx(n);
-                radio_chip::ft8_bk_end(&mut self.chip(n), &saved);
+                radio_chip::ft8_bk_end(&mut self.chip(n), saved);
                 self.sat_unkey().await;
                 return self.refuse(SAT_SLOT, Refusal::Locked);
             }
+            self.tx.sat_tx = SatTx::PolarSsb;
         } else if is_linear {
             let m_mid = ((500_000u64 + slope as u64 / 2) / slope as u64).clamp(10, 245) as u8;
             let saved = radio_chip::ft8_bk_prime(&mut self.chip(n), m_mid, false);
-            self.tx.sat_subhz = Some(BkSubHzLease { chip: n, base: tx_f, saved });
+            self.tx.sat_tx = SatTx::Cw { chip: n, base: tx_f, saved };
+        } else {
+            self.tx.sat_tx = SatTx::Fm { chip: n, tone: fm_tone };
         }
         log(if fd { b"sat key fd, khz " } else { b"sat key hd, khz " }, f / 100);
     }
@@ -817,10 +834,10 @@ impl Radio {
     /// Restore any active linear-satellite CW sub-Hz BK4829 register lease (`REG_51`, `REG_07`,
     /// `REG_40`, `REG_70`) exactly once. Called from both `sat_unkey()` and `unkeyed()` so normal
     /// unkeys, mid-TX CW->FM switches, timeouts, and `transmit_cut()` cancellations all clean up.
-    pub(super) fn sat_subhz_restore(&mut self) {
-        if let Some(lease) = self.tx.sat_subhz.take() {
-            if self.has(lease.chip) {
-                radio_chip::ft8_bk_end(&mut self.chip(lease.chip), &lease.saved);
+    pub(super) fn sat_tx_finish(&mut self) {
+        if let Some((chip, saved)) = core::mem::take(&mut self.tx.sat_tx).finish() {
+            if self.has(chip) {
+                radio_chip::ft8_bk_end(&mut self.chip(chip), saved);
             }
         }
     }
@@ -840,7 +857,7 @@ impl Radio {
                 }
             }
         }
-        self.sat_subhz_restore();
+        self.sat_tx_finish();
         let now = now_ms() as u32;
         let mut cfg = self.tx_cfg();
         (cfg.end_tone, cfg.tail) = (false, false);

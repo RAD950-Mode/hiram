@@ -11,83 +11,101 @@ use ferrite_core::path::Sel;
 ///
 /// Separates FM's `half_duplex` boolean from Linear's `LinearMod::{SsbVoice, Cw}` at the type
 /// level so one can never be aliased onto the other. Active keyed TX register snapshots live
-/// on [`SatSubHzLease`] (tied to the active TX lifetime), never inside `SatMode`, so a mode
+/// on [`SatTx`] (tied to the active TX lifetime), never inside `SatMode`, so a mode
 /// switch while keyed cannot discard saved hardware registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SatMode {
+    Fm { tone: u16, half_duplex: bool },
+    Linear { modulation: LinearMod, bw: LinearBw, sideband: Sideband },
+}
+
+/// The modulation actually installed at key-up. Changes to SatMode are requests for
+/// the next key-up. Only a live FM transmitter can accept a CTCSS update.
+///
+/// A CW snapshot must move into the restore path exactly once.
+///
+/// ```compile_fail
+/// use ferrite_radio::linear_sat::SatTx;
+/// let tx = SatTx::Cw { chip: 1, base: 14500000, saved: 42u8 };
+/// let first = tx.finish();
+/// let second = tx.finish();
+/// ```
+#[must_use]
+#[derive(Default)]
+pub enum SatTx<S> {
+    #[default]
+    Idle,
     Fm {
+        chip: u8,
         tone: u16,
-        half_duplex: bool,
     },
-    Linear {
-        modulation: LinearMod,
-        bw: LinearBw,
-        sideband: Sideband,
+    PolarSsb,
+    Cw {
+        chip: u8,
+        base: Freq10,
+        saved: S,
     },
 }
 
-/// Active hardware register lease owned by a keyed linear-satellite CW sub-Hz transmission.
-///
-/// Holds the `REG_51`/`REG_07`/`REG_40`/`REG_70` snapshot taken by [`crate::chip::ft8_bk_prime`]
-/// and the chip + base PLL frequency for sub-Hz `REG_40` Doppler pull. Stored on the active TX
-/// state rather than [`SatMode`] so switching transponders (e.g. CW -> FM) while keyed cannot
-/// lose the register restore required at unkey or cancellation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SatSubHzLease<S> {
-    pub chip: u8,
-    pub base: Freq10,
-    pub saved: S,
-}
+impl<S> SatTx<S> {
+    /// A new downlink must not retune the microphone codec during a polar uplink.
+    pub fn holds_receiver(&self) -> bool {
+        matches!(self, Self::PolarSsb | Self::Cw { .. })
+    }
 
-#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
-pub type BkSubHzLease = SatSubHzLease<crate::chip::Ft8Saved>;
+    pub fn update_tone(&mut self, requested: SatMode) -> Option<(u8, u16)> {
+        if let (Self::Fm { chip, tone }, SatMode::Fm { tone: next, .. }) = (self, requested) {
+            if *tone != next {
+                *tone = next;
+                return Some((*chip, next));
+            }
+        }
+        None
+    }
 
-/// Apply decoded `SatTone` parameters to the current `SatMode`, returning `(new_power, new_mode, apply_live_fm_ctcss)`.
-///
-/// `apply_live_fm_ctcss` is `Some(tone)` ONLY when the radio is keyed in FM mode without an
-/// active sub-Hz CW register lease (`!has_active_subhz`) and the CTCSS tone changed — never
-/// writing `ctcss_tx` over a chip currently primed for sub-Hz CW.
-pub fn sat_tone_apply(
-    prev_mode: SatMode,
-    tone: u16,
-    hd: bool,
-    power_lvl: u8,
-    linear: bool,
-    bw_bits: u8,
-    lsb: bool,
-    keyed_sat: bool,
-    has_active_subhz: bool,
-) -> (u8, SatMode, Option<u16>) {
-    let pwr = power_lvl.min(2);
-    if linear {
-        let modulation = if hd { LinearMod::Cw } else { LinearMod::SsbVoice };
-        let bw = LinearBw::from_wire(bw_bits);
-        let sideband = if lsb { Sideband::Lsb } else { Sideband::Usb };
-        (pwr, SatMode::Linear { modulation, bw, sideband }, None)
-    } else {
-        let apply_ctcss = match prev_mode {
-            SatMode::Fm { tone: prev, .. } if keyed_sat && !has_active_subhz && prev != tone => Some(tone),
-            _ => None,
-        };
-        (pwr, SatMode::Fm { tone, half_duplex: hd }, apply_ctcss)
+    /// Consume the active state and return the chip and register image if primed for CW.
+    pub fn finish(self) -> Option<(u8, S)> {
+        match self {
+            Self::Cw { chip, saved, .. } => Some((chip, saved)),
+            Self::Idle | Self::Fm { .. } | Self::PolarSsb => None,
+        }
     }
 }
 
-/// Wire-packed `RadioCmd::SatTone` decoder for Hiram builds.
-#[cfg(feature = "flavour-hiram")]
-pub fn sat_tone_update(
-    prev_mode: SatMode,
-    tone: u16,
-    hd: bool,
-    power: u8,
-    keyed_sat: bool,
-    has_active_subhz: bool,
-) -> (u8, SatMode, Option<u16>) {
-    use ferrite_core::msg::{SAT_LINEAR_BW_MASK, SAT_LINEAR_BW_SHIFT, SAT_LINEAR_LSB, SAT_POWER_LINEAR};
-    let linear = (power & SAT_POWER_LINEAR) != 0;
-    let bw_bits = (power & SAT_LINEAR_BW_MASK) >> SAT_LINEAR_BW_SHIFT;
-    let lsb = (power & SAT_LINEAR_LSB) != 0;
-    sat_tone_apply(prev_mode, tone, hd, power & 0x03, linear, bw_bits, lsb, keyed_sat, has_active_subhz)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InvalidSatConfig {
+    Power,
+    Bandwidth,
+    Flags,
+}
+
+impl SatMode {
+    /// Decode the legacy packed command once, before mutating either RX or TX.
+    #[cfg(feature = "flavour-hiram")]
+    pub fn decode(tone: u16, hd: bool, power: u8) -> Result<(Self, u8), InvalidSatConfig> {
+        use ferrite_core::msg::{SAT_LINEAR_BW_MASK, SAT_LINEAR_BW_SHIFT, SAT_LINEAR_LSB, SAT_POWER_LINEAR};
+        let level = power & 3;
+        if level > 2 {
+            return Err(InvalidSatConfig::Power);
+        }
+        let mode = if power & SAT_POWER_LINEAR != 0 {
+            if power & !(SAT_POWER_LINEAR | SAT_LINEAR_LSB | SAT_LINEAR_BW_MASK | 3) != 0 {
+                return Err(InvalidSatConfig::Flags);
+            }
+            Self::Linear {
+                modulation: if hd { LinearMod::Cw } else { LinearMod::SsbVoice },
+                bw: LinearBw::try_from((power & SAT_LINEAR_BW_MASK) >> SAT_LINEAR_BW_SHIFT)
+                    .map_err(|_| InvalidSatConfig::Bandwidth)?,
+                sideband: if power & SAT_LINEAR_LSB != 0 { Sideband::Lsb } else { Sideband::Usb },
+            }
+        } else {
+            if power != level {
+                return Err(InvalidSatConfig::Flags);
+            }
+            Self::Fm { tone, half_duplex: hd }
+        };
+        Ok((mode, level))
+    }
 }
 
 /// Linear transponder receiver sideband.
@@ -121,87 +139,83 @@ impl LinearMod {
     }
 }
 
-/// Linear satellite receiver BK4829 IF filter width selection.
+pub use ferrite_core::msg::LinearBw;
+
+pub const fn linear_filter(bw: LinearBw) -> RfFilter {
+    match bw {
+        LinearBw::Ssb => RfFilter::SSB_12K5,
+        LinearBw::Narrow => RfFilter::NAR_12K5,
+        LinearBw::Wide => RfFilter::WID_12K5,
+    }
+}
+
+/// RF dial in 10 Hz steps. The older Freq10 alias is still used outside the tuner.
+///
+/// ```compile_fail
+/// use ferrite_radio::linear_sat::*;
+/// linear_rx_plan(Hz(435640000), LinearMod::Cw, LinearBw::Ssb, Sideband::Usb, None);
+/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LinearBw {
-    /// Standard SSB (`±2.5 kHz` matched strong/weak, 12.5 kHz mode: `0x2408`).
-    Ssb,
-    /// Narrow CW/SSB (`±2.0 kHz` matched strong/weak, 12.5 kHz mode: `0x1208`).
-    Narrow,
-    /// Wide SSB (`±3.75 kHz` matched strong/weak, 12.5 kHz mode: `0x4808`).
-    Wide,
-}
+#[repr(transparent)]
+pub struct Dial10(pub Freq10);
 
-impl LinearBw {
-    /// Decode wire bandwidth selector (`0` = SSB, `1` = Narrow, `2` = Wide).
-    pub const fn from_wire(v: u8) -> Self {
-        match v {
-            1 => Self::Narrow,
-            2 => Self::Wide,
-            _ => Self::Ssb,
-        }
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Hz(pub i64);
 
-    /// Returns `(REG_43 filter, nominal BFO offset Hz, sliding-window half-width Hz)`.
-    pub const fn rx_window(self) -> (RfFilter, i64, i64) {
-        match self {
-            Self::Ssb => (RfFilter::SSB_12K5, 1400, 400),
-            Self::Narrow => (RfFilter::NAR_12K5, 1100, 350),
-            Self::Wide => (RfFilter::WID_12K5, 1500, 900),
-        }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct OffsetHz(pub i16);
+
+impl Dial10 {
+    pub const fn hz(self) -> Hz {
+        Hz(self.0 as i64 * 10)
     }
 }
 
-/// Resulting Dual-BK4829 RX & BFO target frequencies and `REG_43` IF filter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinearRxPlan {
-    /// Parked AM receiver center frequency (10 Hz units).
-    pub rx_freq: Freq10,
-    /// Signed BFO offset relative to `rx_freq` in Hz (`bfo_freq_hz = rx_freq * 10 + off_hz`).
-    pub off_hz: i16,
-    /// Matched 12.5 kHz `REG_43` IF filter word.
-    pub rf_filter: RfFilter,
+    pub rx_freq: Dial10,
+    pub offset: OffsetHz,
 }
 
 impl LinearRxPlan {
-    /// Exact BFO synthesizer target frequency in Hz.
-    pub const fn bfo_freq_hz(self) -> i64 {
-        self.rx_freq as i64 * 10 + self.off_hz as i64
+    pub const fn bfo_freq(self) -> Hz {
+        Hz(self.rx_freq.hz().0 + self.offset.0 as i64)
     }
 }
 
-/// Compute the Dual-BK4829 sliding-window RX & BFO frequencies for a linear satellite downlink.
-///
-/// Parks `rx_freq` inside `[signed_center - half_win, signed_center + half_win]` whenever
-/// `prev_rx` is on the same RF receive path, so routine 1 Hz/s Doppler steps move only the
-/// silent BFO chip without causing audible `rx_on()` pops on the receiving BK4829.
+/// Park RX through small Doppler updates. Reject an unrepresentable dial instead of
+/// saturating a signed IF offset or wrapping the synthesizer word.
 pub fn linear_rx_plan(
-    down: Freq10,
+    down: Dial10,
     modulation: LinearMod,
     bw: LinearBw,
     sideband: Sideband,
-    prev_rx: Option<Freq10>,
-) -> LinearRxPlan {
-    let (rf_filter, center_off, half_win) = bw.rx_window();
-    let cw_pitch = modulation.bfo_pitch_10hz();
-    let (want_bfo, signed_center) = match sideband {
-        Sideband::Lsb => (down.saturating_add(cw_pitch), center_off),
-        Sideband::Usb => (down.saturating_sub(cw_pitch), -center_off),
+    prev_rx: Option<Dial10>,
+) -> Option<LinearRxPlan> {
+    let (center, half) = match bw {
+        LinearBw::Ssb => (1400, 400),
+        LinearBw::Narrow => (1100, 350),
+        LinearBw::Wide => (1500, 900),
     };
-    let default_rx = (want_bfo as i64 - signed_center / 10).max(1) as Freq10;
-    let lo = signed_center - half_win;
-    let hi = signed_center + half_win;
-    let (rx_freq, off_hz) = if let Some(prev_f) = prev_rx {
-        let slip_hz = (want_bfo as i64 - prev_f as i64) * 10;
-        if Sel::rx(prev_f) == Sel::rx(default_rx) && (lo..=hi).contains(&slip_hz) {
-            (prev_f, slip_hz as i16)
-        } else {
-            (default_rx, signed_center as i16)
+    let pitch = modulation.bfo_pitch_10hz();
+    let (want, signed) = match sideband {
+        Sideband::Lsb => (down.0.checked_add(pitch)?, center),
+        Sideband::Usb => (down.0.checked_sub(pitch)?, -center),
+    };
+    let rx = want.checked_add_signed(-signed / 10)?;
+    if want == 0 || rx == 0 || rx.max(want) > u32::MAX / 10 {
+        return None;
+    }
+    if let Some(prev) = prev_rx.filter(|d| d.0 > 0 && d.0 <= u32::MAX / 10) {
+        // Compare in 10 Hz units before scaling to avoid overflow on a stale unrelated VFO.
+        let slip = want as i32 - (prev.0 as i32);
+        if ((signed - half) / 10..=(signed + half) / 10).contains(&slip) && Sel::rx(prev.0) == Sel::rx(rx) {
+            return Some(LinearRxPlan { rx_freq: prev, offset: OffsetHz((slip * 10) as i16) });
         }
-    } else {
-        (default_rx, signed_center as i16)
-    };
-    LinearRxPlan { rx_freq, off_hz, rf_filter }
+    }
+    Some(LinearRxPlan { rx_freq: Dial10(rx), offset: OffsetHz(signed as i16) })
 }
 
 #[cfg(test)]
@@ -214,17 +228,17 @@ mod tests {
         let down: Freq10 = 43_564_000; // 435.64000 MHz
         for bw in [LinearBw::Ssb, LinearBw::Narrow, LinearBw::Wide] {
             for sb in [Sideband::Usb, Sideband::Lsb] {
-                let ssb = linear_rx_plan(down, LinearMod::SsbVoice, bw, sb, None);
-                assert_eq!(ssb.bfo_freq_hz(), down as i64 * 10, "SSB voice must place BFO at exact dial carrier");
-                assert_eq!(ssb.rf_filter.mode, ChannelMode::Khz12_5);
-                assert_eq!(ssb.rf_filter.strong, ssb.rf_filter.weak);
+                let ssb = linear_rx_plan(Dial10(down), LinearMod::SsbVoice, bw, sb, None).unwrap();
+                assert_eq!(ssb.bfo_freq().0, down as i64 * 10, "SSB voice must place BFO at exact dial carrier");
+                assert_eq!(linear_filter(bw).mode(), ChannelMode::Khz12_5);
+                assert_eq!(linear_filter(bw).strong(), linear_filter(bw).weak());
 
-                let cw = linear_rx_plan(down, LinearMod::Cw, bw, sb, None);
+                let cw = linear_rx_plan(Dial10(down), LinearMod::Cw, bw, sb, None).unwrap();
                 let expected_cw = match sb {
                     Sideband::Usb => down as i64 * 10 - 700,
                     Sideband::Lsb => down as i64 * 10 + 700,
                 };
-                assert_eq!(cw.bfo_freq_hz(), expected_cw, "CW must offset BFO by ±700 Hz");
+                assert_eq!(cw.bfo_freq().0, expected_cw, "CW must offset BFO by ±700 Hz");
             }
         }
     }
@@ -232,87 +246,80 @@ mod tests {
     #[test]
     fn sliding_window_parks_rx_chip_and_recenters_at_edge() {
         let base: Freq10 = 43_564_000;
-        let first = linear_rx_plan(base, LinearMod::SsbVoice, LinearBw::Ssb, Sideband::Usb, None);
-        assert_eq!(first.off_hz, -1400);
-        assert_eq!(first.rf_filter, RfFilter::SSB_12K5);
-        assert_eq!(first.rf_filter.to_raw(), 0x2408);
+        let first = linear_rx_plan(Dial10(base), LinearMod::SsbVoice, LinearBw::Ssb, Sideband::Usb, None).unwrap();
+        assert_eq!(first.offset.0, -1400);
+        assert_eq!(linear_filter(LinearBw::Ssb), RfFilter::SSB_12K5);
+        assert_eq!(linear_filter(LinearBw::Ssb).to_raw(), 0x2408);
 
         // +350 Hz Doppler stays within ±400 Hz window -> rx_freq remains parked!
-        let inside = linear_rx_plan(base + 35, LinearMod::SsbVoice, LinearBw::Ssb, Sideband::Usb, Some(first.rx_freq));
+        let inside =
+            linear_rx_plan(Dial10(base + 35), LinearMod::SsbVoice, LinearBw::Ssb, Sideband::Usb, Some(first.rx_freq))
+                .unwrap();
         assert_eq!(inside.rx_freq, first.rx_freq);
-        assert_eq!(inside.off_hz, -1050);
-        assert_eq!(inside.bfo_freq_hz(), (base + 35) as i64 * 10);
+        assert_eq!(inside.offset.0, -1050);
+        assert_eq!(inside.bfo_freq().0, (base + 35) as i64 * 10);
 
         // +450 Hz crosses window edge -> rx_freq recenters cleanly to nominal -1400 Hz offset.
-        let outside = linear_rx_plan(base + 45, LinearMod::SsbVoice, LinearBw::Ssb, Sideband::Usb, Some(first.rx_freq));
+        let outside =
+            linear_rx_plan(Dial10(base + 45), LinearMod::SsbVoice, LinearBw::Ssb, Sideband::Usb, Some(first.rx_freq))
+                .unwrap();
         assert_ne!(outside.rx_freq, first.rx_freq);
-        assert_eq!(outside.off_hz, -1400);
-        assert_eq!(outside.bfo_freq_hz(), (base + 45) as i64 * 10);
+        assert_eq!(outside.offset.0, -1400);
+        assert_eq!(outside.bfo_freq().0, (base + 45) as i64 * 10);
     }
 
     #[test]
     fn filter_wire_decoding_matches_verified_regs() {
-        assert_eq!(LinearBw::from_wire(0).rx_window().0.to_raw(), 0x2408);
-        assert_eq!(LinearBw::from_wire(1).rx_window().0.to_raw(), 0x1208);
-        assert_eq!(LinearBw::from_wire(2).rx_window().0.to_raw(), 0x4808);
-        assert_eq!(LinearBw::from_wire(99).rx_window().0.to_raw(), 0x2408);
+        let mut selected = LinearBw::Ssb;
+        for (code, reg) in [(0, 0x2408), (1, 0x1208), (2, 0x4808)] {
+            assert_eq!(selected as u8, code);
+            assert_eq!(linear_filter(LinearBw::try_from(code).unwrap()).to_raw(), reg);
+            selected = selected.next();
+        }
+        assert_eq!(selected, LinearBw::Ssb);
+        for code in 3..=255 {
+            assert!(LinearBw::try_from(code).is_err());
+        }
+    }
+
+    #[cfg(feature = "flavour-hiram")]
+    #[test]
+    fn reserved_power_and_filter_bits_are_rejected() {
+        for byte in 0..=255u8 {
+            let valid = byte <= 2 || (byte & 0xe0 == 0x80 && byte & 3 < 3 && byte & 12 != 12);
+            assert_eq!(SatMode::decode(670, false, byte).is_ok(), valid, "{byte:#04x}");
+        }
     }
 
     #[test]
-    fn keyed_cw_mode_transitions_preserve_subhz_restore_exactly_once() {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        struct Sentinel {
-            reg51: u16,
-            reg07: u16,
-            reg40: u16,
-            reg70: u16,
+    fn only_keyed_fm_can_apply_live_tones() {
+        let fm = |tone| SatMode::Fm { tone, half_duplex: false };
+        let cw = SatMode::Linear { modulation: LinearMod::Cw, bw: LinearBw::Ssb, sideband: Sideband::Usb };
+        let mut tx = SatTx::Cw { chip: 1, base: 14_590_000, saved: 123u16 };
+        assert!(tx.holds_receiver());
+        for requested in [cw, fm(885), fm(670), cw] {
+            assert_eq!(tx.update_tone(requested), None);
         }
-        let sentinel = Sentinel { reg51: 0x1111, reg07: 0x2222, reg40: 0x3333, reg70: 0x4444 };
-        let cw_mode = SatMode::Linear { modulation: LinearMod::Cw, bw: LinearBw::Ssb, sideband: Sideband::Usb };
+        assert_eq!(core::mem::take(&mut tx).finish(), Some((1, 123)));
+        assert_eq!(core::mem::take(&mut tx).finish(), None);
+        assert!(!tx.holds_receiver());
+        assert!(SatTx::<u16>::PolarSsb.holds_receiver());
+        for mut state in [SatTx::<u16>::Idle, SatTx::PolarSsb] {
+            assert_eq!(state.update_tone(fm(885)), None);
+            assert_eq!(state.update_tone(fm(670)), None);
+        }
+        tx = SatTx::Fm { chip: 0, tone: 744 };
+        assert!(!tx.holds_receiver());
+        assert_eq!(tx.update_tone(fm(744)), None);
+        assert_eq!(tx.update_tone(fm(670)), Some((0, 670)));
+        assert_eq!(tx.update_tone(cw), None);
+        assert_eq!(tx.update_tone(fm(0)), Some((0, 0)));
+    }
 
-        // 1. CW -> CW while keyed: lease preserved, restored exactly once.
-        let mut mode = cw_mode;
-        let mut lease = Some(SatSubHzLease { chip: 1, base: 14_590_000, saved: sentinel });
-        let (_, next, ctcss) = sat_tone_apply(mode, 0, true, 1, true, 0, false, true, lease.is_some());
-        mode = next;
-        assert!(matches!(mode, SatMode::Linear { modulation: LinearMod::Cw, .. }));
-        assert_eq!(ctcss, None);
-        let first = lease.take().expect("CW->CW must preserve register snapshot");
-        assert_eq!((first.chip, first.saved.reg51, first.saved.reg70), (1, 0x1111, 0x4444));
-        assert!(lease.take().is_none(), "second unkey/restore must be a no-op");
-
-        // 2. CW -> FM while keyed: mode becomes Fm, ctcss_tx is NOT written over active sub-Hz lease,
-        //    and the saved register snapshot is still restored exactly once on unkey.
-        let mut mode = cw_mode;
-        let mut lease = Some(SatSubHzLease { chip: 1, base: 14_590_000, saved: sentinel });
-        let (_, next, ctcss) = sat_tone_apply(mode, 670, false, 0, false, 0, false, true, lease.is_some());
-        mode = next;
-        assert_eq!(mode, SatMode::Fm { tone: 670, half_duplex: false });
-        assert_eq!(ctcss, None, "must not write CTCSS over primed CW sub-Hz chip");
-        let restored = lease.take().expect("CW->FM while keyed must preserve register snapshot");
-        assert_eq!(restored.saved.reg40, 0x3333);
-        assert!(lease.take().is_none());
-
-        // 3. CW -> FM -> CW while keyed: lease preserved across round-trip, restored exactly once.
-        let mut mode = cw_mode;
-        let mut lease = Some(SatSubHzLease { chip: 1, base: 14_590_000, saved: sentinel });
-        let (_, next, ctcss1) = sat_tone_apply(mode, 885, false, 0, false, 0, false, true, lease.is_some());
-        mode = next;
-        let (_, next, ctcss2) = sat_tone_apply(mode, 0, true, 0, true, 0, false, true, lease.is_some());
-        mode = next;
-        assert_eq!((ctcss1, ctcss2), (None, None));
-        assert!(matches!(mode, SatMode::Linear { modulation: LinearMod::Cw, .. }));
-        assert_eq!(lease.take().map(|l| l.saved.reg07), Some(0x2222));
-        assert!(lease.take().is_none());
-
-        // 4. Ordinary FM -> FM live tone switch while keyed (no sub-Hz lease): applies new CTCSS tone.
-        let fm_mode = SatMode::Fm { tone: 744, half_duplex: false };
-        let (_, next, ctcss) = sat_tone_apply(fm_mode, 670, false, 1, false, 0, false, true, false);
-        assert_eq!(next, SatMode::Fm { tone: 670, half_duplex: false });
-        assert_eq!(ctcss, Some(670));
-
-        // 5. Refused key-up (lease never installed): unkey/cancel performs zero restores.
-        let mut lease: Option<SatSubHzLease<Sentinel>> = None;
-        assert!(lease.take().is_none());
+    #[test]
+    fn invalid_dial_cannot_wrap() {
+        for bad in [0, 69, u32::MAX] {
+            assert_eq!(linear_rx_plan(Dial10(bad), LinearMod::Cw, LinearBw::Ssb, Sideband::Usb, None), None);
+        }
     }
 }

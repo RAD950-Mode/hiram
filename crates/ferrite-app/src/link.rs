@@ -22,6 +22,8 @@ use ferrite_core::freq::mhz;
 #[cfg(feature = "flavour-hiram")]
 mod hiram;
 #[cfg(feature = "flavour-hiram")]
+pub use ferrite_core::subhz;
+#[cfg(feature = "flavour-hiram")]
 pub use hiram::*;
 use ferrite_core::link::{self as wire, msg, what, Ptt, Status, MAX_PAYLOAD, MAX_WIRE, PROTOCOL};
 use crate::remote::RemoteEnd;
@@ -176,9 +178,9 @@ pub struct Session {
     /// Dual-BK4829 internal-BFO request (`PHASED_IQ` subcmd 6): `(freq_hz, off_hz, reg36, on)`.
     #[cfg(feature = "flavour-hiram")]
     bfo_req: Option<(u32, i16, u16, bool)>,
-    /// Sub-Hz CDCSS+`REG_40` carrier / phase-shifter request (`PHASED_IQ` subcmd 8): `(freq_hz, packed)`.
+    /// Sub-Hz CDCSS+`REG_40` carrier / phase-shifter request (`PHASED_IQ` subcmd 8).
     #[cfg(feature = "flavour-hiram")]
-    subhz_req: Option<(u32, u32)>,
+    subhz_req: Option<subhz::Request>,
     /// Unified auxiliary digital TX request (`PHASED_IQ` subcmd 9: BPSK31, FT4, FM-Hell, RTTY, QRSS, Polar SSB).
     #[cfg(feature = "flavour-hiram")]
     aux_dig_req: Option<AuxDigReq>,
@@ -453,7 +455,7 @@ impl Session {
 
     /// `PHASED_IQ` subcmd 8 (`SUBHZ_TX`) request, once.
     #[cfg(feature = "flavour-hiram")]
-    pub fn take_subhz_tx(&mut self) -> Option<(u32, u32)> {
+    pub fn take_subhz_tx(&mut self) -> Option<subhz::Request> {
         self.subhz_req.take()
     }
 
@@ -1421,25 +1423,25 @@ impl Session {
                 o.put(&app.phased.bfo_stat);
                 Status::Ok
             }
-            [8, 0] => {
-                self.subhz_req = Some((0, 0));
+            [8, 1] => {
+                o.put(&subhz::STATUS.snapshot());
                 Status::Ok
             }
-            [8, f0, f1, f2, f3, m, gain, pa, flags] => {
-                let freq_hz = u32::from_le_bytes([*f0, *f1, *f2, *f3]);
-                let flea = (*flags & 2) != 0;
-                if !flea && self.by != crate::remote::BY_CABLE && !self.trusted {
-                    Status::Refused
-                } else if !(18_000_000..=520_000_000).contains(&freq_hz) {
-                    Status::BadArg
-                } else {
-                    let packed = (*m as u32)
-                        | (((*gain & 0x7F) as u32) << 8)
-                        | ((*pa as u32) << 16)
-                        | (((*flags | 1) as u32) << 24);
-                    self.subhz_req = Some((freq_hz, packed));
-                    Status::Ok
+            [8, ..] => {
+                let trusted = self.by == crate::remote::BY_CABLE || self.trusted;
+                let (op, tracked) = match subhz::decode(p, trusted) {
+                    Ok(pair) => pair,
+                    Err(err) => return err,
+                };
+                let req = match subhz::STATUS.admit(op) {
+                    Ok(req) => req,
+                    Err(err) => return err,
+                };
+                if tracked {
+                    o.put(&req.ticket.get().to_le_bytes());
                 }
+                self.subhz_req = Some(req);
+                Status::Ok
             }
             [9, 0] => {
                 self.set_aux_dig_abort_reason(1);

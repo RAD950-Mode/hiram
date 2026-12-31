@@ -140,7 +140,6 @@ enum PolarInput {
     Test(PolarTest),
 }
 
-#[derive(Clone, Copy)]
 enum RunMode {
     #[cfg(feature = "bench")]
     Afsk,
@@ -188,7 +187,6 @@ enum RunMode {
 }
 
 /// `afsk-bk` or `rad950*` playing: the keyed chip, the steps processed, and steps coalesced.
-#[derive(Clone, Copy)]
 pub(super) struct BkRun {
     chip: u8,
     sent: u32,
@@ -276,7 +274,7 @@ impl Radio {
 
     /// Start live auxiliary sub-Hz / polar digital TX (`0=Polar BPSK31`, `1=FT4`, `2=FM-Hell 105`,
     /// `3=RTTY 45.45`, `4=QRSS/DFCW`, `5=Polar EER SSB test`); reads payload bytes directly from `chan::AUX_DIG_BUF`.
-    /// Returns `false` without arming `TMR5` if `gen` was cancelled or a USB voice run is already closing.
+    /// Returns the snapshot without arming `TMR5` if `gen` was cancelled or a USB voice run is already closing.
     pub(super) fn aux_dig_live_start(
         &mut self,
         gen: u32,
@@ -290,9 +288,9 @@ impl Radio {
         param: u16,
         polar_config: [u8; 10],
         saved: Ft8Saved,
-    ) -> bool {
+    ) -> Result<(), Ft8Saved> {
         if gen != 0 && crate::chan::aux_dig_cancelled(gen) {
-            return false;
+            return Err(saved);
         }
         let (per_step, exp): (u32, u8) = match mode {
             AUX_BPSK31 => (2_400, 3),      // 500 Hz (2.000 ms/substep, ±62.5 Hz x 8 ms = 180° on exp=3)
@@ -316,17 +314,17 @@ impl Radio {
             let lsb = side != 0;
             let usb_voice = mode == AUX_POLAR_MIC && flags & 0x40 != 0;
             if mode == AUX_POLAR_SSB {
-                let Some(test) = PolarTest::decode(profile) else { return false };
+                let Some(test) = PolarTest::decode(profile) else { return Err(saved) };
                 input = PolarInput::Test(test);
             } else if usb_voice {
                 if ferrite_app::link::voice_tx_is_closing() {
-                    return false;
+                    return Err(saved);
                 }
                 input = PolarInput::Usb;
             }
             // Recheck after asynchronous key-up. Never silently run 12 kHz Polar DPD below 200 MHz.
             if crate::hal::clock::mhz() < 200 {
-                return false;
+                return Err(saved);
             }
             let p_mode = if flags & 0x80 == 0 { PolarMode::DxVoice } else { PolarMode::Linear };
             let p_prof = PolarProfile::from_override(prof_ovr);
@@ -399,7 +397,7 @@ impl Radio {
         log(b"aux dig tx mode ", mode as u32);
         log(b"aux dig m0 ", m0 as u32);
         log(b"aux dig slope ", crate::chan::REG40_SLOPE_1E4.load(Relaxed).clamp(2_500, 5_000) as u32);
-        true
+        Ok(())
     }
 
     /// After the key-up's plan: start `afsk-bk`, `rad950`, or `rad950-cal` on chip `n`.
@@ -451,9 +449,10 @@ impl Radio {
     /// Returns `true` when a live RAD950 burst has completed all 110 symbols and is ready to unkey.
     #[inline(never)]
     pub(super) fn afsk_bk_edge(&mut self) -> bool {
-        let Some(mut run) = self.tx.bk else { return false };
+        let Some(mut run) = self.tx.bk.take() else { return false };
         let n = CHANGES.load(Relaxed);
         if n == run.sent {
+            self.tx.bk = Some(run);
             return false;
         }
         run.missed += n - run.sent - 1;
@@ -950,13 +949,13 @@ impl Radio {
                 RunMode::Rad950Live { saved, .. } => radio_chip::rad950_bk_end(&mut self.chip(chip), &saved),
                 RunMode::Ft8Live { saved, .. }
                 | RunMode::WsprLive { saved, .. } => {
-                    radio_chip::ft8_bk_end(&mut self.chip(chip), &saved)
+                    radio_chip::ft8_bk_end(&mut self.chip(chip), saved)
                 }
                 RunMode::AuxDigLive { saved, .. } => {
                     // Disable BK4829 TX (REG_36 = 0 then tx_off -> REG_30 = 0, matching Path::safe) before
                     // restoring REG_51/07/40/70 and before TX-26's mandatory 100 ms wait so f_pll is not driven.
                     self.bk_mute_tx(chip);
-                    radio_chip::ft8_bk_end(&mut self.chip(chip), &saved)
+                    radio_chip::ft8_bk_end(&mut self.chip(chip), saved)
                 }
                 RunMode::VoiceSetup { .. } => {}
             }

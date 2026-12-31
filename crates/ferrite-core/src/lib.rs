@@ -76,6 +76,8 @@ pub mod memmap;
 pub mod mic;
 pub mod model;
 pub mod msg;
+#[cfg(feature = "flavour-hiram")]
+pub mod subhz;
 pub mod name;
 pub mod bootpic;
 pub mod part;

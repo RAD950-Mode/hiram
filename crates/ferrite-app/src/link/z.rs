@@ -47,7 +47,7 @@ fn is_fault_safe_control(ty: u8, payload: &[u8]) -> bool {
         wire::msg::KEY => wire::Ptt::decode(payload) == Some(wire::Ptt::Off),
         wire::msg::UI => payload == [2],
         #[cfg(feature = "flavour-hiram")]
-        wire::msg::PHASED_IQ => matches!(payload, [9, 0] | [13] | [22] | [22, 0] | [22, 2]),
+        wire::msg::PHASED_IQ => matches!(payload, [8, 0] | [8, 0, 1] | [8, 1] | [9, 0] | [13] | [22] | [22, 0] | [22, 2]),
         _ => false,
     }
 }
@@ -387,6 +387,9 @@ mod tests {
         // stop [9,0], PTT release, cleanup [13], UI status [2], diag read [22,0], arm cancel [22,2], valid HELLO.
         let mut w = [0u8; MAX_WIRE];
         for (ty, p) in [
+            (wire::msg::PHASED_IQ, &[8, 0][..]),
+            (wire::msg::PHASED_IQ, &[8, 0, 1][..]),
+            (wire::msg::PHASED_IQ, &[8, 1][..]),
             (wire::msg::PHASED_IQ, &[9, 0][..]),
             (wire::msg::KEY, &[wire::key::PTT, wire::key::OFF][..]),
             (wire::msg::PHASED_IQ, &[13][..]),

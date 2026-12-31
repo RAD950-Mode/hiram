@@ -32,7 +32,7 @@ ALLOWED = {
     ("rad950.rs", "key_bk_data"): "Hiram digital/SSB TX key-up settle (Settle::wake_ms, >=15 ms; exclusive mode, no pager/SAME)",
     ("rad950.rs", "digital_tx"): "Hiram digital TX slot alignment wait (exclusive HF/VHF digital mode)",
     ("rad950.rs", "hf_self_cal"): "Hiram SI4732/BK4829 self-calibration measurement windows (exclusive mode)",
-    ("rad950.rs", "bfo_on_bw"): "Hiram Dual-BK4829 BFO wake settle (Settle::wake_ms, >=15 ms; exclusive HF/VHF SSB mode)",
+    ("rad950.rs", "bfo_on"): "Hiram Dual-BK4829 BFO wake settle (Settle::wake_ms, >=15 ms; exclusive HF/VHF SSB mode)",
     ("rad950.rs", "subhz_tx"): "Hiram sub-Hz FSK TX wake settle (Settle::wake_ms, >=15 ms; exclusive digital mode)",
     ("rad950.rs", "start_polar_mic_codec"): "Hiram Polar SSB TX mic codec wake settle (Settle::wake_ms, >=15 ms; exclusive TX)",
     ("rad950.rs", "aux_dig_tx"): "Hiram Aux digital TX wake settle (Settle::wake_ms, >=15 ms; exclusive TX)",

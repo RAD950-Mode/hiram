@@ -675,7 +675,15 @@ impl Radio {
             radio_chip::tx_test_restore(self.chip(n), &r);
         }
         #[cfg(feature = "flavour-hiram")]
-        self.sat_subhz_restore();
+        {
+            self.sat_tx_finish();
+            // A sequencer cut can end a powered carrier independently of a link stop.
+            if self.subhz.is_some_and(|run| !run.flea) {
+                use ferrite_app::link::subhz::{Activity, STATUS};
+                self.subhz = None;
+                STATUS.set_activity(Activity::Idle);
+            }
+        }
         self.tx_release();
         self.tx.end_heard.unkeyed(); // TONE-8.1: a transmit_cut's or a satellite uplink's end tone isn't played
         self.tuned = [None; 2];

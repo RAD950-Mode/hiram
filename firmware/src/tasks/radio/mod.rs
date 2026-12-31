@@ -492,9 +492,19 @@ struct Radio {
 pub(super) enum BfoOwner {
     Standalone,
     Hf,
-    Sat,
+    Sat(ferrite_radio::linear_sat::LinearBw),
     Rad950,
     Rtcw,
+}
+
+#[cfg(all(feature = "tx", feature = "flavour-hiram"))]
+impl BfoOwner {
+    fn filter(self) -> bk4829::RfFilter {
+        match self {
+            Self::Sat(bw) => ferrite_radio::linear_sat::linear_filter(bw),
+            Self::Standalone | Self::Hf | Self::Rad950 | Self::Rtcw => bk4829::RfFilter::STOCK_NARROW_12K5,
+        }
+    }
 }
 
 /// Dual-BK4829 internal-BFO state: one chip receiving AM, the other supplying internal BFO leakage.
@@ -508,7 +518,6 @@ struct BfoRun {
     freq: Freq10,
     off_hz: i16,
     reg36: u16,
-    rf_filter: bk4829::RfFilter,
     rssi_base: i16,
 }
 
@@ -706,10 +715,10 @@ struct Tx {
     /// so a mid-key-up cancellation unwinds through the single `aux_dig_tx_finish` release path.
     #[cfg(feature = "flavour-hiram")]
     aux_partial: bool,
-    /// Active register snapshot lease for a keyed linear-satellite CW sub-Hz transmission.
+    /// Modulation installed at satellite key-up, independent of the next requested mode.
     /// Tied to the active TX lifetime so mid-TX mode switches or cuts still restore `ft8_bk_end` once.
     #[cfg(feature = "flavour-hiram")]
-    sat_subhz: Option<ferrite_radio::linear_sat::BkSubHzLease>,
+    sat_tx: ferrite_radio::linear_sat::SatTx<ferrite_radio::chip::Ft8Saved>,
     /// TERM-33: the test signal armed for the next PTT key-up (a bench build's, TERM-38); while one plays, or an
     /// APRS burst (every build), the chip whose registers the `flat` or `data` set-up changed (and what they were),
     /// and whether the DSP task is playing a test.
@@ -1348,7 +1357,7 @@ fn make(slot: &'static mut core::mem::MaybeUninit<Radio>, bus: I2c) -> &'static 
                 #[cfg(feature = "flavour-hiram")]
                 aux_partial: false,
                 #[cfg(feature = "flavour-hiram")]
-                sat_subhz: None,
+                sat_tx: ferrite_radio::linear_sat::SatTx::Idle,
                 #[cfg(feature = "bench")]
                 test: None,
                 test_regs: None,
