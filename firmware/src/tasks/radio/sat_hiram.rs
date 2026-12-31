@@ -165,18 +165,23 @@ impl Radio {
                 // Tight 12.5 kHz-mode BK4829 `REG_43` IF filter (`bits[5:4]=00`, matched strong/weak)
                 // keeps the BFO solidly inside the passband skirt while rejecting opposite sideband
                 // and adjacent channels, and parks RX BK4829 inside a sliding Doppler window.
-                //   bw=0 (SSB): 0x2408 (±2.5 kHz, 12.5 kHz mode), center ±1400 Hz, window ±400 Hz
-                //   bw=1 (NAR): 0x1208 (±2.0 kHz, 12.5 kHz mode), center ±1100 Hz, window ±350 Hz
-                //   bw=2 (WID): 0x4008 (±3.75 kHz, 12.5 kHz mode), center ±1500 Hz, window ±900 Hz
+                //   bw=0 (SSB): 0x2408 (±2.5 kHz, strong=2/weak=2), center ±1400 Hz, window ±400 Hz
+                //   bw=1 (NAR): 0x1208 (±2.0 kHz, strong=1/weak=1), center ±1100 Hz, window ±350 Hz
+                //   bw=2 (WID): 0x4808 (±3.75 kHz, strong=4/weak=4), center ±1500 Hz, window ±900 Hz
                 let (rf_filter, center_off, half_win): (u16, i64, i64) = match r.linear_bw {
                     1 => (0x1208, 1100, 350),
-                    2 => (0x4008, 1500, 900),
+                    2 => (0x4808, 1500, 900),
                     _ => (0x2408, 1400, 400),
                 };
+                // In SSB voice mode (`!r.hd`), `r.down` is the suppressed carrier (0 Hz BFO offset)
+                // so recovered speech pitch and the paired inverting uplink stay aligned.
+                // In CW mode (`r.hd`), offset the BFO by ±700 Hz so a carrier on `r.down` yields
+                // a 700 Hz CW pitch while staying zero-beat with the uplink.
+                let cw_pitch: Freq10 = if r.hd { 70 } else { 0 };
                 let (want_bfo, signed_center) = if r.linear_lsb {
-                    (r.down.saturating_add(70), center_off)
+                    (r.down.saturating_add(cw_pitch), center_off)
                 } else {
-                    (r.down.saturating_sub(70), -center_off)
+                    (r.down.saturating_sub(cw_pitch), -center_off)
                 };
                 let default_rx = (want_bfo as i64 - signed_center / 10).max(1) as Freq10;
                 let lo = signed_center - half_win;

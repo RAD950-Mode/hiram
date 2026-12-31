@@ -2101,3 +2101,46 @@ fn a_pass_gone_and_back_leaves_nothing_behind() {
         assert_eq!(first_stale_row(&mut t, &mut fb), None, "pointing {pointing}, the pass over");
     }
 }
+
+#[cfg(feature = "flavour-hiram")]
+#[test]
+fn linear_pass_recovers_after_a_dropped_command() {
+    use ferrite_core::sat::{Kind, Transponder};
+    let mut list = crate::sat::sample();
+    list[0].tps[0] = Transponder { up: 14_595_000, down: 43_585_000, tone: 0, arm: 0, kind: Kind::Linear };
+    list[0].ntp = 1;
+    let p = a_pass(0);
+    let mut t = T::new();
+    t.app.sat_attach(std::boxed::Box::leak(std::boxed::Box::new(Live::new(crate::sat::SimSats::new(list)))));
+    t.app.sat_clock(Some(p.aos - 3600), true, Some(HERE));
+    t.app.sat_set_alarm(p, 2);
+    t.wait(200);
+    t.app.sat_clock(Some(p.aos - 299), true, Some(HERE));
+    t.wait(200);
+    t.tap(Key::Menu);
+    t.wait(200);
+    assert!(matches!(t.app.screen(), Screen::Sat(s) if s.page == 1 && s.aos == p.aos));
+    let _ = sat_cmds(&mut t);
+    t.app.out.lost = true;
+    let mut c = sat_cmds(&mut t);
+    t.wait(2500);
+    c.extend(sat_cmds(&mut t));
+    assert!(c.contains(&RadioCmd::SatRx(0)));
+    // Replay Radio::sat_rx and Radio::sat_tone state transitions on recovery.
+    let mut sat = None;
+    for cmd in c {
+        match cmd {
+            RadioCmd::SatRx(0) => sat = None,
+            RadioCmd::SatRx(_) => {
+                sat.get_or_insert(false);
+            }
+            RadioCmd::SatTone { power, .. } => {
+                if let Some(lin) = sat.as_mut() {
+                    *lin = power & ferrite_core::msg::SAT_POWER_LINEAR != 0;
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(sat, Some(true), "linear BFO mode must be restored after dropped command recovery");
+}

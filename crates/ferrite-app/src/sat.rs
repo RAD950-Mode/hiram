@@ -74,7 +74,7 @@ pub struct SatUi {
     /// Flea-power FSK two-radio companion FDX state (Hiram flavour).
     #[cfg(feature = "flavour-hiram")]
     pub comp: SatCompUi,
-    /// Linear satellite RX IF filter width (`0` = SSB `±2.0 kHz`, `1` = NAR `±1.7 kHz`, `2` = WID `±3.75 kHz`).
+    /// Linear satellite RX IF filter width (`0` = SSB `±2.5 kHz`, `1` = NAR `±2.0 kHz`, `2` = WID `±3.75 kHz`).
     #[cfg(feature = "flavour-hiram")]
     pub linear_bw: u8,
     /// Linear satellite RX sideband (`false` = USB lower-skirt BFO, `true` = LSB upper-skirt BFO).
@@ -614,10 +614,19 @@ impl App {
     /// route and the amp open on the noise (black, Nov 29, 2026).
     pub(crate) fn sat_start(&mut self) {
         self.sat.sent = (ferrite_core::msg::SAT_IDLE, 0, 0, false, 0);
-        match self.sat_now() {
-            Some(now) if self.sat_on_pass() && self.sat_cur().is_some() => self.sat_retune(now, true),
-            _ => self.out.push(RadioCmd::SatRx(ferrite_core::msg::SAT_IDLE)),
+        if let Some(now) = self.sat_now().filter(|_| self.sat_on_pass()) {
+            if let Some((_, _, _tp, _)) = self.sat_cur() {
+                // Linear mode sends SatTone before SatRx; create idle SatRun first so command
+                // recovery after SatRx(0) doesn't drop r.linear.
+                #[cfg(feature = "flavour-hiram")]
+                if _tp.kind == ferrite_core::sat::Kind::Linear {
+                    self.out.push(RadioCmd::SatRx(ferrite_core::msg::SAT_IDLE));
+                }
+                self.sat_retune(now, true);
+                return;
+            }
         }
+        self.out.push(RadioCmd::SatRx(ferrite_core::msg::SAT_IDLE));
     }
 
     /// A pass open on the satellite screen (up or under the screen up): its page, pointing page, keyed or options.
