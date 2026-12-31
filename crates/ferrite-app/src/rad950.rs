@@ -1553,6 +1553,15 @@ fn tx_err_notice(code: u8) -> &'static [u8] {
 
 impl Rad950Host {
     pub const fn new() -> Self {
+        let mut storage = core::mem::MaybeUninit::uninit();
+        Self::init_in_place(&mut storage);
+        // SAFETY: init_in_place initializes every field.
+        unsafe { storage.assume_init() }
+    }
+
+    /// One exhaustive field list for both the host and the firmware's static storage.
+    #[inline(never)]
+    pub const fn init_in_place(storage: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
         let profile = Rad950Profile::new();
         #[cfg(feature = "hiram-exp")]
         let engine = {
@@ -1571,197 +1580,127 @@ impl Rad950Host {
             };
             Engine::new(cfg)
         };
-        Self {
-            #[cfg(feature = "hiram-exp")]
-            engine,
-            profile,
-            utc_sec: 0,
-            utc_ms_in_sec: 0,
-            utc_uncert_ms: u16::MAX,
-            clock_src: ClockSource::None,
-            clock_cal: CrystalClockCal::new(),
-            ota_sync: OtaSlotSync::new(),
-            wwv_active: false,
-            wwv_preset: 0,
-            wwv_gen: 0,
-            wwv_status: None,
-            doppler_active: false,
-            doppler_live_dhz: 0,
-            doppler_base_dhz: 0,
-            doppler_hist: [0; 32],
-            doppler_n: 0,
-            aux_mode: 0,
-            aux_band: 3, // 10m default
-            aux_msg: 0,
-            aux_pwr: 1 << 2, // Flea (0V) aux power + 3.0 kHz default SI4732 SSB filter
-            aux_tx_active: false,
-            aux_tx_req: None,
-            wspr_drift_mhpm: 0,
-            wspr_drift_dirty: false,
-            reg40_slope_1e4: 3612,
-            wwv_anchor_tick: 0,
-            wwv_anchor_sec: 60_000,
-            gps_grid: None,
-            last_slot: u32::MAX,
-            #[cfg(feature = "hiram-exp")]
-            rx_slot_start: 0,
-            #[cfg(feature = "hiram-exp")]
-            rx_slot_dial_hz: 0,
-            #[cfg(feature = "hiram-exp")]
-            rx_slot_coop_capture: false,
-            #[cfg(feature = "hiram-exp")]
-            finish_utc_slot: 0,
-            #[cfg(feature = "hiram-exp")]
-            finish_dial_hz: 0,
-            #[cfg(feature = "hiram-exp")]
-            finish_coop_capture: false,
-            finish_sent_slot: u32::MAX,
-            tx_slot: u32::MAX,
-            tx_in_flight: false,
-            last_tx_err: 0,
-            #[cfg(feature = "hiram-exp")]
-            pending_tx: None,
-            #[cfg(feature = "hiram-exp")]
-            pending_link_tx: None,
-            finish_due: false,
-            reset_due: false,
-            subslot_due: false,
-            #[cfg(feature = "hiram-exp")]
-            tx60_min: u32::MAX,
-            #[cfg(feature = "hiram-exp")]
-            tx60_frame: None,
-            saved_ack: false,
-            log_full: false,
-            #[cfg(feature = "hiram-exp")]
-            last_qso: None,
-            last_qso_award: GridAward::None,
-            #[cfg(feature = "hiram-exp")]
-            target_peer: None,
-            auto_answer: AutoAnswer::Off,
-            log_grid_filter: None,
-            profile_dirty: false,
-            pending_save: None,
-            store: MemRad950Store::new(),
-            notice: [0; 28],
-            notice_len: 0,
-            diag: [0; 4],
-            wf: Rad950Waterfall::new(),
-            #[cfg(feature = "hiram-exp")]
-            tx_subch_hz: 1100,
-            #[cfg(feature = "hiram-exp")]
-            tx_tones: [0; RAD950_PACKED_TONES],
-            #[cfg(feature = "hiram-exp")]
-            tx_wf_tick: u32::MAX,
-            #[cfg(feature = "hiram-exp")]
-            last_soft: None,
-            #[cfg(feature = "hiram-exp")]
-            last_coop: None,
-            #[cfg(feature = "hiram-exp")]
-            chat: crate::rad950_chat::ChatState::new(),
-            #[cfg(feature = "hiram-exp")]
-            rdv: crate::rad950_rdv::RdvState::new(),
-            pending_chime: 0,
-            freq_offset_warn: false,
-            unacked_tx_count: 0,
-            spk_monitor: false,
-            tx_frame_kind: 0,
-            ft8_mode: false,
-            ft8: crate::ft8::Ft8State::new(),
-            wspr_mode: false,
-            wspr: crate::wspr::WsprState::new(),
-            scatter_mode: false,
-            scatter_sub: 0,
-            scatter_dial_idx: 0,
-            scatter_tx_odd: false,
-            scatter_tx_armed: false,
-            scatter_last_slot: u32::MAX,
-            scatter_finish_due: false,
-            scatter_reset_due: false,
-            aux_rx_mode: false,
-            aux_rx_text: [b' '; 48],
-            aux_rx_len: 0,
-            aux_rx_count: 0,
-            hell_cols: [0; 96],
-            hell_n: 0,
-            hell_ink_cols: 0,
-            ft4_last_slot: u32::MAX,
-            ft4_finish_due: false,
-            ft4_reset_due: false,
-        }
-    }
-
-    /// Initialize `Rad950Host` directly in static `.bss` storage (avoids ~5 KB of `.data` in flash).
-    #[inline(never)]
-    pub unsafe fn init_in_place(dst: *mut Self) -> &'static mut Self {
-        use core::ptr::addr_of_mut;
-        let profile = Rad950Profile::new();
-        #[cfg(feature = "hiram-exp")]
-        let cfg = {
-            let my_call = match Callsign::from_raw(0) {
-                Some(c) => c,
-                None => unreachable!(),
-            };
-            Config {
-                my_call,
-                my_suffix: 0,
-                my_grid4: GRID_UNKNOWN,
-                tx_pwr: 0,
-                mode: OpMode::Monitor,
-                windows: [profile.dial(); 8],
-                n_windows: 1,
-            }
-        };
+        let dst = storage.as_mut_ptr();
+        // SAFETY: storage is exclusive and aligned. init_fields checks that every field is written.
         unsafe {
-            core::ptr::write_bytes(dst, 0, 1);
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).engine).write(Engine::new(cfg));
-            addr_of_mut!((*dst).profile).write(profile);
-            addr_of_mut!((*dst).utc_uncert_ms).write(u16::MAX);
-            addr_of_mut!((*dst).clock_src).write(ClockSource::None);
-            addr_of_mut!((*dst).clock_cal).write(CrystalClockCal::new());
-            addr_of_mut!((*dst).ota_sync).write(OtaSlotSync::new());
-            addr_of_mut!((*dst).wwv_status).write(None);
-            addr_of_mut!((*dst).wwv_anchor_sec).write(60_000);
-            addr_of_mut!((*dst).gps_grid).write(None);
-            addr_of_mut!((*dst).last_slot).write(u32::MAX);
-            addr_of_mut!((*dst).finish_sent_slot).write(u32::MAX);
-            addr_of_mut!((*dst).tx_slot).write(u32::MAX);
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).pending_tx).write(None);
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).pending_link_tx).write(None);
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).tx60_min).write(u32::MAX);
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).tx60_frame).write(None);
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).last_qso).write(None);
-            addr_of_mut!((*dst).last_qso_award).write(GridAward::None);
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).target_peer).write(None);
-            addr_of_mut!((*dst).auto_answer).write(AutoAnswer::Off);
-            addr_of_mut!((*dst).log_grid_filter).write(None);
-            addr_of_mut!((*dst).pending_save).write(None);
-            addr_of_mut!((*dst).store).write(MemRad950Store::new());
-            addr_of_mut!((*dst).wf).write(Rad950Waterfall::new());
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).tx_subch_hz).write(1100);
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).tx_wf_tick).write(u32::MAX);
-            addr_of_mut!((*dst).aux_pwr).write(1 << 2); // Flea aux power + 3.0 kHz default SI4732 filter
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).last_soft).write(None);
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).last_coop).write(None);
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).chat).write(crate::rad950_chat::ChatState::new());
-            #[cfg(feature = "hiram-exp")]
-            addr_of_mut!((*dst).rdv).write(crate::rad950_rdv::RdvState::new());
-            addr_of_mut!((*dst).ft8).write(crate::ft8::Ft8State::new());
-            addr_of_mut!((*dst).wspr).write(crate::wspr::WsprState::new());
-            addr_of_mut!((*dst).scatter_last_slot).write(u32::MAX);
-            addr_of_mut!((*dst).ft4_last_slot).write(u32::MAX);
-            &mut *dst
+            ferrite_core::init_fields!(dst, Rad950Host {
+                #[cfg(feature = "hiram-exp")]
+                engine: engine,
+                profile: profile,
+                utc_sec: 0,
+                utc_ms_in_sec: 0,
+                utc_uncert_ms: u16::MAX,
+                clock_src: ClockSource::None,
+                clock_cal: CrystalClockCal::new(),
+                ota_sync: OtaSlotSync::new(),
+                wwv_active: false,
+                wwv_preset: 0,
+                wwv_gen: 0,
+                wwv_status: None,
+                doppler_active: false,
+                doppler_live_dhz: 0,
+                doppler_base_dhz: 0,
+                doppler_hist: [0; 32],
+                doppler_n: 0,
+                aux_mode: 0,
+                aux_band: 3, // 10m default
+                aux_msg: 0,
+                aux_pwr: 1 << 2, // Flea (0V) aux power + 3.0 kHz default SI4732 SSB filter
+                aux_tx_active: false,
+                aux_tx_req: None,
+                wspr_drift_mhpm: 0,
+                wspr_drift_dirty: false,
+                reg40_slope_1e4: 3612,
+                wwv_anchor_tick: 0,
+                wwv_anchor_sec: 60_000,
+                gps_grid: None,
+                last_slot: u32::MAX,
+                #[cfg(feature = "hiram-exp")]
+                rx_slot_start: 0,
+                #[cfg(feature = "hiram-exp")]
+                rx_slot_dial_hz: 0,
+                #[cfg(feature = "hiram-exp")]
+                rx_slot_coop_capture: false,
+                #[cfg(feature = "hiram-exp")]
+                finish_utc_slot: 0,
+                #[cfg(feature = "hiram-exp")]
+                finish_dial_hz: 0,
+                #[cfg(feature = "hiram-exp")]
+                finish_coop_capture: false,
+                finish_sent_slot: u32::MAX,
+                tx_slot: u32::MAX,
+                tx_in_flight: false,
+                last_tx_err: 0,
+                #[cfg(feature = "hiram-exp")]
+                pending_tx: None,
+                #[cfg(feature = "hiram-exp")]
+                pending_link_tx: None,
+                finish_due: false,
+                reset_due: false,
+                subslot_due: false,
+                #[cfg(feature = "hiram-exp")]
+                tx60_min: u32::MAX,
+                #[cfg(feature = "hiram-exp")]
+                tx60_frame: None,
+                saved_ack: false,
+                log_full: false,
+                #[cfg(feature = "hiram-exp")]
+                last_qso: None,
+                last_qso_award: GridAward::None,
+                #[cfg(feature = "hiram-exp")]
+                target_peer: None,
+                auto_answer: AutoAnswer::Off,
+                log_grid_filter: None,
+                profile_dirty: false,
+                pending_save: None,
+                store: MemRad950Store::new(),
+                notice: [0; 28],
+                notice_len: 0,
+                diag: [0; 4],
+                wf: Rad950Waterfall::new(),
+                #[cfg(feature = "hiram-exp")]
+                tx_subch_hz: 1100,
+                #[cfg(feature = "hiram-exp")]
+                tx_tones: [0; RAD950_PACKED_TONES],
+                #[cfg(feature = "hiram-exp")]
+                tx_wf_tick: u32::MAX,
+                #[cfg(feature = "hiram-exp")]
+                last_soft: None,
+                #[cfg(feature = "hiram-exp")]
+                last_coop: None,
+                #[cfg(feature = "hiram-exp")]
+                chat: crate::rad950_chat::ChatState::new(),
+                #[cfg(feature = "hiram-exp")]
+                rdv: crate::rad950_rdv::RdvState::new(),
+                pending_chime: 0,
+                freq_offset_warn: false,
+                unacked_tx_count: 0,
+                spk_monitor: false,
+                tx_frame_kind: 0,
+                ft8_mode: false,
+                ft8: crate::ft8::Ft8State::new(),
+                wspr_mode: false,
+                wspr: crate::wspr::WsprState::new(),
+                scatter_mode: false,
+                scatter_sub: 0,
+                scatter_dial_idx: 0,
+                scatter_tx_odd: false,
+                scatter_tx_armed: false,
+                scatter_last_slot: u32::MAX,
+                scatter_finish_due: false,
+                scatter_reset_due: false,
+                aux_rx_mode: false,
+                aux_rx_text: [b' '; 48],
+                aux_rx_len: 0,
+                aux_rx_count: 0,
+                hell_cols: [0; 96],
+                hell_n: 0,
+                hell_ink_cols: 0,
+                ft4_last_slot: u32::MAX,
+                ft4_finish_due: false,
+                ft4_reset_due: false,
+            });
+            storage.assume_init_mut()
         }
     }
 
@@ -3376,6 +3315,19 @@ impl App {
         } else {
             Some(9_420 - slot_ms)
         }
+    }
+}
+
+#[test]
+fn in_place_defaults_match_host() {
+    let mut storage = core::mem::MaybeUninit::uninit();
+    let host = Rad950Host::new();
+    let embedded = Rad950Host::init_in_place(&mut storage);
+    for h in [&host, &*embedded] {
+        assert_eq!(h.aux_freq_hz(), 28_180_000);
+        assert_eq!(h.reg40_slope_1e4, 3612);
+        assert_eq!(h.aux_rx_text, [b' '; 48]);
+        assert!(!h.tx_in_flight && h.aux_tx_req.is_none());
     }
 }
 

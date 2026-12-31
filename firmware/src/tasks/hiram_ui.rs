@@ -358,7 +358,8 @@ pub(super) fn rad950_host() -> &'static mut ferrite_app::rad950::Rad950Host {
     static TAKEN: AtomicBool = AtomicBool::new(false);
     static mut HOST: MaybeUninit<ferrite_app::rad950::Rad950Host> = MaybeUninit::uninit();
     assert!(!TAKEN.swap(true, Relaxed));
-    unsafe { ferrite_app::rad950::Rad950Host::init_in_place(core::ptr::addr_of_mut!(HOST) as *mut ferrite_app::rad950::Rad950Host) }
+    // SAFETY: TAKEN grants exactly one caller exclusive access for the lifetime of the host.
+    ferrite_app::rad950::Rad950Host::init_in_place(unsafe { &mut *core::ptr::addr_of_mut!(HOST) })
 }
 
 /// Static storage for the HF/VHF RFI Hunter host (zero-initialized `.bss`, 0 B `.data` flash & 0 B stack frame).
@@ -370,7 +371,8 @@ pub(super) fn rfi_host() -> &'static mut ferrite_app::rfi::RfiHost {
     static TAKEN: AtomicBool = AtomicBool::new(false);
     static mut HOST: MaybeUninit<ferrite_app::rfi::RfiHost> = MaybeUninit::uninit();
     assert!(!TAKEN.swap(true, Relaxed));
-    unsafe { ferrite_app::rfi::RfiHost::init_in_place(core::ptr::addr_of_mut!(HOST) as *mut ferrite_app::rfi::RfiHost) }
+    // SAFETY: TAKEN grants exactly one caller exclusive access for the lifetime of the host.
+    ferrite_app::rfi::RfiHost::init_in_place(unsafe { &mut *core::ptr::addr_of_mut!(HOST) })
 }
 
 /// Mount `RAD950_CFG` (A/B profile) and `RAD950_LOG` (64 KiB durable contact journal) at boot.

@@ -194,54 +194,45 @@ pub struct RfiHost {
 
 impl RfiHost {
     pub const fn new() -> Self {
-        Self {
-            state: RfiState::Scanning,
-            range: RfiRange::WideSw,
-            scan_rssi: [-127; MAX_SCAN_PTS],
-            scan_snr: [0; MAX_SCAN_PTS],
-            scan_len: 0,
-            scan_idx: 0,
-            step_at_ms: 0,
-            floor_dbm: -110,
-            culprits: [RfiCulprit::empty(); MAX_CULPRITS],
-            count: 0,
-            idx: 0,
-            harmonic: 1,
-            fine_khz: 0,
-            usb_audio: false,
-            live_freq: mhz(7),
-            live_rssi: -127,
-            live_snr: 0,
-            live_si4732: true,
-            peak_rssi: -127,
-            history: [-127; HIST_LEN],
-            hist_len: 0,
-            last_hist_ms: 0,
-            jitter_acc: 0,
-        }
+        let mut storage = core::mem::MaybeUninit::uninit();
+        Self::init_in_place(&mut storage);
+        // SAFETY: init_in_place initializes every field.
+        unsafe { storage.assume_init() }
     }
 
-    /// Zero-flash-`.data` in-place initializer for firmware `.bss` static storage.
-    ///
-    /// # Safety
-    /// `dst` must point to valid, aligned, writable memory for `Self` with static lifetime.
-    pub unsafe fn init_in_place(dst: *mut Self) -> &'static mut Self {
-        core::ptr::write_bytes(dst as *mut u8, 0, core::mem::size_of::<Self>());
-        let s = &mut *dst;
-        s.state = RfiState::Scanning;
-        s.range = RfiRange::WideSw;
-        s.scan_rssi = [-127; MAX_SCAN_PTS];
-        s.floor_dbm = -110;
-        for c in &mut s.culprits {
-            *c = RfiCulprit::empty();
+    /// One exhaustive field list for both the host and the firmware's static storage.
+    #[inline(never)]
+    pub const fn init_in_place(storage: &mut core::mem::MaybeUninit<Self>) -> &mut Self {
+        let dst = storage.as_mut_ptr();
+        // SAFETY: storage is exclusive and aligned. init_fields checks that every field is written.
+        unsafe {
+            ferrite_core::init_fields!(dst, RfiHost {
+                state: RfiState::Scanning,
+                range: RfiRange::WideSw,
+                scan_rssi: [-127; MAX_SCAN_PTS],
+                scan_snr: [0; MAX_SCAN_PTS],
+                scan_len: 0,
+                scan_idx: 0,
+                step_at_ms: 0,
+                floor_dbm: -110,
+                culprits: [RfiCulprit::empty(); MAX_CULPRITS],
+                count: 0,
+                idx: 0,
+                harmonic: 1,
+                fine_khz: 0,
+                usb_audio: false,
+                live_freq: mhz(7),
+                live_rssi: -127,
+                live_snr: 0,
+                live_si4732: true,
+                peak_rssi: -127,
+                history: [-127; HIST_LEN],
+                hist_len: 0,
+                last_hist_ms: 0,
+                jitter_acc: 0,
+            });
+            storage.assume_init_mut()
         }
-        s.harmonic = 1;
-        s.live_freq = mhz(7);
-        s.live_rssi = -127;
-        s.live_si4732 = true;
-        s.peak_rssi = -127;
-        s.history = [-127; HIST_LEN];
-        s
     }
 
     /// Begin a fresh scan of `self.range`.
